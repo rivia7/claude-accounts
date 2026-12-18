@@ -4,6 +4,7 @@ import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
@@ -49,6 +50,8 @@ import com.cca.remote.ui.relayIPs
 import com.cca.remote.ui.relayIPsBad
 import com.cca.remote.ui.relayIPsMessage
 import com.cca.remote.ui.relayLabel
+import com.cca.remote.ui.reviewerChoice
+import com.cca.remote.ui.reviewerNow
 import com.cca.remote.ui.sessionLimitChoice
 import com.cca.remote.ui.sessionLimitLabel
 import com.cca.remote.ui.sessionLimitSaid
@@ -231,6 +234,24 @@ class LaunchManageTest {
         assertEquals("单账号同时运行的会话", Texts.sessionLimitLabel("max", max.window))
         assertEquals("所有官方账号一段时间内启动的会话", Texts.sessionLimitLabel("global", null))
         assertEquals("单账号同时运行的会话不限个数", Texts.sessionLimitsNow(lim.copy(items = lim.items + ("max" to max.copy(value = 0)))))
+        // 并行评审：能请的是这台手机看得到的 ChatGPT、Gemini 账号；关着、看不到的账号、不在了的账号各说各的，旧版的 cca 不给这一项
+        assertEquals(HostReviewer.Off, st.reviewer)
+        assertEquals(listOf("ChatGPT · 个人"), MachineMenu.reviewerAccounts(st).map { Texts.reviewerChoice(it) })
+        assertEquals(emptyList<String>(), MachineMenu.reviewerAccounts(null).map { it.id })
+        assertTrue(MachineMenu.offersReviewer(st))
+        assertFalse("旧版的 cca", MachineMenu.offersReviewer(st.copy(reviewer = null)))
+        val only = st.copy(accounts = st.accounts.filter { it.tool == "claude" })
+        assertFalse("没有能请的账号", MachineMenu.offersReviewer(only))
+        assertTrue("开着的还能关掉", MachineMenu.offersReviewer(only.copy(reviewer = HostReviewer.Hidden("agy"))))
+        val personal = MachineMenu.reviewerAccounts(st).first()
+        assertEquals(
+            listOf("关闭", "ChatGPT · 个人", "Gemini 的账号（这台手机看不到）", "ChatGPT 的账号（已不在列表中）", "已打开"),
+            listOf(
+                HostReviewer.Off, HostReviewer.Account("codex", personal.id), HostReviewer.Hidden("agy"), HostReviewer.Gone("codex"),
+                HostReviewer.Account("codex", "0".repeat(16)),
+            ).map { Texts.reviewerNow(it, st.accounts) },
+        )
+        assertEquals("ChatGPT · 个人（未登录）", Texts.reviewerChoice(personal.copy(login = "logged_out")))
     }
 
     @Test
@@ -273,6 +294,7 @@ class LaunchManageTest {
         assertEquals("已把「工作」改名为「主力」", Texts.manageDone(ManageOp.Rename("x", " 主力 "), m, "工作"))
         assertEquals("「" + m + "」：1 个账号的别名改回了 Team 给的", Texts.manageDone(ManageOp.TeamAliasAll(null, "s"), m, null, text = "1 个账号的别名改回了 Team 给的"))
         assertEquals("这个账号不能重置额度（只有 ChatGPT 账号可以）", Texts.manageFailure(ManageOp.Reset("x", false), "unsupported", ""))
+        assertEquals("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", Texts.manageFailure(ManageOp.Reviewer("x"), "unsupported", ""))
         assertEquals("改别名失败：管理员锁定了别名", Texts.manageFailure(ManageOp.Rename("x", "y"), "alias_locked", "管理员锁定了别名"))
         assertEquals("调整顺序失败（weird）", Texts.manageFailure(ManageOp.Reorder("claude", emptyList()), "weird", ""))
         assertEquals("电脑上的账号有变化，列表已刷新，请重新选择", Texts.manageFailure(ManageOp.TeamAliasAll("t", null), "changed", ""))
@@ -320,6 +342,11 @@ class LaunchManageTest {
             listOf("单账号同时运行的会话不限个数", "同一账号两次启动会话不用隔", "单账号 60 秒内最多启动 3 个会话", "所有官方账号 60 秒内最多启动 12 个会话"),
             listOf(Texts.sessionLimitSaid("max", 0, null), Texts.sessionLimitSaid("gap", 0, null), Texts.sessionLimitSaid("acct", 3, null), Texts.sessionLimitSaid("global", 12, null)),
         )
+        // 并行评审：cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
+        assertEquals(listOf("更换评审账号", "关闭并行评审"), listOf(Texts.manageWhat(ManageOp.Reviewer("x")), Texts.manageWhat(ManageOp.Reviewer(null))))
+        assertEquals("「" + m + "」：之后启动的 Claude Code 会话每做完一轮，请「个人」评审", Texts.manageDone(ManageOp.Reviewer("x"), m, "个人"))
+        assertEquals("「" + m + "」：并行评审已关闭", Texts.manageDone(ManageOp.Reviewer(null), m, null))
+        assertEquals("「" + m + "」：本来就是：关着", Texts.manageDone(ManageOp.Reviewer(null), m, null, text = "本来就是：关着"))
         // 普通屏幕、局域网直连的开关：cca 说的那句；没说的照这里
         assertEquals("打开普通屏幕", Texts.manageWhat(ManageOp.Inline(true)))
         assertEquals("关闭局域网直连", Texts.manageWhat(ManageOp.Lan(false)))
@@ -649,6 +676,40 @@ class LaunchManageTest {
             assertEquals("「" + p.name + "」已改回默认：单账号同时运行的会话最多 10 个", done("改回默认"))
             runBlocking(main) { model.fetch() }
             assertEquals(10, max())
+        }
+    }
+
+    /** 并行评审：演示里和真的 cca 一样换（请谁、本来就是、关掉了各说一句），换了以后电脑放上来的账号的状态里就是新的；Claude 账号不能当评审 */
+    @Test
+    fun reviewerChanges() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            var seen = model.state.value.toast?.id
+            fun said(style: Toast.Style, what: String): String {
+                val t = waitFor(what) { model.state.value.toast?.takeIf { it.style == style && it.id != seen } }
+                seen = t.id
+                return t.text
+            }
+            fun now() = model.state.value.status(p)?.reviewer
+            fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有账号「$name」")
+            assertEquals(HostReviewer.Off, now())
+            model.manage(ManageOp.Reviewer(null), p)
+            assertEquals("「" + p.name + "」：本来就是：关着", said(Toast.Style.Success, "本来就关着"))
+            model.manage(ManageOp.Reviewer(acct("个人").id), p)
+            assertEquals(
+                "「" + p.name + "」：以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（个人）评审：每一轮的对话会发给 OpenAI，用这个账号的额度",
+                said(Toast.Style.Success, "换好了"),
+            )
+            runBlocking(main) { model.fetch() }
+            assertEquals(HostReviewer.Account("codex", acct("个人").id), now())
+            model.manage(ManageOp.Reviewer(acct("个人").id), p)
+            assertEquals("「" + p.name + "」：本来就是：ChatGPT（个人）", said(Toast.Style.Success, "本来就是"))
+            model.manage(ManageOp.Reviewer(acct("工作").id), p)
+            assertEquals("这个账号不能更换评审账号", said(Toast.Style.Warning, "Claude 账号"))
+            model.manage(ManageOp.Reviewer(null), p)
+            assertEquals("「" + p.name + "」：并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "关掉了"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(HostReviewer.Off, now())
         }
     }
 

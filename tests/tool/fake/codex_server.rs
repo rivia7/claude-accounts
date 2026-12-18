@@ -190,7 +190,7 @@ pub fn run(a: &[String]) -> R<i32> {
             reset_consume(&t, &home, &u, &prm, rid)?;
         } else if meth == "thread/list" {
             thread_list(&t, &home, get(&m, "params")?.unwrap_or(&empty), rid)?;
-        } else if !rid.is_null() {
+        } else if !super::reviewer::codex(&m)? && !rid.is_null() {
             send(&error(&rid, -32601, "Method not found"));
         }
     }

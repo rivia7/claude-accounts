@@ -820,6 +820,8 @@ public struct HostStatus: Sendable, Equatable {
     /// 那台电脑上官方账号的会话限制（PROTOCOL 2.2 的 config.session_limits，cca 4.0.22 起）：远程管理的菜单里改它；旧版的宿主不给是 nil
     /// （不放这一项）
     public let sessionLimits: HostSessionLimits?
+    /// 那台电脑的并行评审请哪个账号（PROTOCOL 2.2 的 config.reviewer）：远程管理的菜单里换它；旧版的宿主不给是 nil（不放这一项）
+    public let reviewer: HostReviewer?
     /// 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.swift）；Team 没定中转、
     /// 旧版的宿主不给是空的
     public let relays: [HostRelay]
@@ -854,6 +856,7 @@ public struct HostStatus: Sendable, Equatable {
         costReview = HostCostReview(json: j["cost_review"])
         fpThreshold = HostFpThreshold(json: j["fp_threshold"])
         sessionLimits = HostSessionLimits(json: j["session_limits"])
+        reviewer = HostReviewer(json: j["reviewer"])
         relays = HostRelay.list(json: j["relay"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
@@ -970,6 +973,45 @@ public struct HostSessionLimits: Equatable, Sendable {
         }
         guard !items.isEmpty else { return nil }
         self.init(items: items)
+    }
+}
+
+/// 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of，同 PROTOCOL 2.2 的 config.reviewer）：Claude Code 的会话每做完一轮，请
+/// 那个 ChatGPT 或 Gemini 账号在旁边看一遍。远程管理的菜单里换它（ManageOp.reviewer）
+public enum HostReviewer: Equatable, Sendable {
+    /// 关着
+    case off
+    /// 这台手机看得到的账号：哪种工具、账号的编号（AccountStatus.id）
+    case account(tool: String, id: String)
+    /// 这台手机看不到的账号（别的 Team 给的、那台电脑自己的）：只说有这回事
+    case hidden(tool: String)
+    /// 选的账号不在那台电脑的账号表里了
+    case gone(tool: String)
+
+    /// 不是对象的、没说开没开的、开着却说不出是哪种工具的是 nil（菜单里不放这一项）；编号不像样的当看不到
+    init?(json: Any?) {
+        guard let d = json as? [String: Any], let on = jsonBool(d["on"]) else { return nil }
+        guard on else {
+            self = .off
+            return
+        }
+        guard let tool = d["tool"] as? String, Self.tools.contains(tool) else { return nil }
+        if jsonBool(d["gone"]) == true {
+            self = .gone(tool: tool)
+        } else if let id = d["id"] as? String, lowerHex(id, 16) {
+            self = .account(tool: tool, id: id)
+        } else {
+            self = .hidden(tool: tool)
+        }
+    }
+
+    /// 能当评审的工具（Claude Code 是被评审的）
+    public static let tools = ["codex", "agy"]
+
+    /// 选着的那个账号的编号：关着、看不到、不在了的是 nil
+    public var accountID: String? {
+        if case .account(_, let id) = self { return id }
+        return nil
     }
 }
 

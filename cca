@@ -3087,6 +3087,7 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_SESSION_LIMIT)   # 图形界面和测试给 cca 的变量不带给工具
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
+	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上
 	tool env
 	# 账号的 Chrome 用的时区（exit_tz_pick）：工具登录时经 BROWSER 调回 cca _browser，它照这个打开（不是 TZ，工具自己不受影响）
 	if [ -n "${EXIT_TZ:-}" ]; then SETS+=(CCA_EXIT_TZ="$EXIT_TZ"); else UNSETS+=(-u CCA_EXIT_TZ); fi
@@ -6666,6 +6667,25 @@ session_open() {
 }
 session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）。要紧跟着工具退出：agy 排着的通知到点时照登记在不在看会话结束了没有（agy.rs 的 to_deliver）
 
+cmd_reviewer() {   # cca reviewer [codex[:账号] | agy[:账号] | off | --json]：并行评审（docs/dev/review.md）请哪个账号（config.json 的 reviewer，
+	# py reviewer）。以后启动的 Claude Code 会话照它开，关掉、换账号开着的会话也照新的；Mac App 的设置、手机的远程管理也改它
+	local out use="用法: cca reviewer [codex[:账号] | agy[:账号] | off]"
+	[ $# -le 1 ] || die "$use"
+	case "${1:-}" in
+		"") out=$(py reviewer) || die "没能读 config.json"; say "$out" ;;
+		--json) py reviewer --json || die "没能读 config.json" ;;
+		-h|--help) say "$use" ;;
+		-*) die "不认识的参数: ${1}（${use}）" ;;
+		*)
+			out=$(py reviewer "$1")
+			case $? in
+				0) okay "$out"; gui_done reviewer "$out" ;;
+				3) die "$out" ;;   # 不认得的工具、还没有账号（说了怎么用）
+				*) die "没有改成" ;;   # 没有这个账号：辅助程序说过了
+			esac ;;
+	esac
+}
+
 cmd_session_limits() {   # cca session-limits [项 数 | 项 default | default]：官方账号的会话限制（单账号同时运行几个、两次至少隔几秒、新建的频率；
 	# config.json 的 session_limits，py session-limits：默认的不写，0 是不限）。以后启动的会话照新的算，开着的不受影响；Mac App 的设置、手机的远程管理也改它
 	local out rc use="用法: cca session-limits [项 数 | 项 default | default]（项：max gap acct burst global）"
@@ -7195,6 +7215,15 @@ codex_resume() {   # codex_resume 账号键 用户参数…（先 child_env）
 	return 0
 }
 
+review_prepare() {   # 并行评审（cca reviewer 选了账号时）：准备好这个 Claude Code 会话的 mod 和接收进程（辅助程序的 review-open，docs/dev/review.md），经
+	# --plugin-dir 和 CCA_REVIEW_SOCK 交给它；开不了的说一句，会话照常启动。协作的队员、评审自己的会话没有
+	local REVIEW_MOD="" REVIEW_SOCK="" REVIEW_NOTE=""
+	[ "$TOOL" = claude ] && [ -n "${CFG_REVIEWER:-}" ] && [ -z "${CCA_SWARM_WORKER:-}${CCA_REVIEWER:-}" ] || return 0
+	eval "$(py review-open "$TOOL_BIN" "$$" "$ACC_KEY" "$ACC_NAME" -- "$@")"
+	if [ -n "$REVIEW_MOD" ]; then LAUNCH_ARGS+=("--plugin-dir=${REVIEW_MOD}"); SETS+=("CCA_REVIEW_SOCK=${REVIEW_SOCK}"); fi
+	[ -z "$REVIEW_NOTE" ] || warn "$REVIEW_NOTE"
+}
+
 run_account() {
 	local key="$1" rc e dropped bad pn arg hosted_sid="${CCA_REMOTE_HOSTED:-}"
 	shift
@@ -7259,6 +7288,10 @@ run_account() {
 	LAUNCH_ARGS=(); LAUNCH_NOTE=""
 	if [ "$TOOL" != claude ] || [ -n "${SWARM_ID:-}" ]; then
 		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} ${SWARM_ID:+--swarm "${SWARM_ID}:${SWARM_SEAL}"} -- "$@")"
+		# 并行评审的那个进程（辅助程序起的，CCA_REVIEWER）：只许读的限制加不上就不启动；一样限制都没打印出来（辅助程序自己没跑成）也算没加上
+		if [ -n "${CCA_REVIEWER:-}" ] && { [ -n "$LAUNCH_NOTE" ] || [ ${#LAUNCH_ARGS[@]} -eq 0 ]; }; then
+			FAIL_CODE=unsupported die "${LAUNCH_NOTE:-没能加上只许读的限制}"
+		fi
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
 	if [ "$TOOL" = claude ] && [ "$ACC_KIND" != api ]; then
@@ -7289,6 +7322,7 @@ run_account() {
 	[ -z "${CCA_SWARM_WORKER:-}" ] || UNSETS+=(-u CCA_SWARM_WORKER)
 	[ -z "${CCA_SWARM_LEAD:-}" ] || UNSETS+=(-u CCA_SWARM_LEAD)
 	session_open "$hosted_sid" || return 1
+	review_prepare "$@"
 	trap ':' INT TERM HUP
 	if [ ${#HOSTCMD[@]} -gt 0 ]; then   # 远程会话的开关开着：客户端跑在会话宿主里（它的退出码就是客户端的），别的都一样
 		env "${UNSETS[@]}" "${SETS[@]}" "${HOSTCMD[@]}" "$TOOL_BIN" "${ACC_ARGS[@]}" "${LAUNCH_ARGS[@]}" "$@" 3<&-
@@ -11226,7 +11260,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
 	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
-	# （各账号的结论 fingerprint.json 照样打包）
+	# （各账号的结论 fingerprint.json 照样打包）；并行评审用的 Antigravity 数据目录（review/<编号>.agy，每次启动重写）也不打包
 	# 账号专属的 Chrome、桌面 App 的资料目录（chrome、desktop）和浏览器资料的本机备份（browser-backups，docs/dev/browser.md）也不打包：登录状态在里面，
 	# Cookie 只有这台 Mac 钥匙串里的密钥解得开；浏览器的要带到另一台 Mac 用 cca browser export
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
@@ -11238,7 +11272,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token*' --exclude 'jetski-standalone-oauth-token*' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
-		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' . 2>/dev/null )
+		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' --exclude 'review/????????.agy' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -11336,6 +11370,10 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              会话最多几个（默认 10）、gap 同一账号两次启动至少隔几秒（默认 3）、acct 单账号 60 秒内最多启动几个
                              （默认 3）、burst / global 所有官方账号 10 秒 / 60 秒内最多启动几个（默认 4 / 12）；0 是不限，default
                              改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
+  cca reviewer [codex[:账号] | agy[:账号] | off]
+                             并行评审：Claude Code 的会话每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍（只读，不改
+                             文件），有问题的在会话里显示出来，再随下一次请求带给 Claude。每一轮的对话会发给 OpenAI 或
+                             Google，用那个账号的额度。不写是看现在的；以后启动的会话才有，off 马上不再评审
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -11614,6 +11652,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
+                             reviewer（并行评审请哪个账号，同 cca reviewer）、
                              relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF
@@ -11677,6 +11716,7 @@ main() {
 		remote) shift; cmd_remote "$@" ;;   # 远程会话：开关、这台机器上可以接入的会话、接入（和工具无关；不经过自动更新、Team 的同步）
 		team) shift; cmd_team "$@" ;;   # Team（和工具无关；不经过自动更新、Team 的同步）
 		session-limits) shift; cmd_session_limits "$@" ;;   # 官方账号的会话限制（和工具无关；只改 config.json，不经过自动更新、Team 的同步）
+		reviewer) shift; cmd_reviewer "$@" ;;   # 并行评审请哪个账号（只改 config.json，不经过自动更新、Team 的同步）
 		relay) shift; cmd_relay "$@" ;;   # 代理中转（和工具无关；不经过自动更新、Team 的同步）
 		update) shift; cmd_update "$@" ;;
 		restore|uninstall) cmd_restore "$@" ;;   # 同一条命令的两个名字

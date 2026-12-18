@@ -1,0 +1,6 @@
+{
+  "name": "cca-review",
+  "version": "0.1.0",
+  "description": "cca：每做完一轮，请另一个模型在旁边评审",
+  "author": { "name": "cca" }
+}

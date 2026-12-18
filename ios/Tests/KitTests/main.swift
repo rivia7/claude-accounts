@@ -329,6 +329,14 @@ if let st = v["status"] as? [String: Any] {
           && HostSessionLimits(json: ["max": ["value": 5, "default": 10, "max": 5000]])?.items["max"]?.max == 999
           && HostSessionLimits(json: ["gap": ["value": -2, "default": 3, "max": 60, "window": 0]])?.items["gap"] == HostSessionLimits.Item(value: 0, defaultValue: 3, max: 60, choices: []),
           "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；最大的不超过 999，负数照 0，窗口不是正数的不要")
+    check(s?.reviewer == .account(tool: "codex", id: "0011223344556677") && s?.reviewer?.accountID == "0011223344556677",
+          "并行评审请哪个账号：\(String(describing: s?.reviewer))")
+    check(HostReviewer(json: ["on": false]) == .off && HostReviewer(json: ["on": true, "tool": "agy", "hidden": true]) == .hidden(tool: "agy")
+          && HostReviewer(json: ["on": true, "tool": "codex", "gone": true]) == .gone(tool: "codex") && HostReviewer.off.accountID == nil
+          && HostReviewer(json: ["on": true, "tool": "codex", "id": "x"]) == .hidden(tool: "codex")
+          && HostReviewer(json: ["on": true, "tool": "claude", "id": "0011223344556677"]) == nil && HostReviewer(json: ["on": true]) == nil
+          && HostReviewer(json: [String: Any]()) == nil && HostReviewer(json: "x") == nil && HostReviewer(json: nil) == nil,
+          "并行评审：关着、看不到的账号、不在了的账号各说各的，编号不像样的当看不到；说不出是哪种工具的、不是对象的不认（旧版的宿主不给：菜单里没有这一项）")
     let rl = s?.relays ?? []
     check(rl.map(\.id) == ["router", "local"] && rl.first?.use == "9e6c92" && rl.first?.current?.name == "SG-CF" && rl.first?.waiting == true
           && rl.first?.hops == [HostRelay.Hop(id: "2890d7", name: "HK-A"),
@@ -522,6 +530,7 @@ if let st = v["status"] as? [String: Any] {
     check(lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view"
           && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview
           && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != nil && lean?.sessionLimits == s?.sessionLimits
+          && lean?.reviewer != nil && lean?.reviewer == s?.reviewer
           && lean?.relays.count == 2 && lean?.relays == s?.relays,
           "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
@@ -796,6 +805,9 @@ check(mp(.sessionLimit(key: "max", value: 5)) == #"{"v":1,"op":"session_limit","
       && mp(.sessionLimit(key: "max", value: -1)) == nil && mp(.sessionLimit(key: "max", value: 1000)) == nil
       && mp(.sessionLimit(key: "smooth", value: 1)) == nil && mp(.sessionLimit(key: "", value: 1)) == nil,
       "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）")
+check(mp(.reviewer(account: macc)) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677"}"#
+      && mp(.reviewer(account: nil)) == #"{"v":1,"op":"reviewer","on":false}"# && mp(.reviewer(account: "")) == nil && mp(.reviewer(account: "x")) == nil,
+      "MANAGE：换并行评审的账号、关掉（编号不对的不发，不当成关掉）")
 // 代理中转（Relay.swift；辅助程序 ops.rs 的 Op::Relay）
 check(mp(.relayUse(place: .router, relay: "9e6c92")) == #"{"v":1,"op":"relay","w":"router","n":"9e6c92"}"#
       && mp(.relayUse(place: .local, relay: HostRelay.direct)) == #"{"v":1,"op":"relay","w":"local","n":"direct"}"#

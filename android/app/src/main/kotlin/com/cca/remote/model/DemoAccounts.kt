@@ -73,6 +73,7 @@ object DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
+            doc["reviewer"] = tweaks.reviewerDoc(pid, accounts)
             doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
@@ -712,6 +713,9 @@ class DemoTweaks {
     /** 会话限制（电脑|项 → 数；没改过的是 cca 默认的） */
     val sessionLimits = HashMap<String, Int>()
 
+    /** 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的） */
+    val reviewer = HashMap<String, String>()
+
     /** 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的） */
     val route = HashMap<String, Map<String, List<String>>>()
 
@@ -764,6 +768,13 @@ class DemoTweaks {
             "default" to 60, "min" to 1, "max" to 99, "choices" to (30..95 step 5).toList(),
             "tools" to AccountShelf.knownTools.associateWith { fpThreshold[pid + "|" + it] ?: 60 },
         )
+
+    /** 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of） */
+    fun reviewerDoc(pid: String, accounts: List<Map<String, Any?>>): Map<String, Any?> {
+        val id = reviewer[pid] ?: return mapOf("on" to false)
+        val tool = accounts.firstOrNull { it["id"] == id }?.get("tool") ?: return mapOf("on" to false)
+        return mapOf("on" to true, "tool" to tool, "id" to id)
+    }
 
     /** 那台电脑上官方账号的会话限制（宿主的 session_limits，同 cca 的 config.session_limits），演示里改过的照改过的 */
     fun limitsDoc(pid: String): Map<String, Any?> {

@@ -16,6 +16,7 @@ import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
@@ -202,6 +203,20 @@ internal fun statusChecks(v: Map<String, Any?>) {
             HostSessionLimits.fromJson(mapOf("gap" to mapOf("value" to -2L, "default" to 3L, "max" to 60L, "window" to 0L)))?.items?.get("gap") ==
             HostSessionLimits.Item(0, 3, 60, emptyList()),
         "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；最大的不超过 999，负数照 0，窗口不是正数的不要",
+    )
+    check(
+        s?.reviewer == HostReviewer.Account("codex", "0011223344556677") && s?.reviewer?.accountID == "0011223344556677",
+        "并行评审请哪个账号：${s?.reviewer}",
+    )
+    check(
+        HostReviewer.fromJson(mapOf("on" to false)) == HostReviewer.Off &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "agy", "hidden" to true)) == HostReviewer.Hidden("agy") &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "codex", "gone" to true)) == HostReviewer.Gone("codex") && HostReviewer.Off.accountID == null &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "codex", "id" to "x")) == HostReviewer.Hidden("codex") &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "claude", "id" to "0011223344556677")) == null &&
+            HostReviewer.fromJson(mapOf("on" to true)) == null && HostReviewer.fromJson(emptyMap<String, Any?>()) == null &&
+            HostReviewer.fromJson("x") == null && HostReviewer.fromJson(null) == null,
+        "并行评审：关着、看不到的账号、不在了的账号各说各的，编号不像样的当看不到；说不出是哪种工具的、不是对象的不认（旧版的宿主不给：菜单里没有这一项）",
     )
     val rl = s?.relays ?: emptyList()
     check(
@@ -506,6 +521,7 @@ internal fun statusChecks(v: Map<String, Any?>) {
             lean?.remoteOn == true && lean?.allow == "view" &&
             lean?.problems?.size == 5 && lean?.costLine == true && lean?.costReview != null && lean?.costReview == s?.costReview &&
             lean?.fpThreshold != null && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != null && lean?.sessionLimits == s?.sessionLimits &&
+            lean?.reviewer != null && lean?.reviewer == s?.reviewer &&
             lean?.relays?.size == 2 && lean?.relays == s?.relays,
         "放不下时那台电脑那几样照样带着",
     )

@@ -845,7 +845,7 @@ pub fn work_dirs() -> std::io::Result<(String, String)> {
 }
 
 /// 这一版 codex 认哪些功能（`codex features list` 每一行的第一个词；问不出来是空的：不加 --disable）
-fn codex_features(bin: &str, cwd: &str) -> Vec<String> {
+pub fn codex_features(bin: &str, cwd: &str) -> Vec<String> {
     use crate::py::proc::{Cmd, In, Out};
     match Cmd::new([bin, "features", "list"]).stdin(In::Null).stdout(Out::Capture).stderr(Out::Null).cwd(cwd).timeout(30.0).run() {
         Ok(d) if d.rc == 0 => d.out().lines().filter_map(|l| l.split_whitespace().next()).map(str::to_string).collect(),

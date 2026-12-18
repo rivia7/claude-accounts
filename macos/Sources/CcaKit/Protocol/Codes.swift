@@ -351,6 +351,8 @@ struct ResultCode: KnownValues {
     static let fpThreshold = ResultCode(rawValue: "fp_threshold")
     /// `cca session-limits 项 数`（cca 4.0.22 起）：改好了官方账号的会话限制（本来就是它时也是它；PROTOCOL 2.2）。
     static let sessionLimits = ResultCode(rawValue: "session_limits")
+    /// `cca reviewer 工具:账号|off`：换好了并行评审的账号、关掉了（本来就是这样时也是它；PROTOCOL 2.2）。
+    static let reviewer = ResultCode(rawValue: "reviewer")
     /// `cca relay use|speedtest|ip`：换好了中转、优选 IP，内核已经照它连（内核没在运行时是记下了，起来就照它；PROTOCOL 2.5）。
     static let relay = ResultCode(rawValue: "relay")
     /// `cca [codex|agy] tz KEY on|off`（cca 3.9.3 起）：这个账号的「时区跟出口」改好了（本来就是这样时也是它）；之后打开的浏览器和 App 才照它
@@ -373,7 +375,7 @@ struct ResultCode: KnownValues {
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .teamActivated, .teamBrowserProfile,
                                          .aliasReset, .teamDropped, .costHook, .costLine,
-                                         .costReview, .fpThreshold, .sessionLimits, .relay, .edition, .exitTz, .swarmUpdated,
+                                         .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel]
 }
 

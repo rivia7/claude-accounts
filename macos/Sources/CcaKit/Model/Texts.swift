@@ -909,6 +909,17 @@ enum Texts {
 
     static let sessionLimitsCaption = "Claude、ChatGPT、Gemini 的官方账号启动 Claude Code、Codex、Antigravity 的会话时照这几项限制（远程启动的、多账号协作的队员也算），第三方 API 账号不限：同时运行的会话满了就不让再开，启动得太勤时自动等几秒，要等得久就提示稍后再试。改了以后启动的会话照新的算，已经开着的不受影响。"
 
+    /// 设置里「并行评审」的选项（`config.reviewer`）：哪种账号、叫什么；没登录的注明（选了也评不了）
+    static func reviewerChoice(_ a: Account) -> String {
+        "\(product(a.tool)) · \(a.displayName)" + (a.login == .loggedOut ? "（未登录）" : "")
+    }
+
+    /// 选着的账号不在账号列表里了（删掉了）
+    static func reviewerGone(_ tool: ToolID) -> String { "\(product(tool)) 的账号（已不在列表中）" }
+
+    static let reviewerCaption = "Claude Code 的会话每做完一轮，就请这个 ChatGPT 或 Gemini 账号把这一轮看一遍（只读，不改文件）：有问题的在会话里说出来，再随下一次请求带给 Claude。每一轮的对话会发给这个账号的服务商，用这个账号的额度。选了以后新启动的会话才有；换账号、关闭对开着的会话也生效。"
+    static let reviewerNeedsAccount = "Claude Code 的会话每做完一轮，可以请一个 ChatGPT 或 Gemini 账号把这一轮看一遍。先添加一个 ChatGPT 或 Gemini 账号。"
+
     static let fingerprintThresholdCaption = "模型检测时，回答像要的模型的比例不到阈值算疑似降智（最像的是同一家更高的系列时说和要的不一样）。每种模型一个，默认 60%；改了以后已有的结果也照新的阈值说，不用重新检测。"
 
     // MARK: 代理中转（`config.relay`，分流页的「代理中转」；手机上的说法和这里一样）

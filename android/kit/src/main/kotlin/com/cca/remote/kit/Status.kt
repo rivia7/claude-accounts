@@ -952,6 +952,8 @@ data class HostStatus(
      * （不放这一项）
      */
     val sessionLimits: HostSessionLimits? = null,
+    /** 那台电脑的并行评审请哪个账号（PROTOCOL 2.2 的 config.reviewer）：远程管理的菜单里换它；旧版的宿主不给是 null（不放这一项） */
+    val reviewer: HostReviewer? = null,
     /**
      * 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.kt）；Team 没定中转、
      * 旧版的宿主不给是空的
@@ -1011,6 +1013,7 @@ data class HostStatus(
                 costReview = HostCostReview.fromJson(j["cost_review"]),
                 fpThreshold = HostFpThreshold.fromJson(j["fp_threshold"]),
                 sessionLimits = HostSessionLimits.fromJson(j["session_limits"]),
+                reviewer = HostReviewer.fromJson(j["reviewer"]),
                 relays = HostRelay.list(j["relay"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
@@ -1114,6 +1117,46 @@ data class HostSessionLimits(
                 Item.fromJson(d[k])?.let { items[k] = it }
             }
             return if (items.isEmpty()) null else HostSessionLimits(items)
+        }
+    }
+}
+
+/**
+ * 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of，同 PROTOCOL 2.2 的 config.reviewer）：Claude Code 的会话每做完一轮，请
+ * 那个 ChatGPT 或 Gemini 账号在旁边看一遍。远程管理的菜单里换它（ManageOp.Reviewer）
+ */
+sealed class HostReviewer {
+    /** 关着 */
+    data object Off : HostReviewer()
+
+    /** 这台手机看得到的账号：哪种工具、账号的编号（AccountStatus.id） */
+    data class Account(val tool: String, val id: String) : HostReviewer()
+
+    /** 这台手机看不到的账号（别的 Team 给的、那台电脑自己的）：只说有这回事 */
+    data class Hidden(val tool: String) : HostReviewer()
+
+    /** 选的账号不在那台电脑的账号表里了 */
+    data class Gone(val tool: String) : HostReviewer()
+
+    /** 选着的那个账号的编号：关着、看不到、不在了的是 null */
+    val accountID: String? get() = (this as? Account)?.id
+
+    companion object {
+        /** 能当评审的工具（Claude Code 是被评审的） */
+        val tools = listOf("codex", "agy")
+
+        /** 不是对象的、没说开没开的、开着却说不出是哪种工具的是 null（菜单里不放这一项）；编号不像样的当看不到 */
+        fun fromJson(json: Any?): HostReviewer? {
+            val d = jsonObject(json) ?: return null
+            val on = jsonBool(d["on"]) ?: return null
+            if (!on) return Off
+            val tool = (d["tool"] as? String)?.takeIf { it in tools } ?: return null
+            val id = d["id"] as? String
+            return when {
+                jsonBool(d["gone"]) == true -> Gone(tool)
+                id != null && lowerHex(id, 16) -> Account(tool, id)
+                else -> Hidden(tool)
+            }
         }
     }
 }

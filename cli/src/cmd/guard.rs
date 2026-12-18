@@ -444,6 +444,38 @@ pub fn codex_guard_args(key: &str, user: &[String]) -> (Vec<String>, Option<Stri
     }
 }
 
+/// 并行评审的那个 Codex（review.rs）用的：内置的 :read-only，~/.cca 里的登录凭证照样挡住。写不了的不放行（Err 是原因）
+pub fn codex_read_only(key: &str) -> Result<Vec<String>, String> {
+    if !codex_probe(&env_or_empty("CCA_BIN")).get("perm").is_some_and(|v| v.truthy()) {
+        return Err("这一版 Codex 不支持权限配置，没法只让它读：先 cca codex update".into());
+    }
+    let root = path::realpath(&CCA_HOME);
+    if root.contains(GLOB_CHARS) {
+        return Err(format!("~/.cca 的路径里有通配符（{root}）"));
+    }
+    let cfg = codex_config(&cdir(key), None).ok_or("Codex 的 config.toml 读不了")?;
+    if cfg.dict("permissions").is_some_and(|p| p.has(CODEX_PROFILE)) {
+        return Err(format!("Codex 的配置里已经有一份叫 {CODEX_PROFILE} 的权限配置（[permissions.{CODEX_PROFILE}]）"));
+    }
+    Ok(codex_profile_args(&root, &Base::Extend(":read-only".into()), cfg!(target_os = "linux"), false))
+}
+
+/// Codex 的配置里 MCP 服务的名字（评审时都关掉：它们不归沙箱管）
+pub fn codex_mcp_servers(key: &str) -> Result<Vec<String>, String> {
+    let cfg = codex_config(&cdir(key), None).ok_or("Codex 的 config.toml 读不了")?;
+    Ok(cfg.dict("mcp_servers").unwrap_or_default().keys().iter().map(|k| k.to_string()).collect())
+}
+
+/// 这一次把这个文件夹（和它所在的仓库）当成没信任的：它自己的 .codex 配置（MCP 服务、钩子这些）Codex 不读
+pub fn untrusted_arg(dir: &str) -> String {
+    let mut dirs = vec![dir.to_string(), path::realpath(dir)];
+    dirs.extend(git_main_root(dir));
+    dirs.sort();
+    dirs.dedup();
+    let each: Vec<String> = dirs.iter().map(|d| format!("{}={{trust_level=\"untrusted\"}}", toml_str(d))).collect();
+    format!("projects={{{}}}", each.join(", "))
+}
+
 // --- Antigravity -------------------------------------------------------------------------------------------------------
 
 /// CCA_DIR_PRIVATE 照这台机器上现在有的展开成具体的路径（agy 的规则里文件、目录写全路径，目录连同里面的都算，通配符只有整条
@@ -476,6 +508,19 @@ fn private_paths(root: &str) -> Vec<String> {
 /// read_file(路径)（agy 1.5.18 的规则，Deny 在哪种模式下都算数；挡读也就挡了写）。Err 是不加的原因
 pub fn agy_permissions(user: Option<V>) -> Result<Dict, String> {
     agy_permissions_in(&path::realpath(&CCA_HOME), user)
+}
+
+/// 并行评审的那个 agy（review.rs）用的：写文件、跑命令、MCP、打开网页都不许（不许的不问，直接告诉它不行），用户自己不许的、~/.cca 里的
+/// 登录凭证照样不许读
+pub fn agy_read_only(user: Option<V>) -> Result<Dict, String> {
+    let mine = user.and_then(|u| u.as_dict()).and_then(|d| d.get("deny"));
+    let perms = agy_permissions(mine.map(|d| V::Dict(crate::dict! { "deny" => d })))?;
+    let deny = perms.list("deny").unwrap_or_default();
+    for kind in ["write_file", "edit_file", "command", "mcp", "read_url", "execute_url"] {
+        deny.push(format!("{kind}(*)"));
+    }
+    perms.set("deny", deny);
+    Ok(perms)
 }
 
 fn agy_permissions_in(root: &str, user: Option<V>) -> Result<Dict, String> {
@@ -775,6 +820,7 @@ mod tests {
             "core/config.yaml",
             "secrets/**",
             "swarm/**",
+            "review/**",
             "agy/**",
             "codex/accounts/*/browser-backups/**",
         ]);

@@ -1,0 +1,702 @@
+//! 并行评审（docs/dev/review.md）在辅助程序里的那一半，当黑盒测：cca reviewer（`reviewer`）、会话启动前的 review-open（放 mod、核对
+//! Claude Code 加载得了、起接收进程）、review-serve（收 mod 交来的对话、请评审的那个进程看、把意见交回去、跟着谁收场）、给评审的 agy 的
+//! 数据目录（`launch-args`）。mod 由 `cca-test review-mod` 扮演，评审的那个进程由 `cca-test fake-reviewer`（CCA_SELF 指着它）扮演：怎么说照给它
+//! 看的记录里写的（SAY{…}、FAIL{…}、HOLD……，见 tests/tool/fake/reviewer.rs）；Claude Code 是一个假的 claude（只认 plugin validate）。
+//!
+//! 经真的 cca 起评审的进程（限制加没加上、会话的环境）在回归 10f5；真的 Claude Code、Codex、agy 对着假的 API 对过的做法见
+//! docs/dev/review.md「测试」。CCA_HOME 放在 /tmp 下：mod 连接收进程用 socket 的完整路径，得短于 sun_path，运行器给的临时目录太长。
+
+use kit::check::assert_has;
+use kit::harness::{self, repo, tool, Ctx, Module};
+use kit::json::{self, Value};
+use kit::proc::{Child, Cmd, Stdio};
+use kit::sandbox::{self, ident, ran, Sandbox};
+use kit::{case, fsx, list, obj};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+pub const MODULE: Module = Module {
+    name: "review",
+    src: include_str!("review.rs"),
+    default: true,
+    tests: &[
+        case!(the_setting),
+        case!(opened_and_checked),
+        case!(a_turn_is_reviewed),
+        case!(turns_while_it_reads_are_put_together),
+        case!(failures_say_why_and_the_next_turn_tries_again),
+        case!(agy_reviews_from_an_empty_folder),
+        case!(agy_gets_its_own_settings),
+        case!(switched_off_cleared),
+        case!(idle_and_lost_reviewers_start_over),
+        case!(who_may_write_and_who_it_follows),
+    ],
+};
+
+/// 等一样东西最多等多久（等得到的话一下就到了：只在出毛病时碰得到）
+const T: Duration = Duration::from_secs(20);
+
+const A: &str = "甲(a@example.com)";
+const B: &str = "乙(b@example.com)";
+const C: &str = "丙(c@example.com)";
+
+struct Fx {
+    sb: Sandbox,
+    /// CCA_HOME
+    home: PathBuf,
+    /// 会话的文件夹
+    work: PathBuf,
+    claude: PathBuf,
+}
+
+/// 假的 claude：只认 plugin validate，记下每次的参数、HOME、有没有 ANTHROPIC_API_KEY；旁边的 claude-mode 里写 fail、partial 换成没通过、
+/// 少了钩子的回答。pad 不一样，程序文件的大小就不一样（cca 按它认是不是换了版本）
+fn fake_claude(fx: &Fx, pad: &str) {
+    let home = fx.sb.home.display();
+    fsx::write_script(
+        &fx.claude,
+        &format!(
+            r#"#!/bin/sh
+# {pad}
+printf 'args=%s|home=%s|key=%s\n' "$*" "$HOME" "${{ANTHROPIC_API_KEY-unset}}" >> '{home}/claude.log'
+[ "$1 $2" = "plugin validate" ] && [ -f "$3/hooks/register.tsx" ] || exit 9
+case "$(cat '{home}/claude-mode' 2>/dev/null)" in
+fail) echo 'boom'; exit 1 ;;
+partial) echo '  ❯ ./register.tsx hooks: session.start, prompt.submit'; exit 0 ;;
+esac
+printf 'Validating hooks: %s/hooks/hooks.json\n\n  ❯ ./register.tsx hooks: session.start, prompt.submit, session.compact,\n      turn.complete, session.end, ui.render{{component=AbovePrompt}}\n' "$3"
+"#
+        ),
+    );
+}
+
+impl Fx {
+    fn new(t: &mut Ctx) -> Fx {
+        let mut sb = Sandbox::new(t, "cca-review-");
+        let home = sandbox::mkdtemp(Path::new("/tmp"), "cca-rv-");
+        let d = home.clone();
+        t.defer(move || {
+            if !fsx::keep() {
+                fsx::remove_tree(&d)
+            }
+        });
+        std::fs::create_dir(sb.bin()).unwrap();
+        let work = sb.home.join("项目");
+        std::fs::create_dir(&work).unwrap();
+        fsx::write(home.join("config.json"), "{}");
+        fsx::write_json(home.join("accounts.json"), &obj! { A => "US-A" });
+        fsx::write_json(home.join("codex.json"), &obj! { B => "US-A" });
+        fsx::write_json(home.join("agy.json"), &obj! { C => "US-A" });
+        // 评审的那个进程：cca-test fake-reviewer 顶替 cca 和工具两样
+        let me = sb.bin().join("cca");
+        fsx::write_script(&me, &format!("#!/bin/sh\nexec '{}' fake-reviewer \"$0\" \"$@\"\n", tool().display()));
+        let path = format!("{}:/usr/bin:/bin", sb.bin().display());
+        sb.set_env("CCA_HOME", &home).set_env("CCA_TOOL", "claude").set_env("PATH", path).set_env("LANG", "en_US.UTF-8");
+        sb.set_env("CCA_SELF", &me).set_env("CCA_HELPER", harness::helper()).set_env("CCA_KEYSTORE", "file");
+        // 会话的环境里才有、不该到评审的那个进程、核对的那个 claude 手里的
+        sb.set_env("SESSION_ONLY", "1").set_env("ANTHROPIC_API_KEY", "sk-not-for-others");
+        let claude = sb.bin().join("claude");
+        let fx = Fx { sb, home, work, claude };
+        fake_claude(&fx, "");
+        fx
+    }
+
+    fn run(&self, args: &[&str]) -> sandbox::Ran {
+        ran(self.sb.helper(args).cwd(&self.work).timeout(Duration::from_secs(60)))
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let r = self.run(args);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{args:?}：{}", r.out);
+        r.out
+    }
+
+    /// 选评审的账号（cca reviewer 那一句）
+    fn pick(&self, what: &str) -> String {
+        self.ok(&["reviewer", what])
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.home.join("review")
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = match std::fs::read_dir(self.dir()) {
+            Ok(d) => d.map(|x| x.unwrap().file_name().to_string_lossy().into_owned()).collect(),
+            Err(_) => Vec::new(),
+        };
+        v.sort();
+        v
+    }
+
+    /// 会话启动前：(REVIEW_MOD, REVIEW_SOCK, REVIEW_NOTE)
+    fn open(&self, launcher: i32, user: &[&str]) -> (String, String, String) {
+        let (claude, pid) = (self.claude.display().to_string(), launcher.to_string());
+        let mut args = vec!["review-open", &claude, &pid, A, "甲", "--"];
+        args.extend(user);
+        let v = sandbox::shell_vars(&self.ok(&args));
+        (v["REVIEW_MOD"].clone(), v["REVIEW_SOCK"].clone(), v["REVIEW_NOTE"].clone())
+    }
+
+    /// 开一个会话：mod 说过 hello
+    fn session(&self) -> Session {
+        let launcher = Cmd::new("/bin/sleep").arg("600").spawn().unwrap();
+        let (dir, sock, note) = self.open(launcher.pid(), &[]);
+        assert_eq!(note, "");
+        let id = Path::new(&dir).file_name().unwrap().to_str().unwrap().strip_suffix(".mod").unwrap().to_string();
+        let m = Mod::new(&sock);
+        let mut s = Session { id, dir: dir.into(), sock, launcher, m };
+        assert_eq!(s.m.ev(r#"{"v":1,"op":"hello"}"#), obj! { "busy" => false, "say" => "" });
+        s
+    }
+
+    fn meta(&self, s: &Session) -> Value {
+        fsx::read_json(self.dir().join(format!("{}.json", s.id)))
+    }
+
+    /// 这个会话的接收进程收场、收拾完了（说明是最后删的）
+    fn gone(&self, s: &Session) {
+        fsx::wait_for("接收进程收场", T, || !self.dir().join(format!("{}.json", s.id)).exists());
+        assert!(!self.names().iter().any(|n| n.starts_with(&s.id)), "{:?}", self.names());
+        assert!(!Path::new(&s.sock).exists());
+    }
+
+    /// 评审的那一头记下的（op 是这个的）
+    fn heard(&self, op: &str) -> Vec<Value> {
+        let log = fsx::try_read_text(self.sb.home.join("review.log")).unwrap_or_default();
+        log.lines().map(parse).filter(|v| v["op"].str() == op).collect()
+    }
+
+    /// 第 n 次给它看的（从 1 起）
+    fn shown(&self, n: usize) -> String {
+        fsx::wait_for("给评审看", T, || self.heard("turn").get(n - 1).map(|v| v["text"].str().to_string()))
+    }
+
+    /// 旁边放一个开关（评审的那一头认的），里面是 text
+    fn flag(&self, name: &str, text: &str) -> PathBuf {
+        let p = self.sb.home.join(name);
+        fsx::write(&p, text);
+        p
+    }
+}
+
+struct Session {
+    id: String,
+    dir: PathBuf,
+    sock: String,
+    launcher: Child,
+    m: Mod,
+}
+
+fn parse(s: &str) -> Value {
+    json::parse(s).unwrap_or_else(|e| panic!("不是 JSON：{s}（{e:?}）"))
+}
+
+/// 扮演 mod：一个进程（接收进程只认头一个发来的）
+struct Mod {
+    child: Child,
+    /// POST /ev 的回话、GET /next 的回话
+    ev: mpsc::Receiver<String>,
+    next: mpsc::Receiver<String>,
+}
+
+impl Mod {
+    fn new(sock: &str) -> Mod {
+        let mut c = Cmd::new(tool());
+        c.args(["review-mod", sock]).stdin(Stdio::Piped).stdout(Stdio::Piped);
+        let mut child = c.spawn().unwrap();
+        let out = child.stdout.take().expect("stdout 是管道");
+        let ((a, ev), (b, next)) = (mpsc::channel(), mpsc::channel());
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines() {
+                let Ok(l) = l else { break };
+                let _ = match l.split_once(' ') {
+                    Some(("next", v)) => b.send(v.to_string()),
+                    Some((_, v)) => a.send(v.to_string()),
+                    None => Ok(()),
+                };
+            }
+        });
+        Mod { child, ev, next }
+    }
+
+    fn line(&mut self, l: &str) {
+        let w = self.child.stdin.as_mut().expect("stdin 是管道");
+        writeln!(w, "{l}").and_then(|()| w.flush()).unwrap();
+    }
+
+    /// 交一批，给出回的「状态码 内容」
+    fn post(&mut self, body: &str) -> String {
+        self.line(body);
+        self.ev.recv_timeout(T).expect("POST 的回话")
+    }
+
+    fn ev(&mut self, body: &str) -> Value {
+        parse(self.post(body).strip_prefix("200 ").expect("收下了"))
+    }
+
+    /// 一轮做完了，连同新的行
+    fn turn(&mut self, rows: &[Value]) -> Value {
+        self.ev(&obj! { "v" => 1, "op" => "turn", "rows" => Value::List(rows.to_vec()) }.compact())
+    }
+
+    /// 等一次结果
+    fn next(&mut self) -> Value {
+        self.line("next");
+        self.got()
+    }
+
+    fn got(&mut self) -> Value {
+        let l = self.next.recv_timeout(T).expect("GET /next 的回话");
+        parse(l.strip_prefix("200 ").unwrap_or_else(|| panic!("{l}")))
+    }
+
+    /// Claude Code 退出了（收走以前它是僵尸，接收进程看它还在）
+    fn close(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn row(u: u32, who: &str, text: &str) -> Value {
+    obj! { "u" => u.to_string(), "r" => who, "t" => text }
+}
+
+/// 一轮：用户说的、Claude 说的
+fn round(n: u32, said: &str) -> [Value; 2] {
+    [row(2 * n, "user", said), row(2 * n + 1, "assistant", &format!("做完了{n}"))]
+}
+
+fn part(rounds: &[(u32, &str)]) -> String {
+    let rows: String = rounds.iter().map(|(n, s)| format!("【用户】\n{s}\n\n【Claude】\n做完了{n}\n\n")).collect();
+    format!("这一轮的记录：\n<record>\n{rows}</record>")
+}
+
+/// 意见只有一条：它说的
+fn finding(d: &Value) -> &str {
+    let items = d["items"].list();
+    assert_eq!(items.len(), 1, "{d:?}");
+    assert_eq!(items[0]["kind"].str(), "finding", "{d:?}");
+    items[0]["text"].str()
+}
+
+fn the_setting(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let saved = || fsx::read_json(fx.home.join("config.json")).get("reviewer").cloned();
+    let id = |e: &str| ident(e);
+    assert!(fx.ok(&["reviewer"]).starts_with("并行评审：关着\n"));
+    let doc = parse(&fx.ok(&["reviewer", "--json"]));
+    assert_has(&doc, obj! { "kind" => "reviewer", "sessions" => list![] }, "没选");
+    assert_eq!(doc["reviewer"], obj! { "tool" => Value::Null, "id" => Value::Null, "key" => Value::Null, "name" => Value::Null });
+    // 只写工具：上次用的，没有就是账号表头一个；说清楚发给谁
+    let said = fx.pick("codex");
+    assert!(said.contains("请 ChatGPT（乙）评审") && said.contains("发给 OpenAI"), "{said}");
+    assert_eq!(saved(), Some(Value::from(format!("codex:{}", id("b@example.com")))));
+    let doc = parse(&fx.ok(&["reviewer", "--json"]));
+    assert_has(&doc["reviewer"], obj! { "tool" => "codex", "id" => id("b@example.com"), "key" => B, "name" => "乙" }, "选了");
+    assert!(fx.pick("codex:乙").starts_with("本来就是：ChatGPT（乙）"));
+    assert!(fx.pick("agy:c@example.com").contains("发给 Google"));
+    assert_eq!(saved(), Some(Value::from(format!("agy:{}", id("c@example.com")))));
+    // 第三方 API 账号：发给它的接口；上次用的优先
+    let api = obj! { "id" => "gw", "base_url" => "https://gw.example.com/v1" };
+    fsx::write_json(fx.home.join("codex.json"), &obj! { B => "US-A", "网关(gw@example.com)" => api });
+    let c = obj! { "codex" => obj! { "last" => "网关(gw@example.com)" } };
+    fsx::write_json(fx.home.join("config.json"), &c);
+    let said = fx.pick("codex");
+    assert!(said.contains("请 ChatGPT（网关）评审") && said.contains("发给 gw.example.com"), "{said}");
+    // 不认得的、没有这个账号、还没有账号：什么都不改
+    for bad in ["claude", "gemini:x", "on"] {
+        let r = fx.run(&["reviewer", bad]);
+        assert!(r.code == 3 && r.out.starts_with("用法："), "{bad}：{r:?}");
+    }
+    let r = fx.run(&["reviewer", "codex:没有"]);
+    assert!(r.code != 0 && !r.err.is_empty(), "{r:?}");
+    fsx::write_json(fx.home.join("agy.json"), &obj! {});
+    let r = fx.run(&["reviewer", "agy"]);
+    assert!(r.code == 3 && r.out.contains("还没有 Gemini 账号"), "{r:?}");
+    assert_eq!(saved(), Some(Value::from(format!("codex:{}", id("gw@example.com")))));
+    // 选的账号从账号表里删掉了
+    fsx::write_json(fx.home.join("codex.json"), &obj! { B => "US-A" });
+    assert!(fx.ok(&["reviewer"]).contains("ChatGPT 的那个账号不在账号表里了"));
+    let doc = parse(&fx.ok(&["reviewer", "--json"]));
+    assert_has(&doc["reviewer"], obj! { "tool" => "codex", "key" => Value::Null, "name" => Value::Null }, "不在了");
+    assert!(fx.pick("off").contains("关掉了"));
+    assert_eq!(saved(), None);
+    assert!(fx.pick("off").starts_with("本来就是：关着"));
+}
+
+fn opened_and_checked(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let none = (String::new(), String::new(), String::new());
+    let mut l = Cmd::new("/bin/sleep").arg("600").spawn().unwrap();
+    // 没选评审的账号、不是交互的会话：什么都不做
+    assert_eq!(fx.open(l.pid(), &[]), none);
+    fx.pick("codex");
+    for user in [&["-p", "x"][..], &["mcp", "list"], &["--version"]] {
+        assert_eq!(fx.open(l.pid(), user), none, "{user:?}");
+    }
+    assert!(!fx.dir().exists());
+    let mut s = fx.session();
+    let d = fx.dir();
+    assert!(s.id.len() == 8 && s.id.bytes().all(|b| b.is_ascii_hexdigit()), "{}", s.id);
+    assert_eq!((&s.dir, &s.sock), (&d.join(format!("{}.mod", s.id)), &d.join(format!("{}.sock", s.id)).display().to_string()));
+    // 只给自己：目录 700，socket、说明、mod 的文件 600
+    for (p, mode) in [(&d, 0o700), (&s.dir, 0o700), (&PathBuf::from(&s.sock), 0o600), (&d.join(format!("{}.json", s.id)), 0o600)] {
+        assert_eq!(fsx::mode(p) & 0o777, mode, "{}", p.display());
+    }
+    for rel in [".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.tsx"] {
+        let p = s.dir.join(rel);
+        assert_eq!(fsx::read_text(&p), fsx::read_text(repo().join("cli/src/cmd/review/plugin").join(rel)), "{rel}");
+        assert_eq!(fsx::mode(&p) & 0o777, 0o600, "{rel}");
+    }
+    let work = fx.work.canonicalize().unwrap().display().to_string();
+    let m = fx.meta(&s);
+    assert_has(&m, obj! { "id" => s.id.as_str(), "key" => A, "name" => "甲", "state" => "idle", "rounds" => 0 }, "说明");
+    assert_eq!(std::fs::canonicalize(m["cwd"].str()).unwrap().display().to_string(), work);
+    // 核对：临时的家目录，会话的凭证不带；同一个 Claude Code、同一份 mod 只核对一次
+    let calls = || fsx::read_text(fx.sb.home.join("claude.log")).lines().map(String::from).collect::<Vec<_>>();
+    assert_eq!(calls().len(), 1);
+    let want = format!("args=plugin validate {}|home={}/.check-", s.dir.display(), d.display());
+    assert!(calls()[0].starts_with(&want) && calls()[0].ends_with("|key=unset"), "{:?}", calls());
+    let mut s2 = fx.session();
+    assert_eq!(calls().len(), 1);
+    assert_ne!(s2.id, s.id);
+    let doc = parse(&fx.ok(&["reviewer", "--json"]));
+    let ids: Vec<&str> = doc["sessions"].list().iter().map(|x| x["id"].str()).collect();
+    assert_eq!(ids, [s.id.as_str(), s2.id.as_str()]);
+    // 换了一个加载不了的 Claude Code、选的账号不在了：说一句，这个会话的一点都不留下，会话照常启动
+    let before = fx.names();
+    for (mode, why) in [("fail", "加载不了 cca 的 mod"), ("partial", "session.compact、turn.complete、session.end、ui.render")]
+    {
+        fx.flag("claude-mode", mode);
+        fake_claude(&fx, mode);
+        let (dir, sock, note) = fx.open(l.pid(), &[]);
+        assert!(dir.is_empty() && sock.is_empty() && note.starts_with("这个会话没有并行评审：") && note.contains(why), "{note}");
+    }
+    fsx::write_json(fx.home.join("codex.json"), &obj! {});
+    let (dir, _, note) = fx.open(l.pid(), &[]);
+    assert!(dir.is_empty() && note.contains("不在账号表里了"), "{note}");
+    assert_eq!(fx.names(), before);
+    // 结束了收拾干净，核对的结果留着
+    s.m.close();
+    s2.m.close();
+    fx.gone(&s);
+    fx.gone(&s2);
+    assert_eq!(fx.names(), ["checked.json"]);
+    l.stop().unwrap();
+}
+
+fn a_turn_is_reviewed(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+    let d = s.m.turn(&[
+        row(1, "user", "早先的问题"),
+        row(2, "assistant", "早先的回答"),
+        row(3, "user", "改 a.txt SAY{a.txt:1 写错了}"),
+        obj! { "u" => "4", "r" => "assistant", "t" => "好", "use" => list![obj! { "id" => "t1", "n" => "Edit", "i" => list![list!["file_path", "/w/a.txt"]] }] },
+        obj! { "u" => "5", "r" => "user", "t" => "", "res" => list![obj! { "id" => "t1", "t" => "ok" }] },
+    ]);
+    assert_eq!(d, obj! { "busy" => true, "say" => "评审中（ChatGPT · 乙）…" });
+    let d = s.m.next();
+    assert_eq!(finding(&d), "a.txt:1 写错了", "只要它最后说的");
+    assert_has(&d, obj! { "busy" => false, "say" => "" }, "评完了");
+    let item = &d["items"].list()[0];
+    assert_eq!(item["title"].str(), "评审（ChatGPT · 乙），接下来会带给 Claude：");
+    assert!(item["note"].str().starts_with("cca 的并行评审：另一个模型（ChatGPT）"), "{item:?}");
+    // 评审的那个进程：照平时那样经 cca 启动，在会话的文件夹里；环境只有白名单里的，加上它是谁、cca 的事件写在哪
+    let start = &fx.heard("start")[0];
+    assert_eq!(start["args"], list!["codex", format!("@{B}"), "--", "app-server"]);
+    assert_eq!(Path::new(start["cwd"].str()).canonicalize().unwrap(), fx.work.canonicalize().unwrap());
+    let env = start["env"].obj();
+    assert_eq!(env.get("CCA_REVIEWER").map(|v| v.str()), Some(s.id.as_str()));
+    assert!(env.get("CCA_EVENTS").is_some_and(|v| v.str().ends_with(&format!("/review/{}.ev", s.id))));
+    assert!(!env.contains_key("SESSION_ONLY") && !env.contains_key("ANTHROPIC_API_KEY") && env.contains_key("CCA_HOME"));
+    let open = &fx.heard("open")[0]["params"];
+    assert!(open["approvalPolicy"].str() == "never" && open["developerInstructions"].str().contains("NO_FINDINGS"));
+    // 头一次：以前的是背景，评的是最后这一轮
+    assert_eq!(
+        fx.shown(1),
+        "在这以前的记录（了解背景用，不用评审，可能不完整）：\n<record>\n【用户】\n早先的问题\n\n【Claude】\n早先的回答\n\n</record>\n\n\
+         这一轮的记录：\n<record>\n【用户】\n改 a.txt SAY{a.txt:1 写错了}\n\n【Claude】\n好\n\n【Claude 用 Edit】\nfile_path: /w/a.txt\n\n\
+         【Edit 的结果】\nok\n\n</record>"
+    );
+    // 下一轮：同一个对话，只给新的；没有要说的
+    s.m.turn(&round(9, "再改一下"));
+    let d = s.m.next();
+    assert_has(&d["items"].list()[0], obj! { "kind" => "say", "text" => "评审（ChatGPT · 乙）：没发现问题" }, "没有要说的");
+    assert_eq!(fx.shown(2), part(&[(9, "再改一下")]));
+    let turns = fx.heard("turn");
+    assert!(turns[0]["thread"] == turns[1]["thread"] && fx.heard("start").len() == 1);
+    assert!(fx.ok(&["reviewer"]).contains("评了 2 次，提了 1 次意见"));
+    // 没有新的：不评
+    assert_eq!(s.m.turn(&[]), obj! { "busy" => false, "say" => "" });
+    // Claude Code 退出了：Codex 的对话收进归档，那个进程自己退出，文件都删掉
+    s.m.close();
+    fx.gone(&s);
+    assert_eq!(fx.heard("archive")[0]["thread"], turns[0]["thread"]);
+    assert_eq!(fx.heard("exit").len(), 1);
+    s.launcher.stop().unwrap();
+}
+
+fn turns_while_it_reads_are_put_together(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+    let hold = fx.flag("review_hold", "");
+    s.m.turn(&round(1, "甲 HOLD SAY{一}"));
+    fx.shown(1);
+    // 压缩以前先交来的（rows）不算做完了一轮
+    s.m.ev(&obj! { "v" => 1, "op" => "rows", "rows" => Value::List(vec![row(90, "user", "半截的")]) }.compact());
+    let d = s.m.turn(&round(2, "乙"));
+    assert_has(&d, obj! { "busy" => true }, "还在评头一轮");
+    s.m.turn(&round(3, "丙 SAY{二}"));
+    s.m.line("next");
+    std::fs::remove_file(hold).unwrap();
+    let d = s.m.got();
+    assert!(finding(&d) == "一" && d["busy"].bool(), "头一轮的意见先交出来，接着评后面的：{d:?}");
+    let d = s.m.next();
+    assert!(finding(&d) == "二" && !d["busy"].bool(), "{d:?}");
+    let text = fx.shown(2);
+    assert!(text.contains("半截的") && text.contains("做完了2") && text.contains("做完了3") && !text.contains("做完了1"), "{text}");
+    assert_eq!(fx.heard("turn").len(), 2);
+    s.m.close();
+    s.launcher.stop().unwrap();
+}
+
+fn failures_say_why_and_the_next_turn_tries_again(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+    s.m.turn(&round(1, "甲 FAIL{usage limit reached}"));
+    let d = s.m.next();
+    let want = obj! { "busy" => false, "say" => "评审没成（ChatGPT · 乙）：usage limit reached", "items" => list![] };
+    assert_eq!(d, want);
+    assert!(fx.ok(&["reviewer"]).contains("上一次没成：usage limit reached"));
+    // 下一轮重新起一个，没评成的那一轮一起评
+    s.m.turn(&round(2, "乙 SAY{好}"));
+    assert_eq!(finding(&s.m.next()), "好");
+    assert_eq!(fx.shown(2), part(&[(1, "甲 FAIL{usage limit reached}"), (2, "乙 SAY{好}")]));
+    assert_eq!(fx.heard("start").len(), 2);
+    // 它自己退出了；cca 没让它启动（额度、会话限制这些）：说得出为什么
+    s.m.turn(&round(3, "丙 QUIT"));
+    assert_eq!(s.m.next()["say"].str(), "评审没成（ChatGPT · 乙）：它退出了");
+    let refuse = fx.flag("review_refuse", "这个账号已经开着 10 个会话");
+    s.m.turn(&round(4, "丁"));
+    assert_eq!(s.m.next()["say"].str(), "评审没成（ChatGPT · 乙）：这个账号已经开着 10 个会话");
+    std::fs::remove_file(refuse).unwrap();
+    // 沙箱不是只读的：不让它看，它开的对话照样收进归档
+    let writable = fx.flag("review_writable", "");
+    let (turns, filed) = (fx.heard("turn").len(), fx.heard("archive").len());
+    s.m.turn(&round(5, "戊"));
+    assert_eq!(s.m.next()["say"].str(), "评审没成（ChatGPT · 乙）：Codex 没有用只读的沙箱，没让它看");
+    fsx::wait_for("收进归档", T, || fx.heard("archive").len() > filed);
+    assert_eq!(fx.heard("turn").len(), turns);
+    std::fs::remove_file(writable).unwrap();
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+fn agy_home(fx: &Fx) -> PathBuf {
+    fx.home.join("agy").join("accounts").join(ident("c@example.com")).join("gemini")
+}
+
+fn agy_reviews_from_an_empty_folder(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("agy");
+    let mut s = fx.session();
+    s.m.turn(&round(1, "甲 ASK SAY{b.txt:2 漏了}"));
+    let d = s.m.next();
+    assert_eq!(finding(&d), "b.txt:2 漏了", "用工具以前说的不算");
+    assert_eq!(d["items"].list()[0]["title"].str(), "评审（Gemini · 丙），接下来会带给 Claude：");
+    // 进程、对话都在一个空的文件夹里（不然会照项目里的 .agents 起 MCP 服务、跑钩子），规矩和项目在哪写在前面
+    let start = &fx.heard("start")[0];
+    assert_eq!(start["args"], list!["agy", format!("@{C}"), "--", "acp"]);
+    let empty = fx.dir().join(format!("{}.cwd", s.id)).canonicalize().unwrap();
+    assert_eq!(Path::new(start["cwd"].str()).canonicalize().unwrap(), empty);
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    let open = &fx.heard("open")[0]["params"];
+    assert!(Path::new(open["cwd"].str()).canonicalize().unwrap() == empty && open["mcpServers"] == list![]);
+    let text = fx.shown(1);
+    let work = fx.work.canonicalize().unwrap();
+    assert!(text.starts_with("你是评审。") && text.contains(&format!("项目的文件夹是 {}。", work.display())), "{text}");
+    // 它问能不能写文件：不行
+    assert_eq!(fx.heard("permission")[0]["answer"], obj! { "outcome" => "selected", "optionId" => "no" });
+    // 这个对话不出现在 agy 的 /resume 列表里
+    let conv = fx.heard("turn")[0]["thread"].str().to_string();
+    let mark = agy_home(&fx).join("antigravity-cli").join("annotations").join(format!("{conv}.pbtxt"));
+    assert_eq!(fsx::read_text(mark), "archived:true\n");
+    // 请求没成时 agy 说成一句话、照样算做完了：是没评成，不是意见
+    s.m.turn(&round(2, "乙 FAIL{You have exhausted your quota on this model.}"));
+    let d = s.m.next();
+    assert_eq!(d["say"].str(), "评审没成（Gemini · 丙）：You have exhausted your quota on this model.");
+    assert_eq!(d["items"], list![]);
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+fn agy_gets_its_own_settings(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let cli = agy_home(&fx).join("antigravity-cli");
+    std::fs::create_dir_all(&cli).unwrap();
+    fsx::write_mode(cli.join("antigravity-oauth-token"), "{}", 0o600);
+    fsx::write(cli.join("installation_id"), "x");
+    // 用户自己的设置：选的模型、不许读的照旧，别的（能干什么、状态栏这些）不带
+    let mine = fx.sb.home.join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(&mine).unwrap();
+    let perms = obj! { "allow" => list!["command(*)"], "deny" => list!["read_file(/private/notes)"] };
+    fsx::write_json(mine.join("settings.json"), &obj! { "model" => "gemini-x", "permissions" => perms, "statusLine" => obj! {} });
+    let args = |id: &str| {
+        let mut c = fx.sb.helper(["launch-args", C, "--", "acp"]);
+        let r = ran(c.env("CCA_TOOL", "agy").env("CCA_REVIEWER", id).cwd(&fx.work).timeout(T));
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{r:?}");
+        r.out
+    };
+    // 没有这个会话：不启动（LAUNCH_NOTE）
+    let out = args("00000000");
+    assert!(out.contains("LAUNCH_NOTE=") && out.contains("没有这个会话的评审") && !out.contains("--gemini_dir"), "{out}");
+    fx.pick("agy");
+    let mut s = fx.session();
+    let to = fx.dir().join(format!("{}.agy", s.id));
+    for _ in 0..2 {
+        // 每次启动重新放一份
+        let out = args(&s.id);
+        assert!(out.contains(&format!("--gemini_dir={}", to.display())), "{out}");
+        let data = to.join("antigravity-cli");
+        assert_eq!(std::fs::read_link(data.join("antigravity-oauth-token")).unwrap(), cli.join("antigravity-oauth-token"));
+        assert_eq!(std::fs::read_link(data.join("conversations")).unwrap(), cli.join("conversations"));
+        let set = fsx::read_json(data.join("settings.json"));
+        assert_eq!(fsx::mode(data.join("settings.json")) & 0o777, 0o600);
+        assert_eq!(set["model"].str(), "gemini-x");
+        assert!(set.get("statusLine").is_none());
+        let cwd = fx.meta(&s)["cwd"].str().to_string();
+        let real = fx.work.canonicalize().unwrap();
+        assert_eq!(set["permissions"]["allow"], list![format!("read_file({cwd})"), format!("read_file({})", real.display())]);
+        let deny: Vec<&str> = set["permissions"]["deny"].list().iter().map(|v| v.str()).collect();
+        let secrets = format!("read_file({})", fx.home.canonicalize().unwrap().join("secrets").display());
+        for want in ["write_file(*)", "edit_file(*)", "command(*)", "mcp(*)", "read_url(*)", "read_file(/private/notes)", &secrets]
+        {
+            assert!(deny.contains(&want), "{want}：{deny:?}");
+        }
+        fsx::write(data.join("leftover"), "x");
+    }
+    s.m.close();
+    fx.gone(&s);
+    assert!(cli.join("antigravity-oauth-token").exists(), "只删链接");
+    s.launcher.stop().unwrap();
+}
+
+fn switched_off_cleared(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+    s.m.turn(&round(1, "甲 SAY{头一条}"));
+    assert_eq!(finding(&s.m.next()), "头一条");
+    // 换了账号：开着的会话下一轮就照新的，从头给它看，提过的告诉它不用重复
+    fx.pick("agy");
+    assert_has(&s.m.turn(&round(2, "乙")), obj! { "say" => "评审中（Gemini · 丙）…" }, "换了");
+    s.m.next();
+    let text = fx.shown(2);
+    assert!(text.contains("<record>\n【用户】\n甲") && text.contains("你以前提过的") && text.contains("头一条"), "{text}");
+    assert!(text.ends_with(&part(&[(2, "乙")])));
+    fsx::wait_for("原来的那个退出了", T, || fx.heard("exit").len() == 1);
+    // 关掉：不评，那个进程也结束；再打开时接着评没评过的
+    fx.pick("off");
+    assert_eq!(s.m.turn(&round(3, "丙")), obj! { "busy" => false, "say" => "" });
+    fsx::wait_for("关掉了就结束它", T, || fx.heard("exit").len() == 2);
+    assert_eq!(fx.meta(&s)["state"].str(), "off");
+    fx.pick("codex");
+    s.m.turn(&round(4, "丁"));
+    s.m.next();
+    assert!(fx.shown(3).ends_with(&part(&[(3, "丙"), (4, "丁")])));
+    // /clear：正在评的不要了，以前的都不算数
+    let hold = fx.flag("review_hold", "");
+    s.m.turn(&round(5, "戊 HOLD SAY{晚了}"));
+    fx.shown(4);
+    s.m.line("next");
+    assert_eq!(s.m.ev(r#"{"v":1,"op":"clear"}"#), obj! { "busy" => false, "say" => "" });
+    assert_eq!(s.m.got()["items"], list![]);
+    std::fs::remove_file(hold).unwrap();
+    s.m.turn(&round(6, "己"));
+    let d = s.m.next();
+    assert_has(&d["items"].list()[0], obj! { "kind" => "say" }, "晚来的那条没有混进来");
+    assert_eq!(fx.shown(5), part(&[(6, "己")]), "换了对话：没有背景，也不提以前的意见");
+    // 选的账号从账号表里删掉了
+    fsx::write_json(fx.home.join("codex.json"), &obj! {});
+    let d = s.m.turn(&round(7, "庚"));
+    assert_eq!(d, obj! { "busy" => false, "say" => "评审没成：选的 ChatGPT 账号不在账号表里了" });
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+fn idle_and_lost_reviewers_start_over(t: &mut Ctx) {
+    let mut fx = Fx::new(t);
+    fx.pick("codex");
+    // 闲着的时候被结束了：下一轮重新起一个，从头给它看，不算没成
+    let mut s = fx.session();
+    s.m.turn(&round(1, "甲"));
+    s.m.next();
+    let pid = fx.heard("start")[0]["pid"].i64() as i32;
+    // SAFETY: 只是给这个进程发信号
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    s.m.turn(&round(2, "乙 SAY{在}"));
+    assert_eq!(finding(&s.m.next()), "在");
+    assert!(fx.shown(2).starts_with("在这以前的记录") && fx.heard("start").len() == 2);
+    s.m.close();
+    s.launcher.stop().unwrap();
+    fx.gone(&s);
+    // 很久没有要评的：结束它，下次再起
+    fx.sb.set_env("CCA_REVIEW_IDLE", "0.3");
+    let mut s = fx.session();
+    s.m.turn(&round(1, "甲"));
+    s.m.next();
+    fsx::wait_for("闲着的结束掉", T, || fx.heard("exit").len() == 2);
+    s.m.turn(&round(2, "乙"));
+    s.m.next();
+    assert!(fx.shown(4).starts_with("在这以前的记录") && fx.heard("start").len() == 4);
+    s.m.close();
+    fx.gone(&s);
+    // 一直不回话：等到时候就算了
+    fx.sb.set_env("CCA_REVIEW_WAIT", "1");
+    let mut s2 = fx.session();
+    s2.m.turn(&round(1, "甲 HANG"));
+    assert_eq!(s2.m.next()["say"].str(), "评审没成（ChatGPT · 乙）：等太久了");
+    s2.m.close();
+    fx.gone(&s2);
+    s.launcher.stop().unwrap();
+    s2.launcher.stop().unwrap();
+}
+
+fn who_may_write_and_who_it_follows(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+    // 只认头一个发来的进程（会话里的工具起的进程不行）
+    let mut other = Mod::new(&s.sock);
+    assert_eq!(other.post(r#"{"v":1,"op":"clear"}"#), "403 ");
+    other.close();
+    // 不是 JSON 的不理
+    assert_eq!(s.m.ev("not json"), obj! { "busy" => false, "say" => "" });
+    // mod 来过以后跟着它：启动它的 cca 不在了（终端关了、会话在宿主里接着跑）不收场
+    s.launcher.stop().unwrap();
+    s.m.turn(&round(1, "甲 HANG"));
+    fx.shown(1);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(fx.meta(&s)["state"].str(), "busy");
+    // 正在评的时候 Claude Code 退出了：评审的那个进程一起结束
+    s.m.close();
+    fx.gone(&s);
+    let pid = fx.heard("start")[0]["pid"].i64() as i32;
+    // SAFETY: 0 号信号只问在不在
+    fsx::wait_for("评审的进程结束了", T, || unsafe { libc::kill(pid, 0) } != 0);
+    // mod 一次都没来过、启动它的 cca 不在了：收场
+    let mut l = Cmd::new("/bin/sleep").arg("600").spawn().unwrap();
+    let (dir, _, _) = fx.open(l.pid(), &[]);
+    l.stop().unwrap();
+    fsx::wait_for("接收进程收场", T, || !Path::new(&dir).exists() && fx.names() == ["checked.json"]);
+}

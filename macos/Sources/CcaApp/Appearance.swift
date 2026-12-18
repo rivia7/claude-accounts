@@ -80,7 +80,7 @@ struct AppearanceMenu: View {
     }
 }
 
-/// 设置窗口（⌘,）：外观、终端、状态栏、折合金额、模型检测、会话限制、通知、cca 版本、新手引导。几节都有时比屏幕还高：窗口最高 `maxHeight`，多出来的在窗口里滚着看。
+/// 设置窗口（⌘,）：外观、终端、状态栏、折合金额、模型检测、会话限制、并行评审、通知、cca 版本、新手引导。几节都有时比屏幕还高：窗口最高 `maxHeight`，多出来的在窗口里滚着看。
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppearanceSetting.self) private var appearance
@@ -184,6 +184,28 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } header: {
                     Text("会话限制")
+                }
+            }
+            if let picked = model.reviewer {
+                let accounts = model.reviewerAccounts
+                Section {
+                    Picker("评审账号", selection: Binding(get: { model.reviewerChoice }, set: { model.setReviewer($0) })) {
+                        Text("关闭").tag(ReviewerChoice.off)
+                        ForEach(accounts.filter { $0.accountID != nil }) { a in
+                            Text(Texts.reviewerChoice(a)).tag(ReviewerChoice.account(a.tool, id: a.accountID ?? ""))
+                        }
+                        // 选着的账号不在上面这些里（删掉了、那种工具没启用）：也要有一项，不然选择栏是空的
+                        if case .account(let t, let id) = model.reviewerChoice, !accounts.contains(where: { $0.tool == t && $0.accountID == id }) {
+                            Text(picked.key == nil ? Texts.reviewerGone(t) : "\(Texts.product(t)) · \(picked.name ?? id)").tag(model.reviewerChoice)
+                        }
+                    }
+                    .disabled(model.reviewerPending != nil)
+                    Text(accounts.isEmpty && model.reviewerChoice == .off ? Texts.reviewerNeedsAccount : Texts.reviewerCaption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("并行评审")
                 }
             }
             Section {

@@ -26,11 +26,13 @@ pub mod link;
 pub mod login;
 pub mod mail;
 pub mod meter;
+pub mod mods;
 pub mod pack;
 pub mod presence;
 pub mod relay;
 pub mod remote;
 pub mod resume;
+pub mod review;
 pub mod router;
 pub mod secrets;
 pub mod session;
@@ -91,6 +93,7 @@ const MODULES: &[&[Cmd]] = &[
     shell::CMDS,
     remote::CMDS,
     swarm::CMDS,
+    review::CMDS,
     hub::CMDS,
     team::CMDS,
     pack::CMDS,

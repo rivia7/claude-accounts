@@ -5,6 +5,7 @@ import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
@@ -275,6 +276,23 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     if ((tweaks.sessionLimits[key] ?: d) == op.value) return ManageResult.Done("本来就是：" + said)
                     if (op.value == d) tweaks.sessionLimits.remove(key) else tweaks.sessionLimits[key] = op.value
                     return ManageResult.Done((if (op.value == d) "已改回默认" else "已改好") + "：" + said)
+                }
+                is ManageOp.Reviewer -> {
+                    // 和真的 cca 一样说一句（本来就是的只说「本来就是」）
+                    val before = tweaks.reviewer[peer.pid]
+                    val id = op.account
+                    if (id == null) {
+                        tweaks.reviewer.remove(peer.pid)
+                        return ManageResult.Done(if (before == null) "本来就是：关着" else "并行评审关掉了：开着的会话也不再评审")
+                    }
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == id } ?: return ManageResult.Refused("no_account", "")
+                    if (x.tool !in HostReviewer.tools) return ManageResult.Refused("unsupported", "")
+                    val who = Texts.toolName(x.tool) + "（" + x.name + "）"
+                    if (before == id) return ManageResult.Done("本来就是：" + who)
+                    tweaks.reviewer[peer.pid] = id
+                    return ManageResult.Done(
+                        "以后启动的 Claude Code 会话每做完一轮，请 " + who + "评审：每一轮的对话会发给 " + (if (x.tool == "agy") "Google" else "OpenAI") + "，用这个账号的额度",
+                    )
                 }
                 is ManageOp.Rename -> {
                     val t = ManageOp.trimmed(op.alias)

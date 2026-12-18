@@ -310,6 +310,9 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 电脑「⋯」里的「会话限制」（照 iPhone 4.0.22；`ManageOp.SessionLimit`，宿主给了 `session_limits` 才有）：点开是那几项（`HostSessionLimits.shown`，下面一行是现在的），
   再点开是能选的几档（`Item.options`，默认的注明，0 是不限），选了请电脑改（`cca session-limits 项 数`），cca 说的那一句照说（改好了、改回默认了、本来就是）；
   iPhone 是子菜单里每一项一个 Picker，这边同样在同一个菜单里换一层（`limitPage`）；演示的照 `DemoTweaks.limitsDoc` 给、照改
+- 电脑「⋯」里的「并行评审」（照 iPhone，新加的，review.md；`ManageOp.Reviewer`，宿主给了 `reviewer`、有账号可选或者开着才有：`MachineMenu.offersReviewer`）：点开是一句说明、「关闭」、
+  这台手机看得到的 ChatGPT 和 Gemini 账号（`MachineMenu.reviewerAccounts`，没登录的注明），现在请的看不到、不在列表中时照样写出来打着勾；选了请电脑换（`cca reviewer`），cca 说的那一句照说。
+  iPhone 是子菜单里一个 Picker，这边同样换一层（`reviewerPage`）；演示的照 `DemoTweaks.reviewerDoc` 给、照改
 - 代理中转（照 iPhone，新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节（`ui/RelaySection.kt` 的 `RelaySection`，`Sharing.kt` 的 `MachineInTeam` 放它，
   这个 Team 里头一台有它的电脑上面说一句是做什么的；数据是 `:kit` 的 `HostRelay`），样子、说法照 iPhone 的 `RelaySection`：路由器、内置代理各一块，用哪个中转（能管理的电脑是
   `ChoiceMenu` 的选单，换的时候转圈，别的操作灰着）、「测延迟」（结果记在 `AppState.relayTested`，`AppModel.relayDelays` 按「；」拆成几行，换了中转、改了优选 IP 去掉）、

@@ -3,8 +3,8 @@
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、
 // 开关状态栏里的本次金额、
 // 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
-// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、备份和恢复账号浏览器的资料、代理中转（换、测速、填优选 IP、
-// 测延迟：Relay.kt）；
+// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、备份和恢复账号浏览器的资料、
+// 代理中转（换、测速、填优选 IP、测延迟：Relay.kt）；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
@@ -76,6 +76,12 @@ sealed class ManageOp {
      * 那一项的 max 查一遍）；那台电脑的账号的状态里有 session_limits 时才有（cca 4.0.22 起，旧版的宿主不给）
      */
     data class SessionLimit(val key: String, val value: Int) : ManageOp()
+
+    /**
+     * 并行评审请哪个账号（cca reviewer 工具:账号|off）：account 是 ChatGPT、Gemini 账号的编号，null 是关掉；那台电脑的账号的状态里有 reviewer 时才有
+     * （旧版的宿主不给）
+     */
+    data class Reviewer(val account: String?) : ManageOp()
 
     /**
      * 备份账号浏览器的资料（cca browser backup 账号）：那台电脑把这个账号专属的 Chrome 的资料复制一份留在它那里；账号的状态里有 browser 时才有
@@ -206,6 +212,14 @@ sealed class ManageOp {
                 is SessionLimit -> {
                     if (key !in HostSessionLimits.keys || value !in sessionLimitRange) return null
                     s.append("\"session_limit\",\"i\":\"$key\",\"x\":$value")
+                }
+                is Reviewer -> {
+                    if (account == null) {
+                        s.append("\"reviewer\",\"on\":false")
+                    } else {
+                        if (!lowerHex(account, 16)) return null
+                        s.append("\"reviewer\",\"on\":true,\"a\":\"$account\"")
+                    }
                 }
                 is BrowserBackup -> {
                     if (!lowerHex(account, 16)) return null

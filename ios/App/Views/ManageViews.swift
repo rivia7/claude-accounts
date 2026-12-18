@@ -158,6 +158,27 @@ struct MachineMenu: View {
                         Label { Text("会话限制"); Text(Texts.sessionLimitsNow(lim)) } icon: { Image(systemName: "hourglass") }
                     }
                 }
+                if let rv = st?.reviewer, let accounts = st?.accounts {
+                    let picks = Self.reviewerAccounts(st), other = Texts.reviewerOther(rv)
+                    if rv != .off || !picks.isEmpty {
+                        // 并行评审请哪个账号（Mac App 设置里的「并行评审」）：这台手机看得到的 ChatGPT、Gemini 账号，选了就请电脑换（cca reviewer）
+                        Menu {
+                            Section(Texts.reviewerNote) {
+                                Picker("评审账号", selection: Binding(get: { other == nil ? rv.accountID : "" }, set: { id in
+                                    if id != rv.accountID || other != nil, id != "" { model.manage(.reviewer(account: id), on: peer) }
+                                })) {
+                                    Text("关闭").tag(String?.none)
+                                    ForEach(picks) { a in Text(Texts.reviewerChoice(a)).tag(String?.some(a.id)) }
+                                    if let other { Text(other).tag(String?.some("")) }
+                                }
+                                .pickerStyle(.inline)
+                                .labelsHidden()
+                            }
+                        } label: {
+                            Label { Text("并行评审"); Text(Texts.reviewerNow(rv, accounts: accounts)) } icon: { Image(systemName: "checkmark.circle") }
+                        }
+                    }
+                }
             }
             .disabled(blocked != nil)
         } label: {
@@ -179,6 +200,11 @@ struct MachineMenu: View {
     /// 菜单里给哪几种工具改模型检测的阈值：这台手机看得到账号的（照 cca 的工具先后）
     static func thresholdTools(_ st: HostStatus?) -> [String] {
         AccountShelf.knownTools.filter { t in st?.accounts.contains { $0.tool == t } == true }
+    }
+
+    /// 菜单里能请谁评审：这台手机看得到的 ChatGPT、Gemini 账号（Claude Code 是被评审的），照那台电脑上的先后
+    static func reviewerAccounts(_ st: HostStatus?) -> [AccountStatus] {
+        (st?.accounts ?? []).filter { HostReviewer.tools.contains($0.tool) }
     }
 
     /// 能不能一起恢复默认别名：这台电脑上有 Team 给了别名的账号（那台电脑让这台手机远程管理时才给 team_aliases；旧版的 cca 不给：没有这一项）

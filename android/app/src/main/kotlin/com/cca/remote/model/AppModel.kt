@@ -1288,6 +1288,7 @@ class AppModel(
             is ManageOp.Fingerprint -> op.account
             is ManageOp.BrowserBackup -> op.account
             is ManageOp.BrowserRestore -> op.account
+            is ManageOp.Reviewer -> op.account
             else -> null
         } ?: return null
         return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }

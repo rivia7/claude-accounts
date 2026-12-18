@@ -1130,7 +1130,7 @@ ok "API 账号启动：直连检测接口，不做 claude.ai 出口检测，不�
 out=$(run CCA_TTY="$(ans)" ANTHROPIC_BASE_URL=http://evil.invalid cca @alice --version 2>&1); rc=$?
 ok "官方账号：shell 里继承的 ANTHROPIC_BASE_URL 不带进去（否则登录 token 会发到别的地址）；--settings 里只有记下会话的 hook（没有 env、apiKeyHelper）" '[ $rc -eq 3 ] && lastenv | grep -q "ANTHROPIC_BASE_URL=unset" && lastenv | grep -q "BROWSER=$H/.cca/bin/open-url" && [ "$(lastline SETTINGS)" = "SETTINGS: env=null" ] && [ "$(hookless "$(lastline ARGS)" "$(ls -d "$H"/.cca/accounts/alice-example-com-*)")" != BAD ] && printf "%s" "$out" | grep -q "屏蔽环境里继承的 ANTHROPIC_BASE_URL"'
 # Claude 默认只把这个账号自己的目录（~/.cca/accounts 下）加成工作目录，不是整个 ~/.cca；登录凭证和浏览器资料不管在不在工作目录里都挡住
-P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/browser-backups/**),Edit(/$H/.cca/accounts/*/browser-backups/**),Read(/$H/.cca/codex/accounts/*/browser-backups/**),Edit(/$H/.cca/codex/accounts/*/browser-backups/**),Read(/$H/.cca/agy/accounts/*/browser-backups/**),Edit(/$H/.cca/agy/accounts/*/browser-backups/**)"
+P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/review/**),Edit(/$H/.cca/review/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/browser-backups/**),Edit(/$H/.cca/accounts/*/browser-backups/**),Read(/$H/.cca/codex/accounts/*/browser-backups/**),Edit(/$H/.cca/codex/accounts/*/browser-backups/**),Read(/$H/.cca/agy/accounts/*/browser-backups/**),Edit(/$H/.cca/agy/accounts/*/browser-backups/**)"
 AAD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); KAD=$(ls -d "$H"/.cca/accounts/kimi-*)
 # 账号目录里链到 ~/.claude 的共享目录（这时主目录里有的：预建的九个，和假 claude 上次会话里写的 output-styles）也加上，写真实路径
 # （Claude Code 判断权限时先解析链接）；照 CLAUDE_SHARED 的顺序，ide 不加
@@ -2959,6 +2959,67 @@ rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/swarm" "$SWR" "$SWW"; "$TESTBIN" edit --ind
 run cca ls >/dev/null 2>&1
 
 fi
+if sect 10f5; then
+# 10f5. 并行评审（docs/dev/review.md）：cca reviewer 选一个 ChatGPT / Gemini 账号，以后启动的交互的 Claude Code 会话带上 cca 的 mod（--plugin-dir）和
+# 这台机器上的接收进程（CCA_REVIEW_SOCK），每做完一轮由它经 cca codex|agy @账号 -- app-server|acp 请那个账号看。这里查真的 cca 起的两头：会话多带的
+# 参数和环境、评审的那个进程只许读的限制（加不上就不启动）。假的 claude 扮演 mod（$T/review_post 里一行一个请求，收到的回话记进 claude.log），假的
+# Codex、agy 照记录里写的说（tests/tool/fake/reviewer.rs，收到的记在 review.log）。接收进程自己的行为在 tests/review.rs（unit 一节）。
+# 账号：Claude 的 alice（被评审的），ChatGPT 的 dave，这一节加的 Gemini 的 alice（最后删掉，同 10f4）。
+# 评审的那个进程只带白名单里的环境（没有沙箱的 CCA_T 这些）：review-open 的 CCA_SELF 换成 $T/rvself，它补上 run 的那一份再运行 cca；$T/rv_broken 在时
+# 它的辅助程序换成 $T/rvbroken：算启动参数（限制在里面）那一步没跑成
+{ echo '#!/bin/bash'; run /bin/bash -c 'export -p' | grep -Ev ' (OLDPWD|PWD|SHLVL|_)(=|$)'; echo '[ ! -f "$CCA_T/rv_broken" ] || export CCA_HELPER="$CCA_T/rvbroken"'; echo 'exec cca "$@"'; } > "$T/rvself"
+printf '#!/bin/bash\n[ "$1" != review-open ] || export CCA_SELF="%s"\nexec "%s" "$@"\n' "$T/rvself" "$HELPERWRAP" > "$T/rvhelper"
+printf '#!/bin/bash\n[ "$1" != launch-args ] || exit 134\nexec "%s" "$@"\n' "$HELPERWRAP" > "$T/rvbroken"
+chmod 755 "$T/rvself" "$T/rvhelper" "$T/rvbroken"
+rv() {   # rv 说的话 [环境…]：起一个 alice 的会话，做完一轮（用户说了这句话），等评审的结果。cca 说的在 $rvo、退出码 $rvrc；评审的结果在 $rvn（一行 JSON，
+	# 没有评审是空的）；$rva 是 claude 的参数，$rvs 是接收进程的 socket
+	local say="$1"; shift
+	: > claude.log; : > codex.log; : > agy.log; rm -f review.log claude-validate.log
+	printf '%s\n' '{"v":1,"op":"hello"}' "{\"v\":1,\"op\":\"turn\",\"rows\":[{\"u\":\"1\",\"r\":\"user\",\"t\":\"$say\"},{\"u\":\"2\",\"r\":\"assistant\",\"t\":\"做完了\"}]}" next > "$T/review_post"
+	rvo=$(run CCA_HELPER="$T/rvhelper" "$@" CCA_TTY="$(ans)" cca @alice 2>&1); rvrc=$?
+	rva=$(lastline ARGS); rvn=$(sed -n 's/^next 200 //p' claude.log); rvs=$(sed -n 's/^REVIEW: \(.*\) CCA_REVIEWER=unset$/\1/p' claude.log)
+}
+rv_gone() { local i; for i in $(seq 1 150); do [ "$(ls -A "$H/.cca/review" 2>/dev/null)" = checked.json ] && [ ! -e "$rvs" ] && return 0; sleep 0.1; done; return 1; }   # 接收进程收场了（说明最后删）：这个会话的一点都不剩
+out=$(run cca help 2>&1); o1=$(run cca reviewer 2>&1); rvl=$(cfgv 'c["codex"].get("last")')
+o2=$(runev cca reviewer codex:dave 2>&1); r2=$?; e2=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "请 ChatGPT（dave@example.com）评审" in e["message"] and "发给 OpenAI" in e["message"]' && echo y)
+rvj=$(run cca reviewer --json 2>/dev/null); rvid=$(basename "$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)")
+o3=$(runev cca reviewer claude:alice 2>&1); r3=$?; e3=$(evq 'e["ev"] == "fail" and "用法：cca reviewer codex[:账号]" in e["message"]' && echo y)
+o4=$(run cca reviewer codex:nobody 2>&1); r4=$?
+ok "cca reviewer：不写是看现在的（关着）；codex:账号 选它（说清楚对话会发给谁，result 事件 reviewer），存进 config.json 的 reviewer（工具:账号目录名）；--json 给 App；当不了评审的工具（Claude Code 是被评审的）、没有的账号不改" 'printf "%s" "$out" | grep -qF "cca reviewer [codex[:账号] | agy[:账号] | off]" && printf "%s" "$o1" | grep -qx "并行评审：关着" && [ $r2 -eq 0 ] && [ "$e2" = y ] && cfgok "c[\"reviewer\"] == \"codex:$rvid\"" && printf "%s" "$rvj" | jok "d[\"kind\"] == \"reviewer\" and d[\"reviewer\"] == {\"tool\": \"codex\", \"id\": \"$rvid\", \"key\": \"dave@example.com\", \"name\": \"dave@example.com\"} and d[\"sessions\"] == []" && [ $r3 -eq 1 ] && [ "$e3" = y ] && [ $r4 -ne 0 ] && [ -n "$o4" ]'
+# Codex 来评审：像 0.172 以后那样认权限配置（codex_perm）；共享的 config.toml 里有一个 MCP 服务
+touch "$T/codex_perm"; rm -f "$H/.cca/codex/probe.json"; cp "$H/.codex/config.toml" "$T/rv-config.bak"; printf '\n[mcp_servers.docs]\ncommand = "docs-mcp"\n' >> "$H/.codex/config.toml"
+run CCA_TTY="$(ans)" cca codex @kimi --version >/dev/null 2>&1
+rv '改 a.txt SAY{a.txt:1 写错了}'; rvp=$(pwd -P)
+rvc=$(grep '^ARGS: .* app-server$' codex.log | tail -n 1); rve=$(grep -A1 '^ARGS: .* app-server$' codex.log | grep '^ENV: ' | tail -n 1); rvv=$(cat claude-validate.log 2>/dev/null)
+rv_gone; rvg=$?
+ok "选了评审的账号：交互的 Claude Code 会话带着 cca 的 mod（--plugin-dir 是 ~/.cca/review 里这个会话自己的一份，启动前在临时的家目录里核对过）和接收进程的 socket；做完一轮请 ChatGPT 的账号看，它的意见交回会话" '[ $rvrc -eq 3 ] && printf "%s" "$rva" | grep -qE -- "--plugin-dir=$H/\.cca/review/[0-9a-f]{8}\.mod( |$)" && printf "%s" "$rvs" | grep -qE "/[0-9a-f]{8}\.sock$" && [ "$(printf "%s\n" "$rvv" | grep -c "^VALIDATE $H/.cca/review/[0-9a-f]*\.mod HOME=$H/.cca/review/\.check-[0-9]* CCA_T=unset ")" = 1 ] && grep "^ev 200 " claude.log | tail -n 1 | grep -qF "评审中（ChatGPT · dave@example.com）…" && printf "%s" "$rvn" | jok "d[\"busy\"] is False and [x[\"kind\"] for x in d[\"items\"]] == [\"finding\"] and d[\"items\"][0][\"text\"] == \"a.txt:1 写错了\""'
+ok "评审的 Codex 照平时那样经 cca 启动（它自己的出口、配置目录），只许读：内置的 :read-only、~/.cca 里的登录凭证和评审自己的目录都是 deny，MCP 服务关掉，这个文件夹当成没信任的，不联网搜索、不弹通知、不记输入历史" '[[ "$rvc" == "ARGS: --no-daemon --disable system_proxy_fallback "* ]] && printf "%s" "$rve" | grep -qF "CODEX_HOME=$H/.cca/codex/accounts/$rvid/codex " && printf "%s" "$rve" | grep -qF "HTTPS_PROXY=http://192.0.2.10:7903 " && [[ "$rvc" == *" -c permissions.cca.extends=\":read-only\" -c permissions.cca.filesystem={"*"\"$H/.cca/secrets/**\" = \"deny\""*"\"$H/.cca/review/**\" = \"deny\""*" -c default_permissions=\"cca\" "* ]] && [[ "$rvc" == *" -c mcp_servers={"*"\"docs\"={enabled=false}"* ]] && [[ "$rvc" == *" -c projects={"*"\"$rvp\"={trust_level=\"untrusted\"}"* ]] && [[ "$rvc" == *" -c notify=[] "* ]] && [[ "$rvc" == *" -c web_search=\"disabled\" "* ]] && [[ "$rvc" == *" -c history.persistence=\"none\" "* ]] && ! printf "%s" "$rvc" | grep -q "_remote-hook"'
+ok "会话结束：评审的对话收进 Codex 的归档（不留在 codex resume 的列表里），接收进程收场、这个会话的文件都删掉；Codex 上次用的账号不变（这个账号不是用户这次挑的）" '[ $rvg -eq 0 ] && "$TESTBIN" check -l "l=$T/review.log" "[x[\"op\"] for x in l] == [\"open\", \"turn\", \"archive\"] and l[0][\"params\"][\"approvalPolicy\"] == \"never\" and l[1][\"thread\"] == l[2][\"thread\"] and \"改 a.txt\" in l[1][\"text\"]" && cfgok "c[\"codex\"][\"last\"] == \"kimi\""'
+# 限制加不上：旧版的 Codex（不认权限配置）、配置里已经有一份叫 cca 的、辅助程序没跑成（一样限制都没打印出来）
+rm -f "$T/codex_perm" "$H/.cca/codex/probe.json"; rv '再改一下'; rvn1=$rvn; n1=$(grep -c ' app-server$' codex.log); rv_gone
+touch "$T/codex_perm"; rm -f "$H/.cca/codex/probe.json"; printf '\n[permissions.cca]\nextends = ":read-only"\n' >> "$H/.codex/config.toml"; rv '再改一下'; rvn2=$rvn; n2=$(grep -c ' app-server$' codex.log); rv_gone
+mv "$T/rv-config.bak" "$H/.codex/config.toml"; touch "$T/rv_broken"; rv '再改一下'; rvn3=$rvn; n3=$(grep -c ' app-server$' codex.log); rv_gone
+rm -f "$T/rv_broken" "$T/codex_perm" "$H/.cca/codex/probe.json"
+ok "只许读的限制加不上（旧版的 Codex、用户自己有一份叫 cca 的权限配置、辅助程序没跑成）：不启动它，会话里说为什么没评成，会话照常" '[ $n1 -eq 0 ] && [ $n2 -eq 0 ] && [ $n3 -eq 0 ] && printf "%s" "$rvn3" | jok "d[\"items\"] == [] and d[\"say\"].endswith(\"没能加上只许读的限制\")" && [ $rvrc -eq 3 ] && printf "%s" "$rvn1" | jok "d[\"items\"] == [] and d[\"say\"].startswith(\"评审没成（ChatGPT · dave@example.com）：这一版 Codex 不支持权限配置\")" && printf "%s" "$rvn2" | jok "d[\"items\"] == [] and \"已经有一份叫 cca 的权限配置\" in d[\"say\"]"'
+# Antigravity 来评审：acp 不认 --settings，限制写在这个会话自己的数据目录里（--gemini_dir）
+run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1
+run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1
+touch "$T/agy_acp"; o1=$(run cca reviewer agy 2>&1); rv '改 b.txt ASK SAY{b.txt:2 漏了}'; rvc=$(grep '^ARGS: .* acp$' agy.log | tail -n 1)
+rv_gone; rvg=$?; rm -f "$T/agy_acp"
+ok "请 Gemini 的账号评审：经 cca agy 启动 agy acp，数据目录换成这个会话自己的（~/.cca/review/<编号>.agy，权限写在里面）；对话开在一个空的文件夹里，它问能不能写文件时不许；意见一样交回会话，结束后都删掉" 'printf "%s" "$o1" | grep -qF "发给 Google" && [ $rvrc -eq 3 ] && printf "%s" "$rvc" | grep -qE -- " --gemini_dir=$H/\.cca/review/[0-9a-f]{8}\.agy acp$" && printf "%s" "$rvn" | jok "[x[\"text\"] for x in d[\"items\"]] == [\"b.txt:2 漏了\"] and d[\"items\"][0][\"title\"].startswith(\"评审（Gemini · alice@example.com）\")" && "$TESTBIN" check -l "l=$T/review.log" "[x[\"op\"] for x in l] == [\"open\", \"turn\", \"permission\"] and l[0][\"params\"][\"cwd\"].endswith(\".cwd\") and l[2][\"answer\"][\"optionId\"] == \"no\"" && [ $rvg -eq 0 ]'
+# 不带的：不是交互的会话、别的会话里留下的环境、加载不了 mod 的 Claude Code（说一句）、关掉了
+run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; a1=$(lastline ARGS)
+touch "$T/claude_nomod"; rm -f "$H/.cca/review/checked.json"; rv '甲'; o2=$rvo; r2=$rvrc; a2=$rva; rm -f "$T/claude_nomod"
+o3=$(runev cca reviewer off 2>&1); r3=$?; e3=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "关掉了" in e["message"]' && echo y)
+rv '乙' CCA_REVIEW_SOCK=/elsewhere.sock CCA_REVIEWER=0a1b2c3d; o4=$rvo; a4=$rva
+ok "不评审的会话照常启动：--version 这类不是交互的；不支持 mod 的 Claude Code 说一句为什么没有；关掉了（result 事件 reviewer）以后不带，别的会话的 CCA_REVIEW_SOCK、CCA_REVIEWER 也不带进去" '! printf "%s" "$a1$a2$a4" | grep -q -- "--plugin-dir" && [ $r2 -eq 3 ] && printf "%s" "$o2" | grep -q "这个会话没有并行评审：这一版 Claude Code 不支持 mod" && [ $r3 -eq 0 ] && [ "$e3" = y ] && cfgok "\"reviewer\" not in c" && [ $rvrc -eq 3 ] && [ -z "$rvs$rvn" ] && ! grep -q "^REVIEW: " claude.log && ! printf "%s" "$o4" | grep -q "评审"'
+# 收尾：同 10f4
+run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
+rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/review" "$T/rvself" "$T/rvhelper" "$T/rvbroken" "$T/review_post" "$T/review.log" "$T/claude-validate.log"
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None); c["codex"]["last"] = "'"$rvl"'"'
+run cca ls >/dev/null 2>&1
+
+fi
 if sect 10g; then
 # 10g. 图形界面（cca App）的接口（macos/PROTOCOL.md）：只读的 cca _gui hello / state / live（JSON；不写文件、不经过自动更新），
 #      事件文件和带范围的同意（CCA_EVENTS / CCA_GRANT），出口检测结果（health.json、check --json），usage --json 的新字段。
@@ -3429,6 +3490,11 @@ out=$(run cca session-limits gap 61 2>&1); rc=$?
 out2=$(run cca session-limits smooth 1 2>&1); rc2=$?
 out3=$(runev cca session-limits default 2>&1); rc3=$?
 ok "cca session-limits：超出范围的、不能调的项不改（说能填什么，退出码不是 0）；default 全部改回默认：config.json 里不再写 session_limits" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "gap（0～60）" && printf "%s" "$out" | grep -qF "0 是不限" && [ $rc2 -ne 0 ] && [ $rc3 -eq 0 ] && printf "%s" "$out3" | grep -qF "已全部改回默认：单账号同时运行的会话最多 10 个；同一账号两次启动会话至少隔 3 秒" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\"" && cfgok "\"session_limits\" not in c"'
+# 并行评审请哪个账号（config.json 的 reviewer：Mac App 设置里的「并行评审」、手机经远程管理换的也是它；cca reviewer 自己的和会话里怎么评在 10f5）
+rvw0=$(gj state); run cca reviewer codex:dave >/dev/null 2>&1; rvw1=$(gj state); rvwid=$(basename "$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)")
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["reviewer"] = "agy:nobody-000000"'; rvw2=$(gj state)
+run cca reviewer off >/dev/null 2>&1; rvw3=$(gj state)
+ok "_gui state 的 config.reviewer：四项总在，关着时都是 null；选了的是工具、账号目录名、账号表的键和名字；那个账号不在账号表里了：键和名字是 null" 'printf "%s" "$rvw0" | jok "d[\"config\"][\"reviewer\"] == {\"tool\": None, \"id\": None, \"key\": None, \"name\": None}" && printf "%s" "$rvw1" | jok "d[\"config\"][\"reviewer\"] == {\"tool\": \"codex\", \"id\": \"$rvwid\", \"key\": \"dave@example.com\", \"name\": \"dave@example.com\"}" && printf "%s" "$rvw2" | jok "d[\"config\"][\"reviewer\"] == {\"tool\": \"agy\", \"id\": \"nobody-000000\", \"key\": None, \"name\": None}" && printf "%s" "$rvw3" | jok "d[\"config\"][\"reviewer\"][\"tool\"] is None" && cfgok "\"reviewer\" not in c"'
 # 套餐档位的表：Claude 改 alice 的 oauthAccount（种类;额度档位;官方套餐名;应为 套餐|档位），用量缓存先挪开（它的 subscription_type 会顶替空的种类）
 tier_of() { gj state | "$TESTBIN" val -f d=- -s "a1=$1" -s "a2=$2" 'a=next(a for a in d["tools"][int(a1)]["accounts"] if a["key"] == a2); a["plan"] + "|" + a["plan_tier"]'; }
 cp "$AJ" "$T/alice.oa.bak"; [ ! -f "$AD/usage.json" ] || mv "$AD/usage.json" "$T/alice.usage.bak"; bad=""
@@ -6550,6 +6616,8 @@ run CCA_GRANT=cost_hook cca cost hook on >/dev/null 2>&1; cp "$H/.claude/setting
 un_old="old-example-com-$(printf %s old@example.com | shasum | cut -c1-6)"; mkdir -p "$H/.cca/accounts/$un_old/claude"
 un_svc=$(run "$HELPER_BIN" keychain old@example.com); mkdir -p "$T/keychain/$un_svc"; echo cred-old > "$T/keychain/$un_svc/u"
 "$TESTBIN" edit "c=$H/.cca/config.json" "c['parked']={'$un_old': {'key': 'old@example.com', 'node': 'US-Z', 'team': 'x'}}"
+# 并行评审（docs/dev/review.md）的接收进程被强行结束时留下的：给评审的 agy 的数据目录（每次启动重写的设置，链着账号的登录）不进备份
+mkdir -p "$H/.cca/review/0a1b2c3d.agy/antigravity-cli"; echo '{"permissions": {"deny": ["REVIEW-LEFTOVER"]}}' > "$H/.cca/review/0a1b2c3d.agy/antigravity-cli/settings.json"; echo '{}' > "$H/.cca/review/checked.json"
 out=$(run TMPDIR="$un_cache" CCA_GUI_OS=15 CCA_TTY="$(ans uninstall)" cca uninstall 2>&1); rc=$?
 ok "restore：收起来的账号也退出登录、从钥匙串删掉登录凭证（它走的节点已经不在可选节点里也一样）" '[ -n "$un_svc" ] && [ ! -e "$T/keychain/$un_svc" ] && printf "%s" "$out" | grep -q "已退出账号 old@example.com"'
 ok "restore：端口池、钩子、cron、文件、公钥全部清掉，覆写脚本逐字节一致" '[ $rc -eq 0 ] && [ "$(nl_)" = 0 ] && ! ls "$R"/sel/CCA-* >/dev/null 2>&1 && cmp -s pristine_overwrite.sh "$R/etc/openclash/custom/openclash_custom_overwrite.sh" && [ ! -e "$R/etc/cca" ] && ! grep -q cca "$R/etc/crontabs/root" && [ "$(cat "$R/etc/sysupgrade.conf")" = "/root/.ssh/" ] && ! grep -qF "$K" "$R/root/.ssh/authorized_keys"'
@@ -6565,6 +6633,7 @@ BK=$(ls "$H"/cca-backup-*.tar.gz | head -n 1)
 ok "restore：先说明 Codex 账号的 git 工作树会一起删；退出 Codex 账号的登录；备份里没有登录凭证（含 Linux 上的 .credentials.json、密钥文件）和工作树" 'printf "%s" "$out" | grep -qE "git 工作树（worktrees）会一起删掉：(.*、)?dave@example.com" && grep -q "LOGOUT $DD/codex" codex.log && ! tar -tzf "$BK" | grep -qE "auth\.json|/worktrees|/id_ed25519$|\.credentials\.json|secrets" && ! tar -xzOf "$BK" 2>/dev/null | grep -qE "at-SECRET|LEFTOVER-SECRET" && tar -tzf "$BK" | grep -q "orphan-example-com/claude"'
 ok "restore：3.6.0 以前留下、还没清掉的维护者参考节点的节点密钥（policy/nodes.json、拉取映射的临时文件）不进备份，映射本身在" '! tar -tzf "$BK" | grep -qE "policy/(nodes\.json|tmp\.)" && tar -tzf "$BK" | grep -q "policy/policy\.json"'
 ok "restore：备份里没有折合金额的缓存、别的设备同步来的（cost/scan.json、session-usage.json、remote.json 这些），这台设备统计好的（cost/local.json）在" '! tar -tzf "$BK" | grep -qE "cost/(scan|session-usage|remote|worker)\.json|cost/(last|scanned)$" && tar -tzf "$BK" | grep -q "cost/local\.json"'
+ok "restore：备份里没有给并行评审的 Antigravity 用的数据目录（review/<编号>.agy）" '! tar -tzf "$BK" | grep -q "review/0a1b2c3d" && tar -tzf "$BK" | grep -qx "\./review/checked\.json"'
 ok "restore：以前的自己的同步服务器留下的加入信息、私钥、经它同步来的折合金额，经 Team 同步来的，都不进备份；清单里不提它" '! printf "%s" "$out" | grep -q "自己的同步服务器" && ! tar -tzf "$BK" | grep -qE "hub/hub\.json|hub/id_ed25519$|cost/own\.|cost/team\." && ! tar -xzOf "$BK" 2>/dev/null | grep -qE "$RHA|$RHS|HUB-REMOTE-SECRET|TEAM-REMOTE-SECRET"'
 ok "restore：Codex 账号也一起还原：第三方 API 的 key、ChatGPT 启动器删掉，~/.codex 原来的登录和共享的内容不动" '[ -z "$(ls "$T/keychain" | grep "^cca-codex-api-")" ] && grep -q master "$X/auth.json" && [ -d "$X/skills/from-alice" ] && [ ! -e "$H/Applications/ChatGPT dave.app" ]'
 ok "restore：Antigravity 账号也一起还原：退出登录；备份里有 agy.json、没有登录 token（unified 的、没写完的临时文件、拷给 Antigravity App 的也没有；账号表里没有的账号目录里的也不带）；~/.gemini 原来的登录和共享的会话不动" 'printf "%s" "$out" | grep -q "已退出账号 gina@example.com" && tar -tzf "$BK" | grep -qx "\./agy\.json" && tar -tzf "$BK" | grep -q "agy/accounts/orphan-example-com/gemini" && ! tar -tzf "$BK" | grep -q antigravity-oauth-token && ! tar -tzf "$BK" | grep -q jetski-standalone-oauth-token && grep -q master "$H/.gemini/antigravity-cli/antigravity-oauth-token" && [ -f "$H/.gemini/antigravity-cli/conversations/from-alice.pb" ]'
@@ -6620,6 +6689,7 @@ ok "远程会话：会话宿主（客户端的环境、参数、退出码原样�
 ok "远程会话经服务器中转：配对（服务器见不到配对码和密钥）、别的机器上的会话列表、接入（两头之间端到端加密：路上没有明文）、对方只能看 / 不让接入由宿主那头把关、取消配对；和照文档独立实现的另一头互通" 'suite_ok remote_relay'
 ok "远程启动：手机照模板新建会话（经服务器中转到这台机器上的启动器，起在无头的会话宿主里：账号、文件夹、参数、开场白、窗口大小照模板和手机说的，环境只带该带的），启动器拒绝什么（模板改过了、没有这个模板、同一台手机接得太勤、请求缺项、大小和开场白不对、文件夹没了、账号删了、账号走别的服务器、参数后来过不了检查、会话已经太多、参数里已经有一句话还带开场白、只能看的手机、关掉了远程启动的手机、经会话的通道发来的），日志不记开场白，重启后接着用同一个编号，关掉以后启动器自己退出" 'suite_ok remote_launch'
 ok "多账号协作：领队的 MCP 服务照用户圈定的账号开队员（无头的会话宿主里，各在自己的 worktree、分支里，参数只放行改文件、环境只带该带的）、往队员的会话里再说一句、等它停下（做完了、额度用完、在等确认，三种工具各自的路子）、读回复、看改动、替它提交；拒绝圈定以外的、没登录的、领队自己的、同一个账号第二个、超过上限的，冒充的领队和被改过的记录用不了；领队退出或被杀时队员都结束，worktree 和分支留着，清的时候有没提交的改动不删" 'suite_ok swarm'
+ok "并行评审：cca reviewer 选账号（说清楚对话发给谁、不认得的不改、账号没了怎么说）；会话启动前放好 mod、核对 Claude Code 加载得了它（同一版只核对一次，加载不了说一句、什么都不留下）、起接收进程；每轮把新的对话给评审的那个进程看（头一次带上以前的记录，正在看的时候又做完几轮的合在一起），意见交回会话；没成的说为什么、下一轮再试；只许读（Codex 的沙箱核对过是只读的，Antigravity 在空的文件夹里、用自己的一份设置）；换账号、关掉、/clear、闲着的、被结束的各自怎么办；只认头一个发来的进程，会话结束后一点都不留下" 'suite_ok review'
 ok "每个 Team 的会话走这个 Team 自己的服务器中转：配对记在哪台服务器上、经它只看得到走那台的会话（Team 给的账号走 Team 的服务器，这台设备自己的走加入的第一个 Team 的），数据不经别的服务器；没说在哪台上配对时在加入的第一个 Team 的服务器上配；Team 的服务器没开中转时说清楚" 'suite_ok team_relay'
 ok "证书助手（给网页端要 Let's Encrypt 的 IP 证书）：对着照规范核对请求的假证书机构——短期证书那一种、nonce 不对自己再发、到时候续上而私钥不换、没成时说清楚不留半截" 'suite_ok acme'
 # 浏览器里跑的那一份（server/web/core.js）和真的页面要 Node 22 以上、Chrome 才测得了：没有时那几个用例自己跳过（回归不要求装它们），别的照测
