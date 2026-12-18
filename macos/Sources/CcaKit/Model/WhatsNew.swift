@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.34", title: "连不上的节点可以经 Team 定的中转连过去", points: [
+            .init(symbol: "point.3.connected.trianglepath.dotted",
+                  text: "Team 的管理员可以在 Team 配置里定代理中转：Team 的一个节点、Cloudflare 的节点加优选 IP，或者网络直连。账号的节点从这台 Mac 连不上时，在「节点分流」页最下面选一个中转，先连到中转、再连到节点，网站看到的出口还是账号自己的节点；换中转马上生效，开着的会话不断。"),
+            .init(symbol: "bolt.horizontal",
+                  text: "走 Cloudflare 的中转可以测速，挑出最快的几个优选 IP，也可以自己填；iPhone、Android 经远程管理也能换中转、测延迟和测速，手机的 App 要更新。命令行是 cca relay、cca team relay。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.33", title: "两份 cca App 不再互相停掉内置代理，出口检测没成会说原因", points: [
             .init(symbol: "macwindow.on.rectangle",
                   text: "同时开着两份 cca App 时（比如还有一份自己拷进「应用程序」的旧版），以前它们会轮流停掉对方的内置代理，连接时通时断。现在内置代理只由一份运行，那一份退出后这一份马上接上；窗口顶上提示另一份在哪，可以退出它、移到废纸篓或者保留。"),
