@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、备份和恢复账号浏览器的资料（4.0.27 起）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、备份和恢复账号浏览器的资料（4.0.27 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
@@ -10,8 +10,11 @@
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号；恢复浏览器的资料是账号和那一份备份）由启动器自己算，手机说不了别的账号、别的同意项。
 //!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做。一起恢复默认别名（`alias_reset`）也是这样问，
 //!   范围是 cca 列出来的那张单子的编号：启动器把它连同问的那几句交给手机（`s`），手机同意了带回来；单子变了（账号刚变过）cca 重问，回 `changed`
+//! - 代理中转只认这个配对所在的那个 Team 的（docs/dev/relay.md）。要重载路由器的不在手机上同意：选的、测出来的 cca 已经记下了，回「已记下」，
+//!   说要在电脑上同步路由器（家里的网会断一下，出了岔子人不在旁边：docs/dev/ios.md「做不了、不做的」）
 //! - 回给手机的字（cca 说的原因、问的那句话）里的邮箱只留 @ 前面那一截（和手机上的账号名字一样）
-//! - 跑得久的（查用量、统计折合金额、模型检测）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）
+//! - 跑得久的（查用量、统计折合金额、模型检测）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）。
+//!   中转的测速、测延迟多等一会儿（WAIT_TEST）：没测成的原因、测出来的延迟只在回话里
 
 use super::far::clean;
 use super::launch::{log_line, KEEP_ENV};
@@ -27,6 +30,7 @@ use crate::cmd::presence::flock;
 use crate::core::base::SELF_PATH;
 use crate::core::model::{acct_id, is_api, parse_key};
 use crate::core::policy::{alias_candidates, alias_choices, AliasFrom};
+use crate::core::relay::{self, ip_list, Place, IPS_MAX};
 use crate::core::team::forget_grants;
 use crate::core::tool::{tools, Tool};
 use crate::dict;
@@ -52,6 +56,8 @@ const ROUTE_MODELS_MAX: usize = 8;
 /// 等 cca 的命令跑完最多等这么久（秒）：再久先回 `pending`（手机等 MANAGED 的时候比它长：CcaRemoteKit 的 `ManageWait`）。
 /// 测试里用 CCA_MANAGE_WAIT 改短（1～60）
 const WAIT: f64 = 15.0;
+/// 代理中转的测速（试几百个地址、测下载，约半分钟）、测延迟等这么久
+const WAIT_TEST: f64 = 75.0;
 /// `remote-manage-run`：已经有一样在做（manage.lock 拿不到）
 const EXIT_BUSY: i32 = 75;
 /// 事件文件留多久还没人删（启动器的子进程等不到命令跑完、命令那头又没删掉的）：之后的管理顺手删掉
@@ -67,6 +73,24 @@ enum Dropped {
     /// 移出账号列表、登录留着（`team_park`）：3.9.17 以前的手机只有这一样和保留
     Park,
 }
+
+/// 代理中转要做的（MANAGE 的 `relay`、`relay_speed`、`relay_ip`、`relay_test`）：哪个中转用它的代号说（Set::id_of，账号的状态里 relays 的 `id`）
+#[derive(Debug, PartialEq)]
+enum Relay {
+    /// 换成哪个（RELAY_DIRECT 是网络直连）
+    Use(String),
+    /// 给走 Cloudflare 的测速、换上最快的几个优选 IP
+    Speed(String),
+    /// 自己填的优选 IP（先用前面的）；空的是不用
+    Ips(String, Vec<String>),
+    /// 测各个中转通不通、多快
+    Test,
+}
+
+/// 手机说网络直连的写法（账号的状态里 relay 的 `use` 也是它）
+pub(super) const RELAY_DIRECT: &str = "direct";
+/// 中转改好了、记下了，路由器要重载一次才照它连（重载只在电脑上同意）
+const RELAY_LATER: &str = "已记下，路由器下次同步以后生效：同步要重载路由器上的 Clash，请在电脑上操作";
 
 /// 手机要做的（MANAGE 的内容，server/README.md「启动器」）
 #[derive(Debug, PartialEq)]
@@ -113,6 +137,8 @@ enum Op {
     /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore 账号 编号`，4.0.27 起）：账号的编号、备份的编号（账号的状态里
     /// browser.backups 的 id）；granted：手机上同意了 cca 问的 browser_restore（范围是这个账号和这一份备份：启动器自己算）
     BrowserRestore { account: String, backup: String, granted: bool },
+    /// 代理中转（`cca relay use|speedtest|ip|test … --team 这个配对的 Team`）：路由器上的还是内置代理的、做什么
+    Relay { place: Place, how: Relay },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
     /// 领队的账号要是这个配对看得到的
     SwarmBoard { swarm: String, since: i64, entry: Option<i64> },
@@ -122,7 +148,7 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号,"w":"router"|"local","ips":[IP…]}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -212,6 +238,27 @@ impl Op {
                 let backup = val("b")?.as_str().filter(|b| crate::cmd::browser::stamp_ok(b))?.to_string();
                 Op::BrowserRestore { account: account()??, backup, granted }
             }
+            how @ ("relay" | "relay_speed" | "relay_ip" | "relay_test") => {
+                let place = Place::of(val("w")?.as_str()?)?;
+                // 是不是这个 Team 的中转照现在的配置看（plan）
+                let id = || val("n")?.as_str().filter(|n| peers::lower_hex(n, 6) || *n == RELAY_DIRECT).map(str::to_string);
+                let how = match how {
+                    "relay" => Relay::Use(id()?),
+                    "relay_speed" => Relay::Speed(id()?),
+                    "relay_ip" => {
+                        let ips: Vec<V> = d.list("ips")?.items();
+                        let ok: Vec<String> = ip_list(ips.iter().filter_map(|x| x.as_str()));
+                        // 有一个不是 IP（不全是重复的）就不收：悄悄丢掉的话填的和用的对不上
+                        if ips.len() > IPS_MAX || ips.iter().any(|x| !x.as_str().is_some_and(|x| ok.iter().any(|o| o == x.trim())))
+                        {
+                            return None;
+                        }
+                        Relay::Ips(id()?, ok)
+                    }
+                    _ => Relay::Test,
+                };
+                Op::Relay { place, how }
+            }
             "swarm_board" => {
                 let swarm = val("w")?.as_str().filter(|w| super::SwarmTag::id_ok(w))?.to_string();
                 let num = |k: &str| match val(k) {
@@ -278,9 +325,21 @@ impl Op {
             Op::SessionLimit { .. } => "改会话限制",
             Op::BrowserBackup { .. } => "备份浏览器资料",
             Op::BrowserRestore { .. } => "恢复浏览器资料",
+            Op::Relay { how: Relay::Use(_), .. } => "换代理中转",
+            Op::Relay { how: Relay::Speed(_), .. } => "给代理中转测速",
+            Op::Relay { how: Relay::Ips(..), .. } => "改代理中转的优选 IP",
+            Op::Relay { how: Relay::Test, .. } => "测代理中转的延迟",
             Op::SwarmBoard { .. } => "看协作的看板",
             Op::SwarmRoute { set: None, reset: false } => "看判别器的偏好表",
             Op::SwarmRoute { .. } => "改判别器的偏好表",
+        }
+    }
+
+    /// 等它跑完最多几秒
+    fn wait(&self) -> f64 {
+        match self {
+            Op::Relay { how: Relay::Speed(_) | Relay::Test, .. } => WAIT_TEST,
+            _ => WAIT,
         }
     }
 }
@@ -458,9 +517,31 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let grant = granted.then(|| format!("browser_restore:{}:{backup}", acct_id(&x.key, x.tool).replace(',', "_")));
             (vec![cca(x.tool.name, &["browser", "restore", &x.key, backup])], grant)
         }
+        Op::Relay { place, how } => {
+            let tid = hub.team();
+            let set = relay::sets().into_iter().find(|s| *s.tid == *tid).ok_or("relay_gone")?;
+            (vec![relay_cmd(&set, *place, how)?], None)
+        }
         // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
         Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),
     })
+}
+
+/// 代理中转：要运行的 cca 命令。set：这个配对所在的 Team 的；没有手机说的这个中转（Team 换过了，手机上看到的过时了）是 `relay_gone`
+fn relay_cmd(set: &relay::Set, place: Place, how: &Relay) -> Result<Vec<String>, &'static str> {
+    let name = |id: &str, cf: bool| {
+        set.relays.iter().find(|r| set.id_of(&r.name) == id && (r.cf || !cf)).map(|r| r.name.as_str()).ok_or("relay_gone")
+    };
+    let mut args: Vec<&str> = match how {
+        Relay::Use(id) if id == RELAY_DIRECT => vec!["relay", "use", RELAY_DIRECT],
+        Relay::Use(id) => vec!["relay", "use", name(id, false)?],
+        Relay::Speed(id) => vec!["relay", "speedtest", name(id, true)?],
+        Relay::Ips(id, ips) if ips.is_empty() => vec!["relay", "ip", name(id, true)?, "off"],
+        Relay::Ips(id, ips) => ["relay", "ip", name(id, true)?].into_iter().chain(ips.iter().map(String::as_str)).collect(),
+        Relay::Test => vec!["relay", "test"],
+    };
+    args.extend(["--team", &set.tid, if place == Place::Router { "--router" } else { "--local" }]);
+    Ok(cca("claude", &args))
 }
 
 /// 这个配对看得到的官方账号里 Team 给了别名的，各自能改回的那几个（alias_choices：和账号的状态里的 team_aliases 是同几个），照账号表的先后
@@ -571,6 +652,7 @@ fn fail_text(code: &str) -> &'static str {
         "changed" => "账号在那台电脑上变过了：刷新一下再排",
         "unsupported" => "这个账号不能重置额度",
         "alias_no_team" => "那台电脑上这个 Team 没有给这个账号的别名了：刷新一下",
+        "relay_gone" => "那台电脑上没有这个中转了：刷新一下",
         "host_consent" => "这一步要在那台电脑上同意",
         "spawn" => "那台电脑上没能开始（在那台电脑上运行 cca remote launcher log 看看）",
         "no_swarm" => "那台电脑上没有这次协作了：刷新一下",
@@ -700,7 +782,8 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
         let _ = std::fs::remove_file(&events);
         return refused("spawn");
     };
-    let wait = getenv("CCA_MANAGE_WAIT").and_then(|s| s.parse::<f64>().ok()).filter(|w| (1.0..=60.0).contains(w)).unwrap_or(WAIT);
+    let wait =
+        getenv("CCA_MANAGE_WAIT").and_then(|s| s.parse::<f64>().ok()).filter(|w| (1.0..=60.0).contains(w)).unwrap_or(op.wait());
     let end = monotonic() + wait;
     let mut dec = Decoder::default();
     let rc = loop {
@@ -735,6 +818,12 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         return refused("running");
     }
     if let Some(c) = &said.consent {
+        // 代理中转：选的、测出来的 cca 记下了，只差路由器重载一次（不在手机上同意）
+        if matches!(op, Op::Relay { how: Relay::Use(_) | Relay::Speed(_) | Relay::Ips(..), .. })
+            && ["router_reload", "router_restart"].contains(&c.item.as_str())
+        {
+            return dict! { "v" => 1, "ok" => true, "text" => RELAY_LATER };
+        }
         let ask = || {
             dict! {
                 "v" => 1, "ok" => false, "code" => "consent", "item" => c.item.as_str(), "title" => tidy(&c.title, 80),
@@ -768,7 +857,8 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             d.set("text", tidy(&text, 300));
         }
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
-        // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）；浏览器的资料：备份好了多大、换成了哪一份
+        // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）；浏览器的资料：备份好了多大、换成了哪一份；
+        // 代理中转：换成了哪个、测出来的延迟
         if let (
             Op::CostLine(_)
             | Op::Inline(_)
@@ -778,7 +868,8 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::FpThreshold { .. }
             | Op::SessionLimit { .. }
             | Op::BrowserBackup { .. }
-            | Op::BrowserRestore { .. },
+            | Op::BrowserRestore { .. }
+            | Op::Relay { .. },
             Some(msg),
         ) = (op, &said.done)
         {
@@ -921,6 +1012,62 @@ mod tests {
         let nine: Vec<String> = (1..=9).map(|i| format!(r#""codex:m{i}""#)).collect();
         assert_eq!(route(&format!(r#","c":"code","ms":[{}]"#, nine.join(","))), None, "多于 8 个");
         assert_eq!(route(&format!(r#","c":"code","ms":["codex:{}"]"#, "a".repeat(65))), None, "模型名太长");
+    }
+
+    #[test]
+    fn relay_asks() {
+        let ask = |j: &str| op(&format!(r#"{{"v":1,"op":{j}}}"#));
+        let relay = |place, how| Some(Op::Relay { place, how });
+        assert_eq!(ask(r#""relay","w":"router","n":"2890d7""#), relay(Place::Router, Relay::Use("2890d7".into())));
+        assert_eq!(ask(r#""relay","w":"local","n":"direct""#), relay(Place::Local, Relay::Use("direct".into())));
+        assert_eq!(ask(r#""relay_speed","w":"local","n":"9e6c92""#), relay(Place::Local, Relay::Speed("9e6c92".into())));
+        assert_eq!(ask(r#""relay_test","w":"router""#), relay(Place::Router, Relay::Test));
+        let ips = |l: &[&str]| relay(Place::Router, Relay::Ips("9e6c92".into(), l.iter().map(|s| s.to_string()).collect()));
+        let set = |l: &str| ask(&format!(r#""relay_ip","w":"router","n":"9e6c92","ips":[{l}]"#));
+        assert_eq!(set(""), ips(&[]), "不用优选 IP");
+        assert_eq!(set(r#""192.0.2.1"," 192.0.2.2 ","192.0.2.1","2001:db8::1""#), ips(&["192.0.2.1", "192.0.2.2", "2001:db8::1"]));
+        let many: Vec<String> = (1..=11).map(|i| format!(r#""192.0.2.{i}""#)).collect();
+        assert!(set(&many[..10].join(",")).is_some() && set(&many.join(",")).is_none(), "最多 10 个");
+        for bad in [r#""relay.example.com""#, r#""0.0.0.0""#, r#""192.0.2.1",7"#, r#""192.0.2.1 off""#] {
+            assert_eq!(set(bad), None, "{bad}");
+        }
+        for bad in [
+            r#""relay","n":"2890d7""#,
+            r#""relay","w":"away","n":"2890d7""#,
+            r#""relay","w":"router""#,
+            r#""relay","w":"router","n":"HK-A""#,
+            r#""relay","w":"router","n":"2890D7""#,
+            r#""relay_speed","w":"router""#,
+            r#""relay_ip","w":"router","n":"9e6c92""#,
+            r#""relay_test""#,
+        ] {
+            assert_eq!(ask(bad), None, "{bad}");
+        }
+
+        // 照这个配对的 Team 的中转变成 cca 命令；Team 换过了的、不走 Cloudflare 的测速是 relay_gone
+        let s = relay::Set {
+            tid: "4f".repeat(16),
+            team: "Lab".into(),
+            relays: vec![relay::Relay { name: "HK-A".into(), cf: false }, relay::Relay { name: "SG-CF".into(), cf: true }],
+            via: vec!["US-A".into()],
+        };
+        let run = |place, how| relay_cmd(&s, place, &how).map(|c| c[1..].join(" "));
+        let (hk, cf, tid) = (s.id_of("HK-A"), s.id_of("SG-CF"), s.tid.clone());
+        assert_eq!(run(Place::Router, Relay::Use(hk.clone())), Ok(format!("relay use HK-A --team {tid} --router")));
+        assert_eq!(run(Place::Local, Relay::Use("direct".into())), Ok(format!("relay use direct --team {tid} --local")));
+        assert_eq!(run(Place::Local, Relay::Speed(cf.clone())), Ok(format!("relay speedtest SG-CF --team {tid} --local")));
+        assert_eq!(run(Place::Router, Relay::Ips(cf.clone(), vec![])), Ok(format!("relay ip SG-CF off --team {tid} --router")));
+        assert_eq!(
+            run(Place::Router, Relay::Ips(cf, vec!["192.0.2.1".into(), "192.0.2.2".into()])),
+            Ok(format!("relay ip SG-CF 192.0.2.1 192.0.2.2 --team {tid} --router"))
+        );
+        assert_eq!(run(Place::Router, Relay::Test), Ok(format!("relay test --team {tid} --router")));
+        for gone in [Relay::Use("000000".into()), Relay::Speed(hk.clone()), Relay::Ips(hk, vec![]), Relay::Speed("direct".into())] {
+            assert_eq!(run(Place::Router, gone), Err("relay_gone"));
+        }
+        // 测速、测延迟多等一会儿：没测成的原因、测出来的延迟只在回话里
+        assert_eq!(ask(r#""relay_speed","w":"local","n":"9e6c92""#).unwrap().wait(), WAIT_TEST);
+        assert_eq!((ask(r#""relay_test","w":"local""#).unwrap().wait(), Op::Cost.wait()), (WAIT_TEST, WAIT));
     }
 
     #[test]
@@ -1150,6 +1297,33 @@ mod tests {
             (d.str("code").as_deref(), d.str("text").as_deref()),
             (Some("browser_open"), Some("alice 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份"))
         );
+        // 代理中转：要重载路由器的不交给手机（已经记下了，说在电脑上同步）；别的同意项替不了；换好了、没测成照 cca 说的
+        let relay = |how| Op::Relay { place: Place::Router, how };
+        for (how, item) in [
+            (Relay::Use("2890d7".into()), "router_reload"),
+            (Relay::Speed("9e6c92".into()), "router_restart"),
+            (Relay::Ips("9e6c92".into(), vec![]), "router_reload"),
+        ] {
+            let d = answer(&relay(how), Some(1), &said(Some(("sync_failed", "记下了，要等路由器重载一次才生效")), Some(item)));
+            assert_eq!((d.get("ok").and_then(|v| v.as_bool()), d.str("text").as_deref()), (Some(true), Some(RELAY_LATER)));
+        }
+        let d = answer(&relay(Relay::Use("direct".into())), Some(1), &said(None, Some("core_download")));
+        assert_eq!(d.str("code").as_deref(), Some("host_consent"));
+        let mut used = said(None, None);
+        used.done = Some("「Lab」的账号经 SG-CF 连（路由器 192.0.2.10）".into());
+        assert_eq!(
+            answer(&relay(Relay::Use("9e6c92".into())), Some(0), &used).str("text").as_deref(),
+            Some("「Lab」的账号经 SG-CF 连（路由器 …）")
+        );
+        let d = answer(
+            &relay(Relay::Speed("9e6c92".into())),
+            Some(1),
+            &said(Some(("relay_speed", "Cloudflare 的地址一个都连不上")), None),
+        );
+        assert_eq!(
+            (d.str("code").as_deref(), d.str("text").as_deref()),
+            (Some("relay_speed"), Some("Cloudflare 的地址一个都连不上"))
+        );
         let keep = Op::TeamDropped { account: "0".repeat(16), how: Dropped::Keep };
         assert_eq!(answer(&keep, Some(1), &said(None, Some("dropped_delete"))).str("code").as_deref(), Some("host_consent"));
         assert_eq!(answer(&Op::Cost, Some(1), &said(None, Some("router_reload"))).str("code").as_deref(), Some("host_consent"));
@@ -1274,7 +1448,18 @@ mod tests {
         assert_eq!(tidy("工作(alice@example.com) 的别名是 Team 定的", 200), "工作(alice) 的别名是 Team 定的");
         assert!(tidy(&"长".repeat(300), 10).chars().count() <= 10);
         assert!(code_ok("alias_locked") && !code_ok("") && !code_ok("A") && !code_ok(&"a".repeat(33)));
-        for c in ["denied", "rate", "running", "no_account", "changed", "unsupported", "alias_no_team", "host_consent", "spawn"] {
+        for c in [
+            "denied",
+            "rate",
+            "running",
+            "no_account",
+            "changed",
+            "unsupported",
+            "alias_no_team",
+            "relay_gone",
+            "host_consent",
+            "spawn",
+        ] {
             assert!(!fail_text(c).is_empty() && fail_text(c) != fail_text("bad"), "{c}");
         }
     }

@@ -4,6 +4,7 @@
 //! 设备的配置只带它的账号用得着的那几个（needed_nodes），所以加了没人用的节点，哪台设备的配置都不变。
 //! 节点的密钥不出这台设备：列出来、实测出口都不显示 uuid、密码这些。见 docs/dev/team.md「Team 的节点」
 
+use super::relay::{whole, TeamRelay};
 use super::{admin_of, admin_save, fail, settle};
 use crate::cmd::arity;
 use crate::cmd::corenet::{config_write_new, test_proxy_config};
@@ -23,7 +24,7 @@ const DEFAULT_GROUP: &str = "OpenAi";
 const DIRECT_HOST: &str = "www.cloudflare.com";
 
 /// 这个 Team 的节点定义（config.nodes.proxies；没有节点是空的）
-fn proxies(a: &Dict) -> Vec<Dict> {
+pub(super) fn proxies(a: &Dict) -> Vec<Dict> {
     a.dict("config")
         .and_then(|c| c.dict("nodes"))
         .and_then(|n| n.list("proxies"))
@@ -36,7 +37,7 @@ fn field(p: &Dict, k: &str) -> V {
     p.get(k).unwrap_or(V::None)
 }
 
-fn named<'a>(px: &'a [Dict], name: &str) -> Option<&'a Dict> {
+pub(super) fn named<'a>(px: &'a [Dict], name: &str) -> Option<&'a Dict> {
     px.iter().find(|p| p.str("name").as_deref() == Some(name))
 }
 
@@ -78,7 +79,7 @@ fn install_node(a: &Dict) -> String {
 }
 
 /// 发布（接上了服务器才发），返回存上了几台
-fn publish_now(t: &Team, a: &Dict) -> R<usize> {
+pub(super) fn publish_now(t: &Team, a: &Dict) -> R<usize> {
     if t.attached() {
         settle(t, a, None)
     } else {
@@ -216,9 +217,18 @@ pub fn cmd_team_node_rm(args: &[String]) -> R<()> {
     if install_node(&a) == name {
         return fail("node_used", &format!("各台设备经内置代理安装客户端用的是「{name}」（install_node）"));
     }
+    let config = a.dict("config").unwrap_or_default();
+    let mut relay = TeamRelay::of(&config);
+    if relay.has(name) {
+        return fail("node_used", &format!("「{name}」是这个 Team 的中转：先去掉（cca team relay {} rm {name}）", t.name));
+    }
     let rest: Vec<Dict> = px.into_iter().filter(|p| p.str("name").as_deref() != Some(name)).collect();
     if let Err(why) = set_proxies(&a, rest) {
         return fail("node", &why);
+    }
+    if let Some(v) = relay.via.as_mut().filter(|v| v.iter().any(|x| x == name)) {
+        v.retain(|x| x != name); // 要经中转的那几个里也去掉
+        relay.put(&config);
     }
     admin_save(&t.id, &a)?;
     let stored = publish_now(&t, &a)?;
@@ -252,7 +262,7 @@ pub fn cmd_team_node_install(args: &[String]) -> R<()> {
 /// py team-node-testconfig Team 文件 [节点…] [--tool 工具]：实测出口（cca team node Team test）用的临时内核的配置，写进文件（600，新建；
 /// corenet 的 test_proxy_config：127.0.0.1 上每个节点一个入站，不开控制接口、通用的代理端口、TUN、DNS）。没写节点是这个 Team 的全部节点。
 /// stdout 第一行是要测的网站（空格隔开：账号要用的服务，最后是 www.cloudflare.com，看服务器自己的出口），后面一个节点一行：
-/// 名字\t本机端口\t服务器\t端口\t工具（走它的账号是哪几种工具的，逗号隔开，--tool 给了就是那一个；没有账号走它时是空的）。要用的服务：--tool 给了就是那个工具的；没给时看这个 Team 里哪些工具的账号走这几个节点，都没有时是
+/// 名字\t本机端口\t服务器\t端口\t经哪个中转连（要经中转的照这台设备给内置代理选的：cca relay；不经中转、网络直连是 -）\t工具（走它的账号是哪几种工具的，逗号隔开，--tool 给了就是那一个；没有账号走它时是空的）。要用的服务：--tool 给了就是那个工具的；没给时看这个 Team 里哪些工具的账号走这几个节点，都没有时是
 /// Claude 的。原因码：no_team、not_admin、usage、no_node
 pub fn cmd_team_node_testconfig(args: &[String]) -> R<()> {
     const USAGE: &str = "用法: cca team node Team test [节点…] [--tool claude|codex|agy] [--json]";
@@ -269,8 +279,9 @@ pub fn cmd_team_node_testconfig(args: &[String]) -> R<()> {
         }
     }
     let [sel, file, names @ ..] = rest.as_slice() else { return fail("usage", USAGE) };
-    let (_t, a, _lk) = admin_of(sel)?;
+    let (t, a, _lk) = admin_of(sel)?;
     let px = proxies(&a);
+    let relay = whole(&t, &a);
     let mut want: Vec<String> = Vec::new();
     for n in names.iter().map(|n| n.trim()) {
         if !n.is_empty() && !want.iter().any(|w| w == n) {
@@ -311,7 +322,8 @@ pub fn cmd_team_node_testconfig(args: &[String]) -> R<()> {
         held.push(l);
     }
     drop(held);
-    config_write_new(file, &test_proxy_config(&px, &ports))?;
+    let (conf, hop) = test_proxy_config(&px, &ports, relay.as_ref());
+    config_write_new(file, &conf)?;
     out!("{}", hosts.join(" "));
     for (n, port) in &ports {
         let p = named(&px, n).expect("刚核对过有");
@@ -326,7 +338,8 @@ pub fn cmd_team_node_testconfig(args: &[String]) -> R<()> {
                     .collect()
             }
         };
-        out!("{n}\t{port}\t{}\t{}\t{}", field(p, "server").py_str(), field(p, "port").py_str(), mine.join(","));
+        let via = hop.iter().find(|(x, _)| x == n).map_or("-", |(_, r)| r.as_str());
+        out!("{n}\t{port}\t{}\t{}\t{via}\t{}", field(p, "server").py_str(), field(p, "port").py_str(), mine.join(","));
     }
     Ok(())
 }
@@ -347,6 +360,16 @@ impl Trace {
             Trace::Error(_) => None,
         }
     }
+}
+
+/// 不通的节点另外知道的
+#[derive(Clone, Debug, PartialEq)]
+enum Reach {
+    /// 直连它的服务器端口：连得上 | 连不上
+    Open,
+    Closed,
+    /// 它是经这个中转连的（直连不上是应该的，没有试）
+    Via(String),
 }
 
 /// 一个节点测出来的样子
@@ -375,7 +398,8 @@ fn restricted_at(h: &str, loc: &str) -> Option<(&'static str, String)> {
     region.map(|r| (r, who.join("、")))
 }
 
-/// 照实测的结果判断每个节点：哪个网站都没取到是不通（tcp：直连它的服务器端口连不连得上，分清是没开入站还是入站的参数不对）；
+/// 照实测的结果判断每个节点：哪个网站都没取到是不通（tcp：直连它的服务器端口连不连得上，分清是没开入站还是入站的参数不对；经中转连的说
+/// 是哪个中转）；
 /// 取到了的再看要用的服务：经节点出得去、这个服务却不通，出口在受限地区，和别的节点看到同一个 IP（走这几个节点的账号在那边是同一个
 /// 出口），别的节点在这个服务那边有自己的出口（看到的 IP 和服务器自己的不一样）、它没有。hosts 最后一个是 www.cloudflare.com（服务器
 /// 自己的出口）；uses 是每个节点上是哪几种工具的账号（testconfig 给的）：有别的服务时服务器自己的出口只拿来比 IP，走这个节点的账号里
@@ -385,7 +409,7 @@ fn judge(
     hosts: &[String],
     order: &[String],
     traces: &[(String, String, Trace)],
-    tcp: &[(String, bool)],
+    tcp: &[(String, Reach)],
     uses: &[(String, Vec<String>)],
 ) -> (Vec<Verdict>, i32) {
     let get = |n: &str, h: &str| traces.iter().find(|(x, y, _)| x == n && y == h).map(|(_, _, r)| r.clone());
@@ -404,11 +428,14 @@ fn judge(
                 Some(Trace::Error(e)) => Some(e),
                 _ => None,
             });
-            let line = match tcp.iter().find(|(x, _)| x == n).map(|(_, open)| *open) {
-                Some(false) => "不通：直连它的服务器端口也连不上（服务器上还没开这个入站，或者被防火墙挡住）".to_string(),
-                Some(true) => {
+            let line = match tcp.iter().find(|(x, _)| x == n).map(|(_, r)| r) {
+                Some(Reach::Closed) => "不通：直连它的服务器端口也连不上（服务器上还没开这个入站，或者被防火墙挡住）".to_string(),
+                Some(Reach::Open) => {
                     "不通：它的服务器端口连得上，经它却出不去（入站的参数和这个节点的定义对不上，或者入站还没配好）".to_string()
                 }
+                Some(Reach::Via(r)) => format!(
+                    "不通（经中转「{r}」连的）：中转自己通不通看 cca relay test；中转通的话，是它那边连不上这个节点的服务器，或者入站的参数对不上"
+                ),
                 None => format!("不通（{}）", why.unwrap_or_else(|| "没取到出口".into())),
             };
             out.push(Verdict { name: n.clone(), state: "down", line, notes: Vec::new() });
@@ -416,6 +443,9 @@ fn judge(
         }
         let mut parts = Vec::new();
         let mut notes = Vec::new();
+        if let Some((_, Reach::Via(r))) = tcp.iter().find(|(x, _)| x == n) {
+            parts.push(format!("经中转「{r}」"));
+        }
         for h in hosts {
             let label =
                 if h == direct && !services.is_empty() { "服务器自己的出口".to_string() } else { format!("{h} 看到") };
@@ -487,9 +517,9 @@ fn judge(
 
 /// py team-node-verdict [--json]：照实测的结果（stdin，bash 经临时内核取的）说每个节点怎么样（judge）。stdin 第一行是测过的网站（同
 /// testconfig 的第一行），后面每行一项：名字\t网站\tip\t地区\t机房（取到了）、名字\t网站\t-\t出错的话（没取到）、名字\ttcp\topen|closed
-/// （哪个网站都没取到时 bash 直连它的服务器端口）、名字\ttools\t工具,…（testconfig 给的最后一列：走它的账号是哪几种工具的，没有时不给）。stdout 一个节点一行：ok|down|flag\t名字\t说明，它的每条提醒接着一行 !\t名字\t提醒。
+/// （哪个网站都没取到时 bash 直连它的服务器端口）、名字\trelay\t中转（经它连的，testconfig 给的）、名字\ttools\t工具,…（testconfig 给的最后一列：走它的账号是哪几种工具的，没有时不给）。stdout 一个节点一行：ok|down|flag\t名字\t说明，它的每条提醒接着一行 !\t名字\t提醒。
 /// --json：{"version": 1, "kind": "team_node_test", "hosts": [网站…], "nodes": [{name, state, exits: {网站: {ip, loc, colo} | {error}},
-/// tcp: open | closed | null, notes: [提醒…]}]}。退出码同 judge
+/// tcp: open | closed | null, relay: 经哪个中转连的 | null, notes: [提醒…]}]}。退出码同 judge
 pub fn cmd_team_node_verdict(args: &[String]) -> R<()> {
     let as_json = match args {
         [] => false,
@@ -499,7 +529,7 @@ pub fn cmd_team_node_verdict(args: &[String]) -> R<()> {
     let text = read_stdin_text();
     let mut lines = text.lines();
     let hosts: Vec<String> = lines.next().unwrap_or("").split_whitespace().map(String::from).collect();
-    let (mut order, mut traces, mut tcp): (Vec<String>, Vec<(String, String, Trace)>, Vec<(String, bool)>) =
+    let (mut order, mut traces, mut tcp): (Vec<String>, Vec<(String, String, Trace)>, Vec<(String, Reach)>) =
         (Vec::new(), Vec::new(), Vec::new());
     let mut uses: Vec<(String, Vec<String>)> = Vec::new();
     for l in lines {
@@ -513,7 +543,9 @@ pub fn cmd_team_node_verdict(args: &[String]) -> R<()> {
         }
         let at = |i: usize| f.get(i).map_or(String::new(), |s| s.to_string());
         if f[1] == "tcp" {
-            tcp.push((n, f[2] == "open"));
+            tcp.push((n, if f[2] == "open" { Reach::Open } else { Reach::Closed }));
+        } else if f[1] == "relay" {
+            tcp.push((n, Reach::Via(at(2))));
         } else if f[1] == "tools" {
             uses.push((n, f[2].split(',').filter(|x| !x.is_empty()).map(String::from).collect()));
         } else if f[2] == "-" {
@@ -537,12 +569,14 @@ pub fn cmd_team_node_verdict(args: &[String]) -> R<()> {
                     };
                     exits.set(h.as_str(), e);
                 }
-                let probe = tcp
-                    .iter()
-                    .find(|(n, _)| *n == v.name)
-                    .map_or(V::None, |(_, open)| V::from(if *open { "open" } else { "closed" }));
+                let (probe, via) = match tcp.iter().find(|(n, _)| *n == v.name).map(|(_, r)| r) {
+                    Some(Reach::Open) => (V::from("open"), V::None),
+                    Some(Reach::Closed) => (V::from("closed"), V::None),
+                    Some(Reach::Via(r)) => (V::None, V::from(r)),
+                    None => (V::None, V::None),
+                };
                 V::Dict(dict! {
-                    "name" => v.name.as_str(), "state" => v.state, "exits" => exits, "tcp" => probe, "notes" => str_list(&v.notes),
+                    "name" => v.name.as_str(), "state" => v.state, "exits" => exits, "tcp" => probe, "relay" => via, "notes" => str_list(&v.notes),
                 })
             })
             .collect();
@@ -588,14 +622,19 @@ mod tests {
             tr("B", "www.cloudflare.com", exit_at("198.51.100.1", "US")),
         ];
         // C 不通，直连它的端口连不上
-        let (v, code) = judge(&hosts, &order, &traces, &[("C".into(), false)], &[]);
+        let (v, code) = judge(&hosts, &order, &traces, &[("C".into(), Reach::Closed)], &[]);
         assert_eq!(code, 1);
         assert_eq!((v[0].state, v[1].state, v[2].state), ("ok", "ok", "down"));
         assert_eq!(v[0].line, "claude.ai 看到 203.0.113.1（US）；服务器自己的出口 198.51.100.1（US）");
         assert!(v[2].line.contains("连不上"));
         // 端口连得上、经它出不去
-        let (v, _) = judge(&hosts, &order, &traces, &[("C".into(), true)], &[]);
+        let (v, _) = judge(&hosts, &order, &traces, &[("C".into(), Reach::Open)], &[]);
         assert!(v[2].line.contains("参数"));
+        // 经中转连的：不说直连连不连得上
+        let via = |n: &str| (n.to_string(), Reach::Via("HK-A".into()));
+        let (v, _) = judge(&hosts, &order, &traces, &[via("A"), via("C")], &[]);
+        assert!(v[0].line.starts_with("经中转「HK-A」；claude.ai 看到"), "{}", v[0].line);
+        assert!(v[2].line.starts_with("不通（经中转「HK-A」连的）") && !v[2].line.contains("直连"), "{}", v[2].line);
         // B 的 claude.ai 出口和 A 的一样；C 看到的是服务器自己的 IP（A 有自己的出口），出口还在受限地区
         let traces = vec![
             tr("A", "claude.ai", exit_at("203.0.113.1", "US")),

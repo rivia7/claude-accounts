@@ -60,6 +60,22 @@
       "global": {"value": 12, "default": 12, "max": 999, "choices": [0, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100], "window": 60},
       "later": {"value": 1, "default": 1}
     },
+    "relay": {
+      "router": [
+        {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "SG-CF",
+         "relays": [{"name": "HK-A", "kind": "proxy"},
+                    {"name": "SG-CF", "kind": "cf", "ips": ["192.0.2.31", "192.0.2.32", "192.0.2.33", "192.0.2.34", "192.0.2.35"], "ips_epoch": 1793782800, "ips_by": "test"},
+                    {"kind": "later"}],
+         "nodes": [{"name": "US-B"}, {"name": "US-C"}], "pending": true},
+        {"team": "", "name": "编号是空的不算", "use": "HK-A", "relays": [{"name": "HK-A", "kind": "proxy"}], "nodes": []},
+        {"team": "c7e1a4b2d39f40718e5a6c7d8b9f0a1e", "name": "没有中转的不算", "use": "direct", "relays": [], "nodes": []}
+      ],
+      "local": [
+        {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "direct",
+         "relays": [{"name": "HK-A", "kind": "proxy"}, {"name": "SG-CF", "kind": "cf", "ips": []}],
+         "nodes": [{"name": "US-B"}, {"name": "US-C"}]}
+      ]
+    },
     "cost_review": {
       "model": "codex-auto-review",
       "as": "gpt-6-luna",

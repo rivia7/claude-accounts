@@ -26,6 +26,7 @@ use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, presence_aid, spawn_background};
 use crate::cmd::settings::home_tilde;
 use crate::core::model::parse_key;
+use crate::core::relay::{id_of, Place};
 use crate::py::fs;
 use crate::py::hash::sha256_hex;
 use crate::py::json;
@@ -975,6 +976,60 @@ fn team_of(snap: &Dict, hub: HubKind) -> Option<Dict> {
     Some(d)
 }
 
+/// 给手机的代理中转里要经它连的节点最多写几个名字（一共几个另给 `count`）
+const RELAY_NODES: usize = 3;
+
+/// 这个配对所在的 Team 的代理中转（快照的 `config.relay`，PROTOCOL 2.2；docs/dev/relay.md）：用得着的每一边一项——`w`：router（路由器上的）| local
+/// （内置代理的）；`relays`：有哪些中转，各自的代号 `id`（id_of：远程管理用它说是哪个）、名字 `name`，走 Cloudflare 的另有 `cf`、`ips`
+/// （几个优选 IP），定过的有 `at`（什么时候）、测速挑的有 `test`；`use`：用的是哪个（代号，`direct` 是网络直连）；`nodes`：要经它连的节点
+/// （前几个的名字，一共几个是 `count`）；`wait`：改过、还没同步到路由器上。优选 IP 是服务器的地址，不给。没有 Team 定中转时没有这一项
+fn relay_of(snap: &Dict, hub: HubKind) -> Option<List> {
+    let (tid, all) = (hub.team(), snap.dict("config")?.dict("relay")?);
+    let out = List::new();
+    for w in [Place::Router, Place::Local] {
+        let teams = all.list(w.key()).map(|l| l.items()).unwrap_or_default();
+        let Some(t) = teams.iter().filter_map(|t| t.as_dict()).find(|t| t.str("team").as_deref() == Some(tid.as_str())) else {
+            continue;
+        };
+        let relays = List::new();
+        let mut used = None;
+        for r in t.list("relays").map(|l| l.items()).unwrap_or_default().iter().filter_map(|r| r.as_dict()) {
+            let Some(name) = r.str("name") else { continue };
+            let id = id_of(&tid, &name);
+            if t.str("use") == Some(name) {
+                used = Some(id.clone());
+            }
+            let d = dict! { "id" => id, "name" => text(&r, "name", 64) };
+            if r.str("kind").as_deref() == Some("cf") {
+                d.set("cf", true);
+                d.set("ips", r.list("ips").map_or(0, |l| l.len()));
+                if let V::Int(at) = epoch(&r, "ips_epoch") {
+                    d.set("at", at);
+                    if r.str("ips_by").as_deref() == Some("test") {
+                        d.set("test", true);
+                    }
+                }
+            }
+            relays.push(d);
+        }
+        if relays.is_empty() {
+            continue;
+        }
+        let nodes = t.list("nodes").map(|l| l.items()).unwrap_or_default();
+        let names: Vec<V> =
+            nodes.iter().filter_map(|n| n.as_dict()).take(RELAY_NODES).map(|n| V::from(text(&n, "name", 64))).collect();
+        let d = dict! {
+            "w" => w.key(), "use" => used.unwrap_or_else(|| super::ops::RELAY_DIRECT.to_string()), "relays" => relays,
+            "nodes" => List::from_vec(names), "count" => nodes.len(),
+        };
+        if flag(&t, "pending") {
+            d.set("wait", true);
+        }
+        out.push(d);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// 账号是哪个 Team 给的（PROTOCOL 2.2 账号的 `team`，Team 的编号）：那个 Team 的名字（没记名字时是编号的前 8 位，和配对的链接里一样）；
 /// 这台设备已经不在那个 Team 里了是 None（手机按 Team 筛时照「不在 Team 里的」）
 fn team_name(snap: &Dict, id: &str) -> Option<String> {
@@ -1779,7 +1834,7 @@ enum CostFit {
     Off,
 }
 
-/// 给一个配对的那一份里不是哪个账号的：这个 Team 的盐（算 aid）、机器名、这台电脑的折合金额那几样（cost_meta）、这个配对所在的 Team（team_of）、
+/// 给一个配对的那一份里不是哪个账号的：这个 Team 的盐（算 aid）、机器名、这台电脑的折合金额那几样（cost_meta）、这个配对所在的 Team（team_of）和它的代理中转（relay_of）、
 /// 这台电脑的版本和开关、提示（host_of）、这台手机在这台电脑上能做什么（`control` 看和操作、`view` 只看：peers.json 的 `incoming`；
 /// manage：允许了远程管理，ops.rs）
 struct Ctx<'a> {
@@ -1787,6 +1842,8 @@ struct Ctx<'a> {
     machine: &'a str,
     cost: Option<&'a CostMeta>,
     team: Option<&'a Dict>,
+    /// 这个 Team 的代理中转（relay_of）
+    relay: Option<&'a List>,
     host: Option<&'a Dict>,
     allow: &'a str,
     manage: bool,
@@ -1905,6 +1962,9 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if let Some(t) = cx.team {
         d.set("team", t);
+    }
+    if let Some(r) = cx.relay {
+        d.set("relay", r);
     }
     if let Some(h) = cx.host {
         d.update(h);
@@ -2213,6 +2273,7 @@ fn publish(now: f64) -> R<()> {
             let Ok(srv) = relay::server_of(hub)? else { continue };
             let salt = far::team_salt(hub);
             let team = snap.as_ref().and_then(|s| team_of(s, hub));
+            let relay = snap.as_ref().and_then(|s| relay_of(s, hub));
             let mine: Vec<&Acct> = accts.iter().filter(|a| a.hub == Some(hub)).collect();
             for peer in phones.iter().filter(|p| p.hub == hub) {
                 let Some(secret) = peers::secret(&peer.pid) else { continue };
@@ -2227,6 +2288,7 @@ fn publish(now: f64) -> R<()> {
                     machine: &machine,
                     cost: cost.as_ref(),
                     team: team.as_ref(),
+                    relay: relay.as_ref(),
                     host: host.as_ref(),
                     allow: peer.incoming.word(),
                     manage: peer.manages(),
@@ -2705,7 +2767,18 @@ mod tests {
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {
-        Ctx { salt, machine: "box", cost: None, team: None, host: None, allow: "", manage: false, sessions: &[], by_usd: &[] }
+        Ctx {
+            salt,
+            machine: "box",
+            cost: None,
+            team: None,
+            relay: None,
+            host: None,
+            allow: "",
+            manage: false,
+            sessions: &[],
+            by_usd: &[],
+        }
     }
 
     fn full(n: usize) -> Fit {
@@ -3170,6 +3243,7 @@ mod tests {
             machine: "box",
             cost: Some(&meta),
             team: Some(&t),
+            relay: None,
             host: None,
             allow: "",
             manage: false,
@@ -3213,6 +3287,7 @@ mod tests {
             machine: "box",
             cost: Some(&meta),
             team: Some(&t),
+            relay: None,
             host: None,
             allow: "",
             manage: false,
@@ -3232,6 +3307,46 @@ mod tests {
         theirs.set("devices", rest);
         total.dict("unattributed").unwrap().set("cost", theirs);
         assert!(cost_meta(&snap).unwrap().orphan.is_none());
+    }
+
+    /// 代理中转（config.relay）：只给这个配对所在的 Team 的，每一边一项；说是哪个中转用代号，优选 IP 只给几个
+    #[test]
+    fn relay_for_the_phone() {
+        let (tid, other) = ("4f".repeat(16), "0a".repeat(16));
+        let hop = |name: &str, kind: &str| dict! { "name" => name, "kind" => kind };
+        let cf = hop("SG-CF", "cf");
+        cf.set("ips", vec![V::from("192.0.2.1"), V::from("192.0.2.2")]);
+        cf.set("ips_epoch", NOW - 60.0);
+        cf.set("ips_by", "test");
+        let nodes: Vec<V> = ["US-A", "US-B", "US-C", "US-D"].iter().map(|n| V::Dict(dict! { "name" => *n })).collect();
+        let team = |tid: &str, used: &str| {
+            dict! { "team" => tid, "name" => "Lab", "use" => used, "relays" => vec![V::Dict(hop("HK-A", "proxy")), V::Dict(cf.copy())], "nodes" => nodes.clone() }
+        };
+        let mine = team(&tid, "SG-CF");
+        mine.set("pending", true);
+        let relay = dict! {
+            "router" => vec![V::Dict(team(&other, "HK-A")), V::Dict(mine)], "local" => vec![V::Dict(team(&tid, "direct"))],
+        };
+        let snap = dict! { "config" => dict! { "relay" => relay } };
+        let hub = |t: &str| HubKind::Team(TeamTag::new(t).unwrap());
+        let got = relay_of(&snap, hub(&tid)).unwrap();
+        let (a, b) = (id_of(&tid, "HK-A"), id_of(&tid, "SG-CF"));
+        let hops = format!(
+            r#"[{{"id":"{a}","name":"HK-A"}},{{"id":"{b}","name":"SG-CF","cf":true,"ips":2,"at":{},"test":true}}],"nodes":["US-A","US-B","US-C"],"count":4"#,
+            (NOW - 60.0) as i64
+        );
+        assert_eq!(
+            json::dumps(&V::List(got.clone()), json::Fmt::new().utf8().compact()),
+            format!(r#"[{{"w":"router","use":"{b}","relays":{hops},"wait":true}},{{"w":"local","use":"direct","relays":{hops}}}]"#)
+        );
+        assert!(!json::dumps(&V::List(got.clone()), json::LINE).contains("192.0.2"), "不给 IP");
+        assert_eq!(relay_of(&snap, hub(&other)).unwrap().len(), 1, "别的 Team 的配对看到它自己的");
+        assert!(relay_of(&snap, hub(&"7c".repeat(16))).is_none());
+        assert!(relay_of(&dict! { "config" => Dict::new() }, hub(&tid)).is_none());
+        // 哪台手机都给（能不能换看 manage），太长时照样带着
+        let c = Ctx { relay: Some(&got), ..cx(None) };
+        let doc = doc_for(&P, &[], &c, Fit { weeks: false, cost: CostFit::Off, n: 0, sessions: SessFit::Off });
+        assert_eq!(doc.list("relay").unwrap().len(), 2);
     }
 
     fn meta_of(base: Dict) -> CostMeta {
@@ -3559,6 +3674,7 @@ mod tests {
             machine: "box",
             cost: Some(&meta),
             team: None,
+            relay: None,
             host: None,
             allow: "",
             manage: false,
@@ -3642,6 +3758,7 @@ mod tests {
             machine: "box",
             cost: Some(&meta),
             team: None,
+            relay: None,
             host: None,
             allow: "",
             manage: false,
@@ -3716,6 +3833,7 @@ mod tests {
             machine: "box",
             cost: Some(&meta),
             team: None,
+            relay: None,
             host: None,
             allow: "",
             manage: false,
@@ -3800,6 +3918,7 @@ mod tests {
             machine: "box",
             cost: Some(&meta),
             team: None,
+            relay: None,
             host: None,
             allow: "",
             manage: false,
@@ -4035,6 +4154,7 @@ mod tests {
             machine: "box",
             cost: None,
             team: None,
+            relay: None,
             host: Some(&h),
             allow: "view",
             manage: false,

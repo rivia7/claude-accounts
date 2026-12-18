@@ -983,7 +983,7 @@ pub fn helper(dev: &Device) -> PathBuf {
 
 /// 远程管理的测试里启动器替手机运行的「cca」（tests/remote_launch.rs、tests/ios_kit.rs 的 a_phone_manages_the_host）：参数、带没带同意、
 /// 用的哪个事件文件记进 ~/manage.log；重置 bob 的额度、删除 Team 不再分配的 bob 没同意时记一条 consent 事件，别名是 locked 时说 alias_locked，remote off 要别的同意，打开状态栏里的本次金额、
-/// 改 ChatGPT 的模型检测阈值、改会话限制时说 cca 说的那句（会话限制同样的再改一次说本来就是），~/slow 在时统计折合金额、检测 alice 的模型要 8 秒
+/// 改 ChatGPT 的模型检测阈值、改会话限制、换代理中转时说 cca 说的那句（会话限制同样的再改一次说本来就是），路由器上的优选 IP 要同意重载，测速没测成，~/slow 在时统计折合金额、检测 alice 的模型要 8 秒
 pub const MANAGE_CCA: &str = r#"printf '%s |grant=%s |events=%s\n' "$*" "${CCA_GRANT:-}" "${CCA_EVENTS##*.}" >> "$HOME/manage.log"
 ev() { printf '%s\n' "$1" >> "$CCA_EVENTS"; }
 case "$*" in
@@ -1058,6 +1058,20 @@ case "$*" in
 			: > "$HOME/session-limits"
 			ev '{"v":1,"ev":"result","code":"session_limits","tool":"claude","key":null,"message":"已改好：单账号同时运行的会话最多 5 个"}'
 		fi
+		exit 0 ;;
+	"relay use SG-CF --team "*" --local")
+		ev '{"v":1,"ev":"result","code":"relay","tool":null,"key":null,"message":"「测试组」的账号经 SG-CF 连（内置代理）"}'
+		exit 0 ;;
+	"relay ip SG-CF 192.0.2.1 192.0.2.2 --team "*" --router")
+		# 路由器上的优选 IP 要重载一次才生效：cca 先记下，不交互时要同意 router_reload
+		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"OpenClash","grant":"router_reload:OpenClash","title":"同步路由器","question":"现在重载吗？","detail":"d","severity":"warn","default":"yes"}'
+		ev '{"v":1,"ev":"fail","code":"sync_failed","message":"记下了，没有重载路由器 192.0.2.10"}'
+		exit 1 ;;
+	"relay speedtest SG-CF --team "*" --local")
+		ev '{"v":1,"ev":"fail","code":"relay_speed","message":"Cloudflare 的地址一个都连不上（试了 relay.example.com:443）"}'
+		exit 1 ;;
+	"relay test --team "*" --local")
+		ev '{"v":1,"ev":"result","code":"relay","tool":null,"key":null,"message":"中转的延迟：HK-A 182 毫秒，SG-CF 90 毫秒，网络直连 连不上；节点的延迟（经 SG-CF）：US-A 240 毫秒"}'
 		exit 0 ;;
 	"cost sync --now --json"|"fingerprint alice(alice@example.com) --json") [ -f "$HOME/slow" ] && sleep 8 ;;
 esac

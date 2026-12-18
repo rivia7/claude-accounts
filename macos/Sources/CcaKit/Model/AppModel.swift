@@ -1778,6 +1778,109 @@ final class AppModel {
         }
     }
 
+    // MARK: 代理中转（分流页的「代理中转」，PROTOCOL 2.5）
+
+    /// 这一边（路由器 / 内置代理）各个 Team 的中转（state 的 `config.relay`）；没有 Team 定中转、旧版 cca 没有时是空的
+    func relayTeams(_ p: RelayPlace) -> [RelayTeam] { state?.config?.relay?.teams(p) ?? [] }
+
+    /// 正在改的中转：哪一边哪个 Team 的、改什么。一次只改一样（都可能同步路由器）
+    struct RelayJob: Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
+            /// 换成哪个中转（`RelayTeam.direct`：网络直连）
+            case use(String)
+            /// 给哪个中转测速
+            case speed(String)
+            /// 改哪个中转的优选 IP
+            case ips(String)
+        }
+        var team: String
+        var place: RelayPlace
+        var kind: Kind
+    }
+    private(set) var relayJob: RelayJob?
+    /// 「测延迟」的结果（两边各一份）；换了中转、优选 IP 以后不算数了，去掉
+    private(set) var relayDelays: [RelayPlace: [RelayTeam]] = [:]
+    private(set) var relayTesting: RelayPlace?
+    /// 正在填哪个中转的优选 IP（`text` 是输入框里的字）
+    struct RelayDraft: Equatable, Sendable {
+        var team: String
+        var place: RelayPlace
+        var node: String
+        var text: String
+    }
+    var relayDraft: RelayDraft?
+
+    /// 选单上显示的那个（正在换的是换成的那个）
+    func relayUse(_ t: RelayTeam, _ p: RelayPlace) -> String {
+        if let j = relayJob, j.team == t.team, j.place == p, case .use(let n) = j.kind { return n }
+        return t.use
+    }
+
+    /// 正在给这个中转测速
+    func relaySpeeding(_ t: RelayTeam, _ p: RelayPlace, node: String) -> Bool {
+        relayJob == RelayJob(team: t.team, place: p, kind: .speed(node))
+    }
+
+    /// 换中转（`cca relay use`）：只切内核里的策略组，开着的会话不断
+    func useRelay(_ t: RelayTeam, _ p: RelayPlace, name: String) {
+        guard name != relayUse(t, p), name == RelayTeam.direct || t.relays.contains(where: { $0.name == name }) else { return }
+        runRelay(RelayJob(team: t.team, place: p, kind: .use(name)), .relayUse(team: t.team, place: p, name: name), failureTitle: "换中转没有完成")
+    }
+
+    /// 给走 Cloudflare 的中转测速、换上最快的几个优选 IP（`cca relay speedtest`，约半分钟）
+    func speedRelay(_ t: RelayTeam, _ p: RelayPlace, node: String) {
+        runRelay(RelayJob(team: t.team, place: p, kind: .speed(node)), .relaySpeed(team: t.team, place: p, node: node), failureTitle: "测速没有完成")
+    }
+
+    /// 自己填优选 IP（`cca relay ip`）；空的是不用。是不是 IP 由 cca 查，没改成时输入框留着
+    func setRelayIPs(_ t: RelayTeam, _ p: RelayPlace, node: String, ips: [String]) {
+        let draft = relayDraft
+        runRelay(RelayJob(team: t.team, place: p, kind: .ips(node)), .relayIPs(team: t.team, place: p, node: node, ips: ips),
+                 failureTitle: "修改优选 IP 没有完成") { [weak self] in
+            if self?.relayDraft == draft { self?.relayDraft = nil }
+        }
+    }
+
+    /// done：记下了（生效了，或者要等路由器下次同步）
+    private func runRelay(_ job: RelayJob, _ command: CcaCommand, failureTitle: String, done: (@MainActor () -> Void)? = nil) {
+        guard phase == .ready, let client, relayJob == nil else { return }
+        relayJob = job
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(command, prompter: prompter)
+            guard let self else { return }
+            self.relayDelays[job.place] = nil
+            if case .refused = r.status {   // 不让路由器现在重载：cca 已经记下了，下次同步时生效
+                self.showToast(Texts.relayLater, .info)
+                done?()
+            } else {
+                self.finish(r, failureTitle: failureTitle, success: nonEmpty(r.resultEvent?.message) ?? "已修改")
+                if r.isSuccess { done?() }
+            }
+            await self.afterAction()
+            self.relayJob = nil
+        }
+    }
+
+    /// 测各个中转、经中转的节点通不通、多快（`cca relay test --json`）
+    func testRelays(_ p: RelayPlace) {
+        guard phase == .ready, let client, relayTesting == nil, relayJob == nil else { return }
+        relayTesting = p
+        Task { [weak self] in
+            let (doc, r) = await client.document(.relayTest(p), as: RelayDoc.self, prompter: nil)
+            guard let self else { return }
+            self.relayTesting = nil
+            guard r.isSuccess, let doc else {
+                self.finish(r, failureTitle: "没能测延迟", success: nil)
+                return
+            }
+            self.relayDelays[p] = doc.teams
+            if !doc.running {
+                self.showToast(p == .router ? "连不上路由器上的 Clash，没能测延迟" : "内置代理的内核现在没有运行，没能测延迟", .warning)
+            }
+        }
+    }
+
     /// 账号页“没装 X 命令”旁边的「安装」：终端打不开是因为没装命令、cca 也有辅助安装时才有。
     func installCLIHandoff(for a: Account) -> Handoff? {
         guard installCLISupported, !a.can.cli, a.canWhy["cli"] == .toolMissing else { return nil }
@@ -2735,7 +2838,7 @@ final class AppModel {
 
     // MARK: 远程管理（PROTOCOL 9.2）
 
-    /// cca 有远程管理（`hello.remote_manage`）：手机能让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度。
+    /// cca 有远程管理（`hello.remote_manage`）：手机能让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转。
     /// 旧版 cca 没有：不给「允许远程管理」
     var remoteManageAvailable: Bool { remoteAvailable && hello?.remoteManage == 1 }
 

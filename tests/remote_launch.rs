@@ -930,6 +930,35 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(ok(&got) && got["text"].str() == "本来就是：单账号同时运行的会话最多 5 个", "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "gap", "x" => 61 })).0, "bad");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "smooth", "x" => 1 })).0, "bad");
+    // 代理中转（cca relay）：手机说哪一边、哪个中转（账号的状态里它的代号：Team 的编号和名字的摘要的前 6 位），启动器照这个配对的 Team 的配置
+    // 找回名字；换好了、测出来的延迟回 cca 说的那句，要重载路由器的只记下、说在电脑上同步，没测成的照 cca 说的原因（地址去掉）；没有这个代号的
+    // 是 relay_gone（写错的、不走 Cloudflare 的测速：ops.rs 的单元测试）
+    let cf = crypto::hex(&crypto::sha256(format!("{}\nSG-CF", fx.team.id).as_bytes()))[..6].to_string();
+    let use_cf = obj! { "v" => 1, "op" => "relay", "w" => "local", "n" => cf.as_str() };
+    assert_eq!(refused(&ask(use_cf.clone())).0, "relay_gone", "这个 Team 还没定中转");
+    let nodes = list![obj! { "name" => "HK-A", "kind" => "proxy" }, obj! { "name" => "SG-CF", "kind" => "cf" }];
+    let over = obj! { "aliases" => obj! { "alice@example.com" => "测试-1" }, "relay" => obj! { "nodes" => nodes, "via" => list!["US-A"] } };
+    a.set_doc(&fx.team, &fx.team.doc(&fx.url(), &pins, &over));
+    let got = ask(use_cf);
+    assert!(ok(&got) && got["text"].str() == "「测试组」的账号经 SG-CF 连（内置代理）", "{got}");
+    let ips = list!["192.0.2.1", "192.0.2.2"];
+    let got = ask(obj! { "v" => 1, "op" => "relay_ip", "w" => "router", "n" => cf.as_str(), "ips" => ips });
+    assert!(ok(&got) && got["text"].str().starts_with("已记下，路由器下次同步以后生效"), "不在手机上重载路由器：{got}");
+    let got = ask(obj! { "v" => 1, "op" => "relay_speed", "w" => "local", "n" => cf.as_str() });
+    assert_eq!(refused(&got), ("relay_speed".to_string(), true));
+    assert_eq!(got["text"].str(), "Cloudflare 的地址一个都连不上（试了 …）");
+    let got = ask(obj! { "v" => 1, "op" => "relay_test", "w" => "local" });
+    assert!(ok(&got) && got["text"].str().starts_with("中转的延迟：HK-A 182 毫秒，SG-CF 90 毫秒，网络直连 连不上；"), "{got}");
+    let log = said();
+    for want in [
+        format!("\nrelay use SG-CF --team {} --local |grant= |", fx.team.id),
+        format!("\nrelay ip SG-CF 192.0.2.1 192.0.2.2 --team {} --router |grant= |", fx.team.id),
+        format!("\nrelay speedtest SG-CF --team {} --local |grant= |", fx.team.id),
+        format!("\nrelay test --team {} --local |grant= |", fx.team.id),
+    ] {
+        assert!(log.contains(&want), "{want}：{log}");
+    }
+    assert!(!log.contains("router_reload"), "要重载路由器的手机替不了，没有带着同意再来：{log}");
     let log = said();
     for want in [
         "tz alice(alice@example.com) off |",

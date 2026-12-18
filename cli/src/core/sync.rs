@@ -7,14 +7,15 @@ use super::base::FIRST_PORT;
 use super::ctx::pool_size;
 use super::model::{acct_id, node_of, pool};
 use super::policy::policy_fill;
+use super::relay;
 use crate::dict;
 use crate::py::hash::sha1_hex;
 use crate::py::json;
 use crate::py::obj::{Dict, List, V};
 
 /// 路由器端口池的内容：各工具走节点的账号（直连的第三方 API 账号不占槽位）。Team 的配置带着节点时带上 fill、
-/// 可选节点里有自定义节点时带上 custom（路由器把缺的写进配置文件），用自定义节点的槽位带上它的 ck（`custom_ck`）；
-/// 都没有时和以前逐字节一样
+/// 可选节点里有自定义节点时带上 custom（路由器把缺的写进配置文件），用自定义节点的槽位带上它的 ck（`custom_ck`）；Team 定了
+/// 代理中转时带上 relay（core/relay.rs）；都没有时和以前逐字节一样
 pub fn router_accounts(c: &Dict) -> Dict {
     use crate::cmd::corenet::{custom_cks, custom_fill, slot_ck};
     let custom = custom_fill(c);
@@ -37,6 +38,9 @@ pub fn router_accounts(c: &Dict) -> Dict {
     }
     if let Some(f) = custom {
         out.set("custom", f);
+    }
+    if let Some(r) = relay::router_relay(c) {
+        out.set("relay", relay::listed(r));
     }
     out
 }

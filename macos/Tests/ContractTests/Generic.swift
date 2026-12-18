@@ -1053,6 +1053,16 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     if let p = rawConfig["policy"] {
         check("\(name) config.policy 是固定的关着（configured false，state off，accounts、parked 是 0，repo、next_check_epoch 是 null）", isConstantPolicy(p), "\(p)")
     }
+    // config.relay（PROTOCOL 2.2）：没有 Team 定中转、旧版 cca 没有；用得着哪一边（路由器、内置代理）给哪一边
+    if let rr = rawConfig["relay"] as? [String: Any] {
+        check("\(name) config.relay 里是 router、local，至少一边", !rr.isEmpty && Set(rr.keys).isSubset(of: ["router", "local"]))
+        for p in RelayPlace.allCases {
+            let teams = (rr[p.rawValue] as? [[String: Any]] ?? []).filter { nonEmpty($0["team"] as? String) != nil && !(($0["relays"] as? [Any] ?? []).isEmpty) }
+            let got = doc.config?.relay?.teams(p) ?? []
+            check("\(name) config.relay.\(p.rawValue) 的各个 Team 都解码了", teams.count == got.count)
+            for (t, r) in zip(got, teams) { relayTeamInvariants("\(name) config.relay.\(p.rawValue) \(t.name)", t, r) }
+        }
+    }
     // config.hubs（PROTOCOL 2.2）：旧版 cca 没有；有的话是各个 Team 的（每个 Team 最多一台，照编号分），账号走的那一台在里面
     if let rh = rawConfig["hubs"] {
         let rawHubs = rh as? [[String: Any]] ?? []
@@ -1231,6 +1241,43 @@ func genericFingerprint(_ name: String, _ d: Data) -> FingerprintDoc? {
         }
     }
     knownEnums(name, auditFingerprint(doc))
+    return doc
+}
+
+/// 一个 Team 的代理中转（`config.relay` 的一项、`cca relay --json` 的 `teams[]`，PROTOCOL 2.5）：选的是列出来的中转或者网络直连，走 Cloudflare 的才有优选 IP，
+/// 延迟是毫秒数或 null（连不上）
+func relayTeamInvariants(_ label: String, _ t: RelayTeam, _ raw: [String: Any]) {
+    let names = t.relays.map(\.name) + [RelayTeam.direct]
+    check("\(label) 选的是列出来的中转或者 direct；中转的名字不重复", names.contains(raw["use"] as? String ?? "") && Set(names).count == names.count, "\(raw["use"] ?? "")")
+    let nodes = (raw["relays"] as? [[String: Any]] ?? []).filter { nonEmpty($0["name"] as? String) != nil }
+    for (r, n) in zip(nodes, t.relays) {
+        let ips = r["ips"] as? [String], by = r["ips_by"] as? String
+        check("\(label) \(n.name)：kind 是 proxy 或 cf，走 Cloudflare 的才有 ips；定过的有 ips_epoch 和 ips_by（test | hand）",
+              ["proxy", "cf"].contains(r["kind"] as? String ?? "") && (ips != nil) == n.cf && n.ips == ips ?? []
+              && (by == nil ? r["ips_epoch"] == nil : isNumber(r["ips_epoch"]) && ["test", "hand"].contains(by!)))
+        if let each = r["ips_ms"] as? [String: Any] {
+            check("\(label) \(n.name)：ips_ms 的 IP 都在 ips 里，值是数或 null", Set(each.keys).isSubset(of: ips ?? []) && each.values.allSatisfy { isNumber($0) || isNull($0) })
+        }
+    }
+    let ms = nodes.map { $0["ms"] } + [raw["direct_ms"]] + (raw["nodes"] as? [[String: Any]] ?? []).map { $0["ms"] }
+    check("\(label) 测过的延迟是毫秒数或 null", ms.compactMap { $0 }.allSatisfy { isNumber($0) || isNull($0) })
+}
+
+/// `cca relay [test] --json`（PROTOCOL 2.5）
+@discardableResult
+func genericRelay(_ name: String, _ d: Data) -> RelayDoc? {
+    guard let doc = decodeOrFail(RelayDoc.self, name, d) else { return nil }
+    let raw = jsonObject(d) as? [String: Any] ?? [:]
+    let teams = raw["teams"] as? [[String: Any]] ?? []
+    check("\(name) version 1，kind relay，place 是 router 或 local，running 是布尔", (raw["version"] as? Int) == 1 && raw["kind"] as? String == "relay"
+          && doc.place != nil && isBool(raw["running"]))
+    check("\(name) 各个 Team 都解码了", teams.count == doc.teams.count)
+    for (t, r) in zip(doc.teams, teams) {
+        relayTeamInvariants("\(name) \(t.name)", t, r)
+        check("\(name) \(t.name) 有 now：内核里现在用的（列出来的中转、direct），问不到是 null；没在运行时没有延迟",
+              (isNull(r["now"]) || t.relays.contains { $0.name == t.now } || t.now == RelayTeam.direct)
+              && (doc.running || (t.now == nil && t.directDelay == nil && t.relays.allSatisfy { $0.delay == nil })))
+    }
     return doc
 }
 
@@ -1852,6 +1899,9 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
         case "fingerprint":
             genericFingerprint(f, d)
             tolerance(FingerprintDoc.self, f, d) { [$0.accounts.count, $0.accounts.reduce(0) { $0 + ($1.result?.models.count ?? 0) + ($1.last?.models.count ?? 0) }] }
+        case "relay":
+            genericRelay(f, d)
+            tolerance(RelayDoc.self, f, d) { [$0.teams.count, $0.teams.reduce(0) { $0 + $1.relays.count }, $0.teams.reduce(0) { $0 + $1.nodes.count }] }
         case "reset":
             genericReset(f, d)
             tolerance(ResetDoc.self, f, d) { [$0.usage == nil ? 0 : 1, $0.usage?.modelScoped.count ?? 0] }

@@ -15,6 +15,7 @@ import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostFpThreshold
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
@@ -201,6 +202,21 @@ internal fun statusChecks(v: Map<String, Any?>) {
             HostSessionLimits.fromJson(mapOf("gap" to mapOf("value" to -2L, "default" to 3L, "max" to 60L, "window" to 0L)))?.items?.get("gap") ==
             HostSessionLimits.Item(0, 3, 60, emptyList()),
         "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；最大的不超过 999，负数照 0，窗口不是正数的不要",
+    )
+    val rl = s?.relays ?: emptyList()
+    check(
+        rl.map { it.id } == listOf("router", "local") && rl.firstOrNull()?.use == "9e6c92" && rl.firstOrNull()?.current?.name == "SG-CF" &&
+            rl.firstOrNull()?.waiting == true &&
+            rl.firstOrNull()?.hops == listOf(HostRelay.Hop("2890d7", "HK-A"), HostRelay.Hop("9e6c92", "SG-CF", true, 5, now - 3600, true)) &&
+            rl.firstOrNull()?.nodes == listOf("US-A", "US-B") && rl.firstOrNull()?.count == 5 && rl.lastOrNull()?.use == HostRelay.direct &&
+            rl.lastOrNull()?.current == null && rl.lastOrNull()?.hops == listOf(HostRelay.Hop("2890d7", "2890d7")) && rl.lastOrNull()?.nodes == emptyList<String>() &&
+            rl.lastOrNull()?.count == 0 && rl.lastOrNull()?.waiting == false,
+        "代理中转（认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，不走 Cloudflare 的没有优选 IP；用的不在里面时当网络直连）：${rl}",
+    )
+    check(
+        HostRelay.fromJson("x") == null && HostRelay.fromJson(mapOf("w" to "router", "relays" to emptyList<Any?>())) == null &&
+            HostRelay.list(null).isEmpty() && HostRelay.list("x").isEmpty(),
+        "代理中转：不是对象的、一个中转都没有的不认（Team 没定中转、旧版的宿主不给：没有这一块）",
     )
     val c = first?.cost
     if (c != null) {
@@ -484,7 +500,8 @@ internal fun statusChecks(v: Map<String, Any?>) {
         lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.androidApp == wm["android"] as? String &&
             lean?.remoteOn == true && lean?.allow == "view" &&
             lean?.problems?.size == 5 && lean?.costLine == true && lean?.costReview != null && lean?.costReview == s?.costReview &&
-            lean?.fpThreshold != null && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != null && lean?.sessionLimits == s?.sessionLimits,
+            lean?.fpThreshold != null && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != null && lean?.sessionLimits == s?.sessionLimits &&
+            lean?.relays?.size == 2 && lean?.relays == s?.relays,
         "放不下时那台电脑那几样照样带着",
     )
     check(statusOpen(statusKeys(p), st["other_pid"] as? String ?: "", st["blob"], 0.0, now) == null, "配对编号不对解不开")

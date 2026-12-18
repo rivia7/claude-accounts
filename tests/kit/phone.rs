@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 542;
+pub const KIT_CHECKS: u32 = 547;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -565,6 +565,22 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "global" => "x",
             "later" => obj! { "value" => 1, "default" => 1 }
         },
+        // 代理中转（status.rs 的 relay_of）：认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，名字清理过，
+        // 不走 Cloudflare 的没有优选 IP；用的那个不在里面时当网络直连
+        "relay" => list![
+            obj! {
+                "w" => "router", "use" => "9e6c92",
+                "relays" => list![
+                    obj! { "id" => "2890d7", "name" => "HK-A\u{202e}", "ips" => 3, "at" => now, "test" => true },
+                    obj! { "id" => "9e6c92", "name" => "SG-CF", "cf" => true, "ips" => 5, "at" => now - 3600.0, "test" => true },
+                    obj! { "id" => "9e6c92", "name" => "dup" }, obj! { "id" => "9E6C92", "name" => "x" }, "bad"
+                ],
+                "nodes" => list!["US-A", "", "US-B"], "count" => 5, "wait" => true
+            },
+            obj! { "w" => "away", "relays" => list![obj! { "id" => "2890d7", "name" => "HK-A" }] },
+            obj! { "w" => "router", "use" => "direct", "relays" => list![obj! { "id" => "2890d7", "name" => "HK-A" }] },
+            obj! { "w" => "local", "use" => "000000", "relays" => list![obj! { "id" => "2890d7" }], "nodes" => "x", "count" => -1 }
+        ],
         "problems" => list![
             obj! { "code" => "table_invalid", "tool" => "claude" },
             obj! { "code" => "settings_problems", "tool" => "codex", "items" => list!["settings.json:OPENAI_BASE_URL", "", "x".repeat(80)] },
@@ -1641,6 +1657,58 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let grant = format!("team dropped delete codex:bob@example.com |grant=dropped_delete:{bob_dir} |");
     assert!(said().contains(&grant), "{}", said());
     gap();
+    // 代理中转（docs/dev/relay.md）：这个配对所在的 Team 定了的，账号的状态里每一边一项（这台机器走内置代理），说是哪个中转用它的代号；那台机器运行
+    // cca relay，照 cca 说的回：换好了、没测成的原因、测出来的延迟；要重载路由器的只记下（到电脑上同步）；没有这个代号的是 relay_gone
+    let hops = list![obj! { "name" => "HK-A", "kind" => "proxy" }, obj! { "name" => "SG-CF", "kind" => "cf" }];
+    let over = obj! { "relay" => obj! { "nodes" => hops, "via" => list!["US-A"] } };
+    a.set_doc(&fx.team, &fx.team.doc(&fx.url(), &pins, &over));
+    a.config_edit(|c| {
+        c.insert("local", obj! { "client" => "builtin" });
+    });
+    relay::publish(&a);
+    let row = wait_for("账号的状态里有代理中转", secs(30), || {
+        g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && !r["status"]["relay"].list().is_empty())
+    });
+    let rl = relay::only(&row["status"]["relay"]);
+    let cf = rl["relays"][1][0].str().to_string();
+    assert_eq!(
+        (rl["w"].str(), rl["use"].clone(), rl["nodes"].clone(), rl["count"].f64(), rl["wait"].as_bool()),
+        ("local", rl["relays"][0][0].clone(), list!["US-A"], 1.0, Some(false)),
+        "{rl}"
+    );
+    assert_eq!(
+        (rl["relays"][1][1].str(), rl["relays"][1][2].as_bool(), rl["relays"][1][3].f64()),
+        ("SG-CF", Some(true), 0.0),
+        "{rl}"
+    );
+    let tail = |place: &str| format!(" --team {} --{place} |grant= |", fx.team.id);
+    for (args, want, ran) in [
+        (vec!["relay", "local", &cf], "done 「测试组」的账号经 SG-CF 连（内置代理）", format!("relay use SG-CF{}", tail("local"))),
+        (vec!["relay", "router", "direct"], "done", format!("relay use direct{}", tail("router"))),
+        (
+            vec!["relay_ip", "router", &cf, "192.0.2.1", "192.0.2.2"],
+            "done 已记下，路由器下次同步以后生效：同步要重载路由器上的 Clash，请在电脑上操作",
+            format!("relay ip SG-CF 192.0.2.1 192.0.2.2{}", tail("router")),
+        ),
+        (
+            vec!["relay_test", "local"],
+            "done 中转的延迟：HK-A 182 毫秒，SG-CF 90 毫秒，网络直连 连不上；节点的延迟（经 SG-CF）：US-A 240 毫秒",
+            format!("relay test{}", tail("local")),
+        ),
+    ] {
+        gap();
+        let argv: Vec<&str> = ["manage", &pid].into_iter().chain(args).collect();
+        let r = g.run(&argv);
+        assert_eq!((r.code, r.out.trim()), (0, want), "{argv:?}：{}", r.err);
+        assert!(said().contains(&ran), "{ran}：{}", said());
+    }
+    gap();
+    let r = g.run(&["manage", &pid, "relay_speed", "local", &cf]);
+    assert!(r.code == 1 && r.out.starts_with("refused relay_speed Cloudflare 的地址一个都连不上"), "{} {}", r.out, r.err);
+    gap();
+    let r = g.run(&["manage", &pid, "relay", "local", "000000"]);
+    assert!(r.code == 1 && r.out.starts_with("refused relay_gone "), "{} {}", r.out, r.err);
+    gap();
     // 多账号协作（docs/dev/swarm.md「共享看板和判别器」）：看板、判别器的偏好表启动器自己答，不起 cca。偏好表：回到默认的那一份（改代码先
     // Claude Code 的 Fable、Opus，纯文字先 Antigravity 的 Gemini 4 Carbon，别的不排先后）；改一类，回话是改完的那一份，写进那台机器的
     // ~/.cca/swarm-route.json
@@ -1909,6 +1977,8 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
         "{st}"
     );
     assert!(ft["choices"].list().iter().any(|c| c.f64() == 60.0) && ft["choices"].list().len() > 5, "{st}");
+    // 这个 Team 没定代理中转：没有那一块
+    assert_eq!(st["relay"], list![], "{st}");
     // 会话限制（config.json 里没写：都是默认的；手机写回的每一项是 [现在的, 默认的, 最大的, 能选的, 窗口]）
     let sl = &st["session_limits"];
     assert_eq!((sl["max"][0].f64(), sl["max"][1].f64(), sl["max"][4].clone()), (10.0, 10.0, Value::Null), "{st}");

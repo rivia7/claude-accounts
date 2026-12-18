@@ -911,6 +911,65 @@ enum Texts {
 
     static let fingerprintThresholdCaption = "模型检测时，回答像要的模型的比例不到阈值算疑似降智（最像的是同一家更高的系列时说和要的不一样）。每种模型一个，默认 60%；改了以后已有的结果也照新的阈值说，不用重新检测。"
 
+    // MARK: 代理中转（`config.relay`，分流页的「代理中转」；手机上的说法和这里一样）
+
+    static let relayTitle = "代理中转"
+    static let relayCaption = "从这里直接连不上的节点，先连到中转，再从中转连到节点。网站看到的出口还是账号自己的节点；换中转马上生效，开着的会话不会断。"
+    static let relayDirect = "网络直连"
+
+    /// 选单里的名字
+    static func relayName(_ name: String) -> String { name == RelayTeam.direct ? relayDirect : name }
+
+    /// 选单里的一项：走 Cloudflare 的、不经中转的各注一句
+    static func relayChoice(_ r: RelayTeam.Node) -> String { "经 \(r.name)" + (r.cf ? "（Cloudflare）" : "") }
+    static let relayDirectChoice = "网络直连（不经中转）"
+
+    /// 一个 Team 那一行：它的哪些节点（这台设备的账号在用的）要经中转
+    static func relayLabel(_ t: RelayTeam) -> String {
+        let names = t.nodes.map(\.name)
+        switch names.count {
+        case 0: return "「\(t.name)」的节点怎么连"
+        case 1...3: return "「\(t.name)」的 \(names.joined(separator: "、")) 怎么连"
+        default: return "「\(t.name)」的 \(names.prefix(2).joined(separator: "、")) 等 \(names.count) 个节点怎么连"
+        }
+    }
+
+    static func relayDelay(_ d: RelayDelay) -> String {
+        switch d {
+        case .ms(let n): return "\(n) 毫秒"
+        case .unreachable: return "连不上"
+        }
+    }
+
+    /// 「测延迟」的结果，两行：各个中转和网络直连各要多久；账号的节点经现在的中转要多久。没测过是空的
+    static func relayDelays(_ t: RelayTeam) -> [String] {
+        var out: [String] = []
+        var hops = t.relays.compactMap { r in r.delay.map { "\(r.name) \(relayDelay($0))" } }
+        if let d = t.directDelay { hops.append("\(relayDirect) \(relayDelay(d))") }
+        if !hops.isEmpty { out.append("中转的延迟：" + hops.joined(separator: "，")) }
+        let land = t.nodes.compactMap { n in n.delay.map { "\(n.name) \(relayDelay($0))" } }
+        let by = t.now ?? t.use
+        if !land.isEmpty { out.append("节点的延迟（\(by == RelayTeam.direct ? "直连" : "经 \(by)")）：" + land.joined(separator: "，")) }
+        return out
+    }
+
+    /// 一个走 Cloudflare 的中转连哪些优选 IP、什么时候定的
+    static func relayIPs(_ r: RelayTeam.Node, now: Double) -> String {
+        if r.ips.isEmpty { return "\(r.name) 没有优选 IP，连的是它自己的域名" }
+        let when = r.ipsEpoch.map { agoPhrase(now - $0) } ?? ""
+        return "\(r.name) 的优选 IP：\(r.ips.count) 个，\(when)\(r.ipsTested ? "测的" : "自己填的")"
+    }
+
+    static let relaySpeedHelp = "从几百个 Cloudflare 的地址里挑最快的几个，约半分钟，最多用 90 MB 流量"
+    static let relaySpeeding = "正在测速，约半分钟…"
+    static let relayIPsPrompt = "IP 地址，几个用空格或逗号隔开，先用前面的"
+
+    /// 记下了、还没有生效（没同意重载路由器上的 Clash）
+    static let relayLater = "已记下，路由器下次同步以后生效"
+    /// 路由器上的那一份改过、还没写进去（`pending`）：手机上说「在电脑上同步路由器以后生效」
+    static let relayPending = "有修改还没写到路由器上，同步路由器以后生效"
+    static let relayPendingHelp = "同步时要重载路由器上的 Clash（约 20 秒，局域网的新连接会中断），会先问"
+
     /// 「恢复默认别名」（账号的 `team_aliases` 不是空的才有）：几个 Team 都给了别名时带省略号（cca 还要问用哪个）
     static func aliasResetTitle(_ a: Account) -> String {
         a.teamAliases.count > 1 ? "恢复默认别名…" : "恢复默认别名"

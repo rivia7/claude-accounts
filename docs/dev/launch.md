@@ -212,7 +212,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 ## 远程管理（`cca remote allow 手机的名字 manage on|off`）
 
 手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额（2026-11-30 起，和这个功能同一次做）、开关账号的时区跟出口（3.9.3 起，isolation.md「时区跟出口」）、改账号的别名、恢复默认别名（一个账号、所有账号一起：3.8.6 起，2026-11-30 维护者要的、和 Mac App 同一次做）、排账号的先后、
-重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）。
+重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）、换代理中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md：和这个功能同一次做）。
 2026-11-28 维护者让做（「这几项继续做」，对着 ios.md「还没补的」里的〔操作〕：先是查用量、统计折合金额、开关远程会话，再往后是重置额度、改别名、排序）；
 下面的做法是 Claude 提的，维护者还没看过。辅助程序、cca、Mac 上的 App 这一半有测试（下面「测试」），手机那一半（iOS 上的 App：哪里有这几个按钮、等回话、重置额度前在手机上问）见 ios.md「远程管理」。
 
@@ -223,7 +223,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、`cca cost line on|off`、`cca cost review 模型`、`cca [codex|agy] tz 账号 on|off`（API 账号回 `unsupported`）、
   `cca [codex|agy] rename 账号 新别名|-`、`cca [codex|agy] rename 账号 --team Team 的编号`、`cca team reset-aliases [Team 的编号] --hub 这台服务器的 Team 的编号`、
   `cca team dropped delete|keep|park 工具:邮箱`（3.9.6 起，`delete` 3.9.18 起：Team 不再给、这台机器本来就有的账号删除、保留，3.9.17 及以前的手机请的是移出账号列表；删除和 `cca rm` 一样要同意 `dropped_delete`：cca 问的那几句交给手机问，手机上同意了带着 `g` 再来，启动器替它带上 `dropped_delete:账号目录名`；工具、邮箱由启动器照账号的编号找，第三方 API 账号回 `no_account`，不是还没定的——Team 又给回来了、在电脑上定过了——cca 说的 `team_no_account` 也转成 `no_account`，手机照它刷新）、
-  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`、`cca [codex|agy] fingerprint threshold 百分比`、`cca [codex|agy] browser backup 账号`、`cca [codex|agy] browser restore 账号 备份的编号`（API 账号回 `unsupported`）。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
+  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`、`cca [codex|agy] fingerprint threshold 百分比`、`cca [codex|agy] browser backup 账号`、`cca [codex|agy] browser restore 账号 备份的编号`（API 账号回 `unsupported`）、`cca relay use 中转|direct`、`cca relay speedtest 中转`、`cca relay ip 中转 IP…|off`、`cca relay test`（都带 `--team Team 的编号 --local|--router`）。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
 - 检测模型一个账号要几分钟，那台机器上别的账号在检测时还要排着队等（fingerprint.md「排队」）：一般先回 `pending`。3.9.20 起它不拿 `manage.lock`（`remote-manage-run --free`），
   这期间别的管理照做，同一个账号再请一次由 cca 回 `fp_busy`（3.9.19 拿着，别的管理回 `running`）；结论随做完放的那一轮账号的状态（`fp`）
   到手机，一个都没检测成时 cca 的 `fail` 事件（`not_logged_in`、`port_closed`……）照下面的 `answer` 回给手机。手机只在账号的状态里有 `fp_can`（能远程管理、装了这个工具）时给这个按钮
@@ -237,6 +237,9 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   （没说是 `changed`），cca 只算会话经这台服务器中转的账号（`--hub`）。cca 不交互时不问 `alias.reset_all`，改成 `consent alias_reset 单子的编号`（`aliases.rs` 的 `bulk`：
   优先的 Team、这台服务器、各行的 SHA-256 前 16 位）：启动器把问的几句和编号（`s`）交给手机，手机上同意了带着 `s` 再来，启动器替它带上 `CCA_GRANT=alias_reset:编号`；
   这中间单子变了，cca 再要同意，启动器回 `changed`。做完了把 cca 说的那句（`result`，`fail` 的提醒接在后面）交给手机（`text`）
+- 代理中转（relay.md「四端」）：手机说哪一边（`w`：`router`、`local`）、哪个中转（`n`：中转的代号 `relay::id_of`，`direct` 是网络直连），启动器照这个配对的 Team 的配置找回名字，
+  没有这个代号的回 `relay_gone`；优选 IP（`ips`）最多 10 个、要像 IP。路由器上要重载 Clash 才生效的（同意项 `router_reload`、`router_restart`）手机替不了：cca 不交互时已经记下，
+  启动器回做完了、`text` 是 `RELAY_LATER`（说在电脑上同步），不带着同意再来；别的同意照旧 `host_consent`。测速、测延迟要半分钟上下：启动器等 75 秒（`WAIT_TEST`），手机等 90 秒
 - 回给手机的字（cca 说的原因、问的几句）照账号的状态的明文那样去掉邮箱（只留 @ 前面那一截）、地址、端口号（`ops.rs` 的 `tidy`）
 
 怎么做的（`cli/src/cmd/remote/ops.rs`）：
@@ -266,7 +269,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 ## 手机、界面 App
 
 - iPhone：会话列表里有启动器的电脑下面多一行「新建会话」，选模板、选账号、开场白、起来了马上接进去；见 ios.md「新建会话（远程启动）」
-- iPhone：电脑让这台手机远程管理时，总览、远程会话两页那台电脑一组的「⋯」（刷新用量、统计折合金额、调整顺序、恢复默认别名、开关远程会话、开关状态栏里的本次金额），账号页的改别名、恢复默认别名、刷新用量、重置额度，折合金额的「刷新」；
+- iPhone：电脑让这台手机远程管理时，总览、远程会话两页那台电脑一组的「⋯」（刷新用量、统计折合金额、调整顺序、恢复默认别名、开关远程会话、开关状态栏里的本次金额），账号页的改别名、恢复默认别名、刷新用量、重置额度，折合金额的「刷新」，共享与同步页里那台电脑的代理中转；
   只让远程管理的启动器（说明里 `launch` 是 false）不放「新建会话」；见 ios.md「远程管理」
 - Mac 的界面 App：「远程会话」页最下面一节管模板（新建、改、删；参数是一行字：cca 给 `args_line`、存的时候 `--args-line` 原样交给 cca 拆，App 不自己拆），手机那一行有「允许远程启动」开关（先弹同意；
   cca 有 `hello.remote_launch_machines` 时电脑那一行也有）；要 `hello.remote_launch`。用别的机器上的模板起：上面「在别的机器上起」。见 PROTOCOL 9.4、9.5、macos/README.md
@@ -296,7 +299,8 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   （`alias_locked`）、要别的同意的（`host_consent`）；重置额度先回 `consent`（问的几句去掉邮箱、地址），带 `g` 再来时启动器自己算的范围、同意只给那一条；
   恢复默认别名（`--team` 带的是 Team 的编号，别的配对算的、没给这个账号别名的 Team 是 `alias_no_team`）、一起恢复（没说优先哪个是 `changed`、先回 `consent` 带着 `s`、
   带 `s` 再来时的同意、过时的 `s` 是 `changed`、别的配对算的编号是 `alias_no_team`、做完了的 `text`）；`unsupported`、`no_account`、`changed`、`bad`、`rate`（被拒的不运行命令）；跑得久的先回 `pending`、跑着的时候别的是 `running`、跑完事件文件删掉；`launch.log`；
-  只让远程管理的手机起会话是 `denied`、关掉远程管理以后说明里没有 `m`、MANAGE 是 `denied`；改成只看两样都关、启动器退出。单元：`ops.rs` 的 `asks`、`answers`、`events_and_texts`
+  只让远程管理的手机起会话是 `denied`、关掉远程管理以后说明里没有 `m`、MANAGE 是 `denied`；改成只看两样都关、启动器退出；代理中转（Team 还没定时 `relay_gone`；定了以后换中转、
+  路由器那一份改优选 IP 只记下、回 `RELAY_LATER`，测速没测成照 cca 说的原因、去掉地址，测延迟的那句；运行的命令带着 `--team`、哪一边，没有带着 `router_reload` 再来）。单元：`ops.rs` 的 `asks`、`answers`、`events_and_texts`
 - `tests/remote_host.rs` 的 `headless_sessions`：无头的宿主（参数不对、接入、没人接入时留多久、多久结束）
 - `tests/ios_kit.rs`：`against_the_spec` 的 `launch`（启动器的说明解开、清理——能挑的账号也是，旧版的说明没有 `accounts`——，拼 LAUNCH（带 `a`）、读 LAUNCHED，和 `kit::spec` 对）；`a_phone_launches_a_session`：ccaguest
   对着真的启动器列模板和能挑的账号、挑 alice 起会话、`--fresh` 接进去（起的会话在 127.0.0.1 上开局域网直连的端口：直接连上，说 `direct`）；`a_phone_manages_the_host`：ccaguest 对着真的启动器远程管理（假的 cca 是 `MANAGE_CCA`）：只让远程管理的说明
@@ -327,4 +331,5 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 手机上结束会话：真机上点「结束会话」（模拟器里演示模式走过、ccaguest 对着真的 cca 走过）；网页端不给结束（`server/web/core.js` 不认 `end`）
 - 模板不分 Team：两个 Team 的服务器上配对的两台真的设备都看得到同一个模板，只在 `what_changed_on_the_host`（真的服务器）里走过
 - Linux 上的 crontab 两行、开机以后起来
+- 代理中转经远程管理：只在假的 cca（`MANAGE_CCA`）、演示模式里走过；真的路由器上测速、改优选 IP 以后在电脑上同步的那一步没走过
 - 远程管理：真的 cca（不是 `MANAGE_CCA`）经启动器跑这几条命令（LaunchAgent 的环境里查用量要起 claude / codex / agy、读钥匙串）、真机上点；手机上同意重置额度以后真的用掉一次机会；恢复默认别名、一起恢复只在 ccaguest 对着假的 cca、回归里不交互地跑 `cca team reset-aliases --hub` 走过

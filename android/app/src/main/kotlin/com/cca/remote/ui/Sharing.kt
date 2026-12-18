@@ -1,6 +1,7 @@
 // 「共享与同步」（iPhone 的 SharingView，照 Mac App 的 SharingPage、TeamsCard）：配对过的电脑在哪个 Team 里、在里面怎么样（配置同步了没有、
 // 是不是管理员、分给它几个账号）。这台手机经这个 Team 的服务器和电脑配对、接入会话、看账号的状态。一个 Team 一块，里面是这个 Team 里的几台电脑；
-// 照那台电脑上的 cca 给的说（config.teams 里这个配对所在的那一项，跟账号的状态一起放上来），这里只排版。加入、新建、邀请、退出都在电脑上做
+// 照那台电脑上的 cca 给的说（config.teams 里这个配对所在的那一项，跟账号的状态一起放上来），这里只排版。加入、新建、邀请、退出都在电脑上做；
+// Team 定了代理中转的，这里能换、能测速（RelaySection）
 package com.cca.remote.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
@@ -42,7 +44,7 @@ fun Sharing(model: AppModel, state: AppState, openSettings: () -> Unit) {
                 color = palette.secondary,
             )
         }
-        for (g in found.teams) pageItem("team " + g.id, top = 22.dp) { TeamCard(g) }
+        for (g in found.teams) pageItem("team " + g.id, top = 22.dp) { TeamCard(model, state, g) }
         if (found.others.isNotEmpty()) pageItem("others", top = 22.dp) { OtherMachines(found.others) }
         pageItem("footer", top = 22.dp) {
             Text("加入或新建 Team、邀请设备、分配账号，请在电脑上的 cca App 的「共享与同步」中操作（或在终端运行 cca team）。", style = Type.footnote, color = palette.secondary)
@@ -50,8 +52,8 @@ fun Sharing(model: AppModel, state: AppState, openSettings: () -> Unit) {
     }
 }
 
-/** 一个 Team 里的一台电脑：配对的那台、它放上来的这个 Team 的状态 */
-data class TeamMachine(val peer: Peer, val team: HostTeam)
+/** 一个 Team 里的一台电脑：配对的那台、它放上来的这个 Team 的状态、这个 Team 的代理中转在它那里用的是哪个 */
+data class TeamMachine(val peer: Peer, val team: HostTeam, val relays: List<HostRelay> = emptyList())
 
 /** 一个 Team：同名、同一台服务器的算一个（几台电脑在同一个 Team 里） */
 data class TeamGroup(val name: String, val host: String, val machines: List<TeamMachine>) {
@@ -81,8 +83,9 @@ data class SharingGroups(val teams: List<TeamGroup>, val others: List<Pair<Peer,
                     } else if (t != null) {
                         val key = t.name + Char(0) + t.host
                         val i = teams.indexOfFirst { it.id == key }
-                        if (i >= 0) teams[i] = teams[i].copy(machines = teams[i].machines + TeamMachine(p, t))
-                        else teams.add(TeamGroup(t.name, t.host, listOf(TeamMachine(p, t))))
+                        val m = TeamMachine(p, t, st.relays)
+                        if (i >= 0) teams[i] = teams[i].copy(machines = teams[i].machines + m)
+                        else teams.add(TeamGroup(t.name, t.host, listOf(m)))
                     } else {
                         others.add(p to "电脑上的 cca 没有上传 Team 的状态：更新到最新版并查询一次用量后就会显示。")
                     }
@@ -104,7 +107,7 @@ data class SharingGroups(val teams: List<TeamGroup>, val others: List<Pair<Peer,
 
 /** 一个 Team 一块（Mac App 的 TeamBlock）：名字、服务器，下面是在这个 Team 里的几台电脑 */
 @Composable
-private fun TeamCard(g: TeamGroup) {
+private fun TeamCard(model: AppModel, state: AppState, g: TeamGroup) {
     val p = palette
     Column(
         Modifier.fillMaxWidth().background(p.tile, RoundedCornerShape(18.dp)).padding(18.dp),
@@ -126,16 +129,18 @@ private fun TeamCard(g: TeamGroup) {
                 )
             }
         }
+        // 代理中转的那一段说明只在头一台有它的电脑下面写
+        val explain = g.machines.firstOrNull { it.relays.isNotEmpty() }?.peer?.pid
         for (m in g.machines) {
             HorizontalDivider(thickness = 0.5.dp, color = p.hairline)
-            MachineInTeam(m)
+            MachineInTeam(model, state, m, explainsRelay = m.peer.pid == explain)
         }
     }
 }
 
-/** 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号 */
+/** 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号，代理中转（Team 定了的） */
 @Composable
-private fun MachineInTeam(m: TeamMachine) {
+private fun MachineInTeam(model: AppModel, state: AppState, m: TeamMachine, explainsRelay: Boolean) {
     val p = palette
     val t = m.team
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -147,6 +152,7 @@ private fun MachineInTeam(m: TeamMachine) {
         InfoLine(Texts.teamState(t), MachineInTeam.glyph(t.state), MachineInTeam.tint(t.state, p))
         Texts.teamServerUpdate(t)?.let { InfoLine(it, Glyph.Upload, p.orange) }
         InfoLine(Texts.teamSummary(t, host = false), Glyph.PersonCircle)
+        if (m.relays.isNotEmpty()) RelaySection(model, state, m.peer, m.relays, explained = explainsRelay)
     }
 }
 

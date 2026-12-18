@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "kind": "relay",
+  "place": "local",
+  "running": false,
+  "teams": [
+    {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "direct", "now": null,
+     "relays": [{"name": "HK-A", "kind": "proxy"}, {"name": "SG-CF", "kind": "cf", "ips": []}],
+     "nodes": [{"name": "US-B"}, {"name": "US-C"}]}
+  ]
+}

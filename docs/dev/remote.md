@@ -827,7 +827,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 记着的在 `~/.cca/remote/status.json`（600）：`{"v":1,"pids":{配对编号:{"sum","put","old","noted"}}}`，`noted` 是推过的“用完了”
   （`{账号编号/窗口: 这一轮的时间}`）；没有邮箱、名字。配对表里没有了的配对下一轮忘掉
 
-**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"session_limits"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"off"?,"at"}`
+**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"session_limits"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"relay"?,"off"?,"at"}`
 - `machine`：和会话的说明里的一样（短主机名，`peers::machine_name`）；`at`：放的时间；`off`：不让接入了（`accounts` 是空的）
 - 这台电脑的几样（`host_of`；少放账号时照样带着）：`cca`（cca 的版本）、`update`（有新版本：下面「电脑那头另查的」）、`android`（Android 上的 App 最近一次改动的那一版：cca 的 `ANDROID_APP`，只给不比这台的 cca 新的正式公开版，`android_of`；Android 的 App 比它旧时提示有新版本，docs/dev/android.md「新版本的提示」；iPhone 不看它）、`remote`（「远程会话」的开关：之后启动的会话放不放进
   会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`cost_line`（「状态栏里显示本次金额」的开关，PROTOCOL 2.2 的
@@ -945,6 +945,11 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `sessions` 还带着：手机按金额只排得了最后使用的那几个，照它说一声）；`sessions` 是 `false` 时不写这一项。以前的 cca 没有它，旧的手机 App 不认它
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
   `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）
+- `relay`（新加的，`relay_of`；这个配对所在的 Team 定了代理中转才有，给所有手机，少放账号时照样带着）：PROTOCOL 2.2 的 `config.relay` 里这个 Team 的，relay.md，用得着的每一边一项：
+  `[{"w","use","relays":[{"id","name","cf"?,"ips"?,"at"?,"test"?}],"nodes":[名字],"count","wait"?}]`。`w` 是哪一边：`router` 路由器上的、`local` 内置代理的；`relays` 照 Team 定的先后，`id`
+  是中转的代号（`relay::id_of`：Team 的编号和名字的摘要的前 6 位，远程管理的 `relay`、`relay_speed`、`relay_ip` 用它说是哪个：名字里什么字都可能有），走 Cloudflare 的有 `cf` 和 `ips`（几个优选 IP；地址不给），
+  定过的另有 `at`（什么时候），测速挑的另有 `test`；`use` 是用着的那个的代号或者 `direct`（网络直连）；`nodes` 是要经它连的节点的前 3 个（`RELAY_NODES`），一共 `count` 个；
+  `wait`（只在是 true 时有）：改过的还没同步到路由器上（`core/relay.rs` 的 `pending`），手机说要在电脑上同步
 - 压缩（3.8.0-beta.5 起，`crypto.rs` 的 `status_plain`）：明文是紧凑的 JSON 用 zlib 压过（级别 9），再用空格补齐到 256 的整数倍；手机解开以后看第一个字节，
   `{` 是以前的 cca 放的、没压过的 JSON，别的照 zlib 解（CcaRemoteKit 的 `statusPlain`：核对 zlib 的头，解出来最多 4 MiB，再长的不要）。加上按设备、按模型的
   这些以后 JSON 本身放不进 `STATUS_BLOB`（实测 13 个账号：JSON 42,902 字节，压过 8,289 字节，密文 11,264 个字符，上限的 27%），服务器的上限没改、Team 的服务器

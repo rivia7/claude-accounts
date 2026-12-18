@@ -29,7 +29,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   它的 `billing` 打开 Google Builders Hub 的福利页（原来叫 Google 开发者计划的权益页；3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
-  一次一个；`router sync` 全局一次一个；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
+  一次一个；`router sync` 全局一次一个，`relay use|ip|speedtest`（2.5）和它排同一个队；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
   随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename`、`remote template add|rm`、
   `swarm stop|clean` 全局一次一个（都改配对表、开关、模板和会话）；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote launch … --json`（9.5）一次一个，不和改配对表的那几条排队。
@@ -47,7 +47,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `cost hook on|off` 60 秒（改共享的设置前要等别的命令同步完账号），一次一个。`cost line on|off` 30 秒（只改 config.json），一次一个。`cost review <模型>` 30 秒（只改 config.json，统计在后台），一次一个。
   `fingerprint KEY --json` 6 小时（一个账号要几分钟，可这台设备上一次只检测一个账号：排在别的检测后面要等它们，3.6「排队」），同一个账号一次一个；
   `fingerprint threshold <百分比>` 30 秒（只改 config.json）。`session-limits <项> <数>` 30 秒（只改 config.json），一次一个。
-- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
+  `relay use|ip|speedtest` 300 秒（可能同步路由器；测速约半分钟），`relay test --json` 120 秒（一项最多等 6 秒，一次测 10 个），App 自己保证一次一个。
+- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`relay use|ip|speedtest`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
   可能 App 没打开、路由器同步了却没记下；重置额度用掉了一次却没记下重置后的用量）。所以这几条命令的 stdout / stderr 接到文件，跑完再读，不限时；
   进度和结果看事件文件。
 - `clients install TOKEN` 同样运行至完成，退出 App 不终止安装事务；`clients mode`、`clients auto-install` 可取消，`clients check` 平时也可取消，
@@ -118,7 +119,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   不再只认 `peers[].web`），这台 Mac 也能用配对过的另一台机器上的模板在那台机器上新建会话（`remote list --json` 的 `peer_launchers`、
   `cca remote launch … --json`）。没有这个字段（3.7.6 及更早）时 App 只给手机那一行「允许远程启动」，不给「新建会话…」。
 - `remote_manage`：有远程管理（9.2）：手机上的 cca App 能让这台 Mac 马上查一次用量、统计折合金额、开关远程会话和状态栏里的本次金额、改账号的别名和顺序、重置额度
-  （有 `cost_line` 的 cca 还能开关状态栏里的本次金额，state 里有 `config.cost_review` 的还能换 Codex 自动审查的等效模型，有 `config.fingerprint_threshold` 的还能改模型检测的阈值，有 `config.session_limits` 的还能改会话限制）
+  （有 `cost_line` 的 cca 还能开关状态栏里的本次金额，state 里有 `config.cost_review` 的还能换 Codex 自动审查的等效模型，有 `config.fingerprint_threshold` 的还能改模型检测的阈值，有 `config.session_limits` 的还能改会话限制，有 `config.relay` 的还能换代理中转、测速、改优选 IP、测延迟）
   （`cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`；同一个启动器替它运行同样的 cca 命令）。没有这个字段
   （3.8.0-beta.6 及更早）时 App 不给「允许远程管理」。
 - `remote_fill`（3.9.3 起）：全屏显示的终端能叫会话照它排（9.3「全屏」：App 往伪终端里写 `ESC _ cca;fill=1 ESC \`）。没有这个字段（3.9.2 及更早）时
@@ -173,6 +174,11 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
                        "acct": {"value": 3, "default": 3, "max": 99, "choices": [0, 1, …, 20], "window": 60},
                        "burst": {"value": 4, "default": 4, "max": 99, "choices": [0, 2, …, 20], "window": 10},
                        "global": {"value": 12, "default": 12, "max": 999, "choices": [0, 4, …, 100], "window": 60}},
+    "relay": {"router": [{"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "SG-CF",
+                          "relays": [{"name": "HK-A", "kind": "proxy"},
+                                     {"name": "SG-CF", "kind": "cf", "ips": ["192.0.2.31", …], "ips_epoch": 1793782800, "ips_by": "test"}],
+                          "nodes": [{"name": "US-B"}, {"name": "US-C"}], "pending": false}],
+              "local": […]},
     "private_token": {"saved": false, "hint": null, "saved_epoch": null, "bad": false},
     "policy": {"configured": false, "repo": null, "next_check_epoch": null, "state": "off", "accounts": 0, "parked": 0},
     "hubs": [
@@ -579,6 +585,10 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `burst`、`global`（所有官方账号 `window` 秒内最多启动几个：短的那个、长的那个）。App 在设置里给「会话限制」一节，照这个先后各一个下拉（选项照 `choices`，
   再加上现在的值：终端里能设成别的数；0 写「不限」，`default` 那一项后面写「（默认）」；不认得的项不显示），选了运行 `cca session-limits <项> <数>`。
   以后启动的会话照新的算，已经开着的不受影响。旧版 cca 没有这个字段：App 不显示这一节。
+- `relay`（新加的）：代理中转（2.5；docs/dev/relay.md）：账号的节点从这里直接连不上时，先连到哪个中转。`router`（配置了路由器才有）是路由器上的、`local`（用内置代理时才有）
+  是内置代理的：两边各选各的。各是一个数组，一个 Team 一项，同 2.5 的 `teams[]`，没有 `now` 和测出来的那几项（不问内核，只读这台设备记着的）。路由器那一份的每一项另有
+  `pending`：这台设备改过、还没写到路由器上（没同意重载路由器上的 Clash），同步路由器（`cca router sync`，要先同意 `router_reload`）以后才生效；App 在那一项下面说一句、给「同步路由器」。
+  有哪些中转、哪些节点要经它由 Team 的管理员定（`cca team relay`，只在命令行里）；没有 Team 定过、旧版 cca 没有这个字段：App 不显示「代理中转」一节。
 - `private_token`（3.8.13 起）：私有版（hello 的 `edition`）从私有仓库更新用的 GitHub 令牌：`saved`（存着没有）、`hint`（掩码，像 `github_pat_…wxyz`；
   没存是 null）、`saved_epoch`（什么时候存的）、`bad`（GitHub 不认它了：过期了、被撤销了、看不到私有仓库了，自动更新、检查更新时发现的；重新输入、
   GitHub 又认了就是 false）。只读 `~/.cca/update` 里记下的，不读钥匙串、不联网。令牌本身不进 state。私有版上 `bad` 是 true、或者 `saved` 是 false 时
@@ -845,6 +855,45 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - `via`：这封是怎么通过核对的。`null`（或没有这个字段）= 发件的公司直签（安全）；`"forwarder"` = 经这个账号信任的转发中转认的（这台设备给它登记的；Team 给的账号是 Team 的配置里的，见 2.2 的 `mail.team_forwarders`；不安全，4.11）——
   App 在这类行上标明「经可信中转（不安全）」。`why == "subject"` 的「非登录邮件」App 默认折叠隐藏、给个开关展开。
 - `gives`（3.8.1 起）：这封里交出去的是什么，`link`（登录链接）| `code`（验证码），和账号的 `mail.gives`（2.2）一样；旧版 cca 没有这个字段，当作 `link`。
+
+### 2.5 `cca relay`（代理中转）
+
+账号的节点从这里直接连不上时，先连到一个中转，再从中转连到节点；网站看到的出口还是账号的节点。三种连法：Team 给的一个普通节点、Team 给的一个走 Cloudflare 的节点
+（可以连优选 IP）、网络直连（不经中转）。分流页的「代理中转」一节照 `config.relay`（2.2）列，改动和测延迟运行这几条（都是无交互命令，App 总是写明 `--team 编号` 和
+`--router` 或 `--local`；不写时 cca 照账号现在走的那条路）：
+
+- `cca relay use 节点|direct`：换中转（`direct` 是网络直连）。只切内核里的策略组，不重载、不断开会话；路由器上还没有配进去时要先同步，可能要重载（先问）。
+- `cca relay speedtest 节点`：给走 Cloudflare 的中转测速，换成最快的 5 个优选 IP。在账号走的那条路上测：路由器的就在路由器上跑；约半分钟，最多用 90 MB 流量。
+- `cca relay ip 节点 IP…|off`：自己填优选 IP（最多 10 个，先用前面的，不通换下一个），`off` 是不用优选 IP，连中转自己的域名。
+- `cca relay test --json`：经每个中转、每个优选 IP 连一次海外，再经现在的中转连一次账号的节点。不改东西，stdout 是下面的文档。
+
+前三条改好、核实内核在用以后是 `result` 的 `relay`，`message` 是给人看的那句话：App 原样显示，再读一次 `state`。内置代理的内核没在运行时也是它（「记下了：…起来就照它」）。
+优选 IP 变了，路由器要重载一次配置：先要同意 `router_reload` / `router_restart`（4.2），这时已经记下了，`fail` 是 `sync_failed`；带着同意重跑同一条就写进去（`speedtest`
+10 分钟内测过的不再测一遍），不同意的下次同步时再问：App 这时不说「没有做任何改动」，说已经记下、路由器下次同步以后生效。内置代理重新加载配置不用问，开着的会话不断。
+没成的：连不上路由器 `no_router`；测速没测出来 `relay_speed`（连接被透明代理、TUN 转到了别处，Cloudflare 的地址一个都连不上，它不认中转的域名……），优选 IP 不变；记下了、
+内核没跟上 `sync_failed`；没有这个中转、填的不是 IP `error`。
+
+```json
+{
+  "version": 1, "kind": "relay", "place": "router", "running": true,
+  "teams": [
+    {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "SG-CF", "now": "SG-CF",
+     "relays": [{"name": "HK-A", "kind": "proxy", "ms": 182},
+                {"name": "SG-CF", "kind": "cf", "ips": ["192.0.2.31", "192.0.2.32"], "ips_epoch": 1793782800, "ips_by": "test",
+                 "ms": 96, "ips_ms": {"192.0.2.31": 96, "192.0.2.32": null}}],
+     "direct_ms": null,
+     "nodes": [{"name": "US-B", "ms": 243}, {"name": "US-C", "ms": null}]}
+  ]
+}
+```
+
+- `place`：说的是哪一边（`router` | `local`）；`running`：问得到那一边的内核（没在运行、连不上路由器是 false，这时没有测出来的那几项）。
+- `teams[]`：定了中转、这台设备的账号用得着它的 Team 各一项。`use`：这台设备选的，`relays[]` 里的名字或者 `direct`（没选过是第一个中转）；`now`：内核里现在用的，
+  问不到是 null。`relays[]`：`kind` 是 `proxy`（普通节点）| `cf`（走 Cloudflare 的，才有 `ips`、能测速）。`ips` 是优选 IP（先用前面的），空的是没有；定过的另有 `ips_epoch`（什么时候）
+  和 `ips_by`（`test` 测出来的 | `hand` 自己填的）。`nodes[]`：要经中转的节点里，这台设备的账号用着的那几个（分流页里的名字）。
+- 测出来的是毫秒数，连不上是 null，没测没有这个键：`relays[].ms`、`direct_ms`（网络直连）是经它到海外，`ips_ms` 是各个优选 IP（里面没有的是还没配进内核，路由器要重载一次），
+  `nodes[].ms` 是账号的节点经现在的中转。
+- 路由器上的那一份几台设备共用一份（谁最后改的算谁的，同步路由器时合并），内置代理的是这台设备自己的。别的设备换了路由器上的，这台设备的 `config.relay` 到下次同步才是新的。
 
 ## 3. 用量、出口检测
 
@@ -1145,7 +1194,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 
 ### 4.1 事件文件
 
-运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
+运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`relay use|ip|speedtest`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
 `key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`remote inline|lan on|off`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`、`fingerprint threshold`、`session-limits`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）、模型检测（`fingerprint --json`，3.6）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
 cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；写不了也不影响命令本身。cca 的退出码、stderr 和不设时完全一样。
 提问会话另有 `ask` 事件（见 4.6）。
@@ -1159,7 +1208,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6）、`session_limits`（4.0.22 起，`session-limits` 改好了，本来就是这样也是它，2.2），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`browser_backup` / `browser_restore` / `browser_export` / `browser_import`（4.0.27 起，`[codex|agy] browser backup|restore|export|import` 做完了，带 `tool`、`key`，4.4b），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6）、`session_limits`（4.0.22 起，`session-limits` 改好了，本来就是这样也是它，2.2）、`relay`（新加的，`relay use|ip|speedtest` 做好了，2.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`browser_backup` / `browser_restore` / `browser_export` / `browser_import`（4.0.27 起，`[codex|agy] browser backup|restore|export|import` 做完了，带 `tool`、`key`，4.4b），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -1184,6 +1233,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   `fp_busy`（新加的，`fingerprint`：这台或别的设备正在检测这个账号，3.9.20 起也是这台设备上它在排队等着检测，3.6）|
   `fp_admin`（4.0.25 起，`fingerprint`：Team 给的账号，这台设备是那个 Team 的成员，只在管理员设备上检测，3.6）|
   `fp_offline`（4.0.25 起，`fingerprint`：连不上这台设备在的哪个 Team 的同步服务器，不知道别的设备是不是正在检测，不检测，3.6）|
+  `relay_speed`（新加的，`relay speedtest`：没测出能用的优选 IP，`message` 说为什么；原来的不变，2.5）|
   `browser_open`、`browser_busy`、`browser_empty`、`browser_none`、`browser_exists`、`browser_short`、`browser_pass`、`browser_foreign`、`browser_newer`、`browser_mismatch`、`browser_no_account`、`browser_chrome`（4.0.27 起，账号浏览器的资料：见 4.4b）|
   `update_token`（3.8.13 起，私有版：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；App 的补救是「重新输入令牌…」）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
@@ -1201,7 +1251,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 
 | item | scope | 什么情况 | 默认 |
 |---|---|---|---|
-| `router_reload` | 后端名（`OpenClash` / `ShellCrash`） | 端口池要调整，路由器要重载一次配置（约 20 秒，局域网的新连接会中断） | yes |
+| `router_reload` | 后端名（`OpenClash` / `ShellCrash`） | 端口池要调整、中转的优选 IP 变了（2.5），路由器要重载一次配置（约 20 秒，局域网的新连接会中断） | yes |
 | `router_restart` | 后端名 | 运行配置不见了、或刚写进了参考节点，只能重启一次（所有连接都会断一下） | yes |
 | `low_purity` | 出口 IP | 出口纯净度低于设定，问是否仍然用这个出口启动 | no |
 | `codex_fallback_off` | 空 | 第一次打开 ChatGPT App：用 `codex features disable system_proxy_fallback` 在共享的 config.toml 里关掉系统代理回退 | yes |
@@ -1476,6 +1526,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] fingerprint 账号 --json` | 账号页「模型检测」一节的「检测模型」（要 `can.fingerprint`） | 无交互命令（3.6），几分钟（这台设备上别的账号在检测时排着队等，3.6「排队」）；做完再读一次 `state` |
 | `[codex\|agy] fingerprint threshold <百分比>\|default` | 设置里「模型检测」那一节各工具的阈值（要 state 的 `config.fingerprint_threshold`） | 无交互命令（3.6「阈值」）；`result` 的 `fp_threshold`；不带参数的在终端里自己运行 |
 | `session-limits <项> <数>\|default` | 设置里「会话限制」那一节的各项（要 state 的 `config.session_limits`） | 无交互命令（2.2）；不认得的项、数 `fail`（`error`），退出码 1；`result` 的 `session_limits`；不带参数的在终端里自己运行 |
+| `relay use\|speedtest\|ip …`、`relay test --json` | 分流页的「代理中转」一节（要 state 的 `config.relay`）：选单、「测速」「自己填…」「不用优选 IP」、标题上的「测延迟」 | 无交互命令 + 同意重跑（2.5）；`result` 的 `relay`；不带参数的在终端里自己运行 |
 | `[codex\|agy] rename KEY --team [Team]` | 账号页「…」、右键菜单的「恢复默认别名」，改别名弹层里的「恢复默认别名」（账号的 `team_aliases` 不是空的才有） | 只有一个 Team 给了它别名时带着它的编号，无交互命令；几个时提问会话（`alias.team`）；做完 `result` 的 `alias_reset`，带 `key`（4.4） |
 | `team reset-aliases` | 「共享与同步」页 Team 那一块的「恢复默认别名…」（有账号的 `team_aliases` 不是空的时才有） | 提问会话（`alias.team_all`、`alias.reset_all`）；做完 `result` 的 `alias_reset`（4.14） |
 | `team dropped delete\|keep 工具:邮箱…` | 页顶的提示条「「Team 的名字」不再分配 …」的「删除…」「保留」（几个账号时「全部删除…」「全部保留」），几个账号时「逐个选择」的菜单（有账号带着 `team_dropped` 时才有） | 无交互命令，跑完为止；删除先 `consent.dropped_delete`（4.2），同意后带 `CCA_GRANT` 重跑（4.3）；做完 `result` 的 `team_dropped`（4.14） |
@@ -1668,7 +1719,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   等结束再移）。不写参数是在终端里列出来问（`cca team sync`、`team leave` 以后、终端里选账号以前也问；App、手机上不问：App 照 `team_dropped` 在提示条里问，
   手机经远程管理请电脑做）。旧版 cca 没有这条命令：App 只在有账号带着 `team_dropped` 时给提示条。
 - **导出、导入、修改配置**（`hello.team_config`，3.6.14 起；管理员）：`cca team export <Team> <文件> [--force]` 把这个 Team 的配置（账号走哪个节点、
-  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给账号的写在那个账号里，也叫 `mail_forwarders`；按邮箱记，同一个邮箱的几种账号写在其中一处就行，写了几处要写得一样，不一样时导入是 `team_file`）、给账号设的收登录邮件的 Gmail（3.8.2 起：最外层的 `verify_inboxes` 是收件邮箱 → 应用专用密码，一个邮箱写一次，账号里的 `verify_inbox` 是它用哪个，用它自己的邮箱收的不写，这时文件的 `version` 是 2；3.8.0、3.8.1 导出的 version 1 写在账号里，`gmail` 和 `gmail_password`，照样能导入；没设不写）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义、应用专用密码都是密钥），
+  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给账号的写在那个账号里，也叫 `mail_forwarders`；按邮箱记，同一个邮箱的几种账号写在其中一处就行，写了几处要写得一样，不一样时导入是 `team_file`）、给账号设的收登录邮件的 Gmail（3.8.2 起：最外层的 `verify_inboxes` 是收件邮箱 → 应用专用密码，一个邮箱写一次，账号里的 `verify_inbox` 是它用哪个，用它自己的邮箱收的不写，这时文件的 `version` 是 2；3.8.0、3.8.1 导出的 version 1 写在账号里，`gmail` 和 `gmail_password`，照样能导入；没设不写）、代理中转（最外层的 `relay`：有哪些中转、哪些节点经它；没定不写，写了的文件 `version` 是 4）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义、应用专用密码都是密钥），
   成了 `result` 的 `team_exported`；文件已经有了、没写 `--force` 是 `fail` 的 `team_file`（App 的保存面板问过覆盖，所以总是带 `--force`）。
   `cca team import <Team> <文件>` 照这样一个文件（导出的、改过的）整份换掉这个 Team 的配置：文件不对（不是导出的、写错了、有不认得的项、
   节点的定义内核认不出）是 `fail` 的 `team_file`（`message` 一处处说）；和现在的一样时直接 `result` 的 `team_imported`、不问；不一样时要同意
@@ -1703,7 +1754,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   `team_expired`、`team_used`、`team_taken`、`team_full`、`team_pin`、`team_cert`、`team_unreachable`、`team_old`（不是 Team 的服务器）、`team_clock`、
   `team_busy`、`team_sign`、`team_key`（根密钥不见了）、`team_server`、`team_no_team`、`team_not_admin`、`team_not_attached`、`team_no_device`、`team_self`、
   `team_alias`、`team_no_account`、`team_unsupported`、`team_ambiguous`、`team_bad_password`（3.8.9 起，`cca team password`：见上面「登录密码」）、`team_domain`、`team_consent`（3.7.11 起：信任的转发中转写的不是域名、是公共邮箱的域名或者公共的后缀；带着的同意不是这一份名单的）、`team_accounts`（`cca team new --accounts` 写的账号这台设备上没有、不能放：什么都没建）、几位管理员（3.6.15 起）的 `team_owner`（只有建 Team 的设备能做）、`team_already`（已经是管理员）、`team_not_admin_dev`（收回时：它本来就不是管理员）、`team_state`（还没加入、公钥没核对过的设备不能当管理员）、`team_admin_dev`（移除时：它还是管理员，先收回）、节点（`cca team node`，3.5.3-beta.8 起，只在命令行里）的 `team_no_node`、`team_node`（节点的定义不合格）、`team_node_used`（还有账号、
-  别的节点、安装客户端用着它）、
+  别的节点、安装客户端用着它，或者它是中转）、代理中转（`cca team relay`，新加的，只在命令行里）的 `team_relay`（这个节点不能当中转、还不是中转、不能再经中转连）、
   `team_usage`、`team_url`、`team_file`（导入、导出的文件不对、写不了，3.6.14 起也是导入的节点定义内核认不出）、`team_publish`（配置没存上：原因在说明里，连不上、被限流也是它），部署（`cca team deploy`）、删除 Team 时卸载
   （`cca team leave`）那一步的
   `team_ssh`、`team_ssh_hostkey`、`team_ssh_denied`、`team_root`、`team_deps`、`team_image`、`team_port`、`team_taken`、`team_host`、`team_start`、
@@ -2043,7 +2094,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 | `cca remote end <会话的 id>` | 结束一个会话：这台 Mac 上的（`where` 是 `local` 的），或者别的机器上 `can_end` 是 true 的（经服务器请那台机器的宿主结束）：等于关掉它的终端，里面的程序收到通知后退出，约 5 秒还不退出就被强行结束。会话真的结束了命令才返回。要 `hello.remote_end` | 无交互命令：第一次运行发 `consent.remote_end`（范围是会话的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；`result` 的 `remote_updated` |
 | `cca remote rename <会话的 id> <别名>` | 给会话起别名（要 `hello.remote_rename` 和会话的 `can_rename`）：这台 Mac 上的、别的机器上能操作的都行。别名记在会话的宿主那里，各处（这台 Mac、别的机器、手机、终端里的 `cca remote list`）都照它显示，会话结束就没了。空的别名是去掉；cca 去掉控制字符、换行，截到 40 个字 | 无交互命令，不用同意；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> launch on\|off` | 这台配对的设备能不能用这台 Mac 上的模板新建会话（远程启动，9.4；要 `hello.remote_launch`）：改 `peers[].launch`，打开时装上、起来启动器，一台都没有了卸掉。只给 `incoming` 是 `control` 的，不是的 `fail`；没有 `hello.remote_launch_machines` 的 cca 还只给手机（`web`） | 无交互命令：打开时第一次运行发 `consent.remote_launch`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
-| `cca remote allow <配对的 id> manage on\|off` | 这台手机能不能在手机上管理这台 Mac（远程管理；要 `hello.remote_manage`）：改 `peers[].manage`，打开时装上、起来启动器（和远程启动是同一个），一台都没有了卸掉。手机那头的「刷新用量」「统计折合金额」「开关远程会话」「状态栏里的本次金额」「自动审查的等效模型」「改别名」「排序」「重置额度」「删除、保留 Team 不再分配的账号」由启动器在这台 Mac 上运行同样的 cca 命令（不交互；要同意的重置额度、删除账号：cca 的问题交给手机问，手机上同意了再来），结果照常进 `_gui state` 和账号的状态。只给 `incoming` 是 `control` 的手机，不是的 `fail` | 无交互命令：打开时第一次运行发 `consent.remote_manage`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
+| `cca remote allow <配对的 id> manage on\|off` | 这台手机能不能在手机上管理这台 Mac（远程管理；要 `hello.remote_manage`）：改 `peers[].manage`，打开时装上、起来启动器（和远程启动是同一个），一台都没有了卸掉。手机那头的「刷新用量」「统计折合金额」「开关远程会话」「状态栏里的本次金额」「自动审查的等效模型」「改别名」「排序」「重置额度」「删除、保留 Team 不再分配的账号」「代理中转」由启动器在这台 Mac 上运行同样的 cca 命令（不交互；要同意的重置额度、删除账号：cca 的问题交给手机问，手机上同意了再来），结果照常进 `_gui state` 和账号的状态。只给 `incoming` 是 `control` 的手机，不是的 `fail` | 无交互命令：打开时第一次运行发 `consent.remote_manage`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
 
 - 配对是有方向的：显示配对码的那台机器上的会话，可以被输入配对码的那台接入。要双向，再 `allow … control`，不用配第二次。
 - `allow`、`unpair` 的第一个参数也认名字（终端里用的），App 一律给 `peers[].id`：名字可能重。

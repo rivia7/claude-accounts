@@ -184,7 +184,12 @@ pub fn cmd_set(args: &[String]) -> R<()> {
     arity("cmd_set", args, 2, 2)?;
     let c = cfg_load()?;
     c.set(args[0].as_str(), &args[1]);
-    cfg_save(&c)
+    let relays = args[0] == "synced" && crate::core::relay::mark_synced(&c); // 路由器刚同步好：代理中转记下那边现在是什么样
+    cfg_save(&c)?;
+    if relays {
+        super::remote::status_kick(); // 手机上那台电脑一栏的「还没同步到路由器」跟着变（remote/status.rs 的 relay_of）
+    }
+    Ok(())
 }
 
 /// 没配置过路由器的设备（服务器上直连不通、加入 Team 以后：team_settle、cca install）导入 Team 的配置带的节点：配置指定的安装节点、

@@ -3,7 +3,8 @@ import SwiftUI
 
 /// 「共享与同步」（Mac App 的 SharingPage、TeamsCard）：配对过的电脑在哪个 Team 里、在里面怎么样（配置同步了没有、是不是管理员、
 /// 分给它几个账号）。这台手机经这个 Team 的服务器和电脑配对、接入会话、看账号的状态。一个 Team 一块，里面是这个 Team 里的几台电脑；
-/// 照那台电脑上的 cca 给的说（config.teams 里这个配对所在的那一项，跟账号的状态一起放上来），这里只排版。加入、新建、邀请、退出都在电脑上做
+/// 照那台电脑上的 cca 给的说（config.teams 里这个配对所在的那一项，跟账号的状态一起放上来），这里只排版。加入、新建、邀请、退出都在电脑上做；
+/// Team 定了代理中转的，这里能换、能测速（RelaySection）
 struct SharingView: View {
     @Environment(AppModel.self) private var model
 
@@ -33,10 +34,11 @@ struct SharingView: View {
     }
 }
 
-/// 一个 Team 里的一台电脑：配对的那台、它放上来的这个 Team 的状态
+/// 一个 Team 里的一台电脑：配对的那台、它放上来的这个 Team 的状态、这个 Team 的代理中转在它那里用的是哪个
 struct TeamMachine: Identifiable {
     let peer: Peer
     let team: HostTeam
+    let relays: [HostRelay]
     var id: String { peer.pid }
 }
 
@@ -67,10 +69,11 @@ struct SharingGroups {
                     others.append((p, "电脑已不允许这台手机接入。"))
                 } else if let t = st.team {
                     let key = t.name + "\u{0}" + t.host
+                    let m = TeamMachine(peer: p, team: t, relays: st.relays)
                     if let i = teams.firstIndex(where: { $0.id == key }) {
-                        teams[i].machines.append(TeamMachine(peer: p, team: t))
+                        teams[i].machines.append(m)
                     } else {
-                        teams.append(TeamGroup(name: t.name, host: t.host, machines: [TeamMachine(peer: p, team: t)]))
+                        teams.append(TeamGroup(name: t.name, host: t.host, machines: [m]))
                     }
                 } else {
                     others.append((p, "电脑上的 cca 没有上传 Team 的状态：更新到最新版并查询一次用量后就会显示。"))
@@ -98,9 +101,10 @@ private struct TeamCard: View {
                         .accessibilityLabel("服务器 " + group.host)
                 }
             }
+            let explain = group.machines.first { !$0.relays.isEmpty }?.id
             ForEach(group.machines) { m in
                 Divider()
-                MachineInTeam(machine: m)
+                MachineInTeam(machine: m, explainsRelay: m.id == explain)
             }
         }
         .padding(18)
@@ -109,9 +113,11 @@ private struct TeamCard: View {
     }
 }
 
-/// 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号
+/// 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号，代理中转（Team 定了的）
 private struct MachineInTeam: View {
     let machine: TeamMachine
+    /// 代理中转带着那一段说明（这个 Team 里头一台有它的电脑）
+    let explainsRelay: Bool
 
     var body: some View {
         let t = machine.team
@@ -127,6 +133,7 @@ private struct MachineInTeam: View {
                 InfoLine(text: u, systemImage: "arrow.up.circle", tint: .orange)
             }
             InfoLine(text: Texts.teamSummary(t, host: false), systemImage: "person.crop.circle")
+            if !machine.relays.isEmpty { RelaySection(peer: machine.peer, relays: machine.relays, explained: explainsRelay) }
         }
     }
 

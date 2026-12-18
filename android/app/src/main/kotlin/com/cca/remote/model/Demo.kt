@@ -4,6 +4,7 @@ import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
@@ -39,6 +40,7 @@ import com.cca.remote.kit.random
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.browserBackupWhy
 import com.cca.remote.ui.browserSize
+import com.cca.remote.ui.relayPlace
 import com.cca.remote.ui.sessionLimitSaid
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
@@ -229,7 +231,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     /**
      * 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
-     * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值照着改；重置额度、一起恢复默认别名、删除 Team 不再分配的
+     * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值、代理中转照着改；重置额度、一起恢复默认别名、删除 Team 不再分配的
      * 账号、恢复浏览器资料先问一句（和真的 cca 问的一样），同意了才做；备份浏览器资料照做（新的一份排在最前）；检测模型先回「开始做了」，
      * 排一会儿队（前面有在检测的话）、过一会儿换上新的结论
      */
@@ -238,9 +240,16 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         if (!launcher.usable) return ManageResult.Failed(RemoteFailure("nohost"))
         if (!launcher.info.canManage) return ManageResult.Refused("denied", "")
         if (op.payload == null) return ManageResult.Failed(RemoteFailure("bad_ask"))
+        // 测速、测延迟和真的一样要等几秒（不占着锁）
+        when (op) {
+            is ManageOp.RelaySpeed -> Thread.sleep(3_000)
+            is ManageOp.RelayTest -> Thread.sleep(2_000)
+            else -> {}
+        }
         synchronized(this) {
             when (op) {
                 is ManageOp.Usage, ManageOp.Cost -> {}
+                is ManageOp.RelayUse, is ManageOp.RelaySpeed, is ManageOp.RelayIPs, is ManageOp.RelayTest -> return relay(peer, op)
                 is ManageOp.Remote -> tweaks.remote[peer.pid] = op.on
                 is ManageOp.Inline -> tweaks.inline[peer.pid] = op.on
                 is ManageOp.Lan -> tweaks.lan[peer.pid] = op.on
@@ -367,6 +376,54 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
             }
         }
         return ManageResult.Done("")
+    }
+
+    /**
+     * 代理中转（和真的 cca relay 一样说）：换中转马上换；测速换上 5 个；自己填的换上；路由器上的优选 IP 变了要重载路由器上的 Clash，
+     * 手机上不重载：和真的一样只记下（「有修改还没写到路由器上」）；测延迟回几个中转、节点的延迟
+     */
+    private fun relay(peer: Peer, op: ManageOp): ManageResult {
+        val now = nowEpoch()
+        val doc = tweaks.relayDoc(peer.pid, now).firstOrNull() ?: return ManageResult.Refused("relay_gone", "")
+        val w = HostRelay.Place.of(doc["w"] as? String ?: "") ?: return ManageResult.Refused("relay_gone", "")
+        val key = peer.pid + "|" + w.raw
+        val side = "（" + Texts.relayPlace(w) + "）"
+        val later = "已记下，路由器下次同步以后生效：同步要重载路由器上的 Clash，请在电脑上操作"
+        fun hop(id: String): DemoRelayHop? = DemoTweaks.relayHops.firstOrNull { it.id == id }
+        return when (op) {
+            is ManageOp.RelayUse -> {
+                if (op.place != w || (op.relay != HostRelay.direct && hop(op.relay) == null)) return ManageResult.Refused("relay_gone", "")
+                tweaks.relayUse[key] = op.relay
+                ManageResult.Done("「示例 Team」的账号" + (hop(op.relay)?.let { "经 " + it.name + " 连" } ?: "不经中转，直接连") + side)
+            }
+            is ManageOp.RelaySpeed -> {
+                val h = hop(op.relay)?.takeIf { op.place == w && it.cf } ?: return ManageResult.Refused("relay_gone", "")
+                tweaks.relayIPs[key + "|" + op.relay] = DemoRelayIPs(5, now, true)
+                if (w == HostRelay.Place.Router) {
+                    tweaks.relayWait += peer.pid
+                    ManageResult.Done(later)
+                } else {
+                    ManageResult.Done("「" + h.name + "」换成了测出来最快的几个优选 IP" + side)
+                }
+            }
+            is ManageOp.RelayIPs -> {
+                val h = hop(op.relay)?.takeIf { op.place == w && it.cf } ?: return ManageResult.Refused("relay_gone", "")
+                tweaks.relayIPs[key + "|" + op.relay] = DemoRelayIPs(op.ips.size, if (op.ips.isEmpty()) null else now, false)
+                if (w == HostRelay.Place.Router) {
+                    tweaks.relayWait += peer.pid
+                    ManageResult.Done(later)
+                } else {
+                    ManageResult.Done((if (op.ips.isEmpty()) "「" + h.name + "」不用优选 IP，连它自己的域名" else "「" + h.name + "」换成了填的 " + op.ips.size + " 个优选 IP") + side)
+                }
+            }
+            is ManageOp.RelayTest -> {
+                if (op.place != w) return ManageResult.Refused("relay_gone", "")
+                val by = hop(tweaks.relayUse[key] ?: (doc["use"] as? String ?: ""))?.let { "经 " + it.name } ?: "直连"
+                val nodes = ((doc["nodes"] as? List<*>)?.filterIsInstance<String>() ?: emptyList()).zip(listOf("240 毫秒", "251 毫秒", "连不上")) { n, d -> "$n $d" }
+                ManageResult.Done("中转的延迟：HK-A 182 毫秒，SG-CF 90 毫秒，网络直连 连不上；节点的延迟（" + by + "）：" + nodes.joinToString("，"))
+            }
+            else -> ManageResult.Refused("bad", "")
+        }
     }
 
     /**

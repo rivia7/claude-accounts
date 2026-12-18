@@ -7,6 +7,7 @@ import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.FramePacer
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
@@ -37,6 +38,7 @@ import com.cca.remote.ui.manageDone
 import com.cca.remote.ui.manageFailure
 import com.cca.remote.ui.managePending
 import com.cca.remote.ui.manageUnreached
+import com.cca.remote.ui.relayDelays
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -208,6 +210,8 @@ data class AppState(
     val renamingSessions: Set<String> = emptySet(),
     /** 正在等电脑做完的那一样（配对编号 → 哪一样）：按钮转圈，同一台电脑一次只请一样 */
     val managingOps: Map<String, ManageOp> = emptyMap(),
+    /** 代理中转「测延迟」的结果（配对编号|哪一边 → 电脑上的 cca 说的那句，AppModel.noteRelay） */
+    val relayTested: Map<String, String> = emptyMap(),
     /** 请电脑检测模型、它回了「开始做了」的时候（配对编号/账号的编号 → 那时的时间，秒）：检测要几分钟，账号页那一节照它说「正在检测」 */
     val fingerprintAsks: Map<String, Double> = emptyMap(),
     /** 电脑上的 cca 要先问的（重置额度、一起恢复默认别名、删除 Team 不再分配的账号）：弹出来问 */
@@ -265,6 +269,9 @@ data class AppState(
 
     /** 这台电脑正在做的那一样（按钮上写「刷新中…」这类） */
     fun managingOp(p: Peer): ManageOp? = managingOps[p.pid]
+
+    /** 那台电脑那一边「测延迟」测出来的几行（没测过、之后换过的是空的） */
+    fun relayDelays(p: Peer, place: HostRelay.Place): List<String> = Texts.relayDelays(relayTested[p.pid + "|" + place.raw] ?: "")
 
     /**
      * 这个账号请电脑检测了、还没等到新的结论时是请的时间（iPhone 的 AppModel.fingerprintAsked）：账号的状态里的结论比请的时候新了、过了
@@ -1171,10 +1178,12 @@ class AppModel(
             mutable.update { it.copy(managingOps = it.managingOps - peer.pid) }
             when (r) {
                 is ManageResult.Done -> {
+                    noteRelay(op, peer, r.text)
                     showToast(Texts.manageDone(op, peer.name, account, teamAlias, r.text), Toast.Style.Success)
                     followUp(2_000, 8_000)
                 }
                 ManageResult.Pending -> {
+                    noteRelay(op, peer, "")
                     // 模型检测要几分钟：先记下请了（账号页那一节说「正在检测」，等到新的结论为止；那一句弹出来时已经记着），过几分钟多查几次
                     if (op is ManageOp.Fingerprint) {
                         mutable.update { it.copy(fingerprintAsks = it.fingerprintAsks + (peer.pid + "/" + op.account to nowEpoch())) }
@@ -1253,6 +1262,20 @@ class AppModel(
     fun openReorder(t: ReorderTarget?) = mutable.update { it.copy(reorderFor = t) }
 
     /** 提示里说的账号名字（改别名、恢复默认别名、重置额度、时区跟出口、Team 不再分配的、检测模型、浏览器资料、查一个账号的用量）：手机上看到的那个 */
+    /** 代理中转的几样做完了：测出来的延迟记下（「代理中转」那一块照着写）；换了中转、优选 IP 的，以前测的不算数了 */
+    private fun noteRelay(op: ManageOp, p: Peer, text: String) {
+        val place = when (op) {
+            is ManageOp.RelayTest -> op.place
+            is ManageOp.RelayUse -> op.place
+            is ManageOp.RelaySpeed -> op.place
+            is ManageOp.RelayIPs -> op.place
+            else -> return
+        }
+        val key = p.pid + "|" + place.raw
+        val said = if (op is ManageOp.RelayTest) Texts.nonEmpty(text) else null
+        mutable.update { it.copy(relayTested = if (said != null) it.relayTested + (key to said) else it.relayTested - key) }
+    }
+
     private fun manageAccountName(op: ManageOp, p: Peer): String? {
         val id = when (op) {
             is ManageOp.Usage -> op.account
@@ -1727,7 +1750,7 @@ class AppModel(
         const val FINGERPRINT_START_IN = 300.0
 
         /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了、要恢复的那份备份没了 */
-        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none")
+        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "relay_gone")
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"

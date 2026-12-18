@@ -80,6 +80,8 @@ if fullMode {
     await exitPollingTests()
     browserProtocolTests()
     await browserModelTests()
+    relayProtocolTests()
+    await relayModelTests()
     await reloginTests()
     await flowProtocolTests()
     await flowModelTests()

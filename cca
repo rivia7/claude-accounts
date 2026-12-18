@@ -862,8 +862,9 @@ select_all() {
 	FAILED=""
 	[ -s "$SEL" ] || return 0
 	rc=0
-	while IFS="$TAB" read -r g node; do
+	while IFS="$TAB" read -r g node rl; do   # rl：中转给人看的名字（只有中转的那几行有）
 		[ -n "$g" ] || continue
+		case "$g" in CCA-RELAY-*) select_relay "$g" "$node" "${1:-}" "$rl" || rc=2; continue ;; esac
 		ctl GET "/proxies/$g"
 		if [ "$CODE" != 200 ]; then
 			if [ "$CODE" = 404 ]; then rc=2; elif [ $rc -eq 0 ]; then rc=1; fi
@@ -895,6 +896,23 @@ select_all() {
 	done < "$SEL"
 	rm -f "$CTLOUT"
 	return $rc
+}
+select_relay() {   # select_relay 中转的策略组 成员 运行配置 名字：代理中转选哪一个。切不过去不挡账号的端口（出口还是账号的节点，变的只是中间经谁），
+	              # 给了运行配置（Mac 上要看结果）时说一声。返回 1：运行配置里有、在跑的内核里还没有（要重载）
+	ctl GET "/proxies/$1"
+	if [ "$CODE" = 404 ]; then
+		in_group "$3" "$1" "$2" && return 1
+		[ -z "$3" ] || echo "代理中转「${4}」没有配进 ${NAME}：这里没有能用的中转节点，或者配置里节点的写法改不了。要经它的节点先直接连"
+		return 0
+	fi
+	[ "$CODE" = 200 ] && [ "$(now_of)" = "$2" ] && return 0
+	ctl PUT "/proxies/$1" "{\"name\":\"$(json_str "$2")\"}"
+	sr_put=$CODE
+	case "$CODE" in 2??) ctl GET "/proxies/$1" ;; esac
+	if [ "$CODE" = 200 ] && [ "$(now_of)" = "$2" ]; then echo "代理中转 → ${4}"; return 0; fi
+	[ "$sr_put" = 400 ] && in_group "$3" "$1" "$2" && return 1
+	[ -z "$3" ] || echo "代理中转没能切换到「${4}」（HTTP ${CODE}）"
+	return 0
 }
 
 install_hook() {   # 装了哪套就给哪套装钩子（两套都装了就都装上）
@@ -1031,18 +1049,23 @@ sc_ports() {   # ShellCrash 自己要占的端口（默认值和它的 libs/get_
 	( for x in ShellCrash.cfg gateway.cfg; do [ -f "$SC/configs/$x" ] && . "$SC/configs/$x" >/dev/null 2>&1; done   # . 一个不存在的文件会让 sh 直接退出
 	  echo "${mix_port:-7890} ${redir_port:-7892} ${tproxy_port:-7893} ${db_port:-9999} ${dns_port:-1053} ${vms_port:-} ${sss_port:-}" )
 }
-sc_unsave() {   # ShellCrash 停止时把面板上改过的选中项存进 configs/web_save、启动后还原：CCA-n 的不让它还原（cca 自己按账号表切）
+sc_unsave() {   # ShellCrash 停止时把面板上改过的选中项存进 configs/web_save、启动后还原：cca 的策略组不让它还原（cca 自己按账号表切）
 	w="$SC/configs/web_save"
-	grep -q '^CCA-[0-9]*,' "$w" 2>/dev/null || return 0
-	grep -v '^CCA-[0-9]*,' "$w" > "$w.cca.$$"
+	grep -q '^CCA-[0-9A-Za-z-]*,' "$w" 2>/dev/null || return 0
+	grep -v '^CCA-[0-9A-Za-z-]*,' "$w" > "$w.cca.$$"
 	rewrite "$w" "$w.cca.$$"
 }
 
-structure() {   # 端口池的"结构"：cca- 入站和 CCA- 策略组的成员（不含选中哪个），结构变了才需要重载
+structure() {   # 端口池的"结构"：cca- 入站和 CCA- 策略组的成员（不含选中哪个）；有代理中转时还有连优选 IP 的副本、哪些节点要经中转。
+	               # 结构变了才需要重载
 	ruby -E UTF-8 -ryaml -e "$YL"'
 		c = yl(ARGV[0]) || {}
 		(c["listeners"] || []).each { |l| puts "L|#{l["name"]}|#{l["port"]}|#{l["proxy"]}" if l.is_a?(Hash) && l["name"].to_s.start_with?("cca-") }
-		(c["proxy-groups"] || []).each { |g| puts "G|#{g["name"]}|#{(g["proxies"] || []).map(&:to_s).sort.join(",")}" if g.is_a?(Hash) && g["name"].to_s.start_with?("CCA-") }' "$1" 2>/dev/null | sort
+		(c["proxy-groups"] || []).each { |g| m = (g["proxies"] || []).map(&:to_s) if g.is_a?(Hash) && g["name"].to_s.start_with?("CCA-")
+			puts "G|#{g["name"]}|#{(g["type"].to_s == "fallback" ? m : m.sort).join(",")}" if m }
+		(c["proxies"] || []).each { |p| next unless p.is_a?(Hash)
+			puts "P|#{p["name"]}|#{p.inspect}" if p["name"].to_s.start_with?("CCA-")
+			puts "D|#{p["name"]}|#{p["dialer-proxy"]}" if p["dialer-proxy"].to_s.start_with?("CCA-RELAY-") }' "$1" 2>/dev/null | sort
 }
 cca_ports() {
 	ruby -E UTF-8 -ryaml -e "$YL"'; puts((yl(ARGV[0]) || {})["listeners"].to_a.select { |l| l.is_a?(Hash) && l["name"].to_s.start_with?("cca-") }.map { |l| l["port"].to_i })' "$1" 2>/dev/null
@@ -1258,8 +1281,14 @@ status() {
 	fill_status
 	if [ -s "$SEL" ] && running; then
 		i=0
-		while IFS="$TAB" read -r g node; do
+		while IFS="$TAB" read -r g node rl; do
 			[ -n "$g" ] || continue
+			case "$g" in CCA-RELAY-*)
+				ctl GET "/proxies/$g"
+				if [ "$CODE" != 200 ]; then st="（内核里没有）"; elif [ "$(now_of)" != "$node" ]; then st="（内核里现在选的不是它）"; else st=""; fi
+				echo "代理中转 → ${rl}${st}"
+				continue ;;
+			esac
 			i=$((i + 1))
 			p=$(sed -n "${i}p" "$PORTS")
 			ctl GET "/proxies/$g"
@@ -1289,7 +1318,8 @@ nodes_cf() {   # nodes / defs 读哪份配置（设好 cf），ShellCrash 的自
 defs() {   # 节点的完整定义（JSON 的 {"proxies": […]}，带密钥）：在家时拷一份给内置代理（只留可选节点，在拷的那台机器上挑）。
 	       # 读的配置和 nodes 一样。JSON 在这里写好：拷的那台机器（Linux 服务器）不一定有 ruby，OpenWrt 的 ruby 也不一定带 json 库
 	       # （OpenClash 只依赖 ruby、ruby-yaml），所以自己写；字符串里的引号、反斜杠、控制字符写成 \u 转义，不合法的 UTF-8 换掉。
-	       # 日期这类读出来不是字符串的值照字符串写（to_s），NaN、无穷大写 null。最后一行是结束标记：没读到它的不要
+	       # 日期这类读出来不是字符串的值照字符串写（to_s），NaN、无穷大写 null。最后一行是结束标记：没读到它的不要。
+	       # cca 为代理中转加进运行配置的（副本、节点上的 dialer-proxy）不给：内置代理的中转照拷的那台机器自己的来
 	nodes_cf || return 1
 	ruby -E UTF-8 -ryaml -e "$YL"'
 		j = lambda do |v|
@@ -1303,7 +1333,8 @@ defs() {   # 节点的完整定义（JSON 的 {"proxies": […]}，带密钥）�
 		  end
 		end
 		c = yl(ARGV[0]) || {}
-		print j.({"proxies" => (c["proxies"] || []).select { |p| p.is_a?(Hash) }})
+		px = (c["proxies"] || []).select { |p| p.is_a?(Hash) && !p["name"].to_s.start_with?("CCA-") }
+		print j.({"proxies" => px.map { |p| p["dialer-proxy"].to_s.start_with?("CCA-RELAY-") ? p.reject { |k, _| k == "dialer-proxy" } : p }})
 		print "\n# cca-defs-end\n"' "$cf"
 }
 nodes() {   # P<TAB>节点<TAB>类型<TAB>服务器<TAB>端口<TAB>TLS 域名（Mac 端按后四项认出改了名的节点，只存摘要）；G<TAB>策略组<TAB>类型；
@@ -1312,7 +1343,7 @@ nodes() {   # P<TAB>节点<TAB>类型<TAB>服务器<TAB>端口<TAB>TLS 域名（
 	ruby -E UTF-8 -ryaml -e "$YL"'
 		c = yl(ARGV[0]) || {}
 		f = lambda { |v| v.to_s.tr("\t\n", "  ") }
-		(c["proxies"] || []).each { |p| puts ["P", p["name"], p["type"], p["server"], p["port"], p["servername"] || p["sni"]].map(&f).join("\t") if p.is_a?(Hash) }
+		(c["proxies"] || []).each { |p| puts ["P", p["name"], p["type"], p["server"], p["port"], p["servername"] || p["sni"]].map(&f).join("\t") if p.is_a?(Hash) && !p["name"].to_s.start_with?("CCA-") }
 		(c["proxy-groups"] || []).each { |g| puts "G\t#{g["name"]}\t#{g["type"]}" if g.is_a?(Hash) && !g["name"].to_s.start_with?("CCA-") }
 		if ARGV[1] && File.file?(ARGV[1])
 		  File.foreach(ARGV[1], encoding: "UTF-8") do |l|
@@ -1320,6 +1351,55 @@ nodes() {   # P<TAB>节点<TAB>类型<TAB>服务器<TAB>端口<TAB>TLS 域名（
 		    puts "C\t#{f.call(m[1].strip.sub(/\A["\x27](.*)["\x27]\z/, "\\1"))}" if m
 		  end
 		end' "$cf" ${cust:+"$cust"}
+}
+relay_probe() {   # relay_probe 成员 文件：这个成员经内核连到海外要多少毫秒，写进文件；不通写空的
+	curl -q --noproxy '*' -s -m 9 -H "Authorization: Bearer $CSEC" \
+		"http://127.0.0.1:$CPORT/proxies/$1/delay?timeout=6000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" |
+		sed -n 's/.*"delay":\([0-9][0-9]*\).*/\1/p' > "$2"
+}
+relay_members() { tr ',' '\n' < "$CTLOUT" | sed -n 's/.*"\(CCA-RELAY-[0-9A-Za-z.:-]*\)".*/\1/p; s/.*"\(DIRECT\)".*/\1/p' | sort -u | grep -vxF "$1"; }
+relay_probes() {   # relay_probes 成员…：一起测（一次最多 10 个），每个的结果写在 $rs_d 里
+	rs_n=0
+	for rs_m in "$@"; do
+		relay_probe "$rs_m" "$rs_d/$rs_m" < /dev/null &
+		rs_n=$((rs_n + 1))
+		[ $((rs_n % 10)) -ne 0 ] || wait
+	done
+	wait
+}
+relay_state() {   # 代理中转现在怎么样（Mac 上的 cca relay 用，拿那一版的这个脚本现跑；收的是 cca 的 py relay-show）：K：内核在运行；
+	          # G<TAB>策略组<TAB>该选中的<TAB>现在选中的（内核里没有时是空的）。relay test "槽位…" 再加上
+	          # T<TAB>策略组<TAB>成员<TAB>毫秒（不通是空的）：各个中转、它们连的每个优选 IP；N<TAB>槽位<TAB>毫秒：这几个槽位的节点经现在的中转
+	running || return 0
+	echo K
+	[ -s "$SEL" ] || return 0
+	ctl_init
+	rs_d="$R/tmp/cca.relay.$$" rs_any=""
+	rm -rf "$rs_d"; mkdir -p "$rs_d"
+	while IFS="$TAB" read -r g node rl; do
+		case "$g" in CCA-RELAY-*) ;; *) continue ;; esac
+		ctl GET "/proxies/$g"
+		rs_now=""
+		[ "$CODE" = 200 ] && rs_now=$(now_of)
+		printf 'G\t%s\t%s\t%s\n' "$g" "$node" "$rs_now"
+		[ "${1:-}" = test ] && [ "$CODE" = 200 ] || continue
+		rs_any=1
+		rs_all=$(relay_members "$g")
+		for m in $rs_all; do
+			[ "$m" != DIRECT ] || continue
+			ctl GET "/proxies/$m"
+			[ "$CODE" = 200 ] && rs_all="$rs_all $(relay_members "$m" | tr '\n' ' ')"
+		done
+		relay_probes $rs_all
+		for m in $rs_all; do printf 'T\t%s\t%s\t%s\n' "$g" "$m" "$(cat "$rs_d/$m" 2>/dev/null)"; done
+	done < "$SEL"
+	if [ -n "$rs_any" ]; then
+		rs_all=""
+		for m in ${2:-}; do rs_all="$rs_all CCA-$m"; done
+		relay_probes $rs_all
+		for m in ${2:-}; do printf 'N\t%s\t%s\n' "$m" "$(cat "$rs_d/CCA-$m" 2>/dev/null)"; done
+	fi
+	rm -rf "$rs_d" "$CTLOUT"
 }
 uninstall() {   # stdin 可传入要删除的 SSH 公钥；CCA_ALLOW_RELOAD=1 时立即移除端口池，否则等 OpenClash / ShellCrash 下次重启
 	key=""
@@ -1358,8 +1438,9 @@ case "$1" in
 	status) status ;;
 	nodes) nodes ;;
 	defs) defs ;;
+	relay) relay_state "${2:-}" "${3:-}" ;;
 	uninstall) uninstall ;;
-	*) echo "用法: $0 hook <配置>|sc-hook <配置>|install|apply|ensure|ensure-now|status|nodes|defs|uninstall" >&2; exit 2 ;;
+	*) echo "用法: $0 hook <配置>|sc-hook <配置>|install|apply|ensure|ensure-now|status|nodes|defs|relay [test [槽位…]]|uninstall" >&2; exit 2 ;;
 esac
 SH
 }
@@ -1368,6 +1449,7 @@ router_rb() {
 	cat <<'RB'
 # cca：在 mihomo 配置里生成账号端口池。槽位 n = mixed 入站 cca-n（端口 base+n，不认证）→ select 策略组 CCA-n，
 # 组成员是可选节点 + REJECT；分到账号的槽位把它的节点排第一（内核启动后默认就选中它），空槽位默认 REJECT。
+# Team 定了代理中转时（账号表的 relay）再加上中转的策略组，要经中转的节点加上 dialer-proxy（见下面「代理中转」）。
 #   ruby apply.rb [--base 订阅配置 | --mirror 配置文件] 配置 账号表
 #     改写配置：OpenClash 的运行配置；ShellCrash 热加载前的运行配置（节点只用订阅配置里也有的，和它启动时一样）。
 #     --mirror：OpenClash 启动时参考节点刚写进它自己的配置，这次的运行配置里也照样写上（见下面）
@@ -1433,6 +1515,19 @@ end
 insert = lambda do |text, key, items|   # 一项一行的
   items.empty? ? text : insert_lines.call(text, key, ->(ind, nl) { items.map { |s| "#{ind}- #{s}#{nl}" } })
 end
+span_end = lambda do |ls, n|   # 列表里从第 n 行起的这一项到哪一行为止（不含）：缩进更深的行都算它的，末尾的空行不算
+  ind = ls[n][/\A */].size
+  last = n
+  e = n + 1
+  while e < ls.size
+    unless ls[e].strip.empty?
+      break if ls[e][/\A */].size <= ind
+      last = e
+    end
+    e += 1
+  end
+  last + 1
+end
 fkey = lambda { |k| s = k.to_s; s =~ /\A[A-Za-z_][A-Za-z0-9_-]*\z/ && s !~ /\A(y|yes|n|no|true|false|on|off|null)\z/i ? s : q.call(s) }
 flow = lambda do |v|   # 写成一行（YAML 的流式写法）：写进配置文件的节点一个一行
   case v
@@ -1442,6 +1537,21 @@ flow = lambda do |v|   # 写成一行（YAML 的流式写法）：写进配置�
   when true, false, Integer, Float then v.to_s
   else q.call(v)
   end
+end
+swap_items = lambda do |text, key, items, to|   # 段落 key 的列表里，to.call(项) 换了样子的那几项改写成一行，别的行一个字节不动
+  return text if items.all? { |x| to.call(x).equal?(x) }
+  ls = text.lines
+  i = ls.index { |l| l.start_with?("#{key}:") } or raise "没有 #{key} 这一段"
+  j = (i + 1...ls.size).find { |n| ls[n] =~ /\A[a-z]/ } || ls.size
+  first = (i + 1...j).find { |n| ls[n] =~ /\A *- / } or raise "#{key} 不是一行一项的列表"
+  ind = ls[first][/\A */]
+  starts = (i + 1...j).select { |n| ls[n].start_with?("#{ind}- ") }
+  raise "#{key} 的项数对不上" unless starts.size == items.size
+  starts.zip(items).reverse_each do |n, x|   # 从后往前换，前面的行号不变
+    y = to.call(x)
+    ls[n...span_end.call(ls, n)] = ["#{ind}- #{flow.call(y)}#{ls[n][/\r?\n\z/] || "\n"}"] unless y.equal?(x)
+  end
+  ls.join
 end
 scalar = lambda do |v|   # 块写法里的一个值：能不加引号就不加（交给 Psych 判断），有换行的写成双引号
   case v
@@ -1569,19 +1679,6 @@ if opt.key?('--fill-source')
       y = (yparse.call(m[1]) rescue nil)
       marked[y['name'].to_s] = [n, m[1].start_with?('{')] if y.is_a?(Hash) && !y['name'].to_s.empty?
     end
-  end
-  span_end = lambda do |ls, n|   # 列表里从第 n 行起的这一项到哪一行为止（不含）：缩进更深的行都算它的，末尾的空行不算
-    ind = ls[n][/\A */].size
-    last = n
-    e = n + 1
-    while e < ls.size
-      unless ls[e].strip.empty?
-        break if ls[e][/\A */].size <= ind
-        last = e
-      end
-      e += 1
-    end
-    last + 1
   end
   node_lines = lambda do |p, ind, nl|   # 节点写成列表里的一项（块写法，name 排第一，那一行行尾带记号）
     sub = emit.call({ 'name' => p['name'] }.merge(p), ind + '  ', [])
@@ -1728,6 +1825,13 @@ if opt.key?('--fill-source')
   exit 1
 end
 
+# 运行配置里上次为中转加的先去掉，下面照账号表重新加（没有的话一个字节不动）
+if list.call(cfg['proxies']).any? { |p| ours.call(p, 'CCA-') || (p.is_a?(Hash) && p['dialer-proxy'].to_s.start_with?('CCA-RELAY-')) }
+  cfg['proxies'] = cfg['proxies'].reject { |p| ours.call(p, 'CCA-') }.map do |p|
+    p.is_a?(Hash) && p['dialer-proxy'].to_s.start_with?('CCA-RELAY-') ? p.reject { |k, _| k == 'dialer-proxy' } : p
+  end
+end
+
 # --mirror 配置文件：OpenClash 启动时钩子刚把参考节点写回它自己的配置（订阅更新整个换掉了），这次的运行配置是按写之前的
 # 那份生成的：参考节点照配置文件里的定义换上（或加上），策略组里配置文件有、这里还没有的名字接上，和下次按配置文件生成的一样。
 # 读不了配置文件时照常生成端口池，退出码 3（钩子记下要重启才用上）
@@ -1812,8 +1916,69 @@ slots = []
   used << port
 end
 new_groups = slots.map { |k, _, order| { 'name' => "CCA-#{k}", 'type' => 'select', 'proxies' => order } }
+
+# --- 代理中转：账号表的 relay（Mac 上的 cca 照 Team 的配置写的，docs/dev/relay.md）---
+# 一个 Team 一项：策略组 CCA-RELAY-<t>（select，选的排第一）的成员是各个中转的组 CCA-RELAY-<t>-<n> 和 DIRECT（网络直连）；
+# 走 Cloudflare 的中转有优选 IP 时，它的组是 fallback：连这几个 IP 的副本，最后是节点自己。要经中转连的节点（via）加上
+# dialer-proxy，它自己写了 dialer-proxy 的、本身就是中转的不动。换中转只切策略组，不重载。只写进运行配置，用户的配置文件不动
+relays = list.call(acc['relay']).select { |r| r.is_a?(Hash) && r['group'].to_s =~ /\ACCA-RELAY-[0-9a-f]{6}\z/ }
+rgroups = []   # 中转的策略组
+rcopies = []   # 连优选 IP 的副本
+rdial = {}     # 要经中转的节点 → 中转的组
+unless relays.empty?
+  here = {}
+  list.call(cfg['proxies']).each { |p| here[p['name'].to_s] ||= p if p.is_a?(Hash) && known[p['name'].to_s] }
+  defs = {}
+  ((acc['fill'].is_a?(Hash) ? list.call(acc['fill']['proxies']) : []) + own).each { |p| defs[p['name'].to_s] ||= nkey.call(p) if p.is_a?(Hash) }
+  find = lambda { |n| here[n] || (defs[n] && here.values.find { |p| nkey.call(p) == defs[n] }) }   # 同名的；没有就是同一个节点、叫法不同的
+  word = lambda { |v| s = v.to_s.strip; s.empty? ? nil : s }
+  at_ip = lambda do |p, name, ip|   # 换成连 ip 的副本：靠 server 的域名认 TLS、ws 的 Host 的，把域名写明（和 Mac 上的 at_ip 一样）
+    c = p.merge('name' => name, 'server' => ip)
+    tj = %w[trojan anytls].include?(p['type'].to_s)
+    dom = word.call(p['server'])
+    dom = nil if dom && (dom.include?(':') || dom =~ /\A[0-9.]+\z/)
+    wo = p['ws-opts'].is_a?(Hash) ? p['ws-opts'] : {}
+    hs = wo['headers'].is_a?(Hash) ? wo['headers'] : {}
+    wh = hs.map { |k, v| word.call(v) if k.to_s.downcase == 'host' }.compact.first
+    sni = word.call(p['servername']) || word.call(p['sni'])
+    c[tj ? 'sni' : 'servername'] = wh || dom if (p['tls'] || tj) && !sni && (wh || dom)
+    c['ws-opts'] = wo.merge('headers' => hs.merge('Host' => dom || sni)) if p['network'].to_s == 'ws' && !wh && (dom || sni)
+    c
+  end
+  ready = relays.map do |r|   # [这一项, [[中转的代号, 优选 IP, 节点]…]]：自己还要经别的节点连的当不了中转
+    [r, list.call(r['nodes']).select { |n| n.is_a?(Hash) && n['id'].to_s =~ /\A[0-9a-f]{6}\z/ }
+            .map { |n| [n['id'].to_s, list.call(n['ips']).map(&:to_s).select { |ip| ip =~ /\A[0-9a-fA-F.:]+\z/ }, find.call(n['name'].to_s)] }
+            .select { |_, _, p| p && p['dialer-proxy'].nil? }]
+  end
+  hops = {}   # 哪些节点是中转（哪个 Team 的都算）：自己不再经中转，不会绕成圈
+  ready.each { |_, ns| ns.each { |_, _, p| hops[p['name'].to_s] = true } }
+  ready.each do |r, ns|
+    g = r['group'].to_s
+    land = list.call(r['via']).map(&:to_s).select { |n| here[n] && here[n]['dialer-proxy'].nil? && !hops[n] && !rdial[n] }
+    next if land.empty?
+    if ns.empty?
+      $stderr.puts "cca: 这里没有能用的中转节点（#{list.call(r['nodes']).map { |n| n['name'] if n.is_a?(Hash) }.compact.join('、')}），#{land.join('、')} 先直接连"
+      next
+    end
+    order = ns.map { |id, _, _| "#{g}-#{id}" } + ['DIRECT']
+    first = r['use'].to_s == 'DIRECT' ? 'DIRECT' : "#{g}-#{r['use']}"
+    first = order[0] unless order.include?(first)
+    rgroups << { 'name' => g, 'type' => 'select', 'proxies' => [first] + (order - [first]) }
+    ns.each do |id, ips, p|
+      cs = ips.map { |ip| at_ip.call(p, "#{g}-#{id}-#{ip}", ip) }
+      rcopies.concat(cs)
+      ms = cs.map { |c| c['name'] } + [p['name'].to_s]
+      rgroups << (cs.empty? ? { 'name' => "#{g}-#{id}", 'type' => 'select', 'proxies' => ms } :
+        { 'name' => "#{g}-#{id}", 'type' => 'fallback', 'proxies' => ms, 'url' => 'https://www.gstatic.com/generate_204', 'interval' => 180, 'timeout' => 5000, 'lazy' => true })
+    end
+    land.each { |n| rdial[n] = g }
+  end
+end
+via_relay = lambda { |p| p.is_a?(Hash) && rdial[p['name'].to_s] ? p.merge('dialer-proxy' => rdial[p['name'].to_s]) : p }
+
 unless opt['--insert']
-  groups.concat(new_groups)
+  groups.concat(new_groups).concat(rgroups)
+  cfg['proxies'] = cfg['proxies'].map { |p| via_relay.call(p) } + rcopies unless rgroups.empty?
   slots.each do |k, port, _|
     listeners << { 'name' => "cca-#{k}", 'type' => 'mixed', 'port' => port.to_s,
                    'listen' => '0.0.0.0', 'users' => [], 'proxy' => "CCA-#{k}" }
@@ -1827,32 +1992,50 @@ unless opt['--insert']
 end
 
 # --- ShellCrash：订阅配置一个字节不改地复制，只在 proxy-groups、listeners 两段的开头插入端口池（一项一行）---
-begin
-  if groups.size != list.call(cfg['proxy-groups']).size || listeners.size != list.call(cfg['listeners']).size
-    raise '里面已经有 cca 的端口池（CCA- 策略组或 cca- 入站）'
+# 有代理中转时：副本插在 proxies 开头，要经中转的那几个节点换成带 dialer-proxy 的一行。换不了（写法认不出）就不带中转再来一次：
+# 账号的端口照常有，这几个节点先直接连
+new_listeners = slots.map do |k, port, _|
+  { 'name' => "cca-#{k}", 'type' => 'mixed', 'port' => port, 'listen' => '0.0.0.0', 'users' => [], 'proxy' => "CCA-#{k}" }
+end
+# 写成 {name: "…"} 的样子：ShellCrash 往策略组里加自定义节点时按 "- name: 组名" 找组，碰不到这几行
+l_lines = new_listeners.map { |l| "{name: #{q.call(l['name'])}, type: mixed, port: #{l['port']}, listen: \"0.0.0.0\", users: [], proxy: #{q.call(l['proxy'])}}" }
+strip = lambda { |c| c.merge('proxy-groups' => list.call(c['proxy-groups']).reject { |g| ours.call(g, 'CCA-') }, 'listeners' => list.call(c['listeners']).reject { |l| ours.call(l, 'cca-') }) }
+tmp = "#{opt['--insert']}.tmp"
+(rgroups.empty? ? [false] : [true, false]).each do |relay|
+  begin
+    if groups.size != list.call(cfg['proxy-groups']).size || listeners.size != list.call(cfg['listeners']).size
+      raise '里面已经有 cca 的端口池（CCA- 策略组或 cca- 入站）'
+    end
+    text = File.read(cfg_file, mode: 'rb').force_encoding('UTF-8')
+    g_lines = new_groups.map { |g| "{name: #{q.call(g['name'])}, type: select, proxies: [#{g['proxies'].map { |m| q.call(m) }.join(', ')}]}" }
+    all_groups = new_groups
+    want = cfg
+    if relay
+      g_lines += rgroups.map { |g| flow.call(g) }
+      all_groups += rgroups
+      text = insert.call(swap_items.call(text, 'proxies', cfg['proxies'], via_relay), 'proxies', rcopies.map { |p| flow.call(p) })
+      want = cfg.merge('proxies' => rcopies + cfg['proxies'].map { |p| via_relay.call(p) })
+    end
+    out = insert.call(insert.call(text, 'proxy-groups', g_lines), 'listeners', l_lines)
+    File.open(tmp, 'wb') { |f| f.write(out) }
+    # 插好的再读一遍：端口池（和中转）一项不差、其余的和原来完全一样，才交给 ShellCrash
+    chk = yload.call(tmp)
+    unless chk.is_a?(Hash) && list.call(chk['proxy-groups']).select { |g| ours.call(g, 'CCA-') } == all_groups &&
+           list.call(chk['listeners']).select { |l| ours.call(l, 'cca-') } == new_listeners && strip.call(chk) == strip.call(want)
+      raise '插好后读出来和预期的不一样'
+    end
+    File.rename(tmp, opt['--insert'])
+    exit 0
+  rescue StandardError, Psych::SyntaxError => e
+    File.delete(tmp) if File.exist?(tmp)
+    why = e.message.lines.first.to_s.strip
+    if relay
+      $stderr.puts "cca: 没能在订阅配置里给节点加上中转（#{why}），#{rdial.keys.join('、')} 先直接连"
+    else
+      $stderr.puts "cca: 没能在订阅配置里插入端口池（#{why}）"
+      exit 1
+    end
   end
-  text = File.read(cfg_file, mode: 'rb').force_encoding('UTF-8')
-  new_listeners = slots.map do |k, port, _|
-    { 'name' => "cca-#{k}", 'type' => 'mixed', 'port' => port, 'listen' => '0.0.0.0', 'users' => [], 'proxy' => "CCA-#{k}" }
-  end
-  # 写成 {name: "…"} 的样子：ShellCrash 往策略组里加自定义节点时按 "- name: 组名" 找组，碰不到这几行
-  g_lines = new_groups.map { |g| "{name: #{q.call(g['name'])}, type: select, proxies: [#{g['proxies'].map { |m| q.call(m) }.join(', ')}]}" }
-  l_lines = new_listeners.map { |l| "{name: #{q.call(l['name'])}, type: mixed, port: #{l['port']}, listen: \"0.0.0.0\", users: [], proxy: #{q.call(l['proxy'])}}" }
-  out = insert.call(insert.call(text, 'proxy-groups', g_lines), 'listeners', l_lines)
-  tmp = "#{opt['--insert']}.tmp"
-  File.open(tmp, 'wb') { |f| f.write(out) }
-  # 插好的再读一遍：端口池一项不差、其余的和原来完全一样，才交给 ShellCrash
-  chk = yload.call(tmp)
-  strip = lambda { |c| c.merge('proxy-groups' => list.call(c['proxy-groups']).reject { |g| ours.call(g, 'CCA-') }, 'listeners' => list.call(c['listeners']).reject { |l| ours.call(l, 'cca-') }) }
-  unless chk.is_a?(Hash) && list.call(chk['proxy-groups']).select { |g| ours.call(g, 'CCA-') } == new_groups &&
-         list.call(chk['listeners']).select { |l| ours.call(l, 'cca-') } == new_listeners && strip.call(chk) == strip.call(cfg)
-    raise '插好后读出来和预期的不一样'
-  end
-  File.rename(tmp, opt['--insert'])
-rescue StandardError => e
-  File.delete(tmp) if tmp && File.exist?(tmp)
-  $stderr.puts "cca: 没能在订阅配置里插入端口池（#{e.message.lines.first.to_s.strip}）"
-  exit 1
 end
 RB
 }
@@ -4776,11 +4959,22 @@ local_ports_ok() {   # 端口池的每个端口都在本机监听（端口池是
 	[ "${LOCAL_SLOTS:-0}" != 0 ] || return 0
 	for p in $(seq "$LOCAL_FIRST" "$LOCAL_LAST"); do port_open 127.0.0.1 "$p" || return 1; done
 }
-local_select_all() {   # 每个槽位切到分给它的账号的节点，空槽位切到 REJECT。返回 2：有策略组不在运行中的内核里
-	local g node lines
+local_select_relay() {   # local_select_relay 中转的策略组 成员 名字 [重新加载过]：代理中转切到选的那一个。切不过去只提醒，不挡账号的端口（出口还是账号的
+	                    # 节点，变的只是中间经谁）。返回 2：内核里还没有这个组（要重新加载配置；加载过了还没有就不再等）
+	lctl GET "/proxies/$1"
+	[ "$LCODE" != 404 ] || [ -n "${4:-}" ] || return 2
+	[ "$LCODE" = 200 ] && [ "$(json_get now)" = "$2" ] && return 0
+	[ "$LCODE" != 200 ] || lctl PUT "/proxies/$1" "{\"name\":$(jstr "$2")}"
+	case "$LCODE" in 2??) lctl GET "/proxies/$1" ;; esac
+	[ "$LCODE" = 200 ] && [ "$(json_get now)" = "$2" ] || warn "代理中转没能切换到「${3}」（HTTP ${LCODE}）：看现在用的是哪个 cca relay --local"
+	return 0
+}
+local_select_all() {   # local_select_all [重新加载过]：每个槽位切到分给它的账号的节点，空槽位切到 REJECT；代理中转切到选的那一个。返回 2：有策略组不在运行中的内核里
+	local g node said lines
 	lines=$(py select-lines local) || return 1
-	while IFS=$'\t' read -r g node; do
+	while IFS=$'\t' read -r g node said; do
 		[ -n "$g" ] || continue
+		case "$g" in CCA-RELAY-*) local_select_relay "$g" "$node" "$said" "${1:-}" || return 2; continue ;; esac
 		lctl GET "/proxies/$g"
 		if [ "$LCODE" != 200 ]; then
 			[ "$LCODE" = 404 ] && return 2
@@ -5040,6 +5234,316 @@ cmd_local() {
 }
 
 # ---------------------------------------------------------------------------
+# 代理中转（docs/dev/relay.md）：账号的节点从这里直接连不上时，先连到一个中转，经它再到账号的节点（出口还是账号的节点）。有哪些中转、哪些
+# 节点要经它，由 Team 的管理员定（cca team relay）；用哪一个（或者网络直连）、走 Cloudflare 的中转连哪些优选 IP，这台设备自己选。内置代理和
+# 路由器各记各的（两边从不同的网络连出去）：config.json 的 relay，由辅助程序的 cmd/relay.rs 读写；要问内核的在这里（内置代理）和路由器的
+# 脚本里做，一行一项交给它。换中转只切内核里的策略组，不重载、不断开会话；优选 IP 变了要重新加载配置（路由器上先问）
+# ---------------------------------------------------------------------------
+RELAY_USAGE="用法: cca relay [ls] [--json] | use 节点|direct | test [--json] | speedtest [节点] | ip 节点 [IP…|off]（--local、--router：内置代理的还是路由器的那一份；--team：哪个 Team 的）"
+cmd_relay() {
+	local op=ls json="" at="" ok=""
+	local -a rest=()
+	RELAY_TEAM=-
+	case "${1:-}" in -h|--help|help) say "$RELAY_USAGE"; return 0 ;; ''|-*) ;; *) op="$1"; shift ;; esac
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--json) json=1 ;;
+			--local) at=local ;;
+			--router) at=router ;;
+			--team) [ -n "${2:-}" ] || die "$RELAY_USAGE"; RELAY_TEAM="$2"; shift ;;
+			--team=?*) RELAY_TEAM="${1#*=}" ;;
+			-*) die "不认识的参数: ${1}（${RELAY_USAGE}）" ;;
+			*) rest[${#rest[@]}]="$1" ;;
+		esac
+		shift
+	done
+	case "$op:${#rest[@]}:$json" in ls:0:*|list:0:*|test:0:*|use:1:|speedtest:[01]:|ip:[1-9]*:) ok=1 ;; esac
+	[ -n "$ok" ] || die "$RELAY_USAGE"
+	[ -f "$CFG" ] || die "还没安装：请在终端里运行 $SELF install"
+	relay_at "$at"
+	case "$op" in
+		ls|list) relay_show "" "$json" ;;
+		test) relay_show test "$json" ;;
+		use) relay_use "${rest[0]}" ;;
+		speedtest) relay_speed "${rest[0]:--}" ;;
+		ip) relay_ip "${rest[@]}" ;;
+	esac
+}
+relay_at() {   # relay_at [local|router]：这次说的是哪一份，放进 RELAY_AT（不写时照账号现在走的那条路）。RELAY_AWAY：说的是路由器的、现在连不上它
+	RELAY_AT="$1" RELAY_AWAY=""
+	load_local
+	if [ "$1" = router ]; then router_ready || FAIL_CODE=no_router die "还没配置路由器（cca router setup）"
+	elif [ -z "$1" ]; then
+		RELAY_AT=local
+		if router_ready && ! want_local; then RELAY_AT=router; fi
+	fi
+	[ "$RELAY_AT" != router ] || at_home || RELAY_AWAY=1
+}
+relay_where() { if [ "$RELAY_AT" = router ]; then printf '路由器 %s' "$ROUTER_HOST"; else printf '内置代理'; fi; }
+relay_here() {   # 要改的是路由器的那一份、现在连不上它：停下
+	[ -z "$RELAY_AWAY" ] || FAIL_CODE=no_router die "$(away_what)：路由器上的中转要在家里改$([ -n "${CCA_EVENTS:-}" ] || printf '（改内置代理的加 --local）')"
+}
+relay_py() {   # relay_py 子命令 参数…：结果在 RELAY_OUT；不行的（退出码 3，stdout 是原因）照它说、停下
+	local rc
+	RELAY_OUT=$(py "$@"); rc=$?
+	[ $rc -ne 3 ] || die "$RELAY_OUT"
+	[ $rc -eq 0 ] || die "没能读写这台设备的设置"
+}
+
+relay_members() {   # relay_members 策略组：刚读到的（LBODY）这个组的成员里 cca 的那几个
+	printf '%s' "$LBODY" | tr ',' '\n' | sed -n 's/.*"\(CCA-RELAY-[0-9A-Za-z.:-]*\)".*/\1/p; s/.*"\(CCA-DIRECT\)".*/\1/p' | sort -u | grep -vxF "$1"
+}
+relay_probe() {   # relay_probe 成员 文件：经它连海外要多少毫秒，写进文件；不通写空的
+	LCTL_TIMEOUT=9 lctl GET "/proxies/$1/delay?timeout=6000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
+	printf '%s' "$LBODY" | sed -n 's/.*"delay":\([0-9][0-9]*\).*/\1/p' > "$2"
+}
+relay_probes() {   # relay_probes 目录 成员…：一起测，一次最多 10 个
+	local d="$1" m n=0
+	shift
+	for m in "$@"; do
+		relay_probe "$m" "$d/$m" &
+		n=$((n + 1))
+		[ $((n % 10)) -ne 0 ] || wait
+	done
+	wait
+}
+relay_lines() {   # relay_lines [test]：内核那边现在的样子（K、G、T、N 几种行，说明在辅助程序的 cmd/relay.rs），给 py relay-show、relay-check。
+	           # 路由器的由 router_sh 的 relay 答；内核没在运行、连不上时什么都没有。只在 $(…) 里和管道里调（放了后台进程）
+	local g want said m mine all d any="" slots=""
+	[ "${1:-}" != test ] || slots=$(py relay-slots)
+	if [ "$RELAY_AT" = router ]; then
+		[ -z "$RELAY_AWAY" ] || return 0
+		router_sh | rsh "sh -s relay ${1:-} '$slots'" 2>/dev/null
+		return 0
+	fi
+	[ "$LOCAL_CLIENT" = builtin ] || return 0
+	lctl GET /version
+	[ "$LCODE" = 200 ] || return 0
+	echo K
+	d=$(mktemp -d "${TMPDIR:-/tmp}/cca-relay.XXXXXX") || return 0
+	while IFS=$'\t' read -r g want said; do
+		case "$g" in CCA-RELAY-*) ;; *) continue ;; esac
+		lctl GET "/proxies/$g"
+		if [ "$LCODE" = 200 ]; then printf 'G\t%s\t%s\t%s\n' "$g" "$want" "$(json_get now)"
+		else printf 'G\t%s\t%s\t\n' "$g" "$want"; continue; fi
+		[ "${1:-}" = test ] || continue
+		any=1
+		mine=$(relay_members "$g")
+		all="$mine"
+		for m in $mine; do
+			[ "$m" != CCA-DIRECT ] || continue
+			lctl GET "/proxies/$m"
+			[ "$LCODE" = 200 ] && all="$all $(relay_members "$m")"
+		done
+		relay_probes "$d" $all
+		for m in $all; do printf 'T\t%s\t%s\t%s\n' "$g" "$m" "$(cat "$d/$m" 2>/dev/null)"; done
+	done < <(py select-lines local)
+	if [ -n "$any" ] && [ -n "$slots" ]; then
+		relay_probes "$d" $(printf 'CCA-%s ' $slots)
+		for m in $slots; do printf 'N\t%s\t%s\n' "$m" "$(cat "$d/CCA-$m" 2>/dev/null)"; done
+	fi
+	rm -rf "$d"
+}
+
+relay_show() {   # relay_show test|"" [json]：各个 Team 的中转、现在用的是哪个；test 再测每个中转、每个优选 IP、每个要经它的节点通不通、多快
+	local out rc lines
+	[ -z "$1" ] || [ -n "$2" ] || info "正在经每个中转连一次海外…"
+	lines=$(relay_lines "$1")
+	out=$(printf '%s\n' "$lines" | py relay-show "$RELAY_AT" "$RELAY_TEAM" ${2:+--json}); rc=$?
+	if [ $rc -eq 3 ] && [ -z "$2" ] && [ "$RELAY_TEAM" = - ]; then info "$out"; return 0; fi   # 没有 Team 定中转：不算错
+	[ $rc -ne 3 ] || die "$out"
+	[ $rc -eq 0 ] || die "没能读这台设备的设置"
+	if [ -n "$2" ]; then printf '%s\n' "$out"; return 0; fi
+	info "代理中转（$(relay_where)）"
+	say "$out"
+	if [ -n "$1" ]; then   # 远程管理（手机上点的「测延迟」）：结果说成一句
+		[ -n "${CCA_EVENTS:-}" ] || return 0
+		out=$(printf '%s\n' "$lines" | py relay-show "$RELAY_AT" "$RELAY_TEAM" --brief) || { gui_fail error "${out:-没能测}"; return 1; }
+		gui_done relay "$out"
+		return 0
+	fi
+	say "  换一个：cca relay use 节点|direct；测通不通、多快：cca relay test；给走 Cloudflare 的挑优选 IP：cca relay speedtest"
+	if [ "$RELAY_AT" = router ]; then ! local_ready || say "  内置代理另外选：cca relay --local"
+	else ! router_ready || say "  路由器另外选：cca relay --router"; fi
+}
+
+relay_use() {   # relay_use 节点|direct：换中转。直连没写是哪个 Team 时，每个 Team 的都换
+	local id t n ch count=0 msg=""
+	relay_here
+	relay_py relay-use "$RELAY_AT" "$RELAY_TEAM" "$1"
+	while IFS=$'\t' read -r id t n ch; do
+		[ -n "$id" ] || continue
+		count=$((count + 1))
+		if [ "$n" = 网络直连 ]; then n="不经中转，直接连"; else n="经 ${n} 连"; fi
+		msg="${msg:+${msg}；}「${t}」的账号${n}"
+	done <<< "$RELAY_OUT"
+	[ $count -ne 1 ] || RELAY_TEAM="${RELAY_OUT%%$'\t'*}"
+	relay_follow "$msg"
+}
+relay_follow() {   # relay_follow 做好以后说的话：让内核跟上这台设备记着的，核实它真的在用，说一句。路由器上只换选哪个时不重载，优选 IP 变了要重载（先问）。
+	               # 这一句远程管理也照着说，不带路由器的地址
+	local out rc msg="${1}（内置代理）"
+	if [ "$RELAY_AT" = router ]; then
+		msg="${1}（路由器）"
+		router_sync; rc=$?
+		if [ $rc -eq 3 ]; then gui_fail sync_failed "记下了，要等路由器重载一次才生效"; return 1; fi
+		[ $rc -eq 0 ] || { fail_warn sync_failed "记下了，但路由器同步没完成：修好后运行 cca router sync"; return 1; }
+	else
+		core_follow
+	fi
+	out=$(relay_lines | py relay-check "$RELAY_AT" "$RELAY_TEAM"); rc=$?
+	case $rc in
+		0) okay "$msg" ;;
+		4) msg="记下了：${msg}。内核现在没在运行，起来就照它"; okay "$msg" ;;
+		*) fail_warn sync_failed "记下了，但内核没跟上：${out:-没能核实}"; return 1 ;;
+	esac
+	gui_done relay "$msg"
+}
+relay_ip() {   # relay_ip 节点 [IP…|off]：走 Cloudflare 的中转连哪些优选 IP（先用前面的，不通换下一个），不写 IP 是看现在的，off 是不用
+	local id t n list ch count
+	[ $# -eq 1 ] || relay_here
+	relay_py relay-ip "$RELAY_AT" "$RELAY_TEAM" "$@"
+	IFS=$'\t' read -r id t n list ch count <<< "$RELAY_OUT"
+	if [ $# -eq 1 ]; then
+		if [ "$list" = - ]; then info "「${n}」没有优选 IP，连它自己的域名（$(relay_where)）。测速挑：cca relay speedtest ${n}；自己填：cca relay ip ${n} IP…"
+		else info "「${n}」的优选 IP（$(relay_where)；先用前面的，不通换下一个）：${list}"; fi
+		return 0
+	fi
+	RELAY_TEAM=$id
+	if [ "$list" = - ]; then relay_follow "「${n}」不用优选 IP，连它自己的域名"
+	else relay_follow "「${n}」换成了填的 ${count} 个优选 IP"; fi
+}
+
+relay_speed() {   # relay_speed 节点|-：给走 Cloudflare 的中转测速，挑最快的几个 IP 存上、马上用。在账号现在走的那条路上测：走路由器时在路由器上跑
+	local id t n ago vars rows="" err="" k a b c d e out line nl=$'\n' tab=$'\t'
+	relay_here
+	relay_py relay-speed plan "$RELAY_AT" "$RELAY_TEAM" "$1"
+	IFS=$'\t' read -r id t n ago <<< "${RELAY_OUT%%$nl*}"
+	vars=${RELAY_OUT#*$nl}
+	RELAY_TEAM=$id
+	# App 里同意了重载、带着授权重新运行这一条：刚测过的直接用，不再测一遍
+	case ",${CCA_GRANT:-}," in
+		*,router_reload:*|*,router_restart:*) if [ "$ago" != - ] && [ "$ago" -lt 600 ]; then relay_speed_use "$n"; return; fi ;;
+	esac
+	if [ "$RELAY_AT" = router ]; then line="路由器 ${ROUTER_HOST} 上"; else line="这台机器上"; fi
+	info "在${line}给「${n}」测速：试几百个 Cloudflare 的地址，约半分钟，下载那一步最多用 90 MB 流量"
+	while IFS=$'\t' read -r k a b c d e; do
+		case "$k:$a" in
+			S:tcp) say "  连 ${b} 个地址，看哪些最近…" ;;
+			S:tls) say "  从最近的 ${b} 个连它的域名…" ;;
+			S:down) say "  给前 ${b} 个测下载…" ;;
+			R:*) rows="${rows}R${tab}${a}${tab}${b}${tab}${c}${tab}${d}${nl}" ;;
+			E:*) err="$a" ;;
+		esac
+	done < <(relay_speed_run "$vars")
+	if [ -z "$rows" ]; then
+		fail_warn relay_speed "$(relay_speed_why "$err" "$n")"
+		[ -n "${CCA_EVENTS:-}" ] || say "  自己填：cca relay ip ${n} IP…"
+		return 1
+	fi
+	out=$(printf '%s' "$rows" | py relay-speed save "$RELAY_AT" "$id" "$n") || { fail_warn relay_speed "${out:-没存上测速的结果}"; return 1; }
+	while IFS=$'\t' read -r a b c d; do
+		[ -z "$b" ] || say "    ${a}  ${b} 毫秒${c:+  $([ "$c" = - ] && printf '没测下载' || printf '%s' "$c")}  ${d}"
+	done <<< "$out"
+	relay_speed_use "$n"
+}
+relay_speed_use() {
+	relay_follow "「$1」换成了测出来最快的几个优选 IP" || return 1
+	[ -n "${CCA_EVENTS:-}" ] || relay_show test ""
+}
+relay_speed_why() {   # relay_speed_why 原因 节点：测速没成的原因说成一句话
+	case "$1" in
+		rewritten)
+			if [ "$RELAY_AT" = router ]; then printf '路由器自己的连接也被它的透明代理接管了，测出来的不是真的：没有换优选 IP，可以自己填几个'
+			else printf '这个网络会把连接转到别处（路由器在做透明代理，或者别的程序开着 TUN），在这台机器上测出来的不是真的：没有换优选 IP。换个网络再测，或者自己填几个'; fi ;;
+		none) printf 'Cloudflare 的地址一个都连不上：网络不通，或者这里连不到它' ;;
+		ca) printf '没有根证书，核实不了 Cloudflare 的证书（OpenWrt 上：opkg install ca-bundle）' ;;
+		notcf) printf '连得上 Cloudflare，但是它不认「%s」的域名：那条 DNS 记录多半没有打开 Cloudflare 的代理（小云朵）' "$2" ;;
+		*) printf '测速没跑起来（要 curl）' ;;
+	esac
+}
+relay_speed_run() {   # relay_speed_run 赋值…：跑测速的脚本，在这台机器上或者路由器上（CF_AS_CORE）
+	if [ "$RELAY_AT" = router ]; then { printf '%s\n' "$1"; cf_speed_sh; } | rsh "$CF_AS_CORE" 2>/dev/null
+	else { printf '%s\n' "$1"; cf_speed_sh; } | sh -s 2>/dev/null; fi
+}
+# 路由器上先换成内核进程的组再跑：OpenClash、ShellCrash 照组放行内核自己的连接，路由器上别的程序连出去的它们也接管，测出来就是代理的了
+CF_AS_CORE='p=$(pidof CrashCore || pidof clash); p=${p%% *}
+g=$(sed -n "s/^Gid:[[:space:]]*\([0-9]*\).*/\1/p" "/proc/$p/status" 2>/dev/null)
+exec ruby -e "g = ARGV[0].to_i; (Process::Sys.setgid(g) rescue nil) if g > 0; exec(*%w[sh -s])" "$g"'
+cf_speed_sh() {   # Cloudflare 优选 IP 的测速脚本：POSIX sh，只用 curl，这台机器上和路由器上跑的是同一份。前面接着 py relay-speed plan 给的赋值：host、
+	           # port、tls（空的是不用 TLS）、iface（绑定的网卡，空的不绑）、ips。stdout 一行一项，TAB 隔开：S 步骤 几个：进度（tcp | tls | down）；
+	           # R IP 毫秒 每秒字节数 机房：结果（没测下载是 -，下载没成是 0）；E 原因：做不下去（见 relay_speed_why）。域名只在 curl 的配置里，
+	           # 不上命令行；地址从 Cloudflare 的地址段里随机挑，不用 CloudflareST 那样先下载一份名单
+	cat <<'SH'
+req() {   # req 几秒连上 一共几秒：一个请求的几行设置（每个请求都要写：next 以后前面写的不算了）
+	printf 'silent\nnoproxy = "*"\nconnect-timeout = %s\nmax-time = %s\n' "$1" "$2"
+	[ -z "$iface" ] || printf 'interface = "%s"\n' "$iface"
+}
+many() { curl -q $par ${par:+"$1"} -K - 2>/dev/null; }   # many 一次几个：stdin 是配置
+trace() {   # trace IP 头存到哪：经这个 IP 连中转的域名要的几行
+	req 2 5
+	printf 'url = "%s://%s:%s/cdn-cgi/trace"\nconnect-to = "%s:%s:%s:%s"\noutput = "/dev/null"\ndump-header = "%s"\n' \
+		"$s" "$host" "$port" "$host" "$port" "$1" "$port" "$2"
+}
+main() {
+	umask 077
+	T="${TMPDIR:-/tmp}/cca.cf.$$"
+	mkdir "$T" || return 1
+	trap 'rm -rf "$T"' EXIT
+	trap 'exit 130' HUP INT TERM
+	s=http; [ -z "$tls" ] || s=https
+	par="--parallel --parallel-max"
+	if ! curl -q --parallel --version >/dev/null 2>&1; then   # 7.66 以前的 curl 不能一起连：一个一个来，少试几个
+		par=""
+		ips=$(printf '%s\n' $ips | head -n 30)
+	fi
+
+	# 连接会不会被转到别处（透明代理、TUN）：192.0.2.1 是写文档用的地址，真的网络里连不上它
+	t=$({ req 2 3; printf 'url = "http://192.0.2.1:%s/"\noutput = "/dev/null"\nwrite-out = "%%{time_connect}"\n' "$port"; } | curl -q -K - 2>/dev/null)
+	case "$t" in *[1-9]*) printf 'E\trewritten\n'; return ;; esac
+
+	# 一：哪些连得上、最近（TCP 握手）
+	printf 'S\ttcp\t%s\n' "$(printf '%s\n' $ips | grep -c .)"
+	near=$({
+		req 1 2
+		printf 'write-out = "%%{time_connect} %%{url_effective}\\n"\n'
+		for i in $ips; do printf 'url = "http://%s:%s/"\noutput = "/dev/null"\n' "$i" "$port"; done
+	} | many 40 | tr ',' '.' | awk '{ split($2, a, "/"); sub(/:.*/, "", a[3]); if ($1 > 0) printf "%d %s\n", $1 * 1000000, a[3] }' | sort -n | head -n 20 | sed 's/.* //')
+	[ -n "$near" ] || { printf 'E\tnone\n'; return; }
+
+	# 二：经它连中转的域名，是 Cloudflare 答的（响应头里有 CF-RAY，结尾是机房）
+	printf 'S\ttls\t%s\n' "$(printf '%s\n' $near | grep -c .)"
+	n=0
+	for i in $near; do
+		[ $n -eq 0 ] || echo next
+		n=1
+		trace "$i" "$T/$i"
+		printf 'write-out = "%s %%{time_connect} %%{time_appconnect}\\n"\n' "$i"
+	done | many 8 | tr ',' '.' > "$T/tls"
+	while read -r i c a; do
+		at=$(sed -n 's/^[Cc][Ff]-[Rr][Aa][Yy]: *[0-9a-f]*-\([A-Z0-9]*\).*/\1/p' "$T/$i" 2>/dev/null | head -n 1)
+		[ -z "$at" ] || echo "$i $c $a $at"
+	done < "$T/tls" | awk '{ t = $3 > 0 ? $3 : $2; printf "%d %s %d %s\n", t * 1000000, $1, $2 * 1000 + 0.5, $4 }' | sort -n | head -n 6 > "$T/best"
+	if [ ! -s "$T/best" ]; then
+		set -- $near
+		trace "$1" /dev/null | curl -q -K - >/dev/null 2>&1
+		case $? in 60|77) printf 'E\tca\n' ;; *) printf 'E\tnotcf\n' ;; esac
+		return
+	fi
+
+	# 三：一个一个测下载（Cloudflare 自己的测速地址，每个最多 15 MB、4 秒）
+	printf 'S\tdown\t%s\n' "$(grep -c . "$T/best")"
+	while read -r a i c at; do
+		v=$({ req 2 4; printf 'url = "https://speed.cloudflare.com/__down?bytes=15000000"\nconnect-to = "speed.cloudflare.com:443:%s:443"\noutput = "/dev/null"\nwrite-out = "%%{http_code} %%{speed_download}"\n' "$i"; } | curl -q -K - 2>/dev/null)
+		case "$v" in "200 "*) v=${v#200 }; v=${v%%[.,]*} ;; "000 "*) v=0 ;; *) v=- ;; esac
+		printf 'R\t%s\t%s\t%s\t%s\n' "$i" "$c" "$v" "$at"
+	done < "$T/best"
+}
+main < /dev/null
+SH
+}
+
+# ---------------------------------------------------------------------------
 # 内置代理：在外面、这台 Mac 上又没有 Clash 客户端时，用 cca 自己带的 mihomo 内核（config.json 的 local.client 是 builtin）。
 # 端口池和本机 Clash 的一样（127.0.0.1:7901…，入站 cca-n 直通策略组 CCA-n），切换节点、端口检查、泄露检测都走上面那一套。
 # - 内核由界面 App 托管：App 读到本机客户端是内置代理就运行 cca _core run（生成配置后 exec 内核），退出了就重启，App 退出时停掉。
@@ -5166,7 +5670,7 @@ core_ensure() {   # 内置代理可用：内核文件在、配置最新、界面
 	local_select_all; rc=$?
 	[ $rc -eq 0 ] && return 0
 	[ $rc -eq 2 ] || return 1
-	core_reload && local_select_all
+	core_reload && local_select_all again
 }
 bind_note() {   # 内置代理的出站绑定了物理网卡（别的程序开着 TUN，见辅助程序的 core_bind）时的说明
 	printf '别的程序开着虚拟网卡 %s（Clash 客户端的 TUN、VPN 这类）：内置代理连节点时绑定物理网卡 %s，绕开它%s' "$LOCAL_BIND_VIA" "$LOCAL_BIND" \
@@ -5606,7 +6110,7 @@ core_follow() {   # 内置代理的端口池跟上现在的账号表、节点定
 	[ "$LCODE" = 200 ] || return 1
 	if [ "$LOCAL_APPLIED" != "$LOCAL_WANT" ]; then core_reload || return 1; rc=0; fi
 	local_select_all; sel=$?
-	if [ $sel -eq 2 ] && [ $rc -ne 0 ]; then core_reload && local_select_all && rc=0; fi   # 有策略组不在在跑的内核里：配置旧了，重新加载再切
+	if [ $sel -eq 2 ] && [ $rc -ne 0 ]; then core_reload && local_select_all again && rc=0; fi   # 有策略组不在在跑的内核里：配置旧了，重新加载再切
 	return $rc
 }
 udp_core_follow() {   # 开关 TUN 之后：内置代理的内核在跑的话照现在的路由重新加载一次（开着 TUN 时它绑定物理网卡连节点，见 bind_note）
@@ -6147,7 +6651,7 @@ cmd_remote() {
 				say "  配对过 ${n} 台机器（cca remote peers 看是哪些；连同它们上面的会话一起列：cca remote list；用它们上面的模板新建会话：cca remote launch）"
 			fi
 			if py remote-launcher wanted launch; then say "  远程启动开着：允许了的配对的设备（手机、电脑）能用模板新建会话（cca remote launcher 看后台进程，cca remote template 管模板）"; fi
-			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度（cca remote launcher 看是哪几台）"; fi
+			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转（cca remote launcher 看是哪几台）"; fi
 			if [ "$(py remote-set inline status)" = on ]; then say "  在终端里启动的会话也用普通屏幕（关掉：cca remote inline off）"; fi
 			if [ "$(py remote-set lan status)" = off ]; then say "  局域网直连关着：同一个网络里的设备也经服务器中转（打开：cca remote lan on）"; fi ;;
 		inline)   # 在终端里启动的会话也用普通屏幕（Claude Code、Codex、Antigravity 不进全屏，输出留在终端自己的滚动历史里：手机上滑动在手机自己的滚动历史里走，
@@ -6377,7 +6881,7 @@ remote_allow_launch() {   # remote_allow_launch 名字 on|off：这台配对的�
 	okay "$n"; gui_done remote_updated "$n"
 }
 remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（cca App）能不能在手机上管理这台机器（远程管理，docs/dev/launch.md「远程管理」：马上查用量、
-	                        # 统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度，启动器替它运行同样的 cca 命令）。打开要同意（范围是配对编号），只给能看和操作的手机；
+	                        # 统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转，启动器替它运行同样的 cca 命令）。打开要同意（范围是配对编号），只给能看和操作的手机；
 	                        # 改好以后照配对表装上 / 卸掉后台进程（和远程启动是同一个：remote_launcher_sync）
 	local row pid name web inc hub n out
 	row=$(py remote-allow --show "$1" 2>&1) || die "${row:-没有这个配对}"
@@ -6385,7 +6889,7 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	if [ "$2" = on ]; then
 		[ "$web" = 1 ] || die "「${name}」不是手机：远程管理只给手机上的 cca App（电脑上的 cca App 只管它自己那一台）"
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
-		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话和 Claude Code 状态栏里的本次金额，改账号的别名（也能改回 Team 给的）、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
+		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话和 Claude Code 状态栏里的本次金额，改账号的别名（也能改回 Team 给的）、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），换这个 Team 的代理中转、给它测速和填优选 IP（要重载路由器的不在手机上做），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
 		[ -n "$PROMPT_GUI" ] || say "$out"
 		consent remote_manage "$pid" "远程管理" "让「${name}」能在手机上管理这台机器吗？" "$out" n
 		case $? in
@@ -6396,7 +6900,7 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	fi
 	out=$(py remote-allow "$1" manage "$2" 2>&1) || die "${out:-没有改成}"
 	remote_launcher_sync
-	if [ "$2" = on ]; then n="「${out}」可以在手机上管理这台机器了（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度）"
+	if [ "$2" = on ]; then n="「${out}」可以在手机上管理这台机器了（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转）"
 	else n="「${out}」不能再在手机上管理这台机器了"; fi
 	okay "$n"; gui_done remote_updated "$n"
 }
@@ -8081,6 +8585,11 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    加（粘贴代理链接或 Clash 节点配置）/ 照一个节点复制（换名字、端口）/ 去掉节点
       cca team node Team test [节点…] [--tool 工具] [--json]   起一个临时内核实测这些节点的出口（不写是全部）
       cca team node Team install 节点|-            各台设备经内置代理安装客户端时用哪个节点（- 是不再指定）
+      cca team relay Team [ls [--json]] | add 节点 [--cf|--proxy] | rm 节点 | first 节点 | via all|节点…
+                                                   代理中转：账号的节点从各台设备那里连不上时，先连中转、再经它连账号的节点
+                                                   （出口还是账号的节点）。add 把这个 Team 的一个节点定成中转（--cf：走 Cloudflare
+                                                   的，能测速、连优选 IP），first 定没选过时用哪个，via 定哪些节点经中转连（不定是
+                                                   除了中转都要）。用哪个中转、还是网络直连，各台设备自己选：cca relay
       cca team alias Team 账号 新别名              改一个账号在这个 Team 里的别名（没起过的按它在这个工具里的位置编成「Team 的名字-1」
                                                    「Team 的名字-2」……，增减账号时后面的跟着重新编号；
                                                    账号写 工具:邮箱 只改这个工具里的，只写邮箱改它在的每个工具里的）
@@ -8193,6 +8702,7 @@ cmd_team() {
 			[ -z "$out" ] || team_forward_warn "$out"
 			team_settle ;;
 		node) team_node "$@" ;;
+		relay) team_relay "$@" ;;
 		*) die "$TEAM_USAGE" ;;
 	esac
 }
@@ -8696,13 +9206,13 @@ team_node_test() {   # team_node_test Team [节点…] [--tool 工具] [--json]�
 		mkdir -p "$tmp/core"
 		"$(core_bin)" -d "$tmp/core" -f "$tmp/test.json" >"$tmp/core.log" 2>&1 </dev/null &
 		pid=$!
-		local hosts name port server sport ntools i h n=0 ok="" trace ip loc colo err got lines out rc state text
-		local -a names=() ports=() servers=() sports=() utools=() jobs=()
+		local hosts name port server sport via ntools i h n=0 ok="" trace ip loc colo err got lines out rc state text
+		local -a names=() ports=() servers=() sports=() vias=() utools=() jobs=()
 		{
 			IFS= read -r hosts
-			while IFS=$'\t' read -r name port server sport ntools; do
+			while IFS=$'\t' read -r name port server sport via ntools; do
 				[ -n "$name" ] || continue
-				names[n]="$name" ports[n]="$port" servers[n]="$server" sports[n]="$sport" utools[n]="$ntools"
+				names[n]="$name" ports[n]="$port" servers[n]="$server" sports[n]="$sport" vias[n]="$via" utools[n]="$ntools"
 				n=$((n + 1))
 			done
 		} <<< "$plan"
@@ -8741,7 +9251,9 @@ team_node_test() {   # team_node_test Team [节点…] [--tool 工具] [--json]�
 					lines="${lines}"$'\n'"${names[i]}"$'\t'"${h}"$'\t-\t'"${err:-没取到出口}"
 				fi
 			done
-			if [ -z "$got" ]; then   # 哪个网站都没取到：直连它的服务器端口，分清是没开入站，还是入站的参数不对
+			if [ "${vias[i]}" != - ]; then   # 经中转连的：说是哪个中转（直连它的服务器端口连不上是应该的，不去试）
+				lines="${lines}"$'\n'"${names[i]}"$'\trelay\t'"${vias[i]}"
+			elif [ -z "$got" ]; then   # 哪个网站都没取到：直连它的服务器端口，分清是没开入站，还是入站的参数不对
 				if port_open "${servers[i]}" "${sports[i]}"; then lines="${lines}"$'\n'"${names[i]}"$'\ttcp\topen'
 				else lines="${lines}"$'\n'"${names[i]}"$'\ttcp\tclosed'; fi
 			fi
@@ -8769,6 +9281,55 @@ team_node_test() {   # team_node_test Team [节点…] [--tool 工具] [--json]�
 		esac
 		exit $rc
 	)
+}
+
+TEAM_RELAY_USAGE="用法: cca team relay Team [ls [--json] | add 节点 [--cf|--proxy] | rm 节点 | first 节点 | via all|节点…]"
+
+team_relay() {   # cca team relay Team [子命令 …]：管理员定这个 Team 的代理中转（docs/dev/relay.md）：哪些节点当中转、账号走的节点里哪些要经它连。
+	              # 用哪个中转（或者网络直连）、Cloudflare 的优选 IP 是每台设备自己选的（cca relay）。改了就发布，这台设备自己的也马上照着改
+	[ $# -ge 1 ] || die "$TEAM_RELAY_USAGE"
+	local team="$1" sub="${2:-ls}" out k name kind type server port any="" first="" stored said l
+	shift
+	[ $# -eq 0 ] || shift
+	case "$sub" in
+		ls|list)
+			case "$#:${1:-}" in
+				0:) ;;
+				1:--json) out=$(py team-relay "$team" ls --json) || team_fail "$out" "没列出来"; printf '%s\n' "$out"; return ;;
+				*) die "$TEAM_RELAY_USAGE" ;;
+			esac
+			out=$(py team-relay "$team" ls) || team_fail "$out" "没列出来"
+			while IFS=$'\t' read -r k name kind type server port; do   # R：一个中转；V：哪些节点经中转连（all|some、名单），总在最后
+				case "$k" in
+					R)
+						any=1 first="${first:-$name}"
+						if [ "$kind" = cf ]; then kind="走 Cloudflare，能测速、连优选 IP"; else kind="普通节点"; fi
+						say "    ${name}（${type} ${server}:${port}；${kind}）$([ "$name" != "$first" ] || printf '  ——  没选过的设备用它')" ;;
+					V)
+						[ -n "$any" ] || break
+						if [ "$kind" = - ]; then say "  经中转连的节点：现在没有"
+						elif [ "$name" = all ]; then say "  经中转连的节点：除了中转都要（${kind}）"
+						else say "  经中转连的节点：${kind}，别的直接连"; fi ;;
+				esac
+			done <<< "$out"
+			say ""
+			if [ -n "$any" ]; then
+				info "用哪个中转、还是网络直连，各台设备自己选：cca relay；加一个：cca team relay ${team} add 节点"
+			else
+				info "这个 Team 还没有中转：账号的节点从各台设备那里连不上时，cca team relay ${team} add 节点 把一个连得上的节点定成中转（先用 cca team node ${team} add 加上它）"
+			fi ;;
+		add|rm|remove|first|via)
+			[ $# -ge 1 ] || die "$TEAM_RELAY_USAGE"
+			out=$(py team-relay "$team" "$sub" "$@") || team_fail "$out" "没改成"
+			{ IFS= read -r stored; IFS= read -r said; out=$(cat); } <<< "$out"
+			okay "${said}；$(team_stored "$stored")"
+			while IFS= read -r l; do
+				case "$l" in "") ;; "! "*) warn "${l#! }" ;; *) say "  ${l}" ;; esac
+			done <<< "$out"
+			[ "$sub" != add ] || say "  先实测账号的节点经它通不通：cca team node ${team} test；各台设备上用哪个：cca relay"
+			team_settle ;;
+		*) die "$TEAM_RELAY_USAGE" ;;
+	esac
 }
 
 team_stored() {   # team_stored 存上了几台的配置：说成一句话
@@ -10639,6 +11200,19 @@ EOF
 	fi
 	cat >&2 <<EOF
 
+代理中转（账号的节点从这里直接连不上时，先连到 Team 给的一个中转，经它再到账号的节点；出口还是账号的节点）
+  cca relay [ls] [--json]    每个 Team 有哪些中转、现在用的是哪个。内置代理和路由器各选各的：不写时是账号现在走的那一份，
+                             --local / --router 指定（下面几条都一样）
+  cca relay use 节点|direct  换一个中转；direct 是网络直连，不经中转（这里的网络本来就能连到海外时用）。开着的会话不断
+  cca relay test [--json]    经每个中转、每个优选 IP 连一次海外，看通不通、多少毫秒；再测每个要经它的节点
+  cca relay speedtest [节点] 给走 Cloudflare 的中转测速：试几百个 Cloudflare 的地址，挑最快的 5 个当优选 IP 存上、马上用（约半分钟，
+                             最多用 90 MB 流量；账号走路由器时在路由器上测）
+  cca relay ip 节点 [IP…|off]
+                             自己填优选 IP（空格隔开，先用前面的，不通换下一个）；off 是不用、连它自己的域名；不写 IP 是看现在的。
+                             有哪些中转、哪些节点要经它，由 Team 的管理员定：cca team relay
+EOF
+	cat >&2 <<EOF
+
 Team（一组设备加一份配置：哪些账号、各走哪个节点，由管理员的设备维护，存在这个 Team 的同步服务器上；服务器上只有密文）
   cca team [ls]              这台设备在哪些 Team 里
   cca team join              拿管理员给的邀请链接加入（一个邀请只能加入一台设备；链接不写在命令行上，会问你）
@@ -10711,8 +11285,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              后台进程等它来：cca remote launcher 看它的状态，cca remote launcher log 看哪台设备什么时候起过会话）
   cca remote allow 名字 manage on|off
                              让这台手机能 / 不能在手机上管理这台机器：马上查用量、统计折合金额、开关远程会话和状态栏
-                             里的本次金额、改别名、排序、重置额度（打开要同意；同一个后台进程替它在这台机器上运行同样的
-                             命令，cca remote launcher log 看记录）
+                             里的本次金额、改别名、排序、重置额度、换代理中转（打开要同意；同一个后台进程替它在这台机器上
+                             运行同样的命令，cca remote launcher log 看记录）
   cca remote launch [机器] [模板] [--account 账号] [--line 开场白]
                              用配对过的另一台机器上的模板在那台机器上新建会话、接进去（那台机器上要先 cca remote allow
                              这台机器的名字 launch on）。不写模板是列出能用的；--account 挑那台机器上的账号（能挑的只有一个时
@@ -10730,6 +11304,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
+                             relay（这台设备用哪个代理中转、连哪些优选 IP，同 cca relay use、cca relay ip）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
@@ -10792,6 +11367,7 @@ main() {
 		remote) shift; cmd_remote "$@" ;;   # 远程会话：开关、这台机器上可以接入的会话、接入（和工具无关；不经过自动更新、Team 的同步）
 		team) shift; cmd_team "$@" ;;   # Team（和工具无关；不经过自动更新、Team 的同步）
 		session-limits) shift; cmd_session_limits "$@" ;;   # 官方账号的会话限制（和工具无关；只改 config.json，不经过自动更新、Team 的同步）
+		relay) shift; cmd_relay "$@" ;;   # 代理中转（和工具无关；不经过自动更新、Team 的同步）
 		update) shift; cmd_update "$@" ;;
 		restore|uninstall) cmd_restore "$@" ;;   # 同一条命令的两个名字
 		*)

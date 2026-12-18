@@ -4,6 +4,7 @@ pub mod base;
 pub mod ctx;
 pub mod model;
 pub mod policy;
+pub mod relay;
 pub mod sync;
 pub mod team;
 pub mod tool;

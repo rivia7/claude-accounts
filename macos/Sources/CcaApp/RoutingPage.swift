@@ -23,7 +23,7 @@ struct SlotRow: Identifiable {
     }
 }
 
-/// 节点分流页：标题和概况、提示条、分流图（账号 → 路由器 / 本机 Clash 的端口 → 节点），图下面逐条列出有问题的槽位。
+/// 节点分流页：标题和概况、提示条、分流图（账号 → 路由器 / 本机 Clash 的端口 → 节点），图下面逐条列出有问题的槽位，再下面是代理中转。
 /// 这一页可见时每 60 秒读一次 `_gui live`（Scheduler）。
 struct RoutingPage: View {
     @Environment(AppModel.self) private var model
@@ -47,6 +47,7 @@ struct RoutingPage: View {
                     SlotIssues(rows: rows)
                     DirectAccounts()
                 }
+                RelaySection()
                 LocalUDPRow()
             }
             .padding(.top, 24)
@@ -75,13 +76,18 @@ struct RoutingPage: View {
     /// 右边的节点：可选节点（看本机时用本机的叫法），再补上线连到、但不在可选节点里的（比如选错到别处）。
     private func mapNodes(_ rows: [SlotRow]) -> [MapNode] {
         let local = lookingLocal
+        // 现在经中转连的节点 → 中转
+        var relays: [String: String] = [:]
+        for t in model.relayTeams(local ? .local : .router) where !t.isDirect {
+            for n in t.nodes { relays[n.name] = t.use }
+        }
         var out: [MapNode] = (model.state?.routing?.nodes ?? []).map { n in
             let name = local ? (nonEmpty(n.localName) ?? n.name) : n.name
             var note: String?
             if let ln = nonEmpty(n.localName), ln != n.name {
                 note = local ? "路由器上叫 \(n.name)" : "本机叫 \(ln)"
             }
-            return MapNode(name: name, note: note, users: n.users.count)
+            return MapNode(name: name, note: note, via: relays[n.name], users: n.users.count)
         }
         for r in rows where !r.isFree {
             if let t = r.target, !out.contains(where: { $0.name == t }) {
@@ -330,6 +336,8 @@ struct RoutingBanners: View {
 struct MapNode: Identifiable {
     let name: String
     var note: String?
+    /// 先连到哪个中转、再到它；直接连的是 nil
+    var via: String?
     /// 账号表里用它的账号数（按配置，不按现在实际选中的）
     var users = 0
     /// 在可选节点里（不在的是线连到了别处）
@@ -534,7 +542,7 @@ struct RouteMap: View {
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(linked ? .primary : .secondary)
                 .lineLimit(1)
-            Text(n.note ?? count)
+            Text(n.note ?? n.via.map { "经 \($0) · \(count)" } ?? count)
                 .font(.caption)
                 .foregroundStyle(n.listed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.orange))
                 .lineLimit(1)
@@ -545,7 +553,7 @@ struct RouteMap: View {
         .background(shape.fill(.background))
         .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 0.5))
         .opacity(linked ? 1 : 0.7)
-        .help([n.name, n.note, count].compactMap { $0 }.joined(separator: "，"))
+        .help([n.name, n.note, n.via.map { "先连到中转 \($0)" }, count].compactMap { $0 }.joined(separator: "，"))
         .accessibilityElement(children: .combine)
     }
 }

@@ -28,6 +28,7 @@ pub mod mail;
 pub mod meter;
 pub mod pack;
 pub mod presence;
+pub mod relay;
 pub mod remote;
 pub mod resume;
 pub mod router;
@@ -68,6 +69,7 @@ const MODULES: &[&[Cmd]] = &[
     login::CMDS,
     mail::CMDS,
     corenet::CMDS,
+    relay::CMDS,
     launchers::CMDS,
     settings::CMDS,
     leak::CMDS,

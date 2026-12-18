@@ -3,6 +3,7 @@ package com.cca.remote
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
@@ -37,9 +38,16 @@ import com.cca.remote.ui.launchFailure
 import com.cca.remote.ui.launchUnreached
 import com.cca.remote.ui.manageDone
 import com.cca.remote.ui.manageFailure
+import com.cca.remote.ui.managePending
 import com.cca.remote.ui.manageUnreached
 import com.cca.remote.ui.manageWhat
 import com.cca.remote.ui.moodLineText
+import com.cca.remote.ui.relayChoice
+import com.cca.remote.ui.relayDelays
+import com.cca.remote.ui.relayIPs
+import com.cca.remote.ui.relayIPsBad
+import com.cca.remote.ui.relayIPsMessage
+import com.cca.remote.ui.relayLabel
 import com.cca.remote.ui.sessionLimitChoice
 import com.cca.remote.ui.sessionLimitLabel
 import com.cca.remote.ui.sessionLimitSaid
@@ -318,6 +326,39 @@ class LaunchManageTest {
         assertEquals("「" + m + "」：之后在终端里启动的会话照各工具自己的设置", Texts.manageDone(ManageOp.Inline(false), m, null))
         assertEquals("「" + m + "」：已关闭局域网直连", Texts.manageDone(ManageOp.Lan(false), m, null))
         assertEquals("「" + m + "」：局域网直连已打开", Texts.manageDone(ManageOp.Lan(true), m, null, text = "局域网直连已打开"))
+        // 代理中转：cca 说的那句；测延迟的结果在「代理中转」那一块里，提示只说测好了；一时没测完的请稍后再试；Team 删了的说列表已刷新
+        val router = HostRelay.Place.Router
+        assertEquals(listOf("换中转", "测速", "修改优选 IP", "测延迟"), listOf(ManageOp.RelayUse(router, "direct"), ManageOp.RelaySpeed(router, "abcdef"), ManageOp.RelayIPs(router, "abcdef", emptyList()), ManageOp.RelayTest(router)).map { Texts.manageWhat(it) })
+        assertEquals("「" + m + "」：「示例 Team」的账号经 SG-CF 连（路由器）", Texts.manageDone(ManageOp.RelayUse(router, "abcdef"), m, null, text = "「示例 Team」的账号经 SG-CF 连（路由器）"))
+        assertEquals("「" + m + "」：已换中转", Texts.manageDone(ManageOp.RelayUse(router, "abcdef"), m, null))
+        assertEquals("「" + m + "」的中转测好了延迟", Texts.manageDone(ManageOp.RelayTest(router), m, null, text = "中转的延迟：HK-A 182 毫秒"))
+        assertEquals("「" + m + "」还没测完延迟，请稍后再试", Texts.managePending(ManageOp.RelayTest(router), m))
+        assertEquals("「" + m + "」正在测速，完成后会自动更新", Texts.managePending(ManageOp.RelaySpeed(router, "abcdef"), m))
+        assertEquals("Team 已没有这个中转，列表已刷新", Texts.manageFailure(ManageOp.RelayUse(router, "abcdef"), "relay_gone", ""))
+        assertEquals("测速失败：Cloudflare 的地址一个都连不上", Texts.manageFailure(ManageOp.RelaySpeed(router, "abcdef"), "relay_speed", "Cloudflare 的地址一个都连不上"))
+    }
+
+    /**
+     * 代理中转那一块的字：哪些节点（名字给全了的都写，多的写前两个和一共几个）、优选 IP 几个、什么时候定的，选单里的一项，测延迟的结果分两行
+     */
+    @Test
+    fun relayTexts() {
+        val now = 1_800_000_000.0
+        fun relay(nodes: List<String>, count: Int) = HostRelay(HostRelay.Place.Local, emptyList(), HostRelay.direct, nodes, count, false)
+        assertEquals("节点怎么连", Texts.relayLabel(relay(emptyList(), 0)))
+        assertEquals("US-A、US-B 怎么连", Texts.relayLabel(relay(listOf("US-A", "US-B"), 2)))
+        assertEquals("US-A、US-B 等 4 个节点怎么连", Texts.relayLabel(relay(listOf("US-A", "US-B", "US-C"), 4)))
+        val cf = HostRelay.Hop("9e6c92", "SG-CF", cf = true, ips = 5, at = now - 3 * 86400, tested = true)
+        assertEquals("SG-CF 的优选 IP：5 个，3 天前测的", Texts.relayIPs(cf, now))
+        assertEquals("SG-CF 的优选 IP：2 个，刚刚自己填的", Texts.relayIPs(cf.copy(ips = 2, at = now - 10, tested = false), now))
+        assertEquals("SG-CF 没有优选 IP，连的是它自己的域名", Texts.relayIPs(cf.copy(ips = 0, at = null), now))
+        assertEquals("经 SG-CF（Cloudflare）", Texts.relayChoice(cf))
+        assertEquals("经 HK-A", Texts.relayChoice(HostRelay.Hop("2890d7", "HK-A")))
+        assertEquals("IP 地址，几个用空格或逗号隔开，先用前面的。保存后换掉现在的 5 个。", Texts.relayIPsMessage(cf))
+        assertEquals("IP 地址，几个用空格或逗号隔开，先用前面的。", Texts.relayIPsMessage(cf.copy(ips = 0)))
+        assertEquals("没有修改：只能填 IP 地址，最多 10 个", Texts.relayIPsBad)
+        assertEquals(listOf("中转的延迟：HK-A 182 毫秒", "节点的延迟（经 HK-A）：US-A 240 毫秒"), Texts.relayDelays("中转的延迟：HK-A 182 毫秒；节点的延迟（经 HK-A）：US-A 240 毫秒"))
+        assertTrue(Texts.relayDelays("").isEmpty())
     }
 
     /** 新建会话：照新会话的大小、带着开场白请电脑起；起来了关掉那一页，打开新会话的终端（fresh：服务器上可能还没有它） */
@@ -602,6 +643,53 @@ class LaunchManageTest {
             assertEquals("「" + p.name + "」已改回默认：单账号同时运行的会话最多 10 个", done("改回默认"))
             runBlocking(main) { model.fetch() }
             assertEquals(10, max())
+        }
+    }
+
+    /**
+     * 代理中转：演示里和真的 cca relay 一样说（换了、记下了等路由器同步）；换了以后电脑放上来的状态里就是新的，路由器那一边的优选 IP 改了
+     * 说「有修改还没写到路由器上」；测延迟的结果记在 App 里（那一块照着写），换了中转、优选 IP 就不算数了
+     */
+    @Test
+    fun relayChangesAndTests() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            val router = HostRelay.Place.Router
+            var seen = model.state.value.toast?.id
+            fun done(what: String): String {
+                val t = waitFor(what) { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.id != seen } }
+                seen = t.id
+                return t.text
+            }
+            fun relay() = model.state.value.status(p)?.relays?.firstOrNull() ?: throw AssertionError("没有代理中转")
+            assertEquals(router, relay().place)
+            assertEquals("9e6c92", relay().use)
+            assertEquals(listOf("HK-A", "SG-CF"), relay().hops.map { it.name })
+            assertEquals("US-A、US-B 等 4 个节点怎么连", Texts.relayLabel(relay()))
+            assertFalse(relay().waiting)
+            model.manage(ManageOp.RelayUse(router, HostRelay.direct), p)
+            assertEquals("「" + p.name + "」：「示例 Team」的账号不经中转，直接连（路由器）", done("换了"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(HostRelay.direct, relay().use)
+            model.manage(ManageOp.RelayTest(router), p)
+            assertEquals("「" + p.name + "」的中转测好了延迟", done("测好了"))
+            assertEquals(
+                listOf("中转的延迟：HK-A 182 毫秒，SG-CF 90 毫秒，网络直连 连不上", "节点的延迟（直连）：US-A 240 毫秒，US-B 251 毫秒，US-C 连不上"),
+                model.state.value.relayDelays(p, router),
+            )
+            model.manage(ManageOp.RelayIPs(router, "9e6c92", listOf("192.0.2.1", "192.0.2.2")), p)
+            assertEquals("「" + p.name + "」：已记下，路由器下次同步以后生效：同步要重载路由器上的 Clash，请在电脑上操作", done("记下了"))
+            // 换过优选 IP：测的延迟不算数了
+            assertTrue(model.state.value.relayDelays(p, router).isEmpty())
+            runBlocking(main) { model.fetch() }
+            val cf = relay().hops.first { it.cf }
+            assertEquals(2, cf.ips)
+            assertFalse(cf.tested)
+            assertTrue(relay().waiting)
+            // 内置代理那一边这台电脑没有：Team 删了的一样回 relay_gone
+            model.manage(ManageOp.RelayTest(HostRelay.Place.Local), p)
+            val refused = waitFor("没有这一边") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning && it.id != seen } }
+            assertEquals("Team 已没有这个中转，列表已刷新", refused.text)
         }
     }
 

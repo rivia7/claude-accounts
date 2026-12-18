@@ -7,6 +7,7 @@
 //! - `corenet/bind.rs`：别的程序开着 TUN 时出站绑定物理网卡（`sys_cmd_out` 到 `core_bind_apply`）
 //! - `corenet/udp.rs`：本机 UDP 走节点（udp-env / udp-node / udp-build / udp-probe，`udp_view`、`udp_leak_hint`）
 //! - `corenet/keep.rs`：守着内核的常驻进程（core-keep）
+//! - `corenet/relay.rs`：代理中转：要经中转的节点、中转的策略组（模型在 core/relay.rs，子命令在 cmd/relay.rs）
 //!
 //! 没移植的只有原来就走不到的 `flow_get` / `fill_members`（死代码），见 FINDINGS.md；`file-replace` 没有调用方，照原样留着。
 //!
@@ -19,6 +20,7 @@
 mod bind;
 mod keep;
 mod parse;
+pub mod relay;
 mod udp;
 
 #[allow(unused_imports)] // 别的模块（界面的 state / live、在家还是在外的判断）移植时从这里拿
@@ -52,6 +54,7 @@ use crate::py::time::time;
 use crate::py::{die, exit, R};
 use crate::{dict, list, out};
 use parse::{json_key, json_loads, node_clean_name, node_parse};
+use relay::{relay_with, relayed, How};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -134,12 +137,12 @@ fn sect(c: &Dict, k: &str) -> Dict {
 }
 
 /// `(c.get('local') or {}).get('client') == 'builtin'`
-fn client_builtin(c: &Dict) -> bool {
+pub fn client_builtin(c: &Dict) -> bool {
     matches!(sect(c, "local").get("client"), Some(V::Str(s)) if &*s == "builtin")
 }
 
 /// `(c.get('router') or {}).get('host')` 算不算真
-fn router_host(c: &Dict) -> bool {
+pub fn router_host(c: &Dict) -> bool {
     sect(c, "router").truthy("host")
 }
 
@@ -272,7 +275,12 @@ pub fn local_want(c: &Dict) -> R<String> {
         // 内置代理：节点定义变了（路由器上改了节点、参考节点更新）也要重新加载
         let defs = core_node_defs(c, Some(&m));
         want.push(sha1_hex(json::dumps(&V::List(defs_list(&defs)), json::Fmt::new().utf8().sort_keys())));
-        if let Some(b) = core_bind(c, &defs) {
+        let r = relayed(c, defs, How::Pick);
+        if !r.sum.is_empty() {
+            // 中转的结构变了（Team 换了中转、优选 IP 变了）也要重新加载；换中转不用（没有中转时摘要和以前一样）
+            want.push(r.sum);
+        }
+        if let Some(b) = core_bind(c, &r.dialed) {
             // 出站绑定了物理网卡（别的程序开着 TUN）：网卡、DNS 变了也要重新加载（没绑定时摘要和以前一样）
             want.push(list![b.iface, str_list(&b.dns)]);
         }
@@ -398,9 +406,14 @@ pub fn cmd_select_lines(args: &[String]) -> R<()> {
     arity("cmd_select_lines", args, 0, 1)?;
     let (c, _, _) = ctx()?;
     if arg(args, 0, "") == "local" {
-        let have: Vec<Rc<str>> = core_node_defs(&c, None).iter().map(def_name).collect();
+        let defs = core_node_defs(&c, None);
+        let have: Vec<Rc<str>> = defs.iter().map(def_name).collect();
         for (g, _, order) in slot_orders(&c, true) {
             out!("{}\t{}", g, local_members(&order, &have)[0].py_str());
+        }
+        // 中转的组排在最后（CCA-RELAY-…，第三栏是给人看的名字）：切不过去不挡账号的端口
+        for l in relayed(&c, defs, How::Pick).lines {
+            out!("{}", l.join("\t"));
         }
     } else {
         for (i, n) in slot_nodes(&c).iter().enumerate() {
@@ -408,6 +421,11 @@ pub fn cmd_select_lines(args: &[String]) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// 内置代理里该有哪几个中转的组（这台机器的账号都用不着中转时是空的）
+pub fn relay_groups(c: &Dict) -> Vec<String> {
+    relayed(c, core_node_defs(c, None), How::Pick).lines.into_iter().map(|[g, ..]| g).collect()
 }
 
 /// 端口池每个槽位：组名、端口、应选中的节点、用它的账号
@@ -983,18 +1001,22 @@ fn core_node_defs(c: &Dict, m: Option<&Dict>) -> Vec<Dict> {
 fn core_config(c: &Dict, sock: &str) -> Dict {
     let defs = core_node_defs(c, None);
     let have: Vec<Rc<str>> = defs.iter().map(def_name).collect();
+    let r = relayed(c, defs, How::Pick);
     let (groups, listeners) = (List::new(), List::new());
     for (g, port, order) in slot_orders(c, true) {
         groups.push(dict! { "name" => &g, "type" => "select", "proxies" => local_members(&order, &have) });
         listeners.push(dict! { "name" => g.to_lowercase(), "type" => "mixed", "listen" => "127.0.0.1", "port" => port, "users" => List::new(), "proxy" => &g });
     }
+    for g in r.groups {
+        groups.push(g);
+    }
     let cfg = dict! {
         "allow-lan" => false, "bind-address" => "127.0.0.1", "mode" => "rule", "log-level" => "warning", "find-process-mode" => "off",
         "geo-auto-update" => false, "profile" => dict! { "store-selected" => false, "store-fake-ip" => false },
-        "external-controller-unix" => sock, "proxies" => defs_list(&defs), "proxy-groups" => groups, "listeners" => listeners,
+        "external-controller-unix" => sock, "proxies" => defs_list(&r.proxies), "proxy-groups" => groups, "listeners" => listeners,
         "rules" => list!["MATCH,REJECT"],
     };
-    core_bind_apply(cfg, c, &defs)
+    core_bind_apply(cfg, c, &r.dialed)
 }
 
 fn core_dir() -> std::io::Result<()> {
@@ -1025,6 +1047,19 @@ pub fn cmd_core_config(args: &[String]) -> R<()> {
     Ok(())
 }
 
+/// 路由器的运行配置里 cca 为中转加的不要：连优选 IP 的副本（名字以 CCA- 开头）、节点上的 `dialer-proxy: CCA-RELAY-…`。内置代理的中转
+/// 照这台机器自己的来（relay.rs）；留着它们的话，dialer-proxy 指着一个这里没有的策略组，core_pick 会把节点整个扔掉
+fn without_relay(px: Vec<Dict>) -> Vec<Dict> {
+    px.into_iter()
+        .filter(|p| !def_name(p).starts_with("CCA-"))
+        .inspect(|p| {
+            if p.str("dialer-proxy").is_some_and(|d| d.starts_with(crate::core::relay::PREFIX)) {
+                p.pop("dialer-proxy");
+            }
+        })
+        .collect()
+}
+
 /// stdin 是路由器端 defs 给的节点定义（JSON 的 {"proxies": [...]}，后面跟着结束标记）→ core/nodes.json：只留可选节点（按名字和
 /// 服务器地址认）和它们经 dialer-proxy 用到的，再记下拷的时间和当时的可选节点（变了就重新拷）。没拷完整、读不懂的不写
 pub fn cmd_core_nodes_save(args: &[String]) -> R<()> {
@@ -1041,7 +1076,7 @@ pub fn cmd_core_nodes_save(args: &[String]) -> R<()> {
     let Some(px) = px else {
         return die("读不懂路由器给的节点定义");
     };
-    let px: Vec<Dict> = px.items().iter().filter_map(named).collect();
+    let px: Vec<Dict> = without_relay(px.items().iter().filter_map(named).collect());
     let m = names_in(&c, &fps_of(&px));
     core_dir()?;
     let picked = core_pick(&px, &wanted_names(&c, &m));
@@ -1145,7 +1180,11 @@ pub fn install_names() -> Vec<String> {
 /// Team 的配置要的安装节点在这里的节点定义里叫什么：同名的；路由器上改过名、cca 跟着改过的（node_alias）；名字都对不上时按服务器地址认
 /// （参考节点里同名那个的摘要，或者可选节点记下的摘要）。认不出是空的
 fn install_resolve(c: &Dict, want: &str) -> String {
-    let defs = core_defs();
+    node_here(c, &core_defs(), want)
+}
+
+/// Team 的配置里的节点 want 在节点定义 defs 里叫什么（`install_resolve` 的那一套，中转也这样认）；认不出是空的
+pub fn node_here(c: &Dict, defs: &[Dict], want: &str) -> String {
     for n in [want.to_string(), node_alias(Some(c), want)] {
         if defs.iter().any(|p| *def_name(p) == *n) {
             return n;
@@ -1183,20 +1222,30 @@ fn install_proxy_config(name: &str, port: u16) -> Option<Dict> {
         Some(V::Dict(c)) => c,
         _ => Dict::new(),
     };
+    let r = relayed(&c, defs, How::Pick);
+    let groups = list![dict! { "name" => INSTALL_GROUP, "type" => "select", "proxies" => list![name] }];
+    for g in r.groups {
+        groups.push(g);
+    }
     let cfg = dict! {
         "allow-lan" => false, "bind-address" => "127.0.0.1", "mode" => "rule", "log-level" => "warning", "find-process-mode" => "off",
         "geo-auto-update" => false, "profile" => dict! { "store-selected" => false, "store-fake-ip" => false },
-        "proxies" => defs_list(&defs), "proxy-groups" => list![dict! { "name" => INSTALL_GROUP, "type" => "select", "proxies" => list![name] }],
+        "proxies" => defs_list(&r.proxies), "proxy-groups" => groups,
         "listeners" => list![dict! { "name" => "cca-install", "type" => "mixed", "listen" => "127.0.0.1", "port" => port, "users" => List::new(), "proxy" => INSTALL_GROUP }],
         "rules" => list!["MATCH,REJECT"],
     };
-    Some(core_bind_apply(cfg, &c, &defs))
+    Some(core_bind_apply(cfg, &c, &r.dialed))
 }
 
 /// 实测 Team 的节点（`cca team node Team test`）用的临时内核的配置：127.0.0.1 上每个节点一个入站（cca-test-1、cca-test-2……，直通这个
 /// 节点），带上它们经 dialer-proxy 连着的节点；别的和辅助安装的一样（install_proxy_config：规则只有 MATCH,REJECT，不开控制接口、TUN、
-/// DNS；别的程序开着 TUN 时和内置代理一样绑定物理网卡）。px 是 Team 的节点定义（不是这台机器的），want 是 (节点, 本机端口)
-pub fn test_proxy_config(px: &[Dict], want: &[(String, u16)]) -> Dict {
+/// DNS；别的程序开着 TUN 时和内置代理一样绑定物理网卡）。px 是 Team 的节点定义（不是这台机器的），want 是 (节点, 本机端口)。relay：
+/// 这个 Team 的代理中转：要经中转的照这台机器的内置代理选的那个中转连（cca relay）。返回配置，和经中转连的是哪几个 (节点, 中转)
+pub fn test_proxy_config(
+    px: &[Dict],
+    want: &[(String, u16)],
+    relay: Option<&crate::core::relay::Set>,
+) -> (Dict, Vec<(String, String)>) {
     let defs = core_pick(px, &want.iter().map(|(n, _)| V::from(n.as_str())).collect::<Vec<_>>());
     let listeners: Vec<V> = want
         .iter()
@@ -1212,12 +1261,22 @@ pub fn test_proxy_config(px: &[Dict], want: &[(String, u16)]) -> Dict {
         Some(V::Dict(c)) => c,
         _ => Dict::new(),
     };
+    let r = relay_with(&c, defs, px, relay.map(std::slice::from_ref).unwrap_or_default(), &|n| n.to_string(), How::Pick);
     let cfg = dict! {
         "allow-lan" => false, "bind-address" => "127.0.0.1", "mode" => "rule", "log-level" => "warning", "find-process-mode" => "off",
         "geo-auto-update" => false, "profile" => dict! { "store-selected" => false, "store-fake-ip" => false },
-        "proxies" => defs_list(&defs), "listeners" => List::from_vec(listeners), "rules" => list!["MATCH,REJECT"],
+        "proxies" => defs_list(&r.proxies), "listeners" => List::from_vec(listeners), "rules" => list!["MATCH,REJECT"],
     };
-    core_bind_apply(cfg, &c, &defs)
+    let hop = match relay {
+        Some(s) if !r.groups.is_empty() => {
+            cfg.set("proxy-groups", defs_list(&r.groups));
+            let by = crate::core::relay::choice(&c, s, crate::core::relay::Place::Local).name;
+            let chained = |p: &&Dict| by != crate::core::relay::DIRECT && p.str("dialer-proxy").is_some_and(|d| *d == *s.group());
+            r.proxies.iter().filter(chained).map(|p| (def_name(p).to_string(), by.clone())).collect()
+        }
+        _ => Vec::new(),
+    };
+    (core_bind_apply(cfg, &c, &r.dialed), hop)
 }
 
 /// 临时内核的配置写进一个新文件（600；已经有了就失败：路径是 bash 在自己的临时目录里起的，有节点密钥）

@@ -349,6 +349,8 @@ struct ResultCode: KnownValues {
     static let fpThreshold = ResultCode(rawValue: "fp_threshold")
     /// `cca session-limits 项 数`（cca 4.0.22 起）：改好了官方账号的会话限制（本来就是它时也是它；PROTOCOL 2.2）。
     static let sessionLimits = ResultCode(rawValue: "session_limits")
+    /// `cca relay use|speedtest|ip`：换好了中转、优选 IP，内核已经照它连（内核没在运行时是记下了，起来就照它；PROTOCOL 2.5）。
+    static let relay = ResultCode(rawValue: "relay")
     /// `cca [codex|agy] tz KEY on|off`（cca 3.9.3 起）：这个账号的「时区跟出口」改好了（本来就是这样时也是它）；之后打开的浏览器和 App 才照它
     static let exitTz = ResultCode(rawValue: "exit_tz")
     /// `cca update private|public`（cca 3.8.13 起，PROTOCOL 5）：换成私有版、换回公开版、更新到最新的私有版、换好了 / 删掉了令牌；
@@ -365,7 +367,7 @@ struct ResultCode: KnownValues {
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .teamDropped, .costHook, .costLine,
-                                         .costReview, .fpThreshold, .sessionLimits, .edition, .exitTz, .swarmUpdated,
+                                         .costReview, .fpThreshold, .sessionLimits, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport]
 }
 
@@ -459,6 +461,9 @@ struct FailCode: KnownValues {
     static let browserMismatch = FailCode(rawValue: "browser_mismatch")
     static let browserNoAccount = FailCode(rawValue: "browser_no_account")
     static let browserChrome = FailCode(rawValue: "browser_chrome")
+    /// 代理中转的测速没测成（`cca relay speedtest`，PROTOCOL 2.5）：连接被转到别处（路由器在做透明代理、开着 TUN）、连不上 Cloudflare……；message 是原因，
+    /// 优选 IP 照旧
+    static let relaySpeed = FailCode(rawValue: "relay_speed")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
@@ -467,7 +472,7 @@ struct FailCode: KnownValues {
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
                                        .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy,
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
-                                       .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome]
+                                       .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome, .relaySpeed]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。
@@ -512,8 +517,8 @@ struct ConsentItem: KnownValues {
     static let remoteEnd = ConsentItem(rawValue: "remote_end")
     /// `cca remote allow <配对的 id> launch on`：让这台手机能用这台机器上的模板新建会话（远程启动，范围是配对的 id，默认不同意；PROTOCOL 9.4）。
     static let remoteLaunch = ConsentItem(rawValue: "remote_launch")
-    /// `cca remote allow <配对的 id> manage on`：让这台手机能在手机上管理这台机器（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度；
-    /// 范围是配对的 id，默认不同意；PROTOCOL 9.2）。
+    /// `cca remote allow <配对的 id> manage on`：让这台手机能在手机上管理这台机器（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、
+    /// 换代理中转；范围是配对的 id，默认不同意；PROTOCOL 9.2）。
     static let remoteManage = ConsentItem(rawValue: "remote_manage")
     /// `cca team leave`（这台设备是成员）：退出一个 Team（范围是 Team 的编号，默认不同意；PROTOCOL 4.14）。
     static let teamLeave = ConsentItem(rawValue: "team_leave")

@@ -12,7 +12,8 @@
 //! TCP 回包被别的 TUN 截走、全断（直接连 IP 的程序，比如微信，打不开）
 
 use super::bind::phys_iface;
-use super::{client_builtin, core_defs, core_pick, def_name, install_names, install_resolve, sect, type_name};
+use super::relay::{relayed, How};
+use super::{client_builtin, core_defs, core_pick, def_name, defs_list, install_names, install_resolve, sect, type_name};
 use crate::cmd::dock::home_swapped;
 use crate::cmd::leak::{geo_fresh, ip_prefix, leak_cache, leak_geo, leak_where, stun_ips_on};
 use crate::cmd::session::gui_procs;
@@ -157,22 +158,27 @@ fn udp_routes() -> Vec<String> {
 
 /// root 那边的 TUN 内核的配置（JSON 写的，mihomo 照 YAML 读），节点没有定义、不转发 UDP 时是 None。只放这个节点（和它经
 /// dialer-proxy 用到的）：别的节点变了不用重新装。没有入站、控制接口，不劫持 DNS（照系统的走，dns 一节只给 TUN 的地址）；网卡名
-/// 固定（UDP_TUN），路由照 udp_routes。规则：TCP 直连；DNS 直连；虚拟局域网、别的代理内核的 UDP 直连；其余 UDP 交给节点
-fn udp_config(name: &str) -> Option<String> {
+/// 固定（UDP_TUN），路由照 udp_routes。规则：TCP 直连；DNS 直连；虚拟局域网、别的代理内核的 UDP 直连；其余 UDP 交给节点。
+/// 节点要经代理中转的：用 Team 的中转里第一个通的（How::Auto）：换中转、重新测速都不用重新装
+fn udp_config(c: &Dict, name: &str) -> Option<String> {
     let defs = core_pick(&core_defs(), &[V::from(name)]);
     if !udp_name_ok(name) || !udp_capable(defs.iter().find(|p| &*def_name(p) == name)) {
         return None;
     }
+    let r = relayed(c, defs, How::Auto);
     let cfg = dict! {
         "mode" => "rule", "log-level" => "warning", "ipv6" => true, "allow-lan" => false, "find-process-mode" => "strict",
         "geo-auto-update" => false, "profile" => dict! { "store-selected" => false, "store-fake-ip" => false },
         "dns" => dict! { "fake-ip-range" => UDP_TUN_ADDR },
         "tun" => dict! { "enable" => true, "stack" => "mixed", "device" => UDP_TUN, "auto-route" => true, "auto-detect-interface" => true,
                          "strict-route" => false, "dns-hijack" => List::new(), "route-address" => str_list(udp_routes()) },
-        "proxies" => List::from_vec(defs.into_iter().map(V::Dict).collect()),
+        "proxies" => defs_list(&r.proxies),
         "rules" => list!["NETWORK,TCP,DIRECT", "DST-PORT,53,DIRECT", format!("PROCESS-NAME-REGEX,{UDP_DIRECT_PROCS},DIRECT"),
                          format!("NETWORK,UDP,{name}"), "MATCH,DIRECT"],
     };
+    if !r.groups.is_empty() {
+        cfg.set("proxy-groups", defs_list(&r.groups));
+    }
     Some(json::dumps(&V::Dict(cfg), json::Fmt::new().utf8().indent(1)) + "\n")
 }
 
@@ -193,7 +199,7 @@ pub fn udp_state(c: &Dict) -> (String, &'static str) {
         return (String::new(), "off");
     };
     let node = node.to_string();
-    let Some(text) = udp_config(&node) else {
+    let Some(text) = udp_config(c, &node) else {
         return (node, "undefined");
     };
     let Some(info) = udp_info() else {
@@ -337,7 +343,7 @@ pub fn cmd_udp_node(args: &[String]) -> R<()> {
 pub fn cmd_udp_build(args: &[String]) -> R<()> {
     arity("cmd_udp_build", args, 4, 4)?;
     let (name, folder, core_bin, core_version) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str());
-    let Some(text) = udp_config(name) else {
+    let Some(text) = udp_config(&load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default(), name) else {
         return die(format!("内置代理里没有节点 {name} 转发 UDP 的定义"));
     };
     let root = udp_paths().0;

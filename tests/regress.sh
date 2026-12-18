@@ -5820,6 +5820,111 @@ core_stop; rm -rf "$GA" "$CN"
 cp "$T/config.core" "$H/.cca/config.json"; cp "$T/accounts.core" "$H/.cca/accounts.json"
 
 fi
+if sect 11b4r; then
+# 11b4r. 代理中转（cca relay，docs/dev/relay.md）：一个只写进来的 Team（tm_fake，不联网）带着两个中转（HK-B 普通节点、SG-CF 走 Cloudflare）
+#        和要经中转连的节点 US-A。路由器上：同步时写进运行配置（中转的策略组、US-A 的 dialer-proxy），换中转只切策略组、不重载，测延迟问
+#        控制接口（假的：router/delay 里写着几毫秒），测速在路由器上跑（假 curl：cfcurl，cf.log），优选 IP 变了要重载（先问）；内置代理
+#        （假内核：core/delay）各选各的，优选 IP 变了直接重新加载。结束时退出这个 Team，配置、账号表、路由器、内核目录都还原
+mkver "$(ver)" "$H/.cca/bin/cca"   # 分节续跑时快照里装着的 cca 可能比仓库里的旧
+CD="$T/core"; CN="$H/.cca/core"
+csel() { cat "$CD/sel/$1" 2>/dev/null || echo -; }
+creloads() { grep -c '^RELOAD$' "$CD/core.log" 2>/dev/null || echo 0; }
+ccfg() { "$TESTBIN" check -f "c=$CN/config.yaml" -- "$1"; }   # 内置代理的配置（c）满足条件
+core_stop() { [ -f "$CD/up" ] && kill "$(cat "$CD/pid")" 2>/dev/null; local i; for i in $(seq 1 30); do [ -f "$CD/up" ] || return 0; sleep 0.1; done; }
+rgrp() { ruby -ryaml -e 'c = YAML.load_file(ARGV[0]); g = (c["proxy-groups"] || []).find { |x| x["name"] == ARGV[1] }; print(g ? "#{g["type"]} #{g["proxies"].join(",")}" : "-")' "${2:-$RC}" "$1"; }   # 运行配置里这个策略组：类型 成员,…
+rdial() { ruby -ryaml -e 'c = YAML.load_file(ARGV[0]); p = (c["proxies"] || []).find { |x| x["name"] == ARGV[1] }; print(p ? p["dialer-proxy"].to_s : "-")' "${2:-$RC}" "$1"; }   # 这个节点经哪个组连（没有是空的，没有这个节点是 -）
+rcopy() { ruby -ryaml -e 'c = YAML.load_file(ARGV[0]); p = (c["proxies"] || []).find { |x| x["name"] == ARGV[1] }; print(p ? [p["server"], p["servername"], (p["ws-opts"] || {}).dig("headers", "Host"), p["uuid"]].join(" ") : "-")' "${2:-$RC}" "$1"; }   # 连优选 IP 的副本：地址 SNI ws 的 Host uuid
+ruse() { cfgv "c[\"relay\"][\"$RTM\"][\"$1\"][\"use\"]"; }   # 这台设备记着的路由器 / 内置代理那一份用哪个
+rips() { cfgv "\" \".join(c[\"relay\"][\"$RTM\"][\"$1\"].get(\"ips\", {}).get(\"SG-CF\", {}).get(\"list\", []))"; }   # 那一份里 SG-CF 的优选 IP
+rby() { cfgv "c[\"relay\"][\"$RTM\"][\"$1\"].get(\"ips\", {}).get(\"SG-CF\", {}).get(\"by\", \"\")"; }
+GF5="$T/guifx5"; rm -rf "$GF5"; mkdir -p "$GF5"   # App 的契约测试要的真实输出（这一节最后交给 macos/test.sh 解码）
+cp "$H/.cca/config.json" "$T/config.relay"; cp "$H/.cca/accounts.json" "$T/accounts.relay"
+rm -rf "$T/router.relay" "$T/teams.relay"; cp -Rp "$R" "$T/router.relay"; [ ! -d "$H/.cca/teams" ] || cp -Rp "$H/.cca/teams" "$T/teams.relay"
+edit_table 'j["alice@example.com"] = "US-A"'
+RTM=$(tm_fake 中转组 '{"nodes": {"group": "OpenAi", "proxies": [{"name": "HK-B", "type": "ss", "server": "192.0.2.55", "port": 8388, "cipher": "aes-128-gcm", "password": "x"}, {"name": "SG-CF", "type": "vless", "server": "relay.example.com", "port": 443, "uuid": "00000000-0000-4000-8000-000000000000", "tls": true, "servername": "relay.example.com", "network": "ws", "ws-opts": {"path": "/ws", "headers": {"Host": "relay.example.com"}}}]}, "relay": {"nodes": [{"name": "HK-B", "kind": "proxy"}, {"name": "SG-CF", "kind": "cf"}], "via": ["US-A"]}}')
+RG="CCA-RELAY-$(printf '%s' "$RTM" | shasum -a 256 | cut -c1-6)"   # 组名、中转的代号照 core/relay.rs 的 group_of、id_of 算
+rhk="$RG-$(printf '%s\nHK-B' "$RTM" | shasum -a 256 | cut -c1-6)"; rsg="$RG-$(printf '%s\nSG-CF' "$RTM" | shasum -a 256 | cut -c1-6)"
+out=$(run cca relay 2>&1); rc=$?
+ok "cca relay（在家：说路由器那一份）：列出 Team 定的中转（没选过用第一个）、网络直连、要经中转连的节点" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "代理中转（路由器" && printf "%s" "$out" | grep -q "「中转组」的中转：" && printf "%s" "$out" | grep -q "→ HK-B（普通节点）" && printf "%s" "$out" | grep -q "  SG-CF（走 Cloudflare）" && printf "%s" "$out" | grep -q "网络直连（不经中转）" && printf "%s" "$out" | grep -q "经它连的节点：US-A"'
+out=$(run cca relay --json 2>/dev/null </dev/null); rc=$?; printf '%s' "$out" > "$GF5/relay_router.json"
+ok "cca relay --json：kind relay、哪一边、Team 的编号和名字、选的、中转的种类" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "has(d, {\"kind\": \"relay\", \"place\": \"router\"}) and has(d[\"teams\"][0], {\"team\": \"'"$RTM"'\", \"name\": \"中转组\", \"use\": \"HK-B\"}) and [r[\"kind\"] for r in d[\"teams\"][0][\"relays\"]] == [\"proxy\", \"cf\"]"'
+: > router.log
+out=$(run CCA_TTY="$(ans y y)" cca router sync 2>&1); rc=$?
+ok "同步路由器（同意重启）：运行配置里有这个 Team 的中转组（选的在前，最后是 DIRECT）、每个中转一个组，US-A 经中转连；中转自己、别的节点不加 dialer-proxy；选上 HK-B" '[ $rc -eq 0 ] && [ "$(rgrp "$RG")" = "select $rhk,$rsg,DIRECT" ] && [ "$(rgrp "$rhk")" = "select HK-B" ] && [ "$(rgrp "$rsg")" = "select SG-CF" ] && [ "$(rdial US-A)" = "$RG" ] && [ -z "$(rdial HK-B)" ] && [ -z "$(rdial SG-CF)" ] && [ -z "$(rdial US-B)" ] && [ "$(sel "$RG")" = "$rhk" ]'
+ok "只写进运行配置：OpenClash 的配置文件里没有中转的组和 dialer-proxy；路由器上的账号表带着 relay" '! grep -q "CCA-RELAY\|dialer-proxy: CCA" "$R/etc/openclash/config/custom.yaml" && grep -q "$RG" "$R/etc/cca/accounts.yaml"'
+n0=$(reloads); r0=$(restarts)
+out=$(run cca relay use SG-CF 2>&1); rc=$?
+ok "cca relay use SG-CF：只切路由器上的中转组（回读核实），不重载；记下路由器那一份选的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「中转组」的账号经 SG-CF 连（路由器）" && [ "$(sel "$RG")" = "$rsg" ] && [ "$(reloads)" = "$n0" ] && [ "$(restarts)" = "$r0" ] && [ "$(ruse router)" = SG-CF ]'
+out=$(run cca relay use direct 2>&1); rc=$?
+ok "cca relay use direct：网络直连（DIRECT），也不重载" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「中转组」的账号不经中转，直接连（路由器）" && [ "$(sel "$RG")" = DIRECT ] && [ "$(reloads)" = "$n0" ] && [ "$(ruse router)" = DIRECT ]'
+out=$(run cca relay use NOPE 2>&1); rc=$?
+ok "cca relay use 不是中转的节点：说有哪几个，不改" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "HK-B" && printf "%s" "$out" | grep -q "SG-CF" && [ "$(ruse router)" = DIRECT ] && [ "$(sel "$RG")" = DIRECT ]'
+mkdir -p "$R/delay"; echo 180 > "$R/delay/$rhk"; echo - > "$R/delay/$rsg"
+out=$(run cca relay test 2>&1); rc=$?
+ok "cca relay test：经路由器的控制接口测每个中转（不通的说不通）和经中转连的节点，不改选的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "HK-B（普通节点）  180 毫秒" && printf "%s" "$out" | grep -q "SG-CF（走 Cloudflare）  不通" && grep -q "^DELAY $rhk$" router.log && [ "$(sel "$RG")" = DIRECT ]'
+out=$(run cca relay test --json 2>/dev/null </dev/null); rc=$?; printf '%s' "$out" > "$GF5/relay_test_router.json"
+ok "cca relay test --json：测过的有 ms（不通是 null），now 是路由器上现在用的" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "has(d, {\"place\": \"router\", \"running\": True}) and has(d[\"teams\"][0], {\"use\": \"direct\", \"now\": \"direct\"}) and [r.get(\"ms\", 0) for r in d[\"teams\"][0][\"relays\"]] == [180, None] and d[\"teams\"][0][\"nodes\"][0][\"name\"] == \"US-A\""'
+rm -f "$T/cf.log"; mkdir -p "$T/cf"; n0=$(reloads); r0=$(restarts)
+out=$(run CCA_TTY="$(ans n n)" cca relay speedtest 2>&1); rc=$?
+ok "cca relay speedtest（路由器）：在路由器上测（200 个地址、最近的 20 个连它的域名、前 6 个测下载），存下最快的 5 个；不同意重载：只记下，不重载" '[ "$(grep -c "^CF router tcp 200$" "$T/cf.log")" = 1 ] && grep -q "^CF router tls 20 https://relay.example.com:443$" "$T/cf.log" && [ "$(grep -c "^CF router down " "$T/cf.log")" = 6 ] && ! grep -q "^CF local" "$T/cf.log" && printf "%s" "$out" | grep -q "NRT" && [ "$(rips router | wc -w | tr -d " ")" = 5 ] && [ "$(rby router)" = test ] && [ "$(reloads)" = "$n0" ] && [ "$(restarts)" = "$r0" ]'
+out=$(gj state); printf '%s' "$out" > "$GF5/state_relay_pending.json"
+ok "_gui state：路由器那一份有修改还没写到路由器上（pending）" 'printf "%s" "$out" | jok "has(d[\"config\"][\"relay\"][\"router\"][0], {\"team\": \"'"$RTM"'\", \"use\": \"direct\", \"pending\": True}) and len(d[\"config\"][\"relay\"][\"router\"][0][\"relays\"][1][\"ips\"]) == 5"'
+ips=$(rips router); ip1=${ips%% *}; fb=""; for i in $ips; do fb="$fb$rsg-$i,"; done   # 期望的成员：优选 IP 的副本（照存的先后），最后是它自己
+out=$(run CCA_TTY="$(ans y y)" cca router sync 2>&1); rc=$?
+ok "同意以后同步路由器：SG-CF 的组换成 fallback（先连这几个优选 IP 的副本，最后是它自己）；副本的地址是 IP，SNI、ws 的 Host 写明中转的域名；pending 没了" '[ $rc -eq 0 ] && [ "$(rgrp "$rsg")" = "fallback ${fb}SG-CF" ] && [ "$(rcopy "$rsg-$ip1")" = "$ip1 relay.example.com relay.example.com 00000000-0000-4000-8000-000000000000" ] && [ -z "$(rdial "$rsg-$ip1")" ] && gj state | jok "d[\"config\"][\"relay\"][\"router\"][0][\"pending\"] == False"'
+touch "$T/cf/rewritten"; : > "$T/cf.log"
+out=$(run cca relay speedtest SG-CF 2>&1); rc=$?
+ok "测速时路由器自己的连接也被透明代理接管（写文档用的地址也连得上）：测出来的不算，优选 IP 不变" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "透明代理接管了" && [ "$(rips router)" = "$ips" ] && [ "$(grep -c "^CF router" "$T/cf.log")" = 1 ]'
+rm -f "$T/cf/rewritten"
+for f in none noca notcf; do   # 测速做不下去的另外几种（假 curl 的开关）：说为什么，优选 IP 不变
+	case $f in none) why="Cloudflare 的地址一个都连不上" ;; noca) why="没有根证书，核实不了 Cloudflare 的证书" ;; notcf) why="它不认「SG-CF」的域名" ;; esac
+	touch "$T/cf/$f"; out=$(run cca relay speedtest SG-CF 2>&1); rc=$?; rm -f "$T/cf/$f"
+	ok "测速做不下去（${f}）：说为什么，优选 IP 不变" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "$why" && [ "$(rips router)" = "$ips" ]'
+done
+touch "$T/cf/old"; : > "$T/cf.log"
+out=$(run CCA_TTY="$(ans y y)" cca relay speedtest SG-CF 2>&1); rc=$?; rm -f "$T/cf/old"
+ok "路由器上的 curl 太旧（不能一起连）：一个一个连，只试 30 个地址，照样挑出来、存下" '[ $rc -eq 0 ] && [ "$(grep -c "^CF router tcp 30$" "$T/cf.log")" = 1 ] && [ "$(rips router | wc -w | tr -d " ")" -ge 1 ] && [ "$(rby router)" = test ]'
+ips=$(rips router)
+out=$(run cca relay ip SG-CF 192.0.2.7 999.1.1.1 2>&1); rc=$?
+ok "cca relay ip 填了不像 IP 的：不改" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "999.1.1.1" && [ "$(rips router)" = "$ips" ]'
+out=$(run CCA_TTY="$(ans y y)" cca relay ip SG-CF 192.0.2.7 192.0.2.8 2>&1); rc=$?
+ok "cca relay ip SG-CF 两个 IP（同意重载）：换成填的（先用前面的），路由器上的副本照它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「SG-CF」换成了填的 2 个优选 IP（路由器）" && [ "$(rips router)" = "192.0.2.7 192.0.2.8" ] && [ "$(rby router)" = hand ] && [ "$(rgrp "$rsg")" = "fallback $rsg-192.0.2.7,$rsg-192.0.2.8,SG-CF" ] && [ "$(rcopy "$rsg-192.0.2.8")" = "192.0.2.8 relay.example.com relay.example.com 00000000-0000-4000-8000-000000000000" ]'
+out=$(run CCA_TTY="$(ans y y)" cca relay ip SG-CF off 2>&1); rc=$?
+ok "cca relay ip SG-CF off：不用优选 IP，组变回只有它自己，副本没了" '[ $rc -eq 0 ] && [ -z "$(rips router)" ] && [ "$(rgrp "$rsg")" = "select SG-CF" ] && [ "$(rcopy "$rsg-192.0.2.7")" = - ]'
+# 内置代理：照 11b4 的办法起假内核（cca local setup：在家先从路由器拷节点定义，再补 Team 的配置带的节点）
+mkdir -p "$GA/Contents/MacOS"
+printf '<plist><dict><key>CFBundleIdentifier</key><string>local.cca.app</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>' "$(ver)" > "$GA/Contents/Info.plist"
+out=$(run CCA_TTY="$(ans y)" cca local setup 2>&1); rc=$?
+for i in $(seq 1 50); do [ -f "$CD/up" ] && break; sleep 0.1; done
+ok "内置代理起来了：配置里也有中转组（成员的最后是网络直连 CCA-DIRECT）、US-A 经中转连；没选过用第一个（和路由器那一份各记各的）" '[ -f "$CD/up" ] && [ "$(rgrp "$RG" "$CN/config.yaml")" = "select $rhk,$rsg,CCA-DIRECT" ] && [ "$(rdial US-A "$CN/config.yaml")" = "$RG" ] && ccfg "any(p[\"name\"] == \"CCA-DIRECT\" and p[\"type\"] == \"direct\" for p in c[\"proxies\"])" && [ "$(csel "$RG")" = "$rhk" ] && [ "$(ruse router)" = DIRECT ]'
+n0=$(creloads)
+out=$(run cca relay use SG-CF --local 2>&1); rc=$?
+ok "cca relay use SG-CF --local：只切内核里的中转组，不重新加载；路由器那一份不动" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「中转组」的账号经 SG-CF 连（内置代理）" && [ "$(csel "$RG")" = "$rsg" ] && [ "$(creloads)" = "$n0" ] && [ "$(ruse local)" = SG-CF ] && [ "$(sel "$RG")" = DIRECT ]'
+: > "$T/cf.log"
+out=$(run cca relay speedtest --local 2>&1); rc=$?
+lips=$(rips local); lip1=${lips%% *}; lfb=""; lnum=0; for i in $lips; do lfb="$lfb$rsg-$i,"; lnum=$((lnum + 1)); done
+ok "cca relay speedtest --local：在这台机器上测（HKG），存下 5 个，内核直接重新加载（不用问），SG-CF 的组换成 fallback；路由器那一份不变" '[ $rc -eq 0 ] && grep -q "^CF local tcp 200$" "$T/cf.log" && ! grep -q "^CF router" "$T/cf.log" && printf "%s" "$out" | grep -q "HKG" && [ "$lnum" = 5 ] && [ "$(creloads)" = $((n0 + 1)) ] && [ "$(rgrp "$rsg" "$CN/config.yaml")" = "fallback ${lfb}SG-CF" ] && [ -z "$(rips router)" ]'
+touch "$T/cf/rewritten"
+out=$(run cca relay speedtest --local 2>&1); rc=$?; rm -f "$T/cf/rewritten"
+ok "这台机器的连接被转到别处（透明代理、TUN）：在这里测的不算，说换个网络或者自己填，优选 IP 不变" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "这个网络会把连接转到别处" && [ "$(rips local)" = "$lips" ]'
+mkdir -p "$CD/delay"; echo 90 > "$CD/delay/$rhk"
+out=$(run cca relay test --local 2>&1); rc=$?
+ok "cca relay test --local：经内核的控制接口测（每个优选 IP 的副本也测）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "HK-B（普通节点）  90 毫秒" && printf "%s" "$out" | grep -q "^ *$lip1  120 毫秒" && grep -q "^DELAY $rhk$" "$CD/core.log"'
+out=$(run cca relay test --json --local 2>/dev/null </dev/null); rc=$?; printf '%s' "$out" > "$GF5/relay_test_local.json"
+ok "cca relay test --json --local：每个优选 IP 的副本也有 ms（ips_ms）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "has(d, {\"place\": \"local\", \"running\": True}) and has(d[\"teams\"][0], {\"use\": \"SG-CF\", \"now\": \"SG-CF\"}) and d[\"teams\"][0][\"relays\"][0][\"ms\"] == 90 and len(d[\"teams\"][0][\"relays\"][1][\"ips_ms\"]) == 5 and all(v == 120 for v in d[\"teams\"][0][\"relays\"][1][\"ips_ms\"].values())"'
+run cca relay --json --local > "$GF5/relay_local.json" 2>/dev/null </dev/null
+out=$(gj state); printf '%s' "$out" > "$GF5/state_relay.json"
+ok "_gui state：两边各一份（选的、优选 IP 几个；内置代理那一份没有 pending）" 'printf "%s" "$out" | jok "has(d[\"config\"][\"relay\"][\"router\"][0], {\"use\": \"direct\", \"pending\": False}) and has(d[\"config\"][\"relay\"][\"local\"][0], {\"team\": \"'"$RTM"'\", \"use\": \"SG-CF\"}) and \"pending\" not in d[\"config\"][\"relay\"][\"local\"][0] and len(d[\"config\"][\"relay\"][\"local\"][0][\"relays\"][1][\"ips\"]) == 5"'
+if command -v swiftc >/dev/null 2>&1 && [ -f "$D/../macos/test.sh" ]; then
+	ok "App 的契约测试：Swift 模型解码真实的 cca relay --json、cca relay test --json（路由器、内置代理两边）和带着 config.relay 的 _gui state（macos/test.sh）" 'bash "$D/../macos/test.sh" "$GF5" > "$T/contract5.log" 2>&1'
+fi
+# 还原：内核停掉、退出这个 Team，配置、账号表、路由器还原
+core_stop; rm -rf "$GA" "$CN" "$T/cf" "$CD/delay" "$H/.cca/teams"
+[ ! -d "$T/teams.relay" ] || mv "$T/teams.relay" "$H/.cca/teams"
+rm -rf "$R"; mv "$T/router.relay" "$R"
+cp "$T/config.relay" "$H/.cca/config.json"; cp "$T/accounts.relay" "$H/.cca/accounts.json"
+
+fi
 if sect 11b4u; then
 # 11b4u. 本机 UDP 走节点（cca local udp，只在 macOS 上、只给内置代理）：root 那边换进沙箱（HOME 换过时 udp_paths 在 $H/udp-root），假的
 #        osascript 用当前用户跑管理员脚本（$T/osa_cancel：在授权框里点了取消），假的 launchctl 照 PathState 起停 cca-udp（$T/launchd），

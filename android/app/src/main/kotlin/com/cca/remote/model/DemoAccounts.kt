@@ -73,6 +73,7 @@ object DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
+            doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
         } else {
@@ -95,6 +96,7 @@ object DemoAccounts {
                 mapOf("code" to "usage_failed", "tool" to "codex"),
             )
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
+            doc["relay"] = tweaks.relayDoc(pid, now)
         }
         val j = jsonObject(Json.parse(Json.encode(doc))) ?: return null
         return HostStatus.fromJson(j, age = 175.0, received = now)
@@ -679,12 +681,19 @@ object DemoAccounts {
 /** 演示里请电脑新备份的一份浏览器资料（DemoTweaks.browserBackups；iPhone 的 DemoBrowserBackup）：什么时候、多大（字节）、为什么备份的（null 是手动的） */
 data class DemoBrowserBackup(val at: Double, val size: Long, val auto: String? = null)
 
+/** 演示里一个中转的优选 IP（DemoTweaks.relayIPs）：几个、什么时候定的、是不是测速挑的 */
+data class DemoRelayIPs(val count: Int, val at: Double?, val tested: Boolean)
+
+/** 示例 Team 定的一个中转（代号是演示的） */
+data class DemoRelayHop(val id: String, val name: String, val cf: Boolean)
+
 /**
  * 演示里远程管理改过的（iPhone 的 DemoTweaks）：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 →
  * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、普通屏幕、局域网直连、状态栏里的本次金额的开关（电脑 → 开没开）、
  * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）、Team 不再分配的账号定了的（账号的编号 → 从列表里拿掉了没有：
  * 删了、移出了的拿掉，保留的不再问）、请电脑检测模型的时候（账号的编号 → 什么时候请的：和真的 cca 一样一台电脑上一次只检测一个账号，
- * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）、请电脑备份的浏览器资料
+ * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）、请电脑备份的浏览器资料、代理中转（用哪个、
+ * 优选 IP、路由器上有没写进去的）
  */
 class DemoTweaks {
     val names = HashMap<String, String>()
@@ -708,6 +717,43 @@ class DemoTweaks {
 
     /** 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份 */
     val browserBackups = HashMap<String, MutableList<DemoBrowserBackup>>()
+
+    /**
+     * 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、改过的优选 IP（电脑|哪一边|中转的代号 → 几个、什么时候、是不是测速挑的）、
+     * 路由器上有没写进去的（电脑）
+     */
+    val relayUse = HashMap<String, String>()
+    val relayIPs = HashMap<String, DemoRelayIPs>()
+    val relayWait = HashSet<String>()
+
+    /**
+     * 那台电脑上示例 Team 的代理中转（宿主的 relay，status.rs 的 relay_of）：工作室的 Mac mini 在家走路由器（经 SG-CF，5 个测出来的优选 IP），
+     * MacBook Air 走内置代理（网络直连）；演示里换过、测过速、自己填过的照改过的
+     */
+    fun relayDoc(pid: String, now: Double): List<Map<String, Any?>> {
+        val router = pid.startsWith("a1")
+        val w = if (router) "router" else "local"
+        val key = pid + "|" + w
+        val hops = relayHops.map { h ->
+            val one = linkedMapOf<String, Any?>("id" to h.id, "name" to h.name)
+            if (h.cf) {
+                one["cf"] = true
+                val ips = relayIPs[key + "|" + h.id] ?: if (router) DemoRelayIPs(5, now - 3 * 86400 - 3600, true) else DemoRelayIPs(0, null, false)
+                if (ips.count > 0) {
+                    one["ips"] = ips.count
+                    one["at"] = ips.at?.let { roundAway(it) }
+                    one["test"] = ips.tested
+                }
+            }
+            one
+        }
+        val doc = linkedMapOf<String, Any?>(
+            "w" to w, "use" to (relayUse[key] ?: if (router) "9e6c92" else "direct"), "relays" to hops,
+            "nodes" to (if (router) listOf("US-A", "US-B", "US-C") else listOf("US-A", "US-B")), "count" to (if (router) 4 else 2),
+        )
+        if (pid in relayWait) doc["wait"] = true
+        return listOf(doc)
+    }
 
     /** 那台电脑上模型检测的阈值（宿主的 fp_threshold，同 cca 的 config.fingerprint_threshold），演示里改过的照改过的 */
     fun thresholdDoc(pid: String): Map<String, Any?> =
@@ -837,6 +883,9 @@ class DemoTweaks {
 
         /** 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样） */
         val limitDefaults = mapOf("max" to 10, "gap" to 3, "acct" to 3, "burst" to 4, "global" to 12)
+
+        /** 示例 Team 定的两个中转（代号是演示的） */
+        val relayHops = listOf(DemoRelayHop("2890d7", "HK-A", false), DemoRelayHop("9e6c92", "SG-CF", true))
 
         /** 照阈值重新下结论（和真的 cca 一样：改了阈值已有的结果也照新的说）：比例到了阈值的正常，不到的疑似降智 */
         fun rejudge(fp: Map<String, Any?>, threshold: Int): Map<String, Any?> {

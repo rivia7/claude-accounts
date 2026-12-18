@@ -132,7 +132,13 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "inline": s.inlineOn ?? NSNull(), "lan": s.lanOn ?? NSNull(),
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold),
-            "session_limits": limitsJSON(s.sessionLimits), "swarm": s.swarm]
+            "session_limits": limitsJSON(s.sessionLimits), "relay": s.relays.map(relayJSON), "swarm": s.swarm]
+}
+
+/// 那台电脑上一边的代理中转：解开、清理以后的样子（中转是 [代号, 名字, 走不走 Cloudflare, 几个优选 IP, 什么时候定的, 是不是测速挑的]）
+func relayJSON(_ r: HostRelay) -> [String: Any] {
+    ["w": r.place.rawValue, "use": r.use, "relays": r.hops.map { [$0.id, $0.name, $0.cf, $0.ips, $0.at ?? NSNull(), $0.tested] as [Any] },
+     "nodes": r.nodes, "count": r.count, "wait": r.waiting]
 }
 
 /// 账号上次模型检测的结论：读成模型以后的样子（每个系列是 [系列, 叫法, 结论, 照着说的结论, 有效, 问了, 像什么, 把握, 最像的, 只供参考, 说明,
@@ -449,7 +455,8 @@ case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
     //   fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
-    //   browser_restore 编号 备份的编号 [--granted]
+    //   browser_restore 编号 备份的编号 [--granted] | relay router|local 代号|direct | relay_speed router|local 代号 |
+    //   relay_ip router|local 代号 [IP…] | relay_test router|local
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
@@ -481,10 +488,14 @@ case "manage":
     case "session_limit": op = rest.count >= 2 ? Int(rest[1]).map { .sessionLimit(key: rest[0], value: $0) } : nil
     case "browser_backup": op = rest.first.map { .browserBackup(account: $0) }
     case "browser_restore": op = rest.count >= 2 ? .browserRestore(account: rest[0], backup: rest[1], granted: rest.contains("--granted")) : nil
+    case "relay": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relayUse(place: $0, relay: rest[1]) } : nil
+    case "relay_speed": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relaySpeed(place: $0, relay: rest[1]) } : nil
+    case "relay_ip": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relayIPs(place: $0, relay: rest[1], ips: Array(rest[2...])) } : nil
+    case "relay_test": op = rest.first.flatMap { HostRelay.Place(rawValue: $0) }.map { .relayTest(place: $0) }
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore|relay|relay_speed|relay_ip|relay_test …")
         exit(64)
     }
     Task {

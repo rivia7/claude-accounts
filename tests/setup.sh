@@ -169,6 +169,7 @@ cat > "$T/rbin/curl" <<'S'
 #!/bin/bash
 # 假的 mihomo 控制接口：PUT /configs（重载）、GET/PUT /proxies/<组>（读/切换选中节点），选中状态存在 router/sel/<组>。
 # 和真的一样要密钥（运行配置里的 secret，也是 uci 的 dashboard_password）：密钥不对回 401
+case "$*" in "-q --parallel "*|"-q -K -") CF_AT=router exec "$CCA_T/cfcurl" "$@" ;; esac   # cca relay speedtest 的测速脚本
 method=GET; data=""; url=""; out=""; prev=""; auth=""
 for a in "$@"; do
 	case "$prev" in -X) method="$a" ;; --data) data="$a" ;; -o) out="$a" ;; -H) case "$a" in "Authorization: Bearer "*) auth="${a#Authorization: Bearer }" ;; esac ;; esac
@@ -181,7 +182,7 @@ case "$url" in
 			[ -n "$out" ] && printf '{"message":"Unauthorized"}' > "$out"; printf 401; exit 0
 		fi ;;
 esac
-RCF="$CCA_T/router/etc/openclash/custom.yaml"; SELD="$CCA_T/router/sel"; mkdir -p "$SELD"
+RCF="$CCA_T/router/etc/openclash/custom.yaml"; SELD="$CCA_T/router/sel"; mkdir -p "$SELD" "$CCA_T/router/members"
 # 在跑的是 ShellCrash 的内核时：运行配置在 /tmp/ShellCrash；和真的 mihomo 一样只肯重载主目录（-d /etc/ShellCrash）里的文件
 SCK=""; [ "$(cat "$CCA_T/router/core" 2>/dev/null)" = CrashCore ] && { SCK=1; RCF="$CCA_T/router/tmp/ShellCrash/config.yaml"; }
 CORE="$CCA_T/router/core.yaml"   # 内核加载的那份配置（运行配置文件被删了，内核里的组照样在）
@@ -200,13 +201,26 @@ case "$url" in
       c = YAML.load_file(ARGV[0]) || {}
       File.write(ARGV[1], ([c["port"], c["socks-port"], c["redir-port"], c["mixed-port"], c["tproxy-port"], 9090] + (c["listeners"] || []).map { |l| l["port"] }).compact.map { |p| "#{p}\n" }.join)
       Dir.glob(File.join(ARGV[2], "CCA-*")).each { |f| File.delete(f) }
-      (c["proxy-groups"] || []).each { |g| File.write(File.join(ARGV[2], g["name"]), g["proxies"][0]) if g["name"].to_s.start_with?("CCA-") }' "$path" "$CCA_T/router/listening" "$SELD"
+      all = (c["proxies"] || []) + (c["proxy-groups"] || [])
+      File.write(File.join(ARGV[3], "known"), (all.map { |x| x["name"] } + %w[DIRECT REJECT]).map { |n| "#{n}\n" }.join)
+      (c["proxy-groups"] || []).each do |g|
+        next unless g["name"].to_s.start_with?("CCA-")
+        File.write(File.join(ARGV[2], g["name"]), g["proxies"][0])
+        File.write(File.join(ARGV[3], "members", g["name"]), g["proxies"].map { |m| "\"#{m}\"" }.join(","))
+      end' "$path" "$CCA_T/router/listening" "$SELD" "$CCA_T/router"
     if [ -n "${CCA_FAKE_RESTART:-}" ]; then echo "RESTART" >> "$CCA_T/router.log"; emit 204 ""; exit 0; fi
     # reload_conflict_once：模拟真实路由器上旧入站占着 7901——第一次重载时 7901 绑定失败，再重载才绑上
     if [ -f "$CCA_T/router/reload_conflict_once" ]; then rm -f "$CCA_T/router/reload_conflict_once"; grep -vx 7901 "$CCA_T/router/listening" > "$CCA_T/router/l.tmp"; mv "$CCA_T/router/l.tmp" "$CCA_T/router/listening"; echo "RELOAD conflict-7901" >> "$CCA_T/router.log"; emit 204 ""; exit 0; fi
     if [ -f "$CCA_T/router/reload_drop" ]; then echo "RELOAD dropped-but-applied" >> "$CCA_T/router.log"; printf 000; exit 28; fi
     echo "RELOAD" >> "$CCA_T/router.log"
     emit 204 "" ;;
+  */proxies/*/delay\?*)   # 测延迟（cca relay test）：router/delay/<名字> 里写着几毫秒（- 是不通），没写是 120；内核加载的配置里没有它是 404
+    g="${url##*/proxies/}"; g="${g%%/delay*}"
+    grep -qxF "$g" "$CCA_T/router/known" 2>/dev/null || { emit 404 '{"message":"resource not found"}'; exit 0; }
+    echo "DELAY $g" >> "$CCA_T/router.log"
+    d=$(cat "$CCA_T/router/delay/$g" 2>/dev/null || echo 120)
+    if [ "$d" = - ]; then d='{"message":"Timeout"}'; else d="{\"delay\":$d}"; fi
+    if [ -n "$out" ]; then emit 200 "$d"; else printf '%s' "$d"; fi ;;   # 没写 -o：像真的 curl 那样打到 stdout
   */proxies/*)
     g="${url##*/proxies/}"; f="$SELD/$g"
     [ -f "$f" ] || { emit 404 '{"message":"resource not found"}'; exit 0; }
@@ -219,7 +233,7 @@ case "$url" in
         printf '%s' "$name" > "$f"; echo "SELECT $g $name" >> "$CCA_T/router.log"; emit 204 ""
       else emit 400 '{"message":"Selector update error: proxy not exist"}'; fi
     else
-      emit 200 "{\"name\":\"$g\",\"type\":\"Selector\",\"now\":\"$(cat "$f")\"}"
+      emit 200 "{\"all\":[$(cat "$CCA_T/router/members/$g" 2>/dev/null)],\"name\":\"$g\",\"type\":\"Selector\",\"now\":\"$(cat "$f")\"}"
     fi ;;
   *) exec /usr/bin/curl "$@" ;;
 esac
@@ -344,6 +358,7 @@ printf 'nameserver 192.0.2.53\n' > "$T/resolv.conf"
 # claude.ai trace：出口 IP = 203.0.113.(端口-7900)，7903 故意与 7901 同出口；iprisk：默认干净，可按 IP 放 risk/<ip>.json 覆盖
 cat > "$T/bin/curl" <<'S'
 #!/bin/bash
+case "$*" in "-q --parallel "*|"-q -K -") CF_AT=local exec "$CCA_T/cfcurl" "$@" ;; esac   # cca relay speedtest 的测速脚本
 proxy=""; prev=""; url=""; out=""; sock=""; method=GET; data=""; cfg=""
 for a in "$@"; do
 	case "$prev" in -x) proxy="$a" ;; -o) out="$a" ;; --unix-socket) sock="$a" ;; -X) method="$a" ;; --data|--data-binary) data="$a" ;; -K|--config) cfg="$a" ;; esac
@@ -365,10 +380,16 @@ if [ -n "$sock" ]; then
 				case "$p" in "$(cat "$CD/home")"/*) ;; *) reply 400 '{"message":"path is not subpath of home directory"}'; exit 0 ;; esac
 				if err=$("$CCA_T/cca-test" core-load "$p" 2>&1); then echo RELOAD >> "$CD/core.log"; reply 204 ""
 				else echo "RELOAD failed: $err" >> "$CD/core.log"; reply 400 "{\"message\":\"$err\"}"; fi ;;
+			"GET /proxies/"*/delay\?*)   # 测延迟：core/delay/<名字> 里写着几毫秒（- 是不通），没写是 120；配置里没有它是 404
+				g="${path#/proxies/}"; g="${g%%/delay*}"
+				grep -qxF "$g" "$CD/known" 2>/dev/null || { reply 404 '{"message":"resource not found"}'; exit 0; }
+				echo "DELAY $g" >> "$CD/core.log"
+				d=$(cat "$CD/delay/$g" 2>/dev/null || echo 120)
+				if [ "$d" = - ]; then reply 504 '{"message":"Timeout"}'; else reply 200 "{\"delay\":$d}"; fi ;;
 			"GET /proxies/"*)
 				g="${path#/proxies/}"
 				[ -f "$CD/groups/$g" ] || { reply 404 '{"message":"resource not found"}'; exit 0; }
-				reply 200 "{\"name\":\"$g\",\"type\":\"Selector\",\"now\":\"$(cat "$CD/sel/$g")\"}" ;;
+				reply 200 "{\"all\":[$(sed 's/.*/"&"/' "$CD/groups/$g" | paste -sd, -)],\"name\":\"$g\",\"type\":\"Selector\",\"now\":\"$(cat "$CD/sel/$g")\"}" ;;
 			"PUT /proxies/"*)
 				g="${path#/proxies/}"; name=$(printf '%s' "$data" | sed -n 's/^{"name":"\(.*\)"}$/\1/p')
 				if [ -f "$CD/groups/$g" ] && grep -qx "$name" "$CD/groups/$g"; then
@@ -1116,6 +1137,43 @@ echo '{"tokens":{"id_token":"master"}}' > "$X/auth.json"; echo master-install > 
 echo '{}' > "$X/.codex-global-state.json"
 # 假的 STUN 服务器（cca-test stun 沙箱，只在 127.0.0.1 上，泄露检测那一节才开）：回答 Binding 请求，说对方的公网 IP 是 $T/stun_ip
 # 里写的（IPv4），端口写进 $T/stun.port；每次回答记在 $T/stun.log。
+# Cloudflare 优选 IP 的测速（cca relay speedtest，cca 的 cf_speed_sh）用的假 curl：要连的都写在 stdin 的配置里（-K -），两边（Mac、路由器）的假
+# curl 都转到这里，CF_AT 是哪一边。最后一段小于 100 的地址连得上，越小越近，下载越快（每秒 100 减它 MB）；机房 Mac 上是 HKG、路由器上是 NRT。
+# $CCA_T/cf/ 下的文件改它的样子：rewritten（连接都被接管，写文档用的地址也连得上）、none（都连不上）、notcf（域名没走 Cloudflare：响应头里
+# 没有 CF-RAY）、noca（核实不了证书）、old（7.66 以前的 curl，不认 --parallel）。cf.log 记：哪一边 哪一步 几个地址（下载那一步是地址）
+cat > "$T/cfcurl" <<'S'
+#!/bin/bash
+CF="$CCA_T/cf"
+case "$*" in *--parallel*) [ ! -f "$CF/old" ] || exit 2 ;; esac
+case "$*" in *--version*) echo "curl 8.7.1 (fake)"; exit 0 ;; esac
+c=$(cat)
+say() { echo "CF ${CF_AT:-?} $*" >> "$CCA_T/cf.log"; }
+case "$c" in
+*//192.0.2.1:*)   # 网络会不会把连接转到别处
+	say probe
+	if [ -f "$CF/rewritten" ]; then printf 0.004321; else printf 0.000000; exit 28; fi ;;
+*/cdn-cgi/trace*)   # 经这些地址连中转的域名
+	[ ! -f "$CF/noca" ] || exit 60
+	say "tls $(printf '%s\n' "$c" | grep -c '^connect-to') $(printf '%s\n' "$c" | sed -n 's/^url = "\([a-z]*:\/\/[^\/]*\).*/\1/p' | sort -u)"
+	colo=HKG; [ "${CF_AT:-}" != router ] || colo=NRT
+	printf '%s\n' "$c" | awk -v not="$([ ! -f "$CF/notcf" ] || echo 1)" -v colo="$colo" '
+		/^connect-to = / { split($0, a, ":"); ip = a[3]; split(ip, o, ".") }
+		/^dump-header = / {
+			f = $0; sub(/^[^"]*"/, "", f); sub(/"$/, "", f)
+			printf "HTTP/2 200\r\nserver: %s\r\n%s\r\n", (not ? "nginx" : "cloudflare"), (not ? "" : "cf-ray: 8f00aa11bb22cc33-" colo "\r\n") > f
+			close(f)
+		}
+		/^write-out = / { printf "%s %.6f %.6f\n", ip, (o[4] + 1) / 1000, (o[4] + 1) / 500 }' ;;
+*speed.cloudflare.com/__down*)
+	ip=$(printf '%s\n' "$c" | sed -n 's/^connect-to = "speed.cloudflare.com:443:\([0-9.]*\):443"$/\1/p')
+	say "down $ip"
+	printf '200 %d' $(((100 - ${ip##*.}) * 1000000)) ;;
+*)   # 一：哪些地址连得上
+	say "tcp $(printf '%s\n' "$c" | grep -c '^url')"
+	[ ! -f "$CF/none" ] || exit 28
+	printf '%s\n' "$c" | awk '/^url = / { u = $0; sub(/^[^"]*"/, "", u); sub(/"$/, "", u); split(u, a, "/"); sub(/:.*/, "", a[3]); split(a[3], o, "."); printf "%.6f %s\n", (o[4] < 100 ? (o[4] + 1) / 1000 : 0), u }' ;;
+esac
+S
 cat > "$T/edit.sh" <<'S'
 #!/bin/bash
 # 假的编辑器（cca edit 用）：按环境变量 CCA_TEST_EDIT 里的一句语句改账号表（表在变量 j 里；语句交给 cca-test 的求值器），写回去时缩进 2 格、中文原样
@@ -1180,5 +1238,5 @@ mkdir -p "$HOME/.local/bin" && ln -sf "$T/$n.off" "$HOME/.local/bin/$n" || exit 
 echo "INSTALL-DONE $n via=$via" >> "$T/install.log"
 echo "Installation complete (fake $n)"
 S
-chmod +x "$T"/bin/* "$T"/rbin/* "$T/edit.sh"
+chmod +x "$T"/bin/* "$T"/rbin/* "$T/edit.sh" "$T/cfcurl"
 echo "sandbox ready: $T"

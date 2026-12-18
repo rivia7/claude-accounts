@@ -948,6 +948,11 @@ data class HostStatus(
      */
     val sessionLimits: HostSessionLimits? = null,
     /**
+     * 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.kt）；Team 没定中转、
+     * 旧版的宿主不给是空的
+     */
+    val relays: List<HostRelay> = emptyList(),
+    /**
      * 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.kt）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放
      * 「判别器…」）
      */
@@ -1001,6 +1006,7 @@ data class HostStatus(
                 costReview = HostCostReview.fromJson(j["cost_review"]),
                 fpThreshold = HostFpThreshold.fromJson(j["fp_threshold"]),
                 sessionLimits = HostSessionLimits.fromJson(j["session_limits"]),
+                relays = HostRelay.list(j["relay"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,

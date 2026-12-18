@@ -230,6 +230,8 @@ final class AppModel {
     private(set) var renamingSessions: Set<String> = []
     /// 正在请哪几台电脑做什么（远程管理，配对的 pid → 那一样）：一台一次一样（电脑上也是一次只做一样）
     private(set) var managingOps: [String: ManageOp] = [:]
+    /// 代理中转「测延迟」的结果（配对的 pid|哪一边 → 电脑上的 cca 说的那句，见 noteRelay）
+    private var relayTested: [String: String] = [:]
     /// 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）：弹出来问（RootView）
     var manageAsk: ManageAsk?
     /// 一起恢复默认别名之前问优先用哪个 Team 的（RootView）
@@ -377,6 +379,7 @@ final class AppModel {
         endingSessions = []
         renamingSessions = []
         managingOps = [:]
+        relayTested = [:]
         manageAsk = nil
         aliasResetAsk = nil
         reorderFor = nil
@@ -811,9 +814,11 @@ final class AppModel {
             managingOps[peer.pid] = nil
             switch r {
             case .done(let text):
+                noteRelay(op, on: peer, text: text)
                 showToast(Texts.manageDone(op, machine: peer.name, account: account, teamAlias: teamAlias, text: text), .success)
                 followUp(after: [2, 8])
             case .pending:
+                noteRelay(op, on: peer, text: "")
                 showToast(Texts.managePending(op, machine: peer.name), .info)
                 // 模型检测要几分钟：记下请了（账号页那一节说「电脑正在检测」，等到新的结论为止），过几分钟多查几次
                 if case .fingerprint(let a) = op {
@@ -843,7 +848,7 @@ final class AppModel {
                 }
             case .refused(let code, let text):
                 // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
-                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none"].contains(code) { refresh() }
+                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "relay_gone"].contains(code) { refresh() }
                 showToast(Texts.manageFailure(op, code: code, text: text), .warning)
             case .failed(let f):
                 if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -889,10 +894,23 @@ final class AppModel {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
              .browserRestore(let a, _, _): id = a
-        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .swarmBoard, .swarmRoute: id = nil
+        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .relayUse, .relaySpeed, .relayIPs,
+             .relayTest, .swarmBoard, .swarmRoute: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }
+
+    /// 代理中转的几样做完了：测出来的延迟记下（「代理中转」那一块照着写）；换了中转、优选 IP 的，以前测的不算数了
+    private func noteRelay(_ op: ManageOp, on p: Peer, text: String) {
+        switch op {
+        case .relayTest(let w): relayTested[p.pid + "|" + w.rawValue] = Texts.nonEmpty(text)
+        case .relayUse(let w, _), .relaySpeed(let w, _), .relayIPs(let w, _, _): relayTested[p.pid + "|" + w.rawValue] = nil
+        default: break
+        }
+    }
+
+    /// 那台电脑那一边「测延迟」测出来的几行（没测过、之后换过的是空的）
+    func relayDelays(_ p: Peer, _ place: HostRelay.Place) -> [String] { Texts.relayDelays(relayTested[p.pid + "|" + place.rawValue] ?? "") }
 
     /// 隔几秒多查几次列表（delays：从现在算起的秒数）
     private func followUp(after delays: [Double]) {

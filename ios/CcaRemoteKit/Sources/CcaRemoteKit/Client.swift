@@ -435,10 +435,11 @@ public final class RemoteClient: @unchecked Sendable {
     }
 
     /// 请那台机器做一样（远程管理，Manage.swift）：进它的启动器（launcher：启动器的编号；票据、开场白、握手都和接入会话一样），
-    /// 头一帧说做哪一样（MANAGE），等它回话（MANAGED），从要票据算起最多 30 秒（那台机器等命令最多 15 秒，再久先回 pending）
+    /// 头一帧说做哪一样（MANAGE），等它回话（MANAGED），从要票据算起最多 30 秒（那台机器等命令最多 15 秒，再久先回 pending；
+    /// 代理中转的测速、测延迟是 90 秒：ManageWait）
     public func manage(_ peer: Peer, launcher: String, op: ManageOp) async -> ManageResult {
         guard let ask = op.frame else { return .failed(RemoteFailure("bad_ask")) }
-        return await awaitReply(timeout: ManageWait.timeout, read: ManageResult.parse) { events in
+        return await awaitReply(timeout: ManageWait.timeout(op), read: ManageResult.parse) { events in
             try await self.link(peer, sid: launcher, cols: 80, rows: 24, readOnly: false, first: ask,
                                 queue: DispatchQueue(label: "cca.remote.manage"), events: events)
         }
@@ -452,7 +453,7 @@ public final class RemoteClient: @unchecked Sendable {
         default: return .failed(RemoteFailure("bad_ask"))
         }
         guard let ask = op.frame else { return .failed(RemoteFailure("bad_ask")) }
-        return await awaitReply(timeout: ManageWait.timeout, read: SwarmReply.parse) { events in
+        return await awaitReply(timeout: ManageWait.timeout(op), read: SwarmReply.parse) { events in
             try await self.link(peer, sid: launcher, cols: 80, rows: 24, readOnly: false, first: ask,
                                 queue: DispatchQueue(label: "cca.remote.swarm"), events: events)
         }

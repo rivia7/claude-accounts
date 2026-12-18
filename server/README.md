@@ -371,7 +371,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     换一个账号当领队，或者到那台机器上改模板）、`bad`（请求不对，缺了哪一项也是）
   - 起来的是一个普通的会话：手机接着 `relay_attach` 新的编号（刚起的可能还没登记上：头 45 秒里服务器说 `no_session` 时隔 1.5 秒再问）
 - **远程管理**（3.8.0 起，docs/dev/launch.md「远程管理」）：允许远程管理的手机收到的说明里多一项 `"m":true`；只让远程管理、没让远程启动的，那一份的
-  `t`、`accounts` 是空的，多一项 `"launch":false`（不认它的旧手机看到的是一个没有模板的启动器）。手机照「起一个」那样接进来，头一帧发 MANAGE（不发 LAUNCH），等 MANAGED（30 秒），
+  `t`、`accounts` 是空的，多一项 `"launch":false`（不认它的旧手机看到的是一个没有模板的启动器）。手机照「起一个」那样接进来，头一帧发 MANAGE（不发 LAUNCH），等 MANAGED（30 秒；`relay_speed`、`relay_test` 是 90 秒），
   启动器回完就断开；同一台手机两次接进来不到 3 秒照样是 `rate`，一分钟起成几个会话不管它：
   - MANAGE `0x0a`（手机 → 启动器）：`{"v":1,"op":…}`，最长 4096 字节，各样只带它要的：`usage`（马上查一次用量；`k` 工具、`a` 账号都可以没有：没有时查这台手机看得到的
     官方账号）、`cost`（马上统计折合金额）、`remote`（`on`：打开、关掉远程会话）、`inline`、`lan`（4.0.2 起，`on`：终端里启动的会话也用普通屏幕、局域网直连的开关，`cca remote inline|lan on|off`；旧版 cca 回 `bad`）、`cost_line`（`on`：打开、关掉 cca 启动的会话显示的本次金额、上下文和额度，`cca cost line on|off`；
@@ -392,20 +392,24 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `fp_threshold`（3.9.20 起，`k`：工具，`p`：1～99 的整数：模型检测的阈值，`cca [codex|agy] fingerprint threshold 百分比`，docs/dev/fingerprint.md「阈值」；手机只在「账号的状态」里有 `fp_threshold` 时给，旧版 cca 不认、回 `bad`）、
     `session_limit`（4.0.22 起，`i`：项（`max`、`gap`、`acct`、`burst`、`global`），`x`：0 起的整数，0 是不限：官方账号的会话限制，`cca session-limits 项 数`，
     docs/dev/usage.md「命令行会话登记」；超出那一项能设的范围、不认识的项是 `bad`；手机只在「账号的状态」里有 `session_limits` 时给，旧版 cca 不认、回 `bad`）、
+    `relay`、`relay_speed`、`relay_ip`、`relay_test`（新加的，这个配对所在的 Team 的代理中转，docs/dev/relay.md；`w`：哪一边，`router` 是路由器上的、`local` 是内置代理的；`n`：哪个中转，「账号的状态」里 `relay` 那一边的一个 `id`，
+    6 个小写十六进制字符）：`relay`（`n` 还可以是 `direct`：网络直连）换着用，`cca relay use`；`relay_speed`（只有走 Cloudflare 的）在那台机器上测速、挑优选 IP，`cca relay speedtest`；`relay_ip`（只有走 Cloudflare 的，
+    `ips`：0～10 个 IP 地址，空的是不用优选 IP）`cca relay ip`；`relay_test`（不带 `n`）测每个中转和经它连的节点的延迟，`cca relay test`，结果在 `text` 里。要重载路由器才生效的照样记下、回做完了，`text` 说要在电脑上同步
+    （路由器不在手机上重载）；没有这个中转了是 `relay_gone`；手机只在「账号的状态」里有 `relay` 时给，旧版 cca 不认、回 `bad`）、
     `swarm_board`（新加的，只读：多账号协作的看板，`cca swarm board`，docs/dev/swarm.md「共享看板和判别器」；`w`：协作的编号（会话说明里领队的 `swarm.id`），`f`：只要这个编号以后的（可以没有），
     `e`：只要这一条的全文（可以没有）；领队的账号要是这个配对看得到的，不然 `no_swarm`；启动器自己答、不起 cca）、`swarm_route`（新加的：判别器的偏好表，`cca swarm route --show|--set|--reset`；
     什么都不带是看，`c`：一类（`code`、`review`、`text`、`research`、`vision`、`reason`）加 `ms`：这一类先后列的 `工具:模型`（0～8 个，空的是不排先后）是改，`r`：`true` 是回到 cca 默认的；
     启动器自己答，回改完的那一份）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
-  - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完：
+  - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完，`relay_speed`、`relay_test` 是 75 秒：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、
     别的同意项）。恢复账号浏览器的资料（`browser_restore`）一样：`"item":"browser_restore"`，同意了带 `"g":"browser_restore"` 再发一次（范围是这个账号的目录名和那一份备份的编号）。删除 Team 不再分配的账号（`team_rm`）一样：`"item":"dropped_delete"`，同意了带 `"g":"dropped_delete"` 再发一次（范围是这个账号的目录名）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
     手机上同意了带着 `"s"` 再发一次；单子变了（账号刚改过）还是对不上，回 `changed`。做完了的那一份可能另有 `"text"`（cca 做完说的那句：一起恢复默认别名（3.8.6 起）是改了几个、本来就是的几个、
-    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；别的不给）。
+    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；`relay`、`relay_speed`、`relay_ip` 是之后怎么连，`relay_test` 是测出来的延迟；别的不给）。
     `swarm_board` 做完的那一份另有 `"board":{"latest":最新的编号,"more":没给的条数,"entries":[…]}`（最新的最多 60 条，每条的字段同 macos/PROTOCOL.md 9.6 的 `swarm board --json`），
     带 `e` 的是 `"entry":{…,"full_text":全文}`；`swarm_route` 的另有 `"route":{…}`（同 9.6 的 `swarm route --show --json`）。`code`：`denied`（这台手机现在不能管理）、`rate`、`running`（那台机器上正在做另一样）、`no_account`（没有这个账号了；查用量时一个能查的都没有也是）、
     `changed`（排序时手机说的不是现在这几个：刷新再排；一起恢复默认别名时手机看到的过时了、同意的那张单子不是现在这张：刷新再选）、`unsupported`（这个账号查不了用量、
-    重置不了额度）、`alias_no_team`（恢复默认别名时说的那个 Team 现在没给这个账号别名、一起恢复时手机看得到的账号里没有 Team 给了别名的：刷新再选）、`host_consent`（要在那台机器上同意）、`spawn`、`bad`、`failed`、
+    重置不了额度）、`alias_no_team`（恢复默认别名时说的那个 Team 现在没给这个账号别名、一起恢复时手机看得到的账号里没有 Team 给了别名的：刷新再选）、`relay_gone`（没有这个中转了：刷新再选）、`host_consent`（要在那台机器上同意）、`spawn`、`bad`、`failed`、
     `no_swarm`（没有这次协作了，或者这台手机看不到它的领队）、`no_entry`（看板上没有这一条）、`bad_route`（偏好表里写的模型那台电脑上的 cca 认不出），
     还有 cca 自己的原因码（小写字母和下划线，最多 32 个：`alias_locked`、`alias_invalid` 这样的）。`text`、`title`、`question`、`detail` 里的邮箱只留 @ 前面那一截，网址、IP 地址、
     带端口的地址、端口号换成「…」

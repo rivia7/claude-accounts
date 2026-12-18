@@ -141,6 +141,9 @@ struct StateConfig: Decodable, Sendable, Equatable {
     /// 官方账号的会话限制：每一项现在的、默认的、能选的（`cca session-limits`，PROTOCOL 2.2 的 `config.session_limits`，cca 4.0.22 起）；
     /// 旧版 cca 没有这个字段：nil，设置里不给这一节
     var sessionLimits: SessionLimitsSetting?
+    /// 代理中转（`cca relay`，PROTOCOL 2.2 的 `config.relay`）：账号的节点先连到哪个中转，路由器上的、内置代理的各一份；没有 Team 定中转、旧版 cca
+    /// 没有这个字段：nil，分流页不放这一节
+    var relay: RelayConfig?
     /// 私有版从私有仓库更新用的 GitHub 令牌（PROTOCOL 2.2 的 `config.private_token`，cca 3.8.13 起）：只有记下的，令牌本身不在 state 里；
     /// 旧版 cca 没有这个字段：nil（当作没存、不提示）
     var privateToken: PrivateToken?
@@ -163,7 +166,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case fingerprintThreshold = "fingerprint_threshold"
         case sessionLimits = "session_limits"
         case privateToken = "private_token"
-        case update, hubs, teams, onboarded
+        case relay, update, hubs, teams, onboarded
     }
 
     init(from decoder: Decoder) throws {
@@ -178,6 +181,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         costReview = c.lossy(CostReviewSetting.self, .costReview)
         fingerprintThreshold = c.lossy(FingerprintThresholdSetting.self, .fingerprintThreshold)
         sessionLimits = c.lossy(SessionLimitsSetting.self, .sessionLimits)
+        relay = c.lossy(RelayConfig.self, .relay)
         privateToken = c.lossy(PrivateToken.self, .privateToken)
         update = c.stringish(.update)
         hubs = (c.lossyArray(HubEntry.self, .hubs) ?? []).filter { $0.kind.isKnown }

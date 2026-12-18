@@ -1,6 +1,7 @@
 //! core-load 配置文件：假内核读配置（cca 生成的内置代理配置是 JSON 写的），原来的 $T/core_load。假 mihomo 起来、假控制接口重载时用。
 //! 组成员、dialer-proxy、入站指向的都要有，入站只能在 127.0.0.1 上；core/reject_text 里的文字出现在配置里就不收（模拟内核不认某个节点）。
-//! 收下的：listening、groups/、sel/（选组里第一个，像 store-selected: false），控制接口的 socket 记在 sock，配置留一份 last_config.json。
+//! 收下的：listening、groups/、sel/（选组里第一个，像 store-selected: false）、known（节点和组的名字），控制接口的 socket 记在 sock，配置留一份
+//! last_config.json。
 //! 状态目录是 FAKE_CORE_DIR（假 mihomo 起辅助安装、TUN、实测 Team 节点的临时内核时各给一个），没有就是 $CCA_T/core。不收时说一句、退出码 1
 
 use super::claude::arg;
@@ -28,6 +29,7 @@ pub fn run(a: &[String]) -> R<i32> {
         known.push(item(p, "name")?.clone());
     }
     known.extend([Value::from("REJECT"), Value::from("DIRECT")]);
+    let known_names: String = known.iter().map(|k| format!("{}\n", py_str(k))).collect();
     let has = |v: &Value| known.iter().any(|k| k == v);
     for p in &proxies {
         if let Some(d) = get(p, "dialer-proxy")?.filter(|v| truthy(v)) {
@@ -91,6 +93,7 @@ pub fn run(a: &[String]) -> R<i32> {
             None => return truncated(&join(&[&cd, "sel", name]), Fail("IndexError: list index out of range".into())),
         }
     }
+    write_text(&join(&[&cd, "known"]), &known_names)?; // 测延迟时认得哪些（假控制接口的 /proxies/<名字>/delay）
     let sock = get(&c, "external-controller-unix")?.cloned().unwrap_or_else(|| Value::from(""));
     match name_of(&sock) {
         Ok(s) => write_text(&join(&[&cd, "sock"]), s)?,

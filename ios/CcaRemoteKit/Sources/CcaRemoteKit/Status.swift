@@ -813,6 +813,9 @@ public struct HostStatus: Sendable, Equatable {
     /// 那台电脑上官方账号的会话限制（PROTOCOL 2.2 的 config.session_limits，cca 4.0.22 起）：远程管理的菜单里改它；旧版的宿主不给是 nil
     /// （不放这一项）
     public let sessionLimits: HostSessionLimits?
+    /// 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.swift）；Team 没定中转、
+    /// 旧版的宿主不给是空的
+    public let relays: [HostRelay]
     /// 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.swift）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放「判别器…」）
     public let swarm: Int
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
@@ -844,6 +847,7 @@ public struct HostStatus: Sendable, Equatable {
         costReview = HostCostReview(json: j["cost_review"])
         fpThreshold = HostFpThreshold(json: j["fp_threshold"])
         sessionLimits = HostSessionLimits(json: j["session_limits"])
+        relays = HostRelay.list(json: j["relay"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()

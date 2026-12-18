@@ -2,7 +2,7 @@
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
 // （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、
-// 备份和恢复账号浏览器的资料；
+// 备份和恢复账号浏览器的资料、代理中转（换、测速、填优选 IP、测延迟：Relay.swift）；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
@@ -54,6 +54,15 @@ public enum ManageOp: Equatable, Sendable {
     /// 用一份备份换掉账号浏览器现在的资料（cca browser restore 账号 编号）：backup 是账号的状态里 browser 的一份备份的 id；那台电脑先要同意
     /// （browser_restore，现在的会先自动备份一份）：granted 是手机上已经同意了它问的那几句（启动器自己算这个账号和这一份备份的范围）
     case browserRestore(account: String, backup: String, granted: Bool)
+    /// 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
+    /// 这几样只管这个配对所在的 Team 的；那台电脑的账号的状态里有 relay 时才有（旧版的宿主不给）。要重载路由器才生效的，那台电脑只记下，回话里说
+    case relayUse(place: HostRelay.Place, relay: String)
+    /// 测速（cca relay speedtest）：在那台电脑上（路由器那一边的在路由器上）从 Cloudflare 的地址里挑最快的几个给这个中转用，约半分钟
+    case relaySpeed(place: HostRelay.Place, relay: String)
+    /// 这个走 Cloudflare 的中转连哪些优选 IP（cca relay ip，换掉原来的）：先用前面的；空的是不用优选 IP，连它自己的域名
+    case relayIPs(place: HostRelay.Place, relay: String, ips: [String])
+    /// 测每个中转、经它连的节点的延迟（cca relay test）：结果是回话里的那句
+    case relayTest(place: HostRelay.Place)
     /// 多账号协作的看板（cca swarm board，只读；Board.swift）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
     /// （nil 是最新的那些），entry：只要这一条和它的全文。那台电脑的启动器自己答，回话经 RemoteClient.swarm 读
     case swarmBoard(swarm: String, since: Int?, entry: Int?)
@@ -179,6 +188,17 @@ public enum ManageOp: Equatable, Sendable {
             guard lowerHex(account, 16), AccountBrowser.stampOK(backup) else { return nil }
             s += "\"browser_restore\",\"a\":\"\(account)\",\"b\":\"\(backup)\""
             if granted { s += ",\"g\":\"browser_restore\"" }
+        case .relayUse(let place, let relay):
+            guard relay == HostRelay.direct || HostRelay.idOK(relay) else { return nil }
+            s += "\"relay\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\""
+        case .relaySpeed(let place, let relay):
+            guard HostRelay.idOK(relay) else { return nil }
+            s += "\"relay_speed\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\""
+        case .relayIPs(let place, let relay, let ips):
+            guard HostRelay.idOK(relay), ips.count <= HostRelay.ipsMax, ips.allSatisfy({ HostRelay.ipOK($0) }) else { return nil }
+            s += "\"relay_ip\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\",\"ips\":[" + ips.map { "\"\($0)\"" }.joined(separator: ",") + "]"
+        case .relayTest(let place):
+            s += "\"relay_test\",\"w\":\"\(place.rawValue)\""
         case .swarmBoard(let swarm, let since, let entry):
             guard lowerHex(swarm, 16) else { return nil }
             s += "\"swarm_board\",\"w\":\"\(swarm)\""
@@ -225,7 +245,7 @@ public enum DroppedChoice: Equatable, Sendable {
 /// 远程管理的结果（RemoteClient.manage）
 public enum ManageResult: Equatable, Sendable {
     /// 做完了（查用量的话，各个账号查没查成看账号的状态）；text：那台电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的；
-    /// 状态栏里的本次金额：打开、关掉了没有；清理过，别的是空的）
+    /// 状态栏里的本次金额：打开、关掉了没有；代理中转：之后怎么连、测出来的延迟；清理过，别的是空的）
     case done(text: String)
     /// 那台电脑开始做了，一时没做完：它照样做完，结果在账号的状态里
     case pending
@@ -233,7 +253,7 @@ public enum ManageResult: Equatable, Sendable {
     /// 账号浏览器现在的资料：browser_restore）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上同意再做一次（重置额度、删除、
     /// 恢复浏览器的资料是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
     case consent(item: String, title: String, question: String, detail: String, scope: String)
-    /// 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、host_consent、spawn、bad、failed，
+    /// 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、relay_gone、host_consent、spawn、bad、failed，
     /// 还有 cca 自己的，像 alias_locked；App 的 Texts.manageFailure 照它说）、那台电脑写的原因（清理过，可能是空的）
     case refused(code: String, text: String)
     /// 没等到回话（同 LaunchResult.failed；另有 timeout、cancelled、bad_ask）
@@ -257,6 +277,12 @@ public enum ManageResult: Equatable, Sendable {
 extension ManageResult: LauncherReply {}
 
 enum ManageWait {
-    /// 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到
-    static let timeout = 30.0
+    /// 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟那台电脑
+    /// 等 75 秒（WAIT_TEST：没测成的原因、测出来的延迟只在回话里）
+    static func timeout(_ op: ManageOp) -> Double {
+        switch op {
+        case .relaySpeed, .relayTest: return 90.0
+        default: return 30.0
+        }
+    }
 }

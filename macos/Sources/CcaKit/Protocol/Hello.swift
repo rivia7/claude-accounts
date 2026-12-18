@@ -44,7 +44,7 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 新建会话（`remote list --json` 的 `peer_launchers`、`cca remote launch … --json`，PROTOCOL 9.5）。旧版 cca 没有这个字段：
     /// 只有手机能打开，App 不给「新建会话…」
     var remoteLaunchMachines: Int?
-    /// 有远程管理（2026-11-28 起：手机上让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度，
+    /// 有远程管理（2026-11-28 起：手机上让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度、换代理中转，
     /// `cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`，PROTOCOL 9.2）。旧版 cca 没有这个字段：
     /// App 不给「允许远程管理」
     var remoteManage: Int?

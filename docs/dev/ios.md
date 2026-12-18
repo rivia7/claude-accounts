@@ -29,7 +29,7 @@
 |---|---|---|
 | 数据 | 本机的 cca（PROTOCOL：`_gui state`、`usage`、`live`、`remote list`……），App 自己定时查 | 配对的电脑放上来的账号状态（变了才放，没变的隔半小时）和会话的说明；跑不了 cca，在前台、没在看终端时 15 秒取一次（Mac 只在「远程会话」页看得见时 15 秒查一次） |
 | 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步；设置、配对、教程和提示卡片 |
-| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值、改会话限制 |
+| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值、改会话限制、换代理中转、测速、改优选 IP、测延迟 |
 
 ### 两边都有的页，iOS 差的
 - 总览
@@ -273,7 +273,7 @@
   几句说明：补上的、没算钱的、估算的新模型；太长没放上来的那几台电脑说一句；提示卡片说这里接不进会话、接入在「远程会话」；一个都没有时说近 14 天还没有、
   电脑上的 cca 要 3.8.12 以上（没有会话时电脑不写这一项，手机分不出是没有还是 cca 太旧）。共享与同步（`SharingView`，照 Mac App 的
   「共享与同步」，只看）：配对过的电脑照所在的 Team（名字和服务器地址一样的算一个）分组，每台电脑在里面是管理员还是成员、同步得怎样（没成时 cca 给的原因）、在里面的设备名、
-  分给它几个账号、服务器要不要更新（和 Mac 一样不说配置第几版）；还在查、旧版 cca 没给 Team 的、不让这台手机看的各说一句；加入、新建 Team 要在电脑上做。
+  分给它几个账号、服务器要不要更新（和 Mac 一样不说配置第几版）；还在查、旧版 cca 没给 Team 的、不让这台手机看的各说一句；加入、新建 Team 要在电脑上做。电脑放上来了代理中转（`relay`）的，那台电脑下面另有一节（下面「远程管理」的「代理中转」）。
   两页共用的图在 `Charts.swift`：`SlotChart`（按时间排的柱子：一项一格，点一下选中、再点一下取消）、`CostChart`（纵轴的最高值取 1、1.5、2、2.5、3、4、5、6、8 乘 10 的几次方里
   够用的最小的那个，最高的那根不超过它的九成；横轴到现在和最后一项结束里晚的那个，13 周或者 30 天；日期隔几个写一个、表头的刻度：和 Mac App `CostView.swift` 的 `CostChart`
   同样的规矩）、`CostBarChart`、`CostModelList`（一个模型两三行：名字、占多少、金额，下面一行请求数和缓存命中率，再下面一行这一段的 token：几个账号合起来的照模型加起来（`CostChart.combinedModels`），有一份没给就不写；电脑上的 cca 3.9.1 及以前只给整个账号的，看一台设备、几个账号合起来时没有）、`CostScopePicker`、`CostDeviceName`（设备名和后面的「（这台电脑）」分开画：窄的时候只截名字）；`CostChart.gutterLabels`：账号页每周用量的图右边留多宽（折合金额那张图的刻度，经环境值 `weeklyGutter` 交给 `WeeklyChart`）
@@ -555,7 +555,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
 ## 远程管理
 
 那台电脑让这台手机远程管理以后（Mac App「远程会话」的「已配对的机器」里的「允许远程管理」，终端里是 `cca remote allow 手机的名字 manage on`：只给能操作的手机），手机上请它做 Mac 上的 cca App 做的那几样：
-马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.2 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度、备份和恢复账号浏览器的资料（4.0.27 起，browser.md）、看多账号协作的看板、看和改判别器的偏好表（2026-12-10，上面「多账号协作」）。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
+马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.2 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度、备份和恢复账号浏览器的资料（4.0.27 起，browser.md）、换代理中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md）、看多账号协作的看板、看和改判别器的偏好表（2026-12-10，上面「多账号协作」）。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
 线上的格式见 launch.md「远程管理」、server/README.md「启动器」。2026-11-29 做的，做法是 Claude 提的，维护者还没看过；恢复默认别名是 2026-11-30 和 Mac App、命令行同一次做的（维护者要的）。
 - 协议核心（`Manage.swift`）：`ManageOp` 出 MANAGE（0x0a）的 JSON（键的先后固定、紧凑、非 ASCII 原样，和辅助程序 `ops.rs` 的 `Op::parse` 认的一样）：工具只认 claude、codex、agy，账号是 16 个小写十六进制的编号
   （账号的状态里的，按配对算），别名去掉两头的空白、最多 64 个字、没有控制字符、不以 `-` 开头（空的是去掉别名），排序 1～64 个、不重复，恢复默认别名的 Team（`teamAlias` 的、`teamAliasAll` 优先的那个）和同意了的那张单子（`teamAliasAll` 的 `s`）也是 16 个小写十六进制的编号，整个最多 4096 字节，不合的不发（`bad_ask`）；
@@ -594,16 +594,24 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   （`browserRestore`）。恢复和重置额度一样：电脑上的 cca 不交互、说要先同意（`browser_restore`），App 照它问（问的几句是 cca 的：用哪一份换掉、现在的先自动备份；
   「恢复」「取消」，不是红的：换错了能换回来），点了「恢复」带着同意（`g`）再请一次，启动器自己算范围（账号目录名:备份的编号）。这个账号的 Chrome 开着时电脑说 `browser_open`，
   底下浮出 cca 说的那句；那一份备份没了是 `browser_none`，顺手刷新。做完了底下浮出 cca 说的那句（备份好了多大、换成了哪一份）
+- 代理中转（新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节「代理中转」（`Views/RelaySection.swift`，照 Mac「节点分流」页的同一节；账号的状态里有 `relay` 的电脑：
+  这个 Team 定了中转、那台电脑的账号用着要经中转的节点，`HostRelay`；这个 Team 里头一台有它的电脑上面说一句是做什么的）。路由器、内置代理各一块：哪几个节点经中转（`relayLabel`）、
+  用哪个中转——让这台手机远程管理的电脑是选单（各个中转和「网络直连」，`ManageOp.relayUse`），没让的只写着、说去电脑上换；标题右边「测延迟」（`relayTest`：
+  cca 说的那句按「；」拆成几行写在下面，`AppModel.relayTested`，换了中转、改了优选 IP 就去掉）。走 Cloudflare 的中转各一行优选 IP（几个、多久以前、测的还是自己填的），
+  右边「⋯」：「测速」（`relaySpeed`：要半分钟上下，手机等 90 秒、电脑等 75 秒，`ManageWait.timeout`、`ops.rs` 的 `WAIT_TEST`）、「自己填…」（输入框，空格、逗号、顿号、换行隔开，
+  最多 10 个：`HostRelay.ips`，有不像 IP 的整个不发、说一句）、「不用优选 IP」（有的时候）。路由器那一份测速、改优选 IP 要重载路由器上的 Clash：手机替不了这个同意，
+  电脑上的 cca 照样记下，回「已记下，路由器下次同步以后生效……请在电脑上操作」（`RELAY_LATER`），下一轮账号的状态里那一块写着「有修改还没写到路由器上」（`wait`）。
+  Team 不再有这个中转时电脑说 `relay_gone`：底下说一句、刷新。测速没测成（`relay_speed`）照 cca 说的原因说
 - 调整顺序（`ReorderSheet`）：订阅的账号、第三方 API 分两节，各节里拖（Mac 侧栏也是这样分的）；没改的点不了「完成」；电脑那头只排这台手机看得到的这几个，看不到的在账号表里的位置不动。
   少放了账号（`more`）时不给排：排出来的不是全部，电脑会说 `changed`
-- 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名、检测模型（和真的 cca 一样一台电脑上一个一个来：前面有在检测的先排着队，每个 20 秒、中间隔 5 秒，做完换成两个系列都正常的结论）、模型检测的阈值（改了以后已有的结论照新的阈值说）、会话限制照着改演示数据（`DemoTweaks`），
+- 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名、检测模型（和真的 cca 一样一台电脑上一个一个来：前面有在检测的先排着队，每个 20 秒、中间隔 5 秒，做完换成两个系列都正常的结论）、模型检测的阈值（改了以后已有的结论照新的阈值说）、会话限制、代理中转照着改演示数据（`DemoTweaks`；代理中转：Mac mini 的路由器用着 SG-CF、有 5 个三天前测的优选 IP，MacBook Air 的内置代理网络直连；测速 3 秒、测延迟 2 秒，路由器那一份测速、改优选 IP 照真的 cca 回「已记下……」、那一块写上有修改还没写到路由器上），
   只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改；
   「备用」是书房组不再给了的（`dropped`，能删除）：删除照真的 cca 先问再从列表里拿掉，保留去掉那一块
-- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped`（`del`）和 `ManageOp.teamDropped`（删除、同意了带 `g`、保留、移出）、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要；在哪台设备上、自动的、几点以后能再检测；比例、阈值，不在范围里的不要）、`fpb`（`queued`）、`fp_can` 和 `ManageOp.fingerprint`、那台电脑的 `fp_threshold`（不在 1～99 的档、不认识的工具丢掉，没有的照默认）和 `ManageOp.fpThreshold`（不认识的工具、不在 1～99 的不发）、那台电脑的 `session_limits`（不认识的项、坏掉的项丢掉，超出范围的照范围收）和 `ManageOp.sessionLimit`（不认识的项、不在 0～999 的不发））；
-  `ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit …`；
+- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped`（`del`）和 `ManageOp.teamDropped`（删除、同意了带 `g`、保留、移出）、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要；在哪台设备上、自动的、几点以后能再检测；比例、阈值，不在范围里的不要）、`fpb`（`queued`）、`fp_can` 和 `ManageOp.fingerprint`、那台电脑的 `fp_threshold`（不在 1～99 的档、不认识的工具丢掉，没有的照默认）和 `ManageOp.fpThreshold`（不认识的工具、不在 1～99 的不发）、那台电脑的 `session_limits`（不认识的项、坏掉的项丢掉，超出范围的照范围收）和 `ManageOp.sessionLimit`（不认识的项、不在 0～999 的不发）、那台电脑的 `relay`（`HostRelay`：认不出是哪一边的、重复的一边不要，代号不像样的、重复的中转不要，用的那个不在里面时当网络直连）和 `ManageOp.relayUse` / `relaySpeed` / `relayIPs` / `relayTest`（`HostRelay.ips` 拆、去重，不像 IP 的整个不要；测速、测延迟等 90 秒））；
+  `ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|relay|relay_speed|relay_ip|relay_test …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
   重置额度先问再带同意、Team 不再给的账号（`dropped` 带着 `del`；移出、保留，删除先问再带同意、做完说的那句）、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
-  检测模型（那台机器运行 `cca fingerprint 账号 --json`）、改模型检测的阈值（`cca codex fingerprint threshold 70`）、改会话限制（`cca session-limits max 5`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
+  检测模型（那台机器运行 `cca fingerprint 账号 --json`）、改模型检测的阈值（`cca codex fingerprint threshold 70`）、改会话限制（`cca session-limits max 5`）、代理中转（`cca relay use|ip|speedtest|test … --team 编号 --local|--router`：要重载路由器的只记下、没测成照 cca 说的原因、没有这个代号的 `relay_gone`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
   没测的：真机上点、真的 cca 经启动器跑这几条命令（LaunchAgent 的环境）、「⋯」菜单里点（模拟器里注入不了触摸）
 
 ## 推送

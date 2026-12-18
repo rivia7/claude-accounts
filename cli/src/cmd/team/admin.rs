@@ -9,7 +9,8 @@
 //!             给旧版本用：每个邮箱用它最前面那个工具里的）, "alias_lock": true（锁定了别名；没锁定时没有）, "install_node": 节点,
 //!             "mail_forwarders": [域名…]（给每个账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
 //!             某几个账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
-//!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "nodes": {"group", "proxies"} | null}。
+//!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "nodes": {"group", "proxies"} | null,
+//!             "relay": {"nodes": [{"name", "kind"}], "via"?}（代理中转，见 admin/relay.rs；没设时没有这一项）}。
 //!             这三项按邮箱记，3.8.0 只管 Claude 账号，3.8.1 起同一个邮箱的 Claude、ChatGPT、Antigravity 账号都照它,
 //!  "devices": {设备编号: {"n": 序数, "label": 管理员起的名字（设备的名字以它为准：align_names）, "state": local | invited | joined |
 //!              expired（3.6.6 起移除了的、自己退出了的不记：以前记着的 revoked、left 下次和服务器对一遍时删掉）, "pub": 它的公钥, "name": 它在服务器上的名字, "grants": "all" | {工具: [邮箱…]}, "seq": 发布到第几版,
@@ -23,6 +24,7 @@
 pub mod config;
 pub mod nodes;
 pub mod password;
+pub mod relay;
 
 use super::doc::{
     admins_sign, admins_text, astate_keys, astate_open, astate_seal, doc_digest, doc_problems, envelope_seal, invite_encode,
@@ -436,12 +438,8 @@ fn granted(config: &Dict, grants: &V) -> Dict {
     out
 }
 
-/// 参考节点里这台设备用得着的：账号走的节点、安装客户端用的节点，和它们经 dialer-proxy 连着的
-fn needed_nodes(nodes: Option<Dict>, used: &BTreeSet<String>) -> V {
-    let Some(nodes) = nodes else { return V::None };
-    let proxies: Vec<Dict> =
-        nodes.list("proxies").map(|l| l.items().iter().filter_map(|p| p.as_dict()).collect()).unwrap_or_default();
-    let mut want = used.clone();
+/// want 里的节点经 dialer-proxy 连着的也加进去
+fn with_dialers(proxies: &[Dict], want: &mut BTreeSet<String>) {
     loop {
         let more: Vec<String> = proxies
             .iter()
@@ -454,6 +452,15 @@ fn needed_nodes(nodes: Option<Dict>, used: &BTreeSet<String>) -> V {
         }
         want.extend(more);
     }
+}
+
+/// 参考节点里这台设备用得着的：账号走的节点、安装客户端用的节点、它们要经的中转，和它们经 dialer-proxy 连着的
+fn needed_nodes(nodes: Option<Dict>, used: &BTreeSet<String>) -> V {
+    let Some(nodes) = nodes else { return V::None };
+    let proxies: Vec<Dict> =
+        nodes.list("proxies").map(|l| l.items().iter().filter_map(|p| p.as_dict()).collect()).unwrap_or_default();
+    let mut want = used.clone();
+    with_dialers(&proxies, &mut want);
     let keep: Vec<V> = proxies.into_iter().filter(|p| p.str("name").is_some_and(|n| want.contains(&*n))).map(V::Dict).collect();
     if keep.is_empty() {
         V::None
@@ -506,6 +513,9 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     // 登录密码（cca team password，3.8.9 起）：只带这台设备拿到的那几个账号的（按工具：同一个邮箱的 ChatGPT、Antigravity 账号各是各的），
     // 和节点的密钥一样只在这台设备的那一份里、经它的密钥加密。没有时配置和以前一样；以前的 cca 不认得这一项：那里登录时照旧自己输
     let pws = pw_dict(&doc_login_passwords(&config), |x, e| accounts.dict(x).is_some_and(|m| m.has(e)));
+    // 代理中转（cca team relay）：这台设备用着要经中转的节点才有这一项，中转的节点的定义跟着带上（used）。没有时配置和以前一样；
+    // 以前的 cca 不认得这一项：那里直接连这些节点
+    let via = relay::device_relay(&config, &mut used);
     let doc = dict! {
         "v" => 1, "at" => now(), "name" => t.name.as_str(), "salt" => a.at("salt"),
         "server" => dict! { "u" => t.url.as_str(), "p" => str_list(&t.pins) },
@@ -542,6 +552,9 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     }
     if let Some(p) = pws {
         doc.set("login_passwords", p);
+    }
+    if let Some(r) = via {
+        doc.set("relay", r);
     }
     // 给过别的设备管理员身份才有这两项（3.6.15 起）：管理员名单到第几版了（设备照它不认更旧的名单），给管理员的那几台带着管理员的
     // 密钥（只认根密钥签的这一项：别的管理员签的那一份也带着同一把，免得内容变来变去）

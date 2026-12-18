@@ -60,6 +60,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-node-install", admin::nodes::cmd_team_node_install),
     Cmd::all("team-node-testconfig", admin::nodes::cmd_team_node_testconfig),
     Cmd::all("team-node-verdict", admin::nodes::cmd_team_node_verdict),
+    Cmd::all("team-relay", admin::relay::cmd_team_relay),
     Cmd::all("team-alias", admin::cmd_team_alias),
     Cmd::all("team-alias-lock", admin::cmd_team_alias_lock),
     Cmd::all("team-forwarder", admin::cmd_team_forwarder),

@@ -67,8 +67,6 @@
 - `CODEX_INHERITED_RE` ↔ `codex_settings_problems`（Codex 新增会改地址、换凭证的设置或环境变量时）
 - 让 agy 把登录存成文件的环境变量：bash 的 `agy_env` ↔ `AGY_FILE_ENV`（`cli/src/core/tool.rs`）↔ `login/agy.rs` 的 `AGY_FILE_TOKENS`；探测的做法变了要换缓存的文件名 `PROBE_FILE`（旧版 cca 还读原来那一份）
 - `install.sh` 下载前查的 ↔ `cca install` 的 `need_deps`；两份 `pkg_hint`
-- `fill_plan` ↔ `router_rb` 的 `--fill-source`（参考节点的同一套规则）
-- `VIRTUAL_IFACE_RE`：bash ↔ `cli/src/cmd/corenet/bind.rs`
 - 版本的先后：bash 的 `ver_gt` ↔ 辅助程序的 `ver_key` ↔ Swift 的 `AppVersion` ↔ Android 的 `AppVersion.kt`
 - `CORE_VERSION` 和四个 `CORE_SHA256_*` 一起换（macOS 的两行后面别加注释：mkver 的 sed 按整行换）
 - `RELEASE_KEY`：`cca` ↔ `install.sh` ↔ `~/.ssh/cca_release_ed25519.pub`
@@ -93,6 +91,7 @@
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
   - `browser.md` — 账号浏览器的资料：`cmd_browser_data`、`browser_*`
+  - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：
@@ -111,7 +110,7 @@
 - `team.md` — Team：命令、邀请、节点、服务器和部署（`cca team deploy`、`cca team hosted`）、本机的状态、3.6.0 的迁移、登录密码、阶段表
 - `fill.md` — 参考节点：Team 的配置带的节点写进路由器
 - `router.md` — 路由器端：OpenClash / ShellCrash、几台设备共用、节点改名
-- `local-proxy.md` — 内置代理：mihomo 内核、拷节点、`cca node`、本机 UDP 走节点
+- `local-proxy.md` — 内置代理：mihomo 内核、拷节点、`cca node`、本机 UDP 走节点；代理中转在 `relay.md`
 - `network.md` — 在家在外、出口检测、DNS / WebRTC 泄露检测
 - `linux.md` — Linux 上安装、服务器上登录、不用路由器，`tests/linux.sh` 测什么
 - `clients.md` — 辅助安装 claude / codex / agy、客户端统一更新

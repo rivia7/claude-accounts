@@ -9,6 +9,7 @@ use crate::core::base::*;
 use crate::core::ctx::{cfg_save, ctx, POOL_STEP};
 use crate::core::model::*;
 use crate::core::policy::{fill_fp, fill_plan, node_fp, node_ids, policy_fill};
+use crate::core::relay;
 use crate::core::sync::router_accounts;
 use crate::core::team::unreadable_grants;
 use crate::core::tool::{tools, Tool};
@@ -87,7 +88,7 @@ fn slots_for(top: i64) -> i64 {
 }
 
 /// 多设备共用一个路由器：把本机账号合并进路由器现有的并集。remote 是回读来的 {'accounts': [...], 'owners': {槽位: 设备标识},
-/// 'custom': 账号表里的自定义节点}。
+/// 'custom': 账号表里的自定义节点, 'relay': 账号表里的代理中转}。
 /// owners 认出哪些槽位是别的设备的（原样保留）、哪些是我自己的（不在账号表里的就是我删掉的，去掉）。owners 读不到（旧版 cca、
 /// 全新路由器、升级前的备份还原）时当作全是我的 → 直接覆盖（和以前一样）。会写回 c：本机账号的端口改成并集里的槽位。
 /// 返回 (accounts 载荷, owners)；单设备时 accounts 载荷和 router_accounts(c) 逐字节一样
@@ -183,6 +184,9 @@ pub fn router_merge(c: &Dict, remote: &Dict) -> (Dict, Dict) {
     if let Some(f) = merged_custom(custom, others_custom(remote.get("custom"), &others)) {
         payload.set("custom", f);
     }
+    if let Some(r) = relay::merge_router(c, relay::router_relay(c), remote.get("relay").as_ref(), &used_nodes(&others)) {
+        payload.set("relay", relay::listed(r));
+    }
     for tool in tools() {
         // 本机账号的端口改成并集里的槽位（启动、内置代理用的端口 = 并集槽位）
         if let Some(ports) = tool.state(c, false).dict("ports") {
@@ -194,6 +198,11 @@ pub fn router_merge(c: &Dict, remote: &Dict) -> (Dict, Dict) {
         }
     }
     (payload, owners)
+}
+
+/// 别的设备的槽位正用着的节点
+fn used_nodes(others: &[Dict]) -> Vec<String> {
+    others.iter().filter_map(|a| a.str("node")).filter(|n| !n.is_empty() && **n != *"REJECT").map(|n| n.to_string()).collect()
 }
 
 /// stdin 里「accounts.yaml 的内容\n---CCA-OWN---\nowners 的内容」的两半（各自去掉前后的空白；没有分隔符时第二半是空的）
@@ -219,6 +228,10 @@ fn print_sections(payload: &Dict, base: i64, slots: i64, owners: &Dict) {
     for s in 1..=slots {
         out!("CCA-{}\t{}", s, node_at(s).unwrap_or_else(|| "REJECT".to_string()));
     }
+    // 中转的组排在槽位后面：路由器端按行号把槽位和端口对上
+    for l in relay::router_lines(payload) {
+        out!("{}", l.join("\t"));
+    }
     out!("---CCA-OWN---");
     out!("{}", json::dumps(&V::Dict(owners.clone()), json::LINE));
 }
@@ -237,6 +250,7 @@ pub fn cmd_router_merge(args: &[String]) -> R<()> {
     if let Some(V::Dict(a)) = (!acc_txt.is_empty()).then(|| json::loads(&acc_txt).ok()).flatten() {
         remote.set("accounts", a.get("accounts").unwrap_or(V::None));
         remote.set("custom", a.get("custom").unwrap_or(V::None)); // 别的设备在用的自定义节点照样带着（others_custom）
+        remote.set("relay", a.get("relay").unwrap_or(V::None)); // 中转照后改的那一份（relay::merge_router）
     }
     if let Some(V::Dict(o)) = (!own_txt.is_empty()).then(|| json::loads(&own_txt).ok()).flatten() {
         remote.set("owners", o);
@@ -402,6 +416,10 @@ pub fn cmd_router_evict(args: &[String]) -> R<()> {
     let rcustom = parse(&acc_txt).and_then(|a| a.as_dict()).and_then(|a| a.get("custom"));
     if let Some(f) = super::corenet::custom_payload(others_custom(rcustom, &others)) {
         payload.set("custom", f); // 留下的设备在用的自定义节点照样带着（钩子照它写回配置文件）
+    }
+    let rrelay = parse(&acc_txt).and_then(|a| a.as_dict()).and_then(|a| a.get("relay"));
+    if let Some(r) = relay::evict_router(rrelay.as_ref(), &used_nodes(&others)) {
+        payload.set("relay", relay::listed(r)); // 留下的设备的节点要经的中转也带着
     }
     print_sections(&payload, FIRST_PORT - 1, slots, &owners);
     Ok(())

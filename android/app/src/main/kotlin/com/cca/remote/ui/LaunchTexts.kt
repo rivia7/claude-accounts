@@ -6,6 +6,7 @@ import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
@@ -124,6 +125,10 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.SessionLimit -> "改会话限制"
         is ManageOp.BrowserBackup -> "备份浏览器资料"
         is ManageOp.BrowserRestore -> "恢复浏览器资料"
+        is ManageOp.RelayUse -> "换中转"
+        is ManageOp.RelaySpeed -> "测速"
+        is ManageOp.RelayIPs -> "修改优选 IP"
+        is ManageOp.RelayTest -> "测延迟"
         is ManageOp.SwarmBoard -> "看看板"
         is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
     }
@@ -186,13 +191,18 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("备份好了" + who + "的浏览器资料"))
         // cca 说的那句（换成了哪一天的备份）；没说的照这里
         is ManageOp.BrowserRestore -> host + "：" + (nonEmpty(text) ?: (who + "的浏览器资料换成了那一份备份，原来的先自动备份了一份"))
+        // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
+        is ManageOp.RelayUse, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
+        is ManageOp.RelayTest -> host + "的中转测好了延迟"
         // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
         is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
     }
 }
 
 /** 电脑开始做了、一时没做完（MANAGED 的 pending）：它照样做完，结果在之后的账号状态里 */
-fun Texts.managePending(op: ManageOp, machine: String): String = "「" + machine + "」正在" + manageWhat(op) + "，完成后会自动更新"
+fun Texts.managePending(op: ManageOp, machine: String): String =
+    // 测出来的延迟只在回话里
+    if (op is ManageOp.RelayTest) "「" + machine + "」还没测完延迟，请稍后再试" else "「" + machine + "」正在" + manageWhat(op) + "，完成后会自动更新"
 
 /** 电脑说不做（MANAGED 的 code，server/README.md「启动器」）；cca 自己的原因（像 alias_locked）用电脑写的那句话 */
 fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
@@ -225,6 +235,7 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
                 else -> browserNotUsed
             }
         "browser_none" -> "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
+        "relay_gone" -> "Team 已没有这个中转，列表已刷新"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -323,4 +334,49 @@ fun Texts.aliasTeamOption(t: AliasResetTeam): String = t.name + "（给了其中
 
 /** 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑 */
 val Texts.manageHint: String
-    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换代理中转（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+
+// ---- 代理中转（账号的状态里的 relay；说法照 iPhone 的 Texts，iPhone 照 Mac App 的分流页）
+
+val Texts.relayTitle: String get() = "代理中转"
+val Texts.relayCaption: String
+    get() = "电脑直接连不上的节点，先连到中转，再从中转连到节点。网站看到的出口还是账号自己的节点；换中转马上生效，开着的会话不会断。"
+val Texts.relayDirectChoice: String get() = "网络直连（不经中转）"
+
+/** 没让这台手机远程管理的电脑：在哪儿换 */
+val Texts.relayOnComputer: String get() = "换中转、测速请在电脑上的 cca App 的「节点分流」页操作（或在终端运行 cca relay）。"
+
+fun Texts.relayPlace(p: HostRelay.Place): String = if (p == HostRelay.Place.Router) "路由器" else "内置代理"
+
+/** 选单里的一项：走 Cloudflare 的注一句 */
+fun Texts.relayChoice(h: HostRelay.Hop): String = "经 " + h.name + (if (h.cf) "（Cloudflare）" else "")
+
+/** 哪些节点要经中转：名字给全了的都写，多的写前两个和一共几个 */
+fun Texts.relayLabel(r: HostRelay): String =
+    when {
+        r.nodes.isEmpty() -> "节点怎么连"
+        r.count <= r.nodes.size -> r.nodes.joinToString("、") + " 怎么连"
+        else -> r.nodes.take(2).joinToString("、") + " 等 " + r.count + " 个节点怎么连"
+    }
+
+/** 一个走 Cloudflare 的中转连哪些优选 IP、什么时候定的 */
+fun Texts.relayIPs(h: HostRelay.Hop, now: Double): String {
+    if (h.ips == 0) return h.name + " 没有优选 IP，连的是它自己的域名"
+    return h.name + " 的优选 IP：" + h.ips + " 个，" + (h.at?.let { agoPhrase(now - it) } ?: "") + (if (h.tested) "测的" else "自己填的")
+}
+
+fun Texts.relayIPsTitle(h: HostRelay.Hop): String = h.name + " 的优选 IP"
+
+/** 自己填优选 IP 时的说明（手机上没有现在的地址） */
+fun Texts.relayIPsMessage(h: HostRelay.Hop): String = "IP 地址，几个用空格或逗号隔开，先用前面的。" + (if (h.ips > 0) "保存后换掉现在的 " + h.ips + " 个。" else "")
+
+val Texts.relayIPsBad: String get() = "没有修改：只能填 IP 地址，最多 " + HostRelay.ipsMax + " 个"
+val Texts.relaySpeedHelp: String get() = "从几百个 Cloudflare 的地址里挑最快的几个，约半分钟，最多用 90 MB 流量"
+val Texts.relaySpeeding: String get() = "正在测速，约半分钟…"
+val Texts.relayTestHelp: String get() = "经每个中转连一次海外，再经现在的中转连一次账号的节点"
+
+/** 「测延迟」的结果：cca 说的那句里中转的、节点的各一行 */
+fun Texts.relayDelays(text: String): List<String> = text.split("；").filter { it.isNotEmpty() }
+
+/** 换过的还没写到路由器上（要重载路由器上的 Clash 才生效：不从手机上点） */
+val Texts.relayWaiting: String get() = "有修改还没写到路由器上，在电脑上同步路由器以后生效"

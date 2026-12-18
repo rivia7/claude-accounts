@@ -8,6 +8,7 @@ import com.cca.remote.kit.Channel
 import com.cca.remote.kit.ChannelException
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.Frame
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Identity
 import com.cca.remote.kit.ImagePaste
@@ -18,6 +19,7 @@ import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
+import com.cca.remote.kit.ManageWait
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
@@ -613,6 +615,7 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.SessionLimit("smooth", 1)) == null && mp(ManageOp.SessionLimit("", 1)) == null,
         "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）",
     )
+    relayChecks()
     swarmChecks()
     fingerprintChecks(macc)
     check(ManageOp.aliasOK("长".repeat(64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u007f"), "别名：64 个字以内、没有控制字符")
@@ -699,6 +702,46 @@ fun kitTests(input: File, output: File): Int {
 
     put("通过 ${passed}，失败 ${failed}")
     return if (failed == 0) 0 else 1
+}
+
+/** 代理中转（Relay.kt；辅助程序 ops.rs 的 Op::Relay）：和 Swift 的 KitTests 一项对一项 */
+private fun relayChecks() {
+    fun mp(op: ManageOp): String? = op.payload?.let { String(it, Charsets.UTF_8) }
+    val r = HostRelay.Place.Router
+    val l = HostRelay.Place.Local
+    check(
+        mp(ManageOp.RelayUse(r, "9e6c92")) == """{"v":1,"op":"relay","w":"router","n":"9e6c92"}""" &&
+            mp(ManageOp.RelayUse(l, HostRelay.direct)) == """{"v":1,"op":"relay","w":"local","n":"direct"}""" &&
+            mp(ManageOp.RelaySpeed(l, "9e6c92")) == """{"v":1,"op":"relay_speed","w":"local","n":"9e6c92"}""" &&
+            mp(ManageOp.RelayIPs(r, "9e6c92", listOf("192.0.2.1", "2001:db8::1"))) ==
+            """{"v":1,"op":"relay_ip","w":"router","n":"9e6c92","ips":["192.0.2.1","2001:db8::1"]}""" &&
+            mp(ManageOp.RelayIPs(r, "9e6c92", emptyList())) == """{"v":1,"op":"relay_ip","w":"router","n":"9e6c92","ips":[]}""" &&
+            mp(ManageOp.RelayTest(r)) == """{"v":1,"op":"relay_test","w":"router"}""" &&
+            mp(ManageOp.RelayUse(r, "SG-CF")) == null && mp(ManageOp.RelayUse(r, "9E6C92")) == null &&
+            mp(ManageOp.RelaySpeed(r, HostRelay.direct)) == null && mp(ManageOp.RelayIPs(r, "x", emptyList())) == null &&
+            mp(ManageOp.RelayIPs(r, "9e6c92", listOf("relay.example.com"))) == null &&
+            mp(ManageOp.RelayIPs(r, "9e6c92", (1..11).map { "192.0.2.$it" })) == null,
+        "MANAGE：代理中转（换、测速、填优选 IP、测延迟；代号不对的、不是 IP 地址的、多于 10 个的不发）",
+    )
+    check(
+        ManageWait.timeout(ManageOp.RelaySpeed(l, "9e6c92")) == 90.0 && ManageWait.timeout(ManageOp.RelayTest(l)) == 90.0 &&
+            ManageWait.timeout(ManageOp.RelayUse(l, "9e6c92")) == 30.0 && ManageWait.timeout(ManageOp.Cost) == 30.0,
+        "测速、测延迟多等一会儿：没测成的原因、测出来的延迟只在回话里",
+    )
+    // 不是 IP 地址的：例子都用写文档的地址段（tests/android_kit.rs 的 no_keys_or_addresses 不让 android/ 下有像真实地址的四段数字），
+    // 组播的没有写文档用的，拼出来
+    val bad = listOf(
+        "192.0.2", "192.0.2.1.5", "192.0.2.01", "192.0.2.256", "192.0.2.x", "example.com", "0.0.0.0", listOf(224, 0, 0, 1).joinToString("."),
+        "1:2", ":::", "1::2::3", "12345::", "::", "ff02::1", "fe80::1%en0", "1:2:3:4:5:6:7:8:9", "1::2:3:4:5:6:7:8", "192.0.2.1 x",
+    )
+    check(
+        HostRelay.ips("192.0.2.1 192.0.2.2，2001:db8::1、192.0.2.1\n") == listOf("192.0.2.1", "192.0.2.2", "2001:db8::1") &&
+            HostRelay.ips(" ") == emptyList<String>() && HostRelay.ips("::1;192.0.2.9") == listOf("::1", "192.0.2.9") &&
+            HostRelay.ips("1:2:3:4:5:6:7:8") == listOf("1:2:3:4:5:6:7:8") && bad.all { HostRelay.ips(it) == null } &&
+            HostRelay.ips((1..10).joinToString(",") { "192.0.2.$it" })?.size == 10 &&
+            HostRelay.ips((1..11).joinToString(",") { "192.0.2.$it" }) == null,
+        "优选 IP 的写法（空格、逗号、顿号隔开，重复的只留一个；有一个不是 IP 地址、多于 10 个时不认）",
+    )
 }
 
 /** 多账号协作的看板、判别器的偏好表（Board.kt；辅助程序 ops.rs 的 Op::parse、swarm_reply）：和 Swift 的 KitTests 一项对一项 */

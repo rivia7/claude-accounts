@@ -695,6 +695,10 @@ enum Texts {
         case .sessionLimit: return "改会话限制"
         case .browserBackup: return "备份浏览器资料"
         case .browserRestore: return "恢复浏览器资料"
+        case .relayUse: return "换中转"
+        case .relaySpeed: return "测速"
+        case .relayIPs: return "修改优选 IP"
+        case .relayTest: return "测延迟"
         case .swarmBoard: return "看看板"
         case .swarmRoute(let c): return c == .show ? "看判别器的偏好表" : "改判别器的偏好表"
         }
@@ -757,6 +761,10 @@ enum Texts {
         case .browserRestore:
             // cca 说的那句（换成了哪一天的备份）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器资料换成了那一份备份，原来的先自动备份了一份")
+        case .relayUse, .relaySpeed, .relayIPs:
+            // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
+        case .relayTest: return "「\(machine)」的中转测好了延迟"
         case .swarmBoard, .swarmRoute:
             // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -765,7 +773,8 @@ enum Texts {
 
     /// 电脑开始做了、一时没做完（MANAGED 的 pending）：它照样做完，结果在之后的账号状态里
     static func managePending(_ op: ManageOp, machine: String) -> String {
-        "「\(machine)」正在\(manageWhat(op))，完成后会自动更新"
+        if case .relayTest = op { return "「\(machine)」还没测完延迟，请稍后再试" }   // 结果只在回话里
+        return "「\(machine)」正在\(manageWhat(op))，完成后会自动更新"
     }
 
     /// 电脑说不做（MANAGED 的 code，server/README.md「启动器」）；cca 自己的原因（像 alias_locked）用电脑写的那句话
@@ -806,6 +815,7 @@ enum Texts {
             default: return browserNotUsed
             }
         case "browser_none": return "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
+        case "relay_gone": return "Team 已没有这个中转，列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -1091,5 +1101,49 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换代理中转（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+
+    // MARK: 代理中转（账号的状态里的 relay；说法照 Mac App 的节点分流页，Mac 的「从这里」在这里是那台电脑）
+
+    static let relayTitle = "代理中转"
+    static let relayCaption = "电脑直接连不上的节点，先连到中转，再从中转连到节点。网站看到的出口还是账号自己的节点；换中转马上生效，开着的会话不会断。"
+    static let relayDirectChoice = "网络直连（不经中转）"
+    /// 没让这台手机远程管理的电脑：在哪儿换
+    static let relayOnComputer = "换中转、测速请在电脑上的 cca App 的「节点分流」页操作（或在终端运行 cca relay）。"
+
+    static func relayPlace(_ p: HostRelay.Place) -> String { p == .router ? "路由器" : "内置代理" }
+
+    /// 选单里的一项：走 Cloudflare 的注一句
+    static func relayChoice(_ h: HostRelay.Hop) -> String { "经 \(h.name)" + (h.cf ? "（Cloudflare）" : "") }
+
+    /// 哪些节点要经中转：名字给全了的都写，多的写前两个和一共几个
+    static func relayLabel(_ r: HostRelay) -> String {
+        if r.nodes.isEmpty { return "节点怎么连" }
+        if r.count <= r.nodes.count { return r.nodes.joined(separator: "、") + " 怎么连" }
+        return r.nodes.prefix(2).joined(separator: "、") + " 等 \(r.count) 个节点怎么连"
+    }
+
+    /// 一个走 Cloudflare 的中转连哪些优选 IP、什么时候定的
+    static func relayIPs(_ h: HostRelay.Hop, now: Double) -> String {
+        if h.ips == 0 { return "\(h.name) 没有优选 IP，连的是它自己的域名" }
+        return "\(h.name) 的优选 IP：\(h.ips) 个，\(h.at.map { agoPhrase(now - $0) } ?? "")\(h.tested ? "测的" : "自己填的")"
+    }
+
+    static func relayIPsTitle(_ h: HostRelay.Hop) -> String { "\(h.name) 的优选 IP" }
+
+    /// 自己填优选 IP 时的说明（手机上没有现在的地址）
+    static func relayIPsMessage(_ h: HostRelay.Hop) -> String {
+        "IP 地址，几个用空格或逗号隔开，先用前面的。" + (h.ips > 0 ? "保存后换掉现在的 \(h.ips) 个。" : "")
+    }
+
+    static let relayIPsBad = "没有修改：只能填 IP 地址，最多 \(HostRelay.ipsMax) 个"
+    static let relaySpeedHelp = "从几百个 Cloudflare 的地址里挑最快的几个，约半分钟，最多用 90 MB 流量"
+    static let relaySpeeding = "正在测速，约半分钟…"
+    static let relayTestHelp = "经每个中转连一次海外，再经现在的中转连一次账号的节点"
+
+    /// 「测延迟」的结果：cca 说的那句里中转的、节点的各一行
+    static func relayDelays(_ text: String) -> [String] { text.split(separator: "；").map(String.init) }
+
+    /// 换过的还没写到路由器上（要重载路由器上的 Clash 才生效：不从手机上点）
+    static let relayWaiting = "有修改还没写到路由器上，在电脑上同步路由器以后生效"
 }

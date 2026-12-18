@@ -869,6 +869,10 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     if !team_list.is_empty() {
         out.dict("config").expect("刚建的").set("teams", team_list);
     }
+    // 代理中转：路由器、内置代理各用哪一个、优选 IP（relay.rs；cca relay）。没有 Team 定中转时没有这一项
+    if let Some(d) = super::relay::state_doc(&c) {
+        out.dict("config").expect("刚建的").set("relay", d);
+    }
     // dict.fromkeys(RO_BAD)：重复的只留先来的
     let mut seen: Vec<(String, String)> = Vec::new();
     for bad in RO_BAD.with(|b| b.borrow().clone()) {

@@ -90,6 +90,15 @@ enum Snapshot {
             Scene(name: "routing") { m in
                 m.selection = .routing
             },
+            // 同一页下面的「代理中转」（PROTOCOL 2.5）：窗口高一些才看得到，测过延迟、正在填优选 IP
+            Scene(name: "routing-relay") { m in
+                window.setContentSize(NSSize(width: 1080, height: 1400))
+                m.selection = .routing
+                if let t = m.relayTeams(.router).first, let n = t.relays.last(where: \.cf) {
+                    m.relayDraft = .init(team: t.team, place: .router, node: n.name, text: n.ips.prefix(2).joined(separator: " "))
+                }
+                m.testRelays(.router)
+            },
             Scene(name: "codex") { m in
                 guard m.visibleTools.contains(.codex) else { return }
                 m.tool = .codex
@@ -294,9 +303,18 @@ enum Snapshot {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
+                // 代理中转在分流页最下面，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（routing-relay-more），截完滚回顶上
+                if scene.name == "routing-relay", let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
+                    let far = doc.frame.height - scroll.contentView.bounds.height
+                    doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? far : 0))
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    await capture(window, to: dir.appendingPathComponent("\(scene.name)-more-\(label).png"))
+                    doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? 0 : far))
+                }
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
             if scene.name == "other-copy" { model.otherCopies = [] }
+            if scene.name == "routing-relay" { model.relayDraft = nil }
             if scene.name == "cost-sessions" { CostSessionsPage.openAtStart = [] }
             if scene.name == "cost-sessions-usd" { model.costSessionOrder = .time }
             if scene.name == "office-compact" { model.officeLayout = .cards }
@@ -634,6 +652,20 @@ enum Snapshot {
         panel.contentView = host
         panel.orderBack(nil)
         return panel
+    }
+
+    /// view 里能滚得最远的那个滚动视图（主窗口里是右边的那一页；边栏的列表放得下，滚不了多少）
+    private static func tallestScroll(in view: NSView?) -> NSScrollView? {
+        var best: (scroll: NSScrollView, far: CGFloat)?
+        func walk(_ v: NSView) {
+            if let s = v as? NSScrollView, let doc = s.documentView {
+                let far = doc.frame.height - s.contentView.bounds.height
+                if far > (best?.far ?? 1) { best = (s, far) }
+            }
+            v.subviews.forEach(walk)
+        }
+        if let view { walk(view) }
+        return best?.scroll
     }
 
     /// view 里头一个滚动视图（设置窗口里是那个 Form）

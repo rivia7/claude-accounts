@@ -101,7 +101,7 @@ final class DemoBackend: Backend {
     }
 
     /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
-    /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值照着改；重置额度、一起恢复默认别名、恢复浏览器资料先问一句
+    /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值、代理中转照着改；重置额度、一起恢复默认别名、恢复浏览器资料先问一句
     /// （和真的 cca 问的一样），同意了才做；备份浏览器资料照做（新的一份排在最前）；检测模型先回「开始做了」，排一会儿队（前面有在检测的话）、
     /// 过一会儿换上新的结论
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
@@ -210,6 +210,8 @@ final class DemoBackend: Backend {
             let size = (b.backups.first?.size ?? 1_000_000) + 12_288
             tweaks.browserBackups[a, default: []].append(DemoBrowserBackup(at: now, size: size, auto: nil))
             return .done(text: "备份好了 \(x.name) 的浏览器资料（\(Texts.browserSize(size))）")
+        case .relayUse, .relaySpeed, .relayIPs, .relayTest:
+            return await relay(peer: peer, op: op)
         case .browserRestore(let a, let bk, let granted):
             // 和真的 cca 一样先问（用哪一天的哪一份换掉现在的，默认恢复），同意了才换：现在的先自动备份一份（恢复前自动备份）
             let now = Date().timeIntervalSince1970
@@ -227,6 +229,50 @@ final class DemoBackend: Backend {
             return .done(text: "\(x.name) 的浏览器资料换成了 \(at) 的备份")
         }
         return .done(text: "")
+    }
+
+    /// 代理中转（和真的 cca relay 一样说）：换中转马上换；测速等几秒、换上 5 个；自己填的换上；路由器上的优选 IP 变了要重载路由器上的 Clash，
+    /// 手机上不重载：和真的一样只记下（「有修改还没写到路由器上」）；测延迟回几个中转、节点的延迟
+    private func relay(peer: Peer, op: ManageOp) async -> ManageResult {
+        let now = Date().timeIntervalSince1970
+        guard let doc = tweaks.relayDoc(peer.pid, now: now).first, let w = (doc["w"] as? String).flatMap(HostRelay.Place.init(rawValue:)) else {
+            return .refused(code: "relay_gone", text: "")
+        }
+        let key = peer.pid + "|" + w.rawValue
+        let side = "（\(Texts.relayPlace(w))）"
+        let later = "已记下，路由器下次同步以后生效：同步要重载路由器上的 Clash，请在电脑上操作"
+        func hop(_ id: String) -> (id: String, name: String, cf: Bool)? { DemoTweaks.relayHops.first { $0.id == id } }
+        switch op {
+        case .relayUse(let p, let r):
+            guard p == w, r == HostRelay.direct || hop(r) != nil else { return .refused(code: "relay_gone", text: "") }
+            tweaks.relayUse[key] = r
+            return .done(text: "「示例 Team」的账号" + (hop(r).map { "经 \($0.name) 连" } ?? "不经中转，直接连") + side)
+        case .relaySpeed(let p, let r):
+            guard p == w, let h = hop(r), h.cf else { return .refused(code: "relay_gone", text: "") }
+            try? await Task.sleep(for: .seconds(3))
+            tweaks.relayIPs[key + "|" + r] = DemoRelayIPs(count: 5, at: now, tested: true)
+            if w == .router {
+                tweaks.relayWait.insert(peer.pid)
+                return .done(text: later)
+            }
+            return .done(text: "「\(h.name)」换成了测出来最快的几个优选 IP" + side)
+        case .relayIPs(let p, let r, let ips):
+            guard p == w, let h = hop(r), h.cf else { return .refused(code: "relay_gone", text: "") }
+            tweaks.relayIPs[key + "|" + r] = DemoRelayIPs(count: ips.count, at: ips.isEmpty ? nil : now, tested: false)
+            if w == .router {
+                tweaks.relayWait.insert(peer.pid)
+                return .done(text: later)
+            }
+            return .done(text: (ips.isEmpty ? "「\(h.name)」不用优选 IP，连它自己的域名" : "「\(h.name)」换成了填的 \(ips.count) 个优选 IP") + side)
+        case .relayTest(let p):
+            guard p == w else { return .refused(code: "relay_gone", text: "") }
+            try? await Task.sleep(for: .seconds(2))
+            let by = hop(tweaks.relayUse[key] ?? (doc["use"] as? String ?? "")).map { "经 \($0.name)" } ?? "直连"
+            let nodes = zip(doc["nodes"] as? [String] ?? [], ["240 毫秒", "251 毫秒", "连不上"]).map { "\($0.0) \($0.1)" }
+            return .done(text: "中转的延迟：HK-A 182 毫秒，SG-CF 90 毫秒，网络直连 连不上；节点的延迟（\(by)）：" + nodes.joined(separator: "，"))
+        default:
+            return .refused(code: "bad", text: "")
+        }
     }
 
     /// 多账号协作的看板、判别器的偏好表（工作室的 Mac mini 让这台手机管理它）：看板是 DemoSwarm 写好的几条，一条的全文照 DemoSwarm.full；
@@ -481,6 +527,7 @@ enum DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
+            doc["relay"] = tweaks.relayDoc(pid, now: now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
         default:
@@ -497,6 +544,7 @@ enum DemoAccounts {
             doc["problems"] = [["code": "settings_problems", "tool": "claude", "items": ["settings.json:ANTHROPIC_BASE_URL"]],
                                ["code": "usage_failed", "tool": "codex"]]
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
+            doc["relay"] = tweaks.relayDoc(pid, now: now)
         }
         guard let d = try? JSONSerialization.data(withJSONObject: doc),
               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
@@ -927,6 +975,13 @@ enum DemoAccounts {
     }
 }
 
+/// 演示里一个中转的优选 IP（DemoTweaks.relayIPs）：几个、什么时候定的、是不是测速挑的
+struct DemoRelayIPs {
+    let count: Int
+    let at: Double?
+    let tested: Bool
+}
+
 /// 演示里请电脑新备份的一份浏览器资料（DemoTweaks.browserBackups）：什么时候、多大（字节）、为什么备份的（nil 是手动的）
 struct DemoBrowserBackup {
     let at: Double
@@ -960,6 +1015,38 @@ struct DemoTweaks {
     var route: [String: [String: [String]]] = [:]
     /// 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份
     var browserBackups: [String: [DemoBrowserBackup]] = [:]
+    /// 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、改过的优选 IP（电脑|哪一边|中转的代号 → 几个、什么时候、是不是测速挑的）、
+    /// 路由器上有没写进去的（电脑）
+    var relayUse: [String: String] = [:]
+    var relayIPs: [String: DemoRelayIPs] = [:]
+    var relayWait: Set<String> = []
+
+    /// 示例 Team 定的两个中转（代号是演示的）
+    static let relayHops: [(id: String, name: String, cf: Bool)] = [("2890d7", "HK-A", false), ("9e6c92", "SG-CF", true)]
+
+    /// 那台电脑上示例 Team 的代理中转（宿主的 relay，status.rs 的 relay_of）：工作室的 Mac mini 在家走路由器（经 SG-CF，5 个测出来的优选 IP），
+    /// MacBook Air 走内置代理（网络直连）；演示里换过、测过速、自己填过的照改过的
+    func relayDoc(_ pid: String, now: Double) -> [[String: Any]] {
+        let router = pid.hasPrefix("a1")
+        let w = router ? "router" : "local"
+        let key = pid + "|" + w
+        let hops = Self.relayHops.map { h -> [String: Any] in
+            var one: [String: Any] = ["id": h.id, "name": h.name]
+            guard h.cf else { return one }
+            one["cf"] = true
+            let ips = relayIPs[key + "|" + h.id] ?? (router ? DemoRelayIPs(count: 5, at: now - 3 * 86400 - 3600, tested: true) : DemoRelayIPs(count: 0, at: nil, tested: false))
+            if ips.count > 0 {
+                one["ips"] = ips.count
+                one["at"] = ips.at.map { $0.rounded() }
+                one["test"] = ips.tested
+            }
+            return one
+        }
+        var doc: [String: Any] = ["w": w, "use": relayUse[key] ?? (router ? "9e6c92" : HostRelay.direct), "relays": hops,
+                                  "nodes": router ? ["US-A", "US-B", "US-C"] : ["US-A", "US-B"], "count": router ? 4 : 2]
+        if relayWait.contains(pid) { doc["wait"] = true }
+        return [doc]
+    }
 
     /// 一个账号检测要多久、检测完到下一个开始隔多久（秒：演示里缩短了）
     static let fpTakes = 20.0, fpPause = 5.0

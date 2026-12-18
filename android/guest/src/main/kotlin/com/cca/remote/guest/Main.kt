@@ -21,6 +21,7 @@ import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
@@ -183,9 +184,16 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "inline" to s.inlineOn, "lan" to s.lanOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
-        "session_limits" to limitsJSON(s.sessionLimits), "swarm" to s.swarm,
+        "session_limits" to limitsJSON(s.sessionLimits), "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
     )
 }
+
+/** 那台电脑上一边的代理中转：解开、清理以后的样子（中转是 [代号, 名字, 走不走 Cloudflare, 几个优选 IP, 什么时候定的, 是不是测速挑的]） */
+fun relayJSON(r: HostRelay): Map<String, Any?> =
+    mapOf(
+        "w" to r.place.raw, "use" to r.use, "relays" to r.hops.map { listOf(it.id, it.name, it.cf, it.ips, it.at, it.tested) },
+        "nodes" to r.nodes, "count" to r.count, "wait" to r.waiting,
+    )
 
 /**
  * 账号上次模型检测的结论：读成模型以后的样子（每个系列是 [系列, 叫法, 结论, 照着说的结论, 有效, 问了, 像什么, 把握, 最像的, 只供参考, 说明,
@@ -604,7 +612,8 @@ fun main(argv: Array<String>) {
  *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
  *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 |
- *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted]
+ *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | relay router|local 代号|direct |
+ *   relay_speed router|local 代号 | relay_ip router|local 代号 [IP…] | relay_test router|local
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
  * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
  */
@@ -709,10 +718,14 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "session_limit" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.SessionLimit(rest[0], it) } else null
         "browser_backup" -> rest.firstOrNull()?.let { ManageOp.BrowserBackup(it) }
         "browser_restore" -> if (rest.size >= 2) ManageOp.BrowserRestore(rest[0], rest[1], "--granted" in rest) else null
+        "relay" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelayUse(it, rest[1]) } else null
+        "relay_speed" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelaySpeed(it, rest[1]) } else null
+        "relay_ip" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelayIPs(it, rest[1], rest.drop(2)) } else null
+        "relay_test" -> HostRelay.Place.of(rest.firstOrNull())?.let { ManageOp.RelayTest(it) }
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore|relay|relay_speed|relay_ip|relay_test …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

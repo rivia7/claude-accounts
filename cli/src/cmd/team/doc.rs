@@ -434,7 +434,9 @@ pub fn astate_open(keys: &Keys, tid: &str, rev: i64, ct: &V) -> Option<Dict> {
 /// 以前的版本不认它：那里只照 mail_forwarders）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起，这台设备
 /// 拿到的某几个账号用哪个 Gmail 收登录邮件：设备上照它，那台设备自己给它配的不算；没有时没有这一项，以前的版本不认它）,
 /// "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起，这台设备拿到的某几个 ChatGPT、Antigravity 账号的登录密码：登录时在账号专属的
-/// Chrome 里自动填；按工具记，没有时没有这一项，以前的版本不认它）}。转发中转、Gmail 这三项按邮箱记：
+/// Chrome 里自动填；按工具记，没有时没有这一项，以前的版本不认它）, "relay": {"nodes": [{"name", "kind": "proxy" | "cf"}…], "via": [节点…]}
+/// （代理中转，见 core/relay.rs：via 里的节点要经 nodes 里的一个连，定义都在 nodes.proxies 里；这台设备用不着中转时没有这一项，以前的版本
+/// 不认它：那里直接连 via 里的节点）}。转发中转、Gmail 这三项按邮箱记：
 /// 3.8.0 只给 Claude 账号带、只有 Claude 账号照它们，3.8.1 起同一个邮箱的 ChatGPT、Antigravity 账号也照它们
 pub fn doc_problems(doc: &Dict) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -526,6 +528,10 @@ pub fn doc_problems(doc: &Dict) -> Vec<String> {
     };
     if doc.get("login_passwords").is_some_and(|m| !pws_ok(&m)) {
         out.push("login_passwords 不对".into());
+    }
+    // 代理中转：只查是不是对象，里面的设备上读的时候一项项过（core/relay.rs 的 doc_relay：不认得的跳过）
+    if doc.get("relay").is_some_and(|r| !r.is_dict()) {
+        out.push("relay 不对".into());
     }
     if doc.get("admins_epoch").is_some_and(|e| !e.as_int().is_some_and(|e| (0..SEQ_MAX).contains(&e))) {
         out.push("admins_epoch 不对".into());

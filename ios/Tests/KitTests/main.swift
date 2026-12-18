@@ -329,6 +329,15 @@ if let st = v["status"] as? [String: Any] {
           && HostSessionLimits(json: ["max": ["value": 5, "default": 10, "max": 5000]])?.items["max"]?.max == 999
           && HostSessionLimits(json: ["gap": ["value": -2, "default": 3, "max": 60, "window": 0]])?.items["gap"] == HostSessionLimits.Item(value: 0, defaultValue: 3, max: 60, choices: []),
           "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；最大的不超过 999，负数照 0，窗口不是正数的不要")
+    let rl = s?.relays ?? []
+    check(rl.map(\.id) == ["router", "local"] && rl.first?.use == "9e6c92" && rl.first?.current?.name == "SG-CF" && rl.first?.waiting == true
+          && rl.first?.hops == [HostRelay.Hop(id: "2890d7", name: "HK-A"),
+                                HostRelay.Hop(id: "9e6c92", name: "SG-CF", cf: true, ips: 5, at: now - 3600, tested: true)]
+          && rl.first?.nodes == ["US-A", "US-B"] && rl.first?.count == 5 && rl.last?.use == HostRelay.direct && rl.last?.current == nil
+          && rl.last?.hops == [HostRelay.Hop(id: "2890d7", name: "2890d7")] && rl.last?.nodes == [] && rl.last?.count == 0 && rl.last?.waiting == false,
+          "代理中转（认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，不走 Cloudflare 的没有优选 IP；用的不在里面时当网络直连）：\(rl)")
+    check(HostRelay(json: "x") == nil && HostRelay(json: ["w": "router", "relays": [Any]()]) == nil && HostRelay.list(json: nil).isEmpty
+          && HostRelay.list(json: "x").isEmpty, "代理中转：不是对象的、一个中转都没有的不认（Team 没定中转、旧版的宿主不给：没有这一块）")
     if let c = first?.cost {
         check(c.weeks.map(\.cents) == [0, 1250, 4800, 483] && c.weeks.map(\.partial) == [true, true, false, false]
               && c.weeks.map(\.current) == [false, false, false, true] && c.weeks.last?.endEpoch == we && c.weeks[2].startEpoch == we - 288 * 3600
@@ -508,7 +517,8 @@ if let st = v["status"] as? [String: Any] {
           "放不下时不带折合金额、每周用量：\(String(describing: lean?.costLeftOut))")
     check(lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view"
           && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview
-          && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != nil && lean?.sessionLimits == s?.sessionLimits,
+          && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != nil && lean?.sessionLimits == s?.sessionLimits
+          && lean?.relays.count == 2 && lean?.relays == s?.relays,
           "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
     for bad in ["forged", "dir", "note", "v2"] {
@@ -782,6 +792,30 @@ check(mp(.sessionLimit(key: "max", value: 5)) == #"{"v":1,"op":"session_limit","
       && mp(.sessionLimit(key: "max", value: -1)) == nil && mp(.sessionLimit(key: "max", value: 1000)) == nil
       && mp(.sessionLimit(key: "smooth", value: 1)) == nil && mp(.sessionLimit(key: "", value: 1)) == nil,
       "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）")
+// 代理中转（Relay.swift；辅助程序 ops.rs 的 Op::Relay）
+check(mp(.relayUse(place: .router, relay: "9e6c92")) == #"{"v":1,"op":"relay","w":"router","n":"9e6c92"}"#
+      && mp(.relayUse(place: .local, relay: HostRelay.direct)) == #"{"v":1,"op":"relay","w":"local","n":"direct"}"#
+      && mp(.relaySpeed(place: .local, relay: "9e6c92")) == #"{"v":1,"op":"relay_speed","w":"local","n":"9e6c92"}"#
+      && mp(.relayIPs(place: .router, relay: "9e6c92", ips: ["192.0.2.1", "2001:db8::1"]))
+        == #"{"v":1,"op":"relay_ip","w":"router","n":"9e6c92","ips":["192.0.2.1","2001:db8::1"]}"#
+      && mp(.relayIPs(place: .router, relay: "9e6c92", ips: [])) == #"{"v":1,"op":"relay_ip","w":"router","n":"9e6c92","ips":[]}"#
+      && mp(.relayTest(place: .router)) == #"{"v":1,"op":"relay_test","w":"router"}"#
+      && mp(.relayUse(place: .router, relay: "SG-CF")) == nil && mp(.relayUse(place: .router, relay: "9E6C92")) == nil
+      && mp(.relaySpeed(place: .router, relay: HostRelay.direct)) == nil && mp(.relayIPs(place: .router, relay: "x", ips: [])) == nil
+      && mp(.relayIPs(place: .router, relay: "9e6c92", ips: ["relay.example.com"])) == nil
+      && mp(.relayIPs(place: .router, relay: "9e6c92", ips: (1...11).map { "192.0.2.\($0)" })) == nil,
+      "MANAGE：代理中转（换、测速、填优选 IP、测延迟；代号不对的、不是 IP 地址的、多于 10 个的不发）")
+check(ManageWait.timeout(.relaySpeed(place: .local, relay: "9e6c92")) == 90 && ManageWait.timeout(.relayTest(place: .local)) == 90
+      && ManageWait.timeout(.relayUse(place: .local, relay: "9e6c92")) == 30 && ManageWait.timeout(.cost) == 30,
+      "测速、测延迟多等一会儿：没测成的原因、测出来的延迟只在回话里")
+// 不是 IP 地址的例子都用写文档的地址段（和 Android 的 KitTests 一样：那边的源码里不能有像真实地址的四段数字），组播的没有写文档用的，拼出来
+check(HostRelay.ips("192.0.2.1 192.0.2.2，2001:db8::1、192.0.2.1\n") == ["192.0.2.1", "192.0.2.2", "2001:db8::1"] && HostRelay.ips(" ") == []
+      && HostRelay.ips("::1;192.0.2.9") == ["::1", "192.0.2.9"] && HostRelay.ips("1:2:3:4:5:6:7:8") == ["1:2:3:4:5:6:7:8"]
+      && ["192.0.2", "192.0.2.1.5", "192.0.2.01", "192.0.2.256", "192.0.2.x", "example.com", "0.0.0.0", [224, 0, 0, 1].map { String($0) }.joined(separator: "."),
+          "1:2", ":::", "1::2::3", "12345::", "::", "ff02::1", "fe80::1%en0", "1:2:3:4:5:6:7:8:9", "1::2:3:4:5:6:7:8", "192.0.2.1 x"].allSatisfy { HostRelay.ips($0) == nil }
+      && HostRelay.ips((1...10).map { "192.0.2.\($0)" }.joined(separator: ","))?.count == 10
+      && HostRelay.ips((1...11).map { "192.0.2.\($0)" }.joined(separator: ",")) == nil,
+      "优选 IP 的写法（空格、逗号、顿号隔开，重复的只留一个；有一个不是 IP 地址、多于 10 个时不认）")
 // 多账号协作的看板、判别器的偏好表（Board.swift；辅助程序 ops.rs 的 Op::parse、swarm_reply）
 let swid = "0123456789abcdef"
 check(mp(.swarmBoard(swarm: swid, since: nil, entry: nil)) == #"{"v":1,"op":"swarm_board","w":"0123456789abcdef"}"#

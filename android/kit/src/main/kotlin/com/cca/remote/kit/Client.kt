@@ -544,11 +544,12 @@ class RemoteClient(
 
     /**
      * 请那台机器做一样（远程管理，Manage.kt）：进它的启动器（launcher：启动器的编号；票据、开场白、握手都和接入会话一样），
-     * 头一帧说做哪一样（MANAGE），等它回话（MANAGED），从要票据算起最多 30 秒（那台机器等命令最多 15 秒，再久先回 pending）
+     * 头一帧说做哪一样（MANAGE），等它回话（MANAGED），从要票据算起最多 30 秒（那台机器等命令最多 15 秒，再久先回 pending；
+     * 代理中转的测速、测延迟是 90 秒：ManageWait）
      */
     fun manage(peer: Peer, launcher: String, op: ManageOp): ManageResult {
         val ask = op.frame ?: return ManageResult.Failed(RemoteFailure("bad_ask"))
-        return awaitReply(ManageWait.timeout, ManageResult::parse, { ManageResult.Failed(it) }) { events ->
+        return awaitReply(ManageWait.timeout(op), ManageResult::parse, { ManageResult.Failed(it) }) { events ->
             link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.manage"), events = events, first = ask)
         }
     }
@@ -560,7 +561,7 @@ class RemoteClient(
     fun swarm(peer: Peer, launcher: String, op: ManageOp): SwarmReply {
         if (op !is ManageOp.SwarmBoard && op !is ManageOp.SwarmRoute) return SwarmReply.Failed(RemoteFailure("bad_ask"))
         val ask = op.frame ?: return SwarmReply.Failed(RemoteFailure("bad_ask"))
-        return awaitReply(ManageWait.timeout, SwarmReply::parse, { SwarmReply.Failed(it) }) { events ->
+        return awaitReply(ManageWait.timeout(op), SwarmReply::parse, { SwarmReply.Failed(it) }) { events ->
             link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.swarm"), events = events, first = ask)
         }
     }

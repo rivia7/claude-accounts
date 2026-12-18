@@ -3,7 +3,8 @@
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、
 // 开关状态栏里的本次金额、
 // 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
-// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、备份和恢复账号浏览器的资料；
+// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、备份和恢复账号浏览器的资料、代理中转（换、测速、填优选 IP、
+// 测延迟：Relay.kt）；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
@@ -87,6 +88,21 @@ sealed class ManageOp {
      * （browser_restore，现在的会先自动备份一份）：granted 是手机上已经同意了它问的那几句（启动器自己算这个账号和这一份备份的范围）
      */
     data class BrowserRestore(val account: String, val backup: String, val granted: Boolean) : ManageOp()
+
+    /**
+     * 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
+     * 这几样只管这个配对所在的 Team 的；那台电脑的账号的状态里有 relay 时才有（旧版的宿主不给）。要重载路由器才生效的，那台电脑只记下，回话里说
+     */
+    data class RelayUse(val place: HostRelay.Place, val relay: String) : ManageOp()
+
+    /** 测速（cca relay speedtest）：在那台电脑上（路由器那一边的在路由器上）从 Cloudflare 的地址里挑最快的几个给这个中转用，约半分钟 */
+    data class RelaySpeed(val place: HostRelay.Place, val relay: String) : ManageOp()
+
+    /** 这个走 Cloudflare 的中转连哪些优选 IP（cca relay ip，换掉原来的）：先用前面的；空的是不用优选 IP，连它自己的域名 */
+    data class RelayIPs(val place: HostRelay.Place, val relay: String, val ips: List<String>) : ManageOp()
+
+    /** 测每个中转、经它连的节点的延迟（cca relay test）：结果是回话里的那句 */
+    data class RelayTest(val place: HostRelay.Place) : ManageOp()
 
     /**
      * 多账号协作的看板（cca swarm board，只读；Board.kt）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
@@ -197,6 +213,19 @@ sealed class ManageOp {
                     s.append("\"browser_restore\",\"a\":\"$account\",\"b\":\"$backup\"")
                     if (granted) s.append(",\"g\":\"browser_restore\"")
                 }
+                is RelayUse -> {
+                    if (relay != HostRelay.direct && !HostRelay.idOK(relay)) return null
+                    s.append("\"relay\",\"w\":\"${place.raw}\",\"n\":\"$relay\"")
+                }
+                is RelaySpeed -> {
+                    if (!HostRelay.idOK(relay)) return null
+                    s.append("\"relay_speed\",\"w\":\"${place.raw}\",\"n\":\"$relay\"")
+                }
+                is RelayIPs -> {
+                    if (!HostRelay.idOK(relay) || ips.size > HostRelay.ipsMax || !ips.all { HostRelay.ipOK(it) }) return null
+                    s.append("\"relay_ip\",\"w\":\"${place.raw}\",\"n\":\"$relay\",\"ips\":[").append(ips.joinToString(",") { "\"$it\"" }).append("]")
+                }
+                is RelayTest -> s.append("\"relay_test\",\"w\":\"${place.raw}\"")
                 is SwarmBoard -> {
                     if (!lowerHex(swarm, 16)) return null
                     s.append("\"swarm_board\",\"w\":\"$swarm\"")
@@ -304,7 +333,7 @@ sealed class DroppedChoice {
 sealed class ManageResult {
     /**
      * 做完了（查用量的话，各个账号查没查成看账号的状态）；text：那台电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的；
-     * 状态栏里的本次金额：打开、关掉了没有；清理过，别的是空的）
+     * 状态栏里的本次金额：打开、关掉了没有；代理中转：之后怎么连、测出来的延迟；清理过，别的是空的）
      */
     data class Done(val text: String) : ManageResult()
 
@@ -319,7 +348,7 @@ sealed class ManageResult {
     data class Consent(val item: String, val title: String, val question: String, val detail: String, val scope: String) : ManageResult()
 
     /**
-     * 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、host_consent、spawn、bad、failed，
+     * 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、relay_gone、host_consent、spawn、bad、failed，
      * 还有 cca 自己的，像 alias_locked；App 的说法照它说）、那台电脑写的原因（清理过，可能是空的）
      */
     data class Refused(val code: String, val text: String) : ManageResult()
@@ -349,6 +378,13 @@ sealed class ManageResult {
 }
 
 object ManageWait {
-    /** 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到 */
-    const val timeout = 30.0
+    /**
+     * 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟那台电脑
+     * 等 75 秒（WAIT_TEST：没测成的原因、测出来的延迟只在回话里）
+     */
+    fun timeout(op: ManageOp): Double =
+        when (op) {
+            is ManageOp.RelaySpeed, is ManageOp.RelayTest -> 90.0
+            else -> 30.0
+        }
 }

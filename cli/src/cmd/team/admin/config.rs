@@ -2,7 +2,7 @@
 //! 这个 Team 的配置——账号走哪个节点、别名、锁定别名、安装客户端用的节点、节点的定义——写成一个 JSON 文件，或者照这样一个文件整份换掉
 //! （先说清楚改了什么，bash 那边问过同意再换、发布）。文件的样子：
 //! ```text
-//! {"kind": "cca-team-config", "version": 1 | 2（有 verify_inboxes 时是 2，3.8.2 起；没有时还写 1，旧版本的 cca 照样能导入）,
+//! {"kind": "cca-team-config", "version": 1 | 2（有 verify_inboxes 时是 2，3.8.2 起；没有时还写 1，旧版本的 cca 照样能导入）| 3 | 4（见下面）,
 //!  "team": 导出时 Team 的名字（只给人看：导入时不管，名字照 cca team name 改）,
 //!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；账号照文件里的先后，没写别名的照它在这个工具里排
 //!   第几编成「Team 的名字-N」（第 3 个是「Team 的名字-3」：挪了位置跟着变；导出时照位置编的不写）；
@@ -16,13 +16,16 @@
 //!  "verify_inboxes": {收验证邮件的邮箱: 应用专用密码}（3.8.2 起：一个邮箱一个密码，几个账号共用一个邮箱也只写一次；只列有账号用的）,
 //!  "alias_lock": true | false, "install_node": 节点（没指定是 ""）,
 //!  "mail_forwarders": [域名…]（Team 给的每个账号都信任的转发中转，不安全：没设时没有这一项；导入时没写就是不信任）,
-//!  "nodes": {"group": 策略组, "proxies": [节点定义…]} | null}
+//!  "nodes": {"group": 策略组, "proxies": [节点定义…]} | null,
+//!  "relay": {"nodes": [{"name": 节点, "kind": "proxy" | "cf"}…], "via": [要经中转的节点…]}（代理中转，version 4，见 team/admin/relay.rs：没有
+//!   中转时没有这一项，导入时没写就是不用中转；没写 via 是除了中转都要）}
 //! ```
 //! 节点的定义带着密钥（密码、uuid），verify_inboxes 带着应用专用密码，password 是账号的登录密码：文件只给自己读写（600），和根密钥一样当密码保管。
-//! 导出时用得着哪一版就写哪一版（有登录密码是 3，有收验证邮件的邮箱是 2，都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、每台设备能用哪些账号不在里面（它们是这个
+//! 导出时用得着哪一版就写哪一版（有代理中转是 4，有登录密码是 3，有收验证邮件的邮箱是 2，都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、每台设备能用哪些账号不在里面（它们是这个
 //! Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），免得改动悄悄丢了
 
 use super::password::{doc_login_passwords, put_passwords, pw_ok, sort_pws, LoginPw, PW_MAX};
+use super::relay::{relay_in_file, TeamRelay};
 use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, put_gmail, settle};
 use crate::cmd::mail::{doc_acct_gmail, fwd_norm, gmail_pw_ok, team_fwd_check, FwdSet, Gmail, FWD_MAX, MAIL_ADDR_RE};
 use crate::core::model::cfg_load;
@@ -37,8 +40,9 @@ use crate::{dict, out};
 
 /// 导出的文件开头的 kind
 const KIND: &str = "cca-team-config";
-/// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起），3 是账号里能写 password 的（3.8.9 起）。导出时写用得着的最低的那一版
-const VERSION: i64 = 3;
+/// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起），3 是账号里能写 password 的（3.8.9 起），4 是有 relay（代理中转）的。导出时写
+/// 用得着的最低的那一版
+const VERSION: i64 = 4;
 /// cca team edit 改的那一份：Team 的目录里（只给自己读写，cca 启动的 Claude Code 读不到，cca restore 的备份不带它），改完就删
 const EDIT_FILE: &str = "edit.json";
 /// 列改动时一种最多列几个（多了说「等 N 个」）
@@ -67,6 +71,8 @@ struct Parsed {
     login_passwords: Vec<LoginPw>,
     /// {"group", "proxies"} | null
     nodes: V,
+    /// 代理中转（没写是空的）
+    relay: TeamRelay,
 }
 
 /// py team-config export Team 文件 [--force] | export Team --edit | check Team 文件 [--base 摘要] | testconfig 文件 | apply Team 文件 [--sha 校验和] [--fwd 摘要]。
@@ -212,9 +218,13 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
     let config = a.dict("config").unwrap_or_default();
     let (accounts, inboxes) = export_accounts(&config, &alias_plan(a, &t.name).by_tool, &t.name);
     let fw = FwdSet::of(&config);
-    // 写用得着的最低的那一版（有登录密码才写 3，有收验证邮件的邮箱才写 2）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入
-    let version: i64 = if !doc_login_passwords(&config).is_empty() {
+    let relay = TeamRelay::of(&config);
+    // 写用得着的最低的那一版（有代理中转才写 4，有登录密码才写 3，有收验证邮件的邮箱才写 2）：没用新写法的 Team 导出的文件，旧版本的 cca
+    // 照样能导入
+    let version: i64 = if !relay.nodes.is_empty() {
         VERSION
+    } else if !doc_login_passwords(&config).is_empty() {
+        3
     } else if !inboxes.is_empty() {
         2
     } else {
@@ -231,6 +241,7 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
         doc.set("mail_forwarders", str_list(&fw.team));
     }
     doc.set("nodes", config.get("nodes").filter(|n| n.as_dict().is_some()).unwrap_or(V::None));
+    relay.put(&doc);
     doc
 }
 
@@ -317,21 +328,32 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     if d.str("kind").as_deref() != Some(KIND) {
         return Err(vec![format!("不是 cca team export 导出的 Team 配置（开头要有 \"kind\": \"{KIND}\"）")]);
     }
-    // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password。3 起账号里还能写 password
-    let (v2, v3) = match d.get("version") {
-        Some(V::Int(n)) if (1..=VERSION).contains(&n) => (n >= 2, n >= 3),
+    // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password。3 起账号里还能写 password，
+    // 4 起还能写 relay
+    let (v2, v3, v4) = match d.get("version") {
+        Some(V::Int(n)) if (1..=VERSION).contains(&n) => (n >= 2, n >= 3, n >= 4),
         Some(V::Int(n)) if n > VERSION => {
             return Err(vec![format!("这份配置是新版本的 cca 导出的（version {n}）：先更新 cca（cca update）")])
         }
-        _ => return Err(vec!["version 应该是 1、2 或者 3".into()]),
+        _ => return Err(vec!["version 应该是 1、2、3 或者 4".into()]),
     };
     let mut errs: Vec<String> = Vec::new();
-    const TOP: &[&str] =
-        &["kind", "version", "team", "accounts", "verify_inboxes", "alias_lock", "install_node", "mail_forwarders", "nodes"];
+    const TOP: &[&str] = &[
+        "kind",
+        "version",
+        "team",
+        "accounts",
+        "verify_inboxes",
+        "alias_lock",
+        "install_node",
+        "mail_forwarders",
+        "nodes",
+        "relay",
+    ];
     for k in d.keys() {
         if !TOP.contains(&&*k) {
             errs.push(format!(
-                "不认得「{k}」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes）"
+                "不认得「{k}」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes、relay）"
             ));
         }
     }
@@ -613,6 +635,14 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     if !install_node.is_empty() && !proxy_defs(&nodes).iter().any(|(n, _)| *n == install_node) {
         errs.push(format!("install_node「{install_node}」不是 nodes 里定义的节点（安装客户端用的只能是 Team 的节点）"));
     }
+    let relay = match d.get("relay") {
+        None | Some(V::None) => TeamRelay::default(),
+        Some(_) if !v4 => {
+            errs.push("relay（代理中转）是 version 4 的写法：version 写 4".into());
+            TeamRelay::default()
+        }
+        Some(r) => relay_in_file(&r, &nodes, &mut errs),
+    };
     let mail_forwarders = match d.get("mail_forwarders") {
         None => Vec::new(),
         Some(v) => fwd_list(&v).unwrap_or_else(|es| {
@@ -634,6 +664,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
             account_gmail,
             login_passwords,
             nodes,
+            relay,
         })
     } else {
         Err(errs)
@@ -763,6 +794,7 @@ fn candidate(a: &Dict, p: &Parsed, team: &str) -> Dict {
     put_gmail(&config, &p.account_gmail);
     put_passwords(&config, &p.login_passwords);
     config.set("nodes", p.nodes.clone());
+    p.relay.put(&config);
     b.set("config", config);
     default_aliases(&b, team);
     b
@@ -875,6 +907,11 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
         let say = |n: String| if n.is_empty() { "不指定".to_string() } else { n };
         lines.push(format!("安装客户端用的节点：{} → {}", say(install(&oc)), say(install(&nc))));
     }
+    let (or, nr) = (TeamRelay::of(&oc), TeamRelay::of(&nc));
+    let rerelay = or != nr;
+    if rerelay {
+        lines.push(format!("代理中转：{} → {}", or.say(), nr.say()));
+    }
     let (of, nf) = (FwdSet::of(&oc), FwdSet::of(&nc));
     let refwd = of.team != nf.team;
     if refwd {
@@ -954,6 +991,7 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
             + usize::from(regroup)
             + usize::from(relock)
             + usize::from(reinstall)
+            + usize::from(rerelay)
             + usize::from(refwd)
             + reown
             + regm
@@ -1025,7 +1063,7 @@ mod tests {
             errs(&format!(r#"{{"kind": "cca-team-config", "version": {newer}, "accounts": {{}}}}"#)),
             [format!("这份配置是新版本的 cca 导出的（version {newer}）：先更新 cca（cca update）")]
         );
-        assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), ["version 应该是 1、2 或者 3"]);
+        assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), ["version 应该是 1、2、3 或者 4"]);
         assert!(
             parsed(r#"{"kind": "cca-team-config", "version": 2, "accounts": {}}"#).account_gmail.is_empty(),
             "2 不写 verify_inboxes 也行"
@@ -1040,7 +1078,7 @@ mod tests {
         assert_eq!(
             e,
             [
-                "不认得「nodez」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes）",
+                "不认得「nodez」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes、relay）",
                 "accounts 里的「gemini」不是工具（能写的是 claude、codex、agy）",
                 "Claude 的 nope：不是邮箱",
                 "Claude 的 a@x.com：不认得「alais」（能写的是 node、alias、mail_forwarders、gmail、gmail_password）",
@@ -1538,6 +1576,76 @@ mod tests {
             changes(&b, &b2, &None, "Lab").lines,
             ["去掉 2 个账号：Gemini f@x.com、Gemini e@x.com（各台设备上移出账号列表，登录信息保留）"]
         );
+    }
+
+    #[test]
+    fn relay_in_the_file() {
+        let nodes = r#""nodes": {"group": "AI", "proxies": [{"name": "US-A", "type": "socks5", "server": "192.0.2.10", "port": 1080},
+            {"name": "HK-A", "type": "socks5", "server": "192.0.2.11", "port": 1080},
+            {"name": "SG-CF", "type": "socks5", "server": "192.0.2.12", "port": 443}]}"#;
+        let file = |version: i64, relay: &str| {
+            format!(
+                r#"{{"kind": "cca-team-config", "version": {version}, "accounts": {{"claude": {{"a@x.com": "US-A"}}}}, {nodes}, "relay": {relay}}}"#
+            )
+        };
+        // 以前的写法里没有它：说 version 要写 4（不悄悄丢掉）
+        assert_eq!(errs(&file(3, r#"{"nodes": [{"name": "HK-A"}]}"#)), ["relay（代理中转）是 version 4 的写法：version 写 4"]);
+        // 写错的一处一句
+        assert!(errs(&file(4, "[]"))[0].starts_with("relay 应该是 {"));
+        assert!(errs(&file(4, r#"{"nodes": []}"#))[0].starts_with("relay 应该是 {"));
+        assert_eq!(
+            errs(&file(
+                4,
+                r#"{"nodes": [{"name": "HK-A", "kind": "ws", "ip": 1}, {"name": "HK-A"}, "SG-CF"], "via": "US-A", "use": 1}"#
+            )),
+            [
+                "relay 里不认得「use」（能写的是 nodes、via）",
+                "中转「HK-A」的 kind 应该是 proxy（普通节点）或者 cf（走 Cloudflare）",
+                "中转「HK-A」里不认得「ip」（能写的是 name、kind）",
+                "relay.nodes 里「HK-A」写了两次",
+                "relay.nodes 里的 'SG-CF' 应该是 {\"name\": 节点, \"kind\": \"proxy\" 或者 \"cf\"}",
+                "relay.via 应该是节点名字的列表（不写就是除了中转都经中转连）",
+            ]
+        );
+        assert_eq!(
+            errs(&file(4, r#"{"nodes": [{"name": "HK-B"}], "via": ["US-A", "US-Z"]}"#)),
+            ["中转「HK-B」不是 nodes 里定义的节点", "要经中转的「US-Z」不是 nodes 里定义的节点"]
+        );
+        // 换上、列改动、导出、原样导回去
+        let a =
+            d(&format!(r#"{{"config": {{"accounts": {{"claude": {{"a@x.com": "US-A"}}}}, {nodes}}}}}"#)).as_dict().expect("对象");
+        let p = parsed(&file(4, r#"{"nodes": [{"name": "SG-CF", "kind": "cf"}, {"name": "HK-A"}]}"#));
+        let b = candidate(&a, &p, "Lab");
+        let ch = changes(&a, &b, &None, "Lab");
+        assert_eq!(
+            (ch.lines, ch.count),
+            (vec!["代理中转：没有 → SG-CF（走 Cloudflare）、HK-A；别的节点都经中转连".to_string()], 1)
+        );
+        let no = String::new;
+        let t = Team {
+            id: no(),
+            name: "Lab".into(),
+            url: no(),
+            pins: vec![],
+            root: no(),
+            role: crate::core::team::Role::Admin,
+            dev: no(),
+            device: no(),
+            raw: Dict::new(),
+        };
+        let out = export_doc(&t, &b);
+        assert_eq!(out.at("version").as_int(), Some(4));
+        assert_eq!(js(&out.at("relay")), r#"{"nodes": [{"name": "SG-CF", "kind": "cf"}, {"name": "HK-A", "kind": "proxy"}]}"#);
+        let same = parse(&V::Dict(out)).expect("导出的能导回去");
+        assert_eq!(changes(&b, &candidate(&b, &same, "Lab"), &None, "Lab").count, 0);
+        // 没写 relay 的文件：中转去掉，导出的又是 1
+        let p = parsed(&format!(
+            r#"{{"kind": "cca-team-config", "version": 1, "accounts": {{"claude": {{"a@x.com": "US-A"}}}}, {nodes}}}"#
+        ));
+        let c = candidate(&b, &p, "Lab");
+        assert_eq!(changes(&b, &c, &None, "Lab").lines, ["代理中转：SG-CF（走 Cloudflare）、HK-A；别的节点都经中转连 → 没有"]);
+        let out = export_doc(&t, &c);
+        assert!(!out.has("relay") && out.at("version").as_int() == Some(1));
     }
 
     #[test]

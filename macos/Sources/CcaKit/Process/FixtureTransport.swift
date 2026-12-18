@@ -18,6 +18,8 @@ import Foundation
 /// | `cost sync [--now] --json` | cost_sync.json | — |
 /// | `mail trust-forwarder KEY off` | 直接成功 | — |
 /// | `[codex|agy] tz KEY on|off` | 直接成功（没有真的改） | — |
+/// | `relay test --json` | relay_router.json（`--local` 时 relay_local.json） | — |
+/// | `relay use` / `speedtest` / `ip` | 直接成功（没有真的改） | — |
 /// | `mail trust-forwarder KEY`（提问会话） | flow_mail_trust-forwarder.flow | — |
 /// | `_onboard`（配置向导，提问会话） | flow__onboard.flow | — |
 /// | `team devices <Team> --json` | team_devices.json | — |
@@ -182,6 +184,13 @@ struct FixtureTransport: Transport {
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data("已关掉信任转发中转\n".utf8), events: [])
         case ("tz", _):
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data((args.last == "off" ? "已关掉时区跟出口\n" : "已打开时区跟出口\n").utf8), events: [])
+        case ("relay", "test"):
+            await pause(2)
+            return json(args.contains("--local") ? "relay_local.json" : "relay_router.json")
+        case ("relay", _):
+            await pause(sub == "speedtest" ? 6 : 2)
+            let e = CcaEvent.result(ResultEvent(code: .relay, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: nil, key: nil))
+            return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("browser", "backup"):
             await pause(2)
             let e = CcaEvent.result(ResultEvent(code: .browserBackup, route: nil, node: nil, port: nil, message: "演示数据：没有真的备份", tool: tool, key: args.dropFirst(2).first))
