@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.2", title: "内核下载与浏览器云端备份统一改走 Cloudflare R2", points: [
+            .init(symbol: "arrow.down.circle",
+                  text: "CCA-Chromium 内核的 5 分钟预签名下载与浏览器资料的零知识加密云端存储统一改走 Cloudflare R2，去掉了旧的 GitHub 仓库与 GitHub 身份激活参数（cca browser kernel repo、cca team activate --github），下载与多设备同步不再受 GitHub 限流影响。"),
+            .init(symbol: "checkmark.shield",
+                  text: "商业网关（cca-core commercial-server）直接经 AWS4-HMAC-SHA256 读写与清理 R2 对象，并补上基于一次性挑战的双签名维护者 Pro 激活通道（cca team activate --owner）。原有的 Team 同步服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0-beta.1", title: "账号浏览器默认改用 CCA-Chromium，资料能经 Team 云同步", points: [
             .init(symbol: "globe",
                   text: "账号专属浏览器默认改用 CCA-Chromium 内核，按账号固定一套 Apple Silicon 硬件指纹身份；首次打开自动迁移旧 Chrome 的登录状态，换机导出与导入离线完成、不再拉起后台浏览器。内核安装、热升级与回滚都在「客户端更新」页或 cca browser kernel 完成。"),
