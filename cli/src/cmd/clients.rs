@@ -329,17 +329,7 @@ impl Client {
         if self.cli {
             cu_url_cli(p, package)
         } else if self.kernel {
-            matches!(
-                p.hostname().as_deref(),
-                Some(
-                    "api.github.com"
-                        | "github.com"
-                        | "objects.githubusercontent.com"
-                        | "release-assets.githubusercontent.com"
-                        | "raw.githubusercontent.com"
-                        | "codeload.github.com"
-                )
-            )
+            cu_url_chromium(p, package)
         } else if is(self, &CU_CODEX) {
             cu_url_codex(p, package)
         } else if is(self, &CU_GEMINI) {
@@ -464,6 +454,32 @@ fn cu_url_gemini(p: &Url, package: bool) -> bool {
                     .strip_suffix(".crx3")
                     .is_some_and(|name| name.len() <= 200 && plain(name, b"._-") && name.contains(&format!("_{version}_")))
         })
+}
+
+/// CCA-Chromium：统一采用 Cloudflare R2 AWS4-HMAC-SHA256 预签名 HTTPS 直链（绝不走 GitHub 域名）
+fn cu_url_chromium(p: &Url, package: bool) -> bool {
+    let Some(host) = p.hostname() else { return false };
+    let Some(acct) = host.strip_suffix(".r2.cloudflarestorage.com") else { return false };
+    if acct.is_empty()
+        || acct.starts_with('-')
+        || acct.ends_with('-')
+        || !acct.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return false;
+    }
+    let has_alg = p.query.split('&').any(|kv| kv == "X-Amz-Algorithm=AWS4-HMAC-SHA256");
+    let has_sig = p.query.split('&').any(|kv| {
+        kv.strip_prefix("X-Amz-Signature=")
+            .is_some_and(|sig| sig.len() == 64 && sig.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    });
+    if !has_alg || !has_sig {
+        return false;
+    }
+    if package {
+        p.path.to_ascii_lowercase().ends_with(".dmg")
+    } else {
+        p.path.ends_with("/release.json") || p.path.ends_with("/fingerprint_catalog.json")
+    }
 }
 
 /// agy 的安装脚本（antigravity.google/cli/install.sh）查最新版本的地方：manifests/<平台>.json 给 version、url、sha512

@@ -865,10 +865,294 @@ fn all_files_bytes(root: &Path) -> Vec<u8> {
     out
 }
 
+/// 独立黑盒实现的本地 TLS Cloudflare R2 模拟服务：严格校验 AWS4-HMAC-SHA256（Header 签名 `GET`/`PUT`/`DELETE` 与 Query 预签名 `GET`）
+struct FakeR2 {
+    port: u16,
+    objects: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>>,
+    ops: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakeR2 {
+    fn start(cert_dir: &Path, access_key: &str, secret_key: &str) -> Self {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let acceptor = kit::tlsd::Acceptor::from_pem_files(&cert_dir.join("cert.pem"), &cert_dir.join("key.pem"))
+            .expect("加载 FakeR2 TLS 证书");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("绑定 FakeR2 端口");
+        let port = listener.local_addr().expect("FakeR2 地址").port();
+        let objects = Arc::new(Mutex::new(std::collections::BTreeMap::<String, Vec<u8>>::new()));
+        let ops = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let objs_bg = Arc::clone(&objects);
+        let ops_bg = Arc::clone(&ops);
+        let stop_bg = Arc::clone(&stop);
+        let ak = access_key.to_string();
+        let sk = secret_key.to_string();
+
+        let signing_key_of = |secret: &str, date_short: &str| -> [u8; 32] {
+            let k_date = kit::crypto::hmac_sha256(format!("AWS4{secret}").as_bytes(), date_short.as_bytes());
+            let k_region = kit::crypto::hmac_sha256(&k_date, b"auto");
+            let k_service = kit::crypto::hmac_sha256(&k_region, b"s3");
+            kit::crypto::hmac_sha256(&k_service, b"aws4_request")
+        };
+
+        std::thread::spawn(move || {
+            for sock in listener.incoming().flatten() {
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = sock.set_write_timeout(Some(Duration::from_secs(10)));
+                let Ok(mut stream) = acceptor.accept(sock) else { continue };
+
+                // 读取 HTTP 请求头（到 \r\n\r\n）与指定长度请求体
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let mut head_end = None;
+                while head_end.is_none() && raw.len() < 128 * 1024 {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            head_end = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                        }
+                    }
+                }
+                let Some(hend) = head_end else { continue };
+                let head_str = String::from_utf8_lossy(&raw[..hend]).into_owned();
+                let mut head_lines = head_str.split("\r\n");
+                let req_line = head_lines.next().unwrap_or("");
+                let mut req_parts = req_line.split_whitespace();
+                let method = req_parts.next().unwrap_or("");
+                let target = req_parts.next().unwrap_or("");
+
+                let mut headers = Vec::<(String, String)>::new();
+                for l in head_lines {
+                    if let Some((k, v)) = l.split_once(':') {
+                        headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                    }
+                }
+                let hdr =
+                    |name: &str| -> String { headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default() };
+                let content_len = hdr("content-length").parse::<usize>().unwrap_or(0);
+                let mut body = raw[hend..].to_vec();
+                while body.len() < content_len {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => body.extend_from_slice(&buf[..n]),
+                    }
+                }
+                body.truncate(content_len);
+
+                let (path_only, query_only) = match target.split_once('?') {
+                    Some((p, q)) => (p, q),
+                    None => (target, ""),
+                };
+                let host = hdr("host");
+                let auth = hdr("authorization");
+
+                let reply = |stream: &mut kit::tlsd::Stream, code: u16, reason: &str, ct: &str, payload: &[u8]| {
+                    let head = format!(
+                        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    if !payload.is_empty() {
+                        let _ = stream.write_all(payload);
+                    }
+                    let _ = stream.flush();
+                };
+
+                // 严格校验 AWS4-HMAC-SHA256 签名（支持 Header 签名与 URL Query 预签名）
+                let mut is_presigned = false;
+                let sig_ok = if !auth.is_empty() {
+                    let amz_date = hdr("x-amz-date");
+                    let content_sha = hdr("x-amz-content-sha256");
+                    let date_short = amz_date.get(..8).unwrap_or("");
+                    let want_cred = format!("Credential={ak}/{date_short}/auto/s3/aws4_request");
+                    let given_sig = auth.split("Signature=").nth(1).unwrap_or("").trim();
+                    if content_sha != kit::crypto::sha256_hex(&body) || !auth.contains(&want_cred) || date_short.len() != 8 {
+                        false
+                    } else {
+                        let canonical_req = format!(
+                            "{method}\n{path_only}\n\nhost:{host}\nx-amz-content-sha256:{content_sha}\nx-amz-date:{amz_date}\n\nhost;x-amz-content-sha256;x-amz-date\n{content_sha}"
+                        );
+                        let sts = format!(
+                            "AWS4-HMAC-SHA256\n{amz_date}\n{date_short}/auto/s3/aws4_request\n{}",
+                            kit::crypto::sha256_hex(canonical_req.as_bytes())
+                        );
+                        let k_sig = signing_key_of(&sk, date_short);
+                        let want_sig = kit::crypto::hex(&kit::crypto::hmac_sha256(&k_sig, sts.as_bytes()));
+                        kit::crypto::ct_eq(given_sig.as_bytes(), want_sig.as_bytes())
+                    }
+                } else if method == "GET" && query_only.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256") {
+                    is_presigned = true;
+                    if let Some((canon_q, given_sig)) = query_only.split_once("&X-Amz-Signature=") {
+                        let qparam = |k: &str| -> String {
+                            canon_q.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}="))).unwrap_or("").replace("%2F", "/")
+                        };
+                        let amz_date = qparam("X-Amz-Date");
+                        let cred = qparam("X-Amz-Credential");
+                        let date_short = amz_date.get(..8).unwrap_or("");
+                        if cred != format!("{ak}/{date_short}/auto/s3/aws4_request") || date_short.len() != 8 {
+                            false
+                        } else {
+                            let canonical_req = format!("GET\n{path_only}\n{canon_q}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD");
+                            let sts = format!(
+                                "AWS4-HMAC-SHA256\n{amz_date}\n{date_short}/auto/s3/aws4_request\n{}",
+                                kit::crypto::sha256_hex(canonical_req.as_bytes())
+                            );
+                            let k_sig = signing_key_of(&sk, date_short);
+                            let want_sig = kit::crypto::hex(&kit::crypto::hmac_sha256(&k_sig, sts.as_bytes()));
+                            kit::crypto::ct_eq(given_sig.as_bytes(), want_sig.as_bytes())
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                if !sig_ok {
+                    ops_bg.lock().unwrap().push(format!("BAD-SIG {method} {path_only}"));
+                    reply(&mut stream, 403, "Forbidden", "text/plain", b"SignatureDoesNotMatch");
+                    continue;
+                }
+
+                let tag = if is_presigned { format!("PRESIGN-GET {path_only}") } else { format!("{method} {path_only}") };
+                ops_bg.lock().unwrap().push(tag);
+
+                match method {
+                    "GET" => {
+                        let found = objs_bg.lock().unwrap().get(path_only).cloned();
+                        match found {
+                            Some(bytes) => reply(&mut stream, 200, "OK", "application/octet-stream", &bytes),
+                            None => reply(&mut stream, 404, "Not Found", "text/plain", b"NoSuchKey"),
+                        }
+                    }
+                    "PUT" => {
+                        objs_bg.lock().unwrap().insert(path_only.to_string(), body);
+                        reply(&mut stream, 200, "OK", "text/plain", b"");
+                    }
+                    "DELETE" => {
+                        objs_bg.lock().unwrap().remove(path_only);
+                        reply(&mut stream, 204, "No Content", "text/plain", b"");
+                    }
+                    _ => reply(&mut stream, 405, "Method Not Allowed", "text/plain", b""),
+                }
+            }
+        });
+
+        Self { port, objects, ops, stop }
+    }
+
+    fn put_seed(&self, bucket: &str, key: &str, data: &[u8]) {
+        self.objects.lock().unwrap().insert(format!("/{bucket}/{}", key.trim_start_matches('/')), data.to_vec());
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.objects.lock().unwrap().keys().cloned().collect()
+    }
+
+    fn all_bytes(&self) -> Vec<u8> {
+        let mut all = Vec::new();
+        for (k, v) in self.objects.lock().unwrap().iter() {
+            all.extend_from_slice(k.as_bytes());
+            all.push(b'\n');
+            all.extend_from_slice(v);
+            all.push(b'\n');
+        }
+        all
+    }
+
+    fn ops_log(&self) -> Vec<String> {
+        self.ops.lock().unwrap().clone()
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// 用 Team 密钥签名并经 TLS 直连 `commercial-server` 发送黑盒 JSON POST（用于模拟抓包重放、跨 Team 移花接木与伪造凭证攻击）
+fn raw_commercial_post(port: u16, pin: &str, target_path: &str, signer_key: &Path, mut payload: Value) -> (u16, Value) {
+    use std::io::{Read, Write};
+    let now_s = now() as i64;
+    let obj_mut = payload.as_obj_mut().expect("payload obj");
+    obj_mut.insert("v", 1);
+    obj_mut.insert("ts", now_s);
+    obj_mut.insert("nonce", kit::crypto::token_hex(16));
+    let body_str = json::dumps(&payload, &Style::compact());
+    let req_msg = format!("cca-commercial-req-v1\0POST\0{target_path}\0{}", kit::crypto::sha256_hex(body_str.as_bytes()));
+    let armored = kit::pki::sign(signer_key, "cca-commercial-req-v1", req_msg.as_bytes());
+    let sig_b64 = kit::crypto::b64(&armored);
+
+    let mut stream = kit::tls::Client::insecure()
+        .pin(&[pin])
+        .expect("pin")
+        .connect("127.0.0.1", port, Duration::from_secs(10))
+        .expect("连 commercial-server");
+    let req = format!(
+        "POST {target_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Cca-Sig: {sig_b64}\r\nConnection: close\r\n\r\n{body_str}",
+        body_str.len()
+    );
+    stream.write_all(req.as_bytes()).expect("写请求");
+    stream.flush().expect("flush");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).expect("读响应");
+    let resp_str = String::from_utf8_lossy(&resp);
+    let (head, body) = resp_str.split_once("\r\n\r\n").expect("HTTP 头");
+    let status: u16 = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    let parsed = json::parse(body).unwrap_or_else(|_| panic!("非 JSON 响应：{resp_str}"));
+    (status, parsed)
+}
+
 fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx) {
     let d = t.tmp("cca-comm-e2e-");
 
-    // 1. 生成商业网关离线签名种子、TLS 证书、测试兑换码与内核产物清单，拉起真实的 `cca-core commercial-server`
+    // 1. 拉起真实验签 AWS4-HMAC-SHA256 的本地 TLS FakeR2 对象存储，以及接入 FakeR2 与维护者公钥的 `cca-core commercial-server`
+    let r2_dir = d.join("fake-r2");
+    std::fs::create_dir_all(&r2_dir).expect("建 fake-r2");
+    kit::pki::make_ca_cert(&r2_dir);
+    // 将 leaf 证书放在首位、CA 证书接在后面：服务端 rustls 经 CA 严格核验 SAN=127.0.0.1，且 `url_pins` 取出首位 leaf SPKI 指纹供客户端 curl 钉住
+    let mut r2_trust_pem = fsx::read(r2_dir.join("cert.pem"));
+    r2_trust_pem.push(b'\n');
+    r2_trust_pem.extend_from_slice(&fsx::read(r2_dir.join("ca.pem")));
+    let r2_trust_file = r2_dir.join("trust.pem");
+    fsx::write(&r2_trust_file, &r2_trust_pem);
+
+    let r2_ak = "R2ACCESSKEYTEST001";
+    let r2_sk = "r2-secret-key-for-sigv4-verification-test-998877";
+    let fake_r2 = FakeR2::start(&r2_dir, r2_ak, r2_sk);
+
+    let fake_dmg_bytes = b"FAKE-CCA-CHROMIUM-DMG-PAYLOAD-160.0.8200.99".repeat(32);
+    let fake_dmg_sha = kit::crypto::sha256_hex(&fake_dmg_bytes);
+    let dmg_r2_key = "kernels/CCA-Chromium-160.0.8200.99-arm64.dmg";
+    let cat_r2_key = "kernels/fingerprint_catalog.json";
+    fake_r2.put_seed("cca-prod", dmg_r2_key, &fake_dmg_bytes);
+    fake_r2.put_seed("cca-prod", cat_r2_key, br#"{"catalog_version":"2026.12-r2","os_versions":{"26":["26.4","26.5"]}}"#);
+    fake_r2.put_seed(
+        "cca-prod",
+        "kernels/release.json",
+        json::dumps(
+            &obj! {
+                "version" => "160.0.8200.99-cca.1",
+                "chromium_version" => "160.0.8200.99",
+                "dmg" => dmg_r2_key,
+                "catalog" => cat_r2_key,
+                "size" => fake_dmg_bytes.len() as i64,
+                "sha256" => fake_dmg_sha.as_str(),
+            },
+            &Style::pretty(),
+        )
+        .as_bytes(),
+    );
+
     let comm_dir = d.join("commercial");
     std::fs::create_dir_all(&comm_dir).expect("建 commercial 目录");
     kit::pki::make_cert(&comm_dir);
@@ -876,6 +1160,21 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let comm_seed = kit::crypto::token_hex(32);
     let signing_key = comm_dir.join("signing.key");
     fsx::write_mode(&signing_key, format!("{comm_seed}\n"), 0o600);
+
+    // 维护者个人离线私钥（仅存于维护者本机，绝不放在服务端目录）与攻击者伪造私钥
+    let keys_dir = d.join("maintainer-mac-only");
+    std::fs::create_dir_all(&keys_dir).expect("建 maintainer-mac-only");
+    let owner_sk = keys_dir.join("cca_release_ed25519");
+    let owner_pub = kit::pki::keygen_as(&owner_sk, "cca-owner");
+    let attacker_sk = keys_dir.join("attacker_ed25519");
+    let _attacker_pub = kit::pki::keygen_as(&attacker_sk, "cca-attacker");
+    let insecure_sk = keys_dir.join("world_readable_ed25519");
+    fsx::write_mode(&insecure_sk, fsx::read(&owner_sk), 0o644);
+
+    let r2_ak_file = comm_dir.join("r2.ak");
+    let r2_sk_file = comm_dir.join("r2.sk");
+    fsx::write_mode(&r2_ak_file, format!("{r2_ak}\n"), 0o600);
+    fsx::write_mode(&r2_sk_file, format!("{r2_sk}\n"), 0o600);
 
     let probe = Mac::new(t, "probe", "工作");
     let pub_ran =
@@ -893,7 +1192,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
                     "plan" => "pro",
                     "max_profiles" => 10,
                     "max_seats" => 8,
-                    "vault_versions" => 5,
+                    "vault_versions" => 2,
                     "ttl" => 365 * 86400
                 }
             },
@@ -901,30 +1200,13 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         ),
         0o600,
     );
-    let kernel_dir = comm_dir.join("kernels");
-    std::fs::create_dir_all(&kernel_dir).expect("建 kernels 目录");
-    let fake_dmg_bytes = b"FAKE-CCA-CHROMIUM-DMG-PAYLOAD-160.0.8200.99".repeat(32);
-    let fake_dmg_sha = kit::crypto::sha256_hex(&fake_dmg_bytes);
-    let dmg_name = "CCA-Chromium-160.0.8200.99-arm64.dmg";
-    fsx::write(kernel_dir.join(dmg_name), &fake_dmg_bytes);
-    fsx::write(
-        kernel_dir.join("release.json"),
-        json::dumps(
-            &obj! {
-                "version" => "160.0.8200.99-cca.1",
-                "chromium_version" => "160.0.8200.99",
-                "dmg" => dmg_name,
-                "sha256" => fake_dmg_sha.as_str(),
-            },
-            &Style::pretty(),
-        ),
-    );
 
     let comm_data = comm_dir.join("data");
     std::fs::create_dir_all(&comm_data).expect("建 data 目录");
     let otp_log = comm_dir.join("otp.jsonl");
     let port_file = comm_dir.join("port");
     let comm_head = vec![harness::helper().to_string_lossy().into_owned(), "commercial-server".to_string()];
+    // 注意：不传 `--kernel-dir`，强制内核清单读取、预签名下载与云端零知识 Vault 100% 走 TLS SigV4 FakeR2！
     let comm_args = [
         "--cert".to_string(),
         comm_dir.join("cert.pem").to_string_lossy().into_owned(),
@@ -932,10 +1214,20 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         comm_dir.join("key.pem").to_string_lossy().into_owned(),
         "--signing-key".to_string(),
         signing_key.to_string_lossy().into_owned(),
+        "--owner-pubkey".to_string(),
+        owner_pub.clone(),
         "--data-dir".to_string(),
         comm_data.to_string_lossy().into_owned(),
-        "--kernel-dir".to_string(),
-        kernel_dir.to_string_lossy().into_owned(),
+        "--r2-endpoint".to_string(),
+        format!("127.0.0.1:{}", fake_r2.port),
+        "--r2-bucket".to_string(),
+        "cca-prod".to_string(),
+        "--r2-access-key-file".to_string(),
+        r2_ak_file.to_string_lossy().into_owned(),
+        "--r2-secret-key-file".to_string(),
+        r2_sk_file.to_string_lossy().into_owned(),
+        "--r2-ca-cert".to_string(),
+        r2_trust_file.to_string_lossy().into_owned(),
         "--codes-file".to_string(),
         codes_file.to_string_lossy().into_owned(),
         "--otp-log".to_string(),
@@ -1281,15 +1573,211 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         "已有 2 个免费 Team 的设备仍可顺利加入别人的商业付费版 Team：{joined_pro:?}"
     );
 
-    // 6. 私有 `CCA-Chromium` 内核预签名分发鉴权（`POST /v1/kernel/resolve` + 5 分钟有效预签名 HTTPS 直传）
+    // 6. 维护者 `--owner` 防破解双签名挑战-应答 `Pro` 授权与 4 类攻击拦截验证
+    let t2_root = t2_new[1].clone();
+    let t2_root_key = admin_a.sb.cca.join("teams").join(&tid2).join("root_ed25519");
+    let t3_local_new = lines(&helper_run(&admin_a, &["team-new", "攻防测试组", "--device", "admin-mac"], ""));
+    let (tid_atk, root_atk) = (t3_local_new[0].clone(), t3_local_new[1].clone());
+    let atk_root_key = admin_a.sb.cca.join("teams").join(&tid_atk).join("root_ed25519");
+
+    // 攻击 1：不再支持任何 GitHub 设备流（`github_device` 直接 400 bad_kind）
+    let (gh_code, gh_resp) = raw_commercial_post(
+        comm_port,
+        &comm_pin,
+        "/v1/auth/start",
+        &atk_root_key,
+        obj! { "kind" => "github_device", "tid" => tid_atk.as_str(), "root" => root_atk.as_str() },
+    );
+    assert_eq!((gh_code, gh_resp["error"].str()), (400, "bad_kind"), "{gh_resp}");
+
+    // 攻击 2：本机私钥权限不安全（0644）或非维护者私钥（attacker_sk）签名一律拒绝
+    refused(
+        &helper_run(
+            &admin_a,
+            &[
+                "team-activate",
+                "owner",
+                &tid_atk,
+                "--owner-key",
+                &insecure_sk.to_string_lossy(),
+                "--endpoint",
+                &comm_url,
+                "--pins",
+                &comm_pin,
+            ],
+            "",
+        ),
+        "bad_owner_key",
+    );
+    refused(
+        &helper_run(
+            &admin_a,
+            &[
+                "team-activate",
+                "owner",
+                &tid_atk,
+                "--owner-key",
+                &attacker_sk.to_string_lossy(),
+                "--endpoint",
+                &comm_url,
+                "--pins",
+                &comm_pin,
+            ],
+            "",
+        ),
+        "denied",
+    );
+
+    // 攻击 3：跨 Team 移花接木与抓包重放攻击（一次性 256-bit 随机挑战首次查找即原子销毁！）
+    let (ch1_code, ch1) = raw_commercial_post(
+        comm_port,
+        &comm_pin,
+        "/v1/billing/owner-challenge",
+        &t2_root_key,
+        obj! { "tid" => tid2.as_str(), "root" => t2_root.as_str() },
+    );
+    assert_eq!(ch1_code, 200, "{ch1}");
+    let (cid_a, chal_a) = (ch1["challenge_id"].str().to_string(), ch1["challenge"].str().to_string());
+    let valid_owner_msg = format!("cca-commercial-owner-v1\0owner-grant\0{cid_a}\0{chal_a}\0{tid2}\0{t2_root}\0pro");
+    let valid_owner_sig = kit::crypto::b64(&kit::pki::sign(&owner_sk, "cca-commercial-owner-v1", valid_owner_msg.as_bytes()));
+
+    // 攻击者截获合法的 `(cid_a, valid_owner_sig)` 试图套用到自己的 Team `tid_atk`：被拒 401 且 `cid_a` 当场原子销毁！
+    let (steal_code, steal_resp) = raw_commercial_post(
+        comm_port,
+        &comm_pin,
+        "/v1/billing/owner-grant",
+        &atk_root_key,
+        obj! {
+            "tid" => tid_atk.as_str(),
+            "root" => root_atk.as_str(),
+            "challenge_id" => cid_a.as_str(),
+            "plan" => "pro",
+            "owner_sig" => valid_owner_sig.as_str(),
+        },
+    );
+    assert_eq!((steal_code, steal_resp["error"].str()), (401, "expired_challenge"), "{steal_resp}");
+    // 随后即使原 Team `tid2` 再拿刚才已被消费/销毁的 `cid_a` 提交也被拒 401！
+    let (burned_code, _) = raw_commercial_post(
+        comm_port,
+        &comm_pin,
+        "/v1/billing/owner-grant",
+        &t2_root_key,
+        obj! {
+            "tid" => tid2.as_str(),
+            "root" => t2_root.as_str(),
+            "challenge_id" => cid_a.as_str(),
+            "plan" => "pro",
+            "owner_sig" => valid_owner_sig.as_str(),
+        },
+    );
+    assert_eq!(burned_code, 401, "挑战首次查找即原子销毁，绝不可二次使用");
+
+    // 攻击 4：攻击者在本地自签一份伪造的 `Pro` `Grant` 调网关接口：直接 403 `bad_grant`
+    let forged_seed = kit::crypto::token_hex(32);
+    let forged_bundle_ran = ran(probe
+        .sb
+        .helper(["commercial-issue", "bundle", "--tid", &tid_atk, "--root", &root_atk, "--plan", "pro"])
+        .input(format!("{forged_seed}\n"))
+        .timeout(Duration::from_secs(30)));
+    assert_eq!(forged_bundle_ran.code, 0);
+    let forged_grant = json::parse(&forged_bundle_ran.out).unwrap()["grant"].clone();
+    let (forged_code, forged_resp) = raw_commercial_post(
+        comm_port,
+        &comm_pin,
+        "/v1/team/roster",
+        &atk_root_key,
+        obj! { "tid" => tid_atk.as_str(), "grant" => forged_grant, "pids" => Vec::<Value>::new() },
+    );
+    assert_eq!((forged_code, forged_resp["error"].str()), (403, "bad_grant"), "{forged_resp}");
+
+    // 正规维护者一键直签：`team-activate owner` 使用本机离线 `owner_sk` 将 `tid2` 升级为正式 `pro`（500 个独立 Profile）！
+    let owner_act = lines(&helper_run(
+        &admin_a,
+        &[
+            "team-activate",
+            "owner",
+            &tid2,
+            "--owner-key",
+            &owner_sk.to_string_lossy(),
+            "--endpoint",
+            &comm_url,
+            "--pins",
+            &comm_pin,
+        ],
+        "",
+    ));
+    assert_eq!((owner_act[2].as_str(), owner_act[4].as_str()), ("pro", "500"), "维护者直签升级 Pro 成功：{owner_act:?}");
+
+    // 7. 核验云端零知识 Vault 与 `CCA-Chromium` 内核预签名下载 100% 落在 Cloudflare R2（FakeR2 SigV4 审计）
+    // 再 push 两次触发 `vault_versions = 2` 的 R2 `DELETE` 旧快照自动清理
+    for v_idx in [3, 4] {
+        let mut next_jar = chromefake::read_sqlite_jar(&admin_a.live("bob@example.com"), &admin_a.master_key);
+        next_jar.push(cookie(&format!("rot_{v_idx}"), &format!("r2-secret-{v_idx}"), ".claude.ai", now() + 86400.0));
+        chromefake::write_sqlite_jar(&admin_a.live("bob@example.com"), &admin_a.master_key, &next_jar);
+        lines(&admin_a.run(&["push", &admin_a.bob], ""));
+    }
+    let r2_keys = fake_r2.keys();
+    let r2_ccab_keys: Vec<&String> =
+        r2_keys.iter().filter(|k| k.starts_with(&format!("/cca-prod/vault/{tid1}/")) && k.ends_with(".ccab")).collect();
+    assert_eq!(r2_ccab_keys.len(), 2, "R2 桶内严格按套餐 vault_versions=2 保留最新 2 份快照并经 DELETE 清理旧对象：{r2_keys:?}");
+    assert!(
+        r2_keys.iter().any(|k| k.starts_with(&format!("/cca-prod/vault/{tid1}/")) && k.ends_with("/index.json")),
+        "R2 桶内存有加密 Vault 索引：{r2_keys:?}"
+    );
+    let r2_all = fake_r2.all_bytes();
+    for secret in
+        ["vault-secret-cookie-v2", "r2-secret-3", "r2-secret-4", "sk-secret-value-1", "bob@example.com", "owner@example.com"]
+    {
+        assert!(
+            !r2_all.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "Cloudflare R2 对象存储中绝不得出现半字节明文 Cookie 或邮箱：{secret}"
+        );
+    }
+
+    // 客户端经 Team 网关获取 R2 5 分钟 SigV4 预签名直链，直连 FakeR2 完成 `CCA-Chromium` DMG + 热更新指纹目录下载与安装！
+    let fake_bin = d.join("fake-kernel-tools");
+    std::fs::create_dir_all(&fake_bin).expect("建 fake-kernel-tools");
+    let src_fake_app = admin_a.sb.home.join("Apps/CCA Chromium.app");
+    fsx::write_mode(
+        fake_bin.join("hdiutil"),
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = attach ]; then\n  cp -R '{}' \"$5/CCA Chromium.app\"\nfi\nexit 0\n",
+            src_fake_app.display()
+        ),
+        0o755,
+    );
+    fsx::write_mode(fake_bin.join("codesign"), "#!/bin/sh\nexit 0\n", 0o755);
+    fsx::write_mode(fake_bin.join("lipo"), "#!/bin/sh\necho 'arm64 x86_64'\n", 0o755);
+
     admin_a.sb.set_env("CCA_CHROMIUM_APP", "");
     let kcheck = lines(&helper_run(&admin_a, &["browser-kernel", "check"], ""));
     let kparts: Vec<&str> = kcheck[0].split('\t').collect();
     assert_eq!(
         (kparts[0], kparts[2], kparts[3]),
-        ("missing", "160.0.8200.99-cca.1", format!("commercial:{}", &tid1[..8]).as_str()),
-        "经已激活 Team 的商业网关预签名通道查到最新 CCA-Chromium 版本：{kcheck:?}"
+        ("missing", "160.0.8200.99-cca.1", format!("r2:{}", &tid1[..8]).as_str()),
+        "经已激活 Team 的商业网关查到 R2 预签名通道最新 CCA-Chromium 版本：{kcheck:?}"
     );
 
+    let kinst = ran(admin_a
+        .sb
+        .helper(["browser-kernel", "install"])
+        .env("PATH", format!("{}:/usr/bin:/bin", fake_bin.display()))
+        .input("")
+        .timeout(Duration::from_secs(60)));
+    assert_eq!(kinst.code, 0, "经 FakeR2 5 分钟 SigV4 预签名 HTTPS 直连下载并安装内核：{kinst:?}");
+    assert!(
+        admin_a.sb.cca.join("kernels/cca-chromium/versions/160.0.8200.99-cca.1/CCA Chromium.app").is_dir()
+            && admin_a.sb.cca.join("kernels/cca-chromium/fingerprint_catalog.json").is_file(),
+        "内核包与热更新指纹目录均经 FakeR2 预签名直链落盘"
+    );
+
+    let r2_ops = fake_r2.ops_log();
+    assert!(!r2_ops.iter().any(|op| op.starts_with("BAD-SIG")), "全部 R2 请求均通过 AWS4-HMAC-SHA256 严格验签：{r2_ops:?}");
+    assert!(r2_ops.contains(&"GET /cca-prod/kernels/release.json".to_string()), "{r2_ops:?}");
+    assert!(r2_ops.contains(&format!("PRESIGN-GET /cca-prod/{dmg_r2_key}")), "{r2_ops:?}");
+    assert!(r2_ops.contains(&format!("PRESIGN-GET /cca-prod/{cat_r2_key}")), "{r2_ops:?}");
+    assert!(r2_ops.iter().any(|op| op.starts_with("DELETE /cca-prod/vault/")), "{r2_ops:?}");
+
     comm_srv.stop();
+    fake_r2.stop();
 }

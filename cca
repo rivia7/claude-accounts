@@ -4275,7 +4275,7 @@ has_chrome() { chrome_app_path >/dev/null; }
 ensure_browser() {   # ensure_browser [未装提示语]：Apple Silicon 默认用 CCA-Chromium（未装且交互时询问并一键下载安装，绝不退回系统默认浏览器）
 	has_chrome && return 0
 	if ! on_linux && interactive; then
-		if confirm "还没安装账号专属反检测浏览器内核 CCA-Chromium：现在从 GitHub 自动下载安装吗？" y \
+		if confirm "还没安装账号专属反检测浏览器内核 CCA-Chromium：现在经 Team 授权从 Cloudflare R2 自动下载安装吗？" y \
 			q=browser.kernel_install "title=安装账号专属浏览器（CCA-Chromium）" \
 			"detail=cca 默认使用 CCA-Chromium 为每个账号提供独立的 Apple Silicon 硬件指纹身份、出口 IP/时区/语言自动对齐与免弹窗钥匙串 Cookie 隔离（装在 ~/.cca/kernels/cca-chromium，不碰系统默认浏览器）。"; then
 			cmd_browser_kernel install && has_chrome && return 0
@@ -4288,9 +4288,9 @@ ensure_browser() {   # ensure_browser [未装提示语]：Apple Silicon 默认�
 	fail_warn no_chrome "${1:-尚未安装账号专属浏览器 CCA-Chromium，已停止打开：请运行 cca browser kernel install 安装后再使用}"
 	return 1
 }
-cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--force] | update | rollback [版本] | repo [owner/名字|-]]
-	local sub="${1:-status}" out st ver prev app src usage
-	usage="用法: ${CMD} browser kernel [status | install [--force] | update | rollback [版本] | repo [owner/名字|-]]"
+cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--force] | update | rollback [版本]]
+	local sub="${1:-status}" out st ver prev app usage
+	usage="用法: ${CMD} browser kernel [status | install [--force] | update | rollback [版本]]"
 	mac_only "账号浏览器内核（CCA-Chromium）"
 	[ $# -eq 0 ] || shift
 	case "$sub" in
@@ -4299,7 +4299,7 @@ cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--f
 			py browser-kernel status ;;
 		install|update)
 			[ $# -le 1 ] || die "$usage"
-			info "正在检查并获取最新 CCA-Chromium 浏览器内核…"
+			info "正在向 Team 授权网关申请 Cloudflare R2 预签名地址并获取最新 CCA-Chromium 内核…"
 			out=$(py browser-kernel "$sub" "$@") || return 1
 			IFS=$'\t' read -r st ver prev app <<< "$out"
 			if [ "$st" = current ]; then
@@ -4315,16 +4315,6 @@ cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--f
 			IFS=$'\t' read -r ver prev app <<< "$out"
 			okay "已将 CCA-Chromium 原子回滚到 ${ver}（原版本 ${prev}；新打开的窗口立即生效）"
 			gui_done browser_kernel "已将 CCA-Chromium 回滚到 ${ver}" ;;
-		repo)
-			[ $# -le 1 ] || die "$usage"
-			if [ $# -eq 0 ]; then
-				out=$(py browser-kernel repo) || return 1
-				IFS=$'\t' read -r ver src <<< "$out"
-				say "浏览器内核发布仓库：${ver}（${src}）"
-			else
-				out=$(py browser-kernel repo "$1") || return 1
-				okay "浏览器内核发布仓库已设为 ${out}"
-			fi ;;
 		help|-h|--help) say "$usage" ;;
 		*) die "$usage" ;;
 	esac
@@ -8794,9 +8784,9 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    Team 给的 ChatGPT、Gemini 账号的登录密码：不写账号是看给了哪些；
                                                    写了账号（工具:邮箱，或者邮箱）是问两遍密码、存上、发布（跟着配置加密发给
                                                    拿到这个账号的设备，那里登录它时在专属的 Chrome 里自动填）；off 是不再给
-      cca team activate [Team] [--email 邮箱 | --github | --code | --status]
-                                                   激活 Team 的 CCA-Chromium 私有内核分发与浏览器零知识云备份配额（免费版全功能，
-                                                   限至多 2 个免费 Team、每 Team 至多 3 个独立 Profile；--code 兑换商业订阅）
+      cca team activate [Team] [--email 邮箱 | --code | --owner [--owner-key 私钥] | --status]
+                                                   激活 Team 的 CCA-Chromium R2 预签名内核分发与浏览器零知识云备份配额（免费版全功能，
+                                                   限至多 2 个免费 Team、每 Team 至多 3 个独立 Profile；--code 兑换商业订阅，--owner 维护者挑战直签 Pro）
       cca team browser-profile Team [list | add 账号 | rm 账号 | sync | rotate-key 账号]
                                                    管理该 Team 启用独立浏览器 Profile 槽位的账号并同步名册签名
       cca team publish Team                        和服务器对一遍、发布配置"
@@ -9534,15 +9524,16 @@ team_stored() {   # team_stored 存上了几台的配置：说成一句话
 	esac
 }
 
-TEAM_ACTIVATE_USAGE="用法: cca team activate [Team] [--status | --email 邮箱 | --github | --code | --bundle] [--endpoint https://…] [--pins sha256//…]"
+TEAM_ACTIVATE_USAGE="用法: cca team activate [Team] [--status | --email 邮箱 | --code | --owner [--owner-key 私钥] | --bundle] [--endpoint https://…] [--pins sha256//…]"
 
-team_activate() {   # cca team activate [Team] [--status | --email 邮箱 | --github | --code | --bundle] [--endpoint URL] [--pins PINS]
-	local team="" mode="" email="" ep="" pins="" out tid name plan used maxp exp ep_out cid kind ucode vuri otp code_in stored l
+team_activate() {   # cca team activate [Team] [--status | --email 邮箱 | --code | --owner [--owner-key 私钥] | --bundle] [--endpoint URL] [--pins PINS]
+	local team="" mode="" email="" ep="" pins="" owner_key="" out tid name plan used maxp exp ep_out cid kind otp code_in stored l
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--status) mode=status ;;
-			--github) mode=github ;;
 			--code) mode=code ;;
+			--owner) mode=owner ;;
+			--owner-key) [ $# -ge 2 ] || die "$TEAM_ACTIVATE_USAGE"; mode=owner; owner_key=$2; shift ;;
 			--bundle) mode=bundle ;;
 			--email) [ $# -ge 2 ] || die "$TEAM_ACTIVATE_USAGE"; mode=email; email=$2; shift ;;
 			--endpoint) [ $# -ge 2 ] || die "$TEAM_ACTIVATE_USAGE"; ep=$2; shift ;;
@@ -9558,7 +9549,7 @@ team_activate() {   # cca team activate [Team] [--status | --email 邮箱 | --gi
 		{ IFS= read -r tid; IFS= read -r name; IFS=$'\t' read -r plan used maxp exp ep_out; out=$(cat); } <<< "$out"
 		if [ "$plan" = unactivated ]; then
 			say "Team「${name}」（${tid:0:8}）：尚未激活浏览器云服务（本地独立 Profile ${used}/${maxp}）"
-			info "运行 cca team activate ${tid:0:8} --email 你的邮箱（或 --github）免费领取配额（免费版限 2 个 Team × 3 个独立 Profile），或加 --code 兑换商业版"
+			info "运行 cca team activate ${tid:0:8} --email 你的邮箱 免费领取配额（免费版限 2 个 Team × 3 个独立 Profile），或加 --code 兑换商业版"
 		else
 			say "Team「${name}」（${tid:0:8}）：已激活 ${plan} 套餐（独立浏览器 Profile ${used}/${maxp}；网关 ${ep_out}）"
 		fi
@@ -9580,25 +9571,19 @@ team_activate() {   # cca team activate [Team] [--status | --email 邮箱 | --gi
 	case "$mode" in
 		bundle)
 			out=$(py team-activate bundle "$team" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "激活没成" ;;
+		owner)
+			out=$(py team-activate owner "$team" ${owner_key:+--owner-key "$owner_key"} ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "维护者 Pro 授权未通过" ;;
 		code)
 			need_tty
 			code_in=$(ask_secret "商业订阅激活码（输入不显示；回车取消）: " q=team.activate_code "title=兑换商业订阅" label=激活码)
 			[ -n "$code_in" ] || { say "已取消"; gui_cancelled; return 1; }
 			out=$(printf '%s' "$code_in" | py team-activate redeem "$team" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || { code_in=""; team_fail "$out" "激活码兑换失败"; }
 			code_in="" ;;
-		email|github)
+		email)
 			need_tty
-			if [ "$mode" = github ]; then
-				out=$(py team-activate start "$team" --github ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "发起激活失败"
-			else
-				out=$(py team-activate start "$team" --email "$email" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "发起激活失败"
-			fi
-			{ IFS= read -r tid; IFS= read -r name; IFS= read -r cid; IFS= read -r kind; IFS= read -r ucode; IFS= read -r vuri; } <<< "$out"
-			if [ "$kind" = github_device ]; then
-				say "请在浏览器打开 ${vuri} 并输入设备授权码：${ucode}"
-			else
-				say "已向 ${email} 发送 6 位激活验证码"
-			fi
+			out=$(py team-activate start "$team" --email "$email" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "发起激活失败"
+			{ IFS= read -r tid; IFS= read -r name; IFS= read -r cid; IFS= read -r kind; } <<< "$out"
+			say "已向 ${email} 发送 6 位激活验证码"
 			otp=$(ask "输入 6 位激活验证码（回车取消）: " "" q=team.activate_otp "title=验证并激活「${name}」" label=验证码)
 			[ -n "$otp" ] || { say "已取消"; gui_cancelled; return 1; }
 			out=$(printf '%s' "$otp" | py team-activate verify "$tid" --challenge "$cid" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "验证码校验失败" ;;
@@ -11388,8 +11373,8 @@ EOF
   cca browser export <账号> <文件> | import [账号] <文件>
                              换一台 Mac：纯离线把登录状态（Cookie）、Local Storage、IndexedDB、书签与固定硬件指纹导出成用口令
                              加密的文件，在另一台 Mac 上导入同一个账号（先自动备份那边现在的）
-  cca browser kernel [status|install|update|rollback|repo]
-                             管理默认反检测浏览器内核 CCA-Chromium（在线安装、零停机热升级与一键回滚；也可在 cca clients 管理）
+  cca browser kernel [status|install|update|rollback]
+                             管理默认反检测浏览器内核 CCA-Chromium（经 Team 授权从 Cloudflare R2 预签名安装、零停机热升级与回滚；也可在 cca clients 管理）
   cca browser push [账号] | pull [账号] [版本] | cloud [账号]
                              经已激活的 Team 零知识加密同步 / 恢复账号浏览器登录态与固定硬件指纹（同 Team 导出 .ccab 默认免口令）
   cca billing [账号]     用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号

@@ -186,7 +186,7 @@ tm_stop() {   # tm_stop 进程号…：停掉 tm_srv 起的服务器
 }
 tm_stop_all() {   # 退出时：停掉还开着的（分节续跑时快照里记着的进程号可能早就是别的进程了：只停这个沙箱里起的服务器）
 	local p
-	for p in $TMPIDS; do ps -o command= -p "$p" 2>/dev/null | grep -qF -- "--state $T/" && kill "$p" 2>/dev/null; done
+	for p in $TMPIDS; do ps -o command= -p "$p" 2>/dev/null | grep -qE -- "--(state|data-dir) $T/" && kill "$p" 2>/dev/null; done
 	TMPIDS=""
 }
 tm_pin() { printf 'sha256//%s' "$(openssl x509 -in "$1/cert.pem" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)"; }   # 和部署时一样用 openssl 算
@@ -3944,32 +3944,49 @@ out=$(runev cca codex browser backup dave 2>&1); rc=$?
 ok "cca codex browser backup：ChatGPT 账号的一样（备份在 Codex 的账号目录里），result 事件带着 Codex 的账号" '[ $rc -eq 0 ] && ls "$DD/browser-backups" | grep -qE "^[0-9]{8}-[0-9]{6}" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_backup\" and e[\"tool\"] == \"codex\""'
 out=$(run cca help 2>&1)
 ok "cca help 有浏览器资料与内核管理这几条" 'printf "%s" "$out" | grep -qF "cca browser backup [账号] | restore [账号] [编号]" && printf "%s" "$out" | grep -qF "cca browser export <账号> <文件> | import [账号] <文件>" && printf "%s" "$out" | grep -qF "cca browser kernel"'
-# CCA-Chromium 内核管理（首次打开未装内核时交互询问一键安装、热升级保留上一版、原子回滚、自定义发布仓库）
+# CCA-Chromium 内核管理与维护者 --owner 直签 Pro（统一经 Team 商业网关预签名 HTTPS 分发，不再走任何 GitHub 方案）
+CS="$T/comm_srv"
+rm -rf "$CS" "$H/.cca/kernels" "$H/.cca/teams"
+mkdir -p "$CS/data" "$CS/kernels"
+openssl ecparam -name prime256v1 -genkey -noout -out "$CS/key.pem" 2>/dev/null
+openssl req -new -x509 -sha256 -key "$CS/key.pem" -subj /CN=cca-commercial -days 2 -out "$CS/cert.pem" 2>/dev/null
+CS_PIN=$(tm_pin "$CS")
+printf '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff\n' > "$CS/signing.key"
+chmod 600 "$CS/signing.key"
+CS_PUB=$("$HELPER_BIN" commercial-issue pubkey < "$CS/signing.key")
+ssh-keygen -q -t ed25519 -N '' -C cca-owner-test -f "$CS/owner_ed25519"
+ssh-keygen -q -t ed25519 -N '' -C cca-wrong-test -f "$CS/wrong_ed25519"
+"$HELPER_BIN" commercial-server --cert "$CS/cert.pem" --key "$CS/key.pem" --signing-key "$CS/signing.key" \
+	--owner-pubkey "$CS/owner_ed25519.pub" --data-dir "$CS/data" --kernel-dir "$CS/kernels" \
+	--listen 127.0.0.1:0 --port-file "$CS/port" >>"$CS/log" 2>&1 &
+CS_PID=$!; TMPIDS="$TMPIDS $CS_PID"
+for i in $(seq 1 50); do [ -s "$CS/port" ] && break; sleep 0.1; done
+CS_URL="https://127.0.0.1:$(cat "$CS/port")"
 mk_cr_rel() {
-	local ver="$1" crv="$2" dir="$T/gh_chromium/v$1" dmg sz sha
-	rm -rf "$T/gh_chromium"; mkdir -p "$dir"
-	printf 'FAKE-CCA-CHROMIUM-DMG %s\n' "$crv" > "$dir/CCA-Chromium-${ver}-macos-arm64.dmg"
-	cp "$dir/CCA-Chromium-${ver}-macos-arm64.dmg" "$dir/CCA-Chromium-${ver}-macos-x86_64.dmg"
-	sz=$(wc -c < "$dir/CCA-Chromium-${ver}-macos-arm64.dmg" | tr -d ' ')
-	sha=$(shasum -a 256 "$dir/CCA-Chromium-${ver}-macos-arm64.dmg" | awk '{print $1}')
-	printf '{"version":"%s","chromium_version":"%s","sha256":"%s"}\n' "$ver" "$crv" "$sha" > "$dir/release-manifest.json"
-	printf '[{"tag_name":"v%s","draft":false,"prerelease":false,"assets":[{"name":"CCA-Chromium-%s-macos-arm64.dmg","size":%s,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v%s/CCA-Chromium-%s-macos-arm64.dmg"},{"name":"CCA-Chromium-%s-macos-x86_64.dmg","size":%s,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v%s/CCA-Chromium-%s-macos-x86_64.dmg"},{"name":"release-manifest.json","size":120,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v%s/release-manifest.json"}]}]\n' \
-		"$ver" "$ver" "$sz" "$ver" "$ver" "$ver" "$sz" "$ver" "$ver" "$ver" > "$T/gh_chromium/releases.json"
+	local ver="$1" crv="$2" dmg="CCA-Chromium-$1-macos-arm64.dmg" sz sha
+	printf 'FAKE-CCA-CHROMIUM-DMG %s\n' "$crv" > "$CS/kernels/$dmg"
+	sz=$(wc -c < "$CS/kernels/$dmg" | tr -d ' ')
+	sha=$(shasum -a 256 "$CS/kernels/$dmg" | awk '{print $1}')
+	printf '{"version":"%s","chromium_version":"%s","dmg":"%s","size":%s,"sha256":"%s"}\n' "$ver" "$crv" "$dmg" "$sz" "$sha" > "$CS/kernels/release.json"
 }
+out=$(run cca browser kernel install 2>&1); rc=$?
+ok "未激活 Team 时安装 CCA-Chromium：拒绝并提示先运行 cca team activate" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cca team activate"'
+out=$(run CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca team activate --owner --owner-key "$CS/wrong_ed25519" --endpoint "$CS_URL" --pins "$CS_PIN" 2>&1); rc=$?
+ok "cca team activate --owner：伪造的私钥无法通过商业网关挑战签名核验" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "私钥签名校验未通过"'
+out=$(runev env CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca team activate --owner --owner-key "$CS/owner_ed25519" --endpoint "$CS_URL" --pins "$CS_PIN" 2>&1); rc=$?
+ok "cca team activate --owner：维护者离线私钥完成一次性挑战签名，直接激活 Pro 套餐（500 个独立 Profile）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已激活 Team.*pro 套餐.*500" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_activated\""'
 rm -f "$T/app-open/$((900000000 + $$))"
 mk_cr_rel 159.0.8154.108-cca.1 159.0.8154.108
-out=$(sess '{"browser.kernel_install":[{"v":"y"}]}' -- /usr/bin/env CCA_BROWSER_ARCH=arm64 CCA_CHROMIUM_APP= CCA_CHROME_APP= CCA_SYSTEM_CHROME_APP= cca web alice 2>&1); rc=$?
-ok "首次打开浏览器未装 CCA-Chromium：提问会话问 browser.kernel_install，确认后校验 SHA-256 与签名一键装入 ~/.cca/kernels/cca-chromium 并继续打开" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.kernel_install" ] && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.1/CCA Chromium.app" ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.1\""'
+out=$(sess '{"browser.kernel_install":[{"v":"y"}]}' -- /usr/bin/env CCA_COMMERCIAL_PUBKEY="$CS_PUB" CCA_BROWSER_ARCH=arm64 CCA_CHROMIUM_APP= CCA_CHROME_APP= CCA_SYSTEM_CHROME_APP= cca web alice 2>&1); rc=$?
+ok "首次打开浏览器未装 CCA-Chromium：提问会话问 browser.kernel_install，经 Team 预签名 HTTPS 下载校验 SHA-256 与签名一键装入 ~/.cca/kernels/cca-chromium 并继续打开" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.kernel_install" ] && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.1/CCA Chromium.app" ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.1\""'
 mk_cr_rel 159.0.8154.108-cca.2 159.0.8154.108
-out=$(runev cca browser kernel update 2>&1); rc=$?
+out=$(runev env CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca browser kernel update 2>&1); rc=$?
 ok "cca browser kernel update：零停机热升级到新版本目录并切换 current.json（保留 previous_version 供回滚），发 result 事件 browser_kernel" '[ $rc -eq 0 ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.2\" and p[\"previous_version\"] == \"159.0.8154.108-cca.1\"" && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.1/CCA Chromium.app" ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_kernel\""'
-out=$(runev cca browser kernel rollback 2>&1); rc=$?
-st_k=$(run cca browser kernel status 2>&1)
-ok "cca browser kernel rollback & status：一键原子回滚到上一版，status 显示当前激活的内核版本与可回滚版本" '[ $rc -eq 0 ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.1\"" && printf "%s" "$st_k" | grep -qF "159.0.8154.108-cca.1"'
-run cca browser kernel repo example/custom-chromium >/dev/null 2>&1; repo1=$(run cca browser kernel repo 2>&1)
-run cca browser kernel repo --reset >/dev/null 2>&1; repo2=$(run cca browser kernel repo 2>&1)
-ok "cca browser kernel repo：可修改并重置自定义内核发布仓库" 'printf "%s" "$repo1" | grep -qF "example/custom-chromium" && printf "%s" "$repo2" | grep -qF "rivia7/cca-chromium"'
-rm -rf "$H/.cca/kernels" "$T/gh_chromium"
+out=$(runev env CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca browser kernel rollback 2>&1); rc=$?
+st_k=$(run CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca browser kernel status 2>&1)
+ok "cca browser kernel rollback & status：一键原子回滚到上一版，status 显示当前激活的内核版本与 Cloudflare R2 预签名通道" '[ $rc -eq 0 ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.1\"" && printf "%s" "$st_k" | grep -qF "159.0.8154.108-cca.1" && printf "%s" "$st_k" | grep -qF "Cloudflare R2"'
+tm_stop "$CS_PID"
+rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS"
 lint_prompts() {   # 提问只能经基元：别的地方直接读 fd 3，图形界面就收不到这个问题；每个题号都要写进 PROTOCOL 的映射表
 	"$TESTBIN" lint prompts "$CCA" "$D/../macos/PROTOCOL.md"   # 能读 fd 3 的函数、题号的两种写法见 tests/tool/lint.rs
 }

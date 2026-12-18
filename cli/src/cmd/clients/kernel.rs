@@ -1,19 +1,23 @@
 //! `CCA-Chromium` 浏览器内核接入 `cca clients`（与桌面客户端、终端工具共用统一的状态文档、暂存凭据确认与「允许自动更新」开关）：
 //! - `status`：读取 `~/.cca/kernels/cca-chromium` 已装版本（未安装时返回 `status: "missing"`，不在「客户端更新」页打扰用户；一旦安装即纳入管理）。
-//! - `check`：向配置的 GitHub Releases 拉取最新发布列表与 `release-manifest.json` / `SHA256SUMS.txt`，校验大小和 SHA-256 后暂存 `package.dmg`。
+//! - `check`：向已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 Cloudflare R2 5 分钟预签名直链，校验大小和 SHA-256 后暂存 `package.dmg`。
 //! - `install` / `cu_auto`：在空环境里只读挂载暂存的 `package.dmg`，核验 `CCA Chromium.app` 的 `Info.plist`、无链接逃逸、`codesign --verify --deep --strict`
 //!   与架构后，装入 `versions/<ver>/CCA Chromium.app` 并原子切换 `current.json`（保留 `previous_version` 供 `cca browser kernel rollback` 回滚，
 //!   无需关闭正在运行的旧窗口，真正零停机热升级）。
 
 use super::pyv::*;
 use super::{
-    bytes_strip, cca_home, cfg_path, cu, cu_download, cu_file_id, cu_hash, cu_host, cu_private, cu_root, cu_run, cu_save_state,
-    cu_token, cu_validate_plan, getenv, strs, with_tempdir, ClientUpdateLock,
+    bytes_strip, cca_home, cu, cu_file_id, cu_hash, cu_host, cu_private, cu_root, cu_run, cu_save_state, cu_token,
+    cu_validate_plan, strs, with_tempdir, ClientUpdateLock,
 };
+#[cfg(test)]
+use super::{cu_download, getenv};
+#[cfg(test)]
+use crate::cmd::browser::kernel::hex64;
 use crate::cmd::browser::kernel::{
     curl_download_presigned, detect_cca_chromium_at, directory_in_use, extract_chromium_version, fetch_latest_release,
-    find_app_in_dir, gc_unused_versions, has_private_github_token, kernel_dir_at, kernel_repo_with_source_at, parse_version_key,
-    pick_release_from_list, read_pointer, resolve_app_bundle, write_pointer, InstalledKernel, ReleaseInfo, CCA_CHROMIUM_BUNDLE_ID,
+    find_app_in_dir, gc_unused_versions, kernel_dir_at, parse_version_key, read_pointer, resolve_app_bundle, write_pointer,
+    InstalledKernel, ReleaseInfo, CCA_CHROMIUM_BUNDLE_ID,
 };
 use crate::dict;
 use crate::py::fs::{self, makedirs_mode, save_json};
@@ -24,12 +28,10 @@ use crate::py::{json, path, text, R};
 use std::collections::HashSet;
 
 fn detected() -> Option<InstalledKernel> {
-    let env_repo = getenv("CCA_CHROMIUM_REPO");
     #[cfg(test)]
     if super::tests::world().is_some() {
         let ch = cca_home();
-        let cfg = cfg_path();
-        if let Some(k) = detect_cca_chromium_at(&ch, &cfg, env_repo) {
+        if let Some(k) = detect_cca_chromium_at(&ch) {
             if k.source == "installed" {
                 return Some(k);
             }
@@ -38,7 +40,6 @@ fn detected() -> Option<InstalledKernel> {
         if let Some(ov) = getenv("CCA_CHROMIUM_APP").filter(|s| !s.is_empty()) {
             if let Some((bid, exec_name, binary_path, short_ver)) = resolve_app_bundle(&ov) {
                 if bid == CCA_CHROMIUM_BUNDLE_ID {
-                    let repo = crate::cmd::browser::kernel::kernel_repo_with_source_at(&cfg, getenv("CCA_CHROMIUM_REPO")).0;
                     return Some(InstalledKernel {
                         app_path: path::realpath(&ov),
                         binary_path,
@@ -47,51 +48,70 @@ fn detected() -> Option<InstalledKernel> {
                         chromium_version: extract_chromium_version(&short_ver),
                         source: "env".to_string(),
                         rollback_target: String::new(),
-                        repo,
                     });
                 }
             }
         }
         return None;
     }
-    detect_cca_chromium_at(&cca_home(), &cfg_path(), env_repo)
+    detect_cca_chromium_at(&cca_home())
 }
 
 pub fn cu_kernel_target() -> String {
     detected().map_or_else(String::new, |k| k.app_path)
 }
 
-fn fetch_release_via_cu(repo: &str, folder: &str) -> R<Option<ReleaseInfo>> {
-    if !cfg!(test)
-        && kernel_repo_with_source_at(&cfg_path(), getenv("CCA_CHROMIUM_REPO")).1 == "default"
-        && crate::cmd::team::commercial::active_kernel_service_team().is_some()
-    {
-        return match fetch_latest_release(None) {
-            Ok(rel) => Ok(Some(rel)),
-            Err(_) => cu_error("error", "无法从 Team 商业授权网关查询 CCA-Chromium 发布信息"),
+#[cfg(test)]
+fn is_test_world() -> bool {
+    super::tests::world().is_some()
+}
+
+#[cfg(not(test))]
+fn is_test_world() -> bool {
+    false
+}
+
+fn fetch_release_via_cu(_folder: &str) -> R<Option<ReleaseInfo>> {
+    #[cfg(test)]
+    if is_test_world() {
+        const TEST_MANIFEST_URL: &str = "https://cca.r2.cloudflarestorage.com/cca-prod/kernels/release.json?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=1111111111111111111111111111111111111111111111111111111111111111";
+        let feed = path::join(_folder, "release.json");
+        cu_download(TEST_MANIFEST_URL, &feed, _folder, false, None, &[])?;
+        let raw = std::fs::read_to_string(&feed)?;
+        let Some(d) = json::loads(&raw).ok().and_then(|v| v.as_dict()) else {
+            return Ok(None);
         };
-    }
-    if !cfg!(test) && has_private_github_token() {
-        return match fetch_latest_release(Some(repo)) {
-            Ok(rel) => Ok(Some(rel)),
-            Err(_) => cu_error("error", "无法从私有 GitHub 仓库查询 CCA-Chromium 发布列表"),
-        };
-    }
-    let (arch, _) = cu_host()?;
-    let arch_hint = if arch == "x64" { "x86_64" } else { arch.as_str() };
-    let feed = path::join(folder, "releases.json");
-    let api_url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
-    cu_download(&api_url, &feed, folder, false, None, &[])?;
-    let body = std::fs::read(&feed)?;
-    let mut seq = 0usize;
-    pick_release_from_list(repo, &body, arch_hint, false, |meta_url| {
-        seq += 1;
-        let meta_file = path::join(folder, &format!("meta-{seq}"));
-        match cu_download(meta_url, &meta_file, folder, false, None, &[]) {
-            Ok(_) => Ok(std::fs::read(&meta_file).ok()),
-            Err(_) => Ok(None),
+        let version = d.str("version").map(|s| s.trim().trim_start_matches(['v', 'V']).to_string()).unwrap_or_default();
+        let url = d.str("url").map(|s| s.trim().to_string()).unwrap_or_default();
+        let sha256 = d.str("sha256").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+        if version.is_empty() || url.is_empty() || !hex64(&sha256) {
+            return Ok(None);
         }
-    })
+        let cr_ver = d
+            .str("chromium_version")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| extract_chromium_version(&version));
+        let size = d.get("size").and_then(|v| v.as_int()).filter(|&n| n > 0);
+        let catalog_url = d.str("catalog_url").map(|s| s.trim().to_string()).unwrap_or_default();
+        return Ok(Some(ReleaseInfo {
+            channel: "r2:cca-prod".into(),
+            version,
+            chromium_version: cr_ver,
+            url,
+            sha256,
+            size,
+            catalog_url,
+            pins: Vec::new(),
+        }));
+    }
+    if crate::cmd::team::commercial::active_kernel_service_team().is_none() {
+        return cu_error("blocked", "尚未在任何 Team 中激活浏览器服务：请先运行 cca team activate");
+    }
+    match fetch_latest_release() {
+        Ok(rel) => Ok(Some(rel)),
+        Err(_) => cu_error("error", "无法从 Team 商业授权网关获取 Cloudflare R2 预签名发布信息"),
+    }
 }
 
 pub fn cu_kernel_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dict> {
@@ -180,8 +200,8 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
     let body = || -> R<()> {
         cu_save_state(state)?;
         with_tempdir("check-", root, |folder| {
-            let Some(rel) = fetch_release_via_cu(&k.repo, folder)? else {
-                return cu_error("unsupported", "未在配置的 GitHub 仓库中找到适合此 Mac 的 CCA-Chromium 发布包");
+            let Some(rel) = fetch_release_via_cu(folder)? else {
+                return cu_error("unsupported", "商业授权网关未返回适合此 Mac 的 Cloudflare R2 CCA-Chromium 发布包");
             };
             let cr_build = if rel.chromium_version.is_empty() { rel.version.clone() } else { rel.chromium_version.clone() };
             let metadata = dict! {
@@ -191,7 +211,7 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
                 "sha256" => rel.sha256.as_str(),
                 "length" => rel.size.map_or(V::None, V::Int),
                 "catalog_url" => rel.catalog_url.as_str(),
-                "repo" => rel.repo.as_str(),
+                "channel" => rel.channel.as_str(),
             };
             let metadata_v = V::Dict(metadata.clone());
             state.set("metadata", metadata.clone());
@@ -225,10 +245,15 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
             }
 
             let archive = path::join(folder, "package.dmg");
-            if rel.is_presigned {
+            #[cfg(test)]
+            if is_test_world() {
+                let size_v = rel.size.map(V::Int);
+                cu_download(&rel.url, &archive, folder, true, size_v.as_ref(), &[])?;
+            }
+            if !is_test_world() {
                 let code = curl_download_presigned(&rel.url, &rel.pins, &archive).unwrap_or(0);
                 if code != 200 || !path::isfile(&archive) {
-                    return cu_error("error", "下载商业预签名 CCA-Chromium 安装包失败");
+                    return cu_error("error", "从 Cloudflare R2 下载预签名 CCA-Chromium 安装包失败");
                 }
                 if let Some(want_len) = rel.size {
                     let got_len = std::fs::metadata(&archive).map_or(0, |m| m.len() as i64);
@@ -236,12 +261,6 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
                         return cu_error("blocked", "下载的内核安装包大小与预签名清单不一致");
                     }
                 }
-            } else {
-                if !cfg!(test) && has_private_github_token() {
-                    return cu_error("unsupported", "私有仓库的内核更新请运行 cca browser kernel update");
-                }
-                let size_v = rel.size.map(V::Int);
-                cu_download(&rel.url, &archive, folder, true, size_v.as_ref(), &[])?;
             }
             let digest = cu_hash(&archive)?;
             if !compare_digest(digest.as_bytes(), rel.sha256.as_bytes()) {
@@ -250,11 +269,14 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
 
             if !rel.catalog_url.is_empty() {
                 let cat_tmp = path::join(folder, "catalog.json");
-                let cat_ok = if rel.is_presigned {
-                    curl_download_presigned(&rel.catalog_url, &rel.pins, &cat_tmp).is_ok_and(|c| c == 200)
-                } else {
-                    cu_download(&rel.catalog_url, &cat_tmp, folder, false, None, &[]).is_ok()
-                };
+                let mut cat_ok = false;
+                #[cfg(test)]
+                if is_test_world() {
+                    cat_ok = cu_download(&rel.catalog_url, &cat_tmp, folder, false, None, &[]).is_ok();
+                }
+                if !is_test_world() {
+                    cat_ok = curl_download_presigned(&rel.catalog_url, &rel.pins, &cat_tmp).is_ok_and(|c| c == 200);
+                }
                 if cat_ok {
                     if let Ok(raw) = std::fs::read(&cat_tmp) {
                         if let Some(d) = json::loads(&String::from_utf8_lossy(&raw)).ok().and_then(|v| v.as_dict()) {
@@ -452,10 +474,10 @@ pub fn cu_kernel_install(state: &Dict, token: &V, root: &str) -> R<()> {
     let sha = path_str(&sub(&stage, "package_sha256")?)?;
     let want_ver = path_str(&sub2(&stage, "metadata", "version")?)?;
     let cr_ver = path_str(&sub2(&stage, "metadata", "build")?)?;
-    let repo = sub2(&stage, "metadata", "repo").map_or_else(|_| "github".into(), |v| v.py_str());
+    let channel = sub2(&stage, "metadata", "channel").map_or_else(|_| "r2".into(), |v| v.py_str());
 
     let ch = cca_home();
-    let final_ver = verify_and_activate_staged_dmg(&ch, &dmg, &sha, &want_ver, &cr_ver, &format!("github:{repo}"), root)?;
+    let final_ver = verify_and_activate_staged_dmg(&ch, &dmg, &sha, &want_ver, &cr_ver, &channel, root)?;
 
     let staged_cat = path::join(root, "catalog.json");
     if path::isfile(&staged_cat) {

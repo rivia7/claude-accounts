@@ -1,7 +1,6 @@
-//! `CCA-Chromium` 内核管理（对齐 `cca-browser` 的 `kernels.py`）：
-//! - 默认从 GitHub Releases（`rivia7/cca-chromium`，可由 `CCA_CHROMIUM_REPO` 或 `config.json` 的 `browser_kernel_repo` 覆盖；
-//!   存有私有令牌时经 `curl -K -` stdin 传递且仅发给 `api.github.com`）拉取 `.dmg`、校验 `release-manifest.json` / `SHA256SUMS.txt`
-//!   的 SHA-256，只读挂载并提取到 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`。
+//! `CCA-Chromium` 内核管理：
+//! - 统一经已激活的 Team 商业授权网关（`POST /v1/kernel/resolve`）获取 Cloudflare R2 5 分钟有效 SigV4 预签名 HTTPS 直链，
+//!   下载 `.dmg`、核验 SHA-256 与代码签名后只读挂载提取到 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`。
 //! - 多版本并存与原子热升级：`current.json`（及兼容的 `version.json`）记录当前版本与 `previous_version`，已打开的账号浏览器窗口
 //!   继续运行旧目录不受打断，新打开的用新版本；支持 `cca browser kernel rollback` 一键原子回滚，自动清理无进程占用的旧版本目录。
 //! - Apple Silicon（`arm64`）默认只用 `CCA-Chromium`（未装时提示一键安装，绝不退回系统默认浏览器）；Intel（`x86_64`）Mac 未装
@@ -9,12 +8,9 @@
 
 use super::identity;
 use crate::cmd::dock::home_swapped;
-use crate::cmd::edition::token_ok;
-use crate::cmd::secrets::ks_read;
+use crate::cmd::presence::PRESENCE_PIN_RE;
 use crate::cmd::{arg, arity, session};
-use crate::core::base::{Lock, CCA_HOME, CFG, RO};
-use crate::core::ctx::cfg_save;
-use crate::core::model::cfg_load;
+use crate::core::base::CCA_HOME;
 use crate::py::fail::{die, exit, Fail, R};
 use crate::py::fs::{self, load_quiet, makedirs_mode, save_json};
 use crate::py::hash::{compare_digest, Sha256Stream};
@@ -31,11 +27,8 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-pub const DEFAULT_REPO: &str = "rivia7/cca-chromium";
 pub const CCA_CHROMIUM_BUNDLE_ID: &str = "io.ungoogled-software.ungoogled-chromium";
-const TOKEN_SVC: &str = "cca-update-token";
-const TOKEN_ACCT: &str = "github.com";
-const MAX_DMG_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_DMG_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KernelKind {
@@ -78,12 +71,11 @@ pub struct InstalledKernel {
     pub chromium_version: String,
     pub source: String,
     pub rollback_target: String,
-    pub repo: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct ReleaseInfo {
-    pub repo: String,
+    pub channel: String,
     pub version: String,
     pub chromium_version: String,
     pub url: String,
@@ -91,7 +83,6 @@ pub struct ReleaseInfo {
     pub size: Option<i64>,
     pub catalog_url: String,
     pub pins: Vec<String>,
-    pub is_presigned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -143,10 +134,6 @@ pub fn extract_chromium_version(tag_or_ver: &str) -> String {
     re!(r"(\d+\.\d+\.\d+\.\d+)").search(tag_or_ver).map_or_else(String::new, |m| m.g(1).to_string())
 }
 
-pub fn repo_ok(repo: &str) -> bool {
-    re!(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}").fullmatch(repo).is_some()
-}
-
 pub fn hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -171,26 +158,6 @@ pub fn host_arch() -> &'static str {
 
 pub fn kernel_dir_at(cca_home: &str) -> String {
     path::join_all(&[cca_home, "kernels", "cca-chromium"])
-}
-
-/// 读取当前配置的内核发布仓库：(仓库名, 来源: "env" | "config" | "default")
-pub fn kernel_repo_with_source_at(cfg_file: &str, env_repo: Option<String>) -> (String, &'static str) {
-    if let Some(r) = env_repo.map(|s| s.trim().to_string()).filter(|s| repo_ok(s)) {
-        return (r, "env");
-    }
-    if let Some(r) = load_quiet(cfg_file)
-        .and_then(|v| v.as_dict())
-        .and_then(|d| d.str("browser_kernel_repo"))
-        .map(|s| s.trim().to_string())
-        .filter(|s| repo_ok(s))
-    {
-        return (r, "config");
-    }
-    (DEFAULT_REPO.to_string(), "default")
-}
-
-pub fn kernel_repo() -> String {
-    kernel_repo_with_source_at(&CFG, getenv("CCA_CHROMIUM_REPO")).0
 }
 
 /// 解析 `.app` 应用包：返回 `(bundle_id, exec_name, binary_path, short_version)`
@@ -301,13 +268,12 @@ pub(crate) fn gc_unused_versions(kdir: &str, keep: &HashSet<String>) {
 }
 
 /// 检测已安装的 `CCA-Chromium` 内核（先看 `<cca_home>/kernels/cca-chromium`，沙箱测试里支持 `CCA_CHROMIUM_APP` / `CCA_CHROME_APP`）
-pub fn detect_cca_chromium_at(cca_home: &str, cfg_file: &str, env_repo: Option<String>) -> Option<InstalledKernel> {
+pub fn detect_cca_chromium_at(cca_home: &str) -> Option<InstalledKernel> {
     let kdir = kernel_dir_at(cca_home);
     let pointer = read_pointer(&kdir);
     let installed_versions = list_installed_versions(&kdir);
     let meta_ver = pointer.str("version").map(|s| s.trim().trim_start_matches(['v', 'V']).to_string()).unwrap_or_default();
     let prev_ver = pointer.str("previous_version").map(|s| s.trim().trim_start_matches(['v', 'V']).to_string()).unwrap_or_default();
-    let repo = kernel_repo_with_source_at(cfg_file, env_repo).0;
 
     let mut candidates: Vec<(String, &'static str, String)> = Vec::new();
     if let Some(rel) = pointer.str("bundle_rel_path").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.contains("..")) {
@@ -371,14 +337,13 @@ pub fn detect_cca_chromium_at(cca_home: &str, cfg_file: &str, env_repo: Option<S
             chromium_version: cr_ver,
             source: source.to_string(),
             rollback_target,
-            repo,
         });
     }
     None
 }
 
 pub fn detect_cca_chromium() -> Option<InstalledKernel> {
-    detect_cca_chromium_at(&CCA_HOME, &CFG, getenv("CCA_CHROMIUM_REPO"))
+    detect_cca_chromium_at(&CCA_HOME)
 }
 
 /// 检测本机已安装的 `Google Chrome.app`（用于旧资料首次切换无损迁移 Cookie，以及 Intel `x86_64` Mac 回退）。
@@ -432,8 +397,8 @@ pub fn detect_system_chrome() -> Option<ActiveBrowser> {
 /// - 装了 `CCA-Chromium` 就一律用 `CCA-Chromium`；
 /// - 未装时：Apple Silicon（`arm64`）返回 `None`（由交互层提示一键下载安装，绝不退回系统默认浏览器或本机 Chrome）；
 ///   Intel（`x86_64`）回退本机 `Google Chrome.app`。
-pub fn detect_active_browser_at(cca_home: &str, cfg_file: &str, env_repo: Option<String>) -> Option<ActiveBrowser> {
-    if let Some(k) = detect_cca_chromium_at(cca_home, cfg_file, env_repo) {
+pub fn detect_active_browser_at(cca_home: &str) -> Option<ActiveBrowser> {
+    if let Some(k) = detect_cca_chromium_at(cca_home) {
         return Some(ActiveBrowser {
             kind: KernelKind::CcaChromium,
             app_path: k.app_path,
@@ -450,36 +415,10 @@ pub fn detect_active_browser_at(cca_home: &str, cfg_file: &str, env_repo: Option
 }
 
 pub fn detect_active_browser() -> Option<ActiveBrowser> {
-    detect_active_browser_at(&CCA_HOME, &CFG, getenv("CCA_CHROMIUM_REPO"))
+    detect_active_browser_at(&CCA_HOME)
 }
 
-// ---- GitHub Releases 拉取与 DMG 验证安装 ----
-
-/// 允许访问的 GitHub 发布域名（HTTPS、无凭证、端口 443）
-pub fn github_release_url_ok(url: &str) -> bool {
-    if url.chars().any(|c| c <= ' ' || c == '\x7f' || c == '\\') {
-        return false;
-    }
-    let Ok(p) = urlsplit(url) else { return false };
-    if p.scheme != "https"
-        || !matches!(p.port(), Ok(None | Some(443)))
-        || !p.username().is_none_or(|u| u.is_empty())
-        || !p.password().is_none_or(|u| u.is_empty())
-        || !p.fragment.is_empty()
-    {
-        return false;
-    }
-    let Some(host) = p.hostname() else { return false };
-    matches!(
-        host.as_str(),
-        "api.github.com"
-            | "github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-            | "raw.githubusercontent.com"
-            | "codeload.github.com"
-    )
-}
+// ---- Cloudflare R2 预签名拉取与 DMG 验证安装 ----
 
 /// 允许的商业预签名下载 HTTPS URL（无内嵌账号密码、无控制字符）
 pub fn presigned_https_url_ok(url: &str) -> bool {
@@ -495,7 +434,17 @@ pub fn presigned_https_url_ok(url: &str) -> bool {
         && p.hostname().is_some_and(|h| !h.is_empty())
 }
 
-/// 下载商业网关签发的 5 分钟有效预签名 HTTPS 文件（绝不附带任何令牌头；支持网关 `pins` 钉住公钥）
+fn same_https_authority(a: &str, b: &str) -> bool {
+    let (Ok(pa), Ok(pb)) = (urlsplit(a), urlsplit(b)) else { return false };
+    if pa.scheme != "https" || pb.scheme != "https" {
+        return false;
+    }
+    let port_a = pa.port().ok().flatten().unwrap_or(443);
+    let port_b = pb.port().ok().flatten().unwrap_or(443);
+    pa.hostname().is_some() && pa.hostname() == pb.hostname() && port_a == port_b
+}
+
+/// 下载商业网关签发的 Cloudflare R2 5 分钟有效预签名 HTTPS 文件（绝不附带任何令牌头；支持 SPKI 公钥指纹钉住）
 pub fn curl_download_presigned(url: &str, pins: &[String], out_file: &str) -> R<i64> {
     if !presigned_https_url_ok(url) {
         return die(format!("商业预签名下载地址不符合 HTTPS 安全规则：{url}"));
@@ -539,87 +488,6 @@ pub fn curl_download_presigned(url: &str, pins: &[String], out_file: &str) -> R<
     Ok(std::str::from_utf8(&r.stdout).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0))
 }
 
-pub fn has_private_github_token() -> bool {
-    resolve_github_token().is_some()
-}
-
-fn resolve_github_token() -> Option<String> {
-    if home_swapped() {
-        if let Some(t) = getenv("CCA_GITHUB_TOKEN").filter(|t| token_ok(t)) {
-            return Some(t);
-        }
-    }
-    if *RO {
-        return None;
-    }
-    let (rc, tok) = ks_read(TOKEN_SVC, TOKEN_ACCT);
-    (rc == 0 && token_ok(&tok)).then_some(tok)
-}
-
-fn curl_get(url: &str, token: Option<&str>, out_file: Option<&str>, octet_stream: bool) -> R<(i64, Vec<u8>)> {
-    if !github_release_url_ok(url) {
-        return die(format!("内核更新地址不符合 GitHub HTTPS 安全规则：{url}"));
-    }
-    let is_api = urlsplit(url).ok().and_then(|p| p.hostname()).as_deref() == Some("api.github.com");
-    let use_tok = token.filter(|_| is_api);
-    let max_secs = if out_file.is_some() { 600 } else { 30 };
-    let accept = if octet_stream { "Accept: application/octet-stream" } else { "Accept: application/vnd.github+json" };
-
-    let mut args: Vec<String> = ["curl", "-q", "-sS"].map(String::from).to_vec();
-    if use_tok.is_some() {
-        args.extend(["-K".into(), "-".into()]);
-    }
-    args.extend(
-        [
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--proxy",
-            "",
-            "--noproxy",
-            "*",
-            "--no-netrc",
-            "-L",
-            "--max-redirs",
-            "5",
-            "--connect-timeout",
-            "15",
-            "-m",
-            &max_secs.to_string(),
-            "-H",
-            accept,
-            "-H",
-            "X-GitHub-Api-Version: 2022-11-28",
-        ]
-        .map(String::from),
-    );
-    if let Some(f) = out_file {
-        args.extend(["-o".into(), f.to_string()]);
-    }
-    args.extend(["-w".into(), "\n%{http_code}".into(), url.to_string()]);
-
-    let cmd = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((max_secs + 15) as f64);
-    let sent = match use_tok {
-        Some(t) => cmd.input(format!("header = \"Authorization: Bearer {t}\"\n").into_bytes()).run(),
-        None => cmd.stdin(In::Null).run(),
-    };
-    signal::check()?;
-    let Ok(r) = sent else { return Ok((0, Vec::new())) };
-    let raw = r.stdout;
-    let (body, code_bytes) = match raw.iter().rposition(|&b| b == b'\n') {
-        Some(i) => (raw[..i].to_vec(), &raw[i + 1..]),
-        None => (Vec::new(), &raw[..]),
-    };
-    let code = std::str::from_utf8(code_bytes).ok().and_then(|c| c.trim().parse::<i64>().ok()).unwrap_or(0);
-    if r.rc != 0 {
-        return Ok((0, Vec::new()));
-    }
-    // 公开仓库在没有写 http_code 的本地假 curl 分支里（如 github.com/.../releases/download/* 直接拷贝文件）stdout 为空，算 200
-    let effective_code = if code == 0 && out_file.is_some_and(path::isfile) { 200 } else { code };
-    Ok((effective_code, body))
-}
-
 fn sha256_file(file_path: &str) -> R<String> {
     let meta = std::fs::symlink_metadata(file_path)?;
     if !meta.is_file() {
@@ -641,150 +509,7 @@ fn sha256_file(file_path: &str) -> R<String> {
     Ok(h.hexdigest())
 }
 
-fn asset_download_url(asset: &Dict, has_token: bool) -> String {
-    if has_token {
-        if let Some(u) = asset.str("url").filter(|s| !s.is_empty()) {
-            return u.to_string();
-        }
-    }
-    asset.str("browser_download_url").or_else(|| asset.str("url")).map(|s| s.to_string()).unwrap_or_default()
-}
-
-/// 从发布列表 JSON 解析最适合当前架构的最新 `CCA-Chromium` DMG 元数据（`fetch_text` 获取 `release-manifest.json` / `SHA256SUMS.txt`）
-pub fn pick_release_from_list(
-    repo: &str,
-    releases_json: &[u8],
-    arch_hint: &str,
-    has_token: bool,
-    mut fetch_text: impl FnMut(&str) -> R<Option<Vec<u8>>>,
-) -> R<Option<ReleaseInfo>> {
-    let text_str = String::from_utf8_lossy(releases_json);
-    let Some(list) = json::loads(&text_str).ok().and_then(|v| v.as_list()) else {
-        return Ok(None);
-    };
-    let other_arch = if arch_hint == "arm64" { "x86_64" } else { "arm64" };
-    let mut best: Option<(VerKey, ReleaseInfo)> = None;
-
-    for item in list.items() {
-        let Some(rel) = item.as_dict() else { continue };
-        if rel.truthy("draft") || rel.truthy("prerelease") {
-            continue;
-        }
-        let tag = rel.str("tag_name").map(|s| s.trim().to_string()).unwrap_or_default();
-        if tag.is_empty() {
-            continue;
-        }
-        let mut norm_ver = tag.trim_start_matches(['v', 'V']).to_string();
-        let Some(assets) = rel.list("assets") else { continue };
-
-        let mut dmg_asset: Option<Dict> = None;
-        let mut manifest_url = String::new();
-        let mut sha_sums_url = String::new();
-        let mut catalog_url = String::new();
-
-        for a in assets.items() {
-            let Some(asset) = a.as_dict() else { continue };
-            let aname = asset.str("name").map(|s| s.to_string()).unwrap_or_default();
-            let low = aname.to_ascii_lowercase();
-            if low == "release-manifest.json" {
-                manifest_url = asset_download_url(&asset, has_token);
-            } else if low == "sha256sums.txt" {
-                sha_sums_url = asset_download_url(&asset, has_token);
-            } else if low == "fingerprint_catalog.json" {
-                catalog_url = asset_download_url(&asset, has_token);
-            } else if low.ends_with(".dmg") && !low.starts_with("cca-browser") {
-                // 若文件名显式标了另一架构（如 x86_64 vs arm64），跳过它
-                if low.contains(other_arch) && !low.contains(arch_hint) && !low.contains("universal") {
-                    continue;
-                }
-                let replace = match &dmg_asset {
-                    None => true,
-                    Some(cur) => {
-                        let cur_low = cur.str("name").map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-                        (low.contains("cca-chromium") && !cur_low.contains("cca-chromium"))
-                            || (low.contains(arch_hint) && !cur_low.contains(arch_hint))
-                    }
-                };
-                if replace {
-                    dmg_asset = Some(asset);
-                }
-            }
-        }
-        let Some(dmg) = dmg_asset else { continue };
-        let dmg_name = dmg.str("name").map(|s| s.to_string()).unwrap_or_else(|| "CCA-Chromium.dmg".into());
-        let dmg_url = asset_download_url(&dmg, has_token);
-        if dmg_url.is_empty() || !github_release_url_ok(&dmg_url) {
-            continue;
-        }
-        let dmg_size = dmg.get("size").and_then(|v| v.as_int()).filter(|n| *n > 0 && (*n as u64) <= MAX_DMG_BYTES);
-
-        let mut expected_sha = String::new();
-        let mut cr_ver = extract_chromium_version(&norm_ver);
-
-        if !manifest_url.is_empty() && github_release_url_ok(&manifest_url) {
-            if let Some(raw) = fetch_text(&manifest_url)? {
-                if let Some(m) = json::loads(&String::from_utf8_lossy(&raw)).ok().and_then(|v| v.as_dict()) {
-                    let m_dmg = m.str("dmg_name").map(|s| s.to_string()).unwrap_or_default();
-                    if m_dmg.is_empty() || m_dmg == dmg_name {
-                        if let Some(sh) = m.str("sha256").map(|s| s.trim().to_ascii_lowercase()).filter(|s| hex64(s)) {
-                            expected_sha = sh;
-                        }
-                    }
-                    if let Some(cv) = m.str("chromium_version").filter(|s| !s.trim().is_empty()) {
-                        cr_ver = cv.trim().to_string();
-                    }
-                    if let Some(mv) = m.str("version").filter(|s| !s.trim().is_empty()) {
-                        norm_ver = mv.trim().trim_start_matches(['v', 'V']).to_string();
-                    }
-                }
-            }
-        }
-        if expected_sha.is_empty() && !sha_sums_url.is_empty() && github_release_url_ok(&sha_sums_url) {
-            if let Some(raw) = fetch_text(&sha_sums_url)? {
-                for line in String::from_utf8_lossy(&raw).lines() {
-                    let parts = text::split_ws(line);
-                    if parts.len() >= 2 && parts[parts.len() - 1].trim_start_matches('*') == dmg_name {
-                        let cand = parts[0].to_ascii_lowercase();
-                        if hex64(&cand) {
-                            expected_sha = cand;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        // GitHub API 的 asset 自带 digest: "sha256:..." 时也可作为兜底校验值
-        if expected_sha.is_empty() {
-            if let Some(dig) = dmg.str("digest") {
-                if let Some(sh) = dig.strip_prefix("sha256:").map(|s| s.trim().to_ascii_lowercase()).filter(|s| hex64(s)) {
-                    expected_sha = sh;
-                }
-            }
-        }
-        if !hex64(&expected_sha) {
-            continue; // 没有可核验的 SHA-256 绝不下载挂载
-        }
-
-        let key = parse_version_key(&norm_ver);
-        let info = ReleaseInfo {
-            repo: repo.to_string(),
-            version: norm_ver,
-            chromium_version: cr_ver,
-            url: dmg_url,
-            sha256: expected_sha,
-            size: dmg_size,
-            catalog_url,
-            pins: Vec::new(),
-            is_presigned: false,
-        };
-        if best.as_ref().is_none_or(|(bk, _)| &key > bk) {
-            best = Some((key, info));
-        }
-    }
-    Ok(best.map(|(_, info)| info))
-}
-
-/// 经已激活的 Team 商业网关（`POST /v1/kernel/resolve`）获取 5 分钟有效预签名 `CCA-Chromium` 发布信息
+/// 经已激活的 Team 商业网关（`POST /v1/kernel/resolve`）获取 Cloudflare R2 5 分钟有效预签名 `CCA-Chromium` 发布信息
 fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrowserView) -> R<ReleaseInfo> {
     let (Some(grant), Some(seat)) = (&view.grant, &view.seat) else {
         return die("Team 缺少有效的商业配额或设备席位凭证");
@@ -809,65 +534,51 @@ fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrows
     let url = j.str("url").map(|s| s.trim().to_string()).unwrap_or_default();
     let sha256 = j.str("sha256").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
     if version.is_empty() || !presigned_https_url_ok(&url) || !hex64(&sha256) {
-        return die("商业网关返回的内核版本、预签名地址或 SHA-256 校验值不合法");
+        return die("商业网关返回的内核版本、R2 预签名地址或 SHA-256 校验值不合法");
     }
     let cr_ver = j
         .str("chromium_version")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| extract_chromium_version(&version));
-    let size = j.get("size").and_then(|x| x.as_int()).filter(|&n| n > 0);
+    let size = j.get("size").and_then(|x| x.as_int()).filter(|&n| n > 0 && n <= MAX_DMG_BYTES);
     let catalog_url = j.str("catalog_url").map(|s| s.trim().to_string()).filter(|s| presigned_https_url_ok(s)).unwrap_or_default();
+    let explicit_pins: Vec<String> = j
+        .list("url_pins")
+        .map(|l| {
+            l.items()
+                .into_iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .filter(|p| PRESENCE_PIN_RE.fullmatch(p).is_some())
+                .take(4)
+                .collect()
+        })
+        .unwrap_or_default();
+    let url_pins = if !explicit_pins.is_empty() {
+        explicit_pins
+    } else if same_https_authority(&url, &view.endpoint) {
+        view.pins.clone()
+    } else {
+        Vec::new()
+    };
     Ok(ReleaseInfo {
-        repo: format!("commercial:{}", &view.team.id[..8]),
+        channel: format!("r2:{}", &view.team.id[..8]),
         version,
         chromium_version: cr_ver,
         url,
         sha256,
         size,
         catalog_url,
-        pins: view.pins.clone(),
-        is_presigned: true,
+        pins: url_pins,
     })
 }
 
-/// 查询最新的 `CCA-Chromium` 发布版（未显式覆盖仓库且本机有已激活 Team `browser_service` 时优先走商业预签名通道）
-pub fn fetch_latest_release(repo_override: Option<&str>) -> R<ReleaseInfo> {
-    if repo_override.filter(|s| !s.is_empty()).is_none()
-        && kernel_repo_with_source_at(&CFG, getenv("CCA_CHROMIUM_REPO")).1 == "default"
-    {
-        if let Some(view) = crate::cmd::team::commercial::active_kernel_service_team() {
-            return fetch_latest_from_team_service(&view);
-        }
-    }
-    let repo = match repo_override.filter(|s| !s.is_empty()) {
-        Some(r) => r.to_string(),
-        None => kernel_repo(),
+/// 查询最新的 `CCA-Chromium` 发布版（统一经已激活 Team 的 Cloudflare R2 预签名通道分发）
+pub fn fetch_latest_release() -> R<ReleaseInfo> {
+    let Some(view) = crate::cmd::team::commercial::active_kernel_service_team() else {
+        return die("尚未在任何 Team 中激活浏览器服务：请先运行 cca team activate 激活 Team 后再获取 CCA-Chromium 内核");
     };
-    if !repo_ok(&repo) {
-        return die(format!("内核仓库名格式不对（应为 owner/repo）：{repo}"));
-    }
-    let tok = resolve_github_token();
-    let api_url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
-    let (code, body) = curl_get(&api_url, tok.as_deref(), None, false)?;
-    if code == 401 || code == 403 {
-        return die(format!("访问 GitHub 仓库 {repo} 被拒绝（HTTP {code}，可能触发限流或令牌失效）"));
-    }
-    if code != 200 {
-        return die(format!("无法连接 GitHub 查询 {repo} 的内核发布列表（HTTP {code}）"));
-    }
-    let picked = pick_release_from_list(&repo, &body, host_arch(), tok.is_some(), |asset_url| {
-        let tmp_dir = TemporaryDirectory::new("cca-cr-meta-", &crate::py::fs::gettempdir())?;
-        let dst = path::join(&tmp_dir.name, "meta");
-        let (c, _) = curl_get(asset_url, tok.as_deref(), Some(&dst), true)?;
-        let out = if c == 200 && path::isfile(&dst) { std::fs::read(&dst).ok() } else { None };
-        let _ = tmp_dir.cleanup();
-        Ok(out)
-    })?;
-    match picked {
-        Some(info) => Ok(info),
-        None => die(format!("在 GitHub 仓库 {repo} 中未找到适合 {} 且带 SHA-256 校验值的 CCA-Chromium DMG 发布包", host_arch())),
-    }
+    fetch_latest_from_team_service(&view)
 }
 
 fn sys_tool(name: &str) -> &str {
@@ -1091,26 +802,13 @@ pub fn install_verified_dmg_at(
 }
 
 /// 下载并保存随附的热更新 `fingerprint_catalog.json`（可选：失败不阻断内核安装）
-pub fn try_save_remote_catalog_with_pins(cca_home: &str, catalog_url: &str, pins: &[String], is_presigned: bool) {
-    if catalog_url.is_empty() {
-        return;
-    }
-    if is_presigned {
-        if !presigned_https_url_ok(catalog_url) {
-            return;
-        }
-    } else if !github_release_url_ok(catalog_url) {
+pub fn try_save_remote_catalog_with_pins(cca_home: &str, catalog_url: &str, pins: &[String]) {
+    if catalog_url.is_empty() || !presigned_https_url_ok(catalog_url) {
         return;
     }
     let Ok(tmp_dir) = TemporaryDirectory::new("cca-cr-cat-", &crate::py::fs::gettempdir()) else { return };
     let dst = path::join(&tmp_dir.name, "fingerprint_catalog.json");
-    let ok = if is_presigned {
-        curl_download_presigned(catalog_url, pins, &dst).is_ok_and(|c| c == 200)
-    } else {
-        let tok = resolve_github_token();
-        curl_get(catalog_url, tok.as_deref(), Some(&dst), true).is_ok_and(|(c, _)| c == 200)
-    };
-    if ok {
+    if curl_download_presigned(catalog_url, pins, &dst).is_ok_and(|c| c == 200) {
         if let Ok(raw) = std::fs::read(&dst) {
             if let Some(d) = json::loads(&String::from_utf8_lossy(&raw)).ok().and_then(|v| v.as_dict()) {
                 if d.list("hardware_tiers").is_some() || d.dict("os_versions").is_some() || d.dict("browser_versions").is_some() {
@@ -1126,7 +824,7 @@ pub fn try_save_remote_catalog_with_pins(cca_home: &str, catalog_url: &str, pins
 
 /// 在线下载最新 `CCA-Chromium` DMG 并原子安装/热升级
 pub fn download_and_install_latest(force: bool) -> R<(bool, String, String, String)> {
-    let rel = fetch_latest_release(None)?;
+    let rel = fetch_latest_release()?;
     if !force {
         if let Some(cur) = detect_cca_chromium() {
             if cur.source == "installed" && parse_version_key(&cur.version) >= parse_version_key(&rel.version) {
@@ -1137,12 +835,7 @@ pub fn download_and_install_latest(force: bool) -> R<(bool, String, String, Stri
     let tmp_dir = TemporaryDirectory::new("cca-cr-dl-", &crate::py::fs::gettempdir())?;
     let dmg_file = path::join(&tmp_dir.name, "cca-chromium.dmg");
     let res = (|| -> R<(bool, String, String, String)> {
-        let code = if rel.is_presigned {
-            curl_download_presigned(&rel.url, &rel.pins, &dmg_file)?
-        } else {
-            let tok = resolve_github_token();
-            curl_get(&rel.url, tok.as_deref(), Some(&dmg_file), true)?.0
-        };
+        let code = curl_download_presigned(&rel.url, &rel.pins, &dmg_file)?;
         if code != 200 || !path::isfile(&dmg_file) {
             return die(format!("下载 CCA-Chromium 安装包失败（HTTP {code}）"));
         }
@@ -1152,10 +845,9 @@ pub fn download_and_install_latest(force: bool) -> R<(bool, String, String, Stri
                 return die(format!("下载的 DMG 大小不符（期望 {want_len} 字节，实际 {got_len} 字节）"));
             }
         }
-        let source_tag = if rel.is_presigned { rel.repo.clone() } else { format!("github:{}", rel.repo) };
         let (final_ver, prev_ver, app_path) =
-            install_verified_dmg_at(&CCA_HOME, &dmg_file, &rel.sha256, &rel.version, &rel.chromium_version, &source_tag)?;
-        try_save_remote_catalog_with_pins(&CCA_HOME, &rel.catalog_url, &rel.pins, rel.is_presigned);
+            install_verified_dmg_at(&CCA_HOME, &dmg_file, &rel.sha256, &rel.version, &rel.chromium_version, &rel.channel)?;
+        try_save_remote_catalog_with_pins(&CCA_HOME, &rel.catalog_url, &rel.pins);
         Ok((true, final_ver, prev_ver, app_path))
     })();
     let _ = tmp_dir.cleanup();
@@ -1211,14 +903,13 @@ pub fn rollback_at(cca_home: &str, target_version: &str) -> R<(String, String, S
     Ok((chosen, cur_ver, app_path))
 }
 
-// ---- CLI 子命令：`py browser-kernel path|status|check|install|update|rollback|repo` ----
+// ---- CLI 子命令：`py browser-kernel path|status|check|install|update|rollback` ----
 
 fn clean_field(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
 fn cmd_status() -> R<()> {
-    let (repo, repo_src) = kernel_repo_with_source_at(&CFG, getenv("CCA_CHROMIUM_REPO"));
     let cat = identity::load_effective_catalog();
     let cat_ver = cat.str("catalog_version").map(|s| s.to_string()).unwrap_or_else(|| "builtin".into());
     let cat_hot = path::isfile(&identity::catalog_override_path());
@@ -1248,18 +939,16 @@ fn cmd_status() -> R<()> {
             }
         },
     }
-    let src_note = match repo_src {
-        "env" => "环境变量 CCA_CHROMIUM_REPO",
-        "config" => "config.json 配置",
-        _ => "默认公开源",
-    };
-    out!("  发布仓库    {repo}（{src_note}）");
+    match crate::cmd::team::commercial::active_kernel_service_team() {
+        Some(v) => out!("  分发通道    Team「{}」（Cloudflare R2 5 分钟预签名直连）", v.team.name),
+        None => out!("  分发通道    未激活（运行 cca team activate 激活后经 Cloudflare R2 预签名分发）"),
+    }
     out!("  指纹目录    {cat_ver}（{}）", if cat_hot { "含热更新目录" } else { "内置基线" });
     Ok(())
 }
 
 pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
-    arity("cmd_browser_kernel", args, 1, 3)?;
+    arity("cmd_browser_kernel", args, 1, 2)?;
     match args[0].as_str() {
         "path" => {
             arity("cmd_browser_kernel", args, 1, 1)?;
@@ -1284,14 +973,14 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
         }
         "check" => {
             arity("cmd_browser_kernel", args, 1, 1)?;
-            let rel = fetch_latest_release(None)?;
+            let rel = fetch_latest_release()?;
             match detect_cca_chromium() {
                 Some(cur) => {
                     let st = if parse_version_key(&rel.version) > parse_version_key(&cur.version) { "update" } else { "current" };
-                    out!("{st}\t{}\t{}\t{}", clean_field(&cur.version), clean_field(&rel.version), clean_field(&rel.repo));
+                    out!("{st}\t{}\t{}\t{}", clean_field(&cur.version), clean_field(&rel.version), clean_field(&rel.channel));
                 }
                 None => {
-                    out!("missing\t\t{}\t{}", clean_field(&rel.version), clean_field(&rel.repo));
+                    out!("missing\t\t{}\t{}", clean_field(&rel.version), clean_field(&rel.channel));
                 }
             }
             Ok(())
@@ -1318,31 +1007,9 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
             out!("{}\t{}\t{}", clean_field(&chosen), clean_field(&prev), clean_field(&app));
             Ok(())
         }
-        "repo" => {
-            arity("cmd_browser_kernel", args, 1, 2)?;
-            let want = arg(args, 1, "");
-            if want.is_empty() {
-                let (repo, src) = kernel_repo_with_source_at(&CFG, getenv("CCA_CHROMIUM_REPO"));
-                out!("{repo}\t{src}");
-                return Ok(());
-            }
-            let _lock = Lock::acquire()?;
-            let c = cfg_load()?;
-            if matches!(want, "-" | "default" | "--reset" | "reset") {
-                c.pop("browser_kernel_repo");
-                cfg_save(&c)?;
-                out!("{DEFAULT_REPO}");
-                return Ok(());
-            }
-            if !repo_ok(want) {
-                return die(format!("仓库写成 owner/名字：{want}"));
-            }
-            c.set("browser_kernel_repo", want);
-            cfg_save(&c)?;
-            out!("{want}");
-            Ok(())
-        }
-        other => die(format!("用法: browser-kernel path | status | check | install [--force] | update | rollback [版本] | repo [owner/名字|-]（不认识 {other}）")),
+        other => die(format!(
+            "用法: browser-kernel path | status | check | install [--force] | update | rollback [版本]（不认识 {other}）"
+        )),
     }
 }
 
@@ -1362,36 +1029,19 @@ mod tests {
     }
 
     #[test]
-    fn github_url_whitelist_and_release_picker() {
-        assert!(github_release_url_ok("https://api.github.com/repos/rivia7/cca-chromium/releases?per_page=10"));
-        assert!(github_release_url_ok(
-            "https://github.com/rivia7/cca-chromium/releases/download/v159.0.8154.108-cca.2/CCA-Chromium.dmg"
+    fn presigned_r2_url_and_authority_rules() {
+        assert!(presigned_https_url_ok(
+            "https://acct123.r2.cloudflarestorage.com/cca-prod/kernels/CCA-Chromium-159.0.8154.108-cca.2-arm64.dmg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=abcd"
         ));
-        assert!(github_release_url_ok("https://objects.githubusercontent.com/github-production-release-asset/123"));
-        assert!(!github_release_url_ok("http://github.com/rivia7/cca-chromium/releases/download/v1/a.dmg"));
-        assert!(!github_release_url_ok("https://evil.example.com/CCA-Chromium.dmg"));
-        assert!(!github_release_url_ok("https://user:pass@github.com/rivia7/cca-chromium"));
+        assert!(presigned_https_url_ok("https://127.0.0.1:18470/v1/kernel/blob/abc"));
+        assert!(!presigned_https_url_ok("http://acct123.r2.cloudflarestorage.com/cca-prod/a.dmg"));
+        assert!(!presigned_https_url_ok("https://user:pass@acct123.r2.cloudflarestorage.com/cca-prod/a.dmg"));
+        assert!(!presigned_https_url_ok("https://acct123.r2.cloudflarestorage.com/cca-prod/a.dmg#frag"));
 
-        let sha = "a".repeat(64);
-        let rels = r#"[{"tag_name":"v159.0.8154.108-cca.2","draft":false,"prerelease":false,"assets":[
-                {"name":"CCA-Chromium-159.0.8154.108-cca.2-macos-arm64.dmg","size":12345,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v159.0.8154.108-cca.2/CCA-Chromium-159.0.8154.108-cca.2-macos-arm64.dmg"},
-                {"name":"release-manifest.json","browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v159.0.8154.108-cca.2/release-manifest.json"}
-            ]}]"#;
-        let manifest = format!(
-            r#"{{"version":"159.0.8154.108-cca.2","chromium_version":"159.0.8154.108","dmg_name":"CCA-Chromium-159.0.8154.108-cca.2-macos-arm64.dmg","sha256":"{sha}"}}"#
-        );
-        let picked = pick_release_from_list("rivia7/cca-chromium", rels.as_bytes(), "arm64", false, |_| {
-            Ok(Some(manifest.as_bytes().to_vec()))
-        })
-        .unwrap()
-        .expect("应选出 arm64 DMG");
-        assert_eq!(picked.version, "159.0.8154.108-cca.2");
-        assert_eq!(picked.chromium_version, "159.0.8154.108");
-        assert_eq!(picked.sha256, sha);
-        assert_eq!(picked.size, Some(12345));
-
-        // 缺少 SHA-256 的发布包一律拒绝
-        let rejected = pick_release_from_list("rivia7/cca-chromium", rels.as_bytes(), "arm64", false, |_| Ok(None)).unwrap();
-        assert!(rejected.is_none());
+        assert!(same_https_authority("https://127.0.0.1:18470/v1/kernel/blob/t", "https://127.0.0.1:18470"));
+        assert!(!same_https_authority(
+            "https://acct123.r2.cloudflarestorage.com/cca-prod/a.dmg?X-Amz-Signature=1",
+            "https://127.0.0.1:18470"
+        ));
     }
 }

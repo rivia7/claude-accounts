@@ -1,19 +1,25 @@
-//! 官方零知识商业配额与云备份网关（`cca-core commercial-server`）：
+//! 官方零知识商业配额与 Cloudflare R2 云备份/内核网关（`cca-core commercial-server`）：
 //! - 免费版与商业订阅版功能 100% 对齐；按认证身份 `owner_id` 限签 **至多 2 个免费 Team**，按匿名名册 `Roster` 限签每个免费 Team
 //!   **至多 3 个独立浏览器 Profile**（带可配置 72 小时解绑/换槽冷却），商业订阅版（`pro` / `business`）按套餐放宽配额且零冷却。
-//! - 100% 零知识：只存 `owner_id`（邮箱 SHA-256 摘要或 GitHub 绑定摘要）、`tid`、32 位匿名 `pid` 与 `CCAB` 端到端加密密文包，不存真实邮箱、
-//!   不存账号备份密钥、不接触半条明文 Cookie。
-//! - 内核分发：既支持 Cloudflare R2 / S3 SigV4 5 分钟预签名直链，也支持内置 `--kernel-dir` 5 分钟 HMAC 票据直传。
+//! - 100% 零知识：只存 `owner_id`（邮箱 SHA-256 摘要）、`tid`、32 位匿名 `pid` 与 `CCAB` 端到端加密密文包（直存 Cloudflare R2 对象存储），
+//!   不存真实邮箱、不存账号备份密钥、不接触半条明文 Cookie。
+//! - 统一采用 Cloudflare R2（纯 Rust `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 直接从 R2 读取 `kernels/release.json`（带 60s 内存缓存）
+//!   并签发 5 分钟有效 R2 预签名下载直链；`/v1/vault/*` 直接读写与裁剪 R2 桶中的 `vault/<tid>/<pid>/*` 密文对象（未配 R2 时回退本地目录供单机测试）。
+//! - 维护者防破解直签 `Pro` 授权（`/v1/billing/owner-challenge` + `/v1/billing/owner-grant`）：网关只存维护者 Ed25519 公钥（`--owner-pubkey`），
+//!   签发 60 秒有效、首次查询即原子销毁的 256-bit 随机挑战，核验双层签名（外层 Team 根/管理员签名 + 内层维护者离线私钥 `NS_OWNER` 签名）后签发 `Pro`。
 //! - 遵守 `cli/src/server/` 铁律：无 `unwrap` / `expect` / `panic!` / 下标切片，共享状态绝不存带 `Rc` 的 `py::obj::V`。
 
+use super::acme::lines::Lines;
+use super::acme::roots;
 use super::http::{self, Conn, DeadlineStream, Head, Method, Reader, Request};
 use super::push::take;
 use super::{tls, x509, TS_WINDOW};
 use crate::cmd::browser::pack::{peek_kdf, PackKdf};
 use crate::cmd::hub::hex32;
 use crate::cmd::team::commercial::{
-    dev_id_ok, load_ed25519_keypair, verify_admins_pure, verify_hybrid_sig, MemberSeat, PlanGrant, ProfileRoster,
-    ABS_VAULT_MAX_BYTES, DEFAULT_VAULT_MAX_BYTES, FREE_MAX_PROFILES, FREE_MAX_TEAMS, FREE_SWAP_COOLDOWN_SECS, NS_REQ,
+    dev_id_ok, load_ed25519_keypair, owner_grant_payload_without_ns, verify_admins_pure, verify_hybrid_sig, MemberSeat, PlanGrant,
+    ProfileRoster, ABS_VAULT_MAX_BYTES, DEFAULT_OWNER_PUBKEY, DEFAULT_VAULT_MAX_BYTES, FREE_MAX_PROFILES, FREE_MAX_TEAMS,
+    FREE_SWAP_COOLDOWN_SECS, NS_OWNER, NS_REQ,
 };
 use crate::cmd::team::doc::{root_line, team_id};
 use crate::py::base64::{b64decode, b64encode};
@@ -23,14 +29,14 @@ use crate::py::json;
 use crate::py::obj::{str_list, Dict, List, V};
 use crate::py::rand::{token_hex, urandom};
 use crate::py::time::{self, gmtime, monotonic};
-use crate::py::{path, R};
+use crate::py::{path, text, R};
 use ring::signature::Ed25519KeyPair;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
-use rustls::ServerConfig;
+use rustls::{ClientConfig, ServerConfig};
 use std::collections::HashMap;
-use std::io::Write;
-use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -41,19 +47,25 @@ const CONNS: usize = 64;
 const CONN_DEADLINE: Duration = Duration::from_secs(45);
 const HANDSHAKE: Duration = Duration::from_secs(5);
 const PER_OP: Duration = Duration::from_secs(20);
+const R2_TIMEOUT: Duration = Duration::from_secs(25);
+const R2_MAX_LINE: usize = 65536;
+const R2_MAX_HEADERS: usize = 100;
+const R2_MANIFEST_CACHE_TTL: i64 = 60;
 const JSON_BODY_MAX: usize = 64 * 1024;
 const IP_BURST: f64 = 120.0;
 const IP_GAP: f64 = 0.2;
 const CHALLENGE_TTL: i64 = 600;
+const OWNER_CHALLENGE_TTL: i64 = 60;
+const OWNER_GRANT_TTL: i64 = 10 * 365 * 86400;
 const PRESIGN_TTL: i64 = 300;
 const SEAT_WINDOW: i64 = 86400;
 const GRANT_FREE_TTL: i64 = 30 * 86400;
 const DEFAULT_LISTEN: &str = "0.0.0.0:18470";
 
 const USAGE: &str = "usage: cca-core commercial-server [-h] [--cert CERT] [--key KEY] [--behind-proxy] [--print-pin] \
-[--signing-key FILE] [--print-pubkey] [--data-dir DIR] [--listen ADDR:PORT] [--public-url URL] [--kernel-dir DIR] \
-[--r2-endpoint HOST] [--r2-bucket BUCKET] [--r2-access-key-file FILE] [--r2-secret-key-file FILE] \
-[--codes-file FILE] [--otp-log FILE] [--swap-cooldown SECS] [--port-file FILE]";
+[--signing-key FILE] [--print-pubkey] [--owner-pubkey PUBKEY_OR_FILE_OR_NONE] [--data-dir DIR] [--listen ADDR:PORT] \
+[--public-url URL] [--kernel-dir DIR] [--r2-endpoint HOST[:PORT]] [--r2-bucket BUCKET] [--r2-access-key-file FILE] \
+[--r2-secret-key-file FILE] [--r2-ca-cert FILE] [--codes-file FILE] [--otp-log FILE] [--swap-cooldown SECS] [--port-file FILE]";
 
 #[derive(Clone, Debug)]
 struct Args {
@@ -63,6 +75,7 @@ struct Args {
     print_pin: bool,
     signing_key: String,
     print_pubkey: bool,
+    owner_pubkey: String,
     data_dir: String,
     listen: String,
     public_url: String,
@@ -71,6 +84,7 @@ struct Args {
     r2_bucket: Option<String>,
     r2_access_key_file: Option<String>,
     r2_secret_key_file: Option<String>,
+    r2_ca_cert: Option<String>,
     codes_file: Option<String>,
     otp_log: Option<String>,
     swap_cooldown: i64,
@@ -86,6 +100,7 @@ impl Default for Args {
             print_pin: false,
             signing_key: String::new(),
             print_pubkey: false,
+            owner_pubkey: DEFAULT_OWNER_PUBKEY.into(),
             data_dir: String::new(),
             listen: DEFAULT_LISTEN.into(),
             public_url: String::new(),
@@ -94,6 +109,7 @@ impl Default for Args {
             r2_bucket: None,
             r2_access_key_file: None,
             r2_secret_key_file: None,
+            r2_ca_cert: None,
             codes_file: None,
             otp_log: None,
             swap_cooldown: FREE_SWAP_COOLDOWN_SECS,
@@ -123,6 +139,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
             "--cert"
             | "--key"
             | "--signing-key"
+            | "--owner-pubkey"
             | "--data-dir"
             | "--listen"
             | "--public-url"
@@ -131,6 +148,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
             | "--r2-bucket"
             | "--r2-access-key-file"
             | "--r2-secret-key-file"
+            | "--r2-ca-cert"
             | "--codes-file"
             | "--otp-log"
             | "--swap-cooldown"
@@ -143,6 +161,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
                     "--cert" => a.cert = val,
                     "--key" => a.key = val,
                     "--signing-key" => a.signing_key = val,
+                    "--owner-pubkey" => a.owner_pubkey = val,
                     "--data-dir" => a.data_dir = val,
                     "--listen" => a.listen = val,
                     "--public-url" => a.public_url = val.trim_end_matches('/').to_string(),
@@ -151,6 +170,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
                     "--r2-bucket" => a.r2_bucket = Some(val).filter(|s| !s.is_empty()),
                     "--r2-access-key-file" => a.r2_access_key_file = Some(val).filter(|s| !s.is_empty()),
                     "--r2-secret-key-file" => a.r2_secret_key_file = Some(val).filter(|s| !s.is_empty()),
+                    "--r2-ca-cert" => a.r2_ca_cert = Some(val).filter(|s| !s.is_empty()),
                     "--codes-file" => a.codes_file = Some(val).filter(|s| !s.is_empty()),
                     "--otp-log" => a.otp_log = Some(val).filter(|s| !s.is_empty()),
                     "--swap-cooldown" => {
@@ -205,10 +225,17 @@ fn pin_of(cert: &str) -> Result<String, String> {
 
 #[derive(Clone)]
 struct R2Config {
-    host: String,
+    /// HTTP `Host` 头与预签名 URL 主机段（443 端口省去 `:443`，自定义测试端口保留 `host:port`）
+    host_header: String,
+    /// TCP 连接主机与 TLS SNI 名字（IPv6 去方括号）
+    connect_host: String,
+    connect_port: u16,
     bucket: String,
     access_key: String,
     secret_key: String,
+    tls_config: Arc<ClientConfig>,
+    /// 自定义 `--r2-ca-cert`（沙箱测试本地 TLS FakeR2）时附给客户端的预签名 URL 钉住公钥指纹
+    url_pins: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -248,6 +275,14 @@ struct AuthChallenge {
 }
 
 #[derive(Clone)]
+struct OwnerChallenge {
+    challenge: String,
+    tid: String,
+    root: String,
+    exp: i64,
+}
+
+#[derive(Clone)]
 struct VaultVersionMeta {
     version: String,
     at: i64,
@@ -269,6 +304,8 @@ struct CommercialState {
     active_seats: HashMap<String, HashMap<String, i64>>,
     /// 内存里的短期验证码会话
     challenges: HashMap<String, AuthChallenge>,
+    /// 内存里的 60 秒一次性维护者非对称签名挑战（首次查询即原子销毁，绝不落盘）
+    owner_challenges: HashMap<String, OwnerChallenge>,
     /// 防重放 nonce 缓存 `nonce -> exp`
     nonces: HashMap<String, i64>,
 }
@@ -460,6 +497,35 @@ fn uri_encode_s3_query(s: &str) -> String {
     out
 }
 
+fn parse_r2_endpoint(raw: &str) -> Option<(String, String, u16)> {
+    let clean = raw.trim().trim_start_matches("https://").trim_end_matches('/');
+    if clean.is_empty() || clean.contains('/') || !clean.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return None;
+    }
+    let (host_part, port) = match (clean.rfind(':'), clean.rfind(']')) {
+        (Some(i), j) if j.is_none_or(|j| i > j) => {
+            let h = clean.get(..i)?;
+            let p = clean.get(i.saturating_add(1)..)?.parse::<u16>().ok().filter(|&p| p > 0)?;
+            (h, p)
+        }
+        _ => (clean, 443),
+    };
+    let connect_host = host_part.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host_part);
+    if connect_host.is_empty() {
+        return None;
+    }
+    let host_header = if port == 443 { host_part.to_string() } else { format!("{host_part}:{port}") };
+    Some((host_header, connect_host.to_string(), port))
+}
+
+fn s3_signing_key(secret_key: &str, date_short: &str) -> [u8; 32] {
+    let k_secret = format!("AWS4{secret_key}");
+    let k_date = hmac_sha256(k_secret.as_bytes(), date_short.as_bytes());
+    let k_region = hmac_sha256(&k_date, b"auto");
+    let k_service = hmac_sha256(&k_region, b"s3");
+    hmac_sha256(&k_service, b"aws4_request")
+}
+
 /// 生成 Cloudflare R2 / AWS S3 SigV4 5 分钟有效预签名下载链接（零外部 SDK）
 fn s3_presign_get(r2: &R2Config, object_key: &str, now_s: i64, expires_secs: i64) -> String {
     let tm = gmtime(now_s as f64);
@@ -475,27 +541,243 @@ fn s3_presign_get(r2: &R2Config, object_key: &str, now_s: i64, expires_secs: i64
         uri_encode_s3_query(&amz_date),
         expires_secs
     );
-    let canonical_req = format!("GET\n{canonical_uri}\n{canonical_query}\nhost:{}\n\nhost\nUNSIGNED-PAYLOAD", r2.host);
+    let canonical_req = format!("GET\n{canonical_uri}\n{canonical_query}\nhost:{}\n\nhost\nUNSIGNED-PAYLOAD", r2.host_header);
     let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", sha256_hex(canonical_req.as_bytes()));
-    let k_secret = format!("AWS4{}", r2.secret_key);
-    let k_date = hmac_sha256(k_secret.as_bytes(), date_short.as_bytes());
-    let k_region = hmac_sha256(&k_date, b"auto");
-    let k_service = hmac_sha256(&k_region, b"s3");
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let k_signing = s3_signing_key(&r2.secret_key, &date_short);
     let sig = to_hex(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
-    format!("https://{}{canonical_uri}?{canonical_query}&X-Amz-Signature={sig}", r2.host)
+    format!("https://{}{canonical_uri}?{canonical_query}&X-Amz-Signature={sig}", r2.host_header)
+}
+
+struct R2Ragged<S>(S);
+
+impl<S: Read> Read for R2Ragged<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+            other => other,
+        }
+    }
+}
+
+fn r2_chunk_size(line: &[u8]) -> Option<usize> {
+    let digits = line.split(|b| *b == b';').next()?.trim_ascii();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.iter().try_fold(0usize, |n, b| Some(n.saturating_mul(16).saturating_add(char::from(*b).to_digit(16)? as usize)))
+}
+
+fn r2_read_chunked<R: Read>(conn: &mut Lines<R>, max_resp: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut first = true;
+    loop {
+        if !first && conn.take(2).map_err(|e| os_error_text(&e))?.len() < 2 {
+            return Err("IncompleteChunk".into());
+        }
+        first = false;
+        let line = conn.line(R2_MAX_LINE.saturating_add(1)).map_err(|e| os_error_text(&e))?;
+        if line.len() > R2_MAX_LINE {
+            return Err("LineTooLong".into());
+        }
+        let Some(size) = r2_chunk_size(&line) else {
+            return Err("BadChunkSize".into());
+        };
+        if size == 0 {
+            break;
+        }
+        if out.len().saturating_add(size) > max_resp {
+            return Err("BodyTooLarge".into());
+        }
+        let got = conn.take(size).map_err(|e| os_error_text(&e))?;
+        if got.len() < size {
+            return Err("IncompleteChunk".into());
+        }
+        out.extend_from_slice(&got);
+    }
+    for _ in 0..R2_MAX_HEADERS {
+        let line = conn.line(R2_MAX_LINE.saturating_add(1)).map_err(|e| os_error_text(&e))?;
+        if matches!(line.as_slice(), b"\r\n" | b"\n" | b"") {
+            return Ok(out);
+        }
+    }
+    Err("TooManyTrailers".into())
+}
+
+fn r2_status_line<R: Read>(conn: &mut Lines<R>) -> Result<u16, String> {
+    let raw = conn.line(R2_MAX_LINE.saturating_add(1)).map_err(|e| os_error_text(&e))?;
+    if raw.is_empty() || raw.len() > R2_MAX_LINE {
+        return Err("BadStatusLine".into());
+    }
+    let line: String = raw.iter().map(|b| char::from(*b)).collect();
+    let words = text::split_ws_n(&line, 2);
+    let (Some(ver), Some(st)) = (words.first(), words.get(1)) else {
+        return Err("BadStatusLine".into());
+    };
+    if !ver.starts_with("HTTP/1.") && *ver != "HTTP/1.0" {
+        return Err("UnknownProtocol".into());
+    }
+    st.parse::<u16>().ok().filter(|n| (100..=999).contains(n)).ok_or_else(|| "BadStatusCode".into())
+}
+
+fn r2_read_headers<R: Read>(conn: &mut Lines<R>) -> Result<Vec<(String, String)>, String> {
+    let mut headers = Vec::new();
+    for _ in 0..R2_MAX_HEADERS {
+        let raw = conn.line(R2_MAX_LINE.saturating_add(1)).map_err(|e| os_error_text(&e))?;
+        if raw.len() > R2_MAX_LINE {
+            return Err("HeaderTooLong".into());
+        }
+        if matches!(raw.as_slice(), b"\r\n" | b"\n" | b"") {
+            return Ok(headers);
+        }
+        let line: String = raw.iter().map(|b| char::from(*b)).collect();
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some((k, v)) = trimmed.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    Err("TooManyHeaders".into())
+}
+
+/// 纯 Rust HTTPS + AWS4-HMAC-SHA256 请求 Cloudflare R2 对象存储（支持 `GET` / `PUT` / `DELETE`，`FROM scratch` 容器可用）
+fn s3_request(
+    r2: &R2Config,
+    method: &str,
+    object_key: &str,
+    body: &[u8],
+    content_type: Option<&str>,
+    max_resp: usize,
+    now_s: i64,
+) -> Result<(u16, Vec<u8>), String> {
+    let tm = gmtime(now_s as f64);
+    let date_short = format!("{:04}{:02}{:02}", tm.year, tm.mon, tm.mday);
+    let amz_date = format!("{date_short}T{:02}{:02}{:02}Z", tm.hour, tm.min, tm.sec);
+    let scope = format!("{date_short}/auto/s3/aws4_request");
+    let payload_hash = sha256_hex(body);
+    let clean_key = object_key.trim_start_matches('/');
+    let canonical_uri = format!("/{}/{}", uri_encode_s3_query(&r2.bucket), uri_encode_s3_path(clean_key));
+    let canonical_headers = format!("host:{}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n", r2.host_header);
+    let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+    let canonical_req = format!("{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
+    let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", sha256_hex(canonical_req.as_bytes()));
+    let sig = to_hex(&hmac_sha256(&s3_signing_key(&r2.secret_key, &date_short), string_to_sign.as_bytes()));
+    let auth_hdr =
+        format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={sig}", r2.access_key);
+
+    let mut req_head = format!(
+        "{method} {canonical_uri} HTTP/1.1\r\nHost: {}\r\nx-amz-content-sha256: {payload_hash}\r\nx-amz-date: {amz_date}\r\nAuthorization: {auth_hdr}\r\n",
+        r2.host_header
+    );
+    if method == "PUT" || !body.is_empty() {
+        req_head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    if let Some(ct) = content_type {
+        req_head.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    req_head.push_str("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
+
+    let addrs = (r2.connect_host.as_str(), r2.connect_port).to_socket_addrs().map_err(|e| os_error_text(&e))?;
+    let mut sock_opt = None;
+    let mut last_err = "UnknownHost".to_string();
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, R2_TIMEOUT) {
+            Ok(s) => {
+                sock_opt = Some(s);
+                break;
+            }
+            Err(e) => last_err = os_error_text(&e),
+        }
+    }
+    let Some(sock) = sock_opt else {
+        return Err(last_err);
+    };
+    let _ = sock.set_nodelay(true);
+    sock.set_read_timeout(Some(R2_TIMEOUT)).map_err(|e| os_error_text(&e))?;
+    sock.set_write_timeout(Some(R2_TIMEOUT)).map_err(|e| os_error_text(&e))?;
+
+    let mut tls_stream =
+        crate::py::tls::connect_with(sock, &r2.connect_host, Arc::clone(&r2.tls_config)).map_err(|e| format!("{e:?}"))?;
+    tls_stream.write_all(req_head.as_bytes()).map_err(|e| os_error_text(&e))?;
+    if !body.is_empty() {
+        tls_stream.write_all(body).map_err(|e| os_error_text(&e))?;
+    }
+    tls_stream.flush().map_err(|e| os_error_text(&e))?;
+
+    let mut conn = Lines::new(R2Ragged(tls_stream));
+    let mut status = r2_status_line(&mut conn)?;
+    let mut skipped = 0usize;
+    while status == 100 {
+        skipped = skipped.saturating_add(1);
+        if skipped > 8 {
+            return Err("TooManyContinues".into());
+        }
+        let _ = r2_read_headers(&mut conn)?;
+        status = r2_status_line(&mut conn)?;
+    }
+    let headers = r2_read_headers(&mut conn)?;
+    let hdr = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+    let chunked = hdr("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+
+    let resp_body = if method == "HEAD" || matches!(status, 204 | 304 | 100..=199) {
+        Vec::new()
+    } else if chunked {
+        r2_read_chunked(&mut conn, max_resp)?
+    } else if let Some(cl) = hdr("content-length") {
+        let len = cl.parse::<usize>().map_err(|_| "BadContentLength".to_string())?;
+        if len > max_resp {
+            return Err("BodyTooLarge".into());
+        }
+        let got = conn.take(len).map_err(|e| os_error_text(&e))?;
+        if got.len() < len {
+            return Err("IncompleteBody".into());
+        }
+        got
+    } else {
+        let got = conn.take(max_resp.saturating_add(1)).map_err(|e| os_error_text(&e))?;
+        if got.len() > max_resp {
+            return Err("BodyTooLarge".into());
+        }
+        got
+    };
+    Ok((status, resp_body))
+}
+
+fn s3_get_object(r2: &R2Config, key: &str, max_bytes: usize, now_s: i64) -> Result<Option<Vec<u8>>, String> {
+    let (status, body) = s3_request(r2, "GET", key, &[], None, max_bytes, now_s)?;
+    match status {
+        200 => Ok(Some(body)),
+        404 => Ok(None),
+        _ => Err(format!("R2 GET HTTP {status}")),
+    }
+}
+
+fn s3_put_object(r2: &R2Config, key: &str, body: &[u8], content_type: &str, now_s: i64) -> Result<(), String> {
+    let (status, _) = s3_request(r2, "PUT", key, body, Some(content_type), 64 * 1024, now_s)?;
+    match status {
+        200 | 201 | 204 => Ok(()),
+        _ => Err(format!("R2 PUT HTTP {status}")),
+    }
+}
+
+fn s3_delete_object(r2: &R2Config, key: &str, now_s: i64) -> Result<(), String> {
+    let (status, _) = s3_request(r2, "DELETE", key, &[], None, 64 * 1024, now_s)?;
+    match status {
+        200 | 202 | 204 | 404 => Ok(()),
+        _ => Err(format!("R2 DELETE HTTP {status}")),
+    }
 }
 
 struct Server {
     tls: Option<Arc<ServerConfig>>,
     signing_kp: Ed25519KeyPair,
     pubkey_line: String,
+    owner_pubkey: Option<String>,
     ticket_secret: [u8; 32],
     state_file: String,
     data_dir: String,
     public_url: String,
     kernel_dir: Option<String>,
     r2: Option<R2Config>,
+    r2_manifest_cache: Mutex<Option<(i64, String)>>,
     codes_file: Option<String>,
     otp_log: Option<String>,
     swap_cooldown: i64,
@@ -583,6 +865,8 @@ impl Server {
             "/v1/auth/start" => self.handle_auth_start(&body_dict, v09, now_f, now_s),
             "/v1/auth/verify" => self.handle_auth_verify(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/billing/redeem" => self.handle_billing_redeem(req, &body_bytes, &body_dict, v09, now_f, now_s),
+            "/v1/billing/owner-challenge" => self.handle_owner_challenge(req, &body_bytes, &body_dict, v09, now_f, now_s),
+            "/v1/billing/owner-grant" => self.handle_owner_grant(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/team/roster" => self.handle_team_roster(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/kernel/resolve" => self.handle_kernel_resolve(req, &body_bytes, &body_dict, v09, now_f, now_s),
             _ => err_out(404, "not_found", "未知接口"),
@@ -654,7 +938,7 @@ impl Server {
         let otp_code = format!("{:06}", 100_000 + (num_raw % 900_000));
         let cid = token_hex(16);
 
-        let (owner_id, user_code, verify_uri) = match kind.as_str() {
+        let owner_id = match kind.as_str() {
             "email_otp" => {
                 let Some(email) = body
                     .str("email")
@@ -664,23 +948,9 @@ impl Server {
                     return err_out(400, "bad_email", "邮箱地址格式不正确");
                 };
                 // 服务端只拿 SHA-256(email) 作 owner_id，落盘零明文邮箱
-                (format!("email:{}", sha256_hex(email.as_bytes())), "-".to_string(), "-".to_string())
+                format!("email:{}", sha256_hex(email.as_bytes()))
             }
-            "github_device" => {
-                let ucode = format!("{}-{otp_code}", cid.get(0..4).unwrap_or("0000").to_ascii_uppercase());
-                let uri = if self.public_url.is_empty() {
-                    "https://github.com/login/device".to_string()
-                } else {
-                    format!("{}/device", self.public_url)
-                };
-                let gh_hint = body.str("github_user").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-                let oid = match gh_hint {
-                    Some(u) => format!("github:{}", sha256_hex(u.as_bytes())),
-                    None => format!("github:{}", sha256_hex(ucode.as_bytes())),
-                };
-                (oid, ucode, uri)
-            }
-            _ => return err_out(400, "bad_kind", "不支持的认证方式（支持 email_otp 或 github_device）"),
+            _ => return err_out(400, "bad_kind", "不支持的认证方式（支持 email_otp）"),
         };
 
         {
@@ -701,7 +971,6 @@ impl Server {
                 "kind" => kind.as_str(),
                 "tid" => tid.as_str(),
                 "code" => otp_code.as_str(),
-                "user_code" => user_code.as_str(),
                 "at" => now_s,
             };
             let line = format!("{}\n", json::dumps(&V::Dict(entry), json::Fmt::new().utf8().compact()));
@@ -716,8 +985,8 @@ impl Server {
                 "v" => 1,
                 "challenge_id" => cid,
                 "kind" => kind,
-                "user_code" => user_code,
-                "verification_uri" => verify_uri,
+                "user_code" => "-",
+                "verification_uri" => "-",
                 "expires_in" => CHALLENGE_TTL,
             },
         )
@@ -777,8 +1046,8 @@ impl Server {
         if team_id(&root).as_deref() != Some(tid.as_str()) {
             return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
         }
-        if !self.verify_post_sig(req, "/v1/auth/verify", body_bytes, body, &root, now_s) {
-            return err_out(403, "denied", "Team 根密钥签名校验未通过");
+        if !self.verify_admin_or_root_post(req, "/v1/auth/verify", body_bytes, body, &root, &tid, now_s) {
+            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
         }
         let cid = body.str("challenge_id").map(|s| s.to_string()).unwrap_or_default();
         let given_code = body.str("code").map(|s| s.trim().to_string()).unwrap_or_default();
@@ -847,8 +1116,8 @@ impl Server {
         if team_id(&root).as_deref() != Some(tid.as_str()) {
             return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
         }
-        if !self.verify_post_sig(req, "/v1/billing/redeem", body_bytes, body, &root, now_s) {
-            return err_out(403, "denied", "Team 根密钥签名校验未通过");
+        if !self.verify_admin_or_root_post(req, "/v1/billing/redeem", body_bytes, body, &root, &tid, now_s) {
+            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
         }
         let code_str = body.str("code").map(|s| s.trim().to_string()).unwrap_or_default();
         let Some(def) = self.load_redeem_code_def(&code_str) else {
@@ -876,6 +1145,118 @@ impl Server {
                 vault_versions: def.vault_versions,
                 vault_max_bytes: def.vault_max_bytes,
                 exp: now_s.saturating_add(def.ttl),
+            },
+        );
+        let Some((grant, roster)) = self.issue_for_team(&mut st, &tid, &root, now_s) else {
+            return err_out(500, "sign", "签发商业配额凭证失败");
+        };
+        if st.save(&self.state_file).is_err() {
+            return err_out(500, "disk", "保存商业授权账本失败");
+        }
+        json_out(200, crate::dict! { "v" => 1, "grant" => grant.to_dict(), "roster" => roster.to_dict() })
+    }
+
+    fn handle_owner_challenge(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
+        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
+        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
+        if self.owner_pubkey.is_none() {
+            return err_out(403, "disabled", "网关未启用维护者公钥直签通道");
+        }
+        let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
+            return err_out(400, "bad_tid", "tid 格式不正确");
+        };
+        let Some(root) = body.str("root").and_then(|r| root_line(&r)) else {
+            return err_out(400, "bad_root", "root 公钥格式不正确");
+        };
+        if team_id(&root).as_deref() != Some(tid.as_str()) {
+            return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
+        }
+        if !self.verify_admin_or_root_post(req, "/v1/billing/owner-challenge", body_bytes, body, &root, &tid, now_s) {
+            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
+        }
+        let cid = token_hex(16);
+        let challenge = token_hex(32);
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.owner_challenges.retain(|_, c| c.exp >= now_s);
+            if st.owner_challenges.len() >= 1024 {
+                return err_out(503, "busy", "待处理挑战过多，请稍后再试");
+            }
+            st.owner_challenges.insert(
+                cid.clone(),
+                OwnerChallenge { challenge: challenge.clone(), tid, root, exp: now_s.saturating_add(OWNER_CHALLENGE_TTL) },
+            );
+        }
+        json_out(
+            200,
+            crate::dict! {
+                "v" => 1,
+                "challenge_id" => cid,
+                "challenge" => challenge,
+                "expires_in" => OWNER_CHALLENGE_TTL,
+            },
+        )
+    }
+
+    fn handle_owner_grant(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
+        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
+        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
+        let Some(owner_pub) = &self.owner_pubkey else {
+            return err_out(403, "disabled", "网关未启用维护者公钥直签通道");
+        };
+        let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
+            return err_out(400, "bad_tid", "tid 格式不正确");
+        };
+        let Some(root) = body.str("root").and_then(|r| root_line(&r)) else {
+            return err_out(400, "bad_root", "root 公钥格式不正确");
+        };
+        if team_id(&root).as_deref() != Some(tid.as_str()) {
+            return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
+        }
+        let plan = body.str("plan").map(|s| s.trim().to_string()).unwrap_or_else(|| "pro".into());
+        if !matches!(plan.as_str(), "pro" | "business") {
+            return err_out(400, "bad_plan", "维护者直签套餐仅支持 pro 或 business");
+        }
+        let cid = body.str("challenge_id").map(|s| s.trim().to_string()).unwrap_or_default();
+        let owner_sig = body.str("owner_sig").map(|s| s.trim().to_string()).unwrap_or_default();
+        if cid.is_empty() || owner_sig.is_empty() || owner_sig.len() > 4096 {
+            return err_out(400, "bad_sig", "缺少 challenge_id 或 owner_sig");
+        }
+        if !self.verify_admin_or_root_post(req, "/v1/billing/owner-grant", body_bytes, body, &root, &tid, now_s) {
+            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
+        }
+
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.owner_challenges.retain(|_, c| c.exp >= now_s);
+        // 首次查找即原子销毁该挑战：杜绝任何抓包重放或同一挑战二次猜测
+        let Some(ch) = st.owner_challenges.remove(&cid) else {
+            return err_out(401, "expired_challenge", "维护者授权挑战已过期、不存在或已被消费");
+        };
+        if ch.tid != tid || ch.root != root || ch.exp < now_s {
+            return err_out(401, "expired_challenge", "维护者授权挑战绑定的 Team 不匹配或已过期");
+        }
+        let expected_payload = owner_grant_payload_without_ns(&cid, &ch.challenge, &tid, &root, &plan);
+        if !verify_hybrid_sig(owner_pub, NS_OWNER, &expected_payload, &owner_sig) {
+            return err_out(403, "denied", "维护者 Ed25519 私钥签名校验未通过");
+        }
+
+        for tids in st.owner_free_teams.values_mut() {
+            tids.retain(|x| x != &tid);
+        }
+        let (max_profiles, max_seats, vault_versions, vault_max_bytes) = if plan == "business" {
+            (2000, 500, 50, DEFAULT_VAULT_MAX_BYTES.saturating_mul(8).min(ABS_VAULT_MAX_BYTES))
+        } else {
+            (500, 100, 20, DEFAULT_VAULT_MAX_BYTES.saturating_mul(4).min(ABS_VAULT_MAX_BYTES))
+        };
+        st.paid_teams.insert(
+            tid.clone(),
+            PaidEntitlement {
+                plan,
+                max_profiles,
+                max_seats,
+                vault_versions,
+                vault_max_bytes,
+                exp: now_s.saturating_add(OWNER_GRANT_TTL),
             },
         );
         let Some((grant, roster)) = self.issue_for_team(&mut st, &tid, &root, now_s) else {
@@ -1051,6 +1432,43 @@ impl Server {
         http::raw_reply(200, &headers, &bytes, v09, now_f)
     }
 
+    fn load_release_manifest(&self, now_s: i64) -> Result<Option<Dict>, String> {
+        if let Some(r2) = &self.r2 {
+            {
+                let cached = self.r2_manifest_cache.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some((fetched_at, raw)) = cached.as_ref() {
+                    if now_s.saturating_sub(*fetched_at) < R2_MANIFEST_CACHE_TTL {
+                        if let Some(d) = json::loads(raw).ok().and_then(|v| v.as_dict()) {
+                            return Ok(Some(d));
+                        }
+                    }
+                }
+            }
+            match s3_get_object(r2, "kernels/release.json", 256 * 1024, now_s) {
+                Ok(Some(bytes)) => {
+                    let raw = String::from_utf8_lossy(&bytes).into_owned();
+                    let Some(d) = json::loads(&raw).ok().and_then(|v| v.as_dict()) else {
+                        return Err("R2 kernels/release.json 不是合法 JSON 对象".into());
+                    };
+                    let mut cached = self.r2_manifest_cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    *cached = Some((now_s, raw));
+                    return Ok(Some(d));
+                }
+                Ok(None) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        if let Some(kdir) = &self.kernel_dir {
+            let rel_file = path::join(kdir, "release.json");
+            if let Ok(raw) = std::fs::read_to_string(&rel_file) {
+                if let Some(d) = json::loads(&raw).ok().and_then(|v| v.as_dict()) {
+                    return Ok(Some(d));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn handle_kernel_resolve(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
@@ -1084,13 +1502,10 @@ impl Server {
         }
 
         let arch = body.str("arch").map(|s| s.to_string()).unwrap_or_else(|| "arm64".into());
-        let Some(kdir) = &self.kernel_dir else {
-            return err_out(404, "no_release", "网关尚未上架 CCA-Chromium 发布清单");
-        };
-        let rel_file = path::join(kdir, "release.json");
-        let Some(manifest) = std::fs::read_to_string(&rel_file).ok().and_then(|s| json::loads(&s).ok()).and_then(|v| v.as_dict())
-        else {
-            return err_out(404, "no_release", "网关缺少 release.json 清单");
+        let manifest = match self.load_release_manifest(now_s) {
+            Ok(Some(m)) => m,
+            Ok(None) => return err_out(404, "no_release", "Cloudflare R2 尚未上架 kernels/release.json 清单"),
+            Err(_) => return err_out(502, "r2_error", "无法从 Cloudflare R2 读取内核发布清单"),
         };
         let entry = manifest.dict(&arch).unwrap_or_else(|| manifest.copy());
         let version = entry.str("version").map(|s| s.trim().to_string()).unwrap_or_default();
@@ -1100,17 +1515,19 @@ impl Server {
         if version.is_empty() || dmg_name.is_empty() || sha256_str.len() != 64 {
             return err_out(500, "bad_manifest", "网关 release.json 配置不完整");
         }
-        let size = entry
-            .get("size")
-            .and_then(|x| x.as_int())
-            .or_else(|| std::fs::metadata(path::join(kdir, &dmg_name)).ok().and_then(|m| i64::try_from(m.len()).ok()));
+        let size = entry.get("size").and_then(|x| x.as_int()).or_else(|| {
+            self.kernel_dir
+                .as_ref()
+                .and_then(|kdir| std::fs::metadata(path::join(kdir, &dmg_name)).ok())
+                .and_then(|m| i64::try_from(m.len()).ok())
+        });
         let catalog_name = entry.str("catalog").map(|s| s.trim().to_string()).unwrap_or_default();
 
-        let (dmg_url, catalog_url) = if let Some(r2) = &self.r2 {
+        let (dmg_url, catalog_url, url_pins) = if let Some(r2) = &self.r2 {
             let d_url = s3_presign_get(r2, &dmg_name, now_s, PRESIGN_TTL);
             let c_url = if catalog_name.is_empty() { String::new() } else { s3_presign_get(r2, &catalog_name, now_s, PRESIGN_TTL) };
-            (d_url, c_url)
-        } else {
+            (d_url, c_url, r2.url_pins.clone())
+        } else if self.kernel_dir.is_some() {
             let exp = now_s.saturating_add(PRESIGN_TTL);
             let d_tok = self.make_blob_ticket(&dmg_name, exp);
             let d_url = format!("{}/v1/kernel/blob/{d_tok}", self.public_url);
@@ -1120,7 +1537,9 @@ impl Server {
                 let c_tok = self.make_blob_ticket(&catalog_name, exp);
                 format!("{}/v1/kernel/blob/{c_tok}", self.public_url)
             };
-            (d_url, c_url)
+            (d_url, c_url, Vec::new())
+        } else {
+            return err_out(404, "no_release", "网关未配置 Cloudflare R2 内核存储");
         };
 
         let out_doc = crate::dict! {
@@ -1134,6 +1553,9 @@ impl Server {
         };
         if let Some(sz) = size {
             out_doc.set("size", sz);
+        }
+        if !url_pins.is_empty() {
+            out_doc.set("url_pins", str_list(&url_pins));
         }
         json_out(200, out_doc)
     }
@@ -1210,12 +1632,8 @@ impl Server {
         path::join_all(&[&self.data_dir, "vault", tid, pid])
     }
 
-    fn load_vault_index(slot_dir: &str) -> Vec<VaultVersionMeta> {
-        let fp = path::join(slot_dir, "index.json");
-        let Ok(raw) = std::fs::read_to_string(&fp) else {
-            return Vec::new();
-        };
-        let Some(list) = json::loads(&raw).ok().and_then(|v| v.as_dict()).and_then(|d| d.list("versions")) else {
+    fn parse_vault_index_json(raw: &str) -> Vec<VaultVersionMeta> {
+        let Some(list) = json::loads(raw).ok().and_then(|v| v.as_dict()).and_then(|d| d.list("versions")) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -1236,7 +1654,7 @@ impl Server {
         out
     }
 
-    fn save_vault_index(slot_dir: &str, list: &[VaultVersionMeta]) -> std::io::Result<()> {
+    fn encode_vault_index_json(list: &[VaultVersionMeta]) -> String {
         let mut arr = Vec::with_capacity(list.len());
         for v in list {
             arr.push(V::Dict(crate::dict! {
@@ -1247,8 +1665,65 @@ impl Server {
             }));
         }
         let doc = crate::dict! { "v" => 1, "versions" => V::List(List::from_vec(arr)) };
-        let raw = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact());
-        atomic_write_0600(&path::join(slot_dir, "index.json"), raw.as_bytes())
+        json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact())
+    }
+
+    fn vault_load_index(&self, tid: &str, pid: &str, now_s: i64) -> Result<Vec<VaultVersionMeta>, String> {
+        if let Some(r2) = &self.r2 {
+            let key = format!("vault/{tid}/{pid}/index.json");
+            return match s3_get_object(r2, &key, 256 * 1024, now_s)? {
+                Some(bytes) => Ok(Self::parse_vault_index_json(&String::from_utf8_lossy(&bytes))),
+                None => Ok(Vec::new()),
+            };
+        }
+        let fp = path::join(&self.vault_slot_dir(tid, pid), "index.json");
+        let Ok(raw) = std::fs::read_to_string(&fp) else {
+            return Ok(Vec::new());
+        };
+        Ok(Self::parse_vault_index_json(&raw))
+    }
+
+    fn vault_save_index(&self, tid: &str, pid: &str, list: &[VaultVersionMeta], now_s: i64) -> Result<(), String> {
+        let raw = Self::encode_vault_index_json(list);
+        if let Some(r2) = &self.r2 {
+            let key = format!("vault/{tid}/{pid}/index.json");
+            return s3_put_object(r2, &key, raw.as_bytes(), "application/json", now_s);
+        }
+        let fp = path::join(&self.vault_slot_dir(tid, pid), "index.json");
+        atomic_write_0600(&fp, raw.as_bytes()).map_err(|e| os_error_text(&e))
+    }
+
+    fn vault_put_blob(&self, tid: &str, pid: &str, ver_id: &str, bytes: &[u8], now_s: i64) -> Result<(), String> {
+        if let Some(r2) = &self.r2 {
+            let key = format!("vault/{tid}/{pid}/{ver_id}.ccab");
+            return s3_put_object(r2, &key, bytes, "application/octet-stream", now_s);
+        }
+        let blob_path = path::join(&self.vault_slot_dir(tid, pid), &format!("{ver_id}.ccab"));
+        atomic_write_0600(&blob_path, bytes).map_err(|e| os_error_text(&e))
+    }
+
+    fn vault_get_blob(&self, tid: &str, pid: &str, ver_id: &str, max_bytes: usize, now_s: i64) -> Result<Option<Vec<u8>>, String> {
+        if let Some(r2) = &self.r2 {
+            let key = format!("vault/{tid}/{pid}/{ver_id}.ccab");
+            return s3_get_object(r2, &key, max_bytes, now_s);
+        }
+        let blob_path = path::join(&self.vault_slot_dir(tid, pid), &format!("{ver_id}.ccab"));
+        match std::fs::read(&blob_path) {
+            Ok(b) if b.len() <= max_bytes => Ok(Some(b)),
+            Ok(_) => Err("BodyTooLarge".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(os_error_text(&e)),
+        }
+    }
+
+    fn vault_delete_blob(&self, tid: &str, pid: &str, ver_id: &str, now_s: i64) {
+        if let Some(r2) = &self.r2 {
+            let key = format!("vault/{tid}/{pid}/{ver_id}.ccab");
+            let _ = s3_delete_object(r2, &key, now_s);
+            return;
+        }
+        let blob_path = path::join(&self.vault_slot_dir(tid, pid), &format!("{ver_id}.ccab"));
+        let _ = std::fs::remove_file(blob_path);
     }
 
     fn handle_vault_put(
@@ -1290,22 +1765,23 @@ impl Server {
             _ => return err_out(400, "bad_pack", "上传的不是匹配当前 Team 与槽位的零知识 CCAB 密文包"),
         }
 
-        let slot_dir = self.vault_slot_dir(tid, pid);
         let ver_id = format!("{now_s}-{}", token_hex(4));
-        let blob_path = path::join(&slot_dir, &format!("{ver_id}.ccab"));
-        if atomic_write_0600(&blob_path, &body_bytes).is_err() {
-            return err_out(500, "disk", "落盘云端加密快照失败");
+        if self.vault_put_blob(tid, pid, &ver_id, &body_bytes, now_s).is_err() {
+            return err_out(502, "storage", "写入 Cloudflare R2 云端加密快照失败");
         }
         let keep = usize::try_from(grant.vault_versions.clamp(1, 100)).unwrap_or(2);
-        let mut index = Self::load_vault_index(&slot_dir);
+        let mut index = match self.vault_load_index(tid, pid, now_s) {
+            Ok(idx) => idx,
+            Err(_) => return err_out(502, "storage", "读取 Cloudflare R2 快照索引失败"),
+        };
         index.insert(0, VaultVersionMeta { version: ver_id.clone(), at: now_s, size: body_bytes.len() as u64, dev: seat.dev });
         while index.len() > keep {
             if let Some(old) = index.pop() {
-                let _ = std::fs::remove_file(path::join(&slot_dir, &format!("{}.ccab", old.version)));
+                self.vault_delete_blob(tid, pid, &old.version, now_s);
             }
         }
-        if Self::save_vault_index(&slot_dir, &index).is_err() {
-            return err_out(500, "disk", "更新云端快照索引失败");
+        if self.vault_save_index(tid, pid, &index, now_s).is_err() {
+            return err_out(502, "storage", "更新 Cloudflare R2 云端快照索引失败");
         }
         json_out(200, crate::dict! { "v" => 1, "version" => ver_id, "size" => body_bytes.len() as i64 })
     }
@@ -1323,6 +1799,7 @@ impl Server {
         let err_out = |code: u16, err: &str, msg: &str| {
             http::json_reply(code, &V::Dict(crate::dict! { "v" => 1, "error" => err, "message" => msg }), v09, now_f)
         };
+        let max_abs = usize::try_from(ABS_VAULT_MAX_BYTES).unwrap_or(64 * 1024 * 1024);
         let body_len = match req.header("Content-Length").map(|v| v.trim().parse::<usize>()) {
             Some(Ok(n)) if n <= 4096 => n,
             None => 0,
@@ -1336,17 +1813,20 @@ impl Server {
             Ok(x) => x,
             Err((c, e, m)) => return err_out(c, e, &m),
         };
-        let slot_dir = self.vault_slot_dir(tid, pid);
-        let index = Self::load_vault_index(&slot_dir);
+        let index = match self.vault_load_index(tid, pid, now_s) {
+            Ok(idx) => idx,
+            Err(_) => return err_out(502, "storage", "读取 Cloudflare R2 快照索引失败"),
+        };
         let wanted = meta.str("version").map(|s| s.to_string()).unwrap_or_else(|| "latest".into());
         let picked =
             if wanted.is_empty() || wanted == "latest" { index.first() } else { index.iter().find(|v| v.version == wanted) };
         let Some(entry) = picked else {
             return err_out(404, "not_found", "云端尚未存有该账号的加密浏览器快照");
         };
-        let blob_path = path::join(&slot_dir, &format!("{}.ccab", entry.version));
-        let Ok(bytes) = std::fs::read(&blob_path) else {
-            return err_out(404, "not_found", "云端快照文件不存在");
+        let bytes = match self.vault_get_blob(tid, pid, &entry.version, max_abs, now_s) {
+            Ok(Some(b)) => b,
+            Ok(None) => return err_out(404, "not_found", "云端快照对象不存在"),
+            Err(_) => return err_out(502, "storage", "从 Cloudflare R2 读取云端快照失败"),
         };
         let headers = [
             ("Content-Type".to_string(), "application/octet-stream".to_string()),
@@ -1406,8 +1886,10 @@ impl Server {
         if !self.verify_post_sig(req, &target_path, &body_bytes, &body_dict, &seat.pub_key, now_s) {
             return err_out(403, "denied", "设备实时请求签名校验未通过");
         }
-        let slot_dir = self.vault_slot_dir(tid, pid);
-        let index = Self::load_vault_index(&slot_dir);
+        let index = match self.vault_load_index(tid, pid, now_s) {
+            Ok(idx) => idx,
+            Err(_) => return err_out(502, "storage", "读取 Cloudflare R2 快照索引失败"),
+        };
         let mut arr = Vec::with_capacity(index.len());
         for v in index {
             arr.push(V::Dict(crate::dict! {
@@ -1424,6 +1906,24 @@ impl Server {
 fn fatal(why: String) -> R<()> {
     crate::err!("cca-commercial: {why}");
     crate::py::exit(2)
+}
+
+fn parse_owner_pubkey_arg(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || matches!(trimmed, "-" | "none" | "off") {
+        return Ok(None);
+    }
+    if let Some(line) = root_line(trimmed) {
+        return Ok(Some(line));
+    }
+    if path::isfile(trimmed) {
+        let content =
+            std::fs::read_to_string(trimmed).map_err(|e| format!("维护者公钥文件 {trimmed} 读不了（{}）", os_error_text(&e)))?;
+        if let Some(line) = root_line(content.trim()) {
+            return Ok(Some(line));
+        }
+    }
+    Err(format!("--owner-pubkey 不是合法的 ssh-ed25519 公钥或公钥文件：{trimmed}"))
 }
 
 pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
@@ -1459,6 +1959,10 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         crate::out!("{pubkey_line}");
         return Ok(());
     }
+    let owner_pubkey = match parse_owner_pubkey_arg(&a.owner_pubkey) {
+        Ok(pk) => pk,
+        Err(why) => return fatal(why),
+    };
     let server_tls = if a.behind_proxy {
         None
     } else {
@@ -1472,6 +1976,9 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
     }
     let r2 = match (&a.r2_endpoint, &a.r2_bucket, &a.r2_access_key_file, &a.r2_secret_key_file) {
         (Some(host), Some(bucket), Some(ak_file), Some(sk_file)) => {
+            let Some((host_header, connect_host, connect_port)) = parse_r2_endpoint(host) else {
+                return fatal(format!("--r2-endpoint 格式不对：{host}"));
+            };
             let ak = match std::fs::read_to_string(ak_file) {
                 Ok(s) => s.trim().to_string(),
                 Err(e) => return fatal(format!("R2 Access Key {} 读不了（{}）", ak_file, os_error_text(&e))),
@@ -1480,11 +1987,29 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
                 Ok(s) => s.trim().to_string(),
                 Err(e) => return fatal(format!("R2 Secret Key {} 读不了（{}）", sk_file, os_error_text(&e))),
             };
+            let root_store = match roots::trust(a.r2_ca_cert.as_deref()) {
+                Ok(rs) => rs,
+                Err(why) => return fatal(format!("加载 R2 TLS 根证书失败：{why:?}")),
+            };
+            let tls_config = match crate::py::tls::client_config(root_store) {
+                Ok(cfg) => cfg,
+                Err(why) => return fatal(format!("初始化 R2 TLS 客户端失败：{why:?}")),
+            };
+            let mut url_pins = Vec::new();
+            if let Some(ca) = &a.r2_ca_cert {
+                if let Ok(pin) = pin_of(ca) {
+                    url_pins.push(pin);
+                }
+            }
             Some(R2Config {
-                host: host.trim_start_matches("https://").trim_end_matches('/').to_string(),
+                host_header,
+                connect_host,
+                connect_port,
                 bucket: bucket.clone(),
                 access_key: ak,
                 secret_key: sk,
+                tls_config,
+                url_pins,
             })
         }
         _ => None,
@@ -1524,12 +2049,14 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         tls: server_tls,
         signing_kp,
         pubkey_line,
+        owner_pubkey,
         ticket_secret,
         state_file,
         data_dir: a.data_dir,
         public_url,
         kernel_dir: a.kernel_dir,
         r2,
+        r2_manifest_cache: Mutex::new(None),
         codes_file: a.codes_file,
         otp_log: a.otp_log,
         swap_cooldown: a.swap_cooldown,
@@ -1565,12 +2092,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn r2_sigv4_presigned_url_shape() {
+    fn r2_sigv4_presigned_url_and_endpoint_parsing() {
+        let root_store = roots::trust(None).unwrap();
+        let tls_config = crate::py::tls::client_config(root_store).unwrap();
         let r2 = R2Config {
-            host: "acct123.r2.cloudflarestorage.com".into(),
+            host_header: "acct123.r2.cloudflarestorage.com".into(),
+            connect_host: "acct123.r2.cloudflarestorage.com".into(),
+            connect_port: 443,
             bucket: "cca-kernels".into(),
             access_key: "AKIAEXAMPLE".into(),
             secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(),
+            tls_config,
+            url_pins: Vec::new(),
         };
         let url = s3_presign_get(&r2, "v159.0.8154.108-cca.1/CCA-Chromium-arm64.dmg", 1_766_000_000, 300);
         assert!(
@@ -1579,5 +2112,11 @@ mod tests {
         assert!(url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
         assert!(url.contains("X-Amz-Expires=300"));
         assert!(url.contains("&X-Amz-Signature="));
+
+        assert_eq!(
+            parse_r2_endpoint("https://acct123.r2.cloudflarestorage.com/"),
+            Some(("acct123.r2.cloudflarestorage.com".into(), "acct123.r2.cloudflarestorage.com".into(), 443))
+        );
+        assert_eq!(parse_r2_endpoint("127.0.0.1:19443"), Some(("127.0.0.1:19443".into(), "127.0.0.1".into(), 19443)));
     }
 }

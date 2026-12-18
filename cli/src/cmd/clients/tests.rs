@@ -1891,24 +1891,16 @@ fn cca_chromium_check_stage_hot_upgrade_and_auto_install() {
                 let cr = cr_rc.borrow().clone();
                 let dmg = dmg_rc.borrow().clone();
                 let sha = sha_rc.borrow().clone();
-                if url.starts_with("https://api.github.com/repos/rivia7/cca-chromium/releases") {
+                let sig = "2".repeat(64);
+                if url.contains("/kernels/release.json?") {
                     let body = format!(
-                        r#"[{{"tag_name":"v{ver}","draft":false,"prerelease":false,"assets":[
-                            {{"name":"CCA-Chromium-{ver}-macos-arm64.dmg","size":{},"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v{ver}/CCA-Chromium-{ver}-macos-arm64.dmg"}},
-                            {{"name":"release-manifest.json","size":120,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v{ver}/release-manifest.json"}},
-                            {{"name":"fingerprint_catalog.json","size":80,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v{ver}/fingerprint_catalog.json"}}
-                        ]}}]"#,
+                        r#"{{"version":"{ver}","chromium_version":"{cr}","size":{},"sha256":"{sha}","url":"https://cca.r2.cloudflarestorage.com/cca-prod/kernels/CCA-Chromium-{ver}-macos-arm64.dmg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={sig}","catalog_url":"https://cca.r2.cloudflarestorage.com/cca-prod/kernels/fingerprint_catalog.json?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={sig}"}}"#,
                         dmg.len()
                     );
                     std::fs::write(dest, body).unwrap();
-                } else if url.ends_with("/release-manifest.json") {
-                    let body = format!(
-                        r#"{{"version":"{ver}","chromium_version":"{cr}","sha256":"{sha}","dmg_name":"CCA-Chromium-{ver}-macos-arm64.dmg"}}"#
-                    );
-                    std::fs::write(dest, body).unwrap();
-                } else if url.ends_with("/fingerprint_catalog.json") {
+                } else if url.contains("/kernels/fingerprint_catalog.json?") {
                     std::fs::write(dest, br#"{"os_versions":{"26":["26.4","26.5"]}}"#).unwrap();
-                } else if url.ends_with(".dmg") {
+                } else if url.contains(".dmg?") {
                     std::fs::write(dest, &dmg).unwrap();
                 } else {
                     panic!("unexpected url: {url}");
@@ -1984,4 +1976,10 @@ fn cca_chromium_check_stage_hot_upgrade_and_auto_install() {
     let ptr = crate::cmd::browser::kernel::read_pointer(&kdir);
     assert_eq!(ptr.str("version").as_deref(), Some(v3));
     assert_eq!(ptr.str("previous_version").as_deref(), Some(v2));
+
+    // 8. GitHub 域名或缺少 AWS4-HMAC-SHA256 签名的地址对 CCA-Chromium 一律拒绝
+    set_cu(&CU_CCA_CHROMIUM);
+    assert!(cu_url("https://api.github.com/repos/rivia7/cca-chromium/releases?per_page=10", false).is_err());
+    assert!(cu_url("https://github.com/rivia7/cca-chromium/releases/download/v1/CCA-Chromium.dmg", true).is_err());
+    assert!(cu_url("https://cca.r2.cloudflarestorage.com/cca-prod/kernels/CCA-Chromium.dmg", true).is_err());
 }

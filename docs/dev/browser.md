@@ -3,7 +3,7 @@
 每个官方账号的专属浏览器（网页版、登录、邮箱助手打开的链接）默认采用对齐 `cca-browser` 的 **`CCA-Chromium` 反检测内核**，按账号固定硬件指纹身份与独立资料目录，支持本机备份与恢复、跨 Mac 纯离线导出与导入，以及多版本零停机热升级与一键回滚。只在 macOS 上（Linux 没有账号专属的浏览器）；第三方 API 账号没有。
 
 ## 定下来的
-- **默认内核与架构回退（`browser/kernel.rs`）**：从 GitHub Releases（默认 `rivia7/cca-chromium`，可由 `CCA_CHROMIUM_REPO` 或 `config.json` 的 `browser_kernel_repo` 覆盖；若钥匙串存有 `cca-update-token/github.com` 私有令牌则经 `curl -K -` stdin 传递且仅发给 `api.github.com`）拉取 `.dmg`，校验 `release-manifest.json` / `SHA256SUMS.txt` 的 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。Apple Silicon（`arm64`）未安装时交互提示（`q=browser.kernel_install`）一键下载安装，绝不退回系统默认浏览器或本机 Chrome；Intel（`x86_64`）Mac 未安装 `CCA-Chromium` 时回退 `/Applications/Google Chrome.app`。
+- **默认内核、Cloudflare R2 统一预签名分发与架构回退（`browser/kernel.rs`）**：去掉 GitHub Releases 内核分发方案，统一经已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 **Cloudflare R2 5 分钟有效 AWS4-HMAC-SHA256 预签名 HTTPS 直链**拉取 `.dmg`（及可选热更新 `fingerprint_catalog.json`），校验 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。Apple Silicon（`arm64`）未安装时交互提示（`q=browser.kernel_install`）一键下载安装，绝不退回系统默认浏览器或本机 Chrome；Intel（`x86_64`）Mac 未安装 `CCA-Chromium` 时回退 `/Applications/Google Chrome.app`。
 - **按账号固定的 Apple Silicon 硬件指纹身份（`browser/identity.rs`）**：每个账号在 `browser.json` 里一次定下 `fingerprint`（`seed` + M1~M6 硬件档位 `chip` / `webgl_renderer` / CPU 核数 / 内存 / Retina 屏幕尺寸，备份恢复和跨 Mac `.ccab` 导出导入都跟着这份资料走）。每次冷启动在资料目录写出 `0600` 的 `cca-identity.json`（`--cca-identity-file=<profile>/cca-identity.json`），自动对齐该账号出口节点的公网 IP（`webrtc_public_ip`）、国家语言（`--lang` / `--accept-lang`）、时区（`TZ`）、确定性经纬度偏移以及原生标题栏账号标识 `window_label`。内核跨版本升级时自动清理编译好的着色器/V8 字节码缓存，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
 - **钥匙串托管主密钥与纯离线 SQLite Cookie 重加密（`browser/cookies.rs`）**：钥匙串存一把 256-bit 浏览器安全主密钥（服务名 `cca-browser-safe-storage`，账户名 `master-key-v1`，`security -i` stdin 写入），派生 `OSCrypt` 口令并在冷启动前于 `<账号目录>/chrome/.oscrypt-<随机>.key`（`0600`、`CCA_DIR_PRIVATE` 保护，备份时自动跳过）写一次性密钥文件，经 `open --env CCA_OS_CRYPT_PASSWORD_FILE=...` 注入并在冷启动后立即删除（彻底消除 Ad-hoc 签名内核每周热升级的钥匙串授权弹窗）。`CCA-Chromium` 下跨 Mac 导出、导入全部通过延迟 `dlopen("/usr/lib/libsqlite3.dylib")` **纯离线解密与重加密 SQLite `Default/Cookies`（`v11` `pepper` / `v10` `saltysalt` + `SHA256(host_key)` 前缀）**，零 CDP 进程。
 - **旧版 Google Chrome 资料首次切换无损迁移（`migrate_legacy_chrome_cookies`）**：旧资料首次在 `CCA-Chromium` 下启动时，先原地把明文 / `"peanuts"` Cookie 升为当前主密钥 `v11`；若检测到由外部 Google Chrome 钥匙串加密的 Cookie 且本机装有 `Google Chrome.app`，自动先留一份 `auto: "migrate"` 备份，再经临时无界面 Chrome 管道读出明文并离线重加密写回 `Default/Cookies`。
@@ -37,7 +37,7 @@
 
 ## 四端、三种工具与内核更新
 - 命令行：`cca [codex|agy] browser [账号]`（看，含硬件指纹档位）、`backup [账号]`、`restore [账号] [编号]`、`export <账号> <文件> [--force]`、`import [账号] <文件>`；
-  以及内核管理 `cca [codex|agy] browser kernel [status|install|update|rollback|repo [owner/repo|--reset]]`（`py browser-kernel`）。同时接入 `cca clients`（`id = "cca-chromium"`）：未安装时报 `missing` 不打扰，安装后支持在 Mac App「客户端更新」页统一检查、暂存与零停机自动热升级。
+  以及内核管理 `cca [codex|agy] browser kernel [status|install|update|rollback]`（`py browser-kernel`）。同时接入 `cca clients`（`id = "cca-chromium"`）：未安装时报 `missing` 不打扰，安装后支持在 Mac App「客户端更新」页统一经 Cloudflare R2 预签名直链检查、暂存与零停机自动热升级。
 - Mac App：账号页「浏览器资料」一节显示资料编号、固定的 Apple Silicon 档位、导入来源和备份（含 `auto: "migrate"`「迁移前自动备份」）；`CcaWatcher` 监听 `kernels/cca-chromium/current.json` 刷新状态；「客户端更新」页支持 `CCA-Chromium` 热升级。
 - 手机（iPhone、Android）：经远程管理请电脑备份、恢复（`browser_backup`、`browser_restore`），账号详情显示固定芯片档位与「迁移前自动备份」；导出、导入仍在电脑上完成。
 - 三种工具一样：Claude、Codex、agy 的账号目录各有自己的 `chrome`、`browser-backups`、`browser.json`；`cca restore` 备份跳过 `*/browser-backups` 和 `kernels`，卸载时一并清除钥匙串的 `cca-browser-safe-storage` 主密钥。
@@ -45,18 +45,22 @@
 ## 测试
 - `tests/browser_data.rs`（unit 一节）：默认装假的 `CCA Chromium.app`（`kit::chromefake::install_cca_chromium`），从黑盒另一头独立实现钥匙串主密钥与 SQLite `v11`（`pepper` + AES-128-CBC + `SHA256(host_key)`）读写交叉核验：备份和恢复、打开时拒绝、中途打断恢复、跨 Mac 纯离线导出导入（验证零 CDP 进程启动、CHIPS 分区 Cookie、IndexedDB + Session Storage + 书签 + Local Storage + 固定 `fingerprint` 迁移）、不合规 Cookie 计数、旧 `Google Chrome` 资料首次启动自动留 `migrate` 备份并迁入 SQLite `v11`、内核跨大版本升级清理编译缓存与 `follow_kernel` 对齐、Intel `x86_64` 回退无界面 Chrome 管道与写盘失败保护、`_gui state` 只读、Codex 与 agy 独立资料。
 - `tests/isolation_runtime.rs`：核验 `CCA-Chromium` 运行记录必须带指向该账号资料目录 `cca-identity.json` 的 `--cca-identity-file`。
-- `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 GitHub Releases 白名单、`cca clients` 热升级与 `auto-install`。
-- 回归 10h（`tests/regress.sh`）：验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及 `cca browser kernel update|rollback|status|repo`。
+- `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
+- 回归 10h / 11b3d（`tests/regress.sh`）：验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
 
-## Team 商业化配额鉴权、私有预签名分发与零知识云端 Vault
+## Team 商业化配额鉴权、Cloudflare R2 统一存储分发与维护者防破解直签
 
-- **全功能免费版 + 规模配额（PLG）**：开源免费版与商业订阅版功能 100% 相同；免费版由官方商业网关（`cca-core commercial-server`）按认证身份哈希 `owner_id` 限签 **至多 2 个免费 Team**（加入他人已付费的商业 Team 不计入），按匿名槽位名册 `Roster` 限签每个免费 Team **至多 3 个独立浏览器 Profile**（按物理隔离的 `(tool, email)` 实例计数，纯终端 CLI 账号不占槽位；免费版槽位解绑默认带 72 小时冷却期防脚本高频轮换）。单机用户无需部署 `team-server`：本地未挂载 Team（`url == ""`）可直接激活使用。
+- **全功能免费版 + 规模配额（PLG）**：开源免费版与商业订阅版功能 100% 相同；免费版由官方商业网关（`cca-core commercial-server`）按认证身份哈希 `owner_id`（`email:<SHA256>`）限签 **至多 2 个免费 Team**（加入他人已付费的商业 Team 不计入），按匿名槽位名册 `Roster` 限签每个免费 Team **至多 3 个独立浏览器 Profile**（按物理隔离的 `(tool, email)` 实例计数，纯终端 CLI 账号不占槽位；免费版槽位解绑默认带 72 小时冷却期防脚本高频轮换）。单机用户无需部署 `team-server`：本地未挂载 Team（`url == ""`）可直接激活使用。
 - **两级凭证与最小权限密钥下发（`cli/src/cmd/team/commercial.rs`）**：
-  - `Grant`（`cca-commercial-grant-v1`）与 `Roster`（`cca-commercial-roster-v1`：只含匿名 `pid = HMAC-SHA256(team_salt, "cca-browser-pid-v1\0" || tool || "\0" || email)[..16]`）由官方 `COMMERCIAL_KEY` 签发；`Seat`（`cca-team-seat-v1`）由 Team 根密钥或共管密钥为成员设备 `id_ed25519` 签发。
+  - `Grant`（`cca-commercial-grant-v1`）与 `Roster`（`cca-commercial-roster-v1`：只含匿名 `pid = HMAC-SHA256(team_salt, "cca-browser-pid-v1\0" || tool || "\0" || email)[..16]`）由官方网关 `COMMERCIAL_KEY` 签发；`Seat`（`cca-team-seat-v1`）由 Team 根密钥或共管密钥为成员设备 `id_ed25519` 签发。
   - 每账号 256-bit 备份密钥 `K_acct = HMAC-SHA256(admin.master, "cca-team-browser-key-v1\0" || epoch || "\0" || tool || "\0" || email)` 仅在 `build_doc` 时下发给获授该账号且位于 `browser_profiles` 中的设备（`doc.json` 的 `browser_keys`）；未获授该账号的同事和商业网关均拿不到 `K_acct`。
-- **免口令 `.ccab` 与云端 Vault（`pack.rs`、`browser.rs`）**：
-  - `CCAB` v1 支持 `"kdf": "team-hmac-sha256"`：同 Team 获授同一账号的多台 Mac 间 `cca browser export` / `import` 默认免输口令（加 `--passphrase` 仍可走手工口令）；`cca browser push` / `pull` / `cloud` 直接经商业网关 `/v1/vault/<tid>/<pid>/{put,get,versions}` 传输同一份 `CCAB` 密文（连同 SQLite `v11` 明文 Cookie、CHIPS、LocalStorage、书签与固定 Apple Silicon `fingerprint` 一起同步，`pull` 前自动留 `auto = "pull"` 本机备份）。
-- **私有内核预签名拉取（`kernel.rs`、`clients/kernel.rs`）**：未显式覆盖仓库且本机有已激活 Team `browser_service` 时，客户端经 `POST /v1/kernel/resolve` 换取 5 分钟有效的 R2/S3 SigV4（或网关票据）预签名 HTTPS 直链拉取 `.dmg` 与 `fingerprint_catalog.json`，强制校验 SHA-256 与 `codesign`。
+- **统一 Cloudflare R2 对象存储（纯 Rust `rustls` + AWS4-HMAC-SHA256，零外部 SDK）**：
+  - **内核分发（`kernel.rs`、`clients/kernel.rs`、`server/commercial.rs`）**：`commercial-server` 直接从 R2 读取 `kernels/release.json`（带 60s 内存缓存，发新内核只需往 R2 上传 DMG 与 `kernels/release.json`，无需重启网关），`POST /v1/kernel/resolve` 验过 `Grant + Seat + 设备实时签名` 后签发 5 分钟有效 R2 SigV4 预签名直链，客户端直连 R2 下载并强制校验 SHA-256 与 `codesign`。
+  - **零知识云端 Vault（`pack.rs`、`browser.rs`、`server/commercial.rs`）**：`cca browser push` / `pull` / `cloud` 经 `/v1/vault/<tid>/<pid>/{put,get,versions}` 上传的 `CCAB` 端到端密文与 `index.json` 由 `commercial-server` 直接经 SigV4 `PUT` / `GET` / `DELETE` 存入 Cloudflare R2 桶 `vault/<tid>/<pid>/*`，按套餐 `vault_versions` 自动清理旧快照。
+- **维护者自用防破解 `Pro` 直签通道（`cca team activate [Team] --owner [--owner-key ~/.ssh/cca_release_ed25519]`）**：
+  - **双密钥非对称隔离**：网关签名私钥 `--signing-key` 仅存于 `commercial-server`；维护者个人私钥仅存于维护者本机（默认 `~/.ssh/cca_release_ed25519`、`0600`），网关与开源代码只含维护者 Ed25519 **公钥**（`DEFAULT_OWNER_PUBKEY`，服务端可由 `--owner-pubkey <pubkey|file|none>` 覆盖或关闭）。
+  - **60 秒一次性挑战即毁协议**：`POST /v1/billing/owner-challenge`（Team 根/管理员签名）签发绑定 `(tid, root)` 的 256-bit 随机 `challenge`；维护者本机用私钥在独立命名空间 `cca-commercial-owner-v1` 下对 `"owner-grant\0<cid>\0<challenge>\0<tid>\0<root>\0pro"` 离线签名，再经 `POST /v1/billing/owner-grant` 提交；网关**首次查找即原子移除 `cid`**（不可重放、不可二次猜测），验过双层签名后由网关 `--signing-key` 签发正式 `Pro` `Grant` + `Roster`。
+  - **防破解闭环**：读遍开源代码拿不到任何私钥或后门绕过；重编译开源客户端篡改 `DEFAULT_COMMERCIAL_PUBKEY` 既通不过 `commercial-server` 验签（拿不到 R2 内核预签名链接与 R2 云同步），也通不过闭源 `CCA-Chromium.app` C++ 内核写死的 `ED25519_verify`。
 - **私有 `cca-chromium` C++ 内核纯离线 0ms 验签契约**：冷启动写出的 `<chrome>/cca-identity.json` 含 `license: {v: 1, tid, pid, grant, roster}`；内核读取该文件时直接用 Chromium 内置 BoringSSL `<openssl/curve25519.h>` 离线验签（0 网络请求、断网可用）：
   ```cpp
   // BoringSSL 零外部依赖离线验签参考（嵌入 cca-chromium identity loader）：

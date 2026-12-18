@@ -1368,5 +1368,5 @@ ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟�
 
 ## 浏览器服务配额与零知识云备份（`cca team activate`、`cca team browser-profile`）
 
-- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` 私有预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、每设备 `seat`）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
-- 配额规则：免费版全功能开放，由商业网关（`cca-core commercial-server`）按认证身份 `owner_id` 限签至多 2 个免费 Team（成员加入他人已付费的商业 Team 不占用、不受限），每个免费 Team 至多启用 3 个独立 `(tool, email)` 浏览器 Profile（72h 换槽冷却）；`--code` 兑换商业订阅立即放宽配额。细则与 C++ 离线验签契约见 `docs/dev/browser.md`。
+- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` Cloudflare R2 预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、每设备 `seat`）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
+- 配额与授权规则：免费版全功能开放，由商业网关（`cca-core commercial-server`，内核与 Vault 统一落 Cloudflare R2）按邮箱摘要 `owner_id` 限签至多 2 个免费 Team（成员加入他人已付费的商业 Team 不占用、不受限），每个免费 Team 至多启用 3 个独立 `(tool, email)` 浏览器 Profile（72h 换槽冷却）；`--code` 兑换商业订阅，维护者本机可用 `--owner [--owner-key ~/.ssh/cca_release_ed25519]` 经 60 秒一次性挑战应答防破解直签 `Pro`。细则与 C++ 离线验签契约见 `docs/dev/browser.md`。

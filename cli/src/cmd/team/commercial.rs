@@ -1,8 +1,10 @@
 //! Team 的商业化配额鉴权与浏览器零知识服务协议：
-//! - 免费版与商业订阅版功能 100% 一致（均支持从私有源获取/热更 `CCA-Chromium` 反检测内核、固定 Apple Silicon 硬件指纹、
-//!   同 Team 免口令 `.ccab` 导出导入、以及零知识云端 Cookie/存储/指纹备份同步）。
+//! - 免费版与商业订阅版功能 100% 一致（均支持经 Cloudflare R2 5 分钟预签名直连获取/热更 `CCA-Chromium` 反检测内核、
+//!   固定 Apple Silicon 硬件指纹、同 Team 免口令 `.ccab` 导出导入、以及 Cloudflare R2 零知识云端 Cookie/存储/指纹备份同步）。
 //! - 免费版仅卡两项规模配额：同一认证账号/本机至多激活 **2 个免费 Team**（加入他人已付费的商业 Team 不占用、不受限），
 //!   每个免费 Team 至多启用 **3 个独立浏览器 Profile**（按物理隔离的 `(tool, email)` 实例计数，纯终端 CLI 账号不占槽位）。
+//! - 维护者直签 `Pro` 授权（`cca team activate --owner`）：双密钥非对称分离 + 60 秒一次性服务端随机挑战，客户端源码仅含公开公钥，
+//!   维护者私钥永不离开本机、永不驻留服务端，抓包不可重放、改客户端无法伪造网关签名凭证或绕过闭源内核 C++ 验签。
 //! - 密码学凭证全部复用 `ring` 的 Ed25519 / SSHSIG（`server::sshsig`）与 `HMAC-SHA256`，零外部依赖，开浏览器纯离线 0ms 验签。
 
 use super::doc::{root_line, team_id, team_name_ok, AdminList, Signer, SEQ_MAX};
@@ -26,9 +28,15 @@ use crate::server::sshsig;
 use crate::{dict, out};
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
 
+/// 官方商业授权网关默认 HTTPS 地址（可由 `--endpoint` 或 `CCA_COMMERCIAL_ENDPOINT` 覆盖）
+pub const DEFAULT_COMMERCIAL_ENDPOINT: &str = "https://commercial.cca.rivia7.com";
 /// 官方商业配额签发根公钥（和 `RELEASE_KEY` 一样钉死在二进制里；沙箱测试 `home_swapped()` 下可经 `CCA_COMMERCIAL_PUBKEY` 替换）
 pub const DEFAULT_COMMERCIAL_PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDp7R6m4cW9X2vL8nK5qY1tJ3sF0hB6dG4zM8pV2wQ9r";
+/// 维护者自用直签 `Pro` 授权验签公钥（与发版公钥同源；私钥仅存于维护者本机 `~/.ssh/cca_release_ed25519`，绝不落服务端或仓库）
+pub const DEFAULT_OWNER_PUBKEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICxClUySZa2aVx7s6HRzufgJ49ad44smTnmkzDI/Osex cca-release";
 
 /// 免费版至多几个免费 Team（加入他人已付费的商业 Team 不计入）
 pub const FREE_MAX_TEAMS: usize = 2;
@@ -45,6 +53,12 @@ pub const NS_GRANT: &str = "cca-commercial-grant-v1";
 pub const NS_ROSTER: &str = "cca-commercial-roster-v1";
 pub const NS_SEAT: &str = "cca-team-seat-v1";
 pub const NS_REQ: &str = "cca-commercial-req-v1";
+pub const NS_OWNER: &str = "cca-commercial-owner-v1";
+
+/// 维护者 `--owner` 挑战应答签名的明文负载（外层由 `NS_OWNER` 域隔离，绑定一次性 `challenge_id` + 256-bit `challenge` + `tid` + `root` + `plan`）
+pub fn owner_grant_payload_without_ns(challenge_id: &str, challenge: &str, tid: &str, root: &str, plan: &str) -> Vec<u8> {
+    format!("owner-grant\0{challenge_id}\0{challenge}\0{tid}\0{root}\0{plan}").into_bytes()
+}
 
 const SSH_ED25519_PREFIX: &[u8; 19] = b"\0\0\0\x0bssh-ed25519\0\0\0\x20";
 
@@ -1534,13 +1548,14 @@ fn resolve_endpoint_and_pins(
 ) -> Result<(String, Vec<String>), (&'static str, String)> {
     let existing = a.dict("config").and_then(|c| c.dict("browser_service"));
     let ep = ep_arg
+        .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
-        .or_else(|| getenv("CCA_COMMERCIAL_ENDPOINT"))
-        .or_else(|| existing.as_ref().and_then(|b| b.str("endpoint").map(|s| s.to_string())))
-        .unwrap_or_default();
+        .or_else(|| getenv("CCA_COMMERCIAL_ENDPOINT").filter(|s| !s.trim().is_empty()))
+        .or_else(|| existing.as_ref().and_then(|b| b.str("endpoint").map(|s| s.to_string())).filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| DEFAULT_COMMERCIAL_ENDPOINT.to_string());
     let ep = ep.trim_end_matches('/').to_string();
     if !endpoint_ok(&ep) {
-        return Err(("usage", "请指定商业授权网关的 HTTPS 地址（--endpoint https://…）".into()));
+        return Err(("usage", "商业授权网关地址必须是合法的 https:// 地址（--endpoint https://…）".into()));
     }
     let pins = match pins_arg {
         Some(csv) => parse_pins_csv(csv).map_err(|w| ("usage", w))?,
@@ -1555,14 +1570,15 @@ fn resolve_endpoint_and_pins(
     Ok((ep, pins))
 }
 
-/// `py team-activate`：激活或查询 Team 的免费/商业浏览器服务配额（支持 GitHub OAuth Device Flow、邮箱验证码、付费激活码兑换与离线签名包导入）
+/// `py team-activate`：激活或查询 Team 的免费/商业浏览器服务配额（支持邮箱验证码、付费激活码兑换、维护者离线私钥挑战直签 Pro 与离线签名包导入）
 /// - `py team-activate status [Team]`
-/// - `py team-activate start <Team> --email <地址>|--github [--endpoint <url>] [--pins <sha256//…>]`
-/// - `py team-activate verify <Team> --challenge <编号> [--endpoint <url>] [--pins <sha256//…>]`（stdin 为验证码或留空轮询 GitHub 设备码）
+/// - `py team-activate start <Team> --email <地址> [--endpoint <url>] [--pins <sha256//…>]`
+/// - `py team-activate verify <Team> --challenge <编号> [--endpoint <url>] [--pins <sha256//…>]`（stdin 为 6 位邮箱验证码）
 /// - `py team-activate redeem <Team> [--endpoint <url>] [--pins <sha256//…>]`（stdin 为付费订阅激活码）
+/// - `py team-activate owner <Team> [--owner-key <私钥路径>] [--endpoint <url>] [--pins <sha256//…>]`
 /// - `py team-activate bundle <Team> [--endpoint <url>] [--pins <sha256//…>]`（stdin 为 `commercial-issue bundle` JSON）
 pub fn cmd_team_activate(args: &[String]) -> R<()> {
-    const USE: &str = "用法: cca team activate [Team] [--github | --email 邮箱 | --code | --status]";
+    const USE: &str = "用法: cca team activate [Team] [--email 邮箱 | --code | --owner [--owner-key 私钥] | --status]";
     let Some((mode, rest)) = args.split_first() else {
         return fail("usage", USE);
     };
@@ -1603,27 +1619,26 @@ pub fn cmd_team_activate(args: &[String]) -> R<()> {
     let Some((sel, tail)) = rest.split_first() else {
         return fail("usage", USE);
     };
-    let (mut ep_arg, mut pins_arg, mut email_arg, mut github, mut challenge) = (None, None, None, false, None);
+    let (mut ep_arg, mut pins_arg, mut email_arg, mut challenge, mut owner_key_arg) = (None, None, None, None, None);
     let mut it = tail.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
-            "--github" => github = true,
             "--endpoint" => ep_arg = it.next().map(String::as_str),
             "--pins" => pins_arg = it.next().map(String::as_str),
             "--email" => email_arg = it.next().map(String::as_str),
             "--challenge" => challenge = it.next().map(String::as_str),
+            "--owner-key" => owner_key_arg = it.next().map(String::as_str),
             _ => return fail("usage", USE),
         }
     }
 
     let (t, a, _lk) = admin::open_admin_for_team(sel)?;
-    if t.coadmin() && matches!(mode.as_str(), "start" | "verify" | "redeem" | "bundle") {
-        // 需要根公钥绑定的订阅签发默认由持有根密钥或已被列入 admins 的管理员发起
-    }
+    let signer_key = if t.coadmin() { t.path("id_ed25519") } else { t.path("root_ed25519") };
+    let admins_doc = load_quiet(&t.path("admins.json")).and_then(|v| v.as_dict());
 
     match mode.as_str() {
         "start" => {
-            // 本地免费 Team 预检：若本机已有 >= 2 个别的免费已激活 Team，提前提示（若网关账号下该 tid 已是付费订阅仍可用 redeem）
+            // 本地免费 Team 预检：若本机已有 >= 2 个别的免费已激活 Team，提前提示（若网关账号下该 tid 已是付费订阅仍可用 redeem / --owner）
             let free_ids = active_free_browser_teams();
             if !free_ids.contains(&t.id) && free_ids.len() >= FREE_MAX_TEAMS {
                 return fail(
@@ -1637,13 +1652,10 @@ pub fn cmd_team_activate(args: &[String]) -> R<()> {
                 Ok(x) => x,
                 Err((c, w)) => return fail(c, &w),
             };
-            let req = if github {
-                dict! { "kind" => "github_device", "tid" => t.id.as_str(), "root" => t.root.as_str() }
-            } else if let Some(em) = email_arg.map(|s| s.trim().to_lowercase()).filter(|s| email_norm_ok(s)) {
-                dict! { "kind" => "email_otp", "email" => em.as_str(), "tid" => t.id.as_str(), "root" => t.root.as_str() }
-            } else {
-                return fail("usage", "激活免费配额请指定 --github 或 --email 邮箱地址");
+            let Some(em) = email_arg.map(|s| s.trim().to_lowercase()).filter(|s| email_norm_ok(s)) else {
+                return fail("usage", "激活免费配额请指定 --email 邮箱地址（商业订阅请用 --code）");
             };
+            let req = dict! { "kind" => "email_otp", "email" => em.as_str(), "tid" => t.id.as_str(), "root" => t.root.as_str() };
             let (code, j) = commercial_post(&ep, &pins, "v1/auth/start", None, &req, 15)?;
             if code != 200 {
                 let (c, w) = gateway_fault(code, &j);
@@ -1651,12 +1663,10 @@ pub fn cmd_team_activate(args: &[String]) -> R<()> {
             }
             let cid = j.str("challenge_id").map(|s| s.to_string()).unwrap_or_default();
             let kind = j.str("kind").map(|s| s.to_string()).unwrap_or_default();
-            let user_code = j.str("user_code").map(|s| s.to_string()).unwrap_or_else(|| "-".into());
-            let verify_uri = j.str("verification_uri").map(|s| s.to_string()).unwrap_or_else(|| "-".into());
             if cid.is_empty() {
                 return fail("server", "商业网关未返回 challenge_id");
             }
-            out!("{}\n{}\n{cid}\n{kind}\n{user_code}\n{verify_uri}", t.id, t.name);
+            out!("{}\n{}\n{cid}\n{kind}\n-\n-", t.id, t.name);
             Ok(())
         }
         "verify" => {
@@ -1668,13 +1678,15 @@ pub fn cmd_team_activate(args: &[String]) -> R<()> {
                 Ok(x) => x,
                 Err((c, w)) => return fail(c, &w),
             };
-            let signer_key = if t.coadmin() { t.path("id_ed25519") } else { t.path("root_ed25519") };
             let req = dict! {
                 "challenge_id" => cid,
                 "code" => secret_in.as_str(),
                 "tid" => t.id.as_str(),
                 "root" => t.root.as_str(),
             };
+            if let Some(adm) = &admins_doc {
+                req.set("admins", adm.clone());
+            }
             let (code, j) = commercial_post(&ep, &pins, "v1/auth/verify", Some(&signer_key), &req, 20)?;
             if code != 200 {
                 let (c, w) = gateway_fault(code, &j);
@@ -1691,18 +1703,80 @@ pub fn cmd_team_activate(args: &[String]) -> R<()> {
                 Ok(x) => x,
                 Err((c, w)) => return fail(c, &w),
             };
-            let signer_key = if t.coadmin() { t.path("id_ed25519") } else { t.path("root_ed25519") };
             let req = dict! {
                 "code" => license_code.as_str(),
                 "tid" => t.id.as_str(),
                 "root" => t.root.as_str(),
             };
+            if let Some(adm) = &admins_doc {
+                req.set("admins", adm.clone());
+            }
             let (code, j) = commercial_post(&ep, &pins, "v1/billing/redeem", Some(&signer_key), &req, 20)?;
             if code != 200 {
                 let (c, w) = gateway_fault(code, &j);
                 return fail(c, &w);
             }
             apply_activated_grant(&t, &a, &ep, &pins, &j, false)
+        }
+        "owner" => {
+            let owner_key_file = owner_key_arg
+                .filter(|s| !s.trim().is_empty())
+                .map(path::expanduser)
+                .or_else(|| getenv("CCA_RELEASE_KEY").filter(|s| !s.trim().is_empty()).map(|s| path::expanduser(&s)))
+                .unwrap_or_else(|| path::expanduser("~/.ssh/cca_release_ed25519"));
+            let Ok(meta) = std::fs::symlink_metadata(&owner_key_file) else {
+                return fail("bad_owner_key", &format!("未找到维护者 Ed25519 私钥文件：{owner_key_file}"));
+            };
+            if !meta.file_type().is_file() || meta.mode() & 0o077 != 0 {
+                return fail("bad_owner_key", &format!("维护者私钥文件必须是权限 0600/0400 的普通文件：{owner_key_file}"));
+            }
+            let Some(root_norm) = root_line(&t.root) else {
+                return fail("bad_root", "Team 根公钥格式不正确");
+            };
+            let (ep, pins) = match resolve_endpoint_and_pins(&a, ep_arg, pins_arg) {
+                Ok(x) => x,
+                Err((c, w)) => return fail(c, &w),
+            };
+            // 1. 向商业网关申请绑定 (tid, root) 的 60 秒一次性 256-bit 随机挑战
+            let ch_req = dict! {
+                "tid" => t.id.as_str(),
+                "root" => root_norm.as_str(),
+            };
+            if let Some(adm) = &admins_doc {
+                ch_req.set("admins", adm.clone());
+            }
+            let (ch_code, ch_j) = commercial_post(&ep, &pins, "v1/billing/owner-challenge", Some(&signer_key), &ch_req, 15)?;
+            if ch_code != 200 {
+                let (c, w) = gateway_fault(ch_code, &ch_j);
+                return fail(c, &w);
+            }
+            let cid = ch_j.str("challenge_id").map(|s| s.to_string()).unwrap_or_default();
+            let challenge_hex = ch_j.str("challenge").map(|s| s.to_string()).unwrap_or_default();
+            if cid.is_empty() || challenge_hex.len() < 32 {
+                return fail("server", "商业网关未返回合法的维护者授权随机挑战");
+            }
+            // 2. 在本机用维护者私钥对挑战做域隔离签名（私钥永不离开本机）
+            let owner_payload = owner_grant_payload_without_ns(&cid, &challenge_hex, &t.id, &root_norm, "pro");
+            let Some(owner_sig) = sign_with_keyfile(&owner_key_file, NS_OWNER, &owner_payload)? else {
+                return fail("bad_owner_key", "无法使用维护者私钥完成挑战签名（请确认私钥与网关配置的维护者公钥配对）");
+            };
+            // 3. 提交双层签名（外层 Team 根/管理员密钥签名请求，内层维护者私钥签名一次性挑战），换取网关签发的正式 Pro 凭证
+            let grant_req = dict! {
+                "tid" => t.id.as_str(),
+                "root" => root_norm.as_str(),
+                "challenge_id" => cid.as_str(),
+                "plan" => "pro",
+                "owner_sig" => owner_sig.as_str(),
+            };
+            if let Some(adm) = &admins_doc {
+                grant_req.set("admins", adm.clone());
+            }
+            let (g_code, g_j) = commercial_post(&ep, &pins, "v1/billing/owner-grant", Some(&signer_key), &grant_req, 20)?;
+            if g_code != 200 {
+                let (c, w) = gateway_fault(g_code, &g_j);
+                return fail(c, &w);
+            }
+            apply_activated_grant(&t, &a, &ep, &pins, &g_j, false)
         }
         "bundle" => {
             let raw = read_stdin_text();

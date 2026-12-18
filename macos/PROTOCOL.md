@@ -1476,7 +1476,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `team.password` | `team password <Team> <工具:邮箱>`（App 里） | `secret`、`secret` | 管理员给 Team 的 ChatGPT、Gemini 账号设登录密码（3.8.9 起，一页问完，4.14「登录密码」）：登录密码（`pw`）、再输一遍（`pw2`），都校验 `any`。两遍不一样、密码的样子不对（空的、有换行这些控制字符、超过 256 个字节）时带着原因重问；cca 不登录核对，存上、发布 |
 | `team.password_new` | `team password`（终端） | `secret` | 终端流程：登录密码（输入时不显示；空的是取消）。只经答案管道 |
 | `team.password_again` | `team password`（终端） | `secret` | 终端流程：再输一遍（两遍不一样时从 `team.password_new` 重问）。只经答案管道 |
-| `team.activate_otp` | `team activate`（`--email` / `--github`） | `text` | 激活 Team 免费/商业浏览器服务配额时输入 6 位邮箱验证码或设备确认码（空的是取消） |
+| `team.activate_otp` | `team activate --email` | `text` | 激活 Team 免费浏览器服务配额时输入 6 位邮箱验证码（空的是取消） |
 | `team.activate_code` | `team activate --code` | `secret` | 兑换商业订阅激活码（输入时不显示；空的是取消，经 stdin 交给辅助程序） |
 | `install.team` | `install`（终端，服务器上直连不通时） | `confirm`（默认否） | 有没有 Team 的邀请链接：有就加入（接着 `team.join`，可以留空：先不加入），节点用 Team 的配置带的；没有就粘贴一条自己的代理当出口（`node add` 那一套）。只在终端里问 |
 | `onboard.net` | `_onboard`（配置向导的「网络出口」，一般是第 2 步） | `choice` | 这台 Mac 怎么给账号联网：路由器 / 没有路由器（内置代理）/ 先跳过。路由器或本机的客户端已经配好时不问。加入了 Team 时 `message` 说网络出口配好后 Team 给的账号自动加进来 |
@@ -1515,7 +1515,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `browser.pass_again` | `browser export`（终端） | `secret` | 终端流程：再输一遍（两遍不一样时从 `browser.pass_new` 重问）。只经答案管道 |
 | `browser.pass` | `[codex\|agy] browser import [KEY] 文件` | `secret` | 这份导出的口令（4.0.27 起，4.4b；终端里空的是取消）：cca 用它打开文件看看，不对的带着原因（`error`）重问，5 次都不对是 `fail` 的 `browser_pass`。只经答案管道 |
 | `browser.import` | `browser import` | `confirm` | 换上导入的那一份以前确认：`title` 说哪个账号，问题说是哪台设备、什么时候导出的、几条 Cookie，`detail` 说带过来什么、现在的先自动备份一份、有的网站要重新登录。默认 yes |
-| `browser.kernel_install` | `web` / `login` / `login-page` / `mail open` | `confirm` | Apple Silicon 上首次打开账号专属浏览器时还没装 `CCA-Chromium`：询问是否从 GitHub 自动下载安装（装进 `~/.cca/kernels/cca-chromium`，绝不退回系统默认浏览器）。默认 yes |
+| `browser.kernel_install` | `web` / `login` / `login-page` / `mail open` | `confirm` | Apple Silicon 上首次打开账号专属浏览器时还没装 `CCA-Chromium`：询问是否经已激活的 Team 授权从 Cloudflare R2 自动下载安装（装进 `~/.cca/kernels/cca-chromium`，绝不退回系统默认浏览器）。默认 yes |
 | `consent.<item>` | 流程里需要同意时 | `confirm` | 4.2 的同意，默认值和 `severity` 不变 |
 
 3.6.0 以前还有维护者的共享的 `policy.repo`、`onboard.policy`（`cca policy on`，4.12），3.6.0 去掉了。

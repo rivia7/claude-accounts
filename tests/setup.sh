@@ -424,19 +424,6 @@ case "$url" in
 		[ -f "$CCA_T/mihomo/$f" ] || exit 22
 		cp "$CCA_T/mihomo/$f" "$out"
 		exit 0 ;;
-	https://api.github.com/repos/rivia7/cca-chromium/releases*)   # CCA-Chromium 浏览器内核发布列表（$CCA_T/gh_chromium/releases.json；记 GHC 免得和 cca 自更新的 GH 混了）
-		echo "GHC releases" >> "$CCA_T/gh.log"
-		[ ! -f "$CCA_T/gh_chromium_down" ] && [ -f "$CCA_T/gh_chromium/releases.json" ] || exit 22
-		if [ -n "$out" ]; then cp "$CCA_T/gh_chromium/releases.json" "$out"; else cat "$CCA_T/gh_chromium/releases.json"; fi
-		[ -z "$wfmt" ] || printf '\n200'
-		exit 0 ;;
-	https://github.com/rivia7/cca-chromium/releases/download/*)
-		rel="${url#https://github.com/rivia7/cca-chromium/releases/download/}"
-		echo "GHC $rel" >> "$CCA_T/gh.log"
-		[ -f "$CCA_T/gh_chromium/$rel" ] || exit 22
-		if [ -n "$out" ]; then cp "$CCA_T/gh_chromium/$rel" "$out"; else cat "$CCA_T/gh_chromium/$rel"; fi
-		[ -z "$wfmt" ] || printf '\n200'
-		exit 0 ;;
 	https://api.github.com/repos/rivia7/claude-accounts/releases*)   # 最近的发布（cca update --check）：按 $CCA_T/gh/v<版本>/ 生成，
 		# 测试版是 pre-release；更新说明取 v<版本>/notes（没有就是“cca 版本”）；gh_api_down 模拟连不上、被限流
 		echo "GH releases" >> "$CCA_T/gh.log"
