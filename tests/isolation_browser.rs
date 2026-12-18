@@ -39,10 +39,14 @@ chrome_app_path() { echo '/dummy/Google Chrome.app'; }
 chrome_launch_lock() { return 0; }
 chrome_pid() { [ ! -f opened ] || echo 101; }
 app_profile_in_use() { return 0; }
+on_linux() { return 1; }
+interactive() { return 1; }
+login_remote() { return 1; }
 lsof() { :; }
 py() {
  case "$1" in
   private-profile) mkdir -p "$ACC_CHROME_DIR"; chmod 700 "$ACC_CHROME_DIR"; echo "$ACC_CHROME_DIR" ;;
+  browser-profile) return 0 ;;
   runtime-record) printf '%s\n' "$2" >> records ;;
  esac
 }
@@ -63,6 +67,9 @@ impl Fx {
         let mut script = PROLOGUE.to_string();
         if functions.contains(&"open_chrome") {
             script += &(cca_src::function("chrome_open_url") + "\n");
+        }
+        if functions.iter().any(|f| matches!(*f, "codex_login" | "claude_login" | "cmd_web")) {
+            script += &(cca_src::function("ensure_browser") + "\n");
         }
         script += &format!("{}\n{code}", cca_src::functions(functions));
         let root = self.root.display().to_string();
