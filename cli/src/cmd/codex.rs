@@ -12,7 +12,7 @@ use super::usage::{capitalize, div_small, float_arg, hashable, py_max, type_erro
 use super::{arg, arity, Cmd};
 use crate::core::base::{str_or_empty, CCA_HOME, EMAIL_RE, SELF_PATH};
 use crate::core::model::{acct_id, adir, cdir, is_api};
-use crate::core::tool::{codex, AGY_TOKEN, CODEX_CLIENT, CODEX_FLAGS};
+use crate::core::tool::{agy_token, codex, CODEX_CLIENT, CODEX_FLAGS};
 use crate::py::base64::urlsafe_b64decode;
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::json;
@@ -33,28 +33,33 @@ pub const CMDS: &[Cmd] = &[Cmd::all("reset-consume", cmd_reset_consume), Cmd::al
 
 // --- Codex：登录身份、app-server（登录、查用量）、会话库里的路径 ----------------------------------------------
 
-/// agy 账号登录的身份：账号目录里 token 文件（AGY_TOKEN，JSON）的 id_token_email 和 user_tier 两项（只读这两项，不碰
-/// access / refresh token，也不保存、不转发）。token 文件在、读不出邮箱时（格式和 1.5.5 的不一样了）用 cca 登录时记下的
-/// （agy 登录成功时自己说的 Logged in as，见 agy-login）。套餐：1.5 的 token 里没有 user_tier 了，先用 cca 的状态栏命令上次记下的
-/// （`agy_plan_seen`：叫法，邮箱要对得上），没有再用 token 里的档位 ID。没登录、读不了都返回 {}；登录了是 {'email', 'tier'}
+/// agy 账号登录的身份：`agy_login_of` 认出的邮箱，和套餐——1.5 的 token 里没有 user_tier 了，先用 cca 的状态栏命令上次记下的
+/// （`agy_plan_seen`：叫法，邮箱要对得上），没有再用 token 里写着的。没登录、读不了都返回 {}；登录了是 {'email', 'tier'}
 pub fn agy_claims(key: &str) -> Dict {
-    let token = path::join(&cdir(key), AGY_TOKEN);
-    let tier = |email: &str, id: Option<Rc<str>>| match super::agy::agy_plan_seen(key, email) {
+    let Some((email, plan)) = agy_login_of(&cdir(key), &adir(key)) else { return Dict::new() };
+    let tier = match super::agy::agy_plan_seen(key, &email) {
         seen if !seen.is_empty() => V::from(seen),
-        _ => id.map_or_else(|| V::from(""), V::Str),
+        _ => plan.map_or_else(|| V::from(""), V::Str),
     };
+    dict! { "email" => &email, "tier" => tier }
+}
+
+/// 数据目录（gemini）里 agy 现在用的登录（`agy_token`，JSON）是谁的：id_token_email，和里面写着的套餐（user_tier；unified 的是登录时写的
+/// tier_display_name，刷新以后写回的就没有了）。只读这几项，不碰 access / refresh token，也不保存、不转发。文件在、读不出邮箱时（格式和
+/// 1.5.5 的不一样了）用 cca 登录时记在账号目录（dir）里的（agy 登录成功时自己说的 Logged in as，见 agy-login）；unified 的登录不是经
+/// cca 登的，记下的可能是以前的另一个账号，这时当作没登录
+fn agy_login_of(gemini: &str, dir: &str) -> Option<(Rc<str>, Option<Rc<str>>)> {
+    let (token, unified) = agy_token(gemini);
     if let Some(V::Dict(j)) = load_quiet(&token) {
         if let Some(email) = j.str("id_token_email").filter(|e| !e.is_empty()) {
-            return dict! { "email" => &email, "tier" => tier(&email, j.str("user_tier")) };
+            return Some((email, j.str("user_tier").or_else(|| j.str("tier_display_name"))));
         }
     }
-    if !path::isfile(&token) {
-        return Dict::new();
+    if unified || !path::isfile(&token) {
+        return None;
     }
-    match load_quiet(&path::join(&adir(key), "agy-login.json")).and_then(|r| r.as_dict()).and_then(|r| r.str("email")) {
-        Some(e) if EMAIL_RE.matches(&e) => dict! { "email" => &e, "tier" => tier(&e, None) },
-        _ => Dict::new(),
-    }
+    let email = load_quiet(&path::join(dir, "agy-login.json"))?.as_dict()?.str("email")?;
+    EMAIL_RE.matches(&email).then_some((email, None))
 }
 
 /// Codex 账号登录的身份：auth.json 里 id_token 的声明，只取邮箱、套餐、工作空间和用户 id（不验签名；不碰 access / refresh
@@ -1468,6 +1473,53 @@ pub fn codex_fix_rollouts() -> R<()> {
 mod tests {
     use super::super::usage::vectors::{check, rows};
     use super::*;
+    use crate::core::tool::{AGY_TOKEN, AGY_UNIFIED, AGY_UNIFIED_FLAG};
+
+    /// agy 账号登录的是谁：照 agy 自己认登录文件的规矩（`agy_token`，agy 1.6.0 实测）
+    #[test]
+    fn agy_login_is_the_one_agy_uses() {
+        let dir = format!("{}/cca-agy-login-{}", std::env::temp_dir().display(), std::process::id());
+        let gemini = path::join(&dir, "gemini");
+        let token = path::join(&gemini, AGY_TOKEN);
+        let old = Some(r#"{"id_token_email": "a@example.com", "user_tier": "g1-pro-tier"}"#);
+        let new = Some(r#"{"unified": true, "id_token_email": "b@example.com", "tier_display_name": "g1-ultra-tier"}"#);
+        let a = Some(("a@example.com", Some("g1-pro-tier")));
+        let b = Some(("b@example.com", Some("g1-ultra-tier")));
+        let c = Some(("c@example.com", None));
+        let noted = Some(r#"{"email": "c@example.com", "at": 1}"#);
+        let flag = Some("");
+        // 原来的登录文件、unified 的、它的记号、cca 登录时记下的 → 登录的是谁、文件里写着的套餐
+        for (what, files, want) in [
+            ("cca agy login 登的", [old, None, None, None], a),
+            ("会话里重新登录过", [None, new, flag, None], b),
+            ("会话里重新登录过，原来的那一份还在", [old, new, flag, None], b),
+            ("没有记号：unified 的是剩下的", [old, new, None, None], a),
+            ("没有记号，只剩 unified 的", [None, new, None, None], None),
+            ("只有记号：agy 不退回原来的那一份", [old, None, flag, None], None),
+            ("没登录", [None, None, None, noted], None),
+            ("读不出邮箱：用 cca 登录时记下的", [Some("{}"), None, None, noted], c),
+            ("读不出邮箱，也没记下", [Some("{}"), None, None, None], None),
+            ("unified 的读不出邮箱：不拿记下的顶，它可能是以前的另一个账号", [old, Some("{}"), flag, noted], None),
+            ("unified 的坏了", [old, Some("{"), flag, noted], None),
+        ] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(path::join(&gemini, "antigravity-cli")).unwrap();
+            let at = [
+                token.clone(),
+                format!("{token}{AGY_UNIFIED}"),
+                format!("{token}{AGY_UNIFIED_FLAG}"),
+                path::join(&dir, "agy-login.json"),
+            ];
+            for (p, text) in at.iter().zip(files) {
+                if let Some(text) = text {
+                    std::fs::write(p, text).unwrap();
+                }
+            }
+            let got = agy_login_of(&gemini, &dir);
+            assert_eq!(got.as_ref().map(|(e, plan)| (&**e, plan.as_deref())), want, "{what}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// 底栏：用户没配过时 cca 的几项在前、Codex 默认的三项接在后面；用户配了什么都不加（照用户的）；底栏选的是 cca 的（存进了
     /// config.toml）时照它加上 cca 的服务

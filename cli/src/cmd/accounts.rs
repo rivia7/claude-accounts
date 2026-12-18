@@ -272,8 +272,11 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "accounts/*/claude/.credentials.json",
     "secrets/**",
     "swarm/**",
+    // agy 的登录和拷给 Antigravity App 的那一份；unified 的另是一份（tool.rs 的 `agy_token`）
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token",
+    "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified",
     "agy/accounts/*/gemini/jetski-standalone-oauth-token",
+    "agy/accounts/*/gemini/jetski-standalone-oauth-token-unified",
     "agy/accounts/*/desktop/**",
     // Antigravity App 用的主目录：里面的 .gemini 链到账号的数据目录（登录 token 在那里），挡住绕这条路去读的
     "agy/accounts/*/app-home/**",

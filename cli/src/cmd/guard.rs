@@ -506,6 +506,7 @@ fn agy_permissions_in(root: &str, user: Option<V>) -> Result<Dict, String> {
 mod tests {
     use super::*;
     use crate::cmd::settings::toml_loads;
+    use crate::core::tool::AGY_UNIFIED;
     use crate::py::json;
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -831,8 +832,12 @@ mod tests {
         for x in ["accounts/a1/chrome", "accounts/a2/chrome", "accounts/a2/desktop", "secrets", "core/config.yaml"] {
             assert!(deny.contains(&rule(x)), "{x}");
         }
-        assert!(deny.contains(&rule("agy/accounts/g1/gemini/antigravity-cli/antigravity-oauth-token")));
-        assert!(deny.contains(&rule("agy/accounts/g1/gemini/jetski-standalone-oauth-token")), "Antigravity App 的那一份");
+        // agy 的登录、拷给 Antigravity App 的那一份，各自还有 unified 的一份
+        for x in ["antigravity-cli/antigravity-oauth-token", "jetski-standalone-oauth-token"] {
+            for tail in ["", AGY_UNIFIED] {
+                assert!(deny.contains(&rule(&format!("agy/accounts/g1/gemini/{x}{tail}"))), "{x}{tail}");
+            }
+        }
         // Antigravity App 的资料目录、它用的主目录（里面的 .gemini 链到账号的数据目录）
         assert!(deny.contains(&rule("agy/accounts/g1/desktop")) && deny.contains(&rule("agy/accounts/g1/app-home")), "{deny:?}");
         assert!(!deny.iter().any(|x| x.contains("not-a-dir") || x.contains("codex/accounts") || x.contains('*')), "{deny:?}");

@@ -266,14 +266,31 @@ pub const AGY_SHARED_CONFIG: &[&str] = &[
     "config/GEMINI.md",
     "config/AGENTS.md",
 ];
-/// 登录 token：设了 AGY_FILE_ENV 时 agy 存进这个文件（不进钥匙串），cca 只读里面的邮箱和档位
+/// 登录 token：设了 AGY_FILE_ENV 时 agy 存进这个文件（不进钥匙串），cca 只读里面的邮箱和档位。agy 现在用的是不是它见 `agy_token`
 pub const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
+/// agy 1.5.28 起的另一种登录（它叫 unified）：在会话里退出再登录、运行 agy login 得到的。存在登录文件旁边，名字多这一截；cca 用的
+/// agy acp --login 还是原来那一种，登好时 agy 自己删掉这一份
+pub const AGY_UNIFIED: &str = "-unified";
+/// 登录文件旁边的空文件，名字多这一截：在的时候只认 unified 的那一份（没有、坏了也不退回原来的），不在时只认原来的（agy 1.6.0 实测；
+/// Antigravity App 的后台服务对它自己的那几个文件也是这样，2.40.0 实测）
+pub const AGY_UNIFIED_FLAG: &str = "-unified-session";
 /// 给 agy 的 SSH_CONNECTION：它只看有没有，写本机地址不带出真实 IP
 pub const AGY_SSH: &str = "127.0.0.1 22 127.0.0.1 22";
 /// 让 agy 把登录存成数据目录里的文件（AGY_TOKEN）、不进钥匙串（钥匙串里只有一份，所有账号会共用它）的环境变量，
 /// 和 bash 的 agy_env 设的一样（一起改）。AGY_CLI_FORCE_FILE_TOKEN_STORAGE 是 agy 自己的开关（1.5.16 里有，值是 1 或 true；
 /// 这一版在 macOS 上要钥匙串锁着才认 SSH 会话）；SSH_CONNECTION 是以前的做法（1.5.5 看到 SSH 会话就存文件），留给不认开关的版本
 pub const AGY_FILE_ENV: [(&str, &str); 2] = [("SSH_CONNECTION", AGY_SSH), ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")];
+
+/// 数据目录（gemini）里 agy 现在用的登录文件（不一定在），是不是 unified 的
+pub fn agy_token(gemini: &str) -> (String, bool) {
+    let p = path::join(gemini, AGY_TOKEN);
+    if path::exists(&format!("{p}{AGY_UNIFIED_FLAG}")) {
+        (format!("{p}{AGY_UNIFIED}"), true)
+    } else {
+        (p, false)
+    }
+}
+
 /// agy 的档位 ID → (叫法, 档位)。登录 token 里的 user_tier（1.5.5）是 ID，状态栏 JSON 里的 plan_tier 是叫法（真的账号上是全名，
 /// 像 Google AI Ultra），都按这张表认（usage.rs 的 `agy_plan_of`）。叫法不带 Google AI：和 Claude、ChatGPT 的套餐名一样简短。
 /// Google AI Plus 比 Pro 便宜一档，和 ChatGPT 的 Go 一样算 entry

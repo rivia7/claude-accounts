@@ -5,7 +5,7 @@
 //! （2.39.0 实测）。cca 给每个账号一个自己的 HOME（账号目录的 `app-home`）：
 //! - `agy-app-home`（打开以前，在 `Lock` 里）：`.gemini` 指向账号的数据目录（`cdir`，和 `cca agy @账号` 同一份），主目录里
 //!   别的都链过去（`build`）；shell 的三个配置文件套一层（`wrapper`：设回账号的出口，去掉 `cca agy` 也不带进去的继承变量）；
-//!   `cca agy login` 的登录文件拷成 App 认的那一份（`APP_TOKEN`）
+//!   账号现在的登录文件拷成 App 认的那一份（`APP_TOKEN`）
 //! - `agy-app-watch`（App 起来以后在后台，App 退出就退出）：App 照 `$SHELL -ilc` 读一遍环境、盖在自己的上面交给后台服务，
 //!   shell 的配置文件里设的代理会顶掉 cca 给的。后台服务的环境不是账号的出口、HOME，或者带着会顶替登录的变量（`swaps`）就关掉
 //!   整个 App（`ls_problem`）；App 里
@@ -15,7 +15,7 @@ use super::presence::BG_ENV_DROP;
 use super::{arity, Cmd};
 use crate::core::base::{Lock, CCA_HOME, HOME};
 use crate::core::model::{adir, cdir};
-use crate::core::tool::{agy, AGY_TOKEN};
+use crate::core::tool::{agy, agy_token, AGY_UNIFIED, AGY_UNIFIED_FLAG};
 use crate::py::fs::{self, listdir_sorted, load_quiet, put, save_json};
 use crate::py::obj::V;
 use crate::py::path;
@@ -33,8 +33,9 @@ pub const CMDS: &[Cmd] = &[Cmd::all("agy-app-home", cmd_agy_app_home), Cmd::all(
 
 /// 账号目录里给 App 的 HOME
 pub const APP_HOME: &str = "app-home";
-/// App 的后台服务认的登录文件：设了 AGY_CLI_FORCE_FILE_TOKEN_STORAGE 时读 `$HOME/.gemini/` 下的这一份（2.39.0 实测）。cca 从
-/// `cca agy login` 的那一份（AGY_TOKEN）拷过来，600；在 CCA_DIR_PRIVATE 里，`cca restore` 的备份不带
+/// App 的后台服务认的登录文件：设了 AGY_CLI_FORCE_FILE_TOKEN_STORAGE 时读 `$HOME/.gemini/` 下的这一份（2.39.0 实测）；旁边也有 unified 的
+/// 那一份和它的记号，规矩和 agy 的一样（`agy_token`，2.40.0 实测）。cca 从账号现在的登录拷过来（`copy_token`），600；在 CCA_DIR_PRIVATE
+/// 里，`cca restore` 的备份不带
 pub const APP_TOKEN: &str = "jetski-standalone-oauth-token";
 /// App 里的后台服务
 const LS_REL: &str = "Contents/Resources/bin/language_server";
@@ -42,7 +43,10 @@ const LS_REL: &str = "Contents/Resources/bin/language_server";
 const LS_NAME: &str = "language_server";
 /// 后台服务的程序文件里得有的：认存成文件的开关、认这个登录文件。没有就当这一版不认 cca 给的登录（打开的话各账号共用钥匙串里的那一份）
 const LS_NEEDS: [&str; 2] = ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE", APP_TOKEN];
-/// 查过的后台服务（路径、大小、修改时间和结果）记在 agy 的目录（~/.cca/agy）下的这一份：换了版本再查（两百来 MB，要零点几秒）
+/// 再有这一段（AGY_UNIFIED_FLAG）才认 unified 的登录：不认的版本看不到那一份，会让人在 App 里登录
+const LS_UNIFIED: &str = AGY_UNIFIED_FLAG;
+/// 查过的后台服务（路径、大小、修改时间和结果）记在 agy 的目录（~/.cca/agy）下的这一份：换了版本再查（两百来 MB，要零点几秒）。
+/// 结果是 ok（LS_NEEDS）和 unified（LS_UNIFIED）；以前的 cca 记下的没有 unified，再查一遍
 const APP_PROBE: &str = "app-probe.json";
 /// cca 套的 shell 配置文件：zsh 的 -c 只读 .zshenv、登录 shell 最后读 .zlogin；bash 的登录 shell 只读 .bash_profile（没有时
 /// .bash_login、.profile）
@@ -226,41 +230,56 @@ pub fn build(f: &Farm) -> R<()> {
     Ok(())
 }
 
-/// 把 `cca agy login` 的登录文件拷成 App 认的那一份（内容、权限一样时不动）；没登录（没有那一份）时去掉 App 的，返回 false
+/// 把账号现在的登录拷给 App：原来的那一种拷成 APP_TOKEN；unified 的照 App 自己的摆法，拷成旁边 unified 的那一份、放上记号。另一种的去掉：
+/// App 在里面登录、刷新 unified 的登录时自己也会写 unified 的那一份和记号，留着记号的话它不看 APP_TOKEN，用的就不是账号现在的登录。
+/// 没登录（没有那一份）时 App 的都去掉，返回 false
 pub fn copy_token(gemini: &str) -> R<bool> {
-    let (src, dst) = (path::join(gemini, AGY_TOKEN), path::join(gemini, APP_TOKEN));
+    let (src, unified) = agy_token(gemini);
     let data = match std::fs::read(&src) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    if data.is_empty() {
-        if path::lexists(&dst) {
-            std::fs::remove_file(&dst)?;
+    let app = path::join(gemini, APP_TOKEN);
+    let (app_unified, flag) = (format!("{app}{AGY_UNIFIED}"), format!("{app}{AGY_UNIFIED_FLAG}"));
+    let stale: &[&String] = if data.is_empty() {
+        &[&flag, &app_unified, &app]
+    } else if unified {
+        put_private(&app_unified, &data)?;
+        put_private(&flag, b"")?;
+        &[&app]
+    } else {
+        put_private(&app, &data)?;
+        &[&flag, &app_unified]
+    };
+    for p in stale {
+        if path::lexists(p) {
+            std::fs::remove_file(p)?;
         }
-        return Ok(false);
     }
-    if !path::islink(&dst)
-        && std::fs::read(&dst).is_ok_and(|old| old == data)
-        && fs::mode_of(&dst).is_ok_and(|m| m & 0o777 == 0o600)
-    {
-        return Ok(true);
+    Ok(!data.is_empty())
+}
+
+/// 写成只有自己能读写的文件（600，临时文件 + 改名；是链接的换成文件），内容、权限一样时不动
+fn put_private(dst: &str, data: &[u8]) -> R<()> {
+    if !path::islink(dst) && std::fs::read(dst).is_ok_and(|old| old == data) && fs::mode_of(dst).is_ok_and(|m| m & 0o777 == 0o600) {
+        return Ok(());
     }
     let tmp = format!("{dst}.cca-{}.tmp", std::process::id());
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    if let Err(e) = f.write_all(&data) {
+    if let Err(e) = f.write_all(data) {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
     drop(f);
-    std::fs::rename(&tmp, &dst)?;
-    Ok(true)
+    std::fs::rename(&tmp, dst)?;
+    Ok(())
 }
 
-/// 文件里这几段字是不是都有（一块一块地读，下一块前面留着上一块末尾最长那一段的长度）
-fn has_all(p: &str, needles: &[&str]) -> std::io::Result<bool> {
+/// 文件里这几段字各有没有（一块一块地读，下一块前面留着上一块末尾最长那一段的长度；都找到了就不往下读）
+fn has_each(p: &str, needles: &[&str]) -> std::io::Result<Vec<bool>> {
     let pat = needles.iter().map(|n| regex::escape(n)).collect::<Vec<_>>().join("|");
     let re = regex::bytes::Regex::new(&pat).expect("转义过的字面的字");
     let keep = needles.iter().map(|n| n.len()).max().unwrap_or(0);
@@ -280,33 +299,44 @@ fn has_all(p: &str, needles: &[&str]) -> std::io::Result<bool> {
             }
         }
         if found.iter().all(|x| *x) {
-            return Ok(true);
+            break;
         }
         let k = keep.min(have);
         buf.copy_within(have - k..have, 0);
         have = k;
     }
-    Ok(found.iter().all(|x| *x))
+    Ok(found)
 }
 
-/// 这一版 App 的后台服务认不认 cca 给的登录文件（程序文件里 LS_NEEDS 都在）。按路径、大小、修改时间把结果记进 cache，换了版本再查
-fn ls_supported(app: &str, cache: &str) -> R<bool> {
+/// 这一版 App 的后台服务认哪几种登录
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Knows {
+    /// 认 cca 给的登录文件（程序文件里 LS_NEEDS 都在）
+    ok: bool,
+    /// 认 unified 的登录（另有 LS_UNIFIED）
+    unified: bool,
+}
+
+/// 查这一版 App 的后台服务（程序文件里有哪几段字）。按路径、大小、修改时间把结果记进 cache，换了版本再查
+fn ls_knows(app: &str, cache: &str) -> R<Knows> {
     let ls = path::join(app, LS_REL);
-    let Ok(st) = std::fs::metadata(&ls) else { return Ok(false) };
+    let Ok(st) = std::fs::metadata(&ls) else { return Ok(Knows::default()) };
     let stamp = format!("{ls}|{}|{}.{:09}", st.len(), st.mtime(), st.mtime_nsec());
     if let Some(d) = load_quiet(cache).and_then(|v| v.as_dict()) {
         if d.get("stamp").is_some_and(|s| s.as_str() == Some(stamp.as_str())) {
-            if let Some(ok) = d.get("ok").and_then(|v| v.as_bool()) {
-                return Ok(ok);
+            let saved = |k: &str| d.get(k).and_then(|v| v.as_bool());
+            if let (Some(ok), Some(unified)) = (saved("ok"), saved("unified")) {
+                return Ok(Knows { ok, unified });
             }
         }
     }
-    let ok = has_all(&ls, &LS_NEEDS)?;
+    let has = has_each(&ls, &[LS_NEEDS[0], LS_NEEDS[1], LS_UNIFIED])?;
+    let got = Knows { ok: has[0] && has[1], unified: has[2] };
     if let Some(dir) = std::path::Path::new(cache).parent() {
         std::fs::create_dir_all(dir)?;
     }
-    save_json(cache, &V::Dict(dict! { "stamp" => stamp, "ok" => ok }), Some(0o600), false)?;
-    Ok(ok)
+    save_json(cache, &V::Dict(dict! { "stamp" => stamp, "ok" => got.ok, "unified" => got.unified }), Some(0o600), false)?;
+    Ok(got)
 }
 
 /// 真的主目录：HOME 是 cca 给 App 的那一个（在 App 的后台服务起的命令里运行 cca）时照用户数据库里的
@@ -328,7 +358,8 @@ fn env_lists(drop: &str, keep: &str) -> R<(regex::Regex, regex::Regex)> {
 
 /// `agy-app-home 键 App 代理 NO_PROXY 去掉的 留下的`：打开 Antigravity App 以前准备好这个账号用的 HOME，stdout 一行它的路径。
 /// 去掉的、留下的：bash 的 AGY_INHERITED_RE、INHERITED_KEEP（shell 的配置文件那一层照它们去掉继承来的变量）。
-/// 退出码 3：这一版 App 的后台服务不认 cca 给的登录文件；4：账号还没登录（没有 cca agy login 的登录文件）
+/// 退出码 3：这一版 App 的后台服务不认 cca 给的登录文件；4：账号还没登录（没有登录文件）；5：账号现在的登录是 unified 的，这一版
+/// App 还不认
 pub fn cmd_agy_app_home(args: &[String]) -> R<()> {
     arity("cmd_agy_app_home", args, 6, 6)?;
     let (key, app, proxy, no_proxy) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str());
@@ -337,12 +368,16 @@ pub fn cmd_agy_app_home(args: &[String]) -> R<()> {
         return die("没有这个账号的出口");
     }
     env_lists(drop, keep)?;
-    if !ls_supported(app, &path::join(&agy().sroot, APP_PROBE))? {
+    let knows = ls_knows(app, &path::join(&agy().sroot, APP_PROBE))?;
+    if !knows.ok {
         return exit(3);
     }
     let root = path::realpath(&CCA_HOME);
     let (home, gemini) = (path::join(&adir(key), APP_HOME), cdir(key));
     let _lock = Lock::acquire()?;
+    if agy_token(&gemini).1 && !knows.unified {
+        return exit(5);
+    }
     if !copy_token(&gemini)? {
         return exit(4);
     }
@@ -883,6 +918,7 @@ pub fn cmd_agy_app_watch(args: &[String]) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::tool::AGY_TOKEN;
 
     struct Tmp(String);
     impl Tmp {
@@ -1077,10 +1113,10 @@ mod tests {
         data[end..].copy_from_slice(last);
         let p = t.p("ls");
         std::fs::write(&p, &data).unwrap();
-        assert!(has_all(&p, &LS_NEEDS).unwrap());
+        assert_eq!(has_each(&p, &LS_NEEDS).unwrap(), [true, true]);
         data[end..].fill(b'x');
         std::fs::write(&p, &data).unwrap();
-        assert!(!has_all(&p, &LS_NEEDS).unwrap());
+        assert_eq!(has_each(&p, &LS_NEEDS).unwrap(), [true, false]);
     }
 
     #[test]
@@ -1089,7 +1125,8 @@ mod tests {
         let app = t.mk("A.app");
         let ls = t.put(&format!("A.app/{LS_REL}"), &format!("..{}..{}..", LS_NEEDS[0], LS_NEEDS[1]));
         let cache = t.p("agy/app-probe.json");
-        assert!(ls_supported(&app, &cache).unwrap());
+        let knows = |ok, unified| Knows { ok, unified };
+        assert_eq!(ls_knows(&app, &cache).unwrap(), knows(true, false));
         assert_eq!(fs::mode_of(&cache).unwrap() & 0o777, 0o600);
         // 程序文件没变（路径、大小、修改时间）：照记下的，不再读一遍
         let stamp = load_quiet(&cache)
@@ -1097,15 +1134,18 @@ mod tests {
             .and_then(|d| d.get("stamp"))
             .and_then(|s| s.as_str().map(String::from))
             .unwrap();
+        save_json(&cache, &V::Dict(dict! { "stamp" => &stamp, "ok" => false, "unified" => true }), Some(0o600), false).unwrap();
+        assert_eq!(ls_knows(&app, &cache).unwrap(), knows(false, true));
+        // 以前的 cca 记下的没说认不认 unified 的登录：再查一遍
         save_json(&cache, &V::Dict(dict! { "stamp" => stamp, "ok" => false }), Some(0o600), false).unwrap();
-        assert!(!ls_supported(&app, &cache).unwrap());
+        assert_eq!(ls_knows(&app, &cache).unwrap(), knows(true, false));
         // 换了版本：重查
-        std::fs::write(&ls, format!("{}{}", LS_NEEDS[1], LS_NEEDS[0])).unwrap();
-        assert!(ls_supported(&app, &cache).unwrap());
+        std::fs::write(&ls, format!("{}{}..{}{LS_UNIFIED}", LS_NEEDS[1], LS_NEEDS[0], LS_NEEDS[1])).unwrap();
+        assert_eq!(ls_knows(&app, &cache).unwrap(), knows(true, true));
         std::fs::write(&ls, "nothing").unwrap();
-        assert!(!ls_supported(&app, &cache).unwrap());
+        assert_eq!(ls_knows(&app, &cache).unwrap(), knows(false, false));
         std::fs::remove_file(&ls).unwrap();
-        assert!(!ls_supported(&app, &cache).unwrap());
+        assert_eq!(ls_knows(&app, &cache).unwrap(), knows(false, false));
     }
 
     #[test]
@@ -1136,6 +1176,40 @@ mod tests {
         std::fs::remove_file(&src).unwrap();
         assert!(!copy_token(&g).unwrap());
         assert!(!path::lexists(&dst));
+        assert_eq!(listdir_sorted(&g).unwrap(), ["antigravity-cli"], "没有留下临时文件");
+    }
+
+    /// 账号换了一种登录（会话里重新登录成 unified 的、又用 cca agy login 登回原来的）：App 的那几个文件跟着换，不留另一种的
+    #[test]
+    fn token_copy_keeps_the_kind_of_login() {
+        let t = Tmp::new("kinds");
+        let g = t.mk("gemini");
+        let agy = |tail: &str| format!("gemini/{AGY_TOKEN}{tail}");
+        let app = |tail: &str| format!("gemini/{APP_TOKEN}{tail}");
+        let in_app = || ["", AGY_UNIFIED, AGY_UNIFIED_FLAG].map(|x| std::fs::read_to_string(t.p(&app(x))).ok());
+        let some = |s: &str| Some(s.to_string());
+        t.put(&agy(""), "old");
+        assert!(copy_token(&g).unwrap());
+        assert_eq!(in_app(), [some("old"), None, None]);
+        // 会话里重新登录过：原来的那一份还在也不用
+        t.put(&agy(AGY_UNIFIED), "new");
+        t.put(&agy(AGY_UNIFIED_FLAG), "");
+        assert!(copy_token(&g).unwrap());
+        assert_eq!(in_app(), [None, some("new"), some("")]);
+        for x in [AGY_UNIFIED, AGY_UNIFIED_FLAG] {
+            assert_eq!(fs::mode_of(&t.p(&app(x))).unwrap() & 0o777, 0o600, "{x}");
+        }
+        // 没有记号：unified 的是剩下的，用原来的那一份；App 那边的记号、unified 的（它自己也会写）去掉，不然它不看原来的那一份
+        std::fs::remove_file(t.p(&agy(AGY_UNIFIED_FLAG))).unwrap();
+        assert!(copy_token(&g).unwrap());
+        assert_eq!(in_app(), [some("old"), None, None]);
+        // 只有记号：agy 当没登录，App 的也都去掉
+        t.put(&agy(AGY_UNIFIED_FLAG), "");
+        t.put(&app(AGY_UNIFIED), "apps own");
+        t.put(&app(AGY_UNIFIED_FLAG), "");
+        std::fs::remove_file(t.p(&agy(AGY_UNIFIED))).unwrap();
+        assert!(!copy_token(&g).unwrap());
+        assert_eq!(in_app(), [None, None, None]);
         assert_eq!(listdir_sorted(&g).unwrap(), ["antigravity-cli"], "没有留下临时文件");
     }
 

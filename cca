@@ -2952,8 +2952,9 @@ codex_logout() {   # codex logout 会去服务器上注销（经账号的出口�
 	fi
 	rm -f "$ACC_HOME/auth.json"
 }
-agy_logout() {   # agy 没有退出登录的命令：删掉账号目录里的登录 token（还有拷给 Antigravity App 的那一份）、cca 登录时记下的邮箱和状态栏记下的套餐
-	rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token" "$ACC_HOME/jetski-standalone-oauth-token" "$ACC_DIR/agy-login.json" "$ACC_DIR/agy-plan.json"
+agy_logout() {   # 删掉账号目录里的登录文件（1.5.28 起的 agy logout 做的也是这个，以前的 agy 没有这条命令）：agy 自己的和拷给 Antigravity App 的，
+	# 两种登录的都删，连同 unified 的记号（辅助程序的 agy_token；还留着记号的话 agy 认不到以后登录的）；cca 登录时记下的邮箱和状态栏记下的套餐也删
+	rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token"* "$ACC_HOME/jetski-standalone-oauth-token"* "$ACC_DIR/agy-login.json" "$ACC_DIR/agy-plan.json"
 }
 
 auth_email() { tool email; }   # 已登录的邮箱（没登录是空的）
@@ -3041,6 +3042,8 @@ agy_login() {
 		has_chrome || { fail_warn no_chrome "登录需要 Google Chrome：已停止，避免使用系统浏览器的登录状态和出口"; return 1; }
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 Google 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录后把页面上的授权码粘贴到这里"
 	fi
+	# 走到这里是 cca 读不出现在登录的是谁。有 unified 的登录（辅助程序的 agy_token）时 agy acp --login 不登、读不了时也报错，先去掉它
+	rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token-unified"*
 	child_env
 	[ "$mode" = remote ] || mail_watch_start   # 邮箱助手（配置过的话）：Google 要验证码时，邮件一到就复制到剪贴板
 	pyenv agy-login "$AGY_BIN" "$mode"; rc=$?   # 授权码由它从 fd 3 问（和 ask 一样），再交给 agy；agy 自己拿不到 fd 3
@@ -4421,7 +4424,7 @@ codex_app_missing() { printf '%s' "没找到 ChatGPT App（Codex 的桌面版）
 # Gemini 账号开 Antigravity App（Google 的 agent 桌面版，bundle id com.google.antigravity；Google 的 Gemini App 不在沙盒里、登录多半在
 # 钥匙串里，没办法让它每个账号用自己的登录和出口，cca 只管它的更新：gemini_app_path）。Antigravity App 的登录、会话、设置都在
 # $HOME/.gemini，没有别的参数能换：cca 给每个账号一个自己的 HOME（账号目录的 app-home：.gemini 指向账号的数据目录，主目录里别的
-# 都链过去），登录用 cca agy login 的那一份（拷成它认的文件）。打开以后后台的看守进程核对它的后台服务走的是账号的出口、用的是这个
+# 都链过去），登录用账号现在的那一份（拷成它认的文件）。打开以后后台的看守进程核对它的后台服务走的是账号的出口、用的是这个
 # HOME，不是就关掉 App；它另开的浏览器没走账号的出口就关掉浏览器（py agy-app-home、agy-app-watch；docs/dev/desktop.md「Antigravity App」）
 agy_app_path() {   # Antigravity App 装在哪（CCA_AGY_APP 可指定）：认 bundle id，同名的别的 App 不算
 	local d
@@ -4433,7 +4436,7 @@ agy_app_path() {   # Antigravity App 装在哪（CCA_AGY_APP 可指定）：认 
 }
 agy_app_missing() { printf '%s' "没找到 Antigravity App：先从 https://antigravity.google/download 下载安装"; }
 agy_app_pid() { app_pid Antigravity "$1"; }
-agy_app_prepare() {   # agy_app_prepare App：要登录过（App 用 cca agy login 的那一份）；准备好这个账号用的 HOME（AGY_APP_HOME）
+agy_app_prepare() {   # agy_app_prepare App：要登录过（App 用账号现在的登录）；准备好这个账号用的 HOME（AGY_APP_HOME）
 	local rc=0
 	ensure_login || exit 1
 	AGY_APP_HOME=$(py agy-app-home "$ACC_KEY" "$1" "$ACC_PROXY" "$CCA_NO_PROXY" "$AGY_INHERITED_RE" "$INHERITED_KEEP") || rc=$?
@@ -4441,6 +4444,7 @@ agy_app_prepare() {   # agy_app_prepare App：要登录过（App 用 cca agy log
 		0) ;;
 		3) FAIL_CODE=app_profile_unsupported die "这一版的 Antigravity App 不认 cca 给它的登录文件（打开的话各账号会共用钥匙串里的同一份登录），已停止打开：更新 Antigravity App 或 cca 后再试" ;;
 		4) die "${ACC_NAME} 还没登录：先运行 ${CMD} login ${ACC_NAME}" ;;
+		5) FAIL_CODE=app_profile_unsupported die "${ACC_NAME} 现在的登录是在 agy 里重新登录得到的，这一版的 Antigravity App 还不认这一种，已停止打开：更新 Antigravity App，或者运行 ${CMD} login ${ACC_NAME} 重新登录，再打开" ;;
 		*) die "没能准备好 ${ACC_NAME} 的 Antigravity App 用的主目录，已停止打开" ;;
 	esac
 }
@@ -10259,7 +10263,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# 只给自己读：账号表里可能写着第三方 API 的 key，config.json 里有本机 Clash 的密钥。节点密钥（内置代理拷来的节点；3.6.0 以前维护者的
 	# 参考节点和拉取映射时的临时文件：升级以后第一条命令就删掉，policy_leftovers，还原是第一条命令时还在）、内置代理的配置和内核文件不打包（bsdtar 的 --exclude 不锚定开头，写具体的文件名，免得误伤别处叫 core、
 	# policy 的目录）；备份目录（backup/）是用户自己的配置文件，照样打包。登录凭证（Codex 的 auth.json、Linux 上
-	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token 和拷给 Antigravity App 的 jetski-standalone-oauth-token）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
+	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token 和拷给 Antigravity App 的 jetski-standalone-oauth-token，连同 unified 的、没写完的临时文件）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
 	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
@@ -10272,7 +10276,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'teams/*/*.tmp' --exclude 'teams/*/edit.json' --exclude 'teams/.new.*' \
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude '*/browser-backups' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
-		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'jetski-standalone-oauth-token' --exclude 'secrets' \
+		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token*' --exclude 'jetski-standalone-oauth-token*' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
 		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' . 2>/dev/null )

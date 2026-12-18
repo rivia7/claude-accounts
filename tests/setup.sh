@@ -1044,6 +1044,8 @@ S
 # 读到头说 login cancelled、退出码 1；授权码（或整个网址里的 code）以 good 开头算成功（不是就报错再问），token 写进
 # antigravity-cli/antigravity-oauth-token（id_token_email 取 CCA_ACCOUNT 里的邮箱，一次性的 $CCA_T/agy_login_as 模拟登错号，
 # $CCA_T/agy_noemail 时不写邮箱，档位取 $CCA_T/agy_tier），说 Logged in as 邮箱.；换 token 时的代理记进 agy.log。
+# 另一种登录 unified（1.5.28 起，照 1.6.0）：登录文件旁边有记号 …-unified-session 时只认 …-unified 那一份，没有时只认原来的；有它时 acp --login 不登、
+# 退出码 1，登好了把它和记号删掉。一次性的 $CCA_T/agy_relogin（内容是邮箱，空的用 CCA_ACCOUNT 里的）：这次会话里退出再登录成 unified 的。
 # 不带 --gemini_dir 的 --version 打印 $CCA_T/agy_version（没有是 1.5.26）；--log-file=文件 换掉日志的位置。
 # usage --output-format json 照 1.5.26 回额度（一行 JSON，和打印模式的 /usage 一样，额度在 command.data；按 token 里的邮箱取 $CCA_T/agy_usage/<邮箱>.json，
 # 没有就用一份默认的，重置时间按现在算），agy.log 里记 AGY-USAGE（有没有控制终端、自动更新关没关、工作目录、日志在哪）；出错时只在 stderr 上说一行
@@ -1087,15 +1089,15 @@ printf '#!/bin/sh\nexit 0\n' > "$T/ChatGPT.app/Contents/MacOS/ChatGPT"
 chmod 755 "$T/ChatGPT.app/Contents/MacOS/ChatGPT"
 cp /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns "$T/ChatGPT.app/Contents/Resources/app.icns" 2>/dev/null ||
 	printf 'fake-icns' > "$T/ChatGPT.app/Contents/Resources/app.icns"
-# 假的 Antigravity App（cca agy app，docs/dev/desktop.md「Antigravity App」）：认 bundle id；后台服务的程序文件里有 cca 要找的那两段字
-# （这一版认 cca 给的登录文件），用例换掉它测「不认」的那一路
+# 假的 Antigravity App（cca agy app，docs/dev/desktop.md「Antigravity App」）：认 bundle id；后台服务的程序文件里有 cca 要找的那几段字
+# （这一版认 cca 给的登录文件，unified 的也认），用例换掉它测「不认」的那两路
 mkdir -p "$T/Antigravity.app/Contents/Resources/bin" "$T/Antigravity.app/Contents/MacOS"
 plutil -create xml1 "$T/Antigravity.app/Contents/Info.plist" && plutil -insert CFBundleIconFile -string app "$T/Antigravity.app/Contents/Info.plist" &&
 	plutil -insert CFBundleIdentifier -string com.google.antigravity "$T/Antigravity.app/Contents/Info.plist" &&
 	plutil -insert CFBundleExecutable -string Antigravity "$T/Antigravity.app/Contents/Info.plist"
 printf '#!/bin/sh\nexit 0\n' > "$T/Antigravity.app/Contents/MacOS/Antigravity"
 chmod 755 "$T/Antigravity.app/Contents/MacOS/Antigravity"
-printf 'fake language server: AGY_CLI_FORCE_FILE_TOKEN_STORAGE .gemini/jetski-standalone-oauth-token\n' > "$T/Antigravity.app/Contents/Resources/bin/language_server"
+printf 'fake language server: AGY_CLI_FORCE_FILE_TOKEN_STORAGE .gemini/jetski-standalone-oauth-token -unified-session\n' > "$T/Antigravity.app/Contents/Resources/bin/language_server"
 cp /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns "$T/Antigravity.app/Contents/Resources/app.icns" 2>/dev/null ||
 	printf 'fake-icns' > "$T/Antigravity.app/Contents/Resources/app.icns"
 # 假 ~/.codex：共享的配置、会话、技能；还有不该被链接进账号目录的（登录、installation_id、桌面 App 的运行状态）

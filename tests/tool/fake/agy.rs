@@ -6,6 +6,9 @@
 //! 读一行：读到头说 login cancelled、退出码 1；授权码（或整个网址里的 code）以 good 开头算成功（不是就报错再问），token 写进
 //! antigravity-cli/antigravity-oauth-token（id_token_email 取 CCA_ACCOUNT 里的邮箱，一次性的 $CCA_T/agy_login_as 模拟登错号，
 //! $CCA_T/agy_noemail 时不写邮箱，档位取 $CCA_T/agy_tier），说 Logged in as 邮箱.；换 token 时的代理记进 agy.log。
+//! 另一种登录 unified（1.5.28 起，照 1.6.0）：登录文件旁边有记号 …-unified-session 时只认 …-unified 那一份，没有时只认原来的；有它时
+//! acp --login 不登（unified Google session is active…，那一份坏了时是 couldn't read saved credentials…，退出码 1），登好了把它和记号删掉。
+//! 一次性的 $CCA_T/agy_relogin（内容是邮箱，空的用 CCA_ACCOUNT 里的）：这次会话里退出再登录成 unified 的（`relogin`）。
 //! 不带 --gemini_dir 的 --version 打印版本：$CCA_T/agy_version 里写的，没有是 1.5.26。--log-file=文件（全局参数，写在子命令前面）换掉
 //! 日志的位置。usage --output-format json 照 1.5.26 回额度（一行 JSON，和打印模式的 /usage 一样，额度在 command.data；按 token 里的
 //! 邮箱取 $CCA_T/agy_usage/<邮箱>.json，没有就用一份默认的，重置时间按现在算），agy.log 里记 AGY-USAGE（有没有控制终端、自动更新关没关、
@@ -33,6 +36,53 @@ fn mark(t: &str, name: &str) -> R<Option<String>> {
         return Ok(None);
     }
     Ok(Some(py::strip(&read_text(&p)?).to_string()))
+}
+
+/// 现在用的登录文件（不一定在），是不是 unified 的
+fn token_path(cli: &str) -> (String, bool) {
+    let p = join(&[cli, "antigravity-oauth-token"]);
+    if exists(&format!("{p}-unified-session")) {
+        (format!("{p}-unified"), true)
+    } else {
+        (p, false)
+    }
+}
+
+/// 登录的邮箱：CCA_ACCOUNT（别名(邮箱)）里的
+fn account_email() -> R<String> {
+    let acct = env_or("CCA_ACCOUNT", "");
+    let re = regex(&format!("([^(){PY_WS}]+@[^(){PY_WS}]+)"))?;
+    Ok(match re.captures(&acct) {
+        Some(c) => c[1].trim_end_matches(')').to_string(),
+        None => "someone@example.com".to_string(),
+    })
+}
+
+/// 像 agy 存登录：只有自己能读写（600），临时文件 + 改名
+fn write_token(p: &str, text: &str) -> R<()> {
+    let tmp = format!("{p}.tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| Fail(os_text(&e, Some(&tmp))))?;
+    f.write_all(text.as_bytes())?;
+    drop(f);
+    replace(&tmp, p)
+}
+
+/// 在会话里退出（原来的登录文件没了）再登录：unified 的那一份（样子照 1.6.0）和它的记号（空的）
+fn relogin(cli: &str, email: &str) -> R<()> {
+    let p = join(&[cli, "antigravity-oauth-token"]);
+    if exists(&p) {
+        remove(&p)?;
+    }
+    let token = obj! { "access_token" => "ya29.test", "token_type" => "Bearer", "refresh_token" => "1//test", "expiry" => "2026-11-12T12:00:00Z" };
+    let j = obj! { "token" => token, "auth_method" => "consumer", "unified" => true, "id_token_email" => email, "tier_display_name" => "g1-ultra-tier" };
+    write_token(&format!("{p}-unified"), &dumps(&j))?;
+    write_token(&format!("{p}-unified-session"), "")
 }
 
 pub fn run(a: &[String]) -> R<i32> {
@@ -116,6 +166,10 @@ pub fn run(a: &[String]) -> R<i32> {
     if !lexists(&mcp) {
         write_text(&mcp, "")?;
     }
+    if let Some(email) = mark(&t, "agy_relogin")? {
+        remove(&join(&[&t, "agy_relogin"]))?;
+        relogin(&cli, &if email.is_empty() { account_email()? } else { email })?;
+    }
     statusline(&t, &cli, &args, &log)?;
     // 画完状态栏以后会话还开着：回归里 touch $CCA_T/hold_after（查会话开着时记下的），删掉它才往下走、退出
     while exists(&join(&[&t, "hold_after"])) {
@@ -171,7 +225,7 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", home_dir()),
         _ => cmd.to_string(),
     };
-    let token = load_json_or_empty(&join(&[cli, "antigravity-oauth-token"]))?;
+    let token = load_json_or_empty(&token_path(cli).0)?;
     let (tier, title) = (mark(t, "agy_plan_tier")?, mark(t, "agy_title")?);
     let states = mark(t, "agy_states")?.unwrap_or_else(|| "idle".to_string());
     log(&format!("AGY-STATUSLINE-CMD {cmd}"))?;
@@ -394,6 +448,14 @@ fn login(t: &str, g: &str, cli: &str, log: &dyn Fn(&str) -> R<()>) -> R<i32> {
         );
     }
     write_text(&join(&[cli, "log", &name]), &text)?;
+    let (p, unified) = token_path(cli);
+    if unified && exists(&p) {
+        print_flush(match json::parse(&read_text(&p)?) {
+            Ok(_) => "\nunified Google session is active; run 'agy login' to sign in again",
+            Err(_) => "\ncouldn't read saved credentials: failed to unmarshal token: unexpected end of JSON input",
+        });
+        return Ok(1);
+    }
     let state = mark(t, "agy_state")?.filter(|s| !s.is_empty()).unwrap_or_else(|| "st-agy".to_string());
     let q = [
         ("access_type", "offline"),
@@ -450,12 +512,7 @@ fn login(t: &str, g: &str, cli: &str, log: &dyn Fn(&str) -> R<()>) -> R<i32> {
         }
         print_flush("Error: failed to exchange the authorization code: invalid_grant");
     }
-    let acct = env_or("CCA_ACCOUNT", "");
-    let re = regex(&format!("([^(){PY_WS}]+@[^(){PY_WS}]+)"))?;
-    let mut email = match re.captures(&acct) {
-        Some(c) => c[1].trim_end_matches(')').to_string(),
-        None => "someone@example.com".to_string(),
-    };
+    let mut email = account_email()?;
     let alt = join(&[t, "agy_login_as"]);
     if exists(&alt) {
         email = py::strip(&read_text(&alt)?).to_string();
@@ -471,17 +528,12 @@ fn login(t: &str, g: &str, cli: &str, log: &dyn Fn(&str) -> R<()>) -> R<i32> {
     }
     tok.insert("user_tier", mark(t, "agy_tier")?.filter(|s| !s.is_empty()).unwrap_or_else(|| "g1-pro-tier".to_string()));
     let p = join(&[cli, "antigravity-oauth-token"]);
-    let tmp = format!("{p}.tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| Fail(os_text(&e, Some(&tmp))))?;
-    f.write_all(dumps(&Value::Obj(tok)).as_bytes())?;
-    drop(f);
-    replace(&tmp, &p)?;
+    write_token(&p, &dumps(&Value::Obj(tok)))?;
+    for x in [format!("{p}-unified"), format!("{p}-unified-session")] {
+        if exists(&x) {
+            remove(&x)?;
+        }
+    }
     log(&format!("AGY-LOGIN {email} @ {g}"))?;
     print_flush(&format!("Logged in as {email}."));
     Ok(0)
@@ -538,7 +590,7 @@ fn usage(t: &str, g: &str, cli: &str, log_file: Option<&str>, log: &dyn Fn(&str)
         getcwd()?
     ))?;
     append_text(&logp, "I1208 00:00:00.000000       1 common.go:196] Launching CLI mode\n")?;
-    let tokp = join(&[cli, "antigravity-oauth-token"]);
+    let tokp = token_path(cli).0;
     while mark(t, "agy_usage_hang")?.is_some() {
         sleep(0.1);
     }
