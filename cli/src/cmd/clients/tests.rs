@@ -573,7 +573,7 @@ fn agy_cli_feed_and_method() {
     // 状态里在 codex-cli 后面；桌面 App 照三种工具的顺序在前面
     assert_eq!(
         cu_clients().iter().map(|c| c.id).collect::<Vec<_>>(),
-        ["claude", "codex", "gemini", "claude-cli", "codex-cli", "agy-cli"]
+        ["claude", "codex", "gemini", "cca-chromium", "claude-cli", "codex-cli", "agy-cli"]
     );
 }
 
@@ -1073,6 +1073,7 @@ fn gemini_check_stage_install() {
     assert_eq!((shown(&row, "staged_version"), shown(&row, "install_token")), ("1.151.0.1".to_string(), token.clone()));
     assert_eq!((requests.borrow().len(), downloads.borrow().len()), (4, 1));
     // 它已经自己更新到一样新的了：那一份用不着，不留
+    set_cu(&CU_GEMINI);
     let staged = cu_read_state().unwrap();
     assert!(cu_staged_newer(&staged, &dict! { "build" => "1.150.3.1601" }).unwrap().is_some());
     assert!(cu_staged_newer(&staged, &dict! { "build" => "1.151.0.1" }).unwrap().is_none());
@@ -1797,4 +1798,190 @@ fn update_lock_is_free_right_after_drop_while_a_forked_child_holds_a_copy() {
     let again = ClientUpdateLock::acquire(&p).map(|_| ()).map_err(|e| format!("{e:?}"));
     assert_eq!(spawner.join().unwrap().ok(), Some(true));
     assert_eq!(again, Ok(()), "放手以后马上再拿");
+}
+
+#[test]
+fn cca_chromium_check_stage_hot_upgrade_and_auto_install() {
+    let _reset = Reset;
+    let temp = Temp::new("cca-chromium");
+    let cca_dir = path::join(&temp.0, ".cca");
+    let env = HashMap::from([
+        ("CCA_CLIENT_CLAUDE_APP".to_string(), String::new()),
+        ("CCA_CLIENT_CODEX_APP".to_string(), String::new()),
+        ("CCA_CLIENT_GEMINI_APP".to_string(), String::new()),
+        ("PATH".to_string(), "/nonexistent".to_string()),
+    ]);
+    WORLD.with(|w| *w.borrow_mut() = Some(World { home: temp.0.clone(), cca_home: cca_dir.clone(), env }));
+
+    let write_fake_chromium = |app_dir: &str, short_ver: &str| {
+        let macos_dir = path::join_all(&[app_dir, "Contents", "MacOS"]);
+        std::fs::create_dir_all(&macos_dir).unwrap();
+        let plist = crate::py::plist::dumps_xml(&P::dict([
+            ("CFBundleIdentifier", P::from(crate::cmd::browser::kernel::CCA_CHROMIUM_BUNDLE_ID)),
+            ("CFBundleExecutable", P::from("Chromium")),
+            ("CFBundleShortVersionString", P::from(short_ver)),
+        ]))
+        .unwrap();
+        std::fs::write(path::join_all(&[app_dir, "Contents", "Info.plist"]), plist).unwrap();
+        let bin = path::join(&macos_dir, "Chromium");
+        std::fs::write(&bin, format!("chromium-{short_ver}").as_bytes()).unwrap();
+        crate::py::fs::chmod(&bin, 0o755).unwrap();
+    };
+
+    let act = |action: &str, arg: &str| -> (Result<(), String>, Dict) {
+        let mut printed = String::new();
+        let result = match client_updates(action, arg, &mut printed) {
+            Ok(()) => Ok(()),
+            Err(Fail::Die(msg)) => Err(msg),
+            Err(e) => panic!("{action} 出了没人接的错：{e:?}"),
+        };
+        let doc = json::loads(&printed).unwrap().as_dict().unwrap();
+        let row = doc
+            .list("clients")
+            .unwrap()
+            .items()
+            .into_iter()
+            .map(|c| c.as_dict().unwrap())
+            .find(|c| c.at("id").py_str() == "cca-chromium")
+            .expect("有 cca-chromium 这一行");
+        (result, row)
+    };
+    let shown = |row: &Dict, k: &str| row.at(k).py_str();
+
+    // 1. 未安装时只报 missing，不打扰用户
+    let (res, row) = act("status", "");
+    assert_eq!((res, shown(&row, "status")), (Ok(()), "missing".to_string()));
+
+    // 2. 装上 159.0.8154.108-cca.1
+    let kdir = crate::cmd::browser::kernel::kernel_dir_at(&cca_dir);
+    let v1 = "159.0.8154.108-cca.1";
+    let v1_app = path::join_all(&[&kdir, "versions", v1, "CCA Chromium.app"]);
+    write_fake_chromium(&v1_app, "159.0.8154.108");
+    crate::cmd::browser::kernel::write_pointer(
+        &kdir,
+        &dict! {
+            "version" => v1,
+            "chromium_version" => "159.0.8154.108",
+            "bundle_rel_path" => format!("versions/{v1}/CCA Chromium.app"),
+            "previous_version" => "",
+        },
+    )
+    .unwrap();
+
+    let dmg_v2 = b"fake-dmg-payload-159.0.8154.108-cca.2".to_vec();
+    let sha_v2 = crate::py::hash::sha256_hex(&dmg_v2);
+    let dmg_v3 = b"fake-dmg-payload-160.0.8200.10-cca.1".to_vec();
+    let sha_v3 = crate::py::hash::sha256_hex(&dmg_v3);
+    let active_tag = Rc::new(RefCell::new(v1.to_string()));
+    let active_cr = Rc::new(RefCell::new("159.0.8154.108".to_string()));
+    let active_dmg = Rc::new(RefCell::new(dmg_v2.clone()));
+    let active_sha = Rc::new(RefCell::new(sha_v2.clone()));
+
+    {
+        let (tag_rc, cr_rc, dmg_rc, sha_rc) = (active_tag.clone(), active_cr.clone(), active_dmg.clone(), active_sha.clone());
+        let cr_for_run = active_cr.clone();
+        let running_v1 = format!("1 /sbin/launchd\n88 {v1_app}/Contents/MacOS/Chromium --user-data-dir=/tmp/u\n");
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            h.host = Some(("arm64".into(), "26.4".into()));
+            h.slept = Some(Vec::new());
+            h.download = Some(Rc::new(move |url: &str, dest: &str, _folder: &str, package: bool| {
+                cu_url(url, package)?;
+                let ver = tag_rc.borrow().clone();
+                let cr = cr_rc.borrow().clone();
+                let dmg = dmg_rc.borrow().clone();
+                let sha = sha_rc.borrow().clone();
+                if url.starts_with("https://api.github.com/repos/rivia7/cca-chromium/releases") {
+                    let body = format!(
+                        r#"[{{"tag_name":"v{ver}","draft":false,"prerelease":false,"assets":[
+                            {{"name":"CCA-Chromium-{ver}-macos-arm64.dmg","size":{},"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v{ver}/CCA-Chromium-{ver}-macos-arm64.dmg"}},
+                            {{"name":"release-manifest.json","size":120,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v{ver}/release-manifest.json"}},
+                            {{"name":"fingerprint_catalog.json","size":80,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v{ver}/fingerprint_catalog.json"}}
+                        ]}}]"#,
+                        dmg.len()
+                    );
+                    std::fs::write(dest, body).unwrap();
+                } else if url.ends_with("/release-manifest.json") {
+                    let body = format!(
+                        r#"{{"version":"{ver}","chromium_version":"{cr}","sha256":"{sha}","dmg_name":"CCA-Chromium-{ver}-macos-arm64.dmg"}}"#
+                    );
+                    std::fs::write(dest, body).unwrap();
+                } else if url.ends_with("/fingerprint_catalog.json") {
+                    std::fs::write(dest, br#"{"os_versions":{"26":["26.4","26.5"]}}"#).unwrap();
+                } else if url.ends_with(".dmg") {
+                    std::fs::write(dest, &dmg).unwrap();
+                } else {
+                    panic!("unexpected url: {url}");
+                }
+                crate::py::fs::chmod(dest, 0o600).unwrap();
+                Ok(None)
+            }));
+            h.run = Some(Rc::new(move |args: &[String], _folder: &str, _timeout: f64, _env: Option<&[(String, String)]>| {
+                let ok = |s: &str| Ok(Done { rc: 0, stdout: s.as_bytes().to_vec(), stderr: Vec::new() });
+                match args[0].as_str() {
+                    "/usr/bin/hdiutil" if args.get(1).map(String::as_str) == Some("attach") => {
+                        let mnt = &args[5];
+                        write_fake_chromium(&path::join(mnt, "CCA Chromium.app"), &cr_for_run.borrow());
+                        ok("")
+                    }
+                    "/usr/bin/hdiutil" if args.get(1).map(String::as_str) == Some("detach") => ok(""),
+                    "/usr/bin/ditto" => {
+                        let (src, dst) = (&args[1], &args[2]);
+                        let ver = crate::cmd::browser::kernel::resolve_app_bundle(src).unwrap().3;
+                        write_fake_chromium(dst, &ver);
+                        ok("")
+                    }
+                    "/usr/bin/xattr" | "/usr/bin/codesign" => ok(""),
+                    "/usr/bin/lipo" => ok("arm64\n"),
+                    "/bin/ps" => ok(&running_v1),
+                    other => panic!("unexpected command: {other} {args:?}"),
+                }
+            }));
+        });
+    }
+
+    // 3. 远端还是 v1 -> current
+    let (res, row) = act("check", "force");
+    assert_eq!((res, shown(&row, "status")), (Ok(()), "current".to_string()));
+
+    // 4. 远端发了 v2 -> staged
+    let v2 = "159.0.8154.108-cca.2";
+    *active_tag.borrow_mut() = v2.to_string();
+    let (res, row) = act("check", "force");
+    assert_eq!((res, shown(&row, "status")), (Ok(()), "staged".to_string()), "{}", show(&row));
+    assert!(row.truthy("can_install"));
+    let token = shown(&row, "install_token");
+    assert!(hex64(&token));
+
+    // 5. plan 给出热升级提示
+    let mut plan = String::new();
+    client_updates("plan", &token, &mut plan).unwrap();
+    assert!(plan.contains("CU_LABEL=CCA-Chromium\n") && plan.contains(&format!("CU_VERSION={v2}\n")), "{plan}");
+    assert!(plan.contains("已打开的浏览器窗口不受影响"), "{plan}");
+
+    // 6. 旧窗口还在跑时也能直接热升级安装，并保留 previous_version 供回滚
+    let (res, row) = act("install", &token);
+    assert_eq!((res, shown(&row, "status")), (Ok(()), "updated".to_string()), "{}", show(&row));
+    assert_eq!(shown(&row, "installed_version"), v2);
+    let ptr = crate::cmd::browser::kernel::read_pointer(&kdir);
+    assert_eq!(ptr.str("version").as_deref(), Some(v2));
+    assert_eq!(ptr.str("previous_version").as_deref(), Some(v1));
+    assert!(path::isdir(&path::join_all(&[&kdir, "versions", v2, "CCA Chromium.app"])));
+    assert!(path::isdir(&v1_app), "上一版留着供回滚且正在跑的旧窗口不中断");
+    assert!(path::isfile(&path::join(&kdir, "fingerprint_catalog.json")), "附带的指纹目录热更新落盘");
+
+    // 7. 打开允许自动更新后发了 v3 -> check 直接自动热升级到 v3
+    let (res, _) = act("auto-install", "on");
+    assert_eq!(res, Ok(()));
+    let v3 = "160.0.8200.10-cca.1";
+    *active_tag.borrow_mut() = v3.to_string();
+    *active_cr.borrow_mut() = "160.0.8200.10".to_string();
+    *active_dmg.borrow_mut() = dmg_v3;
+    *active_sha.borrow_mut() = sha_v3;
+    let (res, row) = act("check", "force");
+    assert_eq!((res, shown(&row, "status")), (Ok(()), "updated".to_string()), "{}", show(&row));
+    assert_eq!(shown(&row, "installed_version"), v3);
+    let ptr = crate::cmd::browser::kernel::read_pointer(&kdir);
+    assert_eq!(ptr.str("version").as_deref(), Some(v3));
+    assert_eq!(ptr.str("previous_version").as_deref(), Some(v2));
 }

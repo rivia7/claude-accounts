@@ -1,0 +1,470 @@
+//! `CCA-Chromium` 浏览器内核接入 `cca clients`（与桌面客户端、终端工具共用统一的状态文档、暂存凭据确认与「允许自动更新」开关）：
+//! - `status`：读取 `~/.cca/kernels/cca-chromium` 已装版本（未安装时返回 `status: "missing"`，不在「客户端更新」页打扰用户；一旦安装即纳入管理）。
+//! - `check`：向配置的 GitHub Releases 拉取最新发布列表与 `release-manifest.json` / `SHA256SUMS.txt`，校验大小和 SHA-256 后暂存 `package.dmg`。
+//! - `install` / `cu_auto`：在空环境里只读挂载暂存的 `package.dmg`，核验 `CCA Chromium.app` 的 `Info.plist`、无链接逃逸、`codesign --verify --deep --strict`
+//!   与架构后，装入 `versions/<ver>/CCA Chromium.app` 并原子切换 `current.json`（保留 `previous_version` 供 `cca browser kernel rollback` 回滚，
+//!   无需关闭正在运行的旧窗口，真正零停机热升级）。
+
+use super::pyv::*;
+use super::{
+    bytes_strip, cca_home, cfg_path, cu, cu_download, cu_file_id, cu_hash, cu_host, cu_private, cu_root, cu_run, cu_save_state,
+    cu_token, cu_validate_plan, getenv, strs, with_tempdir, ClientUpdateLock,
+};
+use crate::cmd::browser::kernel::{
+    curl_download_presigned, detect_cca_chromium_at, directory_in_use, extract_chromium_version, fetch_latest_release,
+    find_app_in_dir, gc_unused_versions, has_private_github_token, kernel_dir_at, kernel_repo_with_source_at, parse_version_key,
+    pick_release_from_list, read_pointer, resolve_app_bundle, write_pointer, InstalledKernel, ReleaseInfo, CCA_CHROMIUM_BUNDLE_ID,
+};
+use crate::dict;
+use crate::py::fs::{self, makedirs_mode, save_json};
+use crate::py::hash::compare_digest;
+use crate::py::obj::{Dict, V};
+use crate::py::time::time;
+use crate::py::{json, path, text, R};
+use std::collections::HashSet;
+
+fn detected() -> Option<InstalledKernel> {
+    let env_repo = getenv("CCA_CHROMIUM_REPO");
+    #[cfg(test)]
+    if super::tests::world().is_some() {
+        let ch = cca_home();
+        let cfg = cfg_path();
+        if let Some(k) = detect_cca_chromium_at(&ch, &cfg, env_repo) {
+            if k.source == "installed" {
+                return Some(k);
+            }
+        }
+        // 单元测试的假世界里也支持 CCA_CHROMIUM_APP 显式指向测试包
+        if let Some(ov) = getenv("CCA_CHROMIUM_APP").filter(|s| !s.is_empty()) {
+            if let Some((bid, exec_name, binary_path, short_ver)) = resolve_app_bundle(&ov) {
+                if bid == CCA_CHROMIUM_BUNDLE_ID {
+                    let repo = crate::cmd::browser::kernel::kernel_repo_with_source_at(&cfg, getenv("CCA_CHROMIUM_REPO")).0;
+                    return Some(InstalledKernel {
+                        app_path: path::realpath(&ov),
+                        binary_path,
+                        exec_name,
+                        version: short_ver.clone(),
+                        chromium_version: extract_chromium_version(&short_ver),
+                        source: "env".to_string(),
+                        rollback_target: String::new(),
+                        repo,
+                    });
+                }
+            }
+        }
+        return None;
+    }
+    detect_cca_chromium_at(&cca_home(), &cfg_path(), env_repo)
+}
+
+pub fn cu_kernel_target() -> String {
+    detected().map_or_else(String::new, |k| k.app_path)
+}
+
+fn fetch_release_via_cu(repo: &str, folder: &str) -> R<Option<ReleaseInfo>> {
+    if !cfg!(test)
+        && kernel_repo_with_source_at(&cfg_path(), getenv("CCA_CHROMIUM_REPO")).1 == "default"
+        && crate::cmd::team::commercial::active_kernel_service_team().is_some()
+    {
+        return match fetch_latest_release(None) {
+            Ok(rel) => Ok(Some(rel)),
+            Err(_) => cu_error("error", "无法从 Team 商业授权网关查询 CCA-Chromium 发布信息"),
+        };
+    }
+    if !cfg!(test) && has_private_github_token() {
+        return match fetch_latest_release(Some(repo)) {
+            Ok(rel) => Ok(Some(rel)),
+            Err(_) => cu_error("error", "无法从私有 GitHub 仓库查询 CCA-Chromium 发布列表"),
+        };
+    }
+    let (arch, _) = cu_host()?;
+    let arch_hint = if arch == "x64" { "x86_64" } else { arch.as_str() };
+    let feed = path::join(folder, "releases.json");
+    let api_url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
+    cu_download(&api_url, &feed, folder, false, None, &[])?;
+    let body = std::fs::read(&feed)?;
+    let mut seq = 0usize;
+    pick_release_from_list(repo, &body, arch_hint, false, |meta_url| {
+        seq += 1;
+        let meta_file = path::join(folder, &format!("meta-{seq}"));
+        match cu_download(meta_url, &meta_file, folder, false, None, &[]) {
+            Ok(_) => Ok(std::fs::read(&meta_file).ok()),
+            Err(_) => Ok(None),
+        }
+    })
+}
+
+pub fn cu_kernel_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dict> {
+    let cu = cu();
+    let cur = detected();
+    let row = dict! {
+        "id" => cu.id,
+        "label" => cu.label,
+        "kind" => "desktop",
+        "path" => cur.as_ref().map_or(V::None, |k| V::from(k.app_path.as_str())),
+        "installed_version" => cur.as_ref().map_or(V::None, |k| V::from(k.version.as_str())),
+        "available_version" => V::None,
+        "staged_version" => V::None,
+        "package_version" => V::None,
+        "package_build" => V::None,
+        "install_token" => V::None,
+        "can_install" => false,
+        "status" => state.get("status").unwrap_or_else(|| V::from("unchecked")),
+        "message" => state.get("message").unwrap_or_else(|| V::from("尚未检查内核更新")),
+        "checked_epoch" => state.get("checked_epoch"),
+        "auto_install_pending" => false,
+    };
+    let Some(k) = cur else {
+        row.set("status", "missing");
+        row.set("message", "未安装 CCA-Chromium 浏览器内核");
+        return Ok(row);
+    };
+
+    let fill = || -> R<()> {
+        if let Some(V::Dict(metadata)) = state.get("metadata") {
+            row.set("available_version", metadata.get("version"));
+            if let Some(av) = metadata.str("version") {
+                if parse_version_key(&av) <= parse_version_key(&k.version)
+                    && !matches!(state.get("status"), Some(V::Str(s)) if &*s == "updated")
+                {
+                    row.set("status", "current");
+                    row.set("message", "当前内核已是最新版本");
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(V::Dict(stage)) = state.get("stage") {
+            let metadata = at(&stage, "metadata")?;
+            let (version, build) = (sub(&metadata, "version")?, sub(&metadata, "build")?);
+            row.set("staged_version", version.clone());
+            row.set("package_version", version.clone());
+            row.set("package_build", build);
+            let archive = path::join(&cu_root(false)?, "package.dmg");
+            cu_private(&archive, false, false)?;
+            let now_id = cu_file_id(&archive)?;
+            if !stage.get("archive_identity").is_some_and(|id| now_id.eq_py(&id)) {
+                row.set("status", "needs_recheck");
+                row.set("message", "暂存的内核安装包已变化，请重新检查更新");
+            } else if matches!(state.get("status"), Some(V::Str(s)) if matches!(&*s, "staged" | "running"))
+                && parse_version_key(&version.py_str()) > parse_version_key(&k.version)
+            {
+                row.set("install_token", at(&stage, "token")?);
+                row.set("can_install", true);
+            }
+        }
+        Ok(())
+    };
+    match fill() {
+        Ok(()) => {}
+        Err(e) if caught(&e) => {
+            let (status, message) = cu_parts(&e).unwrap_or(("blocked", "无法安全读取浏览器内核更新状态"));
+            row.set("status", status);
+            row.set("message", message);
+        }
+        Err(e) => return Err(e),
+    }
+    if let Some((status, message)) = problem {
+        row.set("status", status.as_str());
+        row.set("message", message.as_str());
+        row.set("install_token", V::None);
+        row.set("can_install", false);
+    }
+    Ok(row)
+}
+
+pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
+    let Some(k) = detected() else {
+        return cu_error("missing", "未安装 CCA-Chromium 浏览器内核");
+    };
+    state.set("checked_epoch", time());
+    let body = || -> R<()> {
+        cu_save_state(state)?;
+        with_tempdir("check-", root, |folder| {
+            let Some(rel) = fetch_release_via_cu(&k.repo, folder)? else {
+                return cu_error("unsupported", "未在配置的 GitHub 仓库中找到适合此 Mac 的 CCA-Chromium 发布包");
+            };
+            let cr_build = if rel.chromium_version.is_empty() { rel.version.clone() } else { rel.chromium_version.clone() };
+            let metadata = dict! {
+                "version" => rel.version.as_str(),
+                "build" => cr_build.as_str(),
+                "url" => rel.url.as_str(),
+                "sha256" => rel.sha256.as_str(),
+                "length" => rel.size.map_or(V::None, V::Int),
+                "catalog_url" => rel.catalog_url.as_str(),
+                "repo" => rel.repo.as_str(),
+            };
+            let metadata_v = V::Dict(metadata.clone());
+            state.set("metadata", metadata.clone());
+
+            if parse_version_key(&rel.version) <= parse_version_key(&k.version) {
+                state.pop("stage");
+                state.set("status", "current");
+                state.set("message", "当前内核已是相同或更新版本");
+                return Ok(());
+            }
+
+            let target = dict! { "path" => k.app_path.as_str(), "version" => k.version.as_str() };
+            if let Some(V::Dict(stage)) = state.get("stage") {
+                if stage.get("metadata").is_some_and(|m| m.eq_py(&metadata_v)) {
+                    let existing = path::join(root, "package.dmg");
+                    if path::isfile(&existing) {
+                        cu_private(&existing, false, false)?;
+                        let digest = cu_hash(&existing)?;
+                        if compare_digest(digest.as_bytes(), rel.sha256.as_bytes())
+                            && stage.get("package_sha256").is_some_and(|h| h.eq_py(&V::from(digest.as_str())))
+                        {
+                            stage.set("target", target);
+                            stage.set("token", cu_token(&stage)?);
+                            stage.set("archive_identity", cu_file_id(&existing)?);
+                            state.set("status", "staged");
+                            state.set("message", "新版本内核已暂存，等待确认安装（热升级不打断已打开的浏览器窗口）");
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+
+            let archive = path::join(folder, "package.dmg");
+            if rel.is_presigned {
+                let code = curl_download_presigned(&rel.url, &rel.pins, &archive).unwrap_or(0);
+                if code != 200 || !path::isfile(&archive) {
+                    return cu_error("error", "下载商业预签名 CCA-Chromium 安装包失败");
+                }
+                if let Some(want_len) = rel.size {
+                    let got_len = std::fs::metadata(&archive).map_or(0, |m| m.len() as i64);
+                    if got_len != want_len {
+                        return cu_error("blocked", "下载的内核安装包大小与预签名清单不一致");
+                    }
+                }
+            } else {
+                if !cfg!(test) && has_private_github_token() {
+                    return cu_error("unsupported", "私有仓库的内核更新请运行 cca browser kernel update");
+                }
+                let size_v = rel.size.map(V::Int);
+                cu_download(&rel.url, &archive, folder, true, size_v.as_ref(), &[])?;
+            }
+            let digest = cu_hash(&archive)?;
+            if !compare_digest(digest.as_bytes(), rel.sha256.as_bytes()) {
+                return cu_error("blocked", "内核 DMG 安装包 SHA-256 校验不一致，未暂存或安装");
+            }
+
+            if !rel.catalog_url.is_empty() {
+                let cat_tmp = path::join(folder, "catalog.json");
+                let cat_ok = if rel.is_presigned {
+                    curl_download_presigned(&rel.catalog_url, &rel.pins, &cat_tmp).is_ok_and(|c| c == 200)
+                } else {
+                    cu_download(&rel.catalog_url, &cat_tmp, folder, false, None, &[]).is_ok()
+                };
+                if cat_ok {
+                    if let Ok(raw) = std::fs::read(&cat_tmp) {
+                        if let Some(d) = json::loads(&String::from_utf8_lossy(&raw)).ok().and_then(|v| v.as_dict()) {
+                            if d.list("hardware_tiers").is_some()
+                                || d.dict("os_versions").is_some()
+                                || d.dict("browser_versions").is_some()
+                            {
+                                let dest_cat = path::join(root, "catalog.json");
+                                let _ = save_json(&dest_cat, &V::Dict(d), Some(0o600), false);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let destination = path::join(root, "package.dmg");
+            if path::lexists(&destination) {
+                cu_private(&destination, false, false)?;
+            }
+            std::fs::rename(&archive, &destination)?;
+            let stage = dict! {
+                "metadata" => metadata,
+                "target" => target,
+                "package_sha256" => digest,
+            };
+            stage.set("token", cu_token(&stage)?);
+            stage.set("archive_identity", cu_file_id(&destination)?);
+            state.set("stage", stage);
+            state.set("status", "staged");
+            state.set("message", "新版本内核已暂存，等待确认安装（热升级不打断已打开的浏览器窗口）");
+            Ok(())
+        })
+    };
+    let result = body();
+    if let Err(e) = &result {
+        if let Some((status, message)) = cu_parts(e) {
+            state.set("status", status);
+            state.set("message", message);
+            state.pop("stage");
+        }
+    }
+    cu_save_state(state)?;
+    result
+}
+
+pub fn cu_kernel_validate(stage: &Dict) -> R<Dict> {
+    let Some(cur) = detected() else {
+        return cu_error("needs_recheck", "未找到已安装的 CCA-Chromium，请重新检查");
+    };
+    let stage_v = V::Dict(stage.clone());
+    let want_ver = path_str(&sub2(&stage_v, "metadata", "version")?)?;
+    if parse_version_key(&want_ver) <= parse_version_key(&cur.version) {
+        return cu_error("needs_recheck", "CCA-Chromium 已经是相同或更新的版本");
+    }
+    let archive = path::join(&cu_root(false)?, "package.dmg");
+    cu_private(&archive, false, false)?;
+    let digest = cu_hash(&archive)?;
+    if !stage.get("package_sha256").is_some_and(|h| h.eq_py(&V::from(digest.as_str()))) {
+        return cu_error("needs_recheck", "暂存的内核安装包已变化，请重新检查");
+    }
+    let out = stage.copy();
+    out.set("target", dict! { "path" => cur.app_path.as_str(), "version" => cur.version.as_str() });
+    Ok(out)
+}
+
+fn verify_and_activate_staged_dmg(
+    cca_home_dir: &str,
+    dmg_path: &str,
+    expected_sha: &str,
+    version: &str,
+    chromium_version: &str,
+    source: &str,
+    work_root: &str,
+) -> R<String> {
+    let digest = cu_hash(dmg_path)?;
+    if !compare_digest(digest.as_bytes(), expected_sha.as_bytes()) {
+        return cu_error("needs_recheck", "暂存的内核 DMG 校验值已变化，请重新检查");
+    }
+    let (arch, _) = cu_host()?;
+    let want_arch = if arch == "x64" { "x86_64" } else { arch.as_str() };
+
+    let kdir = kernel_dir_at(cca_home_dir);
+    let vroot = path::join(&kdir, "versions");
+    makedirs_mode(&vroot, 0o700)?;
+    let old_pointer = read_pointer(&kdir);
+    let old_ver = old_pointer.str("version").map(|s| s.trim().trim_start_matches(['v', 'V']).to_string()).unwrap_or_default();
+
+    with_tempdir("mnt-", work_root, |folder| {
+        let mnt_dir = path::join(folder, "vol");
+        makedirs_mode(&mnt_dir, 0o700)?;
+        let attach = cu_run(
+            &strs(&["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", &mnt_dir, dmg_path]),
+            folder,
+            120.0,
+            None,
+        )?;
+        if attach.rc != 0 {
+            return cu_error("blocked", "挂载 CCA-Chromium DMG 安装包失败");
+        }
+        let staging_dir = path::join(&vroot, &format!(".staging_{}_{}", std::process::id(), (time() * 1000.0) as i64));
+        let staging_app = path::join(&staging_dir, "CCA Chromium.app");
+
+        let step = (|| -> R<String> {
+            let Some(src_app) = find_app_in_dir(&mnt_dir) else {
+                return cu_error("blocked", "DMG 镜像内未找到有效的 CCA Chromium.app");
+            };
+            makedirs_mode(&staging_dir, 0o700)?;
+            let copied = cu_run(&strs(&["/usr/bin/ditto", &src_app, &staging_app]), folder, 300.0, None)?;
+            if copied.rc != 0 {
+                return cu_error("blocked", "提取 CCA Chromium.app 失败");
+            }
+            let _ = cu_run(&strs(&["/usr/bin/xattr", "-cr", &staging_app]), folder, 60.0, None);
+
+            let Some((bid, exec_name, binary_path, plist_ver)) = resolve_app_bundle(&staging_app) else {
+                return cu_error("blocked", "提取的 CCA Chromium.app 缺少有效可执行文件");
+            };
+            if bid != CCA_CHROMIUM_BUNDLE_ID {
+                return cu_error("blocked", "安装包产品标识与 CCA-Chromium 不符");
+            }
+            let real_app = path::realpath(&staging_app);
+            if path::realpath(&binary_path) != path::join_all(&[&real_app, "Contents", "MacOS", &exec_name]) {
+                return cu_error("blocked", "安装包关键程序文件不能通过链接替换");
+            }
+            let sig = cu_run(&strs(&["/usr/bin/codesign", "--verify", "--deep", "--strict", &staging_app]), folder, 120.0, None)?;
+            if sig.rc != 0 {
+                return cu_error("blocked", "CCA Chromium.app 代码签名完整性核验未通过");
+            }
+            let lipo = cu_run(&strs(&["/usr/bin/lipo", "-archs", &binary_path]), folder, 30.0, None)?;
+            let listed = String::from_utf8_lossy(bytes_strip(&lipo.stdout));
+            if lipo.rc != 0 || !text::split_ws(&listed).contains(&want_arch) {
+                return cu_error("unsupported", "内核安装包不支持当前 Mac 处理器架构");
+            }
+
+            let norm_ver = version.trim().trim_start_matches(['v', 'V']);
+            let mut final_ver = if norm_ver.is_empty() { format!("{plist_ver}-cca.1") } else { norm_ver.to_string() };
+            let cr_ver = {
+                let ex = extract_chromium_version(&final_ver);
+                if !ex.is_empty() {
+                    ex
+                } else if !chromium_version.is_empty() {
+                    chromium_version.to_string()
+                } else {
+                    plist_ver
+                }
+            };
+
+            let mut dest_dir = path::join(&vroot, &final_ver);
+            if path::lexists(&dest_dir) {
+                if directory_in_use(&dest_dir) {
+                    final_ver = format!("{final_ver}.{}", time() as i64);
+                    dest_dir = path::join(&vroot, &final_ver);
+                } else {
+                    fs::rmtree(&dest_dir)?;
+                }
+            }
+            std::fs::rename(&staging_dir, &dest_dir)?;
+
+            let prev_ver = if !old_ver.is_empty() && old_ver != final_ver {
+                old_ver.clone()
+            } else {
+                old_pointer.str("previous_version").map(|s| s.to_string()).unwrap_or_default()
+            };
+            let new_pointer = dict! {
+                "version" => final_ver.as_str(),
+                "chromium_version" => cr_ver.as_str(),
+                "bundle_rel_path" => format!("versions/{final_ver}/CCA Chromium.app"),
+                "previous_version" => prev_ver.as_str(),
+                "installed_at" => time(),
+                "source" => source,
+                "sha256" => digest.as_str(),
+            };
+            write_pointer(&kdir, &new_pointer)?;
+
+            let mut keep = HashSet::new();
+            keep.insert(final_ver.clone());
+            if !prev_ver.is_empty() {
+                keep.insert(prev_ver);
+            }
+            gc_unused_versions(&kdir, &keep);
+            Ok(final_ver)
+        })();
+
+        let _ = cu_run(&strs(&["/usr/bin/hdiutil", "detach", &mnt_dir, "-force"]), folder, 60.0, None);
+        if path::lexists(&staging_dir) {
+            let _ = fs::rmtree(&staging_dir);
+        }
+        step
+    })
+}
+
+pub fn cu_kernel_install(state: &Dict, token: &V, root: &str) -> R<()> {
+    let _lock = ClientUpdateLock::acquire(&path::join(root, "install.lock"))?;
+    let stage = cu_validate_plan(state, token)?;
+    let dmg = path::join(root, "package.dmg");
+    let sha = path_str(&sub(&stage, "package_sha256")?)?;
+    let want_ver = path_str(&sub2(&stage, "metadata", "version")?)?;
+    let cr_ver = path_str(&sub2(&stage, "metadata", "build")?)?;
+    let repo = sub2(&stage, "metadata", "repo").map_or_else(|_| "github".into(), |v| v.py_str());
+
+    let ch = cca_home();
+    let final_ver = verify_and_activate_staged_dmg(&ch, &dmg, &sha, &want_ver, &cr_ver, &format!("github:{repo}"), root)?;
+
+    let staged_cat = path::join(root, "catalog.json");
+    if path::isfile(&staged_cat) {
+        let dest_cat = path::join(&kernel_dir_at(&ch), "fingerprint_catalog.json");
+        let _ = std::fs::rename(&staged_cat, &dest_cat);
+    }
+
+    state.pop("stage");
+    state.set("status", "updated");
+    state.set("message", format!("已热升级到 {final_ver}（保留上一版供回滚），新打开的窗口用新版本"));
+    cu_save_state(state)
+}

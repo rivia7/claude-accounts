@@ -1780,6 +1780,13 @@ fn browser_of(a: &Dict) -> Option<Dict> {
     if let Some(t) = number(&b, "created_epoch") {
         out.set("made", t.floor() as i64);
     }
+    if let Some(t) = number(&b, "cloud_synced_epoch") {
+        out.set("cloud", t.floor() as i64);
+    }
+    let chip = text(&b, "chip", 48);
+    if !chip.is_empty() {
+        out.set("chip", chip);
+    }
     let dev = text(&b, "device", 64);
     if !dev.is_empty() {
         out.set("dev", dev);

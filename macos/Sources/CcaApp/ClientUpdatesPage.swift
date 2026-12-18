@@ -80,8 +80,8 @@ struct ClientUpdatesPage: View {
                 if model.clientUpdatesBusy { ProgressView().controlSize(.small) }
             }
             Text(model.clientUpdates?.autoInstall == true
-                 ? "这台 Mac 上的桌面 App，以及终端里的 Claude Code、Codex、Antigravity。有新版本时自动安装，桌面 App 打开时会等你退出后再安装。"
-                 : "这台 Mac 上的桌面 App，以及终端里的 Claude Code、Codex、Antigravity。有新版本时由你决定何时安装。")
+                 ? "这台 Mac 上的桌面 App、浏览器内核（CCA-Chromium），以及终端里的 Claude Code、Codex、Antigravity。有新版本时自动安装，桌面 App 打开时会等你退出后再安装（CCA-Chromium 支持零停机热升级）。"
+                 : "这台 Mac 上的桌面 App、浏览器内核（CCA-Chromium），以及终端里的 Claude Code、Codex、Antigravity。有新版本时由你决定何时安装。")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

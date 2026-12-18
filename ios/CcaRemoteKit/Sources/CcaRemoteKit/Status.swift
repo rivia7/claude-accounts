@@ -569,8 +569,11 @@ public struct AccountBrowser: Sendable, Equatable {
 
     /// 这份资料的编号（16 个十六进制字符）：还没经 cca 打开过这个账号的浏览器是 nil
     public let id: String?
+    /// 按账号固定的硬件档位摘要（如 `"Apple M4"`）
+    public let chip: String?
     /// 建的时候（Unix 秒）、在哪台设备上建的
     public let createdEpoch: Double?
+    public let cloudEpoch: Double?
     public let device: String?
     public let from: Origin?
     /// 资料目录里有东西（打开过、导入过）：没有时「备份」灰着（电脑也会说 browser_empty）
@@ -583,10 +586,12 @@ public struct AccountBrowser: Sendable, Equatable {
     /// 最多认几份备份（status.rs 的 BROWSER_BACKUPS）
     static let backupsMax = 8
 
-    public init(id: String? = nil, createdEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5,
+    public init(id: String? = nil, chip: String? = nil, createdEpoch: Double? = nil, cloudEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5,
                 backups: [Backup] = []) {
         self.id = id
+        self.chip = chip
         self.createdEpoch = createdEpoch
+        self.cloudEpoch = cloudEpoch
         self.device = device
         self.from = from
         self.used = used
@@ -615,7 +620,9 @@ public struct AccountBrowser: Sendable, Equatable {
             let auto = Texts0.nonEmpty(clean(b["auto"], 16))
             return Backup(id: id, atEpoch: at, size: Int64(max(roundedInt(b["size"]) ?? 0, 0)), auto: auto)
         }
-        self.init(id: id, createdEpoch: finiteNumber(j["made"]), device: Texts0.nonEmpty(clean(j["dev"], 64)), from: from,
+        self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), createdEpoch: finiteNumber(j["made"]),
+                  cloudEpoch: finiteNumber(j["cloud"]),
+                  device: Texts0.nonEmpty(clean(j["dev"], 64)), from: from,
                   used: jsonBool(j["used"]) ?? false, keep: min(max(roundedInt(j["keep"]) ?? 5, 1), 99),
                   backups: Array(backups.sorted { $0.atEpoch > $1.atEpoch }.prefix(Self.backupsMax)))
     }

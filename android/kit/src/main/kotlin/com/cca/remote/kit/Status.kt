@@ -650,8 +650,11 @@ data class AccountDropped(
 data class AccountBrowser(
     /** 这份资料的编号（16 个十六进制字符）：还没经 cca 打开过这个账号的浏览器是 null */
     val id: String? = null,
+    /** 按账号固定的硬件档位摘要（如 "Apple M4"） */
+    val chip: String? = null,
     /** 建的时候（Unix 秒）、在哪台设备上建的 */
     val createdEpoch: Double? = null,
+    val cloudEpoch: Double? = null,
     val device: String? = null,
     val from: Origin? = null,
     /** 资料目录里有东西（打开过、导入过）：没有时「备份」灰着（电脑也会说 browser_empty） */
@@ -695,7 +698,9 @@ data class AccountBrowser(
             }
             return AccountBrowser(
                 id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) },
+                chip = Texts0.nonEmpty(clean(j["chip"], 48)),
                 createdEpoch = finiteNumber(j["made"]),
+                cloudEpoch = finiteNumber(j["cloud"]),
                 device = Texts0.nonEmpty(clean(j["dev"], 64)),
                 from = from,
                 used = jsonBool(j["used"]) ?: false,

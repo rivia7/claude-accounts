@@ -586,7 +586,7 @@ internal fun browserChecks(macc: String) {
         return AccountStatus.fromJson(j)
     }
     val full = mapOf(
-        "id" to "9f2c41d07ab35e68", "made" to 1794041000L, "dev" to " mini\u0007 ", "used" to true, "keep" to 5L,
+        "id" to "9f2c41d07ab35e68", "chip" to " Apple M4\u0007 ", "made" to 1794041000L, "dev" to " mini\u0007 ", "used" to true, "keep" to 5L,
         "from" to mapOf("dev" to "mac-air", "made" to 1793900000L, "at" to 1794000000L),
         "backups" to listOf(
             mapOf("id" to "20261216-121459", "at" to 1794100499L, "size" to 1014784L),
@@ -596,7 +596,7 @@ internal fun browserChecks(macc: String) {
         ),
     )
     val want = AccountBrowser(
-        id = "9f2c41d07ab35e68", createdEpoch = 1794041000.0, device = "mini",
+        id = "9f2c41d07ab35e68", chip = "Apple M4", createdEpoch = 1794041000.0, device = "mini",
         from = AccountBrowser.Origin("mac-air", 1793900000.0, 1794000000.0), used = true, keep = 5,
         backups = listOf(
             AccountBrowser.Backup("20261217-090000", 1794171600.0, 2048L, "restore"),

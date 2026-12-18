@@ -1,0 +1,645 @@
+//! `CCA-Chromium` 指纹身份与目录引擎（对齐 `cca-browser` 的 `catalog.py`、`consistency.py`、`launcher.py`、`backup_transfer.py`）：
+//! - 按需读取内置的 `fingerprint_catalog.json`（M1~M6 Apple Silicon 硬件档位、macOS 15/26/27 系统版本池、主流 Chrome 四段版本权重池），
+//!   并无损合并 `~/.cca/kernels/cca-chromium/fingerprint_catalog.json` 热更新目录（不在启动路径上加载）。
+//! - 新建账号资料（或旧资料首次升级）时在 `browser.json` 固定 `fingerprint`（`seed` + Apple Silicon 硬件档位），改别名、换节点、
+//!   本机备份恢复和跨 Mac 导出导入都跟着这份资料走。
+//! - 每次冷启动 `CCA-Chromium` 前写 `<chrome>/cca-identity.json`（`0600`）：0ms C++ 单例读取，自动对齐账号出口的公网 IP（WebRTC）、
+//!   国家语言（`Accept-Language` / `navigator.languages`）、时区（`TZ` / `Intl`）、确定性城市级经纬度偏移与原生标题栏账号标识。
+//! - 内核版本升级或回滚时（`<chrome>/cca-kernel-state.json`）只清理编译好的着色器与 V8 字节码缓存，100% 保留 Cookie、Local Storage、
+//!   IndexedDB 和书签，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
+
+use crate::core::base::CCA_HOME;
+use crate::core::model::{adir, name_of};
+use crate::core::tool::t;
+use crate::py::fail::R;
+use crate::py::fs::{self, load_quiet, save_json};
+use crate::py::obj::{Dict, List, V};
+use crate::py::time::time;
+use crate::py::{json, path, rand};
+use crate::{dict, re};
+use std::cell::OnceCell;
+
+const BUILTIN_CATALOG_JSON: &str = include_str!("fingerprint_catalog.json");
+
+/// 内核升级/切换时清理的二进制编译缓存目录（保留所有登录态和站点存储）
+const KERNEL_UPGRADE_SCRUB_CACHE_DIRS: &[&str] =
+    &["Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GraphiteDawnCache"];
+
+/// 与 `cca-chromium` C++ 内核 `cca::SplitMix64` 及 `cca-browser` `consistency.splitmix64` 完全一致的无状态确定性 PRNG
+pub fn splitmix64(seed: u64, stream: u64) -> u64 {
+    let mut z = seed.wrapping_add(stream.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// 生成 `100_000_000..=2_147_483_647` 范围内的随机种子
+pub fn generate_seed() -> i64 {
+    let b = rand::urandom(8);
+    let raw = u64::from_le_bytes(b.try_into().expect("8 字节"));
+    let span = 2_147_483_647u64 - 100_000_000u64 + 1;
+    (100_000_000u64 + (raw % span)) as i64
+}
+
+pub fn extract_major(ver: &str) -> String {
+    let s = ver.trim().trim_start_matches(['v', 'V']);
+    let head = s.split('.').next().unwrap_or("");
+    if !head.is_empty() && head.bytes().all(|b| b.is_ascii_digit()) {
+        head.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn ver_tuple(s: &str) -> Vec<u64> {
+    re!(r"\d+").findall(s).into_iter().filter_map(|tok| tok.parse::<u64>().ok()).collect()
+}
+
+fn builtin_catalog() -> Dict {
+    thread_local! {
+        static BUILTIN: OnceCell<Dict> = const { OnceCell::new() };
+    }
+    BUILTIN.with(|c| {
+        c.get_or_init(|| {
+            json::loads(BUILTIN_CATALOG_JSON)
+                .ok()
+                .and_then(|v| v.as_dict())
+                .expect("内置 fingerprint_catalog.json 必须是合法 JSON 对象")
+        })
+        .copy()
+    })
+}
+
+pub fn catalog_override_path() -> String {
+    path::join_all(&[&CCA_HOME, "kernels", "cca-chromium", "fingerprint_catalog.json"])
+}
+
+/// 加载当前生效的指纹目录：内置基线 + 热更新的 `kernels/cca-chromium/fingerprint_catalog.json` 无损合并
+pub fn load_effective_catalog() -> Dict {
+    let base = builtin_catalog();
+    let over_path = catalog_override_path();
+    let Some(inc) = load_quiet(&over_path).and_then(|v| v.as_dict()) else {
+        return base;
+    };
+    merge_catalogs(&base, &inc)
+}
+
+fn merge_catalogs(base: &Dict, inc: &Dict) -> Dict {
+    let out = base.copy();
+    // 1. OS 版本池求并集并按版本号排序
+    if let (Some(b_os), Some(i_os)) = (base.dict("os_versions"), inc.dict("os_versions")) {
+        let merged_os = b_os.copy();
+        for plat in ["macos", "windows", "linux"] {
+            let mut set: Vec<String> = b_os
+                .list(plat)
+                .map(|l| l.items().into_iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            if let Some(il) = i_os.list(plat) {
+                for item in il.items() {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !set.iter().any(|x| x == s) {
+                            set.push(s.to_string());
+                        }
+                    }
+                }
+            }
+            set.sort_by_key(|v| ver_tuple(v));
+            merged_os.set(plat, V::List(List::from_vec(set.into_iter().map(V::from).collect())));
+        }
+        out.set("os_versions", merged_os);
+    }
+    // 2. 硬件档位按 id 覆盖/追加
+    if let Some(i_tiers) = inc.list("hardware_tiers") {
+        let mut tiers: Vec<Dict> =
+            base.list("hardware_tiers").map(|l| l.items().into_iter().filter_map(|v| v.as_dict()).collect()).unwrap_or_default();
+        for item in i_tiers.items() {
+            let Some(d) = item.as_dict() else { continue };
+            let Some(id) = d.str("id").filter(|s| !s.is_empty()) else { continue };
+            if let Some(slot) = tiers.iter_mut().find(|t| t.str("id").as_deref() == Some(&*id)) {
+                *slot = d;
+            } else {
+                tiers.push(d);
+            }
+        }
+        if !tiers.is_empty() {
+            out.set("hardware_tiers", V::List(List::from_vec(tiers.into_iter().map(V::Dict).collect())));
+        }
+    }
+    // 3. 浏览器四段版本池按大版本号合并
+    if let Some(i_bv) = inc.dict("browser_versions") {
+        let merged_bv = base.dict("browser_versions").map(|d| d.copy()).unwrap_or_default();
+        for (maj, entries) in i_bv.items() {
+            if entries.as_list().is_some_and(|l| !l.is_empty()) {
+                merged_bv.set(maj, entries);
+            }
+        }
+        out.set("browser_versions", merged_bv);
+    }
+    if let Some(cv) = inc.str("catalog_version").filter(|s| !s.is_empty()) {
+        let bv = base.str("catalog_version").unwrap_or_default();
+        if ver_tuple(&cv) >= ver_tuple(&bv) {
+            out.set("catalog_version", &*cv);
+        }
+    }
+    out
+}
+
+fn infer_mac_menu_bar(width: i64, height: i64) -> i64 {
+    if matches!((width, height), (1470, 956) | (1512, 982) | (1710, 1112) | (1728, 1117)) {
+        return 38;
+    }
+    if width >= 1450 && height > 0 {
+        let ratio = width as f64 / height as f64;
+        if (1.53..=1.555).contains(&ratio) {
+            return 38;
+        }
+    }
+    25
+}
+
+fn clamp_w3c_device_memory(val: i64) -> i64 {
+    if val <= 4 {
+        4
+    } else {
+        8
+    }
+}
+
+/// 按权重随机抽取一个 macOS Apple Silicon 硬件档位，生成账号固定的 `fingerprint` 配置（写进 `browser.json`）
+pub fn sample_apple_silicon_fingerprint() -> Dict {
+    let cat = load_effective_catalog();
+    let mut tiers: Vec<Dict> = cat
+        .list("hardware_tiers")
+        .map(|l| {
+            l.items()
+                .into_iter()
+                .filter_map(|v| v.as_dict())
+                .filter(|d| d.str("os").as_deref().unwrap_or("macos") == "macos")
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let seed = generate_seed();
+    let chosen = if tiers.is_empty() {
+        dict! {
+            "id" => "apple-m4-mbp14",
+            "chip" => "Apple M4",
+            "hardware_concurrency" => 10,
+            "device_memory" => 8,
+            "device_scale_factor" => 2.0,
+            "screen_width" => 1512,
+            "screen_height" => 982,
+            "menu_bar_height" => 38,
+            "color_depth" => 30,
+            "webgl_vendor" => "Google Inc. (Apple)",
+            "webgl_renderer" => "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            "webgpu_vendor" => "apple",
+            "webgpu_architecture" => "metal-3",
+        }
+    } else {
+        let weights: Vec<u64> =
+            tiers.iter().map(|t| t.get("weight").and_then(|w| w.as_int()).unwrap_or(10).max(1) as u64).collect();
+        let total: u64 = weights.iter().sum();
+        let draw = u64::from_le_bytes(rand::urandom(8).try_into().expect("8 字节")) % total.max(1);
+        let mut acc = 0u64;
+        let mut idx = tiers.len() - 1;
+        for (i, w) in weights.iter().enumerate() {
+            acc += *w;
+            if draw < acc {
+                idx = i;
+                break;
+            }
+        }
+        tiers.swap_remove(idx)
+    };
+
+    let quotas: Vec<i64> = cat
+        .list("storage_quotas_gb")
+        .map(|l| l.items().into_iter().filter_map(|q| q.as_int()).filter(|q| *q >= 64).collect())
+        .filter(|v: &Vec<i64>| !v.is_empty())
+        .unwrap_or_else(|| vec![256, 512, 1024, 2048]);
+    let q_idx = (splitmix64(seed as u64, 0x202) as usize) % quotas.len();
+    let sw = chosen.get("screen_width").and_then(|v| v.as_int()).unwrap_or(1512);
+    let sh = chosen.get("screen_height").and_then(|v| v.as_int()).unwrap_or(982);
+    let mb = chosen.get("menu_bar_height").and_then(|v| v.as_int()).unwrap_or_else(|| infer_mac_menu_bar(sw, sh));
+
+    dict! {
+        "seed" => seed,
+        "os" => "macos",
+        "os_version" => "",
+        "brand" => "Chrome",
+        "brand_version" => "",
+        "hardware_tier_id" => chosen.str("id").unwrap_or_default().as_ref(),
+        "chip" => chosen.str("chip").unwrap_or_else(|| "Apple M4".into()).as_ref(),
+        "hardware_concurrency" => chosen.get("hardware_concurrency").and_then(|v| v.as_int()).unwrap_or(10),
+        "device_memory" => clamp_w3c_device_memory(chosen.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8)),
+        "device_scale_factor" => chosen.get("device_scale_factor").and_then(|v| v.as_num()).unwrap_or(2.0),
+        "storage_quota_gb" => quotas[q_idx],
+        "screen_width" => sw,
+        "screen_height" => sh,
+        "menu_bar_height" => mb,
+        "color_depth" => chosen.get("color_depth").and_then(|v| v.as_int()).unwrap_or(30),
+        "webgl_vendor" => chosen.str("webgl_vendor").unwrap_or_else(|| "Google Inc. (Apple)".into()).as_ref(),
+        "webgl_renderer" => chosen
+            .str("webgl_renderer")
+            .unwrap_or_else(|| "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)".into())
+            .as_ref(),
+        "webgpu_vendor" => chosen.str("webgpu_vendor").unwrap_or_else(|| "apple".into()).as_ref(),
+        "webgpu_architecture" => chosen.str("webgpu_architecture").unwrap_or_else(|| "metal-3".into()).as_ref(),
+        "canvas_noise" => true,
+        "audio_noise" => true,
+        "client_rects_noise" => true,
+        "fonts_noise" => true,
+        "webgl_spoof" => true,
+        "anti_tamper_mode" => false,
+        "version_policy" => "follow_kernel",
+    }
+}
+
+/// 校验导入或磁盘上已有的 `fingerprint` 字典：有效就保留（补齐缺省值），无效返回 None
+pub fn valid_fingerprint(d: &Dict) -> Option<Dict> {
+    let seed = d.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0)?;
+    let out = sample_apple_silicon_fingerprint();
+    for (k, v) in d.items() {
+        out.set(k, v);
+    }
+    out.set("seed", seed);
+    let mem = out.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8);
+    out.set("device_memory", clamp_w3c_device_memory(mem));
+    Some(out)
+}
+
+/// 从记录里给给人看的硬件摘要（如 `"Apple M4"`）
+pub fn chip_of(rec: &Dict) -> Option<String> {
+    let fp = rec.dict("fingerprint")?;
+    if let Some(c) = fp.str("chip").filter(|s| !s.trim().is_empty()) {
+        return Some(c.trim().to_string());
+    }
+    let rend = fp.str("webgl_renderer").unwrap_or_default();
+    re!(r"ANGLE Metal Renderer:\s*([^,)]+)").search(&rend).map(|m| m.g(1).trim().to_string())
+}
+
+/// 按种子确定性挑选 macOS 真实系统版本号（`X.Y.Z`，对齐 UA-CH `platformVersion`）
+pub fn select_deterministic_os_version(os_name: &str, seed: u64) -> String {
+    let cat = load_effective_catalog();
+    let plat = if matches!(os_name, "windows" | "linux") { os_name } else { "macos" };
+    let pool: Vec<String> = cat
+        .dict("os_versions")
+        .and_then(|d| d.list(plat).or_else(|| d.list("macos")))
+        .map(|l| l.items().into_iter().filter_map(|v| v.as_str().map(String::from)).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    if pool.is_empty() {
+        return "15.7.2".to_string();
+    }
+    let idx = (splitmix64(seed, 0x302) as usize) % pool.len();
+    pool[idx].clone()
+}
+
+/// 按种子和 Google 放量权重确定性挑选同主版本的 Chrome 四段真实版本号；目录未收录该主版本时返回空串交由 C++ 内核回退
+pub fn select_deterministic_browser_version(kernel_cr_ver: &str, seed: u64) -> String {
+    let maj = extract_major(kernel_cr_ver);
+    if maj.is_empty() {
+        return String::new();
+    }
+    let cat = load_effective_catalog();
+    let pool: Vec<(String, u64)> = cat
+        .dict("browser_versions")
+        .and_then(|d| d.list(&maj))
+        .map(|l| {
+            l.items()
+                .into_iter()
+                .filter_map(|item| {
+                    if let Some(s) = item.as_str() {
+                        Some((s.trim().to_string(), 10u64))
+                    } else if let Some(d) = item.as_dict() {
+                        let v = d.str("version")?.trim().to_string();
+                        let w = d.get("weight").and_then(|x| x.as_int()).unwrap_or(10).max(1) as u64;
+                        Some((v, w))
+                    } else {
+                        None
+                    }
+                })
+                .filter(|(v, _)| extract_major(v) == maj && v.split('.').count() == 4)
+                .collect()
+        })
+        .unwrap_or_default();
+    if pool.is_empty() {
+        return String::new();
+    }
+    let total: u64 = pool.iter().map(|(_, w)| *w).sum();
+    if total == 0 {
+        return pool[0].0.clone();
+    }
+    let draw = splitmix64(seed, 0x305) % total;
+    let mut acc = 0u64;
+    for (ver, w) in &pool {
+        acc += *w;
+        if draw < acc {
+            return ver.clone();
+        }
+    }
+    pool.last().expect("非空").0.clone()
+}
+
+/// 内核跨大版本升级时对齐 `brand_version`（遵循 `follow_kernel` 策略，防止老主版本号穿帮）
+pub fn reconcile_fingerprint_for_kernel_version(fp: &Dict, kernel_cr_ver: &str) -> bool {
+    let ker_major = extract_major(kernel_cr_ver);
+    if ker_major.is_empty() {
+        return false;
+    }
+    if fp.str("version_policy").as_deref() == Some("locked") {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(bv) = fp.str("brand_version").filter(|s| !s.trim().is_empty()) {
+        let bv_major = extract_major(&bv);
+        if !bv_major.is_empty() && bv_major != ker_major {
+            fp.set("brand_version", "");
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn scrub_cache_dirs_recursive(dir: &str) -> u64 {
+    let mut scrubbed = 0u64;
+    let Ok(names) = fs::listdir_sorted(dir) else { return 0 };
+    for name in names {
+        let p = path::join(dir, &name);
+        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+        if !m.file_type().is_dir() {
+            continue;
+        }
+        if KERNEL_UPGRADE_SCRUB_CACHE_DIRS.contains(&name.as_str()) {
+            scrubbed += dir_bytes(&p);
+            let _ = fs::rmtree(&p);
+        } else {
+            scrubbed += scrub_cache_dirs_recursive(&p);
+        }
+    }
+    scrubbed
+}
+
+fn dir_bytes(dir: &str) -> u64 {
+    let mut sum = 0u64;
+    let Ok(names) = fs::listdir_sorted(dir) else { return 0 };
+    for name in names {
+        let p = path::join(dir, &name);
+        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+        if m.file_type().is_dir() {
+            sum += dir_bytes(&p);
+        } else if m.file_type().is_file() {
+            sum += m.len();
+        }
+    }
+    sum
+}
+
+/// 跟踪 `<profile_dir>/cca-kernel-state.json`：内核版本或类型切换时仅清理着色器与 V8 字节码缓存，100% 保留登录状态与存储
+pub fn reconcile_profile_dir_on_kernel_change(
+    profile_dir: &str,
+    kernel_id: &str,
+    kernel_version: &str,
+    chromium_version: &str,
+) -> R<bool> {
+    fs::makedirs_mode(profile_dir, 0o700)?;
+    let state_file = path::join(profile_dir, "cca-kernel-state.json");
+    let old = load_quiet(&state_file).and_then(|v| v.as_dict());
+    let prev_id = old.as_ref().and_then(|d| d.str("kernel_id")).map(|s| s.to_string()).unwrap_or_default();
+    let prev_ver = old.as_ref().and_then(|d| d.str("kernel_version")).map(|s| s.to_string()).unwrap_or_default();
+    let prev_cr = old.as_ref().and_then(|d| d.str("chromium_version")).map(|s| s.to_string()).unwrap_or_default();
+
+    let cur_ver = if kernel_version.is_empty() { chromium_version } else { kernel_version };
+    let changed =
+        (!prev_ver.is_empty() && !cur_ver.is_empty() && prev_ver != cur_ver) || (!prev_id.is_empty() && prev_id != kernel_id);
+    if changed {
+        let _ = scrub_cache_dirs_recursive(profile_dir);
+    }
+    let new_state = dict! {
+        "kernel_id" => kernel_id,
+        "kernel_version" => cur_ver,
+        "chromium_version" => chromium_version,
+        "previous_kernel_version" => if changed { prev_ver.as_str() } else { "" },
+        "previous_chromium_version" => if changed { prev_cr.as_str() } else { "" },
+        "updated_at" => time(),
+    };
+    save_json(&state_file, &V::Dict(new_state), Some(0o600), false)?;
+    Ok(changed)
+}
+
+/// 出口国家/地区代码 → 合理的浏览器 `Accept-Language` / `navigator.languages` 列表（与 `cca-browser` `COUNTRY_LANGUAGE_MAP` 对齐）
+pub fn languages_for_country(country_code: &str) -> Vec<&'static str> {
+    match country_code.trim().to_ascii_uppercase().as_str() {
+        "US" => vec!["en-US", "en"],
+        "GB" => vec!["en-GB", "en-US", "en"],
+        "CA" => vec!["en-CA", "en-US", "en"],
+        "AU" => vec!["en-AU", "en-US", "en"],
+        "SG" => vec!["en-SG", "en-US", "en"],
+        "IN" => vec!["en-IN", "en-US", "en"],
+        "CN" => vec!["zh-CN", "zh", "en-US", "en"],
+        "HK" => vec!["zh-HK", "zh-TW", "zh", "en-US", "en"],
+        "TW" => vec!["zh-TW", "zh", "en-US", "en"],
+        "JP" => vec!["ja-JP", "ja", "en-US", "en"],
+        "KR" => vec!["ko-KR", "ko", "en-US", "en"],
+        "DE" => vec!["de-DE", "de", "en-US", "en"],
+        "FR" => vec!["fr-FR", "fr", "en-US", "en"],
+        "ES" => vec!["es-ES", "es", "en-US", "en"],
+        "MX" => vec!["es-MX", "es", "en-US", "en"],
+        "BR" => vec!["pt-BR", "pt", "en-US", "en"],
+        "PT" => vec!["pt-PT", "pt", "en-US", "en"],
+        "IT" => vec!["it-IT", "it", "en-US", "en"],
+        "NL" => vec!["nl-NL", "nl", "en-US", "en"],
+        "RU" => vec!["ru-RU", "ru", "en-US", "en"],
+        "UA" => vec!["uk-UA", "uk", "en-US", "en"],
+        "TR" => vec!["tr-TR", "tr", "en-US", "en"],
+        "VN" => vec!["vi-VN", "vi", "en-US", "en"],
+        "TH" => vec!["th-TH", "th", "en-US", "en"],
+        "ID" => vec!["id-ID", "id", "en-US", "en"],
+        "MY" => vec!["ms-MY", "en-MY", "en"],
+        "PH" => vec!["en-PH", "en-US", "en"],
+        "AE" => vec!["ar-AE", "en-US", "en"],
+        _ => vec!["en-US", "en"],
+    }
+}
+
+/// 同一出口节点上按账号 `seed` 派生确定性城市级微偏移（±0.012° ≈ 1.2km），避免多账号 6 位小数 GPS 完全重合
+pub fn derive_profile_coordinates(base_lat: f64, base_lon: f64, seed: u64) -> (f64, f64) {
+    let h_lat = splitmix64(seed, 0x4C4154) & 0xFFFF_FFFF;
+    let h_lon = splitmix64(seed, 0x4C4F4E) & 0xFFFF_FFFF;
+    let norm_lat = (h_lat as f64 / 4_294_967_295.0) * 2.0 - 1.0;
+    let norm_lon = (h_lon as f64 / 4_294_967_295.0) * 2.0 - 1.0;
+    let round6 = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
+    let lat = round6(base_lat + norm_lat * 0.012).clamp(-89.9, 89.9);
+    let lon = round6(base_lon + norm_lon * 0.012).clamp(-179.9, 179.9);
+    (lat, lon)
+}
+
+/// 冷启动要交给 bash 的参数（由 `cca-identity.json` 写出）
+pub struct LaunchIdentity {
+    pub identity_file: String,
+    pub window_size: String,
+    pub primary_lang: String,
+    pub accept_lang: String,
+}
+
+/// 读取账号最近一次 `preflight` 写下的 `health.json`（公网出口 IP、两字母国家码）
+fn account_exit_geo(key: &str) -> (String, String) {
+    let Some(h) = load_quiet(&path::join(&adir(key), "health.json")).and_then(|v| v.as_dict()) else {
+        return (String::new(), String::new());
+    };
+    let ip = h.str("ip").map(|s| s.trim().to_string()).unwrap_or_default();
+    let cc = h.str("country").map(|s| s.trim().to_ascii_uppercase()).unwrap_or_default();
+    (ip, cc)
+}
+
+/// 组装并落盘 `<profile_dir>/cca-identity.json`（`0600`），返回冷启动参数
+pub fn write_launch_identity(
+    key: &str,
+    profile_dir: &str,
+    fp: &Dict,
+    kernel_cr_ver: &str,
+    resolved_tz: &str,
+    license: Option<Dict>,
+) -> R<LaunchIdentity> {
+    let seed_i = fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0).unwrap_or(123_456_789);
+    let seed = seed_i as u64;
+    let os_plat = fp.str("os").map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "macos".into());
+    let brand =
+        fp.str("brand").filter(|s| !s.is_empty() && &**s != "Firefox").map(|s| s.to_string()).unwrap_or_else(|| "Chrome".into());
+
+    let req_bv = fp.str("brand_version").map(|s| s.trim().to_string()).unwrap_or_default();
+    let valid_bv = if !req_bv.is_empty() && (extract_major(&req_bv) == extract_major(kernel_cr_ver) || kernel_cr_ver.is_empty()) {
+        req_bv
+    } else if brand.eq_ignore_ascii_case("chromium") || brand.eq_ignore_ascii_case("ungoogled-chromium") {
+        kernel_cr_ver.to_string()
+    } else {
+        select_deterministic_browser_version(kernel_cr_ver, seed)
+    };
+
+    let anti_tamper = fp.truthy("anti_tamper_mode");
+    let dev_mem = clamp_w3c_device_memory(fp.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8));
+    let screen_w = fp.get("screen_width").and_then(|v| v.as_int()).unwrap_or(1512).max(900);
+    let screen_h = fp.get("screen_height").and_then(|v| v.as_int()).unwrap_or(982).max(640);
+    let dpr = fp.get("device_scale_factor").and_then(|v| v.as_num()).unwrap_or(if os_plat == "macos" { 2.0 } else { 1.0 });
+    let quota_gb = fp.get("storage_quota_gb").and_then(|v| v.as_int()).unwrap_or(512).max(64);
+    let cores = fp.get("hardware_concurrency").and_then(|v| v.as_int()).unwrap_or(10).clamp(2, 64);
+    let explicit_os_ver = fp.str("os_version").map(|s| s.trim().to_string()).unwrap_or_default();
+    let effective_os_ver =
+        if explicit_os_ver.is_empty() { select_deterministic_os_version(&os_plat, seed) } else { explicit_os_ver };
+
+    let (exit_ip, exit_cc) = account_exit_geo(key);
+    let langs = languages_for_country(&exit_cc);
+    let primary_lang = langs.first().copied().unwrap_or("en-US").to_string();
+    let accept_lang = langs.join(",");
+    let webgl_spoof = fp.get("webgl_spoof").is_none_or(|v| v.truthy());
+
+    let label = format!("{} · {}", t().label, name_of(key));
+    let identity = dict! {
+        "enabled" => true,
+        "seed" => seed_i,
+        "platform" => os_plat.as_str(),
+        "platform_version" => effective_os_ver.as_str(),
+        "brand" => brand.as_str(),
+        "hardware_concurrency" => cores,
+        "device_memory" => dev_mem,
+        "screen_width" => screen_w,
+        "screen_height" => screen_h,
+        "device_scale_factor" => dpr,
+        "storage_quota_gb" => quota_gb,
+        "timezone" => resolved_tz,
+        "languages" => V::List(List::from_vec(langs.iter().map(|s| V::from(*s)).collect())),
+        "webrtc_mode" => "disable_non_proxied_udp",
+        "webrtc_public_ip" => exit_ip.as_str(),
+        "canvas_noise" => if anti_tamper { false } else { fp.get("canvas_noise").is_none_or(|v| v.truthy()) },
+        "audio_noise" => if anti_tamper { false } else { fp.get("audio_noise").is_none_or(|v| v.truthy()) },
+        "client_rects_noise" => if anti_tamper { false } else { fp.get("client_rects_noise").is_none_or(|v| v.truthy()) },
+        "fonts_noise" => fp.get("fonts_noise").is_none_or(|v| v.truthy()),
+        "webgl_spoof" => webgl_spoof,
+        "anti_tamper_mode" => anti_tamper,
+        "window_label" => label.as_str(),
+    };
+    if os_plat == "macos" {
+        let mb = fp.get("menu_bar_height").and_then(|v| v.as_int()).unwrap_or_else(|| infer_mac_menu_bar(screen_w, screen_h));
+        identity.set("avail_top", mb);
+        identity.set("color_depth", fp.get("color_depth").and_then(|v| v.as_int()).unwrap_or(30));
+    }
+    if webgl_spoof {
+        for (k, def) in [
+            ("webgl_vendor", "Google Inc. (Apple)"),
+            ("webgl_renderer", "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)"),
+            ("webgpu_vendor", if os_plat == "macos" { "apple" } else { "" }),
+            ("webgpu_architecture", if os_plat == "macos" { "metal-3" } else { "" }),
+        ] {
+            let v = fp.str(k).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| def.to_string());
+            if !v.is_empty() {
+                identity.set(k, v.as_str());
+            }
+        }
+    }
+    if !valid_bv.is_empty() {
+        identity.set("brand_version", valid_bv.as_str());
+    }
+    if let (Some(lat), Some(lon)) = (fp.get("latitude").and_then(|v| v.as_num()), fp.get("longitude").and_then(|v| v.as_num())) {
+        let (jlat, jlon) = derive_profile_coordinates(lat, lon, seed);
+        identity.set("latitude", jlat);
+        identity.set("longitude", jlon);
+        identity.set("accuracy", fp.get("accuracy").and_then(|v| v.as_num()).unwrap_or(35.0));
+    }
+    if let Some(lic) = license {
+        identity.set("license", lic);
+    }
+
+    let avail_h = screen_h - if os_plat == "macos" { 92 } else { 48 };
+    let win_w = 900.max(screen_w.min(1600) - (splitmix64(seed, 0x501) % 48) as i64);
+    let win_h = 620.max(avail_h.clamp(640, 980) - (splitmix64(seed, 0x502) % 36) as i64);
+
+    let identity_file = path::join(profile_dir, "cca-identity.json");
+    save_json(&identity_file, &V::Dict(identity), Some(0o600), false)?;
+
+    Ok(LaunchIdentity { identity_file, window_size: format!("{win_w},{win_h}"), primary_lang, accept_lang })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splitmix_and_catalog_match_cca_browser() {
+        // 与 cca-browser consistency.splitmix64 同种子同流一致
+        let a = splitmix64(123_456_789, 0x302);
+        let b = splitmix64(123_456_789, 0x302);
+        assert_eq!(a, b);
+        assert_ne!(a, splitmix64(123_456_789, 0x305));
+
+        let fp = sample_apple_silicon_fingerprint();
+        assert_eq!(fp.str("os").as_deref(), Some("macos"));
+        assert_eq!(fp.get("device_memory").and_then(|v| v.as_int()), Some(8), "严格遵守 W3C 8GB 上限");
+        assert!(chip_of(&dict! { "fingerprint" => fp.clone() }).unwrap_or_default().starts_with("Apple M"));
+
+        let bv = select_deterministic_browser_version("159.0.8154.108", 123_456_789);
+        assert!(bv.starts_with("159.0.8154."), "{bv}");
+        let osv = select_deterministic_os_version("macos", 123_456_789);
+        assert_eq!(osv.split('.').count(), 3, "{osv}");
+    }
+
+    #[test]
+    fn follow_kernel_clears_cross_major_brand_version() {
+        let fp = sample_apple_silicon_fingerprint();
+        fp.set("brand_version", "158.0.8127.108");
+        assert!(reconcile_fingerprint_for_kernel_version(&fp, "159.0.8154.108"));
+        assert_eq!(fp.str("brand_version").as_deref(), Some(""));
+        fp.set("brand_version", "159.0.8154.112");
+        assert!(!reconcile_fingerprint_for_kernel_version(&fp, "159.0.8154.108"));
+        assert_eq!(fp.str("brand_version").as_deref(), Some("159.0.8154.112"));
+    }
+
+    #[test]
+    fn country_languages_and_coordinate_jitter() {
+        assert_eq!(languages_for_country("jp")[0], "ja-JP");
+        assert_eq!(languages_for_country("US")[0], "en-US");
+        let (lat1, lon1) = derive_profile_coordinates(37.7749, -122.4194, 111111111);
+        let (lat2, lon2) = derive_profile_coordinates(37.7749, -122.4194, 222222222);
+        assert_ne!((lat1, lon1), (lat2, lon2), "不同账号不会报完全一样的 6 位小数经纬度");
+        assert!((lat1 - 37.7749).abs() <= 0.013 && (lon1 - -122.4194).abs() <= 0.013);
+    }
+}

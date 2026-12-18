@@ -302,6 +302,9 @@ pub fn cu_install(state: &Dict, token: &V) -> R<()> {
     if cu().cli {
         return cli::cu_cli_install(state, token, &root);
     }
+    if cu().kernel {
+        return super::kernel::cu_kernel_install(state, token, &root);
+    }
     let _lock = ClientUpdateLock::acquire(&path::join(&root, "install.lock"))?;
     cu_recover(state)?;
     let stage = cu_validate_plan(state, token)?;

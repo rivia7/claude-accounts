@@ -20,7 +20,7 @@ func browserProtocolTests() {
           && im.arguments == ["browser", "import", "k", "/Users/me/a.ccab"] && im.inApp && !im.needsForms
           && ex.title == "导出 工作 的浏览器资料" && im.title == "导入 工作 的浏览器资料")
     check("结果码、失败码、同意项都认得",
-          [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport].allSatisfy(ResultCode.allKnown.contains)
+          [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport, .browserKernel].allSatisfy(ResultCode.allKnown.contains)
           && [FailCode.browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort, .browserPass, .browserForeign,
               .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome].allSatisfy(FailCode.allKnown.contains)
           && ConsentItem.allKnown.contains(.browserRestore))
@@ -62,6 +62,17 @@ func browserProtocolTests() {
           && bob.map { Texts.browserBackupNote($0.backups[1]) } == "恢复前自动备份 · 988 KB"
           && dave.map { Texts.browserBackupNote($0.backups[0]) } == "导入前自动备份 · 52 KB"
           && Texts.browserSize(999) == "999 B" && Texts.browserSize(1_500_000_000) == "1.5 GB")
+    let withChip = Account.sample([
+        "key": "chip@example.com", "kind": "oauth", "can": ["browser": true],
+        "browser": [
+            "id": "9f2c41d07ab35e68", "chip": "Apple M4", "created_epoch": 1793500000, "device": "mini", "used": true,
+            "backups": [["id": "20261107-083459", "at_epoch": 1794040499, "size": 2048, "files": 3, "auto": "migrate"]]
+        ]
+    ], tool: .claude).browser
+    check("CCA-Chromium 固定硬件指纹芯片档位与首次切换旧资料的自动迁移备份说法",
+          withChip?.chip == "Apple M4"
+          && withChip.map { Texts.browserProfile($0, now: now, calendar: utc) } == "编号 9f2c41d0 · Apple M4 · 11 月 1 日在 mini 上建的"
+          && withChip.map { Texts.browserBackupNote($0.backups[0]) } == "内核迁移前自动备份 · 2 KB")
     check("导出的文件名：账号的名字（/、: 换成 -）+「 浏览器资料.ccab」",
           AppModel.browserFileName(Account.sample(["key": "a/b:c(x@example.com)", "alias": "a/b:c", "name": "a/b:c", "kind": "oauth"], tool: .claude))
               == "a-b-c 浏览器资料.ccab")

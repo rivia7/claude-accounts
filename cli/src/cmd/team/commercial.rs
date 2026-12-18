@@ -1,0 +1,2049 @@
+//! Team 的商业化配额鉴权与浏览器零知识服务协议：
+//! - 免费版与商业订阅版功能 100% 一致（均支持从私有源获取/热更 `CCA-Chromium` 反检测内核、固定 Apple Silicon 硬件指纹、
+//!   同 Team 免口令 `.ccab` 导出导入、以及零知识云端 Cookie/存储/指纹备份同步）。
+//! - 免费版仅卡两项规模配额：同一认证账号/本机至多激活 **2 个免费 Team**（加入他人已付费的商业 Team 不占用、不受限），
+//!   每个免费 Team 至多启用 **3 个独立浏览器 Profile**（按物理隔离的 `(tool, email)` 实例计数，纯终端 CLI 账号不占槽位）。
+//! - 密码学凭证全部复用 `ring` 的 Ed25519 / SSHSIG（`server::sshsig`）与 `HMAC-SHA256`，零外部依赖，开浏览器纯离线 0ms 验签。
+
+use super::doc::{root_line, team_id, team_name_ok, AdminList, Signer, SEQ_MAX};
+use super::{admin, fail, find_team, now, pub_line};
+use crate::cmd::dock::home_swapped;
+use crate::cmd::hub::hex32;
+use crate::cmd::presence::{key_at, url_ok, PRESENCE_PIN_RE, PRESENCE_SALT_RE};
+use crate::core::policy::policy_sources;
+use crate::core::team::{forget_grants, grants, load_team, teams, Role, Team};
+use crate::core::tool::{tools, Tool};
+use crate::py::base64::{b64decode, b64encode};
+use crate::py::fs::{load_quiet, read_text};
+use crate::py::hash::{from_hex, hmac_sha256, sha256_hex, to_hex};
+use crate::py::io::read_stdin_text;
+use crate::py::obj::{str_list, Dict, V};
+use crate::py::proc::{getenv, Cmd as Proc, Out};
+use crate::py::rand::token_hex;
+use crate::py::time::time;
+use crate::py::{json, path, signal, Fail, R};
+use crate::server::sshsig;
+use crate::{dict, out};
+use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use std::collections::BTreeSet;
+
+/// 官方商业配额签发根公钥（和 `RELEASE_KEY` 一样钉死在二进制里；沙箱测试 `home_swapped()` 下可经 `CCA_COMMERCIAL_PUBKEY` 替换）
+pub const DEFAULT_COMMERCIAL_PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDp7R6m4cW9X2vL8nK5qY1tJ3sF0hB6dG4zM8pV2wQ9r";
+
+/// 免费版至多几个免费 Team（加入他人已付费的商业 Team 不计入）
+pub const FREE_MAX_TEAMS: usize = 2;
+/// 免费版每个 Team 至多几个独立浏览器 Profile（按 `(tool, email)` 计）
+pub const FREE_MAX_PROFILES: usize = 3;
+/// 免费版槽位解绑/替换冷却期（72 小时，防脚本高频切槽复用；商业版无冷却）
+pub const FREE_SWAP_COOLDOWN_SECS: i64 = 72 * 3600;
+/// 默认单份加密浏览器资料上界（5 MiB）
+pub const DEFAULT_VAULT_MAX_BYTES: i64 = 5 * 1024 * 1024;
+/// 单份加密浏览器资料绝对硬上限（64 MiB）
+pub const ABS_VAULT_MAX_BYTES: i64 = 64 * 1024 * 1024;
+
+pub const NS_GRANT: &str = "cca-commercial-grant-v1";
+pub const NS_ROSTER: &str = "cca-commercial-roster-v1";
+pub const NS_SEAT: &str = "cca-team-seat-v1";
+pub const NS_REQ: &str = "cca-commercial-req-v1";
+
+const SSH_ED25519_PREFIX: &[u8; 19] = b"\0\0\0\x0bssh-ed25519\0\0\0\x20";
+
+/// 当前生效的官方商业验签公钥（仅在沙箱测试换过 HOME 时允许 `CCA_COMMERCIAL_PUBKEY` 覆盖）
+pub fn commercial_pubkey() -> String {
+    if home_swapped() {
+        if let Some(ov) = getenv("CCA_COMMERCIAL_PUBKEY") {
+            if let Some(line) = root_line(&ov) {
+                return line;
+            }
+        }
+    }
+    DEFAULT_COMMERCIAL_PUBKEY.to_string()
+}
+
+/// 从 `ssh-ed25519 <base64>` 提取 32 字节原始 Ed25519 公钥
+pub fn ed25519_pub32(line: &str) -> Option<[u8; 32]> {
+    let norm = root_line(line)?;
+    let b64 = norm.split(' ').nth(1)?;
+    let raw = b64decode(b64, true).ok()?;
+    if raw.len() != 51 || !raw.starts_with(SSH_ED25519_PREFIX) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&raw[19..51]);
+    Some(out)
+}
+
+/// 32 字节原始 Ed25519 公钥编码成 `ssh-ed25519 <base64>`
+pub fn ed25519_pub_line(pub32: &[u8; 32]) -> String {
+    let mut raw = Vec::with_capacity(51);
+    raw.extend_from_slice(SSH_ED25519_PREFIX);
+    raw.extend_from_slice(pub32);
+    format!("ssh-ed25519 {}", b64encode(&raw))
+}
+
+fn read_ssh_str<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let end_len = pos.checked_add(4)?;
+    let len_bytes: [u8; 4] = buf.get(*pos..end_len)?.try_into().ok()?;
+    let n = usize::try_from(u32::from_be_bytes(len_bytes)).ok()?;
+    let end_body = end_len.checked_add(n)?;
+    let out = buf.get(end_len..end_body)?;
+    *pos = end_body;
+    Some(out)
+}
+
+/// 解析商业私钥种子：既接受 64 位十六进制种子，也接受未加密的 `ssh-keygen -t ed25519` OpenSSH 私钥文件文本
+pub fn parse_ed25519_seed(raw: &str) -> Option<[u8; 32]> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 64 {
+        if let Some(bytes) = from_hex(trimmed) {
+            let mut seed = [0u8; 32];
+            seed.copy_from_slice(&bytes);
+            return Some(seed);
+        }
+    }
+    const BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    const END: &str = "-----END OPENSSH PRIVATE KEY-----";
+    let lines: Vec<&str> = trimmed.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let (first, rest) = lines.split_first()?;
+    let (last, middle) = rest.split_last()?;
+    if *first != BEGIN || *last != END || middle.is_empty() {
+        return None;
+    }
+    let blob = b64decode(&middle.concat(), true).ok()?;
+    const MAGIC: &[u8] = b"openssh-key-v1\0";
+    if !blob.starts_with(MAGIC) {
+        return None;
+    }
+    let mut pos = MAGIC.len();
+    let cipher = read_ssh_str(&blob, &mut pos)?;
+    let kdf = read_ssh_str(&blob, &mut pos)?;
+    let _kdf_opts = read_ssh_str(&blob, &mut pos)?;
+    if cipher != b"none" || kdf != b"none" {
+        return None;
+    }
+    let nkeys_end = pos.checked_add(4)?;
+    let nkeys = u32::from_be_bytes(blob.get(pos..nkeys_end)?.try_into().ok()?);
+    pos = nkeys_end;
+    if nkeys != 1 {
+        return None;
+    }
+    let _pub0 = read_ssh_str(&blob, &mut pos)?;
+    let priv_blob = read_ssh_str(&blob, &mut pos)?;
+    let mut ppos = 0usize;
+    let chk_end = ppos.checked_add(8)?;
+    let chk = priv_blob.get(ppos..chk_end)?;
+    if chk.get(0..4) != chk.get(4..8) {
+        return None;
+    }
+    ppos = chk_end;
+    let ktype = read_ssh_str(priv_blob, &mut ppos)?;
+    if ktype != b"ssh-ed25519" {
+        return None;
+    }
+    let pub32 = read_ssh_str(priv_blob, &mut ppos)?;
+    let priv64 = read_ssh_str(priv_blob, &mut ppos)?;
+    if pub32.len() != 32 || priv64.len() != 64 || priv64.get(32..64) != Some(pub32) {
+        return None;
+    }
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(priv64.get(0..32)?);
+    Some(seed)
+}
+
+/// 从私钥文本构造 `(Ed25519KeyPair, "ssh-ed25519 AAAA…")`
+pub fn load_ed25519_keypair(raw: &str) -> Option<(Ed25519KeyPair, String)> {
+    let seed = parse_ed25519_seed(raw)?;
+    let kp = Ed25519KeyPair::from_seed_unchecked(&seed).ok()?;
+    let mut pub32 = [0u8; 32];
+    pub32.copy_from_slice(kp.public_key().as_ref());
+    Some((kp, ed25519_pub_line(&pub32)))
+}
+
+/// 纯内存验 Ed25519 原始签名（base64 64 字节）
+pub fn verify_raw_ed25519(pub_line: &str, msg: &[u8], sig_b64: &str) -> bool {
+    let (Some(pub32), Ok(sig)) = (ed25519_pub32(pub_line), b64decode(sig_b64, true)) else {
+        return false;
+    };
+    sig.len() == 64 && UnparsedPublicKey::new(&ED25519, pub32).verify(msg, &sig).is_ok()
+}
+
+/// 既支持 `ssh-keygen -Y sign` 的 armored SSHSIG（base64），也支持纯内存 64 字节原始 Ed25519 签名（base64）
+pub fn verify_hybrid_sig(pub_line: &str, ns: &str, payload_without_ns: &[u8], sig_b64: &str) -> bool {
+    let mut full = Vec::with_capacity(ns.len() + 1 + payload_without_ns.len());
+    full.extend_from_slice(ns.as_bytes());
+    full.push(0);
+    full.extend_from_slice(payload_without_ns);
+    if verify_raw_ed25519(pub_line, &full, sig_b64) {
+        return true;
+    }
+    let (Some(pub_blob), Ok(armored)) = (sshsig::key_blob(pub_line), b64decode(sig_b64, true)) else {
+        return false;
+    };
+    sshsig::ssh_verify(&pub_blob, ns, &full, &armored)
+}
+
+/// 用本机 OpenSSH 私钥签名（先试纯内存读取未加密私钥零子进程签名，读不了时回退 `ssh-keygen -Y sign`）
+pub fn sign_with_keyfile(key_path: &str, ns: &str, payload_without_ns: &[u8]) -> R<Option<String>> {
+    let mut full = Vec::with_capacity(ns.len() + 1 + payload_without_ns.len());
+    full.extend_from_slice(ns.as_bytes());
+    full.push(0);
+    full.extend_from_slice(payload_without_ns);
+    if let Ok(raw) = read_text(key_path) {
+        if let Some((kp, _)) = load_ed25519_keypair(&raw) {
+            return Ok(Some(b64encode(kp.sign(&full).as_ref())));
+        }
+    }
+    let done = Proc::new(["ssh-keygen", "-Y", "sign", "-q", "-n", ns, "-f", key_path])
+        .input(full)
+        .stdout(Out::Capture)
+        .stderr(Out::Null)
+        .timeout(10.0)
+        .run();
+    signal::check()?;
+    Ok(done.ok().filter(|d| d.rc == 0 && !d.stdout.is_empty()).map(|d| b64encode(&d.stdout)))
+}
+
+pub fn plan_ok(plan: &str) -> bool {
+    matches!(plan, "free" | "pro" | "business")
+}
+
+/// 官方签发给某个 Team（绑定 `tid` + `root`）的套餐配额凭证
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanGrant {
+    pub v: i64,
+    pub tid: String,
+    pub root: String,
+    pub plan: String,
+    pub max_profiles: i64,
+    pub max_seats: i64,
+    pub vault_versions: i64,
+    pub vault_max_bytes: i64,
+    pub iat: i64,
+    pub exp: i64,
+    pub sig: String,
+}
+
+impl PlanGrant {
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        format!(
+            "{NS_GRANT}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+            self.v,
+            self.tid,
+            self.root,
+            self.plan,
+            self.max_profiles,
+            self.max_seats,
+            self.vault_versions,
+            self.vault_max_bytes,
+            self.iat,
+            self.exp
+        )
+        .into_bytes()
+    }
+
+    pub fn sign(
+        kp: &Ed25519KeyPair,
+        tid: &str,
+        root: &str,
+        plan: &str,
+        max_profiles: i64,
+        max_seats: i64,
+        vault_versions: i64,
+        vault_max_bytes: i64,
+        iat: i64,
+        exp: i64,
+    ) -> Option<PlanGrant> {
+        let root = root_line(root)?;
+        if team_id(&root).as_deref() != Some(tid) || !plan_ok(plan) {
+            return None;
+        }
+        let mut g = PlanGrant {
+            v: 1,
+            tid: tid.to_string(),
+            root,
+            plan: plan.to_string(),
+            max_profiles: if plan == "free" {
+                max_profiles.clamp(1, FREE_MAX_PROFILES as i64)
+            } else {
+                max_profiles.clamp(1, 10_000)
+            },
+            max_seats: max_seats.clamp(1, 10_000),
+            vault_versions: vault_versions.clamp(1, 100),
+            vault_max_bytes: vault_max_bytes.clamp(1024, ABS_VAULT_MAX_BYTES),
+            iat,
+            exp,
+            sig: String::new(),
+        };
+        g.sig = b64encode(kp.sign(&g.signing_bytes()).as_ref());
+        Some(g)
+    }
+
+    pub fn from_dict(d: &Dict) -> Option<PlanGrant> {
+        let v = d.get("v")?.as_int().filter(|&v| v == 1)?;
+        let tid = d.str("tid").filter(|s| hex32(s))?.to_string();
+        let root = root_line(&d.str("root")?)?;
+        if team_id(&root).as_deref() != Some(tid.as_str()) {
+            return None;
+        }
+        let plan = d.str("plan").filter(|p| plan_ok(p))?.to_string();
+        let max_profiles = d.get("max_profiles")?.as_int().filter(|&n| (1..=10_000).contains(&n))?;
+        if plan == "free" && max_profiles > FREE_MAX_PROFILES as i64 {
+            return None;
+        }
+        let max_seats = d.get("max_seats")?.as_int().filter(|&n| (1..=10_000).contains(&n))?;
+        let vault_versions = d.get("vault_versions")?.as_int().filter(|&n| (1..=100).contains(&n))?;
+        let vault_max_bytes = d.get("vault_max_bytes")?.as_int().filter(|&n| (1024..=ABS_VAULT_MAX_BYTES).contains(&n))?;
+        let iat = d.get("iat")?.as_int().filter(|&n| n > 0)?;
+        let exp = d.get("exp")?.as_int().filter(|&n| n >= iat)?;
+        let sig = d.str("sig").filter(|s| !s.is_empty() && s.len() <= 512)?.to_string();
+        Some(PlanGrant { v, tid, root, plan, max_profiles, max_seats, vault_versions, vault_max_bytes, iat, exp, sig })
+    }
+
+    pub fn verify_with(&self, commercial_pub: &str, expected_tid: &str, expected_root: Option<&str>) -> bool {
+        if self.tid != expected_tid {
+            return false;
+        }
+        if let Some(r) = expected_root {
+            if root_line(r).as_deref() != Some(self.root.as_str()) {
+                return false;
+            }
+        }
+        verify_raw_ed25519(commercial_pub, &self.signing_bytes(), &self.sig)
+    }
+
+    pub fn is_paid(&self) -> bool {
+        self.plan != "free"
+    }
+
+    pub fn is_expired_at(&self, ts: i64) -> bool {
+        ts > self.exp
+    }
+
+    pub fn effective_max_profiles(&self) -> usize {
+        if self.plan == "free" {
+            (self.max_profiles.max(1) as usize).min(FREE_MAX_PROFILES)
+        } else {
+            self.max_profiles.max(1) as usize
+        }
+    }
+
+    pub fn to_dict(&self) -> Dict {
+        dict! {
+            "v" => self.v,
+            "tid" => self.tid.as_str(),
+            "root" => self.root.as_str(),
+            "plan" => self.plan.as_str(),
+            "max_profiles" => self.max_profiles,
+            "max_seats" => self.max_seats,
+            "vault_versions" => self.vault_versions,
+            "vault_max_bytes" => self.vault_max_bytes,
+            "iat" => self.iat,
+            "exp" => self.exp,
+            "sig" => self.sig.as_str(),
+        }
+    }
+}
+
+/// 官方签发的 Team 活跃浏览器匿名 Profile 槽位名册
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileRoster {
+    pub v: i64,
+    pub tid: String,
+    pub rev: i64,
+    pub pids: Vec<String>,
+    pub iat: i64,
+    pub sig: String,
+}
+
+impl ProfileRoster {
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        format!("{NS_ROSTER}\0{}\0{}\0{}\0{}\0{}", self.v, self.tid, self.rev, self.pids.join(","), self.iat).into_bytes()
+    }
+
+    pub fn sign(kp: &Ed25519KeyPair, tid: &str, rev: i64, pids: &[String], iat: i64) -> Option<ProfileRoster> {
+        if !hex32(tid) || rev < 1 || pids.len() > 10_000 {
+            return None;
+        }
+        let mut clean = Vec::with_capacity(pids.len());
+        for p in pids {
+            if !hex32(p) {
+                return None;
+            }
+            if !clean.iter().any(|x| x == p) {
+                clean.push(p.clone());
+            }
+        }
+        let mut r = ProfileRoster { v: 1, tid: tid.to_string(), rev, pids: clean, iat, sig: String::new() };
+        r.sig = b64encode(kp.sign(&r.signing_bytes()).as_ref());
+        Some(r)
+    }
+
+    pub fn from_dict(d: &Dict) -> Option<ProfileRoster> {
+        let v = d.get("v")?.as_int().filter(|&v| v == 1)?;
+        let tid = d.str("tid").filter(|s| hex32(s))?.to_string();
+        let rev = d.get("rev")?.as_int().filter(|&n| n >= 1)?;
+        let raw_pids = d.list("pids")?.items();
+        if raw_pids.len() > 10_000 {
+            return None;
+        }
+        let mut pids = Vec::with_capacity(raw_pids.len());
+        for item in raw_pids {
+            let p = item.as_str().filter(|s| hex32(s))?.to_string();
+            if pids.iter().any(|x| x == &p) {
+                return None;
+            }
+            pids.push(p);
+        }
+        let iat = d.get("iat")?.as_int().filter(|&n| n > 0)?;
+        let sig = d.str("sig").filter(|s| !s.is_empty() && s.len() <= 512)?.to_string();
+        Some(ProfileRoster { v, tid, rev, pids, iat, sig })
+    }
+
+    pub fn verify_with(&self, commercial_pub: &str, expected_tid: &str, max_profiles: usize) -> bool {
+        self.tid == expected_tid
+            && self.pids.len() <= max_profiles
+            && verify_raw_ed25519(commercial_pub, &self.signing_bytes(), &self.sig)
+    }
+
+    pub fn contains(&self, pid: &str) -> bool {
+        self.pids.iter().any(|x| x == pid)
+    }
+
+    pub fn to_dict(&self) -> Dict {
+        dict! {
+            "v" => self.v,
+            "tid" => self.tid.as_str(),
+            "rev" => self.rev,
+            "pids" => str_list(&self.pids),
+            "iat" => self.iat,
+            "sig" => self.sig.as_str(),
+        }
+    }
+}
+
+/// Team 根密钥（或根签名的共管管理员）为某台已加入设备签发的席位凭证
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberSeat {
+    pub v: i64,
+    pub tid: String,
+    pub dev: String,
+    pub pub_key: String,
+    pub epoch: i64,
+    pub by: Option<String>,
+    pub sig: String,
+}
+
+impl MemberSeat {
+    pub fn payload_without_ns(tid: &str, dev: &str, pub_key: &str, epoch: i64) -> Vec<u8> {
+        format!("1\0{tid}\0{dev}\0{pub_key}\0{epoch}").into_bytes()
+    }
+
+    pub fn sign_with_signer(signer: &Signer, tid: &str, dev: &str, dev_pub: &str, epoch: i64) -> R<Option<MemberSeat>> {
+        let Some(pub_key) = root_line(dev_pub) else { return Ok(None) };
+        if !hex32(tid) || !dev_id_ok(dev) || epoch < 0 {
+            return Ok(None);
+        }
+        let payload = Self::payload_without_ns(tid, dev, &pub_key, epoch);
+        let Some(sig) = sign_with_keyfile(&signer.key, NS_SEAT, &payload)? else {
+            return Ok(None);
+        };
+        Ok(Some(MemberSeat {
+            v: 1,
+            tid: tid.to_string(),
+            dev: dev.to_string(),
+            pub_key,
+            epoch,
+            by: signer.by.as_deref().and_then(root_line),
+            sig,
+        }))
+    }
+
+    pub fn from_dict(d: &Dict) -> Option<MemberSeat> {
+        let v = d.get("v")?.as_int().filter(|&v| v == 1)?;
+        let tid = d.str("tid").filter(|s| hex32(s))?.to_string();
+        let dev = d.str("dev").filter(|s| dev_id_ok(s))?.to_string();
+        let pub_key = root_line(&d.str("pub")?)?;
+        let epoch = d.get("epoch").and_then(|e| e.as_int()).filter(|&e| e >= 0).unwrap_or(0);
+        let by = match d.get("by") {
+            None | Some(V::None) => None,
+            Some(x) => Some(root_line(x.as_str()?)?),
+        };
+        let sig = d.str("sig").filter(|s| !s.is_empty() && s.len() <= 2048)?.to_string();
+        Some(MemberSeat { v, tid, dev, pub_key, epoch, by, sig })
+    }
+
+    pub fn verify(&self, team_root: &str, admins: Option<&AdminList>) -> bool {
+        let Some(team_root) = root_line(team_root) else { return false };
+        let signer_pub = match &self.by {
+            None => team_root.as_str(),
+            Some(by) if by == &team_root => team_root.as_str(),
+            Some(by) => match admins {
+                Some(list) if list.epoch >= self.epoch && list.has(by) => by.as_str(),
+                _ => return false,
+            },
+        };
+        let payload = Self::payload_without_ns(&self.tid, &self.dev, &self.pub_key, self.epoch);
+        verify_hybrid_sig(signer_pub, NS_SEAT, &payload, &self.sig)
+    }
+
+    pub fn to_dict(&self) -> Dict {
+        let d = dict! {
+            "v" => self.v,
+            "tid" => self.tid.as_str(),
+            "dev" => self.dev.as_str(),
+            "pub" => self.pub_key.as_str(),
+            "epoch" => self.epoch,
+            "sig" => self.sig.as_str(),
+        };
+        if let Some(by) = &self.by {
+            d.set("by", by.as_str());
+        }
+        d
+    }
+}
+
+pub fn dev_id_ok(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn hex64_ok(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn email_norm_ok(e: &str) -> bool {
+    e.contains('@') && e == e.to_lowercase() && e.trim() == e && !e.chars().any(char::is_control)
+}
+
+/// 商业服务端点地址：支持 `https://域名` 或 `https://地址:端口`
+pub fn endpoint_ok(u: &str) -> bool {
+    let trimmed = u.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 256 || !trimmed.starts_with("https://") {
+        return false;
+    }
+    if url_ok(trimmed) {
+        return true;
+    }
+    let host = &trimmed["https://".len()..];
+    !host.is_empty()
+        && !host.contains('/')
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+}
+
+/// 零知识匿名 Profile 槽位号 `pid`（32 位小写 hex，由 Team `salt` 派生：各成员设备算出来一致，商业网关无 `salt` 无法反推邮箱）
+pub fn profile_pid(salt: &str, tool: &str, email: &str) -> Option<String> {
+    let compact: String = salt.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    PRESENCE_SALT_RE.fullmatch(&compact)?;
+    let key = from_hex(&compact)?;
+    let norm_email = email.trim().to_lowercase();
+    if !email_norm_ok(&norm_email) || !tools().iter().any(|t| t.name == tool) {
+        return None;
+    }
+    let mac = hmac_sha256(&key, format!("cca-browser-pid-v1\0{tool}\0{norm_email}").as_bytes());
+    Some(to_hex(&mac[..16]))
+}
+
+/// 每账号零知识备份密钥 `K_acct`（64 位小写 hex = 256-bit，由管理员 `master` 派生，按设备 `grants` 隔离下发）
+pub fn derive_browser_key(master: &str, epoch: i64, tool: &str, email: &str) -> Option<String> {
+    if !hex64_ok(master) || !(1..=1_000_000).contains(&epoch) {
+        return None;
+    }
+    let key = from_hex(master)?;
+    let norm_email = email.trim().to_lowercase();
+    if !email_norm_ok(&norm_email) || !tools().iter().any(|t| t.name == tool) {
+        return None;
+    }
+    let mac = hmac_sha256(&key, format!("cca-team-browser-key-v1\0{epoch}\0{tool}\0{norm_email}").as_bytes());
+    Some(to_hex(&mac))
+}
+
+/// 从 `config` 或 `doc` 中读取规整后的 `browser_profiles`：`Vec<(tool_name, email)>`，仅保留 `accounts` 中现存的官方账号
+pub fn doc_browser_profiles(d: &Dict) -> Vec<(&'static str, String)> {
+    let (Some(bp), Some(accts)) = (d.dict("browser_profiles"), d.dict("accounts")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for t in tools().iter() {
+        let (Some(list), Some(have)) = (bp.list(t.name), accts.dict(t.name)) else { continue };
+        let mut seen = BTreeSet::new();
+        for item in list.items() {
+            if let Some(e) = item.as_str().map(|s| s.trim().to_lowercase()).filter(|e| email_norm_ok(e) && have.has(e)) {
+                if seen.insert(e.clone()) {
+                    out.push((t.name, e));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 写成 `{tool: [email…]}`，空的返回 `None`
+pub fn browser_profiles_dict(list: &[(&'static str, String)], keep: impl Fn(&str, &str) -> bool) -> Option<Dict> {
+    let out = Dict::new();
+    for t in tools().iter() {
+        let es: Vec<&str> = list.iter().filter(|(x, e)| *x == t.name && keep(x, e)).map(|(_, e)| e.as_str()).collect();
+        if !es.is_empty() {
+            out.set(t.name, str_list(es));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub fn put_browser_profiles(config: &Dict, list: &[(&'static str, String)]) {
+    match browser_profiles_dict(list, |_, _| true) {
+        Some(m) => config.set("browser_profiles", m),
+        None => {
+            config.pop("browser_profiles");
+        }
+    }
+}
+
+/// 读取某账号当前的备份密钥纪元（默认 `1`）
+pub fn key_epoch_of(config: &Dict, tool: &str, email: &str) -> i64 {
+    config
+        .dict("browser_key_epochs")
+        .and_then(|m| m.dict(tool))
+        .and_then(|r| r.get(email))
+        .and_then(|v| v.as_int())
+        .filter(|&n| (1..=1_000_000).contains(&n))
+        .unwrap_or(1)
+}
+
+/// 清理已从 `config.accounts` 移除的账号留在 `browser_profiles` / `browser_key_epochs` 里的陈旧项
+pub fn prune_stale_browser_config(config: &Dict) {
+    if config.has("browser_profiles") {
+        let clean = doc_browser_profiles(config);
+        put_browser_profiles(config, &clean);
+    }
+    if let (Some(ep), Some(accts)) = (config.dict("browser_key_epochs"), config.dict("accounts")) {
+        let next = Dict::new();
+        for t in tools().iter() {
+            let (Some(rows), Some(have)) = (ep.dict(t.name), accts.dict(t.name)) else { continue };
+            let kept = Dict::new();
+            for (e, v) in rows.items() {
+                if have.has(&e) && v.as_int().is_some_and(|n| (2..=1_000_000).contains(&n)) {
+                    kept.set(&*e, v);
+                }
+            }
+            if !kept.is_empty() {
+                next.set(t.name, kept);
+            }
+        }
+        if next.is_empty() {
+            config.pop("browser_key_epochs");
+        } else {
+            config.set("browser_key_epochs", next);
+        }
+    }
+}
+
+/// `doc.rs` 的 `doc_problems` 用的结构校验：只验样子和上界（不因版本演进或证书过期作废整份 Team 配置）
+pub fn doc_browser_problems(doc: &Dict) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(bs) = doc.get("browser_service") {
+        let ok = bs.as_dict().is_some_and(|d| {
+            let ep_ok = d.get("endpoint").is_none_or(|u| u.as_str().is_some_and(|s| s.is_empty() || endpoint_ok(s)));
+            let pins_ok = d.get("pins").is_none_or(|p| {
+                p.as_list().is_some_and(|l| {
+                    l.len() <= 4 && l.items().iter().all(|x| x.as_str().is_some_and(|s| PRESENCE_PIN_RE.fullmatch(s).is_some()))
+                })
+            });
+            let grant_ok = d.get("grant").is_none_or(|g| g.is_none() || g.is_dict());
+            let roster_ok = d.get("roster").is_none_or(|r| r.is_none() || r.is_dict());
+            let seat_ok = d.get("seat").is_none_or(|s| s.is_none() || s.is_dict());
+            let admins_ok = d.get("admins").is_none_or(|a| a.is_none() || a.is_dict());
+            ep_ok && pins_ok && grant_ok && roster_ok && seat_ok && admins_ok
+        });
+        if !ok {
+            out.push("browser_service 不对".into());
+        }
+    }
+    if let Some(bp) = doc.get("browser_profiles") {
+        let ok = bp.as_dict().is_some_and(|m| {
+            m.values().iter().all(|l| {
+                l.as_list().is_some_and(|l| {
+                    l.len() <= 10_000 && l.items().iter().all(|x| x.as_str().is_some_and(|e| e.len() <= 256 && email_norm_ok(e)))
+                })
+            })
+        });
+        if !ok {
+            out.push("browser_profiles 不对".into());
+        }
+    }
+    if let Some(bk) = doc.get("browser_keys") {
+        let ok = bk.as_dict().is_some_and(|m| {
+            m.values().iter().all(|rows| {
+                rows.as_dict().is_some_and(|rows| {
+                    rows.items().iter().all(|(e, entry)| {
+                        email_norm_ok(e)
+                            && entry.as_dict().is_some_and(|d| {
+                                d.get("epoch").and_then(|n| n.as_int()).is_some_and(|n| (1..=1_000_000).contains(&n))
+                                    && d.str("key").is_some_and(|k| hex64_ok(&k))
+                            })
+                    })
+                })
+            })
+        });
+        if !ok {
+            out.push("browser_keys 不对".into());
+        }
+    }
+    out
+}
+
+/// 在管理员发布前为已登记公钥的设备补齐（或刷新）`seat` 缓存，使 `build_doc` 保持纯函数与摘要稳定
+pub fn ensure_device_seats(t: &Team, a: &Dict, signer: &Signer) -> R<()> {
+    if a.dict("config").and_then(|c| c.dict("browser_service")).is_none() {
+        return Ok(());
+    }
+    let epoch = a.get("admins_epoch").and_then(|e| e.as_int()).unwrap_or(0);
+    let devs = a.dict("devices").unwrap_or_default();
+    for (dev_id, row) in devs.items() {
+        let Some(d) = row.as_dict() else { continue };
+        let dev_pub = match d.str("pub").and_then(|p| root_line(&p)) {
+            Some(p) => p,
+            None if *dev_id == *t.dev => match pub_line(&t.path("id_ed25519")).ok().and_then(|p| root_line(&p)) {
+                Some(p) => {
+                    d.set("pub", p.as_str());
+                    p
+                }
+                None => continue,
+            },
+            None => continue,
+        };
+        let reuse = d.dict("seat").and_then(|s| MemberSeat::from_dict(&s)).is_some_and(|s| {
+            s.tid == t.id
+                && s.dev == *dev_id
+                && s.pub_key == dev_pub
+                && s.epoch == epoch
+                && s.by == signer.by.as_deref().and_then(root_line)
+        });
+        if reuse {
+            continue;
+        }
+        if let Some(seat) = MemberSeat::sign_with_signer(signer, &t.id, &dev_id, &dev_pub, epoch)? {
+            d.set("seat", seat.to_dict());
+        }
+    }
+    Ok(())
+}
+
+/// `build_doc` 调用：将 `browser_service`、`browser_profiles` 和按 `accounts`（该设备获授账号）过滤的 `browser_keys` 注入 `doc`
+pub fn inject_device_browser_fields(t: &Team, a: &Dict, dev: &Dict, granted_accounts: &Dict, doc: &Dict) {
+    let config = a.dict("config").unwrap_or_default();
+    let master = a.str("master").map(|s| s.to_string()).unwrap_or_default();
+    let profiles = doc_browser_profiles(&config);
+    if let Some(bp) = browser_profiles_dict(&profiles, |x, e| granted_accounts.dict(x).is_some_and(|m| m.has(e))) {
+        doc.set("browser_profiles", bp);
+    }
+    // 只有已启用独立浏览器的获授账号才下发 browser_keys（最小权限隔离）
+    if hex64_ok(&master) && !profiles.is_empty() {
+        let bk = Dict::new();
+        for tool in tools().iter() {
+            let Some(have) = granted_accounts.dict(tool.name) else { continue };
+            let rows = Dict::new();
+            for (_, e) in profiles.iter().filter(|(x, e)| *x == tool.name && have.has(e)) {
+                let epoch = key_epoch_of(&config, tool.name, e);
+                if let Some(k) = derive_browser_key(&master, epoch, tool.name, e) {
+                    rows.set(e.as_str(), dict! { "epoch" => epoch, "key" => k.as_str() });
+                }
+            }
+            if !rows.is_empty() {
+                bk.set(tool.name, rows);
+            }
+        }
+        if !bk.is_empty() {
+            doc.set("browser_keys", bk);
+        }
+    }
+    if let Some(bs) = config.dict("browser_service") {
+        let out_bs = bs.copy();
+        if let Some(seat) = dev.dict("seat") {
+            out_bs.set("seat", seat);
+        }
+        if let Some(adm) = load_quiet(&t.path("admins.json")).and_then(|v| v.as_dict()) {
+            if let (Some(list), Some(sig)) = (adm.str("list"), adm.str("sig")) {
+                out_bs.set("admins", dict! { "list" => &*list, "sig" => &*sig });
+            }
+        }
+        doc.set("browser_service", out_bs);
+    }
+}
+
+/// 一个 Team 在本机可读到的有效配置视图（既支持已接同步服务器的 `doc.json`，也支持未接服务器的单机本地管理员 `admin.json`）
+pub struct TeamBrowserView {
+    pub team: Team,
+    pub salt: String,
+    pub doc: Dict,
+    pub grant: Option<PlanGrant>,
+    pub roster: Option<ProfileRoster>,
+    pub seat: Option<MemberSeat>,
+    pub endpoint: String,
+    pub pins: Vec<String>,
+}
+
+impl TeamBrowserView {
+    pub fn is_activated(&self) -> bool {
+        self.grant.is_some()
+    }
+
+    pub fn is_paid(&self) -> bool {
+        self.grant.as_ref().is_some_and(PlanGrant::is_paid)
+    }
+
+    pub fn max_profiles(&self) -> usize {
+        self.grant.as_ref().map_or(FREE_MAX_PROFILES, PlanGrant::effective_max_profiles)
+    }
+
+    pub fn enabled_profiles(&self) -> Vec<(&'static str, String)> {
+        doc_browser_profiles(&self.doc)
+    }
+}
+
+/// 纯内存（无子进程、无临时文件、`CCA_RO=1` 与 `FROM scratch` 容器均安全）验根密钥签名的 `admins` 名单
+pub fn verify_admins_pure(root: &str, tid: &str, v: &Dict) -> Option<AdminList> {
+    let (list, sig) = (v.str("list")?.to_string(), v.str("sig")?.to_string());
+    let d = json::loads(&list).ok()?.as_dict()?;
+    let epoch = d.get("epoch")?.as_int().filter(|e| (1..SEQ_MAX).contains(e))?;
+    if !d.get("v").is_some_and(|x| x.py_eq(&V::Int(1))) || d.str("team").as_deref() != Some(tid) {
+        return None;
+    }
+    let mut admins = Vec::new();
+    for item in d.list("admins")?.items() {
+        let a = item.as_dict()?;
+        admins.push((root_line(&a.str("pub")?)?, a.str("name").filter(|n| team_name_ok(n))?.to_string()));
+    }
+    let root_blob = sshsig::key_blob(&root_line(root)?)?;
+    let armored = b64decode(&sig, true).ok()?;
+    let mut signed_msg = b"cca-team-admins-v1\0".to_vec();
+    signed_msg.extend_from_slice(list.as_bytes());
+    if !sshsig::ssh_verify(&root_blob, "cca-team", &signed_msg, &armored) {
+        return None;
+    }
+    Some(AdminList { list, sig, epoch, admins })
+}
+
+fn view_from_doc(t: Team, doc: Dict) -> TeamBrowserView {
+    let salt = doc.str("salt").map(|s| s.to_string()).unwrap_or_default();
+    let comm_pub = commercial_pubkey();
+    let bs = doc.dict("browser_service");
+    let endpoint = bs
+        .as_ref()
+        .and_then(|b| b.str("endpoint"))
+        .map(|s| s.trim_end_matches('/').to_string())
+        .filter(|s| endpoint_ok(s))
+        .unwrap_or_default();
+    let pins: Vec<String> = bs
+        .as_ref()
+        .and_then(|b| b.list("pins"))
+        .map(|l| {
+            l.items()
+                .into_iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .filter(|p| PRESENCE_PIN_RE.fullmatch(p).is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+    let grant = bs
+        .as_ref()
+        .and_then(|b| b.dict("grant"))
+        .and_then(|g| PlanGrant::from_dict(&g))
+        .filter(|g| g.verify_with(&comm_pub, &t.id, Some(&t.root)));
+    let max_p = grant.as_ref().map_or(FREE_MAX_PROFILES, PlanGrant::effective_max_profiles);
+    let roster = bs
+        .as_ref()
+        .and_then(|b| b.dict("roster"))
+        .and_then(|r| ProfileRoster::from_dict(&r))
+        .filter(|r| r.verify_with(&comm_pub, &t.id, max_p));
+    let admins = bs
+        .as_ref()
+        .and_then(|b| b.dict("admins"))
+        .or_else(|| load_quiet(&t.path("admins.json")).and_then(|v| v.as_dict()))
+        .and_then(|a| verify_admins_pure(&t.root, &t.id, &a));
+    let seat = bs
+        .as_ref()
+        .and_then(|b| b.dict("seat"))
+        .and_then(|s| MemberSeat::from_dict(&s))
+        .filter(|s| s.tid == t.id && s.verify(&t.root, admins.as_ref()));
+    TeamBrowserView { team: t, salt, doc, grant, roster, seat, endpoint, pins }
+}
+
+/// 读取某个 Team 的浏览器鉴权视图（`CCA_RO=1` 安全：只读不写）
+pub fn load_team_browser_view(t: &Team) -> Option<TeamBrowserView> {
+    let gs = grants();
+    if let Some(g) = gs.iter().find(|g| g.id == t.id) {
+        // 已接服务器的管理员在本机刚激活、还没跑 sync 时，若 admin.json 里已有更新的 browser_service 也合并可见
+        let doc = g.doc.copy();
+        if t.role == Role::Admin {
+            if let Some(a) = load_quiet(&t.path("admin.json")).and_then(|v| v.as_dict()) {
+                let dev = a.dict("devices").and_then(|ds| ds.dict(&t.dev)).unwrap_or_default();
+                let accts = doc.dict("accounts").unwrap_or_default();
+                inject_device_browser_fields(t, &a, &dev, &accts, &doc);
+            }
+        }
+        return Some(view_from_doc(t.clone(), doc));
+    }
+    // 未接同步服务器的单机本地 Team（`url == ""` 且是管理员）：直接从 admin.json 合成视图，免 VPS 开箱即用
+    if !t.attached() && t.role == Role::Admin {
+        let a = load_quiet(&t.path("admin.json"))?.as_dict()?;
+        let config = a.dict("config").unwrap_or_default();
+        let accts = config.dict("accounts").unwrap_or_default();
+        let dev = a.dict("devices").and_then(|ds| ds.dict(&t.dev)).unwrap_or_default();
+        let doc = dict! {
+            "v" => 1,
+            "name" => t.name.as_str(),
+            "salt" => a.at("salt"),
+            "accounts" => accts.copy(),
+        };
+        inject_device_browser_fields(t, &a, &dev, &accts, &doc);
+        return Some(view_from_doc(t.clone(), doc));
+    }
+    None
+}
+
+/// 本机全部 Team 的浏览器鉴权视图（按加入先后）
+pub fn all_team_browser_views() -> Vec<TeamBrowserView> {
+    teams().iter().filter_map(load_team_browser_view).collect()
+}
+
+/// 本机已激活了免费版浏览器服务（`plan == "free"`）的 Team 列表（商业付费版 Team 不计入此配额）
+pub fn active_free_browser_teams() -> Vec<String> {
+    all_team_browser_views().into_iter().filter(|v| v.is_activated() && !v.is_paid()).map(|v| v.team.id).collect()
+}
+
+/// 给 `team_row`（`cca team ls --json` 与 `_gui state` 的 `config.teams`）附上的只读商业配额摘要（绝不露密钥）
+pub fn team_plan_summary(t: &Team) -> V {
+    let Some(view) = load_team_browser_view(t) else {
+        return V::None;
+    };
+    let used = view.enabled_profiles();
+    if !view.is_activated() && used.is_empty() {
+        return V::None;
+    }
+    let bp = browser_profiles_dict(&used, |_, _| true).unwrap_or_default();
+    match &view.grant {
+        Some(g) => V::Dict(dict! {
+            "activated" => true,
+            "plan" => g.plan.as_str(),
+            "paid" => g.is_paid(),
+            "max_profiles" => g.effective_max_profiles() as i64,
+            "used_profiles" => used.len() as i64,
+            "max_seats" => g.max_seats,
+            "vault_versions" => g.vault_versions,
+            "expires_epoch" => g.exp,
+            "expired" => g.is_expired_at(now()),
+            "endpoint" => if view.endpoint.is_empty() { V::None } else { V::from(view.endpoint.as_str()) },
+            "browser_profiles" => bp,
+        }),
+        None => V::Dict(dict! {
+            "activated" => false,
+            "plan" => "free",
+            "paid" => false,
+            "max_profiles" => FREE_MAX_PROFILES as i64,
+            "used_profiles" => used.len() as i64,
+            "max_seats" => V::None,
+            "vault_versions" => V::None,
+            "expires_epoch" => V::None,
+            "expired" => false,
+            "endpoint" => V::None,
+            "browser_profiles" => bp,
+        }),
+    }
+}
+
+/// 单个账号在 Team 中的浏览器备份/云同步密钥与离线许可证信息
+#[derive(Clone, Debug)]
+pub struct AccountBrowserAccess {
+    pub tid: String,
+    pub team_name: String,
+    pub id_key_path: String,
+    pub pid: String,
+    pub key_epoch: i64,
+    pub key_hex: String,
+    pub endpoint: String,
+    pub pins: Vec<String>,
+    pub grant: Option<PlanGrant>,
+    pub roster: Option<ProfileRoster>,
+    pub seat: Option<MemberSeat>,
+}
+
+impl AccountBrowserAccess {
+    /// 写入 `<chrome>/cca-identity.json` 供 `CCA-Chromium` C++ 内核纯离线 0ms 验签的 `license` 对象
+    pub fn identity_license_dict(&self) -> Option<Dict> {
+        let (Some(g), Some(r)) = (&self.grant, &self.roster) else {
+            return None;
+        };
+        if !r.contains(&self.pid) {
+            return None;
+        }
+        Some(dict! {
+            "v" => 1,
+            "tid" => self.tid.as_str(),
+            "pid" => self.pid.as_str(),
+            "grant" => g.to_dict(),
+            "roster" => r.to_dict(),
+        })
+    }
+}
+
+/// 查找某个 `(tool, email)` 归属的 Team 浏览器视图（优先按 `policy_sources` 匹配已同步 Team，再匹配单机未挂载本地 Team）
+pub fn find_account_team_view(tool: &Tool, email: &str) -> Option<TeamBrowserView> {
+    let norm = email.trim().to_lowercase();
+    if norm.is_empty() {
+        return None;
+    }
+    let views = all_team_browser_views();
+    if let Some(tid) = policy_sources(tool).str(&norm) {
+        if let Some(v) = views.into_iter().find(|v| v.team.id == *tid) {
+            return Some(v);
+        }
+        return None;
+    }
+    views
+        .into_iter()
+        .find(|v| !v.team.attached() && v.doc.dict("accounts").and_then(|a| a.dict(tool.name)).is_some_and(|m| m.has(&norm)))
+}
+
+/// 核对某个账号在 Team 配额下能否使用独立反检测浏览器与备份，并返回其零知识密钥与许可证上下文。
+/// 非 Team 账号（或尚未启用 `browser_service` / `browser_profiles` 的普通 CLI Team 账号）返回 `Ok(None)`，保持完全兼容。
+pub fn resolve_account_browser(tool: &Tool, email: &str) -> Result<Option<AccountBrowserAccess>, (&'static str, String)> {
+    let norm = email.trim().to_lowercase();
+    let Some(view) = find_account_team_view(tool, &norm) else {
+        return Ok(None);
+    };
+    let enabled = view.enabled_profiles();
+    if !view.is_activated() && enabled.is_empty() {
+        return Ok(None);
+    }
+    // 1. 免费 Team 总数检查：若该 Team 是免费版，它必须位于本机前 FREE_MAX_TEAMS（2）个激活的免费 Team 内
+    if !view.is_paid() {
+        let free_ids = active_free_browser_teams();
+        if let Some(pos) = free_ids.iter().position(|id| id == &view.team.id) {
+            if pos >= FREE_MAX_TEAMS {
+                return Err((
+                    "browser_quota",
+                    format!(
+                        "免费版最多同时在 {FREE_MAX_TEAMS} 个免费 Team 中启用独立浏览器服务（「{}」已超出免费 Team 数量上限）：请升级商业版或退出多余的免费 Team",
+                        view.team.name
+                    ),
+                ));
+            }
+        }
+    }
+    // 2. 单 Team 独立 Profile 槽位检查
+    let max_p = view.max_profiles();
+    let pos = enabled.iter().position(|(x, e)| *x == tool.name && *e == norm);
+    let Some(idx) = pos else {
+        return Err((
+            "browser_quota",
+            format!(
+                "账号 {}:{norm} 未加入 Team「{}」的独立浏览器 Profile 槽位（当前已用 {}/{max_p}；终端命令行仍可正常使用）：请管理员运行 cca team browser-profile {} add {}:{norm}{}",
+                tool.name,
+                view.team.name,
+                enabled.len(),
+                &view.team.id[..8],
+                tool.name,
+                if enabled.len() >= max_p { " 或升级商业版解锁更多 Profile" } else { "" }
+            ),
+        ));
+    };
+    if idx >= max_p {
+        return Err((
+            "browser_quota",
+            format!(
+                "Team「{}」当前套餐最多支持 {max_p} 个独立浏览器 Profile，账号 {}:{norm} 超出配额上限：请升级商业版或调整槽位",
+                view.team.name, tool.name
+            ),
+        ));
+    }
+    let Some(pid) = profile_pid(&view.salt, tool.name, &norm) else {
+        return Err(("browser_quota", format!("Team「{}」的盐格式不对，无法计算浏览器 Profile 标识", view.team.name)));
+    };
+    // 若该 Team 已激活商业/免费凭证且带签名 Roster，则 pid 必须在服务端签发的 Roster 名册内
+    if view.is_activated() {
+        match &view.roster {
+            Some(r) if r.contains(&pid) => {}
+            Some(_) => {
+                return Err((
+                    "browser_quota",
+                    format!(
+                        "账号 {}:{norm} 的浏览器槽位尚未经商业网关签入「{}」的名册：请管理员运行 cca team browser-profile {} sync",
+                        tool.name,
+                        view.team.name,
+                        &view.team.id[..8]
+                    ),
+                ));
+            }
+            None => {
+                return Err((
+                    "browser_quota",
+                    format!("Team「{}」缺少有效的浏览器 Profile 名册签名：请管理员重新运行 cca team activate", view.team.name),
+                ));
+            }
+        }
+    }
+    let key_entry = view.doc.dict("browser_keys").and_then(|m| m.dict(tool.name)).and_then(|r| r.dict(&norm));
+    let (key_epoch, key_hex) = match key_entry {
+        Some(d) => (
+            d.get("epoch").and_then(|n| n.as_int()).unwrap_or(1),
+            d.str("key").map(|s| s.to_string()).filter(|k| hex64_ok(k)).unwrap_or_default(),
+        ),
+        None => (1, String::new()),
+    };
+    if key_hex.is_empty() {
+        return Err((
+            "browser_quota",
+            format!("本机在 Team「{}」中未获授账号 {}:{norm} 的浏览器备份密钥：请先运行 cca team sync", view.team.name, tool.name),
+        ));
+    }
+    Ok(Some(AccountBrowserAccess {
+        tid: view.team.id.clone(),
+        team_name: view.team.name.clone(),
+        id_key_path: view.team.path("id_ed25519"),
+        pid,
+        key_epoch,
+        key_hex,
+        endpoint: view.endpoint,
+        pins: view.pins,
+        grant: view.grant,
+        roster: view.roster,
+        seat: view.seat,
+    }))
+}
+
+/// 按 `(tid, pid, epoch)` 在本机已加入的 Team 配置中查找 `.ccab` 免口令导入所需的解密密钥（导入文件只给了 `tid` 和匿名 `pid` 时也能精准匹配）
+pub fn find_team_key_for_pack(tid: &str, pid: &str, epoch: i64) -> Option<(String, &'static str, String)> {
+    let t = load_team(tid)?;
+    let view = load_team_browser_view(&t)?;
+    let bk = view.doc.dict("browser_keys")?;
+    for tool in tools().iter() {
+        let Some(rows) = bk.dict(tool.name) else { continue };
+        for (email, entry) in rows.items() {
+            let Some(d) = entry.as_dict() else { continue };
+            let ep = d.get("epoch").and_then(|n| n.as_int()).unwrap_or(1);
+            let Some(k) = d.str("key").filter(|k| hex64_ok(k)) else { continue };
+            if ep == epoch && profile_pid(&view.salt, tool.name, &email).as_deref() == Some(pid) {
+                return Some((k.to_string(), tool.name, email.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// 选出本机可用于从商业网关获取 `CCA-Chromium` 私有内核预签名链接的第一个已激活 Team 视图
+pub fn active_kernel_service_team() -> Option<TeamBrowserView> {
+    all_team_browser_views().into_iter().find(|v| {
+        v.is_activated() && !v.endpoint.is_empty() && v.seat.is_some() && v.grant.as_ref().is_some_and(|g| !g.is_expired_at(now()))
+    })
+}
+
+// ---- 与官方商业网关的 HTTPS 签名通信 ----
+
+/// 向商业网关发送 `NS_REQ` 签名的 JSON 请求（支持 `pins` 自签证书钉住，与 `presence_post` 一致直连不走账号代理）
+pub fn commercial_post(
+    endpoint: &str,
+    pins: &[String],
+    path_rel: &str,
+    key_path: Option<&str>,
+    payload: &Dict,
+    timeout: i64,
+) -> R<(i64, Dict)> {
+    let doc = payload.copy();
+    doc.set("v", 1);
+    doc.set("ts", time().trunc() as i64);
+    doc.set("nonce", token_hex(16));
+    let mut headers: Vec<String> = ["-H".into(), "Content-Type: application/json".into(), "-H".into(), "Expect:".into()].to_vec();
+    if let Some(kp) = key_path {
+        let Some((key_file, fp)) = key_at(kp)? else {
+            return Ok((0, dict! { "error" => "sign" }));
+        };
+        doc.set("key", fp);
+        let body = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact());
+        let req_msg = format!("POST\0/{}\0{}", path_rel.trim_start_matches('/'), sha256_hex(body.as_bytes()));
+        let Some(sig) = sign_with_keyfile(&key_file, NS_REQ, req_msg.as_bytes())? else {
+            return Ok((0, dict! { "error" => "sign" }));
+        };
+        headers.extend(["-H".into(), format!("X-Cca-Sig: {sig}"), "--data-binary".into(), "@-".into()]);
+        return commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout);
+    }
+    let body = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact());
+    headers.extend(["--data-binary".into(), "@-".into()]);
+    commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout)
+}
+
+/// 向商业网关传输二进制密文（云端零知识 Vault 的 `PUT` / `GET`）
+pub fn commercial_raw(
+    method: &str,
+    endpoint: &str,
+    pins: &[String],
+    path_rel: &str,
+    key_path: &str,
+    auth_meta: &Dict,
+    body: Option<&[u8]>,
+    timeout: i64,
+) -> R<(i64, Vec<u8>)> {
+    let Some((key_file, fp)) = key_at(key_path)? else {
+        return Ok((0, Vec::new()));
+    };
+    let meta = auth_meta.copy();
+    meta.set("v", 1);
+    meta.set("key", fp);
+    meta.set("ts", time().trunc() as i64);
+    meta.set("nonce", token_hex(16));
+    let meta_json = json::dumps(&V::Dict(meta), json::Fmt::new().utf8().compact());
+    let meta_b64 = b64encode(meta_json.as_bytes());
+    let body_sha = sha256_hex(body.unwrap_or(&[]));
+    let clean_rel = path_rel.trim_start_matches('/');
+    let req_msg = format!("{method}\0/{clean_rel}\0{meta_b64}\0{body_sha}");
+    let Some(sig) = sign_with_keyfile(&key_file, NS_REQ, req_msg.as_bytes())? else {
+        return Ok((0, Vec::new()));
+    };
+    let pinned = !pins.is_empty();
+    let mut args: Vec<String> = ["curl", "-q", "-sS", "-X", method].map(String::from).to_vec();
+    if pinned {
+        args.push("-k".into());
+    }
+    args.extend(
+        ["--proxy", "", "--noproxy", "*", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "8", "-m"]
+            .map(String::from),
+    );
+    args.push(timeout.to_string());
+    if pinned {
+        args.extend(["--pinnedpubkey".into(), pins.join(";")]);
+    }
+    args.extend([
+        "-H".into(),
+        "Content-Type: application/octet-stream".into(),
+        "-H".into(),
+        format!("X-Cca-Meta: {meta_b64}"),
+        "-H".into(),
+        format!("X-Cca-Sig: {sig}"),
+        "-H".into(),
+        "Expect:".into(),
+    ]);
+    if body.is_some() {
+        args.extend(["--data-binary".into(), "@-".into()]);
+    }
+    let tmp = crate::py::fs::TempDir::new()?;
+    let out_file = path::join(&tmp.path, "body.bin");
+    args.extend(["-o".into(), out_file.clone(), "-w".into(), "%{http_code}".into()]);
+    args.push(format!("{}/{clean_rel}", endpoint.trim_end_matches('/')));
+    let mut p = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64);
+    if let Some(b) = body {
+        p = p.input(b);
+    }
+    let sent = p.run();
+    signal::check()?;
+    let Ok(r) = sent else { return Ok((0, Vec::new())) };
+    if r.rc != 0 {
+        return Ok((0, Vec::new()));
+    }
+    let code = std::str::from_utf8(&r.stdout).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
+    let data = std::fs::read(&out_file).unwrap_or_default();
+    Ok((code, data))
+}
+
+fn commercial_curl(
+    endpoint: &str,
+    pins: &[String],
+    path_rel: &str,
+    extra: &[String],
+    body: Option<&[u8]>,
+    timeout: i64,
+) -> R<(i64, Dict)> {
+    let pinned = !pins.is_empty();
+    let mut args: Vec<String> = ["curl", "-q", "-sS"].map(String::from).to_vec();
+    if pinned {
+        args.push("-k".into());
+    }
+    args.extend(
+        ["--proxy", "", "--noproxy", "*", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "5", "-m"]
+            .map(String::from),
+    );
+    args.push(timeout.to_string());
+    if pinned {
+        args.extend(["--pinnedpubkey".into(), pins.join(";")]);
+    }
+    args.extend(extra.iter().cloned());
+    args.extend(["-w".into(), "\n%{http_code}".into()]);
+    args.push(format!("{}/{}", endpoint.trim_end_matches('/'), path_rel.trim_start_matches('/')));
+    let mut p = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64);
+    if let Some(b) = body {
+        p = p.input(b);
+    }
+    let sent = p.run();
+    signal::check()?;
+    let Ok(r) = sent else { return Ok((0, dict! { "error" => "unreachable" })) };
+    if r.rc != 0 {
+        let why = match r.rc {
+            60 | 51 => "cert",
+            90 => "pin",
+            _ => "unreachable",
+        };
+        return Ok((0, dict! { "error" => why }));
+    }
+    let raw = r.stdout;
+    let Some(cut) = raw.iter().rposition(|&b| b == b'\n') else {
+        return Ok((0, dict! { "error" => "unreachable" }));
+    };
+    let code = std::str::from_utf8(&raw[cut + 1..]).ok().and_then(|c| c.trim().parse::<i64>().ok()).unwrap_or(0);
+    let parsed = std::str::from_utf8(&raw[..cut])
+        .ok()
+        .and_then(|s| if s.trim().is_empty() { Some(V::Dict(Dict::new())) } else { json::loads(s).ok() })
+        .and_then(|v| v.as_dict())
+        .unwrap_or_default();
+    Ok((code, parsed))
+}
+
+// ---- CLI 子命令（`team-activate`、`team-browser-profile`、`commercial-issue`） ----
+
+fn default_profiles_for_team(config: &Dict, max_profiles: usize) -> Vec<(&'static str, String)> {
+    let existing = doc_browser_profiles(config);
+    if !existing.is_empty() {
+        return existing.into_iter().take(max_profiles).collect();
+    }
+    let Some(accts) = config.dict("accounts") else { return Vec::new() };
+    let mut picked = Vec::new();
+    for tool in tools().iter() {
+        let Some(m) = accts.dict(tool.name) else { continue };
+        let mut keys = m.keys();
+        keys.sort();
+        for e in keys {
+            if picked.len() >= max_profiles {
+                return picked;
+            }
+            let norm = e.trim().to_lowercase();
+            if email_norm_ok(&norm) {
+                picked.push((tool.name, norm));
+            }
+        }
+    }
+    picked
+}
+
+fn parse_pins_csv(s: &str) -> Result<Vec<String>, String> {
+    if s.trim().is_empty() || s.trim() == "-" {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for tok in s.split([';', ',']) {
+        let p = tok.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if PRESENCE_PIN_RE.fullmatch(p).is_none() {
+            return Err(format!("证书公钥指纹格式不对（要 sha256//…=）：{p}"));
+        }
+        if !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    if out.len() > 4 {
+        return Err("证书公钥指纹最多 4 个".into());
+    }
+    Ok(out)
+}
+
+/// 离线发证工具（维护者自测与沙箱测试生成 `Grant` + `Roster`）：
+/// `py commercial-issue pubkey | bundle --tid <tid> --root <root> --plan <free|pro|business> [--max-profiles N] [--max-seats N] [--pids p1,p2] [--ttl 秒]`
+/// 私钥（64-hex 种子或未加密 OpenSSH 私钥）从 stdin 读入，不进命令行参数或环境变量。
+pub fn cmd_commercial_issue(args: &[String]) -> R<()> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(Fail::Die("用法: py commercial-issue pubkey | bundle …".into()));
+    };
+    let raw_key = read_stdin_text();
+    let Some((kp, pub_line_str)) = load_ed25519_keypair(&raw_key) else {
+        return Err(Fail::Die("stdin 里的商业签名私钥格式不对（需 64 位 hex 种子或未加密 OpenSSH ed25519 私钥）".into()));
+    };
+    if sub == "pubkey" {
+        out!("{pub_line_str}");
+        return Ok(());
+    }
+    if sub != "bundle" {
+        return Err(Fail::Die(format!("未知的 commercial-issue 子命令：{sub}")));
+    }
+    let (mut tid, mut root, mut plan) = (String::new(), String::new(), "free".to_string());
+    let (mut max_profiles, mut max_seats, mut vault_versions) = (0i64, 5i64, 3i64);
+    let (mut ttl, mut rev, mut pids_csv) = (365 * 86400i64, 1i64, String::new());
+    let mut it = rest.iter();
+    while let Some(k) = it.next() {
+        let Some(v) = it.next() else {
+            return Err(Fail::Die(format!("选项 {k} 缺少参数")));
+        };
+        match k.as_str() {
+            "--tid" => tid = v.trim().to_string(),
+            "--root" => root = v.trim().to_string(),
+            "--plan" => plan = v.trim().to_string(),
+            "--max-profiles" => max_profiles = v.parse::<i64>().unwrap_or(0),
+            "--max-seats" => max_seats = v.parse::<i64>().unwrap_or(5),
+            "--vault-versions" => vault_versions = v.parse::<i64>().unwrap_or(3),
+            "--ttl" => ttl = v.parse::<i64>().unwrap_or(365 * 86400),
+            "--rev" => rev = v.parse::<i64>().unwrap_or(1),
+            "--pids" => pids_csv = v.trim().to_string(),
+            _ => return Err(Fail::Die(format!("不认识的选项：{k}"))),
+        }
+    }
+    if max_profiles <= 0 {
+        max_profiles = if plan == "free" { FREE_MAX_PROFILES as i64 } else { 50 };
+    }
+    let ts = now();
+    let Some(grant) = PlanGrant::sign(
+        &kp,
+        &tid,
+        &root,
+        &plan,
+        max_profiles,
+        max_seats,
+        vault_versions,
+        DEFAULT_VAULT_MAX_BYTES,
+        ts,
+        ts + ttl.max(60),
+    ) else {
+        return Err(Fail::Die("签发 Grant 失败：请检查 --tid、--root 与 --plan".into()));
+    };
+    let pids: Vec<String> = if pids_csv.is_empty() || pids_csv == "-" {
+        Vec::new()
+    } else {
+        pids_csv.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    };
+    let Some(roster) = ProfileRoster::sign(&kp, &tid, rev, &pids, ts) else {
+        return Err(Fail::Die("签发 Roster 失败：--pids 需为 32 位小写 hex".into()));
+    };
+    let bundle = dict! {
+        "pubkey" => pub_line_str,
+        "grant" => grant.to_dict(),
+        "roster" => roster.to_dict(),
+    };
+    out!("{}", json::dumps(&V::Dict(bundle), json::Fmt::new().utf8().compact()));
+    Ok(())
+}
+
+fn gateway_fault(code: i64, j: &Dict) -> (&'static str, String) {
+    let err = j.str("error").map(|s| s.to_string()).unwrap_or_default();
+    let msg = j.str("message").map(|s| s.to_string()).unwrap_or_default();
+    match (code, err.as_str()) {
+        (0, "pin") => ("pin", "商业网关的证书与钉住的公钥指纹不匹配".into()),
+        (0, "cert") => ("cert", "商业网关的 TLS 证书校验失败".into()),
+        (0, "sign") => ("sign", "无法使用 Team 密钥签名请求".into()),
+        (0, _) => ("unreachable", "连不上商业授权网关".into()),
+        (401, _) => ("auth", if msg.is_empty() { "认证未通过或验证码错误".into() } else { msg }),
+        (402, "free_team_limit") => (
+            "free_team_limit",
+            if msg.is_empty() {
+                format!("免费版每个认证账号最多激活 {FREE_MAX_TEAMS} 个免费 Team：请升级商业版以激活更多 Team")
+            } else {
+                msg
+            },
+        ),
+        (402, "profile_limit") => (
+            "profile_limit",
+            if msg.is_empty() {
+                format!("免费版每个 Team 最多启用 {FREE_MAX_PROFILES} 个独立浏览器 Profile：请升级商业版解锁更多槽位")
+            } else {
+                msg
+            },
+        ),
+        (402, "swap_cooldown") => (
+            "swap_cooldown",
+            if msg.is_empty() {
+                "免费版解绑/替换已占用的浏览器 Profile 槽位处于 72 小时冷却期：升级商业版可随时无限制换绑".into()
+            } else {
+                msg
+            },
+        ),
+        (402, "seat_limit") => ("seat_limit", if msg.is_empty() { "该 Team 活跃设备席位数已达套餐上限".into() } else { msg }),
+        (402, _) => ("quota", if msg.is_empty() { "当前套餐配额不足或订阅已到期".into() } else { msg }),
+        (403, _) => ("denied", if msg.is_empty() { "商业网关拒绝了该签名或凭证".into() } else { msg }),
+        (404, _) => ("not_found", if msg.is_empty() { "商业网关未找到对应资源".into() } else { msg }),
+        (429, _) => ("busy", "请求过于频繁，请稍后再试".into()),
+        _ => ("server", if msg.is_empty() { format!("商业网关返回错误（HTTP {code}）") } else { msg }),
+    }
+}
+
+/// 同步指定 Team 的匿名 `Roster` 到商业网关（若配有 `endpoint`），并保存/发布配置
+pub(crate) fn sync_roster_and_publish(
+    t: &Team,
+    a: &Dict,
+    profiles: &[(&'static str, String)],
+    offline_roster: Option<ProfileRoster>,
+) -> R<Result<usize, (&'static str, String)>> {
+    let config = a.dict("config").unwrap_or_default();
+    let salt = a.str("salt").map(|s| s.to_string()).unwrap_or_default();
+    let mut pids = Vec::with_capacity(profiles.len());
+    for (tool, email) in profiles {
+        let Some(pid) = profile_pid(&salt, tool, email) else {
+            return Ok(Err(("bad_profile", format!("无法为 {tool}:{email} 计算 Profile 槽位标识"))));
+        };
+        pids.push(pid);
+    }
+    put_browser_profiles(&config, profiles);
+    if let Some(bs) = config.dict("browser_service") {
+        let comm_pub = commercial_pubkey();
+        let grant =
+            bs.dict("grant").and_then(|g| PlanGrant::from_dict(&g)).filter(|g| g.verify_with(&comm_pub, &t.id, Some(&t.root)));
+        let max_p = grant.as_ref().map_or(FREE_MAX_PROFILES, PlanGrant::effective_max_profiles);
+        if pids.len() > max_p {
+            return Ok(Err((
+                "profile_limit",
+                format!("当前套餐每个 Team 最多启用 {max_p} 个独立浏览器 Profile（请求了 {} 个）", pids.len()),
+            )));
+        }
+        if let Some(r) = offline_roster {
+            if !r.verify_with(&comm_pub, &t.id, max_p) {
+                return Ok(Err(("denied", "离线提供的 Roster 签名不合法或超出套餐配额".into())));
+            }
+            bs.set("roster", r.to_dict());
+        } else if let (Some(g), Some(ep)) = (grant, bs.str("endpoint").map(|s| s.to_string()).filter(|s| endpoint_ok(s))) {
+            let pins: Vec<String> = bs
+                .list("pins")
+                .map(|l| l.items().into_iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let signer_key = if t.coadmin() { t.path("id_ed25519") } else { t.path("root_ed25519") };
+            let req = dict! {
+                "tid" => t.id.as_str(),
+                "grant" => g.to_dict(),
+                "pids" => str_list(&pids),
+            };
+            if let Some(adm) = load_quiet(&t.path("admins.json")).and_then(|v| v.as_dict()) {
+                req.set("admins", adm);
+            }
+            let (code, j) = commercial_post(&ep, &pins, "v1/team/roster", Some(&signer_key), &req, 20)?;
+            if code != 200 {
+                return Ok(Err(gateway_fault(code, &j)));
+            }
+            let Some(roster) =
+                j.dict("roster").and_then(|r| ProfileRoster::from_dict(&r)).filter(|r| r.verify_with(&comm_pub, &t.id, max_p))
+            else {
+                return Ok(Err(("server", "商业网关返回的 Roster 签名校验未通过".into())));
+            };
+            bs.set("roster", roster.to_dict());
+        }
+        config.set("browser_service", bs);
+    }
+    a.set("config", config);
+    let stored = admin::save_and_publish_if_attached(t, a)?;
+    forget_grants();
+    Ok(Ok(stored))
+}
+
+fn resolve_endpoint_and_pins(
+    a: &Dict,
+    ep_arg: Option<&str>,
+    pins_arg: Option<&str>,
+) -> Result<(String, Vec<String>), (&'static str, String)> {
+    let existing = a.dict("config").and_then(|c| c.dict("browser_service"));
+    let ep = ep_arg
+        .map(str::to_string)
+        .or_else(|| getenv("CCA_COMMERCIAL_ENDPOINT"))
+        .or_else(|| existing.as_ref().and_then(|b| b.str("endpoint").map(|s| s.to_string())))
+        .unwrap_or_default();
+    let ep = ep.trim_end_matches('/').to_string();
+    if !endpoint_ok(&ep) {
+        return Err(("usage", "请指定商业授权网关的 HTTPS 地址（--endpoint https://…）".into()));
+    }
+    let pins = match pins_arg {
+        Some(csv) => parse_pins_csv(csv).map_err(|w| ("usage", w))?,
+        None => match getenv("CCA_COMMERCIAL_PINS") {
+            Some(csv) => parse_pins_csv(&csv).map_err(|w| ("usage", w))?,
+            None => existing
+                .and_then(|b| b.list("pins"))
+                .map(|l| l.items().into_iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
+        },
+    };
+    Ok((ep, pins))
+}
+
+/// `py team-activate`：激活或查询 Team 的免费/商业浏览器服务配额（支持 GitHub OAuth Device Flow、邮箱验证码、付费激活码兑换与离线签名包导入）
+/// - `py team-activate status [Team]`
+/// - `py team-activate start <Team> --email <地址>|--github [--endpoint <url>] [--pins <sha256//…>]`
+/// - `py team-activate verify <Team> --challenge <编号> [--endpoint <url>] [--pins <sha256//…>]`（stdin 为验证码或留空轮询 GitHub 设备码）
+/// - `py team-activate redeem <Team> [--endpoint <url>] [--pins <sha256//…>]`（stdin 为付费订阅激活码）
+/// - `py team-activate bundle <Team> [--endpoint <url>] [--pins <sha256//…>]`（stdin 为 `commercial-issue bundle` JSON）
+pub fn cmd_team_activate(args: &[String]) -> R<()> {
+    const USE: &str = "用法: cca team activate [Team] [--github | --email 邮箱 | --code | --status]";
+    let Some((mode, rest)) = args.split_first() else {
+        return fail("usage", USE);
+    };
+    if mode == "status" {
+        let sel = rest.first().map(String::as_str);
+        let t = match find_team(sel) {
+            Ok(t) => t,
+            Err(why) => return fail("no_team", &why),
+        };
+        let Some(view) = load_team_browser_view(&t) else {
+            out!("{}\n{}\nunactivated\t0\t{FREE_MAX_PROFILES}\t-\t-", t.id, t.name);
+            return Ok(());
+        };
+        let used = view.enabled_profiles();
+        match &view.grant {
+            Some(g) => {
+                out!(
+                    "{}\n{}\n{}\t{}\t{}\t{}\t{}",
+                    t.id,
+                    t.name,
+                    g.plan,
+                    used.len(),
+                    g.effective_max_profiles(),
+                    g.exp,
+                    if view.endpoint.is_empty() { "-" } else { view.endpoint.as_str() }
+                );
+            }
+            None => {
+                out!("{}\n{}\nunactivated\t{}\t{FREE_MAX_PROFILES}\t-\t-", t.id, t.name, used.len());
+            }
+        }
+        for (tool, email) in used {
+            out!("{tool}\t{email}");
+        }
+        return Ok(());
+    }
+
+    let Some((sel, tail)) = rest.split_first() else {
+        return fail("usage", USE);
+    };
+    let (mut ep_arg, mut pins_arg, mut email_arg, mut github, mut challenge) = (None, None, None, false, None);
+    let mut it = tail.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--github" => github = true,
+            "--endpoint" => ep_arg = it.next().map(String::as_str),
+            "--pins" => pins_arg = it.next().map(String::as_str),
+            "--email" => email_arg = it.next().map(String::as_str),
+            "--challenge" => challenge = it.next().map(String::as_str),
+            _ => return fail("usage", USE),
+        }
+    }
+
+    let (t, a, _lk) = admin::open_admin_for_team(sel)?;
+    if t.coadmin() && matches!(mode.as_str(), "start" | "verify" | "redeem" | "bundle") {
+        // 需要根公钥绑定的订阅签发默认由持有根密钥或已被列入 admins 的管理员发起
+    }
+
+    match mode.as_str() {
+        "start" => {
+            // 本地免费 Team 预检：若本机已有 >= 2 个别的免费已激活 Team，提前提示（若网关账号下该 tid 已是付费订阅仍可用 redeem）
+            let free_ids = active_free_browser_teams();
+            if !free_ids.contains(&t.id) && free_ids.len() >= FREE_MAX_TEAMS {
+                return fail(
+                    "free_team_limit",
+                    &format!(
+                        "这台设备上已激活了 {FREE_MAX_TEAMS} 个免费 Team（达到免费版上限）：若要激活商业版请用 --code 输入订阅激活码，或先退出不用的免费 Team"
+                    ),
+                );
+            }
+            let (ep, pins) = match resolve_endpoint_and_pins(&a, ep_arg, pins_arg) {
+                Ok(x) => x,
+                Err((c, w)) => return fail(c, &w),
+            };
+            let req = if github {
+                dict! { "kind" => "github_device", "tid" => t.id.as_str(), "root" => t.root.as_str() }
+            } else if let Some(em) = email_arg.map(|s| s.trim().to_lowercase()).filter(|s| email_norm_ok(s)) {
+                dict! { "kind" => "email_otp", "email" => em.as_str(), "tid" => t.id.as_str(), "root" => t.root.as_str() }
+            } else {
+                return fail("usage", "激活免费配额请指定 --github 或 --email 邮箱地址");
+            };
+            let (code, j) = commercial_post(&ep, &pins, "v1/auth/start", None, &req, 15)?;
+            if code != 200 {
+                let (c, w) = gateway_fault(code, &j);
+                return fail(c, &w);
+            }
+            let cid = j.str("challenge_id").map(|s| s.to_string()).unwrap_or_default();
+            let kind = j.str("kind").map(|s| s.to_string()).unwrap_or_default();
+            let user_code = j.str("user_code").map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+            let verify_uri = j.str("verification_uri").map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+            if cid.is_empty() {
+                return fail("server", "商业网关未返回 challenge_id");
+            }
+            out!("{}\n{}\n{cid}\n{kind}\n{user_code}\n{verify_uri}", t.id, t.name);
+            Ok(())
+        }
+        "verify" => {
+            let secret_in = read_stdin_text().trim().to_string();
+            let Some(cid) = challenge.filter(|s| !s.is_empty()) else {
+                return fail("usage", "缺少 --challenge");
+            };
+            let (ep, pins) = match resolve_endpoint_and_pins(&a, ep_arg, pins_arg) {
+                Ok(x) => x,
+                Err((c, w)) => return fail(c, &w),
+            };
+            let signer_key = if t.coadmin() { t.path("id_ed25519") } else { t.path("root_ed25519") };
+            let req = dict! {
+                "challenge_id" => cid,
+                "code" => secret_in.as_str(),
+                "tid" => t.id.as_str(),
+                "root" => t.root.as_str(),
+            };
+            let (code, j) = commercial_post(&ep, &pins, "v1/auth/verify", Some(&signer_key), &req, 20)?;
+            if code != 200 {
+                let (c, w) = gateway_fault(code, &j);
+                return fail(c, &w);
+            }
+            apply_activated_grant(&t, &a, &ep, &pins, &j, false)
+        }
+        "redeem" => {
+            let license_code = read_stdin_text().trim().to_string();
+            if license_code.is_empty() || license_code.len() > 512 || license_code.chars().any(char::is_control) {
+                return fail("bad_code", "订阅激活码不能为空或包含控制字符");
+            }
+            let (ep, pins) = match resolve_endpoint_and_pins(&a, ep_arg, pins_arg) {
+                Ok(x) => x,
+                Err((c, w)) => return fail(c, &w),
+            };
+            let signer_key = if t.coadmin() { t.path("id_ed25519") } else { t.path("root_ed25519") };
+            let req = dict! {
+                "code" => license_code.as_str(),
+                "tid" => t.id.as_str(),
+                "root" => t.root.as_str(),
+            };
+            let (code, j) = commercial_post(&ep, &pins, "v1/billing/redeem", Some(&signer_key), &req, 20)?;
+            if code != 200 {
+                let (c, w) = gateway_fault(code, &j);
+                return fail(c, &w);
+            }
+            apply_activated_grant(&t, &a, &ep, &pins, &j, false)
+        }
+        "bundle" => {
+            let raw = read_stdin_text();
+            let Some(j) = json::loads(&raw).ok().and_then(|v| v.as_dict()) else {
+                return fail("bad_bundle", "离线凭证包不是有效的 JSON 对象");
+            };
+            let ep = ep_arg.map(|s| s.trim_end_matches('/').to_string()).unwrap_or_default();
+            if !ep.is_empty() && !endpoint_ok(&ep) {
+                return fail("usage", "离线凭证包的 --endpoint 必须是 https:// 地址");
+            }
+            let pins = match pins_arg {
+                Some(csv) => match parse_pins_csv(csv) {
+                    Ok(p) => p,
+                    Err(w) => return fail("usage", &w),
+                },
+                None => Vec::new(),
+            };
+            apply_activated_grant(&t, &a, &ep, &pins, &j, true)
+        }
+        _ => fail("usage", USE),
+    }
+}
+
+fn apply_activated_grant(t: &Team, a: &Dict, ep: &str, pins: &[String], reply: &Dict, is_offline_bundle: bool) -> R<()> {
+    let comm_pub = commercial_pubkey();
+    let Some(grant) =
+        reply.dict("grant").and_then(|g| PlanGrant::from_dict(&g)).filter(|g| g.verify_with(&comm_pub, &t.id, Some(&t.root)))
+    else {
+        return fail("denied", "返回的配额凭证 Grant 签名无效或与当前 Team 根公钥不匹配");
+    };
+    if !grant.is_paid() {
+        let free_ids = active_free_browser_teams();
+        if !free_ids.contains(&t.id) && free_ids.len() >= FREE_MAX_TEAMS {
+            return fail(
+                "free_team_limit",
+                &format!("这台设备上已激活了 {FREE_MAX_TEAMS} 个免费 Team，不能再激活第 {} 个免费 Team", free_ids.len() + 1),
+            );
+        }
+    }
+    let config = a.dict("config").unwrap_or_default();
+    let salt = a.str("salt").map(|s| s.to_string()).unwrap_or_default();
+    let max_p = grant.effective_max_profiles();
+    let profiles = default_profiles_for_team(&config, max_p);
+    let bs = dict! { "grant" => grant.to_dict() };
+    if !ep.is_empty() {
+        bs.set("endpoint", ep);
+    }
+    if !pins.is_empty() {
+        bs.set("pins", str_list(pins));
+    }
+    config.set("browser_service", bs);
+    a.set("config", config);
+
+    let reply_roster = reply.dict("roster").and_then(|r| ProfileRoster::from_dict(&r));
+    let offline_roster = if is_offline_bundle || ep.is_empty() {
+        reply_roster
+    } else {
+        let wanted_pids: Vec<String> = profiles.iter().filter_map(|(x, e)| profile_pid(&salt, x, e)).collect();
+        reply_roster.filter(|r| r.pids.len() == wanted_pids.len() && wanted_pids.iter().all(|p| r.contains(p)))
+    };
+    let stored = match sync_roster_and_publish(t, a, &profiles, offline_roster)? {
+        Ok(n) => n,
+        Err((c, w)) => return fail(c, &w),
+    };
+    out!("{}\n{}\n{}\n{}\n{}\n{stored}", t.id, t.name, grant.plan, profiles.len(), max_p);
+    Ok(())
+}
+
+fn match_team_account(config: &Dict, t: &Team, sel: &str) -> Result<(&'static Tool, String), (&'static str, String)> {
+    let sel = sel.trim().to_lowercase();
+    let accounts = config.dict("accounts").unwrap_or_default();
+    let has = |x: &Tool, e: &str| accounts.dict(x.name).is_some_and(|m| m.has(e));
+    let none = |e: &str| ("no_account", format!("「{}」里没有账号 {e}", t.name));
+    if let Some((x, e)) = sel.split_once(':').and_then(|(n, e)| tools().iter().find(|x| x.name == n).map(|x| (x, e.trim()))) {
+        if !has(x, e) {
+            return Err(none(e));
+        }
+        return Ok((x, e.to_string()));
+    }
+    let found: Vec<&'static Tool> = tools().iter().filter(|x| has(x, &sel)).collect();
+    match found.as_slice() {
+        [x] => Ok((x, sel)),
+        [] => Err(none(&sel)),
+        many => {
+            let ways: Vec<String> = many.iter().map(|x| format!("{}:{sel}", x.name)).collect();
+            Err((
+                "ambiguous",
+                format!("「{}」里 {sel} 同时有多种工具账号（各自独立浏览器 Profile）：请写成 {}", t.name, ways.join(" 或 ")),
+            ))
+        }
+    }
+}
+
+/// `py team-browser-profile Team [list | add <账号> | rm <账号> | sync | rotate-key <账号>]`
+/// 管理该 Team 中占用独立浏览器 Profile 槽位的 `(tool, email)` 名单并同步签名 `Roster`
+pub fn cmd_team_browser_profile(args: &[String]) -> R<()> {
+    const USE: &str = "用法: cca team browser-profile Team [list | add 账号 | rm 账号 | sync | rotate-key 账号]";
+    let (sel, verb, target) = match args {
+        [s] => (s.as_str(), "list", None),
+        [s, v] if matches!(v.as_str(), "list" | "sync") => (s.as_str(), v.as_str(), None),
+        [s, v, who] if matches!(v.as_str(), "add" | "rm" | "rotate-key") => (s.as_str(), v.as_str(), Some(who.as_str())),
+        _ => return fail("usage", USE),
+    };
+    let (t, a, _lk) = admin::open_admin_for_team(sel)?;
+    let config = a.dict("config").unwrap_or_default();
+    let comm_pub = commercial_pubkey();
+    let grant = config
+        .dict("browser_service")
+        .and_then(|b| b.dict("grant"))
+        .and_then(|g| PlanGrant::from_dict(&g))
+        .filter(|g| g.verify_with(&comm_pub, &t.id, Some(&t.root)));
+    let max_p = grant.as_ref().map_or(FREE_MAX_PROFILES, PlanGrant::effective_max_profiles);
+    let plan_name = grant.as_ref().map_or("free", |g| g.plan.as_str());
+    let mut current = doc_browser_profiles(&config);
+
+    match verb {
+        "list" => {
+            out!("{}\n{}\n{plan_name}\t{}\t{max_p}", t.id, t.name, current.len());
+            for (tool_name, email) in &current {
+                let label = tools().iter().find(|x| x.name == *tool_name).map_or("", |x| x.label);
+                out!("{tool_name}\t{email}\t{label}");
+            }
+            Ok(())
+        }
+        "sync" => {
+            let stored = match sync_roster_and_publish(&t, &a, &current, None)? {
+                Ok(n) => n,
+                Err((c, w)) => return fail(c, &w),
+            };
+            out!("{}\n{}\n{}\n{max_p}\n{stored}", t.name, plan_name, current.len());
+            Ok(())
+        }
+        "add" => {
+            // 若该 Team 尚未在商业网关激活，检查本机未付费的启用浏览器 Profile 的 Team 数量不超过 2 个
+            if grant.as_ref().is_none_or(|g| !g.is_paid()) {
+                let free_like: Vec<String> = all_team_browser_views()
+                    .into_iter()
+                    .filter(|v| !v.is_paid() && (v.is_activated() || !v.enabled_profiles().is_empty()))
+                    .map(|v| v.team.id)
+                    .collect();
+                if !free_like.contains(&t.id) && free_like.len() >= FREE_MAX_TEAMS {
+                    return fail(
+                        "free_team_limit",
+                        &format!(
+                            "免费版最多在 {FREE_MAX_TEAMS} 个免费 Team 中启用独立浏览器 Profile：请先升级商业版或清理其他免费 Team 的浏览器槽位"
+                        ),
+                    );
+                }
+            }
+            let (tool, email) = match match_team_account(&config, &t, target.unwrap_or_default()) {
+                Ok(x) => x,
+                Err((c, w)) => return fail(c, &w),
+            };
+            if !current.iter().any(|(x, e)| *x == tool.name && *e == email) {
+                if current.len() >= max_p {
+                    return fail(
+                        "profile_limit",
+                        &format!(
+                            "「{}」当前为 {plan_name} 套餐，每个 Team 最多启用 {max_p} 个独立浏览器 Profile（已满 {}/{max_p}）：可先 rm 移除旧槽位或运行 cca team activate 升级商业版",
+                            t.name,
+                            current.len()
+                        ),
+                    );
+                }
+                current.push((tool.name, email.clone()));
+            }
+            let stored = match sync_roster_and_publish(&t, &a, &current, None)? {
+                Ok(n) => n,
+                Err((c, w)) => return fail(c, &w),
+            };
+            out!("{}\n{}\n{email}\n{}\n{max_p}\n{stored}", t.name, tool.name, current.len());
+            Ok(())
+        }
+        "rm" => {
+            let (tool, email) = match match_team_account(&config, &t, target.unwrap_or_default()) {
+                Ok(x) => x,
+                Err((c, w)) => return fail(c, &w),
+            };
+            current.retain(|(x, e)| !(*x == tool.name && *e == email));
+            let stored = match sync_roster_and_publish(&t, &a, &current, None)? {
+                Ok(n) => n,
+                Err((c, w)) => return fail(c, &w),
+            };
+            out!("{}\n{}\n{email}\n{}\n{max_p}\n{stored}", t.name, tool.name, current.len());
+            Ok(())
+        }
+        "rotate-key" => {
+            let (tool, email) = match match_team_account(&config, &t, target.unwrap_or_default()) {
+                Ok(x) => x,
+                Err((c, w)) => return fail(c, &w),
+            };
+            let next_epoch = key_epoch_of(&config, tool.name, &email) + 1;
+            let ep_map = config.dict("browser_key_epochs").unwrap_or_default();
+            let rows = ep_map.dict(tool.name).unwrap_or_default();
+            rows.set(email.as_str(), next_epoch);
+            ep_map.set(tool.name, rows);
+            config.set("browser_key_epochs", ep_map);
+            a.set("config", config);
+            let stored = admin::save_and_publish_if_attached(&t, &a)?;
+            forget_grants();
+            out!("{}\n{}\n{email}\n{next_epoch}\n{stored}", t.name, tool.name);
+            Ok(())
+        }
+        _ => fail("usage", USE),
+    }
+}
+
+/// `team-join` 同步完首份 `doc` 后的免费 Team 数量守卫：
+/// 若加入的目标 Team **不是商业付费版**（`plan == "free"` 且已启用 `browser_service`/`browser_profiles`），而本机已激活了 2 个别的免费 Team，
+/// 则拒绝把第 3 个免费浏览器 Team 挂进来；若目标 Team 是 **商业付费版**（`plan != "free"`）或纯终端 CLI Team，则直接放行！
+pub fn allow_joining_team_doc(new_tid: &str, new_root: &str, doc: &Dict) -> Result<(), String> {
+    let view = view_from_doc(
+        Team {
+            id: new_tid.to_string(),
+            name: doc.str("name").map(|s| s.to_string()).unwrap_or_default(),
+            url: String::new(),
+            pins: Vec::new(),
+            root: new_root.to_string(),
+            role: Role::Member,
+            dev: String::new(),
+            device: String::new(),
+            raw: Dict::new(),
+        },
+        doc.copy(),
+    );
+    // 已付费商业版 Team 或未启用浏览器服务的普通 CLI Team 永远放行
+    if view.is_paid() || (!view.is_activated() && view.enabled_profiles().is_empty()) {
+        return Ok(());
+    }
+    let free_other: usize = active_free_browser_teams().into_iter().filter(|id| id != new_tid).count();
+    if free_other >= FREE_MAX_TEAMS {
+        return Err(format!(
+            "免费版最多同时加入/激活 {FREE_MAX_TEAMS} 个启用独立浏览器服务的免费 Team（这台设备已有 {free_other} 个）：请让管理员将该 Team 升级为商业版，或先退出不用的免费 Team"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_SEED: &str = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+    const SAMPLE_TEAM_ROOT: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPUL7hSEVHXfYDWvDx/ozOeLVzcLMWYwN8Ru2CqCdG8d";
+    const SAMPLE_TID: &str = "45391bb0e9129a8a817e3e03219a08a8";
+    const SAMPLE_SALT: &str = "aabbccddeeff00112233445566778899";
+    const SAMPLE_MASTER: &str = "1111111111111111222222222222222233333333333333334444444444444444";
+
+    #[test]
+    fn grant_and_roster_signatures_and_quotas() {
+        let (kp, pub_line_str) = load_ed25519_keypair(SAMPLE_SEED).unwrap();
+        // Free plan automatically clamps max_profiles to FREE_MAX_PROFILES (3)
+        let g = PlanGrant::sign(&kp, SAMPLE_TID, SAMPLE_TEAM_ROOT, "free", 99, 5, 2, DEFAULT_VAULT_MAX_BYTES, 1000, 2000).unwrap();
+        assert_eq!(g.max_profiles, 3);
+        assert_eq!(g.effective_max_profiles(), 3);
+        assert!(!g.is_paid());
+        assert!(g.verify_with(&pub_line_str, SAMPLE_TID, Some(SAMPLE_TEAM_ROOT)));
+        assert!(!g.verify_with(DEFAULT_COMMERCIAL_PUBKEY, SAMPLE_TID, Some(SAMPLE_TEAM_ROOT)));
+
+        // Tampering max_profiles invalidates both deserialization (for free > 3) and signature
+        let tampered = g.to_dict();
+        tampered.set("plan", "pro");
+        tampered.set("max_profiles", 50);
+        let parsed_tampered = PlanGrant::from_dict(&tampered).unwrap();
+        assert!(!parsed_tampered.verify_with(&pub_line_str, SAMPLE_TID, Some(SAMPLE_TEAM_ROOT)));
+
+        let p1 = profile_pid(SAMPLE_SALT, "claude", "alice@example.com").unwrap();
+        let p2 = profile_pid(SAMPLE_SALT, "codex", "alice@example.com").unwrap();
+        let p3 = profile_pid(SAMPLE_SALT, "agy", "bob@example.com").unwrap();
+        let p4 = profile_pid(SAMPLE_SALT, "claude", "dave@example.com").unwrap();
+        // Same email across claude & codex yields distinct physical profile IDs!
+        assert_ne!(p1, p2);
+
+        let r3 = ProfileRoster::sign(&kp, SAMPLE_TID, 1, &[p1.clone(), p2.clone(), p3.clone()], 1005).unwrap();
+        assert!(r3.verify_with(&pub_line_str, SAMPLE_TID, g.effective_max_profiles()));
+        assert!(r3.contains(&p1) && !r3.contains(&p4));
+
+        // A 4-profile roster fails verification against a Free grant's max_profiles (3)
+        let r4 = ProfileRoster::sign(&kp, SAMPLE_TID, 2, &[p1, p2, p3, p4], 1010).unwrap();
+        assert!(!r4.verify_with(&pub_line_str, SAMPLE_TID, g.effective_max_profiles()));
+        assert!(r4.verify_with(&pub_line_str, SAMPLE_TID, 10));
+    }
+
+    #[test]
+    fn browser_keys_are_scoped_exclusively_to_granted_profiles() {
+        let k1 = derive_browser_key(SAMPLE_MASTER, 1, "claude", "alice@example.com").unwrap();
+        let k1_rot = derive_browser_key(SAMPLE_MASTER, 2, "claude", "alice@example.com").unwrap();
+        let k2 = derive_browser_key(SAMPLE_MASTER, 1, "codex", "alice@example.com").unwrap();
+        assert_ne!(k1, k1_rot);
+        assert_ne!(k1, k2);
+        assert!(hex64_ok(&k1));
+
+        let t = Team {
+            id: SAMPLE_TID.into(),
+            name: "测试组".into(),
+            url: "https://127.0.0.1:18443".into(),
+            pins: Vec::new(),
+            root: SAMPLE_TEAM_ROOT.into(),
+            role: Role::Admin,
+            dev: "0123456789abcdef".into(),
+            device: "mac".into(),
+            raw: Dict::new(),
+        };
+        let a = dict! {
+            "master" => SAMPLE_MASTER,
+            "salt" => SAMPLE_SALT,
+            "config" => dict! {
+                "accounts" => dict! {
+                    "claude" => dict! { "alice@example.com" => "US-A", "bob@example.com" => "US-B" },
+                    "codex" => dict! { "alice@example.com" => "US-A" },
+                },
+                "browser_profiles" => dict! {
+                    "claude" => str_list(["alice@example.com", "bob@example.com"]),
+                    "codex" => str_list(["alice@example.com"]),
+                },
+            },
+        };
+        // Member device granted ONLY claude:alice@example.com must NEVER receive bob's or codex:alice's browser_keys!
+        let granted = dict! {
+            "claude" => dict! { "alice@example.com" => "US-A" },
+        };
+        let doc = dict! {};
+        inject_device_browser_fields(&t, &a, &Dict::new(), &granted, &doc);
+        assert!(doc_browser_problems(&doc).is_empty());
+        let bk = doc.dict("browser_keys").unwrap();
+        assert!(bk.dict("codex").is_none());
+        let claude_bk = bk.dict("claude").unwrap();
+        assert!(claude_bk.dict("alice@example.com").is_some());
+        assert!(claude_bk.dict("bob@example.com").is_none());
+    }
+
+    #[test]
+    fn parses_unencrypted_openssh_ed25519_private_key() {
+        let tmp = crate::py::fs::TempDir::new().unwrap();
+        let kf = path::join(&tmp.path, "test_ed25519");
+        crate::cmd::hub::keygen(&kf, "test").unwrap();
+        let priv_txt = read_text(&kf).unwrap();
+        let pub_txt = pub_line(&kf).unwrap();
+        let (kp, derived_pub) = load_ed25519_keypair(&priv_txt).unwrap();
+        assert_eq!(derived_pub, root_line(&pub_txt).unwrap());
+        let sig = b64encode(kp.sign(b"hello").as_ref());
+        assert!(verify_raw_ed25519(&derived_pub, b"hello", &sig));
+    }
+}

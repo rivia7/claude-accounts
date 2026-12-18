@@ -3193,7 +3193,7 @@ claude_login() {
 	local rc
 	[ -n "$ACC_EMAIL" ] && em=(--email "$ACC_EMAIL")
 	if ! login_remote; then
-		has_chrome || { fail_warn no_chrome "登录需要 Google Chrome：已停止，避免使用系统浏览器的登录状态和出口"; return 1; }
+		ensure_browser "登录需要账号专属浏览器（CCA-Chromium）：已停止，避免使用系统浏览器的登录状态和出口" || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开登录页${ACC_EMAIL:+（已预填 ${ACC_EMAIL}）}，登录完成后会自动继续"
 	fi
 	py login-plan-forget "$ACC_KEY" || :   # 上次查用量时记下的“Claude Code 登录时的套餐”作废：登录后它按现在的套餐重新记
@@ -3226,7 +3226,7 @@ agy_login() {
 	agy_guard
 	if login_remote; then mode=remote
 	else
-		has_chrome || { fail_warn no_chrome "登录需要 Google Chrome：已停止，避免使用系统浏览器的登录状态和出口"; return 1; }
+		ensure_browser "登录需要账号专属浏览器（CCA-Chromium）：已停止，避免使用系统浏览器的登录状态和出口" || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 Google 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录后把页面上的授权码粘贴到这里"
 	fi
 	# 走到这里是 cca 读不出现在登录的是谁。有 unified 的登录（辅助程序的 agy_token）时 agy acp --login 不登、读不了时也报错，先去掉它
@@ -3242,7 +3242,7 @@ agy_login() {
 codex_login() {   # 前台运行（Ctrl-C 能取消登录，不会留下占着 1455 端口的登录服务）；登录页由它回调 cca _browser 打开
 	local rc
 	if ! login_remote; then
-		has_chrome || { fail_warn no_chrome "登录需要 Google Chrome：已停止，避免使用系统浏览器的登录状态和出口"; return 1; }
+		ensure_browser "登录需要账号专属浏览器（CCA-Chromium）：已停止，避免使用系统浏览器的登录状态和出口" || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 ChatGPT 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录完成后会自动继续"
 	fi
 	child_env
@@ -3342,7 +3342,7 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	py login-check "$url" || exit 1
 	plan=$(py login-page-acct "$who" "$node" "$nid" "$alias") || exit 1
 	eval "$plan"
-	has_chrome || { fail_warn no_chrome "没装 Google Chrome：登录页要在账号专属的 Chrome 里打开"; exit 1; }
+	ensure_browser "尚未安装账号专属浏览器（CCA-Chromium）：登录页要在账号专属的浏览器里打开" || exit 1
 	key=$LP_KEY
 	if [ -z "$key" ]; then   # 这台 Mac 上还没有这个账号：用服务器上的那个节点（这边的叫法）加上它
 		need_tty
@@ -3653,7 +3653,7 @@ mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] 
 		[ $rc -eq 0 ] && gui_result opened "已把 ${ACC_NAME} 的验证码复制到剪贴板"   # App：失败时 py 的原因在 stderr（App 读尾部）
 		return $rc
 	fi
-	has_chrome || { fail_warn no_chrome "没装 Google Chrome：登录链接要在账号专属的 Chrome 里打开"; return 1; }
+	ensure_browser "尚未安装账号专属浏览器（CCA-Chromium）：登录链接要在账号专属的浏览器里打开" || return 1
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
@@ -4265,39 +4265,106 @@ cmd_dock_wait() {   # cca _dock-wait 进程号 App：后台小 App 里跑的，�
 }
 
 chrome_app_path() {
-	local app
-	for app in /Applications/Google\ Chrome.app "$HOME/Applications/Google Chrome.app"; do
-		[ -d "$app" ] && { printf '%s' "$app"; return 0; }
-	done
-	return 1
+	local out
+	on_linux && return 1
+	out=$(py browser-kernel path 2>/dev/null) || return 1
+	out="${out#*$'\t'}"
+	printf '%s' "${out%%$'\t'*}"
 }
 has_chrome() { chrome_app_path >/dev/null; }
-mac_only() {   # mac_only 说明：要账号专属的 Chrome、桌面 App 或界面 App 的功能，Linux（服务器）上没有：说清楚、退出（不说"没装 Chrome"）
+ensure_browser() {   # ensure_browser [未装提示语]：Apple Silicon 默认用 CCA-Chromium（未装且交互时询问并一键下载安装，绝不退回系统默认浏览器）
+	has_chrome && return 0
+	if ! on_linux && interactive; then
+		if confirm "还没安装账号专属反检测浏览器内核 CCA-Chromium：现在从 GitHub 自动下载安装吗？" y \
+			q=browser.kernel_install "title=安装账号专属浏览器（CCA-Chromium）" \
+			"detail=cca 默认使用 CCA-Chromium 为每个账号提供独立的 Apple Silicon 硬件指纹身份、出口 IP/时区/语言自动对齐与免弹窗钥匙串 Cookie 隔离（装在 ~/.cca/kernels/cca-chromium，不碰系统默认浏览器）。"; then
+			cmd_browser_kernel install && has_chrome && return 0
+			return 1
+		fi
+		info "已取消安装，未打开浏览器（稍后可运行 cca browser kernel install 一键安装）"
+		gui_cancelled
+		return 1
+	fi
+	fail_warn no_chrome "${1:-尚未安装账号专属浏览器 CCA-Chromium，已停止打开：请运行 cca browser kernel install 安装后再使用}"
+	return 1
+}
+cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--force] | update | rollback [版本] | repo [owner/名字|-]]
+	local sub="${1:-status}" out st ver prev app src usage
+	usage="用法: ${CMD} browser kernel [status | install [--force] | update | rollback [版本] | repo [owner/名字|-]]"
+	mac_only "账号浏览器内核（CCA-Chromium）"
+	[ $# -eq 0 ] || shift
+	case "$sub" in
+		status)
+			[ $# -eq 0 ] || die "$usage"
+			py browser-kernel status ;;
+		install|update)
+			[ $# -le 1 ] || die "$usage"
+			info "正在检查并获取最新 CCA-Chromium 浏览器内核…"
+			out=$(py browser-kernel "$sub" "$@") || return 1
+			IFS=$'\t' read -r st ver prev app <<< "$out"
+			if [ "$st" = current ]; then
+				okay "CCA-Chromium 已是最新版本 ${ver}（${app}）"
+			else
+				okay "CCA-Chromium ${ver} 已安装就绪（${app}）"
+				[ -z "$prev" ] || info "已保留上一版 ${prev}（已打开的浏览器窗口不受影响；回滚运行 ${CMD} browser kernel rollback）"
+				gui_done browser_kernel "CCA-Chromium ${ver} 已安装就绪"
+			fi ;;
+		rollback)
+			[ $# -le 1 ] || die "$usage"
+			out=$(py browser-kernel rollback "${1:-}") || return 1
+			IFS=$'\t' read -r ver prev app <<< "$out"
+			okay "已将 CCA-Chromium 原子回滚到 ${ver}（原版本 ${prev}；新打开的窗口立即生效）"
+			gui_done browser_kernel "已将 CCA-Chromium 回滚到 ${ver}" ;;
+		repo)
+			[ $# -le 1 ] || die "$usage"
+			if [ $# -eq 0 ]; then
+				out=$(py browser-kernel repo) || return 1
+				IFS=$'\t' read -r ver src <<< "$out"
+				say "浏览器内核发布仓库：${ver}（${src}）"
+			else
+				out=$(py browser-kernel repo "$1") || return 1
+				okay "浏览器内核发布仓库已设为 ${out}"
+			fi ;;
+		help|-h|--help) say "$usage" ;;
+		*) die "$usage" ;;
+	esac
+}
+mac_only() {   # mac_only 说明：要账号专属的浏览器、桌面 App 或界面 App 的功能，Linux（服务器）上没有：说清楚、退出（不说"没装 Chrome"）
 	on_linux || return 0
 	die "${1}只在 macOS 上；这台 Linux 上用命令行：${CMD} @账号 启动，${CMD} help 看能用的命令"
 }
 
-chrome_pid() { app_pid 'Google Chrome' "$ACC_CHROME_DIR"; }
+chrome_pid() { app_pid '(Chromium|CCA Chromium|Google Chrome)' "$ACC_CHROME_DIR"; }
 
 chrome_launch_lock() {
 	exec 9>"$ACC_DIR/browser-launch.lock" || return 1
 	"$HELPER" sh-flock 9
 }
 
-chrome_open_url() {   # 时区经 open 的 --env 交给新起的实例（EXIT_TZ，见 exit_tz_pick）；已经开着时 open 只是把网址交给它
-	open -n -a "$1" ${EXIT_TZ:+--env "TZ=$EXIT_TZ"} --args --user-data-dir="$ACC_CHROME_DIR" --no-first-run --no-default-browser-check \
-		--proxy-server="$ACC_PROXY" --webrtc-ip-handling-policy=disable_non_proxied_udp "$2" 9>&-
+chrome_open_url() {   # 时区与冷启动一次性 OSCrypt 密钥文件经 open --env 交给新起的实例；已经开着时 open 只是把网址交给它
+	local -a envs=() ex=()
+	[ -z "${B_OSCRYPT:-}" ] || envs+=(--env "CCA_OS_CRYPT_PASSWORD_FILE=$B_OSCRYPT")
+	[ -z "${EXIT_TZ:-}" ] || envs+=(--env "TZ=$EXIT_TZ")
+	if [ "${B_KIND:-}" = cca-chromium ]; then
+		[ -z "${B_WIN_SIZE:-}" ] || ex+=(--window-size="$B_WIN_SIZE")
+		[ -z "${B_LANG:-}" ] || ex+=(--lang="$B_LANG")
+		[ -z "${B_ACCEPT_LANG:-}" ] || ex+=(--accept-lang="$B_ACCEPT_LANG")
+		ex+=(--force-webrtc-ip-handling-policy=disable_non_proxied_udp --enforce-webrtc-ip-permission-check --disable-non-proxied-udp)
+		[ -z "${B_IDENTITY:-}" ] || ex+=(--cca-identity-file="$B_IDENTITY")
+	fi
+	open -n -a "$1" ${envs[@]+"${envs[@]}"} --args --user-data-dir="$ACC_CHROME_DIR" --no-first-run --no-default-browser-check \
+		--proxy-server="$ACC_PROXY" --webrtc-ip-handling-policy=disable_non_proxied_udp ${ex[@]+"${ex[@]}"} "$2" 9>&-
 }
 
 open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。
 (
-	local url="$1" app pid i rc ready=""
+	local url="$1" app pid i rc ready="" prep="" B_KIND="" B_IDENTITY="" B_OSCRYPT="" B_WIN_SIZE="" B_LANG="" B_ACCEPT_LANG=""
 	case "$url" in
 		http://*|https://*) ;;
 		*) fail_warn invalid_url "浏览器地址必须以 http:// 或 https:// 开头"; return 1 ;;
 	esac
 	if ! has_chrome; then
-		fail_warn no_chrome "没装 Google Chrome，已停止打开：系统默认浏览器不能保证使用这个账号的资料目录和出口"
+		fail_warn no_chrome "尚未安装账号专属浏览器 CCA-Chromium，已停止打开：系统默认浏览器不能保证使用这个账号的资料目录和出口"
 		return 1
 	fi
 	app=$(chrome_app_path) || return 1
@@ -4317,19 +4384,28 @@ open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 		app_profile_in_use "$pid" "$ACC_CHROME_DIR" || { fail_warn open_failed "无法核验已有 Chrome 的账号资料目录，请退出后重开"; return 1; }
 		dock_watch "$pid" "$app"   # 以前的版本打开的也等（已经有一个在等就不再起）
 	else
-		py browser-profile prepare "$ACC_KEY" || return 1
-		# 先启动空白页，核验后才主动交付目标网址；Chrome 自身仍可能恢复旧标签或发起后台请求。
-		chrome_open_url "$app" about:blank || return $?
+		if ! prep=$(py browser-profile prepare "$ACC_KEY" "${EXIT_TZ:-}"); then
+			case "$prep" in
+				*$'\t'*) fail_warn "${prep%%$'\t'*}" "${prep#*$'\t'}" ;;
+				*) fail_warn open_failed "${prep:-浏览器的启动条件准备失败}" ;;
+			esac
+			return 1
+		fi
+		[ -z "$prep" ] || eval "$prep"
+		# 先启动空白页，核验后才主动交付目标网址；冷启动后立即删除一次性 OSCrypt 密钥文件，交付网址时不再带它
+		chrome_open_url "$app" about:blank || { rc=$?; [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; return "$rc"; }
 		for i in $(seq 1 40); do
 			pid=$(chrome_pid); rc=$?
-			[ "$rc" -le 1 ] || { fail_warn open_failed "无法查询本次 Chrome 进程，未打开目标网址；请退出空白窗口后重试"; return 1; }
+			[ "$rc" -le 1 ] || { [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; fail_warn open_failed "无法查询本次 Chrome 进程，未打开目标网址；请退出空白窗口后重试"; return 1; }
 			if [ -n "$pid" ] && app_profile_in_use "$pid" "$ACC_CHROME_DIR"; then ready=1; break; fi
 			sleep 0.25
 		done
+		[ -z "$B_OSCRYPT" ] || { rm -f "$B_OSCRYPT"; B_OSCRYPT=""; }
 		[ -n "$ready" ] || { fail_warn open_failed "无法核验 Chrome 使用账号自己的资料目录，未打开目标网址；请退出空白窗口后重试"; return 1; }
 		py runtime-record write "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}" || return 1
 		dock_watch "$pid" "$app"   # 退出以后程序坞不留它的图标
 	fi
+	B_KIND="" B_OSCRYPT=""
 	chrome_open_url "$app" "$url"
 )
 }
@@ -4343,7 +4419,7 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	key=$(pick_account "${1:-}") || return 0
 	eval "$(py env "$key")"
 	[ "$ACC_KIND" = api ] && FAIL_CODE=api_account die "${ACC_NAME} 是第三方 API 账号：${what:-网页版}只能用官方账号"
-	has_chrome || { fail_warn no_chrome "没装 Google Chrome，已停止打开：请先安装 Chrome，再使用账号的独立浏览器"; return 1; }
+	ensure_browser "尚未安装账号专属浏览器 CCA-Chromium，已停止打开：请先运行 cca browser kernel install 安装后再使用账号的独立浏览器" || return 1
 	gui_step sync
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	gui_step preflight
@@ -4396,10 +4472,11 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | backup [账号] | re
 	# 账号专属浏览器（Chrome）的资料（docs/dev/browser.md）：编号、本机的备份和恢复，换一台 Mac 的导出和导入。py browser-data 做，这里选账号、
 	# 拿着启动锁确认它的 Chrome 关着、问口令和同意。backup 不交互；restore 要同意（browser_restore：图形界面、远程管理带着 CCA_GRANT 重跑）；
 	# export、import 要口令（图形界面里是提问会话）。名字不叫 cmd_browser：那是给工具当 BROWSER 的 _browser
-	local sub="${1:-}" out id at size why n pruned auto file force="" ftool email alias made dev cookies expired refused want="" usage msg
-	usage="用法: ${CMD} browser [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] | import [账号] <文件>"
+	local sub="${1:-}" out id at size why n pruned auto file force="" use_pass="" b_mode="" b_team="" b_ver="" b_line="" ftool email alias made dev cookies expired refused want="" usage msg
+	usage="用法: ${CMD} browser [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] [--passphrase] | import [账号] <文件> | push [账号] | pull [账号] [版本] | cloud [账号] | kernel [status|install|update|rollback|repo]"
 	case "$sub" in
-		status|backup|restore|export|import) shift ;;
+		kernel) shift; cmd_browser_kernel "$@"; return ;;
+		status|backup|restore|export|import|push|pull|cloud) shift ;;
 		help|-h|--help) say "$usage"; return 0 ;;
 		-*) die "$usage" ;;
 		*) sub=status ;;
@@ -4439,27 +4516,52 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | backup [账号] | re
 			[ -z "$auto" ] || say "  原来的存成了备份 ${auto}：要换回去用 ${CMD} browser restore $(shq "$ACC_NAME") ${auto}"
 			gui_done browser_restore "${ACC_NAME} 的浏览器资料换成了 ${at} 的备份" "$ACC_KEY" ;;
 		export)
-			case "$#:${3:-}" in 2:|3:--force) ;; *) die "$usage" ;; esac
+			[ $# -ge 2 ] && [ $# -le 4 ] || die "$usage"
 			case "$1" in -*) die "$usage" ;; esac
 			case "$2" in -*) die "$usage" ;; esac
-			file=$2; [ $# -lt 3 ] || force=--force
-			browser_account "$1" || return 0
-			need_tty
+			want=$1; file=$2
+			shift 2
+			while [ $# -gt 0 ]; do
+				case "$1" in
+					--force) force=--force ;;
+					--passphrase) use_pass=1 ;;
+					*) die "$usage" ;;
+				esac
+				shift
+			done
+			browser_account "$want" || return 0
 			[ -n "$force" ] || [ ! -e "$file" ] || FAIL_CODE=browser_exists die "${file} 已经有了：换个名字，或者加 --force 覆盖"
 			browser_closed "导出"   # 先查这个：别让人输完口令才知道要退出 Chrome
-			browser_export_pass "$file" ${force:+"$force"} || return 1
-			{ IFS= read -r file; IFS= read -r cookies; IFS= read -r n; IFS= read -r size; } <<< "$B_OUT"
-			okay "导出好了 ${ACC_NAME} 的浏览器资料：${file}（${cookies} 条 Cookie、${n} 个文件，${size}）"
-			warn "文件里有这个账号的登录状态：和密码一样保管，口令别和文件放在一起"
-			say "  在另一台 Mac 上（先在那台的 cca 里加上同一个账号）：${CMD} browser import 文件"
-			gui_done browser_export "导出好了 ${ACC_NAME} 的浏览器资料（${cookies} 条 Cookie）：${file}" "$ACC_KEY" ;;
+			out=$(py browser-data mode "$ACC_KEY") || browser_fail "$out" "没导出成"
+			if [ -z "$use_pass" ] && [ "${out%%$'\t'*}" = team ]; then
+				b_team=${out#*$'\t'}
+				out=$(py browser-data team-export "$ACC_KEY" "$file" ${force:+"$force"}) || browser_fail "$out" "没导出成"
+				{ IFS= read -r file; IFS= read -r cookies; IFS= read -r n; IFS= read -r size; IFS= read -r b_team; } <<< "$out"
+				okay "导出好了 ${ACC_NAME} 的浏览器资料（Team「${b_team}」免口令零知识加密）：${file}（${cookies} 条 Cookie、${n} 个文件，${size}）"
+				say "  在同属「${b_team}」且获授此账号的另一台 Mac 上直接免口令导入：${CMD} browser import $(shq "$file")"
+				gui_done browser_export "导出好了 ${ACC_NAME} 的浏览器资料（${cookies} 条 Cookie）：${file}" "$ACC_KEY"
+			else
+				need_tty
+				browser_export_pass "$file" ${force:+"$force"} || return 1
+				{ IFS= read -r file; IFS= read -r cookies; IFS= read -r n; IFS= read -r size; } <<< "$B_OUT"
+				okay "导出好了 ${ACC_NAME} 的浏览器资料：${file}（${cookies} 条 Cookie、${n} 个文件，${size}）"
+				warn "文件里有这个账号的登录状态：和密码一样保管，口令别和文件放在一起"
+				say "  在另一台 Mac 上（先在那台的 cca 里加上同一个账号）：${CMD} browser import 文件"
+				gui_done browser_export "导出好了 ${ACC_NAME} 的浏览器资料（${cookies} 条 Cookie）：${file}" "$ACC_KEY"
+			fi ;;
 		import)
 			case $# in 1) file=$1 ;; 2) want=$1; file=$2 ;; *) die "$usage" ;; esac
 			case "$file" in -*) die "$usage" ;; esac
 			mac_only "账号浏览器的资料（备份、恢复、导出、导入）"
-			need_tty
 			[ -f "$file" ] || FAIL_CODE=browser_foreign die "没有这个文件：${file}"
-			browser_import_pass "$file" || return 1
+			b_mode=$(py browser-data kind "$file") || browser_fail "$b_mode" "读不出这份文件"
+			if [ "$b_mode" = team ]; then
+				B_OUT=$(py browser-data peek "$file" </dev/null) || browser_fail "$B_OUT" "读不出这份文件"
+				B_PASS=""
+			else
+				need_tty
+				browser_import_pass "$file" || return 1
+			fi
 			{ IFS= read -r ftool; IFS= read -r email; IFS= read -r alias; IFS= read -r made; IFS= read -r dev; IFS= read -r cookies; } <<< "$B_OUT"
 			if [ "$ftool" != "$TOOL" ]; then
 				case "$ftool" in claude) n=cca ;; codex) n="cca codex" ;; agy) n="cca agy" ;; *) n="" ;; esac
@@ -4475,10 +4577,13 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | backup [账号] | re
 				browser_account "$out" || return 0
 			fi
 			browser_closed "导入"
-			msg="用这份（${dev} 上 ${made} 导出的，${cookies} 条 Cookie）换掉 ${ACC_NAME} 现在的浏览器资料吗？"
-			confirm "$msg" y q=browser.import "title=导入 ${ACC_NAME} 的浏览器资料" \
-				"detail=登录状态（Cookie）、Local Storage 和书签换成导出的那一份，历史、密码这些不带过来；现在的先自动备份一份。有的网站（比如 Google）的登录绑着设备，可能要在这个账号的浏览器里重新登录一次" ||
-				{ say "已取消"; gui_cancelled; return 1; }
+			if [ "$b_mode" != team ] || [ -z "${CCA_YES:-}" ]; then
+				need_tty
+				msg="用这份（${dev} 上 ${made} 导出的，${cookies} 条 Cookie）换掉 ${ACC_NAME} 现在的浏览器资料吗？"
+				confirm "$msg" y q=browser.import "title=导入 ${ACC_NAME} 的浏览器资料" \
+					"detail=登录状态（Cookie）、Local Storage 和书签换成导出的那一份，历史、密码这些不带过来；现在的先自动备份一份。有的网站（比如 Google）的登录绑着设备，可能要在这个账号的浏览器里重新登录一次" ||
+					{ say "已取消"; gui_cancelled; return 1; }
+			fi
 			out=$(printf '%s' "$B_PASS" | py browser-data import "$ACC_KEY" "$file") || { B_PASS=""; browser_fail "$out" "没导入成"; }
 			B_PASS=""
 			{ IFS= read -r n; IFS= read -r expired; IFS= read -r refused; IFS= read -r auto; } <<< "$out"
@@ -4488,6 +4593,51 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | backup [账号] | re
 			[ -z "$auto" ] || say "  原来的存成了备份 ${auto}：要换回去用 ${CMD} browser restore $(shq "$ACC_NAME") ${auto}"
 			info "有的网站（比如 Google）的登录绑着设备，换了 Mac 可能要在这个账号的浏览器里重新登录一次"
 			gui_done browser_import "导入好了：${ACC_NAME} 的浏览器换成了 ${dev} 上导出的那一份（${n} 条 Cookie）" "$ACC_KEY" ;;
+		push)
+			[ $# -le 1 ] || die "$usage"
+			mac_only "账号浏览器的云端加密备份"
+			browser_account "${1:-}" || return 0
+			browser_closed "云端同步"
+			out=$(py browser-data push "$ACC_KEY") || browser_fail "$out" "没同步到云端"
+			{ IFS= read -r b_team; IFS= read -r b_ver; IFS= read -r cookies; IFS= read -r n; IFS= read -r size; } <<< "$out"
+			okay "已零知识加密同步到 Team「${b_team}」云端：${ACC_NAME}（版本 ${b_ver}，${cookies} 条 Cookie、${n} 个文件，${size}）"
+			say "  在获授此账号的另一台 Mac 上一键拉取恢复：${CMD} browser pull $(shq "$ACC_NAME")"
+			gui_done browser_push "已将 ${ACC_NAME} 的浏览器资料加密同步到云端（${cookies} 条 Cookie）" "$ACC_KEY" ;;
+		pull)
+			[ $# -le 2 ] || die "$usage"
+			mac_only "账号浏览器的云端加密恢复"
+			browser_account "${1:-}" || return 0
+			b_ver="${2:-latest}"
+			browser_closed "云端恢复"
+			consent browser_pull "${ACC_ID}:${b_ver}" "从云端恢复 ${ACC_NAME} 的浏览器资料" \
+				"用 Team 云端保存的加密备份（${b_ver}）换掉 ${ACC_NAME} 现在的浏览器资料吗？" \
+				"登录状态（Cookie）、Local Storage、书签和固定 Apple Silicon 硬件指纹都换成云端那一份；现在的先自动留一份本机备份，换错了还能换回来" y
+			case $? in
+				0) ;;
+				1) info "没有从云端恢复"; return 0 ;;
+				*) die "要先同意：在终端里运行 ${CMD} browser pull $(shq "$ACC_NAME") ${b_ver}（会先问你）" ;;
+			esac
+			out=$(py browser-data pull "$ACC_KEY" "$b_ver") || browser_fail "$out" "没从云端恢复成"
+			{ IFS= read -r b_team; IFS= read -r dev; IFS= read -r made; IFS= read -r n; IFS= read -r expired; IFS= read -r refused; IFS= read -r auto; } <<< "$out"
+			okay "已从 Team「${b_team}」云端恢复 ${ACC_NAME} 的浏览器资料（来自 ${dev} ${made}，${n} 条 Cookie）"
+			[ "${expired:-0}" = 0 ] || info "${expired} 条 Cookie 已经过期，没写入"
+			[ "${refused:-0}" = 0 ] || warn "其中 ${refused} 条 Cookie 未收下"
+			[ -z "$auto" ] || say "  原来的存成了本机备份 ${auto}：要换回去用 ${CMD} browser restore $(shq "$ACC_NAME") ${auto}"
+			gui_done browser_pull "已从云端恢复 ${ACC_NAME} 的浏览器资料（${n} 条 Cookie）" "$ACC_KEY" ;;
+		cloud)
+			[ $# -le 1 ] || die "$usage"
+			browser_account "${1:-}" || return 0
+			out=$(py browser-data cloud "$ACC_KEY") || browser_fail "$out" "没查到云端备份记录"
+			{ IFS= read -r b_team; IFS= read -r id; out=$(cat); } <<< "$out"
+			say "${TOOL_LABEL} 账号「${ACC_NAME}」在 Team「${b_team}」的云端零知识备份（匿名槽位 ${id:0:12}…）："
+			if [ -z "$out" ]; then
+				say "  还没有上传过（运行 ${CMD} browser push $(shq "$ACC_NAME") 上传）"
+			else
+				while IFS=$'\t' read -r b_ver at size dev; do
+					[ -n "$b_ver" ] || continue
+					say "  ${b_ver}  ${at}  ${size}  （设备 ${dev:0:8}）"
+				done <<< "$out"
+			fi ;;
 	esac
 }
 
@@ -8644,6 +8794,11 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    Team 给的 ChatGPT、Gemini 账号的登录密码：不写账号是看给了哪些；
                                                    写了账号（工具:邮箱，或者邮箱）是问两遍密码、存上、发布（跟着配置加密发给
                                                    拿到这个账号的设备，那里登录它时在专属的 Chrome 里自动填）；off 是不再给
+      cca team activate [Team] [--email 邮箱 | --github | --code | --status]
+                                                   激活 Team 的 CCA-Chromium 私有内核分发与浏览器零知识云备份配额（免费版全功能，
+                                                   限至多 2 个免费 Team、每 Team 至多 3 个独立 Profile；--code 兑换商业订阅）
+      cca team browser-profile Team [list | add 账号 | rm 账号 | sync | rotate-key 账号]
+                                                   管理该 Team 启用独立浏览器 Profile 槽位的账号并同步名册签名
       cca team publish Team                        和服务器对一遍、发布配置"
 
 restore_teams() {   # restore_teams plan | apply：卸载时的 Team。plan 说会怎样（成员：退出；管理员：根密钥跟着删掉），apply 各个都退出
@@ -8733,6 +8888,8 @@ cmd_team() {
 		forwarder) [ $# -ge 1 ] || die "用法: cca team forwarder Team [账号] [域名… | off]"; team_forwarder "$@" ;;
 		mail) [ $# -ge 1 ] || die "$TEAM_MAIL_USAGE"; team_mail "$@" ;;
 		password) [ $# -ge 1 ] || die "$TEAM_PASSWORD_USAGE"; team_password "$@" ;;
+		activate|plan) team_activate "$@" ;;
+		browser-profile|profiles) team_browser_profile "$@" ;;
 		publish)
 			out=$(py team-publish "$@") || team_fail "$out" "没发布成"
 			okay "$(team_stored "$(printf '%s\n' "$out" | sed -n 1p)")"
@@ -9374,6 +9531,130 @@ team_stored() {   # team_stored 存上了几台的配置：说成一句话
 	case "$1" in
 		0) printf '各台设备的配置没有变' ;;
 		*) printf '%s 台设备的配置发布了新的一版' "$1" ;;
+	esac
+}
+
+TEAM_ACTIVATE_USAGE="用法: cca team activate [Team] [--status | --email 邮箱 | --github | --code | --bundle] [--endpoint https://…] [--pins sha256//…]"
+
+team_activate() {   # cca team activate [Team] [--status | --email 邮箱 | --github | --code | --bundle] [--endpoint URL] [--pins PINS]
+	local team="" mode="" email="" ep="" pins="" out tid name plan used maxp exp ep_out cid kind ucode vuri otp code_in stored l
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--status) mode=status ;;
+			--github) mode=github ;;
+			--code) mode=code ;;
+			--bundle) mode=bundle ;;
+			--email) [ $# -ge 2 ] || die "$TEAM_ACTIVATE_USAGE"; mode=email; email=$2; shift ;;
+			--endpoint) [ $# -ge 2 ] || die "$TEAM_ACTIVATE_USAGE"; ep=$2; shift ;;
+			--pins) [ $# -ge 2 ] || die "$TEAM_ACTIVATE_USAGE"; pins=$2; shift ;;
+			-*) die "$TEAM_ACTIVATE_USAGE" ;;
+			*) [ -z "$team" ] || die "$TEAM_ACTIVATE_USAGE"; team=$1 ;;
+		esac
+		shift
+	done
+	[ -n "$mode" ] || mode=status
+	if [ "$mode" = status ]; then
+		out=$(py team-activate status ${team:+"$team"}) || team_fail "$out" "没查到套餐状态"
+		{ IFS= read -r tid; IFS= read -r name; IFS=$'\t' read -r plan used maxp exp ep_out; out=$(cat); } <<< "$out"
+		if [ "$plan" = unactivated ]; then
+			say "Team「${name}」（${tid:0:8}）：尚未激活浏览器云服务（本地独立 Profile ${used}/${maxp}）"
+			info "运行 cca team activate ${tid:0:8} --email 你的邮箱（或 --github）免费领取配额（免费版限 2 个 Team × 3 个独立 Profile），或加 --code 兑换商业版"
+		else
+			say "Team「${name}」（${tid:0:8}）：已激活 ${plan} 套餐（独立浏览器 Profile ${used}/${maxp}；网关 ${ep_out}）"
+		fi
+		while IFS=$'\t' read -r kind l; do
+			[ -n "$l" ] || continue
+			say "  · ${kind}:${l}"
+		done <<< "$out"
+		return 0
+	fi
+	if [ -z "$team" ] && [ -z "$(py team-list 2>/dev/null)" ]; then
+		info "这台设备上还没有 Team：正在自动创建本地个人 Team「个人组」（无需部署同步服务器）…"
+		out=$(py team-new "个人组" --accounts all) || team_fail "$out" "自动建 Team 失败"
+		team=$(printf '%s\n' "$out" | sed -n 1p)
+	fi
+	if [ -z "$team" ]; then
+		out=$(py team-activate status) || team_fail "$out" "请指定要激活的 Team"
+		team=$(printf '%s\n' "$out" | sed -n 1p)
+	fi
+	case "$mode" in
+		bundle)
+			out=$(py team-activate bundle "$team" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "激活没成" ;;
+		code)
+			need_tty
+			code_in=$(ask_secret "商业订阅激活码（输入不显示；回车取消）: " q=team.activate_code "title=兑换商业订阅" label=激活码)
+			[ -n "$code_in" ] || { say "已取消"; gui_cancelled; return 1; }
+			out=$(printf '%s' "$code_in" | py team-activate redeem "$team" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || { code_in=""; team_fail "$out" "激活码兑换失败"; }
+			code_in="" ;;
+		email|github)
+			need_tty
+			if [ "$mode" = github ]; then
+				out=$(py team-activate start "$team" --github ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "发起激活失败"
+			else
+				out=$(py team-activate start "$team" --email "$email" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "发起激活失败"
+			fi
+			{ IFS= read -r tid; IFS= read -r name; IFS= read -r cid; IFS= read -r kind; IFS= read -r ucode; IFS= read -r vuri; } <<< "$out"
+			if [ "$kind" = github_device ]; then
+				say "请在浏览器打开 ${vuri} 并输入设备授权码：${ucode}"
+			else
+				say "已向 ${email} 发送 6 位激活验证码"
+			fi
+			otp=$(ask "输入 6 位激活验证码（回车取消）: " "" q=team.activate_otp "title=验证并激活「${name}」" label=验证码)
+			[ -n "$otp" ] || { say "已取消"; gui_cancelled; return 1; }
+			out=$(printf '%s' "$otp" | py team-activate verify "$tid" --challenge "$cid" ${ep:+--endpoint "$ep"} ${pins:+--pins "$pins"}) || team_fail "$out" "验证码校验失败" ;;
+	esac
+	{ IFS= read -r tid; IFS= read -r name; IFS= read -r plan; IFS= read -r used; IFS= read -r maxp; IFS= read -r stored; } <<< "$out"
+	okay "已激活 Team「${name}」的 ${plan} 套餐（启用独立浏览器 Profile ${used}/${maxp}）；$(team_stored "$stored")"
+	gui_done team_activated "已激活 Team「${name}」（${plan}，${used}/${maxp} 个独立浏览器 Profile）"
+	team_settle
+}
+
+TEAM_BP_USAGE="用法: cca team browser-profile Team [list | add 账号 | rm 账号 | sync | rotate-key 账号]"
+
+team_browser_profile() {   # cca team browser-profile Team [list | add 账号 | rm 账号 | sync | rotate-key 账号]
+	[ $# -ge 1 ] && [ $# -le 3 ] || die "$TEAM_BP_USAGE"
+	local team="$1" verb="${2:-list}" who="${3:-}" out tid name plan used maxp x e label stored epoch
+	case "$verb" in
+		ls|list)
+			[ $# -le 2 ] || die "$TEAM_BP_USAGE"
+			out=$(py team-browser-profile "$team" list) || team_fail "$out" "没读出来"
+			{ IFS= read -r tid; IFS= read -r name; IFS=$'\t' read -r plan used maxp; out=$(cat); } <<< "$out"
+			say "Team「${name}」（${plan} 套餐）：独立浏览器 Profile 已启用 ${used}/${maxp}"
+			if [ -z "$out" ]; then
+				say "  还没有启用独立浏览器 Profile 的账号（运行 cca team browser-profile ${tid:0:8} add 工具:邮箱 添加）"
+			else
+				while IFS=$'\t' read -r x e label; do
+					[ -n "$e" ] || continue
+					say "  · ${label}  ${x}:${e}"
+				done <<< "$out"
+			fi ;;
+		sync)
+			[ $# -eq 2 ] || die "$TEAM_BP_USAGE"
+			out=$(py team-browser-profile "$team" sync) || team_fail "$out" "同步名册失败"
+			{ IFS= read -r name; IFS= read -r plan; IFS= read -r used; IFS= read -r maxp; IFS= read -r stored; } <<< "$out"
+			okay "已同步「${name}」的浏览器 Profile 名册（${plan}，${used}/${maxp}）；$(team_stored "$stored")"
+			gui_done team_browser_profile "已同步「${name}」的浏览器 Profile 名册（${used}/${maxp}）"
+			team_settle ;;
+		add|rm)
+			[ $# -eq 3 ] || die "$TEAM_BP_USAGE"
+			out=$(py team-browser-profile "$team" "$verb" "$who") || team_fail "$out" "没改成"
+			{ IFS= read -r name; IFS= read -r x; IFS= read -r e; IFS= read -r used; IFS= read -r maxp; IFS= read -r stored; } <<< "$out"
+			if [ "$verb" = add ]; then
+				okay "已将 ${x}:${e} 加入「${name}」的独立浏览器 Profile（${used}/${maxp}）；$(team_stored "$stored")"
+			else
+				okay "已将 ${x}:${e} 移出「${name}」的独立浏览器 Profile（${used}/${maxp}）；$(team_stored "$stored")"
+			fi
+			gui_done team_browser_profile "已更新「${name}」的独立浏览器 Profile（${used}/${maxp}）"
+			team_settle ;;
+		rotate-key)
+			[ $# -eq 3 ] || die "$TEAM_BP_USAGE"
+			out=$(py team-browser-profile "$team" rotate-key "$who") || team_fail "$out" "轮换密钥失败"
+			{ IFS= read -r name; IFS= read -r x; IFS= read -r e; IFS= read -r epoch; IFS= read -r stored; } <<< "$out"
+			okay "已轮换「${name}」中 ${x}:${e} 的浏览器零知识备份密钥（第 ${epoch} 代）；$(team_stored "$stored")"
+			say "  请用获授此账号的设备重新运行一次 cca browser push 上传新密钥加密的云端快照"
+			gui_done team_browser_profile "已轮换 ${x}:${e} 的浏览器备份密钥（第 ${epoch} 代）"
+			team_settle ;;
+		*) die "$TEAM_BP_USAGE" ;;
 	esac
 }
 
@@ -10968,7 +11249,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
 		--exclude 'teams/*/*.tmp' --exclude 'teams/*/edit.json' --exclude 'teams/.new.*' \
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
-		--exclude '*/chrome' --exclude '*/desktop' --exclude '*/browser-backups' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
+		--exclude '*/chrome' --exclude '*/desktop' --exclude '*/browser-backups' --exclude 'kernels' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token*' --exclude 'jetski-standalone-oauth-token*' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
@@ -11100,13 +11381,17 @@ EOF
                              只用于官方账号
   cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（新加的账号默认开，网页里的时间和出口 IP 对得上；
                              终端里的会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
-  cca browser [账号]         账号浏览器的资料：编号（第一次打开时定下，改别名、恢复、换 Mac 都跟着这份资料走）和本机的备份
+  cca browser [账号]         账号浏览器的资料：编号、固定 Apple Silicon 硬件指纹（改别名、恢复、换 Mac 都跟着走）和本机备份
   cca browser backup [账号] | restore [账号] [编号]
-                             备份 / 恢复这个账号浏览器的资料（登录状态、Local Storage、书签、历史……，缓存不算；每个账号
-                             留最近 5 份，恢复前先自动备份现在的）。只在这台 Mac 上恢复得了；要先退出这个账号的 Chrome
+                             备份 / 恢复这个账号浏览器的资料（登录状态、Local Storage、IndexedDB、书签……，缓存不算；每个账号
+                             留最近 5 份，恢复前先自动备份现在的）。只在这台 Mac 上恢复得了；要先退出这个账号的浏览器窗口
   cca browser export <账号> <文件> | import [账号] <文件>
-                             换一台 Mac：把登录状态（Cookie）、Local Storage 和书签导出成用口令加密的文件，在另一台 Mac 上
-                             导入同一个账号（先自动备份那边现在的）。有的网站（比如 Google）的登录绑着设备，可能要重新登录
+                             换一台 Mac：纯离线把登录状态（Cookie）、Local Storage、IndexedDB、书签与固定硬件指纹导出成用口令
+                             加密的文件，在另一台 Mac 上导入同一个账号（先自动备份那边现在的）
+  cca browser kernel [status|install|update|rollback|repo]
+                             管理默认反检测浏览器内核 CCA-Chromium（在线安装、零停机热升级与一键回滚；也可在 cca clients 管理）
+  cca browser push [账号] | pull [账号] [版本] | cloud [账号]
+                             经已激活的 Team 零知识加密同步 / 恢复账号浏览器登录态与固定硬件指纹（同 Team 导出 .ccab 默认免口令）
   cca billing [账号]     用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
   cca cost hook [on|off]     Claude App 里的 Code 会话开始时记下它登录的账号（不开时折合金额认不出这些会话是谁的）：
                              在共享的 ~/.claude/settings.json 里加一条 SessionStart hook（会先问你）；off 去掉

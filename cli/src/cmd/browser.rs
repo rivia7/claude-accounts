@@ -1,21 +1,25 @@
-//! 账号专属浏览器（Chrome）的资料：固定的资料、本机的备份和恢复、换一台 Mac 的导出和导入（docs/dev/browser.md）。
+//! 账号专属浏览器（默认 `CCA-Chromium`，Intel Mac 未装时回退 `Google Chrome`）的资料：固定的资料与硬件指纹身份、本机的备份和恢复、
+//! 换一台 Mac 的离线重加密导出和导入（docs/dev/browser.md）。
 //!
 //! 资料目录照旧是账号目录下的 `chrome`（`session.rs` 的 `profile_path`：按邮箱，改别名不变，不和别的账号、别的工具共用）。旁边：
-//! - `browser.json`：这份资料的记录。编号第一次打开时定下，恢复、导入到别的 Mac 都跟着走；什么时候在哪台设备上建的、从哪导入的
+//! - `browser.json`：这份资料的记录。编号与 `fingerprint`（种子 + Apple Silicon 硬件档位）第一次定下，恢复、导入到别的 Mac 都跟着走
 //! - `browser-backups/<时间>/`：本机的备份。资料目录去掉缓存以后的一份拷贝（APFS 上是克隆，几乎不占地方）和 `backup.json`。
-//!   Cookie 照旧是这台 Mac 的钥匙串里 Chrome 的密钥加密的，和资料目录本身一样：只在这台 Mac 上恢复得了。留最近的 `KEEP` 份
+//!   留最近的 `KEEP` 份
 //!
-//! 导出的文件是另一种（`pack.rs`）：Cookie 经无界面的 Chrome（`cdp.rs`）读成明文，和 Local Storage、书签一起用口令加密；导入时经
-//! 那一台的 Chrome 写回去。都只在这个账号的 Chrome 关着的时候做（开着时磁盘上的不完整，换资料目录会被它写坏）：bash 拿着启动锁
-//! 用 `chrome_pid` 确认过，这里再看一眼 `SingletonLock`。
+//! `CCA-Chromium` 下 Cookie 由钥匙串托管的 256-bit 主密钥（`cookies.rs`）加密成 `v11`/`v10` SQLite 行：跨 Mac 导出与导入全程纯离线
+//! 重加密（零 CDP 进程），一并带上书签、Local Storage、IndexedDB、Session Storage 与固定指纹；旧版 Google Chrome 资料首次切换时自动经
+//! 本机无界面 Chrome 无损迁入（留一份 `migrate` 自动备份）；Intel Mac 回退本机 Chrome 时照旧走无界面 `cdp.rs`。
 //!
 //! 没做成时 stdout 是一行 `原因码\t原因`、退出码 1（bash 的 `browser_fail` 把原因码当 `FAIL_CODE`）。
 
 pub mod cdp;
+pub mod cookies;
+pub mod identity;
+pub mod kernel;
 pub mod pack;
 
 use super::{arity, Cmd};
-use crate::core::base::Lock;
+use crate::core::base::{Lock, RO};
 use crate::core::model::{acct_id, adir, parse_key};
 use crate::core::tool::{t, Tool};
 use crate::py::fail::{exit, R};
@@ -26,7 +30,7 @@ use crate::py::{base64, json, path, rand};
 use crate::{dict, out};
 use std::io::{self, Read};
 
-pub const CMDS: &[Cmd] = &[Cmd::all("browser-data", cmd_browser_data)];
+pub const CMDS: &[Cmd] = &[Cmd::all("browser-data", cmd_browser_data), Cmd::all("browser-kernel", kernel::cmd_browser_kernel)];
 
 /// 资料的记录（账号目录里）
 const RECORD: &str = "browser.json";
@@ -97,15 +101,24 @@ pub fn record_of(dir: &str) -> Option<Dict> {
     load_quiet(&path::join(dir, RECORD))?.as_dict().filter(|d| d.str("id").is_some_and(|i| id_ok(&i)))
 }
 
-/// 没有记录就建一份（第一次打开这个账号的 Chrome、第一次备份或导出时）：编号是新的随机数，记下是哪台设备、什么时候
+/// 没有记录就建一份（第一次打开这个账号的浏览器、第一次备份或导出时）：编号与固定 Apple Silicon 硬件指纹一次定下；
+/// 旧版本建的 `browser.json` 还没有 `fingerprint` 时顺手补齐
 pub fn ensure_record(key: &str) -> R<Dict> {
     let dir = adir(key);
     if let Some(d) = record_of(&dir) {
+        if !*RO && d.dict("fingerprint").and_then(|fp| identity::valid_fingerprint(&fp)).is_none() {
+            d.set("fingerprint", identity::sample_apple_silicon_fingerprint());
+            save_json(&path::join(&dir, RECORD), &V::Dict(d.clone()), Some(0o600), false)?;
+        }
         return Ok(d);
     }
     let d = dict! {
-        "v" => 1, "id" => rand::token_hex(8), "created" => time().floor(),
-        "device" => super::remote::machine_name(), "from" => V::None,
+        "v" => 1,
+        "id" => rand::token_hex(8),
+        "created" => time().floor(),
+        "device" => super::remote::machine_name(),
+        "from" => V::None,
+        "fingerprint" => identity::sample_apple_silicon_fingerprint(),
     };
     save_json(&path::join(&dir, RECORD), &V::Dict(d.clone()), Some(0o600), false)?;
     Ok(d)
@@ -168,12 +181,14 @@ fn skip_dir(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with("cache") || SKIP_DIRS.contains(&name)
 }
 
-/// 顶层跳过的文件：正在用的标记（`Singleton*`，本来就是链接）、指标
+/// 顶层跳过的文件：正在用的标记（`Singleton*`，本来就是链接）、冷启动瞬态身份文件、指标
 fn skip_top_file(name: &str) -> bool {
     name.starts_with("Singleton")
         || name.starts_with("BrowserMetrics")
         || name.starts_with("CrashpadMetrics")
+        || (name.starts_with(".oscrypt-") && name.ends_with(".key"))
         || name == "RunningChromeVersion"
+        || name == "cca-identity.json"
 }
 
 /// 把资料目录拷一份（APFS 上 `std::fs::copy` 是克隆）：跳过缓存、链接（从不跟着链接走）、不是普通文件的。返回 (字节数, 文件数)
@@ -203,9 +218,11 @@ fn clone_tree(src: &str, dst: &str, top: bool) -> R<(u64, u64)> {
     Ok((size, files))
 }
 
-/// 资料目录里有没有东西可备份：Chrome 至少起过一次（`Local State`）或者有 Cookie
+/// 资料目录里有没有东西可备份：浏览器至少起过一次（`Local State`）或者有 Cookie
 fn has_content(live: &str) -> bool {
-    path::isfile(&path::join(live, "Local State")) || path::isfile(&path::join_all(&[live, "Default", "Cookies"]))
+    path::isfile(&path::join(live, "Local State"))
+        || path::isfile(&path::join_all(&[live, "Default", "Cookies"]))
+        || path::isfile(&path::join_all(&[live, "Default", "Network", "Cookies"]))
 }
 
 /// 编号是这一秒里的第几份（没有后缀的是第 1 份）
@@ -261,13 +278,24 @@ fn alive(pid: i32) -> bool {
     pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
-/// 中途被打断（已经结束的进程）留下的：资料目录没了、换下来的那一份（`.old-<进程号>`）还在就换回去，别的删掉
+/// 中途被打断（已经结束的进程）留下的：资料目录没了、换下来的那一份（`.old-<进程号>`）还在就换回去，别的连过期 `.oscrypt-*.key` 一起删掉
 fn tidy(acc: &str) -> R<()> {
     let live = path::join(acc, "chrome");
     let root = backups_dir(acc);
+    let now = time();
     let mut names = fs::listdir_sorted(&root).unwrap_or_default();
     names.reverse(); // 号大的（后来的）先
     for n in names {
+        if n.starts_with(".oscrypt-") && n.ends_with(".key") {
+            let p = path::join(&root, &n);
+            if std::fs::symlink_metadata(&p).is_ok_and(|st| {
+                use std::os::unix::fs::MetadataExt;
+                now - (st.mtime() as f64) > 120.0
+            }) {
+                let _ = std::fs::remove_file(&p);
+            }
+            continue;
+        }
         let (old, rest) = match (n.strip_prefix(".old-"), n.strip_prefix(".work-")) {
             (Some(r), _) => (true, r),
             (_, Some(r)) => (false, r),
@@ -433,12 +461,17 @@ pub fn fresh_prefs(data: &Dict) {
     let signin = sub("signin");
     signin.set("allowed", false);
     signin.set("allowed_on_next_startup", false);
-    sub("browser").set("has_seen_welcome_page", true);
+    let browser = sub("browser");
+    browser.set("has_seen_welcome_page", true);
+    browser.set("check_default_browser", false);
+    data.set("credentials_enable_service", false);
+    sub("profile").set("password_manager_enabled", false);
+    sub("translate").set("enabled", false);
 }
 
-// ---- 导出、导入 ----
+// ---- 导出、导入与旧 Chrome Cookie 自动迁移 ----
 
-/// 导出带上的文件：书签、Local Storage（`Default/Local Storage/leveldb` 里除了锁和日志的）。历史、缓存、保存的密码、扩展不带
+/// 导出带上的文件：书签、Local Storage、Session Storage、IndexedDB（跳过锁和日志）。浏览历史、二进制缓存、保存的密码不带
 fn export_files(live: &str) -> R<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut total = 0u64;
@@ -449,10 +482,7 @@ fn export_files(live: &str) -> R<Vec<(String, Vec<u8>)>> {
         }
         total += m.len();
         if total > FILES_MAX {
-            return refuse(
-                "browser_big",
-                format!("这个账号浏览器里的 Local Storage 太大了（超过 {}），没导出", size_text(FILES_MAX)),
-            );
+            return refuse("browser_big", format!("这个账号浏览器里的站点存储太大了（超过 {}），没导出", size_text(FILES_MAX)));
         }
         out.push((rel, std::fs::read(p)?));
         Ok(())
@@ -461,18 +491,47 @@ fn export_files(live: &str) -> R<Vec<(String, Vec<u8>)>> {
     if path::lexists(&bm) {
         take("Default/Bookmarks".into(), &bm)?;
     }
-    let ls = path::join_all(&[live, "Default", "Local Storage", "leveldb"]);
-    if path::isdir(&ls) && !path::islink(&ls) {
-        for n in fs::listdir_sorted(&ls)? {
-            if leveldb_name_ok(&n) {
-                take(format!("Default/Local Storage/leveldb/{n}"), &path::join(&ls, &n))?;
+    for (dir_rel, disk_dir) in [
+        ("Default/Local Storage/leveldb", path::join_all(&[live, "Default", "Local Storage", "leveldb"])),
+        ("Default/Session Storage", path::join_all(&[live, "Default", "Session Storage"])),
+    ] {
+        if path::isdir(&disk_dir) && !path::islink(&disk_dir) {
+            for n in fs::listdir_sorted(&disk_dir)? {
+                if leveldb_name_ok(&n) {
+                    take(format!("{dir_rel}/{n}"), &path::join(&disk_dir, &n))?;
+                }
+            }
+        }
+    }
+    let idb_root = path::join_all(&[live, "Default", "IndexedDB"]);
+    if path::isdir(&idb_root) && !path::islink(&idb_root) {
+        for origin_dir in fs::listdir_sorted(&idb_root)? {
+            if !idb_dir_ok(&origin_dir) {
+                continue;
+            }
+            let origin_path = path::join(&idb_root, &origin_dir);
+            if !path::isdir(&origin_path) || path::islink(&origin_path) {
+                continue;
+            }
+            for child in fs::listdir_sorted(&origin_path)? {
+                let child_path = path::join(&origin_path, &child);
+                let Ok(m) = std::fs::symlink_metadata(&child_path) else { continue };
+                if m.file_type().is_file() && leveldb_name_ok(&child) {
+                    take(format!("Default/IndexedDB/{origin_dir}/{child}"), &child_path)?;
+                } else if m.file_type().is_dir() && origin_dir.ends_with(".indexeddb.blob") && leveldb_name_ok(&child) {
+                    for blob in fs::listdir_sorted(&child_path)? {
+                        if leveldb_name_ok(&blob) {
+                            take(format!("Default/IndexedDB/{origin_dir}/{child}/{blob}"), &path::join(&child_path, &blob))?;
+                        }
+                    }
+                }
             }
         }
     }
     Ok(out)
 }
 
-/// Local Storage 的文件名：数据、清单、CURRENT 这些；锁（LOCK）和日志（LOG、LOG.old）不要
+/// LevelDB / 存储文件名：数据、清单、CURRENT 这些；锁（LOCK）和日志（LOG、LOG.old）不要
 fn leveldb_name_ok(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 64
@@ -481,27 +540,97 @@ fn leveldb_name_ok(n: &str) -> bool {
         && !n.starts_with('.')
 }
 
-/// 导入时认的文件路径（别的一概不写：文件是别人给的）
-fn import_path_ok(rel: &str) -> bool {
-    rel == "Default/Bookmarks" || rel.strip_prefix("Default/Local Storage/leveldb/").is_some_and(leveldb_name_ok)
+/// IndexedDB 站点子目录名（如 `https_claude.ai_0.indexeddb.leveldb`、`https_chatgpt.com_0.indexeddb.blob`）
+fn idb_dir_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 180
+        && !n.starts_with('.')
+        && !n.contains("..")
+        && (n.ends_with(".indexeddb.leveldb") || n.ends_with(".indexeddb.blob"))
+        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
 }
 
-/// Chrome 的主程序：/Applications 或者 ~/Applications 里的 Google Chrome。测试里（HOME 不是这个用户的）认 `CCA_CHROME_APP`，
-/// 给了就只用它，不往下找真的
-fn chrome_binary() -> R<String> {
-    let given = std::env::var("CCA_CHROME_APP").ok().filter(|a| !a.is_empty() && super::dock::home_swapped());
-    let apps = match given {
-        Some(a) => vec![a],
-        None => vec!["/Applications/Google Chrome.app".to_string(), path::expanduser("~/Applications/Google Chrome.app")],
-    };
-    for app in apps {
-        if path::isdir(&app) {
-            if let Some((_, bin)) = super::session::app_binary(&app)? {
-                return Ok(bin);
+/// 导入时认的文件路径（别的一概不写：文件是别人给的）
+fn import_path_ok(rel: &str) -> bool {
+    if rel == "Default/Bookmarks"
+        || rel.strip_prefix("Default/Local Storage/leveldb/").is_some_and(leveldb_name_ok)
+        || rel.strip_prefix("Default/Session Storage/").is_some_and(leveldb_name_ok)
+    {
+        return true;
+    }
+    if let Some(rest) = rel.strip_prefix("Default/IndexedDB/") {
+        let segs: Vec<&str> = rest.split('/').collect();
+        return match segs.as_slice() {
+            [dir, file] => idb_dir_ok(dir) && leveldb_name_ok(file),
+            [dir, sub, file] => {
+                dir.ends_with(".indexeddb.blob") && idb_dir_ok(dir) && leveldb_name_ok(sub) && leveldb_name_ok(file)
             }
+            _ => false,
+        };
+    }
+    false
+}
+
+fn copy_cookie_db_to_work(jar: &str, udd: &str) -> R<()> {
+    makedirs_mode(&path::join(udd, "Default"), 0o700)?;
+    let dst = path::join_all(&[udd, "Default", "Cookies"]);
+    std::fs::copy(jar, &dst)?;
+    for suf in ["-journal", "-wal"] {
+        let aux = format!("{jar}{suf}");
+        if std::fs::metadata(&aux).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            std::fs::copy(&aux, format!("{dst}{suf}"))?;
         }
     }
-    refuse("no_chrome", "没装 Google Chrome：导出、导入要经它读写 Cookie")
+    Ok(())
+}
+
+fn is_fake_chrome_jar(jar: &str) -> bool {
+    let Ok(mut f) = std::fs::File::open(jar) else { return false };
+    let mut head = [0u8; 32];
+    let Ok(n) = f.read(&mut head) else { return false };
+    std::str::from_utf8(&head[..n]).is_ok_and(|s| s.trim_start().starts_with("{\"fake_chrome_cookies\""))
+}
+
+/// 首次从旧版系统 Google Chrome 切换到 `CCA-Chromium` 时：
+/// 1) 原地把 `"peanuts"` 或明文 Cookie 升级成当前钥匙串 `v11` 密文；
+/// 2) 若发现由外部 Google Chrome 钥匙串加密的行（`opaque > 0`），且本机装有 `Google Chrome.app`，先自动留一份 `migrate` 备份，
+///    再经临时无界面 Chrome 管道读出明文并离线重加密写回 `Default/Cookies`（零数据丢失，迁移失败不毁原文件）
+pub fn migrate_legacy_chrome_cookies(key: &str, live: &str) -> R<()> {
+    let Some(jar) = cookies::resolve_cookies_db_path(live, false)? else {
+        return Ok(());
+    };
+    let fake_jar = !cookies::is_sqlite_file(&jar) && is_fake_chrome_jar(&jar);
+    if cookies::is_sqlite_file(&jar) {
+        let st = cookies::rekey_cookies_db(live, false)?;
+        if st.opaque == 0 {
+            return Ok(());
+        }
+    } else if !fake_jar {
+        return Ok(());
+    }
+
+    let Some(sys_chrome) = kernel::detect_system_chrome() else {
+        return Ok(());
+    };
+    let acc = adir(key);
+    let _ = make_backup(key, Some("migrate"), None);
+    let work = Work::new(&acc)?;
+    let udd = work.at("migrate-udd");
+    copy_cookie_db_to_work(&jar, &udd)?;
+    let Ok((_, got)) = read_cookies(&sys_chrome.binary_path, &udd, &work.at("migrate.log")) else {
+        return Ok(());
+    };
+    let normalized: Vec<Dict> = got.iter().filter_map(cdp::cookie_param).collect();
+    if normalized.is_empty() {
+        return Ok(());
+    }
+    if fake_jar {
+        let _ = std::fs::remove_file(&jar);
+    } else {
+        let _ = cookies::rekey_cookies_db(live, true);
+    }
+    let _ = cookies::inject_cookies(live, &normalized);
+    Ok(())
 }
 
 /// 口令（stdin 上的全部；末尾的换行不算）
@@ -523,18 +652,80 @@ fn read_cookies(chrome: &str, udd: &str, log: &str) -> R<(String, Vec<Dict>)> {
     Ok((version, got.items().into_iter().filter_map(|x| x.as_dict()).collect()))
 }
 
-/// 导出：这个账号的 Cookie（明文）、书签、Local Storage，用口令封进 file（只给自己读写）
-fn export(key: &str, file: &str, force: bool, pass: &[u8]) -> R<(usize, usize, u64)> {
-    if String::from_utf8_lossy(pass).chars().count() < PASS_MIN {
-        return refuse("browser_short", format!("口令至少 {PASS_MIN} 个字符"));
-    }
+/// 收集这个账号要导出/同步到云端的浏览器资料明文载荷：离线明文 Cookie（含 CHIPS）、书签、Local Storage、IndexedDB、
+/// Session Storage 与固定硬件指纹。调用前先核对浏览器已关闭
+fn collect_export_payload(key: &str) -> R<(Dict, usize, usize)> {
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
-    let jar = path::join_all(&[&live, "Default", "Cookies"]);
-    if !path::isfile(&jar) || path::islink(&jar) {
+    let Some(jar) = cookies::resolve_cookies_db_path(&live, false)? else {
         return refuse("browser_empty", format!("{} 的浏览器里还没有登录状态（没有 Cookie），没什么可导出的", name_now()));
-    }
+    };
     need_closed(&live)?;
+
+    let active = kernel::detect_active_browser();
+    let (version, cookies): (String, Vec<V>) = if cookies::is_sqlite_file(&jar) {
+        // 沙箱测试显式把浏览器指到不存在的位置（如 CCA_CHROME_APP=nowhere.app）时按无浏览器拒绝
+        if active.is_none()
+            && super::dock::home_swapped()
+            && (std::env::var("CCA_CHROMIUM_APP").is_ok() || std::env::var("CCA_CHROME_APP").is_ok())
+        {
+            return refuse("no_chrome", "没装 CCA-Chromium 浏览器内核：先运行 cca browser kernel install");
+        }
+        let (offline_got, opaque) = cookies::extract_cookies(&live)?;
+        if !offline_got.is_empty() {
+            let ver =
+                active.as_ref().map(|b| format!("{}/{}", b.kind.label(), b.version)).unwrap_or_else(|| "CCA-Chromium".to_string());
+            (ver, offline_got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect())
+        } else if opaque > 0 {
+            // 尚未迁移的旧版 Google Chrome Cookie：若装了本机 Chrome 则经无界面管道兜底读出
+            if let Some(sys) = kernel::detect_system_chrome() {
+                let work = Work::new(&acc)?;
+                let udd = work.at("udd");
+                copy_cookie_db_to_work(&jar, &udd)?;
+                let (ver, got) = read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?;
+                (ver, got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect())
+            } else {
+                (String::new(), Vec::new())
+            }
+        } else {
+            (String::new(), Vec::new())
+        }
+    } else {
+        let Some(sys) = active.filter(|b| b.kind == kernel::KernelKind::SystemChrome).or_else(kernel::detect_system_chrome) else {
+            return refuse("no_chrome", "没装 CCA-Chromium 或 Google Chrome：无法读取浏览器 Cookie");
+        };
+        let work = Work::new(&acc)?;
+        let udd = work.at("udd");
+        copy_cookie_db_to_work(&jar, &udd)?;
+        let (ver, got) = read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?;
+        (ver, got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect())
+    };
+
+    if cookies.is_empty() {
+        return refuse("browser_empty", format!("没读出 {} 的 Cookie（还没登录过，或者这台 Mac 的钥匙串打不开）", name_now()));
+    }
+    let rec = ensure_record(key)?;
+    let files = export_files(&live)?;
+    let (alias, email) = parse_key(key);
+    let n_cookies = cookies.len();
+    let n_files = files.len();
+    let prof_meta = dict! { "id" => rec.at("id"), "created" => rec.at("created"), "device" => rec.at("device") };
+    if let Some(fp) = rec.dict("fingerprint") {
+        prof_meta.set("fingerprint", fp);
+    }
+    let payload = dict! {
+        "v" => 1, "tool" => t().name, "email" => &*email, "alias" => &*alias,
+        "profile" => prof_meta,
+        "made" => time(), "device" => super::remote::machine_name(), "chrome" => &*version,
+        "cookies" => V::List(List::from_vec(cookies)),
+        "files" => V::List(List::from_vec(
+            files.into_iter().map(|(p, b)| V::Dict(dict! { "path" => &*p, "data" => base64::b64encode(&b) })).collect(),
+        )),
+    };
+    Ok((payload, n_cookies, n_files))
+}
+
+fn check_export_target(file: &str, force: bool) -> R<String> {
     let file = path::abspath(file);
     if path::isdir(&file) {
         return refuse("browser_exists", format!("{file} 是个文件夹：写上文件名"));
@@ -542,70 +733,82 @@ fn export(key: &str, file: &str, force: bool, pass: &[u8]) -> R<(usize, usize, u
     if path::lexists(&file) && !force {
         return refuse("browser_exists", format!("{file} 已经有了：换个名字，或者加 --force 覆盖"));
     }
-    let chrome = chrome_binary()?;
-    let rec = ensure_record(key)?;
-    let work = Work::new(&acc)?;
-    let udd = work.at("udd");
-    makedirs_mode(&path::join(&udd, "Default"), 0o700)?;
-    std::fs::copy(&jar, path::join_all(&[&udd, "Default", "Cookies"]))?;
-    let journal = format!("{jar}-journal");
-    if std::fs::metadata(&journal).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        std::fs::copy(&journal, path::join_all(&[&udd, "Default", "Cookies-journal"]))?;
-        // 上次没关好：和数据库一起才完整
-    }
-    let (version, got) = read_cookies(&chrome, &udd, &work.at("chrome.log"))?;
-    let cookies: Vec<V> = got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect();
-    if cookies.is_empty() {
-        // 钥匙串打不开时 Chrome 解不开原来的 Cookie，读出来是空的：别导出一份空的让人以为带走了登录
-        return refuse(
-            "browser_empty",
-            format!("Chrome 没读出 {} 的 Cookie（还没登录过，或者这台 Mac 的钥匙串打不开）", name_now()),
-        );
-    }
-    let files = export_files(&live)?;
-    let (alias, email) = parse_key(key);
-    let n_cookies = cookies.len();
-    let n_files = files.len();
-    let payload = dict! {
-        "v" => 1, "tool" => t().name, "email" => &*email, "alias" => &*alias,
-        "profile" => dict! { "id" => rec.at("id"), "created" => rec.at("created"), "device" => rec.at("device") },
-        "made" => time(), "device" => super::remote::machine_name(), "chrome" => &*version,
-        "cookies" => V::List(List::from_vec(cookies)),
-        "files" => V::List(List::from_vec(
-            files.into_iter().map(|(p, b)| V::Dict(dict! { "path" => &*p, "data" => base64::b64encode(&b) })).collect(),
-        )),
-    };
-    let sealed = pack::seal(pass, json::dumps(&V::Dict(payload), json::LINE).as_bytes())?;
+    Ok(file)
+}
+
+fn write_sealed_file(file: &str, sealed: &[u8]) -> R<()> {
     let tmp = format!("{file}.cca-{}.tmp", std::process::id());
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(&sealed)?;
+        f.write_all(sealed)?;
         fs::fsync(&f)?;
     }
-    if let Err(e) = std::fs::rename(&tmp, &file) {
+    if let Err(e) = std::fs::rename(&tmp, file) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
+    Ok(())
+}
+
+/// 导出（口令模式）：用口令封进 file（`0600`）
+fn export(key: &str, file: &str, force: bool, pass: &[u8]) -> R<(usize, usize, u64)> {
+    if String::from_utf8_lossy(pass).chars().count() < PASS_MIN {
+        return refuse("browser_short", format!("口令至少 {PASS_MIN} 个字符"));
+    }
+    let (_, email) = parse_key(key);
+    if let Err((code, why)) = super::team::commercial::resolve_account_browser(t(), &email) {
+        return refuse(code, why);
+    }
+    let file = check_export_target(file, force)?;
+    let (payload, n_cookies, n_files) = collect_export_payload(key)?;
+    let sealed = pack::seal(pass, json::dumps(&V::Dict(payload), json::LINE).as_bytes())?;
+    write_sealed_file(&file, &sealed)?;
     Ok((n_cookies, n_files, sealed.len() as u64))
 }
 
-/// 读导出的文件：打不开就说为什么、停下
-fn read_payload(file: &str, pass: &[u8]) -> R<Dict> {
-    let m = match std::fs::metadata(file) {
-        Ok(m) if m.is_file() => m,
-        _ => return refuse("browser_foreign", format!("没有这个文件：{file}")),
+/// 导出（Team 免口令模式）：直接用 Team 配置按账号下发的 256-bit `browser_keys` 封装 `.ccab`（`0600`）
+fn export_team(key: &str, file: &str, force: bool) -> R<(usize, usize, u64, String)> {
+    let (_, email) = parse_key(key);
+    let access = match super::team::commercial::resolve_account_browser(t(), &email) {
+        Ok(Some(a)) => a,
+        Ok(None) => return refuse("browser_no_team", "这个账号不在启用了独立浏览器服务的 Team 中，请使用口令导出"),
+        Err((code, why)) => return refuse(code, why),
     };
-    if m.len() > FILE_MAX {
-        return refuse("browser_foreign", format!("{file} 太大了，不是 cca 导出的浏览器资料"));
-    }
-    let data = std::fs::read(file)?;
-    let raw = match pack::open(pass, &data)? {
+    let Some(k_bytes) = crate::py::hash::from_hex(&access.key_hex).filter(|b| b.len() == 32) else {
+        return refuse("browser_team_key", "Team 浏览器密钥格式不正确");
+    };
+    let mut k32 = [0u8; 32];
+    k32.copy_from_slice(&k_bytes);
+    let file = check_export_target(file, force)?;
+    let (payload, n_cookies, n_files) = collect_export_payload(key)?;
+    let sealed =
+        pack::seal_team(&access.tid, &access.pid, access.key_epoch, &k32, json::dumps(&V::Dict(payload), json::LINE).as_bytes())?;
+    write_sealed_file(&file, &sealed)?;
+    Ok((n_cookies, n_files, sealed.len() as u64, access.team_name))
+}
+
+fn lookup_team_key32(tid: &str, pid: &str, epoch: i64) -> Option<[u8; 32]> {
+    let (k_hex, _, _) = super::team::commercial::find_team_key_for_pack(tid, pid, epoch)?;
+    let raw = crate::py::hash::from_hex(&k_hex).filter(|b| b.len() == 32)?;
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&raw);
+    Some(out)
+}
+
+fn open_payload_bytes(data: &[u8], pass: &[u8], label: &str) -> R<Dict> {
+    let raw = match pack::open_with(pass, data, lookup_team_key32)? {
         Ok(raw) => raw,
-        Err(pack::Bad::NotOurs) => return refuse("browser_foreign", format!("{file} 不是 cca 导出的浏览器资料")),
+        Err(pack::Bad::NotOurs) => return refuse("browser_foreign", format!("{label} 不是 cca 导出的浏览器资料")),
         Err(pack::Bad::Newer) => return refuse("browser_newer", "这份是更新的 cca 导出的：先更新这台的 cca（cca update）"),
-        Err(pack::Bad::Pass) => return refuse("browser_pass", "口令不对（或者文件不完整、被改过）"),
+        Err(pack::Bad::Pass) => return refuse("browser_pass", "口令不对（或者密文不完整、被改过）"),
+        Err(pack::Bad::NoTeamKey) => {
+            return refuse(
+                "browser_team_key",
+                "这份资料由 Team 零知识密钥加密保护：这台设备未加入该 Team 或未获授此账号的浏览器访问权限（请先运行 cca team sync 或联系管理员授权）",
+            )
+        }
     };
     let ok = json::loads(&String::from_utf8_lossy(&raw)).ok().and_then(|v| v.as_dict()).filter(|d| {
         d.get("v").and_then(|v| v.as_int()) == Some(1)
@@ -620,23 +823,65 @@ fn read_payload(file: &str, pass: &[u8]) -> R<Dict> {
     }
 }
 
-/// 导入：在临时的资料目录里经无界面的 Chrome 写好 Cookie（用这台 Mac 的密钥加密），再起一次核对读得回来，放进书签、
-/// Local Storage，现在的资料先自动备份一份，换上。返回 (写进去的 Cookie 数, 过期没写的, 没收下的, 自动备份)
+/// 读导出的文件：打不开就说为什么、停下
+fn read_payload(file: &str, pass: &[u8]) -> R<Dict> {
+    let m = match std::fs::metadata(file) {
+        Ok(m) if m.is_file() => m,
+        _ => return refuse("browser_foreign", format!("没有这个文件：{file}")),
+    };
+    if m.len() > FILE_MAX {
+        return refuse("browser_foreign", format!("{file} 太大了，不是 cca 导出的浏览器资料"));
+    }
+    let data = std::fs::read(file)?;
+    open_payload_bytes(&data, pass, file)
+}
+
+/// 导入：
+/// - 默认 `CCA-Chromium`：在临时目录纯离线把 Cookie 用这台 Mac 钥匙串主密钥加密写进 SQLite `Default/Cookies`（`v11`），离线读回核对；
+/// - Intel Mac `SystemChrome` 回退：经无界面 Chrome 写进并用二次启动核对；
+///
+/// 然后放进书签、Local Storage、IndexedDB、Session Storage，恢复固定的资料编号与硬件指纹身份，现在的资料先自动备份一份再换上。
+/// 返回 `(写进去的 Cookie 数, 过期没写的, 没收下的, 自动备份)`
 fn import(key: &str, d: &Dict) -> R<(usize, usize, usize, Option<Backup>)> {
+    import_with_auto(key, d, "import")
+}
+
+fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, usize, usize, Option<Backup>)> {
+    let (_, email) = parse_key(key);
+    if let Err((code, why)) = super::team::commercial::resolve_account_browser(t(), &email) {
+        return refuse(code, why);
+    }
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
     need_closed(&live)?;
-    let chrome = chrome_binary()?;
+
+    let active = kernel::detect_active_browser();
+    if active.is_none()
+        && super::dock::home_swapped()
+        && (std::env::var("CCA_CHROMIUM_APP").is_ok() || std::env::var("CCA_CHROME_APP").is_ok())
+    {
+        return refuse("no_chrome", "没装 CCA-Chromium 浏览器内核：先运行 cca browser kernel install");
+    }
+    let use_system_chrome = active.as_ref().is_some_and(|b| b.kind == kernel::KernelKind::SystemChrome);
+
     let now = time();
-    let mut params = Vec::new();
+    let mut raw_candidates = Vec::new();
     let mut expired = 0;
+    let mut refused = 0;
     for c in d.list("cookies").unwrap_or_default().items() {
-        let Some(p) = c.as_dict().and_then(|c| cdp::cookie_param(&c)) else { continue };
+        let Some(cd) = c.as_dict() else {
+            refused += 1;
+            continue;
+        };
+        let Some(p) = cdp::cookie_param(&cd) else {
+            refused += 1;
+            continue;
+        };
         if p.get("expires").and_then(|e| e.as_num()).is_some_and(|e| e <= now) {
             expired += 1;
             continue;
         }
-        params.push(p);
+        raw_candidates.push(p);
     }
     let mut files = Vec::new();
     for f in d.list("files").unwrap_or_default().items() {
@@ -648,51 +893,75 @@ fn import(key: &str, d: &Dict) -> R<(usize, usize, usize, Option<Backup>)> {
         let Ok(bytes) = base64::b64decode(&data, true) else { return refuse("browser_foreign", "文件里的数据坏了") };
         files.push((rel.to_string(), bytes));
     }
+
     let work = Work::new(&acc)?;
-    // 1. 临时的资料目录里写 Cookie
     let udd = work.at("udd");
     makedirs_mode(&udd, 0o700)?;
-    let mut c = cdp::Chrome::launch(&chrome, &udd, &work.at("chrome.log"))?;
-    let mut refused = 0;
-    if !params.is_empty() {
-        let all = dict! { "cookies" => V::List(List::from_vec(params.iter().cloned().map(V::Dict).collect())) };
-        if c.call("Storage.setCookies", all).is_err() {
-            // 有一条它不收（整批都不收）：一条一条来，数一数哪些没收下
-            for p in &params {
-                if c.call("Storage.setCookies", dict! { "cookies" => V::List(crate::list![p.clone()]) }).is_err() {
-                    refused += 1;
+    let set: usize;
+
+    if use_system_chrome {
+        let chrome = active.as_ref().expect("上面核对过").binary_path.as_str();
+        let mut c = cdp::Chrome::launch(chrome, &udd, &work.at("chrome.log"))?;
+        if !raw_candidates.is_empty() {
+            let all = dict! { "cookies" => V::List(List::from_vec(raw_candidates.iter().cloned().map(V::Dict).collect())) };
+            if c.call("Storage.setCookies", all).is_err() {
+                for p in &raw_candidates {
+                    if c.call("Storage.setCookies", dict! { "cookies" => V::List(crate::list![p.clone()]) }).is_err() {
+                        refused += 1;
+                    }
                 }
             }
         }
-    }
-    let set = c.call("Storage.getCookies", Dict::new())?.list("cookies").map_or(0, |l| l.len());
-    c.close()?;
-    let jar = path::join_all(&[&udd, "Default", "Cookies"]);
-    if set > 0 && !path::isfile(&jar) {
-        return refuse("browser_chrome", "Chrome 没把 Cookie 写进磁盘");
-    }
-    // 2. 核对：拷一份，再起一次读回来（Chrome 退出时才写完：读得回来才算）
-    if set > 0 {
-        let check = work.at("check");
-        makedirs_mode(&path::join(&check, "Default"), 0o700)?;
-        std::fs::copy(&jar, path::join_all(&[&check, "Default", "Cookies"]))?;
-        let (_, back) = read_cookies(&chrome, &check, &work.at("chrome.log"))?;
-        if back.len() < set {
-            return refuse(
-                "browser_chrome",
-                format!("核对时 Chrome 只读回 {} 条 Cookie（写进去的是 {set} 条）：没换上", back.len()),
-            );
+        set = c.call("Storage.getCookies", Dict::new())?.list("cookies").map_or(0, |l| l.len());
+        c.close()?;
+        let jar = path::join_all(&[&udd, "Default", "Cookies"]);
+        if set > 0 && !path::isfile(&jar) {
+            return refuse("browser_chrome", "Chrome 没把 Cookie 写进磁盘");
+        }
+        if set > 0 {
+            let check = work.at("check");
+            makedirs_mode(&path::join(&check, "Default"), 0o700)?;
+            std::fs::copy(&jar, path::join_all(&[&check, "Default", "Cookies"]))?;
+            let (_, back) = read_cookies(chrome, &check, &work.at("chrome.log"))?;
+            if back.len() < set {
+                return refuse(
+                    "browser_chrome",
+                    format!("核对时 Chrome 只读回 {} 条 Cookie（写进去的是 {set} 条）：没换上", back.len()),
+                );
+            }
+        }
+    } else {
+        // 默认 CCA-Chromium：纯离线 SQLite + 钥匙串主密钥加密写入并离线读回核验（零 CDP 进程）
+        let (written, inj_refused) = cookies::inject_cookies(&udd, &raw_candidates)?;
+        refused += inj_refused;
+        set = written;
+        let jar = path::join_all(&[&udd, "Default", "Cookies"]);
+        if set > 0 {
+            if !path::isfile(&jar) {
+                return refuse("browser_chrome", "未能将 Cookie 数据库写入磁盘");
+            }
+            let (back, opaque) = cookies::extract_cookies(&udd)?;
+            if opaque > 0 || back.len() < set {
+                return refuse(
+                    "browser_chrome",
+                    format!("离线核对时只读回 {} 条 Cookie（写进去的是 {set} 条）：没换上", back.len()),
+                );
+            }
         }
     }
-    // 3. 新的资料目录：Cookie、书签、Local Storage，别的等 Chrome 第一次起来时自己建
+
+    // 3. 新的资料目录：Cookie、书签、Local Storage、IndexedDB、Session Storage
+    let jar = path::join_all(&[&udd, "Default", "Cookies"]);
     let new = work.at("new");
     makedirs_mode(&path::join(&new, "Default"), 0o700)?;
     fs::chmod(&new, 0o700)?;
     if set > 0 {
         std::fs::rename(&jar, path::join_all(&[&new, "Default", "Cookies"]))?;
-        let journal = format!("{jar}-journal");
-        if std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0) {
-            std::fs::rename(&journal, path::join_all(&[&new, "Default", "Cookies-journal"]))?;
+        for suf in ["-journal", "-wal"] {
+            let aux = format!("{jar}{suf}");
+            if std::fs::metadata(&aux).is_ok_and(|m| m.len() > 0) {
+                std::fs::rename(&aux, format!("{}{suf}", path::join_all(&[&new, "Default", "Cookies"])))?;
+            }
         }
     }
     for (rel, bytes) in &files {
@@ -704,10 +973,13 @@ fn import(key: &str, d: &Dict) -> R<(usize, usize, usize, Option<Backup>)> {
     }
     // 4. 现在的先备份一份，换上
     let _lock = Lock::acquire()?;
-    let auto = make_backup(key, Some("import"), None)?.map(|(b, _)| b);
+    let auto = make_backup(key, Some(auto_tag), None)?.map(|(b, _)| b);
     swap_in(&acc, &new)?;
     after_swap(key)?;
-    // 5. 记录：编号跟着这份资料走，记下从哪来的
+    if let Some(b) = &active {
+        let _ = identity::reconcile_profile_dir_on_kernel_change(&live, b.kind.id(), &b.version, &b.chromium_version);
+    }
+    // 5. 记录：编号与固定的硬件指纹跟着这份资料走，记下从哪来的
     let rec = ensure_record(key)?;
     if let Some(p) = d.dict("profile") {
         if let Some(id) = p.str("id").filter(|i| id_ok(i)) {
@@ -717,6 +989,12 @@ fn import(key: &str, d: &Dict) -> R<(usize, usize, usize, Option<Backup>)> {
                     rec.set(k, v);
                 }
             }
+        }
+        if let Some(fp) = p.dict("fingerprint").and_then(|fp| identity::valid_fingerprint(&fp)) {
+            if let Some(b) = &active {
+                identity::reconcile_fingerprint_for_kernel_version(&fp, &b.chromium_version);
+            }
+            rec.set("fingerprint", fp);
         }
     }
     rec.set(
@@ -733,12 +1011,186 @@ fn auto_text(a: Option<&str>) -> &'static str {
     match a {
         Some("restore") => "恢复前自动备份",
         Some("import") => "导入前自动备份",
+        Some("pull") => "云端拉取前自动备份",
+        Some("migrate") => "内核迁移前自动备份",
         Some(_) => "自动备份",
         None => "手动备份",
     }
 }
 
-/// `cca [codex|agy] browser [账号]`：这份资料的记录和备份
+fn require_cloud_access(email: &str) -> R<(super::team::commercial::AccountBrowserAccess, Dict)> {
+    let access = match super::team::commercial::resolve_account_browser(t(), email) {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return refuse(
+                "browser_no_cloud",
+                format!("{} 尚未加入已激活浏览器云服务的 Team：请先运行 cca team activate", name_now()),
+            )
+        }
+        Err((code, why)) => return refuse(code, why),
+    };
+    if access.endpoint.is_empty() {
+        return refuse("browser_no_cloud", format!("Team「{}」未配置商业云端同步地址：请运行 cca team activate", access.team_name));
+    }
+    let (Some(grant), Some(roster), Some(seat)) = (&access.grant, &access.roster, &access.seat) else {
+        return refuse(
+            "browser_no_cloud",
+            format!("Team「{}」缺少有效的配额或席位签名：请先运行 cca team activate 或 cca team sync", access.team_name),
+        );
+    };
+    let meta = dict! {
+        "tid" => access.tid.as_str(),
+        "pid" => access.pid.as_str(),
+        "grant" => grant.to_dict(),
+        "roster" => roster.to_dict(),
+        "seat" => seat.to_dict(),
+    };
+    if let Some(adm) = load_quiet(&crate::core::team::team_path(&access.tid, "admins.json")).and_then(|v| v.as_dict()) {
+        meta.set("admins", adm);
+    }
+    Ok((access, meta))
+}
+
+fn record_cloud_sync(key: &str, rev: &str, cookies_n: usize, bytes_n: u64, dir: &str) -> R<()> {
+    let rec = ensure_record(key)?;
+    rec.set(
+        "cloud",
+        dict! {
+            "at" => time().floor(),
+            "rev" => rev,
+            "cookies" => cookies_n as i64,
+            "size" => bytes_n as i64,
+            "dir" => dir,
+        },
+    );
+    save_json(&path::join(&adir(key), RECORD), &V::Dict(rec), Some(0o600), false)
+}
+
+fn cloud_push(key: &str, email: &str) -> R<()> {
+    let (access, meta) = require_cloud_access(email)?;
+    let Some(k_bytes) = crate::py::hash::from_hex(&access.key_hex).filter(|b| b.len() == 32) else {
+        return refuse("browser_team_key", "Team 浏览器密钥格式不正确");
+    };
+    let mut k32 = [0u8; 32];
+    k32.copy_from_slice(&k_bytes);
+    let (payload, n_cookies, n_files) = collect_export_payload(key)?;
+    let sealed =
+        pack::seal_team(&access.tid, &access.pid, access.key_epoch, &k32, json::dumps(&V::Dict(payload), json::LINE).as_bytes())?;
+    if let Some(g) = &access.grant {
+        if (sealed.len() as i64) > g.vault_max_bytes {
+            return refuse(
+                "browser_big",
+                format!(
+                    "加密后的浏览器资料（{}）超出当前套餐云端单槽上限（{}）",
+                    size_text(sealed.len() as u64),
+                    size_text(g.vault_max_bytes as u64)
+                ),
+            );
+        }
+    }
+    let rel = format!("v1/vault/{}/{}/put", access.tid, access.pid);
+    let (code, body) = super::team::commercial::commercial_raw(
+        "POST",
+        &access.endpoint,
+        &access.pins,
+        &rel,
+        &access.id_key_path,
+        &meta,
+        Some(&sealed),
+        45,
+    )?;
+    let reply = std::str::from_utf8(&body).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()).unwrap_or_default();
+    if code != 200 {
+        let msg = reply.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("云端同步失败（HTTP {code}）"));
+        let err_code = match (code, reply.str("error").as_deref()) {
+            (402, _) => "browser_quota",
+            _ => "browser_cloud",
+        };
+        return refuse(err_code, msg);
+    }
+    let rev = reply.str("version").map(|s| s.to_string()).unwrap_or_else(|| "latest".into());
+    record_cloud_sync(key, &rev, n_cookies, sealed.len() as u64, "push")?;
+    out!("{}\n{rev}\n{n_cookies}\n{n_files}\n{}", access.team_name, size_text(sealed.len() as u64));
+    Ok(())
+}
+
+fn cloud_pull(key: &str, email: &str, version_sel: &str) -> R<()> {
+    let (access, meta) = require_cloud_access(email)?;
+    let live = path::join(&adir(key), "chrome");
+    need_closed(&live)?;
+    if !version_sel.is_empty() && version_sel != "latest" {
+        meta.set("version", version_sel);
+    }
+    let rel = format!("v1/vault/{}/{}/get", access.tid, access.pid);
+    let (code, body) = super::team::commercial::commercial_raw(
+        "POST",
+        &access.endpoint,
+        &access.pins,
+        &rel,
+        &access.id_key_path,
+        &meta,
+        Some(&[]),
+        45,
+    )?;
+    if code != 200 {
+        let reply = std::str::from_utf8(&body).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()).unwrap_or_default();
+        let msg = reply.str("message").map(|s| s.to_string()).unwrap_or_else(|| {
+            if code == 404 {
+                format!(
+                    "{} 在 Team「{}」云端还没有上传过浏览器备份（先在已登录的设备上运行 cca browser push）",
+                    name_now(),
+                    access.team_name
+                )
+            } else {
+                format!("云端拉取失败（HTTP {code}）")
+            }
+        });
+        let err_code = match code {
+            404 => "browser_none",
+            402 => "browser_quota",
+            _ => "browser_cloud",
+        };
+        return refuse(err_code, msg);
+    }
+    let d = open_payload_bytes(&body, b"", "云端加密备份")?;
+    let tool = d.str("tool").unwrap_or_default();
+    if &*tool != t().name {
+        return refuse("browser_mismatch", format!("云端槽位里的资料属于 {tool}，不是 {} 账号的", t().label));
+    }
+    let theirs = d.str("email").unwrap_or_default().to_lowercase();
+    if email.is_empty() || theirs != email.to_lowercase() {
+        return refuse("browser_mismatch", format!("云端槽位里的资料属于 {theirs}，不是 {} 的", name_now()));
+    }
+    let from_dev = d.str("device").map(|s| s.to_string()).unwrap_or_default();
+    let made = d.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
+    let (set, expired, refused, auto) = import_with_auto(key, &d, "pull")?;
+    record_cloud_sync(key, if version_sel.is_empty() { "latest" } else { version_sel }, set, body.len() as u64, "pull")?;
+    out!("{}\n{from_dev}\n{made}\n{set}\n{expired}\n{refused}\n{}", access.team_name, auto.map_or(String::new(), |a| a.id));
+    Ok(())
+}
+
+fn cloud_versions(email: &str) -> R<()> {
+    let (access, meta) = require_cloud_access(email)?;
+    let rel = format!("v1/vault/{}/{}/versions", access.tid, access.pid);
+    let (code, j) =
+        super::team::commercial::commercial_post(&access.endpoint, &access.pins, &rel, Some(&access.id_key_path), &meta, 20)?;
+    if code != 200 {
+        let msg = j.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("查询云端备份版本失败（HTTP {code}）"));
+        return refuse(if code == 402 { "browser_quota" } else { "browser_cloud" }, msg);
+    }
+    out!("{}\n{}", access.team_name, access.pid);
+    for item in j.list("versions").unwrap_or_default().items() {
+        let Some(v) = item.as_dict() else { continue };
+        let vid = v.str("version").map(|s| s.to_string()).unwrap_or_default();
+        let at = v.get("at").and_then(|x| x.as_num()).map(when).unwrap_or_default();
+        let size = size_text(v.get("size").and_then(|x| x.as_int()).unwrap_or(0).max(0) as u64);
+        let dev = v.str("dev").map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+        out!("{vid}\t{at}\t{size}\t{dev}");
+    }
+    Ok(())
+}
+
+/// `cca [codex|agy] browser [账号]`：这份资料的记录、固定指纹和备份
 fn status(key: &str) -> R<()> {
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
@@ -753,6 +1205,9 @@ fn status(key: &str) -> R<()> {
                 made,
                 r.get("device").map_or(String::new(), |d| d.py_str())
             );
+            if let Some(chip) = identity::chip_of(&r) {
+                out!("  硬件指纹  {chip}（按账号固定，跨设备导出跟随）");
+            }
             if let Some(f) = r.dict("from") {
                 let made = f.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
                 let at = f.get("at").and_then(|x| x.as_num()).map(when).unwrap_or_default();
@@ -763,8 +1218,14 @@ fn status(key: &str) -> R<()> {
                     at
                 );
             }
+            if let Some(c) = r.dict("cloud") {
+                let at = c.get("at").and_then(|x| x.as_num()).map(when).unwrap_or_default();
+                let dir = if c.str("dir").as_deref() == Some("pull") { "拉取" } else { "上传" };
+                let rev = c.str("rev").map(|s| s.to_string()).unwrap_or_else(|| "latest".into());
+                out!("  云端同步  {at} 最近一次{dir}（版本 {rev}）");
+            }
         }
-        None if has_content(&live) => out!("  资料编号  还没定（下次打开这个账号的 Chrome、备份或导出时定下）"),
+        None if has_content(&live) => out!("  资料编号  还没定（下次打开这个账号的浏览器、备份或导出时定下）"),
         None => out!("  还没用过：第一次打开这个账号的浏览器（{} web）时建", tool.cmd),
     }
     let list = backups(&acc);
@@ -796,11 +1257,22 @@ pub fn state_view(tool: &Tool, key: &str) -> V {
             })
         })
         .collect();
+    let cloud_epoch = rec
+        .as_ref()
+        .and_then(|r| r.dict("cloud"))
+        .and_then(|c| c.get("at"))
+        .and_then(|x| x.as_num())
+        .map_or(V::None, |x| V::Int(x.floor() as i64));
+    let (_, email) = parse_key(key);
+    let team_profile = super::team::commercial::resolve_account_browser(tool, &email).ok().flatten().is_some();
     V::Dict(dict! {
         "id" => rec.as_ref().map_or(V::None, |r| r.at("id")),
+        "chip" => rec.as_ref().and_then(identity::chip_of).map_or(V::None, V::from),
         "created_epoch" => rec.as_ref().map_or(V::None, |r| num(r, "created")),
         "device" => rec.as_ref().and_then(|r| r.get("device")).filter(|d| d.is_str()).unwrap_or(V::None),
         "from" => from,
+        "cloud_synced_epoch" => cloud_epoch,
+        "team_profile" => team_profile,
         "used" => has_content(&path::join(&acc, "chrome")),
         "keep" => KEEP as i64,
         "backups" => V::List(List::from_vec(list)),
@@ -818,9 +1290,39 @@ pub fn state_view(tool: &Tool, key: &str) -> V {
 pub fn cmd_browser_data(args: &[String]) -> R<()> {
     arity("cmd_browser_data", args, 2, 4)?;
     let op = args[0].as_str();
+    if op == "kind" {
+        let file = &args[1];
+        let m = match std::fs::metadata(file) {
+            Ok(m) if m.is_file() => m,
+            _ => return refuse("browser_foreign", format!("没有这个文件：{file}")),
+        };
+        if m.len() > FILE_MAX {
+            return refuse("browser_foreign", format!("{file} 太大了，不是 cca 导出的浏览器资料"));
+        }
+        let data = std::fs::read(file)?;
+        match pack::peek_kdf(&data) {
+            Ok(pack::PackKdf::Pass) => out!("pass"),
+            Ok(pack::PackKdf::Team { .. }) => out!("team"),
+            Err(pack::Bad::Newer) => return refuse("browser_newer", "这份是更新的 cca 导出的：先更新这台的 cca（cca update）"),
+            Err(_) => return refuse("browser_foreign", format!("{file} 不是 cca 导出的浏览器资料")),
+        }
+        return Ok(());
+    }
     if op == "peek" {
-        let pass = read_pass()?;
-        let d = read_payload(&args[1], &pass)?;
+        let file = &args[1];
+        let m = match std::fs::metadata(file) {
+            Ok(m) if m.is_file() => m,
+            _ => return refuse("browser_foreign", format!("没有这个文件：{file}")),
+        };
+        if m.len() > FILE_MAX {
+            return refuse("browser_foreign", format!("{file} 太大了，不是 cca 导出的浏览器资料"));
+        }
+        let data = std::fs::read(file)?;
+        let pass = match pack::peek_kdf(&data) {
+            Ok(pack::PackKdf::Team { .. }) => Vec::new(),
+            _ => read_pass()?,
+        };
+        let d = open_payload_bytes(&data, &pass, file)?;
         let made = d.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
         let s = |k: &str| d.get(k).map_or(String::new(), |v| v.py_str()).replace(['\t', '\n', '\r'], " ");
         out!(
@@ -881,6 +1383,34 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
             out!("{}\n{}\n{}", b.id, when(b.at), auto.map_or(String::new(), |(a, _)| a.id));
             Ok(())
         }
+        "mode" => match super::team::commercial::resolve_account_browser(t(), &email) {
+            Ok(Some(a)) => {
+                out!("team\t{}", a.team_name);
+                Ok(())
+            }
+            Ok(None) => {
+                out!("pass");
+                Ok(())
+            }
+            Err((code, why)) => refuse(code, why),
+        },
+        "team-export" => {
+            let file = super::arg(args, 2, "");
+            let force = match super::arg(args, 3, "") {
+                "" => false,
+                "--force" => true,
+                x => return refuse("browser_usage", format!("不认识的参数：{x}")),
+            };
+            if file.is_empty() {
+                return refuse("browser_usage", "要写上导出到哪个文件");
+            }
+            let (cookies, files, size, team_name) = export_team(key, file, force)?;
+            out!("{}\n{cookies}\n{files}\n{}\n{team_name}", path::abspath(file), size_text(size));
+            Ok(())
+        }
+        "push" => cloud_push(key, &email),
+        "pull" => cloud_pull(key, &email, super::arg(args, 2, "latest")),
+        "cloud" => cloud_versions(&email),
         "export" => {
             let file = super::arg(args, 2, "");
             let force = match super::arg(args, 3, "") {
@@ -898,7 +1428,11 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
         }
         "import" => {
             let file = super::arg(args, 2, "");
-            let pass = read_pass()?;
+            let data_head = std::fs::read(file).ok();
+            let pass = match data_head.as_deref().map(pack::peek_kdf) {
+                Some(Ok(pack::PackKdf::Team { .. })) => Vec::new(),
+                _ => read_pass()?,
+            };
             let d = read_payload(file, &pass)?;
             let tool = d.str("tool").unwrap_or_default();
             if &*tool != t().name {
@@ -956,10 +1490,16 @@ mod tests {
         assert!(import_path_ok("Default/Bookmarks"));
         assert!(import_path_ok("Default/Local Storage/leveldb/000003.log"));
         assert!(import_path_ok("Default/Local Storage/leveldb/MANIFEST-000001"));
+        assert!(import_path_ok("Default/Session Storage/000003.log"));
+        assert!(import_path_ok("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000003.log"));
+        assert!(import_path_ok("Default/IndexedDB/https_claude.ai_0.indexeddb.blob/1/02"));
         for bad in [
             "Default/Local Storage/leveldb/../../../.ssh/authorized_keys",
             "Default/Local Storage/leveldb/LOCK",
             "Default/Local Storage/leveldb/",
+            "Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/LOCK",
+            "Default/IndexedDB/../evil.indexeddb.leveldb/000003.log",
+            "Default/IndexedDB/arbitrary_dir/000003.log",
             "Default/Cookies",
             "Default/Preferences",
             "../x",

@@ -354,13 +354,110 @@ pub fn browser_profile(key: &str, prepare: bool) -> R<()> {
     Ok(())
 }
 
-pub fn cmd_browser_profile(args: &[String]) -> R<()> {
-    arity("cmd_browser_profile", args, 2, 2)?;
-    if !matches!(args[0].as_str(), "prepare" | "check") {
-        return die("未知浏览器偏好操作");
+fn system_local_tz() -> String {
+    let Ok(target) = std::fs::read_link("/etc/localtime") else { return String::new() };
+    let s = target.to_string_lossy();
+    let Some((_, tz)) = s.split_once("/zoneinfo/") else { return String::new() };
+    if valid_tz(tz) {
+        tz.to_string()
+    } else {
+        String::new()
     }
-    let _lock = Lock::acquire()?;
-    browser_profile(&args[1], args[0] == "prepare")
+}
+
+pub struct BrowserLaunchVars {
+    pub identity_file: String,
+    pub oscrypt_file: String,
+    pub window_size: String,
+    pub primary_lang: String,
+    pub accept_lang: String,
+}
+
+/// 浏览器冷启动前的完整准备：写 WebRTC 与首次启动偏好、核对 Team 独立浏览器 Profile 配额、补齐账号记录与固定指纹；
+/// 若当前激活的是 `CCA-Chromium`，还负责内核版本升级缓存对账、旧 Chrome Cookie 无损迁移、生成 `<chrome>/cca-identity.json`
+/// （含供闭源内核纯离线 0ms 验签的 `license` 块）与一次性 `0600` OSCrypt 密钥文件
+pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Option<BrowserLaunchVars>> {
+    let (_, email) = parse_key(key);
+    let team_access = match super::team::commercial::resolve_account_browser(t(), &email) {
+        Ok(acc) => acc,
+        Err((code, why)) => {
+            out!("{code}\t{why}");
+            return crate::py::exit(1);
+        }
+    };
+    browser_profile(key, true)?;
+    let Some(active) = super::browser::kernel::detect_active_browser() else {
+        return Ok(None);
+    };
+    let root = profile_path(key, "browser")?;
+    if active.kind != super::browser::kernel::KernelKind::CcaChromium {
+        let _ = super::browser::identity::reconcile_profile_dir_on_kernel_change(
+            &root,
+            active.kind.id(),
+            &active.version,
+            &active.chromium_version,
+        );
+        return Ok(None);
+    }
+
+    super::browser::migrate_legacy_chrome_cookies(key, &root)?;
+    super::browser::identity::reconcile_profile_dir_on_kernel_change(
+        &root,
+        "cca-chromium",
+        &active.version,
+        &active.chromium_version,
+    )?;
+
+    let rec = super::browser::ensure_record(key)?;
+    let fp = rec
+        .dict("fingerprint")
+        .and_then(|d| super::browser::identity::valid_fingerprint(&d))
+        .unwrap_or_else(super::browser::identity::sample_apple_silicon_fingerprint);
+    if super::browser::identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version) {
+        rec.set("fingerprint", fp.clone());
+        save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec), Some(0o600), false)?;
+    }
+
+    let eff_tz = if !wanted_tz.is_empty() && valid_tz(wanted_tz) { wanted_tz.to_string() } else { system_local_tz() };
+    let license = team_access.and_then(|a| a.identity_license_dict());
+    let id = super::browser::identity::write_launch_identity(key, &root, &fp, &active.chromium_version, &eff_tz, license)?;
+    let oscrypt = super::browser::cookies::write_ephemeral_oscrypt_file(&adir(key))?;
+
+    Ok(Some(BrowserLaunchVars {
+        identity_file: id.identity_file,
+        oscrypt_file: oscrypt,
+        window_size: id.window_size,
+        primary_lang: id.primary_lang,
+        accept_lang: id.accept_lang,
+    }))
+}
+
+pub fn cmd_browser_profile(args: &[String]) -> R<()> {
+    arity("cmd_browser_profile", args, 2, 3)?;
+    match args[0].as_str() {
+        "prepare" => {
+            let _lock = Lock::acquire()?;
+            if let Some(v) = prepare_browser_launch(&args[1], arg(args, 2, ""))? {
+                for (k, val) in [
+                    ("B_KIND", "cca-chromium"),
+                    ("B_IDENTITY", v.identity_file.as_str()),
+                    ("B_OSCRYPT", v.oscrypt_file.as_str()),
+                    ("B_WIN_SIZE", v.window_size.as_str()),
+                    ("B_LANG", v.primary_lang.as_str()),
+                    ("B_ACCEPT_LANG", v.accept_lang.as_str()),
+                ] {
+                    out!("{k}={}", text::sh_quote(val));
+                }
+            }
+            Ok(())
+        }
+        "check" => {
+            arity("cmd_browser_profile", args, 2, 2)?;
+            let _lock = Lock::acquire()?;
+            browser_profile(&args[1], false)
+        }
+        _ => die("未知浏览器偏好操作"),
+    }
 }
 
 /// `int(s)`：不是数字是没人接的 ValueError
@@ -417,6 +514,9 @@ fn runtime_snapshot(
     let pid_text = pid.to_string();
     let commands = ps_rows(&["-ww", "-o", "pid=,command=", "-p", &pid_text], 5.0, None);
     let command = commands.into_iter().find(|(p, _)| *p == pid).map_or(String::new(), |(_, s)| s);
+    let app_real = path::realpath(app);
+    let is_cca_chromium = super::browser::kernel::resolve_app_bundle(&app_real)
+        .is_some_and(|(bid, _, _, _)| bid == super::browser::kernel::CCA_CHROMIUM_BUNDLE_ID);
     let mut flags = vec![("user-data-dir", profile), ("proxy-server", proxy)];
     if kind == "app" {
         flags.push(("proxy-bypass-list", bypass));
@@ -431,7 +531,17 @@ fn runtime_snapshot(
             return die(format!("客户端启动参数无法核验：--{flag}；请退出该实例后重新打开"));
         }
     }
-    let app = path::realpath(app);
+    if kind == "browser" && is_cca_chromium {
+        let id_raw = path::join(profile, "cca-identity.json");
+        let id_real = path::join(&expected, "cca-identity.json");
+        let mentions = Re::new(r"(?:^|\s)--cca-identity-file(?:=|\s)").findall(&command).len();
+        let exact = Re::new(&format!(r"(?:^|\s)--cca-identity-file={}(?:\s|$)", escape(&id_raw))).found(&command)
+            || Re::new(&format!(r"(?:^|\s)--cca-identity-file={}(?:\s|$)", escape(&id_real))).found(&command);
+        if mentions != 1 || !exact {
+            return die("客户端启动参数无法核验：--cca-identity-file；请退出该实例后重新打开");
+        }
+    }
+    let app = app_real;
     let Some((info_path, binary)) = app_binary(&app)? else { return die("无法核验客户端程序版本") };
     if !command.starts_with(&format!("{binary} ")) {
         return die("客户端进程不属于当前选择的程序，请退出旧实例后重开");

@@ -1365,3 +1365,8 @@ ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟�
   不问 `hub.pubkey`、直接问 `team.keep_server`（原因里说不认哪把私钥），照记下的经密码卸掉时查登录带着 `-i`（`ssh.env`）（`prompts_team_delete.jsonl` 交给契约测试）；记下了私钥以后再部署：App 里那一页预填记下的那台、
   说照哪把私钥登录，查登录、部署的 ssh 都带着它，终端里写了记下的那台、没写 `-p`、`-i` 照记下的端口、私钥，部署记录里接着记着，
   `--keep-server` 不碰服务器。假 ssh 碰到 127.0.0.1、localhost 一律连不上（不让猜的目标落到路由器的假命令上）。
+
+## 浏览器服务配额与零知识云备份（`cca team activate`、`cca team browser-profile`）
+
+- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` 私有预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、每设备 `seat`）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
+- 配额规则：免费版全功能开放，由商业网关（`cca-core commercial-server`）按认证身份 `owner_id` 限签至多 2 个免费 Team（成员加入他人已付费的商业 Team 不占用、不受限），每个免费 Team 至多启用 3 个独立 `(tool, email)` 浏览器 Profile（72h 换槽冷却）；`--code` 兑换商业订阅立即放宽配额。细则与 C++ 离线验签契约见 `docs/dev/browser.md`。

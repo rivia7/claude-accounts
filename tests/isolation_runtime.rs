@@ -32,6 +32,7 @@ pub const MODULE: Module = Module {
         case!(profile_path_cannot_be_replaced_by_another_account).needs(&[Need::MacOs]),
         case!(timezone_is_read_back_from_the_process).needs(&[Need::MacOs]),
         case!(timezone_of_a_browser_that_hides_its_environment).needs(&[Need::MacOs]),
+        case!(cca_chromium_requires_matching_identity_file_flag).needs(&[Need::MacOs]),
     ],
 };
 
@@ -422,4 +423,43 @@ fn timezone_of_a_browser_that_hides_its_environment(t: &mut Ctx) {
 fn check3(fx: &Fx, args: &[String]) -> (i32, String, String) {
     let r = fx.helper(&fx.argv("check", Some(args)));
     (r.status.py(), r.out(), r.err())
+}
+
+/// CCA-Chromium（`io.ungoogled-software.ungoogled-chromium`）进程除了 `--user-data-dir`、`--proxy-server`、WebRTC 参数外，
+/// 命令行还必须带上指向该账号资料目录 `cca-identity.json` 的 `--cca-identity-file`
+fn cca_chromium_requires_matching_identity_file_flag(t: &mut Ctx) {
+    let mut fx = fixture(t);
+    let chromium = fx.root.join("CCA Chromium.app");
+    fsx::write(chromium.join("Contents/MacOS/Chromium"), "chromium binary");
+    info_plist(
+        &chromium,
+        &[
+            ("CFBundleIdentifier", "io.ungoogled-software.ungoogled-chromium"),
+            ("CFBundleExecutable", "Chromium"),
+            ("CFBundleShortVersionString", "159.0.8154.108"),
+        ],
+    );
+    fx.app = chromium;
+    let profile = fx.done(&["private-profile", fx.key, "browser"]).trim_end_matches('\n').to_string();
+    let id_file = Path::new(&profile).join("cca-identity.json");
+    fsx::write_mode(&id_file, "{\"enabled\":true}", 0o600);
+    let proxy = "http://192.0.2.10:7901";
+    let base_cmd = format!(
+        "{}/Contents/MacOS/Chromium --user-data-dir={profile} --proxy-server={proxy} --webrtc-ip-handling-policy=disable_non_proxied_udp",
+        fx.app.display()
+    );
+    let app_str = fx.app.display().to_string();
+    fx.args =
+        [fx.key, "browser", "123", &profile, &app_str, proxy, "router", "localhost", "localhost"].map(str::to_string).to_vec();
+
+    // 缺少 --cca-identity-file 或指向别的目录均拒绝
+    fx.command = base_cmd.clone();
+    fx.refused("write", None, "客户端启动参数无法核验：--cca-identity-file；");
+    fx.command = format!("{base_cmd} --cca-identity-file={}/other-identity.json", fx.root.display());
+    fx.refused("write", None, "客户端启动参数无法核验：--cca-identity-file；");
+
+    // 指向该账号资料目录的 cca-identity.json 时通过
+    fx.command = format!("{base_cmd} --cca-identity-file={}", id_file.display());
+    fx.record("write", None);
+    fx.record("check", None);
 }

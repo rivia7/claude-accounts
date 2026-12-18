@@ -54,6 +54,18 @@ struct BrowserSection: View {
                     .disabled(busy)
                     .help(Texts.browserImportHelp)
             }
+            if b?.teamProfile == true {
+                InfoRow(Text("Team 云端同步"), systemImage: "icloud.and.arrow.up", value: {
+                    Text(Texts.browserCloudStatus(b, now: now)).foregroundStyle(.secondary)
+                }) {
+                    RowAction("上传", systemImage: "icloud.and.arrow.up") { model.browserPush(a.ref) }
+                        .disabled(busy || b?.used != true)
+                        .help(b?.used == true ? Texts.browserPushHelp : Texts.browserNotUsedHelp)
+                    RowAction("恢复…", systemImage: "icloud.and.arrow.down") { model.browserPull(a.ref) }
+                        .disabled(busy)
+                        .help(Texts.browserPullHelp)
+                }
+            }
             Text(Texts.browserNote)
                 .font(.caption)
                 .foregroundStyle(.secondary)

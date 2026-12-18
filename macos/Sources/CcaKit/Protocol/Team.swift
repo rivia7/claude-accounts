@@ -39,6 +39,46 @@ struct TeamState: KnownValues {
     var failing: Bool { self == .removed || self == .lost || self == .error || !isKnown }
 }
 
+/// Team 的浏览器服务商业配额摘要（`config.teams[].browser_plan` 与 `team devices --json` 的 `browser_plan`，只读不含密钥）
+struct TeamBrowserPlan: Decodable, Sendable, Equatable {
+    var activated: Bool
+    var plan: String
+    var paid: Bool
+    var maxProfiles: Int
+    var usedProfiles: Int
+    var maxSeats: Int?
+    var vaultVersions: Int?
+    var expiresEpoch: Double?
+    var expired: Bool
+    var endpoint: String?
+    var browserProfiles: [String: [String]]
+
+    enum CodingKeys: String, CodingKey {
+        case activated, plan, paid, expired, endpoint
+        case maxProfiles = "max_profiles"
+        case usedProfiles = "used_profiles"
+        case maxSeats = "max_seats"
+        case vaultVersions = "vault_versions"
+        case expiresEpoch = "expires_epoch"
+        case browserProfiles = "browser_profiles"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activated = c.bool(.activated) ?? false
+        plan = c.string(.plan) ?? "free"
+        paid = c.bool(.paid) ?? false
+        maxProfiles = c.int(.maxProfiles) ?? 3
+        usedProfiles = c.int(.usedProfiles) ?? 0
+        maxSeats = c.int(.maxSeats)
+        vaultVersions = c.int(.vaultVersions)
+        expiresEpoch = c.double(.expiresEpoch)
+        expired = c.bool(.expired) ?? false
+        endpoint = c.string(.endpoint)
+        browserProfiles = c.lossyDictionary([String].self, .browserProfiles) ?? [:]
+    }
+}
+
 /// `config.teams[]`（PROTOCOL 2.2），`cca team ls --json` 的 `teams[]` 也是它
 struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     /// Team 的编号（32 个十六进制字符）：账号的 `team`、`cca team` 命令里认它
@@ -61,6 +101,8 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     var coadmin: Bool
     /// 服务器要更新（cca 3.7.1 起：上次同步时问到的服务端级别比这一版 cca 要的低）；不用更新、不知道、旧版 cca 是 nil
     var serverUpdate: TeamServerUpdate?
+    /// 浏览器服务与零知识云备份的配额状态（未启用时为 nil）
+    var browserPlan: TeamBrowserPlan?
 
     /// 能管理这个 Team（建 Team 的设备，和别的管理员）
     var isAdmin: Bool { role == .admin || coadmin }
@@ -71,6 +113,7 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
         case id, name, role, host, device, state, error, seq, accounts, coadmin
         case serverUpdate = "server_update"
         case joinedEpoch = "joined_epoch"
+        case browserPlan = "browser_plan"
     }
 
     init(from decoder: Decoder) throws {
@@ -87,6 +130,7 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
         joinedEpoch = c.double(.joinedEpoch)
         coadmin = c.bool(.coadmin) ?? false
         serverUpdate = try? c.decodeIfPresent(TeamServerUpdate.self, forKey: .serverUpdate)
+        browserPlan = try? c.decodeIfPresent(TeamBrowserPlan.self, forKey: .browserPlan)
     }
 }
 
@@ -118,6 +162,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
     /// 给哪几个账号设了登录密码：工具 → 邮箱（不带密码；登录用密码的工具都列上，没设的是空的：App 照它知道哪几种账号能设；cca 3.8.9 起，
     /// 以前的 cca 没有这一项：nil，App 不给「登录密码」这一块）
     var loginPasswords: [String: [String]]?
+    var browserPlan: TeamBrowserPlan?
     /// 配置里带着定义的节点的名字
     var nodes: [String]
     var devices: [TeamDevice]
@@ -130,6 +175,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         case accountForwarders = "account_forwarders"
         case accountGmail = "account_gmail"
         case loginPasswords = "login_passwords"
+        case browserPlan = "browser_plan"
     }
 
     init(from decoder: Decoder) throws {
@@ -146,6 +192,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         accountForwarders = c.lossyDictionary([String].self, .accountForwarders)
         accountGmail = c.lossyDictionary(String.self, .accountGmail)
         loginPasswords = c.lossyDictionary([String].self, .loginPasswords)
+        browserPlan = try? c.decodeIfPresent(TeamBrowserPlan.self, forKey: .browserPlan)
         nodes = c.lossyArray(String.self, .nodes) ?? []
         devices = c.lossyArray(TeamDevice.self, .devices) ?? []
     }

@@ -275,14 +275,18 @@ val Texts.browserNotUsed: String get() = "这个账号的浏览器还没打开�
 
 /** 这一节最下面那一句（Mac 的 browserNote：「导出…」「导入…」换成在电脑上做） */
 val Texts.browserNote: String
-    get() = "这个账号专属的 Chrome 一直用这一份资料，改别名、换节点都不变。备份留在那台电脑上，只在它上面恢复得了；换一台 Mac 要在电脑上导出、导入，" +
-        "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复前要先退出这个账号的 Chrome。"
+    get() = "这个账号专属的浏览器一直用这一份资料和固定的硬件指纹，改别名、换节点都不变。备份留在那台电脑上，只在它上面恢复得了；换一台 Mac 要在电脑上导出、导入，" +
+        "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复前要先退出这个账号的浏览器窗口。"
 
-/** 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」；还没打开过时说什么时候建（Mac 的 browserProfile） */
+/** 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」（固定了硬件指纹时带上如 `Apple M4`）；还没打开过时说什么时候建（Mac 的 browserProfile） */
 fun Texts.browserProfile(b: AccountBrowser, now: Double): String {
     val id = b.id ?: return "还没有：第一次经 cca 打开这个账号的浏览器时建"
-    val at = b.createdEpoch ?: return "编号 " + id.take(8)
-    return "编号 " + id.take(8) + " · " + dayText(at, now) + (b.device?.let { "在 " + it + " 上" } ?: "") + "建的"
+    var s = "编号 " + id.take(8)
+    if (b.chip != null) {
+        s += " · " + b.chip
+    }
+    val at = b.createdEpoch ?: return s
+    return s + " · " + dayText(at, now) + (b.device?.let { "在 " + it + " 上" } ?: "") + "建的"
 }
 
 /** 从别的 Mac 导入的那一份：「从 mac-air 导入（12 月 10 日导出）」（Mac 的 browserOrigin） */
@@ -295,6 +299,8 @@ fun Texts.browserBackupWhy(auto: String?): String =
         null -> "手动备份"
         "restore" -> "恢复前自动备份"
         "import" -> "导入前自动备份"
+        "pull" -> "云端拉取前自动备份"
+        "migrate" -> "内核迁移前自动备份"
         else -> "自动备份"
     }
 

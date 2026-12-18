@@ -606,7 +606,7 @@ enum Texts {
         switch w {
         case .apiAccount: return "第三方 API 账号没有桌面 App、网页版和订阅用量"
         case .appMissing: return "未安装 \(appLabel)"
-        case .noChrome: return "未安装 Google Chrome：网页版需要经账号的出口打开"
+        case .noChrome: return "未安装账号专属浏览器（CCA-Chromium）：运行 cca browser kernel install 或点「登录」一键安装"
         case .notLoggedIn: return "未登录，无法查询用量"
         case .toolMissing: return "未安装 \(cliCommand(tool)) 命令"
         // 4.0.21 及以前的 cca 拿它说 Antigravity App 打不开（那时 cca 还不能按账号打开它）：现在的 cca 能，说更新 cca
@@ -1047,18 +1047,25 @@ enum Texts {
     static let browserTitle = "浏览器资料"
     static let browserBackingUp = "正在备份…"
     static let browserRestoring = "正在恢复…"
+    static let browserPushing = "正在同步到云端…"
+    static let browserPulling = "正在从云端恢复…"
     static let browserBackupHelp = "把这个账号的浏览器资料（登录状态、Local Storage、书签、历史……，缓存不算）复制一份留在这台 Mac 上；要先退出这个账号的 Chrome"
     static let browserNotUsedHelp = "这个账号的浏览器还没打开过，没有要备份的"
     static let browserRestoreHelp = "用这一份换掉现在的资料（现在的先自动备份一份）；要先退出这个账号的 Chrome"
-    static let browserExportHelp = "把登录状态（Cookie）、Local Storage 和书签导出成用口令加密的文件，在另一台 Mac 上导入同一个账号"
+    static let browserExportHelp = "纯离线把登录状态（Cookie）、Local Storage、IndexedDB、书签与固定硬件指纹导出成加密文件（已启用 Team 浏览器服务的账号自动免口令）"
     static let browserImportHelp = "导入另一台 Mac 导出的这个账号的浏览器资料（现在的先自动备份一份）"
-    static let browserNote = "这个账号专属的 Chrome 一直用这一份资料，改别名、换节点都不变。备份只在这台 Mac 上恢复得了；换一台 Mac 用「导出…」「导入…」，"
-        + "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复、导出、导入前要先退出这个账号的 Chrome。"
+    static let browserPushHelp = "用 Team 按账号授权隔离的零知识密钥加密上传 Cookie、存储与固定硬件指纹到云端；要先退出这个账号的浏览器"
+    static let browserPullHelp = "从 Team 云端下载解密并恢复这个账号的浏览器登录态与固定硬件指纹（现在的先自动留一份本机备份）"
+    static let browserNote = "这个账号专属的浏览器一直用这一份资料和固定的硬件指纹，改别名、换节点都不变。备份只在这台 Mac 上恢复得了；换一台 Mac 用「导出…」「导入…」，"
+        + "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复、导出、导入前要先退出这个账号的浏览器窗口。"
 
-    /// 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」；还没打开过时说什么时候建
+    /// 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」（固定了硬件指纹时带上如 `Apple M4`）；还没打开过时说什么时候建
     static func browserProfile(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
         guard let b, let id = b.id else { return "还没有：第一次经 cca 打开这个账号的浏览器时建" }
         var s = "编号 " + String(id.prefix(8))
+        if let chip = b.chip {
+            s += " · " + chip
+        }
         if let at = b.createdEpoch {
             s += " · " + dayText(at, now: now, calendar: calendar) + (b.device.map { "在 \($0) 上" } ?? "") + "建的"
         }
@@ -1082,9 +1089,17 @@ enum Texts {
         case nil: why = "手动备份"
         case "restore": why = "恢复前自动备份"
         case "import": why = "导入前自动备份"
+        case "pull": why = "云端拉取前自动备份"
+        case "migrate": why = "内核迁移前自动备份"
         default: why = "自动备份"
         }
         return why + " · " + browserSize(b.size)
+    }
+
+    /// 云端同步状态摘要
+    static func browserCloudStatus(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
+        guard let at = b?.cloudSyncedEpoch else { return "尚未同步" }
+        return "上次同步 " + pastTime(at, now: now, calendar: calendar)
     }
 
     /// 大小（和 cca 的 `size_text` 一样：1000 进位，KB 取整、MB / GB 一位小数）

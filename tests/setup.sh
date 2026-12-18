@@ -359,9 +359,9 @@ printf 'nameserver 192.0.2.53\n' > "$T/resolv.conf"
 cat > "$T/bin/curl" <<'S'
 #!/bin/bash
 case "$*" in "-q --parallel "*|"-q -K -") CF_AT=local exec "$CCA_T/cfcurl" "$@" ;; esac   # cca relay speedtest 的测速脚本
-proxy=""; prev=""; url=""; out=""; sock=""; method=GET; data=""; cfg=""
+proxy=""; prev=""; url=""; out=""; sock=""; method=GET; data=""; cfg=""; wfmt=""
 for a in "$@"; do
-	case "$prev" in -x) proxy="$a" ;; -o) out="$a" ;; --unix-socket) sock="$a" ;; -X) method="$a" ;; --data|--data-binary) data="$a" ;; -K|--config) cfg="$a" ;; esac
+	case "$prev" in -x) proxy="$a" ;; -o) out="$a" ;; -w) wfmt="$a" ;; --unix-socket) sock="$a" ;; -X) method="$a" ;; --data|--data-binary) data="$a" ;; -K|--config) cfg="$a" ;; esac
 	case "$a" in http*) url="$a";; esac; prev="$a"
 done
 printf '%s\n' "$*" >> "$CCA_T/curl.argv"   # 每次的命令行（查凭证从不出现在命令行里：Team 的邀请链接）
@@ -423,6 +423,19 @@ case "$url" in
 		f="${url##*/}"; echo "GH mihomo $f" >> "$CCA_T/gh.log"
 		[ -f "$CCA_T/mihomo/$f" ] || exit 22
 		cp "$CCA_T/mihomo/$f" "$out"
+		exit 0 ;;
+	https://api.github.com/repos/rivia7/cca-chromium/releases*)   # CCA-Chromium 浏览器内核发布列表（$CCA_T/gh_chromium/releases.json；记 GHC 免得和 cca 自更新的 GH 混了）
+		echo "GHC releases" >> "$CCA_T/gh.log"
+		[ ! -f "$CCA_T/gh_chromium_down" ] && [ -f "$CCA_T/gh_chromium/releases.json" ] || exit 22
+		if [ -n "$out" ]; then cp "$CCA_T/gh_chromium/releases.json" "$out"; else cat "$CCA_T/gh_chromium/releases.json"; fi
+		[ -z "$wfmt" ] || printf '\n200'
+		exit 0 ;;
+	https://github.com/rivia7/cca-chromium/releases/download/*)
+		rel="${url#https://github.com/rivia7/cca-chromium/releases/download/}"
+		echo "GHC $rel" >> "$CCA_T/gh.log"
+		[ -f "$CCA_T/gh_chromium/$rel" ] || exit 22
+		if [ -n "$out" ]; then cp "$CCA_T/gh_chromium/$rel" "$out"; else cat "$CCA_T/gh_chromium/$rel"; fi
+		[ -z "$wfmt" ] || printf '\n200'
 		exit 0 ;;
 	https://api.github.com/repos/rivia7/claude-accounts/releases*)   # 最近的发布（cca update --check）：按 $CCA_T/gh/v<版本>/ 生成，
 		# 测试版是 pre-release；更新说明取 v<版本>/notes（没有就是“cca 版本”）；gh_api_down 模拟连不上、被限流
@@ -622,6 +635,7 @@ case "$app" in
 	"$CCA_T/ChatGPT.app") name=ChatGPT ;;
 	"$CCA_T/Codex.app") name=Codex ;;
 	"$CCA_T/Antigravity.app") name=Antigravity ;;
+	*/CCA\ Chromium.app|*/Chromium.app) name=Chromium ;;
 	*/Google\ Chrome.app|Google\ Chrome) name='Google Chrome' ;;
 	*) exit 0 ;;
 esac
@@ -673,6 +687,25 @@ echo "python3: command not found" >&2
 exit 127
 S
 chmod +x "$T/bin/python3"; ln -sf python3 "$T/bin/python"
+# 假的 hdiutil：测试 CCA-Chromium 内核安装/热升级时（文件头 FAKE-CCA-CHROMIUM-DMG）直接构造带真实 Ad-hoc 签名与 Mach-O 的假挂载目录，其余透传系统 hdiutil
+cat > "$T/bin/hdiutil" <<'S'
+#!/bin/bash
+if [ "${1:-}" = attach ] && [ "${4:-}" = -mountpoint ] && [ -f "${6:-}" ] && [ "$(head -c 21 "$6" 2>/dev/null)" = FAKE-CCA-CHROMIUM-DMG ]; then
+	mnt="$5"; crv=$(awk '{print $2}' "$6")
+	mkdir -p "$mnt"; : > "$mnt/.fake_dmg_mnt"
+	"$CCA_T/cca-test" chromium-app "$mnt" "${crv:-159.0.8154.108}" >/dev/null || exit 1
+	cp "$CCA_T/cca-test" "$mnt/CCA Chromium.app/Contents/MacOS/Chromium" || exit 1
+	chmod 755 "$mnt/CCA Chromium.app/Contents/MacOS/Chromium"
+	/usr/bin/codesign --force --sign - "$mnt/CCA Chromium.app" >/dev/null 2>&1 || exit 1
+	exit 0
+fi
+if [ "${1:-}" = detach ] && [ -f "${2:-}/.fake_dmg_mnt" ]; then
+	rm -rf "$2"
+	exit 0
+fi
+exec /usr/bin/hdiutil "$@"
+S
+chmod 755 "$T/bin/hdiutil"
 # defaults：真的不看 HOME（经系统的设置进程读写这个用户真的 ~/Library/Preferences），cca gui remove、cca restore 里的
 # defaults delete local.cca.app 会把这台 Mac 上真的 cca App 的设置删掉。换成只记一笔的（$T/defaults.log），读什么都说没有
 cat > "$T/bin/defaults" <<'S'
@@ -738,8 +771,8 @@ for record in "$CCA_T"/app-open/*; do
 		'-axo pid=,ppid=') printf '%s %s\n' "$pid" "$owner" ;;
 		'-o pid=,lstart= -p '*) printf '%s %s\n' "$pid" "$started" ;;
 		'-ww -o pid=,command= -p '*|'-axww -o pid=,command=') printf '%s %s\n' "$pid" "$command" ;;
-		'-E -ww -o pid=,command= -p '*)   # ps -E：环境接在命令行后面。真的 Chrome 读不到（ps -E 只给命令行，2026-12-04 实测），App 读得到
-			case "$command" in *"/Contents/MacOS/Google Chrome "*) envs="" ;; esac
+		'-E -ww -o pid=,command= -p '*)   # ps -E：环境接在命令行后面。真的 Chrome / CCA-Chromium 读不到（ps -E 只给命令行，2026-12-04 实测），App 读得到
+			case "$command" in *"/Contents/MacOS/Google Chrome "*|*"/Contents/MacOS/Chromium "*) envs="" ;; esac
 			printf '%s %s%s\n' "$pid" "$command" "${envs:+ $envs}" ;;
 		*) continue ;;
 	esac

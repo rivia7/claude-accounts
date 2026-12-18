@@ -25,6 +25,7 @@ mod cli;
 mod extract;
 mod feed;
 mod install;
+mod kernel;
 mod pyv;
 #[cfg(test)]
 mod tests;
@@ -80,6 +81,7 @@ pub struct Client {
     pub id: &'static str,
     pub label: &'static str,
     pub cli: bool,
+    pub kernel: bool,
     pub bundle: &'static str,
     pub team: &'static str,
     /// 终端工具没有这个属性：原来读它是 AttributeError
@@ -109,6 +111,7 @@ pub static CU_CODEX: Client = Client {
     id: "codex",
     label: "ChatGPT",
     cli: false,
+    kernel: false,
     bundle: "com.openai.codex",
     team: "2DC432GLL2",
     app: Some("ChatGPT.app"),
@@ -128,6 +131,7 @@ pub static CU_CLAUDE: Client = Client {
     id: "claude",
     label: "Claude",
     cli: false,
+    kernel: false,
     bundle: "com.anthropic.claudefordesktop",
     team: "Q6L2SF6YDW",
     app: Some("Claude.app"),
@@ -149,6 +153,7 @@ pub static CU_GEMINI: Client = Client {
     id: "gemini",
     label: "Gemini",
     cli: false,
+    kernel: false,
     bundle: "com.google.GeminiMacOS",
     team: "EQHXZ8M8AV",
     app: Some("Gemini.app"),
@@ -164,10 +169,32 @@ pub static CU_GEMINI: Client = Client {
     own_dir: NOT_CLI.1,
     npm: NOT_CLI.2,
 };
+/// 账号专属反检测浏览器内核 `CCA-Chromium`（装在 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，支持多版本并存零停机热升级）
+pub static CU_CCA_CHROMIUM: Client = Client {
+    id: "cca-chromium",
+    label: "CCA-Chromium",
+    cli: false,
+    kernel: true,
+    bundle: crate::cmd::browser::kernel::CCA_CHROMIUM_BUNDLE_ID,
+    team: "",
+    app: Some("CCA Chromium.app"),
+    names: &["CCA Chromium.app", "Chromium.app"],
+    env: "CCA_CHROMIUM_APP",
+    app_env: "",
+    dotted_build: false,
+    asar: false,
+    crx3: false,
+    updater: &[],
+    quit_note: "",
+    command: NOT_CLI.0,
+    own_dir: NOT_CLI.1,
+    npm: NOT_CLI.2,
+};
 pub static CU_CLAUDE_CLI: Client = Client {
     id: "claude-cli",
     label: "Claude Code（终端）",
     cli: true,
+    kernel: false,
     bundle: "",
     team: "",
     app: None,
@@ -187,6 +214,7 @@ pub static CU_CODEX_CLI: Client = Client {
     id: "codex-cli",
     label: "Codex（终端）",
     cli: true,
+    kernel: false,
     bundle: "",
     team: "",
     app: None,
@@ -207,6 +235,7 @@ pub static CU_AGY_CLI: Client = Client {
     id: "agy-cli",
     label: "Antigravity（终端）",
     cli: true,
+    kernel: false,
     bundle: "",
     team: "",
     app: None,
@@ -222,8 +251,9 @@ pub static CU_AGY_CLI: Client = Client {
     own_dir: ".local/bin",
     npm: "",
 };
-/// 状态文档里各行的先后：桌面 App 照三种工具的顺序（Claude、ChatGPT、Gemini），后面是终端工具
-pub static CU_CLIENTS: [&Client; 6] = [&CU_CLAUDE, &CU_CODEX, &CU_GEMINI, &CU_CLAUDE_CLI, &CU_CODEX_CLI, &CU_AGY_CLI];
+/// 状态文档里各行的先后：桌面 App（Claude、ChatGPT、Gemini）与账号专属浏览器内核（CCA-Chromium），后面是终端工具
+pub static CU_CLIENTS: [&Client; 7] =
+    [&CU_CLAUDE, &CU_CODEX, &CU_GEMINI, &CU_CCA_CHROMIUM, &CU_CLAUDE_CLI, &CU_CODEX_CLI, &CU_AGY_CLI];
 
 /// 要处理的几种客户端（CU_CLIENTS）。单元测试里重放从 Python 冻结下来的场景时只有原来那四种（gemini、agy-cli 是后来加的，另有它们的测试）
 fn cu_clients() -> Vec<&'static Client> {
@@ -298,6 +328,18 @@ impl Client {
     fn url_ok(&self, p: &Url, package: bool) -> bool {
         if self.cli {
             cu_url_cli(p, package)
+        } else if self.kernel {
+            matches!(
+                p.hostname().as_deref(),
+                Some(
+                    "api.github.com"
+                        | "github.com"
+                        | "objects.githubusercontent.com"
+                        | "release-assets.githubusercontent.com"
+                        | "raw.githubusercontent.com"
+                        | "codeload.github.com"
+                )
+            )
         } else if is(self, &CU_CODEX) {
             cu_url_codex(p, package)
         } else if is(self, &CU_GEMINI) {
@@ -654,6 +696,9 @@ fn cu_target_in(bases: &[String]) -> R<String> {
 /// 空的显式路径代表 shell 没找到客户端，不绕过它另找一个程序。
 fn cu_target() -> R<String> {
     let cu = cu();
+    if cu.kernel {
+        return Ok(kernel::cu_kernel_target());
+    }
     if let Some(v) = getenv(cu.env) {
         return Ok(v);
     }
@@ -1279,6 +1324,9 @@ fn cu_validate_plan(state: &Dict, token: &V) -> R<V> {
     if cu().cli {
         return Ok(V::Dict(cli::cu_cli_validate(&stage)?));
     }
+    if cu().kernel {
+        return Ok(V::Dict(kernel::cu_kernel_validate(&stage)?));
+    }
     let target = cu_snapshot(&cu_target()?, true)?;
     if !stage.get("target").is_some_and(|t| V::Dict(target.clone()).eq_py(&t)) {
         return cu_error("needs_recheck", "客户端已被其他更新器修改，请重新检查");
@@ -1308,6 +1356,9 @@ fn cu_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dict> {
     let cu = cu();
     if cu.cli {
         return cli::cu_cli_view(state, problem);
+    }
+    if cu.kernel {
+        return kernel::cu_kernel_view(state, problem);
     }
     let target = cu_target()?;
     let row = dict! {
@@ -1485,6 +1536,9 @@ fn cu_check(state: &Dict, force: bool) -> R<()> {
     if cu().cli {
         return cli::cu_cli_check(state, &root);
     }
+    if cu().kernel {
+        return kernel::cu_kernel_check(state, &root);
+    }
     let target = cu_snapshot(&cu_target()?, true)?;
     state.set("checked_epoch", time());
     let body = || -> R<()> {
@@ -1604,7 +1658,7 @@ fn cu_auto(state: &Dict) -> R<()> {
         return Ok(());
     }
     let install = || -> R<bool> {
-        if !cu.cli {
+        if !cu.cli && !cu.kernel {
             install::cu_no_processes(&[sub2(&stage_v, "target", "path")?])?; // 先只看开没开着：开着的不用先校验几百 MB 的安装包
         }
         if !cu_auto_install() {
@@ -1636,6 +1690,8 @@ fn cu_auto(state: &Dict) -> R<()> {
         "message",
         if cu.cli {
             format!("已自动更新到 {}，下次启动时用新版本", version.py_str())
+        } else if cu.kernel {
+            format!("已自动热升级到 {}，已打开的浏览器窗口不受影响", version.py_str())
         } else {
             format!("已自动安装官方更新 {}", version.py_str())
         },
@@ -1677,10 +1733,13 @@ fn cu_problem(e: &Fail) -> (String, String) {
 /// 没有待安装的更新时不留着安装包（一个几百 MB）；删不掉也不影响这次操作
 fn cu_drop_package() -> R<()> {
     let drop = || -> R<()> {
-        let path = path::join(&cu_root(false)?, "package.zip");
-        if path::lexists(&path) {
-            cu_private(&path, false, false)?;
-            std::fs::remove_file(&path)?;
+        let root = cu_root(false)?;
+        for name in ["package.zip", "package.dmg", "catalog.json"] {
+            let p = path::join(&root, name);
+            if path::lexists(&p) {
+                cu_private(&p, false, false)?;
+                std::fs::remove_file(&p)?;
+            }
         }
         Ok(())
     };
@@ -1825,6 +1884,9 @@ fn client_updates(action: &str, arg: &str, printed: &mut String) -> R<()> {
                 let cu = cu();
                 let note = if cu.cli {
                     format!("用 {} update 更新（它自己校验和替换）。开着的会话不受影响，下次启动时用新版本。", cu.command)
+                } else if cu.kernel {
+                    "装进独立版本目录并原子切换（保留上一版供 cca browser kernel rollback 回滚）；已打开的浏览器窗口不受影响，新打开的账号浏览器用新版本。"
+                        .to_string()
                 } else if !cu.quit_note.is_empty() {
                     // 桌面 App 默认的那句话在 bash 里（cmd_clients 的 consent）；还要另外退出的（Gemini 菜单栏里的启动器）照它写全
                     format!(

@@ -28,6 +28,7 @@ use crate::{dict, out};
 use doc::{admins_open, doc_admins_epoch, envelope_open, invite_decode, invite_parts, pub_proof, team_id, AdminList, Invite};
 
 mod admin;
+pub mod commercial;
 pub mod doc;
 pub use admin::password::team_password;
 
@@ -69,6 +70,9 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-name", admin::cmd_team_name),
     Cmd::all("team-publish", admin::cmd_team_publish),
     Cmd::all("team-admin", admin::cmd_team_admin),
+    Cmd::all("team-activate", commercial::cmd_team_activate),
+    Cmd::all("team-browser-profile", commercial::cmd_team_browser_profile),
+    Cmd::all("commercial-issue", commercial::cmd_commercial_issue),
 ];
 
 /// 没成：stdout 是「原因码\t原因」，退出码 1（bash 里成了 FAIL_CODE=team_原因码）
@@ -642,6 +646,17 @@ fn join(inv: &Invite, name: &str) -> R<Result<Joined, (String, String)>> {
     index_add(&tid)?;
     let t = load_team(&tid).ok_or_else(|| Fail::Die("刚写好的 team.json 读不回来".into()))?;
     let s = sync_locked(&t)?;
+    if s.state == "ok" {
+        if let Some((_, doc)) = team_doc(&tid) {
+            if let Err(why) = commercial::allow_joining_team_doc(&tid, &inv.root, &doc) {
+                if let Ok(Ok(dcfg)) = device_cfg(&t) {
+                    let _ = presence_post(&dcfg, "team_leave", &dict! {}, 10);
+                }
+                forget(&tid)?;
+                return bad("free_team_limit", &why);
+            }
+        }
+    }
     let t = load_team(&tid).unwrap_or(t);
     let members = j.get("members").and_then(|m| m.as_int()).filter(|m| *m > 0).map_or(String::new(), |m| m.to_string());
     let detail = if s.state == "ok" { team_doc(&tid).map_or(0, |d| doc_accounts(&d.1)).to_string() } else { s.why };
@@ -916,6 +931,7 @@ fn team_row(t: &Team) -> Dict {
         "coadmin" => t.coadmin(),
         "server_level" => server_level(&t.id).map_or(V::None, V::from),
         "server_update" => server_update(&t.id),
+        "browser_plan" => commercial::team_plan_summary(t),
     }
 }
 

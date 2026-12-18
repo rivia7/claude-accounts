@@ -6,12 +6,18 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     /// 这份资料的编号（16 个十六进制字符）：第一次经 cca 打开这个账号的浏览器时定下，改别名、恢复备份都不变，导入别的 Mac 的那一份时换成那一份的。
     /// 还没打开过是 nil
     var id: String?
+    /// 按账号固定的 Apple Silicon 硬件档位摘要（如 `"Apple M4"`），恢复备份与跨 Mac 导出导入都跟着这份资料走；旧记录还没有时是 nil
+    var chip: String?
     /// 定下的时间（Unix 秒）
     var createdEpoch: Double?
     /// 在哪台设备上定下的（主机名）
     var device: String?
     /// 从别的 Mac 导入的那一份：导出的设备、什么时候导出、什么时候导入的；没导入过是 nil
     var from: BrowserOrigin?
+    /// 最近一次与 Team 云端零知识同步（上传或拉取）的时间（Unix 秒）；没同步过是 nil
+    var cloudSyncedEpoch: Double?
+    /// 是否已在某个 Team 中获授独立浏览器零知识密钥（免口令 `.ccab` 与云端同步）
+    var teamProfile: Bool
     /// 资料目录里有没有东西（打开过、导入过）：没有时「备份」灰着
     var used: Bool
     /// 每个账号留几份备份（多了 cca 删最旧的）
@@ -20,16 +26,21 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var backups: [BrowserBackup]
 
     enum CodingKeys: String, CodingKey {
-        case id, device, from, used, keep, backups
+        case id, chip, device, from, used, keep, backups
         case createdEpoch = "created_epoch"
+        case cloudSyncedEpoch = "cloud_synced_epoch"
+        case teamProfile = "team_profile"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.string(.id).flatMap { $0.isEmpty ? nil : $0 }
+        chip = c.string(.chip).flatMap { $0.isEmpty ? nil : $0 }
         createdEpoch = c.double(.createdEpoch)
         device = c.string(.device).flatMap { $0.isEmpty ? nil : $0 }
         from = c.lossy(BrowserOrigin.self, .from)
+        cloudSyncedEpoch = c.double(.cloudSyncedEpoch)
+        teamProfile = c.bool(.teamProfile) ?? false
         used = c.bool(.used) ?? false
         keep = c.int(.keep) ?? 5
         backups = (c.lossyArray(BrowserBackup.self, .backups) ?? []).sorted { $0.atEpoch > $1.atEpoch }

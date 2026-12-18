@@ -1,6 +1,6 @@
-//! 账号浏览器的资料（`cca-core browser-data …`，docs/dev/browser.md）：本机的备份和恢复、换一台 Mac 的导出和导入、`_gui state`
-//! 里的 `browser`。辅助程序当黑盒跑，HOME 是临时的；导出、导入要的 Chrome 是假的（kit::chromefake，经 `CCA_CHROME_APP` 找到），
-//! 每个沙箱的「钥匙串」里有自己的一把密钥：两个沙箱就是两台 Mac，一台写的 Cookie 另一台解不开（和真的一样）。
+//! 账号浏览器的资料（`cca-core browser-data …`，docs/dev/browser.md）：本机的备份和恢复、换一台 Mac 的导出和导入（默认 `CCA-Chromium`
+//! 走钥匙串主密钥离线 SQLite `v11` 重加密，零 CDP 进程；Intel Mac 回退 `Google Chrome` 走无界面管道）、旧 Chrome 资料首次切换自动迁移、
+//! 内核升级清编译缓存与 `_gui state` 里的 `browser`。辅助程序当黑盒跑，HOME 是临时的，每个沙箱有独立的主密钥。
 
 use kit::chromefake::{self, cookie};
 use kit::harness::{self, Ctx, Module};
@@ -27,6 +27,8 @@ pub const MODULE: Module = Module {
         case!(a_cookie_chrome_refuses_is_counted_not_fatal),
         case!(gui_state_shows_the_profile_without_writing),
         case!(codex_and_agy_accounts_have_their_own),
+        case!(legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_profile),
+        case!(team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel),
     ],
 };
 
@@ -34,10 +36,13 @@ const ALICE: &str = "alice@example.com";
 const API: &str = "直连";
 const PASS: &str = "correct horse battery";
 
-/// 一台「Mac」：临时的 HOME 和 ~/.cca（三种工具的账号表），装好的假 Chrome，钥匙串里的密钥
+/// 一台「Mac」：临时的 HOME 和 ~/.cca（三种工具的账号表），默认装好假的 `CCA Chromium.app` 与沙箱专属主密钥；
+/// 另备一份假的 `Google Chrome.app`（用于旧资料自动迁移和 Intel 回退测试）
 struct Mac {
     sb: Sandbox,
-    key: Vec<u8>,
+    master_key: String,
+    legacy_key: Vec<u8>,
+    legacy_app: PathBuf,
     /// 这台上 bob 的账号表的键（两台的别名不一样）
     bob: String,
 }
@@ -53,10 +58,15 @@ impl Mac {
         fsx::write(sb.cca.join("codex.json"), json::dumps(&obj! { ALICE => "US-A", bob.as_str() => "US-B" }, &Style::pretty()));
         fsx::write(sb.cca.join("agy.json"), json::dumps(&obj! { ALICE => "US-A" }, &Style::pretty()));
         fsx::write(sb.cca.join("config.json"), "{}");
-        let app = chromefake::install(&sb.home.join("Apps"), &harness::tool());
-        sb.set_env("PATH", "/usr/bin:/bin").set_env("LANG", "en_US.UTF-8").set_env("CCA_CHROME_APP", &app);
-        let key = chromefake::keychain_key(&sb.home);
-        Mac { sb, key, bob }
+        let chromium_app = chromefake::install_cca_chromium(&sb.home.join("Apps"));
+        let legacy_app = chromefake::install(&sb.home.join("LegacyApps"), &harness::tool());
+        sb.set_env("PATH", "/usr/bin:/bin")
+            .set_env("LANG", "en_US.UTF-8")
+            .set_env("CCA_CHROMIUM_APP", &chromium_app)
+            .set_env("CCA_SYSTEM_CHROME_APP", "");
+        let master_key = chromefake::cca_master_key(&sb.home);
+        let legacy_key = chromefake::keychain_key(&sb.home);
+        Mac { sb, master_key, legacy_key, legacy_app, bob }
     }
 
     /// 账号目录（tool：claude、codex、agy）
@@ -240,6 +250,10 @@ fn backup_then_restore_brings_back_the_same_profile(t: &mut Ctx) {
     let rec = fsx::read_json(m.acc("claude", ALICE).join("browser.json"));
     let rid = rec["id"].str().to_string();
     assert!(rid.len() == 16 && rid.bytes().all(|b| b.is_ascii_hexdigit()), "资料的编号：{rec}");
+    assert!(
+        rec["fingerprint"]["seed"].i64() != 0 && rec["fingerprint"]["chip"].str().starts_with("Apple M"),
+        "固定 Apple Silicon 硬件指纹：{rec}"
+    );
     assert_eq!((rec["device"].str(), rec["from"].is_null(), meta["profile"].str()), (short_host().as_str(), true, rid.as_str()));
     assert_eq!(fsx::mode(m.acc("claude", ALICE).join("browser.json")), 0o600);
 
@@ -310,7 +324,7 @@ fn nothing_happens_while_the_accounts_chrome_is_open(t: &mut Ctx) {
     let m = Mac::new(t, "a", "工作");
     let live = m.live(ALICE);
     fill(&live, "one");
-    chromefake::write_jar(&live, &m.key, &[cookie("sid", "v", ".example.com", -1.0)]);
+    chromefake::write_sqlite_jar(&live, &m.master_key, &[cookie("sid", "v", ".example.com", -1.0)]);
     let id = lines(&m.run(&["backup", ALICE], ""))[0].clone();
     let chrome = Holder::new(&live);
     lock_to(&live, chrome.0.id());
@@ -378,7 +392,8 @@ fn an_interrupted_swap_is_put_back(t: &mut Ctx) {
     assert_eq!(other, vec![format!(".work-{}-0", std::process::id())], "没跑完的中转目录删掉，还在跑的不动");
 }
 
-/// 一份要导出的资料：四条 Cookie（会话的、一天后过期的、几秒后就过期的、分区的），书签、Local Storage，还有不导出的历史
+/// 一份要导出的资料：四条 SQLite `v11` Cookie（会话的、一天后过期的、几秒后就过期的、分区的），书签、Local Storage、
+/// IndexedDB、Session Storage（各带不该导出的 LOCK / LOG），还有不导出的历史
 fn exported_profile(m: &Mac, soon: f64) -> Vec<Obj> {
     let live = m.live("bob@example.com");
     fill(&live, "a");
@@ -390,10 +405,14 @@ fn exported_profile(m: &Mac, soon: f64) -> Vec<Obj> {
         cookie("soon", "soon-gone-3", ".example.com", soon),
         part,
     ];
-    chromefake::write_jar(&live, &m.key, &jar);
+    chromefake::write_sqlite_jar(&live, &m.master_key, &jar);
     fsx::write(live.join("Default/Local Storage/leveldb/MANIFEST-000001"), "manifest");
     fsx::write(live.join("Default/Local Storage/leveldb/CURRENT"), "MANIFEST-000001\n");
     fsx::write(live.join("Default/Local Storage/leveldb/LOG"), "log");
+    fsx::write(live.join("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000004.ldb"), "idb-secret-4");
+    fsx::write(live.join("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/LOCK"), "");
+    fsx::write(live.join("Default/Session Storage/000005.ldb"), "ss-secret-5");
+    fsx::write(live.join("Default/Session Storage/LOG"), "ss-log");
     fsx::write(live.join("Default/History"), "history-secret");
     jar
 }
@@ -403,10 +422,12 @@ fn field<'a>(c: &'a Obj, k: &str) -> &'a str {
     c.get(k).and_then(|v| v.as_str()).unwrap_or("")
 }
 
-/// 照这台的钥匙串读资料目录里的 Cookie：名字 → 值
+/// 照这台的钥匙串主密钥读资料目录里的 SQLite `v11` Cookie：名字 → 值
 fn jar_values(m: &Mac, live: &Path) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> =
-        chromefake::read_jar(live, &m.key).iter().map(|c| (field(c, "name").to_string(), field(c, "value").to_string())).collect();
+    let mut v: Vec<(String, String)> = chromefake::read_sqlite_jar(live, &m.master_key)
+        .iter()
+        .map(|c| (field(c, "name").to_string(), field(c, "value").to_string()))
+        .collect();
     v.sort();
     v
 }
@@ -435,32 +456,18 @@ fn export_then_import_on_another_mac(t: &mut Ctx) {
     assert_eq!(got.len(), 4, "{r:?}");
     assert_eq!(
         (got[0].as_str(), got[1].as_str(), got[2].as_str()),
-        (file.to_str().unwrap(), "4", "4"),
-        "四条 Cookie、四个文件：{got:?}"
+        (file.to_str().unwrap(), "4", "6"),
+        "四条 Cookie、六个站点存储文件（含书签、Local Storage、IndexedDB、Session Storage）：{got:?}"
     );
     let bytes = fsx::read(&file);
     assert!(bytes.starts_with(b"CCAB") && fsx::mode(&file) == 0o600, "只给自己读写");
-    for secret in ["sk-secret-value-1", "session-only-2", "manifest", "roots", "history-secret"] {
+    for secret in ["sk-secret-value-1", "session-only-2", "manifest", "roots", "idb-secret-4", "ss-secret-5", "history-secret"] {
         assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()), "文件里没有明文：{secret}");
     }
     assert_eq!(fsx::read(live_a.join("Default/Cookies")), before, "账号自己的资料不动");
-    let launched = a.launches();
-    assert_eq!(launched.len(), 1, "起了一次 Chrome：{launched:?}");
-    let argv: Vec<&str> = launched[0]["argv"].list().iter().map(|v| v.str()).collect();
+    assert!(a.launches().is_empty(), "CCA-Chromium 纯离线 SQLite 导出，不起任何无界面浏览器进程");
     let work = a.acc("claude", "bob@example.com").join("browser-backups");
-    let udd = argv.iter().find_map(|x| x.strip_prefix("--user-data-dir=")).expect("有资料目录");
-    assert!(
-        udd.starts_with(&*work.to_string_lossy()) && udd.contains("/.work-") && udd.ends_with("/udd"),
-        "临时的资料目录，不是账号的：{udd}"
-    );
-    for want in
-        ["--headless=new", "--remote-debugging-pipe", "--proxy-server=http://127.0.0.1:9", "--no-first-run", "--disable-sync"]
-    {
-        assert!(argv.contains(&want), "{want}：{argv:?}");
-    }
-    assert!(!argv.iter().any(|x| x.starts_with("--remote-debugging-port") || x.contains("mock-keychain")), "{argv:?}");
-    assert_eq!(launched[0]["fds"], Value::List(Vec::new()), "继承来的描述符（启动锁）没交给 Chrome");
-    assert_eq!(listing(&work), (Vec::new(), Vec::new()), "中转的目录删掉了");
+    assert_eq!(listing(&work), (Vec::new(), Vec::new()), "没有留下中转目录");
     let rec_a = fsx::read_json(a.acc("claude", "bob@example.com").join("browser.json"));
 
     // 另一台：口令对才看得到是谁的
@@ -473,11 +480,11 @@ fn export_then_import_on_another_mac(t: &mut Ctx) {
     );
     let why = refused(&b.run(&["peek", &f], "wrong horse battery"), "browser_pass");
     assert!(why.contains("口令不对"), "{why}");
-    // 那一台的 Cookie 文件原样拷过来是解不开的（每台 Mac 的密钥不一样）：所以要经 Chrome 导出、导入
-    assert!(chromefake::read_jar(&live_a, &b.key).is_empty());
+    // 那一台的 SQLite v11 Cookie 文件原样拷过来是解不开的（每台 Mac 的钥匙串主密钥不一样）
+    assert!(chromefake::read_sqlite_jar(&live_a, &b.master_key).is_empty());
     let live_b = b.live("bob@example.com");
     fill(&live_b, "b");
-    chromefake::write_jar(&live_b, &b.key, &[cookie("old", "old-b", ".example.com", -1.0)]);
+    chromefake::write_sqlite_jar(&live_b, &b.master_key, &[cookie("old", "old-b", ".example.com", -1.0)]);
     while now() < soon + 0.3 {
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -489,21 +496,28 @@ fn export_then_import_on_another_mac(t: &mut Ctx) {
     let mut want: Vec<(String, String)> =
         jar.iter().filter(|c| field(c, "name") != "soon").map(|c| (field(c, "name").into(), field(c, "value").into())).collect();
     want.sort();
-    assert_eq!(jar_values(&b, &live_b), want, "这一台的 Chrome 读得出来");
-    assert!(chromefake::read_jar(&live_b, &a.key).is_empty(), "是用这一台的密钥加密的");
-    let part = chromefake::read_jar(&live_b, &b.key).into_iter().find(|c| field(c, "name") == "__Host-part").expect("分区的");
+    assert_eq!(jar_values(&b, &live_b), want, "这一台的 CCA-Chromium 钥匙串主密钥读得出来");
+    assert!(chromefake::read_sqlite_jar(&live_b, &a.master_key).is_empty(), "是用这一台的主密钥重新加密成 v11 的");
+    let part = chromefake::read_sqlite_jar(&live_b, &b.master_key)
+        .into_iter()
+        .find(|c| field(c, "name") == "__Host-part")
+        .expect("分区的");
     assert_eq!(part.get("partitionKey").map(|p| p["topLevelSite"].str()), Some("https://top.example.com"), "分区 Cookie 带着分区");
     for f in [
         "Default/Bookmarks",
         "Default/Local Storage/leveldb/000003.log",
         "Default/Local Storage/leveldb/MANIFEST-000001",
         "Default/Local Storage/leveldb/CURRENT",
+        "Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000004.ldb",
+        "Default/Session Storage/000005.ldb",
     ] {
         assert_eq!(fsx::read(live_b.join(f)), fsx::read(live_a.join(f)), "{f} 原样带过来");
     }
     for f in [
         "Default/Local Storage/leveldb/LOCK",
         "Default/Local Storage/leveldb/LOG",
+        "Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/LOCK",
+        "Default/Session Storage/LOG",
         "Default/History",
         "Local State",
         "Default/Cache",
@@ -516,11 +530,16 @@ fn export_then_import_on_another_mac(t: &mut Ctx) {
             && !prefs.path(&["signin", "allowed_on_next_startup"]).bool()
             && prefs.path(&["browser", "has_seen_welcome_page"]).bool()
             && prefs.path(&["webrtc", "ip_handling_policy"]).str() == "disable_non_proxied_udp",
-        "新建的资料：关掉 Chrome 自己的登录、照常写账号专属的偏好：{prefs}"
+        "新建的资料：关掉登录同步、照常写账号专属的偏好：{prefs}"
     );
     let rec = fsx::read_json(b.acc("claude", "bob@example.com").join("browser.json"));
     assert_eq!((rec["id"].str(), rec["device"].str()), (rec_a["id"].str(), rec_a["device"].str()), "编号跟着资料走");
     assert_eq!(rec["created"], rec_a["created"]);
+    assert_eq!(
+        (rec["fingerprint"]["seed"].i64(), rec["fingerprint"]["webgl_renderer"].str(), rec["fingerprint"]["chip"].str()),
+        (rec_a["fingerprint"]["seed"].i64(), rec_a["fingerprint"]["webgl_renderer"].str(), rec_a["fingerprint"]["chip"].str()),
+        "固定的 Apple Silicon 硬件指纹身份跟着跨机导入走：{rec}"
+    );
     assert!(
         rec["from"]["device"].str() == short_host()
             && rec["from"]["at"].f64() > now() - 60.0
@@ -530,13 +549,8 @@ fn export_then_import_on_another_mac(t: &mut Ctx) {
     let dir_b = b.backups("bob@example.com");
     let am = backup_meta(&dir_b, &auto);
     assert_eq!(am["auto"].str(), "import");
-    assert_eq!(chromefake::read_jar(&dir_b.join(&auto).join("profile"), &b.key).len(), 1, "原来的先自动备份了一份");
-    let launched = b.launches();
-    assert_eq!(launched.len(), 2, "起了两次：写进去、读回来核对：{launched:?}");
-    for l in &launched {
-        let udd = l["argv"].list().iter().find_map(|x| x.str().strip_prefix("--user-data-dir=")).expect("资料目录").to_string();
-        assert!(udd.contains("/browser-backups/.work-") && !udd.ends_with("/chrome"), "{udd}");
-    }
+    assert_eq!(chromefake::read_sqlite_jar(&dir_b.join(&auto).join("profile"), &b.master_key).len(), 1, "原来的先自动备份了一份");
+    assert!(b.launches().is_empty(), "CCA-Chromium 纯离线 SQLite 导入与读回核对，不起任何无界面浏览器进程");
     assert_eq!(listing(&dir_b), (vec![auto.clone()], Vec::new()), "中转的目录删掉了");
     // 导入的那一份也能备份、恢复（换回导入以前的）
     let back = lines(&b.run(&["restore", &b.bob, &auto], ""));
@@ -559,18 +573,20 @@ fn the_file_the_passphrase_and_the_account_are_checked(t: &mut Ctx) {
     assert!(why.contains("--force"), "已经有了不覆盖：{why}");
     lines(&export(&a, &file, &["--force"]));
     refused(&export(&a, &home, &["--force"]), "browser_exists");
-    // 没装 Chrome：停下，不用别的浏览器
+    // 没装 CCA-Chromium：停下，不用系统默认浏览器
     let r = ran(a
         .sb
         .helper(["browser-data", "export", a.bob.as_str(), &format!("{f}.2")])
-        .env("CCA_CHROME_APP", home.join("nowhere.app"))
+        .env("CCA_CHROMIUM_APP", home.join("nowhere.app"))
         .input(PASS)
         .timeout(Duration::from_secs(60)));
-    assert!(refused(&r, "no_chrome").contains("没装 Google Chrome"));
-    // 钥匙串打不开：Chrome 读不出 Cookie，不导出一份空的
-    fsx::write(home.join("fake-chrome-mode"), "nokeychain\n");
+    assert!(refused(&r, "no_chrome").contains("CCA-Chromium"));
+    // 钥匙串主密钥对不上（例如换了钥匙串且没有旧 Chrome 可兜底）：读不出 Cookie，不导出一份空的
+    let live_a = a.live("bob@example.com");
+    let saved_jar = fsx::read(live_a.join("Default/Cookies"));
+    chromefake::write_sqlite_jar(&live_a, &"f".repeat(64), &[cookie("sid", "v", ".example.com", -1.0)]);
     assert!(refused(&export(&a, &home.join("y.ccab"), &[]), "browser_empty").contains("钥匙串"));
-    std::fs::remove_file(home.join("fake-chrome-mode")).expect("删");
+    fsx::write_mode(live_a.join("Default/Cookies"), saved_jar, 0o600);
 
     // 导到别的账号、别的工具：不收
     let why = refused(&b.run(&["import", ALICE, &f], PASS), "browser_mismatch");
@@ -594,7 +610,7 @@ fn the_file_the_passphrase_and_the_account_are_checked(t: &mut Ctx) {
     fsx::write(&cut, "{\"cookies\": []}");
     refused(&b.run(&["import", &b.bob, &cut.to_string_lossy()], PASS), "browser_foreign");
     refused(&b.run(&["import", &b.bob, &home.join("missing.ccab").to_string_lossy()], PASS), "browser_foreign");
-    assert!(b.launches().is_empty(), "都没起 Chrome");
+    assert!(b.launches().is_empty(), "都没起浏览器");
     assert!(!b.live("bob@example.com").exists() && !b.acc("claude", "bob@example.com").join("browser.json").exists());
     // 都对：还没用过浏览器的账号也能导入
     let got = lines(&b.run(&["import", &b.bob, &f], PASS));
@@ -603,15 +619,39 @@ fn the_file_the_passphrase_and_the_account_are_checked(t: &mut Ctx) {
 }
 
 fn import_stops_when_chrome_does_not_keep_the_cookies(t: &mut Ctx) {
-    let a = Mac::new(t, "a", "工作");
-    let b = Mac::new(t, "b", "工作");
-    exported_profile(&a, now() + 86400.0);
+    // Intel (x86_64) Mac 未装 CCA-Chromium 时回退 Google Chrome 的无界面 CDP 管道导出/导入，核验写盘失败时原资料不动
+    let mut a = Mac::new(t, "a", "工作");
+    let mut b = Mac::new(t, "b", "工作");
+    for m in [&mut a, &mut b] {
+        let legacy = m.legacy_app.clone();
+        m.sb.set_env("CCA_BROWSER_ARCH", "x86_64").set_env("CCA_CHROMIUM_APP", "").set_env("CCA_SYSTEM_CHROME_APP", &legacy);
+    }
+    let live_a = a.live("bob@example.com");
+    fill(&live_a, "a");
+    let jar = vec![
+        cookie("sessionKey", "sk-secret-value-1", ".claude.example.com", now() + 86400.0),
+        cookie("sid", "session-only-2", "chat.example.com", -1.0),
+        cookie("c3", "v3", ".example.com", now() + 86400.0),
+        cookie("c4", "v4", "sub.example.com", now() + 86400.0),
+    ];
+    chromefake::write_jar(&live_a, &a.legacy_key, &jar);
     let file = a.sb.home.join("x.ccab");
     lines(&export(&a, &file, &[]));
+    let launched = a.launches();
+    assert_eq!(launched.len(), 1, "Intel 回退时起了一次无界面 Google Chrome：{launched:?}");
+    let argv: Vec<&str> = launched[0]["argv"].list().iter().map(|v| v.str()).collect();
+    for want in
+        ["--headless=new", "--remote-debugging-pipe", "--proxy-server=http://127.0.0.1:9", "--no-first-run", "--disable-sync"]
+    {
+        assert!(argv.contains(&want), "{want}：{argv:?}");
+    }
+    assert!(!argv.iter().any(|x| x.starts_with("--remote-debugging-port") || x.contains("mock-keychain")), "{argv:?}");
+    assert_eq!(launched[0]["fds"], Value::List(Vec::new()), "继承来的描述符（启动锁）没交给 Chrome");
+
     let f = file.to_string_lossy().into_owned();
     let live_b = b.live("bob@example.com");
     fill(&live_b, "b");
-    chromefake::write_jar(&live_b, &b.key, &[cookie("old", "old-b", ".example.com", -1.0)]);
+    chromefake::write_jar(&live_b, &b.legacy_key, &[cookie("old", "old-b", ".example.com", -1.0)]);
     let before = fsx::read(live_b.join("Default/Cookies"));
     for (mode, code, said) in [
         ("nowrite", Some("browser_chrome"), "没把 Cookie 写进磁盘"),
@@ -634,15 +674,15 @@ fn a_cookie_chrome_refuses_is_counted_not_fatal(t: &mut Ctx) {
     let b = Mac::new(t, "b", "工作");
     exported_profile(&a, now() + 86400.0);
     let live_a = a.live("bob@example.com");
-    let mut jar = chromefake::read_jar(&live_a, &a.key);
+    let mut jar = chromefake::read_sqlite_jar(&live_a, &a.master_key);
     let mut odd = cookie("odd", "v", "plain.example.com", -1.0);
-    odd.insert("sameSite", "None"); // SameSite=None 却不是 Secure：Chrome 不收
+    odd.insert("sameSite", "None"); // SameSite=None 却不是 Secure：离线注入照样不收
     jar.push(odd);
-    chromefake::write_jar(&live_a, &a.key, &jar);
+    chromefake::write_sqlite_jar(&live_a, &a.master_key, &jar);
     let file = a.sb.home.join("x.ccab");
     assert_eq!(lines(&export(&a, &file, &[]))[1], "5");
     let got = lines(&b.run(&["import", &b.bob, &file.to_string_lossy()], PASS));
-    assert_eq!((got[0].as_str(), got[1].as_str(), got[2].as_str()), ("4", "0", "1"), "一条一条地写，那一条不收：{got:?}");
+    assert_eq!((got[0].as_str(), got[1].as_str(), got[2].as_str()), ("4", "0", "1"), "那一条不收、计数不停：{got:?}");
     assert!(!jar_values(&b, &b.live("bob@example.com")).iter().any(|(n, _)| n == "odd"));
 }
 
@@ -679,6 +719,7 @@ fn gui_state_shows_the_profile_without_writing(t: &mut Ctx) {
             (rec["id"].str(), rec["device"].str(), true, 5),
             "{br}"
         );
+        assert!(br["chip"].str().starts_with("Apple M"), "只读带出固定的 Apple Silicon 档位：{br}");
         assert_eq!(br["created_epoch"].i64(), rec["created"].f64().floor() as i64);
         assert_eq!(
             (br["from"]["device"].str(), br["from"]["at_epoch"].i64()),
@@ -714,4 +755,541 @@ fn codex_and_agy_accounts_have_their_own(t: &mut Ctx) {
         assert!(acc.join("browser.json").exists(), "{tool} 的账号有自己的记录");
     }
     assert!(!m.acc("claude", ALICE).exists(), "同一个邮箱的 Claude 账号不受影响");
+}
+
+fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_profile(t: &mut Ctx) {
+    let mut m = Mac::new(t, "m", "工作");
+    let legacy = m.legacy_app.clone();
+    m.sb.set_env("CCA_SYSTEM_CHROME_APP", &legacy);
+
+    // 1. 旧版 Google Chrome 资料：Cookie 用旧 Chrome 的钥匙串加密，本机装有 Google Chrome.app
+    let live = m.live("bob@example.com");
+    fill(&live, "legacy");
+    chromefake::write_jar(
+        &live,
+        &m.legacy_key,
+        &[
+            cookie("sessionKey", "sk-migrated-1", ".claude.example.com", now() + 86400.0),
+            cookie("cf_clearance", "cf-migrated-2", ".claude.ai", -1.0),
+        ],
+    );
+    let r = ran(m.sb.helper(["browser-profile", "prepare", &m.bob, "America/Los_Angeles"]).timeout(Duration::from_secs(60)));
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.out.contains("B_KIND=cca-chromium") && r.out.contains("B_IDENTITY=") && r.out.contains("B_OSCRYPT="), "{}", r.out);
+
+    // 自动留下一份 auto=migrate 的备份，且正式资料的 Cookie 已经无损转成 SQLite v11（当前主密钥解得开）
+    let bdir = m.backups("bob@example.com");
+    let (ids, _) = listing(&bdir);
+    assert_eq!(ids.len(), 1, "留了一份迁移前自动备份：{ids:?}");
+    assert_eq!(backup_meta(&bdir, &ids[0])["auto"].str(), "migrate");
+    assert_eq!(chromefake::read_jar(&bdir.join(&ids[0]).join("profile"), &m.legacy_key).len(), 2, "备份保留旧 Chrome 原始库");
+    assert!(chromefake::is_sqlite_jar(&live), "正式资料已迁入 SQLite v11");
+    assert_eq!(
+        jar_values(&m, &live),
+        vec![("cf_clearance".to_string(), "cf-migrated-2".to_string()), ("sessionKey".to_string(), "sk-migrated-1".to_string())]
+    );
+    assert_eq!(m.launches().len(), 1, "仅首次切换时起过一次无界面旧 Chrome 读取明文");
+
+    // 冷启动写出 0600 的 cca-identity.json 与一次性 .oscrypt-*.key
+    let id_path = live.join("cca-identity.json");
+    assert_eq!(fsx::mode(&id_path), 0o600);
+    let id_doc = fsx::read_json(&id_path);
+    assert!(
+        id_doc["enabled"].bool()
+            && id_doc["seed"].i64() != 0
+            && id_doc["timezone"].str() == "America/Los_Angeles"
+            && id_doc["window_label"].str().contains("工作")
+            && id_doc["webrtc_mode"].str() == "disable_non_proxied_udp",
+        "{id_doc}"
+    );
+    let oscrypt_files: Vec<PathBuf> = std::fs::read_dir(&live)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy();
+            n.starts_with(".oscrypt-") && n.ends_with(".key")
+        })
+        .collect();
+    assert_eq!(oscrypt_files.len(), 1, "生成一次性 0600 的 OSCrypt 密钥文件：{oscrypt_files:?}");
+    assert_eq!(fsx::mode(&oscrypt_files[0]), 0o600);
+    std::fs::remove_file(&oscrypt_files[0]).unwrap();
+
+    // 2. 内核跨大版本升级（159 -> 160）：清理编译好的着色器/V8 字节码缓存、保留登录状态与书签，并对齐 follow_kernel 的 brand_version
+    let rec_path = m.acc("claude", "bob@example.com").join("browser.json");
+    let mut rec = fsx::read_json(&rec_path);
+    {
+        let fp = rec.as_obj_mut().unwrap().get_mut("fingerprint").unwrap().as_obj_mut().unwrap();
+        fp.insert("follow_kernel", true);
+        fp.insert("brand_version", "158.0.7999.1");
+    }
+    fsx::write_mode(&rec_path, json::dumps(&rec, &Style::pretty()), 0o600);
+    fsx::write(live.join("Default/GPUCache/data_0"), "gpu");
+    fsx::write(live.join("Default/Code Cache/js/idx"), "v8");
+    fsx::write(live.join("GrShaderCache/shader_0"), "gr");
+
+    let app_160 = chromefake::install_cca_chromium_version(&m.sb.home.join("Apps160"), "160.0.8200.10");
+    m.sb.set_env("CCA_CHROMIUM_APP", &app_160);
+    let r2 = ran(m.sb.helper(["browser-profile", "prepare", &m.bob]).timeout(Duration::from_secs(60)));
+    assert_eq!(r2.code, 0, "{r2:?}");
+    assert_eq!(m.launches().len(), 1, "已迁入 SQLite v11 的资料后续准备绝不再起旧 Chrome");
+    assert!(
+        !live.join("Default/GPUCache").exists()
+            && !live.join("Default/Code Cache").exists()
+            && !live.join("GrShaderCache").exists(),
+        "跨内核版本升级自动清掉编译缓存"
+    );
+    assert!(live.join("Default/Bookmarks").exists() && jar_values(&m, &live).len() == 2, "Cookie 与书签完好保留");
+    let id_doc_160 = fsx::read_json(&id_path);
+    assert!(
+        id_doc_160.get("brand_version").and_then(Value::as_str).is_none_or(|bv| bv.starts_with("160.")),
+        "follow_kernel 自动清掉跨大版本的旧 brand_version：{id_doc_160}"
+    );
+}
+
+fn all_files_bytes(root: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd {
+            let p = e.expect("目录项").path();
+            let m = std::fs::symlink_metadata(&p).expect("metadata");
+            if m.is_dir() {
+                stack.push(p);
+            } else if m.is_file() {
+                out.extend_from_slice(&fsx::read(&p));
+                out.push(b'\n');
+            }
+        }
+    }
+    out
+}
+
+fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx) {
+    let d = t.tmp("cca-comm-e2e-");
+
+    // 1. 生成商业网关离线签名种子、TLS 证书、测试兑换码与内核产物清单，拉起真实的 `cca-core commercial-server`
+    let comm_dir = d.join("commercial");
+    std::fs::create_dir_all(&comm_dir).expect("建 commercial 目录");
+    kit::pki::make_cert(&comm_dir);
+    let comm_pin = kit::pki::openssl_pin(comm_dir.join("cert.pem"));
+    let comm_seed = kit::crypto::token_hex(32);
+    let signing_key = comm_dir.join("signing.key");
+    fsx::write_mode(&signing_key, format!("{comm_seed}\n"), 0o600);
+
+    let probe = Mac::new(t, "probe", "工作");
+    let pub_ran =
+        ran(probe.sb.helper(["commercial-issue", "pubkey"]).input(format!("{comm_seed}\n")).timeout(Duration::from_secs(30)));
+    assert_eq!(pub_ran.code, 0, "{pub_ran:?}");
+    let comm_pub = pub_ran.out.trim().to_string();
+    assert!(comm_pub.starts_with("ssh-ed25519 "), "{comm_pub}");
+
+    let codes_file = comm_dir.join("codes.json");
+    fsx::write_mode(
+        &codes_file,
+        json::dumps(
+            &obj! {
+                "PRO-2026-UNLIMITED" => obj! {
+                    "plan" => "pro",
+                    "max_profiles" => 10,
+                    "max_seats" => 8,
+                    "vault_versions" => 5,
+                    "ttl" => 365 * 86400
+                }
+            },
+            &Style::pretty(),
+        ),
+        0o600,
+    );
+    let kernel_dir = comm_dir.join("kernels");
+    std::fs::create_dir_all(&kernel_dir).expect("建 kernels 目录");
+    let fake_dmg_bytes = b"FAKE-CCA-CHROMIUM-DMG-PAYLOAD-160.0.8200.99".repeat(32);
+    let fake_dmg_sha = kit::crypto::sha256_hex(&fake_dmg_bytes);
+    let dmg_name = "CCA-Chromium-160.0.8200.99-arm64.dmg";
+    fsx::write(kernel_dir.join(dmg_name), &fake_dmg_bytes);
+    fsx::write(
+        kernel_dir.join("release.json"),
+        json::dumps(
+            &obj! {
+                "version" => "160.0.8200.99-cca.1",
+                "chromium_version" => "160.0.8200.99",
+                "dmg" => dmg_name,
+                "sha256" => fake_dmg_sha.as_str(),
+            },
+            &Style::pretty(),
+        ),
+    );
+
+    let comm_data = comm_dir.join("data");
+    std::fs::create_dir_all(&comm_data).expect("建 data 目录");
+    let otp_log = comm_dir.join("otp.jsonl");
+    let port_file = comm_dir.join("port");
+    let comm_head = vec![harness::helper().to_string_lossy().into_owned(), "commercial-server".to_string()];
+    let comm_args = [
+        "--cert".to_string(),
+        comm_dir.join("cert.pem").to_string_lossy().into_owned(),
+        "--key".to_string(),
+        comm_dir.join("key.pem").to_string_lossy().into_owned(),
+        "--signing-key".to_string(),
+        signing_key.to_string_lossy().into_owned(),
+        "--data-dir".to_string(),
+        comm_data.to_string_lossy().into_owned(),
+        "--kernel-dir".to_string(),
+        kernel_dir.to_string_lossy().into_owned(),
+        "--codes-file".to_string(),
+        codes_file.to_string_lossy().into_owned(),
+        "--otp-log".to_string(),
+        otp_log.to_string_lossy().into_owned(),
+        "--swap-cooldown".to_string(),
+        "30".to_string(),
+        "--listen".to_string(),
+        "127.0.0.1:0".to_string(),
+        "--port-file".to_string(),
+        port_file.to_string_lossy().into_owned(),
+    ];
+    let mut comm_srv = kit::fleet::ServerProc::spawn_with(comm_head, &comm_args, &[]);
+    let comm_port: u16 =
+        comm_srv.wait_file(&port_file, "commercial-server 端口文件", kit::fleet::STARTUP).trim().parse().expect("端口号");
+    let comm_url = format!("https://127.0.0.1:{comm_port}");
+
+    // 构造带商业网关公钥与文件密钥串隔离的沙箱 Mac 辅助闭包
+    let make_mac = |t: &mut Ctx, name: &str, alias: &str, extra_claude: &[(&str, &str)]| -> Mac {
+        let mut m = Mac::new(t, name, alias);
+        if !extra_claude.is_empty() {
+            let mut tbl = fsx::read_json(m.sb.cca.join("accounts.json"));
+            let o = tbl.as_obj_mut().expect("accounts.json obj");
+            for (k, v) in extra_claude {
+                o.insert(*k, *v);
+            }
+            fsx::write(m.sb.cca.join("accounts.json"), json::dumps(&tbl, &Style::pretty()));
+        }
+        m.sb.set_env("CCA_KEYSTORE", "file").set_env("CCA_COMMERCIAL_PUBKEY", &comm_pub);
+        m
+    };
+    let helper_run =
+        |m: &Mac, argv: &[&str], stdin: &str| -> Ran { ran(m.sb.helper(argv).input(stdin).timeout(Duration::from_secs(60))) };
+    let latest_otp_for = |cid: &str| -> String {
+        let raw = fsx::read_text(&otp_log);
+        raw.lines()
+            .filter_map(|l| json::parse(l).ok())
+            .find(|v| v["challenge_id"].str() == cid)
+            .unwrap_or_else(|| panic!("otp.jsonl 中没找到 challenge {cid}：{raw}"))["code"]
+            .str()
+            .to_string()
+    };
+
+    let mut admin_a = make_mac(t, "admin-a", "工作", &[("dave@example.com", "US-D")]);
+    let admin_b = make_mac(t, "admin-b", "研发", &[]);
+
+    // 2. 在 admin_a 上建 Team 1「研发一组」（接真实 `team-server`，含 4 个跨工具账号：claude:alice、codex:alice、claude:bob、claude:dave）
+    let t1_new = lines(&helper_run(
+        &admin_a,
+        &[
+            "team-new",
+            "研发一组",
+            "--device",
+            "admin-mac",
+            "--accounts",
+            "claude:alice@example.com,codex:alice@example.com,claude:bob@example.com,claude:dave@example.com",
+        ],
+        "",
+    ));
+    let (tid1, root1) = (t1_new[0].clone(), t1_new[1].clone());
+    let srv1_dir = d.join("team-srv-1");
+    std::fs::create_dir_all(&srv1_dir).expect("建 team-srv-1");
+    kit::pki::make_cert(&srv1_dir);
+    let srv1_pin = kit::pki::openssl_pin(srv1_dir.join("cert.pem"));
+    let _team_srv1 = kit::fleet::Server::start_with(&srv1_dir, &root1, &kit::fleet::ServerOpts::new());
+    let srv1_url = format!("https://127.0.0.1:{}", _team_srv1.port);
+    lines(&helper_run(&admin_a, &["team-attach", &tid1, &srv1_url, &srv1_pin], ""));
+
+    // 邮箱验证码激活第 1 个免费 Team（同邮箱跨 claude/codex 计为 2 个物理独立 Profile，加上 bob 正好占满前 3 个槽位；第 4 个 dave 留作纯 CLI）
+    let st1 = lines(&helper_run(
+        &admin_a,
+        &["team-activate", "start", &tid1, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
+        "",
+    ));
+    let cid1 = st1[2].clone();
+    let otp1 = latest_otp_for(&cid1);
+    let ver1 = lines(&helper_run(
+        &admin_a,
+        &["team-activate", "verify", &tid1, "--challenge", &cid1, "--endpoint", &comm_url, "--pins", &comm_pin],
+        &format!("{otp1}\n"),
+    ));
+    assert_eq!((ver1[2].as_str(), ver1[3].as_str(), ver1[4].as_str()), ("free", "3", "3"), "{ver1:?}");
+
+    // 核验商业网关磁盘零知识：commercial-data 目录下绝无任何真实邮箱明文
+    let disk_after_act = all_files_bytes(&comm_data);
+    for plain_email in ["owner@example.com", "alice@example.com", "bob@example.com", "dave@example.com"] {
+        assert!(
+            !disk_after_act.windows(plain_email.len()).any(|w| w == plain_email.as_bytes()),
+            "商业网关落盘状态不得含任何明文邮箱：{plain_email}"
+        );
+    }
+
+    // 在 admin_a 上建第 2 个单机本地免 VPS Team「个人二组」并激活免费配额（2/2 成功）
+    let t2_new =
+        lines(&helper_run(&admin_a, &["team-new", "个人二组", "--device", "admin-mac", "--accounts", "agy:alice@example.com"], ""));
+    let tid2 = t2_new[0].clone();
+    let st2 = lines(&helper_run(
+        &admin_a,
+        &["team-activate", "start", &tid2, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
+        "",
+    ));
+    let otp2 = latest_otp_for(&st2[2]);
+    let ver2 = lines(&helper_run(
+        &admin_a,
+        &["team-activate", "verify", &tid2, "--challenge", &st2[2], "--endpoint", &comm_url, "--pins", &comm_pin],
+        &format!("{otp2}\n"),
+    ));
+    assert_eq!((ver2[2].as_str(), ver2[3].as_str(), ver2[4].as_str()), ("free", "1", "3"), "{ver2:?}");
+
+    // 第 3 个免费 Team：本机预检直接拦在 `free_team_limit`
+    let t3_local = lines(&helper_run(&admin_a, &["team-new", "本地三组", "--device", "admin-mac"], ""))[0].clone();
+    let why_local3 = refused(
+        &helper_run(
+            &admin_a,
+            &["team-activate", "start", &t3_local, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
+            "",
+        ),
+        "free_team_limit",
+    );
+    assert!(why_local3.contains("2 个免费 Team"), "{why_local3}");
+
+    // 换另一台全新 Mac（admin_b）用同一 owner@example.com 试图激活第 3 个免费 Team：商业网关按 owner_id 拦截返回 402 free_team_limit！
+    let t3_remote_new =
+        lines(&helper_run(&admin_b, &["team-new", "远端三组", "--device", "b-mac", "--accounts", "claude:alice@example.com"], ""));
+    let (tid3_remote, root3_remote) = (t3_remote_new[0].clone(), t3_remote_new[1].clone());
+    let st3 = lines(&helper_run(
+        &admin_b,
+        &["team-activate", "start", &tid3_remote, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
+        "",
+    ));
+    let otp3 = latest_otp_for(&st3[2]);
+    let why_srv3 = refused(
+        &helper_run(
+            &admin_b,
+            &["team-activate", "verify", &tid3_remote, "--challenge", &st3[2], "--endpoint", &comm_url, "--pins", &comm_pin],
+            &format!("{otp3}\n"),
+        ),
+        "free_team_limit",
+    );
+    assert!(why_srv3.contains("2"), "{why_srv3}");
+
+    // 3. 单 Team 3 个独立 Profile 槽位边界、cca-identity.json 离线许可证注入、72h 解绑冷却与商业版激活码升级
+    // 默认选入前 3 个槽位的是 claude:alice、claude:bob、claude:dave；准备启动 claude:alice 成功，且 cca-identity.json 内注入完整签名 license
+    let prep_alice = helper_run(&admin_a, &["browser-profile", "prepare", ALICE, "America/Los_Angeles"], "");
+    assert_eq!(prep_alice.code, 0, "{prep_alice:?}");
+    let id_alice = fsx::read_json(admin_a.live(ALICE).join("cca-identity.json"));
+    assert_eq!(
+        (id_alice["license"]["v"].i64(), id_alice["license"]["tid"].str(), id_alice["license"]["grant"]["plan"].str()),
+        (1, tid1.as_str(), "free"),
+        "cca-identity.json 写入供 CCA-Chromium 内核 0ms 离线验签的 license：{id_alice}"
+    );
+    assert_eq!(id_alice["license"]["roster"]["pids"].list().len(), 3, "{id_alice}");
+
+    // 同邮箱跨工具的 codex:alice@example.com 是第 4 个物理独立 Profile（未进 3 个免费槽位），准备启动浏览器时被 `browser_quota` 精准拦截
+    let prep_codex_alice =
+        ran(admin_a.sb.helper(["browser-profile", "prepare", ALICE]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
+    let why_codex = refused(&prep_codex_alice, "browser_quota");
+    assert!(why_codex.contains("3/3") && why_codex.contains("终端命令行仍可正常使用"), "{why_codex}");
+
+    // 满 3/3 时直接 add 第 4 个 Profile（codex:alice@example.com）被拒 `profile_limit`
+    refused(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "codex:alice@example.com"], ""), "profile_limit");
+
+    // 解绑 claude:bob 后立刻换绑 codex:alice：触发网关 `--swap-cooldown` 冷却期防脚本高频轮换（`402 swap_cooldown`）
+    lines(&helper_run(&admin_a, &["team-browser-profile", &tid1, "rm", "claude:bob@example.com"], ""));
+    let why_cd =
+        refused(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "codex:alice@example.com"], ""), "swap_cooldown");
+    assert!(why_cd.contains("冷却期"), "{why_cd}");
+    // 把刚移除的 claude:bob 重新绑回它自己的槽位不受冷却阻碍
+    lines(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "claude:bob@example.com"], ""));
+
+    // 使用订阅激活码将 `tid1` 升级为商业 `pro` 版：立即解除 3 Profile 上限与冷却限制，并释放 owner@example.com 的免费 Team 名额
+    let red = lines(&helper_run(
+        &admin_a,
+        &["team-activate", "redeem", &tid1, "--endpoint", &comm_url, "--pins", &comm_pin],
+        "PRO-2026-UNLIMITED\n",
+    ));
+    assert_eq!((red[2].as_str(), red[4].as_str()), ("pro", "10"), "{red:?}");
+    let added4 = lines(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "codex:alice@example.com"], ""));
+    assert_eq!((added4[3].as_str(), added4[4].as_str()), ("4", "10"), "升级商业版后第 4 个独立 Profile 添加成功：{added4:?}");
+    let prep_codex_after =
+        ran(admin_a.sb.helper(["browser-profile", "prepare", ALICE]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
+    assert_eq!(prep_codex_after.code, 0, "升级商业版后第 4 个独立 Profile 正常准备启动：{prep_codex_after:?}");
+
+    // owner@example.com 原先占用的 1 个免费 Team 槽位已被商业版释放，admin_b 现在可成功激活远端免费 Team `tid3_remote`
+    let st3_retry = lines(&helper_run(
+        &admin_b,
+        &["team-activate", "start", &tid3_remote, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
+        "",
+    ));
+    let otp3_retry = latest_otp_for(&st3_retry[2]);
+    let ver3_retry = lines(&helper_run(
+        &admin_b,
+        &["team-activate", "verify", &tid3_remote, "--challenge", &st3_retry[2], "--endpoint", &comm_url, "--pins", &comm_pin],
+        &format!("{otp3_retry}\n"),
+    ));
+    assert_eq!(ver3_retry[2], "free", "{ver3_retry:?}");
+
+    // 4. 多设备最小权限密钥分发、免口令 `.ccab` 导出/导入，以及零知识云端 Cookie + 指纹 Vault `push` / `pull`
+    let member_bob = make_mac(t, "member-bob", "办公", &[]);
+    let member_eve = make_mac(t, "member-eve", "访客", &[]);
+
+    let inv_bob = lines(&helper_run(&admin_a, &["team-invite", &tid1, "bob-mbp", "--accounts", "claude:bob@example.com"], ""));
+    lines(&helper_run(&member_bob, &["team-join", "--name", "bob-mbp"], &format!("{}\n", inv_bob[0])));
+    let inv_eve = lines(&helper_run(&admin_a, &["team-invite", &tid1, "eve-mbp", "--accounts", "claude:alice@example.com"], ""));
+    lines(&helper_run(&member_eve, &["team-join", "--name", "eve-mbp"], &format!("{}\n", inv_eve[0])));
+    // 管理员对一遍新加入设备的公钥，为各成员签发 `seat` 与各自最小权限 `browser_keys`
+    lines(&helper_run(&admin_a, &["team-devices", &tid1], ""));
+    lines(&helper_run(&member_bob, &["team-sync", &tid1], ""));
+    lines(&helper_run(&member_eve, &["team-sync", &tid1], ""));
+
+    // 验证最小权限隔离：member_bob 的 doc.json 只有 bob 的 browser_keys，绝无 alice 或 dave 的密钥
+    let bob_doc = fsx::read_json(member_bob.sb.cca.join("teams").join(&tid1).join("doc.json"))["doc"].clone();
+    let bob_claude_keys = &bob_doc["browser_keys"]["claude"];
+    assert!(
+        bob_claude_keys.get("bob@example.com").is_some()
+            && bob_claude_keys.get(ALICE).is_none()
+            && bob_claude_keys.get("dave@example.com").is_none()
+            && bob_doc["browser_keys"].get("codex").is_none(),
+        "成员设备只收到被授权账号的浏览器备份密钥：{bob_doc}"
+    );
+
+    // 在 admin_a 为 bob 写入完整 SQLite v11 Cookie（含 CHIPS 分区 Cookie）、Local Storage 与固定硬件指纹
+    let _jar = exported_profile(&admin_a, now() + 86400.0);
+    let rec_admin_bob = {
+        lines(&admin_a.run(&["backup", &admin_a.bob], ""));
+        fsx::read_json(admin_a.acc("claude", "bob@example.com").join("browser.json"))
+    };
+    assert_eq!(lines(&admin_a.run(&["mode", &admin_a.bob], ""))[0], "team\t研发一组");
+
+    // 免口令导出 `.ccab`：未获授 bob 账号的同 Team 成员 member_eve 打不开（`browser_team_key`），获授成员 member_bob 零口令直接导入
+    let team_pack = d.join("team-bob.ccab");
+    let team_pack_str = team_pack.to_string_lossy().into_owned();
+    let exp_team = lines(&admin_a.run(&["team-export", &admin_a.bob, &team_pack_str], ""));
+    assert_eq!((exp_team[1].as_str(), exp_team[2].as_str(), exp_team[4].as_str()), ("4", "6", "研发一组"), "{exp_team:?}");
+    assert_eq!(lines(&member_bob.run(&["kind", &team_pack_str], ""))[0], "team");
+    refused(&member_eve.run(&["peek", &team_pack_str], ""), "browser_team_key");
+    refused(&member_eve.run(&["import", &member_eve.bob, &team_pack_str], ""), "browser_team_key");
+
+    let acct_key = |m: &Mac, email: &str| -> String {
+        let suffix = format!("({email})");
+        fsx::read_json(m.sb.cca.join("accounts.json"))
+            .obj()
+            .keys()
+            .find(|k| *k == email || k.ends_with(&suffix))
+            .unwrap_or_else(|| panic!("accounts.json 里没找到 {email}"))
+            .to_string()
+    };
+    let bob_on_member = acct_key(&member_bob, "bob@example.com");
+
+    let peek_bob = lines(&member_bob.run(&["peek", &team_pack_str], ""));
+    assert_eq!((peek_bob[0].as_str(), peek_bob[1].as_str(), peek_bob[5].as_str()), ("claude", "bob@example.com", "4"));
+    let imp_bob = lines(&member_bob.run(&["import", &bob_on_member, &team_pack_str], ""));
+    assert_eq!(imp_bob[0], "4", "{imp_bob:?}");
+    assert_eq!(jar_values(&member_bob, &member_bob.live("bob@example.com")).len(), 4);
+
+    // 云端零知识 Vault：`admin_a` 更新 Cookie 后 `push` 上云 -> 核验服务端落盘零明文 -> `member_bob` 免口令 `pull` 恢复并留 `auto=pull` 备份
+    let mut updated_jar = chromefake::read_sqlite_jar(&admin_a.live("bob@example.com"), &admin_a.master_key);
+    updated_jar.push(cookie("cloud_sync", "vault-secret-cookie-v2", ".claude.ai", now() + 86400.0));
+    chromefake::write_sqlite_jar(&admin_a.live("bob@example.com"), &admin_a.master_key, &updated_jar);
+
+    let pushed = lines(&admin_a.run(&["push", &admin_a.bob], ""));
+    assert_eq!((pushed[0].as_str(), pushed[2].as_str(), pushed[3].as_str()), ("研发一组", "5", "6"), "{pushed:?}");
+    let vault_disk = all_files_bytes(&comm_data);
+    for secret in ["vault-secret-cookie-v2", "sk-secret-value-1", "idb-secret-4", "bob@example.com"] {
+        assert!(
+            !vault_disk.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "云端 Vault 磁盘中绝不得出现任何明文 Cookie、站点存储或邮箱：{secret}"
+        );
+    }
+
+    let cloud_list = lines(&member_bob.run(&["cloud", &bob_on_member], ""));
+    assert!(cloud_list[0] == "研发一组" && cloud_list[1].len() == 32 && cloud_list.len() == 3, "{cloud_list:?}");
+
+    let pulled = lines(&member_bob.run(&["pull", &bob_on_member], ""));
+    assert_eq!((pulled[0].as_str(), pulled[3].as_str()), ("研发一组", "5"), "{pulled:?}");
+    let pull_auto_id = pulled[6].clone();
+    assert!(!pull_auto_id.is_empty(), "覆盖前自动留下一份本地快照：{pulled:?}");
+    assert_eq!(backup_meta(&member_bob.backups("bob@example.com"), &pull_auto_id)["auto"].str(), "pull");
+    assert!(
+        jar_values(&member_bob, &member_bob.live("bob@example.com"))
+            .contains(&("cloud_sync".to_string(), "vault-secret-cookie-v2".to_string())),
+        "member_bob 已用本机钥匙串主密钥解出云端同步的新 Cookie"
+    );
+    let rec_member_bob = fsx::read_json(member_bob.acc("claude", "bob@example.com").join("browser.json"));
+    assert_eq!(
+        (rec_member_bob["id"].str(), rec_member_bob["fingerprint"]["seed"].i64(), rec_member_bob["fingerprint"]["chip"].str(),),
+        (rec_admin_bob["id"].str(), rec_admin_bob["fingerprint"]["seed"].i64(), rec_admin_bob["fingerprint"]["chip"].str()),
+        "固定的 Apple Silicon 硬件指纹身份随云端零知识备份完整同步：{rec_member_bob}"
+    );
+
+    // 验证只读 `_gui state`（CCA_RO=1）准确呈现 `team_profile = true` 与 `cloud_synced_epoch`，且不写任何文件
+    let snap_bob = files(&member_bob.sb.cca);
+    let ro_state = ran(member_bob.sb.helper(["gui-state"]).env("CCA_RO", "1").input("").timeout(Duration::from_secs(60)));
+    assert_eq!(ro_state.code, 0, "{ro_state:?}");
+    assert_eq!(files(&member_bob.sb.cca), snap_bob, "CCA_RO=1 零落盘");
+    let st_json = json::parse(&ro_state.out).expect("gui-state JSON");
+    let bob_view = st_json["tools"].list().iter().find(|x| x["id"].str() == "claude").unwrap()["accounts"]
+        .list()
+        .iter()
+        .find(|a| a["email"].str() == "bob@example.com")
+        .expect("bob in gui-state");
+    assert!(bob_view["browser"]["team_profile"].bool() && bob_view["browser"]["cloud_synced_epoch"].i64() > 0, "{bob_view}");
+
+    // 5. 成员加入配额守卫：本机已有 2 个免费浏览器 Team 的设备，拒绝加入第 3 个免费浏览器 Team，但允许自由加入商业付费版 Team！
+    let srv3_dir = d.join("team-srv-3");
+    std::fs::create_dir_all(&srv3_dir).expect("建 team-srv-3");
+    kit::pki::make_cert(&srv3_dir);
+    let srv3_pin = kit::pki::openssl_pin(srv3_dir.join("cert.pem"));
+    let _team_srv3 = kit::fleet::Server::start_with(&srv3_dir, &root3_remote, &kit::fleet::ServerOpts::new());
+    let srv3_url = format!("https://127.0.0.1:{}", _team_srv3.port);
+    lines(&helper_run(&admin_b, &["team-attach", &tid3_remote, &srv3_url, &srv3_pin], ""));
+    let inv_free3 = lines(&helper_run(&admin_b, &["team-invite", &tid3_remote, "joiner-free3"], ""));
+
+    let joiner = make_mac(t, "joiner", "成员", &[]);
+    for (idx, email_owner) in [(1, "joiner@example.com"), (2, "joiner@example.com")] {
+        let j_tid = lines(&helper_run(
+            &joiner,
+            &["team-new", &format!("自用免费{idx}"), "--device", "joiner-mac", "--accounts", "claude:alice@example.com"],
+            "",
+        ))[0]
+            .clone();
+        let j_st = lines(&helper_run(
+            &joiner,
+            &["team-activate", "start", &j_tid, "--email", email_owner, "--endpoint", &comm_url, "--pins", &comm_pin],
+            "",
+        ));
+        let j_otp = latest_otp_for(&j_st[2]);
+        lines(&helper_run(
+            &joiner,
+            &["team-activate", "verify", &j_tid, "--challenge", &j_st[2], "--endpoint", &comm_url, "--pins", &comm_pin],
+            &format!("{j_otp}\n"),
+        ));
+    }
+    // joiner 已满 2 个免费 Team：加入第 3 个免费浏览器 Team（tid3_remote）被拒 `free_team_limit`
+    let why_join_free3 =
+        refused(&helper_run(&joiner, &["team-join", "--name", "joiner-mac"], &format!("{}\n", inv_free3[0])), "free_team_limit");
+    assert!(why_join_free3.contains("2 个"), "{why_join_free3}");
+    // 但加入商业付费版 Team（tid1，pro）畅通无阻！
+    let inv_pro = lines(&helper_run(&admin_a, &["team-invite", &tid1, "joiner-pro"], ""));
+    let joined_pro = lines(&helper_run(&joiner, &["team-join", "--name", "joiner-mac"], &format!("{}\n", inv_pro[0])));
+    assert_eq!(
+        (joined_pro[0].as_str(), joined_pro[4].as_str()),
+        ("研发一组", tid1.as_str()),
+        "已有 2 个免费 Team 的设备仍可顺利加入别人的商业付费版 Team：{joined_pro:?}"
+    );
+
+    // 6. 私有 `CCA-Chromium` 内核预签名分发鉴权（`POST /v1/kernel/resolve` + 5 分钟有效预签名 HTTPS 直传）
+    admin_a.sb.set_env("CCA_CHROMIUM_APP", "");
+    let kcheck = lines(&helper_run(&admin_a, &["browser-kernel", "check"], ""));
+    let kparts: Vec<&str> = kcheck[0].split('\t').collect();
+    assert_eq!(
+        (kparts[0], kparts[2], kparts[3]),
+        ("missing", "160.0.8200.99-cca.1", format!("commercial:{}", &tid1[..8]).as_str()),
+        "经已激活 Team 的商业网关预签名通道查到最新 CCA-Chromium 版本：{kcheck:?}"
+    );
+
+    comm_srv.stop();
 }

@@ -36,7 +36,10 @@ final class CcaWatcher: @unchecked Sendable {
         }
     }
 
-    private static let statePaths: Set<String> = ["accounts.json", "codex.json", "agy.json", "config.json"]
+    private static let statePaths: Set<String> = [
+        "accounts.json", "codex.json", "agy.json", "config.json",
+        "kernels/cca-chromium/current.json", "kernels/cca-chromium/version.json",
+    ]
     /// `cost/` 下面的：这台设备的统计（别的设备经各个 Team 的服务器同步来的、同步的状态见 `teamFile`）
     private static let costPaths: Set<String> = ["local.json", "session-usage.json"]
 

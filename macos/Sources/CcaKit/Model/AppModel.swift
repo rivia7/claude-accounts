@@ -1694,6 +1694,34 @@ final class AppModel {
         }
     }
 
+    /// 零知识加密上传浏览器资料到已激活的 Team 云端（`cca [codex|agy] browser push KEY`）
+    func browserPush(_ ref: AccountRef) {
+        guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }
+        browserWorking[ref] = Texts.browserPushing
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserPush(ref.tool, key: ref.key), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "云端同步浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已加密同步到云端")
+            await self.loadState()
+            self.browserWorking[ref] = nil
+        }
+    }
+
+    /// 从已激活的 Team 云端拉取恢复浏览器资料（`cca [codex|agy] browser pull KEY`）
+    func browserPull(_ ref: AccountRef) {
+        guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }
+        browserWorking[ref] = Texts.browserPulling
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserPull(ref.tool, key: ref.key), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "从云端恢复浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已从云端恢复浏览器资料")
+            await self.loadState()
+            self.browserWorking[ref] = nil
+        }
+    }
+
     /// 导出时保存面板先填的文件名：账号的名字（`/`、`:` 换成 `-`）后面接「 浏览器资料.ccab」
     nonisolated static func browserFileName(_ a: Account) -> String {
         a.displayName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + " 浏览器资料.ccab"

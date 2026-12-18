@@ -546,6 +546,7 @@ pub fn doc_problems(doc: &Dict) -> Vec<String> {
             Some(s) => out.extend(fill_problems(&s).into_iter().map(|p| format!("nodes：{p}"))),
         }
     }
+    out.extend(super::commercial::doc_browser_problems(doc));
     out
 }
 

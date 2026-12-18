@@ -9,12 +9,12 @@
    `~/.cca` 又长出来）；还有开着的远程会话（删了 `~/.cca` 就再也接不上）；要打包备份却没有 `tar`。
 2. 列出要做的事，输入命令的名字确认。
 3. 每个账号：把会话里新产生的共享内容并回 `~/.claude`、`~/.codex`、`~/.gemini`（`py link`、`py sync`），退出登录、删凭证；钥匙串里 cca 存的
-   key、邮箱助手的密码、远程会话配对的密钥、私有仓库的 GitHub 令牌（`py private-token forget`，release.md「私有版」）；退出各个 Team（`restore_teams`：服务器上移除这台设备；是管理员的，根密钥跟着 `~/.cca` 删掉、
+   key、浏览器安全主密钥（`cca-browser-safe-storage`）、邮箱助手的密码、远程会话配对的密钥、私有仓库的 GitHub 令牌（`py private-token forget`，release.md「私有版」）；退出各个 Team（`restore_teams`：服务器上移除这台设备；是管理员的，根密钥跟着 `~/.cca` 删掉、
    备份里也不带，第 2 步列出来时说了）；路由器（`router_uninstall`，失败时问要不要接着做本机的）；本机端口池、本机 UDP 的系统服务、内核、
    crontab 里开机起内核的那一行、上报和统计折合金额的后台进程、远程启动的后台进程（`remote_launcher_remove`：LaunchAgent / crontab 的那两行，launch.md；装着时确认清单里说一句，`remote_launcher_installed`）；`cca cost hook on` 加在共享的 `~/.claude/settings.json` 里的 hook（`py cost-hook off`：
    要拿 `~/.cca` 里的锁，所以在删 `~/.cca` 以前；去不掉（不是合法的 JSON 之类）时说一声、接着做，cca 删掉以后它什么也不做）。
 4. 打包备份 `~/cca-backup-日期.tar.gz`（600；哪些不进包见 `cmd_restore` 里 `tar` 那一句的注释）。没打成就留着 `~/.cca`、停下。
-   账号专属的 Chrome 的资料和它的本机备份（`browser-backups`）不进包：登录状态在里面，Cookie 只有这台 Mac 解得开；要留着的先
+   账号专属浏览器的资料、本机备份（`browser-backups`）以及几百 MB 的浏览器内核包（`kernels`）不进包：登录状态在里面，Cookie 只有这台 Mac 钥匙串的主密钥解得开；要留着的先
    `cca [codex|agy] browser export`（browser.md），装回来以后再导入。
    `--no-backup` 跳过这一步（也就不要 `tar`）。
 5. 删 `~/.local/bin` 里 cca 建的链接、cca App、`~/.cca`，然后是放在 `~/.cca` 以外的（下一节）。**删了 `~/.cca` 以后不能再调 `py`**：

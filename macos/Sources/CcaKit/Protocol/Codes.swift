@@ -334,6 +334,8 @@ struct ResultCode: KnownValues {
     static let teamMail = ResultCode(rawValue: "team_mail")
     /// 给 Team 的一个 ChatGPT、Antigravity 账号设好了、不再给登录密码（`cca team password <Team> <工具:邮箱> [off]`，cca 3.8.9 起，PROTOCOL 4.14）
     static let teamPassword = ResultCode(rawValue: "team_password")
+    static let teamActivated = ResultCode(rawValue: "team_activated")
+    static let teamBrowserProfile = ResultCode(rawValue: "team_browser_profile")
     /// 恢复默认别名（`cca [codex|agy] rename KEY --team`、`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.4、4.14）：改好了（本来就是时也是它）；
     /// 一个账号的带着新的键
     static let aliasReset = ResultCode(rawValue: "alias_reset")
@@ -363,12 +365,16 @@ struct ResultCode: KnownValues {
     static let browserRestore = ResultCode(rawValue: "browser_restore")
     static let browserExport = ResultCode(rawValue: "browser_export")
     static let browserImport = ResultCode(rawValue: "browser_import")
+    static let browserPush = ResultCode(rawValue: "browser_push")
+    static let browserPull = ResultCode(rawValue: "browser_pull")
+    static let browserKernel = ResultCode(rawValue: "browser_kernel")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .teamDropped, .costHook, .costLine,
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .teamActivated, .teamBrowserProfile,
+                                         .aliasReset, .teamDropped, .costHook, .costLine,
                                          .costReview, .fpThreshold, .sessionLimits, .relay, .edition, .exitTz, .swarmUpdated,
-                                         .browserBackup, .browserRestore, .browserExport, .browserImport]
+                                         .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel]
 }
 
 struct FailCode: KnownValues {
@@ -461,6 +467,10 @@ struct FailCode: KnownValues {
     static let browserMismatch = FailCode(rawValue: "browser_mismatch")
     static let browserNoAccount = FailCode(rawValue: "browser_no_account")
     static let browserChrome = FailCode(rawValue: "browser_chrome")
+    static let browserQuota = FailCode(rawValue: "browser_quota")
+    static let browserTeamKey = FailCode(rawValue: "browser_team_key")
+    static let browserNoCloud = FailCode(rawValue: "browser_no_cloud")
+    static let browserCloud = FailCode(rawValue: "browser_cloud")
     /// 代理中转的测速没测成（`cca relay speedtest`，PROTOCOL 2.5）：连接被转到别处（路由器在做透明代理、开着 TUN）、连不上 Cloudflare……；message 是原因，
     /// 优选 IP 照旧
     static let relaySpeed = FailCode(rawValue: "relay_speed")
@@ -472,7 +482,8 @@ struct FailCode: KnownValues {
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
                                        .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy,
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
-                                       .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome, .relaySpeed]
+                                       .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
+                                       .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .relaySpeed]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。
@@ -550,10 +561,12 @@ struct ConsentItem: KnownValues {
     static let swarmClean = ConsentItem(rawValue: "swarm_clean")
     /// `cca [codex|agy] browser restore`（cca 4.0.27 起）：用一份备份换掉账号浏览器现在的资料，现在的先自动备份一份（范围是账号目录名和备份的编号，默认同意）。
     static let browserRestore = ConsentItem(rawValue: "browser_restore")
+    /// `cca [codex|agy] browser pull`：用 Team 云端加密备份换掉账号浏览器现在的资料，现在的先自动备份一份（范围是账号目录名和云端版本，默认同意）。
+    static let browserPull = ConsentItem(rawValue: "browser_pull")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook,
-                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore]
+                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

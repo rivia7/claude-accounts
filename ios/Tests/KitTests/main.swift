@@ -767,12 +767,12 @@ do {
         return AccountStatus(json: j)
     }
     let full: [String: Any] = [
-        "id": "9f2c41d07ab35e68", "made": 1794041000, "dev": " mini\u{7} ", "used": true, "keep": 5,
+        "id": "9f2c41d07ab35e68", "chip": " Apple M4\u{7} ", "made": 1794041000, "dev": " mini\u{7} ", "used": true, "keep": 5,
         "from": ["dev": "mac-air", "made": 1793900000, "at": 1794000000],
         "backups": [["id": "20261216-121459", "at": 1794100499, "size": 1014784], ["id": "20261217-090000", "at": 1794171600, "size": 2048, "auto": "restore"],
                     ["id": "../x", "at": 1794200000, "size": 1], ["id": "20261216-121459-2", "size": 1]],
     ]
-    let want = AccountBrowser(id: "9f2c41d07ab35e68", createdEpoch: 1794041000, device: "mini",
+    let want = AccountBrowser(id: "9f2c41d07ab35e68", chip: "Apple M4", createdEpoch: 1794041000, device: "mini",
                               from: .init(device: "mac-air", madeEpoch: 1793900000, atEpoch: 1794000000), used: true, keep: 5,
                               backups: [.init(id: "20261217-090000", atEpoch: 1794171600, size: 2048, auto: "restore"),
                                         .init(id: "20261216-121459", atEpoch: 1794100499, size: 1014784)])

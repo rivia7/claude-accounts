@@ -39,7 +39,8 @@ fi
 [ -x "$TESTBIN" ] || { echo "测试用的小工具不在：$TESTBIN" >&2; exit 1; }
 [ -x "$SUITEBIN" ] || { echo "各份测试合成的那个程序（suite）不在：${SUITEBIN:-cargo 没说编在哪}" >&2; exit 1; }
 ln -sf "$TESTBIN" "$T/cca-test"
-"$TESTBIN" chrome-app "$T/fakechrome" "$T/cca-test" >/dev/null || exit 1   # 假的 Google Chrome（kit::chromefake）：run 带着 CCA_CHROME_APP 指向它，辅助程序导出、导入浏览器资料时起它，绝不起真的
+"$TESTBIN" chromium-app "$T/fakechrome" >/dev/null || exit 1   # 默认的假 CCA Chromium.app（kit::chromefake）：run 带着 CCA_CHROMIUM_APP 指向它，绝不起真的
+"$TESTBIN" chrome-app "$T/fakechrome" "$T/cca-test" >/dev/null || exit 1   # 备用的假 Google Chrome.app（用于旧资料首次切换迁移、Intel 回退核验）
 # unit 一节的那些（suite 的各个模块、辅助程序和 tests/ 自己的单元测试）和主流程互不相干，一样样等要好几分钟：这里就放到后台跑起来
 # （suite 的几个模块同时跑，跑完了接着 cargo test——一路里先后跑，免得编译的时候把掐着时间的用例拖慢），主流程照常往下走，
 # unit 一节（在最后）只等它跑完、一样一行结果。结果和输出放在沙箱旁边的 $T.unit（分节续跑恢复快照时不会被换掉，快照里也不带它；
@@ -101,7 +102,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROME_APP="$T/fakechrome/Google Chrome.app" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -111,7 +112,7 @@ sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 }
 pass=0; fail=0
@@ -3886,13 +3887,13 @@ out=$(sess '{"node.replace":[{"v":"'$pick'"}]}' -- cca router sync 2>&1); rc=$?
 ok "提问会话：节点不见了：选了哪个就换成哪个" 'tblok "t.get(\"图四(gui4@example.com)\") == \"US-B\""'
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"
 node_rn US-Z9 192.0.2.44 US-D 192.0.2.4; oc_restart; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
-# 账号浏览器的资料（cca browser，docs/dev/browser.md）：看、备份、恢复（要同意：终端里问，App 带着 CCA_GRANT 重跑）、导出和导入（口令：终端里
-# 问两遍，App 里是提问会话、一页问完）。辅助程序那一半（拷什么、清几份、Cookie 怎么带过去）在 tests/browser_data.rs（unit 一节）；导出、导入
-# 起的是假的 Chrome（run 带着 CCA_CHROME_APP，kit::chromefake），Cookie 用这个沙箱的「钥匙串」加密
-run CCA_TTY="$(ans)" cca web alice >/dev/null 2>&1   # 打开过一次：资料目录、偏好、记录都有了
+# 账号浏览器的资料与 CCA-Chromium 内核（cca browser，docs/dev/browser.md）：看、备份、恢复（要同意：终端里问，App 带着 CCA_GRANT 重跑）、导出和导入
+#（口令：终端里问两遍，App 里是提问会话、一页问完；CCA-Chromium 下走钥匙串主密钥纯离线 SQLite v11 重加密，零 CDP 进程）以及内核安装/热升级/回滚
+: > open.log; rm -f "$H/fake-chrome.log"
+run CCA_TTY="$(ans)" cca web alice >/dev/null 2>&1   # 打开过一次：资料目录、偏好、固定指纹记录与冷启动身份文件都有了
 bid_a=${AD##*/}; ACD=$(cd "$AD/chrome" && pwd -P); PW='correct horse battery'
 DD=$(ls -d "$H"/.cca/codex/accounts/dave-example-com-* | head -n 1)
-ok "经 cca 打开过账号的浏览器：定下资料的编号（browser.json：编号、哪台设备），新建的资料关掉 Chrome 自己的登录（不然几个账号会经同一个 Google 账号同步到一起）" '"$TESTBIN" check -f "r=$AD/browser.json" "len(r[\"id\"]) == 16 and r[\"from\"] is None and r[\"device\"]" && "$TESTBIN" check -f "p=$AD/chrome/Default/Preferences" "p[\"signin\"][\"allowed\"] is False and p[\"signin\"][\"allowed_on_next_startup\"] is False"'
+ok "经 cca 打开过账号的 CCA-Chromium：定下资料编号与固定 Apple Silicon 硬件指纹（browser.json），写出 0600 的 cca-identity.json（对齐账号出口公网 IP 与标题栏标识），一次性 .oscrypt-*.key 冷启动后即删，新建的资料关掉浏览器自己的登录同步" '"$TESTBIN" check -f "r=$AD/browser.json" "len(r[\"id\"]) == 16 and r[\"from\"] is None and r[\"device\"] and r[\"fingerprint\"][\"seed\"] != 0 and r[\"fingerprint\"][\"chip\"].startswith(\"Apple M\")" && [ "$(stat -f %Lp "$AD/chrome/cca-identity.json")" = 600 ] && "$TESTBIN" check -f "i=$AD/chrome/cca-identity.json" "i[\"enabled\"] is True and i[\"webrtc_public_ip\"] == \"203.0.113.1\" and \"alice\" in i[\"window_label\"]" && grep -F "[about:blank]" open.log | grep -qF -- "--cca-identity-file=$AD/chrome/cca-identity.json" && grep -F "[about:blank]" open.log | grep -qF "CCA_OS_CRYPT_PASSWORD_FILE=" && ! ls "$AD/chrome"/.oscrypt-*.key >/dev/null 2>&1 && "$TESTBIN" check -f "p=$AD/chrome/Default/Preferences" "p[\"signin\"][\"allowed\"] is False and p[\"signin\"][\"allowed_on_next_startup\"] is False"'
 run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"sessionKey","value":"sk-BROWSER-REGRESS-1","domain":".claude.example.com","path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}]'
 printf one > "$AD/chrome/Default/marker"
 out=$(run cca browser alice 2>&1); rc=$?
@@ -3918,7 +3919,7 @@ B2=$(ls "$AD/browser-backups" | grep -E '^[0-9]{8}-[0-9]{6}(-[0-9]+)?$' | grep -
 ok "同意以后（CCA_GRANT）：换回那一份，现在的先自动备份（恢复前自动备份，换错了还能换回来）；result 事件 browser_restore" '[ $rc -eq 0 ] && [ "$(cat "$AD/chrome/Default/marker")" = one ] && [ -n "$B2" ] && [ "$(cat "$AD/browser-backups/$B2/profile/Default/marker")" = two ] && "$TESTBIN" check -f "b=$AD/browser-backups/$B2/backup.json" "b[\"auto\"] == \"restore\"" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_restore\"" && printf "%s" "$out" | grep -qF "要换回去用 cca browser restore alice@example.com $B2"'
 out=$(run CCA_TTY="$(ans short short "$PW" "$PW-x" "$PW" "$PW")" cca browser export alice "$T/alice.ccab" 2>&1); rc=$?
 ok "cca browser export（终端里）：口令问两遍（太短、两次不一样都重问），Cookie 和书签、Local Storage 一起用口令加密成文件（只给自己读写、里面没有明文），说要像密码一样保管" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "口令至少 8 个字符：再来一次" && printf "%s" "$out" | grep -q "两次输入的不一样：再来一次" && printf "%s" "$out" | grep -qF "导出好了 alice@example.com 的浏览器资料：$T/alice.ccab（1 条 Cookie" && [ "$(head -c 4 "$T/alice.ccab")" = CCAB ] && [ "$(stat -f %Lp "$T/alice.ccab")" = 600 ] && ! grep -q sk-BROWSER-REGRESS-1 "$T/alice.ccab" && printf "%s" "$out" | grep -q "和密码一样保管"'
-ok "导出时起的 Chrome：无界面、经管道说 CDP（不开调试端口）、代理指向没人听的地址、用的是临时的资料目录（不是账号的），拿着的启动锁（fd 9）没交给它" 'tail -n 1 "$H/fake-chrome.log" | jok "\"--remote-debugging-pipe\" in d[\"argv\"] and \"--headless=new\" in d[\"argv\"] and \"--proxy-server=http://127.0.0.1:9\" in d[\"argv\"] and not any(a.startswith(\"--remote-debugging-port\") or \"mock-keychain\" in a for a in d[\"argv\"]) and d[\"fds\"] == [] and any(a.startswith(\"--user-data-dir=$AD/browser-backups/.work-\") for a in d[\"argv\"])"'
+ok "CCA-Chromium 纯离线导出：直接用钥匙串主密钥解密 SQLite v11 Cookie，不起任何无界面 CDP 浏览器进程；主密钥经 security -i 存入钥匙串，不进命令行" '[ ! -s "$H/fake-chrome.log" ] && [ "$(head -c 15 "$AD/chrome/Default/Cookies")" = "SQLite format 3" ] && [ -s "$T/keychain/cca-browser-safe-storage/master-key-v1" ] && ! grep -qF "$(cat "$T/keychain/cca-browser-safe-storage/master-key-v1")" security.log "$T/env.log"'
 out=$(run CCA_TTY="$(ans)" cca browser export alice "$T/alice.ccab" 2>&1); rc=$?
 ok "导出到已经有了的文件：不加 --force 不覆盖（输口令之前就说）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "已经有了：换个名字，或者加 --force 覆盖"'
 a='{"browser.export":[{"pw":"short","pw2":"short"},{"pw":"'"$PW"'","pw2":"'"$PW"'"}]}'
@@ -3930,7 +3931,7 @@ out=$(sess "$a" -- cca browser import alice "$T/alice2.ccab" 2>&1); rc=$?; cp "$
 ok "App 里导入（提问会话）：先问口令（不对的带着原因重问），再问要不要换掉（说是哪台设备上导出的、几条 Cookie）；口令不进事件文件；result 事件 browser_import" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.pass browser.pass browser.import" ] && evq "e.get(\"q\") == \"browser.pass\" and e.get(\"seq\") == 2 and \"口令不对\" in e[\"fields\"][0][\"error\"]" && grep -q "1 条 Cookie" "$T/ev.jsonl" && [ "$(lastres)" = browser_import ] && ! grep -qF "$PW" "$T/ev.jsonl"'
 jar=$(run "$T/cca-test" chrome-jar get "$AD/chrome" | "$TESTBIN" val -f d=- '",".join(c["name"] + "=" + c["value"] for c in d)')
 gj state > "$GF/state_browser.json"
-ok "导入以后：Cookie 换成导出的那一份（这台的 Chrome 读得出），没导出的（历史这些）不带过来；原来的先自动备份（导入前自动备份）；_gui state 里记着从哪台设备导入的" '[ "$jar" = sessionKey=sk-BROWSER-REGRESS-1 ] && [ ! -e "$AD/chrome/Default/marker" ] && jok "(lambda b: b[\"backups\"][0][\"auto\"] == \"import\" and b[\"from\"][\"device\"] and b[\"from\"][\"at_epoch\"] > 0 and len(b[\"id\"]) == 16 and b[\"used\"] and b[\"keep\"] == 5)(acct(0, \"alice@example.com\")[\"browser\"]) and acct(0, \"alice@example.com\")[\"can\"][\"browser\"]" < "$GF/state_browser.json"'
+ok "导入以后：Cookie 用这台的钥匙串主密钥纯离线重加密回 SQLite v11（这台的 CCA-Chromium 读得出，零 CDP 进程），没导出的（历史这些）不带过来；原来的先自动备份（导入前自动备份）；_gui state 里记着固定芯片档位与导入来源" '[ "$jar" = sessionKey=sk-BROWSER-REGRESS-1 ] && [ ! -s "$H/fake-chrome.log" ] && [ ! -e "$AD/chrome/Default/marker" ] && jok "(lambda b: b[\"backups\"][0][\"auto\"] == \"import\" and b[\"chip\"].startswith(\"Apple M\") and b[\"from\"][\"device\"] and b[\"from\"][\"at_epoch\"] > 0 and len(b[\"id\"]) == 16 and b[\"used\"] and b[\"keep\"] == 5)(acct(0, \"alice@example.com\")[\"browser\"]) and acct(0, \"alice@example.com\")[\"can\"][\"browser\"]" < "$GF/state_browser.json"'
 edit_table 'j["bob@example.com"] = "US-C"'   # 另一个 Claude 账号（这时候的账号表里只有 alice 和第三方 API 的 kimi）：用完就去掉，不同步路由器
 out=$(run CCA_TTY="$(ans "$PW")" cca browser import bob@example.com "$T/alice2.ccab" 2>&1); rc=$?
 edit_table 'j.pop("bob@example.com")'
@@ -3942,7 +3943,33 @@ mkdir -p "$DD/chrome/Default"; printf dave-one > "$DD/chrome/Default/Cookies"; :
 out=$(runev cca codex browser backup dave 2>&1); rc=$?
 ok "cca codex browser backup：ChatGPT 账号的一样（备份在 Codex 的账号目录里），result 事件带着 Codex 的账号" '[ $rc -eq 0 ] && ls "$DD/browser-backups" | grep -qE "^[0-9]{8}-[0-9]{6}" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_backup\" and e[\"tool\"] == \"codex\""'
 out=$(run cca help 2>&1)
-ok "cca help 有浏览器资料这几条" 'printf "%s" "$out" | grep -qF "cca browser backup [账号] | restore [账号] [编号]" && printf "%s" "$out" | grep -qF "cca browser export <账号> <文件> | import [账号] <文件>"'
+ok "cca help 有浏览器资料与内核管理这几条" 'printf "%s" "$out" | grep -qF "cca browser backup [账号] | restore [账号] [编号]" && printf "%s" "$out" | grep -qF "cca browser export <账号> <文件> | import [账号] <文件>" && printf "%s" "$out" | grep -qF "cca browser kernel"'
+# CCA-Chromium 内核管理（首次打开未装内核时交互询问一键安装、热升级保留上一版、原子回滚、自定义发布仓库）
+mk_cr_rel() {
+	local ver="$1" crv="$2" dir="$T/gh_chromium/v$1" dmg sz sha
+	rm -rf "$T/gh_chromium"; mkdir -p "$dir"
+	printf 'FAKE-CCA-CHROMIUM-DMG %s\n' "$crv" > "$dir/CCA-Chromium-${ver}-macos-arm64.dmg"
+	cp "$dir/CCA-Chromium-${ver}-macos-arm64.dmg" "$dir/CCA-Chromium-${ver}-macos-x86_64.dmg"
+	sz=$(wc -c < "$dir/CCA-Chromium-${ver}-macos-arm64.dmg" | tr -d ' ')
+	sha=$(shasum -a 256 "$dir/CCA-Chromium-${ver}-macos-arm64.dmg" | awk '{print $1}')
+	printf '{"version":"%s","chromium_version":"%s","sha256":"%s"}\n' "$ver" "$crv" "$sha" > "$dir/release-manifest.json"
+	printf '[{"tag_name":"v%s","draft":false,"prerelease":false,"assets":[{"name":"CCA-Chromium-%s-macos-arm64.dmg","size":%s,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v%s/CCA-Chromium-%s-macos-arm64.dmg"},{"name":"CCA-Chromium-%s-macos-x86_64.dmg","size":%s,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v%s/CCA-Chromium-%s-macos-x86_64.dmg"},{"name":"release-manifest.json","size":120,"browser_download_url":"https://github.com/rivia7/cca-chromium/releases/download/v%s/release-manifest.json"}]}]\n' \
+		"$ver" "$ver" "$sz" "$ver" "$ver" "$ver" "$sz" "$ver" "$ver" "$ver" > "$T/gh_chromium/releases.json"
+}
+rm -f "$T/app-open/$((900000000 + $$))"
+mk_cr_rel 159.0.8154.108-cca.1 159.0.8154.108
+out=$(sess '{"browser.kernel_install":[{"v":"y"}]}' -- /usr/bin/env CCA_BROWSER_ARCH=arm64 CCA_CHROMIUM_APP= CCA_CHROME_APP= CCA_SYSTEM_CHROME_APP= cca web alice 2>&1); rc=$?
+ok "首次打开浏览器未装 CCA-Chromium：提问会话问 browser.kernel_install，确认后校验 SHA-256 与签名一键装入 ~/.cca/kernels/cca-chromium 并继续打开" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.kernel_install" ] && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.1/CCA Chromium.app" ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.1\""'
+mk_cr_rel 159.0.8154.108-cca.2 159.0.8154.108
+out=$(runev cca browser kernel update 2>&1); rc=$?
+ok "cca browser kernel update：零停机热升级到新版本目录并切换 current.json（保留 previous_version 供回滚），发 result 事件 browser_kernel" '[ $rc -eq 0 ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.2\" and p[\"previous_version\"] == \"159.0.8154.108-cca.1\"" && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.1/CCA Chromium.app" ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_kernel\""'
+out=$(runev cca browser kernel rollback 2>&1); rc=$?
+st_k=$(run cca browser kernel status 2>&1)
+ok "cca browser kernel rollback & status：一键原子回滚到上一版，status 显示当前激活的内核版本与可回滚版本" '[ $rc -eq 0 ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.1\"" && printf "%s" "$st_k" | grep -qF "159.0.8154.108-cca.1"'
+run cca browser kernel repo example/custom-chromium >/dev/null 2>&1; repo1=$(run cca browser kernel repo 2>&1)
+run cca browser kernel repo --reset >/dev/null 2>&1; repo2=$(run cca browser kernel repo 2>&1)
+ok "cca browser kernel repo：可修改并重置自定义内核发布仓库" 'printf "%s" "$repo1" | grep -qF "example/custom-chromium" && printf "%s" "$repo2" | grep -qF "rivia7/cca-chromium"'
+rm -rf "$H/.cca/kernels" "$T/gh_chromium"
 lint_prompts() {   # 提问只能经基元：别的地方直接读 fd 3，图形界面就收不到这个问题；每个题号都要写进 PROTOCOL 的映射表
 	"$TESTBIN" lint prompts "$CCA" "$D/../macos/PROTOCOL.md"   # 能读 fd 3 的函数、题号的两种写法见 tests/tool/lint.rs
 }

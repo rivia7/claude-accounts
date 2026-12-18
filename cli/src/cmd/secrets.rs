@@ -560,7 +560,9 @@ pub fn cmd_secrets_forget(args: &[String]) -> R<()> {
             }
         }
     }
-    if t().kind == claude().kind && scope != "all" {
+    if scope == "all" {
+        let _ = super::browser::cookies::forget_master_key();
+    } else if t().kind == claude().kind {
         mail_forget_orphans()?; // 删了账号后，清掉它单独配的 Gmail 覆盖（mail.accounts）和没人再用的应用专用密码
     }
     Ok(())

@@ -564,6 +564,8 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     if let Some(k) = a.str("akey").filter(|_| a.dict("admins").is_some_and(|m| m.has(id))) {
         doc.set("admin", dict! { "key" => &*k });
     }
+    let granted_accts = doc.dict("accounts").unwrap_or_default();
+    super::commercial::inject_device_browser_fields(t, a, dev, &granted_accts, &doc);
     doc
 }
 
@@ -643,8 +645,9 @@ fn publish(t: &Team, a: &Dict, only: Option<&str>) -> R<Result<Published, String
         Err(why) => return Ok(Err(why)),
     };
     default_aliases(a, &t.name); // 以前加进来、还没有别名的账号（3.5.3-beta.5 以前的 Team）也编上，以前默认的 team-N 换成「Team 的名字-N」
-    let devs = a.dict("devices").unwrap_or_default();
     let (master, sign) = (a.at("master").py_str(), signer(t)?);
+    super::commercial::ensure_device_seats(t, a, &sign)?;
+    let devs = a.dict("devices").unwrap_or_default();
     let seq_of = |d: &Dict| d.get("seq").and_then(|s| s.as_int()).filter(|s| *s >= 0).unwrap_or(0);
     let mut out = Published::default();
     let mut again: Vec<String> = Vec::new(); // 第二轮：服务器说序号不够大的那些
@@ -754,6 +757,7 @@ fn forward(old: &Team, t: &Team, a: &Dict, pending: &List) -> R<String> {
         }
     }
     let (master, sign) = (a.at("master").py_str(), signer(t)?);
+    super::commercial::ensure_device_seats(t, a, &sign)?;
     let mut envs: Vec<(String, Dict)> = Vec::new();
     for (dev, d) in a.dict("devices").unwrap_or_default().items() {
         let Some(d) = d.as_dict().filter(|d| d.str("state").as_deref() == Some("joined")) else { continue };
@@ -1054,12 +1058,33 @@ fn admin_of(sel: &str) -> R<(Team, Dict, std::fs::File)> {
 /// 账号的：3.8.0 以前的 cca 当管理员去掉账号时不清它们，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），不然以后再加回这个
 /// 账号，它会不声不响地又信任那些中转、用回那个 Gmail、那个密码
 fn drop_stale(a: &Dict) {
-    let stale = |c: &Dict| ["account_forwarders", "account_gmail", "login_passwords"].iter().any(|k| c.has(k));
+    let stale = |c: &Dict| {
+        ["account_forwarders", "account_gmail", "login_passwords", "browser_profiles", "browser_key_epochs"]
+            .iter()
+            .any(|k| c.has(k))
+    };
     let Some(config) = a.dict("config").filter(stale) else { return };
     put_forwarders(&config, &FwdSet::of(&config));
     put_gmail(&config, &doc_acct_gmail(&config));
     put_passwords(&config, &doc_login_passwords(&config));
+    super::commercial::prune_stale_browser_config(&config);
     a.set("config", config);
+}
+
+pub(crate) fn open_admin_for_team(sel: &str) -> R<(Team, Dict, std::fs::File)> {
+    admin_of(sel)
+}
+
+pub(crate) fn save_and_publish_if_attached(t: &Team, a: &Dict) -> R<usize> {
+    let sign = signer(t)?;
+    super::commercial::ensure_device_seats(t, a, &sign)?;
+    admin_save(&t.id, a)?;
+    if !t.attached() {
+        return Ok(0);
+    }
+    let stored = settle(t, a, None)?;
+    let _ = sync_locked(t);
+    Ok(stored)
 }
 
 /// 先和服务器对一遍（顺带记下新加入的设备的公钥：服务器的记录没了时照它登记回去）再发布，返回存上了几台；没成是 fail
@@ -1734,6 +1759,14 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
         Ok(r) => r,
         Err(why) => return fail("server", &why),
     };
+    if a.dict("config").and_then(|c| c.dict("browser_service")).is_some()
+        && a.dict("devices").unwrap_or_default().items().into_iter().any(|(_, v)| {
+            v.as_dict()
+                .is_some_and(|d| d.str("state").as_deref() == Some("joined") && d.str("pub").is_some() && d.dict("seat").is_none())
+        })
+    {
+        let _ = publish(&t, &a, None)?;
+    }
     let (by_dev, problems) = (rows.dict("by_dev").unwrap_or_default(), rows.dict("problems").unwrap_or_default());
     let mut list: Vec<V> = Vec::new();
     for (dev, d) in a.dict("devices").unwrap_or_default().items() {
@@ -1778,7 +1811,8 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
             "accounts" => config.get("accounts").filter(|x| x.is_dict()).unwrap_or_else(|| V::Dict(Dict::new())),
             "aliases" => plan.flat, "tool_aliases" => plan.by_tool, "alias_lock" => alias_locked(&a), "nodes" => nodes,
             "mail_forwarders" => str_list(&fw.team), "account_forwarders" => own, "account_gmail" => gm,
-            "login_passwords" => pw_names(&config), "devices" => list,
+            "login_passwords" => pw_names(&config), "browser_plan" => super::commercial::team_plan_summary(&t),
+            "devices" => list,
         };
         out!("{}", json::dumps(&V::Dict(doc), json::Fmt::new().utf8().indent(2)));
         return Ok(());

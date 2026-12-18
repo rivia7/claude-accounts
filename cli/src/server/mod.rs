@@ -43,6 +43,7 @@
 
 pub mod acme;
 pub mod cli;
+pub mod commercial;
 pub mod disk;
 pub mod front;
 pub mod gateway;
@@ -283,6 +284,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-server", cli::cmd_team_server),
     Cmd::all("team-acme", acme::cmd_team_acme),
     Cmd::all("team-push", gateway::cmd_team_push),
+    Cmd::all("commercial-server", commercial::cmd_commercial_server),
 ];
 
 /// 是不是这里的子命令：是的话 main 直接运行它，不做辅助程序平常开头的那几步（认当前是哪种工具、读账号表里的模型名——
