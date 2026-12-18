@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.35", title: "节点在几个 Team 里都要经中转连时，先问用哪个 Team 的", points: [
+            .init(symbol: "person.3",
+                  text: "一个节点只能经一个 Team 的中转连。账号的节点在几个 Team 里都要经中转连时，在终端里启动账号、同步路由器前会先问一次优先用哪个 Team 的，选了就记下。要换的话，在「节点分流」页「代理中转」的第一行选，或者运行 cca relay prefer；iPhone、Android 经远程管理也能换，手机的 App 要更新。"),
+            .init(symbol: "arrow.triangle.branch",
+                  text: "以前给没用上的那个 Team 换中转，其实不起作用，也没有说清楚；现在会写明有几个节点还经别的 Team 的中转连。几台设备共用一个路由器时，后同步的设备也不再把先同步的中转改掉。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.34", title: "连不上的节点可以经 Team 定的中转连过去", points: [
             .init(symbol: "point.3.connected.trianglepath.dotted",
                   text: "Team 的管理员可以在 Team 配置里定代理中转：Team 的一个节点、Cloudflare 的节点加优选 IP，或者网络直连。账号的节点从这台 Mac 连不上时，在「节点分流」页最下面选一个中转，先连到中转、再连到节点，网站看到的出口还是账号自己的节点；换中转马上生效，开着的会话不断。"),

@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 53, date: "12 月 18 日", title: "选优先用哪个 Team 的中转", points: [
+            .init(symbol: "arrow.triangle.swap", text: "一个节点只能经一个 Team 的中转连。电脑上账号的节点在几个 Team 里都要经中转连时，「共享与同步」页的「代理中转」里写明哪几个节点现在经别的 Team 的中转连；电脑允许远程管理时，点「优先用这个 Team 的中转」就能换过来。"),
+            .init(symbol: "desktopcomputer", text: "这要电脑上的 cca 更新到 4.0.35：从这一版起，在电脑的终端里启动账号前会先问一次优先用哪个 Team 的；几台设备共用一个路由器时，也不再互相改掉对方的中转。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 52, date: "12 月 18 日", title: "在手机上换代理中转", points: [
             .init(symbol: "point.3.connected.trianglepath.dotted", text: "「共享与同步」页里每台电脑下面新加「代理中转」：电脑连不上账号的节点时，先连到 Team 定的中转再连过去。电脑允许远程管理时，可以在这里换中转、测延迟；走 Cloudflare 的还能请电脑测速、挑出优选 IP。"),
             .init(symbol: "desktopcomputer", text: "这要电脑上的 cca 更新到 4.0.34：从这一版起 Team 的管理员能定代理中转（Team 的节点、Cloudflare 加优选 IP、网络直连），Mac 上在「节点分流」页选。Team 的服务器不用更新。"),

@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.35",
+            title = "选优先用哪个 Team 的中转",
+            points = listOf(
+                CardPoint(Glyph.Swap, "一个节点只能经一个 Team 的中转连。电脑上账号的节点在几个 Team 里都要经中转连时，「共享与同步」页的「代理中转」里写明哪几个节点现在经别的 Team 的中转连；电脑允许远程管理时，点「优先用这个 Team 的中转」就能换过来。"),
+                CardPoint(Glyph.Computer, "这要电脑上的 cca 更新到 4.0.35：从这一版起，在电脑的终端里启动账号前会先问一次优先用哪个 Team 的；几台设备共用一个路由器时，也不再互相改掉对方的中转。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.0.34",
             title = "在手机上换代理中转",
             points = listOf(
