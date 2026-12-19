@@ -1,6 +1,6 @@
 # 并行评审（`cca reviewer`）
 
-2026-12-19 维护者要的：「评估能否为 claude code mod 添加并行 review 功能, session 的每一轮交互都会把历史会话同步给 codex 或者 agy 进行 review」，评估完当天定了做（还没发布，没在真账号上用过）。
+2026-12-19 维护者要的：「评估能否为 claude code mod 添加并行 review 功能, session 的每一轮交互都会把历史会话同步给 codex 或者 agy 进行 review」，评估完当天定了做（4.1.0-beta.4 起有；还没在真账号上用过）。
 
 cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定的 ChatGPT 或 Gemini 账号看一遍；它只许读，觉得有问题的马上显示在会话里，再随 Claude 的下一次请求带给它。和会话同时进行：不拦 Claude，不让用户等，不替用户开新的一轮，没评成也不影响会话。
 
