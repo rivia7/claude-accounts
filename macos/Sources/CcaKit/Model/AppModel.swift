@@ -1841,6 +1841,29 @@ final class AppModel {
         }
     }
 
+    /// 并行评审请哪个账号（state 的 `config.reviewer`；旧版 cca 没有：nil，设置里不给这一节）
+    var reviewer: ReviewerSetting? { state?.config?.reviewer }
+    /// 正在换成的（换完、读回 state 以后照 cca 的）
+    private(set) var reviewerPending: ReviewerChoice?
+    /// 现在选着的（正在换的是换成的那个）
+    var reviewerChoice: ReviewerChoice { reviewerPending ?? reviewer?.choice ?? .off }
+    /// 能选的：ChatGPT、Gemini 的账号，照总览里的先后（Claude Code 是被评审的）
+    var reviewerAccounts: [Account] { visibleTools.filter { $0 != .claude }.flatMap { accounts($0) } }
+
+    /// 换并行评审的账号、关掉（`cca reviewer 工具:账号|off`，PROTOCOL 2.2）：只改 config.json
+    func setReviewer(_ c: ReviewerChoice) {
+        guard phase == .ready, let client, reviewer != nil, reviewerPending == nil, c != reviewerChoice else { return }
+        reviewerPending = c
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.reviewer(c), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改并行评审失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.reviewerPending = nil
+        }
+    }
+
     // MARK: 代理中转（分流页的「代理中转」，PROTOCOL 2.5）
 
     /// 这一边（路由器 / 内置代理）各个 Team 的中转（state 的 `config.relay`）；没有 Team 定中转、旧版 cca 没有时是空的

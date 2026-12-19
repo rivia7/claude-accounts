@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 550;
+pub const KIT_CHECKS: u32 = 553;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -565,6 +565,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "global" => "x",
             "later" => obj! { "value" => 1, "default" => 1 }
         },
+        // 并行评审请哪个账号（status.rs 的 reviewer_of，取自 config.reviewer）：看得到的账号给编号（关着、看不到、不在了的在 KitTests 里直接写）
+        "reviewer" => obj! { "on" => true, "tool" => "codex", "id" => "0011223344556677" },
         // 代理中转（status.rs 的 relay_of）：认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，名字清理过，
         // 不走 Cloudflare 的没有优选 IP；用的那个不在里面时当网络直连；经别的 Team 的中转连的节点另列（一共几个不比名字少，经谁的不是字的当没说）
         "relay" => list![
@@ -1566,6 +1568,23 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!((r.code, r.out.trim()), (0, "done 已改好：单账号同时运行的会话最多 5 个"), "{}", r.err);
     assert!(said().contains("session-limits max 5 |grant= |"), "{}", said());
     gap();
+    // 并行评审请哪个账号：那台机器运行 cca reviewer 工具:账号目录名（按账号的编号找回），做完说 cca 说的那句（邮箱去掉）；Claude 账号是被评审的
+    let r = g.run(&["manage", &pid, "reviewer", &bob]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done 以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob）评审：每一轮的对话会发给 OpenAI，用这个账号的额度"),
+        "{}",
+        r.err
+    );
+    assert!(said().contains(&format!("reviewer codex:{} |grant= |", crate::sandbox::ident("bob@example.com"))), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "reviewer", &alice]);
+    assert_eq!((r.code, r.out.trim()), (1, "refused unsupported 这个账号做不了这一项"), "{}", r.err);
+    gap();
+    let r = g.run(&["manage", &pid, "reviewer", "off"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 并行评审关掉了：开着的会话也不再评审"), "{}", r.err);
+    assert!(said().contains("reviewer off |grant= |"), "{}", said());
+    gap();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);
@@ -2022,6 +2041,8 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     let sl = &st["session_limits"];
     assert_eq!((sl["max"][0].f64(), sl["max"][1].f64(), sl["max"][4].clone()), (10.0, 10.0, Value::Null), "{st}");
     assert_eq!((sl["burst"][1].f64(), sl["burst"][4].f64(), sl["global"][2].f64()), (4.0, 10.0, 999.0), "{st}");
+    // 并行评审请哪个账号（config.json 里没写：关着；手机写回的是 [状态, 工具, 账号的编号]）
+    assert_eq!(st["reviewer"], list!["off", Value::Null, Value::Null], "{st}");
     assert_eq!(acct["ss"], obj! {}, "没在用：没有哪个远程会话的金额 {acct}");
     assert_eq!(st["problems"], list![obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" }], "{st}");
     assert!(!head.compact().contains("可选节点"), "不给账号表校验的说明：{head}");

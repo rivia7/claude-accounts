@@ -898,6 +898,7 @@ final class AppModel {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
              .browserRestore(let a, _, _), .browserConfig(let a, _, _): id = a
+        case .reviewer(let a): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed,
              .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
         }

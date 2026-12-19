@@ -82,6 +82,16 @@ pub fn cmd_launch_args(args: &[String]) -> R<()> {
         at += 1;
     }
     let user = &args[at + 1..];
+    // 并行评审的那个进程（review.rs）：只许读的限制；加不上时 LAUNCH_NOTE 是原因，bash 不启动它
+    if super::review::is_reviewer() {
+        let (out, note) = match super::review::launch_args(t(), &args[0]) {
+            Ok(out) => (out, String::new()),
+            Err(why) => (Vec::new(), why),
+        };
+        sh_array("LAUNCH_ARGS", &out);
+        sh(&[("LAUNCH_NOTE", &note)]);
+        return Ok(());
+    }
     let (mut out, note) = match t().kind {
         Kind::Agy => super::agy::agy_launch_args(&args[0], user, inline),
         Kind::Codex => {
@@ -173,6 +183,8 @@ pub fn cmd_env(args: &[String]) -> R<()> {
         // 这次用普通屏幕（remote/manage.rs 的 inline_screen：远程启动的会话、cca remote inline on）：run_account 照它给 py launch-args
         // 加 --inline（Codex、agy）；Claude Code 的在下面的 ACC_ARGS 里
         ("ACC_INLINE", V::from(if super::remote::inline_screen() { "1" } else { "" })),
+        // 选了并行评审的账号（cca reviewer）：run_account 启动 Claude Code 的会话前调 review_prepare
+        ("CFG_REVIEWER", V::from(if super::review::picked(&c).is_some() { "1" } else { "" })),
     ]);
     sh_array("ACC_ARGS", &t().run_args(&key, &v));
     sh_array("ACC_FLAGS", &t().flags());
@@ -272,6 +284,8 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "accounts/*/claude/.credentials.json",
     "secrets/**",
     "swarm/**",
+    // 并行评审（review.rs）：收会话内容的 socket，给评审用的 Antigravity 数据目录（里面链着账号的登录）
+    "review/**",
     // agy 的登录和拷给 Antigravity App 的那一份；unified 的另是一份（tool.rs 的 `agy_token`）
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token",
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified",
@@ -825,11 +839,12 @@ fn menu_lines(rows: &[MenuRow], last: Option<&str>, width: usize) -> Vec<String>
 
 /// 记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里套餐那一句：Claude Code 记的套餐过时了才有（login_plan_note），
 /// 启动时本来就要起这个辅助程序，不为它再起一个。多账号协作的队员（MCP 服务起的，带着 CCA_SWARM_WORKER）不记：账号是领队点的，
-/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）
+/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）；并行评审的那个进程（CCA_REVIEWER）也不记
 pub fn cmd_set_last(args: &[String]) -> R<()> {
     arity("cmd_set_last", args, 1, 1)?;
     let key = &args[0];
-    if !crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty()) {
+    let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
+    if !worker && !super::review::is_reviewer() {
         let c = cfg_load()?;
         t().state(&c, true).set("last", key.as_str());
         cfg_save(&c)?;

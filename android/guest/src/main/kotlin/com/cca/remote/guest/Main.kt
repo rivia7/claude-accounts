@@ -22,6 +22,7 @@ import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
@@ -187,7 +188,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "inline" to s.inlineOn, "lan" to s.lanOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
-        "session_limits" to limitsJSON(s.sessionLimits), "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
+        "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
     )
 }
 
@@ -235,6 +236,16 @@ fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.de
 
 /** 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null） */
 fun limitsJSON(l: HostSessionLimits?): Any? = l?.items?.mapValues { (_, i) -> listOf(i.value, i.defaultValue, i.max, i.choices, i.window) }
+
+/** 那台电脑的并行评审请哪个账号：解开、清理以后的样子（[状态, 工具, 账号的编号]；旧版的宿主不给是 null） */
+fun reviewerJSON(r: HostReviewer?): Any? =
+    when (r) {
+        null -> null
+        is HostReviewer.Off -> listOf("off", null, null)
+        is HostReviewer.Account -> listOf("account", r.tool, r.id)
+        is HostReviewer.Hidden -> listOf("hidden", r.tool, null)
+        is HostReviewer.Gone -> listOf("gone", r.tool, null)
+    }
 
 /** 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun reviewJSON(r: HostCostReview?): Any? =
@@ -615,7 +626,7 @@ fun main(argv: Array<String>) {
  * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 |
  *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
- *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 |
+ *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off | team_rm 编号 [--granted] | team_keep 编号 |
  *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own [--granted] |
  *   relay router|local 代号|direct |
  *   relay_prefer router|local | relay_speed router|local 代号 | relay_ip router|local 代号 [IP…] | relay_test router|local
@@ -721,6 +732,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "fingerprint" -> rest.firstOrNull()?.let { ManageOp.Fingerprint(it) }
         "fp_threshold" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.FpThreshold(rest[0], it) } else null
         "session_limit" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.SessionLimit(rest[0], it) } else null
+        "reviewer" -> rest.firstOrNull()?.let { ManageOp.Reviewer(if (it == "off") null else it) }
         "browser_backup" -> rest.firstOrNull()?.let { ManageOp.BrowserBackup(it) }
         "browser_restore" -> if (rest.size >= 2) ManageOp.BrowserRestore(rest[0], rest[1], "--granted" in rest) else null
         "browser_config" -> if (rest.size >= 2 && rest[1] in listOf("team", "own")) ManageOp.BrowserConfig(rest[0], rest[1] == "team", "--granted" in rest) else null
@@ -732,7 +744,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore|browser_config|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|reviewer|browser_backup|browser_restore|browser_config|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

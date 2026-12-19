@@ -944,6 +944,14 @@ S
 # 回归按 $CCA_T/fake_fp 找进程），照 $CCA_T/fp_map 写会话记录、等 Ctrl+C
 cat > "$T/bin/claude" <<'S'
 #!/bin/bash
+# 并行评审（cca reviewer）：cca 启动前核对这一版加载得了它的 mod（辅助程序的 review-open，docs/dev/review.md）。那时的环境里只有 HOME、PATH 这几个
+# （没有 CCA_T）：记在旁边的 claude-validate.log；旁边有 claude_nomod 时像不支持 mod 的版本（认不出 mod 挂的钩子）
+if [ "$1 $2" = "plugin validate" ] && [ -f "$3/hooks/register.tsx" ]; then
+	t=${0%/bin/claude}
+	echo "VALIDATE $3 HOME=$HOME CCA_T=${CCA_T-unset} ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY-unset}" >> "$t/claude-validate.log"
+	[ -f "$t/claude_nomod" ] || echo "  ❯ ./register.tsx hooks: session.start, prompt.submit, session.compact, turn.complete, session.end, ui.render{component=AbovePrompt}"
+	exit 0
+fi
 LOG="$CCA_T/claude.log"
 echo "ARGS: $*" >> "$LOG"
 echo "ENV: CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR https_proxy=${https_proxy-unset} BROWSER=${BROWSER-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY-unset} ALL_PROXY=${ALL_PROXY-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed) CCA_PROXY=${CCA_PROXY-unset} CCA_REMOTE_HOSTED=${CCA_REMOTE_HOSTED-unset} ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL-unset} ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN-unset} ANTHROPIC_MODEL=${ANTHROPIC_MODEL-unset} CLAUDE_CODE_USE_BEDROCK=${CLAUDE_CODE_USE_BEDROCK-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} CLAUDECODE=${CLAUDECODE-unset} CLAUDE_CODE_USE_MANTLE=${CLAUDE_CODE_USE_MANTLE-unset} CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST-unset} CLAUDE_CODE_FORCE_SYNC_OUTPUT=${CLAUDE_CODE_FORCE_SYNC_OUTPUT-unset} CLAUDE_CODE_REMOTE_MEMORY_DIR=${CLAUDE_CODE_REMOTE_MEMORY_DIR-unset}" >> "$LOG"
@@ -966,6 +974,12 @@ if [ -f "$CCA_T/claude_swarm" ]; then
 fi
 case " $* " in *" --input-format stream-json "*) exec -a "$CCA_T/fake_usage" "$CCA_T/cca-test" fake-usage ;; esac
 case " $* " in *" --safe-mode "*" --session-id "*) exec -a "$CCA_T/fake_fp" "$CCA_T/cca-test" fp-claude "$CLAUDE_CONFIG_DIR" "$@" ;; esac
+# 带着并行评审的 mod 启动时（CCA_REVIEW_SOCK）记一行 REVIEW:；$CCA_T/review_post 在时像 mod 一样把它的每一行交给接收进程（cca-test review-mod，
+# 回的记进日志），都回来了会话才往下走
+if [ -n "${CCA_REVIEW_SOCK+x}" ]; then
+	echo "REVIEW: $CCA_REVIEW_SOCK CCA_REVIEWER=${CCA_REVIEWER-unset}" >> "$LOG"
+	[ ! -f "$CCA_T/review_post" ] || "$CCA_T/cca-test" review-mod "$CCA_REVIEW_SOCK" < "$CCA_T/review_post" >> "$LOG"
+fi
 P="$CLAUDE_CONFIG_DIR/.claude.json"
 if [ "$1" = auth ]; then
 	case "$2" in
@@ -1103,7 +1117,7 @@ S
 # plan_tier 取 $CCA_T/agy_plan_tier；$CCA_T/agy_states 一行画一次，可以带 conv=会话 id、usd=花费、reply（先往会话库里加一次回复）、ctx=、quota=、model=：
 # 见 tests/tool/fake/agy.rs 的 statusline），agy.log 里记 AGY-STATUSLINE-CMD 和
 # AGY-STATUSLINE rc=… out=…；画完以后 $CCA_T/hold_after 在时会话一直开着；退出码 3。--prompt-interactive=题目是模型检测（cca agy fingerprint）的
-# 一道题：交给 fp.rs（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）
+# 一道题：交给 fp.rs（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）。$CCA_T/agy_acp 在时 acp 真的说 ACP（并行评审的那一头，fake/reviewer.rs）
 cat > "$T/bin/agy" <<'S'
 #!/bin/bash
 LOG="$CCA_T/agy.log"
@@ -1124,7 +1138,8 @@ S
 # initialize；account/login/start 回登录网址，等 cca 在账号的浏览器里打开它（出现在 open.log 里）就当用户登录完了，写 auth.json
 # （假的 id_token，邮箱默认取 CCA_ACCOUNT 里的，一次性的 codex_login_as 模拟登错号；oauth_flow 在时照真的 codex 开本机回调）；
 # account/rateLimits/read 按登录的邮箱回 codex_usage/<邮箱>.json，account/rateLimitResetCredit/consume 用掉一次重置机会；thread/list 回
-# codex_threads.json 里的会话（每项的 by 是谁建的，像 0.168 以后那样能只要当前账号的），codex_threads_error 里的话当出错说明回。
+# codex_threads.json 里的会话（每项的 by 是谁建的，像 0.168 以后那样能只要当前账号的），codex_threads_error 里的话当出错说明回；
+# thread/start、turn/start、thread/archive 是并行评审的那一头（fake/reviewer.rs，记在 review.log）。
 # codex_rpc_off：不支持 app-server；codex_usage/unsupported、hang：不支持查用量、卡住；rpc_error：里面的话当出错说明回
 # 假的 ChatGPT App（Codex 桌面版），同样提供可核验的程序身份和文件。
 mkdir -p "$T/ChatGPT.app/Contents/Resources" "$T/ChatGPT.app/Contents/MacOS"

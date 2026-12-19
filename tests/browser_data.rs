@@ -799,8 +799,13 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
             && id_doc["seed"].i64() != 0
             && id_doc["timezone"].str() == "America/Los_Angeles"
             && id_doc["window_label"].str().contains("工作")
-            && id_doc["webrtc_mode"].str() == "disable_non_proxied_udp",
-        "{id_doc}"
+            && id_doc["webrtc_mode"].str() == "disable_non_proxied_udp"
+            && id_doc["anti_tamper_mode"].bool()
+            && !id_doc["canvas_noise"].bool()
+            && !id_doc["audio_noise"].bool()
+            && !id_doc["client_rects_noise"].bool()
+            && !id_doc["fonts_noise"].bool(),
+        "默认干净隔离配置不注入破坏标准 Web API 的噪声：{id_doc}"
     );
     let oscrypt_files: Vec<PathBuf> = std::fs::read_dir(&live)
         .unwrap()
@@ -844,6 +849,84 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
         id_doc_160.get("brand_version").and_then(Value::as_str).is_none_or(|bv| bv.starts_with("160.")),
         "follow_kernel 自动清掉跨大版本的旧 brand_version：{id_doc_160}"
     );
+
+    // 3. 旧版带噪声的 v1 记录自动升级为干净策略（保留 seed 与 chip）；「时区跟出口」关闭时不强制改写浏览器语言，开启时按出口国家对齐
+    let bob_acc = m.acc("claude", "bob@example.com");
+    fsx::write_mode(
+        bob_acc.join("health.json"),
+        json::dumps(&obj! { "ip" => "198.51.100.8", "country" => "JP" }, &Style::pretty()),
+        0o600,
+    );
+    let mut legacy_rec = fsx::read_json(&rec_path);
+    {
+        let fp = legacy_rec.as_obj_mut().unwrap().get_mut("fingerprint").unwrap().as_obj_mut().unwrap();
+        fp.remove("fp_v");
+        fp.insert("seed", 424_242_424);
+        fp.insert("chip", "Apple M3 Pro");
+        fp.insert("canvas_noise", true);
+        fp.insert("audio_noise", true);
+        fp.insert("client_rects_noise", true);
+        fp.insert("fonts_noise", true);
+        fp.insert("anti_tamper_mode", false);
+    }
+    fsx::write_mode(&rec_path, json::dumps(&legacy_rec, &Style::pretty()), 0o600);
+
+    // 关闭「时区跟出口」（wanted_tz 为空）：不输出非空 B_LANG / B_ACCEPT_LANG，cca-identity.json 不写 languages，且旧记录原地升为 fp_v=2
+    let r_tz_off = ran(m.sb.helper(["browser-profile", "prepare", &m.bob]).timeout(Duration::from_secs(60)));
+    assert_eq!(r_tz_off.code, 0, "{r_tz_off:?}");
+    assert!(
+        r_tz_off.out.contains("B_LANG=''") && r_tz_off.out.contains("B_ACCEPT_LANG=''"),
+        "关闭时区跟出口时不改写启动语言参数：{}",
+        r_tz_off.out
+    );
+    let upgraded_rec = fsx::read_json(&rec_path);
+    assert_eq!(
+        (
+            upgraded_rec["fingerprint"]["fp_v"].i64(),
+            upgraded_rec["fingerprint"]["seed"].i64(),
+            upgraded_rec["fingerprint"]["chip"].str(),
+            upgraded_rec["fingerprint"]["anti_tamper_mode"].bool(),
+            upgraded_rec["fingerprint"]["canvas_noise"].bool(),
+            upgraded_rec["fingerprint"]["audio_noise"].bool(),
+            upgraded_rec["fingerprint"]["client_rects_noise"].bool(),
+            upgraded_rec["fingerprint"]["fonts_noise"].bool(),
+        ),
+        (2, 424_242_424, "Apple M3 Pro", true, false, false, false, false),
+        "旧版 v1 噪声记录自动升级为干净配置并保留固定硬件身份：{upgraded_rec}"
+    );
+    let id_tz_off = fsx::read_json(&id_path);
+    assert!(
+        id_tz_off.get("languages").is_none()
+            && id_tz_off["webrtc_public_ip"].str() == "198.51.100.8"
+            && id_tz_off["anti_tamper_mode"].bool()
+            && !id_tz_off["canvas_noise"].bool()
+            && !id_tz_off["fonts_noise"].bool(),
+        "关闭时区跟出口时 cca-identity.json 不强制覆写 languages：{id_tz_off}"
+    );
+    for e in std::fs::read_dir(&live).unwrap() {
+        let p = e.unwrap().path();
+        if p.file_name().unwrap().to_string_lossy().starts_with(".oscrypt-") {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    // 开启「时区跟出口」（传入有效出口时区 Asia/Tokyo）：同步对齐出口时区与出口国家语言
+    let r_tz_on = ran(m.sb.helper(["browser-profile", "prepare", &m.bob, "Asia/Tokyo"]).timeout(Duration::from_secs(60)));
+    assert_eq!(r_tz_on.code, 0, "{r_tz_on:?}");
+    assert!(
+        r_tz_on.out.contains("B_LANG=ja-JP") && r_tz_on.out.contains("B_ACCEPT_LANG=ja-JP,ja,en-US,en"),
+        "开启时区跟出口时同步对齐出口国家语言：{}",
+        r_tz_on.out
+    );
+    let id_tz_on = fsx::read_json(&id_path);
+    assert_eq!(id_tz_on["timezone"].str(), "Asia/Tokyo");
+    assert_eq!(id_tz_on["languages"].as_list().unwrap()[0].str(), "ja-JP");
+    for e in std::fs::read_dir(&live).unwrap() {
+        let p = e.unwrap().path();
+        if p.file_name().unwrap().to_string_lossy().starts_with(".oscrypt-") {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 pub fn all_files_bytes(root: &Path) -> Vec<u8> {

@@ -78,6 +78,11 @@ func flowProtocolTests() async {
           ft.arguments == ["codex", "fingerprint", "threshold", "70"] && CcaCommand.fpThreshold(.claude, percent: 45).arguments == ["fingerprint", "threshold", "45"]
           && ft.gate == "fp-threshold" && ft.timeout <= 60 && !ft.runsToCompletion && !ft.isBackground && ft.tool == .codex && ft.key == nil
           && ResultCode.allKnown.contains(.fpThreshold))
+    let rv = CcaCommand.reviewer(.account(.agy, id: "erin-example-com-5e6f7a"))
+    check("命令：reviewer 工具:账号的 id、off（只改 config.json：闸门 reviewer、等得不久，和工具无关）；reviewer 是认得的结果码",
+          rv.arguments == ["reviewer", "agy:erin-example-com-5e6f7a"] && CcaCommand.reviewer(.off).arguments == ["reviewer", "off"]
+          && rv.gate == "reviewer" && rv.timeout <= 60 && !rv.runsToCompletion && !rv.isBackground && rv.tool == nil && rv.key == nil
+          && ResultCode.allKnown.contains(.reviewer))
     check("fp_data、fp_recent、fp_busy、fp_admin、fp_offline 是认得的失败原因",
           [FailCode.fpData, .fpRecent, .fpBusy, .fpAdmin, .fpOffline].allSatisfy(FailCode.allKnown.contains))
     let oldFp = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
@@ -125,6 +130,16 @@ func flowProtocolTests() async {
               && Texts.sessionLimitChoice(.max, 0, default: 10) == "不限" && Texts.sessionLimitChoice(.gap, 0, default: 3) == "不用隔"
               && Texts.sessionLimitChoice(.max, 10, default: 10) == "最多 10 个（默认）" && Texts.sessionLimitChoice(.gap, 5, default: 3) == "5 秒"
               && Texts.sessionLimitLabel(.burst, window: 10) == "所有官方账号 10 秒内启动的会话" && Texts.sessionLimitLabel(.max, window: nil) == "单账号同时运行的会话")
+        let picked = s.config?.reviewer, frankAccount = all.first { $0.key == "frank@example.com" }
+        check("config.reviewer：选着的账号按工具和 id 对上账号列表里的那个；选项写哪种账号、叫什么，没登录的注明",
+              picked?.choice == .account(.codex, id: "frank-example-com-2b3c4d") && frankAccount?.accountID == picked?.id && picked?.key == frankAccount?.key
+              && frankAccount.map(Texts.reviewerChoice) == "ChatGPT · frank@example.com"
+              && all.first { $0.key == "carol@example.com" }.map(Texts.reviewerChoice) == "Claude · carol@example.com（未登录）"
+              && Texts.reviewerGone(.agy) == "Gemini 的账号（已不在列表中）")
+        func reviewer(_ json: String) -> ReviewerSetting? { try? JSONDecoder().decode(ReviewerSetting.self, from: Data(json.utf8)) }
+        check("config.reviewer：关着时几项是 null；账号不在账号表里了时 key、name 是 null，照样认得出选的是哪一个",
+              reviewer(#"{"tool": null, "id": null, "key": null, "name": null}"#)?.choice == .off
+              && reviewer(#"{"tool": "agy", "id": "x-1", "key": null, "name": null}"#).map { $0.choice == .account(.agy, id: "x-1") && $0.key == nil } == true)
         check("最下面那一行：多久以前在哪台设备上（自动）检测的，2 小时内检测过的说几点以后可以再检测（cca 给的 next_epoch，App 不自己算）",
               bob.map { Texts.fingerprintFooter($0, now: 1794038400 + 180, calendar: utc) } == "3 分钟前在 mini 上检测，10:00 以后可以再检测"
               && erin?.fingerprint.map { Texts.fingerprintFooter($0, now: 1794042100, calendar: utc) } == "6 天前在 air 上自动检测"

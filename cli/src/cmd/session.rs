@@ -424,9 +424,18 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Option<BrowserLau
         save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec), Some(0o600), false)?;
     }
 
-    let eff_tz = if !wanted_tz.is_empty() && valid_tz(wanted_tz) { wanted_tz.to_string() } else { system_local_tz() };
+    let follow_exit_tz = !wanted_tz.is_empty() && valid_tz(wanted_tz);
+    let eff_tz = if follow_exit_tz { wanted_tz.to_string() } else { system_local_tz() };
     let license = team_access.and_then(|a| a.identity_license_dict());
-    let id = super::browser::identity::write_launch_identity(key, &root, &fp, &active.chromium_version, &eff_tz, license)?;
+    let id = super::browser::identity::write_launch_identity(
+        key,
+        &root,
+        &fp,
+        &active.chromium_version,
+        &eff_tz,
+        follow_exit_tz,
+        license,
+    )?;
     let oscrypt = super::browser::cookies::write_ephemeral_oscrypt_file(&adir(key))?;
 
     Ok(Some(BrowserLaunchVars {

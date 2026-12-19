@@ -623,6 +623,11 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.SessionLimit("smooth", 1)) == null && mp(ManageOp.SessionLimit("", 1)) == null,
         "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）",
     )
+    check(
+        mp(ManageOp.Reviewer(macc)) == """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677"}""" &&
+            mp(ManageOp.Reviewer(null)) == """{"v":1,"op":"reviewer","on":false}""" && mp(ManageOp.Reviewer("")) == null && mp(ManageOp.Reviewer("x")) == null,
+        "MANAGE：换并行评审的账号、关掉（编号不对的不发，不当成关掉）",
+    )
     relayChecks()
     swarmChecks()
     fingerprintChecks(macc)

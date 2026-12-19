@@ -783,6 +783,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             "fingerprint_threshold" => super::fingerprint::threshold::doc(&c),
             // 官方账号的会话限制：每一项现在的、默认的、能选的（session/limit.rs 的 KNOBS；cca session-limits）
             "session_limits" => super::session::limit::doc(&c),
+            // 并行评审请哪个账号（review.rs；cca reviewer）
+            "reviewer" => super::review::doc(&c),
             // 私有版的 GitHub 令牌（edition.rs：存着没有、掩码、GitHub 还认不认；不读钥匙串）
             "private_token" => super::edition::token_view(),
             "policy" => &policy,

@@ -1925,12 +1925,30 @@ struct Ctx<'a> {
     /// 这个 Team 的代理中转（relay_of）
     relay: Option<&'a List>,
     host: Option<&'a Dict>,
+    /// 并行评审请哪个账号（快照的 config.reviewer；旧版 cca 没有）：按配对改写成 reviewer_of
+    reviewer: Option<&'a Dict>,
     allow: &'a str,
     manage: bool,
     /// 这台电脑的会话用量（sessions_of；折合金额关着时是空的）
     sessions: &'a [Sess],
     /// 同上，按金额挑的那一份的底子（sessions_by_usd_of）
     by_usd: &'a [Sess],
+}
+
+/// 并行评审请哪个账号（快照的 config.reviewer，review.rs 的 doc）给手机的那一份：关着是 `{"on": false}`；开着是 `{"on": true, "tool": 工具, "id": 账号的编号}`。
+/// 这个配对看不到的账号（别的 Team 给的）不给编号，写 `"hidden": true`；账号不在账号表里了写 `"gone": true`
+fn reviewer_of(p: &[u8], accts: &[&Acct], r: &Dict) -> Dict {
+    let Some(tool) = r.str("tool") else { return dict! { "on" => false } };
+    let ident = r.str("id").unwrap_or_default();
+    let d = dict! { "on" => true, "tool" => far::clean(&tool, 16) };
+    if r.str("key").is_none() {
+        d.set("gone", true);
+    } else if let Some(a) = accts.iter().find(|a| *a.tool == *tool && *a.ident == *ident) {
+        d.set("id", a.tag(p));
+    } else {
+        d.set("hidden", true);
+    }
+    d
 }
 
 /// 给一个配对的那一份（PROTOCOL 见 docs/dev/remote.md「手机上的账号」）：走这台服务器的账号（`accts`）。`id`：按配对算的账号编号；
@@ -2048,6 +2066,9 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if let Some(h) = cx.host {
         d.update(h);
+    }
+    if let Some(r) = cx.reviewer {
+        d.set("reviewer", reviewer_of(p, accts, r));
     }
     if !cx.allow.is_empty() {
         d.set("allow", cx.allow);
@@ -2343,6 +2364,7 @@ fn publish(now: f64) -> R<()> {
         }
         let (update, android) = (update_of(now), android_of());
         let host = snap.as_ref().map(|s| host_of(s, sw, &extra, update.as_deref(), android.as_deref()));
+        let reviewer = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewer"));
         let mut hubs: Vec<HubKind> = Vec::new();
         for p in &phones {
             if !hubs.contains(&p.hub) {
@@ -2370,6 +2392,7 @@ fn publish(now: f64) -> R<()> {
                     team: team.as_ref(),
                     relay: relay.as_ref(),
                     host: host.as_ref(),
+                    reviewer: reviewer.as_ref(),
                     allow: peer.incoming.word(),
                     manage: peer.manages(),
                     sessions: &sessions,
@@ -2771,6 +2794,27 @@ mod tests {
         assert!(managed.get(1).unwrap().as_dict().unwrap().get("tz").is_none(), "切换不了的账号：不写");
     }
 
+    /// 并行评审请哪个账号：哪台手机都给，账号用按配对算的编号；这个配对看不到的账号只说有这回事
+    #[test]
+    fn reviewer_by_pairing() {
+        let a = acct(V::None, V::None);
+        let tool = dict! { "id" => "codex", "label" => "ChatGPT", "accounts" => List::from_vec(vec![V::Dict(a.clone())]) };
+        let accts = accounts(&dict! { "tools" => List::from_vec(vec![V::Dict(tool)]) }, NOW);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let id = a.str("id").unwrap().to_string();
+        let doc = |tool: Option<&str>, id: &str, key: Option<&str>| {
+            let r = dict! { "tool" => tool, "id" => id, "key" => key, "name" => key };
+            let got = doc_for(&P, &refs, &Ctx { reviewer: Some(&r), ..cx(None) }, full(1)).dict("reviewer").unwrap();
+            json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact())
+        };
+        assert_eq!(doc(None, "", None), r#"{"on":false}"#);
+        let tag = account_tag(&P, "codex", &id);
+        assert_eq!(doc(Some("codex"), &id, Some("x")), format!(r#"{{"on":true,"tool":"codex","id":"{tag}"}}"#));
+        assert_eq!(doc(Some("agy"), &id, Some("x")), r#"{"on":true,"tool":"agy","hidden":true}"#, "别的 Team 的账号");
+        assert_eq!(doc(Some("codex"), &id, None), r#"{"on":true,"tool":"codex","gone":true}"#, "账号表里没有了");
+        assert!(doc_for(&P, &refs, &cx(None), full(1)).get("reviewer").is_none(), "旧版 cca 没有这一项");
+    }
+
     #[test]
     fn browser_only_for_managing_phones_and_able_accounts() {
         // 账号浏览器的资料（快照里账号的 browser）：只给能远程管理的手机，只有能备份的账号（can.browser）才写；键短、没有路径，
@@ -2882,6 +2926,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            reviewer: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -3358,6 +3403,7 @@ mod tests {
             team: Some(&t),
             relay: None,
             host: None,
+            reviewer: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -3402,6 +3448,7 @@ mod tests {
             team: Some(&t),
             relay: None,
             host: None,
+            reviewer: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -3816,6 +3863,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            reviewer: None,
             allow: "",
             manage: false,
             sessions: &sess,
@@ -3900,6 +3948,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            reviewer: None,
             allow: "",
             manage: false,
             sessions: &recent,
@@ -3975,6 +4024,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            reviewer: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -4060,6 +4110,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            reviewer: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -4296,6 +4347,7 @@ mod tests {
             team: None,
             relay: None,
             host: Some(&h),
+            reviewer: None,
             allow: "view",
             manage: false,
             sessions: &[],

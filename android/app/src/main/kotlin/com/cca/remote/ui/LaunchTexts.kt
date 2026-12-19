@@ -123,6 +123,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.Fingerprint -> "检测模型"
         is ManageOp.FpThreshold -> "改模型检测的阈值"
         is ManageOp.SessionLimit -> "改会话限制"
+        is ManageOp.Reviewer -> if (op.account == null) "关闭并行评审" else "更换评审账号"
         is ManageOp.BrowserBackup -> "备份浏览器资料"
         is ManageOp.BrowserRestore -> "恢复浏览器资料"
         is ManageOp.BrowserConfig -> "换浏览器的配置"
@@ -189,6 +190,9 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
             host + (nonEmpty(text) ?: ("已改好：" + toolName(op.tool) + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说"))
         // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
         is ManageOp.SessionLimit -> host + (nonEmpty(text) ?: ("已改好：" + sessionLimitSaid(op.key, op.value, null)))
+        // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
+        is ManageOp.Reviewer ->
+            host + "：" + (nonEmpty(text) ?: (if (op.account == null) "并行评审已关闭" else "之后启动的 Claude Code 会话每做完一轮，请" + who + "评审"))
         // cca 说的那句（备份好了谁的、多大）；没说的照这里
         is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("备份好了" + who + "的浏览器资料"))
         // cca 说的那句（换成了哪一天的备份）；没说的照这里
@@ -224,6 +228,7 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
                 is ManageOp.Reset -> "这个账号不能重置额度（只有 ChatGPT 账号可以）"
                 is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
                 is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig -> "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
+                is ManageOp.Reviewer -> "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）"
                 else -> "这个账号不能" + what
             }
         "alias_no_team" ->
@@ -364,7 +369,7 @@ fun Texts.aliasTeamOption(t: AliasResetTeam): String = t.name + "（给了其中
 
 /** 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑 */
 val Texts.manageHint: String
-    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换代理中转（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换评审账号、换代理中转（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 
 // ---- 代理中转（账号的状态里的 relay；说法照 iPhone 的 Texts，iPhone 照 Mac App 的分流页）
 

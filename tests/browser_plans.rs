@@ -29,6 +29,8 @@ pub const MODULE: Module = Module {
 const BOB: &str = "bob@example.com";
 const CAROL: &str = "carol@example.com";
 const DAVE: &str = "dave@example.com";
+/// 旧版策略默认开着的几样（第 2 版起都关着）
+const NOISE: [&str; 4] = ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"];
 
 /// 一台真的授权网关。它签凭证的公钥给沙箱里的 cca 认（`CCA_COMMERCIAL_PUBKEY` 只在换过 HOME 的沙箱里认）
 struct Gateway {
@@ -189,6 +191,18 @@ fn peek(m: &Mac, email: &str) -> Vec<String> {
 
 fn record(m: &Mac, email: &str) -> Value {
     fsx::read_json(m.acc("claude", email).join("browser.json"))
+}
+
+/// 把这台的记录换成 4.1.0-beta.3 及以前的样子：没有策略的版本、带着默认噪声（打开浏览器时才就地升级）
+fn legacy(m: &Mac, email: &str) {
+    let mut rec = record(m, email);
+    let fp = rec.as_obj_mut().and_then(|r| r.get_mut("fingerprint")).and_then(Value::as_obj_mut).expect("有指纹");
+    fp.remove("fp_v");
+    for k in NOISE {
+        fp.insert(k, true);
+    }
+    fp.insert("anti_tamper_mode", false);
+    fsx::write_mode(m.acc("claude", email).join("browser.json"), json::dumps(&rec, &Style::pretty()), 0o600);
 }
 
 /// App 看到的这个 Claude 账号（只读地跑：什么文件都不动）
@@ -381,9 +395,10 @@ fn setup_walks_through_the_steps(t: &mut Ctx) {
 fn the_teams_config_follows_the_account(t: &mut Ctx) {
     let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") });
     let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
-    // 管理员的这台早就在用 alice 的浏览器了
+    // 管理员的这台早就在用 alice 的浏览器了，还是旧版策略的记录
     assert_eq!(prepare(&admin, ALICE).code, 0);
     fill(&admin.live(ALICE), "admin");
+    legacy(&admin, ALICE);
     let mine = record(&admin, ALICE)["fingerprint"].clone();
     let team = new_team(&admin, "示例组", &[ALICE, BOB]);
     let tid = team.0.as_str();
@@ -403,6 +418,14 @@ fn the_teams_config_follows_the_account(t: &mut Ctx) {
     for k in ["seed", "chip", "screen_width", "hardware_concurrency"] {
         assert_eq!(got["fingerprint"][k], mine[k], "两台 Mac 上是同一台电脑：{k}");
     }
+    assert!(mine["canvas_noise"].bool(), "{mine}");
+    for m in [&admin, &member] {
+        let fp = record(m, ALICE)["fingerprint"].clone();
+        let clean = fp["fp_v"].i64() == 2 && fp["anti_tamper_mode"].bool() && !NOISE.iter().any(|k| fp[*k].bool());
+        assert!(clean, "旧的默认噪声不跟着配置走：{fp}");
+    }
+    let again = prepare(&admin, ALICE);
+    assert!(again.code == 0 && !again.err.contains("已换上"), "管理员自己的还是那一台电脑，没什么要说的：{again:?}");
     // 「启用账号」列的（还没启用的那几个）只给管得了这个 Team 的设备
     assert!(brief(&admin, tid)["idle_profiles"].as_obj().is_some() && brief(&member, tid)["idle_profiles"].is_null());
     assert_eq!(peek(&member, ALICE)[0], "synced");

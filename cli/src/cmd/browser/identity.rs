@@ -1,10 +1,12 @@
 //! `CCA-Chromium` 指纹身份与目录引擎（对齐 `cca-browser` 的 `catalog.py`、`consistency.py`、`launcher.py`、`backup_transfer.py`）：
 //! - 按需读取内置的 `fingerprint_catalog.json`（M1~M6 Apple Silicon 硬件档位、macOS 15/26/27 系统版本池、主流 Chrome 四段版本权重池），
 //!   并无损合并 `~/.cca/kernels/cca-chromium/fingerprint_catalog.json` 热更新目录（不在启动路径上加载）。
-//! - 新建账号资料（或旧资料首次升级）时在 `browser.json` 固定 `fingerprint`（`seed` + Apple Silicon 硬件档位），改别名、换节点、
-//!   本机备份恢复和跨 Mac 导出导入都跟着这份资料走。
+//! - 新建账号资料（或旧资料首次升级）时在 `browser.json` 固定 `fingerprint`（`seed` + Apple Silicon 硬件档位；默认不注入破坏标准
+//!   Web API 确定性行为的 Canvas / Audio / DOMRect / 字体噪声，启用干净隔离的 `anti_tamper_mode`），改别名、换节点、本机备份恢复
+//!   和跨 Mac 导出导入都跟着这份资料走。
 //! - 每次冷启动 `CCA-Chromium` 前写 `<chrome>/cca-identity.json`（`0600`）：0ms C++ 单例读取，自动对齐账号出口的公网 IP（WebRTC）、
-//!   国家语言（`Accept-Language` / `navigator.languages`）、时区（`TZ` / `Intl`）、确定性城市级经纬度偏移与原生标题栏账号标识。
+//!   确定性城市级经纬度偏移与原生标题栏账号标识；仅在开启「时区跟出口」且拿到有效出口时区时才一并对齐时区与出口国家语言，关闭时不强行
+//!   改写浏览器语言。
 //! - 内核版本升级或回滚时（`<chrome>/cca-kernel-state.json`）只清理编译好的着色器与 V8 字节码缓存，100% 保留 Cookie、Local Storage、
 //!   IndexedDB 和书签，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
 
@@ -20,6 +22,9 @@ use crate::{dict, re};
 use std::cell::OnceCell;
 
 const BUILTIN_CATALOG_JSON: &str = include_str!("fingerprint_catalog.json");
+
+/// 默认指纹策略版本：`2` 起采用不破坏标准 Web API 行为的干净隔离配置（默认开启 `anti_tamper_mode`，关闭 Canvas / Audio / DOMRect / 字体噪声）
+pub const FINGERPRINT_POLICY_VERSION: i64 = 2;
 
 /// 内核升级/切换时清理的二进制编译缓存目录（保留所有登录态和站点存储）
 const KERNEL_UPGRADE_SCRUB_CACHE_DIRS: &[&str] =
@@ -224,6 +229,7 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
     let mb = chosen.get("menu_bar_height").and_then(|v| v.as_int()).unwrap_or_else(|| infer_mac_menu_bar(sw, sh));
 
     dict! {
+        "fp_v" => FINGERPRINT_POLICY_VERSION,
         "seed" => seed,
         "os" => "macos",
         "os_version" => "",
@@ -246,12 +252,12 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
             .as_ref(),
         "webgpu_vendor" => chosen.str("webgpu_vendor").unwrap_or_else(|| "apple".into()).as_ref(),
         "webgpu_architecture" => chosen.str("webgpu_architecture").unwrap_or_else(|| "metal-3".into()).as_ref(),
-        "canvas_noise" => true,
-        "audio_noise" => true,
-        "client_rects_noise" => true,
-        "fonts_noise" => true,
+        "canvas_noise" => false,
+        "audio_noise" => false,
+        "client_rects_noise" => false,
+        "fonts_noise" => false,
         "webgl_spoof" => true,
-        "anti_tamper_mode" => false,
+        "anti_tamper_mode" => true,
         "version_policy" => "follow_kernel",
     }
 }
@@ -279,9 +285,23 @@ pub fn apply_tier(fp: &Dict, tier: &Dict) {
     }
 }
 
-/// 校验导入或磁盘上已有的 `fingerprint` 字典：有效就保留（补齐缺省值），无效返回 None
+/// 旧版（`fp_v < 2`，没写的算 1）的默认噪声配置就地升级为干净隔离策略；种子、机型不动。配置的同步打包、比较以前也照它规整（config.rs）
+pub fn upgrade_policy(fp: &Dict) {
+    if fp.get("fp_v").and_then(|v| v.as_int()).unwrap_or(1) >= FINGERPRINT_POLICY_VERSION {
+        return;
+    }
+    fp.set("fp_v", FINGERPRINT_POLICY_VERSION);
+    for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
+        fp.set(k, false);
+    }
+    fp.set("anti_tamper_mode", true);
+}
+
+/// 校验导入或磁盘上已有的 `fingerprint` 字典：有效就保留（补齐缺省值，并将旧版 `fp_v < 2` 的默认噪声配置升级为干净隔离策略），无效返回 None
 pub fn valid_fingerprint(d: &Dict) -> Option<Dict> {
     let seed = d.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0)?;
+    let d = d.copy();
+    upgrade_policy(&d);
     let out = sample_apple_silicon_fingerprint();
     for (k, v) in d.items() {
         out.set(k, v);
@@ -515,13 +535,15 @@ fn account_exit_geo(key: &str) -> (String, String) {
     (ip, cc)
 }
 
-/// 组装并落盘 `<profile_dir>/cca-identity.json`（`0600`），返回冷启动参数
+/// 组装并落盘 `<profile_dir>/cca-identity.json`（`0600`），返回冷启动参数。
+/// `follow_exit_tz` 为真（即「时区跟出口」开启且拿到有效出口时区）且已知出口国家时才同步对齐浏览器语言；关闭时不强制改写浏览器语言。
 pub fn write_launch_identity(
     key: &str,
     profile_dir: &str,
     fp: &Dict,
     kernel_cr_ver: &str,
     resolved_tz: &str,
+    follow_exit_tz: bool,
     license: Option<Dict>,
 ) -> R<LaunchIdentity> {
     let seed_i = fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0).unwrap_or(123_456_789);
@@ -539,7 +561,7 @@ pub fn write_launch_identity(
         select_deterministic_browser_version(kernel_cr_ver, seed)
     };
 
-    let anti_tamper = fp.truthy("anti_tamper_mode");
+    let anti_tamper = fp.get("anti_tamper_mode").is_none_or(|v| v.truthy());
     let dev_mem = clamp_w3c_device_memory(fp.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8));
     let screen_w = fp.get("screen_width").and_then(|v| v.as_int()).unwrap_or(1512).max(900);
     let screen_h = fp.get("screen_height").and_then(|v| v.as_int()).unwrap_or(982).max(640);
@@ -551,9 +573,14 @@ pub fn write_launch_identity(
         if explicit_os_ver.is_empty() { select_deterministic_os_version(&os_plat, seed) } else { explicit_os_ver };
 
     let (exit_ip, exit_cc) = account_exit_geo(key);
-    let langs = languages_for_country(&exit_cc);
-    let primary_lang = langs.first().copied().unwrap_or("en-US").to_string();
-    let accept_lang = langs.join(",");
+    let (langs, primary_lang, accept_lang) = if follow_exit_tz && !exit_cc.is_empty() {
+        let l = languages_for_country(&exit_cc);
+        let p = l.first().copied().unwrap_or("en-US").to_string();
+        let a = l.join(",");
+        (Some(l), p, a)
+    } else {
+        (None, String::new(), String::new())
+    };
     let webgl_spoof = fp.get("webgl_spoof").is_none_or(|v| v.truthy());
 
     let label = format!("{} · {}", t().label, name_of(key));
@@ -569,18 +596,22 @@ pub fn write_launch_identity(
         "screen_height" => screen_h,
         "device_scale_factor" => dpr,
         "storage_quota_gb" => quota_gb,
-        "timezone" => resolved_tz,
-        "languages" => V::List(List::from_vec(langs.iter().map(|s| V::from(*s)).collect())),
         "webrtc_mode" => "disable_non_proxied_udp",
         "webrtc_public_ip" => exit_ip.as_str(),
-        "canvas_noise" => if anti_tamper { false } else { fp.get("canvas_noise").is_none_or(|v| v.truthy()) },
-        "audio_noise" => if anti_tamper { false } else { fp.get("audio_noise").is_none_or(|v| v.truthy()) },
-        "client_rects_noise" => if anti_tamper { false } else { fp.get("client_rects_noise").is_none_or(|v| v.truthy()) },
-        "fonts_noise" => fp.get("fonts_noise").is_none_or(|v| v.truthy()),
+        "canvas_noise" => if anti_tamper { false } else { fp.truthy("canvas_noise") },
+        "audio_noise" => if anti_tamper { false } else { fp.truthy("audio_noise") },
+        "client_rects_noise" => if anti_tamper { false } else { fp.truthy("client_rects_noise") },
+        "fonts_noise" => if anti_tamper { false } else { fp.truthy("fonts_noise") },
         "webgl_spoof" => webgl_spoof,
         "anti_tamper_mode" => anti_tamper,
         "window_label" => label.as_str(),
     };
+    if !resolved_tz.is_empty() {
+        identity.set("timezone", resolved_tz);
+    }
+    if let Some(l) = langs {
+        identity.set("languages", V::List(List::from_vec(l.iter().map(|s| V::from(*s)).collect())));
+    }
     if os_plat == "macos" {
         let mb = fp.get("menu_bar_height").and_then(|v| v.as_int()).unwrap_or_else(|| infer_mac_menu_bar(screen_w, screen_h));
         identity.set("avail_top", mb);
@@ -636,8 +667,33 @@ mod tests {
 
         let fp = sample_apple_silicon_fingerprint();
         assert_eq!(fp.str("os").as_deref(), Some("macos"));
+        assert_eq!(fp.get("fp_v").and_then(|v| v.as_int()), Some(FINGERPRINT_POLICY_VERSION));
         assert_eq!(fp.get("device_memory").and_then(|v| v.as_int()), Some(8), "严格遵守 W3C 8GB 上限");
+        assert!(fp.truthy("anti_tamper_mode"), "默认启用干净隔离的 anti_tamper_mode");
+        for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
+            assert_eq!(fp.get(k).and_then(|v| v.as_bool()), Some(false), "默认关闭破坏标准 Web API 行为的 {k}");
+        }
         assert!(chip_of(&dict! { "fingerprint" => fp.clone() }).unwrap_or_default().starts_with("Apple M"));
+
+        // 旧版（无 fp_v）带噪声的记录经 valid_fingerprint 自动升级为干净配置，同时保留固定的 seed 与硬件档位
+        let legacy_fp = dict! {
+            "seed" => 987_654_321,
+            "chip" => "Apple M3 Max",
+            "hardware_tier_id" => "apple-m3-max-mbp16",
+            "canvas_noise" => true,
+            "audio_noise" => true,
+            "client_rects_noise" => true,
+            "fonts_noise" => true,
+            "anti_tamper_mode" => false,
+        };
+        let upgraded = valid_fingerprint(&legacy_fp).expect("合法旧指纹");
+        assert_eq!(upgraded.get("seed").and_then(|v| v.as_int()), Some(987_654_321));
+        assert_eq!(upgraded.str("chip").as_deref(), Some("Apple M3 Max"));
+        assert_eq!(upgraded.get("fp_v").and_then(|v| v.as_int()), Some(FINGERPRINT_POLICY_VERSION));
+        assert_eq!(upgraded.get("anti_tamper_mode").and_then(|v| v.as_bool()), Some(true));
+        for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
+            assert_eq!(upgraded.get(k).and_then(|v| v.as_bool()), Some(false), "旧记录 {k} 自动关闭");
+        }
 
         let bv = select_deterministic_browser_version("159.0.8154.108", 123_456_789);
         assert!(bv.starts_with("159.0.8154."), "{bv}");

@@ -1,0 +1,239 @@
+//! 并行评审（docs/dev/review.md）请来的那一头，和 Claude Code 里的 mod：
+//! - `codex`、`acp`：假的 Codex 的 app-server、假的 agy acp 里评审用到的那几个请求（codex_server.rs、agy.rs 交过来）
+//! - fake-reviewer 程序 [工具] @账号 -- app-server|acp：顶替 cca 和工具两样（tests/review.rs 里 CCA_SELF 指着它）
+//! - review-mod socket：扮演 mod。stdin 一行一个：`next` 是等结果（GET /next，另开一条连接，等着的时候照样收下一行），别的原样 POST 给
+//!   /ev。每个请求回来了打印一行「next|ev 状态码 内容」（连不上、断了是「next|ev closed」）；stdin 完了等剩下的回来再退出
+//!
+//! 收到什么都记在 review.log 里（沙箱里在 $CCA_T，没有它在 $HOME），一行一个 JSON，`op` 是：start（参数、工作目录、环境）、open（开对话的
+//! 参数）、turn（给它看的）、permission（它问能不能写文件，cca 怎么答的）、archive、exit。怎么说照记录里用户最后那一句写的：SAY{意见}、
+//! FAIL{原因}（这一次没成）、ASK（先问能不能写文件，只有 agy）、HOLD（等同一个目录里的 review_hold 没了再说）、HANG（不回话）、QUIT（马上
+//! 退出）；都没有是 NO_FINDINGS。有 review_writable 时 Codex 的沙箱不是只读的，有 review_refuse 时像 cca 没让它启动（原因是里面的字）
+
+use super::*;
+use kit::list;
+use std::io::BufRead;
+use std::os::unix::net::UnixStream;
+
+fn dir() -> String {
+    env("CCA_T").unwrap_or_else(home_dir)
+}
+
+fn note(v: Value) -> R<()> {
+    append_text(&join(&[&dir(), "review.log"]), &format!("{}\n", dumps(&v)))
+}
+
+enum Say {
+    Text(String),
+    Fail(String),
+}
+
+/// 给它看的记录里，从用户最后说的那一句起
+fn last(text: &str) -> &str {
+    text.rsplit("【用户】").next().unwrap_or(text)
+}
+
+/// 照用户最后那一句里写的说；None 是不回话
+fn answer(text: &str) -> Option<Say> {
+    let last = last(text);
+    let arg = |k: &str| last.split_once(&format!("{k}{{")).and_then(|(_, r)| r.split_once('}')).map(|(v, _)| v.to_string());
+    if last.contains("QUIT") {
+        std::process::exit(9);
+    }
+    if last.contains("HANG") {
+        return None;
+    }
+    while last.contains("HOLD") && exists(&join(&[&dir(), "review_hold"])) {
+        sleep(0.05);
+    }
+    Some(match arg("FAIL") {
+        Some(why) => Say::Fail(why),
+        None => Say::Text(arg("SAY").unwrap_or_else(|| "NO_FINDINGS".into())),
+    })
+}
+
+fn params(m: &Value) -> Value {
+    m.get("params").cloned().unwrap_or_else(|| obj! {})
+}
+
+/// 请求里的第一段字（Codex 的 input、agy 的 prompt）
+fn words(p: &Value, k: &str) -> String {
+    p.get(k).and_then(|l| l.at(0)).and_then(|x| x.get("text")).and_then(|t| t.as_str()).unwrap_or("").to_string()
+}
+
+/// Codex 的 app-server 里评审用的请求；不是的话是 false
+pub fn codex(m: &Value) -> R<bool> {
+    let (rid, p) = (m.get("id").cloned().unwrap_or(Value::Null), params(m));
+    let reply = |v: Value| print_flush(&dumps(&obj! { "id" => rid.clone(), "result" => v }));
+    let tell = |method: &str, v: Value| print_flush(&dumps(&obj! { "method" => method, "params" => v }));
+    match m.get("method").and_then(|x| x.as_str()).unwrap_or("") {
+        "thread/start" => {
+            note(obj! { "op" => "open", "params" => p })?;
+            let kind = if exists(&join(&[&dir(), "review_writable"])) { "workspaceWrite" } else { "readOnly" };
+            reply(obj! { "thread" => obj! { "id" => uuid4() }, "sandbox" => obj! { "type" => kind } });
+        }
+        "turn/start" => {
+            let text = words(&p, "input");
+            note(obj! { "op" => "turn", "thread" => p.get("threadId").cloned().unwrap_or(Value::Null), "text" => text.as_str() })?;
+            let said = answer(&text);
+            reply(obj! { "turn" => obj! { "id" => "T1", "status" => "inProgress" } });
+            let over = |status: &str, error: Value| {
+                tell("turn/completed", obj! { "turn" => obj! { "id" => "T1", "status" => status, "error" => error } })
+            };
+            match said {
+                None => {}
+                Some(Say::Fail(why)) => over("failed", obj! { "message" => why }),
+                Some(Say::Text(s)) => {
+                    for text in ["我先看看。".to_string(), s] {
+                        tell("item/completed", obj! { "item" => obj! { "type" => "agentMessage", "text" => text } });
+                    }
+                    over("completed", Value::Null);
+                }
+            }
+        }
+        "thread/archive" => {
+            note(obj! { "op" => "archive", "thread" => p.get("threadId").cloned().unwrap_or(Value::Null) })?;
+            reply(obj! {});
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// agy acp：读到头为止
+pub fn acp() -> R<i32> {
+    let send = |v: Value| print_flush(&dumps(&v));
+    let mut lines = io::stdin().lock().lines();
+    while let Some(Ok(line)) = lines.next() {
+        let Ok(m) = json::parse(&line) else { continue };
+        let (rid, p) = (m.get("id").cloned().unwrap_or(Value::Null), params(&m));
+        let reply = |v: Value| send(obj! { "jsonrpc" => "2.0", "id" => rid.clone(), "result" => v });
+        let session = p.get("sessionId").cloned().unwrap_or(Value::Null);
+        let update = |v: Value| {
+            let p = obj! { "sessionId" => session.clone(), "update" => v };
+            send(obj! { "jsonrpc" => "2.0", "method" => "session/update", "params" => p });
+        };
+        let chunk = |text: &str| {
+            update(obj! { "sessionUpdate" => "agent_message_chunk", "content" => obj! { "type" => "text", "text" => text } });
+        };
+        match m.get("method").and_then(|x| x.as_str()).unwrap_or("") {
+            "initialize" => reply(obj! { "protocolVersion" => 1, "agentCapabilities" => obj! {} }),
+            "session/new" => {
+                note(obj! { "op" => "open", "params" => p })?;
+                reply(obj! { "sessionId" => uuid4() });
+            }
+            "session/prompt" => {
+                let text = words(&p, "prompt");
+                note(obj! { "op" => "turn", "thread" => session.clone(), "text" => text.as_str() })?;
+                if last(&text).contains("ASK") {
+                    let options = list![
+                        obj! { "optionId" => "yes", "name" => "Allow", "kind" => "allow_once" },
+                        obj! { "optionId" => "no", "name" => "Deny", "kind" => "reject_once" }
+                    ];
+                    let p =
+                        obj! { "sessionId" => session.clone(), "toolCall" => obj! { "title" => "Write" }, "options" => options };
+                    send(obj! { "jsonrpc" => "2.0", "id" => "ask-1", "method" => "session/request_permission", "params" => p });
+                    let Some(Ok(a)) = lines.next() else { break };
+                    let a = json::parse(&a).unwrap_or(Value::Null);
+                    note(obj! { "op" => "permission", "answer" => a.path(&["result", "outcome"]).clone() })?;
+                }
+                match answer(&text) {
+                    None => {}
+                    // 请求没成时 agy 这么说，照样算做完了
+                    Some(Say::Fail(why)) => {
+                        chunk(&format!("\n⚠ {why}\n"));
+                        reply(obj! { "stopReason" => "end_turn" });
+                    }
+                    Some(Say::Text(s)) => {
+                        chunk("我先看看。");
+                        update(obj! { "sessionUpdate" => "tool_call", "toolCallId" => "1", "title" => "Read" });
+                        let half = s.char_indices().nth(s.chars().count() / 2).map_or(0, |(i, _)| i);
+                        chunk(&s[..half]);
+                        chunk(&s[half..]);
+                        reply(obj! { "stopReason" => "end_turn" });
+                    }
+                }
+            }
+            _ if !rid.is_null() => {
+                let e = obj! { "code" => -32601, "message" => "Method not found" };
+                send(obj! { "jsonrpc" => "2.0", "id" => rid.clone(), "error" => e });
+            }
+            _ => {}
+        }
+    }
+    Ok(0)
+}
+
+pub fn run(a: &[String]) -> R<i32> {
+    let mut vars = json::Obj::new();
+    for (k, v) in std::env::vars() {
+        vars.insert(k, v);
+    }
+    let args: Vec<Value> = a.iter().skip(1).map(Value::from).collect();
+    note(obj! { "op" => "start", "pid" => std::process::id(), "args" => Value::List(args), "cwd" => getcwd()?, "env" => vars })?;
+    let refuse = join(&[&dir(), "review_refuse"]);
+    if exists(&refuse) {
+        let fail = obj! { "ev" => "fail", "message" => py::strip(&read_text(&refuse)?) };
+        append_text(&env_or("CCA_EVENTS", ""), &format!("{}\n", dumps(&fail)))?;
+        eprintln!("没让它启动");
+        return Ok(1);
+    }
+    if a.last().is_some_and(|x| x == "acp") {
+        acp()?;
+    } else {
+        for line in io::stdin().lock().lines() {
+            let Ok(m) = json::parse(&line?) else { continue };
+            let rid = m.get("id").cloned().unwrap_or(Value::Null);
+            if m.get("method").and_then(|x| x.as_str()) == Some("initialize") {
+                print_flush(&dumps(&obj! { "id" => rid, "result" => obj! { "userAgent" => "x" } }));
+            } else if !codex(&m)? && !rid.is_null() {
+                let e = obj! { "code" => -32601, "message" => "Method not found" };
+                print_flush(&dumps(&obj! { "id" => rid, "error" => e }));
+            }
+        }
+    }
+    note(obj! { "op" => "exit" })?;
+    Ok(0)
+}
+
+/// 一个请求一条连接：「状态码 内容」；连不上、断了是 closed
+fn ask(sock: &str, method: &str, path: &str, body: &str) -> String {
+    let go = || -> io::Result<String> {
+        let mut s = UnixStream::connect(sock)?;
+        let head = format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\ncontent-length: {}\r\n\r\n", body.len());
+        s.write_all(format!("{head}{body}").as_bytes())?;
+        let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+        loop {
+            if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&got[..at]).to_lowercase();
+                let n = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok());
+                let end = at + 4 + n.unwrap_or(0);
+                if got.len() >= end {
+                    return Ok(format!("{} {}", head.split(' ').nth(1).unwrap_or("?"), String::from_utf8_lossy(&got[at + 4..end])));
+                }
+            }
+            match s.read(&mut buf)? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                n => got.extend_from_slice(&buf[..n]),
+            }
+        }
+    };
+    go().unwrap_or_else(|_| "closed".into())
+}
+
+pub fn review_mod(a: &[String]) -> R<i32> {
+    let Some(sock) = a.first().cloned() else { return fail("用法：cca-test review-mod socket") };
+    let mut waits = Vec::new();
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        if line == "next" {
+            let sock = sock.clone();
+            waits.push(std::thread::spawn(move || print_flush(&format!("next {}", ask(&sock, "GET", "/next", "")))));
+        } else if !line.is_empty() {
+            print_flush(&format!("ev {}", ask(&sock, "POST", "/ev", &line)));
+        }
+    }
+    for w in waits {
+        let _ = w.join();
+    }
+    Ok(0)
+}

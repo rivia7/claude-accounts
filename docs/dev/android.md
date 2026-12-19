@@ -310,6 +310,10 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 电脑「⋯」里的「会话限制」（照 iPhone 4.0.22；`ManageOp.SessionLimit`，宿主给了 `session_limits` 才有）：点开是那几项（`HostSessionLimits.shown`，下面一行是现在的），
   再点开是能选的几档（`Item.options`，默认的注明，0 是不限），选了请电脑改（`cca session-limits 项 数`），cca 说的那一句照说（改好了、改回默认了、本来就是）；
   iPhone 是子菜单里每一项一个 Picker，这边同样在同一个菜单里换一层（`limitPage`）；演示的照 `DemoTweaks.limitsDoc` 给、照改
+- 电脑「⋯」里的「并行评审」（照 iPhone，新加的，review.md；`ManageOp.Reviewer`，宿主给了 `reviewer`、有账号可选或者开着才有：`MachineMenu.offersReviewer`）：点开是一句说明、「关闭」、
+  这台手机看得到的 ChatGPT 和 Gemini 账号（`MachineMenu.reviewerAccounts`，没登录的注明），现在请的看不到、不在列表中时照样写出来打着勾；选了请电脑换（`cca reviewer`），cca 说的那一句照说。
+  iPhone 是子菜单里一个 Picker，这边同样换一层（`reviewerPage`，截图 `machine-reviewer`）；演示的照 `DemoTweaks.reviewerDoc` 给、照改。2026-12-19 在测试机上：`box.sh test` 单元测试 218 个都过
+  （`LaunchManageTest` 多了 `reviewerChanges`）、拖动调整先后两台都过，`e2e` android_kit 21 个过（跳过的一个是 `term_page`）
 - 代理中转（照 iPhone，新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节（`ui/RelaySection.kt` 的 `RelaySection`，`Sharing.kt` 的 `MachineInTeam` 放它，
   这个 Team 里头一台有它的电脑上面说一句是做什么的；数据是 `:kit` 的 `HostRelay`），样子、说法照 iPhone 的 `RelaySection`：路由器、内置代理各一块，用哪个中转（能管理的电脑是
   `ChoiceMenu` 的选单，换的时候转圈，别的操作灰着）、「测延迟」（结果记在 `AppState.relayTested`，`AppModel.relayDelays` 按「；」拆成几行，换了中转、改了优选 IP 去掉）、
@@ -642,7 +646,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，会话用量展开一个、按金额排的，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
   照小组件的尺寸画的小组件（`--es screen widgets|widgets-more`：Claude 的小、中、大和 ChatGPT 的小；ChatGPT、Gemini 的中，没配对过的，最矮的；深色的一张；
   `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
-  远程启动、远程管理的 22 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），重置额度、一起恢复默认别名先问的、选 Team 的，
+  远程启动、远程管理的 23 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「并行评审」的一层、「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
   `--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），

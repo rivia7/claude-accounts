@@ -36,8 +36,9 @@ enum Kind {
 use Kind::{Flag, Geo, Int, Num, Text};
 
 /// 配置里有哪些项（`seed` 另外，一定要有）。Chrome 的小版本（`brand_version`）只在锁定版本时带（`version_policy` 是 locked）；
-/// `webgl_renderer` 的默认值照芯片拼
+/// `webgl_renderer` 的默认值照芯片拼；`fp_v` 是指纹策略的版本（identity.rs），各项的默认值就是第 2 版的
 const FIELDS: &[(&str, Kind)] = &[
+    ("fp_v", Int(2, 1, 1000)),
     ("os", Text("macos", 16)),
     ("os_version", Text("", 32)),
     ("brand", Text("Chrome", 32)),
@@ -55,12 +56,12 @@ const FIELDS: &[(&str, Kind)] = &[
     ("webgl_renderer", Text("", 200)),
     ("webgpu_vendor", Text("apple", 32)),
     ("webgpu_architecture", Text("metal-3", 32)),
-    ("canvas_noise", Flag(true)),
-    ("audio_noise", Flag(true)),
-    ("client_rects_noise", Flag(true)),
-    ("fonts_noise", Flag(true)),
+    ("canvas_noise", Flag(false)),
+    ("audio_noise", Flag(false)),
+    ("client_rects_noise", Flag(false)),
+    ("fonts_noise", Flag(false)),
     ("webgl_spoof", Flag(true)),
-    ("anti_tamper_mode", Flag(false)),
+    ("anti_tamper_mode", Flag(true)),
     ("version_policy", Text("follow_kernel", 32)),
     ("brand_version", Text("", 32)),
     ("latitude", Geo(90.0)),
@@ -104,9 +105,12 @@ fn seed_of(fp: &Dict) -> Option<i64> {
     fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0)
 }
 
-/// 打包：只留种子和跟默认值不一样的项（键的先后固定：同样的配置打出来一样）。没有种子的不算配置
+/// 打包：只留种子和跟默认值不一样的项（键的先后固定：同样的配置打出来一样）。没有种子的不算配置。旧版策略的先规整：打开浏览器时就地升级
+/// （ensure_record）以前、以后打出来是同一份，旧的默认噪声也不会发给别的设备
 pub fn pack(fp: &Dict) -> Option<Dict> {
     let seed = seed_of(fp)?;
+    let fp = fp.copy();
+    identity::upgrade_policy(&fp);
     let out = dict! { "seed" => seed };
     let chip = fp.str("chip").map(|s| s.trim().to_string()).unwrap_or_default();
     let locked = fp.str("version_policy").as_deref() == Some("locked");
@@ -144,6 +148,7 @@ pub fn unpack(packed: &Dict) -> Option<Dict> {
             }
         }
     }
+    identity::upgrade_policy(&out);
     Some(out)
 }
 
@@ -621,8 +626,8 @@ mod tests {
         let fp = sample_apple_silicon_fingerprint();
         for (k, v) in [
             ("os_version", V::from("26.1.0")),
-            ("canvas_noise", V::Bool(false)),
-            ("anti_tamper_mode", V::Bool(true)),
+            ("canvas_noise", V::Bool(true)),
+            ("anti_tamper_mode", V::Bool(false)),
             ("device_scale_factor", V::from(1.25)),
             ("webgl_renderer", V::from("ANGLE (Apple, ANGLE Metal Renderer: Apple M9, Unspecified Version)")),
             ("version_policy", V::from("locked")),
@@ -646,6 +651,7 @@ mod tests {
             ("chip", V::from("Apple\nM4")),
             ("latitude", V::from(123.0)),
             ("canvas_noise", V::Int(1)),
+            ("fp_v", V::Int(0)),
         ] {
             let bad = packed.copy();
             bad.set(k, v.clone());
@@ -692,6 +698,27 @@ mod tests {
         other.tid = "t2".into();
         take(&rec, &team(&fp, 1), false);
         assert_eq!(state_of(Some(&rec), true, Some(&other)), State::Differs);
+    }
+
+    #[test]
+    fn the_old_noise_policy_never_travels() {
+        // 4.1.0-beta.3 及以前的记录：没有 fp_v、带着默认噪声，打开浏览器时才就地升级
+        let old = sample_apple_silicon_fingerprint();
+        old.pop("fp_v");
+        for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
+            old.set(k, true);
+        }
+        old.set("anti_tamper_mode", false);
+        let cfg = team(&old, 1);
+        assert!(!cfg.fp.truthy("canvas_noise") && cfg.fp.truthy("anti_tamper_mode"), "旧的噪声不发给别的设备");
+        let rec = dict! { "fingerprint" => old.clone() };
+        assert_eq!(state_of(Some(&rec), true, Some(&cfg)), State::Synced, "还没升级的这台不说成不一样");
+        rec.set("fingerprint", valid_fingerprint(&old).expect("有种子"));
+        assert_eq!(state_of(Some(&rec), true, Some(&cfg)), State::Synced, "升级以后还是同一份");
+        assert!(old.truthy("canvas_noise"), "比较、打包不改记录");
+        // 以后的 cca 换了策略：照它写的收下，不按这一版的改
+        let newer = unpack(&dict! { "seed" => 7, "fp_v" => 3, "canvas_noise" => true }).expect("认得的项都合规矩");
+        assert_eq!((newer.get("fp_v").and_then(|v| v.as_int()), newer.truthy("canvas_noise")), (Some(3), true));
     }
 
     #[test]

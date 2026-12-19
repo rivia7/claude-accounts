@@ -4,7 +4,7 @@
 
 ## 定下来的
 - **默认内核、Cloudflare R2 统一预签名分发与架构回退（`browser/kernel.rs`）**：去掉 GitHub Releases 内核分发方案，统一经已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 **Cloudflare R2 5 分钟有效 AWS4-HMAC-SHA256 预签名 HTTPS 直链**拉取 `.dmg`（及可选热更新 `fingerprint_catalog.json`），校验 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。Apple Silicon（`arm64`）未安装时走「安装引导」（打开网页版这些顺带走到的先问 `q=browser.kernel_install`），绝不退回系统默认浏览器或本机 Chrome；Intel（`x86_64`）Mac 未安装 `CCA-Chromium` 时回退 `/Applications/Google Chrome.app`。
-- **按账号固定的 Apple Silicon 硬件指纹身份（`browser/identity.rs`）**：每个账号在 `browser.json` 里一次定下 `fingerprint`（`seed` + M1~M6 硬件档位 `chip` / `webgl_renderer` / CPU 核数 / 内存 / Retina 屏幕尺寸，备份恢复和跨 Mac `.ccab` 导出导入都跟着这份资料走）。每次冷启动在资料目录写出 `0600` 的 `cca-identity.json`（`--cca-identity-file=<profile>/cca-identity.json`），自动对齐该账号出口节点的公网 IP（`webrtc_public_ip`）、国家语言（`--lang` / `--accept-lang`）、时区（`TZ`）、确定性经纬度偏移以及原生标题栏账号标识 `window_label`。内核跨版本升级时自动清理编译好的着色器/V8 字节码缓存，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
+- **按账号固定的 Apple Silicon 硬件指纹身份与干净 Web API 隔离（`browser/identity.rs`）**：每个账号在 `browser.json` 里一次定下 `fingerprint`（`fp_v: 2`、`seed` + M1~M6 硬件档位 `chip` / `webgl_renderer` / CPU 核数 / 内存 / Retina 屏幕尺寸，默认启用 `anti_tamper_mode: true` 并关闭破坏标准 Web API 确定性行为的 `canvas_noise` / `audio_noise` / `client_rects_noise` / `fonts_noise`；旧 `v1` 默认噪声记录自动就地升级并保留 `seed` 与 `chip`，备份恢复和跨 Mac `.ccab` 导出导入都跟着这份资料走）。每次冷启动在资料目录写出 `0600` 的 `cca-identity.json`（`--cca-identity-file=<profile>/cca-identity.json`），自动对齐该账号出口节点的公网 IP（`webrtc_public_ip`）、确定性经纬度偏移以及原生标题栏账号标识 `window_label`；仅在开启「时区跟出口」且拿到有效出口时区时才一并对齐时区（`TZ`）与出口国家语言（`--lang` / `--accept-lang` 及 `cca-identity.json` 的 `languages`），关闭「时区跟出口」时不强制改写浏览器语言。内核跨版本升级时自动清理编译好的着色器/V8 字节码缓存，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
 - **钥匙串托管主密钥与纯离线 SQLite Cookie 重加密（`browser/cookies.rs`）**：钥匙串存一把 256-bit 浏览器安全主密钥（服务名 `cca-browser-safe-storage`，账户名 `master-key-v1`，`security -i` stdin 写入），派生 `OSCrypt` 口令并在冷启动前于 `<账号目录>/chrome/.oscrypt-<随机>.key`（`0600`、`CCA_DIR_PRIVATE` 保护，备份时自动跳过）写一次性密钥文件，经 `open --env CCA_OS_CRYPT_PASSWORD_FILE=...` 注入并在冷启动后立即删除（彻底消除 Ad-hoc 签名内核每周热升级的钥匙串授权弹窗）。`CCA-Chromium` 下跨 Mac 导出、导入全部通过延迟 `dlopen("/usr/lib/libsqlite3.dylib")` **纯离线解密与重加密 SQLite `Default/Cookies`（`v11` `pepper` / `v10` `saltysalt` + `SHA256(host_key)` 前缀）**，零 CDP 进程。
 - **旧版 Google Chrome 资料首次切换无损迁移（`migrate_legacy_chrome_cookies`）**：旧资料首次在 `CCA-Chromium` 下启动时，先原地把明文 / `"peanuts"` Cookie 升为当前主密钥 `v11`；若检测到由外部 Google Chrome 钥匙串加密的 Cookie 且本机装有 `Google Chrome.app`，自动先留一份 `auto: "migrate"` 备份，再经临时无界面 Chrome 管道读出明文并离线重加密写回 `Default/Cookies`。
 - 本机的备份不另套口令：是资料目录的一份克隆（APFS 上 `std::fs::copy` 是克隆）；恢复要同意（`browser_restore`，默认同意：现在的先自动备份），导出、导入要口令（手机上只做备份和恢复，不做导出导入）。
@@ -12,7 +12,7 @@
 ## 资料和记录
 - 资料目录：`~/.cca/[codex/|agy/]accounts/<账号>/chrome`（`py private-profile 账号 browser`，`--user-data-dir`）。记录：账号目录里的 `browser.json`
   （`id` 16 位十六进制随机编号、`created`、`device`、`from` 导入来源，以及按账号固定的 `fingerprint` 硬件指纹字典）。
-  第一次经 cca 打开这个账号的浏览器、第一次备份或导出时建（`ensure_record`；旧记录缺 `fingerprint` 时自动补齐）。
+  第一次经 cca 打开这个账号的浏览器、第一次备份或导出时建（`ensure_record`；旧记录缺 `fingerprint` 时自动补齐，旧版策略的就地升级）。
 - 新建的资料先写进去的偏好（`fresh_prefs`，只给还没有 `Preferences` 的）：`signin.allowed`、`signin.allowed_on_next_startup` 都是 false（关掉浏览器自己的账号同步），关掉内置密码保存与翻译提示、不显示欢迎页。
 - `_gui state` 的账号的 `browser`（含只读的 `chip` 芯片档位，如 `"Apple M4"`）、`can.browser`（PROTOCOL 2.2、4.4b，`browser.rs` 的 `state_view`）；手机的账号状态里同样带可选的 `chip`。
 
@@ -65,7 +65,8 @@
 所以按（Team、工具、账号）各定一份，拿到这个账号的每台 Mac 都用它。
 
 - **Team 里**：`config.browser_configs = {工具: {邮箱: {"rev", "at", "by", "fp"}}}`。`fp` 只写和默认值不一样的（`pack`，一份约 200 字节），带着定下来的 macOS 版本（照种子现算的话，各台的指纹目录更新有早有晚，
-  会不一样），不带 Chrome 的小版本（跟着各台装的内核走）。管理员的 cca 发布前给在名额里、还没有的各定一份（`ensure`）：这台 Mac 已经在用的就发它的（管理员自己的不变，别的跟着它），没用过的新抽一份；
+  会不一样），不带 Chrome 的小版本（跟着各台装的内核走）。省掉的项照 `FIELDS` 的默认值补（`fp_v` 第 2 版策略的，定了就不改）；旧版策略（没有 `fp_v`、带默认噪声）的先规整再打包、比较
+  （`identity.rs` 的 `upgrade_policy`，和打开时就地升级是同一条）：升级以前、以后算同一份，旧的噪声也不会发给别的设备。以后换策略：改 `FINGERPRINT_POLICY_VERSION`、`upgrade_policy`。管理员的 cca 发布前给在名额里、还没有的各定一份（`ensure`）：这台 Mac 已经在用的就发它的（管理员自己的不变，别的跟着它），没用过的新抽一份；
   存进 `admin.json` 以后不再变。以前激活的 Team：管理员的 App 看 Team 那一节时补发一次（`missing`）。
 - **发下去**：随每台设备的 `doc.json`（拿它的密钥加密，网关、同步服务器都看不到），只带这台拿到的、在名额里的账号的（`inject`）。一台设备的配置有上限（`DOC_PLAIN_MAX`），约 450 个账号就满：
   从后往前少带几份（`fit`），那几个账号在这台上用它自己的。移出名额的留着（再启用还是原来那一份），从 Team 去掉账号时一起去掉（`prune`）。4.1.0-beta.3 及以前的 cca 不认识这个键，照旧各用各的。

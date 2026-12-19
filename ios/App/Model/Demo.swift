@@ -137,6 +137,20 @@ final class DemoBackend: Backend {
             guard before != n else { return .done(text: "本来就是：" + Texts.sessionLimitSaid(k, n, window: nil)) }
             tweaks.sessionLimits[key] = n == d ? nil : n
             return .done(text: (n == d ? "已改回默认" : "已改好") + "：" + Texts.sessionLimitSaid(k, n, window: nil))
+        case .reviewer(let a):
+            // 和真的 cca 一样说一句（本来就是的只说「本来就是」）
+            let before = tweaks.reviewer[peer.pid]
+            guard let a else {
+                tweaks.reviewer[peer.pid] = nil
+                return .done(text: before == nil ? "本来就是：关着" : "并行评审关掉了：开着的会话也不再评审")
+            }
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
+            guard HostReviewer.tools.contains(x.tool) else { return .refused(code: "unsupported", text: "") }
+            let who = "\(Texts.toolName(x.tool))（\(x.name)）"
+            guard before != a else { return .done(text: "本来就是：" + who) }
+            tweaks.reviewer[peer.pid] = a
+            return .done(text: "以后启动的 Claude Code 会话每做完一轮，请 \(who)评审：每一轮的对话会发给 \(x.tool == "agy" ? "Google" : "OpenAI")，用这个账号的额度")
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
             tweaks.names[a] = t.isEmpty ? nil : t
@@ -549,6 +563,7 @@ enum DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
+            doc["reviewer"] = tweaks.reviewerDoc(pid, accounts: doc["accounts"] as? [[String: Any]] ?? [])
             doc["relay"] = tweaks.relayDoc(pid, now: now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
@@ -1061,6 +1076,8 @@ struct DemoTweaks {
     var fpThreshold: [String: Int] = [:]
     /// 会话限制（电脑|项 → 数；没改过的是 cca 默认的）
     var sessionLimits: [String: Int] = [:]
+    /// 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的）
+    var reviewer: [String: String] = [:]
     /// 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的）
     var route: [String: [String: [String]]] = [:]
     /// 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份
@@ -1110,6 +1127,12 @@ struct DemoTweaks {
     func thresholdDoc(_ pid: String) -> [String: Any] {
         ["default": 60, "min": 1, "max": 99, "choices": Array(stride(from: 30, through: 95, by: 5)),
          "tools": Dictionary(uniqueKeysWithValues: AccountShelf.knownTools.map { ($0, fpThreshold[pid + "|" + $0] ?? 60) })]
+    }
+
+    /// 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of）
+    func reviewerDoc(_ pid: String, accounts: [[String: Any]]) -> [String: Any] {
+        guard let id = reviewer[pid], let a = accounts.first(where: { $0["id"] as? String == id }), let tool = a["tool"] as? String else { return ["on": false] }
+        return ["on": true, "tool": tool, "id": id]
     }
 
     /// 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样）

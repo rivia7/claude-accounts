@@ -930,6 +930,14 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(ok(&got) && got["text"].str() == "本来就是：单账号同时运行的会话最多 5 个", "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "gap", "x" => 61 })).0, "bad");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "smooth", "x" => 1 })).0, "bad");
+    // 并行评审请哪个账号（cca reviewer 工具:账号目录名|off）：按账号的编号找回是哪个工具的哪个账号，做完把 cca 说的那句交给手机（邮箱去掉）；
+    // Claude 账号是被评审的：不能当评审；没说请谁的不收
+    let got = ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => bob.as_str() });
+    assert!(ok(&got) && got["text"].str().starts_with("以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob）评审"), "{got}");
+    let got = ask(obj! { "v" => 1, "op" => "reviewer", "on" => false });
+    assert!(ok(&got) && got["text"].str() == "并行评审关掉了：开着的会话也不再评审", "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => alice.as_str() })).0, "unsupported");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reviewer", "on" => true })).0, "bad");
     // 代理中转（cca relay）：手机说哪一边、哪个中转（账号的状态里它的代号：Team 的编号和名字的摘要的前 6 位），启动器照这个配对的 Team 的配置
     // 找回名字；换好了、测出来的延迟回 cca 说的那句，要重载路由器的只记下、说在电脑上同步，没测成的照 cca 说的原因（地址去掉）；没有这个代号的
     // 是 relay_gone（写错的、不走 Cloudflare 的测速：ops.rs 的单元测试）
@@ -974,9 +982,13 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         "codex fingerprint bob@example.com --json |",
         "codex fingerprint threshold 70 |",
         "session-limits max 5 |",
+        "reviewer off |",
     ] {
         assert!(log.contains(want), "{want}：{log}");
     }
+    let bobs_dir = kit::sandbox::ident("bob@example.com");
+    assert!(log.contains(&format!("\nreviewer codex:{bobs_dir} |grant= |")), "{log}");
+    assert!(!log.contains("reviewer claude:"), "{log}");
     for want in [
         "rename alice(alice@example.com) 主力 |",
         "rename alice(alice@example.com) - |",

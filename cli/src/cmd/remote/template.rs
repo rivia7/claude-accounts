@@ -431,7 +431,7 @@ fn has_words(args: &[String], values: &[&str]) -> bool {
 }
 
 /// 这次是不是 Claude Code 交互的会话：没有 -p / --print、--version、--help，头一个不是选项的参数不是子命令（`--` 后面的都是开场白）
-fn claude_interactive(args: &[String]) -> bool {
+pub(crate) fn claude_interactive(args: &[String]) -> bool {
     let mut i = 0;
     while let Some(a) = args.get(i) {
         match a.as_str() {

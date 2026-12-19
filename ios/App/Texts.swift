@@ -693,6 +693,7 @@ enum Texts {
         case .fingerprint: return "检测模型"
         case .fpThreshold: return "改模型检测的阈值"
         case .sessionLimit: return "改会话限制"
+        case .reviewer(let a): return a == nil ? "关闭并行评审" : "更换评审账号"
         case .browserBackup: return "备份浏览器资料"
         case .browserRestore: return "恢复浏览器资料"
         case .browserConfig: return "换浏览器的配置"
@@ -757,6 +758,9 @@ enum Texts {
         case .sessionLimit(let key, let n):
             // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
             return "「\(machine)」" + (nonEmpty(text) ?? "已改好：" + sessionLimitSaid(key, n, window: nil))
+        case .reviewer(let a):
+            // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? (a == nil ? "并行评审已关闭" : "之后启动的 Claude Code 会话每做完一轮，请\(who)评审"))
         case .browserBackup:
             // cca 说的那句（备份好了谁的、多大）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "备份好了\(who)的浏览器资料")
@@ -802,6 +806,7 @@ enum Texts {
             if case .browserBackup = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserRestore = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserConfig = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
+            if case .reviewer = op { return "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）" }
             return "这个账号不能\(what)"
         case "alias_no_team":
             if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }
@@ -1116,6 +1121,31 @@ enum Texts {
         return m.value == 0 ? "单账号同时运行的会话不限个数" : "单账号同时最多 \(m.value) 个会话"
     }
 
+    // MARK: 并行评审（宿主的 reviewer，远程管理的菜单里换；Mac App 设置里的「并行评审」）
+
+    /// 一个选项：哪种账号、叫什么；没登录的注明（选了也评不了）（Mac 的 Texts.reviewerChoice）
+    static func reviewerChoice(_ a: AccountStatus) -> String {
+        "\(toolName(a.tool)) · \(a.name)" + (a.login == "logged_out" ? "（未登录）" : "")
+    }
+
+    /// 选着的账号不在这台手机看得到的账号里：别的 Team 的、删掉了的（Mac 的 Texts.reviewerGone）；别的是 nil
+    static func reviewerOther(_ r: HostReviewer) -> String? {
+        switch r {
+        case .hidden(let t): return "\(toolName(t)) 的账号（这台手机看不到）"
+        case .gone(let t): return "\(toolName(t)) 的账号（已不在列表中）"
+        case .off, .account: return nil
+        }
+    }
+
+    /// 菜单里「并行评审」下面那一行：现在请的是谁
+    static func reviewerNow(_ r: HostReviewer, accounts: [AccountStatus]) -> String {
+        guard let id = r.accountID else { return reviewerOther(r) ?? "关闭" }
+        return accounts.first { $0.id == id }.map(reviewerChoice) ?? "已打开"
+    }
+
+    /// 选之前先说清楚的那一句
+    static let reviewerNote = "Claude Code 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"
+
     /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）
     static let aliasTeamsTitle = "优先用哪个 Team 给的别名？"
 
@@ -1129,7 +1159,7 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换代理中转（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制、换评审账号、换代理中转（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 
     // MARK: 代理中转（账号的状态里的 relay；说法照 Mac App 的节点分流页，Mac 的「从这里」在这里是那台电脑）
 

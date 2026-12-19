@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
@@ -134,7 +135,7 @@ fun ManageAction(
  * 那台电脑的 cca 不给这两个开关的没有）、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
  * Codex 自动审查的等效模型（同上，点开换成能选的那几个）、模型检测的阈值（设置里「模型检测」那几项：点开是这台手机看得到账号的那几种工具，
  * 再点开是能选的百分比；iPhone 是子菜单里每种工具一个 Picker）、会话限制（设置里「会话限制」那几项：点开是每一项，再点开是能选的几档；
- * iPhone 是子菜单里每一项一个 Picker）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+ * iPhone 是子菜单里每一项一个 Picker）、并行评审请哪个账号（设置里「并行评审」那一项，点开是这台手机看得到的 ChatGPT、Gemini 账号）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
  */
 @Composable
 fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: String? = null) {
@@ -149,12 +150,15 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
     var fpPage by remember { mutableStateOf<String?>(null) }
     // 点了「会话限制」：null 没点，"" 是那几项，项的名字是这一项能选的几档（iPhone 的子菜单、子菜单里的 Picker）
     var limitPage by remember { mutableStateOf<String?>(null) }
+    // 点了「并行评审」：菜单换成能请的那几个账号（iPhone 的子菜单）
+    var reviewerPage by remember { mutableStateOf(false) }
     Box {
         IconButton(
             onClick = {
                 reviewing = false
                 fpPage = null
                 limitPage = null
+                reviewerPage = false
                 open = true
             },
             modifier = Modifier.size(40.dp).semantics {
@@ -176,6 +180,8 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
             val lim = st?.sessionLimits
             val limAt = limitPage
             val limItem = if (limAt != null && lim != null) lim.items[limAt] else null
+            val rv = st?.reviewer
+            val rvAccounts = MachineMenu.reviewerAccounts(st)
             if (limAt != null && lim != null && limAt.isEmpty()) {
                 MenuRow("会话限制", Glyph.Back) { limitPage = null }
                 for (k in lim.shown) {
@@ -222,6 +228,36 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                         enabled = ok,
                         leadingIcon = { Box(Modifier.size(18.dp)) { if (on) GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) } },
                         modifier = Modifier.semantics { selected = on },
+                    )
+                }
+            } else if (reviewerPage && rv != null) {
+                MenuRow("并行评审", Glyph.Back) { reviewerPage = false }
+                DropdownMenuItem(
+                    text = { Text(Texts.reviewerNote, style = Type.footnote, color = palette.secondary) },
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier.widthIn(max = 280.dp),
+                )
+                val other = Texts.reviewerOther(rv)
+                val now = rv.accountID
+                for (a in listOf<AccountStatus?>(null) + rvAccounts) {
+                    val on = other == null && a?.id == now
+                    DropdownMenuItem(
+                        text = { Text(a?.let { Texts.reviewerChoice(it) } ?: "关闭", style = Type.callout) },
+                        onClick = { if (on) open = false else act(ManageOp.Reviewer(a?.id)) },
+                        enabled = ok,
+                        leadingIcon = { Box(Modifier.size(18.dp)) { if (on) GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) } },
+                        modifier = Modifier.semantics { selected = on },
+                    )
+                }
+                // 现在请的那个不在上面：照样写出来、打着勾，点它没有事做
+                if (other != null) {
+                    DropdownMenuItem(
+                        text = { Text(other, style = Type.callout) },
+                        onClick = { open = false },
+                        enabled = ok,
+                        leadingIcon = { GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) },
+                        modifier = Modifier.semantics { selected = true },
                     )
                 }
             } else if (reviewing && review != null) {
@@ -312,6 +348,10 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 if (lim != null) {
                     MenuRow("会话限制", Glyph.Hourglass, sub = Texts.sessionLimitsNow(lim), more = true, enabled = ok) { limitPage = "" }
                 }
+                // 并行评审请哪个账号（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca reviewer）
+                if (rv != null && MachineMenu.offersReviewer(st)) {
+                    MenuRow("并行评审", Glyph.CheckCircle, sub = Texts.reviewerNow(rv, st.accounts), more = true, enabled = ok) { reviewerPage = true }
+                }
             }
         }
     }
@@ -321,6 +361,12 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
 object MachineMenu {
     /** 菜单里给哪几种工具改模型检测的阈值：这台手机看得到账号的（照 cca 的工具先后） */
     fun thresholdTools(st: HostStatus?): List<String> = AccountShelf.knownTools.filter { t -> st?.accounts?.any { it.tool == t } == true }
+
+    /** 菜单里能请谁评审：这台手机看得到的 ChatGPT、Gemini 账号（Claude Code 是被评审的），照那台电脑上的先后 */
+    fun reviewerAccounts(st: HostStatus?): List<AccountStatus> = st?.accounts.orEmpty().filter { it.tool in HostReviewer.tools }
+
+    /** 放不放「并行评审」：那台电脑给了现在的设置，并且开着或者有账号可选（旧版的 cca 不给：没有这一项） */
+    fun offersReviewer(st: HostStatus?): Boolean = st?.reviewer?.let { it != HostReviewer.Off || reviewerAccounts(st).isNotEmpty() } == true
 
     /** 能不能一起恢复默认别名：这台电脑上有 Team 给了别名的账号（那台电脑让这台手机远程管理时才给 team_aliases；旧版的 cca 不给：没有这一项） */
     fun canResetAliases(st: HostStatus?): Boolean = st?.accounts?.any { it.teamAliases.isNotEmpty() } == true

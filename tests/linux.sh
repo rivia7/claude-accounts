@@ -519,6 +519,9 @@ elif command -v openssl >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1
 else
 	echo "  （跳过远程会话的测试：要 openssl、ssh-keygen、pgrep）"
 fi
+# 并行评审（docs/dev/review.md）：suite 的 review，Claude Code 和评审的那一头都是假的。只要 sh，容器里也跑
+if suite_run review; then ok "并行评审：tests/review.rs（${SN}）"
+else no "并行评审：tests/review.rs：$SW"; suite_more review; fi
 
 # 折合金额：共享的会话记录里的用量按官方 API 的标价折算，按登录的身份认是谁的（Linux 上没有 st_birthtime：按修改时间排；
 # 进程的启动时间从 /proc 读）。会话结束后在后台统计一次（CCA_COST 在这一步清掉：别处是 off）；cca cost sync --json 是 App 用的那一条

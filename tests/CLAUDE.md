@@ -25,7 +25,7 @@
 - 假 `ssh` 像真的一样把 stdin 读走（只读普通文件，也就是 bash 3.2 的 here-string）：循环里调 ssh 吞掉后面输入的问题测得出来。假的路由器控制接口要密钥 `test-secret`（uci 的 `dashboard_password` 也是它），不对回 401
 - 不看 `HOME` 的系统命令要放假的：假 `defaults` 只在 `$T/defaults.log` 记一笔、读什么都说没有（真的经系统的设置进程读写这台 Mac 上真的 `~/Library/Preferences`，`cca gui remove`、`cca restore` 每跑一次就把真的 App 设置删一次）；cca 新用到这类命令先在 `tests/setup.sh` 放一个假的。缓存目录同理：`run` 不带 `TMPDIR`，会整个删掉缓存目录的用例带 `TMPDIR=<临时目录下单独的一个>`（docs/dev/uninstall.md）
 - 假 `python3`（`$T/bin/python3`，`python` 也是它）在 `$T/python3.log` 记下谁调了它、像没装一样退出 127，最后一条用例查它是空的；只有 11b 的「换代的更新」带 `CCA_PY_REAL=1` 用真的。仓库里的文件由 `cca-test lint nopython` 查（`tests/tool/lint.rs`）
-- 不经 `run`、自己拼 `env -i` 运行 cca 的地方（真终端的、另一个 HOME 的 `r3` / `r4` / `rs`）带上 `CCA_HELPER="$HELPERWRAP"`：不然用的是 `cli/target/release` 那一份，`release.sh` 跑回归时测的就不是要发布的那一份（有 lint 守着）
+- 不经 `run`、自己拼 `env -i` 运行 cca 的地方（真终端的、另一个 HOME 的 `r3` / `r4` / `rs`）带上 `CCA_HELPER="$HELPERWRAP"`：不然用的是 `cli/target/release` 那一份，`release.sh` 跑回归时测的就不是要发布的那一份（有 lint 守着）。要运行它的（直接 `run`、写进包一层的小脚本里 `exec`）写 `${HELPERWRAP:-$HELPER_BIN}`：没设 `CCA_HELPER` 时它是空的，cca 会自己找，`exec ""` 是 127
 - 测试辅助脚本只用沙箱里的路径，不靠 `$HOME`（在 `run` 外面直接调用时 `$HOME` 是真的主目录）
 - 菜单行很宽：看行尾的内容用 `run COLUMNS=160 …`（`tput cols` 认 `COLUMNS`）
 - 会长的东西别整份写死（不然每加一个字段、一栏、一级都要跟着改一遍）：给 App 的接口对象（只加字段）只比写出来的那几项（回归的 `jok` 里是 `has(对象, {…})`，Rust 里是 `kit::check::assert_has`）；一行几栏的输出比前几栏（`kit::check::first_cols`）；版本号、级别在单元测试里照产品的常量算，黑盒的用测试自己定的数。「就这几项、不能多」本身要测的才整份比（第三方 API 账号的 `api` 绝不带 key）

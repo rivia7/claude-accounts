@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置（4.1.0 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、并行评审请哪个账号、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置（4.1.0 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
@@ -133,6 +133,8 @@ enum Op {
     FpThreshold { tool: String, pct: i64 },
     /// 官方账号的会话限制（`cca session-limits 项 数`，4.0.22 起）：哪一项（session/limit.rs 的 KNOBS）、设成多少（0～它的 max，0 是不限）
     SessionLimit { key: &'static str, value: i64 },
+    /// 并行评审请哪个账号（`cca reviewer 工具:账号|off`）：ChatGPT、Gemini 账号的编号；None 是关掉
+    Reviewer(Option<String>),
     /// 备份账号浏览器的资料（`cca [codex|agy] browser backup 账号`，4.0.27 起）：账号的编号。不交互、不用同意；这个账号的 Chrome 开着、
     /// 资料目录是空的这些由 cca 说（browser_open、browser_empty）
     BrowserBackup { account: String },
@@ -211,6 +213,11 @@ impl Op {
                 let k = crate::cmd::session::limit::knob(&d.str("i")?)?;
                 Op::SessionLimit { key: k.key, value: d.get("x")?.as_int().filter(|x| (0..=k.max).contains(x))? }
             }
+            "reviewer" => match (d.get("on")?.as_bool()?, account()?) {
+                (true, Some(a)) => Op::Reviewer(Some(a)),
+                (false, None) => Op::Reviewer(None),
+                _ => return None,
+            },
             "team_alias_all" => {
                 let opt = |k: &str| match val(k) {
                     None => Some(None),
@@ -342,6 +349,8 @@ impl Op {
             Op::Fingerprint { .. } => "模型检测",
             Op::FpThreshold { .. } => "改模型检测的阈值",
             Op::SessionLimit { .. } => "改会话限制",
+            Op::Reviewer(Some(_)) => "换并行评审的账号",
+            Op::Reviewer(None) => "关掉并行评审",
             Op::BrowserBackup { .. } => "备份浏览器资料",
             Op::BrowserRestore { .. } => "恢复浏览器资料",
             Op::BrowserConfig { .. } => "换浏览器的配置",
@@ -521,6 +530,15 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
         }
         Op::FpThreshold { tool, pct } => (vec![cca(tool, &["fingerprint", "threshold", &pct.to_string()])], None),
         Op::SessionLimit { key, value } => (vec![cca("claude", &["session-limits", key, &value.to_string()])], None),
+        Op::Reviewer(None) => (vec![cca("claude", &["reviewer", "off"])], None),
+        Op::Reviewer(Some(a)) => {
+            let x = one(a)?;
+            // Claude Code 是被评审的
+            if x.tool.name == "claude" {
+                return Err("unsupported");
+            }
+            (vec![cca("claude", &["reviewer", &format!("{}:{}", x.tool.name, acct_id(&x.key, x.tool))])], None)
+        }
         // 账号浏览器的资料：第三方 API 账号没有账号专属的浏览器（和 can.browser 一样）；不是 macOS、Chrome 开着这些由 cca 说（fail 事件，回给手机）
         Op::BrowserBackup { account } => {
             let x = one(account)?;
@@ -680,7 +698,8 @@ fn fail_text(code: &str) -> &'static str {
         "running" => "那台电脑上正在做另一样：等它做完再试",
         "no_account" => "那台电脑上没有这个账号了：刷新一下",
         "changed" => "账号在那台电脑上变过了：刷新一下再排",
-        "unsupported" => "这个账号不能重置额度",
+        // 查用量、切换时区、重置额度、当评审、浏览器的资料共用这一个代码：说法对每一样都要成立
+        "unsupported" => "这个账号做不了这一项",
         "alias_no_team" => "那台电脑上这个 Team 没有给这个账号的别名了：刷新一下",
         "relay_gone" => "那台电脑上没有这个中转了：刷新一下",
         "host_consent" => "这一步要在那台电脑上同意",
@@ -889,7 +908,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         }
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
         // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）；浏览器的资料：备份好了多大、换成了哪一份；
-        // 代理中转：换成了哪个、测出来的延迟
+        // 代理中转：换成了哪个、测出来的延迟；并行评审：请了谁、对话发给谁
         if let (
             Op::CostLine(_)
             | Op::Inline(_)
@@ -898,6 +917,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::TeamDropped { .. }
             | Op::FpThreshold { .. }
             | Op::SessionLimit { .. }
+            | Op::Reviewer(_)
             | Op::BrowserBackup { .. }
             | Op::BrowserRestore { .. }
             | Op::BrowserConfig { .. }
@@ -1202,6 +1222,13 @@ mod tests {
         ] {
             assert_eq!(op(bad), None, "超出这一项的范围、不是整数，项不认得（不能调的不认）、没说：{bad}");
         }
+        // 并行评审：开着要说请哪个账号，关掉不带账号（少说一样的不当成关掉）
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"reviewer","on":true,"a":"{a}"}}"#)), Some(Op::Reviewer(Some(a.into()))));
+        assert_eq!(op(r#"{"v":1,"op":"reviewer","on":false}"#), Some(Op::Reviewer(None)));
+        for bad in [r#"{"v":1,"op":"reviewer"}"#, r#"{"v":1,"op":"reviewer","on":true}"#, r#"{"v":1,"op":"reviewer","on":1}"#] {
+            assert_eq!(op(bad), None, "{bad}");
+        }
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"reviewer","on":false,"a":"{a}"}}"#)), None);
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),

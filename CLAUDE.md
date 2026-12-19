@@ -6,7 +6,7 @@
 
 ## 命令
 - `bash -n cca && bash -n install.sh` — 快速语法检查
-- 项目的 hook（`.claude/settings.json`）：改完文件跑 `.claude/hooks/quick-lint.sh`（`bash -n`、`cca-test lint`、`rustfmt --check`、CLAUDE.md 的大小，没过把说明交给 Claude）；会话开始时 `tree-status.sh` 说出未提交的改动、在跑的回归和发布、同一份检出里别的会话
+- 项目的 hook（`.claude/settings.json`）：改完文件跑 `.claude/hooks/quick-lint.sh`（`bash -n`、`cca-test lint`、`rustfmt --check`、CLAUDE.md 的大小）；会话开始时 `tree-status.sh` 说出未提交的改动、在跑的回归和发布、同一份检出里别的会话
 - `cd cli && cargo build --release --locked` — 编辅助程序（仓库里的 `cca` 用 `cli/target/release/cca-core`，改了 `cli/src` 要重编）；`cargo test --locked`、`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`（Linux 那一半再加 `--target x86_64-unknown-linux-musl`）。见 docs/dev/rust.md
 - `bash tests/regress.sh` — 全流程回归，约 12 分钟，放到后台跑；只在 macOS 上跑，全用假的，不联网、不碰真实 `~/.cca`。`bash tests/linux.sh [--docker [镜像…]]` — Linux 上的测试，要联网。都见 tests/CLAUDE.md
 - `bash macos/build.sh`、`bash macos/test.sh` — 编界面 App、跑契约测试（只要命令行工具，见 macos/CLAUDE.md）；`bash ios/test.sh [--build]`、`bash ios/testflight.sh [--upload]` — 编 iOS App、截图，传 TestFlight（要 Xcode，见 docs/dev/ios.md）
@@ -83,13 +83,14 @@
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login.md` — Team 给的登录密码、登录时自动填：`cmd_login_page`、`team_password`
-  - `rename-paste.md` — 远程会话的别名、往会话里贴图片（`RENAME` / `IMAGE` 帧、App 和手机上的「重命名…」、粘贴图片）：`cmd_remote` 的 `rename)`
+  - `rename-paste.md` — 远程会话的别名、往会话里贴图片（`RENAME` / `IMAGE` 帧）：`cmd_remote` 的 `rename)`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
-  - `overview.md` — 账号总览里上次模型检测的结论（终端里跟在用量后面）：`cmd_list`、`menu` 的 `py rows`
+  - `overview.md` — 账号总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
   - `screen-lan.md` — 远程会话的普通屏幕（不进全屏、回放分段）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
-  - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的，Mac App、手机上的「结束会话」）：`cmd_remote` 的 `end)`
+  - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
+  - `review.md` — 并行评审、给 Claude Code 带的 mod：`cmd_reviewer`、`review_prepare`
   - `browser.md` — 账号浏览器：`browser_*`、`team_activate*`、`team_browser_*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
 
@@ -105,7 +106,7 @@
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
 - `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量
-- `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论、四端
+- `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论
 - `presence.md` — 设备统计、共享记下的 API key
 - `team.md` — Team：命令、邀请、节点、服务器和部署（`cca team deploy`、`cca team hosted`）、本机的状态、3.6.0 的迁移、登录密码、阶段表
 - `fill.md` — 参考节点：Team 的配置带的节点写进路由器
@@ -118,7 +119,8 @@
 - `mail.md` — 邮箱助手（`cca mail`）
 - `remote.md` — 远程会话：宿主、配对、中转、加密、App 的「远程会话」页、网页端、手机上的账号、Codex / agy 的通知、证书助手
 - `launch.md` — 远程启动（`cca remote launch` / `template`）、后台的启动器、无头的宿主、远程管理
-- `swarm.md` — 多账号协作（`cca swarm`）：定下来的、领队和队员、MCP 工具、实测、四端
+- `swarm.md` — 多账号协作（`cca swarm`）：定下来的、领队和队员、MCP 工具、实测
+- `review.md` — 并行评审（`cca reviewer`）：mod 和接收进程、评审的 Codex / agy
 - `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ios/CcaRemoteKit`、`ios/test.sh`、`ccaguest`、TestFlight
 - `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号、测试
 - `push.md` — 推送（APNs）：宿主封给手机、Team 的服务器转、推送网关 `cca-core team-push`、部署
