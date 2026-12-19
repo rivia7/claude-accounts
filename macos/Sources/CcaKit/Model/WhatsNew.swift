@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.4", title: "请 ChatGPT 或 Gemini 评审 Claude Code，浏览器一步步带你装好", points: [
+            .init(symbol: "checkmark.circle",
+                  text: "设置里新加「并行评审」：Claude Code 每做完一轮，请选定的 ChatGPT 或 Gemini 账号只读地看一遍，有问题的显示在会话里，也带给 Claude。默认关着；打开以后，每一轮的对话会发给那个账号的服务商，用它的额度。"),
+            .init(symbol: "globe",
+                  text: "账号专属的浏览器没装好时，按账号页「浏览器」一节的按钮一步步来：激活、下载、启用。Team 给每个账号定一份浏览器配置，几台 Mac 用同一份；已经在用自己那一份的不会悄悄换掉。"),
+            .init(symbol: "person.3",
+                  text: "浏览器服务加了 Max、Ultra 两档：Team 换成它们以前，先把设备都更新到这一版。手机的 App 要更新，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0-beta.3", title: "商业授权网关正式上线，兼容 R2 最新内核发布清单", points: [
             .init(symbol: "checkmark.shield",
                   text: "官方商业授权与零知识云备份网关（https://cca.ccax.ai）正式上线，钉入生产环境签发公钥并在反向代理模式下按真实客户端 IP 限流，直接运行 cca team activate 即可激活免费或商业配额。"),

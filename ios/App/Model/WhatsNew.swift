@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 55, date: "12 月 19 日", title: "在手机上换评审的账号，浏览器一节更简单", points: [
+            .init(symbol: "checkmark.circle", text: "电脑名字右边的「⋯」里新加「并行评审」：电脑上的 Claude Code 每做完一轮，请选定的 ChatGPT 或 Gemini 账号把这一轮看一遍，有问题的显示在会话里。在这里换账号、关掉；每一轮的对话会发给那个账号的服务商，用它的额度。"),
+            .init(symbol: "laptopcomputer", text: "账号页的「浏览器」只留两行：网站看到的是什么样的电脑、上次备份；备份、恢复都在「更多」里。和 Team 给这个账号定的配置不一样时会写出来，点一下就能换。「共享与同步」页里 Team 名字旁边写着浏览器服务是哪一档。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.0-beta.4；在手机上换的，还要电脑给这台手机打开「允许远程管理」。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 54, date: "12 月 18 日", title: "浏览器配额满了在手机上也会说明原因", points: [
             .init(symbol: "lock.shield", text: "请电脑启动依赖账号专属浏览器的操作时，若这个账号未加入当前 Team 的独立浏览器 Profile 槽位或已超出免费配额，手机上会直接写出原因和调整办法。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.1.0 测试版后，账号专属浏览器默认改用 CCA-Chromium 内核、按账号固定硬件指纹，加入并激活 Team 后支持免口令导出导入与零知识云端同步。Team 的同步服务器不用更新。"),

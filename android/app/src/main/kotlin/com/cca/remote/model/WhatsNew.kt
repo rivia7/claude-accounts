@@ -22,10 +22,12 @@ object WhatsNew {
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
             version = "4.1.0",
-            title = "浏览器配额满了在手机上也会说明原因",
+            title = "在手机上换评审的账号，浏览器一节更简单",
             points = listOf(
-                CardPoint(Glyph.LockShield, "请电脑启动依赖账号专属浏览器的操作时，若这个账号未加入当前 Team 的独立浏览器 Profile 槽位或已超出免费配额，手机上会直接写出原因和调整办法。"),
-                CardPoint(Glyph.Computer, "电脑上的 cca 更新到 4.1.0 以后，账号专属浏览器默认改用 CCA-Chromium 内核、按账号固定硬件指纹，加入并激活 Team 后支持免口令导出导入与零知识云端同步。Team 的同步服务器不用更新。"),
+                CardPoint(Glyph.CheckCircle, "电脑名字右边的「⋯」里新加「并行评审」：电脑上的 Claude Code 每做完一轮，请选定的 ChatGPT 或 Gemini 账号把这一轮看一遍，有问题的显示在会话里。在这里换账号、关掉；每一轮的对话会发给那个账号的服务商，用它的额度。"),
+                CardPoint(Glyph.Globe, "账号页的「浏览器」只留两行：网站看到的是什么样的电脑、上次备份；备份、恢复都在「更多」里。和 Team 给这个账号定的配置不一样时会写出来，点一下就能换。「共享与同步」页里 Team 名字旁边写着浏览器服务是哪一档。"),
+                CardPoint(Glyph.LockShield, "请电脑做要用账号专属浏览器的操作时，这个账号还没启用、或者名额满了，手机上会写出原因和怎么办。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.0：从这一版起，账号专属的浏览器默认用 CCA-Chromium，加入并激活了 Team 的能存到云端。在手机上换的，还要电脑给这台手机打开「允许远程管理」。Team 的服务器不用更新。"),
             ),
             art = CardArt.Office,
         ),
