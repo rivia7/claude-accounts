@@ -765,6 +765,12 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on content-desc "管理「工作室的 Mac mini」" || die "${d}：会话列表里找不到「⋯」"
 		sleep 1
 		shot "$d-machine-menu"
+		# 「⋯」里的「并行评审」：一句说明、关闭、这台手机看得到的 ChatGPT、Gemini 账号（工作室的 Mac mini 上是「个人」）；再点最上面那一行回到菜单
+		tap_on text "并行评审" || die "${d}：「⋯」里找不到「并行评审」"
+		sleep 1
+		shot "$d-machine-reviewer"
+		tap_on text "并行评审" || die "${d}：「并行评审」那一层找不到返回的那一行"
+		sleep 1
 		# 「⋯」里的「模型检测的阈值」：这台手机看得到账号的那几种工具（工作室的 Mac mini 上是 Claude、ChatGPT）；再点 Claude 的：能选的百分比
 		tap_on text "模型检测的阈值" || die "${d}：「⋯」里找不到「模型检测的阈值」"
 		sleep 1

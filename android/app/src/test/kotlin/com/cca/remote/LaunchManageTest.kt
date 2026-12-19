@@ -705,7 +705,7 @@ class LaunchManageTest {
             model.manage(ManageOp.Reviewer(acct("个人").id), p)
             assertEquals("「" + p.name + "」：本来就是：ChatGPT（个人）", said(Toast.Style.Success, "本来就是"))
             model.manage(ManageOp.Reviewer(acct("工作").id), p)
-            assertEquals("这个账号不能更换评审账号", said(Toast.Style.Warning, "Claude 账号"))
+            assertEquals("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", said(Toast.Style.Warning, "Claude 账号"))
             model.manage(ManageOp.Reviewer(null), p)
             assertEquals("「" + p.name + "」：并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "关掉了"))
             runBlocking(main) { model.fetch() }
