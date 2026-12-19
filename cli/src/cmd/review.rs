@@ -8,8 +8,10 @@
 //!   `CCA_REVIEWER`，`launch_args` 给它加上只许读的限制，加不上就不启动
 
 mod agent;
+mod diff;
 mod record;
 mod serve;
+mod transcript;
 
 use super::mods::Area;
 use super::{arity, Cmd};
@@ -255,7 +257,8 @@ const CODEX_OFF: &[&str] = &[
 fn codex_args(key: &str) -> Result<Vec<String>, String> {
     use super::accounts::toml_str;
     let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut out = super::guard::codex_read_only(key)?;
+    let tmp = getenv("CCA_REVIEWER").and_then(|id| AREA.existing_tmp(&id));
+    let mut out = super::guard::codex_read_only(key, tmp.as_deref())?;
     let known = super::fingerprint::sample::codex_features(&getenv("CCA_BIN").unwrap_or_default(), &cwd);
     for f in CODEX_OFF.iter().filter(|f| known.iter().any(|k| k == *f)) {
         out.extend(["--disable".to_string(), f.to_string()]);

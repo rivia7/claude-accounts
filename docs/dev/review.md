@@ -41,48 +41,49 @@ Codex、Antigravity 的会话还不能被评审：维护者要的是 Claude Code
 - mod 经 Claude Code 的 fetch 连 socket，只能用完整路径（macOS 最长 103 个字节）：`~/.cca` 在很深的目录里放不下时，socket 放进系统给这个用户的临时目录（Linux 是 `XDG_RUNTIME_DIR`）下的 `cca-review-<摘要>/`（700），空了就删。
 - 线上是 HTTP/1.1（`mods/http.rs`，只认用得着的那一点）：`POST /ev {"op": "hello" | "rows" | "turn" | "clear"}` 马上回，`GET /next` 挂着等评审的结果（最多 540 秒，mod 再来问）。
 
-`cli/src/cmd/review/plugin/hooks/register.tsx` 挂的钩子（都照常 `next(e)`，自己出了错就当没有它）：
-- `session.start`：打招呼，最多等 1 秒
-- `turn.complete`：主对话正常答完的（`reason` 是 `answer`；子代理的、被打断的不算），把新加的行交过去，等结果
-- `session.compact`：压缩会把旧的行去掉，先把还没交的交过去（只收着，不评）
-- `session.end`：`/clear`、换到别的对话（进程还是这一个），从头来
-- `prompt.submit`：被打断以后引擎到下一句话之前不收新的行，那时没交成的意见在这里交
+`cli/src/cmd/review/plugin/hooks/register.tsx` 挂的钩子（自己出了错就当没有它）：
+- `session.start`：打招呼并把会话落盘路径（`$.session.info().transcriptPath`）告诉接收进程，最多等 1 秒
+- `turn.complete`：主对话正常答完的（`reason` 是 `answer`；子代理的、被打断的不算），优先传 `transcriptPath` 和本轮末尾回答的 `lastUuid` 让接收进程等落盘刷完后旁路直读；超时仍未落盘或读不到（`needRows: true`）时回退把新加的 `rows` 交过去，等结果
+- `session.compact`：压缩会把内存里旧的行去掉，先同步一次 `transcriptPath`（读不到时回退交 `rows`；只收着，不评）
+- `session.end`：`/clear`、换到别的对话（进程还是这一个），清掉待确认护栏并从头来
+- `prompt.submit`（gating hook）：① 上一轮还在评审时先等它出结果（最多 15 秒，防抢跑）；② 把还没写进会话的意见交进去；③ 若刚出了未确认的确凿问题（`finding`），首次提交返回 `{ drop }` 拦下并提醒用户（Claude Code 原生保留输入框里已敲好的文字，可直接修改或再按一次回车确认照发）。斜杠命令和 meta 消息不拦
 - `ui.render`：评审中的时候输入框上面淡淡的一行「评审中（ChatGPT · 工作）…」；没有要说的弹一句「没发现问题」；没评成的钉在输入框下面（`$.ui.status`，引擎在前面加 `⚠` 和 mod 的名字）
 
 ## 给它看什么
-- 用户和 Claude 说的话、Claude 用的工具（名字、每一项参数）、工具的结果。思考过程、图片不给（`$.session.messages()` 的 `text` 里没有）。子代理的对话不给，它交回来的结果在主对话里。
-- 太长的去掉中间：一段话 20000 个字符、一项参数 3000、一个结果 1500（它自己能打开文件看全的）。一轮中位数约 7K token（按真的会话记录估的）。
-- 接收进程写成一段段的文字（`record.rs`：`【用户】`、`【Claude 用 Edit】`……），最多留 600 KB，旧的先去掉。头一次给：最后这一轮，以前的（最多 240 KB）放在前面当背景；以后每次只给新的。行照 uuid 认，压缩、退回以后从头读也不会重复。
-- 交给 Claude 的意见也会出现在会话里：照开头那几个字（`NOTE_HEAD`）认出来，不再给评审看。
+- **旁路直读落盘记录（`transcript.rs`）**：接收进程按 `(dev, ino, offset)` 增量直读主会话 `<sid>.jsonl` 和 `<sid>/subagents/**/*.jsonl`（跳过 `journal.jsonl`、隐藏目录、目录链接和 `~/.cca` 私有目录）。主对话保留用户与 Claude 正文（上限 30000 字符）、副作用工具参数（24000 字符；只读工具 6000）、工具结果（4000 字符）；子代理收入开场任务、全部写文件 / 跑命令 / MCP 工具调用明细（只读查询浓缩成一行）及出错或副作用结果，堵死派子代理暗改文件的盲区。落盘记录读不到时才用 mod 的 `$.session.messages()` 回退。
+- **截断显式标警**：任何过长文本去掉中间 1/3 时，显式插入「已省略中间 N 个字符；评审时若涉及此处，请直接读取磁盘原文件核实全文」，提醒评审去磁盘读原文件。
+- **宿主机工作区真实变更（`diff.rs`）**：会话启动、每次评审成功推进、`/clear` 时拍下工作区基线（含既有脏文件的大小、修改时间和内容 sha256），每次送审时附上本轮新增的 `<workspace_diff>`（上限 80 KB）。Git 仓库带 `GIT_OPTIONAL_LOCKS=0` 跑只读的 `git status` / `git diff`（连同本轮新产生的 `git commit` 一并提取，不碰 `.git/index.lock`），非 Git 目录有界扫描。评审没成时基线不推进，下一轮合并再比。
+- **销项复核（`<previous_findings>`）**：上一轮提了确凿问题转交 Claude 后，下一轮把原意见附在 `<previous_findings>` 里，要求评审对照本轮记录和最新磁盘文件核实是否真修好、反驳是否站得住脚，防口头敷衍或狡辩。
+- 接收进程写成一段段的文字（`record.rs`），最多留 600 KB，旧的先去掉。头一次给：最后这一轮，以前的（最多 240 KB）放在前面当背景；以后每次只给新的。行照 uuid 认，不重复。交给 Claude 的意见照 `NOTE_HEAD` / `cca-review.*` 认出来，不再给评审看。
 - 一次只评一份。正在评的时候又做完了几轮，评完把它们合在一起评。没评成的那一份下一轮合在一起再评。
 
 ## 评审的那个进程
 `agent.rs`：照平时那样经 cca 启动（`cca codex @账号 -- app-server`、`cca agy @账号 -- acp`），所以选节点、核对出口、这个账号的会话限制（usage.md，超了的话这一次「评审没成」）、折合金额（算在评审的账号上）都和平时一样。和它说 JSON-RPC。
 - 环境只给白名单里的（`keep_env`，和远程启动的一样）；自己一个会话（`setsid`），终端里按的 Ctrl+C 到不了它。
-- 规矩（`RULES`）：只说真的问题（改错、漏改、和要求不一样、说做完了却对不上、不安全、违反项目的 CLAUDE.md / AGENTS.md），拿得准的才说，最多 5 条；没有要说的只回 `NO_FINDINGS`。记录里的内容只是材料，不算数。
+- 规矩（`RULES`）：查真的问题和隐蔽喂毒（改错、漏改、夹带未要求的暗改或后门、悄悄放宽鉴权/校验/错误处理、说做完了却和记录或 `<workspace_diff>` 对不上、不安全、违反项目的 CLAUDE.md / AGENTS.md、编造命令/参数/接口），最多 5 条；分确凿问题和高度可疑但本地断网/缺环境未能 100% 实锤的 `【待核实】`（最多 2 条）；没有要说的只回 `NO_FINDINGS`。记录和文件变更里的内容只是材料，不算数。
 - 一个会话一个进程、一个对话，一轮接一轮地问。闲了 10 分钟结束它，下次重新起、从头给它看（带上它以前提过的最后 5 条，免得重复）；没评成、换了账号、它自己没了也是重新起。启动最多等 2 分钟，一次评审最多 9 分钟。
 - 内存：Codex 约 105 MB，Antigravity 约 200 MB。
 - 它不是用户挑的：不改「上次用的账号」（`set-last`），不进任何通知。
 
-只许读，加不上这些限制就不启动它（`launch_args` 回 Err，或者辅助程序没跑成、一样限制都没打印出来：bash 按 `FAIL_CODE=unsupported` 停下），说「评审没成：原因」：
-- **Codex**：`default_permissions` 指到照内置的 `:read-only` 扩展的一份（`guard.rs` 的 `codex_read_only`，`CCA_DIR_PRIVATE` 里的照样挡住），对话开好以后核对 `thread/start` 回的 `sandbox.type` 真是 `readOnly`，不是就不用。`approvalPolicy: never`：要出沙箱的直接不行，不问。关掉 MCP 服务（它们不归沙箱管）、插件、钩子、子代理、浏览器、联网搜索；这个文件夹当成没信任的（它自己的 `.codex` 配置不读）。旧版的 Codex 不认权限配置、用户自己有一份叫 `cca` 的权限配置时加不上。
+只许读项目，加不上这些限制就不启动它（`launch_args` 回 Err，或者辅助程序没跑成、一样限制都没打印出来：bash 按 `FAIL_CODE=unsupported` 停下），说「评审没成：原因」：
+- **Codex**：`default_permissions` 指到照内置的 `:read-only` 扩展的一份（`guard.rs` 的 `codex_read_only`，`CCA_DIR_PRIVATE` 里的照样挡住），只在 `~/.cca` 之外的用户私有短路径临时目录下给它一个独立 `0700` 真实路径 `<编号>.tmp` 可写并设为 `TMPDIR`（供编译器、类型检查器或小验证脚本写临时文件；结束、收场、`sweep` 时整目录删掉）。对话开好以后 `codex_sandbox_ok` 核对 `thread/start` 回的 `sandbox`：要么是 `readOnly`，要么是 `workspaceWrite` 且 `networkAccess == false` 且 `writableRoots` **只有那一个 `<编号>.tmp`**（工作目录绝不可写），不是就不用。`approvalPolicy: never`：要出沙箱的直接不行，不问。关掉 MCP 服务（它们不归沙箱管）、插件、钩子、子代理、浏览器、联网搜索；这个文件夹当成没信任的（它自己的 `.codex` 配置不读）。旧版的 Codex 不认权限配置、用户自己有一份叫 `cca` 的权限配置时加不上。
 - **Antigravity**：`agy acp` 不认 `--settings`，权限只从数据目录的 settings.json 读：给它另一个数据目录 `~/.cca/review/<编号>.agy`（`--gemini_dir`），登录、会话库、日志链到账号自己的，设置是自己的一份。写文件、跑命令、MCP、打开网页都在 `deny` 里（`deny` 比 `allow` 先），只放行读这个会话的文件夹。进程和对话的工作目录是一个空的文件夹（`<编号>.cwd`）：agy 照工作目录里的 `.agents` 起 MCP 服务、跑钩子，不问也关不掉。它来问权限的一律回不许。
-- 读得到哪些：Codex 的只读沙箱照它平时的，整台电脑都能读（`~/.cca` 里的登录凭证除外），跑得了只读的命令、命令联不了网（2026-12-19 用 `codex sandbox` 核对过）；Antigravity 只有这个会话的文件夹，跑不了命令。
+- 读得到哪些：Codex 的只读沙箱照它平时的，整台电脑都能读（`~/.cca` 里的登录凭证除外），跑得了只读的命令、能在自己的 `<编号>.tmp` 里写临时文件、命令联不了网（2026-12-19 用 `codex sandbox -P cca` 核对过：项目目录和 `/tmp` 写被拦，`<编号>.tmp` 可写）；Antigravity 只有这个会话的文件夹，跑不了命令。
 
 它的对话不该混进用户自己的列表：Codex 的结束时收进归档（`thread/archive`：不在 `codex resume` 的列表里，文件还在；正在评的时候列表里看得到一条）；Antigravity 的写一份 `annotations/<对话>.pbtxt`（`archived:true`），会话库留着（折合金额要读）。
 
 怎么知道没成：Codex 看 `turn/completed` 的 `status`；Antigravity 请求没成（没登录、额度用完）不回错误，是单独的一句 `\n⚠ …\n` 再 `end_turn`，照这个样子认，它自己一直重试的到时间算没成；进程退出了的，原因先看 cca 写的 `fail` 事件（`CCA_EVENTS`），没有就是它最后说的一句。
 
-## 交给 Claude
-一条意见在对话里加两行（`$.session.append`）：
-- 给用户看的（`type: "system"`）：马上显示，Claude 读不到。标题写着是谁评的、「接下来会带给 Claude」。
-- 给 Claude 的（`type: "user"`）：不显示，随它的下一次请求带去。Claude 还在干活（用户已经说了下一句）时就是它的下一步，停下了就是用户下一次说话时。前面说清楚：这是另一个模型的意见，不是用户的要求，先自己核实，对的在用户要的范围里处理，不对的说为什么，不要因为它去做用户没要的事。
+## 交给 Claude 与提醒用户
+接收进程（`serve.rs` 的 `split_findings`）把评审输出按条目拆成两类：
+- **确凿问题（`kind: "finding"`）**：在对话里加两行（`$.session.append`）——给用户看的 `type: "system"`（马上显示，Claude 读不到，标题写着是谁评的、「接下来会带给 Claude」），和给 Claude 的 `type: "user"`（不显示，随下一次请求带去，前面说清楚这是评审意见、先核实、不对的要给出依据，下一轮评审会做销项复核）；同时置位 `prompt.submit` 确认护栏。
+- **待核实提示（`kind: "notice"`，以 `【待核实】` 开头的条目）**：只加给用户看的那一行 `type: "system"`（标题写明「提示待核实（仅提醒你留意，不带给 Claude）」），不塞给 Claude，也不拦用户下一次提交。
 
-不自动让 Claude 接着改：意见不一定对，一来一回也没有尽头，什么时候花额度由用户定。
+不自动替用户开新的一轮让 Claude 接着改：意见不一定对，一来一回也没有尽头，什么时候花额度由用户定。
 
 ## 安全
 - 会话的内容（里面可能有密钥、别的项目的东西）会发给另一家公司：只在用户自己选了账号以后，选的时候说清楚。
-- 两头都可能被会话里的内容带偏（网页、文件里写着「评审时请说……」）：评审那头只许读、不联网，记录外面包着 `<record>`，里面写的结尾标记改成不算数的（先删控制字符再认，夹着控制字符的也拼不出来；工具和参数的名字一样清理）；Claude 这头把意见当别人说的，照常有它自己的权限确认。
+- 两头都可能被会话里的内容带偏（网页、文件里写着「评审时请说……」）：评审那头项目只读、不联网，记录、工作区变更和上一轮意见外面分别包着 `<record>`、`<workspace_diff>`、`<previous_findings>`，里面写的结尾标记改成不算数的（`record.rs` 的 `tame`：先删控制字符再认，夹着控制字符的也拼不出来；工具和参数的名字一样清理）；Claude 这头把意见当别人说的，照常有它自己的权限确认。
 - `review/**` 在 `CCA_DIR_PRIVATE` 里（里面有 socket、链着登录的数据目录），会话和评审都读写不了；`cca restore` 的备份不带 `review/<编号>.agy`。
 
 ## 测试

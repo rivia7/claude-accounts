@@ -444,8 +444,9 @@ pub fn codex_guard_args(key: &str, user: &[String]) -> (Vec<String>, Option<Stri
     }
 }
 
-/// 并行评审的那个 Codex（review.rs）用的：内置的 :read-only，~/.cca 里的登录凭证照样挡住。写不了的不放行（Err 是原因）
-pub fn codex_read_only(key: &str) -> Result<Vec<String>, String> {
+/// 并行评审的那个 Codex（review.rs）用的：内置的 :read-only，~/.cca 里的登录凭证照样挡住；给了 `tmp_write`（`~/.cca` 之外的独立 0700
+/// 真实路径目录）时只额外放行这一处可写，供只读验证命令写临时文件。写不了的不放行（Err 是原因）
+pub fn codex_read_only(key: &str, tmp_write: Option<&str>) -> Result<Vec<String>, String> {
     if !codex_probe(&env_or_empty("CCA_BIN")).get("perm").is_some_and(|v| v.truthy()) {
         return Err("这一版 Codex 不支持权限配置，没法只让它读：先 cca codex update".into());
     }
@@ -457,7 +458,21 @@ pub fn codex_read_only(key: &str) -> Result<Vec<String>, String> {
     if cfg.dict("permissions").is_some_and(|p| p.has(CODEX_PROFILE)) {
         return Err(format!("Codex 的配置里已经有一份叫 {CODEX_PROFILE} 的权限配置（[permissions.{CODEX_PROFILE}]）"));
     }
-    Ok(codex_profile_args(&root, &Base::Extend(":read-only".into()), cfg!(target_os = "linux"), false))
+    let collapse = cfg!(target_os = "linux");
+    let mut fs: Vec<String> =
+        deny_paths(&root, collapse).into_iter().map(|p| format!("{} = \"deny\"", toml_str(&format!("{root}/{p}")))).collect();
+    if let Some(tmp) = tmp_write.filter(|t| t.starts_with('/') && !t.contains(GLOB_CHARS) && !within(t, &root)) {
+        fs.push(format!("{} = \"write\"", toml_str(tmp)));
+    }
+    let p = CODEX_PROFILE;
+    Ok(vec![
+        "-c".to_string(),
+        format!("permissions.{p}.extends={}", toml_str(":read-only")),
+        "-c".to_string(),
+        format!("permissions.{p}.filesystem={{{}}}", fs.join(", ")),
+        "-c".to_string(),
+        format!("default_permissions={}", toml_str(p)),
+    ])
 }
 
 /// Codex 的配置里 MCP 服务的名字（评审时都关掉：它们不归沙箱管）

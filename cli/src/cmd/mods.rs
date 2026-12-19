@@ -68,8 +68,67 @@ impl Area {
             return d;
         }
         match short_base() {
-            Some(base) => path::join(&base, &format!("cca-{}-{}", self.name, &hash::sha256_hex(CCA_HOME.as_bytes())[..8])),
+            Some(base) => path::join(&base, &self.runtime_tag()),
             None => d,
+        }
+    }
+
+    fn runtime_tag(&self) -> String {
+        format!("cca-{}-{}", path::basename(self.name), &hash::sha256_hex(CCA_HOME.as_bytes())[..8])
+    }
+
+    /// `~/.cca` 之外、只有当前用户能进（0700）的短路径临时根目录（给评审沙箱放临时可写目录用，避免落在 `CCA_DIR_PRIVATE` 里）
+    fn tmp_root_dir(&self) -> String {
+        match short_base() {
+            Some(base) => path::join(&base, &self.runtime_tag()),
+            // SAFETY: geteuid 没有参数、不会失败
+            None => format!("/tmp/{}-u{}", self.runtime_tag(), unsafe { libc::geteuid() }),
+        }
+    }
+
+    /// 为会话 `id` 准备一个全新的独立 0700 临时目录（返回消除了符号链接的真实路径，供 Codex Seatbelt / bubblewrap 沙箱挂载可写 `TMPDIR`）
+    pub fn prepare_tmp(&self, id: &str) -> io::Result<String> {
+        if !id_ok(id) {
+            return Err(io::Error::other("会话编号不对"));
+        }
+        let root = self.tmp_root_dir();
+        ensure_private(&root)?;
+        let real_root = path::realpath(&root);
+        ensure_private(&real_root)?;
+        let tmp = path::join(&real_root, &format!("{id}.tmp"));
+        if path::lexists(&tmp) {
+            fs::rmtree(&tmp)?;
+        }
+        ensure_private(&tmp)?;
+        Ok(path::realpath(&tmp))
+    }
+
+    /// 会话 `id` 已经准备好的独立 0700 临时目录（核对过归属、权限且不是符号链接）
+    pub fn existing_tmp(&self, id: &str) -> Option<String> {
+        if !id_ok(id) {
+            return None;
+        }
+        let root = self.tmp_root_dir();
+        if !path::isdir(&root) {
+            return None;
+        }
+        let tmp = path::join(&path::realpath(&root), &format!("{id}.tmp"));
+        let m = std::fs::symlink_metadata(&tmp).ok()?;
+        // SAFETY: geteuid 没有参数、不会失败
+        if m.file_type().is_symlink() || !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || (m.mode() & 0o777) != 0o700 {
+            return None;
+        }
+        Some(tmp)
+    }
+
+    fn drop_tmp_root(&self) {
+        let tr = self.tmp_root_dir();
+        if tr != self.dir() {
+            let _ = std::fs::remove_dir(&tr);
+            let real = path::realpath(&tr);
+            if real != tr && real != self.dir() {
+                let _ = std::fs::remove_dir(&real);
+            }
         }
     }
 
@@ -100,9 +159,16 @@ impl Area {
         listen(&sd, &sock_name(id)).or_else(|_| ensure_private(&sd).and_then(|()| listen(&sd, &sock_name(id))))
     }
 
-    /// 删掉一个会话留下的（socket、mod、接收进程写的别的 `<编号>.…`）。说明最后删：它不在了就是都收拾完了
+    /// 删掉一个会话留下的（socket、mod、临时目录、接收进程写的别的 `<编号>.…`）。说明最后删：它不在了就是都收拾完了
     pub fn remove(&self, id: &str) {
         let _ = std::fs::remove_file(self.sock_path(id));
+        let tr = self.tmp_root_dir();
+        for base in [tr.clone(), path::realpath(&tr)] {
+            let tmp = path::join(&base, &format!("{id}.tmp"));
+            if path::lexists(&tmp) {
+                let _ = if path::isdir(&tmp) && !path::islink(&tmp) { fs::rmtree(&tmp) } else { std::fs::remove_file(&tmp) };
+            }
+        }
         let (d, meta) = (self.dir(), self.meta_path(id));
         for n in fs::listdir_sorted(&d).unwrap_or_default() {
             let p = path::join(&d, &n);
@@ -111,6 +177,7 @@ impl Area {
             }
         }
         self.drop_sock_dir();
+        self.drop_tmp_root();
         let _ = std::fs::remove_file(meta);
     }
 
@@ -277,7 +344,7 @@ impl Area {
                 }
             }
         }
-        // 放在短的目录里的 socket：说明没了的
+        // 放在短的目录里的 socket 和临时目录：说明没了或接收进程不在了的
         let sd = self.sock_dir();
         if sd != d {
             for n in fs::listdir_sorted(&sd).unwrap_or_default() {
@@ -288,6 +355,20 @@ impl Area {
                 }
             }
             self.drop_sock_dir();
+        }
+        let tr = self.tmp_root_dir();
+        if tr != d && path::isdir(&tr) {
+            let real_tr = path::realpath(&tr);
+            for n in fs::listdir_sorted(&real_tr).unwrap_or_default() {
+                let Some(id) = n.strip_suffix(".tmp").filter(|id| id_ok(id)) else { continue };
+                let p = path::join(&real_tr, &n);
+                let meta = self.meta_path(id);
+                let gone = if path::lexists(&meta) { !meta_at(&meta).is_some_and(|m| running(&m)) } else { older(&p, 60) };
+                if gone {
+                    let _ = if path::isdir(&p) && !path::islink(&p) { fs::rmtree(&p) } else { std::fs::remove_file(&p) };
+                }
+            }
+            self.drop_tmp_root();
         }
     }
 

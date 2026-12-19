@@ -24,10 +24,11 @@ paths:
   选项、现在选的、说明：Mac 的 `Texts.reviewer*` ↔ iPhone、Android 同名的（iPhone、Android 一字不差）
 - mod 挂的钩子：`plugin/hooks/register.tsx` ↔ `review.rs` 的 `AREA.hooks`（`claude plugin validate` 认出来的要一个不少）↔ 假 claude 说的那一行（`tests/setup.sh`、`tests/review.rs` 的 `fake_claude`）；
   mod 的名字 `cca-review`：`plugin.json` ↔ register.tsx 里加的行、画它们的 `plugin: 'cca-review'`。改了 mod 跑 `claude plugin validate`
-- mod ↔ 接收进程：`pack` 的字段 ↔ `record.rs` 的 `add`；`op`、`/ev`、`/next` 和回话 ↔ `serve.rs` ↔ `cca-test review-mod`；`poll` 的 `timeoutMs` 比 `HOLD` 长；`ALL` 比 `mods/http.rs` 的 `BODY_MAX` 小得多；
-  交给 Claude 的话用 `NOTE_HEAD` 开头（`record.rs` 照它认出评审自己说过的）
+- mod ↔ 接收进程：`transcript`（`$.session.info().transcriptPath`）↔ `transcript.rs` 的 `sync`（连同 `<会话>/subagents/**/*.jsonl`），读不到时 `needRows` 回退 `pack` ↔ `record.rs` 的 `add`；
+  `op`、`/ev`、`/next` 和回话（`finding` / `notice` / `say`）↔ `serve.rs` ↔ `cca-test review-mod`；`agent.rs` `words` 包的标签（`<record>`、`<workspace_diff>`、`<previous_findings>`）↔ `record.rs` `tame` 转义的结尾标签；
+  `poll` 的 `timeoutMs` 比 `HOLD` 长；`ALL` 比 `mods/http.rs` 的 `BODY_MAX` 小得多；交给 Claude 的话用 `NOTE_HEAD` / `cca-review.*`（`record.rs`、`transcript.rs` 照它跳过评审自己的话）
 - bash 的 `review_prepare` ↔ `review-open` 的参数、打印的 `REVIEW_MOD` / `REVIEW_SOCK` / `REVIEW_NOTE`；`review-open` 起 `review-serve` 的参数 ↔ `cmd_review_serve`
-- 评审的进程（`agent.rs` 起的 cca，带 `CCA_REVIEWER`）：只许读的限制 `launch_args` ↔ `guard.rs` 的 `codex_read_only`、`agy_read_only` ↔ `run_account` 里加不上就停下的那一句 ↔ 回归 10f5、`tests/review.rs`；
+- 评审的进程（`agent.rs` 起的 cca，带 `CCA_REVIEWER`）：只许读项目的限制 `launch_args` ↔ `guard.rs` 的 `codex_read_only`（连同 `mods.rs` `prepare_tmp` / `existing_tmp` 的独立 0700 `TMPDIR` ↔ `agent.rs` 的 `codex_sandbox_ok`）、`agy_read_only` ↔ `run_account` 里加不上就停下的那一句 ↔ 回归 10f5、`tests/review.rs`；
   Codex 新加了会碰到外面的功能：`CODEX_OFF` 和模型检测关的那一份（`fingerprint/sample.rs`）都看一下；agy 换了登录文件的名字、数据目录的排法：`overlay` 跟着改；
   `CCA_REVIEWER`、`CCA_REVIEW_SOCK` ↔ `child_env` 的 `UNSETS`（不带给工具，`review_prepare` 再加上自己的）
 - `~/.cca/review`：`CCA_DIR_PRIVATE` 的 `review/**` ↔ 回归核对那几条规则的 `P1=` ↔ docs/dev/isolation.md；`cca restore` 不打包的 `review/????????.agy`（编号是 `mods.rs` 的 `id_ok`）

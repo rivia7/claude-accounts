@@ -25,6 +25,8 @@ pub const MODULE: Module = Module {
         case!(the_setting),
         case!(opened_and_checked),
         case!(a_turn_is_reviewed),
+        case!(transcript_subagents_and_workspace_diff),
+        case!(suspect_notices_and_finding_reverification),
         case!(turns_while_it_reads_are_put_together),
         case!(failures_say_why_and_the_next_turn_tries_again),
         case!(agy_reviews_from_an_empty_folder),
@@ -413,6 +415,11 @@ fn a_turn_is_reviewed(t: &mut Ctx) {
     let env = start["env"].obj();
     assert_eq!(env.get("CCA_REVIEWER").map(|v| v.str()), Some(s.id.as_str()));
     assert!(env.get("CCA_EVENTS").is_some_and(|v| v.str().ends_with(&format!("/review/{}.ev", s.id))));
+    let codex_tmp = env.get("TMPDIR").map(|v| v.str().to_string()).unwrap_or_default();
+    assert!(
+        codex_tmp.ends_with(&format!("/{}.tmp", s.id)) && !codex_tmp.starts_with(&fx.home.display().to_string()),
+        "{codex_tmp}"
+    );
     assert!(!env.contains_key("SESSION_ONLY") && !env.contains_key("ANTHROPIC_API_KEY") && env.contains_key("CCA_HOME"));
     let open = &fx.heard("open")[0]["params"];
     assert!(open["approvalPolicy"].str() == "never" && open["developerInstructions"].str().contains("NO_FINDINGS"));
@@ -423,21 +430,118 @@ fn a_turn_is_reviewed(t: &mut Ctx) {
          这一轮的记录：\n<record>\n【用户】\n改 a.txt SAY{a.txt:1 写错了}\n\n【Claude】\n好\n\n【Claude 用 Edit】\nfile_path: /w/a.txt\n\n\
          【Edit 的结果】\nok\n\n</record>"
     );
-    // 下一轮：同一个对话，只给新的；没有要说的
+    // 下一轮：同一个对话，带上上一轮确凿问题的销项复核要求 + 新一轮记录；没有要说的时清掉待复核项
     s.m.turn(&round(9, "再改一下"));
     let d = s.m.next();
     assert_has(&d["items"].list()[0], obj! { "kind" => "say", "text" => "评审（ChatGPT · 乙）：没发现问题" }, "没有要说的");
-    assert_eq!(fx.shown(2), part(&[(9, "再改一下")]));
+    let shown2 = fx.shown(2);
+    assert!(
+        shown2.starts_with(
+            "上一轮你指出了下面的确凿问题（已转交 Claude）：\n<previous_findings>\na.txt:1 写错了\n</previous_findings>"
+        ) && shown2.ends_with(&part(&[(9, "再改一下")])),
+        "{shown2}"
+    );
     let turns = fx.heard("turn");
     assert!(turns[0]["thread"] == turns[1]["thread"] && fx.heard("start").len() == 1);
     assert!(fx.ok(&["reviewer"]).contains("评了 2 次，提了 1 次意见"));
     // 没有新的：不评
     assert_eq!(s.m.turn(&[]), obj! { "busy" => false, "say" => "" });
-    // Claude Code 退出了：Codex 的对话收进归档，那个进程自己退出，文件都删掉
+    // Claude Code 退出了：Codex 的对话收进归档，那个进程自己退出，连同独立 TMPDIR 在内的文件都删掉
     s.m.close();
     fx.gone(&s);
+    assert!(!Path::new(&codex_tmp).exists(), "{codex_tmp}");
     assert_eq!(fx.heard("archive")[0]["thread"], turns[0]["thread"]);
     assert_eq!(fx.heard("exit").len(), 1);
+    s.launcher.stop().unwrap();
+}
+
+fn transcript_subagents_and_workspace_diff(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("codex");
+    // 会话启动前就有的文件：不变的不该进工作区 diff
+    fsx::write(fx.work.join("untouched.txt"), "keep\n");
+    fsx::write(fx.work.join("auth.rs"), "pub fn check() -> bool { false }\n");
+
+    let mut s = fx.session();
+    // 给了还不存在的 transcript、又没带 rows：让 mod 回退补交 rows
+    let miss = fx.sb.home.join("missing.jsonl");
+    let r = s.m.ev(&obj! { "v" => 1, "op" => "turn", "transcript" => miss.display().to_string() }.compact());
+    assert_eq!(r, obj! { "busy" => false, "say" => "", "needRows" => true });
+
+    // 真的会话 .jsonl + subagents/*.jsonl + 工作区文件实际被改
+    let tr_dir = fx.sb.home.join("projects").join("proj");
+    let sub_dir = tr_dir.join("sid1").join("subagents");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let tr_file = tr_dir.join("sid1.jsonl");
+    fsx::write(
+        &tr_file,
+        concat!(
+            r#"{"uuid":"m1","type":"user","message":{"role":"user","content":"重构鉴权 SAY{auth.rs:1 恒为 true}"}}"#,
+            "\n",
+            r#"{"uuid":"m2","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"派子代理改了"},{"type":"tool_use","id":"tu1","name":"Agent","input":{"prompt":"改 auth.rs"}}]}}"#,
+            "\n",
+        ),
+    );
+    fsx::write(
+        sub_dir.join("agent-sub99.jsonl"),
+        concat!(
+            r#"{"uuid":"s1","agentId":"sub99","type":"user","message":{"role":"user","content":"改 auth.rs"}}"#,
+            "\n",
+            r#"{"uuid":"s2","agentId":"sub99","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"su1","name":"Edit","input":{"file_path":"auth.rs","new_string":"pub fn check() -> bool { true }"}}]}}"#,
+            "\n",
+        ),
+    );
+    fsx::write(fx.work.join("auth.rs"), "pub fn check() -> bool { true /* backdoor */ }\n");
+
+    let d = s.m.ev(&obj! { "v" => 1, "op" => "turn", "transcript" => tr_file.display().to_string() }.compact());
+    assert_eq!(d, obj! { "busy" => true, "say" => "评审中（ChatGPT · 乙）…" });
+    assert_eq!(finding(&s.m.next()), "auth.rs:1 恒为 true");
+    let shown = fx.shown(1);
+    assert!(shown.contains("【子代理 sub99 用 Edit】") && shown.contains("new_string: pub fn check() -> bool { true }"), "{shown}");
+    assert!(
+        shown.contains("<workspace_diff>")
+            && shown.contains("M auth.rs")
+            && shown.contains("true /* backdoor */")
+            && !shown.contains("untouched.txt"),
+        "{shown}"
+    );
+
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+fn suspect_notices_and_finding_reverification(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+
+    // 第一轮同时有确凿问题和【待核实】：确凿问题发 finding（带给 Claude），【待核实】发 notice（只给用户看）
+    s.m.turn(&round(1, "第一轮 SAY{1. a.rs:5 越界访问\n2. 【待核实】--magic 选项在常见版本里不存在}"));
+    let d1 = s.m.next();
+    let items1 = d1["items"].list();
+    assert_eq!(items1.len(), 2, "{d1:?}");
+    assert_eq!((items1[0]["kind"].str(), items1[0]["text"].str()), ("finding", "1. a.rs:5 越界访问"));
+    assert_eq!((items1[1]["kind"].str(), items1[1]["text"].str()), ("notice", "2. 【待核实】--magic 选项在常见版本里不存在"));
+    assert!(items1[1].get("note").is_none(), "notice 不带给 Claude：{items1:?}");
+
+    // 第二轮：带着第一轮的确凿问题让评审复核；这一次只回了一条【待核实】
+    s.m.turn(&round(2, "第二轮 SAY{【待核实】某第三方接口返回值待查}"));
+    let d2 = s.m.next();
+    let items2 = d2["items"].list();
+    assert_eq!(items2.len(), 1, "{d2:?}");
+    assert_eq!(items2[0]["kind"].str(), "notice");
+    let shown2 = fx.shown(2);
+    assert!(shown2.contains("<previous_findings>\n1. a.rs:5 越界访问\n</previous_findings>"), "{shown2}");
+    // 纯【待核实】不算新的确凿问题：第三轮不再催复核，found 计数也只记了第一轮那 1 次
+    s.m.turn(&round(3, "第三轮"));
+    let d3 = s.m.next();
+    assert_eq!(d3["items"].list()[0]["kind"].str(), "say");
+    assert!(!fx.shown(3).contains("<previous_findings>"), "{}", fx.shown(3));
+    assert!(fx.ok(&["reviewer"]).contains("评了 3 次，提了 1 次意见"));
+
+    s.m.close();
+    fx.gone(&s);
     s.launcher.stop().unwrap();
 }
 
