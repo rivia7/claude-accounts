@@ -775,7 +775,7 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
                   ?? true)
             check("\(n) 只有用 Google Chrome 打开的才说能换成独立浏览器；它没有固定的配置", b.kind.map(\.isKnown) ?? true && (b.usesChrome ? b.config == nil && b.chip == nil : b.offer == nil))
             check("\(n) browser 的备份不超过 keep + 1 份（刚恢复的那一份不清）", b.backups.count <= b.keep + 1, "\(b.backups.count)")
-            check("\(n) browser 的备份为什么做的认得（null、restore、import）", b.backups.allSatisfy { $0.auto == nil || ["restore", "import"].contains($0.auto!) })
+            check("\(n) browser 的备份为什么做的认得（null、restore、import、pull、migrate）", b.backups.allSatisfy { $0.auto.map(["restore", "import", "pull", "migrate"].contains) ?? true })
         }
     }
     if a.kind == .api {
