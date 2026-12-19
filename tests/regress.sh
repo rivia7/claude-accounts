@@ -2968,8 +2968,8 @@ if sect 10f5; then
 # 评审的那个进程只带白名单里的环境（没有沙箱的 CCA_T 这些）：review-open 的 CCA_SELF 换成 $T/rvself，它补上 run 的那一份再运行 cca；$T/rv_broken 在时
 # 它的辅助程序换成 $T/rvbroken：算启动参数（限制在里面）那一步没跑成
 { echo '#!/bin/bash'; run /bin/bash -c 'export -p' | grep -Ev ' (OLDPWD|PWD|SHLVL|_)(=|$)'; echo '[ ! -f "$CCA_T/rv_broken" ] || export CCA_HELPER="$CCA_T/rvbroken"'; echo 'exec cca "$@"'; } > "$T/rvself"
-printf '#!/bin/bash\n[ "$1" != review-open ] || export CCA_SELF="%s"\nexec "%s" "$@"\n' "$T/rvself" "$HELPERWRAP" > "$T/rvhelper"
-printf '#!/bin/bash\n[ "$1" != launch-args ] || exit 134\nexec "%s" "$@"\n' "$HELPERWRAP" > "$T/rvbroken"
+printf '#!/bin/bash\n[ "$1" != review-open ] || export CCA_SELF="%s"\nexec "%s" "$@"\n' "$T/rvself" "${HELPERWRAP:-$HELPER_BIN}" > "$T/rvhelper"
+printf '#!/bin/bash\n[ "$1" != launch-args ] || exit 134\nexec "%s" "$@"\n' "${HELPERWRAP:-$HELPER_BIN}" > "$T/rvbroken"
 chmod 755 "$T/rvself" "$T/rvhelper" "$T/rvbroken"
 rv() {   # rv 说的话 [环境…]：起一个 alice 的会话，做完一轮（用户说了这句话），等评审的结果。cca 说的在 $rvo、退出码 $rvrc；评审的结果在 $rvn（一行 JSON，
 	# 没有评审是空的）；$rva 是 claude 的参数，$rvs 是接收进程的 socket
