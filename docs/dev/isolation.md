@@ -51,7 +51,7 @@
 ## 时区跟出口
 - 做什么（3.9.3 起，2026-12-02 维护者要的，`docs/research/browser-isolation.md` 的建议）：账号专属的 Chrome（网页版、登录、邮箱助手打开的链接）和桌面 App（Claude App、ChatGPT App、Antigravity App）
   带上出口所在地的时区（`open -n -a … --env TZ=<IANA>`；Chrome、Electron 的各个子进程都继承，`Intl`、`Date` 跟着变），网页看到的时区和出口 IP 对得上。
-  维护者定的：每个账号一个开关、新加的账号默认开（3.9.3–3.9.11 是所有账号默认开；2026-12-04 维护者改成已有的账号不用跟着出口改时区，3.9.12 起）；只改时区，语言不动（不加 `-AppleLanguages`、不改资料里的 `intl.accept_languages`）；终端里的 claude / codex / agy 不给 `TZ`。
+  维护者定的：每个账号一个开关、新加的账号默认开（3.9.3–3.9.11 是所有账号默认开；2026-12-04 维护者改成已有的账号不用跟着出口改时区，3.9.12 起）；系统 Chrome 与桌面 App 只改时区、语言不动（不加 `-AppleLanguages`、不改资料里的 `intl.accept_languages`），`CCA-Chromium` 仅在「时区跟出口」开启且拿到有效出口时区时按出口国家对齐 `--lang` / `--accept-lang` 与 `cca-identity.json` 的 `languages`（关闭时不强制改写浏览器语言）；终端里的 claude / codex / agy 不给 `TZ`。
   只在 macOS 上（Linux 没有账号专属的浏览器和 App）；第三方 API 账号没有。
 - 时区从哪来：出口检测（`coffee_check`）读的 ip.net.coffee 的 iprisk 里的 `timezone`；`py exit-tz pick` 只认 `/usr/share/zoneinfo` 里有的 IANA 名字。
   没给、不认识时这次用这台 Mac 的时区，打开网页版、App 时说一句（不停、不问）。`CCA_SKIP_CHECK` 时没有出口检测，也没有时区。

@@ -102,13 +102,23 @@ pub fn record_of(dir: &str) -> Option<Dict> {
 }
 
 /// 没有记录就建一份（第一次打开这个账号的浏览器、第一次备份或导出时）：编号与固定 Apple Silicon 硬件指纹一次定下；
-/// 旧版本建的 `browser.json` 还没有 `fingerprint` 时顺手补齐
+/// 旧版本建的 `browser.json` 还没有 `fingerprint` 或仍是旧版默认噪声策略时顺手补齐升级（`CCA_RO` 只读模式下不写文件）
 pub fn ensure_record(key: &str) -> R<Dict> {
     let dir = adir(key);
     if let Some(d) = record_of(&dir) {
-        if !*RO && d.dict("fingerprint").and_then(|fp| identity::valid_fingerprint(&fp)).is_none() {
-            d.set("fingerprint", identity::sample_apple_silicon_fingerprint());
-            save_json(&path::join(&dir, RECORD), &V::Dict(d.clone()), Some(0o600), false)?;
+        if !*RO {
+            let upgraded = match d.dict("fingerprint") {
+                Some(fp) => match identity::valid_fingerprint(&fp) {
+                    Some(norm) if !V::Dict(norm.clone()).py_eq(&V::Dict(fp)) => Some(norm),
+                    Some(_) => None,
+                    None => Some(identity::sample_apple_silicon_fingerprint()),
+                },
+                None => Some(identity::sample_apple_silicon_fingerprint()),
+            };
+            if let Some(new_fp) = upgraded {
+                d.set("fingerprint", new_fp);
+                save_json(&path::join(&dir, RECORD), &V::Dict(d.clone()), Some(0o600), false)?;
+            }
         }
         return Ok(d);
     }
