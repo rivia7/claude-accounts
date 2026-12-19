@@ -102,7 +102,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_COMMERCIAL_PUBKEY="${CS_KEY:-}" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -112,7 +112,7 @@ sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 }
 pass=0; fail=0
@@ -3956,6 +3956,29 @@ cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"
 node_rn US-Z9 192.0.2.44 US-D 192.0.2.4; oc_restart; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 # 账号浏览器的资料与 CCA-Chromium 内核（cca browser，docs/dev/browser.md）：看、备份、恢复（要同意：终端里问，App 带着 CCA_GRANT 重跑）、导出和导入
 #（口令：终端里问两遍，App 里是提问会话、一页问完；CCA-Chromium 下走钥匙串主密钥纯离线 SQLite v11 重加密，零 CDP 进程）以及内核安装/热升级/回滚
+# 用 CCA-Chromium 的是占着 Team 名额的账号（别的用这台 Mac 上的 Google Chrome，像 3c 里的副号）：起一台真的授权网关，给 alice 启用。
+# 凭证要网关的公钥才验得过：CS_KEY 有字时 run 带着它
+CS="$T/comm_srv"
+rm -rf "$CS" "$H/.cca/kernels" "$H/.cca/teams"
+mkdir -p "$CS/data" "$CS/kernels"
+openssl ecparam -name prime256v1 -genkey -noout -out "$CS/key.pem" 2>/dev/null
+openssl req -new -x509 -sha256 -key "$CS/key.pem" -subj /CN=cca-commercial -days 2 -out "$CS/cert.pem" 2>/dev/null
+CS_PIN=$(tm_pin "$CS")
+printf '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff\n' > "$CS/signing.key"
+chmod 600 "$CS/signing.key"
+CS_PUB=$("$HELPER_BIN" commercial-issue pubkey < "$CS/signing.key")
+ssh-keygen -q -t ed25519 -N '' -C cca-owner-test -f "$CS/owner_ed25519"
+ssh-keygen -q -t ed25519 -N '' -C cca-wrong-test -f "$CS/wrong_ed25519"
+printf '{"MAX-1": {"plan": "max"}}\n' > "$CS/codes.json"; chmod 600 "$CS/codes.json"
+"$HELPER_BIN" commercial-server --cert "$CS/cert.pem" --key "$CS/key.pem" --signing-key "$CS/signing.key" \
+	--owner-pubkey "$CS/owner_ed25519.pub" --data-dir "$CS/data" --kernel-dir "$CS/kernels" --codes-file "$CS/codes.json" \
+	--listen 127.0.0.1:0 --port-file "$CS/port" >>"$CS/log" 2>&1 &
+CS_PID=$!; TMPIDS="$TMPIDS $CS_PID"
+for i in $(seq 1 50); do [ -s "$CS/port" ] && break; sleep 0.1; done
+CS_URL="https://127.0.0.1:$(cat "$CS/port")"
+CS_KEY="$CS_PUB"
+CST=$(run "${HELPERWRAP:-$HELPER_BIN}" team-new 个人组 --accounts claude:alice@example.com | sed -n 1p)
+run "${HELPERWRAP:-$HELPER_BIN}" team-activate free "$CST" --want claude:alice@example.com --endpoint "$CS_URL" --pins "$CS_PIN" >/dev/null
 : > open.log; rm -f "$H/fake-chrome.log"
 run CCA_TTY="$(ans)" cca web alice >/dev/null 2>&1   # 打开过一次：资料目录、偏好、固定指纹记录与冷启动身份文件都有了
 bid_a=${AD##*/}; ACD=$(cd "$AD/chrome" && pwd -P); PW='correct horse battery'
@@ -3984,6 +4007,7 @@ ok "别的备份的同意不算数" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consen
 out=$(runev CCA_GRANT="browser_restore:$bid_a:$B1" cca browser restore alice "$B1" 2>&1); rc=$?
 B2=$(ls "$AD/browser-backups" | grep -E '^[0-9]{8}-[0-9]{6}(-[0-9]+)?$' | grep -vx "$B1" | tail -n 1)
 ok "同意以后（CCA_GRANT）：换回那一份，现在的先自动备份（恢复前自动备份，换错了还能换回来）；result 事件 browser_restore" '[ $rc -eq 0 ] && [ "$(cat "$AD/chrome/Default/marker")" = one ] && [ -n "$B2" ] && [ "$(cat "$AD/browser-backups/$B2/profile/Default/marker")" = two ] && "$TESTBIN" check -f "b=$AD/browser-backups/$B2/backup.json" "b[\"auto\"] == \"restore\"" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_restore\"" && printf "%s" "$out" | grep -qF "要换回去用 cca browser restore alice@example.com $B2"'
+mv "$H/.cca/teams" "$T/cst.teams"   # 在 Team 里的用 Team 的密钥加密、不问口令（tests/browser_data.rs）：这几条要的是设口令的那一种
 out=$(run CCA_TTY="$(ans short short "$PW" "$PW-x" "$PW" "$PW")" cca browser export alice "$T/alice.ccab" 2>&1); rc=$?
 ok "cca browser export（终端里）：口令问两遍（太短、两次不一样都重问），Cookie 和书签、Local Storage 一起用口令加密成文件（只给自己读写、里面没有明文），说要像密码一样保管" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "口令至少 8 个字符：再来一次" && printf "%s" "$out" | grep -q "两次输入的不一样：再来一次" && printf "%s" "$out" | grep -qF "导出好了 alice@example.com 的浏览器资料：$T/alice.ccab（1 条 Cookie" && [ "$(head -c 4 "$T/alice.ccab")" = CCAB ] && [ "$(stat -f %Lp "$T/alice.ccab")" = 600 ] && ! grep -q sk-BROWSER-REGRESS-1 "$T/alice.ccab" && printf "%s" "$out" | grep -q "和密码一样保管"'
 ok "CCA-Chromium 纯离线导出：直接用钥匙串主密钥解密 SQLite v11 Cookie，不起任何无界面 CDP 浏览器进程；主密钥经 security -i 存入钥匙串，不进命令行" '[ ! -s "$H/fake-chrome.log" ] && [ "$(head -c 15 "$AD/chrome/Default/Cookies")" = "SQLite format 3" ] && [ -s "$T/keychain/cca-browser-safe-storage/master-key-v1" ] && ! grep -qF "$(cat "$T/keychain/cca-browser-safe-storage/master-key-v1")" security.log "$T/env.log"'
@@ -3992,6 +4016,7 @@ ok "导出到已经有了的文件：不加 --force 不覆盖（输口令之前�
 a='{"browser.export":[{"pw":"short","pw2":"short"},{"pw":"'"$PW"'","pw2":"'"$PW"'"}]}'
 out=$(sess "$a" -- cca browser export alice "$T/alice2.ccab" --force 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_export.jsonl"
 ok "App 里导出（提问会话）：口令一页问完（两个密文框），太短的带着原因重问；口令不进事件文件和输出；result 事件 browser_export" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.export browser.export" ] && evq "e.get(\"seq\") == 2 and e[\"fields\"][0][\"kind\"] == \"secret\" and e[\"fields\"][0][\"error\"] == \"口令至少 8 个字符\"" && [ "$(lastres)" = browser_export ] && ! grep -qF "$PW" "$T/ev.jsonl" && ! printf "%s" "$out" | grep -qF "$PW" && [ -f "$T/alice2.ccab" ]'
+mv "$T/cst.teams" "$H/.cca/teams"
 run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"other","value":"v","domain":".example.com","path":"/","expires":-1,"secure":true}]'
 a='{"browser.pass":[{"pw":"wrong horse battery"},{"pw":"'"$PW"'"}],"browser.import":[{"v":"y"}]}'
 out=$(sess "$a" -- cca browser import alice "$T/alice2.ccab" 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_import.jsonl"
@@ -4011,25 +4036,8 @@ out=$(runev cca codex browser backup dave 2>&1); rc=$?
 ok "cca codex browser backup：ChatGPT 账号的一样（备份在 Codex 的账号目录里），result 事件带着 Codex 的账号" '[ $rc -eq 0 ] && ls "$DD/browser-backups" | grep -qE "^[0-9]{8}-[0-9]{6}" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_backup\" and e[\"tool\"] == \"codex\""'
 out=$(run cca help 2>&1)
 ok "cca help 有浏览器资料与内核管理这几条" 'printf "%s" "$out" | grep -qF "cca browser backup [账号] | restore [账号] [编号]" && printf "%s" "$out" | grep -qF "cca browser export <账号> <文件> | import [账号] <文件>" && printf "%s" "$out" | grep -qF "cca browser kernel"'
-# CCA-Chromium 内核管理与维护者 --owner 直签 Pro（统一经 Team 商业网关预签名 HTTPS 分发，不再走任何 GitHub 方案）
-CS="$T/comm_srv"
-rm -rf "$CS" "$H/.cca/kernels" "$H/.cca/teams"
-mkdir -p "$CS/data" "$CS/kernels"
-openssl ecparam -name prime256v1 -genkey -noout -out "$CS/key.pem" 2>/dev/null
-openssl req -new -x509 -sha256 -key "$CS/key.pem" -subj /CN=cca-commercial -days 2 -out "$CS/cert.pem" 2>/dev/null
-CS_PIN=$(tm_pin "$CS")
-printf '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff\n' > "$CS/signing.key"
-chmod 600 "$CS/signing.key"
-CS_PUB=$("$HELPER_BIN" commercial-issue pubkey < "$CS/signing.key")
-ssh-keygen -q -t ed25519 -N '' -C cca-owner-test -f "$CS/owner_ed25519"
-ssh-keygen -q -t ed25519 -N '' -C cca-wrong-test -f "$CS/wrong_ed25519"
-printf '{"MAX-1": {"plan": "max"}}\n' > "$CS/codes.json"; chmod 600 "$CS/codes.json"
-"$HELPER_BIN" commercial-server --cert "$CS/cert.pem" --key "$CS/key.pem" --signing-key "$CS/signing.key" \
-	--owner-pubkey "$CS/owner_ed25519.pub" --data-dir "$CS/data" --kernel-dir "$CS/kernels" --codes-file "$CS/codes.json" \
-	--listen 127.0.0.1:0 --port-file "$CS/port" >>"$CS/log" 2>&1 &
-CS_PID=$!; TMPIDS="$TMPIDS $CS_PID"
-for i in $(seq 1 50); do [ -s "$CS/port" ] && break; sleep 0.1; done
-CS_URL="https://127.0.0.1:$(cat "$CS/port")"
+# CCA-Chromium 内核管理与维护者 --owner 直签 Pro（统一经 Team 商业网关预签名 HTTPS 分发，不再走任何 GitHub 方案）。前面给 alice 启用用的那个 Team 不要了
+CS_KEY=""; rm -rf "$H/.cca/kernels" "$H/.cca/teams"
 mk_cr_rel() {
 	local ver="$1" crv="$2" dmg="CCA-Chromium-$1-macos-arm64.dmg" sz sha
 	printf 'FAKE-CCA-CHROMIUM-DMG %s\n' "$crv" > "$CS/kernels/$dmg"
@@ -4067,14 +4075,15 @@ out=$(run "${CSE[@]}" CCA_TTY="$(ans n)" cca web alice 2>&1); rc=$?
 sess '{}' -- /usr/bin/env "${CSE[@]}" cca web alice >/dev/null 2>&1; rc2=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_setup.jsonl"
 ok "打开网页版时才走到安装引导的先问一句：不装（终端里答不、App 里取消）的话什么都不建、不下载，说以后怎么接着做" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "没有安装：以后运行 cca browser setup 接着做" && [ $rc2 -ne 0 ] && [ "$(asks)" = browser.kernel_install ] && evq "e.get(\"q\") == \"browser.kernel_install\" and \"不用注册\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cancelled\"" && [ ! -e "$H/.cca/teams/index.json" ] && [ ! -e "$H/.cca/kernels" ]'
 out=$(sess '{}' -- /usr/bin/env "${CSE[@]}" cca browser setup alice 2>&1); rc=$?
-ok "安装引导（提问会话）：什么都不问，开免费版、下载、启用一次走完；建的「个人组」不动账号表；result 事件 browser_setup" '[ $rc -eq 0 ] && [ -z "$(asks)" ] && [ "$(lastres)" = browser_setup ] && printf "%s" "$out" | grep -q "激活好了「个人组」：○ Free，独立浏览器 3/3" && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.2/CCA Chromium.app" ] && cmp -s "$H/.cca/accounts.json" "$T/tbl.setup"'
+ok "安装引导（提问会话）：什么都不问，开免费版、下载、启用一次走完，只启用点名的这个账号；建的「个人组」不动账号表；result 事件 browser_setup" '[ $rc -eq 0 ] && [ -z "$(asks)" ] && [ "$(lastres)" = browser_setup ] && printf "%s" "$out" | grep -q "激活好了「个人组」：○ Free，独立浏览器 1/3" && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.2/CCA Chromium.app" ] && cmp -s "$H/.cca/accounts.json" "$T/tbl.setup"'
 out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca browser setup alice 2>&1); rc=$?
 ls_t=$(run "${CSE[@]}" cca team ls 2>&1); pl_t=$(run "${CSE[@]}" cca team plans 2>&1)
 st_t=$(run "${CSE[@]}" cca team activate 2>&1); fr_t=$(run "${CSE[@]}" cca team activate 个人组 --free 2>&1)
-ok "都好了再运行一次：什么都不问，说怎么打开；cca team ls 和 cca team plans 说现在是哪一档（不上色时靠记号也分得开）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "准备好了：打开网页版运行 cca web alice@example.com" && printf "%s" "$ls_t" | grep -q "^○ Free  个人组（[0-9a-f]\{8\}）  你创建的$" && printf "%s" "$ls_t" | grep -q "^  独立浏览器 3/3 个账号$" && printf "%s" "$pl_t" | grep -q "○ Free.*● Pro.*◆ Max.*✦ Ultra" && printf "%s" "$pl_t" | grep -qF "▲ 现在" && printf "%s" "$pl_t" | grep -q "设备都不限"'
-ok "cca team activate：激活过的什么都不写是说现在怎样；--free 再来一遍还是它，说有激活码怎么用" 'printf "%s" "$st_t" | grep -q "^○ Free  个人组  你创建的$" && printf "%s" "$st_t" | grep -q "◆ Max\|● Pro" && printf "%s" "$fr_t" | grep -q "激活好了「个人组」：○ Free，独立浏览器 3/3" && printf "%s" "$fr_t" | grep -q "有激活码的话：cca team activate [0-9a-f]* --code"'
+ok "都好了再运行一次：什么都不问，说怎么打开；cca team ls 和 cca team plans 说现在是哪一档（不上色时靠记号也分得开）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "准备好了：打开网页版运行 cca web alice@example.com" && printf "%s" "$ls_t" | grep -q "^○ Free  个人组（[0-9a-f]\{8\}）  你创建的$" && printf "%s" "$ls_t" | grep -q "^  独立浏览器 1/3 个账号$" && printf "%s" "$pl_t" | grep -q "○ Free.*● Pro.*◆ Max.*✦ Ultra" && printf "%s" "$pl_t" | grep -qF "▲ 现在" && printf "%s" "$pl_t" | grep -q "设备都不限"'
+ok "cca team activate：激活过的什么都不写是说现在怎样；--free 再来一遍还是它，说有激活码怎么用" 'printf "%s" "$st_t" | grep -q "^○ Free  个人组  你创建的$" && printf "%s" "$st_t" | grep -q "◆ Max\|● Pro" && printf "%s" "$fr_t" | grep -q "激活好了「个人组」：○ Free，独立浏览器 1/3" && printf "%s" "$fr_t" | grep -q "有激活码的话：cca team activate [0-9a-f]* --code"'
 mn_t=$(run "${CSE[@]}" CCA_TTY="$(ans q)" cca 2>&1); bn_t=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca @alice --version 2>&1)
 ok "选账号的菜单标题下面、启动时的横幅里说这台设备的 Team 是哪一档" 'printf "%s" "$mn_t" | grep -A1 "选择 Claude 账号" | grep -q "^○ Free 个人组$" && printf "%s" "$bn_t" | grep -q "^  Team  ○ Free 个人组$"'
+for e in bob carol; do run "${CSE[@]}" cca team browser-profile 个人组 add "claude:$e@example.com" >/dev/null 2>&1; done   # 免费版的三个名额占满
 run "${CSE[@]}" cca _gui state > "$GF/state_browser_setup.json" 2>/dev/null </dev/null
 ok "_gui state：alice 都好了，配置和 Team 的一致（这台先用着的那一份定给了 Team）；没轮到名额的 erin 差「启用」这一步、说满了；config.teams 里是哪一档、哪些账号启用了、还有哪些没有；config.browser_plans 是四档" 'jok "(lambda a, b, p: a[\"setup\"][\"ready\"] and a[\"config\"][\"state\"] == \"synced\" and a[\"config\"][\"rev\"] == 1 and b[\"setup\"][\"step\"] == \"slot\" and b[\"setup\"][\"action\"] == \"upgrade\" and \"3/3\" in b[\"setup\"][\"why\"] and p[\"plan\"] == \"free\" and p[\"tier\"] == \"entry\" and p[\"next\"][\"id\"] == \"pro\" and \"alice@example.com\" in p[\"browser_profiles\"][\"claude\"] and \"erin@example.com\" in p[\"idle_profiles\"][\"claude\"])(acct(0, \"alice@example.com\")[\"browser\"], acct(0, \"erin@example.com\")[\"browser\"], d[\"config\"][\"teams\"][0][\"browser_plan\"]) and [p[\"id\"] for p in d[\"config\"][\"browser_plans\"]] == [\"free\", \"pro\", \"max\", \"ultra\"]" < "$GF/state_browser_setup.json"'
 a='{"browser.setup_full":[{"v":"code"}],"team.activate_code":[{"code":"NOPE"},{"code":"MAX-1"}]}'
