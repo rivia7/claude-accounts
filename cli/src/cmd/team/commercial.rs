@@ -944,7 +944,7 @@ pub fn team_plan_summary(t: &Team) -> V {
             "plan" => g.plan.as_str(),
             "label" => plan_label(&g.plan),
             "tier" => tier_of(&g.plan),
-            "next" => next_doc(&g.plan),
+            "next" => next_doc(&g.plan, g.effective_max_profiles() as i64),
             "paid" => g.is_paid(),
             "max_profiles" => g.effective_max_profiles() as i64,
             "used_profiles" => used.len() as i64,
@@ -964,7 +964,7 @@ pub fn team_plan_summary(t: &Team) -> V {
             "plan" => FREE.id,
             "label" => FREE.label,
             "tier" => FREE.tier,
-            "next" => next_doc(FREE.id),
+            "next" => next_doc(FREE.id, FREE.profiles),
             "paid" => false,
             "max_profiles" => FREE_MAX_PROFILES as i64,
             "used_profiles" => used.len() as i64,
@@ -1279,10 +1279,29 @@ pub fn commercial_post(
             return Ok((0, dict! { "error" => "sign" }));
         };
         headers.extend(["-H".into(), format!("X-Cca-Sig: {sig}")]);
-        return commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout);
+        return past_misdirected(&MISDIRECTED_WAITS, || {
+            commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout)
+        });
     }
     let body = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact());
-    commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout)
+    past_misdirected(&MISDIRECTED_WAITS, || commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout))
+}
+
+/// 碰到 421 隔多久再送（毫秒）；这几次都是 421 就照报
+const MISDIRECTED_WAITS: [u64; 4] = [100, 300, 600, 1000];
+
+/// 网关重起的那几秒里，CDN 连到反向代理（Traefik）的连接用的是默认的 TLS 选项；网关回来以后，这些连接送来的它都回 421，要等连接断开才好。
+/// 请求没有到网关（nonce 没有用掉），别的连接是好的，所以同一份再送一次就行，存云端备份也一样（RFC 9110 15.5.20）
+fn past_misdirected<T>(waits: &[u64], mut send: impl FnMut() -> R<(i64, T)>) -> R<(i64, T)> {
+    for ms in waits {
+        let got = send()?;
+        if got.0 != 421 {
+            return Ok(got);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(*ms));
+        signal::check()?;
+    }
+    send()
 }
 
 /// 向商业网关传输二进制密文（云端零知识 Vault 的 `PUT` / `GET`）
@@ -1346,15 +1365,18 @@ pub fn commercial_raw(
     let out_file = path::join(&tmp.path, "body.bin");
     args.extend(["-o".into(), out_file.clone(), "-w".into(), "%{http_code}".into()]);
     args.push(format!("{}/{clean_rel}", endpoint.trim_end_matches('/')));
-    let sent = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64).run();
-    signal::check()?;
-    let Ok(r) = sent else { return Ok((0, Vec::new())) };
-    if r.rc != 0 {
-        return Ok((0, Vec::new()));
-    }
-    let code = std::str::from_utf8(&r.stdout).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
-    let data = std::fs::read(&out_file).unwrap_or_default();
-    Ok((code, data))
+    past_misdirected(&MISDIRECTED_WAITS, || {
+        // 回答是空的时 curl 不一定写这个文件：先删掉，别读到上一次的
+        let _ = std::fs::remove_file(&out_file);
+        let sent = Proc::new(args.clone()).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64).run();
+        signal::check()?;
+        let Ok(r) = sent else { return Ok((0, Vec::new())) };
+        if r.rc != 0 {
+            return Ok((0, Vec::new()));
+        }
+        let code = std::str::from_utf8(&r.stdout).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
+        Ok((code, std::fs::read(&out_file).unwrap_or_default()))
+    })
 }
 
 fn commercial_curl(
@@ -1771,7 +1793,7 @@ fn show_status(t: &Team, view: Option<&TeamBrowserView>, paint: Paint) {
     if !later.is_empty() {
         out!("  接着用        {}", later_line(&later));
     }
-    if let Some(up) = next_of(&g.plan).filter(|_| !late) {
+    if let Some(up) = next_of(&g.plan, max).filter(|_| !late) {
         out!("  再往上        {}：{} 个独立浏览器（cca team plans 看对照）", badge(up.id, paint), up.profiles);
     }
     if used.is_empty() {
@@ -2261,7 +2283,7 @@ pub fn cmd_team_browser_profile(args: &[String]) -> R<()> {
                             plan_label(plan_name),
                             current.len(),
                             &t.id[..8],
-                            next_of(plan_name).map_or("或者联系维护者".to_string(), |up| format!(
+                            next_of(plan_name, max_p as i64).map_or("或者联系维护者".to_string(), |up| format!(
                                 "或者升到 {}（{} 个，cca team activate {} --code）",
                                 up.label,
                                 up.profiles,
@@ -2375,6 +2397,25 @@ mod tests {
     const SAMPLE_TID: &str = "45391bb0e9129a8a817e3e03219a08a8";
     const SAMPLE_SALT: &str = "aabbccddeeff00112233445566778899";
     const SAMPLE_MASTER: &str = "1111111111111111222222222222222233333333333333334444444444444444";
+
+    #[test]
+    fn a_421_is_sent_again() {
+        // 一次次回什么；给出最后交回的和一共送了几次
+        let run = |answers: &[i64]| {
+            let mut sent = 0;
+            let got = past_misdirected(&[0, 0, 0], || {
+                sent += 1;
+                Ok((answers[sent - 1], sent))
+            });
+            (got.unwrap(), sent)
+        };
+        assert_eq!(run(&[421, 421, 200]), ((200, 3), 3), "交回的是最后那一次的");
+        assert_eq!(run(&[421, 421, 421, 200]), ((200, 4), 4));
+        assert_eq!(run(&[421, 421, 421, 421, 200]), ((421, 4), 4), "一直是 421：照报");
+        for code in [0, 200, 401, 429, 502] {
+            assert_eq!(run(&[code, 200]), ((code, 1), 1), "别的都只送一次");
+        }
+    }
 
     #[test]
     fn grant_and_roster_signatures_and_quotas() {

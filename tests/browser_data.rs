@@ -36,6 +36,16 @@ pub const ALICE: &str = "alice@example.com";
 const API: &str = "直连";
 const PASS: &str = "correct horse battery";
 
+/// 假的 curl：往授权网关送的，`~/misdirected` 里还有次数就回 421、减一次；别的、次数用完了都交给真的
+const MISDIRECTED: &str = r#"n=$(cat "$HOME/misdirected")
+case "$*" in *"$CCA_COMMERCIAL_ENDPOINT/"*) ;; *) n=0 ;; esac
+[ "$n" -gt 0 ] || exec /usr/bin/curl "$@"
+echo $((n - 1)) > "$HOME/misdirected"
+out=
+while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
+if [ -n "$out" ]; then echo 'Misdirected Request' > "$out"; printf 421; else printf 'Misdirected Request\n\n421'; fi
+"#;
+
 /// 一台「Mac」：临时的 HOME 和 ~/.cca（三种工具的账号表），默认装好假的 `CCA Chromium.app` 与沙箱专属主密钥；
 /// 另备一份假的 `Google Chrome.app`（用于旧资料自动迁移和 Intel 回退测试）
 pub struct Mac {
@@ -90,6 +100,19 @@ impl Mac {
 
     fn run_tool(&self, tool: &str, args: &[&str], input: &str) -> Ran {
         ran(self.sb.helper(["browser-data"].iter().chain(args)).env("CCA_TOOL", tool).input(input).timeout(Duration::from_secs(90)))
+    }
+
+    /// 接下来往授权网关送的 n 次，它前面的反向代理都不收（421，请求没有到网关）；别的照常
+    pub fn misdirect(&mut self, n: usize) {
+        self.sb.fake("curl", MISDIRECTED);
+        let path = format!("{}:/usr/bin:/bin", self.sb.bin().display());
+        self.sb.set_env("PATH", path);
+        fsx::write(self.sb.home.join("misdirected"), n.to_string());
+    }
+
+    /// 还有几次没碰上
+    pub fn misdirected(&self) -> String {
+        fsx::read_text(self.sb.home.join("misdirected")).trim().to_string()
     }
 
     /// 这台的 fake-chrome.log：每次起来一行
@@ -1490,7 +1513,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     assert_eq!(prep_codex_after.code, 0, "升级商业版后第 4 个独立 Profile 正常准备启动：{prep_codex_after:?}");
 
     // 4. 多设备最小权限密钥分发、免口令 `.ccab` 导出/导入，以及零知识云端 Cookie + 指纹 Vault `push` / `pull`
-    let member_bob = make_mac(t, "member-bob", "办公", &[]);
+    let mut member_bob = make_mac(t, "member-bob", "办公", &[]);
     let member_eve = make_mac(t, "member-eve", "访客", &[]);
 
     let inv_bob = lines(&helper_run(&admin_a, &["team-invite", &tid1, "bob-mbp", "--accounts", "claude:bob@example.com"], ""));
@@ -1552,8 +1575,11 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     updated_jar.push(cookie("cloud_sync", "vault-secret-cookie-v2", ".claude.ai", now() + 86400.0));
     chromefake::write_sqlite_jar(&admin_a.live("bob@example.com"), &admin_a.master_key, &updated_jar);
 
+    // 网关前面的反向代理有时不收（421）：自己再送，存的、取的都不用人再来一次
+    admin_a.misdirect(2);
     let pushed = lines(&admin_a.run(&["push", &admin_a.bob], ""));
     assert_eq!((pushed[0].as_str(), pushed[2].as_str(), pushed[3].as_str()), ("研发一组", "5", "6"), "{pushed:?}");
+    assert_eq!(admin_a.misdirected(), "0");
     let vault_disk = all_files_bytes(&comm_data);
     for secret in ["vault-secret-cookie-v2", "sk-secret-value-1", "idb-secret-4", "bob@example.com"] {
         assert!(
@@ -1565,7 +1591,9 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let cloud_list = lines(&member_bob.run(&["cloud", &bob_on_member], ""));
     assert!(cloud_list[0] == "研发一组" && cloud_list[1].len() == 32 && cloud_list.len() == 3, "{cloud_list:?}");
 
+    member_bob.misdirect(2);
     let pulled = lines(&member_bob.run(&["pull", &bob_on_member], ""));
+    assert_eq!(member_bob.misdirected(), "0");
     assert_eq!((pulled[0].as_str(), pulled[3].as_str()), ("研发一组", "5"), "{pulled:?}");
     let pull_auto_id = pulled[6].clone();
     assert!(!pull_auto_id.is_empty(), "覆盖前自动留下一份本地快照：{pulled:?}");

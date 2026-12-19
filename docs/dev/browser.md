@@ -47,7 +47,7 @@
 | `ultra` Ultra | ✦ 渐变（`premium`） | 200 | 20 份，20 MiB | 随时换账号 |
 
 - 一个 Team 手里有多少照授权网关的账本（下面「授权网关」），记的是买的那一刻给的数：改这张表不影响已经买了的。`business`（`listed` 是假）是 4.1.0-beta.3 及以前的叫法：照旧认，不再列。
-  维护者直签（`--owner`）是同一档的浏览器十倍，云端两倍（`owner_quota`）。
+  维护者直签（`--owner`）是同一档的浏览器十倍，云端两倍（`owner_quota`）。手里的名额可以比表里的多（直签的、以前签的），所以「再往上」「升到 …」只说名额比现在多的那一档，没有就不提（`next_of`）。
 - 设备不限，但凭证和接口里还留着以前的字段：`PlanGrant.max_seats`（签名的原文里有它，去掉的话以前的 cca 验不过）、`config.browser_plans` 的 `seats`、`browser_plan.max_seats` 都写 `SEATS`（10000），没人看。`MemberSeat` 只证明这台设备是这个 Team 的，不计数。
 - 客户端只看 `plan` 的样子（`plan_ok`：小写字母开头、最长 16 个字），不认得的照它自己的名字写、不画徽标。4.1.0-beta.3 及以前只认 free、pro、business，**不认得的当没激活**：
   Team 换成 Max、Ultra 以前，先把它的设备都更新。网关签发时只认表里的；激活码文件里写了不认得的档位的码当作没有。
@@ -123,7 +123,7 @@
 - `tests/isolation_runtime.rs`：核验 `CCA-Chromium` 运行记录必须带指向该账号资料目录 `cca-identity.json` 的 `--cca-identity-file`。
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
-  免费版什么都不填、按网络限量；以前的账本接着用；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
+  免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
   `ledger.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。
 - 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版一句都不问、名额满了输激活码、退款以后后台同步换回免费版），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
 
@@ -146,10 +146,12 @@
 - **对象存储**：Cloudflare R2，纯 Rust 的 `rustls` + SigV4，不用 SDK。安装包在 `--r2-bucket`，云端备份在 `--vault-bucket`：**两个桶要分开**，后一个不开公开访问（没写、写成同一个时启动会说一句）；安装包的桶开着公开地址的话，直链的期限和名额就都没有意义。
 - **两级凭证**：`PlanGrant`（`cca-commercial-grant-v1`）、`ProfileRoster`（`cca-commercial-roster-v1`）由网关的 `--signing-key` 签，`MemberSeat`（`cca-team-seat-v1`）由 Team 的根密钥或者管理员的签；签名的原文在各自的 `signing_bytes` / `payload_without_ns`，都能离线验。
   冷启动写给内核的 `cca-identity.json` 里有 `license: {v, tid, pid, grant, roster}`（`identity_license_dict`）：内核那一半照这两段原文用 BoringSSL 的 `ED25519_verify` 验就行，不用联网；验不验、什么时候开始验由内核的仓库定。验到期时要记得：免费版不到期（只看 `plan`），付费的到期以后启用过的照常打得开。
-- **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
+- **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。前面的反向代理没收下、请求还没到网关的（421）客户端自己再送，最多四次（`past_misdirected`）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
 
 部署（每次都要维护者同意，docs/dev/team.md 那台服务器是另一回事）：
 1. **先网关，再发客户端**。新的 cca 遇到没更新的网关开不了免费版（`/v1/team/activate` 是 404，会说「授权网关还没有更新」），激活码照常能用；以前的 cca 遇到新的网关开不了免费版（410，让它更新），别的照旧。
 2. 换程序以前备份 `--data-dir`（账本）和 `--codes-file`。退回旧的程序时把 `commercial-state.json.v1` 换回来（换成新格式以后买的会丢）。
 3. 启动命令：去掉 `--otp-log`（还认，没用了）；加 `--owner-pubkey`（没有就是关掉直签）、`--vault-bucket`（先把原来那个桶里 `vault/` 下面的都拷过去再换，不然以前的备份看不到）。
-4. 起来以后看 `/v1/health`，再拿一个测试用的 Team 走一遍：开免费版、输一个测试的码、查、退款。
+4. 起来以后看 `/v1/health`（反向代理要几秒才重新认到它，这时候是 404），再拿一个测试用的 Team 走一遍：开免费版、输一个测试的码、查、退款。
+5. 网关的路由别写 `tls.options`，用默认的那一套。Traefik（3.7 的 `snicheck`）记着每条连接握手时用的是哪一套，和路由要的不一样就回 421：网关重起、路由不在的那几秒里，CDN 连上来的用的是默认的，路由写了别的，回来以后就对不上，要等这些连接空闲 3 分钟断开才好。
+   2026-12-19 线上就是这样（写的是 `modern@file`）：重起以后的几分钟里一成多的请求是 421，不停地去问反而让那几条连接一直断不了。客户端自己会再送（`past_misdirected`），4.1.0-beta.4 及以前的碰到就是失败。

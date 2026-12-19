@@ -1810,7 +1810,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   只差给多少。`config.teams[].browser_plan`（`team ls --json`、`team devices --json` 的也是）：没激活过、也没给账号启用过是 null（旧版 cca 没有这个字段），不然是
   `{"activated": true, "plan": "max", "label": "Max", "tier": "advanced", "next": {"id": "ultra", "label": "Ultra", "tier": "premium"} | null, "paid": true, "max_profiles": 60, "used_profiles": 3, "max_seats": 10000, "vault_versions": 20,
   "vault_max_bytes": 20971520, "expires_epoch": 1825577000, "expired": false, "later": [{"plan": "pro", "label": "Pro", "days": 120}], "endpoint": "https://…" | null, "browser_profiles": {工具: [启用了独立浏览器的账号的邮箱…]}, "browser_configs": {工具: {邮箱: {"rev", "at_epoch", "by", "model", "chip"}}}, "idle_profiles": {工具: [还没启用的账号的邮箱…]} | null}`：
-  `label`、`tier`、`next`（往上一档，没有是 null）、`browser_configs`（给它们定的浏览器配置是什么样的电脑、第几版）、`idle_profiles`（「启用账号」列它们；只给管得了这个 Team 的设备，成员的是 null）是新加的：没有 `label` 时 App 照 `plan` 写（首字母大写），`tier` 没有、不认识时只写名字。没激活的 `activated` 是 false、`plan` 是 `free`。`later`（新加的）：这一档用完以后接着用的（升档时原来剩的、排在后面的低一档的激活码），照先后，没有是空数组：App 在用到哪天后面接一句「之后接着用 X」；
+  `label`、`tier`、`next`（往上一档，名额要比现在的多；没有是 null）、`browser_configs`（给它们定的浏览器配置是什么样的电脑、第几版）、`idle_profiles`（「启用账号」列它们；只给管得了这个 Team 的设备，成员的是 null）是新加的：没有 `label` 时 App 照 `plan` 写（首字母大写），`tier` 没有、不认识时只写名字。没激活的 `activated` 是 false、`plan` 是 `free`。`later`（新加的）：这一档用完以后接着用的（升档时原来剩的、排在后面的低一档的激活码），照先后，没有是空数组：App 在用到哪天后面接一句「之后接着用 X」；
   `expires_epoch`：免费版不到期，是 null；`expired`：到期了——启用过的账号照常打得开，再启用、存云端按免费版算，直到续上。`max_seats` 是以前的设备上限，现在不限设备（写 10000），App 不再显示。
   这几档说的是 Team 的浏览器服务，和账号自己的套餐（`plan_tier`）是两回事：App 用同一套徽标，只放在 Team 那一块和账号页的「浏览器」一节里。
   - **激活、升级**（`cca team activate <Team> [--code]`；管理员的设备）：提问会话。不带模式时：还没激活的开免费版（什么都不问），到期了的问激活码；`--code` 直接输激活码（升级、续期）。成了 `result` 的 `team_activated`，`message` 说是哪一档、天数怎么算的。

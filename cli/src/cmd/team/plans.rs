@@ -173,10 +173,10 @@ pub fn tier_of(id: &str) -> &'static str {
     plan_of(id).map_or("", |p| p.tier)
 }
 
-/// 往上一档（还列着的）；最高的、不认得的没有
-pub fn next_of(id: &str) -> Option<&'static Plan> {
+/// 往上一档（还列着的），而且名额比现在的（have）多：直接签的、以前签的能比表里的多，别叫人换成更少的。最高的、不认得的、没有更多的是 None
+pub fn next_of(id: &str, have: i64) -> Option<&'static Plan> {
     let at = PLANS.iter().position(|p| p.id == id)?;
-    PLANS.iter().skip(at + 1).find(|p| p.listed)
+    PLANS.iter().skip(at + 1).find(|p| p.listed && p.profiles > have)
 }
 
 fn plan_dict(p: &Plan) -> Dict {
@@ -194,8 +194,8 @@ pub fn plans_doc() -> V {
 }
 
 /// 给界面的往上一档：`{id, label, tier}`；没有是 null
-pub fn next_doc(id: &str) -> V {
-    next_of(id).map_or(V::None, |p| V::Dict(dict! { "id" => p.id, "label" => p.label, "tier" => p.tier }))
+pub fn next_doc(id: &str, have: i64) -> V {
+    next_of(id, have).map_or(V::None, |p| V::Dict(dict! { "id" => p.id, "label" => p.label, "tier" => p.tier }))
 }
 
 // ---- 终端里怎么画 ----
@@ -437,9 +437,13 @@ mod tests {
 
     #[test]
     fn upgrades_go_one_step_up() {
-        let next = |p: &str| next_of(p).map(|p| p.id);
+        let next = |p: &str| next_of(p, plan_of(p).map_or(0, |p| p.profiles)).map(|p| p.id);
         assert_eq!((next("free"), next("pro"), next("max"), next("ultra")), (Some("pro"), Some("max"), Some("ultra"), None));
-        assert_eq!((next("business"), next("titan")), (Some("ultra"), None));
+        assert_eq!((next("business"), next("titan")), (None, None), "以前的 Business 和 Ultra 一样多");
+        // 手里的和表里的不一样：只说比手里多的
+        let from = |id: &str, have: i64| next_of(id, have).map(|p| p.id);
+        assert_eq!(from("business", 77), Some("ultra"));
+        assert_eq!([50, 60, 200, 500].map(|n| from("pro", n)), [Some("max"), Some("ultra"), None, None]);
         assert!(paid_plan("free").is_none() && paid_plan("max").is_some() && paid_plan("titan").is_none());
     }
 

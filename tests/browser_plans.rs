@@ -23,6 +23,7 @@ pub const MODULE: Module = Module {
         case!(a_refund_takes_the_plan_back),
         case!(the_free_plan_asks_nothing_and_is_limited_per_network),
         case!(the_old_ledger_is_carried_over),
+        case!(a_421_in_front_of_the_gateway_is_sent_again),
         case!(setup_walks_through_the_steps),
         case!(the_teams_config_follows_the_account),
         case!(a_full_ultra_team_reaches_one_device),
@@ -555,12 +556,32 @@ fn the_old_ledger_is_carried_over(t: &mut Ctx) {
     gw.rewrite(|doc| *doc = old.clone());
     assert_eq!(gw.free(&m, &signed, None)[2..5], ["pro", "1", "500"], "再激活一次：还是原来那一档");
     assert_eq!(left(&m, &signed).1, 3650);
+    // 名额比往上几档都多：别叫它「升」到更少的；没那么多的照常说
+    assert!(brief(&m, &signed)["next"].is_null() && !show(&m, &signed).contains("再往上"), "{}", show(&m, &signed));
     assert!(gw.redeem(&m, &bought, "OLD-1")[8].contains("天数没有变"));
     assert_eq!(left(&m, &bought), ("pro".to_string(), 100, Vec::new()));
+    assert!(brief(&m, &bought)["next"]["id"].str() == "max" && show(&m, &bought).contains("再往上        ◆ Max：60 个"));
     refused(&gw.activate(&m, "redeem", &signed, &[], "OLD-1\n"), "denied");
     gw.redeem(&m, &bought, "MAX-1");
     assert_eq!(left(&m, &bought), ("max".to_string(), 10, vec![("Pro".to_string(), 100)]), "升档：原来剩的天数留着");
     assert_eq!(fsx::read_json(gw.dir.join("data/commercial-state.json.v1")), old, "原来的那一份留着");
+}
+
+/// 授权网关前面的反向代理有时不收（421，请求没有到网关）：自己再送，人看不出来，激活码也只算一次；一直不收才说
+fn a_421_in_front_of_the_gateway_is_sent_again(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
+    let mut m = gw.mac(t, "front");
+    let (tid, _) = new_team(&m, "示例组", &[ALICE]);
+    m.misdirect(4);
+    assert_eq!(gw.free(&m, &tid, None)[2], "free");
+    assert_eq!(m.misdirected(), "0", "四次都碰上了");
+    m.misdirect(4);
+    assert_eq!(gw.redeem(&m, &tid, "PRO-1")[2], "pro");
+    assert_eq!((m.misdirected().as_str(), left(&m, &tid).1), ("0", 365), "天数没有多算");
+    m.misdirect(99);
+    let why = refused(&gw.activate(&m, "redeem", &tid, &[], "PRO-1\n"), "server");
+    assert!(why.contains("421"), "{why}");
+    assert_eq!(m.misdirected(), "94", "再送四次还是这样就停");
 }
 
 fn setup_walks_through_the_steps(t: &mut Ctx) {

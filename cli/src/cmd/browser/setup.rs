@@ -208,7 +208,7 @@ fn slot_why(block: Block, why: String, v: &TeamBrowserView, admin: bool, plan: O
         }
         (Block::Full, true) => {
             let id = plan.map_or(FREE.id, |p| p.id.as_str());
-            let up = next_of(id).map(|p| format!("升到 {} 有 {} 个", p.label, p.profiles));
+            let up = next_of(id, max).map(|p| format!("升到 {} 有 {} 个", p.label, p.profiles));
             // 免费版满了当场换不了：网关把移出的名额留 72 小时（FREE_SWAP_COOLDOWN_SECS），过了才给别的账号
             let how = if plan_of(id).is_some_and(|p| p.paid()) {
                 format!("换下一个不用的账号{}", up.map_or(String::new(), |s| format!("，或者{s}")))
@@ -334,7 +334,8 @@ pub fn cmd_browser_setup(args: &[String]) -> R<()> {
     let (tid, team) = s.team.clone().unwrap_or_default();
     let plan = s.plan.clone();
     let id = plan.as_ref().map_or("", |p| p.id.as_str());
-    let next = next_of(if id.is_empty() { FREE.id } else { id }).map_or("", |p| p.label);
+    let have = plan.as_ref().map_or(FREE.profiles, |p| p.max);
+    let next = next_of(if id.is_empty() { FREE.id } else { id }, have).map_or("", |p| p.label);
     let flag = |b: bool| if b { "1" } else { "" };
     let who = tool.map_or(String::new(), |x| format!("{}:{}", x.name, email.trim().to_lowercase()));
     for (k, v) in [
