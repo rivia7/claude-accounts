@@ -66,6 +66,8 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有导出、导入、修改 Team 的配置（`cca team export|import|edit`，PROTOCOL 4.14）；旧版 cca 没有这个字段，App 不给「导出配置…」
     /// 「导入配置…」「在终端里修改配置…」（旧版 cca 的 `team import` 只认 `--mine`）
     var teamConfig: Int?
+    /// 有 `cca team upgrade`（升级、续费浏览器服务：选一种、在浏览器里付款，或者输激活码，PROTOCOL 4.14）；旧版 cca 没有这个字段，App 给「输入激活码…」
+    var teamUpgrade: Int?
     /// 这一版 cca 是公开版还是私有版（`public` | `private`，cca 3.8.13 起，PROTOCOL 2.1：私有版是私有仓库的发布，版本号多一段编号，
     /// 从私有仓库更新，要能读它的 GitHub 令牌）；旧版 cca 没有这个字段：当作公开版
     var edition: String?
@@ -96,6 +98,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteImage = "remote_image"
         case swarm
         case teamConfig = "team_config"
+        case teamUpgrade = "team_upgrade"
         case edition
         case editionSwitch = "edition_switch"
         case ccaVersion = "cca_version"
@@ -131,6 +134,7 @@ struct HelloDoc: CcaDocument, Equatable {
         swarm = c.int(.swarm)
         team = c.int(.team)
         teamConfig = c.int(.teamConfig)
+        teamUpgrade = c.int(.teamUpgrade)
         edition = c.string(.edition)
         editionSwitch = c.int(.editionSwitch)
         ccaVersion = c.string(.ccaVersion)

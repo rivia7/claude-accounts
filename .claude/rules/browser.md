@@ -2,15 +2,12 @@
 paths:
   - "cli/src/cmd/browser.rs"
   - "cli/src/cmd/browser/**"
-  - "cli/src/cmd/team/plans.rs"
   - "cli/src/cmd/team/browserconf.rs"
-  - "cli/src/cmd/team/commercial.rs"
   - "cli/src/server/commercial.rs"
   - "macos/Sources/CcaApp/BrowserSection.swift"
   - "macos/Sources/CcaKit/Protocol/Browser.swift"
   - "macos/Tests/ContractTests/BrowserTests.swift"
   - "tests/browser_data.rs"
-  - "tests/browser_plans.rs"
   - "tests/kit/chromefake.rs"
   - "tests/tool/fake_chrome.rs"
   - "docs/dev/browser.md"
@@ -24,7 +21,7 @@ paths:
 - 用哪个浏览器：`setup.rs` 的 `browser_of` / `Env::opens` ↔ bash 的 `chrome_app_path` ↔ `state_view` 的 `kind`、`offer` ↔ `gui.rs` 的 `can_why.web` ↔ `status.rs` 的 `chrome` ↔ 三份 `Texts.browserComputer*`
 - 内核自己验的授权（**写法定了就不改**）：`license.rs`（`fixed_text`、`salt_of`、签名原文、`LEVEL`）、`identity.rs` 的 `fixed_part` ↔ `tests/kit/spec.rs` ↔ 网关的 `/v1/browser/license`、安装包清单的 `license` ↔ cca-browser 仓库的 `cca_license.cc`、Info.plist 的 `CCALicense`
 - 安装引导（两步，免费版一句都不问；旧电脑的 `service` 手机、App 还认）：`setup.rs` 的 `Step`、`Action`、`why`、`BS_*` ↔ bash `browser_setup` 的 `case` ↔ PROTOCOL 2.2 的 `setup` ↔ Swift 的 `BrowserStep`、`BrowserAction`、`Texts.browserStep*` ↔ `status.rs` 的 `need` ↔ 两个手机的 `Texts.browserNeed`；`terminal` 事件 `browser_setup` ↔ `TerminalCode`
-- 套餐：`plans.rs` 的 `PLANS`（`commercial.rs` 的 `FREE_*`）↔ docs/dev/browser.md「套餐」的表 ↔ 两份 README ↔ 夹具 `state.json` 的 `browser_plans`；Team 的身份牌（`plans.rs` 的 `plate`、`card`、`marks_line` ↔ 三个 App 的 `TierSeal`、`TeamIdentity`、`TeamTag`，`role_say` ↔ `Texts.teamStanding`）；`config.teams[].browser_plan` ↔ PROTOCOL 4.14 ↔ Swift 的 `Protocol/Team.swift`、`TeamsCard`；手机：`status.rs` 的 `team_of` 的 `plan` ↔ `HostTeam.plan`（`HostBrowserPlan`）↔ 两份 ccaguest 的 `statusJSON`、`Texts.teamBrowser`。改了表，网关要重新部署。授权网关：`server/commercial.rs`（接口、原因码）、`ledger.rs`（账本、天数怎么算、`Redeemed`）↔ `commercial.rs` 的 `gateway_fault`、`redeemed_line`、`later_of`、`refresh_plan` ↔ bash `team_activated`（`py team-activate` 的 9 行）、`team_bg_sync` ↔ `tests/browser_plans.rs`；`later` ↔ PROTOCOL 4.14 ↔ `BrowserPlanLater` ↔ 手机的 `plan.then`
+- 套餐、授权网关、在线付款、网关的网页在 `browser-plans.md`
 - 配置的同步：`config.rs` 的 `FIELDS`（**默认值定了就不改**：打包时省掉的项照它补；加一项只能加在后面、带默认值）、指纹策略的版本 `fp_v`（`identity.rs` 的 `FINGERPRINT_POLICY_VERSION`、`upgrade_policy`：打包、比较、就地升级同一条）、`entry_ok` ↔ `doc.rs` 的 `doc_problems` ↔ team.md「设备拿到的配置」；`State` ↔ PROTOCOL 2.2 的 `config.state` ↔ Swift 的 `BrowserConfigState` ↔ `status.rs` 的 `cfg` ↔ 三份 `Texts.browserComputerNote`
 - 原因码：`browser.rs`、bash 里的 `browser_*`（含 `browser_quota|team_key|no_cloud|cloud`）↔ PROTOCOL 4.1 的 `fail` 的 `code` ↔ `Codes.swift` 的 `FailCode` ↔ iPhone、Android 的 `Texts.manageFailure`
   （手机能见到的：`browser_open`、`browser_busy`、`browser_empty` 照 cca 说的，`browser_none`、`browser_config_none` 刷新列表）；`result.code` 的 `browser_backup|restore|export|import|push|pull|kernel|setup|config`、`team_activated|team_browser_profile|team_browser_config` ↔ `ResultCode`

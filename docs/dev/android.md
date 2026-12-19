@@ -324,7 +324,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 账号页「浏览器」一节（照 iPhone 4.1.0，browser.md；`AccountDetail.kt` 的 `BrowserSection`，账号的状态里有 `browser` 的账号：那台电脑让这台手机远程管理、
   账号能备份时才给）：一行是什么样的电脑（和 Team 定的不一样时右边「改用 Team 的…」）、一行上次备份，标题右边「更多」（`BrowserMenu`：备份、恢复到哪一份——在同一个菜单里换一层——、换回电脑自己原来的配置）；
   还没准备好时一行说差哪一步、去电脑上做。请电脑做的是 `ManageOp.BrowserBackup`、`BrowserRestore`、`BrowserConfig`，恢复、换配置照电脑上的 cca 问的那几句问（`ManageAskDialog`，「恢复」「更换」，不是红的），
-  同意了带着同意再请一次；安装、启用、输激活码，导出、导入手机上没有（ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：「工作」和 Team 一致、「个人」不一样、「备用」还没启用；和真的 cca 说的一样）
+  同意了带着同意再请一次；安装、启用、升级和续费，导出、导入手机上没有（ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：「工作」和 Team 一致、「个人」不一样、「备用」还没启用；和真的 cca 说的一样）
 - Team 的身份牌（照 iPhone，browser.md「套餐」的「身份牌」）：「共享与同步」里 Team 的卡片顶上一排（`TeamIdentity`：牌子、名字、「Pro · 你创建的」、服务器；`TeamGroup.plan`，几台电脑都在时照管理员的那台的），下面一行 `Texts.teamBrowser`；
   各页电脑的标题行（`MachineTitle` 的 `tier`）、账号页名字下面是 `TeamTag`，总览按 Team 筛着时按钮前面是它的牌子（`FilterMenu` 的 `seal`）。画法在 `ui/Marks.kt`（`TierStyle`、`TierSeal`、`teamPlate`），哪一档照 `AppState.teamTier`
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、

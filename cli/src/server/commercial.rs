@@ -7,12 +7,15 @@
 //! - 没有邮箱、没有账号名、没有密钥；云端备份是端到端加密的 `CCAB` 密文，网关解不开。
 //! - 浏览器的授权（`POST /v1/browser/license`）：给启用着的账号的一份配置签一小份，CCA-Chromium 打开以前自己验，以后不用联网。一个名额 30 天里
 //!   最多给 5 份新的配置。安装包的清单里写着 `"license": 1` 的要 cca 写得出这一版授权，写不出的回 426。
+//! - 在线付款（`pay.rs`，给了 `--stripe-key-file` 才有）：开 Stripe 的付款页，付没付、退没退都去问它，记进同一本账。
 //! - 安装包和云端备份存 Cloudflare R2（纯 Rust 的 `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 读桶里的 `latest/release-manifest.json`
 //!   （兼容 `kernels/release.json`，内存里放 60 秒），给一个 5 分钟有效的下载地址；`/v1/vault/*` 读写 `vault/<tid>/<pid>/*`，
 //!   放在另一个桶里（`--vault-bucket`）：放安装包的桶可能是公开的。
 //! - 遵守 `cli/src/server/` 的铁律：无 `unwrap` / `expect` / `panic!` / 下标切片，共享状态绝不存带 `Rc` 的 `py::obj::V`。
 
 mod ledger;
+mod pay;
+mod site;
 
 use self::ledger::{standing, Held, Ledger, Purchase, Refused, Standing};
 use super::acme::lines::Lines;
@@ -76,7 +79,8 @@ const USAGE: &str = "usage: cca-core commercial-server [-h] [--cert CERT] [--key
 [--signing-key FILE] [--print-pubkey] [--owner-pubkey PUBKEY_OR_FILE] [--data-dir DIR] [--listen ADDR:PORT] \
 [--public-url URL] [--kernel-dir DIR] [--r2-endpoint HOST[:PORT]] [--r2-bucket BUCKET] [--vault-bucket BUCKET] \
 [--r2-access-key-file FILE] [--r2-secret-key-file FILE] [--r2-ca-cert FILE] [--codes-file FILE] [--free-per-ip N] \
-[--swap-cooldown SECS] [--port-file FILE]";
+[--swap-cooldown SECS] [--stripe-key-file FILE] [--stripe-test] [--stripe-endpoint URL] [--stripe-ca-cert FILE] \
+[--pay-every SECS] [--site-file FILE] [--port-file FILE]";
 
 #[derive(Clone, Debug)]
 struct Args {
@@ -101,6 +105,15 @@ struct Args {
     codes_file: Option<String>,
     free_per_ip: u32,
     swap_cooldown: i64,
+    /// Stripe 的密钥在哪个文件里（没给就没有在线付款）
+    stripe_key_file: Option<String>,
+    stripe_test: bool,
+    stripe_endpoint: String,
+    stripe_ca_cert: Option<String>,
+    /// 后台多少秒和 Stripe 对一遍
+    pay_every: u64,
+    /// 谁在卖：给了才有套餐、条款那几页（site.rs）
+    site_file: Option<String>,
     port_file: Option<String>,
 }
 
@@ -127,6 +140,12 @@ impl Default for Args {
             codes_file: None,
             free_per_ip: FREE_PER_IP,
             swap_cooldown: FREE_SWAP_COOLDOWN_SECS,
+            stripe_key_file: None,
+            stripe_test: false,
+            stripe_endpoint: pay::STRIPE.into(),
+            stripe_ca_cert: None,
+            pay_every: pay::EVERY,
+            site_file: None,
             port_file: None,
         }
     }
@@ -150,6 +169,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
             "--print-pin" => a.print_pin = true,
             "--print-pubkey" => a.print_pubkey = true,
             "--behind-proxy" => a.behind_proxy = true,
+            "--stripe-test" => a.stripe_test = true,
             "--cert"
             | "--key"
             | "--signing-key"
@@ -168,6 +188,11 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
             | "--otp-log"
             | "--free-per-ip"
             | "--swap-cooldown"
+            | "--stripe-key-file"
+            | "--stripe-endpoint"
+            | "--stripe-ca-cert"
+            | "--pay-every"
+            | "--site-file"
             | "--port-file" => {
                 let val = match inline {
                     Some(v) => v,
@@ -201,6 +226,17 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
                             .ok()
                             .filter(|&n| (0..=365 * 86400).contains(&n))
                             .ok_or_else(|| Stop::Usage(format!("--swap-cooldown 要是非负秒数：{val}")))?;
+                    }
+                    "--stripe-key-file" => a.stripe_key_file = Some(val).filter(|s| !s.is_empty()),
+                    "--stripe-endpoint" => a.stripe_endpoint = val,
+                    "--site-file" => a.site_file = Some(val).filter(|s| !s.is_empty()),
+                    "--stripe-ca-cert" => a.stripe_ca_cert = Some(val).filter(|s| !s.is_empty()),
+                    "--pay-every" => {
+                        a.pay_every = val
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|n| (1..=86400).contains(n))
+                            .ok_or_else(|| Stop::Usage(format!("--pay-every 要是 1 到 86400 的秒数：{val}")))?;
                     }
                     _ => a.port_file = Some(val).filter(|s| !s.is_empty()),
                 }
@@ -302,6 +338,7 @@ impl Codes {
             quota: quota.clamped(),
             at: now_s,
             secs: int("ttl", CODE_TTL).clamp(60, 100 * 365 * 86400),
+            void: false,
         })
     }
 }
@@ -315,6 +352,9 @@ struct CommercialState {
     nonces: HashMap<String, i64>,
     /// 今天是第几天、各个网络今天开了几个新的免费 Team（只在内存里）
     free_today: (i64, HashMap<String, u32>),
+    /// 各个 Team 还能开几个付款页、各笔付款还能问 Stripe 几次（`take` 的桶，只在内存里）
+    pages: HashMap<String, (f64, f64)>,
+    looks: HashMap<String, (f64, f64)>,
 }
 
 impl CommercialState {
@@ -683,6 +723,9 @@ struct Server {
     vault_r2: Option<R2Config>,
     r2_manifest_cache: Mutex<Option<(i64, String)>>,
     codes_file: Option<String>,
+    /// 在线付款（没开通是 None）
+    stripe: Option<pay::Stripe>,
+    site: Option<site::Site>,
     free_per_ip: u32,
     swap_cooldown: i64,
     state: Mutex<CommercialState>,
@@ -754,6 +797,15 @@ impl Server {
             if let Some(ticket) = target_path.strip_prefix("/v1/kernel/blob/") {
                 return self.handle_kernel_blob_get(ticket, v09, now_f, now_s);
             }
+            if target_path == "/v1/billing/offers" {
+                return self.handle_offers(v09, now_f);
+            }
+            if let Some(html) = self.site.as_ref().and_then(|s| s.page(target_path)) {
+                return site::reply(&html, true, v09, now_f);
+            }
+            if let Some(html) = site::back(target_path).filter(|_| self.stripe.is_some()) {
+                return site::reply(&html, false, v09, now_f);
+            }
             return err_out(404, "not_found", "未知接口");
         }
 
@@ -790,6 +842,8 @@ impl Server {
                 err_out(410, "gone", "免费版不用再验证邮箱了：先更新 cca（cca update），再激活一次")
             }
             "/v1/billing/redeem" => self.handle_billing_redeem(req, &body_bytes, &body_dict, v09, now_f, now_s),
+            "/v1/billing/checkout" => self.handle_checkout(req, &body_bytes, &body_dict, v09, now_f, now_s),
+            "/v1/billing/order" => self.handle_order(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/billing/owner-challenge" => self.handle_owner_challenge(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/billing/owner-grant" => self.handle_owner_grant(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/team/roster" => self.handle_team_roster(req, &body_bytes, &body_dict, v09, now_f, now_s),
@@ -895,15 +949,14 @@ impl Server {
         Standing { held, later: Vec::new() }
     }
 
-    /// 账本里一次都没买过、手里却有没到期的付费凭证：先照它补记一笔，这一次买的接着往后算
-    fn remember_held(&self, st: &mut CommercialState, codes: &Codes, body: &Dict, tid: &str, now_s: i64) {
+    /// 账本里一次都没买过、手里却有没到期的付费凭证：先照它补记一笔，这一次买的接着往后算。补记了是 true
+    fn remember_held(&self, st: &mut CommercialState, codes: &Codes, body: &Dict, tid: &str, now_s: i64) -> bool {
         if st.ledger.bought(tid).is_some() {
-            return;
+            return false;
         }
         let grant = self.grant_in(body, tid);
-        if let Some(held) = self.standing_of(st, codes, tid, grant.as_ref(), now_s).held {
-            st.ledger.adopt(tid, held, now_s);
-        }
+        let held = self.standing_of(st, codes, tid, grant.as_ref(), now_s).held;
+        held.map(|h| st.ledger.adopt(tid, h, now_s)).is_some()
     }
 
     /// 照现在这一档签一份凭证和名册，连同后面排着的档位。名额比启用过的少时（到期、换小了）只签前面的，后面的还记着：续上就又有了
@@ -1079,6 +1132,7 @@ impl Server {
             quota: plan.owner_quota(),
             at: now_s,
             secs: OWNER_GRANT_TTL,
+            void: false,
         };
         self.remember_held(&mut st, &codes, body, &tid, now_s);
         st.ledger.owner_sign(&tid, new);
@@ -1925,6 +1979,25 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         }
     }
 
+    let stripe = match &a.stripe_key_file {
+        None => None,
+        Some(file) => {
+            let key = match std::fs::read_to_string(file) {
+                Ok(s) => s,
+                Err(e) => return fatal(format!("Stripe 的密钥 {file} 读不了（{}）", os_error_text(&e))),
+            };
+            match pay::Stripe::open(&a.stripe_endpoint, &key, a.stripe_ca_cert.as_deref(), a.stripe_test) {
+                Ok(s) => Some(s),
+                Err(why) => return fatal(format!("{file}：{why}")),
+            }
+        }
+    };
+    let site = match a.site_file.as_deref().map(site::Site::open) {
+        None => None,
+        Some(Ok(s)) => Some(s),
+        Some(Err(why)) => return fatal(why),
+    };
+
     let Some((host, port)) = listen_addr(&a.listen) else {
         return fatal(format!("--listen 不对：{}", a.listen));
     };
@@ -1967,12 +2040,22 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         vault_r2,
         r2_manifest_cache: Mutex::new(None),
         codes_file: a.codes_file,
+        stripe,
+        site,
         free_per_ip: a.free_per_ip,
         swap_cooldown: a.swap_cooldown,
         state: Mutex::new(CommercialState { ledger, ..CommercialState::default() }),
         ip_buckets: Mutex::new(HashMap::new()),
         active: AtomicUsize::new(0),
     });
+
+    if srv.stripe.is_some() {
+        let (s, every) = (Arc::clone(&srv), a.pay_every);
+        let rounds = move || s.stripe.as_ref().map(|pay| s.pay_rounds(pay, every));
+        if let Err(e) = thread::Builder::new().name("comm-pay".into()).spawn(rounds) {
+            return fatal(format!("和 Stripe 对账的线程起不来（{}）", os_error_text(&e)));
+        }
+    }
 
     for sock in listener.incoming() {
         let Ok(sock) = sock else {

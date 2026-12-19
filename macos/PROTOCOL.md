@@ -138,6 +138,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   版本时：不显示 Team 的那一块、不按 Team 筛选账号、不调 `cca team`。
 - `team_config`：有导出、导入、修改 Team 的配置（`cca team export` / `import` / `edit`，3.6.14 起，4.14）。现在是 1。没有这个字段（旧版 cca）时
   App 不给「导出配置…」「导入配置…」「在终端里修改配置…」（旧版 cca 的 `team import` 只认 `--mine`，没有 `team export`、`team edit`）。
+- `team_upgrade`（新加的）：有 `cca team upgrade <Team>`（升级、续费浏览器服务：选一种、在浏览器里付款，或者输激活码，4.14）。现在是 1。没有这个字段（旧版 cca）时
+  App 的「升级、续费…」还是以前的「输入激活码…」（`cca team activate <Team> --code`）。
 - `edition`（3.8.13 起）：这一版 cca 是 `public`（公开版，从公开仓库更新）还是 `private`（私有版：私有仓库的发布，版本号多一段编号，像 `3.8.13.1`；
   从私有仓库更新，要能读它的 GitHub 令牌，见 2.2 的 `config.private_token`、docs/dev/release.md「私有版」）。没有这个字段（旧版 cca）当作 `public`。
 - `edition_switch`（3.8.13 起）：有 `cca update private [--token]`（换成私有版、重新输入令牌：提问会话 `update.token`，4.6）和 `cca update public [--forget]`
@@ -1513,7 +1515,9 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `team.password` | `team password <Team> <工具:邮箱>`（App 里） | `secret`、`secret` | 管理员给 Team 的 ChatGPT、Gemini 账号设登录密码（3.8.9 起，一页问完，4.14「登录密码」）：登录密码（`pw`）、再输一遍（`pw2`），都校验 `any`。两遍不一样、密码的样子不对（空的、有换行这些控制字符、超过 256 个字节）时带着原因重问；cca 不登录核对，存上、发布 |
 | `team.password_new` | `team password`（终端） | `secret` | 终端流程：登录密码（输入时不显示；空的是取消）。只经答案管道 |
 | `team.password_again` | `team password`（终端） | `secret` | 终端流程：再输一遍（两遍不一样时从 `team.password_new` 重问）。只经答案管道 |
-| `team.activate_code` | `team activate --code`、`team activate`（到期了）、`browser setup`（选了有激活码、到期了） | `secret` | 激活码（它决定是哪一档；经 stdin 交给辅助程序）。没有这个激活码时带着原因重问，5 次都不对是 `fail` 的 `team_bad_code`。终端里空的是取消 |
+| `team.upgrade` | `team upgrade`、`team activate`（到期了）、`browser setup`（选了升级、到期了） | `choice` | 买哪一种（新加的，4.14「升级、续费」）：选项的值是 `档位:天数`，`label` 带着价钱（「续 Pro 30 天  $9」「换成 Max 一年  ¥1149」），`note` 是给几个独立浏览器；正在用的那一档排在最前（默认是第一项），更小的不列。最后两项是换另一种钱标价（`usd` / `cny`，选了再问一次这一题）、`code`（有激活码：接着问 `team.activate_code`）。`message` 说现在是哪一档、怎么收钱。授权网关没有开通在线付款时没有这一题，直接是 `team.activate_code`；上一次开的付款页后来付好了的，一题都不问，直接换上 |
+| `team.pay` | 同上（选了买哪一种以后） | `code` | 等付款的那一页：cca 已经用系统默认的浏览器打开了付款页（Stripe 的，卡号这些只填在那上面），字段 `url` 是它的链接，没打开时复制过去用。**没有要回答的**：付好了 cca 自己换上、发 `result` 的 `team_activated` 退出；付款页过期、钱退回去了是 `fail`（`team_pay_closed`、`team_pay_refunded`）。App 取消（关掉答案管道）时只是不等了：以后付好的，下一次运行 cca 时在后台换上 |
+| `team.activate_code` | `team activate --code`、`team upgrade --code`、`team upgrade`（选了有激活码，或者授权网关没有开通在线付款） | `secret` | 激活码（它决定是哪一档；经 stdin 交给辅助程序）。没有这个激活码时带着原因重问，5 次都不对是 `fail` 的 `team_bad_code`。终端里空的是取消 |
 | `team.browser_model` | `team browser-config <Team> new <账号>`（没写机型时） | `choice` | 给账号重新生成一份浏览器配置（新加的，4.14）：什么样的电脑。第一项 `any` 是随机选一种（默认），别的是机型的编号。`message` 说网站会看到它换了一台电脑、各台 Mac 下次打开时换上 |
 | `install.team` | `install`（终端，服务器上直连不通时） | `confirm`（默认否） | 有没有 Team 的邀请链接：有就加入（接着 `team.join`，可以留空：先不加入），节点用 Team 的配置带的；没有就粘贴一条自己的代理当出口（`node add` 那一套）。只在终端里问 |
 | `onboard.net` | `_onboard`（配置向导的「网络出口」，一般是第 2 步） | `choice` | 这台 Mac 怎么给账号联网：路由器 / 没有路由器（内置代理）/ 先跳过。路由器或本机的客户端已经配好时不问。加入了 Team 时 `message` 说网络出口配好后 Team 给的账号自动加进来 |
@@ -1554,7 +1558,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `browser.import` | `browser import` | `confirm` | 换上导入的那一份以前确认：`title` 说哪个账号，问题说是哪台设备、什么时候导出的、几条 Cookie，`detail` 说带过来什么、现在的先自动备份一份、有的网站要重新登录。默认 yes |
 | `browser.kernel_install` | `web` / `login` / `login-page` / `mail open` | `confirm` | 这个账号没有能用的浏览器、还没装 `CCA-Chromium`：现在下载安装吗（`detail` 说多大、免费版就能用或者从哪个 Team 的通道、装在 `~/.cca` 里）。默认 yes；答否这次就不打开（绝不退回系统默认的浏览器）。自己运行 `browser setup` 的不问这一题 |
 | `browser.setup_slot` | `web` / `login` / `login-page` / `mail open` | `confirm` | 给这个账号启用独立浏览器吗（新加的，占它的 Team 一个名额：`detail` 说还有几个，或者先开免费版）。默认 yes。自己运行 `browser setup` 的不问这一题 |
-| `browser.setup_full` | `browser setup`（名额满了；`web` 这些顺带走到的） | `choice` | 怎么办（新加的）：付费的 `swap` 换下一个不用的账号（默认）/ `code` 有激活码、升级；免费版当场换不了，是 `code`（默认）/ `rm` 移出一个不用的（名额 72 小时后空出来：移出以后是 `fail` 的 `browser_quota`，到时候再来）。套餐到期了的不问它，直接是 `team.activate_code` |
+| `browser.setup_full` | `browser setup`（名额满了；`web` 这些顺带走到的） | `choice` | 怎么办（新加的）：付费的 `swap` 换下一个不用的账号（默认）/ `upgrade` 升级（接着问 `team.upgrade`）；免费版当场换不了，是 `upgrade`（默认）/ `rm` 移出一个不用的（名额 72 小时后空出来：移出以后是 `fail` 的 `browser_quota`，到时候再来）。套餐到期了的不问它，直接是 `team.upgrade`。4.1.0 的测试版里 `upgrade` 叫 `code`（直接问激活码） |
 | `browser.setup_swap` | 同上（选了 `swap`、`rm`） | `choice` | 换下（移出）哪个账号：各项的值是 `工具:邮箱`。`message` 说它在终端里照常能用、浏览器资料留着 |
 | `consent.<item>` | 流程里需要同意时 | `confirm` | 4.2 的同意，默认值和 `severity` 不变 |
 
@@ -1580,7 +1584,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] browser config team\|own 账号` | 账号页「浏览器」一节的「改用 Team 的」、「更多」里的「换回这台 Mac 自己的」（要账号的 `browser.config`） | 无交互命令（4.4b），要同意（`browser_config`）；`result` 的 `browser_config` |
 | `[codex\|agy] browser backup 账号`、`browser restore 账号 编号`、`browser push 账号`、`browser pull 账号` | 账号页「浏览器」一节的「更多」：「备份」「恢复到…」「存到云端」「从云端恢复…」（要 `can.browser`；云端的要 `team_profile`） | 无交互命令（4.4b）；恢复要同意（`browser_restore`、`browser_pull`）；`result` 的 `browser_backup`、`browser_restore`、`browser_push`、`browser_pull` |
 | `[codex\|agy] browser export 账号 文件 --force`、`browser import 账号 文件` | 账号页「浏览器」一节的「更多」：「导出…」「导入…」（要 `can.browser`；先用保存 / 打开面板选文件） | 提问会话（`browser.export`；`browser.pass`、`browser.import`）；`result` 的 `browser_export`、`browser_import` |
-| `team activate <Team> [--code]`、`team browser-profile <Team> add\|rm\|swap …`、`team browser-config <Team> set\|new …` | 「共享与同步」里 Team 卡片的「浏览器服务」（4.14；激活、升级要管理员的设备） | 激活是提问会话（免费版不问；`--code` 是 `team.activate_code`）；别的无交互命令，`new` 是提问会话（`team.browser_model`）；`result` 的 `team_activated`、`team_browser_profile`、`team_browser_config` |
+| `team activate <Team>`、`team upgrade <Team>`、`team browser-profile <Team> add\|rm\|swap …`、`team browser-config <Team> set\|new …` | 「共享与同步」里 Team 卡片的「浏览器服务」、「更多」里的「升级、续费…」（要 `hello.team_upgrade`；4.14；激活、升级要管理员的设备） | 激活是提问会话（免费版不问），升级、续费也是（`team.upgrade`、`team.pay`、`team.activate_code`）；别的无交互命令，`new` 是提问会话（`team.browser_model`）；`result` 的 `team_activated`、`team_browser_profile`、`team_browser_config` |
 | `[codex\|agy] fingerprint 账号 --json` | 账号页「模型检测」一节的「检测模型」（要 `can.fingerprint`） | 无交互命令（3.6），几分钟（这台设备上别的账号在检测时排着队等，3.6「排队」）；做完再读一次 `state` |
 | `[codex\|agy] fingerprint threshold <百分比>\|default` | 设置里「模型检测」那一节各工具的阈值（要 state 的 `config.fingerprint_threshold`） | 无交互命令（3.6「阈值」）；`result` 的 `fp_threshold`；不带参数的在终端里自己运行 |
 | `session-limits <项> <数>\|default` | 设置里「会话限制」那一节的各项（要 state 的 `config.session_limits`） | 无交互命令（2.2）；不认得的项、数 `fail`（`error`），退出码 1；`result` 的 `session_limits`；不带参数的在终端里自己运行 |
@@ -1816,8 +1820,10 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   `label`、`tier`、`next`（往上一档，名额要比现在的多；没有是 null）、`browser_configs`（给它们定的浏览器配置是什么样的电脑、第几版）、`idle_profiles`（「启用账号」列它们；只给管得了这个 Team 的设备，成员的是 null）是新加的：没有 `label` 时 App 照 `plan` 写（首字母大写），`tier` 没有、不认识时只写名字。没激活的 `activated` 是 false、`plan` 是 `free`。`later`（新加的）：这一档用完以后接着用的（升档时原来剩的、排在后面的低一档的激活码），照先后，没有是空数组：App 在用到哪天后面接一句「之后接着用 X」；
   `expires_epoch`：免费版不到期，是 null；`expired`：到期了——启用过的账号照常打得开，再启用、存云端按免费版算，直到续上。`max_seats` 是以前的设备上限，现在不限设备（写 10000），App 不再显示。
   这几档说的是 Team 的浏览器服务，和账号自己的套餐（`plan_tier`）是两回事：App 用同一套徽标，只放在 Team 那一块和账号页的「浏览器」一节里。
-  - **激活、升级**（`cca team activate <Team> [--code]`；管理员的设备）：提问会话。不带模式时：还没激活的开免费版（什么都不问），到期了的问激活码；`--code` 直接输激活码（升级、续期）。成了 `result` 的 `team_activated`，`message` 说是哪一档、天数怎么算的。
-    一个激活码只给一个 Team 用。同一档的天数接着往后加；更大的马上换上，原来剩的天数留着，等大的用完接着用；更小的排在后面。同一个码在同一个 Team 再输一次什么都不变。退了款的激活码不作数，
+  - **激活**（`cca team activate <Team>`；管理员的设备）：提问会话。还没激活的开免费版（什么都不问），到期了的先和授权网关对一遍，还是到期就接着问 `team.upgrade`；`--code` 直接输激活码。成了 `result` 的 `team_activated`，`message` 说是哪一档、天数怎么算的。
+  - **升级、续费**（`cca team upgrade <Team>`，`hello.team_upgrade`；管理员的设备）：提问会话。选一种（`team.upgrade`），cca 用系统默认的浏览器打开付款页、等着付好（`team.pay`），付好了自己换上；有激活码的也在这里输。授权网关没有开通在线付款时直接问激活码。
+    价钱只在问的那一刻从授权网关拿（`team.upgrade` 的选项里），state 里没有。一次付清，到期不会自动扣款。等着付的时候关掉了那一页、退出了 App 也没关系：这一笔记着，付好以后下一次运行 cca 时在后台换上，或者再点一次「升级、续费…」。做完也是 `team_activated`。
+    在线付的和激活码换来的天数一样算：同一档的接着往后加；更大的马上换上，原来剩的天数留着，等大的用完接着用；更小的排在后面。一个激活码只给一个 Team 用，同一个码在同一个 Team 再输一次什么都不变。退了款的不作数，
     各台设备过几天自己和授权网关对一遍（`cca _team-sync` 里，docs/dev/browser.md「授权网关」），换成免费版。
   - **启用哪些账号**（`cca team browser-profile <Team> add|rm <工具:邮箱>`、`swap <换下的> <换上的>`）：改完和网关对一遍、发布；`result` 的 `team_browser_profile`。名额满了是 `team_profile_limit`，免费版移出的名额 72 小时后才空出来（`team_swap_cooldown`）。
   - **给账号定的配置**（`cca team browser-config <Team> set <工具:邮箱>` 是用这台 Mac 现在的那一份，`new <工具:邮箱> [机型的编号]` 是重新生成一份）：启用独立浏览器的账号在发布时自动定下一份，跟着配置加密发给拿到这个账号的设备，
@@ -1828,7 +1834,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   `team_busy`、`team_sign`、`team_key`（根密钥不见了）、`team_server`、`team_no_team`、`team_not_admin`、`team_not_attached`、`team_no_device`、`team_self`、
   `team_alias`、`team_no_account`、`team_unsupported`、`team_ambiguous`、`team_bad_password`（3.8.9 起，`cca team password`：见上面「登录密码」）、`team_domain`、`team_consent`（3.7.11 起：信任的转发中转写的不是域名、是公共邮箱的域名或者公共的后缀；带着的同意不是这一份名单的）、`team_accounts`（`cca team new --accounts` 写的账号这台设备上没有、不能放：什么都没建）、几位管理员（3.6.15 起）的 `team_owner`（只有建 Team 的设备能做）、`team_already`（已经是管理员）、`team_not_admin_dev`（收回时：它本来就不是管理员）、`team_state`（还没加入、公钥没核对过的设备不能当管理员）、`team_admin_dev`（移除时：它还是管理员，先收回）、节点（`cca team node`，3.5.3-beta.8 起，只在命令行里）的 `team_no_node`、`team_node`（节点的定义不合格）、`team_node_used`（还有账号、
   别的节点、安装客户端用着它，或者它是中转）、代理中转（`cca team relay`，新加的，只在命令行里）的 `team_relay`（这个节点不能当中转、还不是中转、不能再经中转连）、
-  浏览器服务（4.1.0 起，见上面）的 `team_bad_code`、`team_denied`（激活码用在别的 Team 上了、天数用完了、退款作废了，`message` 说是哪一种）、`team_auth`、`team_quota`、`team_busy`（也是这个网络今天开的免费版太多了）、`team_free_team_limit`（一台设备上最多 2 个免费版的 Team）、`team_profile_limit`、`team_swap_cooldown`、`team_not_found`（授权网关还没有更新）、`team_no_slot`、`team_no_local`、`team_bad_model`、`team_bad_plan`，
+  浏览器服务（4.1.0 起，见上面）的 `team_bad_code`、`team_denied`（激活码用在别的 Team 上了、天数用完了、退款作废了，`message` 说是哪一种）、`team_auth`、`team_quota`、`team_busy`（也是这个网络今天开的免费版太多了）、`team_free_team_limit`（一台设备上最多 2 个免费版的 Team）、`team_profile_limit`、`team_swap_cooldown`、`team_not_found`（授权网关还没有更新）、在线付款的 `team_pay_closed`（付款页过期了，没有扣钱）、`team_pay_refunded`（这一笔的钱退回去了）、`team_pay_missing`（授权网关那里没有这一笔）、`team_pay_off`（没有开通在线付款）、`team_bad_offer`（不卖这一种了）、`team_no_slot`、`team_no_local`、`team_bad_model`、`team_bad_plan`，
   `team_usage`、`team_url`、`team_file`（导入、导出的文件不对、写不了，3.6.14 起也是导入的节点定义内核认不出）、`team_publish`（配置没存上：原因在说明里，连不上、被限流也是它），部署（`cca team deploy`）、删除 Team 时卸载
   （`cca team leave`）那一步的
   `team_ssh`、`team_ssh_hostkey`、`team_ssh_denied`、`team_root`、`team_deps`、`team_image`、`team_port`、`team_taken`、`team_host`、`team_start`、

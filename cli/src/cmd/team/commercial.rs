@@ -36,6 +36,9 @@ use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 
+mod pay;
+pub use pay::cmd_team_pay;
+
 /// 官方商业授权网关默认 HTTPS 地址（Cloudflare 代理隐藏源站 IP，可由 `--endpoint` 或 `CCA_COMMERCIAL_ENDPOINT` 覆盖）
 pub const DEFAULT_COMMERCIAL_ENDPOINT: &str = "https://cca.ccax.ai";
 /// 官方商业配额签发根公钥（和 `RELEASE_KEY` 一样钉死在二进制里；私钥仅驻留商业网关服务器 `0600`；沙箱测试 `home_swapped()` 下可经 `CCA_COMMERCIAL_PUBKEY` 替换）
@@ -1605,11 +1608,14 @@ pub(crate) fn gateway_fault(code: i64, j: &Dict) -> (&'static str, String) {
             ),
         ),
         (402, _) => ("quota", said("套餐给的不够用，或者到期了")),
+        (400, "bad_offer") => ("bad_offer", "授权网关现在不卖这一种：再选一次，还是这样就先更新 cca".into()),
         (400, "bad_plan") => ("bad_plan", "授权网关还不认得这一档套餐：要先更新网关，或者换一档".into()),
         (403, "code_used") => ("denied", "这个激活码已经用在别的 Team 上了：一个激活码只管一个 Team".into()),
         (403, "code_expired") => ("denied", "这个激活码的天数已经用完了：要一个新的激活码".into()),
         (403, "code_revoked") => ("denied", "这个激活码已经退款作废了：要一个新的激活码".into()),
+        (403, "pay_off") => ("pay_off", "授权网关还没有开通在线付款：有激活码的用 cca team upgrade --code".into()),
         (403, _) => ("denied", said("授权网关没有答应：签名或者凭证不对")),
+        (404, "no_order") => ("pay_missing", "授权网关查不到这一笔付款".into()),
         (404, _) => ("not_found", said("授权网关上没有这个")),
         (429, _) => ("busy", said("太频繁了，过一会儿再试")),
         _ => ("server", said(&format!("授权网关出错了（HTTP {code}）"))),
@@ -1780,8 +1786,8 @@ fn show_status(t: &Team, view: Option<&TeamBrowserView>, paint: Paint) {
         if admin {
             out!("  免费版就能用：{} 个独立浏览器，不用注册", FREE.profiles);
             out!("    cca team activate {id}");
-            out!("  有激活码（{}）：", paid_labels());
-            out!("    cca team activate {id} --code");
+            out!("  要更多（{}）：", paid_labels());
+            out!("    cca team upgrade {id}");
             out!("  各档的区别：cca team plans");
         } else {
             out!("  要它的管理员激活：管理员在自己的 Mac 上运行 cca team activate（免费版就可以）");
@@ -1798,14 +1804,14 @@ fn show_status(t: &Team, view: Option<&TeamBrowserView>, paint: Paint) {
     }
     if late {
         rows.push(format!("              启用过的账号照常打得开；再启用、存到云端按免费版算（{} 个）", FREE.profiles));
-        rows.push(format!("              续上：cca team activate {id} --code"));
+        rows.push(format!("              续上：cca team upgrade {id}"));
     }
     let later = later_of(view.and_then(|v| v.doc.dict("browser_service")).as_ref());
     if !later.is_empty() {
         rows.push(format!("接着用        {}", later_line(&later)));
     }
     if let Some(up) = next_of(&g.plan, max).filter(|_| !late) {
-        rows.push(format!("再往上        {}：{} 个独立浏览器（cca team plans 看对照）", badge(up.id, paint), up.profiles));
+        rows.push(format!("再往上        {}：{} 个独立浏览器（cca team upgrade {id}）", badge(up.id, paint), up.profiles));
     }
     let head = format!("{}  {}", paint.bold(&t.name), paint.dim(super::role_say(t)));
     for l in card(&g.plan, late, &head, &rows, 0, paint) {
@@ -1841,7 +1847,7 @@ fn redeemed_line(kind: &str, g: &PlanGrant, later: &[(String, i64)]) -> String {
         "new" => format!("用到 {until}"),
         "more" => format!("天数加上了，用到 {until}"),
         "up" => format!("马上换成了 {label}，用到 {until}"),
-        "later" => format!("现在的 {label} 更大，先用到 {until}，这个激活码的排在后面"),
+        "later" => format!("现在的 {label} 更大，先用到 {until}，新的排在后面"),
         "again" => format!("这个激活码早就用在这个 Team 上了，天数没有变，用到 {until}"),
         _ => return String::new(),
     };
@@ -1858,8 +1864,8 @@ fn redeemed_line(kind: &str, g: &PlanGrant, later: &[(String, i64)]) -> String {
 /// - `redeem <Team>`：兑换激活码（从 stdin 读）
 /// - `owner <Team> [--plan pro|max|ultra] [--owner-key <私钥>]`：维护者直签
 /// - `bundle <Team>`：离线激活，stdin 是 `commercial-issue bundle` 的 JSON
-/// - `refresh [Team]`：付费的和授权网关对一遍（续费、换档、退款记在它那头），变了就换上、发布，stdout 一行一个变了的 Team 的编号。写了 Team 的
-///   现在就问；没写的是后台那一趟，各个 Team 到时候（`check_due`）才问，不说哪里没成
+/// - `refresh [Team]`：开过付款页、还没等到结果的问一问（`pay::settle`）；付费的和授权网关对一遍（续费、换档、退款记在它那头）。变了就换上、发布，
+///   stdout 一行一个变了的 Team 的编号。写了 Team 的现在就问；没写的是后台那一趟，套餐各个 Team 到时候（`check_due`）才问，不说哪里没成
 ///
 /// 激活的几种都可以带 `--endpoint <url>`、`--pins <sha256//…>`、`--want 工具:邮箱`（可以几个）：有空位时先启用它们、`--color`：徽标上色
 pub fn cmd_team_activate(args: &[String]) -> R<()> {
@@ -1882,11 +1888,17 @@ pub fn cmd_team_activate(args: &[String]) -> R<()> {
         match mode.as_str() {
             "show" => show_status(&t, view.as_ref(), paint),
             "status" => print_status(&t, view.as_ref(), paint),
-            _ => match view.map(|v| refresh_plan(&v)).transpose()? {
-                Some(Ok(true)) => out!("{}", t.id),
-                Some(Err((c, w))) => return fail(c, &w),
-                _ => {}
-            },
+            _ => {
+                if view.as_ref().map(pay::settle).transpose()? == Some(true) {
+                    out!("{}", t.id);
+                    return Ok(());
+                }
+                match view.map(|v| refresh_plan(&v)).transpose()? {
+                    Some(Ok(true)) => out!("{}", t.id),
+                    Some(Err((c, w))) => return fail(c, &w),
+                    _ => {}
+                }
+            }
         }
         return Ok(());
     }
@@ -2077,7 +2089,10 @@ fn apply_activated_grant(
         if !free_ids.contains(&t.id) && free_ids.len() >= FREE_MAX_TEAMS {
             return fail(
                 "free_team_limit",
-                &format!("这台 Mac 上已经有 {FREE_MAX_TEAMS} 个免费 Team 激活过了（最多就这么多）：有激活码的用 --code，或者先退出一个不用的"),
+                &format!(
+                    "这台 Mac 上已经有 {FREE_MAX_TEAMS} 个免费 Team 激活过了（最多就这么多）：升级这一个（cca team upgrade {}），或者先退出一个不用的",
+                    &t.id[..8]
+                ),
             );
         }
     }
@@ -2156,9 +2171,13 @@ fn check_due(g: &PlanGrant, last: Option<i64>, now: i64) -> bool {
     now - last >= if late { PLAN_CHECK_EXPIRED } else { PLAN_CHECK_EVERY } || (late && !g.is_expired_at(last))
 }
 
-/// 后台那一趟：这台设备管得了的、付费的、记着网关的 Team。没问成的下一趟再问
+/// 后台那一趟：有一笔付款在等结果的先问它；再是这台设备管得了的、付费的、记着网关的 Team。没问成的下一趟再问
 fn refresh_due() -> R<()> {
     for v in all_team_browser_views() {
+        if matches!(pay::settle(&v), Ok(true)) {
+            out!("{}", v.team.id);
+            continue;
+        }
         let Some(g) = v.grant.as_ref().filter(|g| g.is_paid() && is_admin(&v.team) && !v.endpoint.is_empty()) else { continue };
         let file = v.team.path(PLAN_CHECKED);
         let last = read_text(&file).ok().and_then(|s| s.trim().parse::<i64>().ok());
@@ -2176,35 +2195,41 @@ fn refresh_due() -> R<()> {
     Ok(())
 }
 
-/// 问一次授权网关，和手里的不一样就换上、发布，换了是 true。还没到期就回来是免费版的是退款了；自己到期的不换成免费版：
-/// 启用过的账号照手里这一份还打得开
+/// 付费的问一次授权网关，变了就换上（`take_plan`）
 fn refresh_plan(v: &TeamBrowserView) -> R<Result<bool, (&'static str, String)>> {
-    let Some(old) = v.grant.as_ref().filter(|g| g.is_paid() && is_admin(&v.team)) else { return Ok(Ok(false)) };
-    let bs = v.doc.dict("browser_service");
+    if !(v.is_paid() && is_admin(&v.team)) {
+        return Ok(Ok(false));
+    }
     let (ep, pins) = match service_of(v) {
         Ok(x) => x,
         Err(e) => return Ok(Err(e)),
     };
-    let reply = match ask_plan(&v.team, bs.as_ref(), &ep, &pins)? {
-        Ok(j) => j,
-        Err(e) => return Ok(Err(e)),
-    };
-    let new = match signed_grant(&v.team, &reply) {
+    match ask_plan(&v.team, v.doc.dict("browser_service").as_ref(), &ep, &pins)? {
+        Ok(j) => take_plan(v, &ep, &pins, &j),
+        Err(e) => Ok(Err(e)),
+    }
+}
+
+/// 授权网关说的和手里的不一样就换上、发布，换了是 true；启用着的账号照旧。还没到期就回来是免费版的是退款了；自己到期的不换成免费版：
+/// 启用过的账号照手里这一份还打得开
+fn take_plan(v: &TeamBrowserView, ep: &str, pins: &[String], reply: &Dict) -> R<Result<bool, (&'static str, String)>> {
+    let new = match signed_grant(&v.team, reply) {
         Ok(g) => g,
         Err(e) => return Ok(Err(e)),
     };
-    let lapsed = !new.is_paid() && old.is_expired_at(now());
-    let same = new.plan == old.plan && new.quota() == old.quota() && new.exp == old.exp;
-    if lapsed || (same && later_of(Some(&reply)) == later_of(bs.as_ref())) {
+    let old = v.grant.as_ref();
+    let lapsed = !new.is_paid() && old.is_some_and(|g| g.is_expired_at(now()));
+    let same = old.is_some_and(|g| new.plan == g.plan && new.quota() == g.quota() && new.exp == g.exp);
+    if lapsed || (same && later_of(Some(reply)) == later_of(v.doc.dict("browser_service").as_ref())) {
         return Ok(Ok(false));
     }
     let (t, a, _lk) = admin::open_admin_for_team(&v.team.id)?;
     let config = a.dict("config").unwrap_or_default();
-    if grant_of(&t, &config).as_ref() != Some(old) {
+    if grant_of(&t, &config).as_ref() != old {
         return Ok(Ok(false)); // 问的这会儿，别处已经换过了
     }
     let profiles = doc_browser_profiles(&config);
-    Ok(store_grant(&t, &a, &ep, &pins, &reply, &new, &profiles, false)?.map(|_| true))
+    Ok(store_grant(&t, &a, ep, pins, reply, &new, &profiles, false)?.map(|_| true))
 }
 
 pub(super) fn match_team_account(config: &Dict, t: &Team, sel: &str) -> Result<(&'static Tool, String), (&'static str, String)> {
@@ -2300,7 +2325,7 @@ pub fn cmd_team_browser_profile(args: &[String]) -> R<()> {
                             current.len(),
                             &t.id[..8],
                             next_of(plan_name, max_p as i64).map_or("或者联系维护者".to_string(), |up| format!(
-                                "或者升到 {}（{} 个，cca team activate {} --code）",
+                                "或者升到 {}（{} 个，cca team upgrade {}）",
                                 up.label,
                                 up.profiles,
                                 &t.id[..8]

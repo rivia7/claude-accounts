@@ -28,6 +28,7 @@ pub mod relay;
 pub mod sandbox;
 pub mod server;
 pub mod spec;
+pub mod stripefake;
 pub mod term;
 pub mod tls;
 pub mod tlsd;

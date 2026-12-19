@@ -1,5 +1,5 @@
 //! 连证书机构用的那一点 HTTP 客户端。Python 那一份用的是 urllib（Acme:247-255）；这里只做它用到的：一个请求一个连接
-//! （HTTP/1.1、`Connection: close`），https（http 是测试、内网的证书机构用的），GET、HEAD、POST。
+//! （HTTP/1.1、`Connection: close`），https（http 是测试、内网的证书机构用的），GET、HEAD、POST。授权网关问 Stripe 也用它（[`send`]）。
 //!
 //! 发出去的请求和 urllib 发的一样（头的先后也是）。读回应照 http.client 的规矩——对照数据
 //! cli/tests/vectors/server_acme_http.json 是真的拿它读一个个回应录下来的：
@@ -290,8 +290,8 @@ fn read_chunked<R: Read>(conn: &mut Lines<R>, mut amt: usize) -> Result<Vec<u8>,
     Err(Bad::Kind("TooManyHeaders"))
 }
 
-/// 读一个回应（http.client 的 begin 和 read）。head：发的是 HEAD，回应没有内容
-fn read_response<R: Read>(conn: &mut Lines<R>, head: bool) -> Result<Response, Bad> {
+/// 读一个回应（http.client 的 begin 和 read）。head：发的是 HEAD，回应没有内容；max：内容最多要这么多
+fn read_response<R: Read>(conn: &mut Lines<R>, head: bool, max: usize) -> Result<Response, Bad> {
     let (mut version, mut status) = status_line(conn)?;
     // 100 Continue：连同它的头跳过，后面才是真的回应。最多跳这么多个（Python 没有上限）
     let mut skipped = 0usize;
@@ -311,13 +311,13 @@ fn read_response<R: Read>(conn: &mut Lines<R>, head: bool) -> Result<Response, B
     response.body = if head {
         Vec::new()
     } else if chunked {
-        read_chunked(conn, BODY_MAX)?
+        read_chunked(conn, max)?
     } else if matches!(status, 204 | 304 | 100..=199) {
         Vec::new()
     } else {
         // Content-Length 看不懂、是负的：当成没有，读到对面关掉。没读够对面就关了的不算错（read(amt) 就是这样）
         let length = response.header("content-length").and_then(text::to_int).and_then(|n| usize::try_from(n).ok());
-        conn.take(length.map_or(BODY_MAX, |n| n.min(BODY_MAX)))?
+        conn.take(length.map_or(max, |n| n.min(max)))?
     };
     Ok(response)
 }
@@ -335,10 +335,10 @@ impl<S: Read> Read for Ragged<S> {
 }
 
 /// 在连好的连接上发请求、读回应
-fn talk<S: Read + Write>(mut stream: S, request: &[u8], head: bool) -> Result<Response, Bad> {
+fn talk<S: Read + Write>(mut stream: S, request: &[u8], head: bool, max: usize) -> Result<Response, Bad> {
     stream.write_all(request)?;
     stream.flush()?;
-    read_response(&mut Lines::new(Ragged(stream)), head)
+    read_response(&mut Lines::new(Ragged(stream)), head, max)
 }
 
 /// 连上去：名字解析出来的地址一个个试，都不行时说最后一个的原因
@@ -354,12 +354,16 @@ fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String
     Err(why)
 }
 
-fn request_within(
+/// 发一个请求、读回应。headers：另外带的头，名字和值都不能有换行；timeout：连接、握手、每一次读写最多等多久；max：内容最多要多少字节，
+/// 多的不读
+pub fn send(
     method: &str,
     url: &str,
+    headers: &[(&str, &str)],
     body: Option<&[u8]>,
     config: &Arc<ClientConfig>,
     timeout: Duration,
+    max: usize,
 ) -> Result<Response, String> {
     let Some(to) = target(url) else { return Err("InvalidUrl".to_string()) };
     // urllib 发的那几行头，先后也照它
@@ -368,7 +372,13 @@ fn request_within(
         request.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     request.push_str(&format!("Host: {}\r\nUser-Agent: {AGENT}\r\n", to.netloc));
-    request.push_str("Content-Type: application/jose+json\r\nConnection: close\r\n\r\n");
+    for (name, value) in headers {
+        if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+            return Err("InvalidHeader".to_string());
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("Connection: close\r\n\r\n");
     let mut request = request.into_bytes();
     request.extend_from_slice(body.unwrap_or(&[]));
 
@@ -379,9 +389,9 @@ fn request_within(
     let _ = sock.set_nodelay(true);
     let head = method == "HEAD";
     let done = if to.tls {
-        talk(tls::connect_with(sock, &to.host, config.clone()).map_err(|e| tls_kind(&e))?, &request, head)
+        talk(tls::connect_with(sock, &to.host, config.clone()).map_err(|e| tls_kind(&e))?, &request, head, max)
     } else {
-        talk(sock, &request, head)
+        talk(sock, &request, head, max)
     };
     done.map_err(|bad| match bad {
         Bad::Io(e) => kind_of(&e),
@@ -389,7 +399,17 @@ fn request_within(
     })
 }
 
-/// 发一个请求、读回应。method 是 GET、HEAD、POST；body 是 POST 的内容；config 是 https 时照哪些根证书验对方。
+fn request_within(
+    method: &str,
+    url: &str,
+    body: Option<&[u8]>,
+    config: &Arc<ClientConfig>,
+    timeout: Duration,
+) -> Result<Response, String> {
+    send(method, url, &[("Content-Type", "application/jose+json")], body, config, timeout, BODY_MAX)
+}
+
+/// 给证书机构发一个请求、读回应。method 是 GET、HEAD、POST；body 是 POST 的内容；config 是 https 时照哪些根证书验对方。
 /// 没成是一个名字（见这个文件开头）
 pub fn request(method: &str, url: &str, body: Option<&[u8]>, config: &Arc<ClientConfig>) -> Result<Response, String> {
     request_within(method, url, body, config, TIMEOUT)
@@ -511,7 +531,7 @@ mod tests {
                 if step == 1 && raw.len() > 3000 {
                     continue;
                 }
-                let got = read_response(&mut Lines::new(Drip { data: &raw, step, errors: vec![] }), method == "HEAD");
+                let got = read_response(&mut Lines::new(Drip { data: &raw, step, errors: vec![] }), method == "HEAD", BODY_MAX);
                 let at = format!("{name}（一次给 {step} 个字节）");
                 if let Some(error) = want.str("error") {
                     // Python 的异常 → 这里的名字。头太多在 Python 里是光秃秃的 HTTPException

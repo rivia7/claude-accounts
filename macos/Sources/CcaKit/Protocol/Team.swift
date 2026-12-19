@@ -5,6 +5,8 @@ enum TeamAPI {
     static let version = 1
     /// `hello.team_config`（导出、导入、修改 Team 的配置：`cca team export|import|edit`，PROTOCOL 4.14）↔ bash `gui_hello` 的 `"team_config":1`
     static let config = 1
+    /// `hello.team_upgrade`（`cca team upgrade`：升级、续费浏览器服务，PROTOCOL 4.14）↔ bash `gui_hello` 的 `"team_upgrade":1`
+    static let upgrade = 1
 }
 
 /// 这台设备在一个 Team 里是什么（`config.teams[].role`）。不认识的值当成员

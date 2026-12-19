@@ -184,7 +184,7 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
     }
 
     /// 把账号专属的浏览器准备好（`cca [codex|agy] browser setup KEY`，PROTOCOL 4.4b「安装引导」）：从现在差的那一步接着走——下载安装
-    ///（一个激活过的 Team 都没有时先开免费版，什么都不问）、给这个账号启用（名额满了、到期了问换下哪个还是输激活码）；做完是 `result` 的 `browser_setup`
+    ///（一个激活过的 Team 都没有时先开免费版，什么都不问）、给这个账号启用（名额满了问换下哪个还是升级，到期了的问买哪一种）；做完是 `result` 的 `browser_setup`
     static func browserSetup(prefix: [String], key: String, name: String) -> Handoff {
         Handoff(arguments: prefix + ["browser", "setup", key], title: "准备 \(name) 的浏览器",
                 message: "在终端中按提示做完：下载安装、给这个账号启用。", inApp: true, needsForms: true)
@@ -289,10 +289,17 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
     }
 
     /// 激活一个 Team 的浏览器服务（`cca team activate <Team>`，PROTOCOL 4.14）：还没激活的开免费版，什么都不问；到期了的先和授权网关对一遍，
-    /// 还是到期就问激活码。code：直接输激活码，升级、续上（`--code`，`team.activate_code`）。做完是 `result` 的 `team_activated`
+    /// 还是到期就问买哪一种（`team.upgrade`）。code：直接输激活码（`--code`，`team.activate_code`：旧版 cca 的升级、续上）。做完是 `result` 的 `team_activated`
     static func teamActivate(team: String, code: Bool) -> Handoff {
         Handoff(arguments: ["team", "activate", team] + (code ? ["--code"] : []), title: code ? "输入激活码" : "激活浏览器服务",
-                message: code ? "在终端中输入激活码（输入不显示）。" : "在终端中激活：免费版不用填什么，到期了的输入新的激活码。", inApp: true, needsForms: true)
+                message: code ? "在终端中输入激活码（输入不显示）。" : "在终端中激活：免费版不用填什么，到期了的选一种续上。", inApp: true, needsForms: true)
+    }
+
+    /// 升级、续费一个 Team 的浏览器服务（`cca team upgrade <Team>`，要 `hello.team_upgrade`，PROTOCOL 4.14）：选一种（`team.upgrade`），cca 用系统默认的
+    /// 浏览器打开付款页、等着付好（`team.pay`）；有激活码的也在这里输。做完是 `result` 的 `team_activated`
+    static func teamUpgrade(team: String) -> Handoff {
+        Handoff(arguments: ["team", "upgrade", team], title: "升级、续费",
+                message: "在终端中选买哪一种，付款页在浏览器里打开；有激活码的也在这里输入。", inApp: true, needsForms: true)
     }
 
     /// 给 Team 的一个账号重新生成浏览器配置（`cca team browser-config <Team> new 工具:邮箱`，PROTOCOL 4.14）：问要什么样的电脑

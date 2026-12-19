@@ -186,7 +186,7 @@ tm_stop() {   # tm_stop 进程号…：停掉 tm_srv 起的服务器
 }
 tm_stop_all() {   # 退出时：停掉还开着的（分节续跑时快照里记着的进程号可能早就是别的进程了：只停这个沙箱里起的服务器）
 	local p
-	for p in $TMPIDS; do ps -o command= -p "$p" 2>/dev/null | grep -qE -- "--(state|data-dir) $T/" && kill "$p" 2>/dev/null; done
+	for p in $TMPIDS; do ps -o command= -p "$p" 2>/dev/null | grep -qE -- "(--(state|data-dir)|stripe-fake) $T/" && kill "$p" 2>/dev/null; done
 	TMPIDS=""
 }
 tm_pin() { printf 'sha256//%s' "$(openssl x509 -in "$1/cert.pem" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)"; }   # 和部署时一样用 openssl 算
@@ -3035,7 +3035,7 @@ ok "_gui hello：接口版本 1、cca 的版本、开发模式、装好了、Cod
 out=$(gj state); rc=$?; printf '%s' "$out" > "$GF/state.json"
 ok "_gui state：Claude、Codex 的账号和账号表一样（顺序也一样），端口和 config.json 一样，账号目录名是 cca 算的" '[ $rc -eq 0 ] && jok "[a[\"key\"] for a in d[\"tools\"][0][\"accounts\"]] == list(tab(\"accounts.json\")) and [a[\"key\"] for a in d[\"tools\"][1][\"accounts\"]] == list(tab(\"codex.json\")) and all(a[\"port\"] == cfg[\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][0][\"accounts\"]) and all(a[\"port\"] == cfg[\"codex\"][\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][1][\"accounts\"]) and acct(0, \"alice@example.com\")[\"id\"] == \"${AD##*/}\"" < "$GF/state.json"'
 ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存），槽位 1；Codex 的 dave 在槽位 3；路由器已同步" 'jok "(lambda a, x: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Max\" and a[\"slot\"] == 1 and a[\"group\"] == \"CCA-1\" and a[\"usage\"][\"source\"] == \"cache\" and a[\"usage\"][\"five_hour\"][\"utilization\"] >= 0 and isinstance(a[\"usage\"][\"five_hour\"][\"resets_epoch\"], float) and a[\"badge\"][\"label\"] == \"A\" and has(a[\"app\"], {\"running\": False, \"pid\": None}) and x[\"login\"] == \"logged_in\" and x[\"slot\"] == 3)(acct(0, \"alice@example.com\"), acct(1, \"dave@example.com\")) and d[\"routing\"][\"sync\"] == \"ok\" and d[\"routing\"][\"slots\"][2][\"tool\"] == \"codex\" and d[\"routing\"][\"pool_size\"] % 8 == 0" < "$GF/state.json"'
-ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
+ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1 and d[\"team_upgrade\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
 # 辅助程序（cca-core）在哪：仓库里的 cca 用 cli/target/release 里编出来的；发布的 cca 把它接在文件后面（cca-core pack），第一次用时解到
@@ -3970,11 +3970,16 @@ CS_PUB=$("$HELPER_BIN" commercial-issue pubkey < "$CS/signing.key")
 ssh-keygen -q -t ed25519 -N '' -C cca-owner-test -f "$CS/owner_ed25519"
 ssh-keygen -q -t ed25519 -N '' -C cca-wrong-test -f "$CS/wrong_ed25519"
 printf '{"MAX-1": {"plan": "max"}}\n' > "$CS/codes.json"; chmod 600 "$CS/codes.json"
-"$HELPER_BIN" commercial-server --cert "$CS/cert.pem" --key "$CS/key.pem" --signing-key "$CS/signing.key" \
-	--owner-pubkey "$CS/owner_ed25519.pub" --data-dir "$CS/data" --kernel-dir "$CS/kernels" --codes-file "$CS/codes.json" \
-	--listen 127.0.0.1:0 --port-file "$CS/port" >>"$CS/log" 2>&1 &
-CS_PID=$!; TMPIDS="$TMPIDS $CS_PID"
-for i in $(seq 1 50); do [ -s "$CS/port" ] && break; sleep 0.1; done
+cs_srv() {   # cs_srv 端口（0 是随便挑一个） [别的参数…]：授权网关起来（CS_PID），实际的端口写在 $CS/port
+	local i p="$1"
+	shift; rm -f "$CS/port"
+	"$HELPER_BIN" commercial-server --cert "$CS/cert.pem" --key "$CS/key.pem" --signing-key "$CS/signing.key" \
+		--owner-pubkey "$CS/owner_ed25519.pub" --data-dir "$CS/data" --kernel-dir "$CS/kernels" --codes-file "$CS/codes.json" \
+		--listen "127.0.0.1:$p" --port-file "$CS/port" "$@" >>"$CS/log" 2>&1 &
+	CS_PID=$!; TMPIDS="$TMPIDS $CS_PID"
+	for i in $(seq 1 50); do [ -s "$CS/port" ] && break; sleep 0.1; done
+}
+cs_srv 0
 CS_URL="https://127.0.0.1:$(cat "$CS/port")"
 CS_KEY="$CS_PUB"
 CST=$(run "${HELPERWRAP:-$HELPER_BIN}" team-new 个人组 --accounts claude:alice@example.com | sed -n 1p)
@@ -4080,15 +4085,15 @@ out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca browser setup alice 2>&1); rc=$?
 ls_t=$(run "${CSE[@]}" cca team ls 2>&1); pl_t=$(run "${CSE[@]}" cca team plans 2>&1)
 st_t=$(run "${CSE[@]}" cca team activate 2>&1); fr_t=$(run "${CSE[@]}" cca team activate 个人组 --free 2>&1)
 ok "都好了再运行一次：什么都不问，说怎么打开；cca team ls 和 cca team plans 说现在是哪一档（不上色时靠记号也分得开）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "准备好了：打开网页版运行 cca web alice@example.com" && printf "%s" "$ls_t" | grep -q "^○ Free  个人组（[0-9a-f]\{8\}）  你创建的$" && printf "%s" "$ls_t" | grep -q "^  独立浏览器 1/3 个账号$" && printf "%s" "$pl_t" | grep -q "○ Free.*● Pro.*◆ Max.*✦ Ultra" && printf "%s" "$pl_t" | grep -qF "▲ 现在" && printf "%s" "$pl_t" | grep -q "设备都不限"'
-ok "cca team activate：激活过的什么都不写是说现在怎样；--free 再来一遍还是它，说有激活码怎么用" 'printf "%s" "$st_t" | grep -q "^○ Free  个人组  你创建的$" && printf "%s" "$st_t" | grep -q "◆ Max\|● Pro" && printf "%s" "$fr_t" | grep -q "激活好了「个人组」：○ Free，独立浏览器 1/3" && printf "%s" "$fr_t" | grep -q "有激活码的话：cca team activate [0-9a-f]* --code"'
+ok "cca team activate：激活过的什么都不写是说现在怎样；--free 再来一遍还是它，说名额不够用的时候怎么办" 'printf "%s" "$st_t" | grep -q "^○ Free  个人组  你创建的$" && printf "%s" "$st_t" | grep -q "◆ Max\|● Pro" && printf "%s" "$fr_t" | grep -q "激活好了「个人组」：○ Free，独立浏览器 1/3" && printf "%s" "$fr_t" | grep -q "名额不够用的时候：cca team upgrade [0-9a-f]*（"'
 mn_t=$(run "${CSE[@]}" CCA_TTY="$(ans q)" cca 2>&1); bn_t=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca @alice --version 2>&1)
 ok "选账号的菜单标题下面、启动时的横幅里说这台设备的 Team 是哪一档" 'printf "%s" "$mn_t" | grep -A1 "选择 Claude 账号" | grep -q "^○ Free 个人组$" && printf "%s" "$bn_t" | grep -q "^  Team  ○ Free 个人组$"'
 for e in bob carol; do run "${CSE[@]}" cca team browser-profile 个人组 add "claude:$e@example.com" >/dev/null 2>&1; done   # 免费版的三个名额占满
 run "${CSE[@]}" cca _gui state > "$GF/state_browser_setup.json" 2>/dev/null </dev/null
 ok "_gui state：alice 都好了，配置和 Team 的一致（这台先用着的那一份定给了 Team）；没轮到名额的 erin 差「启用」这一步、说满了；config.teams 里是哪一档、哪些账号启用了、还有哪些没有；config.browser_plans 是四档" 'jok "(lambda a, b, p: a[\"setup\"][\"ready\"] and a[\"config\"][\"state\"] == \"synced\" and a[\"config\"][\"rev\"] == 1 and b[\"setup\"][\"step\"] == \"slot\" and b[\"setup\"][\"action\"] == \"upgrade\" and \"3/3\" in b[\"setup\"][\"why\"] and p[\"plan\"] == \"free\" and p[\"tier\"] == \"entry\" and p[\"next\"][\"id\"] == \"pro\" and \"alice@example.com\" in p[\"browser_profiles\"][\"claude\"] and \"erin@example.com\" in p[\"idle_profiles\"][\"claude\"])(acct(0, \"alice@example.com\")[\"browser\"], acct(0, \"erin@example.com\")[\"browser\"], d[\"config\"][\"teams\"][0][\"browser_plan\"]) and [p[\"id\"] for p in d[\"config\"][\"browser_plans\"]] == [\"free\", \"pro\", \"max\", \"ultra\"]" < "$GF/state_browser_setup.json"'
-a='{"browser.setup_full":[{"v":"code"}],"team.activate_code":[{"code":"NOPE"},{"code":"MAX-1"}]}'
+a='{"browser.setup_full":[{"v":"upgrade"}],"team.activate_code":[{"code":"NOPE"},{"code":"MAX-1"}]}'
 out=$(sess "$a" -- /usr/bin/env "${CSE[@]}" cca browser setup erin@example.com 2>&1); rc=$?
-ok "名额满了（免费版）：问怎么办，输激活码（没有这个码的当场重输，码不进事件文件和输出）升到 Max，接着就给这个账号启用" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.setup_full team.activate_code team.activate_code" ] && evq "e.get(\"q\") == \"browser.setup_full\" and [o[\"value\"] for o in e[\"fields\"][0][\"options\"]] == [\"code\", \"rm\"]" && evq "e.get(\"q\") == \"team.activate_code\" and e[\"fields\"][0][\"kind\"] == \"secret\" and e[\"fields\"][0][\"error\"]" && [ "$(lastres)" = browser_setup ] && printf "%s" "$out" | grep -q "激活好了「个人组」：◆ Max，独立浏览器 [0-9]*/60" && printf "%s" "$out" | grep -q "用到 20[0-9-]*" && ! grep -q "MAX-1" "$T/ev.jsonl" && ! printf "%s" "$out" | grep -q "MAX-1"'
+ok "名额满了（免费版）：问怎么办，升级（这台授权网关没有开通在线付款：直接问激活码；没有这个码的当场重输，码不进事件文件和输出）到 Max，接着就给这个账号启用" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.setup_full team.activate_code team.activate_code" ] && evq "e.get(\"q\") == \"browser.setup_full\" and [o[\"value\"] for o in e[\"fields\"][0][\"options\"]] == [\"upgrade\", \"rm\"]" && evq "e.get(\"q\") == \"team.activate_code\" and e[\"fields\"][0][\"kind\"] == \"secret\" and e[\"fields\"][0][\"error\"]" && [ "$(lastres)" = browser_setup ] && printf "%s" "$out" | grep -q "激活好了「个人组」：◆ Max，独立浏览器 [0-9]*/60" && printf "%s" "$out" | grep -q "用到 20[0-9-]*" && ! grep -q "MAX-1" "$T/ev.jsonl" && ! printf "%s" "$out" | grep -q "MAX-1"'
 out=$(runev "${CSE[@]}" cca team browser-profile 个人组 rm claude:alice@example.com 2>&1); rc=$?; rv=$(lastres)
 out2=$(runev "${CSE[@]}" cca web alice 2>&1); rc2=$?
 ok "移出一个账号（result 事件 team_browser_profile）：它的网页版不打开，说还没给它启用，App 里接着启用" '[ $rc -eq 0 ] && [ "$rv" = team_browser_profile ] && [ $rc2 -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_quota\"" && evq "e[\"ev\"] == \"terminal\" and e[\"code\"] == \"browser_setup\""'
@@ -4113,9 +4118,37 @@ ok "终端里自己运行 cca browser setup：先列两步各好了没有，差�
 printf '{"MAX-1": {"plan": "max", "revoked": true}}\n' > "$CS/codes.json"
 run "${CSE[@]}" cca _team-sync >/dev/null 2>&1; ls_t=$(run "${CSE[@]}" cca team ls 2>&1)
 ok "激活码退了款：后台同步 Team 时顺带和授权网关对一遍，换回免费版" 'printf "%s" "$ls_t" | grep -q "^○ Free  个人组（"'
+# 在线付款（cca team upgrade，docs/dev/browser.md「在线付款」）：授权网关在原来的端口上、接着假的 Stripe 重新起来。付款的人：$SF/pay_after 里的数是
+# cca 问过几次以后算付好了（0 是早就付好了），没有这个文件就是一直没付
+SF="$T/stripe"; mkdir -p "$SF"
+"$TESTBIN" stripe-fake "$SF" >>"$SF/log" 2>&1 &
+SF_PID=$!; TMPIDS="$TMPIDS $SF_PID"
+for i in $(seq 1 50); do [ -s "$SF/url" ] && break; sleep 0.1; done
+tm_stop "$CS_PID"
+cs_srv "${CS_URL##*:}" --stripe-key-file "$SF/stripe.key" --stripe-test --stripe-endpoint "$(cat "$SF/url")" --stripe-ca-cert "$SF/ca.pem"
+CST=$(ls "$H/.cca/teams" | grep -E '^[0-9a-f]{32}$'); CSO="$H/.cca/teams/$CST/order.json"
+: > open.log; echo 1 > "$SF/pay_after"
+out=$(sess '{"team.upgrade":[{"v":"cny"},{"v":"pro:30"}],"team.pay":[null]}' -- /usr/bin/env "${CSE[@]}" cca team upgrade 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_team_upgrade.jsonl"
+ok "cca team upgrade（App 里）：选一种（能换成人民币标价，也能输激活码），用系统默认的浏览器打开付款页；这边那一页只显示链接，付好了自己换上、收场" '[ $rc -eq 0 ] && [ "$(asks)" = "team.upgrade team.upgrade team.pay" ] && evq "e.get(\"q\") == \"team.upgrade\" and \"○ Free\" in e[\"message\"] and [o[\"value\"] for o in e[\"fields\"][0][\"options\"]][-2:] == [\"usd\", \"code\"] and \"¥\" in e[\"fields\"][0][\"options\"][0][\"label\"]" && evq "e.get(\"q\") == \"team.pay\" and e[\"fields\"][0][\"kind\"] == \"code\"" && grep -q "^OPEN \[https://checkout.stripe.com/c/pay/cs_test_" open.log && grep -q "https://checkout.stripe.com/c/pay/cs_test_" "$T/ev.jsonl" && [ "$(lastres)" = team_activated ] && printf "%s" "$out" | grep -q "激活好了「个人组」：● Pro，独立浏览器 [0-9]*/20" && [ ! -e "$CSO" ]'
+rm -f "$SF/pay_after"
+out=$(sess '{"team.upgrade":[{"v":"max:30"}]}' --eof-at team.pay -- /usr/bin/env "${CSE[@]}" cca team upgrade 2>&1); rc=$?
+for i in $(seq 1 30); do /usr/bin/pgrep -f "team-pay wait $CST" >/dev/null || break; sleep 0.1; done
+ok "付款页开着时在 App 里关掉这一页：按取消收场，等着的那个进程跟着停；这一笔还记着" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cancelled\"" && [ -s "$CSO" ] && ! /usr/bin/pgrep -f "team-pay wait $CST" >/dev/null'
+echo 0 > "$SF/pay_after"; touch -t "$(date -v-3M +%Y%m%d%H%M.%S)" "$H/.cca/teams/checked"; run "${CSE[@]}" cca ls >/dev/null 2>&1
+for i in $(seq 1 100); do [ -e "$CSO" ] || break; sleep 0.1; done
+ls_t=$(run "${CSE[@]}" cca team ls 2>&1)
+ok "后来付好了：下一次运行 cca 时在后台换上（有一笔在等结果的，两分钟就看一次，不等一个小时）" '[ ! -e "$CSO" ] && printf "%s" "$ls_t" | grep -q "^◆ Max  个人组（"'
+run "${CSE[@]}" "${HELPERWRAP:-$HELPER_BIN}" team-pay start "$CST" ultra:30 usd >/dev/null 2>&1
+out=$(sess '{}' -- /usr/bin/env "${CSE[@]}" cca team upgrade 2>&1); rc=$?
+ok "再来升级时上一笔已经付好了：换上就行，不再问买什么（免得买两次）" '[ $rc -eq 0 ] && [ -z "$(asks)" ] && [ "$(lastres)" = team_activated ] && printf "%s" "$out" | grep -q "上一笔已经付好了" && printf "%s" "$out" | grep -q "激活好了「个人组」：✦ Ultra"'
+out=$(run "${CSE[@]}" CCA_TTY="$(ans 1)" cca team upgrade 个人组 --currency cny 2>&1); rc=$?
+out2=$(run "${CSE[@]}" CCA_TTY="$(ans 99)" cca team upgrade 2>&1); rc2=$?
+ok "cca team upgrade（终端里）：先说现在怎样、怎么收钱，正在用的那一档排在最前面；付款链接单独一行好复制；选「先不买」什么都不动" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「个人组」现在是 ✦ Ultra.*一次付清，到期不会自动扣款" && printf "%s" "$out" | grep -q " 1\. 续 Ultra 30 天  ¥" && printf "%s" "$out" | grep -q "^https://checkout.stripe.com/c/pay/cs_test_[0-9a-zA-Z]*$" && printf "%s" "$out" | grep -q "天数加上了" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "没有改动" && [ ! -e "$CSO" ]'
+ok "授权网关发给 Stripe 的请求都照它的文档写" '[ ! -e "$SF/complaints" ]'
+tm_stop "$SF_PID"
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 tm_stop "$CS_PID"
-rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS"
+rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS" "$SF"
 lint_prompts() {   # 提问只能经基元：别的地方直接读 fd 3，图形界面就收不到这个问题；每个题号都要写进 PROTOCOL 的映射表
 	"$TESTBIN" lint prompts "$CCA" "$D/../macos/PROTOCOL.md"   # 能读 fd 3 的函数、题号的两种写法见 tests/tool/lint.rs
 }
@@ -6733,6 +6766,7 @@ ok "共享资料：历史记忆配置跨账号可见，未知状态隔离，配�
 ok "浏览器隔离：不降级默认浏览器，预检和启动失败传递" 'suite_ok isolation_browser'
 ok "账号浏览器的资料：本机的备份（不带缓存、不跟着链接走、留最近的 5 份，刚要恢复的那一份不清）、恢复（先自动备份现在的，换回来、标成正常退出）、中途被打断的换回去、Chrome 开着时什么都不做；换一台 Mac 的导出、导入（经假的无界面 Chrome 读写 Cookie：口令加密、文件里没有明文、只带登录状态 书签 Local Storage，另一台用自己的密钥写回去、读回来核对过才换上，编号跟着走），口令、文件、账号、工具不对时停下，_gui state 只读" 'suite_ok browser_data'
 ok "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用，续费的天数往后加、升档当场换上、剩的天数留着，退了款的收回去，到期以后启用过的照常打得开，免费版什么都不填、按网络限量，以前的账本接着用，引导照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动" 'suite_ok browser_plans'
+ok "在线付款（假的 Stripe，照官方文档核对每个请求）：付好了换上、天数和激活码的算在同一本账上，没人等着的后台补上，钱退回去了的收回来，账本没了照 Stripe 的重建；别的 Team 拿着编号认领不了，网络断在半路也只开一页；没有开通时什么都不卖；网关自己的网页不放脚本和 Cookie" 'suite_ok browser_pay'
 ok "泄露检测：失败结果不误报通过，区分宿主探针与浏览器" 'suite_ok isolation_leaks'
 ok "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要" 'suite_ok local_udp'
 ok "多设备共用路由器：只有这台设备时账号表逐字节不变，合并时保留别的设备的槽位、共用账号不重复、本机端口写回并集槽位" 'suite_ok router_merge'

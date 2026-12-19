@@ -2137,6 +2137,8 @@ final class AppModel {
     var teamAvailable: Bool { hello?.team == TeamAPI.version }
     /// cca 能导出、导入、修改 Team 的配置（`hello.team_config`，PROTOCOL 4.14；3.6.13 及以前的 cca 的 `team import` 只认 `--mine`）
     var teamConfigAvailable: Bool { teamAvailable && hello?.teamConfig == TeamAPI.config }
+    /// cca 能在线升级、续费浏览器服务（`hello.team_upgrade`，PROTOCOL 4.14）；旧版 cca 只能输激活码
+    var teamUpgradeAvailable: Bool { teamAvailable && hello?.teamUpgrade == TeamAPI.upgrade }
     /// 这台设备在的 Team，照加入的先后
     var teams: [TeamEntry] { teamAvailable ? state?.config?.teams ?? [] : [] }
 
@@ -2496,10 +2498,17 @@ final class AppModel {
         } ?? false
     }
 
-    /// 「激活」（开免费版，什么都不问）「续上…」，code 是「输入激活码…」：提问会话（`cca team activate <Team> [--code]`）
-    func activateTeam(_ t: TeamEntry, code: Bool = false) {
+    /// 「激活」（开免费版，什么都不问）「续上…」（到期了的：cca 先和授权网关对一遍，还是到期就接着问买哪一种）：提问会话（`cca team activate <Team>`）
+    func activateTeam(_ t: TeamEntry) { startActivation(t, .teamActivate(team: t.id, code: false)) }
+
+    /// 「升级、续费…」：选一种、在浏览器里付款，或者输激活码，都在 cca 问的那几页里（`cca team upgrade <Team>`）；旧版 cca 是「输入激活码…」
+    func upgradeTeam(_ t: TeamEntry) {
+        startActivation(t, teamUpgradeAvailable ? .teamUpgrade(team: t.id) : .teamActivate(team: t.id, code: true))
+    }
+
+    private func startActivation(_ t: TeamEntry, _ handoff: Handoff) {
         guard phase == .ready, teamAvailable, t.isAdmin, !teamBusy, flow == nil else { return }
-        run(.teamActivate(team: t.id, code: code))
+        run(handoff)
         if flow != nil { activatingTeam = t.id }
     }
 

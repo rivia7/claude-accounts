@@ -36,25 +36,25 @@ pub const MODULE: Module = Module {
 
 const CAROL: &str = "carol@example.com";
 const DAVE: &str = "dave@example.com";
-const DAY: i64 = 86400;
+pub const DAY: i64 = 86400;
 /// 旧版策略默认开着的几样（第 2 版起都关着）
 const NOISE: [&str; 4] = ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"];
 
 /// 一台真的授权网关。它签凭证的公钥给沙箱里的 cca 认（`CCA_COMMERCIAL_PUBKEY` 只在换过 HOME 的沙箱里认）
-struct Gateway {
+pub struct Gateway {
     srv: ServerProc,
     /// 证书、签凭证的私钥、激活码表（codes.json）、账本（data/commercial-state.json）
-    dir: PathBuf,
+    pub dir: PathBuf,
     /// 另外的参数
     more: Vec<String>,
-    port: u16,
-    pin: String,
+    pub port: u16,
+    pub pin: String,
     pubkey: String,
 }
 
 impl Gateway {
     /// codes：激活码表。移出的名额留 30 秒才给别的账号（真的是 72 小时）；more：另外的参数
-    fn start(t: &mut Ctx, codes: &Value, more: &[&str]) -> Gateway {
+    pub fn start(t: &mut Ctx, codes: &Value, more: &[&str]) -> Gateway {
         let d = t.tmp("cca-plans-gateway-");
         kit::pki::make_cert(&d);
         let pin = kit::pki::openssl_pin(d.join("cert.pem"));
@@ -90,7 +90,7 @@ impl Gateway {
         (srv, port)
     }
 
-    fn url(&self) -> String {
+    pub fn url(&self) -> String {
         format!("https://127.0.0.1:{}", self.port)
     }
 
@@ -99,19 +99,25 @@ impl Gateway {
         fsx::write_mode(self.dir.join("codes.json"), json::dumps(codes, &Style::pretty()), 0o600);
     }
 
-    /// 停下来改一改账本，在原来的端口上再起来
-    fn rewrite(&mut self, edit: impl FnOnce(&mut Value)) {
+    /// 停下来，拿账本那个文件做点什么，在原来的端口上再起来
+    pub fn restart(&mut self, meanwhile: impl FnOnce(&Path)) {
         self.srv.stop();
-        let file = self.dir.join("data/commercial-state.json");
-        let mut doc = if file.exists() {
-            fsx::read_json(&file)
-        } else {
-            obj! {}
-        };
-        edit(&mut doc);
-        fsx::write_mode(&file, json::dumps(&doc, &Style::pretty()), 0o600);
+        meanwhile(&self.dir.join("data/commercial-state.json"));
         fsx::settle_port(self.port);
         self.srv = Gateway::spawn(&self.dir, self.port, &self.more).0;
+    }
+
+    /// 停下来改一改账本，再起来
+    fn rewrite(&mut self, edit: impl FnOnce(&mut Value)) {
+        self.restart(|file| {
+            let mut doc = if file.exists() {
+                fsx::read_json(file)
+            } else {
+                obj! {}
+            };
+            edit(&mut doc);
+            fsx::write_mode(file, json::dumps(&doc, &Style::pretty()), 0o600);
+        });
     }
 
     /// 当作过了这么多秒：账本里每一次购买都往前挪
@@ -154,7 +160,7 @@ impl Gateway {
     }
 
     /// 一台认得这台网关的 Mac；Claude 的账号多两个（carol、dave）
-    fn mac(&self, t: &mut Ctx, name: &str) -> Mac {
+    pub fn mac(&self, t: &mut Ctx, name: &str) -> Mac {
         let mut m = Mac::new(t, name, "工作");
         let mut table = fsx::read_json(m.sb.cca.join("accounts.json"));
         let o = table.as_obj_mut().expect("账号表");
@@ -177,25 +183,25 @@ impl Gateway {
     }
 
     /// 开免费版：什么都不用填。want：顺带点名的账号（工具:邮箱）
-    fn free(&self, m: &Mac, tid: &str, want: Option<&str>) -> Vec<String> {
+    pub fn free(&self, m: &Mac, tid: &str, want: Option<&str>) -> Vec<String> {
         let more: Vec<&str> = want.into_iter().flat_map(|w| ["--want", w]).collect();
         lines(&self.activate(m, "free", tid, &more, ""))
     }
 
     /// 输激活码
-    fn redeem(&self, m: &Mac, tid: &str, code: &str) -> Vec<String> {
+    pub fn redeem(&self, m: &Mac, tid: &str, code: &str) -> Vec<String> {
         lines(&self.activate(m, "redeem", tid, &[], &format!("{code}\n")))
     }
 }
 
 /// 和授权网关对一遍：写了 Team 的现在就问，没写的是后台那一趟（各个 Team 到时候才问）；给出哪几个变了
-fn refresh(m: &Mac, tid: Option<&str>) -> Vec<String> {
+pub fn refresh(m: &Mac, tid: Option<&str>) -> Vec<String> {
     let mut args = vec!["team-activate", "refresh"];
     args.extend(tid);
     lines(&helper(m, &args, ""))
 }
 
-fn helper(m: &Mac, args: &[&str], stdin: &str) -> Ran {
+pub fn helper(m: &Mac, args: &[&str], stdin: &str) -> Ran {
     ran(m.sb.helper(args).input(stdin).timeout(Duration::from_secs(60)))
 }
 
@@ -204,19 +210,19 @@ fn plan(id: &str) -> Value {
 }
 
 /// 只给这么多天的激活码
-fn days(id: &str, n: i64) -> Value {
+pub fn days(id: &str, n: i64) -> Value {
     obj! { "plan" => id, "ttl" => n * DAY }
 }
 
 /// 在这台上建一个 Team，accounts 是 Claude 的账号；给出编号、根公钥
-fn new_team(m: &Mac, name: &str, emails: &[&str]) -> (String, String) {
+pub fn new_team(m: &Mac, name: &str, emails: &[&str]) -> (String, String) {
     let accounts = emails.iter().map(|e| format!("claude:{e}")).collect::<Vec<_>>().join(",");
     let l = lines(&helper(m, &["team-new", name, "--device", "admin-mac", "--accounts", &accounts], ""));
     (l[0].clone(), l[1].clone())
 }
 
 /// 给 Team 起一台同步服务器、接上
-fn serve(t: &mut Ctx, m: &Mac, (tid, root): &(String, String)) -> Server {
+pub fn serve(t: &mut Ctx, m: &Mac, (tid, root): &(String, String)) -> Server {
     let d = t.tmp("cca-plans-team-");
     kit::pki::make_cert(&d);
     let pin = kit::pki::openssl_pin(d.join("cert.pem"));
@@ -226,7 +232,7 @@ fn serve(t: &mut Ctx, m: &Mac, (tid, root): &(String, String)) -> Server {
 }
 
 /// member 加入 admin 的 Team，拿到这几个账号
-fn join(admin: &Mac, member: &Mac, tid: &str, emails: &[&str]) {
+pub fn join(admin: &Mac, member: &Mac, tid: &str, emails: &[&str]) {
     let accounts = emails.iter().map(|e| format!("claude:{e}")).collect::<Vec<_>>().join(",");
     let invite = lines(&helper(admin, &["team-invite", tid, "member-mac", "--accounts", &accounts], ""));
     lines(&helper(member, &["team-join", "--name", "member-mac"], &format!("{}\n", invite[0])));
@@ -234,7 +240,7 @@ fn join(admin: &Mac, member: &Mac, tid: &str, emails: &[&str]) {
     sync(member, tid);
 }
 
-fn sync(m: &Mac, tid: &str) {
+pub fn sync(m: &Mac, tid: &str) {
     lines(&helper(m, &["team-sync", tid], ""));
 }
 
@@ -308,13 +314,13 @@ fn seen(m: &Mac, email: &str) -> Value {
 }
 
 /// App 看到的这个 Team 的「浏览器服务」（`config.teams[].browser_plan`）
-fn brief(m: &Mac, tid: &str) -> Value {
+pub fn brief(m: &Mac, tid: &str) -> Value {
     let doc = json::parse(&lines(&helper(m, &["team-list", "--json"], "")).join("\n")).expect("JSON");
     doc["teams"].list().iter().find(|x| x["id"].str() == tid).expect("这个 Team")["browser_plan"].clone()
 }
 
 /// App 看到的：现在是哪一档、还有几天（免费版不到期，是 0）、用完以后接着用哪几档各几天
-fn left(m: &Mac, tid: &str) -> (String, i64, Vec<(String, i64)>) {
+pub fn left(m: &Mac, tid: &str) -> (String, i64, Vec<(String, i64)>) {
     let p = brief(m, tid);
     let days = p["expires_epoch"].as_i64().map_or(0, |e| ((e as f64 - now()) / DAY as f64).ceil() as i64);
     let later = p["later"].list().iter().map(|x| (x["label"].str().to_string(), x["days"].i64())).collect();
@@ -481,7 +487,7 @@ fn what_is_enabled_still_opens_after_it_runs_out(t: &mut Ctx) {
     let p = brief(&m, &tid);
     assert_eq!((p["plan"].str(), p["used_profiles"].i64(), p["max_profiles"].i64()), ("pro", 4, 20), "{p}");
     let said = show(&m, &tid);
-    assert!(said.contains("已经到期") && said.contains("照常打得开") && said.contains("--code"), "{said}");
+    assert!(said.contains("已经到期") && said.contains("照常打得开") && said.contains("cca team upgrade"), "{said}");
     let row = lines(&helper(&m, &["team-activate", "status", &tid], ""))[2].clone();
     assert_eq!(row.split('\t').nth(7), Some("1"), "{row}");
 

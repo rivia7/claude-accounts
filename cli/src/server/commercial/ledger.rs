@@ -4,7 +4,7 @@
 //! 规矩（docs/dev/browser.md「套餐」）：
 //! - 同一档的往后接着加，天数不丢；
 //! - 买了更大的当场换上，原来那一档剩的天数留着，大的用完接着用；买了小的排在后面；
-//! - 退了款的激活码（码文件里 `"revoked": true`）当没买过。
+//! - 退了款的激活码（码文件里 `"revoked": true`）、钱退回去了的在线付款（`void`）当没买过。
 //!
 //! 给哪个账号的哪份浏览器配置签过授权也记着（[`Roster::take_config`]），只有摘要：记过的随时再给，新的有个数。
 
@@ -18,9 +18,10 @@ use crate::py::obj::{str_list, Dict, List, V};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
-/// 一次购买：一个激活码换来多少秒的哪一档。维护者直签的也是一条，没有激活码
+/// 一次购买：一个激活码、一次在线付款换来多少秒的哪一档。维护者直签的也是一条
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Purchase {
+    /// 激活码，或者付款页的编号（`cs_…`，pay.rs）；维护者直签的是空的
     pub code: String,
     pub plan: String,
     pub quota: Quota,
@@ -28,6 +29,8 @@ pub struct Purchase {
     pub at: i64,
     /// 一共多少秒
     pub secs: i64,
+    /// 在线付的，钱又退回去了（退款、拒付）：当没买过。激活码的退款写在名单里，不在这里
+    pub void: bool,
 }
 
 /// 正在用的一档
@@ -67,7 +70,8 @@ impl Standing {
 
 /// 照买过的推出现在按哪一档算：从第一次买的那一刻往后走，每一刻用的是手里最大的那一档（浏览器多的算大），别的放着不动
 pub fn standing<'a>(bought: impl Iterator<Item = &'a Purchase>, now: i64) -> Standing {
-    let mut left: Vec<(&Purchase, i64, i64)> = bought.filter(|p| p.secs > 0).map(|p| (p, p.at.min(now), p.secs)).collect();
+    let mut left: Vec<(&Purchase, i64, i64)> =
+        bought.filter(|p| p.secs > 0 && !p.void).map(|p| (p, p.at.min(now), p.secs)).collect();
     // 大的在前；一样大的先买的在前
     left.sort_by(|a, b| b.0.quota.cmp(&a.0.quota).then(a.1.cmp(&b.1)));
     let mut marks: Vec<i64> = left.iter().map(|(_, at, _)| *at).collect();
@@ -97,7 +101,7 @@ pub fn standing<'a>(bought: impl Iterator<Item = &'a Purchase>, now: i64) -> Sta
     }
 }
 
-/// 兑换一个激活码，结果是哪一种（客户端照它说一句）
+/// 兑换一个激活码、在线付一次，结果是哪一种（客户端照它说一句）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redeemed {
     /// 本来是免费版
@@ -113,6 +117,16 @@ pub enum Redeemed {
 }
 
 impl Redeemed {
+    /// 正在用着 before 的时候再买 new
+    fn of(before: Option<&Held>, new: &Purchase) -> Redeemed {
+        match before {
+            None => Redeemed::New,
+            Some(h) if h.plan == new.plan && h.quota == new.quota => Redeemed::More,
+            Some(h) if new.quota > h.quota => Redeemed::Up,
+            Some(_) => Redeemed::Later,
+        }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Redeemed::New => "new",
@@ -218,22 +232,33 @@ impl Ledger {
             Some(_) => return Ok(Redeemed::Again),
             None => {}
         }
-        let same = |h: &Held| h.plan == new.plan && h.quota == new.quota;
-        let kind = match &before {
-            None => Redeemed::New,
-            Some(h) if same(h) => Redeemed::More,
-            Some(h) if new.quota > h.quota => Redeemed::Up,
-            Some(_) => Redeemed::Later,
-        };
+        let kind = Redeemed::of(before.as_ref(), &new);
         self.bought.entry(tid.to_string()).or_default().push(new);
         Ok(kind)
+    }
+
+    /// 照付款平台说的记一笔在线付的（new.code 是付款页的编号）：没记过的记上，钱已经退回去的就不用记了；记过的只改作废没作废
+    /// （拒付打赢了的又算回来）。账本变了是 true
+    pub fn settle(&mut self, tid: &str, new: Purchase, revoked: &dyn Fn(&str) -> bool) -> bool {
+        if let Some(p) = self.bought.values_mut().flatten().find(|p| p.code == new.code) {
+            return std::mem::replace(&mut p.void, new.void) != new.void;
+        }
+        !new.void && self.redeem(tid, new, revoked).is_ok()
+    }
+
+    /// 这个 Team 记着的这一笔当时是怎么算的：照记在它前面的推一遍
+    pub fn how(&self, tid: &str, code: &str, revoked: &dyn Fn(&str) -> bool) -> Option<Redeemed> {
+        let list = self.bought(tid)?;
+        let at = list.iter().position(|p| p.code == code)?;
+        let (before, new) = (list.get(..at)?, list.get(at)?);
+        Some(Redeemed::of(standing(before.iter().filter(|p| !revoked(&p.code)), new.at).held.as_ref(), new))
     }
 
     /// 账本里没有、手里却有的付费凭证（换过服务器、账本丢了、离线签的）：照它还剩的天数补记一条，再兑换新的就不会把它丢了
     pub fn adopt(&mut self, tid: &str, held: Held, now: i64) {
         let secs = held.exp.saturating_sub(now).max(0);
         let list = self.bought.entry(tid.to_string()).or_default();
-        list.push(Purchase { code: String::new(), plan: held.plan, quota: held.quota, at: now, secs });
+        list.push(Purchase { code: String::new(), plan: held.plan, quota: held.quota, at: now, secs, void: false });
     }
 
     /// 维护者直签：换掉以前直签的（比这次大的留着：不会越签越小）
@@ -279,10 +304,14 @@ impl Ledger {
         let bought = Dict::new();
         for (tid, list) in &self.bought {
             let rows = list.iter().map(|p| {
-                V::Dict(crate::dict! {
+                let row = crate::dict! {
                     "code" => p.code.as_str(), "plan" => p.plan.as_str(), "max_profiles" => p.quota.profiles,
                     "vault_versions" => p.quota.versions, "vault_max_bytes" => p.quota.vault_bytes, "at" => p.at, "secs" => p.secs,
-                })
+                };
+                if p.void {
+                    row.set("void", true);
+                }
+                V::Dict(row)
             });
             bought.set(tid.as_str(), V::List(List::from_vec(rows.collect())));
         }
@@ -315,6 +344,7 @@ fn purchase_of(d: &Dict) -> Option<Purchase> {
             .clamped(),
         at: int("at")?,
         secs: int("secs")?.max(0),
+        void: d.truthy("void"),
     })
 }
 
@@ -375,6 +405,7 @@ fn from_v1(d: &Dict, now: i64) -> BTreeMap<String, Vec<Purchase>> {
             quota,
             at: now,
             secs: if i == 0 { exp.saturating_sub(now).max(0) } else { 0 },
+            void: false,
         });
         out.insert(tid.to_string(), list.collect());
     }
@@ -394,7 +425,7 @@ mod tests {
 
     fn buy(code: &str, plan: &str, at: i64, secs: i64) -> Purchase {
         let quota = plan_of(plan).expect("表里有的档位").quota();
-        Purchase { code: code.into(), plan: plan.into(), quota, at, secs }
+        Purchase { code: code.into(), plan: plan.into(), quota, at, secs, void: false }
     }
 
     /// （档位，还有几天），后面排着的（档位，几天）
@@ -487,6 +518,35 @@ mod tests {
         assert_eq!(without("c1").later, vec![]);
     }
 
+    /// 在线付的：没记过的记上，再听说一遍不多加；钱退回去了的作废，拒付打赢了的又算回来；早就退了的不用记
+    #[test]
+    fn money_comes_and_goes() {
+        let none = |_: &str| false;
+        let back = |p: Purchase| Purchase { void: true, ..p };
+        let mut led = Ledger::default();
+        assert!(!led.settle(A, back(buy("cs_0", "pro", 0, YEAR)), &none) && !led.knows(A));
+        assert!(led.settle(A, buy("cs_1", "pro", 0, 30 * DAY), &none));
+        assert!(!led.settle(A, buy("cs_1", "pro", DAY, 30 * DAY), &none), "没有变就不用存");
+        assert_eq!(at(led.bought(A).unwrap(), DAY), ("pro".into(), 29, vec![]));
+        assert!(led.settle(A, back(buy("cs_1", "pro", DAY, 30 * DAY)), &none));
+        assert_eq!(at(led.bought(A).unwrap(), DAY).0, "free");
+        assert!(led.settle(A, buy("cs_1", "pro", 2 * DAY, 30 * DAY), &none));
+        assert_eq!(at(led.bought(A).unwrap(), 2 * DAY), ("pro".into(), 28, vec![]), "还是从付的那天算起");
+    }
+
+    /// 一笔是怎么算的，过后再问也一样
+    #[test]
+    fn how_it_counted_is_told_the_same_way_later() {
+        let none = |_: &str| false;
+        let mut led = Ledger::default();
+        for (code, plan) in [("cs_1", "pro"), ("cs_2", "pro"), ("cs_3", "max"), ("cs_4", "pro")] {
+            assert!(led.settle(A, buy(code, plan, DAY, 30 * DAY), &none));
+        }
+        let how = |tid: &str, code: &str| led.how(tid, code, &none).map(Redeemed::id);
+        assert_eq!(["cs_1", "cs_2", "cs_3", "cs_4"].map(|c| how(A, c)), [Some("new"), Some("more"), Some("up"), Some("later")]);
+        assert_eq!((how(A, "cs_9"), how(B, "cs_1")), (None, None));
+    }
+
     #[test]
     fn signing_again_by_the_maintainer_never_shrinks() {
         let mut led = Ledger::default();
@@ -507,6 +567,8 @@ mod tests {
         assert!(!Ledger::load(&file, 0).unwrap().knows(A), "没有文件是空的");
         let mut led = Ledger::default();
         led.redeem(A, buy("c1", "pro", 5, YEAR), &|_| false).unwrap();
+        led.settle(A, buy("cs_1", "max", 6, YEAR), &|_| false);
+        led.settle(A, Purchase { void: true, ..buy("cs_1", "max", 6, YEAR) }, &|_| false);
         let cfg = Config { pid: B.into(), cfg: A.into(), at: 7 };
         *led.roster_mut(A) =
             Roster { rev: 3, pids: vec![B.into()], cooling: BTreeMap::from([(A.to_string(), 99)]), configs: vec![cfg] };

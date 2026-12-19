@@ -173,6 +173,15 @@ pub fn tier_of(id: &str) -> &'static str {
     plan_of(id).map_or("", |p| p.tier)
 }
 
+/// 价钱：`$9`、`¥44.91`（cents 是最小的单位；整数的不写小数）
+pub fn money(currency: &str, cents: i64) -> String {
+    let sign = if currency == "cny" { "¥" } else { "$" };
+    match (cents / 100, cents % 100) {
+        (whole, 0) => format!("{sign}{whole}"),
+        (whole, rest) => format!("{sign}{whole}.{rest:02}"),
+    }
+}
+
 /// 往上一档（还列着的），而且名额比现在的（have）多：直接签的、以前签的能比表里的多，别叫人换成更少的。最高的、不认得的、没有更多的是 None
 pub fn next_of(id: &str, have: i64) -> Option<&'static Plan> {
     let at = PLANS.iter().position(|p| p.id == id)?;

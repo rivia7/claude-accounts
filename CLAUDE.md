@@ -10,7 +10,7 @@
 - `cd cli && cargo build --release --locked` — 编辅助程序（仓库里的 `cca` 用 `cli/target/release/cca-core`，改了 `cli/src` 要重编）；`cargo test --locked`、`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`（Linux 那一半再加 `--target x86_64-unknown-linux-musl`）。见 docs/dev/rust.md
 - `bash tests/regress.sh` — 全流程回归，约 12 分钟，放到后台跑；只在 macOS 上跑，全用假的，不联网、不碰真实 `~/.cca`。`bash tests/linux.sh [--docker [镜像…]]` — Linux 上的测试，要联网。都见 tests/CLAUDE.md
 - `bash macos/build.sh`、`bash macos/test.sh` — 编界面 App、跑契约测试（只要命令行工具，见 macos/CLAUDE.md）；`bash ios/test.sh [--build]`、`bash ios/testflight.sh [--upload]` — 编 iOS App、截图，传 TestFlight（要 Xcode，见 docs/dev/ios.md）
-- `bash android/box.sh test` — Android App：在测试机的 Docker 里编、跑单元测试、在模拟器里截图（这台 Mac 上什么都不装；测试机的地址放 `.env`，见 docs/dev/android.md）；`bash android/box.sh e2e` — 协议核心、测试用的手机和真的服务器、真的 cca 端到端
+- `bash android/box.sh test` — Android App：在测试机的 Docker 里编、跑单元测试、在模拟器里截图（测试机的地址放 `.env`，见 docs/dev/android.md）；`bash android/box.sh e2e` — 协议核心、测试用的手机和真的服务器、真的 cca 端到端
 - `./release.sh "更新说明"` — 发布，约 25 分钟，放到后台跑（见「发布」）
 
 ## 发布
@@ -30,7 +30,7 @@
 - bash ↔ 辅助程序的约定（子命令的参数、stdout 的格式、退出码）两边一起改；辅助程序的依赖是白名单，加新的先问维护者
 - 替换已安装的脚本只能用 `mv`（bash 边读边执行，原地覆盖会读到半截）；联网下载一律用 `retry3`
 - Linux 上别用 `cmp`、`diff`（最小安装没有 diffutils，`! cmp` 恒为真），比文件用 `sha256_of`；只在 macOS 上能做的命令开头 `mac_only`（docs/dev/linux.md）
-- 不靠 python3：要算的写进 `cli/src`，测试用的写进 `tests/`（Rust 的 `kit`、`cca-test`、`suite`）或者 sh；回归守着（`cca-test lint nopython`、记账的假 python3）
+- 不靠 python3：要算的写进 `cli/src`，测试用的写进 `tests/`（Rust 的 `kit`、`cca-test`、`suite`）或者 sh；回归守着（`cca-test lint nopython`）
 
 ### 安全和隔离
 - 密钥绝不进任何进程的命令行和环境变量（docs/dev/secrets.md）
@@ -87,11 +87,11 @@
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 账号总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
   - `screen-lan.md` — 远程会话的普通屏幕（不进全屏、回放分段）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
-  - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的）：`cmd_remote` 的 `end)`
+  - `end-session.md` — 结束会话（本机、配对过的机器上的）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
   - `review.md` — 并行评审、给 Claude Code 带的 mod：`cmd_reviewer`、`review_prepare`
-  - `browser.md` — 账号浏览器：`browser_*`、`team_activate*`、`team_browser_*`
+  - `browser.md`、`browser-plans.md`（套餐、付款）— 账号浏览器：`browser_*`、`team_{activate,upgrade,buy,pay,browser}*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
 
 ## 细节在哪
@@ -102,7 +102,7 @@
 - `accounts.md` — 账号表的值、`base_order`、三种工具的差异（`Tool`、`cxa` / `aga`、CODEX_HOME、Codex 的 app-server）
 - `parity.md` — 三种工具的功能对照：差在哪、还没补的、做不了的
 - `isolation.md` — 设备标识、共享的历史 / 记忆 / 配置、`child_env`、共享设置（`cca settings`）、隔离检查
-- `browser.md` — 账号浏览器：安装引导、套餐、配置的同步、备份、导出导入
+- `browser.md` — 账号浏览器：安装引导、套餐和在线付款、配置的同步、备份、导出导入
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
 - `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量

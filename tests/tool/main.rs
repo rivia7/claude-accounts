@@ -16,6 +16,7 @@ mod lint;
 mod linux;
 mod mail;
 mod spec;
+mod stripe_fake;
 mod trap;
 mod util;
 mod web_demo;
@@ -40,6 +41,7 @@ const TABLES: &[&[(&str, Run)]] = &[
     linux::CMDS,
     mail::CMDS,
     spec::CMDS,
+    stripe_fake::CMDS,
     util::CMDS,
     web_demo::CMDS,
 ];

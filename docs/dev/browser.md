@@ -90,11 +90,11 @@
   - 「你创建的」「你是管理员」「你是成员」：终端的 `role_say` 和三个 App 的 `Texts.teamStanding` 一字不差。手机上账号、配对只带着 Team 的名字：照放上来这个 Team 的那几台电脑说的画（`teamTier`），几个同名的说的不一样就不画。
 - 在哪看：`cca team plans`（对照表，标着这台设备的 Team 是哪一档；`--json` 和 `_gui state` 的 `config.browser_plans` 是同一份）、`cca team activate [Team]`（激活过的说是哪一档、几个名额、用到哪天、之后接着用什么）、
   `cca team browser-profile Team`、`cca browser setup`、`cca browser kernel`；Mac App「共享与同步」里 Team 的卡片（「⋯」里有「浏览器服务各档对照」）；手机「共享与同步」页（账号的状态里 `team.plan`）。
-- 激活：`cca team activate [Team]`，没激活过的当场开成免费版，什么都不问；到期了的先和网关对一遍，还是到期就问激活码；`--code` 直接输激活码（升级、续期）。只有管理员的设备能激活；这台一个 Team 都没有时先建一个只在本机的「个人组」。
+- 激活：`cca team activate [Team]`，没激活过的当场开成免费版，什么都不问；到期了的先和网关对一遍，还是到期就接着走「升级、续费」；`--code` 直接输激活码。升级、续费：`cca team upgrade [Team]`（下面「在线付款」）。只有管理员的设备能做；这台一个 Team 都没有时先建一个只在本机的「个人组」。
   激活时默认启用哪些账号（`default_profiles_for_team`）：启用过的照旧；安装引导点了名的（`--want`）只加点名的和这台 Mac 上已经在用独立浏览器的，**别的不顺带换**（换了就是换一个浏览器，要本人开口）；
   没点名的（`cca team activate`、App 里激活），第一次激活、或者原来满着这次换到更大的一档时，把剩下的空位补满（这台 Mac 上已经在用独立浏览器的先，然后照工具、邮箱的先后）；自己移出过账号的不再自动加。
-- **天数**（`ledger::standing`，客户端照网关回的 `kind`、`later` 说一句：`redeemed_line`）：同一档的激活码接着往后加；更大的马上换上，原来剩的天数留着，大的用完接着用；更小的排在后面。同一个码在同一个 Team 再输一次什么都不变（凭证丢了、换了管理员的电脑时用）。
-- **到期以后**：启用过的账号照常打得开（先启用的前 3 个归免费版，别的到续上为止打得开、存不上云端，取回不受影响），再启用新的、存云端按免费版算；续上马上恢复，不用重新启用。安装引导和 `cca team activate` 会直接问激活码。
+- **天数**（`ledger::standing`，客户端照网关回的 `kind`、`later` 说一句：`redeemed_line`）：在线付的和激活码换来的一样算，同一档的接着往后加；更大的马上换上，原来剩的天数留着，大的用完接着用；更小的排在后面。同一个码在同一个 Team 再输一次什么都不变（凭证丢了、换了管理员的电脑时用）。
+- **到期以后**：启用过的账号照常打得开（先启用的前 3 个归免费版，别的到续上为止打得开、存不上云端，取回不受影响），再启用新的、存云端按免费版算；续上马上恢复，不用重新启用。安装引导和 `cca team activate` 会直接问买哪一种。
 - **自己核对**（`refresh_plan`，`cca _team-sync` 在后台顺带做）：付费的每 7 天（到期了的每天，刚到期的马上）问一次网关现在是哪一档，上次问过的时间记在 `teams/<编号>/plan.checked`。别的电脑上续过的、后面还排着别的档位的自动换上；
   **没到期就变成免费版的是退了款**，换成免费版；自然到期的不换，留着到期的凭证好说清楚是哪一档到期了。问不到（没网、网关在维护）什么都不变。
 
@@ -139,9 +139,9 @@
 - 入口：自己运行 `cca [codex|agy] browser setup [账号]`（不逐步问）；打开网页版、登录、邮件里的链接要用浏览器、这个账号又没有能用的时 `ensure_browser` 顺带走到（`auto`：下载、占名额以前各问一句 `browser.kernel_install`、`browser.setup_slot`）。
   问不了的（App 直接运行的命令）说清楚差哪一步，发 `terminal` 事件 `browser_setup`，App 开提问会话接着做；App 里账号页的按钮、没准备好时的「网页版」也是它（`web` 弄好以后接着打开，不顺带登录：登录在终端里做）。
 - bash 的 `browser_setup` 每做完一步重算一遍接着走，做过了还停在原来那一步就说清楚停下，不转圈。先不装、取消的说以后怎么接着做。
-- 名额满了：付费的当场换下一个不用的（`browser.setup_full` 的 `swap`），或者输激活码升级；免费版当场换不了（网关把移出的名额留 72 小时），先移出一个、过后再来。移出、换下的账号在终端里照常能用，资料留着。
-  套餐到期了的先和网关对一遍，还是到期就直接问激活码。
-- 手机上只说差哪一步、去电脑上做（用着 Google Chrome 的照实写，不提换）：安装、启用、输激活码不放到远程管理里（装的是这台电脑上的程序，激活码不经手机，都是在电脑前做一次的事）。
+- 名额满了：付费的当场换下一个不用的（`browser.setup_full` 的 `swap`），或者升级（`upgrade`：`team_buy`，下面「在线付款」）；免费版当场换不了（网关把移出的名额留 72 小时），先移出一个、过后再来。移出、换下的账号在终端里照常能用，资料留着。
+  套餐到期了的先和网关对一遍，还是到期就直接问买哪一种。
+- 手机上只说差哪一步、去电脑上做（用着 Google Chrome 的照实写，不提换）：安装、启用、升级和续费不放到远程管理里（装的是这台电脑上的程序；付款见 ios.md「做不了、不做的」，都是在电脑前做一次的事）。
 
 ## 账号页的「浏览器」一节
 维护者 2026-12-19：以前那一节（编号、建的时候、每份备份一行、一大段说明、五六个按钮）太复杂，要简化。现在三个 App 一样：平时只有两行——网站看到的是什么样的电脑（下面一句说和 Team 定的一样不一样；用 Google Chrome 的就写「Google Chrome」）、上次备份；
@@ -152,7 +152,7 @@
 - 命令行：`cca [codex|agy] browser [账号]`（看，含硬件指纹档位）、`setup [账号]`、`config [team|own] [账号]`、`backup [账号]`、`restore [账号] [编号]`、`export <账号> <文件> [--force]`、`import [账号] <文件>`；
   以及内核管理 `cca [codex|agy] browser kernel [status|install|update|rollback]`（`py browser-kernel`）。同时接入 `cca clients`（`id = "cca-chromium"`）：未安装时报 `missing` 不打扰，安装后支持在 Mac App「客户端更新」页统一经 Cloudflare R2 预签名直链检查、暂存与零停机自动热升级。
 - Mac App：账号页「浏览器」一节（上面）、Team 卡片的「浏览器服务」；`CcaWatcher` 监听 `kernels/cca-chromium/current.json` 刷新状态；「客户端更新」页支持 `CCA-Chromium` 热升级。
-- 手机（iPhone、Android）：账号页同样的一节，经远程管理请电脑备份、恢复、换配置（`browser_backup`、`browser_restore`、`browser_config`）；安装、启用、输激活码，导出、导入，云端在电脑上做。
+- 手机（iPhone、Android）：账号页同样的一节，经远程管理请电脑备份、恢复、换配置（`browser_backup`、`browser_restore`、`browser_config`）；安装、启用、升级和续费，导出、导入，云端在电脑上做。
 - 三种工具一样：Claude、Codex、agy 的账号目录各有自己的 `chrome`、`browser-backups`、`browser.json`；`cca restore` 备份跳过 `*/browser-backups` 和 `kernels`，卸载时一并清除钥匙串的 `cca-browser-safe-storage` 主密钥。
 
 ## 测试
@@ -161,8 +161,9 @@
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
   免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人；内核自己验的授权（`the_kernel_opens_only_what_the_gateway_signed`、`a_licence_is_for_the_teams_own_devices_and_accounts`：假的内核用 `kit::chromefake::want_license` 写上要第几版，按 `kit::spec` 验 cca 写出来的那一份；没有网的时候、换了配置、到期以后、别人来要的）。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
-  `ledger.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。
-- 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版一句都不问、名额满了输激活码、退款以后后台同步换回免费版），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
+- `tests/browser_pay.rs`（unit 一节）：在线付款，收款那头是假的 Stripe（`kit::stripefake`：照它的官方文档独立写的，每个请求逐项核对，不合规矩的记在 `complaints()`，用例最后查它是空的）：付好了当场换上、天数接着算；没人等着的由 `refresh` 和网关的后台补上；退款、拒付收回去，打赢了的又算回来；账本丢了照 Stripe 重建；别的 Team 拿着编号认领不了；网络断在半路只开一页；没开通时什么都不卖、密钥的种类不对不起来；网关自己的网页没有脚本、Cookie。
+  `ledger.rs`、`pay.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。
+- 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版一句都不问、名额满了升级（没开通在线付款的网关：直接问激活码）、退款以后后台同步换回免费版），`cca team upgrade` 的几条（App 里、终端里、关掉付款那一页以后在后台换上，收款那头是 `cca-test stripe-fake 目录`，付不付看 `目录/pay_after`），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
 
 ## 授权网关（`cca-core commercial-server`：`server/commercial.rs`、`server/commercial/ledger.rs`）
 线上一台，大家共用，不是各个 Team 自己的同步服务器。它管五样：一个 Team 现在是哪一档、启用了哪些账号（匿名的编号）、给启用了的账号的浏览器配置签授权、给安装包的下载地址、转存云端备份的密文。不知道谁是谁：没有邮箱、没有账号名、没有密钥。
@@ -173,7 +174,7 @@
   以前的账本（`"v": 1`，4.1.0-beta.4 及以前）第一次读的时候换成现在的格式，原样留一份 `commercial-state.json.v1`；读不懂的不当成空的，网关不起来（当成空的话下一次存就把它盖掉了）。
 - **免费版**（`POST /v1/team/activate`）：用 Team 的密钥签名登记，没有邮箱、没有注册。一个人开几个免费的 Team 管不住，也不硬管（以前的邮箱验证码换个地址就过了，却拦着每个正常用的人）：一个网络（IPv4 一个地址、IPv6 一个 /64）一天最多开 `--free-per-ip` 个新的
   （默认 50，0 是不限；登记过的、带着这里签过的凭证的不算），客户端另外不让一台设备上有超过 2 个免费的 Team。同一条请求也是「现在是哪一档」的查询，客户端的 `refresh_plan` 用它。
-- **激活码**（`POST /v1/billing/redeem`，名单在 `--codes-file`，每次现读，加码、退款不用重启）：`{码: {"plan": "pro", "ttl"?: 秒, "max_profiles"?, "vault_versions"?, "vault_max_bytes"?, "revoked"?: true}}`。没写 `ttl` 是 365 天，没写的数照那一档的。一个码只给一个 Team 用。现在由维护者手工发，还没接收款的平台。
+- **激活码**（`POST /v1/billing/redeem`，名单在 `--codes-file`，每次现读，加码、退款不用重启）：`{码: {"plan": "pro", "ttl"?: 秒, "max_profiles"?, "vault_versions"?, "vault_max_bytes"?, "revoked"?: true}}`。没写 `ttl` 是 365 天，没写的数照那一档的。一个码只给一个 Team 用。由维护者手工发；在线付的不用它（下面「在线付款」）。
   **退款**：给那个码加上 `"revoked": true`，**别把它删掉**（账本里记着它换来的天数，删了名单里的那一行照旧算数）；在用它的设备最多 7 天换回免费版，网关这边当场就按免费版算。
 - **维护者直签**（`cca team activate [Team] --owner [--plan pro|max|ultra] [--owner-key 私钥]`，不写 `--plan` 是 pro）：`/v1/billing/owner-challenge` 给一个 60 秒有效、查一次就销毁的随机数，维护者在自己的电脑上签名（命名空间 `cca-commercial-owner-v1`，原文 `owner_grant_payload_without_ns`），
   `/v1/billing/owner-grant` 两层签名都对才签发，10 年。公钥由 `--owner-pubkey`（一行公钥或者文件）给，**没给就没有这个入口**：源码里不带默认的。客户端默认用 `~/.ssh/cca_owner_ed25519`，和发布签名的那一把（`~/.ssh/cca_release_ed25519`）分开：哪一把漏了都只换一把。
@@ -186,6 +187,7 @@
 - **两级凭证**：`PlanGrant`（`cca-commercial-grant-v1`）、`ProfileRoster`（`cca-commercial-roster-v1`）由网关的 `--signing-key` 签，`MemberSeat`（`cca-team-seat-v1`）由 Team 的根密钥或者管理员的签；签名的原文在各自的 `signing_bytes` / `payload_without_ns`，都能离线验。
   浏览器的授权（`cca-identity-license-v1`）也是网关的 `--signing-key` 签的。内核里钉着它的公钥：**换了这把钥匙，新的公钥要先进内核、再换网关**。
 - **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。前面的反向代理没收下、请求还没到网关的（421）客户端自己再送，最多四次（`past_misdirected`）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
+- **在线付款**（`/v1/billing/offers|checkout|order`，给了 `--stripe-key-file` 才有）、**网页**（`/`、`/terms`……，给了 `--site-file` 才有）：下面两节。
 
 部署（每次都要维护者同意，docs/dev/team.md 那台服务器是另一回事）：
 1. **先网关，再发客户端，要验授权的内核最后发**（网关不认 `/v1/browser/license`，或者用户的 cca 写不出授权，新内核都打不开；清单里记得写 `"license": 1`）。新的 cca 遇到没更新的网关开不了免费版（`/v1/team/activate` 是 404，会说「授权网关还没有更新」），激活码照常能用；以前的 cca 遇到新的网关开不了免费版（410，让它更新），别的照旧。
@@ -194,3 +196,29 @@
 4. 起来以后看 `/v1/health`（换的那几秒是 5xx；没加第 5 条那个标签的，反向代理重新认到它以前是 404），再拿一个测试用的 Team 走一遍：开免费版、输一个测试的码、查、退款。
 5. 网关的容器加上标签 `traefik.docker.allownonrunning=true`（Traefik 3.7 有）：容器停着、正在换的时候路由也留着。不加的话路由跟着容器一起没了：Traefik（`snicheck`）记着每条连接握手时用的是哪一套 TLS 选项，和路由要的不一样就回 421；网关重起的那几秒里，CDN 连上来的用的是默认的，路由写了别的（像 `modern@file`），回来以后就对不上，要等这些连接空闲 3 分钟断开才好。
    2026-12-19 线上碰到过：重起以后的几分钟里一成多的请求是 421，不停地去问反而让那几条连接一直断不了；加了标签以后重起两次，一次 421 都没有。路由不写 `tls.options` 也能避开，但是默认的那一套最低是 TLS 1.2，比 `modern` 松。客户端自己会再送（`past_misdirected`），4.1.0-beta.4 及以前的碰到就是失败。
+6. 开通在线付款：先在自己的电脑上拿测试用的密钥起一个网关（`--stripe-test`）走一遍，再给线上的加 `--stripe-key-file`（600，正式的受限密钥）、`--site-file`、`--public-url`（付完回到它的 `/paid`）。容器里要有根证书（连 `api.stripe.com`），没有的话用 `--stripe-ca-cert` 给。
+   反向代理别把带 IP 的访问日志写进文件：隐私政策里写着 IP 只放在内存里。
+
+## 在线付款（网关 `server/commercial/pay.rs`，cca `cmd/team/commercial/pay.rs`，bash `team_upgrade` / `team_buy` / `team_pay`）
+`cca team upgrade [Team] [--currency usd|cny] [--code]`，Mac App 里是 Team 卡片「更多」的「升级、续费…」；名额满了、到期了的也走到这里。维护者 2026-12-19 定的：香港的公司用 Stripe 收（Creem 点名不收指纹浏览器，Lemon Squeezy 停了），只卖一次性的。
+
+- **价钱只写在网关里**（`OFFERS`：每一档 30 天、一年，美元、人民币各一个价）。cca 每次现问 `offers`，网页上的也照它填：改价钱只用重新部署网关。没开通的是空的（没更新的网关是 404，当成一样），那时 `cca team upgrade` 直接问激活码。
+  两种钱都标，是因为香港的账号收美元时用不了微信支付。系统的地区是中国大陆的先按人民币标（`pay_currency`），清单里随时能换。
+- **一次付清，到期不自动扣款**：香港的账号上支付宝、微信只能一次性付；也就没有「退订」这回事。正在用付费的只列续这一档的和更大的；更小的现在买了也用不上，不列。
+- **走一遍**：`checkout`（Team 管理员的签名）→ 网关开一个付款页，一小时内有效，`metadata` 里记着 Team 的编号、哪一档、几天 → cca 用系统默认的浏览器打开（不是账号的浏览器），记进 Team 目录的 `order.json` → 每 3 秒（两分钟以后每 10 秒）问一次 `order`，网关拿编号去问 Stripe → 付好了记进账本，回新的凭证，和兑换激活码一样换上。
+  卡号、付款的是谁只在 Stripe 那一页上，cca 和网关都看不到。
+- **关掉了、退出了也不丢**：`order.json` 里有等着的（最多 8 笔，付款页过期 14 天以后忘掉），`team_hook` 两分钟就在后台看一次（平时一小时），付好了当场换上；再运行 `cca team upgrade` 也先看它，付好了的不再问买什么，免得买两次。
+- **不用 Stripe 的回调**（webhook）：少一个谁都能发的接口、少一把密钥、少一样要在它网页上配的。代替它的是后台那一趟（`pay_rounds`）：每 10 分钟列一遍最近两天付过的，每天一次、刚起来时列 400 天的。没人等着的补上，全额退了的、拒付的作废（只退一部分的照旧算数，拒付打赢了的又算回来），账本丢了照它重建。
+  Stripe 限着读的次数（30 天里平均每笔 500 次，最少每月一万次），所以不更勤；同一笔一下子最多问 60 次、以后每 10 秒一次，一个 Team 一下子最多开 10 个付款页、以后每 2 分钟一个。
+- **退款**：在 Stripe 的后台点退款就行，不用动网关：10 分钟内（两天以前付的是一天内）账本里作废，设备最多 7 天换回去。
+- **密钥**（`--stripe-key-file`，只经文件，不进命令行、环境变量、日志）：用受限密钥（`rk_live_…`），只要 Checkout Sessions 写，PaymentIntents、Charges、Disputes 读。测试用的要写 `--stripe-test`，没写时不收：测试卡谁都能用。
+- 原因码：网关的 `pay_off`、`bad_offer`、`no_order`、`pay_down` ↔ 客户端的 `gateway_fault`；`pay_closed`、`pay_refunded`、`pay_missing` 是客户端自己的（PROTOCOL 4.14）。
+- **还没在真的 Stripe 上试过**：照 2026-12-19 的官方文档写的。开户以后先用测试模式走一遍，文档里没写明的：香港的账号银行卡收不收人民币、人民币最低收多少、列付款页时的先后。
+
+## 网页（`server/commercial/site.rs`、`server/site/`）
+网关自己给几页：`/`（套餐和价钱）、`/terms`、`/privacy`、`/refund`，各有 `/en` 开头的英文版；`/paid`、`/unpaid` 是付完回来的。收款平台审核要看卖什么、多少钱、谁在卖、怎么退。
+
+- 公司的名字、地址、邮箱不进仓库：`--site-file` 的 JSON（`name`、`name_en`、`address`、`address_en`、`email`）。没给它就没有那几页，`/paid`、`/unpaid` 照有（开通了在线付款时）。
+- 没有脚本、Cookie、统计、外面的字体，头里写死都不许（`default-src 'none'`）。浏览器的个数照 `PLANS` 画、价钱照 `OFFERS` 填，改了表不用改网页。
+- 改了条款、隐私、退款的意思就改那一页开头的日期，中英文一起改。页上答应了的要做得到：7 天内全额退、2 个工作日内处理、写信来的 30 天内删掉那个 Team 的记录和云端备份、IP 不写进文件、停服提前 30 天说。
+- 首页写着的入口（`cca team upgrade`、「更多」里的「升级、续费…」）↔ bash、`TeamsCard.swift`。

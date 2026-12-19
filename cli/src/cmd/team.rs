@@ -75,6 +75,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-activate", commercial::cmd_team_activate),
     Cmd::all("team-browser-profile", commercial::cmd_team_browser_profile),
     Cmd::all("team-browser-config", browserconf::cmd_team_browser_config),
+    Cmd::all("team-pay", commercial::cmd_team_pay),
     Cmd::all("team-plans", plans::cmd_team_plans),
     Cmd::all("commercial-issue", commercial::cmd_commercial_issue),
 ];

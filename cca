@@ -4405,25 +4405,25 @@ browser_setup_enable() {   # browser_setup_enable [auto]：还有名额：给这
 	okay "启用好了：${want#*:}（「${name}」的独立浏览器 ${used}/${maxp}）"
 	team_settle
 }
-browser_setup_full() {   # 名额满了：付费的当场换下一个不用的账号，或者输激活码升级；免费版当场换不了（网关把移出的名额留 72 小时），先移出一个、过后再来。
-	# 到期了的先和授权网关对一遍（别的设备上续过的、后面还排着别的档位的当场就有），还是到期就要激活码；名额没满的是免费版多出来的那个
+browser_setup_full() {   # 名额满了：付费的当场换下一个不用的账号，或者升级（team_buy）；免费版当场换不了（网关把移出的名额留 72 小时），先移出一个、过后再来。
+	# 到期了的先和授权网关对一遍（别的设备上续过的、后面还排着别的档位的当场就有），还是到期就要续上；名额没满的是免费版多出来的那个
 	# Team：只能换成付费的
 	local team="$BS_TID" want="$BS_WHO" how out old name
 	if [ -n "$BS_EXPIRED" ] && [ -n "$(py team-activate refresh "$team" 2>/dev/null)" ]; then
 		return 0
 	elif [ -n "$BS_EXPIRED" ] || [ "${BS_USED:-0}" -lt "${BS_MAX:-0}" ]; then
-		how=code
+		how=upgrade
 	elif [ "${BS_PLAN:-free}" = free ]; then
-		how=$(choose_opt browser.setup_full "独立浏览器的名额满了" "$BS_WHY" "怎么办？" code "先不用" \
-			"code"$'\t'"我有激活码"$'\t'"升级${BS_NEXT:+到 ${BS_NEXT}}，马上能用" \
+		how=$(choose_opt browser.setup_full "独立浏览器的名额满了" "$BS_WHY" "怎么办？" upgrade "先不用" \
+			"upgrade"$'\t'"升级${BS_NEXT:+到 ${BS_NEXT}}"$'\t'"名额更多，马上能用" \
 			"rm"$'\t'"移出一个不用的账号"$'\t'"名额 72 小时后空出来，到时候再来启用") || { browser_setup_later "没有改动"; return 1; }
 	else
 		how=$(choose_opt browser.setup_full "独立浏览器的名额满了" "$BS_WHY" "怎么办？" swap "先不用" \
 			"swap"$'\t'"换下一个不用的账号"$'\t'"它的浏览器资料留着，以后能换回来" \
-			"code"$'\t'"我有激活码"$'\t'"升级${BS_NEXT:+到 ${BS_NEXT}}，名额更多") || { browser_setup_later "没有改动"; return 1; }
+			"upgrade"$'\t'"升级${BS_NEXT:+到 ${BS_NEXT}}"$'\t'"名额更多，马上能用") || { browser_setup_later "没有改动"; return 1; }
 	fi
-	if [ "$how" = code ]; then
-		team_activate_code "$team" "$want" || return 1
+	if [ "$how" = upgrade ]; then
+		team_buy "$team" "$want" || { browser_setup_later "没有改动"; return 1; }
 		team_activated
 	elif [ "$how" = rm ]; then
 		old=$(browser_slot_pick "$team" 移出) || { browser_setup_later "没有改动"; return 1; }
@@ -8579,7 +8579,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"swarm":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -8786,10 +8786,12 @@ cmd_gui_fetch() {   # 后台任务：下载校验好和 cca 同版本的 App；A
 }
 
 # ---------------------------------------------------------------------------
-team_hook() {   # 启动时：这台设备在 Team 里、距上次同步配置超过一个小时，就在后台同步一次（team_bg_sync：拿到新的一版就马上照它改账号表、同步路由器、
+team_hook() {   # 启动时：这台设备在 Team 里、距上次同步配置超过一个小时（有一笔付款在等结果的是两分钟），就在后台同步一次（team_bg_sync：拿到新的一版就马上照它改账号表、同步路由器、
                 # 让内置代理跟上）。后台的那一个不带这条命令的提问会话、授权、只读（App 起的命令也会走到这里）
+	local every=60 f
 	[ -f "$CCA_HOME/teams/index.json" ] || return 0
-	[ -z "$(find "$CCA_HOME/teams/checked" -mmin -60 2>/dev/null)" ] || return 0
+	for f in "$CCA_HOME"/teams/*/order.json; do [ ! -e "$f" ] || every=2; done   # 开过付款页、还没等到付好（team_pay）：两分钟看一次
+	[ -z "$(find "$CCA_HOME/teams/checked" -mmin "-$every" 2>/dev/null)" ] || return 0
 	touch "$CCA_HOME/teams/checked"
 	( unset CCA_EVENTS CCA_GRANT CCA_RO CCA_TTY; perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" _team-sync </dev/null >/dev/null 2>&1 3<&- & )
 }
@@ -8798,7 +8800,7 @@ team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team
 	                 # 账号表照它改、同步路由器（在家时；要重载 OpenClash 的不问、不重载，等下次启动问）、内置代理的端口池跟上、改启动器。
 	                 # 以前只换本机存的那一份，路由器和内置代理的分流要等下次启动账号才跟上（App 的「节点分流」页一直是旧的）
 	local before after
-	py team-activate refresh >/dev/null 2>&1 || :   # 付费的浏览器服务隔几天和授权网关对一遍：续费、换档、退款都记在它那头
+	py team-activate refresh >/dev/null 2>&1 || :   # 等着付的那一笔付好了没有；付费的浏览器服务隔几天和授权网关对一遍：续费、换档、退款都记在它那头
 	[ -f "$CFG" ] || { py team-sync >/dev/null 2>&1; return 0; }
 	before=$(py team-list 2>/dev/null | cut -f1,5,6)
 	py team-sync >/dev/null 2>&1 || return 0
@@ -9049,9 +9051,11 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    写了账号（工具:邮箱，或者邮箱）是问两遍密码、存上、发布（跟着配置加密发给
                                                    拿到这个账号的设备，那里登录它时在专属的 Chrome 里自动填）；off 是不再给
       cca team plans [--json]                      浏览器服务有哪几档（Free、Pro、Max、Ultra）、各给多少，你的 Team 是哪一档
+      cca team upgrade [Team] [--currency usd|cny] [--code]
+                                                   升级、续费：选一种，在浏览器里付款，付好了自动换上。有激活码的也在这里输（--code 直接输）
       cca team activate [Team] [--free | --code | --owner [--plan pro|max|ultra] [--owner-key 私钥] | --status]
                                                    激活一个 Team 的浏览器服务（独立浏览器 CCA-Chromium 的名额、云端备份）。什么都不写：
-                                                   还没激活的开免费版（不用注册），激活过的说现在怎样；--code 是输激活码：升级、续上
+                                                   还没激活的开免费版（不用注册），激活过的说现在怎样；--code 是输激活码
       cca team browser-profile Team [list | add 账号 | rm 账号 | swap 换下的账号 换上的账号 | sync | rotate-key 账号]
                                                    哪些账号启用独立浏览器（占这一档的名额）；swap 是换下一个、换上一个
       cca team browser-config Team [list | set 账号 | new 账号 [机型]]
@@ -9150,6 +9154,7 @@ cmd_team() {
 		browser-profile|profiles) team_browser_profile "$@" ;;
 		browser-config) team_browser_config "$@" ;;
 		plans) team_plans "$@" ;;
+		upgrade|renew) team_upgrade "$@" ;;
 		publish)
 			out=$(py team-publish "$@") || team_fail "$out" "没发布成"
 			okay "$(team_stored "$(printf '%s\n' "$out" | sed -n 1p)")"
@@ -9840,17 +9845,17 @@ team_activated() {   # 激活成了：拆开 TA_OUT（TA_NAME、TA_MARK：徽标
 	okay "激活好了「${TA_NAME}」：${TA_MARK}，独立浏览器 ${TA_USED}/${TA_MAX}${stored}"
 	[ -z "$TA_LINE" ] || info "$TA_LINE"
 }
-team_activate_next() {   # team_activate_next Team 「py team-activate status」的第三行：什么都没写时做什么：free（还没激活）| code（到期了，要激活码）| status
+team_activate_next() {   # team_activate_next Team 「py team-activate status」的第三行：什么都没写时做什么：free（还没激活）| buy（到期了，要续上）| status
 	local plan used maxp exp ep mark role late
 	IFS=$'\t' read -r plan used maxp exp ep mark role late <<< "$2"
 	if [ "$role" != admin ]; then echo status
 	elif [ "$plan" = unactivated ]; then echo free
 	# 到期了的先和授权网关对一遍：别的设备上续过的、后面还排着别的档位的当场就换上了
-	elif [ "$late" = 1 ] && interactive && [ -z "$(py team-activate refresh "$1" 2>/dev/null)" ]; then echo code
+	elif [ "$late" = 1 ] && interactive && [ -z "$(py team-activate refresh "$1" 2>/dev/null)" ]; then echo buy
 	else echo status; fi
 }
 team_activate() {   # cca team activate [Team] [--free | --code | --owner [--plan 档位] [--owner-key 私钥] | --bundle | --status] [--endpoint URL] [--pins PINS]：
-	# 激活一个 Team 的浏览器服务、看它现在是哪一档。什么都不写：还没激活的开免费版，到期了的问激活码，别的说现在怎样
+	# 激活一个 Team 的浏览器服务、看它现在是哪一档。什么都不写：还没激活的开免费版，到期了的续上（team_buy），别的说现在怎样
 	local team="" mode="" owner_key="" plan="" out color=""
 	local -a via=()
 	while [ $# -gt 0 ]; do
@@ -9882,15 +9887,103 @@ team_activate() {   # cca team activate [Team] [--free | --code | --owner [--pla
 			return 0 ;;
 		free) team_activate_free "$team" "" ${via[@]+"${via[@]}"} ;;
 		code) team_activate_code "$team" "" ${via[@]+"${via[@]}"} || { gui_cancelled; return 1; } ;;
+		buy) team_buy "$team" "" || { gui_cancelled; return 1; } ;;
 		owner)
 			TA_OUT=$(py team-activate owner "$team" ${plan:+--plan "$plan"} ${owner_key:+--owner-key "$owner_key"} ${C_0:+--color} ${via[@]+"${via[@]}"}) ||
 				team_fail "$TA_OUT" "维护者直签没通过" ;;
 		bundle) TA_OUT=$(py team-activate bundle "$team" ${C_0:+--color} ${via[@]+"${via[@]}"}) || team_fail "$TA_OUT" "没激活成" ;;
 	esac
 	team_activated
-	[ "$mode" != free ] || say "  有激活码的话：cca team activate ${team:0:8} --code（各档的区别：cca team plans）"
+	[ "$mode" != free ] || say "  名额不够用的时候：cca team upgrade ${team:0:8}（各档的区别：cca team plans）"
 	gui_done team_activated "激活好了「${TA_NAME}」（${TA_MARK}，独立浏览器 ${TA_USED}/${TA_MAX}）${TA_LINE:+：${TA_LINE}}"
 	team_settle
+}
+
+TEAM_UPGRADE_USAGE="用法: cca team upgrade [Team] [--currency usd|cny] [--code]"
+
+team_upgrade() {   # cca team upgrade [Team] [--currency usd|cny] [--code]：升级、续费浏览器服务（team_buy）；--code 直接输激活码
+	local team="" cur="" code="" out
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--code) code=1 ;;
+			--currency)
+				case "${2:-}" in usd|cny) cur=$2 ;; *) die "$TEAM_UPGRADE_USAGE" ;; esac
+				shift ;;
+			-*) die "$TEAM_UPGRADE_USAGE" ;;
+			*) [ -z "$team" ] || die "$TEAM_UPGRADE_USAGE"; team=$1 ;;
+		esac
+		shift
+	done
+	if [ -z "$team" ] && [ -z "$(py team-list 2>/dev/null)" ]; then
+		team=$(team_personal) || return 1
+	else
+		out=$(py team-activate status ${team:+"$team"}) || team_fail "$out" "说清楚是哪个 Team"
+		team=${out%%$'\n'*}
+	fi
+	if [ -n "$code" ]; then team_activate_code "$team" ""; else team_buy "$team" "" "$cur"; fi || { say "没有改动"; gui_cancelled; return 1; }
+	team_activated
+	gui_done team_activated "激活好了「${TA_NAME}」（${TA_MARK}，独立浏览器 ${TA_USED}/${TA_MAX}）${TA_LINE:+：${TA_LINE}}"
+	team_settle
+}
+pay_currency() {   # 付款先按哪种钱标价：系统的地区是中国大陆的用人民币，别的用美元（清单里随时能换）
+	local at
+	if on_linux; then at="${LC_ALL:-${LC_MONETARY:-${LANG:-}}}"; else at=$(defaults read -g AppleLocale 2>/dev/null); fi
+	case "$at" in *_CN*|*rg=cn*) echo cny ;; *) echo usd ;; esac
+}
+team_buy() {   # team_buy Team 工具:邮箱（顺带启用它，可以是空的） [usd|cny]：选一种、付款（team_pay），或者输激活码。换上了返回 0，辅助程序说的在
+	# TA_OUT 里；没买返回 1。授权网关没有开通在线付款时就是问激活码
+	local team="$1" want="$2" cur="${3:-}" out msg o pick
+	local -a opts
+	need_tty
+	# 上一次开的付款页后来付好了：换上就行，不再问买什么
+	if [ -f "$CCA_HOME/teams/$team/order.json" ] && [ -n "$(py team-activate refresh "$team" 2>/dev/null)" ]; then
+		info "上一笔已经付好了"
+		team_activate_free "$team" "$want"
+		return 0
+	fi
+	cur=${cur:-$(pay_currency)}
+	while :; do
+		out=$(py team-pay offers "$team" "$cur") || team_fail "$out" "没问到能买哪几种"
+		[ -n "$out" ] || { team_activate_code "$team" "$want"; return; }
+		msg=${out%%$'\n'*} opts=()
+		while IFS= read -r o; do opts+=("$o"); done <<< "${out#*$'\n'}"
+		[ -n "$PROMPT_GUI" ] || { say ""; say "  ${msg}"; }
+		pick=$(choose_opt team.upgrade "升级、续费" "$msg" "买哪一种？" "${opts[0]%%$'\t'*}" "先不买" "${opts[@]}") || return 1
+		case "$pick" in
+			usd|cny) cur=$pick ;;
+			code) team_activate_code "$team" "$want"; return ;;
+			*) team_pay "$team" "$want" "$pick" "$cur"; return ;;
+		esac
+	done
+}
+team_pay_spec() {   # team_pay_spec 网址 买的是什么：提问会话里等付款的那一页（给 py prompt-emit）。只显示、不用回答：付好了 cca 自己往下走
+	gui_kv "q=team.pay" "title=付款" "message=付款页在浏览器里打开了：${2}。付好以后这里自动接着往下走。关掉这一页也行，付好了会自动换上。"
+	gui_kv field=url kind=code "label=付款链接" "hint=正在等付款。没有打开的话，把它复制到浏览器里" "code=$1"
+}
+team_pay() {   # team_pay Team 工具:邮箱（可以是空的） 档位:天数 usd|cny：开付款页，用系统默认的浏览器打开（不是账号的浏览器），等付好、换上（TA_OUT）。
+	# 等的时候 Ctrl-C、App 里关掉这一页都行：付款页记着（order.json），付好以后后台自动换上（team_hook）。照 remote_pair_run 的样子边等边看
+	local team="$1" want="$2" out id url what dir pid rc seq where="在浏览器里打开这一行付款（手机、别的电脑上都行）"
+	[ -x "$HELPER" ] || helper_find || die "找不到 cca 的辅助程序"
+	out=$(py team-pay start "$team" "$3" "$4") || team_fail "$out" "付款页没开成"
+	{ IFS= read -r id; IFS= read -r url; IFS= read -r what; } <<< "$out"
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-pay.XXXXXX") || die "建不了临时目录"
+	CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" "$HELPER" team-pay wait "$team" "$id" ${want:+--want "$want"} ${C_0:+--color} > "$dir/out" 2> "$dir/err" 3<&- & pid=$!
+	trap "kill -TERM $pid 2>/dev/null; rm -rf $(printf %q "$dir")" EXIT   # 现在就展开：EXIT 时函数的局部变量已经不在了
+	trap 'say ""; info "先不等了：付好以后会自动换上"; exit 130' INT TERM HUP
+	! on_linux && open "$url" >/dev/null 2>&1 && where="付款页在浏览器里打开了。没有打开的话，复制这一行"
+	if [ -n "$PROMPT_GUI" ]; then
+		seq=$(team_pay_spec "$url" "$what" | py prompt-emit) || gui_abort
+		while kill -0 "$pid" 2>/dev/null; do gui_answer_wait "$seq" none 2 || true; done   # 2 秒一圈：见 remote_pair_run
+	else
+		say "${C_B}${what}${C_0}：${where}"
+		printf '%s\n' "$url" >&2
+		say "  付好以后这里自动接着往下走。正在等付款…（Ctrl-C 先不等了，付好了也会自动换上）"
+	fi
+	wait "$pid"; rc=$?
+	TA_OUT=$(cat "$dir/out" 2>/dev/null)
+	trap - EXIT INT TERM HUP
+	rm -rf "$dir"
+	[ $rc -eq 0 ] || team_fail "$TA_OUT" "没等到付款的结果：付好了的话会自动换上"
 }
 
 team_plans() {   # cca team plans [--json]：浏览器服务各档的对照，标出这台设备的 Team 现在是哪一档

@@ -699,7 +699,7 @@ fn content_type(path: &std::path::Path) -> &'static str {
 }
 
 /// %xx 解开（写错的照原样留着）
-fn percent_decode(s: &[u8]) -> Vec<u8> {
+pub fn percent_decode(s: &[u8]) -> Vec<u8> {
     let hex = |b: u8| (b as char).to_digit(16);
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;

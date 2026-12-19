@@ -246,10 +246,11 @@ func teamBrowserFixtureTests() {
           && CcaCommand.teamBrowserSwap(team: teamA, out: "claude:a@example.com", new: "codex:b@example.com").arguments
               == ["team", "browser-profile", teamA, "swap", "claude:a@example.com", "codex:b@example.com"]
           && CcaCommand.teamBrowserConfigSet(team: teamA, account: bob.spec).arguments == ["team", "browser-config", teamA, "set", "claude:bob@example.com"])
-    let on = Handoff.teamActivate(team: teamA, code: false), up = Handoff.teamActivate(team: teamA, code: true), fresh = Handoff.teamBrowserConfigNew(team: teamA, account: bob)
-    check("提问会话：激活（开免费版，到期了的续上）、输入激活码、重新生成配置（cca 问要什么样的电脑）；结果码",
-          on.arguments == ["team", "activate", teamA] && up.arguments == ["team", "activate", teamA, "--code"]
-          && fresh.arguments == ["team", "browser-config", teamA, "new", "claude:bob@example.com"] && [on, up, fresh].allSatisfy { $0.inApp && $0.needsForms }
+    let on = Handoff.teamActivate(team: teamA, code: false), code = Handoff.teamActivate(team: teamA, code: true), up = Handoff.teamUpgrade(team: teamA)
+    let fresh = Handoff.teamBrowserConfigNew(team: teamA, account: bob)
+    check("提问会话：激活（开免费版，到期了的续上）、输入激活码、升级和续费、重新生成配置（cca 问要什么样的电脑）；结果码",
+          on.arguments == ["team", "activate", teamA] && code.arguments == ["team", "activate", teamA, "--code"] && up.arguments == ["team", "upgrade", teamA]
+          && fresh.arguments == ["team", "browser-config", teamA, "new", "claude:bob@example.com"] && [on, code, up, fresh].allSatisfy { $0.inApp && $0.needsForms }
           && [ResultCode.teamActivated, .teamBrowserProfile, .teamBrowserConfig].allSatisfy(ResultCode.allKnown.contains))
 }
 
@@ -342,6 +343,7 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
           m.teamFilter == .all && prefs.string(forKey: AppModel.Prefs.teamFilter) == "")
 
     await teamBrowserModelTests(transport(hello))
+    await teamUpgradeModelTests(transport(hello), old: transport(hello.replacingOccurrences(of: #" "team_upgrade": 1,"#, with: "")))
 
     // 管理员：展开时问一次设备
     let a = m.teams[0]
@@ -815,6 +817,32 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
     }
 }
 
+/// 「升级、续费…」：选一种、等付款都是 cca 问的那几页；等付款的那一页没有要回答的，关掉只是先不等了。旧版 cca 没有这一条命令，还是输激活码
+@MainActor func teamUpgradeModelTests(_ t: ScriptedTransport, old: ScriptedTransport) async {
+    let s = ScriptedSession()
+    t.sessions = [s]
+    let m = makeModel(t)
+    await m.start()
+    let a = m.teams[0]
+    m.upgradeTeam(a)
+    let pay = AskEvent(seq: 2, q: "team.pay", title: "付款", message: "", fields: [
+        PromptField(id: "url", kind: .code, label: "付款链接", value: "https://checkout.stripe.com/c/pay/cs_test_a1B2")])
+    s.feed(.ask(pay))
+    check("「升级、续费…」：提问会话 cca team upgrade <Team>；等付款的那一页只显示链接，没有要交的",
+          await waitUntil { m.flow?.phase == .asking(pay) } && t.started == [["team", "upgrade", a.id]]
+          && pay.isDisplayable && pay.displayOnly && m.flow?.canSubmit == false, "\(t.started)")
+    m.flow?.cancel()
+    check("付款的时候关掉这一页：告诉 cca 不等了，不当成出错", await waitUntil { m.flow == nil } && s.closed == 1 && m.sheet == nil && m.teamBrowserOpen.isEmpty)
+    m.shutdown()
+
+    old.sessions = [ScriptedSession()]
+    let o = makeModel(old)
+    await o.start()
+    o.upgradeTeam(o.teams[0])
+    check("旧版 cca（hello 没有 team_upgrade）：直接输激活码", !o.teamUpgradeAvailable && m.teamUpgradeAvailable && old.started == [["team", "activate", a.id, "--code"]], "\(old.started)")
+    o.shutdown()
+}
+
 /// Team 的浏览器服务在界面模型里：管理员的展开、激活（提问会话）、启用 / 移出 / 换名额、定配置；成员的什么都不发
 @MainActor func teamBrowserModelTests(_ t: ScriptedTransport) async {
     let s = ScriptedSession()
@@ -832,8 +860,9 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
     m.toggleTeamBrowser(a)
     check("再点一下收起", m.teamBrowserOpen.isEmpty)
     m.activateTeam(member)
+    m.upgradeTeam(member)
     m.setTeamBrowser(member, off[0], on: true)
-    check("不是管理员的 Team：不激活、不改名额", t.started.isEmpty && runs().isEmpty)
+    check("不是管理员的 Team：不激活、不升级、不改名额", t.started.isEmpty && runs().isEmpty)
     m.activateTeam(a)
     check("「激活」「续上…」：提问会话 cca team activate <Team>", t.started == [["team", "activate", a.id]] && m.flow != nil, "\(t.started)")
     s.feed(.result(ResultEvent(code: .teamActivated, message: "激活好了「书房组」（● Pro，独立浏览器 1/20）")))
