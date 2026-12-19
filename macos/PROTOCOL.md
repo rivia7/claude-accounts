@@ -304,7 +304,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   App 在「远程会话」页这台 Mac 上的会话那一行写「本次 $x」。
   “在用”（总览里画成在用、头像右下角的绿点）由 App 自己判断：`app.running || cli.running`；账号有问题（没登录、端口连不上……）时照样算在用，问题跟在后面。
 - `can` / `can_why`：按钮可不可用、为什么不可用。原因码：`api_account`（第三方 API 账号没有 App / 网页版 / 订阅用量）、
-  `app_missing`（没装对应的桌面 App）、`no_chrome`（没装账号专属的浏览器：网页版不能经账号的出口打开；差哪一步看 `browser.setup`）、
+  `app_missing`（没装对应的桌面 App）、`no_chrome`（这个账号没有能用的浏览器：网页版不能经账号的出口打开；差哪一步看 `browser.setup`）、
   `not_logged_in`（没登录，查不了用量）、`tool_missing`（没装 claude / codex / agy）、`unsupported`（这个工具没有这个功能：4.0.21 及以前的 cca 给 Antigravity 的 `app`；3.6.10 及以前的 cca 给它的 `usage` 也是）。`cli` 是能不能在终端里打开（`cca [codex] @账号`，
   第三方 API 账号也可以）；旧版 cca 没有这一项，当作不能。`policy_lock` 3.6.0 起总是 false（以前是能不能请求维护者把节点锁进映射，
   那时的 4.8；接口只加不删，cca 照旧给），App 不读。`gemini` 4.0.24 起也总是 false（4.0.23 是能不能把 gemini.google.com 开成账号专属的 Chrome 里的
@@ -328,7 +328,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `exit_tz`（3.9.3 起）是能不能开关时区跟出口（`cca [codex|agy] tz 账号 on|off`，4.4a）：macOS 上的官方账号是 true，第三方 API 账号、Linux 上是 false。
   没有对应的 `can_why`：不能就不显示开关；旧版 cca 没有这一项，当作不能。
   `browser`（4.0.27 起）是账号页有没有「浏览器」一节（安装引导、配置、备份、恢复、导出、导入，4.4b）：macOS 上的官方账号是 true，第三方 API 账号、Linux 上是 false
-  （和 `exit_tz` 一样）。没装账号专属的浏览器也是 true（备份、恢复用不着它；导出、导入要用，没装时 cca 说 `no_chrome`）。没有对应的 `can_why`：不能就不显示这一节；
+  （和 `exit_tz` 一样）。浏览器没装也是 true（备份、恢复用不着它；导出、导入要用，没装时 cca 说 `no_chrome`）。没有对应的 `can_why`：不能就不显示这一节；
   旧版 cca 没有这一项，当作不能。
   `fingerprint`（新加的）是能不能检测模型（`cca [codex|agy] fingerprint 账号 --json`，3.6）：官方账号、第三方 API 账号都能查，和 `cli` 一样要装了 claude / codex / agy
   （不能时看 `can_why.cli`）。旧版 cca 没有这一项，当作不能，也不显示「模型检测」一节。4.0.25 起 Team 给的账号、这台设备是那个 Team 的成员时也不能
@@ -542,12 +542,13 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   App 说「排队等待检测：mini 正在检测（同一个 Team 里一次只有一台设备检测）…」；没在排队时不带，旧版 cca 没有。
 - `browser`（4.0.27 起）：账号专属的浏览器（账号页「浏览器」一节，4.4b；只给 `can.browser` 为真的账号，别的是 null，旧版 cca 没有这一项）。只读账号目录和 Team 的配置，
   不碰资料目录里的东西、不开浏览器：
-  `{"id": "9f2c41d07ab35e68", "chip": "Apple M3", "created_epoch": 1794041000, "device": "mini", "from": null, "cloud_synced_epoch": null, "team_profile": true,
-    "setup": {…}, "config": {…}, "used": true, "keep": 5,
+  `{"kind": "cca-chromium", "id": "9f2c41d07ab35e68", "chip": "Apple M3", "created_epoch": 1794041000, "device": "mini", "from": null, "cloud_synced_epoch": null, "team_profile": true,
+    "setup": {…}, "offer": null, "config": {…}, "used": true, "keep": 5,
     "backups": [{"id": "20261216-121459", "at_epoch": 1794100499, "size": 1014784, "files": 122, "auto": null}]}`
+  - `kind`（新加的）：现在拿哪个浏览器打开它：`cca-chromium`（启用了独立浏览器的账号）| `system-chrome`（没启用的：这台 Mac 上的 Google Chrome，个数不限）；现在打不开（差哪一步看 `setup`）是 null。不认识的当 `cca-chromium`；旧版 cca 没有这一项。
   - `id`：这份资料的编号（16 个十六进制字符）：第一次经 cca 打开这个账号的浏览器时定下，改别名、恢复备份都不变，导入别的 Mac 导出的那一份时换成那一份的
     （同一份资料搬到哪都是这个编号）。还没打开过是 null（`created_epoch`、`device` 也是）。`created_epoch` 是定下的时间（整秒），`device` 是在哪台设备上定下的（主机名）。
-  - `chip`：网站看到的芯片（`Apple M3` 这样），没定下是 null；有 `config` 时照它的 `now`（机型、屏幕也有）。
+  - `chip`：网站看到的芯片（`Apple M3` 这样），没定下的、用 Google Chrome 的（没有固定的）是 null；有 `config` 时照它的 `now`（机型、屏幕也有）。
   - `from`：这份资料是从别的 Mac 导入的时候是 `{"device": 导出的设备, "made_epoch": 导出的时间, "at_epoch": 导入的时间}`，没导入过是 null。
   - `used`：资料目录里有没有东西（打开过、导入过）：没有时「备份」灰着（cca 也会说 `browser_empty`）。
   - `keep`：每个账号留几份备份（多了删最旧的；恢复用的那一份不删）。
@@ -555,13 +556,15 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     （文件数，缓存不算），`auto`：`null`（手动备份）| `restore`（恢复以前自动备份的那一份现在的）| `import`（导入以前自动备份的）| `pull`（从云端恢复以前的）| `migrate`（换浏览器内核以前的），别的值当作自动备份。
     备份只在这台 Mac 上恢复得了（Cookie 用这台 Mac 钥匙串里的密钥加密着）；换 Mac 用导出、导入，或者云端备份。
   - `team_profile`：这个账号现在用得了 Team 的云端备份（`browser push` / `pull`）；`cloud_synced_epoch` 是这台 Mac 上次上传、恢复的时间，没有过是 null。
-  - `setup`（新加的）：专属的浏览器打得开了没有、还差哪一步（docs/dev/browser.md「安装引导」）：
+  - `setup`（新加的）：这个账号的浏览器打得开了没有、还差哪一步（docs/dev/browser.md「安装引导」；用着 Google Chrome 的也是都好了）：
     `{"ready": false, "step": "slot", "action": "enable", "team": "5d0c…", "team_name": "书房组", "admin": true, "why": "「书房组」的 Pro 还有 18 个名额（已用 2/20）",
       "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": false}]}`。`step`：`kernel`（下载安装）| `slot`（给这个账号启用）| `ready`；`action` 是下一步做什么：`install`（下载；还没有激活过的 Team 时顺带开免费版，
-    不用填什么）| `enable` | `upgrade`（名额满了、套餐到期了：换一个账号，或者输激活码）| `roster`（和网关对一遍）| `sync`（同步 Team 的配置）| `ask`（这台设备是成员：请管理员做，App 不给按钮），`ready` 时是 null，不认识的当作能接着做；
+    不用填什么）| `enable` | `enroll`（它的 Team 还没激活、它不在 Team 里：开免费版，顺带给它启用，也不用填什么）| `upgrade`（名额满了、套餐到期了：换一个账号，或者输激活码）| `roster`（和网关对一遍）| `sync`（同步 Team 的配置）| `ask`（这台设备是成员：请管理员做，App 不给按钮），`ready` 时是 null，不认识的当作能接着做；
     `why` 是给人看的一句话，原样显示。`team` 是说的哪个 Team 的编号（还没有是 null）、`admin` 是这台设备管得了它。4.1.0-beta.4 最前面还有一步 `service`（激活浏览器服务，`activate` | `renew`），后来的没有了。
     没 `ready` 时 App 在这一节里说 `why`、给一个按钮，按了跑 `cca [codex|agy] browser setup KEY`（4.4b 的提问会话，后面几步它自己接着做）；账号页的「网页版」这时把 `cca [codex|agy] web KEY` 当提问会话跑：弄好了接着打开。旧版 cca 没有这一项：照 `can_why.web` 的 `no_chrome` 提示。
-  - `config`（新加的）：网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样（docs/dev/browser.md「配置的同步」）：
+  - `offer`（新加的）：用着 Google Chrome、能换成独立浏览器的账号（只有 `kind` 是 `system-chrome` 的；Intel 的 Mac 上没有）换过去差哪一步，和 `setup` 一样的样子；别的是 null。App 在「更多」里给「换成独立浏览器…」（`action` 是 `ask` 的不给），
+    跑的也是 `cca [codex|agy] browser setup KEY`：登录状态会带过去。不催，不算差了什么。
+  - `config`（新加的；用 Google Chrome 的是 null）：网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样（docs/dev/browser.md「配置的同步」）：
     `{"state": "synced", "team": "书房组", "rev": 2, "at_epoch": 1794041000, "by": "mini", "now": {"model": "MacBook Air 13\"", "chip": "Apple M3", "cores": 8, "memory_gb": 8, "screen": "1470×956", "os": "15.5.0", "storage_gb": 256},
       "theirs": null, "own_kept": true}`。`state`：`none`（Team 没给它定，这几项 Team 的都是 null）| `first`（还没打开过：第一次打开时用 Team 的）| `synced`（用的就是 Team 的这一版）| `pending`（Team 换了新的一版，下次打开时换上）|
     `differs`（用的是这台 Mac 自己的，和 Team 的不一样：不悄悄换，App 给「改用 Team 的」），不认识的当 `none`。`rev`、`at_epoch`、`by` 是 Team 的第几版、什么时候、在哪台设备上定的；`now` 是现在这一份（还没有是 null，各项认不出的是 null），
@@ -644,7 +647,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 `account_unreadable` 是某个账号目录里的登录状态文件读不了，这个账号当作没登录）。
 `tools[].errors[]`：账号表校验不过的地方，`{"code": "table_invalid", "message": "…"}`（有它时启动会失败，App 提示在终端里 `cca [codex] edit`）。
 `tools[].settings_problems[]`：共享设置里会盖掉账号代理 / 接口 / 凭证的项，形如 `"settings.json:ANTHROPIC_BASE_URL"`（只用来显示）。
-`tools[].chrome`：装了账号专属的浏览器（CCA-Chromium；Intel Mac 上没装它时是 Google Chrome），网页版要它才能经账号的出口打开。
+`tools[].chrome`：这台机器上有没有能用的浏览器（Google Chrome 或者 CCA-Chromium）：网页版要它才能经账号的出口打开；一个账号打不打得开看它自己的 `can.web`。
 `notices[]`：只读对账时“本来会做”的改动（照 Team 给这台设备的配置），下一次真正运行 cca 时会写进去：
 `{"code": "policy_added", "tool", "key", "node"}`（加入 Team 给的账号；`key` 是对完别名以后的键，同一轮里换了别名的不另有 `policy_alias`）、`{"code": "policy_alias", "tool", "key"（新键）, "old_key"}`（补上别名，
 或者照 Team 改了的别名跟着改、和别的账号撞了换成「Team 的名字-别名」、空出来了换回 Team 给的；3.8.7 起还有别名是 Team 起的、现在没有 Team 给它别名、
@@ -1247,7 +1250,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
   `local_unavailable` | `node_missing`（在外面时本机 Clash 里没有这个节点）| `settings_conflict`（共享设置、项目设置或启动参数里有会盖掉账号自己设置的配置；`message` 说清楚是哪份文件、哪几项、怎么办（Codex、agy 的 3.6.15 起也说；以前只有一句笼统的话），Claude、Antigravity 共享的那份可以 `cca settings fix`、`cca agy settings fix`）| `region_restricted` | `no_exit_ip` |
   `low_purity` | `not_logged_in` | `login_mismatch` | `api_unreachable` | `open_failed` | `app_profile_unsupported` |
-  `no_chrome`（无法使用独立浏览器）| `invalid_url`（不是 HTTP/HTTPS 地址）| `login_unsupported`（客户端不支持独立登录流程）|
+  `no_chrome`（这个账号没有能用的浏览器：没装 Google Chrome，或者独立浏览器还没装好）| `invalid_url`（不是 HTTP/HTTPS 地址）| `login_unsupported`（客户端不支持独立登录流程）|
   `alias_invalid`（改别名：新别名不合规、和别的账号重了、第三方 API 账号不能去掉别名、键里没有邮箱的官方账号不能改；恢复默认别名：Team 给的别名和
   这台设备上别的账号的重了、加上邮箱太长，`team reset-aliases` 做完了带着的「有几个这次没改」也是它，在 `result` 前面）|
   `alias_locked`（改别名：别名是 Team 给的，管理员锁定了；恢复默认别名：先加入的 Team 锁定了别名，只能用它给的，4.14）|
@@ -1268,7 +1271,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   `fp_offline`（4.0.25 起，`fingerprint`：连不上这台设备在的哪个 Team 的同步服务器，不知道别的设备是不是正在检测，不检测，3.6）|
   `relay_speed`（新加的，`relay speedtest`：没测出能用的优选 IP，`message` 说为什么；原来的不变，2.5）|
   `browser_open`、`browser_busy`、`browser_empty`、`browser_none`、`browser_exists`、`browser_short`、`browser_pass`、`browser_foreign`、`browser_newer`、`browser_mismatch`、`browser_no_account`、`browser_chrome`、`browser_quota`、`browser_team_key`、`browser_no_cloud`、`browser_cloud`（4.0.27 起，账号浏览器的资料与 Team 零知识云备份配额：见 4.4b）|
-  `browser_setup`（安装引导没走完）、`browser_service_off`（这台设备上还没有激活过浏览器服务的 Team，单独下载内核时）、`browser_download`（没下载成：断了的下次接着下）、`browser_kernel_busy`（别处正在下载安装）、`browser_kernel_bad`（下载的、装着的不对）、`browser_config_none`（没有能换的配置）（新加的，4.4b）|
+  `browser_setup`（安装引导没走完）、`browser_service_off`（这台设备上还没有激活过浏览器服务的 Team，单独下载内核时）、`browser_download`（没下载成：断了的下次接着下）、`browser_kernel_busy`（别处正在下载安装）、`browser_kernel_bad`（下载的、装着的不对）、`browser_config_none`（没有能换的配置）、`browser_license`（独立浏览器打开以前要的授权没拿到：第一次打开、换了配置以后要连一次授权网关；`message` 说为什么）（新加的，4.4b）|
   `update_token`（3.8.13 起，私有版：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；App 的补救是「重新输入令牌…」）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；
@@ -1357,15 +1360,15 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 - 改好了：退出码 0，stdout 没有输出，`result` 的 `exit_tz`（带 `tool`、`key`），`message` 是给人看的那句话，App 原样显示、再读一次 `state`。
   不带 `on|off`：只在 stdout 说 `on` 或 `off`（没有事件）。退出码非 0 时 `fail` 的 `code`：`account_missing`（没有这个账号）、`unsupported`（第三方 API 账号）；写错了开关的没有 `code`。
 
-### 4.4b 账号专属的浏览器：`cca [codex|agy] browser setup|config|backup|restore|export|import|push|pull`（4.0.27 起）
+### 4.4b 账号的浏览器：`cca [codex|agy] browser setup|config|backup|restore|export|import|push|pull`（4.0.27 起）
 
-每个官方账号的浏览器（CCA-Chromium，cca 用 `--user-data-dir` 开它）固定用账号目录里的一份资料，有个编号（2.2 账号的 `browser`）。都要 `can.browser`（macOS 上的官方账号）；
+每个官方账号的浏览器（启用了独立浏览器的是 CCA-Chromium，别的是这台 Mac 上的 Google Chrome，cca 用 `--user-data-dir` 开它）固定用账号目录里的一份资料，有个编号（2.2 账号的 `browser`）。都要 `can.browser`（macOS 上的官方账号）；
 动资料的那几条（`backup`、`restore`、`export`、`import`、`push`、`pull`）都要先退出这个账号的浏览器（开着时 `fail` 的 `browser_open`；cca 拿着它的启动锁做，这中间不会打开它）。docs/dev/browser.md。
 
-- `browser setup KEY`（新加的）：安装引导，提问会话：照 2.2 的 `setup` 从还差的那一步往下走，做过的跳过——下载安装浏览器（约 150 MB，进度在 stderr 的最新一行；还没有激活过的 Team 时先开免费版，什么都不问：一个 Team 都没有时 cca 自己建一个只在这台 Mac 上的「个人组」）、
-  给这个账号启用。名额没满时从头到尾什么都不问；满了、套餐到期了是 `browser.setup_full`、`browser.setup_swap`、`team.activate_code`。
+- `browser setup KEY`（新加的）：安装引导，给这个账号换上独立浏览器，提问会话：照 2.2 的 `setup`（用着 Google Chrome 的是 `offer`）从还差的那一步往下走，做过的跳过——下载安装浏览器（约 150 MB，进度在 stderr 的最新一行；还没有激活过的 Team 时先开免费版，什么都不问：一个 Team 都没有时 cca 自己建一个只在这台 Mac 上的「个人组」）、
+  给这个账号启用（`enroll` 的先开免费版、把它放进只在这台 Mac 上的 Team）。名额没满时从头到尾什么都不问；满了、套餐到期了是 `browser.setup_full`、`browser.setup_swap`、`team.activate_code`。
   走完 `result` 的 `browser_setup`（带 `tool`、`key`）；本来就都好了也是它，什么都不问。没走完是 `fail`：`cancelled`、`browser_quota`（要请管理员做，或者移出的名额还没空出来）、`browser_setup`、下载那几个（`browser_download`……）、`team_…`。
-  别的命令（`web`、`login`、`login-page`、`mail open`）要用专属的浏览器、它还没准备好时：提问会话里当场接着做（下载、占名额之前先问 `browser.kernel_install`、`browser.setup_slot`），不能问时 `fail` 的 `no_chrome` / `browser_quota`
+  别的命令（`web`、`login`、`login-page`、`mail open`）要用这个账号的浏览器、现在打不开时（用着 Google Chrome 的打得开，不走这里）：提问会话里当场接着做（下载、占名额之前先问 `browser.kernel_install`、`browser.setup_slot`），不能问时 `fail` 的 `no_chrome` / `browser_quota`
   加一个 `terminal` 事件（`code` 是 `browser_setup`，`argv` 就是这条命令）：App 照它直接开安装引导，不走终端。绝不退回系统默认的浏览器。
 - `browser config team|own KEY`（新加的）：这个账号的浏览器改用 Team 定的配置（`team`）、换回这台 Mac 自己原来的（`own`，2.2 的 `config.own_kept` 是 true 才有）。无交互命令，要同意（4.2 的 `browser_config`）；做完 `result` 的 `browser_config`，
   下次打开它的浏览器时生效，开着的窗口不受影响。没有能换的：`browser_config_none`。不带 `team`、`own` 时在终端里说现在是什么样的电脑、和 Team 的一样不一样（给人看，App 不用）。
@@ -1374,9 +1377,9 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
   `message` 是给人看的那句话，App 原样显示、再读一次 `state`。资料目录是空的（还没打开过）：`fail` 的 `browser_empty`。
 - `browser restore KEY [编号]`：用一份备份（`backups[].id`；不写是最新的那份）换掉现在的资料，现在的先自动备份一份。要同意（4.2 的 `browser_restore`，范围是账号和那一份备份）：
   App 弹窗问，同意了带着 `CCA_GRANT` 重跑。做完 `result` 的 `browser_restore`。没有这份备份：`fail` 的 `browser_none`。
-- `browser export KEY 文件 [--force]`：把登录状态（Cookie，cca 在后台起一个不联网的 Chrome 读出来）、Local Storage 和书签导出成用口令加密的文件（PBKDF2 + AES-256-GCM），
+- `browser export KEY 文件 [--force]`：把登录状态（Cookie）、Local Storage 和书签导出成用口令加密的文件（PBKDF2 + AES-256-GCM），
   在另一台 Mac 上导入同一个账号。提问会话（`browser.export`：口令和再输一遍，一页问完；太短、两遍不一样带着原因重问）。App 先用保存面板问存在哪（问过要不要换掉已有的，
-  所以带 `--force`）。做完 `result` 的 `browser_export`。没装账号专属的浏览器：`no_chrome`；资料目录里没有登录状态：`browser_empty`；文件已经有了、没带 `--force`：`browser_exists`。
+  所以带 `--force`）。做完 `result` 的 `browser_export`。没有能用的浏览器：`no_chrome`；资料目录里没有登录状态：`browser_empty`；文件已经有了、没带 `--force`：`browser_exists`。
 - `browser import [KEY] 文件`：导入另一台 Mac 导出的文件。提问会话：先问口令（`browser.pass`，不对的带着原因重问），打开看是哪个账号的、哪台设备什么时候导出的，再确认
   （`browser.import`），现在的先自动备份一份（`auto` 是 `import`），换上导出的那一份，资料的编号也换成那一份的（`from` 记着从哪来）。写了 KEY 时要是同一个账号（同一种工具、
   同一个邮箱，不是时 `browser_mismatch`）；不写时照文件里的邮箱找这个工具的账号（没有：`browser_no_account`，先加上这个账号）。App 先用打开面板选文件，从账号页点的带上 KEY。
@@ -1385,7 +1388,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
   `browser_chrome`（后台的 Chrome 没起来、没读写成）、`browser_short`（口令不到 8 个字符：cca 先查过、带着原因重问，一般见不到）、`browser_pass`（口令不对，试了 5 次）、
   `cancelled`；`message` 是给人看的那句话，App 原样显示。
 - `browser push [KEY]` / `browser pull [KEY] [版本]`：已加入启用了 `browser_service` 的 Team 且在 `browser_profiles` 配额槽位内的账号，用 Team 按账号授权隔离下发的 256-bit `browser_keys` 做端到端 `AES-256-GCM` 零知识加密同步/恢复（同 Team 内导出 `.ccab` 也默认免口令，加 `--passphrase` 才问口令）。`pull` 先问同意（4.2 的 `browser_pull`），现在的资料先留一份 `auto` 为 `pull` 的本机备份；做完 `result` 的 `browser_push`、`browser_pull`。超出免费版配额（`≤ 2 个免费 Team × ≤ 3 个独立 Profile`）：`browser_quota`；本机未获授该账号的 Team 密钥：`browser_team_key`；未激活云服务：`browser_no_cloud`。
-- 不带子命令的 `cca browser [KEY]` 在终端里说这个浏览器准备好了没有、是什么样的电脑、有哪些备份（给人看，App 不用）。
+- 不带子命令的 `cca browser [KEY]` 在终端里说用的是哪个浏览器、是什么样的电脑、有哪些备份（给人看，App 不用）。
 
 ### 4.7 账号表的顺序：`cca [codex] reorder 账号…`
 
@@ -1549,8 +1552,8 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `browser.pass_again` | `browser export`（终端） | `secret` | 终端流程：再输一遍（两遍不一样时从 `browser.pass_new` 重问）。只经答案管道 |
 | `browser.pass` | `[codex\|agy] browser import [KEY] 文件` | `secret` | 这份导出的口令（4.0.27 起，4.4b；终端里空的是取消）：cca 用它打开文件看看，不对的带着原因（`error`）重问，5 次都不对是 `fail` 的 `browser_pass`。只经答案管道 |
 | `browser.import` | `browser import` | `confirm` | 换上导入的那一份以前确认：`title` 说哪个账号，问题说是哪台设备、什么时候导出的、几条 Cookie，`detail` 说带过来什么、现在的先自动备份一份、有的网站要重新登录。默认 yes |
-| `browser.kernel_install` | `web` / `login` / `login-page` / `mail open` | `confirm` | 要用账号专属的浏览器、还没装 `CCA-Chromium`：现在下载安装吗（`detail` 说多大、免费版就能用或者从哪个 Team 的通道、装在 `~/.cca` 里）。默认 yes；答否这次就不打开（绝不退回系统默认的浏览器）。自己运行 `browser setup` 的不问这一题 |
-| `browser.setup_slot` | `web` / `login` / `login-page` / `mail open` | `confirm` | 给这个账号启用独立浏览器吗（新加的，占它的 Team 一个名额：`detail` 说还有几个）。默认 yes。自己运行 `browser setup` 的不问这一题 |
+| `browser.kernel_install` | `web` / `login` / `login-page` / `mail open` | `confirm` | 这个账号没有能用的浏览器、还没装 `CCA-Chromium`：现在下载安装吗（`detail` 说多大、免费版就能用或者从哪个 Team 的通道、装在 `~/.cca` 里）。默认 yes；答否这次就不打开（绝不退回系统默认的浏览器）。自己运行 `browser setup` 的不问这一题 |
+| `browser.setup_slot` | `web` / `login` / `login-page` / `mail open` | `confirm` | 给这个账号启用独立浏览器吗（新加的，占它的 Team 一个名额：`detail` 说还有几个，或者先开免费版）。默认 yes。自己运行 `browser setup` 的不问这一题 |
 | `browser.setup_full` | `browser setup`（名额满了；`web` 这些顺带走到的） | `choice` | 怎么办（新加的）：付费的 `swap` 换下一个不用的账号（默认）/ `code` 有激活码、升级；免费版当场换不了，是 `code`（默认）/ `rm` 移出一个不用的（名额 72 小时后空出来：移出以后是 `fail` 的 `browser_quota`，到时候再来）。套餐到期了的不问它，直接是 `team.activate_code` |
 | `browser.setup_swap` | 同上（选了 `swap`、`rm`） | `choice` | 换下（移出）哪个账号：各项的值是 `工具:邮箱`。`message` 说它在终端里照常能用、浏览器资料留着 |
 | `consent.<item>` | 流程里需要同意时 | `confirm` | 4.2 的同意，默认值和 `severity` 不变 |

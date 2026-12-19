@@ -796,8 +796,9 @@ do {
                               "hwt": "MacBook Pro 14\" · Apple M4 Pro", "own": true]
     check(row(cfg)?.browser == AccountBrowser(need: "slot", hardware: "MacBook Air 13\" · Apple M3", config: "differs", revision: 2,
                                               teamHardware: "MacBook Pro 14\" · Apple M4 Pro", ownKept: true)
-          && row(["rev": 0, "own": "yes", "need": 3, "hw": ""])?.browser == AccountBrowser(),
-          "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样（清理过；样子不对的当没有）")
+          && row(["rev": 0, "own": "yes", "need": 3, "hw": "", "chrome": 1])?.browser == AccountBrowser()
+          && row(["chrome": true, "hw": "Google Chrome"])?.browser == AccountBrowser(chrome: true, hardware: "Google Chrome"),
+          "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）")
 }
 do {
     let team = { (p: Any?) -> HostTeam? in

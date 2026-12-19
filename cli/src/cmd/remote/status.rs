@@ -20,6 +20,7 @@ use super::local;
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::arity;
+use crate::cmd::browser::kernel::KernelKind;
 use crate::cmd::cost::API_WHO;
 use crate::cmd::gui::{gui_snapshot_for_phone, is_private_ver, update_check_file, ver_key};
 use crate::cmd::hub::{HubKind, TeamTag};
@@ -1783,10 +1784,11 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
 }
 
 /// 快照里账号的 browser（PROTOCOL 2.2：账号浏览器的资料）给手机的那一份（docs/dev/remote.md「手机上的账号」）：
-/// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}], need?, hw?, cfg?, rev?, hwt?, own?}`，键短、
+/// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}], need?, hw?, cfg?, rev?, hwt?, own?, chrome?}`，键短、
 /// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片）、`cfg`：和 Team 定的
 /// 对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是什么样子（和正在用的不一样时才写）、
-/// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）；
+/// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）、`chrome`：没启用独立浏览器，用的是电脑上的
+/// Google Chrome（`hw` 写它的名字：不认 `chrome` 的手机照样说得出来）；
 /// 账号不能备份（can.browser 不是 true：第三方 API 账号、Linux 上）、旧版 cca 的快照里没有这一项是 None。编号、备份的编号照 cca 的样子认
 /// （不是那个样子的不带：手机拿备份的编号请电脑恢复），备份最新的在前、最多 BROWSER_BACKUPS 份
 fn browser_of(a: &Dict) -> Option<Dict> {
@@ -1830,6 +1832,10 @@ fn browser_of(a: &Dict) -> Option<Dict> {
     }
     if let Some(step) = b.dict("setup").filter(|s| !flag(s, "ready")).map(|s| text(&s, "step", 16)).filter(|s| !s.is_empty()) {
         out.set("need", step);
+    }
+    if text(&b, "kind", 24) == KernelKind::SystemChrome.id() {
+        out.set("chrome", true);
+        out.set("hw", KernelKind::SystemChrome.label());
     }
     if let Some(c) = b.dict("config") {
         let state = text(&c, "state", 16);
@@ -2862,9 +2868,17 @@ mod tests {
                 "theirs" => dict! { "model" => "Mac mini", "chip" => "Apple M4", "cores" => 10 },
             },
         });
-        let accts = accts_of(&[able, linux, fresh]);
+        // 没启用独立浏览器的：用电脑上的 Google Chrome，没有网站看到的是什么样的电脑；能换成独立浏览器的那几句不给（在电脑上做）
+        let chrome = acct(V::None, V::None);
+        chrome.set("can", dict! { "browser" => true });
+        chrome.set("browser", dict! {
+            "kind" => "system-chrome", "id" => "9f2c41d07ab35e68", "used" => true, "keep" => 5, "backups" => V::List(List::new()), "config" => V::None,
+            "setup" => dict! { "ready" => true, "step" => "ready", "action" => V::None },
+            "offer" => dict! { "ready" => false, "step" => "slot", "action" => "enable", "why" => "「示例 Team」还有名额" },
+        });
+        let accts = accts_of(&[able, linux, fresh, chrome]);
         let refs: Vec<&Acct> = accts.iter().collect();
-        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(3)).list("accounts").unwrap();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(4)).list("accounts").unwrap();
         assert!(rows(&cx(None)).items().iter().all(|r| r.as_dict().unwrap().get("browser").is_none()), "不能远程管理的手机：不给");
         let mut m = cx(None);
         m.manage = true;
@@ -2920,6 +2934,9 @@ mod tests {
             "第一次打开时是 Team 定的那个样子"
         );
         assert_eq!((empty.get("keep").and_then(|v| v.as_int()), empty.list("backups").map(|l| l.len())), (Some(5), Some(0)));
+        assert!(text.get("chrome").is_none() && empty.get("chrome").is_none());
+        let plain = managed.get(3).unwrap().as_dict().unwrap().dict("browser").unwrap();
+        assert_eq!((plain.at("chrome").as_bool(), cfg(&plain)), (Some(true), [None, some("Google Chrome"), None, None]));
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {

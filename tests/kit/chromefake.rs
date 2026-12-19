@@ -75,6 +75,14 @@ pub fn install_cca_chromium_version(dir: &Path, short_ver: &str) -> PathBuf {
     app
 }
 
+/// 把装好的假 `CCA Chromium.app` 换成自己验授权的那一种：Info.plist 里写着要第几版（`CCALicense`）。验的那几步在 `kit::spec::identity_open`
+pub fn want_license(app: &Path, level: i64) {
+    let file = app.join("Contents/Info.plist");
+    let plist = fsx::read_text(&file);
+    let head = plist.split("\t<key>CCALicense</key>").next().and_then(|p| p.split("</dict>").next()).expect("Info.plist");
+    fsx::write(&file, format!("{head}\t<key>CCALicense</key>\n\t<integer>{level}</integer>\n</dict>\n</plist>\n"));
+}
+
 /// 这台「Mac」的钥匙串里 Chrome 的密钥：home 下的一个文件，没有就建（真的 Chrome 第一次用时也是这样建一把）
 pub fn keychain_key(home: &Path) -> Vec<u8> {
     let p = home.join("Library/Keychains/fake-chrome-safe-storage");

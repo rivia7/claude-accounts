@@ -6,7 +6,7 @@ use kit::chromefake::{self, cookie};
 use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Obj, Style, Value};
 use kit::sandbox::{ident, ran, Ran, Sandbox};
-use kit::{case, fsx, obj};
+use kit::{case, fsx, obj, spec};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,11 +28,13 @@ pub const MODULE: Module = Module {
         case!(gui_state_shows_the_profile_without_writing),
         case!(codex_and_agy_accounts_have_their_own),
         case!(legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_profile),
+        case!(the_browser_follows_the_slot),
         case!(team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel),
     ],
 };
 
 pub const ALICE: &str = "alice@example.com";
+pub const BOB: &str = "bob@example.com";
 const API: &str = "直连";
 const PASS: &str = "correct horse battery";
 
@@ -46,12 +48,12 @@ while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
 if [ -n "$out" ]; then echo 'Misdirected Request' > "$out"; printf 421; else printf 'Misdirected Request\n\n421'; fi
 "#;
 
-/// 一台「Mac」：临时的 HOME 和 ~/.cca（三种工具的账号表），默认装好假的 `CCA Chromium.app` 与沙箱专属主密钥；
-/// 另备一份假的 `Google Chrome.app`（用于旧资料自动迁移和 Intel 回退测试）
+/// 一台「Mac」：临时的 HOME 和 ~/.cca（三种工具的账号表），装好了假的 `CCA Chromium.app`，有沙箱自己的主密钥。账号启用了独立浏览器（[`Mac::enable`]）
+/// 才用它，没启用的用本机的 Google Chrome：也备了一份假的，[`Mac::with_chrome`] 以后才算装了
 pub struct Mac {
     pub sb: Sandbox,
-    master_key: String,
-    legacy_key: Vec<u8>,
+    pub master_key: String,
+    pub legacy_key: Vec<u8>,
     legacy_app: PathBuf,
     /// 这台上 bob 的账号表的键（两台的别名不一样）
     pub bob: String,
@@ -77,6 +79,31 @@ impl Mac {
         let master_key = chromefake::cca_master_key(&sb.home);
         let legacy_key = chromefake::keychain_key(&sb.home);
         Mac { sb, master_key, legacy_key, legacy_app, bob }
+    }
+
+    /// 这台上装着本机的 Google Chrome
+    pub fn with_chrome(mut self) -> Mac {
+        let app = self.legacy_app.clone();
+        self.sb.set_env("CCA_SYSTEM_CHROME_APP", app);
+        self
+    }
+
+    /// 给这几个账号（工具、邮箱）启用独立浏览器：放进新建的一个 Team，用离线的凭证激活，不用起授权网关。凭证是 `commercial-issue` 签的，
+    /// 账号的编号照文档另算（`kit::spec`）。给出 Team 的编号
+    pub fn enable(&mut self, accounts: &[(&str, &str)]) -> String {
+        let seed = format!("{}\n", "22".repeat(32));
+        let go = |m: &Mac, args: &[&str], input: &str| lines(&ran(m.sb.helper(args).input(input).timeout(Duration::from_secs(60))));
+        let public = go(self, &["commercial-issue", "pubkey"], &seed).remove(0);
+        self.sb.set_env("CCA_KEYSTORE", "file").set_env("CCA_COMMERCIAL_PUBKEY", public);
+        let who: Vec<String> = accounts.iter().map(|(tool, email)| format!("{tool}:{email}")).collect();
+        let team = go(self, &["team-new", "个人组", "--device", "mac", "--accounts", &who.join(",")], "");
+        let salt = fsx::read_json(self.sb.cca.join("teams").join(&team[0]).join("admin.json"))["salt"].str().to_string();
+        let pids: Vec<String> = accounts.iter().map(|(tool, email)| spec::browser_pid(&salt, tool, email)).collect();
+        let (tid, root, pids) = (team[0].as_str(), team[1].as_str(), pids.join(","));
+        let args = ["commercial-issue", "bundle", "--tid", tid, "--root", root, "--plan", "pro", "--pids", &pids];
+        let bundle = go(self, &args, &seed).remove(0);
+        go(self, &["team-activate", "bundle", tid], &bundle);
+        tid.to_string()
     }
 
     /// 账号目录（tool：claude、codex、agy）
@@ -466,8 +493,11 @@ fn export(m: &Mac, file: &Path, extra: &[&str]) -> Ran {
 }
 
 fn export_then_import_on_another_mac(t: &mut Ctx) {
-    let a = Mac::new(t, "a", "工作");
-    let b = Mac::new(t, "b", "办公");
+    let mut a = Mac::new(t, "a", "工作");
+    let mut b = Mac::new(t, "b", "办公");
+    for m in [&mut a, &mut b] {
+        m.enable(&[("claude", BOB)]);
+    }
     let soon = now() + 2.5;
     let jar = exported_profile(&a, soon);
     let live_a = a.live("bob@example.com");
@@ -582,8 +612,11 @@ fn export_then_import_on_another_mac(t: &mut Ctx) {
 }
 
 fn the_file_the_passphrase_and_the_account_are_checked(t: &mut Ctx) {
-    let a = Mac::new(t, "a", "工作");
-    let b = Mac::new(t, "b", "工作");
+    let mut a = Mac::new(t, "a", "工作");
+    let mut b = Mac::new(t, "b", "工作");
+    for m in [&mut a, &mut b] {
+        m.enable(&[("claude", BOB)]);
+    }
     exported_profile(&a, now() + 86400.0);
     let home = a.sb.home.clone();
     let file = home.join("x.ccab");
@@ -596,19 +629,23 @@ fn the_file_the_passphrase_and_the_account_are_checked(t: &mut Ctx) {
     assert!(why.contains("--force"), "已经有了不覆盖：{why}");
     lines(&export(&a, &file, &["--force"]));
     refused(&export(&a, &home, &["--force"]), "browser_exists");
-    // 没装 CCA-Chromium：停下，不用系统默认浏览器
+    // 独立浏览器的登录状态离线读得出来：这会儿没装着它也导得出
     let r = ran(a
         .sb
         .helper(["browser-data", "export", a.bob.as_str(), &format!("{f}.2")])
         .env("CCA_CHROMIUM_APP", home.join("nowhere.app"))
         .input(PASS)
         .timeout(Duration::from_secs(60)));
-    assert!(refused(&r, "no_chrome").contains("CCA-Chromium"));
+    assert_eq!(lines(&r)[1], "4");
     // 钥匙串主密钥对不上（例如换了钥匙串且没有旧 Chrome 可兜底）：读不出 Cookie，不导出一份空的
     let live_a = a.live("bob@example.com");
     let saved_jar = fsx::read(live_a.join("Default/Cookies"));
     chromefake::write_sqlite_jar(&live_a, &"f".repeat(64), &[cookie("sid", "v", ".example.com", -1.0)]);
+    fsx::write(live_a.join("cca-kernel-state.json"), r#"{"kernel_id": "cca-chromium"}"#);
     assert!(refused(&export(&a, &home.join("y.ccab"), &[]), "browser_empty").contains("钥匙串"));
+    // Google Chrome 存的：要它自己才读得出来，这台上没装
+    std::fs::remove_file(live_a.join("cca-kernel-state.json")).expect("删记号");
+    assert!(refused(&export(&a, &home.join("y.ccab"), &[]), "no_chrome").contains("Google Chrome"));
     fsx::write_mode(live_a.join("Default/Cookies"), saved_jar, 0o600);
 
     // 导到别的账号、别的工具：不收
@@ -676,17 +713,12 @@ fn import_stops_when_chrome_does_not_keep_the_cookies(t: &mut Ctx) {
     fill(&live_b, "b");
     chromefake::write_jar(&live_b, &b.legacy_key, &[cookie("old", "old-b", ".example.com", -1.0)]);
     let before = fsx::read(live_b.join("Default/Cookies"));
-    for (mode, code, said) in [
-        ("nowrite", Some("browser_chrome"), "没把 Cookie 写进磁盘"),
-        ("lose-one", Some("browser_chrome"), "只读回 3 条 Cookie（写进去的是 4 条）"),
-        ("crash", None, "不是正常退出的"),
-    ] {
+    for (mode, said) in
+        [("nowrite", "没把 Cookie 写进磁盘"), ("lose-one", "只读回 3 条 Cookie（写进去的是 4 条）"), ("crash", "不是正常退出的")]
+    {
         fsx::write(b.sb.home.join("fake-chrome-mode"), format!("{mode}\n"));
         let r = b.run(&["import", &b.bob, &f], PASS);
-        match code {
-            Some(code) => assert!(refused(&r, code).contains(said), "{mode}：{r:?}"),
-            None => assert!(r.code != 0 && r.err.contains(said), "{mode}：{r:?}"),
-        }
+        assert!(refused(&r, "browser_chrome").contains(said), "{mode}：{r:?}");
         assert_eq!(fsx::read(live_b.join("Default/Cookies")), before, "{mode}：没换上，原来的资料不动");
         assert_eq!(listing(&b.backups("bob@example.com")), (Vec::new(), Vec::new()), "{mode}：没备份、没留下中转的目录");
     }
@@ -694,7 +726,8 @@ fn import_stops_when_chrome_does_not_keep_the_cookies(t: &mut Ctx) {
 
 fn a_cookie_chrome_refuses_is_counted_not_fatal(t: &mut Ctx) {
     let a = Mac::new(t, "a", "工作");
-    let b = Mac::new(t, "b", "工作");
+    let mut b = Mac::new(t, "b", "工作");
+    b.enable(&[("claude", BOB)]);
     exported_profile(&a, now() + 86400.0);
     let live_a = a.live("bob@example.com");
     let mut jar = chromefake::read_sqlite_jar(&live_a, &a.master_key);
@@ -711,7 +744,8 @@ fn a_cookie_chrome_refuses_is_counted_not_fatal(t: &mut Ctx) {
 
 fn gui_state_shows_the_profile_without_writing(t: &mut Ctx) {
     let a = Mac::new(t, "a", "工作");
-    let b = Mac::new(t, "b", "工作");
+    let mut b = Mac::new(t, "b", "工作");
+    b.enable(&[("claude", BOB)]);
     exported_profile(&a, now() + 86400.0);
     let file = a.sb.home.join("x.ccab");
     lines(&export(&a, &file, &[]));
@@ -759,6 +793,21 @@ fn gui_state_shows_the_profile_without_writing(t: &mut Ctx) {
             "{al}"
         );
     }
+    if mac {
+        // 启用了的用独立浏览器，已经好了；没启用的用 Google Chrome，这台上没装：差的是哪一步
+        assert_eq!((br["kind"].str(), br["setup"]["ready"].bool(), br["offer"].is_null()), ("cca-chromium", true, true), "{br}");
+        let al = acct(ALICE)["browser"].clone();
+        assert!(al["kind"].is_null() && !al["setup"]["ready"].bool() && al["offer"].is_null(), "{al}");
+        // 装着 Google Chrome 的：打得开，另外说怎么换成独立浏览器；机型、配置是独立浏览器才有的
+        let b = b.with_chrome();
+        let r = ran(b.sb.helper(["gui-state"]).env("CCA_RO", "1").input("").timeout(Duration::from_secs(60)));
+        let st = json::parse(&lines(&r).join("\n")).expect("gui-state 是 JSON");
+        let claude = st["tools"].list().iter().find(|t| t["id"].str() == "claude").expect("claude").clone();
+        let al = claude["accounts"].list().iter().find(|x| x["key"].str() == ALICE).expect("alice")["browser"].clone();
+        assert_eq!((al["kind"].str(), al["setup"]["ready"].bool()), ("system-chrome", true), "{al}");
+        assert!(al["chip"].is_null() && al["config"].is_null() && !al["offer"]["ready"].bool(), "{al}");
+        assert!(al["offer"]["action"].as_str().is_some() && al["offer"]["why"].as_str().is_some(), "{al}");
+    }
     let api = acct(API);
     assert!(!api["can"]["browser"].bool() && api["browser"].is_null(), "第三方 API 账号没有账号专属的浏览器：{api}");
 }
@@ -781,9 +830,8 @@ fn codex_and_agy_accounts_have_their_own(t: &mut Ctx) {
 }
 
 fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_profile(t: &mut Ctx) {
-    let mut m = Mac::new(t, "m", "工作");
-    let legacy = m.legacy_app.clone();
-    m.sb.set_env("CCA_SYSTEM_CHROME_APP", &legacy);
+    let mut m = Mac::new(t, "m", "工作").with_chrome();
+    m.enable(&[("claude", BOB)]);
 
     // 1. 旧版 Google Chrome 资料：Cookie 用旧 Chrome 的钥匙串加密，本机装有 Google Chrome.app
     let live = m.live("bob@example.com");
@@ -882,6 +930,7 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
     );
     let mut legacy_rec = fsx::read_json(&rec_path);
     {
+        legacy_rec.as_obj_mut().unwrap().insert("cfg", obj! { "src" => "own", "at" => 1 }); // 说过用这台自己的：不跟着 Team 换
         let fp = legacy_rec.as_obj_mut().unwrap().get_mut("fingerprint").unwrap().as_obj_mut().unwrap();
         fp.remove("fp_v");
         fp.insert("seed", 424_242_424);
@@ -950,6 +999,76 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// 没启用独立浏览器的账号用本机的 Google Chrome，启用了换成 CCA-Chromium，移出来又换回去：登录状态两头都跟着走，换以前自动备份
+fn the_browser_follows_the_slot(t: &mut Ctx) {
+    let m = Mac::new(t, "m", "工作");
+    let open =
+        |m: &Mac| ran(m.sb.helper(["browser-profile", "prepare", &m.bob, "America/Los_Angeles"]).timeout(Duration::from_secs(60)));
+    let app = |m: &Mac| -> String {
+        let r = ran(m.sb.helper(["browser-kernel", "path", &m.bob]).timeout(Duration::from_secs(60)));
+        r.out.split('\t').next().unwrap_or("").trim().to_string()
+    };
+    // 没装：停下，说清楚两条路，不退回系统默认的浏览器
+    let why = refused(&open(&m), "no_chrome");
+    assert!(why.contains("没有装 Google Chrome") && why.contains("cca browser setup"), "{why}");
+    assert_eq!(app(&m), "");
+
+    let mut m = m.with_chrome();
+    assert_eq!(app(&m), "system-chrome");
+    let live = m.live(BOB);
+    fill(&live, "mine");
+    let jar =
+        [cookie("sessionKey", "sk-1", ".claude.example.com", now() + 86400.0), cookie("sid", "s-2", "chat.example.com", -1.0)];
+    let want = vec![("sessionKey".to_string(), "sk-1".to_string()), ("sid".to_string(), "s-2".to_string())];
+    chromefake::write_jar(&live, &m.legacy_key, &jar);
+    let before = fsx::read(live.join("Default/Cookies"));
+    let r = open(&m);
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "", ""), "和正式版一样打开，没有另外要传的");
+    assert!(!live.join("cca-identity.json").exists() && fsx::read(live.join("Default/Cookies")) == before);
+    let prefs = fsx::read_json(live.join("Default/Preferences"));
+    assert_eq!(prefs.path(&["webrtc", "ip_handling_policy"]).str(), "disable_non_proxied_udp", "{prefs}");
+
+    // 启用了：换成独立浏览器，原来的登录状态搬过去
+    let tid = m.enable(&[("claude", BOB)]);
+    assert_eq!(app(&m), "cca-chromium");
+    let r = open(&m);
+    assert!(r.code == 0 && r.out.contains("B_KIND=cca-chromium"), "{r:?}");
+    assert_eq!(jar_values(&m, &live), want);
+    let bdir = m.backups(BOB);
+    let first = listing(&bdir).0;
+    assert_eq!(first.len(), 1);
+    assert_eq!(chromefake::read_jar(&bdir.join(&first[0]).join("profile"), &m.legacy_key).len(), 2, "备份的是换以前的");
+
+    // 名额拿走了：换回 Google Chrome，登录状态搬回来，只搬一次
+    lines(&ran(m.sb.helper(["team-browser-profile", &tid, "rm", "claude:bob@example.com"]).timeout(Duration::from_secs(60))));
+    assert_eq!(app(&m), "system-chrome");
+    let r = open(&m);
+    assert!(r.code == 0 && r.out.is_empty() && r.err.contains("登录状态搬过来了（2 条 Cookie）"), "{r:?}");
+    let mut got: Vec<(String, String)> = chromefake::read_jar(&live, &m.legacy_key)
+        .iter()
+        .map(|c| (field(c, "name").to_string(), field(c, "value").to_string()))
+        .collect();
+    got.sort();
+    assert_eq!(got, want, "Google Chrome 自己的钥匙串读得出来");
+    let both = listing(&bdir).0;
+    assert_eq!(both.len(), 2);
+    let saved = both.iter().find(|id| !first.contains(id)).expect("又备份了一份");
+    assert_eq!(backup_meta(&bdir, saved)["auto"].str(), "migrate");
+    assert_eq!(chromefake::read_sqlite_jar(&bdir.join(saved).join("profile"), &m.master_key).len(), 2);
+    assert!(live.join("Default/Bookmarks").exists(), "别的都留着");
+    let again = open(&m);
+    assert_eq!((again.code, again.err.as_str(), listing(&bdir).0.len()), (0, "", 2), "已经换回来了");
+
+    // Chrome 写不进去（钥匙串打不开……）：照样打得开，说清楚要重新登录；备份里还有
+    lines(&ran(m.sb.helper(["team-browser-profile", &tid, "add", "claude:bob@example.com"]).timeout(Duration::from_secs(60))));
+    assert_eq!(open(&m).code, 0);
+    lines(&ran(m.sb.helper(["team-browser-profile", &tid, "rm", "claude:bob@example.com"]).timeout(Duration::from_secs(60))));
+    fsx::write(m.sb.home.join("fake-chrome-mode"), "nowrite\n");
+    let r = open(&m);
+    assert!(r.code == 0 && r.err.contains("要重新登录一次"), "{r:?}");
+    assert!(!live.join("Default/Cookies").exists(), "Google Chrome 读不了的不留给它");
 }
 
 pub fn all_files_bytes(root: &Path) -> Vec<u8> {
@@ -1222,7 +1341,7 @@ impl FakeR2 {
 }
 
 /// 用 Team 密钥签名并经 TLS 直连 `commercial-server` 发送黑盒 JSON POST（用于模拟抓包重放、跨 Team 移花接木与伪造凭证攻击）
-fn raw_commercial_post(port: u16, pin: &str, target_path: &str, signer_key: &Path, mut payload: Value) -> (u16, Value) {
+pub fn raw_commercial_post(port: u16, pin: &str, target_path: &str, signer_key: &Path, mut payload: Value) -> (u16, Value) {
     use std::io::{Read, Write};
     let now_s = now() as i64;
     let obj_mut = payload.as_obj_mut().expect("payload obj");
@@ -1471,22 +1590,17 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     // 默认选入前 3 个槽位的是 claude:alice、claude:bob、claude:dave；准备启动 claude:alice 成功，且 cca-identity.json 内注入完整签名 license
     let prep_alice = helper_run(&admin_a, &["browser-profile", "prepare", ALICE, "America/Los_Angeles"], "");
     assert_eq!(prep_alice.code, 0, "{prep_alice:?}");
-    let id_alice = fsx::read_json(admin_a.live(ALICE).join("cca-identity.json"));
-    assert_eq!(
-        (id_alice["license"]["v"].i64(), id_alice["license"]["tid"].str(), id_alice["license"]["grant"]["plan"].str()),
-        (1, tid1.as_str(), "free"),
-        "cca-identity.json 写入供 CCA-Chromium 内核 0ms 离线验签的 license：{id_alice}"
-    );
-    assert_eq!(id_alice["license"]["roster"]["pids"].list().len(), 3, "{id_alice}");
+    assert!(prep_alice.out.contains("B_KIND=cca-chromium"), "启用了的用独立浏览器：{prep_alice:?}");
 
-    // 同邮箱跨工具的 codex:alice@example.com 是第 4 个物理独立 Profile（未进 3 个免费槽位），准备启动浏览器时被 `browser_quota` 精准拦截
-    let prep_codex_alice =
-        ran(admin_a.sb.helper(["browser-profile", "prepare", ALICE]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
-    let why_codex = refused(&prep_codex_alice, "browser_quota");
-    assert!(
-        why_codex.contains("3/3") && why_codex.contains("终端里照常能用") && why_codex.contains("cca browser setup"),
-        "说清楚满了、还能怎么用、接下来做什么：{why_codex}"
-    );
+    // 同邮箱跨工具的 codex:alice@example.com 是第 4 个物理独立 Profile（未进 3 个免费槽位）：用本机的 Google Chrome，不拦
+    let codex_alice =
+        |m: &Mac| ran(m.sb.helper(["browser-profile", "prepare", ALICE]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
+    let why_codex = refused(&codex_alice(&admin_a), "no_chrome");
+    assert!(why_codex.contains("Google Chrome") && why_codex.contains("cca browser setup"), "没装时说清楚：{why_codex}");
+    admin_a = admin_a.with_chrome();
+    let plain = codex_alice(&admin_a);
+    assert_eq!((plain.code, plain.out.as_str()), (0, ""), "没有另外要传给它的：{plain:?}");
+    assert!(!admin_a.acc("codex", ALICE).join("chrome/cca-identity.json").exists(), "Google Chrome 不认配置，不写");
 
     // 满 3/3 时直接 add 第 4 个 Profile（codex:alice@example.com）被拒 `profile_limit`
     refused(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "codex:alice@example.com"], ""), "profile_limit");
@@ -1508,9 +1622,8 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     assert_eq!((red[2].as_str(), red[4].as_str()), ("pro", "10"), "{red:?}");
     let added4 = lines(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "codex:alice@example.com"], ""));
     assert_eq!((added4[3].as_str(), added4[4].as_str()), ("4", "10"), "升级商业版后第 4 个独立 Profile 添加成功：{added4:?}");
-    let prep_codex_after =
-        ran(admin_a.sb.helper(["browser-profile", "prepare", ALICE]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
-    assert_eq!(prep_codex_after.code, 0, "升级商业版后第 4 个独立 Profile 正常准备启动：{prep_codex_after:?}");
+    let after = codex_alice(&admin_a);
+    assert!(after.code == 0 && after.out.contains("B_KIND=cca-chromium"), "升级商业版后第 4 个换成独立浏览器：{after:?}");
 
     // 4. 多设备最小权限密钥分发、免口令 `.ccab` 导出/导入，以及零知识云端 Cookie + 指纹 Vault `push` / `pull`
     let mut member_bob = make_mac(t, "member-bob", "办公", &[]);

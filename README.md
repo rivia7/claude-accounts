@@ -18,7 +18,7 @@
 ## 需要准备什么
 
 - 一台 Mac。图形界面（cca App）要 macOS 26 或更新；更老的 macOS 和 Linux 用命令行。
-- 浏览器不用先装：第一次登录或打开网页版时，cca 带你装好账号专属的 CCA-Chromium。Intel 芯片的 Mac 可以用 Google Chrome，那就要先装好它。
+- 装好 Google Chrome：登录、网页版在它里面打开，每个账号一份自己的资料。没装的话，cca 会带你装独立浏览器 CCA-Chromium（Apple 芯片的 Mac）。
 - 给账号上网的出口，也就是网站看到的这个账号的 IP。cca 不提供代理，要你自己准备，下面任选一种（只用直连的第三方 API 账号的话可以不要）：
   - 家里或办公室有一台装了 **OpenClash** 或 **ShellCrash** 的路由器（常说的旁路由），开着 SSH。ShellCrash 要 1.9 或更新、用 Meta（mihomo）内核，路由器上还要装 ruby（`opkg install ruby ruby-yaml`，OpenClash 自带）；
   - 一条你自己的代理：`socks5://…`、`http://…`，或者 vmess、vless、ss、trojan、hysteria2、tuic 的分享链接；
@@ -71,7 +71,7 @@ bash /tmp/cca install --gui    # Linux 上不用 --gui
 
 3. **添加账号**：先选加哪种账号（Claude、ChatGPT 还是 Gemini；还没装它的命令也能先加，之后在账号页里装），再填登录邮箱，起个别名（可以不填），选一个出口节点。以后再加别的账号，点工具栏的「＋」。
 
-加好的账号还没登录：在总览点它的卡片进入账号页，点「登录…」。cca 会开一个终端窗口，并用这个账号专属的浏览器打开登录页（邮箱已经填好；还没装浏览器时先带你装上），照提示登录就行。登录以后，账号页里能看用量和网络出口，点「打开 Claude App」「网页版」「终端」就能用：
+加好的账号还没登录：在总览点它的卡片进入账号页，点「登录…」。cca 会开一个终端窗口，并用这个账号自己的浏览器打开登录页（邮箱已经填好），照提示登录就行。登录以后，账号页里能看用量和网络出口，点「打开 Claude App」「网页版」「终端」就能用：
 
 ![账号页：额度和常用按钮（演示数据）](docs/images/account.png)
 
@@ -125,9 +125,10 @@ aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 
 - **第三方 API 账号**：运行 `cca add api`，填接口地址（服务商文档里的 `ANTHROPIC_BASE_URL`）、API key 和模型（可以不填），再选直连还是走节点。key 存在 macOS 钥匙串里，换 key 用 `cca key 别名`。Codex 用 `cca codex add api`（服务要兼容 OpenAI 的 Responses 接口）。
 - **桌面 App 多开**：`cca app 工作` 用这个账号自己的资料和出口打开 Claude App，`cca codex app 工作` 打开 ChatGPT App，Gemini 账号的 `cca agy app 工作` 打开 Antigravity App（Google 的 agent 桌面版）。cca 还会在 `~/Applications` 里给每个账号放一个启动器（比如「Claude 工作」「Antigravity 工作」），从启动台、聚焦搜索里也能打开。你原来的 App 不受影响。Antigravity App 用的是 `cca agy login` 登录的那一份，别在 App 里再登录；App 里的代理要上网页时用 App 自带的浏览器，它另开的、没走这个账号出口的浏览器 cca 会关掉。Google 的 Gemini 桌面 App 还不能按账号打开（cca 还没办法让它每个账号用自己的登录和出口），可以用网页版（`cca agy web 工作`）。
-- **账号专属的浏览器**（只在 Mac 上）：网页版、登录都在每个账号自己的浏览器 CCA-Chromium 里打开，登录状态、书签、历史各是各的，网站看到的始终是同一台电脑。第一次用时点一下下载就行（约 150 MB，几个账号共用），免费版不用注册；也可以自己运行 `cca browser setup 工作`。
-  - **套餐**：各档功能一样，只看给几个账号用，设备不限。Free 3 个，Pro 20 个，Max 60 个，Ultra 200 个；付费的云端多留几份备份。付费版用激活码：续费的天数接着往后加，升档马上生效，原来剩的天数留着；到期以后启用过的账号照常打得开，再启用新的、存云端按免费版算。`cca team plans` 看对照，`cca team activate --code` 输激活码，App 的「共享与同步」里 Team 名字旁边写着是哪一档。
-  - **几台 Mac 用同一份配置**：Team 给每个账号定一份浏览器配置（是什么样的电脑），加密发到拿到这个账号的每台 Mac，第一次打开就用它。已经在用自己那一份的不会悄悄换掉：App 账号页会写着和 Team 的不一样，点一下再换，以后能换回来（`cca browser config 工作` 看，`cca browser config team 工作` 换）。
+- **每个账号自己的浏览器**（只在 Mac 上）：网页版、登录在 Google Chrome 里打开，每个账号一份自己的资料，登录状态、书签、历史各是各的，几个账号都行。
+  - **独立浏览器**：想让网站看到的始终是同一台电脑（换一台 Mac 也一样），给账号换成独立浏览器 CCA-Chromium：App 账号页「浏览器」一节的「更多」里点「换成独立浏览器…」，或者运行 `cca browser setup 工作`。第一次要下载（约 150 MB，几个账号共用），登录状态会带过去；免费版不用注册，给 3 个账号用。
+  - **套餐**：各档功能一样，只看给几个账号用独立浏览器，设备不限。Free 3 个，Pro 20 个，Max 60 个，Ultra 200 个；付费的云端多留几份备份。付费版用激活码：续费的天数接着往后加，升档马上生效，原来剩的天数留着；到期以后启用过的账号照常打得开，再启用新的、存云端按免费版算。`cca team plans` 看对照，`cca team activate --code` 输激活码，App 的「共享与同步」里每个 Team 前面的牌子就是它那一档。
+  - **几台 Mac 用同一份配置**：Team 给每个用独立浏览器的账号定一份配置（是什么样的电脑），加密发到拿到这个账号的每台 Mac，第一次打开就用它。已经在用自己那一份的不会悄悄换掉：App 账号页会写着和 Team 的不一样，点一下再换，以后能换回来（`cca browser config 工作` 看，`cca browser config team 工作` 换）。
   - **备份和转移**：`cca browser backup 工作` 在这台 Mac 上备份一份（缓存不算，每个账号留最新的 5 份），`cca browser restore 工作` 换回最新的那一份（也可以写备份的编号，`cca browser 工作` 列出有哪几份；现在的先自动备份）；换一台 Mac 时，`cca browser export 工作 文件` 把登录状态、Local Storage 和书签导出成一个用口令加密的文件，到那台 Mac 上运行 `cca browser import 文件` 导入（ChatGPT、Gemini 账号是 `cca codex browser …`、`cca agy browser …`）。都要先退出这个账号的浏览器。App 账号页「浏览器」一节的「更多」里都能做，允许远程管理的手机上能备份、恢复、换配置。Google 的登录绑着设备，导入以后 Gemini 这类可能要再登录一次。
 - **出门在外**：连不上路由器时，cca 自动改走自带的代理（mihomo 内核），每个账号照样走自己的节点，不改系统代理和 DNS。可以出门前先运行 `cca local setup` 配好，第一次在外面启动时 cca 也会问。在家里打开的 Claude Code、网页版和 App 走的是路由器，出门后要关掉，用 cca 重新打开。
 - **用自己的代理**：买了静态 IP 这类代理，运行 `cca node use 工作` 粘贴链接，这个账号就改走它（Team 固定了节点的账号除外）。用着路由器的话，要重启一次 OpenClash / ShellCrash 才用得上（约 20 秒），cca 会先问你。

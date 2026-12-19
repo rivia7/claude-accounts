@@ -174,7 +174,7 @@ func busyJSON(_ b: AccountFingerprintBusy?) -> Any {
 /// 账号浏览器的资料：解开、清理以后的样子（不给是 null；备份是 [编号, 时间, 大小, 为什么]，最新的在前）
 func browserJSON(_ b: AccountBrowser?) -> Any {
     b.map { b -> [String: Any] in
-        ["id": b.id ?? NSNull(), "need": b.need ?? NSNull(), "hw": b.hardware ?? NSNull(), "cfg": b.config ?? NSNull(), "rev": b.revision ?? NSNull(),
+        ["id": b.id ?? NSNull(), "need": b.need ?? NSNull(), "chrome": b.chrome, "hw": b.hardware ?? NSNull(), "cfg": b.config ?? NSNull(), "rev": b.revision ?? NSNull(),
          "hwt": b.teamHardware ?? NSNull(), "own": b.ownKept, "made": b.createdEpoch ?? NSNull(), "dev": b.device ?? NSNull(),
          "from": b.from.map { ["dev": $0.device ?? NSNull(), "made": $0.madeEpoch ?? NSNull(), "at": $0.atEpoch ?? NSNull()] as [String: Any] } ?? NSNull(),
          "used": b.used, "keep": b.keep, "backups": b.backups.map { [$0.id, $0.atEpoch, $0.size, $0.auto ?? NSNull()] as [Any] }]

@@ -41,7 +41,7 @@
 ## 启动前后的检查
 - 隔离防护：`py launch-check` 在 CLI 启动准备前后检查参数及当前项目祖先配置；配置诊断只输出路径/键名，禁止打印值。Chrome 缺失和旧 Codex 不支持独立登录时停止，不能降级默认浏览器。`cca web` 也须预检。泄露检测是宿主探针，失败/空结果不可当作“无泄露”；不宣称实测过浏览器。专项测试在 `tests/isolation_*.rs`（suite 的模块），完整回归也执行。
 - 凭证和网络防护：Claude 固定 `CLAUDE_SECURESTORAGE_CONFIG_DIR=CLAUDE_CONFIG_DIR`，保留旧钥匙串命名；清理继承的 `CLAUDE_CODE_*_FILE_DESCRIPTOR`，共享/项目配置同样禁止。路由器、本机内核切节点必须 GET 回读；失败不能以端口开放放行。探针/控制 curl 的首参数为 `-q`，走代理时 `--noproxy ''`，直连时 `--noproxy '*'`。
-- 客户端运行记录：`py runtime-record write|check` 绑定 PID/启动时间、实际程序路径/版本、账号目录/节点、代理（`CCA-Chromium` 另核验 `--cca-identity-file=<资料目录>/cca-identity.json`）；旧实例先预检，记录缺失或漂移要求退出重开，不杀已有工作。浏览器新开先空白页核验再主动交付 URL（一次性 `.oscrypt-*.key` 冷启动后即删），关闭时 `py browser-profile prepare` 合并 Preferences、清除 WebRTC URL 例外并写出 `0600` 的 `cca-identity.json`；运行中只读检查。资料有固定的编号和按账号固定的 Apple Silicon 硬件指纹身份、能备份和纯离线跨 Mac 迁移（`browser.json`；browser.md）。企业策略/扩展优先级仍是边界。
+- 客户端运行记录：`py runtime-record write|check` 绑定 PID/启动时间、实际程序路径/版本、账号目录/节点、代理（`CCA-Chromium` 另核验 `--cca-identity-file=<资料目录>/cca-identity.json`）；旧实例先预检，记录缺失或漂移要求退出重开，不杀已有工作。浏览器新开先空白页核验再主动交付 URL（一次性 `.oscrypt-*.key` 冷启动后即删），关闭时 `py browser-profile prepare` 合并 Preferences、清除 WebRTC URL 例外并写出 `0600` 的 `cca-identity.json`；运行中只读检查。资料有固定的编号、能备份和跨 Mac 迁移，启用了独立浏览器的另有按账号固定的 Apple Silicon 硬件指纹身份（`browser.json`；用哪个浏览器见 browser.md）。企业策略/扩展优先级仍是边界。
 - `cca _browser` 没打开时在终端里说一声（3.9.12 起）：Claude Code 经 `BROWSER` 回调它（登录页、会话里点开的链接；Codex、agy 登录时 cca 自己调），
   Claude Code（2.1.336）起它时 stdin、stdout、stderr 都接到 /dev/null（`leftRunning`；没有另开会话，控制终端还在），它说什么用户都看不到。
   stderr 不是终端、又打得开 `/dev/tty` 时，`cmd_browser` 先把要说的记进临时文件，退出码不是 0 时连同一句「✗ 没能在 <别名> 专属的浏览器里打开网页：」

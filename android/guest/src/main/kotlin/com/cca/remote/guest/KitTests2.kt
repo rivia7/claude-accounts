@@ -634,8 +634,9 @@ internal fun browserChecks(macc: String) {
         row(cfg)?.browser == AccountBrowser(
             need = "slot", hardware = "MacBook Air 13\" · Apple M3", config = "differs", revision = 2, teamHardware = "MacBook Pro 14\" · Apple M4 Pro",
             ownKept = true,
-        ) && row(mapOf("rev" to 0L, "own" to "yes", "need" to 3L, "hw" to ""))?.browser == AccountBrowser(),
-        "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样（清理过；样子不对的当没有）",
+        ) && row(mapOf("rev" to 0L, "own" to "yes", "need" to 3L, "hw" to "", "chrome" to 1L))?.browser == AccountBrowser() &&
+            row(mapOf("chrome" to true, "hw" to "Google Chrome"))?.browser == AccountBrowser(chrome = true, hardware = "Google Chrome"),
+        "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）",
     )
 }
 

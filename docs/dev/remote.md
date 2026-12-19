@@ -861,11 +861,12 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - `tz`（3.9.3 起；只给能远程管理的手机，只在这个账号能开关时区跟出口时带：PROTOCOL 2.2 的 `can.exit_tz`）：时区跟出口开没开（账号的 `exit_tz`），
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
   - `browser`（4.0.27 起，`browser_of`；只给能远程管理的手机，只在这个账号能备份浏览器的资料时带：PROTOCOL 2.2 的 `can.browser`，macOS 上的官方账号）：
-    账号浏览器的资料（PROTOCOL 2.2 账号的 `browser`，browser.md），`{id?, made?, dev?, from?, used?, keep, backups: […], cloud?, chip?, need?, hw?, cfg?, rev?, hwt?, own?}`：`id` 是资料的编号（16 个小写十六进制字符），`made`、`dev`
+    账号浏览器的资料（PROTOCOL 2.2 账号的 `browser`，browser.md），`{id?, made?, dev?, from?, used?, keep, backups: […], cloud?, chip?, need?, chrome?, hw?, cfg?, rev?, hwt?, own?}`：`id` 是资料的编号（16 个小写十六进制字符），`made`、`dev`
     是建的时间和在哪台设备上建的（最多 64 个字），`from`（`{dev?, made?, at?}`）是从哪台 Mac 导入的、那边导出的时间、导入的时间，`used`（只在是 true 时有）是资料目录里有东西
     （手机照它灰掉「备份」），`keep` 是每个账号留几份；`backups` 最新的在前（最多 `BROWSER_BACKUPS`，8 个），每份 `{id, at, size, auto?}`：`id` 是备份的编号（`20261216-101500`，
     同一秒里再来是 `-2`……），`at` 是时间、`size` 是字节数，`auto` 是自动备份的原因（`restore`、`import`、`pull`、`migrate`）；`cloud` 是上次存到 Team 云端的时间、`chip` 是固定的芯片。
-    新加的（4.1.0）：`need`（还差哪一步才打得开：`kernel`、`slot`，都好了不写；4.1.0-beta.4 的电脑还有 `service`；browser.md「安装引导」）、`hw`（网站看到的是什么样的电脑：「机型 · 芯片」，`cfg` 是 `first` 时就是 Team 定的那一份）、
+    新加的（4.1.0）：`need`（还差哪一步才打得开：`kernel`、`slot`，都好了不写；4.1.0-beta.4 的电脑还有 `service`；browser.md「安装引导」）、`chrome`（只在是 true 时有：没启用独立浏览器，用的是那台电脑上的 Google Chrome，`hw` 是「Google Chrome」，没有 `cfg` 那几项；browser.md「用哪个浏览器」）、
+    `hw`（网站看到的是什么样的电脑：「机型 · 芯片」，`cfg` 是 `first` 时就是 Team 定的那一份）、
     `cfg`（和 Team 定的对得怎样：`synced`、`first`、`pending`、`differs`，Team 没定不写；browser.md「配置的同步」）、`rev`（Team 定到第几版）、`hwt`（Team 定的是什么样的，`first` 时不写）、`own`（只在是 true 时有：
     电脑自己原来的还留着，能换回来）。手机的账号页照它画「浏览器」一节，发远程管理的 `browser_backup`、`browser_restore`、`browser_config`（launch.md「远程管理」）。没有邮箱、路径，不在少放的先后里（一个账号几百字节）
   - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定删除还是保留（PROTOCOL 2.2 账号的 `team_dropped`），`{id, del, name?}`：`id` 是

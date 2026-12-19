@@ -575,6 +575,8 @@ public struct AccountBrowser: Sendable, Equatable {
     /// 还差哪一步才打得开这个账号的浏览器（`need`，cca 4.1.0 起）：kernel（安装）、slot（给这个账号启用）；service（激活浏览器服务）只有 4.1.0 的几个测试版有；
     /// 都好了、旧版的宿主是 nil。在电脑上做（cca browser setup）
     public let need: String?
+    /// 没启用独立浏览器，用的是那台电脑上的 Google Chrome（`chrome`，cca 4.1.0 起）：没有固定的机型，`hw` 是它的名字
+    public let chrome: Bool
     /// 网站看到的是什么样的电脑（`hw`：机型 · 芯片，cca 4.1.0 起）；还没打开过、Team 定了的是 Team 定的那一份
     public let hardware: String?
     /// 和 Team 给这个账号定的配置对得怎样（`cfg`）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
@@ -600,12 +602,13 @@ public struct AccountBrowser: Sendable, Equatable {
     /// 最多认几份备份（status.rs 的 BROWSER_BACKUPS）
     static let backupsMax = 8
 
-    public init(id: String? = nil, chip: String? = nil, need: String? = nil, hardware: String? = nil, config: String? = nil, revision: Int? = nil,
+    public init(id: String? = nil, chip: String? = nil, need: String? = nil, chrome: Bool = false, hardware: String? = nil, config: String? = nil, revision: Int? = nil,
                 teamHardware: String? = nil, ownKept: Bool = false, createdEpoch: Double? = nil, cloudEpoch: Double? = nil, device: String? = nil,
                 from: Origin? = nil, used: Bool = false, keep: Int = 5, backups: [Backup] = []) {
         self.id = id
         self.chip = chip
         self.need = need
+        self.chrome = chrome
         self.hardware = hardware
         self.config = config
         self.revision = revision
@@ -641,7 +644,7 @@ public struct AccountBrowser: Sendable, Equatable {
             let auto = Texts0.nonEmpty(clean(b["auto"], 16))
             return Backup(id: id, atEpoch: at, size: Int64(max(roundedInt(b["size"]) ?? 0, 0)), auto: auto)
         }
-        self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), need: Texts0.nonEmpty(clean(j["need"], 16)),
+        self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), need: Texts0.nonEmpty(clean(j["need"], 16)), chrome: jsonBool(j["chrome"]) ?? false,
                   hardware: Texts0.nonEmpty(clean(j["hw"], 100)), config: Texts0.nonEmpty(clean(j["cfg"], 16)),
                   revision: roundedInt(j["rev"]).flatMap { $0 > 0 ? $0 : nil }, teamHardware: Texts0.nonEmpty(clean(j["hwt"], 100)),
                   ownKept: jsonBool(j["own"]) ?? false, createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),

@@ -1,12 +1,39 @@
-# 账号专属浏览器与资料（`cca [codex|agy] browser`、`CCA-Chromium`）
+# 账号的浏览器与资料（`cca [codex|agy] browser`、`CCA-Chromium`）
 
-每个官方账号的专属浏览器（网页版、登录、邮箱助手打开的链接；第一次怎么装上见「安装引导」）默认采用对齐 `cca-browser` 的 **`CCA-Chromium` 反检测内核**，按账号固定硬件指纹身份与独立资料目录，支持本机备份与恢复、跨 Mac 纯离线导出与导入，以及多版本零停机热升级与一键回滚。只在 macOS 上（Linux 没有账号专属的浏览器）；第三方 API 账号没有。
+每个官方账号有自己的一个浏览器（网页版、登录、邮箱助手打开的链接）：资料目录独立，登录状态、网站数据各自分开，走账号自己的出口。启用了独立浏览器的账号用 **`CCA-Chromium`**（对齐 `cca-browser` 的反检测内核，
+按账号固定一份硬件指纹，各台 Mac 一样），别的用这台 Mac 上的 Google Chrome。两种都有本机备份与恢复、跨 Mac 离线导出与导入；内核多版本零停机热升级、一键回滚。只在 macOS 上（Linux 没有账号自己的浏览器）；第三方 API 账号没有。
+
+## 用哪个浏览器（`setup.rs` 的 `browser_of`、`Env::opens`）
+维护者 2026-12-19 定的：卖的是独立浏览器的名额，没有名额的账号和 4.0.35 及以前一样用 Google Chrome，**个数不限**（4.1.0-beta.1–beta.5 里 Apple 芯片的 Mac 只认 CCA-Chromium，没有名额的打不开）。
+
+| 账号 | 用什么 | 没装时 |
+|---|---|---|
+| 启用了独立浏览器：占着它的 Team 的名额，这台 Mac 拿到了它的配置 | CCA-Chromium | 安装引导（Intel 的 Mac 没有这个内核，用 Google Chrome） |
+| 没启用：不在 Team 里、Team 没激活、没给它启用、移出了名额 | 这台 Mac 上的 Google Chrome | 说清楚（`no_chrome`），或者安装引导换成独立浏览器 |
+| 启用过，名单还没和网关对上、这台还没拿到它的配置 | 先不打开 | 说差哪一步（`roster`、`sync`）：先拿 Chrome 打开的话，网站看到的就是两台电脑 |
+
+- 绝不退回系统默认的浏览器：它用不了账号的资料和出口。
+- **换过去、换回来，登录状态都在**：资料目录是同一个，两种浏览器加密 Cookie 的钥匙不一样，所以换的时候搬一遍，搬以前自动备份一份（`auto: migrate`）。换成独立浏览器是 `migrate_legacy_chrome_cookies`（下面），
+  换回 Google Chrome（名额给了别的账号、退出了那个 Team）是 `leave_dedicated`：用 cca 的主密钥离线读出来，交给无界面的 Chrome 重新写一遍（`bake_cookies`，和往 Chrome 里导入是同一段）；写不进去的照样打开，说要重新登录一次。
+- 上次是哪个浏览器打开的记在资料目录的 `cca-kernel-state.json`（`kernel_id`）：导出照它决定怎么读 Cookie。
+- 指纹一直留在 `browser.json` 里：移出名额以后再启用，还是原来那台「电脑」。拿 Google Chrome 打开过的不算用过这份配置（`config::used`）。
+
+## 内核自己验授权（`browser/license.rs`）
+安装包谁拿到都能装，绕过 cca 也能拿它开任意份配置。所以 CCA-Chromium 打开以前自己验一份授权：**只开得了授权网关签过的配置**（维护者 2026-12-19 定的）。
+- 授权是网关对「哪个 Team、哪个账号、什么样的电脑」签的一小份：`{"v": 1, "tid", "pid", "cfg", "iat", "sig"}`，签的原文是 `cca-identity-license-v1\0<tid>\0<pid>\0<cfg>\0<iat>`，裸的 Ed25519。`cfg` 是配置原文的 SHA-256。
+- 配置原文（`fixed_text`）是一段 JSON 文字：最前面一段盐，后面是 `identity::fixed_part` 那些网站看得到、每次打开都一样的（种子、芯片、核数、屏幕、显卡……）。每次都可能变的（出口 IP、时区、语言、系统和 Chrome 的小版本、标题栏的字）不在里面。
+  盐从 Team 的随机数算：种子只有 31 位，没有它的话网关能从摘要猜回来；Team 的每台设备算出来一样，同一份配置只算一份。
+- 冷启动写的 `cca-identity.json` 里 `fixed` 是这段原文、`license` 是授权；平铺着的那些照旧写，给不验的旧内核读。验的内核只认原文里的，平铺的只认会变的那几样。
+- 第一次打开、换了配置以后向网关要一次（`POST /v1/browser/license`，要联网，不拿着锁等），存进 `browser.json` 的 `license`，以后打开不用联网。**里面没有到期日**：启用过的，套餐到期以后照常打得开。没要到的不打开，说清楚（`browser_license`；不在名单里、换得太多的是 `browser_quota`）。
+- 要第几版授权写在内核的 Info.plist 的 `CCALicense` 里；没有这一项的是以前的，不验。cca 写得出的是 `license::LEVEL`：内核要得更高时不打开，说先更新 cca；要安装包时也带上它，桶里的清单写着更高的（`"license": N`）回 426 `old_client`，以前的 cca 装不到自己打不开的内核。
+- 挡不住的：以前发出去的不验的内核，改程序文件的人。签过的配置拷到别的机器上也打得开：还是同一个账号的同一台「电脑」，多不出来。
+- 内核那一半在 cca-browser 仓库。原文、签名的写法**定了就不改**：`license.rs`、`tests/kit/spec.rs`、内核的测试用同一组数核对；改了的话每个账号都要重新要一次。
 
 ## 定下来的
-- **默认内核、Cloudflare R2 统一预签名分发与架构回退（`browser/kernel.rs`）**：去掉 GitHub Releases 内核分发方案，统一经已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 **Cloudflare R2 5 分钟有效 AWS4-HMAC-SHA256 预签名 HTTPS 直链**拉取 `.dmg`（及可选热更新 `fingerprint_catalog.json`），校验 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。Apple Silicon（`arm64`）未安装时走「安装引导」（打开网页版这些顺带走到的先问 `q=browser.kernel_install`），绝不退回系统默认浏览器或本机 Chrome；Intel（`x86_64`）Mac 未安装 `CCA-Chromium` 时回退 `/Applications/Google Chrome.app`。
+- **Cloudflare R2 统一预签名分发（`browser/kernel.rs`）**：去掉 GitHub Releases 内核分发方案，统一经已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 **Cloudflare R2 5 分钟有效 AWS4-HMAC-SHA256 预签名 HTTPS 直链**拉取 `.dmg`（及可选热更新 `fingerprint_catalog.json`），校验 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。启用了独立浏览器的账号在 Apple Silicon（`arm64`）的 Mac 上没装它时走「安装引导」（打开网页版这些顺带走到的先问 `q=browser.kernel_install`）；Intel（`x86_64`）的用 `/Applications/Google Chrome.app`。
 - **按账号固定的 Apple Silicon 硬件指纹身份与干净 Web API 隔离（`browser/identity.rs`）**：每个账号在 `browser.json` 里一次定下 `fingerprint`（`fp_v: 2`、`seed` + M1~M6 硬件档位 `chip` / `webgl_renderer` / CPU 核数 / 内存 / Retina 屏幕尺寸，默认启用 `anti_tamper_mode: true` 并关闭破坏标准 Web API 确定性行为的 `canvas_noise` / `audio_noise` / `client_rects_noise` / `fonts_noise`；旧 `v1` 默认噪声记录自动就地升级并保留 `seed` 与 `chip`，备份恢复和跨 Mac `.ccab` 导出导入都跟着这份资料走）。每次冷启动在资料目录写出 `0600` 的 `cca-identity.json`（`--cca-identity-file=<profile>/cca-identity.json`），自动对齐该账号出口节点的公网 IP（`webrtc_public_ip`）、确定性经纬度偏移以及原生标题栏账号标识 `window_label`；仅在开启「时区跟出口」且拿到有效出口时区时才一并对齐时区（`TZ`）与出口国家语言（`--lang` / `--accept-lang` 及 `cca-identity.json` 的 `languages`），关闭「时区跟出口」时不强制改写浏览器语言。内核跨版本升级时自动清理编译好的着色器/V8 字节码缓存，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
 - **钥匙串托管主密钥与纯离线 SQLite Cookie 重加密（`browser/cookies.rs`）**：钥匙串存一把 256-bit 浏览器安全主密钥（服务名 `cca-browser-safe-storage`，账户名 `master-key-v1`，`security -i` stdin 写入），派生 `OSCrypt` 口令并在冷启动前于 `<账号目录>/chrome/.oscrypt-<随机>.key`（`0600`、`CCA_DIR_PRIVATE` 保护，备份时自动跳过）写一次性密钥文件，经 `open --env CCA_OS_CRYPT_PASSWORD_FILE=...` 注入并在冷启动后立即删除（彻底消除 Ad-hoc 签名内核每周热升级的钥匙串授权弹窗）。`CCA-Chromium` 下跨 Mac 导出、导入全部通过延迟 `dlopen("/usr/lib/libsqlite3.dylib")` **纯离线解密与重加密 SQLite `Default/Cookies`（`v11` `pepper` / `v10` `saltysalt` + `SHA256(host_key)` 前缀）**，零 CDP 进程。
-- **旧版 Google Chrome 资料首次切换无损迁移（`migrate_legacy_chrome_cookies`）**：旧资料首次在 `CCA-Chromium` 下启动时，先原地把明文 / `"peanuts"` Cookie 升为当前主密钥 `v11`；若检测到由外部 Google Chrome 钥匙串加密的 Cookie 且本机装有 `Google Chrome.app`，自动先留一份 `auto: "migrate"` 备份，再经临时无界面 Chrome 管道读出明文并离线重加密写回 `Default/Cookies`。
+- **Google Chrome 资料首次切换无损迁移（`migrate_legacy_chrome_cookies`）**：Google Chrome 用过的资料首次在 `CCA-Chromium` 下启动时，先原地把明文 / `"peanuts"` Cookie 升为当前主密钥 `v11`；若检测到由外部 Google Chrome 钥匙串加密的 Cookie 且本机装有 `Google Chrome.app`，自动先留一份 `auto: "migrate"` 备份，再经临时无界面 Chrome 管道读出明文并离线重加密写回 `Default/Cookies`。
 - 本机的备份不另套口令：是资料目录的一份克隆（APFS 上 `std::fs::copy` 是克隆）；恢复要同意（`browser_restore`，默认同意：现在的先自动备份），导出、导入要口令（手机上只做备份和恢复，不做导出导入）。
 
 ## 资料和记录
@@ -31,8 +58,8 @@
 - 文件：`CCAB`、版本 1、4 个字节的大端头长度、JSON 的头（`pbkdf2-sha256`，600000 次，盐、nonce），后面是 AES-256-GCM（头当附加数据）封的 zlib 压过的 JSON：
   工具、邮箱、别名、导出的时间和设备、资料的记录（含固定的 `fingerprint`）、Cookie（含 CHIPS `partitionKey`）、站点存储文件（书签 `Default/Bookmarks`、`Default/Local Storage/leveldb/*`、`Default/Session Storage/*`、`Default/IndexedDB/<站点>/*`，跳过 `LOCK` 与 `LOG`，一共最多 `FILES_MAX`）。
   `pack.rs`；文件最大 `FILE_MAX`，只给自己读写（600）。口令至少 `PASS_MIN`（8）个字符，只经 stdin 交给辅助程序；App 里经提问会话的密文框（`browser.export`、`browser.pass`，PROTOCOL 4.6）。
-- 默认 `CCA-Chromium` 走**纯离线 SQLite `v11`/`v10` 加解密**（`browser/cookies.rs`）：导出时用这台 Mac 钥匙串的 `cca-browser-safe-storage` 主密钥离线解出明文 Cookie；导入时在临时目录用目标 Mac 的主密钥离线重加密写进 SQLite `Default/Cookies`（`v11`）并离线读回核对（`SameSite=None` 且非 `Secure` 等不合规 Cookie 记入未收下条数、不中断整批；零 CDP 冷启动下会话 Cookie 持久化 30 天保活），随后连同书签、Local Storage、IndexedDB、Session Storage 与固定 `fingerprint` 原子换上（现有资料先留 `auto: import` 备份）。
-- Intel（`x86_64`）Mac 未装 `CCA-Chromium` 回退 `Google Chrome.app`（或导出尚未迁移的外部 Chrome Cookie）时，仍走 `cdp.rs` 的无界面 `--headless=new --remote-debugging-pipe` 临时目录管道（不开调试端口，代理黑洞 `http://127.0.0.1:9`，`cloexec_inherited` 不传启动锁 fd 9）。
+- 用 `CCA-Chromium` 的账号走**纯离线 SQLite `v11`/`v10` 加解密**（`browser/cookies.rs`）：导出时用这台 Mac 钥匙串的 `cca-browser-safe-storage` 主密钥离线解出明文 Cookie；导入时在临时目录用目标 Mac 的主密钥离线重加密写进 SQLite `Default/Cookies`（`v11`）并离线读回核对（`SameSite=None` 且非 `Secure` 等不合规 Cookie 记入未收下条数、不中断整批；零 CDP 冷启动下会话 Cookie 持久化 30 天保活），随后连同书签、Local Storage、IndexedDB、Session Storage 与固定 `fingerprint` 原子换上（现有资料先留 `auto: import` 备份）。
+- 用 Google Chrome 打开的账号（没启用独立浏览器的、Intel 的 Mac，或者导出还没搬过来的外部 Chrome Cookie）走 `cdp.rs` 的无界面 `--headless=new --remote-debugging-pipe` 临时目录管道（不开调试端口，代理黑洞 `http://127.0.0.1:9`，`cloexec_inherited` 不传启动锁 fd 9）。
 - 核对的是哪个账号：文件里的工具不是这一种（`browser_mismatch`）、邮箱不是这个账号的（`browser_mismatch`）、没写账号时照邮箱找这台的账号（没有是 `browser_no_account`）。读不出 Cookie（钥匙串打不开或密钥不匹配）报 `browser_empty`，不导出一份空的。
 
 ## 套餐（`cli/src/cmd/team/plans.rs`）
@@ -64,7 +91,8 @@
 - 在哪看：`cca team plans`（对照表，标着这台设备的 Team 是哪一档；`--json` 和 `_gui state` 的 `config.browser_plans` 是同一份）、`cca team activate [Team]`（激活过的说是哪一档、几个名额、用到哪天、之后接着用什么）、
   `cca team browser-profile Team`、`cca browser setup`、`cca browser kernel`；Mac App「共享与同步」里 Team 的卡片（「⋯」里有「浏览器服务各档对照」）；手机「共享与同步」页（账号的状态里 `team.plan`）。
 - 激活：`cca team activate [Team]`，没激活过的当场开成免费版，什么都不问；到期了的先和网关对一遍，还是到期就问激活码；`--code` 直接输激活码（升级、续期）。只有管理员的设备能激活；这台一个 Team 都没有时先建一个只在本机的「个人组」。
-  激活时默认启用哪些账号（`default_profiles_for_team`）：启用过的照旧 → 安装引导点名的（`--want`）→ 第一次激活，或者原来满着、这次换到更大的一档时，把剩下的空位补满（这台 Mac 上已经在用浏览器的先，然后照工具、邮箱的先后）；自己移出过账号的不再自动加。
+  激活时默认启用哪些账号（`default_profiles_for_team`）：启用过的照旧；安装引导点了名的（`--want`）只加点名的和这台 Mac 上已经在用独立浏览器的，**别的不顺带换**（换了就是换一个浏览器，要本人开口）；
+  没点名的（`cca team activate`、App 里激活），第一次激活、或者原来满着这次换到更大的一档时，把剩下的空位补满（这台 Mac 上已经在用独立浏览器的先，然后照工具、邮箱的先后）；自己移出过账号的不再自动加。
 - **天数**（`ledger::standing`，客户端照网关回的 `kind`、`later` 说一句：`redeemed_line`）：同一档的激活码接着往后加；更大的马上换上，原来剩的天数留着，大的用完接着用；更小的排在后面。同一个码在同一个 Team 再输一次什么都不变（凭证丢了、换了管理员的电脑时用）。
 - **到期以后**：启用过的账号照常打得开（先启用的前 3 个归免费版，别的到续上为止打得开、存不上云端，取回不受影响），再启用新的、存云端按免费版算；续上马上恢复，不用重新启用。安装引导和 `cca team activate` 会直接问激活码。
 - **自己核对**（`refresh_plan`，`cca _team-sync` 在后台顺带做）：付费的每 7 天（到期了的每天，刚到期的马上）问一次网关现在是哪一档，上次问过的时间记在 `teams/<编号>/plan.checked`。别的电脑上续过的、后面还排着别的档位的自动换上；
@@ -98,24 +126,26 @@
 - 管理员改：`cca team browser-config Team [list | set 账号 | new 账号 [机型]]`：`set` 换成这台 Mac 正在用的，`new` 重新生成一份（不写机型时问 `team.browser_model`）；和原来一样的不涨版本。App 在 Team 卡片的「浏览器服务」里。
 
 ## 安装引导（`browser/setup.rs`）
-两步，还差哪一步、下一步做什么、那句话都由 `setup::of` 算：终端里的 `cca browser setup`、打开浏览器以前的检查、App 的账号页、手机上看到的是同一份（账号的 `browser.setup`），界面不重算。
+换成独立浏览器的两步。还差哪一步、下一步做什么、那句话都由 `setup::of` 算：终端里的 `cca browser setup`、打开浏览器以前的检查、App 的账号页、手机上看到的是同一份，界面不重算。
+现在打不开的账号，它在 `browser.setup` 里；用着 Google Chrome 的打得开，`browser.setup` 是都好了，换过去还差什么在 `browser.offer` 里（App 账号页「更多」的「换成独立浏览器…」），不催。
 
 1. `kernel` 下载、装上 CCA-Chromium：约 150 MB，一台 Mac 装一次，几个账号共用。从激活了的 Team 的通道下载，免费版就行；这台 Mac 上还没有激活过的 Team 时（`ENROLL`）先开一个免费版——用这台能管的 Team，
    没有就建一个只在本机的「个人组」（bash 的 `team_personal`）——不用邮箱、不用注册，什么都不问，顺带给这个账号启用。只是别人的 Team 的成员也能这样下载，不用等管理员激活。
-2. `slot` 给这个账号启用：占它的 Team 一个名额。账号不在任何 Team 里、它的 Team 没激活过的不用这一步。
+2. `slot` 给这个账号启用：占它的 Team 一个名额。它的 Team 还没激活过、它不在任何 Team 里的（`enroll`）先开免费版再启用（bash 的 `browser_enroll`），也不问什么：不在 Team 里的放进只在这台 Mac 上的那个 Team（`put`），
+   没有就建「个人组」。接着服务器的 Team 不替人放：会分给别的设备。
 
 - 以前还有第一步「激活浏览器服务」（选免费版还是激活码、填邮箱、收验证码）：维护者 2026-12-19 说太复杂，邮箱那一步也挡不住想多开的人，去掉了。4.1.0-beta.4 的 `service` 这一步、`activate` / `renew` 只剩 App 还认得。
-- 下一步是什么（`Action`）：`install`、`enable`（有空位）、`upgrade`（满了、到期了）、`roster`（和网关再对一遍名单）、`sync`（同步一次 Team）、`ask`（这台是成员：要请管理员做）。
-- 入口：自己运行 `cca [codex|agy] browser setup [账号]`（不逐步问）；打开网页版、登录、邮件里的链接要用浏览器时 `ensure_browser` 顺带走到（`auto`：下载、占名额以前各问一句 `browser.kernel_install`、`browser.setup_slot`）。
+- 下一步是什么（`Action`）：`install`、`enable`（有空位）、`enroll`（先开免费版，再启用）、`upgrade`（满了、到期了）、`roster`（和网关再对一遍名单）、`sync`（同步一次 Team）、`ask`（这台是成员：要请管理员做）。
+- 入口：自己运行 `cca [codex|agy] browser setup [账号]`（不逐步问）；打开网页版、登录、邮件里的链接要用浏览器、这个账号又没有能用的时 `ensure_browser` 顺带走到（`auto`：下载、占名额以前各问一句 `browser.kernel_install`、`browser.setup_slot`）。
   问不了的（App 直接运行的命令）说清楚差哪一步，发 `terminal` 事件 `browser_setup`，App 开提问会话接着做；App 里账号页的按钮、没准备好时的「网页版」也是它（`web` 弄好以后接着打开，不顺带登录：登录在终端里做）。
 - bash 的 `browser_setup` 每做完一步重算一遍接着走，做过了还停在原来那一步就说清楚停下，不转圈。先不装、取消的说以后怎么接着做。
 - 名额满了：付费的当场换下一个不用的（`browser.setup_full` 的 `swap`），或者输激活码升级；免费版当场换不了（网关把移出的名额留 72 小时），先移出一个、过后再来。移出、换下的账号在终端里照常能用，资料留着。
   套餐到期了的先和网关对一遍，还是到期就直接问激活码。
-- 手机上只说差哪一步、去电脑上做：安装、启用、输激活码不放到远程管理里（装的是这台电脑上的程序，激活码不经手机，都是在电脑前做一次的事）。
+- 手机上只说差哪一步、去电脑上做（用着 Google Chrome 的照实写，不提换）：安装、启用、输激活码不放到远程管理里（装的是这台电脑上的程序，激活码不经手机，都是在电脑前做一次的事）。
 
 ## 账号页的「浏览器」一节
-维护者 2026-12-19：以前那一节（编号、建的时候、每份备份一行、一大段说明、五六个按钮）太复杂，要简化。现在三个 App 一样：平时只有两行——网站看到的是什么样的电脑（下面一句说和 Team 定的一样不一样）、上次备份；
-操作都在标题右边的「更多」里（备份、恢复到哪一份、云端、换一台 Mac 的导出导入、换回自己原来的配置）；只在要用户做点什么时多一个按钮（安装引导的下一步、「改用 Team 的…」）。
+维护者 2026-12-19：以前那一节（编号、建的时候、每份备份一行、一大段说明、五六个按钮）太复杂，要简化。现在三个 App 一样：平时只有两行——网站看到的是什么样的电脑（下面一句说和 Team 定的一样不一样；用 Google Chrome 的就写「Google Chrome」）、上次备份；
+操作都在标题右边的「更多」里（Mac 上能换成独立浏览器的在最上面；备份、恢复到哪一份、云端、换一台 Mac 的导出导入、换回自己原来的配置）；只在要用户做点什么时多一个按钮（安装引导的下一步、「改用 Team 的…」）。
 说明放在真要做那一样时的确认框里（cca 问的那几句），编号、芯片这些细节在鼠标停住时的提示里。**以后加东西先放进「更多」，不加行、不加按钮。**
 
 ## 四端、三种工具与内核更新
@@ -126,16 +156,16 @@
 - 三种工具一样：Claude、Codex、agy 的账号目录各有自己的 `chrome`、`browser-backups`、`browser.json`；`cca restore` 备份跳过 `*/browser-backups` 和 `kernels`，卸载时一并清除钥匙串的 `cca-browser-safe-storage` 主密钥。
 
 ## 测试
-- `tests/browser_data.rs`（unit 一节）：默认装假的 `CCA Chromium.app`（`kit::chromefake::install_cca_chromium`），从黑盒另一头独立实现钥匙串主密钥与 SQLite `v11`（`pepper` + AES-128-CBC + `SHA256(host_key)`）读写交叉核验：备份和恢复、打开时拒绝、中途打断恢复、跨 Mac 纯离线导出导入（验证零 CDP 进程启动、CHIPS 分区 Cookie、IndexedDB + Session Storage + 书签 + Local Storage + 固定 `fingerprint` 迁移）、不合规 Cookie 计数、旧 `Google Chrome` 资料首次启动自动留 `migrate` 备份并迁入 SQLite `v11`、内核跨大版本升级清理编译缓存与 `follow_kernel` 对齐、Intel `x86_64` 回退无界面 Chrome 管道与写盘失败保护、`_gui state` 只读、Codex 与 agy 独立资料。
+- `tests/browser_data.rs`（unit 一节）：`the_browser_follows_the_slot` 走一遍用哪个浏览器（都没装、用 Google Chrome、启用以后换成 CCA-Chromium、名额拿走再换回来，Cookie 跟着搬、先备份，写不进去时说要重新登录）；别的默认装假的 `CCA Chromium.app`（`kit::chromefake::install_cca_chromium`），从黑盒另一头独立实现钥匙串主密钥与 SQLite `v11`（`pepper` + AES-128-CBC + `SHA256(host_key)`）读写交叉核验：备份和恢复、打开时拒绝、中途打断恢复、跨 Mac 纯离线导出导入（验证零 CDP 进程启动、CHIPS 分区 Cookie、IndexedDB + Session Storage + 书签 + Local Storage + 固定 `fingerprint` 迁移）、不合规 Cookie 计数、旧 `Google Chrome` 资料首次启动自动留 `migrate` 备份并迁入 SQLite `v11`、内核跨大版本升级清理编译缓存与 `follow_kernel` 对齐、用 Google Chrome 的账号走无界面 Chrome 管道与写盘失败保护、`_gui state` 只读、Codex 与 agy 独立资料。
 - `tests/isolation_runtime.rs`：核验 `CCA-Chromium` 运行记录必须带指向该账号资料目录 `cca-identity.json` 的 `--cca-identity-file`。
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
-  免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
+  免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人；内核自己验的授权（`the_kernel_opens_only_what_the_gateway_signed`、`a_licence_is_for_the_teams_own_devices_and_accounts`：假的内核用 `kit::chromefake::want_license` 写上要第几版，按 `kit::spec` 验 cca 写出来的那一份；没有网的时候、换了配置、到期以后、别人来要的）。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
   `ledger.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。
 - 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版一句都不问、名额满了输激活码、退款以后后台同步换回免费版），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
 
 ## 授权网关（`cca-core commercial-server`：`server/commercial.rs`、`server/commercial/ledger.rs`）
-线上一台，大家共用，不是各个 Team 自己的同步服务器。它管四样：一个 Team 现在是哪一档、启用了哪些账号（匿名的编号）、给安装包的下载地址、转存云端备份的密文。不知道谁是谁：没有邮箱、没有账号名、没有密钥。
+线上一台，大家共用，不是各个 Team 自己的同步服务器。它管五样：一个 Team 现在是哪一档、启用了哪些账号（匿名的编号）、给启用了的账号的浏览器配置签授权、给安装包的下载地址、转存云端备份的密文。不知道谁是谁：没有邮箱、没有账号名、没有密钥。
 
 - **账本**（`--data-dir` 的 `commercial-state.json`，600）：每个 Team 买过什么（激活码、哪一档、那时候给多少、什么时候、多少秒）和名册。「现在按哪一档算」不存，每次照时间推出来（`standing`：从第一次买的那一刻往后走，每一刻用手里最大的那一档，别的放着不动），
   续费、升档、到期、退款都不用改账本。**各个接口每次都回查**，递上来的凭证只用来认是哪个 Team、是不是这里签的（过期的也认），改了凭证、留着退款以前的凭证都没用。
@@ -148,15 +178,17 @@
 - **维护者直签**（`cca team activate [Team] --owner [--plan pro|max|ultra] [--owner-key 私钥]`，不写 `--plan` 是 pro）：`/v1/billing/owner-challenge` 给一个 60 秒有效、查一次就销毁的随机数，维护者在自己的电脑上签名（命名空间 `cca-commercial-owner-v1`，原文 `owner_grant_payload_without_ns`），
   `/v1/billing/owner-grant` 两层签名都对才签发，10 年。公钥由 `--owner-pubkey`（一行公钥或者文件）给，**没给就没有这个入口**：源码里不带默认的。客户端默认用 `~/.ssh/cca_owner_ed25519`，和发布签名的那一把（`~/.ssh/cca_release_ed25519`）分开：哪一把漏了都只换一把。
 - **名册**（`POST /v1/team/roster`）：启用了哪些账号，每个是 `pid = HMAC-SHA256(Team 的随机数, 工具 + 邮箱)` 的前 16 字节，网关认不出是哪个账号。个数照现在这一档（到期了照免费版的 3 个），只往外移的不看个数；免费版移出的名额过 `--swap-cooldown` 秒（默认 72 小时）才空出来。
+- **浏览器的授权**（`POST /v1/browser/license`，上面「内核自己验授权」）：Team 的设备（`MemberSeat` + 设备自己的签名）带着 `pid`、配置的摘要来要；账号在账本的名册里就签（套餐到期、换小以后也是），不在回 402 `profile_limit`。
+  签过的记在名册的 `configs`（只有摘要），随时再给；新的一个 Team 30 天里最多「名额 × 5」份（`CONFIGS_PER_SLOT`），多了回 402 `config_limit`：授权不过期，不数的话占一个名额就能要来无数份。请求里不带名册：大套餐的一个请求放不下。
 - **安装包**（`POST /v1/kernel/resolve`）：Team 的设备（`MemberSeat` + 设备自己的签名）来要时，读桶里的 `latest/release-manifest.json`（兼容 `kernels/release.json`，内存里放 60 秒：发新内核只要往桶里传文件），给一个 5 分钟有效的直链；客户端下载后核对 SHA-256 和 `codesign`。到期了的也给（装的是同一个，开不开得了看名额）。
 - **云端备份**（`/v1/vault/<tid>/<pid>/{put,get,versions}`）：端到端加密的 `CCAB`，密钥 `K_acct` 从 Team 的主密钥派生，只随 `doc.json` 发给拿到这个账号的设备（`browser_keys`），网关解不开。存的时候看名额、大小和份数（换小了也不删到比原来少，下一次存再慢慢减），**取回不看到没到期**：东西是用户自己的。
 - **对象存储**：Cloudflare R2，纯 Rust 的 `rustls` + SigV4，不用 SDK。安装包在 `--r2-bucket`，云端备份在 `--vault-bucket`：**两个桶要分开**，后一个不开公开访问（没写、写成同一个时启动会说一句）；安装包的桶开着公开地址的话，直链的期限和名额就都没有意义。
 - **两级凭证**：`PlanGrant`（`cca-commercial-grant-v1`）、`ProfileRoster`（`cca-commercial-roster-v1`）由网关的 `--signing-key` 签，`MemberSeat`（`cca-team-seat-v1`）由 Team 的根密钥或者管理员的签；签名的原文在各自的 `signing_bytes` / `payload_without_ns`，都能离线验。
-  冷启动写给内核的 `cca-identity.json` 里有 `license: {v, tid, pid, grant, roster}`（`identity_license_dict`）：内核那一半照这两段原文用 BoringSSL 的 `ED25519_verify` 验就行，不用联网；验不验、什么时候开始验由内核的仓库定。验到期时要记得：免费版不到期（只看 `plan`），付费的到期以后启用过的照常打得开。
+  浏览器的授权（`cca-identity-license-v1`）也是网关的 `--signing-key` 签的。内核里钉着它的公钥：**换了这把钥匙，新的公钥要先进内核、再换网关**。
 - **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。前面的反向代理没收下、请求还没到网关的（421）客户端自己再送，最多四次（`past_misdirected`）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
 
 部署（每次都要维护者同意，docs/dev/team.md 那台服务器是另一回事）：
-1. **先网关，再发客户端**。新的 cca 遇到没更新的网关开不了免费版（`/v1/team/activate` 是 404，会说「授权网关还没有更新」），激活码照常能用；以前的 cca 遇到新的网关开不了免费版（410，让它更新），别的照旧。
+1. **先网关，再发客户端，要验授权的内核最后发**（网关不认 `/v1/browser/license`，或者用户的 cca 写不出授权，新内核都打不开；清单里记得写 `"license": 1`）。新的 cca 遇到没更新的网关开不了免费版（`/v1/team/activate` 是 404，会说「授权网关还没有更新」），激活码照常能用；以前的 cca 遇到新的网关开不了免费版（410，让它更新），别的照旧。
 2. 换程序以前备份 `--data-dir`（账本）和 `--codes-file`。退回旧的程序时把 `commercial-state.json.v1` 换回来（换成新格式以后买的会丢）。
 3. 启动命令：去掉 `--otp-log`（还认，没用了）；加 `--owner-pubkey`（没有就是关掉直签）、`--vault-bucket`（先把原来那个桶里 `vault/` 下面的都拷过去再换，不然以前的备份看不到；线上 2026-12-19 换成了单独的桶，那时还没有人存过备份）。
 4. 起来以后看 `/v1/health`（换的那几秒是 5xx；没加第 5 条那个标签的，反向代理重新认到它以前是 404），再拿一个测试用的 Team 走一遍：开免费版、输一个测试的码、查、退款。

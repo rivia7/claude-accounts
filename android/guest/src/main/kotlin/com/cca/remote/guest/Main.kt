@@ -225,8 +225,8 @@ fun busyJSON(b: AccountFingerprintBusy?): Any? =
 fun browserJSON(b: AccountBrowser?): Any? =
     b?.let {
         mapOf(
-            "id" to it.id, "need" to it.need, "hw" to it.hardware, "cfg" to it.config, "rev" to it.revision, "hwt" to it.teamHardware, "own" to it.ownKept,
-            "made" to it.createdEpoch, "dev" to it.device,
+            "id" to it.id, "need" to it.need, "chrome" to it.chrome, "hw" to it.hardware, "cfg" to it.config, "rev" to it.revision,
+            "hwt" to it.teamHardware, "own" to it.ownKept, "made" to it.createdEpoch, "dev" to it.device,
             "from" to it.from?.let { o -> mapOf("dev" to o.device, "made" to o.madeEpoch, "at" to o.atEpoch) },
             "used" to it.used, "keep" to it.keep, "backups" to it.backups.map { k -> listOf(k.id, k.atEpoch, k.size, k.auto) },
         )

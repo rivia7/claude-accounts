@@ -2,12 +2,12 @@
 //! （`cca-core commercial-server`）、真的 Team 服务器，辅助程序当黑盒跑。资料本身（备份、导出、云端）、下载内核、网关防攻击的那些在
 //! browser_data.rs。
 
-use crate::browser_data::{all_files_bytes, fill, lines, refused, Mac, ALICE};
+use crate::browser_data::{all_files_bytes, fill, lines, raw_commercial_post, refused, Mac, ALICE, BOB};
 use kit::fleet::{now, Server, ServerOpts, ServerProc, STARTUP};
 use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Style, Value};
 use kit::sandbox::{ran, Ran, Sandbox};
-use kit::{case, fsx, list, obj};
+use kit::{case, chromefake, crypto, fsx, list, obj, spec};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,10 +29,11 @@ pub const MODULE: Module = Module {
         case!(a_full_ultra_team_reaches_one_device),
         case!(a_used_browser_is_never_switched_silently),
         case!(swapping_an_account_is_all_or_nothing),
+        case!(the_kernel_opens_only_what_the_gateway_signed),
+        case!(a_licence_is_for_the_teams_own_devices_and_accounts),
     ],
 };
 
-const BOB: &str = "bob@example.com";
 const CAROL: &str = "carol@example.com";
 const DAVE: &str = "dave@example.com";
 const DAY: i64 = 86400;
@@ -277,6 +278,13 @@ fn record(m: &Mac, email: &str) -> Value {
     fsx::read_json(m.acc("claude", email).join("browser.json"))
 }
 
+/// 4.1.0 的测试版里，没进 Team 的账号也用独立浏览器：这台早就拿它打开过这个账号
+fn opened_before(m: &Mac, email: &str, tag: &str) {
+    assert_eq!(prepare(m, email).code, 0);
+    fill(&m.live(email), tag);
+    fsx::write(m.live(email).join("cca-kernel-state.json"), r#"{"kernel_id": "cca-chromium"}"#);
+}
+
 /// 把这台的记录换成 4.1.0-beta.3 及以前的样子：没有策略的版本、带着默认噪声（打开浏览器时才就地升级）
 fn legacy(m: &Mac, email: &str) {
     let mut rec = record(m, email);
@@ -515,13 +523,17 @@ fn a_refund_takes_the_plan_back(t: &mut Ctx) {
     fsx::write(&asked, format!("{}\n", last - 7 * DAY));
     assert_eq!(refresh(&m, None), std::slice::from_ref(&tid), "到时候问了：换成免费版");
     assert_eq!(left(&m, &tid), ("free".to_string(), 0, Vec::new()));
-    // 排在免费版名额后面的那个打不开了，别的设备上也是；作废了的码再输也没用
+    // 排在免费版名额后面的那个换回本机的 Google Chrome，别的设备上也是；作废了的码再输也没用
     sync(&member, &tid);
-    for (x, how) in [(&m, "升级套餐"), (&member, "请它的管理员")] {
-        assert_eq!(prepare(x, ALICE).code, 0);
-        let why = refused(&prepare(x, DAVE), "browser_quota");
-        assert!(why.contains("最多 3 个") && why.contains(how), "{why}");
+    for (x, how) in [(&m, "升到 Pro"), (&member, "管理员")] {
+        assert!(prepare(x, ALICE).out.contains("B_KIND=cca-chromium"));
+        refused(&prepare(x, DAVE), "no_chrome");
+        let why = setup(x, &key(x, DAVE))["BS_WHY"].clone();
+        assert!(why.contains("满了") && why.contains(how), "{why}");
     }
+    let member = member.with_chrome();
+    let r = prepare(&member, DAVE);
+    assert!(r.code == 0 && r.out.is_empty(), "{r:?}");
     assert_eq!(setup(&member, &key(&member, DAVE))["BS_ACTION"], "ask");
     let why = refused(&gw.activate(&m, "redeem", &tid, &[], "PRO-1\n"), "denied");
     assert!(why.contains("退款"), "{why}");
@@ -621,9 +633,12 @@ fn setup_walks_through_the_steps(t: &mut Ctx) {
     let s = setup(&m, ALICE);
     assert_eq!(now(&s), ["kernel", "install", tid.as_str(), "1"]);
     assert_eq!((s["BS_ADMIN"].as_str(), s["BS_WHO"].as_str()), ("1", "claude:alice@example.com"));
-    // 开的时候点名的账号一定有份（不照字母的先后把它挤掉）；接着是下载
+    // 开的时候点了名的只启用它，别的账号接着用 Google Chrome，不悄悄换；接着是下载
     let got = gw.free(&m, &tid, Some("claude:dave@example.com"));
-    assert_eq!((got[3].as_str(), got[4].as_str(), got[7].as_str()), ("3", "3", "1"), "{got:?}");
+    assert_eq!((got[3].as_str(), got[4].as_str(), got[7].as_str()), ("1", "3", "1"), "{got:?}");
+    for who in ["claude:alice@example.com", "claude:bob@example.com"] {
+        lines(&helper(&m, &["team-browser-profile", &tid, "add", who], ""));
+    }
     let s = setup(&m, DAVE);
     assert_eq!(now(&s), ["kernel", "install", tid.as_str(), ""]);
     assert!(s["BS_WHY"].contains("示例组"), "{s:?}");
@@ -658,10 +673,9 @@ fn setup_walks_through_the_steps(t: &mut Ctx) {
 
 fn the_teams_config_follows_the_account(t: &mut Ctx) {
     let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
-    let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
+    let (admin, member) = (gw.mac(t, "admin").with_chrome(), gw.mac(t, "member"));
     // 管理员的这台早就在用 alice 的浏览器了，还是旧版策略的记录
-    assert_eq!(prepare(&admin, ALICE).code, 0);
-    fill(&admin.live(ALICE), "admin");
+    opened_before(&admin, ALICE, "admin");
     legacy(&admin, ALICE);
     let mine = record(&admin, ALICE)["fingerprint"].clone();
     let team = new_team(&admin, "示例组", &[ALICE, BOB]);
@@ -759,17 +773,19 @@ fn a_full_ultra_team_reaches_one_device(t: &mut Ctx) {
 
 fn a_used_browser_is_never_switched_silently(t: &mut Ctx) {
     let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
-    let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
-    // 成员加入以前就在用 alice 的浏览器
-    assert_eq!(prepare(&member, ALICE).code, 0);
-    fill(&member.live(ALICE), "member");
+    let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member").with_chrome());
+    // 成员加入以前就在用 alice 的独立浏览器；bob 只拿 Google Chrome 打开过
+    opened_before(&member, ALICE, "member");
+    assert_eq!(prepare(&member, BOB).code, 0);
+    fill(&member.live(BOB), "chrome");
     let own = record(&member, ALICE)["fingerprint"].clone();
-    let team = new_team(&admin, "示例组", &[ALICE]);
+    let team = new_team(&admin, "示例组", &[ALICE, BOB]);
     let tid = team.0.as_str();
     let _srv = serve(t, &admin, &team);
     gw.redeem(&admin, tid, "PRO-1");
-    join(&admin, &member, tid, &[ALICE]);
+    join(&admin, &member, tid, &[ALICE, BOB]);
 
+    assert_eq!(peek(&member, BOB)[0], "first", "网站没见过这台给它抽的那份配置：第一次用独立浏览器打开就用 Team 的");
     assert_eq!(peek(&member, ALICE)[0], "differs");
     let r = prepare(&member, ALICE);
     assert!(r.code == 0 && !r.err.contains("已换上"), "{r:?}");
@@ -789,7 +805,7 @@ fn a_used_browser_is_never_switched_silently(t: &mut Ctx) {
     prepare(&member, ALICE);
     assert_eq!(record(&member, ALICE)["fingerprint"]["seed"], own["seed"]);
     // 没有 Team 给它定过的
-    refused(&config(&member, BOB, "team"), "browser_config_none");
+    refused(&config(&member, CAROL, "team"), "browser_config_none");
 }
 
 fn swapping_an_account_is_all_or_nothing(t: &mut Ctx) {
@@ -815,9 +831,143 @@ fn swapping_an_account_is_all_or_nothing(t: &mut Ctx) {
     let got = lines(&swap(BOB, DAVE));
     assert_eq!((got[2].as_str(), got[3].as_str(), got[4].as_str()), (DAVE, "3", "3"), "{got:?}");
     assert_eq!(on(), [ALICE, DAVE, CAROL], "换进原来那一个的位置");
-    assert_eq!(prepare(&m, DAVE).code, 0);
-    let why = refused(&prepare(&m, BOB), "browser_quota");
-    assert!(why.contains("3/3") && why.contains("cca browser setup"), "{why}");
+    assert!(prepare(&m, DAVE).out.contains("B_KIND=cca-chromium"));
+    refused(&prepare(&m, BOB), "no_chrome"); // 换下来的用 Google Chrome，这台上没装
+    let why = setup(&m, &m.bob)["BS_WHY"].clone();
+    assert!(why.contains("3/3") && why.contains("满了"), "{why}");
     refused(&swap(BOB, ALICE), "no_slot");
     refused(&swap(ALICE, CAROL), "profile_limit");
+}
+
+/// 这台上这个账号的 `cca-identity.json`
+fn identity(m: &Mac, email: &str) -> Value {
+    fsx::read_json(m.live(email).join("cca-identity.json"))
+}
+
+/// 扔掉手里存着的授权（像换了电脑、从备份恢复的）
+fn drop_licence(m: &Mac, email: &str) {
+    let mut rec = record(m, email);
+    rec.as_obj_mut().expect("记录").remove("license");
+    fsx::write_mode(m.acc("claude", email).join("browser.json"), json::dumps(&rec, &Style::pretty()), 0o600);
+}
+
+/// 内核自己验授权（Info.plist 带 `CCALicense` 的）：第一次打开向网关要一份，以后不用联网；换了配置再要，要得到的份数有限
+fn the_kernel_opens_only_what_the_gateway_signed(t: &mut Ctx) {
+    let mut gw = Gateway::start(t, &obj! { "PRO-1" => days("pro", 30) }, &[]);
+    let m = gw.mac(t, "licence");
+    let (tid, _) = new_team(&m, "示例组", &[ALICE, BOB, CAROL]);
+    gw.free(&m, &tid, None);
+    // 以前的内核不验：不带授权，也不用联网
+    assert_eq!(prepare(&m, ALICE).code, 0);
+    assert!(identity(&m, ALICE).get("license").is_none() && identity(&m, ALICE).get("fixed").is_none());
+
+    let app = m.sb.home.join("Apps/CCA Chromium.app");
+    chromefake::want_license(&app, 1);
+    gw.srv.stop();
+    let why = refused(&prepare(&m, ALICE), "browser_license");
+    assert!(why.contains("浏览器授权") && why.contains("连不上授权网关"), "{why}");
+    gw.rewrite(|_| {});
+    assert_eq!(prepare(&m, ALICE).code, 0);
+    let doc = identity(&m, ALICE);
+    let fixed = spec::identity_open(&doc, &gw.pubkey).expect("内核打得开");
+    let salt = fsx::read_json(m.sb.cca.join("teams").join(&tid).join("admin.json"))["salt"].str().to_string();
+    let pid = spec::browser_pid(&salt, "claude", ALICE);
+    assert_eq!((doc["license"]["tid"].str(), doc["license"]["pid"].str()), (tid.as_str(), pid.as_str()));
+    assert_eq!(fixed["salt"].str(), spec::identity_salt(&salt, &pid), "掺着盐：网关猜不出是什么配置");
+    for (k, v) in fixed.obj().iter().filter(|(k, _)| *k != "salt") {
+        assert_eq!(doc[k], *v, "平铺着的和授权的是同一份：{k}");
+    }
+    assert_eq!(fixed["seed"], record(&m, ALICE)["fingerprint"]["seed"]);
+
+    // 网关停着也打得开；管理员重新定了一份配置，就要再要一份
+    gw.srv.stop();
+    let again = prepare(&m, ALICE);
+    assert!(again.code == 0 && spec::identity_open(&identity(&m, ALICE), &gw.pubkey).is_ok(), "{again:?}");
+    lines(&helper(&m, &["team-browser-config", &tid, "new", "claude:alice@example.com"], ""));
+    refused(&prepare(&m, ALICE), "browser_license");
+    gw.rewrite(|_| {});
+    assert_eq!(prepare(&m, ALICE).code, 0);
+    let new = spec::identity_open(&identity(&m, ALICE), &gw.pubkey).expect("换了配置也打得开");
+    assert!(new["seed"] != fixed["seed"] && identity(&m, ALICE)["license"]["cfg"] != doc["license"]["cfg"]);
+
+    // 网关只记得摘要：看不出配置、邮箱。30 天里给得出的份数有限，给过的随时再给
+    let led = fsx::read_text(gw.dir.join("data/commercial-state.json"));
+    assert!(!led.contains(&fixed["seed"].to_string()) && !led.contains("alice"), "{led}");
+    assert_eq!(json::parse(&led).expect("账本")["rosters"][tid.as_str()]["configs"].list().len(), 2);
+    gw.rewrite(|doc| {
+        let row = ["rosters", tid.as_str()].iter().fold(doc, |at, k| at.as_obj_mut().and_then(|o| o.get_mut(k)).expect("名册"));
+        let Some(Value::List(used)) = row.as_obj_mut().and_then(|o| o.get_mut("configs")) else { panic!("没记给过的配置") };
+        while used.len() < 15 {
+            used.push(list![pid.as_str(), crypto::token_hex(16), now() as i64]);
+        }
+    });
+    let why = refused(&prepare(&m, BOB), "browser_quota");
+    assert!(why.contains("30 天") && why.contains("升级套餐"), "{why}");
+    drop_licence(&m, ALICE);
+    assert_eq!(prepare(&m, ALICE).code, 0, "给过的随时再给");
+
+    // 升级了就有；到期以后，启用着的照样拿得到
+    gw.redeem(&m, &tid, "PRO-1");
+    assert_eq!(prepare(&m, BOB).code, 0);
+    gw.travel_both(&m, &tid, 31 * DAY);
+    assert_eq!(brief(&m, &tid)["expired"], Value::Bool(true));
+    drop_licence(&m, BOB);
+    assert_eq!(prepare(&m, BOB).code, 0);
+    assert!(spec::identity_open(&identity(&m, BOB), &gw.pubkey).is_ok());
+
+    // 内核比这一版 cca 新：先更新 cca，不写一份它打不开的
+    chromefake::want_license(&app, 2);
+    let why = refused(&prepare(&m, ALICE), "browser_license");
+    assert!(why.contains("cca update"), "{why}");
+}
+
+/// 授权只给 Team 自己的设备、启用着的账号：成员的设备也要得到；别人的签名、没启用的账号要不到
+fn a_licence_is_for_the_teams_own_devices_and_accounts(t: &mut Ctx) {
+    let mut gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
+    let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
+    let team = new_team(&admin, "示例组", &[ALICE, BOB]);
+    let tid = team.0.as_str();
+    let _srv = serve(t, &admin, &team);
+    gw.redeem(&admin, tid, "PRO-1");
+    join(&admin, &member, tid, &[ALICE]);
+    for m in [&admin, &member] {
+        chromefake::want_license(&m.sb.home.join("Apps/CCA Chromium.app"), 1);
+        assert_eq!(prepare(m, ALICE).code, 0);
+    }
+    let (a, b) = (identity(&admin, ALICE), identity(&member, ALICE));
+    assert!(spec::identity_open(&a, &gw.pubkey).is_ok() && spec::identity_open(&b, &gw.pubkey).is_ok());
+    assert_eq!(a["license"]["cfg"], b["license"]["cfg"], "两台用的是同一份配置：网关那边只算一份");
+    let configs = || fsx::read_json(gw.dir.join("data/commercial-state.json"))["rosters"][tid]["configs"].list().len();
+    assert_eq!(configs(), 1);
+
+    // 拿着成员的凭证，换一把私钥签；编号、摘要乱写；问一个没启用的账号
+    let dir = member.sb.cca.join("teams").join(tid);
+    let service = fsx::read_json(dir.join("doc.json"))["doc"]["browser_service"].clone();
+    let body = |pid: &str, cfg: &str| {
+        obj! { "tid" => tid, "pid" => pid, "cfg" => cfg, "grant" => service["grant"].clone(), "seat" => service["seat"].clone() }
+    };
+    let (pid, cfg) = (a["license"]["pid"].str(), crypto::token_hex(32));
+    let ask = |key: &Path, pid: &str, cfg: &str| {
+        let (code, j) = raw_commercial_post(gw.port, &gw.pin, "/v1/browser/license", key, body(pid, cfg));
+        (code, j.get("error").and_then(Value::as_str).unwrap_or("").to_string())
+    };
+    let thief = gw.dir.join("thief");
+    kit::pki::keygen_as(&thief, "thief");
+    let mine = dir.join("id_ed25519");
+    assert_eq!(ask(&mine, pid, a["license"]["cfg"].str()), (200, String::new()), "成员的设备签的认");
+    assert_eq!(ask(&thief, pid, &cfg), (403, "denied".to_string()));
+    assert_eq!(ask(&mine, &crypto::token_hex(16), &cfg), (402, "profile_limit".to_string()));
+    for (pid, cfg) in [("nobody", cfg.as_str()), (pid, "short")] {
+        assert_eq!(ask(&mine, pid, cfg), (400, "bad_id".to_string()));
+    }
+    assert_eq!(configs(), 1, "没给的不算数");
+
+    // 网关的名单里没有它了（名单没对上）：说清楚请谁、怎么对
+    gw.rewrite(|doc| {
+        let row = ["rosters", tid].iter().fold(doc, |at, k| at.as_obj_mut().and_then(|o| o.get_mut(k)).expect("名册"));
+        row.as_obj_mut().expect("名册").insert("pids", Vec::<Value>::new());
+    });
+    drop_licence(&member, ALICE);
+    let why = refused(&prepare(&member, ALICE), "browser_quota");
+    assert!(why.contains("管理员") && why.contains("browser-profile sync"), "{why}");
 }

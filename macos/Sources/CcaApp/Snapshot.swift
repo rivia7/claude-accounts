@@ -83,14 +83,14 @@ enum Snapshot {
                     m.selection = .account(r)   // Team 给的账号：照 Team 的名单信任转发中转（没有开关）+ 这台 Mac 以前登记、不算数了的那一行
                 }
             },
-            // 账号页最下面的「浏览器」（看滚到底的那张）：都好了、和 Team 定的一致；还没给它启用（一个按钮接着做）；在用自己的配置、和 Team 定的不一样
+            // 账号页最下面的「浏览器」（看滚到底的那张）：启用了独立浏览器、和 Team 定的一致；没启用、用着 Google Chrome；在用自己的配置、和 Team 定的不一样
             Scene(name: "account-browser") { m in
                 m.tool = .claude
                 m.selection = first(.claude) { $0.browser?.config?.state == .synced }.map { .account($0) }
             },
-            Scene(name: "account-browser-setup") { m in
+            Scene(name: "account-browser-chrome") { m in
                 m.tool = .claude
-                m.selection = first(.claude) { $0.browser?.setup?.ready == false }.map { .account($0) }
+                m.selection = first(.claude) { $0.browser?.usesChrome == true }.map { .account($0) }
             },
             Scene(name: "account-browser-differs") { m in
                 m.tool = .claude

@@ -11,7 +11,8 @@
 //!   导入的、从云端拉下来的。
 
 use super::identity::{self, sample_apple_silicon_fingerprint, select_deterministic_os_version, valid_fingerprint};
-use super::{ensure_record, has_content, record_of, refuse, RECORD};
+use super::kernel::KernelKind;
+use super::{ensure_record, has_content, last_kernel, record_of, refuse, RECORD};
 use crate::cmd::team::commercial::{find_in, TeamBrowserView};
 use crate::core::base::Lock;
 use crate::core::model::{adir, parse_key};
@@ -363,10 +364,12 @@ pub fn state_of(rec: Option<&Dict>, used: bool, team: Option<&TeamConfig>) -> St
     }
 }
 
-/// 浏览器拿现在这份指纹打开过没有：有记录、记录里有指纹，资料目录里也有东西（以前用 Google Chrome 打开的没有指纹，不算）
+/// 网站见过现在这份指纹没有：有记录、记录里有指纹，资料目录里也有东西，上次也不是拿 Google Chrome 打开的（它用的是这台 Mac 自己的样子）
 pub fn used(acc: &str) -> bool {
+    let live = path::join(acc, "chrome");
     record_of(acc).and_then(|r| r.dict("fingerprint")).is_some_and(|fp| seed_of(&fp).is_some())
-        && has_content(&path::join(acc, "chrome"))
+        && has_content(&live)
+        && last_kernel(&live) != KernelKind::SystemChrome.id()
 }
 
 /// 把 Team 的那一份写进记录。keep：把这台自己原来的留着（能换回来）

@@ -121,7 +121,7 @@ fn fixture(t: &mut Ctx) -> Fx {
     };
     fx.node("US-A");
     fsx::write(fx.app.join("Contents/MacOS/Test"), "test binary");
-    info_plist(&fx.app, &[("CFBundleExecutable", "Test")]);
+    info_plist(&fx.app, &[("CFBundleIdentifier", "com.google.Chrome"), ("CFBundleExecutable", "Test")]);
     fx.args = fx.launch("browser");
     fx.account = Path::new(&fx.args[3]).parent().expect("资料目录有上一层").to_path_buf();
     assert_eq!(fx.account.parent(), Some(fx.root.join(".cca/accounts").as_path()));
@@ -177,6 +177,8 @@ impl Fx {
             .env("HOME", &self.root)
             .env("CCA_HOME", self.root.join(".cca"))
             .env("CCA_TOOL", "claude")
+            // 账号没有启用独立浏览器：用的是「本机的 Google Chrome」
+            .env("CCA_SYSTEM_CHROME_APP", self.root.join("Test Browser.app"))
             .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
             .timeout(Duration::from_secs(30));
         kit::bash::run(&mut cmd)
@@ -268,7 +270,7 @@ fn changed_proxy_node_route_or_binary_requires_restart(t: &mut Ctx) {
     }
     // App 更新了（Info.plist 照样读得出来，只是大小、修改时间变了）：和记下的版本对不上。这一步是改写时加的：
     // 下面那一步写进去的不是 plist，走的是「读不出版本」，原来没有哪一步走到「版本变了」
-    info_plist(&fx.app, &[("CFBundleExecutable", "Test"), ("CFBundleVersion", "2")]);
+    info_plist(&fx.app, &[("CFBundleIdentifier", "com.google.Chrome"), ("CFBundleExecutable", "Test"), ("CFBundleVersion", "2")]);
     fx.refused("check", None, CHANGED);
     fsx::write(fx.app.join("Contents/Info.plist"), "new app version and build");
     fx.refused("check", None, "无法核验客户端程序版本");
@@ -316,9 +318,7 @@ fn webrtc_url_exceptions_are_removed_before_launch_and_rejected_live(t: &mut Ctx
 fn symlink_profile_is_rejected_without_touching_target(t: &mut Ctx) {
     let fx = fixture(t);
     let profile = PathBuf::from(&fx.args[3]);
-    std::fs::remove_file(profile.join("Default/Preferences")).unwrap();
-    std::fs::remove_dir(profile.join("Default")).unwrap();
-    std::fs::remove_dir(&profile).unwrap();
+    std::fs::remove_dir_all(&profile).unwrap();
     let other = fx.root.join("other-account");
     std::fs::DirBuilder::new().mode(0o755).create(&other).unwrap();
     std::os::unix::fs::symlink(&other, &profile).unwrap();

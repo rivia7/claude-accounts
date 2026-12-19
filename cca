@@ -3224,7 +3224,7 @@ claude_login() {
 	local rc
 	[ -n "$ACC_EMAIL" ] && em=(--email "$ACC_EMAIL")
 	if ! login_remote; then
-		ensure_browser "登录要用账号专属的浏览器（CCA-Chromium）" || return 1
+		ensure_browser "登录要用账号专属的浏览器" || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开登录页${ACC_EMAIL:+（已预填 ${ACC_EMAIL}）}，登录完成后会自动继续"
 	fi
 	py login-plan-forget "$ACC_KEY" || :   # 上次查用量时记下的“Claude Code 登录时的套餐”作废：登录后它按现在的套餐重新记
@@ -3257,7 +3257,7 @@ agy_login() {
 	agy_guard
 	if login_remote; then mode=remote
 	else
-		ensure_browser "登录要用账号专属的浏览器（CCA-Chromium）" || return 1
+		ensure_browser "登录要用账号专属的浏览器" || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 Google 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录后把页面上的授权码粘贴到这里"
 	fi
 	# 走到这里是 cca 读不出现在登录的是谁。有 unified 的登录（辅助程序的 agy_token）时 agy acp --login 不登、读不了时也报错，先去掉它
@@ -3273,7 +3273,7 @@ agy_login() {
 codex_login() {   # 前台运行（Ctrl-C 能取消登录，不会留下占着 1455 端口的登录服务）；登录页由它回调 cca _browser 打开
 	local rc
 	if ! login_remote; then
-		ensure_browser "登录要用账号专属的浏览器（CCA-Chromium）" || return 1
+		ensure_browser "登录要用账号专属的浏览器" || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 ChatGPT 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录完成后会自动继续"
 	fi
 	child_env
@@ -3373,7 +3373,7 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	py login-check "$url" || exit 1
 	plan=$(py login-page-acct "$who" "$node" "$nid" "$alias") || exit 1
 	eval "$plan"
-	ensure_browser "登录页要在账号专属的浏览器（CCA-Chromium）里打开" "$LP_KEY" || exit 1
+	ensure_browser "登录页要在账号专属的浏览器里打开" "$LP_KEY" || exit 1
 	key=$LP_KEY
 	if [ -z "$key" ]; then   # 这台 Mac 上还没有这个账号：用服务器上的那个节点（这边的叫法）加上它
 		need_tty
@@ -3684,7 +3684,7 @@ mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] 
 		[ $rc -eq 0 ] && gui_result opened "已把 ${ACC_NAME} 的验证码复制到剪贴板"   # App：失败时 py 的原因在 stderr（App 读尾部）
 		return $rc
 	fi
-	ensure_browser "登录链接要在账号专属的浏览器（CCA-Chromium）里打开" || return 1
+	ensure_browser "登录链接要在账号专属的浏览器里打开" || return 1
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
@@ -4298,30 +4298,31 @@ cmd_dock_wait() {   # cca _dock-wait 进程号 App：后台小 App 里跑的，�
 	exec "$HELPER" sh-dock-wait "$1" "$DOCK_DIR" "$SELF" _dock-tidy "${2:-}"
 }
 
-chrome_app_path() {
+chrome_app_path() {   # chrome_app_path [账号的键]：这个账号用的浏览器在哪（启用了独立浏览器的是 CCA-Chromium，别的是本机的 Google Chrome）；不写账号是这台上有没有能用的
 	local out
 	on_linux && return 1
-	out=$(py browser-kernel path 2>/dev/null) || return 1
+	out=$(py browser-kernel path ${1:+"$1"} 2>/dev/null) || return 1
 	out="${out#*$'\t'}"
 	printf '%s' "${out%%$'\t'*}"
 }
 has_chrome() { chrome_app_path >/dev/null; }
-# ---- 账号专属浏览器的安装引导（docs/dev/browser.md「安装引导」）----
-# 两步：下载内核（这台 Mac 上还没有激活过的 Team 时先开一个免费版，不用问什么）→ 给账号启用。还差哪一步、下一步做什么由辅助程序算
-#（py browser-setup：App 的账号页、手机上看到的也是它），这里照着做，只问非问不可的
-browser_step() {   # browser_step 账号的键（空的是没挑账号）：算一遍，放进 BS_*（BS_READY 是 1 是都好了）；算不出来返回 1
-	BS_READY="" BS_STEP=""
+# ---- 换成独立浏览器的引导（docs/dev/browser.md「用哪个浏览器」「安装引导」）----
+# 账号平时用本机的 Google Chrome，启用了独立浏览器的用 CCA-Chromium。换成它有两步：下载内核（这台 Mac 上还没有激活过的 Team 时先开一个免费版，
+# 不用问什么）→ 给账号启用。还差哪一步、下一步做什么由辅助程序算（py browser-setup：App 的账号页、手机上看到的也是它），这里照着做，只问非问不可的
+browser_step() {   # browser_step 账号的键（空的是没挑账号）：算一遍，放进 BS_*（BS_OPENS 是现在拿哪个浏览器打开它，打不开是空的；BS_READY 是 1 是
+	# 独立浏览器都好了）；算不出来返回 1
+	BS_READY="" BS_STEP="" BS_OPENS=""
 	eval "$(py browser-setup "${1:--}" ${C_0:+--color})"
 	[ -n "$BS_STEP" ]
 }
-ensure_browser() {   # ensure_browser [要它做什么] [账号的键，默认现在这个]：账号专属的浏览器打得开了没有。没有时能问就当场接着装（browser_setup），
-	# 问不了时说清楚差哪一步（App 收到 terminal 事件，在 App 里接着装）。绝不退回系统默认浏览器
-	local what="${1:-要用账号专属的浏览器（CCA-Chromium）}" key="${2-${ACC_KEY:-}}" who code=no_chrome todo
+ensure_browser() {   # ensure_browser [要它做什么] [账号的键，默认现在这个]：这个账号的浏览器打得开了没有。没有时（没装 Google Chrome、启用了独立浏览器却没
+	# 装好）能问就当场接着装独立浏览器（browser_setup），问不了时说清楚差哪一步（App 收到 terminal 事件，在 App 里接着装）。绝不退回系统默认浏览器
+	local what="${1:-要用账号专属的浏览器}" key="${2-${ACC_KEY:-}}" who code=no_chrome todo
 	if on_linux; then fail_warn no_chrome "${what}，它只在 macOS 上"; return 1; fi
 	browser_step "$key" || { fail_warn no_chrome "${what}：没查出它装好了没有"; return 1; }
-	[ -z "$BS_READY" ] || return 0
+	[ -z "$BS_OPENS" ] || return 0
 	if interactive; then
-		[ -n "$PROMPT_GUI" ] || info "${what}，还没准备好："
+		[ -n "$PROMPT_GUI" ] || info "${what}，还没准备好（装上 Google Chrome 就能用；或者换成独立浏览器）："
 		browser_setup "$key" auto
 		return
 	fi
@@ -4348,6 +4349,7 @@ browser_setup() {   # browser_setup 账号的键 [auto]：一步步弄好，每�
 		last=$now
 		case "$BS_ACTION" in
 			install) browser_setup_kernel "$auto" || return 1 ;;
+			enroll) browser_setup_enroll "$auto" || return 1 ;;
 			enable) browser_setup_enable "$auto" || return 1 ;;
 			upgrade) browser_setup_full || return 1 ;;
 			roster)
@@ -4365,21 +4367,32 @@ browser_setup_later() {   # 先不装、取消
 	info "${1:-先不装}：以后运行 ${CMD} browser setup 接着做"
 	gui_cancelled
 }
-browser_setup_kernel() {   # browser_setup_kernel [auto]：下载、安装内核。这台 Mac 上还没有激活过的 Team 时（BS_ENROLL）先给 BS_TID 那个（空的是新建
-	# 「个人组」）开免费版，有名额时顺带给这个账号（BS_WHO）启用
-	local team="$BS_TID"
-	if [ -n "${1:-}" ] && ! confirm "现在下载安装账号专属的浏览器 CCA-Chromium 吗？" y q=browser.kernel_install "title=安装账号专属的浏览器" \
+browser_setup_kernel() {   # browser_setup_kernel [auto]：下载、安装内核；要先开免费版的（BS_ENROLL）先开
+	if [ -n "${1:-}" ] && ! confirm "现在下载安装独立浏览器 CCA-Chromium 吗？" y q=browser.kernel_install "title=安装独立浏览器" \
 		"detail=${BS_WHY}。装在 ~/.cca 里，不碰系统默认的浏览器；每个账号各用自己的资料、出口和固定的硬件指纹。"; then
 		browser_setup_later "没有安装"
 		return 1
 	fi
-	if [ -n "$BS_ENROLL" ]; then
-		if [ -z "$team" ]; then team=$(team_personal) || return 1; fi
-		team_activate_free "$team" "$BS_WHO"
-		team_activated
-		team_settle
-	fi
+	if [ -n "$BS_ENROLL" ]; then browser_enroll || return 1; fi
 	browser_kernel_get install
+}
+browser_enroll() {   # 给 BS_TID 那个 Team（空的是新建「个人组」；BS_PUT 时先把这台 Mac 上自己的账号放进去）开免费版，有名额时顺带给这个账号（BS_WHO）启用
+	local team="$BS_TID" out
+	if [ -z "$team" ]; then
+		team=$(team_personal) || return 1
+	elif [ -n "$BS_PUT" ]; then
+		out=$(py team-import "$team" --mine) || team_fail "$out" "没放进 Team"
+	fi
+	team_activate_free "$team" "$BS_WHO"
+	team_activated
+	team_settle
+}
+browser_setup_enroll() {   # browser_setup_enroll [auto]：内核有了，这个账号的 Team 还没激活、它不在 Team 里：开免费版，顺带启用它
+	if [ -n "${1:-}" ] && ! confirm "给 ${BS_WHO#*:} 启用独立浏览器吗？" y q=browser.setup_slot "title=启用独立浏览器" "detail=${BS_WHY}。"; then
+		browser_setup_later "没有启用"
+		return 1
+	fi
+	browser_enroll
 }
 browser_setup_enable() {   # browser_setup_enable [auto]：还有名额：给这个账号启用
 	local want="$BS_WHO" out name used maxp
@@ -4522,11 +4535,10 @@ open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 		http://*|https://*) ;;
 		*) fail_warn invalid_url "浏览器地址必须以 http:// 或 https:// 开头"; return 1 ;;
 	esac
-	if ! has_chrome; then
-		fail_warn no_chrome "还没有账号专属的浏览器（CCA-Chromium），没有打开：系统默认的浏览器用不了这个账号的资料和出口。运行 ${CMD} browser setup 装好它"
+	if ! app=$(chrome_app_path "$ACC_KEY"); then
+		fail_warn no_chrome "这台 Mac 上没有装 Google Chrome，没有打开：系统默认的浏览器用不了这个账号的资料和出口。装上它，或者运行 ${CMD} browser setup 换成独立浏览器"
 		return 1
 	fi
-	app=$(chrome_app_path) || return 1
 	ACC_CHROME_DIR=$(py private-profile "$ACC_KEY" browser) || return 1
 	command -v lsof >/dev/null 2>&1 || { fail_warn open_failed "找不到 lsof，无法核验账号浏览器的资料目录"; return 1; }
 	chrome_launch_lock || { fail_warn open_failed "账号浏览器正在启动，请稍后再试"; return 1; }
@@ -4578,7 +4590,7 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	key=$(pick_account "${1:-}") || return 0
 	eval "$(py env "$key")"
 	[ "$ACC_KIND" = api ] && FAIL_CODE=api_account die "${ACC_NAME} 是第三方 API 账号：${what:-网页版}只能用官方账号"
-	ensure_browser "${what:-网页版}要在账号专属的浏览器（CCA-Chromium）里打开" || return 1
+	ensure_browser "${what:-网页版}要在账号专属的浏览器里打开" || return 1
 	gui_step sync
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	gui_step preflight
@@ -9038,9 +9050,8 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    拿到这个账号的设备，那里登录它时在专属的 Chrome 里自动填）；off 是不再给
       cca team plans [--json]                      浏览器服务有哪几档（Free、Pro、Max、Ultra）、各给多少，你的 Team 是哪一档
       cca team activate [Team] [--free | --code | --owner [--plan pro|max|ultra] [--owner-key 私钥] | --status]
-                                                   激活一个 Team 的浏览器服务（账号专属的浏览器 CCA-Chromium、独立浏览器的名额、
-                                                   云端备份）。什么都不写：还没激活的开免费版（不用注册），激活过的说现在怎样；
-                                                   --code 是输激活码：升级、续上
+                                                   激活一个 Team 的浏览器服务（独立浏览器 CCA-Chromium 的名额、云端备份）。什么都不写：
+                                                   还没激活的开免费版（不用注册），激活过的说现在怎样；--code 是输激活码：升级、续上
       cca team browser-profile Team [list | add 账号 | rm 账号 | swap 换下的账号 换上的账号 | sync | rotate-key 账号]
                                                    哪些账号启用独立浏览器（占这一档的名额）；swap 是换下一个、换上一个
       cca team browser-config Team [list | set 账号 | new 账号 [机型]]
@@ -11676,8 +11687,9 @@ EOF
                              只用于官方账号
   cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（新加的账号默认开，网页里的时间和出口 IP 对得上；
                              终端里的会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
-  cca browser [账号]         这个账号专属的浏览器（CCA-Chromium）：装好了没有、网站看到的是什么样的电脑、有哪些备份
-  cca browser setup [账号]   安装引导：激活浏览器服务、下载浏览器、给账号启用，照着一步步来，做过的自动跳过
+  cca browser [账号]         这个账号专属的浏览器：用的是哪一个、网站看到的是什么样的电脑、有哪些备份。启用了独立浏览器的用
+                             CCA-Chromium（每个账号一台固定的“电脑”），别的用这台 Mac 上的 Google Chrome，登录状态都各自分开
+  cca browser setup [账号]   给账号启用独立浏览器：下载 CCA-Chromium、占一个名额，照着一步步来，做过的自动跳过
   cca browser config [账号] | config team|own [账号]
                              网站看到的是什么样的电脑（机型、芯片、屏幕……，一直不变，改别名、恢复、换 Mac 都跟着走）。Team 给
                              账号定了一份时各台 Mac 用同一份：team 是改用 Team 的，own 是换回这台 Mac 自己原来的
@@ -11688,7 +11700,7 @@ EOF
                              换一台 Mac：纯离线把登录状态（Cookie）、Local Storage、IndexedDB、书签与固定硬件指纹导出成用口令
                              加密的文件，在另一台 Mac 上导入同一个账号（先自动备份那边现在的）
   cca browser kernel [status|install|update|rollback]
-                             浏览器本身（CCA-Chromium）的版本：看、安装、更新、退回上一版；开着的窗口不受影响（cca clients 也管它）
+                             独立浏览器（CCA-Chromium）的版本：看、安装、更新、退回上一版；开着的窗口不受影响（cca clients 也管它）
   cca browser push [账号] | pull [账号] [版本] | cloud [账号]
                              经激活了浏览器服务的 Team 把资料加密存到云端 / 从云端换回来（只有拿到这个账号的设备解得开）
   cca billing [账号]     用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号

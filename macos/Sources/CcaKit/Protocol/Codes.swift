@@ -86,6 +86,8 @@ struct BrowserAction: KnownValues {
     static let renew = BrowserAction(rawValue: "renew")
     static let install = BrowserAction(rawValue: "install")
     static let enable = BrowserAction(rawValue: "enable")
+    /// 账号的 Team 还没激活、它不在 Team 里：开免费版，顺带给它启用
+    static let enroll = BrowserAction(rawValue: "enroll")
     /// 名额满了、到期了：换一个账号，或者升级、续上
     static let upgrade = BrowserAction(rawValue: "upgrade")
     /// 和授权网关把名单再对一遍
@@ -93,7 +95,16 @@ struct BrowserAction: KnownValues {
     /// 同步 Team 的配置
     static let sync = BrowserAction(rawValue: "sync")
     static let ask = BrowserAction(rawValue: "ask")
-    static let allKnown: [BrowserAction] = [.activate, .renew, .install, .enable, .upgrade, .roster, .sync, .ask]
+    static let allKnown: [BrowserAction] = [.activate, .renew, .install, .enable, .enroll, .upgrade, .roster, .sync, .ask]
+}
+
+/// 现在拿哪个浏览器打开这个账号（`browser.kind`，PROTOCOL 2.2）：启用了独立浏览器的是 CCA-Chromium，别的是这台 Mac 上的 Google Chrome
+struct BrowserKind: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let ccaChromium = BrowserKind(rawValue: "cca-chromium")
+    static let systemChrome = BrowserKind(rawValue: "system-chrome")
+    static let allKnown: [BrowserKind] = [.ccaChromium, .systemChrome]
 }
 
 /// 账号的浏览器和 Team 给它定的配置对得怎样（`browser.config.state`，PROTOCOL 2.2）；不认识的当 `none`
@@ -529,6 +540,8 @@ struct FailCode: KnownValues {
     static let browserTeamKey = FailCode(rawValue: "browser_team_key")
     static let browserNoCloud = FailCode(rawValue: "browser_no_cloud")
     static let browserCloud = FailCode(rawValue: "browser_cloud")
+    /// 独立浏览器打开以前要的授权没拿到（第一次打开、换了配置以后要连一次授权网关）；message 是原因
+    static let browserLicense = FailCode(rawValue: "browser_license")
     /// 专属的浏览器（PROTOCOL 4.4b）：安装引导没走完 / 还没激活浏览器服务 / 没下载成（下次接着下）/ 别处正在下载安装 / 下载的、装着的不对 /
     /// 没有能换的配置；message 是原因
     static let browserSetup = FailCode(rawValue: "browser_setup")
@@ -549,7 +562,7 @@ struct FailCode: KnownValues {
                                        .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy,
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
-                                       .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserSetup, .browserServiceOff, .browserDownload,
+                                       .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserLicense, .browserSetup, .browserServiceOff, .browserDownload,
                                        .browserKernelBusy, .browserKernelBad, .browserConfigNone, .relaySpeed]
 }
 

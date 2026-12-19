@@ -373,42 +373,45 @@ pub struct BrowserLaunchVars {
     pub accept_lang: String,
 }
 
-/// 浏览器冷启动前的完整准备：写 WebRTC 与首次启动偏好、核对 Team 独立浏览器 Profile 配额、补齐账号记录与固定指纹；
-/// 若当前激活的是 `CCA-Chromium`，还负责内核版本升级缓存对账、旧 Chrome Cookie 无损迁移、生成 `<chrome>/cca-identity.json`
-/// （含供闭源内核纯离线 0ms 验签的 `license` 块）与一次性 `0600` OSCrypt 密钥文件
-pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Option<BrowserLaunchVars>> {
+/// 打开之前的准备做完了，或者还差一份授权
+pub enum Prepared {
+    /// 用本机的 Google Chrome：没有要另外传给它的
+    Chrome,
+    Dedicated(BrowserLaunchVars),
+    /// 内核要自己验授权，手里没有这份配置的：放开锁向网关要一份，再来一遍
+    License(Box<super::browser::license::Want>),
+}
+
+/// 浏览器冷启动前的准备：写 WebRTC 与首次启动偏好，补齐账号的记录。启用了独立浏览器的用 `CCA-Chromium`：换内核版本时清缓存、把以前在 Google Chrome
+/// 里的 Cookie 搬过来，写 `<chrome>/cca-identity.json`（连同内核自己验的授权，license.rs）和一次性的 OSCrypt 密钥文件；没启用的和以前一样用本机的
+/// Google Chrome（从独立浏览器换回来的，Cookie 也搬回来）
+pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
+    use super::browser::{identity, kernel, license, setup};
     let (_, email) = parse_key(key);
-    let team_access = match super::team::commercial::resolve_account_browser(t(), &email) {
-        Ok(acc) => acc,
-        Err((code, why)) => {
-            out!("{code}\t{why}");
-            return crate::py::exit(1);
-        }
+    let refuse = |code: &str, why: &str| {
+        out!("{code}\t{why}");
+        crate::py::exit(1)
+    };
+    let access = match super::team::commercial::resolve_account_browser(t(), &email) {
+        Ok(a) => a,
+        Err((code, why)) => return refuse(code, &why),
     };
     // 在 browser_profile 建记录、资料目录之前看：还没打开过的直接用 Team 定的配置，换了谁也看不出来
     let was_used = super::browser::config::used(&adir(key));
     browser_profile(key, true)?;
-    let Some(active) = super::browser::kernel::detect_active_browser() else {
-        return Ok(None);
+    let Some(active) = setup::browser_of(access.is_some()) else {
+        return refuse("no_chrome", setup::MISSING);
     };
     let root = profile_path(key, "browser")?;
-    if active.kind != super::browser::kernel::KernelKind::CcaChromium {
-        let _ = super::browser::identity::reconcile_profile_dir_on_kernel_change(
-            &root,
-            active.kind.id(),
-            &active.version,
-            &active.chromium_version,
-        );
-        return Ok(None);
+    if active.kind != kernel::KernelKind::CcaChromium {
+        super::browser::leave_dedicated(key, &root, &active)?;
+        let _ =
+            identity::reconcile_profile_dir_on_kernel_change(&root, active.kind.id(), &active.version, &active.chromium_version);
+        return Ok(Prepared::Chrome);
     }
 
     super::browser::migrate_legacy_chrome_cookies(key, &root)?;
-    super::browser::identity::reconcile_profile_dir_on_kernel_change(
-        &root,
-        "cca-chromium",
-        &active.version,
-        &active.chromium_version,
-    )?;
+    identity::reconcile_profile_dir_on_kernel_change(&root, "cca-chromium", &active.version, &active.chromium_version)?;
 
     // Team 给这个账号定了浏览器配置：该换上的换上，说一句（stdout 是给 bash eval 的，说的话走 stderr）
     if let Some(line) = super::browser::config::before_launch(key, was_used)? {
@@ -417,28 +420,34 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Option<BrowserLau
     let rec = super::browser::ensure_record(key)?;
     let fp = rec
         .dict("fingerprint")
-        .and_then(|d| super::browser::identity::valid_fingerprint(&d))
-        .unwrap_or_else(super::browser::identity::sample_apple_silicon_fingerprint);
-    if super::browser::identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version) {
+        .and_then(|d| identity::valid_fingerprint(&d))
+        .unwrap_or_else(identity::sample_apple_silicon_fingerprint);
+    if identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version) {
         rec.set("fingerprint", fp.clone());
-        save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec), Some(0o600), false)?;
+        save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec.copy()), Some(0o600), false)?;
+    }
+
+    // 内核自己验授权：手里有这份配置的就带上，没有的先去要（以前不验的内核不用）
+    let want = access.as_ref().and_then(|a| license::Want::of(a, &fp));
+    let held = want.as_ref().and_then(|w| w.held(&rec));
+    let level = kernel::license_level(&active.app_path);
+    if level > license::LEVEL {
+        return refuse("browser_license", "这一版 CCA-Chromium 要更新的 cca：先更新 cca（cca update）");
+    }
+    if level > 0 && held.is_none() {
+        return match want {
+            Some(w) => Ok(Prepared::License(Box::new(w))),
+            None => refuse("browser_license", "这台 Mac 上 Team 的配置不完整：先运行 cca team sync 同步一次"),
+        };
     }
 
     let follow_exit_tz = !wanted_tz.is_empty() && valid_tz(wanted_tz);
     let eff_tz = if follow_exit_tz { wanted_tz.to_string() } else { system_local_tz() };
-    let license = team_access.and_then(|a| a.identity_license_dict());
-    let id = super::browser::identity::write_launch_identity(
-        key,
-        &root,
-        &fp,
-        &active.chromium_version,
-        &eff_tz,
-        follow_exit_tz,
-        license,
-    )?;
+    let license = want.zip(held).map(|(w, l)| (w.fixed, l.to_dict()));
+    let id = identity::write_launch_identity(key, &root, &fp, &active.chromium_version, &eff_tz, follow_exit_tz, license)?;
     let oscrypt = super::browser::cookies::write_ephemeral_oscrypt_file(&adir(key))?;
 
-    Ok(Some(BrowserLaunchVars {
+    Ok(Prepared::Dedicated(BrowserLaunchVars {
         identity_file: id.identity_file,
         oscrypt_file: oscrypt,
         window_size: id.window_size,
@@ -451,20 +460,39 @@ pub fn cmd_browser_profile(args: &[String]) -> R<()> {
     arity("cmd_browser_profile", args, 2, 3)?;
     match args[0].as_str() {
         "prepare" => {
-            let _lock = Lock::acquire()?;
-            if let Some(v) = prepare_browser_launch(&args[1], arg(args, 2, ""))? {
-                for (k, val) in [
-                    ("B_KIND", "cca-chromium"),
-                    ("B_IDENTITY", v.identity_file.as_str()),
-                    ("B_OSCRYPT", v.oscrypt_file.as_str()),
-                    ("B_WIN_SIZE", v.window_size.as_str()),
-                    ("B_LANG", v.primary_lang.as_str()),
-                    ("B_ACCEPT_LANG", v.accept_lang.as_str()),
-                ] {
-                    out!("{k}={}", text::sh_quote(val));
+            let ready = || {
+                let _lock = Lock::acquire()?;
+                prepare_browser_launch(&args[1], arg(args, 2, ""))
+            };
+            let mut got = ready()?;
+            if let Prepared::License(want) = got {
+                // 第一次打开、换过配置的：要联网，不拿着锁等
+                if let Err((code, why)) = want.get(&args[1])? {
+                    out!("{code}\t{why}");
+                    return crate::py::exit(1);
+                }
+                got = ready()?;
+            }
+            match got {
+                Prepared::Chrome => Ok(()),
+                Prepared::License(_) => {
+                    out!("browser_license\t刚拿到的浏览器授权对不上现在的配置：再打开一次");
+                    crate::py::exit(1)
+                }
+                Prepared::Dedicated(v) => {
+                    for (k, val) in [
+                        ("B_KIND", "cca-chromium"),
+                        ("B_IDENTITY", v.identity_file.as_str()),
+                        ("B_OSCRYPT", v.oscrypt_file.as_str()),
+                        ("B_WIN_SIZE", v.window_size.as_str()),
+                        ("B_LANG", v.primary_lang.as_str()),
+                        ("B_ACCEPT_LANG", v.accept_lang.as_str()),
+                    ] {
+                        out!("{k}={}", text::sh_quote(val));
+                    }
+                    Ok(())
                 }
             }
-            Ok(())
         }
         "check" => {
             arity("cmd_browser_profile", args, 2, 2)?;

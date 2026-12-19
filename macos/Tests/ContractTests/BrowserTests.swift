@@ -32,7 +32,7 @@ func browserProtocolTests() {
               .allSatisfy(ResultCode.allKnown.contains)
           && [FailCode.browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort, .browserPass, .browserForeign,
               .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome, .browserSetup, .browserServiceOff, .browserDownload,
-              .browserKernelBusy, .browserKernelBad, .browserConfigNone].allSatisfy(FailCode.allKnown.contains)
+              .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserLicense].allSatisfy(FailCode.allKnown.contains)
           && [ConsentItem.browserRestore, .browserConfig].allSatisfy(ConsentItem.allKnown.contains)
           && TerminalCode.allKnown.contains(.browserSetup))
     let old = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
@@ -79,22 +79,25 @@ func browserProtocolTests() {
                         "browser": ["setup": ["ready": false, "step": step, "action": action, "steps": [["id": step, "done": false]]]]], tool: .claude).browser?.setup
     }
     let grace = all.first { $0.key == "grace@example.com" }?.browser, erin = all.first { $0.key == "erin@example.com" }?.browser
-    check("安装引导：差哪一步、按钮是什么、为什么（cca 写的那句原样显示）；都好了的、旧版 cca 没有这一项的不提",
-          bob?.setup?.ready == true && bob?.setup?.canContinue == false && bob?.setup?.team == "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"
-          && carol?.browser?.setup?.canContinue == true && carol?.browser?.setup?.left == 1 && carol?.browser?.setup?.admin == true
-          && carol?.browser?.setup.map(Texts.browserStep) == "给这个账号启用" && carol?.browser?.setup?.action.map(Texts.browserStepAction) == "启用"
-          && carol?.browser?.setup?.why == "「书房组」的 Pro 套餐还有 18 个名额（已用 2/20）" && erin?.setup == nil && erin?.config == nil)
+    let offer = carol?.browser?.offer
+    check("启用了独立浏览器的用 CCA-Chromium；没启用的用这台 Mac 上的 Google Chrome，也打得开，另外说换过去差哪一步、为什么（cca 写的那句原样显示）；旧版 cca 没有这几项",
+          bob?.kind == .ccaChromium && bob?.setup?.ready == true && bob?.setup?.canContinue == false && bob?.canSwitch == false
+          && bob?.setup?.team == "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"
+          && carol?.browser?.usesChrome == true && carol?.browser?.setup?.ready == true && carol?.browser?.canSwitch == true && carol?.browser?.config == nil
+          && offer?.left == 1 && offer?.admin == true && offer.map(Texts.browserStep) == "给这个账号启用" && offer?.action.map(Texts.browserStepAction) == "启用"
+          && offer?.why == "「书房组」的 Pro 套餐还有 18 个名额（已用 2/20）" && dave?.offer?.action == .enroll && dave?.canSwitch == true
+          && erin?.kind == nil && erin?.setup == nil && erin?.config == nil && erin?.canSwitch == false && erin?.usesChrome == false)
     check("每一步的标题和按钮：安装、启用、名额满了、对名单、同步，4.1.0 的几个测试版的激活、续上都有；要请管理员做的没有按钮",
           [("service", "activate", "激活浏览器服务", "激活…"), ("service", "renew", "续上浏览器服务", "续上…"), ("kernel", "install", "安装专属的浏览器", "安装"),
-           ("slot", "enable", "给这个账号启用", "启用"), ("slot", "upgrade", "独立浏览器的名额满了", "处理…"),
+           ("slot", "enable", "给这个账号启用", "启用"), ("slot", "enroll", "给这个账号启用", "启用"), ("slot", "upgrade", "独立浏览器的名额满了", "处理…"),
            ("slot", "roster", "和授权网关对一遍名单", "再试一次"), ("slot", "sync", "同步 Team 的配置", "同步")].allSatisfy { step, act, title, button in
               let s = setupDoc(step, act)
               return s.map(Texts.browserStep) == title && s?.action.map(Texts.browserStepAction) == button && s?.canContinue == true
           } && setupDoc("slot", "ask").map(Texts.browserStep) == "请 Team 的管理员启用" && setupDoc("slot", "ask")?.canContinue == false)
-    check("网站看到的是什么样的电脑：机型 · 芯片；还没打开过的说什么时候定；旧版 cca 只有芯片",
+    check("网站看到的是什么样的电脑：机型 · 芯片；用 Google Chrome 的就写它；还没打开过的说什么时候定；旧版 cca 只有芯片",
           Texts.browserComputer(bob) == "MacBook Air 13\" · Apple M3" && Texts.browserComputer(grace) == "MacBook Pro 14\" · Apple M3 Pro"
-          && Texts.browserComputer(carol?.browser) == "第一次打开时定下来" && Texts.browserComputer(nil) == "第一次打开时定下来"
-          && Texts.browserHardware(nil) == nil)
+          && Texts.browserComputer(carol?.browser) == "Google Chrome" && Texts.browserComputerNote(carol?.browser) == "用这个账号自己的资料和出口打开"
+          && Texts.browserComputer(nil) == "第一次打开时定下来" && Texts.browserHardware(nil) == nil)
     func note(_ state: String, theirs: Bool = true) -> String {
         var config: [String: Any] = ["state": state, "team": "书房组"]
         if theirs { config["theirs"] = ["model": "MacBook Air 13\"", "chip": "Apple M2"] }
@@ -234,11 +237,14 @@ func browserProtocolTests() {
           await waitUntil { !t3.started.isEmpty } && t3.started == [["browser", "import", "carol@example.com", "/Users/me/a.ccab"]], "\(t3.started)")
     m3.shutdown()
 
-    // 还没准备好的账号（carol：还没给它启用）：「网页版」照样点得了，cca 先一步步弄好再接着打开；账号页上的按钮从差的那一步开始
+    // 还没准备好的账号（carol 启用了独立浏览器，这台 Mac 还没拿到它的配置）：「网页版」照样点得了，cca 先一步步弄好再接着打开；账号页上的按钮从差的那一步开始
+    let waiting = fixtureState(state, "carol@example.com", browser: [
+        "setup": ["ready": false, "step": "slot", "action": "sync", "why": "这台 Mac 还没有拿到它的配置：同步一次 Team 就好",
+                  "steps": [["id": "kernel", "done": true], ["id": "slot", "done": false]]], "used": false, "keep": 5, "backups": []])
     let cfgGrant = "browser_config:grace-example-com-0d1e2f:team"
     let cfgAsk = ConsentEvent(item: .browserConfig, scope: "grace-example-com-0d1e2f:team", grant: cfgGrant, title: "更换 grace@example.com 的浏览器配置",
                               question: "让 grace@example.com 的浏览器改用「书房组」定的配置吗？", detail: "网站会当成换了一台电脑", severity: .warn, defaultYes: true)
-    func setupTransport(_ hello: String) -> ScriptedTransport {
+    func setupTransport(_ hello: String, _ state: String) -> ScriptedTransport {
         ScriptedTransport { r, _ in
             let a = r.arguments
             if a == ["_gui", "hello"] { return response(0, stdout: hello) }
@@ -250,7 +256,7 @@ func browserProtocolTests() {
             return response(0, stdout: SampleDocs.clientUpdates)
         }
     }
-    let t4 = setupTransport(hello)
+    let t4 = setupTransport(hello, waiting)
     let m4 = makeModel(t4, prompter: ScriptedPrompter([true]))
     await m4.start()
     guard let carol4 = m4.account(carolRef), let bob4 = m4.account(bobRef) else {
@@ -264,7 +270,7 @@ func browserProtocolTests() {
     m4.dismissSheet()
     m4.browserSetup(carol4)
     m4.browserSetup(bob4)
-    check("「启用」：提问会话 cca browser setup KEY；都好了的账号不开", t4.started.last == ["browser", "setup", "carol@example.com"] && t4.started.count == 2, "\(t4.started)")
+    check("「同步」：提问会话 cca browser setup KEY；都好了的账号不开", t4.started.last == ["browser", "setup", "carol@example.com"] && t4.started.count == 2, "\(t4.started)")
     m4.dismissSheet()
     m4.openWeb(bobRef)
     check("都好了的账号照旧直接打开", await waitUntil { t4.requests.contains { $0.arguments == ["web", bobKey] } } && t4.started.count == 2)
@@ -277,8 +283,20 @@ func browserProtocolTests() {
           && m4.toast?.text == "换成了「书房组」定的配置，下次打开时生效", "\(m4.toast?.text ?? "")")
     m4.shutdown()
 
+    // 没启用独立浏览器的账号（carol 用着 Google Chrome）：「网页版」直接打开；「更多」里的「换成独立浏览器…」是同一条安装引导
+    let t6 = setupTransport(hello, state)
+    let m6 = makeModel(t6)
+    await m6.start()
+    if let c6 = m6.account(carolRef) {
+        m6.openWeb(carolRef)
+        check("用 Google Chrome 的账号：「网页版」直接打开，不先装什么", await waitUntil { t6.requests.contains { $0.arguments == ["web", "carol@example.com"] } } && t6.started.isEmpty)
+        m6.browserSetup(c6)
+        check("「换成独立浏览器…」：提问会话 cca browser setup KEY", t6.started == [["browser", "setup", "carol@example.com"]], "\(t6.started)")
+    } else { check("演示数据里有 carol", false) }
+    m6.shutdown()
+
     // 旧版 cca（没有表单）：还没准备好的账号不开提问会话
-    let t5 = setupTransport(tinyHello)
+    let t5 = setupTransport(tinyHello, waiting)
     let m5 = makeModel(t5)
     await m5.start()
     if let c5 = m5.account(carolRef) {
@@ -288,4 +306,16 @@ func browserProtocolTests() {
               && m5.webReachable(c5) == c5.can.web && t5.started.isEmpty)
     } else { check("演示数据里有 carol", false) }
     m5.shutdown()
+}
+
+/// 演示数据里换掉一个账号的 `browser`（state.json 里的账号都打得开）
+private func fixtureState(_ state: String, _ key: String, browser: [String: Any]) -> String {
+    guard var doc = (try? JSONSerialization.jsonObject(with: Data(state.utf8))) as? [String: Any], var tools = doc["tools"] as? [[String: Any]] else { return state }
+    for i in tools.indices {
+        guard var accounts = tools[i]["accounts"] as? [[String: Any]], let at = accounts.firstIndex(where: { $0["key"] as? String == key }) else { continue }
+        accounts[at]["browser"] = browser
+        tools[i]["accounts"] = accounts
+    }
+    doc["tools"] = tools
+    return (try? JSONSerialization.data(withJSONObject: doc)).map { String(decoding: $0, as: UTF8.self) } ?? state
 }

@@ -298,11 +298,15 @@ fun Texts.browserNeed(step: String): String =
 val Texts.browserNeedNote: String
     get() = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
 
-/** 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3」（Mac 的 browserComputer）；旧版 cca 只给芯片，还没打开过的说什么时候定 */
+/**
+ * 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3」（Mac 的 browserComputer）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，
+ * 还没打开过的说什么时候定
+ */
 fun Texts.browserComputer(b: AccountBrowser): String = b.hardware ?: b.chip ?: "第一次打开时定下来"
 
 /** 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样（Mac 的 browserComputerNote）；team：这个账号是哪个 Team 给的 */
 fun Texts.browserComputerNote(b: AccountBrowser, team: String?): String {
+    if (b.chrome) return "用这个账号自己的资料和出口打开"
     val who = team?.let { "「" + it + "」" } ?: "Team "
     val theirs = b.teamHardware?.let { "（" + it + "）" } ?: ""
     return when (b.config) {

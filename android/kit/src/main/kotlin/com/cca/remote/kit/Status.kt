@@ -658,6 +658,8 @@ data class AccountBrowser(
      * 都好了、旧版的宿主是 null。在电脑上做（cca browser setup）
      */
     val need: String? = null,
+    /** 没启用独立浏览器，用的是那台电脑上的 Google Chrome（chrome，cca 4.1.0 起）：没有固定的机型，hw 是它的名字 */
+    val chrome: Boolean = false,
     /** 网站看到的是什么样的电脑（hw：机型 · 芯片，cca 4.1.0 起）；还没打开过、Team 定了的是 Team 定的那一份 */
     val hardware: String? = null,
     /**
@@ -718,6 +720,7 @@ data class AccountBrowser(
                 id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) },
                 chip = Texts0.nonEmpty(clean(j["chip"], 48)),
                 need = Texts0.nonEmpty(clean(j["need"], 16)),
+                chrome = jsonBool(j["chrome"]) ?: false,
                 hardware = Texts0.nonEmpty(clean(j["hw"], 100)),
                 config = Texts0.nonEmpty(clean(j["cfg"], 16)),
                 revision = roundedInt(j["rev"])?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),

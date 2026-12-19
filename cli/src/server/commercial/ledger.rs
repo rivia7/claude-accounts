@@ -5,6 +5,8 @@
 //! - 同一档的往后接着加，天数不丢；
 //! - 买了更大的当场换上，原来那一档剩的天数留着，大的用完接着用；买了小的排在后面；
 //! - 退了款的激活码（码文件里 `"revoked": true`）当没买过。
+//!
+//! 给哪个账号的哪份浏览器配置签过授权也记着（[`Roster::take_config`]），只有摘要：记过的随时再给，新的有个数。
 
 use super::atomic_write_0600;
 use crate::cmd::hub::hex32;
@@ -131,6 +133,21 @@ pub enum Refused {
     Spent,
 }
 
+/// 签过授权的一份浏览器配置
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub pid: String,
+    /// 配置摘要的前 32 个 hex
+    pub cfg: String,
+    /// 第一次签是什么时候
+    pub at: i64,
+}
+
+/// 一个名额 30 天里能签几份新的配置。正常用的一个账号一台设备一份，升级 cca 时偶尔再一份；没有这个数的话，占一个名额就能要来无数份授权，
+/// 授权又不过期
+pub const CONFIGS_PER_SLOT: usize = 5;
+const CONFIGS_WINDOW: i64 = 30 * 86400;
+
 /// 一个 Team 启用了独立浏览器的账号
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Roster {
@@ -139,6 +156,29 @@ pub struct Roster {
     pub pids: Vec<String>,
     /// 免费版刚移出的：pid → 名额什么时候空出来
     pub cooling: BTreeMap<String, i64>,
+    /// 签过授权的配置，先签的在前
+    pub configs: Vec<Config>,
+}
+
+impl Roster {
+    /// 这个账号启用着、这份配置能签授权吗。启用着的都行（套餐到期、换小以后排在名额后面的也是：启用过的照常能用）；签过的随时再给，
+    /// 新的整个 Team 30 天里最多 slots × [`CONFIGS_PER_SLOT`] 份，到了是 None。能签的告诉是不是新的（新的记上了，要存账本）
+    pub fn take_config(&mut self, pid: &str, cfg: &str, slots: usize, now: i64) -> Option<bool> {
+        let cfg = cfg.get(..32).unwrap_or(cfg);
+        if self.configs.iter().any(|c| c.pid == pid && c.cfg == cfg) {
+            return Some(false);
+        }
+        let since = now.saturating_sub(CONFIGS_WINDOW);
+        // 移出去的账号，过了这段时间就不用记了
+        let kept = &self.pids;
+        self.configs.retain(|c| c.at > since || kept.contains(&c.pid));
+        let recent = self.configs.iter().filter(|c| c.at > since).count();
+        if recent >= slots.saturating_mul(CONFIGS_PER_SLOT) {
+            return None;
+        }
+        self.configs.push(Config { pid: pid.to_string(), cfg: cfg.to_string(), at: now });
+        Some(true)
+    }
 }
 
 #[derive(Default)]
@@ -252,7 +292,14 @@ impl Ledger {
             for (p, until) in &r.cooling {
                 cooling.set(p.as_str(), *until);
             }
-            rosters.set(tid.as_str(), crate::dict! { "rev" => r.rev, "pids" => str_list(&r.pids), "cooldown_until" => cooling });
+            let configs = r.configs.iter().map(|c| V::List(crate::list![c.pid.as_str(), c.cfg.as_str(), c.at]));
+            rosters.set(
+                tid.as_str(),
+                crate::dict! {
+                    "rev" => r.rev, "pids" => str_list(&r.pids), "cooldown_until" => cooling,
+                    "configs" => V::List(List::from_vec(configs.collect())),
+                },
+            );
         }
         let doc = crate::dict! { "v" => 2, "bought" => bought, "rosters" => rosters };
         atomic_write_0600(file, json::dumps(&V::Dict(doc), json::Fmt::new().utf8().indent(2)).as_bytes())
@@ -271,6 +318,12 @@ fn purchase_of(d: &Dict) -> Option<Purchase> {
     })
 }
 
+fn config_of(v: &V) -> Option<Config> {
+    let row = v.as_list()?.items();
+    let text = |i: usize| row.get(i).and_then(|x| x.as_str()).filter(|s| hex32(s)).map(String::from);
+    Some(Config { pid: text(0)?, cfg: text(1)?, at: row.get(2)?.as_int()? })
+}
+
 fn rosters_of(d: &Dict) -> BTreeMap<String, Roster> {
     let mut out = BTreeMap::new();
     for (tid, row) in d.dict("rosters").unwrap_or_default().items() {
@@ -283,6 +336,7 @@ fn rosters_of(d: &Dict) -> BTreeMap<String, Roster> {
                 rev: r.get("rev").and_then(|x| x.as_int()).unwrap_or(1),
                 pids: pids.iter().filter_map(|x| x.as_str().filter(|s| hex32(s)).map(String::from)).collect(),
                 cooling: cooling.iter().filter(|(p, _)| hex32(p)).filter_map(|(p, t)| Some((p.to_string(), t.as_int()?))).collect(),
+                configs: r.list("configs").unwrap_or_default().items().iter().filter_map(config_of).collect(),
             },
         );
     }
@@ -453,7 +507,9 @@ mod tests {
         assert!(!Ledger::load(&file, 0).unwrap().knows(A), "没有文件是空的");
         let mut led = Ledger::default();
         led.redeem(A, buy("c1", "pro", 5, YEAR), &|_| false).unwrap();
-        *led.roster_mut(A) = Roster { rev: 3, pids: vec![B.into()], cooling: BTreeMap::from([(A.to_string(), 99)]) };
+        let cfg = Config { pid: B.into(), cfg: A.into(), at: 7 };
+        *led.roster_mut(A) =
+            Roster { rev: 3, pids: vec![B.into()], cooling: BTreeMap::from([(A.to_string(), 99)]), configs: vec![cfg] };
         led.save(&file).unwrap();
         let back = Ledger::load(&file, 0).unwrap();
         assert_eq!((&back.bought, &back.rosters), (&led.bought, &led.rosters));
@@ -462,6 +518,24 @@ mod tests {
             std::fs::write(&file, bad).unwrap();
             assert!(Ledger::load(&file, 0).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_slot_gives_a_handful_of_configs() {
+        let cfg = |i: usize| format!("{i:064x}").chars().rev().collect::<String>();
+        let mut r = Roster { pids: vec![A.into(), B.into()], ..Roster::default() };
+        // 一个名额：30 天里 5 份新的，哪个账号的都算；签过的随时再给
+        for i in 0..CONFIGS_PER_SLOT {
+            assert_eq!(r.take_config(if i % 2 == 0 { A } else { B }, &cfg(i), 1, DAY), Some(true), "{i}");
+        }
+        assert_eq!(r.take_config(A, &cfg(99), 1, 2 * DAY), None);
+        assert_eq!(r.take_config(A, &cfg(0), 1, 2 * DAY), Some(false));
+        assert_eq!(r.take_config(B, &cfg(0), 2, 2 * DAY), Some(true), "名额多了就又有了；同一份配置别的账号用是另一份");
+        // 过了 30 天又有；移出去的账号以前签的不再记着，还启用着的一直记着
+        r.pids = vec![A.into()];
+        assert_eq!(r.take_config(A, &cfg(99), 1, 33 * DAY), Some(true));
+        assert!(r.configs.iter().all(|c| c.pid == A), "{:?}", r.configs);
+        assert_eq!(r.take_config(A, &cfg(0), 1, 400 * DAY), Some(false));
     }
 
     #[test]

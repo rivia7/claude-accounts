@@ -182,6 +182,16 @@ pub fn resolve_app_bundle(app_path: &str) -> Option<(String, String, String, Str
     Some((bundle_id, exec_name, binary_path, short_ver))
 }
 
+/// 这个内核要第几版的授权（Info.plist 的 `CCALicense`，license.rs）。0 是以前不验的
+pub fn license_level(app_path: &str) -> i64 {
+    let Ok(Some((info_path, _))) = session::app_binary(app_path) else { return 0 };
+    let Some(info) = std::fs::read(&info_path).ok().and_then(|raw| plist::loads(&raw).ok()) else { return 0 };
+    match info.get(super::license::PLIST_KEY) {
+        Some(P::Int(n)) => i64::try_from(*n).unwrap_or(0).max(0),
+        _ => 0,
+    }
+}
+
 pub(crate) fn read_pointer(kdir: &str) -> Dict {
     for fname in ["current.json", "version.json"] {
         let fp = path::join(kdir, fname);
@@ -394,10 +404,9 @@ pub fn detect_system_chrome() -> Option<ActiveBrowser> {
     None
 }
 
-/// 当前生效的账号专属浏览器：
-/// - 装了 `CCA-Chromium` 就一律用 `CCA-Chromium`；
-/// - 未装时：Apple Silicon（`arm64`）返回 `None`（由交互层提示一键下载安装，绝不退回系统默认浏览器或本机 Chrome）；
-///   Intel（`x86_64`）回退本机 `Google Chrome.app`。
+/// 启用了独立浏览器的账号用哪个（没启用的用本机的 Google Chrome：setup.rs 的 `browser_of`）：
+/// - 装了 `CCA-Chromium` 就用它；
+/// - 没装时：Apple 芯片的 Mac 是 `None`（安装引导会装上）；Intel 的没有对应的安装包，用本机的 `Google Chrome.app`。
 pub fn detect_active_browser_at(cca_home: &str) -> Option<ActiveBrowser> {
     if let Some(k) = detect_cca_chromium_at(cca_home) {
         return Some(ActiveBrowser {
@@ -648,6 +657,7 @@ fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrows
     let req = dict! {
         "tid" => view.team.id.as_str(),
         "arch" => host_arch(),
+        "license" => super::license::LEVEL,
         "grant" => grant.to_dict(),
         "seat" => seat.to_dict(),
     };
@@ -1153,8 +1163,19 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
     arity("cmd_browser_kernel", args, 1, 2)?;
     match args[0].as_str() {
         "path" => {
-            arity("cmd_browser_kernel", args, 1, 1)?;
-            match detect_active_browser() {
+            // path [账号的键]：这个账号用哪个浏览器；不写账号是这台 Mac 上有没有能用的
+            arity("cmd_browser_kernel", args, 1, 2)?;
+            let got = match args.get(1) {
+                Some(key) => {
+                    let (_, email) = crate::core::model::parse_key(key);
+                    match crate::cmd::team::commercial::resolve_account_browser(crate::core::tool::t(), &email) {
+                        Ok(a) => super::setup::browser_of(a.is_some()),
+                        Err(_) => super::setup::browser_of(true),
+                    }
+                }
+                None => detect_active_browser().or_else(detect_system_chrome),
+            };
+            match got {
                 Some(b) => {
                     out!(
                         "{}\t{}\t{}\t{}\t{}",
@@ -1208,7 +1229,7 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
             Ok(())
         }
         other => die(format!(
-            "用法: browser-kernel path | status | check | install [--force] | update | rollback [版本]（不认识 {other}）"
+            "用法: browser-kernel path [账号] | status | check | install [--force] | update | rollback [版本]（不认识 {other}）"
         )),
     }
 }

@@ -50,6 +50,8 @@ pub const NOTE: &str = "cca-remote-note";
 pub const STATUS: &str = "cca-remote-status";
 /// 启动器的说明的标签（手机上用模板新建会话，3.7.6 起）
 pub const LAUNCH: &str = "cca-remote-launch";
+/// 独立浏览器的授权的标签（docs/dev/browser.md「内核自己验授权」，4.1.0 起）
+pub const IDENTITY: &str = "cca-identity-license-v1";
 
 /// 两把密钥：（加密, 认证）
 pub type Keys = ([u8; 32], [u8; 32]);
@@ -791,6 +793,34 @@ fn post_retrying(keyfile: &Path, port: u16, op: &str, extra: &Value, pause: Dura
 /// 同 [`try_post`]；连不上、签不了名、回的不是 JSON 就 panic（原来是抛异常）
 pub fn post(keyfile: impl AsRef<Path>, port: u16, op: &str, extra: &Value) -> (u16, Value) {
     try_post(keyfile, port, op, extra).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// 账号在授权网关那里的编号：Team 的随机数（解出来的字节）对「工具、邮箱（小写）」算 HMAC，前 16 个字节
+pub fn browser_pid(salt: &str, tool: &str, email: &str) -> String {
+    hex(&h(&fromhex(salt), format!("cca-browser-pid-v1\0{tool}\0{}", email.to_lowercase()).as_bytes())[..16])
+}
+
+/// 掺进浏览器配置原文里的盐：Team 的随机数对账号的编号算 HMAC，前 16 个字节
+pub fn identity_salt(salt: &str, pid: &str) -> String {
+    hex(&h(&fromhex(salt), format!("cca-identity-salt-v1\0{pid}").as_bytes())[..16])
+}
+
+/// CCA-Chromium 打开以前做的那几步：`cca-identity.json` 里 `fixed` 那段文字的 SHA-256 就是授权里写的，授权是网关（gateway：公钥那一行）签的。
+/// 对得上给出 `fixed` 里的配置，对不上说差在哪
+pub fn identity_open(doc: &Value, gateway: &str) -> Result<Value, &'static str> {
+    let fixed = doc["fixed"].as_str().ok_or("没有 fixed")?;
+    let l = doc.get("license").ok_or("没有授权")?;
+    if l["v"].i64() != 1 {
+        return Err("不认识的版本");
+    }
+    if sha256_hex(fixed.as_bytes()) != l["cfg"].str() {
+        return Err("配置对不上");
+    }
+    let text = format!("{IDENTITY}\0{}\0{}\0{}\0{}", l["tid"].str(), l["pid"].str(), l["cfg"].str(), l["iat"].i64());
+    let blob = pub_blob(gateway);
+    let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &blob[blob.len() - 32..]);
+    key.verify(text.as_bytes(), &unb64(l["sig"].str())).map_err(|_| "不是网关签的")?;
+    Ok(loads(fixed.as_bytes()))
 }
 
 #[cfg(test)]

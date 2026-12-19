@@ -495,7 +495,8 @@ private struct BrowserSection: View {
                 }
                 // 还没准备好、也没打开过的：不说网站看到的是什么样的电脑
                 if b.need == nil || b.id != nil {
-                    BrowserLine(title: Texts.browserComputer(b), note: Texts.browserComputerNote(b, team: a.team), systemImage: "laptopcomputer") {
+                    BrowserLine(title: Texts.browserComputer(b), note: Texts.browserComputerNote(b, team: a.team),
+                                systemImage: b.chrome ? "globe" : "laptopcomputer") {
                         if b.config == "differs" {
                             ManageAction(title: "改用 Team 的…", busyTitle: Texts.browserSwitching, systemImage: "arrow.triangle.2.circlepath",
                                          busy: working == Texts.browserSwitching, blocked: blocked, hint: "电脑先问一遍，下次打开这个账号的浏览器时生效") {

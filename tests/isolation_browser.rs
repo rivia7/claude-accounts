@@ -36,7 +36,7 @@ info() { printf 'INFO:%s\n' "$*"; }
 gui_result() { printf 'RESULT:%s\n' "$*"; }
 gui_step() { :; }
 die() { echo "$*" >&2; exit 1; }
-chrome_app_path() { echo '/dummy/Google Chrome.app'; }
+chrome_app_path() { has_chrome && echo '/dummy/Google Chrome.app'; }
 chrome_launch_lock() { return 0; }
 chrome_pid() { [ ! -f opened ] || echo 101; }
 app_profile_in_use() { return 0; }
@@ -47,9 +47,10 @@ lsof() { :; }
 shq() { printf '%s' "$1"; }
 gui_terminal() { printf 'TERMINAL:%s\n' "$*" >&2; }
 CMD=cca
-# 账号专属的浏览器准备好了没有（真的是 py browser-setup 算的）：照用例里的 has_chrome
+# 这个账号的浏览器打得开了没有（真的是 py browser-setup 算的）：照用例里的 has_chrome。账号都没有启用独立浏览器：有本机的 Chrome 就打得开
 browser_step() {
- if has_chrome; then BS_READY=1 BS_STEP=ready; else BS_READY="" BS_STEP=kernel BS_ACTION=install BS_WHY="还没装 CCA-Chromium"; fi
+ BS_READY="" BS_STEP=kernel BS_ACTION=install BS_WHY="还没装 CCA-Chromium" BS_OPENS=""
+ ! has_chrome || BS_OPENS=system-chrome
 }
 py() {
  case "$1" in

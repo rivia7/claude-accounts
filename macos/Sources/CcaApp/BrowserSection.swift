@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 账号页「浏览器」一节（`can.browser`：macOS 上的官方账号，PROTOCOL 2.2、4.4b）。平时只有一两行：网站看到的是什么样的电脑、上次备份的时间；
-/// 备份、恢复、云端、换一台 Mac 都收在标题右边的「更多」里，要同意的、要输口令的由 cca 在对话框里说清楚，这里不写说明。只在要用户做点什么时多一个按钮：
+/// 账号页「浏览器」一节（`can.browser`：macOS 上的官方账号，PROTOCOL 2.2、4.4b）。平时只有一两行：网站看到的是什么样的电脑（没启用独立浏览器的是
+/// Google Chrome）、上次备份的时间；换成独立浏览器、备份、恢复、云端、换一台 Mac 都收在标题右边的「更多」里，要同意的、要输口令的由 cca 在对话框里说清楚，这里不写说明。只在要用户做点什么时多一个按钮：
 /// 还没准备好（差下载、启用哪一步：`browser.setup`，按了走安装引导），和 Team 给这个账号定的配置不一样（「改用 Team 的…」）。
 struct BrowserSection: View {
     @Environment(AppModel.self) private var model
@@ -35,7 +35,7 @@ struct BrowserSection: View {
             }
             // 还没准备好、也没打开过的：不说网站看到的是什么样的电脑
             if waiting == nil || b?.id != nil {
-                BrowserLine(title: Texts.browserComputer(b), detail: Texts.browserComputerNote(b), systemImage: "laptopcomputer") {
+                BrowserLine(title: Texts.browserComputer(b), detail: Texts.browserComputerNote(b), systemImage: b?.usesChrome == true ? "globe" : "laptopcomputer") {
                     if b?.config?.state == .differs {
                         RowAction("改用 Team 的…", systemImage: "arrow.triangle.2.circlepath") { model.browserConfig(a.ref, team: true) }
                             .disabled(busy)
@@ -88,7 +88,7 @@ private struct BrowserLine<Action: View>: View {
     }
 }
 
-/// 「更多」：备份、恢复到哪一份；Team 的云端；换一台 Mac 的导出、导入；换回这台 Mac 自己原来的配置。要先退出这个账号的浏览器的，开着时 cca 说
+/// 「更多」：换成独立浏览器；备份、恢复到哪一份；Team 的云端；换一台 Mac 的导出、导入；换回这台 Mac 自己原来的配置。要先退出这个账号的浏览器的，开着时 cca 说
 struct BrowserMenu: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -99,6 +99,11 @@ struct BrowserMenu: View {
         let b = a.browser
         let used = b?.used == true
         Menu {
+            if let b, b.canSwitch {
+                Button("换成独立浏览器…", systemImage: "macwindow.badge.plus") { model.browserSetup(a) }
+                    .help(b.offer?.why ?? "")
+                Divider()
+            }
             Button("备份", systemImage: "externaldrive.badge.plus") { model.browserBackup(a.ref) }
                 .disabled(!used)
             if let backups = b?.backups, !backups.isEmpty {

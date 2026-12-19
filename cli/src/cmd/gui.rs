@@ -532,8 +532,10 @@ fn gui_account(
         } else if tool.kind == Kind::Codex && !has_bin {
             why.set("app", "tool_missing"); // ChatGPT App 打开前要用 codex 命令检查设置
         }
-        if !env.chrome {
-            why.set("web", "no_chrome"); // 没有 Chrome 时 cca web 只能用默认浏览器打开，不经账号的出口
+        // 这个账号用的浏览器（Google Chrome，启用了独立浏览器的是 CCA-Chromium）没装、还用不了：不拿系统默认的浏览器打开（不经账号的出口）
+        let opens = if cfg!(target_os = "macos") { env.browser.opens(tool, &e).is_some() } else { env.chrome };
+        if !opens {
+            why.set("web", "no_chrome");
         }
         if !tool.has_usage {
             why.set("usage", "unsupported"); // 现在三种工具都有（旧版 cca 的 agy 是它）

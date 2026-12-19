@@ -773,6 +773,7 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
                   && b.backups.map(\.atEpoch) == b.backups.map(\.atEpoch).sorted(by: >) && Set(b.backups.map(\.id)).count == b.backups.count)
             check("\(n) browser 的编号是 16 个十六进制字符，没用过的没有编号", b.id.map { $0.range(of: "^[0-9a-f]{16}$", options: .regularExpression) != nil }
                   ?? true)
+            check("\(n) 只有用 Google Chrome 打开的才说能换成独立浏览器；它没有固定的配置", b.kind.map(\.isKnown) ?? true && (b.usesChrome ? b.config == nil && b.chip == nil : b.offer == nil))
             check("\(n) browser 的备份不超过 keep + 1 份（刚恢复的那一份不清）", b.backups.count <= b.keep + 1, "\(b.backups.count)")
             check("\(n) browser 的备份为什么做的认得（null、restore、import）", b.backups.allSatisfy { $0.auto == nil || ["restore", "import"].contains($0.auto!) })
         }

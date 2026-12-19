@@ -353,8 +353,8 @@ object DemoAccounts {
             "dropped" to mapOf("id" to team(2), "name" to "书房组", "del" to true),
             // 时区跟出口关着；还没检测过模型（能请电脑检测）
             "tz" to false,
-            // 浏览器还没打开过（没有资料、没有备份：「备份」灰着），也还没给它启用
-            "browser" to browser(null, null, null, backups = emptyList(), extra = mapOf("need" to "slot")),
+            // 没启用独立浏览器：用电脑上的 Google Chrome；还没打开过（没有资料、没有备份：「备份」灰着）
+            "browser" to browser(null, null, null, backups = emptyList(), extra = mapOf("chrome" to true, "hw" to "Google Chrome")),
             "fp_can" to true,
             "cost" to cost(
                 7.5, 3, weekly, now, 2.0, listOf(0.968, 0.9702),

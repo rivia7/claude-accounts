@@ -769,8 +769,8 @@ enum DemoAccounts {
                 "dropped": ["id": team(2), "name": "书房组", "del": true],
                 // 时区跟出口关着；还没检测过模型（能请电脑检测）
                 "tz": false,
-                // 浏览器还没打开过（没有资料、没有备份：「备份」灰着）
-                "browser": browser(id: nil, made: nil, dev: nil, backups: [], extra: ["need": "slot"]),
+                // 没启用独立浏览器：用电脑上的 Google Chrome；还没打开过（没有资料、没有备份：「备份」灰着）
+                "browser": browser(id: nil, made: nil, dev: nil, backups: [], extra: ["chrome": true, "hw": "Google Chrome"]),
                 "fp_can": true,
                 "cost": cost(7.5, weeks: 3, weekEnd: weekly, now: now, seed: 2.0, hit: [0.968, 0.9702],
                              models: [("claude-sonnet-5-5", 0.81, nil), ("claude-opus-5-5", 0.19, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)]),

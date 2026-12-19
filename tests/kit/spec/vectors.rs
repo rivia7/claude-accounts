@@ -669,3 +669,35 @@ fn signed_requests_reach_a_tls_server() {
     assert_eq!(try_post(dir.join("dev"), closed, "keys", &extra).unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
     assert!(catch_unwind(AssertUnwindSafe(|| post(dir.join("dev"), closed, "keys", &extra))).is_err());
 }
+
+/// 独立浏览器的授权：和 `cli/src/cmd/browser/license.rs`、内核（cca-browser 的 `cca_license.cc`）的测试同一份数据
+#[test]
+fn a_browser_licence_opens_one_config() {
+    let salt = "ab".repeat(32);
+    let pid = "0123456789abcdef0123456789abcdef";
+    assert_eq!(identity_salt(&salt, pid), "5b73e53a33f56f6a2be22e6bd626efb7");
+    assert_eq!(browser_pid(&salt, "claude", "Alice@Example.com"), browser_pid(&salt, "claude", "alice@example.com"));
+    assert_ne!(browser_pid(&salt, "claude", "alice@example.com"), browser_pid(&salt, "codex", "alice@example.com"));
+    let fixed = concat!(
+        r#"{"salt":"5b73e53a33f56f6a2be22e6bd626efb7","seed":987654321,"platform":"macos","brand":"Chrome","#,
+        r#""hardware_concurrency":12,"device_memory":8,"screen_width":1512,"screen_height":982,"device_scale_factor":2.0,"#,
+        r#""storage_quota_gb":512,"canvas_noise":false,"audio_noise":false,"client_rects_noise":false,"fonts_noise":false,"#,
+        r#""webgl_spoof":true,"anti_tamper_mode":true,"avail_top":38,"color_depth":30,"webgl_vendor":"Google Inc. (Apple)","#,
+        r#""webgl_renderer":"ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)","webgpu_vendor":"apple","#,
+        r#""webgpu_architecture":"metal-3"}"#,
+    );
+    let gateway = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3";
+    let doc = |fixed: &str, pid: &str| {
+        obj! {
+            "fixed" => fixed,
+            "license" => obj! {
+                "v" => 1, "tid" => "45391bb0e9129a8a817e3e03219a08a8", "pid" => pid,
+                "cfg" => "c3f6f55dc0869ff60cec1914d8ed3120fa4b3dc894504145311139818d02c027", "iat" => 1_766_000_000,
+                "sig" => "qwtYrrSll7q8ei6Zppotifj9h6W0kn/miSZU+bEE4ZQuNPI9ujiEOeHrsWBLYDLh7KmYMjh7RPT7F2Gamj+IBQ==",
+            },
+        }
+    };
+    assert_eq!(identity_open(&doc(fixed, pid), gateway).map(|c| c["seed"].i64()), Ok(987_654_321));
+    assert_eq!(identity_open(&doc(&fixed.replace("987654321", "987654322"), pid), gateway), Err("配置对不上"));
+    assert_eq!(identity_open(&doc(fixed, &"0".repeat(32)), gateway), Err("不是网关签的"), "授权只管签的那一个账号");
+}

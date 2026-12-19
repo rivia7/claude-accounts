@@ -1035,6 +1035,8 @@ fn grant_of(t: &Team, config: &Dict) -> Option<PlanGrant> {
 pub struct AccountBrowserAccess {
     pub tid: String,
     pub team_name: String,
+    /// Team 的随机数（授权的盐从它派生，网关没有）
+    pub salt: String,
     pub id_key_path: String,
     pub pid: String,
     pub key_epoch: i64,
@@ -1044,25 +1046,6 @@ pub struct AccountBrowserAccess {
     pub grant: Option<PlanGrant>,
     pub roster: Option<ProfileRoster>,
     pub seat: Option<MemberSeat>,
-}
-
-impl AccountBrowserAccess {
-    /// 写入 `<chrome>/cca-identity.json` 供 `CCA-Chromium` C++ 内核纯离线 0ms 验签的 `license` 对象
-    pub fn identity_license_dict(&self) -> Option<Dict> {
-        let (Some(g), Some(r)) = (&self.grant, &self.roster) else {
-            return None;
-        };
-        if !r.contains(&self.pid) {
-            return None;
-        }
-        Some(dict! {
-            "v" => 1,
-            "tid" => self.tid.as_str(),
-            "pid" => self.pid.as_str(),
-            "grant" => g.to_dict(),
-            "roster" => r.to_dict(),
-        })
-    }
 }
 
 /// 查找某个 `(tool, email)` 归属的 Team 浏览器视图（优先按 `policy_sources` 匹配已同步 Team，再匹配单机未挂载本地 Team）。
@@ -1110,10 +1093,19 @@ pub enum Block {
     NoKey,
 }
 
-/// 核对某个账号在 Team 配额下能否使用独立反检测浏览器与备份，并返回其零知识密钥与许可证上下文。
-/// 非 Team 账号（或尚未启用 `browser_service` / `browser_profiles` 的普通 CLI Team 账号）返回 `Ok(None)`，保持完全兼容。
+/// 这个账号启用了独立浏览器没有：启用了的是它的密钥和凭证；没启用的（不在激活过的 Team 里、没轮到名额）是 None，用本机的 Google Chrome。
+/// 启用了、这会儿还用不了的（名单没和网关对上、这台设备没同步到它的配置）是 Err：资料在独立浏览器那边，不能悄悄换成 Chrome
 pub fn resolve_account_browser(tool: &Tool, email: &str) -> Result<Option<AccountBrowserAccess>, (&'static str, String)> {
-    resolve_in(&all_team_browser_views(), tool, email).map_err(|(_, why)| ("browser_quota", why))
+    slot_in(&all_team_browser_views(), tool, email).map_err(|why| ("browser_quota", why))
+}
+
+/// 同 `resolve_account_browser`，看给的这几份视图
+pub fn slot_in(views: &[TeamBrowserView], tool: &Tool, email: &str) -> Result<Option<AccountBrowserAccess>, String> {
+    match resolve_in(views, tool, email) {
+        Ok(a) => Ok(a),
+        Err((Block::Roster | Block::NoKey, why)) => Err(why),
+        Err(_) => Ok(None),
+    }
 }
 
 /// 管理员看到的是怎么做，成员看到的是请谁做
@@ -1221,6 +1213,7 @@ pub fn resolve_in(views: &[TeamBrowserView], tool: &Tool, email: &str) -> Result
     Ok(Some(AccountBrowserAccess {
         tid: view.team.id.clone(),
         team_name: view.team.name.clone(),
+        salt: view.salt.clone(),
         id_key_path: view.team.path("id_ed25519"),
         pid,
         key_epoch,
@@ -1450,11 +1443,12 @@ fn commercial_curl(
 
 // ---- CLI 子命令（`team-activate`、`team-browser-profile`、`commercial-issue`） ----
 
-/// 激活以后启用哪几个账号（激活过的 Team，没启用的账号就打不开独立浏览器了，所以尽量都启用）：
+/// 激活以后启用哪几个账号（没启用的接着用本机的 Google Chrome）：
 /// 1. 已经启用的照旧，比名额多也留着（换小了：多出来的排在后面用不了，续上、升级以后又能用）；
 /// 2. 这次点名的（`want`：安装引导里正在弄的那个账号），没有空位时不挤掉别人；
-/// 3. 第一次激活，或者原来是满的、这次换了更大的套餐：剩下的空位接着给别的账号——这台 Mac 上已经在用浏览器的先（不能让正在用的
-///    激活以后反而打不开），然后照工具、邮箱的先后。自己移出去过账号的（原来没满）不再自动加
+/// 3. 第一次激活，或者原来是满的、这次换了更大的套餐：剩下的空位接着给别的账号——这台 Mac 上已经在用独立浏览器的先（`used`：不让它激活
+///    以后反而换回 Google Chrome），然后照工具、邮箱的先后。自己移出去过账号的（原来没满）不再自动加；这次点了名的，没点到、也没在用
+///    独立浏览器的不动：网站会当成换了一台电脑，不悄悄换
 fn default_profiles_for_team(
     config: &Dict,
     max_profiles: usize,
@@ -1481,7 +1475,9 @@ fn default_profiles_for_team(
                 }
             }
         }
-        rest.extend(later);
+        if want.is_empty() {
+            rest.extend(later);
+        }
     }
     for x in want.iter().cloned().chain(rest) {
         if picked.len() >= max_profiles {
@@ -1587,7 +1583,7 @@ pub fn cmd_commercial_issue(args: &[String]) -> R<()> {
     Ok(())
 }
 
-fn gateway_fault(code: i64, j: &Dict) -> (&'static str, String) {
+pub(crate) fn gateway_fault(code: i64, j: &Dict) -> (&'static str, String) {
     let err = j.str("error").map(|s| s.to_string()).unwrap_or_default();
     let msg = j.str("message").map(|s| s.to_string()).unwrap_or_default();
     // 认得的自己说（网关可能是旧版的，它的说法是照协议写的）；带着数、带着日期的和不认得的照网关说的
@@ -2596,17 +2592,20 @@ mod tests {
         };
         let names = |l: &[(&'static str, String)]| l.iter().map(|(t, e)| format!("{t}:{e}")).collect::<Vec<_>>();
         let c = |e: &str| vec![("claude", e.to_string())];
-        // 第一次激活：点名的、正在用浏览器的在前，别的照工具、邮箱的先后补满
-        let first = default_profiles_for_team(&config, 3, 3, &c("c@example.com"), |t, _| t.name == "codex");
-        assert_eq!(names(&first), ["claude:c@example.com", "codex:d@example.com", "claude:a@example.com"]);
+        // 第一次激活：正在用独立浏览器的在前，别的照工具、邮箱的先后补满
+        let first = default_profiles_for_team(&config, 3, 3, &[], |t, _| t.name == "codex");
+        assert_eq!(names(&first), ["codex:d@example.com", "claude:a@example.com", "claude:b@example.com"]);
+        // 点名启用一个的：别的账号接着用 Google Chrome，不顺带换掉
+        let one = default_profiles_for_team(&config, 3, 3, &c("c@example.com"), |t, _| t.name == "codex");
+        assert_eq!(names(&one), ["claude:c@example.com", "codex:d@example.com"]);
         // 原来满着、换到更大的一档：补上剩下的；没满的是自己移出过，不再自动加
         config.set("browser_profiles", browser_profiles_dict(&first, |_, _| true).unwrap());
         assert_eq!(default_profiles_for_team(&config, 20, 3, &[], |_, _| false).len(), 4);
         assert_eq!(default_profiles_for_team(&config, 20, 20, &[], |_, _| false).len(), 3);
         // 换小了：启用过的都留着（多出来的排在后面），点名的挤不掉别人
-        let small = default_profiles_for_team(&config, 1, 20, &c("b@example.com"), |_, _| false);
+        let small = default_profiles_for_team(&config, 1, 20, &c("c@example.com"), |_, _| false);
         assert_eq!(small.len(), 3);
-        assert!(!names(&small).contains(&"claude:b@example.com".to_string()));
+        assert!(!names(&small).contains(&"claude:c@example.com".to_string()));
     }
 
     #[test]

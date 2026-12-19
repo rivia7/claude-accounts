@@ -17,6 +17,7 @@ pub mod config;
 pub mod cookies;
 pub mod identity;
 pub mod kernel;
+pub mod license;
 pub mod pack;
 pub mod setup;
 
@@ -26,12 +27,12 @@ use super::{arity, Cmd};
 use crate::core::base::{Lock, RO};
 use crate::core::model::{acct_id, adir, parse_key};
 use crate::core::tool::{t, Tool};
-use crate::py::fail::{exit, R};
+use crate::py::fail::{die, exit, Fail, R};
 use crate::py::fs::{self, load_quiet, makedirs_mode, save_json};
 use crate::py::obj::{Dict, List, V};
 use crate::py::time::{strftime_local, time};
 use crate::py::{base64, json, path, rand};
-use crate::{dict, out};
+use crate::{dict, err, out};
 use std::io::{self, Read};
 
 pub const CMDS: &[Cmd] = &[
@@ -602,6 +603,80 @@ fn copy_cookie_db_to_work(jar: &str, udd: &str) -> R<()> {
     Ok(())
 }
 
+/// 用本机的 Chrome 把 Cookie 写进 udd 的 `Default/Cookies`（它用自己的钥匙串加密），再起一遍读回来核对。返回（写进去几条，它不收的几条）；
+/// 没写成是 `Fail::Die(为什么)`，这里不往 stdout 说
+fn bake_cookies(chrome: &str, work: &Work, udd: &str, jar: &[Dict]) -> R<(usize, usize)> {
+    let log = work.at("chrome.log");
+    let mut refused = 0;
+    let mut c = cdp::Chrome::launch(chrome, udd, &log)?;
+    if !jar.is_empty() {
+        let all = dict! { "cookies" => V::List(List::from_vec(jar.iter().cloned().map(V::Dict).collect())) };
+        if c.call("Storage.setCookies", all).is_err() {
+            for p in jar {
+                if c.call("Storage.setCookies", dict! { "cookies" => V::List(crate::list![p.clone()]) }).is_err() {
+                    refused += 1;
+                }
+            }
+        }
+    }
+    let set = c.call("Storage.getCookies", Dict::new())?.list("cookies").map_or(0, |l| l.len());
+    c.close()?;
+    if set > 0 {
+        let file = path::join_all(&[udd, "Default", "Cookies"]);
+        if !path::isfile(&file) {
+            return die("Chrome 没把 Cookie 写进磁盘");
+        }
+        let check = work.at("check");
+        makedirs_mode(&path::join(&check, "Default"), 0o700)?;
+        std::fs::copy(&file, path::join_all(&[&check, "Default", "Cookies"]))?;
+        let (_, back) = read_cookies(chrome, &check, &log)?;
+        if back.len() < set {
+            return die(format!("核对时 Chrome 只读回 {} 条 Cookie（写进去的是 {set} 条）：没换上", back.len()));
+        }
+    }
+    Ok((set, refused))
+}
+
+/// 从独立浏览器换回本机的 Google Chrome（名额给了别的账号、退出了那个 Team）以后第一次打开：Cookie 是用 cca 的主密钥加密的，Chrome 读不了，
+/// 离线读出来、交给它重新写一遍，登录状态就还在。换之前自动备份一份；搬不成的照样打开，说一声要重新登录
+pub fn leave_dedicated(key: &str, live: &str, chrome: &kernel::ActiveBrowser) -> R<()> {
+    if last_kernel(live) != kernel::KernelKind::CcaChromium.id() {
+        return Ok(());
+    }
+    let Some(file) = cookies::resolve_cookies_db_path(live, false)?.filter(|f| cookies::is_sqlite_file(f)) else {
+        return Ok(());
+    };
+    let now = time();
+    let jar: Vec<Dict> = cookies::extract_cookies(live)?
+        .0
+        .iter()
+        .filter_map(cdp::cookie_param)
+        .filter(|p| p.get("expires").and_then(|e| e.as_num()).is_none_or(|e| e > now))
+        .collect();
+    make_backup(key, Some("migrate"), None)?;
+    let work = Work::new(&adir(key))?;
+    let udd = work.at("udd");
+    makedirs_mode(&udd, 0o700)?;
+    let set = match bake_cookies(&chrome.binary_path, &work, &udd, &jar) {
+        Ok((set, _)) => set,
+        Err(Fail::Die(_)) => 0,
+        Err(e) => return Err(e),
+    };
+    for suf in ["", "-journal", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{file}{suf}"));
+    }
+    if set > 0 {
+        std::fs::rename(path::join_all(&[&udd, "Default", "Cookies"]), &file)?;
+    }
+    let label = chrome.kind.label();
+    if set > 0 || jar.is_empty() {
+        err!("{} 没有用独立浏览器：换回 {label} 打开，登录状态搬过来了（{set} 条 Cookie）", name_now());
+    } else {
+        err!("{} 没有用独立浏览器：换回 {label} 打开，登录状态没搬过来，要重新登录一次", name_now());
+    }
+    Ok(())
+}
+
 fn is_fake_chrome_jar(jar: &str) -> bool {
     let Ok(mut f) = std::fs::File::open(jar) else { return false };
     let mut head = [0u8; 32];
@@ -651,6 +726,25 @@ pub fn migrate_legacy_chrome_cookies(key: &str, live: &str) -> R<()> {
     Ok(())
 }
 
+/// 这个账号启用了独立浏览器没有、现在用哪个浏览器打开（setup.rs 的 `browser_of`）。启用了、这会儿还用不了的说清楚、停下
+fn browser_now(email: &str) -> R<(bool, Option<kernel::ActiveBrowser>)> {
+    match super::team::commercial::resolve_account_browser(t(), email) {
+        Ok(a) => Ok((a.is_some(), setup::browser_of(a.is_some()))),
+        Err((code, why)) => refuse(code, why),
+    }
+}
+
+/// 这个账号现在拿 Google Chrome 打开（没启用独立浏览器）：没有固定的硬件配置
+fn chrome_now(email: &str) -> bool {
+    setup::Env::load().opens(t(), email).is_some_and(|b| b.kind == kernel::KernelKind::SystemChrome)
+}
+
+/// 这份资料上次是哪个浏览器打开的（`kernel::KernelKind::id`）；没打开过的、以前的 cca 打开的（那时候不记）是空的
+pub fn last_kernel(live: &str) -> String {
+    let state = load_quiet(&path::join(live, "cca-kernel-state.json")).and_then(|v| v.as_dict());
+    state.and_then(|d| d.str("kernel_id")).map(|s| s.to_string()).unwrap_or_default()
+}
+
 /// 口令（stdin 上的全部；末尾的换行不算）
 fn read_pass() -> R<Vec<u8>> {
     let mut buf = Vec::new();
@@ -680,44 +774,22 @@ fn collect_export_payload(key: &str) -> R<(Dict, usize, usize)> {
     };
     need_closed(&live)?;
 
-    let active = kernel::detect_active_browser();
-    let (version, cookies): (String, Vec<V>) = if cookies::is_sqlite_file(&jar) {
-        // 沙箱测试显式把浏览器指到不存在的位置（如 CCA_CHROME_APP=nowhere.app）时按无浏览器拒绝
-        if active.is_none()
-            && super::dock::home_swapped()
-            && (std::env::var("CCA_CHROMIUM_APP").is_ok() || std::env::var("CCA_CHROME_APP").is_ok())
-        {
-            return refuse("no_chrome", "没装 CCA-Chromium 浏览器内核：先运行 cca browser kernel install");
-        }
-        let (offline_got, opaque) = cookies::extract_cookies(&live)?;
-        if !offline_got.is_empty() {
-            let ver =
-                active.as_ref().map(|b| format!("{}/{}", b.kind.label(), b.version)).unwrap_or_else(|| "CCA-Chromium".to_string());
-            (ver, offline_got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect())
-        } else if opaque > 0 {
-            // 尚未迁移的旧版 Google Chrome Cookie：若装了本机 Chrome 则经无界面管道兜底读出
-            if let Some(sys) = kernel::detect_system_chrome() {
-                let work = Work::new(&acc)?;
-                let udd = work.at("udd");
-                copy_cookie_db_to_work(&jar, &udd)?;
-                let (ver, got) = read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?;
-                (ver, got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect())
-            } else {
-                (String::new(), Vec::new())
-            }
-        } else {
-            (String::new(), Vec::new())
-        }
-    } else {
-        let Some(sys) = active.filter(|b| b.kind == kernel::KernelKind::SystemChrome).or_else(kernel::detect_system_chrome) else {
-            return refuse("no_chrome", "没装 CCA-Chromium 或 Google Chrome：无法读取浏览器 Cookie");
-        };
+    let (_, active) = browser_now(&parse_key(key).1)?;
+    // 独立浏览器存的离线读得出来（钥匙串里是 cca 自己的主密钥），Google Chrome 存的要请它自己读
+    let (offline, opaque) = if cookies::is_sqlite_file(&jar) { cookies::extract_cookies(&live)? } else { (Vec::new(), 1) };
+    let (version, got) = if !offline.is_empty() || opaque == 0 {
+        (active.map_or_else(|| "CCA-Chromium".to_string(), |b| format!("{}/{}", b.kind.label(), b.version)), offline)
+    } else if let Some(sys) = kernel::detect_system_chrome() {
         let work = Work::new(&acc)?;
         let udd = work.at("udd");
         copy_cookie_db_to_work(&jar, &udd)?;
-        let (ver, got) = read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?;
-        (ver, got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect())
+        read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?
+    } else if last_kernel(&live) != kernel::KernelKind::CcaChromium.id() {
+        return refuse("no_chrome", "登录状态是 Google Chrome 存的，要装着它才读得出来：装上再来一次");
+    } else {
+        (String::new(), Vec::new())
     };
+    let cookies: Vec<V> = got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect();
 
     if cookies.is_empty() {
         return refuse("browser_empty", format!("没读出 {} 的 Cookie（还没登录过，或者这台 Mac 的钥匙串打不开）", name_now()));
@@ -774,10 +846,6 @@ fn write_sealed_file(file: &str, sealed: &[u8]) -> R<()> {
 fn export(key: &str, file: &str, force: bool, pass: &[u8]) -> R<(usize, usize, u64)> {
     if String::from_utf8_lossy(pass).chars().count() < PASS_MIN {
         return refuse("browser_short", format!("口令至少 {PASS_MIN} 个字符"));
-    }
-    let (_, email) = parse_key(key);
-    if let Err((code, why)) = super::team::commercial::resolve_account_browser(t(), &email) {
-        return refuse(code, why);
     }
     let file = check_export_target(file, force)?;
     let (payload, n_cookies, n_files) = collect_export_payload(key)?;
@@ -855,8 +923,8 @@ fn read_payload(file: &str, pass: &[u8]) -> R<Dict> {
 }
 
 /// 导入：
-/// - 默认 `CCA-Chromium`：在临时目录纯离线把 Cookie 用这台 Mac 钥匙串主密钥加密写进 SQLite `Default/Cookies`（`v11`），离线读回核对；
-/// - Intel Mac `SystemChrome` 回退：经无界面 Chrome 写进并用二次启动核对；
+/// - 启用了独立浏览器的：在临时目录纯离线把 Cookie 用这台 Mac 钥匙串主密钥加密写进 SQLite `Default/Cookies`（`v11`），离线读回核对；
+/// - 用本机 Google Chrome 的：经无界面 Chrome 写进去，再起一遍核对；
 ///
 /// 然后放进书签、Local Storage、IndexedDB、Session Storage，恢复固定的资料编号与硬件指纹身份，现在的资料先自动备份一份再换上。
 /// 返回 `(写进去的 Cookie 数, 过期没写的, 没收下的, 自动备份)`
@@ -865,22 +933,22 @@ fn import(key: &str, d: &Dict) -> R<(usize, usize, usize, Option<Backup>)> {
 }
 
 fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, usize, usize, Option<Backup>)> {
-    let (_, email) = parse_key(key);
-    if let Err((code, why)) = super::team::commercial::resolve_account_browser(t(), &email) {
-        return refuse(code, why);
-    }
+    let (dedicated, active) = browser_now(&parse_key(key).1)?;
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
     need_closed(&live)?;
 
-    let active = kernel::detect_active_browser();
-    if active.is_none()
-        && super::dock::home_swapped()
-        && (std::env::var("CCA_CHROMIUM_APP").is_ok() || std::env::var("CCA_CHROME_APP").is_ok())
-    {
-        return refuse("no_chrome", "没装 CCA-Chromium 浏览器内核：先运行 cca browser kernel install");
-    }
-    let use_system_chrome = active.as_ref().is_some_and(|b| b.kind == kernel::KernelKind::SystemChrome);
+    // 用独立浏览器的离线写，装没装都行；用 Google Chrome 的（Intel 的 Mac 上启用了独立浏览器的也是）要它自己写
+    let chrome = match &active {
+        Some(b) if b.kind == kernel::KernelKind::SystemChrome => Some(b.binary_path.clone()),
+        None if !dedicated || kernel::host_arch() == "x86_64" => {
+            return refuse(
+                "no_chrome",
+                "这台 Mac 上没有装 Google Chrome，导不进去：装上它，或者运行 cca browser setup 换成独立浏览器",
+            )
+        }
+        _ => None,
+    };
 
     let now = time();
     let mut raw_candidates = Vec::new();
@@ -917,37 +985,13 @@ fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, us
     makedirs_mode(&udd, 0o700)?;
     let set: usize;
 
-    if use_system_chrome {
-        let chrome = active.as_ref().expect("上面核对过").binary_path.as_str();
-        let mut c = cdp::Chrome::launch(chrome, &udd, &work.at("chrome.log"))?;
-        if !raw_candidates.is_empty() {
-            let all = dict! { "cookies" => V::List(List::from_vec(raw_candidates.iter().cloned().map(V::Dict).collect())) };
-            if c.call("Storage.setCookies", all).is_err() {
-                for p in &raw_candidates {
-                    if c.call("Storage.setCookies", dict! { "cookies" => V::List(crate::list![p.clone()]) }).is_err() {
-                        refused += 1;
-                    }
-                }
-            }
-        }
-        set = c.call("Storage.getCookies", Dict::new())?.list("cookies").map_or(0, |l| l.len());
-        c.close()?;
-        let jar = path::join_all(&[&udd, "Default", "Cookies"]);
-        if set > 0 && !path::isfile(&jar) {
-            return refuse("browser_chrome", "Chrome 没把 Cookie 写进磁盘");
-        }
-        if set > 0 {
-            let check = work.at("check");
-            makedirs_mode(&path::join(&check, "Default"), 0o700)?;
-            std::fs::copy(&jar, path::join_all(&[&check, "Default", "Cookies"]))?;
-            let (_, back) = read_cookies(chrome, &check, &work.at("chrome.log"))?;
-            if back.len() < set {
-                return refuse(
-                    "browser_chrome",
-                    format!("核对时 Chrome 只读回 {} 条 Cookie（写进去的是 {set} 条）：没换上", back.len()),
-                );
-            }
-        }
+    if let Some(chrome) = &chrome {
+        let (written, not_taken) = match bake_cookies(chrome, &work, &udd, &raw_candidates) {
+            Err(Fail::Die(why)) => return refuse("browser_chrome", why),
+            got => got?,
+        };
+        set = written;
+        refused += not_taken;
     } else {
         // 默认 CCA-Chromium：纯离线 SQLite + 钥匙串主密钥加密写入并离线读回核验（零 CDP 进程）
         let (written, inj_refused) = cookies::inject_cookies(&udd, &raw_candidates)?;
@@ -1038,15 +1082,15 @@ fn auto_text(a: Option<&str>) -> &'static str {
 }
 
 fn require_cloud_access(email: &str) -> R<(super::team::commercial::AccountBrowserAccess, Dict)> {
-    let access = match super::team::commercial::resolve_account_browser(t(), email) {
+    let access = match resolve_in(&super::team::commercial::all_team_browser_views(), t(), email) {
         Ok(Some(a)) => a,
         Ok(None) => {
             return refuse(
                 "browser_no_cloud",
-                format!("{} 还用不了云端：要先给它的 Team 激活浏览器服务（cca browser setup）", name_now()),
+                format!("{} 还用不了云端：云端备份只给启用了独立浏览器的账号（cca browser setup）", name_now()),
             )
         }
-        Err((code, why)) => return refuse(code, why),
+        Err((_, why)) => return refuse("browser_quota", why),
     };
     if access.endpoint.is_empty() {
         return refuse("browser_no_cloud", format!("「{}」是离线激活的，没有云端：联网再激活一次就有", access.team_name));
@@ -1218,10 +1262,16 @@ fn status(key: &str, paint: Paint) -> R<()> {
     let env = setup::Env::load();
     let (_, email) = parse_key(key);
     let ready = setup::of(&env, Some(tool), &email);
+    let opens = env.opens(tool, &email);
+    let chrome = opens.is_some_and(|b| b.kind == kernel::KernelKind::SystemChrome);
     let rec = record_of(&acc);
     let shown = crate::py::text::sh_quote(&name_now());
-    let cfg =
-        config::lines(&acc, rec.as_ref(), config::team_config(&env.views, tool, &email).as_ref(), &name_now(), tool.cmd, false);
+    // 用本机的 Google Chrome 的没有固定的配置
+    let cfg = if chrome {
+        Vec::new()
+    } else {
+        config::lines(&acc, rec.as_ref(), config::team_config(&env.views, tool, &email).as_ref(), &name_now(), tool.cmd, false)
+    };
     out!("{} 账号「{}」的浏览器资料", tool.label, name_now());
     match &rec {
         Some(r) => {
@@ -1263,8 +1313,17 @@ fn status(key: &str, paint: Paint) -> R<()> {
             }
         }
     }
-    if ready.ready() {
-        out!("  浏览器    {}", ready.summary(&env, paint));
+    match opens {
+        Some(b) if chrome => {
+            let how = if ready.ready() {
+                String::new()
+            } else {
+                format!("（换成独立浏览器：{} browser setup {shown}）", tool.cmd)
+            };
+            out!("  浏览器    {} {}{how}", b.kind.label(), b.version);
+        }
+        Some(_) => out!("  浏览器    {}", ready.summary(&env, paint)),
+        None => {}
     }
     let list = backups(&acc);
     if list.is_empty() {
@@ -1275,7 +1334,7 @@ fn status(key: &str, paint: Paint) -> R<()> {
             out!("    {}  {}  {:>8}  {}", i + 1, when(b.at), size_text(b.size), auto_text(b.auto.as_deref()));
         }
     }
-    if !ready.ready() {
+    if opens.is_none() {
         out!("还不能打开，差下面标着 › 的那一步（一步步来：{} browser setup {shown}）", tool.cmd);
         for l in ready.lines(&env, paint) {
             out!("{l}");
@@ -1309,19 +1368,27 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
         .map_or(V::None, |x| V::Int(x.floor() as i64));
     let (_, email) = parse_key(key);
     let team_profile = resolve_in(&env.views, tool, &email).is_ok_and(|a| a.is_some());
-    let team = config::team_config(&env.views, tool, &email);
+    let opens = env.opens(tool, &email);
+    let switch = setup::of(env, Some(tool), &email);
+    // 用本机的 Google Chrome 的：没有机型、配置，别的都好了；能换成独立浏览器的说怎么换（Intel 的没有对应的安装包）
+    let chrome = opens.is_some_and(|b| b.kind == kernel::KernelKind::SystemChrome);
+    let offer = chrome && !switch.ready() && kernel::host_arch() != "x86_64";
+    let team = config::team_config(&env.views, tool, &email).filter(|_| !chrome);
     V::Dict(dict! {
+        "kind" => opens.map_or(V::None, |b| V::from(b.kind.id())),
         "id" => rec.as_ref().map_or(V::None, |r| r.at("id")),
-        "chip" => rec.as_ref().and_then(identity::chip_of).map_or(V::None, V::from),
+        "chip" => rec.as_ref().filter(|_| !chrome).and_then(identity::chip_of).map_or(V::None, V::from),
         "created_epoch" => rec.as_ref().map_or(V::None, |r| num(r, "created")),
         "device" => rec.as_ref().and_then(|r| r.get("device")).filter(|d| d.is_str()).unwrap_or(V::None),
         "from" => from,
         "cloud_synced_epoch" => cloud_epoch,
         "team_profile" => team_profile,
-        // 还差哪一步（装内核、给账号启用……），都好了是 ready
-        "setup" => setup::of(env, Some(tool), &email).doc(),
-        // 这个账号的浏览器是什么样子的电脑、和 Team 定的对得怎样
-        "config" => config::state_view(&acc, rec.as_ref(), team.as_ref(), &env.models),
+        // 还打不开时差哪一步（装内核、给账号启用……）；打得开的是 ready
+        "setup" => if opens.is_some() { setup::ready_doc(&switch) } else { switch.doc() },
+        // 用着本机的 Google Chrome、能换成独立浏览器：同 setup 的样子
+        "offer" => if offer { switch.doc() } else { V::None },
+        // 这个账号的浏览器是什么样子的电脑、和 Team 定的对得怎样（用本机的 Chrome 的没有）
+        "config" => if chrome { V::None } else { config::state_view(&acc, rec.as_ref(), team.as_ref(), &env.models) },
         "used" => has_content(&path::join(&acc, "chrome")),
         "keep" => KEEP as i64,
         "backups" => V::List(List::from_vec(list)),
@@ -1402,6 +1469,21 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
     match op {
         "status" => status(key, Paint::of(super::arg(args, 2, "") == "--color")),
         "config" => match super::arg(args, 2, "") {
+            // 没启用独立浏览器，用的是这台 Mac 上的 Google Chrome：没有固定的配置，没什么可换的
+            x if chrome_now(&email) => {
+                let shown = crate::py::text::sh_quote(&name_now());
+                let how = format!("要固定的硬件配置，先给它启用独立浏览器：{} browser setup {shown}", t().cmd);
+                if !x.is_empty() {
+                    return refuse(
+                        "browser_config_none",
+                        format!("{} 用的是 Google Chrome，没有固定的硬件配置。{how}", name_now()),
+                    );
+                }
+                out!("{} 账号「{}」的浏览器配置", t().label, name_now());
+                out!("  用的是这台 Mac 上的 Google Chrome，没有固定的硬件配置");
+                out!("  {how}");
+                Ok(())
+            }
             "peek" => config::peek(key),
             "team" | "own" => {
                 let _lock = Lock::acquire()?;

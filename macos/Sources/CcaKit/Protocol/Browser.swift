@@ -3,6 +3,8 @@ import Foundation
 /// 账号专属的浏览器（`account.browser`，PROTOCOL 2.2、4.4b；cca 4.0.27 起，只给 `can.browser` 为真的账号）：打得开了没有、网站看到的是什么样的电脑、
 /// 这份资料的编号、从哪台 Mac 导入的、这台 Mac 上的备份。cca 只读账号目录和 Team 的配置给的，App 不读资料目录。
 struct BrowserProfile: Decodable, Sendable, Equatable {
+    /// 现在拿哪个浏览器打开它；还打不开、旧版 cca 没有这一项是 nil
+    var kind: BrowserKind?
     /// 这份资料的编号（16 个十六进制字符）：第一次经 cca 打开这个账号的浏览器时定下，改别名、恢复备份都不变，导入别的 Mac 的那一份时换成那一份的。
     /// 还没打开过是 nil
     var id: String?
@@ -20,7 +22,9 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var teamProfile: Bool
     /// 打得开了没有、还差哪一步（安装引导）；旧版 cca 没有这一项：nil（照 `can_why.web` 提示）
     var setup: BrowserSetup?
-    /// 网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样；旧版 cca 没有这一项：nil
+    /// 用着这台 Mac 上的 Google Chrome、能换成独立浏览器：差哪一步、怎么换（同 `setup` 的样子）；别的是 nil
+    var offer: BrowserSetup?
+    /// 网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样；用 Google Chrome 的、旧版 cca 没有这一项：nil
     var config: BrowserConfig?
     /// 资料目录里有没有东西（打开过、导入过）：没有时「备份」灰着
     var used: Bool
@@ -30,7 +34,7 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var backups: [BrowserBackup]
 
     enum CodingKeys: String, CodingKey {
-        case id, chip, device, from, used, keep, backups, setup, config
+        case id, chip, device, from, used, keep, backups, setup, config, kind, offer
         case createdEpoch = "created_epoch"
         case cloudSyncedEpoch = "cloud_synced_epoch"
         case teamProfile = "team_profile"
@@ -45,7 +49,9 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
         from = c.lossy(BrowserOrigin.self, .from)
         cloudSyncedEpoch = c.double(.cloudSyncedEpoch)
         teamProfile = c.bool(.teamProfile) ?? false
+        kind = c.lossy(BrowserKind.self, .kind)
         setup = c.lossy(BrowserSetup.self, .setup)
+        offer = c.lossy(BrowserSetup.self, .offer)
         config = c.lossy(BrowserConfig.self, .config)
         used = c.bool(.used) ?? false
         keep = c.int(.keep) ?? 5
@@ -54,9 +60,13 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
 
     /// 最新的那一份备份（没有是 nil）
     var latest: BrowserBackup? { backups.first }
+    /// 没启用独立浏览器，用的是这台 Mac 上的 Google Chrome：没有固定的机型、配置
+    var usesChrome: Bool { kind == .systemChrome }
+    /// 能在这台 Mac 上换成独立浏览器（「更多」里的「换成独立浏览器…」）
+    var canSwitch: Bool { offer?.canContinue == true }
 }
 
-/// 专属的浏览器打得开了没有、还差哪一步（`browser.setup`，PROTOCOL 2.2、4.4b；docs/dev/browser.md「安装引导」）。没好时账号页说 `why`、给一个按钮，
+/// 专属的浏览器打得开了没有、还差哪一步（`browser.setup`，换成独立浏览器的是 `browser.offer`；PROTOCOL 2.2、4.4b；docs/dev/browser.md「安装引导」）。没好时账号页说 `why`、给一个按钮，
 /// 按了跑 `cca [codex|agy] browser setup KEY`：后面几步它自己接着做
 struct BrowserSetup: Decodable, Sendable, Equatable {
     /// 都好了：`web`、登录时能打开它

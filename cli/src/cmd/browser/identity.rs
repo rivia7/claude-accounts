@@ -535,8 +535,59 @@ fn account_exit_geo(key: &str) -> (String, String) {
     (ip, cc)
 }
 
+/// 配置里网站看得到、每次打开都一样的那些：授权管的就是它们（license.rs 的 `fixed_text` 照这里的先后、写法算摘要）。
+/// **先后、键名、取值的写法定了就不改**：改了，每个账号都要再向网关要一次授权。系统和 Chrome 的小版本、时区、语言、出口 IP、经纬度会跟着时间和
+/// 出口变，不在里面
+pub fn fixed_part(fp: &Dict) -> Dict {
+    let int = |k: &str, d: i64| fp.get(k).and_then(|v| v.as_int()).unwrap_or(d);
+    let os_plat = fp.str("os").map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "macos".into());
+    let mac = os_plat == "macos";
+    let brand =
+        fp.str("brand").filter(|s| !s.is_empty() && &**s != "Firefox").map(|s| s.to_string()).unwrap_or_else(|| "Chrome".into());
+    let (screen_w, screen_h) = (int("screen_width", 1512).max(900), int("screen_height", 982).max(640));
+    let anti_tamper = fp.get("anti_tamper_mode").is_none_or(|v| v.truthy());
+    let webgl_spoof = fp.get("webgl_spoof").is_none_or(|v| v.truthy());
+    let out = dict! {
+        "seed" => fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0).unwrap_or(123_456_789),
+        "platform" => os_plat.as_str(),
+        "brand" => brand.as_str(),
+        "hardware_concurrency" => int("hardware_concurrency", 10).clamp(2, 64),
+        "device_memory" => clamp_w3c_device_memory(int("device_memory", 8)),
+        "screen_width" => screen_w,
+        "screen_height" => screen_h,
+        "device_scale_factor" => fp.get("device_scale_factor").and_then(|v| v.as_num()).unwrap_or(if mac { 2.0 } else { 1.0 }),
+        "storage_quota_gb" => int("storage_quota_gb", 512).max(64),
+        "canvas_noise" => !anti_tamper && fp.truthy("canvas_noise"),
+        "audio_noise" => !anti_tamper && fp.truthy("audio_noise"),
+        "client_rects_noise" => !anti_tamper && fp.truthy("client_rects_noise"),
+        "fonts_noise" => !anti_tamper && fp.truthy("fonts_noise"),
+        "webgl_spoof" => webgl_spoof,
+        "anti_tamper_mode" => anti_tamper,
+    };
+    if mac {
+        let bar = fp.get("menu_bar_height").and_then(|v| v.as_int()).unwrap_or_else(|| infer_mac_menu_bar(screen_w, screen_h));
+        out.set("avail_top", bar);
+        out.set("color_depth", int("color_depth", 30));
+    }
+    if webgl_spoof {
+        for (k, def) in [
+            ("webgl_vendor", "Google Inc. (Apple)"),
+            ("webgl_renderer", "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)"),
+            ("webgpu_vendor", if mac { "apple" } else { "" }),
+            ("webgpu_architecture", if mac { "metal-3" } else { "" }),
+        ] {
+            let v = fp.str(k).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| def.to_string());
+            if !v.is_empty() {
+                out.set(k, v.as_str());
+            }
+        }
+    }
+    out
+}
+
 /// 组装并落盘 `<profile_dir>/cca-identity.json`（`0600`），返回冷启动参数。
 /// `follow_exit_tz` 为真（即「时区跟出口」开启且拿到有效出口时区）且已知出口国家时才同步对齐浏览器语言；关闭时不强制改写浏览器语言。
+/// license：授权管的那段原文和授权（license.rs）。平铺着的那几项照旧写：不验授权的旧内核读它们，验授权的只认原文里的
 pub fn write_launch_identity(
     key: &str,
     profile_dir: &str,
@@ -544,13 +595,13 @@ pub fn write_launch_identity(
     kernel_cr_ver: &str,
     resolved_tz: &str,
     follow_exit_tz: bool,
-    license: Option<Dict>,
+    license: Option<(String, Dict)>,
 ) -> R<LaunchIdentity> {
-    let seed_i = fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0).unwrap_or(123_456_789);
-    let seed = seed_i as u64;
-    let os_plat = fp.str("os").map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "macos".into());
-    let brand =
-        fp.str("brand").filter(|s| !s.is_empty() && &**s != "Firefox").map(|s| s.to_string()).unwrap_or_else(|| "Chrome".into());
+    let fixed = fixed_part(fp);
+    let int = |k: &str| fixed.get(k).and_then(|v| v.as_int()).unwrap_or(0);
+    let (seed, screen_w, screen_h) = (int("seed") as u64, int("screen_width"), int("screen_height"));
+    let os_plat = fixed.str("platform").map(|s| s.to_string()).unwrap_or_default();
+    let brand = fixed.str("brand").map(|s| s.to_string()).unwrap_or_default();
 
     let req_bv = fp.str("brand_version").map(|s| s.trim().to_string()).unwrap_or_default();
     let valid_bv = if !req_bv.is_empty() && (extract_major(&req_bv) == extract_major(kernel_cr_ver) || kernel_cr_ver.is_empty()) {
@@ -561,13 +612,6 @@ pub fn write_launch_identity(
         select_deterministic_browser_version(kernel_cr_ver, seed)
     };
 
-    let anti_tamper = fp.get("anti_tamper_mode").is_none_or(|v| v.truthy());
-    let dev_mem = clamp_w3c_device_memory(fp.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8));
-    let screen_w = fp.get("screen_width").and_then(|v| v.as_int()).unwrap_or(1512).max(900);
-    let screen_h = fp.get("screen_height").and_then(|v| v.as_int()).unwrap_or(982).max(640);
-    let dpr = fp.get("device_scale_factor").and_then(|v| v.as_num()).unwrap_or(if os_plat == "macos" { 2.0 } else { 1.0 });
-    let quota_gb = fp.get("storage_quota_gb").and_then(|v| v.as_int()).unwrap_or(512).max(64);
-    let cores = fp.get("hardware_concurrency").and_then(|v| v.as_int()).unwrap_or(10).clamp(2, 64);
     let explicit_os_ver = fp.str("os_version").map(|s| s.trim().to_string()).unwrap_or_default();
     let effective_os_ver =
         if explicit_os_ver.is_empty() { select_deterministic_os_version(&os_plat, seed) } else { explicit_os_ver };
@@ -581,54 +625,25 @@ pub fn write_launch_identity(
     } else {
         (None, String::new(), String::new())
     };
-    let webgl_spoof = fp.get("webgl_spoof").is_none_or(|v| v.truthy());
 
     let label = format!("{} · {}", t().label, name_of(key));
-    let identity = dict! {
-        "enabled" => true,
-        "seed" => seed_i,
-        "platform" => os_plat.as_str(),
-        "platform_version" => effective_os_ver.as_str(),
-        "brand" => brand.as_str(),
-        "hardware_concurrency" => cores,
-        "device_memory" => dev_mem,
-        "screen_width" => screen_w,
-        "screen_height" => screen_h,
-        "device_scale_factor" => dpr,
-        "storage_quota_gb" => quota_gb,
-        "webrtc_mode" => "disable_non_proxied_udp",
-        "webrtc_public_ip" => exit_ip.as_str(),
-        "canvas_noise" => if anti_tamper { false } else { fp.truthy("canvas_noise") },
-        "audio_noise" => if anti_tamper { false } else { fp.truthy("audio_noise") },
-        "client_rects_noise" => if anti_tamper { false } else { fp.truthy("client_rects_noise") },
-        "fonts_noise" => if anti_tamper { false } else { fp.truthy("fonts_noise") },
-        "webgl_spoof" => webgl_spoof,
-        "anti_tamper_mode" => anti_tamper,
-        "window_label" => label.as_str(),
-    };
+    let identity = dict! { "enabled" => true };
+    for (k, v) in fixed.items() {
+        identity.set(&*k, v);
+    }
+    for (k, v) in [
+        ("platform_version", effective_os_ver.as_str()),
+        ("webrtc_mode", "disable_non_proxied_udp"),
+        ("webrtc_public_ip", exit_ip.as_str()),
+        ("window_label", label.as_str()),
+    ] {
+        identity.set(k, v);
+    }
     if !resolved_tz.is_empty() {
         identity.set("timezone", resolved_tz);
     }
     if let Some(l) = langs {
         identity.set("languages", V::List(List::from_vec(l.iter().map(|s| V::from(*s)).collect())));
-    }
-    if os_plat == "macos" {
-        let mb = fp.get("menu_bar_height").and_then(|v| v.as_int()).unwrap_or_else(|| infer_mac_menu_bar(screen_w, screen_h));
-        identity.set("avail_top", mb);
-        identity.set("color_depth", fp.get("color_depth").and_then(|v| v.as_int()).unwrap_or(30));
-    }
-    if webgl_spoof {
-        for (k, def) in [
-            ("webgl_vendor", "Google Inc. (Apple)"),
-            ("webgl_renderer", "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)"),
-            ("webgpu_vendor", if os_plat == "macos" { "apple" } else { "" }),
-            ("webgpu_architecture", if os_plat == "macos" { "metal-3" } else { "" }),
-        ] {
-            let v = fp.str(k).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| def.to_string());
-            if !v.is_empty() {
-                identity.set(k, v.as_str());
-            }
-        }
     }
     if !valid_bv.is_empty() {
         identity.set("brand_version", valid_bv.as_str());
@@ -639,7 +654,8 @@ pub fn write_launch_identity(
         identity.set("longitude", jlon);
         identity.set("accuracy", fp.get("accuracy").and_then(|v| v.as_num()).unwrap_or(35.0));
     }
-    if let Some(lic) = license {
+    if let Some((text, lic)) = license {
+        identity.set("fixed", text);
         identity.set("license", lic);
     }
 

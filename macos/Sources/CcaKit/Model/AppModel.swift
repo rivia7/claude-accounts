@@ -1657,10 +1657,10 @@ final class AppModel {
     /// 正在备份、恢复、换配置的账号和那一句进度（「浏览器」一节照它写、灰掉按钮）
     private(set) var browserWorking: [AccountRef: String] = [:]
 
-    /// 「安装」「启用」「处理…」这些（照 `browser.setup.action`）：安装引导从差的那一步接着走，后面几步它自己接着做
-    /// （`cca [codex|agy] browser setup KEY` 的提问会话）
+    /// 「安装」「启用」「处理…」这些（照 `browser.setup.action`）、「换成独立浏览器…」（`browser.offer`）：安装引导从差的那一步接着走，
+    /// 后面几步它自己接着做（`cca [codex|agy] browser setup KEY` 的提问会话）
     func browserSetup(_ a: Account) {
-        guard phase == .ready, a.browser?.setup?.canContinue == true, browserWorking[a.ref] == nil else { return }
+        guard phase == .ready, let b = a.browser, b.setup?.canContinue == true || b.canSwitch, browserWorking[a.ref] == nil else { return }
         run(.browserSetup(prefix: prefix(a.tool), key: a.key, name: a.displayName))
     }
 

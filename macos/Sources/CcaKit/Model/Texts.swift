@@ -644,7 +644,7 @@ enum Texts {
         switch w {
         case .apiAccount: return "第三方 API 账号没有桌面 App、网页版和订阅用量"
         case .appMissing: return "未安装 \(appLabel)"
-        case .noChrome: return "还没装账号专属的浏览器：在终端里运行 cca browser setup"
+        case .noChrome: return "还没有能用的浏览器：装上 Google Chrome，或者在终端里运行 cca browser setup"
         case .notLoggedIn: return "未登录，无法查询用量"
         case .toolMissing: return "未安装 \(cliCommand(tool)) 命令"
         // 4.0.21 及以前的 cca 拿它说 Antigravity App 打不开（那时 cca 还不能按账号打开它）：现在的 cca 能，说更新 cca
@@ -1125,7 +1125,7 @@ enum Texts {
         case .activate: return "激活…"
         case .renew: return "续上…"
         case .install: return "安装"
-        case .enable: return "启用"
+        case .enable, .enroll: return "启用"
         case .upgrade: return "处理…"
         case .roster: return "再试一次"
         case .sync: return "同步"
@@ -1138,13 +1138,15 @@ enum Texts {
         nonEmpty([h?.model, h?.chip].compactMap { $0 }.joined(separator: " · "))
     }
 
-    /// 账号页那一行的标题：网站看到的电脑；旧版 cca 只给芯片，还没打开过的说什么时候定
+    /// 账号页那一行的标题：网站看到的电脑；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
     static func browserComputer(_ b: BrowserProfile?) -> String {
-        browserHardware(b?.config?.now) ?? b?.chip ?? "第一次打开时定下来"
+        if b?.usesChrome == true { return "Google Chrome" }
+        return browserHardware(b?.config?.now) ?? b?.chip ?? "第一次打开时定下来"
     }
 
     /// 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样
     static func browserComputerNote(_ b: BrowserProfile?) -> String {
+        if b?.usesChrome == true { return "用这个账号自己的资料和出口打开" }
         let c = b?.config
         let team = c?.team.map { "「\($0)」" } ?? "Team "
         let theirs = browserHardware(c?.theirs)

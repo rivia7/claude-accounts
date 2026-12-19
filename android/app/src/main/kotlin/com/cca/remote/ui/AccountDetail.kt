@@ -452,7 +452,7 @@ private fun BrowserSection(model: AppModel, state: AppState, peer: Peer, a: Acco
             b.need?.let { BrowserLine(Texts.browserNeed(it), Texts.browserNeedNote, if (it == "kernel") Glyph.Download else Glyph.Key) }
             // 还没准备好、也没打开过的：不说网站看到的是什么样的电脑
             if (b.need == null || b.id != null) {
-                BrowserLine(Texts.browserComputer(b), Texts.browserComputerNote(b, a.team), Glyph.Computer) {
+                BrowserLine(Texts.browserComputer(b), Texts.browserComputerNote(b, a.team), if (b.chrome) Glyph.Globe else Glyph.Computer) {
                     if (b.config == "differs") {
                         ManageAction(
                             "改用 Team 的…", Texts.browserSwitching, Glyph.Swap,

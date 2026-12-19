@@ -5,6 +5,8 @@
 //!   （`--codes-file`，`/v1/billing/redeem`），或者维护者直签（`--owner-pubkey`，`/v1/billing/owner-*`：60 秒有效、用一次就销毁的随机挑战，两层签名）。
 //! - 启用了哪些账号记成匿名的 pid（名册）：个数照套餐；免费版移出的名额过 `--swap-cooldown` 秒才空出来。设备都不限。
 //! - 没有邮箱、没有账号名、没有密钥；云端备份是端到端加密的 `CCAB` 密文，网关解不开。
+//! - 浏览器的授权（`POST /v1/browser/license`）：给启用着的账号的一份配置签一小份，CCA-Chromium 打开以前自己验，以后不用联网。一个名额 30 天里
+//!   最多给 5 份新的配置。安装包的清单里写着 `"license": 1` 的要 cca 写得出这一版授权，写不出的回 426。
 //! - 安装包和云端备份存 Cloudflare R2（纯 Rust 的 `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 读桶里的 `latest/release-manifest.json`
 //!   （兼容 `kernels/release.json`，内存里放 60 秒），给一个 5 分钟有效的下载地址；`/v1/vault/*` 读写 `vault/<tid>/<pid>/*`，
 //!   放在另一个桶里（`--vault-bucket`）：放安装包的桶可能是公开的。
@@ -18,11 +20,12 @@ use super::acme::roots;
 use super::http::{self, Conn, DeadlineStream, Head, Method, Reader, Request};
 use super::push::take;
 use super::{tls, x509, TS_WINDOW};
+use crate::cmd::browser::license::License;
 use crate::cmd::browser::pack::{peek_kdf, PackKdf};
 use crate::cmd::hub::hex32;
 use crate::cmd::team::commercial::{
-    dev_id_ok, load_ed25519_keypair, owner_grant_payload_without_ns, verify_admins_pure, verify_hybrid_sig, MemberSeat, PlanGrant,
-    ProfileRoster, ABS_VAULT_MAX_BYTES, FREE_SWAP_COOLDOWN_SECS, NS_OWNER, NS_REQ,
+    dev_id_ok, hex64_ok, load_ed25519_keypair, owner_grant_payload_without_ns, verify_admins_pure, verify_hybrid_sig, MemberSeat,
+    PlanGrant, ProfileRoster, ABS_VAULT_MAX_BYTES, FREE_SWAP_COOLDOWN_SECS, NS_OWNER, NS_REQ,
 };
 use crate::cmd::team::doc::{root_line, team_id};
 use crate::cmd::team::plans::{label_of, mb_text, paid_ids, paid_plan, Quota, FREE};
@@ -791,6 +794,7 @@ impl Server {
             "/v1/billing/owner-grant" => self.handle_owner_grant(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/team/roster" => self.handle_team_roster(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/kernel/resolve" => self.handle_kernel_resolve(req, &body_bytes, &body_dict, v09, now_f, now_s),
+            "/v1/browser/license" => self.handle_browser_license(req, &body_bytes, &body_dict, v09, now_f, now_s),
             _ => err_out(404, "not_found", "未知接口"),
         }
     }
@@ -1281,15 +1285,20 @@ impl Server {
         Ok(None)
     }
 
-    fn handle_kernel_resolve(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
-        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
-        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
+    /// 请求是这里激活过的 Team 的一台设备签的：给 Team 的编号和它带着的套餐凭证。不对时给要回的（状态码，原因码，说明）
+    fn signed_device(
+        &self,
+        req: &Request,
+        target_path: &str,
+        body_bytes: &[u8],
+        body: &Dict,
+        now_s: i64,
+    ) -> Result<(String, PlanGrant), (u16, &'static str, &'static str)> {
         let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "Team 的编号不对");
+            return Err((400, "bad_tid", "Team 的编号不对"));
         };
-        // 哪一档都能下载（免费版也是）：只认是这里激活过的 Team、它的设备
         let Some(grant) = self.grant_in(body, &tid) else {
-            return err_out(403, "bad_grant", "套餐凭证不是这里签的");
+            return Err((403, "bad_grant", "套餐凭证不是这里签的"));
         };
         let admins = body.dict("admins").and_then(|a| verify_admins_pure(&grant.root, &tid, &a));
         let Some(seat) = body
@@ -1297,10 +1306,56 @@ impl Server {
             .and_then(|s| MemberSeat::from_dict(&s))
             .filter(|s| s.tid == tid && s.verify(&grant.root, admins.as_ref()))
         else {
-            return err_out(403, "bad_seat", "这台设备的凭证不对：先运行 cca team sync 同步一次");
+            return Err((403, "bad_seat", "这台设备的凭证不对：先运行 cca team sync 同步一次"));
         };
-        if !self.verify_post_sig(req, "/v1/kernel/resolve", body_bytes, body, &seat.pub_key, now_s) {
-            return err_out(403, "denied", "这台设备的签名不对");
+        if !self.verify_post_sig(req, target_path, body_bytes, body, &seat.pub_key, now_s) {
+            return Err((403, "denied", "这台设备的签名不对"));
+        }
+        Ok((tid, grant))
+    }
+
+    /// `POST /v1/browser/license`：给一个启用着的账号（pid）的一份浏览器配置（cfg，配置原文的摘要）签授权，CCA-Chromium 打开以前自己验
+    /// （cmd/browser/license.rs）。名册不用带：账本里有，大套餐的名册一个请求放不下
+    fn handle_browser_license(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
+        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
+        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
+        let (tid, grant) = match self.signed_device(req, "/v1/browser/license", body_bytes, body, now_s) {
+            Ok(x) => x,
+            Err((c, e, m)) => return err_out(c, e, m),
+        };
+        let (Some(pid), Some(cfg)) = (body.str("pid").filter(|s| hex32(s)), body.str("cfg").filter(|s| hex64_ok(s))) else {
+            return err_out(400, "bad_id", "账号的编号、配置的摘要不对");
+        };
+        let codes = self.codes();
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = self.standing_of(&st, &codes, &tid, Some(&grant), now_s).profiles();
+        if !st.ledger.roster(&tid).is_some_and(|r| r.pids.iter().any(|p| *p == *pid)) {
+            return err_out(
+                402,
+                "profile_limit",
+                "授权网关记着的名单里没有这个账号：请 Team 的管理员运行 cca team browser-profile sync 对一遍",
+            );
+        }
+        match st.ledger.roster_mut(&tid).take_config(&pid, &cfg, slots, now_s) {
+            None => {
+                let why = "这个 Team 最近 30 天里换的浏览器配置太多了：过几天再来，或者升级套餐";
+                return err_out(402, "config_limit", why);
+            }
+            Some(true) if st.ledger.save(&self.state_file).is_err() => return err_out(500, "disk", "账本没存上"),
+            Some(_) => {}
+        }
+        let Some(license) = License::sign(&self.signing_kp, &tid, &pid, &cfg, now_s) else {
+            return err_out(500, "sign", "签发授权失败");
+        };
+        json_out(200, crate::dict! { "v" => 1, "license" => license.to_dict() })
+    }
+
+    fn handle_kernel_resolve(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
+        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
+        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
+        // 哪一档都能下载（免费版也是）：只认是这里激活过的 Team、它的设备
+        if let Err((c, e, m)) = self.signed_device(req, "/v1/kernel/resolve", body_bytes, body, now_s) {
+            return err_out(c, e, m);
         }
 
         let arch = body.str("arch").map(|s| s.to_string()).unwrap_or_else(|| "arm64".into());
@@ -1318,6 +1373,11 @@ impl Server {
                 manifest.copy()
             }
         };
+        // 这个内核要自己验授权，来要的 cca 写不出那一版的：给了它也打不开
+        let int = |d: &Dict, k: &str| d.get(k).and_then(|x| x.as_int()).unwrap_or(0);
+        if int(&entry, "license") > int(body, "license") {
+            return err_out(426, "old_client", "最新的 CCA-Chromium 要新一点的 cca：先更新 cca（cca update），再来一次");
+        }
         let tag = entry.str("tag").map(|s| s.trim().to_string()).unwrap_or_default();
         let mut version = entry.str("version").map(|s| s.trim().to_string()).unwrap_or_default();
         if version.is_empty() && !tag.is_empty() {
