@@ -233,6 +233,16 @@ data class AppState(
     fun status(p: Peer): HostStatus? = listings[p.pid]?.status
 
     /**
+     * 叫这个名字的 Team 的浏览器服务是哪一档（它的牌子照着画，HostBrowserPlan.liveTier）：先看 peer 这台电脑说的，再看别的电脑说的。账号、配对里
+     * 只有 Team 的名字：几个同名的 Team 说的不一样时分不清，和没激活、还没问到一样是 null（不画牌子）
+     */
+    fun teamTier(name: String?, peer: Peer? = null): String? {
+        if (name == null) return null
+        fun told(p: Peer): String? = status(p)?.team?.takeIf { it.name == name }?.plan?.liveTier
+        return peer?.let { told(it) } ?: peers.mapNotNull { told(it) }.distinct().singleOrNull()
+    }
+
+    /**
      * 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有（只让远程管理的那一份不算：它没有模板、起不了会话，
      * 见 manageable）
      */

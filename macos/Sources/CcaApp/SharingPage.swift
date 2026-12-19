@@ -42,6 +42,8 @@ struct SharingRow: View {
             Spacer(minLength: 4)
             if model.teams.contains(where: { $0.state.failing }) {
                 Tag(text: "Team 要处理", color: .orange)
+            } else {
+                HStack(spacing: 4) { ForEach(model.teams.prefix(3)) { TierSeal(tier: $0.liveTier, size: 17) } }
             }
         }
         .sidebarRowPadding()

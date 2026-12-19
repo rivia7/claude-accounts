@@ -66,7 +66,7 @@ struct LaunchSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
                             Text(peer.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil).lineLimit(1)
-                            if let team = peer.team { Tag(text: team) }
+                            if let team = peer.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)).textCase(nil) }
                         }
                         if launcher != nil {
                             Text(picksAccounts ? "选择电脑上的一个模板和一个账号：文件夹、参数都按模板设置（在电脑上修改），启动后会打开它的终端。"

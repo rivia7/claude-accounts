@@ -480,6 +480,16 @@ final class AppModel {
 
     func listing(_ p: Peer) -> PeerListing? { listings[p.pid] }
 
+    /// 叫这个名字的 Team 的浏览器服务是哪一档（它的牌子照着画，HostBrowserPlan.liveTier）：先看 peer 这台电脑说的，再看别的电脑说的。
+    /// 账号、配对里只有 Team 的名字：几个同名的 Team 说的不一样时分不清，和没激活、还没问到一样是 nil（不画牌子）
+    func teamTier(_ name: String?, on peer: Peer? = nil) -> String? {
+        guard let name else { return nil }
+        func told(_ p: Peer) -> String? { listing(p)?.status?.team.flatMap { $0.name == name ? $0.plan?.liveTier : nil } }
+        if let t = peer.flatMap(told) { return t }
+        let found = Set(peers.compactMap(told))
+        return found.count == 1 ? found.first : nil
+    }
+
     /// 小组件的那一份照现在查到的重写，写了让小组件重画（ios/Glance，docs/dev/ios.md「小组件」）：和上次写的一样、上次写的不到 5 分钟时
     /// 不写（小组件写着「几分钟前更新」，差几分钟不要紧；不然每 15 秒重画一次）；一台都没问到（没网）时不写，留着上次的和它的时间；
     /// 没有配对的电脑了就删掉。演示模式不碰

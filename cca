@@ -3756,17 +3756,19 @@ cmd_list() {
 }
 
 menu() {   # 选中的账号别名打印到 stdout
-	local last cur=0 n=0 i k choice add="＋ 添加新账号"
+	local last cur=0 n=0 i k choice add="＋ 添加新账号" marks
 	[ "$TOOL" = claude ] || add="＋ 添加 ${TOOL_LABEL} 账号"
 	local -a keys rows
 	while IFS= read -r k; do [ -n "$k" ] && { keys[n]="$k"; n=$((n + 1)); }; done < <(py keys)
 	i=0
 	while IFS= read -r k; do rows[i]="$k"; i=$((i + 1)); done < <(py rows "$(term_cols)")
 	last=$(py get last)
+	marks=$(py team-list marks "$(term_cols)" ${C_0:+--color})   # 这台设备的 Team 各是哪一档（都没激活浏览器服务时是空的）
 	for ((i = 0; i < n; i++)); do [ "${keys[i]}" = "$last" ] && cur=$i; done
 	if fancy_ok; then
 		say ""
 		say "${C_B}选择 ${TOOL_LABEL} 账号${C_0}    ${C_D}↑↓ 移动 · 回车确认 · 数字键直接选 · q 退出${C_0}"
+		[ -z "$marks" ] || say "$marks"
 		say ""
 		if [ "$TOOL" = agy ]; then arrow_menu "$cur" "${rows[@]}" "$add" "退出"   # agy 没有第三方 API 账号
 		else arrow_menu "$cur" "${rows[@]}" "$add" "＋ 添加第三方 API 账号" "退出"; fi
@@ -3782,6 +3784,7 @@ menu() {   # 选中的账号别名打印到 stdout
 	while :; do   # 没有完整终端时：输入编号
 		say ""
 		say "${C_B}选择 ${TOOL_LABEL} 账号${C_0}"
+		[ -z "$marks" ] || say "$marks"
 		say ""
 		for ((i = 0; i < n; i++)); do say "  $((i + 1)). ${rows[i]}"; done
 		say ""
@@ -7437,7 +7440,7 @@ review_prepare() {   # 并行评审（cca reviewer 选了账号时）：准备�
 }
 
 run_account() {
-	local key="$1" rc e dropped bad pn arg hosted_sid="${CCA_REMOTE_HOSTED:-}"
+	local key="$1" rc e dropped bad pn mark arg hosted_sid="${CCA_REMOTE_HOSTED:-}"
 	shift
 	need_bin
 	[ "$TOOL" != agy ] || agy_guard   # 这个版本的 agy 确实把登录存进账号目录的文件，才能让各账号分开登录
@@ -7462,7 +7465,8 @@ run_account() {
 	prepare_account "$key" || die "初始化账号目录失败"
 	if ! bad=$(py launch-check "$@"); then settings_warn "$bad" -- "$@"; return 1; fi
 	[ "$ACC_KIND" = api ] || ensure_login || exit 1
-	pn=$(py set-last "$key")   # 顺带拿到横幅里套餐那一句（Claude Code 记的套餐过时了才有）；协作的队员（CCA_SWARM_WORKER）不记上次用的
+	pn="" mark=""   # 顺带拿到横幅里的两行：套餐那一句（Claude Code 记的套餐过时了才有）、它的 Team 是哪一档；协作的队员（CCA_SWARM_WORKER）不记上次用的
+	{ IFS= read -r pn; IFS= read -r mark; } <<< "$(py set-last "$key" ${C_0:+--color})"
 	say ""
 	if [ "$ACC_KIND" = api ]; then
 		say "  ${C_B}${ACC_NAME}${C_0}   ${C_D}第三方 API · ${ACC_BASE_URL}${ACC_MODEL:+ · ${ACC_MODEL}}${C_0}"
@@ -7479,6 +7483,7 @@ run_account() {
 		else say "  ${C_D}出口${C_0}  ${ACC_NODE}（未检测）"; fi
 		leak_show "  ${C_D}泄露${C_0}  "
 		[ -z "$pn" ] || say "  ${C_D}套餐${C_0}  ${C_Y}${pn}${C_0}"
+		[ -z "$mark" ] || say "  ${C_D}Team${C_0}  ${mark}"
 	fi
 	say ""
 	child_env
@@ -9979,51 +9984,15 @@ team_browser_config() {   # cca team browser-config Team [list | set 账号 | ne
 	team_settle
 }
 
-team_state_say() {   # team_state_say 状态：给人看的说法
-	case "$1" in
-		ok) printf '已同步' ;;
-		pending) printf '还没同步过配置' ;;
-		local) printf '还没接上服务器' ;;
-		removed) printf '被管理员移除了' ;;
-		lost) printf '等管理员登记回去' ;;
-		*) printf '没同步成' ;;
-	esac
-}
-
-team_role_say() {   # team_role_say 角色：给人看的角色（py team-list 的 admin | coadmin | member）
-	case "$1" in
-		admin) printf '管理员' ;;
-		coadmin) printf '管理员（建 Team 的设备授予的）' ;;
-		*) printf '成员' ;;
-	esac
-}
-
-team_ls() {   # cca team [ls] [--json]：这台设备在哪些 Team 里（只看本机记着的，不联网）
-	local out id name role host state seq n why upd plan
+team_ls() {   # cca team [ls] [--json]：这台设备在哪些 Team 里（只看本机记着的，不联网）：一个 Team 一张卡片（辅助程序排好）
+	local out
 	case "$*" in
 		'') ;;
 		--json) py team-list --json; return ;;
 		*) die "用法: cca team ls [--json]" ;;
 	esac
-	out=$(py team-list ${C_0:+--color}) || exit 1
-	if [ -z "$out" ]; then
-		say "这台设备还不在任何 Team 里。有管理员给的邀请链接时运行 cca team join；自己建一个是 cca team new 名字"
-		return 0
-	fi
-	while IFS=$'\t' read -r id name role host state seq n why upd plan; do   # 没有的栏是 -（空的栏按制表符读会被并掉）；plan 是浏览器服务的档位和用量
-		[ "$host" != - ] || host=没有服务器
-		[ "$seq" != - ] || seq=""
-		[ "$n" != - ] || n=0
-		[ "$why" != - ] || why=""
-		[ "$plan" != - ] || plan=""
-		say "${name}（${id:0:8}）：$(team_role_say "$role")，${host}，$(team_state_say "$state")${seq:+，这台设备能用 ${n} 个账号}${plan:+，浏览器服务 ${plan}}${why:+
-    ${why}}"
-		# 服务器比这一版 cca 要的旧（上次同步时问到的）：建 Team 的设备能更新，别的设备只能请它更新
-		if [ -n "$upd" ] && [ "$upd" != - ]; then
-			if [ "$role" = admin ]; then warn "「${name}」的服务器要更新：${upd}。在 cca App 的「共享与同步」里点「更新服务器…」，或者运行 cca team deploy ${id:0:8} 用户@主机"
-			else warn "「${name}」的服务器要更新：${upd}。请建这个 Team 的管理员更新服务器"; fi
-		fi
-	done <<< "$out"
+	out=$(py team-list show ${C_0:+--color}) || exit 1
+	say "${out:-这台设备还不在任何 Team 里。有管理员给的邀请链接时运行 cca team join；自己建一个是 cca team new 名字}"
 }
 
 team_join() {   # cca team join [--stdin] [--name 名字]：问邀请链接（输入不显示；App 里是提问会话的 team.join，链接不对、过期了、用过了时带着原因重问），

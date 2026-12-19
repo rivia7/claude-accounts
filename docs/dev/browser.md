@@ -39,7 +39,7 @@
 各档的功能一样（CCA-Chromium、按账号固定的配置和它的同步、云端备份），**只按独立浏览器的个数卖，设备都不限**（维护者 2026-12-19 定的：以前还按设备数卖，多一样要比的、却没有多给什么）。
 一张表 `PLANS`，cca（显示、激活、升级的提示）和授权网关（激活码没写数时给多少）同用：
 
-| `plan` / 叫法 | 徽标（`tier`） | 独立浏览器 | 云端每个账号留几份、一份多大 | 别的 |
+| `plan` / 叫法 | 记号（`tier`） | 独立浏览器 | 云端每个账号留几份、一份多大 | 别的 |
 |---|---|---|---|---|
 | `free` Free | ○ 灰（`entry`） | 3 | 2 份，5 MiB | 不用注册、不到期；移出的名额 72 小时后才空出来；一台设备上最多 2 个免费的 Team |
 | `pro` Pro | ● 蓝（`standard`） | 20 | 10 份，10 MiB | 随时换账号 |
@@ -49,11 +49,18 @@
 - 一个 Team 手里有多少照授权网关的账本（下面「授权网关」），记的是买的那一刻给的数：改这张表不影响已经买了的。`business`（`listed` 是假）是 4.1.0-beta.3 及以前的叫法：照旧认，不再列。
   维护者直签（`--owner`）是同一档的浏览器十倍，云端两倍（`owner_quota`）。手里的名额可以比表里的多（直签的、以前签的），所以「再往上」「升到 …」只说名额比现在多的那一档，没有就不提（`next_of`）。
 - 设备不限，但凭证和接口里还留着以前的字段：`PlanGrant.max_seats`（签名的原文里有它，去掉的话以前的 cca 验不过）、`config.browser_plans` 的 `seats`、`browser_plan.max_seats` 都写 `SEATS`（10000），没人看。`MemberSeat` 只证明这台设备是这个 Team 的，不计数。
-- 客户端只看 `plan` 的样子（`plan_ok`：小写字母开头、最长 16 个字），不认得的照它自己的名字写、不画徽标。4.1.0-beta.3 及以前只认 free、pro、business，**不认得的当没激活**：
+- 客户端只看 `plan` 的样子（`plan_ok`：小写字母开头、最长 16 个字），不认得的照它自己的名字写、不画记号。4.1.0-beta.3 及以前只认 free、pro、business，**不认得的当没激活**：
   Team 换成 Max、Ultra 以前，先把它的设备都更新。网关签发时只认表里的；激活码文件里写了不认得的档位的码当作没有。
-- 徽标和账号自己的套餐（`plan_tier`）同一套画法。终端里只有 `plans::badge` 画（bash 拿现成的串：`BS_BADGE`、`TA_MARK`、`team-browser-profile list` 给的那一栏）：不是终端、设了 `NO_COLOR` 时只出记号和字，
-  256 色的终端上 Ultra 的字从左到右换颜色（`SPECTRUM`）。界面里用现成的 `PlanBadge`，**只放在 Team 的卡片上和它的「浏览器服务」那一行**：放到账号旁边，和账号自己的套餐（Claude 的 Max）分不清；
-  读屏念「浏览器服务：Max 套餐」（`Texts.browserPlanName`）。
+- **身份牌**（维护者 2026-12-19 要的：界面和终端都强调身份的区别；以前只有卡片上一颗小徽标）：一个 Team 是哪一档，画成一块**实心的牌子**，账号自己的套餐（`plan_tier`）还是灰胶囊里一颗小徽记
+  （`PlanBadge`），两种画法一眼分得开。颜色和记号同一套：Free 灰色空心的圈，Pro 蓝、Max 紫，Ultra 是 Logo 的整条渐变；到期了的照免费版画、字还是那一档的（`liveTier`、`Mark.late`），没激活的 Mac 上是虚线框、手机上是人像。
+  **账号、会话、电脑旁边的标签只放牌子和 Team 的名字，不写档位的字**：那里写「Max」会当成账号自己的套餐；鼠标指着、读屏念到卡片上的档位时说全（「浏览器服务：Max 套餐」，`Texts.browserPlanName`、`teamTagHelp`）。
+  - 终端（都在 `plans.rs`，bash 只拿现成的串）：`plate`（牌子：白字、这一档颜色的底，Ultra 的底一格一个颜色）、`card`（卡片：牌子、Team 的名字、这台设备是它的什么人，左边一条这一档颜色的竖线）、`marks_line`
+    （一行几块牌子，放不下的说还有几个）、`badge`（一行字里的小徽标：`BS_BADGE`、`TA_MARK`、`team-browser-profile list` 的那一栏）。用在 `cca team`（`py team-list show`）、`cca team activate [Team] --status`、
+    选账号的菜单标题下面（`py team-list marks 宽度`：都没激活时没有）、启动时的横幅（`py set-last` 的第二行：这个账号是哪个 Team 给的）、对照表的表头。不是终端、设了 `NO_COLOR` 时只有记号和字（竖线是空格，字一样），
+    16 色的终端用四种底色。`cca ls`、状态栏不放：每一行都一样的东西，一直占着地方。
+  - App：`TierSeal`（牌子）、`TeamPlate`（身份那一排很淡的底、细边）、`TeamIdentity`（牌子、名字、「Ultra · 你创建的」）在「共享与同步」里 Team 的卡片上；`TeamTag`（小牌子加名字）在账号页、远程会话的会话和电脑旁边（手机上是各页电脑的标题行）；
+    按 Team 筛着时筛选前面是它的牌子（Mac 的侧栏和菜单栏面板、手机的总览）；Mac 侧栏「共享与同步」那一行放最多三块小的。颜色都在 `TierStyle.paint`。
+  - 「你创建的」「你是管理员」「你是成员」：终端的 `role_say` 和三个 App 的 `Texts.teamStanding` 一字不差。手机上账号、配对只带着 Team 的名字：照放上来这个 Team 的那几台电脑说的画（`teamTier`），几个同名的说的不一样就不画。
 - 在哪看：`cca team plans`（对照表，标着这台设备的 Team 是哪一档；`--json` 和 `_gui state` 的 `config.browser_plans` 是同一份）、`cca team activate [Team]`（激活过的说是哪一档、几个名额、用到哪天、之后接着用什么）、
   `cca team browser-profile Team`、`cca browser setup`、`cca browser kernel`；Mac App「共享与同步」里 Team 的卡片（「⋯」里有「浏览器服务各档对照」）；手机「共享与同步」页（账号的状态里 `team.plan`）。
 - 激活：`cca team activate [Team]`，没激活过的当场开成免费版，什么都不问；到期了的先和网关对一遍，还是到期就问激活码；`--code` 直接输激活码（升级、续期）。只有管理员的设备能激活；这台一个 Team 都没有时先建一个只在本机的「个人组」。

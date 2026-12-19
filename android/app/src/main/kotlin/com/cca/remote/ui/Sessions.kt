@@ -123,7 +123,7 @@ fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
             pageItem("h " + p.pid) {
                 // 那台电脑让这台手机远程管理时右边是「⋯」（刷新用量、统计折合金额、恢复默认别名、开关远程会话和状态栏里的本次金额）
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MachineTitle(p, Modifier.weight(1f), viewOnly = state.listing(p)?.status?.allow == "view")
+                    MachineTitle(p, state.teamTier(p.team, p), Modifier.weight(1f), viewOnly = state.listing(p)?.status?.allow == "view")
                     if (state.manageable(p)) Box(Modifier.headerSlot()) { MachineMenu(model, state, p) }
                 }
             }

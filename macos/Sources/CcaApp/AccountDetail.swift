@@ -171,6 +171,7 @@ struct DetailHeader: View {
             if let m = nonEmpty(a.api?.model) { Tag(text: m) }
         } else {
             if let p = nonEmpty(a.plan) { PlanBadge(plan: p, tier: a.planTier) }
+            if let t = model.teams.first(where: { $0.id == a.team }) { TeamTag(team: t) }
             if let c = a.loginIssueColor {
                 Tag(text: Texts.login(a.login, loginEmail: a.loginEmail), color: c)
             }

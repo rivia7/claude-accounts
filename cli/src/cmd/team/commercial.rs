@@ -10,8 +10,8 @@
 use super::doc::{root_line, team_id, team_name_ok, AdminList, Signer, SEQ_MAX};
 pub use super::plans::plan_ok;
 use super::plans::{
-    badge, bar, label_of as plan_label, mb_text, next_doc, next_of, paid_ids, paid_labels, paid_plan, plan_of, tier_of, Paint,
-    Quota, FREE, SEATS,
+    badge, bar, card, label_of as plan_label, mb_text, next_doc, next_of, paid_ids, paid_labels, paid_plan, plan_of, tier_of, Mark,
+    Paint, Quota, FREE, SEATS,
 };
 use super::{admin, browserconf, fail, find_team, now, pub_line};
 use crate::cmd::dock::home_swapped;
@@ -1080,6 +1080,21 @@ pub fn find_in<'a>(views: &'a [TeamBrowserView], tool: &Tool, email: &str) -> Op
         .find(|v| !v.team.attached() && v.doc.dict("accounts").and_then(|a| a.dict(tool.name)).is_some_and(|m| m.has(&norm)))
 }
 
+/// 激活了浏览器服务的 Team，照加入的先后
+pub fn live_marks() -> Vec<Mark> {
+    all_team_browser_views().iter().filter_map(mark_of).collect()
+}
+
+/// 账号所在的 Team；不在 Team 里的、Team 没激活浏览器服务的是 None（启动时的横幅）
+pub fn account_mark(tool: &Tool, email: &str) -> Option<Mark> {
+    find_in(&all_team_browser_views(), tool, email).and_then(mark_of)
+}
+
+fn mark_of(v: &TeamBrowserView) -> Option<Mark> {
+    let g = v.grant.as_ref()?;
+    Some(Mark { id: g.plan.clone(), late: g.is_expired_at(now()), name: v.team.name.clone() })
+}
+
 /// 为什么这个账号现在用不了独立浏览器（安装引导照它给下一步：browser/setup.rs）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -1779,31 +1794,36 @@ fn show_status(t: &Team, view: Option<&TeamBrowserView>, paint: Paint) {
     };
     let max = g.effective_max_profiles() as i64;
     let late = g.is_expired_at(now());
-    out!("「{}」的浏览器服务：{}", t.name, badge(&g.plan, paint));
-    out!("  独立浏览器    {}{}", bar(used.len() as i64, max, paint), if admin { "" } else { "（这台设备拿到的）" });
-    out!("  云端备份      每个账号留 {} 份，一份最大 {}", g.vault_versions, mb_text(g.vault_max_bytes));
+    let mut rows = Vec::new();
+    rows.push(format!("独立浏览器    {}{}", bar(used.len() as i64, max, paint), if admin { "" } else { "（这台设备拿到的）" }));
+    rows.push(format!("云端备份      每个账号留 {} 份，一份最大 {}", g.vault_versions, mb_text(g.vault_max_bytes)));
     if let Some(exp) = g.expires() {
-        out!("  用到          {}", days_left(exp));
+        rows.push(format!("用到          {}", days_left(exp)));
     }
     if late {
-        out!("                启用过的账号照常打得开；再启用、存到云端按免费版算（{} 个）", FREE.profiles);
-        out!("                续上：cca team activate {id} --code");
+        rows.push(format!("              启用过的账号照常打得开；再启用、存到云端按免费版算（{} 个）", FREE.profiles));
+        rows.push(format!("              续上：cca team activate {id} --code"));
     }
     let later = later_of(view.and_then(|v| v.doc.dict("browser_service")).as_ref());
     if !later.is_empty() {
-        out!("  接着用        {}", later_line(&later));
+        rows.push(format!("接着用        {}", later_line(&later)));
     }
     if let Some(up) = next_of(&g.plan, max).filter(|_| !late) {
-        out!("  再往上        {}：{} 个独立浏览器（cca team plans 看对照）", badge(up.id, paint), up.profiles);
+        rows.push(format!("再往上        {}：{} 个独立浏览器（cca team plans 看对照）", badge(up.id, paint), up.profiles));
     }
+    let head = format!("{}  {}", paint.bold(&t.name), paint.dim(super::role_say(t)));
+    for l in card(&g.plan, late, &head, &rows, 0, paint) {
+        out!("{l}");
+    }
+    out!("");
     if used.is_empty() {
         out!(
-            "  还没有给账号启用独立浏览器{}",
+            "还没有给账号启用独立浏览器{}",
             if admin { format!("：cca team browser-profile {id} add 账号") } else { String::new() }
         );
         return;
     }
-    out!("  启用了独立浏览器的账号");
+    out!("启用了独立浏览器的账号");
     let models = crate::cmd::browser::config::models();
     let wide = used.iter().map(|(_, e)| width(e)).max().unwrap_or(0);
     for (tool, email) in &used {
@@ -1813,7 +1833,7 @@ fn show_status(t: &Team, view: Option<&TeamBrowserView>, paint: Paint) {
             format!("  {}（配置第 {} 版）", crate::cmd::browser::config::Hardware::of(&c.fp, &models).line(), c.rev)
         });
         let pad = " ".repeat(wide.saturating_sub(width(email)));
-        out!("{}", format!("    {label:<8} {email}{pad}{hw}").trim_end());
+        out!("{}", format!("  {label:<8} {email}{pad}{hw}").trim_end());
     }
 }
 

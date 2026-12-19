@@ -951,15 +951,103 @@ fn t_coadmin(r: &Dict) -> bool {
     matches!(r.get("coadmin"), Some(V::Bool(true)))
 }
 
+/// 这台设备和这个 Team 是什么关系，给人看的（App、手机上的 `Texts.teamRole` 说的是同样的话）
+fn role_say(t: &Team) -> &'static str {
+    match (&t.role, t.coadmin()) {
+        (Role::Admin, _) => "你创建的",
+        (_, true) => "你是管理员",
+        _ => "你是成员",
+    }
+}
+
+/// 上次同步的结果，给人看的（`team_row` 的 `state`）
+fn state_say(state: &str) -> &'static str {
+    match state {
+        "ok" => "配置已同步",
+        "pending" => "还没同步过配置",
+        "local" => "还没接上服务器",
+        "removed" => "被管理员移除了",
+        "lost" => "等管理员登记回去",
+        _ => "没同步成",
+    }
+}
+
+/// `cca team`：一个 Team 一张卡片。第一行是它是哪一档、叫什么、你在里面是什么，下面是浏览器服务用了多少、配置同步得怎样
+fn show_cards(paint: plans::Paint) {
+    let plan = |r: &Dict| r.dict("browser_plan").filter(|p| p.truthy("activated"));
+    let all = teams();
+    let rows_of: Vec<Dict> = all.iter().map(team_row).collect();
+    let id_of = |r: &Dict| plan(r).and_then(|p| p.str("plan")).map_or(String::new(), |p| p.to_string());
+    let ids: Vec<String> = rows_of.iter().map(id_of).collect();
+    let to = plans::widest(ids.iter().map(String::as_str), paint);
+    for (i, ((t, r), id)) in all.iter().zip(&rows_of).zip(&ids).enumerate() {
+        let mut rows = Vec::new();
+        let mut late = false;
+        if let Some(p) = plan(r) {
+            late = p.truthy("expired");
+            let n = |k: &str| p.get(k).and_then(|x| x.as_int());
+            let until = n("expires_epoch").map(|e| crate::py::time::strftime_local("%Y-%m-%d", e as f64));
+            let until = match until {
+                Some(day) if late => format!("，{}", paint.warn(&format!("{day} 到期了"))),
+                Some(day) => format!("，用到 {day}"),
+                None => String::new(),
+            };
+            rows.push(format!("独立浏览器 {}/{} 个账号{until}", n("used_profiles").unwrap_or(0), n("max_profiles").unwrap_or(0)));
+        }
+        let state = r.str("state").unwrap_or_default();
+        let mut line = state_say(&state).to_string();
+        if r.get("seq").and_then(|x| x.as_int()).is_some_and(|n| n > 0) {
+            line.push_str(&format!("，这台设备能用 {} 个账号", r.get("accounts").and_then(|x| x.as_int()).unwrap_or(0)));
+        }
+        if let Some(host) = r.str("host") {
+            line.push_str(&format!(" · {host}"));
+        }
+        rows.push(line);
+        if let Some(why) = r.str("error").filter(|w| !w.is_empty()) {
+            rows.push(why.to_string());
+        }
+        // 服务器比这一版 cca 要的旧（上次同步时问到的）：建 Team 的设备能更新，别的设备只能请它更新
+        if let Some(u) = r.dict("server_update") {
+            let how = if t.role == Role::Admin {
+                format!("在 cca App 的「共享与同步」里点「更新服务器…」，或者运行 cca team deploy {} 用户@主机", &t.id[..8])
+            } else {
+                "请建这个 Team 的管理员更新服务器".to_string()
+            };
+            rows.push(paint.warn(&format!("「{}」的服务器要更新：{}。{how}", t.name, u.at("why").py_str())));
+        }
+        if i > 0 {
+            out!("");
+        }
+        let head = format!("{}（{}）  {}", paint.bold(&t.name), &t.id[..8], paint.dim(role_say(t)));
+        for l in plans::card(id, late, &head, &rows, to, paint) {
+            out!("{l}");
+        }
+    }
+}
+
 /// py team-list [--json]：这台设备在哪些 Team 里（只看本机记着的，不联网）。--json：{"version": 1, "kind": "team_list",
 /// "teams": [team_row…]}；不带时一个 Team 一行：编号\t名字\t角色（admin | member | coadmin：别的管理员）\t地址:端口\t状态\t序号\t几个账号\t原因\t
-/// 服务器要更新的原因（不用是 -）\t浏览器服务：档位的徽标 用了几个/一共几个（没激活是 -；--color 给徽标上色）
+/// 服务器要更新的原因（不用是 -）\t浏览器服务：档位的徽标 用了几个/一共几个（没激活是 -；--color 给徽标上色）。
+/// show [--color]：给人看的，一个 Team 一张卡片（`cca team`）；marks 宽度 [--color]：选账号的菜单标题下面那一行，各个 Team 是哪一档（都没激活时什么都没有）
 pub fn cmd_team_list(args: &[String]) -> R<()> {
-    let (as_json, paint) = match args {
-        [] => (false, plans::Paint::Plain),
-        [a] if a == "--json" => (true, plans::Paint::Plain),
-        [a] if a == "--color" => (false, plans::Paint::of(true)),
-        _ => return Err(Fail::Die("用法: py team-list [--json | --color]".into())),
+    let color = args.last().is_some_and(|a| a == "--color");
+    let paint = plans::Paint::of(color);
+    let words: Vec<&str> = args.iter().take(args.len() - usize::from(color)).map(String::as_str).collect();
+    let as_json = match words.as_slice() {
+        [] => false,
+        ["--json"] if !color => true,
+        ["show"] => {
+            show_cards(paint);
+            return Ok(());
+        }
+        ["marks", cols] => {
+            let line = plans::marks_line(&commercial::live_marks(), cols.parse().unwrap_or(80), paint);
+            if !line.is_empty() {
+                out!("{line}");
+            }
+            return Ok(());
+        }
+        _ => return Err(Fail::Die("用法: py team-list [--json | show | marks 宽度] [--color]".into())),
     };
     let rows: Vec<Dict> = teams().iter().map(team_row).collect();
     if as_json {

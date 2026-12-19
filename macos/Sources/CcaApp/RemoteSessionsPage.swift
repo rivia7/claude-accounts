@@ -788,6 +788,16 @@ private struct RemoteSessionDragPreview: View {
     }
 }
 
+/// 会话、配对的电脑经哪个 Team 的服务器：它的牌子和名字；这台设备已经不在那个 Team 里的只写「Team」
+private struct RemoteTeamTag: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+
+    var body: some View {
+        if let t = model.teams.first(where: { $0.id == id }) { TeamTag(team: t) } else { Tag(text: "Team", color: .secondary) }
+    }
+}
+
 /// 一个会话：状态点、名字，内容简介（会话的标题，有才有），在哪个文件夹、开了多久、这次花了多少（这台 Mac 上的，记下了才有）；右边是「接入」
 /// （那台机器只让看时是「只看」），接不上时说原因。结束得了的会话还有「结束…」（等于关掉它的终端；cca 先问一句）：这台 Mac 上的，
 /// 别的机器上能操作、那边说结束得了的（`AppModel.canEndRemote`）。
@@ -816,7 +826,7 @@ private struct RemoteSessionLine: View {
                     Text(Texts.remoteName(session)).fontWeight(.medium).lineLimit(1)
                     // 起了别名的：后面再写是哪个程序、哪个账号
                     if session.alias != nil, let title = nonEmpty(Texts.remoteTitle(session)) { Text(title).foregroundStyle(.secondary).lineLimit(1) }
-                    if let team = session.team { Tag(text: model.teams.first { $0.id == team }?.name ?? "Team", color: .secondary) }
+                    if let team = session.team { RemoteTeamTag(id: team) }
                     if session.access == .view { Tag(text: "只看", systemImage: "eye") }
                     if let tag = session.swarm { SwarmTags(tag: tag, turn: session.turn) }
                     if open?.isRunning == true { Tag(text: "已接入", color: .green) }
@@ -914,7 +924,7 @@ private struct RemotePeerLine: View {
     private var line: some View {
         MachineLine(name: nonEmpty(peer.name) ?? peer.short, detail: Texts.remotePeerDetail(peer, now: now)) {
             if peer.web { Tag(text: "手机", color: .secondary) }
-            if let team = peer.team { Tag(text: model.teams.first { $0.id == team }?.name ?? "Team", color: .secondary) }
+            if let team = peer.team { RemoteTeamTag(id: team) }
             if peer.state == .gone { Tag(text: "对方已经取消配对", color: .orange) }
         } trailing: {
             Text("它接入这台 Mac 时").font(.caption).foregroundStyle(.secondary)

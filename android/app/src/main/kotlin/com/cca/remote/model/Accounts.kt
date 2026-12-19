@@ -2,12 +2,16 @@ package com.cca.remote.model
 
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.UseFirst
 
 /** 总览推进去的一个账号（iPhone 的 AccountRef）：哪台电脑（配对编号）上的哪个账号（这个配对里认这个账号的编号，AccountStatus.id） */
 data class AccountRef(val pid: String, val id: String)
+
+/** Team 的身份牌画哪一档（Mac App 的 TeamEntry.liveTier）：到期了的按免费版 */
+val HostBrowserPlan.liveTier: String get() = if (expired) "entry" else tier
 
 /**
  * 挡住一个账号的问题（iPhone 的 AccountTrouble：Mac App 的 Employee.Mood 里放上来的状态看得出的那几个；端口池的实况——端口连不上、

@@ -360,6 +360,9 @@ fn every_plan_says_what_it_gives(t: &mut Ctx) {
     let (tid, _) = new_team(&m, "示例组", &[ALICE]);
     let off = lines(&helper(&m, &["team-list"], ""));
     assert_eq!(off[0].split('\t').nth(9), Some("-"), "还没激活：{off:?}");
+    let bare_card = lines(&helper(&m, &["team-list", "show"], ""));
+    assert!(bare_card[0].starts_with("示例组（") && !bare_card.join("").contains("独立浏览器"), "没激活的没有牌子：{bare_card:?}");
+    assert!(lines(&helper(&m, &["team-list", "marks", "80"], "")).is_empty(), "都没激活时选账号的菜单里什么都不加");
     for (code, id, mark, next) in [
         ("", "free", "○ Free", Some("Pro")),
         ("PRO-1", "pro", "● Pro", Some("Max")),
@@ -383,14 +386,27 @@ fn every_plan_says_what_it_gives(t: &mut Ctx) {
             "{p}"
         );
         assert_eq!(p["tier"].str(), plans.iter().find(|x| x["id"].str() == id).expect("有")["tier"].str());
-        // 终端里上不上色说的字一样；档位靠记号也分得开，不是只靠颜色
-        for args in [vec!["team-plans", "table"], vec!["team-list"], vec!["team-activate", "show", &tid]] {
+        // 给人看的几处（cca team 的卡片、选账号的菜单标题下面那一行）说的是同一档、同样的数
+        let cards = lines(&helper(&m, &["team-list", "show"], ""));
+        assert!(cards[0].starts_with(mark) && cards[0].contains("示例组") && cards[0].ends_with("你创建的"), "{cards:?}");
+        assert!(cards[1].contains(&format!("独立浏览器 1/{max} 个账号")), "{cards:?}");
+        assert_eq!(cards[1].contains("用到 20"), id != "free", "免费版不到期：{cards:?}");
+        assert_eq!(lines(&helper(&m, &["team-list", "marks", "80"], "")), [format!("{mark} 示例组")]);
+        // 终端里上不上色说的字一样；档位靠记号也分得开，不是只靠颜色（牌子两边的空、左边的竖条是上色时才有的）
+        let words = |s: &str| s.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        for args in [
+            vec!["team-plans", "table"],
+            vec!["team-list"],
+            vec!["team-list", "show"],
+            vec!["team-list", "marks", "80"],
+            vec!["team-activate", "show", &tid],
+        ] {
             let plain = lines(&helper(&m, &args, "")).join("\n");
             let mut colored = args.clone();
             colored.push("--color");
             let rich = ran(m.sb.helper(&colored).env("TERM", "xterm-256color").input("").timeout(Duration::from_secs(60)));
             let rich = lines(&rich).join("\n");
-            assert!(rich.contains("\x1b[") && bare(&rich) == plain, "{args:?}：\n{rich}\n{plain}");
+            assert!(rich.contains("\x1b[") && words(&bare(&rich)) == words(&plain), "{args:?}：\n{rich}\n{plain}");
         }
     }
 

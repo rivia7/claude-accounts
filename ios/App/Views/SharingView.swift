@@ -93,24 +93,51 @@ struct SharingGroups {
     }
 }
 
-/// 一个 Team 一块（Mac App 的 TeamBlock）：名字、服务器，下面是在这个 Team 里的几台电脑
+/// 一个 Team 的身份（Mac App 的 TeamIdentity）：牌子、名字，下面是哪一档、电脑在里面是什么，再下面是服务器
+private struct TeamIdentity: View {
+    let group: TeamGroup
+
+    var body: some View {
+        let plan = group.plan
+        HStack(spacing: 12) {
+            if let plan {
+                TierSeal(tier: plan.liveTier, size: 40)
+            } else {
+                Image(systemName: "person.3").font(.title3).foregroundStyle(.secondary).frame(width: 40, height: 40).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Texts.nonEmpty(group.name) ?? "Team").font(.title3.weight(.semibold)).lineLimit(2)
+                HStack(spacing: 5) {
+                    if let plan {
+                        Text(plan.expired ? "\(plan.label) 到期了" : plan.label).fontWeight(.bold)
+                            .foregroundStyle(plan.expired ? AnyShapeStyle(.orange) : TierStyle.paint(plan.tier))
+                            .accessibilityLabel(Texts.browserPlanName(plan.label) + (plan.expired ? "，到期了" : ""))
+                        Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    Text(Texts.teamStanding(owner: group.machines.contains { $0.team.isOwner }, admin: group.machines.contains { $0.team.isAdmin }))
+                        .foregroundStyle(.secondary)
+                }
+                .font(.subheadline)
+                if !group.host.isEmpty {
+                    Text(group.host).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .accessibilityLabel("服务器 " + group.host)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .modifier(TeamPlate(tier: plan?.liveTier))
+    }
+}
+
+/// 一个 Team 一块（Mac App 的 TeamBlock）：是哪一档、叫什么、服务器，下面是在这个 Team 里的几台电脑
 private struct TeamCard: View {
     let group: TeamGroup
 
     var body: some View {
         let plan = group.plan
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Label(Texts.nonEmpty(group.name) ?? "Team", systemImage: "person.3").font(.headline)
-                    // 浏览器服务是哪一档（Mac App 的 Team 名字旁边也是它）
-                    if let plan { PlanBadge(plan: plan.label, tier: plan.tier, about: Texts.browserPlanName(plan.label)) }
-                }
-                if !group.host.isEmpty {
-                    Text(group.host).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        .accessibilityLabel("服务器 " + group.host)
-                }
-            }
+            TeamIdentity(group: group)
             if let plan {
                 InfoLine(text: Texts.teamBrowser(plan, now: Date().timeIntervalSince1970), systemImage: "globe", tint: plan.expired ? .orange : nil)
             }

@@ -209,9 +209,9 @@ private fun AccountHeader(model: AppModel, state: AppState, peer: Peer, a: Accou
                     FirstThatFits(Modifier, { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) } }, {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) }
                     })
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         SmallLabel(peer.name, Glyph.Computer)
-                        a.team?.let { SmallLabel(it, Glyph.People) }
+                        a.team?.let { TeamTag(it, state.teamTier(it, peer)) }
                     }
                 }
             }
@@ -586,7 +586,7 @@ private fun AccountTags(a: AccountStatus, m: AccountMood) {
     }
 }
 
-/** 一行小灰字，前面一个小图标（哪台电脑、哪个 Team） */
+/** 一行小灰字，前面一个小图标（哪台电脑） */
 @Composable
 private fun SmallLabel(text: String, glyph: Glyph) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

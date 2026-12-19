@@ -274,6 +274,9 @@ enum Texts {
         }
     }
 
+    /// 这台设备和这个 Team 是什么关系：身份牌上档位后面的那半句（终端的 `cca team`、两个手机上说的是同样的话）
+    static func teamStanding(owner: Bool, admin: Bool) -> String { owner ? "你创建的" : admin ? "你是管理员" : "你是成员" }
+
     /// Team 的服务器要更新：少了什么（cca 给的），谁来更新
     static func teamServerUpdate(_ t: TeamEntry, _ u: TeamServerUpdate) -> String {
         let why = nonEmpty(u.why).map { "：\($0)" } ?? ""
@@ -301,6 +304,12 @@ enum Texts {
 
     /// 浏览器服务的档位徽章念什么、悬停说什么：和账号自己的套餐（Claude 的 Max 这些）分清楚
     static func browserPlanName(_ label: String) -> String { "浏览器服务：\(label) 套餐" }
+
+    /// 鼠标指着账号旁边的 Team 标签（那里只有牌子和名字）：哪个 Team、它的浏览器服务是哪一档
+    static func teamTagHelp(_ t: TeamEntry) -> String {
+        let plan = t.browserPlan.flatMap { $0.activated ? "，" + browserPlanName($0.label) + ($0.expired ? "，到期了" : "") : nil } ?? ""
+        return "Team「\(nonEmpty(t.name) ?? String(t.id.prefix(8)))」" + plan
+    }
 
     /// Team 里的一个账号：有别名的「别名（邮箱）」，没有的只写邮箱；哪种工具的写在前面（菜单里用）
     static func teamAccountName(_ a: TeamAccount) -> String { nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email }

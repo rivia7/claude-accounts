@@ -159,9 +159,12 @@ fun AppUpdateBanner(model: AppModel, version: String) {
     }
 }
 
-/** 一台电脑的标题行（iPhone 的 MachineHeader，总览、用量统计、折合金额、共享与同步、会话列表共用）：电脑图标、名字、Team；viewOnly：那台电脑只让看 */
+/**
+ * 一台电脑的标题行（iPhone 的 MachineHeader，总览、用量统计、折合金额、共享与同步、会话列表共用）：电脑图标、名字、Team 和它的牌子
+ * （tier：AppState.teamTier）；viewOnly：那台电脑只让看
+ */
 @Composable
-fun MachineTitle(p: Peer, modifier: Modifier = Modifier, viewOnly: Boolean = false) {
+fun MachineTitle(p: Peer, tier: String?, modifier: Modifier = Modifier, viewOnly: Boolean = false) {
     Row(
         modifier.semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically,
@@ -176,7 +179,7 @@ fun MachineTitle(p: Peer, modifier: Modifier = Modifier, viewOnly: Boolean = fal
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        p.team?.let { Tag(it) }
+        p.team?.let { TeamTag(it, tier) }
         if (viewOnly) Tag("只看", Glyph.Eye)
     }
 }

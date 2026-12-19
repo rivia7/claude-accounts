@@ -136,7 +136,7 @@ private struct AccountHeader: View {
                         // 哪台电脑；Team 给的账号后面是哪个 Team（总览按 Team 筛照它）
                         HStack(spacing: 10) {
                             Label(peer.name, systemImage: "desktopcomputer")
-                            if let team = a.team { Label(team, systemImage: "person.3") }
+                            if let team = a.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)) }
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)

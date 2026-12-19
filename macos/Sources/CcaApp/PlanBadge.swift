@@ -15,26 +15,66 @@ enum TierStyle {
         .linearGradient(spectrum, startPoint: r.origin, endPoint: CGPoint(x: r.maxX, y: r.maxY))
     }
     private static let spectrum = Gradient(colors: Brand.spectrum)
+    /// 最低一档的灰
+    static let entry = Color(hex: 0x8E95A1)
+
+    /// 这一档的颜色，身份牌的底、档位的字、边线都用它：灰、蓝、紫、Logo 的整条渐变
+    static func paint(_ tier: PlanTier) -> AnyShapeStyle {
+        switch tier {
+        case .premium: return AnyShapeStyle(LinearGradient(colors: Brand.spectrum, startPoint: .topLeading, endPoint: .bottomTrailing))
+        case .advanced: return AnyShapeStyle(LinearGradient(colors: [Brand.violet.mix(with: .white, by: 0.2), Brand.violet], startPoint: .topLeading, endPoint: .bottomTrailing))
+        case .standard: return AnyShapeStyle(LinearGradient(colors: [Brand.blue.mix(with: .white, by: 0.2), Brand.blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+        default: return AnyShapeStyle(entry)
+        }
+    }
+}
+
+/// Team 的身份牌：浏览器服务是哪一档，画成一块实心的牌子。和账号自己的套餐（`PlanBadge`：灰胶囊里一颗小徽记）是两种画法，一眼分得开：
+/// 免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变；没激活的是虚线框
+struct TierSeal: View {
+    /// nil 是没激活
+    let tier: PlanTier?
+    var size: CGFloat = 36
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        let line = max(size * 0.055, 1)
+        ZStack {
+            if let tier, tier.isKnown, tier != .unknown, tier != .entry {
+                shape.fill(TierStyle.paint(tier))
+                TierMark(tier: tier, size: size * 0.5, flat: .white)
+            } else if let tier, tier == .entry {
+                shape.strokeBorder(TierStyle.entry, lineWidth: line)
+                TierMark(tier: tier, size: size * 0.46)
+            } else {
+                shape.strokeBorder(TierStyle.entry.opacity(0.7), style: StrokeStyle(lineWidth: line, dash: [size * 0.12, size * 0.09]))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
 }
 
 /// 档位的小徽记：圈 → 圆 → 菱形 → 四角星。浏览器服务的各档（Free、Pro、Max、Ultra）用同一套
 struct TierMark: View {
     let tier: PlanTier
     let size: CGFloat
+    /// 一种颜色画整个徽记（身份牌里是白的）；不给是各档自己的颜色
+    var flat: Color?
 
     var body: some View {
         Canvas { c, s in
             let w = s.width, r = CGRect(origin: .zero, size: s)
             switch tier {
             case .entry:
-                c.stroke(Path(ellipseIn: r.insetBy(dx: w * 0.14, dy: w * 0.14)), with: .color(Color(hex: 0x8E95A1)), lineWidth: w * 0.16)
+                c.stroke(Path(ellipseIn: r.insetBy(dx: w * 0.14, dy: w * 0.14)), with: .color(flat ?? TierStyle.entry), lineWidth: w * 0.16)
             case .standard:
-                c.fill(Path(ellipseIn: r.insetBy(dx: w * 0.08, dy: w * 0.08)), with: Self.tint(Brand.blue, w))
+                c.fill(Path(ellipseIn: r.insetBy(dx: w * 0.08, dy: w * 0.08)), with: flat.map { .color($0) } ?? Self.tint(Brand.blue, w))
             case .advanced:
                 var d = Path()
                 d.addRoundedRect(in: r.insetBy(dx: w * 0.17, dy: w * 0.17), cornerSize: CGSize(width: w * 0.16, height: w * 0.16), style: .continuous,
                                  transform: CGAffineTransform(translationX: w / 2, y: w / 2).rotated(by: .pi / 4).translatedBy(x: -w / 2, y: -w / 2))
-                c.fill(d, with: Self.tint(Brand.violet, w))
+                c.fill(d, with: flat.map { .color($0) } ?? Self.tint(Brand.violet, w))
             case .premium:
                 // 圆润的四角星：四条边向里弯
                 let m = w / 2
@@ -46,7 +86,7 @@ struct TierMark: View {
                     star.addQuadCurve(to: b, control: CGPoint(x: m + (a.x + b.x - w) * 0.12, y: m + (a.y + b.y - w) * 0.12))
                 }
                 star.closeSubpath()
-                c.fill(star, with: TierStyle.shading(r))
+                c.fill(star, with: flat.map { .color($0) } ?? TierStyle.shading(r))
             default:
                 break
             }
@@ -73,8 +113,6 @@ struct PlanBadge: View {
     let plan: String
     let tier: PlanTier
     var size: Size = .regular
-    /// 悬停、读屏说的（默认是「Max 套餐」）：Team 的浏览器服务的徽章在这里说清楚是谁的套餐
-    var about: String?
 
     var body: some View {
         let compact = size == .compact
@@ -91,8 +129,8 @@ struct PlanBadge: View {
         .padding(.horizontal, compact ? 6.5 : 8)
         .frame(height: size.height)
         .background(Capsule().fill(.quaternary.opacity(0.7)))
-        .help(about ?? Texts.planName(plan))
+        .help(Texts.planName(plan))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(about ?? Texts.planName(plan))
+        .accessibilityLabel(Texts.planName(plan))
     }
 }

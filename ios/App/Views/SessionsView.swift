@@ -137,7 +137,7 @@ private struct MachineSection: View {
             HStack(spacing: 8) {
                 Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
                 Text(peer.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil).lineLimit(1)
-                if let team = peer.team { Tag(text: team) }
+                if let team = peer.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)).textCase(nil) }
                 // 那台电脑只让这台手机看、不让操作（Mac App「远程会话」页的「它接入这台 Mac 时」选了「只看」）
                 if listing?.status?.allow == "view" { Tag(text: "只看", systemImage: "eye").textCase(nil) }
                 Spacer(minLength: 6)

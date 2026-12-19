@@ -7,6 +7,7 @@ import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.roundAway
@@ -24,6 +25,7 @@ import com.cca.remote.model.HostedAccount
 import com.cca.remote.model.Pages
 import com.cca.remote.model.hostStatuses
 import com.cca.remote.model.hostedAccounts
+import com.cca.remote.model.liveTier
 import com.cca.remote.ui.AccountDetail
 import com.cca.remote.ui.AccountSessions
 import com.cca.remote.ui.Advice
@@ -50,6 +52,7 @@ import com.cca.remote.ui.deskLabel
 import com.cca.remote.ui.fingerprintGlance
 import com.cca.remote.ui.launchCommand
 import com.cca.remote.ui.teamBrowser
+import com.cca.remote.ui.teamStanding
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -543,6 +546,12 @@ class AccountPagesTest {
         assertTrue(line, line.startsWith("浏览器服务：2/20 个账号用独立浏览器，") && line.endsWith("到期"))
         assertEquals(line + "，之后接着用 Max", Texts.teamBrowser(plan.copy(laterLabel = "Max"), now))
         assertEquals("浏览器服务：Pro 套餐", Texts.browserPlanName(plan.label))
+        // 身份牌：哪一档（到期了的按免费版）、电脑在里面是什么（Mac 的 TeamTests 查同样的三句）
+        assertEquals(listOf("standard", "entry"), listOf(plan.liveTier, plan.copy(expired = true).liveTier))
+        assertEquals(
+            listOf("你创建的", "你是管理员", "你是成员"),
+            listOf(Texts.teamStanding(owner = true, admin = true), Texts.teamStanding(owner = false, admin = true), Texts.teamStanding(owner = false, admin = false)),
+        )
         assertEquals("浏览器服务：1/3 个账号用独立浏览器", Texts.teamBrowser(HostBrowserPlan("free", "Free", "entry", 1, 3, 1825578000.0, false), now))
         val over = Texts.teamBrowser(plan.copy(label = "Max", expired = true), now)
         assertTrue(over, over.startsWith("浏览器服务的 Max 套餐 ") && over.endsWith("到期了：启用过的照常能用，再启用账号、存到云端按免费版算"))
@@ -550,6 +559,23 @@ class AccountPagesTest {
         val asking = SharingGroups.of(state.peers) { null }
         assertTrue(asking.teams.isEmpty())
         assertEquals(listOf("正在查询…", "正在查询…"), asking.others.map { it.second })
+    }
+
+    @Test
+    fun teamTagsShowTheTier() {
+        val (studio, air) = state.peers
+        fun with(p: Peer, plan: Map<String, Any>?): AppState {
+            val l = state.listings.getValue(p.pid)
+            val team = HostTeam.fromJson(mapOf("name" to "示例 Team", "role" to "admin", "state" to "ok", "plan" to plan))
+            return state.copy(listings = state.listings + (p.pid to l.copy(status = l.status?.copy(team = team))))
+        }
+        // 账号、配对里只有 Team 的名字：照放上来这个 Team 的那几台电脑说的画
+        assertEquals(listOf("standard", "standard", null, null), listOf(state.teamTier("示例 Team"), state.teamTier("示例 Team", air), state.teamTier("别的 Team"), state.teamTier(null)))
+        val plan = mapOf("id" to "ultra", "label" to "Ultra", "tier" to "premium", "used" to 2, "max" to 200)
+        // 几台电脑说的不一样：有是哪台的照它说的，没有的分不清、不画；一台还没激活过时照另一台的
+        val two = with(studio, plan)
+        assertEquals(listOf("premium", "standard", null), listOf(two.teamTier("示例 Team", studio), two.teamTier("示例 Team", air), two.teamTier("示例 Team")))
+        assertEquals(listOf("standard", "standard"), listOf(with(studio, null).teamTier("示例 Team"), with(studio, null).teamTier("示例 Team", studio)))
     }
 
     @Test

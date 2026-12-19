@@ -160,6 +160,7 @@ private struct ShelfHeader: View {
 
 /// 按 Team 筛（Mac App 侧栏的「按 Team 筛选」：只管显示）：全部账号、账号里有的各个 Team、不在 Team 里的；分不出两组时不放（AccountShelf.teamPicks）
 private struct TeamFilter: View {
+    @Environment(AppModel.self) private var model
     let shelf: AccountShelf
     let pick: (AccountShelf.TeamPick) -> Void
 
@@ -169,13 +170,19 @@ private struct TeamFilter: View {
                 ForEach([AccountShelf.TeamPick.all] + shelf.teamPicks, id: \.self) { Text(Texts.teamPick($0)).tag($0) }
             }
         } label: {
-            FilterChipLabel(title: Texts.teamPick(shelf.team), systemImage: "person.3", on: shelf.team != .all)
+            FilterChipLabel(title: Texts.teamPick(shelf.team), systemImage: "person.3", seal: model.teamTier(picked), on: shelf.team != .all)
         }
         .tint(.primary)
         // 一行里先照顾它（旁边那句话换行，它不挤成省略号）
         .layoutPriority(1)
         .accessibilityLabel("按 Team 筛选账号")
         .accessibilityValue(Texts.teamPick(shelf.team))
+    }
+
+    /// 筛着哪个 Team（它的牌子放在前面）
+    private var picked: String? {
+        if case .team(let name) = shelf.team { return name }
+        return nil
     }
 }
 
@@ -376,13 +383,14 @@ private struct MachineAccounts: View {
 
 /// 一台电脑的标题行（总览、用量统计、折合金额、共享与同步几页共用）：电脑图标、名字、Team
 struct MachineHeader: View {
+    @Environment(AppModel.self) private var model
     let peer: Peer
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
             Text(peer.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-            if let team = peer.team { Tag(text: team) }
+            if let team = peer.team { TeamTag(name: team, tier: model.teamTier(team, on: peer)) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)

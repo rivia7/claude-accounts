@@ -546,7 +546,10 @@ fun Texts.working(a: AccountStatus, now: Double): String {
     return if (parts.isEmpty()) "在用" else parts.joinToString(" · ")
 }
 
-// ---- 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary、teamBrowser）
+// ---- 共享与同步（Mac App 的 teamStanding、teamState、teamServerUpdate、teamSummary、teamBrowser）
+
+/** 这台电脑和这个 Team 是什么关系：身份牌上档位后面的那半句（Mac App 的 teamStanding） */
+fun Texts.teamStanding(owner: Boolean, admin: Boolean): String = if (owner) "你创建的" else if (admin) "你是管理员" else "你是成员"
 
 /** Team 那一行状态：照 cca 给的说（没同步成、被移除时 cca 给了原因） */
 fun Texts.teamState(t: HostTeam): String =

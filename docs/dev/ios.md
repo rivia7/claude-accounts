@@ -274,7 +274,7 @@
   哪台电脑（几台电脑时）和目录（长的折成两行）、金额（估算的带「≈」、都没算钱的写「没有公开价格」）、最后使用的时间（一周以前的只写日期），点一下展开时间、请求、token、模型和
   几句说明：补上的、没算钱的、估算的新模型；太长没放上来的那几台电脑说一句；提示卡片说这里接不进会话、接入在「远程会话」；一个都没有时说近 14 天还没有、
   电脑上的 cca 要 3.8.12 以上（没有会话时电脑不写这一项，手机分不出是没有还是 cca 太旧）。共享与同步（`SharingView`，照 Mac App 的
-  「共享与同步」，只看）：配对过的电脑照所在的 Team（名字和服务器地址一样的算一个）分组，每台电脑在里面是管理员还是成员、同步得怎样（没成时 cca 给的原因）、在里面的设备名、
+  「共享与同步」，只看）：配对过的电脑照所在的 Team（名字和服务器地址一样的算一个）分组，组顶上一排是这个 Team 的身份（`TeamIdentity`：牌子、名字、浏览器服务是哪一档、电脑在里面是什么、服务器；browser.md「套餐」的「身份牌」），下面每台电脑在里面是管理员还是成员、同步得怎样（没成时 cca 给的原因）、在里面的设备名、
   分给它几个账号、服务器要不要更新（和 Mac 一样不说配置第几版）；还在查、旧版 cca 没给 Team 的、不让这台手机看的各说一句；加入、新建 Team 要在电脑上做。电脑放上来了代理中转（`relay`）的，那台电脑下面另有一节（下面「远程管理」的「代理中转」）。
   两页共用的图在 `Charts.swift`：`SlotChart`（按时间排的柱子：一项一格，点一下选中、再点一下取消）、`CostChart`（纵轴的最高值取 1、1.5、2、2.5、3、4、5、6、8 乘 10 的几次方里
   够用的最小的那个，最高的那根不超过它的九成；横轴到现在和最后一项结束里晚的那个，13 周或者 30 天；日期隔几个写一个、表头的刻度：和 Mac App `CostView.swift` 的 `CostChart`
@@ -395,7 +395,7 @@
   `-test-push-only`：「已关闭的会话也推送」关掉；`-test-push-token 十六进制`：不向苹果要令牌，用这个登记、说出登记的结果和共用分组里的
   通知密钥，最后像通知扩展那样解开测试放进临时目录的 `pushed.json`；`-test-glance`：每秒取一次，等写给小组件的那一份里有账号，像小组件那样读出来说（头一个账号的工具、名字、几条用量）
 - `Design.swift`、`Texts.swift`、`CostTexts.swift`：从 Mac App 搬过来的几样（`Brand`、`Surface`、`BrandMark`、各页的图标 `OverviewMark`、`StatsMark`、`CostMark`、`RemoteMark`、
-  `SharingMark`、`Tag`、`Banner`、`Card`，玻璃只给按钮和浮出的提示）和文字（`CostTexts.swift`：金额、多久以前统计的、Team 那一句）；`Design.swift` 另有浮出的提示（`ToastView`、`toastOverlay`）、演示模式的副标题（`demoSubtitle`）、下拉筛选的按钮（`FilterChipLabel`：总览的按 Team 筛、折合金额的看哪台设备，和按套餐筛的胶囊一个样子、中性色，筛着时底色深一些、带边；菜单不用强调色，`.tint(.primary)`，维护者 2026-11-29 说一排灰的里只有它一块蓝太跳；一行里先照顾它：`layoutPriority(1)`，不然旁边有空也会被挤成省略号）；`Color(hex:)`、用量的颜色档（`UsageTint`，`Palette.usage` 用它）、工具的叫法和百分比（`GlanceText`，`Texts` 的同名两个用它）在 `ios/Glance/GlanceViews.swift`（小组件也用）
+  `SharingMark`、`Tag`、`Banner`、`Card`，Team 的身份牌 `TierSeal`、`TeamPlate`、`TeamTag`（电脑的标题行、账号页；哪一档照 `AppModel.teamTier`），玻璃只给按钮和浮出的提示）和文字（`CostTexts.swift`：金额、多久以前统计的、Team 那一句）；`Design.swift` 另有浮出的提示（`ToastView`、`toastOverlay`）、演示模式的副标题（`demoSubtitle`）、下拉筛选的按钮（`FilterChipLabel`：总览的按 Team 筛、折合金额的看哪台设备，和按套餐筛的胶囊一个样子、中性色，筛着时底色深一些、带边；菜单不用强调色，`.tint(.primary)`，维护者 2026-11-29 说一排灰的里只有它一块蓝太跳；一行里先照顾它：`layoutPriority(1)`，不然旁边有空也会被挤成省略号）；`Color(hex:)`、用量的颜色档（`UsageTint`，`Palette.usage` 用它）、工具的叫法和百分比（`GlanceText`，`Texts` 的同名两个用它）在 `ios/Glance/GlanceViews.swift`（小组件也用）
 - 样子的规矩（2026-12-08 照 iOS 26 的 Liquid Glass 补的；规矩写在 `Design.swift`，各页照它用）：系统设置里开了「增强对比度」时色块深一些（`Surface` 照系统的特征换：
   `UIColor` 的 `accessibilityContrast`），染了颜色的提示条、提示卡片、选着的胶囊（`chipBackground`）、终端上面那一句读 `colorSchemeContrast`（`Surface.wash`、`edge`、`edgeWidth`：
   底色深一倍、边 0.6、细线至少 1pt），玻璃系统自己换，「降低透明度」不另做；开了「减弱动态效果」时不带动画（`Motion`：`@Environment(\.motion)`，

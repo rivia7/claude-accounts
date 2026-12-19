@@ -241,6 +241,14 @@ impl Paint {
         }
     }
 
+    pub fn warn(self, s: &str) -> String {
+        if self == Paint::Plain {
+            s.to_string()
+        } else {
+            format!("\x1b[33m{s}\x1b[0m")
+        }
+    }
+
     pub fn bold(self, s: &str) -> String {
         if self == Paint::Plain {
             s.to_string()
@@ -293,6 +301,104 @@ pub fn badge(id: &str, paint: Paint) -> String {
     format!("\x1b[{code}m{text}\x1b[0m")
 }
 
+/// 最高一档的牌子的底色，九格（「 ✦ Ultra 」）一格一种：同一条渐变，头尾补齐
+const PLATE: [u8; 9] = [27, 33, 63, 99, 134, 170, 204, 209, 214];
+
+/// 一个激活了浏览器服务的 Team：哪一档、到期了没有、叫什么（选账号的菜单、启动时的横幅）
+pub struct Mark {
+    pub id: String,
+    pub late: bool,
+    pub name: String,
+}
+
+/// Team 的牌子：实心的，白字写在这一档颜色的底上（`cca team`、选账号的菜单、启动时；App、手机上的也是实心的）。最低一档没有底，
+/// 最高一档的底从左到右换颜色；到期了的（late）照最低一档画，字还是那一档的。和 `badge` 分开：那个是一句话里提到哪一档，
+/// 这个说的是这个 Team 是谁。不上色时两个一样，只出记号和字
+pub fn plate(id: &str, late: bool, paint: Paint) -> String {
+    let (tier, text) = (if late { "entry" } else { tier_of(id) }, badge(id, Paint::Plain));
+    let code = match (paint, tier) {
+        (Paint::Plain, _) => return text,
+        (Paint::Rich, "premium") => {
+            let cs: Vec<char> = format!(" {text} ").chars().collect();
+            let last = cs.len().saturating_sub(1).max(1);
+            let mut out = String::new();
+            for (i, c) in cs.iter().enumerate() {
+                let at = i * (PLATE.len() - 1) / last;
+                out.push_str(&format!("\x1b[1;38;5;231;48;5;{}m{c}", PLATE.get(at).copied().unwrap_or(214)));
+            }
+            out.push_str("\x1b[0m");
+            return out;
+        }
+        (Paint::Rich, "entry") => "38;5;245",
+        (Paint::Rich, "standard") => "1;38;5;231;48;5;33",
+        (Paint::Rich, "advanced") => "1;38;5;231;48;5;99",
+        (Paint::Basic, "entry") => "2",
+        (Paint::Basic, "standard") => "1;37;44",
+        (Paint::Basic, "advanced") => "1;37;45",
+        (Paint::Basic, "premium") => "1;37;46",
+        // 认不出的档位：反白
+        _ => "1;7",
+    };
+    format!("\x1b[{code}m {text} \x1b[0m")
+}
+
+/// `plate` 占几格（颜色的控制序列不占）
+fn plate_width(id: &str, paint: Paint) -> usize {
+    width(&badge(id, Paint::Plain)) + if paint == Paint::Plain { 0 } else { 2 }
+}
+
+/// 卡片第 at 行（一共 of 行）左边的那一道竖条，连着后面的一格；最高一档从上到下换颜色，没激活、到期了的是灰的。不上色时是两格空
+fn edge(id: &str, late: bool, paint: Paint, at: usize, of: usize) -> String {
+    let code = match (paint, if late { "entry" } else { tier_of(id) }) {
+        (Paint::Plain, _) => return "  ".into(),
+        (Paint::Rich, "premium") => {
+            let k = at * (SPECTRUM.len() - 1) / of.saturating_sub(1).max(1);
+            format!("38;5;{}", SPECTRUM.get(k).copied().unwrap_or(214))
+        }
+        (Paint::Rich, "standard") => "38;5;33".into(),
+        (Paint::Rich, "advanced") => "38;5;99".into(),
+        (Paint::Basic, "standard") => "34".into(),
+        (Paint::Basic, "advanced") => "35".into(),
+        (Paint::Basic, "premium") => "36".into(),
+        _ => "2".into(),
+    };
+    format!("\x1b[{code}m┃\x1b[0m ")
+}
+
+/// 终端里一个 Team 的卡片：第一行是牌子（没激活的没有，id 是空的）和名字，下面一行说一件事，左边一道这一档颜色的竖条。
+/// to：牌子那一栏补到几格宽（几个 Team 列在一起时名字对齐），一个的写 0
+pub fn card(id: &str, late: bool, name: &str, rows: &[String], to: usize, paint: Paint) -> Vec<String> {
+    let mark = if id.is_empty() { String::new() } else { pad(&plate(id, late, paint), plate_width(id, paint), to) + "  " };
+    let mut out = vec![mark + name];
+    out.extend(rows.iter().enumerate().map(|(i, r)| edge(id, late, paint, i, rows.len()) + r));
+    out
+}
+
+/// 几个 Team 的牌子里最宽的占几格（`card` 的 to）
+pub fn widest<'a>(ids: impl Iterator<Item = &'a str>, paint: Paint) -> usize {
+    ids.filter(|id| !id.is_empty()).map(|id| plate_width(id, paint)).max().unwrap_or(0)
+}
+
+/// 选账号的菜单标题下面的那一行：这台设备的 Team 各是哪一档。一行放不下的不写，说还有几个
+pub fn marks_line(teams: &[Mark], cols: usize, paint: Paint) -> String {
+    const GAP: &str = "   ";
+    let (mut out, mut at) = (String::new(), 0);
+    for (i, t) in teams.iter().enumerate() {
+        let more = if i + 1 < teams.len() { width(&format!("{GAP}还有 {} 个", teams.len() - i - 1)) } else { 0 };
+        let w = plate_width(&t.id, paint) + 1 + width(&t.name) + if i > 0 { GAP.len() } else { 0 };
+        if i > 0 && at + w + more > cols {
+            out.push_str(&paint.dim(&format!("{GAP}还有 {} 个", teams.len() - i)));
+            break;
+        }
+        if i > 0 {
+            out.push_str(GAP);
+        }
+        out.push_str(&format!("{} {}", plate(&t.id, t.late, paint), t.name));
+        at += w;
+    }
+    out
+}
+
 /// 字节数：整数的 MB
 pub fn mb_text(n: i64) -> String {
     format!("{} MB", n / (1024 * 1024))
@@ -325,7 +431,7 @@ pub fn table(mine: &[String], paint: Paint) -> Vec<String> {
     let mut out = Vec::new();
     let mut head = " ".repeat(HEAD);
     for p in &shown {
-        head.push_str(&pad(&badge(p.id, paint), width(&badge(p.id, Paint::Plain)), COL));
+        head.push_str(&pad(&plate(p.id, false, paint), plate_width(p.id, paint), COL));
     }
     out.push(head.trim_end().to_string());
     let mut row = |name: &str, cell: &dyn Fn(&Plan) -> String| {
@@ -467,6 +573,67 @@ mod tests {
         let rich = badge("ultra", Paint::Rich);
         let bare = crate::re!(r"\x1b\[[0-9;]*m").sub("", &rich);
         assert_eq!(bare, "✦ Ultra");
+    }
+
+    /// 去掉颜色的控制序列
+    fn bare(s: &str) -> String {
+        crate::re!(r"\x1b\[[0-9;]*m").sub("", s).to_string()
+    }
+
+    #[test]
+    fn plates_are_solid_and_say_the_same_words() {
+        for p in PLANS.iter().map(|p| p.id).chain(["titan"]) {
+            assert_eq!(plate(p, false, Paint::Plain), badge(p, Paint::Plain), "不上色时只出记号和字");
+            for (late, paint) in [(false, Paint::Basic), (false, Paint::Rich), (true, Paint::Basic), (true, Paint::Rich)] {
+                let s = plate(p, late, paint);
+                assert_eq!(bare(&s).trim(), badge(p, Paint::Plain));
+                assert_eq!(width(&bare(&s)), plate_width(p, paint), "对齐要的宽度和画出来的一样：{s:?}");
+                assert!(s.ends_with("\x1b[0m"), "颜色不漏到后面：{s:?}");
+            }
+        }
+        // 付费的三档有底色，免费版没有；到期了的也没有
+        let filled = |id: &str, late: bool| plate(id, late, Paint::Rich).contains("48;5;");
+        assert_eq!(["free", "pro", "max", "ultra"].map(|p| filled(p, false)), [false, true, true, true]);
+        assert!(["free", "pro", "max", "ultra"].iter().all(|p| !filled(p, true)));
+    }
+
+    #[test]
+    fn cards_line_up_with_and_without_colour() {
+        let rows = ["独立浏览器 1/200 个账号".to_string(), "配置已同步".to_string(), "别的".to_string()];
+        let to = widest(["ultra", "", "free"].into_iter(), Paint::Plain);
+        assert_eq!(to, width("✦ Ultra"));
+        let plain = card("free", false, "个人组", &rows[..1], to, Paint::Plain);
+        assert_eq!(plain, ["○ Free   个人组", "  独立浏览器 1/200 个账号"]);
+        assert_eq!(card("", false, "没激活的组", &rows[1..2], to, Paint::Plain)[0], "没激活的组", "没激活的没有牌子");
+        for paint in [Paint::Basic, Paint::Rich] {
+            let c = card("ultra", false, "书房组", &rows, 0, paint);
+            assert_eq!(c[1..].iter().map(|l| bare(l)).collect::<Vec<_>>(), rows.clone().map(|r| format!("┃ {r}")));
+            assert!(c.iter().skip(1).all(|l| l.starts_with("\x1b[")), "{c:?}");
+        }
+        let edges: std::collections::BTreeSet<String> = card("ultra", false, "", &rows, 0, Paint::Rich)[1..]
+            .iter()
+            .map(|l| l.split('m').next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(edges.len(), 3, "最高一档从上到下换颜色");
+        let grey = |id: &str, late: bool| card(id, late, "", &rows[..1], 0, Paint::Rich)[1].starts_with("\x1b[2m");
+        assert!(
+            grey("ultra", true) && grey("free", false) && grey("", false) && !grey("pro", false),
+            "到期了的、免费版、没激活的是灰的"
+        );
+    }
+
+    #[test]
+    fn the_menu_line_never_wraps() {
+        let t = |id: &str, name: &str| Mark { id: id.into(), late: false, name: name.into() };
+        let teams = [t("ultra", "书房组"), t("max", "设计组"), t("pro", "客户组")];
+        assert_eq!(marks_line(&[], 80, Paint::Plain), "");
+        assert_eq!(marks_line(&teams, 80, Paint::Plain), "✦ Ultra 书房组   ◆ Max 设计组   ● Pro 客户组");
+        assert_eq!(marks_line(&teams, 40, Paint::Plain), "✦ Ultra 书房组   还有 2 个");
+        for cols in 30..90 {
+            for paint in [Paint::Plain, Paint::Rich] {
+                assert!(width(&bare(&marks_line(&teams, cols, paint))) <= cols, "{cols} 列放得下");
+            }
+        }
     }
 
     #[test]

@@ -213,6 +213,17 @@ func teamBrowserFixtureTests() {
               Texts.teamBrowserConfig(p?.config(bob)) == "MacBook Air 13\" · Apple M3 · 第 2 版" && Texts.teamBrowserConfig(nil) == "还没定配置"
               && Texts.teamBrowserConfigBy(p?.config(bob), now: now, calendar: utc) == "11 月 4 日在 studio-mac 上定的" && Texts.teamBrowserConfigBy(nil, now: now) == nil)
     }
+    func tier(_ d: String) -> PlanTier? {
+        (try? JSONDecoder().decode(TeamEntry.self, from: Data(#"{"id":"ab","name":"x","role":"admin","state":"ok","browser_plan":\#(d)}"#.utf8)))?.liveTier
+    }
+    check("身份牌：激活着的画它那一档，到期了的画免费版那一种，没激活的是虚线框（nil）；后面半句说这台设备是什么人（终端、两个手机上一样）",
+          tier(#"{"activated":true,"plan":"ultra","tier":"premium"}"#) == .premium && tier(#"{"activated":true,"plan":"max","tier":"advanced","expired":true}"#) == .entry
+          && tier(#"{"activated":false,"plan":"free","tier":"entry"}"#) == nil && tier("null") == nil
+          && Texts.teamStanding(owner: true, admin: true) == "你创建的" && Texts.teamStanding(owner: false, admin: true) == "你是管理员"
+          && Texts.teamStanding(owner: false, admin: false) == "你是成员")
+    let tagged = loadFixture(StateDoc.self, "state.json")?.config?.teams ?? []
+    check("账号旁边的 Team 标签只有牌子和名字：鼠标指着时说是哪个 Team、浏览器服务是哪一档（没激活的只说名字）",
+          tagged.first.map(Texts.teamTagHelp) == "Team「书房组」，浏览器服务：Pro 套餐" && tagged.last.map(Texts.teamTagHelp) == tagged.last.map { "Team「\($0.name)」" })
     check("免费版没有到期这回事；没激活的说激活以后怎样；到期了的说现在怎样",
           Texts.teamBrowser(plan(["activated": true, "plan": "free", "label": "Free", "tier": "entry", "paid": false, "max_profiles": 3, "used_profiles": 3,
                                   "expires_epoch": NSNull(), "expired": false]), now: now, calendar: utc) == "浏览器服务：3/3 个账号用独立浏览器"

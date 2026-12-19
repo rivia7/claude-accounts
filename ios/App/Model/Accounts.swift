@@ -7,6 +7,11 @@ struct AccountRef: Hashable {
     let id: String
 }
 
+extension HostBrowserPlan {
+    /// Team 的身份牌画哪一档（Mac App 的 TeamEntry.liveTier）：到期了的按免费版
+    var liveTier: String { expired ? "entry" : tier }
+}
+
 /// 挡住一个账号的问题（Mac App 的 Employee.Mood 里放上来的状态看得出的那几个；端口池的实况——端口连不上、节点选错了——那台电脑的
 /// 界面 App 开着时才放上来）
 enum AccountTrouble: Equatable {

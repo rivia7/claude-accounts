@@ -603,6 +603,9 @@ extension Texts {
         return parts.joined(separator: " · ")
     }
 
+    /// 这台电脑和这个 Team 是什么关系：身份牌上档位后面的那半句（Mac App 的 teamStanding）
+    static func teamStanding(owner: Bool, admin: Bool) -> String { owner ? "你创建的" : admin ? "你是管理员" : "你是成员" }
+
     /// 管理员的标签：建 Team 的那台「管理员」，别的管理员授予的「管理员（受托）」；成员没有
     static func teamRole(_ t: HostTeam) -> String? {
         t.isAdmin ? (t.isOwner ? "管理员" : "管理员（受托）") : nil

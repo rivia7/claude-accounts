@@ -61,16 +61,17 @@ enum Radius {
     static let viewfinder: CGFloat = 22
 }
 
-/// 下拉筛选的按钮（总览的按 Team 筛、折合金额的看哪台设备）：和按套餐筛的胶囊一个样子，中性色、不用强调色（菜单按钮默认是蓝字，
+/// 下拉筛选的按钮（总览的按 Team 筛：筛着一个 Team 时图标是它的牌子；折合金额的看哪台设备）：和按套餐筛的胶囊一个样子，中性色、不用强调色（菜单按钮默认是蓝字，
 /// 一排灰的胶囊旁边只有它一块蓝，太跳）。筛着（不是「全部」）时和选着的胶囊一样底色深一些、带边；右边的上下箭头说点开是一个菜单
 struct FilterChipLabel: View {
     let title: String
     var systemImage: String?
+    var seal: String?
     var on = false
 
     var body: some View {
         HStack(spacing: 4) {
-            if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+            if let seal { TierSeal(tier: seal, size: 15) } else if let systemImage { Image(systemName: systemImage).imageScale(.small) }
             Text(title).lineLimit(1).truncationMode(.middle)
             Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(.secondary)
         }
@@ -203,21 +204,111 @@ struct AccountAvatar: View {
     }
 }
 
+/// 档位的颜色（Mac App 的 TierStyle）：身份牌的底、档位的字、边线都用它：灰、蓝、紫、Logo 的整条渐变
+enum TierStyle {
+    /// 最低一档的灰
+    static let entry = Color(hex: 0x8E95A1)
+
+    static func paint(_ tier: String) -> AnyShapeStyle {
+        func tint(_ c: Color) -> AnyShapeStyle {
+            AnyShapeStyle(LinearGradient(colors: [c.mix(with: .white, by: 0.2), c], startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        switch tier {
+        case "premium": return AnyShapeStyle(LinearGradient(colors: Brand.spectrum, startPoint: .topLeading, endPoint: .bottomTrailing))
+        case "advanced": return tint(Brand.violet)
+        case "standard": return tint(Brand.blue)
+        default: return AnyShapeStyle(entry)
+        }
+    }
+
+    /// 付费的几档（牌子是实心的）
+    static func paid(_ tier: String?) -> Bool { ["standard", "advanced", "premium"].contains(tier ?? "") }
+}
+
+/// Team 的身份牌（Mac App 的 TierSeal）：浏览器服务是哪一档，画成一块实心的牌子。和账号自己的套餐（PlanBadge：灰胶囊里一颗小徽记）是
+/// 两种画法，一眼分得开：免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变
+struct TierSeal: View {
+    let tier: String
+    var size: CGFloat = 36
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        ZStack {
+            if TierStyle.paid(tier) {
+                shape.fill(TierStyle.paint(tier))
+                TierMark(tier: tier, size: size * 0.5, flat: .white)
+            } else {
+                shape.strokeBorder(TierStyle.entry, lineWidth: max(size * 0.055, 1))
+                TierMark(tier: tier, size: size * 0.46)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 账号、配对的电脑旁边说是哪个 Team 的（Mac App 的 TeamTag）：小牌子加 Team 的名字，不写档位的字（不然和账号自己的套餐「Max」分不清）；
+/// 不知道是哪一档的（没激活浏览器服务、旧版的电脑）前面是人像
+struct TeamTag: View {
+    let name: String
+    let tier: String?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let tier { TierSeal(tier: tier, size: 13) } else { Image(systemName: "person.3").imageScale(.small) }
+            Text(name).lineLimit(1)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.leading, tier == nil ? 8 : 5)
+        .padding(.trailing, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(.quaternary.opacity(0.7)))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 身份牌那一排的底（Mac App 的 TeamPlate）：很淡的一层这一档的颜色，一道细边；免费版、不知道是哪一档的是中性的
+struct TeamPlate: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let tier: String?
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if let tier, TierStyle.paid(tier) { shape.fill(TierStyle.paint(tier)).opacity(0.14) } else { shape.fill(.quaternary.opacity(0.5)) }
+            }
+            .overlay {
+                if let tier, TierStyle.paid(tier) {
+                    shape.strokeBorder(TierStyle.paint(tier), lineWidth: Surface.edgeWidth(tier == "premium" ? 1.5 : 1, contrast))
+                        .opacity(tier == "premium" ? 0.9 : 0.45)
+                }
+            }
+    }
+}
+
 /// 套餐档位的小徽记（Mac App 的 TierMark，一档比一档足）：entry 灰色圆圈、standard 蓝色圆点、advanced 紫色菱形、premium Logo 渐变的四角星。
-/// 套餐徽章、「账号」页按套餐筛的胶囊都用它（档位界面上不写字，只有这个样子）
+/// 套餐徽章、「账号」页按套餐筛的胶囊、Team 的身份牌都用它（账号的档位界面上不写字，只有这个样子）
 struct TierMark: View {
     let tier: String
     let size: CGFloat
+    /// 一种颜色画整个徽记（身份牌里是白的）；不给是各档自己的颜色
+    var flat: Color?
 
     var body: some View {
         Canvas { c, s in
             let w = s.width, r = CGRect(origin: .zero, size: s)
             func tint(_ color: Color) -> GraphicsContext.Shading {
-                .linearGradient(Gradient(colors: [color.mix(with: .white, by: 0.25), color]), startPoint: .zero, endPoint: CGPoint(x: w, y: w))
+                flat.map { .color($0) }
+                    ?? .linearGradient(Gradient(colors: [color.mix(with: .white, by: 0.25), color]), startPoint: .zero, endPoint: CGPoint(x: w, y: w))
             }
             switch tier {
             case "entry":
-                c.stroke(Path(ellipseIn: r.insetBy(dx: w * 0.14, dy: w * 0.14)), with: .color(Color(hex: 0x8E95A1)), lineWidth: w * 0.16)
+                c.stroke(Path(ellipseIn: r.insetBy(dx: w * 0.14, dy: w * 0.14)), with: .color(flat ?? TierStyle.entry), lineWidth: w * 0.16)
             case "standard":
                 c.fill(Path(ellipseIn: r.insetBy(dx: w * 0.08, dy: w * 0.08)), with: tint(Brand.blue))
             case "advanced":
@@ -236,7 +327,8 @@ struct TierMark: View {
                     star.addQuadCurve(to: b, control: CGPoint(x: m + (a.x + b.x - w) * 0.12, y: m + (a.y + b.y - w) * 0.12))
                 }
                 star.closeSubpath()
-                c.fill(star, with: .linearGradient(Gradient(colors: Brand.spectrum), startPoint: .zero, endPoint: CGPoint(x: w, y: w)))
+                c.fill(star, with: flat.map { .color($0) }
+                    ?? .linearGradient(Gradient(colors: Brand.spectrum), startPoint: .zero, endPoint: CGPoint(x: w, y: w)))
             default:
                 break
             }
@@ -250,8 +342,6 @@ struct TierMark: View {
 struct PlanBadge: View {
     let plan: String
     let tier: String
-    /// 读屏念什么（Team 的浏览器服务是哪一档）；没写的念「Max 套餐」
-    var about: String?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -264,7 +354,7 @@ struct PlanBadge: View {
         .frame(height: 18)
         .background(Capsule().fill(.quaternary.opacity(0.7)))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(about ?? Texts.planName(plan))
+        .accessibilityLabel(Texts.planName(plan))
     }
 }
 

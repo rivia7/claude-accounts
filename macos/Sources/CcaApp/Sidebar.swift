@@ -74,7 +74,7 @@ private struct ToolPickerRow: View {
 private struct TeamFilterRow: View {
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "person.3").font(.callout).foregroundStyle(.plainSecondary)
+            TeamFilterIcon()
             TeamFilterMenu()
             Spacer(minLength: 0)
         }

@@ -7,6 +7,7 @@ use super::codex::codex_probe;
 use super::fingerprint::report::{glance, Glance};
 use super::fingerprint::threshold::threshold_in;
 use super::table::{account_named, need};
+use super::team::plans::{plate, Paint};
 use super::{arg, arity, Cmd};
 use crate::core::base::*;
 use crate::core::ctx::{cfg_save, ctx, policy_skip_add, table_problems};
@@ -837,11 +838,11 @@ fn menu_lines(rows: &[MenuRow], last: Option<&str>, width: usize) -> Vec<String>
     out
 }
 
-/// 记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里套餐那一句：Claude Code 记的套餐过时了才有（login_plan_note），
-/// 启动时本来就要起这个辅助程序，不为它再起一个。多账号协作的队员（MCP 服务起的，带着 CCA_SWARM_WORKER）不记：账号是领队点的，
+/// `py set-last 账号 [--color]`：记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里的两行，启动时本来就要起这个辅助程序，不为它们再起一个：
+/// 第一行是套餐那一句，Claude Code 记的套餐过时了才有（login_plan_note）；第二行是它的 Team 是哪一档（牌子和名字，激活了浏览器服务才有）。没有的是空行。多账号协作的队员（MCP 服务起的，带着 CCA_SWARM_WORKER）不记：账号是领队点的，
 /// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）；并行评审的那个进程（CCA_REVIEWER）也不记
 pub fn cmd_set_last(args: &[String]) -> R<()> {
-    arity("cmd_set_last", args, 1, 1)?;
+    arity("cmd_set_last", args, 1, 2)?;
     let key = &args[0];
     let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
     if !worker && !super::review::is_reviewer() {
@@ -850,9 +851,11 @@ pub fn cmd_set_last(args: &[String]) -> R<()> {
         cfg_save(&c)?;
     }
     let old = t().outdated_login_plan(key)?;
-    if !old.is_empty() {
-        out!("{}", super::usage::login_plan_note(key, &old, &t().plan(key, &V::None)?));
-    }
+    let note = if old.is_empty() { String::new() } else { super::usage::login_plan_note(key, &old, &t().plan(key, &V::None)?) };
+    let paint = Paint::of(arg(args, 1, "") == "--color");
+    let mark = super::team::commercial::account_mark(t(), &parse_key(key).1);
+    out!("{note}");
+    out!("{}", mark.map_or(String::new(), |m| format!("{} {}", plate(&m.id, m.late, paint), m.name)));
     Ok(())
 }
 

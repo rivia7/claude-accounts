@@ -94,7 +94,7 @@ struct MenuBarContent: View {
             }
             if model.teamFilterAvailable {
                 HStack(spacing: 6) {
-                    Image(systemName: "person.3").font(.callout).foregroundStyle(.secondary)
+                    TeamFilterIcon()
                     TeamFilterMenu()
                     Spacer(minLength: 0)
                 }

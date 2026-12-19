@@ -242,6 +242,9 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     /// 浏览器服务：哪一档、给了多少、用了多少；没激活过、旧版 cca 是 nil
     var browserPlan: TeamBrowserPlan?
 
+    /// 身份牌上画哪一档：激活着的照它的套餐，到期了的按免费版，没激活的是 nil
+    var liveTier: PlanTier? { browserPlan.flatMap { $0.activated ? ($0.expired ? .entry : $0.tier) : nil } }
+
     /// 能管理这个 Team（建 Team 的设备，和别的管理员）
     var isAdmin: Bool { role == .admin || coadmin }
     /// 建这个 Team 的设备（拿着根密钥）：只有它能删除 Team、部署服务器、授予和收回管理员身份

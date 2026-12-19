@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -163,20 +165,87 @@ fun AccountAvatar(account: AccountStatus, size: Dp = 34.dp, dot: Boolean = true)
     }
 }
 
-/** Logo 的整条渐变：只给最高档套餐的四角星（iPhone 的 Brand.spectrum） */
+/** Logo 的整条渐变：只给最高档：套餐的四角星、Team 的身份牌（iPhone 的 Brand.spectrum） */
 private val spectrum = listOf(Brand.blue, Brand.violet, Brand.rose, Brand.amber)
+
+/** 档位的颜色（iPhone 的 TierStyle）：身份牌的底、档位的字、边线都用它：灰、蓝、紫、Logo 的整条渐变 */
+object TierStyle {
+    /** 最低一档的灰 */
+    val entry = hexColor(0x8E95A1)
+
+    fun paint(tier: String, alpha: Float = 1f): Brush {
+        fun tint(c: Color) = Brush.linearGradient(listOf(c.mix(Color.White, 0.2f), c).map { it.copy(alpha = alpha) })
+        return when (tier) {
+            "premium" -> Brush.linearGradient(spectrum.map { it.copy(alpha = alpha) })
+            "advanced" -> tint(Brand.violet)
+            "standard" -> tint(Brand.blue)
+            else -> SolidColor(entry.copy(alpha = alpha))
+        }
+    }
+
+    /** 付费的几档（牌子是实心的） */
+    fun paid(tier: String?): Boolean = tier == "standard" || tier == "advanced" || tier == "premium"
+}
+
+/**
+ * Team 的身份牌（iPhone 的 TierSeal）：浏览器服务是哪一档，画成一块实心的牌子。和账号自己的套餐（PlanBadge：灰胶囊里一颗小徽记）是两种画法，
+ * 一眼分得开：免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变
+ */
+@Composable
+fun TierSeal(tier: String, size: Dp = 36.dp) {
+    val shape = RoundedCornerShape(size * 0.28f)
+    val paid = TierStyle.paid(tier)
+    Box(
+        Modifier.size(size).clearAndSetSemantics {}
+            .then(if (paid) Modifier.background(TierStyle.paint(tier), shape) else Modifier.border(maxOf(size * 0.055f, 1.dp), TierStyle.entry, shape)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (paid) TierMark(tier, size * 0.5f, flat = Color.White) else TierMark(tier, size * 0.46f)
+    }
+}
+
+/**
+ * 账号、配对的电脑旁边说是哪个 Team 的（iPhone 的 TeamTag）：小牌子加 Team 的名字，不写档位的字（不然和账号自己的套餐「Max」分不清）；
+ * 不知道是哪一档的（没激活浏览器服务、旧版的电脑）前面是人像
+ */
+@Composable
+fun TeamTag(name: String, tier: String?) {
+    Row(
+        Modifier.background(palette.chip, CircleShape).padding(start = if (tier == null) 8.dp else 5.dp, top = 3.dp, end = 8.dp, bottom = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (tier != null) TierSeal(tier, 13.dp) else GlyphIcon(Glyph.People, tint = palette.secondary, size = 12.dp)
+        Text(name, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 身份牌那一排的底（iPhone 的 TeamPlate）：很淡的一层这一档的颜色，一道细边；免费版、不知道是哪一档的是中性的 */
+@Composable
+fun Modifier.teamPlate(tier: String?): Modifier {
+    val shape = RoundedCornerShape(14.dp)
+    val under =
+        if (tier != null && TierStyle.paid(tier)) {
+            val top = tier == "premium"
+            background(TierStyle.paint(tier, 0.14f), shape).border(if (top) 1.5.dp else 1.dp, TierStyle.paint(tier, if (top) 0.9f else 0.45f), shape)
+        } else {
+            background(palette.tile, shape)
+        }
+    return under.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp)
+}
 
 /**
  * 套餐档位的小徽记（Mac App 的 TierMark，一档比一档足）：entry 灰色圆圈、standard 蓝色圆点、advanced 紫色菱形、premium Logo 渐变的四角星。
- * 套餐徽章、总览按套餐筛的胶囊都用它（档位界面上不写字，只有这个样子）
+ * 套餐徽章、总览按套餐筛的胶囊、Team 的身份牌都用它（账号的档位界面上不写字，只有这个样子）；flat：一种颜色画整个徽记（身份牌里是白的）
  */
 @Composable
-fun TierMark(tier: String, size: Dp) {
+fun TierMark(tier: String, size: Dp, flat: Color? = null) {
     Canvas(Modifier.size(size).clearAndSetSemantics {}) {
         val w = this.size.width
-        fun tint(c: Color) = Brush.linearGradient(listOf(c.mix(Color.White, 0.25f), c), start = Offset.Zero, end = Offset(w, w))
+        fun tint(c: Color): Brush =
+            flat?.let { SolidColor(it) } ?: Brush.linearGradient(listOf(c.mix(Color.White, 0.25f), c), start = Offset.Zero, end = Offset(w, w))
         when (tier) {
-            "entry" -> drawCircle(hexColor(0x8E95A1), radius = w / 2 - w * 0.14f - w * 0.08f, style = Stroke(width = w * 0.16f))
+            "entry" -> drawCircle(flat ?: TierStyle.entry, radius = w / 2 - w * 0.14f - w * 0.08f, style = Stroke(width = w * 0.16f))
             "standard" -> drawCircle(tint(Brand.blue), radius = w / 2 - w * 0.08f)
             "advanced" -> rotate(45f) {
                 val inset = w * 0.17f
@@ -195,21 +264,18 @@ fun TierMark(tier: String, size: Dp) {
                     }
                     close()
                 }
-                drawPath(star, Brush.linearGradient(spectrum, start = Offset.Zero, end = Offset(w, w)))
+                drawPath(star, flat?.let { SolidColor(it) } ?: Brush.linearGradient(spectrum, start = Offset.Zero, end = Offset(w, w)))
             }
         }
     }
 }
 
-/**
- * 套餐徽章（Mac App 的 PlanBadge）：中性的胶囊和字，颜色只在前面的小徽记上（档位是那台电脑上的 cca 给的 plan_tier，不按名字猜）；
- * about：读屏念什么（Team 的浏览器服务是哪一档），没写的念「Max 套餐」
- */
+/** 套餐徽章（Mac App 的 PlanBadge）：中性的胶囊和字，颜色只在前面的小徽记上（档位是那台电脑上的 cca 给的 plan_tier，不按名字猜） */
 @Composable
-fun PlanBadge(plan: String, tier: String, about: String? = null) {
+fun PlanBadge(plan: String, tier: String) {
     Row(
         Modifier.height(18.dp).background(palette.chip, CircleShape).padding(horizontal = 7.dp).semantics(mergeDescendants = true) {}
-            .clearAndSetSemantics { contentDescription = about ?: Texts.planName(plan) },
+            .clearAndSetSemantics { contentDescription = Texts.planName(plan) },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -304,10 +370,10 @@ fun SharingMark(size: Dp = 22.dp) =
 
 /**
  * 下拉筛选的按钮（总览的按 Team 筛、折合金额的看哪台设备；iPhone 的 FilterChipLabel）：和按套餐筛的胶囊一个样子，中性色、不用强调色。
- * 筛着（不是「全部」）时和选着的胶囊一样底色深一些、带边；右边的上下箭头说点开是一个菜单
+ * 筛着（不是「全部」）时和选着的胶囊一样底色深一些、带边；右边的上下箭头说点开是一个菜单。seal：筛着的那个 Team 是哪一档（图标换成它的牌子）
  */
 @Composable
-fun FilterChipLabel(title: String, glyph: Glyph? = null, on: Boolean = false, modifier: Modifier = Modifier) {
+fun FilterChipLabel(title: String, glyph: Glyph? = null, on: Boolean = false, modifier: Modifier = Modifier, seal: String? = null) {
     val p = palette
     Row(
         modifier.height(30.dp)
@@ -317,7 +383,7 @@ fun FilterChipLabel(title: String, glyph: Glyph? = null, on: Boolean = false, mo
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (glyph != null) GlyphIcon(glyph, tint = p.primary, size = 13.dp)
+        if (seal != null) TierSeal(seal, 15.dp) else if (glyph != null) GlyphIcon(glyph, tint = p.primary, size = 13.dp)
         Text(
             title, style = Type.footnote.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium), color = p.primary,
             maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false),

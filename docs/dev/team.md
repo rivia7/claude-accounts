@@ -790,7 +790,8 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   服务器的记录没了，等管理员登记回去，这台设备什么都不用做）；`error`（连不上、签名不对、内容不对……原因在 `error`，手里的那一份照旧用着）。
 - `cca team leave [Team]`（`py team-leave plan | apply`）：先问（成员 `consent team_leave`，管理员 `team_delete`，范围是 Team 的编号）。请服务器移除
   这台设备（连不上也接着退），本机的目录删掉。管理员退出就是删除这个 Team：先卸掉它的同步服务器（见「删除 Team」），根密钥没了。
-- `cca team [ls] [--json]`（`py team-list`）：只看本机记着的。状态另有 `local`（管理员还没接上服务器）、`pending`（还没同步过）。
+- `cca team [ls] [--json]`（`py team-list`）：只看本机记着的。状态另有 `local`（管理员还没接上服务器）、`pending`（还没同步过）。终端里一个 Team 一张卡片（`py team-list show`，画法见 browser.md「套餐」的「身份牌」）；
+  `py team-list` 不带参数是一行一个、制表符分开的几栏（bash 自己数、比用），`marks 宽度` 是选账号的菜单标题下面那一行。
 
 管理员这一头（`admin.json` 的样子在 `cmd/team/admin.rs` 开头）：
 

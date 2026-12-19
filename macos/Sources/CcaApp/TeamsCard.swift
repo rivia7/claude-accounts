@@ -76,11 +76,7 @@ private struct TeamBlock: View {
         VStack(alignment: .leading, spacing: 8) {
             // 一排玻璃（GlassRow）：右边的几个按钮和「更多」挨着
             GlassRow {
-                Text(nonEmpty(team.name) ?? String(team.id.prefix(8))).font(.body.weight(.medium)).textSelection(.enabled)
-                if team.isAdmin { Tag(text: team.isOwner ? "管理员" : "管理员（受托）") }
-                if let p = team.browserPlan, p.activated {
-                    PlanBadge(plan: p.label, tier: p.tier, about: Texts.browserPlanName(p.label))
-                }
+                TeamIdentity(team: team)
                 Spacer(minLength: 8)
                 if team.isAdmin, team.state != .local {
                     RowAction(expanded ? "收起" : "设备和账号", systemImage: expanded ? "chevron.up" : "person.2.badge.gearshape") {
@@ -122,6 +118,7 @@ private struct TeamBlock: View {
                 .help(team.isOwner ? "删除：如果部署过同步服务器，会先经 SSH 卸载它；这台设备上的根密钥会一并删除，之后没有人能再管理这个 Team（会先确认）"
                       : "退出：这个 Team 分配的账号会移出账号表，登录状态保留（会先确认）")
             }
+            .modifier(TeamPlate(tier: team.liveTier))
             InfoRow(Text(Texts.teamState(team)), systemImage: Self.symbol(team.state), tint: Self.tint(team.state)) { EmptyView() }
             if let u = team.serverUpdate {
                 // 服务器比这一版 cca 要的旧（cca 同步时问到的）：建 Team 的设备就地更新，别的设备只说一声
@@ -153,6 +150,77 @@ private struct TeamBlock: View {
         case .pending, .local: return nil
         default: return .orange
         }
+    }
+}
+
+/// 一个 Team 的身份：牌子、名字，下面一句是哪一档、这台设备在里面是什么
+struct TeamIdentity: View {
+    let team: TeamEntry
+
+    var body: some View {
+        HStack(spacing: 11) {
+            TierSeal(tier: team.liveTier, size: 38)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(nonEmpty(team.name) ?? String(team.id.prefix(8))).font(.title3.weight(.semibold)).textSelection(.enabled)
+                HStack(spacing: 5) {
+                    if let p = team.browserPlan, p.activated {
+                        Text(p.expired ? "\(p.label) 到期了" : p.label).fontWeight(.bold)
+                            .foregroundStyle(p.expired ? AnyShapeStyle(.orange) : TierStyle.paint(p.tier))
+                            .help(Texts.browserPlanName(p.label)).accessibilityLabel(Texts.browserPlanName(p.label) + (p.expired ? "，到期了" : ""))
+                    } else {
+                        Text("浏览器服务没激活").foregroundStyle(.secondary)
+                    }
+                    Text("· " + Texts.teamStanding(owner: team.isOwner, admin: team.isAdmin)).foregroundStyle(.secondary)
+                }
+                .font(.callout)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 「按 Team 筛选」前面的图标：筛着一个 Team 时是它的牌子
+struct TeamFilterIcon: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if case .team(let id) = model.activeTeamFilter, let t = model.teams.first(where: { $0.id == id }) {
+            TierSeal(tier: t.liveTier, size: 17)
+        } else {
+            Image(systemName: "person.3").font(.callout).foregroundStyle(.plainSecondary)
+        }
+    }
+}
+
+/// 账号、会话、配对的电脑旁边说是哪个 Team 的：小牌子加 Team 的名字，不写档位的字（不然和账号自己的套餐「Max」分不清）
+struct TeamTag: View {
+    let team: TeamEntry
+
+    var body: some View {
+        HStack(spacing: 5) {
+            TierSeal(tier: team.liveTier, size: 13)
+            Text(nonEmpty(team.name) ?? String(team.id.prefix(8))).foregroundStyle(.secondary)
+        }
+        .font(.caption.weight(.medium))
+        .lineLimit(1)
+        .padding(.leading, 5).padding(.trailing, 8).padding(.vertical, 3)
+        .background(Capsule().fill(.quaternary.opacity(0.7)))
+        .help(Texts.teamTagHelp(team))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 身份牌那一排的底：很淡的一层这一档的颜色，一道细边；免费版、没激活的是中性的
+private struct TeamPlate: ViewModifier {
+    let tier: PlanTier?
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let paid = tier == .standard || tier == .advanced || tier == .premium
+        content
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background { if paid, let tier { shape.fill(TierStyle.paint(tier)).opacity(0.12) } else { shape.fill(Surface.tile) } }
+            .overlay { if paid, let tier { shape.strokeBorder(TierStyle.paint(tier), lineWidth: tier == .premium ? 1.5 : 1).opacity(tier == .premium ? 0.9 : 0.45) } }
     }
 }
 

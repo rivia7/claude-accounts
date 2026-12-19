@@ -95,7 +95,7 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
         TabPage(model, state, "总览", openSettings, mark = { OverviewMark(22.dp) }, extra = { LayoutMenu(model, state.accountLayout) }) {
             if (state.demo) pageItem("demo", top = 4.dp) { DemoBanner(model, "账号") }
             state.appUpdateBanner?.let { v -> pageItem("app-update", top = 4.dp) { AppUpdateBanner(model, v) } }
-            if (all.isNotEmpty()) pageItem("shelf", top = 8.dp) { ShelfHeader(model, shelf, now) }
+            if (all.isNotEmpty()) pageItem("shelf", top = 8.dp) { ShelfHeader(model, state, shelf, now) }
             val above = state.demo || state.appUpdateBanner != null || all.isNotEmpty()
             tipItem(model, guide, Tip.Office, if (state.accountLayout == AccountLayout.Compact) Overview.compactTip else Overview.cardsTip, top = if (above) 24.dp else 8.dp)
             for (p in state.peers) machineAccounts(model, state, p, shelf, kept, now, animate, columns)
@@ -197,7 +197,7 @@ private fun LayoutMenu(model: AppModel, layout: AccountLayout) {
 
 /** 页头：工具切换（几个工具有账号时才放）、按套餐筛（这个工具的账号里有两种以上套餐时才放），下面一句点名，右边按 Team 筛（分得出两组时才放） */
 @Composable
-private fun ShelfHeader(model: AppModel, shelf: AccountShelf, now: Double) {
+private fun ShelfHeader(model: AppModel, state: AppState, shelf: AccountShelf, now: Double) {
     Column(Modifier.padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (shelf.tools.size > 1) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().semantics { contentDescription = "选择工具" }) {
@@ -220,6 +220,7 @@ private fun ShelfHeader(model: AppModel, shelf: AccountShelf, now: Double) {
                     Texts.teamPick(shelf.team), shelf.team != AccountShelf.TeamPick.All, "按 Team 筛选账号",
                     (listOf(AccountShelf.TeamPick.All) + shelf.teamPicks).map { t -> MenuChoice(Texts.teamPick(t), t == shelf.team) { model.setAccountTeam(t) } },
                     glyph = Glyph.People,
+                    seal = state.teamTier((shelf.team as? AccountShelf.TeamPick.Team)?.name),
                 )
             }
         }
@@ -307,7 +308,7 @@ private fun LazyListScope.machineAccounts(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // 那台电脑让这台手机远程管理时：刷新用量、统计折合金额、调整这个工具的账号的顺序、恢复默认别名、开关远程会话和状态栏里的本次金额
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                MachineTitle(p, Modifier.weight(1f))
+                MachineTitle(p, state.teamTier(p.team, p), Modifier.weight(1f))
                 if (state.manageable(p)) Box(Modifier.headerSlot()) { MachineMenu(model, state, p, reorderTool = shelf.tool) }
             }
             when {

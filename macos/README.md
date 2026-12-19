@@ -97,16 +97,18 @@ README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷
   一根粗圆的线分成三支，主干蓝色，三支分开以后才分别流向玫红、青绿、琥珀。字形和颜色只写在 `Sources/CcaApp/LogoGlyph.swift` 一处：
   App 图标（白底上的这个字形，`tools/make-icon/main.swift`，build.sh 把 LogoGlyph.swift 一起编进去）、App 里不带底的 `BrandMark`、
   `Brand` 的颜色都取它；“总览”的图标是同一套颜色的 2×2 圆角方块 `OverviewMark`；“客户端更新”的图标 `UpdatesMark` 是一支箭头落进敞口的盒子，
-  同样粗圆的线（边长的 0.15），蓝渐变到青绿（整条 Logo 渐变只给最高档的套餐）；“用量统计”的 `StatsMark` 是三根高低不同的柱子，蓝渐变到紫；
+  同样粗圆的线（边长的 0.15），蓝渐变到青绿（整条 Logo 渐变只给最高档）；“用量统计”的 `StatsMark` 是三根高低不同的柱子，蓝渐变到紫；
   “折合金额”的 `CostMark` 是美元符号（一笔 S，上下露出一小截竖线），琥珀渐变到玫红（Logo 末端的暖色）；“远程会话”的 `RemoteMark` 是终端的
   提示符（一个尖括号、一道下划线），紫渐变到玫红；“共享与同步”的 `SharingMark` 是扣在一起的两个环，青绿渐变到紫。
 - 以信息简洁易懂为主，不为装饰上色、画框。颜色只表达三件事：哪个账号（账号色），什么状态（系统的绿 / 橙 / 红，正常时尽量不出现，
-  比如“已登录”不显示；提示、建议用系统的强调色），套餐的档位。档位要低调（`PlanBadge.swift`）：徽章和 `Tag` 一样是中性的胶囊、secondary 的字，颜色只在前面的小徽记上，
+  比如“已登录”不显示；提示、建议用系统的强调色），套餐的档位。账号的套餐要低调（`PlanBadge.swift`）：徽章和 `Tag` 一样是中性的胶囊、secondary 的字，颜色只在前面的小徽记上，
   一档比一档足——entry 灰色圆圈、standard 蓝色圆点、advanced 紫色菱形、premium（Ultra、Pro 500）Logo 渐变（`Brand.spectrum`：蓝 → 紫 → 玫红 → 琥珀）的四角星。
-  这条渐变只给最高档的两样东西：这颗星，和**侧栏**里它头像的光晕（一道细的渐变环，环外很淡的一层柔光，环和头像之间留一道透明的缝；
+  **Team 的身份相反，要一眼认得出**（维护者 2026-12-19 要的）：浏览器服务是哪一档画成一块实心的牌子（`TierSeal`：白的记号、这一档颜色的底；免费版是空心的，没激活的是虚线框），「共享与同步」里 Team 那一排（`TeamIdentity`）
+  带一层很淡的这一档的颜色和细边（`TeamPlate`），账号页、远程会话旁边的 Team 标签、筛选前面是小的牌子（`TeamTag`、`TeamFilterIcon`，不写档位的字：写了会当成账号自己的套餐）。全的规矩在 docs/dev/browser.md「套餐」的「身份牌」。
+  这条渐变只给最高档的三样东西：这颗星、Ultra 的 Team 的身份牌，和**侧栏**里它头像的光晕（一道细的渐变环，环外很淡的一层柔光，环和头像之间留一道透明的缝；
   这个账号在用时慢慢流动，6 秒一圈：画好的一张图交给 Core Animation 转（`SpinningImage`），App 每一帧什么都不做）。光晕只在侧栏：账号页、总览、菜单栏、分流图的头像都不带；
   侧栏的一格只到头像的边，画到格子外面的会被裁掉，所以每一行左边都留出光晕的宽度（`sidebarRowPadding`，`BadgeAvatar.haloRoom`）。
-  卡片不按档位描边上色，插画也不画档位。画法都在 `TierStyle`。套餐分档由 cca 给（`plan_tier`），App 不按套餐名猜。档位没有中文的叫法：徽章上只写套餐的原名（Pro、Max、Plus……），读屏念「Ultra 套餐」（`Texts.planName`）。
+  账号的卡片不按档位描边上色，插画也不画档位。画法都在 `TierStyle`。套餐分档由 cca 给（`plan_tier`），App 不按套餐名猜。档位没有中文的叫法：徽章上只写套餐的原名（Pro、Max、Plus……），读屏念「Ultra 套餐」（`Texts.planName`）。
   总览插画里的家具一律中性灰，不带含义。不设全局强调色（按钮、选中跟着用户的系统设置）。开关例外：开着时是中性的灰（`neutralSwitch()`、`Surface.switchOn`，
   App 里的开关都用它；一页里别的控件都是中性的，只有开关一块蓝太跳，维护者 2026-11-29 说的）。勾选框照系统的。
 - 持续的动画（侧栏的光晕流动、总览的插画）只在 `motionAllowed` 时走：主窗口、菜单栏面板的根上 `.motionScope(\.mainVisible / \.panelVisible)`
@@ -214,7 +216,7 @@ Sources/CcaKit/        只用 Foundation / Observation / CoreServices（可测�
                        RemoteTerminal（界面里开着的一个终端：什么时候起进程、字节进出、断开）、TrackpadScroll（触控板上下滑：一次滑动的几个阶段、
                        本地的回滚翻到哪一行画一帧）
 Sources/CcaApp/        SwiftUI + AppKit：入口和生命周期（CcaApp）、主窗口和提示条（MainWindow）、侧栏（Sidebar）、总览（OfficePage；插画 DeskArt）、
-                       套餐徽章（PlanBadge）、账号页（AccountDetail：页头；
+                       套餐徽章、Team 的身份牌（PlanBadge）、账号页（AccountDetail：页头；
                        UsageCard：用量；WeeklyUsage：每周用量的图（一排竖着的用量条）；CostSection：折合金额的一节和柱状图（CostBarChart）；SlotChart：按时间排的柱状图的骨架（每周用量、折合金额共用）和纵轴那一栏（AxisColumn）；APIKeySection：API key 那一行和第三方 API 账号的一节；RouteSection：线路与出口检测；DevicesSection：连着哪些设备）、用量统计（UsageStatsPage）、折合金额（CostStats）、分流页和分流图（RoutingPage；下面的代理中转是 RelaySection，docs/dev/relay.md）、菜单栏（MenuBarContent）、对话框和弹层（Prompter）、
                        可见性（Visibility）、颜色和小部件（Format）、玻璃和内容层的组件、版心和两栏（Glass）、新手引导（Guide）、外观和设置窗口（Appearance）、调试版的截图模式（Snapshot）和触控板上下滑的端到端（ScrollCheck）、
                        远程会话（RemoteSessionsPage：列表、已配对的机器、接入会话时的终端；TerminalSurface：SwiftTerm 的视图，App 里只有它 import SwiftTerm；

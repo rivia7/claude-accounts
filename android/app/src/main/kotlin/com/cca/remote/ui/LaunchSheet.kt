@@ -179,7 +179,7 @@ fun LaunchSheet(model: AppModel, state: AppState, target: LaunchTarget) {
                 }
                 // 模板：上面是哪台电脑、怎么挑，下面是没列出来的
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 7.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MachineTitle(peer)
+                    MachineTitle(peer, state.teamTier(peer.team, peer))
                     if (launcher != null) {
                         Text(
                             if (picksAccounts) "选择电脑上的一个模板和一个账号：文件夹、参数都按模板设置（在电脑上修改），启动后会打开它的终端。"

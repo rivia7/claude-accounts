@@ -4071,8 +4071,10 @@ ok "安装引导（提问会话）：什么都不问，开免费版、下载、�
 out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca browser setup alice 2>&1); rc=$?
 ls_t=$(run "${CSE[@]}" cca team ls 2>&1); pl_t=$(run "${CSE[@]}" cca team plans 2>&1)
 st_t=$(run "${CSE[@]}" cca team activate 2>&1); fr_t=$(run "${CSE[@]}" cca team activate 个人组 --free 2>&1)
-ok "都好了再运行一次：什么都不问，说怎么打开；cca team ls 和 cca team plans 说现在是哪一档（不上色时靠记号也分得开）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "准备好了：打开网页版运行 cca web alice@example.com" && printf "%s" "$ls_t" | grep -q "个人组（.*浏览器服务 ○ Free 3/3" && printf "%s" "$pl_t" | grep -q "○ Free.*● Pro.*◆ Max.*✦ Ultra" && printf "%s" "$pl_t" | grep -qF "▲ 现在" && printf "%s" "$pl_t" | grep -q "设备都不限"'
-ok "cca team activate：激活过的什么都不写是说现在怎样；--free 再来一遍还是它，说有激活码怎么用" 'printf "%s" "$st_t" | grep -q "「个人组」的浏览器服务：○ Free" && printf "%s" "$st_t" | grep -q "◆ Max\|● Pro" && printf "%s" "$fr_t" | grep -q "激活好了「个人组」：○ Free，独立浏览器 3/3" && printf "%s" "$fr_t" | grep -q "有激活码的话：cca team activate [0-9a-f]* --code"'
+ok "都好了再运行一次：什么都不问，说怎么打开；cca team ls 和 cca team plans 说现在是哪一档（不上色时靠记号也分得开）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "准备好了：打开网页版运行 cca web alice@example.com" && printf "%s" "$ls_t" | grep -q "^○ Free  个人组（[0-9a-f]\{8\}）  你创建的$" && printf "%s" "$ls_t" | grep -q "^  独立浏览器 3/3 个账号$" && printf "%s" "$pl_t" | grep -q "○ Free.*● Pro.*◆ Max.*✦ Ultra" && printf "%s" "$pl_t" | grep -qF "▲ 现在" && printf "%s" "$pl_t" | grep -q "设备都不限"'
+ok "cca team activate：激活过的什么都不写是说现在怎样；--free 再来一遍还是它，说有激活码怎么用" 'printf "%s" "$st_t" | grep -q "^○ Free  个人组  你创建的$" && printf "%s" "$st_t" | grep -q "◆ Max\|● Pro" && printf "%s" "$fr_t" | grep -q "激活好了「个人组」：○ Free，独立浏览器 3/3" && printf "%s" "$fr_t" | grep -q "有激活码的话：cca team activate [0-9a-f]* --code"'
+mn_t=$(run "${CSE[@]}" CCA_TTY="$(ans q)" cca 2>&1); bn_t=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca @alice --version 2>&1)
+ok "选账号的菜单标题下面、启动时的横幅里说这台设备的 Team 是哪一档" 'printf "%s" "$mn_t" | grep -A1 "选择 Claude 账号" | grep -q "^○ Free 个人组$" && printf "%s" "$bn_t" | grep -q "^  Team  ○ Free 个人组$"'
 run "${CSE[@]}" cca _gui state > "$GF/state_browser_setup.json" 2>/dev/null </dev/null
 ok "_gui state：alice 都好了，配置和 Team 的一致（这台先用着的那一份定给了 Team）；没轮到名额的 erin 差「启用」这一步、说满了；config.teams 里是哪一档、哪些账号启用了、还有哪些没有；config.browser_plans 是四档" 'jok "(lambda a, b, p: a[\"setup\"][\"ready\"] and a[\"config\"][\"state\"] == \"synced\" and a[\"config\"][\"rev\"] == 1 and b[\"setup\"][\"step\"] == \"slot\" and b[\"setup\"][\"action\"] == \"upgrade\" and \"3/3\" in b[\"setup\"][\"why\"] and p[\"plan\"] == \"free\" and p[\"tier\"] == \"entry\" and p[\"next\"][\"id\"] == \"pro\" and \"alice@example.com\" in p[\"browser_profiles\"][\"claude\"] and \"erin@example.com\" in p[\"idle_profiles\"][\"claude\"])(acct(0, \"alice@example.com\")[\"browser\"], acct(0, \"erin@example.com\")[\"browser\"], d[\"config\"][\"teams\"][0][\"browser_plan\"]) and [p[\"id\"] for p in d[\"config\"][\"browser_plans\"]] == [\"free\", \"pro\", \"max\", \"ultra\"]" < "$GF/state_browser_setup.json"'
 a='{"browser.setup_full":[{"v":"code"}],"team.activate_code":[{"code":"NOPE"},{"code":"MAX-1"}]}'
@@ -4101,7 +4103,7 @@ out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca browser setup alice 2>&1); rc=$?
 ok "终端里自己运行 cca browser setup：先列两步各好了没有，差下载就直接下载，不再逐步问；第一次装的不说有上一版" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "› 下载浏览器  从「个人组」的通道下载" && printf "%s" "$out" | grep -q "CCA-Chromium 159.0.8154.108-cca.2 装好了（/.*CCA Chromium.app）" && ! printf "%s" "$out" | grep -q "上一版" && printf "%s" "$out" | grep -qF "准备好了"'
 printf '{"MAX-1": {"plan": "max", "revoked": true}}\n' > "$CS/codes.json"
 run "${CSE[@]}" cca _team-sync >/dev/null 2>&1; ls_t=$(run "${CSE[@]}" cca team ls 2>&1)
-ok "激活码退了款：后台同步 Team 时顺带和授权网关对一遍，换回免费版" 'printf "%s" "$ls_t" | grep -q "个人组（.*浏览器服务 ○ Free"'
+ok "激活码退了款：后台同步 Team 时顺带和授权网关对一遍，换回免费版" 'printf "%s" "$ls_t" | grep -q "^○ Free  个人组（"'
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 tm_stop "$CS_PID"
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS"
@@ -5207,7 +5209,7 @@ TMID=$(ls "$H/.cca/teams" | grep -E '^[0-9a-f]{32}$'); TMROOT=$(cut -d' ' -f1,2 
 tmacc() { "$TESTBIN" val -f "j=$H/.cca/teams/$1/admin.json" 'json.dumps(j["config"]["accounts"], sort_keys=True)' 2>/dev/null; }   # 这个 Team 的配置里的账号
 ok "cca team new：建好了，说下一步（服务器用这把根公钥运行、再 attach），提醒根密钥只在这台设备上；目录和密钥只给自己读；没有终端时不问、一个账号都不放（说怎么放）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "建好了「书房组」（${TMID:0:8}）：这台设备是它的管理员$" && printf "%s" "$out" | grep -q "往里放账号：cca team map ${TMID:0:8} 工具 邮箱 节点" && [ "$(tmacc "$TMID")" = "{}" ] && printf "%s" "$out" | grep -qF -- "--mode team --team-root '"'"'$TMROOT'"'"'" && printf "%s" "$out" | grep -q "cca team attach ${TMID:0:8}" && printf "%s" "$out" | grep -q "备份不带它" && [ "$(stat -f %Lp "$H/.cca/teams/$TMID")" = 700 ] && [ "$(stat -f %Lp "$H/.cca/teams/$TMID/root_ed25519")" = 600 ] && [ "$(stat -f %Lp "$H/.cca/teams/$TMID/admin.json")" = 600 ]'
 out=$(run cca team 2>&1)
-ok "cca team：列出来，还没接上服务器" 'printf "%s" "$out" | grep -q "书房组（${TMID:0:8}）：管理员，没有服务器，还没接上服务器"'
+ok "cca team：列出来，还没接上服务器" 'printf "%s" "$out" | grep -qx "书房组（${TMID:0:8}）  你创建的" && printf "%s" "$out" | grep -qx "  还没接上服务器"'
 out=$(run CCA_TTY="$(ans y)" cca remote pair 2>&1); rc=$?
 ok "cca remote pair：唯一的 Team 还没接上服务器：先说清楚（照辅助程序说的原因），不问同意、不显示配对码" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "「书房组」还没有接上同步服务器" && ! printf "%s" "$out" | grep -q "显示配对码吗\|配对码："'
 out=$(runev cca team invite 书房组 dan-air 2>&1); rc=$?
@@ -5456,7 +5458,7 @@ ok "cca team join：问邀请链接（输入不显示），加入了、取到了
 out=$(run cca team 2>&1)
 ok "加入以后账号表照 Team 的配置改：alice 的节点由它定（说一声）" '[ "$(tm_alice)" = "$TMNODE" ] && [ "$TMNODE" != "$TMWAS" ] && printf "%s" "$TMJOIN" | grep -q "的出口按「客厅组」的配置固定为 ${TMNODE}（账号表里写的是 ${TMWAS}，已改回）"'
 out=$(run cca team 2>&1)
-ok "cca team：两个 Team，照加入的先后" '[ "$(printf "%s\n" "$out" | grep -c "：")" -ge 2 ] && printf "%s" "$out" | head -1 | grep -q "书房组" && printf "%s" "$out" | grep -q "客厅组（${TMBID:0:8}）：成员，127.0.0.1:${TMBPORT}，已同步，这台设备能用 1 个账号"'
+ok "cca team：两个 Team，照加入的先后" 'printf "%s" "$out" | head -1 | grep -q "^书房组（${TMID:0:8}）  你创建的$" && printf "%s" "$out" | grep -A1 "^客厅组（${TMBID:0:8}）  你是成员$" | grep -qx "  配置已同步，这台设备能用 1 个账号 · 127.0.0.1:${TMBPORT}"'
 out=$(runev cca team node 客厅组 2>&1); rc=$?
 ok "cca team node：这台设备不是这个 Team 的管理员（fail 事件 team_not_admin）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_not_admin\""'
 # App 的契约测试要的真实输出（这一节最后交给 macos/test.sh 解码）：hello、带着 Team 的 state、team ls、管理员的 team devices

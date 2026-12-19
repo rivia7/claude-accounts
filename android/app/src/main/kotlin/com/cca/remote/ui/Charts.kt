@@ -623,7 +623,16 @@ fun ChoiceMenu(expanded: Boolean, onDismiss: () -> Unit, choices: List<MenuChoic
 
 /** 一个下拉筛选的按钮带着它的菜单：按钮上是现在选的（FilterChipLabel），点开是 choices */
 @Composable
-fun FilterMenu(title: String, on: Boolean, spoken: String, choices: List<MenuChoice>, modifier: Modifier = Modifier, glyph: Glyph? = null, hint: String? = null) {
+fun FilterMenu(
+    title: String,
+    on: Boolean,
+    spoken: String,
+    choices: List<MenuChoice>,
+    modifier: Modifier = Modifier,
+    glyph: Glyph? = null,
+    seal: String? = null,
+    hint: String? = null,
+) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         FilterChipLabel(
@@ -633,6 +642,7 @@ fun FilterMenu(title: String, on: Boolean, spoken: String, choices: List<MenuCho
                 stateDescription = title
                 role = Role.DropdownList
             },
+            seal = seal,
         )
         ChoiceMenu(open, { open = false }, choices)
     }
