@@ -1657,7 +1657,7 @@ final class AppModel {
     /// 正在备份、恢复、换配置的账号和那一句进度（「浏览器」一节照它写、灰掉按钮）
     private(set) var browserWorking: [AccountRef: String] = [:]
 
-    /// 「激活…」「安装」「启用」这些（照 `browser.setup.action`）：安装引导从差的那一步接着走，后面几步它自己接着做
+    /// 「安装」「启用」「处理…」这些（照 `browser.setup.action`）：安装引导从差的那一步接着走，后面几步它自己接着做
     /// （`cca [codex|agy] browser setup KEY` 的提问会话）
     func browserSetup(_ a: Account) {
         guard phase == .ready, a.browser?.setup?.canContinue == true, browserWorking[a.ref] == nil else { return }
@@ -2470,7 +2470,7 @@ final class AppModel {
     /// 正在激活哪个 Team（提问会话）：激活好了展开它的「浏览器服务」，接着给账号启用
     @ObservationIgnored private var activatingTeam: String?
 
-    /// 浏览器服务有哪几档（`config.browser_plans`）；旧版 cca 没有：空的，不给「激活…」「各档对照」
+    /// 浏览器服务有哪几档（`config.browser_plans`）；旧版 cca 没有：空的，不给「激活」「各档对照」
     var browserPlans: [BrowserPlan] { state?.config?.browserPlans ?? [] }
 
     func toggleTeamBrowser(_ t: TeamEntry) {
@@ -2496,7 +2496,7 @@ final class AppModel {
         } ?? false
     }
 
-    /// 「激活…」「续上…」，code 是「输入激活码升级…」：提问会话（`cca team activate <Team> [--code]`）
+    /// 「激活」（开免费版，什么都不问）「续上…」，code 是「输入激活码…」：提问会话（`cca team activate <Team> [--code]`）
     func activateTeam(_ t: TeamEntry, code: Bool = false) {
         guard phase == .ready, teamAvailable, t.isAdmin, !teamBusy, flow == nil else { return }
         run(.teamActivate(team: t.id, code: code))

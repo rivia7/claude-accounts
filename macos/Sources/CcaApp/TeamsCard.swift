@@ -105,8 +105,8 @@ private struct TeamBlock: View {
                         Divider()
                     }
                     if !model.browserPlans.isEmpty, team.isAdmin || team.browserPlan != nil {
-                        if team.isAdmin, team.browserPlan?.live == true {
-                            Button("输入激活码，升级浏览器服务…") { model.activateTeam(team, code: true) }
+                        if team.isAdmin {
+                            Button("输入激活码…") { model.activateTeam(team, code: true) }
                         }
                         Button("浏览器服务各档对照") { model.browserPlansShown = team.id }
                         Divider()
@@ -157,7 +157,7 @@ private struct TeamBlock: View {
 }
 
 /// 一个 Team 的浏览器服务（`config.teams[].browser_plan`，PROTOCOL 4.14；哪一档在名字旁边的徽章上）：几个账号用独立浏览器、付费的什么时候到期。
-/// 管理员的展开是各个账号和给它们定的配置，没激活、到期了时是「激活…」「续上…」；成员的只说一声。「各档对照」从这一行弹出来（「更多」里点）
+/// 管理员的展开是各个账号和给它们定的配置，没激活、到期了时是「激活」「续上…」；成员的只说一声。输激活码、「各档对照」在「更多」里（对照从这一行弹出来）
 private struct TeamBrowserRow: View {
     @Environment(AppModel.self) private var model
     let team: TeamEntry
@@ -172,9 +172,9 @@ private struct TeamBrowserRow: View {
                         RowAction(open ? "收起" : "账号和配置", systemImage: open ? "chevron.up" : "list.bullet.rectangle") { model.toggleTeamBrowser(team) }
                             .help("哪些账号用独立浏览器、网站看到的是什么样的电脑")
                     } else {
-                        RowAction(plan?.activated == true ? "续上…" : "激活…", systemImage: "key.horizontal") { model.activateTeam(team) }
+                        RowAction(plan?.activated == true ? "续上…" : "激活", systemImage: "key.horizontal") { model.activateTeam(team) }
                             .disabled(model.flow != nil || model.teamBusy)
-                            .help("免费版用邮箱验证一下就行，也可以输入激活码")
+                            .help(plan?.activated == true ? "输入新的激活码；在别的设备上续过的，会直接换上" : "马上开通免费版，不用注册；有激活码的在「更多」里输入")
                     }
                 }
             }
@@ -209,10 +209,9 @@ struct BrowserPlansTable: View {
                 }
                 Divider()
                 row("独立浏览器") { "\($0.profiles) 个账号" }
-                row("设备") { "\($0.seats) 台" }
                 row("云端备份") { "每个账号 \($0.vaultVersions) 份" }
                 row("换一个账号") { $0.swapHours > 0 ? "等 \($0.swapHours) 小时" : "马上能换" }
-                row("怎么激活") { $0.paid ? "激活码" : "验证邮箱" }
+                row("怎么激活") { $0.paid ? "激活码" : "不用注册" }
             }
             .font(.callout)
             .monospacedDigit()

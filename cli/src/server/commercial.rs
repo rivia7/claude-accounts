@@ -1,15 +1,18 @@
-//! 官方零知识商业配额与 Cloudflare R2 云备份/内核网关（`cca-core commercial-server`）：
-//! - 免费版与商业订阅版功能 100% 对齐；按认证身份 `owner_id` 限签 **至多 2 个免费 Team**，按匿名名册 `Roster` 限签每个免费 Team
-//!   **至多 3 个独立浏览器 Profile**（带可配置 72 小时解绑/换槽冷却），付费的几档（`pro` / `max` / `ultra`，旧的 `business` 照旧认）按套餐放宽配额且零冷却：
-//!   各档的默认配额在 `cmd/team/plans.rs`，和 cca 显示的是同一张表；激活码文件里写了数的照它写的。
-//! - 100% 零知识：只存 `owner_id`（邮箱 SHA-256 摘要）、`tid`、32 位匿名 `pid` 与 `CCAB` 端到端加密密文包（直存 Cloudflare R2 对象存储），
-//!   不存真实邮箱、不存账号备份密钥、不接触半条明文 Cookie。
-//! - 统一采用 Cloudflare R2（纯 Rust `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 直接从 R2 读取 `latest/release-manifest.json`
-//!   （兼容 `kernels/release.json`，带 60s 内存缓存）并签发 5 分钟有效 R2 预签名下载直链；`/v1/vault/*` 直接读写与裁剪 R2 桶中的 `vault/<tid>/<pid>/*` 密文对象。
-//! - 维护者防破解直签授权（`/v1/billing/owner-challenge` + `/v1/billing/owner-grant`）：网关只存维护者 Ed25519 公钥（`--owner-pubkey`），
-//!   签发 60 秒有效、首次查询即原子销毁的 256-bit 随机挑战，核验双层签名（外层 Team 根/管理员签名 + 内层维护者离线私钥 `NS_OWNER` 签名）后签发请求里的那一档（签名原文里有它）。
-//! - 遵守 `cli/src/server/` 铁律：无 `unwrap` / `expect` / `panic!` / 下标切片，共享状态绝不存带 `Rc` 的 `py::obj::V`。
+//! 浏览器服务的授权网关（`cca-core commercial-server`，docs/dev/browser.md「套餐」「授权网关」）：
+//! - 一个 Team 现在是哪一档，只看账本（`ledger.rs`）：买过的照时间推出来。各个接口每次都回查，递上来的凭证只用来认是哪个 Team、
+//!   是不是这里签的，过期的也认——到期、退款当场按免费版算，续上马上恢复。账本里没有它买过什么（换了服务器、账本丢了）时，认它手里没到期的付费凭证。
+//! - 免费版不用注册：`POST /v1/team/activate` 用 Team 的密钥登记，一个 IP 一天只给开这么多个新的（`--free-per-ip`）。付费的用激活码
+//!   （`--codes-file`，`/v1/billing/redeem`），或者维护者直签（`--owner-pubkey`，`/v1/billing/owner-*`：60 秒有效、用一次就销毁的随机挑战，两层签名）。
+//! - 启用了哪些账号记成匿名的 pid（名册）：个数照套餐；免费版移出的名额过 `--swap-cooldown` 秒才空出来。设备都不限。
+//! - 没有邮箱、没有账号名、没有密钥；云端备份是端到端加密的 `CCAB` 密文，网关解不开。
+//! - 安装包和云端备份存 Cloudflare R2（纯 Rust 的 `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 读桶里的 `latest/release-manifest.json`
+//!   （兼容 `kernels/release.json`，内存里放 60 秒），给一个 5 分钟有效的下载地址；`/v1/vault/*` 读写 `vault/<tid>/<pid>/*`，
+//!   放在另一个桶里（`--vault-bucket`）：放安装包的桶可能是公开的。
+//! - 遵守 `cli/src/server/` 的铁律：无 `unwrap` / `expect` / `panic!` / 下标切片，共享状态绝不存带 `Rc` 的 `py::obj::V`。
 
+mod ledger;
+
+use self::ledger::{standing, Held, Ledger, Purchase, Refused, Standing};
 use super::acme::lines::Lines;
 use super::acme::roots;
 use super::http::{self, Conn, DeadlineStream, Head, Method, Reader, Request};
@@ -19,11 +22,10 @@ use crate::cmd::browser::pack::{peek_kdf, PackKdf};
 use crate::cmd::hub::hex32;
 use crate::cmd::team::commercial::{
     dev_id_ok, load_ed25519_keypair, owner_grant_payload_without_ns, verify_admins_pure, verify_hybrid_sig, MemberSeat, PlanGrant,
-    ProfileRoster, ABS_VAULT_MAX_BYTES, DEFAULT_OWNER_PUBKEY, DEFAULT_VAULT_MAX_BYTES, FREE_MAX_TEAMS, FREE_SWAP_COOLDOWN_SECS,
-    NS_OWNER, NS_REQ,
+    ProfileRoster, ABS_VAULT_MAX_BYTES, FREE_SWAP_COOLDOWN_SECS, NS_OWNER, NS_REQ,
 };
 use crate::cmd::team::doc::{root_line, team_id};
-use crate::cmd::team::plans::{paid_ids, paid_plan, FREE};
+use crate::cmd::team::plans::{label_of, mb_text, paid_ids, paid_plan, Quota, FREE};
 use crate::py::base64::{b64decode, b64encode};
 use crate::py::fail::os_error_text;
 use crate::py::hash::{compare_digest, hmac_sha256, sha256, sha256_hex, to_hex};
@@ -56,20 +58,22 @@ const R2_MANIFEST_CACHE_TTL: i64 = 60;
 const JSON_BODY_MAX: usize = 64 * 1024;
 const IP_BURST: f64 = 120.0;
 const IP_GAP: f64 = 0.2;
-const CHALLENGE_TTL: i64 = 600;
-/// 一个验证码最多输错几次：再错就作废，要重新发一个（六位数经不起一直试）
-const CHALLENGE_TRIES: u8 = 5;
 const OWNER_CHALLENGE_TTL: i64 = 60;
 const OWNER_GRANT_TTL: i64 = 10 * 365 * 86400;
 const PRESIGN_TTL: i64 = 300;
-const SEAT_WINDOW: i64 = 86400;
-const GRANT_FREE_TTL: i64 = 30 * 86400;
+/// 免费版的凭证签多久：它只用来认是哪个 Team，到不到期都照账本（4.1.0-beta.4 及以前的 cca 会说它到期）
+const GRANT_FREE_TTL: i64 = 365 * 86400;
+/// 激活码没写 `ttl` 时是多久
+const CODE_TTL: i64 = 365 * 86400;
+/// 一个 IP 一天最多开几个新的免费 Team
+const FREE_PER_IP: u32 = 50;
 const DEFAULT_LISTEN: &str = "0.0.0.0:18470";
 
 const USAGE: &str = "usage: cca-core commercial-server [-h] [--cert CERT] [--key KEY] [--behind-proxy] [--print-pin] \
-[--signing-key FILE] [--print-pubkey] [--owner-pubkey PUBKEY_OR_FILE_OR_NONE] [--data-dir DIR] [--listen ADDR:PORT] \
-[--public-url URL] [--kernel-dir DIR] [--r2-endpoint HOST[:PORT]] [--r2-bucket BUCKET] [--r2-access-key-file FILE] \
-[--r2-secret-key-file FILE] [--r2-ca-cert FILE] [--codes-file FILE] [--otp-log FILE] [--swap-cooldown SECS] [--port-file FILE]";
+[--signing-key FILE] [--print-pubkey] [--owner-pubkey PUBKEY_OR_FILE] [--data-dir DIR] [--listen ADDR:PORT] \
+[--public-url URL] [--kernel-dir DIR] [--r2-endpoint HOST[:PORT]] [--r2-bucket BUCKET] [--vault-bucket BUCKET] \
+[--r2-access-key-file FILE] [--r2-secret-key-file FILE] [--r2-ca-cert FILE] [--codes-file FILE] [--free-per-ip N] \
+[--swap-cooldown SECS] [--port-file FILE]";
 
 #[derive(Clone, Debug)]
 struct Args {
@@ -86,11 +90,13 @@ struct Args {
     kernel_dir: Option<String>,
     r2_endpoint: Option<String>,
     r2_bucket: Option<String>,
+    /// 云端备份放在哪个桶（不写和安装包同一个）
+    vault_bucket: Option<String>,
     r2_access_key_file: Option<String>,
     r2_secret_key_file: Option<String>,
     r2_ca_cert: Option<String>,
     codes_file: Option<String>,
-    otp_log: Option<String>,
+    free_per_ip: u32,
     swap_cooldown: i64,
     port_file: Option<String>,
 }
@@ -104,18 +110,19 @@ impl Default for Args {
             print_pin: false,
             signing_key: String::new(),
             print_pubkey: false,
-            owner_pubkey: DEFAULT_OWNER_PUBKEY.into(),
+            owner_pubkey: String::new(),
             data_dir: String::new(),
             listen: DEFAULT_LISTEN.into(),
             public_url: String::new(),
             kernel_dir: None,
             r2_endpoint: None,
             r2_bucket: None,
+            vault_bucket: None,
             r2_access_key_file: None,
             r2_secret_key_file: None,
             r2_ca_cert: None,
             codes_file: None,
-            otp_log: None,
+            free_per_ip: FREE_PER_IP,
             swap_cooldown: FREE_SWAP_COOLDOWN_SECS,
             port_file: None,
         }
@@ -150,11 +157,13 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
             | "--kernel-dir"
             | "--r2-endpoint"
             | "--r2-bucket"
+            | "--vault-bucket"
             | "--r2-access-key-file"
             | "--r2-secret-key-file"
             | "--r2-ca-cert"
             | "--codes-file"
             | "--otp-log"
+            | "--free-per-ip"
             | "--swap-cooldown"
             | "--port-file" => {
                 let val = match inline {
@@ -172,11 +181,17 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
                     "--kernel-dir" => a.kernel_dir = Some(val).filter(|s| !s.is_empty()),
                     "--r2-endpoint" => a.r2_endpoint = Some(val).filter(|s| !s.is_empty()),
                     "--r2-bucket" => a.r2_bucket = Some(val).filter(|s| !s.is_empty()),
+                    "--vault-bucket" => a.vault_bucket = Some(val).filter(|s| !s.is_empty()),
                     "--r2-access-key-file" => a.r2_access_key_file = Some(val).filter(|s| !s.is_empty()),
                     "--r2-secret-key-file" => a.r2_secret_key_file = Some(val).filter(|s| !s.is_empty()),
                     "--r2-ca-cert" => a.r2_ca_cert = Some(val).filter(|s| !s.is_empty()),
                     "--codes-file" => a.codes_file = Some(val).filter(|s| !s.is_empty()),
-                    "--otp-log" => a.otp_log = Some(val).filter(|s| !s.is_empty()),
+                    // 4.1.0-beta.4 及以前记邮箱验证码的：不用邮箱了，以前写好的启动命令照样起得来
+                    "--otp-log" => {}
+                    "--free-per-ip" => {
+                        a.free_per_ip =
+                            val.parse::<u32>().map_err(|_| Stop::Usage(format!("--free-per-ip 要是不小于 0 的整数：{val}")))?;
+                    }
                     "--swap-cooldown" => {
                         a.swap_cooldown = val
                             .parse::<i64>()
@@ -243,44 +258,6 @@ struct R2Config {
 }
 
 #[derive(Clone)]
-struct PaidEntitlement {
-    plan: String,
-    max_profiles: i64,
-    max_seats: i64,
-    vault_versions: i64,
-    vault_max_bytes: i64,
-    exp: i64,
-}
-
-#[derive(Clone)]
-struct RedeemCodeDef {
-    plan: String,
-    max_profiles: i64,
-    max_seats: i64,
-    vault_versions: i64,
-    vault_max_bytes: i64,
-    ttl: i64,
-}
-
-#[derive(Clone)]
-struct TeamRosterRecord {
-    rev: i64,
-    pids: Vec<String>,
-    /// 最近解绑的 `pid -> 解绑时间戳`（用于免费版 72h 换槽冷却防轮换复用）
-    cooldown_until: HashMap<String, i64>,
-}
-
-#[derive(Clone)]
-struct AuthChallenge {
-    owner_id: String,
-    code: String,
-    tid: String,
-    exp: i64,
-    /// 输错了几次
-    wrong: u8,
-}
-
-#[derive(Clone)]
 struct OwnerChallenge {
     challenge: String,
     tid: String,
@@ -296,152 +273,48 @@ struct VaultVersionMeta {
     dev: String,
 }
 
+/// 激活码的名单（`--codes-file`）：`{码: {"plan", "ttl"?, "max_profiles"?, "vault_versions"?, "vault_max_bytes"?, "revoked"?}}`。每次用到时现读，
+/// 加了码、退了款不用重启
+struct Codes(Dict);
+
+impl Codes {
+    /// 退了款的：当没买过
+    fn revoked(&self, code: &str) -> bool {
+        !code.is_empty() && self.0.dict(code).is_some_and(|r| r.truthy("revoked"))
+    }
+
+    /// 这个码能换什么（没写数的用那一档的默认值）；没有这个码是 None
+    fn purchase(&self, code: &str, now_s: i64) -> Option<Purchase> {
+        let row = self.0.dict(code).filter(|_| !code.is_empty())?;
+        let plan = paid_plan(row.str("plan")?.trim())?;
+        let int = |k: &str, default: i64| row.get(k).and_then(|x| x.as_int()).unwrap_or(default);
+        let quota = Quota {
+            profiles: int("max_profiles", plan.profiles),
+            versions: int("vault_versions", plan.versions),
+            vault_bytes: int("vault_max_bytes", plan.vault_bytes),
+        };
+        Some(Purchase {
+            code: code.to_string(),
+            plan: plan.id.to_string(),
+            quota: quota.clamped(),
+            at: now_s,
+            secs: int("ttl", CODE_TTL).clamp(60, 100 * 365 * 86400),
+        })
+    }
+}
+
 #[derive(Default)]
 struct CommercialState {
-    /// `owner_id -> 已激活的免费 Team 编号列表（<= 2）`
-    owner_free_teams: HashMap<String, Vec<String>>,
-    /// `tid -> 已兑换的商业订阅`
-    paid_teams: HashMap<String, PaidEntitlement>,
-    /// `激活码 -> 绑定的 tid`
-    redeemed_codes: HashMap<String, String>,
-    /// `tid -> 名册与冷却记录`
-    rosters: HashMap<String, TeamRosterRecord>,
-    /// `tid -> (dev_id -> 最近活跃时间)`
-    active_seats: HashMap<String, HashMap<String, i64>>,
-    /// 内存里的短期验证码会话
-    challenges: HashMap<String, AuthChallenge>,
+    ledger: Ledger,
     /// 内存里的 60 秒一次性维护者非对称签名挑战（首次查询即原子销毁，绝不落盘）
     owner_challenges: HashMap<String, OwnerChallenge>,
     /// 防重放 nonce 缓存 `nonce -> exp`
     nonces: HashMap<String, i64>,
+    /// 今天是第几天、各个网络今天开了几个新的免费 Team（只在内存里）
+    free_today: (i64, HashMap<String, u32>),
 }
 
 impl CommercialState {
-    /// 这个 Team 还没到期的付费套餐；到期了的不算（再激活一次就是免费版）
-    fn paid_now(&self, tid: &str, now_s: i64) -> Option<&PaidEntitlement> {
-        self.paid_teams.get(tid).filter(|p| p.exp > now_s)
-    }
-
-    fn load(file_path: &str) -> Self {
-        let mut st = Self::default();
-        let Ok(raw) = std::fs::read_to_string(file_path) else {
-            return st;
-        };
-        let Some(d) = json::loads(&raw).ok().and_then(|v| v.as_dict()) else {
-            return st;
-        };
-        if let Some(owners) = d.dict("owner_free_teams") {
-            for (owner, list) in owners.items() {
-                if let Some(l) = list.as_list() {
-                    let tids: Vec<String> =
-                        l.items().into_iter().filter_map(|x| x.as_str().filter(|s| hex32(s)).map(String::from)).collect();
-                    if !tids.is_empty() {
-                        st.owner_free_teams.insert(owner.to_string(), tids);
-                    }
-                }
-            }
-        }
-        if let Some(paid) = d.dict("paid_teams") {
-            for (tid, row) in paid.items() {
-                let Some(r) = row.as_dict() else { continue };
-                if !hex32(&tid) {
-                    continue;
-                }
-                let Some(plan) = r.str("plan").map(|s| s.to_string()) else { continue };
-                let max_profiles = r.get("max_profiles").and_then(|x| x.as_int()).unwrap_or(50);
-                let max_seats = r.get("max_seats").and_then(|x| x.as_int()).unwrap_or(10);
-                let vault_versions = r.get("vault_versions").and_then(|x| x.as_int()).unwrap_or(5);
-                let vault_max_bytes = r.get("vault_max_bytes").and_then(|x| x.as_int()).unwrap_or(DEFAULT_VAULT_MAX_BYTES);
-                let exp = r.get("exp").and_then(|x| x.as_int()).unwrap_or(0);
-                st.paid_teams.insert(
-                    tid.to_string(),
-                    PaidEntitlement { plan, max_profiles, max_seats, vault_versions, vault_max_bytes, exp },
-                );
-            }
-        }
-        if let Some(rc) = d.dict("redeemed_codes") {
-            for (c, tid) in rc.items() {
-                if let Some(t) = tid.as_str().filter(|s| hex32(s)) {
-                    st.redeemed_codes.insert(c.to_string(), t.to_string());
-                }
-            }
-        }
-        if let Some(rs) = d.dict("rosters") {
-            for (tid, row) in rs.items() {
-                let Some(r) = row.as_dict() else { continue };
-                if !hex32(&tid) {
-                    continue;
-                }
-                let rev = r.get("rev").and_then(|x| x.as_int()).unwrap_or(1);
-                let pids: Vec<String> = r
-                    .list("pids")
-                    .map(|l| l.items().into_iter().filter_map(|x| x.as_str().filter(|s| hex32(s)).map(String::from)).collect())
-                    .unwrap_or_default();
-                let mut cooldown_until = HashMap::new();
-                if let Some(cd) = r.dict("cooldown_until") {
-                    for (p, ts) in cd.items() {
-                        if hex32(&p) {
-                            if let Some(t) = ts.as_int() {
-                                cooldown_until.insert(p.to_string(), t);
-                            }
-                        }
-                    }
-                }
-                st.rosters.insert(tid.to_string(), TeamRosterRecord { rev, pids, cooldown_until });
-            }
-        }
-        st
-    }
-
-    fn save(&self, file_path: &str) -> std::io::Result<()> {
-        let owners = Dict::new();
-        for (o, tids) in &self.owner_free_teams {
-            owners.set(o.as_str(), str_list(tids));
-        }
-        let paid = Dict::new();
-        for (tid, p) in &self.paid_teams {
-            paid.set(
-                tid.as_str(),
-                crate::dict! {
-                    "plan" => p.plan.as_str(),
-                    "max_profiles" => p.max_profiles,
-                    "max_seats" => p.max_seats,
-                    "vault_versions" => p.vault_versions,
-                    "vault_max_bytes" => p.vault_max_bytes,
-                    "exp" => p.exp,
-                },
-            );
-        }
-        let codes = Dict::new();
-        for (c, tid) in &self.redeemed_codes {
-            codes.set(c.as_str(), tid.as_str());
-        }
-        let rosters = Dict::new();
-        for (tid, r) in &self.rosters {
-            let cd = Dict::new();
-            for (p, ts) in &r.cooldown_until {
-                cd.set(p.as_str(), *ts);
-            }
-            rosters.set(
-                tid.as_str(),
-                crate::dict! {
-                    "rev" => r.rev,
-                    "pids" => str_list(&r.pids),
-                    "cooldown_until" => cd,
-                },
-            );
-        }
-        let doc = crate::dict! {
-            "v" => 1,
-            "owner_free_teams" => owners,
-            "paid_teams" => paid,
-            "redeemed_codes" => codes,
-            "rosters" => rosters,
-        };
-        let raw = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().indent(2));
-        atomic_write_0600(file_path, raw.as_bytes())
-    }
-
     fn check_and_record_nonce(&mut self, nonce: &str, now_s: i64) -> bool {
         if nonce.len() < 16 || nonce.len() > 128 || !nonce.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return false;
@@ -454,15 +327,29 @@ impl CommercialState {
         true
     }
 
-    fn check_and_touch_seat(&mut self, tid: &str, dev_id: &str, max_seats: i64, now_s: i64) -> bool {
-        let limit = usize::try_from(max_seats.max(1)).unwrap_or(1);
-        let map = self.active_seats.entry(tid.to_string()).or_default();
-        map.retain(|_, seen| now_s.saturating_sub(*seen) <= SEAT_WINDOW);
-        if !map.contains_key(dev_id) && map.len() >= limit {
+    /// 这个网络今天还能不能开一个新的免费 Team，能就记上。limit 是 0 时不限
+    fn take_free(&mut self, net: String, limit: u32, now_s: i64) -> bool {
+        let day = now_s.div_euclid(86400);
+        if self.free_today.0 != day {
+            self.free_today = (day, HashMap::new());
+        }
+        let used = self.free_today.1.entry(net).or_insert(0);
+        if limit > 0 && *used >= limit {
             return false;
         }
-        map.insert(dev_id.to_string(), now_s);
+        *used = used.saturating_add(1);
         true
+    }
+}
+
+/// 限量按网络算：IPv6 的一个用户手里是一整个 /64
+fn net_of(ip: &str) -> String {
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v)) if v.to_ipv4_mapped().is_none() => {
+            let [a, b, c, d, ..] = v.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+        _ => ip.to_string(),
     }
 }
 
@@ -787,10 +674,13 @@ struct Server {
     data_dir: String,
     public_url: String,
     kernel_dir: Option<String>,
+    /// 放安装包的桶
     r2: Option<R2Config>,
+    /// 放云端备份的桶
+    vault_r2: Option<R2Config>,
     r2_manifest_cache: Mutex<Option<(i64, String)>>,
     codes_file: Option<String>,
-    otp_log: Option<String>,
+    free_per_ip: u32,
     swap_cooldown: i64,
     state: Mutex<CommercialState>,
     ip_buckets: Mutex<HashMap<String, (f64, f64)>>,
@@ -891,8 +781,11 @@ impl Server {
         };
 
         match target_path {
-            "/v1/auth/start" => self.handle_auth_start(&body_dict, v09, now_f, now_s),
-            "/v1/auth/verify" => self.handle_auth_verify(req, &body_bytes, &body_dict, v09, now_f, now_s),
+            "/v1/team/activate" => self.handle_team_activate(req, &body_bytes, &body_dict, &ip_key, v09, now_f, now_s),
+            // 4.1.0-beta.4 及以前的 cca 激活免费版要先验证邮箱
+            "/v1/auth/start" | "/v1/auth/verify" => {
+                err_out(410, "gone", "免费版不用再验证邮箱了：先更新 cca（cca update），再激活一次")
+            }
             "/v1/billing/redeem" => self.handle_billing_redeem(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/billing/owner-challenge" => self.handle_owner_challenge(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/billing/owner-grant" => self.handle_owner_grant(req, &body_bytes, &body_dict, v09, now_f, now_s),
@@ -943,290 +836,180 @@ impl Server {
         let nonce = meta_dict.str("nonce")?.to_string();
         Some((meta_dict, meta_b64.to_string(), format!("{sig}\n{nonce}\n{}", sha256_hex(body_bytes))))
     }
-
-    fn handle_auth_start(&self, body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
-        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
-        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
-        let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "tid 格式不正确");
-        };
-        let Some(root) = body.str("root").and_then(|r| root_line(&r)) else {
-            return err_out(400, "bad_root", "root 公钥格式不正确");
-        };
-        if team_id(&root).as_deref() != Some(tid.as_str()) {
-            return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
-        }
-        let kind = body.str("kind").map(|s| s.to_string()).unwrap_or_default();
-        let rand_bytes = urandom(4);
-        let num_raw = u32::from_le_bytes([
-            rand_bytes.first().copied().unwrap_or(1),
-            rand_bytes.get(1).copied().unwrap_or(2),
-            rand_bytes.get(2).copied().unwrap_or(3),
-            rand_bytes.get(3).copied().unwrap_or(4),
-        ]);
-        let otp_code = format!("{:06}", 100_000 + (num_raw % 900_000));
-        let cid = token_hex(16);
-
-        let owner_id = match kind.as_str() {
-            "email_otp" => {
-                let Some(email) = body
-                    .str("email")
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|e| e.contains('@') && e.len() <= 254 && !e.chars().any(char::is_control))
-                else {
-                    return err_out(400, "bad_email", "邮箱地址格式不正确");
-                };
-                // 服务端只拿 SHA-256(email) 作 owner_id，落盘零明文邮箱
-                format!("email:{}", sha256_hex(email.as_bytes()))
-            }
-            _ => return err_out(400, "bad_kind", "不支持的认证方式（支持 email_otp）"),
-        };
-
-        {
-            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            st.challenges.retain(|_, c| c.exp >= now_s);
-            if st.challenges.len() >= 10_000 {
-                return err_out(503, "busy", "待验证请求过多，请稍后再试");
-            }
-            st.challenges.insert(
-                cid.clone(),
-                AuthChallenge {
-                    owner_id,
-                    code: otp_code.clone(),
-                    tid: tid.clone(),
-                    exp: now_s.saturating_add(CHALLENGE_TTL),
-                    wrong: 0,
-                },
-            );
-        }
-
-        if let Some(log_file) = &self.otp_log {
-            let entry = crate::dict! {
-                "challenge_id" => cid.as_str(),
-                "kind" => kind.as_str(),
-                "tid" => tid.as_str(),
-                "code" => otp_code.as_str(),
-                "at" => now_s,
-            };
-            let line = format!("{}\n", json::dumps(&V::Dict(entry), json::Fmt::new().utf8().compact()));
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log_file) {
-                let _ = f.write_all(line.as_bytes());
-            }
-        }
-
-        json_out(
-            200,
-            crate::dict! {
-                "v" => 1,
-                "challenge_id" => cid,
-                "kind" => kind,
-                "user_code" => "-",
-                "verification_uri" => "-",
-                "expires_in" => CHALLENGE_TTL,
+    /// 激活码的名单。没给、还没建的是空的；有却读不懂时说一声、先当空的（退了款的会暂时又有效，改对了就好）
+    fn codes(&self) -> Codes {
+        let Some(file) = &self.codes_file else { return Codes(Dict::new()) };
+        let why = match std::fs::read_to_string(file) {
+            Ok(raw) => match json::loads(&raw).ok().and_then(|v| v.as_dict()) {
+                Some(d) => return Codes(d),
+                None => "不是 JSON 对象".to_string(),
             },
-        )
-    }
-
-    fn issue_for_team(&self, st: &mut CommercialState, tid: &str, root: &str, now_s: i64) -> Option<(PlanGrant, ProfileRoster)> {
-        let grant = if let Some(p) = st.paid_now(tid, now_s) {
-            PlanGrant::sign(
-                &self.signing_kp,
-                tid,
-                root,
-                &p.plan,
-                p.max_profiles,
-                p.max_seats,
-                p.vault_versions,
-                p.vault_max_bytes,
-                now_s,
-                p.exp.max(now_s.saturating_add(60)),
-            )?
-        } else {
-            PlanGrant::sign(
-                &self.signing_kp,
-                tid,
-                root,
-                FREE.id,
-                FREE.profiles,
-                FREE.seats,
-                FREE.versions,
-                FREE.vault_bytes,
-                now_s,
-                now_s.saturating_add(GRANT_FREE_TTL),
-            )?
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Codes(Dict::new()),
+            Err(e) => os_error_text(&e),
         };
-        let max_p = grant.effective_max_profiles();
-        let rec = st.rosters.entry(tid.to_string()).or_insert_with(|| TeamRosterRecord {
-            rev: 1,
-            pids: Vec::new(),
-            cooldown_until: HashMap::new(),
-        });
-        if rec.pids.len() > max_p {
-            rec.pids.truncate(max_p);
-            rec.rev = rec.rev.saturating_add(1);
-        }
-        let roster = ProfileRoster::sign(&self.signing_kp, tid, rec.rev.max(1), &rec.pids, now_s)?;
-        Some((grant, roster))
+        crate::err!("cca-commercial: 激活码的名单 {file} 读不了（{why}），先当空的");
+        Codes(Dict::new())
     }
 
-    fn handle_auth_verify(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
-        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
-        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
+    /// 请求说的是哪个 Team（编号、根公钥对得上），签名的是它的根密钥或者管理员。不对时给要回的（状态码，原因码，说明）
+    fn signed_team(
+        &self,
+        req: &Request,
+        target_path: &str,
+        body_bytes: &[u8],
+        body: &Dict,
+        now_s: i64,
+    ) -> Result<(String, String), (u16, &'static str, &'static str)> {
         let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "tid 格式不正确");
+            return Err((400, "bad_tid", "Team 的编号不对"));
         };
-        let Some(root) = body.str("root").and_then(|r| root_line(&r)) else {
-            return err_out(400, "bad_root", "root 公钥格式不正确");
+        let Some(root) = body.str("root").and_then(|r| root_line(&r)).filter(|r| team_id(r).as_deref() == Some(tid.as_str()))
+        else {
+            return Err((400, "bad_root", "Team 的根公钥和编号对不上"));
         };
-        if team_id(&root).as_deref() != Some(tid.as_str()) {
-            return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
+        if !self.verify_admin_or_root_post(req, target_path, body_bytes, body, &root, &tid, now_s) {
+            return Err((403, "denied", "签名不是这个 Team 的管理员的"));
         }
-        if !self.verify_admin_or_root_post(req, "/v1/auth/verify", body_bytes, body, &root, &tid, now_s) {
-            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
-        }
-        let cid = body.str("challenge_id").map(|s| s.to_string()).unwrap_or_default();
-        let given_code = body.str("code").map(|s| s.trim().to_string()).unwrap_or_default();
-
-        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        st.challenges.retain(|_, c| c.exp >= now_s);
-        let Some(ch) = st.challenges.get(&cid).cloned() else {
-            return err_out(401, "expired_challenge", "验证码已过期或不存在，请重新发起激活");
-        };
-        if ch.tid != tid || given_code.is_empty() || !compare_digest(ch.code.as_bytes(), given_code.as_bytes()) {
-            let wrong = ch.wrong.saturating_add(1);
-            if wrong >= CHALLENGE_TRIES {
-                st.challenges.remove(&cid);
-                return err_out(401, "expired_challenge", "验证码输错太多次，已经作废：请重新发一个");
-            }
-            if let Some(c) = st.challenges.get_mut(&cid) {
-                c.wrong = wrong;
-            }
-            return err_out(401, "bad_code", "验证码不正确");
-        }
-        st.challenges.remove(&cid);
-
-        // 若该 tid 尚非付费订阅，检查同一认证账号名下绑定的免费 Team 数量是否已满 2 个
-        if st.paid_now(&tid, now_s).is_none() {
-            let bound = st.owner_free_teams.entry(ch.owner_id).or_default();
-            if !bound.iter().any(|x| x == &tid) {
-                if bound.len() >= FREE_MAX_TEAMS {
-                    return err_out(
-                        402,
-                        "free_team_limit",
-                        &format!("免费版每个账号最多激活 {FREE_MAX_TEAMS} 个免费 Team（已满 {FREE_MAX_TEAMS}/{FREE_MAX_TEAMS}）：请使用商业激活码升级套餐"),
-                    );
-                }
-                bound.push(tid.clone());
-            }
-        }
-
-        let Some((grant, roster)) = self.issue_for_team(&mut st, &tid, &root, now_s) else {
-            return err_out(500, "sign", "签发配额凭证失败");
-        };
-        if st.save(&self.state_file).is_err() {
-            return err_out(500, "disk", "保存商业授权账本失败");
-        }
-        json_out(200, crate::dict! { "v" => 1, "grant" => grant.to_dict(), "roster" => roster.to_dict() })
+        Ok((tid, root))
     }
 
-    fn load_redeem_code_def(&self, code: &str) -> Option<RedeemCodeDef> {
-        let fp = self.codes_file.as_ref()?;
-        let raw = std::fs::read_to_string(fp).ok()?;
-        let map = json::loads(&raw).ok()?.as_dict()?;
-        let row = map.dict(code)?;
-        // 哪一档照 plans.rs 的表；没写数的用这一档的默认值
-        let plan = paid_plan(row.str("plan")?.trim())?;
-        let int = |k: &str, default: i64| row.get(k).and_then(|x| x.as_int()).unwrap_or(default);
-        Some(RedeemCodeDef {
-            plan: plan.id.to_string(),
-            max_profiles: int("max_profiles", plan.profiles).clamp(1, 10_000),
-            max_seats: int("max_seats", plan.seats).clamp(1, 10_000),
-            vault_versions: int("vault_versions", plan.versions).clamp(1, 100),
-            vault_max_bytes: int("vault_max_bytes", plan.vault_bytes).clamp(1024, ABS_VAULT_MAX_BYTES),
-            ttl: int("ttl", 365 * 86400).max(60),
+    /// 请求里带着的套餐凭证：是这里签的、是这个 Team 的就认，过不过期照账本
+    fn grant_in(&self, body: &Dict, tid: &str) -> Option<PlanGrant> {
+        body.dict("grant").and_then(|g| PlanGrant::from_dict(&g)).filter(|g| g.verify_with(&self.pubkey_line, tid, None))
+    }
+
+    /// 这个 Team 现在按哪一档算。它买过的说了算；账本里一次都没买过、手里却有这里签的没到期的付费凭证（换过服务器、账本丢了、离线签的）：照凭证
+    fn standing_of(&self, st: &CommercialState, codes: &Codes, tid: &str, grant: Option<&PlanGrant>, now_s: i64) -> Standing {
+        if let Some(list) = st.ledger.bought(tid) {
+            return standing(list.iter().filter(|p| !codes.revoked(&p.code)), now_s);
+        }
+        let held = grant.filter(|g| g.is_paid() && !g.is_expired_at(now_s)).map(|g| Held {
+            plan: g.plan.clone(),
+            quota: Quota { profiles: g.max_profiles, versions: g.vault_versions, vault_bytes: g.vault_max_bytes },
+            exp: g.exp,
+        });
+        Standing { held, later: Vec::new() }
+    }
+
+    /// 账本里一次都没买过、手里却有没到期的付费凭证：先照它补记一笔，这一次买的接着往后算
+    fn remember_held(&self, st: &mut CommercialState, codes: &Codes, body: &Dict, tid: &str, now_s: i64) {
+        if st.ledger.bought(tid).is_some() {
+            return;
+        }
+        let grant = self.grant_in(body, tid);
+        if let Some(held) = self.standing_of(st, codes, tid, grant.as_ref(), now_s).held {
+            st.ledger.adopt(tid, held, now_s);
+        }
+    }
+
+    /// 照现在这一档签一份凭证和名册，连同后面排着的档位。名额比启用过的少时（到期、换小了）只签前面的，后面的还记着：续上就又有了
+    fn issue(&self, st: &mut CommercialState, tid: &str, root: &str, at: &Standing, now_s: i64) -> Option<Dict> {
+        let (plan, quota, exp) = match &at.held {
+            Some(h) => (h.plan.as_str(), h.quota, h.exp),
+            None => (FREE.id, FREE.quota(), now_s.saturating_add(GRANT_FREE_TTL)),
+        };
+        let grant = PlanGrant::sign(&self.signing_kp, tid, root, plan, quota, now_s, exp)?;
+        let rec = st.ledger.roster_mut(tid);
+        rec.rev = rec.rev.max(1);
+        let pids: Vec<String> = rec.pids.iter().take(grant.effective_max_profiles()).cloned().collect();
+        let roster = ProfileRoster::sign(&self.signing_kp, tid, rec.rev, &pids, now_s)?;
+        let later = at.later.iter().map(|(p, secs)| V::Dict(crate::dict! { "plan" => p.as_str(), "secs" => *secs }));
+        Some(crate::dict! {
+            "v" => 1, "grant" => grant.to_dict(), "roster" => roster.to_dict(), "later" => V::List(List::from_vec(later.collect())),
         })
     }
 
+    /// `POST /v1/team/activate`：这个 Team 现在是哪一档，照它签一份凭证和名册；没见过的登记成免费版。续上、换档、退款以后 cca 用它换新的凭证。
+    /// 可以带着手里的 `grant`、`roster`
+    fn handle_team_activate(
+        &self,
+        req: &Request,
+        body_bytes: &[u8],
+        body: &Dict,
+        ip: &str,
+        v09: bool,
+        now_f: f64,
+        now_s: i64,
+    ) -> Vec<u8> {
+        let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
+        let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
+        let (tid, root) = match self.signed_team(req, "/v1/team/activate", body_bytes, body, now_s) {
+            Ok(x) => x,
+            Err((c, e, m)) => return err_out(c, e, m),
+        };
+        let grant = self.grant_in(body, &tid);
+        let roster = body
+            .dict("roster")
+            .and_then(|r| ProfileRoster::from_dict(&r))
+            .filter(|r| grant.as_ref().is_some_and(|g| r.verify_with(&self.pubkey_line, &tid, g.effective_max_profiles())));
+        let codes = self.codes();
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = st.ledger.knows(&tid);
+        if !known && grant.is_none() && !st.take_free(net_of(ip), self.free_per_ip, now_s) {
+            return err_out(429, "free_limit", "这个网络今天开的免费版太多了：明天再来，或者用激活码");
+        }
+        // 手里的名册比账本记着的新（账本是从备份恢复的）：照手里的接着记
+        let newer = roster.filter(|r| st.ledger.roster(&tid).is_none_or(|rec| rec.rev < r.rev));
+        let changed = !known || newer.is_some();
+        if let Some(r) = newer {
+            let rec = st.ledger.roster_mut(&tid);
+            (rec.rev, rec.pids) = (r.rev, r.pids);
+        }
+        let at = self.standing_of(&st, &codes, &tid, grant.as_ref(), now_s);
+        let Some(reply) = self.issue(&mut st, &tid, &root, &at, now_s) else {
+            return err_out(500, "sign", "签发凭证失败");
+        };
+        if changed && st.ledger.save(&self.state_file).is_err() {
+            return err_out(500, "disk", "账本没存上");
+        }
+        json_out(200, reply)
+    }
+
+    /// `POST /v1/billing/redeem`：兑换一个激活码。回的 `kind` 是怎么算的（`ledger::Redeemed`）
     fn handle_billing_redeem(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
-        let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "tid 格式不正确");
+        let (tid, root) = match self.signed_team(req, "/v1/billing/redeem", body_bytes, body, now_s) {
+            Ok(x) => x,
+            Err((c, e, m)) => return err_out(c, e, m),
         };
-        let Some(root) = body.str("root").and_then(|r| root_line(&r)) else {
-            return err_out(400, "bad_root", "root 公钥格式不正确");
+        let codes = self.codes();
+        let code = body.str("code").map(|s| s.trim().to_string()).unwrap_or_default();
+        let Some(new) = codes.purchase(&code, now_s) else {
+            return err_out(401, "invalid_code", "没有这个激活码");
         };
-        if team_id(&root).as_deref() != Some(tid.as_str()) {
-            return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
+        if codes.revoked(&code) {
+            return err_out(403, "code_revoked", "这个激活码已经退款作废了");
         }
-        if !self.verify_admin_or_root_post(req, "/v1/billing/redeem", body_bytes, body, &root, &tid, now_s) {
-            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
-        }
-        let code_str = body.str("code").map(|s| s.trim().to_string()).unwrap_or_default();
-        let Some(def) = self.load_redeem_code_def(&code_str) else {
-            return err_out(401, "invalid_code", "无效或不存在的商业订阅激活码");
-        };
-
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        // 同一个 Team 再输一次用过的码：照它现在的套餐重发凭证（换了管理员的电脑、凭证丢了时用），不延期，
-        // 也不会把后来升的档位换回这个码的
-        let again = match st.redeemed_codes.get(&code_str) {
-            Some(bound_tid) if bound_tid != &tid => {
-                return err_out(403, "code_used", "该商业订阅激活码已绑定到其他 Team");
-            }
-            Some(_) => match st.paid_teams.get(&tid) {
-                Some(p) if p.exp <= now_s => {
-                    return err_out(403, "code_expired", "这个激活码的套餐已经到期了：要换一个新的激活码");
-                }
-                p => p.is_some(),
-            },
-            None => false,
+        self.remember_held(&mut st, &codes, body, &tid, now_s);
+        let kind = match st.ledger.redeem(&tid, new, &|c| codes.revoked(c)) {
+            Ok(k) => k,
+            Err(Refused::Taken) => return err_out(403, "code_used", "这个激活码已经用在别的 Team 上了"),
+            Err(Refused::Spent) => return err_out(403, "code_expired", "这个激活码的天数已经用完了：要换一个新的激活码"),
         };
-        if !again {
-            st.redeemed_codes.insert(code_str, tid.clone());
-            // 升级为付费 Team 后，将其从免费 Team 占用名额中释放
-            for tids in st.owner_free_teams.values_mut() {
-                tids.retain(|x| x != &tid);
-            }
-            st.paid_teams.insert(
-                tid.clone(),
-                PaidEntitlement {
-                    plan: def.plan,
-                    max_profiles: def.max_profiles,
-                    max_seats: def.max_seats,
-                    vault_versions: def.vault_versions,
-                    vault_max_bytes: def.vault_max_bytes,
-                    exp: now_s.saturating_add(def.ttl),
-                },
-            );
-        }
-        let Some((grant, roster)) = self.issue_for_team(&mut st, &tid, &root, now_s) else {
-            return err_out(500, "sign", "签发商业配额凭证失败");
+        let at = self.standing_of(&st, &codes, &tid, None, now_s);
+        let Some(reply) = self.issue(&mut st, &tid, &root, &at, now_s) else {
+            return err_out(500, "sign", "签发凭证失败");
         };
-        if st.save(&self.state_file).is_err() {
-            return err_out(500, "disk", "保存商业授权账本失败");
+        // 用过的码再输也存一次：上一次可能就是没存上才重试的
+        if st.ledger.save(&self.state_file).is_err() {
+            return err_out(500, "disk", "账本没存上");
         }
-        json_out(200, crate::dict! { "v" => 1, "grant" => grant.to_dict(), "roster" => roster.to_dict() })
+        reply.set("kind", kind.id());
+        json_out(200, reply)
     }
 
     fn handle_owner_challenge(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
         if self.owner_pubkey.is_none() {
-            return err_out(403, "disabled", "网关未启用维护者公钥直签通道");
+            return err_out(403, "disabled", "这个授权网关没有开维护者直签");
         }
-        let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "tid 格式不正确");
+        let (tid, root) = match self.signed_team(req, "/v1/billing/owner-challenge", body_bytes, body, now_s) {
+            Ok(x) => x,
+            Err((c, e, m)) => return err_out(c, e, m),
         };
-        let Some(root) = body.str("root").and_then(|r| root_line(&r)) else {
-            return err_out(400, "bad_root", "root 公钥格式不正确");
-        };
-        if team_id(&root).as_deref() != Some(tid.as_str()) {
-            return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
-        }
-        if !self.verify_admin_or_root_post(req, "/v1/billing/owner-challenge", body_bytes, body, &root, &tid, now_s) {
-            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
-        }
         let cid = token_hex(16);
         let challenge = token_hex(32);
         {
@@ -1255,17 +1038,8 @@ impl Server {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
         let Some(owner_pub) = &self.owner_pubkey else {
-            return err_out(403, "disabled", "网关未启用维护者公钥直签通道");
+            return err_out(403, "disabled", "这个授权网关没有开维护者直签");
         };
-        let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "tid 格式不正确");
-        };
-        let Some(root) = body.str("root").and_then(|r| root_line(&r)) else {
-            return err_out(400, "bad_root", "root 公钥格式不正确");
-        };
-        if team_id(&root).as_deref() != Some(tid.as_str()) {
-            return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
-        }
         let asked = body.str("plan").map(|s| s.trim().to_string()).unwrap_or_else(|| "pro".into());
         let Some(plan) = paid_plan(&asked) else {
             return err_out(400, "bad_plan", &format!("维护者直签的套餐只有 {}", paid_ids()));
@@ -1275,10 +1049,12 @@ impl Server {
         if cid.is_empty() || owner_sig.is_empty() || owner_sig.len() > 4096 {
             return err_out(400, "bad_sig", "缺少 challenge_id 或 owner_sig");
         }
-        if !self.verify_admin_or_root_post(req, "/v1/billing/owner-grant", body_bytes, body, &root, &tid, now_s) {
-            return err_out(403, "denied", "Team 根或管理员密钥签名校验未通过");
-        }
+        let (tid, root) = match self.signed_team(req, "/v1/billing/owner-grant", body_bytes, body, now_s) {
+            Ok(x) => x,
+            Err((c, e, m)) => return err_out(c, e, m),
+        };
 
+        let codes = self.codes();
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         st.owner_challenges.retain(|_, c| c.exp >= now_s);
         // 首次查找即原子销毁该挑战：杜绝任何抓包重放或同一挑战二次猜测
@@ -1293,28 +1069,23 @@ impl Server {
             return err_out(403, "denied", "维护者 Ed25519 私钥签名校验未通过");
         }
 
-        for tids in st.owner_free_teams.values_mut() {
-            tids.retain(|x| x != &tid);
-        }
-        let (max_profiles, max_seats, vault_versions, vault_max_bytes) = plan.owner_quota();
-        st.paid_teams.insert(
-            tid.clone(),
-            PaidEntitlement {
-                plan: plan.id.to_string(),
-                max_profiles,
-                max_seats,
-                vault_versions,
-                vault_max_bytes,
-                exp: now_s.saturating_add(OWNER_GRANT_TTL),
-            },
-        );
-        let Some((grant, roster)) = self.issue_for_team(&mut st, &tid, &root, now_s) else {
-            return err_out(500, "sign", "签发商业配额凭证失败");
+        let new = Purchase {
+            code: String::new(),
+            plan: plan.id.to_string(),
+            quota: plan.owner_quota(),
+            at: now_s,
+            secs: OWNER_GRANT_TTL,
         };
-        if st.save(&self.state_file).is_err() {
-            return err_out(500, "disk", "保存商业授权账本失败");
+        self.remember_held(&mut st, &codes, body, &tid, now_s);
+        st.ledger.owner_sign(&tid, new);
+        let at = self.standing_of(&st, &codes, &tid, None, now_s);
+        let Some(reply) = self.issue(&mut st, &tid, &root, &at, now_s) else {
+            return err_out(500, "sign", "签发凭证失败");
+        };
+        if st.ledger.save(&self.state_file).is_err() {
+            return err_out(500, "disk", "账本没存上");
         }
-        json_out(200, crate::dict! { "v" => 1, "grant" => grant.to_dict(), "roster" => roster.to_dict() })
+        json_out(200, reply)
     }
 
     fn verify_admin_or_root_post(
@@ -1344,28 +1115,24 @@ impl Server {
         false
     }
 
+    /// `POST /v1/team/roster`：启用了哪些账号（匿名的 pid，按启用的先后）。个数照现在这一档；只往外移的不看个数——到期、换小以后
+    /// 比名额多出来的还在名册里，一个个移得出去
     fn handle_team_roster(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
         let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "tid 格式不正确");
+            return err_out(400, "bad_tid", "Team 的编号不对");
         };
-        let Some(grant) =
-            body.dict("grant").and_then(|g| PlanGrant::from_dict(&g)).filter(|g| g.verify_with(&self.pubkey_line, &tid, None))
-        else {
-            return err_out(403, "bad_grant", "Grant 签名无效");
+        let Some(grant) = self.grant_in(body, &tid) else {
+            return err_out(403, "bad_grant", "套餐凭证不是这里签的");
         };
-        if grant.is_expired_at(now_s) {
-            return err_out(402, "expired", "当前套餐凭证已过期，请刷新激活或续订");
-        }
         if !self.verify_admin_or_root_post(req, "/v1/team/roster", body_bytes, body, &grant.root, &tid, now_s) {
-            return err_out(403, "denied", "管理员签名校验未通过");
+            return err_out(403, "denied", "签名不是这个 Team 的管理员的");
         }
         let Some(raw_list) = body.list("pids") else {
             return err_out(400, "bad_pids", "缺少 pids 列表");
         };
-        let max_p = grant.effective_max_profiles();
-        let mut wanted = Vec::new();
+        let mut wanted: Vec<String> = Vec::new();
         for item in raw_list.items() {
             let Some(p) = item.as_str().filter(|s| hex32(s)) else {
                 return err_out(400, "bad_pids", "pid 必须是 32 位小写十六进制字符");
@@ -1374,54 +1141,48 @@ impl Server {
                 wanted.push(p.to_string());
             }
         }
-        if wanted.len() > max_p {
-            return err_out(
-                402,
-                "profile_limit",
-                &format!("当前套餐每个 Team 最多启用 {max_p} 个独立浏览器 Profile（请求了 {} 个）", wanted.len()),
-            );
-        }
 
+        let codes = self.codes();
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let rec = st.rosters.entry(tid.clone()).or_insert_with(|| TeamRosterRecord {
-            rev: 0,
-            pids: Vec::new(),
-            cooldown_until: HashMap::new(),
-        });
-        rec.cooldown_until.retain(|_, until| *until > now_s);
-
-        // 免费版 72 小时解绑冷却防脚本高频轮换槽位
-        if !grant.is_paid() && self.swap_cooldown > 0 {
-            let mut next_cd = rec.cooldown_until.clone();
-            for old_p in &rec.pids {
-                if !wanted.iter().any(|w| w == old_p) {
-                    next_cd.insert(old_p.clone(), now_s.saturating_add(self.swap_cooldown));
+        let at = self.standing_of(&st, &codes, &tid, Some(&grant), now_s);
+        let limit = at.profiles();
+        let rec = st.ledger.roster_mut(&tid);
+        let fewer = wanted.iter().all(|w| rec.pids.contains(w));
+        if wanted.len() > limit && !fewer {
+            let why = match &at.held {
+                None if grant.is_paid() => {
+                    format!("{} 到期了，现在按免费版算：最多 {limit} 个独立浏览器。续上以后再启用", label_of(&grant.plan))
                 }
+                _ => format!("{} 最多启用 {limit} 个独立浏览器：先移出几个，或者升级套餐", at.label()),
+            };
+            return err_out(402, "profile_limit", &why);
+        }
+        rec.cooling.retain(|_, until| *until > now_s);
+        if at.held.is_some() {
+            rec.cooling.clear();
+        } else if self.swap_cooldown > 0 {
+            // 免费版移出的名额过几天才空出来（不然几个账号能轮着用）。排在名额后面的那些本来就没占着，移出去不算
+            let mut cooling = rec.cooling.clone();
+            for old in rec.pids.iter().take(limit) {
+                cooling.entry(old.clone()).or_insert(now_s.saturating_add(self.swap_cooldown));
             }
-            for w in &wanted {
-                next_cd.remove(w);
+            cooling.retain(|p, _| !wanted.contains(p));
+            if !fewer && wanted.len().saturating_add(cooling.len()) > limit {
+                return err_out(402, "swap_cooldown", "免费版刚移出的名额还没有空出来：过几天再来，或者升级套餐（付费的随时能换）");
             }
-            let occupied_plus_cooling = wanted.len().saturating_add(next_cd.len());
-            if occupied_plus_cooling > max_p {
-                return err_out(
-                    402,
-                    "swap_cooldown",
-                    "免费版刚解绑的浏览器 Profile 槽位处于冷却期（防高频轮换）：请等待冷却结束，或升级商业版解锁无限制换绑",
-                );
-            }
-            rec.cooldown_until = next_cd;
-        } else if grant.is_paid() {
-            rec.cooldown_until.clear();
+            rec.cooling = cooling;
         }
 
         rec.rev = rec.rev.saturating_add(1).max(1);
         rec.pids = wanted.clone();
         let next_rev = rec.rev;
-        let Some(roster) = ProfileRoster::sign(&self.signing_kp, &tid, next_rev, &wanted, now_s) else {
-            return err_out(500, "sign", "签发 Roster 失败");
+        // 签的不比手里那份凭证给的多（到期、换小以前启用的）：不然客户端验不过
+        let listed = wanted.get(..grant.effective_max_profiles()).unwrap_or(&wanted);
+        let Some(roster) = ProfileRoster::sign(&self.signing_kp, &tid, next_rev, listed, now_s) else {
+            return err_out(500, "sign", "签发名册失败");
         };
-        if st.save(&self.state_file).is_err() {
-            return err_out(500, "disk", "保存名册状态失败");
+        if st.ledger.save(&self.state_file).is_err() {
+            return err_out(500, "disk", "账本没存上");
         }
         json_out(200, crate::dict! { "v" => 1, "roster" => roster.to_dict() })
     }
@@ -1524,45 +1285,35 @@ impl Server {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
         let Some(tid) = body.str("tid").filter(|s| hex32(s)).map(|s| s.to_string()) else {
-            return err_out(400, "bad_tid", "tid 格式不正确");
+            return err_out(400, "bad_tid", "Team 的编号不对");
         };
-        let Some(grant) =
-            body.dict("grant").and_then(|g| PlanGrant::from_dict(&g)).filter(|g| g.verify_with(&self.pubkey_line, &tid, None))
-        else {
-            return err_out(403, "bad_grant", "Grant 签名无效");
+        // 哪一档都能下载（免费版也是）：只认是这里激活过的 Team、它的设备
+        let Some(grant) = self.grant_in(body, &tid) else {
+            return err_out(403, "bad_grant", "套餐凭证不是这里签的");
         };
-        if grant.is_expired_at(now_s) {
-            return err_out(402, "expired", "当前套餐凭证已过期，请刷新激活或续订");
-        }
         let admins = body.dict("admins").and_then(|a| verify_admins_pure(&grant.root, &tid, &a));
         let Some(seat) = body
             .dict("seat")
             .and_then(|s| MemberSeat::from_dict(&s))
             .filter(|s| s.tid == tid && s.verify(&grant.root, admins.as_ref()))
         else {
-            return err_out(403, "bad_seat", "设备席位凭证 Seat 签名无效");
+            return err_out(403, "bad_seat", "这台设备的凭证不对：先运行 cca team sync 同步一次");
         };
         if !self.verify_post_sig(req, "/v1/kernel/resolve", body_bytes, body, &seat.pub_key, now_s) {
-            return err_out(403, "denied", "设备实时请求签名校验未通过");
-        }
-        {
-            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if !st.check_and_touch_seat(&tid, &seat.dev, grant.max_seats, now_s) {
-                return err_out(402, "seat_limit", "该 Team 近 24 小时活跃设备席位数已达套餐上限");
-            }
+            return err_out(403, "denied", "这台设备的签名不对");
         }
 
         let arch = body.str("arch").map(|s| s.to_string()).unwrap_or_else(|| "arm64".into());
         let manifest = match self.load_release_manifest(now_s) {
             Ok(Some(m)) => m,
-            Ok(None) => return err_out(404, "no_release", "Cloudflare R2 尚未上架内核发布清单"),
-            Err(_) => return err_out(502, "r2_error", "无法从 Cloudflare R2 读取内核发布清单"),
+            Ok(None) => return err_out(404, "no_release", "还没有可以下载的 CCA-Chromium"),
+            Err(_) => return err_out(502, "r2_error", "授权网关暂时读不到 CCA-Chromium 的清单：过会儿再试"),
         };
         let entry = match manifest.dict(&arch) {
             Some(sub) => sub,
             None => {
                 if manifest.str("arch").is_some_and(|a| !a.trim().is_empty() && a.trim() != arch) {
-                    return err_out(404, "no_release", "当前芯片架构暂无对应的 CCA-Chromium 内核包");
+                    return err_out(404, "no_release", "这种芯片的 Mac 还没有对应的 CCA-Chromium");
                 }
                 manifest.copy()
             }
@@ -1587,7 +1338,7 @@ impl Server {
         };
         let sha256_str = entry.str("sha256").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
         if version.is_empty() || dmg_name.is_empty() || sha256_str.len() != 64 {
-            return err_out(500, "bad_manifest", "网关内核发布清单配置不完整");
+            return err_out(500, "bad_manifest", "授权网关上 CCA-Chromium 的清单不完整：过会儿再试");
         }
         let size =
             entry.get("size").and_then(|x| x.as_int()).or_else(|| entry.get("size_bytes").and_then(|x| x.as_int())).or_else(|| {
@@ -1622,7 +1373,7 @@ impl Server {
             };
             (d_url, c_url, Vec::new())
         } else {
-            return err_out(404, "no_release", "网关未配置 Cloudflare R2 内核存储");
+            return err_out(404, "no_release", "授权网关上没有放 CCA-Chromium");
         };
 
         let out_doc = crate::dict! {
@@ -1643,21 +1394,23 @@ impl Server {
         json_out(200, out_doc)
     }
 
-    fn authenticate_vault_raw(
+    /// 云端备份的上传（write）、取回：认 Team、认设备、认这一次的签名。名额只管上传——到期、移出去以后，以前存的还取得回来；
+    /// 名册要是最新的（移出 Team 的设备拿不到新的那一份）。给现在这一档的配额
+    fn vault_auth(
         &self,
         req: &Request,
         target_path: &str,
         tid: &str,
         pid: &str,
         body_bytes: &[u8],
-        require_unexpired: bool,
+        write: bool,
         now_s: i64,
-    ) -> Result<(PlanGrant, MemberSeat, Dict), (u16, &'static str, String)> {
+    ) -> Result<(Quota, MemberSeat, Dict), (u16, &'static str, String)> {
         if !hex32(tid) || !hex32(pid) {
             return Err((400, "bad_id", "tid 或 pid 格式不正确".into()));
         }
         let Some((meta, meta_b64, sig_nonce_sha)) = self.verify_raw_meta_sig(req, body_bytes, now_s) else {
-            return Err((403, "bad_meta", "缺少或过期的请求签名头".into()));
+            return Err((403, "bad_meta", "请求没有签名，或者这台设备的时间差得太多".into()));
         };
         let mut parts = sig_nonce_sha.split('\n');
         let sig = parts.next().unwrap_or("");
@@ -1667,22 +1420,18 @@ impl Server {
         if meta.str("tid").as_deref() != Some(tid) || meta.str("pid").as_deref() != Some(pid) {
             return Err((403, "mismatch", "请求头与路径中的 tid/pid 不一致".into()));
         }
-        let Some(grant) =
-            meta.dict("grant").and_then(|g| PlanGrant::from_dict(&g)).filter(|g| g.verify_with(&self.pubkey_line, tid, None))
-        else {
-            return Err((403, "bad_grant", "Grant 签名无效".into()));
+        let Some(grant) = self.grant_in(&meta, tid) else {
+            return Err((403, "bad_grant", "套餐凭证不是这里签的".into()));
         };
-        if require_unexpired && grant.is_expired_at(now_s) {
-            return Err((402, "expired", "当前套餐凭证已过期，无法上传新云端备份".into()));
-        }
-        let max_p = grant.effective_max_profiles();
-        let Some(roster) =
-            meta.dict("roster").and_then(|r| ProfileRoster::from_dict(&r)).filter(|r| r.verify_with(&self.pubkey_line, tid, max_p))
+        let Some(roster) = meta
+            .dict("roster")
+            .and_then(|r| ProfileRoster::from_dict(&r))
+            .filter(|r| r.verify_with(&self.pubkey_line, tid, grant.effective_max_profiles()))
         else {
-            return Err((403, "bad_roster", "Roster 名册签名无效或超出套餐配额".into()));
+            return Err((403, "bad_roster", "启用的名单不是这里签的".into()));
         };
-        if !roster.contains(pid) {
-            return Err((402, "profile_limit", format!("该浏览器 Profile 未包含在已签发的 {max_p} 个配额槽位名册内")));
+        if write && !roster.contains(pid) {
+            return Err((402, "profile_limit", "还没有给这个账号启用独立浏览器：启用了才能存到云端".into()));
         }
         let admins = meta.dict("admins").and_then(|a| verify_admins_pure(&grant.root, tid, &a));
         let Some(seat) = meta
@@ -1690,25 +1439,32 @@ impl Server {
             .and_then(|s| MemberSeat::from_dict(&s))
             .filter(|s| s.tid == tid && s.verify(&grant.root, admins.as_ref()))
         else {
-            return Err((403, "bad_seat", "设备席位凭证 Seat 签名无效".into()));
+            return Err((403, "bad_seat", "这台设备的凭证不对：先运行 cca team sync 同步一次".into()));
         };
         let req_msg = format!("POST\0{target_path}\0{meta_b64}\0{body_sha}");
         if !verify_hybrid_sig(&seat.pub_key, NS_REQ, req_msg.as_bytes(), sig) {
-            return Err((403, "denied", "设备实时请求签名校验未通过".into()));
+            return Err((403, "denied", "这台设备的签名不对".into()));
         }
+        let codes = self.codes();
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !st.check_and_record_nonce(nonce, now_s) {
-            return Err((403, "replay", "重复的请求随机数 nonce".into()));
+            return Err((403, "replay", "重复的请求".into()));
         }
-        if let Some(rec) = st.rosters.get(tid) {
-            if roster.rev < rec.rev || !rec.pids.iter().any(|x| x == pid) {
-                return Err((402, "stale_roster", "该 Profile 槽位已从最新名册中移除，请先同步 Team 配置".into()));
+        let at = self.standing_of(&st, &codes, tid, Some(&grant), now_s);
+        // 账本比手里的旧（从备份恢复的）、没有记着的：照手里签过名的那一份
+        let pids = match st.ledger.roster(tid) {
+            Some(rec) if rec.rev > roster.rev => {
+                return Err((402, "stale_roster", "这台设备手里的名单是旧的：先运行 cca team sync 同步一次".into()));
             }
+            Some(rec) if rec.rev == roster.rev => &rec.pids,
+            _ => &roster.pids,
+        };
+        if write && pids.iter().position(|x| x == pid).is_none_or(|i| i >= at.profiles()) {
+            let why =
+                format!("{} 只给最先启用的 {} 个账号存到云端（以前存的还取得回来）：续上、升级以后再存", at.label(), at.profiles());
+            return Err((402, "profile_limit", why));
         }
-        if !st.check_and_touch_seat(tid, &seat.dev, grant.max_seats, now_s) {
-            return Err((402, "seat_limit", "该 Team 近 24 小时活跃设备席位数已达套餐上限".into()));
-        }
-        Ok((grant, seat, meta))
+        Ok((at.quota(), seat, meta))
     }
 
     fn vault_slot_dir(&self, tid: &str, pid: &str) -> String {
@@ -1752,7 +1508,7 @@ impl Server {
     }
 
     fn vault_load_index(&self, tid: &str, pid: &str, now_s: i64) -> Result<Vec<VaultVersionMeta>, String> {
-        if let Some(r2) = &self.r2 {
+        if let Some(r2) = &self.vault_r2 {
             let key = format!("vault/{tid}/{pid}/index.json");
             return match s3_get_object(r2, &key, 256 * 1024, now_s)? {
                 Some(bytes) => Ok(Self::parse_vault_index_json(&String::from_utf8_lossy(&bytes))),
@@ -1768,7 +1524,7 @@ impl Server {
 
     fn vault_save_index(&self, tid: &str, pid: &str, list: &[VaultVersionMeta], now_s: i64) -> Result<(), String> {
         let raw = Self::encode_vault_index_json(list);
-        if let Some(r2) = &self.r2 {
+        if let Some(r2) = &self.vault_r2 {
             let key = format!("vault/{tid}/{pid}/index.json");
             return s3_put_object(r2, &key, raw.as_bytes(), "application/json", now_s);
         }
@@ -1777,7 +1533,7 @@ impl Server {
     }
 
     fn vault_put_blob(&self, tid: &str, pid: &str, ver_id: &str, bytes: &[u8], now_s: i64) -> Result<(), String> {
-        if let Some(r2) = &self.r2 {
+        if let Some(r2) = &self.vault_r2 {
             let key = format!("vault/{tid}/{pid}/{ver_id}.ccab");
             return s3_put_object(r2, &key, bytes, "application/octet-stream", now_s);
         }
@@ -1786,7 +1542,7 @@ impl Server {
     }
 
     fn vault_get_blob(&self, tid: &str, pid: &str, ver_id: &str, max_bytes: usize, now_s: i64) -> Result<Option<Vec<u8>>, String> {
-        if let Some(r2) = &self.r2 {
+        if let Some(r2) = &self.vault_r2 {
             let key = format!("vault/{tid}/{pid}/{ver_id}.ccab");
             return s3_get_object(r2, &key, max_bytes, now_s);
         }
@@ -1800,7 +1556,7 @@ impl Server {
     }
 
     fn vault_delete_blob(&self, tid: &str, pid: &str, ver_id: &str, now_s: i64) {
-        if let Some(r2) = &self.r2 {
+        if let Some(r2) = &self.vault_r2 {
             let key = format!("vault/{tid}/{pid}/{ver_id}.ccab");
             let _ = s3_delete_object(r2, &key, now_s);
             return;
@@ -1835,28 +1591,30 @@ impl Server {
             return err_out(400, "bad_body", "密文长度不完整");
         }
         let target_path = format!("/v1/vault/{tid}/{pid}/put");
-        let (grant, seat, _) = match self.authenticate_vault_raw(req, &target_path, tid, pid, &body_bytes, true, now_s) {
+        let (quota, seat, _) = match self.vault_auth(req, &target_path, tid, pid, &body_bytes, true, now_s) {
             Ok(x) => x,
             Err((c, e, m)) => return err_out(c, e, &m),
         };
-        let limit_bytes = usize::try_from(grant.vault_max_bytes.max(1024)).unwrap_or(5 * 1024 * 1024);
-        if body_bytes.len() > limit_bytes {
-            return err_out(413, "too_big", "加密浏览器资料超出当前套餐单槽大小上限");
+        if i64::try_from(body_bytes.len()).unwrap_or(i64::MAX) > quota.vault_bytes {
+            let why =
+                format!("这份备份比现在这一档云端一份的上限（{}）大：删掉一些站点数据，或者升级套餐", mb_text(quota.vault_bytes));
+            return err_out(413, "too_big", &why);
         }
         match peek_kdf(&body_bytes) {
             Ok(PackKdf::Team { tid: pkt_tid, pid: pkt_pid, .. }) if pkt_tid == tid && pkt_pid == pid => {}
-            _ => return err_out(400, "bad_pack", "上传的不是匹配当前 Team 与槽位的零知识 CCAB 密文包"),
+            _ => return err_out(400, "bad_pack", "上传的不是这个账号的加密备份"),
         }
 
         let ver_id = format!("{now_s}-{}", token_hex(4));
         if self.vault_put_blob(tid, pid, &ver_id, &body_bytes, now_s).is_err() {
-            return err_out(502, "storage", "写入 Cloudflare R2 云端加密快照失败");
+            return err_out(502, "storage", "云端没存上：过会儿再试");
         }
-        let keep = usize::try_from(grant.vault_versions.clamp(1, 100)).unwrap_or(2);
         let mut index = match self.vault_load_index(tid, pid, now_s) {
             Ok(idx) => idx,
-            Err(_) => return err_out(502, "storage", "读取 Cloudflare R2 快照索引失败"),
+            Err(_) => return err_out(502, "storage", "云端的目录读不出来：过会儿再试"),
         };
+        // 到期、换小以后以前存的比这一档留的多：存一份只挤掉最旧的一份，不一下子都删了（续上就又都留得住）
+        let keep = usize::try_from(quota.versions).unwrap_or(1).max(index.len()).max(1);
         index.insert(0, VaultVersionMeta { version: ver_id.clone(), at: now_s, size: body_bytes.len() as u64, dev: seat.dev });
         while index.len() > keep {
             if let Some(old) = index.pop() {
@@ -1864,7 +1622,7 @@ impl Server {
             }
         }
         if self.vault_save_index(tid, pid, &index, now_s).is_err() {
-            return err_out(502, "storage", "更新 Cloudflare R2 云端快照索引失败");
+            return err_out(502, "storage", "云端的目录没更新成：过会儿再试");
         }
         json_out(200, crate::dict! { "v" => 1, "version" => ver_id, "size" => body_bytes.len() as i64 })
     }
@@ -1892,24 +1650,24 @@ impl Server {
             return err_out(400, "bad_body", "读取请求失败");
         };
         let target_path = format!("/v1/vault/{tid}/{pid}/get");
-        let (_, _, meta) = match self.authenticate_vault_raw(req, &target_path, tid, pid, &body_bytes, false, now_s) {
+        let (_, _, meta) = match self.vault_auth(req, &target_path, tid, pid, &body_bytes, false, now_s) {
             Ok(x) => x,
             Err((c, e, m)) => return err_out(c, e, &m),
         };
         let index = match self.vault_load_index(tid, pid, now_s) {
             Ok(idx) => idx,
-            Err(_) => return err_out(502, "storage", "读取 Cloudflare R2 快照索引失败"),
+            Err(_) => return err_out(502, "storage", "云端的目录读不出来：过会儿再试"),
         };
         let wanted = meta.str("version").map(|s| s.to_string()).unwrap_or_else(|| "latest".into());
         let picked =
             if wanted.is_empty() || wanted == "latest" { index.first() } else { index.iter().find(|v| v.version == wanted) };
         let Some(entry) = picked else {
-            return err_out(404, "not_found", "云端尚未存有该账号的加密浏览器快照");
+            return err_out(404, "not_found", "云端还没有存过这个账号的浏览器备份");
         };
         let bytes = match self.vault_get_blob(tid, pid, &entry.version, max_abs, now_s) {
             Ok(Some(b)) => b,
-            Ok(None) => return err_out(404, "not_found", "云端快照对象不存在"),
-            Err(_) => return err_out(502, "storage", "从 Cloudflare R2 读取云端快照失败"),
+            Ok(None) => return err_out(404, "not_found", "云端的这一份不在了"),
+            Err(_) => return err_out(502, "storage", "云端的这一份读不出来：过会儿再试"),
         };
         let headers = [
             ("Content-Type".to_string(), "application/octet-stream".to_string()),
@@ -1943,35 +1701,27 @@ impl Server {
         else {
             return err_out(400, "bad_json", "请求体不是合法 JSON");
         };
-        let Some(grant) =
-            body_dict.dict("grant").and_then(|g| PlanGrant::from_dict(&g)).filter(|g| g.verify_with(&self.pubkey_line, tid, None))
-        else {
-            return err_out(403, "bad_grant", "Grant 签名无效");
+        if !hex32(tid) || !hex32(pid) {
+            return err_out(400, "bad_id", "tid 或 pid 格式不正确");
+        }
+        let Some(grant) = self.grant_in(&body_dict, tid) else {
+            return err_out(403, "bad_grant", "套餐凭证不是这里签的");
         };
-        let max_p = grant.effective_max_profiles();
-        let Some(roster) = body_dict
-            .dict("roster")
-            .and_then(|ro| ProfileRoster::from_dict(&ro))
-            .filter(|ro| ro.verify_with(&self.pubkey_line, tid, max_p) && ro.contains(pid))
-        else {
-            return err_out(402, "profile_limit", "该 Profile 不在有效的配额名册内");
-        };
-        let _ = roster;
         let admins = body_dict.dict("admins").and_then(|a| verify_admins_pure(&grant.root, tid, &a));
         let Some(seat) = body_dict
             .dict("seat")
             .and_then(|s| MemberSeat::from_dict(&s))
             .filter(|s| s.tid == tid && s.verify(&grant.root, admins.as_ref()))
         else {
-            return err_out(403, "bad_seat", "Seat 签名无效");
+            return err_out(403, "bad_seat", "这台设备的凭证不对：先运行 cca team sync 同步一次");
         };
         let target_path = format!("/v1/vault/{tid}/{pid}/versions");
         if !self.verify_post_sig(req, &target_path, &body_bytes, &body_dict, &seat.pub_key, now_s) {
-            return err_out(403, "denied", "设备实时请求签名校验未通过");
+            return err_out(403, "denied", "这台设备的签名不对");
         }
         let index = match self.vault_load_index(tid, pid, now_s) {
             Ok(idx) => idx,
-            Err(_) => return err_out(502, "storage", "读取 Cloudflare R2 快照索引失败"),
+            Err(_) => return err_out(502, "storage", "云端的目录读不出来：过会儿再试"),
         };
         let mut arr = Vec::with_capacity(index.len());
         for v in index {
@@ -2046,6 +1796,9 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         Ok(pk) => pk,
         Err(why) => return fatal(why),
     };
+    if owner_pubkey.is_none() {
+        crate::err!("cca-commercial: 没给 --owner-pubkey，维护者直签（cca team activate --owner）关着");
+    }
     let server_tls = if a.behind_proxy {
         None
     } else {
@@ -2057,6 +1810,11 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
     if let Err(e) = std::fs::create_dir_all(&a.data_dir) {
         return fatal(format!("数据目录 {} 建不了（{}）", a.data_dir, os_error_text(&e)));
     }
+    let state_file = path::join(&a.data_dir, "commercial-state.json");
+    let ledger = match Ledger::load(&state_file, time::time().trunc() as i64) {
+        Ok(l) => l,
+        Err(why) => return fatal(why),
+    };
     let r2 = match (&a.r2_endpoint, &a.r2_bucket, &a.r2_access_key_file, &a.r2_secret_key_file) {
         (Some(host), Some(bucket), Some(ak_file), Some(sk_file)) => {
             let Some((host_header, connect_host, connect_port)) = parse_r2_endpoint(host) else {
@@ -2097,6 +1855,15 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         }
         _ => None,
     };
+    let vault_r2 = r2.clone().map(|c| R2Config { bucket: a.vault_bucket.clone().unwrap_or_else(|| c.bucket.clone()), ..c });
+    if let (Some(c), Some(v)) = (&r2, &vault_r2) {
+        if c.bucket == v.bucket {
+            crate::err!(
+                "cca-commercial: 云端备份和安装包在同一个桶（{}）里：这个桶要是公开的，用 --vault-bucket 换一个私有的",
+                c.bucket
+            );
+        }
+    }
 
     let Some((host, port)) = listen_addr(&a.listen) else {
         return fatal(format!("--listen 不对：{}", a.listen));
@@ -2120,8 +1887,6 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
             return fatal(format!("端口文件 {file} 写不了（{}）", os_error_text(&e)));
         }
     }
-    let state_file = path::join(&a.data_dir, "commercial-state.json");
-    let loaded_state = CommercialState::load(&state_file);
     let ticket_rand = urandom(32);
     let mut ticket_secret = [0u8; 32];
     for (dst, src) in ticket_secret.iter_mut().zip(ticket_rand.iter()) {
@@ -2139,11 +1904,12 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         public_url,
         kernel_dir: a.kernel_dir,
         r2,
+        vault_r2,
         r2_manifest_cache: Mutex::new(None),
         codes_file: a.codes_file,
-        otp_log: a.otp_log,
+        free_per_ip: a.free_per_ip,
         swap_cooldown: a.swap_cooldown,
-        state: Mutex::new(loaded_state),
+        state: Mutex::new(CommercialState { ledger, ..CommercialState::default() }),
         ip_buckets: Mutex::new(HashMap::new()),
         active: AtomicUsize::new(0),
     });

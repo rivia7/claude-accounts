@@ -278,7 +278,7 @@ fun Texts.manageUnreached(code: String): String =
 val Texts.exitTzNote: String
     get() = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
-// ---- 浏览器（Mac App 账号页的「浏览器」一节：说法和 Mac 的 Texts.browser… 一样；激活、安装、给账号启用，换一台 Mac 的导出、导入只在电脑上做）
+// ---- 浏览器（Mac App 账号页的「浏览器」一节：说法和 Mac 的 Texts.browser… 一样；安装、给账号启用，换一台 Mac 的导出、导入只在电脑上做）
 
 val Texts.browserTitle: String get() = "浏览器"
 val Texts.browserNotUsed: String get() = "这个账号的浏览器还没打开过，没有要备份的"
@@ -286,7 +286,7 @@ val Texts.browserBackingUp: String get() = "正在备份…"
 val Texts.browserRestoring: String get() = "正在恢复…"
 val Texts.browserSwitching: String get() = "正在换配置…"
 
-/** 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep）；怎么做在下面那一句 */
+/** 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep；service 只有 cca 4.1.0 的几个测试版有）；怎么做在下面那一句 */
 fun Texts.browserNeed(step: String): String =
     when (step) {
         "service" -> "浏览器服务还没激活"

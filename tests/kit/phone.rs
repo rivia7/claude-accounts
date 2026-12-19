@@ -1606,8 +1606,8 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
             b["id"].is_null() && b["used"].as_bool() == Some(false) && b["keep"].i64() == 5 && b["backups"].list().is_empty(),
             "{acct}"
         );
-        // 还差哪一步（这里没激活过浏览器服务）；还没打开过、Team 也没定过配置：没有网站看到的是什么样的电脑
-        assert_eq!(b["need"].str(), "service", "{acct}");
+        // 还差哪一步（这里还没装 CCA-Chromium）；还没打开过、Team 也没定过配置：没有网站看到的是什么样的电脑
+        assert_eq!(b["need"].str(), "kernel", "{acct}");
         assert!(b["hw"].is_null() && b["cfg"].is_null() && b["rev"].is_null() && b["own"].as_bool() == Some(false), "{acct}");
     } else {
         assert!(b.is_null(), "{acct}");

@@ -289,12 +289,14 @@ enum Texts {
         return parts.joined(separator: " · ")
     }
 
-    /// Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期；到期了、没激活时说要做什么（PROTOCOL 4.14 的 `browser_plan`）
+    /// Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期（后面还排着别的档位时说接着用哪一档）；到期了、没激活时说要做什么
+    /// （PROTOCOL 4.14 的 `browser_plan`）
     static func teamBrowser(_ p: TeamBrowserPlan?, now: Double, calendar: Calendar = .current) -> String {
-        guard let p, p.activated else { return "浏览器服务还没激活：激活以后，账号能用各自独立的浏览器" }
+        guard let p, p.activated else { return "浏览器服务还没激活：激活以后，账号能用各自独立的浏览器。免费版不用注册" }
         let day = p.expiresEpoch.map { dayText($0, now: now, calendar: calendar) }
-        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：装好的照常能用，续上才能更新、存到云端" }
-        return "浏览器服务：\(p.usedProfiles)/\(p.maxProfiles) 个账号用独立浏览器" + (p.paid ? day.map { "，\($0)到期" } ?? "" : "")
+        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：启用过的照常能用，再启用账号、存到云端按免费版算" }
+        let then = p.later.first.map { "，之后接着用 \($0.label)" } ?? ""
+        return "浏览器服务：\(p.usedProfiles)/\(p.maxProfiles) 个账号用独立浏览器" + (p.paid ? day.map { "，\($0)到期\(then)" } ?? "" : "")
     }
 
     /// 浏览器服务的档位徽章念什么、悬停说什么：和账号自己的套餐（Claude 的 Max 这些）分清楚
@@ -1089,7 +1091,8 @@ enum Texts {
     static let browserPulling = "正在从云端恢复…"
     static let browserSwitching = "正在换配置…"
 
-    /// 还没准备好时那一行的标题：下一步是什么（下面那句为什么、怎么办是 cca 写的 `browser.setup.why`，原样显示）
+    /// 还没准备好时那一行的标题：下一步是什么（下面那句为什么、怎么办是 cca 写的 `browser.setup.why`，原样显示）。
+    /// 激活、续上（`service`、`renew`）是 4.1.0 的几个测试版单独的一步，现在下载时顺带做了
     static func browserStep(_ s: BrowserSetup) -> String {
         switch s.action {
         case .renew?: return "续上浏览器服务"

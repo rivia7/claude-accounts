@@ -579,11 +579,14 @@ fun Texts.teamSummary(t: HostTeam, host: Boolean = true): String {
 /** 管理员的标签：建 Team 的那台「管理员」，别的管理员授予的「管理员（受托）」；成员没有 */
 fun Texts.teamRole(t: HostTeam): String? = if (t.isAdmin) (if (t.isOwner) "管理员" else "管理员（受托）") else null
 
-/** Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期；到期了说要做什么（Mac 的 teamBrowser） */
+/** Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期（后面还排着别的档位时说接着用哪一档）；到期了说现在怎样（Mac 的 teamBrowser） */
 fun Texts.teamBrowser(p: HostBrowserPlan, now: Double): String {
     val day = p.expiresEpoch?.let { dayText(it, now) }
-    if (p.expired) return "浏览器服务的 " + p.label + " 套餐" + (day?.let { " " + it } ?: "") + "到期了：装好的照常能用，续上才能更新、存到云端"
-    return "浏览器服务：" + p.used + "/" + p.max + " 个账号用独立浏览器" + (if (p.paid) day?.let { "，" + it + "到期" } ?: "" else "")
+    if (p.expired) {
+        return "浏览器服务的 " + p.label + " 套餐" + (day?.let { " " + it } ?: "") + "到期了：启用过的照常能用，再启用账号、存到云端按免费版算"
+    }
+    val then = p.laterLabel?.let { "，之后接着用 " + it } ?: ""
+    return "浏览器服务：" + p.used + "/" + p.max + " 个账号用独立浏览器" + (if (p.paid) day?.let { "，" + it + "到期" + then } ?: "" else "")
 }
 
 /** 浏览器服务的档位徽章念什么：和账号自己的套餐（Claude 的 Max 这些）分清楚（Mac 的 browserPlanName） */

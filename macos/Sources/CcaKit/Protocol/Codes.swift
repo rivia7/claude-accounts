@@ -64,7 +64,8 @@ struct PlanTier: KnownValues {
     static let allKnown: [PlanTier] = [.entry, .standard, .advanced, .premium, .unknown]
 }
 
-/// 账号专属的浏览器在安装引导的哪一步（`browser.setup.step`，PROTOCOL 2.2）：激活浏览器服务、下载安装、给这个账号启用，都好了
+/// 账号专属的浏览器在安装引导的哪一步（`browser.setup.step`，PROTOCOL 2.2）：下载安装、给这个账号启用，都好了；
+/// `service`（激活浏览器服务）只有 4.1.0 的几个测试版有，现在下载时顺带开免费版
 struct BrowserStep: KnownValues {
     let rawValue: String
     init(rawValue: String) { self.rawValue = rawValue }
@@ -80,12 +81,12 @@ struct BrowserStep: KnownValues {
 struct BrowserAction: KnownValues {
     let rawValue: String
     init(rawValue: String) { self.rawValue = rawValue }
+    /// 激活、再激活一次：只有 4.1.0 的几个测试版有（`step` 是 `service` 的）
     static let activate = BrowserAction(rawValue: "activate")
-    /// 到期了、激活不完整：再激活一次
     static let renew = BrowserAction(rawValue: "renew")
     static let install = BrowserAction(rawValue: "install")
     static let enable = BrowserAction(rawValue: "enable")
-    /// 名额满了：换一个账号，或者升级
+    /// 名额满了、到期了：换一个账号，或者升级、续上
     static let upgrade = BrowserAction(rawValue: "upgrade")
     /// 和授权网关把名单再对一遍
     static let roster = BrowserAction(rawValue: "roster")
@@ -528,7 +529,7 @@ struct FailCode: KnownValues {
     static let browserTeamKey = FailCode(rawValue: "browser_team_key")
     static let browserNoCloud = FailCode(rawValue: "browser_no_cloud")
     static let browserCloud = FailCode(rawValue: "browser_cloud")
-    /// 专属的浏览器（PROTOCOL 4.4b）：安装引导没走完 / 还没激活浏览器服务、到期了 / 没下载成（下次接着下）/ 别处正在下载安装 / 下载的、装着的不对 /
+    /// 专属的浏览器（PROTOCOL 4.4b）：安装引导没走完 / 还没激活浏览器服务 / 没下载成（下次接着下）/ 别处正在下载安装 / 下载的、装着的不对 /
     /// 没有能换的配置；message 是原因
     static let browserSetup = FailCode(rawValue: "browser_setup")
     static let browserServiceOff = FailCode(rawValue: "browser_service_off")

@@ -183,11 +183,11 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 inApp: true)
     }
 
-    /// 把账号专属的浏览器准备好（`cca [codex|agy] browser setup KEY`，PROTOCOL 4.4b「安装引导」）：从现在差的那一步接着走——激活浏览器服务
-    /// （`browser.setup_plan`：免费版验证邮箱，或者输激活码）、下载安装、给这个账号启用（名额满了问换下哪个）；做完是 `result` 的 `browser_setup`
+    /// 把账号专属的浏览器准备好（`cca [codex|agy] browser setup KEY`，PROTOCOL 4.4b「安装引导」）：从现在差的那一步接着走——下载安装
+    ///（一个激活过的 Team 都没有时先开免费版，什么都不问）、给这个账号启用（名额满了、到期了问换下哪个还是输激活码）；做完是 `result` 的 `browser_setup`
     static func browserSetup(prefix: [String], key: String, name: String) -> Handoff {
         Handoff(arguments: prefix + ["browser", "setup", key], title: "准备 \(name) 的浏览器",
-                message: "在终端中按提示做完：激活浏览器服务、下载安装、给这个账号启用。", inApp: true, needsForms: true)
+                message: "在终端中按提示做完：下载安装、给这个账号启用。", inApp: true, needsForms: true)
     }
 
     /// 别的命令（打开网页版、账单页……）说浏览器还没准备好（`terminal` 事件的 `browser_setup`）：同一条安装引导，参数照 cca 给的（已经带着工具的前缀）
@@ -288,11 +288,11 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 inApp: true, needsForms: true)
     }
 
-    /// 激活一个 Team 的浏览器服务、到期了续上（`cca team activate <Team>`，PROTOCOL 4.14）：问免费版（往邮箱发验证码）还是有激活码
-    /// （`browser.setup_plan`）；code：已经激活的用激活码升级（`--code`，`team.activate_code`）。做完是 `result` 的 `team_activated`
+    /// 激活一个 Team 的浏览器服务（`cca team activate <Team>`，PROTOCOL 4.14）：还没激活的开免费版，什么都不问；到期了的先和授权网关对一遍，
+    /// 还是到期就问激活码。code：直接输激活码，升级、续上（`--code`，`team.activate_code`）。做完是 `result` 的 `team_activated`
     static func teamActivate(team: String, code: Bool) -> Handoff {
-        Handoff(arguments: ["team", "activate", team] + (code ? ["--code"] : []), title: code ? "升级浏览器服务" : "激活浏览器服务",
-                message: code ? "在终端中输入激活码（输入不显示）。" : "在终端中选免费版（用邮箱验证）还是输入激活码。", inApp: true, needsForms: true)
+        Handoff(arguments: ["team", "activate", team] + (code ? ["--code"] : []), title: code ? "输入激活码" : "激活浏览器服务",
+                message: code ? "在终端中输入激活码（输入不显示）。" : "在终端中激活：免费版不用填什么，到期了的输入新的激活码。", inApp: true, needsForms: true)
     }
 
     /// 给 Team 的一个账号重新生成浏览器配置（`cca team browser-config <Team> new 工具:邮箱`，PROTOCOL 4.14）：问要什么样的电脑

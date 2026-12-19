@@ -126,7 +126,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
         ["name": t.name, "role": t.role, "coadmin": t.coadmin, "state": t.state, "error": t.error, "seq": t.seq, "accounts": t.accounts,
          "device": t.device, "host": t.host, "joined": t.joinedEpoch ?? NSNull(), "update": t.update ?? NSNull(),
          "plan": t.plan.map { ["id": $0.id, "label": $0.label, "tier": $0.tier, "used": $0.used, "max": $0.max, "exp": $0.expiresEpoch ?? NSNull(),
-                               "expired": $0.expired] as [String: Any] } ?? NSNull()]
+                               "expired": $0.expired, "then": $0.laterLabel ?? NSNull()] as [String: Any] } ?? NSNull()]
     } ?? NSNull()
     let problems: [[String: Any]] = s.problems.map { ["code": $0.code, "tool": $0.tool ?? NSNull(), "items": $0.items] }
     return ["machine": s.machine, "off": s.off, "more": s.more, "at": s.at, "age": s.age, "accounts": accounts, "weeks_left_out": s.weeksLeftOut,

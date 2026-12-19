@@ -471,7 +471,7 @@ private struct DroppedSection: View {
 
 /// 浏览器（Mac App 账号页的「浏览器」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）。平时只有一两行：网站看到的是
 /// 什么样的电脑、上次备份的时间；备份、恢复、换回电脑自己原来的配置收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team
-/// 给这个账号定的配置不一样时多一个「改用 Team 的…」；还没准备好的（差激活、安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
+/// 给这个账号定的配置不一样时多一个「改用 Team 的…」；还没准备好的（差安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
 private struct BrowserSection: View {
     @Environment(AppModel.self) private var model
     let peer: Peer

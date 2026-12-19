@@ -647,12 +647,13 @@ internal fun teamPlanChecks() {
         return HostTeam.fromJson(j)
     }
     val p = team(
-        mapOf("id" to "max", "label" to " Max\u0007", "tier" to "advanced", "used" to 12L, "max" to 200L, "exp" to 1825578000L, "expired" to true),
+        mapOf("id" to "max", "label" to " Max\u0007", "tier" to "advanced", "used" to 12L, "max" to 200L, "exp" to 1825578000L, "expired" to true,
+            "then" to " Pro\u0007"),
     )?.plan
     val free = team(mapOf("id" to "free", "used" to -1L))?.plan
     check(
-        p == HostBrowserPlan("max", "Max", "advanced", 12L, 200L, 1825578000.0, true) && p.paid &&
-            free != null && free.label == "Free" && free.used == 0L && !free.paid &&
+        p == HostBrowserPlan("max", "Max", "advanced", 12L, 200L, 1825578000.0, true, "Pro") && p.paid &&
+            free != null && free.label == "Free" && free.used == 0L && !free.paid && free.expiresEpoch == null && free.laterLabel == null &&
             team(mapOf("label" to "Pro"))?.plan == null && team(null)?.plan == null && team("pro")?.plan == null,
         "Team 的 plan（浏览器服务是哪一档）：没有名字的照编号写，数不能是负的；没有编号、不是对象的是 nil",
     )

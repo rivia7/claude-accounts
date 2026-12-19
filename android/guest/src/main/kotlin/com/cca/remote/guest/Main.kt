@@ -177,7 +177,8 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "name" to t.name, "role" to t.role, "coadmin" to t.coadmin, "state" to t.state, "error" to t.error, "seq" to t.seq, "accounts" to t.accounts,
             "device" to t.device, "host" to t.host, "joined" to t.joinedEpoch, "update" to t.update,
             "plan" to t.plan?.let {
-                mapOf("id" to it.id, "label" to it.label, "tier" to it.tier, "used" to it.used, "max" to it.max, "exp" to it.expiresEpoch, "expired" to it.expired)
+                mapOf("id" to it.id, "label" to it.label, "tier" to it.tier, "used" to it.used, "max" to it.max, "exp" to it.expiresEpoch, "expired" to it.expired,
+                    "then" to it.laterLabel)
             },
         )
     }

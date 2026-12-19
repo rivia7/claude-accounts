@@ -608,11 +608,12 @@ extension Texts {
         t.isAdmin ? (t.isOwner ? "管理员" : "管理员（受托）") : nil
     }
 
-    /// Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期；到期了说要做什么（Mac 的 teamBrowser）
+    /// Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期（后面还排着别的档位时说接着用哪一档）；到期了说现在怎样（Mac 的 teamBrowser）
     static func teamBrowser(_ p: HostBrowserPlan, now: Double) -> String {
         let day = p.expiresEpoch.map { dayText($0, now: now) }
-        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：装好的照常能用，续上才能更新、存到云端" }
-        return "浏览器服务：\(p.used)/\(p.max) 个账号用独立浏览器" + (p.paid ? day.map { "，\($0)到期" } ?? "" : "")
+        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：启用过的照常能用，再启用账号、存到云端按免费版算" }
+        let then = p.laterLabel.map { "，之后接着用 \($0)" } ?? ""
+        return "浏览器服务：\(p.used)/\(p.max) 个账号用独立浏览器" + (p.paid ? day.map { "，\($0)到期\(then)" } ?? "" : "")
     }
 
     /// 浏览器服务的档位徽章念什么：和账号自己的套餐（Claude 的 Max 这些）分清楚（Mac 的 browserPlanName）

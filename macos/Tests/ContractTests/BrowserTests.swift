@@ -83,8 +83,8 @@ func browserProtocolTests() {
           bob?.setup?.ready == true && bob?.setup?.canContinue == false && bob?.setup?.team == "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"
           && carol?.browser?.setup?.canContinue == true && carol?.browser?.setup?.left == 1 && carol?.browser?.setup?.admin == true
           && carol?.browser?.setup.map(Texts.browserStep) == "给这个账号启用" && carol?.browser?.setup?.action.map(Texts.browserStepAction) == "启用"
-          && carol?.browser?.setup?.why == "「书房组」的 Pro 套餐还有 48 个名额（已用 2/50）" && erin?.setup == nil && erin?.config == nil)
-    check("每一步的标题和按钮：激活、续上、安装、启用、名额满了、对名单、同步都有；要请管理员做的没有按钮",
+          && carol?.browser?.setup?.why == "「书房组」的 Pro 套餐还有 18 个名额（已用 2/20）" && erin?.setup == nil && erin?.config == nil)
+    check("每一步的标题和按钮：安装、启用、名额满了、对名单、同步，4.1.0 的几个测试版的激活、续上都有；要请管理员做的没有按钮",
           [("service", "activate", "激活浏览器服务", "激活…"), ("service", "renew", "续上浏览器服务", "续上…"), ("kernel", "install", "安装专属的浏览器", "安装"),
            ("slot", "enable", "给这个账号启用", "启用"), ("slot", "upgrade", "独立浏览器的名额满了", "处理…"),
            ("slot", "roster", "和授权网关对一遍名单", "再试一次"), ("slot", "sync", "同步 Team 的配置", "同步")].allSatisfy { step, act, title, button in

@@ -53,12 +53,14 @@ struct TeamBrowserPlan: Decodable, Sendable, Equatable {
     /// 能给几个账号启用独立浏览器、启用了几个
     var maxProfiles: Int
     var usedProfiles: Int
-    var maxSeats: Int?
     /// 云端给每个账号留几份、一份最大多少字节
     var vaultVersions: Int?
     var vaultMaxBytes: Int64?
+    /// 付费的什么时候到期；免费版不会到期（nil）
     var expiresEpoch: Double?
     var expired: Bool
+    /// 到期以后接着用的（换成更大的一档时原来剩下的、先买好的低一档的），照先后；没有、旧版 cca 是空的
+    var later: [BrowserPlanLater]
     var endpoint: String?
     /// 启用了独立浏览器的账号：工具 → 邮箱
     var browserProfiles: [String: [String]]
@@ -68,10 +70,9 @@ struct TeamBrowserPlan: Decodable, Sendable, Equatable {
     var idleProfiles: [String: [String]]
 
     enum CodingKeys: String, CodingKey {
-        case activated, plan, label, tier, next, paid, expired, endpoint
+        case activated, plan, label, tier, next, paid, expired, later, endpoint
         case maxProfiles = "max_profiles"
         case usedProfiles = "used_profiles"
-        case maxSeats = "max_seats"
         case vaultVersions = "vault_versions"
         case vaultMaxBytes = "vault_max_bytes"
         case expiresEpoch = "expires_epoch"
@@ -92,11 +93,11 @@ struct TeamBrowserPlan: Decodable, Sendable, Equatable {
         paid = c.bool(.paid) ?? false
         maxProfiles = c.int(.maxProfiles) ?? 3
         usedProfiles = c.int(.usedProfiles) ?? 0
-        maxSeats = c.int(.maxSeats)
         vaultVersions = c.int(.vaultVersions)
         vaultMaxBytes = c.double(.vaultMaxBytes).map { Int64($0) }
         expiresEpoch = c.double(.expiresEpoch)
         expired = c.bool(.expired) ?? false
+        later = c.lossyArray(BrowserPlanLater.self, .later) ?? []
         endpoint = c.string(.endpoint)
         browserProfiles = c.lossyDictionary([String].self, .browserProfiles) ?? [:]
         browserConfigs = c.lossyDictionary([String: TeamBrowserConfig].self, .browserConfigs) ?? [:]
@@ -157,25 +158,43 @@ struct BrowserPlanName: Decodable, Sendable, Equatable {
     }
 }
 
+/// 现在这一档到期以后接着用的一段（`browser_plan.later[]`）：哪一档、多少天
+struct BrowserPlanLater: Decodable, Sendable, Equatable {
+    var plan: String
+    var label: String
+    var days: Int
+
+    enum CodingKeys: String, CodingKey { case plan, label, days }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let plan = c.string(.plan), !plan.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "later plan without id"))
+        }
+        self.plan = plan
+        label = c.string(.label).flatMap { $0.isEmpty ? nil : $0 } ?? plan.capitalized
+        days = c.int(.days) ?? 0
+    }
+}
+
 /// 浏览器服务的一档（`config.browser_plans[]`，`cca team plans --json` 是同一份；docs/dev/browser.md「套餐」）：「各档对照」照它列，数字不写死在 App 里
 struct BrowserPlan: Decodable, Sendable, Equatable, Identifiable {
     var id: String
     var label: String
     var tier: PlanTier
     var paid: Bool
-    /// 几个账号能有独立浏览器、几台设备
+    /// 几个账号能有独立浏览器（设备不限）
     var profiles: Int
-    var seats: Int
     /// 云端给每个账号留几份、一份最大多少字节
     var vaultVersions: Int
     var vaultMaxBytes: Int64
-    /// 一个邮箱最多给几个 Team 用；不限是 nil
+    /// 一台 Mac 上最多几个 Team 用这一档；不限是 nil
     var teams: Int?
     /// 换一个账号要等几小时；0 是不用等
     var swapHours: Int
 
     enum CodingKeys: String, CodingKey {
-        case id, label, tier, paid, profiles, seats, teams
+        case id, label, tier, paid, profiles, teams
         case vaultVersions = "vault_versions"
         case vaultMaxBytes = "vault_max_bytes"
         case swapHours = "swap_hours"
@@ -191,7 +210,6 @@ struct BrowserPlan: Decodable, Sendable, Equatable, Identifiable {
         tier = c.lossy(PlanTier.self, .tier) ?? .unknown
         paid = c.bool(.paid) ?? false
         profiles = c.int(.profiles) ?? 0
-        seats = c.int(.seats) ?? 0
         vaultVersions = c.int(.vaultVersions) ?? 0
         vaultMaxBytes = Int64(c.double(.vaultMaxBytes) ?? 0)
         teams = c.int(.teams)

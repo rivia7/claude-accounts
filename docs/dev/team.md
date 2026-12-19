@@ -1369,8 +1369,9 @@ ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟�
 
 ## 浏览器服务：套餐、名额、各账号的配置和云备份（`cca team activate`、`browser-profile`、`browser-config`、`plans`）
 
-- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` Cloudflare R2 预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、每设备 `seat`）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）、`browser_configs`（给这些账号定的 CCA-Chromium 配置，`{工具: {邮箱: {rev, at, by, fp}}}`，只发给拿到这个账号的设备：browser.md「配置的同步」）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
-- 配额与授权规则：免费版全功能开放，由商业网关（`cca-core commercial-server`，内核与 Vault 统一落 Cloudflare R2）按邮箱摘要 `owner_id` 限签至多 2 个免费 Team（成员加入他人已付费的商业 Team 不占用、不受限），每个免费 Team 至多启用 3 个独立 `(tool, email)` 浏览器 Profile（72h 换槽冷却）；`--code` 兑换激活码（Pro、Max、Ultra），维护者本机可用 `--owner [--plan 档位] [--owner-key ~/.ssh/cca_release_ed25519]` 经 60 秒一次性挑战应答防破解直签。各档给多少、徽标怎么画、安装引导、配置怎么同步和 C++ 离线验签契约见 `docs/dev/browser.md`。
-- 命令：`cca team activate [Team]`（没激活、到期了的问免费版还是有激活码，激活过的说是哪一档）、`cca team plans [--json]`（各档对照）、`cca team browser-profile Team [list | add | rm | swap | sync | rotate-key]`（名额给哪些账号；`swap` 一次换，要么都成要么都不动）、
+- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` Cloudflare R2 预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、`later`、每设备 `seat`）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）、`browser_configs`（给这些账号定的 CCA-Chromium 配置，`{工具: {邮箱: {rev, at, by, fp}}}`，只发给拿到这个账号的设备：browser.md「配置的同步」）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
+- 哪一档、给多少由授权网关（`cca-core commercial-server`，线上大家共用的一台，不是这个 Team 的同步服务器）的账本定：免费版不用注册（每个 Team 3 个独立浏览器，一台设备上最多 2 个免费的 Team，移出的名额 72 小时后才空出来），付费的用激活码（`--code`：Pro、Max、Ultra，续费往后加、升档当场换上、剩的天数留着），
+  维护者自己用 `--owner [--plan 档位] [--owner-key 私钥]` 直签。只数浏览器，**设备不限**。后台同步 Team 时（`cca _team-sync`）付费的顺带和网关对一遍（`refresh_plan`：续费、换档、退款都记在它那头）；对出来变了的由管理员的设备发布，成员的跟着配置拿到。各档给多少、徽标怎么画、安装引导、配置怎么同步、网关的规矩和部署见 `docs/dev/browser.md`。
+- 命令：`cca team activate [Team]`（没激活的当场开免费版，到期了的问激活码，别的说是哪一档、用到哪天）、`cca team plans [--json]`（各档对照）、`cca team browser-profile Team [list | add | rm | swap | sync | rotate-key]`（名额给哪些账号；`swap` 一次换，要么都成要么都不动）、
   `cca team browser-config Team [list | set | new]`（给账号定的是什么样的电脑）。改名额、改配置都要管理员的设备，改完发布。
-- 给 App 的：`config.teams[].browser_plan`（PROTOCOL 4.14：档位、名额、到期、给哪些账号启用了、它们的配置、还能启用哪几个 `idle_profiles`：只给管理员）和 `config.browser_plans`（各档对照）；手机账号的状态里 `team.plan`（remote.md）。
+- 给 App 的：`config.teams[].browser_plan`（PROTOCOL 4.14：档位、名额、到期、之后接着用什么 `later`、给哪些账号启用了、它们的配置、还能启用哪几个 `idle_profiles`：只给管理员）和 `config.browser_plans`（各档对照）；手机账号的状态里 `team.plan`（remote.md）。

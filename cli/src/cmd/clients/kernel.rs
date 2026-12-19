@@ -106,11 +106,11 @@ fn fetch_release_via_cu(_folder: &str) -> R<Option<ReleaseInfo>> {
         }));
     }
     if crate::cmd::team::commercial::active_kernel_service_team().is_none() {
-        return cu_error("blocked", "还没有激活浏览器服务，下载不了：运行 cca browser setup，照着一步步做");
+        return cu_error("blocked", "这台 Mac 上还没有激活过浏览器服务的 Team：运行 cca browser setup，它会开一个免费的再下载");
     }
     match fetch_latest_release() {
         Ok(rel) => Ok(Some(rel)),
-        Err(_) => cu_error("error", "无法从 Team 商业授权网关获取 Cloudflare R2 预签名发布信息"),
+        Err(_) => cu_error("error", "授权网关没有给出最新的 CCA-Chromium：过会儿再试"),
     }
 }
 

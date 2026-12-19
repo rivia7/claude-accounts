@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 账号页「浏览器」一节（`can.browser`：macOS 上的官方账号，PROTOCOL 2.2、4.4b）。平时只有一两行：网站看到的是什么样的电脑、上次备份的时间；
 /// 备份、恢复、云端、换一台 Mac 都收在标题右边的「更多」里，要同意的、要输口令的由 cca 在对话框里说清楚，这里不写说明。只在要用户做点什么时多一个按钮：
-/// 还没准备好（差激活、下载、启用哪一步：`browser.setup`，按了走安装引导），和 Team 给这个账号定的配置不一样（「改用 Team 的…」）。
+/// 还没准备好（差下载、启用哪一步：`browser.setup`，按了走安装引导），和 Team 给这个账号定的配置不一样（「改用 Team 的…」）。
 struct BrowserSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -29,7 +29,7 @@ struct BrowserSection: View {
                     if s.canContinue, let act = s.action {
                         RowAction(Texts.browserStepAction(act), systemImage: "arrow.forward.circle") { model.browserSetup(a) }
                             .disabled(busy)
-                            .help("一步步做完：激活浏览器服务、下载安装、给这个账号启用")
+                            .help("一步步做完：下载安装、给这个账号启用")
                     }
                 }
             }

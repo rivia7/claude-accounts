@@ -654,7 +654,7 @@ data class AccountBrowser(
     /** 按账号固定的硬件档位摘要（如 "Apple M4"） */
     val chip: String? = null,
     /**
-     * 还差哪一步才打得开这个账号的浏览器（need，cca 4.1.0 起）：service（激活浏览器服务）、kernel（安装）、slot（给这个账号启用）；
+     * 还差哪一步才打得开这个账号的浏览器（need，cca 4.1.0 起）：kernel（安装）、slot（给这个账号启用）；service（激活浏览器服务）只有 4.1.0 的几个测试版有；
      * 都好了、旧版的宿主是 null。在电脑上做（cca browser setup）
      */
     val need: String? = null,

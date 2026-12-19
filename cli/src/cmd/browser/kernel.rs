@@ -636,10 +636,14 @@ fn sha256_file(file_path: &str) -> R<String> {
     Ok(h.hexdigest())
 }
 
-/// 经已激活的 Team 商业网关（`POST /v1/kernel/resolve`）获取 Cloudflare R2 5 分钟有效预签名 `CCA-Chromium` 发布信息
+/// 经一个激活过的 Team 的授权网关（`POST /v1/kernel/resolve`）拿最新的 `CCA-Chromium` 在哪：下载地址 5 分钟有效
 fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrowserView) -> R<ReleaseInfo> {
     let (Some(grant), Some(seat)) = (&view.grant, &view.seat) else {
         return die(format!("「{}」的激活不完整：再激活一次（cca browser setup）", view.team.name));
+    };
+    let (endpoint, pins) = match crate::cmd::team::commercial::service_of(view) {
+        Ok(x) => x,
+        Err((_, why)) => return die(why),
     };
     let req = dict! {
         "tid" => view.team.id.as_str(),
@@ -651,8 +655,7 @@ fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrows
         req.set("admins", adm);
     }
     let id_key = view.team.path("id_ed25519");
-    let (code, j) =
-        crate::cmd::team::commercial::commercial_post(&view.endpoint, &view.pins, "v1/kernel/resolve", Some(&id_key), &req, 20)?;
+    let (code, j) = crate::cmd::team::commercial::commercial_post(&endpoint, &pins, "v1/kernel/resolve", Some(&id_key), &req, 20)?;
     if code != 200 {
         let msg =
             j.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("授权网关没有给下载地址（HTTP {code}）：过会儿再试"));
@@ -684,8 +687,8 @@ fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrows
         .unwrap_or_default();
     let url_pins = if !explicit_pins.is_empty() {
         explicit_pins
-    } else if same_https_authority(&url, &view.endpoint) {
-        view.pins.clone()
+    } else if same_https_authority(&url, &endpoint) {
+        pins
     } else {
         Vec::new()
     };
@@ -708,9 +711,9 @@ fn refuse<T>(code: &str, why: &str) -> R<T> {
 }
 
 /// 没有能下载内核的 Team
-const SERVICE_OFF: &str = "还没有激活浏览器服务（或者到期了）：运行 cca browser setup，按提示一步步来";
+const SERVICE_OFF: &str = "这台 Mac 上还没有激活过浏览器服务的 Team：运行 cca browser setup，它会开一个免费的再下载";
 
-/// 查询最新的 `CCA-Chromium` 发布版（统一经已激活 Team 的 Cloudflare R2 预签名通道分发）
+/// 查最新的 `CCA-Chromium`
 pub fn fetch_latest_release() -> R<ReleaseInfo> {
     let Some(view) = crate::cmd::team::commercial::active_kernel_service_team() else {
         return die(SERVICE_OFF);
@@ -1140,7 +1143,7 @@ fn cmd_status(paint: Paint) -> R<()> {
             let plan = v.grant.as_ref().map_or(String::new(), |g| format!(" {}", badge(&g.plan, paint)));
             out!("  下载通道    「{}」{plan}", v.team.name);
         }
-        None => out!("  下载通道    还没有激活（cca browser setup，免费版用邮箱验证一下就行）"),
+        None => out!("  下载通道    还没有（cca browser setup 会开一个免费的，不用注册）"),
     }
     out!("  指纹目录    {cat_ver}（{}）", if cat_hot { "含热更新目录" } else { "内置基线" });
     Ok(())
@@ -1188,19 +1191,20 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
                 other => return Err(Fail::Die(format!("不认识的参数：{other}"))),
             };
             let (changed, ver, prev, app) = download_and_install_latest(force)?;
+            // 上一版可能没有（第一次装）：放在最后，bash 的 read 会把中间空的一栏并掉
             out!(
                 "{}\t{}\t{}\t{}",
                 if changed { "installed" } else { "current" },
                 clean_field(&ver),
-                clean_field(&prev),
                 clean_field(&app),
+                clean_field(&prev),
             );
             Ok(())
         }
         "rollback" => {
             arity("cmd_browser_kernel", args, 1, 2)?;
             let (chosen, prev, app) = rollback_at(&CCA_HOME, arg(args, 1, ""))?;
-            out!("{}\t{}\t{}", clean_field(&chosen), clean_field(&prev), clean_field(&app));
+            out!("{}\t{}\t{}", clean_field(&chosen), clean_field(&app), clean_field(&prev));
             Ok(())
         }
         other => die(format!(

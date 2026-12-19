@@ -71,7 +71,7 @@ struct BrowserSetup: Decodable, Sendable, Equatable {
     var admin: Bool
     /// 给人看的一句话：为什么、能怎么办（cca 写好的，原样显示）
     var why: String?
-    /// 三步各做好了没有，照先后
+    /// 两步各做好了没有，照先后
     var steps: [BrowserStepState]
 
     enum CodingKeys: String, CodingKey {

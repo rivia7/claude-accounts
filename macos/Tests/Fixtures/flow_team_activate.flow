@@ -1,0 +1,2 @@
+{"v":1,"ev":"ask","seq":1,"q":"team.activate_code","title":"输入激活码","message":"激活码决定是哪一档（Pro、Max、Ultra），一个只给一个 Team 用。同一档的天数接着往后加；换成更大的马上生效，原来剩的天数留着。","fields":[{"id":"code","kind":"secret","label":"激活码","default":"","value":"","error":"","hint":"输入时不显示","optional":false}]}
+{"v":1,"ev":"result","code":"team_activated","tool":"claude","key":null,"message":"激活好了「书房组」（◆ Max，独立浏览器 2/60）"}

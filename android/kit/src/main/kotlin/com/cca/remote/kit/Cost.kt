@@ -1007,8 +1007,11 @@ data class HostBrowserPlan(
     val tier: String,
     val used: Long,
     val max: Long,
+    /** 付费的什么时候到期；免费的没有 */
     val expiresEpoch: Double?,
     val expired: Boolean,
+    /** 到期以后接着用的那一档的名字（then）；后面没有了是 null */
+    val laterLabel: String? = null,
 ) {
     /** 付费的（免费的没有到期这回事） */
     val paid: Boolean get() = id != "free"
@@ -1025,6 +1028,7 @@ data class HostBrowserPlan(
                 max = maxOf(roundedInt(j["max"]) ?: 0L, 0L),
                 expiresEpoch = finiteNumber(j["exp"]),
                 expired = jsonBool(j["expired"]) ?: false,
+                laterLabel = Texts0.nonEmpty(clean(j["then"], 24)),
             )
         }
     }

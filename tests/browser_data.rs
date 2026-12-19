@@ -1314,7 +1314,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
                 "PRO-2026-UNLIMITED" => obj! {
                     "plan" => "pro",
                     "max_profiles" => 10,
-                    "max_seats" => 8,
+                    "max_seats" => 8, // 以前的码表里有它：设备不限以后不看
                     "vault_versions" => 2,
                     "ttl" => 365 * 86400
                 }
@@ -1326,7 +1326,6 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
 
     let comm_data = comm_dir.join("data");
     std::fs::create_dir_all(&comm_data).expect("建 data 目录");
-    let otp_log = comm_dir.join("otp.jsonl");
     let port_file = comm_dir.join("port");
     let comm_head = vec![harness::helper().to_string_lossy().into_owned(), "commercial-server".to_string()];
     // 注意：不传 `--kernel-dir`，强制内核清单读取、预签名下载与云端零知识 Vault 100% 走 TLS SigV4 FakeR2！
@@ -1345,6 +1344,8 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         format!("127.0.0.1:{}", fake_r2.port),
         "--r2-bucket".to_string(),
         "cca-prod".to_string(),
+        "--vault-bucket".to_string(),
+        "cca-vault".to_string(),
         "--r2-access-key-file".to_string(),
         r2_ak_file.to_string_lossy().into_owned(),
         "--r2-secret-key-file".to_string(),
@@ -1353,8 +1354,6 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         r2_trust_file.to_string_lossy().into_owned(),
         "--codes-file".to_string(),
         codes_file.to_string_lossy().into_owned(),
-        "--otp-log".to_string(),
-        otp_log.to_string_lossy().into_owned(),
         "--swap-cooldown".to_string(),
         "30".to_string(),
         "--listen".to_string(),
@@ -1378,20 +1377,16 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
             }
             fsx::write(m.sb.cca.join("accounts.json"), json::dumps(&tbl, &Style::pretty()));
         }
-        m.sb.set_env("CCA_KEYSTORE", "file").set_env("CCA_COMMERCIAL_PUBKEY", &comm_pub);
+        m.sb.set_env("CCA_KEYSTORE", "file")
+            .set_env("CCA_COMMERCIAL_PUBKEY", &comm_pub)
+            .set_env("CCA_COMMERCIAL_ENDPOINT", &comm_url);
         m
     };
     let helper_run =
         |m: &Mac, argv: &[&str], stdin: &str| -> Ran { ran(m.sb.helper(argv).input(stdin).timeout(Duration::from_secs(60))) };
-    let latest_otp_for = |cid: &str| -> String {
-        let raw = fsx::read_text(&otp_log);
-        raw.lines()
-            .filter_map(|l| json::parse(l).ok())
-            .find(|v| v["challenge_id"].str() == cid)
-            .unwrap_or_else(|| panic!("otp.jsonl 中没找到 challenge {cid}：{raw}"))["code"]
-            .str()
-            .to_string()
-    };
+    // 开免费版：不用注册，什么都不填
+    let free =
+        |m: &Mac, tid: &str| helper_run(m, &["team-activate", "free", tid, "--endpoint", &comm_url, "--pins", &comm_pin], "");
 
     let mut admin_a = make_mac(t, "admin-a", "工作", &[("dave@example.com", "US-D")]);
     let admin_b = make_mac(t, "admin-b", "研发", &[]);
@@ -1418,24 +1413,13 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let srv1_url = format!("https://127.0.0.1:{}", _team_srv1.port);
     lines(&helper_run(&admin_a, &["team-attach", &tid1, &srv1_url, &srv1_pin], ""));
 
-    // 邮箱验证码激活第 1 个免费 Team（同邮箱跨 claude/codex 计为 2 个物理独立 Profile，加上 bob 正好占满前 3 个槽位；第 4 个 dave 留作纯 CLI）
-    let st1 = lines(&helper_run(
-        &admin_a,
-        &["team-activate", "start", &tid1, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
-        "",
-    ));
-    let cid1 = st1[2].clone();
-    let otp1 = latest_otp_for(&cid1);
-    let ver1 = lines(&helper_run(
-        &admin_a,
-        &["team-activate", "verify", &tid1, "--challenge", &cid1, "--endpoint", &comm_url, "--pins", &comm_pin],
-        &format!("{otp1}\n"),
-    ));
-    assert_eq!((ver1[2].as_str(), ver1[3].as_str(), ver1[4].as_str()), ("free", "3", "3"), "{ver1:?}");
+    // 第 1 个免费 Team（同邮箱跨 claude/codex 计为 2 个物理独立 Profile，加上 bob 正好占满前 3 个槽位；第 4 个 dave 留作纯 CLI）
+    let act1 = lines(&free(&admin_a, &tid1));
+    assert_eq!((act1[2].as_str(), act1[3].as_str(), act1[4].as_str()), ("free", "3", "3"), "{act1:?}");
 
     // 核验商业网关磁盘零知识：commercial-data 目录下绝无任何真实邮箱明文
     let disk_after_act = all_files_bytes(&comm_data);
-    for plain_email in ["owner@example.com", "alice@example.com", "bob@example.com", "dave@example.com"] {
+    for plain_email in ["alice@example.com", "bob@example.com", "dave@example.com"] {
         assert!(
             !disk_after_act.windows(plain_email.len()).any(|w| w == plain_email.as_bytes()),
             "商业网关落盘状态不得含任何明文邮箱：{plain_email}"
@@ -1446,50 +1430,19 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let t2_new =
         lines(&helper_run(&admin_a, &["team-new", "个人二组", "--device", "admin-mac", "--accounts", "agy:alice@example.com"], ""));
     let tid2 = t2_new[0].clone();
-    let st2 = lines(&helper_run(
-        &admin_a,
-        &["team-activate", "start", &tid2, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
-        "",
-    ));
-    let otp2 = latest_otp_for(&st2[2]);
-    let ver2 = lines(&helper_run(
-        &admin_a,
-        &["team-activate", "verify", &tid2, "--challenge", &st2[2], "--endpoint", &comm_url, "--pins", &comm_pin],
-        &format!("{otp2}\n"),
-    ));
-    assert_eq!((ver2[2].as_str(), ver2[3].as_str(), ver2[4].as_str()), ("free", "1", "3"), "{ver2:?}");
+    let act2 = lines(&free(&admin_a, &tid2));
+    assert_eq!((act2[2].as_str(), act2[3].as_str(), act2[4].as_str()), ("free", "1", "3"), "{act2:?}");
 
-    // 第 3 个免费 Team：本机预检直接拦在 `free_team_limit`
+    // 同一台 Mac 上的第 3 个免费 Team：`free_team_limit`
     let t3_local = lines(&helper_run(&admin_a, &["team-new", "本地三组", "--device", "admin-mac"], ""))[0].clone();
-    let why_local3 = refused(
-        &helper_run(
-            &admin_a,
-            &["team-activate", "start", &t3_local, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
-            "",
-        ),
-        "free_team_limit",
-    );
+    let why_local3 = refused(&free(&admin_a, &t3_local), "free_team_limit");
     assert!(why_local3.contains("2 个免费 Team"), "{why_local3}");
 
-    // 换另一台全新 Mac（admin_b）用同一 owner@example.com 试图激活第 3 个免费 Team：商业网关按 owner_id 拦截返回 402 free_team_limit！
+    // 另一台 Mac（admin_b）上的 Team 各算各的
     let t3_remote_new =
         lines(&helper_run(&admin_b, &["team-new", "远端三组", "--device", "b-mac", "--accounts", "claude:alice@example.com"], ""));
     let (tid3_remote, root3_remote) = (t3_remote_new[0].clone(), t3_remote_new[1].clone());
-    let st3 = lines(&helper_run(
-        &admin_b,
-        &["team-activate", "start", &tid3_remote, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
-        "",
-    ));
-    let otp3 = latest_otp_for(&st3[2]);
-    let why_srv3 = refused(
-        &helper_run(
-            &admin_b,
-            &["team-activate", "verify", &tid3_remote, "--challenge", &st3[2], "--endpoint", &comm_url, "--pins", &comm_pin],
-            &format!("{otp3}\n"),
-        ),
-        "free_team_limit",
-    );
-    assert!(why_srv3.contains("2"), "{why_srv3}");
+    assert_eq!(lines(&free(&admin_b, &tid3_remote))[2], "free");
 
     // 3. 单 Team 3 个独立 Profile 槽位边界、cca-identity.json 离线许可证注入、72h 解绑冷却与商业版激活码升级
     // 默认选入前 3 个槽位的是 claude:alice、claude:bob、claude:dave；准备启动 claude:alice 成功，且 cca-identity.json 内注入完整签名 license
@@ -1523,7 +1476,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     // 把刚移除的 claude:bob 重新绑回它自己的槽位不受冷却阻碍
     lines(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "claude:bob@example.com"], ""));
 
-    // 使用订阅激活码将 `tid1` 升级为商业 `pro` 版：立即解除 3 Profile 上限与冷却限制，并释放 owner@example.com 的免费 Team 名额
+    // 使用订阅激活码将 `tid1` 升级为商业 `pro` 版：立即解除 3 Profile 上限与冷却限制
     let red = lines(&helper_run(
         &admin_a,
         &["team-activate", "redeem", &tid1, "--endpoint", &comm_url, "--pins", &comm_pin],
@@ -1535,20 +1488,6 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let prep_codex_after =
         ran(admin_a.sb.helper(["browser-profile", "prepare", ALICE]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
     assert_eq!(prep_codex_after.code, 0, "升级商业版后第 4 个独立 Profile 正常准备启动：{prep_codex_after:?}");
-
-    // owner@example.com 原先占用的 1 个免费 Team 槽位已被商业版释放，admin_b 现在可成功激活远端免费 Team `tid3_remote`
-    let st3_retry = lines(&helper_run(
-        &admin_b,
-        &["team-activate", "start", &tid3_remote, "--email", "owner@example.com", "--endpoint", &comm_url, "--pins", &comm_pin],
-        "",
-    ));
-    let otp3_retry = latest_otp_for(&st3_retry[2]);
-    let ver3_retry = lines(&helper_run(
-        &admin_b,
-        &["team-activate", "verify", &tid3_remote, "--challenge", &st3_retry[2], "--endpoint", &comm_url, "--pins", &comm_pin],
-        &format!("{otp3_retry}\n"),
-    ));
-    assert_eq!(ver3_retry[2], "free", "{ver3_retry:?}");
 
     // 4. 多设备最小权限密钥分发、免口令 `.ccab` 导出/导入，以及零知识云端 Cookie + 指纹 Vault `push` / `pull`
     let member_bob = make_mac(t, "member-bob", "办公", &[]);
@@ -1667,24 +1606,13 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let inv_free3 = lines(&helper_run(&admin_b, &["team-invite", &tid3_remote, "joiner-free3"], ""));
 
     let joiner = make_mac(t, "joiner", "成员", &[]);
-    for (idx, email_owner) in [(1, "joiner@example.com"), (2, "joiner@example.com")] {
-        let j_tid = lines(&helper_run(
+    for idx in [1, 2] {
+        let j_new = lines(&helper_run(
             &joiner,
             &["team-new", &format!("自用免费{idx}"), "--device", "joiner-mac", "--accounts", "claude:alice@example.com"],
             "",
-        ))[0]
-            .clone();
-        let j_st = lines(&helper_run(
-            &joiner,
-            &["team-activate", "start", &j_tid, "--email", email_owner, "--endpoint", &comm_url, "--pins", &comm_pin],
-            "",
         ));
-        let j_otp = latest_otp_for(&j_st[2]);
-        lines(&helper_run(
-            &joiner,
-            &["team-activate", "verify", &j_tid, "--challenge", &j_st[2], "--endpoint", &comm_url, "--pins", &comm_pin],
-            &format!("{j_otp}\n"),
-        ));
+        assert_eq!(lines(&free(&joiner, &j_new[0]))[2], "free");
     }
     // joiner 已满 2 个免费 Team：加入第 3 个免费浏览器 Team（tid3_remote）被拒 `free_team_limit`
     let why_join_free3 =
@@ -1706,15 +1634,29 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let (tid_atk, root_atk) = (t3_local_new[0].clone(), t3_local_new[1].clone());
     let atk_root_key = admin_a.sb.cca.join("teams").join(&tid_atk).join("root_ed25519");
 
-    // 攻击 1：不再支持任何 GitHub 设备流（`github_device` 直接 400 bad_kind）
-    let (gh_code, gh_resp) = raw_commercial_post(
-        comm_port,
-        &comm_pin,
-        "/v1/auth/start",
-        &atk_root_key,
-        obj! { "kind" => "github_device", "tid" => tid_atk.as_str(), "root" => root_atk.as_str() },
-    );
-    assert_eq!((gh_code, gh_resp["error"].str()), (400, "bad_kind"), "{gh_resp}");
+    // 攻击 1：拿别人的 Team 登记（签名的不是它的管理员）、拿自己伪造的付费凭证登记：前一个不认，后一个还是免费版
+    let activate_as = |tid: &str, root: &str, extra: Value| {
+        let mut body = obj! { "tid" => tid, "root" => root };
+        for (k, v) in extra.obj().iter() {
+            body.as_obj_mut().expect("对象").insert(k, v.clone());
+        }
+        raw_commercial_post(comm_port, &comm_pin, "/v1/team/activate", &atk_root_key, body)
+    };
+    let (code, resp) = activate_as(&tid2, &t2_root, obj! {});
+    assert_eq!((code, resp["error"].str()), (403, "denied"), "{resp}");
+    let forged_seed = kit::crypto::token_hex(32);
+    let forged_bundle_ran = ran(probe
+        .sb
+        .helper(["commercial-issue", "bundle", "--tid", &tid_atk, "--root", &root_atk, "--plan", "pro"])
+        .input(format!("{forged_seed}\n"))
+        .timeout(Duration::from_secs(30)));
+    assert_eq!(forged_bundle_ran.code, 0);
+    let forged_grant = json::parse(&forged_bundle_ran.out).unwrap()["grant"].clone();
+    let (code, resp) = activate_as(&tid_atk, &root_atk, obj! { "grant" => forged_grant.clone() });
+    assert_eq!((code, resp["grant"]["plan"].str(), resp["grant"]["max_profiles"].i64()), (200, "free", 3), "{resp}");
+    // 以前的 cca 用的邮箱验证：没有了，说清楚要更新
+    let gone = raw_commercial_post(comm_port, &comm_pin, "/v1/auth/start", &atk_root_key, obj! { "kind" => "email" });
+    assert!(gone.0 == 410 && gone.1["error"].str() == "gone" && gone.1["message"].str().contains("更新"), "{gone:?}");
 
     // 攻击 2：本机私钥权限不安全（0644）或非维护者私钥（attacker_sk）签名一律拒绝
     refused(
@@ -1798,15 +1740,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     );
     assert_eq!(burned_code, 401, "挑战首次查找即原子销毁，绝不可二次使用");
 
-    // 攻击 4：攻击者在本地自签一份伪造的 `Pro` `Grant` 调网关接口：直接 403 `bad_grant`
-    let forged_seed = kit::crypto::token_hex(32);
-    let forged_bundle_ran = ran(probe
-        .sb
-        .helper(["commercial-issue", "bundle", "--tid", &tid_atk, "--root", &root_atk, "--plan", "pro"])
-        .input(format!("{forged_seed}\n"))
-        .timeout(Duration::from_secs(30)));
-    assert_eq!(forged_bundle_ran.code, 0);
-    let forged_grant = json::parse(&forged_bundle_ran.out).unwrap()["grant"].clone();
+    // 攻击 4：拿那份伪造的 `Pro` `Grant` 交名册：直接 403 `bad_grant`
     let (forged_code, forged_resp) = raw_commercial_post(
         comm_port,
         &comm_pin,
@@ -1816,7 +1750,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     );
     assert_eq!((forged_code, forged_resp["error"].str()), (403, "bad_grant"), "{forged_resp}");
 
-    // 正规维护者一键直签：`team-activate owner` 使用本机离线 `owner_sk` 将 `tid2` 升级为正式 `pro`（500 个独立 Profile）！
+    // 正规维护者一键直签：`team-activate owner` 使用本机离线 `owner_sk` 将 `tid2` 升级为正式 `pro`（表上的十倍：200 个独立 Profile）
     let owner_act = lines(&helper_run(
         &admin_a,
         &[
@@ -1832,7 +1766,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         ],
         "",
     ));
-    assert_eq!((owner_act[2].as_str(), owner_act[4].as_str()), ("pro", "500"), "维护者直签升级 Pro 成功：{owner_act:?}");
+    assert_eq!((owner_act[2].as_str(), owner_act[4].as_str()), ("pro", "200"), "维护者直签升级 Pro 成功：{owner_act:?}");
 
     // 7. 核验云端零知识 Vault 与 `CCA-Chromium` 内核预签名下载 100% 落在 Cloudflare R2（FakeR2 SigV4 审计）
     // 再 push 两次触发 `vault_versions = 2` 的 R2 `DELETE` 旧快照自动清理
@@ -1844,16 +1778,15 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     }
     let r2_keys = fake_r2.keys();
     let r2_ccab_keys: Vec<&String> =
-        r2_keys.iter().filter(|k| k.starts_with(&format!("/cca-prod/vault/{tid1}/")) && k.ends_with(".ccab")).collect();
+        r2_keys.iter().filter(|k| k.starts_with(&format!("/cca-vault/vault/{tid1}/")) && k.ends_with(".ccab")).collect();
     assert_eq!(r2_ccab_keys.len(), 2, "R2 桶内严格按套餐 vault_versions=2 保留最新 2 份快照并经 DELETE 清理旧对象：{r2_keys:?}");
     assert!(
-        r2_keys.iter().any(|k| k.starts_with(&format!("/cca-prod/vault/{tid1}/")) && k.ends_with("/index.json")),
+        r2_keys.iter().any(|k| k.starts_with(&format!("/cca-vault/vault/{tid1}/")) && k.ends_with("/index.json")),
         "R2 桶内存有加密 Vault 索引：{r2_keys:?}"
     );
+    assert!(!r2_keys.iter().any(|k| k.starts_with("/cca-prod/vault/")), "云端备份不和公开的安装包放在一个桶里：{r2_keys:?}");
     let r2_all = fake_r2.all_bytes();
-    for secret in
-        ["vault-secret-cookie-v2", "r2-secret-3", "r2-secret-4", "sk-secret-value-1", "bob@example.com", "owner@example.com"]
-    {
+    for secret in ["vault-secret-cookie-v2", "r2-secret-3", "r2-secret-4", "sk-secret-value-1", "bob@example.com"] {
         assert!(
             !r2_all.windows(secret.len()).any(|w| w == secret.as_bytes()),
             "Cloudflare R2 对象存储中绝不得出现半字节明文 Cookie 或邮箱：{secret}"
@@ -1913,8 +1846,8 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     assert!(r2_ops.contains(&"GET /cca-prod/latest/release-manifest.json".to_string()), "{r2_ops:?}");
     assert!(r2_ops.contains(&format!("PRESIGN-GET /cca-prod/{dmg_r2_key}")), "{r2_ops:?}");
     assert!(r2_ops.contains(&format!("PRESIGN-GET /cca-prod/{cat_r2_key}")), "{r2_ops:?}");
-    assert!(r2_ops.iter().any(|op| op.starts_with("DELETE /cca-prod/vault/")), "{r2_ops:?}");
+    assert!(r2_ops.iter().any(|op| op.starts_with("DELETE /cca-vault/vault/")), "{r2_ops:?}");
 
-    comm_srv.stop();
+    assert!(!comm_srv.stop().contains("同一个桶"), "两个桶分开了就不用提醒");
     fake_r2.stop();
 }

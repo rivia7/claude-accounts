@@ -36,29 +36,32 @@
 - 核对的是哪个账号：文件里的工具不是这一种（`browser_mismatch`）、邮箱不是这个账号的（`browser_mismatch`）、没写账号时照邮箱找这台的账号（没有是 `browser_no_account`）。读不出 Cookie（钥匙串打不开或密钥不匹配）报 `browser_empty`，不导出一份空的。
 
 ## 套餐（`cli/src/cmd/team/plans.rs`）
-各档的功能一样（CCA-Chromium、按账号固定的配置和它的同步、云端备份），差在规模。一张表 `PLANS`，cca（显示、激活、升级的提示）和商业网关（签发时的默认配额）同用：
+各档的功能一样（CCA-Chromium、按账号固定的配置和它的同步、云端备份），**只按独立浏览器的个数卖，设备都不限**（维护者 2026-12-19 定的：以前还按设备数卖，多一样要比的、却没有多给什么）。
+一张表 `PLANS`，cca（显示、激活、升级的提示）和授权网关（激活码没写数时给多少）同用：
 
-| `plan` / 叫法 | 徽标（`tier`） | 独立浏览器 | 设备 | 云端每个账号留几份、一份多大 |
+| `plan` / 叫法 | 徽标（`tier`） | 独立浏览器 | 云端每个账号留几份、一份多大 | 别的 |
 |---|---|---|---|---|
-| `free` Free | ○ 灰（`entry`） | 3，移出的名额 72 小时后才空出来；最多 2 个 Team | 3 | 2 份，5 MiB |
-| `pro` Pro | ● 蓝（`standard`） | 50 | 10 | 10 份，10 MiB |
-| `max` Max | ◆ 紫（`advanced`） | 200 | 30 | 20 份，20 MiB |
-| `ultra` Ultra | ✦ 渐变（`premium`） | 1000 | 100 | 50 份，40 MiB |
+| `free` Free | ○ 灰（`entry`） | 3 | 2 份，5 MiB | 不用注册、不到期；移出的名额 72 小时后才空出来；一台设备上最多 2 个免费的 Team |
+| `pro` Pro | ● 蓝（`standard`） | 20 | 10 份，10 MiB | 随时换账号 |
+| `max` Max | ◆ 紫（`advanced`） | 60 | 20 份，20 MiB | 随时换账号 |
+| `ultra` Ultra | ✦ 渐变（`premium`） | 200 | 20 份，20 MiB | 随时换账号 |
 
-- 一个 Team 手里的配额以网关签的 `PlanGrant` 为准：改这张表不影响已经签出去的。`business`（200 / 50，25 份 20 MiB，`advanced`）是 4.1.0-beta.3 及以前的叫法：照旧认，不再列（`listed`）。
-  维护者直签（`--owner`）是同一档的浏览器、设备十倍，云端两倍（`owner_quota`）。
+- 一个 Team 手里有多少照授权网关的账本（下面「授权网关」），记的是买的那一刻给的数：改这张表不影响已经买了的。`business`（`listed` 是假）是 4.1.0-beta.3 及以前的叫法：照旧认，不再列。
+  维护者直签（`--owner`）是同一档的浏览器十倍，云端两倍（`owner_quota`）。
+- 设备不限，但凭证和接口里还留着以前的字段：`PlanGrant.max_seats`（签名的原文里有它，去掉的话以前的 cca 验不过）、`config.browser_plans` 的 `seats`、`browser_plan.max_seats` 都写 `SEATS`（10000），没人看。`MemberSeat` 只证明这台设备是这个 Team 的，不计数。
 - 客户端只看 `plan` 的样子（`plan_ok`：小写字母开头、最长 16 个字），不认得的照它自己的名字写、不画徽标。4.1.0-beta.3 及以前只认 free、pro、business，**不认得的当没激活**：
   Team 换成 Max、Ultra 以前，先把它的设备都更新。网关签发时只认表里的；激活码文件里写了不认得的档位的码当作没有。
 - 徽标和账号自己的套餐（`plan_tier`）同一套画法。终端里只有 `plans::badge` 画（bash 拿现成的串：`BS_BADGE`、`TA_MARK`、`team-browser-profile list` 给的那一栏）：不是终端、设了 `NO_COLOR` 时只出记号和字，
   256 色的终端上 Ultra 的字从左到右换颜色（`SPECTRUM`）。界面里用现成的 `PlanBadge`，**只放在 Team 的卡片上和它的「浏览器服务」那一行**：放到账号旁边，和账号自己的套餐（Claude 的 Max）分不清；
   读屏念「浏览器服务：Max 套餐」（`Texts.browserPlanName`）。
-- 在哪看：`cca team plans`（对照表，标着这台设备的 Team 是哪一档；`--json` 和 `_gui state` 的 `config.browser_plans` 是同一份）、`cca team activate [Team]`（激活过的说是哪一档、几个名额、哪天到期）、
+- 在哪看：`cca team plans`（对照表，标着这台设备的 Team 是哪一档；`--json` 和 `_gui state` 的 `config.browser_plans` 是同一份）、`cca team activate [Team]`（激活过的说是哪一档、几个名额、用到哪天、之后接着用什么）、
   `cca team browser-profile Team`、`cca browser setup`、`cca browser kernel`；Mac App「共享与同步」里 Team 的卡片（「⋯」里有「浏览器服务各档对照」）；手机「共享与同步」页（账号的状态里 `team.plan`）。
-- 激活：`cca team activate [Team]`，没激活、到期了的问免费版还是有激活码（`browser.setup_plan`），`--code` 直接输激活码（升级、续期）。激活时默认启用哪些账号（`default_profiles_for_team`）：
-  启用过的照旧 → 安装引导点名的（`--want`）→ 第一次激活，或者原来满着、这次换到更大的一档时，把剩下的空位补满（这台 Mac 上已经在用浏览器的先，然后照工具、邮箱的先后）；自己移出过账号的不再自动加。
-- 网关的规矩：激活码一个 Team 用一次，同一个 Team 再输一次是照现在的套餐重发凭证（凭证丢了、换了管理员的电脑时用），不延期、不把后来升的档位换回去；付费到期以后再激活回到免费版；
-  验证码输错 5 次作废（`CHALLENGE_TRIES`）。激活码在 `--codes-file`（`{码: {"plan", "ttl"?, "max_profiles"?, "max_seats"?, "vault_versions"?, "vault_max_bytes"?}}`，没写的用那一档的默认值）。
-  网关自己不发邮件：验证码只写进 `--otp-log`（600），里面也没有收件的地址（不落明文邮箱），光靠这份日志发不出去；收件的地址只在 `/v1/auth/start` 的请求里。加了档位、改了默认值，网关要重新部署才签得出来。
+- 激活：`cca team activate [Team]`，没激活过的当场开成免费版，什么都不问；到期了的先和网关对一遍，还是到期就问激活码；`--code` 直接输激活码（升级、续期）。只有管理员的设备能激活；这台一个 Team 都没有时先建一个只在本机的「个人组」。
+  激活时默认启用哪些账号（`default_profiles_for_team`）：启用过的照旧 → 安装引导点名的（`--want`）→ 第一次激活，或者原来满着、这次换到更大的一档时，把剩下的空位补满（这台 Mac 上已经在用浏览器的先，然后照工具、邮箱的先后）；自己移出过账号的不再自动加。
+- **天数**（`ledger::standing`，客户端照网关回的 `kind`、`later` 说一句：`redeemed_line`）：同一档的激活码接着往后加；更大的马上换上，原来剩的天数留着，大的用完接着用；更小的排在后面。同一个码在同一个 Team 再输一次什么都不变（凭证丢了、换了管理员的电脑时用）。
+- **到期以后**：启用过的账号照常打得开（先启用的前 3 个归免费版，别的到续上为止打得开、存不上云端，取回不受影响），再启用新的、存云端按免费版算；续上马上恢复，不用重新启用。安装引导和 `cca team activate` 会直接问激活码。
+- **自己核对**（`refresh_plan`，`cca _team-sync` 在后台顺带做）：付费的每 7 天（到期了的每天，刚到期的马上）问一次网关现在是哪一档，上次问过的时间记在 `teams/<编号>/plan.checked`。别的电脑上续过的、后面还排着别的档位的自动换上；
+  **没到期就变成免费版的是退了款**，换成免费版；自然到期的不换，留着到期的凭证好说清楚是哪一档到期了。问不到（没网、网关在维护）什么都不变。
 
 ## 配置的同步（`browser/config.rs`、`team/browserconf.rs`）
 一份配置就是一台「电脑」的样子：机型、芯片、核数、屏幕、macOS 版本、噪声的种子……网站看到的设备由它定。每台设备各抽各的话，同一个账号在两台 Mac 上打开像是两台电脑；
@@ -86,18 +89,20 @@
 - 管理员改：`cca team browser-config Team [list | set 账号 | new 账号 [机型]]`：`set` 换成这台 Mac 正在用的，`new` 重新生成一份（不写机型时问 `team.browser_model`）；和原来一样的不涨版本。App 在 Team 卡片的「浏览器服务」里。
 
 ## 安装引导（`browser/setup.rs`）
-三步，还差哪一步、下一步做什么、那句话都由 `setup::of` 算：终端里的 `cca browser setup`、打开浏览器以前的检查、App 的账号页、手机上看到的是同一份（账号的 `browser.setup`），界面不重算。
+两步，还差哪一步、下一步做什么、那句话都由 `setup::of` 算：终端里的 `cca browser setup`、打开浏览器以前的检查、App 的账号页、手机上看到的是同一份（账号的 `browser.setup`），界面不重算。
 
-1. `service` 激活浏览器服务：内核从激活了的 Team 的通道下载，免费版就行；内核已经装好的不用管它。一个 Team 都没有时建一个只在这台 Mac 上的「个人组」（`PERSONAL` ↔ bash 的 `team_personal`），不用服务器。
-2. `kernel` 下载、装上 CCA-Chromium：约 150 MB，一台 Mac 装一次，几个账号共用。
-3. `slot` 给这个账号启用：占它的 Team 一个名额。
+1. `kernel` 下载、装上 CCA-Chromium：约 150 MB，一台 Mac 装一次，几个账号共用。从激活了的 Team 的通道下载，免费版就行；这台 Mac 上还没有激活过的 Team 时（`ENROLL`）先开一个免费版——用这台能管的 Team，
+   没有就建一个只在本机的「个人组」（bash 的 `team_personal`）——不用邮箱、不用注册，什么都不问，顺带给这个账号启用。只是别人的 Team 的成员也能这样下载，不用等管理员激活。
+2. `slot` 给这个账号启用：占它的 Team 一个名额。账号不在任何 Team 里、它的 Team 没激活过的不用这一步。
 
-- 下一步是什么（`Action`）：`activate` / `renew`（到期了、凭证不全）、`install`、`enable`（有空位）、`upgrade`（满了）、`roster`（和网关再对一遍名单）、`sync`（同步一次 Team）、`ask`（这台是成员：要请管理员做）。
+- 以前还有第一步「激活浏览器服务」（选免费版还是激活码、填邮箱、收验证码）：维护者 2026-12-19 说太复杂，邮箱那一步也挡不住想多开的人，去掉了。4.1.0-beta.4 的 `service` 这一步、`activate` / `renew` 只剩 App 还认得。
+- 下一步是什么（`Action`）：`install`、`enable`（有空位）、`upgrade`（满了、到期了）、`roster`（和网关再对一遍名单）、`sync`（同步一次 Team）、`ask`（这台是成员：要请管理员做）。
 - 入口：自己运行 `cca [codex|agy] browser setup [账号]`（不逐步问）；打开网页版、登录、邮件里的链接要用浏览器时 `ensure_browser` 顺带走到（`auto`：下载、占名额以前各问一句 `browser.kernel_install`、`browser.setup_slot`）。
   问不了的（App 直接运行的命令）说清楚差哪一步，发 `terminal` 事件 `browser_setup`，App 开提问会话接着做；App 里账号页的按钮、没准备好时的「网页版」也是它（`web` 弄好以后接着打开，不顺带登录：登录在终端里做）。
 - bash 的 `browser_setup` 每做完一步重算一遍接着走，做过了还停在原来那一步就说清楚停下，不转圈。先不装、取消的说以后怎么接着做。
 - 名额满了：付费的当场换下一个不用的（`browser.setup_full` 的 `swap`），或者输激活码升级；免费版当场换不了（网关把移出的名额留 72 小时），先移出一个、过后再来。移出、换下的账号在终端里照常能用，资料留着。
-- 手机上只说差哪一步、去电脑上做：激活、安装、启用不放到远程管理里（要验证码、激活码、占名额，都是在电脑前做一次的事）。
+  套餐到期了的先和网关对一遍，还是到期就直接问激活码。
+- 手机上只说差哪一步、去电脑上做：安装、启用、输激活码不放到远程管理里（装的是这台电脑上的程序，激活码不经手机，都是在电脑前做一次的事）。
 
 ## 账号页的「浏览器」一节
 维护者 2026-12-19：以前那一节（编号、建的时候、每份备份一行、一大段说明、五六个按钮）太复杂，要简化。现在三个 App 一样：平时只有两行——网站看到的是什么样的电脑（下面一句说和 Team 定的一样不一样）、上次备份；
@@ -108,38 +113,41 @@
 - 命令行：`cca [codex|agy] browser [账号]`（看，含硬件指纹档位）、`setup [账号]`、`config [team|own] [账号]`、`backup [账号]`、`restore [账号] [编号]`、`export <账号> <文件> [--force]`、`import [账号] <文件>`；
   以及内核管理 `cca [codex|agy] browser kernel [status|install|update|rollback]`（`py browser-kernel`）。同时接入 `cca clients`（`id = "cca-chromium"`）：未安装时报 `missing` 不打扰，安装后支持在 Mac App「客户端更新」页统一经 Cloudflare R2 预签名直链检查、暂存与零停机自动热升级。
 - Mac App：账号页「浏览器」一节（上面）、Team 卡片的「浏览器服务」；`CcaWatcher` 监听 `kernels/cca-chromium/current.json` 刷新状态；「客户端更新」页支持 `CCA-Chromium` 热升级。
-- 手机（iPhone、Android）：账号页同样的一节，经远程管理请电脑备份、恢复、换配置（`browser_backup`、`browser_restore`、`browser_config`）；激活、安装、启用，导出、导入，云端在电脑上做。
+- 手机（iPhone、Android）：账号页同样的一节，经远程管理请电脑备份、恢复、换配置（`browser_backup`、`browser_restore`、`browser_config`）；安装、启用、输激活码，导出、导入，云端在电脑上做。
 - 三种工具一样：Claude、Codex、agy 的账号目录各有自己的 `chrome`、`browser-backups`、`browser.json`；`cca restore` 备份跳过 `*/browser-backups` 和 `kernels`，卸载时一并清除钥匙串的 `cca-browser-safe-storage` 主密钥。
 
 ## 测试
 - `tests/browser_data.rs`（unit 一节）：默认装假的 `CCA Chromium.app`（`kit::chromefake::install_cca_chromium`），从黑盒另一头独立实现钥匙串主密钥与 SQLite `v11`（`pepper` + AES-128-CBC + `SHA256(host_key)`）读写交叉核验：备份和恢复、打开时拒绝、中途打断恢复、跨 Mac 纯离线导出导入（验证零 CDP 进程启动、CHIPS 分区 Cookie、IndexedDB + Session Storage + 书签 + Local Storage + 固定 `fingerprint` 迁移）、不合规 Cookie 计数、旧 `Google Chrome` 资料首次启动自动留 `migrate` 备份并迁入 SQLite `v11`、内核跨大版本升级清理编译缓存与 `follow_kernel` 对齐、Intel `x86_64` 回退无界面 Chrome 管道与写盘失败保护、`_gui state` 只读、Codex 与 agy 独立资料。
 - `tests/isolation_runtime.rs`：核验 `CCA-Chromium` 运行记录必须带指向该账号资料目录 `cca-identity.json` 的 `--cca-identity-file`。
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
-- `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数，激活码用一次、同一个 Team 再输不延期，验证码输错 5 次作废，
-  安装引导的三步，配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回），名额满了当场换人。不联线上的网关（`CCA_COMMERCIAL_ENDPOINT`、`CCA_COMMERCIAL_PINS` 指到本机的）。`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。
-- 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版、激活码、名额满了），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
+- `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
+  免费版什么都不填、按网络限量；以前的账本接着用；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
+  `ledger.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。
+- 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版一句都不问、名额满了输激活码、退款以后后台同步换回免费版），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
 
-## Team 商业化配额鉴权、Cloudflare R2 统一存储分发与维护者防破解直签
+## 授权网关（`cca-core commercial-server`：`server/commercial.rs`、`server/commercial/ledger.rs`）
+线上一台，大家共用，不是各个 Team 自己的同步服务器。它管四样：一个 Team 现在是哪一档、启用了哪些账号（匿名的编号）、给安装包的下载地址、转存云端备份的密文。不知道谁是谁：没有邮箱、没有账号名、没有密钥。
 
-- **全功能免费版 + 规模配额（PLG）**：各档功能 100% 相同，差在规模（「套餐」）；免费版由官方商业网关（`cca-core commercial-server`）按认证身份哈希 `owner_id`（`email:<SHA256>`）限签 **至多 2 个免费 Team**（加入他人已付费的商业 Team 不计入），按匿名槽位名册 `Roster` 限签每个免费 Team **至多 3 个独立浏览器 Profile**（按物理隔离的 `(tool, email)` 实例计数，纯终端 CLI 账号不占槽位；免费版槽位解绑默认带 72 小时冷却期防脚本高频轮换）。单机用户无需部署 `team-server`：本地未挂载 Team（`url == ""`）可直接激活使用。
-- **两级凭证与最小权限密钥下发（`cli/src/cmd/team/commercial.rs`）**：
-  - `Grant`（`cca-commercial-grant-v1`）与 `Roster`（`cca-commercial-roster-v1`：只含匿名 `pid = HMAC-SHA256(team_salt, "cca-browser-pid-v1\0" || tool || "\0" || email)[..16]`）由官方网关 `COMMERCIAL_KEY` 签发；`Seat`（`cca-team-seat-v1`）由 Team 根密钥或共管密钥为成员设备 `id_ed25519` 签发。
-  - 每账号 256-bit 备份密钥 `K_acct = HMAC-SHA256(admin.master, "cca-team-browser-key-v1\0" || epoch || "\0" || tool || "\0" || email)` 仅在 `build_doc` 时下发给获授该账号且位于 `browser_profiles` 中的设备（`doc.json` 的 `browser_keys`）；未获授该账号的同事和商业网关均拿不到 `K_acct`。
-- **统一 Cloudflare R2 对象存储（纯 Rust `rustls` + AWS4-HMAC-SHA256，零外部 SDK）**：
-  - **内核分发（`kernel.rs`、`clients/kernel.rs`、`server/commercial.rs`）**：`commercial-server` 直接从 R2 读取 `kernels/release.json`（带 60s 内存缓存，发新内核只需往 R2 上传 DMG 与 `kernels/release.json`，无需重启网关），`POST /v1/kernel/resolve` 验过 `Grant + Seat + 设备实时签名` 后签发 5 分钟有效 R2 SigV4 预签名直链，客户端直连 R2 下载并强制校验 SHA-256 与 `codesign`。
-  - **零知识云端 Vault（`pack.rs`、`browser.rs`、`server/commercial.rs`）**：`cca browser push` / `pull` / `cloud` 经 `/v1/vault/<tid>/<pid>/{put,get,versions}` 上传的 `CCAB` 端到端密文与 `index.json` 由 `commercial-server` 直接经 SigV4 `PUT` / `GET` / `DELETE` 存入 Cloudflare R2 桶 `vault/<tid>/<pid>/*`，按套餐 `vault_versions` 自动清理旧快照。
-- **维护者自用防破解直签通道（`cca team activate [Team] --owner [--plan pro|max|ultra] [--owner-key ~/.ssh/cca_release_ed25519]`，不写 `--plan` 是 `pro`）**：
-  - **双密钥非对称隔离**：网关签名私钥 `--signing-key` 仅存于 `commercial-server`；维护者个人私钥仅存于维护者本机（默认 `~/.ssh/cca_release_ed25519`、`0600`），网关与开源代码只含维护者 Ed25519 **公钥**（`DEFAULT_OWNER_PUBKEY`，服务端可由 `--owner-pubkey <pubkey|file|none>` 覆盖或关闭）。
-  - **60 秒一次性挑战即毁协议**：`POST /v1/billing/owner-challenge`（Team 根/管理员签名）签发绑定 `(tid, root)` 的 256-bit 随机 `challenge`；维护者本机用私钥在独立命名空间 `cca-commercial-owner-v1` 下对 `"owner-grant\0<cid>\0<challenge>\0<tid>\0<root>\0<plan>"` 离线签名，再经 `POST /v1/billing/owner-grant` 提交；网关**首次查找即原子移除 `cid`**（不可重放、不可二次猜测），验过双层签名后由网关 `--signing-key` 签发那一档的 `Grant` + `Roster`。
-  - **防破解闭环**：读遍开源代码拿不到任何私钥或后门绕过；重编译开源客户端篡改 `DEFAULT_COMMERCIAL_PUBKEY` 既通不过 `commercial-server` 验签（拿不到 R2 内核预签名链接与 R2 云同步），也通不过闭源 `CCA-Chromium.app` C++ 内核写死的 `ED25519_verify`。
-- **私有 `cca-chromium` C++ 内核纯离线 0ms 验签契约**：冷启动写出的 `<chrome>/cca-identity.json` 含 `license: {v: 1, tid, pid, grant, roster}`；内核读取该文件时直接用 Chromium 内置 BoringSSL `<openssl/curve25519.h>` 离线验签（0 网络请求、断网可用）：
-  ```cpp
-  // BoringSSL 零外部依赖离线验签参考（嵌入 cca-chromium identity loader）：
-  // 1) Grant 签名原文: "cca-commercial-grant-v1\01\0" + tid + "\0" + root + "\0" + plan + "\0"
-  //    + max_profiles + "\0" + max_seats + "\0" + vault_versions + "\0" + vault_max_bytes + "\0" + iat + "\0" + exp
-  // 2) Roster 签名原文: "cca-commercial-roster-v1\01\0" + tid + "\0" + rev + "\0" + Join(pids, ",") + "\0" + iat
-  bool VerifyTeamLicenseOffline(const base::Value::Dict& lic, const uint8_t commercial_pub32[32]) {
-    // ED25519_verify(msg.data(), msg.size(), sig64.data(), commercial_pub32) == 1
-    // 并核对 grant.tid == roster.tid == lic.tid、roster.pids.size() <= effective_max_profiles、且 lic.pid 在 roster.pids 内。
-  }
-  ```
+- **账本**（`--data-dir` 的 `commercial-state.json`，600）：每个 Team 买过什么（激活码、哪一档、那时候给多少、什么时候、多少秒）和名册。「现在按哪一档算」不存，每次照时间推出来（`standing`：从第一次买的那一刻往后走，每一刻用手里最大的那一档，别的放着不动），
+  续费、升档、到期、退款都不用改账本。**各个接口每次都回查**，递上来的凭证只用来认是哪个 Team、是不是这里签的（过期的也认），改了凭证、留着退款以前的凭证都没用。
+  账本里一次都没买过、手里却有没到期的付费凭证的（换了服务器、账本丢了、离线签的 `--bundle`）：照凭证算，下一次兑换、直签时补记进账本（`adopt`），剩的天数不丢。
+  以前的账本（`"v": 1`，4.1.0-beta.4 及以前）第一次读的时候换成现在的格式，原样留一份 `commercial-state.json.v1`；读不懂的不当成空的，网关不起来（当成空的话下一次存就把它盖掉了）。
+- **免费版**（`POST /v1/team/activate`）：用 Team 的密钥签名登记，没有邮箱、没有注册。一个人开几个免费的 Team 管不住，也不硬管（以前的邮箱验证码换个地址就过了，却拦着每个正常用的人）：一个网络（IPv4 一个地址、IPv6 一个 /64）一天最多开 `--free-per-ip` 个新的
+  （默认 50，0 是不限；登记过的、带着这里签过的凭证的不算），客户端另外不让一台设备上有超过 2 个免费的 Team。同一条请求也是「现在是哪一档」的查询，客户端的 `refresh_plan` 用它。
+- **激活码**（`POST /v1/billing/redeem`，名单在 `--codes-file`，每次现读，加码、退款不用重启）：`{码: {"plan": "pro", "ttl"?: 秒, "max_profiles"?, "vault_versions"?, "vault_max_bytes"?, "revoked"?: true}}`。没写 `ttl` 是 365 天，没写的数照那一档的。一个码只给一个 Team 用。现在由维护者手工发，还没接收款的平台。
+  **退款**：给那个码加上 `"revoked": true`，**别把它删掉**（账本里记着它换来的天数，删了名单里的那一行照旧算数）；在用它的设备最多 7 天换回免费版，网关这边当场就按免费版算。
+- **维护者直签**（`cca team activate [Team] --owner [--plan pro|max|ultra] [--owner-key 私钥]`，不写 `--plan` 是 pro）：`/v1/billing/owner-challenge` 给一个 60 秒有效、查一次就销毁的随机数，维护者在自己的电脑上签名（命名空间 `cca-commercial-owner-v1`，原文 `owner_grant_payload_without_ns`），
+  `/v1/billing/owner-grant` 两层签名都对才签发，10 年。公钥由 `--owner-pubkey`（一行公钥或者文件）给，**没给就没有这个入口**：源码里不带默认的。客户端默认用 `~/.ssh/cca_owner_ed25519`，和发布签名的那一把（`~/.ssh/cca_release_ed25519`）分开：哪一把漏了都只换一把。
+- **名册**（`POST /v1/team/roster`）：启用了哪些账号，每个是 `pid = HMAC-SHA256(Team 的随机数, 工具 + 邮箱)` 的前 16 字节，网关认不出是哪个账号。个数照现在这一档（到期了照免费版的 3 个），只往外移的不看个数；免费版移出的名额过 `--swap-cooldown` 秒（默认 72 小时）才空出来。
+- **安装包**（`POST /v1/kernel/resolve`）：Team 的设备（`MemberSeat` + 设备自己的签名）来要时，读桶里的 `latest/release-manifest.json`（兼容 `kernels/release.json`，内存里放 60 秒：发新内核只要往桶里传文件），给一个 5 分钟有效的直链；客户端下载后核对 SHA-256 和 `codesign`。到期了的也给（装的是同一个，开不开得了看名额）。
+- **云端备份**（`/v1/vault/<tid>/<pid>/{put,get,versions}`）：端到端加密的 `CCAB`，密钥 `K_acct` 从 Team 的主密钥派生，只随 `doc.json` 发给拿到这个账号的设备（`browser_keys`），网关解不开。存的时候看名额、大小和份数（换小了也不删到比原来少，下一次存再慢慢减），**取回不看到没到期**：东西是用户自己的。
+- **对象存储**：Cloudflare R2，纯 Rust 的 `rustls` + SigV4，不用 SDK。安装包在 `--r2-bucket`，云端备份在 `--vault-bucket`：**两个桶要分开**，后一个不开公开访问（没写、写成同一个时启动会说一句）；安装包的桶开着公开地址的话，直链的期限和名额就都没有意义。
+- **两级凭证**：`PlanGrant`（`cca-commercial-grant-v1`）、`ProfileRoster`（`cca-commercial-roster-v1`）由网关的 `--signing-key` 签，`MemberSeat`（`cca-team-seat-v1`）由 Team 的根密钥或者管理员的签；签名的原文在各自的 `signing_bytes` / `payload_without_ns`，都能离线验。
+  冷启动写给内核的 `cca-identity.json` 里有 `license: {v, tid, pid, grant, roster}`（`identity_license_dict`）：内核那一半照这两段原文用 BoringSSL 的 `ED25519_verify` 验就行，不用联网；验不验、什么时候开始验由内核的仓库定。验到期时要记得：免费版不到期（只看 `plan`），付费的到期以后启用过的照常打得开。
+- **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
+
+部署（每次都要维护者同意，docs/dev/team.md 那台服务器是另一回事）：
+1. **先网关，再发客户端**。新的 cca 遇到没更新的网关开不了免费版（`/v1/team/activate` 是 404，会说「授权网关还没有更新」），激活码照常能用；以前的 cca 遇到新的网关开不了免费版（410，让它更新），别的照旧。
+2. 换程序以前备份 `--data-dir`（账本）和 `--codes-file`。退回旧的程序时把 `commercial-state.json.v1` 换回来（换成新格式以后买的会丢）。
+3. 启动命令：去掉 `--otp-log`（还认，没用了）；加 `--owner-pubkey`（没有就是关掉直签）、`--vault-bucket`（先把原来那个桶里 `vault/` 下面的都拷过去再换，不然以前的备份看不到）。
+4. 起来以后看 `/v1/health`，再拿一个测试用的 Team 走一遍：开免费版、输一个测试的码、查、退款。

@@ -572,7 +572,7 @@ public struct AccountBrowser: Sendable, Equatable {
     public let id: String?
     /// 按账号固定的硬件档位摘要（如 `"Apple M4"`）
     public let chip: String?
-    /// 还差哪一步才打得开这个账号的浏览器（`need`，cca 4.1.0 起）：service（激活浏览器服务）、kernel（安装）、slot（给这个账号启用）；
+    /// 还差哪一步才打得开这个账号的浏览器（`need`，cca 4.1.0 起）：kernel（安装）、slot（给这个账号启用）；service（激活浏览器服务）只有 4.1.0 的几个测试版有；
     /// 都好了、旧版的宿主是 nil。在电脑上做（cca browser setup）
     public let need: String?
     /// 网站看到的是什么样的电脑（`hw`：机型 · 芯片，cca 4.1.0 起）；还没打开过、Team 定了的是 Team 定的那一份

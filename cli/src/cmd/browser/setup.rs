@@ -1,9 +1,9 @@
 //! 安装引导（docs/dev/browser.md「安装引导」）：一个账号的专属浏览器还差哪一步、下一步做什么。
 //!
-//! 三步：
-//! 1. 浏览器服务：内核从一个激活了的 Team 的通道下载（免费版就行）。内核已经装好了就不用管它；
-//! 2. 内核：CCA-Chromium 装好没有（一台 Mac 装一次，几个账号共用；Intel Mac 没装时用本机的 Google Chrome）；
-//! 3. 启用：账号的 Team 激活以后，只有启用了的账号才开得了独立浏览器。
+//! 两步：
+//! 1. 下载：CCA-Chromium 装好没有（一台 Mac 装一次，几个账号共用；Intel Mac 没装时用本机的 Google Chrome）。它经一个激活过的 Team 下载，
+//!    一个都没有时下载之前先给一个 Team 开免费版：不用注册，也不问什么（`BS_ENROLL`）；
+//! 2. 启用：账号的 Team 激活以后，只有启用了的账号才开得了独立浏览器。
 //!
 //! 终端里的 `cca browser setup`、打开浏览器之前的检查、App 的账号页、手机上看到的都照这里算出来的一份，界面不重算。
 
@@ -12,23 +12,19 @@ use super::kernel::{detect_active_browser, ActiveBrowser};
 use crate::cmd::team::commercial::{
     all_team_browser_views, find_in, gives_kernel, resolve_in, Block, TeamBrowserView, FREE_MAX_TEAMS, FREE_SWAP_COOLDOWN_SECS,
 };
-use crate::cmd::team::plans::{badge, free_text, label_of, next_of, paid_labels, plan_of, Paint, FREE};
+use crate::cmd::team::plans::{badge, label_of, next_of, paid_labels, plan_of, Paint, FREE};
 use crate::core::model::{is_api, parse_key};
 use crate::core::team::{teams, Role, Team};
 use crate::core::tool::{t, Tool};
 use crate::py::obj::{Dict, V};
 use crate::py::text::sh_quote;
-use crate::py::time::{strftime_local, time};
+use crate::py::time::time;
 use crate::py::R;
 use crate::{dict, list, out};
-
-/// 没有 Team 时自动建的那一个的名字（只在这台 Mac 上，不用服务器）
-pub const PERSONAL: &str = "个人组";
 
 /// 现在在哪一步
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    Service,
     Kernel,
     Slot,
     Ready,
@@ -37,7 +33,6 @@ pub enum Step {
 impl Step {
     pub fn id(self) -> &'static str {
         match self {
-            Step::Service => "service",
             Step::Kernel => "kernel",
             Step::Slot => "slot",
             Step::Ready => "ready",
@@ -48,15 +43,11 @@ impl Step {
 /// 下一步做什么（界面照它给按钮，终端照它往下走）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// 激活浏览器服务（邮箱验证开免费版，或者输激活码）
-    Activate,
-    /// 激活过、到期了（或者凭证不全）：再激活一次
-    Renew,
-    /// 下载、安装内核
+    /// 下载、安装内核（`enroll` 时先开免费版）
     Install,
     /// 给这个账号启用独立浏览器（有空位）
     Enable,
-    /// 满了：换下一个不用的账号，或者升级套餐
+    /// 满了、到期了：换下一个不用的账号，或者升级、续上套餐
     Upgrade,
     /// 启用过、还没签进名册：和网关再对一遍
     Roster,
@@ -71,8 +62,6 @@ pub enum Action {
 impl Action {
     pub fn id(self) -> Option<&'static str> {
         Some(match self {
-            Action::Activate => "activate",
-            Action::Renew => "renew",
             Action::Install => "install",
             Action::Enable => "enable",
             Action::Upgrade => "upgrade",
@@ -109,11 +98,18 @@ pub struct Plan {
     pub id: String,
     pub used: i64,
     pub max: i64,
+    /// 付费的到期了：启用过的照常能用，再启用的按免费版的个数算
+    pub expired: bool,
 }
 
 fn plan_in(v: &TeamBrowserView) -> Option<Plan> {
     let g = v.grant.as_ref()?;
-    Some(Plan { id: g.plan.clone(), used: v.enabled_profiles().len() as i64, max: g.effective_max_profiles() as i64 })
+    Some(Plan {
+        id: g.plan.clone(),
+        used: v.enabled_profiles().len() as i64,
+        max: g.effective_max_profiles() as i64,
+        expired: g.is_expired_at(time() as i64),
+    })
 }
 
 pub struct Setup {
@@ -126,8 +122,9 @@ pub struct Setup {
     pub plan: Option<Plan>,
     /// 一句话：现在怎样、接下来做什么
     pub why: String,
-    /// 三步各自好了没有
-    pub service: bool,
+    /// 下载之前要先给 `team`（空的是新建「个人组」）开免费版：这台 Mac 上还没有激活过的 Team
+    pub enroll: bool,
+    /// 两步各自好了没有
     pub kernel: bool,
     pub slot: bool,
 }
@@ -137,7 +134,6 @@ const KERNEL_SIZE: &str = "约 150 MB";
 
 pub fn of(env: &Env, tool: Option<&Tool>, email: &str) -> Setup {
     let own = tool.and_then(|t| find_in(&env.views, t, email));
-    let from = env.views.iter().find(|v| gives_kernel(v));
     let blocked = tool.and_then(|t| resolve_in(&env.views, t, email).err());
     let kernel = env.browser.is_some();
     let mut s = Setup {
@@ -147,7 +143,7 @@ pub fn of(env: &Env, tool: Option<&Tool>, email: &str) -> Setup {
         admin: false,
         plan: None,
         why: String::new(),
-        service: kernel || from.is_some(),
+        enroll: false,
         kernel,
         slot: blocked.is_none(),
     };
@@ -156,35 +152,22 @@ pub fn of(env: &Env, tool: Option<&Tool>, email: &str) -> Setup {
         s.admin = admin_of(&v.team);
         s.plan = plan_in(v);
     };
-    if !s.service {
-        s.step = Step::Service;
-        // 激活哪个 Team：账号自己的（这台管得了的话）→ 激活过的 → 管得了的第一个
-        let mine = |v: &&TeamBrowserView| admin_of(&v.team);
-        let pick = own
-            .filter(|v| admin_of(&v.team))
-            .or_else(|| env.views.iter().filter(mine).find(|v| v.is_activated()))
-            .or_else(|| env.views.iter().find(mine));
-        if let Some(v) = pick {
-            about(&mut s, v);
-            (s.action, s.why) = activate_why(v);
-        } else if let Some(t) = env.teams.iter().find(|t| admin_of(t)) {
-            // 管着、还没同步过配置的
-            s.team = Some((t.id.clone(), t.name.clone()));
-            s.admin = true;
-            s.action = Action::Activate;
-            s.why = format!("「{}」还没有激活浏览器服务：免费版用邮箱验证一下就能用", t.name);
-        } else {
-            s.action = Action::Activate;
-            s.why = alone_why(env, own);
-        }
-        return s;
-    }
     if !kernel {
         s.step = Step::Kernel;
         s.action = Action::Install;
-        if let Some(v) = from {
+        // 经账号自己的 Team 下载，不行的话经别的激活过的
+        if let Some(v) = own.into_iter().chain(&env.views).find(|v| gives_kernel(v)) {
             about(&mut s, v);
             s.why = format!("从「{}」的通道下载，{KERNEL_SIZE}，只装一次，几个账号共用", v.team.name);
+            return s;
+        }
+        s.enroll = true;
+        s.why = format!("{KERNEL_SIZE}，只装一次，几个账号共用。免费版就能用，不用注册");
+        // 给哪个 Team 开：账号自己的（这台管得了的话）→ 管得了的第一个；一个都管不了的新建「个人组」
+        let mine = own.map(|v| &v.team).into_iter().chain(&env.teams).find(|t| admin_of(t));
+        if let Some(t) = mine {
+            s.team = Some((t.id.clone(), t.name.clone()));
+            s.admin = true;
         }
         return s;
     }
@@ -200,50 +183,26 @@ pub fn of(env: &Env, tool: Option<&Tool>, email: &str) -> Setup {
     s
 }
 
-/// 管得了的 Team 还不能拿来下载内核：没激活过，到期了，还是凭证不全
-fn activate_why(v: &TeamBrowserView) -> (Action, String) {
-    let name = &v.team.name;
-    let Some(g) = &v.grant else {
-        return (Action::Activate, format!("「{name}」还没有激活浏览器服务：免费版用邮箱验证一下就能用"));
-    };
-    let label = label_of(&g.plan);
-    if (g.exp as f64) < time() {
-        let day = strftime_local("%Y-%m-%d", g.exp as f64);
-        return (
-            Action::Renew,
-            if g.is_paid() {
-                format!("「{name}」的 {label} 套餐 {day} 到期了：输新的激活码续上，或者用邮箱换成免费版")
-            } else {
-                format!("「{name}」的免费版 {day} 到期了：再验证一次邮箱就续上")
-            },
-        );
-    }
-    (Action::Renew, format!("「{name}」的激活里没有能下载内核的通道（离线激活的是这样）：再激活一次"))
-}
-
-/// 这台设备一个 Team 都管不了：自己开一个「个人组」，是成员的话也可以请管理员激活
-fn alone_why(env: &Env, own: Option<&TeamBrowserView>) -> String {
-    let theirs = own.or_else(|| env.views.first());
-    let name = theirs.map(|v| v.team.name.as_str()).or_else(|| env.teams.first().map(|t| t.name.as_str()));
-    let Some(name) = name else {
-        return format!("免费版用邮箱验证一下就能用：cca 会建一个只在这台 Mac 上的「{PERSONAL}」，不用服务器");
-    };
-    let state = match theirs.and_then(|v| v.grant.as_ref().map(|g| (v, g))) {
-        None => format!("「{name}」还没有激活浏览器服务"),
-        Some((_, g)) if (g.exp as f64) < time() => format!("「{name}」的浏览器服务到期了"),
-        Some((v, _)) if v.seat.is_none() => format!("「{name}」激活了，这台 Mac 的席位还没发下来（它的管理员打开一次 cca 就有）"),
-        Some(_) => format!("「{name}」的激活里没有能下载内核的通道"),
-    };
-    format!("{state}。可以请它的管理员弄好；不想等的话，自己用邮箱开一个免费的「{PERSONAL}」，只在这台 Mac 上")
-}
-
 /// 账号的 Team 激活了、这个账号还用不了独立浏览器
 fn slot_why(block: Block, why: String, v: &TeamBrowserView, admin: bool, plan: Option<&Plan>) -> (Action, String) {
     let name = &v.team.name;
     let label = plan.map_or(FREE.label.to_string(), |p| label_of(&p.id));
     let (used, max) = plan.map_or((v.enabled_profiles().len() as i64, FREE.profiles), |p| (p.used, p.max));
+    let late = plan.is_some_and(|p| p.expired);
     let ask = |what: &str| (Action::Ask, format!("{what}：请「{name}」的管理员弄好，这边会自动拿到"));
     match (block, admin) {
+        (Block::Slot, true) if late && used < FREE.profiles => (
+            Action::Enable,
+            format!(
+                "「{name}」的 {label} 套餐到期了，现在按免费版算，还有 {} 个名额（已用 {used}/{}）",
+                FREE.profiles - used,
+                FREE.profiles
+            ),
+        ),
+        (Block::Slot | Block::Full, true) if late => (
+            Action::Upgrade,
+            format!("「{name}」的 {label} 套餐到期了：启用过的照常能用，再启用要续上（免费版只有 {} 个）", FREE.profiles),
+        ),
         (Block::Slot, true) => {
             (Action::Enable, format!("「{name}」的 {label} 套餐还有 {} 个名额（已用 {used}/{max}）", (max - used).max(0)))
         }
@@ -263,11 +222,10 @@ fn slot_why(block: Block, why: String, v: &TeamBrowserView, admin: bool, plan: O
             (Action::Upgrade, format!("免费版最多在 {FREE_MAX_TEAMS} 个 Team 里用，「{name}」是多出来的那个：给它换成付费的套餐"))
         }
         (Block::Roster, true) => (Action::Roster, "启用过了，名单还没有和网关对上：再对一遍就好".into()),
-        (Block::NoRoster, true) => (Action::Renew, format!("「{name}」的激活不完整：再激活一次")),
         (Block::NoKey, _) => (Action::Sync, "这台 Mac 还没有拿到它的配置：同步一次 Team 就好".into()),
         (Block::Slot, false) => ask("还没有给这个账号启用独立浏览器"),
         (Block::Full, false) => ask(&format!("「{name}」的名额满了，没有轮到这个账号")),
-        (Block::FreeTeams | Block::Roster | Block::NoRoster, false) => ask(&why_head(&why)),
+        (Block::FreeTeams | Block::Roster, false) => ask(&why_head(&why)),
     }
 }
 
@@ -293,7 +251,7 @@ impl Setup {
             "team_name" => self.team.as_ref().map_or(V::None, |(_, n)| V::from(n.as_str())),
             "admin" => self.admin,
             "why" => text(&self.why),
-            "steps" => list![step("service", self.service), step("kernel", self.kernel), step("slot", self.slot)],
+            "steps" => list![step("kernel", self.kernel), step("slot", self.slot)],
         })
     }
 
@@ -308,32 +266,11 @@ impl Setup {
         [Some(kernel), team].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")
     }
 
-    /// 终端里的三行：好了的打勾，正在做的标出来
+    /// 终端里的两行：好了的打勾，正在做的标出来
     pub fn lines(&self, env: &Env, paint: Paint) -> Vec<String> {
-        let plan = self.plan.as_ref().map(|p| format!("{}，独立浏览器 {}/{}", badge(&p.id, paint), p.used, p.max));
-        let from = self.team.as_ref().map_or(String::new(), |(_, n)| format!("「{n}」"));
         let kernel = env.browser.as_ref().map(|b| format!("{} {}", b.kind.label(), b.version));
         let rows = [
-            (
-                Step::Service,
-                self.service,
-                "浏览器服务",
-                match (&plan, self.step) {
-                    (Some(p), s) if s != Step::Service => format!("{from}{p}"),
-                    (_, Step::Service) => self.why.clone(),
-                    _ => "内核装好了，用不着".into(),
-                },
-            ),
-            (
-                Step::Kernel,
-                self.kernel,
-                "安装内核",
-                match (&kernel, self.step) {
-                    (Some(k), _) => k.clone(),
-                    (None, Step::Kernel) => self.why.clone(),
-                    (None, _) => format!("CCA-Chromium，{KERNEL_SIZE}，只装一次"),
-                },
-            ),
+            (Step::Kernel, self.kernel, "下载浏览器", kernel.unwrap_or_else(|| self.why.clone())),
             (
                 Step::Slot,
                 self.slot,
@@ -348,7 +285,7 @@ impl Setup {
         rows.into_iter()
             .map(|(step, done, name, text)| {
                 let now = step == self.step;
-                // 内核、服务都还没有时，「启用账号」说不上做好了
+                // 内核还没有时，「启用账号」说不上做好了
                 let done = done && (step != Step::Slot || self.kernel);
                 let mark = match (done, now) {
                     (true, _) => paint.ok("✓"),
@@ -368,11 +305,12 @@ impl Setup {
 }
 
 /// `py browser-setup 账号的键|- [show] [--color]`：
-/// - 不带 show：给 bash eval 的几个变量（`BS_WHO`：工具:邮箱，没挑账号的是空的、`BS_READY` 是 1 或者空的、`BS_STEP`、`BS_ACTION`、`BS_TID`、`BS_TEAM`、`BS_ADMIN`、`BS_PLAN`、`BS_BADGE`、
-///   `BS_USED`、`BS_MAX`、`BS_NEXT`：往上一档的名字、`BS_FREE`：免费版给多少、`BS_PAID`：有激活码的是哪几档、`BS_WHY`）
-/// - show：给人看的三行
+/// - 不带 show：给 bash eval 的几个变量（`BS_WHO`：工具:邮箱，没挑账号的是空的、`BS_READY` 是 1 或者空的、`BS_STEP`、`BS_ACTION`、`BS_TID`、`BS_TEAM`、`BS_ADMIN`、
+///   `BS_ENROLL`：1 是下载之前要先给 `BS_TID`（空的是新建「个人组」）开免费版、`BS_PLAN`、`BS_BADGE`、`BS_USED`、`BS_MAX`、`BS_EXPIRED`：1 是到期了、
+///   `BS_NEXT`：往上一档的名字、`BS_PAID`：有激活码的是哪几档、`BS_WHY`）
+/// - show：给人看的两行
 ///
-/// 账号写 - 是只看前两步（还没挑账号）；第三方 API 账号没有专属的浏览器，也只看前两步
+/// 账号写 - 是只看下载那一步（还没挑账号）；第三方 API 账号没有专属的浏览器，也只看那一步
 pub fn cmd_browser_setup(args: &[String]) -> R<()> {
     let paint = Paint::of(args.iter().any(|a| a == "--color"));
     let show = args.iter().any(|a| a == "show");
@@ -407,12 +345,13 @@ pub fn cmd_browser_setup(args: &[String]) -> R<()> {
         ("BS_TID", tid),
         ("BS_TEAM", team),
         ("BS_ADMIN", flag(s.admin).to_string()),
+        ("BS_ENROLL", flag(s.enroll).to_string()),
         ("BS_PLAN", id.to_string()),
         ("BS_BADGE", if id.is_empty() { String::new() } else { badge(id, paint) }),
         ("BS_USED", plan.as_ref().map_or(String::new(), |p| p.used.to_string())),
         ("BS_MAX", plan.as_ref().map_or(String::new(), |p| p.max.to_string())),
+        ("BS_EXPIRED", flag(plan.as_ref().is_some_and(|p| p.expired)).to_string()),
         ("BS_NEXT", next.to_string()),
-        ("BS_FREE", free_text()),
         ("BS_PAID", paid_labels()),
         ("BS_WHY", s.why.clone()),
     ] {
@@ -425,9 +364,7 @@ pub fn cmd_browser_setup(args: &[String]) -> R<()> {
 mod tests {
     use super::*;
     use crate::cmd::browser::kernel::KernelKind;
-    use crate::cmd::team::commercial::{
-        load_ed25519_keypair, profile_pid, MemberSeat, PlanGrant, ProfileRoster, DEFAULT_VAULT_MAX_BYTES,
-    };
+    use crate::cmd::team::commercial::{load_ed25519_keypair, profile_pid, MemberSeat, PlanGrant, ProfileRoster};
     use crate::core::tool::tools;
 
     const SEED: &str = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
@@ -455,8 +392,7 @@ mod tests {
         let now = time() as i64;
         let grant = grant.map(|(plan, left)| {
             let p = crate::cmd::team::plans::plan_of(plan).expect("认得的档位");
-            PlanGrant::sign(&kp, TID, ROOT, plan, p.profiles, p.seats, p.versions, DEFAULT_VAULT_MAX_BYTES, now - 10, now + left)
-                .expect("签得出来")
+            PlanGrant::sign(&kp, TID, ROOT, plan, p.quota(), now - 200_000, now + left).expect("签得出来")
         });
         let pids: Vec<String> = on.iter().map(|e| profile_pid(SALT, "claude", e).expect("算得出来")).collect();
         let keys = Dict::new();
@@ -516,29 +452,33 @@ mod tests {
     const BOB: &str = "bob@example.com";
 
     #[test]
-    fn someone_with_nothing_is_walked_through_every_step() {
-        // 一个 Team 都没有：自己开一个个人组
+    fn someone_with_nothing_is_walked_through_both_steps() {
+        // 一个 Team 都没有：下载之前先开一个「个人组」，不问什么
         let s = of(&env(Vec::new(), false), Some(claude()), ALICE);
-        assert_eq!((s.step, s.action, s.team.is_none()), (Step::Service, Action::Activate, true));
-        assert!(s.why.contains(PERSONAL), "{}", s.why);
-        // 有自己管的 Team、还没激活
+        assert_eq!((s.step, s.action, s.enroll, s.team.is_none()), (Step::Kernel, Action::Install, true, true));
+        assert!(s.why.contains("150 MB") && s.why.contains("不用注册"), "{}", s.why);
+        // 有自己管的 Team、还没激活：给它开
         let s = of(&env(vec![view(Role::Admin, None, &[])], false), Some(claude()), ALICE);
-        assert_eq!((s.step, s.action, s.admin), (Step::Service, Action::Activate, true));
+        assert_eq!((s.step, s.action, s.enroll, s.admin), (Step::Kernel, Action::Install, true, true));
         assert_eq!(s.team.map(|(_, n)| n).as_deref(), Some("示例组"));
-        // 激活了：装内核，再给账号启用，都好了就不说了
+        // 激活了：下载，再给账号启用，都好了就不说了
         let free = || view(Role::Admin, Some(("free", 86400)), &[BOB]);
-        assert_eq!(step(&env(vec![free()], false), ALICE), (Step::Kernel, Action::Install));
+        let s = of(&env(vec![free()], false), Some(claude()), ALICE);
+        assert_eq!((s.step, s.action, s.enroll), (Step::Kernel, Action::Install, false));
+        assert!(s.why.contains("示例组"), "{}", s.why);
         assert_eq!(step(&env(vec![free()], true), ALICE), (Step::Slot, Action::Enable));
         assert_eq!(step(&env(vec![free()], true), BOB), (Step::Ready, Action::None));
     }
 
     #[test]
-    fn members_are_told_who_to_ask_and_can_still_start_on_their_own() {
-        // 只是成员、它的 Team 还没激活：可以请管理员，也可以自己开一个（team 是空的：新建）
+    fn members_do_not_wait_for_anyone_to_download() {
+        // 只是成员、它的 Team 还没激活：自己开一个（team 是空的：新建），不用等谁
         let s = of(&env(vec![view(Role::Member, None, &[])], false), Some(claude()), ALICE);
-        assert_eq!((s.step, s.action, s.team.is_none(), s.admin), (Step::Service, Action::Activate, true, false));
-        assert!(s.why.contains("示例组") && s.why.contains("管理员") && s.why.contains(PERSONAL), "{}", s.why);
-        // 激活了、没轮到这个账号
+        assert_eq!((s.step, s.action, s.enroll, s.team.is_none(), s.admin), (Step::Kernel, Action::Install, true, true, false));
+        // 激活了、这台的凭证发下来了：经它下载
+        let s = of(&env(vec![view(Role::Member, Some(("pro", 86400)), &[ALICE])], false), Some(claude()), ALICE);
+        assert_eq!((s.action, s.enroll, s.team.is_some()), (Action::Install, false, true));
+        // 没轮到这个账号：要请管理员
         let e = env(vec![view(Role::Member, Some(("pro", 86400)), &[BOB])], true);
         let s = of(&e, Some(claude()), ALICE);
         assert_eq!((s.step, s.action), (Step::Slot, Action::Ask));
@@ -550,10 +490,11 @@ mod tests {
         let on = ["b1@example.com", "b2@example.com", "b3@example.com"];
         let s = of(&env(vec![view(Role::Admin, Some(("free", 86400)), &on)], true), Some(claude()), ALICE);
         assert_eq!((s.step, s.action), (Step::Slot, Action::Upgrade));
-        assert!(s.why.contains("3/3") && s.why.contains("Pro") && s.why.contains("50"), "{}", s.why);
+        assert!(s.why.contains("3/3") && s.why.contains("Pro") && s.why.contains("20"), "{}", s.why);
         assert!(s.why.contains("72 小时") && !s.why.contains("换下"), "免费版当场换不了：{}", s.why);
         // 付费的满了：当场换得了
-        let many: Vec<String> = (0..50).map(|i| format!("p{i}@example.com")).collect();
+        let pro = plan_of("pro").expect("表里有").profiles;
+        let many: Vec<String> = (0..pro).map(|i| format!("p{i}@example.com")).collect();
         let on: Vec<&str> = many.iter().map(String::as_str).collect();
         let s = of(&env(vec![view(Role::Admin, Some(("pro", 86400)), &on)], true), Some(claude()), ALICE);
         assert_eq!((s.step, s.action), (Step::Slot, Action::Upgrade));
@@ -561,30 +502,46 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_plan_only_matters_for_downloading() {
-        let late = || view(Role::Admin, Some(("free", -86400)), &[ALICE]);
-        let s = of(&env(vec![late()], false), Some(claude()), ALICE);
-        assert_eq!((s.step, s.action), (Step::Service, Action::Renew));
-        assert!(s.why.contains("再验证一次邮箱"), "{}", s.why);
-        assert_eq!(step(&env(vec![late()], true), ALICE), (Step::Ready, Action::None), "装好了的照常打得开");
-        // 凭证里没有网关地址（离线激活的）：下载不了
-        let mut offline = view(Role::Admin, Some(("pro", 86400)), &[ALICE]);
-        offline.endpoint = String::new();
-        assert_eq!(step(&env(vec![offline], false), ALICE), (Step::Service, Action::Renew));
+    fn an_expired_plan_keeps_what_was_on() {
+        let late = |on: &[&str]| view(Role::Admin, Some(("pro", -86400)), on);
+        // 启用过的照常打得开，也照常下载得了
+        assert_eq!(step(&env(vec![late(&[ALICE])], true), ALICE), (Step::Ready, Action::None));
+        let s = of(&env(vec![late(&[ALICE])], false), Some(claude()), ALICE);
+        assert_eq!((s.step, s.action, s.enroll), (Step::Kernel, Action::Install, false));
+        // 再启用的按免费版的 3 个算：有空位就启用，没有就要续上
+        let s = of(&env(vec![late(&[BOB])], true), Some(claude()), ALICE);
+        assert_eq!((s.step, s.action), (Step::Slot, Action::Enable));
+        assert!(s.why.contains("到期了") && s.why.contains("1/3"), "{}", s.why);
+        let s = of(&env(vec![late(&[BOB, "b2@example.com", "b3@example.com"])], true), Some(claude()), ALICE);
+        assert_eq!((s.step, s.action), (Step::Slot, Action::Upgrade));
+        assert!(s.why.contains("续上") && s.plan.is_some_and(|p| p.expired), "{}", s.why);
+        // 免费版没有到期这回事
+        let free = view(Role::Admin, Some(("free", -86400)), &[BOB]);
+        assert_eq!(step(&env(vec![free], true), ALICE), (Step::Slot, Action::Enable));
     }
 
     #[test]
-    fn the_three_lines_show_where_we_are() {
+    fn a_missing_roster_is_synced_again() {
+        let mut v = view(Role::Admin, Some(("pro", 86400)), &[ALICE]);
+        v.roster = None;
+        assert_eq!(step(&env(vec![v], true), ALICE), (Step::Slot, Action::Roster));
+    }
+
+    #[test]
+    fn the_lines_show_where_we_are() {
         let e = env(vec![view(Role::Admin, Some(("max", 86400)), &[BOB])], false);
         let s = of(&e, Some(claude()), ALICE);
         let l = s.lines(&e, Paint::Plain);
-        assert!(l[0].contains('✓') && l[0].contains("◆ Max，独立浏览器 1/200"), "{l:?}");
-        assert!(l[1].contains("› 安装内核") && l[1].contains("150 MB"), "{l:?}");
-        assert!(l[2].contains("· 启用账号"), "没轮到的不打勾：{l:?}");
+        assert_eq!(l.len(), 2);
+        assert!(l[0].contains("› 下载浏览器") && l[0].contains("150 MB") && l[0].contains("示例组"), "{l:?}");
+        assert!(l[1].contains("· 启用账号"), "没轮到的不打勾：{l:?}");
         let V::Dict(d) = s.doc() else { panic!("是对象") };
         assert_eq!((d.str("step").as_deref(), d.str("action").as_deref()), (Some("kernel"), Some("install")));
         let done: Vec<bool> =
-            d.list("steps").expect("三步").items().iter().map(|x| x.as_dict().is_some_and(|x| x.truthy("done"))).collect();
-        assert_eq!(done, [true, false, false]);
+            d.list("steps").expect("两步").items().iter().map(|x| x.as_dict().is_some_and(|x| x.truthy("done"))).collect();
+        assert_eq!(done, [false, false]);
+        let e = env(vec![view(Role::Admin, Some(("max", 86400)), &[BOB])], true);
+        let l = of(&e, Some(claude()), ALICE).lines(&e, Paint::Plain);
+        assert!(l[0].contains("✓ 下载浏览器") && l[1].contains("› 启用账号") && l[1].contains("1/60"), "{l:?}");
     }
 }

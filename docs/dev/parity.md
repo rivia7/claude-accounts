@@ -30,7 +30,7 @@
 | 时区跟出口（账号的 Chrome、桌面 App 带出口的 `TZ`，`tz`，isolation.md） | ✓（Chrome、Claude App） | ✓（Chrome、ChatGPT App） | ✓（Chrome、Antigravity App） |
 | 代理中转（账号的节点经中转、Cloudflare 的优选 IP 或者网络直连连，`cca relay`、`cca team relay`，relay.md） | ✓ | ✓ | ✓（按节点，和工具无关：三种一样） |
 | 账号浏览器的资料（编号、本机的备份和恢复、导出和导入，`browser`，browser.md；macOS 上的官方账号） | ✓ | ✓ | ✓ |
-| 专属浏览器的安装引导、按账号固定的配置和它经 Team 的同步（`browser setup`、`browser config`，browser.md）；浏览器服务的套餐（名额三种工具一起算） | ✓ | ✓ | ✓ |
+| 专属浏览器的安装引导、按账号固定的配置和它经 Team 的同步（`browser setup`、`browser config`，browser.md）；浏览器服务的套餐（按独立浏览器的个数，三种工具一起算） | ✓ | ✓ | ✓ |
 | 模型检测（旗舰、次旗舰像不像要的那个系列，查「降智」：`fingerprint`，fingerprint.md；频率经 Team 共用、每天自动检测两次、检测完清理、阈值每种工具一个、这台设备上排队一个一个来，三种工具一样） | ✓（Fable、Opus；`--safe-mode`、不给工具、换成检测用的系统提示） | ✓（Astra、Sol；换成检测用的说明文件，关不掉的 `exec` 用过的回复不算） | ✓（Carbon、Neon；换不了系统提示、关不了工具：用过工具的回复不算；2026-12-05 真账号上跑通了） |
 | 查用量 | ✓（5 小时、本周、分模型） | ✓（5 小时、本周、重置次数） | ✓（几组额度） |
 | 每周用量统计（`usage_weeks`、用量统计页） | ✓ | ✓ | ✓（每组额度各记一份：`usage_weeks_groups`，usage.md） |

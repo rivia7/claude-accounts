@@ -865,7 +865,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     是建的时间和在哪台设备上建的（最多 64 个字），`from`（`{dev?, made?, at?}`）是从哪台 Mac 导入的、那边导出的时间、导入的时间，`used`（只在是 true 时有）是资料目录里有东西
     （手机照它灰掉「备份」），`keep` 是每个账号留几份；`backups` 最新的在前（最多 `BROWSER_BACKUPS`，8 个），每份 `{id, at, size, auto?}`：`id` 是备份的编号（`20261216-101500`，
     同一秒里再来是 `-2`……），`at` 是时间、`size` 是字节数，`auto` 是自动备份的原因（`restore`、`import`、`pull`、`migrate`）；`cloud` 是上次存到 Team 云端的时间、`chip` 是固定的芯片。
-    新加的（4.1.0）：`need`（还差哪一步才打得开：`service`、`kernel`、`slot`，都好了不写；browser.md「安装引导」）、`hw`（网站看到的是什么样的电脑：「机型 · 芯片」，`cfg` 是 `first` 时就是 Team 定的那一份）、
+    新加的（4.1.0）：`need`（还差哪一步才打得开：`kernel`、`slot`，都好了不写；4.1.0-beta.4 的电脑还有 `service`；browser.md「安装引导」）、`hw`（网站看到的是什么样的电脑：「机型 · 芯片」，`cfg` 是 `first` 时就是 Team 定的那一份）、
     `cfg`（和 Team 定的对得怎样：`synced`、`first`、`pending`、`differs`，Team 没定不写；browser.md「配置的同步」）、`rev`（Team 定到第几版）、`hwt`（Team 定的是什么样的，`first` 时不写）、`own`（只在是 true 时有：
     电脑自己原来的还留着，能换回来）。手机的账号页照它画「浏览器」一节，发远程管理的 `browser_backup`、`browser_restore`、`browser_config`（launch.md「远程管理」）。没有邮箱、路径，不在少放的先后里（一个账号几百字节）
   - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定删除还是保留（PROTOCOL 2.2 账号的 `team_dropped`），`{id, del, name?}`：`id` 是
@@ -948,8 +948,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `sessions` 还带着：手机按金额只排得了最后使用的那几个，照它说一声）；`sessions` 是 `false` 时不写这一项。以前的 cca 没有它，旧的手机 App 不认它
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
   `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?,"plan"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）。
-  `plan`（4.1.0 起，激活过浏览器服务才有；browser.md「套餐」）：`{"id","label","tier","used","max","exp","expired"?}`：哪一档（叫法、徽标照 `label`、`tier`）、几个账号用着独立浏览器、最多几个、什么时候到期；
-  `expired` 只在是 true 时有。手机「共享与同步」页在 Team 的名字旁边画徽标、下面一行说名额（几台电脑都在这个 Team 里时照管理员的那台的）
+  `plan`（4.1.0 起，激活过浏览器服务才有；browser.md「套餐」）：`{"id","label","tier","used","max","exp"?,"expired"?,"then"?}`：哪一档（叫法、徽标照 `label`、`tier`）、几个账号用着独立浏览器、最多几个、什么时候到期（免费版不到期，没有 `exp`）；
+  `expired` 只在是 true 时有；`then`（新加的）是这一档用完以后接着用的那一档的叫法，没有就不写。手机「共享与同步」页在 Team 的名字旁边画徽标、下面一行说名额（几台电脑都在这个 Team 里时照管理员的那台的）
 - `relay`（新加的，`relay_of`；这个配对所在的 Team 定了代理中转才有，给所有手机，少放账号时照样带着）：PROTOCOL 2.2 的 `config.relay` 里这个 Team 的，relay.md，用得着的每一边一项：
   `[{"w","use","relays":[{"id","name","cf"?,"ips"?,"at"?,"test"?}],"nodes":[名字],"count","away"?,"away_count"?,"away_by"?,"wait"?}]`。`w` 是哪一边：`router` 路由器上的、`local` 内置代理的；`relays` 照 Team 定的先后，`id`
   是中转的代号（`relay::id_of`：Team 的编号和名字的摘要的前 6 位，远程管理的 `relay`、`relay_speed`、`relay_ip` 用它说是哪个：名字里什么字都可能有），走 Cloudflare 的有 `cf` 和 `ips`（几个优选 IP；地址不给），

@@ -3,13 +3,13 @@
 //! browser_data.rs。
 
 use crate::browser_data::{all_files_bytes, fill, lines, refused, Mac, ALICE};
-use kit::fleet::{Server, ServerOpts, ServerProc, STARTUP};
+use kit::fleet::{now, Server, ServerOpts, ServerProc, STARTUP};
 use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Style, Value};
 use kit::sandbox::{ran, Ran, Sandbox};
 use kit::{case, fsx, list, obj};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const MODULE: Module = Module {
@@ -18,7 +18,11 @@ pub const MODULE: Module = Module {
     default: true,
     tests: &[
         case!(every_plan_says_what_it_gives),
-        case!(a_code_is_used_once_and_wrong_ones_run_out),
+        case!(codes_add_up_and_no_day_is_lost),
+        case!(what_is_enabled_still_opens_after_it_runs_out),
+        case!(a_refund_takes_the_plan_back),
+        case!(the_free_plan_asks_nothing_and_is_limited_per_network),
+        case!(the_old_ledger_is_carried_over),
         case!(setup_walks_through_the_steps),
         case!(the_teams_config_follows_the_account),
         case!(a_used_browser_is_never_switched_silently),
@@ -29,21 +33,25 @@ pub const MODULE: Module = Module {
 const BOB: &str = "bob@example.com";
 const CAROL: &str = "carol@example.com";
 const DAVE: &str = "dave@example.com";
+const DAY: i64 = 86400;
 /// 旧版策略默认开着的几样（第 2 版起都关着）
 const NOISE: [&str; 4] = ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"];
 
 /// 一台真的授权网关。它签凭证的公钥给沙箱里的 cca 认（`CCA_COMMERCIAL_PUBKEY` 只在换过 HOME 的沙箱里认）
 struct Gateway {
-    _srv: ServerProc,
-    url: String,
+    srv: ServerProc,
+    /// 证书、签凭证的私钥、激活码表（codes.json）、账本（data/commercial-state.json）
+    dir: PathBuf,
+    /// 另外的参数
+    more: Vec<String>,
+    port: u16,
     pin: String,
     pubkey: String,
-    otp_log: PathBuf,
 }
 
 impl Gateway {
-    /// codes：激活码表。移出的名额留 30 秒才给别的账号（真的是 72 小时）
-    fn start(t: &mut Ctx, codes: &Value) -> Gateway {
+    /// codes：激活码表。移出的名额留 30 秒才给别的账号（真的是 72 小时）；more：另外的参数
+    fn start(t: &mut Ctx, codes: &Value, more: &[&str]) -> Gateway {
         let d = t.tmp("cca-plans-gateway-");
         kit::pki::make_cert(&d);
         let pin = kit::pki::openssl_pin(d.join("cert.pem"));
@@ -53,22 +61,93 @@ impl Gateway {
         std::fs::create_dir(d.join("data")).expect("建 data");
         let key = ran(Sandbox::new(t, "cca-plans-key-").helper(["commercial-issue", "pubkey"]).input(format!("{seed}\n")));
         let pubkey = lines(&key)[0].clone();
-        let mut args: Vec<String> = ["--listen", "127.0.0.1:0", "--swap-cooldown", "30"].map(String::from).to_vec();
+        let more: Vec<String> = more.iter().map(|s| s.to_string()).collect();
+        let (srv, port) = Gateway::spawn(&d, 0, &more);
+        Gateway { srv, dir: d, more, port, pin, pubkey }
+    }
+
+    /// 在这个端口上起来（0 是随便挑一个）；给出听的是哪个
+    fn spawn(d: &Path, port: u16, more: &[String]) -> (ServerProc, u16) {
+        let mut args: Vec<String> = vec!["--listen".into(), format!("127.0.0.1:{port}"), "--swap-cooldown".into(), "30".into()];
         for (flag, name) in [
             ("--cert", "cert.pem"),
             ("--key", "key.pem"),
             ("--signing-key", "signing.key"),
             ("--data-dir", "data"),
             ("--codes-file", "codes.json"),
-            ("--otp-log", "otp.jsonl"),
             ("--port-file", "port"),
         ] {
             args.extend([flag.to_string(), d.join(name).to_string_lossy().into_owned()]);
         }
+        args.extend(more.iter().cloned());
+        let _ = std::fs::remove_file(d.join("port"));
         let head = vec![harness::helper().to_string_lossy().into_owned(), "commercial-server".to_string()];
         let mut srv = ServerProc::spawn_with(head, &args, &[]);
-        let port = srv.wait_file(&d.join("port"), "授权网关起来", STARTUP).trim().to_string();
-        Gateway { _srv: srv, url: format!("https://127.0.0.1:{port}"), pin, pubkey, otp_log: d.join("otp.jsonl") }
+        let port = srv.wait_file(&d.join("port"), "授权网关起来", STARTUP).trim().parse().expect("端口号");
+        (srv, port)
+    }
+
+    fn url(&self) -> String {
+        format!("https://127.0.0.1:{}", self.port)
+    }
+
+    /// 换一张激活码表（网关每次现读，不用重起）
+    fn set_codes(&self, codes: &Value) {
+        fsx::write_mode(self.dir.join("codes.json"), json::dumps(codes, &Style::pretty()), 0o600);
+    }
+
+    /// 停下来改一改账本，在原来的端口上再起来
+    fn rewrite(&mut self, edit: impl FnOnce(&mut Value)) {
+        self.srv.stop();
+        let file = self.dir.join("data/commercial-state.json");
+        let mut doc = if file.exists() {
+            fsx::read_json(&file)
+        } else {
+            obj! {}
+        };
+        edit(&mut doc);
+        fsx::write_mode(&file, json::dumps(&doc, &Style::pretty()), 0o600);
+        fsx::settle_port(self.port);
+        self.srv = Gateway::spawn(&self.dir, self.port, &self.more).0;
+    }
+
+    /// 当作过了这么多秒：账本里每一次购买都往前挪
+    fn travel(&mut self, secs: i64) {
+        self.rewrite(|doc| {
+            let bought = doc.as_obj_mut().and_then(|d| d.get_mut("bought")).and_then(Value::as_obj_mut).expect("账本里买过的");
+            for tid in bought.keys().map(String::from).collect::<Vec<_>>() {
+                let Some(Value::List(rows)) = bought.get_mut(&tid) else { panic!("{tid} 买过的不是列表") };
+                for row in rows {
+                    let at = row["at"].i64() - secs;
+                    row.as_obj_mut().expect("一次购买").insert("at", at);
+                }
+            }
+        });
+    }
+
+    /// 网关和这台 Mac 上都当作过了这么多秒：账本往前挪，手里的凭证也往前挪、照 docs/dev/browser.md 写的原文重新签一份
+    /// （签名的原文是这里另写的一份：和 cca 的对不上就验不过）
+    fn travel_both(&mut self, m: &Mac, tid: &str, secs: i64) {
+        self.travel(secs);
+        let file = m.sb.cca.join("teams").join(tid).join("admin.json");
+        let mut doc = fsx::read_json(&file);
+        let mut at = &mut doc;
+        for k in ["config", "browser_service", "grant"] {
+            at = at.as_obj_mut().and_then(|o| o.get_mut(k)).unwrap_or_else(|| panic!("admin.json 里没有 {k}"));
+        }
+        for k in ["iat", "exp"] {
+            let moved = at[k].i64() - secs;
+            at.as_obj_mut().expect("凭证").insert(k, moved);
+        }
+        let mut text = "cca-commercial-grant-v1".to_string();
+        for k in ["v", "tid", "root", "plan", "max_profiles", "max_seats", "vault_versions", "vault_max_bytes", "iat", "exp"] {
+            text.push('\0');
+            text.push_str(&at[k].as_str().map_or_else(|| at[k].i64().to_string(), String::from));
+        }
+        let seed = kit::crypto::unhex(fsx::read_text(self.dir.join("signing.key")).trim()).expect("签名的私钥");
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).expect("Ed25519 的种子");
+        at.as_obj_mut().expect("凭证").insert("sig", kit::crypto::b64(pair.sign(text.as_bytes()).as_ref()));
+        fsx::write_mode(&file, json::dumps(&doc, &Style::pretty()), 0o600);
     }
 
     /// 一台认得这台网关的 Mac；Claude 的账号多两个（carol、dave）
@@ -79,34 +158,25 @@ impl Gateway {
         o.insert(CAROL, "US-C");
         o.insert(DAVE, "US-D");
         fsx::write(m.sb.cca.join("accounts.json"), json::dumps(&table, &Style::pretty()));
-        m.sb.set_env("CCA_KEYSTORE", "file").set_env("CCA_COMMERCIAL_PUBKEY", &self.pubkey);
+        m.sb.set_env("CCA_KEYSTORE", "file")
+            .set_env("CCA_COMMERCIAL_PUBKEY", &self.pubkey)
+            .set_env("CCA_COMMERCIAL_ENDPOINT", self.url());
         m
     }
 
     /// `team-activate 怎么激活 Team 参数…`，带上网关的地址和指纹
     fn activate(&self, m: &Mac, how: &str, tid: &str, more: &[&str], stdin: &str) -> Ran {
+        let url = self.url();
         let mut args = vec!["team-activate", how, tid];
         args.extend(more);
-        args.extend(["--endpoint", &self.url, "--pins", &self.pin]);
+        args.extend(["--endpoint", &url, "--pins", &self.pin]);
         helper(m, &args, stdin)
     }
 
-    /// 发给这次激活的验证码（网关记在 --otp-log 里）
-    fn otp(&self, challenge: &str) -> String {
-        let log = fsx::read_text(&self.otp_log);
-        let mut rows = log.lines().filter_map(|l| json::parse(l).ok());
-        let row = rows.find(|v| v["challenge_id"].str() == challenge).unwrap_or_else(|| panic!("没发验证码：{log}"));
-        row["code"].str().to_string()
-    }
-
-    /// 邮箱验证、激活免费版；want：顺带点名的账号（工具:邮箱）
-    fn free(&self, m: &Mac, tid: &str, email: &str, want: Option<&str>) -> Vec<String> {
-        let start = lines(&self.activate(m, "start", tid, &["--email", email], ""));
-        let mut more = vec!["--challenge", start[2].as_str()];
-        if let Some(w) = want {
-            more.extend(["--want", w]);
-        }
-        lines(&self.activate(m, "verify", tid, &more, &format!("{}\n", self.otp(&start[2]))))
+    /// 开免费版：什么都不用填。want：顺带点名的账号（工具:邮箱）
+    fn free(&self, m: &Mac, tid: &str, want: Option<&str>) -> Vec<String> {
+        let more: Vec<&str> = want.into_iter().flat_map(|w| ["--want", w]).collect();
+        lines(&self.activate(m, "free", tid, &more, ""))
     }
 
     /// 输激活码
@@ -115,12 +185,24 @@ impl Gateway {
     }
 }
 
+/// 和授权网关对一遍：写了 Team 的现在就问，没写的是后台那一趟（各个 Team 到时候才问）；给出哪几个变了
+fn refresh(m: &Mac, tid: Option<&str>) -> Vec<String> {
+    let mut args = vec!["team-activate", "refresh"];
+    args.extend(tid);
+    lines(&helper(m, &args, ""))
+}
+
 fn helper(m: &Mac, args: &[&str], stdin: &str) -> Ran {
     ran(m.sb.helper(args).input(stdin).timeout(Duration::from_secs(60)))
 }
 
 fn plan(id: &str) -> Value {
     obj! { "plan" => id }
+}
+
+/// 只给这么多天的激活码
+fn days(id: &str, n: i64) -> Value {
+    obj! { "plan" => id, "ttl" => n * DAY }
 }
 
 /// 在这台上建一个 Team，accounts 是 Claude 的账号；给出编号、根公钥
@@ -221,6 +303,19 @@ fn brief(m: &Mac, tid: &str) -> Value {
     doc["teams"].list().iter().find(|x| x["id"].str() == tid).expect("这个 Team")["browser_plan"].clone()
 }
 
+/// App 看到的：现在是哪一档、还有几天（免费版不到期，是 0）、用完以后接着用哪几档各几天
+fn left(m: &Mac, tid: &str) -> (String, i64, Vec<(String, i64)>) {
+    let p = brief(m, tid);
+    let days = p["expires_epoch"].as_i64().map_or(0, |e| ((e as f64 - now()) / DAY as f64).ceil() as i64);
+    let later = p["later"].list().iter().map(|x| (x["label"].str().to_string(), x["days"].i64())).collect();
+    (p["plan"].str().to_string(), days, later)
+}
+
+/// `cca team activate [Team] --status` 给人看的
+fn show(m: &Mac, tid: &str) -> String {
+    lines(&helper(m, &["team-activate", "show", tid], "")).join("\n")
+}
+
 /// 去掉颜色
 fn bare(s: &str) -> String {
     let mut out = String::new();
@@ -240,7 +335,7 @@ fn every_plan_says_what_it_gives(t: &mut Ctx) {
         // 这台网关不认得的档位
         "ODD-1" => plan("titan"),
     };
-    let gw = Gateway::start(t, &codes);
+    let gw = Gateway::start(t, &codes, &[]);
     let m = gw.mac(t, "plans");
 
     // 对照表：从低到高四档，一档比一档多；这四档 App、终端、网关用的是同一张
@@ -250,10 +345,13 @@ fn every_plan_says_what_it_gives(t: &mut Ctx) {
     assert_eq!(col("id"), ["free", "pro", "max", "ultra"]);
     assert_eq!(col("label"), ["Free", "Pro", "Max", "Ultra"]);
     assert_eq!(col("tier"), ["entry", "standard", "advanced", "premium"]);
-    for k in ["profiles", "seats", "vault_versions", "vault_max_bytes"] {
-        let ns: Vec<i64> = plans.iter().map(|p| p[k].i64()).collect();
-        assert!(ns.windows(2).all(|w| w[0] < w[1]), "{k} 一档比一档多：{ns:?}");
+    let ns = |k: &str| plans.iter().map(|p| p[k].i64()).collect::<Vec<_>>();
+    assert!(ns("profiles").windows(2).all(|w| w[0] < w[1]), "独立浏览器一档比一档多：{:?}", ns("profiles"));
+    for k in ["vault_versions", "vault_max_bytes"] {
+        assert!(ns(k).windows(2).all(|w| w[0] <= w[1]), "{k} 往上不会变少：{:?}", ns(k));
     }
+    assert!(ns("seats").windows(2).all(|w| w[0] == w[1]), "设备哪一档都不限：{:?}", ns("seats"));
+    assert!(plans[0]["teams"].i64() == 2 && plans[1..].iter().all(|p| p["teams"].is_null()), "只有免费版限几个 Team：{doc}");
     let given = |id: &str| plans.iter().find(|p| p["id"].str() == id).expect("有这一档")["profiles"].i64();
 
     // 免费版开始，一档档往上升：激活时说的、列表里、单看这个 Team、App 里说的是同一档、同样的数
@@ -266,13 +364,14 @@ fn every_plan_says_what_it_gives(t: &mut Ctx) {
         ("MAX-1", "max", "◆ Max", Some("Ultra")),
         ("ULTRA-1", "ultra", "✦ Ultra", None),
     ] {
-        let got = if code.is_empty() { gw.free(&m, &tid, "owner@example.com", None) } else { gw.redeem(&m, &tid, code) };
+        let got = if code.is_empty() { gw.free(&m, &tid, None) } else { gw.redeem(&m, &tid, code) };
         let max = given(id);
         assert_eq!((got[2].as_str(), got[3].as_str(), got[4].as_str(), got[6].as_str()), (id, "1", max.to_string().as_str(), mark));
         let list = lines(&helper(&m, &["team-list"], ""));
         assert_eq!(list[0].split('\t').nth(9), Some(format!("{mark} 1/{max}").as_str()), "{list:?}");
-        let show = lines(&helper(&m, &["team-activate", "show", &tid], "")).join("\n");
+        let show = show(&m, &tid);
         assert!(show.contains(mark) && show.contains(&format!("1/{max}")), "{show}");
+        assert_eq!(show.contains("用到"), id != "free", "免费版不到期：{show}");
         let team =
             json::parse(&lines(&helper(&m, &["team-list", "--json"], "")).join("\n")).expect("JSON")["teams"].list()[0].clone();
         let p = &team["browser_plan"];
@@ -299,47 +398,172 @@ fn every_plan_says_what_it_gives(t: &mut Ctx) {
     assert_eq!((got[2].as_str(), got[4].as_str(), got[6].as_str()), ("business", "77", "◆ Business"), "{got:?}");
     let table = lines(&helper(&m, &["team-plans", "table"], "")).join("\n");
     assert!(table.contains("◆ Business") && table.contains("▲ 现在"), "手里有旧的那一档时也列出来：\n{table}");
+    assert!(table.contains("设备都不限"), "{table}");
     refused(&gw.activate(&m, "redeem", &biz, &[], "ODD-1\n"), "bad_code");
 }
 
-fn a_code_is_used_once_and_wrong_ones_run_out(t: &mut Ctx) {
-    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro"), "ULTRA-1" => plan("ultra") });
-    let (a, b) = (gw.mac(t, "a"), gw.mac(t, "b"));
-    let (ta, _) = new_team(&a, "甲组", &[ALICE]);
-    let (tb, _) = new_team(&b, "乙组", &[ALICE]);
-    let until = || {
-        let row = lines(&helper(&a, &["team-activate", "status", &ta], ""))[2].clone();
-        row.split('\t').nth(3).expect("到期").parse::<i64>().expect("秒")
-    };
-    gw.redeem(&a, &ta, "PRO-1");
-    let first = until();
-    // 同一个 Team 再输一次（换了电脑、凭证丢了）：照现在的重发一份，不延期
-    std::thread::sleep(Duration::from_millis(1100));
-    assert_eq!(gw.redeem(&a, &ta, "PRO-1")[2], "pro");
-    assert_eq!(until(), first, "再输一次不多给时间");
-    // 升了档以后再输原来的那个：不降回去
-    assert_eq!(gw.redeem(&a, &ta, "ULTRA-1")[2], "ultra");
-    assert_eq!(gw.redeem(&a, &ta, "PRO-1")[2], "ultra");
-    // 用过的给不了别的 Team；没有的能当场重输
-    let why = refused(&gw.activate(&b, "redeem", &tb, &[], "PRO-1\n"), "denied");
-    assert!(why.contains("别的 Team"), "{why}");
-    refused(&gw.activate(&b, "redeem", &tb, &[], "NOPE\n"), "bad_code");
-
-    // 验证码：输错能重输，第 5 次起这一个作废，对的也没用了；重新发一个就好
-    let start = lines(&gw.activate(&b, "start", &tb, &["--email", "b@example.com"], ""));
-    let right = gw.otp(&start[2]);
-    let wrong = if right.starts_with('0') { right.replacen('0', "1", 1) } else { format!("0{}", &right[1..]) };
-    let verify = |code: &str| gw.activate(&b, "verify", &tb, &["--challenge", &start[2]], &format!("{code}\n"));
-    for _ in 0..4 {
-        refused(&verify(&wrong), "bad_otp");
+fn codes_add_up_and_no_day_is_lost(t: &mut Ctx) {
+    let codes =
+        obj! { "PRO-A" => days("pro", 30), "PRO-B" => days("pro", 30), "PRO-C" => days("pro", 30), "MAX-A" => days("max", 10) };
+    let mut gw = Gateway::start(t, &codes, &[]);
+    let (m, other) = (gw.mac(t, "renew"), gw.mac(t, "other"));
+    let (tid, _) = new_team(&m, "示例组", &[ALICE]);
+    let waits = |n: i64| if n > 0 { vec![("Pro".to_string(), n)] } else { Vec::new() };
+    // 激活码、说的那句话的开头、现在是哪一档、还有几天、后面还排着几天的 Pro
+    for (code, said, id, n, pro) in [
+        ("PRO-A", "用到 ", "pro", 30, 0),
+        ("PRO-B", "天数加上了，用到 ", "pro", 60, 0),
+        ("MAX-A", "马上换成了 Max，用到 ", "max", 10, 60),
+        ("PRO-C", "现在的 Max 更大，先用到 ", "max", 10, 90),
+        // 用过的再输一次（换了电脑、凭证丢了）：重发一份，不加天数
+        ("PRO-A", "这个激活码早就用在这个 Team 上了，天数没有变，用到 ", "max", 10, 90),
+    ] {
+        let got = gw.redeem(&m, &tid, code);
+        assert!(got[2] == id && got[8].starts_with(said), "{code}：{got:?}");
+        assert_eq!(got[8].ends_with(&format!("用完以后接着用 Pro {pro} 天")), pro > 0, "{code}：{got:?}");
+        assert_eq!(left(&m, &tid), (id.to_string(), n, waits(pro)), "{code}");
     }
-    refused(&verify(&wrong), "auth");
-    refused(&verify(&right), "auth");
-    assert_eq!(gw.free(&b, &tb, "b@example.com", None)[2], "free");
+    let said = show(&m, &tid);
+    assert!(said.contains("还有 10 天") && said.contains("接着用") && said.contains("Pro 90 天"), "{said}");
+    // 用过的给不了别的 Team；没有的能当场重输
+    let (tb, _) = new_team(&other, "乙组", &[ALICE]);
+    let why = refused(&gw.activate(&other, "redeem", &tb, &[], "PRO-A\n"), "denied");
+    assert!(why.contains("别的 Team"), "{why}");
+    refused(&gw.activate(&other, "redeem", &tb, &[], "NOPE\n"), "bad_code");
+
+    // Max 用完了：和网关对一遍就换成后面排着的，不用再输什么
+    gw.travel(10 * DAY + 3600);
+    assert_eq!(refresh(&m, Some(&tid)), std::slice::from_ref(&tid));
+    assert_eq!(left(&m, &tid), ("pro".to_string(), 90, Vec::new()));
+    assert!(refresh(&m, Some(&tid)).is_empty(), "没变就不说、不重新发布");
+}
+
+fn what_is_enabled_still_opens_after_it_runs_out(t: &mut Ctx) {
+    let mut gw = Gateway::start(t, &obj! { "PRO-1" => days("pro", 30), "PRO-2" => days("pro", 30) }, &[]);
+    let m = gw.mac(t, "late");
+    let (tid, _) = new_team(&m, "示例组", &[ALICE, BOB, CAROL, DAVE]);
+    assert_eq!(gw.redeem(&m, &tid, "PRO-1")[3], "4");
+    gw.travel_both(&m, &tid, 31 * DAY);
+    assert_eq!(brief(&m, &tid)["expired"], Value::Bool(true));
+
+    // 启用过的照常打得开（比免费版多的也是）；和网关对过也不换成免费版：换了就只剩 3 个打得开
+    assert!(refresh(&m, Some(&tid)).is_empty());
+    for e in [ALICE, BOB, CAROL, DAVE] {
+        assert_eq!(prepare(&m, e).code, 0, "{e}");
+        assert_eq!(setup(&m, &key(&m, e))["BS_READY"], "1", "{e}");
+    }
+    let p = brief(&m, &tid);
+    assert_eq!((p["plan"].str(), p["used_profiles"].i64(), p["max_profiles"].i64()), ("pro", 4, 20), "{p}");
+    let said = show(&m, &tid);
+    assert!(said.contains("已经到期") && said.contains("照常打得开") && said.contains("--code"), "{said}");
+    let row = lines(&helper(&m, &["team-activate", "status", &tid], ""))[2].clone();
+    assert_eq!(row.split('\t').nth(7), Some("1"), "{row}");
+
+    // 移得出去；再启用的按免费版的 3 个算，安装引导说的是同一件事
+    let slot = |verb: &str| helper(&m, &["team-browser-profile", &tid, verb, "claude:bob@example.com"], "");
+    lines(&slot("rm"));
+    let why = refused(&slot("add"), "profile_limit");
+    assert!(why.contains("到期了") && why.contains("最多 3 个"), "{why}");
+    let s = setup(&m, &key(&m, BOB));
+    assert_eq!((s["BS_STEP"].as_str(), s["BS_ACTION"].as_str(), s["BS_EXPIRED"].as_str()), ("slot", "upgrade", "1"), "{s:?}");
+    assert!(s["BS_WHY"].contains("到期了") && s["BS_WHY"].contains("续上"), "{s:?}");
+    // 用完了的码不能再用；换一个新的续上：从今天起算，又启用得了
+    let why = refused(&gw.activate(&m, "redeem", &tid, &[], "PRO-1\n"), "denied");
+    assert!(why.contains("用完了"), "{why}");
+    assert!(gw.redeem(&m, &tid, "PRO-2")[8].starts_with("用到 "));
+    assert_eq!(left(&m, &tid), ("pro".to_string(), 30, Vec::new()));
+    assert_eq!(lines(&slot("add"))[3], "4");
+}
+
+fn a_refund_takes_the_plan_back(t: &mut Ctx) {
+    let codes = |gone: bool| obj! { "PRO-1" => obj! { "plan" => "pro", "revoked" => gone } };
+    let gw = Gateway::start(t, &codes(false), &[]);
+    let (m, member) = (gw.mac(t, "refund"), gw.mac(t, "member"));
+    let team = new_team(&m, "示例组", &[ALICE, BOB, CAROL, DAVE]);
+    let tid = team.0.clone();
+    let _srv = serve(t, &m, &team);
+    assert_eq!(gw.redeem(&m, &tid, "PRO-1")[3], "4");
+    join(&m, &member, &tid, &[ALICE, DAVE]);
+    for x in [&m, &member] {
+        assert_eq!(prepare(x, DAVE).code, 0);
+    }
+    // 后台那一趟一周问一次：刚问过的先不问
+    assert!(refresh(&m, None).is_empty());
+    gw.set_codes(&codes(true));
+    assert!(refresh(&m, None).is_empty());
+    assert_eq!(brief(&m, &tid)["plan"].str(), "pro");
+    let asked = m.sb.cca.join("teams").join(&tid).join("plan.checked");
+    let last: i64 = fsx::read_text(&asked).trim().parse().expect("上次问的时候");
+    fsx::write(&asked, format!("{}\n", last - 7 * DAY));
+    assert_eq!(refresh(&m, None), std::slice::from_ref(&tid), "到时候问了：换成免费版");
+    assert_eq!(left(&m, &tid), ("free".to_string(), 0, Vec::new()));
+    // 排在免费版名额后面的那个打不开了，别的设备上也是；作废了的码再输也没用
+    sync(&member, &tid);
+    for (x, how) in [(&m, "升级套餐"), (&member, "请它的管理员")] {
+        assert_eq!(prepare(x, ALICE).code, 0);
+        let why = refused(&prepare(x, DAVE), "browser_quota");
+        assert!(why.contains("最多 3 个") && why.contains(how), "{why}");
+    }
+    assert_eq!(setup(&member, &key(&member, DAVE))["BS_ACTION"], "ask");
+    let why = refused(&gw.activate(&m, "redeem", &tid, &[], "PRO-1\n"), "denied");
+    assert!(why.contains("退款"), "{why}");
+}
+
+fn the_free_plan_asks_nothing_and_is_limited_per_network(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &["--free-per-ip", "2"]);
+    let on = |t: &mut Ctx, name: &str| {
+        let m = gw.mac(t, name);
+        let (tid, root) = new_team(&m, "个人组", &[ALICE]);
+        (m, tid, root)
+    };
+    let (a, b, c) = (on(t, "a"), on(t, "b"), on(t, "c"));
+    for (m, tid, _) in [&a, &b, &a] {
+        assert_eq!(gw.free(m, tid, None)[2], "free", "开过的再开一次不另算");
+    }
+    assert_eq!(brief(&a.0, &a.1)["endpoint"].str(), gw.url(), "记着是哪台网关");
+    let why = refused(&gw.activate(&c.0, "free", &c.1, &[], ""), "busy");
+    assert!(why.contains("明天") && why.contains("激活码"), "说清楚什么时候行、现在还能怎样：{why}");
+    assert_eq!(gw.redeem(&c.0, &c.1, "PRO-1")[2], "pro", "有激活码的不受这个限制");
+
+    // 还没更新的授权网关（没有这个接口）：照实说，不说成连不上
+    let srv = serve(t, &b.0, &(b.1.clone(), b.2.clone()));
+    let pin = kit::pki::openssl_pin(srv.d.join("cert.pem"));
+    let old = helper(&b.0, &["team-activate", "free", &b.1, "--endpoint", &srv.url(), "--pins", &pin], "");
+    assert!(refused(&old, "not_found").contains("还没有更新"), "{old:?}");
+}
+
+/// 4.1.0-beta.4 及以前的授权网关留下的账本：换上新的程序以后，各个 Team 的档位、名额、到期的日子都不变，用过的激活码还是用过的
+fn the_old_ledger_is_carried_over(t: &mut Ctx) {
+    let mut gw = Gateway::start(t, &obj! { "OLD-1" => plan("pro"), "MAX-1" => days("max", 10) }, &[]);
+    let m = gw.mac(t, "old");
+    let (signed, _) = new_team(&m, "直签的", &[ALICE]);
+    let (bought, _) = new_team(&m, "输过激活码的", &[BOB]);
+    let paid = |profiles: i64, n: i64| {
+        obj! {
+            "plan" => "pro", "max_profiles" => profiles, "max_seats" => 100, "vault_versions" => 20, "vault_max_bytes" => 20 << 20,
+            "exp" => now() as i64 + n * DAY,
+        }
+    };
+    let old = obj! {
+        "v" => 1,
+        "owner_free_teams" => obj! {},
+        "paid_teams" => obj! { signed.as_str() => paid(500, 3650), bought.as_str() => paid(50, 100) },
+        "redeemed_codes" => obj! { "OLD-1" => bought.as_str() },
+        "rosters" => obj! {},
+    };
+    gw.rewrite(|doc| *doc = old.clone());
+    assert_eq!(gw.free(&m, &signed, None)[2..5], ["pro", "1", "500"], "再激活一次：还是原来那一档");
+    assert_eq!(left(&m, &signed).1, 3650);
+    assert!(gw.redeem(&m, &bought, "OLD-1")[8].contains("天数没有变"));
+    assert_eq!(left(&m, &bought), ("pro".to_string(), 100, Vec::new()));
+    refused(&gw.activate(&m, "redeem", &signed, &[], "OLD-1\n"), "denied");
+    gw.redeem(&m, &bought, "MAX-1");
+    assert_eq!(left(&m, &bought), ("max".to_string(), 10, vec![("Pro".to_string(), 100)]), "升档：原来剩的天数留着");
+    assert_eq!(fsx::read_json(gw.dir.join("data/commercial-state.json.v1")), old, "原来的那一份留着");
 }
 
 fn setup_walks_through_the_steps(t: &mut Ctx) {
-    let gw = Gateway::start(t, &obj! {});
+    let gw = Gateway::start(t, &obj! {}, &[]);
     let mut m = gw.mac(t, "setup");
     let app = m.sb.home.join("Apps/CCA Chromium.app");
     m.sb.set_env("CCA_CHROMIUM_APP", "");
@@ -348,25 +572,27 @@ fn setup_walks_through_the_steps(t: &mut Ctx) {
         (s["BS_STEP"].clone(), s["BS_ACTION"].clone(), s["BS_READY"] == "1")
     };
     let step = |a: &str, b: &str| (a.to_string(), b.to_string(), false);
+    let now = |s: &BTreeMap<String, String>| ["BS_STEP", "BS_ACTION", "BS_TID", "BS_ENROLL"].map(|k| s[k].clone());
 
-    // 1. 一个 Team 都没有：激活浏览器服务，到时候自动建一个只在这台上的「个人组」
+    // 1. 下载。一个 Team 都没有：之前先给自动建的「个人组」开免费版，不用注册
     let s = setup(&m, "-");
-    assert_eq!((s["BS_STEP"].as_str(), s["BS_ACTION"].as_str(), s["BS_TID"].as_str()), ("service", "activate", ""));
-    assert!(s["BS_WHY"].contains("个人组") && s["BS_FREE"].contains("3 个") && s["BS_PAID"].contains("Max"), "{s:?}");
-    // 建了、还没激活：说的就是它
+    assert_eq!(now(&s), ["kernel", "install", "", "1"]);
+    assert!(s["BS_WHY"].contains("不用注册") && s["BS_PAID"].contains("Max"), "{s:?}");
+    // 有一个、还没激活：开的就是它
     let (tid, _) = new_team(&m, "示例组", &[ALICE, BOB, CAROL, DAVE]);
     let s = setup(&m, ALICE);
-    assert_eq!((s["BS_STEP"].as_str(), s["BS_ACTION"].as_str(), s["BS_TID"].as_str()), ("service", "activate", tid.as_str()));
+    assert_eq!(now(&s), ["kernel", "install", tid.as_str(), "1"]);
     assert_eq!((s["BS_ADMIN"].as_str(), s["BS_WHO"].as_str()), ("1", "claude:alice@example.com"));
-
-    // 2. 激活时点名的账号一定有份（不照字母的先后把它挤掉）；接着是下载内核
-    let got = gw.free(&m, &tid, "owner@example.com", Some("claude:dave@example.com"));
+    // 开的时候点名的账号一定有份（不照字母的先后把它挤掉）；接着是下载
+    let got = gw.free(&m, &tid, Some("claude:dave@example.com"));
     assert_eq!((got[3].as_str(), got[4].as_str(), got[7].as_str()), ("3", "3", "1"), "{got:?}");
-    assert_eq!(at(&m, DAVE), step("kernel", "install"));
-    let three = lines(&helper(&m, &["browser-setup", DAVE, "show"], "")).join("\n");
-    assert!(three.contains("✓ 浏览器服务") && three.contains("› 安装内核") && three.contains("· 启用账号"), "{three}");
+    let s = setup(&m, DAVE);
+    assert_eq!(now(&s), ["kernel", "install", tid.as_str(), ""]);
+    assert!(s["BS_WHY"].contains("示例组"), "{s:?}");
+    let two = lines(&helper(&m, &["browser-setup", DAVE, "show"], "")).join("\n");
+    assert!(two.contains("› 下载浏览器") && two.contains("· 启用账号") && two.lines().count() == 2, "{two}");
 
-    // 3. 装好了：点名的那个能用了；名额给满了，排不上的要换一个或者升级
+    // 2. 装好了：点名的那个能用了；名额给满了，排不上的要换一个或者升级
     m.sb.set_env("CCA_CHROMIUM_APP", &app);
     assert_eq!(at(&m, DAVE), ("ready".to_string(), String::new(), true));
     assert_eq!(at(&m, CAROL), step("slot", "upgrade"));
@@ -377,7 +603,7 @@ fn setup_walks_through_the_steps(t: &mut Ctx) {
     lines(&helper(&m, &["team-browser-profile", &tid, "rm", "claude:bob@example.com"], ""));
     assert_eq!(at(&m, CAROL), step("slot", "enable"), "空出来了：启用就行");
     assert_eq!(idle(&m).list().len(), 2);
-    assert_eq!(at(&m, "-"), ("ready".to_string(), String::new(), true), "没挑账号的只看前两步");
+    assert_eq!(at(&m, "-"), ("ready".to_string(), String::new(), true), "没挑账号的只看下载那一步");
 
     // App 的账号页照同一份算，看的时候什么都不写
     for email in [ALICE, BOB, CAROL, DAVE] {
@@ -388,12 +614,12 @@ fn setup_walks_through_the_steps(t: &mut Ctx) {
             "{email}"
         );
         let done: Vec<bool> = g["steps"].list().iter().map(|x| x["done"].bool()).collect();
-        assert_eq!(done, [true, true, email == ALICE || email == DAVE], "{email}：{g}");
+        assert_eq!(done, [true, email == ALICE || email == DAVE], "{email}：{g}");
     }
 }
 
 fn the_teams_config_follows_the_account(t: &mut Ctx) {
-    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") });
+    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
     let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
     // 管理员的这台早就在用 alice 的浏览器了，还是旧版策略的记录
     assert_eq!(prepare(&admin, ALICE).code, 0);
@@ -461,7 +687,7 @@ fn the_teams_config_follows_the_account(t: &mut Ctx) {
 }
 
 fn a_used_browser_is_never_switched_silently(t: &mut Ctx) {
-    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") });
+    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
     let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
     // 成员加入以前就在用 alice 的浏览器
     assert_eq!(prepare(&member, ALICE).code, 0);
@@ -496,10 +722,10 @@ fn a_used_browser_is_never_switched_silently(t: &mut Ctx) {
 }
 
 fn swapping_an_account_is_all_or_nothing(t: &mut Ctx) {
-    let gw = Gateway::start(t, &obj! { "SMALL-1" => obj! { "plan" => "pro", "max_profiles" => 3 } });
+    let gw = Gateway::start(t, &obj! { "SMALL-1" => obj! { "plan" => "pro", "max_profiles" => 3 } }, &[]);
     let m = gw.mac(t, "swap");
     let (tid, _) = new_team(&m, "示例组", &[ALICE, BOB, CAROL, DAVE]);
-    gw.free(&m, &tid, "owner@example.com", None);
+    gw.free(&m, &tid, None);
     let on = || -> Vec<String> {
         let l = lines(&helper(&m, &["team-browser-profile", &tid, "list"], ""));
         l[3..].iter().map(|r| r.split('\t').nth(1).expect("邮箱").to_string()).collect()

@@ -1121,8 +1121,9 @@ fn cloud_push(key: &str, email: &str) -> R<()> {
     let reply = std::str::from_utf8(&body).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()).unwrap_or_default();
     if code != 200 {
         let msg = reply.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("云端同步失败（HTTP {code}）"));
-        let err_code = match (code, reply.str("error").as_deref()) {
-            (402, _) => "browser_quota",
+        let err_code = match code {
+            402 => "browser_quota",
+            413 => "browser_big",
             _ => "browser_cloud",
         };
         return refuse(err_code, msg);

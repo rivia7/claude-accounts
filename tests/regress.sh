@@ -4025,7 +4025,7 @@ ssh-keygen -q -t ed25519 -N '' -C cca-owner-test -f "$CS/owner_ed25519"
 ssh-keygen -q -t ed25519 -N '' -C cca-wrong-test -f "$CS/wrong_ed25519"
 printf '{"MAX-1": {"plan": "max"}}\n' > "$CS/codes.json"; chmod 600 "$CS/codes.json"
 "$HELPER_BIN" commercial-server --cert "$CS/cert.pem" --key "$CS/key.pem" --signing-key "$CS/signing.key" \
-	--owner-pubkey "$CS/owner_ed25519.pub" --data-dir "$CS/data" --kernel-dir "$CS/kernels" --codes-file "$CS/codes.json" --otp-log "$CS/otp.jsonl" \
+	--owner-pubkey "$CS/owner_ed25519.pub" --data-dir "$CS/data" --kernel-dir "$CS/kernels" --codes-file "$CS/codes.json" \
 	--listen 127.0.0.1:0 --port-file "$CS/port" >>"$CS/log" 2>&1 &
 CS_PID=$!; TMPIDS="$TMPIDS $CS_PID"
 for i in $(seq 1 50); do [ -s "$CS/port" ] && break; sleep 0.1; done
@@ -4042,7 +4042,7 @@ ok "没激活浏览器服务时单独装内核：不装，说去运行安装引�
 out=$(run CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca team activate --owner --owner-key "$CS/wrong_ed25519" --endpoint "$CS_URL" --pins "$CS_PIN" 2>&1); rc=$?
 ok "cca team activate --owner：伪造的私钥无法通过商业网关挑战签名核验" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "私钥签名校验未通过"'
 out=$(runev env CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca team activate --owner --owner-key "$CS/owner_ed25519" --endpoint "$CS_URL" --pins "$CS_PIN" 2>&1); rc=$?
-ok "cca team activate --owner：维护者离线私钥完成一次性挑战签名，直接激活 Pro 套餐（500 个独立 Profile）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "激活好了「个人组」：● Pro，独立浏览器 [0-9]*/500" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_activated\""'
+ok "cca team activate --owner：维护者离线私钥完成一次性挑战签名，直接激活 Pro 套餐（表上的十倍：200 个独立浏览器）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "激活好了「个人组」：● Pro，独立浏览器 [0-9]*/200" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_activated\""'
 rm -f "$T/app-open/$((900000000 + $$))"
 mk_cr_rel 159.0.8154.108-cca.1 159.0.8154.108
 out=$(sess '{"browser.kernel_install":[{"v":"y"}]}' -- /usr/bin/env CCA_COMMERCIAL_PUBKEY="$CS_PUB" CCA_BROWSER_ARCH=arm64 CCA_CHROMIUM_APP= CCA_CHROME_APP= CCA_SYSTEM_CHROME_APP= cca web alice 2>&1); rc=$?
@@ -4053,7 +4053,7 @@ ok "cca browser kernel update：零停机热升级到新版本目录并切换 cu
 out=$(runev env CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca browser kernel rollback 2>&1); rc=$?
 st_k=$(run CCA_COMMERCIAL_PUBKEY="$CS_PUB" cca browser kernel status 2>&1)
 ok "cca browser kernel rollback & status：一键原子回滚到上一版，status 显示当前激活的内核版本、经哪个 Team 的浏览器服务下载和它的档位" '[ $rc -eq 0 ] && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.1\"" && printf "%s" "$st_k" | grep -qF "159.0.8154.108-cca.1" && printf "%s" "$st_k" | grep -qF "「个人组」 ● Pro"'
-# 安装引导（cca browser setup）：激活浏览器服务 → 下载 → 给账号启用，一次做完，App 里是提问会话；各档的徽标；Team 给账号定的配置
+# 安装引导（cca browser setup）：开免费版（不用注册）、下载、给账号启用，一次做完，什么都不用填；各档的徽标；Team 给账号定的配置
 #（docs/dev/browser.md「安装引导」「套餐」「配置的同步」）。网关只认 $CSE 里的这一台：别的命令都不带它，绝不连线上的
 rm -rf "$H/.cca/kernels" "$H/.cca/teams"; rm -f "$T/app-open/$((900000000 + $$))"
 CSE=(CCA_COMMERCIAL_ENDPOINT="$CS_URL" CCA_COMMERCIAL_PINS="$CS_PIN" CCA_COMMERCIAL_PUBKEY="$CS_PUB" CCA_BROWSER_ARCH=arm64 CCA_CHROMIUM_APP= CCA_CHROME_APP= CCA_SYSTEM_CHROME_APP=)
@@ -4062,21 +4062,22 @@ edit_table 'j["bob@example.com"] = "US-C"; j["carol@example.com"] = "US-D"; j["e
 cp "$H/.cca/accounts.json" "$T/tbl.setup"
 out=$(runev "${CSE[@]}" cca web alice 2>&1); rc=$?
 run "${CSE[@]}" cca _gui state > "$T/st.setup" 2>/dev/null </dev/null
-ok "浏览器还没准备好时打开网页版（不能问的时候）：不退回系统的浏览器，说差哪一步；App 收到 terminal 事件 browser_setup（在 App 里接着装）；_gui state 里说下一步是激活、会建一个「个人组」" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"no_chrome\" and \"还没准备好\" in e[\"message\"]" && evq "e[\"ev\"] == \"terminal\" and e[\"code\"] == \"browser_setup\" and e[\"argv\"] == [\"browser\", \"setup\", \"alice@example.com\"]" && jok "(lambda s: s[\"ready\"] is False and s[\"step\"] == \"service\" and s[\"action\"] == \"activate\" and s[\"team\"] is None and \"个人组\" in s[\"why\"])(acct(0, \"alice@example.com\")[\"browser\"][\"setup\"])" < "$T/st.setup"'
-out=$(run "${CSE[@]}" CCA_TTY="$(ans 3)" cca browser setup alice 2>&1); rc=$?
-sess '{}' -- /usr/bin/env "${CSE[@]}" cca browser setup alice >/dev/null 2>&1; rc2=$?
-ok "安装引导：先不激活（终端里选了先不激活、App 里取消）：什么都不建，说以后怎么接着做" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "先不装：以后运行 cca browser setup 接着做" && [ $rc2 -ne 0 ] && [ "$(asks)" = browser.setup_plan ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cancelled\"" && [ ! -e "$H/.cca/teams/index.json" ]'
-a='{"browser.setup_plan":[{"v":"free"}],"browser.setup_email":[{"email":"not an email"},{"email":"owner@example.com"}],"team.activate_otp":[{"otp":"000000"},{"otp":{"jsonl":"'"$CS/otp.jsonl"'","key":"code"}}]}'
-out=$(sess "$a" -- /usr/bin/env "${CSE[@]}" cca browser setup alice 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_setup.jsonl"
-ok "安装引导（提问会话）：选免费版、验证邮箱（邮箱不对、验证码不对都带着原因重问）、下载、启用，一次走完；建的「个人组」不动账号表；result 事件 browser_setup" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.setup_plan browser.setup_email browser.setup_email team.activate_otp team.activate_otp" ] && evq "e.get(\"q\") == \"browser.setup_plan\" and [o[\"value\"] for o in e[\"fields\"][0][\"options\"]] == [\"free\", \"code\"]" && evq "e.get(\"q\") == \"browser.setup_email\" and e[\"fields\"][0][\"error\"]" && evq "e.get(\"q\") == \"team.activate_otp\" and e[\"fields\"][0][\"error\"]" && [ "$(lastres)" = browser_setup ] && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.2/CCA Chromium.app" ] && cmp -s "$H/.cca/accounts.json" "$T/tbl.setup"'
+ok "浏览器还没准备好时打开网页版（不能问的时候）：不退回系统的浏览器，说差哪一步；App 收到 terminal 事件 browser_setup（在 App 里接着装）；_gui state 里说下一步是下载、不用注册" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"no_chrome\" and \"还没准备好\" in e[\"message\"]" && evq "e[\"ev\"] == \"terminal\" and e[\"code\"] == \"browser_setup\" and e[\"argv\"] == [\"browser\", \"setup\", \"alice@example.com\"]" && jok "(lambda s: s[\"ready\"] is False and s[\"step\"] == \"kernel\" and s[\"action\"] == \"install\" and s[\"team\"] is None and \"不用注册\" in s[\"why\"] and [x[\"id\"] for x in s[\"steps\"]] == [\"kernel\", \"slot\"])(acct(0, \"alice@example.com\")[\"browser\"][\"setup\"])" < "$T/st.setup"'
+out=$(run "${CSE[@]}" CCA_TTY="$(ans n)" cca web alice 2>&1); rc=$?
+sess '{}' -- /usr/bin/env "${CSE[@]}" cca web alice >/dev/null 2>&1; rc2=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_setup.jsonl"
+ok "打开网页版时才走到安装引导的先问一句：不装（终端里答不、App 里取消）的话什么都不建、不下载，说以后怎么接着做" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "没有安装：以后运行 cca browser setup 接着做" && [ $rc2 -ne 0 ] && [ "$(asks)" = browser.kernel_install ] && evq "e.get(\"q\") == \"browser.kernel_install\" and \"不用注册\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cancelled\"" && [ ! -e "$H/.cca/teams/index.json" ] && [ ! -e "$H/.cca/kernels" ]'
+out=$(sess '{}' -- /usr/bin/env "${CSE[@]}" cca browser setup alice 2>&1); rc=$?
+ok "安装引导（提问会话）：什么都不问，开免费版、下载、启用一次走完；建的「个人组」不动账号表；result 事件 browser_setup" '[ $rc -eq 0 ] && [ -z "$(asks)" ] && [ "$(lastres)" = browser_setup ] && printf "%s" "$out" | grep -q "激活好了「个人组」：○ Free，独立浏览器 3/3" && [ -d "$H/.cca/kernels/cca-chromium/versions/159.0.8154.108-cca.2/CCA Chromium.app" ] && cmp -s "$H/.cca/accounts.json" "$T/tbl.setup"'
 out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca browser setup alice 2>&1); rc=$?
 ls_t=$(run "${CSE[@]}" cca team ls 2>&1); pl_t=$(run "${CSE[@]}" cca team plans 2>&1)
-ok "都好了再运行一次：什么都不问，说怎么打开；cca team ls 和 cca team plans 说现在是哪一档（不上色时靠记号也分得开）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "准备好了：打开网页版运行 cca web alice@example.com" && printf "%s" "$ls_t" | grep -q "个人组（.*浏览器服务 ○ Free 3/3" && printf "%s" "$pl_t" | grep -q "○ Free.*● Pro.*◆ Max.*✦ Ultra" && printf "%s" "$pl_t" | grep -qF "▲ 现在"'
+st_t=$(run "${CSE[@]}" cca team activate 2>&1); fr_t=$(run "${CSE[@]}" cca team activate 个人组 --free 2>&1)
+ok "都好了再运行一次：什么都不问，说怎么打开；cca team ls 和 cca team plans 说现在是哪一档（不上色时靠记号也分得开）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "准备好了：打开网页版运行 cca web alice@example.com" && printf "%s" "$ls_t" | grep -q "个人组（.*浏览器服务 ○ Free 3/3" && printf "%s" "$pl_t" | grep -q "○ Free.*● Pro.*◆ Max.*✦ Ultra" && printf "%s" "$pl_t" | grep -qF "▲ 现在" && printf "%s" "$pl_t" | grep -q "设备都不限"'
+ok "cca team activate：激活过的什么都不写是说现在怎样；--free 再来一遍还是它，说有激活码怎么用" 'printf "%s" "$st_t" | grep -q "「个人组」的浏览器服务：○ Free" && printf "%s" "$st_t" | grep -q "◆ Max\|● Pro" && printf "%s" "$fr_t" | grep -q "激活好了「个人组」：○ Free，独立浏览器 3/3" && printf "%s" "$fr_t" | grep -q "有激活码的话：cca team activate [0-9a-f]* --code"'
 run "${CSE[@]}" cca _gui state > "$GF/state_browser_setup.json" 2>/dev/null </dev/null
 ok "_gui state：alice 都好了，配置和 Team 的一致（这台先用着的那一份定给了 Team）；没轮到名额的 erin 差「启用」这一步、说满了；config.teams 里是哪一档、哪些账号启用了、还有哪些没有；config.browser_plans 是四档" 'jok "(lambda a, b, p: a[\"setup\"][\"ready\"] and a[\"config\"][\"state\"] == \"synced\" and a[\"config\"][\"rev\"] == 1 and b[\"setup\"][\"step\"] == \"slot\" and b[\"setup\"][\"action\"] == \"upgrade\" and \"3/3\" in b[\"setup\"][\"why\"] and p[\"plan\"] == \"free\" and p[\"tier\"] == \"entry\" and p[\"next\"][\"id\"] == \"pro\" and \"alice@example.com\" in p[\"browser_profiles\"][\"claude\"] and \"erin@example.com\" in p[\"idle_profiles\"][\"claude\"])(acct(0, \"alice@example.com\")[\"browser\"], acct(0, \"erin@example.com\")[\"browser\"], d[\"config\"][\"teams\"][0][\"browser_plan\"]) and [p[\"id\"] for p in d[\"config\"][\"browser_plans\"]] == [\"free\", \"pro\", \"max\", \"ultra\"]" < "$GF/state_browser_setup.json"'
 a='{"browser.setup_full":[{"v":"code"}],"team.activate_code":[{"code":"NOPE"},{"code":"MAX-1"}]}'
 out=$(sess "$a" -- /usr/bin/env "${CSE[@]}" cca browser setup erin@example.com 2>&1); rc=$?
-ok "名额满了（免费版）：问怎么办，输激活码（没有这个码的当场重输，码不进事件文件和输出）升到 Max，接着就给这个账号启用" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.setup_full team.activate_code team.activate_code" ] && evq "e.get(\"q\") == \"browser.setup_full\" and [o[\"value\"] for o in e[\"fields\"][0][\"options\"]] == [\"code\", \"rm\"]" && evq "e.get(\"q\") == \"team.activate_code\" and e[\"fields\"][0][\"kind\"] == \"secret\" and e[\"fields\"][0][\"error\"]" && [ "$(lastres)" = browser_setup ] && printf "%s" "$out" | grep -q "激活好了「个人组」：◆ Max，独立浏览器 [0-9]*/200" && ! grep -q "MAX-1" "$T/ev.jsonl" && ! printf "%s" "$out" | grep -q "MAX-1"'
+ok "名额满了（免费版）：问怎么办，输激活码（没有这个码的当场重输，码不进事件文件和输出）升到 Max，接着就给这个账号启用" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.setup_full team.activate_code team.activate_code" ] && evq "e.get(\"q\") == \"browser.setup_full\" and [o[\"value\"] for o in e[\"fields\"][0][\"options\"]] == [\"code\", \"rm\"]" && evq "e.get(\"q\") == \"team.activate_code\" and e[\"fields\"][0][\"kind\"] == \"secret\" and e[\"fields\"][0][\"error\"]" && [ "$(lastres)" = browser_setup ] && printf "%s" "$out" | grep -q "激活好了「个人组」：◆ Max，独立浏览器 [0-9]*/60" && printf "%s" "$out" | grep -q "用到 20[0-9-]*" && ! grep -q "MAX-1" "$T/ev.jsonl" && ! printf "%s" "$out" | grep -q "MAX-1"'
 out=$(runev "${CSE[@]}" cca team browser-profile 个人组 rm claude:alice@example.com 2>&1); rc=$?; rv=$(lastres)
 out2=$(runev "${CSE[@]}" cca web alice 2>&1); rc2=$?
 ok "移出一个账号（result 事件 team_browser_profile）：它的网页版不打开，说还没给它启用，App 里接着启用" '[ $rc -eq 0 ] && [ "$rv" = team_browser_profile ] && [ $rc2 -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_quota\"" && evq "e[\"ev\"] == \"terminal\" and e[\"code\"] == \"browser_setup\""'
@@ -4097,7 +4098,10 @@ run "${CSE[@]}" cca _gui state > "$T/st.cfg2" 2>/dev/null </dev/null
 ok "同意以后换成 Team 的（自己原来的留着）；再同意一次换回自己的（和 Team 的不一样，照实说）" '[ $rc -eq 0 ] && [ "$rv" = browser_config ] && jok "(lambda c: c[\"state\"] == \"synced\" and c[\"own_kept\"])(acct(0, \"alice@example.com\")[\"browser\"][\"config\"])" < "$T/st.cfg" && [ $rc2 -eq 0 ] && [ "$(lastres)" = browser_config ] && jok "(lambda c: c[\"state\"] == \"differs\" and c[\"theirs\"][\"chip\"])(acct(0, \"alice@example.com\")[\"browser\"][\"config\"])" < "$T/st.cfg2"'
 rm -rf "$H/.cca/kernels"
 out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca browser setup alice 2>&1); rc=$?
-ok "终端里自己运行 cca browser setup：先列三步各好了没有，差下载就直接下载，不再逐步问" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "◆ Max" && printf "%s" "$out" | grep -q "CCA-Chromium 159.0.8154.108-cca.2 装好了" && printf "%s" "$out" | grep -qF "准备好了"'
+ok "终端里自己运行 cca browser setup：先列两步各好了没有，差下载就直接下载，不再逐步问；第一次装的不说有上一版" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "› 下载浏览器  从「个人组」的通道下载" && printf "%s" "$out" | grep -q "CCA-Chromium 159.0.8154.108-cca.2 装好了（/.*CCA Chromium.app）" && ! printf "%s" "$out" | grep -q "上一版" && printf "%s" "$out" | grep -qF "准备好了"'
+printf '{"MAX-1": {"plan": "max", "revoked": true}}\n' > "$CS/codes.json"
+run "${CSE[@]}" cca _team-sync >/dev/null 2>&1; ls_t=$(run "${CSE[@]}" cca team ls 2>&1)
+ok "激活码退了款：后台同步 Team 时顺带和授权网关对一遍，换回免费版" 'printf "%s" "$ls_t" | grep -q "个人组（.*浏览器服务 ○ Free"'
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 tm_stop "$CS_PID"
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS"
@@ -6717,7 +6721,7 @@ ok "设备标识：旧配置迁移、共享链接、客户端重置、改别名�
 ok "共享资料：历史记忆配置跨账号可见，未知状态隔离，配置合并和冲突副本保留" 'suite_ok shared_state'
 ok "浏览器隔离：不降级默认浏览器，预检和启动失败传递" 'suite_ok isolation_browser'
 ok "账号浏览器的资料：本机的备份（不带缓存、不跟着链接走、留最近的 5 份，刚要恢复的那一份不清）、恢复（先自动备份现在的，换回来、标成正常退出）、中途被打断的换回去、Chrome 开着时什么都不做；换一台 Mac 的导出、导入（经假的无界面 Chrome 读写 Cookie：口令加密、文件里没有明文、只带登录状态 书签 Local Storage，另一台用自己的密钥写回去、读回来核对过才换上，编号跟着走），口令、文件、账号、工具不对时停下，_gui state 只读" 'suite_ok browser_data'
-ok "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用、输错几次作废，引导三步照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动" 'suite_ok browser_plans'
+ok "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用，续费的天数往后加、升档当场换上、剩的天数留着，退了款的收回去，到期以后启用过的照常打得开，免费版什么都不填、按网络限量，以前的账本接着用，引导照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动" 'suite_ok browser_plans'
 ok "泄露检测：失败结果不误报通过，区分宿主探针与浏览器" 'suite_ok isolation_leaks'
 ok "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要" 'suite_ok local_udp'
 ok "多设备共用路由器：只有这台设备时账号表逐字节不变，合并时保留别的设备的槽位、共用账号不重复、本机端口写回并集槽位" 'suite_ok router_merge'

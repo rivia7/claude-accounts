@@ -812,8 +812,11 @@ public struct HostBrowserPlan: Sendable, Equatable {
     public let tier: String
     public let used: Int
     public let max: Int
+    /// 付费的什么时候到期；免费的没有
     public let expiresEpoch: Double?
     public let expired: Bool
+    /// 到期以后接着用的那一档的名字（`then`）；后面没有了是 nil
+    public let laterLabel: String?
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any], let id = Texts0.nonEmpty(clean(j["id"], 16)) else { return nil }
@@ -824,6 +827,7 @@ public struct HostBrowserPlan: Sendable, Equatable {
         max = Swift.max(roundedInt(j["max"]) ?? 0, 0)
         expiresEpoch = finiteNumber(j["exp"])
         expired = jsonBool(j["expired"]) ?? false
+        laterLabel = Texts0.nonEmpty(clean(j["then"], 24))
     }
 
     /// 付费的（免费的没有到期这回事）

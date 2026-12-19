@@ -168,9 +168,9 @@ object DemoAccounts {
     private fun local(epoch: Double, pattern: String): String =
         DateTimeFormatter.ofPattern(pattern, Locale.ROOT).format(Instant.ofEpochMilli((epoch * 1000).toLong()).atZone(ZoneId.systemDefault()))
 
-    /** 演示的 Team 的浏览器服务是哪一档（status.rs 的 team_of 的 plan）：Pro，2/50 个账号，明年到期 */
+    /** 演示的 Team 的浏览器服务是哪一档（status.rs 的 team_of 的 plan）：Pro，2/20 个账号，明年到期 */
     private fun plan(now: Double): Map<String, Any?> =
-        mapOf("id" to "pro", "label" to "Pro", "tier" to "standard", "used" to 2, "max" to 50, "exp" to roundAway(now + 323 * 86400))
+        mapOf("id" to "pro", "label" to "Pro", "tier" to "standard", "used" to 2, "max" to 20, "exp" to roundAway(now + 323 * 86400))
 
     /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑） */
     const val OWN_HARDWARE = "MacBook Pro 14\" · Apple M4 Pro"

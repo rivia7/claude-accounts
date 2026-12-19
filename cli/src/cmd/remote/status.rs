@@ -985,6 +985,10 @@ fn team_of(snap: &Dict, hub: HubKind) -> Option<Dict> {
         if flag(&p, "expired") {
             plan.set("expired", true);
         }
+        // 到期以后接着用的那一档叫什么（换成更大的一档时原来剩下的、先买好的）
+        if let Some(next) = p.list("later").and_then(|l| l.items().first().and_then(|x| x.as_dict())) {
+            plan.set("then", text(&next, "label", 24));
+        }
         d.set("plan", plan);
     }
     Some(d)
@@ -3358,6 +3362,7 @@ mod tests {
                 "browser_plan" => dict! {
                     "activated" => true, "plan" => "max", "label" => "Max", "tier" => "advanced", "max_profiles" => 200, "used_profiles" => 3,
                     "expires_epoch" => NOW + 86400.0, "expired" => false, "endpoint" => "https://cca.example.com",
+                    "later" => crate::list![dict! { "plan" => "pro", "label" => "Pro", "days" => 200 }],
                 },
             })
         };
@@ -3373,7 +3378,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                r#"{{"name":"示例 Team","role":"admin","state":"ok","seq":7,"accounts":5,"device":"studio","host":"hub.example.com:18445","coadmin":true,"joined":{},"update":"手机上查看账号","plan":{{"id":"max","label":"Max","tier":"advanced","used":3,"max":200,"exp":{}}}}}"#,
+                r#"{{"name":"示例 Team","role":"admin","state":"ok","seq":7,"accounts":5,"device":"studio","host":"hub.example.com:18445","coadmin":true,"joined":{},"update":"手机上查看账号","plan":{{"id":"max","label":"Max","tier":"advanced","used":3,"max":200,"exp":{},"then":"Pro"}}}}"#,
                 (NOW - 86400.0) as i64,
                 (NOW + 86400.0) as i64
             ),

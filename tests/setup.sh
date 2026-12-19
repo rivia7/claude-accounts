@@ -550,6 +550,7 @@ case "$url" in   # 直连的第三方 API 接口（不能落到下面真的 curl
 		else printf '{"country": "United States", "region": "", "city": "", "isp": "Example ISP", "country_code": "us"}'; fi
 		exit 0 ;;
 	https://*ip.net.coffee/*) echo "CURL direct $url" >> "$CCA_T/curl.log"; exit 7 ;;   # 别的 ip.net.coffee 接口不该直连
+	https://cca.ccax.ai/*) echo "CURL commercial $url" >> "$CCA_T/curl.log"; exit 7 ;;   # 官方的授权网关：测试绝不连它（要用的自己起一个，带 CCA_COMMERCIAL_ENDPOINT）
 	https://claude.ai/cdn-cgi/trace|https://chatgpt.com/cdn-cgi/trace|https://www.cloudflare.com/cdn-cgi/trace)
 		# 直连的出口（服务器上安装时测能不能直连）：默认美国；direct_down 时连不上，direct_loc 里写地区代码时出口在那里
 		echo "CURL direct $url" >> "$CCA_T/curl.log"

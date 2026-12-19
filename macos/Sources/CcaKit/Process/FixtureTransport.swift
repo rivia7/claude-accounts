@@ -22,7 +22,8 @@ import Foundation
 /// | `relay use` / `prefer` / `speedtest` / `ip` | 直接成功（没有真的改） | — |
 /// | `mail trust-forwarder KEY`（提问会话） | flow_mail_trust-forwarder.flow | — |
 /// | `_onboard`（配置向导，提问会话） | flow__onboard.flow | — |
-/// | `browser setup KEY`（安装引导，提问会话）、`team activate …` | flow_browser_setup.flow（哪个账号、哪个 Team 都用它） | — |
+/// | `browser setup KEY`（安装引导，提问会话） | flow_browser_setup.flow（哪个账号都用它） | — |
+/// | `team activate <Team> [--code]`（提问会话） | flow_team_activate.flow（哪个 Team 都用它） | — |
 /// | `team devices <Team> --json` | team_devices.json | — |
 /// | `team invite …` | 演示用的邀请链接（运行时拼出来） | — |
 /// | `team sync` / `leave` / `revoke` / `grant` / `map` / `alias` / `forwarder` / `export` / `import` | 直接成功（没有真的改、没有写文件） | — |
@@ -302,7 +303,7 @@ struct FixtureTransport: Transport {
         if args.first == "team", args.dropFirst().first == "deploy" { args = ["team", "deploy"] }   // 哪个 Team 都用同一个演示流程
         if args.first == "team", args.dropFirst().first == "leave" { args = ["team", "leave"] }   // 删除 Team（管理员）：同上
         if args.first == "browser", args.dropFirst().first == "setup" { args = ["browser", "setup"] }   // 哪个账号都用同一个演示流程
-        if args.first == "team", args.dropFirst().first == "activate" { args = ["browser", "setup"] }   // 激活浏览器服务：和安装引导的第一步一样
+        if args.first == "team", args.dropFirst().first == "activate" { args = ["team", "activate"] }   // 输激活码：哪个 Team 都用同一个演示流程
         let name = "flow_" + args.joined(separator: "_") + ".flow"
         guard let d = read(name) else { throw SessionUnsupported() }
         return DemoSession(data: d)

@@ -884,7 +884,7 @@ enum Texts {
     /// 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关）
     static let exitTzNote = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
-    // MARK: 浏览器（Mac App 账号页的「浏览器」一节：说法和 Mac 的 Texts.browser… 一样；激活、安装、给账号启用，换一台 Mac 的导出、导入只在电脑上做）
+    // MARK: 浏览器（Mac App 账号页的「浏览器」一节：说法和 Mac 的 Texts.browser… 一样；安装、给账号启用，换一台 Mac 的导出、导入只在电脑上做）
 
     static let browserTitle = "浏览器"
     static let browserNotUsed = "这个账号的浏览器还没打开过，没有要备份的"
@@ -892,7 +892,7 @@ enum Texts {
     static let browserRestoring = "正在恢复…"
     static let browserSwitching = "正在换配置…"
 
-    /// 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep）；怎么做在下面那一句
+    /// 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep；service 只有 cca 4.1.0 的几个测试版有）；怎么做在下面那一句
     static func browserNeed(_ step: String) -> String {
         switch step {
         case "service": return "浏览器服务还没激活"

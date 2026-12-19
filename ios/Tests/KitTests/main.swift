@@ -805,9 +805,11 @@ do {
         if let p { j["plan"] = p }
         return HostTeam(json: j)
     }
-    let p = team(["id": "max", "label": " Max\u{7}", "tier": "advanced", "used": 12, "max": 200, "exp": 1825578000, "expired": true])?.plan
+    let p = team(["id": "max", "label": " Max\u{7}", "tier": "advanced", "used": 12, "max": 200, "exp": 1825578000, "expired": true,
+                  "then": " Pro\u{7}"])?.plan
     check(p?.id == "max" && p?.label == "Max" && p?.tier == "advanced" && p?.used == 12 && p?.max == 200 && p?.expiresEpoch == 1825578000
-          && p?.expired == true && p?.paid == true && team(["id": "free", "used": -1])?.plan.map { [$0.label, "\($0.used)", "\($0.paid)"] } == ["Free", "0", "false"]
+          && p?.expired == true && p?.paid == true && p?.laterLabel == "Pro"
+          && team(["id": "free", "used": -1])?.plan.map { [$0.label, "\($0.used)", "\($0.paid)", $0.laterLabel ?? "-"] } == ["Free", "0", "false", "-"]
           && team(["label": "Pro"])?.plan == nil && team(nil)?.plan == nil && team("pro")?.plan == nil,
           "Team 的 plan（浏览器服务是哪一档）：没有名字的照编号写，数不能是负的；没有编号、不是对象的是 nil")
 }

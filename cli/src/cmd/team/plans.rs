@@ -1,7 +1,7 @@
-//! 浏览器服务的套餐档位：一张表，`cca`（显示、激活、升级的提示）和商业网关（签发时的默认配额）同用（docs/dev/browser.md「套餐」）。
+//! 浏览器服务的套餐档位：一张表，`cca`（显示、激活、升级的提示）和授权网关（签发时的默认配额）同用（docs/dev/browser.md「套餐」）。
 //!
-//! 各档的功能一样（CCA-Chromium、按账号固定的配置和它的同步、云端备份），差在规模：几个浏览器、几台设备、云端留几份、一份多大。
-//! 一个 Team 手里的配额以网关签的 `PlanGrant` 为准（这张表改了不影响已经签出去的）；这里只给叫法、档位、先后和签发时的默认值。
+//! 各档的功能一样（CCA-Chromium、按账号固定的配置和它的同步、云端备份），设备都不限，只按独立浏览器的个数卖；云端留几份、一份多大跟着档位走。
+//! 一个 Team 手里的配额以网关签的 `PlanGrant` 为准（这张表改了不影响已经买了的）；这里只给叫法、档位、先后和签发时的默认值。
 //!
 //! 客户端只看 `plan` 的样子对不对（`plan_ok`）：不认得的照它自己的名字显示、不画徽记，以后加的档位在旧的 cca 上不会被当成没激活
 //! （4.1.0-beta.3 及以前只认 free、pro、business，不认得的当没激活）。网关签发时只认表里的。
@@ -28,8 +28,6 @@ pub struct Plan {
     pub tier: &'static str,
     /// 最多几个独立浏览器（账号）
     pub profiles: i64,
-    /// 最多几台成员设备
-    pub seats: i64,
     /// 云端给每个账号留几份备份
     pub versions: i64,
     /// 云端一份备份最大多少字节
@@ -38,13 +36,15 @@ pub struct Plan {
     pub listed: bool,
 }
 
-/// 免费版：网关签出去的 30 天到期，重新验证一次邮箱就续上
+/// 凭证、给界面的表里还带着的「最多几台成员设备」：哪一档都不限，写字段能写的最大值（旧的 cca 和 App 还读它）
+pub const SEATS: i64 = 10_000;
+
+/// 免费版：不用注册、不会到期
 pub const FREE: Plan = Plan {
     id: "free",
     label: "Free",
     tier: "entry",
     profiles: FREE_MAX_PROFILES as i64,
-    seats: 3,
     versions: 2,
     vault_bytes: DEFAULT_VAULT_MAX_BYTES,
     listed: true,
@@ -57,8 +57,7 @@ pub const PLANS: &[Plan] = &[
         id: "pro",
         label: "Pro",
         tier: "standard",
-        profiles: 50,
-        seats: 10,
+        profiles: 20,
         versions: 10,
         vault_bytes: DEFAULT_VAULT_MAX_BYTES * 2,
         listed: true,
@@ -67,8 +66,7 @@ pub const PLANS: &[Plan] = &[
         id: "max",
         label: "Max",
         tier: "advanced",
-        profiles: 200,
-        seats: 30,
+        profiles: 60,
         versions: 20,
         vault_bytes: DEFAULT_VAULT_MAX_BYTES * 4,
         listed: true,
@@ -78,7 +76,6 @@ pub const PLANS: &[Plan] = &[
         label: "Business",
         tier: "advanced",
         profiles: 200,
-        seats: 50,
         versions: 25,
         vault_bytes: DEFAULT_VAULT_MAX_BYTES * 4,
         listed: false,
@@ -87,31 +84,46 @@ pub const PLANS: &[Plan] = &[
         id: "ultra",
         label: "Ultra",
         tier: "premium",
-        profiles: 1000,
-        seats: 100,
-        versions: 50,
-        vault_bytes: DEFAULT_VAULT_MAX_BYTES * 8,
+        profiles: 200,
+        versions: 20,
+        vault_bytes: DEFAULT_VAULT_MAX_BYTES * 4,
         listed: true,
     },
 ];
 
-/// 一份凭证里的配额：（浏览器、设备、云端份数、单份上限）
-pub type Quota = (i64, i64, i64, i64);
+/// 一份凭证里的配额。先后按浏览器的个数，一样多的再看云端留几份、一份多大
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Quota {
+    pub profiles: i64,
+    pub versions: i64,
+    pub vault_bytes: i64,
+}
+
+impl Quota {
+    /// 收进凭证写得下的范围（`PlanGrant::from_dict` 查的就是这几个）
+    pub fn clamped(self) -> Quota {
+        Quota {
+            profiles: self.profiles.clamp(1, 10_000),
+            versions: self.versions.clamp(1, 100),
+            vault_bytes: self.vault_bytes.clamp(1024, ABS_VAULT_MAX_BYTES),
+        }
+    }
+}
 
 impl Plan {
-    #[cfg(test)]
-    fn quota(&self) -> Quota {
-        (self.profiles, self.seats, self.versions, self.vault_bytes)
+    pub fn quota(&self) -> Quota {
+        Quota { profiles: self.profiles, versions: self.versions, vault_bytes: self.vault_bytes }
     }
 
-    /// 维护者直签（`--owner`）的配额：同一档的，浏览器和设备十倍、云端两倍（不超过凭证本身的上限）
+    /// 维护者直签（`--owner`）的配额：同一档的，浏览器十倍、云端两倍（不超过凭证本身的上限）
     pub fn owner_quota(&self) -> Quota {
-        (
-            self.profiles.saturating_mul(10).min(10_000),
-            self.seats.saturating_mul(10).min(10_000),
-            self.versions.saturating_mul(2).min(100),
-            self.vault_bytes.saturating_mul(2).min(ABS_VAULT_MAX_BYTES),
-        )
+        let q = self.quota();
+        Quota {
+            profiles: q.profiles.saturating_mul(10),
+            versions: q.versions.saturating_mul(2),
+            vault_bytes: q.vault_bytes.saturating_mul(2),
+        }
+        .clamped()
     }
 
     pub fn paid(&self) -> bool {
@@ -147,11 +159,6 @@ pub fn paid_labels() -> String {
     PLANS.iter().filter(|p| p.paid() && p.listed).map(|p| p.label).collect::<Vec<_>>().join("、")
 }
 
-/// 免费版给多少，一句话
-pub fn free_text() -> String {
-    format!("{} 个独立浏览器、{} 台设备", FREE.profiles, FREE.seats)
-}
-
 /// 给人看的叫法：不认得的是它的名字、首字母大写
 pub fn label_of(id: &str) -> String {
     if let Some(p) = plan_of(id) {
@@ -175,7 +182,7 @@ pub fn next_of(id: &str) -> Option<&'static Plan> {
 fn plan_dict(p: &Plan) -> Dict {
     dict! {
         "id" => p.id, "label" => p.label, "tier" => p.tier, "paid" => p.paid(),
-        "profiles" => p.profiles, "seats" => p.seats, "vault_versions" => p.versions, "vault_max_bytes" => p.vault_bytes,
+        "profiles" => p.profiles, "seats" => SEATS, "vault_versions" => p.versions, "vault_max_bytes" => p.vault_bytes,
         "teams" => if p.paid() { V::None } else { V::Int(FREE_MAX_TEAMS as i64) },
         "swap_hours" => if p.paid() { V::Int(0) } else { V::Int(FREE_SWAP_COOLDOWN_SECS / 3600) },
     }
@@ -330,7 +337,6 @@ pub fn table(mine: &[String], paint: Paint) -> Vec<String> {
         out.push(l.trim_end().to_string());
     };
     row("独立浏览器", &|p| format!("{} 个", p.profiles));
-    row("成员设备", &|p| format!("{} 台", p.seats));
     row("云端备份", &|p| format!("各留 {} 份", p.versions));
     row("单份备份最大", &|p| mb_text(p.vault_bytes));
     row("能激活的 Team", &|p| if p.paid() { "不限".into() } else { format!("{FREE_MAX_TEAMS} 个") });
@@ -366,6 +372,7 @@ pub fn cmd_team_plans(args: &[String]) -> R<()> {
             for l in table(&mine, paint) {
                 out!("{l}");
             }
+            out!("  各档功能一样，设备都不限");
             for v in &views {
                 if let Some(g) = &v.grant {
                     let (used, max) = (v.enabled_profiles().len(), g.effective_max_profiles());
@@ -398,23 +405,23 @@ mod tests {
 
     #[test]
     fn higher_plans_never_give_less() {
-        for w in PLANS.windows(2) {
+        let listed: Vec<&Plan> = PLANS.iter().filter(|p| p.listed).collect();
+        for w in listed.windows(2) {
             let (a, b) = (w[0].quota(), w[1].quota());
-            assert!(a.0 <= b.0 && a.1 <= b.1 && a.2 <= b.2 && a.3 <= b.3, "{} → {}", w[0].id, w[1].id);
+            assert!(a.profiles < b.profiles, "{} → {}：往上一档浏览器要更多", w[0].id, w[1].id);
+            assert!(a.versions <= b.versions && a.vault_bytes <= b.vault_bytes, "{} → {}", w[0].id, w[1].id);
         }
+        let profiles: Vec<i64> = listed.iter().map(|p| p.profiles).collect();
+        assert_eq!(profiles, [3, 20, 60, 200]);
         let tiers: Vec<&str> = PLANS.iter().filter(|p| p.listed).map(|p| p.tier).collect();
         assert_eq!(tiers, ["entry", "standard", "advanced", "premium"], "列着的四档各有各的徽记");
         for p in PLANS {
             assert!(plan_ok(p.id));
-            assert!((1..=10_000).contains(&p.profiles) && (1..=10_000).contains(&p.seats), "{} 的配额要装得进凭证", p.id);
-            assert!((1..=100).contains(&p.versions) && p.vault_bytes <= ABS_VAULT_MAX_BYTES);
-            let o = p.owner_quota();
-            assert!(o.0 <= 10_000 && o.1 <= 10_000 && o.2 <= 100 && o.3 <= ABS_VAULT_MAX_BYTES);
+            assert_eq!(p.quota(), p.quota().clamped(), "{} 的配额要装得进凭证", p.id);
+            assert_eq!(p.owner_quota(), p.owner_quota().clamped());
         }
-        // 已经部署的网关给维护者直签的 Pro、Business 就是这两组数：表换了也不变
         const MIB: i64 = 1024 * 1024;
-        assert_eq!(plan_of("pro").map(Plan::owner_quota), Some((500, 100, 20, 20 * MIB)));
-        assert_eq!(plan_of("business").map(Plan::owner_quota), Some((2000, 500, 50, 40 * MIB)));
+        assert_eq!(plan_of("pro").map(Plan::owner_quota), Some(Quota { profiles: 200, versions: 20, vault_bytes: 20 * MIB }));
     }
 
     #[test]
@@ -463,7 +470,7 @@ mod tests {
         let t = table(&["max".into()], Paint::Plain);
         assert_eq!(t[0].split_whitespace().collect::<Vec<_>>(), ["○", "Free", "●", "Pro", "◆", "Max", "✦", "Ultra"]);
         let col = |l: &str, what: &str| width(&l[..l.find(what).unwrap_or_else(|| panic!("{l} 里没有 {what}"))]);
-        assert_eq!(col(&t[0], "◆"), col(&t[1], "200 个"));
+        assert_eq!(col(&t[0], "◆"), col(&t[1], "60 个"));
         assert_eq!(col(&t[0], "◆"), col(t.last().expect("有几行"), "▲"));
         assert!(t.iter().all(|l| width(l) <= 80), "80 列的终端放得下");
         assert_eq!(table(&[], Paint::Plain).len() + 1, t.len(), "还没激活的不标「现在」");

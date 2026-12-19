@@ -634,9 +634,9 @@ enum DemoAccounts {
         return f.string(from: Date(timeIntervalSince1970: epoch))
     }
 
-    /// 演示的 Team 的浏览器服务是哪一档（status.rs 的 team_of 的 plan）：Pro，2/50 个账号，明年到期
+    /// 演示的 Team 的浏览器服务是哪一档（status.rs 的 team_of 的 plan）：Pro，2/20 个账号，明年到期
     private static func plan(_ now: Double) -> [String: Any] {
-        ["id": "pro", "label": "Pro", "tier": "standard", "used": 2, "max": 50, "exp": (now + 323 * 86400).rounded()]
+        ["id": "pro", "label": "Pro", "tier": "standard", "used": 2, "max": 20, "exp": (now + 323 * 86400).rounded()]
     }
 
     /// 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）
