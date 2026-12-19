@@ -27,7 +27,10 @@
 - 第一次打开、换了配置以后向网关要一次（`POST /v1/browser/license`，要联网，不拿着锁等），存进 `browser.json` 的 `license`，以后打开不用联网。**里面没有到期日**：启用过的，套餐到期以后照常打得开。没要到的不打开，说清楚（`browser_license`；不在名单里、换得太多的是 `browser_quota`）。
 - 要第几版授权写在内核的 Info.plist 的 `CCALicense` 里；没有这一项的是以前的，不验。cca 写得出的是 `license::LEVEL`：内核要得更高时不打开，说先更新 cca；要安装包时也带上它，桶里的清单写着更高的（`"license": N`）回 426 `old_client`，以前的 cca 装不到自己打不开的内核。
 - 挡不住的：以前发出去的不验的内核，改程序文件的人。签过的配置拷到别的机器上也打得开：还是同一个账号的同一台「电脑」，多不出来。
-- 内核那一半在 cca-browser 仓库。原文、签名的写法**定了就不改**：`license.rs`、`tests/kit/spec.rs`、内核的测试用同一组数核对；改了的话每个账号都要重新要一次。
+- **内核怎么验**（cca-browser 仓库的补丁 000，`cca_license.{h,cc}`）：只认 `--cca-identity-file` 一个入口，用到身份以前先验；授权验得过才用 `fixed` 里的，平铺的只取会变的那几样。不行的不打开：退出码 78，stderr 一行 `cca-license: 原因`，再弹一条系统的提示。没给身份文件的就是一个普通的 Chromium。
+  渲染进程收到的是同一份原文，自己再验一遍（换一个渲染进程的办法绕不过去）。内核里钉着两把公钥：网关的和维护者的。单项指定指纹的那些开关（`--fingerprint…`）都去掉了。
+- 内核那一半的原文、签名的写法**定了就不改**：`license.rs`、`tests/kit/spec.rs`、内核的 `tests/verify_license.cc` 用同一组数核对；改了的话每个账号都要重新要一次。
+- 维护者自己用的两种（私钥从 stdin 给，`~/.ssh/cca_owner_ed25519`）：`cca-core commercial-issue kernel-dev --name 名字` 签一份**开发者许可**，只在这台 Mac 上有用（里面是硬件编号的摘要），什么配置都开得了：不经过 cca 的 cca-browser 和内核的冒烟测试靠它，放在 `~/.cca-browser/kernel-license.json`；`cca-core commercial-issue license --tid … --pid … --fixed-file …` 不经网关签一份普通的授权，试新内核用。
 
 ## 定下来的
 - **Cloudflare R2 统一预签名分发（`browser/kernel.rs`）**：去掉 GitHub Releases 内核分发方案，统一经已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 **Cloudflare R2 5 分钟有效 AWS4-HMAC-SHA256 预签名 HTTPS 直链**拉取 `.dmg`（及可选热更新 `fingerprint_catalog.json`），校验 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。启用了独立浏览器的账号在 Apple Silicon（`arm64`）的 Mac 上没装它时走「安装引导」（打开网页版这些顺带走到的先问 `q=browser.kernel_install`）；Intel（`x86_64`）的用 `/Applications/Google Chrome.app`。

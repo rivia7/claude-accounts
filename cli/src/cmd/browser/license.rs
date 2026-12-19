@@ -25,6 +25,7 @@ use crate::py::{json, path, R};
 use ring::signature::Ed25519KeyPair;
 
 const NS: &str = "cca-identity-license-v1";
+const DEV_NS: &str = "cca-kernel-dev-license-v1";
 /// 这一版 cca 写得出第几版的授权（向网关要安装包时带上：要得更高的内核不给它装）
 pub const LEVEL: i64 = 1;
 /// 内核的 Info.plist 里写着它要第几版授权的那一项；没有的是以前不验的
@@ -78,6 +79,36 @@ impl License {
             "sig" => self.sig.as_str(),
         }
     }
+}
+
+/// 开发者许可（放在身份文件的 `license.dev` 里）：维护者给自己的一台 Mac 签的，那台上什么配置都开得了。不经过 cca 的 cca-browser、
+/// 内核的冒烟测试用它。`host` 是 [`host_digest`]；内核认维护者的公钥
+pub fn dev_license(kp: &Ed25519KeyPair, name: &str, host: &str, iat: i64) -> Option<Dict> {
+    if name.trim().is_empty() || name.chars().any(char::is_control) || !hex64_ok(host) {
+        return None;
+    }
+    let sig = b64encode(kp.sign(format!("{DEV_NS}\0{name}\0{host}\0{iat}").as_bytes()).as_ref());
+    Some(dict! { "name" => name, "host" => host, "iat" => iat, "sig" => sig.as_str() })
+}
+
+/// 这台 Mac 在开发者许可里的写法：硬件编号（大写的 UUID）的 SHA-256。内核自己算出来的是同一个
+#[cfg(target_os = "macos")]
+pub fn host_digest() -> Option<String> {
+    let mut id = [0u8; 16];
+    let wait = libc::timespec { tv_sec: 5, tv_nsec: 0 };
+    // SAFETY: id 正好是 uuid_t 的 16 个字节，wait 在调用期间一直有效
+    (unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) } == 0).then(|| uuid_digest(&id))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn host_digest() -> Option<String> {
+    None
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn uuid_digest(id: &[u8; 16]) -> String {
+    let h = to_hex(id).to_uppercase();
+    sha256_hex([&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join("-").as_bytes())
 }
 
 /// 掺进原文里的盐：Team 的每台设备算出来一样，网关没有 Team 的随机数、算不出来
@@ -197,6 +228,24 @@ mod tests {
         ] {
             assert!(!other.verify_with(&public));
         }
+    }
+
+    #[test]
+    fn a_developer_licence_is_for_one_mac() {
+        let (kp, public) = load_ed25519_keypair(&"11".repeat(32)).expect("种子");
+        let host = "c0".repeat(32);
+        let d = dev_license(&kp, "test mac", &host, 1_766_000_000).expect("签得出");
+        // 内核的 tests/verify_license.cc 照同样的数据核对
+        let sig = "hCk3Vy67iAHIt6Ize/uflYJ8tP6XR4vh6bzOt0kGcqQCxfo1ZyhJrZNEgF8C9yJU0AYgC00H3VnSc7olNV/rBQ==";
+        assert_eq!(d.str("sig").as_deref(), Some(sig));
+        let text = format!("cca-kernel-dev-license-v1\0test mac\0{host}\01766000000");
+        assert!(verify_raw_ed25519(&public, text.as_bytes(), sig));
+        for (name, host) in [("", host.as_str()), ("a\0b", &host), ("test mac", "c0")] {
+            assert!(dev_license(&kp, name, host, 1).is_none(), "{name:?}");
+        }
+        // SHA-256("00112233-4455-6677-8899-AABBCCDDEEFF")
+        let id = std::array::from_fn(|i| (i * 17) as u8);
+        assert_eq!(uuid_digest(&id), sha256_hex(b"00112233-4455-6677-8899-AABBCCDDEEFF"));
     }
 
     #[test]

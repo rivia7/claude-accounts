@@ -14,6 +14,7 @@ use super::plans::{
     Paint, Quota, FREE, SEATS,
 };
 use super::{admin, browserconf, fail, find_team, now, pub_line};
+use crate::cmd::browser::license::{dev_license, host_digest, License};
 use crate::cmd::dock::home_swapped;
 use crate::cmd::hub::hex32;
 use crate::cmd::presence::{key_at, url_ok, PRESENCE_PIN_RE, PRESENCE_SALT_RE};
@@ -1516,13 +1517,17 @@ fn parse_pins_csv(s: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// 离线发证工具（维护者自测与沙箱测试生成 `Grant` + `Roster`）：
-/// `py commercial-issue pubkey | bundle --tid <tid> --root <root> --plan <free|pro|max|ultra> [--max-profiles N] [--vault-versions N]
-/// [--vault-max-bytes N] [--pids p1,p2] [--ttl 秒]`：没写的数用这一档的默认值（plans.rs）
+/// 离线发证工具（维护者自己用、沙箱测试用）：
+/// - `py commercial-issue pubkey`
+/// - `… bundle --tid <tid> --root <root> --plan <free|pro|max|ultra> [--max-profiles N] [--vault-versions N] [--vault-max-bytes N]
+///   [--pids p1,p2] [--ttl 秒]`：`Grant` + `Roster`。没写的数用这一档的默认值（plans.rs）
+/// - `… license --tid <tid> --pid <pid> --fixed-file <文件>`：一个账号的浏览器的授权（`license.rs`），文件里是配置的原文。不经网关试内核用
+/// - `… kernel-dev --name <名字> [--host <摘要>]`：开发者许可，没写 `--host` 的是这台 Mac
+///
 /// 私钥（64-hex 种子或未加密 OpenSSH 私钥）从 stdin 读入，不进命令行参数或环境变量。
 pub fn cmd_commercial_issue(args: &[String]) -> R<()> {
     let Some((sub, rest)) = args.split_first() else {
-        return Err(Fail::Die("用法: py commercial-issue pubkey | bundle …".into()));
+        return Err(Fail::Die("用法: py commercial-issue pubkey | bundle … | license … | kernel-dev …".into()));
     };
     let raw_key = read_stdin_text();
     let Some((kp, pub_line_str)) = load_ed25519_keypair(&raw_key) else {
@@ -1531,6 +1536,9 @@ pub fn cmd_commercial_issue(args: &[String]) -> R<()> {
     if sub == "pubkey" {
         out!("{pub_line_str}");
         return Ok(());
+    }
+    if sub == "license" || sub == "kernel-dev" {
+        return issue_kernel(&kp, sub, rest);
     }
     if sub != "bundle" {
         return Err(Fail::Die(format!("未知的 commercial-issue 子命令：{sub}")));
@@ -1583,6 +1591,35 @@ pub fn cmd_commercial_issue(args: &[String]) -> R<()> {
         "roster" => roster.to_dict(),
     };
     out!("{}", json::dumps(&V::Dict(bundle), json::Fmt::new().utf8().compact()));
+    Ok(())
+}
+
+/// `commercial-issue license | kernel-dev`：内核认的两种
+fn issue_kernel(kp: &Ed25519KeyPair, sub: &str, rest: &[String]) -> R<()> {
+    let (mut tid, mut pid, mut fixed, mut name, mut host) = ("", "", "", "", "");
+    let mut it = rest.iter();
+    while let Some(k) = it.next() {
+        let Some(v) = it.next() else {
+            return Err(Fail::Die(format!("选项 {k} 缺少参数")));
+        };
+        match (sub, k.as_str()) {
+            ("license", "--tid") => tid = v.trim(),
+            ("license", "--pid") => pid = v.trim(),
+            ("license", "--fixed-file") => fixed = v,
+            ("kernel-dev", "--name") => name = v.trim(),
+            ("kernel-dev", "--host") => host = v.trim(),
+            _ => return Err(Fail::Die(format!("不认识的选项：{k}"))),
+        }
+    }
+    let issued = if sub == "license" {
+        let text = std::fs::read(fixed).map_err(|e| Fail::Die(format!("读不了配置的原文（--fixed-file）：{e}")))?;
+        License::sign(kp, tid, pid, &sha256_hex(&text), now()).map(|l| l.to_dict()).ok_or("--tid、--pid 要 32 位小写 hex")
+    } else {
+        let here = if host.is_empty() { host_digest() } else { Some(host.to_string()) };
+        here.and_then(|h| dev_license(kp, name, &h, now())).ok_or("要写 --name；不是 Mac 的还要写 --host（64 位小写 hex）")
+    };
+    let issued = issued.map_err(|why| Fail::Die(format!("没有签：{why}")))?;
+    out!("{}", json::dumps(&V::Dict(issued), json::Fmt::new().utf8().compact()));
     Ok(())
 }
 
