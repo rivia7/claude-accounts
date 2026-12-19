@@ -11,17 +11,24 @@ use crate::core::model::{acct_id, parse_key};
 use crate::core::team::{forget_grants, Team};
 use crate::core::tool::{tools, Tool};
 use crate::out;
+use crate::py::base64::{b64decode, b64encode};
 use crate::py::fs::load_quiet;
 use crate::py::obj::{Dict, V};
 use crate::py::time::strftime_local;
 use crate::py::uni::width;
-use crate::py::{json, path, R};
+use crate::py::{json, path, zlib, R};
 
 /// Team 的 config 和每台设备的配置里的键
 pub const KEY: &str = "browser_configs";
 
 /// 一台设备的配置的明文最多多少字节：留出信封、补齐的余量（服务器的上限 doc.rs 的 DOC_MAX 是 base64 以后的 128 KB）
 const DOC_PLAIN_MAX: usize = 94 * 1024;
+/// 装不下时把浏览器的这几样压在一起带，放在这个键里：JSON、zlib 压过、base64（`fit`、`unpack`）
+const PACKED: &str = "browser_packed";
+/// 压在一起的是哪几样：都是 4.1.0 才有的，稳定版的 cca 本来就不认，换个样子带不影响它
+const PACK_KEYS: [&str; 3] = ["browser_profiles", "browser_keys", KEY];
+/// 拆开以后最多多大（一万个账号也到不了）
+const UNPACKED_MAX: usize = 8 << 20;
 
 /// 这个账号的那一项（config、设备的配置里是同一个样子）
 pub fn get(d: &Dict, tool: &str, email: &str) -> Option<Dict> {
@@ -130,26 +137,74 @@ pub fn inject(config: &Dict, profiles: &[(&'static str, String)], granted: &Dict
     }
 }
 
-/// 账号多得一台设备的配置装不下时，从后往前少带几份（那几个账号在这台设备上用它自己的，别的照旧）：不能因为它整份发不出去
-pub fn fit(doc: &Dict) {
-    let size = |d: &Dict| json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact()).len();
-    let mut over = size(doc).saturating_sub(DOC_PLAIN_MAX);
-    let Some(all) = doc.dict(KEY).filter(|_| over > 0) else { return };
-    for tool in tools().iter().rev() {
-        let Some(rows) = all.dict(tool.name) else { continue };
-        for e in rows.keys().into_iter().rev() {
-            if over == 0 {
-                break;
-            }
-            let gone = rows.pop(&e).map_or(0, |v| json::dumps(&v, json::Fmt::new().utf8().compact()).len() + e.len() + 4);
-            over = over.saturating_sub(gone);
-        }
-        if rows.is_empty() {
-            all.pop(tool.name);
+fn text(d: &Dict) -> String {
+    json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact())
+}
+
+/// 封起来以前（doc.rs 的 envelope_seal）：装得下的原样；装不下时把浏览器的那几样压在一起带，设备收到后先拆开（`unpack`）。压了还装不下的
+/// （几百个账号的浏览器都在一台设备上）从后往前少带几份配置：那几个账号在这台设备上用它自己的，不能因为它整份发不出去
+pub fn fit(doc: &Dict) -> Dict {
+    let fits = |d: &Dict| text(d).len() <= DOC_PLAIN_MAX;
+    let (rest, packed) = (doc.copy(), Dict::new());
+    if fits(doc) {
+        return rest;
+    }
+    for k in PACK_KEYS {
+        if let Some(v) = rest.pop(k) {
+            packed.set(k, v);
         }
     }
-    if all.is_empty() {
-        doc.pop(KEY);
+    let configs: Vec<(String, String, V)> = packed
+        .dict(KEY)
+        .iter()
+        .flat_map(|all| all.items())
+        .filter_map(|(tool, rows)| Some((tool, rows.as_dict()?)))
+        .flat_map(|(tool, rows)| rows.items().into_iter().map(move |(e, v)| (tool.to_string(), e.to_string(), v)))
+        .collect();
+    // 带前 n 份配置的那一份
+    let with = |n: usize| {
+        let (out, p, some) = (rest.copy(), packed.copy(), Dict::new());
+        for (tool, e, v) in configs.iter().take(n) {
+            let rows = some.dict(tool).unwrap_or_default();
+            rows.set(e.as_str(), v.clone());
+            some.set(tool.as_str(), rows);
+        }
+        p.pop(KEY);
+        if !some.is_empty() {
+            p.set(KEY, some);
+        }
+        if !p.is_empty() {
+            out.set(PACKED, b64encode(&zlib::compress(text(&p).as_bytes(), 9)));
+        }
+        out
+    };
+    let whole = with(configs.len());
+    if fits(&whole) {
+        return whole;
+    }
+    let (mut ok, mut over) = (0, configs.len()); // 一份都不带也装不下的照样交出去：封的时候会说太大了
+    while ok + 1 < over {
+        let mid = (ok + over) / 2;
+        if fits(&with(mid)) {
+            ok = mid;
+        } else {
+            over = mid;
+        }
+    }
+    with(ok)
+}
+
+/// 设备收到以后（doc.rs 的 envelope_open）：压在一起带的那几样放回原来的键，存下来的、别处读的都是原来的样子。拆不开的（以后换了压法）
+/// 就当没带：别的照样用
+pub fn unpack(doc: &Dict) {
+    let Some(raw) = doc.str(PACKED).and_then(|s| b64decode(&s, true).ok()) else { return };
+    let Some((plain, false)) = zlib::decompress_limited(&raw, UNPACKED_MAX) else { return };
+    let Some(d) = std::str::from_utf8(&plain).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()) else { return };
+    doc.pop(PACKED);
+    for k in PACK_KEYS {
+        if let Some(v) = d.pop(k).filter(|_| !doc.has(k)) {
+            doc.set(k, v);
+        }
     }
 }
 
@@ -334,24 +389,66 @@ mod tests {
         assert!(!c.has(KEY));
     }
 
+    /// 装得下的原样发；装不下的压在一起；压了还装不下的从后往前少带几份配置，别的都在
     #[test]
     fn a_huge_team_still_fits_in_one_document() {
-        let c = config(420);
-        for i in 0..420 {
-            put(&c, "claude", &format!("user{i:04}@example.com"), entry());
+        let doc_of = |n: usize| {
+            let c = config(n);
+            for i in 0..n {
+                put(&c, "claude", &format!("user{i:04}@example.com"), entry());
+            }
+            let granted = c.dict("accounts").expect("有");
+            let doc = dict! { "accounts" => granted.copy(), "browser_profiles" => c.at("browser_profiles") };
+            inject(&c, &doc_browser_profiles(&c), &granted, &doc);
+            doc
+        };
+        let there = |d: &Dict| d.dict(KEY).and_then(|m| m.dict("claude")).map_or(0, |m| m.len());
+        let small = doc_of(20);
+        assert!(V::Dict(fit(&small)).py_eq(&V::Dict(small)), "装得下的一个字都不变（不用重新发布）");
+
+        let big = doc_of(420);
+        let sent = fit(&big);
+        assert!(text(&big).len() > DOC_PLAIN_MAX && text(&sent).len() <= DOC_PLAIN_MAX && !sent.has(KEY));
+        unpack(&sent);
+        assert!(V::Dict(sent).py_eq(&V::Dict(big)), "压在一起带的，收到以后和原来一样");
+
+        let huge = doc_of(2600);
+        let sent = fit(&huge);
+        assert!(text(&sent).len() <= DOC_PLAIN_MAX);
+        unpack(&sent);
+        let left = there(&sent);
+        assert!(left > 100 && left < 2600, "{left}");
+        let first = |d: &Dict| get(d, "claude", "user0000@example.com").map(V::Dict);
+        assert!(first(&sent).expect("从后往前少带").py_eq(&first(&huge).expect("有")));
+        assert!(["accounts", "browser_profiles"].iter().all(|k| sent.at(k).py_eq(&huge.at(k))), "少带的只有配置");
+        assert_eq!(there(&huge), 2600, "原来的那一份没动");
+    }
+
+    /// 拆不开的（以后换了压法、坏了）就当没带，别的照样用；已经有的不盖掉
+    #[test]
+    fn what_cannot_be_unpacked_is_left_alone() {
+        for bad in [
+            "不是 base64".to_string(),
+            b64encode(b"nope"),
+            b64encode(&zlib::compress(b"[1]", 9)),
+            b64encode(&zlib::compress(b"{", 9)),
+        ] {
+            let d = dict! { "name" => "组", PACKED => bad.as_str() };
+            unpack(&d);
+            assert!(d.len() == 2 && d.str(PACKED).as_deref() == Some(bad.as_str()), "{bad}");
         }
-        let granted = c.dict("accounts").expect("有");
-        let doc = dict! { "accounts" => granted.copy() };
-        inject(&c, &doc_browser_profiles(&c), &granted, &doc);
-        let size = |d: &Dict| json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact()).len();
-        assert!(size(&doc) > DOC_PLAIN_MAX, "没超的话这条测试什么也没测到");
-        fit(&doc);
-        assert!(size(&doc) <= DOC_PLAIN_MAX);
-        let left = doc.dict(KEY).and_then(|m| m.dict("claude")).expect("还带着大部分");
-        assert!(left.len() > 200 && left.has("user0000@example.com"), "{}", left.len());
-        let small = dict! { KEY => dict! { "claude" => dict! { "a@example.com" => entry() } } };
-        fit(&small);
-        assert!(small.has(KEY), "装得下的不动");
+        let mixed = text(&dict! {
+            KEY => dict! { "claude" => dict! { "a@example.com" => entry() } }, "accounts" => Dict::new(),
+            "browser_profiles" => dict! { "claude" => str_list(["a@example.com"]) },
+        });
+        let d = dict! {
+            "accounts" => dict! { "claude" => Dict::new() }, "browser_profiles" => Dict::new(),
+            PACKED => b64encode(&zlib::compress(mixed.as_bytes(), 9)),
+        };
+        unpack(&d);
+        assert!(get(&d, "claude", "a@example.com").is_some() && !d.has(PACKED));
+        assert!(d.dict("accounts").expect("有").has("claude"), "压在一起的只认浏览器的那几样");
+        assert!(d.dict("browser_profiles").expect("有").is_empty(), "已经有的不盖掉");
     }
 
     #[test]

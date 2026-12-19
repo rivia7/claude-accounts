@@ -180,7 +180,7 @@
  "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
  "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起：这台设备拿到的哪几个 ChatGPT、Gemini 账号的登录密码，登录时在账号专属的 Chrome 里自动填；只带这台设备拿到了、又设了的账号）,
  "relay": {"nodes": [{"name": 节点, "kind": "proxy" | "cf"}…], "via": [节点…]}（新加的：代理中转，relay.md；这台设备的账号用着要经中转的节点时才有）,
- "browser_service": {…}, "browser_profiles": {工具: [邮箱…]}, "browser_keys": {…}, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起：激活过浏览器服务才有，下面「浏览器服务」；后两样只带这台设备拿到的账号的）,
+ "browser_service": {…}, "browser_profiles": {工具: [邮箱…]}, "browser_keys": {…}, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起：激活过浏览器服务才有，下面「浏览器服务」；后两样只带这台设备拿到的账号的。账号多得一份装不下时后三样压在一起带，是 "browser_packed"，收到后先拆开再查、再存：browser.md「配置的同步」）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
 ```
 

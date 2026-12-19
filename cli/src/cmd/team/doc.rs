@@ -286,6 +286,7 @@ pub fn envelope_open(
     let Some(doc) = doc_open(keys, tid, dev, seq, &ct) else {
         return Ok(Err("配置解不开（不是给这台设备的这一份）：不用它".into()));
     };
+    super::browserconf::unpack(&doc); // 账号多的，浏览器的几样是压在一起带的
     if let Some(why) = doc_problems(&doc).into_iter().next() {
         return Ok(Err(format!("配置的内容不对（{why}）：不用它")));
     }
@@ -309,7 +310,7 @@ pub struct Signer {
 
 /// 管理员给一台设备封好、签好的那一份（{"seq", "ct", "sig"}，别的管理员签的另有 "by"）；太大、签不了是给人看的原因
 pub fn envelope_seal(signer: &Signer, keys: &Keys, tid: &str, dev: &str, seq: i64, doc: &Dict) -> R<Result<Dict, String>> {
-    let ct = V::Dict(doc_seal(keys, tid, dev, seq, doc)?);
+    let ct = V::Dict(doc_seal(keys, tid, dev, seq, &super::browserconf::fit(doc))?);
     if ct.as_dict().is_some_and(|c| c.at("c").py_str().len() > DOC_MAX) {
         return Ok(Err("配置太大了（节点太多？一台设备的配置加密后最多 128 KB）".into()));
     }
@@ -437,7 +438,8 @@ pub fn astate_open(keys: &Keys, tid: &str, rev: i64, ct: &V) -> Option<Dict> {
 /// Chrome 里自动填；按工具记，没有时没有这一项，以前的版本不认它）, "relay": {"nodes": [{"name", "kind": "proxy" | "cf"}…], "via": [节点…]}
 /// （代理中转，见 core/relay.rs：via 里的节点要经 nodes 里的一个连，定义都在 nodes.proxies 里；这台设备用不着中转时没有这一项，以前的版本
 /// 不认它：那里直接连 via 里的节点）, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起，这台设备拿到的、启用了独立浏览器的
-/// 账号用哪份浏览器配置，见 browser/config.rs；没有时没有这一项，以前的版本不认它：各台设备各用各的）}。转发中转、Gmail 这三项按邮箱记：
+/// 账号用哪份浏览器配置，见 browser/config.rs；没有时没有这一项，以前的版本不认它：各台设备各用各的）}。一份装不下时 browser_profiles、
+/// browser_keys、browser_configs 压在一起带（"browser_packed"，browserconf.rs 的 fit），收到后先拆开再查。转发中转、Gmail 这三项按邮箱记：
 /// 3.8.0 只给 Claude 账号带、只有 Claude 账号照它们，3.8.1 起同一个邮箱的 ChatGPT、Antigravity 账号也照它们
 pub fn doc_problems(doc: &Dict) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

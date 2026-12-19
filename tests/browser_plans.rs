@@ -25,6 +25,7 @@ pub const MODULE: Module = Module {
         case!(the_old_ledger_is_carried_over),
         case!(setup_walks_through_the_steps),
         case!(the_teams_config_follows_the_account),
+        case!(a_full_ultra_team_reaches_one_device),
         case!(a_used_browser_is_never_switched_silently),
         case!(swapping_an_account_is_all_or_nothing),
     ],
@@ -684,6 +685,39 @@ fn the_teams_config_follows_the_account(t: &mut Ctx) {
     assert_eq!((picked[2].as_str(), picked[3].as_str()), (BOB, "2"), "{picked:?}");
     refused(&helper(&admin, &["team-browser-config", tid, "new", "claude:bob@example.com", "no-such-mac"], ""), "bad_model");
     refused(&helper(&admin, &["team-browser-config", tid, "set", "claude:bob@example.com"], ""), "no_local");
+}
+
+/// Ultra 的名额用满、全给了一台成员设备：一份配置原样装不下（服务器一台设备最多收 128 KB），压在一起带，收到以后一份都不少
+fn a_full_ultra_team_reaches_one_device(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! { "ULTRA-1" => plan("ultra") }, &[]);
+    let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
+    let emails: Vec<String> = (1..=200).map(|i| format!("first.lastname{i:03}@example.com")).collect();
+    let all: Vec<&str> = emails.iter().map(String::as_str).collect();
+    for m in [&admin, &member] {
+        let mut table = fsx::read_json(m.sb.cca.join("accounts.json"));
+        for e in &all {
+            table.as_obj_mut().expect("账号表").insert(*e, "US-A");
+        }
+        fsx::write(m.sb.cca.join("accounts.json"), json::dumps(&table, &Style::pretty()));
+    }
+    let team = new_team(&admin, "示例组", &all);
+    let tid = team.0.as_str();
+    let _srv = serve(t, &admin, &team);
+    gw.redeem(&admin, tid, "ULTRA-1");
+    join(&admin, &member, tid, &all);
+
+    let doc = fsx::read_json(member.sb.cca.join("teams").join(tid).join("doc.json"))["doc"].clone();
+    let raw = json::dumps(&doc, &Style::default()).len();
+    assert!(raw > 98_304, "原样就装得下的话这条用例什么也没测到：{raw}");
+    let many = |k: &str| doc[k]["claude"].as_obj().map_or(0, |m| m.len());
+    assert_eq!((many("browser_configs"), many("browser_keys"), doc["browser_profiles"]["claude"].list().len()), (200, 200, 200));
+    for e in [all[0], all[199]] {
+        assert_eq!(peek(&member, e)[..3], ["first", "示例组", "1"], "第一次打开就用 Team 的：{e}");
+    }
+    // 管理员重新定了一份：照样发得过去
+    lines(&helper(&admin, &["team-browser-config", tid, "new", &format!("claude:{}", all[199])], ""));
+    sync(&member, tid);
+    assert_eq!(peek(&member, all[199])[..3], ["first", "示例组", "2"]);
 }
 
 fn a_used_browser_is_never_switched_silently(t: &mut Ctx) {

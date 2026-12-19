@@ -566,7 +566,6 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     }
     let granted_accts = doc.dict("accounts").unwrap_or_default();
     super::commercial::inject_device_browser_fields(t, a, dev, &granted_accts, &doc);
-    super::browserconf::fit(&doc); // 账号太多、一份装不下时少带几份浏览器配置：别的照样发得出去
     doc
 }
 
@@ -2594,5 +2593,89 @@ mod tests {
             (claude.str("alice@example.com").as_deref(), claude.str("bob@example.com").as_deref()),
             (Some("alice"), Some("New-2"))
         );
+    }
+
+    /// 最大的一档（Ultra）启用的账号全给了一台设备：每个账号的浏览器配置、备份密钥、别名、名册都装得进一份，一份都不少带
+    #[test]
+    fn the_biggest_plan_fits_on_one_device() {
+        use super::super::{browserconf, commercial, plans};
+        use crate::cmd::browser::config as conf;
+        let most = plans::PLANS.iter().filter(|p| p.listed).map(|p| p.profiles).max().expect("有档位") as usize;
+        let (accounts, names, profiles, configs) = (Dict::new(), Dict::new(), Dict::new(), Dict::new());
+        let mut pids = Vec::new();
+        let salt = "ab".repeat(16);
+        for (n, tool) in tools().iter().enumerate() {
+            let (nodes, alias, cfgs, mut emails) = (Dict::new(), Dict::new(), Dict::new(), Vec::new());
+            for i in (0..most).filter(|i| i % 3 == n) {
+                let e = format!("first.lastname{i:04}@example.com");
+                nodes.set(e.as_str(), format!("US-LosAngeles-{:02}", i % 20));
+                alias.set(e.as_str(), format!("Design-Team-{i}"));
+                cfgs.set(
+                    e.as_str(),
+                    conf::entry(None, &conf::fresh(None).expect("抽得出"), "Alice 的 MacBook Pro").expect("有种子"),
+                );
+                pids.push(commercial::profile_pid(&salt, tool.name, &e).expect("算得出"));
+                emails.push(e);
+            }
+            accounts.set(tool.name, nodes);
+            names.set(tool.name, alias);
+            configs.set(tool.name, cfgs);
+            profiles.set(tool.name, str_list(&emails));
+        }
+        let proxies: Vec<V> = (0..20)
+            .map(|i| {
+                V::Dict(dict! {
+                    "name" => format!("US-LosAngeles-{i:02}"), "type" => "vless", "server" => "192.0.2.10", "port" => 443,
+                    "uuid" => "00000000-0000-4000-8000-000000000000", "network" => "tcp", "tls" => true, "udp" => true,
+                    "flow" => "xtls-rprx-vision", "servername" => "www.example.com", "client-fingerprint" => "chrome",
+                    "reality-opts" => dict! { "public-key" => "A".repeat(43), "short-id" => "0123456789abcdef" },
+                })
+            })
+            .collect();
+        let t = Team {
+            id: "0123456789abcdef".into(),
+            name: "测试组".into(),
+            url: "https://192.0.2.10:18445".into(),
+            pins: vec![format!("sha256//{}=", "A".repeat(43))],
+            root: format!("ssh-ed25519 {}", "A".repeat(68)),
+            role: Role::Admin,
+            dev: "0123456789abcdef".into(),
+            device: "mac".into(),
+            raw: Dict::new(),
+        };
+        let sig = "A".repeat(88);
+        let service = dict! {
+            "endpoint" => "https://cca.example.com", "pins" => crate::list![],
+            "grant" => dict! {
+                "v" => 1, "tid" => t.id.as_str(), "root" => t.root.as_str(), "plan" => "ultra", "max_profiles" => most as i64,
+                "max_seats" => plans::SEATS, "vault_versions" => 20, "vault_max_bytes" => 20_971_520, "iat" => 1_790_000_000,
+                "exp" => 1_890_000_000, "sig" => sig.as_str(),
+            },
+            "roster" => dict! { "v" => 1, "tid" => t.id.as_str(), "rev" => 1, "pids" => str_list(&pids), "iat" => 1_790_000_000, "sig" => sig.as_str() },
+        };
+        let a = dict! {
+            "v" => 1, "master" => "cd".repeat(32), "salt" => salt.as_str(),
+            "config" => dict! {
+                "accounts" => accounts, "tool_aliases" => names, "install_node" => "US-LosAngeles-00",
+                "nodes" => dict! { "group" => "CCA", "proxies" => proxies },
+                "browser_profiles" => profiles, browserconf::KEY => configs, "browser_service" => service,
+            },
+        };
+        let dev = dict! { "grants" => "all", "seat" => dict! { "v" => 1, "tid" => t.id.as_str(), "dev" => t.dev.as_str(),
+        "pub" => t.root.as_str(), "epoch" => 1, "sig" => "A".repeat(300) } };
+        let doc = build_doc(&t, &a, &t.dev, &dev);
+        assert_eq!(doc_problems(&doc), Vec::<String>::new());
+        let size = |d: &Dict| json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact()).len();
+        let count = |d: &Dict, k: &str| -> usize {
+            d.dict(k).map_or(0, |m| m.values().iter().filter_map(|r| r.as_dict()).map(|r| r.len()).sum())
+        };
+        assert_eq!((count(&doc, browserconf::KEY), count(&doc, "browser_keys")), (most, most));
+        let sent = browserconf::fit(&doc);
+        assert!(size(&sent) < size(&doc), "这么多账号原样带的话装不下：没压的话这条测试什么也没测到");
+        for k in ["accounts", "aliases", "tool_aliases", "nodes", "browser_service"] {
+            assert!(sent.at(k).py_eq(&doc.at(k)), "稳定版的 cca 也认得的照原样带：{k}");
+        }
+        browserconf::unpack(&sent);
+        assert!(V::Dict(sent).py_eq(&V::Dict(doc)), "收到以后是原来的样子，一份都不少");
     }
 }
