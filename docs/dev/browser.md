@@ -13,8 +13,12 @@
 | 启用过，名单还没和网关对上、这台还没拿到它的配置 | 先不打开 | 说差哪一步（`roster`、`sync`）：先拿 Chrome 打开的话，网站看到的就是两台电脑 |
 
 - 绝不退回系统默认的浏览器：它用不了账号的资料和出口。
-- **换过去、换回来，登录状态都在**：资料目录是同一个，两种浏览器加密 Cookie 的钥匙不一样，所以换的时候搬一遍，搬以前自动备份一份（`auto: migrate`）。换成独立浏览器是 `migrate_legacy_chrome_cookies`（下面），
-  换回 Google Chrome（名额给了别的账号、退出了那个 Team）是 `leave_dedicated`：用 cca 的主密钥离线读出来，交给无界面的 Chrome 重新写一遍（`bake_cookies`，和往 Chrome 里导入是同一段）；写不进去的照样打开，说要重新登录一次。
+- **换过去、换回来，登录状态都在**（`browser/switch.rs`）：资料目录是同一个，可两种浏览器加密 Cookie 的钥匙不一样，谁也读不懂对方存的，所以打开以前由 cca 搬一遍。换成独立浏览器时请无界面的 Chrome 读一份拷贝，离线写进新的库；
+  换回 Google Chrome（名额给了别的账号、退出了那个 Team）时用 cca 的主密钥离线读出来，交给无界面的 Chrome 重新写（`bake`，往 Chrome 里导入是同一段）。新的库在临时目录里做好、重新读一遍核对过，备份完现在的（`auto: migrate`），最后一步改名换上：
+  断在哪里都还有完整的一份，再打开一次接着搬（搬好了、没来得及记下的认得出来，不重搬）。
+  - **没搬成就先不打开**：两种浏览器一打开就把读不懂的 Cookie 从库里全删掉（2026-12-20 拿真的 CCA-Chromium 159 和 Google Chrome 159 试的，46 条变 0 条），打开了就没得搬了。第一次没成的说清楚为什么（`browser_chrome`），在 `cca-kernel-state.json` 里记一笔（`not_carried`）；
+    再打开一次重新搬，还不成才照样打开，说要重新登录一次、原来的在哪份备份里——恢复那一份再打开，又会接着搬。没换浏览器、是 cca 在钥匙串里的密钥换过了的（钥匙串重建过、资料是从别的 Mac 拷来的）也走这一段。
+  - 没有到期日的 Cookie 不算数：它们虽然也写在库里，浏览器重开一次就丢掉。导出的文件里还带着的，导入时给 30 天（`SESSION_KEEP`）。
 - 上次是哪个浏览器打开的记在资料目录的 `cca-kernel-state.json`（`kernel_id`）：导出照它决定怎么读 Cookie。
 - 指纹一直留在 `browser.json` 里：移出名额以后再启用，还是原来那台「电脑」。拿 Google Chrome 打开过的不算用过这份配置（`config::used`）。
 
@@ -36,7 +40,7 @@
 - **Cloudflare R2 统一预签名分发（`browser/kernel.rs`）**：去掉 GitHub Releases 内核分发方案，统一经已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 **Cloudflare R2 5 分钟有效 AWS4-HMAC-SHA256 预签名 HTTPS 直链**拉取 `.dmg`（及可选热更新 `fingerprint_catalog.json`），校验 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。启用了独立浏览器的账号在 Apple Silicon（`arm64`）的 Mac 上没装它时走「安装引导」（打开网页版这些顺带走到的先问 `q=browser.kernel_install`）；Intel（`x86_64`）的用 `/Applications/Google Chrome.app`。
 - **按账号固定的 Apple Silicon 硬件指纹身份与干净 Web API 隔离（`browser/identity.rs`）**：每个账号在 `browser.json` 里一次定下 `fingerprint`（`fp_v: 2`、`seed` + M1~M6 硬件档位 `chip` / `webgl_renderer` / CPU 核数 / 内存 / Retina 屏幕尺寸，默认启用 `anti_tamper_mode: true` 并关闭破坏标准 Web API 确定性行为的 `canvas_noise` / `audio_noise` / `client_rects_noise` / `fonts_noise`；旧 `v1` 默认噪声记录自动就地升级并保留 `seed` 与 `chip`，备份恢复和跨 Mac `.ccab` 导出导入都跟着这份资料走）。每次冷启动在资料目录写出 `0600` 的 `cca-identity.json`（`--cca-identity-file=<profile>/cca-identity.json`），自动对齐该账号出口节点的公网 IP（`webrtc_public_ip`）、确定性经纬度偏移以及原生标题栏账号标识 `window_label`；仅在开启「时区跟出口」且拿到有效出口时区时才一并对齐时区（`TZ`）与出口国家语言（`--lang` / `--accept-lang` 及 `cca-identity.json` 的 `languages`），关闭「时区跟出口」时不强制改写浏览器语言。内核跨版本升级时自动清理编译好的着色器/V8 字节码缓存，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
 - **钥匙串托管主密钥与纯离线 SQLite Cookie 重加密（`browser/cookies.rs`）**：钥匙串存一把 256-bit 浏览器安全主密钥（服务名 `cca-browser-safe-storage`，账户名 `master-key-v1`，`security -i` stdin 写入），派生 `OSCrypt` 口令并在冷启动前于 `<账号目录>/chrome/.oscrypt-<随机>.key`（`0600`、`CCA_DIR_PRIVATE` 保护，备份时自动跳过）写一次性密钥文件，经 `open --env CCA_OS_CRYPT_PASSWORD_FILE=...` 注入并在冷启动后立即删除（彻底消除 Ad-hoc 签名内核每周热升级的钥匙串授权弹窗）。`CCA-Chromium` 下跨 Mac 导出、导入全部通过延迟 `dlopen("/usr/lib/libsqlite3.dylib")` **纯离线解密与重加密 SQLite `Default/Cookies`（`v11` `pepper` / `v10` `saltysalt` + `SHA256(host_key)` 前缀）**，零 CDP 进程。
-- **Google Chrome 资料首次切换无损迁移（`migrate_legacy_chrome_cookies`）**：Google Chrome 用过的资料首次在 `CCA-Chromium` 下启动时，先原地把明文 / `"peanuts"` Cookie 升为当前主密钥 `v11`；若检测到由外部 Google Chrome 钥匙串加密的 Cookie 且本机装有 `Google Chrome.app`，自动先留一份 `auto: "migrate"` 备份，再经临时无界面 Chrome 管道读出明文并离线重加密写回 `Default/Cookies`。
+- 没加密的、用以前那把固定口令 `"peanuts"` 加密的 Cookie：用 `CCA-Chromium` 打开以前就地换成现在的主密钥（`rekey_cookies_db_with_pw`）。Google Chrome 存的怎么搬见上面「用哪个浏览器」。
 - 本机的备份不另套口令：是资料目录的一份克隆（APFS 上 `std::fs::copy` 是克隆）；恢复要同意（`browser_restore`，默认同意：现在的先自动备份），导出、导入要口令（手机上只做备份和恢复，不做导出导入）。
 
 ## 资料和记录
@@ -47,7 +51,7 @@
 - `_gui state` 的账号的 `browser`（含只读的 `chip` 芯片档位，如 `"Apple M4"`）、`can.browser`（PROTOCOL 2.2、4.4b，`browser.rs` 的 `state_view`）；手机的账号状态里同样带可选的 `chip`。
 
 ## 本机的备份和恢复
-- 备份在账号目录的 `browser-backups/<编号>/`：`profile/`（资料目录的克隆）和 `backup.json`（时间、大小、文件数、`auto`：恢复前、导入前自动备份的是 `restore`、`import`）。
+- 备份在账号目录的 `browser-backups/<编号>/`：`profile/`（资料目录的克隆）和 `backup.json`（时间、大小、文件数、`auto`：自动备份的是在做什么以前——`restore`、`import`、`pull`（从云端取回）、`migrate`（换浏览器））。
   编号是这台 Mac 的本地时间 `20261216-101500`，同一秒里再来是 `-2`、`-3`……（比这一秒里还在的都大，清掉了的不再用）；先后照 `backup.json` 的时间，不照编号的字
   （夏令时结束时本地时间往回走，`-10` 的字也排在 `-9` 前面）。
 - 跳过的：名字以 cache 结尾的目录（Cache、Code Cache、GPUCache……）、`SKIP_DIRS`（崩溃报告、能再下载的组件）、顶层的 `Singleton*`（正在用的标记）、链接（从不跟着链接走）、
@@ -159,7 +163,9 @@
 - 三种工具一样：Claude、Codex、agy 的账号目录各有自己的 `chrome`、`browser-backups`、`browser.json`；`cca restore` 备份跳过 `*/browser-backups` 和 `kernels`，卸载时一并清除钥匙串的 `cca-browser-safe-storage` 主密钥。
 
 ## 测试
-- `tests/browser_data.rs`（unit 一节）：`the_browser_follows_the_slot` 走一遍用哪个浏览器（都没装、用 Google Chrome、启用以后换成 CCA-Chromium、名额拿走再换回来，Cookie 跟着搬、先备份，写不进去时说要重新登录）；别的默认装假的 `CCA Chromium.app`（`kit::chromefake::install_cca_chromium`），从黑盒另一头独立实现钥匙串主密钥与 SQLite `v11`（`pepper` + AES-128-CBC + `SHA256(host_key)`）读写交叉核验：备份和恢复、打开时拒绝、中途打断恢复、跨 Mac 纯离线导出导入（验证零 CDP 进程启动、CHIPS 分区 Cookie、IndexedDB + Session Storage + 书签 + Local Storage + 固定 `fingerprint` 迁移）、不合规 Cookie 计数、旧 `Google Chrome` 资料首次启动自动留 `migrate` 备份并迁入 SQLite `v11`、内核跨大版本升级清理编译缓存与 `follow_kernel` 对齐、用 Google Chrome 的账号走无界面 Chrome 管道与写盘失败保护、`_gui state` 只读、Codex 与 agy 独立资料。
+- `tests/browser_data.rs`（unit 一节）：`the_browser_follows_the_slot` 走一遍用哪个浏览器（都没装、用 Google Chrome、启用以后换成 CCA-Chromium、名额拿走再换回来，Cookie 跟着搬、先备份）；`a_switch_that_fails_keeps_the_logins` 是没搬成的（Chrome 起不来、写不进去、没装、cca 的密钥没了、搬好了没记下：先不打开、什么都没动，好了接着搬，一直不成才照样打开，换回备份又能搬）；别的默认装假的 `CCA Chromium.app`（`kit::chromefake::install_cca_chromium`），从黑盒另一头独立实现钥匙串主密钥与 SQLite `v11`（`pepper` + AES-128-CBC + `SHA256(host_key)`）读写交叉核验：备份和恢复、打开时拒绝、中途打断恢复、跨 Mac 纯离线导出导入（验证零 CDP 进程启动、CHIPS 分区 Cookie、IndexedDB + Session Storage + 书签 + Local Storage + 固定 `fingerprint` 迁移）、不合规 Cookie 计数、旧 `Google Chrome` 资料首次启动自动留 `migrate` 备份并迁入 SQLite `v11`、内核跨大版本升级清理编译缓存与 `follow_kernel` 对齐、用 Google Chrome 的账号走无界面 Chrome 管道与写盘失败保护、`_gui state` 只读、Codex 与 agy 独立资料。
+- 假的 Google Chrome（`kit::chromefake`）照真的来：和 CCA-Chromium 一样的 SQLite 库、自己的钥匙，读不懂的、没有到期日的起来时就没有了。以前它留着没有到期日的，把「换一次浏览器登录全丢」盖住了：**动换浏览器、导入导出这几段，拿真的两种浏览器也试一遍**
+  （真的 Chrome 经临时目录里套一层的 App 带上 `--use-mock-keychain` 跑，不碰钥匙串和自己的资料）。
 - `tests/isolation_runtime.rs`：核验 `CCA-Chromium` 运行记录必须带指向该账号资料目录 `cca-identity.json` 的 `--cca-identity-file`。
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；

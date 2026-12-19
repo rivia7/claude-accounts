@@ -118,8 +118,16 @@ impl Chrome {
         }
     }
 
-    /// 调一个方法，等它的回答（只认 id 对得上的那一条；事件不管）
+    /// 调一个方法，它说没做成也是出错
     pub fn call(&mut self, method: &str, params: Dict) -> R<Dict> {
+        match self.ask(method, params)? {
+            Ok(got) => Ok(got),
+            Err(why) => die(format!("Chrome 没做成 {method}：{why}")),
+        }
+    }
+
+    /// 调一个方法，等它的回答（只认 id 对得上的那一条；事件不管）。里面那层 Err 是它说没做成，外面的是说不上话（退出了、太久没回答）
+    pub fn ask(&mut self, method: &str, params: Dict) -> R<Result<Dict, String>> {
         self.next += 1;
         let id = self.next;
         let msg = crate::dict! { "id" => id, "method" => method, "params" => params };
@@ -136,9 +144,9 @@ impl Chrome {
                 let Ok(v) = json::loads(&String::from_utf8_lossy(&one[..end])) else { continue };
                 let Some(d) = v.as_dict().filter(|d| d.get("id").and_then(|x| x.as_int()) == Some(id)) else { continue };
                 if let Some(e) = d.dict("error") {
-                    return die(format!("Chrome 没做成 {method}：{}", e.get("message").map_or(String::new(), |m| m.py_str())));
+                    return Ok(Err(e.get("message").map_or(String::new(), |m| m.py_str())));
                 }
-                return Ok(d.dict("result").unwrap_or_default());
+                return Ok(Ok(d.dict("result").unwrap_or_default()));
             }
             let left = deadline - monotonic();
             if left <= 0.0 {

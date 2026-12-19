@@ -29,6 +29,8 @@ pub const MODULE: Module = Module {
         case!(codex_and_agy_accounts_have_their_own),
         case!(legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_profile),
         case!(the_browser_follows_the_slot),
+        case!(a_switch_that_fails_keeps_the_logins),
+        case!(a_chrome_account_imports_what_a_dedicated_one_exported),
         case!(team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel),
     ],
 };
@@ -640,7 +642,7 @@ fn the_file_the_passphrase_and_the_account_are_checked(t: &mut Ctx) {
     // 钥匙串主密钥对不上（例如换了钥匙串且没有旧 Chrome 可兜底）：读不出 Cookie，不导出一份空的
     let live_a = a.live("bob@example.com");
     let saved_jar = fsx::read(live_a.join("Default/Cookies"));
-    chromefake::write_sqlite_jar(&live_a, &"f".repeat(64), &[cookie("sid", "v", ".example.com", -1.0)]);
+    chromefake::write_sqlite_jar(&live_a, &"f".repeat(64), &[cookie("sid", "v", ".example.com", now() + 3600.0)]);
     fsx::write(live_a.join("cca-kernel-state.json"), r#"{"kernel_id": "cca-chromium"}"#);
     assert!(refused(&export(&a, &home.join("y.ccab"), &[]), "browser_empty").contains("钥匙串"));
     // Google Chrome 存的：要它自己才读得出来，这台上没装
@@ -693,10 +695,11 @@ fn import_stops_when_chrome_does_not_keep_the_cookies(t: &mut Ctx) {
         cookie("sid", "session-only-2", "chat.example.com", -1.0),
         cookie("c3", "v3", ".example.com", now() + 86400.0),
         cookie("c4", "v4", "sub.example.com", now() + 86400.0),
+        cookie("c5", "v5", "sub.example.com", now() + 86400.0),
     ];
     chromefake::write_jar(&live_a, &a.legacy_key, &jar);
     let file = a.sb.home.join("x.ccab");
-    lines(&export(&a, &file, &[]));
+    assert_eq!(lines(&export(&a, &file, &[]))[1], "4", "Chrome 一打开就丢掉没有到期日的");
     let launched = a.launches();
     assert_eq!(launched.len(), 1, "Intel 回退时起了一次无界面 Google Chrome：{launched:?}");
     let argv: Vec<&str> = launched[0]["argv"].list().iter().map(|v| v.str()).collect();
@@ -841,20 +844,21 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
         &m.legacy_key,
         &[
             cookie("sessionKey", "sk-migrated-1", ".claude.example.com", now() + 86400.0),
-            cookie("cf_clearance", "cf-migrated-2", ".claude.ai", -1.0),
+            cookie("cf_clearance", "cf-migrated-2", ".claude.ai", now() + 3600.0),
         ],
     );
     let r = ran(m.sb.helper(["browser-profile", "prepare", &m.bob, "America/Los_Angeles"]).timeout(Duration::from_secs(60)));
     assert_eq!(r.code, 0, "{r:?}");
     assert!(r.out.contains("B_KIND=cca-chromium") && r.out.contains("B_IDENTITY=") && r.out.contains("B_OSCRYPT="), "{}", r.out);
+    assert!(r.err.contains("工作 换成 CCA-Chromium 打开：登录状态搬过来了（2 条 Cookie）"), "{}", r.err);
 
-    // 自动留下一份 auto=migrate 的备份，且正式资料的 Cookie 已经无损转成 SQLite v11（当前主密钥解得开）
+    // 自动留下一份 auto=migrate 的备份，正式资料的 Cookie 换成了 cca 的主密钥加密的
     let bdir = m.backups("bob@example.com");
     let (ids, _) = listing(&bdir);
     assert_eq!(ids.len(), 1, "留了一份迁移前自动备份：{ids:?}");
     assert_eq!(backup_meta(&bdir, &ids[0])["auto"].str(), "migrate");
     assert_eq!(chromefake::read_jar(&bdir.join(&ids[0]).join("profile"), &m.legacy_key).len(), 2, "备份保留旧 Chrome 原始库");
-    assert!(chromefake::is_sqlite_jar(&live), "正式资料已迁入 SQLite v11");
+    assert!(chromefake::read_jar(&live, &m.legacy_key).is_empty(), "不再是旧 Chrome 的密钥");
     assert_eq!(
         jar_values(&m, &live),
         vec![("cf_clearance".to_string(), "cf-migrated-2".to_string()), ("sessionKey".to_string(), "sk-migrated-1".to_string())]
@@ -1014,14 +1018,17 @@ fn the_browser_follows_the_slot(t: &mut Ctx) {
     let why = refused(&open(&m), "no_chrome");
     assert!(why.contains("没有装 Google Chrome") && why.contains("cca browser setup"), "{why}");
     assert_eq!(app(&m), "");
+    // 登录页给还没加到这台上的账号用（没写账号）：加上以后没有名额，也是用 Google Chrome
+    let fresh = |m: &Mac| lines(&ran(m.sb.helper(["browser-setup", "-"]).timeout(Duration::from_secs(60))))[1].clone();
+    assert_eq!(fresh(&m), "BS_OPENS=''");
 
     let mut m = m.with_chrome();
-    assert_eq!(app(&m), "system-chrome");
+    assert_eq!((app(&m).as_str(), fresh(&m).as_str()), ("system-chrome", "BS_OPENS=system-chrome"));
     let live = m.live(BOB);
     fill(&live, "mine");
     let jar =
         [cookie("sessionKey", "sk-1", ".claude.example.com", now() + 86400.0), cookie("sid", "s-2", "chat.example.com", -1.0)];
-    let want = vec![("sessionKey".to_string(), "sk-1".to_string()), ("sid".to_string(), "s-2".to_string())];
+    let want = vec![("sessionKey".to_string(), "sk-1".to_string())]; // 没有到期日的浏览器重开一次就丢，搬不搬都一样
     chromefake::write_jar(&live, &m.legacy_key, &jar);
     let before = fsx::read(live.join("Default/Cookies"));
     let r = open(&m);
@@ -1034,8 +1041,10 @@ fn the_browser_follows_the_slot(t: &mut Ctx) {
     let tid = m.enable(&[("claude", BOB)]);
     assert_eq!(app(&m), "cca-chromium");
     let r = open(&m);
-    assert!(r.code == 0 && r.out.contains("B_KIND=cca-chromium"), "{r:?}");
+    assert!(r.code == 0 && r.out.contains("B_KIND=cca-chromium") && r.err.contains("登录状态搬过来了（1 条 Cookie）"), "{r:?}");
     assert_eq!(jar_values(&m, &live), want);
+    assert_eq!(open(&m).err, "", "搬好了，不再说");
+    chromefake::write_sqlite_jar(&live, &m.master_key, &jar); // 在独立浏览器里又登录了一遍
     let bdir = m.backups(BOB);
     let first = listing(&bdir).0;
     assert_eq!(first.len(), 1);
@@ -1045,13 +1054,13 @@ fn the_browser_follows_the_slot(t: &mut Ctx) {
     lines(&ran(m.sb.helper(["team-browser-profile", &tid, "rm", "claude:bob@example.com"]).timeout(Duration::from_secs(60))));
     assert_eq!(app(&m), "system-chrome");
     let r = open(&m);
-    assert!(r.code == 0 && r.out.is_empty() && r.err.contains("登录状态搬过来了（2 条 Cookie）"), "{r:?}");
-    let mut got: Vec<(String, String)> = chromefake::read_jar(&live, &m.legacy_key)
-        .iter()
-        .map(|c| (field(c, "name").to_string(), field(c, "value").to_string()))
-        .collect();
-    got.sort();
-    assert_eq!(got, want, "Google Chrome 自己的钥匙串读得出来");
+    assert!(
+        r.code == 0 && r.out.is_empty() && r.err.contains("工作 换成 Google Chrome 打开：登录状态搬过来了（1 条 Cookie）"),
+        "{r:?}"
+    );
+    let got = chromefake::read_jar(&live, &m.legacy_key);
+    assert_eq!(got.len(), 2, "没有到期日的也交给它，开不开得下去是它的事");
+    assert!(got.iter().any(|c| field(c, "value") == "sk-1"), "Google Chrome 自己的钥匙串读得出来");
     let both = listing(&bdir).0;
     assert_eq!(both.len(), 2);
     let saved = both.iter().find(|id| !first.contains(id)).expect("又备份了一份");
@@ -1060,15 +1069,112 @@ fn the_browser_follows_the_slot(t: &mut Ctx) {
     assert!(live.join("Default/Bookmarks").exists(), "别的都留着");
     let again = open(&m);
     assert_eq!((again.code, again.err.as_str(), listing(&bdir).0.len()), (0, "", 2), "已经换回来了");
+}
 
-    // Chrome 写不进去（钥匙串打不开……）：照样打得开，说清楚要重新登录；备份里还有
-    lines(&ran(m.sb.helper(["team-browser-profile", &tid, "add", "claude:bob@example.com"]).timeout(Duration::from_secs(60))));
+/// 换浏览器时没搬成、搬到一半断了：登录状态都还在。第一次先不打开、说清楚，再来一次接着搬；一直搬不成的才照样打开，原来的在备份里，换回它又能再搬
+fn a_switch_that_fails_keeps_the_logins(t: &mut Ctx) {
+    let mut m = Mac::new(t, "m", "工作").with_chrome();
+    let tid = m.enable(&[("claude", BOB)]);
+    let (live, bdir) = (m.live(BOB), m.backups(BOB));
+    let store = live.join("Default/Cookies");
+    let open =
+        |m: &Mac| ran(m.sb.helper(["browser-profile", "prepare", &m.bob, "America/Los_Angeles"]).timeout(Duration::from_secs(60)));
+    let slot = |m: &Mac, verb: &str| {
+        lines(&ran(m.sb.helper(["team-browser-profile", &tid, verb, "claude:bob@example.com"]).timeout(Duration::from_secs(60))));
+    };
+    let chrome = |m: &Mac, mode: &str| fsx::write(m.sb.home.join("fake-chrome-mode"), mode);
+    let in_chrome = |m: &Mac| {
+        let mut v: Vec<String> = chromefake::read_jar(&live, &m.legacy_key).iter().map(|c| field(c, "value").to_string()).collect();
+        v.sort();
+        v
+    };
+    let jar = [
+        cookie("sessionKey", "sk-1", ".claude.example.com", now() + 86400.0),
+        cookie("device", "d-2", "chat.example.com", now() + 86400.0),
+    ];
+    let want = vec![("device".to_string(), "d-2".to_string()), ("sessionKey".to_string(), "sk-1".to_string())];
     assert_eq!(open(&m).code, 0);
-    lines(&ran(m.sb.helper(["team-browser-profile", &tid, "rm", "claude:bob@example.com"]).timeout(Duration::from_secs(60))));
-    fsx::write(m.sb.home.join("fake-chrome-mode"), "nowrite\n");
+    chromefake::write_sqlite_jar(&live, &m.master_key, &jar);
+
+    // 名额拿走了，Chrome 起不来：先不打开，什么都没动
+    slot(&m, "rm");
+    chrome(&m, "dead");
+    let before = fsx::read(&store);
+    let why = refused(&open(&m), "browser_chrome");
+    assert!(why.contains("工作 这次要换成 Google Chrome 打开，CCA-Chromium 里的登录状态没搬过来：Chrome 提前退出了"), "{why}");
+    assert!(why.contains("先没有打开") && why.contains("再打开一次会重新搬"), "{why}");
+    assert_eq!((fsx::read(&store) == before, listing(&bdir)), (true, (Vec::new(), Vec::new())));
+    // Chrome 写不进去的一样不动；好了就搬过来
+    chrome(&m, "nowrite");
+    fsx::write(live.join("cca-kernel-state.json"), r#"{"kernel_id": "cca-chromium"}"#);
+    assert!(refused(&open(&m), "browser_chrome").contains("Chrome 没把 Cookie 写进磁盘"));
+    assert!(fsx::read(&store) == before);
+    chrome(&m, "");
     let r = open(&m);
-    assert!(r.code == 0 && r.err.contains("要重新登录一次"), "{r:?}");
-    assert!(!live.join("Default/Cookies").exists(), "Google Chrome 读不了的不留给它");
+    assert!(r.code == 0 && r.err.contains("登录状态搬过来了（2 条 Cookie）"), "{r:?}");
+    assert_eq!(in_chrome(&m), ["d-2", "sk-1"]);
+    // 搬好了、没来得及记下就断了：再来一次，库里已经是 Chrome 自己的，不动它
+    fsx::write(live.join("cca-kernel-state.json"), r#"{"kernel_id": "cca-chromium"}"#);
+    let r = open(&m);
+    assert_eq!((r.code, r.err.as_str(), listing(&bdir).0.len()), (0, "", 1));
+    assert_eq!(in_chrome(&m), ["d-2", "sk-1"]);
+
+    // 又启用了，可这台上没装 Chrome、读不出它存的：第一次不打开，第二次照样打开，说备份在哪
+    slot(&m, "add");
+    let app = m.legacy_app.clone();
+    m.sb.set_env("CCA_SYSTEM_CHROME_APP", "");
+    let why = refused(&open(&m), "browser_chrome");
+    assert!(why.contains("Google Chrome 里的登录状态没搬过来：这台 Mac 上没有装 Google Chrome"), "{why}");
+    let had = listing(&bdir).0;
+    let r = open(&m);
+    let now_have = listing(&bdir).0;
+    let saved = now_have.iter().find(|id| !had.contains(id)).expect("照样打开以前备份了一份").clone();
+    assert!(
+        r.code == 0
+            && r.out.contains("B_KIND=cca-chromium")
+            && r.err.contains("照样打开了，要重新登录一次")
+            && r.err.contains("browser restore")
+            && r.err.contains(&saved),
+        "{r:?}"
+    );
+    // 浏览器一打开就把读不懂的删光。装上 Chrome，换回那份备份，再打开就搬过来了
+    chromefake::write_sqlite_jar(&live, &m.master_key, &[]);
+    m.sb.set_env("CCA_SYSTEM_CHROME_APP", app);
+    lines(&m.run(&["restore", &m.bob, &saved], ""));
+    let r = open(&m);
+    assert!(r.code == 0 && r.err.contains("工作 换成 CCA-Chromium 打开：登录状态搬过来了（2 条 Cookie）"), "{r:?}");
+    assert_eq!(jar_values(&m, &live), want);
+
+    // cca 在钥匙串里的那把密钥没了：没换浏览器也一样，先说清楚，第二次照样打开；以后新登录的照常
+    let key = m.sb.cca.join("secrets/cca-browser-safe-storage");
+    std::fs::remove_file(&key).expect("删掉密钥");
+    let why = refused(&open(&m), "browser_chrome");
+    assert!(why.contains("工作 的登录状态读不出来：钥匙串里 cca 的那把密钥换过了"), "{why}");
+    assert!(open(&m).err.contains("照样打开了"));
+    chromefake::write_sqlite_jar(&live, &chromefake::cca_master_key(&m.sb.home), &jar);
+    assert_eq!((open(&m).code, open(&m).err), (0, String::new()));
+    std::fs::remove_file(&key).expect("删掉密钥");
+    slot(&m, "rm");
+    let why = refused(&open(&m), "browser_chrome");
+    assert!(why.contains("登录状态没搬过来：钥匙串里 cca 的那把密钥没有了"), "{why}");
+    assert!(open(&m).err.contains("照样打开了"));
+    assert_eq!((open(&m).code, open(&m).err), (0, String::new()), "换好了，不再说");
+}
+
+/// 启用了独立浏览器的账号导出的，带着没有到期日的 Cookie：导进用 Google Chrome 的那一台也都在（给它们一个到期日，不然 Chrome 重开一次就丢）
+fn a_chrome_account_imports_what_a_dedicated_one_exported(t: &mut Ctx) {
+    let mut a = Mac::new(t, "a", "工作");
+    let b = Mac::new(t, "b", "工作").with_chrome();
+    a.enable(&[("claude", BOB)]);
+    exported_profile(&a, now() + 86400.0);
+    let file = a.sb.home.join("x.ccab");
+    assert_eq!(lines(&export(&a, &file, &[]))[1], "4");
+    let got = lines(&b.run(&["import", &b.bob, &file.to_string_lossy()], PASS));
+    assert_eq!((got[0].as_str(), got[1].as_str(), got[2].as_str()), ("4", "0", "0"), "{got:?}");
+    let jar = chromefake::read_jar(&b.live(BOB), &b.legacy_key);
+    let sid = jar.iter().find(|c| field(c, "name") == "sid").expect("没有到期日的那一条");
+    let left = sid.get("expires").and_then(|e| e.as_f64()).unwrap_or(0.0) - now();
+    assert!(jar.len() == 4 && field(sid, "value") == "session-only-2" && (29.0 * 86400.0..=30.0 * 86400.0).contains(&left));
 }
 
 pub fn all_files_bytes(root: &Path) -> Vec<u8> {

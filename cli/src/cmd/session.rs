@@ -382,11 +382,11 @@ pub enum Prepared {
     License(Box<super::browser::license::Want>),
 }
 
-/// 浏览器冷启动前的准备：写 WebRTC 与首次启动偏好，补齐账号的记录。启用了独立浏览器的用 `CCA-Chromium`：换内核版本时清缓存、把以前在 Google Chrome
-/// 里的 Cookie 搬过来，写 `<chrome>/cca-identity.json`（连同内核自己验的授权，license.rs）和一次性的 OSCrypt 密钥文件；没启用的和以前一样用本机的
-/// Google Chrome（从独立浏览器换回来的，Cookie 也搬回来）
+/// 浏览器冷启动前的准备：写 WebRTC 与首次启动偏好，补齐账号的记录。启用了独立浏览器的用 `CCA-Chromium`：换内核版本时清缓存，写
+/// `<chrome>/cca-identity.json`（连同内核自己验的授权，license.rs）和一次性的 OSCrypt 密钥文件；没启用的和以前一样用本机的 Google Chrome。
+/// 换了一种浏览器的，登录状态也搬过来（switch.rs）：别的都备齐了才搬，搬完就打开
 pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
-    use super::browser::{identity, kernel, license, setup};
+    use super::browser::{identity, kernel, license, setup, switch};
     let (_, email) = parse_key(key);
     let refuse = |code: &str, why: &str| {
         out!("{code}\t{why}");
@@ -404,14 +404,13 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
     };
     let root = profile_path(key, "browser")?;
     if active.kind != kernel::KernelKind::CcaChromium {
-        super::browser::leave_dedicated(key, &root, &active)?;
+        if let Err(why) = switch::carry(key, &root, &active)? {
+            return refuse("browser_chrome", &why);
+        }
         let _ =
             identity::reconcile_profile_dir_on_kernel_change(&root, active.kind.id(), &active.version, &active.chromium_version);
         return Ok(Prepared::Chrome);
     }
-
-    super::browser::migrate_legacy_chrome_cookies(key, &root)?;
-    identity::reconcile_profile_dir_on_kernel_change(&root, "cca-chromium", &active.version, &active.chromium_version)?;
 
     // Team 给这个账号定了浏览器配置：该换上的换上，说一句（stdout 是给 bash eval 的，说的话走 stderr）
     if let Some(line) = super::browser::config::before_launch(key, was_used)? {
@@ -440,6 +439,11 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
             None => refuse("browser_license", "这台 Mac 上 Team 的配置不完整：先运行 cca team sync 同步一次"),
         };
     }
+
+    if let Err(why) = switch::carry(key, &root, &active)? {
+        return refuse("browser_chrome", &why);
+    }
+    identity::reconcile_profile_dir_on_kernel_change(&root, active.kind.id(), &active.version, &active.chromium_version)?;
 
     let follow_exit_tz = !wanted_tz.is_empty() && valid_tz(wanted_tz);
     let eff_tz = if follow_exit_tz { wanted_tz.to_string() } else { system_local_tz() };

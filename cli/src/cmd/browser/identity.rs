@@ -446,7 +446,7 @@ pub fn reconcile_profile_dir_on_kernel_change(
     chromium_version: &str,
 ) -> R<bool> {
     fs::makedirs_mode(profile_dir, 0o700)?;
-    let state_file = path::join(profile_dir, "cca-kernel-state.json");
+    let state_file = path::join(profile_dir, super::KERNEL_STATE);
     let old = load_quiet(&state_file).and_then(|v| v.as_dict());
     let prev_id = old.as_ref().and_then(|d| d.str("kernel_id")).map(|s| s.to_string()).unwrap_or_default();
     let prev_ver = old.as_ref().and_then(|d| d.str("kernel_version")).map(|s| s.to_string()).unwrap_or_default();

@@ -36,7 +36,6 @@ pub struct RekeyStats {
     pub kept: usize,
     pub rekeyed: usize,
     pub opaque: usize,
-    pub purged: usize,
 }
 
 // ============================================================================
@@ -933,7 +932,11 @@ fn source_scheme_to_int(v: Option<&str>, is_secure: bool) -> i64 {
     }
 }
 
-/// 离线读取并解密 `<profile_dir>/Default/Cookies`：返回 `(解密出的未过期 Cookie 列表, 外部钥匙串加密无法解开的行数)`
+/// 没有到期日的 Cookie 浏览器重开一次就丢掉：导入的给它这么多秒
+pub const SESSION_KEEP: f64 = 30.0 * 86400.0;
+
+/// 离线读取并解密 `<profile_dir>/Default/Cookies`：返回 `(解密出的未过期 Cookie 列表, 外部钥匙串加密无法解开的行数)`。解不开的里面
+/// 没有到期日的不算：浏览器重开一次本来就丢掉它们
 pub fn extract_cookies_with_pw(profile_dir: &str, os_crypt_pw: Option<&str>) -> R<(Vec<Dict>, usize)> {
     let Some(db_path) = resolve_cookies_db_path(profile_dir, false)? else {
         return Ok((Vec::new(), 0));
@@ -941,7 +944,9 @@ pub fn extract_cookies_with_pw(profile_dir: &str, os_crypt_pw: Option<&str>) -> 
     if !is_sqlite_file(&db_path) {
         return Ok((Vec::new(), 0));
     }
-    let db = sqlite::Db::open(&db_path, false)?;
+    // 浏览器上次没写完就断了的（旁边留着没用掉的日志）：SQLite 要先照它收拾好才读得了，只读的打不开
+    let unfinished = ["-journal", "-wal"].iter().any(|s| std::fs::metadata(format!("{db_path}{s}")).is_ok_and(|m| m.len() > 0));
+    let db = sqlite::Db::open(&db_path, unfinished)?;
     let cols = table_columns(&db);
     let has_col = |c: &str| cols.iter().any(|x| x == c);
     if !["host_key", "name", "value", "encrypted_value", "path"].iter().all(|c| has_col(c)) {
@@ -988,7 +993,7 @@ pub fn extract_cookies_with_pw(profile_dir: &str, os_crypt_pw: Option<&str>) -> 
             match decrypt_cookie_value(&enc, &host_key, os_crypt_pw, true) {
                 Some(pt) => val = pt,
                 None => {
-                    opaque_count += 1;
+                    opaque_count += usize::from(unix_exp_opt.is_some());
                     continue;
                 }
             }
@@ -1047,9 +1052,8 @@ pub fn extract_cookies(profile_dir: &str) -> R<(Vec<Dict>, usize)> {
     extract_cookies_with_pw(profile_dir, pw.as_deref())
 }
 
-/// 原地将旧的 `"peanuts"` 或明文 Cookie 升级到当前钥匙串主密钥派生的 `v11` 密文；
-/// `purge_undecryptable = true` 时顺带清掉外国钥匙串加密的不可解行（用于迁移重写前清理）
-pub fn rekey_cookies_db_with_pw(profile_dir: &str, os_crypt_pw: &str, purge_undecryptable: bool) -> R<RekeyStats> {
+/// 原地把没加密的、用旧的 `"peanuts"` 加密的 Cookie 换成当前钥匙串主密钥派生的 `v11` 密文；别的钥匙加密的（opaque）不动
+pub fn rekey_cookies_db_with_pw(profile_dir: &str, os_crypt_pw: &str) -> R<RekeyStats> {
     let mut stats = RekeyStats::default();
     let Some(db_path) = resolve_cookies_db_path(profile_dir, false)? else {
         return Ok(stats);
@@ -1064,74 +1068,49 @@ pub fn rekey_cookies_db_with_pw(profile_dir: &str, os_crypt_pw: &str, purge_unde
     }
     let use_host_hash = read_meta_version(&db) >= 24;
     let mut updates: Vec<(i64, Vec<u8>)> = Vec::new();
-    let mut deletes: Vec<i64> = Vec::new();
     {
         let stmt = db.prepare("SELECT rowid, host_key, value, encrypted_value FROM cookies")?;
         while stmt.step()? {
-            let rid = stmt.col_i64(0);
-            let host_key = stmt.col_str(1);
-            let plain_val = stmt.col_str(2);
-            let enc = stmt.col_blob(3);
-            if host_key.is_empty() {
+            let (rid, host_key, plain, enc) = (stmt.col_i64(0), stmt.col_str(1), stmt.col_str(2), stmt.col_blob(3));
+            if host_key.is_empty() || (enc.is_empty() && plain.is_empty()) {
                 continue;
             }
-            if !enc.is_empty() {
-                if enc.starts_with(b"v11") && decrypt_cookie_value(&enc, &host_key, Some(os_crypt_pw), false).is_some() {
-                    stats.kept += 1;
-                    continue;
-                }
-                if let Some(pt) = decrypt_cookie_value(&enc, &host_key, Some(os_crypt_pw), true) {
-                    let new_blob = encrypt_cookie_value(&pt, &host_key, use_host_hash, os_crypt_pw, b"v11");
-                    updates.push((rid, new_blob));
+            let pt = if enc.is_empty() {
+                Some(plain)
+            } else if enc.starts_with(b"v11") && decrypt_cookie_value(&enc, &host_key, Some(os_crypt_pw), false).is_some() {
+                stats.kept += 1;
+                continue;
+            } else {
+                decrypt_cookie_value(&enc, &host_key, Some(os_crypt_pw), true)
+            };
+            match pt {
+                Some(pt) => {
+                    updates.push((rid, encrypt_cookie_value(&pt, &host_key, use_host_hash, os_crypt_pw, b"v11")));
                     stats.rekeyed += 1;
-                    continue;
                 }
-                stats.opaque += 1;
-                if purge_undecryptable {
-                    deletes.push(rid);
-                    stats.purged += 1;
-                }
-            } else if !plain_val.is_empty() {
-                let new_blob = encrypt_cookie_value(&plain_val, &host_key, use_host_hash, os_crypt_pw, b"v11");
-                updates.push((rid, new_blob));
-                stats.rekeyed += 1;
+                None => stats.opaque += 1,
             }
         }
     }
-    if !updates.is_empty() || !deletes.is_empty() {
-        db.exec("BEGIN IMMEDIATE TRANSACTION")?;
-        let tx_res = (|| -> R<()> {
-            if !updates.is_empty() {
-                for (rid, blob) in &updates {
-                    let upd = db.prepare("UPDATE cookies SET value = '', encrypted_value = ?1 WHERE rowid = ?2")?;
-                    upd.bind_bytes(1, blob)?;
-                    upd.bind_i64(2, *rid)?;
-                    upd.step()?;
-                }
-            }
-            if !deletes.is_empty() {
-                for rid in &deletes {
-                    let del = db.prepare("DELETE FROM cookies WHERE rowid = ?1")?;
-                    del.bind_i64(1, *rid)?;
-                    del.step()?;
-                }
-            }
-            Ok(())
-        })();
-        match tx_res {
-            Ok(()) => db.exec("COMMIT")?,
-            Err(e) => {
-                let _ = db.exec("ROLLBACK");
-                return Err(e);
-            }
-        }
+    if updates.is_empty() {
+        return Ok(stats);
     }
+    db.exec("BEGIN IMMEDIATE TRANSACTION")?;
+    let done = (|| -> R<()> {
+        for (rid, blob) in &updates {
+            let upd = db.prepare("UPDATE cookies SET value = '', encrypted_value = ?1 WHERE rowid = ?2")?;
+            upd.bind_bytes(1, blob)?;
+            upd.bind_i64(2, *rid)?;
+            upd.step()?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = done {
+        let _ = db.exec("ROLLBACK");
+        return Err(e);
+    }
+    db.exec("COMMIT")?;
     Ok(stats)
-}
-
-pub fn rekey_cookies_db(profile_dir: &str, purge_undecryptable: bool) -> R<RekeyStats> {
-    let pw = active_os_crypt_password()?;
-    rekey_cookies_db_with_pw(profile_dir, &pw, purge_undecryptable)
 }
 
 struct ValidatedCookie {
@@ -1262,11 +1241,8 @@ pub fn inject_cookies_with_pw(profile_dir: &str, cookies: &[Dict], os_crypt_pw: 
     db.exec("BEGIN IMMEDIATE TRANSACTION")?;
     let tx_res = (|| -> R<()> {
         for (idx, vc) in valid.iter().enumerate() {
-            // Zero-CDP 冷启动时 SQLitePersistentCookieStore 会清理 is_persistent=0 的行：给会话 Cookie 赋予 30 天持久有效期
-            let expires_utc = match vc.expires_unix {
-                Some(exp) => unix_to_webkit_us(exp),
-                None => unix_to_webkit_us(now_ts + 30.0 * 86400.0),
-            };
+            // 冷启动时 SQLitePersistentCookieStore 会清理 is_persistent=0 的行：会话 Cookie 也给一个到期日
+            let expires_utc = unix_to_webkit_us(vc.expires_unix.unwrap_or(now_ts + SESSION_KEEP));
             let enc_blob = encrypt_cookie_value(&vc.value, &vc.host_key, use_host_hash, os_crypt_pw, b"v11");
             let creation_utc = now_us + (idx as i64);
 
@@ -1430,15 +1406,52 @@ mod tests {
 
         let (got_b, opaque_b) = extract_cookies_with_pw(&prof, Some(&pw_b)).unwrap();
         assert_eq!((got_b.len(), opaque_b), (0, 2));
+        // 没有到期日的解不开也不算：浏览器重开一次就丢掉
+        let db = sqlite::Db::open(&resolve_cookies_db_path(&prof, false).unwrap().unwrap(), true).unwrap();
+        db.exec("UPDATE cookies SET has_expires = 0, is_persistent = 0, expires_utc = 0 WHERE name = '__Host-chips'").unwrap();
+        drop(db);
+        assert_eq!(extract_cookies_with_pw(&prof, Some(&pw_b)).unwrap().1, 1);
+        assert_eq!(extract_cookies_with_pw(&prof, Some(&pw_a)).unwrap().0.len(), 2);
 
         // 测试原地重加密："peanuts" 旧行自动升级为当前钥匙串 v11 密文
         let prof2 = path::join(&tmp.name, "chrome2");
         inject_cookies_with_pw(&prof2, &cookies[..1], "peanuts").unwrap();
-        let st = rekey_cookies_db_with_pw(&prof2, &pw_a, false).unwrap();
+        let st = rekey_cookies_db_with_pw(&prof2, &pw_a).unwrap();
         assert_eq!((st.kept, st.rekeyed, st.opaque), (0, 1, 0));
-        let st2 = rekey_cookies_db_with_pw(&prof2, &pw_a, false).unwrap();
+        let st2 = rekey_cookies_db_with_pw(&prof2, &pw_a).unwrap();
         assert_eq!((st2.kept, st2.rekeyed, st2.opaque), (1, 0, 0));
+        assert_eq!(rekey_cookies_db_with_pw(&prof2, &pw_b).unwrap().opaque, 1, "别的钥匙加密的只数，不动");
+        assert_eq!(extract_cookies_with_pw(&prof2, Some(&pw_a)).unwrap().0.len(), 1);
 
+        let _ = tmp.cleanup();
+    }
+
+    #[test]
+    fn a_store_cut_off_mid_write_is_put_right_before_reading() {
+        let tmp = TemporaryDirectory::new("cca-cookies-cut-", &crate::py::fs::gettempdir()).unwrap();
+        let (whole, cut) = (path::join(&tmp.name, "whole"), path::join(&tmp.name, "cut"));
+        let pw = derive_os_crypt_password("k");
+        let many: Vec<Dict> = (0..300)
+            .map(|i| {
+                dict! {
+                    "name" => format!("c{i}"), "value" => "v".repeat(300), "domain" => ".example.com", "secure" => true,
+                    "expires" => time() + 86400.0,
+                }
+            })
+            .collect();
+        inject_cookies_with_pw(&whole, &many, &pw).unwrap();
+        // 写到一半（改过的页已经有一些落了盘，日志还留着）的样子：照原样拷一份出来
+        let file = resolve_cookies_db_path(&whole, false).unwrap().unwrap();
+        let db = sqlite::Db::open(&file, true).unwrap();
+        db.exec("PRAGMA cache_size = 5; BEGIN IMMEDIATE; UPDATE cookies SET encrypted_value = zeroblob(300)").unwrap();
+        makedirs_mode(&path::join(&cut, "Default"), 0o700).unwrap();
+        for suf in ["", "-journal"] {
+            std::fs::copy(format!("{file}{suf}"), format!("{}{suf}", path::join_all(&[&cut, "Default", "Cookies"]))).unwrap();
+        }
+        db.exec("ROLLBACK").unwrap();
+        let (got, opaque) = extract_cookies_with_pw(&cut, Some(&pw)).unwrap();
+        assert_eq!((got.len(), opaque), (300, 0));
+        assert!(got.iter().all(|c| c.str("value").as_deref() == Some("v".repeat(300).as_str())), "是写之前的那一份");
         let _ = tmp.cleanup();
     }
 }

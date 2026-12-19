@@ -4,13 +4,13 @@
 //!   测试里辅助程序经 `CCA_CHROME_APP` 找到它
 //! - 经 `--remote-debugging-pipe` 说 CDP：从 fd 3 读、往 fd 4 写，一条消息以 `\0` 结尾。先说一句事件（真的也会说，客户端只能
 //!   认 id 对得上的回答）；认 `Browser.getVersion`、`Storage.getCookies`、`Storage.setCookies`、`Browser.close`，别的回错
-//! - Cookie 存在资料目录的 `Default/Cookies`（这里是 JSON：[`read_jar`]、[`write_jar`]），值用「这台 Mac 的钥匙串」里的密钥
-//!   加密（[`keychain_key`]：HOME 下的一个文件，两个沙箱就是两台 Mac）：换一台解不开的读出来就没有了，和真的一样。起来时读进来，
-//!   `Browser.close` 时才写回去（真的也是退出时才写完）；过期的不给
+//! - Cookie 存在资料目录的 `Default/Cookies`（[`read_jar`]、[`write_jar`]：和 CCA-Chromium 是同一种 SQLite 库），值用「这台 Mac 的钥匙串」里的
+//!   密钥加密（[`keychain_key`]：HOME 下的一个文件，两个沙箱就是两台 Mac）。起来时读进来，`Browser.close` 时才写回去（真的也是退出时才写完）。
+//!   读不懂的、过期的、没有到期日的（存是存着，重开一次就丢）起来时就没有了，写回去以后库里也没有了：2026-12-20 照真的 Chrome 159 核对过
 //! - `Storage.setCookies` 里有一条不对（没有名字、域名，SameSite 不认识，SameSite=None 却不是 Secure）整批都不收、回错
 //! - 每次起来在 `$HOME/fake-chrome.log` 记一行 JSON：参数、从起它的进程继承来的描述符（5 到 64 号里开着的）
 //! - `$HOME/fake-chrome-mode` 里一行一个，让它出错：`nowrite`（关掉时不写 Cookie）、`lose-one`（起来时丢掉最后一条，像有一条没
-//!   熬过重启）、`crash`（叫它关掉时退出码 1）、`nokeychain`（钥匙串打不开：原来的解不开，新写的用一把用完就丢的密钥）
+//!   熬过重启）、`crash`（叫它关掉时退出码 1）、`dead`（起不来）、`nokeychain`（钥匙串打不开：原来的解不开，新写的用一把用完就丢的密钥）
 
 use crate::json::{self, Obj, Style, Value};
 use crate::{crypto, fsx, obj};
@@ -94,74 +94,14 @@ pub fn keychain_key(home: &Path) -> Vec<u8> {
     k
 }
 
-fn kid(key: &[u8]) -> String {
-    crypto::sha256_hex(key)[..16].to_string()
-}
-
-fn stream(key: &[u8], nonce: &[u8], n: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut i = 0u32;
-    while out.len() < n {
-        let mut m = nonce.to_vec();
-        m.extend_from_slice(&i.to_be_bytes());
-        out.extend_from_slice(&crypto::hmac_sha256(key, &m));
-        i += 1;
-    }
-    out.truncate(n);
-    out
-}
-
-fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
-    a.iter().zip(b).map(|(x, y)| x ^ y).collect()
-}
-
-/// 资料目录里的 Cookie（解开的，`value` 是明文）：没有、不是这里写的、这把密钥解不开的都没有
+/// 资料目录里 Chrome 自己存的 Cookie（解开的，`value` 是明文）：别的密钥加密的读不出来，到期了的不给
 pub fn read_jar(udd: &Path, key: &[u8]) -> Vec<Obj> {
-    let Some(v) = fsx::try_read_text(udd.join("Default/Cookies")).and_then(|t| json::parse(&t).ok()) else { return Vec::new() };
-    let me = kid(key);
-    let open = |o: &Obj| -> Option<Obj> {
-        if o.get("kid")?.as_str()? != me {
-            return None;
-        }
-        let nonce = crypto::unhex(o.get("nonce")?.as_str()?).ok()?;
-        let ct = crypto::unhex(o.get("v11")?.as_str()?).ok()?;
-        let value = String::from_utf8(xor(&ct, &stream(key, &nonce, ct.len()))).ok()?;
-        let mut out = Obj::new();
-        for (k, v) in o.iter() {
-            if !matches!(k, "kid" | "nonce" | "v11") {
-                out.insert(k, v);
-            }
-        }
-        out.insert("value", value);
-        Some(out)
-    };
-    v.get("cookies").and_then(|c| c.as_list()).unwrap_or(&[]).iter().filter_map(|c| c.as_obj().and_then(open)).collect()
+    read_sqlite_jar(udd, &crypto::hex(key))
 }
 
-/// 把 Cookie（`value` 是明文）用这把密钥加密写进资料目录的 `Default/Cookies`
+/// 照 Chrome 的样子把 Cookie（`value` 是明文）存进资料目录：和 CCA-Chromium 是同一种库，用它自己的密钥加密
 pub fn write_jar(udd: &Path, key: &[u8], cookies: &[Obj]) {
-    let list: Vec<Value> = cookies
-        .iter()
-        .map(|c| {
-            let mut o = Obj::new();
-            for (k, v) in c.iter() {
-                if k != "value" {
-                    o.insert(k, v);
-                }
-            }
-            let value = c.get("value").and_then(|v| v.as_str()).unwrap_or("").as_bytes();
-            let nonce = crypto::random(8);
-            o.insert("kid", kid(key));
-            o.insert("nonce", crypto::hex(&nonce));
-            o.insert("v11", crypto::hex(&xor(value, &stream(key, &nonce, value.len()))));
-            Value::Obj(o)
-        })
-        .collect();
-    fsx::write_mode(
-        udd.join("Default/Cookies"),
-        json::dumps(&obj! { "fake_chrome_cookies" => 1, "cookies" => list }, &Style::default()),
-        0o600,
-    );
+    write_sqlite_jar(udd, &crypto::hex(key), cookies);
 }
 
 /// 一条 Cookie（给 [`write_jar`] 的）：会话 Cookie 的 expires 写 -1
@@ -270,8 +210,13 @@ pub fn run(args: &[String]) -> i32 {
     }
     let mode = fsx::try_read_text(home.join("fake-chrome-mode")).unwrap_or_default();
     let has = |m: &str| mode.lines().any(|l| l.trim() == m);
+    if has("dead") {
+        eprintln!("fake-chrome：起不来");
+        return 9;
+    }
     let key = if has("nokeychain") { crypto::random(16) } else { keychain_key(&home) };
     let mut jar = read_jar(&udd, &key);
+    jar.retain(|c| c.get("expires").and_then(|e| e.as_f64()).is_some_and(|e| e > 0.0));
     if has("lose-one") {
         jar.pop();
     }

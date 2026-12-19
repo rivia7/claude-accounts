@@ -7,8 +7,8 @@
 //!   留最近的 `KEEP` 份
 //!
 //! `CCA-Chromium` 下 Cookie 由钥匙串托管的 256-bit 主密钥（`cookies.rs`）加密成 `v11`/`v10` SQLite 行：跨 Mac 导出与导入全程纯离线
-//! 重加密（零 CDP 进程），一并带上书签、Local Storage、IndexedDB、Session Storage 与固定指纹；旧版 Google Chrome 资料首次切换时自动经
-//! 本机无界面 Chrome 无损迁入（留一份 `migrate` 自动备份）；Intel Mac 回退本机 Chrome 时照旧走无界面 `cdp.rs`。
+//! 重加密（零 CDP 进程），一并带上书签、Local Storage、IndexedDB、Session Storage 与固定指纹；用本机 Google Chrome 的账号走无界面的 Chrome
+//! （`cdp.rs`）。两种浏览器之间换的时候搬登录状态在 `switch.rs`。
 //!
 //! 没做成时 stdout 是一行 `原因码\t原因`、退出码 1（bash 的 `browser_fail` 把原因码当 `FAIL_CODE`）。
 
@@ -20,6 +20,7 @@ pub mod kernel;
 pub mod license;
 pub mod pack;
 pub mod setup;
+pub mod switch;
 
 use super::team::commercial::resolve_in;
 use super::team::plans::Paint;
@@ -27,12 +28,12 @@ use super::{arity, Cmd};
 use crate::core::base::{Lock, RO};
 use crate::core::model::{acct_id, adir, parse_key};
 use crate::core::tool::{t, Tool};
-use crate::py::fail::{die, exit, Fail, R};
+use crate::py::fail::{exit, Fail, R};
 use crate::py::fs::{self, load_quiet, makedirs_mode, save_json};
 use crate::py::obj::{Dict, List, V};
 use crate::py::time::{strftime_local, time};
 use crate::py::{base64, json, path, rand};
-use crate::{dict, err, out};
+use crate::{dict, out};
 use std::io::{self, Read};
 
 pub const CMDS: &[Cmd] = &[
@@ -43,6 +44,8 @@ pub const CMDS: &[Cmd] = &[
 
 /// 资料的记录（账号目录里）
 const RECORD: &str = "browser.json";
+/// 这份资料上次是哪个浏览器的哪一版打开的（资料目录里）
+const KERNEL_STATE: &str = "cca-kernel-state.json";
 /// 本机的备份（账号目录里）：`CCA_DIR_PRIVATE` 挡着三种工具读写，`cca restore` 的备份不带它
 pub const BACKUPS: &str = "browser-backups";
 /// 每个账号留几份备份（手动的、恢复和导入前自动的一起算；刚要恢复的那一份不删）
@@ -603,129 +606,6 @@ fn copy_cookie_db_to_work(jar: &str, udd: &str) -> R<()> {
     Ok(())
 }
 
-/// 用本机的 Chrome 把 Cookie 写进 udd 的 `Default/Cookies`（它用自己的钥匙串加密），再起一遍读回来核对。返回（写进去几条，它不收的几条）；
-/// 没写成是 `Fail::Die(为什么)`，这里不往 stdout 说
-fn bake_cookies(chrome: &str, work: &Work, udd: &str, jar: &[Dict]) -> R<(usize, usize)> {
-    let log = work.at("chrome.log");
-    let mut refused = 0;
-    let mut c = cdp::Chrome::launch(chrome, udd, &log)?;
-    if !jar.is_empty() {
-        let all = dict! { "cookies" => V::List(List::from_vec(jar.iter().cloned().map(V::Dict).collect())) };
-        if c.call("Storage.setCookies", all).is_err() {
-            for p in jar {
-                if c.call("Storage.setCookies", dict! { "cookies" => V::List(crate::list![p.clone()]) }).is_err() {
-                    refused += 1;
-                }
-            }
-        }
-    }
-    let set = c.call("Storage.getCookies", Dict::new())?.list("cookies").map_or(0, |l| l.len());
-    c.close()?;
-    if set > 0 {
-        let file = path::join_all(&[udd, "Default", "Cookies"]);
-        if !path::isfile(&file) {
-            return die("Chrome 没把 Cookie 写进磁盘");
-        }
-        let check = work.at("check");
-        makedirs_mode(&path::join(&check, "Default"), 0o700)?;
-        std::fs::copy(&file, path::join_all(&[&check, "Default", "Cookies"]))?;
-        let (_, back) = read_cookies(chrome, &check, &log)?;
-        if back.len() < set {
-            return die(format!("核对时 Chrome 只读回 {} 条 Cookie（写进去的是 {set} 条）：没换上", back.len()));
-        }
-    }
-    Ok((set, refused))
-}
-
-/// 从独立浏览器换回本机的 Google Chrome（名额给了别的账号、退出了那个 Team）以后第一次打开：Cookie 是用 cca 的主密钥加密的，Chrome 读不了，
-/// 离线读出来、交给它重新写一遍，登录状态就还在。换之前自动备份一份；搬不成的照样打开，说一声要重新登录
-pub fn leave_dedicated(key: &str, live: &str, chrome: &kernel::ActiveBrowser) -> R<()> {
-    if last_kernel(live) != kernel::KernelKind::CcaChromium.id() {
-        return Ok(());
-    }
-    let Some(file) = cookies::resolve_cookies_db_path(live, false)?.filter(|f| cookies::is_sqlite_file(f)) else {
-        return Ok(());
-    };
-    let now = time();
-    let jar: Vec<Dict> = cookies::extract_cookies(live)?
-        .0
-        .iter()
-        .filter_map(cdp::cookie_param)
-        .filter(|p| p.get("expires").and_then(|e| e.as_num()).is_none_or(|e| e > now))
-        .collect();
-    make_backup(key, Some("migrate"), None)?;
-    let work = Work::new(&adir(key))?;
-    let udd = work.at("udd");
-    makedirs_mode(&udd, 0o700)?;
-    let set = match bake_cookies(&chrome.binary_path, &work, &udd, &jar) {
-        Ok((set, _)) => set,
-        Err(Fail::Die(_)) => 0,
-        Err(e) => return Err(e),
-    };
-    for suf in ["", "-journal", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{file}{suf}"));
-    }
-    if set > 0 {
-        std::fs::rename(path::join_all(&[&udd, "Default", "Cookies"]), &file)?;
-    }
-    let label = chrome.kind.label();
-    if set > 0 || jar.is_empty() {
-        err!("{} 没有用独立浏览器：换回 {label} 打开，登录状态搬过来了（{set} 条 Cookie）", name_now());
-    } else {
-        err!("{} 没有用独立浏览器：换回 {label} 打开，登录状态没搬过来，要重新登录一次", name_now());
-    }
-    Ok(())
-}
-
-fn is_fake_chrome_jar(jar: &str) -> bool {
-    let Ok(mut f) = std::fs::File::open(jar) else { return false };
-    let mut head = [0u8; 32];
-    let Ok(n) = f.read(&mut head) else { return false };
-    std::str::from_utf8(&head[..n]).is_ok_and(|s| s.trim_start().starts_with("{\"fake_chrome_cookies\""))
-}
-
-/// 首次从旧版系统 Google Chrome 切换到 `CCA-Chromium` 时：
-/// 1) 原地把 `"peanuts"` 或明文 Cookie 升级成当前钥匙串 `v11` 密文；
-/// 2) 若发现由外部 Google Chrome 钥匙串加密的行（`opaque > 0`），且本机装有 `Google Chrome.app`，先自动留一份 `migrate` 备份，
-///    再经临时无界面 Chrome 管道读出明文并离线重加密写回 `Default/Cookies`（零数据丢失，迁移失败不毁原文件）
-pub fn migrate_legacy_chrome_cookies(key: &str, live: &str) -> R<()> {
-    let Some(jar) = cookies::resolve_cookies_db_path(live, false)? else {
-        return Ok(());
-    };
-    let fake_jar = !cookies::is_sqlite_file(&jar) && is_fake_chrome_jar(&jar);
-    if cookies::is_sqlite_file(&jar) {
-        let st = cookies::rekey_cookies_db(live, false)?;
-        if st.opaque == 0 {
-            return Ok(());
-        }
-    } else if !fake_jar {
-        return Ok(());
-    }
-
-    let Some(sys_chrome) = kernel::detect_system_chrome() else {
-        return Ok(());
-    };
-    let acc = adir(key);
-    let _ = make_backup(key, Some("migrate"), None);
-    let work = Work::new(&acc)?;
-    let udd = work.at("migrate-udd");
-    copy_cookie_db_to_work(&jar, &udd)?;
-    let Ok((_, got)) = read_cookies(&sys_chrome.binary_path, &udd, &work.at("migrate.log")) else {
-        return Ok(());
-    };
-    let normalized: Vec<Dict> = got.iter().filter_map(cdp::cookie_param).collect();
-    if normalized.is_empty() {
-        return Ok(());
-    }
-    if fake_jar {
-        let _ = std::fs::remove_file(&jar);
-    } else {
-        let _ = cookies::rekey_cookies_db(live, true);
-    }
-    let _ = cookies::inject_cookies(live, &normalized);
-    Ok(())
-}
-
 /// 这个账号启用了独立浏览器没有、现在用哪个浏览器打开（setup.rs 的 `browser_of`）。启用了、这会儿还用不了的说清楚、停下
 fn browser_now(email: &str) -> R<(bool, Option<kernel::ActiveBrowser>)> {
     match super::team::commercial::resolve_account_browser(t(), email) {
@@ -741,7 +621,7 @@ fn chrome_now(email: &str) -> bool {
 
 /// 这份资料上次是哪个浏览器打开的（`kernel::KernelKind::id`）；没打开过的、以前的 cca 打开的（那时候不记）是空的
 pub fn last_kernel(live: &str) -> String {
-    let state = load_quiet(&path::join(live, "cca-kernel-state.json")).and_then(|v| v.as_dict());
+    let state = load_quiet(&path::join(live, KERNEL_STATE)).and_then(|v| v.as_dict());
     state.and_then(|d| d.str("kernel_id")).map(|s| s.to_string()).unwrap_or_default()
 }
 
@@ -986,7 +866,11 @@ fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, us
     let set: usize;
 
     if let Some(chrome) = &chrome {
-        let (written, not_taken) = match bake_cookies(chrome, &work, &udd, &raw_candidates) {
+        // 没有到期日的给一个，和离线写进去的一样：Chrome 重开一次就丢掉它们了
+        for c in raw_candidates.iter().filter(|c| !c.has("expires")) {
+            c.set("expires", now + cookies::SESSION_KEEP);
+        }
+        let (written, not_taken) = match switch::bake(chrome, &work, &udd, &raw_candidates) {
             Err(Fail::Die(why)) => return refuse("browser_chrome", why),
             got => got?,
         };

@@ -1387,7 +1387,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
   同一个邮箱，不是时 `browser_mismatch`）；不写时照文件里的邮箱找这个工具的账号（没有：`browser_no_account`，先加上这个账号）。App 先用打开面板选文件，从账号页点的带上 KEY。
   做完 `result` 的 `browser_import`。文件不是 cca 导出的：`browser_foreign`；是更新的 cca 导出的、这一版认不出：`browser_newer`。
 - 退出码非 0 时 `fail` 的 `code` 另外还有：`account_missing`、`unsupported`（第三方 API 账号）、`browser_busy`（它的浏览器正在启动、查不了 Chrome 进程）、
-  `browser_chrome`（后台的 Chrome 没起来、没读写成）、`browser_short`（口令不到 8 个字符：cca 先查过、带着原因重问，一般见不到）、`browser_pass`（口令不对，试了 5 次）、
+  `browser_chrome`（后台的 Chrome 没起来、没读写成；打开浏览器时的是账号换了一种浏览器、登录状态没搬过来，先没打开，再打开一次会重新搬）、`browser_short`（口令不到 8 个字符：cca 先查过、带着原因重问，一般见不到）、`browser_pass`（口令不对，试了 5 次）、
   `cancelled`；`message` 是给人看的那句话，App 原样显示。
 - `browser push [KEY]` / `browser pull [KEY] [版本]`：已加入启用了 `browser_service` 的 Team 且在 `browser_profiles` 配额槽位内的账号，用 Team 按账号授权隔离下发的 256-bit `browser_keys` 做端到端 `AES-256-GCM` 零知识加密同步/恢复（同 Team 内导出 `.ccab` 也默认免口令，加 `--passphrase` 才问口令）。`pull` 先问同意（4.2 的 `browser_pull`），现在的资料先留一份 `auto` 为 `pull` 的本机备份；做完 `result` 的 `browser_push`、`browser_pull`。超出免费版配额（`≤ 2 个免费 Team × ≤ 3 个独立 Profile`）：`browser_quota`；本机未获授该账号的 Team 密钥：`browser_team_key`；未激活云服务：`browser_no_cloud`。
 - 不带子命令的 `cca browser [KEY]` 在终端里说用的是哪个浏览器、是什么样的电脑、有哪些备份（给人看，App 不用）。

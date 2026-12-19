@@ -390,7 +390,8 @@ pub fn cmd_browser_setup(args: &[String]) -> R<()> {
     let show = args.iter().any(|a| a == "show");
     let key = args.iter().find(|a| !matches!(a.as_str(), "--color" | "show")).map_or("-", String::as_str);
     let env = Env::load();
-    let (tool, email) = if key == "-" {
+    let fresh = key == "-";
+    let (tool, email) = if fresh {
         (None, String::new())
     } else {
         let (_, table, _) = crate::core::ctx::ctx()?;
@@ -412,7 +413,8 @@ pub fn cmd_browser_setup(args: &[String]) -> R<()> {
     let next = next_of(if id.is_empty() { FREE.id } else { id }, have).map_or("", |p| p.label);
     let flag = |b: bool| if b { "1" } else { "" };
     let who = tool.map_or(String::new(), |x| format!("{}:{}", x.name, email.trim().to_lowercase()));
-    let opens = tool.and_then(|t| env.opens(t, &email)).map_or("", |b| b.kind.id());
+    // 没写账号的是还没加到这台 Mac 上的（服务器那边要登录的）：加上以后没有名额，用本机的 Google Chrome
+    let opens = if fresh { env.chrome.as_ref() } else { tool.and_then(|t| env.opens(t, &email)) }.map_or("", |b| b.kind.id());
     for (k, v) in [
         ("BS_WHO", who),
         ("BS_OPENS", opens.to_string()),

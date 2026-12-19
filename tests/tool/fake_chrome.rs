@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! fake-chrome 参数…                 假 Google Chrome.app 的主程序 exec 它：经 fd 3、4 说 CDP，见 kit::chromefake
-//! chrome-jar get 资料目录           读取资料目录里的 Cookie（SQLite v11 用 cca 主密钥解，旧假库用 fake-chrome 密钥解）
-//! chrome-jar put [--legacy] 目录 JSON   把 JSON 数组里的明文 Cookie 加密写进 Default/Cookies（默认 SQLite v11；--legacy 写旧假库）
+//! chrome-jar get 资料目录           读取资料目录里的 Cookie（用 cca 的主密钥解，一条都解不开的用假 Chrome 自己的）
+//! chrome-jar put [--legacy] 目录 JSON   把 JSON 数组里的明文 Cookie 加密写进 Default/Cookies（用 cca 的主密钥；--legacy 用假 Chrome 自己的）
 //! chrome-app 目录 cca-test          在目录下装假的 Google Chrome.app（主程序 exec cca-test），打出 App 路径
 //! chromium-app 目录 [版本号]        在目录下装假的 CCA Chromium.app，打出 App 路径
 //! ```
@@ -24,11 +24,10 @@ fn jar(a: &[String]) -> i32 {
     match a.first().map(String::as_str) {
         Some("get") if a.len() == 2 => {
             let udd = Path::new(&a[1]);
-            let items = if chromefake::is_sqlite_jar(udd) {
-                chromefake::read_sqlite_jar(udd, &chromefake::cca_master_key(&home()))
-            } else {
-                chromefake::read_jar(udd, &chromefake::keychain_key(&home()))
-            };
+            let mut items = chromefake::read_sqlite_jar(udd, &chromefake::cca_master_key(&home()));
+            if items.is_empty() {
+                items = chromefake::read_jar(udd, &chromefake::keychain_key(&home()));
+            }
             let list: Vec<Value> = items.into_iter().map(Value::Obj).collect();
             println!("{}", json::dumps(&Value::List(list), &Style::compact()));
             0
