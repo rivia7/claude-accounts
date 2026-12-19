@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// 账号页「浏览器资料」一节（`can.browser`：macOS 上的官方账号，PROTOCOL 2.2、4.4b）：这个账号专属的 Chrome 一直用的那一份资料——编号、
-/// 在哪台设备上建的、从哪台 Mac 导入的，这台 Mac 上的几份备份（最新的在前，每份右边「恢复…」），最后一行是换一台 Mac 用的「导出…」「导入…」。
-/// 标题上是「备份」。备份、恢复是无交互命令（恢复要同意：cca 发 consent，App 弹窗问）；导出、导入先用保存 / 打开面板选文件，再是提问会话
-/// （口令在 App 里问）。都要先退出这个账号的 Chrome：开着时 cca 说（`browser_open`），App 照它的话提示。
+/// 账号页「浏览器」一节（`can.browser`：macOS 上的官方账号，PROTOCOL 2.2、4.4b）。平时只有一两行：网站看到的是什么样的电脑、上次备份的时间；
+/// 备份、恢复、云端、换一台 Mac 都收在标题右边的「更多」里，要同意的、要输口令的由 cca 在对话框里说清楚，这里不写说明。只在要用户做点什么时多一个按钮：
+/// 还没准备好（差激活、下载、启用哪一步：`browser.setup`，按了走安装引导），和 Team 给这个账号定的配置不一样（「改用 Team 的…」）。
 struct BrowserSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -22,54 +21,113 @@ struct BrowserSection: View {
                         Text(working).font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                SectionAction("备份", systemImage: "externaldrive.badge.plus") { model.browserBackup(a.ref) }
-                    .disabled(busy || b?.used != true)
-                    .help(b?.used == true ? Texts.browserBackupHelp : Texts.browserNotUsedHelp)
+                BrowserMenu(account: a, now: now).disabled(busy)
             }
-            InfoRow(Text("这份资料"), systemImage: "person.crop.square", value: {
-                Text(Texts.browserProfile(b, now: now)).foregroundStyle(b?.id == nil ? .secondary : .primary)
-            }) { EmptyView() }
-            if let from = b?.from {
-                InfoRow(Text("从哪来"), systemImage: "arrow.down.doc", value: { Text(Texts.browserOrigin(from, now: now)) }) { EmptyView() }
-            }
-            if let backups = b?.backups, !backups.isEmpty {
-                ForEach(backups) { bk in
-                    InfoRow(Text(Texts.browserBackupWhen(bk, now: now)), systemImage: bk.auto == nil ? "externaldrive" : "clock.arrow.circlepath",
-                            value: { Text(Texts.browserBackupNote(bk)).foregroundStyle(.secondary) }) {
-                        RowAction("恢复…", systemImage: "arrow.uturn.backward") { model.browserRestore(a.ref, backup: bk.id) }
+            let waiting = b?.setup.flatMap { $0.ready ? nil : $0 }
+            if let s = waiting {
+                BrowserLine(title: Texts.browserStep(s), detail: s.why, systemImage: Self.symbol(s.step)) {
+                    if s.canContinue, let act = s.action {
+                        RowAction(Texts.browserStepAction(act), systemImage: "arrow.forward.circle") { model.browserSetup(a) }
                             .disabled(busy)
-                            .help(Texts.browserRestoreHelp)
+                            .help("一步步做完：激活浏览器服务、下载安装、给这个账号启用")
                     }
                 }
-            } else {
-                InfoRow(Text("备份"), systemImage: "externaldrive", value: {
-                    Text("还没有，每个账号最多留 \(b?.keep ?? 5) 份").foregroundStyle(.secondary)
-                }) { EmptyView() }
             }
-            InfoRow(Text("换一台 Mac"), systemImage: "macbook.and.iphone", value: { EmptyView() }) {
-                RowAction("导出…", systemImage: "square.and.arrow.up") { model.browserExport(a) }
-                    .disabled(busy || b?.used != true)
-                    .help(b?.used == true ? Texts.browserExportHelp : Texts.browserNotUsedHelp)
-                RowAction("导入…", systemImage: "square.and.arrow.down") { model.browserImport(a) }
-                    .disabled(busy)
-                    .help(Texts.browserImportHelp)
+            // 还没准备好、也没打开过的：不说网站看到的是什么样的电脑
+            if waiting == nil || b?.id != nil {
+                BrowserLine(title: Texts.browserComputer(b), detail: Texts.browserComputerNote(b), systemImage: "laptopcomputer") {
+                    if b?.config?.state == .differs {
+                        RowAction("改用 Team 的…", systemImage: "arrow.triangle.2.circlepath") { model.browserConfig(a.ref, team: true) }
+                            .disabled(busy)
+                    }
+                }
+                .help(Texts.browserDetail(b, now: now))
             }
-            if b?.teamProfile == true {
-                InfoRow(Text("Team 云端同步"), systemImage: "icloud.and.arrow.up", value: {
-                    Text(Texts.browserCloudStatus(b, now: now)).foregroundStyle(.secondary)
-                }) {
-                    RowAction("上传", systemImage: "icloud.and.arrow.up") { model.browserPush(a.ref) }
-                        .disabled(busy || b?.used != true)
-                        .help(b?.used == true ? Texts.browserPushHelp : Texts.browserNotUsedHelp)
-                    RowAction("恢复…", systemImage: "icloud.and.arrow.down") { model.browserPull(a.ref) }
-                        .disabled(busy)
-                        .help(Texts.browserPullHelp)
+            if let last = Texts.browserBackedUp(b, now: now) {
+                InfoRow(Text(last), systemImage: "externaldrive") { EmptyView() }
+            }
+        }
+    }
+
+    static func symbol(_ s: BrowserStep) -> String {
+        switch s {
+        case .service: return "key.horizontal"
+        case .kernel: return "arrow.down.circle"
+        default: return "globe"
+        }
+    }
+}
+
+/// 一行：图标、主要的那句、下面一句灰的说明（太长会折行），右边最多一个按钮
+private struct BrowserLine<Action: View>: View {
+    let title: String
+    var detail: String?
+    let systemImage: String
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).fixedSize(horizontal: false, vertical: true)
+                    if let detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } icon: {
+                Image(systemName: systemImage).foregroundStyle(.secondary)
+            }
+            .labelStyle(FixedIconLabelStyle(iconWidth: 20, spacing: 8))
+            Spacer(minLength: 8)
+            GlassRow { action }
+        }
+        .font(.callout)
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// 「更多」：备份、恢复到哪一份；Team 的云端；换一台 Mac 的导出、导入；换回这台 Mac 自己原来的配置。要先退出这个账号的浏览器的，开着时 cca 说
+struct BrowserMenu: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+    let now: Double
+
+    var body: some View {
+        let a = account
+        let b = a.browser
+        let used = b?.used == true
+        Menu {
+            Button("备份", systemImage: "externaldrive.badge.plus") { model.browserBackup(a.ref) }
+                .disabled(!used)
+            if let backups = b?.backups, !backups.isEmpty {
+                Menu("恢复到", systemImage: "clock.arrow.circlepath") {
+                    ForEach(backups) { bk in
+                        Button(Texts.browserBackupItem(bk, now: now) + "…") { model.browserRestore(a.ref, backup: bk.id) }
+                    }
                 }
             }
-            Text(Texts.browserNote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if b?.teamProfile == true {
+                Divider()
+                Button("存到云端", systemImage: "icloud.and.arrow.up") { model.browserPush(a.ref) }
+                    .disabled(!used)
+                Button("从云端恢复…", systemImage: "icloud.and.arrow.down") { model.browserPull(a.ref) }
+            }
+            Divider()
+            Button("导出，给另一台 Mac…", systemImage: "square.and.arrow.up") { model.browserExport(a) }
+                .disabled(!used)
+            Button("导入另一台 Mac 的…", systemImage: "square.and.arrow.down") { model.browserImport(a) }
+            if b?.config?.ownKept == true {
+                Divider()
+                Button("换回这台 Mac 自己原来的配置…", systemImage: "arrow.uturn.backward") { model.browserConfig(a.ref, team: false) }
+            }
+        } label: {
+            Label("更多", systemImage: "ellipsis.circle")
         }
+        .menuStyle(.button)
+        .buttonStyle(.glass)
+        .fixedSize()
+        .help("备份、恢复，搬到另一台 Mac")
     }
 }

@@ -74,6 +74,9 @@ enum class Glyph {
 
     // 多账号协作：领队那一行的「看板」（list.bullet.rectangle）、电脑的「⋯」里的「判别器…」（arrow.triangle.branch）
     Board, Branch,
+
+    // 共享与同步：Team 的浏览器服务（globe）
+    Globe,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -767,6 +770,13 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             drawPath(poly(12f, 12.5f, 18.5f, 6f), c, style = line)
             drawPath(poly(5.5f, 10.5f, 5.5f, 6f, 10f, 6f), c, style = line)
             drawPath(poly(14f, 6f, 18.5f, 6f, 18.5f, 10.5f), c, style = line)
+        }
+        Glyph.Globe -> {
+            // 一个圆，中间一条经线圈、一道赤道，上下各一道纬线
+            ring(12f, 12f, 9f)
+            drawOval(c, pt(8f, 3f), Size(8f * u, 18f * u), style = line)
+            drawPath(poly(3f, 12f, 21f, 12f), c, style = line)
+            for (y in listOf(7.2f, 16.8f)) drawPath(poly(4.4f, y, 19.6f, y), c, style = line)
         }
         Glyph.Brain -> {
             // 侧面的头（脸朝右：后脑、头顶、额头、鼻子、下巴、脖子），里面一个脑子（细一点的线：小图标上不糊成一团）

@@ -436,7 +436,8 @@ pub fn astate_open(keys: &Keys, tid: &str, rev: i64, ct: &V) -> Option<Dict> {
 /// "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起，这台设备拿到的某几个 ChatGPT、Antigravity 账号的登录密码：登录时在账号专属的
 /// Chrome 里自动填；按工具记，没有时没有这一项，以前的版本不认它）, "relay": {"nodes": [{"name", "kind": "proxy" | "cf"}…], "via": [节点…]}
 /// （代理中转，见 core/relay.rs：via 里的节点要经 nodes 里的一个连，定义都在 nodes.proxies 里；这台设备用不着中转时没有这一项，以前的版本
-/// 不认它：那里直接连 via 里的节点）}。转发中转、Gmail 这三项按邮箱记：
+/// 不认它：那里直接连 via 里的节点）, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起，这台设备拿到的、启用了独立浏览器的
+/// 账号用哪份浏览器配置，见 browser/config.rs；没有时没有这一项，以前的版本不认它：各台设备各用各的）}。转发中转、Gmail 这三项按邮箱记：
 /// 3.8.0 只给 Claude 账号带、只有 Claude 账号照它们，3.8.1 起同一个邮箱的 ChatGPT、Antigravity 账号也照它们
 pub fn doc_problems(doc: &Dict) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

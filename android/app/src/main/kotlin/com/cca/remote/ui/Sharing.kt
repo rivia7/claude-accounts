@@ -25,10 +25,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
+import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
@@ -58,6 +60,10 @@ data class TeamMachine(val peer: Peer, val team: HostTeam, val relays: List<Host
 /** 一个 Team：同名、同一台服务器的算一个（几台电脑在同一个 Team 里） */
 data class TeamGroup(val name: String, val host: String, val machines: List<TeamMachine>) {
     val id: String get() = name + Char(0) + host
+
+    /** 浏览器服务是哪一档：几台电脑说的是同一个 Team 的，照管理员的那台的（成员的要等配置同步到） */
+    val plan: HostBrowserPlan?
+        get() = machines.firstOrNull { it.team.isAdmin && it.team.plan != null }?.team?.plan ?: machines.firstNotNullOfOrNull { it.team.plan }
 }
 
 /** 按 Team 分好的电脑（照配对的先后）；没放上来 Team 的状态的电脑另列，说为什么 */
@@ -105,18 +111,23 @@ data class SharingGroups(val teams: List<TeamGroup>, val others: List<Pair<Peer,
     }
 }
 
-/** 一个 Team 一块（Mac App 的 TeamBlock）：名字、服务器，下面是在这个 Team 里的几台电脑 */
+/** 一个 Team 一块（Mac App 的 TeamBlock）：名字（旁边是浏览器服务的档位）、服务器、浏览器服务给几个账号启用了，下面是在这个 Team 里的几台电脑 */
 @Composable
 private fun TeamCard(model: AppModel, state: AppState, g: TeamGroup) {
     val p = palette
+    val plan = g.plan
     Column(
         Modifier.fillMaxWidth().background(p.tile, RoundedCornerShape(18.dp)).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.semantics { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlyphIcon(Glyph.People, tint = p.accent, size = 20.dp)
-                Text(Texts.nonEmpty(g.name) ?: "Team", style = Type.headline, color = p.primary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f, fill = false).semantics { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlyphIcon(Glyph.People, tint = p.accent, size = 20.dp)
+                    Text(Texts.nonEmpty(g.name) ?: "Team", style = Type.headline, color = p.primary)
+                }
+                // 浏览器服务是哪一档（Mac App 的 Team 名字旁边也是它）
+                if (plan != null) PlanBadge(plan.label, plan.tier, about = Texts.browserPlanName(plan.label))
             }
             if (g.host.isNotEmpty()) {
                 Text(
@@ -129,6 +140,7 @@ private fun TeamCard(model: AppModel, state: AppState, g: TeamGroup) {
                 )
             }
         }
+        if (plan != null) InfoLine(Texts.teamBrowser(plan, nowEpoch()), Glyph.Globe, if (plan.expired) p.orange else null)
         // 代理中转的那一段说明只在头一台有它的电脑下面写
         val explain = g.machines.firstOrNull { it.relays.isNotEmpty() }?.peer?.pid
         for (m in g.machines) {

@@ -90,8 +90,8 @@ import Foundation
     } else {
         check("失败弹层：port_closed 的补救是同步路由器", false, "\(String(describing: m2.sheet))")
     }
-    m2.openWeb(carolRef)
-    _ = await waitUntil { m2.activity(carolRef) == nil }
+    m2.openWeb(bobRef)   // 浏览器都准备好的：一条命令跑完，没登录时 cca 给的 terminal 事件变成弹层（还没准备好的在 App 里接着装，见 BrowserTests）
+    _ = await waitUntil { m2.activity(bobRef) == nil }
     if case .handoff(let h)? = m2.sheet {
         check("终端交接弹层", h.arguments == ["login", "carol@example.com"] && h.display == "cca login carol@example.com")
     } else {

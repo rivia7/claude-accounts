@@ -33,6 +33,7 @@ import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UsageSection
 import com.cca.remote.ui.aliasTeamOption
 import com.cca.remote.ui.aliasTeamsMessage
+import com.cca.remote.ui.browserComputerNote
 import com.cca.remote.ui.browserSize
 import com.cca.remote.ui.launchFailure
 import com.cca.remote.ui.launchUnreached
@@ -746,6 +747,50 @@ class LaunchManageTest {
             model.manage(ManageOp.BrowserRestore(work.id, "20200101-000000", false), p)
             val none = waitFor("没有这份") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning && it.text != empty.text } }
             assertEquals(Texts.manageFailure(ManageOp.BrowserRestore(work.id, "20200101-000000", false), "browser_none", ""), none.text)
+        }
+    }
+
+    /**
+     * 浏览器的配置：改用 Team 定的、换回电脑自己原来的都先照电脑上的 cca 问（从什么样的电脑换成什么样的，按钮「更换」，不是红的），同意了带着同意再
+     * 请一次，下一轮账号的状态里就是新的；Team 没定过的（「备用」）电脑回 browser_config_none
+     */
+    @Test
+    fun browserConfigSwitches() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
+            fun browser() = acct("个人").browser ?: throw AssertionError("「个人」没有浏览器资料")
+            val id = acct("个人").id
+            val own = "MacBook Pro 14\" · Apple M4 Pro"
+            val team = "MacBook Air 13\" · Apple M2"
+            assertEquals(listOf("differs", own, team), listOf(browser().config, browser().hardware, browser().teamHardware))
+            assertEquals("网站看到的电脑，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
+            model.manage(ManageOp.BrowserConfig(id, team = true, granted = false), p)
+            val ask = waitFor("电脑问的那一句") { model.state.value.manageAsk }
+            assertEquals(ManageOp.BrowserConfig(id, team = true, granted = true), ask.op)
+            assertEquals("更换 个人 的浏览器配置", ask.title)
+            assertEquals("让 个人 的浏览器改用「示例 Team」定的配置吗？", ask.question)
+            assertTrue(ask.detail, ask.detail.startsWith("从 " + own + " 换成 " + team + "。"))
+            assertEquals("更换", ask.confirm)
+            assertFalse("以后能换回来：不是红的", ask.destructive)
+            model.answer(ask, yes = true)
+            val done = waitFor("换好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
+            assertEquals("「" + p.name + "」：个人 的浏览器换成了「示例 Team」定的配置，下次打开时生效", done.text)
+            runBlocking(main) { model.fetch() }
+            assertEquals(listOf("synced", team), listOf(browser().config, browser().hardware))
+            assertTrue("自己原来的还留着", browser().ownKept)
+            // 换回自己的
+            model.manage(ManageOp.BrowserConfig(id, team = false, granted = false), p)
+            val back = waitFor("换回去也先问") { model.state.value.manageAsk?.takeIf { it.question != ask.question } }
+            assertEquals("让 个人 的浏览器换回这台 Mac 自己原来的配置吗？", back.question)
+            model.answer(back, yes = true)
+            waitFor("换回来了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != done.text } }
+            runBlocking(main) { model.fetch() }
+            assertEquals(listOf("differs", own), listOf(browser().config, browser().hardware))
+            // Team 没给它定过
+            model.manage(ManageOp.BrowserConfig(acct("备用").id, team = true, granted = false), p)
+            val none = waitFor("没有能换的") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
+            assertEquals("电脑上已没有能换的配置，列表已刷新", none.text)
         }
     }
 

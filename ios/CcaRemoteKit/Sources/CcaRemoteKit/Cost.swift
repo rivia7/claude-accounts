@@ -773,6 +773,8 @@ public struct HostTeam: Sendable, Equatable {
     public let joinedEpoch: Double?
     /// 服务器比那台电脑上的 cca 要的旧、要更新：为什么（cca 给的）；不用更新是 nil
     public let update: String?
+    /// 浏览器服务是哪一档、给几个账号启用了（cca 4.1.0 起）；没激活、旧版的宿主是 nil
+    public let plan: HostBrowserPlan?
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any] else { return nil }
@@ -787,6 +789,7 @@ public struct HostTeam: Sendable, Equatable {
         host = clean(j["host"], 128)
         joinedEpoch = finiteNumber(j["joined"])
         update = j["update"] is String ? clean(j["update"], 160) : nil
+        plan = HostBrowserPlan(json: j["plan"])
     }
 
     /// 能管理这个 Team：建 Team 的那台（role 是 admin）和别的管理员（role 是 member、coadmin 是 true：建 Team 的那台给的），
@@ -797,4 +800,32 @@ public struct HostTeam: Sendable, Equatable {
     /// 要用户知道的（Mac App 的 TeamState.failing：侧栏「共享与同步」那一行的「Team 要处理」）：被移除了、记录没了、没同步成，
     /// 和认不出的状态；ok、pending、local 不算
     public var failing: Bool { !["ok", "pending", "local"].contains(state) }
+}
+
+/// 一个 Team 的浏览器服务（HostTeam 的 plan，辅助程序 status.rs 的 team_of，取自 PROTOCOL 4.14 的 browser_plan；cca 4.1.0 起）：哪一档套餐、
+/// 给几个账号启用了独立浏览器。和账号自己的套餐（AccountStatus 的 plan、tier）是两回事，档次的取值和画法一样
+public struct HostBrowserPlan: Sendable, Equatable {
+    /// free、pro、max、ultra……
+    public let id: String
+    /// 档位的名字（原样显示）和档次（entry、standard、advanced、premium：TierMark 照它画）
+    public let label: String
+    public let tier: String
+    public let used: Int
+    public let max: Int
+    public let expiresEpoch: Double?
+    public let expired: Bool
+
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any], let id = Texts0.nonEmpty(clean(j["id"], 16)) else { return nil }
+        self.id = id
+        label = Texts0.nonEmpty(clean(j["label"], 24)) ?? id.capitalized
+        tier = clean(j["tier"], 16)
+        used = Swift.max(roundedInt(j["used"]) ?? 0, 0)
+        max = Swift.max(roundedInt(j["max"]) ?? 0, 0)
+        expiresEpoch = finiteNumber(j["exp"])
+        expired = jsonBool(j["expired"]) ?? false
+    }
+
+    /// 付费的（免费的没有到期这回事）
+    public var paid: Bool { id != "free" }
 }

@@ -90,7 +90,7 @@
   - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的，Mac App、手机上的「结束会话」）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
-  - `browser.md` — 账号浏览器的资料：`cmd_browser_data`、`browser_*`
+  - `browser.md` — 账号浏览器：`browser_*`、`team_activate*`、`team_browser_*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
 
 ## 细节在哪
@@ -101,7 +101,7 @@
 - `accounts.md` — 账号表的值、`base_order`、三种工具的差异（`Tool`、`cxa` / `aga`、CODEX_HOME、Codex 的 app-server）
 - `parity.md` — 三种工具的功能对照：差在哪、还没补的、做不了的
 - `isolation.md` — 设备标识、共享的历史 / 记忆 / 配置、`child_env`、共享设置（`cca settings`）、隔离检查
-- `browser.md` — 账号浏览器的资料：固定的一份、备份和恢复、换一台 Mac 的导出导入
+- `browser.md` — 账号浏览器：安装引导、套餐、配置的同步、备份、导出导入
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
 - `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量

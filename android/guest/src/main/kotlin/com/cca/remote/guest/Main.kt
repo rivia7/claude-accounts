@@ -175,6 +175,9 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         mapOf(
             "name" to t.name, "role" to t.role, "coadmin" to t.coadmin, "state" to t.state, "error" to t.error, "seq" to t.seq, "accounts" to t.accounts,
             "device" to t.device, "host" to t.host, "joined" to t.joinedEpoch, "update" to t.update,
+            "plan" to t.plan?.let {
+                mapOf("id" to it.id, "label" to it.label, "tier" to it.tier, "used" to it.used, "max" to it.max, "exp" to it.expiresEpoch, "expired" to it.expired)
+            },
         )
     }
     val problems = s.problems.map { mapOf("code" to it.code, "tool" to it.tool, "items" to it.items) }
@@ -220,7 +223,8 @@ fun busyJSON(b: AccountFingerprintBusy?): Any? =
 fun browserJSON(b: AccountBrowser?): Any? =
     b?.let {
         mapOf(
-            "id" to it.id, "made" to it.createdEpoch, "dev" to it.device,
+            "id" to it.id, "need" to it.need, "hw" to it.hardware, "cfg" to it.config, "rev" to it.revision, "hwt" to it.teamHardware, "own" to it.ownKept,
+            "made" to it.createdEpoch, "dev" to it.device,
             "from" to it.from?.let { o -> mapOf("dev" to o.device, "made" to o.madeEpoch, "at" to o.atEpoch) },
             "used" to it.used, "keep" to it.keep, "backups" to it.backups.map { k -> listOf(k.id, k.atEpoch, k.size, k.auto) },
         )
@@ -612,7 +616,8 @@ fun main(argv: Array<String>) {
  *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
  *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 |
- *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | relay router|local 代号|direct |
+ *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own [--granted] |
+ *   relay router|local 代号|direct |
  *   relay_prefer router|local | relay_speed router|local 代号 | relay_ip router|local 代号 [IP…] | relay_test router|local
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
  * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
@@ -718,6 +723,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "session_limit" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.SessionLimit(rest[0], it) } else null
         "browser_backup" -> rest.firstOrNull()?.let { ManageOp.BrowserBackup(it) }
         "browser_restore" -> if (rest.size >= 2) ManageOp.BrowserRestore(rest[0], rest[1], "--granted" in rest) else null
+        "browser_config" -> if (rest.size >= 2 && rest[1] in listOf("team", "own")) ManageOp.BrowserConfig(rest[0], rest[1] == "team", "--granted" in rest) else null
         "relay" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelayUse(it, rest[1]) } else null
         "relay_prefer" -> HostRelay.Place.of(rest.firstOrNull())?.let { ManageOp.RelayPrefer(it) }
         "relay_speed" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelaySpeed(it, rest[1]) } else null
@@ -726,7 +732,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore|browser_config|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

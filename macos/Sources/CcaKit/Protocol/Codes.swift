@@ -64,6 +64,54 @@ struct PlanTier: KnownValues {
     static let allKnown: [PlanTier] = [.entry, .standard, .advanced, .premium, .unknown]
 }
 
+/// 账号专属的浏览器在安装引导的哪一步（`browser.setup.step`，PROTOCOL 2.2）：激活浏览器服务、下载安装、给这个账号启用，都好了
+struct BrowserStep: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let service = BrowserStep(rawValue: "service")
+    static let kernel = BrowserStep(rawValue: "kernel")
+    static let slot = BrowserStep(rawValue: "slot")
+    static let ready = BrowserStep(rawValue: "ready")
+    static let allKnown: [BrowserStep] = [.service, .kernel, .slot, .ready]
+}
+
+/// 安装引导的下一步做什么（`browser.setup.action`）：照它写按钮的名字，按了都是 `browser setup`。不认识的当作能接着做；`ask` 是这台设备做不了、
+/// 要请 Team 的管理员
+struct BrowserAction: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let activate = BrowserAction(rawValue: "activate")
+    /// 到期了、激活不完整：再激活一次
+    static let renew = BrowserAction(rawValue: "renew")
+    static let install = BrowserAction(rawValue: "install")
+    static let enable = BrowserAction(rawValue: "enable")
+    /// 名额满了：换一个账号，或者升级
+    static let upgrade = BrowserAction(rawValue: "upgrade")
+    /// 和授权网关把名单再对一遍
+    static let roster = BrowserAction(rawValue: "roster")
+    /// 同步 Team 的配置
+    static let sync = BrowserAction(rawValue: "sync")
+    static let ask = BrowserAction(rawValue: "ask")
+    static let allKnown: [BrowserAction] = [.activate, .renew, .install, .enable, .upgrade, .roster, .sync, .ask]
+}
+
+/// 账号的浏览器和 Team 给它定的配置对得怎样（`browser.config.state`，PROTOCOL 2.2）；不认识的当 `none`
+struct BrowserConfigState: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    /// Team 没给它定
+    static let none = BrowserConfigState(rawValue: "none")
+    /// 还没打开过：第一次打开时用 Team 的
+    static let first = BrowserConfigState(rawValue: "first")
+    /// 用的就是 Team 的这一版
+    static let synced = BrowserConfigState(rawValue: "synced")
+    /// Team 换了新的一版，下次打开时换上
+    static let pending = BrowserConfigState(rawValue: "pending")
+    /// 用的是这台 Mac 自己的，和 Team 的不一样
+    static let differs = BrowserConfigState(rawValue: "differs")
+    static let allKnown: [BrowserConfigState] = [.none, .first, .synced, .pending, .differs]
+}
+
 /// `can_why` 的原因码。
 struct CanWhy: KnownValues {
     let rawValue: String
@@ -334,8 +382,11 @@ struct ResultCode: KnownValues {
     static let teamMail = ResultCode(rawValue: "team_mail")
     /// 给 Team 的一个 ChatGPT、Antigravity 账号设好了、不再给登录密码（`cca team password <Team> <工具:邮箱> [off]`，cca 3.8.9 起，PROTOCOL 4.14）
     static let teamPassword = ResultCode(rawValue: "team_password")
+    /// Team 的浏览器服务（PROTOCOL 4.14）：激活了、换了一档（`cca team activate`）；启用、移出、换了账号（`cca team browser-profile`）；
+    /// 给一个账号定好了浏览器配置（`cca team browser-config`）
     static let teamActivated = ResultCode(rawValue: "team_activated")
     static let teamBrowserProfile = ResultCode(rawValue: "team_browser_profile")
+    static let teamBrowserConfig = ResultCode(rawValue: "team_browser_config")
     /// 恢复默认别名（`cca [codex|agy] rename KEY --team`、`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.4、4.14）：改好了（本来就是时也是它）；
     /// 一个账号的带着新的键
     static let aliasReset = ResultCode(rawValue: "alias_reset")
@@ -368,13 +419,17 @@ struct ResultCode: KnownValues {
     static let browserPush = ResultCode(rawValue: "browser_push")
     static let browserPull = ResultCode(rawValue: "browser_pull")
     static let browserKernel = ResultCode(rawValue: "browser_kernel")
+    /// 安装引导走完了，专属的浏览器打得开了（`cca [codex|agy] browser setup KEY`）；换好了浏览器的配置（`browser config team|own KEY`）
+    static let browserSetup = ResultCode(rawValue: "browser_setup")
+    static let browserConfig = ResultCode(rawValue: "browser_config")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .teamPassword, .teamActivated, .teamBrowserProfile,
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .teamActivated, .teamBrowserProfile, .teamBrowserConfig,
                                          .aliasReset, .teamDropped, .costHook, .costLine,
                                          .costReview, .fpThreshold, .sessionLimits, .relay, .edition, .exitTz, .swarmUpdated,
-                                         .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel]
+                                         .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,
+                                         .browserSetup, .browserConfig]
 }
 
 struct FailCode: KnownValues {
@@ -471,6 +526,14 @@ struct FailCode: KnownValues {
     static let browserTeamKey = FailCode(rawValue: "browser_team_key")
     static let browserNoCloud = FailCode(rawValue: "browser_no_cloud")
     static let browserCloud = FailCode(rawValue: "browser_cloud")
+    /// 专属的浏览器（PROTOCOL 4.4b）：安装引导没走完 / 还没激活浏览器服务、到期了 / 没下载成（下次接着下）/ 别处正在下载安装 / 下载的、装着的不对 /
+    /// 没有能换的配置；message 是原因
+    static let browserSetup = FailCode(rawValue: "browser_setup")
+    static let browserServiceOff = FailCode(rawValue: "browser_service_off")
+    static let browserDownload = FailCode(rawValue: "browser_download")
+    static let browserKernelBusy = FailCode(rawValue: "browser_kernel_busy")
+    static let browserKernelBad = FailCode(rawValue: "browser_kernel_bad")
+    static let browserConfigNone = FailCode(rawValue: "browser_config_none")
     /// 代理中转的测速没测成（`cca relay speedtest`，PROTOCOL 2.5）：连接被转到别处（路由器在做透明代理、开着 TUN）、连不上 Cloudflare……；message 是原因，
     /// 优选 IP 照旧
     static let relaySpeed = FailCode(rawValue: "relay_speed")
@@ -483,7 +546,8 @@ struct FailCode: KnownValues {
                                        .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy,
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
-                                       .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .relaySpeed]
+                                       .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserSetup, .browserServiceOff, .browserDownload,
+                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .relaySpeed]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。
@@ -499,7 +563,9 @@ struct TerminalCode: KnownValues {
     static let edit = TerminalCode(rawValue: "edit")
     /// 部署 Team 的同步服务器（`cca team deploy`）：服务器只认密钥，这台 Mac 的私钥有密码、或者要用别的私钥（`argv` 是整条命令，带上 Team、服务器和端口）。
     static let hubDeploy = TerminalCode(rawValue: "hub_deploy")
-    static let allKnown: [TerminalCode] = [.login, .routerSync, .routerSetup, .localSetup, .apiKey, .edit, .hubDeploy]
+    /// 账号专属的浏览器还没准备好（`argv` 是 `browser setup 账号`，PROTOCOL 4.4b）：App 直接在提问会话里走安装引导。
+    static let browserSetup = TerminalCode(rawValue: "browser_setup")
+    static let allKnown: [TerminalCode] = [.login, .routerSync, .routerSetup, .localSetup, .apiKey, .edit, .hubDeploy, .browserSetup]
 }
 
 struct ConsentItem: KnownValues {
@@ -563,10 +629,12 @@ struct ConsentItem: KnownValues {
     static let browserRestore = ConsentItem(rawValue: "browser_restore")
     /// `cca [codex|agy] browser pull`：用 Team 云端加密备份换掉账号浏览器现在的资料，现在的先自动备份一份（范围是账号目录名和云端版本，默认同意）。
     static let browserPull = ConsentItem(rawValue: "browser_pull")
+    /// `cca [codex|agy] browser config team|own`：账号的浏览器改用 Team 定的配置、换回这台 Mac 自己原来的（范围是账号目录名和换成哪一份，默认同意）。
+    static let browserConfig = ConsentItem(rawValue: "browser_config")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook,
-                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull]
+                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

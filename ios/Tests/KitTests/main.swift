@@ -760,6 +760,10 @@ check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":false,"code":"consent","item"
       == .consent(item: "browser_restore", title: "恢复 a 的浏览器资料", question: "用 2026-12-16 12:14 的这份手动备份（554 B）换掉 a 现在的浏览器资料吗？",
                   detail: "现在的先自动备份一份", scope: ""),
       "MANAGED：恢复浏览器的资料要先同意（browser_restore）：照电脑上的 cca 问的那几句")
+check(mp(.browserConfig(account: macc, team: true, granted: false)) == #"{"v":1,"op":"browser_config","a":"0011223344556677","b":"team"}"#
+      && mp(.browserConfig(account: macc, team: false, granted: true)) == #"{"v":1,"op":"browser_config","a":"0011223344556677","b":"own","g":"browser_config"}"#
+      && mp(.browserConfig(account: "x", team: true, granted: false)) == nil,
+      "MANAGE：浏览器改用 Team 定的配置、换回电脑自己的（同意了带 g；编号不对的不发）")
 do {
     let row = { (b: Any?) -> AccountStatus? in
         var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
@@ -779,6 +783,24 @@ do {
     check(row(full)?.browser == want && row(["keep": 5, "backups": [Any]()])?.browser == AccountBrowser()
           && row(["id": "9F2C41D07AB35E68"])?.browser?.id == nil && row(nil)?.browser == nil && row(true)?.browser == nil,
           "账号的 browser：编号对的才认（设备名清理过），备份的编号不是 cca 的样子、没有时间的不要，最新的在前；没有、不是对象的是 nil")
+    let cfg: [String: Any] = ["keep": 5, "backups": [Any](), "need": "slot", "hw": " MacBook Air 13\" · Apple M3\u{7} ", "cfg": "differs", "rev": 2,
+                              "hwt": "MacBook Pro 14\" · Apple M4 Pro", "own": true]
+    check(row(cfg)?.browser == AccountBrowser(need: "slot", hardware: "MacBook Air 13\" · Apple M3", config: "differs", revision: 2,
+                                              teamHardware: "MacBook Pro 14\" · Apple M4 Pro", ownKept: true)
+          && row(["rev": 0, "own": "yes", "need": 3, "hw": ""])?.browser == AccountBrowser(),
+          "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样（清理过；样子不对的当没有）")
+}
+do {
+    let team = { (p: Any?) -> HostTeam? in
+        var j: [String: Any] = ["name": "T", "role": "member", "state": "ok"]
+        if let p { j["plan"] = p }
+        return HostTeam(json: j)
+    }
+    let p = team(["id": "max", "label": " Max\u{7}", "tier": "advanced", "used": 12, "max": 200, "exp": 1825578000, "expired": true])?.plan
+    check(p?.id == "max" && p?.label == "Max" && p?.tier == "advanced" && p?.used == 12 && p?.max == 200 && p?.expiresEpoch == 1825578000
+          && p?.expired == true && p?.paid == true && team(["id": "free", "used": -1])?.plan.map { [$0.label, "\($0.used)", "\($0.paid)"] } == ["Free", "0", "false"]
+          && team(["label": "Pro"])?.plan == nil && team(nil)?.plan == nil && team("pro")?.plan == nil,
+          "Team 的 plan（浏览器服务是哪一档）：没有名字的照编号写，数不能是负的；没有编号、不是对象的是 nil")
 }
 // 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）
 check(mp(.fingerprint(account: macc)) == #"{"v":1,"op":"fingerprint","a":"0011223344556677"}"#

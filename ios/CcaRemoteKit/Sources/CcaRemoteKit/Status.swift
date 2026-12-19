@@ -534,7 +534,8 @@ public struct AccountDropped: Sendable, Equatable {
 }
 
 /// 账号的 `browser`（辅助程序 status.rs 的 browser_of，取自 PROTOCOL 2.2 账号的 browser；cca 4.0.27 起）：这个账号专属的 Chrome 一直用的
-/// 那一份资料（编号、建的时候、从哪台 Mac 导入的）和那台电脑上的几份备份。Mac App 账号页「浏览器资料」一节的那几样
+/// 那一份资料（编号、建的时候、从哪台 Mac 导入的）、网站看到的是什么样的电脑、和 Team 定的一样不一样、还差哪一步，和那台电脑上的几份备份。
+/// Mac App 账号页「浏览器」一节的那几样
 public struct AccountBrowser: Sendable, Equatable {
     /// 从别的 Mac 导入的那一份（`from`）：导出它的设备、什么时候导出的、什么时候导入的
     public struct Origin: Sendable, Equatable {
@@ -571,6 +572,19 @@ public struct AccountBrowser: Sendable, Equatable {
     public let id: String?
     /// 按账号固定的硬件档位摘要（如 `"Apple M4"`）
     public let chip: String?
+    /// 还差哪一步才打得开这个账号的浏览器（`need`，cca 4.1.0 起）：service（激活浏览器服务）、kernel（安装）、slot（给这个账号启用）；
+    /// 都好了、旧版的宿主是 nil。在电脑上做（cca browser setup）
+    public let need: String?
+    /// 网站看到的是什么样的电脑（`hw`：机型 · 芯片，cca 4.1.0 起）；还没打开过、Team 定了的是 Team 定的那一份
+    public let hardware: String?
+    /// 和 Team 给这个账号定的配置对得怎样（`cfg`）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
+    /// 换上）、differs（用着自己的，能改用 Team 的：ManageOp.browserConfig）；Team 没定、旧版的宿主是 nil
+    public let config: String?
+    /// Team 定到第几版（`rev`）、定的是什么样的电脑（`hwt`：和正在用的不一样时才有）
+    public let revision: Int?
+    public let teamHardware: String?
+    /// 那台电脑自己原来的配置还留着，能换回去（`own`）
+    public let ownKept: Bool
     /// 建的时候（Unix 秒）、在哪台设备上建的
     public let createdEpoch: Double?
     public let cloudEpoch: Double?
@@ -586,10 +600,17 @@ public struct AccountBrowser: Sendable, Equatable {
     /// 最多认几份备份（status.rs 的 BROWSER_BACKUPS）
     static let backupsMax = 8
 
-    public init(id: String? = nil, chip: String? = nil, createdEpoch: Double? = nil, cloudEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5,
-                backups: [Backup] = []) {
+    public init(id: String? = nil, chip: String? = nil, need: String? = nil, hardware: String? = nil, config: String? = nil, revision: Int? = nil,
+                teamHardware: String? = nil, ownKept: Bool = false, createdEpoch: Double? = nil, cloudEpoch: Double? = nil, device: String? = nil,
+                from: Origin? = nil, used: Bool = false, keep: Int = 5, backups: [Backup] = []) {
         self.id = id
         self.chip = chip
+        self.need = need
+        self.hardware = hardware
+        self.config = config
+        self.revision = revision
+        self.teamHardware = teamHardware
+        self.ownKept = ownKept
         self.createdEpoch = createdEpoch
         self.cloudEpoch = cloudEpoch
         self.device = device
@@ -620,8 +641,10 @@ public struct AccountBrowser: Sendable, Equatable {
             let auto = Texts0.nonEmpty(clean(b["auto"], 16))
             return Backup(id: id, atEpoch: at, size: Int64(max(roundedInt(b["size"]) ?? 0, 0)), auto: auto)
         }
-        self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), createdEpoch: finiteNumber(j["made"]),
-                  cloudEpoch: finiteNumber(j["cloud"]),
+        self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), need: Texts0.nonEmpty(clean(j["need"], 16)),
+                  hardware: Texts0.nonEmpty(clean(j["hw"], 100)), config: Texts0.nonEmpty(clean(j["cfg"], 16)),
+                  revision: roundedInt(j["rev"]).flatMap { $0 > 0 ? $0 : nil }, teamHardware: Texts0.nonEmpty(clean(j["hwt"], 100)),
+                  ownKept: jsonBool(j["own"]) ?? false, createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
                   device: Texts0.nonEmpty(clean(j["dev"], 64)), from: from,
                   used: jsonBool(j["used"]) ?? false, keep: min(max(roundedInt(j["keep"]) ?? 5, 1), 99),
                   backups: Array(backups.sorted { $0.atEpoch > $1.atEpoch }.prefix(Self.backupsMax)))

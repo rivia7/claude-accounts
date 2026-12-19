@@ -1,0 +1,707 @@
+//! 按（Team、工具、账号）专属的 CCA-Chromium 配置（docs/dev/browser.md「配置的同步」）。
+//!
+//! 一份配置就是一台「电脑」的样子：机型、芯片、核数、屏幕、macOS 版本、噪声的种子……网站看到的设备由它定。以前每台设备各抽各的，
+//! 同一个账号在两台 Mac 上打开像是两台电脑；现在 Team 的管理员定一份（`config.browser_configs`），随 Team 的配置发到拿到这个账号的
+//! 每台设备，第一次打开时就用它。已经在用自己那一份的设备**不悄悄换**（网站会当成换了电脑，可能要重新验证登录）：照实说，给一个按钮。
+//!
+//! - Team 里：`{工具: {邮箱: {"rev", "at", "by", "fp"}}}`。`fp` 只写和默认值不一样的（`pack`），一份约 200 字节；带着定下来的 macOS 版本
+//!   （照种子现算的话，各台设备的指纹目录更新有早有晚，会不一样），不带 Chrome 的小版本（跟着各台设备装的内核走）。
+//! - 设备上：`browser.json` 的 `fingerprint` 是正在用的；`cfg` 记它从哪来：`{"src": "team", "team", "rev", "sha", "at"}`，或者
+//!   `{"src": "own", "at"}`（明说过用这台自己的）；`own` 是换成 Team 的之前这台自己用的那一份，能换回来。没有 `cfg` 的是以前的 cca 建的、
+//!   导入的、从云端拉下来的。
+
+use super::identity::{self, sample_apple_silicon_fingerprint, select_deterministic_os_version, valid_fingerprint};
+use super::{ensure_record, has_content, record_of, refuse, RECORD};
+use crate::cmd::team::commercial::{find_in, TeamBrowserView};
+use crate::core::base::Lock;
+use crate::core::model::{adir, parse_key};
+use crate::core::tool::{t, Tool};
+use crate::py::fs::save_json;
+use crate::py::hash::sha256_hex;
+use crate::py::obj::{Dict, V};
+use crate::py::time::{strftime_local, time};
+use crate::py::{json, path, R};
+use crate::{dict, out, re};
+
+/// 一项的种类：默认值、取值的范围
+enum Kind {
+    Int(i64, i64, i64),
+    Num(f64, f64, f64),
+    /// 最长多少字
+    Text(&'static str, usize),
+    Flag(bool),
+    /// 没有默认值、可以没有的数（经纬度）
+    Geo(f64),
+}
+use Kind::{Flag, Geo, Int, Num, Text};
+
+/// 配置里有哪些项（`seed` 另外，一定要有）。Chrome 的小版本（`brand_version`）只在锁定版本时带（`version_policy` 是 locked）；
+/// `webgl_renderer` 的默认值照芯片拼
+const FIELDS: &[(&str, Kind)] = &[
+    ("os", Text("macos", 16)),
+    ("os_version", Text("", 32)),
+    ("brand", Text("Chrome", 32)),
+    ("hardware_tier_id", Text("", 64)),
+    ("chip", Text("", 64)),
+    ("hardware_concurrency", Int(10, 2, 64)),
+    ("device_memory", Int(8, 4, 8)),
+    ("device_scale_factor", Num(2.0, 1.0, 4.0)),
+    ("storage_quota_gb", Int(512, 64, 65536)),
+    ("screen_width", Int(1512, 640, 16384)),
+    ("screen_height", Int(982, 480, 16384)),
+    ("menu_bar_height", Int(38, 0, 200)),
+    ("color_depth", Int(30, 16, 64)),
+    ("webgl_vendor", Text("Google Inc. (Apple)", 160)),
+    ("webgl_renderer", Text("", 200)),
+    ("webgpu_vendor", Text("apple", 32)),
+    ("webgpu_architecture", Text("metal-3", 32)),
+    ("canvas_noise", Flag(true)),
+    ("audio_noise", Flag(true)),
+    ("client_rects_noise", Flag(true)),
+    ("fonts_noise", Flag(true)),
+    ("webgl_spoof", Flag(true)),
+    ("anti_tamper_mode", Flag(false)),
+    ("version_policy", Text("follow_kernel", 32)),
+    ("brand_version", Text("", 32)),
+    ("latitude", Geo(90.0)),
+    ("longitude", Geo(180.0)),
+    ("accuracy", Geo(100_000.0)),
+];
+
+/// 一份配置（打包的）最大多少字节：一项都不省也才约 700
+const PACKED_MAX: usize = 2048;
+
+fn renderer_for(chip: &str) -> String {
+    let chip = if chip.is_empty() { "Apple M4" } else { chip };
+    format!("ANGLE (Apple, ANGLE Metal Renderer: {chip}, Unspecified Version)")
+}
+
+/// 这一项的值合不合规矩：合的换成规整的值，不合的是 None
+fn clean(kind: &Kind, v: &V) -> Option<V> {
+    match kind {
+        Int(_, lo, hi) => v.as_int().filter(|n| (lo..=hi).contains(&n)).map(V::Int),
+        Num(_, lo, hi) => v.as_num().filter(|n| (lo..=hi).contains(&n)).map(V::from),
+        Geo(max) => v.as_num().filter(|n| n.abs() <= *max).map(V::from),
+        Flag(_) => v.as_bool().map(V::Bool),
+        Text(_, max) => {
+            v.as_str().map(str::trim).filter(|s| s.chars().count() <= *max && !s.chars().any(char::is_control)).map(V::from)
+        }
+    }
+}
+
+fn default_of(name: &str, kind: &Kind, chip: &str) -> Option<V> {
+    match kind {
+        Int(d, ..) => Some(V::Int(*d)),
+        Num(d, ..) => Some(V::from(*d)),
+        Flag(d) => Some(V::Bool(*d)),
+        Geo(_) => None,
+        Text(..) if name == "webgl_renderer" => Some(V::from(renderer_for(chip))),
+        Text(d, _) => Some(V::from(*d)),
+    }
+}
+
+fn seed_of(fp: &Dict) -> Option<i64> {
+    fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0)
+}
+
+/// 打包：只留种子和跟默认值不一样的项（键的先后固定：同样的配置打出来一样）。没有种子的不算配置
+pub fn pack(fp: &Dict) -> Option<Dict> {
+    let seed = seed_of(fp)?;
+    let out = dict! { "seed" => seed };
+    let chip = fp.str("chip").map(|s| s.trim().to_string()).unwrap_or_default();
+    let locked = fp.str("version_policy").as_deref() == Some("locked");
+    for (name, kind) in FIELDS {
+        if *name == "brand_version" && !locked {
+            continue;
+        }
+        let mut v = fp.get(name).and_then(|v| clean(kind, &v)).or_else(|| default_of(name, kind, &chip));
+        if *name == "os_version" && v.as_ref().and_then(V::as_str).is_none_or(str::is_empty) {
+            let os = fp.str("os").map_or("macos".to_string(), |s| s.to_ascii_lowercase());
+            v = Some(V::from(select_deterministic_os_version(&os, seed as u64)));
+        }
+        let Some(v) = v else { continue };
+        if default_of(name, kind, &chip).is_none_or(|d| !d.py_eq(&v)) {
+            out.set(*name, v);
+        }
+    }
+    Some(out)
+}
+
+/// 拆开：默认值补齐，每一项都核对。有一项不像话整份不认（宁可用这台自己的，也不拿半份）；不认得的键不看（以后加的）
+pub fn unpack(packed: &Dict) -> Option<Dict> {
+    let out = dict! { "seed" => seed_of(packed)? };
+    let chip = match packed.get("chip") {
+        Some(v) => v.as_str()?.trim().to_string(),
+        None => String::new(),
+    };
+    for (name, kind) in FIELDS {
+        match packed.get(name) {
+            Some(v) => out.set(*name, clean(kind, &v)?),
+            None => {
+                if let Some(d) = default_of(name, kind, &chip) {
+                    out.set(*name, d);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// 样子对不对（管理员发布前、设备收到后都查：doc.rs 的 doc_problems）。只看有没有种子、大小、值的种类；
+/// 以后的 cca 多写几项、换了范围不算错（不认得的那一份设备上不用就是了）
+pub fn entry_ok(v: &V) -> bool {
+    let Some(d) = v.as_dict() else { return false };
+    let rev = d.get("rev").and_then(|n| n.as_int()).is_some_and(|n| (1..=1_000_000_000).contains(&n));
+    let at = d.get("at").and_then(|n| n.as_int()).is_some_and(|n| n >= 0);
+    let by = d.get("by").is_none_or(|b| b.as_str().is_some_and(|s| s.chars().count() <= 64 && !s.chars().any(char::is_control)));
+    let fp = d.dict("fp").is_some_and(|fp| {
+        seed_of(&fp).is_some()
+            && fp.items().iter().all(|(k, v)| k.len() <= 40 && (v.is_str() || v.is_bool() || v.isinstance_num()))
+            && json::dumps(&V::Dict(fp), json::Fmt::new().utf8().compact()).len() <= PACKED_MAX
+    });
+    rev && at && by && fp
+}
+
+fn sha_of(packed: &Dict) -> String {
+    sha256_hex(json::dumps(&V::Dict(packed.clone()), json::Fmt::new().utf8().compact()).as_bytes())[..16].to_string()
+}
+
+/// 两份是不是同一台「电脑」：一项项比，没写定 macOS 版本的（以前建的：照种子现算）不比那一项
+fn same(a: &Dict, b: &Dict) -> bool {
+    let (Some(pa), Some(pb)) = (pack(a), pack(b)) else { return false };
+    if [a, b].iter().any(|d| d.str("os_version").is_none_or(|s| s.trim().is_empty())) {
+        pa.pop("os_version");
+        pb.pop("os_version");
+    }
+    V::Dict(pa).py_eq(&V::Dict(pb))
+}
+
+/// 给人看的硬件：机型、芯片、核数、屏幕……（机型照指纹目录里那一档的名字，目录里没有的是空的）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hardware {
+    pub model: String,
+    pub chip: String,
+    pub cores: i64,
+    pub memory_gb: i64,
+    pub screen: String,
+    pub os: String,
+    pub storage_gb: i64,
+}
+
+impl Hardware {
+    pub fn of(fp: &Dict, models: &Dict) -> Hardware {
+        let int = |k: &str, d: i64| fp.get(k).and_then(|v| v.as_int()).unwrap_or(d);
+        let rec = dict! { "fingerprint" => fp.clone() };
+        let os = fp.str("os_version").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| {
+            let name = fp.str("os").map_or("macos".to_string(), |s| s.to_ascii_lowercase());
+            seed_of(fp).map(|s| select_deterministic_os_version(&name, s as u64))
+        });
+        Hardware {
+            model: fp.str("hardware_tier_id").and_then(|id| models.str(&id)).map(|s| s.to_string()).unwrap_or_default(),
+            chip: identity::chip_of(&rec).unwrap_or_default(),
+            cores: int("hardware_concurrency", 0),
+            memory_gb: int("device_memory", 0),
+            screen: match (int("screen_width", 0), int("screen_height", 0)) {
+                (w, h) if w > 0 && h > 0 => format!("{w}×{h}"),
+                _ => String::new(),
+            },
+            os: os.unwrap_or_default(),
+            storage_gb: int("storage_quota_gb", 0),
+        }
+    }
+
+    /// `MacBook Pro 14" · Apple M3 Pro · 12 核`
+    pub fn line(&self) -> String {
+        let mut parts: Vec<String> = [&self.model, &self.chip].into_iter().filter(|s| !s.is_empty()).cloned().collect();
+        if self.cores > 0 {
+            parts.push(format!("{} 核", self.cores));
+        }
+        parts.join(" · ")
+    }
+
+    fn doc(&self) -> V {
+        let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
+        let num = |n: i64| if n > 0 { V::Int(n) } else { V::None };
+        V::Dict(dict! {
+            "model" => text(&self.model), "chip" => text(&self.chip), "cores" => num(self.cores), "memory_gb" => num(self.memory_gb),
+            "screen" => text(&self.screen), "os" => text(&self.os), "storage_gb" => num(self.storage_gb),
+        })
+    }
+}
+
+/// 指纹目录里各档的机型：`{档位的编号: MacBook Pro 14"}`（目录里的名字是「芯片 · 几核 · 机型 (屏幕)」）
+pub fn models() -> Dict {
+    let out = Dict::new();
+    for tier in tiers() {
+        let (Some(id), Some(label)) = (tier.str("id"), tier.str("label")) else { continue };
+        let Some(last) = label.rsplit(" · ").next() else { continue };
+        out.set(&*id, last.split(" (").next().unwrap_or(last).trim());
+    }
+    out
+}
+
+/// 能选的机型（macOS 的几档，目录里的先后）
+pub fn tiers() -> Vec<Dict> {
+    identity::load_effective_catalog()
+        .list("hardware_tiers")
+        .map(|l| l.items().into_iter().filter_map(|v| v.as_dict()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.str("os").as_deref().unwrap_or("macos") == "macos" && d.str("id").is_some_and(|s| !s.is_empty()))
+        .collect()
+}
+
+/// Team 给这个账号定的配置
+#[derive(Clone, Debug)]
+pub struct TeamConfig {
+    pub tid: String,
+    pub team: String,
+    pub rev: i64,
+    pub at: i64,
+    pub by: String,
+    /// 拆开、补齐的
+    pub fp: Dict,
+    sha: String,
+}
+
+impl TeamConfig {
+    fn read(tid: &str, team: &str, entry: &Dict) -> Option<TeamConfig> {
+        if !entry_ok(&V::Dict(entry.clone())) {
+            return None;
+        }
+        let packed = entry.dict("fp")?;
+        let int = |k: &str| entry.get(k).and_then(|n| n.as_int()).unwrap_or(0);
+        Some(TeamConfig {
+            tid: tid.to_string(),
+            team: team.to_string(),
+            rev: int("rev"),
+            at: int("at"),
+            by: entry.str("by").map(|s| s.to_string()).unwrap_or_default(),
+            fp: unpack(&packed)?,
+            sha: sha_of(&packed),
+        })
+    }
+
+    /// 这个账号的 Team 定的那一份（账号在浏览器的槽位里才有）
+    pub fn of(view: &TeamBrowserView, tool: &str, email: &str) -> Option<TeamConfig> {
+        let norm = email.trim().to_lowercase();
+        if !view.enabled_profiles().iter().any(|(x, e)| *x == tool && *e == norm) {
+            return None;
+        }
+        let entry = view.doc.dict("browser_configs")?.dict(tool)?.dict(&norm)?;
+        TeamConfig::read(&view.team.id, &view.team.name, &entry)
+    }
+
+    /// 给界面的一行：第几版、谁在什么时候定的、什么机型
+    pub fn brief(&self, models: &Dict) -> V {
+        let hw = Hardware::of(&self.fp, models);
+        let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
+        V::Dict(dict! {
+            "rev" => self.rev, "at_epoch" => if self.at > 0 { V::Int(self.at) } else { V::None }, "by" => text(&self.by),
+            "model" => text(&hw.model), "chip" => text(&hw.chip),
+        })
+    }
+
+    fn mark(&self) -> Dict {
+        dict! { "src" => "team", "team" => self.tid.as_str(), "rev" => self.rev, "sha" => self.sha.as_str(), "at" => time().floor() }
+    }
+}
+
+/// 这台设备上的这个账号和 Team 的配置对得怎样
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Team 没给它定配置
+    None,
+    /// 还没打开过：第一次打开时用 Team 的
+    First,
+    /// 就是 Team 的这一版
+    Synced,
+    /// Team 换了新的一版：下次打开时换上
+    Pending,
+    /// 用的是这台自己的，和 Team 的不一样：不悄悄换
+    Differs,
+}
+
+impl State {
+    pub fn id(self) -> &'static str {
+        match self {
+            State::None => "none",
+            State::First => "first",
+            State::Synced => "synced",
+            State::Pending => "pending",
+            State::Differs => "differs",
+        }
+    }
+}
+
+/// 照记录和 Team 的配置定是哪一种。used：浏览器拿现在这份指纹打开过没有（没打开过的换了谁也看不出来）
+pub fn state_of(rec: Option<&Dict>, used: bool, team: Option<&TeamConfig>) -> State {
+    let Some(team) = team else { return State::None };
+    let cur = rec.and_then(|r| r.dict("fingerprint")).filter(|fp| seed_of(fp).is_some());
+    let is_same = cur.as_ref().is_some_and(|fp| same(fp, &team.fp));
+    let mark = rec.and_then(|r| r.dict("cfg"));
+    let of = |k: &str| mark.as_ref().and_then(|m| m.str(k)).map(|s| s.to_string()).unwrap_or_default();
+    match of("src").as_str() {
+        "own" if is_same => State::Synced,
+        "own" => State::Differs,
+        // 跟着同一个 Team 的：它定的换了一版，下次打开时换上
+        "team" if of("team") == team.tid => {
+            if of("sha") == team.sha && is_same {
+                State::Synced
+            } else {
+                State::Pending
+            }
+        }
+        _ if is_same => State::Synced,
+        _ if cur.is_none() || !used => State::First,
+        _ => State::Differs,
+    }
+}
+
+/// 浏览器拿现在这份指纹打开过没有：有记录、记录里有指纹，资料目录里也有东西（以前用 Google Chrome 打开的没有指纹，不算）
+pub fn used(acc: &str) -> bool {
+    record_of(acc).and_then(|r| r.dict("fingerprint")).is_some_and(|fp| seed_of(&fp).is_some())
+        && has_content(&path::join(acc, "chrome"))
+}
+
+/// 把 Team 的那一份写进记录。keep：把这台自己原来的留着（能换回来）
+fn take(rec: &Dict, team: &TeamConfig, keep: bool) {
+    if keep {
+        if let Some(fp) = rec.dict("fingerprint").filter(|fp| !same(fp, &team.fp)) {
+            rec.set("own", fp);
+        }
+    }
+    rec.set("fingerprint", team.fp.copy());
+    rec.set("cfg", team.mark());
+}
+
+/// 打开浏览器之前：该换上 Team 的就换上，返回要跟人说的一句（第一次打开、本来就一样的不说）。拿着 Lock 调
+pub fn before_launch(key: &str, was_used: bool) -> R<Option<String>> {
+    let (_, email) = parse_key(key);
+    let views = crate::cmd::team::commercial::all_team_browser_views();
+    let Some(team) = find_in(&views, t(), &email).and_then(|v| TeamConfig::of(v, t().name, &email)) else { return Ok(None) };
+    let rec = ensure_record(key)?;
+    let state = state_of(Some(&rec), was_used, Some(&team));
+    let marked = rec.dict("cfg").and_then(|m| m.str("sha")).as_deref() == Some(team.sha.as_str());
+    let say = match state {
+        State::None | State::Differs => return Ok(None),
+        State::Synced if marked || rec.dict("cfg").is_some_and(|m| m.str("src").as_deref() == Some("own")) => return Ok(None),
+        State::Synced | State::First => None,
+        State::Pending => Some(format!(
+            "已换上「{}」定的浏览器配置（第 {} 版：{}）",
+            team.team,
+            team.rev,
+            Hardware::of(&team.fp, &models()).line()
+        )),
+    };
+    take(&rec, &team, false);
+    save_record(key, &rec)?;
+    Ok(say)
+}
+
+/// 管理员把这台正在用的那一份定给 Team 以后：这台从此也跟着 Team（以后换了新的一版，和别的设备一样下次打开时换上）。
+/// 记录里的和定下来的不是同一份（这中间换过了）就不动。调用的拿着 Team 的锁，没拿着 Lock
+pub fn follow(acc: &str, tid: &str, team: &str, entry: &Dict) -> R<()> {
+    let Some(team) = TeamConfig::read(tid, team, entry) else { return Ok(()) };
+    let _lock = Lock::acquire()?;
+    let Some(rec) = record_of(acc).filter(|r| r.dict("fingerprint").is_some_and(|fp| same(&fp, &team.fp))) else { return Ok(()) };
+    take(&rec, &team, false);
+    save_json(&path::join(acc, RECORD), &V::Dict(rec), Some(0o600), false)
+}
+
+fn save_record(key: &str, rec: &Dict) -> R<()> {
+    save_json(&path::join(&adir(key), RECORD), &V::Dict(rec.clone()), Some(0o600), false)
+}
+
+/// 导入、从云端拉下来以后：指纹换成了来源的，重新定它算不算跟着 Team 的（一样的算；不一样的当没说过，界面上照实说不一样）
+pub fn after_import(key: &str, rec: &Dict) {
+    rec.pop("cfg");
+    rec.pop("own");
+    let (_, email) = parse_key(key);
+    let views = crate::cmd::team::commercial::all_team_browser_views();
+    if let Some(team) = find_in(&views, t(), &email).and_then(|v| TeamConfig::of(v, t().name, &email)) {
+        if rec.dict("fingerprint").is_some_and(|fp| same(&fp, &team.fp)) {
+            take(rec, &team, false);
+        }
+    }
+}
+
+/// `_gui state` 账号的 `browser.config`（PROTOCOL 2.2）：只读
+pub fn state_view(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, models: &Dict) -> V {
+    let state = state_of(rec, used(acc), team);
+    let now = rec.and_then(|r| r.dict("fingerprint")).map(|fp| Hardware::of(&fp, models));
+    let theirs =
+        team.filter(|_| matches!(state, State::First | State::Pending | State::Differs)).map(|c| Hardware::of(&c.fp, models));
+    let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
+    V::Dict(dict! {
+        "state" => state.id(),
+        "team" => team.map_or(V::None, |c| V::from(c.team.as_str())),
+        "rev" => team.map_or(V::None, |c| V::Int(c.rev)),
+        "at_epoch" => team.map_or(V::None, |c| V::Int(c.at)),
+        "by" => team.map_or(V::None, |c| text(&c.by)),
+        // 正在用的这一份；还没打开过的没有
+        "now" => now.map_or(V::None, |h| h.doc()),
+        // Team 定的那一份（和正在用的一样时不重复写）
+        "theirs" => theirs.map_or(V::None, |h| h.doc()),
+        // 这台自己原来的还留着，能换回去（cca browser config own）
+        "own_kept" => rec.is_some_and(|r| r.dict("own").is_some_and(|fp| seed_of(&fp).is_some())),
+    })
+}
+
+fn day(ts: i64) -> String {
+    strftime_local("%Y-%m-%d %H:%M", ts as f64)
+}
+
+/// 「第 2 版，MacBook Pro 在 2026-12-18 19:20 定的」
+fn who(c: &TeamConfig) -> String {
+    let by = if c.by.is_empty() { String::new() } else { format!("{} 在 ", c.by) };
+    format!("第 {} 版，{by}{} 定的", c.rev, day(c.at))
+}
+
+/// 终端里说配置的几行（`cca browser [账号]`、`cca browser config [账号]` 共用）。full：连屏幕、系统也说
+pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &str, cmd: &str, full: bool) -> Vec<String> {
+    let models = models();
+    let state = state_of(rec, used(acc), team);
+    let mut out = Vec::new();
+    let shown = crate::py::text::sh_quote(name);
+    if let Some(fp) = rec.and_then(|r| r.dict("fingerprint")).filter(|fp| seed_of(fp).is_some()) {
+        let h = Hardware::of(&fp, &models);
+        if state != State::First {
+            out.push(format!("  硬件配置  {}", h.line()));
+            if full {
+                out.push(format!(
+                    "            屏幕 {}，macOS {}，内存 {} GB，存储 {} GB",
+                    h.screen, h.os, h.memory_gb, h.storage_gb
+                ));
+            }
+        }
+    }
+    let Some(c) = team else {
+        if full {
+            out.push("  配置来源  只在这台 Mac 上（没有 Team 给这个账号定配置）".into());
+        }
+        return out;
+    };
+    let theirs = Hardware::of(&c.fp, &models).line();
+    out.push(match state {
+        State::None => return out,
+        State::Synced => format!("  配置来源  和「{}」一致（{}）", c.team, who(c)),
+        State::First => format!("  硬件配置  第一次打开时用「{}」定的：{theirs}（{}）", c.team, who(c)),
+        State::Pending => format!("  配置来源  「{}」换了新的一版，下次打开时换上：{theirs}（{}）", c.team, who(c)),
+        State::Differs => format!("  配置来源  这台 Mac 自己的；「{}」定的是 {theirs}（{}）", c.team, who(c)),
+    });
+    if state == State::Differs {
+        out.push(format!(
+            "            换成 Team 的：{cmd} browser config team {shown}（网站会当成换了一台电脑，可能要重新验证登录）"
+        ));
+    }
+    if full && rec.is_some_and(|r| r.dict("own").is_some()) {
+        out.push(format!("            换回这台自己原来的：{cmd} browser config own {shown}"));
+    }
+    out
+}
+
+/// `py browser-data config 账号 peek`：给 bash 拼同意的问题。一行：状态、Team 的名字、第几版、Team 定的、现在的、这台自己原来的（没有的是 -）
+pub fn peek(key: &str) -> R<()> {
+    let (_, email) = parse_key(key);
+    let acc = adir(key);
+    let team = team_config(&crate::cmd::team::commercial::all_team_browser_views(), t(), &email);
+    let rec = record_of(&acc);
+    let models = models();
+    let line = |fp: Option<Dict>| {
+        let s = fp.filter(|fp| seed_of(fp).is_some()).map(|fp| Hardware::of(&fp, &models).line()).unwrap_or_default();
+        if s.is_empty() {
+            "-".to_string()
+        } else {
+            s
+        }
+    };
+    out!(
+        "{}\t{}\t{}\t{}\t{}\t{}",
+        state_of(rec.as_ref(), used(&acc), team.as_ref()).id(),
+        team.as_ref().map_or("-", |c| c.team.as_str()),
+        team.as_ref().map_or("-".to_string(), |c| c.rev.to_string()),
+        line(team.as_ref().map(|c| c.fp.clone())),
+        line(rec.as_ref().and_then(|r| r.dict("fingerprint"))),
+        line(rec.as_ref().and_then(|r| r.dict("own")))
+    );
+    Ok(())
+}
+
+/// `py browser-data config 账号 [team|own]`：改用 Team 定的配置、换回这台自己的。下次打开这个账号的浏览器时生效。
+/// stdout：Team 的名字、换成的硬件
+pub fn switch(key: &str, to: &str) -> R<()> {
+    let (_, email) = parse_key(key);
+    let views = crate::cmd::team::commercial::all_team_browser_views();
+    let team = find_in(&views, t(), &email).and_then(|v| TeamConfig::of(v, t().name, &email));
+    let was_used = used(&adir(key));
+    let rec = ensure_record(key)?;
+    let models = models();
+    match to {
+        "team" => {
+            let Some(team) = team else {
+                return refuse(
+                    "browser_config_none",
+                    "这个账号没有 Team 给它定的浏览器配置（管理员在 cca team browser-config 里定）",
+                );
+            };
+            let state = state_of(Some(&rec), was_used, Some(&team));
+            take(&rec, &team, was_used && state == State::Differs);
+            save_record(key, &rec)?;
+            out!("{}\t{}", team.team, Hardware::of(&team.fp, &models).line());
+            Ok(())
+        }
+        "own" => {
+            // 留着原来的就换回那一份；没留着的（一直用的就是 Team 的）照现在的样子不再跟着 Team 换
+            if let Some(fp) = rec.dict("own").and_then(|fp| valid_fingerprint(&fp)) {
+                rec.set("fingerprint", fp);
+            } else if rec.dict("fingerprint").is_none() {
+                rec.set("fingerprint", sample_apple_silicon_fingerprint());
+            }
+            rec.pop("own");
+            rec.set("cfg", dict! { "src" => "own", "at" => time().floor() });
+            save_record(key, &rec)?;
+            let h = rec.dict("fingerprint").map(|fp| Hardware::of(&fp, &models).line()).unwrap_or_default();
+            out!("{}\t{h}", team.map_or("-".to_string(), |c| c.team));
+            Ok(())
+        }
+        _ => refuse("usage", "只有 team（用 Team 定的）和 own（用这台自己的）"),
+    }
+}
+
+/// 这个账号的 Team 定的配置（几种工具一起看的地方用：不经 `t()`）
+pub fn team_config(views: &[TeamBrowserView], tool: &Tool, email: &str) -> Option<TeamConfig> {
+    find_in(views, tool, email).and_then(|v| TeamConfig::of(v, tool.name, email))
+}
+
+// ---- 管理员这一边：Team 的 config.browser_configs ----
+
+/// 管理员定新的一份：在原来的版本号上加一
+pub fn entry(prev: Option<&Dict>, fp: &Dict, by: &str) -> Option<Dict> {
+    let rev = prev.and_then(|p| p.get("rev")).and_then(|n| n.as_int()).filter(|n| *n > 0).unwrap_or(0);
+    let by: String = re!(r"\s+").sub(" ", by).chars().filter(|c| !c.is_control()).take(40).collect();
+    Some(dict! { "rev" => (rev + 1).min(1_000_000_000), "at" => time().floor() as i64, "by" => by.trim(), "fp" => pack(fp)? })
+}
+
+/// 一份新的随机配置；tier：指定机型（目录里那一档的编号），不认得的是 None
+pub fn fresh(tier: Option<&str>) -> Option<Dict> {
+    let fp = sample_apple_silicon_fingerprint();
+    let Some(id) = tier else { return Some(fp) };
+    let d = tiers().into_iter().find(|d| d.str("id").as_deref() == Some(id))?;
+    identity::apply_tier(&fp, &d);
+    Some(fp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn team(fp: &Dict, rev: i64) -> TeamConfig {
+        let e = entry(None, fp, "mac").expect("有种子");
+        e.set("rev", rev);
+        TeamConfig::read("t1", "个人组", &e).expect("样子对")
+    }
+
+    #[test]
+    fn packing_loses_nothing_and_stays_small() {
+        for _ in 0..40 {
+            let fp = sample_apple_silicon_fingerprint();
+            let packed = pack(&fp).expect("有种子");
+            let text = json::dumps(&V::Dict(packed.clone()), json::Fmt::new().utf8().compact());
+            assert!(text.len() < 320, "{} 字节：{text}", text.len());
+            let back = unpack(&packed).expect("自己打的拆得开");
+            assert!(!back.str("os_version").unwrap_or_default().is_empty(), "macOS 的版本要定下来");
+            back.set("os_version", "");
+            assert!(V::Dict(back).py_eq(&V::Dict(fp)), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_field_survives_when_it_is_not_the_default() {
+        let fp = sample_apple_silicon_fingerprint();
+        for (k, v) in [
+            ("os_version", V::from("26.1.0")),
+            ("canvas_noise", V::Bool(false)),
+            ("anti_tamper_mode", V::Bool(true)),
+            ("device_scale_factor", V::from(1.25)),
+            ("webgl_renderer", V::from("ANGLE (Apple, ANGLE Metal Renderer: Apple M9, Unspecified Version)")),
+            ("version_policy", V::from("locked")),
+            ("brand_version", V::from("159.0.8154.112")),
+            ("latitude", V::from(37.7749)),
+            ("longitude", V::from(-122.4194)),
+            ("accuracy", V::from(35.0)),
+        ] {
+            fp.set(k, v);
+        }
+        let back = unpack(&pack(&fp).expect("有种子")).expect("拆得开");
+        assert!(V::Dict(back).py_eq(&V::Dict(fp)));
+    }
+
+    #[test]
+    fn a_bad_field_refuses_the_whole_config() {
+        let packed = pack(&sample_apple_silicon_fingerprint()).expect("有种子");
+        for (k, v) in [
+            ("hardware_concurrency", V::Int(0)),
+            ("screen_width", V::from("1512")),
+            ("chip", V::from("Apple\nM4")),
+            ("latitude", V::from(123.0)),
+            ("canvas_noise", V::Int(1)),
+        ] {
+            let bad = packed.copy();
+            bad.set(k, v.clone());
+            assert!(unpack(&bad).is_none(), "{k} = {}", v.py_repr());
+        }
+        let newer = packed.copy();
+        newer.set("some_day", "x");
+        assert!(unpack(&newer).is_some(), "以后加的键不算错");
+        assert!(unpack(&Dict::new()).is_none(), "没有种子不算配置");
+        let e = entry(None, &sample_apple_silicon_fingerprint(), "mac").expect("有种子");
+        assert!(entry_ok(&V::Dict(e.copy())));
+        e.set("rev", 0);
+        assert!(!entry_ok(&V::Dict(e)));
+    }
+
+    #[test]
+    fn a_device_that_uses_its_own_is_never_switched_silently() {
+        let (mine, theirs) = (sample_apple_silicon_fingerprint(), sample_apple_silicon_fingerprint());
+        let cfg = team(&theirs, 1);
+        let rec = dict! { "fingerprint" => mine.clone() };
+        assert_eq!(state_of(Some(&rec), true, Some(&cfg)), State::Differs);
+        assert_eq!(state_of(Some(&rec), false, Some(&cfg)), State::First, "还没打开过：直接用 Team 的");
+        assert_eq!(state_of(None, false, Some(&cfg)), State::First);
+        assert_eq!(state_of(Some(&rec), true, None), State::None);
+
+        take(&rec, &cfg, true);
+        assert_eq!(state_of(Some(&rec), true, Some(&cfg)), State::Synced);
+        assert!(rec.dict("own").is_some_and(|o| V::Dict(o).py_eq(&V::Dict(mine.clone()))), "原来的留着");
+        // Team 换了一版：跟着它的下次打开时换上；说过用自己的不跟
+        let next = team(&sample_apple_silicon_fingerprint(), 2);
+        assert_eq!(state_of(Some(&rec), true, Some(&next)), State::Pending);
+        rec.set("cfg", dict! { "src" => "own", "at" => 1 });
+        assert_eq!(state_of(Some(&rec), true, Some(&next)), State::Differs);
+    }
+
+    #[test]
+    fn the_admins_own_browser_counts_as_synced() {
+        // 管理员这台的那一份发给了 Team：记录里没写定 macOS 版本、没有 cfg，也认得出是同一份
+        let fp = sample_apple_silicon_fingerprint();
+        let rec = dict! { "fingerprint" => fp.clone() };
+        assert_eq!(state_of(Some(&rec), true, Some(&team(&fp, 1))), State::Synced);
+        // 换到另一个 Team、它定的不一样：不悄悄换
+        let mut other = team(&sample_apple_silicon_fingerprint(), 1);
+        other.tid = "t2".into();
+        take(&rec, &team(&fp, 1), false);
+        assert_eq!(state_of(Some(&rec), true, Some(&other)), State::Differs);
+    }
+
+    #[test]
+    fn hardware_is_readable() {
+        let d = tiers().into_iter().find(|d| d.str("id").as_deref() == Some("apple-m3-pro-mbp14")).expect("内置目录里有");
+        let fp = fresh(d.str("id").as_deref()).expect("认得的机型");
+        let h = Hardware::of(&fp, &models());
+        assert_eq!(h.line(), "MacBook Pro 14\" · Apple M3 Pro · 12 核");
+        assert_eq!((h.screen.as_str(), h.memory_gb), ("1512×982", 8));
+        assert_eq!(h.os.split('.').count(), 3);
+        assert!(fresh(Some("no-such-mac")).is_none());
+    }
+}

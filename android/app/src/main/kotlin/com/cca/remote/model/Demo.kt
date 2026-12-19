@@ -232,7 +232,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     /**
      * 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
      * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值、代理中转照着改；重置额度、一起恢复默认别名、删除 Team 不再分配的
-     * 账号、恢复浏览器资料先问一句（和真的 cca 问的一样），同意了才做；备份浏览器资料照做（新的一份排在最前）；检测模型先回「开始做了」，
+     * 账号、恢复浏览器资料、换浏览器的配置先问一句（和真的 cca 问的一样），同意了才做；备份浏览器资料照做（新的一份排在最前）；检测模型先回「开始做了」，
      * 排一会儿队（前面有在检测的话）、过一会儿换上新的结论
      */
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult {
@@ -371,6 +371,23 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     }
                     tweaks.browserBackups.getOrPut(op.account) { mutableListOf() } += DemoBrowserBackup(nowEpoch(), b.backups.firstOrNull()?.size ?: one.size, "restore")
                     return ManageResult.Done(x.name + " 的浏览器资料换成了 " + at + " 的备份")
+                }
+                is ManageOp.BrowserConfig -> {
+                    // 和真的 cca 一样：先问（从什么样的电脑换成什么样的），同意了才换；Team 没定过、没留着自己原来的回 browser_config_none
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
+                    val b = x.browser ?: return ManageResult.Refused("unsupported", "")
+                    val was = b.hardware
+                    if (was == null || !(if (op.team) b.config == "differs" else b.ownKept)) return ManageResult.Refused("browser_config_none", "")
+                    val dst = if (op.team) b.teamHardware ?: "" else DemoAccounts.OWN_HARDWARE
+                    val what = if (op.team) "「" + (x.team ?: "示例 Team") + "」定的配置" else "这台 Mac 自己原来的配置"
+                    if (!op.granted) {
+                        return ManageResult.Consent(
+                            "browser_config", "更换 " + x.name + " 的浏览器配置", "让 " + x.name + " 的浏览器" + (if (op.team) "改用" else "换回") + what + "吗？",
+                            "从 " + was + " 换成 " + dst + "。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动，以后能换回来", "",
+                        )
+                    }
+                    tweaks.browserConfigs[op.account] = op.team
+                    return ManageResult.Done(x.name + " 的浏览器换成了" + what + "，下次打开时生效")
                 }
                 // 看板、偏好表回的是数据，经 swarm
                 is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")

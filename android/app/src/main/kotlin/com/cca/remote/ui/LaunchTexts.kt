@@ -125,6 +125,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.SessionLimit -> "改会话限制"
         is ManageOp.BrowserBackup -> "备份浏览器资料"
         is ManageOp.BrowserRestore -> "恢复浏览器资料"
+        is ManageOp.BrowserConfig -> "换浏览器的配置"
         is ManageOp.RelayUse -> "换中转"
         is ManageOp.RelayPrefer -> "换成优先用这个 Team 的中转"
         is ManageOp.RelaySpeed -> "测速"
@@ -192,6 +193,9 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("备份好了" + who + "的浏览器资料"))
         // cca 说的那句（换成了哪一天的备份）；没说的照这里
         is ManageOp.BrowserRestore -> host + "：" + (nonEmpty(text) ?: (who + "的浏览器资料换成了那一份备份，原来的先自动备份了一份"))
+        // cca 说的那句（换成了谁定的）；没说的照这里
+        is ManageOp.BrowserConfig ->
+            host + "：" + (nonEmpty(text) ?: (who + "的浏览器" + (if (op.team) "改用 Team 定的配置" else "换回了电脑自己原来的配置") + "，下次打开时生效"))
         // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
         is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RelayTest -> host + "的中转测好了延迟"
@@ -219,7 +223,7 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
             when (op) {
                 is ManageOp.Reset -> "这个账号不能重置额度（只有 ChatGPT 账号可以）"
                 is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
-                is ManageOp.BrowserBackup, is ManageOp.BrowserRestore -> "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
+                is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig -> "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
                 else -> "这个账号不能" + what
             }
         "alias_no_team" ->
@@ -236,6 +240,7 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
                 else -> browserNotUsed
             }
         "browser_none" -> "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
+        "browser_config_none" -> "电脑上已没有能换的配置，列表已刷新"
         "relay_gone" -> "Team 已没有这个中转，列表已刷新"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
@@ -268,30 +273,47 @@ fun Texts.manageUnreached(code: String): String =
 val Texts.exitTzNote: String
     get() = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
-// ---- 浏览器资料（Mac App 账号页的「浏览器资料」一节：说法和 Mac 的 Texts.browser… 一样；换一台 Mac 的导出、导入只在电脑上做）
+// ---- 浏览器（Mac App 账号页的「浏览器」一节：说法和 Mac 的 Texts.browser… 一样；激活、安装、给账号启用，换一台 Mac 的导出、导入只在电脑上做）
 
-val Texts.browserTitle: String get() = "浏览器资料"
+val Texts.browserTitle: String get() = "浏览器"
 val Texts.browserNotUsed: String get() = "这个账号的浏览器还没打开过，没有要备份的"
+val Texts.browserBackingUp: String get() = "正在备份…"
+val Texts.browserRestoring: String get() = "正在恢复…"
+val Texts.browserSwitching: String get() = "正在换配置…"
 
-/** 这一节最下面那一句（Mac 的 browserNote：「导出…」「导入…」换成在电脑上做） */
-val Texts.browserNote: String
-    get() = "这个账号专属的浏览器一直用这一份资料和固定的硬件指纹，改别名、换节点都不变。备份留在那台电脑上，只在它上面恢复得了；换一台 Mac 要在电脑上导出、导入，" +
-        "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复前要先退出这个账号的浏览器窗口。"
-
-/** 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」（固定了硬件指纹时带上如 `Apple M4`）；还没打开过时说什么时候建（Mac 的 browserProfile） */
-fun Texts.browserProfile(b: AccountBrowser, now: Double): String {
-    val id = b.id ?: return "还没有：第一次经 cca 打开这个账号的浏览器时建"
-    var s = "编号 " + id.take(8)
-    if (b.chip != null) {
-        s += " · " + b.chip
+/** 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep）；怎么做在下面那一句 */
+fun Texts.browserNeed(step: String): String =
+    when (step) {
+        "service" -> "浏览器服务还没激活"
+        "kernel" -> "专属的浏览器还没安装"
+        "slot" -> "还没给这个账号启用"
+        else -> "专属的浏览器还没准备好"
     }
-    val at = b.createdEpoch ?: return s
-    return s + " · " + dayText(at, now) + (b.device?.let { "在 " + it + " 上" } ?: "") + "建的"
+
+val Texts.browserNeedNote: String
+    get() = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
+
+/** 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3」（Mac 的 browserComputer）；旧版 cca 只给芯片，还没打开过的说什么时候定 */
+fun Texts.browserComputer(b: AccountBrowser): String = b.hardware ?: b.chip ?: "第一次打开时定下来"
+
+/** 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样（Mac 的 browserComputerNote）；team：这个账号是哪个 Team 给的 */
+fun Texts.browserComputerNote(b: AccountBrowser, team: String?): String {
+    val who = team?.let { "「" + it + "」" } ?: "Team "
+    val theirs = b.teamHardware?.let { "（" + it + "）" } ?: ""
+    return when (b.config) {
+        "synced" -> "网站看到的电脑，和" + who + "定的一致"
+        "pending" -> who + "换了新的一版" + theirs + "，下次打开时换上"
+        "differs" -> "网站看到的电脑，和" + who + "定的不一样" + theirs
+        "first" -> who + "定的，第一次打开时用这一份"
+        else -> "网站看到的电脑：定下来以后一直是这一台"
+    }
 }
 
-/** 从别的 Mac 导入的那一份：「从 mac-air 导入（12 月 10 日导出）」（Mac 的 browserOrigin） */
-fun Texts.browserOrigin(o: AccountBrowser.Origin, now: Double): String =
-    "从 " + (o.device ?: "另一台 Mac") + " 导入" + (o.madeEpoch?.let { "（" + dayText(it, now) + "导出）" } ?: "")
+/** 「上次备份：昨天 18:40，在电脑上」：电脑上的、云端的里面最近的一次（Mac 的 browserBackedUp）；都没有是 null（那一行不放） */
+fun Texts.browserBackedUp(b: AccountBrowser, now: Double): String? {
+    val at = listOfNotNull(b.backups.firstOrNull()?.atEpoch, b.cloudEpoch).maxOrNull() ?: return null
+    return "上次备份：" + pastTime(at, now) + (if (at == b.cloudEpoch) "，在云端" else "，在电脑上")
+}
 
 /** 为什么备份的（和 cca 的说法一样：电脑上的 cca 恢复前问的那一句里也是它） */
 fun Texts.browserBackupWhy(auto: String?): String =
@@ -299,13 +321,14 @@ fun Texts.browserBackupWhy(auto: String?): String =
         null -> "手动备份"
         "restore" -> "恢复前自动备份"
         "import" -> "导入前自动备份"
-        "pull" -> "云端拉取前自动备份"
-        "migrate" -> "内核迁移前自动备份"
+        "pull" -> "从云端恢复前自动备份"
+        "migrate" -> "换浏览器前自动备份"
         else -> "自动备份"
     }
 
-/** 一份备份下面那句：为什么备份的 · 多大（「手动备份 · 991 KB」「恢复前自动备份 · 1.2 MB」；Mac 的 browserBackupNote） */
-fun Texts.browserBackupNote(b: AccountBrowser.Backup): String = browserBackupWhy(b.auto) + " · " + browserSize(b.size)
+/** 菜单「恢复到」里的一份：什么时候的 · 为什么备份的 · 多大（「昨天 18:40 · 手动备份 · 991 KB」；Mac 的 browserBackupItem） */
+fun Texts.browserBackupItem(b: AccountBrowser.Backup, now: Double): String =
+    listOf(pastTime(b.atEpoch, now), browserBackupWhy(b.auto), browserSize(b.size)).joinToString(" · ")
 
 /** 大小（和 cca 的 size_text、Mac 的 browserSize 一样：1000 进位，KB 取整、MB / GB 一位小数；照 C 的 printf 取舍：fixed） */
 fun Texts.browserSize(bytes: Long): String {

@@ -39,43 +39,163 @@ struct TeamState: KnownValues {
     var failing: Bool { self == .removed || self == .lost || self == .error || !isKnown }
 }
 
-/// Team 的浏览器服务商业配额摘要（`config.teams[].browser_plan` 与 `team devices --json` 的 `browser_plan`，只读不含密钥）
+/// 一个 Team 的浏览器服务：哪一档套餐、给了多少、用了多少（`config.teams[].browser_plan` 和 `team devices --json` 的 `browser_plan`，PROTOCOL 4.14；
+/// 没激活过、也没给账号启用过是 nil）。和账号自己的套餐（`plan_tier`）是两回事
 struct TeamBrowserPlan: Decodable, Sendable, Equatable {
     var activated: Bool
+    /// 档位的编号（`free`、`pro`、`max`、`ultra`，以前签发的还有 `business`）、名字（原样显示）、它的档次（取值和画法同账号的 `plan_tier`）
     var plan: String
+    var label: String
+    var tier: PlanTier
+    /// 往上一档；没有、旧版 cca 是 nil
+    var next: BrowserPlanName?
     var paid: Bool
+    /// 能给几个账号启用独立浏览器、启用了几个
     var maxProfiles: Int
     var usedProfiles: Int
     var maxSeats: Int?
+    /// 云端给每个账号留几份、一份最大多少字节
     var vaultVersions: Int?
+    var vaultMaxBytes: Int64?
     var expiresEpoch: Double?
     var expired: Bool
     var endpoint: String?
+    /// 启用了独立浏览器的账号：工具 → 邮箱
     var browserProfiles: [String: [String]]
+    /// 给它们定的浏览器配置：工具 → 邮箱 → 第几版、什么样的电脑
+    var browserConfigs: [String: [String: TeamBrowserConfig]]
+    /// 还没启用的账号（「启用账号」列它们）；只给管得了这个 Team 的设备，成员的是空的
+    var idleProfiles: [String: [String]]
 
     enum CodingKeys: String, CodingKey {
-        case activated, plan, paid, expired, endpoint
+        case activated, plan, label, tier, next, paid, expired, endpoint
         case maxProfiles = "max_profiles"
         case usedProfiles = "used_profiles"
         case maxSeats = "max_seats"
         case vaultVersions = "vault_versions"
+        case vaultMaxBytes = "vault_max_bytes"
         case expiresEpoch = "expires_epoch"
         case browserProfiles = "browser_profiles"
+        case browserConfigs = "browser_configs"
+        case idleProfiles = "idle_profiles"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         activated = c.bool(.activated) ?? false
-        plan = c.string(.plan) ?? "free"
+        let id = c.string(.plan) ?? "free"
+        plan = id
+        // 4.1.0 的几个测试版没有 label：照编号写，首字母大写
+        label = c.string(.label).flatMap { $0.isEmpty ? nil : $0 } ?? id.capitalized
+        tier = c.lossy(PlanTier.self, .tier) ?? .unknown
+        next = c.lossy(BrowserPlanName.self, .next)
         paid = c.bool(.paid) ?? false
         maxProfiles = c.int(.maxProfiles) ?? 3
         usedProfiles = c.int(.usedProfiles) ?? 0
         maxSeats = c.int(.maxSeats)
         vaultVersions = c.int(.vaultVersions)
+        vaultMaxBytes = c.double(.vaultMaxBytes).map { Int64($0) }
         expiresEpoch = c.double(.expiresEpoch)
         expired = c.bool(.expired) ?? false
         endpoint = c.string(.endpoint)
         browserProfiles = c.lossyDictionary([String].self, .browserProfiles) ?? [:]
+        browserConfigs = c.lossyDictionary([String: TeamBrowserConfig].self, .browserConfigs) ?? [:]
+        idleProfiles = c.lossyDictionary([String].self, .idleProfiles) ?? [:]
+    }
+
+    /// 激活着、没到期
+    var live: Bool { activated && !expired }
+    /// 还能再给账号启用
+    var hasRoom: Bool { usedProfiles < maxProfiles }
+    /// 这个账号启用了独立浏览器
+    func enabled(_ a: TeamAccount) -> Bool {
+        (browserProfiles[a.tool.rawValue] ?? []).contains { $0.caseInsensitiveCompare(a.email) == .orderedSame }
+    }
+    /// 给这个账号定的浏览器配置（还没有是 nil）
+    func config(_ a: TeamAccount) -> TeamBrowserConfig? { browserConfigs[a.tool.rawValue]?[a.email.lowercased()] }
+}
+
+/// 给一个账号定的浏览器配置（`browser_plan.browser_configs`）：第几版、什么时候、在哪台设备上定的、什么样的电脑
+struct TeamBrowserConfig: Decodable, Sendable, Equatable {
+    var rev: Int
+    var atEpoch: Double?
+    var by: String?
+    var model: String?
+    var chip: String?
+
+    enum CodingKeys: String, CodingKey {
+        case rev, by, model, chip
+        case atEpoch = "at_epoch"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rev = c.int(.rev) ?? 1
+        atEpoch = c.double(.atEpoch)
+        by = c.string(.by).flatMap { $0.isEmpty ? nil : $0 }
+        model = c.string(.model).flatMap { $0.isEmpty ? nil : $0 }
+        chip = c.string(.chip).flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
+/// 一档套餐叫什么（`browser_plan.next`）
+struct BrowserPlanName: Decodable, Sendable, Equatable {
+    var id: String
+    var label: String
+    var tier: PlanTier
+
+    enum CodingKeys: String, CodingKey { case id, label, tier }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = c.string(.id), !id.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "plan without id"))
+        }
+        self.id = id
+        label = c.string(.label).flatMap { $0.isEmpty ? nil : $0 } ?? id.capitalized
+        tier = c.lossy(PlanTier.self, .tier) ?? .unknown
+    }
+}
+
+/// 浏览器服务的一档（`config.browser_plans[]`，`cca team plans --json` 是同一份；docs/dev/browser.md「套餐」）：「各档对照」照它列，数字不写死在 App 里
+struct BrowserPlan: Decodable, Sendable, Equatable, Identifiable {
+    var id: String
+    var label: String
+    var tier: PlanTier
+    var paid: Bool
+    /// 几个账号能有独立浏览器、几台设备
+    var profiles: Int
+    var seats: Int
+    /// 云端给每个账号留几份、一份最大多少字节
+    var vaultVersions: Int
+    var vaultMaxBytes: Int64
+    /// 一个邮箱最多给几个 Team 用；不限是 nil
+    var teams: Int?
+    /// 换一个账号要等几小时；0 是不用等
+    var swapHours: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, tier, paid, profiles, seats, teams
+        case vaultVersions = "vault_versions"
+        case vaultMaxBytes = "vault_max_bytes"
+        case swapHours = "swap_hours"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = c.string(.id), !id.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "plan without id"))
+        }
+        self.id = id
+        label = c.string(.label).flatMap { $0.isEmpty ? nil : $0 } ?? id.capitalized
+        tier = c.lossy(PlanTier.self, .tier) ?? .unknown
+        paid = c.bool(.paid) ?? false
+        profiles = c.int(.profiles) ?? 0
+        seats = c.int(.seats) ?? 0
+        vaultVersions = c.int(.vaultVersions) ?? 0
+        vaultMaxBytes = Int64(c.double(.vaultMaxBytes) ?? 0)
+        teams = c.int(.teams)
+        swapHours = c.int(.swapHours) ?? 0
     }
 }
 
@@ -101,7 +221,7 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     var coadmin: Bool
     /// 服务器要更新（cca 3.7.1 起：上次同步时问到的服务端级别比这一版 cca 要的低）；不用更新、不知道、旧版 cca 是 nil
     var serverUpdate: TeamServerUpdate?
-    /// 浏览器服务与零知识云备份的配额状态（未启用时为 nil）
+    /// 浏览器服务：哪一档、给了多少、用了多少；没激活过、旧版 cca 是 nil
     var browserPlan: TeamBrowserPlan?
 
     /// 能管理这个 Team（建 Team 的设备，和别的管理员）
@@ -162,6 +282,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
     /// 给哪几个账号设了登录密码：工具 → 邮箱（不带密码；登录用密码的工具都列上，没设的是空的：App 照它知道哪几种账号能设；cca 3.8.9 起，
     /// 以前的 cca 没有这一项：nil，App 不给「登录密码」这一块）
     var loginPasswords: [String: [String]]?
+    /// 浏览器服务（同 `config.teams[].browser_plan`）：给哪些账号启用了、定了什么样的配置
     var browserPlan: TeamBrowserPlan?
     /// 配置里带着定义的节点的名字
     var nodes: [String]

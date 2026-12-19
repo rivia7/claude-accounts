@@ -9,6 +9,7 @@
 use super::identity;
 use crate::cmd::dock::home_swapped;
 use crate::cmd::presence::PRESENCE_PIN_RE;
+use crate::cmd::team::plans::{badge, Paint};
 use crate::cmd::{arg, arity, session};
 use crate::core::base::CCA_HOME;
 use crate::py::fail::{die, exit, Fail, R};
@@ -18,10 +19,10 @@ use crate::py::obj::{Dict, V};
 use crate::py::plist::{self, P};
 use crate::py::proc::{getenv, Cmd as Proc, In, Out};
 use crate::py::shutil::TemporaryDirectory;
-use crate::py::time::time;
+use crate::py::time::{monotonic, time};
 use crate::py::url::urlsplit;
 use crate::py::{json, path, signal, text};
-use crate::{dict, out, re};
+use crate::{dict, err, err_raw, out, re};
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -444,11 +445,8 @@ fn same_https_authority(a: &str, b: &str) -> bool {
     pa.hostname().is_some() && pa.hostname() == pb.hostname() && port_a == port_b
 }
 
-/// 下载商业网关签发的 Cloudflare R2 5 分钟有效预签名 HTTPS 文件（绝不附带任何令牌头；支持 SPKI 公钥指纹钉住）
-pub fn curl_download_presigned(url: &str, pins: &[String], out_file: &str) -> R<i64> {
-    if !presigned_https_url_ok(url) {
-        return die(format!("商业预签名下载地址不符合 HTTPS 安全规则：{url}"));
-    }
+/// 下载预签名的 HTTPS 文件的 curl 参数：绝不附带任何令牌头、不跟到别的协议去；支持 SPKI 公钥指纹钉住
+fn presigned_curl(url: &str, pins: &[String], out_file: &str, limits: &[&str]) -> Vec<String> {
     let pinned = !pins.is_empty();
     let mut args: Vec<String> = ["curl", "-q", "-sS"].map(String::from).to_vec();
     if pinned {
@@ -470,15 +468,23 @@ pub fn curl_download_presigned(url: &str, pins: &[String], out_file: &str) -> R<
             "3",
             "--connect-timeout",
             "15",
-            "-m",
-            "600",
         ]
         .map(String::from),
     );
+    args.extend(limits.iter().map(|s| s.to_string()));
     if pinned {
         args.extend(["--pinnedpubkey".into(), pins.join(";")]);
     }
     args.extend(["-o".into(), out_file.to_string(), "-w".into(), "%{http_code}".into(), url.to_string()]);
+    args
+}
+
+/// 下载商业网关签发的 Cloudflare R2 5 分钟有效预签名 HTTPS 文件，返回 HTTP 状态码（没下成是 0）
+pub fn curl_download_presigned(url: &str, pins: &[String], out_file: &str) -> R<i64> {
+    if !presigned_https_url_ok(url) {
+        return die(format!("商业预签名下载地址不符合 HTTPS 安全规则：{url}"));
+    }
+    let args = presigned_curl(url, pins, out_file, &["-m", "600"]);
     let sent = Proc::new(args).stdin(In::Null).stdout(Out::Capture).stderr(Out::Null).timeout(615.0).run();
     signal::check()?;
     let Ok(r) = sent else { return Ok(0) };
@@ -486,6 +492,127 @@ pub fn curl_download_presigned(url: &str, pins: &[String], out_file: &str) -> R<
         return Ok(0);
     }
     Ok(std::str::from_utf8(&r.stdout).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0))
+}
+
+/// 下载的进度（stderr）：终端里原地刷新一行；不是终端的隔一会儿说一行（App 的提问会话显示最新的一行）
+struct Progress {
+    what: String,
+    total: i64,
+    tty: bool,
+    /// 隔多久说一次
+    every: f64,
+    began: f64,
+    /// 这一次从哪儿开始下的（接着上次的下）：算速度用
+    first: i64,
+    said: f64,
+}
+
+impl Progress {
+    fn new(what: &str, total: Option<i64>) -> Progress {
+        let tty = crate::cmd::remote::pty::isatty(2);
+        let app = getenv("CCA_EVENTS").is_some_and(|s| !s.is_empty());
+        let every = match (tty, app) {
+            (true, _) => 0.2,
+            (false, true) => 1.5,
+            (false, false) => 10.0,
+        };
+        let (total, began) = (total.unwrap_or(0), monotonic());
+        Progress { what: what.into(), total, tty, every, began, first: 0, said: f64::NEG_INFINITY }
+    }
+
+    fn text(&self, done: i64, now: f64) -> String {
+        let mb = |n: i64| n / 1_000_000;
+        let speed = (done - self.first).max(0) as f64 / (now - self.began).max(0.001);
+        if self.total <= 0 {
+            return format!("正在下载 {}：{} MB", self.what, mb(done));
+        }
+        let pct = (done.clamp(0, self.total) as f64 * 100.0 / self.total as f64).floor() as i64;
+        let left = if now - self.began < 1.0 || speed < 1.0 {
+            String::new()
+        } else {
+            format!("，{}", left_text((self.total - done).max(0) as f64 / speed))
+        };
+        if self.tty {
+            let full = (pct / 5) as usize;
+            let cells = "█".repeat(full) + &"░".repeat(20 - full);
+            format!("  {cells} {pct}%  {} / {} MB{left}", mb(done), mb(self.total))
+        } else {
+            format!("正在下载 {}：{pct}%（{} / {} MB{left}）", self.what, mb(done), mb(self.total))
+        }
+    }
+
+    fn tick(&mut self, done: i64) {
+        let now = monotonic();
+        if now - self.said < self.every {
+            return;
+        }
+        self.said = now;
+        let text = self.text(done, now);
+        if self.tty {
+            err_raw!("\r{text}\x1b[K");
+            crate::py::io::flush_err();
+        } else {
+            err!("{text}");
+        }
+    }
+
+    /// 擦掉终端里的那一行：接着说结果
+    fn clear(&self) {
+        if self.tty && self.said.is_finite() {
+            err_raw!("\r\x1b[K");
+            crate::py::io::flush_err();
+        }
+    }
+}
+
+fn left_text(secs: f64) -> String {
+    match secs {
+        s if s < 60.0 => format!("还要约 {} 秒", (s.ceil() as i64).max(1)),
+        s if s < 5400.0 => format!("还要约 {} 分钟", (s / 60.0).ceil() as i64),
+        _ => "还要一个多小时".into(),
+    }
+}
+
+fn len_of(file: &str) -> i64 {
+    std::fs::metadata(file).map_or(0, |m| m.len() as i64)
+}
+
+/// 边下边说进度地下一个大文件，接着 out_file 里已经有的往下下。返回 curl 的退出码和 HTTP 状态码。
+/// 一分钟里几乎没动静（每秒不到 1 KB）就算断了，不傻等到总时限
+fn download_with_progress(url: &str, pins: &[String], out_file: &str, progress: &mut Progress) -> R<(i32, i64)> {
+    if !presigned_https_url_ok(url) {
+        return die(format!("商业预签名下载地址不符合 HTTPS 安全规则：{url}"));
+    }
+    let have = len_of(out_file);
+    let mut limits = vec!["--speed-limit", "1024", "--speed-time", "60", "-m", "7200"];
+    if have > 0 {
+        limits.extend(["-C", "-"]);
+    }
+    let args = presigned_curl(url, pins, out_file, &limits);
+    progress.began = monotonic();
+    progress.first = have;
+    let Ok(mut child) = Proc::new(args).stdin(In::Null).stdout(Out::Capture).stderr(Out::Null).spawn() else { return Ok((-1, 0)) };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if !signal::pending() => {}
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                progress.clear();
+                signal::check()?;
+                return Ok((-1, 0));
+            }
+        }
+        progress.tick(len_of(out_file));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    progress.clear();
+    let mut said = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_string(&mut said);
+    }
+    Ok((status.code().unwrap_or(-1), said.trim().parse().unwrap_or(0)))
 }
 
 fn sha256_file(file_path: &str) -> R<String> {
@@ -512,7 +639,7 @@ fn sha256_file(file_path: &str) -> R<String> {
 /// 经已激活的 Team 商业网关（`POST /v1/kernel/resolve`）获取 Cloudflare R2 5 分钟有效预签名 `CCA-Chromium` 发布信息
 fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrowserView) -> R<ReleaseInfo> {
     let (Some(grant), Some(seat)) = (&view.grant, &view.seat) else {
-        return die("Team 缺少有效的商业配额或设备席位凭证");
+        return die(format!("「{}」的激活不完整：再激活一次（cca browser setup）", view.team.name));
     };
     let req = dict! {
         "tid" => view.team.id.as_str(),
@@ -527,14 +654,15 @@ fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrows
     let (code, j) =
         crate::cmd::team::commercial::commercial_post(&view.endpoint, &view.pins, "v1/kernel/resolve", Some(&id_key), &req, 20)?;
     if code != 200 {
-        let msg = j.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("商业网关未能签发内核下载地址（HTTP {code}）"));
+        let msg =
+            j.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("授权网关没有给下载地址（HTTP {code}）：过会儿再试"));
         return die(msg);
     }
     let version = j.str("version").map(|s| s.trim().trim_start_matches(['v', 'V']).to_string()).unwrap_or_default();
     let url = j.str("url").map(|s| s.trim().to_string()).unwrap_or_default();
     let sha256 = j.str("sha256").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
     if version.is_empty() || !presigned_https_url_ok(&url) || !hex64(&sha256) {
-        return die("商业网关返回的内核版本、R2 预签名地址或 SHA-256 校验值不合法");
+        return die("授权网关给的下载信息不完整：过会儿再试");
     }
     let cr_ver = j
         .str("chromium_version")
@@ -573,12 +701,32 @@ fn fetch_latest_from_team_service(view: &crate::cmd::team::commercial::TeamBrows
     })
 }
 
+/// 没做成：stdout 一行 `原因码\t原因`、退出码 1（和 browser.rs 的 refuse 一样，bash 的 browser_fail 把它当 FAIL_CODE）
+fn refuse<T>(code: &str, why: &str) -> R<T> {
+    out!("{code}\t{}", clean_field(why));
+    exit(1)
+}
+
+/// 没有能下载内核的 Team
+const SERVICE_OFF: &str = "还没有激活浏览器服务（或者到期了）：运行 cca browser setup，按提示一步步来";
+
 /// 查询最新的 `CCA-Chromium` 发布版（统一经已激活 Team 的 Cloudflare R2 预签名通道分发）
 pub fn fetch_latest_release() -> R<ReleaseInfo> {
     let Some(view) = crate::cmd::team::commercial::active_kernel_service_team() else {
-        return die("尚未在任何 Team 中激活浏览器服务：请先运行 cca team activate 激活 Team 后再获取 CCA-Chromium 内核");
+        return die(SERVICE_OFF);
     };
     fetch_latest_from_team_service(&view)
+}
+
+/// `cca browser kernel` 用的：没查到时带上原因码
+fn latest_or_refuse() -> R<ReleaseInfo> {
+    if crate::cmd::team::commercial::active_kernel_service_team().is_none() {
+        return refuse("browser_service_off", SERVICE_OFF);
+    }
+    match fetch_latest_release() {
+        Err(Fail::Die(why)) => refuse("browser_download", &why),
+        x => x,
+    }
 }
 
 fn sys_tool(name: &str) -> &str {
@@ -642,13 +790,17 @@ struct KernelInstallLock(std::fs::File);
 
 impl KernelInstallLock {
     fn acquire(kdir: &str) -> R<Self> {
+        Self::acquire_as(kdir, ".install.lock", "另一项 CCA-Chromium 内核安装或升级正在进行")
+    }
+
+    fn acquire_as(kdir: &str, name: &str, busy: &str) -> R<Self> {
         makedirs_mode(kdir, 0o700)?;
-        let lp = path::join(kdir, ".install.lock");
+        let lp = path::join(kdir, name);
         let f =
             std::fs::OpenOptions::new().read(true).write(true).create(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(&lp)?;
         // SAFETY: f 活着，fd 有效
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return die("另一项 CCA-Chromium 内核安装或升级正在进行");
+            return refuse("browser_kernel_busy", busy);
         }
         Ok(Self(f))
     }
@@ -824,7 +976,8 @@ pub fn try_save_remote_catalog_with_pins(cca_home: &str, catalog_url: &str, pins
 
 /// 在线下载最新 `CCA-Chromium` DMG 并原子安装/热升级
 pub fn download_and_install_latest(force: bool) -> R<(bool, String, String, String)> {
-    let rel = fetch_latest_release()?;
+    let mut rel = latest_or_refuse()?;
+    let kdir = kernel_dir_at(&CCA_HOME);
     if !force {
         if let Some(cur) = detect_cca_chromium() {
             if cur.source == "installed" && parse_version_key(&cur.version) >= parse_version_key(&rel.version) {
@@ -832,26 +985,69 @@ pub fn download_and_install_latest(force: bool) -> R<(bool, String, String, Stri
             }
         }
     }
-    let tmp_dir = TemporaryDirectory::new("cca-cr-dl-", &crate::py::fs::gettempdir())?;
-    let dmg_file = path::join(&tmp_dir.name, "cca-chromium.dmg");
-    let res = (|| -> R<(bool, String, String, String)> {
-        let code = curl_download_presigned(&rel.url, &rel.pins, &dmg_file)?;
-        if code != 200 || !path::isfile(&dmg_file) {
-            return die(format!("下载 CCA-Chromium 安装包失败（HTTP {code}）"));
+    let _one = KernelInstallLock::acquire_as(&kdir, ".download.lock", "另一个 cca 正在下载 CCA-Chromium：等它装好")?;
+    let dmg_file = download_dmg(&kdir, &mut rel)?;
+    err!("下载好了，正在校验、安装…");
+    let done = install_verified_dmg_at(&CCA_HOME, &dmg_file, &rel.sha256, &rel.version, &rel.chromium_version, &rel.channel);
+    let _ = std::fs::remove_file(&dmg_file); // 装上了就用不着了；没过校验的也不留（下次从头下）
+    let (final_ver, prev_ver, app_path) = match done {
+        Err(Fail::Die(why)) => return refuse("browser_kernel_bad", &why),
+        x => x?,
+    };
+    try_save_remote_catalog_with_pins(&CCA_HOME, &rel.catalog_url, &rel.pins);
+    Ok((true, final_ver, prev_ver, app_path))
+}
+
+/// 没下完的安装包放在 `<内核目录>/.download/<SHA-256 前 16 位>.dmg`：名字带着校验值，断了、按了 Ctrl-C 以后下次接着下的一定是
+/// 同一份；别的版本没下完的清掉
+fn part_file(kdir: &str, sha256: &str) -> R<String> {
+    let dir = path::join(kdir, ".download");
+    makedirs_mode(&dir, 0o700)?;
+    let name = format!("{}.dmg", &sha256[..16]);
+    for n in fs::listdir_sorted(&dir).unwrap_or_default() {
+        if n.ends_with(".dmg") && n != name {
+            let _ = std::fs::remove_file(path::join(&dir, &n));
         }
-        if let Some(want_len) = rel.size {
-            let got_len = std::fs::metadata(&dmg_file)?.len() as i64;
-            if got_len != want_len {
-                return die(format!("下载的 DMG 大小不符（期望 {want_len} 字节，实际 {got_len} 字节）"));
+    }
+    Ok(path::join(&dir, &name))
+}
+
+/// 下载安装包：断了接着下，最多接三次（预签名地址只管 5 分钟，每次重新要一个）。返回下好的文件
+fn download_dmg(kdir: &str, rel: &mut ReleaseInfo) -> R<String> {
+    let mut why = String::new();
+    let mut progress = Progress::new(&format!("CCA-Chromium {}", rel.chromium_version), rel.size);
+    for turn in 0..3 {
+        if turn > 0 {
+            err!("下载断了（{why}），接着下…");
+            signal::sleep(if home_swapped() { 0.1 } else { 2.0 })?;
+            let again = latest_or_refuse()?;
+            if again.sha256 != rel.sha256 {
+                progress = Progress::new(&format!("CCA-Chromium {}", again.chromium_version), again.size);
             }
+            *rel = again;
         }
-        let (final_ver, prev_ver, app_path) =
-            install_verified_dmg_at(&CCA_HOME, &dmg_file, &rel.sha256, &rel.version, &rel.chromium_version, &rel.channel)?;
-        try_save_remote_catalog_with_pins(&CCA_HOME, &rel.catalog_url, &rel.pins);
-        Ok((true, final_ver, prev_ver, app_path))
-    })();
-    let _ = tmp_dir.cleanup();
-    res
+        let file = part_file(kdir, &rel.sha256)?;
+        if rel.size.is_some_and(|n| len_of(&file) == n) {
+            return Ok(file); // 上次下完了、还没来得及装
+        }
+        let (rc, code) = download_with_progress(&rel.url, &rel.pins, &file, &mut progress)?;
+        match (rc, code) {
+            (0, 200 | 206) if rel.size.is_none_or(|n| len_of(&file) == n) => return Ok(file),
+            (0, 416) if rel.size.is_none() && len_of(&file) > 0 => return Ok(file), // 已经下完了（网关没说多大，看不出来）
+            // 下来的是报错的那一页、大小不对、服务器不给接着下：这一份不能要，从头来
+            (0, _) | (33, 200..=299) | (36, _) => {
+                why = if matches!(code, 200..=299) { "大小不对".into() } else { format!("HTTP {code}") };
+                let _ = std::fs::remove_file(&file);
+            }
+            (33, _) => why = format!("HTTP {code}"),
+            (28, _) => why = "太久没有动静".into(),
+            _ => why = "网络断了".into(),
+        }
+    }
+    refuse(
+        "browser_download",
+        &format!("没下载成 CCA-Chromium（{why}）。下好的那部分留着，网络好了再运行一次 cca browser setup 接着下"),
+    )
 }
 
 /// 原子回滚到保留的上一版（或指定版本）`CCA-Chromium`
@@ -909,7 +1105,7 @@ fn clean_field(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
-fn cmd_status() -> R<()> {
+fn cmd_status(paint: Paint) -> R<()> {
     let cat = identity::load_effective_catalog();
     let cat_ver = cat.str("catalog_version").map(|s| s.to_string()).unwrap_or_else(|| "builtin".into());
     let cat_hot = path::isfile(&identity::catalog_override_path());
@@ -935,13 +1131,16 @@ fn cmd_status() -> R<()> {
                 out!("  程序位置    {}", b.app_path);
             }
             None => {
-                out!("  当前内核    未安装 CCA-Chromium（运行 cca browser kernel install 一键下载安装）");
+                out!("  当前内核    还没装 CCA-Chromium（一步步装好：cca browser setup）");
             }
         },
     }
     match crate::cmd::team::commercial::active_kernel_service_team() {
-        Some(v) => out!("  分发通道    Team「{}」（Cloudflare R2 5 分钟预签名直连）", v.team.name),
-        None => out!("  分发通道    未激活（运行 cca team activate 激活后经 Cloudflare R2 预签名分发）"),
+        Some(v) => {
+            let plan = v.grant.as_ref().map_or(String::new(), |g| format!(" {}", badge(&g.plan, paint)));
+            out!("  下载通道    「{}」{plan}", v.team.name);
+        }
+        None => out!("  下载通道    还没有激活（cca browser setup，免费版用邮箱验证一下就行）"),
     }
     out!("  指纹目录    {cat_ver}（{}）", if cat_hot { "含热更新目录" } else { "内置基线" });
     Ok(())
@@ -967,13 +1166,10 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
                 None => exit(1),
             }
         }
-        "status" => {
-            arity("cmd_browser_kernel", args, 1, 1)?;
-            cmd_status()
-        }
+        "status" => cmd_status(Paint::of(arg(args, 1, "") == "--color")),
         "check" => {
             arity("cmd_browser_kernel", args, 1, 1)?;
-            let rel = fetch_latest_release()?;
+            let rel = latest_or_refuse()?;
             match detect_cca_chromium() {
                 Some(cur) => {
                     let st = if parse_version_key(&rel.version) > parse_version_key(&cur.version) { "update" } else { "current" };

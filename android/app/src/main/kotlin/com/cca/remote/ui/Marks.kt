@@ -201,12 +201,15 @@ fun TierMark(tier: String, size: Dp) {
     }
 }
 
-/** 套餐徽章（Mac App 的 PlanBadge）：中性的胶囊和字，颜色只在前面的小徽记上（档位是那台电脑上的 cca 给的 plan_tier，不按名字猜） */
+/**
+ * 套餐徽章（Mac App 的 PlanBadge）：中性的胶囊和字，颜色只在前面的小徽记上（档位是那台电脑上的 cca 给的 plan_tier，不按名字猜）；
+ * about：读屏念什么（Team 的浏览器服务是哪一档），没写的念「Max 套餐」
+ */
 @Composable
-fun PlanBadge(plan: String, tier: String) {
+fun PlanBadge(plan: String, tier: String, about: String? = null) {
     Row(
         Modifier.height(18.dp).background(palette.chip, CircleShape).padding(horizontal = 7.dp).semantics(mergeDescendants = true) {}
-            .clearAndSetSemantics { contentDescription = Texts.planName(plan) },
+            .clearAndSetSemantics { contentDescription = about ?: Texts.planName(plan) },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {

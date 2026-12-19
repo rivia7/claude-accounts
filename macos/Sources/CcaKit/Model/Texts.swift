@@ -289,6 +289,33 @@ enum Texts {
         return parts.joined(separator: " · ")
     }
 
+    /// Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期；到期了、没激活时说要做什么（PROTOCOL 4.14 的 `browser_plan`）
+    static func teamBrowser(_ p: TeamBrowserPlan?, now: Double, calendar: Calendar = .current) -> String {
+        guard let p, p.activated else { return "浏览器服务还没激活：激活以后，账号能用各自独立的浏览器" }
+        let day = p.expiresEpoch.map { dayText($0, now: now, calendar: calendar) }
+        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：装好的照常能用，续上才能更新、存到云端" }
+        return "浏览器服务：\(p.usedProfiles)/\(p.maxProfiles) 个账号用独立浏览器" + (p.paid ? day.map { "，\($0)到期" } ?? "" : "")
+    }
+
+    /// 浏览器服务的档位徽章念什么、悬停说什么：和账号自己的套餐（Claude 的 Max 这些）分清楚
+    static func browserPlanName(_ label: String) -> String { "浏览器服务：\(label) 套餐" }
+
+    /// Team 里的一个账号：有别名的「别名（邮箱）」，没有的只写邮箱；哪种工具的写在前面（菜单里用）
+    static func teamAccountName(_ a: TeamAccount) -> String { nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email }
+    static func teamAccountItem(_ a: TeamAccount) -> String { "\(product(a.tool)) · \(teamAccountName(a))" }
+
+    /// 给一个账号定的浏览器配置：「MacBook Air 13" · Apple M3 · 第 2 版」；还没定的说什么时候定
+    static func teamBrowserConfig(_ c: TeamBrowserConfig?) -> String {
+        guard let c else { return "还没定配置" }
+        return ([c.model, c.chip].compactMap { $0 } + ["第 \(c.rev) 版"]).joined(separator: " · ")
+    }
+
+    /// 配置是谁定的（悬停提示）：「12 月 18 日在 studio-mac 上定的」
+    static func teamBrowserConfigBy(_ c: TeamBrowserConfig?, now: Double, calendar: Calendar = .current) -> String? {
+        guard let at = c?.atEpoch else { return nil }
+        return dayText(at, now: now, calendar: calendar) + (c?.by.map { "在 \($0) 上" } ?? "") + "定的"
+    }
+
     /// 管理员的「信任的转发中转」那一行：这个 Team 给的账号（cca 3.8.1 起三种工具的；3.8.0 只有 Claude 的）在各台设备上信任哪些
     /// （`team devices --json` 的 `mail_forwarders`）；others：下面还有单独给账号的（`account_forwarders`）：一个都不信时不说「只认直签的」
     static func teamForwarders(_ domains: [String], others: Bool = false) -> String {
@@ -606,7 +633,7 @@ enum Texts {
         switch w {
         case .apiAccount: return "第三方 API 账号没有桌面 App、网页版和订阅用量"
         case .appMissing: return "未安装 \(appLabel)"
-        case .noChrome: return "未安装账号专属浏览器（CCA-Chromium）：运行 cca browser kernel install 或点「登录」一键安装"
+        case .noChrome: return "还没装账号专属的浏览器：在终端里运行 cca browser setup"
         case .notLoggedIn: return "未登录，无法查询用量"
         case .toolMissing: return "未安装 \(cliCommand(tool)) 命令"
         // 4.0.21 及以前的 cca 拿它说 Antigravity App 打不开（那时 cca 还不能按账号打开它）：现在的 cca 能，说更新 cca
@@ -1042,64 +1069,110 @@ enum Texts {
     static let exitTzTitle = "时区跟出口"
     static let exitTzHelp = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
-    // MARK: 浏览器资料（账号的 `browser`、`can.browser`，PROTOCOL 2.2、4.4b）
+    // MARK: 账号专属的浏览器（账号的 `browser`、`can.browser`，PROTOCOL 2.2、4.4b）
 
-    static let browserTitle = "浏览器资料"
+    static let browserTitle = "浏览器"
     static let browserBackingUp = "正在备份…"
     static let browserRestoring = "正在恢复…"
-    static let browserPushing = "正在同步到云端…"
+    static let browserPushing = "正在存到云端…"
     static let browserPulling = "正在从云端恢复…"
-    static let browserBackupHelp = "把这个账号的浏览器资料（登录状态、Local Storage、书签、历史……，缓存不算）复制一份留在这台 Mac 上；要先退出这个账号的 Chrome"
-    static let browserNotUsedHelp = "这个账号的浏览器还没打开过，没有要备份的"
-    static let browserRestoreHelp = "用这一份换掉现在的资料（现在的先自动备份一份）；要先退出这个账号的 Chrome"
-    static let browserExportHelp = "纯离线把登录状态（Cookie）、Local Storage、IndexedDB、书签与固定硬件指纹导出成加密文件（已启用 Team 浏览器服务的账号自动免口令）"
-    static let browserImportHelp = "导入另一台 Mac 导出的这个账号的浏览器资料（现在的先自动备份一份）"
-    static let browserPushHelp = "用 Team 按账号授权隔离的零知识密钥加密上传 Cookie、存储与固定硬件指纹到云端；要先退出这个账号的浏览器"
-    static let browserPullHelp = "从 Team 云端下载解密并恢复这个账号的浏览器登录态与固定硬件指纹（现在的先自动留一份本机备份）"
-    static let browserNote = "这个账号专属的浏览器一直用这一份资料和固定的硬件指纹，改别名、换节点都不变。备份只在这台 Mac 上恢复得了；换一台 Mac 用「导出…」「导入…」，"
-        + "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复、导出、导入前要先退出这个账号的浏览器窗口。"
+    static let browserSwitching = "正在换配置…"
 
-    /// 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」（固定了硬件指纹时带上如 `Apple M4`）；还没打开过时说什么时候建
-    static func browserProfile(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
-        guard let b, let id = b.id else { return "还没有：第一次经 cca 打开这个账号的浏览器时建" }
-        var s = "编号 " + String(id.prefix(8))
-        if let chip = b.chip {
-            s += " · " + chip
+    /// 还没准备好时那一行的标题：下一步是什么（下面那句为什么、怎么办是 cca 写的 `browser.setup.why`，原样显示）
+    static func browserStep(_ s: BrowserSetup) -> String {
+        switch s.action {
+        case .renew?: return "续上浏览器服务"
+        case .upgrade?: return "独立浏览器的名额满了"
+        case .roster?: return "和授权网关对一遍名单"
+        case .sync?: return "同步 Team 的配置"
+        case .ask?: return "请 Team 的管理员启用"
+        default: break
         }
+        switch s.step {
+        case .service: return "激活浏览器服务"
+        case .kernel: return "安装专属的浏览器"
+        case .slot: return "给这个账号启用"
+        default: return "准备专属的浏览器"
+        }
+    }
+
+    /// 这一步的按钮。按了都是安装引导（`browser setup`），后面几步它接着做；认不出的写「继续…」
+    static func browserStepAction(_ a: BrowserAction) -> String {
+        switch a {
+        case .activate: return "激活…"
+        case .renew: return "续上…"
+        case .install: return "安装"
+        case .enable: return "启用"
+        case .upgrade: return "处理…"
+        case .roster: return "再试一次"
+        case .sync: return "同步"
+        default: return "继续…"
+        }
+    }
+
+    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3」；机型、芯片都认不出时是 nil
+    static func browserHardware(_ h: BrowserHardware?) -> String? {
+        nonEmpty([h?.model, h?.chip].compactMap { $0 }.joined(separator: " · "))
+    }
+
+    /// 账号页那一行的标题：网站看到的电脑；旧版 cca 只给芯片，还没打开过的说什么时候定
+    static func browserComputer(_ b: BrowserProfile?) -> String {
+        browserHardware(b?.config?.now) ?? b?.chip ?? "第一次打开时定下来"
+    }
+
+    /// 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样
+    static func browserComputerNote(_ b: BrowserProfile?) -> String {
+        let c = b?.config
+        let team = c?.team.map { "「\($0)」" } ?? "Team "
+        let theirs = browserHardware(c?.theirs)
+        switch c?.state {
+        case .synced?: return "网站看到的电脑，和\(team)定的一致"
+        case .pending?: return "\(team)换了新的一版\(theirs.map { "（\($0)）" } ?? "")，下次打开时换上"
+        case .differs?: return "网站看到的电脑，和\(team)定的不一样\(theirs.map { "（\($0)）" } ?? "")"
+        case .first?: return theirs.map { "用\(team)定的：\($0)" } ?? "用\(team)定的那一份"
+        default: return "网站看到的电脑：定下来以后一直是这一台"
+        }
+    }
+
+    /// 那一行的悬停提示：几核、屏幕这些细节，这份资料的编号、在哪建的、从哪导入的
+    static func browserDetail(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
+        guard let b, let id = b.id else { return "还没打开过这个账号的浏览器" }
+        var lines: [String] = []
+        if let h = b.config?.now {
+            let spec = [h.cores.map { "\($0) 核" }, h.memoryGB.map { "内存 \($0) GB" }, h.storageGB.map { "硬盘 \($0) GB" },
+                        h.screen.map { "屏幕 \($0)" }, h.os.map { "macOS \($0)" }].compactMap { $0 }
+            if !spec.isEmpty { lines.append(spec.joined(separator: "，")) }
+        }
+        var made = "资料编号 " + String(id.prefix(8))
         if let at = b.createdEpoch {
-            s += " · " + dayText(at, now: now, calendar: calendar) + (b.device.map { "在 \($0) 上" } ?? "") + "建的"
+            made += "，" + dayText(at, now: now, calendar: calendar) + (b.device.map { "在 \($0) 上" } ?? "") + "建的"
         }
-        return s
+        lines.append(made)
+        if let from = b.from {
+            lines.append("从 " + (from.device ?? "另一台 Mac") + " 导入" + (from.madeEpoch.map { "（" + dayText($0, now: now, calendar: calendar) + "导出）" } ?? ""))
+        }
+        return lines.joined(separator: "\n")
     }
 
-    /// 从别的 Mac 导入的那一份：「从 mac-air 导入（12 月 10 日导出）」
-    static func browserOrigin(_ o: BrowserOrigin, now: Double, calendar: Calendar = .current) -> String {
-        "从 " + (o.device ?? "另一台 Mac") + " 导入" + (o.madeEpoch.map { "（" + dayText($0, now: now, calendar: calendar) + "导出）" } ?? "")
+    /// 「上次备份：昨天 18:40，在这台 Mac 上」：这台 Mac 上的、云端的里面最近的一次；都没有是 nil（那一行不放）
+    static func browserBackedUp(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String? {
+        let here = b?.latest?.atEpoch, cloud = b?.cloudSyncedEpoch
+        guard let at = [here, cloud].compactMap({ $0 }).max() else { return nil }
+        return "上次备份：" + pastTime(at, now: now, calendar: calendar) + (at == cloud ? "，在云端" : "，在这台 Mac 上")
     }
 
-    /// 一份备份是什么时候的：今天的写几点，昨天的「昨天 18:40」，再早写星期几、日期（同 `pastTime`）
-    static func browserBackupWhen(_ b: BrowserBackup, now: Double, calendar: Calendar = .current) -> String {
-        pastTime(b.atEpoch, now: now, calendar: calendar)
-    }
-
-    /// 一份备份右边那句：为什么备份的 · 多大（「手动备份 · 991 KB」「恢复前自动备份 · 1.2 MB」；和 cca 的说法一样）
-    static func browserBackupNote(_ b: BrowserBackup) -> String {
+    /// 菜单「恢复到」里的一份：什么时候的 · 为什么备份的 · 多大（「昨天 18:40 · 手动备份 · 991 KB」；和 cca 的说法一样）
+    static func browserBackupItem(_ b: BrowserBackup, now: Double, calendar: Calendar = .current) -> String {
         let why: String
         switch b.auto {
         case nil: why = "手动备份"
         case "restore": why = "恢复前自动备份"
         case "import": why = "导入前自动备份"
-        case "pull": why = "云端拉取前自动备份"
-        case "migrate": why = "内核迁移前自动备份"
+        case "pull": why = "从云端恢复前自动备份"
+        case "migrate": why = "换浏览器前自动备份"
         default: why = "自动备份"
         }
-        return why + " · " + browserSize(b.size)
-    }
-
-    /// 云端同步状态摘要
-    static func browserCloudStatus(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
-        guard let at = b?.cloudSyncedEpoch else { return "尚未同步" }
-        return "上次同步 " + pastTime(at, now: now, calendar: calendar)
+        return [pastTime(b.atEpoch, now: now, calendar: calendar), why, browserSize(b.size)].joined(separator: " · ")
     }
 
     /// 大小（和 cca 的 `size_text` 一样：1000 进位，KB 取整、MB / GB 一位小数）

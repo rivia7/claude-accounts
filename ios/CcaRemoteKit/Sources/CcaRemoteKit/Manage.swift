@@ -2,7 +2,7 @@
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
 // （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、
-// 备份和恢复账号浏览器的资料、代理中转（换、测速、填优选 IP、测延迟：Relay.swift）；
+// 备份和恢复账号浏览器的资料、换账号浏览器的配置、代理中转（换、测速、填优选 IP、测延迟：Relay.swift）；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
@@ -54,6 +54,10 @@ public enum ManageOp: Equatable, Sendable {
     /// 用一份备份换掉账号浏览器现在的资料（cca browser restore 账号 编号）：backup 是账号的状态里 browser 的一份备份的 id；那台电脑先要同意
     /// （browser_restore，现在的会先自动备份一份）：granted 是手机上已经同意了它问的那几句（启动器自己算这个账号和这一份备份的范围）
     case browserRestore(account: String, backup: String, granted: Bool)
+    /// 账号的浏览器改用 Team 给它定的配置（team 是 true），或者换回那台电脑自己原来的（cca browser config team|own 账号，cca 4.1.0 起）：账号的状态里
+    /// browser 的 config 是 differs、ownKept 是 true 时才有。网站会当成换了一台电脑：那台电脑先要同意（browser_config），granted 是手机上已经同意了；
+    /// 下次打开这个账号的浏览器时生效
+    case browserConfig(account: String, team: Bool, granted: Bool)
     /// 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
     /// 这几样只管这个配对所在的 Team 的；那台电脑的账号的状态里有 relay 时才有（旧版的宿主不给）。要重载路由器才生效的，那台电脑只记下，回话里说
     case relayUse(place: HostRelay.Place, relay: String)
@@ -190,6 +194,10 @@ public enum ManageOp: Equatable, Sendable {
             guard lowerHex(account, 16), AccountBrowser.stampOK(backup) else { return nil }
             s += "\"browser_restore\",\"a\":\"\(account)\",\"b\":\"\(backup)\""
             if granted { s += ",\"g\":\"browser_restore\"" }
+        case .browserConfig(let account, let team, let granted):
+            guard lowerHex(account, 16) else { return nil }
+            s += "\"browser_config\",\"a\":\"\(account)\",\"b\":\"\(team ? "team" : "own")\""
+            if granted { s += ",\"g\":\"browser_config\"" }
         case .relayUse(let place, let relay):
             guard relay == HostRelay.direct || HostRelay.idOK(relay) else { return nil }
             s += "\"relay\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\""
@@ -254,8 +262,8 @@ public enum ManageResult: Equatable, Sendable {
     /// 那台电脑开始做了，一时没做完：它照样做完，结果在账号的状态里
     case pending
     /// 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset；删除 Team 不再分配的账号：dropped_delete；用一份备份换掉
-    /// 账号浏览器现在的资料：browser_restore）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上同意再做一次（重置额度、删除、
-    /// 恢复浏览器的资料是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
+    /// 账号浏览器现在的资料：browser_restore；换账号浏览器的配置：browser_config）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上
+    /// 同意再做一次（重置额度、删除、浏览器的那两样是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
     case consent(item: String, title: String, question: String, detail: String, scope: String)
     /// 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、relay_gone、host_consent、spawn、bad、failed，
     /// 还有 cca 自己的，像 alias_locked；App 的 Texts.manageFailure 照它说）、那台电脑写的原因（清理过，可能是空的）

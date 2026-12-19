@@ -4,7 +4,7 @@
 //! ```text
 //! prompts cca脚本 PROTOCOL.md    提问只能经提问的基元：cca 里读 fd 3（写着 <&3）的行，除了注释、“: <&3” 这种只是接上的，都得在
 //!                                ask、ask_secret、arrow_menu、gui_ask、gui_answer、gui_answer_wait、cmd_edit、team_edit、node_read_block 这几个函数里
-//!                                （一行开头的 “名字() {” 起算到下一个这样的行）；cca 里的题号（q=a.b 和 ask_fields a.b 后面跟空格的）
+//!                                （一行开头的 “名字() {” 起算到下一个这样的行）；cca 里的题号（q=a.b 和 ask_fields a.b、choose_opt a.b 后面跟空格的）
 //!                                都要在 PROTOCOL.md 里写成 `a.b`。都对（而且找得到题号）：打出 ok；不然打出
 //!                                “：读 fd 3 的 [函数名…]；PROTOCOL 里没写的题号 [题号…]”（两个列表是 Python 打印列表的样子，题号排过序）
 //! ifaces cca脚本 bind.rs         虚拟网卡的名单两边是同一份：cca 里一整行的 VIRTUAL_IFACE_RE='…' 和 bind.rs 里
@@ -135,7 +135,9 @@ fn prompts(a: &[String], out: &mut String) -> R<i32> {
         }
     }
     let mut qs = q_ids(&src)?;
-    qs.extend(rx(r"ask_fields ([a-z]+\.[a-z_.]+) ").captures_iter(&src).filter_map(|m| m.get(1)).map(|g| g.as_str()));
+    qs.extend(
+        rx(r"(?:ask_fields|choose_opt) ([a-z]+\.[a-z_.]+) ").captures_iter(&src).filter_map(|m| m.get(1)).map(|g| g.as_str()),
+    );
     qs.sort_unstable();
     qs.dedup();
     let missing: Vec<&str> = qs.iter().copied().filter(|q| !doc.contains(&format!("`{q}`"))).collect();
@@ -449,13 +451,13 @@ mod tests {
         let (src, doc) = (at(&dir, "cca"), at(&dir, "PROTOCOL.md"));
         let cases: &[(&str, &str, &str)] = &[
             (
-                "ask() {\n\tread -r x <&3\n}\nreader() {\n\t: <&3\n\t# read <&3\n\tread -r y <&3\n}\nmenu() { ask q=team.join \"?\"; ask_fields node.add x; xq=no.match; 中q=cjk.no; .q=dot.yes; }\n",
+                "ask() {\n\tread -r x <&3\n}\nreader() {\n\t: <&3\n\t# read <&3\n\tread -r y <&3\n}\nmenu() { ask q=team.join \"?\"; ask_fields node.add x; choose_opt pick.one x; xq=no.match; 中q=cjk.no; .q=dot.yes; }\n",
                 "see `team.join` and `dot.yes`\n",
-                "：读 fd 3 的 ['reader']；PROTOCOL 里没写的题号 ['node.add']\n",
+                "：读 fd 3 的 ['reader']；PROTOCOL 里没写的题号 ['node.add', 'pick.one']\n",
             ),
             (
-                "ask() {\n\tread -r x <&3\n}\ngui_ask() {\n\t: <&3\n\t# read <&3\n\tread -r y <&3\n}\nmenu() { ask q=team.join \"?\"; ask_fields node.add x; xq=no.match; 中q=cjk.no; .q=dot.yes; }\n",
-                r#"`team.join` `node.add` `dot.yes`"#,
+                "ask() {\n\tread -r x <&3\n}\ngui_ask() {\n\t: <&3\n\t# read <&3\n\tread -r y <&3\n}\nmenu() { ask q=team.join \"?\"; ask_fields node.add x; choose_opt pick.one x; xq=no.match; 中q=cjk.no; .q=dot.yes; }\n",
+                r#"`team.join` `node.add` `pick.one` `dot.yes`"#,
                 "ok\n",
             ),
             (

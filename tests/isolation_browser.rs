@@ -24,6 +24,7 @@ pub const MODULE: Module = Module {
         case!(unsupported_codex_login_does_not_use_cli_fallback),
         case!(login_without_chrome_stops_before_authentication),
         case!(web_does_not_skip_preflight_or_open_after_failure),
+        case!(web_without_a_browser_stops_before_the_network),
         case!(web_does_not_report_success_after_open_failure),
     ],
 };
@@ -43,6 +44,13 @@ on_linux() { return 1; }
 interactive() { return 1; }
 login_remote() { return 1; }
 lsof() { :; }
+shq() { printf '%s' "$1"; }
+gui_terminal() { printf 'TERMINAL:%s\n' "$*" >&2; }
+CMD=cca
+# 账号专属的浏览器准备好了没有（真的是 py browser-setup 算的）：照用例里的 has_chrome
+browser_step() {
+ if has_chrome; then BS_READY=1 BS_STEP=ready; else BS_READY="" BS_STEP=kernel BS_ACTION=install BS_WHY="还没装 CCA-Chromium"; fi
+}
 py() {
  case "$1" in
   private-profile) mkdir -p "$ACC_CHROME_DIR"; chmod 700 "$ACC_CHROME_DIR"; echo "$ACC_CHROME_DIR" ;;
@@ -249,6 +257,10 @@ child_env() { touch unexpected-auth; }
             );
             assert_ne!(r.status.py(), 0);
             assert!(!fx.exists("unexpected-auth"));
+            // 问不了的时候：说清楚差哪一步、去哪接着做；App 收到能接着装的 terminal 事件
+            let err = r.err();
+            assert!(err.contains("FAIL:no_chrome:") && err.contains("还没装 CCA-Chromium"), "{err}");
+            assert!(err.contains("TERMINAL:browser_setup") && err.contains("browser setup alice@example.com"), "{err}");
         });
     }
 }
@@ -281,6 +293,26 @@ cmd_web alice
     assert!(!fx.exists("unexpected-open"));
 }
 
+fn web_without_a_browser_stops_before_the_network(t: &mut Ctx) {
+    let fx = fixture(t);
+    let r = fx.run_shell(
+        &["cmd_web"],
+        &(WEB_SETUP.to_string()
+            + r#"
+has_chrome() { return 1; }
+sync_if_changed() { touch unexpected-sync; }
+preflight() { touch unexpected-preflight; }
+open_chrome() { touch unexpected-open; }
+cmd_web alice
+"#),
+    );
+    assert_ne!(r.status.py(), 0);
+    assert!(r.err().contains("FAIL:no_chrome:") && r.err().contains("TERMINAL:browser_setup"), "{}", r.err());
+    for x in ["unexpected-sync", "unexpected-preflight", "unexpected-open"] {
+        assert!(!fx.exists(x), "{x}");
+    }
+}
+
 fn web_does_not_report_success_after_open_failure(t: &mut Ctx) {
     let fx = fixture(t);
     let r = fx.run_shell(
@@ -288,10 +320,11 @@ fn web_does_not_report_success_after_open_failure(t: &mut Ctx) {
         &(WEB_SETUP.to_string()
             + r#"
 preflight() { return 0; }
-open_chrome() { return 7; }
+open_chrome() { touch tried-open; return 7; }
 cmd_web alice
 "#),
     );
     assert_ne!(r.status.py(), 0);
+    assert!(fx.exists("tried-open"), "是打开时失败的，不是更早停下的：{}", r.err());
     assert!(!r.out().contains("RESULT:opened"), "{}", r.out());
 }

@@ -168,7 +168,7 @@ struct TutorialCard {
         ], art: .sidebar),
         TutorialCard(title: "打开一个账号", points: [
             ("macwindow", "点「打开 Claude App」：用这个账号自己的出口和资料打开。"),
-            ("safari", "点「网页版」：在账号专属 Chrome 资料里打开；未安装 Chrome 时会停止打开。"),
+            ("safari", "点「网页版」：在这个账号专属的浏览器里打开；浏览器还没装好时，先带你一步步装上。"),
             ("terminal", "点「终端」：在选好的文件夹里用这个账号开一个会话，下次还用这个文件夹；右边的箭头可以换文件夹、换终端。"),
             ("checkmark.shield", "打开前 cca 会先检查出口；有问题时直接告诉你该点哪个按钮。"),
         ], art: .open),

@@ -28,8 +28,10 @@ use crate::{dict, out};
 use doc::{admins_open, doc_admins_epoch, envelope_open, invite_decode, invite_parts, pub_proof, team_id, AdminList, Invite};
 
 mod admin;
+pub mod browserconf;
 pub mod commercial;
 pub mod doc;
+pub mod plans;
 pub use admin::password::team_password;
 
 /// 这个模块的子命令
@@ -72,6 +74,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-admin", admin::cmd_team_admin),
     Cmd::all("team-activate", commercial::cmd_team_activate),
     Cmd::all("team-browser-profile", commercial::cmd_team_browser_profile),
+    Cmd::all("team-browser-config", browserconf::cmd_team_browser_config),
+    Cmd::all("team-plans", plans::cmd_team_plans),
     Cmd::all("commercial-issue", commercial::cmd_commercial_issue),
 ];
 
@@ -949,12 +953,13 @@ fn t_coadmin(r: &Dict) -> bool {
 
 /// py team-list [--json]：这台设备在哪些 Team 里（只看本机记着的，不联网）。--json：{"version": 1, "kind": "team_list",
 /// "teams": [team_row…]}；不带时一个 Team 一行：编号\t名字\t角色（admin | member | coadmin：别的管理员）\t地址:端口\t状态\t序号\t几个账号\t原因\t
-/// 服务器要更新的原因（不用是 -）
+/// 服务器要更新的原因（不用是 -）\t浏览器服务：档位的徽标 用了几个/一共几个（没激活是 -；--color 给徽标上色）
 pub fn cmd_team_list(args: &[String]) -> R<()> {
-    let as_json = match args {
-        [] => false,
-        [a] if a == "--json" => true,
-        _ => return Err(Fail::Die("用法: py team-list [--json]".into())),
+    let (as_json, paint) = match args {
+        [] => (false, plans::Paint::Plain),
+        [a] if a == "--json" => (true, plans::Paint::Plain),
+        [a] if a == "--color" => (false, plans::Paint::of(true)),
+        _ => return Err(Fail::Die("用法: py team-list [--json | --color]".into())),
     };
     let rows: Vec<Dict> = teams().iter().map(team_row).collect();
     if as_json {
@@ -965,8 +970,13 @@ pub fn cmd_team_list(args: &[String]) -> R<()> {
     for r in rows {
         // 没有的写 -：bash 按制表符读，空的栏会被并掉；还没有配置时序号、账号数是 0，也写 -
         let s = |k: &str| r.get(k).filter(|v| !v.is_none() && v.py_str() != "0").map_or("-".to_string(), |v| v.py_str());
+        let plan = r.dict("browser_plan").filter(|p| p.truthy("activated")).map_or("-".to_string(), |p| {
+            let n = |k: &str| p.get(k).and_then(|x| x.as_int()).unwrap_or(0);
+            let badge = plans::badge(&p.str("plan").unwrap_or_default(), paint);
+            format!("{badge} {}/{}", n("used_profiles"), n("max_profiles"))
+        });
         out!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{plan}",
             s("id"),
             s("name"),
             if t_coadmin(&r) { "coadmin".to_string() } else { s("role") },

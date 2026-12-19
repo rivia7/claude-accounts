@@ -40,6 +40,7 @@ func teamFixtureTests() {
         check("Team 的状态那一句照 cca 给的说（不说第几版）", Texts.teamState(teams[0]) == "配置已同步" && Texts.teamState(teams[1]).contains("被「设计组」的管理员移除了")
               && Texts.teamSummary(teams[0]) == "设备名 studio-mac · 已分配 3 个账号 · team.example.com:18445")
     }
+    teamBrowserFixtureTests()
     if let s = loadFixture(StateDoc.self, "state_cost_sync.json") {
         check("旧版 cca 的 state（没有 config.teams、账号的 team）：不在任何 Team 里", s.config?.teams.isEmpty == true && s.allAccounts.allSatisfy { $0.team == nil })
     }
@@ -185,6 +186,60 @@ func teamFixtureTests() {
           && ResultCode.allKnown.contains(.teamExported) && ResultCode.allKnown.contains(.teamImported) && ConsentItem.allKnown.contains(.teamConfig))
 }
 
+/// Team 的浏览器服务（cca 4.1.0 起，`config.teams[].browser_plan`、`config.browser_plans`，PROTOCOL 4.14；docs/dev/browser.md「套餐」）
+func teamBrowserFixtureTests() {
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(identifier: "UTC")!
+    let now = 1794041000.0
+    func plan(_ d: [String: Any]) -> TeamBrowserPlan? {
+        (try? JSONSerialization.data(withJSONObject: d)).flatMap { try? JSONDecoder().decode(TeamBrowserPlan.self, from: $0) }
+    }
+    if let s = loadFixture(StateDoc.self, "state.json") {
+        let plans = s.config?.browserPlans ?? []
+        check("state：浏览器服务的几档从低到高，叫法和档次（徽记照账号套餐的那一套：圈、圆、菱形、四角星）都是 cca 给的",
+              plans.map(\.label) == ["Free", "Pro", "Max", "Ultra"] && plans.map(\.tier) == [.entry, .standard, .advanced, .premium]
+              && plans.map(\.paid) == [false, true, true, true] && plans.map(\.profiles) == [3, 50, 200, 1000] && plans.map(\.swapHours) == [72, 0, 0, 0]
+              && plans.map(\.teams) == [2, nil, nil, nil])
+        let a = s.config?.teams.first, p = a?.browserPlan
+        let bob = TeamAccount(tool: .claude, email: "Bob@example.com", node: "", alias: nil), carol = TeamAccount(tool: .claude, email: "carol@example.com", node: "", alias: nil)
+        check("state：书房组是 Pro：用了几个名额、哪些账号启用了、给它们定的是什么样的电脑；没激活过的 Team 是 nil",
+              p?.live == true && p?.label == "Pro" && p?.tier == .standard && p?.next?.label == "Max" && p?.usedProfiles == 2 && p?.maxProfiles == 50 && p?.hasRoom == true
+              && p?.enabled(bob) == true && p?.enabled(carol) == false && p?.config(bob)?.rev == 2 && p?.config(carol) == nil
+              && p?.idleProfiles == ["claude": ["carol@example.com"], "codex": ["frank@example.com"]] && s.config?.teams.last?.browserPlan == nil)
+        check("Team 那一行：几个账号用独立浏览器，付费的说哪天到期；档位不写在字里（名字旁边的徽章上）",
+              Texts.teamBrowser(p, now: now, calendar: utc) == "浏览器服务：2/50 个账号用独立浏览器，2027 年 11 月 7 日到期"
+              && Texts.browserPlanName("Pro") == "浏览器服务：Pro 套餐")
+        check("给一个账号定的配置：机型 · 芯片 · 第几版；还没定的照说；谁在哪天定的在悬停里",
+              Texts.teamBrowserConfig(p?.config(bob)) == "MacBook Air 13\" · Apple M3 · 第 2 版" && Texts.teamBrowserConfig(nil) == "还没定配置"
+              && Texts.teamBrowserConfigBy(p?.config(bob), now: now, calendar: utc) == "11 月 4 日在 studio-mac 上定的" && Texts.teamBrowserConfigBy(nil, now: now) == nil)
+    }
+    check("免费版不说到期的日子（重新验证一次就续上）；没激活、到期了的说要做什么",
+          Texts.teamBrowser(plan(["activated": true, "plan": "free", "label": "Free", "tier": "entry", "paid": false, "max_profiles": 3, "used_profiles": 3,
+                                  "expires_epoch": 1796600000, "expired": false]), now: now, calendar: utc) == "浏览器服务：3/3 个账号用独立浏览器"
+          && Texts.teamBrowser(nil, now: now) == "浏览器服务还没激活：激活以后，账号能用各自独立的浏览器"
+          && Texts.teamBrowser(plan(["activated": true, "plan": "max", "label": "Max", "tier": "advanced", "paid": true, "expires_epoch": 1793500000, "expired": true]),
+                               now: now, calendar: utc) == "浏览器服务的 Max 套餐 11 月 1 日到期了：装好的照常能用，续上才能更新、存到云端")
+    let old = plan(["activated": true, "plan": "business"]), later = plan(["activated": true, "plan": "galaxy", "label": "Galaxy", "tier": "cosmic"])
+    check("4.1.0 的几个测试版没有叫法、档次：照编号写；以后的档位照名字显示、不画徽记",
+          old?.label == "Business" && old?.tier == .unknown && old?.next == nil && later?.label == "Galaxy" && later.map { TierMarkKnown.has($0.tier) } == false)
+    let bob = TeamAccount(tool: .claude, email: "bob@example.com", node: "", alias: "工作")
+    let add = CcaCommand.teamBrowserProfile(team: teamA, account: bob.spec, on: true)
+    check("命令：启用、移出、换名额、把这台 Mac 的配置定给 Team（跑完为止，和同步路由器排队）",
+          add.arguments == ["team", "browser-profile", teamA, "add", "claude:bob@example.com"] && add.runsToCompletion
+          && CcaCommand.teamBrowserProfile(team: teamA, account: bob.spec, on: false).arguments == ["team", "browser-profile", teamA, "rm", "claude:bob@example.com"]
+          && CcaCommand.teamBrowserSwap(team: teamA, out: "claude:a@example.com", new: "codex:b@example.com").arguments
+              == ["team", "browser-profile", teamA, "swap", "claude:a@example.com", "codex:b@example.com"]
+          && CcaCommand.teamBrowserConfigSet(team: teamA, account: bob.spec).arguments == ["team", "browser-config", teamA, "set", "claude:bob@example.com"])
+    let on = Handoff.teamActivate(team: teamA, code: false), up = Handoff.teamActivate(team: teamA, code: true), fresh = Handoff.teamBrowserConfigNew(team: teamA, account: bob)
+    check("提问会话：激活（免费版还是有激活码）、输入激活码升级、重新生成配置（cca 问要什么样的电脑）；结果码",
+          on.arguments == ["team", "activate", teamA] && up.arguments == ["team", "activate", teamA, "--code"]
+          && fresh.arguments == ["team", "browser-config", teamA, "new", "claude:bob@example.com"] && [on, up, fresh].allSatisfy { $0.inApp && $0.needsForms }
+          && [ResultCode.teamActivated, .teamBrowserProfile, .teamBrowserConfig].allSatisfy(ResultCode.allKnown.contains))
+}
+
+/// 有徽记的档位（和 `TierMark` 画的一样：不认识的没有）
+enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .standard, .advanced, .premium].contains(t) } }
+
 /// Team 在界面模型里：筛选（侧栏、菜单栏面板、总览共用），管理员看设备、发邀请（链接只进剪贴板）、改授权
 @MainActor func teamModelTests() async {
     section("Team：界面模型")
@@ -269,6 +324,8 @@ func teamFixtureTests() {
     await m.loadState()
     check("再读到 state 时记着的也改回全部（以后重新加入同一个 Team，筛选不会自己变回去）",
           m.teamFilter == .all && prefs.string(forKey: AppModel.Prefs.teamFilter) == "")
+
+    await teamBrowserModelTests(transport(hello))
 
     // 管理员：展开时问一次设备
     let a = m.teams[0]
@@ -740,4 +797,42 @@ func teamFixtureTests() {
               && !t.requests.contains { $0.arguments.first == "rename" } && t.started.isEmpty)
         m.shutdown()
     }
+}
+
+/// Team 的浏览器服务在界面模型里：管理员的展开、激活（提问会话）、启用 / 移出 / 换名额、定配置；成员的什么都不发
+@MainActor func teamBrowserModelTests(_ t: ScriptedTransport) async {
+    let s = ScriptedSession()
+    t.sessions = [s]
+    let m = makeModel(t)
+    await m.start()
+    let a = m.teams[0], member = m.teams[1]
+    func runs() -> [[String]] { t.requests.map(\.arguments).filter { $0.first == "team" } }
+    let on = m.teamBrowserAccounts(a.browserPlan?.browserProfiles ?? [:]), off = m.teamBrowserAccounts(a.browserPlan?.idleProfiles ?? [:])
+    check("浏览器服务里的账号：照工具、别名排，别名照这台 Mac 的账号表（大小写不同的邮箱也对得上）；菜单里写是 Claude 的还是 ChatGPT 的",
+          on.map(\.spec) == ["claude:bob@example.com", "claude:grace@example.com"] && on.first?.alias == "工作" && off.map(\.spec) == ["claude:carol@example.com", "codex:frank@example.com"]
+          && Texts.teamAccountItem(on[0]) == "Claude · 工作（bob@example.com）" && Texts.teamAccountItem(off[1]) == "ChatGPT · frank@example.com", (on + off).map(Texts.teamAccountItem).joined(separator: " / "))
+    m.toggleTeamBrowser(a)
+    check("「账号和配置」展开、收起", m.teamBrowserOpen == [a.id])
+    m.toggleTeamBrowser(a)
+    check("再点一下收起", m.teamBrowserOpen.isEmpty)
+    m.activateTeam(member)
+    m.setTeamBrowser(member, off[0], on: true)
+    check("不是管理员的 Team：不激活、不改名额", t.started.isEmpty && runs().isEmpty)
+    m.activateTeam(a)
+    check("「激活…」：提问会话 cca team activate <Team>", t.started == [["team", "activate", a.id]] && m.flow != nil, "\(t.started)")
+    s.feed(.result(ResultEvent(code: .teamActivated, message: "激活好了「书房组」（● Pro，独立浏览器 1/50）")))
+    s.finish(0)
+    check("激活好了：提示 cca 的那句话，展开它的「账号和配置」接着给账号启用",
+          await waitUntil { m.flow == nil && m.teamBrowserOpen == [a.id] } && m.toast?.text == "激活好了「书房组」（● Pro，独立浏览器 1/50）", "\(m.toast?.text ?? "")")
+    m.setTeamBrowser(a, off[0], on: true)
+    check("启用一个账号", await waitUntil { !m.teamBusy && runs().last == ["team", "browser-profile", a.id, "add", "claude:carol@example.com"] }, "\(runs())")
+    m.swapTeamBrowser(a, from: on[1], to: off[1])
+    check("把名额换给别的账号", await waitUntil { !m.teamBusy && runs().last == ["team", "browser-profile", a.id, "swap", "claude:grace@example.com", "codex:frank@example.com"] }, "\(runs())")
+    m.setTeamBrowserConfig(a, off[0])
+    check("这台 Mac 上没打开过它的浏览器：没有配置可以定给 Team，不发", m.hasBrowserConfig(on[0]) && !m.hasBrowserConfig(off[0]) && runs().count == 2)
+    m.setTeamBrowserConfig(a, on[0])
+    check("「用这台 Mac 现在的配置」", await waitUntil { !m.teamBusy && runs().last == ["team", "browser-config", a.id, "set", "claude:bob@example.com"] }, "\(runs())")
+    m.newTeamBrowserConfig(a, on[0])
+    check("「重新生成配置…」：提问会话", t.started.last == ["team", "browser-config", a.id, "new", "claude:bob@example.com"], "\(t.started)")
+    m.shutdown()
 }

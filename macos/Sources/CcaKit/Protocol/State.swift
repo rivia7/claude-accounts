@@ -153,6 +153,8 @@ struct StateConfig: Decodable, Sendable, Equatable {
     var hubs: [HubEntry]
     /// 这台设备在哪些 Team 里（`cca team`，PROTOCOL 4.14），照加入的先后；一个都不在、旧版 cca 没有这个字段时是空的
     var teams: [TeamEntry]
+    /// 浏览器服务有哪几档（`cca team plans`，PROTOCOL 2.2 的 `config.browser_plans`），从低到高；旧版 cca 没有这个字段，是空的：不给「各档对照」
+    var browserPlans: [BrowserPlan]
     /// 这台机器走过配置向导、或者已经有账号/路由器/本机客户端（老版 cca 没有这个字段 → 当作已配置，不弹向导）。
     var onboarded: Bool?
 
@@ -166,6 +168,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case fingerprintThreshold = "fingerprint_threshold"
         case sessionLimits = "session_limits"
         case privateToken = "private_token"
+        case browserPlans = "browser_plans"
         case relay, update, hubs, teams, onboarded
     }
 
@@ -186,6 +189,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         update = c.stringish(.update)
         hubs = (c.lossyArray(HubEntry.self, .hubs) ?? []).filter { $0.kind.isKnown }
         teams = (c.lossyArray(TeamEntry.self, .teams) ?? []).filter { !$0.id.isEmpty }
+        browserPlans = c.lossyArray(BrowserPlan.self, .browserPlans) ?? []
         onboarded = c.bool(.onboarded)
     }
 
@@ -614,7 +618,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var fingerprint: FingerprintResult?
     /// 正在检测这个账号（PROTOCOL 2.2）：没在检测、旧版 cca 是 nil
     var fingerprintBusy: FingerprintBusy?
-    /// 账号浏览器的资料：编号、从哪导入的、这台 Mac 上的备份（PROTOCOL 2.2、4.4b；只给 `can.browser` 为真的账号，别的、旧版 cca 是 nil）
+    /// 账号专属的浏览器：打得开了没有、什么样的电脑、这台 Mac 上的备份（PROTOCOL 2.2、4.4b；只给 `can.browser` 为真的账号，别的、旧版 cca 是 nil）
     var browser: BrowserProfile?
 
     var id: AccountRef { ref }
@@ -893,7 +897,7 @@ struct Can: Decodable, Sendable, Equatable {
     /// 账号页有没有「模型检测」一节、能不能点「检测模型」（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：官方账号、第三方 API 账号
     /// 都有，要装了 claude / codex / agy。旧版 cca 没有这一项，当作没有
     var fingerprint: Bool = false
-    /// 账号页有没有「浏览器资料」一节（账号浏览器的备份、恢复、导出、导入，`cca [codex|agy] browser …`，PROTOCOL 4.4b；macOS 上的官方账号，cca 4.0.27 起）。
+    /// 账号页有没有「浏览器」一节（安装引导、配置、备份、恢复、导出、导入，`cca [codex|agy] browser …`，PROTOCOL 4.4b；macOS 上的官方账号，cca 4.0.27 起）。
     /// 旧版 cca 没有这一项，当作没有
     var browser: Bool = false
 

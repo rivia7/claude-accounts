@@ -56,7 +56,7 @@ struct AccountDetailView: View {
                             if model.manageable(found.peer), found.account.exitTz != nil {
                                 ExitTzSection(peer: found.peer, account: found.account)
                             }
-                            // 浏览器资料（Mac App 账号页的「浏览器资料」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
+                            // 浏览器（Mac App 账号页的「浏览器」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
                             if model.manageable(found.peer), let b = found.account.browser {
                                 BrowserSection(peer: found.peer, account: found.account, browser: b, now: now)
                             }
@@ -469,9 +469,9 @@ private struct DroppedSection: View {
     }
 }
 
-/// 浏览器资料（Mac App 账号页的「浏览器资料」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）：这个账号
-/// 专属的 Chrome 一直用的那一份资料（编号、在哪台设备上建的、从哪台 Mac 导入的）、那台电脑上的几份备份（最新的在前，每份右边「恢复…」：
-/// 电脑上的 cca 先问，这里照它问的那几句问，同意了才换），标题右边「备份」。换一台 Mac 的导出、导入要在电脑上选文件、输口令：手机上没有
+/// 浏览器（Mac App 账号页的「浏览器」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）。平时只有一两行：网站看到的是
+/// 什么样的电脑、上次备份的时间；备份、恢复、换回电脑自己原来的配置收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team
+/// 给这个账号定的配置不一样时多一个「改用 Team 的…」；还没准备好的（差激活、安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
 private struct BrowserSection: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -482,53 +482,32 @@ private struct BrowserSection: View {
     var body: some View {
         let a = account, b = browser
         let blocked = model.manageBlocked(peer)
-        let running = model.managingOp(on: peer)
-        let backingUp: Bool = {
-            if case .browserBackup(let id)? = running { return id == a.id }
-            return false
-        }()
-        let restoring: String? = {
-            if case .browserRestore(let id, let bk, _)? = running, id == a.id { return bk }
-            return nil
-        }()
+        let working = Self.working(model.managingOp(on: peer), account: a.id)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text(Texts.browserTitle).font(.headline)
                 Spacer(minLength: 8)
-                ManageAction(title: "备份", busyTitle: "正在备份…", systemImage: "externaldrive.badge.plus", busy: backingUp,
-                             blocked: b.used ? blocked : Texts.browserNotUsed,
-                             hint: "请电脑把这个账号的浏览器资料（登录状态、Local Storage、书签、历史……，缓存不算）复制一份留在它那里；要先退出这个账号的 Chrome") {
-                    model.manage(.browserBackup(account: a.id), on: peer)
-                }
+                BrowserMenu(peer: peer, account: a, browser: b, now: now, blocked: blocked, working: working)
             }
             VStack(alignment: .leading, spacing: 12) {
-                Label(Texts.browserProfile(b, now: now), systemImage: "person.crop.square")
-                    .foregroundStyle(b.id == nil ? .secondary : .primary)
-                if let from = b.from {
-                    Label(Texts.browserOrigin(from, now: now), systemImage: "arrow.down.doc")
+                if let step = b.need {
+                    BrowserLine(title: Texts.browserNeed(step), note: Texts.browserNeedNote, systemImage: step == "kernel" ? "arrow.down.circle" : "key") {}
                 }
-                if b.backups.isEmpty {
-                    Label("还没有备份，每个账号最多留 \(b.keep) 份", systemImage: "externaldrive").foregroundStyle(.secondary)
-                } else {
-                    ForEach(b.backups) { bk in
-                        HStack(spacing: 10) {
-                            Label {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(Texts.pastTime(bk.atEpoch, now: now))
-                                    Text(Texts.browserBackupNote(bk)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            } icon: {
-                                Image(systemName: bk.auto == nil ? "externaldrive" : "clock.arrow.circlepath")
+                // 还没准备好、也没打开过的：不说网站看到的是什么样的电脑
+                if b.need == nil || b.id != nil {
+                    BrowserLine(title: Texts.browserComputer(b), note: Texts.browserComputerNote(b, team: a.team), systemImage: "laptopcomputer") {
+                        if b.config == "differs" {
+                            ManageAction(title: "改用 Team 的…", busyTitle: Texts.browserSwitching, systemImage: "arrow.triangle.2.circlepath",
+                                         busy: working == Texts.browserSwitching, blocked: blocked, hint: "电脑先问一遍，下次打开这个账号的浏览器时生效") {
+                                model.manage(.browserConfig(account: a.id, team: true, granted: false), on: peer)
                             }
-                            Spacer(minLength: 8)
-                            ManageAction(title: "恢复…", busyTitle: "正在恢复…", systemImage: "arrow.uturn.backward", busy: restoring == bk.id,
-                                         blocked: blocked, hint: "请电脑用这一份换掉现在的资料（现在的先自动备份一份）；要先退出这个账号的 Chrome") {
-                                model.manage(.browserRestore(account: a.id, backup: bk.id, granted: false), on: peer)
-                            }
+                            .padding(.top, 4)
                         }
                     }
                 }
-                Text(Texts.browserNote).font(.caption).foregroundStyle(.secondary)
+                if let last = Texts.browserBackedUp(b, now: now) {
+                    BrowserLine(title: last, systemImage: "externaldrive") {}.foregroundStyle(.secondary)
+                }
             }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
@@ -536,6 +515,90 @@ private struct BrowserSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
+    }
+
+    /// 电脑正在给这个账号的浏览器做的那一样怎么写（「更多」那里转圈）；没在做、做的是别的是 nil
+    static func working(_ op: ManageOp?, account id: String) -> String? {
+        switch op {
+        case .browserBackup(let a)? where a == id: return Texts.browserBackingUp
+        case .browserRestore(let a, _, _)? where a == id: return Texts.browserRestoring
+        case .browserConfig(let a, _, _)? where a == id: return Texts.browserSwitching
+        default: return nil
+        }
+    }
+}
+
+/// 一行：图标（占固定的宽度，上下几行的字从同一个位置开始）、主要的那句、下面一句灰的说明，再下面最多一个按钮
+private struct BrowserLine<Action: View>: View {
+    let title: String
+    var note: String?
+    let systemImage: String
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                action
+            }
+        } icon: {
+            Image(systemName: systemImage).foregroundStyle(.secondary).frame(width: 22)
+        }
+    }
+}
+
+/// 「更多」：备份、恢复到哪一份、换回电脑自己原来的配置（Mac App 的 BrowserMenu；导出、导入和云端在电脑上做）。请不了时各项灰着，最上面一行说为什么
+private struct BrowserMenu: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let account: AccountStatus
+    let browser: AccountBrowser
+    let now: Double
+    let blocked: String?
+    let working: String?
+
+    var body: some View {
+        let a = account, b = browser
+        Menu {
+            if let blocked { Text(blocked) }
+            Section {
+                Button { model.manage(.browserBackup(account: a.id), on: peer) } label: { Label("备份", systemImage: "externaldrive.badge.plus") }
+                    .disabled(!b.used)
+                if !b.backups.isEmpty {
+                    Menu {
+                        ForEach(b.backups) { bk in
+                            Button(Texts.browserBackupItem(bk, now: now) + "…") {
+                                model.manage(.browserRestore(account: a.id, backup: bk.id, granted: false), on: peer)
+                            }
+                        }
+                    } label: {
+                        Label("恢复到", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+                if b.ownKept {
+                    Button { model.manage(.browserConfig(account: a.id, team: false, granted: false), on: peer) } label: {
+                        Label("换回电脑自己原来的配置…", systemImage: "arrow.uturn.backward")
+                    }
+                }
+            }
+            .disabled(blocked != nil)
+        } label: {
+            HStack(spacing: 4) {
+                if working != nil {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "ellipsis")
+                }
+                Text(working ?? "更多").lineLimit(1)
+            }
+            .font(.caption.weight(.medium))
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .disabled(working != nil)
+        .accessibilityHint("备份、恢复这个账号的浏览器")
     }
 }
 

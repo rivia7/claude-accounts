@@ -32,23 +32,23 @@ pub const MODULE: Module = Module {
     ],
 };
 
-const ALICE: &str = "alice@example.com";
+pub const ALICE: &str = "alice@example.com";
 const API: &str = "直连";
 const PASS: &str = "correct horse battery";
 
 /// 一台「Mac」：临时的 HOME 和 ~/.cca（三种工具的账号表），默认装好假的 `CCA Chromium.app` 与沙箱专属主密钥；
 /// 另备一份假的 `Google Chrome.app`（用于旧资料自动迁移和 Intel 回退测试）
-struct Mac {
-    sb: Sandbox,
+pub struct Mac {
+    pub sb: Sandbox,
     master_key: String,
     legacy_key: Vec<u8>,
     legacy_app: PathBuf,
     /// 这台上 bob 的账号表的键（两台的别名不一样）
-    bob: String,
+    pub bob: String,
 }
 
 impl Mac {
-    fn new(t: &mut Ctx, name: &str, bob_alias: &str) -> Mac {
+    pub fn new(t: &mut Ctx, name: &str, bob_alias: &str) -> Mac {
         let mut sb = Sandbox::new(t, &format!("cca-browser-{name}-"));
         std::fs::create_dir(&sb.cca).expect("建 ~/.cca");
         let bob = format!("{bob_alias}(bob@example.com)");
@@ -70,12 +70,12 @@ impl Mac {
     }
 
     /// 账号目录（tool：claude、codex、agy）
-    fn acc(&self, tool: &str, email: &str) -> PathBuf {
+    pub fn acc(&self, tool: &str, email: &str) -> PathBuf {
         let root = if tool == "claude" { self.sb.cca.clone() } else { self.sb.cca.join(tool) };
         root.join("accounts").join(ident(email))
     }
 
-    fn live(&self, email: &str) -> PathBuf {
+    pub fn live(&self, email: &str) -> PathBuf {
         self.acc("claude", email).join("chrome")
     }
 
@@ -84,7 +84,7 @@ impl Mac {
     }
 
     /// 跑 `cca-core browser-data 参数…`（Claude 的账号），stdin 是 input（口令）
-    fn run(&self, args: &[&str], input: &str) -> Ran {
+    pub fn run(&self, args: &[&str], input: &str) -> Ran {
         self.run_tool("claude", args, input)
     }
 
@@ -101,7 +101,7 @@ impl Mac {
 
 /// 资料目录里放一份像样的：Cookie（tag 是内容）、偏好（上次没正常退出、登录了 Chrome）、书签、Local Storage、缓存、
 /// 正在用的标记（别的机器上的，早就不算数了），一个指到外面的链接
-fn fill(live: &Path, tag: &str) {
+pub fn fill(live: &Path, tag: &str) {
     fsx::write(live.join("Local State"), format!("{{\"tag\": \"{tag}\"}}"));
     fsx::write(
         live.join("Default/Preferences"),
@@ -168,13 +168,13 @@ fn stamp_like(s: &str) -> bool {
         && (b.len() == 15 || (b[15] == b'-' && b.len() > 16 && b[16..].iter().all(u8::is_ascii_digit)))
 }
 
-fn lines(r: &Ran) -> Vec<String> {
+pub fn lines(r: &Ran) -> Vec<String> {
     assert_eq!(r.code, 0, "{r:?}");
     r.out.lines().map(String::from).collect()
 }
 
 /// 没做成：退出码 1，stdout 是一行「原因码\t原因」；给出原因
-fn refused(r: &Ran, code: &str) -> String {
+pub fn refused(r: &Ran, code: &str) -> String {
     assert_eq!(r.code, 1, "{r:?}");
     let (c, msg) = r.out.trim_end().split_once('\t').unwrap_or_else(|| panic!("stdout 不是「原因码\\t原因」：{r:?}"));
     assert_eq!(c, code, "{r:?}");
@@ -354,7 +354,7 @@ fn nothing_to_back_up_restore_or_export_and_api_accounts(t: &mut Ctx) {
     refused(&m.run(&["export", ALICE, &file], PASS), "browser_empty");
     let st = lines(&m.run(&["status", ALICE], ""));
     assert_eq!(st[0], "Claude 账号「alice@example.com」的浏览器资料");
-    assert!(st[1].contains("还没用过") && st[2].contains("还没有"), "{st:?}");
+    assert!(st[1].contains("还没用过") && st.iter().any(|l| l.contains("备份") && l.contains("还没有")), "{st:?}");
     assert!(!m.acc("claude", ALICE).join("browser.json").exists(), "什么都没做的时候不建记录");
     let why = refused(&m.run(&["backup", API], ""), "api_account");
     assert!(why.contains("第三方 API 账号"), "{why}");
@@ -846,7 +846,7 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
     );
 }
 
-fn all_files_bytes(root: &Path) -> Vec<u8> {
+pub fn all_files_bytes(root: &Path) -> Vec<u8> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -870,6 +870,8 @@ struct FakeR2 {
     port: u16,
     objects: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>>,
     ops: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// 下一次取这个对象时只给这么多字节就断开（路径、字节数）：给接着下载的用例
+    cut: std::sync::Arc<std::sync::Mutex<Option<(String, usize)>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -885,8 +887,10 @@ impl FakeR2 {
         let port = listener.local_addr().expect("FakeR2 地址").port();
         let objects = Arc::new(Mutex::new(std::collections::BTreeMap::<String, Vec<u8>>::new()));
         let ops = Arc::new(Mutex::new(Vec::<String>::new()));
+        let cut = Arc::new(Mutex::new(None::<(String, usize)>));
         let stop = Arc::new(AtomicBool::new(false));
 
+        let cut_bg = Arc::clone(&cut);
         let objs_bg = Arc::clone(&objects);
         let ops_bg = Arc::clone(&ops);
         let stop_bg = Arc::clone(&stop);
@@ -1029,7 +1033,34 @@ impl FakeR2 {
                 match method {
                     "GET" => {
                         let found = objs_bg.lock().unwrap().get(path_only).cloned();
+                        let from = hdr("range")
+                            .strip_prefix("bytes=")
+                            .and_then(|r| r.strip_suffix('-'))
+                            .and_then(|n| n.parse::<usize>().ok());
+                        if let Some(n) = from {
+                            ops_bg.lock().unwrap().push(format!("RANGE {path_only} {n}-"));
+                        }
+                        let short = cut_bg.lock().unwrap().take_if(|(p, _)| p == path_only).map(|(_, n)| n);
                         match found {
+                            Some(bytes) if short.is_some() => {
+                                // 说好了一整份、只给了开头就断开
+                                let head =
+                                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(&bytes[..short.unwrap_or(0).min(bytes.len())]);
+                                let _ = stream.flush();
+                            }
+                            Some(bytes) if from.is_some_and(|n| n < bytes.len()) => {
+                                let (n, all) = (from.unwrap_or(0), bytes.len());
+                                let head = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {n}-{}/{all}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    all - 1,
+                                    all - n
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(&bytes[n..]);
+                                let _ = stream.flush();
+                            }
                             Some(bytes) => reply(&mut stream, 200, "OK", "application/octet-stream", &bytes),
                             None => reply(&mut stream, 404, "Not Found", "text/plain", b"NoSuchKey"),
                         }
@@ -1047,11 +1078,16 @@ impl FakeR2 {
             }
         });
 
-        Self { port, objects, ops, stop }
+        Self { port, objects, ops, cut, stop }
     }
 
     fn put_seed(&self, bucket: &str, key: &str, data: &[u8]) {
         self.objects.lock().unwrap().insert(format!("/{bucket}/{}", key.trim_start_matches('/')), data.to_vec());
+    }
+
+    /// 下一次取它时只给开头的 n 个字节就断开
+    fn cut_next(&self, bucket: &str, key: &str, n: usize) {
+        *self.cut.lock().unwrap() = Some((format!("/{bucket}/{key}"), n));
     }
 
     fn keys(&self) -> Vec<String> {
@@ -1388,7 +1424,10 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     let prep_codex_alice =
         ran(admin_a.sb.helper(["browser-profile", "prepare", ALICE]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
     let why_codex = refused(&prep_codex_alice, "browser_quota");
-    assert!(why_codex.contains("3/3") && why_codex.contains("终端命令行仍可正常使用"), "{why_codex}");
+    assert!(
+        why_codex.contains("3/3") && why_codex.contains("终端里照常能用") && why_codex.contains("cca browser setup"),
+        "说清楚满了、还能怎么用、接下来做什么：{why_codex}"
+    );
 
     // 满 3/3 时直接 add 第 4 个 Profile（codex:alice@example.com）被拒 `profile_limit`
     refused(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "codex:alice@example.com"], ""), "profile_limit");
@@ -1397,7 +1436,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
     lines(&helper_run(&admin_a, &["team-browser-profile", &tid1, "rm", "claude:bob@example.com"], ""));
     let why_cd =
         refused(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "codex:alice@example.com"], ""), "swap_cooldown");
-    assert!(why_cd.contains("冷却期"), "{why_cd}");
+    assert!(why_cd.contains("72 小时"), "{why_cd}");
     // 把刚移除的 claude:bob 重新绑回它自己的槽位不受冷却阻碍
     lines(&helper_run(&admin_a, &["team-browser-profile", &tid1, "add", "claude:bob@example.com"], ""));
 
@@ -1762,6 +1801,9 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         "经已激活 Team 的商业网关查到 R2 预签名通道最新 CCA-Chromium 版本：{kcheck:?}"
     );
 
+    // 下到一半断了：留着下好的那一半，重新要一个地址接着下，不从头来
+    let half = fake_dmg_bytes.len() / 2;
+    fake_r2.cut_next("cca-prod", &dmg_r2_key, half);
     let kinst = ran(admin_a
         .sb
         .helper(["browser-kernel", "install"])
@@ -1769,6 +1811,14 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
         .input("")
         .timeout(Duration::from_secs(60)));
     assert_eq!(kinst.code, 0, "经 FakeR2 5 分钟 SigV4 预签名 HTTPS 直连下载并安装内核：{kinst:?}");
+    assert!(kinst.err.contains("下载断了") && kinst.err.contains("接着下"), "断了要说一声：{}", kinst.err);
+    assert!(
+        fake_r2.ops_log().contains(&format!("RANGE /cca-prod/{dmg_r2_key} {half}-")),
+        "第二次只要剩下的那一半：{:?}",
+        fake_r2.ops_log()
+    );
+    let left: Vec<String> = files(&admin_a.sb.cca.join("kernels/cca-chromium/.download"));
+    assert!(!left.iter().any(|f| f.ends_with(".dmg")), "装好以后不留安装包：{left:?}");
     assert!(
         admin_a.sb.cca.join("kernels/cca-chromium/versions/160.0.8200.99-cca.1/CCA Chromium.app").is_dir()
             && admin_a.sb.cca.join("kernels/cca-chromium/fingerprint_catalog.json").is_file(),

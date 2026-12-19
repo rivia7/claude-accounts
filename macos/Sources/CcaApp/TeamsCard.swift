@@ -78,6 +78,9 @@ private struct TeamBlock: View {
             GlassRow {
                 Text(nonEmpty(team.name) ?? String(team.id.prefix(8))).font(.body.weight(.medium)).textSelection(.enabled)
                 if team.isAdmin { Tag(text: team.isOwner ? "管理员" : "管理员（受托）") }
+                if let p = team.browserPlan, p.activated {
+                    PlanBadge(plan: p.label, tier: p.tier, about: Texts.browserPlanName(p.label))
+                }
                 Spacer(minLength: 8)
                 if team.isAdmin, team.state != .local {
                     RowAction(expanded ? "收起" : "设备和账号", systemImage: expanded ? "chevron.up" : "person.2.badge.gearshape") {
@@ -99,6 +102,13 @@ private struct TeamBlock: View {
                         Button("导出配置…") { model.exportTeamConfig(team) }
                         Button("导入配置…") { model.importTeamConfig(team) }
                         Button("在终端里修改配置…") { model.editTeamConfig(team) }
+                        Divider()
+                    }
+                    if !model.browserPlans.isEmpty, team.isAdmin || team.browserPlan != nil {
+                        if team.isAdmin, team.browserPlan?.live == true {
+                            Button("输入激活码，升级浏览器服务…") { model.activateTeam(team, code: true) }
+                        }
+                        Button("浏览器服务各档对照") { model.browserPlansShown = team.id }
                         Divider()
                     }
                     Button(team.isOwner ? "删除这个 Team…" : "退出这个 Team…", role: .destructive) { model.leaveTeam(team) }
@@ -124,6 +134,7 @@ private struct TeamBlock: View {
                 }
             }
             InfoRow(Text(Texts.teamSummary(team)), systemImage: "person.crop.circle") { EmptyView() }
+            TeamBrowserRow(team: team)
             if expanded { TeamAdminSection(team: team) }
         }
     }
@@ -142,6 +153,145 @@ private struct TeamBlock: View {
         case .pending, .local: return nil
         default: return .orange
         }
+    }
+}
+
+/// 一个 Team 的浏览器服务（`config.teams[].browser_plan`，PROTOCOL 4.14；哪一档在名字旁边的徽章上）：几个账号用独立浏览器、付费的什么时候到期。
+/// 管理员的展开是各个账号和给它们定的配置，没激活、到期了时是「激活…」「续上…」；成员的只说一声。「各档对照」从这一行弹出来（「更多」里点）
+private struct TeamBrowserRow: View {
+    @Environment(AppModel.self) private var model
+    let team: TeamEntry
+
+    var body: some View {
+        let plan = team.browserPlan
+        let open = model.teamBrowserOpen.contains(team.id)
+        if plan != nil || (team.isAdmin && !model.browserPlans.isEmpty) {
+            InfoRow(Text(Texts.teamBrowser(plan, now: Date().timeIntervalSince1970)), systemImage: "globe", tint: plan?.expired == true ? .orange : nil) {
+                if team.isAdmin {
+                    if plan?.live == true {
+                        RowAction(open ? "收起" : "账号和配置", systemImage: open ? "chevron.up" : "list.bullet.rectangle") { model.toggleTeamBrowser(team) }
+                            .help("哪些账号用独立浏览器、网站看到的是什么样的电脑")
+                    } else {
+                        RowAction(plan?.activated == true ? "续上…" : "激活…", systemImage: "key.horizontal") { model.activateTeam(team) }
+                            .disabled(model.flow != nil || model.teamBusy)
+                            .help("免费版用邮箱验证一下就行，也可以输入激活码")
+                    }
+                }
+            }
+            .popover(isPresented: Binding(get: { model.browserPlansShown == team.id },
+                                          set: { if !$0, model.browserPlansShown == team.id { model.browserPlansShown = nil } }), arrowEdge: .bottom) {
+                BrowserPlansTable(plans: model.browserPlans, current: plan?.activated == true ? plan?.plan : nil).padding(18)
+            }
+            if open, team.isAdmin, let plan, plan.live { TeamBrowserAccounts(team: team, plan: plan) }
+        }
+    }
+}
+
+/// 浏览器服务的各档对照：一档一列，现在的那一档标出来。数字都是 cca 给的（`config.browser_plans`）
+struct BrowserPlansTable: View {
+    let plans: [BrowserPlan]
+    /// 这个 Team 现在是哪一档；没激活是 nil
+    var current: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("浏览器服务").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+                GridRow {
+                    Text("")
+                    ForEach(plans) { p in
+                        HStack(spacing: 5) {
+                            TierMark(tier: p.tier, size: 11)
+                            Text(p.label).fontWeight(.semibold)
+                            if p.id == current { Text("现在").font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+                Divider()
+                row("独立浏览器") { "\($0.profiles) 个账号" }
+                row("设备") { "\($0.seats) 台" }
+                row("云端备份") { "每个账号 \($0.vaultVersions) 份" }
+                row("换一个账号") { $0.swapHours > 0 ? "等 \($0.swapHours) 小时" : "马上能换" }
+                row("怎么激活") { $0.paid ? "激活码" : "验证邮箱" }
+            }
+            .font(.callout)
+            .monospacedDigit()
+        }
+        .fixedSize()
+    }
+
+    private func row(_ name: String, _ value: @escaping (BrowserPlan) -> String) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(.secondary)
+            ForEach(plans) { Text(value($0)) }
+        }
+    }
+}
+
+/// 管理员展开的「浏览器服务」：用独立浏览器的账号一个一行（网站看到的是什么样的电脑、第几版），操作在每行的「更多」里；标题上是「启用账号」
+private struct TeamBrowserAccounts: View {
+    @Environment(AppModel.self) private var model
+    let team: TeamEntry
+    let plan: TeamBrowserPlan
+
+    var body: some View {
+        let on = model.teamBrowserAccounts(plan.browserProfiles), off = model.teamBrowserAccounts(plan.idleProfiles)
+        let busy = model.teamBusy || model.flow != nil
+        let now = Date().timeIntervalSince1970
+        // 免费版移出的名额要过几个小时才空出来：菜单里说清楚，也不给「换给」（当场换不了）
+        let wait = model.browserPlans.first { $0.id == plan.plan }?.swapHours ?? 0
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("用独立浏览器的账号").font(.headline)
+                Spacer(minLength: 8)
+                if !off.isEmpty {
+                    Menu {
+                        ForEach(off) { a in Button(Texts.teamAccountItem(a)) { model.setTeamBrowser(team, a, on: true) } }
+                    } label: {
+                        Label("启用账号", systemImage: "plus")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.glass)
+                    .fixedSize()
+                    .disabled(busy || !plan.hasRoom)
+                    .help(plan.hasRoom ? "给一个账号启用独立浏览器，占一个名额" : "名额满了（\(plan.usedProfiles)/\(plan.maxProfiles)）：先移出一个，或者升级")
+                }
+            }
+            if on.isEmpty {
+                InfoRow(Text("还没有账号启用"), systemImage: "globe") { EmptyView() }
+            }
+            ForEach(on) { a in
+                let c = plan.config(a)
+                InfoRow(Text(Texts.teamAccountItem(a)), systemImage: "laptopcomputer", value: {
+                    Text(Texts.teamBrowserConfig(c)).foregroundStyle(c == nil ? .secondary : .primary)
+                        .help(Texts.teamBrowserConfigBy(c, now: now) ?? "打开过这个账号的浏览器以后，cca 把它的配置定给 Team")
+                }) {
+                    Menu {
+                        Button("重新生成配置…") { model.newTeamBrowserConfig(team, a) }
+                        Button("用这台 Mac 现在的配置") { model.setTeamBrowserConfig(team, a) }
+                            .disabled(!model.hasBrowserConfig(a))
+                        Divider()
+                        if wait == 0, !off.isEmpty {
+                            Menu("把名额换给") {
+                                ForEach(off) { b in Button(Texts.teamAccountItem(b)) { model.swapTeamBrowser(team, from: a, to: b) } }
+                            }
+                        }
+                        Button(wait > 0 ? "移出（名额 \(wait) 小时后空出来）" : "移出") { model.setTeamBrowser(team, a, on: false) }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.glass)
+                    .disabled(busy)
+                    .help("换配置、移出")
+                    .accessibilityLabel("管理 \(a.email) 的独立浏览器")
+                }
+            }
+            Text("配置跟着 Team 同步：一个账号在每台 Mac 上都像同一台电脑。已经在用自己那一份的 Mac 不会悄悄换，在它的账号页里改。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 4)
     }
 }
 

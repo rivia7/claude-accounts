@@ -106,7 +106,7 @@ fn fetch_release_via_cu(_folder: &str) -> R<Option<ReleaseInfo>> {
         }));
     }
     if crate::cmd::team::commercial::active_kernel_service_team().is_none() {
-        return cu_error("blocked", "尚未在任何 Team 中激活浏览器服务：请先运行 cca team activate");
+        return cu_error("blocked", "还没有激活浏览器服务，下载不了：运行 cca browser setup，照着一步步做");
     }
     match fetch_latest_release() {
         Ok(rel) => Ok(Some(rel)),

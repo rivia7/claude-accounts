@@ -13,6 +13,7 @@ import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostTokens
+import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostRelay
@@ -20,6 +21,7 @@ import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionModel
+import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.KeyEncoder
 import com.cca.remote.kit.KeyMode
 import com.cca.remote.kit.NoteCard
@@ -607,6 +609,36 @@ internal fun browserChecks(macc: String) {
         row(full)?.browser == want && row(mapOf("keep" to 5L, "backups" to emptyList<Any?>()))?.browser == AccountBrowser() &&
             row(mapOf("id" to "9F2C41D07AB35E68"))?.browser?.id == null && row(null)?.browser == null && row(true)?.browser == null,
         "账号的 browser：编号对的才认（设备名清理过），备份的编号不是 cca 的样子、没有时间的不要，最新的在前；没有、不是对象的是 nil",
+    )
+    val cfg = mapOf(
+        "keep" to 5L, "backups" to emptyList<Any?>(), "need" to "slot", "hw" to " MacBook Air 13\" · Apple M3\u0007 ", "cfg" to "differs", "rev" to 2L,
+        "hwt" to "MacBook Pro 14\" · Apple M4 Pro", "own" to true,
+    )
+    check(
+        row(cfg)?.browser == AccountBrowser(
+            need = "slot", hardware = "MacBook Air 13\" · Apple M3", config = "differs", revision = 2, teamHardware = "MacBook Pro 14\" · Apple M4 Pro",
+            ownKept = true,
+        ) && row(mapOf("rev" to 0L, "own" to "yes", "need" to 3L, "hw" to ""))?.browser == AccountBrowser(),
+        "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样（清理过；样子不对的当没有）",
+    )
+}
+
+/** 账号的状态里 Team 的 plan（浏览器服务是哪一档；status.rs 的 team_of） */
+internal fun teamPlanChecks() {
+    fun team(p: Any?): HostTeam? {
+        val j = hashMapOf<String, Any?>("name" to "T", "role" to "member", "state" to "ok")
+        if (p != null) j["plan"] = p
+        return HostTeam.fromJson(j)
+    }
+    val p = team(
+        mapOf("id" to "max", "label" to " Max\u0007", "tier" to "advanced", "used" to 12L, "max" to 200L, "exp" to 1825578000L, "expired" to true),
+    )?.plan
+    val free = team(mapOf("id" to "free", "used" to -1L))?.plan
+    check(
+        p == HostBrowserPlan("max", "Max", "advanced", 12L, 200L, 1825578000.0, true) && p.paid &&
+            free != null && free.label == "Free" && free.used == 0L && !free.paid &&
+            team(mapOf("label" to "Pro"))?.plan == null && team(null)?.plan == null && team("pro")?.plan == null,
+        "Team 的 plan（浏览器服务是哪一档）：没有名字的照编号写，数不能是负的；没有编号、不是对象的是 nil",
     )
 }
 

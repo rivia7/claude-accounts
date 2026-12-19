@@ -256,6 +256,29 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
     }
 }
 
+/// 把一档硬件写进指纹（管理员给账号换一个机型：config.rs 的 fresh）；种子、存储这些别的不动
+pub fn apply_tier(fp: &Dict, tier: &Dict) {
+    if let Some(id) = tier.str("id") {
+        fp.set("hardware_tier_id", &*id);
+    }
+    for k in ["chip", "webgl_vendor", "webgl_renderer", "webgpu_vendor", "webgpu_architecture"] {
+        if let Some(v) = tier.str(k).filter(|s| !s.trim().is_empty()) {
+            fp.set(k, &*v);
+        }
+    }
+    for k in ["hardware_concurrency", "screen_width", "screen_height", "menu_bar_height", "color_depth"] {
+        if let Some(n) = tier.get(k).and_then(|v| v.as_int()) {
+            fp.set(k, n);
+        }
+    }
+    if let Some(n) = tier.get("device_scale_factor").and_then(|v| v.as_num()) {
+        fp.set("device_scale_factor", n);
+    }
+    if let Some(n) = tier.get("device_memory").and_then(|v| v.as_int()) {
+        fp.set("device_memory", clamp_w3c_device_memory(n));
+    }
+}
+
 /// 校验导入或磁盘上已有的 `fingerprint` 字典：有效就保留（补齐缺省值），无效返回 None
 pub fn valid_fingerprint(d: &Dict) -> Option<Dict> {
     let seed = d.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0)?;

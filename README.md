@@ -8,7 +8,7 @@
 
 ## 它能做什么
 
-- **各自登录**：每个账号有自己的登录，互不影响。终端里的 Claude Code、Codex、Antigravity（`agy`），Claude、ChatGPT 的桌面 App 和 Antigravity App，还有网页版（每个账号一个专属的 Chrome 窗口）都支持。
+- **各自登录**：每个账号有自己的登录，互不影响。终端里的 Claude Code、Codex、Antigravity（`agy`），Claude、ChatGPT 的桌面 App 和 Antigravity App，还有网页版（每个账号一个专属的浏览器）都支持。
 - **各走各的出口**：每个账号固定从你指定的代理节点上网，出口 IP 不混用。在家走路由器，出门在外自动改走 cca 自带的代理。
 - **工作资料共用**：对话记录、记忆、设置、技能、插件、MCP，所有账号共用一份。聊到一半换个账号，接着聊。
 - **用量一眼看清**：每个账号 5 小时、本周的额度用了多少、什么时候重置。App 还会提醒你先用本周快重置、还剩不少的账号。
@@ -18,7 +18,7 @@
 ## 需要准备什么
 
 - 一台 Mac。图形界面（cca App）要 macOS 26 或更新；更老的 macOS 和 Linux 用命令行。
-- Google Chrome：登录和网页版都在它里面打开。
+- 浏览器不用先装：第一次登录或打开网页版时，cca 带你装好账号专属的 CCA-Chromium。Intel 芯片的 Mac 可以用 Google Chrome，那就要先装好它。
 - 给账号上网的出口，也就是网站看到的这个账号的 IP。cca 不提供代理，要你自己准备，下面任选一种（只用直连的第三方 API 账号的话可以不要）：
   - 家里或办公室有一台装了 **OpenClash** 或 **ShellCrash** 的路由器（常说的旁路由），开着 SSH。ShellCrash 要 1.9 或更新、用 Meta（mihomo）内核，路由器上还要装 ruby（`opkg install ruby ruby-yaml`，OpenClash 自带）；
   - 一条你自己的代理：`socks5://…`、`http://…`，或者 vmess、vless、ss、trojan、hysteria2、tuic 的分享链接；
@@ -71,7 +71,7 @@ bash /tmp/cca install --gui    # Linux 上不用 --gui
 
 3. **添加账号**：先选加哪种账号（Claude、ChatGPT 还是 Gemini；还没装它的命令也能先加，之后在账号页里装），再填登录邮箱，起个别名（可以不填），选一个出口节点。以后再加别的账号，点工具栏的「＋」。
 
-加好的账号还没登录：在总览点它的卡片进入账号页，点「登录…」。cca 会开一个终端窗口，并用这个账号专属的 Chrome 打开登录页（邮箱已经填好），照提示登录就行。登录以后，账号页里能看用量和网络出口，点「打开 Claude App」「网页版」「终端」就能用：
+加好的账号还没登录：在总览点它的卡片进入账号页，点「登录…」。cca 会开一个终端窗口，并用这个账号专属的浏览器打开登录页（邮箱已经填好；还没装浏览器时先带你装上），照提示登录就行。登录以后，账号页里能看用量和网络出口，点「打开 Claude App」「网页版」「终端」就能用：
 
 ![账号页：额度和常用按钮（演示数据）](docs/images/account.png)
 
@@ -125,7 +125,10 @@ aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 
 - **第三方 API 账号**：运行 `cca add api`，填接口地址（服务商文档里的 `ANTHROPIC_BASE_URL`）、API key 和模型（可以不填），再选直连还是走节点。key 存在 macOS 钥匙串里，换 key 用 `cca key 别名`。Codex 用 `cca codex add api`（服务要兼容 OpenAI 的 Responses 接口）。
 - **桌面 App 多开**：`cca app 工作` 用这个账号自己的资料和出口打开 Claude App，`cca codex app 工作` 打开 ChatGPT App，Gemini 账号的 `cca agy app 工作` 打开 Antigravity App（Google 的 agent 桌面版）。cca 还会在 `~/Applications` 里给每个账号放一个启动器（比如「Claude 工作」「Antigravity 工作」），从启动台、聚焦搜索里也能打开。你原来的 App 不受影响。Antigravity App 用的是 `cca agy login` 登录的那一份，别在 App 里再登录；App 里的代理要上网页时用 App 自带的浏览器，它另开的、没走这个账号出口的浏览器 cca 会关掉。Google 的 Gemini 桌面 App 还不能按账号打开（cca 还没办法让它每个账号用自己的登录和出口），可以用网页版（`cca agy web 工作`）。
-- **浏览器资料的备份和转移**（只在 Mac 上）：每个账号专属的 Chrome 一直用同一份资料（登录状态、书签、历史都在里面），改别名、换节点都不变。`cca browser backup 工作` 在这台 Mac 上备份一份（缓存不算，每个账号留最新的 5 份），`cca browser restore 工作` 换回最新的那一份（也可以写备份的编号，`cca browser 工作` 列出有哪几份；现在的先自动备份）；换一台 Mac 时，`cca browser export 工作 文件` 把登录状态、Local Storage 和书签导出成一个用口令加密的文件，到那台 Mac 上运行 `cca browser import 文件` 导入（ChatGPT、Gemini 账号是 `cca codex browser …`、`cca agy browser …`）。都要先退出这个账号的 Chrome。App 账号页的「浏览器资料」一节都能做，允许远程管理的手机上能备份和恢复。Google 的登录绑着设备，导入以后 Gemini 这类可能要再登录一次。
+- **账号专属的浏览器**（只在 Mac 上）：网页版、登录都在每个账号自己的浏览器 CCA-Chromium 里打开，登录状态、书签、历史各是各的，网站看到的始终是同一台电脑。第一次用时 cca 会带你一步步装好：用邮箱验证开免费版（或者输激活码）、下载一次浏览器、给账号启用；也可以自己运行 `cca browser setup 工作`。
+  - **套餐**：各档功能一样，差在规模。Free 3 个账号、3 台设备，Pro 50 / 10，Max 200 / 30，Ultra 1000 / 100；云端给每个账号留的备份也一档比一档多。`cca team plans` 看对照，`cca team activate` 激活、升级，App 的「共享与同步」里 Team 名字旁边写着是哪一档。
+  - **几台 Mac 用同一份配置**：Team 给每个账号定一份浏览器配置（是什么样的电脑），加密发到拿到这个账号的每台 Mac，第一次打开就用它。已经在用自己那一份的不会悄悄换掉：App 账号页会写着和 Team 的不一样，点一下再换，以后能换回来（`cca browser config 工作` 看，`cca browser config team 工作` 换）。
+  - **备份和转移**：`cca browser backup 工作` 在这台 Mac 上备份一份（缓存不算，每个账号留最新的 5 份），`cca browser restore 工作` 换回最新的那一份（也可以写备份的编号，`cca browser 工作` 列出有哪几份；现在的先自动备份）；换一台 Mac 时，`cca browser export 工作 文件` 把登录状态、Local Storage 和书签导出成一个用口令加密的文件，到那台 Mac 上运行 `cca browser import 文件` 导入（ChatGPT、Gemini 账号是 `cca codex browser …`、`cca agy browser …`）。都要先退出这个账号的浏览器。App 账号页「浏览器」一节的「更多」里都能做，允许远程管理的手机上能备份、恢复、换配置。Google 的登录绑着设备，导入以后 Gemini 这类可能要再登录一次。
 - **出门在外**：连不上路由器时，cca 自动改走自带的代理（mihomo 内核），每个账号照样走自己的节点，不改系统代理和 DNS。可以出门前先运行 `cca local setup` 配好，第一次在外面启动时 cca 也会问。在家里打开的 Claude Code、网页版和 App 走的是路由器，出门后要关掉，用 cca 重新打开。
 - **用自己的代理**：买了静态 IP 这类代理，运行 `cca node use 工作` 粘贴链接，这个账号就改走它（Team 固定了节点的账号除外）。用着路由器的话，要重启一次 OpenClash / ShellCrash 才用得上（约 20 秒），cca 会先问你。
 - **代理中转**：账号的节点从这里直接连不上时（比如只让固定地区连的落地节点），可以先连到一个「中转」、经它再连过去，网站看到的出口还是账号自己的节点。有哪些中转、哪些节点要经中转由 Team 的管理员定（`cca team relay 名字 add 节点`，走 Cloudflare 的节点加 `--cf`），每台设备自己选用哪个：Team 的一个节点；走 Cloudflare 的节点，还可以连优选 IP（`cca relay speedtest` 测出离这里快的几个 Cloudflare 地址，也能用 `cca relay ip` 自己填）；或者网络直连（现在的网络本来就连得到这些节点，比如开着别的 VPN）。`cca relay` 看用的是哪个，`cca relay use 节点` 换（`direct` 是直连），`cca relay test` 测延迟。加入了几个 Team、它们都要同一个节点经中转连时，一个节点只能经一个 Team 的中转：cca 会先问优先用哪个 Team 的，以后用 `cca relay prefer` 换。路由器和自带的代理各选各的；换中转不断开会话，路由器上改优选 IP、换优先用哪个 Team 的要重启一次 OpenClash / ShellCrash（cca 会先问你）。App 的「节点分流」页上也能换中转、选优先用哪个 Team 的、测速、测延迟，允许远程管理的电脑在 iPhone、Android 的「共享与同步」页上也能。要 Meta（mihomo）内核。
@@ -171,7 +174,7 @@ Team 是一组设备加一份配置：用哪些账号、每个账号走哪个节
 - **自动更新**：cca 每天在后台检查一次，下次启动时换上新版本，App 也跟着更新。`cca update` 马上更新，`cca update --rollback` 退回上一版，`cca update off` 关掉自动更新。
 - **测试版**：在 [Releases](https://github.com/rivia7/claude-accounts/releases) 里标为 Pre-release，不会自动装；想试的话运行 `cca update X.Y.Z-beta.N`。
 - **私有版**：维护者的私有仓库发布的版本（版本号多一段编号，像 3.8.13.1）。有能读它的 GitHub 令牌时运行 `cca update private`（或者在 App 的设置里「cca 版本」一节）换过去，以后从私有仓库自动更新；`cca update public` 换回公开版。令牌存在钥匙串里（Linux 上是只有自己能读的文件），只发给 GitHub。
-- **卸载**：先退出各账号的桌面 App 和专属的 Chrome 窗口、退出 cca App、结束远程会话（不然它会停下、什么都不动），再运行 `cca uninstall`。它先列出要做的事，你确认以后：各账号退出登录、清掉路由器上的配置、删掉 cca 和 `~/.cca`；删之前把配置备份到 `~/cca-backup-日期.tar.gz`（不含登录凭证和浏览器资料：要留着浏览器的登录状态，先用 `cca browser export` 导出）。你原来的 `~/.claude`、`~/.codex`、`~/.gemini` 和 `claude`、`codex`、`agy` 命令都不动。
+- **卸载**：先退出各账号的桌面 App 和专属的浏览器、退出 cca App、结束远程会话（不然它会停下、什么都不动），再运行 `cca uninstall`。它先列出要做的事，你确认以后：各账号退出登录、清掉路由器上的配置、删掉 cca 和 `~/.cca`；删之前把配置备份到 `~/cca-backup-日期.tar.gz`（不含登录凭证和浏览器资料：要留着浏览器的登录状态，先用 `cca browser export` 导出）。你原来的 `~/.claude`、`~/.codex`、`~/.gemini` 和 `claude`、`codex`、`agy` 命令都不动。
 
 ## 常见问题
 

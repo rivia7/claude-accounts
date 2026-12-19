@@ -101,7 +101,7 @@ final class DemoBackend: Backend {
     }
 
     /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
-    /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值、代理中转照着改；重置额度、一起恢复默认别名、恢复浏览器资料先问一句
+    /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值、代理中转照着改；重置额度、一起恢复默认别名、恢复浏览器资料、换浏览器的配置先问一句
     /// （和真的 cca 问的一样），同意了才做；备份浏览器资料照做（新的一份排在最前）；检测模型先回「开始做了」，排一会儿队（前面有在检测的话）、
     /// 过一会儿换上新的结论
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
@@ -227,6 +227,20 @@ final class DemoBackend: Backend {
             }
             tweaks.browserBackups[a, default: []].append(DemoBrowserBackup(at: now, size: b.backups.first?.size ?? one.size, auto: "restore"))
             return .done(text: "\(x.name) 的浏览器资料换成了 \(at) 的备份")
+        case .browserConfig(let a, let team, let granted):
+            // 和真的 cca 一样：先问（从什么样的电脑换成什么样的），同意了才换；Team 没定过、没留着自己原来的回 browser_config_none
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
+            guard let b = x.browser else { return .refused(code: "unsupported", text: "") }
+            guard team ? b.config == "differs" : b.ownKept, let now = b.hardware else { return .refused(code: "browser_config_none", text: "") }
+            let dst = team ? b.teamHardware ?? "" : DemoAccounts.ownHardware
+            let what = team ? "「\(x.team ?? "示例 Team")」定的配置" : "这台 Mac 自己原来的配置"
+            guard granted else {
+                return .consent(item: "browser_config", title: "更换 \(x.name) 的浏览器配置", question: "让 \(x.name) 的浏览器\(team ? "改用" : "换回")\(what)吗？",
+                                detail: "从 \(now) 换成 \(dst)。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动，以后能换回来", scope: "")
+            }
+            tweaks.browserConfigs[a] = team
+            return .done(text: "\(x.name) 的浏览器换成了\(what)，下次打开时生效")
         }
         return .done(text: "")
     }
@@ -523,7 +537,7 @@ enum DemoAccounts {
                            "me": studio, "orphan": o, "removed": removed(now), "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
-                           "joined": (now - 40 * 86400).rounded()]
+                           "joined": (now - 40 * 86400).rounded(), "plan": plan(now)]
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
             doc["cca"] = "3.8.1"
             doc["remote"] = tweaks.remote[pid] ?? true
@@ -542,7 +556,7 @@ enum DemoAccounts {
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
-                           "host": host, "joined": (now - 9 * 86400).rounded()]
+                           "host": host, "joined": (now - 9 * 86400).rounded(), "plan": plan(now)]
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
             // 接口、后台刷新 ChatGPT 的用量失败了（各在那个工具的总览上一条提示）
             doc["cca"] = "3.8.0"
@@ -605,11 +619,36 @@ enum DemoAccounts {
         return f.string(from: Date(timeIntervalSince1970: epoch))
     }
 
+    /// 演示的 Team 的浏览器服务是哪一档（status.rs 的 team_of 的 plan）：Pro，2/50 个账号，明年到期
+    private static func plan(_ now: Double) -> [String: Any] {
+        ["id": "pro", "label": "Pro", "tier": "standard", "used": 2, "max": 50, "exp": (now + 323 * 86400).rounded()]
+    }
+
+    /// 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）
+    static let ownHardware = "MacBook Pro 14\" · Apple M4 Pro"
+
+    /// 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样
+    static func switched(_ b: [String: Any], team: Bool) -> [String: Any] {
+        var b = b
+        if team, b["cfg"] as? String == "differs", let theirs = b.removeValue(forKey: "hwt") {
+            b["hw"] = theirs
+            b["cfg"] = "synced"
+            b["own"] = true
+        } else if !team, b["cfg"] as? String == "synced" {
+            b["hwt"] = b["hw"]
+            b["hw"] = ownHardware
+            b["cfg"] = "differs"
+            b["own"] = nil
+        }
+        return b
+    }
+
     /// 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
-    /// （导出它的设备、导出的时候、导入的时候），几份备份（时间、大小、为什么备份的：nil 是手动的）
+    /// （导出它的设备、导出的时候、导入的时候），几份备份（时间、大小、为什么备份的：nil 是手动的）；extra：还差哪一步（need）、网站看到的是什么样的
+    /// 电脑和 Team 定的对得怎样（hw、cfg、rev、hwt、own）
     static func browser(id: String?, made: Double?, dev: String?, from: (dev: String, made: Double, at: Double)? = nil,
-                        backups: [(at: Double, size: Int, auto: String?)]) -> [String: Any] {
-        var b: [String: Any] = ["keep": 5, "backups": backups.map { browserBackup(at: $0.at, size: $0.size, auto: $0.auto) }]
+                        backups: [(at: Double, size: Int, auto: String?)], extra: [String: Any] = [:]) -> [String: Any] {
+        var b: [String: Any] = ["keep": 5, "backups": backups.map { browserBackup(at: $0.at, size: $0.size, auto: $0.auto) }].merging(extra) { $1 }
         if let id {
             b["id"] = id
             b["used"] = true
@@ -660,9 +699,10 @@ enum DemoAccounts {
                 "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"], ["id": team(2), "name": "书房组", "alias": "书房-1"]],
                 // 时区跟出口开着（能远程管理的电脑上的官方账号才有）
                 "tz": true,
-                // 浏览器资料：41 天前在这台电脑上建的，两份备份（昨天手动备份的、9 天前恢复以前自动备份的）
+                // 浏览器：41 天前在这台电脑上建的，用的是 Team 定的配置（自己原来的还留着），两份备份（昨天手动备份的、9 天前恢复以前自动备份的）
                 "browser": browser(id: "9f2c41d07ab35e68", made: browserSince - 41 * 86400, dev: "studio-mac",
-                                   backups: [(browserSince - 26 * 3600, 1_014_784, nil), (browserSince - 9 * 86400 - 5400, 986_112, "restore")]),
+                                   backups: [(browserSince - 26 * 3600, 1_014_784, nil), (browserSince - 9 * 86400 - 5400, 986_112, "restore")],
+                                   extra: ["hw": "MacBook Air 13\" · Apple M3", "cfg": "synced", "rev": 2, "own": true]),
                 // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
                 "fp_can": true,
                 "fp": fp([("fable", "Fable", "ok", "Fable", 0.98, "Claude Fable 5.2"), ("opus", "Opus", "downgraded", "Sonnet", 0.86, "Claude Sonnet 5.5")],
@@ -684,10 +724,12 @@ enum DemoAccounts {
         return ["id": id(2), "aid": aid(2), "tool": "codex", "name": "个人", "kind": "oauth", "login": "logged_in", "plan": "Plus",
                 "tier": "standard", "busy": false, "color": "#30A46C", "badge": "个", "team": "示例 Team",
                 "tz": true,
-                // 浏览器资料：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份
+                // 浏览器：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份；Team 后来定了一份
+                // 别的配置，还用着自己的（能改用 Team 的）
                 "browser": browser(id: "3b7e90c2d14f6a85", made: browserSince - 30 * 86400, dev: "macbook-air",
                                    from: ("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
-                                   backups: [(browserSince - 2 * 86400, 1_286_144, nil), (browserSince - 5 * 86400 - 60, 402_653, "import")]),
+                                   backups: [(browserSince - 2 * 86400, 1_286_144, nil), (browserSince - 5 * 86400 - 60, 402_653, "import")],
+                                   extra: ["hw": ownHardware, "cfg": "differs", "rev": 1, "hwt": "MacBook Air 13\" · Apple M2"]),
                 // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
                 "fp_can": true,
                 "fp": fp([("astra", "Astra", "ok", "Astra", 0.95, "GPT-6.2 Astra"), ("sol", "Sol", "ok", "Sol", 0.91, "GPT-6.1 Sol")], at: now - 40 * 60,
@@ -713,7 +755,7 @@ enum DemoAccounts {
                 // 时区跟出口关着；还没检测过模型（能请电脑检测）
                 "tz": false,
                 // 浏览器还没打开过（没有资料、没有备份：「备份」灰着）
-                "browser": browser(id: nil, made: nil, dev: nil, backups: []),
+                "browser": browser(id: nil, made: nil, dev: nil, backups: [], extra: ["need": "slot"]),
                 "fp_can": true,
                 "cost": cost(7.5, weeks: 3, weekEnd: weekly, now: now, seed: 2.0, hit: [0.968, 0.9702],
                              models: [("claude-sonnet-5-5", 0.81, nil), ("claude-opus-5-5", 0.19, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)]),
@@ -999,7 +1041,7 @@ struct DemoBrowserBackup {
 
 /// 演示里远程管理改过的：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 → 编号的先后）、重置过额度的
 /// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、普通屏幕、局域网直连、状态栏里的本次金额的开关（电脑 → 开没开）、自动审查的等效模型（电脑 → 模型名）、
-/// 时区跟出口（账号的编号 → 开没开）、请电脑检测模型的时候、请电脑备份的浏览器资料
+/// 时区跟出口（账号的编号 → 开没开）、请电脑检测模型的时候、请电脑备份的浏览器资料、换过的浏览器配置
 struct DemoTweaks {
     var names: [String: String] = [:]
     var order: [String: [String]] = [:]
@@ -1023,6 +1065,8 @@ struct DemoTweaks {
     var route: [String: [String: [String]]] = [:]
     /// 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份
     var browserBackups: [String: [DemoBrowserBackup]] = [:]
+    /// 账号 → 浏览器改用 Team 定的配置了（true）、换回自己的了（false）
+    var browserConfigs: [String: Bool] = [:]
     /// 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、优先用示例 Team 的中转的（电脑|哪一边）、改过的优选 IP（电脑|哪一边|中转的代号 →
     /// 几个、什么时候、是不是测速挑的）、路由器上有没写进去的（电脑）
     var relayUse: [String: String] = [:]
@@ -1142,6 +1186,7 @@ struct DemoTweaks {
             if let n = names[id] { a["name"] = n }
             if a["tz"] != nil, let on = exitTz[id] { a["tz"] = on }
             if dropped[id] != nil { a["dropped"] = nil }
+            if let team = browserConfigs[id], let b = a["browser"] as? [String: Any] { a["browser"] = DemoAccounts.switched(b, team: team) }
             if let more = browserBackups[id], var b = a["browser"] as? [String: Any] {
                 // 新备份的几份和原来的合起来，最新的在前，留最新的 keep 份（和 cca 一样手动的、自动的一起算）
                 let all = more.map { DemoAccounts.browserBackup(at: $0.at, size: Int($0.size), auto: $0.auto) } + (b["backups"] as? [[String: Any]] ?? [])

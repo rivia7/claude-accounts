@@ -22,6 +22,7 @@ import Foundation
 /// | `relay use` / `prefer` / `speedtest` / `ip` | 直接成功（没有真的改） | — |
 /// | `mail trust-forwarder KEY`（提问会话） | flow_mail_trust-forwarder.flow | — |
 /// | `_onboard`（配置向导，提问会话） | flow__onboard.flow | — |
+/// | `browser setup KEY`（安装引导，提问会话）、`team activate …` | flow_browser_setup.flow（哪个账号、哪个 Team 都用它） | — |
 /// | `team devices <Team> --json` | team_devices.json | — |
 /// | `team invite …` | 演示用的邀请链接（运行时拼出来） | — |
 /// | `team sync` / `leave` / `revoke` / `grant` / `map` / `alias` / `forwarder` / `export` / `import` | 直接成功（没有真的改、没有写文件） | — |
@@ -197,6 +198,11 @@ struct FixtureTransport: Transport {
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("browser", "restore"):
             return await events(overrides["browser"] ?? "events_browser_restore.jsonl", grants: request.grants, onEvent: onEvent)
+        case ("browser", "push"), ("browser", "pull"), ("browser", "config"):
+            await pause(2)
+            let code: ResultCode = sub == "push" ? .browserPush : sub == "pull" ? .browserPull : .browserConfig
+            let e = CcaEvent.result(ResultEvent(code: code, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: tool, key: args.last))
+            return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("usage", _):
             await pause(3)
             let name = tool == .claude ? "usage_claude.json" : "usage_\(tool.rawValue).json"
@@ -263,9 +269,10 @@ struct FixtureTransport: Transport {
             // 演示用的假邀请：运行时拼出来（仓库里不放长得像真邀请的字符串）
             return CcaResponse(exitCode: 0, stdout: Data(("cca-team1.demo-" + String(repeating: "0", count: 24) + ".0000").utf8), stderr: Data(), events: [])
         case ("team", "sync"), ("team", "leave"), ("team", "revoke"), ("team", "grant"), ("team", "rename"), ("team", "map"), ("team", "alias"),
-             ("team", "forwarder"), ("team", "export"), ("team", "import"), ("team", "admin"):
+             ("team", "forwarder"), ("team", "export"), ("team", "import"), ("team", "admin"), ("team", "browser-profile"), ("team", "browser-config"):
             let code: ResultCode = sub == "leave" ? .teamLeft : sub == "revoke" ? .teamRevoked : sub == "export" ? .teamExported
-                : sub == "import" ? .teamImported : sub == "admin" ? (request.arguments.contains("add") ? .teamAdminAdded : .teamAdminRemoved) : .opened
+                : sub == "import" ? .teamImported : sub == "admin" ? (request.arguments.contains("add") ? .teamAdminAdded : .teamAdminRemoved)
+                : sub == "browser-profile" ? .teamBrowserProfile : sub == "browser-config" ? .teamBrowserConfig : .opened
             let e = CcaEvent.result(ResultEvent(code: code, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: nil, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         default:
@@ -294,6 +301,8 @@ struct FixtureTransport: Transport {
         if args.first == "mail", args.dropFirst().first == "trust-forwarder" { args = ["mail", "trust-forwarder"] }   // 不管哪个账号都用同一个演示流程
         if args.first == "team", args.dropFirst().first == "deploy" { args = ["team", "deploy"] }   // 哪个 Team 都用同一个演示流程
         if args.first == "team", args.dropFirst().first == "leave" { args = ["team", "leave"] }   // 删除 Team（管理员）：同上
+        if args.first == "browser", args.dropFirst().first == "setup" { args = ["browser", "setup"] }   // 哪个账号都用同一个演示流程
+        if args.first == "team", args.dropFirst().first == "activate" { args = ["browser", "setup"] }   // 激活浏览器服务：和安装引导的第一步一样
         let name = "flow_" + args.joined(separator: "_") + ".flow"
         guard let d = read(name) else { throw SessionUnsupported() }
         return DemoSession(data: d)

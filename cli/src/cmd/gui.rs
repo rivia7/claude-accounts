@@ -443,7 +443,10 @@ struct GuiEnv<'a> {
     /// 经各台服务器同步的账号数（config.hubs[] 的 accounts）
     counts: &'a mut Vec<HubKind>,
     cost: &'a mut CostView,
+    browser: &'a BrowserEnv,
 }
+
+type BrowserEnv = std::cell::LazyCell<super::browser::setup::Env>;
 
 /// _gui state 里的一个账号（当前工具是它的工具）；cli 是 cli_view 的结果
 /// 这个工具的账号的别名是哪些 Team 给的：别名被锁定了的（alias_locks，邮箱（小写）→ 锁定它的 Team 的名字）、各个 Team 给的（alias_candidates）
@@ -616,7 +619,7 @@ fn gui_account(
         // 账号的浏览器和桌面 App 用出口所在地的时区（3.9.3 起；默认 true）
         "exit_tz" => super::session::exit_tz_of(tool, c, k),
         // 账号浏览器的资料：记录和本机的备份（4.0.27 起，PROTOCOL 2.2；can.browser 为假时是 null）
-        "browser" => if with_browser { super::browser::state_view(tool, k) } else { V::None },
+        "browser" => if with_browser { super::browser::state_view(tool, k, env.browser) } else { V::None },
         "is_last" => tool.state(c, false).get("last").is_some_and(|l| l.as_str() == Some(k)),
         "api" => if api {
             let d = v.as_dict().expect("is_api 说它是字典");
@@ -784,6 +787,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             "private_token" => super::edition::token_view(),
             "policy" => &policy,
             "onboarded" => onboarded(&c),
+            // 浏览器服务有哪几档（team/plans.rs；cca team plans）：App 照它画对照表，不写死配额
+            "browser_plans" => super::team::plans::plans_doc(),
         },
         "routing" => dict! {
             "first_port" => FIRST_PORT, "pool_size" => pool_size(&c),
@@ -806,6 +811,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     let entries = out.list("tools").expect("刚建的");
     let mut enabled_ids: Vec<&'static str> = Vec::new();
     let mut counts: Vec<HubKind> = Vec::new();
+    // 账号浏览器的安装引导、Team 的配置几个账号共用的一份（用到才读：只有 macOS 上的官方账号有）
+    let browser: BrowserEnv = std::cell::LazyCell::new(super::browser::setup::Env::load);
     for tool in tools() {
         let name = tool.name.to_uppercase();
         let var = |suffix: &str| getenv(&format!("CCA_GUI_{name}_{suffix}")).filter(|s| !s.is_empty());
@@ -817,6 +824,7 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             key_errors: &key_errors,
             counts: &mut counts,
             cost: &mut cv,
+            browser: &browser,
         };
         let enabled = tool.kind == Kind::Claude || path::exists(&tool.table);
         let entry = dict! {

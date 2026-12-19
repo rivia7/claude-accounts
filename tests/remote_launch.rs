@@ -31,7 +31,7 @@ pub const MODULE: Module = Module {
         case!(an_agy_template_takes_the_line_as_an_option),
         case!(a_swarm_template_launches_a_lead),
         case!(a_machine_launches_a_session),
-        case!(a_phone_manages_the_host),
+        case!(a_phone_manages_the_host).timeout(420), // 六十来次请求，同一台手机两次之间要隔 3 秒（GAP）
         case!(session_limits_refuse_account_busy_and_rate),
     ],
 };
@@ -1063,6 +1063,20 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let got = ask(obj! { "v" => 1, "op" => "browser_restore", "a" => alice.as_str(), "b" => "20261201-000000" });
     assert_eq!(refused(&got).0, "browser_none", "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "browser_restore", "a" => alice.as_str(), "b" => "latest" })).0, "bad");
+    // 换浏览器的配置（cca browser config team|own）：先问，手机上同意了再来：范围是这个账号、换成哪一种；没有能换回去的照 cca 说的回（写错的：ops.rs 的单元测试）
+    let got = ask(obj! { "v" => 1, "op" => "browser_config", "a" => alice.as_str(), "b" => "team" });
+    assert_eq!(refused(&got).0, "consent", "{got}");
+    assert_eq!((got["item"].str(), got["title"].str()), ("browser_config", "更换 alice(alice) 的浏览器配置"));
+    assert!(got.get("s").is_none(), "范围不交给手机：{got}");
+    let got = ask(obj! { "v" => 1, "op" => "browser_config", "a" => alice.as_str(), "b" => "team", "g" => "browser_config" });
+    assert!(ok(&got) && got["text"].str() == "alice(alice) 的浏览器换成了「书房组」定的配置，下次打开时生效", "{got}");
+    let grant = format!(
+        "\nbrowser config team alice(alice@example.com) |grant=browser_config:{}:team |",
+        kit::sandbox::ident("alice@example.com")
+    );
+    assert!(said().contains(&grant), "{}", said());
+    let got = ask(obj! { "v" => 1, "op" => "browser_config", "a" => alice.as_str(), "b" => "own" });
+    assert_eq!(refused(&got), ("browser_config_none".to_string(), true), "{got}");
     // 不做的：Claude 账号重置不了；不是这几个账号（排序的不是现在看得到的那几个）；看不懂的；同一台手机太勤
     let before = said();
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => alice.as_str() })), ("unsupported".to_string(), true));

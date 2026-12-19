@@ -969,9 +969,19 @@ final class AppModel {
         launch(ref, kind: .app, command: .app(ref.tool, key: ref.key), title: "无法打开 \(appLabel(ref.tool))")
     }
 
+    /// 账号专属的浏览器还没准备好时（`browser.setup`，PROTOCOL 4.4b）在提问会话里打开：cca 先一步步弄好，接着就打开
     func openWeb(_ ref: AccountRef) {
+        if let a = account(ref), needsBrowserSetup(a) {
+            run(.webSetup(prefix: prefix(ref.tool), key: ref.key, name: a.displayName))
+            return
+        }
         launch(ref, kind: .web, command: .web(ref.tool, key: ref.key), title: "无法打开网页版")
     }
+
+    /// 「网页版」点得了：打得开，或者浏览器还没准备好、能在这台 Mac 上接着弄好
+    func webReachable(_ a: Account) -> Bool { a.can.web || needsBrowserSetup(a) }
+
+    private func needsBrowserSetup(_ a: Account) -> Bool { formsSupported && a.browser?.setup?.canContinue == true }
 
     /// 查看 API 额度：在账号自己的浏览器里打开控制台的账单页（Antigravity 是 Google Builders Hub 的福利页；网址是 cca 的事）。
     func openBilling(_ ref: AccountRef) {
@@ -1290,6 +1300,8 @@ final class AppModel {
         queuedSheet = nil
         if sheet != nil { hooks.showMainWindow() }
         if result?.code == .remotePaired { refreshRemote(manual: true) }   // 配好了：马上列出那台机器和它上面的会话
+        if result?.code == .teamActivated, let t = activatingTeam { teamBrowserOpen.insert(t) }   // 激活好了：接着给账号启用
+        activatingTeam = nil
         if result?.code == .teamMail || result?.code == .teamPassword {   // 给一个账号设好了收登录邮件的 Gmail、登录密码：展开着的 Team 再问一次（那一块照它列）
             for t in teams where t.isAdmin && teamExpanded.contains(t.id) { refreshTeamDevices(t, manual: true) }
         }
@@ -1314,9 +1326,10 @@ final class AppModel {
         sheet = nil
     }
 
-    /// cca 说这一步要用户来做（`terminal` 事件）：配置路由器、配置本机 Clash 能在 App 里问，别的交给终端。
+    /// cca 说这一步要用户来做（`terminal` 事件）：配置路由器、配置本机 Clash、准备账号专属的浏览器能在 App 里问，别的交给终端。
     private func presentHandoff(_ e: TerminalEvent) {
-        let form: Handoff? = e.code == .routerSetup ? .routerSetup : e.code == .localSetup ? .localSetup : nil
+        let form: Handoff? = e.code == .routerSetup ? .routerSetup : e.code == .localSetup ? .localSetup
+            : e.code == .browserSetup ? .browserSetup(event: e) : nil
         if let form, canAskInApp(form), flow == nil {
             run(form)
         } else {
@@ -1639,10 +1652,32 @@ final class AppModel {
         }
     }
 
-    // MARK: 浏览器资料（PROTOCOL 4.4b）
+    // MARK: 账号专属的浏览器（PROTOCOL 4.4b）
 
-    /// 正在备份、恢复浏览器资料的账号和那一句进度（「浏览器资料」一节照它写、灰掉按钮）
+    /// 正在备份、恢复、换配置的账号和那一句进度（「浏览器」一节照它写、灰掉按钮）
     private(set) var browserWorking: [AccountRef: String] = [:]
+
+    /// 「激活…」「安装」「启用」这些（照 `browser.setup.action`）：安装引导从差的那一步接着走，后面几步它自己接着做
+    /// （`cca [codex|agy] browser setup KEY` 的提问会话）
+    func browserSetup(_ a: Account) {
+        guard phase == .ready, a.browser?.setup?.canContinue == true, browserWorking[a.ref] == nil else { return }
+        run(.browserSetup(prefix: prefix(a.tool), key: a.key, name: a.displayName))
+    }
+
+    /// 改用 Team 给这个账号定的浏览器配置，或者换回这台 Mac 自己原来的（`cca [codex|agy] browser config team|own KEY`）：cca 先要同意
+    /// （`browser_config`，弹窗里的话都是 cca 给的），下次打开它的浏览器时生效
+    func browserConfig(_ ref: AccountRef, team: Bool) {
+        guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }
+        browserWorking[ref] = Texts.browserSwitching
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserConfig(ref.tool, key: ref.key, team: team), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "换浏览器的配置失败", success: nonEmpty(r.resultEvent?.message) ?? "换好了，下次打开时生效")
+            await self.loadState()
+            self.browserWorking[ref] = nil
+        }
+    }
 
     /// 备份账号浏览器的资料（`cca [codex|agy] browser backup KEY`）：不用同意；它的 Chrome 开着时 cca 说先退出（`browser_open`），App 照它的话提示
     func browserBackup(_ ref: AccountRef) {
@@ -1652,7 +1687,7 @@ final class AppModel {
         Task { [weak self] in
             let r = await client.execute(.browserBackup(ref.tool, key: ref.key), prompter: prompter)
             guard let self else { return }
-            self.finish(r, failureTitle: "备份浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已备份浏览器资料")
+            self.finish(r, failureTitle: "备份浏览器失败", success: nonEmpty(r.resultEvent?.message) ?? "已备份")
             await self.loadState()
             self.browserWorking[ref] = nil
         }
@@ -1668,7 +1703,7 @@ final class AppModel {
         Task { [weak self] in
             let r = await client.execute(.browserRestore(ref.tool, key: ref.key, backup: backup), prompter: prompter)
             guard let self else { return }
-            self.finish(r, failureTitle: "恢复浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已恢复浏览器资料")
+            self.finish(r, failureTitle: "恢复浏览器失败", success: nonEmpty(r.resultEvent?.message) ?? "已恢复")
             await self.loadState()
             self.browserWorking[ref] = nil
         }
@@ -1694,7 +1729,7 @@ final class AppModel {
         }
     }
 
-    /// 零知识加密上传浏览器资料到已激活的 Team 云端（`cca [codex|agy] browser push KEY`）
+    /// 「存到云端」：把浏览器的资料加密存到 Team 的云端（`cca [codex|agy] browser push KEY`）
     func browserPush(_ ref: AccountRef) {
         guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }
         browserWorking[ref] = Texts.browserPushing
@@ -1702,13 +1737,13 @@ final class AppModel {
         Task { [weak self] in
             let r = await client.execute(.browserPush(ref.tool, key: ref.key), prompter: prompter)
             guard let self else { return }
-            self.finish(r, failureTitle: "云端同步浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已加密同步到云端")
+            self.finish(r, failureTitle: "存到云端失败", success: nonEmpty(r.resultEvent?.message) ?? "已存到云端")
             await self.loadState()
             self.browserWorking[ref] = nil
         }
     }
 
-    /// 从已激活的 Team 云端拉取恢复浏览器资料（`cca [codex|agy] browser pull KEY`）
+    /// 「从云端恢复…」：换成 Team 云端最新的那一份（`cca [codex|agy] browser pull KEY`）：cca 先要同意（`browser_pull`），现在的先自动备份一份
     func browserPull(_ ref: AccountRef) {
         guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }
         browserWorking[ref] = Texts.browserPulling
@@ -1716,7 +1751,7 @@ final class AppModel {
         Task { [weak self] in
             let r = await client.execute(.browserPull(ref.tool, key: ref.key), prompter: prompter)
             guard let self else { return }
-            self.finish(r, failureTitle: "从云端恢复浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已从云端恢复浏览器资料")
+            self.finish(r, failureTitle: "从云端恢复失败", success: nonEmpty(r.resultEvent?.message) ?? "已从云端恢复")
             await self.loadState()
             self.browserWorking[ref] = nil
         }
@@ -2106,6 +2141,8 @@ final class AppModel {
         if teams.isEmpty, teamFilter != .all { teamFilter = .all }
         teamSnapshots = teamSnapshots.filter { ids.contains($0.key) }
         teamExpanded = teamExpanded.filter { ids.contains($0) }
+        teamBrowserOpen = teamBrowserOpen.filter { ids.contains($0) }
+        if let t = browserPlansShown, !ids.contains(t) { browserPlansShown = nil }
         if let t = teamInvite.team, !ids.contains(t) { teamInvite = TeamInviteDraft() }
         if let r = teamRename, !ids.contains(r.team) { teamRename = nil }
         if let r = teamAlias, !ids.contains(r.team) { teamAlias = nil }
@@ -2399,6 +2436,73 @@ final class AppModel {
         guard t.isAdmin else { return }
         runTeam(.teamPasswordOff(team: t.id, tool: a.tool, email: a.email), failureTitle: "修改 \(a.email) 的登录密码失败",
                 success: "已不再给 \(a.email) 设登录密码", refresh: t)
+    }
+
+    // MARK: Team 的浏览器服务（PROTOCOL 4.14）
+
+    /// 展开着「浏览器服务」的 Team（管理员的）：启用了独立浏览器的账号和给它们定的配置
+    var teamBrowserOpen: Set<String> = []
+    /// 开着「各档对照」的 Team
+    var browserPlansShown: String?
+    /// 正在激活哪个 Team（提问会话）：激活好了展开它的「浏览器服务」，接着给账号启用
+    @ObservationIgnored private var activatingTeam: String?
+
+    /// 浏览器服务有哪几档（`config.browser_plans`）；旧版 cca 没有：空的，不给「激活…」「各档对照」
+    var browserPlans: [BrowserPlan] { state?.config?.browserPlans ?? [] }
+
+    func toggleTeamBrowser(_ t: TeamEntry) {
+        if teamBrowserOpen.remove(t.id) == nil { teamBrowserOpen.insert(t.id) }
+    }
+
+    /// 浏览器服务里的账号（`browser_plan` 的 `browser_profiles`、`idle_profiles`）排好：工具、别名、邮箱；别名照这台 Mac 的账号表
+    func teamBrowserAccounts(_ list: [String: [String]]) -> [TeamAccount] {
+        let mine = state?.allAccounts.filter { !$0.isAPI } ?? []
+        return list.flatMap { tool, emails in
+            emails.map { e -> TeamAccount in
+                let a = mine.first { $0.tool.rawValue == tool && $0.email?.caseInsensitiveCompare(e) == .orderedSame }
+                return TeamAccount(tool: ToolID(rawValue: tool), email: e, node: "", alias: nonEmpty(a?.alias))
+            }
+        }
+        .sorted(by: TeamAccount.listOrder)
+    }
+
+    /// 这台 Mac 上这个账号的浏览器用过了（有一份配置可以定给 Team）
+    func hasBrowserConfig(_ a: TeamAccount) -> Bool {
+        state?.allAccounts.contains {
+            $0.tool == a.tool && $0.email?.caseInsensitiveCompare(a.email) == .orderedSame && $0.browser?.config?.now != nil
+        } ?? false
+    }
+
+    /// 「激活…」「续上…」，code 是「输入激活码升级…」：提问会话（`cca team activate <Team> [--code]`）
+    func activateTeam(_ t: TeamEntry, code: Bool = false) {
+        guard phase == .ready, teamAvailable, t.isAdmin, !teamBusy, flow == nil else { return }
+        run(.teamActivate(team: t.id, code: code))
+        if flow != nil { activatingTeam = t.id }
+    }
+
+    /// 给一个账号启用独立浏览器（占一个名额）、移出（`cca team browser-profile <Team> add|rm 工具:邮箱`）：和授权网关对一遍再发布
+    func setTeamBrowser(_ t: TeamEntry, _ a: TeamAccount, on: Bool) {
+        guard t.isAdmin else { return }
+        runTeam(.teamBrowserProfile(team: t.id, account: a.spec, on: on), failureTitle: on ? "给 \(a.email) 启用独立浏览器失败" : "移出 \(a.email) 失败",
+                success: on ? "已启用" : "已移出", refresh: nil)
+    }
+
+    /// 把 old 的名额换给 new（`cca team browser-profile <Team> swap 换下的 换上的`）
+    func swapTeamBrowser(_ t: TeamEntry, from old: TeamAccount, to new: TeamAccount) {
+        guard t.isAdmin else { return }
+        runTeam(.teamBrowserSwap(team: t.id, out: old.spec, new: new.spec), failureTitle: "换账号失败", success: "已换好", refresh: nil)
+    }
+
+    /// 给一个账号定浏览器的配置：用这台 Mac 现在的那一份（`cca team browser-config <Team> set 工具:邮箱`）
+    func setTeamBrowserConfig(_ t: TeamEntry, _ a: TeamAccount) {
+        guard t.isAdmin, hasBrowserConfig(a) else { return }
+        runTeam(.teamBrowserConfigSet(team: t.id, account: a.spec), failureTitle: "定 \(a.email) 的浏览器配置失败", success: "已定好", refresh: nil)
+    }
+
+    /// 重新生成一份（`… new 工具:邮箱`）：提问会话，cca 问要什么样的电脑
+    func newTeamBrowserConfig(_ t: TeamEntry, _ a: TeamAccount) {
+        guard phase == .ready, teamAvailable, t.isAdmin, !teamBusy else { return }
+        run(.teamBrowserConfigNew(team: t.id, account: a))
     }
 
     /// 定一个账号走哪个节点（各台设备下次同步配置时跟着换）

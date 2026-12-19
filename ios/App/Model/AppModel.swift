@@ -843,12 +843,16 @@ final class AppModel {
                     // 同意再请一次（启动器自己算这个账号和这一份备份的范围）
                     manageAsk = ManageAsk(peer: peer, op: .browserRestore(account: a, backup: bk, granted: true), title: title, question: question,
                                           detail: detail, confirm: "恢复", destructive: false)
+                } else if item == "browser_config", case .browserConfig(let a, let team, false) = op {
+                    // 浏览器改用 Team 定的配置、换回电脑自己原来的：网站会当成换了一台电脑，和电脑上的 cca 一样先问，同意了带着同意再请一次
+                    manageAsk = ManageAsk(peer: peer, op: .browserConfig(account: a, team: team, granted: true), title: title, question: question,
+                                          detail: detail, confirm: "更换", destructive: false)
                 } else {
                     showToast(Texts.manageFailure(op, code: "host_consent", text: ""), .warning)
                 }
             case .refused(let code, let text):
                 // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
-                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "relay_gone"].contains(code) { refresh() }
+                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "relay_gone"].contains(code) { refresh() }
                 showToast(Texts.manageFailure(op, code: code, text: text), .warning)
             case .failed(let f):
                 if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -893,7 +897,7 @@ final class AppModel {
         switch op {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
-             .browserRestore(let a, _, _): id = a
+             .browserRestore(let a, _, _), .browserConfig(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed,
              .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
         }

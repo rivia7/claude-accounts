@@ -250,6 +250,8 @@ struct TierMark: View {
 struct PlanBadge: View {
     let plan: String
     let tier: String
+    /// 读屏念什么（Team 的浏览器服务是哪一档）；没写的念「Max 套餐」
+    var about: String?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -262,7 +264,7 @@ struct PlanBadge: View {
         .frame(height: 18)
         .background(Capsule().fill(.quaternary.opacity(0.7)))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Texts.planName(plan))
+        .accessibilityLabel(about ?? Texts.planName(plan))
     }
 }
 

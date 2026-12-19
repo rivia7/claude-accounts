@@ -4,6 +4,7 @@ import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Peer
@@ -40,6 +41,7 @@ import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UploadedLine
 import com.cca.remote.ui.UsageStats
 import com.cca.remote.ui.accountsElsewhere
+import com.cca.remote.ui.browserPlanName
 import com.cca.remote.ui.canWhy
 import com.cca.remote.ui.costOrphanNote
 import com.cca.remote.ui.costRemovedNote
@@ -47,6 +49,7 @@ import com.cca.remote.ui.costUnattributedOld
 import com.cca.remote.ui.deskLabel
 import com.cca.remote.ui.fingerprintGlance
 import com.cca.remote.ui.launchCommand
+import com.cca.remote.ui.teamBrowser
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -533,6 +536,15 @@ class AccountPagesTest {
         assertEquals("示例 Team", found.teams[0].name)
         assertEquals(listOf("工作室的 Mac mini", "MacBook Air"), found.teams[0].machines.map { it.peer.name })
         assertTrue(found.others.isEmpty())
+        // 浏览器服务是哪一档：照管理员的那台的
+        val plan = found.teams[0].plan ?: throw AssertionError("没有档位")
+        assertEquals(listOf("Pro", "standard"), listOf(plan.label, plan.tier))
+        val line = Texts.teamBrowser(plan, now)
+        assertTrue(line, line.startsWith("浏览器服务：2/50 个账号用独立浏览器，") && line.endsWith("到期"))
+        assertEquals("浏览器服务：Pro 套餐", Texts.browserPlanName(plan.label))
+        assertEquals("浏览器服务：1/3 个账号用独立浏览器", Texts.teamBrowser(HostBrowserPlan("free", "Free", "entry", 1, 3, 1825578000.0, false), now))
+        val over = Texts.teamBrowser(plan.copy(label = "Max", expired = true), now)
+        assertTrue(over, over.startsWith("浏览器服务的 Max 套餐 ") && over.endsWith("到期了：装好的照常能用，续上才能更新、存到云端"))
         // 还没查到的电脑另列
         val asking = SharingGroups.of(state.peers) { null }
         assertTrue(asking.teams.isEmpty())

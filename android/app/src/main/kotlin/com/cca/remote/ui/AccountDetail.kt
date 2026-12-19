@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -142,7 +144,7 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
             if (fpShows) pageItem("fingerprint", top = 26.dp) { FingerprintSection(model, state, peer, a, now) }
             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
             if (state.manageable(peer) && a.exitTz != null) pageItem("tz", top = 26.dp) { ExitTzSection(model, state, peer, a) }
-            // 浏览器资料（Mac App 账号页的「浏览器资料」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
+            // 浏览器（Mac App 账号页的「浏览器」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
             a.browser?.takeIf { state.manageable(peer) }?.let { b -> pageItem("browser", top = 26.dp) { BrowserSection(model, state, peer, a, b, now) } }
             pageItem("sessions", top = 26.dp) { AccountSessions(model, state, peer, a, now) }
         }
@@ -150,6 +152,15 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
 }
 
 object AccountDetail {
+    /** 电脑正在给这个账号的浏览器做的那一样怎么写（「更多」那里转圈）；没在做、做的是别的是 null */
+    fun browserWorking(op: ManageOp?, id: String): String? =
+        when {
+            op is ManageOp.BrowserBackup && op.account == id -> Texts.browserBackingUp
+            op is ManageOp.BrowserRestore && op.account == id -> Texts.browserRestoring
+            op is ManageOp.BrowserConfig && op.account == id -> Texts.browserSwitching
+            else -> null
+        }
+
     /**
      * 「折合金额」那一节是这一页的第几项（iPhone 照它的 id 滚，这边照第几项）：最前面是提示卡片那一项（关掉了也在、是空的），然后是头、
      * Team 不再分配这个账号的那一块（dropped：那台电脑让这台手机远程管理、还没定时才有）、用量、每周用量的一节或几组，再是它
@@ -423,53 +434,97 @@ private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: 
 }
 
 /**
- * 浏览器资料（Mac App 账号页的「浏览器资料」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）：这个账号
- * 专属的 Chrome 一直用的那一份资料（编号、在哪台设备上建的、从哪台 Mac 导入的）、那台电脑上的几份备份（最新的在前，每份右边「恢复…」：
- * 电脑上的 cca 先问，这里照它问的那几句问，同意了才换），标题右边「备份」。换一台 Mac 的导出、导入要在电脑上选文件、输口令：手机上没有
+ * 浏览器（Mac App 账号页的「浏览器」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）。平时只有一两行：网站看到的是
+ * 什么样的电脑、上次备份的时间；备份、恢复、换回电脑自己原来的配置收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team
+ * 给这个账号定的配置不一样时多一个「改用 Team 的…」；还没准备好的（差激活、安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
  */
 @Composable
 private fun BrowserSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, b: AccountBrowser, now: Double) {
     val p = palette
     val blocked = state.manageBlocked(peer)
-    val running = state.managingOp(peer)
-    val backingUp = (running as? ManageOp.BrowserBackup)?.account == a.id
-    val restoring = (running as? ManageOp.BrowserRestore)?.takeIf { it.account == a.id }?.backup
+    val working = AccountDetail.browserWorking(state.managingOp(peer), a.id)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(Texts.browserTitle, Modifier.weight(1f))
-            ManageAction(
-                "备份", "正在备份…", Glyph.Server,
-                busy = backingUp,
-                blocked = if (b.used) blocked else Texts.browserNotUsed,
-                hint = "请电脑把这个账号的浏览器资料（登录状态、Local Storage、书签、历史……，缓存不算）复制一份留在它那里；要先退出这个账号的 Chrome",
-            ) { model.manage(ManageOp.BrowserBackup(a.id), peer) }
+            BrowserMenu(model, peer, a, b, now, blocked, working)
         }
         Column(Modifier.fillMaxWidth().tile(p.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            InfoLabel(Texts.browserProfile(b, now), Glyph.Person, tint = if (b.id == null) p.secondary else p.primary, style = Type.callout)
-            b.from?.let { InfoLabel(Texts.browserOrigin(it, now), Glyph.Download, tint = p.primary, style = Type.callout) }
-            if (b.backups.isEmpty()) {
-                InfoLabel("还没有备份，每个账号最多留 " + b.keep + " 份", Glyph.Server, tint = p.secondary, style = Type.callout)
-            } else {
-                for (bk in b.backups) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // 一份备份读屏念成一句（什么时候、为什么备份的、多大），「恢复…」另外一项
-                        Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            GlyphIcon(if (bk.auto == null) Glyph.Server else Glyph.Clock, tint = p.primary, size = 14.dp, modifier = Modifier.padding(top = 2.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(Texts.pastTime(bk.atEpoch, now), style = Type.callout, color = p.primary)
-                                Text(Texts.browserBackupNote(bk), style = Type.caption, color = p.secondary)
-                            }
-                        }
+            b.need?.let { BrowserLine(Texts.browserNeed(it), Texts.browserNeedNote, if (it == "kernel") Glyph.Download else Glyph.Key) }
+            // 还没准备好、也没打开过的：不说网站看到的是什么样的电脑
+            if (b.need == null || b.id != null) {
+                BrowserLine(Texts.browserComputer(b), Texts.browserComputerNote(b, a.team), Glyph.Computer) {
+                    if (b.config == "differs") {
                         ManageAction(
-                            "恢复…", "正在恢复…", Glyph.Undo,
-                            busy = restoring == bk.id,
+                            "改用 Team 的…", Texts.browserSwitching, Glyph.Swap,
+                            busy = working == Texts.browserSwitching,
                             blocked = blocked,
-                            hint = "请电脑用这一份换掉现在的资料（现在的先自动备份一份）；要先退出这个账号的 Chrome",
-                        ) { model.manage(ManageOp.BrowserRestore(a.id, bk.id, false), peer) }
+                            hint = "电脑先问一遍，下次打开这个账号的浏览器时生效",
+                        ) { model.manage(ManageOp.BrowserConfig(a.id, team = true, granted = false), peer) }
                     }
                 }
             }
-            Text(Texts.browserNote, style = Type.caption, color = p.secondary)
+            Texts.browserBackedUp(b, now)?.let { InfoLabel(it, Glyph.Server, style = Type.callout) }
+        }
+    }
+}
+
+/** 一行：图标、主要的那句、下面一句灰的说明，再下面最多一个按钮（读屏把两句念成一句，按钮另外一项） */
+@Composable
+private fun BrowserLine(title: String, note: String, glyph: Glyph, action: @Composable () -> Unit = {}) {
+    val p = palette
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        GlyphIcon(glyph, tint = p.secondary, size = 14.dp, modifier = Modifier.padding(top = 2.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = Type.callout, color = p.primary)
+                Text(note, style = Type.caption, color = p.secondary)
+            }
+            action()
+        }
+    }
+}
+
+/**
+ * 「更多」：备份、恢复到哪一份（点了换成那几份的一层）、换回电脑自己原来的配置（Mac App 的 BrowserMenu；导出、导入和云端在电脑上做）。请不了时
+ * 各项灰着，最上面一行说为什么；电脑正在给这个账号的浏览器做一样时写「正在备份…」这些、转圈
+ */
+@Composable
+private fun BrowserMenu(model: AppModel, peer: Peer, a: AccountStatus, b: AccountBrowser, now: Double, blocked: String?, working: String?) {
+    var open by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    val ok = blocked == null
+    Box {
+        ManageAction("更多", working ?: "更多", Glyph.Ellipsis, busy = working != null, blocked = null, hint = "备份、恢复这个账号的浏览器") {
+            picking = false
+            open = true
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            fun act(op: ManageOp) {
+                open = false
+                model.manage(op, peer)
+            }
+            if (blocked != null) {
+                DropdownMenuItem(
+                    text = { Text(blocked, style = Type.footnote, color = palette.secondary) },
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier.widthIn(max = 280.dp),
+                )
+            }
+            if (picking) {
+                MenuRow("恢复到", Glyph.Back) { picking = false }
+                for (bk in b.backups) {
+                    MenuRow(Texts.browserBackupItem(bk, now) + "…", if (bk.auto == null) Glyph.Server else Glyph.Clock, enabled = ok) {
+                        act(ManageOp.BrowserRestore(a.id, bk.id, false))
+                    }
+                }
+            } else {
+                MenuRow("备份", Glyph.Server, enabled = ok && b.used) { act(ManageOp.BrowserBackup(a.id)) }
+                if (b.backups.isNotEmpty()) MenuRow("恢复到", Glyph.Clock, more = true, enabled = ok) { picking = true }
+                if (b.ownKept) {
+                    MenuRow("换回电脑自己原来的配置…", Glyph.Undo, enabled = ok) { act(ManageOp.BrowserConfig(a.id, team = false, granted = false)) }
+                }
+            }
         }
     }
 }

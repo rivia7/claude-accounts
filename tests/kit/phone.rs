@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 547;
+pub const KIT_CHECKS: u32 = 550;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -1480,6 +1480,31 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     );
     assert!(said().contains(&grant), "{}", said());
     gap();
+    // 浏览器改用 Team 定的配置：先问（从什么样的电脑换成什么样的），手机上同意了再来：启动器自己带上这个账号、换成哪一种的同意；没有能换回去的照 cca 说的回
+    let r = g.run(&["manage", &pid, "browser_config", &alice, "team"]);
+    assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+    assert_eq!(
+        r.out.trim(),
+        "consent browser_config\t更换 alice(alice) 的浏览器配置\t让 alice(alice) 的浏览器改用「书房组」定的配置吗？\t\
+         从 MacBook Pro 14\" · Apple M4 Pro 换成 MacBook Air 13\" · Apple M3。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动，以后能换回来"
+    );
+    gap();
+    let r = g.run(&["manage", &pid, "browser_config", &alice, "team", "--granted"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done alice(alice) 的浏览器换成了「书房组」定的配置，下次打开时生效"), "{}", r.err);
+    let grant = format!(
+        "browser config team alice(alice@example.com) |grant=browser_config:{}:team |",
+        crate::sandbox::ident("alice@example.com")
+    );
+    assert!(said().contains(&grant), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "browser_config", &alice, "own"]);
+    assert!(
+        r.code == 1 && r.out.starts_with("refused browser_config_none 这台 Mac 没有 alice(alice) 自己原来的配置"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+    gap();
     let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
     gap();
@@ -1562,9 +1587,14 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
             b["id"].is_null() && b["used"].as_bool() == Some(false) && b["keep"].i64() == 5 && b["backups"].list().is_empty(),
             "{acct}"
         );
+        // 还差哪一步（这里没激活过浏览器服务）；还没打开过、Team 也没定过配置：没有网站看到的是什么样的电脑
+        assert_eq!(b["need"].str(), "service", "{acct}");
+        assert!(b["hw"].is_null() && b["cfg"].is_null() && b["rev"].is_null() && b["own"].as_bool() == Some(false), "{acct}");
     } else {
         assert!(b.is_null(), "{acct}");
     }
+    // 这个 Team 没激活过浏览器服务：没有档位
+    assert!(st["team"].as_obj().is_some() && st["team"]["plan"].is_null(), "{st}");
     // 这台电脑上的 cca 能开多账号协作（swarm：手机的「⋯」里放「判别器…」）
     assert_eq!(st["swarm"].f64(), 1.0, "{st}");
     let tas = acct["team_aliases"].list();

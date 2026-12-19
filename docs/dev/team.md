@@ -180,6 +180,7 @@
  "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
  "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起：这台设备拿到的哪几个 ChatGPT、Gemini 账号的登录密码，登录时在账号专属的 Chrome 里自动填；只带这台设备拿到了、又设了的账号）,
  "relay": {"nodes": [{"name": 节点, "kind": "proxy" | "cf"}…], "via": [节点…]}（新加的：代理中转，relay.md；这台设备的账号用着要经中转的节点时才有）,
+ "browser_service": {…}, "browser_profiles": {工具: [邮箱…]}, "browser_keys": {…}, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起：激活过浏览器服务才有，下面「浏览器服务」；后两样只带这台设备拿到的账号的）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
 ```
 
@@ -1366,7 +1367,10 @@ ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟�
   说照哪把私钥登录，查登录、部署的 ssh 都带着它，终端里写了记下的那台、没写 `-p`、`-i` 照记下的端口、私钥，部署记录里接着记着，
   `--keep-server` 不碰服务器。假 ssh 碰到 127.0.0.1、localhost 一律连不上（不让猜的目标落到路由器的假命令上）。
 
-## 浏览器服务配额与零知识云备份（`cca team activate`、`cca team browser-profile`）
+## 浏览器服务：套餐、名额、各账号的配置和云备份（`cca team activate`、`browser-profile`、`browser-config`、`plans`）
 
-- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` Cloudflare R2 预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、每设备 `seat`）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
-- 配额与授权规则：免费版全功能开放，由商业网关（`cca-core commercial-server`，内核与 Vault 统一落 Cloudflare R2）按邮箱摘要 `owner_id` 限签至多 2 个免费 Team（成员加入他人已付费的商业 Team 不占用、不受限），每个免费 Team 至多启用 3 个独立 `(tool, email)` 浏览器 Profile（72h 换槽冷却）；`--code` 兑换商业订阅，维护者本机可用 `--owner [--owner-key ~/.ssh/cca_release_ed25519]` 经 60 秒一次性挑战应答防破解直签 `Pro`。细则与 C++ 离线验签契约见 `docs/dev/browser.md`。
+- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` Cloudflare R2 预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、每设备 `seat`）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）、`browser_configs`（给这些账号定的 CCA-Chromium 配置，`{工具: {邮箱: {rev, at, by, fp}}}`，只发给拿到这个账号的设备：browser.md「配置的同步」）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
+- 配额与授权规则：免费版全功能开放，由商业网关（`cca-core commercial-server`，内核与 Vault 统一落 Cloudflare R2）按邮箱摘要 `owner_id` 限签至多 2 个免费 Team（成员加入他人已付费的商业 Team 不占用、不受限），每个免费 Team 至多启用 3 个独立 `(tool, email)` 浏览器 Profile（72h 换槽冷却）；`--code` 兑换激活码（Pro、Max、Ultra），维护者本机可用 `--owner [--plan 档位] [--owner-key ~/.ssh/cca_release_ed25519]` 经 60 秒一次性挑战应答防破解直签。各档给多少、徽标怎么画、安装引导、配置怎么同步和 C++ 离线验签契约见 `docs/dev/browser.md`。
+- 命令：`cca team activate [Team]`（没激活、到期了的问免费版还是有激活码，激活过的说是哪一档）、`cca team plans [--json]`（各档对照）、`cca team browser-profile Team [list | add | rm | swap | sync | rotate-key]`（名额给哪些账号；`swap` 一次换，要么都成要么都不动）、
+  `cca team browser-config Team [list | set | new]`（给账号定的是什么样的电脑）。改名额、改配置都要管理员的设备，改完发布。
+- 给 App 的：`config.teams[].browser_plan`（PROTOCOL 4.14：档位、名额、到期、给哪些账号启用了、它们的配置、还能启用哪几个 `idle_profiles`：只给管理员）和 `config.browser_plans`（各档对照）；手机账号的状态里 `team.plan`（remote.md）。

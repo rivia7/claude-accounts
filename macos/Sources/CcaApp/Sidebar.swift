@@ -172,7 +172,7 @@ struct AccountMenu: View {
                     .disabled(!a.can.app || busy)
             }
             Button("打开网页版") { model.openWeb(a.ref) }
-                .disabled(!a.can.web || busy)
+                .disabled(!model.webReachable(a) || busy)
             if a.can.limitResets {
                 Button("在 claude.ai 查看重置次数") { model.openLimitResets(a.ref) }
                     .disabled(busy)

@@ -566,6 +566,7 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     }
     let granted_accts = doc.dict("accounts").unwrap_or_default();
     super::commercial::inject_device_browser_fields(t, a, dev, &granted_accts, &doc);
+    super::browserconf::fit(&doc); // 账号太多、一份装不下时少带几份浏览器配置：别的照样发得出去
     doc
 }
 
@@ -647,6 +648,7 @@ fn publish(t: &Team, a: &Dict, only: Option<&str>) -> R<Result<Published, String
     default_aliases(a, &t.name); // 以前加进来、还没有别名的账号（3.5.3-beta.5 以前的 Team）也编上，以前默认的 team-N 换成「Team 的名字-N」
     let (master, sign) = (a.at("master").py_str(), signer(t)?);
     super::commercial::ensure_device_seats(t, a, &sign)?;
+    super::browserconf::ensure(t, a);
     let devs = a.dict("devices").unwrap_or_default();
     let seq_of = |d: &Dict| d.get("seq").and_then(|s| s.as_int()).filter(|s| *s >= 0).unwrap_or(0);
     let mut out = Published::default();
@@ -758,6 +760,7 @@ fn forward(old: &Team, t: &Team, a: &Dict, pending: &List) -> R<String> {
     }
     let (master, sign) = (a.at("master").py_str(), signer(t)?);
     super::commercial::ensure_device_seats(t, a, &sign)?;
+    super::browserconf::ensure(t, a);
     let mut envs: Vec<(String, Dict)> = Vec::new();
     for (dev, d) in a.dict("devices").unwrap_or_default().items() {
         let Some(d) = d.as_dict().filter(|d| d.str("state").as_deref() == Some("joined")) else { continue };
@@ -1059,9 +1062,16 @@ fn admin_of(sel: &str) -> R<(Team, Dict, std::fs::File)> {
 /// 账号，它会不声不响地又信任那些中转、用回那个 Gmail、那个密码
 fn drop_stale(a: &Dict) {
     let stale = |c: &Dict| {
-        ["account_forwarders", "account_gmail", "login_passwords", "browser_profiles", "browser_key_epochs"]
-            .iter()
-            .any(|k| c.has(k))
+        [
+            "account_forwarders",
+            "account_gmail",
+            "login_passwords",
+            "browser_profiles",
+            "browser_key_epochs",
+            super::browserconf::KEY,
+        ]
+        .iter()
+        .any(|k| c.has(k))
     };
     let Some(config) = a.dict("config").filter(stale) else { return };
     put_forwarders(&config, &FwdSet::of(&config));
@@ -1078,6 +1088,7 @@ pub(crate) fn open_admin_for_team(sel: &str) -> R<(Team, Dict, std::fs::File)> {
 pub(crate) fn save_and_publish_if_attached(t: &Team, a: &Dict) -> R<usize> {
     let sign = signer(t)?;
     super::commercial::ensure_device_seats(t, a, &sign)?;
+    super::browserconf::ensure(t, a);
     admin_save(&t.id, a)?;
     if !t.attached() {
         return Ok(0);
@@ -1759,11 +1770,14 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
         Ok(r) => r,
         Err(why) => return fail("server", &why),
     };
-    if a.dict("config").and_then(|c| c.dict("browser_service")).is_some()
-        && a.dict("devices").unwrap_or_default().items().into_iter().any(|(_, v)| {
-            v.as_dict()
-                .is_some_and(|d| d.str("state").as_deref() == Some("joined") && d.str("pub").is_some() && d.dict("seat").is_none())
-        })
+    // 浏览器服务：有的设备还没有席位、有的账号还没定浏览器配置（升级到这一版以后第一次打开）：补上、发一次
+    if a.dict("config").is_some_and(|c| c.dict("browser_service").is_some())
+        && (a.dict("config").is_some_and(|c| super::browserconf::missing(&c))
+            || a.dict("devices").unwrap_or_default().items().into_iter().any(|(_, v)| {
+                v.as_dict().is_some_and(|d| {
+                    d.str("state").as_deref() == Some("joined") && d.str("pub").is_some() && d.dict("seat").is_none()
+                })
+            }))
     {
         let _ = publish(&t, &a, None)?;
     }

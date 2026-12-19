@@ -60,7 +60,7 @@ object DemoAccounts {
             )
             doc["team"] = mapOf(
                 "name" to "示例 Team", "role" to "admin", "state" to "ok", "seq" to 12, "accounts" to 3, "device" to "studio-mac", "host" to host,
-                "joined" to roundAway(now - 40 * 86400),
+                "joined" to roundAway(now - 40 * 86400), "plan" to plan(now),
             )
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
             doc["cca"] = "3.8.1"
@@ -83,7 +83,7 @@ object DemoAccounts {
             )
             doc["team"] = mapOf(
                 "name" to "示例 Team", "role" to "member", "state" to "pending", "seq" to 11, "accounts" to 3, "device" to "macbook-air",
-                "host" to host, "joined" to roundAway(now - 9 * 86400),
+                "host" to host, "joined" to roundAway(now - 9 * 86400), "plan" to plan(now),
             )
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
             // 接口、后台刷新 ChatGPT 的用量失败了（各在那个工具的总览上一条提示）
@@ -167,12 +167,40 @@ object DemoAccounts {
     private fun local(epoch: Double, pattern: String): String =
         DateTimeFormatter.ofPattern(pattern, Locale.ROOT).format(Instant.ofEpochMilli((epoch * 1000).toLong()).atZone(ZoneId.systemDefault()))
 
+    /** 演示的 Team 的浏览器服务是哪一档（status.rs 的 team_of 的 plan）：Pro，2/50 个账号，明年到期 */
+    private fun plan(now: Double): Map<String, Any?> =
+        mapOf("id" to "pro", "label" to "Pro", "tier" to "standard", "used" to 2, "max" to 50, "exp" to roundAway(now + 323 * 86400))
+
+    /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑） */
+    const val OWN_HARDWARE = "MacBook Pro 14\" · Apple M4 Pro"
+
+    /** 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样 */
+    fun switched(old: Map<String, Any?>, team: Boolean): Map<String, Any?> {
+        val b = LinkedHashMap(old)
+        if (team && b["cfg"] == "differs" && b["hwt"] != null) {
+            b["hw"] = b.remove("hwt")
+            b["cfg"] = "synced"
+            b["own"] = true
+        } else if (!team && b["cfg"] == "synced") {
+            b["hwt"] = b["hw"]
+            b["hw"] = OWN_HARDWARE
+            b["cfg"] = "differs"
+            b.remove("own")
+        }
+        return b
+    }
+
     /**
      * 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
-     * （导出它的设备、导出的时候、导入的时候），几份备份
+     * （导出它的设备、导出的时候、导入的时候），几份备份；extra：还差哪一步（need）、网站看到的是什么样的电脑和 Team 定的对得怎样
+     * （hw、cfg、rev、hwt、own）
      */
-    fun browser(id: String?, made: Double?, dev: String?, from: Triple<String, Double, Double>? = null, backups: List<DemoBrowserBackup>): Map<String, Any?> {
+    fun browser(
+        id: String?, made: Double?, dev: String?, from: Triple<String, Double, Double>? = null, backups: List<DemoBrowserBackup>,
+        extra: Map<String, Any?> = emptyMap(),
+    ): Map<String, Any?> {
         val b = linkedMapOf<String, Any?>("keep" to 5, "backups" to backups.map { browserBackup(it) })
+        b += extra
         if (id != null) {
             b["id"] = id
             b["used"] = true
@@ -234,10 +262,11 @@ object DemoAccounts {
             ),
             // 时区跟出口开着（能远程管理的电脑上的官方账号才有）
             "tz" to true,
-            // 浏览器资料：41 天前在这台电脑上建的，两份备份（昨天手动备份的、9 天前恢复以前自动备份的）
+            // 浏览器：41 天前在这台电脑上建的，用的是 Team 定的配置（自己原来的还留着），两份备份（昨天手动备份的、9 天前恢复以前自动备份的）
             "browser" to browser(
                 "9f2c41d07ab35e68", browserSince - 41 * 86400, "studio-mac",
                 backups = listOf(DemoBrowserBackup(browserSince - 26 * 3600, 1_014_784), DemoBrowserBackup(browserSince - 9 * 86400 - 5400, 986_112, "restore")),
+                extra = mapOf("hw" to "MacBook Air 13\" · Apple M3", "cfg" to "synced", "rev" to 2, "own" to true),
             ),
             // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
             "fp_can" to true,
@@ -275,10 +304,12 @@ object DemoAccounts {
             "id" to id(2), "aid" to aid(2), "tool" to "codex", "name" to "个人", "kind" to "oauth", "login" to "logged_in", "plan" to "Plus",
             "tier" to "standard", "busy" to false, "color" to "#30A46C", "badge" to "个", "team" to "示例 Team",
             "tz" to true,
-            // 浏览器资料：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份
+            // 浏览器：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份；Team 后来定了一份
+            // 别的配置，还用着自己的（能改用 Team 的）
             "browser" to browser(
                 "3b7e90c2d14f6a85", browserSince - 30 * 86400, "macbook-air", Triple("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
                 listOf(DemoBrowserBackup(browserSince - 2 * 86400, 1_286_144), DemoBrowserBackup(browserSince - 5 * 86400 - 60, 402_653, "import")),
+                extra = mapOf("hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air 13\" · Apple M2"),
             ),
             // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
             "fp_can" to true,
@@ -321,8 +352,8 @@ object DemoAccounts {
             "dropped" to mapOf("id" to team(2), "name" to "书房组", "del" to true),
             // 时区跟出口关着；还没检测过模型（能请电脑检测）
             "tz" to false,
-            // 浏览器还没打开过（没有资料、没有备份：「备份」灰着）
-            "browser" to browser(null, null, null, backups = emptyList()),
+            // 浏览器还没打开过（没有资料、没有备份：「备份」灰着），也还没给它启用
+            "browser" to browser(null, null, null, backups = emptyList(), extra = mapOf("need" to "slot")),
             "fp_can" to true,
             "cost" to cost(
                 7.5, 3, weekly, now, 2.0, listOf(0.968, 0.9702),
@@ -692,8 +723,8 @@ data class DemoRelayHop(val id: String, val name: String, val cf: Boolean)
  * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、普通屏幕、局域网直连、状态栏里的本次金额的开关（电脑 → 开没开）、
  * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）、Team 不再分配的账号定了的（账号的编号 → 从列表里拿掉了没有：
  * 删了、移出了的拿掉，保留的不再问）、请电脑检测模型的时候（账号的编号 → 什么时候请的：和真的 cca 一样一台电脑上一次只检测一个账号，
- * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）、请电脑备份的浏览器资料、代理中转（用哪个、
- * 优选 IP、路由器上有没写进去的）
+ * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）、请电脑备份的浏览器资料、换过的浏览器配置、
+ * 代理中转（用哪个、优选 IP、路由器上有没写进去的）
  */
 class DemoTweaks {
     val names = HashMap<String, String>()
@@ -717,6 +748,9 @@ class DemoTweaks {
 
     /** 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份 */
     val browserBackups = HashMap<String, MutableList<DemoBrowserBackup>>()
+
+    /** 账号的编号 → 浏览器改用 Team 定的配置了（true）、换回自己的了（false） */
+    val browserConfigs = HashMap<String, Boolean>()
 
     /**
      * 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、优先用示例 Team 的中转的（电脑|哪一边）、改过的优选 IP（电脑|哪一边|中转的代号 →
@@ -815,6 +849,10 @@ class DemoTweaks {
             names[id]?.let { a["name"] = it }
             if (a["tz"] != null) exitTz[id]?.let { a["tz"] = it }
             if (dropped[id] != null) a.remove("dropped")
+            browserConfigs[id]?.let { team ->
+                val b = a["browser"] as? Map<*, *>
+                if (b != null) a["browser"] = DemoAccounts.switched(b.entries.associate { it.key as String to it.value }, team)
+            }
             val more = browserBackups[id]
             val b0 = a["browser"] as? Map<*, *>
             if (more != null && b0 != null) {

@@ -48,6 +48,11 @@ struct TeamGroup: Identifiable {
     let host: String
     var machines: [TeamMachine]
     var id: String { name + "\u{0}" + host }
+
+    /// 浏览器服务是哪一档：几台电脑说的是同一个 Team 的，照管理员的那台的（成员的要等配置同步到）
+    var plan: HostBrowserPlan? {
+        machines.first { $0.team.isAdmin && $0.team.plan != nil }?.team.plan ?? machines.lazy.compactMap(\.team.plan).first
+    }
 }
 
 /// 按 Team 分好的电脑（照配对的先后）；没放上来 Team 的状态的电脑另列，说为什么
@@ -93,13 +98,21 @@ private struct TeamCard: View {
     let group: TeamGroup
 
     var body: some View {
+        let plan = group.plan
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Label(Texts.nonEmpty(group.name) ?? "Team", systemImage: "person.3").font(.headline)
+                HStack(spacing: 8) {
+                    Label(Texts.nonEmpty(group.name) ?? "Team", systemImage: "person.3").font(.headline)
+                    // 浏览器服务是哪一档（Mac App 的 Team 名字旁边也是它）
+                    if let plan { PlanBadge(plan: plan.label, tier: plan.tier, about: Texts.browserPlanName(plan.label)) }
+                }
                 if !group.host.isEmpty {
                     Text(group.host).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         .accessibilityLabel("服务器 " + group.host)
                 }
+            }
+            if let plan {
+                InfoLine(text: Texts.teamBrowser(plan, now: Date().timeIntervalSince1970), systemImage: "globe", tint: plan.expired ? .orange : nil)
             }
             let explain = group.machines.first { !$0.relays.isEmpty }?.id
             ForEach(group.machines) { m in

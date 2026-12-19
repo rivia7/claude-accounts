@@ -92,7 +92,7 @@ struct Acct {
     /// 不在 Team 里时没有（折合金额只有这台电脑的：手机照留，不和别的电脑上名字一样的并成一个）
     api_aid: Option<String>,
     /// 账号浏览器的资料（快照里账号的 browser，browser_of 改写的）：能备份的（can.browser：macOS 上的官方账号）才有；只给能远程管理的手机
-    /// （doc_for 写成 browser：手机照它画「浏览器资料」一节，远程管理的 browser_backup / browser_restore 照它请，4.0.27 起）
+    /// （doc_for 写成 browser：手机照它画「浏览器」一节，远程管理的 browser_backup / browser_restore / browser_config 照它请，4.0.27 起）
     browser: Option<Dict>,
 }
 
@@ -951,7 +951,8 @@ fn sessions_doc(p: &[u8], accts: &[&Acct], all: &[Sess]) -> List {
 /// 这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号对得上的那一项）里手机的「共享与同步」页要的：名字、这台设备的角色
 /// （`role`：admin、member；`coadmin`：别的管理员授予的）、同步的状态（`state`；没同步成时 cca 给的原因 `error`；`seq`：配置同步到第几版，
 /// 0 是还没同步过）、这台设备在里面叫什么（`device`）、分给它几个账号、服务器的地址（`host`）、什么时候加入的（`joined`），服务器要更新时
-/// 为什么（`update`）。只给这一个 Team 的：和账号一样分 Team（别的 Team 经别的服务器）
+/// 为什么（`update`）、激活了浏览器服务时是哪一档、用了几个（`plan`：`{id, label, tier, used, max, exp, expired?}`，4.1.0 起）。
+/// 只给这一个 Team 的：和账号一样分 Team（别的 Team 经别的服务器）
 fn team_of(snap: &Dict, hub: HubKind) -> Option<Dict> {
     let id = hub.team();
     let teams = snap.dict("config")?.list("teams")?;
@@ -972,6 +973,19 @@ fn team_of(snap: &Dict, hub: HubKind) -> Option<Dict> {
     }
     if let Some(u) = t.dict("server_update") {
         d.set("update", text(&u, "why", 160));
+    }
+    if let Some(p) = t.dict("browser_plan").filter(|p| flag(p, "activated")) {
+        let plan = dict! {
+            "id" => text(&p, "plan", 16), "label" => text(&p, "label", 24), "tier" => text(&p, "tier", 16),
+            "used" => count(&p, "used_profiles"), "max" => count(&p, "max_profiles"),
+        };
+        if let V::Int(exp) = epoch(&p, "expires_epoch") {
+            plan.set("exp", exp);
+        }
+        if flag(&p, "expired") {
+            plan.set("expired", true);
+        }
+        d.set("plan", plan);
     }
     Some(d)
 }
@@ -1765,7 +1779,10 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
 }
 
 /// 快照里账号的 browser（PROTOCOL 2.2：账号浏览器的资料）给手机的那一份（docs/dev/remote.md「手机上的账号」）：
-/// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}]}`，键短、没有路径和邮箱；
+/// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}], need?, hw?, cfg?, rev?, hwt?, own?}`，键短、
+/// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片）、`cfg`：和 Team 定的
+/// 对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是什么样子（和正在用的不一样时才写）、
+/// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）；
 /// 账号不能备份（can.browser 不是 true：第三方 API 账号、Linux 上）、旧版 cca 的快照里没有这一项是 None。编号、备份的编号照 cca 的样子认
 /// （不是那个样子的不带：手机拿备份的编号请电脑恢复），备份最新的在前、最多 BROWSER_BACKUPS 份
 fn browser_of(a: &Dict) -> Option<Dict> {
@@ -1806,6 +1823,33 @@ fn browser_of(a: &Dict) -> Option<Dict> {
     }
     if flag(&b, "used") {
         out.set("used", true);
+    }
+    if let Some(step) = b.dict("setup").filter(|s| !flag(s, "ready")).map(|s| text(&s, "step", 16)).filter(|s| !s.is_empty()) {
+        out.set("need", step);
+    }
+    if let Some(c) = b.dict("config") {
+        let state = text(&c, "state", 16);
+        let hardware = |k: &str| {
+            let h = c.dict(k)?;
+            let parts: Vec<String> = ["model", "chip"].iter().map(|p| text(&h, p, 48)).filter(|s| !s.is_empty()).collect();
+            Some(parts.join(" · ")).filter(|s| !s.is_empty())
+        };
+        // 还没打开过的：第一次打开时是 Team 定的那个样子
+        if let Some(hw) = if state == "first" { hardware("theirs") } else { hardware("now") } {
+            out.set("hw", hw);
+        }
+        if !state.is_empty() && state != "none" {
+            if let Some(rev) = number(&c, "rev") {
+                out.set("rev", rev.floor() as i64);
+            }
+            if let Some(hw) = hardware("theirs").filter(|_| state != "first") {
+                out.set("hwt", hw);
+            }
+            out.set("cfg", state);
+        }
+        if flag(&c, "own_kept") {
+            out.set("own", true);
+        }
     }
     out.set("keep", number(&b, "keep").map_or(5, |k| k.clamp(1.0, 99.0) as i64));
     let mut list: Vec<(f64, Dict)> = Vec::new();
@@ -2746,6 +2790,12 @@ mod tests {
         let browser = dict! {
             "id" => "9f2c41d07ab35e68", "created_epoch" => 1794041000.7, "device" => "mini", "used" => true, "keep" => 5,
             "from" => dict! { "device" => "mac-air", "made_epoch" => 1793900000.0, "at_epoch" => 1794000000.0 },
+            "setup" => dict! { "ready" => true, "step" => "ready", "action" => V::None, "team_name" => "示例 Team", "why" => V::None },
+            "config" => dict! {
+                "state" => "differs", "team" => "示例 Team", "rev" => 2, "own_kept" => false,
+                "now" => dict! { "model" => "MacBook Air", "chip" => "Apple M3", "cores" => 8 },
+                "theirs" => dict! { "model" => "MacBook Pro 14\"", "chip" => "Apple M3 Pro", "cores" => 12 },
+            },
             "backups" => V::List(List::from_vec(backups)),
         };
         let able = acct(V::None, V::None);
@@ -2756,7 +2806,14 @@ mod tests {
         linux.set("browser", V::None);
         let fresh = acct(V::None, V::None);
         fresh.set("can", dict! { "browser" => true });
-        fresh.set("browser", dict! { "id" => V::None, "created_epoch" => V::None, "device" => V::None, "from" => V::None, "used" => false, "keep" => 5, "backups" => V::List(List::new()) });
+        fresh.set("browser", dict! {
+            "id" => V::None, "created_epoch" => V::None, "device" => V::None, "from" => V::None, "used" => false, "keep" => 5, "backups" => V::List(List::new()),
+            "setup" => dict! { "ready" => false, "step" => "slot", "action" => "enable", "team_name" => "示例 Team", "why" => "「示例 Team」还有名额" },
+            "config" => dict! {
+                "state" => "first", "team" => "示例 Team", "rev" => 1, "now" => V::None, "own_kept" => false,
+                "theirs" => dict! { "model" => "Mac mini", "chip" => "Apple M4", "cores" => 10 },
+            },
+        });
         let accts = accts_of(&[able, linux, fresh]);
         let refs: Vec<&Acct> = accts.iter().collect();
         let rows = |c: &Ctx| doc_for(&P, &refs, c, full(3)).list("accounts").unwrap();
@@ -2796,9 +2853,24 @@ mod tests {
             "键短：{}",
             json::dumps(&V::Dict(text.copy()), json::Fmt::new())
         );
+        // 是什么样子的电脑、和 Team 定的对得怎样；还差哪一步。Team 的名字、那句话（里面有 Team 的名字）不写
+        let cfg = |d: &Dict| ["need", "hw", "cfg", "hwt"].map(|k| d.str(k).map(|s| s.to_string()));
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            cfg(&text),
+            [None, some("MacBook Air · Apple M3"), some("differs"), some("MacBook Pro 14\" · Apple M3 Pro")],
+            "能打开的不写还差哪一步"
+        );
+        assert_eq!(text.get("rev").and_then(|v| v.as_int()), Some(2));
+        assert!(!json::dumps(&V::Dict(text.copy()), json::Fmt::new().utf8()).contains("示例"), "别的 Team 的名字不给");
         assert!(managed.get(1).unwrap().as_dict().unwrap().get("browser").is_none(), "备份不了的账号：不写");
         let empty = managed.get(2).unwrap().as_dict().unwrap().dict("browser").expect("还没打开过的也写（手机上说还没有）");
         assert!(empty.get("id").is_none() && empty.get("used").is_none() && empty.get("from").is_none(), "没有的不写");
+        assert_eq!(
+            cfg(&empty),
+            [some("slot"), some("Mac mini · Apple M4"), some("first"), None],
+            "第一次打开时是 Team 定的那个样子"
+        );
         assert_eq!((empty.get("keep").and_then(|v| v.as_int()), empty.list("backups").map(|l| l.len())), (Some(5), Some(0)));
     }
 
@@ -3238,6 +3310,10 @@ mod tests {
                 "host" => "hub.example.com:18445", "device" => "studio", "state" => state, "error" => V::None, "seq" => 7, "accounts" => 5,
                 "joined_epoch" => NOW - 86400.0, "server_level" => 1,
                 "server_update" => dict! { "level" => 1, "need" => 2, "why" => "手机上查看账号" },
+                "browser_plan" => dict! {
+                    "activated" => true, "plan" => "max", "label" => "Max", "tier" => "advanced", "max_profiles" => 200, "used_profiles" => 3,
+                    "expires_epoch" => NOW + 86400.0, "expired" => false, "endpoint" => "https://cca.example.com",
+                },
             })
         };
         let snap = dict! {
@@ -3252,8 +3328,9 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                r#"{{"name":"示例 Team","role":"admin","state":"ok","seq":7,"accounts":5,"device":"studio","host":"hub.example.com:18445","coadmin":true,"joined":{},"update":"手机上查看账号"}}"#,
-                (NOW - 86400.0) as i64
+                r#"{{"name":"示例 Team","role":"admin","state":"ok","seq":7,"accounts":5,"device":"studio","host":"hub.example.com:18445","coadmin":true,"joined":{},"update":"手机上查看账号","plan":{{"id":"max","label":"Max","tier":"advanced","used":3,"max":200,"exp":{}}}}}"#,
+                (NOW - 86400.0) as i64,
+                (NOW + 86400.0) as i64
             ),
             "只给这个配对所在的那一个 Team；不给地址里的协议、编号"
         );

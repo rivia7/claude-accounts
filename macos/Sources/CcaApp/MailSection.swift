@@ -296,7 +296,7 @@ struct MailRowView: View {
 
     var body: some View {
         let busy = model.activity(account.ref) != nil
-        let hasChrome = model.toolState(account.tool)?.chrome ?? true
+        let hasBrowser = model.toolState(account.tool)?.chrome ?? true
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 verdictDot
@@ -320,10 +320,11 @@ struct MailRowView: View {
                             .disabled(busy)
                             .help("cca 重新取这封、再核对一遍，把里面的验证码复制到剪贴板（不在这里显示），在登录页上粘贴就行")
                     } else {
-                        RowAction.web(hasChrome ? "在浏览器打开" : "需要 Chrome") { model.openMailMessage(account.ref, h) }
-                            .disabled(busy || !hasChrome)
-                            .help(hasChrome ? "cca 重新取这封、再核对一遍，在这个账号专属的 Chrome 里打开里面的登录链接"
-                                  : "未安装 Google Chrome：登录链接需要在账号专属的 Chrome 中打开")
+                        // 浏览器还没准备好也点得了：cca 说要先弄好，App 接着走安装引导（terminal 事件 browser_setup）
+                        RowAction.web("在浏览器打开") { model.openMailMessage(account.ref, h) }
+                            .disabled(busy)
+                            .help(hasBrowser ? "cca 重新取这封、再核对一遍，在这个账号专属的浏览器里打开里面的登录链接"
+                                  : "这个账号专属的浏览器还没装好：先一步步装上，再点一次就能打开")
                     }
                 }
             }

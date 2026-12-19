@@ -1,11 +1,11 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、备份和恢复账号浏览器的资料（4.0.27 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置（4.1.0 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱
-//! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`；用一份备份换掉账号浏览器现在的资料：
+//! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`；换账号浏览器的配置：`browser_config`；用一份备份换掉账号浏览器现在的资料：
 //!   `browser_restore`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号；恢复浏览器的资料是账号和那一份备份）由启动器自己算，手机说不了别的账号、别的同意项。
 //!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做。一起恢复默认别名（`alias_reset`）也是这样问，
@@ -139,6 +139,9 @@ enum Op {
     /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore 账号 编号`，4.0.27 起）：账号的编号、备份的编号（账号的状态里
     /// browser.backups 的 id）；granted：手机上同意了 cca 问的 browser_restore（范围是这个账号和这一份备份：启动器自己算）
     BrowserRestore { account: String, backup: String, granted: bool },
+    /// 账号的浏览器改用 Team 定的配置（team）、换回这台电脑自己的（own）（`cca [codex|agy] browser config team|own 账号`，4.1.0 起）：下次打开时
+    /// 生效；granted：手机上同意了 cca 问的 browser_config（范围是这个账号和换成哪一种：启动器自己算）
+    BrowserConfig { account: String, to: &'static str, granted: bool },
     /// 代理中转（`cca relay use|prefer|speedtest|ip|test … --team 这个配对的 Team`）：路由器上的还是内置代理的、做什么
     Relay { place: Place, how: Relay },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
@@ -150,7 +153,7 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号,"w":"router"|"local","ips":[IP…]}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore"|"browser_config","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号|"team"|"own","w":"router"|"local","ips":[IP…]}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -240,6 +243,19 @@ impl Op {
                 let backup = val("b")?.as_str().filter(|b| crate::cmd::browser::stamp_ok(b))?.to_string();
                 Op::BrowserRestore { account: account()??, backup, granted }
             }
+            "browser_config" => {
+                let granted = match val("g") {
+                    None => false,
+                    Some(v) if v.as_str() == Some("browser_config") => true,
+                    Some(_) => return None,
+                };
+                let to = match val("b")?.as_str()? {
+                    "team" => "team",
+                    "own" => "own",
+                    _ => return None,
+                };
+                Op::BrowserConfig { account: account()??, to, granted }
+            }
             how @ ("relay" | "relay_prefer" | "relay_speed" | "relay_ip" | "relay_test") => {
                 let place = Place::of(val("w")?.as_str()?)?;
                 // 是不是这个 Team 的中转照现在的配置看（plan）
@@ -328,6 +344,7 @@ impl Op {
             Op::SessionLimit { .. } => "改会话限制",
             Op::BrowserBackup { .. } => "备份浏览器资料",
             Op::BrowserRestore { .. } => "恢复浏览器资料",
+            Op::BrowserConfig { .. } => "换浏览器的配置",
             Op::Relay { how: Relay::Use(_), .. } => "换代理中转",
             Op::Relay { how: Relay::Prefer, .. } => "换优先用哪个 Team 的中转",
             Op::Relay { how: Relay::Speed(_), .. } => "给代理中转测速",
@@ -520,6 +537,14 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             // 和 bash 的 consent 一样：项:范围（范围里的逗号换成下划线），范围是账号目录名（acct_id）:备份的编号（stamp_ok：没有逗号、冒号）
             let grant = granted.then(|| format!("browser_restore:{}:{backup}", acct_id(&x.key, x.tool).replace(',', "_")));
             (vec![cca(x.tool.name, &["browser", "restore", &x.key, backup])], grant)
+        }
+        Op::BrowserConfig { account, to, granted } => {
+            let x = one(account)?;
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            let grant = granted.then(|| format!("browser_config:{}:{to}", acct_id(&x.key, x.tool).replace(',', "_")));
+            (vec![cca(x.tool.name, &["browser", "config", to, &x.key])], grant)
         }
         Op::Relay { place, how } => {
             let tid = hub.team();
@@ -839,6 +864,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             Op::Reset { granted: false, .. } if c.item == "reset_credit" => ask(),
             Op::TeamDropped { how: Dropped::Delete { granted: false }, .. } if c.item == "dropped_delete" => ask(),
             Op::BrowserRestore { granted: false, .. } if c.item == "browser_restore" => ask(),
+            Op::BrowserConfig { granted: false, .. } if c.item == "browser_config" => ask(),
             // 范围是 cca 列出的那张单子的编号：交给手机，同意了它带回来（只认这个样子的；别的同意项手机替不了）
             Op::TeamAliasAll { scope: None, .. } if c.item == "alias_reset" && peers::lower_hex(&c.scope, 16) => {
                 let d = ask();
@@ -874,6 +900,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::SessionLimit { .. }
             | Op::BrowserBackup { .. }
             | Op::BrowserRestore { .. }
+            | Op::BrowserConfig { .. }
             | Op::Relay { .. },
             Some(msg),
         ) = (op, &said.done)
@@ -1190,8 +1217,19 @@ mod tests {
             op(&format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":"20261216-101500-2","g":"browser_restore"}}"#)),
             Some(Op::BrowserRestore { account: a.into(), backup: "20261216-101500-2".into(), granted: true })
         );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"team"}}"#)),
+            Some(Op::BrowserConfig { account: a.into(), to: "team", granted: false })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"own","g":"browser_config"}}"#)),
+            Some(Op::BrowserConfig { account: a.into(), to: "own", granted: true })
+        );
         // 看不懂的：回 bad
         for bad in [
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}"}}"#),
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"latest"}}"#),
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"team","g":"browser_restore"}}"#),
             r#"{"v":2,"op":"cost"}"#.to_string(),
             r#"{"v":1}"#.into(),
             r#"{"v":1,"op":"login"}"#.into(),
@@ -1287,6 +1325,15 @@ mod tests {
             answer(&restore(false), Some(1), &said(None, Some("reset_credit"))).str("code").as_deref(),
             Some("host_consent")
         );
+        // 换账号浏览器的配置：cca 问的 browser_config 交给手机，别的同意项替不了
+        let switch = |granted| Op::BrowserConfig { account: "0".repeat(16), to: "team", granted };
+        let d = answer(&switch(false), Some(1), &said(None, Some("browser_config")));
+        assert_eq!((d.str("code").as_deref(), d.str("item").as_deref()), (Some("consent"), Some("browser_config")));
+        assert_eq!(
+            answer(&switch(true), Some(1), &said(None, Some("browser_config"))).str("code").as_deref(),
+            Some("host_consent")
+        );
+        assert_eq!(answer(&switch(false), Some(1), &asked).str("code").as_deref(), Some("host_consent"));
         let backup = Op::BrowserBackup { account: "0".repeat(16) };
         assert_eq!(answer(&backup, Some(1), &asked).str("code").as_deref(), Some("host_consent"), "备份不用同意");
         // 做完：cca 说的那句（备份好了多大、换成了哪一份）；Chrome 开着：cca 的原因码和那句话

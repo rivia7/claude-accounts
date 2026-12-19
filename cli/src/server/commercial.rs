@@ -1,12 +1,13 @@
 //! 官方零知识商业配额与 Cloudflare R2 云备份/内核网关（`cca-core commercial-server`）：
 //! - 免费版与商业订阅版功能 100% 对齐；按认证身份 `owner_id` 限签 **至多 2 个免费 Team**，按匿名名册 `Roster` 限签每个免费 Team
-//!   **至多 3 个独立浏览器 Profile**（带可配置 72 小时解绑/换槽冷却），商业订阅版（`pro` / `business`）按套餐放宽配额且零冷却。
+//!   **至多 3 个独立浏览器 Profile**（带可配置 72 小时解绑/换槽冷却），付费的几档（`pro` / `max` / `ultra`，旧的 `business` 照旧认）按套餐放宽配额且零冷却：
+//!   各档的默认配额在 `cmd/team/plans.rs`，和 cca 显示的是同一张表；激活码文件里写了数的照它写的。
 //! - 100% 零知识：只存 `owner_id`（邮箱 SHA-256 摘要）、`tid`、32 位匿名 `pid` 与 `CCAB` 端到端加密密文包（直存 Cloudflare R2 对象存储），
 //!   不存真实邮箱、不存账号备份密钥、不接触半条明文 Cookie。
 //! - 统一采用 Cloudflare R2（纯 Rust `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 直接从 R2 读取 `latest/release-manifest.json`
 //!   （兼容 `kernels/release.json`，带 60s 内存缓存）并签发 5 分钟有效 R2 预签名下载直链；`/v1/vault/*` 直接读写与裁剪 R2 桶中的 `vault/<tid>/<pid>/*` 密文对象。
-//! - 维护者防破解直签 `Pro` 授权（`/v1/billing/owner-challenge` + `/v1/billing/owner-grant`）：网关只存维护者 Ed25519 公钥（`--owner-pubkey`），
-//!   签发 60 秒有效、首次查询即原子销毁的 256-bit 随机挑战，核验双层签名（外层 Team 根/管理员签名 + 内层维护者离线私钥 `NS_OWNER` 签名）后签发 `Pro`。
+//! - 维护者防破解直签授权（`/v1/billing/owner-challenge` + `/v1/billing/owner-grant`）：网关只存维护者 Ed25519 公钥（`--owner-pubkey`），
+//!   签发 60 秒有效、首次查询即原子销毁的 256-bit 随机挑战，核验双层签名（外层 Team 根/管理员签名 + 内层维护者离线私钥 `NS_OWNER` 签名）后签发请求里的那一档（签名原文里有它）。
 //! - 遵守 `cli/src/server/` 铁律：无 `unwrap` / `expect` / `panic!` / 下标切片，共享状态绝不存带 `Rc` 的 `py::obj::V`。
 
 use super::acme::lines::Lines;
@@ -18,10 +19,11 @@ use crate::cmd::browser::pack::{peek_kdf, PackKdf};
 use crate::cmd::hub::hex32;
 use crate::cmd::team::commercial::{
     dev_id_ok, load_ed25519_keypair, owner_grant_payload_without_ns, verify_admins_pure, verify_hybrid_sig, MemberSeat, PlanGrant,
-    ProfileRoster, ABS_VAULT_MAX_BYTES, DEFAULT_OWNER_PUBKEY, DEFAULT_VAULT_MAX_BYTES, FREE_MAX_PROFILES, FREE_MAX_TEAMS,
-    FREE_SWAP_COOLDOWN_SECS, NS_OWNER, NS_REQ,
+    ProfileRoster, ABS_VAULT_MAX_BYTES, DEFAULT_OWNER_PUBKEY, DEFAULT_VAULT_MAX_BYTES, FREE_MAX_TEAMS, FREE_SWAP_COOLDOWN_SECS,
+    NS_OWNER, NS_REQ,
 };
 use crate::cmd::team::doc::{root_line, team_id};
+use crate::cmd::team::plans::{paid_ids, paid_plan, FREE};
 use crate::py::base64::{b64decode, b64encode};
 use crate::py::fail::os_error_text;
 use crate::py::hash::{compare_digest, hmac_sha256, sha256, sha256_hex, to_hex};
@@ -55,6 +57,8 @@ const JSON_BODY_MAX: usize = 64 * 1024;
 const IP_BURST: f64 = 120.0;
 const IP_GAP: f64 = 0.2;
 const CHALLENGE_TTL: i64 = 600;
+/// 一个验证码最多输错几次：再错就作废，要重新发一个（六位数经不起一直试）
+const CHALLENGE_TRIES: u8 = 5;
 const OWNER_CHALLENGE_TTL: i64 = 60;
 const OWNER_GRANT_TTL: i64 = 10 * 365 * 86400;
 const PRESIGN_TTL: i64 = 300;
@@ -272,6 +276,8 @@ struct AuthChallenge {
     code: String,
     tid: String,
     exp: i64,
+    /// 输错了几次
+    wrong: u8,
 }
 
 #[derive(Clone)]
@@ -311,6 +317,11 @@ struct CommercialState {
 }
 
 impl CommercialState {
+    /// 这个 Team 还没到期的付费套餐；到期了的不算（再激活一次就是免费版）
+    fn paid_now(&self, tid: &str, now_s: i64) -> Option<&PaidEntitlement> {
+        self.paid_teams.get(tid).filter(|p| p.exp > now_s)
+    }
+
     fn load(file_path: &str) -> Self {
         let mut st = Self::default();
         let Ok(raw) = std::fs::read_to_string(file_path) else {
@@ -979,7 +990,13 @@ impl Server {
             }
             st.challenges.insert(
                 cid.clone(),
-                AuthChallenge { owner_id, code: otp_code.clone(), tid: tid.clone(), exp: now_s.saturating_add(CHALLENGE_TTL) },
+                AuthChallenge {
+                    owner_id,
+                    code: otp_code.clone(),
+                    tid: tid.clone(),
+                    exp: now_s.saturating_add(CHALLENGE_TTL),
+                    wrong: 0,
+                },
             );
         }
 
@@ -1011,7 +1028,7 @@ impl Server {
     }
 
     fn issue_for_team(&self, st: &mut CommercialState, tid: &str, root: &str, now_s: i64) -> Option<(PlanGrant, ProfileRoster)> {
-        let grant = if let Some(p) = st.paid_teams.get(tid) {
+        let grant = if let Some(p) = st.paid_now(tid, now_s) {
             PlanGrant::sign(
                 &self.signing_kp,
                 tid,
@@ -1029,11 +1046,11 @@ impl Server {
                 &self.signing_kp,
                 tid,
                 root,
-                "free",
-                FREE_MAX_PROFILES as i64,
-                3,
-                2,
-                DEFAULT_VAULT_MAX_BYTES,
+                FREE.id,
+                FREE.profiles,
+                FREE.seats,
+                FREE.versions,
+                FREE.vault_bytes,
                 now_s,
                 now_s.saturating_add(GRANT_FREE_TTL),
             )?
@@ -1076,12 +1093,20 @@ impl Server {
             return err_out(401, "expired_challenge", "验证码已过期或不存在，请重新发起激活");
         };
         if ch.tid != tid || given_code.is_empty() || !compare_digest(ch.code.as_bytes(), given_code.as_bytes()) {
+            let wrong = ch.wrong.saturating_add(1);
+            if wrong >= CHALLENGE_TRIES {
+                st.challenges.remove(&cid);
+                return err_out(401, "expired_challenge", "验证码输错太多次，已经作废：请重新发一个");
+            }
+            if let Some(c) = st.challenges.get_mut(&cid) {
+                c.wrong = wrong;
+            }
             return err_out(401, "bad_code", "验证码不正确");
         }
         st.challenges.remove(&cid);
 
         // 若该 tid 尚非付费订阅，检查同一认证账号名下绑定的免费 Team 数量是否已满 2 个
-        if !st.paid_teams.contains_key(&tid) {
+        if st.paid_now(&tid, now_s).is_none() {
             let bound = st.owner_free_teams.entry(ch.owner_id).or_default();
             if !bound.iter().any(|x| x == &tid) {
                 if bound.len() >= FREE_MAX_TEAMS {
@@ -1109,17 +1134,17 @@ impl Server {
         let raw = std::fs::read_to_string(fp).ok()?;
         let map = json::loads(&raw).ok()?.as_dict()?;
         let row = map.dict(code)?;
-        let plan = row.str("plan").filter(|p| matches!(&**p, "pro" | "business"))?.to_string();
-        let max_profiles = row.get("max_profiles").and_then(|x| x.as_int()).unwrap_or(50).clamp(1, 10_000);
-        let max_seats = row.get("max_seats").and_then(|x| x.as_int()).unwrap_or(10).clamp(1, 10_000);
-        let vault_versions = row.get("vault_versions").and_then(|x| x.as_int()).unwrap_or(10).clamp(1, 100);
-        let vault_max_bytes = row
-            .get("vault_max_bytes")
-            .and_then(|x| x.as_int())
-            .unwrap_or(DEFAULT_VAULT_MAX_BYTES * 2)
-            .clamp(1024, ABS_VAULT_MAX_BYTES);
-        let ttl = row.get("ttl").and_then(|x| x.as_int()).unwrap_or(365 * 86400).max(60);
-        Some(RedeemCodeDef { plan, max_profiles, max_seats, vault_versions, vault_max_bytes, ttl })
+        // 哪一档照 plans.rs 的表；没写数的用这一档的默认值
+        let plan = paid_plan(row.str("plan")?.trim())?;
+        let int = |k: &str, default: i64| row.get(k).and_then(|x| x.as_int()).unwrap_or(default);
+        Some(RedeemCodeDef {
+            plan: plan.id.to_string(),
+            max_profiles: int("max_profiles", plan.profiles).clamp(1, 10_000),
+            max_seats: int("max_seats", plan.seats).clamp(1, 10_000),
+            vault_versions: int("vault_versions", plan.versions).clamp(1, 100),
+            vault_max_bytes: int("vault_max_bytes", plan.vault_bytes).clamp(1024, ABS_VAULT_MAX_BYTES),
+            ttl: int("ttl", 365 * 86400).max(60),
+        })
     }
 
     fn handle_billing_redeem(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
@@ -1143,28 +1168,38 @@ impl Server {
         };
 
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(bound_tid) = st.redeemed_codes.get(&code_str) {
-            if bound_tid != &tid {
+        // 同一个 Team 再输一次用过的码：照它现在的套餐重发凭证（换了管理员的电脑、凭证丢了时用），不延期，
+        // 也不会把后来升的档位换回这个码的
+        let again = match st.redeemed_codes.get(&code_str) {
+            Some(bound_tid) if bound_tid != &tid => {
                 return err_out(403, "code_used", "该商业订阅激活码已绑定到其他 Team");
             }
-        } else {
-            st.redeemed_codes.insert(code_str, tid.clone());
-        }
-        // 升级为付费 Team 后，将其从免费 Team 占用名额中释放
-        for tids in st.owner_free_teams.values_mut() {
-            tids.retain(|x| x != &tid);
-        }
-        st.paid_teams.insert(
-            tid.clone(),
-            PaidEntitlement {
-                plan: def.plan,
-                max_profiles: def.max_profiles,
-                max_seats: def.max_seats,
-                vault_versions: def.vault_versions,
-                vault_max_bytes: def.vault_max_bytes,
-                exp: now_s.saturating_add(def.ttl),
+            Some(_) => match st.paid_teams.get(&tid) {
+                Some(p) if p.exp <= now_s => {
+                    return err_out(403, "code_expired", "这个激活码的套餐已经到期了：要换一个新的激活码");
+                }
+                p => p.is_some(),
             },
-        );
+            None => false,
+        };
+        if !again {
+            st.redeemed_codes.insert(code_str, tid.clone());
+            // 升级为付费 Team 后，将其从免费 Team 占用名额中释放
+            for tids in st.owner_free_teams.values_mut() {
+                tids.retain(|x| x != &tid);
+            }
+            st.paid_teams.insert(
+                tid.clone(),
+                PaidEntitlement {
+                    plan: def.plan,
+                    max_profiles: def.max_profiles,
+                    max_seats: def.max_seats,
+                    vault_versions: def.vault_versions,
+                    vault_max_bytes: def.vault_max_bytes,
+                    exp: now_s.saturating_add(def.ttl),
+                },
+            );
+        }
         let Some((grant, roster)) = self.issue_for_team(&mut st, &tid, &root, now_s) else {
             return err_out(500, "sign", "签发商业配额凭证失败");
         };
@@ -1231,10 +1266,10 @@ impl Server {
         if team_id(&root).as_deref() != Some(tid.as_str()) {
             return err_out(400, "bad_root", "tid 与 root 公钥不匹配");
         }
-        let plan = body.str("plan").map(|s| s.trim().to_string()).unwrap_or_else(|| "pro".into());
-        if !matches!(plan.as_str(), "pro" | "business") {
-            return err_out(400, "bad_plan", "维护者直签套餐仅支持 pro 或 business");
-        }
+        let asked = body.str("plan").map(|s| s.trim().to_string()).unwrap_or_else(|| "pro".into());
+        let Some(plan) = paid_plan(&asked) else {
+            return err_out(400, "bad_plan", &format!("维护者直签的套餐只有 {}", paid_ids()));
+        };
         let cid = body.str("challenge_id").map(|s| s.trim().to_string()).unwrap_or_default();
         let owner_sig = body.str("owner_sig").map(|s| s.trim().to_string()).unwrap_or_default();
         if cid.is_empty() || owner_sig.is_empty() || owner_sig.len() > 4096 {
@@ -1253,7 +1288,7 @@ impl Server {
         if ch.tid != tid || ch.root != root || ch.exp < now_s {
             return err_out(401, "expired_challenge", "维护者授权挑战绑定的 Team 不匹配或已过期");
         }
-        let expected_payload = owner_grant_payload_without_ns(&cid, &ch.challenge, &tid, &root, &plan);
+        let expected_payload = owner_grant_payload_without_ns(&cid, &ch.challenge, &tid, &root, plan.id);
         if !verify_hybrid_sig(owner_pub, NS_OWNER, &expected_payload, &owner_sig) {
             return err_out(403, "denied", "维护者 Ed25519 私钥签名校验未通过");
         }
@@ -1261,15 +1296,11 @@ impl Server {
         for tids in st.owner_free_teams.values_mut() {
             tids.retain(|x| x != &tid);
         }
-        let (max_profiles, max_seats, vault_versions, vault_max_bytes) = if plan == "business" {
-            (2000, 500, 50, DEFAULT_VAULT_MAX_BYTES.saturating_mul(8).min(ABS_VAULT_MAX_BYTES))
-        } else {
-            (500, 100, 20, DEFAULT_VAULT_MAX_BYTES.saturating_mul(4).min(ABS_VAULT_MAX_BYTES))
-        };
+        let (max_profiles, max_seats, vault_versions, vault_max_bytes) = plan.owner_quota();
         st.paid_teams.insert(
             tid.clone(),
             PaidEntitlement {
-                plan,
+                plan: plan.id.to_string(),
                 max_profiles,
                 max_seats,
                 vault_versions,

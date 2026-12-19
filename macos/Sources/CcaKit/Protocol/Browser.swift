@@ -1,7 +1,7 @@
 import Foundation
 
-/// 账号专属浏览器（Chrome）的资料（`account.browser`，PROTOCOL 2.2、4.4b；cca 4.0.27 起，只给 `can.browser` 为真的账号）：这份资料的编号、
-/// 从哪台 Mac 导入的、这台 Mac 上的备份。cca 只读账号目录给的，App 不读资料目录。
+/// 账号专属的浏览器（`account.browser`，PROTOCOL 2.2、4.4b；cca 4.0.27 起，只给 `can.browser` 为真的账号）：打得开了没有、网站看到的是什么样的电脑、
+/// 这份资料的编号、从哪台 Mac 导入的、这台 Mac 上的备份。cca 只读账号目录和 Team 的配置给的，App 不读资料目录。
 struct BrowserProfile: Decodable, Sendable, Equatable {
     /// 这份资料的编号（16 个十六进制字符）：第一次经 cca 打开这个账号的浏览器时定下，改别名、恢复备份都不变，导入别的 Mac 的那一份时换成那一份的。
     /// 还没打开过是 nil
@@ -14,10 +14,14 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var device: String?
     /// 从别的 Mac 导入的那一份：导出的设备、什么时候导出、什么时候导入的；没导入过是 nil
     var from: BrowserOrigin?
-    /// 最近一次与 Team 云端零知识同步（上传或拉取）的时间（Unix 秒）；没同步过是 nil
+    /// 这台 Mac 上次存到云端、从云端恢复的时间（Unix 秒）；没有过是 nil
     var cloudSyncedEpoch: Double?
-    /// 是否已在某个 Team 中获授独立浏览器零知识密钥（免口令 `.ccab` 与云端同步）
+    /// 这个账号现在用得了 Team 的云端备份（`browser push` / `pull`），导出也不用设口令
     var teamProfile: Bool
+    /// 打得开了没有、还差哪一步（安装引导）；旧版 cca 没有这一项：nil（照 `can_why.web` 提示）
+    var setup: BrowserSetup?
+    /// 网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样；旧版 cca 没有这一项：nil
+    var config: BrowserConfig?
     /// 资料目录里有没有东西（打开过、导入过）：没有时「备份」灰着
     var used: Bool
     /// 每个账号留几份备份（多了 cca 删最旧的）
@@ -26,7 +30,7 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var backups: [BrowserBackup]
 
     enum CodingKeys: String, CodingKey {
-        case id, chip, device, from, used, keep, backups
+        case id, chip, device, from, used, keep, backups, setup, config
         case createdEpoch = "created_epoch"
         case cloudSyncedEpoch = "cloud_synced_epoch"
         case teamProfile = "team_profile"
@@ -41,6 +45,8 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
         from = c.lossy(BrowserOrigin.self, .from)
         cloudSyncedEpoch = c.double(.cloudSyncedEpoch)
         teamProfile = c.bool(.teamProfile) ?? false
+        setup = c.lossy(BrowserSetup.self, .setup)
+        config = c.lossy(BrowserConfig.self, .config)
         used = c.bool(.used) ?? false
         keep = c.int(.keep) ?? 5
         backups = (c.lossyArray(BrowserBackup.self, .backups) ?? []).sorted { $0.atEpoch > $1.atEpoch }
@@ -48,6 +54,126 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
 
     /// 最新的那一份备份（没有是 nil）
     var latest: BrowserBackup? { backups.first }
+}
+
+/// 专属的浏览器打得开了没有、还差哪一步（`browser.setup`，PROTOCOL 2.2、4.4b；docs/dev/browser.md「安装引导」）。没好时账号页说 `why`、给一个按钮，
+/// 按了跑 `cca [codex|agy] browser setup KEY`：后面几步它自己接着做
+struct BrowserSetup: Decodable, Sendable, Equatable {
+    /// 都好了：`web`、登录时能打开它
+    var ready: Bool
+    /// 现在在哪一步
+    var step: BrowserStep
+    /// 下一步做什么；都好了是 nil
+    var action: BrowserAction?
+    /// 说的是哪个 Team（还没有是 nil）、它的名字、这台设备管得了它
+    var team: String?
+    var teamName: String?
+    var admin: Bool
+    /// 给人看的一句话：为什么、能怎么办（cca 写好的，原样显示）
+    var why: String?
+    /// 三步各做好了没有，照先后
+    var steps: [BrowserStepState]
+
+    enum CodingKeys: String, CodingKey {
+        case ready, step, action, team, admin, why, steps
+        case teamName = "team_name"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ready = c.bool(.ready) ?? false
+        step = c.lossy(BrowserStep.self, .step) ?? .ready
+        action = c.string(.action).flatMap { $0.isEmpty ? nil : BrowserAction(rawValue: $0) }
+        team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
+        teamName = c.string(.teamName).flatMap { $0.isEmpty ? nil : $0 }
+        admin = c.bool(.admin) ?? false
+        why = c.string(.why).flatMap { $0.isEmpty ? nil : $0 }
+        steps = c.lossyArray(BrowserStepState.self, .steps) ?? []
+    }
+
+    /// 还差几步
+    var left: Int { steps.filter { !$0.done }.count }
+    /// 在这台 Mac 上能接着做（成员的设备要请管理员的那些不能，App 不给按钮）
+    var canContinue: Bool { !ready && action != nil && action != .ask }
+}
+
+/// 安装引导的一步（`browser.setup.steps[]`）
+struct BrowserStepState: Decodable, Sendable, Equatable {
+    var id: BrowserStep
+    var done: Bool
+
+    enum CodingKeys: String, CodingKey { case id, done }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = c.lossy(BrowserStep.self, .id) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "step without id"))
+        }
+        self.id = id
+        done = c.bool(.done) ?? false
+    }
+}
+
+/// 网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样（`browser.config`，PROTOCOL 2.2；docs/dev/browser.md「配置的同步」）
+struct BrowserConfig: Decodable, Sendable, Equatable {
+    var state: BrowserConfigState
+    /// 哪个 Team 定的（名字）、第几版、什么时候、在哪台设备上定的；没给它定是 nil
+    var team: String?
+    var rev: Int?
+    var atEpoch: Double?
+    var by: String?
+    /// 现在这一份是什么样的电脑；还没打开过是 nil
+    var now: BrowserHardware?
+    /// Team 定的那一份；和现在的一样、没有时是 nil
+    var theirs: BrowserHardware?
+    /// 这台 Mac 自己原来的那一份还留着，能换回去
+    var ownKept: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case state, team, rev, by, now, theirs
+        case atEpoch = "at_epoch"
+        case ownKept = "own_kept"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = c.lossy(BrowserConfigState.self, .state).flatMap { $0.isKnown ? $0 : nil } ?? .none
+        team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
+        rev = c.int(.rev)
+        atEpoch = c.double(.atEpoch)
+        by = c.string(.by).flatMap { $0.isEmpty ? nil : $0 }
+        now = c.lossy(BrowserHardware.self, .now)
+        theirs = c.lossy(BrowserHardware.self, .theirs)
+        ownKept = c.bool(.ownKept) ?? false
+    }
+}
+
+/// 一台电脑的样子（`browser.config.now` / `theirs`）：机型、芯片、几核、内存、屏幕、系统版本、硬盘；认不出的是 nil
+struct BrowserHardware: Decodable, Sendable, Equatable {
+    var model: String?
+    var chip: String?
+    var cores: Int?
+    var memoryGB: Int?
+    var screen: String?
+    var os: String?
+    var storageGB: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case model, chip, cores, screen, os
+        case memoryGB = "memory_gb"
+        case storageGB = "storage_gb"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        model = c.string(.model).flatMap { $0.isEmpty ? nil : $0 }
+        chip = c.string(.chip).flatMap { $0.isEmpty ? nil : $0 }
+        cores = c.int(.cores)
+        memoryGB = c.int(.memoryGB)
+        screen = c.string(.screen).flatMap { $0.isEmpty ? nil : $0 }
+        os = c.string(.os).flatMap { $0.isEmpty ? nil : $0 }
+        storageGB = c.int(.storageGB)
+    }
 }
 
 /// 这份资料是从别的 Mac 导入的（`browser.from`）
@@ -80,7 +206,7 @@ struct BrowserBackup: Decodable, Sendable, Equatable, Identifiable {
     /// 大小（字节）、文件数（缓存不算）
     var size: Int64
     var files: Int
-    /// 为什么备份的：nil 是手动备份；`restore`、`import` 是恢复、导入以前自动备份的那一份当时的资料（别的值当作自动备份）
+    /// 为什么备份的：nil 是手动备份；`restore`、`import`、`pull`、`migrate` 是恢复、导入、从云端恢复、换浏览器内核以前自动备份的（别的值当作自动备份）
     var auto: String?
 
     enum CodingKeys: String, CodingKey {

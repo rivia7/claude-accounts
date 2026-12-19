@@ -592,7 +592,15 @@ fun kitTests(input: File, output: File): Int {
         ),
         "MANAGED：恢复浏览器的资料要先同意（browser_restore）：照电脑上的 cca 问的那几句",
     )
+    check(
+        mp(ManageOp.BrowserConfig(macc, true, false)) == """{"v":1,"op":"browser_config","a":"0011223344556677","b":"team"}""" &&
+            mp(ManageOp.BrowserConfig(macc, false, true)) ==
+            """{"v":1,"op":"browser_config","a":"0011223344556677","b":"own","g":"browser_config"}""" &&
+            mp(ManageOp.BrowserConfig("x", true, false)) == null,
+        "MANAGE：浏览器改用 Team 定的配置、换回电脑自己的（同意了带 g；编号不对的不发）",
+    )
     browserChecks(macc)
+    teamPlanChecks()
     // 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）
     check(
         mp(ManageOp.Fingerprint(macc)) == """{"v":1,"op":"fingerprint","a":"0011223344556677"}""" &&

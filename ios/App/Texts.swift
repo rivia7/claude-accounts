@@ -695,6 +695,7 @@ enum Texts {
         case .sessionLimit: return "改会话限制"
         case .browserBackup: return "备份浏览器资料"
         case .browserRestore: return "恢复浏览器资料"
+        case .browserConfig: return "换浏览器的配置"
         case .relayUse: return "换中转"
         case .relayPrefer: return "换成优先用这个 Team 的中转"
         case .relaySpeed: return "测速"
@@ -762,6 +763,9 @@ enum Texts {
         case .browserRestore:
             // cca 说的那句（换成了哪一天的备份）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器资料换成了那一份备份，原来的先自动备份了一份")
+        case .browserConfig(_, let team, _):
+            // cca 说的那句（换成了谁定的）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器\(team ? "改用 Team 定的配置" : "换回了电脑自己原来的配置")，下次打开时生效")
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs:
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -797,6 +801,7 @@ enum Texts {
             if case .exitTz = op { return "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）" }
             if case .browserBackup = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserRestore = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
+            if case .browserConfig = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             return "这个账号不能\(what)"
         case "alias_no_team":
             if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }
@@ -816,6 +821,7 @@ enum Texts {
             default: return browserNotUsed
             }
         case "browser_none": return "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
+        case "browser_config_none": return "电脑上已没有能换的配置，列表已刷新"
         case "relay_gone": return "Team 已没有这个中转，列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
@@ -873,30 +879,46 @@ enum Texts {
     /// 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关）
     static let exitTzNote = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
-    // MARK: 浏览器资料（Mac App 账号页的「浏览器资料」一节：说法和 Mac 的 Texts.browser… 一样；换一台 Mac 的导出、导入只在电脑上做）
+    // MARK: 浏览器（Mac App 账号页的「浏览器」一节：说法和 Mac 的 Texts.browser… 一样；激活、安装、给账号启用，换一台 Mac 的导出、导入只在电脑上做）
 
-    static let browserTitle = "浏览器资料"
+    static let browserTitle = "浏览器"
     static let browserNotUsed = "这个账号的浏览器还没打开过，没有要备份的"
-    /// 这一节最下面那一句（Mac 的 browserNote：「导出…」「导入…」换成在电脑上做）
-    static let browserNote = "这个账号专属的浏览器一直用这一份资料和固定的硬件指纹，改别名、换节点都不变。备份留在那台电脑上，只在它上面恢复得了；换一台 Mac 要在电脑上导出、导入，"
-        + "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复前要先退出这个账号的浏览器窗口。"
+    static let browserBackingUp = "正在备份…"
+    static let browserRestoring = "正在恢复…"
+    static let browserSwitching = "正在换配置…"
 
-    /// 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」（固定了硬件指纹时带上如 `Apple M4`）；还没打开过时说什么时候建（Mac 的 browserProfile）
-    static func browserProfile(_ b: AccountBrowser, now: Double) -> String {
-        guard let id = b.id else { return "还没有：第一次经 cca 打开这个账号的浏览器时建" }
-        var s = "编号 " + String(id.prefix(8))
-        if let chip = b.chip {
-            s += " · " + chip
+    /// 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep）；怎么做在下面那一句
+    static func browserNeed(_ step: String) -> String {
+        switch step {
+        case "service": return "浏览器服务还没激活"
+        case "kernel": return "专属的浏览器还没安装"
+        case "slot": return "还没给这个账号启用"
+        default: return "专属的浏览器还没准备好"
         }
-        if let at = b.createdEpoch {
-            s += " · " + dayText(at, now: now) + (b.device.map { "在 \($0) 上" } ?? "") + "建的"
-        }
-        return s
     }
 
-    /// 从别的 Mac 导入的那一份：「从 mac-air 导入（12 月 10 日导出）」（Mac 的 browserOrigin）
-    static func browserOrigin(_ o: AccountBrowser.Origin, now: Double) -> String {
-        "从 " + (o.device ?? "另一台 Mac") + " 导入" + (o.madeEpoch.map { "（" + dayText($0, now: now) + "导出）" } ?? "")
+    static let browserNeedNote = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
+
+    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3」（Mac 的 browserComputer）；旧版 cca 只给芯片，还没打开过的说什么时候定
+    static func browserComputer(_ b: AccountBrowser) -> String { b.hardware ?? b.chip ?? "第一次打开时定下来" }
+
+    /// 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样（Mac 的 browserComputerNote）；team：这个账号是哪个 Team 给的
+    static func browserComputerNote(_ b: AccountBrowser, team: String?) -> String {
+        let who = team.map { "「\($0)」" } ?? "Team "
+        let theirs = b.teamHardware.map { "（\($0)）" } ?? ""
+        switch b.config {
+        case "synced": return "网站看到的电脑，和\(who)定的一致"
+        case "pending": return "\(who)换了新的一版\(theirs)，下次打开时换上"
+        case "differs": return "网站看到的电脑，和\(who)定的不一样\(theirs)"
+        case "first": return "\(who)定的，第一次打开时用这一份"
+        default: return "网站看到的电脑：定下来以后一直是这一台"
+        }
+    }
+
+    /// 「上次备份：昨天 18:40，在电脑上」：电脑上的、云端的里面最近的一次（Mac 的 browserBackedUp）；都没有是 nil（那一行不放）
+    static func browserBackedUp(_ b: AccountBrowser, now: Double) -> String? {
+        guard let at = [b.backups.first?.atEpoch, b.cloudEpoch].compactMap({ $0 }).max() else { return nil }
+        return "上次备份：" + pastTime(at, now: now) + (at == b.cloudEpoch ? "，在云端" : "，在电脑上")
     }
 
     /// 为什么备份的（和 cca 的说法一样：电脑上的 cca 恢复前问的那一句里也是它）
@@ -905,15 +927,15 @@ enum Texts {
         case nil: return "手动备份"
         case "restore": return "恢复前自动备份"
         case "import": return "导入前自动备份"
-        case "pull": return "云端拉取前自动备份"
-        case "migrate": return "内核迁移前自动备份"
+        case "pull": return "从云端恢复前自动备份"
+        case "migrate": return "换浏览器前自动备份"
         default: return "自动备份"
         }
     }
 
-    /// 一份备份下面那句：为什么备份的 · 多大（「手动备份 · 991 KB」「恢复前自动备份 · 1.2 MB」；Mac 的 browserBackupNote）
-    static func browserBackupNote(_ b: AccountBrowser.Backup) -> String {
-        browserBackupWhy(b.auto) + " · " + browserSize(b.size)
+    /// 菜单「恢复到」里的一份：什么时候的 · 为什么备份的 · 多大（「昨天 18:40 · 手动备份 · 991 KB」；Mac 的 browserBackupItem）
+    static func browserBackupItem(_ b: AccountBrowser.Backup, now: Double) -> String {
+        [pastTime(b.atEpoch, now: now), browserBackupWhy(b.auto), browserSize(b.size)].joined(separator: " · ")
     }
 
     /// 大小（和 cca 的 size_text、Mac 的 browserSize 一样：1000 进位，KB 取整、MB / GB 一位小数）

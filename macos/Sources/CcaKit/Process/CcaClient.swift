@@ -97,9 +97,12 @@ enum CcaCommand: Sendable, Hashable {
     /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore KEY 编号`）：要同意（`browser_restore`，范围是账号和这份备份），
     /// 现在的先自动备份一份；emit `browser_restore`。跑完为止
     case browserRestore(ToolID, key: String, backup: String)
-    /// 零知识加密同步/恢复账号浏览器资料到已激活的 Team 云端（`cca [codex|agy] browser push|pull KEY`）
+    /// 把账号浏览器的资料加密存到 Team 的云端、从云端恢复（`cca [codex|agy] browser push|pull KEY`；恢复要同意：`browser_pull`）
     case browserPush(ToolID, key: String)
     case browserPull(ToolID, key: String)
+    /// 账号的浏览器改用 Team 给它定的配置，或者换回这台 Mac 自己原来的（`cca [codex|agy] browser config team|own KEY`）：要同意（`browser_config`，范围是账号
+    /// 和换成哪一份）；只改账号目录里的记录，下次打开它的浏览器时生效。emit `browser_config`
+    case browserConfig(ToolID, key: String, team: Bool)
     /// 官方账号的会话限制（`cca session-limits 项 数`，cca 4.0.22 起）：单账号同时运行几个、新建的频率，0 是不限；只改 config.json，
     /// emit `session_limits`。要 state 的 `config.session_limits`。和工具无关，没有前缀
     case sessionLimit(key: String, value: Int)
@@ -216,6 +219,11 @@ enum CcaCommand: Sendable, Hashable {
     /// 照文件整份换掉这个 Team 的配置（`cca team import <Team> <文件>`）：要同意（team_config，范围是 Team 的编号和文件的摘要；要去掉账号时默认不同意），
     /// 换好以后发布、账号表照它对一遍
     case teamImport(team: String, path: String)
+    /// Team 的浏览器服务（PROTOCOL 4.14；管理员的设备）：给账号启用、移出独立浏览器（`cca team browser-profile <Team> add|rm 工具:邮箱`）、把一个账号的名额换给
+    /// 另一个（`swap 换下的 换上的`）；给账号定的浏览器配置用这台 Mac 现在的那一份（`cca team browser-config <Team> set 工具:邮箱`）。改完和授权网关对一遍、发布
+    case teamBrowserProfile(team: String, account: String, on: Bool)
+    case teamBrowserSwap(team: String, out: String, new: String)
+    case teamBrowserConfigSet(team: String, account: String)
     /// Team 不再分配、这台设备本来就有的账号删除还是保留（`cca team dropped delete|keep 工具:邮箱…`，cca 3.9.6 起、delete 3.9.18 起，PROTOCOL 4.14）：
     /// 账号的 `team_dropped` 不是 nil 才有。删除：cca 先要同意（`consent.dropped_delete`），和 `cca rm` 一样退出登录、删掉登录凭证和账号目录，
     /// 可能同步路由器；保留：以后算这台设备自己的账号，不再问
@@ -223,27 +231,27 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _): return t
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
              .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .swarmList, .swarmStop, .swarmClean,
-             .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
+             .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
         }
     }
 
     var key: String? {
         switch self {
         case .usage(_, let k), .check(_, let k): return k
-        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k): return k
+        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _): return k
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .swarmList, .swarmStop, .swarmClean,
-             .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
+             .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
         }
     }
 
@@ -315,6 +323,7 @@ enum CcaCommand: Sendable, Hashable {
         case .browserRestore(_, let k, let b): return prefix + ["browser", "restore", k, b]
         case .browserPush(_, let k): return prefix + ["browser", "push", k]
         case .browserPull(_, let k): return prefix + ["browser", "pull", k]
+        case .browserConfig(_, let k, let team): return prefix + ["browser", "config", team ? "team" : "own", k]
         case .remoteList(let local, _): return ["remote", "list"] + (local ? ["--local"] : []) + ["--json"]
         case .remoteSwitch(let on): return ["remote", on ? "on" : "off"]
         case .remoteSetting(let s, let on): return ["remote", s.rawValue, on ? "on" : "off"]
@@ -352,6 +361,9 @@ enum CcaCommand: Sendable, Hashable {
         case .teamMailOff(let team, let account): return ["team", "mail", team, account, "off"]
         case .teamPasswordOff(let team, let tool, let email): return ["team", "password", team, "\(tool.rawValue):\(email)", "off"]
         case .teamDropped(let delete, let accounts): return ["team", "dropped", delete ? "delete" : "keep"] + accounts
+        case .teamBrowserProfile(let team, let account, let on): return ["team", "browser-profile", team, on ? "add" : "rm", account]
+        case .teamBrowserSwap(let team, let out, let new): return ["team", "browser-profile", team, "swap", out, new]
+        case .teamBrowserConfigSet(let team, let account): return ["team", "browser-config", team, "set", account]
         case .teamExport(let team, let path): return ["team", "export", team, path, "--force"]
         case .teamImport(let team, let path): return ["team", "import", team, path]
         case .swarmList: return ["swarm", "list", "--json"]
@@ -378,6 +390,7 @@ enum CcaCommand: Sendable, Hashable {
         case .fingerprint: return 21600
         case .fpThreshold: return 30   // 只改 config.json
         case .browserBackup, .browserRestore, .browserPush, .browserPull: return 600   // 复制整个资料目录（APFS 上是克隆，一般几秒；资料大、不是 APFS 的盘要久一些）
+        case .browserConfig: return 60   // 只改账号目录里的记录，改之前等 ~/.cca/sync.lock
         case .routerSync: return 180
         case .guiUpdate, .update, .updatePublic: return 300
         case .rename, .renameTeam, .reorder: return 60
@@ -401,7 +414,8 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteLaunch, .remoteManage: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）
         case .remoteStart: return 100   // 问服务器、进启动器、等它回话（最多 25 秒），再等新会话登记好（最多 45 秒）
         case .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename: return 60   // 问 Team 的服务器，发布配置（设备多时分几次存）
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamDropped: return 180   // 改完账号表马上照它对一遍，可能同步路由器
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamDropped,
+             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet: return 180   // 改完账号表马上照它对一遍，可能同步路由器
         case .teamExport: return 30   // 只读管理员这边的配置、写一个文件
         case .teamImport: return 240   // 新的节点定义先拿内核校验（可能要先下载内核），再发布、对账号表
         case .swarmList: return 30   // 问一遍这台 Mac 上各队员的会话宿主
@@ -419,11 +433,12 @@ enum CcaCommand: Sendable, Hashable {
              .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return true   // 代理中转的这几条可能重载路由器上的 Clash
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
-             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayTest, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold,
+             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayTest, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold, .browserConfig,
              .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
              .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped, .swarmClean: return true   // 改账号表、同步路由器、删 worktree：半路杀掉会留下一半
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped,
+             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet, .swarmClean: return true   // 改账号表、同步路由器、删 worktree：半路杀掉会留下一半
         }
     }
 
@@ -431,7 +446,7 @@ enum CcaCommand: Sendable, Hashable {
     /// router sync 全局一个；更新 cca、gui update 全局一个（一个接着一个）。
     var gate: String? {
         switch self {
-        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _), .browserPush(let t, let k), .browserPull(let t, let k): return "launch:\(t.rawValue):\(k)"
+        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _), .browserPush(let t, let k), .browserPull(let t, let k), .browserConfig(let t, let k, _): return "launch:\(t.rawValue):\(k)"
         case .mailForget, .mailTrustForwarderOff, .exitTz: return nil   // 快速改 config.json：不占闸门
         case .usage(let t, _), .usagePoll(let t, _): return "usage:\(t.rawValue)"
         case .reorder(let t, _): return "reorder:\(t.rawValue)"   // 连着拖几次：一个接一个，最后拖的那次写在最后
@@ -459,7 +474,8 @@ enum CcaCommand: Sendable, Hashable {
             return "remote"   // 改配对表、开关、模板、结束会话、改名、结束和清理协作：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped: return "router-sync"   // 账号表跟着变，可能同步路由器：和同步路由器排队
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped,
+             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet: return "router-sync"   // 账号表跟着变，可能同步路由器：和同步路由器排队
         }
     }
 }

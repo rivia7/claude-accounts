@@ -10,6 +10,7 @@ import com.cca.remote.kit.CostModel
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostPeriod
 import com.cca.remote.kit.CostTokens
+import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostSession
@@ -545,7 +546,7 @@ fun Texts.working(a: AccountStatus, now: Double): String {
     return if (parts.isEmpty()) "在用" else parts.joinToString(" · ")
 }
 
-// ---- 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary）
+// ---- 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary、teamBrowser）
 
 /** Team 那一行状态：照 cca 给的说（没同步成、被移除时 cca 给了原因） */
 fun Texts.teamState(t: HostTeam): String =
@@ -577,3 +578,13 @@ fun Texts.teamSummary(t: HostTeam, host: Boolean = true): String {
 
 /** 管理员的标签：建 Team 的那台「管理员」，别的管理员授予的「管理员（受托）」；成员没有 */
 fun Texts.teamRole(t: HostTeam): String? = if (t.isAdmin) (if (t.isOwner) "管理员" else "管理员（受托）") else null
+
+/** Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期；到期了说要做什么（Mac 的 teamBrowser） */
+fun Texts.teamBrowser(p: HostBrowserPlan, now: Double): String {
+    val day = p.expiresEpoch?.let { dayText(it, now) }
+    if (p.expired) return "浏览器服务的 " + p.label + " 套餐" + (day?.let { " " + it } ?: "") + "到期了：装好的照常能用，续上才能更新、存到云端"
+    return "浏览器服务：" + p.used + "/" + p.max + " 个账号用独立浏览器" + (if (p.paid) day?.let { "，" + it + "到期" } ?: "" else "")
+}
+
+/** 浏览器服务的档位徽章念什么：和账号自己的套餐（Claude 的 Max 这些）分清楚（Mac 的 browserPlanName） */
+fun Texts.browserPlanName(label: String): String = "浏览器服务：" + label + " 套餐"

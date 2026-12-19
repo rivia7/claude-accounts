@@ -945,6 +945,8 @@ class HostTeam private constructor(
     val joinedEpoch: Double?,
     /** 服务器比那台电脑上的 cca 要的旧、要更新：为什么（cca 给的）；不用更新是 null */
     val update: String?,
+    /** 浏览器服务是哪一档、给几个账号启用了（cca 4.1.0 起）；没激活、旧版的宿主是 null */
+    val plan: HostBrowserPlan?,
 ) {
     /**
      * 能管理这个 Team：建 Team 的那台（role 是 admin）和别的管理员（role 是 member、coadmin 是 true：建 Team 的那台给的），
@@ -964,13 +966,13 @@ class HostTeam private constructor(
     override fun equals(other: Any?): Boolean =
         other is HostTeam && name == other.name && role == other.role && coadmin == other.coadmin && state == other.state &&
             error == other.error && seq == other.seq && accounts == other.accounts && device == other.device && host == other.host &&
-            joinedEpoch == other.joinedEpoch && update == other.update
+            joinedEpoch == other.joinedEpoch && update == other.update && plan == other.plan
 
-    override fun hashCode(): Int = listOf(name, role, coadmin, state, error, seq, accounts, device, host, update).hashCode()
+    override fun hashCode(): Int = listOf(name, role, coadmin, state, error, seq, accounts, device, host, update, plan).hashCode()
 
     override fun toString(): String =
         "HostTeam(name=$name, role=$role, coadmin=$coadmin, state=$state, error=$error, seq=$seq, accounts=$accounts, device=$device, " +
-            "host=$host, joinedEpoch=$joinedEpoch, update=$update)"
+            "host=$host, joinedEpoch=$joinedEpoch, update=$update, plan=$plan)"
 
     companion object {
         fun fromJson(x: Any?): HostTeam? {
@@ -987,6 +989,42 @@ class HostTeam private constructor(
                 host = clean(j["host"], 128),
                 joinedEpoch = finiteNumber(j["joined"]),
                 update = if (j["update"] is String) clean(j["update"], 160) else null,
+                plan = HostBrowserPlan.fromJson(j["plan"]),
+            )
+        }
+    }
+}
+
+/**
+ * 一个 Team 的浏览器服务（HostTeam 的 plan，辅助程序 status.rs 的 team_of，取自 PROTOCOL 4.14 的 browser_plan；cca 4.1.0 起）：哪一档套餐、
+ * 给几个账号启用了独立浏览器。和账号自己的套餐（AccountStatus 的 plan、tier）是两回事，档次的取值和画法一样
+ */
+data class HostBrowserPlan(
+    /** free、pro、max、ultra…… */
+    val id: String,
+    /** 档位的名字（原样显示）和档次（entry、standard、advanced、premium：TierMark 照它画） */
+    val label: String,
+    val tier: String,
+    val used: Long,
+    val max: Long,
+    val expiresEpoch: Double?,
+    val expired: Boolean,
+) {
+    /** 付费的（免费的没有到期这回事） */
+    val paid: Boolean get() = id != "free"
+
+    companion object {
+        fun fromJson(x: Any?): HostBrowserPlan? {
+            val j = jsonObject(x) ?: return null
+            val id = Texts0.nonEmpty(clean(j["id"], 16)) ?: return null
+            return HostBrowserPlan(
+                id = id,
+                label = Texts0.nonEmpty(clean(j["label"], 24)) ?: (id.take(1).uppercase(Locale.ROOT) + id.drop(1)),
+                tier = clean(j["tier"], 16),
+                used = maxOf(roundedInt(j["used"]) ?: 0L, 0L),
+                max = maxOf(roundedInt(j["max"]) ?: 0L, 0L),
+                expiresEpoch = finiteNumber(j["exp"]),
+                expired = jsonBool(j["expired"]) ?: false,
             )
         }
     }

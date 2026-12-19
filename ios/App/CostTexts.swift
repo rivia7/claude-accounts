@@ -572,7 +572,7 @@ extension Texts {
         tool == "codex" ? "ChatGPT App" : tool == "agy" ? "Antigravity App" : "Claude App"
     }
 
-    // MARK: 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary）
+    // MARK: 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary、teamBrowser）
 
     /// Team 那一行状态：照 cca 给的说（没同步成、被移除时 cca 给了原因）
     static func teamState(_ t: HostTeam) -> String {
@@ -607,4 +607,14 @@ extension Texts {
     static func teamRole(_ t: HostTeam) -> String? {
         t.isAdmin ? (t.isOwner ? "管理员" : "管理员（受托）") : nil
     }
+
+    /// Team 的「浏览器服务」那一行：给几个账号启用了、付费的什么时候到期；到期了说要做什么（Mac 的 teamBrowser）
+    static func teamBrowser(_ p: HostBrowserPlan, now: Double) -> String {
+        let day = p.expiresEpoch.map { dayText($0, now: now) }
+        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：装好的照常能用，续上才能更新、存到云端" }
+        return "浏览器服务：\(p.used)/\(p.max) 个账号用独立浏览器" + (p.paid ? day.map { "，\($0)到期" } ?? "" : "")
+    }
+
+    /// 浏览器服务的档位徽章念什么：和账号自己的套餐（Claude 的 Max 这些）分清楚（Mac 的 browserPlanName）
+    static func browserPlanName(_ label: String) -> String { "浏览器服务：\(label) 套餐" }
 }

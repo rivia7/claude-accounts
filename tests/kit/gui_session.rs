@@ -7,7 +7,8 @@
 //! 答案表：`{"题号": [第一次问时的答案, 第二次问时的答案…]}`，每次的答案是 `{"字段 id": "值"}`；写 null 的那一次不回答（cca 边等
 //! 边干活、会自己发下一页的那种页，比如显示配对码、等对方输入的那一页）。问到答案表里没有的题号、这个题号的答案用完了，关掉管道
 //! （cca 按取消处理）。每个字段回一行 `序号 字段id 值`（只显示的 code 不回）；值照 Python 的 str() 写（true 写成 True、数字照
-//! Python 的写法……和原来一字不差）。选项见 [`Opts`]。
+//! Python 的写法……和原来一字不差）。值写成 `{"jsonl": 文件, "key": 键}` 的，到回答时才去读：那个文件（一行一个 JSON）最后一行的这个键——
+//! 事先不知道的答案（服务器刚发出来的验证码）。选项见 [`Opts`]。
 //!
 //! ```ignore
 //! let table = json::parse(r#"{"team.new":[{"name":"机房组"}]}"#).unwrap();
@@ -143,7 +144,11 @@ impl App {
                 &empty
             };
             let value = fid.as_str().and_then(|k| ans.get(k)).unwrap_or(fallback);
-            text.push_str(&format!("{seq} {id} {}\n", py_str(value)));
+            let value = match value.get("jsonl").and_then(Value::as_str) {
+                Some(path) => last_of(path, need(value, "key")?)?,
+                None => py_str(value),
+            };
+            text.push_str(&format!("{seq} {id} {value}\n"));
         }
         self.say(&text)?;
         self.last = text;
@@ -176,6 +181,14 @@ impl App {
     }
 }
 
+/// 一行一个 JSON 的文件里最后一行的 key
+fn last_of(path: &str, key: &Value) -> io::Result<String> {
+    let text = std::fs::read_to_string(path).map_err(|e| io::Error::new(e.kind(), format!("读不了 {path}：{e}")))?;
+    let row = text.lines().rfind(|l| !l.trim().is_empty()).ok_or_else(|| bad(format!("{path} 是空的")))?;
+    let row = json::parse(row).map_err(|e| bad(format!("{path} 的最后一行读不懂：{e}")))?;
+    Ok(py_str(need(&row, key.as_str().unwrap_or_default())?))
+}
+
 /// Python 的 '%d' % 序号：小数截掉小数部分，true 是 1；别的（字符串、null、无穷大）算错
 fn py_d(v: &Value) -> io::Result<String> {
     match v {
@@ -203,5 +216,20 @@ mod tests {
         assert_eq!(d("true"), Some("1".to_string()));
         assert_eq!(d(r#""1""#), None);
         assert_eq!(d("null"), None);
+    }
+
+    #[test]
+    fn an_answer_can_come_from_the_last_line_of_a_file() {
+        let d = std::env::temp_dir().join(format!("cca-kit-jsonl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("otp.jsonl");
+        std::fs::write(&f, "{\"code\": \"111111\"}\n{\"code\": \"222222\"}\n\n").unwrap();
+        let path = f.to_string_lossy();
+        assert_eq!(last_of(&path, &Value::Str("code".into())).unwrap(), "222222");
+        assert!(last_of(&path, &Value::Str("nope".into())).is_err(), "没有这个键");
+        std::fs::write(&f, "").unwrap();
+        assert!(last_of(&path, &Value::Str("code".into())).is_err(), "空的文件");
+        assert!(last_of(&d.join("no").to_string_lossy(), &Value::Str("code".into())).is_err(), "没有这个文件");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

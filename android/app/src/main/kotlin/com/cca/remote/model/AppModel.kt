@@ -1205,6 +1205,9 @@ class AppModel(
                         // 同意再请一次（启动器自己算这个账号和这一份备份的范围）
                         r.item == "browser_restore" && op is ManageOp.BrowserRestore && !op.granted ->
                             ManageAsk(peer, ManageOp.BrowserRestore(op.account, op.backup, true), r.title, r.question, r.detail, confirm = "恢复", destructive = false)
+                        // 浏览器改用 Team 定的配置、换回电脑自己原来的：网站会当成换了一台电脑，和电脑上的 cca 一样先问，同意了带着同意再请一次
+                        r.item == "browser_config" && op is ManageOp.BrowserConfig && !op.granted ->
+                            ManageAsk(peer, ManageOp.BrowserConfig(op.account, op.team, true), r.title, r.question, r.detail, confirm = "更换", destructive = false)
                         else -> null
                     }
                     if (ask != null) mutable.update { it.copy(manageAsk = ask) } else showToast(Texts.manageFailure(op, "host_consent", ""), Toast.Style.Warning)
@@ -1288,6 +1291,7 @@ class AppModel(
             is ManageOp.Fingerprint -> op.account
             is ManageOp.BrowserBackup -> op.account
             is ManageOp.BrowserRestore -> op.account
+            is ManageOp.BrowserConfig -> op.account
             else -> null
         } ?: return null
         return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
@@ -1751,7 +1755,7 @@ class AppModel(
         const val FINGERPRINT_START_IN = 300.0
 
         /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了、要恢复的那份备份没了 */
-        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "relay_gone")
+        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "relay_gone")
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"

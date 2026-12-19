@@ -1,10 +1,10 @@
 import Foundation
 
-// 账号浏览器的资料（cca 4.0.27 起，PROTOCOL 2.2 的 `browser`、`can.browser`，4.4b 的 `cca [codex|agy] browser …`）：备份、恢复是无交互命令（恢复要同意），
-// 导出、导入先弹面板选文件，再开提问会话问口令。
+// 账号专属的浏览器（cca 4.0.27 起，PROTOCOL 2.2 的 `browser`、`can.browser`，4.4b 的 `cca [codex|agy] browser …`）：备份、恢复是无交互命令（恢复要同意），
+// 导出、导入先弹面板选文件，再开提问会话问口令；安装引导（4.1.0 起）、还没准备好时打开网页版是提问会话，换配置要同意。
 
 func browserProtocolTests() {
-    section("浏览器资料：命令、码、state 里的字段、说法")
+    section("账号专属的浏览器：命令、码、state 里的字段、说法")
     let bk = CcaCommand.browserBackup(.codex, key: "工作(bob@example.com)")
     let rs = CcaCommand.browserRestore(.agy, key: "k", backup: "20261107-083459")
     check("命令：[codex|agy] browser backup KEY、browser restore KEY 编号（跑完为止，和打开网页版同一个闸门，不是后台的活）",
@@ -19,11 +19,22 @@ func browserProtocolTests() {
           ex.arguments == ["codex", "browser", "export", "k", "/Users/me/工作 浏览器资料.ccab", "--force"] && ex.inApp && !ex.needsForms
           && im.arguments == ["browser", "import", "k", "/Users/me/a.ccab"] && im.inApp && !im.needsForms
           && ex.title == "导出 工作 的浏览器资料" && im.title == "导入 工作 的浏览器资料")
+    let team = CcaCommand.browserConfig(.codex, key: "k", team: true), own = CcaCommand.browserConfig(.claude, key: "k", team: false)
+    check("命令：[codex|agy] browser config team|own KEY（改用 Team 定的、换回自己的）：只改一个文件，不用等它跑完；和打开网页版同一个闸门",
+          team.arguments == ["codex", "browser", "config", "team", "k"] && own.arguments == ["browser", "config", "own", "k"]
+          && !team.runsToCompletion && team.gate == "launch:codex:k" && team.key == "k" && team.tool == .codex && !team.isBackground)
+    let setup = Handoff.browserSetup(prefix: ["agy"], key: "k", name: "工作"), web = Handoff.webSetup(prefix: [], key: "k", name: "工作")
+    check("安装引导、还没准备好时打开网页版：提问会话（要 hello.forms）",
+          setup.arguments == ["agy", "browser", "setup", "k"] && setup.inApp && setup.needsForms
+          && web.arguments == ["web", "k"] && web.inApp && web.needsForms)
     check("结果码、失败码、同意项都认得",
-          [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport, .browserKernel].allSatisfy(ResultCode.allKnown.contains)
+          [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport, .browserKernel, .browserSetup, .browserConfig]
+              .allSatisfy(ResultCode.allKnown.contains)
           && [FailCode.browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort, .browserPass, .browserForeign,
-              .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome].allSatisfy(FailCode.allKnown.contains)
-          && ConsentItem.allKnown.contains(.browserRestore))
+              .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome, .browserSetup, .browserServiceOff, .browserDownload,
+              .browserKernelBusy, .browserKernelBad, .browserConfigNone].allSatisfy(FailCode.allKnown.contains)
+          && [ConsentItem.browserRestore, .browserConfig].allSatisfy(ConsentItem.allKnown.contains)
+          && TerminalCode.allKnown.contains(.browserSetup))
     let old = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
     check("旧版 cca 没有 can.browser、browser：当作没有这一节", !old.can.browser && old.browser == nil)
     let odd = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["browser": true],
@@ -33,7 +44,15 @@ func browserProtocolTests() {
                              tool: .claude)
     check("browser：空的编号当作还没有；没有编号、时间的备份丢掉，照时间排（最新的在前）；不认识的 auto 当作自动备份；没写 keep 当作 5",
           odd.can.browser && odd.browser?.id == nil && odd.browser?.backups.map(\.id) == ["20261105-000000", "20261101-000000"]
-          && odd.browser?.keep == 5 && odd.browser.map { Texts.browserBackupNote($0.backups[1]) } == "自动备份 · 10 B")
+          && odd.browser?.keep == 5 && odd.browser.map { Texts.browserBackupItem($0.backups[1], now: 1793500060) }?.hasSuffix(" · 自动备份 · 10 B") == true)
+    let newer = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["browser": true],
+                                "browser": ["setup": ["ready": false, "step": "zz_step", "action": "zz_do", "why": "以后的 cca 才有的一步",
+                                                      "steps": [["id": "service", "done": true], ["done": true], ["id": "zz_step", "done": false]]],
+                                            "config": ["state": "zz_state", "now": ["model": "", "chip": "Apple M9"]]]], tool: .claude).browser
+    check("以后的 cca 加了步骤、动作、配置的状态：照样能接着做（按钮「继续…」），标题照说；认不出的状态当没有",
+          newer?.setup?.ready == false && newer?.setup?.canContinue == true && newer?.setup?.steps.count == 2 && newer?.setup?.left == 1
+          && newer?.setup.map(Texts.browserStep) == "准备专属的浏览器" && newer?.setup?.action.map(Texts.browserStepAction) == "继续…"
+          && newer?.config?.state == BrowserConfigState.none && Texts.browserComputer(newer) == "Apple M9")
     guard let s = loadFixture(StateDoc.self, "state.json") else { return }
     let all = s.tools.flatMap(\.accounts)
     let bob = all.first { $0.key == "工作(bob@example.com)" }?.browser
@@ -46,40 +65,73 @@ func browserProtocolTests() {
           bob?.id == "9f2c41d07ab35e68" && bob?.backups.map(\.id) == ["20261107-083459", "20261106-074102"] && bob?.latest?.auto == nil
           && bob?.backups.last?.auto == "restore" && bob?.used == true && bob?.keep == 5 && bob?.device == "mini"
           && carol?.can.browser == true && carol?.browser?.id == nil && carol?.browser?.used == false && carol?.browser?.backups.isEmpty == true
+          && bob?.cloudSyncedEpoch == 1793990000 && bob?.teamProfile == true && carol?.browser?.teamProfile == false
           && dave?.from?.device == "mac-air" && dave?.from?.madeEpoch == 1793900000 && dave?.backups.first?.auto == "import")
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(identifier: "UTC")!
     let now = 1794041000.0   // 2026-11-07 08:43（UTC），周六
-    check("说法：编号取前 8 位、哪天在哪台设备上建的；还没打开过说什么时候建；从哪台 Mac 导入、哪天导出的",
-          bob.map { Texts.browserProfile($0, now: now, calendar: utc) } == "编号 9f2c41d0 · 11 月 1 日在 mini 上建的"
-          && Texts.browserProfile(carol?.browser, now: now, calendar: utc) == "还没有：第一次经 cca 打开这个账号的浏览器时建"
-          && Texts.browserProfile(nil, now: now, calendar: utc) == "还没有：第一次经 cca 打开这个账号的浏览器时建"
-          && dave?.from.map { Texts.browserOrigin($0, now: now, calendar: utc) } == "从 mac-air 导入（11 月 5 日导出）")
-    check("一份备份：什么时候（今天的写几点、昨天的「昨天 几点」）、为什么、多大（和 cca 的 size_text 一样 1000 进位）",
-          bob.map { Texts.browserBackupWhen($0.backups[0], now: now, calendar: utc) } == "08:34"
-          && bob.map { Texts.browserBackupWhen($0.backups[1], now: now, calendar: utc) } == "昨天 07:41"
-          && bob.map { Texts.browserBackupNote($0.backups[0]) } == "手动备份 · 1.0 MB"
-          && bob.map { Texts.browserBackupNote($0.backups[1]) } == "恢复前自动备份 · 988 KB"
-          && dave.map { Texts.browserBackupNote($0.backups[0]) } == "导入前自动备份 · 52 KB"
-          && Texts.browserSize(999) == "999 B" && Texts.browserSize(1_500_000_000) == "1.5 GB")
-    let withChip = Account.sample([
-        "key": "chip@example.com", "kind": "oauth", "can": ["browser": true],
-        "browser": [
-            "id": "9f2c41d07ab35e68", "chip": "Apple M4", "created_epoch": 1793500000, "device": "mini", "used": true,
-            "backups": [["id": "20261107-083459", "at_epoch": 1794040499, "size": 2048, "files": 3, "auto": "migrate"]]
-        ]
-    ], tool: .claude).browser
-    check("CCA-Chromium 固定硬件指纹芯片档位与首次切换旧资料的自动迁移备份说法",
-          withChip?.chip == "Apple M4"
-          && withChip.map { Texts.browserProfile($0, now: now, calendar: utc) } == "编号 9f2c41d0 · Apple M4 · 11 月 1 日在 mini 上建的"
-          && withChip.map { Texts.browserBackupNote($0.backups[0]) } == "内核迁移前自动备份 · 2 KB")
+    let cloudOnly = Account.sample(["key": "c@example.com", "kind": "oauth", "can": ["browser": true],
+                                    "browser": ["cloud_synced_epoch": 1793990000,
+                                                "backups": [["id": "20261101-022640", "at_epoch": 1793500000, "size": 2048, "files": 3, "auto": "migrate"]]]],
+                                   tool: .claude).browser
+    func setupDoc(_ step: String, _ action: String) -> BrowserSetup? {
+        Account.sample(["key": "s@example.com", "kind": "oauth", "can": ["browser": true],
+                        "browser": ["setup": ["ready": false, "step": step, "action": action, "steps": [["id": step, "done": false]]]]], tool: .claude).browser?.setup
+    }
+    let grace = all.first { $0.key == "grace@example.com" }?.browser, erin = all.first { $0.key == "erin@example.com" }?.browser
+    check("安装引导：差哪一步、按钮是什么、为什么（cca 写的那句原样显示）；都好了的、旧版 cca 没有这一项的不提",
+          bob?.setup?.ready == true && bob?.setup?.canContinue == false && bob?.setup?.team == "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"
+          && carol?.browser?.setup?.canContinue == true && carol?.browser?.setup?.left == 1 && carol?.browser?.setup?.admin == true
+          && carol?.browser?.setup.map(Texts.browserStep) == "给这个账号启用" && carol?.browser?.setup?.action.map(Texts.browserStepAction) == "启用"
+          && carol?.browser?.setup?.why == "「书房组」的 Pro 套餐还有 48 个名额（已用 2/50）" && erin?.setup == nil && erin?.config == nil)
+    check("每一步的标题和按钮：激活、续上、安装、启用、名额满了、对名单、同步都有；要请管理员做的没有按钮",
+          [("service", "activate", "激活浏览器服务", "激活…"), ("service", "renew", "续上浏览器服务", "续上…"), ("kernel", "install", "安装专属的浏览器", "安装"),
+           ("slot", "enable", "给这个账号启用", "启用"), ("slot", "upgrade", "独立浏览器的名额满了", "处理…"),
+           ("slot", "roster", "和授权网关对一遍名单", "再试一次"), ("slot", "sync", "同步 Team 的配置", "同步")].allSatisfy { step, act, title, button in
+              let s = setupDoc(step, act)
+              return s.map(Texts.browserStep) == title && s?.action.map(Texts.browserStepAction) == button && s?.canContinue == true
+          } && setupDoc("slot", "ask").map(Texts.browserStep) == "请 Team 的管理员启用" && setupDoc("slot", "ask")?.canContinue == false)
+    check("网站看到的是什么样的电脑：机型 · 芯片；还没打开过的说什么时候定；旧版 cca 只有芯片",
+          Texts.browserComputer(bob) == "MacBook Air 13\" · Apple M3" && Texts.browserComputer(grace) == "MacBook Pro 14\" · Apple M3 Pro"
+          && Texts.browserComputer(carol?.browser) == "第一次打开时定下来" && Texts.browserComputer(nil) == "第一次打开时定下来"
+          && Texts.browserHardware(nil) == nil)
+    func note(_ state: String, theirs: Bool = true) -> String {
+        var config: [String: Any] = ["state": state, "team": "书房组"]
+        if theirs { config["theirs"] = ["model": "MacBook Air 13\"", "chip": "Apple M2"] }
+        return Texts.browserComputerNote(Account.sample(["key": "x@example.com", "kind": "oauth", "can": ["browser": true],
+                                                         "browser": ["config": config]], tool: .claude).browser)
+    }
+    check("和 Team 定的一样不一样：一句话说清楚；不一样的说 Team 定的是什么",
+          Texts.browserComputerNote(bob) == "网站看到的电脑，和「书房组」定的一致"
+          && Texts.browserComputerNote(grace) == "网站看到的电脑，和「书房组」定的不一样（MacBook Air 13\" · Apple M2）"
+          && note("pending") == "「书房组」换了新的一版（MacBook Air 13\" · Apple M2），下次打开时换上"
+          && note("first") == "用「书房组」定的：MacBook Air 13\" · Apple M2" && note("first", theirs: false) == "用「书房组」定的那一份"
+          && note("none") == "网站看到的电脑：定下来以后一直是这一台" && Texts.browserComputerNote(nil) == "网站看到的电脑：定下来以后一直是这一台")
+    check("悬停说细节：几核、内存、屏幕、系统，编号的前 8 位、哪天在哪台设备上建的；导入的说从哪来；还没打开过的照说",
+          Texts.browserDetail(bob, now: now, calendar: utc)
+              == "8 核，内存 16 GB，硬盘 512 GB，屏幕 1470×956，macOS 15.6.1\n资料编号 9f2c41d0，11 月 1 日在 mini 上建的"
+          && Texts.browserDetail(dave, now: now, calendar: utc).hasSuffix("在 mac-air 上建的\n从 mac-air 导入（11 月 5 日导出）")
+          && Texts.browserDetail(carol?.browser, now: now, calendar: utc) == "还没打开过这个账号的浏览器")
+    check("上次备份：这台 Mac 上的、云端的里面最近的一次（今天的写几点、昨天的「昨天 几点」）；都没有就没有这一行",
+          Texts.browserBackedUp(bob, now: now, calendar: utc) == "上次备份：08:34，在这台 Mac 上"
+          && Texts.browserBackedUp(dave, now: now, calendar: utc) == "上次备份：昨天 18:33，在这台 Mac 上"
+          && Texts.browserBackedUp(cloudOnly, now: now, calendar: utc) == "上次备份：昨天 18:33，在云端"
+          && Texts.browserBackedUp(carol?.browser, now: now, calendar: utc) == nil && Texts.browserBackedUp(nil, now: now, calendar: utc) == nil)
+    check("「恢复到」里的一份：什么时候、为什么、多大（和 cca 的 size_text 一样 1000 进位）",
+          bob.map { Texts.browserBackupItem($0.backups[0], now: now, calendar: utc) } == "08:34 · 手动备份 · 1.0 MB"
+          && bob.map { Texts.browserBackupItem($0.backups[1], now: now, calendar: utc) } == "昨天 07:41 · 恢复前自动备份 · 988 KB"
+          && dave.map { Texts.browserBackupItem($0.backups[0], now: now, calendar: utc) } == "昨天 18:33 · 导入前自动备份 · 52 KB"
+          && cloudOnly.map { Texts.browserBackupItem($0.backups[0], now: now, calendar: utc) } == "周日 02:26 · 换浏览器前自动备份 · 2 KB"
+          && Texts.browserSize(999) == "999 B" && Texts.browserSize(1_500_000_000) == "1.5 GB",
+          ([bob?.backups.first, bob?.backups.last, dave?.backups.first, cloudOnly?.backups.first].compactMap { $0 }
+              .map { Texts.browserBackupItem($0, now: now, calendar: utc) }).joined(separator: " / "))
     check("导出的文件名：账号的名字（/、: 换成 -）+「 浏览器资料.ccab」",
           AppModel.browserFileName(Account.sample(["key": "a/b:c(x@example.com)", "alias": "a/b:c", "name": "a/b:c", "kind": "oauth"], tool: .claude))
               == "a-b-c 浏览器资料.ccab")
 }
 
 @MainActor func browserModelTests() async {
-    section("浏览器资料：App 里的备份、恢复、导出、导入")
+    section("账号专属的浏览器：App 里的备份、恢复、导出、导入、安装引导、换配置")
     guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }),
           let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }) else {
         check("读演示数据", false)
@@ -181,4 +233,59 @@ func browserProtocolTests() {
     check("导入：选好了文件：开提问会话 cca browser import KEY 文件（还没打开过的账号也能导入）",
           await waitUntil { !t3.started.isEmpty } && t3.started == [["browser", "import", "carol@example.com", "/Users/me/a.ccab"]], "\(t3.started)")
     m3.shutdown()
+
+    // 还没准备好的账号（carol：还没给它启用）：「网页版」照样点得了，cca 先一步步弄好再接着打开；账号页上的按钮从差的那一步开始
+    let cfgGrant = "browser_config:grace-example-com-0d1e2f:team"
+    let cfgAsk = ConsentEvent(item: .browserConfig, scope: "grace-example-com-0d1e2f:team", grant: cfgGrant, title: "更换 grace@example.com 的浏览器配置",
+                              question: "让 grace@example.com 的浏览器改用「书房组」定的配置吗？", detail: "网站会当成换了一台电脑", severity: .warn, defaultYes: true)
+    func setupTransport(_ hello: String) -> ScriptedTransport {
+        ScriptedTransport { r, _ in
+            let a = r.arguments
+            if a == ["_gui", "hello"] { return response(0, stdout: hello) }
+            if a == ["_gui", "state"] { return response(0, stdout: state) }
+            if a.prefix(3) == ["browser", "config", "team"] {
+                guard r.grants.contains(cfgGrant) else { return response(3, [.consent(cfgAsk), .fail(FailEvent(code: .error, message: "要先同意"))]) }
+                return response(0, [.result(ResultEvent(code: .browserConfig, message: "换成了「书房组」定的配置，下次打开时生效", tool: .claude, key: a.last))])
+            }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+    }
+    let t4 = setupTransport(hello)
+    let m4 = makeModel(t4, prompter: ScriptedPrompter([true]))
+    await m4.start()
+    guard let carol4 = m4.account(carolRef), let bob4 = m4.account(bobRef) else {
+        check("演示数据里有 bob、carol", false)
+        m4.shutdown()
+        return
+    }
+    m4.openWeb(carolRef)
+    check("还没准备好时点「网页版」：提问会话 cca web KEY（弄好了接着打开），不是直接打开",
+          m4.webReachable(carol4) && t4.started == [["web", "carol@example.com"]] && m4.activity(carolRef) == nil, "\(t4.started)")
+    m4.dismissSheet()
+    m4.browserSetup(carol4)
+    m4.browserSetup(bob4)
+    check("「启用」：提问会话 cca browser setup KEY；都好了的账号不开", t4.started.last == ["browser", "setup", "carol@example.com"] && t4.started.count == 2, "\(t4.started)")
+    m4.dismissSheet()
+    m4.openWeb(bobRef)
+    check("都好了的账号照旧直接打开", await waitUntil { t4.requests.contains { $0.arguments == ["web", bobKey] } } && t4.started.count == 2)
+    let graceRef = AccountRef(tool: .claude, key: "grace@example.com")
+    m4.browserConfig(graceRef, team: true)
+    let switching = m4.browserWorking[graceRef]
+    check("「改用 Team 的…」：进行中说「正在换配置…」；cca 先要同意，同意了带着授权重跑，提示 cca 的那句话",
+          await waitUntil { m4.browserWorking[graceRef] == nil } && switching == Texts.browserSwitching
+          && t4.requests.filter { $0.arguments == ["browser", "config", "team", "grace@example.com"] }.map(\.grants) == [[], [cfgGrant]]
+          && m4.toast?.text == "换成了「书房组」定的配置，下次打开时生效", "\(m4.toast?.text ?? "")")
+    m4.shutdown()
+
+    // 旧版 cca（没有表单）：还没准备好的账号不开提问会话
+    let t5 = setupTransport(tinyHello)
+    let m5 = makeModel(t5)
+    await m5.start()
+    if let c5 = m5.account(carolRef) {
+        m5.openWeb(carolRef)
+        check("cca 不支持表单时：「网页版」照旧直接打开，由 cca 说差什么",
+              await waitUntil { t5.requests.contains { $0.arguments == ["web", "carol@example.com"] } }
+              && m5.webReachable(c5) == c5.can.web && t5.started.isEmpty)
+    } else { check("演示数据里有 carol", false) }
+    m5.shutdown()
 }

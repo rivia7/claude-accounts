@@ -1032,6 +1032,18 @@ case "$*" in
 		ev '{"v":1,"ev":"consent","item":"browser_restore","scope":"s","grant":"g","title":"恢复 alice(alice@example.com) 的浏览器资料","question":"用 2026-12-16 12:14 的这份手动备份（554 B）换掉 alice(alice@example.com) 现在的浏览器资料吗？","detail":"登录状态、Local Storage、书签、历史都换成那时候的；现在的先自动备份一份，换错了还能换回来。这个账号的 Chrome 要关着","severity":"warn","default":"yes"}'
 		ev '{"v":1,"ev":"fail","code":"error","message":"要先同意：在终端里运行 cca browser restore alice 20261216-121459（会先问你）"}'
 		exit 1 ;;
+	"browser config team alice(alice@example.com)")
+		# 浏览器改用 Team 定的配置：cca 不交互时要同意 browser_config（范围是账号目录名:team）；带着同意来了才换
+		if [ -n "${CCA_GRANT:-}" ]; then
+			ev '{"v":1,"ev":"result","code":"browser_config","tool":"claude","key":"alice(alice@example.com)","message":"alice(alice@example.com) 的浏览器换成了「书房组」定的配置，下次打开时生效"}'
+			exit 0
+		fi
+		ev '{"v":1,"ev":"consent","item":"browser_config","scope":"s","grant":"g","title":"更换 alice(alice@example.com) 的浏览器配置","question":"让 alice(alice@example.com) 的浏览器改用「书房组」定的配置吗？","detail":"从 MacBook Pro 14\" · Apple M4 Pro 换成 MacBook Air 13\" · Apple M3。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动，以后能换回来","severity":"warn","default":"yes"}'
+		ev '{"v":1,"ev":"fail","code":"error","message":"要先同意：在终端里运行 cca browser config team alice（会先问你）"}'
+		exit 1 ;;
+	"browser config own alice(alice@example.com)")
+		ev '{"v":1,"ev":"fail","code":"browser_config_none","message":"这台 Mac 没有 alice(alice@example.com) 自己原来的配置：它一直用的就是现在这一份"}'
+		exit 1 ;;
 	"remote off")
 		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"x","grant":"x","title":"t","question":"q","detail":"d","severity":"warn","default":"yes"}'
 		exit 1 ;;

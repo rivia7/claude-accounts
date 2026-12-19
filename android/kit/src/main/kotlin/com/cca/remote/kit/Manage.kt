@@ -3,8 +3,8 @@
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、
 // 开关状态栏里的本次金额、
 // 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
-// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、备份和恢复账号浏览器的资料、代理中转（换、测速、填优选 IP、
-// 测延迟：Relay.kt）；
+// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、备份和恢复账号浏览器的资料、换账号浏览器的配置、
+// 代理中转（换、测速、填优选 IP、测延迟：Relay.kt）；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
@@ -88,6 +88,13 @@ sealed class ManageOp {
      * （browser_restore，现在的会先自动备份一份）：granted 是手机上已经同意了它问的那几句（启动器自己算这个账号和这一份备份的范围）
      */
     data class BrowserRestore(val account: String, val backup: String, val granted: Boolean) : ManageOp()
+
+    /**
+     * 账号的浏览器改用 Team 给它定的配置（team 是 true），或者换回那台电脑自己原来的（cca browser config team|own 账号，cca 4.1.0 起）：账号的状态里
+     * browser 的 config 是 differs、ownKept 是 true 时才有。网站会当成换了一台电脑：那台电脑先要同意（browser_config），granted 是手机上已经同意了；
+     * 下次打开这个账号的浏览器时生效
+     */
+    data class BrowserConfig(val account: String, val team: Boolean, val granted: Boolean) : ManageOp()
 
     /**
      * 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
@@ -215,6 +222,11 @@ sealed class ManageOp {
                     if (!lowerHex(account, 16) || !AccountBrowser.stampOK(backup)) return null
                     s.append("\"browser_restore\",\"a\":\"$account\",\"b\":\"$backup\"")
                     if (granted) s.append(",\"g\":\"browser_restore\"")
+                }
+                is BrowserConfig -> {
+                    if (!lowerHex(account, 16)) return null
+                    s.append("\"browser_config\",\"a\":\"$account\",\"b\":\"${if (team) "team" else "own"}\"")
+                    if (granted) s.append(",\"g\":\"browser_config\"")
                 }
                 is RelayUse -> {
                     if (relay != HostRelay.direct && !HostRelay.idOK(relay)) return null
@@ -346,8 +358,8 @@ sealed class ManageResult {
 
     /**
      * 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset；删除 Team 不再分配的账号：dropped_delete；用一份备份换掉
-     * 账号浏览器现在的资料：browser_restore）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上同意再做一次（重置额度、删除、
-     * 恢复浏览器的资料是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
+     * 账号浏览器现在的资料：browser_restore；换账号浏览器的配置：browser_config）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上
+     * 同意再做一次（重置额度、删除、浏览器的那两样是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
      */
     data class Consent(val item: String, val title: String, val question: String, val detail: String, val scope: String) : ManageResult()
 

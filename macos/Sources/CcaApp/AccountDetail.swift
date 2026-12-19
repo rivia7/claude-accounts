@@ -57,7 +57,7 @@ struct AccountDetail: View {
                         if a.can.devices { DevicesSection(account: a) }
                         // 邮箱助手：收登录邮件的 Gmail、最近的登录邮件、在浏览器里打开 / 复制验证码（整行）
                         if model.mailSupported, a.can.mailSection { MailSection(account: a) }
-                        // 浏览器资料：这个账号专属的 Chrome 用的那一份、这台 Mac 上的备份，换一台 Mac 的导出、导入（整行；macOS 上的官方账号）
+                        // 浏览器：这个账号专属的浏览器准备好了没有、网站看到的是什么样的电脑、上次备份（整行；macOS 上的官方账号）
                         if a.can.browser { BrowserSection(account: a) }
                     }
                     .padding(.top, 24)
@@ -214,8 +214,9 @@ struct DetailHeader: View {
                     Label("网页版", systemImage: "safari")
                 }
                 .buttonStyle(.glass)
-                .disabled(!a.can.web || busy)
-                .help(reason("web", a) ?? "在这个账号专属的 Chrome 资料中打开网页版，经账号的出口访问")
+                .disabled(!model.webReachable(a) || busy)
+                .help(reason("web", a) ?? (a.browser?.setup?.ready == false ? "先把账号专属的浏览器准备好，接着打开网页版"
+                                           : "在这个账号专属的浏览器中打开网页版，经账号的出口访问"))
             }
             SessionButton(account: a, prominent: (a.isAPI || !hasApp) && !needsLogin, unavailable: reason("cli", a))
             Menu {
@@ -243,7 +244,7 @@ struct DetailHeader: View {
             if !a.can.app, model.features(a.tool).app, let w = a.canWhy["app"] {
                 out.append("打开 App：" + Texts.canWhy(w, appLabel: label, tool: a.tool))
             }
-            if !a.can.web, let w = a.canWhy["web"] { out.append("网页版：" + Texts.canWhy(w, appLabel: label, tool: a.tool)) }
+            if !model.webReachable(a), let w = a.canWhy["web"] { out.append("网页版：" + Texts.canWhy(w, appLabel: label, tool: a.tool)) }
         }
         if !a.can.cli, let w = a.canWhy["cli"] { out.append("终端：" + Texts.canWhy(w, appLabel: label, tool: a.tool)) }
         return out
@@ -254,7 +255,7 @@ struct DetailHeader: View {
         let allowed: Bool
         switch action {
         case "app": allowed = a.can.app
-        case "web": allowed = a.can.web
+        case "web": allowed = model.webReachable(a)
         case "cli": allowed = a.can.cli
         default: allowed = a.can.usage
         }

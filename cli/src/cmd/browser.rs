@@ -13,11 +13,15 @@
 //! 没做成时 stdout 是一行 `原因码\t原因`、退出码 1（bash 的 `browser_fail` 把原因码当 `FAIL_CODE`）。
 
 pub mod cdp;
+pub mod config;
 pub mod cookies;
 pub mod identity;
 pub mod kernel;
 pub mod pack;
+pub mod setup;
 
+use super::team::commercial::resolve_in;
+use super::team::plans::Paint;
 use super::{arity, Cmd};
 use crate::core::base::{Lock, RO};
 use crate::core::model::{acct_id, adir, parse_key};
@@ -30,7 +34,11 @@ use crate::py::{base64, json, path, rand};
 use crate::{dict, out};
 use std::io::{self, Read};
 
-pub const CMDS: &[Cmd] = &[Cmd::all("browser-data", cmd_browser_data), Cmd::all("browser-kernel", kernel::cmd_browser_kernel)];
+pub const CMDS: &[Cmd] = &[
+    Cmd::all("browser-data", cmd_browser_data),
+    Cmd::all("browser-kernel", kernel::cmd_browser_kernel),
+    Cmd::all("browser-setup", setup::cmd_browser_setup),
+];
 
 /// 资料的记录（账号目录里）
 const RECORD: &str = "browser.json";
@@ -777,7 +785,7 @@ fn export_team(key: &str, file: &str, force: bool) -> R<(usize, usize, u64, Stri
         Err((code, why)) => return refuse(code, why),
     };
     let Some(k_bytes) = crate::py::hash::from_hex(&access.key_hex).filter(|b| b.len() == 32) else {
-        return refuse("browser_team_key", "Team 浏览器密钥格式不正确");
+        return refuse("browser_team_key", "这台设备拿到的密钥不对：先运行 cca team sync 同步一次");
     };
     let mut k32 = [0u8; 32];
     k32.copy_from_slice(&k_bytes);
@@ -806,7 +814,7 @@ fn open_payload_bytes(data: &[u8], pass: &[u8], label: &str) -> R<Dict> {
         Err(pack::Bad::NoTeamKey) => {
             return refuse(
                 "browser_team_key",
-                "这份资料由 Team 零知识密钥加密保护：这台设备未加入该 Team 或未获授此账号的浏览器访问权限（请先运行 cca team sync 或联系管理员授权）",
+                "这份资料是用 Team 的密钥加密的，这台设备打不开：先运行 cca team sync 同步一次；还是不行，就请管理员把这个账号分给这台设备",
             )
         }
     };
@@ -995,6 +1003,7 @@ fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, us
                 identity::reconcile_fingerprint_for_kernel_version(&fp, &b.chromium_version);
             }
             rec.set("fingerprint", fp);
+            config::after_import(key, &rec); // 指纹跟着这份资料走：和 Team 定的是不是同一份重新定
         }
     }
     rec.set(
@@ -1011,8 +1020,8 @@ fn auto_text(a: Option<&str>) -> &'static str {
     match a {
         Some("restore") => "恢复前自动备份",
         Some("import") => "导入前自动备份",
-        Some("pull") => "云端拉取前自动备份",
-        Some("migrate") => "内核迁移前自动备份",
+        Some("pull") => "从云端恢复前自动备份",
+        Some("migrate") => "换浏览器前自动备份",
         Some(_) => "自动备份",
         None => "手动备份",
     }
@@ -1024,18 +1033,18 @@ fn require_cloud_access(email: &str) -> R<(super::team::commercial::AccountBrows
         Ok(None) => {
             return refuse(
                 "browser_no_cloud",
-                format!("{} 尚未加入已激活浏览器云服务的 Team：请先运行 cca team activate", name_now()),
+                format!("{} 还用不了云端：要先给它的 Team 激活浏览器服务（cca browser setup）", name_now()),
             )
         }
         Err((code, why)) => return refuse(code, why),
     };
     if access.endpoint.is_empty() {
-        return refuse("browser_no_cloud", format!("Team「{}」未配置商业云端同步地址：请运行 cca team activate", access.team_name));
+        return refuse("browser_no_cloud", format!("「{}」是离线激活的，没有云端：联网再激活一次就有", access.team_name));
     }
     let (Some(grant), Some(roster), Some(seat)) = (&access.grant, &access.roster, &access.seat) else {
         return refuse(
             "browser_no_cloud",
-            format!("Team「{}」缺少有效的配额或席位签名：请先运行 cca team activate 或 cca team sync", access.team_name),
+            format!("这台设备在「{}」里的凭证不完整：先运行 cca team sync 同步一次", access.team_name),
         );
     };
     let meta = dict! {
@@ -1069,7 +1078,7 @@ fn record_cloud_sync(key: &str, rev: &str, cookies_n: usize, bytes_n: u64, dir: 
 fn cloud_push(key: &str, email: &str) -> R<()> {
     let (access, meta) = require_cloud_access(email)?;
     let Some(k_bytes) = crate::py::hash::from_hex(&access.key_hex).filter(|b| b.len() == 32) else {
-        return refuse("browser_team_key", "Team 浏览器密钥格式不正确");
+        return refuse("browser_team_key", "这台设备拿到的密钥不对：先运行 cca team sync 同步一次");
     };
     let mut k32 = [0u8; 32];
     k32.copy_from_slice(&k_bytes);
@@ -1081,7 +1090,7 @@ fn cloud_push(key: &str, email: &str) -> R<()> {
             return refuse(
                 "browser_big",
                 format!(
-                    "加密后的浏览器资料（{}）超出当前套餐云端单槽上限（{}）",
+                    "这份资料加密以后有 {}，比套餐里云端一份的上限（{}）大：删掉一些站点数据，或者升级套餐",
                     size_text(sealed.len() as u64),
                     size_text(g.vault_max_bytes as u64)
                 ),
@@ -1155,11 +1164,11 @@ fn cloud_pull(key: &str, email: &str, version_sel: &str) -> R<()> {
     let d = open_payload_bytes(&body, b"", "云端加密备份")?;
     let tool = d.str("tool").unwrap_or_default();
     if &*tool != t().name {
-        return refuse("browser_mismatch", format!("云端槽位里的资料属于 {tool}，不是 {} 账号的", t().label));
+        return refuse("browser_mismatch", format!("云端的这一份是 {tool} 账号的，不是 {} 账号的", t().label));
     }
     let theirs = d.str("email").unwrap_or_default().to_lowercase();
     if email.is_empty() || theirs != email.to_lowercase() {
-        return refuse("browser_mismatch", format!("云端槽位里的资料属于 {theirs}，不是 {} 的", name_now()));
+        return refuse("browser_mismatch", format!("云端的这一份是 {theirs} 的，不是 {} 的", name_now()));
     }
     let from_dev = d.str("device").map(|s| s.to_string()).unwrap_or_default();
     let made = d.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
@@ -1190,13 +1199,20 @@ fn cloud_versions(email: &str) -> R<()> {
     Ok(())
 }
 
-/// `cca [codex|agy] browser [账号]`：这份资料的记录、固定指纹和备份
-fn status(key: &str) -> R<()> {
+/// `cca [codex|agy] browser [账号]`：能不能用（还差哪一步）、这份资料的记录、硬件配置和备份
+fn status(key: &str, paint: Paint) -> R<()> {
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
     let tool = t();
+    let env = setup::Env::load();
+    let (_, email) = parse_key(key);
+    let ready = setup::of(&env, Some(tool), &email);
+    let rec = record_of(&acc);
+    let shown = crate::py::text::sh_quote(&name_now());
+    let cfg =
+        config::lines(&acc, rec.as_ref(), config::team_config(&env.views, tool, &email).as_ref(), &name_now(), tool.cmd, false);
     out!("{} 账号「{}」的浏览器资料", tool.label, name_now());
-    match record_of(&acc) {
+    match &rec {
         Some(r) => {
             let made = r.get("created").and_then(|x| x.as_num()).map(when).unwrap_or_default();
             out!(
@@ -1205,8 +1221,8 @@ fn status(key: &str) -> R<()> {
                 made,
                 r.get("device").map_or(String::new(), |d| d.py_str())
             );
-            if let Some(chip) = identity::chip_of(&r) {
-                out!("  硬件指纹  {chip}（按账号固定，跨设备导出跟随）");
+            for l in &cfg {
+                out!("{l}");
             }
             if let Some(f) = r.dict("from") {
                 let made = f.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
@@ -1225,23 +1241,40 @@ fn status(key: &str) -> R<()> {
                 out!("  云端同步  {at} 最近一次{dir}（版本 {rev}）");
             }
         }
-        None if has_content(&live) => out!("  资料编号  还没定（下次打开这个账号的浏览器、备份或导出时定下）"),
-        None => out!("  还没用过：第一次打开这个账号的浏览器（{} web）时建", tool.cmd),
+        None => {
+            if has_content(&live) {
+                out!("  资料编号  还没定（下次打开这个账号的浏览器、备份或导出时定下）");
+            } else {
+                out!("  还没用过：第一次打开这个账号的浏览器（{} web {shown}）时建", tool.cmd);
+            }
+            for l in &cfg {
+                out!("{l}");
+            }
+        }
+    }
+    if ready.ready() {
+        out!("  浏览器    {}", ready.summary(&env, paint));
     }
     let list = backups(&acc);
     if list.is_empty() {
-        out!("  备份      还没有（{} browser backup {}）", tool.cmd, crate::py::text::sh_quote(&name_now()));
+        out!("  备份      还没有（{} browser backup {shown}）", tool.cmd);
     } else {
         out!("  备份（最多留 {KEEP} 份）");
         for (i, b) in list.iter().enumerate() {
             out!("    {}  {}  {:>8}  {}", i + 1, when(b.at), size_text(b.size), auto_text(b.auto.as_deref()));
         }
     }
+    if !ready.ready() {
+        out!("还不能打开，差下面标着 › 的那一步（一步步来：{} browser setup {shown}）", tool.cmd);
+        for l in ready.lines(&env, paint) {
+            out!("{l}");
+        }
+    }
     Ok(())
 }
 
-/// `_gui state` 账号的 `browser`（PROTOCOL 2.2）：只读，不建记录
-pub fn state_view(tool: &Tool, key: &str) -> V {
+/// `_gui state` 账号的 `browser`（PROTOCOL 2.2）：只读，不建记录。env 是几个账号共用的一份（Team、内核、机型的名字）
+pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
     let acc = dir_of(tool, key);
     let rec = record_of(&acc);
     let num = |d: &Dict, k: &str| d.get(k).and_then(|x| x.as_num()).map_or(V::None, |x| V::Int(x.floor() as i64));
@@ -1264,7 +1297,8 @@ pub fn state_view(tool: &Tool, key: &str) -> V {
         .and_then(|x| x.as_num())
         .map_or(V::None, |x| V::Int(x.floor() as i64));
     let (_, email) = parse_key(key);
-    let team_profile = super::team::commercial::resolve_account_browser(tool, &email).ok().flatten().is_some();
+    let team_profile = resolve_in(&env.views, tool, &email).is_ok_and(|a| a.is_some());
+    let team = config::team_config(&env.views, tool, &email);
     V::Dict(dict! {
         "id" => rec.as_ref().map_or(V::None, |r| r.at("id")),
         "chip" => rec.as_ref().and_then(identity::chip_of).map_or(V::None, V::from),
@@ -1273,6 +1307,10 @@ pub fn state_view(tool: &Tool, key: &str) -> V {
         "from" => from,
         "cloud_synced_epoch" => cloud_epoch,
         "team_profile" => team_profile,
+        // 还差哪一步（装内核、给账号启用……），都好了是 ready
+        "setup" => setup::of(env, Some(tool), &email).doc(),
+        // 这个账号的浏览器是什么样子的电脑、和 Team 定的对得怎样
+        "config" => config::state_view(&acc, rec.as_ref(), team.as_ref(), &env.models),
         "used" => has_content(&path::join(&acc, "chrome")),
         "keep" => KEEP as i64,
         "backups" => V::List(List::from_vec(list)),
@@ -1280,7 +1318,8 @@ pub fn state_view(tool: &Tool, key: &str) -> V {
 }
 
 /// py browser-data status|backup|pick|restore|export|peek|import …（bash 的 cmd_browser_data）：
-/// - `status 账号`：给人看的几行
+/// - `status 账号 [--color]`：给人看的几行
+/// - `config 账号 [peek|team|own]`：浏览器的硬件配置——给人看的几行、给 bash 拼问题的一行、改用 Team 的或者这台自己的
 /// - `backup 账号`：编号、大小、文件数、清掉了几份旧的
 /// - `pick 账号 [latest|第几新|编号]`：编号、时间、大小、为什么（恢复前给人确认）
 /// - `restore 账号 [latest|第几新|编号]`：编号、时间、自动备份的编号（没有是空行）
@@ -1350,7 +1389,25 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
     }
     let live = path::join(&acc, "chrome");
     match op {
-        "status" => status(key),
+        "status" => status(key, Paint::of(super::arg(args, 2, "") == "--color")),
+        "config" => match super::arg(args, 2, "") {
+            "peek" => config::peek(key),
+            "team" | "own" => {
+                let _lock = Lock::acquire()?;
+                config::switch(key, args[2].as_str())
+            }
+            "" => {
+                let rec = record_of(&acc);
+                let views = super::team::commercial::all_team_browser_views();
+                let team = config::team_config(&views, t(), &email);
+                out!("{} 账号「{}」的浏览器配置", t().label, name_now());
+                for l in config::lines(&acc, rec.as_ref(), team.as_ref(), &name_now(), t().cmd, true) {
+                    out!("{l}");
+                }
+                Ok(())
+            }
+            x => refuse("browser_usage", format!("只有 team（用 Team 定的）和 own（用这台自己的），不认识 {x}")),
+        },
         "backup" => {
             need_closed(&live)?;
             let _lock = Lock::acquire()?;

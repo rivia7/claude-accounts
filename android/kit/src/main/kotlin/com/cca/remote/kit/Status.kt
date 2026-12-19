@@ -645,13 +645,31 @@ data class AccountDropped(
 
 /**
  * 账号的 browser（辅助程序 status.rs 的 browser_of，取自 PROTOCOL 2.2 账号的 browser；cca 4.0.27 起）：这个账号专属的 Chrome 一直用的
- * 那一份资料（编号、建的时候、从哪台 Mac 导入的）和那台电脑上的几份备份。Mac App 账号页「浏览器资料」一节的那几样
+ * 那一份资料（编号、建的时候、从哪台 Mac 导入的）、网站看到的是什么样的电脑、和 Team 定的一样不一样、还差哪一步，和那台电脑上的几份备份。
+ * Mac App 账号页「浏览器」一节的那几样
  */
 data class AccountBrowser(
     /** 这份资料的编号（16 个十六进制字符）：还没经 cca 打开过这个账号的浏览器是 null */
     val id: String? = null,
     /** 按账号固定的硬件档位摘要（如 "Apple M4"） */
     val chip: String? = null,
+    /**
+     * 还差哪一步才打得开这个账号的浏览器（need，cca 4.1.0 起）：service（激活浏览器服务）、kernel（安装）、slot（给这个账号启用）；
+     * 都好了、旧版的宿主是 null。在电脑上做（cca browser setup）
+     */
+    val need: String? = null,
+    /** 网站看到的是什么样的电脑（hw：机型 · 芯片，cca 4.1.0 起）；还没打开过、Team 定了的是 Team 定的那一份 */
+    val hardware: String? = null,
+    /**
+     * 和 Team 给这个账号定的配置对得怎样（cfg）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
+     * 换上）、differs（用着自己的，能改用 Team 的：ManageOp.BrowserConfig）；Team 没定、旧版的宿主是 null
+     */
+    val config: String? = null,
+    /** Team 定到第几版（rev）、定的是什么样的电脑（hwt：和正在用的不一样时才有） */
+    val revision: Int? = null,
+    val teamHardware: String? = null,
+    /** 那台电脑自己原来的配置还留着，能换回去（own） */
+    val ownKept: Boolean = false,
     /** 建的时候（Unix 秒）、在哪台设备上建的 */
     val createdEpoch: Double? = null,
     val cloudEpoch: Double? = null,
@@ -699,6 +717,12 @@ data class AccountBrowser(
             return AccountBrowser(
                 id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) },
                 chip = Texts0.nonEmpty(clean(j["chip"], 48)),
+                need = Texts0.nonEmpty(clean(j["need"], 16)),
+                hardware = Texts0.nonEmpty(clean(j["hw"], 100)),
+                config = Texts0.nonEmpty(clean(j["cfg"], 16)),
+                revision = roundedInt(j["rev"])?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),
+                teamHardware = Texts0.nonEmpty(clean(j["hwt"], 100)),
+                ownKept = jsonBool(j["own"]) ?: false,
                 createdEpoch = finiteNumber(j["made"]),
                 cloudEpoch = finiteNumber(j["cloud"]),
                 device = Texts0.nonEmpty(clean(j["dev"], 64)),

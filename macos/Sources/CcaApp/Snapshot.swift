@@ -83,6 +83,19 @@ enum Snapshot {
                     m.selection = .account(r)   // Team 给的账号：照 Team 的名单信任转发中转（没有开关）+ 这台 Mac 以前登记、不算数了的那一行
                 }
             },
+            // 账号页最下面的「浏览器」（看滚到底的那张）：都好了、和 Team 定的一致；还没给它启用（一个按钮接着做）；在用自己的配置、和 Team 定的不一样
+            Scene(name: "account-browser") { m in
+                m.tool = .claude
+                m.selection = first(.claude) { $0.browser?.config?.state == .synced }.map { .account($0) }
+            },
+            Scene(name: "account-browser-setup") { m in
+                m.tool = .claude
+                m.selection = first(.claude) { $0.browser?.setup?.ready == false }.map { .account($0) }
+            },
+            Scene(name: "account-browser-differs") { m in
+                m.tool = .claude
+                m.selection = first(.claude) { $0.browser?.config?.state == .differs }.map { .account($0) }
+            },
             Scene(name: "claude-api") { m in
                 m.tool = .claude
                 m.selection = first(.claude) { $0.isAPI && $0.health != nil }.map { .account($0) }
@@ -268,6 +281,15 @@ enum Snapshot {
                 m.selection = .sharing
                 if let t = m.teams.first(where: \.isAdmin), !m.teamExpanded.contains(t.id) { m.toggleTeam(t) }
             },
+            // 浏览器服务展开着（哪些账号用独立浏览器、给它们定的配置），各档的对照弹出来
+            Scene(name: "teams-browser") { m in
+                m.selection = .sharing
+                for t in m.teams where m.teamExpanded.contains(t.id) { m.toggleTeam(t) }
+                if let t = m.teams.first(where: \.isAdmin), !m.teamBrowserOpen.contains(t.id) { m.toggleTeamBrowser(t) }
+            },
+            Scene(name: "teams-browser-plans") { m in
+                m.browserPlansShown = m.teams.first(where: \.isAdmin)?.id
+            },
             // 按 Team 筛选：侧栏和总览只剩这个 Team 给的账号（截完改回全部，见下面）
             Scene(name: "team-filter") { m in
                 m.tool = .claude
@@ -303,8 +325,8 @@ enum Snapshot {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
-                // 代理中转在分流页最下面，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（routing-relay-more），截完滚回顶上
-                if scene.name == "routing-relay", let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
+                // 代理中转在分流页最下面、「浏览器」在账号页最下面，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（…-more），截完滚回顶上
+                if scene.name == "routing-relay" || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
                     let far = doc.frame.height - scroll.contentView.bounds.height
                     doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? far : 0))
                     try? await Task.sleep(nanoseconds: 600_000_000)
@@ -313,6 +335,7 @@ enum Snapshot {
                 }
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
+            if scene.name == "teams-browser-plans" { model.browserPlansShown = nil }
             if scene.name == "other-copy" { model.otherCopies = [] }
             if scene.name == "routing-relay" { model.relayDraft = nil }
             if scene.name == "cost-sessions" { CostSessionsPage.openAtStart = [] }
@@ -460,8 +483,8 @@ enum Snapshot {
             guide.sheet = nil
             try? await Task.sleep(nanoseconds: 600_000_000)
         }
-        // 在 App 里问完的流程（提问会话）：每一页截一张弹层（CCA_GUI_FIXTURES 里的 flow_*.flow）
-        if only.isEmpty || only.contains("flow") {
+        // 在 App 里问完的流程（提问会话）：每一页截一张弹层（CCA_GUI_FIXTURES 里的 flow_*.flow）。写 flow 是全部，也能只写其中几个的名字
+        if only.isEmpty || only.contains(where: { $0.hasPrefix("flow") }) {
             func demo(_ name: String, _ title: String) -> Handoff { Handoff(arguments: [name], title: title, inApp: true) }
             let add = Handoff.addAccount(prefix: [], product: "Claude")
             let flows: [(String, Handoff, Int)] = [
@@ -479,11 +502,14 @@ enum Snapshot {
                 ("flow-team-new", .teamNew, 0), ("flow-team-accounts", .teamNew, 1),
                 ("flow-team-deploy", .teamDeploy(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 0),
                 ("flow-team-password", .teamDeploy(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 1),
+                ("flow-browser-setup", .browserSetup(prefix: [], key: "bob", name: "工作"), 0),
+                ("flow-browser-email", .browserSetup(prefix: [], key: "bob", name: "工作"), 1),
+                ("flow-browser-otp", .browserSetup(prefix: [], key: "bob", name: "工作"), 2),
                 ("flow-working", demo("demo-working", "添加 Claude 账号"), 0),
                 ("flow-warned", demo("demo-warned", "添加 Claude 账号"), 0),
                 ("flow-failed", demo("demo-failed", "添加第三方 API 账号"), 0),
             ]
-            for (name, handoff, pages) in flows {
+            for (name, handoff, pages) in flows where only.isEmpty || only.contains("flow") || only.contains(name) {
                 model.run(handoff)
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 for _ in 0..<pages {

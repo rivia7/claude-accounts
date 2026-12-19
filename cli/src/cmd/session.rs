@@ -22,7 +22,7 @@ use crate::py::re::{escape, Re};
 use crate::py::text;
 use crate::py::time::{strptime_local, time};
 use crate::py::{die, Fail, R};
-use crate::{dict, out, re};
+use crate::{dict, err, out, re};
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 
@@ -385,6 +385,8 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Option<BrowserLau
             return crate::py::exit(1);
         }
     };
+    // 在 browser_profile 建记录、资料目录之前看：还没打开过的直接用 Team 定的配置，换了谁也看不出来
+    let was_used = super::browser::config::used(&adir(key));
     browser_profile(key, true)?;
     let Some(active) = super::browser::kernel::detect_active_browser() else {
         return Ok(None);
@@ -408,6 +410,10 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Option<BrowserLau
         &active.chromium_version,
     )?;
 
+    // Team 给这个账号定了浏览器配置：该换上的换上，说一句（stdout 是给 bash eval 的，说的话走 stderr）
+    if let Some(line) = super::browser::config::before_launch(key, was_used)? {
+        err!("{line}");
+    }
     let rec = super::browser::ensure_record(key)?;
     let fp = rec
         .dict("fingerprint")

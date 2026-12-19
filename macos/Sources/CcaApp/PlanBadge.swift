@@ -17,8 +17,8 @@ enum TierStyle {
     private static let spectrum = Gradient(colors: Brand.spectrum)
 }
 
-/// 档位的小徽记：圈 → 圆 → 菱形 → 四角星。
-private struct TierMark: View {
+/// 档位的小徽记：圈 → 圆 → 菱形 → 四角星。浏览器服务的各档（Free、Pro、Max、Ultra）用同一套
+struct TierMark: View {
     let tier: PlanTier
     let size: CGFloat
 
@@ -73,6 +73,8 @@ struct PlanBadge: View {
     let plan: String
     let tier: PlanTier
     var size: Size = .regular
+    /// 悬停、读屏说的（默认是「Max 套餐」）：Team 的浏览器服务的徽章在这里说清楚是谁的套餐
+    var about: String?
 
     var body: some View {
         let compact = size == .compact
@@ -89,8 +91,8 @@ struct PlanBadge: View {
         .padding(.horizontal, compact ? 6.5 : 8)
         .frame(height: size.height)
         .background(Capsule().fill(.quaternary.opacity(0.7)))
-        .help(Texts.planName(plan))
+        .help(about ?? Texts.planName(plan))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Texts.planName(plan))
+        .accessibilityLabel(about ?? Texts.planName(plan))
     }
 }
