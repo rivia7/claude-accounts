@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 56, date: "12 月 19 日", title: "浏览器服务到期以后怎样，写得更清楚", points: [
+            .init(symbol: "person.3", text: "「共享与同步」页里 Team 的「浏览器服务」那一行：到期以后还有别的套餐接着用的，写着之后接着用哪一档；已经到期的，写着启用过的账号照常能用，再启用账号、存到云端按免费版算。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.0-beta.5：从这一版起，浏览器服务的套餐只看给几个账号用，设备不限，免费版不用注册，续费、升档不丢剩下的天数；并行评审也看得更全，上一轮指出的问题下一轮再核对。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 55, date: "12 月 19 日", title: "在手机上换评审的账号，浏览器一节更简单", points: [
             .init(symbol: "checkmark.circle", text: "电脑名字右边的「⋯」里新加「并行评审」：电脑上的 Claude Code 每做完一轮，请选定的 ChatGPT 或 Gemini 账号把这一轮看一遍，有问题的显示在会话里。在这里换账号、关掉；每一轮的对话会发给那个账号的服务商，用它的额度。"),
             .init(symbol: "laptopcomputer", text: "账号页的「浏览器」只留两行：网站看到的是什么样的电脑、上次备份；备份、恢复都在「更多」里。和 Team 给这个账号定的配置不一样时会写出来，点一下就能换。「共享与同步」页里 Team 名字旁边写着浏览器服务是哪一档。"),

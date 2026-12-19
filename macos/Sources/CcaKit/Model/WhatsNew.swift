@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.5", title: "浏览器服务的套餐重新定过，免费版不用注册", points: [
+            .init(symbol: "globe",
+                  text: "浏览器服务的套餐只看给几个账号用：Free 3 个、Pro 20 个、Max 60 个、Ultra 200 个，设备都不限。免费版不用注册，点一下下载就行；续费、升档不丢剩下的天数，到期以后启用过的账号照常能用。"),
+            .init(symbol: "checkmark.circle",
+                  text: "并行评审会读完整的会话和子代理的记录，还有项目里真正改了什么；上一轮指出的问题，下一轮再核对。有问题还没处理时，在 Claude Code 里发下一句会先停下提醒一次，再按一次回车就照发。"),
+            .init(symbol: "person.3",
+                  text: "一台设备上有很多账号的浏览器时，Team 给它们定的配置也带得全了；这样的 Team 先把设备都更新到这一版。手机的 App 要更新，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0-beta.4", title: "请 ChatGPT 或 Gemini 评审 Claude Code，浏览器一步步带你装好", points: [
             .init(symbol: "checkmark.circle",
                   text: "设置里新加「并行评审」：Claude Code 每做完一轮，请选定的 ChatGPT 或 Gemini 账号只读地看一遍，有问题的显示在会话里，也带给 Claude。默认关着；打开以后，每一轮的对话会发给那个账号的服务商，用它的额度。"),
