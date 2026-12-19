@@ -13,6 +13,7 @@
 //!   放在另一个桶里（`--vault-bucket`）：放安装包的桶可能是公开的。
 //! - 遵守 `cli/src/server/` 的铁律：无 `unwrap` / `expect` / `panic!` / 下标切片，共享状态绝不存带 `Rc` 的 `py::obj::V`。
 
+mod caller;
 mod ledger;
 mod pay;
 mod site;
@@ -775,20 +776,8 @@ impl Server {
     }
 
     fn client_ip_key(&self, req: &Request, peer: IpAddr) -> String {
-        if self.tls.is_none() {
-            if let Some(ip) = req.header("CF-Connecting-IP").and_then(|v| v.trim().parse::<IpAddr>().ok()) {
-                return ip.to_string();
-            }
-            if let Some(xff) = req.header("X-Forwarded-For") {
-                if let Some(ip) = xff.split(',').next().and_then(|v| v.trim().parse::<IpAddr>().ok()) {
-                    return ip.to_string();
-                }
-            }
-            if let Some(ip) = req.header("X-Real-IP").and_then(|v| v.trim().parse::<IpAddr>().ok()) {
-                return ip.to_string();
-            }
-        }
-        peer.to_string()
+        let ip = if self.tls.is_none() { caller::caller(req, peer) } else { peer.to_canonical() };
+        ip.to_string()
     }
 
     fn route(&self, r: &mut Reader<Conn>, req: &Request, v09: bool, peer: IpAddr) -> Vec<u8> {
@@ -804,7 +793,7 @@ impl Server {
 
         let mono = monotonic();
         let ip_key = self.client_ip_key(req, peer);
-        if !take(&mut self.ip_buckets.lock().unwrap_or_else(PoisonError::into_inner), &ip_key, mono, IP_BURST, IP_GAP) {
+        if !take(&mut self.ip_buckets.lock().unwrap_or_else(PoisonError::into_inner), &net_of(&ip_key), mono, IP_BURST, IP_GAP) {
             return err_out(429, "busy", "请求过于频繁，请稍后再试");
         }
 

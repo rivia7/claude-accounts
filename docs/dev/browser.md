@@ -197,6 +197,8 @@
 - **两级凭证**：`PlanGrant`（`cca-commercial-grant-v1`）、`ProfileRoster`（`cca-commercial-roster-v1`）由网关的 `--signing-key` 签，`MemberSeat`（`cca-team-seat-v1`）由 Team 的根密钥或者管理员的签；签名的原文在各自的 `signing_bytes` / `payload_without_ns`，都能离线验。
   浏览器的授权（`cca-identity-license-v1`）也是网关的 `--signing-key` 签的。内核里钉着它的公钥：**换了这把钥匙，新的公钥要先进内核、再换网关**。
 - **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。前面的反向代理没收下、请求还没到网关的（421）客户端自己再送，最多四次（`past_misdirected`）。签过名的请求只在 5 分钟里有效：那台电脑的时间差得更多的先回 403 `clock`，说清楚快了、慢了多少（不然看到的是「签名不对」）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
+- **来的是谁**（`--behind-proxy` 时，`caller.rs`）：按网络的限额（一天几个免费的 Team、付款页、问付款的结果、每秒几个请求）照它算。头谁都能写，只信反向代理自己加的那一项（`X-Forwarded-For` 最右边的）：是 Cloudflare 的地址才认它写的 `CF-Connecting-IP`，不是的就照那个地址算。
+  所以绕过 CDN 直接连源站的人写什么头都换不了身份，不用靠防火墙只放行 CDN（同一台上常常还有别的服务）。Cloudflare 的网段写在程序里，它加了新的要跟着加；没加上时从那里来的人合用一份限额，不会连不上。
 - **在线付款**（`/v1/billing/offers|checkout|order`，给了 `--stripe-key-file` 才有）、**网页**（`/`、`/terms`……，给了 `--site-file` 才有）：下面两节。
 
 部署（每次都要维护者同意，docs/dev/team.md 那台服务器是另一回事）：
@@ -207,8 +209,7 @@
 5. 网关的容器加上标签 `traefik.docker.allownonrunning=true`（Traefik 3.7 有）：容器停着、正在换的时候路由也留着。不加的话路由跟着容器一起没了：Traefik（`snicheck`）记着每条连接握手时用的是哪一套 TLS 选项，和路由要的不一样就回 421；网关重起的那几秒里，CDN 连上来的用的是默认的，路由写了别的（像 `modern@file`），回来以后就对不上，要等这些连接空闲 3 分钟断开才好。
    2026-12-19 线上碰到过：重起以后的几分钟里一成多的请求是 421，不停地去问反而让那几条连接一直断不了；加了标签以后重起两次，一次 421 都没有。路由不写 `tls.options` 也能避开，但是默认的那一套最低是 TLS 1.2，比 `modern` 松。客户端自己会再送（`past_misdirected`），4.1.0-beta.4 及以前的碰到就是失败。
 6. 开通在线付款：先在自己的电脑上拿测试用的密钥起一个网关（`--stripe-test`）走一遍，再给线上的加 `--stripe-key-file`（600，正式的受限密钥）、`--site-file`、`--public-url`（付完回到它的 `/paid`）。容器里要有根证书（连 `api.stripe.com`），没有的话用 `--stripe-ca-cert` 给。
-   反向代理别把带 IP 的访问日志写进文件：隐私政策里写着 IP 只放在内存里。
-   **源站只收 CDN 来的请求**（防火墙只放行 CDN 的网段，或者让 CDN 带上自己的证书）：`--behind-proxy` 时来的是谁照 `CF-Connecting-IP`、`X-Forwarded-For`，能绕过 CDN 直接连源站的人随便写这两个头，按网络的那些限额（免费版、付款页、问付款的结果）就都没有用。
+   反向代理别把带 IP 的访问日志写进文件：隐私政策里写着 IP 只放在内存里。它还要把连过来的地址加进 `X-Forwarded-For`（Traefik、Caddy 默认就加；上面「来的是谁」照它认）。
    在 Stripe 的后台只开通当场到账的付款方式（银行卡、支付宝、微信支付）：要过几天才到账的，天数从开付款页那天算起，到账时已经少了几天。
 
 ## 在线付款（网关 `server/commercial/pay.rs`，cca `cmd/team/commercial/pay.rs`，bash `team_upgrade` / `team_buy` / `team_pay`）
