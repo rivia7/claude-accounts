@@ -2,7 +2,7 @@
 //! 换上新的套餐。付款页是 Stripe 的，在系统默认的浏览器里打开：卡号这些只填在那一页上，cca 和网关都看不到。
 //!
 //! 开过的付款页记在 Team 的目录里（`order.json`），付好了、过期了就去掉。没等到付好就关了终端、退出了 App 的，后台那一趟（`refresh_due`）
-//! 接着问，付好了当场换上。
+//! 接着问，付好了当场换上。只有网关说了「过期了」「退回去了」「没有这一笔」才算完，别的都当还没问到：说成没付，会有人再付一次。
 
 use super::{
     admin, apply_activated_grant, commercial_curl, commercial_post, days, gateway_fault, is_admin, now, past_misdirected,
@@ -28,10 +28,17 @@ const ORDERS: &str = "order.json";
 const KEEP: usize = 8;
 /// 付款页过期以后还记多久：页上办完了、钱要过几天才到的付款方式，等它
 const GRACE: i64 = 14 * 86400;
-/// 等着付好时多久问一次：刚开始勤一点
-const SOON: f64 = 3.0;
-const THEN: f64 = 10.0;
-const SOON_FOR: f64 = 120.0;
+/// 等到付款页过期以后再多久，网关也该说得出结果了
+const SETTLED: i64 = 120;
+
+/// 等了 waited 秒，隔多久再问：刚开始勤一点，越等越慢。一个小时里一共不到两百次（网关限着：`server/commercial/pay.rs` 的 `LOOKS_BURST`）
+fn pause(waited: f64) -> f64 {
+    match waited {
+        w if w < 120.0 => 3.0,
+        w if w < 600.0 => 10.0,
+        _ => 30.0,
+    }
+}
 
 /// 卖的一种：哪一档、几个独立浏览器、几天、多少钱（最小的单位）
 struct Offer {
@@ -60,8 +67,10 @@ struct Order {
 enum Told {
     /// 付好了：和兑换激活码回的一样（凭证、名册、天数怎么算的）
     Paid(Dict),
-    /// 还没付，或者钱还没到
-    Not,
+    /// 付款页还开着，没付
+    Open,
+    /// 页上办完了，钱还没到
+    Waiting,
     /// 不会再付好了：过期了、钱退回去了、没有这一笔
     Gone(Why),
 }
@@ -244,34 +253,36 @@ fn ask(t: &Team, ep: &str, pins: &[String], id: &str) -> R<Result<Told, Why>> {
     let state = j.str("state").map(|s| s.to_string()).unwrap_or_default();
     Ok(match (code, state.as_str()) {
         (200, "paid") => Ok(Told::Paid(j)),
-        (200, "closed") => Ok(Told::Gone(closed())),
+        (200, "closed") => Ok(Told::Gone(("pay_closed", "付款页过期了，没有付款，也没有扣钱：想买的话再来一次".into()))),
         (200, "refunded") => Ok(Told::Gone(("pay_refunded", "这一笔的钱已经退回去了".into()))),
-        (200, _) => Ok(Told::Not),
-        (404, _) => Ok(Told::Gone(gateway_fault(code, &j))),
+        (200, "waiting") => Ok(Told::Waiting),
+        (200, _) => Ok(Told::Open),
+        // 别的 404 是网关前面的代理、正在换的网关回的：不能当成没有这一笔
+        (404, _) if j.str("error").as_deref() == Some("no_order") => Ok(Told::Gone(gateway_fault(code, &j))),
         _ => Err(gateway_fault(code, &j)),
     })
 }
 
-fn closed() -> Why {
-    ("pay_closed", "付款页过期了，没有付款，也没有扣钱：想买的话再来一次".into())
-}
-
-/// 等这一笔付好。问不到（断网、网关忙）的接着等；付款页过期了就不等了
+/// 等这一笔付好。问不到（断网、网关忙）的接着等；付款页早就过期了、还没有结果的不等了：这一笔还记着，以后在后台接着问
 fn wait(t: &Team, ep: &str, pins: &[String], id: &str) -> R<Result<Dict, Why>> {
     let until = orders(t).iter().find(|o| o.id == id).map_or(now() + 3600, |o| o.until);
     let from = monotonic();
     loop {
-        match ask(t, ep, pins, id)? {
+        let late = match ask(t, ep, pins, id)? {
             Ok(Told::Paid(j)) => return Ok(Ok(j)),
             Ok(Told::Gone(why)) => {
                 drop_orders(t, &[id.to_string()])?;
                 return Ok(Err(why));
             }
-            Err(why) if !matches!(why.0, "unreachable" | "busy" | "server") => return Ok(Err(why)),
-            _ if now() > until + 60 => return Ok(Err(closed())),
-            _ => {}
+            Ok(Told::Open) => "没等到付款的结果".to_string(),
+            Ok(Told::Waiting) => "付款办好了，钱还没到账".to_string(),
+            Err(("unreachable" | "busy" | "server" | "not_found", why)) => format!("没等到付款的结果（{why}）"),
+            Err(why) => return Ok(Err(why)),
+        };
+        if now() > until + SETTLED {
+            return Ok(Err(("pay_pending", format!("{late}。付过了的话别再付一次：到账以后，运行 cca 时会自动换上"))));
         }
-        sleep(if monotonic() - from < SOON_FOR { SOON } else { THEN });
+        sleep(pause(monotonic() - from));
         signal::check()?;
     }
 }

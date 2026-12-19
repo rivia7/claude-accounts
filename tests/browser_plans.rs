@@ -30,6 +30,7 @@ pub const MODULE: Module = Module {
         case!(a_used_browser_is_never_switched_silently),
         case!(swapping_an_account_is_all_or_nothing),
         case!(the_kernel_opens_only_what_the_gateway_signed),
+        case!(an_offline_team_gets_its_licences_once_online),
         case!(a_licence_is_for_the_teams_own_devices_and_accounts),
     ],
 };
@@ -912,9 +913,16 @@ fn the_kernel_opens_only_what_the_gateway_signed(t: &mut Ctx) {
     drop_licence(&m, ALICE);
     assert_eq!(prepare(&m, ALICE).code, 0, "给过的随时再给");
 
-    // 升级了就有；到期以后，启用着的照样拿得到
+    // 升级了就有；可一个账号自己也有个上限（上面记的都是它的），用过的还是随时打得开
     gw.redeem(&m, &tid, "PRO-1");
     assert_eq!(prepare(&m, BOB).code, 0);
+    let used = fsx::read_text(m.acc("claude", ALICE).join("browser.json"));
+    lines(&helper(&m, &["team-browser-config", &tid, "new", "claude:alice@example.com"], ""));
+    let why = refused(&prepare(&m, ALICE), "browser_quota");
+    assert!(why.contains("这个账号") && why.contains("照常打得开"), "{why}");
+    fsx::write_mode(m.acc("claude", ALICE).join("browser.json"), used, 0o600);
+
+    // 到期以后，启用着的照样拿得到
     gw.travel_both(&m, &tid, 31 * DAY);
     assert_eq!(brief(&m, &tid)["expired"], Value::Bool(true));
     drop_licence(&m, BOB);
@@ -925,6 +933,29 @@ fn the_kernel_opens_only_what_the_gateway_signed(t: &mut Ctx) {
     chromefake::want_license(&app, 2);
     let why = refused(&prepare(&m, ALICE), "browser_license");
     assert!(why.contains("cca update"), "{why}");
+}
+
+/// 离线激活的 Team 没和授权网关连过，要不到授权：说清楚请管理员运行哪一句。运行过就行，套餐、启用着的账号都不变
+fn an_offline_team_gets_its_licences_once_online(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! {}, &[]);
+    let m = gw.mac(t, "offline");
+    let (tid, root) = new_team(&m, "示例组", &[ALICE, BOB]);
+    let salt = fsx::read_json(m.sb.cca.join("teams").join(&tid).join("admin.json"))["salt"].str().to_string();
+    let pids = [ALICE, BOB].map(|e| spec::browser_pid(&salt, "claude", e)).join(",");
+    let args = ["commercial-issue", "bundle", "--tid", &tid, "--root", &root, "--plan", "pro", "--pids", &pids];
+    let bundle = lines(&helper(&m, &args, &fsx::read_text(gw.dir.join("signing.key")))).remove(0);
+    lines(&helper(&m, &["team-activate", "bundle", &tid], &bundle));
+    let before = left(&m, &tid);
+    assert_eq!((before.0.as_str(), prepare(&m, ALICE).code), ("pro", 0), "以前的内核不用授权");
+    chromefake::want_license(&m.sb.home.join("Apps/CCA Chromium.app"), 1);
+    let why = refused(&prepare(&m, ALICE), "browser_license");
+    assert!(why.contains("离线激活") && why.contains(&format!("cca team activate {} --free", &tid[..8])), "{why}");
+    let got = gw.free(&m, &tid, None);
+    assert_eq!((got[2].as_str(), got[3].as_str(), left(&m, &tid)), ("pro", "2", before), "{got:?}");
+    for who in [ALICE, BOB] {
+        let r = prepare(&m, who);
+        assert!(r.code == 0 && spec::identity_open(&identity(&m, who), &gw.pubkey).is_ok(), "{who}：{r:?}");
+    }
 }
 
 /// 授权只给 Team 自己的设备、启用着的账号：成员的设备也要得到；别人的签名、没启用的账号要不到
@@ -966,6 +997,11 @@ fn a_licence_is_for_the_teams_own_devices_and_accounts(t: &mut Ctx) {
     for (pid, cfg) in [("nobody", cfg.as_str()), (pid, "short")] {
         assert_eq!(ask(&mine, pid, cfg), (400, "bad_id".to_string()));
     }
+    // 那台电脑的时间不准：签名对也不收（怕是重放的），说清楚差多少
+    let mut early = body(pid, &cfg);
+    early.as_obj_mut().expect("请求").insert("ts", now() as i64 + 3 * 3600 + 60);
+    let (code, j) = raw_commercial_post(gw.port, &gw.pin, "/v1/browser/license", &mine, early);
+    assert!(code == 403 && j["error"].str() == "clock" && j["message"].str().contains("快了 3 小时"), "{j}");
     assert_eq!(configs(), 1, "没给的不算数");
 
     // 网关的名单里没有它了（名单没对上）：说清楚请谁、怎么对

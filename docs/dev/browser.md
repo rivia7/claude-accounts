@@ -29,6 +29,7 @@
   盐从 Team 的随机数算：种子只有 31 位，没有它的话网关能从摘要猜回来；Team 的每台设备算出来一样，同一份配置只算一份。
 - 冷启动写的 `cca-identity.json` 里 `fixed` 是这段原文、`license` 是授权；平铺着的那些照旧写，给不验的旧内核读。验的内核只认原文里的，平铺的只认会变的那几样。
 - 第一次打开、换了配置以后向网关要一次（`POST /v1/browser/license`，要联网，不拿着锁等），存进 `browser.json` 的 `license`，以后打开不用联网。**里面没有到期日**：启用过的，套餐到期以后照常打得开。没要到的不打开，说清楚（`browser_license`；不在名单里、换得太多的是 `browser_quota`）。
+  离线激活的（`--bundle`）没有记着网关，要不到：请 Team 的管理员联网运行一次 `cca team activate 那个Team --free`，网关照手里的凭证接着算，付费的档位、启用着的账号都不变。
 - 要第几版授权写在内核的 Info.plist 的 `CCALicense` 里；没有这一项的是以前的，不验。cca 写得出的是 `license::LEVEL`：内核要得更高时不打开，说先更新 cca；要安装包时也带上它，桶里的清单写着更高的（`"license": N`）回 426 `old_client`，以前的 cca 装不到自己打不开的内核。
 - 挡不住的：以前发出去的不验的内核，改程序文件的人。签过的配置拷到别的机器上也打得开：还是同一个账号的同一台「电脑」，多不出来。
 - **内核怎么验**（cca-browser 仓库的补丁 000，`cca_license.{h,cc}`）：只认 `--cca-identity-file` 一个入口，用到身份以前先验；授权验得过才用 `fixed` 里的，平铺的只取会变的那几样。不行的不打开：退出码 78，stderr 一行 `cca-license: 原因`，再弹一条系统的提示。没给身份文件的就是一个普通的 Chromium。
@@ -169,8 +170,8 @@
 - `tests/isolation_runtime.rs`：核验 `CCA-Chromium` 运行记录必须带指向该账号资料目录 `cca-identity.json` 的 `--cca-identity-file`。
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
-  免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人；内核自己验的授权（`the_kernel_opens_only_what_the_gateway_signed`、`a_licence_is_for_the_teams_own_devices_and_accounts`：假的内核用 `kit::chromefake::want_license` 写上要第几版，按 `kit::spec` 验 cca 写出来的那一份；没有网的时候、换了配置、到期以后、别人来要的）。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
-- `tests/browser_pay.rs`（unit 一节）：在线付款，收款那头是假的 Stripe（`kit::stripefake`：照它的官方文档独立写的，每个请求逐项核对，不合规矩的记在 `complaints()`，用例最后查它是空的）：付好了当场换上、天数接着算；没人等着的由 `refresh` 和网关的后台补上；退款、拒付收回去，打赢了的又算回来；账本丢了照 Stripe 重建；别的 Team 拿着编号认领不了；网络断在半路只开一页；没开通时什么都不卖、密钥的种类不对不起来；网关自己的网页没有脚本、Cookie。
+  免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl；别的状态码用 `Mac::in_front`）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人；内核自己验的授权（`the_kernel_opens_only_what_the_gateway_signed`、`a_licence_is_for_the_teams_own_devices_and_accounts`：假的内核用 `kit::chromefake::want_license` 写上要第几版，按 `kit::spec` 验 cca 写出来的那一份；没有网的时候、换了配置、到期以后、别人来要的、时间不准的；离线激活的是 `an_offline_team_gets_its_licences_once_online`）。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
+- `tests/browser_pay.rs`（unit 一节）：在线付款，收款那头是假的 Stripe（`kit::stripefake`：照它的官方文档独立写的，每个请求逐项核对，不合规矩的记在 `complaints()`，用例最后查它是空的）：付好了当场换上、天数接着算；没人等着的由 `refresh` 和网关的后台补上；退款、拒付收回去，打赢了的又算回来；账本丢了照 Stripe 重建；别的 Team 拿着编号认领不了、乱编的编号不拿去问 Stripe；没登记过的 Team 开付款页有限额；没等到结果时不说成没付、以后付好了照样换上；网络断在半路只开一页；没开通时什么都不卖、密钥的种类不对不起来；网关自己的网页没有脚本、Cookie。
   `ledger.rs`、`pay.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。
 - 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版一句都不问、名额满了升级（没开通在线付款的网关：直接问激活码）、退款以后后台同步换回免费版），`cca team upgrade` 的几条（App 里、终端里、关掉付款那一页以后在后台换上，收款那头是 `cca-test stripe-fake 目录`，付不付看 `目录/pay_after`），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`。
 
@@ -182,20 +183,20 @@
   账本里一次都没买过、手里却有没到期的付费凭证的（换了服务器、账本丢了、离线签的 `--bundle`）：照凭证算，下一次兑换、直签时补记进账本（`adopt`），剩的天数不丢。
   以前的账本（`"v": 1`，4.1.0-beta.4 及以前）第一次读的时候换成现在的格式，原样留一份 `commercial-state.json.v1`；读不懂的不当成空的，网关不起来（当成空的话下一次存就把它盖掉了）。
 - **免费版**（`POST /v1/team/activate`）：用 Team 的密钥签名登记，没有邮箱、没有注册。一个人开几个免费的 Team 管不住，也不硬管（以前的邮箱验证码换个地址就过了，却拦着每个正常用的人）：一个网络（IPv4 一个地址、IPv6 一个 /64）一天最多开 `--free-per-ip` 个新的
-  （默认 50，0 是不限；登记过的、带着这里签过的凭证的不算），客户端另外不让一台设备上有超过 2 个免费的 Team。同一条请求也是「现在是哪一档」的查询，客户端的 `refresh_plan` 用它。
+  （默认 50，0 是不限；登记过的、带着这里签过的凭证的不算；没登记过的 Team 直接来买，开付款页时登记，也算在里面），客户端另外不让一台设备上有超过 2 个免费的 Team。同一条请求也是「现在是哪一档」的查询，客户端的 `refresh_plan` 用它。
 - **激活码**（`POST /v1/billing/redeem`，名单在 `--codes-file`，每次现读，加码、退款不用重启）：`{码: {"plan": "pro", "ttl"?: 秒, "max_profiles"?, "vault_versions"?, "vault_max_bytes"?, "revoked"?: true}}`。没写 `ttl` 是 365 天，没写的数照那一档的。一个码只给一个 Team 用。由维护者手工发；在线付的不用它（下面「在线付款」）。
   **退款**：给那个码加上 `"revoked": true`，**别把它删掉**（账本里记着它换来的天数，删了名单里的那一行照旧算数）；在用它的设备最多 7 天换回免费版，网关这边当场就按免费版算。
 - **维护者直签**（`cca team activate [Team] --owner [--plan pro|max|ultra] [--owner-key 私钥]`，不写 `--plan` 是 pro）：`/v1/billing/owner-challenge` 给一个 60 秒有效、查一次就销毁的随机数，维护者在自己的电脑上签名（命名空间 `cca-commercial-owner-v1`，原文 `owner_grant_payload_without_ns`），
   `/v1/billing/owner-grant` 两层签名都对才签发，10 年。公钥由 `--owner-pubkey`（一行公钥或者文件）给，**没给就没有这个入口**：源码里不带默认的。客户端默认用 `~/.ssh/cca_owner_ed25519`，和发布签名的那一把（`~/.ssh/cca_release_ed25519`）分开：哪一把漏了都只换一把。
 - **名册**（`POST /v1/team/roster`）：启用了哪些账号，每个是 `pid = HMAC-SHA256(Team 的随机数, 工具 + 邮箱)` 的前 16 字节，网关认不出是哪个账号。个数照现在这一档（到期了照免费版的 3 个），只往外移的不看个数；免费版移出的名额过 `--swap-cooldown` 秒（默认 72 小时）才空出来。
 - **浏览器的授权**（`POST /v1/browser/license`，上面「内核自己验授权」）：Team 的设备（`MemberSeat` + 设备自己的签名）带着 `pid`、配置的摘要来要；账号在账本的名册里就签（套餐到期、换小以后也是），不在回 402 `profile_limit`。
-  签过的记在名册的 `configs`（只有摘要），随时再给；新的一个 Team 30 天里最多「名额 × 5」份（`CONFIGS_PER_SLOT`），多了回 402 `config_limit`：授权不过期，不数的话占一个名额就能要来无数份。请求里不带名册：大套餐的一个请求放不下。
+  签过的记在名册的 `configs`（只有摘要），随时再给；新的 30 天里有个数，多了回 402 `config_limit`：一个账号 10 份（`CONFIGS_PER_ACCOUNT`），整个 Team 一个名额 5 份（`CONFIGS_PER_SLOT`；启用着的账号比现在的名额多时照启用着的算：到期以后名额是免费版的 3 个，大的 Team 也要每个账号都拿得到第一份）。授权不过期，不数的话占一个名额就能要来无数份。请求里不带名册：大套餐的一个请求放不下。
 - **安装包**（`POST /v1/kernel/resolve`）：Team 的设备（`MemberSeat` + 设备自己的签名）来要时，读桶里的 `latest/release-manifest.json`（兼容 `kernels/release.json`，内存里放 60 秒：发新内核只要往桶里传文件），给一个 5 分钟有效的直链；客户端下载后核对 SHA-256 和 `codesign`。到期了的也给（装的是同一个，开不开得了看名额）。
 - **云端备份**（`/v1/vault/<tid>/<pid>/{put,get,versions}`）：端到端加密的 `CCAB`，密钥 `K_acct` 从 Team 的主密钥派生，只随 `doc.json` 发给拿到这个账号的设备（`browser_keys`），网关解不开。存的时候看名额、大小和份数（换小了也不删到比原来少，下一次存再慢慢减），**取回不看到没到期**：东西是用户自己的。
 - **对象存储**：Cloudflare R2，纯 Rust 的 `rustls` + SigV4，不用 SDK。安装包在 `--r2-bucket`，云端备份在 `--vault-bucket`：**两个桶要分开**，后一个不开公开访问（没写、写成同一个时启动会说一句）；安装包的桶开着公开地址的话，直链的期限和名额就都没有意义。
 - **两级凭证**：`PlanGrant`（`cca-commercial-grant-v1`）、`ProfileRoster`（`cca-commercial-roster-v1`）由网关的 `--signing-key` 签，`MemberSeat`（`cca-team-seat-v1`）由 Team 的根密钥或者管理员的签；签名的原文在各自的 `signing_bytes` / `payload_without_ns`，都能离线验。
   浏览器的授权（`cca-identity-license-v1`）也是网关的 `--signing-key` 签的。内核里钉着它的公钥：**换了这把钥匙，新的公钥要先进内核、再换网关**。
-- **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。前面的反向代理没收下、请求还没到网关的（421）客户端自己再送，最多四次（`past_misdirected`）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
+- **接口的回答**：`{"v": 1, …}` 或者 `{"error": 原因码, "message": 给人看的}`；原因码换成 cca 的在客户端的 `gateway_fault`（认得的自己说，带着数、日期的和不认得的照网关说的）。前面的反向代理没收下、请求还没到网关的（421）客户端自己再送，最多四次（`past_misdirected`）。签过名的请求只在 5 分钟里有效：那台电脑的时间差得更多的先回 403 `clock`，说清楚快了、慢了多少（不然看到的是「签名不对」）。`/v1/auth/start`、`/v1/auth/verify`（以前的邮箱验证码）回 410，说明里让人更新 cca。
 - **在线付款**（`/v1/billing/offers|checkout|order`，给了 `--stripe-key-file` 才有）、**网页**（`/`、`/terms`……，给了 `--site-file` 才有）：下面两节。
 
 部署（每次都要维护者同意，docs/dev/team.md 那台服务器是另一回事）：
@@ -207,6 +208,8 @@
    2026-12-19 线上碰到过：重起以后的几分钟里一成多的请求是 421，不停地去问反而让那几条连接一直断不了；加了标签以后重起两次，一次 421 都没有。路由不写 `tls.options` 也能避开，但是默认的那一套最低是 TLS 1.2，比 `modern` 松。客户端自己会再送（`past_misdirected`），4.1.0-beta.4 及以前的碰到就是失败。
 6. 开通在线付款：先在自己的电脑上拿测试用的密钥起一个网关（`--stripe-test`）走一遍，再给线上的加 `--stripe-key-file`（600，正式的受限密钥）、`--site-file`、`--public-url`（付完回到它的 `/paid`）。容器里要有根证书（连 `api.stripe.com`），没有的话用 `--stripe-ca-cert` 给。
    反向代理别把带 IP 的访问日志写进文件：隐私政策里写着 IP 只放在内存里。
+   **源站只收 CDN 来的请求**（防火墙只放行 CDN 的网段，或者让 CDN 带上自己的证书）：`--behind-proxy` 时来的是谁照 `CF-Connecting-IP`、`X-Forwarded-For`，能绕过 CDN 直接连源站的人随便写这两个头，按网络的那些限额（免费版、付款页、问付款的结果）就都没有用。
+   在 Stripe 的后台只开通当场到账的付款方式（银行卡、支付宝、微信支付）：要过几天才到账的，天数从开付款页那天算起，到账时已经少了几天。
 
 ## 在线付款（网关 `server/commercial/pay.rs`，cca `cmd/team/commercial/pay.rs`，bash `team_upgrade` / `team_buy` / `team_pay`）
 `cca team upgrade [Team] [--currency usd|cny] [--code]`，Mac App 里是 Team 卡片「更多」的「升级、续费…」；名额满了、到期了的也走到这里。维护者 2026-12-19 定的：香港的公司用 Stripe 收（Creem 点名不收指纹浏览器，Lemon Squeezy 停了），只卖一次性的。
@@ -214,14 +217,19 @@
 - **价钱只写在网关里**（`OFFERS`：每一档 30 天、一年，美元、人民币各一个价）。cca 每次现问 `offers`，网页上的也照它填：改价钱只用重新部署网关。没开通的是空的（没更新的网关是 404，当成一样），那时 `cca team upgrade` 直接问激活码。
   两种钱都标，是因为香港的账号收美元时用不了微信支付。系统的地区是中国大陆的先按人民币标（`pay_currency`），清单里随时能换。
 - **一次付清，到期不自动扣款**：香港的账号上支付宝、微信只能一次性付；也就没有「退订」这回事。正在用付费的只列续这一档的和更大的；更小的现在买了也用不上，不列。
-- **走一遍**：`checkout`（Team 管理员的签名）→ 网关开一个付款页，一小时内有效，`metadata` 里记着 Team 的编号、哪一档、几天 → cca 用系统默认的浏览器打开（不是账号的浏览器），记进 Team 目录的 `order.json` → 每 3 秒（两分钟以后每 10 秒）问一次 `order`，网关拿编号去问 Stripe → 付好了记进账本，回新的凭证，和兑换激活码一样换上。
+- **走一遍**：`checkout`（Team 管理员的签名）→ 网关开一个付款页，一小时内有效，`metadata` 里记着 Team 的编号、哪一档、几天 → cca 用系统默认的浏览器打开（不是账号的浏览器），记进 Team 目录的 `order.json` → 每 3 秒（两分钟以后每 10 秒，十分钟以后每 30 秒）问一次 `order`，网关拿编号去问 Stripe → 付好了记进账本，回新的凭证，和兑换激活码一样换上。
   卡号、付款的是谁只在 Stripe 那一页上，cca 和网关都看不到。
 - **关掉了、退出了也不丢**：`order.json` 里有等着的（最多 8 笔，付款页过期 14 天以后忘掉），`team_hook` 两分钟就在后台看一次（平时一小时），付好了当场换上；再运行 `cca team upgrade` 也先看它，付好了的不再问买什么，免得买两次。
-- **不用 Stripe 的回调**（webhook）：少一个谁都能发的接口、少一把密钥、少一样要在它网页上配的。代替它的是后台那一趟（`pay_rounds`）：每 10 分钟列一遍最近两天付过的，每天一次、刚起来时列 400 天的。没人等着的补上，全额退了的、拒付的作废（只退一部分的照旧算数，拒付打赢了的又算回来），账本丢了照它重建。
-  Stripe 限着读的次数（30 天里平均每笔 500 次，最少每月一万次），所以不更勤；同一笔一下子最多问 60 次、以后每 10 秒一次，一个 Team 一下子最多开 10 个付款页、以后每 2 分钟一个。
-- **退款**：在 Stripe 的后台点退款就行，不用动网关：10 分钟内（两天以前付的是一天内）账本里作废，设备最多 7 天换回去。
+- **没等到结果不说成没付**（不然会有人再付一次）：只有网关说「过期了」才说没有扣钱。连不上、网关忙、页上办完了钱还没到的，付款页过期两分钟以后不等了，说「没等到付款的结果，付过了的话别再付一次」（`pay_pending`），`order.json` 里留着，以后在后台接着问。
+  404 也只有原因码是 `no_order` 的才算没有这一笔、忘掉它：网关正在换的时候，前面的代理回的也是 404。
+- **不用 Stripe 的回调**（webhook）：少一个谁都能发的接口、少一把密钥、少一样要在它网页上配的。代替它的是后台那一趟（`pay_rounds`）：有人开过付款页以后的两个小时里，每 10 分钟列一遍最近两天付过的；每天一次、刚起来时列 400 天的。没人等着的补上，全额退了的、拒付的作废（只退一部分的照旧算数，拒付打赢了的又算回来），账本丢了照它重建。
+- **谁都能现造一把 Team 的密钥，所以问 Stripe 的次数要管住**（它限着读的次数：30 天里平均每笔 500 次，最少每月一万次，用光了谁付的钱都看不到）：
+  - 给 cca 的编号是付款页的编号后面接一截记号（`order_of`：网关的私钥对 Team、编号签的名的摘要），拿来问时先核对，不是这里给这个 Team 开的当场回 404 `no_order`，不去问。账本里已经记着的照账本答，也不问。
+  - 单独去问的一共有个数（`Reads`）：攒得下 1000 次，10 分钟回一次，卖出一笔多给 200 次。用完了回 429 `busy`：cca 接着等，后台那一趟最多晚 10 分钟记上。加上后台那一趟，最坏的一个月也不到一万次。
+  - 付款页：一个 Team 一下子最多 10 个、以后每 2 分钟一个；一个网络 20 个、每分钟一个。问结果：一个网络一下子最多 200 次、以后每分钟一次（一个人从开页等到过期，cca 一共问不到 200 次）。没登记过的 Team 算进 `--free-per-ip`。
+- **退款**：在 Stripe 的后台点退款就行，不用动网关：一天以内账本里作废（刚有人开过付款页的话 10 分钟；想马上作废就重起网关，它一起来先从头对一遍），设备最多 7 天换回去。
 - **密钥**（`--stripe-key-file`，只经文件，不进命令行、环境变量、日志）：用受限密钥（`rk_live_…`），只要 Checkout Sessions 写，PaymentIntents、Charges、Disputes 读。测试用的要写 `--stripe-test`，没写时不收：测试卡谁都能用。
-- 原因码：网关的 `pay_off`、`bad_offer`、`no_order`、`pay_down` ↔ 客户端的 `gateway_fault`；`pay_closed`、`pay_refunded`、`pay_missing` 是客户端自己的（PROTOCOL 4.14）。
+- 原因码：网关的 `pay_off`、`bad_offer`、`no_order`、`pay_down` ↔ 客户端的 `gateway_fault`；`pay_closed`、`pay_refunded`、`pay_pending`、`pay_missing` 是客户端自己的（PROTOCOL 4.14）。
 - **还没在真的 Stripe 上试过**：照 2026-12-19 的官方文档写的。开户以后先用测试模式走一遍，文档里没写明的：香港的账号银行卡收不收人民币、人民币最低收多少、列付款页时的先后。
 
 ## 网页（`server/commercial/site.rs`、`server/site/`）

@@ -163,7 +163,11 @@ impl Want {
         if a.endpoint.is_empty() {
             return Ok(Err((
                 "browser_license",
-                format!("「{}」是离线激活的，没有授权网关可以问：联网再激活一次（cca browser setup）", a.team_name),
+                format!(
+                    "「{}」是离线激活的，还没和授权网关连过：请它的管理员联网运行一次 cca team activate {} --free，现在的套餐不变",
+                    a.team_name,
+                    a.tid.get(..8).unwrap_or(&a.tid)
+                ),
             )));
         }
         let req = dict! {

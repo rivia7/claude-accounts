@@ -40,14 +40,14 @@ pub const BOB: &str = "bob@example.com";
 const API: &str = "直连";
 const PASS: &str = "correct horse battery";
 
-/// 假的 curl：往授权网关送的，`~/misdirected` 里还有次数就回 421、减一次；别的、次数用完了都交给真的
-const MISDIRECTED: &str = r#"n=$(cat "$HOME/misdirected")
+/// 假的 curl：往授权网关送的，`~/misdirected`（还有几次、回什么状态码）里还有次数就照它回、减一次；别的、次数用完了都交给真的
+const MISDIRECTED: &str = r#"read -r n code < "$HOME/misdirected"
 case "$*" in *"$CCA_COMMERCIAL_ENDPOINT/"*) ;; *) n=0 ;; esac
 [ "$n" -gt 0 ] || exec /usr/bin/curl "$@"
-echo $((n - 1)) > "$HOME/misdirected"
+echo "$((n - 1)) $code" > "$HOME/misdirected"
 out=
 while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
-if [ -n "$out" ]; then echo 'Misdirected Request' > "$out"; printf 421; else printf 'Misdirected Request\n\n421'; fi
+if [ -n "$out" ]; then echo 'not the gateway' > "$out"; printf '%s' "$code"; else printf 'not the gateway\n\n%s' "$code"; fi
 "#;
 
 /// 一台「Mac」：临时的 HOME 和 ~/.cca（三种工具的账号表），装好了假的 `CCA Chromium.app`，有沙箱自己的主密钥。账号启用了独立浏览器（[`Mac::enable`]）
@@ -133,15 +133,20 @@ impl Mac {
 
     /// 接下来往授权网关送的 n 次，它前面的反向代理都不收（421，请求没有到网关）；别的照常
     pub fn misdirect(&mut self, n: usize) {
+        self.in_front(n, 421);
+    }
+
+    /// 接下来往授权网关送的 n 次，都是它前面的反向代理回的：状态码 code，正文不是网关的
+    pub fn in_front(&mut self, n: usize, code: u16) {
         self.sb.fake("curl", MISDIRECTED);
         let path = format!("{}:/usr/bin:/bin", self.sb.bin().display());
         self.sb.set_env("PATH", path);
-        fsx::write(self.sb.home.join("misdirected"), n.to_string());
+        fsx::write(self.sb.home.join("misdirected"), format!("{n} {code}\n"));
     }
 
     /// 还有几次没碰上
     pub fn misdirected(&self) -> String {
-        fsx::read_text(self.sb.home.join("misdirected")).trim().to_string()
+        fsx::read_text(self.sb.home.join("misdirected")).split_whitespace().next().unwrap_or_default().to_string()
     }
 
     /// 这台的 fake-chrome.log：每次起来一行
@@ -1446,13 +1451,14 @@ impl FakeR2 {
     }
 }
 
-/// 用 Team 密钥签名并经 TLS 直连 `commercial-server` 发送黑盒 JSON POST（用于模拟抓包重放、跨 Team 移花接木与伪造凭证攻击）
+/// 用 Team 密钥签名并经 TLS 直连 `commercial-server` 发送黑盒 JSON POST（用于模拟抓包重放、跨 Team 移花接木与伪造凭证攻击）。
+/// payload 里写着 `ts` 的照它（那台电脑的时间不准）
 pub fn raw_commercial_post(port: u16, pin: &str, target_path: &str, signer_key: &Path, mut payload: Value) -> (u16, Value) {
     use std::io::{Read, Write};
-    let now_s = now() as i64;
+    let ts = payload.get("ts").and_then(Value::as_i64).unwrap_or(now() as i64);
     let obj_mut = payload.as_obj_mut().expect("payload obj");
     obj_mut.insert("v", 1);
-    obj_mut.insert("ts", now_s);
+    obj_mut.insert("ts", ts);
     obj_mut.insert("nonce", kit::crypto::token_hex(16));
     let body_str = json::dumps(&payload, &Style::compact());
     let req_msg = format!("cca-commercial-req-v1\0POST\0{target_path}\0{}", kit::crypto::sha256_hex(body_str.as_bytes()));

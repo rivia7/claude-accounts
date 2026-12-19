@@ -3,9 +3,11 @@
 
 use crate::browser_data::{lines, raw_commercial_post, refused, Mac, ALICE, BOB};
 use crate::browser_plans::{brief, days, helper, join, left, new_team, refresh, serve, sync, Gateway, DAY};
+use kit::fleet::now;
 use kit::harness::{Ctx, Module};
+use kit::json::Value;
 use kit::sandbox::{ran, Ran, Sandbox};
-use kit::stripefake::{self, FakeStripe, Page};
+use kit::stripefake::{self, FakeStripe};
 use kit::{case, fsx, obj};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -22,7 +24,9 @@ pub const MODULE: Module = Module {
         case!(money_that_goes_back_takes_the_days_back),
         case!(a_lost_ledger_is_rebuilt_from_stripe),
         case!(only_the_team_that_paid_can_claim_it),
+        case!(strangers_cannot_open_pages_without_end),
         case!(a_shaky_network_opens_one_page),
+        case!(no_answer_is_never_called_unpaid),
         case!(nothing_is_sold_until_it_is_set_up),
         case!(the_gateways_own_pages),
     ],
@@ -40,11 +44,15 @@ struct Shop {
 impl Shop {
     /// every：后台隔几秒和 Stripe 对一遍
     fn open(t: &mut Ctx, every: &str) -> Shop {
+        Shop::open_with(t, every, &[])
+    }
+
+    fn open_with(t: &mut Ctx, every: &str, more: &[&str]) -> Shop {
         let d = t.tmp("cca-pay-stripe-");
         let stripe = FakeStripe::start(&d);
         let (key, ca) = (key_file(&d, stripefake::KEY), text(&stripe.ca));
         let args = ["--stripe-key-file", &key, "--stripe-test", "--stripe-endpoint", &stripe.url, "--stripe-ca-cert", &ca];
-        let args = [&args[..], &["--pay-every", every]].concat();
+        let args = [&args[..], &["--pay-every", every], more].concat();
         let gw = Gateway::start(t, &obj! { "MAX-10" => days("max", 10) }, &args);
         Shop { gw, stripe }
     }
@@ -57,11 +65,11 @@ impl Shop {
         (m, tid)
     }
 
-    /// 开一个付款页，给出编号
+    /// 开一个付款页，给出编号（网关给 cca 的那一种：后面带着记号）
     fn page(&self, m: &Mac, tid: &str, what: &str, currency: &str) -> String {
         let got = lines(&start(m, tid, what, currency));
         assert_eq!(got.len(), 3, "{got:?}");
-        assert_eq!(got[1], format!("https://checkout.stripe.com/c/pay/{}", got[0]), "{got:?}");
+        assert_eq!(got[1], format!("https://checkout.stripe.com/c/pay/{}", stripefake::session(&got[0])), "{got:?}");
         got[0].clone()
     }
 
@@ -157,9 +165,10 @@ fn paying_in_the_browser_adds_the_days(t: &mut Ctx) {
     assert!(got[6] == "● Pro" && got[8].starts_with("用到 20"), "{got:?}");
     assert_eq!(left(&m, &tid), ("pro".to_string(), 30, Vec::new()));
     assert!(!orders(&m, &tid).exists(), "换上了就不用再问");
-    // 再问一次还是它：天数不会多出来
+    // 再问一次还是它：天数不会多出来。记在账上的不用再去问 Stripe
+    let looks = shop.stripe.page(&id).looks;
     assert_eq!(lines(&wait(&m, &tid, &id))[8], got[8]);
-    assert_eq!(left(&m, &tid), ("pro".to_string(), 30, Vec::new()));
+    assert_eq!((left(&m, &tid), shop.stripe.page(&id).looks), (("pro".to_string(), 30, Vec::new()), looks));
 
     // 交给 Stripe 的：标价和选的时候一样，不带邮箱、Team 的名字
     let page = shop.stripe.page(&id);
@@ -297,22 +306,29 @@ fn only_the_team_that_paid_can_claim_it(t: &mut Ctx) {
     let ask = |key: PathBuf, order: &str| {
         let body = obj! { "tid" => tid.as_str(), "root" => root.as_str(), "order" => order };
         let (code, j) = raw_commercial_post(shop.gw.port, &shop.gw.pin, "/v1/billing/order", &key.join("root_ed25519"), body);
-        (code, j["error"].as_str().unwrap_or("").to_string())
+        (code, j.get("error").and_then(Value::as_str).unwrap_or("").to_string())
     };
     assert_eq!(ask(dir(&other, &theirs), &id), (403, "denied".into()), "签名不是这个 Team 的");
-    // 不像编号的不拿去问 Stripe；Stripe 没有的、同一个账号里卖别的东西的那些：都说没有
+    // 不是这里给出去的编号（乱编的、真的却没带记号的、给别的 Team 的、改过一个字的）：说没有，不拿去问 Stripe
     let asked = shop.stripe.log().len();
-    for odd in ["", "pi_123", "cs_../../v1/charges", "cs_test_1?expand[]=customer"] {
+    let not_mine = shop.page(&other, &theirs, "pro:30", "usd");
+    let made_up = format!("cs_test_nothing_{}", "0".repeat(32));
+    let last = if id.ends_with('0') { "1" } else { "0" };
+    let bent = format!("{}{last}", &id[..id.len() - 1]);
+    let bare = stripefake::session(&id);
+    for odd in ["", "pi_123", "cs_../../v1/charges", "cs_test_1?expand[]=customer", bare, &not_mine, &made_up, &bent] {
         assert_eq!(ask(dir(&m, &tid), odd), (404, "no_order".into()), "{odd}");
     }
-    assert_eq!(shop.stripe.log().len(), asked);
-    let mut else_ = shop.stripe.page(&id);
-    else_.id = "cs_test_else".into();
-    else_.form.retain(|k, _| !k.starts_with("metadata"));
-    shop.stripe.state().pages.push(Page { ..else_ });
-    for odd in ["cs_test_nothing", "cs_test_else"] {
-        assert_eq!(ask(dir(&m, &tid), odd), (404, "no_order".into()), "{odd}");
-    }
+    assert_eq!(shop.stripe.log().len(), asked + 1, "只多了给别的 Team 开的那一页");
+    // 是这里开的，Stripe 那头却看不出是卖浏览器服务的、根本没有了：也说没有
+    let kept = shop.stripe.page(&id).form;
+    shop.stripe.change(&id, |p| p.form.retain(|k, _| !k.starts_with("metadata")));
+    assert_eq!(ask(dir(&m, &tid), &id), (404, "no_order".into()));
+    shop.stripe.change(&id, |p| p.form = kept);
+    let all = std::mem::take(&mut shop.stripe.state().pages);
+    assert_eq!(ask(dir(&m, &tid), &id), (404, "no_order".into()));
+    shop.stripe.state().pages = all;
+    assert_eq!(ask(dir(&m, &tid), &id), (200, String::new()), "编号没错的照样问得到");
     // 卖的就那几种；一个 Team 一下子最多开十页
     refused(&start(&m, &tid, "pro:7", "usd"), "bad_offer");
     let body = obj! { "tid" => tid.as_str(), "root" => root.as_str(), "plan" => "pro", "days" => 30, "currency" => "jpy" };
@@ -324,6 +340,32 @@ fn only_the_team_that_paid_can_claim_it(t: &mut Ctx) {
     }
     refused(&start(&m, &tid, "pro:30", "usd"), "busy");
     assert_eq!(fsx::read_json(orders(&m, &tid))["orders"].list().len(), 8, "只记最近的几页");
+    shop.all_by_the_book();
+}
+
+/// Team 的密钥谁都能现造：没登记过的 Team 来开付款页，和开免费版算在一起，一个网络一天只认这么几个；登记过的、带着这里签的凭证的不算
+fn strangers_cannot_open_pages_without_end(t: &mut Ctx) {
+    let mut shop = Shop::open_with(t, NEVER, &["--free-per-ip", "2"]);
+    let (mut m, tid) = shop.team(t, "known");
+    let pin = shop.gw.pin.clone();
+    m.sb.set_env("CCA_COMMERCIAL_PINS", pin);
+    // 没激活过的也能直接买：登记了，以后再开不另算
+    let (straight, _) = new_team(&m, "直接买的", &[]);
+    for _ in 0..2 {
+        shop.page(&m, &straight, "pro:30", "usd");
+    }
+    let (late, _) = new_team(&m, "今天第三个", &[]);
+    let why = refused(&start(&m, &late, "pro:30", "usd"), "busy");
+    assert!(why.contains("明天再来"), "{why}");
+    assert!(!orders(&m, &late).exists() && shop.stripe.state().pages.len() == 2);
+    shop.page(&m, &tid, "pro:30", "usd");
+    // 账本没了（换了服务器）：手里有这里签的凭证的照样开得了
+    shop.gw.restart(|ledger| std::fs::remove_file(ledger).expect("删账本"));
+    shop.gw.free(&m, &late, None);
+    shop.buy(&m, &straight, "pro:30", "usd");
+    let (later, _) = new_team(&m, "又一个", &[]);
+    refused(&start(&m, &later, "pro:30", "usd"), "busy");
+    shop.page(&m, &tid, "max:30", "usd");
     shop.all_by_the_book();
 }
 
@@ -351,6 +393,47 @@ fn a_shaky_network_opens_one_page(t: &mut Ctx) {
     shop.stripe.expire(&cny);
     assert!(refused(&wait(&m, &tid, &cny), "pay_closed").contains("没有扣钱"));
     assert!(!orders(&m, &tid).exists());
+    shop.all_by_the_book();
+}
+
+/// 当作这台记着的付款页早就过期了
+fn overdue(m: &Mac, tid: &str) {
+    let file = orders(m, tid);
+    let mut doc = fsx::read_json(&file);
+    let Some(Value::List(rows)) = doc.as_obj_mut().and_then(|d| d.get_mut("orders")) else { panic!("没有记着的付款页") };
+    for row in rows {
+        row.as_obj_mut().expect("一笔").insert("until", now() as i64 - 600);
+    }
+    fsx::write_mode(&file, doc.compact(), 0o600);
+}
+
+/// 付款页早就过期了、还没有结果：不说成没付（会有人再付一次），这一笔也还记着，后来付好了照样换上
+fn no_answer_is_never_called_unpaid(t: &mut Ctx) {
+    let shop = Shop::open(t, NEVER);
+    let (mut m, tid) = shop.team(t, "silent");
+    let id = shop.page(&m, &tid, "pro:30", "usd");
+    overdue(&m, &tid);
+    let late = |m: &Mac, says: &str| {
+        let why = refused(&wait(m, &tid, &id), "pay_pending");
+        assert!(why.contains(says) && why.contains("别再付一次") && !why.contains("没有扣钱"), "{why}");
+        assert!(orders(m, &tid).exists(), "还记着");
+    };
+    late(&m, "没等到付款的结果");
+    // 连不上网关；网关前面的代理说没有这个接口（网关正在换）：都不是「没有这一笔」
+    let url = shop.gw.url();
+    m.sb.set_env("CCA_COMMERCIAL_ENDPOINT", "https://127.0.0.1:1");
+    late(&m, "连不上授权网关");
+    m.sb.set_env("CCA_COMMERCIAL_ENDPOINT", url);
+    m.in_front(2, 404);
+    late(&m, "没等到付款的结果");
+    assert!(refresh(&m, None).is_empty() && orders(&m, &tid).exists(), "后台那一趟也不忘掉它");
+    assert_eq!(m.misdirected(), "0");
+    // 页上办完了、钱还没到；到了就换上
+    shop.stripe.pay_later(&id);
+    late(&m, "钱还没到账");
+    shop.stripe.pay(&id);
+    assert_eq!(refresh(&m, None), std::slice::from_ref(&tid));
+    assert_eq!(left(&m, &tid), ("pro".to_string(), 30, Vec::new()));
     shop.all_by_the_book();
 }
 

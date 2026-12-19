@@ -17,7 +17,7 @@ mod ledger;
 mod pay;
 mod site;
 
-use self::ledger::{standing, Held, Ledger, Purchase, Refused, Standing};
+use self::ledger::{standing, Full, Held, Ledger, Purchase, Refused, Standing};
 use super::acme::lines::Lines;
 use super::acme::roots;
 use super::http::{self, Conn, DeadlineStream, Head, Method, Reader, Request};
@@ -352,9 +352,12 @@ struct CommercialState {
     nonces: HashMap<String, i64>,
     /// 今天是第几天、各个网络今天开了几个新的免费 Team（只在内存里）
     free_today: (i64, HashMap<String, u32>),
-    /// 各个 Team 还能开几个付款页、各笔付款还能问 Stripe 几次（`take` 的桶，只在内存里）
+    /// 在线付款（pay.rs）：各个 Team、各个网络还能开几个付款页，各个网络、一共还能去问 Stripe 几次，上一次有人开付款页是什么时候（都只在内存里）
     pages: HashMap<String, (f64, f64)>,
+    net_pages: HashMap<String, (f64, f64)>,
     looks: HashMap<String, (f64, f64)>,
+    reads: pay::Reads,
+    last_page: i64,
 }
 
 impl CommercialState {
@@ -383,6 +386,18 @@ impl CommercialState {
         *used = used.saturating_add(1);
         true
     }
+}
+
+/// 请求里写的时间和这里差得太多：说清楚差多少。签过名的只在 [`TS_WINDOW`] 秒里有效，不先说的话，那头看到的是「签名不对」
+fn clock_off(d: &Dict, now_s: i64) -> Option<String> {
+    let off = d.get("ts")?.as_int()?.saturating_sub(now_s);
+    let by = match off.saturating_abs() {
+        n if n <= TS_WINDOW => return None,
+        n if n < 2 * 3600 => format!("{} 分钟", n / 60),
+        n if n < 2 * 86400 => format!("{} 小时", n / 3600),
+        n => format!("{} 天", n / 86400),
+    };
+    Some(format!("这台电脑的时间{}了 {by}：先把日期和时间调准，再来一次", if off > 0 { "快" } else { "慢" }))
 }
 
 /// 限量按网络算：IPv6 的一个用户手里是一整个 /64
@@ -834,6 +849,9 @@ impl Server {
         else {
             return err_out(400, "bad_json", "请求体不是合法的 JSON 对象");
         };
+        if let Some(why) = clock_off(&body_dict, now_s) {
+            return err_out(403, "clock", &why);
+        }
 
         match target_path {
             "/v1/team/activate" => self.handle_team_activate(req, &body_bytes, &body_dict, &ip_key, v09, now_f, now_s),
@@ -842,8 +860,8 @@ impl Server {
                 err_out(410, "gone", "免费版不用再验证邮箱了：先更新 cca（cca update），再激活一次")
             }
             "/v1/billing/redeem" => self.handle_billing_redeem(req, &body_bytes, &body_dict, v09, now_f, now_s),
-            "/v1/billing/checkout" => self.handle_checkout(req, &body_bytes, &body_dict, v09, now_f, now_s),
-            "/v1/billing/order" => self.handle_order(req, &body_bytes, &body_dict, v09, now_f, now_s),
+            "/v1/billing/checkout" => self.handle_checkout(req, &body_bytes, &body_dict, &ip_key, v09, now_f, now_s),
+            "/v1/billing/order" => self.handle_order(req, &body_bytes, &body_dict, &ip_key, v09, now_f, now_s),
             "/v1/billing/owner-challenge" => self.handle_owner_challenge(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/billing/owner-grant" => self.handle_owner_grant(req, &body_bytes, &body_dict, v09, now_f, now_s),
             "/v1/team/roster" => self.handle_team_roster(req, &body_bytes, &body_dict, v09, now_f, now_s),
@@ -882,18 +900,16 @@ impl Server {
         st.check_and_record_nonce(&nonce, now_s)
     }
 
-    fn verify_raw_meta_sig(&self, req: &Request, body_bytes: &[u8], now_s: i64) -> Option<(Dict, String, String)> {
+    fn verify_raw_meta_sig(&self, req: &Request, body_bytes: &[u8]) -> Option<(Dict, String, String)> {
         let meta_b64 = req.header("X-Cca-Meta").filter(|s| !s.is_empty() && s.len() <= 65536)?;
         let sig = req.header("X-Cca-Sig").filter(|s| !s.is_empty() && s.len() <= 4096)?;
         let meta_raw = b64decode(meta_b64, true).ok()?;
         let meta_dict = std::str::from_utf8(&meta_raw).ok().and_then(|s| json::loads(s).ok())?.as_dict()?;
-        let ts = meta_dict.get("ts")?.as_int()?;
-        if (now_s.saturating_sub(ts)).abs() > TS_WINDOW {
-            return None;
-        }
+        meta_dict.get("ts")?.as_int()?;
         let nonce = meta_dict.str("nonce")?.to_string();
         Some((meta_dict, meta_b64.to_string(), format!("{sig}\n{nonce}\n{}", sha256_hex(body_bytes))))
     }
+
     /// 激活码的名单。没给、还没建的是空的；有却读不懂时说一声、先当空的（退了款的会暂时又有效，改对了就好）
     fn codes(&self) -> Codes {
         let Some(file) = &self.codes_file else { return Codes(Dict::new()) };
@@ -1391,12 +1407,19 @@ impl Server {
             );
         }
         match st.ledger.roster_mut(&tid).take_config(&pid, &cfg, slots, now_s) {
-            None => {
+            Err(Full::Account) => {
+                let why = "这个账号最近 30 天里换过太多份浏览器配置了：以前开过的那几份照常打得开，新的过几天再来";
+                return err_out(402, "config_limit", why);
+            }
+            Err(Full::Team) => {
                 let why = "这个 Team 最近 30 天里换的浏览器配置太多了：过几天再来，或者升级套餐";
                 return err_out(402, "config_limit", why);
             }
-            Some(true) if st.ledger.save(&self.state_file).is_err() => return err_out(500, "disk", "账本没存上"),
-            Some(_) => {}
+            Ok(true) if st.ledger.save(&self.state_file).is_err() => {
+                st.ledger.roster_mut(&tid).untake_config();
+                return err_out(500, "disk", "账本没存上");
+            }
+            Ok(_) => {}
         }
         let Some(license) = License::sign(&self.signing_kp, &tid, &pid, &cfg, now_s) else {
             return err_out(500, "sign", "签发授权失败");
@@ -1523,9 +1546,12 @@ impl Server {
         if !hex32(tid) || !hex32(pid) {
             return Err((400, "bad_id", "tid 或 pid 格式不正确".into()));
         }
-        let Some((meta, meta_b64, sig_nonce_sha)) = self.verify_raw_meta_sig(req, body_bytes, now_s) else {
-            return Err((403, "bad_meta", "请求没有签名，或者这台设备的时间差得太多".into()));
+        let Some((meta, meta_b64, sig_nonce_sha)) = self.verify_raw_meta_sig(req, body_bytes) else {
+            return Err((403, "bad_meta", "请求没有签名".into()));
         };
+        if let Some(why) = clock_off(&meta, now_s) {
+            return Err((403, "clock", why));
+        }
         let mut parts = sig_nonce_sha.split('\n');
         let sig = parts.next().unwrap_or("");
         let nonce = parts.next().unwrap_or("");
@@ -2082,6 +2108,20 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_that_is_off_is_said_plainly() {
+        let at = |ts: i64| clock_off(&crate::dict! { "ts" => ts }, 1_800_000_000);
+        for near in [0, 299, -300] {
+            assert_eq!(at(1_800_000_000 + near), None);
+        }
+        for (off, says) in [(-600, "慢了 10 分钟"), (7200, "快了 2 小时"), (-7200, "慢了 2 小时"), (400 * 86400, "快了 400 天")]
+        {
+            let why = at(1_800_000_000 + off).expect("差得太多");
+            assert!(why.contains(says) && why.contains("调准"), "{why}");
+        }
+        assert!(at(i64::MIN).is_some() && clock_off(&crate::dict! {}, 5).is_none(), "没写时间的由验签名的那一步说");
+    }
 
     #[test]
     fn r2_sigv4_presigned_url_and_endpoint_parsing() {

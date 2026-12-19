@@ -1427,6 +1427,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn a_store_cut_off_mid_write_is_put_right_before_reading() {
         let tmp = TemporaryDirectory::new("cca-cookies-cut-", &crate::py::fs::gettempdir()).unwrap();
         let (whole, cut) = (path::join(&tmp.name, "whole"), path::join(&tmp.name, "cut"));

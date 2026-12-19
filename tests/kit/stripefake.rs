@@ -38,6 +38,14 @@ const CREATE: [&str; 13] = [
     "locale",
 ];
 
+/// 网关给 cca 的编号（付款页的编号后面接 `_` 和 32 个 hex 的记号）里，Stripe 这头的那一段。本来就是这头的原样给
+pub fn session(order: &str) -> &str {
+    match order.rsplit_once('_') {
+        Some((id, mark)) if id.starts_with("cs_") && mark.len() == 32 && mark.bytes().all(|b| b.is_ascii_hexdigit()) => id,
+        _ => order,
+    }
+}
+
 /// 一个付款页
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -149,12 +157,13 @@ impl FakeStripe {
         self.state().log.clone()
     }
 
+    /// id：付款页的编号，网关给 cca 的那一种也行（下面的都一样）
     pub fn page(&self, id: &str) -> Page {
-        self.state().pages.iter().find(|p| p.id == id).cloned().unwrap_or_else(|| panic!("没有开过 {id}"))
+        self.state().pages.iter().find(|p| p.id == session(id)).cloned().unwrap_or_else(|| panic!("没有开过 {id}"))
     }
 
-    fn change(&self, id: &str, f: impl FnOnce(&mut Page)) {
-        f(self.state().pages.iter_mut().find(|p| p.id == id).unwrap_or_else(|| panic!("没有开过 {id}")));
+    pub fn change(&self, id: &str, f: impl FnOnce(&mut Page)) {
+        f(self.state().pages.iter_mut().find(|p| p.id == session(id)).unwrap_or_else(|| panic!("没有开过 {id}")));
     }
 
     /// 付款的人在页上付好了

@@ -4,12 +4,16 @@
 //! （[`Server::handle_order`]）；没人等着的由后台那一趟补上（[`Server::pay_rounds`]）：列出最近付过的，账本里没有的记上，退了的作废。
 //! 不用 Stripe 的回调：少一个谁都能发的接口、少保管一把密钥、少一样要在它的网页上配的；网关停过、账本从备份恢复过，后台那一趟一样补得回来。
 //!
+//! Stripe 限着读的次数，Team 的密钥又是谁都能现造的：只替这里开过的付款页去问（编号后面有一截记号，[`Server::order_of`]），账本里已经记着的不问，
+//! 单独去问的一共有个数（[`Reads`]）。问不动了也不耽误付了钱的，后台那一趟最多晚十分钟记上。
+//!
 //! 付款的人是谁、用的什么卡只在 Stripe 那头。交给它的只有 Team 的编号（根公钥的摘要）、买的哪一档、几天：账本全丢了，照它们也重建得出来。
 
 use super::ledger::Purchase;
-use super::{Codes, CommercialState, Server};
+use super::{net_of, Codes, CommercialState, Server};
 use crate::cmd::hub::hex32;
 use crate::cmd::team::plans::{paid_plan, plan_of, Plan};
+use crate::py::hash::{compare_digest, sha256_hex};
 use crate::py::json;
 use crate::py::obj::{Dict, List, V};
 use crate::py::rand::token_hex;
@@ -34,17 +38,52 @@ const BODY_MAX: usize = 8 << 20;
 pub const PAGE_TTL: i64 = 3600;
 /// 记在每一笔上的记号：同一个 Stripe 账号也可以卖别的，没有它的不是这里开的
 const MARK: (&str, &str) = ("cca", "browser");
-/// 后台那一趟多久一次（Stripe 限着读的次数：每月一万次，卖得多了照每笔五百次算）、平时往回看多久、从头看时往回看多久（每天一次，
-/// 和刚起来时；比卖得最长的一年多一点）
+/// 后台那一趟：有人开了付款页以后的 BUSY 秒里，隔 EVERY 秒看一遍最近 RECENT 秒开的；别的时候一天一次，从头看（WATCH：比卖得最长的一年多一点）
 pub const EVERY: u64 = 600;
+const BUSY: i64 = 2 * 3600;
 const RECENT: i64 = 2 * 86400;
 const WATCH: i64 = 400 * 86400;
-/// 一个 Team 一下子最多开几个付款页、过多少秒又能多开一个
+/// 一个 Team、一个网络一下子最多开几个付款页，过多少秒又能多开一个
 const PAGES_BURST: f64 = 10.0;
 const PAGES_GAP: f64 = 120.0;
-/// 同一笔一下子最多问 Stripe 几次、过多少秒又能多问一次（付款页开着的一个小时里一共不到五百次）
-const LOOKS_BURST: f64 = 60.0;
-const LOOKS_GAP: f64 = 10.0;
+const NET_PAGES_BURST: f64 = 20.0;
+const NET_PAGES_GAP: f64 = 60.0;
+/// 一个网络一下子最多问几次付好了没有，过多少秒又能多问一次。一个人从开页等到过期，cca 一共问不到两百次（cmd/team/commercial/pay.rs 的 `pause`）
+const LOOKS_BURST: f64 = 200.0;
+const LOOKS_GAP: f64 = 60.0;
+
+/// 还能单独去问 Stripe 几次。它限着读的次数：每月一万次起，卖得多了照每笔五百次算。不管多少人在等、有没有人捣乱，单独问的不多过这里的数：攒得下
+/// [`Reads::MOST`] 次，十分钟回一次，卖出一笔多给两百次。加上后台那一趟，一个月里也过不了一万
+pub struct Reads {
+    left: f64,
+    at: f64,
+}
+
+impl Default for Reads {
+    fn default() -> Self {
+        Reads { left: Reads::MOST, at: monotonic() }
+    }
+}
+
+impl Reads {
+    const MOST: f64 = 1000.0;
+    const GAP: f64 = 600.0;
+    const SOLD: f64 = 200.0;
+
+    fn take(&mut self, now: f64) -> bool {
+        self.left = (self.left + (now - self.at).max(0.0) / Reads::GAP).min(Reads::MOST);
+        self.at = now;
+        let ok = self.left >= 1.0;
+        if ok {
+            self.left -= 1.0;
+        }
+        ok
+    }
+
+    fn sold(&mut self) {
+        self.left = (self.left + Reads::SOLD).min(Reads::MOST);
+    }
+}
 
 /// 卖的一种：哪一档、几天、多少钱（最小的单位：美分、分）。价格只写在这里，cca 和网页上看到的都是网关给的
 pub struct Offer {
@@ -117,6 +156,14 @@ struct Seen {
     days: i64,
     at: i64,
     state: State,
+}
+
+/// 后台这一趟要看多久以前开的：一天一次从头看，刚有人开过付款页就看最近的；不用看是 None。whole、last_page：上一次从头看、有人开付款页是什么时候
+fn look_back(whole: i64, last_page: i64, now_s: i64) -> Option<i64> {
+    if now_s.saturating_sub(whole) >= 86400 {
+        return Some(WATCH);
+    }
+    (now_s.saturating_sub(last_page) <= BUSY).then_some(RECENT)
 }
 
 /// 连 Stripe 用的
@@ -305,12 +352,24 @@ impl Stripe {
     }
 }
 
-/// 付款页的编号的样子（直接拼进网址）
+/// 付款页的编号的样子（直接拼进网址）。给 cca 的后面还要接一截记号，一共不过 200 个字
 fn order_ok(id: &str) -> bool {
-    id.starts_with("cs_") && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    id.starts_with("cs_") && id.len() <= 160 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 impl Server {
+    /// 给 cca 的编号：付款页的编号后面接一截只有这里算得出来的记号，拿来问的时候先核对。没有它的话，拿乱编的编号来问就能把能问 Stripe 的次数用光
+    fn order_of(&self, tid: &str, id: &str) -> String {
+        let mark = sha256_hex(self.signing_kp.sign(format!("cca-order-v1\0{tid}\0{id}").as_bytes()).as_ref());
+        format!("{id}_{}", mark.get(..32).unwrap_or_default())
+    }
+
+    /// 这个 Team 在这里开过的付款页，它在 Stripe 那头的编号。记号对不上的是 None
+    fn opened_here(&self, tid: &str, order: &str) -> Option<String> {
+        let (id, _) = order.rsplit_once('_').filter(|(id, _)| order_ok(id))?;
+        compare_digest(order.as_bytes(), self.order_of(tid, id).as_bytes()).then(|| id.to_string())
+    }
+
     /// 照 Stripe 说的记进账本，变了是 true。刚付的从现在算起；后来才补上的（网关停过、账本从备份恢复的）从付的那一天算起
     fn note(&self, st: &mut CommercialState, codes: &Codes, seen: &Seen, now_s: i64) -> bool {
         if !matches!(seen.state, State::Paid | State::Back) {
@@ -324,19 +383,28 @@ impl Server {
             secs: seen.days.saturating_mul(86400),
             void: seen.state == State::Back,
         };
-        st.ledger.settle(&seen.team, new, &|c| codes.revoked(c))
+        let changed = st.ledger.settle(&seen.team, new, &|c| codes.revoked(c));
+        if changed && seen.state == State::Paid {
+            st.reads.sold();
+        }
+        changed
     }
 
-    /// 后台一直转的：隔 every 秒对一遍最近付的；每天一次、刚起来时，从头对一遍（退款、拒付多半是过些天的事）
+    /// 后台一直转的：有人开过付款页以后的两个小时里，隔 every 秒对一遍最近付的；每天一次、刚起来时，从头对一遍（退款、拒付多半是过些天的事）
     pub fn pay_rounds(&self, pay: &Stripe, every: u64) {
+        let state = || self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut whole = i64::MIN;
+        // 这一次起来以前开的页，可能这会儿才付
+        let started = time::time().trunc() as i64;
         loop {
             let now_s = time::time().trunc() as i64;
-            let all = now_s.saturating_sub(whole) >= 86400;
-            match self.pay_round(pay, now_s.saturating_sub(if all { WATCH } else { RECENT }), now_s) {
-                Ok(()) if all => whole = now_s,
-                Ok(()) => {}
-                Err(why) => crate::err!("cca-commercial: 和 Stripe 没对成（{why}），过会儿再对"),
+            let last_page = state().last_page.max(started);
+            if let Some(back) = look_back(whole, last_page, now_s) {
+                match self.pay_round(pay, now_s.saturating_sub(back), now_s) {
+                    Ok(()) if back == WATCH => whole = now_s,
+                    Ok(()) => {}
+                    Err(why) => crate::err!("cca-commercial: 和 Stripe 没对成（{why}），过会儿再对"),
+                }
             }
             thread::sleep(Duration::from_secs(every));
         }
@@ -368,7 +436,16 @@ impl Server {
     }
 
     /// `POST /v1/billing/checkout`：给这个 Team 开一个付款页（`plan`、`days`、`currency`），一个小时里有效
-    pub fn handle_checkout(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
+    pub fn handle_checkout(
+        &self,
+        req: &Request,
+        body_bytes: &[u8],
+        body: &Dict,
+        ip: &str,
+        v09: bool,
+        now_f: f64,
+        now_s: i64,
+    ) -> Vec<u8> {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
         let Some(pay) = &self.stripe else {
@@ -385,21 +462,33 @@ impl Server {
             return err_out(400, "bad_offer", "没有这一种套餐：先更新 cca，再来一次");
         };
         {
-            let codes = self.codes();
+            let (codes, net, mono) = (self.codes(), net_of(ip), monotonic());
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if !take(&mut st.pages, &tid, monotonic(), PAGES_BURST, PAGES_GAP) {
+            if !take(&mut st.pages, &tid, mono, PAGES_BURST, PAGES_GAP)
+                || !take(&mut st.net_pages, &net, mono, NET_PAGES_BURST, NET_PAGES_GAP)
+            {
                 return err_out(429, "busy", "开的付款页太多了：过几分钟再来");
             }
+            // 没登记过的 Team 先登记，和开免费版算在一起：密钥谁都能现造，一个网络一天只认这么几个新的
+            let fresh = !st.ledger.knows(&tid) && self.grant_in(body, &tid).is_none();
+            if fresh {
+                if !st.take_free(net, self.free_per_ip, now_s) {
+                    return err_out(429, "free_limit", "这个网络今天新来的 Team 太多了：明天再来，或者换一个网络");
+                }
+                st.ledger.roster_mut(&tid).rev = 1;
+            }
             // 手里还有没用完的付费凭证、账本却没有记着的：先补记，这一笔接着往后算
-            if self.remember_held(&mut st, &codes, body, &tid, now_s) && st.ledger.save(&self.state_file).is_err() {
+            let held = self.remember_held(&mut st, &codes, body, &tid, now_s);
+            if (fresh || held) && st.ledger.save(&self.state_file).is_err() {
                 return err_out(500, "disk", "账本没存上");
             }
+            st.last_page = now_s;
         }
         match pay.create(&tid, offer, &currency, &self.public_url, now_s) {
             Ok((id, url)) => json_out(
                 200,
                 crate::dict! {
-                    "v" => 1, "order" => id, "url" => url, "amount" => amount, "currency" => &*currency,
+                    "v" => 1, "order" => self.order_of(&tid, &id), "url" => url, "amount" => amount, "currency" => &*currency,
                     "until" => now_s.saturating_add(PAGE_TTL),
                 },
             ),
@@ -412,7 +501,16 @@ impl Server {
 
     /// `POST /v1/billing/order`：这个 Team 的一笔（`order`）付了没有。`state` 是 open、waiting、closed、refunded，或者 paid——这时带着新的凭证、名册和
     /// 天数是怎么算的（和兑换激活码回的一样）
-    pub fn handle_order(&self, req: &Request, body_bytes: &[u8], body: &Dict, v09: bool, now_f: f64, now_s: i64) -> Vec<u8> {
+    pub fn handle_order(
+        &self,
+        req: &Request,
+        body_bytes: &[u8],
+        body: &Dict,
+        ip: &str,
+        v09: bool,
+        now_f: f64,
+        now_s: i64,
+    ) -> Vec<u8> {
         let json_out = |code: u16, d: Dict| http::json_reply(code, &V::Dict(d), v09, now_f);
         let err_out = |code: u16, err: &str, msg: &str| json_out(code, crate::dict! { "v" => 1, "error" => err, "message" => msg });
         let Some(pay) = &self.stripe else {
@@ -423,19 +521,31 @@ impl Server {
             Err((c, e, m)) => return err_out(c, e, m),
         };
         let missing = || err_out(404, "no_order", "没有这一笔付款");
-        let Some(id) = body.str("order").filter(|s| order_ok(s)) else { return missing() };
-        if !take(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner).looks, &id, monotonic(), LOOKS_BURST, LOOKS_GAP) {
-            return err_out(429, "busy", "问得太勤了：过十几秒再问");
-        }
-        let seen = match pay.look(&id) {
-            Ok(Some(seen)) if seen.team == tid => seen,
+        let Some(id) = body.str("order").and_then(|o| self.opened_here(&tid, &o)) else { return missing() };
+        // 账本里记着的（后台那一趟先看到的、付好了又来问的）：照它答，不用去问
+        let known = {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let (known, mono) = (st.ledger.settled(&tid, &id), monotonic());
+            if known.is_none() && !(take(&mut st.looks, &net_of(ip), mono, LOOKS_BURST, LOOKS_GAP) && st.reads.take(mono)) {
+                return err_out(429, "busy", "现在问的人太多了：过会儿再问。付好了的话，最多十分钟就记上了");
+            }
+            known
+        };
+        let seen = match known.map_or_else(|| pay.look(&id), |_| Ok(None)) {
+            Ok(Some(seen)) if seen.team == tid => Some(seen),
+            Ok(None) if known.is_some() => None,
             Ok(_) | Err(Trouble::Missing) => return missing(),
             Err(why) => {
                 crate::err!("cca-commercial: 问 Stripe 没问成（{}）", why.text());
                 return err_out(502, "pay_down", "现在问不到付款的结果：过会儿再试");
             }
         };
-        let state = match seen.state {
+        let now_is = match (&seen, known) {
+            (Some(seen), _) => seen.state,
+            (None, Some(false)) => State::Back,
+            (None, _) => State::Paid,
+        };
+        let state = match now_is {
             State::Open => "open",
             State::Waiting => "waiting",
             State::Closed => "closed",
@@ -444,14 +554,14 @@ impl Server {
         };
         let codes = self.codes();
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.note(&mut st, &codes, &seen, now_s) && st.ledger.save(&self.state_file).is_err() {
+        if seen.is_some_and(|s| self.note(&mut st, &codes, &s, now_s)) && st.ledger.save(&self.state_file).is_err() {
             return err_out(500, "disk", "账本没存上");
         }
-        if seen.state != State::Paid {
+        if now_is != State::Paid {
             return json_out(200, crate::dict! { "v" => 1, "state" => state });
         }
         let at = self.standing_of(&st, &codes, &tid, None, now_s);
-        let how = st.ledger.how(&tid, &seen.id, &|c| codes.revoked(c)).map_or("", |k| k.id());
+        let how = st.ledger.how(&tid, &id, &|c| codes.revoked(c)).map_or("", |k| k.id());
         let Some(reply) = self.issue(&mut st, &tid, &root, &at, now_s) else {
             return err_out(500, "sign", "签发凭证失败");
         };
@@ -494,6 +604,32 @@ mod tests {
         }
         assert!(Stripe::open("http://api.example.com", "rk_live_a1", None, false).is_err());
         assert_eq!(open("  rk_live_a1\n", false).unwrap(), "rk_live_a1");
+    }
+
+    /// 单独去问 Stripe 的一共有个数：用光了要等，卖出一笔多给一些
+    #[test]
+    fn asking_stripe_has_a_budget() {
+        let mut r = Reads { left: 2.0, at: 100.0 };
+        assert_eq!([r.take(100.0), r.take(100.0), r.take(100.0)], [true, true, false]);
+        assert!(!r.take(100.0 + Reads::GAP / 2.0) && r.take(100.0 + Reads::GAP * 1.1));
+        r.sold();
+        assert!(r.left > Reads::SOLD - 1.0 && r.left <= Reads::SOLD + 1.0);
+        for _ in 0..20 {
+            r.sold();
+        }
+        assert_eq!(r.left, Reads::MOST, "攒不过这个数");
+        // 最坏的一个月（一直有人开付款页，单独问的也用光了）也不到一万次：后台那一趟、每天从头对的都在里面
+        let month = 30.0 * 86400.0;
+        assert!(Reads::MOST + month / Reads::GAP + month / EVERY as f64 + 30.0 * 10.0 < 10_000.0);
+    }
+
+    #[test]
+    fn the_background_looks_often_only_after_a_page_was_opened() {
+        let now = 1_800_000_000;
+        assert_eq!(look_back(i64::MIN, 0, now), Some(WATCH), "刚起来");
+        assert_eq!(look_back(now - 60, now - PAGE_TTL - 60, now), Some(RECENT), "那一页最后一刻付的也看得到");
+        assert_eq!(look_back(now - 60, now - BUSY - 1, now), None);
+        assert_eq!(look_back(now - 86400, now - 60, now), Some(WATCH));
     }
 
     /// 每一种回答当成什么。看不懂的是没问成，不猜：猜成没付会白付钱，猜成付了会白给

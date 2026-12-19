@@ -160,7 +160,16 @@ pub struct Config {
 /// 一个名额 30 天里能签几份新的配置。正常用的一个账号一台设备一份，升级 cca 时偶尔再一份；没有这个数的话，占一个名额就能要来无数份授权，
 /// 授权又不过期
 pub const CONFIGS_PER_SLOT: usize = 5;
+/// 一个账号 30 天里能签几份新的：反复换的那一个用不光整个 Team 的
+pub const CONFIGS_PER_ACCOUNT: usize = 10;
 const CONFIGS_WINDOW: i64 = 30 * 86400;
+
+/// 签不了新的配置：谁的份数用完了
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Full {
+    Account,
+    Team,
+}
 
 /// 一个 Team 启用了独立浏览器的账号
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -176,22 +185,31 @@ pub struct Roster {
 
 impl Roster {
     /// 这个账号启用着、这份配置能签授权吗。启用着的都行（套餐到期、换小以后排在名额后面的也是：启用过的照常能用）；签过的随时再给，
-    /// 新的整个 Team 30 天里最多 slots × [`CONFIGS_PER_SLOT`] 份，到了是 None。能签的告诉是不是新的（新的记上了，要存账本）
-    pub fn take_config(&mut self, pid: &str, cfg: &str, slots: usize, now: i64) -> Option<bool> {
+    /// 新的 30 天里有个数：一个账号 [`CONFIGS_PER_ACCOUNT`] 份，整个 Team 一个名额 [`CONFIGS_PER_SLOT`] 份（启用着的比现在的名额多时照启用着的算，
+    /// 每一个都轮得到）。能签的告诉是不是新的：新的记上了，要存账本
+    pub fn take_config(&mut self, pid: &str, cfg: &str, slots: usize, now: i64) -> Result<bool, Full> {
         let cfg = cfg.get(..32).unwrap_or(cfg);
         if self.configs.iter().any(|c| c.pid == pid && c.cfg == cfg) {
-            return Some(false);
+            return Ok(false);
         }
         let since = now.saturating_sub(CONFIGS_WINDOW);
         // 移出去的账号，过了这段时间就不用记了
         let kept = &self.pids;
         self.configs.retain(|c| c.at > since || kept.contains(&c.pid));
-        let recent = self.configs.iter().filter(|c| c.at > since).count();
-        if recent >= slots.saturating_mul(CONFIGS_PER_SLOT) {
-            return None;
+        let recent = self.configs.iter().filter(|c| c.at > since);
+        if recent.clone().filter(|c| c.pid == pid).count() >= CONFIGS_PER_ACCOUNT {
+            return Err(Full::Account);
+        }
+        if recent.count() >= slots.max(self.pids.len()).saturating_mul(CONFIGS_PER_SLOT) {
+            return Err(Full::Team);
         }
         self.configs.push(Config { pid: pid.to_string(), cfg: cfg.to_string(), at: now });
-        Some(true)
+        Ok(true)
+    }
+
+    /// 刚记上的那一份没存进账本：当没签过，下次再来还是新的
+    pub fn untake_config(&mut self) {
+        self.configs.pop();
     }
 }
 
@@ -244,6 +262,11 @@ impl Ledger {
             return std::mem::replace(&mut p.void, new.void) != new.void;
         }
         !new.void && self.redeem(tid, new, revoked).is_ok()
+    }
+
+    /// 这个 Team 在线付的这一笔记着没有：没记着是 None；记着的，是不是还算数（钱退回去了的是 false）
+    pub fn settled(&self, tid: &str, code: &str) -> Option<bool> {
+        self.bought(tid)?.iter().find(|p| p.code == code).map(|p| !p.void)
     }
 
     /// 这个 Team 记着的这一笔当时是怎么算的：照记在它前面的推一遍
@@ -585,19 +608,38 @@ mod tests {
     #[test]
     fn a_slot_gives_a_handful_of_configs() {
         let cfg = |i: usize| format!("{i:064x}").chars().rev().collect::<String>();
-        let mut r = Roster { pids: vec![A.into(), B.into()], ..Roster::default() };
-        // 一个名额：30 天里 5 份新的，哪个账号的都算；签过的随时再给
+        let mut r = Roster { pids: vec![A.into()], ..Roster::default() };
+        // 一个名额：30 天里 5 份新的；签过的随时再给
         for i in 0..CONFIGS_PER_SLOT {
-            assert_eq!(r.take_config(if i % 2 == 0 { A } else { B }, &cfg(i), 1, DAY), Some(true), "{i}");
+            assert_eq!(r.take_config(A, &cfg(i), 1, DAY), Ok(true), "{i}");
         }
-        assert_eq!(r.take_config(A, &cfg(99), 1, 2 * DAY), None);
-        assert_eq!(r.take_config(A, &cfg(0), 1, 2 * DAY), Some(false));
-        assert_eq!(r.take_config(B, &cfg(0), 2, 2 * DAY), Some(true), "名额多了就又有了；同一份配置别的账号用是另一份");
+        assert_eq!(r.take_config(A, &cfg(99), 1, 2 * DAY), Err(Full::Team));
+        assert_eq!(r.take_config(A, &cfg(0), 1, 2 * DAY), Ok(false));
+        // 名额多了就又有了；可一个账号自己有个上限，用不光别的账号的
+        for i in CONFIGS_PER_SLOT..CONFIGS_PER_ACCOUNT {
+            assert_eq!(r.take_config(A, &cfg(i), 3, 2 * DAY), Ok(true), "{i}");
+        }
+        assert_eq!(r.take_config(A, &cfg(99), 3, 2 * DAY), Err(Full::Account));
+        r.pids.push(B.into());
+        assert_eq!(r.take_config(B, &cfg(0), 3, 2 * DAY), Ok(true), "同一份配置别的账号用是另一份");
+        // 没存进账本的撤掉：下次再来还是新的
+        r.untake_config();
+        assert_eq!(r.take_config(B, &cfg(0), 3, 2 * DAY), Ok(true));
         // 过了 30 天又有；移出去的账号以前签的不再记着，还启用着的一直记着
         r.pids = vec![A.into()];
-        assert_eq!(r.take_config(A, &cfg(99), 1, 33 * DAY), Some(true));
+        assert_eq!(r.take_config(A, &cfg(99), 1, 33 * DAY), Ok(true));
         assert!(r.configs.iter().all(|c| c.pid == A), "{:?}", r.configs);
-        assert_eq!(r.take_config(A, &cfg(0), 1, 400 * DAY), Some(false));
+        assert_eq!(r.take_config(A, &cfg(0), 1, 400 * DAY), Ok(false));
+    }
+
+    /// 套餐到期以后名额照免费版的 3 个算：启用着的 40 个，每一个都拿得到自己的第一份
+    #[test]
+    fn every_enabled_account_gets_a_licence_after_the_plan_ends() {
+        let pids: Vec<String> = (0..40).map(|i| format!("{i:032x}")).collect();
+        let mut r = Roster { pids: pids.clone(), ..Roster::default() };
+        for p in &pids {
+            assert_eq!(r.take_config(p, &"c".repeat(64), 3, DAY), Ok(true), "{p}");
+        }
     }
 
     #[test]
