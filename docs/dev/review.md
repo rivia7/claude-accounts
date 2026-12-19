@@ -93,5 +93,6 @@ Codex、Antigravity 的会话还不能被评审：维护者要的是 Claude Code
   - mod：Claude Code 的交互会话在伪终端里跑，`ANTHROPIC_BASE_URL` 指着假的 Messages API，看请求里带没带上意见
   - Codex：`app-server`，config.toml 里一个 `model_providers` 指着假的 Responses API
   - Antigravity：`agy acp`，假的登录文件、假的接口
-- 还没试过的：真账号（评审说得准不准、用多少额度）、真机上的手机 App、Linux。
+- Linux：`tests/linux.sh` 也跑 suite 的 `review`（只要 sh，`--docker` 的各个发行版里都跑）。
+- 还没试过的：真账号（评审说得准不准、用多少额度）、真机上的手机 App、Linux 上真的 Claude Code、Codex、Antigravity（`tests/linux.sh` 里的都是假的）。
 - 发布前再看一遍 Antigravity 的条款（<https://antigravity.google/terms>）：2026-12-19 看的时候，把没改过的 agy 当工具调是允许的。
