@@ -84,7 +84,9 @@ CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SNAPSHOT=/tmp/shots macos/b
 （真正的面板要点图标才弹出来）。换 `CCA_GUI_FIXTURE_*` 可以截别的情况（比如安装引导）。弹层（flow-*、remote-launch、remote-template、tutorial、whatsnew）截的是弹层
 四周各多 24 点的那一块（连着后面变暗的主窗口），和主窗口一样是屏幕原样的分辨率。`CCA_GUI_SNAPSHOT_TIPS=0` 把页面上的提示卡片都关掉（像点过“知道了”）。
 
-README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷一份，`hello.json` 的 `cca_version` 改成和 App 一样（不然顶上有
+截图用的是你装的那个 App 的设置（侧栏宽度、外观……），截完还会写回去：先 `cp -R` 一份调试版，把 `Info.plist` 的 `CFBundleIdentifier` 改成别的，`codesign --force --deep -s -` 重签，用那一份截。
+
+README 的图（`docs/images/`）：侧栏停在 260 点宽（一排放得下三张卡片），照上面改过标识的那一份带上 `-"NSSplitView Subview Frames main, SidebarNavigationSplitView" '("0, 0, 260, 760, NO, NO", "261, 0, 839, 760, NO, NO")'`；带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷一份，`hello.json` 的 `cca_version` 改成和 App 一样（不然顶上有
 “cca 已经更新到 …”的提示条）；窗口 `1100x760`，截好用 `sips --resampleWidth 1600` 缩小。`welcome.png` 用一份没配置过的 state
 （`config.onboarded` 是 false，没有账号、路由器和 Team），`CCA_GUI_SNAPSHOT_SIZE=1100x420`（窗口停在最矮）；`network.png` 是原样的
 `flow-onboard-net-light.png`，夹具里第 2 步的 `message` 换成没加入 Team 时 cca 说的那句。
