@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.8", title: "打开账号的浏览器、App 前，先比对时区、语言和出口", points: [
+            .init(symbol: "clock.badge.exclamationmark",
+                  text: "网站能读到浏览器的时区和语言。账号的浏览器、桌面 App 和出口所在地对不上时，现在打开前会先问你：改用出口的时区、这次照样打开，或者照样打开、以后不再问。已经开着的不受影响。"),
+            .init(symbol: "info.circle",
+                  text: "账号页「时区跟出口」下面写着哪里对不上，终端里运行 cca check，允许远程管理的手机上也看得到。选了以后不再问的，出口换了国家、时区会重新问。"),
+            .init(symbol: "person.3",
+                  text: "「共享与同步」里一个 Team 一张卡片，样子和别的卡片一样，套餐的颜色只留在牌子上。手机的 App 要更新，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0-beta.7", title: "并行评审看得到长会话里的这一轮，不再只说「输入被截断」", points: [
             .init(symbol: "checkmark.circle",
                   text: "以前会话一长，请 Gemini 评审时它常常看不到这一轮的内容，只说一句「输入被截断」。现在放不下的分几条送，对话快满时换一个新的，窗口小的型号少送一些。"),

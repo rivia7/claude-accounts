@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 58, date: "12 月 20 日", title: "时区、语言和出口对不上时，账号页会写出来", points: [
+            .init(symbol: "clock.badge.exclamationmark", text: "账号页的「时区跟出口」下面，写着电脑上这个账号的浏览器、App 和出口所在地哪里对不上：时区还是语言。打开开关，之后打开的就用出口所在地的时区。要电脑允许这台手机远程管理。"),
+            .init(symbol: "person.3", text: "「共享与同步」页里，Team 的样子和别的卡片一样了：浏览器服务是哪一档看名字前面的牌子，颜色只留在牌子上。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.1.0-beta.8，才写得出哪里对不上：从这一版起，电脑上打开账号的浏览器、App 以前先比对，对不上的先问。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 57, date: "12 月 20 日", title: "给账号的浏览器指定机型和系统", points: [
             .init(symbol: "laptopcomputer", text: "账号页「浏览器」的「更多」里新加两样：「机型和系统…」指定网站看到的是哪一款 Mac、哪一版 macOS；「自动更新内核」关掉以后，这个账号停在现在这一版。都要电脑允许这台手机远程管理。"),
             .init(symbol: "person.3", text: "每个 Team 有一块牌子，看颜色就知道浏览器服务是哪一档：Free 灰、Pro 蓝、Max 紫、Ultra 彩色。账号页、远程会话、远程启动里都有；「共享与同步」页里还写着这个 Team 是你创建的，还是你是管理员、成员。"),
