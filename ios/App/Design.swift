@@ -204,7 +204,7 @@ struct AccountAvatar: View {
     }
 }
 
-/// 档位的颜色（Mac App 的 TierStyle）：身份牌的底、档位的字、边线都用它：灰、蓝、紫、Logo 的整条渐变
+/// 档位的颜色（Mac App 的 TierStyle），身份牌的底用它：灰、蓝、紫、Logo 的整条渐变
 enum TierStyle {
     /// 最低一档的灰
     static let entry = Color(hex: 0x8E95A1)
@@ -226,7 +226,7 @@ enum TierStyle {
 }
 
 /// Team 的身份牌（Mac App 的 TierSeal）：浏览器服务是哪一档，画成一块实心的牌子。和账号自己的套餐（PlanBadge：灰胶囊里一颗小徽记）是
-/// 两种画法，一眼分得开：免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变
+/// 两种画法，一眼分得开：免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变。颜色只在牌子上：旁边的字、那一排的底都是中性的
 struct TierSeal: View {
     let tier: String
     var size: CGFloat = 36
@@ -265,29 +265,6 @@ struct TeamTag: View {
         .padding(.vertical, 3)
         .background(Capsule().fill(.quaternary.opacity(0.7)))
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// 身份牌那一排的底（Mac App 的 TeamPlate）：很淡的一层这一档的颜色，一道细边；免费版、不知道是哪一档的是中性的
-struct TeamPlate: ViewModifier {
-    @Environment(\.colorSchemeContrast) private var contrast
-    let tier: String?
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
-        content
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if let tier, TierStyle.paid(tier) { shape.fill(TierStyle.paint(tier)).opacity(0.14) } else { shape.fill(.quaternary.opacity(0.5)) }
-            }
-            .overlay {
-                if let tier, TierStyle.paid(tier) {
-                    shape.strokeBorder(TierStyle.paint(tier), lineWidth: Surface.edgeWidth(tier == "premium" ? 1.5 : 1, contrast))
-                        .opacity(tier == "premium" ? 0.9 : 0.45)
-                }
-            }
     }
 }
 

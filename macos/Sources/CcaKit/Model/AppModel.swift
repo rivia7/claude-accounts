@@ -1159,7 +1159,7 @@ final class AppModel {
     /// 能「恢复默认别名」：cca 给了这个账号能改回的 Team 给的别名（`team_aliases`，cca 3.8.6 起；旧版 cca 没有这一项，不给这个按钮）
     func aliasResettable(_ a: Account) -> Bool { !a.teamAliases.isEmpty }
 
-    /// 有能「恢复默认别名」的账号（三种工具的）：「共享与同步」页 Team 那一块才给「恢复默认别名…」（`cca team reset-aliases`）
+    /// 有能「恢复默认别名」的账号（三种工具的）：「共享与同步」页标题右边才给「恢复默认别名…」（`cca team reset-aliases`）
     var aliasResetAvailable: Bool { state?.allAccounts.contains(where: aliasResettable) ?? false }
 
     /// 经提问会话恢复默认别名的那个账号（几个 Team 都给了它别名时由 cca 问用哪个）：做完了换成新的键、选中着时跟过去

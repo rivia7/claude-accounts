@@ -730,12 +730,12 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   下面）各放一个 `TeamFilterMenu`，改的是同一个选择（`AppModel.teamFilter`，记在 App 的设置里）。只在加入了 Team 时放出来。**只管显示**：
   `shownGroups` / `shownAccounts` 和 `office(now:)` 筛，`arrangedAccounts`（写回账号表的顺序、默认选中哪个）照全部的；启动器、账号表都不变。
   选的那个 Team 已经不在了（退出了）当作全部（`activeTeamFilter`）。筛选着的时候没有账号的组不摆「还没有账号、去添加」的空位。
-- **「共享与同步」页的 Team 卡片**（`TeamsCard`）：各个 Team 的状态（照 `config.teams[].state`，cca 给了原因的照说）、给了这台设备几个账号；
-  「粘贴邀请链接…」是提问会话（`Handoff.teamJoin` → `cca team join`，`team.join`），「同步配置」是 `cca team sync`，「更多」里退出 / 删掉
-  （cca 先问同意：`team_leave` / `team_delete`）。有 Team 要处理（被移除、记录没了、没同步成）时侧栏这一行挂「Team 要处理」。
+- **「共享与同步」页的 Team 卡片**（`TeamsCard`）：一个 Team 一张：状态（照 `config.teams[].state`，cca 给了原因的照说）、给了这台设备几个账号，「更多」里退出 / 删掉
+  （cca 先问同意：`team_leave` / `team_delete`）；最后一张「加入或新建 Team」，「粘贴邀请链接…」是提问会话（`Handoff.teamJoin` → `cca team join`，`team.join`）；
+  页标题右边的「同步配置」是 `cca team sync`。有 Team 要处理（被移除、记录没了、没同步成）时侧栏这一行挂「Team 要处理」。
 - **恢复默认别名**（3.8.6 起）：账号的 `team_aliases` 不是空的才有（`aliasResettable`）：右键菜单（「改别名…」下面，`AliasResetItem`）、账号页「…」、
   改别名输入框右边；只有一个 Team 时带着它的编号直接改（`CcaCommand.renameTeam`：和改别名一样转圈、提示 cca 的那句话、选中着的跟到新的键），几个时是
-  提问会话（`Handoff.aliasTeam`，cca 问用哪个；做完了照 `result` 的键跟过去：`finishFlow` 的 `aliasResetFlow`）。Team 卡片上的「恢复默认别名…」
+  提问会话（`Handoff.aliasTeam`，cca 问用哪个；做完了照 `result` 的键跟过去：`finishFlow` 的 `aliasResetFlow`）。「共享与同步」页标题右边的「恢复默认别名…」
   （有账号带着 `team_aliases` 时才有：`aliasResetAvailable`）是提问会话 `Handoff.teamResetAliases`。
 - **管理员的 Team 展开「设备和账号」**（展开时问一次 `team devices --json`，低优先级；改过东西以后再问一次）：设备（这台在前；状态、给了它
   几个账号、它手里的配置是不是最新的——不说第几版，序号只是用来比新旧的；名字只显示管理员起的 `label`；有 `problem` 的挂「要处理」、下面一行说原因）、

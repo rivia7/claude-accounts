@@ -170,6 +170,13 @@ func fixtureAssertions() {
     check("events_consent：低纯度要同意、默认不同意", consent.compactMap(\.consent).first.map {
         $0.item == .lowPurity && !$0.defaultYes && $0.grant == "low_purity:203.0.113.20" && $0.severity == .warn
     } ?? false)
+    let exit = fixture("events_exit_mismatch.jsonl").map(EventLog.parse) ?? []
+    check("events_exit_mismatch：和出口对不上，默认不打开；同意的三种办法各有各的授权，平常的那种也在里面", exit.compactMap(\.consent).first.map { c in
+        c.item == .exitMismatch && !c.defaultYes && c.severity == .warn && c.refuse == "不打开" && c.choices.count == 3
+            && c.grant == "exit_mismatch:\(c.scope)" && c.choices.map(\.grant) == ["exit_mismatch.follow:\(c.scope)", c.grant, "exit_mismatch.keep:\(c.scope)"]
+            && c.choices.allSatisfy { !$0.label.isEmpty }
+    } ?? false)
+    check("events_exit_mismatch：没同意时的失败原因", exit.compactMap(\.fail).last?.code == .exitMismatch)
     let open = fixture("events_open.jsonl").map(EventLog.parse) ?? []
     check("events_open：四步和结果", open.compactMap(\.step).map(\.code) == [.sync, .preflight, .prepare, .open]
           && open.last?.result?.code == .opened && open.last?.result?.port == 7901)

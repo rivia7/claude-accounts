@@ -100,7 +100,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "net": netJSON(a.net), "why": ["app": a.whyApp ?? NSNull(), "cli": a.whyCLI ?? NSNull()] as [String: Any], "model": a.model ?? NSNull(),
                 "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull(),
                 "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] },
-                "tz": a.exitTz ?? NSNull(),
+                "tz": a.exitTz ?? NSNull(), "tz_diff": a.exitDiff.map { ["t": $0.text, "muted": $0.muted] as [String: Any] } ?? NSNull(),
                 "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
                 "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fp_why": a.fingerprintWhy ?? NSNull(),
                 "fpb": busyJSON(a.fingerprintBusy), "browser": browserJSON(a.browser)]

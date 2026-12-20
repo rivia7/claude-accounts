@@ -361,7 +361,8 @@ object DemoAccounts {
         return mapOf(
             "id" to id(2), "aid" to aid(2), "tool" to "codex", "name" to "个人", "kind" to "oauth", "login" to "logged_in", "plan" to "Plus",
             "tier" to "standard", "busy" to false, "color" to "#30A46C", "badge" to "个", "team" to "示例 Team",
-            "tz" to true,
+            // 时区跟出口关着，和出口对不上（打开它就对得上了：DemoTweaks.apply）
+            "tz" to false, "tz_diff" to mapOf("t" to "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上，打开浏览器和 App 前会先问"),
             // 浏览器：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份；Team 后来定了一份
             // 别的配置，还用着自己的（能改用 Team 的；指定机型和系统只改这台电脑的）；内核停在旧的一版，不跟着自动更新
             "browser" to browser(
@@ -923,7 +924,10 @@ class DemoTweaks {
             val id = a["id"] as? String ?: ""
             val tool = a["tool"] as? String ?: "claude"
             names[id]?.let { a["name"] = it }
-            if (a["tz"] != null) exitTz[id]?.let { a["tz"] = it }
+            if (a["tz"] != null) exitTz[id]?.let { on ->
+                a["tz"] = on
+                if (on) a.remove("tz_diff")
+            }
             if (dropped[id] != null) a.remove("dropped")
             browserConfigs[id]?.let { team ->
                 val b = a["browser"] as? Map<*, *>

@@ -168,18 +168,18 @@ fun AccountAvatar(account: AccountStatus, size: Dp = 34.dp, dot: Boolean = true)
 /** Logo 的整条渐变：只给最高档：套餐的四角星、Team 的身份牌（iPhone 的 Brand.spectrum） */
 private val spectrum = listOf(Brand.blue, Brand.violet, Brand.rose, Brand.amber)
 
-/** 档位的颜色（iPhone 的 TierStyle）：身份牌的底、档位的字、边线都用它：灰、蓝、紫、Logo 的整条渐变 */
+/** 档位的颜色（iPhone 的 TierStyle），身份牌的底用它：灰、蓝、紫、Logo 的整条渐变 */
 object TierStyle {
     /** 最低一档的灰 */
     val entry = hexColor(0x8E95A1)
 
-    fun paint(tier: String, alpha: Float = 1f): Brush {
-        fun tint(c: Color) = Brush.linearGradient(listOf(c.mix(Color.White, 0.2f), c).map { it.copy(alpha = alpha) })
+    fun paint(tier: String): Brush {
+        fun tint(c: Color) = Brush.linearGradient(listOf(c.mix(Color.White, 0.2f), c))
         return when (tier) {
-            "premium" -> Brush.linearGradient(spectrum.map { it.copy(alpha = alpha) })
+            "premium" -> Brush.linearGradient(spectrum)
             "advanced" -> tint(Brand.violet)
             "standard" -> tint(Brand.blue)
-            else -> SolidColor(entry.copy(alpha = alpha))
+            else -> SolidColor(entry)
         }
     }
 
@@ -189,7 +189,7 @@ object TierStyle {
 
 /**
  * Team 的身份牌（iPhone 的 TierSeal）：浏览器服务是哪一档，画成一块实心的牌子。和账号自己的套餐（PlanBadge：灰胶囊里一颗小徽记）是两种画法，
- * 一眼分得开：免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变
+ * 一眼分得开：免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变。颜色只在牌子上：旁边的字、那一排的底都是中性的
  */
 @Composable
 fun TierSeal(tier: String, size: Dp = 36.dp) {
@@ -218,20 +218,6 @@ fun TeamTag(name: String, tier: String?) {
         if (tier != null) TierSeal(tier, 13.dp) else GlyphIcon(Glyph.People, tint = palette.secondary, size = 12.dp)
         Text(name, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-}
-
-/** 身份牌那一排的底（iPhone 的 TeamPlate）：很淡的一层这一档的颜色，一道细边；免费版、不知道是哪一档的是中性的 */
-@Composable
-fun Modifier.teamPlate(tier: String?): Modifier {
-    val shape = RoundedCornerShape(14.dp)
-    val under =
-        if (tier != null && TierStyle.paid(tier)) {
-            val top = tier == "premium"
-            background(TierStyle.paint(tier, 0.14f), shape).border(if (top) 1.5.dp else 1.dp, TierStyle.paint(tier, if (top) 0.9f else 0.45f), shape)
-        } else {
-            background(palette.tile, shape)
-        }
-    return under.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp)
 }
 
 /**

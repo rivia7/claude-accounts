@@ -145,9 +145,7 @@ struct BrowserMenu: View {
         } label: {
             Label("更多", systemImage: "ellipsis.circle")
         }
-        .menuStyle(.button)
-        .buttonStyle(.glass)
-        .fixedSize()
+        .glassMenu()
         .help("备份、恢复，搬到另一台 Mac，指定机型和系统")
     }
 }

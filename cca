@@ -208,6 +208,53 @@ consent() {
 	gui_event consent "\"item\":$(jstr "$1"),\"scope\":$(jstr "$2"),\"grant\":$(jstr "$tok"),\"title\":$(jstr "$3"),\"question\":$(jstr "$4"),\"detail\":$(jstr "$5"),\"severity\":\"warn\",\"default\":\"$([ "${6:-y}" = n ] && echo no || echo yes)\""
 	return 2
 }
+# 同意的办法不止一种的（“这次照样打开”“以后不再问”……）：consent_choose 项 范围 标题 问题 说明 平常的同意是哪个值 不选的说法 "值<TAB>名字<TAB>注记"…，
+# 打印选了哪个，默认是不选。平常的同意和 consent 的一样是 CCA_GRANT=项:范围（旧的 App 只会问是 / 否，它的「是」就是这个），别的是
+# CCA_GRANT=项.值:范围；consent 事件多一项 choices，App 照它一种一个按钮。返回值和 consent 一样。CCA_DIALOG（启动器图标、工具自己打开链接）：
+# 没有终端、或者终端正被工具占着，弹系统的对话框问
+consent_choose() {
+	local item="$1" scope="${2//,/_}" title="$3" question="$4" detail="$5" plain="$6" none="$7" o v name note tok js="" n=0 at
+	local -a vals names
+	shift 7
+	for o in "$@"; do
+		IFS=$'\t' read -r v name note <<< "$o"
+		tok="$item"; [ "$v" = "$plain" ] || tok="$item.$v"
+		tok="$tok:$scope"
+		if consent_granted "$tok"; then printf '%s' "$v"; return 0; fi
+		vals[n]=$v names[n]=$name n=$((n + 1))
+		js="${js:+$js,}{\"grant\":$(jstr "$tok"),\"label\":$(jstr "$name")}"
+	done
+	if [ -n "${CCA_DIALOG:-}" ]; then
+		at=$(ask_dialog "$title" "$question"$'\n\n'"$detail" "$none" "${names[@]}") || return 2
+		case "$at" in [1-9]) ;; *) return 1 ;; esac
+		[ "$at" -le "$n" ] || return 1
+		printf '%s' "${vals[at - 1]}"
+		return 0
+	fi
+	if interactive; then
+		v=$(choose_opt "consent.$item" "$title" "$detail" "$question" - "$none" "$@") && [ -n "$v" ] || return 1
+		printf '%s' "$v"
+		return 0
+	fi
+	gui_event consent "\"item\":$(jstr "$item"),\"scope\":$(jstr "$scope"),\"grant\":$(jstr "$item:$scope"),\"title\":$(jstr "$title"),\"question\":$(jstr "$question"),\"detail\":$(jstr "$detail"),\"severity\":\"warn\",\"default\":\"no\",\"refuse\":$(jstr "$none"),\"choices\":[$js]"
+	return 2
+}
+# 系统的对话框：ask_dialog 标题 说明 按钮…，打印按的是第几个（0 是第一个，回车也是它）。弹不出来（SSH 里没有图形界面）、十分钟没人理时返回非 0。
+# 用 JavaScript 的 NSAlert：AppleScript 的 display alert 最多三个按钮。数字是 AppKit 的常量：样式 0 是警告，1 是没有程序坞图标，层级 3 在别的窗口上面
+ASK_JXA='function run(a) {
+	ObjC.import("AppKit");
+	const app = $.NSApplication.sharedApplication, box = $.NSAlert.alloc.init;
+	app.setActivationPolicy(1);
+	box.alertStyle = 0;
+	box.icon = $.NSImage.imageNamed("NSCaution");
+	box.messageText = a[1];
+	box.informativeText = a[2];
+	a.slice(3).forEach((b) => box.addButtonWithTitle(b));
+	app.activateIgnoringOtherApps(true);
+	box.window.level = 3;
+	return String(box.runModal - 1000);
+}'
+ask_dialog() { with_timeout 600 osascript -l JavaScript -e "$ASK_JXA" cca-ask "$@" 2>/dev/null; }
 
 # ---- 提问会话（macos/PROTOCOL.md 4.6）----
 # 取消：App 关掉答案管道（读到 EOF）。绝不当成“回车取默认值”：默认 y 的确认会变成同意。提问常在 $(…) 里，exit 只退子 shell，所以杀主进程
@@ -396,7 +443,8 @@ arrow_menu() {
 }
 
 choose_opt() {   # choose_opt 题号 页标题 页说明 问题 默认的值 不选的说法 "值<TAB>名字<TAB>注记"…：选一个，打印它的值；不选、取消返回 1。
-	# 图形界面里是一页选择题（页上有自己的「取消」），终端里方向键选，画不了菜单时输编号（回车是默认的那个）
+	# 图形界面里是一页选择题（页上有自己的「取消」），终端里方向键选，画不了菜单时输编号（回车是默认的那个）。默认的值写 - 是默认不选
+	# （图形界面里一个都不先选）
 	local q="$1" title="$2" msg="$3" prompt="$4" def="$5" none="$6" n=0 at=0 sel o v name note
 	local -a vals names opts
 	shift 6
@@ -406,6 +454,7 @@ choose_opt() {   # choose_opt 题号 页标题 页说明 问题 默认的值 不
 		[ "$v" != "$def" ] || at=$n
 		n=$((n + 1))
 	done
+	[ "$def" != - ] || def="" at=$n
 	if [ -n "$PROMPT_GUI" ]; then
 		gui_ask choice "$prompt" "$def" "q=$q" "title=$title" "message=$msg" "${opts[@]}"
 		return
@@ -3029,6 +3078,7 @@ cmd_tz() {   # cca [codex|agy] tz <账号> [on|off]：这个账号的 Chrome、�
 		else
 			info "关着：${ACC_NAME} 的浏览器和 App 用这台 Mac 的时区。要跟出口一致：${CMD} tz ${ACC_NAME} on"
 		fi
+		exit_match_say "  "
 		printf '%s\n' "$out"
 		return 0
 	fi
@@ -3114,13 +3164,14 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	local v
 	# 继承来的接口地址、凭证、模型一律不带进去：例如 shell 里 export 过 ANTHROPIC_BASE_URL，官方账号的登录 token
 	# 就会被发到那个地址。第三方 API 账号自己的地址和模型经 --settings（Codex 经 -c）传，key 经回调 cca 现取
-	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_SESSION_LIMIT)   # 图形界面和测试给 cca 的变量不带给工具
+	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_DIALOG -u CCA_SESSION_LIMIT)   # 图形界面和测试给 cca 的变量不带给工具
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
 	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上
 	tool env
 	# 账号的 Chrome 用的时区（exit_tz_pick）：工具登录时经 BROWSER 调回 cca _browser，它照这个打开（不是 TZ，工具自己不受影响）
 	if [ -n "${EXIT_TZ:-}" ]; then SETS+=(CCA_EXIT_TZ="$EXIT_TZ"); else UNSETS+=(-u CCA_EXIT_TZ); fi
+	if [ -n "${EXIT_MATCH_OK:-}" ]; then SETS+=(CCA_EXIT_MATCH="$EXIT_MATCH_OK"); else UNSETS+=(-u CCA_EXIT_MATCH); fi   # 对不上、同意过的：它再打开浏览器时不问第二遍
 	if [ -n "$ACC_PROXY" ]; then
 		SETS+=(https_proxy="$ACC_PROXY" HTTPS_PROXY="$ACC_PROXY" http_proxy="$ACC_PROXY" HTTP_PROXY="$ACC_PROXY"
 			no_proxy="$CCA_NO_PROXY" NO_PROXY="$CCA_NO_PROXY")
@@ -3227,7 +3278,7 @@ claude_login() {
 	local rc
 	[ -n "$ACC_EMAIL" ] && em=(--email "$ACC_EMAIL")
 	if ! login_remote; then
-		ensure_browser "登录要用账号专属的浏览器" || return 1
+		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开登录页${ACC_EMAIL:+（已预填 ${ACC_EMAIL}）}，登录完成后会自动继续"
 	fi
 	py login-plan-forget "$ACC_KEY" || :   # 上次查用量时记下的“Claude Code 登录时的套餐”作废：登录后它按现在的套餐重新记
@@ -3260,7 +3311,7 @@ agy_login() {
 	agy_guard
 	if login_remote; then mode=remote
 	else
-		ensure_browser "登录要用账号专属的浏览器" || return 1
+		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 Google 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录后把页面上的授权码粘贴到这里"
 	fi
 	# 走到这里是 cca 读不出现在登录的是谁。有 unified 的登录（辅助程序的 agy_token）时 agy acp --login 不登、读不了时也报错，先去掉它
@@ -3276,7 +3327,7 @@ agy_login() {
 codex_login() {   # 前台运行（Ctrl-C 能取消登录，不会留下占着 1455 端口的登录服务）；登录页由它回调 cca _browser 打开
 	local rc
 	if ! login_remote; then
-		ensure_browser "登录要用账号专属的浏览器" || return 1
+		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 ChatGPT 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录完成后会自动继续"
 	fi
 	child_env
@@ -3389,6 +3440,7 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
+	exit_match browser || exit $?
 	if [ "$TOOL" = agy ]; then
 		info "正在 ${ACC_NAME} 专属的浏览器里打开 Google 的登录页（经 ${ACC_PROXY:-直连} → ${ACC_NODE}）${ACC_EMAIL:+，请用 ${ACC_EMAIL} 登录}"
 		url=$(py login-url "$ACC_KEY" "$url" || printf '%s' "$url")   # 补上 login_hint（服务器上一般已经补过）
@@ -3453,7 +3505,8 @@ cmd_login() {   # cca [codex] login <账号>：退出这个账号现在的登录
 # ---------------------------------------------------------------------------
 mail_watch_start() {   # 登录前在后台起 py mail-watch（没配置邮箱助手、关掉了自动时它马上退出）。它连 Gmail 照系统代理、
 	# 不经账号的出口；打开链接时用这次 cca 选好的出口（CCA_PROXY，和 cca _browser 一样）。服务器上登录不经这里：登录页在 Mac 上打开
-	CCA_PROXY="$ACC_PROXY" CCA_EXIT_TZ="${EXIT_TZ:-}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-watch "$ACC_KEY" 3<&- </dev/null >/dev/null &
+	CCA_PROXY="$ACC_PROXY" CCA_EXIT_TZ="${EXIT_TZ:-}" CCA_EXIT_MATCH="${EXIT_MATCH_OK:-}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" \
+		"$HELPER" mail-watch "$ACC_KEY" 3<&- </dev/null >/dev/null &
 	MAIL_PID=$!   # 直接是外部命令（不是函数）：$! 就是它本身，停的时候 TERM 得到。cca 被 Ctrl-C、kill 掉时它看到父进程不在了自己退出
 }
 mail_watch_stop() {   # 登录结束（成功、失败都一样）：停掉它
@@ -3691,7 +3744,9 @@ mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] 
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
-	CCA_PROXY="$ACC_PROXY" CCA_EXIT_TZ="${EXIT_TZ:-}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-open "$ACC_KEY" "$secs" "$again" "$msg" 3<&-; rc=$?
+	exit_match browser || exit $?
+	CCA_PROXY="$ACC_PROXY" CCA_EXIT_TZ="${EXIT_TZ:-}" CCA_EXIT_MATCH="${EXIT_MATCH_OK:-}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" \
+		"$HELPER" mail-open "$ACC_KEY" "$secs" "$again" "$msg" 3<&-; rc=$?
 	[ $rc -eq 0 ] && gui_result opened "已在 ${ACC_NAME} 的浏览器里打开登录邮件里的链接"   # App：失败时 py 的原因在 stderr（App 读尾部）
 	return $rc
 }
@@ -4223,17 +4278,70 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 # 页面里的 Intl / Date 和出口 IP 对得上。终端里的 claude / codex / agy 不设 TZ（会带进 git 提交的时区、cca 按天的统计）
 exit_tz_pick() {   # exit_tz_pick [app]：开关开着（ACC_TZ）时从出口检测的结果里取时区放进 EXIT_TZ；拿不到时用这台 Mac 的时区，
 	# 要打开网页版、App 时（app）说一句。终端启动时也算：Claude Code 登录经 BROWSER 打开账号的 Chrome（cca _browser）要用
-	EXIT_TZ=""
+	EXIT_TZ="" EXIT_TZ_SAID="" EXIT_MATCH_SEEN=""
 	[ -n "${ACC_TZ:-}" ] && [ "$ACC_KIND" != api ] && ! on_linux || return 0
 	EXIT_TZ=$(py exit-tz pick "${COFFEE_RISK:-}") && return 0
 	EXIT_TZ=""
-	[ "${1:-}" != app ] || warn "没拿到出口所在地的时区，这次 ${ACC_NAME} 的浏览器和 App 用这台 Mac 的时区（${CMD} check 看出口检测）"
-	return 0
+	[ "${1:-}" = app ] || return 0
+	EXIT_TZ_SAID=1   # 说过了：打开前比对（exit_match）不说第二遍
+	warn "没拿到出口所在地的时区，这次 ${ACC_NAME} 的浏览器和 App 用这台 Mac 的时区（${CMD} check 看出口检测）"
 }
 exit_tz_env() {   # 经启动它的 cca 传下来的时区（CCA_EXIT_TZ：cca _browser、邮箱助手打开链接时用）；开关关了就不用
-	EXIT_TZ=""
+	EXIT_TZ="" EXIT_TZ_SAID="" EXIT_MATCH_SEEN=""
 	[ -n "${ACC_TZ:-}" ] || return 0
 	case "${CCA_EXIT_TZ:-}" in ''|*[!A-Za-z0-9_+/-]*) ;; *) EXIT_TZ="$CCA_EXIT_TZ" ;; esac
+}
+# 打开前比对（docs/dev/isolation.md「打开前比对」）：打开账号的浏览器、桌面 App 以前，比一比它报给网站的时区、语言和出口所在地，对不上的先问。
+# 没得比的不问：第三方 API 账号、Linux 上没有账号专属的浏览器和 App；跳过了出口检测（CCA_SKIP_CHECK）就没有出口。算的那一半在辅助程序
+# （session/exit_match.rs）。EXIT_MATCH_OK：这一次运行里同意过的（起它的 cca 传下来的 CCA_EXIT_MATCH 也算），打开一次不问两遍；
+# EXIT_MATCH_SEEN：刚比过、能打开的是哪样（重新测过出口就不算了）：cca web 这些动手以前先比，open_chrome 里又到这里，不比第二遍
+EXIT_MATCH_OK="${CCA_EXIT_MATCH:-}" EXIT_MATCH_SEEN=""
+exit_match() {   # exit_match browser|app：返回非 0 是没同意，别打开（原因说过了）；10 是在弹出的对话框里选了不打开。会照同意的改 EXIT_TZ、ACC_TZ
+	local EM_STATE="" EM_TZ="" EM_SIG="" EM_SCOPE="" EM_TITLE="" EM_TEXT="" EM_HOW="" EM_FOLLOW="" EM_LABEL="" pick rc cmd=web
+	local -a opts
+	[ "$1" != app ] || cmd=app
+	[ "$ACC_KIND" != api ] && ! on_linux && [ -z "${CCA_SKIP_CHECK:-}" ] && [ "$EXIT_MATCH_SEEN" != "$1:$ACC_KEY" ] || return 0
+	[ "$1" != browser ] || [ -z "$(chrome_pid)" ] || return 0   # 已经开着：时区、语言换不了，只是把网址交给它
+	eval "$(py exit-match look "$1" "$ACC_KEY" "${EXIT_TZ:-}" "${EXIT_MATCH_OK:-}" "${EXIT_TZ_SAID:-}")"
+	case "$EM_STATE" in
+		ok|muted|unknown)
+			[ "$EM_STATE" != unknown ] || warn "$EM_TEXT"
+			EXIT_TZ="$EM_TZ" EXIT_MATCH_SEEN="$1:$ACC_KEY"
+			return 0 ;;
+		mismatch) ;;
+		*) fail_warn open_failed "没能比对 ${ACC_NAME} 的时区、语言和出口，没有打开"; return 1 ;;
+	esac
+	EXIT_TZ="$EM_TZ"
+	warn "${EM_TITLE}：${EM_TEXT}"
+	[ -z "$EM_HOW" ] || say "  $EM_HOW"
+	[ -z "$EM_FOLLOW" ] || opts+=("follow"$'\t'"$EM_LABEL")
+	opts+=("once"$'\t'"这次照样打开" "keep"$'\t'"照样打开，以后不再问")
+	pick=$(consent_choose exit_mismatch "$EM_SCOPE" "$EM_TITLE" "仍然打开吗？" "${EM_TEXT}${EM_HOW:+。${EM_HOW}}" once "不打开" "${opts[@]}"); rc=$?
+	case "$rc:$pick" in
+		0:follow)
+			py exit-tz set "$ACC_KEY" on >/dev/null || { fail_warn open_failed "没能改 config.json"; return 1; }
+			ACC_TZ=1 EXIT_TZ="$EM_FOLLOW"
+			okay "${ACC_NAME} 的「时区跟出口」打开了（不要：${CMD} tz ${ACC_NAME} off）" ;;
+		0:keep)
+			py exit-match keep "$ACC_KEY" "$EM_SIG" || { fail_warn open_failed "没能改 config.json"; return 1; }
+			info "以后不再问（要重新问：${CMD} tz ${ACC_NAME} $([ -n "${ACC_TZ:-}" ] && echo on || echo off)）" ;;   # 开关照现在的再设一次
+		0:*) ;;
+		2:*)
+			fail_warn exit_mismatch "没有打开：${EM_TITLE}，要先问过你。在终端里运行 ${CMD} ${cmd} ${ACC_NAME}${EM_FOLLOW:+，或者先打开「时区跟出口」：${CMD} tz ${ACC_NAME} on}"
+			return 1 ;;
+		*)
+			gui_fail exit_mismatch "${EM_TITLE}：${EM_TEXT}"
+			info "没有打开"
+			[ -z "${CCA_DIALOG:-}" ] || return 10
+			return 1 ;;
+	esac
+	EXIT_MATCH_OK="${EXIT_MATCH_OK:+${EXIT_MATCH_OK},}$EM_SCOPE" EXIT_MATCH_SEEN="$1:$ACC_KEY"
+	return 0
+}
+exit_match_say() {   # exit_match_say 缩进（先 eval "$(py env 名称)"）：照最近一次的出口检测说浏览器、App 和出口对不对得上；对得上的不说
+	local s
+	s=$(py exit-match say "$ACC_KEY") && [ -n "$s" ] && say "${1}${C_Y}${s}${C_0}"
+	return 0
 }
 exit_tz_stale() {   # 已经开着的实例用的不是该用的时区（runtime-record check 的退出码 3）：只提示，照样用它
 	warn "${ACC_NAME} 的$1是在出口换地方或者时区设置改了之前打开的，时区还是原来的：退出它后再用 ${CMD} 打开才换成$([ -n "${EXIT_TZ:-}" ] && printf '%s' " ${EXIT_TZ}" || printf '这台 Mac 的时区')"
@@ -4545,7 +4653,11 @@ chrome_open_url() {   # 时区与冷启动一次性 OSCrypt 密钥文件经 open
 		--proxy-server="$ACC_PROXY" --webrtc-ip-handling-policy=disable_non_proxied_udp ${ex[@]+"${ex[@]}"} "$2" 9>&-
 }
 
-open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。
+open_chrome() {   # open_chrome 网址：账号的浏览器都从这里打开。先比对时区、语言和出口（exit_match；没打开时返回它的退出码）
+	exit_match browser || return
+	chrome_start "$1"
+}
+chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。
 (
 	local url="$1" app own pid i rc ready="" prep="" B_KIND="" B_IDENTITY="" B_OSCRYPT="" B_WIN_SIZE="" B_LANG="" B_ACCEPT_LANG=""
 	case "$url" in
@@ -4620,6 +4732,7 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	if [ -n "$ACC_EMAIL" ] && [ -n "$TOOL_BIN" ] && interactive && [ -z "$PROMPT_GUI" ]; then
 		ensure_login || exit 1
 	fi
+	exit_match browser || exit $?
 	gui_step open
 	open_chrome "${2:-https://${site}/}" || { fail_warn open_failed "打开账号的独立浏览器失败"; return 1; }
 	if [ "${4:-}" = mail ] && [ -n "$ACC_EMAIL" ] && printf '%s' "$ACC_EMAIL" | pbcopy 2>/dev/null; then
@@ -5060,7 +5173,7 @@ cmd_browser() {   # Claude Code 经 BROWSER 调用（登录页、会话里点开
 		return
 	fi
 	( browser_open "$@" ) 2>"$said"; rc=$?
-	[ "$rc" -eq 0 ] || browser_tell "$said"
+	case $rc in 0|10) ;; *) browser_tell "$said" ;; esac   # 10：用户在对话框里选了不打开
 	rm -f "$said"
 	return "$rc"
 }
@@ -5080,7 +5193,7 @@ browser_tell() {   # browser_tell 文件：cca _browser 没打开时，把它说
 }
 
 browser_open() {   # cmd_browser 的正文：登录地址没带邮箱时补上，在当前账号的浏览器实例里打开
-	local key="${CCA_ACCOUNT:-$(py get last)}" url
+	local key="${CCA_ACCOUNT:-$(py get last)}" url CCA_DIALOG=1   # 终端是工具的：要问的弹对话框（exit_match）
 	eval "$(py env "$key")" || exit 1
 	[ -n "${CCA_PROXY:-}" ] && ACC_PROXY="$CCA_PROXY"   # 启动它的 cca 选好的出口（在外面时是本机 Clash 的端口）
 	exit_tz_env
@@ -5345,6 +5458,7 @@ cmd_app() {   # 用账号专属的资料目录和出口打开桌面 App（Claude
 		app_activate_existing "$pid" "$dir" "$app"
 		return 0
 	fi
+	exit_match app || exit $?
 	tool app_prepare "$app"
 	[ -e "$dir/Local State" ] || first=1
 	mkdir -p "$dir" && chmod 700 "$dir"
@@ -6960,6 +7074,7 @@ cmd_check() {   # cca check [账号…] [--json]：各账号的出口、纯净�
 		case $rc in 0) ;; *) [ -z "$COFFEE_NOTE" ] || COFFEE_LINE="$COFFEE_LINE ${C_Y}(${COFFEE_NOTE//$'\n'/; })${C_0}" ;; esac
 		say "  ${ACC_NAME}  ${ACC_NODE}  :${ACC_PORT}  ${COFFEE_LINE}"
 		leak_show "      "
+		exit_match_say "      "
 		[ -z "$LEAK_DNS" ] || warn "$LEAK_DNS"
 		[ -z "$LEAK_WEBRTC" ] || webrtc="$LEAK_WEBRTC"   # 这台 Mac 上都一样：最后说一次
 		[ -n "$COFFEE_IP" ] && ips="$ips$COFFEE_IP"$'\n'
@@ -12169,7 +12284,7 @@ main() {
 	# 用 cxa、aga 调用：换成 cca codex …、cca agy …。参数里带着工具，自动更新后用新版本重新执行（exec "$SELF" "$@"）才不会变成 cca …
 	case "${0##*/}" in "$CODEX_ALIAS") set -- codex "$@" ;; "$AGY_ALIAS") set -- agy "$@" ;; esac
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
-	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
+	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT CCA_DIALOG; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
 	unset SWARM_ID SWARM_SEAL CCA_SWARM_LEAD   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务、看板的钩子，环境里带进来的不算
 	case "${1:-}" in

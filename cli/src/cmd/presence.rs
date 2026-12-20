@@ -92,7 +92,8 @@ pub fn presence_aid(salt: &str, tool: &str, email: &str) -> R<String> {
 }
 
 /// 后台进程不带的：App 的提问会话、事件这些
-pub const BG_ENV_DROP: [&str; 7] = ["CCA_EVENTS", "CCA_GRANT", "CCA_RO", "CCA_PROMPT", "CCA_TTY", "CCA_YES", "CCA_TOOL"];
+pub const BG_ENV_DROP: [&str; 8] =
+    ["CCA_EVENTS", "CCA_GRANT", "CCA_RO", "CCA_PROMPT", "CCA_DIALOG", "CCA_TTY", "CCA_YES", "CCA_TOOL"];
 
 /// 在后台起 cca 的一个子命令（上报进程、同步 API key、统计折合金额）：后台优先级（只用能效核，定时器和别的唤醒合在一起）、
 /// 自己一个会话、不接终端、不带 BG_ENV_DROP。起不了就算了（静默）

@@ -5,6 +5,7 @@ package com.cca.remote.guest
 import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountDropped
+import com.cca.remote.kit.AccountExitDiff
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
@@ -576,6 +577,18 @@ internal fun exitTzChecks(macc: String) {
         row(true)?.exitTz == true && row(false)?.exitTz == false && row(null, has = false)?.exitTz == null && row(1L)?.exitTz == null &&
             row("on")?.exitTz == null && row(null)?.exitTz == null,
         "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）",
+    )
+    fun diff(d: Any?, tz: Boolean? = false): AccountExitDiff? {
+        val j = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a", "tz_diff" to d)
+        if (tz != null) j["tz"] = tz
+        return AccountStatus.fromJson(j)?.exitDiff
+    }
+    val said = "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上"
+    check(
+        diff(mapOf("t" to said)) == AccountExitDiff(said) && diff(mapOf("t" to said, "muted" to true), true) == AccountExitDiff(said, true) &&
+            diff(mapOf("t" to said, "muted" to 1L))?.muted == false && diff(mapOf("t" to "")) == null && diff(said) == null && diff(null) == null &&
+            diff(mapOf("t" to said), null) == null,
+        "账号的 tz_diff：有话的才认，muted 是 true 才算不再问；没有开关的不要",
     )
 }
 

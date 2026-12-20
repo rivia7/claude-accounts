@@ -57,6 +57,25 @@ func rerunProtocolTests() async {
         let r2 = await CcaClient(transport: t2).execute(.app(.claude, key: "k"), prompter: p2)
         check("第二个不同意就停", r2.status == .refused(lp.consent!) && t2.requests.count == 1)
     }
+    // 同意的办法不止一种的（choices）：选哪种就回传哪种的授权；同一件事再被要求时停下（看事件外面的 grant，选的是哪一种都算）
+    do {
+        let scope = "bob-example-com-1a2b3c:US:Asia/Taipei:"
+        let line = #"{"v":1,"ev":"consent","item":"exit_mismatch","scope":"\#(scope)","grant":"exit_mismatch:\#(scope)","title":"T","question":"仍然打开吗？","detail":"","severity":"warn","default":"no","refuse":"不打开","choices":[{"grant":"exit_mismatch.follow:\#(scope)","label":"用出口的时区打开，以后都这样"},{"grant":"exit_mismatch:\#(scope)","label":"这次照样打开"},{"label":"没有授权的不要"},7]}"#
+        let ask = EventLog.parseLine(Data(line.utf8))!
+        check("choices、refuse 解码（坏的那几项不要）", ask.consent?.choices.map(\.label) == ["用出口的时区打开，以后都这样", "这次照样打开"]
+              && ask.consent?.refuse == "不打开" && ask.consent?.item == .exitMismatch && ask.consent?.defaultYes == false)
+        check("平常的同意没有 choices", reload.consent?.choices.isEmpty == true && reload.consent?.refuse.isEmpty == true)
+        let t = ScriptedTransport { req, _ in req.grants.isEmpty ? response(1, [ask]) : response(0) }
+        let p = ScriptedPrompter([], picks: [0])
+        let r = await CcaClient(transport: t).execute(.app(.claude, key: "k"), prompter: p)
+        check("选了哪种就带哪种的授权重跑", r.status == .success && p.asked.count == 1 && t.requests.last?.grants == ["exit_mismatch.follow:\(scope)"])
+        let t2 = ScriptedTransport { _, _ in response(1, [ask]) }
+        let r2 = await CcaClient(transport: t2).execute(.web(.claude, key: "k"), prompter: ScriptedPrompter([], picks: [nil]))
+        check("选了不打开就停，不是失败", r2.status == .refused(ask.consent!) && t2.requests.count == 1)
+        let t3 = ScriptedTransport { _, _ in response(1, [ask]) }
+        let r3 = await CcaClient(transport: t3).execute(.app(.claude, key: "k"), prompter: ScriptedPrompter([], picks: [0, 0, 0]))
+        expectFailure("选过了还要求同意：停下", r3.status) { $0.reason == .loopGuard && t3.requests.count == 2 }
+    }
     // 要在终端里完成
     do {
         let term = TerminalEvent(code: .login, argv: ["login", "carol@example.com"], display: "cca login carol@example.com", message: "还没登录")

@@ -66,6 +66,16 @@ func flowProtocolTests() async {
     }
     let oldTz = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
     check("旧版 cca 没有 exit_tz、can.exit_tz：当作开着、不给开关", oldTz.exitTz && !oldTz.can.exitTz)
+    // 时区、语言和出口对不对得上（exit_match，cca 4.1.0 起）：照 cca 说的显示，不自己比
+    check("exit_mismatch 是认得的同意项、失败原因", ConsentItem.allKnown.contains(.exitMismatch) && FailCode.allKnown.contains(.exitMismatch))
+    func match(_ d: [String: Any]) -> ExitMatch? { Account.sample(["key": "a@example.com", "kind": "oauth", "exit_match": d], tool: .claude).exitMatch }
+    check("exit_match：对不上的会问，选过不再问的、说不准的不算；旧版 cca 没有、没测过的是 nil",
+          match(["result": "mismatch", "muted": false, "message": "M"])?.willAsk == true && match(["result": "mismatch", "muted": true, "message": "M"])?.willAsk == false
+              && match(["result": "zz_new", "message": "M"])?.willAsk == false && oldTz.exitMatch == nil)
+    if let s = loadFixture(StateDoc.self, "state.json") {
+        let all = s.tools.flatMap(\.accounts).compactMap(\.exitMatch)
+        check("state：对得上的没有话，对不上的有", all.contains { $0.result == .ok && $0.message.isEmpty } && all.contains { $0.willAsk && !$0.message.isEmpty })
+    }
     check("node_pinned 是认得的失败原因", FailCode.allKnown.contains(.nodePinned))
     // 模型检测（PROTOCOL 3.6）：命令、结论的说法；旧版 cca 没有 can.fingerprint、fingerprint
     let fp = CcaCommand.fingerprint(.agy, key: "工作(bob@example.com)")

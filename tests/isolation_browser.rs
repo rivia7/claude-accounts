@@ -42,6 +42,7 @@ chrome_pid() { [ ! -f opened ] || echo 101; }
 app_profile_in_use() { return 0; }
 on_linux() { return 1; }
 interactive() { return 1; }
+exit_match() { return 0; }
 login_remote() { return 1; }
 lsof() { :; }
 shq() { printf '%s' "$1"; }
@@ -75,7 +76,7 @@ impl Fx {
     fn run_shell(&self, functions: &[&str], code: &str) -> Output {
         let mut script = PROLOGUE.to_string();
         if functions.contains(&"open_chrome") {
-            script += &(cca_src::function("chrome_open_url") + "\n");
+            script += &(cca_src::functions(&["chrome_open_url", "chrome_start"]) + "\n");
         }
         if functions.iter().any(|f| matches!(*f, "codex_login" | "claude_login" | "cmd_web")) {
             script += &(cca_src::function("ensure_browser") + "\n");

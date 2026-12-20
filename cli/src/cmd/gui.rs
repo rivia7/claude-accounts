@@ -89,7 +89,7 @@ pub fn health_write(key: &str, source: &str, kind: &str, route: &str, node: &str
     let h = dict! {
         "ip" => V::None, "country" => V::None, "org" => V::None, "trust" => V::None, "trust_label" => V::None, "tags" => List::new(),
         "restricted_region" => V::None, "message" => "", "why" => V::None, "note" => "", "leak" => V::None,
-        "version" => 1, "checked_at" => time(), "source" => source, "kind" => kind, "route" => or_none(route), "node" => or_none(node),
+        "timezone" => V::None, "languages" => V::None, "version" => 1, "checked_at" => time(), "source" => source, "kind" => kind, "route" => or_none(route), "node" => or_none(node),
         "port" => num_or_none(port)?,
     };
     for (k, v) in fields {
@@ -215,6 +215,9 @@ pub fn cmd_health_save(args: &[String]) -> R<()> {
     for k in ["ip", "country", "org", "trust", "trust_label", "tags", "restricted_region", "note"] {
         fields.push((k, r.at(k)));
     }
+    // 出口所在地的时区、这个账号的浏览器和 App 的语言：打开前比对（session/exit_match.rs）、界面照它们算
+    fields.push(("timezone", super::session::risk_tz(&args[7]).map_or(V::None, V::from)));
+    fields.push(("languages", super::session::exit_match::languages(&args[0])));
     health_write(&args[0], &args[1], "exit", &args[2], &args[3], &args[4], &fields)
 }
 
@@ -607,6 +610,13 @@ fn gui_account(
         env.key_errors.iter().find(|(kind, _)| Some(*kind) == hub).and_then(|(_, e)| e.as_deref()).map_or(V::None, V::from);
     let cost = if can_cost { env.cost.account(tool, k, weeks.as_ref(), cost_hub) } else { V::None };
     let node = node_of(v);
+    let health = health_view(k, v, now);
+    // 账号的浏览器、App 的时区、语言和出口对不对得上（4.1.0 起，PROTOCOL 2.2；没有账号专属的浏览器和 App 的、还没测过出口的是 null）
+    let exit_match = if with_browser {
+        super::session::exit_match::state_view(tool, c, k, health.as_ref(), env.browser.dedicated(tool, &e))
+    } else {
+        V::None
+    };
     let d = dict! {
         "key" => k, "id" => acct_id(k, tool), "alias" => a, "email" => e.as_str(), "name" => name_of(k), "label" => label_of(k),
         "kind" => if api { "api" } else { "oauth" }, "login" => login, "login_email" => if api { String::new() } else { tool.email(k)? },
@@ -620,6 +630,7 @@ fn gui_account(
         "team_aliases" => team_aliases_view(api, &lower, &aliases.cands),
         // 账号的浏览器和桌面 App 用出口所在地的时区（3.9.3 起；默认 true）
         "exit_tz" => super::session::exit_tz_of(tool, c, k),
+        "exit_match" => exit_match,
         // 账号浏览器的资料：记录和本机的备份（4.0.27 起，PROTOCOL 2.2；can.browser 为假时是 null）
         "browser" => if with_browser { super::browser::state_view(tool, k, env.browser) } else { V::None },
         "is_last" => tool.state(c, false).get("last").is_some_and(|l| l.as_str() == Some(k)),
@@ -636,7 +647,7 @@ fn gui_account(
         "api_key" => gui_api_key(c, k, v, share, &share_err)?,
         "usage" => usage, "usage_weeks" => weeks, "usage_weeks_groups" => group_weeks.map_or(V::None, V::from),
         "cost" => cost,
-        "health" => health_view(k, v, now),
+        "health" => health,
         // 上次模型检测的结论（PROTOCOL 2.2；没检测过是 null）
         "fingerprint" => super::fingerprint::report::state_view(tool, k),
         // 正在检测这个账号（这台设备上、别的设备上；3.9.18 起，PROTOCOL 2.2），没有是 null

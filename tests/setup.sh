@@ -3,6 +3,15 @@
 set -e
 T="$1"
 rm -rf "$T"; mkdir -p "$T"/{bin,rbin,home/.local/bin,risk}
+# 这台 Mac 的时区（CCA_LOCALTIME，辅助程序的 system_local_tz）：和假的出口检测回的一样，打开浏览器、App 前的比对平常都对得上，在哪台机器上跑都一样
+ln -s /usr/share/zoneinfo/America/Los_Angeles "$T/localtime"
+# 系统的语言（打开前比对读它当浏览器、App 的语言）：英语，出口在哪里都对得上
+mkdir -p "$T/home/Library/Preferences"
+cat > "$T/home/Library/Preferences/.GlobalPreferences.plist" <<'S'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>AppleLanguages</key><array><string>en-US</string></array></dict></plist>
+S
 R="$T/router"; mkdir -p "$R"/etc/{openclash/config,openclash/custom,openclash/core,init.d,crontabs,dropbear} "$R"/root/.ssh "$R"/tmp
 
 # --- 假 ~/.claude 与 ~/.claude.json
@@ -774,6 +783,9 @@ cat > "$T/bin/osascript" <<'S'
 { printf 'OSA'; printf ' [%s]' "$@"; echo; [ "${1:-}" = - ] && cat; } >> "$CCA_T/osascript.log"
 # 画启动器图标（osascript -l JavaScript badge.js 原图标 输出 标识 颜色）：有 fake_icons 时只写一行（见下面的 sips）
 [ "${1:-}" = -l ] && [ -f "$CCA_T/fake_icons" ] && [ "${3##*/}" = badge.js ] && { printf 'fake-png %s %s\n' "$6" "$7" > "$5"; exit 0; }
+# 打开浏览器、App 前问的那个框（cca 的 ask_dialog：osascript -l JavaScript -e 脚本 cca-ask 标题 说明 按钮…）：不弹真的，按 $CCA_T/dialog 里写的
+# 第几个按钮（0 是第一个）；没有这个文件时像弹不出来一样（SSH 里没有图形界面）
+[ "${5:-}" = cca-ask ] && { cat "$CCA_T/dialog" 2>/dev/null; exit; }
 [ "${1:-}" = -l ] && exec /usr/bin/osascript "$@"   # JavaScript（画启动器图标、切换窗口）交给真的 osascript
 # 用管理员权限运行脚本（cca local udp：osascript -e 'on run argv' -e 'do shell script (item 1 of argv) … with administrator privileges'
 # -e 'end run' 脚本 说明）：在沙箱里用当前用户照样跑（root 那边的位置 cca 已经换进沙箱，见 PY 的 udp_paths）。osa_cancel 时像在授权框里
@@ -805,7 +817,7 @@ if [[ "${2:-}" == gui/* ]]; then
 	f="$L/gui.$label.plist" p="$L/gui.$label.pid"
 	alive() { local pid; pid=$(cat "$p" 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
 	start() {
-		local argv=() envs=(HOME="$HOME" CCA_T="$CCA_T" CCA_TEST_TRAP="${CCA_TEST_TRAP:-}") l
+		local argv=() envs=(HOME="$HOME" CCA_T="$CCA_T" CCA_LOCALTIME="$CCA_T/localtime" CCA_TEST_TRAP="${CCA_TEST_TRAP:-}") l
 		[ -z "${TMPDIR:-}" ] || envs+=(TMPDIR="$TMPDIR")
 		while IFS= read -r l; do argv+=("$l"); done < <("$ct" plist-json "$f" | "$ct" val -f d=- '"\n".join(d["ProgramArguments"])')
 		while IFS= read -r l; do [ -z "$l" ] || envs+=("$l"); done < <("$ct" plist-json "$f" | "$ct" val -f d=- '"\n".join(k + "=" + v for k, v in d.get("EnvironmentVariables", {}).items())')

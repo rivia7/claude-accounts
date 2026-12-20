@@ -140,7 +140,7 @@ struct FixtureTransport: Transport {
         guard let d = read(name) else { return missing(name) }
         var evs = EventLog.parse(d)
         let consents = evs.compactMap(\.consent)
-        let granted = !consents.isEmpty && consents.allSatisfy { grants.contains($0.grant) }
+        let granted = !consents.isEmpty && consents.allSatisfy { c in grants.contains(c.grant) || c.choices.contains { grants.contains($0.grant) } }
         if granted {
             evs.removeAll { $0.consent != nil || $0.fail != nil }
         }

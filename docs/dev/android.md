@@ -291,7 +291,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 远程管理（`ui/ManageViews.kt`）：会话列表、总览里每台电脑名字右边的「⋯」（`MachineMenu`：刷新用量、统计折合金额、调整账号的顺序…、恢复默认别名…、打开 / 关闭远程会话、
   终端里启动的会话也用普通屏幕 / 照工具自己的设置、打开 / 关闭局域网直连（这两样 4.0.2 起：账号的状态里有 `inline`、`lan` 的电脑）、打开 / 关掉状态栏里的本次金额、自动审查按哪个模型折算、
   判别器…（2026-12-10：多账号协作的偏好表，`ui/SwarmViews.kt` 的 `SwarmRouteSheet`））；多账号协作的领队那一行长按的菜单里、右滑都有「看板」（`SwarmBoardSheet`，盖在上面的一整页，
-  返回键和「关闭」一样；ios.md「多账号协作」，`:kit` 的 `Board.kt`）；账号页的头（改别名、恢复默认别名）、用量（刷新用量、重置额度…）、折合金额（刷新）、「时区跟出口」的开关；
+  返回键和「关闭」一样；ios.md「多账号协作」，`:kit` 的 `Board.kt`）；账号页的头（改别名、恢复默认别名）、用量（刷新用量、重置额度…）、折合金额（刷新）、「时区跟出口」的开关（和出口对不上时下面写着哪里对不上）；
   折合金额页的「刷新」（请每台能管理的电脑）；关着远程会话的电脑在会话列表里多一行「打开远程会话」。「调整顺序」是盖在上面的一整页（`ReorderScreen`：拖右边的把手，和会话列表一样经 `Design.kt` 的 `DragOrder`；
   读屏用「上移」「下移」）。一台电脑一次只请一样（`AppState.managingOps`）：等着的那个按钮转圈，别的灰着、读屏说为什么（`manageBlocked`）；电脑上的 cca 要先问的（重置额度、
   一起恢复默认别名要改的那张单子）照它问的原样问（`ManageAskDialog`），一起恢复默认别名时有账号在几个 Team 里都有别名的先问用哪个 Team 的（`AliasTeamsDialog`）；
@@ -327,7 +327,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   同意了带着同意再请一次；安装、启用、升级和续费，导出、导入手机上没有（ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：「工作」和 Team 一致、「个人」不一样、「备用」还没启用；和真的 cca 说的一样）。
   「机型和系统…」是一整页（`BrowserPickScreen`，`ui/ManageViews.kt` ↔ iPhone 的 `BrowserPickSheet`）：机型、系统两行，点一行换到选那一样的一层，返回键先回两行那一层；能选的、换了机型系统怎么跟着变和 iPhone 一样（`HostMacs`）
 - Team 的身份牌（照 iPhone，browser.md「套餐」的「身份牌」）：「共享与同步」里 Team 的卡片顶上一排（`TeamIdentity`：牌子、名字、「Pro · 你创建的」、服务器；`TeamGroup.plan`，几台电脑都在时照管理员的那台的），下面一行 `Texts.teamBrowser`；
-  各页电脑的标题行（`MachineTitle` 的 `tier`）、账号页名字下面是 `TeamTag`，总览按 Team 筛着时按钮前面是它的牌子（`FilterMenu` 的 `seal`）。画法在 `ui/Marks.kt`（`TierStyle`、`TierSeal`、`teamPlate`），哪一档照 `AppState.teamTier`
+  各页电脑的标题行（`MachineTitle` 的 `tier`）、账号页名字下面是 `TeamTag`，总览按 Team 筛着时按钮前面是它的牌子（`FilterMenu` 的 `seal`）。颜色只在牌子上，那一排的底和字都是中性的。画法在 `ui/Marks.kt`（`TierStyle`、`TierSeal`），哪一档照 `AppState.teamTier`
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
   远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`BrowserPickTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
 - 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；

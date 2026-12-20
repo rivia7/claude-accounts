@@ -861,6 +861,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     （`usage_tag(P, "team\0" Team 的编号)`：手机只拿来发回去，launch.md「远程管理」），`name` 是 Team 的名字、`alias` 是它给的别名，`same`：账号表里就是它，`locked`：它锁定了别名
   - `tz`（3.9.3 起；只给能远程管理的手机，只在这个账号能开关时区跟出口时带：PROTOCOL 2.2 的 `can.exit_tz`）：时区跟出口开没开（账号的 `exit_tz`），
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
+  - `tz_diff`（4.1.0 起；和 `tz` 一起给，只在对不上时带：PROTOCOL 2.2 账号的 `exit_match` 是 `mismatch`）：`{t, muted?}`：`t` 是那句话（浏览器、App 的时区或者语言哪里和出口对不上，打开以前会不会问，isolation.md「打开前比对」），
+    `muted`（只在是 true 时有）是在那台电脑上选过以后不再问。手机写在「时区跟出口」的开关下面（CcaRemoteKit 的 `AccountExitDiff`），开关拨了还没回话时不写
   - `browser`（4.0.27 起，`browser_of`；只给能远程管理的手机，只在这个账号能备份浏览器的资料时带：PROTOCOL 2.2 的 `can.browser`，macOS 上的官方账号）：
     账号浏览器的资料（PROTOCOL 2.2 账号的 `browser`，browser.md），`{id?, made?, dev?, from?, used?, keep, backups: […], cloud?, chip?, need?, chrome?, hw?, cfg?, rev?, hwt?, own?, pick?, ker?}`：`id` 是资料的编号（16 个小写十六进制字符），`made`、`dev`
     是建的时间和在哪台设备上建的（最多 64 个字），`from`（`{dev?, made?, at?}`）是从哪台 Mac 导入的、那边导出的时间、导入的时间，`used`（只在是 true 时有）是资料目录里有东西

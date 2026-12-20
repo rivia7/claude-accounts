@@ -3,6 +3,7 @@
 //!
 //! 这一块的子命令都移植了。
 
+pub mod exit_match;
 pub mod limit;
 
 use super::link::private_file;
@@ -17,7 +18,7 @@ use crate::py::fs::{self, load_json, load_quiet, save_json};
 use crate::py::obj::{repr_str, Dict, List, V};
 use crate::py::path;
 use crate::py::plist::{self, P};
-use crate::py::proc::{env_set, environ, Cmd as Proc, In, Out};
+use crate::py::proc::{env_set, environ, getenv, Cmd as Proc, In, Out};
 use crate::py::re::{escape, Re};
 use crate::py::text;
 use crate::py::time::{strptime_local, time};
@@ -32,6 +33,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("browser-profile", cmd_browser_profile),
     Cmd::all("runtime-record", cmd_runtime_record),
     Cmd::all("exit-tz", cmd_exit_tz),
+    Cmd::all("exit-match", exit_match::cmd_exit_match),
     Cmd::all("session-check", cmd_session_check),
     Cmd::all("session-open", cmd_session_open),
     Cmd::all("session-limits", limit::cmd_session_limits),
@@ -132,6 +134,7 @@ pub fn cmd_exit_tz(args: &[String]) -> R<()> {
             } else {
                 st.set(TZ_OFF, list);
             }
+            exit_match::forget(&st, &id); // 改过开关：对不上的重新问
             crate::core::ctx::cfg_save(&c)?;
             super::remote::status_kick(); // 手机上账号那一页照新的开关说（remote/status.rs 的 row_of）
             out!("{}", args[2]);
@@ -354,8 +357,10 @@ pub fn browser_profile(key: &str, prepare: bool) -> R<()> {
     Ok(())
 }
 
+/// 这台 Mac 的时区（/etc/localtime 指着哪个）；读不到、不认识的是空的。测试的沙箱里照 `CCA_LOCALTIME` 指的那个链接，在哪台机器上跑都一样
 fn system_local_tz() -> String {
-    let Ok(target) = std::fs::read_link("/etc/localtime") else { return String::new() };
+    let link = getenv("CCA_LOCALTIME").filter(|_| super::dock::home_swapped()).unwrap_or_else(|| "/etc/localtime".to_string());
+    let Ok(target) = std::fs::read_link(link) else { return String::new() };
     let s = target.to_string_lossy();
     let Some((_, tz)) = s.split_once("/zoneinfo/") else { return String::new() };
     if valid_tz(tz) {

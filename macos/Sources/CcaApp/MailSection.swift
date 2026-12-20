@@ -102,10 +102,7 @@ struct MailSection: View {
         } label: {
             Label(mail?.configured == true ? "配置" : "配置邮箱…", systemImage: "gearshape")
         }
-        .menuStyle(.button)
-        .buttonStyle(.glass)
-        .controlSize(.regular)
-        .fixedSize()
+        .glassMenu()
         .disabled(busy)
         .help("配置收登录邮件的 Gmail（应用专用密码只存进这台 Mac 的钥匙串）")
     }

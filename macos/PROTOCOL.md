@@ -17,7 +17,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - 可执行文件：`~/.local/bin/cca`，没有就 `~/.cca/bin/cca`；开发模式下 `cca gui` 会用 `open --env CCA_GUI_CCA=<路径>` 告诉 App。
 - 每次调用都是一个新进程：stdin 接 `/dev/null`，自己一个会话（`POSIX_SPAWN_SETSID`），取消时给整个进程组发 SIGTERM，3 秒后 SIGKILL。
   这样 cca 永远打不开 `/dev/tty`，所有需要回答的地方都按“非交互”处理（例外是提问会话，见 4.6；界面里的终端另有一套，见 9.3）。
-- 环境：继承 App 的环境，去掉 `CCA_TTY`、`CCA_YES`、`CCA_SKIP_CHECK`、`CCA_GRANT`、`CCA_EVENTS`、`CCA_RO`、`CCA_PROMPT`；`PATH` 后面补上
+- 环境：继承 App 的环境，去掉 `CCA_TTY`、`CCA_YES`、`CCA_SKIP_CHECK`、`CCA_GRANT`、`CCA_EVENTS`、`CCA_RO`、`CCA_PROMPT`、`CCA_DIALOG`；`PATH` 后面补上
   `$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin`；设 `CCA_GUI=1`、`NO_COLOR=1`；按需设 `CCA_EVENTS`、`CCA_GRANT`（见 4）、`CCA_PROMPT`（见 4.6）。
 - **绝不**设 `CCA_TTY`、`CCA_YES`、`CCA_SKIP_CHECK`，绝不调用 `cca _api-key`。读 API key 只用 `cca [codex] key 账号 --show`（4.10），
   它的 stdout 只能经内存里的管道读，不能按 `runsToCompletion` 接到文件。
@@ -236,7 +236,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   "kind": "oauth",
   "login": "logged_in", "login_email": "bob@example.com", "plan": "Max", "plan_tier": "advanced",
   "node": "US-B", "port": 7902, "slot": 2, "group": "CCA-2",
-  "pinned": true, "pinned_node": "US-B", "alias_locked": false, "exit_tz": true, "is_last": false, "hub": "team", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+  "pinned": true, "pinned_node": "US-B", "alias_locked": false, "exit_tz": true, "exit_match": {"result": "ok", "muted": false, "message": ""}, "is_last": false, "hub": "team", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
   "team_aliases": [{"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "alias": "工作"}],
   "api": null,
   "badge": {"label": "工", "color": "#30A46C"},
@@ -276,6 +276,10 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `exit_tz`（3.9.3 起）：时区跟出口开没开（4.4a）：开着时 cca 打开这个账号专属的 Chrome、Claude App / ChatGPT App 带上出口所在地的时区（`TZ`，
   取自出口检测），网页里的时间和出口 IP 对得上；终端里的会话不受影响。新加的账号默认开（true）；3.9.12 起升级上来时已有的官方账号关掉（false，只做一次，4.4a）。
   没有这个字段（旧版 cca）当作 true；能不能开关看 `can.exit_tz`。
+- `exit_match`（4.1.0 起）：这个账号的浏览器、App 会报给网站的时区和语言，跟出口所在地对不对得上（照最近一次的出口检测 3.3 的 `health` 算，不联网）：
+  `{result, muted, message}`。`result`：`ok` | `mismatch`（对不上：打开浏览器、App 以前 cca 会先问，4.2 的 `exit_mismatch`）| `unknown`（有没比成的：没拿到出口
+  所在地的时区、读不到系统的语言设置、不知道那里用什么语言）；`muted`：对不上的这几样用户选过「以后不再问」了；`message`：给人看的那句话，对得上时是空的。App 原样写在「时区跟出口」
+  的开关下面，不自己比。还没测过出口、换了节点还没再测、第三方 API 账号、Linux 上是 null；4.1.0 以前测的没记语言，时区对不上的照样是 `mismatch`，别的也算还没测过；旧版 cca 没有这个字段，当作 null。
 - `team_aliases`（3.8.6 起）：「恢复默认别名」能改回哪几个 Team 给的别名，`[{team: Team 的编号, name: Team 的名字, alias: 别名, locked?: true}]`，照加入 Team 的先后
   （先加入的那个锁定了别名时只有它；这台设备是管理员的 Team 给的也在里面）。`locked` 只在是 true 时有：那个 Team 的管理员锁定了别名（选了它以后这台设备上改不了，cca 问用哪个时也这样说）。没有 Team 给它别名（第三方 API 账号、键里没有邮箱的也是）时是 `[]`，
   App 不给「恢复默认别名」；只有一个时 App 带着它的 `team` 直接运行 `cca [codex|agy] rename KEY --team <编号>`，几个时走提问会话（`alias.team`，4.4）。
@@ -1039,7 +1043,8 @@ App 自动刷新时另带 `CCA_USAGE_POLL=App 的进程号`（3.8.0 起）：带
   "ip": "203.0.113.1", "country": "US", "org": "Example Networks", "trust": 97, "trust_label": "极度纯净",
   "tags": ["住宅IP"], "restricted_region": null,
   "message": "203.0.113.1 · US · Example Networks · 纯净度 97（极度纯净） · 住宅IP", "why": null, "note": "",
-  "leak": {"dns": "ok", "webrtc": "ok", "line": "DNS 未发现地区异常 · WebRTC：STUN 出口一致（浏览器状态未验证）", "dns_message": "", "webrtc_message": ""}
+  "leak": {"dns": "ok", "webrtc": "ok", "line": "DNS 未发现地区异常 · WebRTC：STUN 出口一致（浏览器状态未验证）", "dns_message": "", "webrtc_message": ""},
+  "timezone": "America/Los_Angeles", "languages": {"browser": "zh-TW", "app": "zh-TW"}
 }
 ```
 
@@ -1052,6 +1057,8 @@ App 自动刷新时另带 `CCA_USAGE_POLL=App 的进程号`（3.8.0 起）：带
 - `trust`：0–100，没有评分为 null。`stale`：超过 6 小时。`applies`：测的时候用的节点和账号现在的节点相同（换了节点就是旧结果）。
 - `leak`：没测（关掉了泄露检测、出口本身就不对）为 null。`dns`：`ok` | `leak` | `failed` | null；`webrtc`：`ok` | `leak`（STUN 看到中国大陆的地址）| `note`（看到的地址和出口不同，但不是中国大陆的：只作提醒，不算问题）| `failed`（包括看到了别的地址、归属地查不到）| null；
   `*_message` 是发现风险或备注时给人看的说明。`ok` 仅表示宿主探针未发现该项异常，不是浏览器实测结论；空结果、超时及信息不足使用 `failed`。
+- `timezone`、`languages`（4.1.0 起）：出口所在地的时区（IANA 的名字，没拿到是 null）；测的时候这个账号的浏览器、桌面 App 排第一的语言（`browser`、`app`，读不到的是 null；
+  第三方 API 账号、Linux 上整个是 null）。cca 照它们算账号的 `exit_match`（2.2），App 不自己比。
 
 ### 3.4 `cca [codex] devices KEY --json`：账号连着的设备
 
@@ -1258,6 +1265,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
   `local_unavailable` | `node_missing`（在外面时本机 Clash 里没有这个节点）| `settings_conflict`（共享设置、项目设置或启动参数里有会盖掉账号自己设置的配置；`message` 说清楚是哪份文件、哪几项、怎么办（Codex、agy 的 3.6.15 起也说；以前只有一句笼统的话），Claude、Antigravity 共享的那份可以 `cca settings fix`、`cca agy settings fix`）| `region_restricted` | `no_exit_ip` |
   `low_purity` | `not_logged_in` | `login_mismatch` | `api_unreachable` | `open_failed` | `app_profile_unsupported` |
+  `exit_mismatch`（4.1.0 起，打开账号的浏览器、桌面 App 以前：时区或者语言跟出口所在地对不上，没同意就没打开，4.2）|
   `no_chrome`（这个账号没有能用的浏览器：没装 Google Chrome，或者独立浏览器还没装好）| `invalid_url`（不是 HTTP/HTTPS 地址）| `login_unsupported`（客户端不支持独立登录流程）|
   `alias_invalid`（改别名：新别名不合规、和别的账号重了、第三方 API 账号不能去掉别名、键里没有邮箱的官方账号不能改；恢复默认别名：Team 给的别名和
   这台设备上别的账号的重了、加上邮箱太长，`team reset-aliases` 做完了带着的「有几个这次没改」也是它，在 `result` 前面）|
@@ -1299,6 +1307,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `router_reload` | 后端名（`OpenClash` / `ShellCrash`） | 端口池要调整、中转的优选 IP 变了（2.5），路由器要重载一次配置（约 20 秒，局域网的新连接会中断） | yes |
 | `router_restart` | 后端名 | 运行配置不见了、或刚写进了参考节点，只能重启一次（所有连接都会断一下） | yes |
 | `low_purity` | 出口 IP | 出口纯净度低于设定，问是否仍然用这个出口启动 | no |
+| `exit_mismatch` | 账号目录名和对不上的那几样（`<state 里账号的 id>:<出口的国家>:<时区>:<语言>`，对得上的那一样是空的：`bob-example-com-1a2b3c:US:Asia/Taipei:`） | `app`、`web`、`billing`、`limit-resets`、`login-page`、`mail open`（4.1.0 起）：这个账号的浏览器或者桌面 App 会报给网站的时区、语言，跟出口所在地对不上（多半是「时区跟出口」关着）。`detail` 说哪里对不上、怎么对上。同意的办法不止一种（有 `choices`）：`exit_mismatch.follow:<范围>` 打开这个账号的「时区跟出口」（4.4a）再打开，这样对得上的才有；`exit_mismatch:<范围>` 这次照样打开；`exit_mismatch.keep:<范围>` 照样打开，以后对不上的还是这几样时不再问（改一次「时区跟出口」的开关就重新问）。只对这个账号的这几样有效：出口换了国家、这台 Mac 换了时区要重新问 | no |
 | `codex_fallback_off` | 空 | 第一次打开 ChatGPT App：用 `codex features disable system_proxy_fallback` 在共享的 config.toml 里关掉系统代理回退 | yes |
 | `builtin_core` | 空 | 在外面，这台 Mac 上没有 Clash 客户端：改用内置代理（第一次要下载约 21MB 的内核，见 7） | yes |
 | `reset_credit` | 账号目录名（`state` 里账号的 `id`） | 重置额度会用掉一次重置机会（见 4.5） | no |
@@ -1328,7 +1337,9 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 
 - `grant` 是 `item:scope`（scope 为空时就是 `item`），App 原样回传，不要自己拼。范围对不上的授权不算（同意了重载 OpenClash，不等于同意重载 ShellCrash；
   同意了用某个 IP 启动，换了 IP 要重新问）。
-- 对话框只用事件里的 `title`、`question`、`detail`、`severity`、`default`。
+- 对话框只用事件里的 `title`、`question`、`detail`、`severity`、`default`、`choices`、`refuse`。
+- `choices`（4.1.0 起，同意的办法不止一种的才有：现在是 `exit_mismatch`）：`[{"grant": "exit_mismatch.follow:…", "label": "用出口的时区打开，以后都这样"}, …]`，一种一个按钮，用户选哪种就
+  回传哪种的 `grant`；`refuse` 是不同意的那个按钮上的字（「不打开」），它是默认的。外面的 `grant` 是平常的那种同意，也在 `choices` 里：不认 `choices` 的旧 App 照它问是 / 否。
 - 授权只在这一次操作（连同它的重跑）里有效，不保存、不用于别的操作。
 - 3.6.0 以前还有 `policy_off`（范围 `all`：`cca policy off` 关掉维护者的共享，4.12），3.6.0 去掉了。
 
@@ -1336,11 +1347,11 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 
 1. 用新的 `CCA_EVENTS` 文件和到目前为止同意过的授权运行命令（第一次没有授权）。
 2. 退出码 0：成功（没用上的 `consent` 事件忽略）。
-3. 退出码非 0 且有还没授权的 `consent`：逐个弹框；全部同意就把它们的 `grant` 加进去回到 1；有一个不同意就停下，显示“没有同意，没有做任何改动”（不是错误）。
+3. 退出码非 0 且有还没授权的 `consent`：逐个弹框；全部同意就把它们的 `grant`（有 `choices` 的是选的那一种的）加进去回到 1；有一个不同意就停下，显示“没有同意，没有做任何改动”（不是错误）。
 4. 退出码非 0 且有 `terminal`：提示“需要在终端里完成”，按钮【在终端里运行】【复制命令】【取消】。
 5. 否则失败：显示最后一条 `fail` 的 `message`（按 `code` 给补救按钮，例如 `port_closed` → 同步路由器，`table_invalid` → 在终端里 `cca edit`），
    stderr 的最后几行放在“详情”里。
-6. 最多重跑 3 轮；同一个授权被再次要求就停下（防止死循环）。
+6. 最多重跑 3 轮；同意过的（看事件外面的 `grant`，选的是哪一种都算）被再次要求就停下（防止死循环）。
 
 ### 4.4 改别名：`cca [codex] rename KEY 新别名`
 
@@ -1362,6 +1373,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 ### 4.4a 时区跟出口：`cca [codex|agy] tz KEY [on|off]`（3.9.3 起）
 
 - 开关一个官方账号的「时区跟出口」（2.2 账号的 `exit_tz`、`can.exit_tz`）。新加的账号默认开；`off` 把账号记进这个工具的 `exit_tz_off`，`on` 去掉。不交互、不联网、不用同意。
+  对不上时选过的「以后不再问」（4.2 的 `exit_mismatch`）这时不再算数：关着的、对不上的下次打开又会问。
 - 3.9.12 起升级上来时（config.json 里还没有 `exit_tz_old_off`）已有的官方账号记进各自工具的 `exit_tz_off`，只做一次：之后自己打开的不会再被关掉；
   在那之前读的 `state`（只读）也已经照这样给。
 - 只管以后打开的：开着的 Chrome、App 要退出后再经 cca 打开才换（cca 打开已经开着、时区不一样的实例时说一句，照样切到前面）。出口检测没给时区时这次用这台 Mac 的时区，说一句。
@@ -1572,7 +1584,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `browser.setup_swap` | 同上（选了 `swap`、`rm`） | `choice` | 换下（移出）哪个账号：各项的值是 `工具:邮箱`。`message` 说它在终端里照常能用、浏览器资料留着 |
 | `browser.config_model` | `[codex\|agy] browser config set KEY`（没写机型、系统时） | `choice` | 给账号的浏览器指定哪一款 Mac（新加的，4.4b）：选项的值是机型的编号，`label` 是那一行（`MacBook Pro 14" · Apple M4 Pro · 14 核`），`note` 是最早的系统；默认是现在的。`message` 说网站会看到什么、改的是哪一份。取消就是不改（`cancelled`） |
 | `browser.config_os` | 同上（选了机型以后） | `choice` | 哪一版 macOS（新加的）：只列这一款装得上的，新的在前；默认是现在的，装不上的默认是它最早的那一版。`message` 同上 |
-| `consent.<item>` | 流程里需要同意时 | `confirm` | 4.2 的同意，默认值和 `severity` 不变 |
+| `consent.<item>` | 流程里需要同意时 | `confirm`；同意的办法不止一种的是 `choice` | 4.2 的同意，默认值和 `severity` 不变。`consent.exit_mismatch` 是 `choice`：值是 `follow`（对得上的才有）、`once`、`keep`，一个都不先选（`default` 是空的），取消就是不打开 |
 
 3.6.0 以前还有维护者的共享的 `policy.repo`、`onboard.policy`（`cca policy on`，4.12），3.6.0 去掉了。
 
@@ -1591,7 +1603,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex] key KEY --show`、`--forget` | API key 那一行的眼睛、「复制」；「…」、右键菜单里的「删除记下的 API key…」 | 无交互命令（4.10；`--show` 只经内存里的管道读，`--forget` 要同意） |
 | `[codex] rm` | 账号页「…」、右键菜单 | 提问会话 |
 | `[codex] rename` | 账号页的名字 | 无交互命令（4.4） |
-| `[codex\|agy] tz 账号 on\|off` | 账号页「网络出口」一节和账号菜单里的「时区跟出口」（要 `can.exit_tz`） | 无交互命令（4.4a）；`result` 的 `exit_tz` |
+| `[codex\|agy] tz 账号 on\|off` | 账号页「网络出口」一节和账号菜单里的「时区跟出口」（要 `can.exit_tz`；账号页上下面写着 `exit_match` 的那句话） | 无交互命令（4.4a）；`result` 的 `exit_tz` |
 | `[codex\|agy] browser setup 账号` | 账号页「浏览器」一节没准备好时的那个按钮；「网页版」这时也是它（要账号的 `browser.setup`） | 提问会话（多半一句都不问，4.4b）；`result` 的 `browser_setup` |
 | `[codex\|agy] browser config team\|own 账号` | 账号页「浏览器」一节的「改用 Team 的」、「更多」里的「换回这台 Mac 自己的」（要账号的 `browser.config`） | 无交互命令（4.4b），要同意（`browser_config`）；`result` 的 `browser_config` |
 | `[codex\|agy] browser config set 账号` | 账号页「浏览器」一节的「更多」里的「机型和系统…」（要 `browser.config.pick`） | 提问会话（`browser.config_model`、`browser.config_os`，4.4b）；`result` 的 `browser_config` |
@@ -1605,14 +1617,14 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `reviewer 工具:账号\|off` | 设置里「并行评审」那一节的「评审账号」（要 state 的 `config.reviewer`） | 无交互命令（2.2）；不是 `codex` / `agy` 的账号、没有这个账号 `fail`（`error`），退出码 1；`result` 的 `reviewer`；不带参数的在终端里自己运行，`--json` 是现在选的和正在评审的会话（docs/dev/review.md） |
 | `relay use\|prefer\|speedtest\|ip …`、`relay test --json` | 分流页的「代理中转」一节（要 state 的 `config.relay`）：选单、「优先用哪个 Team 的中转」、「测速」「自己填…」「不用优选 IP」、标题上的「测延迟」 | 无交互命令 + 同意重跑（2.5）；`result` 的 `relay`；不带参数的在终端里自己运行 |
 | `[codex\|agy] rename KEY --team [Team]` | 账号页「…」、右键菜单的「恢复默认别名」，改别名弹层里的「恢复默认别名」（账号的 `team_aliases` 不是空的才有） | 只有一个 Team 给了它别名时带着它的编号，无交互命令；几个时提问会话（`alias.team`）；做完 `result` 的 `alias_reset`，带 `key`（4.4） |
-| `team reset-aliases` | 「共享与同步」页 Team 那一块的「恢复默认别名…」（有账号的 `team_aliases` 不是空的时才有） | 提问会话（`alias.team_all`、`alias.reset_all`）；做完 `result` 的 `alias_reset`（4.14） |
+| `team reset-aliases` | 「共享与同步」页标题右边的「恢复默认别名…」（有账号的 `team_aliases` 不是空的时才有） | 提问会话（`alias.team_all`、`alias.reset_all`）；做完 `result` 的 `alias_reset`（4.14） |
 | `team dropped delete\|keep 工具:邮箱…` | 页顶的提示条「「Team 的名字」不再分配 …」的「删除…」「保留」（几个账号时「全部删除…」「全部保留」），几个账号时「逐个选择」的菜单（有账号带着 `team_dropped` 时才有） | 无交互命令，跑完为止；删除先 `consent.dropped_delete`（4.2），同意后带 `CCA_GRANT` 重跑（4.3）；做完 `result` 的 `team_dropped`（4.14） |
 | `[codex] reorder` | 拖动账号、置顶 | 无交互命令（4.7） |
 | `[codex] devices KEY --json` | 账号页的「设备」（看得见时每分钟一次、「刷新」） | 无交互命令（3.4） |
 | `[codex\|agy] devices --json` | 总览：别的设备上在用的账号（每 2 分钟，看不见时 10 分钟；3.6.16 起） | 无交互命令（3.4） |
-| `team new`、`team join`、`team deploy <Team>`、`team leave <Team>`（管理员） | 「共享与同步」页 Team 那一块的「新建 Team…」「粘贴邀请链接…」，管理员的「部署到我的服务器…」（还没接上服务器时）、「更多」里的「更新服务器、搬到别的服务器…」「删掉这个 Team…」（要 `hello.team`） | 提问会话（`team.new`；`team.join`；`hub.deploy`、`hub.password`、`hub.pubkey`；`consent.team_delete`、`hub.password`、`hub.pubkey`、`team.keep_server`，4.14）；做完 `result` 的 `team_created` / `team_joined` / `team_deployed` / `team_left` |
+| `team new`、`team join`、`team deploy <Team>`、`team leave <Team>`（管理员） | 「共享与同步」页「加入或新建 Team」的「新建 Team…」「粘贴邀请链接…」，Team 卡片上管理员的「部署到我的服务器…」（还没接上服务器时）、「更多」里的「更新服务器、搬到别的服务器…」「删掉这个 Team…」（要 `hello.team`） | 提问会话（`team.new`；`team.join`；`hub.deploy`、`hub.password`、`hub.pubkey`；`consent.team_delete`、`hub.password`、`hub.pubkey`、`team.keep_server`，4.14）；做完 `result` 的 `team_created` / `team_joined` / `team_deployed` / `team_left` |
 | `team export <Team> <文件> --force`、`team import <Team> <文件>`、`team edit <Team>` | 管理员的「更多」里的「导出配置…」（保存面板选文件：面板问过覆盖，所以带 `--force`）、「导入配置…」（打开面板选文件）、「在终端里修改配置…」（要 `hello.team_config`） | `export` 是无交互命令（`result` 的 `team_exported`）；`import` 是无交互命令 + 同意重跑（`consent.team_config`），做完 `result` 的 `team_imported`；`edit` 交给终端（6；提问会话里是 `terminal` 事件的 `team_edit`） |
-| `team sync`、`team devices <Team> --json`、`team invite`、`team grant`、`team rename`、`team map`、`team alias`（含 `--lock` / `--unlock`）、`team revoke`、`team admin`（3.6.15 起）、`team leave`（成员） | 同一块的「同步配置」；管理员展开的设备、账号（「复制邀请链接」、每台设备能用哪些账号、「改名…」、各个账号走哪个节点、「改别名…」、「锁定别名」、「移除…」、建 Team 的设备的「设为管理员…」「收回管理员…」）；「更多」里的「退出这个 Team…」 | 无交互命令（`revoke`、`admin`、`leave` 先同意：`consent.team_revoke`、`consent.team_admin_add` / `team_admin_remove`、`consent.team_leave`；`invite` 的 stdout 只经内存里的管道读，4.14） |
+| `team sync`、`team devices <Team> --json`、`team invite`、`team grant`、`team rename`、`team map`、`team alias`（含 `--lock` / `--unlock`）、`team revoke`、`team admin`（3.6.15 起）、`team leave`（成员） | 同一页标题右边的「同步配置」；管理员展开的设备、账号（「复制邀请链接」、每台设备能用哪些账号、「改名…」、各个账号走哪个节点、「改别名…」、「锁定别名」、「移除…」、建 Team 的设备的「设为管理员…」「收回管理员…」）；「更多」里的「退出这个 Team…」 | 无交互命令（`revoke`、`admin`、`leave` 先同意：`consent.team_revoke`、`consent.team_admin_add` / `team_admin_remove`、`consent.team_leave`；`invite` 的 stdout 只经内存里的管道读，4.14） |
 | `team forwarder <Team> [<账号>] <域名…>`、`team forwarder <Team> [<账号>] off` | 管理员的「信任的转发中转（不安全）」一块：给每个账号的那一行「修改…」「不再信任」（`team devices --json` 有 `mail_forwarders` 时才有，3.7.11 起）；标题上的「单独给一个账号…」、单独设了的账号各一行「修改…」「不再信任」（有 `account_forwarders` 时才有，3.8.0 起） | 无交互命令 + 同意重跑（`consent.team_forwarders`，名单变宽时才问）；跑完为止（4.14） |
 | `team mail <Team> <账号>`、`team mail <Team> <账号> off` | 管理员的「收登录邮件的 Gmail」一块：「给一个账号设…」、设了的账号各一行「修改…」「不再给」（`team devices --json` 有 `account_gmail` 时才有，3.8.0 起） | 提问会话（`team.mail`），做完 `result` 的 `team_mail`；`off` 是无交互命令（`result` 的 `team_mail`）；都跑完为止（4.14） |
 | `team password <Team> <工具:邮箱>`、`team password <Team> <工具:邮箱> off` | 管理员的「登录密码」一块：「给一个账号设…」、设了的账号各一行「修改…」「不再给」（`team devices --json` 有 `login_passwords` 时才有，3.8.9 起；只列 `login_passwords` 里列着的工具的账号） | 提问会话（`team.password`），做完 `result` 的 `team_password`；`off` 是无交互命令（`result` 的 `team_password`）；都跑完为止（4.14） |

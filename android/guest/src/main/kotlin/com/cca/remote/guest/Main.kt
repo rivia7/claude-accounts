@@ -145,7 +145,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "net" to netJSON(a.net), "why" to mapOf("app" to a.whyApp, "cli" to a.whyCLI), "model" to a.model,
             "team" to a.team, "outdated_login_plan" to a.usage?.outdatedLoginPlan, "port" to a.port,
             "team_aliases" to a.teamAliases.map { mapOf("id" to it.id, "name" to it.name, "alias" to it.alias, "same" to it.same, "locked" to it.locked) },
-            "tz" to a.exitTz,
+            "tz" to a.exitTz, "tz_diff" to a.exitDiff?.let { mapOf("t" to it.text, "muted" to it.muted) },
             "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name, "del" to it.canDelete) },
             "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fp_why" to a.fingerprintWhy,
             "fpb" to busyJSON(a.fingerprintBusy), "browser" to browserJSON(a.browser),

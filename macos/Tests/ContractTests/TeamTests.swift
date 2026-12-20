@@ -760,7 +760,7 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
     t.sessions = [s2]
     m.selection = .sharing
     m.resetAllAliases()
-    check("「恢复默认别名…」（共享与同步页 Team 那一块）：开提问会话 cca team reset-aliases", t.started.last == ["team", "reset-aliases"] && m.flow != nil, "\(t.started)")
+    check("「恢复默认别名…」（共享与同步页标题右边）：开提问会话 cca team reset-aliases", t.started.last == ["team", "reset-aliases"] && m.flow != nil, "\(t.started)")
     let allSaid = "2 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"
     s2.feed(.result(ResultEvent(code: .aliasReset, route: nil, node: nil, port: nil, message: allSaid)))
     s2.finish(0)

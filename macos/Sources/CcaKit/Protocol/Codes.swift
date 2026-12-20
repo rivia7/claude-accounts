@@ -301,6 +301,18 @@ struct HealthKind: KnownValues {
     static let allKnown: [HealthKind] = [.exit, .api]
 }
 
+/// 账号的浏览器、App 的时区和语言跟出口对不对得上（账号的 `exit_match.result`，PROTOCOL 2.2）。
+struct ExitMatchResult: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let ok = ExitMatchResult(rawValue: "ok")
+    /// 对不上：打开浏览器、App 以前 cca 会先问
+    static let mismatch = ExitMatchResult(rawValue: "mismatch")
+    /// 有没比成的（没拿到出口所在地的时区、不知道那里用什么语言）
+    static let unknown = ExitMatchResult(rawValue: "unknown")
+    static let allKnown: [ExitMatchResult] = [.ok, .mismatch, .unknown]
+}
+
 struct HealthResult: KnownValues {
     let rawValue: String
     init(rawValue: String) { self.rawValue = rawValue }
@@ -468,6 +480,8 @@ struct FailCode: KnownValues {
     static let loginMismatch = FailCode(rawValue: "login_mismatch")
     static let apiUnreachable = FailCode(rawValue: "api_unreachable")
     static let openFailed = FailCode(rawValue: "open_failed")
+    /// 账号的浏览器、App 的时区或者语言和出口对不上，没同意打开（cca 4.1.0 起，PROTOCOL 4.2）
+    static let exitMismatch = FailCode(rawValue: "exit_mismatch")
     static let noChrome = FailCode(rawValue: "no_chrome")
     static let invalidURL = FailCode(rawValue: "invalid_url")
     static let loginUnsupported = FailCode(rawValue: "login_unsupported")
@@ -557,7 +571,7 @@ struct FailCode: KnownValues {
     static let relaySpeed = FailCode(rawValue: "relay_speed")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
-                                       .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
+                                       .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed, .exitMismatch,
                                        .appProfileUnsupported, .noChrome, .invalidURL, .loginUnsupported,
                                        .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
@@ -593,6 +607,9 @@ struct ConsentItem: KnownValues {
     static let routerRestart = ConsentItem(rawValue: "router_restart")
     static let lowPurity = ConsentItem(rawValue: "low_purity")
     static let codexFallbackOff = ConsentItem(rawValue: "codex_fallback_off")
+    /// 打开账号的浏览器、桌面 App 以前：它的时区、语言和出口对不上（cca 4.1.0 起；范围是账号目录名和对不上的那几样，默认不打开）。同意的办法不止一种：
+    /// 用出口的时区打开、这次照样打开、以后不再问，在 `choices` 里
+    static let exitMismatch = ConsentItem(rawValue: "exit_mismatch")
     static let builtinCore = ConsentItem(rawValue: "builtin_core")
     /// 重置额度会用掉一次重置机会（范围是账号目录名，默认不同意）。
     static let resetCredit = ConsentItem(rawValue: "reset_credit")
@@ -649,7 +666,7 @@ struct ConsentItem: KnownValues {
     static let browserPull = ConsentItem(rawValue: "browser_pull")
     /// `cca [codex|agy] browser config team|own|set`：账号的浏览器改用 Team 定的配置、换回这台 Mac 自己原来的、换成指定的机型和系统（范围是账号目录名和换成哪一份，默认同意）。
     static let browserConfig = ConsentItem(rawValue: "browser_config")
-    static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
+    static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook,
                                           .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig]

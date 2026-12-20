@@ -79,7 +79,8 @@ fn restore() -> String {
 }
 
 /// cmd_app 里的 py 子命令的替身：几个退出码由环境变量定
-const PY_COMMAND_STUB: &str = r#"py() {
+const PY_COMMAND_STUB: &str = r#"exit_match() { return 0; }
+py() {
  case "$1" in
   env) echo 'ACC_NAME=test ACC_LABEL=test ACC_NODE=test' ;;
   private-profile) [ "${PROFILE_RC:-0}" = 0 ] || return "$PROFILE_RC"; echo "$AUDIT_ROOT/desktop" ;;
@@ -414,6 +415,7 @@ fn browser_process_query_failure_never_prepares_or_opens_profile(t: &mut Ctx) {
     let fx = fixture(t);
     fx.executable("pgrep", "exit 3\n");
     let stubs = r#"has_chrome() { return 0; }
+exit_match() { return 0; }
 chrome_app_path() { echo /dummy.app; }
 fail_warn() { echo "$*" >&2; }
 py() {
@@ -452,6 +454,7 @@ exit 3
 "#,
     );
     let stubs = r#"has_chrome() { return 0; }
+exit_match() { return 0; }
 chrome_app_path() { echo /dummy.app; }
 fail_warn() { echo "$*" >&2; }
 py() {

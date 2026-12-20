@@ -106,6 +106,11 @@ impl Env {
             Err(_) => None,
         }
     }
+
+    /// 这个账号用不用独立浏览器
+    pub fn dedicated(&self, tool: &Tool, email: &str) -> bool {
+        matches!(slot_in(&self.views, tool, email), Ok(Some(_)))
+    }
 }
 
 /// 用哪个浏览器：启用了独立浏览器的（dedicated）用 CCA-Chromium（关了自动更新的停在它那一版：hold.rs），别的用本机的 Google Chrome

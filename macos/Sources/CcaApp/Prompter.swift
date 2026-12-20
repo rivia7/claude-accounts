@@ -3,17 +3,36 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// 要用户同意的事（PROTOCOL 4.2）：先把 App 切到前面，再弹原生对话框。对话框只用事件里的
-/// title / question / detail / severity / default：warn → 警告样式；default 决定哪个是默认按钮（回车）。
+/// title / question / detail / severity / default / choices / refuse：warn → 警告样式；default 决定哪个是默认按钮（回车）；
+/// 有 choices 时不同意的在最前面（回车是它），同意的办法一种一个按钮。
 final class AlertPrompter: Prompter, @unchecked Sendable {
+    @MainActor
+    static func alert(_ consent: ConsentEvent) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = consent.title.isEmpty ? "需要你的同意" : consent.title
+        var info = consent.question
+        if !consent.detail.isEmpty { info += (info.isEmpty ? "" : "\n\n") + consent.detail }
+        alert.informativeText = info
+        alert.alertStyle = consent.severity == .warn ? .warning : .informational
+        if !consent.choices.isEmpty {
+            alert.addButton(withTitle: consent.refuse.isEmpty ? "否" : consent.refuse)
+            for c in consent.choices { alert.addButton(withTitle: c.label).keyEquivalent = "" }
+        }
+        return alert
+    }
+
+    func choose(_ consent: ConsentEvent) async -> String? {
+        await MainActor.run {
+            NSApp.activate()
+            let at = Self.alert(consent).runModal().rawValue - NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+            return consent.choices.indices.contains(at) ? consent.choices[at].grant : nil
+        }
+    }
+
     func confirm(_ consent: ConsentEvent) async -> Bool {
         await MainActor.run {
             NSApp.activate()
-            let alert = NSAlert()
-            alert.messageText = consent.title.isEmpty ? "需要你的同意" : consent.title
-            var info = consent.question
-            if !consent.detail.isEmpty { info += (info.isEmpty ? "" : "\n\n") + consent.detail }
-            alert.informativeText = info
-            alert.alertStyle = consent.severity == .warn ? .warning : .informational
+            let alert = Self.alert(consent)
             if consent.defaultYes {
                 alert.addButton(withTitle: "是")
                 let no = alert.addButton(withTitle: "否")

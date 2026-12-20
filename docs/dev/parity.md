@@ -28,6 +28,7 @@
 | 挡住 `~/.cca` 里的凭证（`CCA_DIR_PRIVATE`，isolation.md） | ✓（`--add-dir`、`--disallowedTools`） | ✓（`-c` 定义、选中的权限配置，macOS、Linux 都加；扩展 `:workspace` 的再把 ~/.cca 本身写成只读；用户自己定了沙箱时不加、说一句） | ✓（`--settings` 的 `permissions`；终端里的命令也挡住，2026-11-29 在登录着的会话里核实） |
 | 出口检测、纯净度、DNS / WebRTC 泄露、不可用地区（各家自己的名单，network.md） | ✓（claude.ai 的 trace） | ✓（chatgpt.com） | ✓（www.cloudflare.com） |
 | 时区跟出口（账号的 Chrome、桌面 App 带出口的 `TZ`，`tz`，isolation.md） | ✓（Chrome、Claude App） | ✓（Chrome、ChatGPT App） | ✓（Chrome、Antigravity App） |
+| 打开前比对（账号的浏览器、桌面 App 的时区和语言跟出口所在地对不上时先问再打开，isolation.md） | ✓ | ✓ | ✓ |
 | 代理中转（账号的节点经中转、Cloudflare 的优选 IP 或者网络直连连，`cca relay`、`cca team relay`，relay.md） | ✓ | ✓ | ✓（按节点，和工具无关：三种一样） |
 | 账号浏览器的资料（编号、本机的备份和恢复、导出和导入，`browser`，browser.md；macOS 上的官方账号） | ✓ | ✓ | ✓ |
 | 换成独立浏览器的安装引导、按账号固定的配置和它经 Team 的同步、给账号指定机型和 macOS 的版本、自动更新内核和每个账号的开关（`browser setup`、`browser config`、`browser kernel auto`，browser.md）；浏览器服务的套餐（按独立浏览器的个数，三种工具一起算） | ✓ | ✓ | ✓ |

@@ -42,6 +42,7 @@ struct SectionHeader<Accessory: View>: View {
 // - 一节标题上的操作（刷新用量、检测出口、显示细节）用 SectionAction；一行信息右边的操作（重新登录…、在控制台查看、复制）用
 //   RowAction。两种一个样子：玻璃、图标加文字、常规大小，右边和标题上的按钮对齐；行里的按钮一样宽、左边也对齐，
 //   按钮里的图标和文字靠左（上下几个按钮的图标排成一列，文字从同一个位置开始）。
+// - 点了弹出菜单的（更多、账号、配置）是 Menu { … }.glassMenu()：和旁边的一个样子，右边多一个小箭头。选一个值的（节点、设备、筛选）是系统的选择框。
 // - 打开网页的（在账号自己的浏览器里）图标是 ↗（RowAction.web）。
 // - 提示条里的按钮小一号（Banner 设的）：解决问题的那个 .borderedProminent，其余 .bordered。
 
@@ -67,9 +68,48 @@ struct SectionAction: View {
     }
 
     var body: some View {
-        Button(action: action) { Label(title, systemImage: systemImage) }
+        Button(action: action) { Label(title, systemImage: systemImage).labelStyle(ButtonLabelStyle()) }
             .glassButton(prominent: prominent)
             .controlSize(.regular)
+    }
+}
+
+/// 按钮里的图标只占宽度、不占高度：SF Symbols 高矮不一（带角标的会把按钮撑高 2 点多），这样一排按钮都照文字的高度，一样高
+struct ButtonLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label { configuration.title } icon: { configuration.icon.frame(height: 0) }
+    }
+}
+
+/// 下拉菜单的按钮（`glassMenu`）。系统的 `Menu` 在工具栏以外不认 `.buttonStyle(.glass)`：画出来和 `.bordered` 一样，是平的灰块（macOS 27.3 上试的，用 PrimitiveButtonStyle 包一层也一样）。
+/// 所以标签交给一个真的玻璃按钮画（深色、停用、窗口在后台时都和旁边的一样）：它不收点击、不要键盘的焦点，上面那层透明的收点击，弹菜单、读屏念的都还是外面的 Menu。
+/// 别给它加 `accessibilityHidden`：整个菜单会从读屏里消失
+private struct GlassMenuStyle: ButtonStyle {
+    let arrow: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {} label: {
+            HStack(spacing: 8) {
+                configuration.label.labelStyle(ButtonLabelStyle())
+                if arrow {
+                    Image(systemName: "chevron.down").imageScale(.small).fontWeight(.semibold).frame(height: 0).accessibilityHidden(true)
+                }
+            }
+            // 只有图标的（⋯）也和带字的一样高
+            .frame(minHeight: 16)
+        }
+        .buttonStyle(.glass)
+        .focusable(false)
+        .allowsHitTesting(false)
+        .overlay { Color.clear.contentShape(Rectangle()) }
+    }
+}
+
+extension View {
+    /// 点了弹出菜单的按钮，和旁边的 SectionAction、RowAction 一个样子；arrow 是右边的小箭头，只有图标的不带。
+    /// 左边是主操作、右边才是菜单的（`primaryAction`，账号页的「终端」）不能用它：右边那一半会没了
+    func glassMenu(arrow: Bool = true) -> some View {
+        menuStyle(.button).buttonStyle(GlassMenuStyle(arrow: arrow)).menuIndicator(.hidden).fixedSize()
     }
 }
 
@@ -106,7 +146,7 @@ struct RowAction: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: systemImage)
-                .labelStyle(FixedIconLabelStyle(iconWidth: RowMetrics.actionIconWidth, spacing: 6))
+                .labelStyle(FixedIconLabelStyle(iconWidth: RowMetrics.actionIconWidth, iconHeight: 0, spacing: 6))
                 .frame(minWidth: RowMetrics.actionLabelWidth, alignment: .leading)
         }
         .buttonStyle(.glass)
@@ -192,11 +232,13 @@ struct MachineLine<Badge: View, Trailing: View>: View {
 /// 图标占固定的宽度、文字左边对齐（SF Symbols 各个宽度不一样，上下几行的文字会对不齐）。
 struct FixedIconLabelStyle: LabelStyle {
     var iconWidth: CGFloat
+    /// 按钮里是 0：图标不占高度（见 ButtonLabelStyle）
+    var iconHeight: CGFloat?
     var spacing: CGFloat = 8
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: spacing) {
-            configuration.icon.frame(width: iconWidth)
+            configuration.icon.frame(width: iconWidth, height: iconHeight)
             configuration.title
         }
     }
@@ -317,15 +359,22 @@ struct Card<Icon: View, Content: View>: View {
                 .font(.title3.weight(.semibold))
             content
         }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
+        .cardSurface()
     }
 }
 
 extension Card where Icon == Image {
     init(_ title: String, systemImage: String, @ViewBuilder content: () -> Content) {
         self.init(title, icon: { Image(systemName: systemImage) }, content: content)
+    }
+}
+
+extension View {
+    /// 卡片的底：四周的边距、圆角、颜色只写在这里。`Card` 用它，标题那一排自己画的卡片也用它（「共享与同步」里一个 Team 一张：`TeamBlock`）
+    func cardSurface() -> some View {
+        padding(22)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
     }
 }
 

@@ -611,6 +611,7 @@ pub fn cfg_clean(c: &Dict) {
                 "team_given",
                 "team_order",
                 "exit_tz_off",
+                "exit_match_ok",
             ]
             .iter()
             .any(|k| s.truthy(k));

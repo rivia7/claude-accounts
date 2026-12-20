@@ -71,3 +71,34 @@
 - 测试：`tests/isolation_runtime.rs` 的 `timezone_is_read_back_from_the_process`（读得到环境）、`timezone_of_a_browser_that_hides_its_environment`（Chrome）；
   回归 3c（Claude App、`cca tz`、`_gui state`、升级上来时已有的账号关掉）、2 的 `cca web`、Codex / agy 那几节；
   假的 `open` 把 `--env` 记在 app-open 记录的第 5 行，假的 `ps -E` 接在命令行后面（Chrome 的不接，像真的一样），假的 iprisk 默认回 `America/Los_Angeles`；远程管理在 `tests/remote_launch.rs`。
+
+## 打开前比对
+- 做什么（2026-12-20 维护者要的）：打开账号的浏览器（网页版、登录页、邮箱助手打开的链接、会话里点开的链接）、桌面 App 以前，比一比它会报给网站的时区、语言和出口所在地，
+  对不上时先问再打开，默认不打开。网页用 JavaScript 就读得到这两样（`Intl`、`navigator.languages`），和 IP 的归属地一比就知道对不对得上；以前 cca 打开前只查出口自己（能不能用、纯净度、泄露）。
+  只在 macOS 上（Linux 没有账号专属的浏览器和 App）；第三方 API 账号没有；`CCA_SKIP_CHECK` 跳过了出口检测就没得比；已经开着的不问（时区、语言换不了，只是切到前面、把网址交给它）。
+- 和「时区跟出口」：开着它的本来就对得上，不问、不说。已有的账号它是关着的（2026-12-04 维护者定的，见上一节），所以升级上来以后这些账号头一次打开时问一次；cca 不替用户打开它，在问的时候选了才打开。
+- 怎么比（`cli/src/cmd/session/exit_match.rs`；出口那一头照打开之前的出口检测刚写进 `health.json` 的 `country`、`timezone`，不另外联网）：
+  - 时区：这次要带的（`EXIT_TZ`，没有时是这台 Mac 的：`/etc/localtime` 指着的那个）和出口的要是同一个。钟点一样、名字不一样的（Asia/Shanghai 和 Asia/Hong_Kong）算对不上，网页读到的是名字；
+    旧名字（Asia/Calcutta）照系统的时区库里是不是同一份认。没拿到出口的时区时照 `zone.tab` 退一步：那个国家没有一处用它的是对不上，全国只有这一个的是对得上，有几个的说不准
+  - 语言：排在第一个的，只看主语言代码，出口那里有不少人用就对得上（`SPOKEN`：照 Unicode CLDR 各地的语言人口，有千分之一的人用，或者是官方语言）。英语哪里都算；在美国用中文、西班牙语的多得是，也算。
+    浏览器的：`CCA-Chromium` 开着「时区跟出口」时是 cca 照出口设的那个（`languages_for_country`，单元测试守着它们都对得上），别的照它的资料里设的（`intl.accept_languages`、`intl.selected_languages`），
+    没设过的照系统给这个浏览器的；桌面 App 照系统给它的（`AppleLanguages`：「语言与地区」里单独给它设过的在先）
+  - 没法比的（没拿到出口所在地的时区、读不到这台 Mac 的时区、读不到系统的语言设置、`SPOKEN` 里没有的国家——英语不用查它）不当成对得上：说一句是哪样、为什么，照样打开（`Sides::gaps`：说不准的一样一句；
+    没拿到出口的时区、打开网页版和 App 时 `exit_tz_pick` 已经说过的不说第二遍，`EXIT_TZ_SAID`）
+- 问（bash 的 `exit_match browser|app`；账号的浏览器只从 `open_chrome` 打开，它先比对再 `chrome_start`；登录、`cca login-page`、`cca web` 这些在动手以前就先问）：说清楚哪里对不上、怎么对上，选一样：
+  - 用出口的时区打开，以后都这样（独立浏览器的是「时区和语言」）：打开这个账号的「时区跟出口」，这一次就带上。它已经开着、打开它也对不上（只是语言对不上、没用独立浏览器）时没有这一项
+  - 这次照样打开：什么都不记
+  - 照样打开，以后不再问：记进工具的 state 的 `exit_match_ok`（账号目录名 → `国家:时区:语言` 的列表，对得上的那样是空的，最多 8 条）。对不上的还是这几样就不再问，出口换了国家、这台 Mac 换了时区、语言变了重新问；
+    `cca tz 账号 on|off` 改一次开关也重新问
+  - 不打开（默认）：`fail_warn exit_mismatch`，说在哪里问、怎么对上
+- 在哪里问：终端里照编号选；Mac App 弹一个对话框，一样一个按钮（`consent_choose`，gui-contract.md）；从启动器图标打开的、会话里点开的链接（`CCA_DIALOG`：没有终端，或者终端正被工具占着）弹系统的对话框，
+  弹不出来（SSH 里没有图形界面）、十分钟没人理就不打开。在这个对话框里选了不打开时 cca 的退出码是 10：启动器照它不再弹一次「没有打开」。
+- 打开一次只问一遍：这次运行里同意过的记在 `EXIT_MATCH_OK`，经 `CCA_EXIT_MATCH` 传给它起的工具、邮箱助手（登录时 Claude Code 回调的 `cca _browser`、`cca _mail-open` 不再问），不保存；带着账号，给别的账号的不算。
+- 给人看的：`_gui state` 账号的 `exit_match`（PROTOCOL 2.2：对得上、对不上、说不准，选没选过不再问，一句话；照最近一次的出口检测和现在的开关算，不联网）。同一句话写在 Mac App 账号页「时区跟出口」的开关下面、
+  `cca tz 账号`、`cca check` 里，手机上经账号的状态的 `tz_diff`（remote.md「手机上的账号」）。出口检测时顺带把语言记进 `health.json` 的 `languages`：`_gui state` 不用每次去读各个账号的浏览器资料（升级以前测的没有它：时区对不上的照样说，别的算还没测过）。
+  手机上只显示、不问：没有一样操作会在电脑上打开账号的浏览器、App。
+- 没比的：只比 cca 知道的设置，不打开网页去量真的 `Intl`（交没交到由上一节的「核实」管）；Canvas、WebGL、字体这些和出口无关的不归它管（browser.md）；桌面 App 里能另外换界面语言的，照系统给它的算。
+- 测试：`exit_match.rs`、`status.rs` 的单元测试；回归 3c（「打开前比对」那几条：四种选法、出口换了国家、只有语言对不上、图形界面的事件和带着同意重来、登录和邮箱助手不问第二遍、系统的对话框、启动器）、
+  Codex 和 agy 各一条、10g（真的事件存成 `events_exit_mismatch.jsonl` 给契约测试）。沙箱里这台 Mac 的时区是 `CCA_LOCALTIME` 指的链接（`$T/localtime`，平常和假的出口一样在洛杉矶；只在换过主目录时认），系统的语言是假主目录里的 `.GlobalPreferences.plist`（英语），
+  对话框的回答是 `$T/dialog` 里的数（按的是第几个按钮，没有这个文件是弹不出来）；`isolation_browser`、`isolation_apps` 只测打开那一半，`exit_match` 换成空的。
+  没测的：系统的对话框只核对过参数和排版，没有人真的在屏幕上点过。
