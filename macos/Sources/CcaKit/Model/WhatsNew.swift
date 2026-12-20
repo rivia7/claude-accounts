@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.6", title: "浏览器能指定机型和系统，没启用独立浏览器的用 Google Chrome", points: [
+            .init(symbol: "globe",
+                  text: "没启用独立浏览器的账号用这台 Mac 上的 Google Chrome，个数不限。前几个测试版里用着 CCA-Chromium 的，更新后第一次打开会换过去：登录状态自动搬，搬以前先备份。"),
+            .init(symbol: "laptopcomputer",
+                  text: "启用了独立浏览器的，能指定网站看到的是哪一款 Mac、哪一版 macOS：账号页「浏览器」的「更多」里点「机型和系统…」。没启用的也在「更多」里换，要 Team 有名额。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "有新版的 CCA-Chromium 在后台装好，下次打开时换上，开着的窗口不受影响。不想跟着更新的账号，在「更多」里关掉「自动更新内核」。"),
+            .init(symbol: "person.3",
+                  text: "每个 Team 有一块牌子，看颜色就知道是哪一档。云端备份要付费的套餐才有，免费版以前存的照样能取。手机的 App 要更新，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0-beta.5", title: "浏览器服务的套餐重新定过，免费版不用注册", points: [
             .init(symbol: "globe",
                   text: "浏览器服务的套餐只看给几个账号用：Free 3 个、Pro 20 个、Max 60 个、Ultra 200 个，设备都不限。免费版不用注册，点一下下载就行；续费、升档不丢剩下的天数，到期以后启用过的账号照常能用。"),

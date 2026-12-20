@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 57, date: "12 月 20 日", title: "给账号的浏览器指定机型和系统", points: [
+            .init(symbol: "laptopcomputer", text: "账号页「浏览器」的「更多」里新加两样：「机型和系统…」指定网站看到的是哪一款 Mac、哪一版 macOS；「自动更新内核」关掉以后，这个账号停在现在这一版。都要电脑允许这台手机远程管理。"),
+            .init(symbol: "person.3", text: "每个 Team 有一块牌子，看颜色就知道浏览器服务是哪一档：Free 灰、Pro 蓝、Max 紫、Ultra 彩色。账号页、远程会话、远程启动里都有；「共享与同步」页里还写着这个 Team 是你创建的，还是你是管理员、成员。"),
+            .init(symbol: "globe", text: "「浏览器」那一节写着这个账号用哪个浏览器：启用了独立浏览器的，写网站看到的是什么样的电脑；没启用的写「Google Chrome」，就是电脑上的那一个，个数不限。"),
+            .init(symbol: "desktopcomputer", text: "除了牌子，这些都要电脑上的 cca 更新到 4.1.0-beta.6。从这一版起，没启用独立浏览器的账号改用 Google Chrome，登录状态自动搬过去；云端备份要付费的套餐才有。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 56, date: "12 月 19 日", title: "浏览器服务到期以后怎样，写得更清楚", points: [
             .init(symbol: "person.3", text: "「共享与同步」页里 Team 的「浏览器服务」那一行：到期以后还有别的套餐接着用的，写着之后接着用哪一档；已经到期的，写着启用过的账号照常能用，再启用账号、存到云端按免费版算。"),
             .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.0-beta.5：从这一版起，浏览器服务的套餐只看给几个账号用，设备不限，免费版不用注册，续费、升档不丢剩下的天数；并行评审也看得更全，上一轮指出的问题下一轮再核对。Team 的服务器不用更新。"),
