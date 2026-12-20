@@ -30,6 +30,10 @@ pub const MODULE: Module = Module {
         case!(turns_while_it_reads_are_put_together),
         case!(failures_say_why_and_the_next_turn_tries_again),
         case!(agy_reviews_from_an_empty_folder),
+        case!(long_turns_reach_agy_whole),
+        case!(a_smaller_limit_is_found_out),
+        case!(a_full_conversation_starts_over),
+        case!(a_small_window_gets_less),
         case!(agy_gets_its_own_settings),
         case!(switched_off_cleared),
         case!(idle_and_lost_reviewers_start_over),
@@ -641,6 +645,202 @@ fn agy_reviews_from_an_empty_folder(t: &mut Ctx) {
     s.m.close();
     fx.gone(&s);
     s.launcher.stop().unwrap();
+}
+
+/// 落盘记录里的一行；n 是第几秒
+fn logged(uuid: &str, n: u32, who: &str, content: impl Into<Value>) -> String {
+    let at = format!("2026-01-01T{:02}:{:02}:{:02}.000Z", n / 3600, n / 60 % 60, n % 60);
+    let message = obj! { "role" => who, "content" => content.into() };
+    obj! { "uuid" => uuid, "type" => who, "timestamp" => at, "message" => message }.compact() + "\n"
+}
+
+/// 落盘记录：用户说一句，接着 Claude 做 steps 步，一步约 3 KB（「第 n 步。」，从 from + 1 起）
+fn long_turn(from: u32, said: &str, steps: u32) -> String {
+    let mut out = logged(&format!("u{from}"), from, "user", said);
+    for n in from + 1..=from + steps {
+        let input = obj! { "command" => format!("第 {n} 步。{}", "x".repeat(3_000)) };
+        let call = obj! { "type" => "tool_use", "id" => format!("t{n}"), "name" => "Bash", "input" => input };
+        out += &logged(&format!("c{n}"), n, "assistant", list![call]);
+    }
+    out
+}
+
+fn append(p: &Path, text: &str) {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap();
+    f.write_all(text.as_bytes()).unwrap();
+}
+
+/// 这一条没收全：后面的被截掉了（规矩里也写着这几个字，所以只看最后一行）
+fn is_cut(text: &str) -> bool {
+    text.lines().last().is_some_and(|l| l.starts_with("<truncated "))
+}
+
+/// agy 一条消息只收 192000 字节，多出来的从后面截掉、不报错：长会话里的每一轮照样要一段不少地送到
+fn long_turns_reach_agy_whole(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("agy");
+    // 接着一个很长的旧会话（约 1.2 MB）
+    let log = fx.sb.home.join("s1.jsonl");
+    append(&log, &long_turn(0, "以前的", 400));
+    let mut s = fx.session();
+    let ev = |op: &str| obj! { "v" => 1, "op" => op, "transcript" => log.display().to_string() }.compact();
+    s.m.ev(&ev("hello"));
+    // 第 from 次以后给它看的
+    let shown = |from: usize| -> Vec<String> {
+        let turns = fx.heard("turn").split_off(from);
+        assert!(turns.iter().all(|v| v["thread"] == turns[0]["thread"]), "一轮的几条都在一个对话里");
+        turns.iter().map(|v| v["text"].str().to_string()).collect()
+    };
+    let has = |texts: &[String], n: u32| texts.iter().filter(|x| x.contains(&format!("第 {n} 步。"))).count();
+
+    // 这一轮一条放得下：以前的只用剩下的地方，这一轮的、工作区变更都在
+    append(&log, &long_turn(1000, "改一下 SAY{a.rs:1 写错了}", 30));
+    fsx::write(fx.work.join("a.rs"), "bad\n");
+    s.m.ev(&ev("turn"));
+    assert_eq!(finding(&s.m.next()), "a.rs:1 写错了");
+    let one = shown(0);
+    assert!(one.len() == 1 && one[0].len() > 150_000 && !is_cut(&one[0]), "{} 条 {}", one.len(), one[0].len());
+    assert!((1001..=1030).all(|n| has(&one, n) == 1) && one[0].contains("+++ 本轮新建文件: a.rs"));
+    assert!(has(&one, 400) == 1 && has(&one, 1) == 0, "背景是以前的最后一段");
+
+    // 一条放不下：分两条，一段都不少、不重复，最后一条回的才是意见
+    append(&log, &long_turn(2000, "再改 SAY{b.rs:1 也错了}", 100));
+    s.m.ev(&ev("turn"));
+    assert_eq!(finding(&s.m.next()), "b.rs:1 也错了");
+    let two = shown(1);
+    assert!(two.len() == 2 && !two.iter().any(|x| is_cut(x)), "{} 条", two.len());
+    assert!((2001..=2100).all(|n| has(&two, n) == 1) && has(&two, 1030) == 0);
+
+    // 长到一次评不完：用户要的是什么、最后做的都在，少了几段对评审、对用户都说清楚
+    append(&log, &long_turn(3000, "重写一遍", 300));
+    s.m.ev(&ev("turn"));
+    let d = s.m.next();
+    let three = shown(3);
+    let kept = (3001..=3300).filter(|n| has(&three, *n) == 1).count();
+    assert!(three.len() == 3 && kept > 100 && has(&three, 3300) == 1, "{} 条，留了 {kept} 段", three.len());
+    let cut = format!("较早的 {} 段", 300 - kept);
+    assert!(three[0].contains("【用户】\n重写一遍\n\n（这一轮太长") && three[0].contains(&cut), "{cut}");
+    let said = format!("评审（Gemini · 丙）：没发现问题（这一轮太长，{cut}没给它看）");
+    assert_eq!(d["items"].list()[0]["text"].str(), said);
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+/// 这一版 agy 一条收得比量过的少：它说没收全，分小一半从头再送，以后照这么大的送
+fn a_smaller_limit_is_found_out(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.pick("agy");
+    let takes = fx.flag("review_takes", "100000");
+    let log = fx.sb.home.join("s1.jsonl");
+    let mut s = fx.session();
+    let turn = obj! { "v" => 1, "op" => "turn", "transcript" => log.display().to_string() }.compact();
+    for (from, steps) in [(1000, 50), (2000, 30)] {
+        append(&log, &long_turn(from, &format!("改 SAY{{a.rs:{from}}}"), steps));
+        s.m.ev(&turn);
+        assert_eq!(finding(&s.m.next()), format!("a.rs:{from}"));
+        assert_eq!(fx.heard("start").len(), 2, "只有头一次重新来过");
+    }
+    assert_eq!(fx.heard("turn").iter().filter(|v| is_cut(v["text"].str())).count(), 1);
+    // 分得再小也收不全：是没评成，不是意见
+    fsx::write(&takes, "1000");
+    append(&log, &long_turn(3000, "再改", 1));
+    s.m.ev(&turn);
+    let d = s.m.next();
+    assert_eq!(d["say"].str(), "评审没成（Gemini · 丙）：送给它的内容没有收全");
+    assert_eq!(d["items"], list![]);
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+/// 对话长了两种工具自己都会压缩，agy 就在一轮中间压缩，这一轮的记录就没了：在那以前换一个新的对话，从头给它看
+fn a_full_conversation_starts_over(t: &mut Ctx) {
+    for tool in ["agy", "codex"] {
+        let fx = Fx::new(t);
+        fx.pick(tool);
+        let log = fx.sb.home.join("s1.jsonl");
+        let mut s = fx.session();
+        let turn = obj! { "v" => 1, "op" => "turn", "transcript" => log.display().to_string() }.compact();
+        let mut round = |from: u32, steps: u32| {
+            append(&log, &long_turn(from, &format!("改 SAY{{a.rs:{from}}}"), steps));
+            s.m.ev(&turn);
+            assert_eq!(finding(&s.m.next()), format!("a.rs:{from}"), "{tool}");
+        };
+        // 十轮，一轮约 9 万字节：不换的话第九轮就压缩了
+        for k in 1..=10 {
+            round(k * 100, 30);
+        }
+        let (turns, mut talks) = (fx.heard("turn"), Vec::new());
+        assert_eq!((turns.len(), fx.heard("compact").len()), (10, 0), "{tool}");
+        for (k, v) in (1..).zip(&turns) {
+            let text = v["text"].str();
+            let this = text.rsplit("这一轮的记录：").next().unwrap();
+            assert!((k * 100 + 1..=k * 100 + 30).all(|n| this.contains(&format!("第 {n} 步。"))), "{tool} 第 {k} 轮");
+            if talks.last() != Some(&&v["thread"]) {
+                talks.push(&v["thread"]);
+                // 新的对话从头说起（Codex 的规矩经 developerInstructions 给）
+                assert_eq!(text.starts_with("你是评审。"), tool == "agy", "{tool} 第 {k} 轮");
+                assert_eq!(text.contains("在这以前的记录"), k > 1, "{tool} 第 {k} 轮");
+            }
+        }
+        assert!((2..=4).contains(&talks.len()), "{tool}：十轮用了 {} 个对话", talks.len());
+        // 它自己读文件也占地方：照它报的算，不只看送了多少
+        let starts = fx.heard("start").len();
+        let used = fx.flag("review_used", "185000");
+        round(2000, 1);
+        std::fs::remove_file(&used).unwrap();
+        assert_eq!(fx.heard("start").len(), starts, "{tool}");
+        round(2100, 1);
+        assert_eq!(fx.heard("start").len(), starts + 1, "{tool}");
+        // 比量过的压缩得早：它说没收全，换一个新的对话从头送，一条还是那么长
+        if tool == "agy" {
+            fx.flag("review_holds", "75000");
+            round(3000, 30);
+            assert_eq!((fx.heard("compact").len(), fx.heard("start").len()), (1, starts + 2));
+            let last = fx.heard("turn").pop().unwrap()["text"].str().to_string();
+            assert!(last.starts_with("你是评审。") && last.len() > 150_000, "{}", last.len());
+        }
+        s.m.close();
+        fx.gone(&s);
+        s.launcher.stop().unwrap();
+    }
+}
+
+/// 型号的窗口小：照它的窗口少给一些，用户要的是什么、最后做的都在，少了几段说清楚。agy 开好对话就报窗口多大，一次就成；Codex 评完才报，
+/// 报过的记着，还不知道时装不下的减半、换一个对话再送，以后不用再试
+fn a_small_window_gets_less(t: &mut Ctx) {
+    for (tool, who, window, rounds, full) in [
+        ("agy", "Gemini · 丙", "131072", [150, 2, 150], 0),
+        ("codex", "ChatGPT · 乙", "100000", [150, 2, 150], 1),
+        ("codex", "ChatGPT · 乙", "100000", [2, 150, 2], 0),
+    ] {
+        let fx = Fx::new(t);
+        fx.pick(tool);
+        fx.flag("review_window", window);
+        let log = fx.sb.home.join("s1.jsonl");
+        let mut s = fx.session();
+        let turn = obj! { "v" => 1, "op" => "turn", "transcript" => log.display().to_string() }.compact();
+        for (from, steps) in [1000, 2000, 3000].into_iter().zip(rounds) {
+            append(&log, &long_turn(from, "重写一遍", steps));
+            s.m.ev(&turn);
+            let d = s.m.next();
+            assert_eq!(d["say"].str(), "", "{tool} {from}");
+            let turns = fx.heard("turn");
+            let talk = &turns[turns.len() - 1]["thread"];
+            let texts: Vec<&str> = turns.iter().filter(|v| &v["thread"] == talk).map(|v| v["text"].str()).collect();
+            let has = |n: u32| texts.iter().any(|x| x.contains(&format!("第 {n} 步。")));
+            let cut = (from + 1..=from + steps).filter(|n| !has(*n)).count();
+            assert!(has(from + steps) && (cut > 0) == (steps > 100), "{tool} {from}：少了 {cut} 段");
+            assert!(texts.iter().any(|x| x.contains("这一轮的记录：\n<record>\n【用户】\n重写一遍\n\n")), "{tool} {from}");
+            let cut = if cut == 0 { String::new() } else { format!("（这一轮太长，较早的 {cut} 段没给它看）") };
+            assert_eq!(d["items"].list()[0]["text"].str(), format!("评审（{who}）：没发现问题{cut}"));
+        }
+        assert_eq!((fx.heard("full").len(), fx.heard("compact").len()), (full, 0), "{tool}");
+        s.m.close();
+        fx.gone(&s);
+        s.launcher.stop().unwrap();
+    }
 }
 
 fn agy_gets_its_own_settings(t: &mut Ctx) {

@@ -224,7 +224,12 @@ impl Server {
                 let (confirmed, suspects) = split_findings(&said);
                 if confirmed.is_empty() && suspects.is_empty() {
                     self.unverified = None;
-                    let text = format!("评审（{}）：没发现问题", r.who);
+                    let cut = if a.cut > 0 {
+                        format!("（这一轮太长，较早的 {} 段没给它看）", a.cut)
+                    } else {
+                        String::new()
+                    };
+                    let text = format!("评审（{}）：没发现问题{cut}", r.who);
                     self.items.push(V::Dict(dict! { "kind" => "say", "text" => text }));
                 } else {
                     if !confirmed.is_empty() {
@@ -305,6 +310,9 @@ impl Server {
         let last_uuid = d.str("lastUuid").filter(|u| !u.trim().is_empty());
         let has_tr_arg = tr_arg.as_deref().is_some_and(|s| !s.trim().is_empty());
         let has_rows = d.get("rows").and_then(|v| v.as_list()).is_some();
+        if &*op == "hello" {
+            self.transcript.start(tr_arg.as_deref());
+        }
         let mut synced = if has_tr_arg || !has_rows { self.transcript.sync(tr_arg.as_deref(), &mut self.record) } else { false };
 
         if matches!(&*op, "turn" | "rows") && has_tr_arg && !has_rows {
@@ -560,11 +568,11 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         s.no = 3;
         s.busy = Some(Running { no: 3, who: "ChatGPT · a".into(), model: "ChatGPT", stop: stop.clone() });
-        s.finish(Answer { no: 2, to: 9, said: Ok("旧的".into()) });
+        s.finish(Answer { no: 2, to: 9, said: Ok("旧的".into()), cut: 0 });
         assert!(s.busy.is_some() && s.items.is_empty());
         s.reset();
         assert!(stop.load(Ordering::Relaxed) && matches!(jobs.try_recv(), Ok(Ask::Reset)));
-        s.finish(Answer { no: 3, to: 9, said: Ok("旧的".into()) });
+        s.finish(Answer { no: 3, to: 9, said: Ok("旧的".into()), cut: 0 });
         assert!(s.items.is_empty() && s.told.is_empty());
     }
 
@@ -592,7 +600,7 @@ mod tests {
 
         // 只有【待核实】：只发 notice，不加 found，不置 unverified
         run(&mut s, 1);
-        s.finish(Answer { no: 1, to: 2, said: Ok("- 【待核实】某外部接口行为可疑".into()) });
+        s.finish(Answer { no: 1, to: 2, said: Ok("- 【待核实】某外部接口行为可疑".into()), cut: 0 });
         assert_eq!(s.items.len(), 1);
         assert_eq!(s.items[0].as_dict().unwrap().str("kind").as_deref(), Some("notice"));
         assert!(s.unverified.is_none());
@@ -601,7 +609,7 @@ mod tests {
 
         // 有确凿问题 + 待核实：拆成 finding + notice，置位 unverified
         run(&mut s, 2);
-        s.finish(Answer { no: 2, to: 4, said: Ok("1. x.rs:1 改错了\n2. 【待核实】y 参数存疑".into()) });
+        s.finish(Answer { no: 2, to: 4, said: Ok("1. x.rs:1 改错了\n2. 【待核实】y 参数存疑".into()), cut: 0 });
         assert_eq!(s.items.len(), 2);
         assert_eq!(s.items[0].as_dict().unwrap().str("kind").as_deref(), Some("finding"));
         assert_eq!(s.items[1].as_dict().unwrap().str("kind").as_deref(), Some("notice"));
@@ -611,7 +619,7 @@ mod tests {
 
         // 下一轮复核通过（NO_FINDINGS）：清掉 unverified
         run(&mut s, 3);
-        s.finish(Answer { no: 3, to: 6, said: Ok(String::new()) });
+        s.finish(Answer { no: 3, to: 6, said: Ok(String::new()), cut: 0 });
         assert!(s.unverified.is_none());
     }
 
@@ -641,7 +649,8 @@ mod tests {
         assert!(!need_rows, "等到了 a1 落盘，不需要回退 rows");
         assert!(s.record.has_seen("a1") && s.record.has_due());
         let p = s.record.due().unwrap();
-        assert!(p.next.contains("改好了吗") && p.next.contains("改好了"), "{}", p.next);
+        let this = p.turn(usize::MAX).0;
+        assert!(this.contains("改好了吗") && this.contains("改好了"), "{this}");
         s.record.reviewed(p.to);
 
         // 若一直没刷出期待的 uuid（例如不落盘模式），应返回 needRows=true 触发回退，绝不静默漏评

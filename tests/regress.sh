@@ -3004,10 +3004,11 @@ rm -f "$T/rv_broken" "$T/codex_perm" "$H/.cca/codex/probe.json"
 ok "只许读的限制加不上（旧版的 Codex、用户自己有一份叫 cca 的权限配置、辅助程序没跑成）：不启动它，会话里说为什么没评成，会话照常" '[ $n1 -eq 0 ] && [ $n2 -eq 0 ] && [ $n3 -eq 0 ] && printf "%s" "$rvn3" | jok "d[\"items\"] == [] and d[\"say\"].endswith(\"没能加上只许读的限制\")" && [ $rvrc -eq 3 ] && printf "%s" "$rvn1" | jok "d[\"items\"] == [] and d[\"say\"].startswith(\"评审没成（ChatGPT · dave@example.com）：这一版 Codex 不支持权限配置\")" && printf "%s" "$rvn2" | jok "d[\"items\"] == [] and \"已经有一份叫 cca 的权限配置\" in d[\"say\"]"'
 # Antigravity 来评审：acp 不认 --settings，限制写在这个会话自己的数据目录里（--gemini_dir）
 run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1
-run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1
-touch "$T/agy_acp"; o1=$(run cca reviewer agy 2>&1); rv '改 b.txt ASK SAY{b.txt:2 漏了}'; rvc=$(grep '^ARGS: .* acp$' agy.log | tail -n 1)
+run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1; o2=$(grep '^ENV: ' agy.log | tail -n 1)
+touch "$T/agy_acp"; o1=$(run cca reviewer agy 2>&1); rv '改 b.txt ASK SAY{b.txt:2 漏了}'; rvc=$(grep '^ARGS: .* acp$' agy.log | tail -n 1); rve=$(grep -A1 '^ARGS: .* acp$' agy.log | grep '^ENV: ' | tail -n 1)
 rv_gone; rvg=$?; rm -f "$T/agy_acp"
 ok "请 Gemini 的账号评审：经 cca agy 启动 agy acp，数据目录换成这个会话自己的（~/.cca/review/<编号>.agy，权限写在里面）；对话开在一个空的文件夹里，它问能不能写文件时不许；意见一样交回会话，结束后都删掉" 'printf "%s" "$o1" | grep -qF "发给 Google" && [ $rvrc -eq 3 ] && printf "%s" "$rvc" | grep -qE -- " --gemini_dir=$H/\.cca/review/[0-9a-f]{8}\.agy acp$" && printf "%s" "$rvn" | jok "[x[\"text\"] for x in d[\"items\"]] == [\"b.txt:2 漏了\"] and d[\"items\"][0][\"title\"].startswith(\"评审（Gemini · alice@example.com）\")" && "$TESTBIN" check -l "l=$T/review.log" "[x[\"op\"] for x in l] == [\"open\", \"turn\", \"permission\"] and l[0][\"params\"][\"cwd\"].endswith(\".cwd\") and l[2][\"answer\"][\"optionId\"] == \"no\"" && [ $rvg -eq 0 ]'
+ok "评审的 agy 到模型窗口的八成才自己压缩对话（默认的上限有的型号很低，压缩在一轮中间，给它看的记录就没了）；平时的会话照 agy 自己的" '[[ "$rve" == *" AGY_CLI_AUTO_COMPACT_OVERRIDE=80% "* ]] && [[ "$o2" == *" AGY_CLI_AUTO_COMPACT_OVERRIDE=unset "* ]]'
 # 不带的：不是交互的会话、别的会话里留下的环境、加载不了 mod 的 Claude Code（说一句）、关掉了
 run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; a1=$(lastline ARGS)
 touch "$T/claude_nomod"; rm -f "$H/.cca/review/checked.json"; rv '甲'; o2=$rvo; r2=$rvrc; a2=$rva; rm -f "$T/claude_nomod"

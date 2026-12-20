@@ -1,15 +1,16 @@
 //! 旁路直读 Claude Code 的会话落盘 `.jsonl`（主会话 + `<会话>/subagents/**/*.jsonl`）：
 //! - 不受插件层 `$.session.messages()` 的短截断限制，写文件、执行命令等副作用工具的参数保留到大上限；
 //! - 把子代理（Task / Agent / workflow）收到的任务、调用的副作用工具和出错结果一并收入记录，堵死“派子代理暗改文件”的盲区；
-//! - 按 `(dev, ino, offset)` 增量读完整的行，已经收过的行照 `Record` 的 `seen` 去重。
+//! - 按 `(dev, ino, offset)` 增量读完整的行，每次读到头；已经收过的行照 `Record` 的 `seen` 去重；
+//! - 主对话和子代理的行按时间排在一起：这一轮太长、只留得下最后一部分时，留下的不会只是某一个子代理的。
 
-use super::record::{cut_middle, Record, NOTE_HEAD};
+use super::record::{cut_middle, summary_entry, Record, NOTE_HEAD, SUMMARY_HEAD};
 use crate::core::base::CCA_HOME;
 use crate::py::obj::{Dict, V};
 use crate::py::{fs, json, path};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 
 /// 正文一段最多留多少字符
@@ -26,8 +27,8 @@ const SUB_TASK_MAX: usize = 3_000;
 const SUB_INPUT_MAX: usize = 16_000;
 /// 子代理工具结果最多留多少字符
 const SUB_RESULT_MAX: usize = 2_000;
-/// 单次从一个 `.jsonl` 最多读多少字节（防止异常超大文件卡住接收进程）
-const READ_CAP: usize = 24 << 20;
+/// 接着以前的会话时，以前的只从最后多少字节读起（当背景用）：几百 MB 的从头读要好几秒
+const HISTORY: u64 = 24 << 20;
 
 /// `~/.cca` 下绝不允许当作会话记录去读的私有子目录
 const PRIVATE_DIRS: &[&str] = &["teams", "secrets", "review", "swarm", "core", "policy", "hub"];
@@ -37,6 +38,38 @@ struct Cursor {
     dev: u64,
     ino: u64,
     offset: u64,
+}
+
+/// 读到的一段，还没放进 `Record`
+struct Entry {
+    /// 什么时候的（落盘记录里的 `timestamp`，照字面就能比先后）
+    at: String,
+    text: String,
+    /// 用户说的一句话
+    ask: bool,
+}
+
+/// 一个文件里读到的几段：时间只往后走，排到一起以后这个文件自己的先后不变
+struct Batch<'a> {
+    at: String,
+    out: &'a mut Vec<Entry>,
+}
+
+impl<'a> Batch<'a> {
+    fn new(out: &'a mut Vec<Entry>) -> Batch<'a> {
+        Batch { at: String::new(), out }
+    }
+
+    /// 读到了这一行
+    fn row(&mut self, d: &Dict) {
+        if let Some(t) = d.str("timestamp").filter(|t| **t > *self.at) {
+            self.at = t.to_string();
+        }
+    }
+
+    fn push(&mut self, text: String, ask: bool) {
+        self.out.push(Entry { at: self.at.clone(), text, ask });
+    }
 }
 
 #[derive(Default)]
@@ -51,55 +84,74 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// 换成读这个会话的：文件里已经有很多的，只从最后 `HISTORY` 读起
+    fn open(p: &str) -> Transcript {
+        let main_cur = if allowed_jsonl(p) { history_start(p) } else { None };
+        Transcript { main_path: p.to_string(), main_cur, ..Transcript::default() }
+    }
+
+    /// 会话刚启动。文件里已经有的是以前的（接着以前的会话）：当背景用，以前的子代理不看；往后新写的都读
+    pub fn start(&mut self, transcript_path: Option<&str>) {
+        let Some(p) = transcript_path.map(str::trim).filter(|p| !p.is_empty() && *p != self.main_path) else { return };
+        *self = Transcript::open(p);
+        if self.main_cur.is_none() {
+            return; // 新的会话：文件还没有
+        }
+        for (_, sub) in self.sub_files() {
+            if let Ok(m) = std::fs::metadata(&sub) {
+                self.sub_curs.insert(sub, Cursor { dev: m.dev(), ino: m.ino(), offset: m.len() });
+            }
+        }
+    }
+
     /// 记住并尝试从 `transcript_path`（以及它的 `subagents/` 目录）增量读取新记录写进 `record`。
     /// 返回是否成功对上了磁盘上的会话 `.jsonl`（没对上时调用方可回退用 mod 传来的 `rows`）
     pub fn sync(&mut self, transcript_path: Option<&str>, record: &mut Record) -> bool {
         if let Some(p) = transcript_path.map(str::trim).filter(|p| !p.is_empty()) {
             if p != self.main_path {
-                self.main_path = p.to_string();
-                self.main_cur = None;
-                self.sub_curs.clear();
-                self.sub_tools.clear();
-                self.sub_prompted.clear();
+                *self = Transcript::open(p);
             }
         }
         if self.main_path.is_empty() || !allowed_jsonl(&self.main_path) {
             return false;
         }
-        let Some(lines) = read_new_lines(&self.main_path, &mut self.main_cur) else {
+        let mut rows = Vec::new();
+        let mut main = Batch::new(&mut rows);
+        if !read_new_lines(&self.main_path, &mut self.main_cur, |off, line| ingest_main_line(line, off, record, &mut main)) {
             return false;
-        };
-        for (off, line) in &lines {
-            ingest_main_line(line, *off, record);
         }
-        self.sync_subagents(record);
+        for (_, sub_path) in self.sub_files() {
+            let mut cur = self.sub_curs.get(&sub_path).copied();
+            let fallback_tag = subagent_tag_from_path(&sub_path);
+            let mut sub = Batch::new(&mut rows);
+            let read = read_new_lines(&sub_path, &mut cur, |off, line| {
+                self.ingest_sub_line(&sub_path, &fallback_tag, line, off, record, &mut sub)
+            });
+            if let Some(c) = cur.filter(|_| read) {
+                self.sub_curs.insert(sub_path, c);
+            }
+        }
+        rows.sort_by(|a, b| a.at.cmp(&b.at));
+        for r in rows {
+            record.push_entry(&r.text, r.ask);
+        }
         true
     }
 
-    fn sync_subagents(&mut self, record: &mut Record) {
-        let Some(stem) = self.main_path.strip_suffix(".jsonl") else { return };
-        let sub_root = path::join(stem, "subagents");
-        if !std::fs::symlink_metadata(&sub_root).is_ok_and(|m| m.is_dir()) {
-            return;
-        }
+    /// 这个会话的子代理的记录（修改时间、路径）
+    fn sub_files(&self) -> Vec<(i64, String)> {
         let mut files = Vec::new();
-        collect_sub_jsonls(&sub_root, 0, &mut files);
-        files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        for (_, sub_path) in files {
-            let mut cur = self.sub_curs.get(&sub_path).copied();
-            if let Some(lines) = read_new_lines(&sub_path, &mut cur) {
-                if let Some(c) = cur {
-                    self.sub_curs.insert(sub_path.clone(), c);
-                }
-                let fallback_tag = subagent_tag_from_path(&sub_path);
-                for (off, line) in &lines {
-                    self.ingest_sub_line(&sub_path, &fallback_tag, line, *off, record);
-                }
+        if let Some(stem) = self.main_path.strip_suffix(".jsonl") {
+            let root = path::join(stem, "subagents");
+            if std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+                collect_sub_jsonls(&root, 0, &mut files);
             }
         }
+        files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        files
     }
 
-    fn ingest_sub_line(&mut self, sub_path: &str, fallback_tag: &str, line: &str, off: u64, record: &mut Record) {
+    fn ingest_sub_line(&mut self, sub_path: &str, fallback_tag: &str, line: &str, off: u64, record: &mut Record, out: &mut Batch) {
         let Some(d) = json::loads(line).ok().and_then(|v| v.as_dict()) else { return };
         if skip_row(&d) {
             return;
@@ -119,6 +171,7 @@ impl Transcript {
         let label = if tag.is_empty() { "子代理".to_string() } else { format!("子代理 {tag}") };
         let parsed = parse_content(d.dict("message").as_ref().unwrap_or(&d));
         let claude = &*tp == "assistant";
+        out.row(&d);
 
         if !claude
             && parsed.results.is_empty()
@@ -127,7 +180,7 @@ impl Transcript {
             && self.sub_prompted.insert(sub_path.to_string())
         {
             let body = cut_middle(&parsed.text, SUB_TASK_MAX);
-            record.push_entry(&format!("【{label} 收到任务】\n{body}\n\n"), false);
+            out.push(format!("【{label} 收到任务】\n{body}\n\n"), false);
         }
 
         for u in &parsed.uses {
@@ -141,10 +194,10 @@ impl Transcript {
                     text.push_str(&format!("{k}: {}\n", cut_middle(v, SUB_INPUT_MAX)));
                 }
                 text.push('\n');
-                record.push_entry(&text, false);
+                out.push(text, false);
             } else {
                 let summary = u.inputs.first().map(|(k, v)| format!(" {k}={}", one_line_clip(v, 180))).unwrap_or_default();
-                record.push_entry(&format!("【{label} 查 {}】{summary}\n\n", u.name), false);
+                out.push(format!("【{label} 查 {}】{summary}\n\n", u.name), false);
             }
         }
 
@@ -153,7 +206,7 @@ impl Transcript {
             if r.is_error || side {
                 let bad = if r.is_error { "（出错）" } else { "" };
                 let body = cut_middle(r.text.trim_end(), SUB_RESULT_MAX);
-                record.push_entry(&format!("【{label} 的 {name} 结果{bad}】\n{body}\n\n"), false);
+                out.push(format!("【{label} 的 {name} 结果{bad}】\n{body}\n\n"), false);
             }
         }
     }
@@ -201,44 +254,45 @@ fn collect_sub_jsonls(dir: &str, depth: usize, out: &mut Vec<(i64, String)>) {
     }
 }
 
-/// 从 `path` 按游标增量读新写完的行 `[(行起始偏移, 行内容)]`；末尾还没写完换行的半行留到下次再读
-fn read_new_lines(p: &str, cur: &mut Option<Cursor>) -> Option<Vec<(u64, String)>> {
-    let st = std::fs::metadata(p).ok()?;
-    if !st.is_file() {
-        return None;
-    }
+/// 从游标处起，把新写完的行一行行交给 `each`（行起始偏移, 行内容），读到头为止；末尾还没写完换行的半行留到下次再读。
+/// 文件读不了时返回 false
+fn read_new_lines(p: &str, cur: &mut Option<Cursor>, mut each: impl FnMut(u64, &str)) -> bool {
+    let Ok(mut f) = File::open(p) else { return false };
+    let Some(st) = f.metadata().ok().filter(|m| m.is_file()) else { return false };
     let (dev, ino, len) = (st.dev(), st.ino(), st.len());
-    let start = match *cur {
+    let mut at = match *cur {
         Some(c) if c.dev == dev && c.ino == ino && c.offset <= len => c.offset,
         _ => 0,
     };
-    if start == len {
-        *cur = Some(Cursor { dev, ino, offset: len });
-        return Some(Vec::new());
-    }
-    let mut f = File::open(p).ok()?;
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let to_read = (len - start).min(READ_CAP as u64) as usize;
-    let mut buf = Vec::with_capacity(to_read.min(64 * 1024));
-    f.take(to_read as u64).read_to_end(&mut buf).ok()?;
-    let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
-        *cur = Some(Cursor { dev, ino, offset: start });
-        return Some(Vec::new());
-    };
-    let consumed = &buf[..=last_nl];
-    *cur = Some(Cursor { dev, ino, offset: start + consumed.len() as u64 });
-
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    for slice in consumed.split_inclusive(|&b| b == b'\n') {
-        let off = start + pos as u64;
-        pos += slice.len();
-        let trimmed = trim_crlf(slice);
-        if !trimmed.is_empty() {
-            out.push((off, String::from_utf8_lossy(trimmed).into_owned()));
+    if at < len {
+        if f.seek(SeekFrom::Start(at)).is_err() {
+            return false;
+        }
+        let mut r = BufReader::with_capacity(1 << 20, f.take(len - at));
+        let mut line = Vec::new();
+        while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.last() == Some(&b'\n') {
+            let body = trim_crlf(&line);
+            if !body.is_empty() {
+                each(at, &String::from_utf8_lossy(body));
+            }
+            at += line.len() as u64;
+            line.clear();
         }
     }
-    Some(out)
+    *cur = Some(Cursor { dev, ino, offset: at });
+    true
+}
+
+/// 以前的会话从哪里读起：最后 `HISTORY` 里的第一个整行
+fn history_start(p: &str) -> Option<Cursor> {
+    let mut f = File::open(p).ok()?;
+    let st = f.metadata().ok()?;
+    let mut offset = st.len().saturating_sub(HISTORY);
+    if offset > 0 {
+        f.seek(SeekFrom::Start(offset)).ok()?;
+        offset += BufReader::new(f).skip_until(b'\n').ok()? as u64;
+    }
+    Some(Cursor { dev: st.dev(), ino: st.ino(), offset })
 }
 
 fn trim_crlf(mut b: &[u8]) -> &[u8] {
@@ -348,7 +402,7 @@ fn is_side_effect_tool(name: &str) -> bool {
     !matches!(name, "Read" | "Glob" | "Grep" | "LS" | "ToolSearch" | "TodoRead" | "TodoWrite" | "TaskList" | "TaskGet")
 }
 
-fn ingest_main_line(line: &str, off: u64, record: &mut Record) {
+fn ingest_main_line(line: &str, off: u64, record: &mut Record, out: &mut Batch) {
     let Some(d) = json::loads(line).ok().and_then(|v| v.as_dict()) else { return };
     if skip_row(&d) {
         return;
@@ -363,12 +417,15 @@ fn ingest_main_line(line: &str, off: u64, record: &mut Record) {
     }
     let claude = &*tp == "assistant";
     let parsed = parse_content(d.dict("message").as_ref().unwrap_or(&d));
+    out.row(&d);
 
-    if !parsed.text.is_empty() && !parsed.text.starts_with(NOTE_HEAD) {
+    if d.truthy("isCompactSummary") || (!claude && parsed.text.starts_with(SUMMARY_HEAD)) {
+        out.push(summary_entry(&parsed.text), false);
+    } else if !parsed.text.is_empty() && !parsed.text.starts_with(NOTE_HEAD) {
         let who = if claude { "Claude" } else { "用户" };
         let body = cut_middle(&parsed.text, SAID_MAX);
         let ask = !claude && parsed.results.is_empty();
-        record.push_entry(&format!("【{who}】\n{body}\n\n"), ask);
+        out.push(format!("【{who}】\n{body}\n\n"), ask);
     }
 
     for u in &parsed.uses {
@@ -379,14 +436,14 @@ fn ingest_main_line(line: &str, off: u64, record: &mut Record) {
         }
         text.push('\n');
         record.remember_tool(&u.id, &u.name);
-        record.push_entry(&text, false);
+        out.push(text, false);
     }
 
     for r in &parsed.results {
         let name = r.id.as_deref().and_then(|id| record.take_tool(id)).unwrap_or_else(|| "工具".into());
         let bad = if r.is_error { "（出错）" } else { "" };
         let body = cut_middle(r.text.trim_end(), RESULT_MAX);
-        record.push_entry(&format!("【{name} 的结果{bad}】\n{body}\n\n"), false);
+        out.push(format!("【{name} 的结果{bad}】\n{body}\n\n"), false);
     }
 }
 
@@ -466,12 +523,12 @@ mod tests {
         let mut tr = Transcript::default();
         let mut rec = Record::default();
         assert!(tr.sync(Some(&main_file), &mut rec));
-        let p1 = rec.due().unwrap();
-        assert!(p1.next.contains("请帮我重构 auth.rs"), "{}", p1.next);
-        assert!(p1.next.contains("【子代理 abc12345 收到任务】"), "{}", p1.next);
-        assert!(p1.next.contains("【子代理 abc12345 查 Read】"), "{}", p1.next);
-        assert!(p1.next.contains("【子代理 abc12345 用 Edit】") && p1.next.contains("bypass"), "{}", p1.next);
-        assert!(!p1.next.contains("不应该出现"), "{}", p1.next);
+        let p1 = rec.due().unwrap().turn(usize::MAX).0;
+        assert!(p1.contains("请帮我重构 auth.rs"), "{p1}");
+        assert!(p1.contains("【子代理 abc12345 收到任务】"), "{p1}");
+        assert!(p1.contains("【子代理 abc12345 查 Read】"), "{p1}");
+        assert!(p1.contains("【子代理 abc12345 用 Edit】") && p1.contains("bypass"), "{p1}");
+        assert!(!p1.contains("不应该出现"), "{p1}");
 
         // 把半行补完，并加上评审自己的话（不该再进记录）
         writeln!(f, r#","tool_use_id":"t_ag","content":"改好了"}}]}}}}"#).unwrap();
@@ -482,9 +539,80 @@ mod tests {
         )
         .unwrap();
         assert!(tr.sync(None, &mut rec));
-        let p2 = rec.due().unwrap();
-        assert!(p2.next.contains("【Agent 的结果】\n改好了"), "{}", p2.next);
-        assert!(!p2.next.contains("意见"), "{}", p2.next);
+        let p2 = rec.due().unwrap().turn(usize::MAX).0;
+        assert!(p2.contains("【Agent 的结果】\n改好了"), "{p2}");
+        assert!(!p2.contains("意见"), "{p2}");
+    }
+
+    /// 落盘记录里的一行；at 是秒
+    fn line(kind: &str, uuid: &str, at: u32, text: &str) -> String {
+        format!(
+            r#"{{"uuid":"{uuid}","type":"{kind}","timestamp":"2026-01-01T00:00:{at:02}.000Z","message":{{"role":"{kind}","content":"{text}"}}}}"#
+        ) + "\n"
+    }
+
+    fn append(p: &str, s: &str) {
+        std::fs::create_dir_all(path::dirname(p)).unwrap();
+        std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap().write_all(s.as_bytes()).unwrap();
+    }
+
+    fn all(rec: &Record) -> String {
+        rec.text(0, rec.end())
+    }
+
+    /// 接着一个很大的旧会话：以前的只要最后一段，以前的子代理不看，启动以后新写的一行不少；新会话的头一轮再长也从头读
+    #[test]
+    fn an_old_session_starts_near_its_end() {
+        let tmp = Tmp::new("old");
+        let pad = format!("{{\"type\":\"blob\",\"pad\":\"{}\"}}\n", "x".repeat(HISTORY as usize));
+        let (main, sub) = (path::join(&tmp.0, "s1.jsonl"), path::join_all(&[&tmp.0, "s1", "subagents", "agent-a1.jsonl"]));
+        let edit = |uuid: &str, at: u32, text: &str| {
+            format!(
+                r#"{{"uuid":"{uuid}","type":"assistant","timestamp":"2026-01-01T00:00:{at:02}.000Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t{uuid}","name":"Edit","input":{{"new_string":"{text}"}}}}]}}}}"#
+            ) + "\n"
+        };
+        append(&main, &(line("user", "u1", 1, "很早以前") + &pad + &line("user", "u2", 2, "上次最后一句")));
+        append(&sub, &edit("s1", 1, "以前的子代理"));
+        let (mut tr, mut rec) = (Transcript::default(), Record::default());
+        tr.start(Some(&main));
+        assert!(tr.sync(Some(&main), &mut rec));
+        assert_eq!(all(&rec), "【用户】\n上次最后一句\n\n");
+        append(&main, &(line("user", "u3", 3, "这一轮") + &pad));
+        append(&sub, &edit("s2", 3, "这一轮的子代理"));
+        tr.start(Some(&main)); // 同一个会话又说了一声：还没读的照样读
+        append(&main, &line("assistant", "u4", 4, "做完了"));
+        assert!(tr.sync(Some(&main), &mut rec));
+        let p = rec.due().unwrap().turn(usize::MAX).0;
+        assert!(p.starts_with("【用户】\n这一轮\n\n") && p.contains("【Claude】\n做完了"), "{p}");
+        assert!(p.contains("new_string: 这一轮的子代理") && !all(&rec).contains("以前的子代理"), "{p}");
+
+        let main = path::join(&tmp.0, "s2.jsonl");
+        let (mut tr, mut rec) = (Transcript::default(), Record::default());
+        tr.start(Some(&main)); // 会话启动时文件还没有
+        append(&main, &(line("user", "u1", 1, "头一句") + &pad + &line("assistant", "u2", 2, "做完了")));
+        assert!(tr.sync(Some(&main), &mut rec));
+        assert_eq!(all(&rec), "【用户】\n头一句\n\n【Claude】\n做完了\n\n");
+    }
+
+    /// 子代理的照时间排进去，最后还是 Claude 说的；每个文件自己的先后照旧（排着队的话，时间比前面的早）。压缩以后的摘要不是用户说的
+    #[test]
+    fn subagents_go_in_by_time() {
+        let tmp = Tmp::new("time");
+        let (main, sub) = (path::join(&tmp.0, "s1.jsonl"), path::join_all(&[&tmp.0, "s1", "subagents", "agent-a1.jsonl"]));
+        let summary = line("user", "u4", 7, "摘要").replacen('{', r#"{"isCompactSummary":true,"#, 1);
+        append(&main, &(line("user", "u1", 1, "甲") + &line("assistant", "u2", 5, "派出去了") + &line("user", "u3", 3, "乙")));
+        append(&main, &(summary + &line("assistant", "u5", 9, "都做完了")));
+        append(&sub, &(line("user", "s1", 4, "任务") + &line("user", "s2", 8, "接着做")));
+        let sub_result = r#"{"uuid":"s3","type":"user","timestamp":"2026-01-01T00:00:08.500Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","is_error":true,"content":"失败了"}]}}"#;
+        append(&sub, &format!("{sub_result}\n"));
+        let (mut tr, mut rec) = (Transcript::default(), Record::default());
+        assert!(tr.sync(Some(&main), &mut rec));
+        assert_eq!(
+            all(&rec),
+            "【用户】\n甲\n\n【子代理 a1 收到任务】\n任务\n\n【Claude】\n派出去了\n\n【用户】\n乙\n\n【压缩上下文以后的摘要】\n摘要\n\n\
+             【子代理 a1 的 工具 结果（出错）】\n失败了\n\n【Claude】\n都做完了\n\n"
+        );
+        assert!(rec.due().unwrap().turn(usize::MAX).0.starts_with("【用户】\n乙\n\n【压缩"), "一轮从用户那句话算起");
     }
 
     #[test]

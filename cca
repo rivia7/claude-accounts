@@ -3147,6 +3147,9 @@ agy_env() {   # 数据目录经参数（--gemini_dir，见 AgyTool.run_args）�
 	# 和辅助程序的 AGY_FILE_ENV 一样（一起改）。agy 和它跑的命令都会看到这两个变量
 	SETS=(SSH_CONNECTION="127.0.0.1 22 127.0.0.1 22" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 CCA_ACCOUNT="$ACC_KEY" CCA_PROXY="$ACC_PROXY")
 	[ -n "$ACC_PROXY" ] || SETS+=(no_proxy='*' NO_PROXY='*')
+	# 并行评审的那个进程（CCA_REVIEWER）：对话用到模型窗口的八成才自己压缩（有的型号默认不到 13 万 token 就压缩，而且在一轮中间，
+	# 给它看的记录就没了，见 docs/dev/review.md）
+	[ -z "${CCA_REVIEWER:-}" ] || SETS+=(AGY_CLI_AUTO_COMPACT_OVERRIDE=80%)
 }
 pyenv() { [ -x "$HELPER" ] || helper_find || return 127; env "${UNSETS[@]}" "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" "$HELPER" "$@"; }   # 在账号的环境里跑 py（先 child_env）
 

@@ -7,12 +7,16 @@
 //! 收到什么都记在 review.log 里（沙箱里在 $CCA_T，没有它在 $HOME），一行一个 JSON，`op` 是：start（参数、工作目录、环境）、open（开对话的
 //! 参数）、turn（给它看的）、permission（它问能不能写文件，cca 怎么答的）、archive、exit。怎么说照记录里用户最后那一句写的：SAY{意见}、
 //! FAIL{原因}（这一次没成）、ASK（先问能不能写文件，只有 agy）、HOLD（等同一个目录里的 review_hold 没了再说）、HANG（不回话）、QUIT（马上
-//! 退出）；都没有是 NO_FINDINGS。有 review_writable 时 Codex 的沙箱不是只读的，有 review_refuse 时像 cca 没让它启动（原因是里面的字）
+//! 退出）；都没有是 NO_FINDINGS。有 review_writable 时 Codex 的沙箱不是只读的，有 review_refuse 时像 cca 没让它启动（原因是里面的字）。
+//! 两种工具都报这个对话用了多少 token（有 review_used 时照里面写的）、型号的窗口多大（review_window；agy 开好对话先报一次，Codex 评完才报），
+//! 装不下时记一行 full，说的和真的一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，对话到了 AGY_HOLDS 个 token 也自己压缩（记一行 compact；有
+//! review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面还有的只回 OK
 
 use super::*;
 use kit::list;
 use std::io::BufRead;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn dir() -> String {
     env("CCA_T").unwrap_or_else(home_dir)
@@ -20,6 +24,21 @@ fn dir() -> String {
 
 fn note(v: Value) -> R<()> {
     append_text(&join(&[&dir(), "review.log"]), &format!("{}\n", dumps(&v)))
+}
+
+/// 旁边放的开关里写的数
+fn flag(name: &str) -> Option<usize> {
+    read_text(&join(&[&dir(), name])).ok().and_then(|s| py::strip(&s).parse().ok())
+}
+
+/// 收到了 heard 个字节的对话用了多少 token
+fn used(heard: usize) -> i64 {
+    flag("review_used").unwrap_or(heard / 3) as i64
+}
+
+/// 型号的窗口
+fn window(usual: usize) -> i64 {
+    flag("review_window").unwrap_or(usual) as i64
 }
 
 enum Say {
@@ -60,6 +79,9 @@ fn words(p: &Value, k: &str) -> String {
     p.get(k).and_then(|l| l.at(0)).and_then(|x| x.get("text")).and_then(|t| t.as_str()).unwrap_or("").to_string()
 }
 
+/// Codex 的这个对话里收到过多少字节
+static HEARD: AtomicUsize = AtomicUsize::new(0);
+
 /// Codex 的 app-server 里评审用的请求；不是的话是 false
 pub fn codex(m: &Value) -> R<bool> {
     let (rid, p) = (m.get("id").cloned().unwrap_or(Value::Null), params(m));
@@ -68,6 +90,7 @@ pub fn codex(m: &Value) -> R<bool> {
     match m.get("method").and_then(|x| x.as_str()).unwrap_or("") {
         "thread/start" => {
             note(obj! { "op" => "open", "params" => p })?;
+            HEARD.store(0, Ordering::Relaxed);
             let kind = if exists(&join(&[&dir(), "review_writable"])) { "workspaceWrite" } else { "readOnly" };
             reply(obj! { "thread" => obj! { "id" => uuid4() }, "sandbox" => obj! { "type" => kind } });
         }
@@ -75,17 +98,25 @@ pub fn codex(m: &Value) -> R<bool> {
             let text = words(&p, "input");
             note(obj! { "op" => "turn", "thread" => p.get("threadId").cloned().unwrap_or(Value::Null), "text" => text.as_str() })?;
             let said = answer(&text);
+            let used = used(HEARD.fetch_add(text.len(), Ordering::Relaxed) + text.len());
             reply(obj! { "turn" => obj! { "id" => "T1", "status" => "inProgress" } });
             let over = |status: &str, error: Value| {
                 tell("turn/completed", obj! { "turn" => obj! { "id" => "T1", "status" => status, "error" => error } })
             };
             match said {
                 None => {}
+                _ if used > window(CODEX_WINDOW) => {
+                    note(obj! { "op" => "full" })?;
+                    let why = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+                    over("failed", obj! { "message" => why, "codexErrorInfo" => "contextWindowExceeded" });
+                }
                 Some(Say::Fail(why)) => over("failed", obj! { "message" => why }),
                 Some(Say::Text(s)) => {
                     for text in ["我先看看。".to_string(), s] {
                         tell("item/completed", obj! { "item" => obj! { "type" => "agentMessage", "text" => text } });
                     }
+                    let usage = obj! { "last" => obj! { "totalTokens" => used }, "modelContextWindow" => window(CODEX_WINDOW) };
+                    tell("thread/tokenUsage/updated", obj! { "tokenUsage" => usage });
                     over("completed", Value::Null);
                 }
             }
@@ -99,9 +130,35 @@ pub fn codex(m: &Value) -> R<bool> {
     Ok(true)
 }
 
+/// 真的 agy 一条消息只收这么多字节（连它自己包在外面的），多出来的从后面截掉，换成一句；对话到了这么多 token 就自己压缩，每条只记得开头
+/// （1.6.1，docs/dev/review.md「测试」）
+const AGY_TAKES: usize = 192_000;
+const AGY_HOLDS: usize = 256_000;
+/// 平时报的窗口；agy 的里面有它回答用的
+const AGY_WINDOW: usize = 1_048_576;
+const AGY_REPLY: i64 = 65_536;
+const CODEX_WINDOW: usize = 258_400;
+
+/// agy 收到的：太长的后面没有了
+fn taken(text: &str) -> String {
+    let most = flag("review_takes").unwrap_or(AGY_TAKES);
+    let (head, foot) = ("<USER_REQUEST>\n", "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n现在几点\n</ADDITIONAL_METADATA>");
+    let total = head.len() + text.len() + foot.len();
+    if total <= most {
+        return text.into();
+    }
+    let mut end = (most - head.len()).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n<truncated {} bytes>", &text[..end], total - head.len() - end)
+}
+
 /// agy acp：读到头为止
 pub fn acp() -> R<i32> {
     let send = |v: Value| print_flush(&dumps(&v));
+    // 这个对话里收到过的
+    let mut heard = String::new();
     let mut lines = io::stdin().lock().lines();
     while let Some(Ok(line)) = lines.next() {
         let Ok(m) = json::parse(&line) else { continue };
@@ -120,11 +177,35 @@ pub fn acp() -> R<i32> {
             "session/new" => {
                 note(obj! { "op" => "open", "params" => p })?;
                 reply(obj! { "sessionId" => uuid4() });
+                update(obj! { "sessionUpdate" => "usage_update", "used" => 0, "size" => window(AGY_WINDOW) });
             }
             "session/prompt" => {
-                let text = words(&p, "prompt");
+                let text = taken(&words(&p, "prompt"));
                 note(obj! { "op" => "turn", "thread" => session.clone(), "text" => text.as_str() })?;
-                if last(&text).contains("ASK") {
+                let room = (flag("review_holds").unwrap_or(AGY_HOLDS) as i64).min(window(AGY_WINDOW) - AGY_REPLY);
+                if used(text.len()) > room {
+                    // 这一条自己就放不下
+                    note(obj! { "op" => "full" })?;
+                    chunk("\n⚠ agent executor error: generating and executing: serializing trajectory: no messages fit within the context token budget\n");
+                    reply(obj! { "stopReason" => "end_turn" });
+                    continue;
+                }
+                heard.push_str(&text);
+                heard.push('\n');
+                if used(heard.len()) > room {
+                    note(obj! { "op" => "compact" })?;
+                    let head: String = text.chars().take(300).collect();
+                    let left = text.len() - head.len();
+                    heard = format!("<CONTEXT_SUMMARY>\n{head}\n<truncated {left} bytes>\n</CONTEXT_SUMMARY>\n");
+                }
+                update(obj! { "sessionUpdate" => "usage_update", "used" => used(heard.len()), "size" => window(AGY_WINDOW) });
+                let is_cut = heard.lines().any(|l| l.starts_with("<truncated ") && l.ends_with(" bytes>"));
+                if is_cut || heard.lines().last().is_some_and(|l| l.contains("后面还有")) {
+                    chunk(if is_cut { "INPUT_CUT" } else { "OK" });
+                    reply(obj! { "stopReason" => "end_turn" });
+                    continue;
+                }
+                if last(&heard).contains("ASK") {
                     let options = list![
                         obj! { "optionId" => "yes", "name" => "Allow", "kind" => "allow_once" },
                         obj! { "optionId" => "no", "name" => "Deny", "kind" => "reject_once" }
@@ -136,7 +217,7 @@ pub fn acp() -> R<i32> {
                     let a = json::parse(&a).unwrap_or(Value::Null);
                     note(obj! { "op" => "permission", "answer" => a.path(&["result", "outcome"]).clone() })?;
                 }
-                match answer(&text) {
+                match answer(&heard) {
                     None => {}
                     // 请求没成时 agy 这么说，照样算做完了
                     Some(Say::Fail(why)) => {
