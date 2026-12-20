@@ -93,7 +93,7 @@ struct SharingGroups {
     }
 }
 
-/// 一个 Team 的身份（Mac App 的 TeamIdentity）：牌子、名字，下面是哪一档、电脑在里面是什么，再下面是服务器
+/// 一个 Team 的身份（Mac App 的 TeamIdentity），它那张卡片的标题：牌子、名字，下面是哪一档、电脑在里面是什么，再下面是服务器。颜色只在牌子上
 private struct TeamIdentity: View {
     let group: TeamGroup
 
@@ -109,8 +109,8 @@ private struct TeamIdentity: View {
                 Text(Texts.nonEmpty(group.name) ?? "Team").font(.title3.weight(.semibold)).lineLimit(2)
                 HStack(spacing: 5) {
                     if let plan {
-                        Text(plan.expired ? "\(plan.label) 到期了" : plan.label).fontWeight(.bold)
-                            .foregroundStyle(plan.expired ? AnyShapeStyle(.orange) : TierStyle.paint(plan.tier))
+                        Text(plan.expired ? "\(plan.label) 到期了" : plan.label).fontWeight(.medium)
+                            .foregroundStyle(plan.expired ? Color.orange : Color.primary)
                             .accessibilityLabel(Texts.browserPlanName(plan.label) + (plan.expired ? "，到期了" : ""))
                         Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
                     }
@@ -126,7 +126,6 @@ private struct TeamIdentity: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-        .modifier(TeamPlate(tier: plan?.liveTier))
     }
 }
 

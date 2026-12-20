@@ -94,7 +94,8 @@
     （一行几块牌子，放不下的说还有几个）、`badge`（一行字里的小徽标：`BS_BADGE`、`TA_MARK`、`team-browser-profile list` 的那一栏）。用在 `cca team`（`py team-list show`）、`cca team activate [Team] --status`、
     选账号的菜单标题下面（`py team-list marks 宽度`：都没激活时没有）、启动时的横幅（`py set-last` 的第二行：这个账号是哪个 Team 给的）、对照表的表头。不是终端、设了 `NO_COLOR` 时只有记号和字（竖线是空格，字一样），
     16 色的终端用四种底色。`cca ls`、状态栏不放：每一行都一样的东西，一直占着地方。
-  - App：`TierSeal`（牌子）、`TeamPlate`（身份那一排很淡的底、细边）、`TeamIdentity`（牌子、名字、「Ultra · 你创建的」）在「共享与同步」里 Team 的卡片上；`TeamTag`（小牌子加名字）在账号页、远程会话的会话和电脑旁边（手机上是各页电脑的标题行）；
+  - App：`TierSeal`（牌子）、`TeamIdentity`（牌子、名字、「Ultra · 你创建的」：「共享与同步」里 Team 那张卡片的标题）。**颜色只在牌子上**（像账号的头像）：名字、档位的字、那一排的底都是中性的，和别的卡片一个样子
+    （起初给那一排铺了这一档的颜色、描了边、给字上了色，维护者 2026-12-20 说太突兀，三个 App 一起去掉了）；`TeamTag`（小牌子加名字）在账号页、远程会话的会话和电脑旁边（手机上是各页电脑的标题行）；
     按 Team 筛着时筛选前面是它的牌子（Mac 的侧栏和菜单栏面板、手机的总览）；Mac 侧栏「共享与同步」那一行放最多三块小的。颜色都在 `TierStyle.paint`。
   - 「你创建的」「你是管理员」「你是成员」：终端的 `role_say` 和三个 App 的 `Texts.teamStanding` 一字不差。手机上账号、配对只带着 Team 的名字：照放上来这个 Team 的那几台电脑说的画（`teamTier`），几个同名的说的不一样就不画。
 - 在哪看：`cca team plans`（对照表，标着这台设备的 Team 是哪一档；`--json` 和 `_gui state` 的 `config.browser_plans` 是同一份）、`cca team activate [Team]`（激活过的说是哪一档、几个名额、用到哪天、之后接着用什么）、

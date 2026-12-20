@@ -8,12 +8,36 @@ struct SharingPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                heading
+                if model.teams.isEmpty {
+                    heading
+                } else {
+                    // 说明可以折行：标题那一栏至少留 420，窗口再窄操作就排到下面一行
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 20) {
+                            heading.frame(minWidth: 420, idealWidth: 420, maxWidth: .infinity, alignment: .leading)
+                            actions
+                        }
+                        VStack(alignment: .leading, spacing: 14) { heading; actions }
+                    }
+                }
                 if model.teamAvailable { TeamsCard() }
             }
             .padding(.top, 24).padding(.bottom, 36).pageColumn()
         }
         .navigationTitle("共享与同步")
+    }
+
+    /// 管所有 Team 的操作：和别的页一样在页标题右边（管一个 Team 的在它那张卡片上）
+    private var actions: some View {
+        GlassRow {
+            SectionAction("同步配置", systemImage: "arrow.clockwise") { model.syncTeams() }
+                .help("各个 Team 马上同步一次配置（平时每小时自动同步）：有新的就马上照它改账号表")
+            if model.aliasResetAvailable {
+                SectionAction("恢复默认别名…", systemImage: "arrow.uturn.backward") { model.resetAllAliases() }
+                    .help("把 Team 给了别名的账号（Claude、ChatGPT、Gemini 的）都改回 Team 给的别名，以后跟着 Team 改：先列出要改的，问过再改；有账号在几个 Team 里都有别名时先问优先用哪个")
+            }
+        }
+        .disabled(model.flow != nil || model.teamBusy)
     }
 
     private var heading: some View {
@@ -22,7 +46,7 @@ struct SharingPage: View {
                 Text("共享与同步").font(.system(size: 24, weight: .semibold))
                 if model.teamBusy { ProgressView().controlSize(.small) }
             }
-            Text("Team 给这台 Mac 的账号：管理员定好每个账号走哪个节点、给哪些设备；设备统计、折合金额经这个 Team 的服务器在几台设备之间同步。自己的几台设备也可以建一个 Team，经它同步自己的账号。")
+            Text("Team 给这台 Mac 的账号：管理员定好每个账号走哪个节点、给哪些设备；设备统计、折合金额经这个 Team 的服务器在几台设备之间同步。")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

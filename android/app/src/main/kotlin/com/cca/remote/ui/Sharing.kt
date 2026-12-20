@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -115,13 +114,13 @@ data class SharingGroups(val teams: List<TeamGroup>, val others: List<Pair<Peer,
     }
 }
 
-/** 一个 Team 的身份（iPhone 的 TeamIdentity）：牌子、名字，下面是哪一档、电脑在里面是什么，再下面是服务器 */
+/** 一个 Team 的身份（iPhone 的 TeamIdentity），它那张卡片的标题：牌子、名字，下面是哪一档、电脑在里面是什么，再下面是服务器。颜色只在牌子上 */
 @Composable
 private fun TeamIdentity(g: TeamGroup) {
     val p = palette
     val plan = g.plan
     Row(
-        Modifier.teamPlate(plan?.liveTier).semantics(mergeDescendants = true) { heading() },
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -133,7 +132,8 @@ private fun TeamIdentity(g: TeamGroup) {
                 if (plan != null) {
                     Text(
                         if (plan.expired) plan.label + " 到期了" else plan.label,
-                        style = Type.subheadline.copy(brush = if (plan.expired) SolidColor(p.orange) else TierStyle.paint(plan.tier), fontWeight = FontWeight.Bold),
+                        style = Type.subheadline.copy(fontWeight = FontWeight.Medium),
+                        color = if (plan.expired) p.orange else p.primary,
                         maxLines = 1,
                         modifier = Modifier.semantics { contentDescription = Texts.browserPlanName(plan.label) + (if (plan.expired) "，到期了" else "") },
                     )

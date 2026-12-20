@@ -21,51 +21,38 @@ struct TeamFilterMenu: View {
     }
 }
 
-/// 「Team」（PROTOCOL 4.14）：这台设备在的 Team（状态、给了它几个账号）、粘贴邀请链接加入、同步配置、退出；管理员的 Team 展开是设备
-/// （发邀请、定它能用哪些账号、移除）和各个账号走哪个节点。状态、设备、账号都照 cca 给的（`config.teams`、`team devices --json`），
-/// 不在界面里重算；加入是提问会话，退出、移除由 cca 先问同意（对话框里的话是 cca 给的）
+/// 「Team」（PROTOCOL 4.14）：这台设备在的 Team 一个一张卡片（`TeamBlock`：状态、给了它几个账号；管理员的展开是设备——发邀请、定它能用哪些账号、
+/// 移除——和各个账号走哪个节点），最后一张是加入、新建。状态、设备、账号都照 cca 给的（`config.teams`、`team devices --json`），
+/// 不在界面里重算；加入是提问会话，退出、移除由 cca 先问同意（对话框里的话是 cca 给的）。管所有 Team 的操作（同步配置、恢复默认别名）在页标题右边
 struct TeamsCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Card("Team", systemImage: "person.3") {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("一个 Team 是一组设备和一份共享配置（有哪些账号、各走哪个节点），由管理员的设备维护，保存在这个 Team 的同步服务器上。管理员给每台设备发送邀请链接，并决定它能用哪些账号；加入后这些账号会自动加入账号表，出口节点由管理员固定。服务器上只保存密文。")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ForEach(model.teams) { t in
-                    Divider()
-                    TeamBlock(team: t)
-                }
-                if !model.teams.isEmpty { Divider() }
-                HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 22) {
+            ForEach(model.teams) { TeamBlock(team: $0) }
+            Card("加入或新建 Team", systemImage: "person.3") {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("一个 Team 是一组设备和一份共享配置（有哪些账号、各走哪个节点），由管理员的设备维护，保存在这个 Team 的同步服务器上。管理员给每台设备发送邀请链接，并决定它能用哪些账号；加入后这些账号会自动加入账号表，出口节点由管理员固定。服务器上只保存密文。自己的几台设备也可以建一个 Team，经它同步自己的账号。")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     GlassRow {
                         SectionAction("粘贴邀请链接…", systemImage: "link", prominent: model.teams.isEmpty) { model.joinTeam() }
                             .help("管理员给这台设备发的邀请链接，贴到这里加入（一个邀请只能加入一台设备）")
-                        if !model.teams.isEmpty {
-                            SectionAction("同步配置", systemImage: "arrow.clockwise") { model.syncTeams() }
-                                .help("各个 Team 马上同步一次配置（平时每小时自动同步）：有新的就马上照它改账号表")
-                        }
-                        if model.aliasResetAvailable {
-                            SectionAction("恢复默认别名…", systemImage: "arrow.uturn.backward") { model.resetAllAliases() }
-                                .help("把 Team 给了别名的账号（Claude、ChatGPT、Gemini 的）都改回 Team 给的别名，以后跟着 Team 改：先列出要改的，问过再改；有账号在几个 Team 里都有别名时先问优先用哪个")
-                        }
                         SectionAction("新建 Team…", systemImage: "plus") { model.newTeam() }
                             .help("在这台 Mac 上创建一个 Team，这台 Mac 就是管理员（根密钥只保存在这台 Mac 上）。创建后部署同步服务器，再邀请其他设备")
                     }
-                    Spacer(minLength: 8)
-                    if model.teamBusy { ProgressView().controlSize(.small) }
+                    .disabled(model.flow != nil || model.teamBusy)
+                    Text("新建的 Team 要先部署它的同步服务器（经 SSH 装到你自己的 Linux 服务器上；没有服务器的，在终端里运行 cca team hosted 部署到托管平台）。一台服务器上可以装几个 Team，各是一个服务。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .disabled(model.flow != nil || model.teamBusy)
-                Text("新建的 Team 要先部署它的同步服务器（经 SSH 装到你自己的 Linux 服务器上；没有服务器的，在终端里运行 cca team hosted 部署到托管平台）。一台服务器上可以装几个 Team，各是一个服务。")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 }
 
-/// 一个 Team：名字、这台设备是不是管理员、状态、给了它几个账号；管理员的能展开「设备和账号」
+/// 一个 Team 一张卡片，和别的卡片一个样子（中性的底，颜色只在身份牌上）：标题是它的身份，右边是管它的操作；下面是状态、给了这台设备几个账号、
+/// 浏览器服务；管理员的能展开「设备和账号」
 private struct TeamBlock: View {
     @Environment(AppModel.self) private var model
     let team: TeamEntry
@@ -73,67 +60,75 @@ private struct TeamBlock: View {
     private var expanded: Bool { model.teamExpanded.contains(team.id) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // 一排玻璃（GlassRow）：右边的几个按钮和「更多」挨着
-            GlassRow {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
                 TeamIdentity(team: team)
                 Spacer(minLength: 8)
-                if team.isAdmin, team.state != .local {
-                    RowAction(expanded ? "收起" : "设备和账号", systemImage: expanded ? "chevron.up" : "person.2.badge.gearshape") {
-                        model.toggleTeam(team)
-                    }
-                    .help("这个 Team 里的设备（发邀请、定它能用哪些账号、移除）和各个账号走哪个节点")
-                }
-                if team.isOwner, team.state == .local {
-                    RowAction("部署到我的服务器…", systemImage: "server.rack") { model.deployTeam(team) }
-                        .disabled(model.flow != nil || model.teamBusy)
-                        .help("经 SSH 把这个 Team 的同步服务器安装到你自己的 Linux 服务器上（root 登录；有 Docker 时用 Docker，否则用 systemd），安装后自动连接")
-                }
-                Menu {
-                    if team.isOwner, team.state != .local {
-                        Button("更新服务器、迁移到其他服务器…") { model.deployTeam(team) }
-                        Divider()
-                    }
-                    if team.isAdmin, model.teamConfigAvailable {
-                        Button("导出配置…") { model.exportTeamConfig(team) }
-                        Button("导入配置…") { model.importTeamConfig(team) }
-                        Button("在终端里修改配置…") { model.editTeamConfig(team) }
-                        Divider()
-                    }
-                    if !model.browserPlans.isEmpty, team.isAdmin || team.browserPlan != nil {
-                        if team.isAdmin {
-                            Button(model.teamUpgradeAvailable ? "升级、续费…" : "输入激活码…") { model.upgradeTeam(team) }
+                GlassRow { actions }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                InfoRow(Text(Texts.teamState(team)), systemImage: Self.symbol(team.state), tint: Self.tint(team.state)) { EmptyView() }
+                if let u = team.serverUpdate {
+                    // 服务器比这一版 cca 要的旧（cca 同步时问到的）：建 Team 的设备就地更新，别的设备只说一声
+                    InfoRow(Text(Texts.teamServerUpdate(team, u)), systemImage: "arrow.up.circle", tint: .orange) {
+                        if team.isOwner {
+                            RowAction("更新服务器…", systemImage: "server.rack") { model.deployTeam(team) }
+                                .disabled(model.flow != nil || model.teamBusy)
+                                .help("经 SSH 照上次部署的那台更新这个 Team 的同步服务器：数据、端口、证书都不变，更新时它停几秒")
                         }
-                        Button("浏览器服务各档对照") { model.browserPlansShown = team.id }
-                        Divider()
-                    }
-                    Button(team.isOwner ? "删除这个 Team…" : "退出这个 Team…", role: .destructive) { model.leaveTeam(team) }
-                } label: {
-                    Label("更多", systemImage: "ellipsis.circle")
-                }
-                .menuStyle(.button)
-                .buttonStyle(.glass)
-                .fixedSize()
-                .disabled(model.flow != nil || model.teamBusy)
-                .help(team.isOwner ? "删除：如果部署过同步服务器，会先经 SSH 卸载它；这台设备上的根密钥会一并删除，之后没有人能再管理这个 Team（会先确认）"
-                      : "退出：这个 Team 分配的账号会移出账号表，登录状态保留（会先确认）")
-            }
-            .modifier(TeamPlate(tier: team.liveTier))
-            InfoRow(Text(Texts.teamState(team)), systemImage: Self.symbol(team.state), tint: Self.tint(team.state)) { EmptyView() }
-            if let u = team.serverUpdate {
-                // 服务器比这一版 cca 要的旧（cca 同步时问到的）：建 Team 的设备就地更新，别的设备只说一声
-                InfoRow(Text(Texts.teamServerUpdate(team, u)), systemImage: "arrow.up.circle", tint: .orange) {
-                    if team.isOwner {
-                        RowAction("更新服务器…", systemImage: "server.rack") { model.deployTeam(team) }
-                            .disabled(model.flow != nil || model.teamBusy)
-                            .help("经 SSH 照上次部署的那台更新这个 Team 的同步服务器：数据、端口、证书都不变，更新时它停几秒")
                     }
                 }
+                InfoRow(Text(Texts.teamSummary(team)), systemImage: "person.crop.circle") { EmptyView() }
+                TeamBrowserRow(team: team)
             }
-            InfoRow(Text(Texts.teamSummary(team)), systemImage: "person.crop.circle") { EmptyView() }
-            TeamBrowserRow(team: team)
-            if expanded { TeamAdminSection(team: team) }
+            if expanded {
+                Divider()
+                TeamAdminSection(team: team)
+            }
         }
+        .cardSurface()
+    }
+
+    /// 标题右边的操作（和一节标题上的一样是 SectionAction）：平时用的两个放出来，别的在「更多」里
+    @ViewBuilder
+    private var actions: some View {
+        if team.isAdmin, team.state != .local {
+            SectionAction(expanded ? "收起" : "设备和账号", systemImage: expanded ? "chevron.up" : "person.2.badge.gearshape") {
+                model.toggleTeam(team)
+            }
+            .help("这个 Team 里的设备（发邀请、定它能用哪些账号、移除）和各个账号走哪个节点")
+        }
+        if team.isOwner, team.state == .local {
+            SectionAction("部署到我的服务器…", systemImage: "server.rack") { model.deployTeam(team) }
+                .disabled(model.flow != nil || model.teamBusy)
+                .help("经 SSH 把这个 Team 的同步服务器安装到你自己的 Linux 服务器上（root 登录；有 Docker 时用 Docker，否则用 systemd），安装后自动连接")
+        }
+        Menu {
+            if team.isOwner, team.state != .local {
+                Button("更新服务器、迁移到其他服务器…") { model.deployTeam(team) }
+                Divider()
+            }
+            if team.isAdmin, model.teamConfigAvailable {
+                Button("导出配置…") { model.exportTeamConfig(team) }
+                Button("导入配置…") { model.importTeamConfig(team) }
+                Button("在终端里修改配置…") { model.editTeamConfig(team) }
+                Divider()
+            }
+            if !model.browserPlans.isEmpty, team.isAdmin || team.browserPlan != nil {
+                if team.isAdmin {
+                    Button(model.teamUpgradeAvailable ? "升级、续费…" : "输入激活码…") { model.upgradeTeam(team) }
+                }
+                Button("浏览器服务各档对照") { model.browserPlansShown = team.id }
+                Divider()
+            }
+            Button(team.isOwner ? "删除这个 Team…" : "退出这个 Team…", role: .destructive) { model.leaveTeam(team) }
+        } label: {
+            Label("更多", systemImage: "ellipsis.circle")
+        }
+        .glassMenu()
+        .disabled(model.flow != nil || model.teamBusy)
+        .help(team.isOwner ? "删除：如果部署过同步服务器，会先经 SSH 卸载它；这台设备上的根密钥会一并删除，之后没有人能再管理这个 Team（会先确认）"
+              : "退出：这个 Team 分配的账号会移出账号表，登录状态保留（会先确认）")
     }
 
     static func symbol(_ s: TeamState) -> String {
@@ -153,19 +148,19 @@ private struct TeamBlock: View {
     }
 }
 
-/// 一个 Team 的身份：牌子、名字，下面一句是哪一档、这台设备在里面是什么
+/// 一个 Team 的身份（它那张卡片的标题）：牌子、名字，下面一句是哪一档、这台设备在里面是什么。颜色只在牌子上（像账号的头像），字都是中性的
 struct TeamIdentity: View {
     let team: TeamEntry
 
     var body: some View {
-        HStack(spacing: 11) {
-            TierSeal(tier: team.liveTier, size: 38)
+        HStack(spacing: 12) {
+            TierSeal(tier: team.liveTier)
             VStack(alignment: .leading, spacing: 1) {
                 Text(nonEmpty(team.name) ?? String(team.id.prefix(8))).font(.title3.weight(.semibold)).textSelection(.enabled)
                 HStack(spacing: 5) {
                     if let p = team.browserPlan, p.activated {
-                        Text(p.expired ? "\(p.label) 到期了" : p.label).fontWeight(.bold)
-                            .foregroundStyle(p.expired ? AnyShapeStyle(.orange) : TierStyle.paint(p.tier))
+                        Text(p.expired ? "\(p.label) 到期了" : p.label).fontWeight(.medium)
+                            .foregroundStyle(p.expired ? Color.orange : Color.primary)
                             .help(Texts.browserPlanName(p.label)).accessibilityLabel(Texts.browserPlanName(p.label) + (p.expired ? "，到期了" : ""))
                     } else {
                         Text("浏览器服务没激活").foregroundStyle(.secondary)
@@ -176,6 +171,7 @@ struct TeamIdentity: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -207,20 +203,6 @@ struct TeamTag: View {
         .background(Capsule().fill(.quaternary.opacity(0.7)))
         .help(Texts.teamTagHelp(team))
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// 身份牌那一排的底：很淡的一层这一档的颜色，一道细边；免费版、没激活的是中性的
-private struct TeamPlate: ViewModifier {
-    let tier: PlanTier?
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let paid = tier == .standard || tier == .advanced || tier == .premium
-        content
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background { if paid, let tier { shape.fill(TierStyle.paint(tier)).opacity(0.12) } else { shape.fill(Surface.tile) } }
-            .overlay { if paid, let tier { shape.strokeBorder(TierStyle.paint(tier), lineWidth: tier == .premium ? 1.5 : 1).opacity(tier == .premium ? 0.9 : 0.45) } }
     }
 }
 
@@ -317,9 +299,7 @@ private struct TeamBrowserAccounts: View {
                     } label: {
                         Label("启用账号", systemImage: "plus")
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.glass)
-                    .fixedSize()
+                    .glassMenu()
                     .disabled(busy || !plan.hasRoom)
                     .help(plan.hasRoom ? "给一个账号启用独立浏览器，占一个名额" : "名额满了（\(plan.usedProfiles)/\(plan.maxProfiles)）：先移出一个，或者升级")
                 }
@@ -347,8 +327,7 @@ private struct TeamBrowserAccounts: View {
                     } label: {
                         Image(systemName: "ellipsis")
                     }
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.glass)
+                    .glassMenu(arrow: false)
                     .disabled(busy)
                     .help("换配置、移出")
                     .accessibilityLabel("管理 \(a.email) 的独立浏览器")
@@ -479,10 +458,7 @@ private struct TeamDeviceLine: View {
                     } label: {
                         Label("账号", systemImage: "person.crop.circle.badge.checkmark")
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                    .fixedSize()
+                    .glassMenu()
                     .help("这台设备能用这个 Team 里的哪些账号：改了马上发布，它下次同步配置时生效")
                     RowAction("改名…", systemImage: "pencil") { model.startTeamRename(team, device) }
                         .disabled(renaming)
@@ -574,9 +550,7 @@ private struct TeamInviteForm: View {
                 } label: {
                     Label(draft.all ? "全部账号" : "\(draft.picked.count) 个账号", systemImage: "person.crop.circle.badge.checkmark")
                 }
-                .menuStyle(.button)
-                .buttonStyle(.glass)
-                .fixedSize()
+                .glassMenu()
                 .help("这台设备能用哪些账号（之后还能改）")
                 SectionAction("复制邀请链接", systemImage: "doc.on.doc", prominent: true) { model.sendTeamInvite(team) }
                     .disabled(draft.label.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -680,10 +654,7 @@ private struct TeamGmailBlock: View {
                     } label: {
                         Label("给一个账号设…", systemImage: "envelope.badge.person.crop")
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .fixedSize()
+                    .glassMenu()
                     .disabled(busy)
                     .help("给这个 Team 的一个账号定收登录邮件的 Gmail：各台设备上照它（要这个 Gmail 的应用专用密码；同一个邮箱的几种账号共用）")
                 }
@@ -738,10 +709,7 @@ private struct TeamPasswordBlock: View {
                     } label: {
                         Label("给一个账号设…", systemImage: "key")
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .fixedSize()
+                    .glassMenu()
                     .disabled(busy)
                     .help("给这个 Team 的一个 ChatGPT、Gemini 账号设登录密码：拿到这个账号的设备登录它时，在它专属的 Chrome 里自动填好、提交")
                 }

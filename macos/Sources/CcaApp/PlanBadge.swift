@@ -3,7 +3,7 @@ import SwiftUI
 // 套餐的四档（cca 给的 plan_tier，App 不按套餐名猜）。徽章不抢眼：和 Tag 一样的中性胶囊、secondary 的字，
 // 档位只看前面的小徽记，一档比一档足：entry 灰色圆圈、standard 蓝色圆点、advanced 紫色菱形、premium（Ultra、Pro 500）Logo 渐变的四角星。
 // 档位界面上不写字（没有中文的叫法），套餐照 cca 给的原名（Pro、Max、Plus……）。
-// Logo 的整条渐变（蓝 → 紫 → 玫红 → 琥珀）只给最高档：这颗星，和侧栏里它头像的光晕（BadgeAvatar）。画法都在 TierStyle。
+// Logo 的整条渐变（蓝 → 紫 → 玫红 → 琥珀）只给最高档：这颗星、Ultra 的 Team 的身份牌（TierSeal），和侧栏里它头像的光晕（BadgeAvatar）。画法都在 TierStyle。
 
 enum TierStyle {
     /// Logo 的渐变绕一圈（首尾都是蓝，接得上）：侧栏头像的光晕用 0°
@@ -18,7 +18,7 @@ enum TierStyle {
     /// 最低一档的灰
     static let entry = Color(hex: 0x8E95A1)
 
-    /// 这一档的颜色，身份牌的底、档位的字、边线都用它：灰、蓝、紫、Logo 的整条渐变
+    /// 这一档的颜色（身份牌的底）：灰、蓝、紫、Logo 的整条渐变
     static func paint(_ tier: PlanTier) -> AnyShapeStyle {
         switch tier {
         case .premium: return AnyShapeStyle(LinearGradient(colors: Brand.spectrum, startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -30,7 +30,8 @@ enum TierStyle {
 }
 
 /// Team 的身份牌：浏览器服务是哪一档，画成一块实心的牌子。和账号自己的套餐（`PlanBadge`：灰胶囊里一颗小徽记）是两种画法，一眼分得开：
-/// 免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变；没激活的是虚线框
+/// 免费版是空心的，Pro 蓝、Max 紫、Ultra 是 Logo 的整条渐变；没激活的是虚线框。颜色只在牌子上（像账号的头像）：它旁边的字、那一排的底都是中性的，
+/// 不铺渐变、不描彩边（维护者 2026-12-20：和别的卡片放在一起太突兀）
 struct TierSeal: View {
     /// nil 是没激活
     let tier: PlanTier?
