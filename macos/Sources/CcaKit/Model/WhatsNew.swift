@@ -20,63 +20,15 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
-        ReleaseNote(version: "4.1.0-beta.8", title: "打开账号的浏览器、App 前，先比对时区、语言和出口", points: [
+        ReleaseNote(version: "4.1.0", title: "账号能用独立浏览器，Claude Code 每做完一轮能请别的账号评审", points: [
+            .init(symbol: "globe",
+                  text: "账号能换成独立浏览器 CCA-Chromium，网站看到的始终是同一台电脑：在账号页「浏览器」的「更多」里换，免费版给 3 个账号用，不用注册。没换的照旧用 Google Chrome。"),
+            .init(symbol: "checkmark.circle",
+                  text: "设置里新加「并行评审」：Claude Code 每做完一轮，请选定的 ChatGPT 或 Gemini 账号只读地看一遍。默认关着；打开后每一轮的对话会发给它的服务商，用它的额度。"),
             .init(symbol: "clock.badge.exclamationmark",
-                  text: "网站能读到浏览器的时区和语言。账号的浏览器、桌面 App 和出口所在地对不上时，现在打开前会先问你：改用出口的时区、这次照样打开，或者照样打开、以后不再问。已经开着的不受影响。"),
-            .init(symbol: "info.circle",
-                  text: "账号页「时区跟出口」下面写着哪里对不上，终端里运行 cca check，允许远程管理的手机上也看得到。选了以后不再问的，出口换了国家、时区会重新问。"),
+                  text: "打开账号的浏览器、桌面 App 以前，先比对时区、语言和出口所在地，对不上的先问你。以前就有的账号，更新后第一次打开时可能会问一次。"),
             .init(symbol: "person.3",
-                  text: "「共享与同步」里一个 Team 一张卡片，样子和别的卡片一样，套餐的颜色只留在牌子上。手机的 App 要更新，Team 的服务器不用更新。"),
-        ]),
-        ReleaseNote(version: "4.1.0-beta.7", title: "并行评审看得到长会话里的这一轮，不再只说「输入被截断」", points: [
-            .init(symbol: "checkmark.circle",
-                  text: "以前会话一长，请 Gemini 评审时它常常看不到这一轮的内容，只说一句「输入被截断」。现在放不下的分几条送，对话快满时换一个新的，窗口小的型号少送一些。"),
-            .init(symbol: "text.bubble",
-                  text: "一轮实在太长时，留下你说的话和最后做的；没发现问题时，也写明较早的几段没给它看。长的一轮会比以前多用评审账号的额度。手机的 App 和 Team 的服务器都不用更新。"),
-        ]),
-        ReleaseNote(version: "4.1.0-beta.6", title: "浏览器能指定机型和系统，没启用独立浏览器的用 Google Chrome", points: [
-            .init(symbol: "globe",
-                  text: "没启用独立浏览器的账号用这台 Mac 上的 Google Chrome，个数不限。前几个测试版里用着 CCA-Chromium 的，更新后第一次打开会换过去：登录状态自动搬，搬以前先备份。"),
-            .init(symbol: "laptopcomputer",
-                  text: "启用了独立浏览器的，能指定网站看到的是哪一款 Mac、哪一版 macOS：账号页「浏览器」的「更多」里点「机型和系统…」。没启用的也在「更多」里换，要 Team 有名额。"),
-            .init(symbol: "arrow.triangle.2.circlepath",
-                  text: "有新版的 CCA-Chromium 在后台装好，下次打开时换上，开着的窗口不受影响。不想跟着更新的账号，在「更多」里关掉「自动更新内核」。"),
-            .init(symbol: "person.3",
-                  text: "每个 Team 有一块牌子，看颜色就知道是哪一档。云端备份要付费的套餐才有，免费版以前存的照样能取。手机的 App 要更新，Team 的服务器不用更新。"),
-        ]),
-        ReleaseNote(version: "4.1.0-beta.5", title: "浏览器服务的套餐重新定过，免费版不用注册", points: [
-            .init(symbol: "globe",
-                  text: "浏览器服务的套餐只看给几个账号用：Free 3 个、Pro 20 个、Max 60 个、Ultra 200 个，设备都不限。免费版不用注册，点一下下载就行；续费、升档不丢剩下的天数，到期以后启用过的账号照常能用。"),
-            .init(symbol: "checkmark.circle",
-                  text: "并行评审会读完整的会话和子代理的记录，还有项目里真正改了什么；上一轮指出的问题，下一轮再核对。有问题还没处理时，在 Claude Code 里发下一句会先停下提醒一次，再按一次回车就照发。"),
-            .init(symbol: "person.3",
-                  text: "一台设备上有很多账号的浏览器时，Team 给它们定的配置也带得全了；这样的 Team 先把设备都更新到这一版。手机的 App 要更新，Team 的服务器不用更新。"),
-        ]),
-        ReleaseNote(version: "4.1.0-beta.4", title: "请 ChatGPT 或 Gemini 评审 Claude Code，浏览器一步步带你装好", points: [
-            .init(symbol: "checkmark.circle",
-                  text: "设置里新加「并行评审」：Claude Code 每做完一轮，请选定的 ChatGPT 或 Gemini 账号只读地看一遍，有问题的显示在会话里，也带给 Claude。默认关着；打开以后，每一轮的对话会发给那个账号的服务商，用它的额度。"),
-            .init(symbol: "globe",
-                  text: "账号专属的浏览器没装好时，按账号页「浏览器」一节的按钮一步步来：激活、下载、启用。Team 给每个账号定一份浏览器配置，几台 Mac 用同一份；已经在用自己那一份的不会悄悄换掉。"),
-            .init(symbol: "person.3",
-                  text: "浏览器服务加了 Max、Ultra 两档：Team 换成它们以前，先把设备都更新到这一版。手机的 App 要更新，Team 的服务器不用更新。"),
-        ]),
-        ReleaseNote(version: "4.1.0-beta.3", title: "商业授权网关正式上线，兼容 R2 最新内核发布清单", points: [
-            .init(symbol: "checkmark.shield",
-                  text: "官方商业授权与零知识云备份网关（https://cca.ccax.ai）正式上线，钉入生产环境签发公钥并在反向代理模式下按真实客户端 IP 限流，直接运行 cca team activate 即可激活免费或商业配额。"),
-            .init(symbol: "arrow.down.circle",
-                  text: "网关的内核分发解析直接兼容 Cloudflare R2 上的 latest/release-manifest.json 与 releases/<tag>/ 目录结构，客户端请求固定带显式长度以兼容 Cloudflare 边缘转发。原有的 Team 同步服务器不用更新。"),
-        ]),
-        ReleaseNote(version: "4.1.0-beta.2", title: "内核下载与浏览器云端备份统一改走 Cloudflare R2", points: [
-            .init(symbol: "arrow.down.circle",
-                  text: "CCA-Chromium 内核的 5 分钟预签名下载与浏览器资料的零知识加密云端存储统一改走 Cloudflare R2，去掉了旧的 GitHub 仓库与 GitHub 身份激活参数（cca browser kernel repo、cca team activate --github），下载与多设备同步不再受 GitHub 限流影响。"),
-            .init(symbol: "checkmark.shield",
-                  text: "商业网关（cca-core commercial-server）直接经 AWS4-HMAC-SHA256 读写与清理 R2 对象，并补上基于一次性挑战的双签名维护者 Pro 激活通道（cca team activate --owner）。原有的 Team 同步服务器不用更新。"),
-        ]),
-        ReleaseNote(version: "4.1.0-beta.1", title: "账号浏览器默认改用 CCA-Chromium，资料能经 Team 云同步", points: [
-            .init(symbol: "globe",
-                  text: "账号专属浏览器默认改用 CCA-Chromium 内核，按账号固定一套 Apple Silicon 硬件指纹身份；首次打开自动迁移旧 Chrome 的登录状态，换机导出与导入离线完成、不再拉起后台浏览器。内核安装、热升级与回滚都在「客户端更新」页或 cca browser kernel 完成。"),
-            .init(symbol: "person.3",
-                  text: "加入并激活浏览器服务的 Team 后（cca team activate），导出导入免输口令，也能经零知识加密上传云端、在别的 Mac 上拉取恢复（账号页「浏览器资料」或 cca browser push / pull）。免费版限 2 个免费 Team、每个 Team 至多 3 个独立 Profile。"),
+                  text: "「共享与同步」里每个 Team 有一块牌子，写着浏览器服务是哪一档；有几位管理员的 Team 要一起更新。手机的 App 要更新，Team 的服务器不用更新。"),
         ]),
         ReleaseNote(version: "4.0.35", title: "节点在几个 Team 里都要经中转连时，先问用哪个 Team 的", points: [
             .init(symbol: "person.3",
