@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 账号页「浏览器」一节（`can.browser`：macOS 上的官方账号，PROTOCOL 2.2、4.4b）。平时只有一两行：网站看到的是什么样的电脑（没启用独立浏览器的是
-/// Google Chrome）、上次备份的时间；换成独立浏览器、备份、恢复、云端、换一台 Mac 都收在标题右边的「更多」里，要同意的、要输口令的由 cca 在对话框里说清楚，这里不写说明。只在要用户做点什么时多一个按钮：
+/// Google Chrome）、上次备份的时间；换成独立浏览器、备份、恢复、云端、换一台 Mac、指定机型和系统、跟不跟着自动更新内核都收在标题右边的「更多」里，要同意的、要输口令的由 cca 在对话框里说清楚，这里不写说明。只在要用户做点什么时多一个按钮：
 /// 还没准备好（差下载、启用哪一步：`browser.setup`，按了走安装引导），和 Team 给这个账号定的配置不一样（「改用 Team 的…」）。
 struct BrowserSection: View {
     @Environment(AppModel.self) private var model
@@ -88,7 +88,8 @@ private struct BrowserLine<Action: View>: View {
     }
 }
 
-/// 「更多」：换成独立浏览器；备份、恢复到哪一份；Team 的云端；换一台 Mac 的导出、导入；换回这台 Mac 自己原来的配置。要先退出这个账号的浏览器的，开着时 cca 说
+/// 「更多」：换成独立浏览器；备份、恢复到哪一份；Team 的云端（付费的套餐才有；到期了的只能取回以前存的）；换一台 Mac 的导出、导入；指定机型和系统、换回这台
+/// Mac 自己原来的配置；跟不跟着自动更新内核。要先退出这个账号的浏览器的，开着时 cca 说
 struct BrowserMenu: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -113,19 +114,33 @@ struct BrowserMenu: View {
                     }
                 }
             }
-            if b?.teamProfile == true {
+            if let cloud = b?.cloud {
                 Divider()
-                Button("存到云端", systemImage: "icloud.and.arrow.up") { model.browserPush(a.ref) }
-                    .disabled(!used)
+                if cloud == .save {
+                    Button("存到云端", systemImage: "icloud.and.arrow.up") { model.browserPush(a.ref) }
+                        .disabled(!used)
+                }
                 Button("从云端恢复…", systemImage: "icloud.and.arrow.down") { model.browserPull(a.ref) }
             }
             Divider()
             Button("导出，给另一台 Mac…", systemImage: "square.and.arrow.up") { model.browserExport(a) }
                 .disabled(!used)
             Button("导入另一台 Mac 的…", systemImage: "square.and.arrow.down") { model.browserImport(a) }
-            if b?.config?.ownKept == true {
+            if let c = b?.config, c.pick != nil || c.ownKept {
                 Divider()
-                Button("换回这台 Mac 自己原来的配置…", systemImage: "arrow.uturn.backward") { model.browserConfig(a.ref, team: false) }
+                if let p = c.pick {
+                    Button(Texts.browserPickTitle, systemImage: "laptopcomputer") { model.browserConfigSet(a) }
+                        .help(Texts.browserPickHelp(p, team: c.team))
+                }
+                if c.ownKept {
+                    Button("换回这台 Mac 自己原来的配置…", systemImage: "arrow.uturn.backward") { model.browserConfig(a.ref, team: false) }
+                }
+            }
+            if let k = b?.kernel {
+                Divider()
+                Toggle(Texts.browserKernelTitle, isOn: Binding(get: { model.browserKernelAuto(a) }, set: { model.setBrowserKernelAuto(a.ref, on: $0) }))
+                    .disabled(model.browserKernelPending[a.ref] != nil)
+                    .help(Texts.browserKernelHelp(k))
             }
         } label: {
             Label("更多", systemImage: "ellipsis.circle")
@@ -133,6 +148,6 @@ struct BrowserMenu: View {
         .menuStyle(.button)
         .buttonStyle(.glass)
         .fixedSize()
-        .help("备份、恢复，搬到另一台 Mac")
+        .help("备份、恢复，搬到另一台 Mac，指定机型和系统")
     }
 }

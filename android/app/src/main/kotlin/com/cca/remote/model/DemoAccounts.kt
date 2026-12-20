@@ -74,6 +74,7 @@ object DemoAccounts {
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
             doc["reviewer"] = tweaks.reviewerDoc(pid, accounts)
+            doc["browser_macs"] = macsDoc()
             doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
@@ -188,13 +189,65 @@ object DemoAccounts {
             b["cfg"] = "differs"
             b.remove("own")
         }
+        // 指定机型和系统时从现在的这一款改起
+        val p = jsonObject(b["pick"])
+        val m = macs.firstOrNull { it.second.startsWith(b["hw"].toString() + " · ") }
+        if (p != null && m != null) b["pick"] = p + ("m" to m.first)
         return b
     }
+
+    /** 给浏览器指定过机型和系统的样子（DemoTweaks.browserPicks）：改的是 Team 定的那一份时版本加一、照样一致；改的是这台电脑自己的，和 Team 定的不一样 */
+    fun picked(old: Map<String, Any?>, model: String, system: String): Map<String, Any?> {
+        val b = LinkedHashMap(old)
+        val p = jsonObject(b["pick"]) ?: emptyMap()
+        val name = macs.firstOrNull { it.first == model }?.second ?: ""
+        b["hw"] = name.split(" · ").take(2).joinToString(" · ")
+        if (p["team"] == true) b["rev"] = ((b["rev"] as? Number)?.toInt() ?: 0) + 1
+        b["pick"] = p + mapOf("m" to model, "os" to system)
+        return b
+    }
+
+    /** 开关过「自动更新内核」的样子（DemoTweaks.browserKernels）：打开的用电脑上最新的那一版，关掉的停在现在这一版 */
+    fun followed(old: Map<String, Any?>, on: Boolean): Map<String, Any?> {
+        val k = LinkedHashMap(jsonObject(old["ker"]) ?: return old)
+        if (on) k.remove("new")?.let { k["v"] = it }
+        k["auto"] = on
+        return old + ("ker" to k)
+    }
+
+    /** 能指定的机型和系统（status.rs 放上来的 browser_macs，照 cca 内置的那份目录）：机型是（编号、名字、从第几个系统起装得上），系统旧的在前 */
+    val macs: List<Triple<String, String, Int>> = listOf(
+        Triple("apple-m1-air13", "MacBook Air 13\" · Apple M1 · 8 核", 0),
+        Triple("apple-m2-air13", "MacBook Air 13.6\" · Apple M2 · 8 核", 0),
+        Triple("apple-m2-pro-mbp14", "MacBook Pro 14\" · Apple M2 Pro · 10 核", 0),
+        Triple("apple-m2-max-mbp16", "MacBook Pro 16\" · Apple M2 Max · 12 核", 0),
+        Triple("apple-m3-air13", "MacBook Air 13.6\" · Apple M3 · 8 核", 0),
+        Triple("apple-m3-air15", "MacBook Air 15.3\" · Apple M3 · 8 核", 0),
+        Triple("apple-m3-pro-mbp14", "MacBook Pro 14\" · Apple M3 Pro · 12 核", 0),
+        Triple("apple-m3-max-mbp16", "MacBook Pro 16\" · Apple M3 Max · 14 核", 0),
+        Triple("apple-m4-mbp14", "MacBook Pro 14\" · Apple M4 · 10 核", 0),
+        Triple("apple-m4-air15", "MacBook Air 15.3\" · Apple M4 · 10 核", 0),
+        Triple("apple-m4-pro-mbp14", "MacBook Pro 14\" · Apple M4 Pro · 14 核", 0),
+        Triple("apple-m4-max-mbp16", "MacBook Pro 16\" · Apple M4 Max · 16 核", 0),
+        Triple("apple-m5-air13", "MacBook Air 13.6\" · Apple M5 · 10 核", 16),
+        Triple("apple-m5-mbp14", "MacBook Pro 14\" · Apple M5 · 10 核", 11),
+        Triple("apple-m5-max-mbp16", "MacBook Pro 16\" · Apple M5 Max · 18 核", 16),
+        Triple("apple-m5-ultra-studio", "Mac Studio · Apple M5 Ultra · 36 核", 20),
+        Triple("apple-m6-mbp14", "MacBook Pro 14\" · Apple M6 · 12 核", 22),
+        Triple("apple-m6-mini", "Mac mini · Apple M6 · 10 核", 20),
+    )
+    val macSystems = listOf(
+        "15.2.0", "15.3.1", "15.3.2", "15.4.0", "15.4.1", "15.5.0", "15.6.0", "15.6.1", "15.7.0", "15.7.1", "15.7.2", "26.0.0", "26.0.1",
+        "26.1.0", "26.2.0", "26.3.0", "26.3.1", "26.3.2", "26.4.0", "26.4.1", "27.0.0", "27.0.1", "27.2.0", "27.2.1", "27.3.0",
+    )
+
+    private fun macsDoc(): Map<String, Any?> =
+        mapOf("models" to macs.map { (id, name, from) -> mapOf("id" to id, "name" to name, "from" to from) }, "systems" to macSystems)
 
     /**
      * 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
      * （导出它的设备、导出的时候、导入的时候），几份备份；extra：还差哪一步（need）、网站看到的是什么样的电脑和 Team 定的对得怎样
-     * （hw、cfg、rev、hwt、own）
+     * （hw、cfg、rev、hwt、own）、能指定机型和系统的现在是哪一个（pick）、用哪一版内核（ker）
      */
     fun browser(
         id: String?, made: Double?, dev: String?, from: Triple<String, Double, Double>? = null, backups: List<DemoBrowserBackup>,
@@ -267,7 +320,11 @@ object DemoAccounts {
             "browser" to browser(
                 "9f2c41d07ab35e68", browserSince - 41 * 86400, "studio-mac",
                 backups = listOf(DemoBrowserBackup(browserSince - 26 * 3600, 1_014_784), DemoBrowserBackup(browserSince - 9 * 86400 - 5400, 986_112, "restore")),
-                extra = mapOf("hw" to "MacBook Air 13\" · Apple M3", "cfg" to "synced", "rev" to 2, "own" to true),
+                // 这台电脑管得了示例 Team：指定机型和系统改的是 Team 定的那一份；内核跟着自动更新
+                extra = mapOf(
+                    "hw" to "MacBook Air 13.6\" · Apple M3", "cfg" to "synced", "rev" to 2, "own" to true,
+                    "pick" to mapOf("m" to "apple-m3-air13", "os" to "15.6.1", "team" to true), "ker" to mapOf("v" to "159.0.8154.108-cca.3", "auto" to true),
+                ),
             ),
             // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
             "fp_can" to true,
@@ -306,11 +363,15 @@ object DemoAccounts {
             "tier" to "standard", "busy" to false, "color" to "#30A46C", "badge" to "个", "team" to "示例 Team",
             "tz" to true,
             // 浏览器：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份；Team 后来定了一份
-            // 别的配置，还用着自己的（能改用 Team 的）
+            // 别的配置，还用着自己的（能改用 Team 的；指定机型和系统只改这台电脑的）；内核停在旧的一版，不跟着自动更新
             "browser" to browser(
                 "3b7e90c2d14f6a85", browserSince - 30 * 86400, "macbook-air", Triple("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
                 listOf(DemoBrowserBackup(browserSince - 2 * 86400, 1_286_144), DemoBrowserBackup(browserSince - 5 * 86400 - 60, 402_653, "import")),
-                extra = mapOf("hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air 13\" · Apple M2"),
+                extra = mapOf(
+                    "hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air 13.6\" · Apple M2",
+                    "pick" to mapOf("m" to "apple-m4-pro-mbp14", "os" to "26.3.1"),
+                    "ker" to mapOf("v" to "159.0.8154.108-cca.2", "auto" to false, "new" to "159.0.8154.108-cca.3"),
+                ),
             ),
             // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
             "fp_can" to true,
@@ -756,6 +817,10 @@ class DemoTweaks {
     /** 账号的编号 → 浏览器改用 Team 定的配置了（true）、换回自己的了（false） */
     val browserConfigs = HashMap<String, Boolean>()
 
+    /** 账号的编号 → 给它的浏览器指定的机型、系统；跟不跟着自动更新内核（改过的） */
+    val browserPicks = HashMap<String, Pair<String, String>>()
+    val browserKernels = HashMap<String, Boolean>()
+
     /**
      * 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、优先用示例 Team 的中转的（电脑|哪一边）、改过的优选 IP（电脑|哪一边|中转的代号 →
      * 几个、什么时候、是不是测速挑的）、路由器上有没写进去的（电脑）
@@ -864,6 +929,8 @@ class DemoTweaks {
                 val b = a["browser"] as? Map<*, *>
                 if (b != null) a["browser"] = DemoAccounts.switched(b.entries.associate { it.key as String to it.value }, team)
             }
+            browserPicks[id]?.let { (mac, system) -> jsonObject(a["browser"])?.let { a["browser"] = DemoAccounts.picked(it, mac, system) } }
+            browserKernels[id]?.let { on -> jsonObject(a["browser"])?.let { a["browser"] = DemoAccounts.followed(it, on) } }
             val more = browserBackups[id]
             val b0 = a["browser"] as? Map<*, *>
             if (more != null && b0 != null) {

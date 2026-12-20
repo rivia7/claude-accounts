@@ -138,6 +138,11 @@ impl Acct {
         }
         far::aid_of(salt?, &self.tool, &self.key)
     }
+
+    /// 它的浏览器能指定机型、系统（browser_of 的 pick）
+    fn can_pick(&self) -> bool {
+        self.browser.as_ref().is_some_and(|b| b.has("pick"))
+    }
 }
 
 /// 一个账号按配对算的编号（ident：`acct_id`，账号目录名）。远程启动的说明里能挑的账号也用它（template.rs 的 `Pick::tag`）：
@@ -1788,7 +1793,9 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
 /// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片）、`cfg`：和 Team 定的
 /// 对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是什么样子（和正在用的不一样时才写）、
 /// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）、`chrome`：没启用独立浏览器，用的是电脑上的
-/// Google Chrome（`hw` 写它的名字：不认 `chrome` 的手机照样说得出来）；
+/// Google Chrome（`hw` 写它的名字：不认 `chrome` 的手机照样说得出来）、`pick`：能指定机型和系统，现在的是 `{m?, os?, team?}`（机型的编号、macOS 的
+/// 版本；`team`：改了全组的设备都换；能选的在外面那一层的 `browser_macs`）、`ker`：浏览器内核 `{v, auto, new?}`（版本、跟不跟着自动更新；停在旧版时
+/// 这台电脑上更新的那一版）；
 /// 账号不能备份（can.browser 不是 true：第三方 API 账号、Linux 上）、旧版 cca 的快照里没有这一项是 None。编号、备份的编号照 cca 的样子认
 /// （不是那个样子的不带：手机拿备份的编号请电脑恢复），备份最新的在前、最多 BROWSER_BACKUPS 份
 fn browser_of(a: &Dict) -> Option<Dict> {
@@ -1860,6 +1867,27 @@ fn browser_of(a: &Dict) -> Option<Dict> {
         if flag(&c, "own_kept") {
             out.set("own", true);
         }
+        if let Some(p) = c.dict("pick") {
+            let e = Dict::new();
+            for (k, to) in [("model", "m"), ("os", "os")] {
+                let s = text(&p, k, 64);
+                if !s.is_empty() {
+                    e.set(to, s);
+                }
+            }
+            if flag(&p, "team") {
+                e.set("team", true);
+            }
+            out.set("pick", e);
+        }
+    }
+    if let Some(k) = b.dict("kernel") {
+        let e = dict! { "v" => text(&k, "version", 48), "auto" => flag(&k, "auto") };
+        let newer = text(&k, "newer", 48);
+        if !newer.is_empty() {
+            e.set("new", newer);
+        }
+        out.set("ker", e);
     }
     out.set("keep", number(&b, "keep").map_or(5, |k| k.clamp(1.0, 99.0) as i64));
     let mut list: Vec<(f64, Dict)> = Vec::new();
@@ -1937,6 +1965,8 @@ struct Ctx<'a> {
     host: Option<&'a Dict>,
     /// 并行评审请哪个账号（快照的 config.reviewer；旧版 cca 没有）：按配对改写成 reviewer_of
     reviewer: Option<&'a Dict>,
+    /// 给账号的浏览器指定机型、系统时能选的（config.rs 的 catalog_doc；没有账号能指定时是 None）
+    macs: Option<&'a Dict>,
     allow: &'a str,
     manage: bool,
     /// 这台电脑的会话用量（sessions_of；折合金额关着时是空的）
@@ -2085,6 +2115,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if cx.manage {
         d.set("manage", true);
+        // 有账号能指定机型、系统（browser.pick）的才带：一份约一千字节，不在少放的先后里
+        if let Some(m) = cx.macs.filter(|_| accts.iter().any(|a| a.can_pick())) {
+            d.set("browser_macs", m);
+        }
     }
     if fit.n < accts.len() {
         d.set("more", accts.len() - fit.n);
@@ -2375,6 +2409,7 @@ fn publish(now: f64) -> R<()> {
         let (update, android) = (update_of(now), android_of());
         let host = snap.as_ref().map(|s| host_of(s, sw, &extra, update.as_deref(), android.as_deref()));
         let reviewer = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewer"));
+        let macs = accts.iter().any(Acct::can_pick).then(crate::cmd::browser::config::catalog_doc);
         let mut hubs: Vec<HubKind> = Vec::new();
         for p in &phones {
             if !hubs.contains(&p.hub) {
@@ -2403,6 +2438,7 @@ fn publish(now: f64) -> R<()> {
                     relay: relay.as_ref(),
                     host: host.as_ref(),
                     reviewer: reviewer.as_ref(),
+                    macs: macs.as_ref(),
                     allow: peer.incoming.word(),
                     manage: peer.manages(),
                     sessions: &sessions,
@@ -2849,7 +2885,9 @@ mod tests {
                 "state" => "differs", "team" => "示例 Team", "rev" => 2, "own_kept" => false,
                 "now" => dict! { "model" => "MacBook Air", "chip" => "Apple M3", "cores" => 8 },
                 "theirs" => dict! { "model" => "MacBook Pro 14\"", "chip" => "Apple M3 Pro", "cores" => 12 },
+                "pick" => dict! { "model" => "apple-m3-air13", "os" => "26.3.0", "team" => false },
             },
+            "kernel" => dict! { "version" => "159.0.8154.108-cca.2", "auto" => false, "newer" => "160.0.8200.10-cca.1" },
             "backups" => V::List(List::from_vec(backups)),
         };
         let able = acct(V::None, V::None);
@@ -2866,7 +2904,9 @@ mod tests {
             "config" => dict! {
                 "state" => "first", "team" => "示例 Team", "rev" => 1, "now" => V::None, "own_kept" => false,
                 "theirs" => dict! { "model" => "Mac mini", "chip" => "Apple M4", "cores" => 10 },
+                "pick" => dict! { "model" => "apple-m4-mini", "os" => "27.0.0", "team" => true },
             },
+            "kernel" => dict! { "version" => "160.0.8200.10-cca.1", "auto" => true, "newer" => V::None },
         });
         // 没启用独立浏览器的：用电脑上的 Google Chrome，没有网站看到的是什么样的电脑；能换成独立浏览器的那几句不给（在电脑上做）
         let chrome = acct(V::None, V::None);
@@ -2937,6 +2977,27 @@ mod tests {
         assert!(text.get("chrome").is_none() && empty.get("chrome").is_none());
         let plain = managed.get(3).unwrap().as_dict().unwrap().dict("browser").unwrap();
         assert_eq!((plain.at("chrome").as_bool(), cfg(&plain)), (Some(true), [None, some("Google Chrome"), None, None]));
+        // 能指定机型和系统的（改了全组都换的写 team）、浏览器内核是哪一版、跟不跟着自动更新
+        let json = |d: &Dict, k: &str| d.get(k).map(|v| json::dumps(&v, json::Fmt::new().compact()));
+        assert_eq!(json(&text, "pick").as_deref(), Some(r#"{"m":"apple-m3-air13","os":"26.3.0"}"#));
+        assert_eq!(json(&empty, "pick").as_deref(), Some(r#"{"m":"apple-m4-mini","os":"27.0.0","team":true}"#));
+        assert_eq!(json(&text, "ker").as_deref(), Some(r#"{"v":"159.0.8154.108-cca.2","auto":false,"new":"160.0.8200.10-cca.1"}"#));
+        assert_eq!(json(&empty, "ker").as_deref(), Some(r#"{"v":"160.0.8200.10-cca.1","auto":true}"#));
+        assert!(!plain.has("pick") && !plain.has("ker"), "Google Chrome 指定不了、由 Google 更新");
+        // 能选的机型和系统：整机一份，只给能管理的手机，有账号能指定时才带
+        let macs = crate::cmd::browser::config::catalog_doc();
+        let seen = |manage: bool, accts: &[&Acct]| {
+            doc_for(&P, accts, &Ctx { macs: Some(&macs), manage, ..cx(None) }, full(4)).dict("browser_macs")
+        };
+        assert!(seen(false, &refs).is_none() && seen(true, &refs[1..2]).is_none() && seen(true, &refs[3..]).is_none());
+        let got = seen(true, &refs).expect("有账号能指定");
+        let systems = got.list("systems").unwrap().items();
+        for m in got.list("models").unwrap().items().iter().map(|m| m.as_dict().unwrap()) {
+            let from = m.get("from").and_then(|n| n.as_int()).unwrap();
+            assert!((from as usize) < systems.len() && m.str("name").is_some_and(|s| !s.is_empty()), "{}", V::Dict(m).py_repr());
+        }
+        let size = json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact()).len();
+        assert!(size < 2500, "整机一份，不在少放的先后里：别长得太多（{size}）");
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {
@@ -2948,6 +3009,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            macs: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -3426,6 +3488,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            macs: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -3471,6 +3534,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            macs: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -3886,6 +3950,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            macs: None,
             allow: "",
             manage: false,
             sessions: &sess,
@@ -3971,6 +4036,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            macs: None,
             allow: "",
             manage: false,
             sessions: &recent,
@@ -4047,6 +4113,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            macs: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -4133,6 +4200,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            macs: None,
             allow: "",
             manage: false,
             sessions: &[],
@@ -4370,6 +4438,7 @@ mod tests {
             relay: None,
             host: Some(&h),
             reviewer: None,
+            macs: None,
             allow: "view",
             manage: false,
             sessions: &[],

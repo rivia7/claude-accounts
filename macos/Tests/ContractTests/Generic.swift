@@ -776,6 +776,13 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
             check("\(n) 只有用 Google Chrome 打开的才说能换成独立浏览器；它没有固定的配置", b.kind.map(\.isKnown) ?? true && (b.usesChrome ? b.config == nil && b.chip == nil : b.offer == nil))
             check("\(n) browser 的备份不超过 keep + 1 份（刚恢复的那一份不清）", b.backups.count <= b.keep + 1, "\(b.backups.count)")
             check("\(n) browser 的备份为什么做的认得（null、restore、import、pull、migrate）", b.backups.allSatisfy { $0.auto.map(["restore", "import", "pull", "migrate"].contains) ?? true })
+            check("\(n) 云端、内核、指定机型和系统只有启用了独立浏览器的才有；停在旧版的才说这台 Mac 上更新的是哪一版",
+                  !b.usesChrome || (b.cloud == nil && b.kernel == nil) , "\(b.cloud?.rawValue ?? "-")")
+            check("\(n) browser 的 cloud、kernel、config.pick 都认得", isNull(rb["cloud"]) || b.cloud != nil || rb["cloud"] as? String == "zz_future_value")
+            if let k = b.kernel {
+                check("\(n) browser.kernel 有版本；跟着自动更新的没有「更新的一版」", !k.version.isEmpty && (!k.auto || k.newer == nil) && k.newer != k.version, "\(k)")
+            }
+            if let p = b.config?.pick { check("\(n) 能指定机型和系统的：改 Team 定的那一份时说得出是哪个 Team", !p.team || b.config?.team != nil) }
         }
     }
     if a.kind == .api {

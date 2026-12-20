@@ -1,6 +1,6 @@
 //! 浏览器服务的套餐在 cca 这一头（docs/dev/browser.md「套餐」，网关在 `server/commercial.rs`）：
-//! - 各档功能一样，只按独立浏览器的个数分（按 `(工具, 邮箱)` 数，只在终端里用的账号不占），设备不限。叫法、档位、默认配额在 `plans.rs`；
-//!   各个账号的浏览器配置怎么定、怎么下发在 `browserconf.rs`。
+//! - 按独立浏览器的个数分档（按 `(工具, 邮箱)` 数，只在终端里用的账号不占），设备不限；云端备份付费的才有，别的功能都一样。叫法、档位、
+//!   默认配额在 `plans.rs`；各个账号的浏览器配置怎么定、怎么下发在 `browserconf.rs`。
 //! - 免费版不用注册：要用浏览器时拿 Team 的密钥向网关登记（`py team-activate free`）。一台 Mac 上最多 2 个免费 Team（加入付费的 Team 不占）。
 //! - 一个 Team 现在是哪一档以网关的账本为准，手里的 `PlanGrant` 是它签的一份：打开浏览器时只在本机核对签名，到期了的也照常打得开；
 //!   续上、换档、退款以后由管理员的设备换新的一份（`refresh_plans`，后台隔几天问一次），跟着 Team 的配置发到各台设备。
@@ -10,8 +10,8 @@
 use super::doc::{root_line, team_id, team_name_ok, AdminList, Signer, SEQ_MAX};
 pub use super::plans::plan_ok;
 use super::plans::{
-    badge, bar, card, label_of as plan_label, mb_text, next_doc, next_of, paid_ids, paid_labels, paid_plan, plan_of, tier_of, Mark,
-    Paint, Quota, FREE, SEATS,
+    badge, bar, card, cloud_of, label_of as plan_label, mb_text, next_doc, next_of, paid_ids, paid_labels, paid_plan, plan_of,
+    tier_of, Mark, Paint, Quota, FREE, SEATS,
 };
 use super::{admin, browserconf, fail, find_team, now, pub_line};
 use crate::cmd::browser::license::{dev_license, host_digest, License};
@@ -318,6 +318,16 @@ impl PlanGrant {
 
     pub fn is_paid(&self) -> bool {
         self.plan != "free"
+    }
+
+    /// 这一档有没有云端备份。照档位看，不看凭证里的份数：以前签的免费版凭证里还写着 2 份
+    pub fn has_cloud(&self) -> bool {
+        cloud_of(&self.plan)
+    }
+
+    /// 现在存得上云端吗（到期了的存不上，以前存的取得回来）
+    pub fn saves_cloud_at(&self, ts: i64) -> bool {
+        self.has_cloud() && !self.is_expired_at(ts)
     }
 
     /// 用到什么时候。免费版没有到期这回事（凭证里的 exp 只是格式要有）
@@ -953,8 +963,8 @@ pub fn team_plan_summary(t: &Team) -> V {
             "max_profiles" => g.effective_max_profiles() as i64,
             "used_profiles" => used.len() as i64,
             "max_seats" => SEATS,
-            "vault_versions" => g.vault_versions,
-            "vault_max_bytes" => g.vault_max_bytes,
+            "vault_versions" => if g.has_cloud() { g.vault_versions } else { 0 },
+            "vault_max_bytes" => if g.has_cloud() { g.vault_max_bytes } else { 0 },
             "expires_epoch" => g.expires().map_or(V::None, V::from),
             "expired" => g.is_expired_at(now()),
             "later" => later_doc(&later_of(view.doc.dict("browser_service").as_ref())),
@@ -1050,6 +1060,8 @@ pub struct AccountBrowserAccess {
     pub grant: Option<PlanGrant>,
     pub roster: Option<ProfileRoster>,
     pub seat: Option<MemberSeat>,
+    /// 这台设备管得了这个 Team
+    pub admin: bool,
 }
 
 /// 查找某个 `(tool, email)` 归属的 Team 浏览器视图（优先按 `policy_sources` 匹配已同步 Team，再匹配单机未挂载本地 Team）。
@@ -1227,6 +1239,7 @@ pub fn resolve_in(views: &[TeamBrowserView], tool: &Tool, email: &str) -> Result
         grant: view.grant.clone(),
         roster: view.roster.clone(),
         seat: view.seat.clone(),
+        admin,
     }))
 }
 
@@ -1835,12 +1848,16 @@ fn show_status(t: &Team, view: Option<&TeamBrowserView>, paint: Paint) {
     let late = g.is_expired_at(now());
     let mut rows = Vec::new();
     rows.push(format!("独立浏览器    {}{}", bar(used.len() as i64, max, paint), if admin { "" } else { "（这台设备拿到的）" }));
-    rows.push(format!("云端备份      每个账号留 {} 份，一份最大 {}", g.vault_versions, mb_text(g.vault_max_bytes)));
+    rows.push(match (g.has_cloud(), late) {
+        (false, _) => "云端备份      没有（付费的套餐才有）".to_string(),
+        (true, true) => "云端备份      存不上新的（以前存的还取得回来）".to_string(),
+        (true, false) => format!("云端备份      每个账号留 {} 份，一份最大 {}", g.vault_versions, mb_text(g.vault_max_bytes)),
+    });
     if let Some(exp) = g.expires() {
         rows.push(format!("用到          {}", days_left(exp)));
     }
     if late {
-        rows.push(format!("              启用过的账号照常打得开；再启用、存到云端按免费版算（{} 个）", FREE.profiles));
+        rows.push(format!("              启用过的账号照常打得开；再启用新的按免费版算（{} 个）", FREE.profiles));
         rows.push(format!("              续上：cca team upgrade {id}"));
     }
     let later = later_of(view.and_then(|v| v.doc.dict("browser_service")).as_ref());

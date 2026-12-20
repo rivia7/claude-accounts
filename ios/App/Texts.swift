@@ -697,6 +697,8 @@ enum Texts {
         case .browserBackup: return "备份浏览器资料"
         case .browserRestore: return "恢复浏览器资料"
         case .browserConfig: return "换浏览器的配置"
+        case .browserPick: return "指定浏览器的机型和系统"
+        case .browserKernel(_, let on): return on ? "打开自动更新内核" : "关掉自动更新内核"
         case .relayUse: return "换中转"
         case .relayPrefer: return "换成优先用这个 Team 的中转"
         case .relaySpeed: return "测速"
@@ -770,6 +772,12 @@ enum Texts {
         case .browserConfig(_, let team, _):
             // cca 说的那句（换成了谁定的）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器\(team ? "改用 Team 定的配置" : "换回了电脑自己原来的配置")，下次打开时生效")
+        case .browserPick:
+            // cca 说的那句（换成了哪一款、哪一版）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器换成了选的机型和系统，下次打开时生效")
+        case .browserKernel(_, let on):
+            // cca 说的那句（停在哪一版、下次打开用哪一版）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? (on ? "\(who)的浏览器跟着自动更新内核" : "\(who)的浏览器停在现在这一版内核"))
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs:
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -806,6 +814,8 @@ enum Texts {
             if case .browserBackup = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserRestore = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserConfig = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
+            if case .browserPick = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
+            if case .browserKernel = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .reviewer = op { return "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）" }
             return "这个账号不能\(what)"
         case "alias_no_team":
@@ -826,7 +836,11 @@ enum Texts {
             default: return browserNotUsed
             }
         case "browser_none": return "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
-        case "browser_config_none": return "电脑上已没有能换的配置，列表已刷新"
+        case "browser_config_none":
+            // 换成了用 Google Chrome 的没有固定的机型、内核由 Google 更新：cca 说的那句
+            if case .browserKernel = op { return nonEmpty(text) ?? "这个账号用的是电脑上的 Google Chrome，列表已刷新" }
+            return "电脑上已没有能换的配置，列表已刷新"
+        case "browser_config_bad": return nonEmpty(text) ?? "电脑上不能换成这个机型和系统，列表已刷新"
         case "relay_gone": return "Team 已没有这个中转，列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
@@ -920,6 +934,25 @@ enum Texts {
         case "first": return "\(who)定的，第一次打开时用这一份"
         default: return "网站看到的电脑：定下来以后一直是这一台"
         }
+    }
+
+    /// 「更多」里指定机型和系统的那一项、那一页的标题和两个选择
+    static let browserPick = "机型和系统…"
+    static let browserPickTitle = "机型和系统"
+    static let browserPickModel = "机型"
+    static let browserPickSystem = "系统"
+
+    /// 那一页下面的说明：换了会怎样（和电脑上的 cca 问的时候说的一样）、改的是哪几台的；team：这个账号是哪个 Team 给的
+    static func browserPickNote(_ p: AccountBrowser.Pick, machine: String, team: String?) -> String {
+        "网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。\n"
+            + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")给它定的：拿到这个账号的电脑下次打开它的浏览器时都换上。" : "只换「\(machine)」上的。")
+            + "点右上角的 ✓ 后电脑先问一遍。"
+    }
+
+    /// 「更多」里的「自动更新内核」，下面一行说现在用哪一版（停着的说电脑上已经有更新的一版）
+    static let browserKernelAuto = "自动更新内核"
+    static func browserKernelNow(_ k: AccountBrowser.Kernel) -> String {
+        k.auto ? "现在用 \(k.version)" : "停在 \(k.version)" + (k.newer.map { "，电脑上已经有 \($0)" } ?? "")
     }
 
     /// 「上次备份：昨天 18:40，在电脑上」：电脑上的、云端的里面最近的一次（Mac 的 browserBackedUp）；都没有是 nil（那一行不放）

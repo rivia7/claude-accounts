@@ -190,6 +190,13 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 message: "在终端中按提示做完：下载安装、给这个账号启用。", inApp: true, needsForms: true)
     }
 
+    /// 给账号的浏览器指定机型和系统（`cca [codex|agy] browser config set KEY`，cca 4.1.0 起，PROTOCOL 4.4b；要 `browser.config.pick`）：cca 先后问机型、macOS
+    /// 的版本（`browser.config_model`、`browser.config_os`，都能选「先不改」），说清楚会换成什么样、哪几台 Mac 跟着换；做完是 `result` 的 `browser_config`
+    static func browserConfigSet(prefix: [String], key: String, name: String) -> Handoff {
+        Handoff(arguments: prefix + ["browser", "config", "set", key], title: "指定 \(name) 的机型和系统",
+                message: "在终端中选机型和 macOS 的版本：网站看到的就是这样一台电脑，下次打开浏览器时生效。", inApp: true, needsForms: true)
+    }
+
     /// 别的命令（打开网页版、账单页……）说浏览器还没准备好（`terminal` 事件的 `browser_setup`）：同一条安装引导，参数照 cca 给的（已经带着工具的前缀）
     static func browserSetup(event e: TerminalEvent) -> Handoff {
         Handoff(arguments: e.argv, display: e.display, title: "准备账号专属的浏览器", message: e.message, inApp: true, needsForms: true)

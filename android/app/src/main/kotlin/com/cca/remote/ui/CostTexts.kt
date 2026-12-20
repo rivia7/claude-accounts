@@ -586,7 +586,7 @@ fun Texts.teamRole(t: HostTeam): String? = if (t.isAdmin) (if (t.isOwner) "管�
 fun Texts.teamBrowser(p: HostBrowserPlan, now: Double): String {
     val day = p.expiresEpoch?.let { dayText(it, now) }
     if (p.expired) {
-        return "浏览器服务的 " + p.label + " 套餐" + (day?.let { " " + it } ?: "") + "到期了：启用过的照常能用，再启用账号、存到云端按免费版算"
+        return "浏览器服务的 " + p.label + " 套餐" + (day?.let { " " + it } ?: "") + "到期了：启用过的照常能用，再启用账号按免费版算，云端存不了新的备份"
     }
     val then = p.laterLabel?.let { "，之后接着用 " + it } ?: ""
     return "浏览器服务：" + p.used + "/" + p.max + " 个账号用独立浏览器" + (if (p.paid) day?.let { "，" + it + "到期" + then } ?: "" else "")

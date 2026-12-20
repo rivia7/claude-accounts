@@ -405,7 +405,47 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         )
                     }
                     tweaks.browserConfigs[op.account] = op.team
+                    tweaks.browserPicks.remove(op.account)
                     return ManageResult.Done(x.name + " 的浏览器换成了" + what + "，下次打开时生效")
+                }
+                is ManageOp.BrowserPick -> {
+                    // 和真的 cca 一样：先问（换成什么样的、哪几台跟着换），同意了才换；没有独立浏览器的回 browser_config_none，本来就是这样的不问
+                    val st = statusOf(peer)
+                    val x = st?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
+                    val b = x.browser ?: return ManageResult.Refused("unsupported", "")
+                    val macs = st.macs
+                    val pick = b.pick
+                    if (pick == null || macs == null) return ManageResult.Refused("browser_config_none", "")
+                    val m = macs.models.firstOrNull { it.id == op.model } ?: return ManageResult.Refused("browser_config_bad", "没有「" + op.model + "」这个机型")
+                    if (op.os !in macs.systems(op.model)) return ManageResult.Refused("browser_config_bad", m.name + " 装不了 macOS " + op.os + "：它最早的是 macOS " + macs.systems(op.model).lastOrNull())
+                    val name = { id: String?, os: String? ->
+                        (macs.models.firstOrNull { it.id == id }?.name ?: b.hardware ?: "") + (os?.let { " · macOS " + it } ?: "")
+                    }
+                    val dst = name(op.model, op.os)
+                    if (pick.model == op.model && pick.os == op.os) return ManageResult.Done(x.name + " 的浏览器本来就是这样：" + dst)
+                    if (!op.granted) {
+                        return ManageResult.Consent(
+                            "browser_config", "指定 " + x.name + " 的浏览器", "把 " + x.name + " 的浏览器换成 " + dst + " 吗？",
+                            "现在是 " + name(pick.model, pick.os) + "。" +
+                                (if (pick.model == op.model) "网站看着像是这台电脑换了系统的版本" else "网站会当成换了一台电脑，可能要重新验证登录") + "；Cookie、书签这些不动。" +
+                                (if (pick.team) "改的是「" + (x.team ?: "示例 Team") + "」给它定的那一份：拿到这个账号的每台 Mac 下次打开它时都换上" else "只改这台 Mac"),
+                            "",
+                        )
+                    }
+                    tweaks.browserPicks[op.account] = op.model to op.os
+                    return ManageResult.Done(
+                        x.name + (if (pick.team) " 的浏览器定成了 " + dst + "，下次打开时换上" else " 的浏览器换成了 " + dst + "，下次打开时生效"),
+                    )
+                }
+                is ManageOp.BrowserKernel -> {
+                    // 和真的 cca 一样：关掉的停在现在这一版，打开的下次打开时用电脑上最新的那一版；用 Google Chrome 的没有这回事
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
+                    val b = x.browser ?: return ManageResult.Refused("unsupported", "")
+                    val k = b.kernel ?: return ManageResult.Refused("browser_config_none", x.name + " 用的是 Google Chrome，它由 Google 更新")
+                    tweaks.browserKernels[op.account] = op.on
+                    return ManageResult.Done(
+                        x.name + (if (op.on) " 的浏览器跟着自动更新内核" else " 的浏览器停在 CCA-Chromium " + k.version + "，不跟着自动更新"),
+                    )
                 }
                 // 看板、偏好表回的是数据，经 swarm
                 is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")

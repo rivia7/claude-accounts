@@ -220,6 +220,8 @@ data class AppState(
     val aliasResetAsk: AliasResetAsk? = null,
     /** 「调整顺序」那一页（null 是没开） */
     val reorderFor: ReorderTarget? = null,
+    /** 「机型和系统」那一页（null 是没开） */
+    val browserPickFor: BrowserPickTarget? = null,
     /** 「看板」那一页（多账号协作的看板，null 是没开；Swarm.kt） */
     val boardFor: SwarmBoardPage? = null,
     /** 「判别器」那一页（偏好表，null 是没开） */
@@ -325,18 +327,22 @@ data class AppState(
     /** 现在全屏显示着终端：界面照它收起别的 */
     val terminalFullScreenShown: Boolean get() = terminalFullScreen && viewingTerminal
 
-    /** 盖在最上面的一整页（配对、新建会话、调整顺序、看板、判别器、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字不进被盖住的会话） */
-    val overlaid: Boolean get() = pairing != null || launchFor != null || reorderFor != null || boardFor != null || routeFor != null || guideOpen
+    /**
+     * 盖在最上面的一整页（配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字
+     * 不进被盖住的会话）
+     */
+    val overlaid: Boolean
+        get() = pairing != null || launchFor != null || reorderFor != null || browserPickFor != null || boardFor != null || routeFor != null || guideOpen
 
     /**
-     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、看板、判别器、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
+     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
      * 不管用（KeyCommand）
      */
     val covered: Boolean get() = (!wide && terminal != null) || overlaid
 
     /**
      * 能自己弹新手教程、更新了什么了（iPhone RootView 的 guideReady）：底下那几页出来了（配对过；home：不在设置那一页），上面没盖着别的
-     * （配对、新建会话、调整顺序、看板、判别器、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
+     * （配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
      */
     fun guideReady(home: Boolean): Boolean = peers.isNotEmpty() && home && !overlaid && manageAsk == null && aliasResetAsk == null && !viewingTerminal
 
@@ -1218,6 +1224,9 @@ class AppModel(
                         // 浏览器改用 Team 定的配置、换回电脑自己原来的：网站会当成换了一台电脑，和电脑上的 cca 一样先问，同意了带着同意再请一次
                         r.item == "browser_config" && op is ManageOp.BrowserConfig && !op.granted ->
                             ManageAsk(peer, ManageOp.BrowserConfig(op.account, op.team, true), r.title, r.question, r.detail, confirm = "更换", destructive = false)
+                        // 给浏览器指定机型和系统：同上（电脑说清楚换成什么样、哪几台跟着换）
+                        r.item == "browser_config" && op is ManageOp.BrowserPick && !op.granted ->
+                            ManageAsk(peer, op.copy(granted = true), r.title, r.question, r.detail, confirm = "更换", destructive = false)
                         else -> null
                     }
                     if (ask != null) mutable.update { it.copy(manageAsk = ask) } else showToast(Texts.manageFailure(op, "host_consent", ""), Toast.Style.Warning)
@@ -1274,6 +1283,9 @@ class AppModel(
     /** 打开「调整顺序」那一页；null 是关掉 */
     fun openReorder(t: ReorderTarget?) = mutable.update { it.copy(reorderFor = t) }
 
+    /** 打开「机型和系统」那一页；null 是关掉 */
+    fun openBrowserPick(t: BrowserPickTarget?) = mutable.update { it.copy(browserPickFor = t) }
+
     /** 提示里说的账号名字（改别名、恢复默认别名、重置额度、时区跟出口、Team 不再分配的、检测模型、浏览器资料、查一个账号的用量）：手机上看到的那个 */
     /** 代理中转的几样做完了：测出来的延迟记下（「代理中转」那一块照着写）；换了中转、优选 IP 的，以前测的不算数了 */
     private fun noteRelay(op: ManageOp, p: Peer, text: String) {
@@ -1302,6 +1314,8 @@ class AppModel(
             is ManageOp.BrowserBackup -> op.account
             is ManageOp.BrowserRestore -> op.account
             is ManageOp.BrowserConfig -> op.account
+            is ManageOp.BrowserPick -> op.account
+            is ManageOp.BrowserKernel -> op.account
             is ManageOp.Reviewer -> op.account
             else -> null
         } ?: return null
@@ -1766,7 +1780,7 @@ class AppModel(
         const val FINGERPRINT_START_IN = 300.0
 
         /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了、要恢复的那份备份没了 */
-        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "relay_gone")
+        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "browser_config_bad", "relay_gone")
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"

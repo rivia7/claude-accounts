@@ -106,6 +106,9 @@ struct RootView: View {
         .sheet(item: $model.reorderFor) { t in
             ReorderSheet(target: t)
         }
+        .sheet(item: $model.browserPickFor) { t in
+            BrowserPickSheet(target: t)
+        }
         // 多账号协作的看板、判别器的偏好表（SwarmViews.swift）
         .sheet(item: $model.boardFor) { page in
             SwarmBoardSheet(page: page)
@@ -170,7 +173,7 @@ struct RootView: View {
     /// 能自己弹新手教程、更新了什么了：底下那几页出来了，没有配对、设置、新建会话那几页，没在看终端（点了通知进来的先看会话）
     private var guideReady: Bool {
         !model.peers.isEmpty && model.pairing == nil && !model.showSettings && model.launchFor == nil && model.reorderFor == nil
-            && model.aliasResetAsk == nil && model.boardFor == nil && model.routeFor == nil
+            && model.browserPickFor == nil && model.aliasResetAsk == nil && model.boardFor == nil && model.routeFor == nil
             && !model.viewingTerminal
     }
 }

@@ -4477,9 +4477,9 @@ cmd_browser_setup() {   # cca [codex|agy] browser setup [账号]：安装引导�
 	okay "${ACC_NAME:+${ACC_NAME} 的}专属浏览器准备好了${ACC_NAME:+：打开网页版运行 ${CMD} web $(shq "$ACC_NAME")}"
 	gui_done browser_setup "${ACC_NAME:+${ACC_NAME} 的}专属浏览器准备好了" "$key"
 }
-cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--force] | update | rollback [版本]]
-	local sub="${1:-status}" out ver prev app usage color=""
-	usage="用法: ${CMD} browser kernel [status | install [--force] | update | rollback [版本]]"
+cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--force] | update | rollback [版本] | auto [on|off] [账号]]
+	local sub="${1:-status}" out ver prev app usage color="" to="" st latest
+	usage="用法: ${CMD} browser kernel [status | install [--force] | update | rollback [版本] | auto [on|off] [账号]]"
 	mac_only "账号浏览器内核（CCA-Chromium）"
 	[ $# -eq 0 ] || shift
 	case "$sub" in
@@ -4497,6 +4497,20 @@ cmd_browser_kernel() {   # cca [codex|agy] browser kernel [status | install [--f
 			IFS=$'\t' read -r ver app prev <<< "$out"
 			okay "CCA-Chromium 退回到了 ${ver}（${prev:+原来是 ${prev}；}新开的窗口就用它）"
 			gui_done browser_kernel "CCA-Chromium 退回到了 ${ver}" ;;
+		auto)   # 这个账号跟不跟着自动更新（browser/hold.rs）：off 是停在现在这一版；不写 on / off 只说现在怎样
+			case "${1:-}" in on|off) to=$1; shift ;; esac
+			[ $# -le 1 ] || die "$usage"
+			browser_account "${1:-}" || return 0
+			out=$(py browser-kernel auto "$ACC_KEY" ${to:+"$to"}) || browser_fail "$out" "没改成"
+			IFS=$'\t' read -r st ver latest <<< "$out"
+			if [ "$st" = on ]; then
+				okay "${ACC_NAME} 的浏览器跟着自动更新内核：现在是 CCA-Chromium ${ver}，有新版在后台装好，下次打开时换上"
+			else
+				okay "${ACC_NAME} 的浏览器停在 CCA-Chromium ${ver}，不跟着自动更新"
+				[ "$ver" = "$latest" ] || info "这台 Mac 上已经有 ${latest} 了"
+				info "停着的这一版以后没有新的安全修复；跟着更新：${CMD} browser kernel auto on $(shq "$ACC_NAME")"
+			fi
+			[ -z "$to" ] || gui_done browser_kernel "${ACC_NAME} 的浏览器$([ "$st" = on ] && printf '跟着自动更新内核' || printf '停在 CCA-Chromium %s，不跟着自动更新' "$ver")" "$ACC_KEY" ;;
 		help|-h|--help) say "$usage" ;;
 		*) die "$usage" ;;
 	esac
@@ -4530,7 +4544,7 @@ chrome_open_url() {   # 时区与冷启动一次性 OSCrypt 密钥文件经 open
 
 open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。
 (
-	local url="$1" app pid i rc ready="" prep="" B_KIND="" B_IDENTITY="" B_OSCRYPT="" B_WIN_SIZE="" B_LANG="" B_ACCEPT_LANG=""
+	local url="$1" app own pid i rc ready="" prep="" B_KIND="" B_IDENTITY="" B_OSCRYPT="" B_WIN_SIZE="" B_LANG="" B_ACCEPT_LANG=""
 	case "$url" in
 		http://*|https://*) ;;
 		*) fail_warn invalid_url "浏览器地址必须以 http:// 或 https:// 开头"; return 1 ;;
@@ -4545,6 +4559,8 @@ open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 	pid=$(chrome_pid); rc=$?
 	[ "$rc" -le 1 ] || { fail_warn open_failed "无法查询 Chrome 进程，已停止打开，未修改浏览器偏好"; return 1; }
 	if [ -n "$pid" ]; then
+		# 内核在后台更新过、这个窗口还是原来那一版的：照它自己的程序核对、交网址（没问出来的照原来的核对，对不上时下面说）
+		own=$(py browser-kernel running "$pid" "$app") && [ -n "$own" ] && app=$own
 		py runtime-record check "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}"; rc=$?
 		case $rc in
 			0) ;;
@@ -4645,7 +4661,7 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | setup [账号] | con
 	# 拿着启动锁确认它的 Chrome 关着、问口令和同意。backup 不交互；restore 要同意（browser_restore：图形界面、远程管理带着 CCA_GRANT 重跑）；
 	# export、import 要口令（图形界面里是提问会话）。名字不叫 cmd_browser：那是给工具当 BROWSER 的 _browser
 	local sub="${1:-}" color="" out id at size why n pruned auto file force="" use_pass="" b_mode="" b_team="" b_ver="" b_line="" ftool email alias made dev cookies expired refused want="" usage msg
-	usage="用法: ${CMD} browser [账号] | setup [账号] | config [账号] | config team|own [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] [--passphrase] | import [账号] <文件> | push [账号] | pull [账号] [版本] | cloud [账号] | kernel [status|install|update|rollback]"
+	usage="用法: ${CMD} browser [账号] | setup [账号] | config [账号] | config set [账号] [--model 机型] [--macos 版本] | config models | config team|own [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] [--passphrase] | import [账号] <文件> | push [账号] | pull [账号] [版本] | cloud [账号] | kernel [status|install|update|rollback|auto]"
 	case "$sub" in
 		kernel) shift; cmd_browser_kernel "$@"; return ;;
 		setup) shift; [ $# -le 1 ] || die "用法: ${CMD} browser setup [账号]"; cmd_browser_setup "$@"; return ;;
@@ -4816,12 +4832,96 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | setup [账号] | con
 	esac
 }
 
-cmd_browser_config() {   # cca [codex|agy] browser config [账号] | config team|own [账号]：这个账号的浏览器是什么样的电脑、和 Team 给它定的一样不一样。
-	# team 是改用 Team 定的那一份，own 是换回这台 Mac 自己原来的：网站会当成换了一台电脑，所以先要同意（browser_config：图形界面、
-	# 远程管理带着 CCA_GRANT 重跑），下次打开这个账号的浏览器时生效。怎么算的在 cli/src/cmd/browser/config.rs
+browser_config_set() {   # cca browser config set [账号] [--model 机型的编号] [--macos 版本]：给这个账号的浏览器指定机型和 macOS 的版本（docs/dev/browser.md
+	# 「指定机型和系统」）。两样都没写时问，自己选的就是同意；写了的（手机、脚本）先要同意：browser_config，范围 账号目录名:set:机型:版本（没写的是 -）。
+	# 这台是管理员、用着 Team 那一份的改 Team 给它定的（每台 Mac 下次打开时都换上），别的只改这台 Mac 的
+	local usage="用法: ${CMD} browser config set [账号] [--model 机型] [--macos 版本]（能选的：${CMD} browser config models）"
+	local who="" model="" macos="" picked="" out scope tid tname cur_model cur_os hw new id line first def title note where what x rev stored
+	local -a opts=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--model|--macos)
+				[ $# -ge 2 ] && [ -n "$2" ] || die "$usage"
+				if [ "$1" = --model ]; then model=$2; else macos=$2; fi
+				shift 2 ;;
+			-*) die "$usage" ;;
+			*) [ -z "$who" ] || die "$usage"; who=$1; shift ;;
+		esac
+	done
+	browser_account "$who" || return 0
+	out=$(py browser-data config "$ACC_KEY" target "${model:--}" "${macos:--}") || browser_fail "$out" "没查出来"
+	IFS=$'\t' read -r scope tid tname cur_model cur_os hw new <<< "$out"
+	if [ "$scope" = team ]; then where="改的是「${tname}」给它定的那一份：拿到这个账号的每台 Mac 下次打开它时都换上"
+	elif [ "$tname" != - ]; then where="只改这台 Mac，以后不跟着「${tname}」定的换"
+	else where="只改这台 Mac"; fi
+	if [ -z "$model$macos" ]; then
+		need_tty
+		title="指定 ${ACC_NAME} 的浏览器"
+		note="网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。${where}"
+		[ -n "$PROMPT_GUI" ] || { say ""; say "${C_B}${title}${C_0}$([ "$hw" = - ] || printf '（现在是 %s）' "$hw")"; say "  ${note}"; }
+		def=""
+		while IFS=$'\t' read -r id line first; do
+			[ -n "$id" ] || continue
+			opts+=("${id}"$'\t'"${line}"$'\t'"macOS ${first} 起")
+			[ -n "$def" ] && [ "$id" != "$cur_model" ] || def=$id
+		done <<< "$(py browser-data models all)"
+		model=$(choose_opt browser.config_model "$title" "$note" "哪一款 Mac？" "$def" "先不改" "${opts[@]}") || { info "没有改动"; gui_cancelled; return 1; }
+		opts=() def=""
+		while IFS= read -r id; do   # 新的在前；现在的系统这一款装不上的，默认是它最早的那一版
+			[ -n "$id" ] || continue
+			opts+=("${id}"$'\t'"macOS ${id}"$'\t'"$([ "$id" != "$cur_os" ] || printf '现在的')")
+			[ "$def" = "$cur_os" ] || def=$id
+		done <<< "$(py browser-data models "$model")"
+		macos=$(choose_opt browser.config_os "$title" "$note" "哪一版 macOS？" "$def" "先不改" "${opts[@]}") || { info "没有改动"; gui_cancelled; return 1; }
+		picked=1
+		out=$(py browser-data config "$ACC_KEY" target "$model" "$macos") || browser_fail "$out" "没查出来"
+		IFS=$'\t' read -r scope tid tname cur_model cur_os hw new <<< "$out"
+	fi
+	if [ "$new" = - ]; then
+		okay "${ACC_NAME} 的浏览器本来就是这样：${hw}"
+		gui_done browser_config "${ACC_NAME} 的浏览器本来就是这样：${hw}" "$ACC_KEY"
+		return 0
+	fi
+	if [ -z "$picked" ]; then
+		if [ -n "$model" ] && [ "$model" != "$cur_model" ]; then what="网站会当成换了一台电脑，可能要重新验证登录"; else what="网站看着像是这台电脑换了系统的版本"; fi
+		consent browser_config "${ACC_ID}:set:${model:--}:${macos:--}" "指定 ${ACC_NAME} 的浏览器" "把 ${ACC_NAME} 的浏览器换成 ${new} 吗？" \
+			"$([ "$hw" = - ] || printf '现在是 %s。' "$hw")${what}；Cookie、书签这些不动。${where}" y
+		case $? in
+			0) ;;
+			1) info "没有更换"; return 0 ;;
+			*) die "要先同意：在终端里运行 ${CMD} browser config set $(shq "$ACC_NAME")${model:+ --model ${model}}${macos:+ --macos ${macos}}（会先问你）" ;;
+		esac
+	fi
+	if [ "$scope" = team ]; then
+		out=$(py team-browser-config "$tid" pick "${TOOL}:${ACC_EMAIL}" "${model:--}" "${macos:--}") || {
+			case "$out" in
+				quota$'\t'*) FAIL_CODE=browser_quota die "${out#*$'\t'}" ;;
+				bad_model$'\t'*) FAIL_CODE=browser_config_bad die "${out#*$'\t'}" ;;
+			esac
+			team_fail "$out" "没改成"
+		}
+		{ IFS= read -r tname; IFS= read -r x; IFS= read -r x; IFS= read -r rev; IFS= read -r new; IFS= read -r stored; } <<< "$out"
+		okay "${ACC_NAME} 的浏览器定成了 ${new}（「${tname}」给它定的第 ${rev} 版）$([ "$stored" = - ] || printf '；%s' "$(team_stored "$stored")")"
+		say "  拿到它的每台 Mac 下次打开它的浏览器时换上"
+		gui_done browser_config "${ACC_NAME} 的浏览器定成了 ${new}，下次打开时换上" "$ACC_KEY"
+		team_settle
+	else
+		out=$(py browser-data config "$ACC_KEY" set "${model:--}" "${macos:--}") || browser_fail "$out" "没换成"
+		okay "${ACC_NAME} 的浏览器换成了 ${out#*$'\t'}：下次打开它的浏览器时生效"
+		gui_done browser_config "${ACC_NAME} 的浏览器换成了 ${out#*$'\t'}，下次打开时生效" "$ACC_KEY"
+	fi
+}
+
+cmd_browser_config() {   # cca [codex|agy] browser config [账号] | config set [账号] … | config models | config team|own [账号]：这个账号的浏览器是什么样的电脑、和
+	# Team 给它定的一样不一样。team 是改用 Team 定的那一份，own 是换回这台 Mac 自己原来的：网站会当成换了一台电脑，所以先要同意（browser_config：
+	# 图形界面、远程管理带着 CCA_GRANT 重跑），下次打开这个账号的浏览器时生效。怎么算的在 cli/src/cmd/browser/config.rs
 	local to="" out st team rev theirs now own dst q msg color=""
-	case "${1:-}" in team|own) to=$1; shift ;; esac
-	[ $# -le 1 ] || die "用法: ${CMD} browser config [账号] | config team|own [账号]"
+	case "${1:-}" in
+		team|own) to=$1; shift ;;
+		set) shift; browser_config_set "$@"; return ;;
+		models) [ $# -eq 1 ] || die "用法: ${CMD} browser config models"; py browser-data models show; return ;;
+	esac
+	[ $# -le 1 ] || die "用法: ${CMD} browser config [账号] | config set [账号] [--model 机型] [--macos 版本] | config models | config team|own [账号]"
 	browser_account "${1:-}" || return 0
 	if [ -z "$to" ]; then
 		[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=--color
@@ -8796,6 +8896,17 @@ team_hook() {   # 启动时：这台设备在 Team 里、距上次同步配置�
 	( unset CCA_EVENTS CCA_GRANT CCA_RO CCA_TTY; perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" _team-sync </dev/null >/dev/null 2>&1 3<&- & )
 }
 
+kernel_hook() {   # 启动时：这台 Mac 上装着 CCA-Chromium、6 小时没查过新版的，在后台查一次；有账号跟着自动更新就装好（clients/kernel.rs，docs/dev/browser.md
+	# 「内核的自动更新」）。开着的窗口不受影响，账号下次打开时用新的。App 开着时它也查，谁先查都行：manager.lock 和查过的时间是共用的
+	local dir="$CCA_HOME/kernels/cca-chromium"
+	[ -f "$dir/current.json" ] || return 0
+	on_linux && return 0
+	dev_mode && return 0
+	[ -z "$(find "$dir/checked" -mmin -360 2>/dev/null)" ] || return 0
+	touch "$dir/checked"
+	( unset CCA_EVENTS CCA_GRANT CCA_RO CCA_TTY; perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" _kernel-update </dev/null >/dev/null 2>&1 3<&- & )
+}
+
 team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team 同步一次配置。手里的那一份变了（新的一版、被移除、记录没了）就马上 team_settle：
 	                 # 账号表照它改、同步路由器（在家时；要重载 OpenClash 的不问、不重载，等下次启动问）、内置代理的端口池跟上、改启动器。
 	                 # 以前只换本机存的那一份，路由器和内置代理的分流要等下次启动账号才跟上（App 的「节点分流」页一直是旧的）
@@ -9058,7 +9169,7 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    还没激活的开免费版（不用注册），激活过的说现在怎样；--code 是输激活码
       cca team browser-profile Team [list | add 账号 | rm 账号 | swap 换下的账号 换上的账号 | sync | rotate-key 账号]
                                                    哪些账号启用独立浏览器（占这一档的名额）；swap 是换下一个、换上一个
-      cca team browser-config Team [list | set 账号 | new 账号 [机型]]
+      cca team browser-config Team [list | set 账号 | new 账号 [机型 [macOS 的版本]]]
                                                    给账号定的浏览器配置（什么样的电脑）：拿到这个账号的每台 Mac 都用同一份，网站
                                                    看到的始终是同一台电脑。set 是用这台 Mac 现在的那一份，new 是重新生成一份
       cca team publish Team                        和服务器对一遍、发布配置"
@@ -10051,12 +10162,13 @@ team_browser_profile() {   # cca team browser-profile Team [list | add 账号 | 
 	esac
 }
 
-TEAM_BC_USAGE="用法: cca team browser-config Team [list | set 账号 | new 账号 [机型]]"
+TEAM_BC_USAGE="用法: cca team browser-config Team [list | set 账号 | new 账号 [机型 [macOS 的版本]]]"
 
-team_browser_config() {   # cca team browser-config Team [list | set 账号 | new 账号 [机型]]：给账号定的浏览器配置（什么样的电脑），跟着 Team 的配置加密发到拿到
-	# 账号的每台 Mac。set 是换成这台 Mac 正在用的；new 是重新生成一份，没写机型时问（不能问就随机）
-	[ $# -ge 1 ] && [ $# -le 4 ] || die "$TEAM_BC_USAGE"
-	local team="$1" verb="${2:-list}" who="${3:-}" tier="${4:-}" out id label name x e rev hw stored color=""
+team_browser_config() {   # cca team browser-config Team [list | set 账号 | new 账号 [机型 [macOS 的版本]]]：给账号定的浏览器配置（什么样的电脑），跟着 Team 的
+	# 配置加密发到拿到账号的每台 Mac。set 是换成这台 Mac 正在用的；new 是重新生成一份，没写机型时问（不能问就随机）。只换机型、系统、别的不动的是
+	# cca browser config set（browser_config_set）
+	[ $# -ge 1 ] && [ $# -le 5 ] || die "$TEAM_BC_USAGE"
+	local team="$1" verb="${2:-list}" who="${3:-}" tier="${4:-}" os="${5:-}" out id label name x e rev hw stored color=""
 	local -a opts=()
 	case "$verb" in
 		ls|list)
@@ -10076,7 +10188,7 @@ team_browser_config() {   # cca team browser-config Team [list | set 账号 | ne
 			fi ;;
 		*) die "$TEAM_BC_USAGE" ;;
 	esac
-	out=$(py team-browser-config "$team" "$verb" "$who" ${tier:+"$tier"}) || team_fail "$out" "没改成"
+	out=$(py team-browser-config "$team" "$verb" "$who" ${tier:+"$tier"} ${os:+"$os"}) || team_fail "$out" "没改成"
 	{ IFS= read -r name; IFS= read -r x; IFS= read -r e; IFS= read -r rev; IFS= read -r hw; IFS= read -r stored; } <<< "$out"
 	if [ "$stored" = - ]; then
 		okay "${e} 的浏览器配置本来就是这一份（${hw}，第 ${rev} 版）"
@@ -11786,6 +11898,9 @@ EOF
   cca browser config [账号] | config team|own [账号]
                              网站看到的是什么样的电脑（机型、芯片、屏幕……，一直不变，改别名、恢复、换 Mac 都跟着走）。Team 给
                              账号定了一份时各台 Mac 用同一份：team 是改用 Team 的，own 是换回这台 Mac 自己原来的
+  cca browser config set [账号] [--model 机型] [--macos 版本]
+                             指定是哪一款 Mac、哪一版 macOS（不写就让你选，能选的：cca browser config models）。Team 的管理员
+                             改的是每台 Mac 的，别人只改这台的；换机型网站会当成换了电脑，可能要重新验证登录
   cca browser backup [账号] | restore [账号] [编号]
                              备份 / 恢复这个账号浏览器的资料（登录状态、Local Storage、IndexedDB、书签……，缓存不算；每个账号
                              留最近 5 份，恢复前先自动备份现在的）。只在这台 Mac 上恢复得了；要先退出这个账号的浏览器窗口
@@ -11794,6 +11909,8 @@ EOF
                              加密的文件，在另一台 Mac 上导入同一个账号（先自动备份那边现在的）
   cca browser kernel [status|install|update|rollback]
                              独立浏览器（CCA-Chromium）的版本：看、安装、更新、退回上一版；开着的窗口不受影响（cca clients 也管它）
+  cca browser kernel auto [on|off] [账号]
+                             有新版会在后台自动装好，账号下次打开时换上；off 是这个账号停在现在这一版，不跟着更新（默认 on）
   cca browser push [账号] | pull [账号] [版本] | cloud [账号]
                              经激活了浏览器服务的 Team 把资料加密存到云端 / 从云端换回来（只有拿到这个账号的设备解得开）
   cca billing [账号]     用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
@@ -12049,7 +12166,7 @@ main() {
 	# 用 cxa、aga 调用：换成 cca codex …、cca agy …。参数里带着工具，自动更新后用新版本重新执行（exec "$SELF" "$@"）才不会变成 cca …
 	case "${0##*/}" in "$CODEX_ALIAS") set -- codex "$@" ;; "$AGY_ALIAS") set -- agy "$@" ;; esac
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
-	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
+	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
 	unset SWARM_ID SWARM_SEAL CCA_SWARM_LEAD   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务、看板的钩子，环境里带进来的不算
 	case "${1:-}" in
@@ -12078,6 +12195,7 @@ main() {
 		_update-fetch) cmd_update_fetch ;;
 		_policy-fetch) ;;   # 3.6.0 去掉了维护者的映射：以前的版本在后台起的（起的时候还是旧版、跑到这里已经换成新版）什么都不做
 		_team-sync) team_bg_sync ;;   # 后台：各个 Team 同步一次配置，变了马上照它改账号表、同步路由器和内置代理（team_hook 起的）
+		_kernel-update) py client-updates check kernel >/dev/null 2>&1 || : ;;   # 后台：查一次新的 CCA-Chromium，有账号跟着自动更新就装好（kernel_hook 起的）
 		_policy-check|_fill-check|_policy-lock|_team-handoff) die "这条命令 3.6.0 起去掉了：维护者的映射（连同 policy.sh）改用 Team" ;;   # 以前 policy.sh 调的
 		_gui) shift; cmd_gui_api "$@" ;;   # 图形界面的只读接口（macos/PROTOCOL.md）
 		_gui-fetch) cmd_gui_fetch ;;
@@ -12119,6 +12237,7 @@ main() {
 			update_after   # 换了版本以后的第一条命令：各个 Team 马上在后台同步一次配置（team_hook），不等间隔
 			[ ! -d "$CCA_HOME/policy" ] || policy_leftovers   # 3.6.0 去掉了维护者的映射：升级上来的设备上留下的，第一条命令时清掉
 			team_hook
+			kernel_hook
 			gui_hook
 			[ ! -d "$CCA_HOME/hub" ] && [ ! -e "$CCA_HOME/hub-hosted.json" ] && [ ! -e "$CCA_HOME/hub-removed.json" ] || hub_leftovers
 			# 用着 Codex / agy（有它的账号表，或者这次就是 cca codex|agy …）而 cxa / aga 不见了（以前装的 cca 升级上来、被删掉了）：补上

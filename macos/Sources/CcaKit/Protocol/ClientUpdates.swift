@@ -10,6 +10,8 @@ struct ClientUpdatesDoc: CcaDocument, Equatable {
     /// 允许自动更新（「客户端更新」页的开关）：后台检查查到新版本就装，不再先问；只在自动检查开着时是 true。
     /// 旧版 cca 没有这个字段（nil）：没有这个开关
     var autoInstall: Bool?
+    /// CCA-Chromium 查到新版就在后台下载安装（有账号跟着自动更新，cca 4.1.0 起）：和 `autoInstall` 一样，检查要跑完为止
+    var kernelAuto: Bool
     /// 下次该后台检查的时间：App 睡到这时候再来问（关了自动检查、没有客户端时是 nil）
     var nextCheckEpoch: Double?
     var clients: [ClientUpdateEntry]
@@ -18,6 +20,7 @@ struct ClientUpdatesDoc: CcaDocument, Equatable {
         case version, kind, mode, clients
         case generatedEpoch = "generated_epoch"
         case autoInstall = "auto_install"
+        case kernelAuto = "kernel_auto"
         case nextCheckEpoch = "next_check_epoch"
     }
 
@@ -29,8 +32,12 @@ struct ClientUpdatesDoc: CcaDocument, Equatable {
         generatedEpoch = c.double(.generatedEpoch)
         mode = c.string(.mode)
         autoInstall = c.bool(.autoInstall)
+        kernelAuto = c.bool(.kernelAuto) ?? false
         clients = c.lossyArray(ClientUpdateEntry.self, .clients) ?? []
     }
+
+    /// 检查的时候可能顺带装上
+    var checkInstalls: Bool { autoInstall == true || kernelAuto }
 
     /// 有下载好、等桌面客户端退出后自动安装的：客户端退出时 App 马上检查一次（cca 会装上）
     var autoInstallPending: Bool { clients.contains(where: \.autoInstallPending) }

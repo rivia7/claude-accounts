@@ -554,7 +554,7 @@ class AccountPagesTest {
         )
         assertEquals("浏览器服务：1/3 个账号用独立浏览器", Texts.teamBrowser(HostBrowserPlan("free", "Free", "entry", 1, 3, 1825578000.0, false), now))
         val over = Texts.teamBrowser(plan.copy(label = "Max", expired = true), now)
-        assertTrue(over, over.startsWith("浏览器服务的 Max 套餐 ") && over.endsWith("到期了：启用过的照常能用，再启用账号、存到云端按免费版算"))
+        assertTrue(over, over.startsWith("浏览器服务的 Max 套餐 ") && over.endsWith("到期了：启用过的照常能用，再启用账号按免费版算，云端存不了新的备份"))
         // 还没查到的电脑另列
         val asking = SharingGroups.of(state.peers) { null }
         assertTrue(asking.teams.isEmpty())

@@ -19,7 +19,8 @@ use crate::py::obj::{Dict, List, V};
 use crate::py::time::time;
 use crate::py::{json, path, rand};
 use crate::{dict, re};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::os::unix::fs::MetadataExt;
 
 const BUILTIN_CATALOG_JSON: &str = include_str!("fingerprint_catalog.json");
 
@@ -79,14 +80,27 @@ pub fn catalog_override_path() -> String {
     path::join_all(&[&CCA_HOME, "kernels", "cca-chromium", "fingerprint_catalog.json"])
 }
 
-/// 加载当前生效的指纹目录：内置基线 + 热更新的 `kernels/cca-chromium/fingerprint_catalog.json` 无损合并
+/// 热更新的那一份的改动时间、大小：没有是 None
+type Stamp = Option<(i64, i64, u64)>;
+
+/// 加载当前生效的指纹目录：内置基线 + 热更新的 `kernels/cca-chromium/fingerprint_catalog.json` 无损合并。一个账号一个账号地看时
+/// （`_gui state`）要好几次：文件没动过就用上次拼好的
 pub fn load_effective_catalog() -> Dict {
-    let base = builtin_catalog();
+    thread_local! {
+        static LAST: RefCell<Option<(Stamp, Dict)>> = const { RefCell::new(None) };
+    }
     let over_path = catalog_override_path();
-    let Some(inc) = load_quiet(&over_path).and_then(|v| v.as_dict()) else {
-        return base;
+    let stamp: Stamp = std::fs::metadata(&over_path).ok().map(|m| (m.mtime(), m.mtime_nsec(), m.len()));
+    if let Some(d) = LAST.with(|c| c.borrow().as_ref().filter(|(s, _)| *s == stamp).map(|(_, d)| d.copy())) {
+        return d;
+    }
+    let base = builtin_catalog();
+    let got = match load_quiet(&over_path).and_then(|v| v.as_dict()) {
+        Some(inc) => merge_catalogs(&base, &inc),
+        None => base,
     };
-    merge_catalogs(&base, &inc)
+    LAST.with(|c| *c.borrow_mut() = Some((stamp, got.copy())));
+    got
 }
 
 fn merge_catalogs(base: &Dict, inc: &Dict) -> Dict {
@@ -121,6 +135,10 @@ fn merge_catalogs(base: &Dict, inc: &Dict) -> Dict {
             let Some(d) = item.as_dict() else { continue };
             let Some(id) = d.str("id").filter(|s| !s.is_empty()) else { continue };
             if let Some(slot) = tiers.iter_mut().find(|t| t.str("id").as_deref() == Some(&*id)) {
+                // 那一份可能还不认得这一项（cca-browser 的目录以前没有）：留着内置的
+                if let Some(min) = slot.str("min_os").filter(|_| !d.has("min_os")) {
+                    d.set("min_os", &*min);
+                }
                 *slot = d;
             } else {
                 tiers.push(d);
@@ -218,6 +236,7 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
         tiers.swap_remove(idx)
     };
 
+    let os = draw_os_version(&chosen, seed as u64);
     let quotas: Vec<i64> = cat
         .list("storage_quotas_gb")
         .map(|l| l.items().into_iter().filter_map(|q| q.as_int()).filter(|q| *q >= 64).collect())
@@ -232,7 +251,7 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
         "fp_v" => FINGERPRINT_POLICY_VERSION,
         "seed" => seed,
         "os" => "macos",
-        "os_version" => "",
+        "os_version" => os.as_str(), // 这个机型装得上的里面挑的，从此不变
         "brand" => "Chrome",
         "brand_version" => "",
         "hardware_tier_id" => chosen.str("id").unwrap_or_default().as_ref(),
@@ -262,7 +281,7 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
     }
 }
 
-/// 把一档硬件写进指纹（管理员给账号换一个机型：config.rs 的 fresh）；种子、存储这些别的不动
+/// 把一档硬件写进指纹（给账号指定机型：config.rs 的 fresh、set）；种子、存储、系统的版本这些别的不动
 pub fn apply_tier(fp: &Dict, tier: &Dict) {
     if let Some(id) = tier.str("id") {
         fp.set("hardware_tier_id", &*id);
@@ -303,6 +322,7 @@ pub fn valid_fingerprint(d: &Dict) -> Option<Dict> {
     let d = d.copy();
     upgrade_policy(&d);
     let out = sample_apple_silicon_fingerprint();
+    out.set("os_version", ""); // 原来没写定的还是没写定：补上的是新抽的那一份的，和这份配置没关系
     for (k, v) in d.items() {
         out.set(k, v);
     }
@@ -322,20 +342,106 @@ pub fn chip_of(rec: &Dict) -> Option<String> {
     re!(r"ANGLE Metal Renderer:\s*([^,)]+)").search(&rend).map(|m| m.g(1).trim().to_string())
 }
 
-/// 按种子确定性挑选 macOS 真实系统版本号（`X.Y.Z`，对齐 UA-CH `platformVersion`）
-pub fn select_deterministic_os_version(os_name: &str, seed: u64) -> String {
-    let cat = load_effective_catalog();
+/// 目录里一种系统的各个版本（`X.Y.Z`，旧的在前）
+pub fn os_pool(os_name: &str) -> Vec<String> {
     let plat = if matches!(os_name, "windows" | "linux") { os_name } else { "macos" };
-    let pool: Vec<String> = cat
+    load_effective_catalog()
         .dict("os_versions")
         .and_then(|d| d.list(plat).or_else(|| d.list("macos")))
         .map(|l| l.items().into_iter().filter_map(|v| v.as_str().map(String::from)).filter(|s| !s.is_empty()).collect())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// 按种子确定性挑选 macOS 真实系统版本号（`X.Y.Z`，对齐 UA-CH `platformVersion`）：不看机型，写定、核对在 [`os_version_of`]
+pub fn select_deterministic_os_version(os_name: &str, seed: u64) -> String {
+    let pool = os_pool(os_name);
     if pool.is_empty() {
         return "15.7.2".to_string();
     }
     let idx = (splitmix64(seed, 0x302) as usize) % pool.len();
     pool[idx].clone()
+}
+
+/// 比版本用的三段（`26.3` 和 `26.3.0` 一样）
+fn ver3(s: &str) -> [u64; 3] {
+    let t = ver_tuple(s);
+    std::array::from_fn(|i| t.get(i).copied().unwrap_or(0))
+}
+
+/// 一个机型最早能装哪一版 macOS（Mac 装不了比出厂时更旧的系统）：目录里那一档写着的（`min_os`，照各机型出厂带的）；没写的照芯片是第几代推，
+/// M3 及以前的目录里的都装得上，是空的
+fn min_os(tier: Option<&Dict>, chip: &str) -> String {
+    if let Some(v) = tier.and_then(|t| t.str("min_os")).filter(|s| !s.trim().is_empty()) {
+        return v.trim().to_string();
+    }
+    let gen = re!(r"\bM(\d+)").search(chip).and_then(|m| m.g(1).parse::<u64>().ok()).unwrap_or(0);
+    match gen {
+        0..=3 => String::new(),
+        4 => "15.0.0".into(),
+        // M5 是 macOS 26 那一年的，M6 是 27：再往后照一年一代推
+        n => format!("{}.0.0", n + 21),
+    }
+}
+
+/// 目录里 macOS 的这一档（`hardware_tier_id`）
+fn tier_of(id: &str) -> Option<Dict> {
+    let all = load_effective_catalog().list("hardware_tiers")?;
+    all.items().into_iter().filter_map(|v| v.as_dict()).find(|d| d.str("id").as_deref() == Some(id))
+}
+
+/// 目录里这一档机型装得上的 macOS，旧的在前。一个都装不上的（目录比机型旧）给最新的那一个
+pub fn os_versions_for(tier: &Dict) -> Vec<String> {
+    let pool = os_pool("macos");
+    let min = ver3(&min_os(Some(tier), &tier.str("chip").unwrap_or_default()));
+    let at = pool.iter().position(|v| ver3(v) >= min).unwrap_or(pool.len().saturating_sub(1));
+    pool.get(at..).unwrap_or_default().to_vec()
+}
+
+/// 新抽一份配置时写定的系统：按种子在这个机型装得上的里面挑
+pub fn draw_os_version(tier: &Dict, seed: u64) -> String {
+    let pool = os_versions_for(tier);
+    pool.get((splitmix64(seed, 0x302) as usize) % pool.len().max(1)).cloned().unwrap_or_default()
+}
+
+/// 这份配置的机型装得上的 macOS，旧的在前（目录里没有这个机型的照芯片推）
+pub fn os_versions_of(fp: &Dict) -> Vec<String> {
+    let tier = fp.str("hardware_tier_id").filter(|s| !s.is_empty()).and_then(|id| tier_of(&id));
+    os_versions_for(&tier.unwrap_or_else(|| dict! { "chip" => &*fp.str("chip").unwrap_or_default() }))
+}
+
+/// 这几版里和人写的是同一版的（`26.3` 就是 `26.3.0`）
+pub fn find_os_version(list: &[String], want: &str) -> Option<String> {
+    let ok = re!(r"^\d{1,3}(\.\d{1,3}){0,2}$").matches(want);
+    list.iter().find(|v| ok && ver3(v) == ver3(want)).cloned()
+}
+
+/// 这份配置对网站报的系统版本。写定了的就是它，没写定的照种子挑；这个机型装不上的（4.1.0-beta.5 及以前挑的时候不看机型，`M6` 的 Mac
+/// 会报成 macOS 15）换成它装得上的最早的一版：各台设备的目录更新有早有晚，再照种子挑一次的话会不一样
+pub fn os_version_of(fp: &Dict) -> String {
+    let os = fp.str("os").map_or("macos".to_string(), |s| s.to_ascii_lowercase());
+    let seed = fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0).unwrap_or(123_456_789);
+    let said = fp.str("os_version").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let ver = said.unwrap_or_else(|| select_deterministic_os_version(&os, seed as u64));
+    if matches!(os.as_str(), "windows" | "linux") {
+        return ver;
+    }
+    let tier = fp.str("hardware_tier_id").filter(|s| !s.is_empty()).and_then(|id| tier_of(&id));
+    let min = min_os(tier.as_ref(), &fp.str("chip").unwrap_or_default());
+    if ver3(&ver) >= ver3(&min) {
+        return ver;
+    }
+    let pool = os_pool(&os);
+    pool.iter().find(|v| ver3(v) >= ver3(&min)).or(pool.last()).cloned().unwrap_or(ver)
+}
+
+/// 打开浏览器时把系统的版本写定（以前建的记录里是空的，每次现算）：目录里加了新的版本以后，算出来的会变，网站看到的就像是系统一会儿新一会儿旧。
+/// 改了返回 true
+pub fn settle_os_version(fp: &Dict) -> bool {
+    let empty = fp.str("os_version").is_none_or(|s| s.trim().is_empty());
+    if empty {
+        fp.set("os_version", os_version_of(fp));
+    }
+    empty
 }
 
 /// 按种子和 Google 放量权重确定性挑选同主版本的 Chrome 四段真实版本号；目录未收录该主版本时返回空串交由 C++ 内核回退
@@ -612,10 +718,7 @@ pub fn write_launch_identity(
         select_deterministic_browser_version(kernel_cr_ver, seed)
     };
 
-    let explicit_os_ver = fp.str("os_version").map(|s| s.trim().to_string()).unwrap_or_default();
-    let effective_os_ver =
-        if explicit_os_ver.is_empty() { select_deterministic_os_version(&os_plat, seed) } else { explicit_os_ver };
-
+    let effective_os_ver = os_version_of(fp);
     let (exit_ip, exit_cc) = account_exit_geo(key);
     let (langs, primary_lang, accept_lang) = if follow_exit_tz && !exit_cc.is_empty() {
         let l = languages_for_country(&exit_cc);

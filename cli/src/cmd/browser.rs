@@ -15,6 +15,7 @@
 pub mod cdp;
 pub mod config;
 pub mod cookies;
+pub mod hold;
 pub mod identity;
 pub mod kernel;
 pub mod license;
@@ -22,8 +23,8 @@ pub mod pack;
 pub mod setup;
 pub mod switch;
 
-use super::team::commercial::resolve_in;
-use super::team::plans::Paint;
+use super::team::commercial::{resolve_in, AccountBrowserAccess};
+use super::team::plans::{label_of, Paint};
 use super::{arity, Cmd};
 use crate::core::base::{Lock, RO};
 use crate::core::model::{acct_id, adir, parse_key};
@@ -607,9 +608,9 @@ fn copy_cookie_db_to_work(jar: &str, udd: &str) -> R<()> {
 }
 
 /// 这个账号启用了独立浏览器没有、现在用哪个浏览器打开（setup.rs 的 `browser_of`）。启用了、这会儿还用不了的说清楚、停下
-fn browser_now(email: &str) -> R<(bool, Option<kernel::ActiveBrowser>)> {
-    match super::team::commercial::resolve_account_browser(t(), email) {
-        Ok(a) => Ok((a.is_some(), setup::browser_of(a.is_some()))),
+fn browser_now(key: &str) -> R<(bool, Option<kernel::ActiveBrowser>)> {
+    match super::team::commercial::resolve_account_browser(t(), &parse_key(key).1) {
+        Ok(a) => Ok((a.is_some(), setup::browser_of(key, a.is_some()))),
         Err((code, why)) => refuse(code, why),
     }
 }
@@ -623,6 +624,13 @@ fn chrome_now(email: &str) -> bool {
 pub fn last_kernel(live: &str) -> String {
     let state = load_quiet(&path::join(live, KERNEL_STATE)).and_then(|v| v.as_dict());
     state.and_then(|d| d.str("kernel_id")).map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// 上次打开它的是哪一版 CCA-Chromium；没打开过的、上次是 Google Chrome 打开的是空的
+pub fn last_kernel_version(live: &str) -> String {
+    let state = load_quiet(&path::join(live, KERNEL_STATE)).and_then(|v| v.as_dict());
+    let ours = state.filter(|d| d.str("kernel_id").as_deref() == Some(kernel::KernelKind::CcaChromium.id()));
+    ours.and_then(|d| d.str("kernel_version")).map(|s| s.to_string()).unwrap_or_default()
 }
 
 /// 口令（stdin 上的全部；末尾的换行不算）
@@ -654,7 +662,7 @@ fn collect_export_payload(key: &str) -> R<(Dict, usize, usize)> {
     };
     need_closed(&live)?;
 
-    let (_, active) = browser_now(&parse_key(key).1)?;
+    let (_, active) = browser_now(key)?;
     // 独立浏览器存的离线读得出来（钥匙串里是 cca 自己的主密钥），Google Chrome 存的要请它自己读
     let (offline, opaque) = if cookies::is_sqlite_file(&jar) { cookies::extract_cookies(&live)? } else { (Vec::new(), 1) };
     let (version, got) = if !offline.is_empty() || opaque == 0 {
@@ -813,7 +821,7 @@ fn import(key: &str, d: &Dict) -> R<(usize, usize, usize, Option<Backup>)> {
 }
 
 fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, usize, usize, Option<Backup>)> {
-    let (dedicated, active) = browser_now(&parse_key(key).1)?;
+    let (dedicated, active) = browser_now(key)?;
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
     need_closed(&live)?;
@@ -965,7 +973,23 @@ fn auto_text(a: Option<&str>) -> &'static str {
     }
 }
 
-fn require_cloud_access(email: &str) -> R<(super::team::commercial::AccountBrowserAccess, Dict)> {
+/// 能不能存到云端：付费的套餐才有云端备份，到期了的存不上新的。取回、看有哪几份不看这个：以前存的是用户自己的
+fn need_cloud_plan(a: &AccountBrowserAccess) -> R<()> {
+    let Some(g) = a.grant.as_ref().filter(|g| !g.saves_cloud_at(time() as i64)) else { return Ok(()) };
+    let (why, how) = if g.has_cloud() {
+        (format!("「{}」的 {} 套餐到期了，云端存不上新的（以前存的还取得回来）", a.team_name, label_of(&g.plan)), "续上")
+    } else {
+        (format!("「{}」是免费版，没有云端备份（这台 Mac 上的备份照常能用）", a.team_name), "换成付费的套餐")
+    };
+    let next = if a.admin {
+        format!("{how}就能存：cca team upgrade {}", &a.tid[..8])
+    } else {
+        format!("要存的话，请它的管理员{how}")
+    };
+    refuse("browser_no_cloud", format!("{why}：{next}"))
+}
+
+fn require_cloud_access(email: &str) -> R<(AccountBrowserAccess, Dict)> {
     let access = match resolve_in(&super::team::commercial::all_team_browser_views(), t(), email) {
         Ok(Some(a)) => a,
         Ok(None) => {
@@ -1015,6 +1039,7 @@ fn record_cloud_sync(key: &str, rev: &str, cookies_n: usize, bytes_n: u64, dir: 
 
 fn cloud_push(key: &str, email: &str) -> R<()> {
     let (access, meta) = require_cloud_access(email)?;
+    need_cloud_plan(&access)?;
     let Some(k_bytes) = crate::py::hash::from_hex(&access.key_hex).filter(|b| b.len() == 32) else {
         return refuse("browser_team_key", "这台设备拿到的密钥不对：先运行 cca team sync 同步一次");
     };
@@ -1050,6 +1075,7 @@ fn cloud_push(key: &str, email: &str) -> R<()> {
     if code != 200 {
         let msg = reply.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("云端同步失败（HTTP {code}）"));
         let err_code = match code {
+            402 if reply.str("error").as_deref() == Some("no_cloud") => "browser_no_cloud",
             402 => "browser_quota",
             413 => "browser_big",
             _ => "browser_cloud",
@@ -1206,7 +1232,12 @@ fn status(key: &str, paint: Paint) -> R<()> {
             };
             out!("  浏览器    {} {}{how}", b.kind.label(), b.version);
         }
-        Some(_) => out!("  浏览器    {}", ready.summary(&env, paint)),
+        Some(_) => {
+            out!("  浏览器    {}", ready.summary(&env, paint));
+            if let Some(ver) = hold::held(rec.as_ref()) {
+                out!("            不跟着自动更新，停在 {ver}（{} browser kernel auto on {shown}）", tool.cmd);
+            }
+        }
         None => {}
     }
     let list = backups(&acc);
@@ -1225,6 +1256,17 @@ fn status(key: &str, paint: Paint) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// Team 的云端备份，这个账号现在用得了哪些：`save` 存得上、也取得回来；`load` 只能取回以前存的（套餐到期了；免费版没有云端，
+/// 换成它以前存过的也算）；没有的是空的
+fn cloud_of(a: &AccountBrowserAccess, synced: bool) -> &'static str {
+    match &a.grant {
+        Some(g) if a.endpoint.is_empty() || !(g.has_cloud() || synced) => "",
+        Some(g) if g.saves_cloud_at(time() as i64) => "save",
+        Some(_) => "load",
+        None => "",
+    }
 }
 
 /// `_gui state` 账号的 `browser`（PROTOCOL 2.2）：只读，不建记录。env 是几个账号共用的一份（Team、内核、机型的名字）
@@ -1251,13 +1293,17 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
         .and_then(|x| x.as_num())
         .map_or(V::None, |x| V::Int(x.floor() as i64));
     let (_, email) = parse_key(key);
-    let team_profile = resolve_in(&env.views, tool, &email).is_ok_and(|a| a.is_some());
+    let access = resolve_in(&env.views, tool, &email).ok().flatten();
+    let cloud = access.as_ref().map_or("", |a| cloud_of(a, !matches!(cloud_epoch, V::None)));
     let opens = env.opens(tool, &email);
+    let ours = opens.filter(|b| b.kind == kernel::KernelKind::CcaChromium);
     let switch = setup::of(env, Some(tool), &email);
     // 用本机的 Google Chrome 的：没有机型、配置，别的都好了；能换成独立浏览器的说怎么换（Intel 的没有对应的安装包）
     let chrome = opens.is_some_and(|b| b.kind == kernel::KernelKind::SystemChrome);
     let offer = chrome && !switch.ready() && kernel::host_arch() != "x86_64";
     let team = config::team_config(&env.views, tool, &email).filter(|_| !chrome);
+    // 给了它独立浏览器的那个 Team：能指定机型、系统
+    let giver = super::team::commercial::find_in(&env.views, tool, &email).filter(|_| access.is_some()).map(|v| &v.team);
     V::Dict(dict! {
         "kind" => opens.map_or(V::None, |b| V::from(b.kind.id())),
         "id" => rec.as_ref().map_or(V::None, |r| r.at("id")),
@@ -1266,13 +1312,16 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
         "device" => rec.as_ref().and_then(|r| r.get("device")).filter(|d| d.is_str()).unwrap_or(V::None),
         "from" => from,
         "cloud_synced_epoch" => cloud_epoch,
-        "team_profile" => team_profile,
+        "team_profile" => access.is_some(),
+        "cloud" => if cloud.is_empty() { V::None } else { V::from(cloud) },
         // 还打不开时差哪一步（装内核、给账号启用……）；打得开的是 ready
         "setup" => if opens.is_some() { setup::ready_doc(&switch) } else { switch.doc() },
         // 用着本机的 Google Chrome、能换成独立浏览器：同 setup 的样子
         "offer" => if offer { switch.doc() } else { V::None },
         // 这个账号的浏览器是什么样子的电脑、和 Team 定的对得怎样（用本机的 Chrome 的没有）
-        "config" => if chrome { V::None } else { config::state_view(&acc, rec.as_ref(), team.as_ref(), &env.models) },
+        "config" => if chrome { V::None } else { config::state_view(&acc, rec.as_ref(), team.as_ref(), giver, &env.models) },
+        // 用哪一版 CCA-Chromium、跟不跟着自动更新（cca browser kernel auto）；用本机的 Chrome 的、还打不开的没有
+        "kernel" => ours.map_or(V::None, |b| hold::state_view(rec.as_ref(), b)),
         "used" => has_content(&path::join(&acc, "chrome")),
         "keep" => KEEP as i64,
         "backups" => V::List(List::from_vec(list)),
@@ -1281,7 +1330,9 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
 
 /// py browser-data status|backup|pick|restore|export|peek|import …（bash 的 cmd_browser_data）：
 /// - `status 账号 [--color]`：给人看的几行
-/// - `config 账号 [peek|team|own]`：浏览器的硬件配置——给人看的几行、给 bash 拼问题的一行、改用 Team 的或者这台自己的
+/// - `config 账号 [peek|team|own|target [机型|- 系统|-]|set 机型|- 系统|-]`：浏览器的硬件配置——给人看的几行、给 bash 拼问题的一行、改用 Team 的或者
+///   这台自己的、指定机型和系统以前问改的是哪一份会换成什么样、只在这台上指定
+/// - `models all|show|机型`：能指定的机型和系统
 /// - `backup 账号`：编号、大小、文件数、清掉了几份旧的
 /// - `pick 账号 [latest|第几新|编号]`：编号、时间、大小、为什么（恢复前给人确认）
 /// - `restore 账号 [latest|第几新|编号]`：编号、时间、自动备份的编号（没有是空行）
@@ -1289,8 +1340,11 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
 /// - `peek 文件`（口令在 stdin）：工具、邮箱、别名、导出的时间、哪台设备、Cookie 数
 /// - `import 账号 文件`（口令在 stdin）：写进去的 Cookie 数、过期的、没收下的、自动备份的编号（没有是空行）
 pub fn cmd_browser_data(args: &[String]) -> R<()> {
-    arity("cmd_browser_data", args, 2, 4)?;
+    arity("cmd_browser_data", args, 2, 5)?;
     let op = args[0].as_str();
+    if op == "models" {
+        return config::cmd_models(&args[1]);
+    }
     if op == "kind" {
         let file = &args[1];
         let m = match std::fs::metadata(file) {
@@ -1369,6 +1423,19 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
                 Ok(())
             }
             "peek" => config::peek(key),
+            // 指定机型、系统：启用了独立浏览器的才有这一份配置
+            x @ ("target" | "set") => match super::team::commercial::resolve_account_browser(t(), &email) {
+                Ok(Some(_)) => {
+                    let given = |i: usize| Some(super::arg(args, i, "-")).filter(|s| !matches!(*s, "" | "-"));
+                    let what = if x == "set" { config::assign } else { config::target_line };
+                    what(key, given(3), given(4))
+                }
+                Ok(None) => refuse(
+                    "browser_config_none",
+                    format!("{} 还没有启用独立浏览器，没有固定的硬件配置：{} browser setup", name_now(), t().cmd),
+                ),
+                Err((code, why)) => refuse(code, why),
+            },
             "team" | "own" => {
                 let _lock = Lock::acquire()?;
                 config::switch(key, args[2].as_str())
@@ -1381,9 +1448,14 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
                 for l in config::lines(&acc, rec.as_ref(), team.as_ref(), &name_now(), t().cmd, true) {
                     out!("{l}");
                 }
+                let shown = crate::py::text::sh_quote(&name_now());
+                out!("  换一种      指定机型、macOS 的版本：{} browser config set {shown}", t().cmd);
                 Ok(())
             }
-            x => refuse("browser_usage", format!("只有 team（用 Team 定的）和 own（用这台自己的），不认识 {x}")),
+            x => refuse(
+                "browser_usage",
+                format!("只有 team（用 Team 定的）、own（用这台自己的）和 set（指定机型、系统），不认识 {x}"),
+            ),
         },
         "backup" => {
             need_closed(&live)?;

@@ -69,10 +69,7 @@ pub fn prune(config: &Dict) {
 
 /// 这台设备上这个账号的目录（不在这台设备的账号表里的也给得出：照邮箱算）
 pub fn account_dir(tool: &Tool, email: &str) -> String {
-    let key = load_quiet(&tool.table)
-        .and_then(|t| t.as_dict())
-        .and_then(|t| t.keys().into_iter().find(|k| parse_key(k).1.to_lowercase() == email))
-        .map_or_else(|| email.to_string(), |k| k.to_string());
+    let key = key_of(tool, email).unwrap_or_else(|| email.to_string());
     path::join_all(&[&tool.sroot, "accounts", &acct_id(&key, tool)])
 }
 
@@ -92,7 +89,7 @@ pub fn ensure(t: &Team, a: &Dict) -> usize {
             continue;
         }
         let mine = local_fp(tool, &email).and_then(|fp| conf::entry(None, &fp, &t.device));
-        let Some(entry) = mine.clone().or_else(|| conf::entry(None, &conf::fresh(None)?, &t.device)) else { continue };
+        let Some(entry) = mine.clone().or_else(|| conf::entry(None, &conf::fresh(None, None).ok()?, &t.device)) else { continue };
         put(&config, tool, &email, entry);
         if let Some(mine) = mine {
             follow(t, tool, &email, &mine);
@@ -222,12 +219,19 @@ pub fn problems(doc: &Dict) -> Option<String> {
     (!ok).then(|| "browser_configs 不对".into())
 }
 
-/// `py team-browser-config Team list|set 账号|new 账号 [机型的编号] [--color] | models`（`cca team browser-config`）：
+/// 这个账号在这台设备的账号表里的键
+fn key_of(tool: &Tool, email: &str) -> Option<String> {
+    let table = load_quiet(&tool.table)?.as_dict()?;
+    table.keys().into_iter().find(|k| parse_key(k).1.to_lowercase() == email).map(|k| k.to_string())
+}
+
+/// `py team-browser-config Team list|set 账号|new 账号 [机型的编号 [系统]]|pick 账号 机型|- 系统|- [--color] | models`（`cca team browser-config`）：
 /// - `list`：给人看的几行：一个账号一行，硬件、第几版、谁在什么时候定的
-/// - `set`：换成这台 Mac 正在用的；`new`：重新生成一份（可以指定机型）。stdout：Team 的名字、工具、邮箱、第几版、硬件、存上了几台设备的配置
+/// - `set`：换成这台 Mac 正在用的；`new`：重新生成一份（可以指定机型、系统）；`pick`：在现在那一份上换机型、系统，种子这些不动
+///   （`cca browser config set` 用的）。stdout：Team 的名字、工具、邮箱、第几版、硬件、存上了几台设备的配置（没变的是 -）
 /// - `models`：能选的机型，一行一个：编号、名字
 pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
-    const USE: &str = "用法: cca team browser-config Team [list | set 账号 | new 账号 [机型]]";
+    const USE: &str = "用法: cca team browser-config Team [list | set 账号 | new 账号 [机型 [系统]]]";
     let paint = Paint::of(args.iter().any(|a| a == "--color"));
     let args: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--color").collect();
     if args == ["models"] {
@@ -236,11 +240,13 @@ pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
         }
         return Ok(());
     }
-    let (sel, verb, who, tier) = match args.as_slice() {
-        [s] | [s, "list"] => (*s, "list", "", None),
-        [s, "set", who] => (*s, "set", *who, None),
-        [s, "new", who] => (*s, "new", *who, None),
-        [s, "new", who, tier] => (*s, "new", *who, Some(*tier)),
+    let given = |s: &'_ &'_ str| Some(s.to_string()).filter(|s| !matches!(s.as_str(), "" | "-"));
+    let (sel, verb, who, tier, os) = match args.as_slice() {
+        [s] | [s, "list"] => (*s, "list", "", None, None),
+        [s, "set", who] => (*s, "set", *who, None, None),
+        [s, "new", who] => (*s, "new", *who, None, None),
+        [s, "new", who, tier] => (*s, "new", *who, given(tier), None),
+        [s, v @ ("new" | "pick"), who, tier, os] => (*s, *v, *who, given(tier), given(os)),
         _ => return fail("usage", USE),
     };
     let (t, a, _lk) = admin::open_admin_for_team(sel)?;
@@ -294,28 +300,53 @@ pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
         );
     }
     let prev = get(&config, tool.name, &email);
-    let fp = if verb == "set" {
-        let Some(fp) = local_fp(tool.name, &email) else {
-            return fail(
-                "no_local",
-                &format!("这台 Mac 上还没打开过 {email} 的浏览器，没有可以发出去的配置：先打开一次，或者用 new 重新生成"),
-            );
-        };
-        fp
-    } else {
-        let Some(fp) = conf::fresh(tier) else {
-            return fail("bad_model", "不认得的机型：cca team browser-config 里选，或者不写、随机抽一种");
-        };
-        fp
+    let got = match verb {
+        "set" => match local_fp(tool.name, &email) {
+            Some(fp) => Ok(fp),
+            None => {
+                return fail(
+                    "no_local",
+                    &format!("这台 Mac 上还没打开过 {email} 的浏览器，没有可以发出去的配置：先打开一次，或者用 new 重新生成"),
+                )
+            }
+        },
+        // Team 现在那一份上改；还没定过的在这台正在用的上面改
+        "pick" => {
+            let base = prev.as_ref().and_then(|p| p.dict("fp")).and_then(|p| conf::unpack(&p));
+            match base.or_else(|| local_fp(tool.name, &email)) {
+                Some(fp) => conf::pick(&fp, tier.as_deref(), os.as_deref()),
+                None => conf::fresh(tier.as_deref(), os.as_deref()),
+            }
+        }
+        _ => conf::fresh(tier.as_deref(), os.as_deref()),
+    };
+    let fp = match got {
+        Ok(fp) => fp,
+        Err((_, why)) => return fail("bad_model", &why),
     };
     let Some(next) = conf::entry(prev.as_ref(), &fp, &t.device) else {
         return fail("no_local", "这台 Mac 上这个账号的浏览器配置不完整，没有发出去：用 new 重新生成一份");
     };
     // 和原来的一样：不涨版本，别的设备不用动
     let same = prev.as_ref().and_then(|p| p.dict("fp")).is_some_and(|p| V::Dict(p).py_eq(&next.at("fp")));
-    let shown = if same { prev.unwrap_or(next) } else { next };
+    let shown = if same { prev.clone().unwrap_or(next) } else { next };
     let mut stored = 0;
     if !same {
+        // 这个账号就是现在这个工具的、在这台上：换得太多次、拿不到新配置的授权的话先说，不发给大家
+        if let Some(key) = key_of(tool, &email).filter(|_| tool.name == crate::core::tool::t().name) {
+            if let Err((_, why)) = conf::license_first(&key, &fp)? {
+                return fail("quota", &why);
+            }
+        }
+        // 这台用的就是改以前那一份的，先记成跟着 Team：改好的下次打开时换上（不记的话会当成这台自己的、不换）
+        let was = match verb {
+            "set" => None,
+            "pick" => prev.or_else(|| conf::entry(None, &local_fp(tool.name, &email)?, &t.device)),
+            _ => prev,
+        };
+        if let Some(was) = was {
+            follow(&t, tool.name, &email, &was);
+        }
         put(&config, tool.name, &email, shown.copy());
         a.set("config", config);
         stored = admin::save_and_publish_if_attached(&t, &a)?;
@@ -354,7 +385,7 @@ mod tests {
     }
 
     fn entry() -> Dict {
-        conf::entry(None, &conf::fresh(None).expect("抽得出"), "mac").expect("有种子")
+        conf::entry(None, &conf::fresh(None, None).expect("抽得出"), "mac").expect("有种子")
     }
 
     #[test]

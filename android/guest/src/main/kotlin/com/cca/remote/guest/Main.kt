@@ -21,6 +21,7 @@ import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostSession
@@ -189,7 +190,8 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "inline" to s.inlineOn, "lan" to s.lanOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
-        "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
+        "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "browser_macs" to macsJSON(s.macs),
+        "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
     )
 }
 
@@ -221,16 +223,23 @@ fun fingerprintJSON(f: AccountFingerprint?): Any? {
 fun busyJSON(b: AccountFingerprintBusy?): Any? =
     b?.let { mapOf("by" to it.by, "since" to it.since, "here" to it.here, "queued" to it.queued, "wait_by" to it.waitBy) }
 
-/** 账号浏览器的资料：解开、清理以后的样子（不给是 null；备份是 [编号, 时间, 大小, 为什么]，最新的在前） */
+/**
+ * 账号浏览器的资料：解开、清理以后的样子（不给是 null；pick 是 [机型, 系统, 是不是 Team 定的那一份]，ker 是 [版本, 跟不跟着自动更新, 更新的一版]，备份是
+ * [编号, 时间, 大小, 为什么]，最新的在前）
+ */
 fun browserJSON(b: AccountBrowser?): Any? =
     b?.let {
         mapOf(
             "id" to it.id, "need" to it.need, "chrome" to it.chrome, "hw" to it.hardware, "cfg" to it.config, "rev" to it.revision,
-            "hwt" to it.teamHardware, "own" to it.ownKept, "made" to it.createdEpoch, "dev" to it.device,
+            "hwt" to it.teamHardware, "own" to it.ownKept,
+            "pick" to it.pick?.let { p -> listOf(p.model, p.os, p.team) }, "ker" to it.kernel?.let { k -> listOf(k.version, k.auto, k.newer) }, "made" to it.createdEpoch, "dev" to it.device,
             "from" to it.from?.let { o -> mapOf("dev" to o.device, "made" to o.madeEpoch, "at" to o.atEpoch) },
             "used" to it.used, "keep" to it.keep, "backups" to it.backups.map { k -> listOf(k.id, k.atEpoch, k.size, k.auto) },
         )
     }
+
+/** 能给账号的浏览器指定的机型和系统：解开、清理以后的样子（机型是 [编号, 名字, 从第几个系统起]；没有账号能指定、旧版的宿主不给是 null） */
+fun macsJSON(m: HostMacs?): Any? = m?.let { mapOf("models" to it.models.map { x -> listOf(x.id, x.name, x.from) }, "systems" to it.systems) }
 
 /** 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.defaultValue, "choices" to it.choices, "tools" to it.tools) }
@@ -628,7 +637,8 @@ fun main(argv: Array<String>) {
  *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
  *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off | team_rm 编号 [--granted] | team_keep 编号 |
- *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own [--granted] |
+ *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
+ *   browser_kernel 编号 on|off |
  *   relay router|local 代号|direct |
  *   relay_prefer router|local | relay_speed router|local 代号 | relay_ip router|local 代号 [IP…] | relay_test router|local
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
@@ -736,7 +746,15 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "reviewer" -> rest.firstOrNull()?.let { ManageOp.Reviewer(if (it == "off") null else it) }
         "browser_backup" -> rest.firstOrNull()?.let { ManageOp.BrowserBackup(it) }
         "browser_restore" -> if (rest.size >= 2) ManageOp.BrowserRestore(rest[0], rest[1], "--granted" in rest) else null
-        "browser_config" -> if (rest.size >= 2 && rest[1] in listOf("team", "own")) ManageOp.BrowserConfig(rest[0], rest[1] == "team", "--granted" in rest) else null
+        "browser_config" -> {
+            val ok = "--granted" in rest
+            when {
+                rest.size >= 4 && rest[1] == "set" -> ManageOp.BrowserPick(rest[0], rest[2], rest[3], ok)
+                rest.size >= 2 && rest[1] in listOf("team", "own") -> ManageOp.BrowserConfig(rest[0], rest[1] == "team", ok)
+                else -> null
+            }
+        }
+        "browser_kernel" -> if (rest.size >= 2 && rest[1] in listOf("on", "off")) ManageOp.BrowserKernel(rest[0], rest[1] == "on") else null
         "relay" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelayUse(it, rest[1]) } else null
         "relay_prefer" -> HostRelay.Place.of(rest.firstOrNull())?.let { ManageOp.RelayPrefer(it) }
         "relay_speed" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelaySpeed(it, rest[1]) } else null
@@ -745,7 +763,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|reviewer|browser_backup|browser_restore|browser_config|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|reviewer|browser_backup|browser_restore|browser_config|browser_kernel|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

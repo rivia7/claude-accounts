@@ -277,7 +277,7 @@ struct BrowserPlansTable: View {
                 }
                 Divider()
                 row("独立浏览器") { "\($0.profiles) 个账号" }
-                row("云端备份") { "每个账号 \($0.vaultVersions) 份" }
+                row("云端备份") { Texts.browserCloudCopies($0.vaultVersions) }
                 row("换一个账号") { $0.swapHours > 0 ? "等 \($0.swapHours) 小时" : "马上能换" }
                 row("怎么激活") { $0.paid ? "付款或激活码" : "不用注册" }
             }

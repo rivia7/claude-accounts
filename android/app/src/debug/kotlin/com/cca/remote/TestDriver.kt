@@ -35,6 +35,7 @@ import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppTab
+import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.CostScope
 import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.FileStore
@@ -136,7 +137,7 @@ import kotlin.math.roundToLong
  * - --ez sizes true：终端照多大排了 → shown 列 行；报给会话的这台手机的窗口大小 → natural 列 行；终端那一块改了大小 → view 宽 高（像素）；
  *   换布局时开始挪了（进出全屏的过渡动画，ui/Motion.kt）→ glide，挪完了 → glide end（框没量成最后的大小：glide stuck …；box.sh 的 motion_check 对着它们数）
  * - 远程启动、远程管理（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen launch：头一台有启动器的电脑的「新建会话」；reorder：头一台
- *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
+ *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；browser-pick：头一台能管理的电脑上头一个能指定的账号的「机型和系统」；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
  *   alias-teams：一起恢复默认别名，先问优先用哪个 Team 给的；alias-ask：选了 Team 以后要改的那张单子；list-manage：请它关掉「远程会话」，
  *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句
  * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
@@ -217,7 +218,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
+            "launch", "reorder", "browser-pick", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -465,7 +466,7 @@ object TestDriver {
     }
 
     /**
-     * 截图用（演示模式）：新建会话、调整顺序、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
+     * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
      * 判别器的偏好表（在改「只读代码」那一类）→ screen ready
      */
     private suspend fun remotePage(model: AppModel, screen: String) {
@@ -483,6 +484,13 @@ object TestDriver {
                 model.setTab(AppTab.Overview)
                 val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
                 model.openReorder(ReorderTarget(p, s.accountTool))
+            }
+            "browser-pick" -> {
+                // 给头一台能管理的电脑上头一个能指定的账号的浏览器选机型和系统
+                model.setTab(AppTab.Overview)
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                val a = s.status(p)?.accounts?.firstOrNull { it.browser?.pick != null } ?: return say("screen fail no_pick")
+                model.openBrowserPick(BrowserPickTarget(p, a.id))
             }
             "list-manage" -> {
                 // 请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」

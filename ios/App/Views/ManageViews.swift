@@ -297,3 +297,75 @@ struct ReorderSheet: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/// 「机型和系统」（账号页「浏览器」一节的「更多」里；Mac App 的同一项由 cca 分两页问，cca browser config set）：给这个账号的浏览器选一款 Mac、一版
+/// macOS，网站看到的就是它。换了机型，现在的系统这一款装不上的换成它最早的那一版。点右上角的 ✓（读屏念「完成」）请电脑换：电脑上的 cca 先问一遍
+/// （换成什么样、哪几台跟着换），在这里同意了才换
+struct BrowserPickSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let target: BrowserPickTarget
+    @State private var mac: String?
+    @State private var system: String?
+    @State private var ready = false
+
+    private var account: AccountStatus? { model.status(target.peer)?.accounts.first { $0.id == target.account } }
+
+    var body: some View {
+        let macs = model.status(target.peer)?.macs, pick = account?.browser?.pick
+        let blocked = model.manageBlocked(target.peer)
+        NavigationStack {
+            Form {
+                if let macs, let pick {
+                    Section {
+                        Picker(Texts.browserPickModel, selection: Binding(get: { mac }, set: { m in
+                            mac = m
+                            system = macs.system(for: m, now: system ?? pick.os)
+                        })) {
+                            if mac == nil { Text("选一款").tag(String?.none) }
+                            ForEach(macs.models) { Text($0.name).tag(String?.some($0.id)) }
+                        }
+                        .pickerStyle(.navigationLink)
+                        Picker(Texts.browserPickSystem, selection: $system) {
+                            ForEach(macs.systems(for: mac), id: \.self) { Text("macOS \($0)").tag(String?.some($0)) }
+                        }
+                        .pickerStyle(.navigationLink)
+                        .disabled(mac == nil)
+                    } header: {
+                        if let name = account.flatMap({ Texts.nonEmpty($0.name) }) { Text("「\(name)」的浏览器").textCase(nil) }
+                    } footer: {
+                        Text(Texts.browserPickNote(pick, machine: target.peer.name, team: account?.team) + (blocked.map { "\n" + $0 } ?? ""))
+                    }
+                } else {
+                    // 开着这一页的时候电脑换了样子（这个账号换成了用 Google Chrome、没有了）
+                    Text(Texts.manageFailure(.browserPick(account: target.account, model: "", os: "", granted: false), code: "browser_config_none", text: ""))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle(Texts.browserPickTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .cancel) { dismiss() }
+                        .accessibilityLabel("取消")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(role: .confirm) {
+                        guard let mac, let system else { return }
+                        model.manage(.browserPick(account: target.account, model: mac, os: system, granted: false), on: target.peer)
+                        dismiss()
+                    }
+                    .accessibilityLabel("完成")
+                    .disabled(blocked != nil || mac == nil || system == nil || (mac == pick?.model && system == pick?.os))
+                }
+            }
+        }
+        .onAppear {
+            // 从现在的那一个改起；现在的不在能选的里面（旧的、还没定下来）时先不选
+            guard !ready, let macs, let pick else { return }
+            ready = true
+            mac = macs.models.contains { $0.id == pick.model } ? pick.model : nil
+            system = macs.system(for: mac, now: pick.os)
+        }
+    }
+}

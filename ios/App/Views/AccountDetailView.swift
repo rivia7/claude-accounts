@@ -470,7 +470,7 @@ private struct DroppedSection: View {
 }
 
 /// 浏览器（Mac App 账号页的「浏览器」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）。平时只有一两行：网站看到的是
-/// 什么样的电脑、上次备份的时间；备份、恢复、换回电脑自己原来的配置收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team
+/// 什么样的电脑、上次备份的时间；备份、恢复、指定机型和系统、换回电脑自己原来的配置、跟不跟着自动更新内核收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team
 /// 给这个账号定的配置不一样时多一个「改用 Team 的…」；还没准备好的（差安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
 private struct BrowserSection: View {
     @Environment(AppModel.self) private var model
@@ -524,6 +524,7 @@ private struct BrowserSection: View {
         case .browserBackup(let a)? where a == id: return Texts.browserBackingUp
         case .browserRestore(let a, _, _)? where a == id: return Texts.browserRestoring
         case .browserConfig(let a, _, _)? where a == id: return Texts.browserSwitching
+        case .browserPick(let a, _, _, _)? where a == id: return Texts.browserSwitching
         default: return nil
         }
     }
@@ -549,7 +550,8 @@ private struct BrowserLine<Action: View>: View {
     }
 }
 
-/// 「更多」：备份、恢复到哪一份、换回电脑自己原来的配置（Mac App 的 BrowserMenu；导出、导入和云端在电脑上做）。请不了时各项灰着，最上面一行说为什么
+/// 「更多」：备份、恢复到哪一份；指定机型和系统（另开一页选）、换回电脑自己原来的配置；跟不跟着自动更新内核（Mac App 的 BrowserMenu；导出、导入和云端在
+/// 电脑上做）。请不了时各项灰着，最上面一行说为什么
 private struct BrowserMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -577,6 +579,14 @@ private struct BrowserMenu: View {
                         Label("恢复到", systemImage: "clock.arrow.circlepath")
                     }
                 }
+            }
+            .disabled(blocked != nil)
+            Section {
+                if b.pick != nil, model.status(peer)?.macs != nil {
+                    Button { model.browserPickFor = BrowserPickTarget(peer: peer, account: a.id) } label: {
+                        Label(Texts.browserPick, systemImage: "laptopcomputer")
+                    }
+                }
                 if b.ownKept {
                     Button { model.manage(.browserConfig(account: a.id, team: false, granted: false), on: peer) } label: {
                         Label("换回电脑自己原来的配置…", systemImage: "arrow.uturn.backward")
@@ -584,6 +594,16 @@ private struct BrowserMenu: View {
                 }
             }
             .disabled(blocked != nil)
+            if let k = b.kernel {
+                // 拨一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
+                Section {
+                    Toggle(isOn: Binding(get: { k.auto }, set: { model.manage(.browserKernel(account: a.id, on: $0), on: peer) })) {
+                        Text(Texts.browserKernelAuto)
+                        Text(Texts.browserKernelNow(k))
+                    }
+                }
+                .disabled(blocked != nil)
+            }
         } label: {
             HStack(spacing: 4) {
                 if working != nil {
@@ -599,7 +619,7 @@ private struct BrowserMenu: View {
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .disabled(working != nil)
-        .accessibilityHint("备份、恢复这个账号的浏览器")
+        .accessibilityHint("备份、恢复这个账号的浏览器，指定机型和系统")
     }
 }
 

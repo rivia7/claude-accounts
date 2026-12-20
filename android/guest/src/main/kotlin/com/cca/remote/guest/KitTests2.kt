@@ -16,12 +16,14 @@ import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostFpThreshold
+import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionModel
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.KeyEncoder
 import com.cca.remote.kit.KeyMode
@@ -637,6 +639,54 @@ internal fun browserChecks(macc: String) {
         ) && row(mapOf("rev" to 0L, "own" to "yes", "need" to 3L, "hw" to "", "chrome" to 1L))?.browser == AccountBrowser() &&
             row(mapOf("chrome" to true, "hw" to "Google Chrome"))?.browser == AccountBrowser(chrome = true, hardware = "Google Chrome"),
         "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）",
+    )
+    val stays = mapOf(
+        "pick" to mapOf("m" to "apple-m3-air13", "os" to "15.6.1", "team" to true),
+        "ker" to mapOf("v" to " 159.0.8154.108-cca.2\u0007", "auto" to false, "new" to "159.0.8154.108-cca.3"),
+    )
+    check(
+        row(stays)?.browser == AccountBrowser(
+            pick = AccountBrowser.Pick("apple-m3-air13", "15.6.1", true), kernel = AccountBrowser.Kernel("159.0.8154.108-cca.2", false, "159.0.8154.108-cca.3"),
+        ) && row(mapOf("pick" to emptyMap<String, Any?>(), "ker" to mapOf("v" to "1.0")))?.browser ==
+            AccountBrowser(pick = AccountBrowser.Pick(), kernel = AccountBrowser.Kernel("1.0", true)) &&
+            row(mapOf("pick" to mapOf("m" to "Apple M3", "os" to "Sonoma", "team" to 1L), "ker" to mapOf("auto" to false)))?.browser ==
+            AccountBrowser(pick = AccountBrowser.Pick()) && row(mapOf("pick" to true, "ker" to "1.0"))?.browser == AccountBrowser(),
+        "账号的 browser：能指定机型和系统的现在是哪一个、改的是不是 Team 定的，用哪一版内核、跟不跟着自动更新（没写跟不跟着的算跟着；样子不对的当没有）",
+    )
+    macsChecks()
+}
+
+/** 账号的状态里的 browser_macs（能给账号的浏览器指定的机型和系统；status.rs 的 browser_macs：有账号能指定时才给） */
+private fun macsChecks() {
+    fun macs(x: Any?): HostMacs? {
+        val j = hashMapOf<String, Any?>("v" to 1L, "machine" to "m", "accounts" to emptyList<Any?>(), "at" to 1L)
+        if (x != null) j["browser_macs"] = x
+        return HostStatus.fromJson(j, 0.0, 1.0)?.macs
+    }
+    val m = macs(
+        mapOf(
+            "models" to listOf(
+                mapOf("id" to "apple-m4-mbp14", "name" to " MacBook Pro 14\" · Apple M4\u0007 ", "from" to 0L),
+                mapOf("id" to "apple-m6-mini", "name" to "Mac mini · Apple M6", "from" to 2L), mapOf("id" to "apple-m6-mini", "name" to "重复的", "from" to 0L),
+                mapOf("id" to "Apple M9", "name" to "编号不对", "from" to 0L), mapOf("id" to "x", "name" to "", "from" to 0L),
+                mapOf("id" to "y", "name" to "装不上", "from" to 3L), mapOf("id" to "z", "name" to "没说从哪个起"),
+            ),
+            "systems" to listOf("15.2.0", "26.4.1", "27.0.0", "Tahoe", "28.0.0"),
+        ),
+    )
+    check(
+        m == HostMacs(
+            listOf(HostMacs.Model("apple-m4-mbp14", "MacBook Pro 14\" · Apple M4", 0), HostMacs.Model("apple-m6-mini", "Mac mini · Apple M6", 2)),
+            listOf("15.2.0", "26.4.1", "27.0.0"),
+        ) && macs(null) == null && macs(mapOf("models" to emptyList<Any?>(), "systems" to listOf("15.2.0"))) == null &&
+            macs(mapOf("models" to listOf(mapOf("id" to "a", "name" to "a", "from" to 0L)))) == null,
+        "能指定的机型和系统（browser_macs）：样子不对的、重复的、一个系统都装不上的机型不要，系统认到头一个样子不对的为止；一款都没有、旧版的宿主是 nil",
+    )
+    check(
+        m != null && m.systems("apple-m4-mbp14") == listOf("27.0.0", "26.4.1", "15.2.0") && m.systems("apple-m6-mini") == listOf("27.0.0") &&
+            m.systems("x").isEmpty() && m.systems(null).isEmpty() && m.system("apple-m4-mbp14", "26.4.1") == "26.4.1" &&
+            m.system("apple-m6-mini", "26.4.1") == "27.0.0" && m.system("apple-m4-mbp14", null) == "15.2.0" && m.system("x", "26.4.1") == null,
+        "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款最早的那一版",
     )
 }
 

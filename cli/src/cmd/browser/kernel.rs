@@ -253,9 +253,11 @@ pub(crate) fn directory_in_use(target_dir: &str) -> bool {
     rows.into_iter().any(|(_, cmd)| cmd.contains(target_dir) || cmd.contains(&real))
 }
 
+/// 清掉没人用的旧版本：keep 里的、开着的、有账号停着的（关了自动更新：hold.rs）留着
 pub(crate) fn gc_unused_versions(kdir: &str, keep: &HashSet<String>) {
     let vroot = path::join(kdir, "versions");
     let Ok(names) = fs::listdir_sorted(&vroot) else { return };
+    let held = super::hold::versions_at(&path::dirname(&path::dirname(kdir)));
     let now = time();
     for name in names {
         let p = path::join(&vroot, &name);
@@ -269,7 +271,7 @@ pub(crate) fn gc_unused_versions(kdir: &str, keep: &HashSet<String>) {
             }
             continue;
         }
-        if name.starts_with('.') || keep.contains(&name) {
+        if name.starts_with('.') || keep.contains(&name) || held.contains(&name) {
             continue;
         }
         if !directory_in_use(&p) {
@@ -351,6 +353,34 @@ pub fn detect_cca_chromium_at(cca_home: &str) -> Option<InstalledKernel> {
         });
     }
     None
+}
+
+/// 装着的某一版（账号停在这一版上：hold.rs；开着的实例是这一版）
+pub fn installed_at(cca_home: &str, version: &str) -> Option<ActiveBrowser> {
+    if version.is_empty() || version.starts_with('.') || version.contains('/') {
+        return None;
+    }
+    let app = find_app_in_dir(&path::join_all(&[&kernel_dir_at(cca_home), "versions", version]))?;
+    let (bid, exec_name, binary_path, plist_ver) = resolve_app_bundle(&app)?;
+    let cr_ver = Some(extract_chromium_version(version)).filter(|s| !s.is_empty()).unwrap_or(plist_ver);
+    (bid == CCA_CHROMIUM_BUNDLE_ID).then(|| ActiveBrowser {
+        kind: KernelKind::CcaChromium,
+        app_path: path::realpath(&app),
+        binary_path,
+        exec_name,
+        version: version.to_string(),
+        chromium_version: cr_ver,
+    })
+}
+
+/// 这个进程是装着的哪一版 CCA-Chromium（照它的命令行）；不是的是 None
+fn running_app(cca_home: &str, command: &str) -> Option<String> {
+    list_installed_versions(&kernel_dir_at(cca_home)).iter().filter_map(|v| installed_at(cca_home, v)).map(|b| b.app_path).find(
+        |app| {
+            let binary = resolve_app_bundle(app).map(|(_, _, binary, _)| binary);
+            binary.is_some_and(|b| command.starts_with(&format!("{b} ")))
+        },
+    )
 }
 
 pub fn detect_cca_chromium() -> Option<InstalledKernel> {
@@ -508,7 +538,7 @@ struct Progress {
     what: String,
     total: i64,
     tty: bool,
-    /// 隔多久说一次
+    /// 隔多久说一次；后台的不说（无穷大）
     every: f64,
     began: f64,
     /// 这一次从哪儿开始下的（接着上次的下）：算速度用
@@ -527,6 +557,15 @@ impl Progress {
         };
         let (total, began) = (total.unwrap_or(0), monotonic());
         Progress { what: what.into(), total, tty, every, began, first: 0, said: f64::NEG_INFINITY }
+    }
+
+    /// 后台下载的：什么都不说
+    fn quiet() -> Progress {
+        Progress { every: f64::INFINITY, said: 0.0, tty: false, ..Progress::new("", None) }
+    }
+
+    fn says(&self) -> bool {
+        self.every.is_finite()
     }
 
     fn text(&self, done: i64, now: f64) -> String {
@@ -586,14 +625,15 @@ fn len_of(file: &str) -> i64 {
     std::fs::metadata(file).map_or(0, |m| m.len() as i64)
 }
 
-/// 边下边说进度地下一个大文件，接着 out_file 里已经有的往下下。返回 curl 的退出码和 HTTP 状态码。
+/// 边下边说进度地下一个大文件，接着 out_file 里已经有的往下下，最多 most 秒。返回 curl 的退出码和 HTTP 状态码。
 /// 一分钟里几乎没动静（每秒不到 1 KB）就算断了，不傻等到总时限
-fn download_with_progress(url: &str, pins: &[String], out_file: &str, progress: &mut Progress) -> R<(i32, i64)> {
+fn download_with_progress(url: &str, pins: &[String], out_file: &str, progress: &mut Progress, most: i64) -> R<(i32, i64)> {
     if !presigned_https_url_ok(url) {
         return die(format!("商业预签名下载地址不符合 HTTPS 安全规则：{url}"));
     }
     let have = len_of(out_file);
-    let mut limits = vec!["--speed-limit", "1024", "--speed-time", "60", "-m", "7200"];
+    let most = most.to_string();
+    let mut limits = vec!["--speed-limit", "1024", "--speed-time", "60", "-m", most.as_str()];
     if have > 0 {
         limits.extend(["-C", "-"]);
     }
@@ -807,15 +847,20 @@ impl KernelInstallLock {
     }
 
     fn acquire_as(kdir: &str, name: &str, busy: &str) -> R<Self> {
+        match Self::try_as(kdir, name)? {
+            Some(lock) => Ok(lock),
+            None => refuse("browser_kernel_busy", busy),
+        }
+    }
+
+    /// 别人拿着的是 None
+    fn try_as(kdir: &str, name: &str) -> R<Option<Self>> {
         makedirs_mode(kdir, 0o700)?;
         let lp = path::join(kdir, name);
         let f =
             std::fs::OpenOptions::new().read(true).write(true).create(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(&lp)?;
         // SAFETY: f 活着，fd 有效
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return refuse("browser_kernel_busy", busy);
-        }
-        Ok(Self(f))
+        Ok((unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(Self(f)))
     }
 }
 
@@ -1027,26 +1072,55 @@ fn part_file(kdir: &str, sha256: &str) -> R<String> {
 
 /// 下载安装包：断了接着下，最多接三次（预签名地址只管 5 分钟，每次重新要一个）。返回下好的文件
 fn download_dmg(kdir: &str, rel: &mut ReleaseInfo) -> R<String> {
-    let mut why = String::new();
-    let mut progress = Progress::new(&format!("CCA-Chromium {}", rel.chromium_version), rel.size);
+    let progress = Progress::new(&format!("CCA-Chromium {}", rel.chromium_version), rel.size);
+    match download_parts(kdir, rel, progress, 3 * 7200)? {
+        Ok(file) => Ok(file),
+        Err(why) => refuse(
+            "browser_download",
+            &format!("没下载成 CCA-Chromium（{why}）。下好的那部分留着，网络好了再运行一次 cca browser setup 接着下"),
+        ),
+    }
+}
+
+/// 后台的自动更新下载安装包（clients/kernel.rs）：什么都不打印、不退出，和前台的共用没下完的那一份，最多 most 秒。返回下好的文件、它是哪一版
+/// （下的时候又出了新版的话不是 rel 那一版）；没下成的是原因，下好的那部分留着、下次接着下
+pub fn download_in_background(cca_home: &str, mut rel: ReleaseInfo, most: i64) -> R<Result<(String, ReleaseInfo), String>> {
+    let kdir = kernel_dir_at(cca_home);
+    let Some(_one) = KernelInstallLock::try_as(&kdir, ".download.lock")? else {
+        return Ok(Err("另一个 cca 正在下载".into()));
+    };
+    Ok(download_parts(&kdir, &mut rel, Progress::quiet(), most)?.map(|file| (file, rel)))
+}
+
+fn download_parts(kdir: &str, rel: &mut ReleaseInfo, mut progress: Progress, most: i64) -> R<Result<String, String>> {
+    let (until, mut why) = (monotonic() + most as f64, String::new());
     for turn in 0..3 {
         if turn > 0 {
-            err!("下载断了（{why}），接着下…");
+            if progress.says() {
+                err!("下载断了（{why}），接着下…");
+            }
             signal::sleep(if home_swapped() { 0.1 } else { 2.0 })?;
-            let again = latest_or_refuse()?;
-            if again.sha256 != rel.sha256 {
+            let again = match fetch_latest_release() {
+                Err(Fail::Die(why)) => return Ok(Err(why)),
+                x => x?,
+            };
+            if again.sha256 != rel.sha256 && progress.says() {
                 progress = Progress::new(&format!("CCA-Chromium {}", again.chromium_version), again.size);
             }
             *rel = again;
         }
         let file = part_file(kdir, &rel.sha256)?;
         if rel.size.is_some_and(|n| len_of(&file) == n) {
-            return Ok(file); // 上次下完了、还没来得及装
+            return Ok(Ok(file)); // 上次下完了、还没来得及装
         }
-        let (rc, code) = download_with_progress(&rel.url, &rel.pins, &file, &mut progress)?;
+        let left = ((until - monotonic()) as i64).min(7200);
+        if left < 5 {
+            return Ok(Err("这次的时间用完了".into()));
+        }
+        let (rc, code) = download_with_progress(&rel.url, &rel.pins, &file, &mut progress, left)?;
         match (rc, code) {
-            (0, 200 | 206) if rel.size.is_none_or(|n| len_of(&file) == n) => return Ok(file),
-            (0, 416) if rel.size.is_none() && len_of(&file) > 0 => return Ok(file), // 已经下完了（网关没说多大，看不出来）
+            (0, 200 | 206) if rel.size.is_none_or(|n| len_of(&file) == n) => return Ok(Ok(file)),
+            (0, 416) if rel.size.is_none() && len_of(&file) > 0 => return Ok(Ok(file)), // 已经下完了（网关没说多大，看不出来）
             // 下来的是报错的那一页、大小不对、服务器不给接着下：这一份不能要，从头来
             (0, _) | (33, 200..=299) | (36, _) => {
                 why = if matches!(code, 200..=299) { "大小不对".into() } else { format!("HTTP {code}") };
@@ -1057,10 +1131,13 @@ fn download_dmg(kdir: &str, rel: &mut ReleaseInfo) -> R<String> {
             _ => why = "网络断了".into(),
         }
     }
-    refuse(
-        "browser_download",
-        &format!("没下载成 CCA-Chromium（{why}）。下好的那部分留着，网络好了再运行一次 cca browser setup 接着下"),
-    )
+    Ok(Err(why))
+}
+
+/// 退回过的那一版：`rollback` 以后、又装上更新的以前。自动更新不再装它和比它旧的（手动的照装）
+pub fn rolled_back_from(cca_home: &str) -> Option<String> {
+    let pointer = read_pointer(&kernel_dir_at(cca_home));
+    pointer.str("previous_version").filter(|_| pointer.str("source").as_deref() == Some("rollback")).map(|s| s.to_string())
 }
 
 /// 原子回滚到保留的上一版（或指定版本）`CCA-Chromium`
@@ -1112,7 +1189,7 @@ pub fn rollback_at(cca_home: &str, target_version: &str) -> R<(String, String, S
     Ok((chosen, cur_ver, app_path))
 }
 
-// ---- CLI 子命令：`py browser-kernel path|status|check|install|update|rollback` ----
+// ---- CLI 子命令：`py browser-kernel path|running|auto|held|status|check|install|update|rollback` ----
 
 fn clean_field(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
@@ -1148,6 +1225,16 @@ fn cmd_status(paint: Paint) -> R<()> {
             }
         },
     }
+    if detect_cca_chromium().is_some() {
+        if crate::cmd::clients::cu_mode() == "off" {
+            out!("  自动更新    关着：客户端更新的自动检查关掉了，内核也不查（打开：cca clients mode auto；现在更新：cca browser kernel update）");
+        } else {
+            out!("  自动更新    有新版在后台装好，开着的窗口不受影响，下次打开时换上（一个账号要停在现在这一版：cca browser kernel auto off 账号）");
+        }
+        for (label, name, ver) in super::hold::list() {
+            out!("              {label} 账号「{name}」关了，停在 {ver}");
+        }
+    }
     match crate::cmd::team::commercial::active_kernel_service_team() {
         Some(v) => {
             let plan = v.grant.as_ref().map_or(String::new(), |g| format!(" {}", badge(&g.plan, paint)));
@@ -1160,8 +1247,30 @@ fn cmd_status(paint: Paint) -> R<()> {
 }
 
 pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
-    arity("cmd_browser_kernel", args, 1, 2)?;
+    arity("cmd_browser_kernel", args, 1, 3)?;
     match args[0].as_str() {
+        // auto 账号的键 [on|off]：这个账号跟不跟着自动更新（hold.rs）
+        "auto" => {
+            arity("cmd_browser_kernel", args, 2, 3)?;
+            super::hold::cmd(&args[1], arg(args, 2, ""))
+        }
+        // held：关了自动更新、停在某一版的账号，一行一个：工具的叫法、名字、哪一版
+        "held" => {
+            for (label, name, ver) in super::hold::list() {
+                out!("{label}\t{}\t{}", clean_field(&name), clean_field(&ver));
+            }
+            Ok(())
+        }
+        // running 进程号 APP：这个账号开着的浏览器是哪个程序。APP 是现在该用的；内核在后台更新过了、这个窗口还是以前那一版的话给那一版的
+        "running" => {
+            arity("cmd_browser_kernel", args, 3, 3)?;
+            let pid = &args[1];
+            let ours = resolve_app_bundle(&args[2]).is_some_and(|(bid, _, _, _)| bid == CCA_CHROMIUM_BUNDLE_ID);
+            let rows = if ours { session::ps_rows(&["-ww", "-o", "pid=,command=", "-p", pid], 5.0, None) } else { Vec::new() };
+            let app = rows.iter().find(|(p, _)| p.to_string() == *pid).and_then(|(_, command)| running_app(&CCA_HOME, command));
+            out!("{}", app.as_deref().unwrap_or(&args[2]));
+            Ok(())
+        }
         "path" => {
             // path [账号的键]：这个账号用哪个浏览器；不写账号是这台 Mac 上有没有能用的
             arity("cmd_browser_kernel", args, 1, 2)?;
@@ -1169,8 +1278,8 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
                 Some(key) => {
                     let (_, email) = crate::core::model::parse_key(key);
                     match crate::cmd::team::commercial::resolve_account_browser(crate::core::tool::t(), &email) {
-                        Ok(a) => super::setup::browser_of(a.is_some()),
-                        Err(_) => super::setup::browser_of(true),
+                        Ok(a) => super::setup::browser_of(key, a.is_some()),
+                        Err(_) => super::setup::browser_of(key, true),
                     }
                 }
                 None => detect_active_browser().or_else(detect_system_chrome),
@@ -1229,7 +1338,7 @@ pub fn cmd_browser_kernel(args: &[String]) -> R<()> {
             Ok(())
         }
         other => die(format!(
-            "用法: browser-kernel path [账号] | status | check | install [--force] | update | rollback [版本]（不认识 {other}）"
+            "用法: browser-kernel path [账号] | auto 账号 [on|off] | status | check | install [--force] | update | rollback [版本]（不认识 {other}）"
         )),
     }
 }

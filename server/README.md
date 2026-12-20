@@ -381,8 +381,10 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     空的是去掉别名）、`exit_tz`（3.9.3 起，`a`、`on`：开关这个账号的时区跟出口，`cca [codex|agy] tz 账号 on|off`；「账号的状态」里这个账号有 `tz` 的才认，
     第三方 API 账号是 `unsupported`）、`browser_backup`（4.0.27 起，`a`：备份这个账号浏览器的资料，`cca [codex|agy] browser backup 账号`；`browser_restore`（4.0.27 起，`a`、
     `b`：备份的编号，「账号的状态」里这个账号的 `browser.backups` 里一份的 `id`：用它换掉现在的资料，`cca [codex|agy] browser restore 账号 编号`；要同意：`g`：`"browser_restore"`，
-    手机上同意了）、`browser_config`（4.1.0 起，`a`、`b`：`team` 改用 Team 给这个账号定的浏览器配置、`own` 换回那台电脑自己原来的，`cca [codex|agy] browser config team|own 账号`；
-    要同意：`g`：`"browser_config"`，手机上同意了；没有能换的是 `browser_config_none`）；「账号的状态」里这个账号有 `browser` 的才认，第三方 API 账号是 `unsupported`，这个账号的 Chrome 开着是 cca 说的 `browser_open`，那一份没了是 `browser_none`；
+    手机上同意了）、`browser_config`（4.1.0 起，`a`、`b`：`team` 改用 Team 给这个账号定的浏览器配置、`own` 换回那台电脑自己原来的，`cca [codex|agy] browser config team|own 账号`；`set` 给它指定机型和 macOS 的版本，
+    另带 `m`（机型的编号，「账号的状态」里 `browser_macs.models` 的一个 `id`：小写字母、数字开头，只有小写字母、数字、`-`，最多 64 个字符）、`os`（系统的版本，`browser_macs.systems` 里这一款装得上的：数字开头，只有数字和 `.`，最多 16 个字符），两样都要有，`cca [codex|agy] browser config set 账号 --model m --macos os`；
+    都要同意：`g`：`"browser_config"`，手机上同意了；没有能换的是 `browser_config_none`，没有这个机型、这一款装不了这一版系统是 `browser_config_bad`）、`browser_kernel`（4.1.0 起，`a`、`on`：这个账号的浏览器跟不跟着自动更新内核，`cca [codex|agy] browser kernel auto on|off 账号`，不用同意；
+    用那台电脑上的 Google Chrome 的是 `browser_config_none`）；「账号的状态」里这个账号有 `browser` 的才认（`set` 要有 `browser.pick`，`browser_kernel` 要有 `browser.ker`），第三方 API 账号是 `unsupported`，这个账号的 Chrome 开着是 cca 说的 `browser_open`，那一份没了是 `browser_none`；
     旧版 cca 回 `bad`）、`team_alias`（3.8.6 起，恢复默认别名：`a`、`t`：「账号的状态」里这个账号的 `team_aliases` 里一项的 `id`，按配对算的 Team 的编号；
     改回那个 Team 给的别名，以后跟着它改）、`team_alias_all`（3.8.6 起，这台手机看得到的账号一起恢复默认别名：`t` 优先用哪个 Team 给的（同上的 `id`；有账号在几个 Team 里
     都有别名时要有，没有是 `changed`）、`s`：手机上同意了的那张单子的编号，见下）、`team_rm` / `team_keep` / `team_park`（3.9.6 起，`team_rm` 3.9.18 起，`a`：Team 不再给、那台机器本来就有的账号删除、保留、移出账号列表，
@@ -407,7 +409,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
   - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完，`relay_speed`、`relay_test` 是 75 秒：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、
-    别的同意项）。恢复账号浏览器的资料（`browser_restore`）一样：`"item":"browser_restore"`，同意了带 `"g":"browser_restore"` 再发一次（范围是这个账号的目录名和那一份备份的编号）；换浏览器的配置（`browser_config`）也是：`"item":"browser_config"`、`"g":"browser_config"`（范围是目录名和换成哪一种）。删除 Team 不再分配的账号（`team_rm`）一样：`"item":"dropped_delete"`，同意了带 `"g":"dropped_delete"` 再发一次（范围是这个账号的目录名）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
+    别的同意项）。恢复账号浏览器的资料（`browser_restore`）一样：`"item":"browser_restore"`，同意了带 `"g":"browser_restore"` 再发一次（范围是这个账号的目录名和那一份备份的编号）；换浏览器的配置（`browser_config`）也是：`"item":"browser_config"`、`"g":"browser_config"`（范围是目录名和换成哪一种，`set` 的是目录名、机型和系统）。删除 Team 不再分配的账号（`team_rm`）一样：`"item":"dropped_delete"`，同意了带 `"g":"dropped_delete"` 再发一次（范围是这个账号的目录名）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
     手机上同意了带着 `"s"` 再发一次；单子变了（账号刚改过）还是对不上，回 `changed`。做完了的那一份可能另有 `"text"`（cca 做完说的那句：一起恢复默认别名（3.8.6 起）是改了几个、本来就是的几个、
     这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；`reviewer` 是请谁评审、对话发给谁，或者关掉了；`relay`、`relay_prefer`、`relay_speed`、`relay_ip` 是之后怎么连，`relay_test` 是测出来的延迟；别的不给）。
     `swarm_board` 做完的那一份另有 `"board":{"latest":最新的编号,"more":没给的条数,"entries":[…]}`（最新的最多 60 条，每条的字段同 macos/PROTOCOL.md 9.6 的 `swarm board --json`），

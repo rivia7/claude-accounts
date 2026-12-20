@@ -672,6 +672,10 @@ data class AccountBrowser(
     val teamHardware: String? = null,
     /** 那台电脑自己原来的配置还留着，能换回去（own） */
     val ownKept: Boolean = false,
+    /** 能给它指定机型和系统（pick，cca 4.1.0 起：ManageOp.BrowserPick，能选的在 HostStatus.macs）：现在是哪一个；不能的、旧版的宿主是 null */
+    val pick: Pick? = null,
+    /** 用哪一版 CCA-Chromium、跟不跟着自动更新（ker，cca 4.1.0 起：ManageOp.BrowserKernel）；用 Google Chrome 的、旧版的宿主是 null */
+    val kernel: Kernel? = null,
     /** 建的时候（Unix 秒）、在哪台设备上建的 */
     val createdEpoch: Double? = null,
     val cloudEpoch: Double? = null,
@@ -684,6 +688,15 @@ data class AccountBrowser(
     /** 最新的在前 */
     val backups: List<Backup> = emptyList(),
 ) {
+    /**
+     * 指定机型和系统时从哪儿改起（pick）：现在的机型（HostMacs.Model.id）、macOS 的版本，还没定下来、认不出的是 null；team：改的是 Team 给它定的
+     * 那一份，拿到这个账号的每台 Mac 下次打开时都换上，否则只改那台电脑的
+     */
+    data class Pick(val model: String? = null, val os: String? = null, val team: Boolean = false)
+
+    /** 用哪一版内核（ker）：下次打开用的版本；auto：跟着自动更新，关了的停在 version；newer：停在旧版的，那台电脑上更新的是哪一版，别的是 null */
+    data class Kernel(val version: String, val auto: Boolean, val newer: String? = null)
+
     /** 从别的 Mac 导入的那一份（from）：导出它的设备、什么时候导出的、什么时候导入的 */
     data class Origin(val device: String? = null, val madeEpoch: Double? = null, val atEpoch: Double? = null)
 
@@ -716,6 +729,15 @@ data class AccountBrowser(
                 val at = finiteNumber(b["at"]) ?: return@mapNotNull null
                 Backup(id, at, maxOf(roundedInt(b["size"]) ?: 0L, 0L), Texts0.nonEmpty(clean(b["auto"], 16)))
             }
+            val pick = jsonObject(j["pick"])?.let { p ->
+                Pick(
+                    (p["m"] as? String)?.takeIf { HostMacs.modelOK(it) }, (p["os"] as? String)?.takeIf { HostMacs.systemOK(it) },
+                    jsonBool(p["team"]) ?: false,
+                )
+            }
+            val kernel = jsonObject(j["ker"])?.let { k ->
+                Texts0.nonEmpty(clean(k["v"], 48))?.let { Kernel(it, jsonBool(k["auto"]) ?: true, Texts0.nonEmpty(clean(k["new"], 48))) }
+            }
             return AccountBrowser(
                 id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) },
                 chip = Texts0.nonEmpty(clean(j["chip"], 48)),
@@ -726,6 +748,8 @@ data class AccountBrowser(
                 revision = roundedInt(j["rev"])?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),
                 teamHardware = Texts0.nonEmpty(clean(j["hwt"], 100)),
                 ownKept = jsonBool(j["own"]) ?: false,
+                pick = pick,
+                kernel = kernel,
                 createdEpoch = finiteNumber(j["made"]),
                 cloudEpoch = finiteNumber(j["cloud"]),
                 device = Texts0.nonEmpty(clean(j["dev"], 64)),
@@ -734,6 +758,57 @@ data class AccountBrowser(
                 keep = (roundedInt(j["keep"]) ?: 5L).coerceIn(1L, 99L).toInt(),
                 backups = backups.sortedByDescending { it.atEpoch }.take(backupsMax),
             )
+        }
+    }
+}
+
+/**
+ * 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，辅助程序 browser/config.rs 的 catalog_doc；cca 4.1.0 起）：这个配对里有账号的 browser
+ * 带着 pick 时才给，哪个账号都是这一份。systems 是 macOS 的版本，旧的在前
+ */
+data class HostMacs(val models: List<Model>, val systems: List<String>) {
+    /**
+     * 一款 Mac：cca 的编号（apple-m4-mbp14：请那台电脑换时交给它，ManageOp.BrowserPick）、「MacBook Pro 14" · Apple M4 · 10 核」、最早装得上
+     * systems 的第几个（从 0 数）
+     */
+    data class Model(val id: String, val name: String, val from: Int)
+
+    /** 这一款装得上的系统，新的在前（没有这一款是空的） */
+    fun systems(model: String?): List<String> = models.firstOrNull { it.id == model }?.let { systems.drop(it.from).reversed() } ?: emptyList()
+
+    /** 换成这一款时选哪个系统：现在的装得上就还是它，不然是这一款最早的那一版（和电脑上的 cca 一样） */
+    fun system(model: String?, now: String?): String? {
+        val all = systems(model)
+        return now?.takeIf { it in all } ?: all.lastOrNull()
+    }
+
+    companion object {
+        /** 最多认几款、几个版本 */
+        const val modelsMax = 64
+        const val systemsMax = 96
+
+        /** 机型的编号是不是 cca 的样子：小写字母或数字开头，只有小写字母、数字、「-」，最多 64 个字符 */
+        fun modelOK(s: String): Boolean {
+            val word = { c: Char -> c in 'a'..'z' || c in '0'..'9' }
+            return s.length in 1..64 && word(s[0]) && s.all { word(it) || it == '-' }
+        }
+
+        /** macOS 的版本是不是那个样子：数字开头，只有数字和「.」，最多 16 个字符 */
+        fun systemOK(s: String): Boolean = s.length in 1..16 && s[0] in '0'..'9' && s.all { it in '0'..'9' || it == '.' }
+
+        /** 样子不对的、重复的、一个系统都装不上的机型不要；系统认到头一个样子不对的为止（机型的 from 是照先后数的）；一款都没有是 null */
+        fun fromJson(x: Any?): HostMacs? {
+            val j = jsonObject(x) ?: return null
+            val systems = (jsonArray(j["systems"]) ?: emptyList()).take(systemsMax).map { it as? String ?: "" }.takeWhile { systemOK(it) }
+            val seen = HashSet<String>()
+            val models = (jsonArray(j["models"]) ?: emptyList()).take(modelsMax).mapNotNull { e ->
+                val m = jsonObject(e) ?: return@mapNotNull null
+                val id = (m["id"] as? String)?.takeIf { modelOK(it) } ?: return@mapNotNull null
+                val name = Texts0.nonEmpty(clean(m["name"], 80)) ?: return@mapNotNull null
+                val from = jsonInt(m["from"])?.takeIf { it in systems.indices } ?: return@mapNotNull null
+                if (seen.add(id)) Model(id, name, from.toInt()) else null
+            }
+            return if (models.isEmpty()) null else HostMacs(models, systems)
         }
     }
 }
@@ -981,6 +1056,8 @@ data class HostStatus(
     val sessionLimits: HostSessionLimits? = null,
     /** 那台电脑的并行评审请哪个账号（PROTOCOL 2.2 的 config.reviewer）：远程管理的菜单里换它；旧版的宿主不给是 null（不放这一项） */
     val reviewer: HostReviewer? = null,
+    /** 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，cca 4.1.0 起）：有账号能指定时才有 */
+    val macs: HostMacs? = null,
     /**
      * 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.kt）；Team 没定中转、
      * 旧版的宿主不给是空的
@@ -1041,6 +1118,7 @@ data class HostStatus(
                 fpThreshold = HostFpThreshold.fromJson(j["fp_threshold"]),
                 sessionLimits = HostSessionLimits.fromJson(j["session_limits"]),
                 reviewer = HostReviewer.fromJson(j["reviewer"]),
+                macs = HostMacs.fromJson(j["browser_macs"]),
                 relays = HostRelay.list(j["relay"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },

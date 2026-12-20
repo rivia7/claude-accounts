@@ -205,7 +205,7 @@ private struct FlowChoice: View {
     let pick: (String) -> Void
 
     var body: some View {
-        FlowOptionList(count: options.count) {
+        FlowOptionList(count: options.count, start: selected) {
             ForEach(options) { o in
                 FlowOptionRow(symbol: selected == o.value ? "largecircle.fill.circle" : "circle", label: o.label, note: o.note,
                               isOn: selected == o.value) { pick(o.value) }
@@ -355,15 +355,23 @@ private struct FlowMulti: View {
 /// 选项太多时列表自己滚动，弹层不会撑得比屏幕还高。
 private struct FlowOptionList<Content: View>: View {
     let count: Int
+    /// 一打开就滚到哪一项：现在选着的那个（节点、系统的版本这些很多项的，它常常在看不见的地方）
+    var start: String? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
         if count > 8 {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) { content }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) { content }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 240)
+                .onAppear {
+                    guard let start, !start.isEmpty else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(start, anchor: .center) }
+                }
             }
-            .frame(maxHeight: 240)
         } else {
             VStack(alignment: .leading, spacing: 2) { content }
         }

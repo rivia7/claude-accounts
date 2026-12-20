@@ -1089,6 +1089,32 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(said().contains(&grant), "{}", said());
     let got = ask(obj! { "v" => 1, "op" => "browser_config", "a" => alice.as_str(), "b" => "own" });
     assert_eq!(refused(&got), ("browser_config_none".to_string(), true), "{got}");
+    // 给它指定机型和系统（cca browser config set）：同上，范围是这个账号、这一款、这一版；装不上的照 cca 说的回
+    let pick = |model: &str, os: &str, granted: bool| {
+        let mut x = obj! { "v" => 1, "op" => "browser_config", "a" => alice.as_str(), "b" => "set", "m" => model, "os" => os };
+        if granted {
+            x.as_obj_mut().expect("对象").insert("g", "browser_config");
+        }
+        x
+    };
+    let got = ask(pick("apple-m4-mbp14", "27.3.0", false));
+    assert_eq!(refused(&got).0, "consent", "{got}");
+    assert_eq!((got["item"].str(), got["title"].str()), ("browser_config", "指定 alice(alice) 的浏览器"));
+    assert!(got.get("s").is_none() && got["detail"].str().ends_with("拿到这个账号的每台 Mac 下次打开它时都换上"), "{got}");
+    let got = ask(pick("apple-m4-mbp14", "27.3.0", true));
+    assert!(ok(&got) && got["text"].str().starts_with("alice(alice) 的浏览器定成了 MacBook Pro 14\""), "{got}");
+    let grant = format!(
+        "\nbrowser config set alice(alice@example.com) --model apple-m4-mbp14 --macos 27.3.0 |grant=browser_config:{}:set:apple-m4-mbp14:27.3.0 |",
+        kit::sandbox::ident("alice@example.com")
+    );
+    assert!(said().contains(&grant), "{}", said());
+    assert_eq!(refused(&ask(pick("apple-m6-mini", "26.4.1", false))), ("browser_config_bad".to_string(), true));
+    // 跟不跟着自动更新内核（cca [codex|agy] browser kernel auto）：不用同意；用 Google Chrome 的照 cca 说的回
+    let got = ask(obj! { "v" => 1, "op" => "browser_kernel", "a" => alice.as_str(), "on" => false });
+    assert!(ok(&got) && got["text"].str().ends_with("不跟着自动更新"), "{got}");
+    assert!(said().contains("\nbrowser kernel auto off alice(alice@example.com) |grant= |"), "{}", said());
+    let got = ask(obj! { "v" => 1, "op" => "browser_kernel", "a" => bob.as_str(), "on" => true });
+    assert_eq!(refused(&got), ("browser_config_none".to_string(), true), "{got}");
     // 不做的：Claude 账号重置不了；不是这几个账号（排序的不是现在看得到的那几个）；看不懂的；同一台手机太勤
     let before = said();
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => alice.as_str() })), ("unsupported".to_string(), true));

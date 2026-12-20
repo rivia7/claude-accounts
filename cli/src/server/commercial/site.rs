@@ -181,11 +181,13 @@ fn plan(p: &Plan, en: bool) -> String {
     } else {
         "<p class=\"price\"><b>免费</b>，不用注册</p>\n"
     };
-    let (many, mb) = (p.profiles, mb_text(p.vault_bytes));
-    let (many, cloud) = if en {
-        (format!("<b>{many}</b> browsers"), format!("{} cloud backups for each browser, up to {mb} each", p.versions))
-    } else {
-        (format!("<b>{many}</b> 个浏览器"), format!("每个浏览器留 {} 份云端备份，每份最多 {mb}", p.versions))
+    let many = if en { format!("<b>{}</b> browsers", p.profiles) } else { format!("<b>{}</b> 个浏览器", p.profiles) };
+    let (n, mb) = (p.versions, mb_text(p.vault_bytes));
+    let cloud = match (p.cloud(), en) {
+        (true, true) => format!("{n} cloud backups for each browser, up to {mb} each"),
+        (true, false) => format!("每个浏览器留 {n} 份云端备份，每份最多 {mb}"),
+        (false, true) => "No cloud backup".to_string(),
+        (false, false) => "没有云端备份".to_string(),
     };
     format!(
         "<section class=\"plan {}\">\n<div>\n<h3>{}{}</h3>\n<p class=\"many\">{many}</p>\n{}<p class=\"small\">{cloud}</p>\n</div>\n\

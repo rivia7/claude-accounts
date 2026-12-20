@@ -1,5 +1,5 @@
 // 远程管理（docs/dev/launch.md「远程管理」，iPhone 的 ManageViews.swift）：那台电脑让这台手机管理它时（电脑上的 cca App「远程会话」页的
-// 「允许远程管理」），手机上请电脑马上刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度。都在电脑上
+// 「允许远程管理」），手机上请电脑马上刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、给账号的浏览器指定机型和系统。都在电脑上
 // 运行 cca 的同一条命令（Mac App 里点的那几样），要先同意的（重置额度、一起恢复默认别名）照电脑上的 cca 问的那几句在手机上问；结果在底下的提示里说
 // （AppModel.manage）
 package com.cca.remote.ui
@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -58,6 +59,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -71,6 +73,7 @@ import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AliasResetAsk
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
+import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.ManageAsk
 import com.cca.remote.model.ReorderTarget
 
@@ -492,6 +495,128 @@ private fun ReorderRow(a: AccountStatus, handle: Modifier, actions: List<CustomA
         }
         Box(handle.size(44.dp).semantics { contentDescription = "拖动调整先后" }, contentAlignment = Alignment.Center) {
             GlyphIcon(Glyph.Handle, tint = palette.tertiary, size = 22.dp)
+        }
+    }
+}
+
+/**
+ * 「机型和系统」（账号页「浏览器」一节的「更多」里；iPhone 的 BrowserPickSheet，Mac App 的同一项由 cca 分两页问，cca browser config set）：给这个账号的
+ * 浏览器选一款 Mac、一版 macOS，网站看到的就是它。换了机型，现在的系统这一款装不上的换成它最早的那一版。点「完成」请电脑换：电脑上的 cca 先问一遍
+ * （换成什么样、哪几台跟着换），在这里同意了才换。两行各点开一层选单（iPhone 的两个 Picker 推进去的那一页），返回键先回到两行的那一层
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BrowserPickScreen(model: AppModel, state: AppState, target: BrowserPickTarget) {
+    val st = state.status(target.peer)
+    val account = st?.accounts?.firstOrNull { it.id == target.account }
+    val macs = st?.macs
+    val pick = account?.browser?.pick
+    // 从现在的那一个改起（打开时的那一份：之后列表刷新了不动选的）；现在的不在能选的里面（旧的、还没定下来）时先不选
+    var mac by remember(target) { mutableStateOf(pick?.model?.takeIf { m -> macs?.models?.any { it.id == m } == true }) }
+    var system by remember(target) { mutableStateOf(macs?.system(mac, pick?.os)) }
+    // 点开的是哪一行的选单：机型、系统（null 是两行的那一层）
+    var choosing by remember(target) { mutableStateOf<String?>(null) }
+    val blocked = state.manageBlocked(target.peer)
+    val close = { model.openBrowserPick(null) }
+    BackHandler { if (choosing != null) choosing = null else close() }
+    Scaffold(
+        containerColor = palette.grouped,
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = { PageTitle(choosing ?: Texts.browserPickTitle, state.demo, center = true) },
+                navigationIcon = { if (choosing != null) BackButton { choosing = null } else TextButton(onClick = close) { Text("取消", style = Type.body) } },
+                actions = {
+                    if (choosing == null) {
+                        TextButton(
+                            onClick = {
+                                val m = mac
+                                val v = system
+                                if (m != null && v != null) model.manage(ManageOp.BrowserPick(target.account, m, v, granted = false), target.peer)
+                                close()
+                            },
+                            enabled = blocked == null && pick != null && mac != null && system != null && (mac != pick.model || system != pick.os),
+                        ) { Text("完成", style = Type.body.copy(fontWeight = FontWeight.SemiBold)) }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.grouped),
+            )
+        },
+    ) { pad ->
+        Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
+            // 每一层从头滚起
+            key(choosing) {
+                Column(
+                    Modifier.widthIn(max = PageColumn.width).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = PageColumn.margin)
+                        .padding(bottom = 28.dp),
+                ) {
+                    when {
+                        macs == null || pick == null -> {
+                            // 开着这一页的时候电脑换了样子（这个账号换成了用 Google Chrome、没有了）
+                            Spacer(Modifier.height(16.dp))
+                            GroupFooter(Texts.manageFailure(ManageOp.BrowserPick(target.account, "", "", false), "browser_config_none", ""))
+                        }
+                        choosing == Texts.browserPickModel -> {
+                            Spacer(Modifier.height(8.dp))
+                            PickGroup(macs.models.map { it.id to it.name }, mac) { m ->
+                                mac = m
+                                system = macs.system(m, system ?: pick.os)
+                                choosing = null
+                            }
+                        }
+                        choosing != null -> {
+                            Spacer(Modifier.height(8.dp))
+                            PickGroup(macs.systems(mac).map { it to "macOS " + it }, system) { v ->
+                                system = v
+                                choosing = null
+                            }
+                        }
+                        else -> {
+                            GroupHeader("「" + (Texts.nonEmpty(account.name) ?: "账号") + "」的浏览器")
+                            Group {
+                                PickValueRow(Texts.browserPickModel, macs.models.firstOrNull { it.id == mac }?.name ?: "选一款") { choosing = Texts.browserPickModel }
+                                RowDivider()
+                                PickValueRow(Texts.browserPickSystem, system?.let { "macOS " + it } ?: "", enabled = mac != null) { choosing = Texts.browserPickSystem }
+                            }
+                            GroupFooter(Texts.browserPickNote(pick, target.peer.name, account.team) + (blocked?.let { "\n" + it } ?: ""))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 一行：左边叫什么、右边现在选的（长的折行）和一个箭头，点了换成它的选单 */
+@Composable
+private fun PickValueRow(label: String, value: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClickLabel = "选" + label, onClick = onClick)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(label, style = Type.body, color = if (enabled) palette.primary else palette.tertiary)
+        Text(value, style = Type.body, color = palette.secondary, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+        GlyphIcon(Glyph.Chevron, tint = palette.tertiary, size = 16.dp)
+    }
+}
+
+/** 选单：一行一个（编号、写什么），选着的右边一个勾 */
+@Composable
+private fun PickGroup(options: List<Pair<String, String>>, now: String?, onPick: (String) -> Unit) {
+    Group {
+        options.forEachIndexed { i, (id, text) ->
+            if (i > 0) RowDivider()
+            Row(
+                Modifier.fillMaxWidth().selectable(selected = id == now, role = Role.RadioButton, onClick = { onPick(id) })
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(text, style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
+                if (id == now) GlyphIcon(Glyph.Check, tint = palette.accent, size = 17.dp)
+            }
         }
     }
 }

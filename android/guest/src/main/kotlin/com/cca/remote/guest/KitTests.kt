@@ -599,6 +599,24 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.BrowserConfig("x", true, false)) == null,
         "MANAGE：浏览器改用 Team 定的配置、换回电脑自己的（同意了带 g；编号不对的不发）",
     )
+    check(
+        mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "27.3.0", false)) ==
+            """{"v":1,"op":"browser_config","a":"0011223344556677","b":"set","m":"apple-m4-mbp14","os":"27.3.0"}""" &&
+            mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "27.3.0", true)) ==
+            """{"v":1,"op":"browser_config","a":"0011223344556677","b":"set","m":"apple-m4-mbp14","os":"27.3.0","g":"browser_config"}""" &&
+            mp(ManageOp.BrowserPick("x", "apple-m4-mbp14", "27.3.0", false)) == null &&
+            mp(ManageOp.BrowserPick(macc, "Apple M4", "27.3.0", false)) == null && mp(ManageOp.BrowserPick(macc, "-m4", "27.3.0", false)) == null &&
+            mp(ManageOp.BrowserPick(macc, "", "27.3.0", false)) == null && mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "最新的", false)) == null &&
+            mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "", false)) == null &&
+            mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "26.123456789.1234", false)) == null,
+        "MANAGE：给浏览器指定机型和系统（同意了带 g；编号、机型、系统的样子不对的不发）",
+    )
+    check(
+        mp(ManageOp.BrowserKernel(macc, true)) == """{"v":1,"op":"browser_kernel","a":"0011223344556677","on":true}""" &&
+            mp(ManageOp.BrowserKernel(macc, false)) == """{"v":1,"op":"browser_kernel","a":"0011223344556677","on":false}""" &&
+            mp(ManageOp.BrowserKernel("x", false)) == null,
+        "MANAGE：浏览器跟不跟着自动更新内核（编号不对的不发）",
+    )
     browserChecks(macc)
     teamPlanChecks()
     // 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）

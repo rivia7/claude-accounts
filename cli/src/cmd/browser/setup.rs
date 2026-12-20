@@ -6,14 +6,14 @@
 //!
 //! 终端里的 `cca browser setup`、打开浏览器之前的检查、App 的账号页、手机上看到的都照这里算出来的一份，界面不重算。
 
-use super::config;
 use super::kernel::{detect_active_browser, detect_system_chrome, ActiveBrowser};
+use super::{config, hold, record_of};
 use crate::cmd::team::commercial::{
     all_team_browser_views, find_in, gives_kernel, resolve_in, slot_in, Block, TeamBrowserView, FREE_MAX_TEAMS,
     FREE_SWAP_COOLDOWN_SECS,
 };
 use crate::cmd::team::plans::{badge, label_of, next_of, paid_labels, plan_of, Paint, FREE};
-use crate::core::model::{is_api, parse_key};
+use crate::core::model::{adir, is_api, parse_key};
 use crate::core::team::{teams, Role, Team};
 use crate::core::tool::{t, Tool};
 use crate::py::obj::{Dict, V};
@@ -108,13 +108,12 @@ impl Env {
     }
 }
 
-/// 用哪个浏览器：启用了独立浏览器的（dedicated）用 CCA-Chromium，别的用本机的 Google Chrome
-pub fn browser_of(dedicated: bool) -> Option<ActiveBrowser> {
-    if dedicated {
-        detect_active_browser()
-    } else {
-        detect_system_chrome()
+/// 用哪个浏览器：启用了独立浏览器的（dedicated）用 CCA-Chromium（关了自动更新的停在它那一版：hold.rs），别的用本机的 Google Chrome
+pub fn browser_of(key: &str, dedicated: bool) -> Option<ActiveBrowser> {
+    if !dedicated {
+        return detect_system_chrome();
     }
+    hold::pinned(record_of(&adir(key)).as_ref()).or_else(detect_active_browser)
 }
 
 /// 没有能用的浏览器时说的一句
@@ -122,7 +121,7 @@ pub const MISSING: &str =
     "这台 Mac 上没有装 Google Chrome，没有打开：系统默认的浏览器用不了这个账号的资料和出口。装上它，或者运行 cca browser setup 换成独立浏览器";
 
 /// 这台设备管不管得了这个 Team
-fn admin_of(t: &Team) -> bool {
+pub fn admin_of(t: &Team) -> bool {
     t.role == Role::Admin || t.coadmin()
 }
 

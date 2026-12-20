@@ -1520,8 +1520,8 @@ impl Server {
         json_out(200, out_doc)
     }
 
-    /// 云端备份的上传（write）、取回：认 Team、认设备、认这一次的签名。名额只管上传——到期、移出去以后，以前存的还取得回来；
-    /// 名册要是最新的（移出 Team 的设备拿不到新的那一份）。给现在这一档的配额
+    /// 云端备份的上传（write）、取回：认 Team、认设备、认这一次的签名。套餐（付费的才有云端）、名额只管上传——换成免费版、到期、移出去以后，
+    /// 以前存的还取得回来；名册要是最新的（移出 Team 的设备拿不到新的那一份）。给现在这一档的配额
     fn vault_auth(
         &self,
         req: &Request,
@@ -1580,6 +1580,14 @@ impl Server {
             return Err((403, "replay", "重复的请求".into()));
         }
         let at = self.standing_of(&st, &codes, tid, Some(&grant), now_s);
+        if write && !at.cloud() {
+            let why = if grant.is_paid() || st.ledger.bought(tid).is_some() {
+                "套餐到期了，云端存不上新的（以前存的还取得回来）：续上以后再存"
+            } else {
+                "免费版没有云端备份：换成付费的套餐就能存"
+            };
+            return Err((402, "no_cloud", why.into()));
+        }
         // 账本比手里的旧（从备份恢复的）、没有记着的：照手里签过名的那一份
         let pids = match st.ledger.roster(tid) {
             Some(rec) if rec.rev > roster.rev => {

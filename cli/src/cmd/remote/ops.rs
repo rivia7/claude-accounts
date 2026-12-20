@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、并行评审请哪个账号、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置（4.1.0 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、并行评审请哪个账号、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置、指定机型和系统、跟不跟着自动更新内核（4.1.0 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
@@ -89,6 +89,17 @@ enum Relay {
     Test,
 }
 
+/// 账号的浏览器换成哪一份配置（MANAGE 的 `browser_config` 的 `b`）
+#[derive(Debug, PartialEq)]
+enum ConfigTo {
+    /// Team 给它定的
+    Team,
+    /// 这台电脑自己原来的
+    Own,
+    /// 指定机型、系统：能选的在账号的状态外面那一层的 browser_macs 里（config.rs 的 catalog_doc），不对的由 cca 说
+    Set { model: String, os: String },
+}
+
 /// 手机说网络直连的写法（账号的状态里 relay 的 `use` 也是它）
 pub(super) const RELAY_DIRECT: &str = "direct";
 /// 中转改好了、记下了，路由器要重载一次才照它连（重载只在电脑上同意）
@@ -141,9 +152,11 @@ enum Op {
     /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore 账号 编号`，4.0.27 起）：账号的编号、备份的编号（账号的状态里
     /// browser.backups 的 id）；granted：手机上同意了 cca 问的 browser_restore（范围是这个账号和这一份备份：启动器自己算）
     BrowserRestore { account: String, backup: String, granted: bool },
-    /// 账号的浏览器改用 Team 定的配置（team）、换回这台电脑自己的（own）（`cca [codex|agy] browser config team|own 账号`，4.1.0 起）：下次打开时
-    /// 生效；granted：手机上同意了 cca 问的 browser_config（范围是这个账号和换成哪一种：启动器自己算）
-    BrowserConfig { account: String, to: &'static str, granted: bool },
+    /// 账号的浏览器改用 Team 定的配置、换回这台电脑自己的、指定机型和系统（`cca [codex|agy] browser config team|own|set 账号`，4.1.0 起）：下次
+    /// 打开时生效；granted：手机上同意了 cca 问的 browser_config（范围是这个账号和换成哪一种：启动器自己算）
+    BrowserConfig { account: String, to: ConfigTo, granted: bool },
+    /// 账号的浏览器跟不跟着自动更新内核（`cca [codex|agy] browser kernel auto on|off 账号`，4.1.0 起）：只记在这台电脑上，不用同意
+    BrowserKernel { account: String, on: bool },
     /// 代理中转（`cca relay use|prefer|speedtest|ip|test … --team 这个配对的 Team`）：路由器上的还是内置代理的、做什么
     Relay { place: Place, how: Relay },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
@@ -155,7 +168,7 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore"|"browser_config","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号|"team"|"own","w":"router"|"local","ips":[IP…]}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore"|"browser_config","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号|"team"|"own"|"set","os":macOS 的版本,"w":"router"|"local","ips":[IP…]}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -257,12 +270,17 @@ impl Op {
                     Some(_) => return None,
                 };
                 let to = match val("b")?.as_str()? {
-                    "team" => "team",
-                    "own" => "own",
+                    "team" => ConfigTo::Team,
+                    "own" => ConfigTo::Own,
+                    "set" => ConfigTo::Set {
+                        model: d.str("m").filter(|m| crate::re!(r"[a-z0-9][a-z0-9-]{0,63}").fullmatch(m).is_some())?.to_string(),
+                        os: d.str("os").filter(|v| crate::re!(r"[0-9][0-9.]{0,15}").fullmatch(v).is_some())?.to_string(),
+                    },
                     _ => return None,
                 };
                 Op::BrowserConfig { account: account()??, to, granted }
             }
+            "browser_kernel" => Op::BrowserKernel { account: account()??, on: d.get("on")?.as_bool()? },
             how @ ("relay" | "relay_prefer" | "relay_speed" | "relay_ip" | "relay_test") => {
                 let place = Place::of(val("w")?.as_str()?)?;
                 // 是不是这个 Team 的中转照现在的配置看（plan）
@@ -353,7 +371,10 @@ impl Op {
             Op::Reviewer(None) => "关掉并行评审",
             Op::BrowserBackup { .. } => "备份浏览器资料",
             Op::BrowserRestore { .. } => "恢复浏览器资料",
+            Op::BrowserConfig { to: ConfigTo::Set { .. }, .. } => "指定浏览器的机型和系统",
             Op::BrowserConfig { .. } => "换浏览器的配置",
+            Op::BrowserKernel { on: true, .. } => "打开自动更新内核",
+            Op::BrowserKernel { on: false, .. } => "关掉自动更新内核",
             Op::Relay { how: Relay::Use(_), .. } => "换代理中转",
             Op::Relay { how: Relay::Prefer, .. } => "换优先用哪个 Team 的中转",
             Op::Relay { how: Relay::Speed(_), .. } => "给代理中转测速",
@@ -561,8 +582,22 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             if api_keys(x.tool).contains(&x.key) {
                 return Err("unsupported");
             }
-            let grant = granted.then(|| format!("browser_config:{}:{to}", acct_id(&x.key, x.tool).replace(',', "_")));
-            (vec![cca(x.tool.name, &["browser", "config", to, &x.key])], grant)
+            let (scope, args) = match to {
+                ConfigTo::Team => ("team".to_string(), vec!["team", &x.key]),
+                ConfigTo::Own => ("own".to_string(), vec!["own", &x.key]),
+                ConfigTo::Set { model, os } => {
+                    (format!("set:{model}:{os}"), vec!["set", &x.key, "--model", model.as_str(), "--macos", os.as_str()])
+                }
+            };
+            let grant = granted.then(|| format!("browser_config:{}:{scope}", acct_id(&x.key, x.tool).replace(',', "_")));
+            (vec![cca(x.tool.name, &[&["browser", "config"], args.as_slice()].concat())], grant)
+        }
+        Op::BrowserKernel { account, on } => {
+            let x = one(account)?;
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            (vec![cca(x.tool.name, &["browser", "kernel", "auto", if *on { "on" } else { "off" }, &x.key])], None)
         }
         Op::Relay { place, how } => {
             let tid = hub.team();
@@ -921,6 +956,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::BrowserBackup { .. }
             | Op::BrowserRestore { .. }
             | Op::BrowserConfig { .. }
+            | Op::BrowserKernel { .. }
             | Op::Relay { .. },
             Some(msg),
         ) = (op, &said.done)
@@ -1246,17 +1282,36 @@ mod tests {
         );
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"team"}}"#)),
-            Some(Op::BrowserConfig { account: a.into(), to: "team", granted: false })
+            Some(Op::BrowserConfig { account: a.into(), to: ConfigTo::Team, granted: false })
         );
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"own","g":"browser_config"}}"#)),
-            Some(Op::BrowserConfig { account: a.into(), to: "own", granted: true })
+            Some(Op::BrowserConfig { account: a.into(), to: ConfigTo::Own, granted: true })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set","m":"apple-m4-mbp14","os":"26.3.0"}}"#)),
+            Some(Op::BrowserConfig {
+                account: a.into(),
+                to: ConfigTo::Set { model: "apple-m4-mbp14".into(), os: "26.3.0".into() },
+                granted: false
+            })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_kernel","a":"{a}","on":false}}"#)),
+            Some(Op::BrowserKernel { account: a.into(), on: false })
         );
         // 看不懂的：回 bad
         for bad in [
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}"}}"#),
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"latest"}}"#),
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"team","g":"browser_restore"}}"#),
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set"}}"#),
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set","m":"apple-m4-mbp14"}}"#),
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set","m":"--macos","os":"26.3.0"}}"#),
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set","m":"apple-m4-mbp14","os":"latest"}}"#),
+            format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set","m":"a:b,c","os":"26.3.0"}}"#),
+            format!(r#"{{"v":1,"op":"browser_kernel","a":"{a}"}}"#),
+            format!(r#"{{"v":1,"op":"browser_kernel","a":"{a}","on":"off"}}"#),
             r#"{"v":2,"op":"cost"}"#.to_string(),
             r#"{"v":1}"#.into(),
             r#"{"v":1,"op":"login"}"#.into(),
@@ -1353,7 +1408,7 @@ mod tests {
             Some("host_consent")
         );
         // 换账号浏览器的配置：cca 问的 browser_config 交给手机，别的同意项替不了
-        let switch = |granted| Op::BrowserConfig { account: "0".repeat(16), to: "team", granted };
+        let switch = |granted| Op::BrowserConfig { account: "0".repeat(16), to: ConfigTo::Team, granted };
         let d = answer(&switch(false), Some(1), &said(None, Some("browser_config")));
         assert_eq!((d.str("code").as_deref(), d.str("item").as_deref()), (Some("consent"), Some("browser_config")));
         assert_eq!(

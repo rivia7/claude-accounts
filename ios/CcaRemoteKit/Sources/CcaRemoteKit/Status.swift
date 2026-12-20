@@ -568,6 +568,37 @@ public struct AccountBrowser: Sendable, Equatable {
         }
     }
 
+    /// 指定机型和系统时从哪儿改起（`pick`）
+    public struct Pick: Sendable, Equatable {
+        /// 现在的机型（HostMacs.Model.id）、macOS 的版本；还没定下来、认不出的是 nil
+        public let model: String?
+        public let os: String?
+        /// 改的是 Team 给它定的那一份：拿到这个账号的每台 Mac 下次打开时都换上；否则只改那台电脑的
+        public let team: Bool
+
+        public init(model: String? = nil, os: String? = nil, team: Bool = false) {
+            self.model = model
+            self.os = os
+            self.team = team
+        }
+    }
+
+    /// 用哪一版内核（`ker`）
+    public struct Kernel: Sendable, Equatable {
+        /// 下次打开用的版本
+        public let version: String
+        /// 跟着自动更新；关了的停在 version
+        public let auto: Bool
+        /// 停在旧版的：那台电脑上更新的是哪一版；别的是 nil
+        public let newer: String?
+
+        public init(version: String, auto: Bool, newer: String? = nil) {
+            self.version = version
+            self.auto = auto
+            self.newer = newer
+        }
+    }
+
     /// 这份资料的编号（16 个十六进制字符）：还没经 cca 打开过这个账号的浏览器是 nil
     public let id: String?
     /// 按账号固定的硬件档位摘要（如 `"Apple M4"`）
@@ -587,6 +618,10 @@ public struct AccountBrowser: Sendable, Equatable {
     public let teamHardware: String?
     /// 那台电脑自己原来的配置还留着，能换回去（`own`）
     public let ownKept: Bool
+    /// 能给它指定机型和系统（`pick`，cca 4.1.0 起：ManageOp.browserPick，能选的在 HostStatus.macs）：现在是哪一个；不能的、旧版的宿主是 nil
+    public let pick: Pick?
+    /// 用哪一版 CCA-Chromium、跟不跟着自动更新（`ker`，cca 4.1.0 起：ManageOp.browserKernel）；用 Google Chrome 的、旧版的宿主是 nil
+    public let kernel: Kernel?
     /// 建的时候（Unix 秒）、在哪台设备上建的
     public let createdEpoch: Double?
     public let cloudEpoch: Double?
@@ -603,8 +638,8 @@ public struct AccountBrowser: Sendable, Equatable {
     static let backupsMax = 8
 
     public init(id: String? = nil, chip: String? = nil, need: String? = nil, chrome: Bool = false, hardware: String? = nil, config: String? = nil, revision: Int? = nil,
-                teamHardware: String? = nil, ownKept: Bool = false, createdEpoch: Double? = nil, cloudEpoch: Double? = nil, device: String? = nil,
-                from: Origin? = nil, used: Bool = false, keep: Int = 5, backups: [Backup] = []) {
+                teamHardware: String? = nil, ownKept: Bool = false, pick: Pick? = nil, kernel: Kernel? = nil, createdEpoch: Double? = nil,
+                cloudEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5, backups: [Backup] = []) {
         self.id = id
         self.chip = chip
         self.need = need
@@ -614,6 +649,8 @@ public struct AccountBrowser: Sendable, Equatable {
         self.revision = revision
         self.teamHardware = teamHardware
         self.ownKept = ownKept
+        self.pick = pick
+        self.kernel = kernel
         self.createdEpoch = createdEpoch
         self.cloudEpoch = cloudEpoch
         self.device = device
@@ -644,13 +681,92 @@ public struct AccountBrowser: Sendable, Equatable {
             let auto = Texts0.nonEmpty(clean(b["auto"], 16))
             return Backup(id: id, atEpoch: at, size: Int64(max(roundedInt(b["size"]) ?? 0, 0)), auto: auto)
         }
+        let pick = (j["pick"] as? [String: Any]).map { p in
+            Pick(model: (p["m"] as? String).flatMap { HostMacs.modelOK($0) ? $0 : nil }, os: (p["os"] as? String).flatMap { HostMacs.systemOK($0) ? $0 : nil },
+                 team: jsonBool(p["team"]) ?? false)
+        }
+        let kernel = (j["ker"] as? [String: Any]).flatMap { k in
+            Texts0.nonEmpty(clean(k["v"], 48)).map { Kernel(version: $0, auto: jsonBool(k["auto"]) ?? true, newer: Texts0.nonEmpty(clean(k["new"], 48))) }
+        }
         self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), need: Texts0.nonEmpty(clean(j["need"], 16)), chrome: jsonBool(j["chrome"]) ?? false,
                   hardware: Texts0.nonEmpty(clean(j["hw"], 100)), config: Texts0.nonEmpty(clean(j["cfg"], 16)),
                   revision: roundedInt(j["rev"]).flatMap { $0 > 0 ? $0 : nil }, teamHardware: Texts0.nonEmpty(clean(j["hwt"], 100)),
-                  ownKept: jsonBool(j["own"]) ?? false, createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
+                  ownKept: jsonBool(j["own"]) ?? false, pick: pick, kernel: kernel, createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
                   device: Texts0.nonEmpty(clean(j["dev"], 64)), from: from,
                   used: jsonBool(j["used"]) ?? false, keep: min(max(roundedInt(j["keep"]) ?? 5, 1), 99),
                   backups: Array(backups.sorted { $0.atEpoch > $1.atEpoch }.prefix(Self.backupsMax)))
+    }
+}
+
+/// 能给账号的浏览器指定的机型和系统（宿主的 `browser_macs`，辅助程序 browser/config.rs 的 catalog_doc；cca 4.1.0 起）：这个配对里有账号的 browser 带着
+/// pick 时才给，哪个账号都是这一份
+public struct HostMacs: Sendable, Equatable {
+    /// 一款 Mac
+    public struct Model: Sendable, Equatable, Identifiable {
+        /// cca 的编号（`apple-m4-mbp14`）：请那台电脑换时交给它（ManageOp.browserPick）
+        public let id: String
+        /// 「MacBook Pro 14" · Apple M4 · 10 核」
+        public let name: String
+        /// 它最早装得上 systems 的第几个（从 0 数）
+        public let from: Int
+
+        public init(id: String, name: String, from: Int) {
+            self.id = id
+            self.name = name
+            self.from = from
+        }
+    }
+
+    public let models: [Model]
+    /// macOS 的版本，旧的在前
+    public let systems: [String]
+
+    /// 最多认几款、几个版本
+    static let modelsMax = 64, systemsMax = 96
+
+    public init(models: [Model], systems: [String]) {
+        self.models = models
+        self.systems = systems
+    }
+
+    /// 机型的编号是不是 cca 的样子：小写字母或数字开头，只有小写字母、数字、「-」，最多 64 个字符
+    public static func modelOK(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        let word = { (c: UInt8) in (c >= UInt8(ascii: "a") && c <= UInt8(ascii: "z")) || (c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9")) }
+        return u.first.map(word) == true && u.count <= 64 && u.allSatisfy { word($0) || $0 == UInt8(ascii: "-") }
+    }
+
+    /// macOS 的版本是不是那个样子：数字开头，只有数字和「.」，最多 16 个字符
+    public static func systemOK(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        let digit = { (c: UInt8) in c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9") }
+        return u.first.map(digit) == true && u.count <= 16 && u.allSatisfy { digit($0) || $0 == UInt8(ascii: ".") }
+    }
+
+    /// 样子不对的、重复的、一个系统都装不上的机型不要；系统认到头一个样子不对的为止（机型的 from 是照先后数的）；一款都没有是 nil
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any] else { return nil }
+        let systems = Array((j["systems"] as? [Any] ?? []).prefix(Self.systemsMax).map { $0 as? String ?? "" }.prefix(while: Self.systemOK))
+        var seen = Set<String>()
+        let models = (j["models"] as? [Any] ?? []).prefix(Self.modelsMax).compactMap { m -> Model? in
+            guard let m = m as? [String: Any], let id = m["id"] as? String, Self.modelOK(id), let name = Texts0.nonEmpty(clean(m["name"], 80)),
+                  let from = jsonInt(m["from"]), systems.indices.contains(from), seen.insert(id).inserted
+            else { return nil }
+            return Model(id: id, name: name, from: from)
+        }
+        guard !models.isEmpty else { return nil }
+        self.init(models: models, systems: systems)
+    }
+
+    /// 这一款装得上的系统，新的在前（没有这一款是空的）
+    public func systems(for model: String?) -> [String] {
+        models.first { $0.id == model }.map { m in Array(systems[m.from...].reversed()) } ?? []
+    }
+
+    /// 换成这一款时选哪个系统：现在的装得上就还是它，不然是这一款最早的那一版（和电脑上的 cca 一样）
+    public func system(for model: String?, now: String?) -> String? {
+        let all = systems(for: model)
+        return now.flatMap { all.contains($0) ? $0 : nil } ?? all.last
     }
 }
 
@@ -848,6 +964,8 @@ public struct HostStatus: Sendable, Equatable {
     public let sessionLimits: HostSessionLimits?
     /// 那台电脑的并行评审请哪个账号（PROTOCOL 2.2 的 config.reviewer）：远程管理的菜单里换它；旧版的宿主不给是 nil（不放这一项）
     public let reviewer: HostReviewer?
+    /// 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，cca 4.1.0 起）：有账号能指定时才有
+    public let macs: HostMacs?
     /// 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.swift）；Team 没定中转、
     /// 旧版的宿主不给是空的
     public let relays: [HostRelay]
@@ -883,6 +1001,7 @@ public struct HostStatus: Sendable, Equatable {
         fpThreshold = HostFpThreshold(json: j["fp_threshold"])
         sessionLimits = HostSessionLimits(json: j["session_limits"])
         reviewer = HostReviewer(json: j["reviewer"])
+        macs = HostMacs(json: j["browser_macs"])
         relays = HostRelay.list(json: j["relay"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }

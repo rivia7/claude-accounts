@@ -18,8 +18,12 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var from: BrowserOrigin?
     /// 这台 Mac 上次存到云端、从云端恢复的时间（Unix 秒）；没有过是 nil
     var cloudSyncedEpoch: Double?
-    /// 这个账号现在用得了 Team 的云端备份（`browser push` / `pull`），导出也不用设口令
+    /// 启用了独立浏览器（占 Team 的一个名额）：和 Team 里别的 Mac 之间导出、导入也不用设口令
     var teamProfile: Bool
+    /// Team 的云端备份现在用得了哪些（`browser push` / `pull`）：付费的套餐才有；没有的是 nil
+    var cloud: BrowserCloud?
+    /// 用哪一版 CCA-Chromium、跟不跟着自动更新；用 Google Chrome 的、还打不开的、旧版 cca 没有这一项：nil
+    var kernel: BrowserKernel?
     /// 打得开了没有、还差哪一步（安装引导）；旧版 cca 没有这一项：nil（照 `can_why.web` 提示）
     var setup: BrowserSetup?
     /// 用着这台 Mac 上的 Google Chrome、能换成独立浏览器：差哪一步、怎么换（同 `setup` 的样子）；别的是 nil
@@ -34,7 +38,7 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var backups: [BrowserBackup]
 
     enum CodingKeys: String, CodingKey {
-        case id, chip, device, from, used, keep, backups, setup, config, kind, offer
+        case id, chip, device, from, used, keep, backups, setup, config, kind, offer, cloud, kernel
         case createdEpoch = "created_epoch"
         case cloudSyncedEpoch = "cloud_synced_epoch"
         case teamProfile = "team_profile"
@@ -49,6 +53,9 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
         from = c.lossy(BrowserOrigin.self, .from)
         cloudSyncedEpoch = c.double(.cloudSyncedEpoch)
         teamProfile = c.bool(.teamProfile) ?? false
+        // 4.1.0 的几个测试版没有这一项：启用了的都能存
+        cloud = c.contains(.cloud) ? c.string(.cloud).flatMap(BrowserCloud.init) : teamProfile ? .save : nil
+        kernel = c.lossy(BrowserKernel.self, .kernel)
         kind = c.lossy(BrowserKind.self, .kind)
         setup = c.lossy(BrowserSetup.self, .setup)
         offer = c.lossy(BrowserSetup.self, .offer)
@@ -64,6 +71,33 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var usesChrome: Bool { kind == .systemChrome }
     /// 能在这台 Mac 上换成独立浏览器（「更多」里的「换成独立浏览器…」）
     var canSwitch: Bool { offer?.canContinue == true }
+}
+
+/// Team 的云端备份用得了哪些（`browser.cloud`）
+enum BrowserCloud: String, Sendable {
+    /// 存得上、取得回来
+    case save
+    /// 套餐到期了、换成了免费版：只能取回以前存的
+    case load
+}
+
+/// 用哪一版 CCA-Chromium（`browser.kernel`，cca 4.1.0 起；docs/dev/browser.md「内核的自动更新」）
+struct BrowserKernel: Decodable, Sendable, Equatable {
+    /// 下次打开用的版本
+    var version: String
+    /// 跟着自动更新；关了的一直用它停着的那一版（`cca [codex|agy] browser kernel auto off KEY`）
+    var auto: Bool
+    /// 停在旧版的：这台 Mac 上更新的是哪一版；别的是 nil
+    var newer: String?
+
+    enum CodingKeys: String, CodingKey { case version, auto, newer }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = c.string(.version) ?? ""
+        auto = c.bool(.auto) ?? true
+        newer = c.string(.newer).flatMap { $0.isEmpty ? nil : $0 }
+    }
 }
 
 /// 专属的浏览器打得开了没有、还差哪一步（`browser.setup`，换成独立浏览器的是 `browser.offer`；PROTOCOL 2.2、4.4b；docs/dev/browser.md「安装引导」）。没好时账号页说 `why`、给一个按钮，
@@ -138,9 +172,11 @@ struct BrowserConfig: Decodable, Sendable, Equatable {
     var theirs: BrowserHardware?
     /// 这台 Mac 自己原来的那一份还留着，能换回去
     var ownKept: Bool
+    /// 能给它指定机型和系统（`browser config set`）：现在是哪一个；不能的、旧版 cca 没有这一项：nil
+    var pick: BrowserPick?
 
     enum CodingKeys: String, CodingKey {
-        case state, team, rev, by, now, theirs
+        case state, team, rev, by, now, theirs, pick
         case atEpoch = "at_epoch"
         case ownKept = "own_kept"
     }
@@ -155,6 +191,25 @@ struct BrowserConfig: Decodable, Sendable, Equatable {
         now = c.lossy(BrowserHardware.self, .now)
         theirs = c.lossy(BrowserHardware.self, .theirs)
         ownKept = c.bool(.ownKept) ?? false
+        pick = c.lossy(BrowserPick.self, .pick)
+    }
+}
+
+/// 给账号指定机型和系统时改的是哪一份（`browser.config.pick`）。能选的由 cca 在提问会话里列
+struct BrowserPick: Decodable, Sendable, Equatable {
+    /// 现在的机型（cca 的编号）、macOS 的版本；还没定下来、认不出的是 nil
+    var model: String?
+    var os: String?
+    /// 改的是 Team 给它定的那一份：拿到这个账号的每台 Mac 下次打开时都换上（这台设备管得了那个 Team）；否则只改这台 Mac 的
+    var team: Bool
+
+    enum CodingKeys: String, CodingKey { case model, os, team }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        model = c.string(.model).flatMap { $0.isEmpty ? nil : $0 }
+        os = c.string(.os).flatMap { $0.isEmpty ? nil : $0 }
+        team = c.bool(.team) ?? false
     }
 }
 

@@ -12,6 +12,7 @@ import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.AppVersion
+import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.Guide
 import com.cca.remote.model.KeyCommand
 import com.cca.remote.model.LaunchTarget
@@ -221,6 +222,7 @@ class GuideTest {
             "配对" to ready.copy(pairing = PairPhase.Choosing),
             "新建会话" to ready.copy(launchFor = LaunchTarget(peer)),
             "调整顺序" to ready.copy(reorderFor = ReorderTarget(peer, "claude")),
+            "给浏览器选机型和系统" to ready.copy(browserPickFor = BrowserPickTarget(peer, "a")),
             "已经弹着" to ready.copy(guideOpen = true),
             "问着要不要重置额度" to ready.copy(manageAsk = ManageAsk(peer, ManageOp.Reset("a", true), "重置额度", "要重置吗？", "")),
             "问着优先用哪个 Team 给的别名" to ready.copy(aliasResetAsk = AliasResetAsk(peer, emptyList(), "")),

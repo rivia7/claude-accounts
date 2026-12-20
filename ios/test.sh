@@ -202,6 +202,8 @@ for mode in light dark; do
 	# 模型检测：「工作」（Fable 正常、Opus 疑似降智，能请电脑再检测）、MacBook Air 上只看的那个（仅供参考、额度用完了）
 	shot account-fp -screen account-fp -tips off
 	shot account-fp-view -screen account-fp -account 4 -tips off
+	# 给账号的浏览器选机型和系统的那一页（「浏览器」一节的「更多」里）
+	shot browser-pick -screen browser-pick -tips off
 	shot manage-ask -screen manage-ask -tips off
 	shot alias-teams -screen alias-teams -tips off
 	shot alias-ask -screen alias-ask -tips off

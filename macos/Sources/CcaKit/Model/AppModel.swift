@@ -1679,6 +1679,33 @@ final class AppModel {
         }
     }
 
+    /// 「机型和系统…」（账号的 `browser.config.pick`）：cca 在 App 里先后问机型、系统（`cca [codex|agy] browser config set KEY` 的提问会话）
+    func browserConfigSet(_ a: Account) {
+        guard phase == .ready, a.browser?.config?.pick != nil, browserWorking[a.ref] == nil else { return }
+        run(.browserConfigSet(prefix: prefix(a.tool), key: a.key, name: a.displayName))
+    }
+
+    /// 正在改「自动更新内核」的账号和改成的样子（改完、读回 state 以后照 cca 的）
+    private(set) var browserKernelPending: [AccountRef: Bool] = [:]
+
+    /// 这个账号的浏览器跟着自动更新内核没有（`browser.kernel`；没有这一项的不给开关）
+    func browserKernelAuto(_ a: Account) -> Bool { browserKernelPending[a.ref] ?? a.browser?.kernel?.auto ?? true }
+
+    /// 开关一个账号的「自动更新内核」（`cca [codex|agy] browser kernel auto on|off KEY`）：只改这台 Mac 上这个账号的记录、不用同意；关了的停在现在这一版
+    func setBrowserKernelAuto(_ ref: AccountRef, on: Bool) {
+        guard phase == .ready, let client, let k = account(ref)?.browser?.kernel, browserKernelPending[ref] == nil, on != k.auto else { return }
+        browserKernelPending[ref] = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserKernelAuto(ref.tool, key: ref.key, on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: on ? "打开自动更新内核失败" : "关掉自动更新内核失败",
+                        success: nonEmpty(r.resultEvent?.message) ?? (on ? "已打开自动更新内核" : "已关掉自动更新内核"))
+            await self.loadState()
+            self.browserKernelPending[ref] = nil
+        }
+    }
+
     /// 备份账号浏览器的资料（`cca [codex|agy] browser backup KEY`）：不用同意；它的 Chrome 开着时 cca 说先退出（`browser_open`），App 照它的话提示
     func browserBackup(_ ref: AccountRef) {
         guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }
@@ -3550,8 +3577,8 @@ final class AppModel {
             let conditions = hooks.systemConditions()   // 发现新版要下载、解包几百 MB：低电量、过热时晚点再说
             guard !conditions.lowPower, !conditions.thermalPressure else { return }
         }
-        // 允许自动更新时这次检查可能顺带装上（cca 决定），要跑完为止
-        runClientUpdate(.clientCheck(force: manual, install: clientUpdates?.autoInstall == true), activity: .check, manual: manual)
+        // 允许自动更新、有账号跟着更新内核时这次检查可能顺带装上（cca 决定），要跑完为止
+        runClientUpdate(.clientCheck(force: manual, install: clientUpdates?.checkInstalls == true), activity: .check, manual: manual)
     }
 
     func setClientUpdateAutomatic(_ enabled: Bool) {

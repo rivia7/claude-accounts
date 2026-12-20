@@ -77,21 +77,21 @@
 - `README.md` ↔ `README.en.md`：同样的小节、同样的内容；`docs/images/` 的截图用 App 调试版的截图模式截，界面改了要重截
 - 各块的成对修改在 `.claude/rules/`；只改 `cca` 里 bash 那一侧的这些函数时，自己先读那一份。这几块新的成对修改也写进去：
   - `team.md` — Team（服务器、部署、证书助手、线上格式、节点、界面里的 Team）：`cmd_team`、`team_deploy`、`hub_deploy_*`
-  - `remote.md` — 远程会话（中转、端到端加密、网页端、iOS 的 App、SwiftTerm、配对）：`remote_*`、`run_account` 的 `HOSTCMD`
+  - `remote.md` — 远程会话（中转、网页端、iOS 的 App、SwiftTerm、配对）：`remote_*`、`run_account` 的 `HOSTCMD`
   - `launch.md` — 远程启动、远程管理：`remote_template`、`remote_allow_launch`、`launcher_*`、`remote_prepare` 的 `CCA_REMOTE_HOSTED`
   - `phone-accounts.md` — 手机上账号、用量、折合金额那几页，额度用完 / 恢复的通知
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login.md` — Team 给的登录密码、登录时自动填：`cmd_login_page`、`team_password`
-  - `rename-paste.md` — 远程会话的别名、往会话里贴图片（`RENAME` / `IMAGE` 帧）：`cmd_remote` 的 `rename)`
+  - `rename-paste.md` — 远程会话的别名、贴图片（`RENAME` / `IMAGE` 帧）：`cmd_remote` 的 `rename)`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
-  - `overview.md` — 账号总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
-  - `screen-lan.md` — 远程会话的普通屏幕（不进全屏、回放分段）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
+  - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
+  - `screen-lan.md` — 远程会话的普通屏幕（不进全屏）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
   - `end-session.md` — 结束会话（本机、配对过的机器上的）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
   - `review.md` — 并行评审、给 Claude Code 带的 mod：`cmd_reviewer`、`review_prepare`
-  - `browser.md`、`browser-plans.md`（套餐、付款）— 账号浏览器：`browser_*`、`team_{activate,upgrade,buy,pay,browser}*`
+  - `browser.md`、`browser-plans.md`（套餐、付款）、`browser-account.md`（机型、内核）— 账号浏览器：`browser_*`、`kernel_hook`、`team_{activate,upgrade,buy,pay,browser}*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
 
 ## 细节在哪

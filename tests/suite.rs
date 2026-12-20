@@ -3,6 +3,7 @@
 
 mod acme;
 mod android_kit;
+mod browser_account;
 mod browser_data;
 mod browser_pay;
 mod browser_plans;
@@ -48,6 +49,7 @@ fn main() {
             isolation_browser::MODULE,
             browser_data::MODULE,
             browser_plans::MODULE,
+            browser_account::MODULE,
             browser_pay::MODULE,
             isolation_leaks::MODULE,
             local_udp::MODULE,

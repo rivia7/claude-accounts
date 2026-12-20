@@ -1,0 +1,272 @@
+//! 账号的浏览器上每个账号自己的三样（docs/dev/browser.md「套餐」「指定机型和系统」「内核的自动更新」）：云端备份付费的套餐才有；指定机型和
+//! macOS 的版本，管理员给全组换、成员只换自己这台的；跟不跟着自动更新内核。真的授权网关、真的 Team 服务器，辅助程序当黑盒跑；命令怎么问、
+//! 后台多久查一次在回归的 10h，查到新内核怎么下、怎么装在 `cmd/clients/tests.rs`。
+
+use crate::browser_data::{exported_profile, jar_values, lines, refused, Mac, ALICE, BOB};
+use crate::browser_plans::{
+    brief, config, days, helper, identity, join, key, new_team, peek, plan, prepare, record, seen, serve, sync, Gateway, DAY,
+};
+use kit::fleet::now;
+use kit::harness::{Ctx, Module};
+use kit::json::{self, Style, Value};
+use kit::{case, chromefake, fsx, obj};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+
+pub const MODULE: Module = Module {
+    name: "browser_account",
+    src: include_str!("browser_account.rs"),
+    default: true,
+    tests: &[
+        case!(the_cloud_is_for_paid_plans),
+        case!(an_account_gets_the_mac_it_is_told),
+        case!(an_account_can_stay_on_its_kernel),
+        case!(an_open_window_keeps_the_kernel_it_was_started_with),
+    ],
+};
+
+const CAROL: &str = "carol@example.com";
+
+/// 免费版没有云端备份；付费的存得上；退了款（网关自己拦）、到期了的存不上新的，以前存的还取得回来
+fn the_cloud_is_for_paid_plans(t: &mut Ctx) {
+    let mut gw = Gateway::start(t, &obj! { "PRO-1" => days("pro", 30) }, &[]);
+    let m = gw.mac(t, "cloud");
+    let (tid, _) = new_team(&m, "示例组", &[BOB]);
+    let cloud = |m: &Mac| seen(m, BOB)["browser"]["cloud"].as_str().unwrap_or("-").to_string();
+    let push = |m: &Mac| m.run(&["push", &key(m, BOB)], "");
+    assert_eq!(cloud(&m), "-", "还没启用");
+    gw.free(&m, &tid, None);
+    assert_eq!(prepare(&m, BOB).code, 0);
+    let jar = exported_profile(&m, now() + 86400.0).len();
+    assert!(seen(&m, BOB)["browser"]["team_profile"].bool() && cloud(&m) == "-", "免费版有独立浏览器，没有云端");
+    let why = refused(&push(&m), "browser_no_cloud");
+    assert!(why.contains("免费版") && why.contains(&format!("cca team upgrade {}", &tid[..8])), "{why}");
+    assert!(why.contains("这台 Mac 上的备份照常能用"), "{why}");
+    lines(&m.run(&["backup", &key(&m, BOB)], ""));
+
+    // 付费的：存得上、取得回来
+    gw.redeem(&m, &tid, "PRO-1");
+    assert_eq!(cloud(&m), "save");
+    assert_eq!(lines(&push(&m))[2], jar.to_string());
+    let pull = |m: &Mac| lines(&m.run(&["pull", &key(m, BOB)], ""));
+    let stored = || all_vault_files(&gw.dir.join("data/vault"));
+    let one = stored();
+    assert_eq!(one.len(), 1, "存了一份：{one:?}");
+
+    // 退了款，这台手里的凭证还写着 Pro：网关照自己的账本，不收新的
+    gw.set_codes(&obj! { "PRO-1" => obj! { "plan" => "pro", "ttl" => 30 * DAY, "revoked" => true } });
+    let why = refused(&push(&m), "browser_no_cloud");
+    assert!(why.contains("存不上新的") && why.contains("取得回来"), "{why}");
+    assert_eq!(stored(), one);
+    assert_eq!(pull(&m)[3], jar.to_string(), "以前存的是他自己的");
+
+    // 到期了：这台自己就知道，不用等网关说
+    gw.set_codes(&obj! { "PRO-1" => days("pro", 30) });
+    gw.travel_both(&m, &tid, 31 * DAY);
+    assert!(brief(&m, &tid)["expired"].bool() && cloud(&m) == "load");
+    let why = refused(&push(&m), "browser_no_cloud");
+    assert!(why.contains("到期") && why.contains("续上"), "{why}");
+    assert_eq!(pull(&m)[3], jar.to_string());
+    assert_eq!(jar_values(&m, &m.live(BOB)).len(), jar);
+}
+
+/// 网关存着的加密备份（不算目录）
+fn all_vault_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().map(|e| e.expect("目录项").path()) {
+        if e.is_dir() {
+            out.extend(all_vault_files(&e));
+        } else if e.extension().is_some_and(|x| x == "ccab") {
+            out.push(e);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 一行几栏
+fn cols(line: &str) -> Vec<String> {
+    line.split('\t').map(String::from).collect()
+}
+
+/// 管理员指定的全组的设备都换，成员指定的只换自己这台；种子不动，所以还是同一份配置；装不上的系统、没有的机型说清楚
+fn an_account_gets_the_mac_it_is_told(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
+    let (admin, member) = (gw.mac(t, "admin").with_chrome(), gw.mac(t, "member"));
+    let team = new_team(&admin, "示例组", &[ALICE, BOB]);
+    let tid = team.0.as_str();
+    let _srv = serve(t, &admin, &team);
+    gw.redeem(&admin, tid, "PRO-1");
+    join(&admin, &member, tid, &[ALICE]);
+    for m in [&admin, &member] {
+        assert_eq!(prepare(m, ALICE).code, 0);
+    }
+    let target = |m: &Mac, to: &[&str]| {
+        let k = key(m, ALICE);
+        cols(&lines(&m.run(&[&["config", &k, "target"], to].concat(), ""))[0])
+    };
+    let (a, b) = (target(&admin, &[]), target(&member, &[]));
+    assert_eq!(a[..3], ["team", tid, "示例组"], "管理员改的是给全组定的那一份");
+    assert_eq!(b[..3], ["own", "-", "示例组"], "成员只改这台的，从此不跟着它换");
+    assert!(a[3..6] == b[3..6] && a[6] == "-", "现在是同一台电脑：{a:?} {b:?}");
+
+    // 能选的：一行一个机型、最早装得上哪一版；写一个编号是它装得上的系统，新的在前
+    let models: Vec<Vec<String>> = lines(&admin.run(&["models", "all"], "")).iter().map(|l| cols(l)).collect();
+    let systems = |id: &str| lines(&admin.run(&["models", id], ""));
+    let oldest = models.iter().map(|m| &m[2]).min_by_key(|v| version(v)).expect("有机型").clone();
+    for m in &models {
+        assert_eq!(systems(&m[0]).last(), Some(&m[2]), "{m:?}");
+    }
+    let mut others = models.iter().filter(|m| m[0] != a[3]);
+    let late = others.clone().find(|m| m[2] != oldest).expect("装不上最早那一版系统的机型");
+    let any = others.find(|m| m[0] != late[0]).expect("再一个机型");
+    let os = systems(&late[0])[0].clone();
+
+    // 管理员给它指定：先说会换成什么样，种子这些不动
+    let seed = record(&admin, ALICE)["fingerprint"]["seed"].clone();
+    let said = target(&admin, &[&late[0], &os])[6].clone();
+    assert!(said.contains(&late[1]) && said.ends_with(&format!("macOS {os}")), "{said}");
+    let alice = "claude:alice@example.com";
+    let give = |to: [&str; 2]| helper(&admin, &["team-browser-config", tid, "pick", alice, to[0], to[1]], "");
+    let got = lines(&give([&late[0], &os]));
+    assert_eq!((&*got[2], &*got[3], &*got[4], &*got[5]), (ALICE, "2", said.as_str(), "2"), "{got:?}");
+    let same = lines(&give([&late[0], &os]));
+    assert_eq!((&*same[3], &*same[5]), ("2", "-"), "没变的不涨版本：{same:?}");
+    sync(&member, tid);
+    for (m, team) in [(&admin, true), (&member, false)] {
+        assert_eq!(peek(m, ALICE)[..3], ["pending", "示例组", "2"]);
+        let pick = seen(m, ALICE)["browser"]["config"]["pick"].clone();
+        assert_eq!(pick, obj! { "model" => late[0].as_str(), "os" => os.as_str(), "team" => team }, "App 照它选中现在的");
+        let r = prepare(m, ALICE);
+        assert!(r.code == 0 && r.err.contains(&said), "{r:?}");
+        let fp = record(m, ALICE)["fingerprint"].clone();
+        assert_eq!((&fp["seed"], fp["hardware_tier_id"].str()), (&seed, late[0].as_str()), "还是那一份，只换了机型和系统");
+        assert_eq!(identity(m, ALICE)["platform_version"].str(), os, "网站问到的就是它");
+    }
+
+    // 装不上的、没有的：说清楚，Team 的配置不动
+    let why = refused(&give(["-", &oldest]), "bad_model");
+    assert!(why.contains(&format!("装不了 macOS {oldest}")) && why.contains(&late[2]), "{why}");
+    for (model, os) in [("no-such-mac", "-"), ("-", "9.9.9")] {
+        let why = refused(&give([model, os]), "bad_model");
+        assert!(why.contains("cca browser config models"), "{why}");
+        refused(&member.run(&["config", &key(&member, ALICE), "set", model, os], ""), "browser_config_bad");
+    }
+    refused(&admin.run(&["models", "no-such-mac"], ""), "browser_config_bad");
+    assert_eq!(peek(&admin, ALICE)[..3], ["synced", "示例组", "2"]);
+
+    // 成员换自己这台的：只换机型时系统装得上就不变；别的 Mac 不受影响
+    let set = cols(&lines(&member.run(&["config", &key(&member, ALICE), "set", &any[0], "-"], ""))[0]);
+    assert!(set[0] == "own" && set[1].contains(&any[1]) && set[1].ends_with(&format!("macOS {os}")), "{set:?}");
+    assert_eq!((peek(&member, ALICE)[0].as_str(), peek(&admin, ALICE)[0].as_str()), ("differs", "synced"));
+    lines(&give([&any[0], "-"]));
+    sync(&member, tid);
+    assert_eq!(prepare(&member, ALICE).code, 0);
+    let mine = seen(&member, ALICE)["browser"]["config"].clone();
+    assert!(mine["state"].str() == "differs" || mine["state"].str() == "synced", "{mine}");
+    assert_eq!(record(&member, ALICE)["cfg"]["src"].str(), "own", "说过用自己的：Team 再换也不跟着");
+    let again = cols(&lines(&member.run(&["config", &key(&member, ALICE), "set", &any[0], &os], ""))[0]);
+    assert_eq!(again[0], "same", "本来就是这样");
+    lines(&config(&member, ALICE, "team"));
+    assert_eq!(peek(&member, ALICE)[..3], ["synced", "示例组", "3"], "说了跟着才跟着");
+
+    // 还没打开过的：在 Team 给它定的那一份上改；没启用独立浏览器的没有可改的
+    let bob = ["team-browser-config", tid, "pick", "claude:bob@example.com", &late[0], "-"];
+    let got = lines(&helper(&admin, &bob, ""));
+    assert!(got[3] == "2" && got[4].contains(&late[1]), "{got:?}");
+    for args in [["target", "-", "-"], ["set", &any[0], "-"]] {
+        let k = key(&admin, CAROL);
+        let why = refused(&admin.run(&[&["config", &k], &args[..]].concat(), ""), "browser_config_none");
+        assert!(why.contains("Google Chrome"), "{why}");
+    }
+}
+
+/// 系统的版本比先后用的
+fn version(v: &str) -> Vec<u32> {
+    v.split('.').map(|n| n.parse().expect("版本号")).collect()
+}
+
+const OLD: &str = "159.0.8154.108-cca.2";
+const NEW: &str = "160.0.8200.10-cca.1";
+
+/// 把一版假的内核装进这台的 `~/.cca/kernels`，成为现在用的；给出 App 的路径
+fn install(m: &Mac, version: &str, previous: &str) -> String {
+    let root = m.sb.cca.join("kernels/cca-chromium");
+    let app =
+        chromefake::install_cca_chromium_version(&root.join("versions").join(version), version.split('-').next().expect("版本"));
+    let current = obj! {
+        "v" => 1, "version" => version, "previous_version" => previous, "source" => "r2",
+        "bundle_rel_path" => format!("versions/{version}/CCA Chromium.app"),
+    };
+    fsx::write_mode(root.join("current.json"), json::dumps(&current, &Style::pretty()), 0o600);
+    std::fs::canonicalize(app).expect("装好了").to_string_lossy().into_owned()
+}
+
+/// `py browser-kernel 参数…` 的第一行
+fn kernel(m: &Mac, args: &[&str]) -> Vec<String> {
+    cols(&lines(&helper(m, &[&["browser-kernel"], args].concat(), ""))[0])
+}
+
+/// 关了自动更新的账号一直用它停着的那一版，别的照常换新的；再打开就跟上
+fn an_account_can_stay_on_its_kernel(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! {}, &[]);
+    let m = gw.mac(t, "kernels").with_chrome();
+    let old = install(&m, OLD, "");
+    let (tid, _) = new_team(&m, "示例组", &[ALICE, BOB]);
+    gw.free(&m, &tid, None);
+    let (alice, bob) = (key(&m, ALICE), key(&m, BOB));
+    for who in [ALICE, BOB] {
+        assert_eq!(prepare(&m, who).code, 0);
+    }
+    let shown = |email: &str| seen(&m, email)["browser"]["kernel"].clone();
+    assert_eq!(shown(ALICE), obj! { "version" => OLD, "auto" => true, "newer" => Value::Null }, "都跟着自动更新");
+    assert_eq!(kernel(&m, &["auto", &alice]), ["on", OLD, OLD]);
+    assert_eq!(kernel(&m, &["auto", &alice, "off"]), ["off", OLD, OLD]);
+    assert_eq!(kernel(&m, &["held"]), ["Claude", "alice@example.com", OLD]);
+
+    // 装上了新的：停着的还用原来那一版，连它的记录都不动
+    let new = install(&m, NEW, OLD);
+    assert_eq!((&kernel(&m, &["path", &alice])[1], &kernel(&m, &["path", &bob])[1]), (&old, &new));
+    assert_eq!(shown(ALICE), obj! { "version" => OLD, "auto" => false, "newer" => NEW });
+    assert_eq!(shown(BOB), obj! { "version" => NEW, "auto" => true, "newer" => Value::Null });
+    let opened = |email: &str| {
+        assert_eq!(prepare(&m, email).code, 0);
+        fsx::read_json(m.live(email).join("cca-kernel-state.json"))["kernel_version"].str().to_string()
+    };
+    assert_eq!((opened(ALICE), opened(BOB)), (OLD.to_string(), NEW.to_string()));
+
+    // 又跟着更新：下次打开就是新的。还没拿新的打开过就又关了：停在它用惯的那一版
+    assert_eq!(kernel(&m, &["auto", &alice, "on"]), ["on", NEW, NEW]);
+    assert!(record(&m, ALICE).get("kernel").is_none() && kernel(&m, &["path", &alice])[1] == new);
+    assert_eq!(kernel(&m, &["auto", &alice, "off"]), ["off", OLD, NEW]);
+    assert_eq!(kernel(&m, &["auto", &alice, "off"]), ["off", OLD, NEW], "已经停着的不动");
+
+    // 停着的那一版没了（有人删了目录）：用现在的打开，从此停在它上
+    std::fs::remove_dir_all(m.sb.cca.join("kernels/cca-chromium/versions").join(OLD)).expect("删掉旧版");
+    assert_eq!((kernel(&m, &["path", &alice])[1].clone(), opened(ALICE)), (new, NEW.to_string()));
+    assert_eq!(record(&m, ALICE)["kernel"]["version"].str(), NEW);
+    assert_eq!(shown(ALICE), obj! { "version" => NEW, "auto" => false, "newer" => Value::Null });
+
+    // 用 Google Chrome 的不归 cca 管；不认识的说法
+    let why = refused(&helper(&m, &["browser-kernel", "auto", &key(&m, CAROL), "off"], ""), "browser_config_none");
+    assert!(why.contains("由 Google 更新"), "{why}");
+    assert!(seen(&m, CAROL)["browser"]["kernel"].is_null());
+    refused(&helper(&m, &["browser-kernel", "auto", &alice, "maybe"], ""), "browser_usage");
+}
+
+/// 后台换了新的内核，开着的窗口还是以前那一版：再要打开时认得出是它，不会拿新的去接
+fn an_open_window_keeps_the_kernel_it_was_started_with(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! {}, &[]);
+    let m = gw.mac(t, "open");
+    let old = install(&m, OLD, "");
+    // 命令行像开着的浏览器那样以它的主程序开头
+    let mut window = Command::new("/bin/sleep").arg0(format!("{old}/Contents/MacOS/Chromium")).arg("60").spawn().expect("起来");
+    let new = install(&m, NEW, OLD);
+    let running = |pid: u32, app: &str| kernel(&m, &["running", &pid.to_string(), app])[0].clone();
+    let mine = std::process::id();
+    let got = (running(window.id(), &new), running(mine, &new), running(window.id(), "/Applications/Google Chrome.app"));
+    window.kill().expect("停掉");
+    window.wait().expect("收掉");
+    assert_eq!(got, (old, new, "/Applications/Google Chrome.app".to_string()), "认不出的、别的浏览器照给的那个");
+}

@@ -96,7 +96,7 @@ impl Gateway {
     }
 
     /// 换一张激活码表（网关每次现读，不用重起）
-    fn set_codes(&self, codes: &Value) {
+    pub fn set_codes(&self, codes: &Value) {
         fsx::write_mode(self.dir.join("codes.json"), json::dumps(codes, &Style::pretty()), 0o600);
     }
 
@@ -137,7 +137,7 @@ impl Gateway {
 
     /// 网关和这台 Mac 上都当作过了这么多秒：账本往前挪，手里的凭证也往前挪、照 docs/dev/browser.md 写的原文重新签一份
     /// （签名的原文是这里另写的一份：和 cca 的对不上就验不过）
-    fn travel_both(&mut self, m: &Mac, tid: &str, secs: i64) {
+    pub fn travel_both(&mut self, m: &Mac, tid: &str, secs: i64) {
         self.travel(secs);
         let file = m.sb.cca.join("teams").join(tid).join("admin.json");
         let mut doc = fsx::read_json(&file);
@@ -206,7 +206,7 @@ pub fn helper(m: &Mac, args: &[&str], stdin: &str) -> Ran {
     ran(m.sb.helper(args).input(stdin).timeout(Duration::from_secs(60)))
 }
 
-fn plan(id: &str) -> Value {
+pub fn plan(id: &str) -> Value {
     obj! { "plan" => id }
 }
 
@@ -259,7 +259,7 @@ fn setup(m: &Mac, key: &str) -> BTreeMap<String, String> {
 }
 
 /// 这个 Claude 账号现在的键：先照 Team 的配置改好账号表（cca 的命令开头都这样做），别名是 Team 给的
-fn key(m: &Mac, email: &str) -> String {
+pub fn key(m: &Mac, email: &str) -> String {
     lines(&helper(m, &["team-apply"], ""));
     let table = fsx::read_json(m.sb.cca.join("accounts.json"));
     let key = table.obj().keys().find(|k| *k == email || k.ends_with(&format!("({email})"))).map(String::from);
@@ -267,21 +267,21 @@ fn key(m: &Mac, email: &str) -> String {
 }
 
 /// 打开浏览器之前的那一步（冷启动：写身份文件、该换配置的换上）
-fn prepare(m: &Mac, email: &str) -> Ran {
+pub fn prepare(m: &Mac, email: &str) -> Ran {
     helper(m, &["browser-profile", "prepare", &key(m, email), "America/Los_Angeles"], "")
 }
 
 /// 改用 Team 定的（team）、换回自己的（own）、看一眼（peek）
-fn config(m: &Mac, email: &str, what: &str) -> Ran {
+pub fn config(m: &Mac, email: &str, what: &str) -> Ran {
     m.run(&["config", &key(m, email), what], "")
 }
 
 /// 现在对得怎样：状态、Team、第几版、Team 定的、现在的、自己原来的
-fn peek(m: &Mac, email: &str) -> Vec<String> {
+pub fn peek(m: &Mac, email: &str) -> Vec<String> {
     lines(&config(m, email, "peek"))[0].split('\t').map(String::from).collect()
 }
 
-fn record(m: &Mac, email: &str) -> Value {
+pub fn record(m: &Mac, email: &str) -> Value {
     fsx::read_json(m.acc("claude", email).join("browser.json"))
 }
 
@@ -305,7 +305,7 @@ fn legacy(m: &Mac, email: &str) {
 }
 
 /// App 看到的这个 Claude 账号（只读地跑：什么文件都不动）
-fn seen(m: &Mac, email: &str) -> Value {
+pub fn seen(m: &Mac, email: &str) -> Value {
     let before = all_files_bytes(&m.sb.cca);
     let r = ran(m.sb.helper(["gui-state"]).env("CCA_RO", "1").input("").timeout(Duration::from_secs(60)));
     assert!(all_files_bytes(&m.sb.cca) == before, "App 来看一眼，什么都不写");
@@ -847,7 +847,7 @@ fn swapping_an_account_is_all_or_nothing(t: &mut Ctx) {
 }
 
 /// 这台上这个账号的 `cca-identity.json`
-fn identity(m: &Mac, email: &str) -> Value {
+pub fn identity(m: &Mac, email: &str) -> Value {
     fsx::read_json(m.live(email).join("cca-identity.json"))
 }
 
@@ -913,14 +913,32 @@ fn the_kernel_opens_only_what_the_gateway_signed(t: &mut Ctx) {
     drop_licence(&m, ALICE);
     assert_eq!(prepare(&m, ALICE).code, 0, "给过的随时再给");
 
-    // 升级了就有；可一个账号自己也有个上限（上面记的都是它的），用过的还是随时打得开
+    // 升级了就有；可一个账号自己也有个上限（上面记的都是它的）：定新的时就说，不等到打开；原来的那一份照常打得开
     gw.redeem(&m, &tid, "PRO-1");
     assert_eq!(prepare(&m, BOB).code, 0);
-    let used = fsx::read_text(m.acc("claude", ALICE).join("browser.json"));
-    lines(&helper(&m, &["team-browser-config", &tid, "new", "claude:alice@example.com"], ""));
-    let why = refused(&prepare(&m, ALICE), "browser_quota");
-    assert!(why.contains("这个账号") && why.contains("照常打得开"), "{why}");
-    fsx::write_mode(m.acc("claude", ALICE).join("browser.json"), used, 0o600);
+    let used = record(&m, ALICE);
+    let alice = "claude:alice@example.com";
+    let models = lines(&m.run(&["models", "all"], ""));
+    let mut ids = models.iter().map(|l| l.split('\t').next().expect("编号"));
+    let other = ids.find(|id| used["fingerprint"]["hardware_tier_id"].str() != *id).expect("别的机型");
+    for r in [
+        helper(&m, &["team-browser-config", &tid, "new", alice], ""),
+        helper(&m, &["team-browser-config", &tid, "pick", alice, other, "-"], ""),
+    ] {
+        let why = refused(&r, "quota");
+        assert!(why.contains("这个账号") && why.contains("照常打得开"), "{why}");
+    }
+    let why = refused(&m.run(&["config", &key(&m, ALICE), "set", other, "-"], ""), "browser_quota");
+    assert!(why.contains("这个账号"), "只换这台的也一样：{why}");
+    assert_eq!((peek(&m, ALICE)[0].as_str(), record(&m, ALICE)["fingerprint"] == used["fingerprint"]), ("synced", true));
+    assert_eq!(prepare(&m, ALICE).code, 0);
+    // 只换系统不用另外要：授权管的是机型那些
+    let now = used["fingerprint"]["os_version"].str().to_string();
+    let fits = lines(&m.run(&["models", used["fingerprint"]["hardware_tier_id"].str()], ""));
+    let to = fits.iter().find(|v| **v != now).expect("另一个装得上的系统");
+    assert_eq!(lines(&helper(&m, &["team-browser-config", &tid, "pick", alice, "-", to], ""))[3], "3");
+    assert!(prepare(&m, ALICE).code == 0 && spec::identity_open(&identity(&m, ALICE), &gw.pubkey).is_ok());
+    assert_eq!(identity(&m, ALICE)["platform_version"].str(), to);
 
     // 到期以后，启用着的照样拿得到
     gw.travel_both(&m, &tid, 31 * DAY);

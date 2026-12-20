@@ -235,7 +235,7 @@ android/
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
   （账号的几页：`--es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
-  远程启动、远程管理：`--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
+  远程启动、远程管理：`--es screen launch|reorder|browser-pick|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
   说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
   `src/debug` 的 `widget/WidgetGallery.kt`，和 iPhone 的 `GlanceGallery` 同名的两页），`--ez glance true` 说 App 写给小组件的那一份（`glance 几个账号 工具:名字:标签=百分比,…`，和 iPhone 的 `-test-glance` 一样），
@@ -322,13 +322,14 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   `RelayTest`（测速、测延迟等 90 秒），路由器那一份要重载的电脑回「已记下……」、那一块写上有修改还没写到路由器上（`waiting`），`relay_gone` 刷新；
   节点现在经别的 Team 的中转连时那一行（`relayAway`）和「优先用这个 Team 的中转」（`ManageOp.RelayPrefer`）也一样；演示的照 `DemoTweaks.relayDoc` 给、`Demo.kt` 的 `relay` 回话（和 iPhone 一样）。截图里还没有这一节
 - 账号页「浏览器」一节（照 iPhone 4.1.0，browser.md；`AccountDetail.kt` 的 `BrowserSection`，账号的状态里有 `browser` 的账号：那台电脑让这台手机远程管理、
-  账号能备份时才给）：一行是什么样的电脑（和 Team 定的不一样时右边「改用 Team 的…」）、一行上次备份，标题右边「更多」（`BrowserMenu`：备份、恢复到哪一份——在同一个菜单里换一层——、换回电脑自己原来的配置）；
-  还没准备好时一行说差哪一步、去电脑上做。请电脑做的是 `ManageOp.BrowserBackup`、`BrowserRestore`、`BrowserConfig`，恢复、换配置照电脑上的 cca 问的那几句问（`ManageAskDialog`，「恢复」「更换」，不是红的），
-  同意了带着同意再请一次；安装、启用、升级和续费，导出、导入手机上没有（ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：「工作」和 Team 一致、「个人」不一样、「备用」还没启用；和真的 cca 说的一样）
+  账号能备份时才给）：一行是什么样的电脑（和 Team 定的不一样时右边「改用 Team 的…」）、一行上次备份，标题右边「更多」（`BrowserMenu`：备份、恢复到哪一份——在同一个菜单里换一层——、机型和系统、换回电脑自己原来的配置、自动更新内核的开关）；
+  还没准备好时一行说差哪一步、去电脑上做。请电脑做的是 `ManageOp.BrowserBackup`、`BrowserRestore`、`BrowserConfig`、`BrowserPick`、`BrowserKernel`，恢复、换配置、指定机型照电脑上的 cca 问的那几句问（`ManageAskDialog`，「恢复」「更换」，不是红的），
+  同意了带着同意再请一次；安装、启用、升级和续费，导出、导入手机上没有（ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：「工作」和 Team 一致、「个人」不一样、「备用」还没启用；和真的 cca 说的一样）。
+  「机型和系统…」是一整页（`BrowserPickScreen`，`ui/ManageViews.kt` ↔ iPhone 的 `BrowserPickSheet`）：机型、系统两行，点一行换到选那一样的一层，返回键先回两行那一层；能选的、换了机型系统怎么跟着变和 iPhone 一样（`HostMacs`）
 - Team 的身份牌（照 iPhone，browser.md「套餐」的「身份牌」）：「共享与同步」里 Team 的卡片顶上一排（`TeamIdentity`：牌子、名字、「Pro · 你创建的」、服务器；`TeamGroup.plan`，几台电脑都在时照管理员的那台的），下面一行 `Texts.teamBrowser`；
   各页电脑的标题行（`MachineTitle` 的 `tier`）、账号页名字下面是 `TeamTag`，总览按 Team 筛着时按钮前面是它的牌子（`FilterMenu` 的 `seal`）。画法在 `ui/Marks.kt`（`TierStyle`、`TierSeal`、`teamPlate`），哪一档照 `AppState.teamTier`
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
-  远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
+  远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`BrowserPickTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
 - 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；
   账号页上的会话和 iPhone 一样不滑。平板分栏里显示着的那一行的菜单见下面「平板、键盘快捷键」
 
@@ -605,7 +606,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   会话用量展开的几行、按时间 / 按金额排、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
-  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），
+  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），给它指定机型和系统（`browserPicksAMac`：先问换成什么样的、哪几台跟着换，装不上的），开关自动更新内核（`browserKernelFollowsOrStays`），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），
   `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、给会话起别名（清理过的、做完了那一句、再查的列表里是新的别名、去掉别名、只看的不请）、终端交给 AppModel 的两样（贴图片的结果：贴上了不说、没贴上说为什么；键送不到时的 Ctrl+C 关掉它）、会话用量的排法记进设置、「一直显示按键条」默认开着、关了记进设置、
   新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
   底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）、
@@ -647,9 +648,9 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，会话用量展开一个、按金额排的，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
   照小组件的尺寸画的小组件（`--es screen widgets|widgets-more`：Claude 的小、中、大和 ChatGPT 的小；ChatGPT、Gemini 的中，没配对过的，最矮的；深色的一张；
   `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
-  远程启动、远程管理的 23 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「并行评审」的一层、「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），重置额度、一起恢复默认别名先问的、选 Team 的，
+  远程启动、远程管理的 25 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「并行评审」的一层、「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），再往下「浏览器」点开的「更多」、给它选机型和系统的那一页，重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
-  `--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
+  `--es screen launch|reorder|browser-pick|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再拖一次多账号协作的领队那一行（三行一起挪；api26 的屏幕矮，那一行在标签栏下面），再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）；再开平板（`tablet`：Pixel Tablet 的屏幕、Android 17；

@@ -433,7 +433,7 @@ struct ResultCode: KnownValues {
     static let browserPush = ResultCode(rawValue: "browser_push")
     static let browserPull = ResultCode(rawValue: "browser_pull")
     static let browserKernel = ResultCode(rawValue: "browser_kernel")
-    /// 安装引导走完了，专属的浏览器打得开了（`cca [codex|agy] browser setup KEY`）；换好了浏览器的配置（`browser config team|own KEY`）
+    /// 安装引导走完了，专属的浏览器打得开了（`cca [codex|agy] browser setup KEY`）；换好了浏览器的配置（`browser config team|own|set KEY`）
     static let browserSetup = ResultCode(rawValue: "browser_setup")
     static let browserConfig = ResultCode(rawValue: "browser_config")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
@@ -550,6 +550,8 @@ struct FailCode: KnownValues {
     static let browserKernelBusy = FailCode(rawValue: "browser_kernel_busy")
     static let browserKernelBad = FailCode(rawValue: "browser_kernel_bad")
     static let browserConfigNone = FailCode(rawValue: "browser_config_none")
+    /// 指定的机型、系统不行（没有这一个，或者这个机型装不上这一版系统；`browser config set`）；message 是原因
+    static let browserConfigBad = FailCode(rawValue: "browser_config_bad")
     /// 代理中转的测速没测成（`cca relay speedtest`，PROTOCOL 2.5）：连接被转到别处（路由器在做透明代理、开着 TUN）、连不上 Cloudflare……；message 是原因，
     /// 优选 IP 照旧
     static let relaySpeed = FailCode(rawValue: "relay_speed")
@@ -563,7 +565,7 @@ struct FailCode: KnownValues {
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
                                        .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserLicense, .browserSetup, .browserServiceOff, .browserDownload,
-                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .relaySpeed]
+                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .relaySpeed]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。
@@ -645,7 +647,7 @@ struct ConsentItem: KnownValues {
     static let browserRestore = ConsentItem(rawValue: "browser_restore")
     /// `cca [codex|agy] browser pull`：用 Team 云端加密备份换掉账号浏览器现在的资料，现在的先自动备份一份（范围是账号目录名和云端版本，默认同意）。
     static let browserPull = ConsentItem(rawValue: "browser_pull")
-    /// `cca [codex|agy] browser config team|own`：账号的浏览器改用 Team 定的配置、换回这台 Mac 自己原来的（范围是账号目录名和换成哪一份，默认同意）。
+    /// `cca [codex|agy] browser config team|own|set`：账号的浏览器改用 Team 定的配置、换回这台 Mac 自己原来的、换成指定的机型和系统（范围是账号目录名和换成哪一份，默认同意）。
     static let browserConfig = ConsentItem(rawValue: "browser_config")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,

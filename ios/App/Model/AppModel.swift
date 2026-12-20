@@ -122,6 +122,15 @@ struct ReorderTarget: Identifiable, Equatable {
     var id: String { peer.pid + "|" + tool }
 }
 
+/// 「机型和系统」那一页是给哪台电脑上的哪个账号的浏览器选（账号页「浏览器」一节的「更多」里打开；BrowserPickSheet）
+struct BrowserPickTarget: Identifiable, Equatable {
+    let peer: Peer
+    /// 账号的编号（AccountStatus.id）
+    let account: String
+
+    var id: String { peer.pid + "|" + account }
+}
+
 /// 浮在底下的一句提示（Mac App 的 Toast）：几秒后自己消失，读屏念出来（AppModel.showToast）
 struct Toast: Identifiable, Equatable {
     enum Style: Equatable { case info, success, warning }
@@ -238,6 +247,8 @@ final class AppModel {
     var aliasResetAsk: AliasResetAsk?
     /// 「调整顺序」那一页（nil 是没开）
     var reorderFor: ReorderTarget?
+    /// 「机型和系统」那一页（nil 是没开）
+    var browserPickFor: BrowserPickTarget?
     /// 「看板」那一页（多账号协作的看板，nil 是没开；Swarm.swift）
     var boardFor: SwarmBoardPage?
     /// 「判别器」那一页（偏好表，nil 是没开）
@@ -383,6 +394,7 @@ final class AppModel {
         manageAsk = nil
         aliasResetAsk = nil
         reorderFor = nil
+        browserPickFor = nil
         boardFor = nil
         routeFor = nil
         launcherJoined = [:]
@@ -857,12 +869,16 @@ final class AppModel {
                     // 浏览器改用 Team 定的配置、换回电脑自己原来的：网站会当成换了一台电脑，和电脑上的 cca 一样先问，同意了带着同意再请一次
                     manageAsk = ManageAsk(peer: peer, op: .browserConfig(account: a, team: team, granted: true), title: title, question: question,
                                           detail: detail, confirm: "更换", destructive: false)
+                } else if item == "browser_config", case .browserPick(let a, let m, let v, false) = op {
+                    // 给浏览器指定机型和系统：同上（电脑说清楚换成什么样、哪几台跟着换）
+                    manageAsk = ManageAsk(peer: peer, op: .browserPick(account: a, model: m, os: v, granted: true), title: title, question: question,
+                                          detail: detail, confirm: "更换", destructive: false)
                 } else {
                     showToast(Texts.manageFailure(op, code: "host_consent", text: ""), .warning)
                 }
             case .refused(let code, let text):
                 // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
-                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "relay_gone"].contains(code) { refresh() }
+                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "browser_config_bad", "relay_gone"].contains(code) { refresh() }
                 showToast(Texts.manageFailure(op, code: code, text: text), .warning)
             case .failed(let f):
                 if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -907,7 +923,7 @@ final class AppModel {
         switch op {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
-             .browserRestore(let a, _, _), .browserConfig(let a, _, _): id = a
+             .browserRestore(let a, _, _), .browserConfig(let a, _, _), .browserPick(let a, _, _, _), .browserKernel(let a, _): id = a
         case .reviewer(let a): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed,
              .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil

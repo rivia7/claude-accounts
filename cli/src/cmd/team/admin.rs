@@ -2612,7 +2612,7 @@ mod tests {
                 alias.set(e.as_str(), format!("Design-Team-{i}"));
                 cfgs.set(
                     e.as_str(),
-                    conf::entry(None, &conf::fresh(None).expect("抽得出"), "Alice 的 MacBook Pro").expect("有种子"),
+                    conf::entry(None, &conf::fresh(None, None).expect("抽得出"), "Alice 的 MacBook Pro").expect("有种子"),
                 );
                 pids.push(commercial::profile_pid(&salt, tool.name, &e).expect("算得出"));
                 emails.push(e);

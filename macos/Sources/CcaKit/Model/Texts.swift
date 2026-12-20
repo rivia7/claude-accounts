@@ -297,7 +297,7 @@ enum Texts {
     static func teamBrowser(_ p: TeamBrowserPlan?, now: Double, calendar: Calendar = .current) -> String {
         guard let p, p.activated else { return "浏览器服务还没激活：激活以后，账号能用各自独立的浏览器。免费版不用注册" }
         let day = p.expiresEpoch.map { dayText($0, now: now, calendar: calendar) }
-        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：启用过的照常能用，再启用账号、存到云端按免费版算" }
+        if p.expired { return "浏览器服务的 \(p.label) 套餐\(day.map { " \($0)" } ?? "")到期了：启用过的照常能用，再启用账号按免费版算，云端存不了新的备份" }
         let then = p.later.first.map { "，之后接着用 \($0.label)" } ?? ""
         return "浏览器服务：\(p.usedProfiles)/\(p.maxProfiles) 个账号用独立浏览器" + (p.paid ? day.map { "，\($0)到期\(then)" } ?? "" : "")
     }
@@ -1176,8 +1176,32 @@ enum Texts {
         if let from = b.from {
             lines.append("从 " + (from.device ?? "另一台 Mac") + " 导入" + (from.madeEpoch.map { "（" + dayText($0, now: now, calendar: calendar) + "导出）" } ?? ""))
         }
+        if let k = browserKernel(b.kernel) { lines.append(k) }
         return lines.joined(separator: "\n")
     }
+
+    /// 「更多」里指定机型和系统的那一项：改的是哪几台 Mac 的
+    static let browserPickTitle = "机型和系统…"
+    static func browserPickHelp(_ p: BrowserPick, team: String?) -> String {
+        "选网站看到的是哪种 Mac、哪一版 macOS。" + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")定的，拿到这个账号的 Mac 都会换" : "只换这台 Mac 上的")
+    }
+
+    /// 「更多」里的「自动更新内核」和它的说明
+    static let browserKernelTitle = "自动更新内核"
+    static func browserKernelHelp(_ k: BrowserKernel) -> String {
+        let now = k.newer.map { "停在 \(k.version)，这台 Mac 上已经有 \($0)" } ?? "现在用 \(k.version)"
+        return now + "。开着时新版在后台装好，下次打开这个账号的浏览器就用上；关了就停在一版上，也没有以后的安全修复"
+    }
+
+    /// 那一行的悬停提示里说用的是哪一版内核；用 Google Chrome 的没有
+    static func browserKernel(_ k: BrowserKernel?) -> String? {
+        guard let k, !k.version.isEmpty else { return nil }
+        if k.auto { return "内核 CCA-Chromium \(k.version)，跟着自动更新" }
+        return "内核停在 CCA-Chromium \(k.version)" + (k.newer.map { "（这台 Mac 上已经有 \($0)）" } ?? "")
+    }
+
+    /// 云端备份一栏（各档对照）：免费版没有
+    static func browserCloudCopies(_ n: Int) -> String { n > 0 ? "每个账号 \(n) 份" : "没有" }
 
     /// 「上次备份：昨天 18:40，在这台 Mac 上」：这台 Mac 上的、云端的里面最近的一次；都没有是 nil（那一行不放）
     static func browserBackedUp(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String? {

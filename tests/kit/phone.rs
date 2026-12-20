@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 553;
+pub const KIT_CHECKS: u32 = 558;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -1507,6 +1507,50 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     gap();
+    // 给账号的浏览器指定机型和系统：先问（换成什么样的、哪几台跟着换），同意了再来：启动器自己带上这个账号、这一款、这一版的同意；装不上的照 cca 说的回
+    let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m4-mbp14", "27.3.0"]);
+    assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+    assert_eq!(
+        r.out.trim(),
+        "consent browser_config\t指定 alice(alice) 的浏览器\t把 alice(alice) 的浏览器换成 MacBook Pro 14\" · Apple M4 · 10 核 · macOS 27.3.0 吗？\t\
+         现在是 MacBook Air 13.6\" · Apple M3 · 8 核 · macOS 15.6.1。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动。\
+         改的是「书房组」给它定的那一份：拿到这个账号的每台 Mac 下次打开它时都换上"
+    );
+    gap();
+    let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m4-mbp14", "27.3.0", "--granted"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done alice(alice) 的浏览器定成了 MacBook Pro 14\" · Apple M4 · 10 核 · macOS 27.3.0，下次打开时换上"),
+        "{}",
+        r.err
+    );
+    let grant = format!(
+        "browser config set alice(alice@example.com) --model apple-m4-mbp14 --macos 27.3.0 |grant=browser_config:{}:set:apple-m4-mbp14:27.3.0 |",
+        crate::sandbox::ident("alice@example.com")
+    );
+    assert!(said().contains(&grant), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m6-mini", "26.4.1"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (1, "refused browser_config_bad Mac mini · Apple M6 装不了 macOS 26.4.1：它最早的是 macOS 27.0.0"),
+        "{}",
+        r.err
+    );
+    gap();
+    // 跟不跟着自动更新内核：不用同意，做完说 cca 说的那句；用 Google Chrome 的照 cca 说的回
+    let r = g.run(&["manage", &pid, "browser_kernel", &alice, "off"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done alice(alice) 的浏览器停在 CCA-Chromium 159.0.8154.108-cca.3，不跟着自动更新"),
+        "{}",
+        r.err
+    );
+    assert!(said().contains("browser kernel auto off alice(alice@example.com) |grant= |"), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "browser_kernel", &bob, "on"]);
+    assert_eq!((r.code, r.out.trim()), (1, "refused browser_config_none bob 用的是 Google Chrome，它由 Google 更新"), "{}", r.err);
+    gap();
     let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
     gap();
@@ -1609,6 +1653,8 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         // 还差哪一步（这里没装 Google Chrome，它的 Team 没激活过浏览器服务：要请管理员给它启用）；没有网站看到的是什么样的电脑
         assert_eq!((b["need"].str(), b["chrome"].as_bool()), ("slot", Some(false)), "{acct}");
         assert!(b["hw"].is_null() && b["cfg"].is_null() && b["rev"].is_null() && b["own"].as_bool() == Some(false), "{acct}");
+        // 没启用独立浏览器：没有能指定的机型和系统、没有内核；没有账号能指定，能选的那一份也不给
+        assert!(b["pick"].is_null() && b["ker"].is_null() && st["browser_macs"].is_null(), "{acct}");
     } else {
         assert!(b.is_null(), "{acct}");
     }

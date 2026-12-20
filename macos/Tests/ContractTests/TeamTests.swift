@@ -199,7 +199,8 @@ func teamBrowserFixtureTests() {
         check("state：浏览器服务的几档从低到高，叫法和档次（徽记照账号套餐的那一套：圈、圆、菱形、四角星）都是 cca 给的",
               plans.map(\.label) == ["Free", "Pro", "Max", "Ultra"] && plans.map(\.tier) == [.entry, .standard, .advanced, .premium]
               && plans.map(\.paid) == [false, true, true, true] && plans.map(\.profiles) == [3, 20, 60, 200] && plans.map(\.swapHours) == [72, 0, 0, 0]
-              && plans.map(\.teams) == [2, nil, nil, nil])
+              && plans.map(\.teams) == [2, nil, nil, nil] && plans.map(\.vaultVersions) == [0, 10, 20, 20]
+              && plans.map { Texts.browserCloudCopies($0.vaultVersions) } == ["没有", "每个账号 10 份", "每个账号 20 份", "每个账号 20 份"])
         let a = s.config?.teams.first, p = a?.browserPlan
         let bob = TeamAccount(tool: .claude, email: "Bob@example.com", node: "", alias: nil), carol = TeamAccount(tool: .claude, email: "carol@example.com", node: "", alias: nil)
         check("state：书房组是 Pro：用了几个名额、哪些账号启用了、给它们定的是什么样的电脑；没激活过的 Team 是 nil",
@@ -229,7 +230,7 @@ func teamBrowserFixtureTests() {
                                   "expires_epoch": NSNull(), "expired": false]), now: now, calendar: utc) == "浏览器服务：3/3 个账号用独立浏览器"
           && Texts.teamBrowser(nil, now: now) == "浏览器服务还没激活：激活以后，账号能用各自独立的浏览器。免费版不用注册"
           && Texts.teamBrowser(plan(["activated": true, "plan": "max", "label": "Max", "tier": "advanced", "paid": true, "expires_epoch": 1793500000, "expired": true]),
-                               now: now, calendar: utc) == "浏览器服务的 Max 套餐 11 月 1 日到期了：启用过的照常能用，再启用账号、存到云端按免费版算")
+                               now: now, calendar: utc) == "浏览器服务的 Max 套餐 11 月 1 日到期了：启用过的照常能用，再启用账号按免费版算，云端存不了新的备份")
     let max = plan(["activated": true, "plan": "max", "label": "Max", "tier": "advanced", "paid": true, "max_profiles": 60, "used_profiles": 2, "expires_epoch": 1825578000,
                     "later": [["plan": "pro", "label": "Pro", "days": 323], ["label": "没有编号的不算"], ["plan": "galaxy", "days": 5]]])
     check("到期以后还有接着用的（换成更大的一档时原来剩下的、先买好的）：说接着用哪一档；样子不对的不算",

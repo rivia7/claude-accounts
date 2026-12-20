@@ -4043,9 +4043,16 @@ out=$(run cca help 2>&1)
 ok "cca help 有浏览器资料与内核管理这几条" 'printf "%s" "$out" | grep -qF "cca browser backup [账号] | restore [账号] [编号]" && printf "%s" "$out" | grep -qF "cca browser export <账号> <文件> | import [账号] <文件>" && printf "%s" "$out" | grep -qF "cca browser kernel"'
 # CCA-Chromium 内核管理与维护者 --owner 直签 Pro（统一经 Team 商业网关预签名 HTTPS 分发，不再走任何 GitHub 方案）。前面给 alice 启用用的那个 Team 不要了
 CS_KEY=""; rm -rf "$H/.cca/kernels" "$H/.cca/teams"
-mk_cr_rel() {
-	local ver="$1" crv="$2" dmg="CCA-Chromium-$1-macos-arm64.dmg" sz sha
-	printf 'FAKE-CCA-CHROMIUM-DMG %s\n' "$crv" > "$CS/kernels/$dmg"
+mk_cr_rel() {   # 版本 Chromium的版本 [real]：授权网关现在发布的内核。real：真的 DMG（后台的自动更新在空环境里用系统自己的 hdiutil，不认沙箱里假的那个）
+	local ver="$1" crv="$2" dmg="CCA-Chromium-$1-macos-arm64.dmg" sz sha d="$T/cr-dmg"
+	if [ "${3:-}" = real ]; then
+		rm -rf "$d"; mkdir -p "$d"; "$TESTBIN" chromium-app "$d" "$crv" >/dev/null
+		cp "$TESTBIN" "$d/CCA Chromium.app/Contents/MacOS/Chromium"; chmod 755 "$d/CCA Chromium.app/Contents/MacOS/Chromium"
+		/usr/bin/codesign --force --sign - "$d/CCA Chromium.app" >/dev/null 2>&1
+		/usr/bin/hdiutil create -quiet -ov -srcfolder "$d" -format UDZO "$CS/kernels/$dmg"
+	else
+		printf 'FAKE-CCA-CHROMIUM-DMG %s\n' "$crv" > "$CS/kernels/$dmg"
+	fi
 	sz=$(wc -c < "$CS/kernels/$dmg" | tr -d ' ')
 	sha=$(shasum -a 256 "$CS/kernels/$dmg" | awk '{print $1}')
 	printf '{"version":"%s","chromium_version":"%s","dmg":"%s","size":%s,"sha256":"%s"}\n' "$ver" "$crv" "$dmg" "$sz" "$sha" > "$CS/kernels/release.json"
@@ -4112,12 +4119,42 @@ run "${CSE[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
 out2=$(runev "${CSE[@]}" CCA_GRANT="browser_config:$bid_a:own" cca browser config own alice 2>&1); rc2=$?
 run "${CSE[@]}" cca _gui state > "$T/st.cfg2" 2>/dev/null </dev/null
 ok "同意以后换成 Team 的（自己原来的留着）；再同意一次换回自己的（和 Team 的不一样，照实说）" '[ $rc -eq 0 ] && [ "$rv" = browser_config ] && jok "(lambda c: c[\"state\"] == \"synced\" and c[\"own_kept\"])(acct(0, \"alice@example.com\")[\"browser\"][\"config\"])" < "$T/st.cfg" && [ $rc2 -eq 0 ] && [ "$(lastres)" = browser_config ] && jok "(lambda c: c[\"state\"] == \"differs\" and c[\"theirs\"][\"chip\"])(acct(0, \"alice@example.com\")[\"browser\"][\"config\"])" < "$T/st.cfg2"'
+# 指定机型和系统（cca browser config set，docs/dev/browser.md「指定机型和系统」）：App 里问着选，手机的远程管理、脚本带着参数来
+out=$(sess '{"browser.config_model":[{"v":"apple-m5-mbp14"}],"browser.config_os":[{"v":"26.3.1"}]}' -- /usr/bin/env "${CSE[@]}" cca browser config set alice 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_config.jsonl"
+run "${CSE[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
+ok "给账号的浏览器指定机型和系统（App 里）：先问哪一款、再问哪一版，系统只列这一款装得上的、新的在前；自己选的不另外要同意；用着自己那一份的只改这台 Mac" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.config_model browser.config_os" ] && [ "$(evn consent)" = 0 ] && [ "$(lastres)" = browser_config ] && evq "e.get(\"q\") == \"browser.config_model\" and \"只改这台 Mac\" in e[\"message\"]" && evq "e.get(\"q\") == \"browser.config_os\" and e[\"fields\"][0][\"options\"][-1][\"value\"] == \"26.0.0\" and e[\"fields\"][0][\"options\"][0][\"value\"] > \"26.3.1\"" && jok "acct(0, \"alice@example.com\")[\"browser\"][\"config\"][\"pick\"] == {\"model\": \"apple-m5-mbp14\", \"os\": \"26.3.1\", \"team\": False}" < "$T/st.cfg"'
+cp "$AD/browser.json" "$T/bj.before"
+runev "${CSE[@]}" cca browser config set alice --model apple-m6-mini --macos 26.4 >/dev/null 2>&1; rc2=$?
+bad=$(evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_config_bad\" and \"27.0.0\" in e[\"message\"]" && echo 1)
+out=$(runev "${CSE[@]}" cca browser config set alice --model apple-m6-mini --macos 27.0 2>&1); rc=$?
+ok "带着机型和系统来的先要同意（browser_config，范围里有机型和系统，说从什么换成什么），没同意什么都不动；这一款装不了的系统不收（browser_config_bad，说它最早的是哪一版）" '[ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ "$bad" = 1 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"browser_config\" and e[\"scope\"] == \"$bid_a:set:apple-m6-mini:27.0\" and \"Apple M6\" in e[\"question\"] and \"Apple M5\" in e[\"detail\"] and \"换了一台电脑\" in e[\"detail\"]" && cmp -s "$AD/browser.json" "$T/bj.before"'
+out=$(runev "${CSE[@]}" CCA_GRANT="browser_config:$bid_a:set:apple-m6-mini:27.0" cca browser config set alice --model apple-m6-mini --macos 27.0 2>&1); rc=$?; rv=$(lastres)
+cf_t=$(run "${CSE[@]}" cca browser config alice 2>&1)
+ok "同意以后换上：只改了机型、系统那几样，种子不动，cca browser config 说的就是它" '[ $rc -eq 0 ] && [ "$rv" = browser_config ] && printf "%s" "$cf_t" | grep -q "Mac mini · Apple M6" && printf "%s" "$cf_t" | grep -q "macOS 27\.0" && "$TESTBIN" check -f "a=$T/bj.before" -f "b=$AD/browser.json" "a[\"fingerprint\"][\"seed\"] == b[\"fingerprint\"][\"seed\"] and a[\"id\"] == b[\"id\"] and b[\"fingerprint\"][\"os_version\"] == \"27.0.0\""'
+out=$(sess '{"browser.config_model":[{"v":"apple-m4-air15"}],"browser.config_os":[{"v":"26.1.0"}]}' -- /usr/bin/env "${CSE[@]}" cca browser config set erin@example.com 2>&1); rc=$?
+run "${CSE[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
+ok "用着 Team 那一份、这台又管得了这个 Team 的：改的是 Team 给它定的，版本加一，说拿到它的每台 Mac 下次打开时换上" '[ $rc -eq 0 ] && [ "$(lastres)" = browser_config ] && evq "e.get(\"q\") == \"browser.config_model\" and \"「个人组」给它定的那一份\" in e[\"message\"]" && printf "%s" "$out" | grep -q "「个人组」给它定的第 2 版" && jok "(lambda c: c[\"rev\"] == 2 and c[\"pick\"] == {\"model\": \"apple-m4-air15\", \"os\": \"26.1.0\", \"team\": True})(acct(0, \"erin@example.com\")[\"browser\"][\"config\"])" < "$T/st.cfg"'
+# 内核的自动更新（docs/dev/browser.md「内核的自动更新」）：_kernel-update 是启动时 kernel_hook 在后台起的那一个（开发模式不起，11b 里测）
+rm -f "$T/app-open/$((900000000 + $$))"
+out=$(runev "${CSE[@]}" cca browser kernel auto off alice 2>&1); rc=$?; rv=$(lastres)
+mk_cr_rel 159.0.8154.108-cca.3 159.0.8154.108 real
+run "${CSE[@]}" cca _kernel-update >/dev/null 2>&1 </dev/null
+run "${CSE[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
+: > open.log; run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; op_t=$(cat open.log)
+ok "有账号跟着自动更新：后台查到新内核就装好、换上，不用点；关掉了的账号停在原来那一版（_gui state 说已经有哪一版，打开的还是它）" '[ $rc -eq 0 ] && [ "$rv" = browser_kernel ] && printf "%s" "$out" | grep -q "停在 CCA-Chromium 159.0.8154.108-cca.2" && "$TESTBIN" check -f "p=$H/.cca/kernels/cca-chromium/current.json" "p[\"version\"] == \"159.0.8154.108-cca.3\"" && jok "acct(0, \"alice@example.com\")[\"browser\"][\"kernel\"] == {\"version\": \"159.0.8154.108-cca.2\", \"auto\": False, \"newer\": \"159.0.8154.108-cca.3\"} and acct(0, \"erin@example.com\")[\"browser\"][\"kernel\"] == {\"version\": \"159.0.8154.108-cca.3\", \"auto\": True, \"newer\": None}" < "$T/st.cfg" && printf "%s" "$op_t" | grep -q "versions/159.0.8154.108-cca.2/CCA Chromium.app"'
+rm -f "$T/app-open/$((900000000 + $$))"
+out=$(run "${CSE[@]}" cca browser kernel auto on alice 2>&1); : > open.log; run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; op_t=$(cat open.log)
+ok "重新打开自动更新：下次打开就用最新的" 'printf "%s" "$out" | grep -q "跟着自动更新内核：现在是 CCA-Chromium 159.0.8154.108-cca.3" && printf "%s" "$op_t" | grep -q "versions/159.0.8154.108-cca.3/CCA Chromium.app"'
+rm -f "$T/app-open/$((900000000 + $$))"; mk_cr_rel 159.0.8154.108-cca.2 159.0.8154.108
 rm -rf "$H/.cca/kernels"
 out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca browser setup alice 2>&1); rc=$?
 ok "终端里自己运行 cca browser setup：先列两步各好了没有，差下载就直接下载，不再逐步问；第一次装的不说有上一版" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "› 下载浏览器  从「个人组」的通道下载" && printf "%s" "$out" | grep -q "CCA-Chromium 159.0.8154.108-cca.2 装好了（/.*CCA Chromium.app）" && ! printf "%s" "$out" | grep -q "上一版" && printf "%s" "$out" | grep -qF "准备好了"'
 printf '{"MAX-1": {"plan": "max", "revoked": true}}\n' > "$CS/codes.json"
 run "${CSE[@]}" cca _team-sync >/dev/null 2>&1; ls_t=$(run "${CSE[@]}" cca team ls 2>&1)
 ok "激活码退了款：后台同步 Team 时顺带和授权网关对一遍，换回免费版" 'printf "%s" "$ls_t" | grep -q "^○ Free  个人组（"'
+out=$(runev "${CSE[@]}" cca browser push erin@example.com 2>&1); rc=$?   # 名额里的一个：alice 排在三个名额后面，先碰到的是名额
+run "${CSE[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
+ok "免费版没有云端备份：cca browser push 说要付费的套餐（browser_no_cloud），App 里也没有存、取的（browser.cloud 是 null）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_no_cloud\" and \"没有云端备份\" in e[\"message\"]" && jok "acct(0, \"erin@example.com\")[\"browser\"][\"cloud\"] is None" < "$T/st.cfg"'
 # 在线付款（cca team upgrade，docs/dev/browser.md「在线付款」）：授权网关在原来的端口上、接着假的 Stripe 重新起来。付款的人：$SF/pay_after 里的数是
 # cca 问过几次以后算付好了（0 是早就付好了），没有这个文件就是一直没付
 SF="$T/stripe"; mkdir -p "$SF"
@@ -4328,6 +4365,17 @@ ok "下次启动：自动换上 9.9.10，并用新版本执行这次命令" 'pri
 ok "新版本改了路由器脚本：启动时自动重新部署，不重载" 'grep -q "cca-router（r2）" "$R/etc/cca/cca-router.sh" && [ "$(reloads)" = "$n0" ] && printf "%s" "$out" | grep -q "路由器端脚本有变化"'
 n_gh=$(grep -c "GH latest" gh.log); run cca ls >/dev/null 2>&1
 ok "一天之内不重复检查" '[ "$n_gh" = "$(grep -c "GH latest" gh.log)" ] && sleep 1 && [ "$n_gh" = "$(grep -c "GH latest" gh.log)" ]'
+# 启动时顺带在后台查新的 CCA-Chromium（kernel_hook，docs/dev/browser.md「内核的自动更新」）：装着它才查，6 小时一次。查到了装不装在 10h 里测；这里不在 Team 里、
+# 授权网关指着连不上的地址，什么都不会下载
+KD="$H/.cca/kernels/cca-chromium"; kh() { run CCA_COMMERCIAL_ENDPOINT=https://127.0.0.1:9 cca ls >/dev/null 2>&1; }
+kh; k0=$([ -e "$KD" ] && echo 有)
+mkdir -p "$KD"; printf '{"version": "159.0.8154.108-cca.1"}\n' > "$KD/current.json"
+kh; k1=$([ -f "$KD/checked" ] && echo 查了)
+touch -t "$(date -v-5H +%Y%m%d%H%M.%S)" "$KD/checked"; kh; k2=$([ -n "$(find "$KD/checked" -mmin +60)" ] && echo 没查)
+touch -t "$(date -v-7H +%Y%m%d%H%M.%S)" "$KD/checked"; kh; k3=$([ -z "$(find "$KD/checked" -mmin +60)" ] && echo 又查了)
+for i in $(seq 1 100); do /usr/bin/pgrep -f "$H/.cca/bin/cca _kernel-update" >/dev/null || break; sleep 0.1; done
+ok "启动时顺带在后台查新的 CCA-Chromium：没装的不查，装着的 6 小时查一次" '[ -z "$k0" ] && [ "$k1$k2$k3" = 查了没查又查了 ]'
+rm -rf "$H/.cca/kernels"
 publish 9.9.11; echo "# 篡改" >> "$G/v9.9.11/cca"
 out=$(run cca update 2>&1)
 ok "被篡改的发布：签名不对，拒绝安装" 'printf "%s" "$out" | grep -q "签名校验没通过" && [ "$(ver)" = 9.9.10 ]'
@@ -6767,6 +6815,7 @@ ok "浏览器隔离：不降级默认浏览器，预检和启动失败传递" 's
 ok "账号浏览器的资料：本机的备份（不带缓存、不跟着链接走、留最近的 5 份，刚要恢复的那一份不清）、恢复（先自动备份现在的，换回来、标成正常退出）、中途被打断的换回去、Chrome 开着时什么都不做；换一台 Mac 的导出、导入（经假的无界面 Chrome 读写 Cookie：口令加密、文件里没有明文、只带登录状态 书签 Local Storage，另一台用自己的密钥写回去、读回来核对过才换上，编号跟着走），口令、文件、账号、工具不对时停下，_gui state 只读" 'suite_ok browser_data'
 ok "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用，续费的天数往后加、升档当场换上、剩的天数留着，退了款的收回去，到期以后启用过的照常打得开，免费版什么都不填、按网络限量，以前的账本接着用，引导照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动" 'suite_ok browser_plans'
 ok "在线付款（假的 Stripe，照官方文档核对每个请求）：付好了换上、天数和激活码的算在同一本账上，没人等着的后台补上，钱退回去了的收回来，账本没了照 Stripe 的重建；别的 Team 拿着编号认领不了，网络断在半路也只开一页；没有开通时什么都不卖；网关自己的网页不放脚本和 Cookie" 'suite_ok browser_pay'
+ok "每个账号的浏览器：免费版没有云端备份、付费的有，到期了的存不上、取得回来；指定机型和系统（只收真的有的组合，管理员改 Team 的、成员只改自己的，别的设备下次打开时换上）；关了自动更新内核的账号停在原来那一版、清理旧版本时给它留着，开着的窗口还用原来那一版" 'suite_ok browser_account'
 ok "泄露检测：失败结果不误报通过，区分宿主探针与浏览器" 'suite_ok isolation_leaks'
 ok "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要" 'suite_ok local_udp'
 ok "多设备共用路由器：只有这台设备时账号表逐字节不变，合并时保留别的设备的槽位、共用账号不重复、本机端口写回并集槽位" 'suite_ok router_merge'

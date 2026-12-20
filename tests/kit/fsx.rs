@@ -267,7 +267,7 @@ mod tests {
         chmod(a.join("locked"), 0);
         let path = a.path().to_path_buf();
         drop(a);
-        assert!(!path.exists());
+        assert!(keep() || !path.exists(), "没设 KEEP 的要删掉");
         assert_eq!(read_text(outside.join("keep.txt")), "留着");
         assert!(b.exists());
         // new_in：base 没有就先建

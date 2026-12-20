@@ -10,12 +10,14 @@
 //!   `{"src": "own", "at"}`（明说过用这台自己的）；`own` 是换成 Team 的之前这台自己用的那一份，能换回来。没有 `cfg` 的是以前的 cca 建的、
 //!   导入的、从云端拉下来的。
 
-use super::identity::{self, sample_apple_silicon_fingerprint, select_deterministic_os_version, valid_fingerprint};
-use super::kernel::KernelKind;
+use super::identity::{self, sample_apple_silicon_fingerprint, valid_fingerprint};
+use super::kernel::{self, KernelKind};
+use super::license::Want;
 use super::{ensure_record, has_content, last_kernel, record_of, refuse, RECORD};
-use crate::cmd::team::commercial::{find_in, TeamBrowserView};
+use crate::cmd::team::commercial::{all_team_browser_views, find_in, resolve_account_browser, TeamBrowserView};
 use crate::core::base::Lock;
 use crate::core::model::{adir, parse_key};
+use crate::core::team::Team;
 use crate::core::tool::{t, Tool};
 use crate::py::fs::save_json;
 use crate::py::hash::sha256_hex;
@@ -120,9 +122,10 @@ pub fn pack(fp: &Dict) -> Option<Dict> {
             continue;
         }
         let mut v = fp.get(name).and_then(|v| clean(kind, &v)).or_else(|| default_of(name, kind, &chip));
-        if *name == "os_version" && v.as_ref().and_then(V::as_str).is_none_or(str::is_empty) {
-            let os = fp.str("os").map_or("macos".to_string(), |s| s.to_ascii_lowercase());
-            v = Some(V::from(select_deterministic_os_version(&os, seed as u64)));
+        if *name == "os_version" {
+            // 没写定的照种子挑、这个机型装不上的换成装得上的（identity.rs）：各台设备打出来是同一个
+            fp.set("os_version", v.unwrap_or_else(|| V::from("")));
+            v = Some(V::from(identity::os_version_of(&fp)));
         }
         let Some(v) = v else { continue };
         if default_of(name, kind, &chip).is_none_or(|d| !d.py_eq(&v)) {
@@ -198,10 +201,7 @@ impl Hardware {
     pub fn of(fp: &Dict, models: &Dict) -> Hardware {
         let int = |k: &str, d: i64| fp.get(k).and_then(|v| v.as_int()).unwrap_or(d);
         let rec = dict! { "fingerprint" => fp.clone() };
-        let os = fp.str("os_version").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| {
-            let name = fp.str("os").map_or("macos".to_string(), |s| s.to_ascii_lowercase());
-            seed_of(fp).map(|s| select_deterministic_os_version(&name, s as u64))
-        });
+        let said = fp.str("os_version").is_some_and(|s| !s.trim().is_empty());
         Hardware {
             model: fp.str("hardware_tier_id").and_then(|id| models.str(&id)).map(|s| s.to_string()).unwrap_or_default(),
             chip: identity::chip_of(&rec).unwrap_or_default(),
@@ -211,16 +211,19 @@ impl Hardware {
                 (w, h) if w > 0 && h > 0 => format!("{w}×{h}"),
                 _ => String::new(),
             },
-            os: os.unwrap_or_default(),
+            os: if said || seed_of(fp).is_some() { identity::os_version_of(fp) } else { String::new() },
             storage_gb: int("storage_quota_gb", 0),
         }
     }
 
-    /// `MacBook Pro 14" · Apple M3 Pro · 12 核`
+    /// `MacBook Pro 14" · Apple M3 Pro · 12 核 · macOS 26.3.1`
     pub fn line(&self) -> String {
         let mut parts: Vec<String> = [&self.model, &self.chip].into_iter().filter(|s| !s.is_empty()).cloned().collect();
         if self.cores > 0 {
             parts.push(format!("{} 核", self.cores));
+        }
+        if !self.os.is_empty() {
+            parts.push(format!("macOS {}", self.os));
         }
         parts.join(" · ")
     }
@@ -304,7 +307,7 @@ impl TeamConfig {
         let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
         V::Dict(dict! {
             "rev" => self.rev, "at_epoch" => if self.at > 0 { V::Int(self.at) } else { V::None }, "by" => text(&self.by),
-            "model" => text(&hw.model), "chip" => text(&hw.chip),
+            "model" => text(&hw.model), "chip" => text(&hw.chip), "os" => text(&hw.os),
         })
     }
 
@@ -434,9 +437,10 @@ pub fn after_import(key: &str, rec: &Dict) {
     }
 }
 
-/// `_gui state` 账号的 `browser.config`（PROTOCOL 2.2）：只读
-pub fn state_view(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, models: &Dict) -> V {
-    let state = state_of(rec, used(acc), team);
+/// `_gui state` 账号的 `browser.config`（PROTOCOL 2.2）：只读。of：给了这个账号独立浏览器的 Team（没有的不能指定机型、系统）
+pub fn state_view(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, of: Option<&Team>, models: &Dict) -> V {
+    let was_used = used(acc);
+    let state = state_of(rec, was_used, team);
     let now = rec.and_then(|r| r.dict("fingerprint")).map(|fp| Hardware::of(&fp, models));
     let theirs =
         team.filter(|_| matches!(state, State::First | State::Pending | State::Differs)).map(|c| Hardware::of(&c.fp, models));
@@ -453,6 +457,14 @@ pub fn state_view(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, mode
         "theirs" => theirs.map_or(V::None, |h| h.doc()),
         // 这台自己原来的还留着，能换回去（cca browser config own）
         "own_kept" => rec.is_some_and(|r| r.dict("own").is_some_and(|fp| seed_of(&fp).is_some())),
+        // 能给它指定机型、系统（cca browser config set）：下次打开时是哪个机型、哪个系统；team：改了全组的设备都换
+        "pick" => of.map_or(V::None, |t| {
+            let x = target_of(rec, was_used, team, Some(t));
+            let fp = x.base.unwrap_or_default();
+            let model = fp.str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default();
+            let os = if fp.is_empty() { String::new() } else { identity::os_version_of(&fp) };
+            V::Dict(dict! { "model" => text(&model), "os" => text(&os), "team" => x.team.is_some() })
+        }),
     })
 }
 
@@ -477,10 +489,7 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
         if state != State::First {
             out.push(format!("  硬件配置  {}", h.line()));
             if full {
-                out.push(format!(
-                    "            屏幕 {}，macOS {}，内存 {} GB，存储 {} GB",
-                    h.screen, h.os, h.memory_gb, h.storage_gb
-                ));
+                out.push(format!("            屏幕 {}，内存 {} GB，存储 {} GB", h.screen, h.memory_gb, h.storage_gb));
             }
         }
     }
@@ -591,13 +600,245 @@ pub fn entry(prev: Option<&Dict>, fp: &Dict, by: &str) -> Option<Dict> {
     Some(dict! { "rev" => (rev + 1).min(1_000_000_000), "at" => time().floor() as i64, "by" => by.trim(), "fp" => pack(fp)? })
 }
 
-/// 一份新的随机配置；tier：指定机型（目录里那一档的编号），不认得的是 None
-pub fn fresh(tier: Option<&str>) -> Option<Dict> {
+/// 一份新的随机配置；tier、os：指定机型（目录里那一档的编号）、系统（同 [`pick`]）
+pub fn fresh(tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
     let fp = sample_apple_silicon_fingerprint();
-    let Some(id) = tier else { return Some(fp) };
-    let d = tiers().into_iter().find(|d| d.str("id").as_deref() == Some(id))?;
-    identity::apply_tier(&fp, &d);
-    Some(fp)
+    if let Some(id) = tier {
+        let d = tier_named(id)?;
+        identity::apply_tier(&fp, &d);
+        // 没指定系统的：照种子在指定的这个机型装得上的里面挑，不跟着先抽到的那个机型
+        fp.set("os_version", identity::draw_os_version(&d, seed_of(&fp).unwrap_or(1) as u64));
+    }
+    pick(&fp, None, os)
+}
+
+// ---- 给账号指定机型、系统（cca browser config set，docs/dev/browser.md「指定机型和系统」）----
+
+/// 没做成的：原因码和说的话
+pub type Refused = (&'static str, String);
+
+fn tier_named(id: &str) -> Result<Dict, Refused> {
+    tiers().into_iter().find(|d| d.str("id").as_deref() == Some(id)).ok_or_else(|| {
+        let how = "能选的在 cca browser config models 里";
+        (
+            "browser_config_bad",
+            format!("没有「{}」这个机型：{how}", id.chars().filter(|c| !c.is_control()).take(40).collect::<String>()),
+        )
+    })
+}
+
+/// 一个机型给人看的一行：`MacBook Pro 14" · Apple M4 Pro · 14 核`
+fn tier_line(d: &Dict, models: &Dict) -> String {
+    let int = |k: &str| d.get(k).and_then(|v| v.as_int()).unwrap_or(0);
+    let id = d.str("id").unwrap_or_default();
+    Hardware {
+        model: models.str(&id).map(|s| s.to_string()).unwrap_or_default(),
+        chip: d.str("chip").map(|s| s.to_string()).unwrap_or_default(),
+        cores: int("hardware_concurrency"),
+        memory_gb: 0,
+        screen: String::new(),
+        os: String::new(),
+        storage_gb: 0,
+    }
+    .line()
+}
+
+/// 在一份配置上换机型、换系统（None 的不换）：种子、存储这些别的不动。只换机型时，现在的系统装得上就不变，装不上的用它最早装得上的那一版；
+/// 指定的系统要在目录里、这个机型装得上
+pub fn pick(fp: &Dict, tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
+    let out = fp.copy();
+    identity::settle_os_version(&out); // 没写定的先照原来的机型定下：换了机型再照种子挑的话，没说要换的系统也会变
+    if let Some(id) = tier {
+        identity::apply_tier(&out, &tier_named(id)?);
+    }
+    let ver = match os {
+        None => identity::os_version_of(&out),
+        Some(want) => {
+            let fits = identity::os_versions_of(&out);
+            match identity::find_os_version(&fits, want) {
+                Some(v) => v,
+                None => {
+                    let h = Hardware::of(&out, &models());
+                    let what = if h.model.is_empty() { h.chip.clone() } else { format!("{} · {}", h.model, h.chip) };
+                    let why = match (identity::find_os_version(&identity::os_pool("macos"), want), fits.first()) {
+                        (Some(v), Some(first)) => format!("{what} 装不了 macOS {v}：它最早的是 macOS {first}"),
+                        _ => format!(
+                            "没有 macOS {} 可选：能选的在 cca browser config models 里",
+                            want.chars().filter(|c| !c.is_control()).take(20).collect::<String>()
+                        ),
+                    };
+                    return Err(("browser_config_bad", why));
+                }
+            }
+        }
+    };
+    out.set("os_version", ver);
+    Ok(out)
+}
+
+/// 给账号指定机型、系统时改的是哪一份
+pub struct Target {
+    /// 这台设备管得了的 Team（编号、名字）：改它定的那一份，拿到账号的每台 Mac 下次打开时都换上。没有的只改这台 Mac 的：这台是成员，
+    /// 或者用的是这台自己那一份
+    pub team: Option<(String, String)>,
+    /// 在哪一份上改：下次打开时要用的那一份；还没有的是 None
+    pub base: Option<Dict>,
+    /// 只改这台的、现在跟着 Team 的：改了以后不再跟着的是哪个 Team
+    pub leaves: Option<String>,
+}
+
+/// rec：这台的记录；view：给了这个账号的 Team（这台设备管不管得了它在里面）
+fn target_of(rec: Option<&Dict>, used: bool, team: Option<&TeamConfig>, view: Option<&Team>) -> Target {
+    let state = state_of(rec, used, team);
+    let mine = rec.and_then(|r| r.dict("fingerprint")).and_then(|fp| valid_fingerprint(&fp));
+    let theirs = team.map(|c| c.fp.copy());
+    let managed = view.filter(|t| state != State::Differs && super::setup::admin_of(t)).map(|t| (t.id.clone(), t.name.clone()));
+    let follows = matches!(state, State::First | State::Pending | State::Synced);
+    Target {
+        leaves: team.filter(|_| managed.is_none() && follows).map(|c| c.team.clone()),
+        team: managed,
+        base: if matches!(state, State::First | State::Pending) { theirs.or(mine) } else { mine.or(theirs) },
+    }
+}
+
+fn target(key: &str) -> Target {
+    let (_, email) = parse_key(key);
+    let acc = adir(key);
+    let views = all_team_browser_views();
+    let view = find_in(&views, t(), &email);
+    let team = view.and_then(|v| TeamConfig::of(v, t().name, &email));
+    target_of(record_of(&acc).as_ref(), used(&acc), team.as_ref(), view.map(|v| &v.team))
+}
+
+/// 在这个账号的那一份上换（还没有的新抽一份）
+fn picked(base: Option<&Dict>, tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
+    base.map_or_else(|| fresh(tier, os), |fp| pick(fp, tier, os))
+}
+
+/// `py browser-data config 账号 target [机型|- 系统|-]`：给 bash 的：指定机型、系统改的是哪一份、会换成什么样。一行：`team` 或者 `own`（只改这台的）、
+/// Team 的编号、Team 的名字（只改这台的是从此不再跟着的那个 Team）、现在的机型的编号、系统、那一行硬件、换成的那一行硬件（没指定、没变的也是 -）。
+/// 指定的不行时是原因
+pub fn target_line(key: &str, tier: Option<&str>, os: Option<&str>) -> R<()> {
+    let x = target(key);
+    let models = models();
+    let next = if tier.is_none() && os.is_none() {
+        None
+    } else {
+        match picked(x.base.as_ref(), tier, os) {
+            Ok(fp) => Some(fp).filter(|fp| !x.base.as_ref().is_some_and(|b| same(b, fp))),
+            Err((code, why)) => return refuse(code, why),
+        }
+    };
+    let (tid, name) = x.team.clone().unwrap_or_else(|| ("-".into(), x.leaves.clone().unwrap_or_else(|| "-".into())));
+    let dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
+    let (id, hw) = match &x.base {
+        Some(fp) => (fp.str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default(), Some(Hardware::of(fp, &models))),
+        None => (String::new(), None),
+    };
+    out!(
+        "{}\t{tid}\t{name}\t{}\t{}\t{}\t{}",
+        if x.team.is_some() { "team" } else { "own" },
+        dash(id),
+        dash(hw.as_ref().map(|h| h.os.clone()).unwrap_or_default()),
+        dash(hw.map(|h| h.line()).unwrap_or_default()),
+        dash(next.map(|fp| Hardware::of(&fp, &models).line()).unwrap_or_default())
+    );
+    Ok(())
+}
+
+/// `py browser-data config 账号 set 机型的编号|- 系统的版本|-`：只改这台 Mac 的（管理员给全组改的是 `py team-browser-config Team pick`），
+/// 从此不跟着 Team 换（换回去是 `config team`）。下次打开时生效。stdout：`own`（没变的是 `same`）、换成的硬件。要联网（授权）：别拿着锁调
+pub fn assign(key: &str, tier: Option<&str>, os: Option<&str>) -> R<()> {
+    let base = target(key).base;
+    let fp = match picked(base.as_ref(), tier, os) {
+        Ok(fp) => fp,
+        Err((code, why)) => return refuse(code, why),
+    };
+    let line = Hardware::of(&fp, &models()).line();
+    if base.is_some_and(|b| same(&b, &fp)) {
+        out!("same\t{line}");
+        return Ok(());
+    }
+    if let Err((code, why)) = license_first(key, &fp)? {
+        return refuse(code, why);
+    }
+    let _lock = Lock::acquire()?;
+    let rec = ensure_record(key)?;
+    rec.set("fingerprint", fp);
+    rec.set("cfg", dict! { "src" => "own", "at" => time().floor() });
+    save_record(key, &rec)?;
+    out!("own\t{line}");
+    Ok(())
+}
+
+/// 内核自己验授权的，换了机型要向网关另要一份（一个账号 30 天里给的份数有限）。定下来以前先要：满了就不换，原来的照常打得开；连不上网的不拦，
+/// 打开时再要。换系统不用（授权不管它）。联网：别拿着 Lock 调
+pub fn license_first(key: &str, fp: &Dict) -> R<Result<(), Refused>> {
+    let (_, email) = parse_key(key);
+    let Ok(Some(access)) = resolve_account_browser(t(), &email) else { return Ok(Ok(())) };
+    let strict = super::setup::browser_of(key, true)
+        .is_some_and(|b| b.kind == KernelKind::CcaChromium && kernel::license_level(&b.app_path) > 0);
+    let Some(want) = Want::of(&access, fp).filter(|_| strict) else { return Ok(Ok(())) };
+    if record_of(&adir(key)).is_some_and(|rec| want.held(&rec).is_some()) {
+        return Ok(Ok(()));
+    }
+    Ok(match want.get(key)? {
+        Err((code, why)) if code == "browser_quota" => Err((code, why)),
+        _ => Ok(()),
+    })
+}
+
+/// `py browser-data models all|show|机型的编号`：能指定的机型和系统。all 是给 bash 的（编号、名字、最早的系统），show 给人看，写一个编号是它装得上的
+/// 系统（新的在前，一行一个）
+pub fn cmd_models(which: &str) -> R<()> {
+    let (tiers, models) = (tiers(), models());
+    match which {
+        "all" => {
+            for d in &tiers {
+                let first = identity::os_versions_for(d).first().cloned().unwrap_or_default();
+                out!("{}\t{}\t{first}", d.at("id").py_str(), tier_line(d, &models));
+            }
+        }
+        "show" => {
+            let width = crate::py::uni::width;
+            let rows: Vec<(String, String, String)> = tiers
+                .iter()
+                .map(|d| {
+                    (d.at("id").py_str(), tier_line(d, &models), identity::os_versions_for(d).first().cloned().unwrap_or_default())
+                })
+                .collect();
+            let wide = |f: &dyn Fn(&(String, String, String)) -> usize| rows.iter().map(f).max().unwrap_or(0);
+            let (a, b) = (wide(&|r| width(&r.0)), wide(&|r| width(&r.1)));
+            out!("能指定的机型（网站看到的就是这样一台电脑）：");
+            for (id, line, first) in &rows {
+                out!("  {id}{}  {line}{}  macOS {first} 起", " ".repeat(a - width(id)), " ".repeat(b - width(line)));
+            }
+            out!("能指定的 macOS：");
+            for part in identity::os_pool("macos").chunks(8) {
+                out!("  {}", part.join("  "));
+            }
+        }
+        id => match tier_named(id) {
+            Ok(d) => {
+                for v in identity::os_versions_for(&d).iter().rev() {
+                    out!("{v}");
+                }
+            }
+            Err((code, why)) => return refuse(code, why),
+        },
+    }
+    Ok(())
+}
+
+/// 能指定的机型和系统，给手机的（status.rs）：`{"models": [{id, name, from}], "systems": [旧的在前]}`，`from` 是它装得上的从 systems 的第几个开始
+pub fn catalog_doc() -> Dict {
+    let (pool, models) = (identity::os_pool("macos"), models());
+    let list = crate::py::obj::List::new();
+    for d in tiers() {
+        let from = pool.len().saturating_sub(identity::os_versions_for(&d).len());
+        list.push(dict! { "id" => d.at("id"), "name" => tier_line(&d, &models), "from" => from as i64 });
+    }
+    dict! { "models" => list, "systems" => crate::py::obj::str_list(&pool) }
 }
 
 #[cfg(test)]
@@ -619,14 +860,13 @@ mod tests {
             assert!(text.len() < 320, "{} 字节：{text}", text.len());
             let back = unpack(&packed).expect("自己打的拆得开");
             assert!(!back.str("os_version").unwrap_or_default().is_empty(), "macOS 的版本要定下来");
-            back.set("os_version", "");
             assert!(V::Dict(back).py_eq(&V::Dict(fp)), "{text}");
         }
     }
 
     #[test]
     fn every_field_survives_when_it_is_not_the_default() {
-        let fp = sample_apple_silicon_fingerprint();
+        let fp = fresh(Some("apple-m3-pro-mbp14"), None).expect("认得的机型"); // 装得上 26.1.0 的
         for (k, v) in [
             ("os_version", V::from("26.1.0")),
             ("canvas_noise", V::Bool(true)),
@@ -692,8 +932,9 @@ mod tests {
 
     #[test]
     fn the_admins_own_browser_counts_as_synced() {
-        // 管理员这台的那一份发给了 Team：记录里没写定 macOS 版本、没有 cfg，也认得出是同一份
+        // 管理员这台的那一份发给了 Team：以前的记录里没写定 macOS 版本、没有 cfg，也认得出是同一份
         let fp = sample_apple_silicon_fingerprint();
+        fp.set("os_version", "");
         let rec = dict! { "fingerprint" => fp.clone() };
         assert_eq!(state_of(Some(&rec), true, Some(&team(&fp, 1))), State::Synced);
         // 换到另一个 Team、它定的不一样：不悄悄换
@@ -727,11 +968,104 @@ mod tests {
     #[test]
     fn hardware_is_readable() {
         let d = tiers().into_iter().find(|d| d.str("id").as_deref() == Some("apple-m3-pro-mbp14")).expect("内置目录里有");
-        let fp = fresh(d.str("id").as_deref()).expect("认得的机型");
+        let fp = fresh(d.str("id").as_deref(), Some("26.3")).expect("认得的机型");
         let h = Hardware::of(&fp, &models());
-        assert_eq!(h.line(), "MacBook Pro 14\" · Apple M3 Pro · 12 核");
+        assert_eq!(h.line(), "MacBook Pro 14\" · Apple M3 Pro · 12 核 · macOS 26.3.0");
         assert_eq!((h.screen.as_str(), h.memory_gb), ("1512×982", 8));
-        assert_eq!(h.os.split('.').count(), 3);
-        assert!(fresh(Some("no-such-mac")).is_none());
+        assert_eq!(h.os, "26.3.0");
+        assert_eq!(fresh(Some("no-such-mac"), None).expect_err("不认得的").0, "browser_config_bad");
+    }
+
+    /// 除了机型那几项和系统，两份是一样的
+    fn same_seed_parts(a: &Dict, b: &Dict) {
+        for k in ["seed", "storage_quota_gb", "canvas_noise", "version_policy", "brand"] {
+            assert!(a.at(k).py_eq(&b.at(k)), "{k}");
+        }
+    }
+
+    #[test]
+    fn picking_a_mac_and_a_system() {
+        let m3 = fresh(Some("apple-m3-pro-mbp14"), Some("15.7.2")).expect("装得上");
+        // 只换系统：机型、种子都不动
+        let up = pick(&m3, None, Some("26.3")).expect("装得上");
+        assert_eq!(up.str("os_version").as_deref(), Some("26.3.0"));
+        assert_eq!(up.str("hardware_tier_id"), m3.str("hardware_tier_id"));
+        same_seed_parts(&m3, &up);
+        assert!(!same(&m3, &up), "换了系统不是同一份");
+        // 只换机型：现在的系统装得上就不变，装不上的用它最早的那一版
+        let m4 = pick(&m3, Some("apple-m4-mbp14"), None).expect("认得的机型");
+        assert_eq!((m4.str("os_version").as_deref(), m4.str("chip").as_deref()), (Some("15.7.2"), Some("Apple M4")));
+        same_seed_parts(&m3, &m4);
+        let m6 = pick(&m3, Some("apple-m6-mbp14"), None).expect("认得的机型");
+        assert_eq!(m6.str("os_version").as_deref(), Some("27.2.0"));
+        // 一起指定；写的是装不上的系统：说清楚最早是哪一版，不悄悄换一个
+        let both = pick(&m3, Some("apple-m5-mbp14"), Some("26.3.1")).expect("装得上");
+        assert_eq!(Hardware::of(&both, &models()).line(), "MacBook Pro 14\" · Apple M5 · 10 核 · macOS 26.3.1");
+        let (code, why) = pick(&m3, Some("apple-m6-mbp14"), Some("15.7.2")).expect_err("M6 装不了 macOS 15");
+        assert_eq!(code, "browser_config_bad");
+        assert!(why.contains("macOS 15.7.2") && why.contains("macOS 27.2.0"), "{why}");
+        for bad in ["10.15.7", "x", "26.3.1.1", "99"] {
+            let (_, why) = pick(&m3, None, Some(bad)).expect_err(bad);
+            assert!(why.contains("config models"), "{why}");
+        }
+        // 原来那一份没写定系统的（4.1.0-beta.5 及以前）：换机型不会顺手换了系统
+        let old = m3.copy();
+        old.set("os_version", "");
+        let was = identity::os_version_of(&old);
+        let now = pick(&old, Some("apple-m3-air13"), None).expect("认得的机型");
+        assert_eq!(now.str("os_version").as_deref(), Some(was.as_str()));
+        // 什么都不指定：还是同一份
+        assert!(same(&m3, &pick(&m3, None, None).expect("没什么要查的")));
+    }
+
+    #[test]
+    fn the_listed_systems_are_the_ones_that_can_be_picked() {
+        let pool = identity::os_pool("macos");
+        let doc = catalog_doc();
+        let systems = doc.list("systems").expect("有");
+        assert_eq!(systems.len(), pool.len());
+        for m in doc.list("models").expect("有").items().iter().filter_map(|v| v.as_dict()) {
+            let id = m.str("id").expect("有编号").to_string();
+            let from = m.at("from").as_int().expect("有") as usize;
+            assert!(m.str("name").is_some_and(|n| n.contains("Apple M") && n.ends_with('核')), "{id}");
+            let base = fresh(Some(&id), None).expect("认得的机型");
+            for (i, v) in pool.iter().enumerate() {
+                assert_eq!(pick(&base, None, Some(v)).is_ok(), i >= from, "{id} {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn who_gets_the_change() {
+        let t = |role| Team {
+            id: "t1".into(),
+            name: "个人组".into(),
+            url: String::new(),
+            pins: Vec::new(),
+            root: String::new(),
+            role,
+            dev: String::new(),
+            device: String::new(),
+            raw: Dict::new(),
+        };
+        use crate::core::team::Role;
+        let (mine, theirs) = (sample_apple_silicon_fingerprint(), sample_apple_silicon_fingerprint());
+        let cfg = team(&theirs, 1);
+        let rec = dict! { "fingerprint" => mine.clone() };
+        let is = |x: Target, team: bool, fp: &Dict| {
+            assert_eq!(x.team.is_some(), team);
+            assert!(x.base.is_some_and(|b| same(&b, fp)));
+        };
+        // 管理员：改 Team 的那一份；还没打开过的、等着换新版的在 Team 那一份上改
+        is(target_of(None, false, Some(&cfg), Some(&t(Role::Admin))), true, &theirs);
+        is(target_of(Some(&rec), false, Some(&cfg), Some(&t(Role::Admin))), true, &theirs);
+        // Team 还没定过：在这台正在用的上面改，定给 Team
+        is(target_of(Some(&rec), true, None, Some(&t(Role::Admin))), true, &mine);
+        // 这台用的是自己那一份（和 Team 的不一样）：只改这台的，管理员也一样
+        is(target_of(Some(&rec), true, Some(&cfg), Some(&t(Role::Admin))), false, &mine);
+        // 成员：只改这台的
+        is(target_of(Some(&rec), true, None, Some(&t(Role::Member))), false, &mine);
+        is(target_of(None, false, Some(&cfg), Some(&t(Role::Member))), false, &theirs);
+        assert!(target_of(None, false, None, Some(&t(Role::Admin))).base.is_none(), "从来没有过的：新抽一份");
     }
 }

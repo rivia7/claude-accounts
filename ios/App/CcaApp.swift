@@ -189,6 +189,12 @@ struct CcaApp: App {
             if let p = model.peers.first(where: { model.manageable($0) }) {
                 model.reorderFor = ReorderTarget(peer: p, tool: model.accountTool)
             }
+        case "browser-pick":
+            // 远程管理：给头一台能管理的电脑上头一个能指定的账号的浏览器选机型和系统
+            if let p = model.peers.first(where: { model.manageable($0) }), let a = model.status(p)?.accounts.first(where: { $0.browser?.pick != nil }) {
+                model.accountPath = [AccountRef(pid: p.pid, id: a.id)]
+                model.browserPickFor = BrowserPickTarget(peer: p, account: a.id)
+            }
         case "manage-ask":
             // 远程管理：重置额度前电脑上的 cca 问的那几句（头一台能管理的电脑上还能重置的 ChatGPT 账号，在它的账号页上问）
             if let p = model.peers.first(where: { model.manageable($0) }),
@@ -267,7 +273,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account", "account-fp", "manage-ask", "alias-teams", "alias-ask": return .overview
+        case "accounts", "account", "account-fp", "browser-pick", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
         case "cost", "cost-sessions", "cost-sessions-usd", "account-cost": return .cost
         case "sharing": return .sharing

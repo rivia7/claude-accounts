@@ -251,6 +251,7 @@
     {
       "id": "apple-m4-mbp14",
       "os": "macos",
+      "min_os": "15.1.0",
       "chip": "Apple M4",
       "label": "Apple M4 · 10 核 · MacBook Pro 14\" (1512×982)",
       "hardware_concurrency": 10,
@@ -269,6 +270,7 @@
     {
       "id": "apple-m4-air15",
       "os": "macos",
+      "min_os": "15.2.0",
       "chip": "Apple M4",
       "label": "Apple M4 · 10 核 · MacBook Air 15.3\" (1710×1112)",
       "hardware_concurrency": 10,
@@ -287,6 +289,7 @@
     {
       "id": "apple-m4-pro-mbp14",
       "os": "macos",
+      "min_os": "15.1.0",
       "chip": "Apple M4 Pro",
       "label": "Apple M4 Pro · 14 核 · MacBook Pro 14\" (1512×982)",
       "hardware_concurrency": 14,
@@ -305,6 +308,7 @@
     {
       "id": "apple-m4-max-mbp16",
       "os": "macos",
+      "min_os": "15.1.0",
       "chip": "Apple M4 Max",
       "label": "Apple M4 Max · 16 核 · MacBook Pro 16\" (1728×1117)",
       "hardware_concurrency": 16,
@@ -323,6 +327,7 @@
     {
       "id": "apple-m5-air13",
       "os": "macos",
+      "min_os": "26.3.1",
       "chip": "Apple M5",
       "label": "Apple M5 · 10 核 · MacBook Air 13.6\" (1470×956)",
       "hardware_concurrency": 10,
@@ -341,6 +346,7 @@
     {
       "id": "apple-m5-mbp14",
       "os": "macos",
+      "min_os": "26.0.0",
       "chip": "Apple M5",
       "label": "Apple M5 · 10 核 · MacBook Pro 14\" (1512×982)",
       "hardware_concurrency": 10,
@@ -359,6 +365,7 @@
     {
       "id": "apple-m5-max-mbp16",
       "os": "macos",
+      "min_os": "26.3.1",
       "chip": "Apple M5 Max",
       "label": "Apple M5 Max · 18 核 · MacBook Pro 16\" (1728×1117)",
       "hardware_concurrency": 18,
@@ -377,6 +384,7 @@
     {
       "id": "apple-m5-ultra-studio",
       "os": "macos",
+      "min_os": "27.0.0",
       "chip": "Apple M5 Ultra",
       "label": "Apple M5 Ultra · 36 核 · Mac Studio (2560×1440)",
       "hardware_concurrency": 36,
@@ -395,6 +403,7 @@
     {
       "id": "apple-m6-mbp14",
       "os": "macos",
+      "min_os": "27.2.0",
       "chip": "Apple M6",
       "label": "Apple M6 · 12 核 · MacBook Pro 14\" (1512×982)",
       "hardware_concurrency": 12,
@@ -413,6 +422,7 @@
     {
       "id": "apple-m6-mini",
       "os": "macos",
+      "min_os": "27.0.0",
       "chip": "Apple M6",
       "label": "Apple M6 · 10 核 · Mac mini (2560×1440)",
       "hardware_concurrency": 10,

@@ -743,10 +743,10 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		page "$d" widgets-more
 		shot "$d-widgets-more"
 		# 远程启动、远程管理（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 让这台手机远程启动、远程管理）：新建会话、账号页上管理的
-		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、关掉远程会话
+		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、给账号的浏览器选机型和系统、关掉远程会话
 		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；多账号协作的看板（展开另存了全文的那一条）、判别器的偏好表（在改「只读代码」）；
 		# 会话的长按菜单、左滑露出的「结束」、点了问的那一句
-		for s in launch manage-ask alias-teams alias-ask reorder toast swarm-board swarm-route; do
+		for s in launch manage-ask alias-teams alias-ask reorder browser-pick toast swarm-board swarm-route; do
 			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done
@@ -797,6 +797,11 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		# （Fable 仅供参考、Opus 额度用完了）
 		page "$d" account-fp --es tips off
 		shot "$d-account-fp"
+		# 再往下是「浏览器」那一节：点开「更多」（备份、恢复、机型和系统、自动更新内核）
+		drag_up
+		tap_on content-desc "更多" || die "${d}：账号页上找不到「浏览器」的「更多」"
+		sleep 1
+		shot "$d-browser-menu"
 		page "$d" account-fp --ei account 4 --es tips off
 		shot "$d-account-fp-view"
 		row_shots "$d"

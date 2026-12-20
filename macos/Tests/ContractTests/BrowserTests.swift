@@ -23,16 +23,22 @@ func browserProtocolTests() {
     check("命令：[codex|agy] browser config team|own KEY（改用 Team 定的、换回自己的）：只改一个文件，不用等它跑完；和打开网页版同一个闸门",
           team.arguments == ["codex", "browser", "config", "team", "k"] && own.arguments == ["browser", "config", "own", "k"]
           && !team.runsToCompletion && team.gate == "launch:codex:k" && team.key == "k" && team.tool == .codex && !team.isBackground)
+    let stay = CcaCommand.browserKernelAuto(.agy, key: "k", on: false), follow = CcaCommand.browserKernelAuto(.claude, key: "k", on: true)
+    check("命令：[codex|agy] browser kernel auto on|off KEY（这个账号跟不跟着自动更新内核）：只改一个文件，不用等它跑完；和打开网页版同一个闸门",
+          stay.arguments == ["agy", "browser", "kernel", "auto", "off", "k"] && follow.arguments == ["browser", "kernel", "auto", "on", "k"]
+          && !stay.runsToCompletion && stay.gate == "launch:agy:k" && stay.key == "k" && stay.tool == .agy && !stay.isBackground)
     let setup = Handoff.browserSetup(prefix: ["agy"], key: "k", name: "工作"), web = Handoff.webSetup(prefix: [], key: "k", name: "工作")
-    check("安装引导、还没准备好时打开网页版：提问会话（要 hello.forms）",
+    let pick = Handoff.browserConfigSet(prefix: ["codex"], key: "k", name: "工作")
+    check("安装引导、还没准备好时打开网页版、指定机型和系统：提问会话（要 hello.forms）",
           setup.arguments == ["agy", "browser", "setup", "k"] && setup.inApp && setup.needsForms
-          && web.arguments == ["web", "k"] && web.inApp && web.needsForms)
+          && web.arguments == ["web", "k"] && web.inApp && web.needsForms
+          && pick.arguments == ["codex", "browser", "config", "set", "k"] && pick.inApp && pick.needsForms && pick.title == "指定 工作 的机型和系统")
     check("结果码、失败码、同意项都认得",
           [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport, .browserKernel, .browserSetup, .browserConfig]
               .allSatisfy(ResultCode.allKnown.contains)
           && [FailCode.browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort, .browserPass, .browserForeign,
               .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome, .browserSetup, .browserServiceOff, .browserDownload,
-              .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserLicense].allSatisfy(FailCode.allKnown.contains)
+              .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserLicense].allSatisfy(FailCode.allKnown.contains)
           && [ConsentItem.browserRestore, .browserConfig].allSatisfy(ConsentItem.allKnown.contains)
           && TerminalCode.allKnown.contains(.browserSetup))
     let old = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
@@ -53,6 +59,25 @@ func browserProtocolTests() {
           newer?.setup?.ready == false && newer?.setup?.canContinue == true && newer?.setup?.steps.count == 2 && newer?.setup?.left == 1
           && newer?.setup.map(Texts.browserStep) == "准备专属的浏览器" && newer?.setup?.action.map(Texts.browserStepAction) == "继续…"
           && newer?.config?.state == BrowserConfigState.none && Texts.browserComputer(newer) == "Apple M9")
+    func browser(_ d: [String: Any]) -> BrowserProfile? {
+        Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["browser": true], "browser": d], tool: .claude).browser
+    }
+    check("云端备份：付费的套餐存得上（save），到期了的只能取回以前存的（load），免费版没有；4.1.0 的几个测试版没有这一项：启用了的都能存",
+          browser(["cloud": "save", "team_profile": true])?.cloud == .save && browser(["cloud": "load", "team_profile": true])?.cloud == .load
+          && browser(["cloud": NSNull(), "team_profile": true])?.cloud == nil && browser(["cloud": "zz_new", "team_profile": true])?.cloud == nil
+          && browser(["team_profile": true])?.cloud == .save && browser(["team_profile": false])?.cloud == nil
+          && Texts.browserCloudCopies(10) == "每个账号 10 份" && Texts.browserCloudCopies(0) == "没有")
+    let kept = browser(["id": "0123456789abcdef", "kernel": ["version": "1.0-cca.1", "auto": false, "newer": "1.0-cca.2"]])?.kernel
+    check("自动更新内核：默认跟着；关了的说停在哪一版、这台 Mac 上已经有哪一版；用 Google Chrome 的、旧版 cca 没有这一项",
+          kept?.auto == false && kept?.newer == "1.0-cca.2" && browser(["kernel": ["version": "1.0-cca.2", "newer": ""]])?.kernel?.auto == true
+          && browser(["kernel": ["version": "1.0-cca.2", "newer": ""]])?.kernel?.newer == nil && browser(["kernel": NSNull()])?.kernel == nil && browser([:])?.kernel == nil
+          && Texts.browserKernel(kept) == "内核停在 CCA-Chromium 1.0-cca.1（这台 Mac 上已经有 1.0-cca.2）" && Texts.browserKernel(nil) == nil
+          && kept.map(Texts.browserKernelHelp)?.hasPrefix("停在 1.0-cca.1，这台 Mac 上已经有 1.0-cca.2。") == true)
+    let mine = browser(["config": ["state": "none", "pick": ["model": "", "os": "15.6.1"]]])?.config?.pick
+    check("指定机型和系统：改的是这台 Mac 的还是 Team 定的；还没定下来、认不出的是 nil；没有独立浏览器的、旧版 cca 没有这一项",
+          mine?.model == nil && mine?.os == "15.6.1" && mine?.team == false && browser(["config": ["state": "none", "pick": NSNull()]])?.config?.pick == nil
+          && browser(["config": ["state": "none"]])?.config?.pick == nil
+          && mine.map { Texts.browserPickHelp($0, team: "书房组") } == "选网站看到的是哪种 Mac、哪一版 macOS。只换这台 Mac 上的")
     guard let s = loadFixture(StateDoc.self, "state.json") else { return }
     let all = s.tools.flatMap(\.accounts)
     let bob = all.first { $0.key == "工作(bob@example.com)" }?.browser
@@ -87,6 +112,12 @@ func browserProtocolTests() {
           && offer?.left == 1 && offer?.admin == true && offer.map(Texts.browserStep) == "给这个账号启用" && offer?.action.map(Texts.browserStepAction) == "启用"
           && offer?.why == "「书房组」的 Pro 套餐还有 18 个名额（已用 2/20）" && dave?.offer?.action == .enroll && dave?.canSwitch == true
           && erin?.kind == nil && erin?.setup == nil && erin?.config == nil && erin?.canSwitch == false && erin?.usesChrome == false)
+    check("state 里启用了的有云端、内核、能指定机型和系统（管理员的改 Team 定的那一份，说清楚别的 Mac 也会换）；用 Google Chrome 的都没有",
+          bob?.cloud == .save && bob?.kernel?.auto == true && bob?.kernel?.version == "159.0.8154.108-cca.3" && bob?.kernel?.newer == nil
+          && bob?.config?.pick?.model == "apple-m3-air13" && bob?.config?.pick?.os == "15.6.1" && bob?.config?.pick?.team == true
+          && grace?.kernel?.auto == false && grace?.kernel?.newer == "159.0.8154.108-cca.3" && grace?.config?.pick?.team == false
+          && carol?.browser?.cloud == nil && carol?.browser?.kernel == nil && carol?.browser?.config?.pick == nil && dave?.cloud == nil && erin?.kernel == nil
+          && bob?.config?.pick.map { Texts.browserPickHelp($0, team: "书房组") } == "选网站看到的是哪种 Mac、哪一版 macOS。这是「书房组」定的，拿到这个账号的 Mac 都会换")
     check("每一步的标题和按钮：安装、启用、名额满了、对名单、同步，4.1.0 的几个测试版的激活、续上都有；要请管理员做的没有按钮",
           [("service", "activate", "激活浏览器服务", "激活…"), ("service", "renew", "续上浏览器服务", "续上…"), ("kernel", "install", "安装专属的浏览器", "安装"),
            ("slot", "enable", "给这个账号启用", "启用"), ("slot", "enroll", "给这个账号启用", "启用"), ("slot", "upgrade", "独立浏览器的名额满了", "处理…"),
@@ -110,9 +141,10 @@ func browserProtocolTests() {
           && note("pending") == "「书房组」换了新的一版（MacBook Air 13\" · Apple M2），下次打开时换上"
           && note("first") == "用「书房组」定的：MacBook Air 13\" · Apple M2" && note("first", theirs: false) == "用「书房组」定的那一份"
           && note("none") == "网站看到的电脑：定下来以后一直是这一台" && Texts.browserComputerNote(nil) == "网站看到的电脑：定下来以后一直是这一台")
-    check("悬停说细节：几核、内存、屏幕、系统，编号的前 8 位、哪天在哪台设备上建的；导入的说从哪来；还没打开过的照说",
+    check("悬停说细节：几核、内存、屏幕、系统，编号的前 8 位、哪天在哪台设备上建的、用的哪一版内核；导入的说从哪来；还没打开过的照说",
           Texts.browserDetail(bob, now: now, calendar: utc)
-              == "8 核，内存 16 GB，硬盘 512 GB，屏幕 1470×956，macOS 15.6.1\n资料编号 9f2c41d0，11 月 1 日在 mini 上建的"
+              == "8 核，内存 16 GB，硬盘 512 GB，屏幕 1470×956，macOS 15.6.1\n资料编号 9f2c41d0，11 月 1 日在 mini 上建的\n内核 CCA-Chromium 159.0.8154.108-cca.3，跟着自动更新"
+          && Texts.browserDetail(grace, now: now, calendar: utc).hasSuffix("\n内核停在 CCA-Chromium 159.0.8154.108-cca.2（这台 Mac 上已经有 159.0.8154.108-cca.3）")
           && Texts.browserDetail(dave, now: now, calendar: utc).hasSuffix("在 mac-air 上建的\n从 mac-air 导入（11 月 5 日导出）")
           && Texts.browserDetail(carol?.browser, now: now, calendar: utc) == "还没打开过这个账号的浏览器")
     check("上次备份：这台 Mac 上的、云端的里面最近的一次（今天的写几点、昨天的「昨天 几点」）；都没有就没有这一行",
@@ -253,6 +285,9 @@ func browserProtocolTests() {
                 guard r.grants.contains(cfgGrant) else { return response(3, [.consent(cfgAsk), .fail(FailEvent(code: .error, message: "要先同意"))]) }
                 return response(0, [.result(ResultEvent(code: .browserConfig, message: "换成了「书房组」定的配置，下次打开时生效", tool: .claude, key: a.last))])
             }
+            if a.prefix(3) == ["browser", "kernel", "auto"] {
+                return response(0, [.result(ResultEvent(code: .browserKernel, message: "工作 停在 1.0 这一版内核", tool: .claude, key: a.last))])
+            }
             return response(0, stdout: SampleDocs.clientUpdates)
         }
     }
@@ -281,6 +316,21 @@ func browserProtocolTests() {
           await waitUntil { m4.browserWorking[graceRef] == nil } && switching == Texts.browserSwitching
           && t4.requests.filter { $0.arguments == ["browser", "config", "team", "grace@example.com"] }.map(\.grants) == [[], [cfgGrant]]
           && m4.toast?.text == "换成了「书房组」定的配置，下次打开时生效", "\(m4.toast?.text ?? "")")
+    let asked = t4.started.count
+    m4.browserConfigSet(bob4)
+    m4.dismissSheet()
+    m4.browserConfigSet(carol4)
+    check("「机型和系统…」：提问会话 cca browser config set KEY（cca 问哪一款、哪一版）；没有独立浏览器的账号不开",
+          t4.started.count == asked + 1 && t4.started.last == ["browser", "config", "set", bobKey], "\(t4.started)")
+    let kernelRuns = { t4.requests.map(\.arguments).filter { $0.prefix(3) == ["browser", "kernel", "auto"] } }
+    check("「自动更新内核」照 cca 的：bob 跟着，grace 停着", m4.browserKernelAuto(bob4) && m4.account(graceRef).map(m4.browserKernelAuto) == false)
+    m4.setBrowserKernelAuto(bobRef, on: true)
+    m4.setBrowserKernelAuto(carolRef, on: false)
+    m4.setBrowserKernelAuto(bobRef, on: false)
+    let shown = !m4.browserKernelAuto(bob4) && m4.browserKernelPending[bobRef] == false
+    check("关掉「自动更新内核」：cca browser kernel auto off KEY，进行中先显示成关着，提示 cca 的那句话；本来就是这样的、用 Google Chrome 的不发命令",
+          await waitUntil { m4.browserKernelPending[bobRef] == nil } && shown && kernelRuns() == [["browser", "kernel", "auto", "off", bobKey]]
+          && m4.toast?.text == "工作 停在 1.0 这一版内核", "\(kernelRuns()) \(m4.toast?.text ?? "")")
     m4.shutdown()
 
     // 没启用独立浏览器的账号（carol 用着 Google Chrome）：「网页版」直接打开；「更多」里的「换成独立浏览器…」是同一条安装引导

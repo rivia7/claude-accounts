@@ -11,7 +11,7 @@
 use super::atomic_write_0600;
 use crate::cmd::hub::hex32;
 use crate::cmd::team::commercial::DEFAULT_VAULT_MAX_BYTES;
-use crate::cmd::team::plans::{label_of, plan_ok, Quota, FREE};
+use crate::cmd::team::plans::{cloud_of, label_of, plan_ok, Quota, FREE};
 use crate::py::fail::os_error_text;
 use crate::py::json;
 use crate::py::obj::{str_list, Dict, List, V};
@@ -60,6 +60,11 @@ impl Standing {
     /// 最多几个独立浏览器
     pub fn profiles(&self) -> usize {
         usize::try_from(self.quota().profiles).unwrap_or(1)
+    }
+
+    /// 有没有云端备份（付费的才有）
+    pub fn cloud(&self) -> bool {
+        self.held.as_ref().is_some_and(|h| cloud_of(&h.plan))
     }
 
     /// 现在这一档给人看的叫法

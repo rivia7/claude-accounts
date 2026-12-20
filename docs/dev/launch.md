@@ -212,7 +212,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 ## 远程管理（`cca remote allow 手机的名字 manage on|off`）
 
 手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额（2026-11-30 起，和这个功能同一次做）、开关账号的时区跟出口（3.9.3 起，isolation.md「时区跟出口」）、改账号的别名、恢复默认别名（一个账号、所有账号一起：3.8.6 起，2026-11-30 维护者要的、和 Mac App 同一次做）、排账号的先后、
-重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）、换账号浏览器的配置（4.1.0 起，browser.md「配置的同步」：和这个功能同一次做）、换并行评审的账号（新加的，review.md：和这个功能同一次做）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md：和这个功能同一次做）。
+重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）、改模型检测的阈值（3.9.20 起，fingerprint.md「阈值」：和阈值同一次做）、改会话限制（4.0.22 起，usage.md「命令行会话登记」：和能调同一次做）、备份和恢复账号浏览器的资料（4.0.27 起，browser.md：和这个功能同一次做）、换账号浏览器的配置、给它指定机型和系统、开关自动更新内核（4.1.0 起，browser.md「配置的同步」「指定机型和系统」「内核的自动更新」：都和功能同一次做）、换并行评审的账号（新加的，review.md：和这个功能同一次做）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md：和这个功能同一次做）。
 2026-11-28 维护者让做（「这几项继续做」，对着 ios.md「还没补的」里的〔操作〕：先是查用量、统计折合金额、开关远程会话，再往后是重置额度、改别名、排序）；
 下面的做法是 Claude 提的，维护者还没看过。辅助程序、cca、Mac 上的 App 这一半有测试（下面「测试」），手机那一半（iOS 上的 App：哪里有这几个按钮、等回话、重置额度前在手机上问）见 ios.md「远程管理」。
 
@@ -223,7 +223,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、`cca cost line on|off`、`cca cost review 模型`、`cca [codex|agy] tz 账号 on|off`（API 账号回 `unsupported`）、
   `cca [codex|agy] rename 账号 新别名|-`、`cca [codex|agy] rename 账号 --team Team 的编号`、`cca team reset-aliases [Team 的编号] --hub 这台服务器的 Team 的编号`、
   `cca team dropped delete|keep|park 工具:邮箱`（3.9.6 起，`delete` 3.9.18 起：Team 不再给、这台机器本来就有的账号删除、保留，3.9.17 及以前的手机请的是移出账号列表；删除和 `cca rm` 一样要同意 `dropped_delete`：cca 问的那几句交给手机问，手机上同意了带着 `g` 再来，启动器替它带上 `dropped_delete:账号目录名`；工具、邮箱由启动器照账号的编号找，第三方 API 账号回 `no_account`，不是还没定的——Team 又给回来了、在电脑上定过了——cca 说的 `team_no_account` 也转成 `no_account`，手机照它刷新）、
-  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`、`cca [codex|agy] fingerprint threshold 百分比`、`cca [codex|agy] browser backup 账号`、`cca [codex|agy] browser restore 账号 备份的编号`、`cca [codex|agy] browser config team|own 账号`（API 账号回 `unsupported`）、`cca reviewer 工具:账号目录名|off`（Claude 账号回 `unsupported`）、`cca relay use 中转|direct`、`cca relay prefer`、`cca relay speedtest 中转`、`cca relay ip 中转 IP…|off`、`cca relay test`（都带 `--team Team 的编号 --local|--router`）。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
+  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`、`cca [codex|agy] fingerprint threshold 百分比`、`cca [codex|agy] browser backup 账号`、`cca [codex|agy] browser restore 账号 备份的编号`、`cca [codex|agy] browser config team|own 账号`、`cca [codex|agy] browser config set 账号 --model 机型 --macos 版本`、`cca [codex|agy] browser kernel auto on|off 账号`（API 账号回 `unsupported`）、`cca reviewer 工具:账号目录名|off`（Claude 账号回 `unsupported`）、`cca relay use 中转|direct`、`cca relay prefer`、`cca relay speedtest 中转`、`cca relay ip 中转 IP…|off`、`cca relay test`（都带 `--team Team 的编号 --local|--router`）。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
 - 检测模型一个账号要几分钟，那台机器上别的账号在检测时还要排着队等（fingerprint.md「排队」）：一般先回 `pending`。3.9.20 起它不拿 `manage.lock`（`remote-manage-run --free`），
   这期间别的管理照做，同一个账号再请一次由 cca 回 `fp_busy`（3.9.19 拿着，别的管理回 `running`）；结论随做完放的那一轮账号的状态（`fp`）
   到手机，一个都没检测成时 cca 的 `fail` 事件（`not_logged_in`、`port_closed`……）照下面的 `answer` 回给手机。手机只在账号的状态里有 `fp_can`（能远程管理、装了这个工具）时给这个按钮
@@ -231,7 +231,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   查用量不查第三方 API 账号（没有订阅的用量）
 - 重置额度要同意（会用掉一次机会）：cca 不交互时记一条 consent 事件、不做；启动器把问的几句交给手机（`code` 是 `consent`），手机上同意了再来一次（`g`），
   启动器替它带上 `CCA_GRANT`——范围（账号）是启动器自己算的。恢复账号浏览器的资料（`browser_restore`，4.0.27 起）一样：范围是「账号目录名:备份的编号」（手机说是哪一份），
-  也是启动器自己算的；换账号浏览器的配置（`browser_config`，4.1.0 起）也是：范围是「账号目录名:team」（或者 `own`）。别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`
+  也是启动器自己算的；换账号浏览器的配置（`browser_config`，4.1.0 起）也是：范围是「账号目录名:team」（或者 `own`，指定机型和系统的是「账号目录名:set:机型:版本」）。开关自动更新内核不用同意：只记在那台电脑上，随时改得回来。别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`
 - 恢复默认别名：Team 用按配对算的编号（`status.rs` 的 `team_tag`，和账号的状态里 `team_aliases` 的 `id` 一样），启动器照它找回是哪个 Team（`plan`）；不是给了这个账号
   别名的 Team（一起恢复时是手机看得到的账号里没有 Team 给了别名的）回 `alias_no_team`。一起恢复（`team_alias_all`）：有账号在几个 Team 里都有别名时手机先问优先哪个
   （没说是 `changed`），cca 只算会话经这台服务器中转的账号（`--hub`）。cca 不交互时不问 `alias.reset_all`，改成 `consent alias_reset 单子的编号`（`aliases.rs` 的 `bulk`：

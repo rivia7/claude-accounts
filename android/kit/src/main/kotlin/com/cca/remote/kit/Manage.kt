@@ -4,6 +4,7 @@
 // 开关状态栏里的本次金额、
 // 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
 // 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、备份和恢复账号浏览器的资料、换账号浏览器的配置、
+// 给它指定机型和系统、跟不跟着自动更新内核、
 // 代理中转（换、测速、填优选 IP、测延迟：Relay.kt）；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
@@ -101,6 +102,18 @@ sealed class ManageOp {
      * 下次打开这个账号的浏览器时生效
      */
     data class BrowserConfig(val account: String, val team: Boolean, val granted: Boolean) : ManageOp()
+
+    /**
+     * 给账号的浏览器指定机型和系统（cca browser config set 账号 --model 机型 --macos 版本，cca 4.1.0 起）：账号的状态里 browser 有 pick 时才有，model、os
+     * 是 HostStatus.macs 里的。和 BrowserConfig 一样先要同意（browser_config）、下次打开这个账号的浏览器时生效
+     */
+    data class BrowserPick(val account: String, val model: String, val os: String, val granted: Boolean) : ManageOp()
+
+    /**
+     * 账号的浏览器跟不跟着自动更新内核（cca browser kernel auto on|off 账号，cca 4.1.0 起）：账号的状态里 browser 有 kernel 时才有，不用同意。关了的停在
+     * 现在这一版
+     */
+    data class BrowserKernel(val account: String, val on: Boolean) : ManageOp()
 
     /**
      * 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
@@ -241,6 +254,15 @@ sealed class ManageOp {
                     if (!lowerHex(account, 16)) return null
                     s.append("\"browser_config\",\"a\":\"$account\",\"b\":\"${if (team) "team" else "own"}\"")
                     if (granted) s.append(",\"g\":\"browser_config\"")
+                }
+                is BrowserPick -> {
+                    if (!lowerHex(account, 16) || !HostMacs.modelOK(model) || !HostMacs.systemOK(os)) return null
+                    s.append("\"browser_config\",\"a\":\"$account\",\"b\":\"set\",\"m\":\"$model\",\"os\":\"$os\"")
+                    if (granted) s.append(",\"g\":\"browser_config\"")
+                }
+                is BrowserKernel -> {
+                    if (!lowerHex(account, 16)) return null
+                    s.append("\"browser_kernel\",\"a\":\"$account\",\"on\":$on")
                 }
                 is RelayUse -> {
                     if (relay != HostRelay.direct && !HostRelay.idOK(relay)) return null

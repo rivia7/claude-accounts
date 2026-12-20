@@ -399,7 +399,7 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
     // 在 browser_profile 建记录、资料目录之前看：还没打开过的直接用 Team 定的配置，换了谁也看不出来
     let was_used = super::browser::config::used(&adir(key));
     browser_profile(key, true)?;
-    let Some(active) = setup::browser_of(access.is_some()) else {
+    let Some(active) = setup::browser_of(key, access.is_some()) else {
         return refuse("no_chrome", setup::MISSING);
     };
     let root = profile_path(key, "browser")?;
@@ -421,7 +421,13 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
         .dict("fingerprint")
         .and_then(|d| identity::valid_fingerprint(&d))
         .unwrap_or_else(identity::sample_apple_silicon_fingerprint);
-    if identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version) {
+    // 还没写定 macOS 版本的写定它；关了自动更新、停着的那一版内核不在了的，从此停在这一版上
+    let changed = [
+        identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version),
+        identity::settle_os_version(&fp),
+        super::browser::hold::settle(&rec, &active),
+    ];
+    if changed.contains(&true) {
         rec.set("fingerprint", fp.clone());
         save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec.copy()), Some(0o600), false)?;
     }

@@ -1,4 +1,6 @@
 //! `CCA-Chromium` 浏览器内核接入 `cca clients`（与桌面客户端、终端工具共用统一的状态文档、暂存凭据确认与「允许自动更新」开关）：
+//! - 这台 Mac 上有账号跟着自动更新内核（`hold.rs`，默认都跟着）时查到就装，不看「允许自动更新」：开着的窗口照旧用原来那一版，不用退出什么。
+//!   账号都关了的只下载好、等确认；退回过的那一版不再自动装。后台由 App 的检查、bash 的 `kernel_hook`（`check kernel`）来查。
 //! - `status`：读取 `~/.cca/kernels/cca-chromium` 已装版本（未安装时返回 `status: "missing"`，不在「客户端更新」页打扰用户；一旦安装即纳入管理）。
 //! - `check`：向已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 Cloudflare R2 5 分钟预签名直链，校验大小和 SHA-256 后暂存 `package.dmg`。
 //! - `install` / `cu_auto`：在空环境里只读挂载暂存的 `package.dmg`，核验 `CCA Chromium.app` 的 `Info.plist`、无链接逃逸、`codesign --verify --deep --strict`
@@ -7,17 +9,18 @@
 
 use super::pyv::*;
 use super::{
-    bytes_strip, cca_home, cu, cu_file_id, cu_hash, cu_host, cu_private, cu_root, cu_run, cu_save_state, cu_token,
-    cu_validate_plan, strs, with_tempdir, ClientUpdateLock,
+    bytes_strip, cca_home, cu, cu_auto_install, cu_file_id, cu_hash, cu_host, cu_mode, cu_private, cu_root, cu_run, cu_save_state,
+    cu_time, cu_token, cu_validate_plan, strs, with_tempdir, ClientUpdateLock,
 };
 #[cfg(test)]
 use super::{cu_download, getenv};
+use crate::cmd::browser::hold::{self, Follow};
 #[cfg(test)]
 use crate::cmd::browser::kernel::hex64;
 use crate::cmd::browser::kernel::{
-    curl_download_presigned, detect_cca_chromium_at, directory_in_use, extract_chromium_version, fetch_latest_release,
-    find_app_in_dir, gc_unused_versions, kernel_dir_at, parse_version_key, read_pointer, resolve_app_bundle, write_pointer,
-    InstalledKernel, ReleaseInfo, CCA_CHROMIUM_BUNDLE_ID,
+    curl_download_presigned, detect_cca_chromium_at, directory_in_use, download_in_background, extract_chromium_version,
+    fetch_latest_release, find_app_in_dir, gc_unused_versions, kernel_dir_at, parse_version_key, read_pointer, resolve_app_bundle,
+    rolled_back_from, write_pointer, InstalledKernel, ReleaseInfo, CCA_CHROMIUM_BUNDLE_ID,
 };
 use crate::dict;
 use crate::py::fs::{self, makedirs_mode, save_json};
@@ -55,6 +58,32 @@ fn detected() -> Option<InstalledKernel> {
         return None;
     }
     detect_cca_chromium_at(&cca_home())
+}
+
+fn follow() -> Follow {
+    #[cfg(test)]
+    if is_test_world() {
+        return match getenv("CCA_TEST_KERNEL_FOLLOW").as_deref() {
+            Some("yes") => Follow::Yes,
+            Some("off") => Follow::AllOff,
+            _ => Follow::Nobody,
+        };
+    }
+    hold::follow()
+}
+
+/// 查到新版以后自动装不装：有账号跟着自动更新就装；启用了独立浏览器的都关了的不装；还没有账号启用的照「允许自动更新」
+pub fn cu_kernel_auto() -> bool {
+    match follow() {
+        Follow::Yes => cu_mode() == "auto",
+        Follow::AllOff => false,
+        Follow::Nobody => cu_auto_install(),
+    }
+}
+
+/// 这一版（或者比它新的）退回过：自动更新不再装它
+fn rolled_back(version: &str) -> Option<String> {
+    rolled_back_from(&cca_home()).filter(|from| parse_version_key(version) <= parse_version_key(from))
 }
 
 pub fn cu_kernel_target() -> String {
@@ -192,6 +221,26 @@ pub fn cu_kernel_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dic
     Ok(row)
 }
 
+fn metadata_of(rel: &ReleaseInfo) -> Dict {
+    dict! {
+        "version" => rel.version.as_str(),
+        "build" => if rel.chromium_version.is_empty() { rel.version.as_str() } else { rel.chromium_version.as_str() },
+        "url" => rel.url.as_str(),
+        "sha256" => rel.sha256.as_str(),
+        "length" => rel.size.map_or(V::None, V::Int),
+        "catalog_url" => rel.catalog_url.as_str(),
+        "channel" => rel.channel.as_str(),
+    }
+}
+
+/// 下载好、等着装的那一句
+fn staged_text() -> &'static str {
+    match follow() {
+        Follow::AllOff => "新版本内核已下载好；这台 Mac 上的账号都关了自动更新内核，等你确认安装",
+        _ => "新版本内核已暂存，等待确认安装（热升级不打断已打开的浏览器窗口）",
+    }
+}
+
 pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
     let Some(k) = detected() else {
         return cu_error("missing", "未安装 CCA-Chromium 浏览器内核");
@@ -199,23 +248,22 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
     state.set("checked_epoch", time());
     let body = || -> R<()> {
         cu_save_state(state)?;
+        own_package(&path::join(root, "package.dmg"));
         with_tempdir("check-", root, |folder| {
             let Some(rel) = fetch_release_via_cu(folder)? else {
                 return cu_error("unsupported", "商业授权网关未返回适合此 Mac 的 Cloudflare R2 CCA-Chromium 发布包");
             };
-            let cr_build = if rel.chromium_version.is_empty() { rel.version.clone() } else { rel.chromium_version.clone() };
-            let metadata = dict! {
-                "version" => rel.version.as_str(),
-                "build" => cr_build.as_str(),
-                "url" => rel.url.as_str(),
-                "sha256" => rel.sha256.as_str(),
-                "length" => rel.size.map_or(V::None, V::Int),
-                "catalog_url" => rel.catalog_url.as_str(),
-                "channel" => rel.channel.as_str(),
-            };
-            let metadata_v = V::Dict(metadata.clone());
-            state.set("metadata", metadata.clone());
+            state.set("metadata", metadata_of(&rel));
 
+            if let Some(from) =
+                rolled_back(&rel.version).filter(|_| parse_version_key(&rel.version) > parse_version_key(&k.version))
+            {
+                state.pop("stage");
+                state.pop("metadata"); // 不说成「有新版本」：它还在这台 Mac 上，是自己退回来的
+                state.set("status", "current");
+                state.set("message", format!("从 {from} 退回来的，出了更新的版本再换（要换回它：cca browser kernel rollback）"));
+                return Ok(());
+            }
             if parse_version_key(&rel.version) <= parse_version_key(&k.version) {
                 state.pop("stage");
                 state.set("status", "current");
@@ -225,7 +273,10 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
 
             let target = dict! { "path" => k.app_path.as_str(), "version" => k.version.as_str() };
             if let Some(V::Dict(stage)) = state.get("stage") {
-                if stage.get("metadata").is_some_and(|m| m.eq_py(&metadata_v)) {
+                // 同一份安装包：只比版本和校验值（下载地址是临时签的，每次都不一样）
+                let staged = stage.dict("metadata");
+                let same = |k: &str, want: &str| staged.as_ref().is_some_and(|m| m.str(k).as_deref() == Some(want));
+                if same("version", &rel.version) && same("sha256", &rel.sha256) {
                     let existing = path::join(root, "package.dmg");
                     if path::isfile(&existing) {
                         cu_private(&existing, false, false)?;
@@ -233,37 +284,27 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
                         if compare_digest(digest.as_bytes(), rel.sha256.as_bytes())
                             && stage.get("package_sha256").is_some_and(|h| h.eq_py(&V::from(digest.as_str())))
                         {
-                            stage.set("target", target);
-                            stage.set("token", cu_token(&stage)?);
+                            let target_v = V::Dict(target.clone());
+                            if !stage.get("target").is_some_and(|t| target_v.eq_py(&t)) {
+                                stage.set("target", target);
+                                stage.set("token", cu_token(&stage)?);
+                            }
                             stage.set("archive_identity", cu_file_id(&existing)?);
                             state.set("status", "staged");
-                            state.set("message", "新版本内核已暂存，等待确认安装（热升级不打断已打开的浏览器窗口）");
+                            state.set("message", staged_text());
                             return Ok(());
                         }
                     }
                 }
             }
 
-            let archive = path::join(folder, "package.dmg");
-            #[cfg(test)]
-            if is_test_world() {
-                let size_v = rel.size.map(V::Int);
-                cu_download(&rel.url, &archive, folder, true, size_v.as_ref(), &[])?;
-            }
-            if !is_test_world() {
-                let code = curl_download_presigned(&rel.url, &rel.pins, &archive).unwrap_or(0);
-                if code != 200 || !path::isfile(&archive) {
-                    return cu_error("error", "从 Cloudflare R2 下载预签名 CCA-Chromium 安装包失败");
-                }
-                if let Some(want_len) = rel.size {
-                    let got_len = std::fs::metadata(&archive).map_or(0, |m| m.len() as i64);
-                    if got_len != want_len {
-                        return cu_error("blocked", "下载的内核安装包大小与预签名清单不一致");
-                    }
-                }
-            }
+            let (archive, rel) = fetch_package(folder, rel)?;
+            own_package(&archive);
+            let metadata = metadata_of(&rel);
+            state.set("metadata", metadata.clone());
             let digest = cu_hash(&archive)?;
             if !compare_digest(digest.as_bytes(), rel.sha256.as_bytes()) {
+                let _ = std::fs::remove_file(&archive); // 不留着接着下
                 return cu_error("blocked", "内核 DMG 安装包 SHA-256 校验不一致，未暂存或安装");
             }
 
@@ -306,7 +347,7 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
             stage.set("archive_identity", cu_file_id(&destination)?);
             state.set("stage", stage);
             state.set("status", "staged");
-            state.set("message", "新版本内核已暂存，等待确认安装（热升级不打断已打开的浏览器窗口）");
+            state.set("message", staged_text());
             Ok(())
         })
     };
@@ -315,11 +356,38 @@ pub fn cu_kernel_check(state: &Dict, root: &str) -> R<()> {
         if let Some((status, message)) = cu_parts(e) {
             state.set("status", status);
             state.set("message", message);
-            state.pop("stage");
+            if status != "error" {
+                state.pop("stage"); // 网络一时不通的不丢已经下载好的那一份
+            }
         }
     }
     cu_save_state(state)?;
     result
+}
+
+/// 安装包收成只有自己读写得了：curl 照 umask 建的是 644，装之前查的（cu_private）要 600。它在只有自己进得去的目录里，内容又对着网关给的校验值
+/// 核对，收一次放不过被换掉的。4.1.0-beta.5 及以前下好的也是 644、从来装不上，下次检查时一起收好
+fn own_package(file: &str) {
+    if path::isfile(file) && !path::islink(file) {
+        let _ = fs::chmod(file, 0o600);
+    }
+}
+
+/// 下载安装包：断了接着下（和前台的安装共用没下完的那一份）。这次检查剩下的时间里留两分钟给校验和安装；时间不够的下次接着下。
+/// 返回文件、它是哪一版（下的时候又出了新版的话不是原来那一版）
+fn fetch_package(_folder: &str, rel: ReleaseInfo) -> R<(String, ReleaseInfo)> {
+    #[cfg(test)]
+    if is_test_world() {
+        let archive = path::join(_folder, "package.dmg");
+        let size_v = rel.size.map(V::Int);
+        cu_download(&rel.url, &archive, _folder, true, size_v.as_ref(), &[])?;
+        return Ok((archive, rel));
+    }
+    let most = (cu_time(7200)? - 120).max(30);
+    match download_in_background(&cca_home(), rel, most)? {
+        Ok(x) => Ok(x),
+        Err(why) => cu_error("error", format!("没下载成 CCA-Chromium（{why}）：下好的那部分留着，下次检查接着下")),
+    }
 }
 
 pub fn cu_kernel_validate(stage: &Dict) -> R<Dict> {

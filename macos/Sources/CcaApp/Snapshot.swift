@@ -503,6 +503,8 @@ enum Snapshot {
                 ("flow-team-deploy", .teamDeploy(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 0),
                 ("flow-team-password", .teamDeploy(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 1),
                 ("flow-browser-setup", .browserSetup(prefix: [], key: "bob", name: "工作"), 0),
+                ("flow-browser-config", .browserConfigSet(prefix: [], key: "bob", name: "工作"), 0),
+                ("flow-browser-config-os", .browserConfigSet(prefix: [], key: "bob", name: "工作"), 1),
                 ("flow-team-activate", .teamActivate(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", code: true), 0),
                 ("flow-team-upgrade", .teamUpgrade(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 0),
                 ("flow-team-pay", .teamUpgrade(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 1),

@@ -31,6 +31,11 @@ func clientUpdateProtocolTests() async {
           waiting?.autoInstall == true && waiting?.autoInstallPending == true && waiting?.clients.first?.statusText == "退出后自动安装"
           && waiting?.clients.first?.readyToInstall == true
           && plain?.autoInstall == nil && plain?.autoInstallPending == false && plain?.clients.first?.statusText == "可以安装了")
+    let kernel = try? DocumentDecoder.decode(ClientUpdatesDoc.self, from: Data(SampleDocs.clientUpdates
+        .replacingOccurrences(of: #""mode":"auto","#, with: #""mode":"auto","kernel_auto":true,"#).utf8))
+    check("有账号的浏览器跟着自动更新内核：检查时可能顺带装上，要跑完为止（客户端的「允许自动更新」没开也一样）；没有这一项的照旧",
+          kernel?.kernelAuto == true && kernel?.autoInstall == nil && kernel?.checkInstalls == true && waiting?.checkInstalls == true
+          && plain?.kernelAuto == false && plain?.checkInstalls == false)
     let current = SampleDocs.clientUpdates.replacingOccurrences(of: "sample-token", with: token)
     let consent = consentEvent("client_update", token, yes: false)
     let transport = ScriptedTransport { request, _ in

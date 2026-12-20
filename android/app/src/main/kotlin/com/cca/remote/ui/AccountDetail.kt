@@ -58,6 +58,7 @@ import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.QuotaSlot
@@ -69,6 +70,7 @@ import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AccountTrouble
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
+import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.Tip
 import com.cca.remote.model.costShown
@@ -158,6 +160,7 @@ object AccountDetail {
             op is ManageOp.BrowserBackup && op.account == id -> Texts.browserBackingUp
             op is ManageOp.BrowserRestore && op.account == id -> Texts.browserRestoring
             op is ManageOp.BrowserConfig && op.account == id -> Texts.browserSwitching
+            op is ManageOp.BrowserPick && op.account == id -> Texts.browserSwitching
             else -> null
         }
 
@@ -446,7 +449,7 @@ private fun BrowserSection(model: AppModel, state: AppState, peer: Peer, a: Acco
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(Texts.browserTitle, Modifier.weight(1f))
-            BrowserMenu(model, peer, a, b, now, blocked, working)
+            BrowserMenu(model, peer, a, b, state.status(peer)?.macs, now, blocked, working)
         }
         Column(Modifier.fillMaxWidth().tile(p.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             b.need?.let { BrowserLine(Texts.browserNeed(it), Texts.browserNeedNote, if (it == "kernel") Glyph.Download else Glyph.Key) }
@@ -485,16 +488,19 @@ private fun BrowserLine(title: String, note: String, glyph: Glyph, action: @Comp
 }
 
 /**
- * 「更多」：备份、恢复到哪一份（点了换成那几份的一层）、换回电脑自己原来的配置（Mac App 的 BrowserMenu；导出、导入和云端在电脑上做）。请不了时
- * 各项灰着，最上面一行说为什么；电脑正在给这个账号的浏览器做一样时写「正在备份…」这些、转圈
+ * 「更多」：备份、恢复到哪一份（点了换成那几份的一层）；指定机型和系统（另开一页选：BrowserPickScreen）、换回电脑自己原来的配置；跟不跟着自动更新
+ * 内核（开着时右边一个勾）（Mac App 的 BrowserMenu；导出、导入和云端在电脑上做）。请不了时各项灰着，最上面一行说为什么；电脑正在给这个账号的
+ * 浏览器做一样时写「正在备份…」这些、转圈
  */
 @Composable
-private fun BrowserMenu(model: AppModel, peer: Peer, a: AccountStatus, b: AccountBrowser, now: Double, blocked: String?, working: String?) {
+private fun BrowserMenu(
+    model: AppModel, peer: Peer, a: AccountStatus, b: AccountBrowser, macs: HostMacs?, now: Double, blocked: String?, working: String?,
+) {
     var open by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     val ok = blocked == null
     Box {
-        ManageAction("更多", working ?: "更多", Glyph.Ellipsis, busy = working != null, blocked = null, hint = "备份、恢复这个账号的浏览器") {
+        ManageAction("更多", working ?: "更多", Glyph.Ellipsis, busy = working != null, blocked = null, hint = "备份、恢复这个账号的浏览器，指定机型和系统") {
             picking = false
             open = true
         }
@@ -521,8 +527,20 @@ private fun BrowserMenu(model: AppModel, peer: Peer, a: AccountStatus, b: Accoun
             } else {
                 MenuRow("备份", Glyph.Server, enabled = ok && b.used) { act(ManageOp.BrowserBackup(a.id)) }
                 if (b.backups.isNotEmpty()) MenuRow("恢复到", Glyph.Clock, more = true, enabled = ok) { picking = true }
+                if (b.pick != null && macs != null) {
+                    MenuRow(Texts.browserPick, Glyph.Computer, enabled = ok) {
+                        open = false
+                        model.openBrowserPick(BrowserPickTarget(peer, a.id))
+                    }
+                }
                 if (b.ownKept) {
                     MenuRow("换回电脑自己原来的配置…", Glyph.Undo, enabled = ok) { act(ManageOp.BrowserConfig(a.id, team = false, granted = false)) }
+                }
+                // 点一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
+                b.kernel?.let { k ->
+                    MenuRow(Texts.browserKernelAuto, Glyph.Refresh, sub = Texts.browserKernelNow(k), enabled = ok, checked = k.auto) {
+                        act(ManageOp.BrowserKernel(a.id, !k.auto))
+                    }
                 }
             }
         }

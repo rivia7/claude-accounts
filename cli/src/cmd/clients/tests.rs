@@ -1876,10 +1876,12 @@ fn cca_chromium_check_stage_hot_upgrade_and_auto_install() {
     let active_cr = Rc::new(RefCell::new("159.0.8154.108".to_string()));
     let active_dmg = Rc::new(RefCell::new(dmg_v2.clone()));
     let active_sha = Rc::new(RefCell::new(sha_v2.clone()));
+    let (sig, downloads) = (Rc::new(RefCell::new("2".repeat(64))), Rc::new(Cell::new(0)));
 
     {
         let (tag_rc, cr_rc, dmg_rc, sha_rc) = (active_tag.clone(), active_cr.clone(), active_dmg.clone(), active_sha.clone());
         let cr_for_run = active_cr.clone();
+        let (sig, downloads) = (sig.clone(), downloads.clone());
         let running_v1 = format!("1 /sbin/launchd\n88 {v1_app}/Contents/MacOS/Chromium --user-data-dir=/tmp/u\n");
         HOOKS.with(|h| {
             let mut h = h.borrow_mut();
@@ -1891,7 +1893,7 @@ fn cca_chromium_check_stage_hot_upgrade_and_auto_install() {
                 let cr = cr_rc.borrow().clone();
                 let dmg = dmg_rc.borrow().clone();
                 let sha = sha_rc.borrow().clone();
-                let sig = "2".repeat(64);
+                let sig = sig.borrow().clone();
                 if url.contains("/kernels/release.json?") {
                     let body = format!(
                         r#"{{"version":"{ver}","chromium_version":"{cr}","size":{},"sha256":"{sha}","url":"https://cca.r2.cloudflarestorage.com/cca-prod/kernels/CCA-Chromium-{ver}-macos-arm64.dmg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={sig}","catalog_url":"https://cca.r2.cloudflarestorage.com/cca-prod/kernels/fingerprint_catalog.json?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={sig}"}}"#,
@@ -1901,7 +1903,10 @@ fn cca_chromium_check_stage_hot_upgrade_and_auto_install() {
                 } else if url.contains("/kernels/fingerprint_catalog.json?") {
                     std::fs::write(dest, br#"{"os_versions":{"26":["26.4","26.5"]}}"#).unwrap();
                 } else if url.contains(".dmg?") {
+                    downloads.set(downloads.get() + 1);
                     std::fs::write(dest, &dmg).unwrap();
+                    crate::py::fs::chmod(dest, 0o644).unwrap(); // 真的安装包是 curl 照 umask 建的
+                    return Ok(None);
                 } else {
                     panic!("unexpected url: {url}");
                 }
@@ -1977,7 +1982,89 @@ fn cca_chromium_check_stage_hot_upgrade_and_auto_install() {
     assert_eq!(ptr.str("version").as_deref(), Some(v3));
     assert_eq!(ptr.str("previous_version").as_deref(), Some(v2));
 
-    // 8. GitHub 域名或缺少 AWS4-HMAC-SHA256 签名的地址对 CCA-Chromium 一律拒绝
+    // 8. 不看「允许自动更新」：有账号跟着自动更新内核就装
+    let follow = |how: &str| {
+        WORLD.with(|w| {
+            w.borrow_mut().as_mut().unwrap().env.insert("CCA_TEST_KERNEL_FOLLOW".to_string(), how.to_string());
+        });
+    };
+    let publish = |ver: &str| {
+        let dmg = format!("fake-dmg-payload-{ver}").into_bytes();
+        *active_tag.borrow_mut() = ver.to_string();
+        *active_cr.borrow_mut() = crate::cmd::browser::kernel::extract_chromium_version(ver);
+        *active_sha.borrow_mut() = crate::py::hash::sha256_hex(&dmg);
+        *active_dmg.borrow_mut() = dmg;
+    };
+    let installed = |v: &str| path::isdir(&path::join_all(&[&kdir, "versions", v, "CCA Chromium.app"]));
+    let (res, _) = act("auto-install", "off");
+    assert_eq!(res, Ok(()));
+    follow("yes");
+    // 有一个账号停在 v2：清理旧版本时给它留着
+    let held = path::join_all(&[&cca_dir, "codex", "accounts", "bob-example-com-000000"]);
+    std::fs::create_dir_all(&held).unwrap();
+    let rec = dict! { "id" => "0123456789abcdef", "kernel" => dict! { "auto" => false, "version" => v2 } };
+    crate::py::fs::save_json(&path::join(&held, "browser.json"), &V::Dict(rec), Some(0o600), false).unwrap();
+    let v4 = "160.0.8200.10-cca.2";
+    publish(v4);
+    // 后台的那一次只查内核，什么都不打印
+    WORLD.with(|w| {
+        let w = w.borrow();
+        let state = path::join_all(&[&w.as_ref().unwrap().cca_home, "client-updates", "cca-chromium", "state.json"]);
+        let d = crate::py::fs::load_quiet(&state).unwrap().as_dict().unwrap();
+        d.set("checked_epoch", 0); // 上次检查是很久以前
+        crate::py::fs::save_json(&state, &V::Dict(d), Some(0o600), false).unwrap();
+    });
+    let mut said = String::new();
+    client_updates("check", "kernel", &mut said).unwrap();
+    assert_eq!(said, "");
+    let (_, row) = act("status", "");
+    assert_eq!(
+        (shown(&row, "status"), shown(&row, "installed_version")),
+        ("updated".to_string(), v4.to_string()),
+        "{}",
+        show(&row)
+    );
+    assert!(installed(v4) && installed(v3) && installed(v2), "现在的、上一版、有账号停着的都留着");
+    assert!(!installed(v1), "没人用的清掉");
+
+    // 9. 账号都关了自动更新：只下载好，等确认。再查一次（下载地址换了签名）不重新下
+    follow("off");
+    let v5 = "160.0.8200.10-cca.3";
+    publish(v5);
+    let (res, row) = act("check", "force");
+    assert_eq!((res, shown(&row, "status"), shown(&row, "installed_version")), (Ok(()), "staged".to_string(), v4.to_string()));
+    assert!(shown(&row, "message").contains("都关了自动更新"), "{}", show(&row));
+    let (token, got) = (shown(&row, "install_token"), downloads.get());
+    // 4.1.0-beta.5 及以前下好的是 644、装不上：下次检查时收好、接着用，不重新下
+    let package =
+        WORLD.with(|w| path::join_all(&[&w.borrow().as_ref().unwrap().cca_home, "client-updates", "cca-chromium", "package.dmg"]));
+    crate::py::fs::chmod(&package, 0o644).unwrap();
+    assert!(!act("status", "").1.truthy("can_install"));
+    *sig.borrow_mut() = "3".repeat(64);
+    let (_, row) = act("check", "force");
+    assert_eq!((shown(&row, "install_token"), downloads.get()), (token, got), "同一份安装包不重新下，凭据也不变");
+
+    // 10. 有账号跟着了：装上；退回以后不再自动装退回过的那一版，也不说成有新版本
+    follow("yes");
+    let (_, row) = act("check", "force");
+    assert_eq!((shown(&row, "installed_version"), downloads.get()), (v5.to_string(), got), "装的就是下载好的那一份");
+    // 退回（rollback_at 最后写下的那一份；它还会真的验一遍签名，假的安装包过不了）
+    let pointer = dict! {
+        "version" => v4, "previous_version" => v5, "source" => "rollback",
+        "bundle_rel_path" => path::join_all(&["versions", v4, "CCA Chromium.app"]),
+    };
+    crate::cmd::browser::kernel::write_pointer(&kdir, &pointer).unwrap();
+    let (res, row) = act("check", "force");
+    assert_eq!((res, shown(&row, "status"), shown(&row, "installed_version")), (Ok(()), "current".to_string(), v4.to_string()));
+    assert!(shown(&row, "message").contains(v5) && row.at("available_version").py_str() == "None", "{}", show(&row));
+    assert_eq!(downloads.get(), got);
+    // 出了更新的就照常装
+    let v6 = "161.0.8300.1-cca.1";
+    publish(v6);
+    let (_, row) = act("check", "force");
+    assert_eq!((shown(&row, "installed_version"), shown(&row, "status")), (v6.to_string(), "updated".to_string()));
+
+    // 11. GitHub 域名或缺少 AWS4-HMAC-SHA256 签名的地址对 CCA-Chromium 一律拒绝
     set_cu(&CU_CCA_CHROMIUM);
     assert!(cu_url("https://api.github.com/repos/rivia7/cca-chromium/releases?per_page=10", false).is_err());
     assert!(cu_url("https://github.com/rivia7/cca-chromium/releases/download/v1/CCA-Chromium.dmg", true).is_err());

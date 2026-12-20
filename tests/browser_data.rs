@@ -451,7 +451,7 @@ fn an_interrupted_swap_is_put_back(t: &mut Ctx) {
 
 /// 一份要导出的资料：四条 SQLite `v11` Cookie（会话的、一天后过期的、几秒后就过期的、分区的），书签、Local Storage、
 /// IndexedDB、Session Storage（各带不该导出的 LOCK / LOG），还有不导出的历史
-fn exported_profile(m: &Mac, soon: f64) -> Vec<Obj> {
+pub fn exported_profile(m: &Mac, soon: f64) -> Vec<Obj> {
     let live = m.live("bob@example.com");
     fill(&live, "a");
     let mut part = cookie("__Host-part", "p-1", "embed.example.com", now() + 86400.0);
@@ -480,7 +480,7 @@ fn field<'a>(c: &'a Obj, k: &str) -> &'a str {
 }
 
 /// 照这台的钥匙串主密钥读资料目录里的 SQLite `v11` Cookie：名字 → 值
-fn jar_values(m: &Mac, live: &Path) -> Vec<(String, String)> {
+pub fn jar_values(m: &Mac, live: &Path) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = chromefake::read_sqlite_jar(live, &m.master_key)
         .iter()
         .map(|c| (field(c, "name").to_string(), field(c, "value").to_string()))

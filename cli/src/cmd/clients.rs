@@ -33,6 +33,7 @@ mod urljoin;
 
 use super::{arg, arity, Cmd};
 use crate::core::base::{Lock, CCA_HOME, CFG, HOME};
+use crate::py::fail::exit;
 use crate::py::fs::{self, load_json, load_quiet, save_json};
 use crate::py::hash::{compare_digest, sha256_hex, Sha256Stream};
 use crate::py::obj::{Dict, List, V};
@@ -69,6 +70,8 @@ const CU_MAX_PACKAGE: u64 = 2 * 1024 * 1024 * 1024;
 const CU_NS: &str = "{http://www.andymatuschak.org/xml-namespaces/sparkle}";
 /// 一次 check 最多用多久：App 等 900 秒，超时会杀掉 cca
 const CU_CHECK_SECONDS: f64 = 840.0;
+/// 只查浏览器内核的那一次（bash 的 kernel_hook 在后台起的）：没有人在等，150 MB 在慢的网络上也下得完
+const CU_KERNEL_SECONDS: f64 = 7200.0;
 /// 后台多久检查一次：每次只是两个小请求，发现新版才下载
 const CU_CHECK_INTERVAL: i64 = 6 * 3600;
 /// 允许自动更新、下载好了而桌面客户端开着（等它退出再装）：后台多久再来看一次
@@ -661,7 +664,7 @@ fn cu_save_state(state: &Dict) -> R<()> {
     save_json(&path, &V::Dict(data), Some(0o600), false)
 }
 
-fn cu_mode() -> &'static str {
+pub fn cu_mode() -> &'static str {
     match load_quiet(&cfg_path()).and_then(|c| c.as_dict()).and_then(|c| c.get("client_updates")) {
         Some(V::Str(v)) if &*v == "off" => "off",
         _ => "auto",
@@ -1517,10 +1520,15 @@ fn cu_doc(problems: &Problems) -> R<Dict> {
     let generated = time();
     let (mode, auto_install) = (cu_mode(), cu_auto_install());
     let next = cu_next_check(&rows)?;
-    Ok(dict! {
+    let doc = dict! {
         "version" => 1, "kind" => "client_updates", "generated_epoch" => generated,
         "mode" => mode, "auto_install" => auto_install, "next_check_epoch" => next, "clients" => List::from_vec(rows.iter().map(V::from).collect()),
-    })
+    };
+    // 查到新的 CCA-Chromium 会自己装上（有账号跟着自动更新内核，PROTOCOL 8）：App 让这次检查跑完，不半路杀掉。别的时候没有这一项
+    if rows.iter().any(|r| r.str("id").as_deref() == Some(CU_CCA_CHROMIUM.id) && r.truthy("path")) && kernel::cu_kernel_auto() {
+        doc.set("kernel_auto", true);
+    }
+    Ok(doc)
 }
 
 /// `with tempfile.TemporaryDirectory(prefix=…, dir=…) as folder:`：做完（成不成都）连里面的东西一起删掉
@@ -1677,8 +1685,8 @@ fn cu_auto(state: &Dict) -> R<()> {
         if !cu.cli && !cu.kernel {
             install::cu_no_processes(&[sub2(&stage_v, "target", "path")?])?; // 先只看开没开着：开着的不用先校验几百 MB 的安装包
         }
-        if !cu_auto_install() {
-            return Ok(false); // 装之前再看一眼：这一会儿用户关掉了（clients auto-install off、mode off）就不装
+        if !cu_auto_on() {
+            return Ok(false); // 装之前再看一眼：这一会儿用户关掉了（clients auto-install off、mode off、账号都关了自动更新内核）就不装
         }
         install::cu_install(state, &at(&stage, "token")?)?;
         Ok(true)
@@ -1765,11 +1773,20 @@ fn cu_drop_package() -> R<()> {
     }
 }
 
-/// 一个一个检查（只在 manager 锁内调用）：一个客户端出问题不影响另一个；没装的不算问题
-fn cu_check_all(force: bool, problems: &mut Problems) -> R<()> {
-    CU_BUDGET.with(|b| b.set(Some(time() + CU_CHECK_SECONDS)));
+/// 正在处理的这一种查到新版以后自动装不装：浏览器内核看有没有账号跟着自动更新（kernel.rs），别的照「允许自动更新」
+fn cu_auto_on() -> bool {
+    if cu().kernel {
+        return kernel::cu_kernel_auto();
+    }
+    cu_auto_install()
+}
+
+/// 一个一个检查（只在 manager 锁内调用）：一个客户端出问题不影响另一个；没装的不算问题。only_kernel：只查浏览器内核（bash 的 kernel_hook 在
+/// 后台起的，没有人在等：慢的网络也下得完）
+fn cu_check_all(force: bool, only_kernel: bool, problems: &mut Problems) -> R<()> {
+    CU_BUDGET.with(|b| b.set(Some(time() + if only_kernel { CU_KERNEL_SECONDS } else { CU_CHECK_SECONDS })));
     // 终端工具先查：只是一个小请求，不被桌面客户端的大下载占完时间
-    let all = cu_clients();
+    let all: Vec<&'static Client> = cu_clients().into_iter().filter(|c| c.kernel || !only_kernel).collect();
     for client in all.iter().filter(|c| c.cli).chain(all.iter().filter(|c| !c.cli)) {
         set_cu(client);
         if cu_target()?.is_empty() && !path::lexists(&path::join_all(&[&cu_base(false)?, client.id, "transaction.json"])) {
@@ -1783,7 +1800,7 @@ fn cu_check_all(force: bool, problems: &mut Problems) -> R<()> {
                 install::cu_recover(&state)?;
             }
             cu_check(&state, force)?;
-            if cu_auto_install() {
+            if cu_auto_on() {
                 // 允许自动更新：查到了就装（桌面客户端开着时等它退出）。每个客户端查完现读：检查途中关掉了就不装
                 cu_auto(&state)?;
             }
@@ -1829,7 +1846,7 @@ fn die_interrupted() -> ! {
     std::process::exit(130)
 }
 
-/// client-updates [status|check|mode|auto-install|plan|install] [参数]
+/// client-updates [status|check [force|kernel]|mode|auto-install|plan|install] [参数]
 pub fn cmd_client_updates(args: &[String]) -> R<()> {
     arity("cmd_client_updates", args, 0, 2)?;
     let mut printed = String::new();
@@ -1925,7 +1942,7 @@ fn client_updates(action: &str, arg: &str, printed: &mut String) -> R<()> {
                 *plan = Some(fields.iter().map(|(k, v)| format!("{}={}\n", k, text::sh_quote(&v.py_str()))).collect());
             }
             "check" | "install" => {
-                if action == "check" && !matches!(arg, "" | "force") {
+                if action == "check" && !matches!(arg, "" | "force" | "kernel") {
                     return cu_error("blocked", "检查更新的参数无法识别");
                 }
                 if !cfg!(test) {
@@ -1933,7 +1950,7 @@ fn client_updates(action: &str, arg: &str, printed: &mut String) -> R<()> {
                 }
                 let _lock = ClientUpdateLock::acquire(&path::join(&cu_base(true)?, "manager.lock"))?;
                 if action == "check" {
-                    cu_check_all(arg == "force", problems)?;
+                    cu_check_all(arg == "force", arg == "kernel", problems)?;
                 } else {
                     cu_token_client(arg)?;
                     cu_root(true)?;
@@ -1958,6 +1975,9 @@ fn client_updates(action: &str, arg: &str, printed: &mut String) -> R<()> {
     if let Some(plan) = plan {
         printed.push_str(&plan);
         return Ok(());
+    }
+    if arg == "kernel" && action == "check" {
+        return if problems.0.is_empty() { Ok(()) } else { exit(1) }; // 后台的那一次：没有人看状态文档，出的事记在 state.json 里
     }
     printed.push_str(&json::dumps(&V::Dict(cu_doc(&problems)?), json::LINE));
     printed.push('\n');

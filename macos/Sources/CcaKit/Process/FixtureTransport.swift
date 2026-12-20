@@ -23,6 +23,7 @@ import Foundation
 /// | `mail trust-forwarder KEY`（提问会话） | flow_mail_trust-forwarder.flow | — |
 /// | `_onboard`（配置向导，提问会话） | flow__onboard.flow | — |
 /// | `browser setup KEY`（安装引导，提问会话） | flow_browser_setup.flow（哪个账号都用它） | — |
+/// | `browser config set KEY`（指定机型和系统，提问会话） | flow_browser_config_set.flow（哪个账号都用它） | — |
 /// | `team activate <Team> [--code]`（提问会话） | flow_team_activate.flow（哪个 Team 都用它） | — |
 /// | `team upgrade <Team>`（提问会话） | flow_team_upgrade.flow（哪个 Team 都用它） | — |
 /// | `team devices <Team> --json` | team_devices.json | — |
@@ -205,6 +206,10 @@ struct FixtureTransport: Transport {
             let code: ResultCode = sub == "push" ? .browserPush : sub == "pull" ? .browserPull : .browserConfig
             let e = CcaEvent.result(ResultEvent(code: code, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: tool, key: args.last))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
+        case ("browser", "kernel"):
+            await pause(2)
+            let e = CcaEvent.result(ResultEvent(code: .browserKernel, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: tool, key: args.last))
+            return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("usage", _):
             await pause(3)
             let name = tool == .claude ? "usage_claude.json" : "usage_\(tool.rawValue).json"
@@ -304,6 +309,7 @@ struct FixtureTransport: Transport {
         if args.first == "team", args.dropFirst().first == "deploy" { args = ["team", "deploy"] }   // 哪个 Team 都用同一个演示流程
         if args.first == "team", args.dropFirst().first == "leave" { args = ["team", "leave"] }   // 删除 Team（管理员）：同上
         if args.first == "browser", args.dropFirst().first == "setup" { args = ["browser", "setup"] }   // 哪个账号都用同一个演示流程
+        if args.starts(with: ["browser", "config", "set"]) { args = ["browser", "config", "set"] }   // 指定机型和系统：同上
         if args.first == "team", let verb = args.dropFirst().first, ["activate", "upgrade"].contains(verb) { args = ["team", verb] }   // 输激活码、付款：哪个 Team 都用同一个演示流程
         let name = "flow_" + args.joined(separator: "_") + ".flow"
         guard let d = read(name) else { throw SessionUnsupported() }

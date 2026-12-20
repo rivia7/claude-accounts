@@ -70,6 +70,7 @@ import androidx.navigation.compose.rememberNavController
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
+import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.PairPhase
@@ -159,6 +160,12 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, routeAsk: String?, ro
         state.reorderFor?.let { lastReorder.value = it }
         AnimatedVisibility(state.reorderFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
             lastReorder.value?.let { ReorderScreen(model, state, it) }
+        }
+        // 给账号的浏览器指定机型和系统（账号页「浏览器」一节的「更多」里）
+        val lastPick = remember { mutableStateOf<BrowserPickTarget?>(null) }
+        state.browserPickFor?.let { lastPick.value = it }
+        AnimatedVisibility(state.browserPickFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
+            lastPick.value?.let { BrowserPickScreen(model, state, it) }
         }
         // 多账号协作的看板、判别器（领队那一行的「看板」、电脑的「⋯」里的「判别器…」）
         val lastBoard = remember { mutableStateOf<SwarmBoardPage?>(null) }

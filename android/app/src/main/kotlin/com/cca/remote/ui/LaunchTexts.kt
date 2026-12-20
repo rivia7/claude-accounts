@@ -127,6 +127,8 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.BrowserBackup -> "备份浏览器资料"
         is ManageOp.BrowserRestore -> "恢复浏览器资料"
         is ManageOp.BrowserConfig -> "换浏览器的配置"
+        is ManageOp.BrowserPick -> "指定浏览器的机型和系统"
+        is ManageOp.BrowserKernel -> if (op.on) "打开自动更新内核" else "关掉自动更新内核"
         is ManageOp.RelayUse -> "换中转"
         is ManageOp.RelayPrefer -> "换成优先用这个 Team 的中转"
         is ManageOp.RelaySpeed -> "测速"
@@ -200,6 +202,11 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（换成了谁定的）；没说的照这里
         is ManageOp.BrowserConfig ->
             host + "：" + (nonEmpty(text) ?: (who + "的浏览器" + (if (op.team) "改用 Team 定的配置" else "换回了电脑自己原来的配置") + "，下次打开时生效"))
+        // cca 说的那句（换成了哪一款、哪一版）；没说的照这里
+        is ManageOp.BrowserPick -> host + "：" + (nonEmpty(text) ?: (who + "的浏览器换成了选的机型和系统，下次打开时生效"))
+        // cca 说的那句（停在哪一版、下次打开用哪一版）；没说的照这里
+        is ManageOp.BrowserKernel ->
+            host + "：" + (nonEmpty(text) ?: (who + (if (op.on) "的浏览器跟着自动更新内核" else "的浏览器停在现在这一版内核")))
         // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
         is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RelayTest -> host + "的中转测好了延迟"
@@ -227,7 +234,8 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
             when (op) {
                 is ManageOp.Reset -> "这个账号不能重置额度（只有 ChatGPT 账号可以）"
                 is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
-                is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig -> "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
+                is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig, is ManageOp.BrowserPick, is ManageOp.BrowserKernel ->
+                    "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
                 is ManageOp.Reviewer -> "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）"
                 else -> "这个账号不能" + what
             }
@@ -245,7 +253,10 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
                 else -> browserNotUsed
             }
         "browser_none" -> "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
-        "browser_config_none" -> "电脑上已没有能换的配置，列表已刷新"
+        // 换成了用 Google Chrome 的没有固定的机型、内核由 Google 更新：cca 说的那句
+        "browser_config_none" ->
+            if (op is ManageOp.BrowserKernel) nonEmpty(text) ?: "这个账号用的是电脑上的 Google Chrome，列表已刷新" else "电脑上已没有能换的配置，列表已刷新"
+        "browser_config_bad" -> nonEmpty(text) ?: "电脑上不能换成这个机型和系统，列表已刷新"
         "relay_gone" -> "Team 已没有这个中转，列表已刷新"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
@@ -317,6 +328,24 @@ fun Texts.browserComputerNote(b: AccountBrowser, team: String?): String {
         else -> "网站看到的电脑：定下来以后一直是这一台"
     }
 }
+
+/** 「更多」里指定机型和系统的那一项、那一页的标题和两个选择 */
+val Texts.browserPick: String get() = "机型和系统…"
+val Texts.browserPickTitle: String get() = "机型和系统"
+val Texts.browserPickModel: String get() = "机型"
+val Texts.browserPickSystem: String get() = "系统"
+
+/** 那一页下面的说明：换了会怎样（和电脑上的 cca 问的时候说的一样）、改的是哪几台的；team：这个账号是哪个 Team 给的 */
+fun Texts.browserPickNote(p: AccountBrowser.Pick, machine: String, team: String?): String =
+    "网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。\n" +
+        (if (p.team) "这是" + (team?.let { "「" + it + "」" } ?: "Team ") + "给它定的：拿到这个账号的电脑下次打开它的浏览器时都换上。" else "只换「" + machine + "」上的。") +
+        "点「完成」后电脑先问一遍。"
+
+/** 「更多」里的「自动更新内核」，下面一行说现在用哪一版（停着的说电脑上已经有更新的一版） */
+val Texts.browserKernelAuto: String get() = "自动更新内核"
+
+fun Texts.browserKernelNow(k: AccountBrowser.Kernel): String =
+    if (k.auto) "现在用 " + k.version else "停在 " + k.version + (k.newer?.let { "，电脑上已经有 " + it } ?: "")
 
 /** 「上次备份：昨天 18:40，在电脑上」：电脑上的、云端的里面最近的一次（Mac 的 browserBackedUp）；都没有是 null（那一行不放） */
 fun Texts.browserBackedUp(b: AccountBrowser, now: Double): String? {

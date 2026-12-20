@@ -130,7 +130,7 @@
     },
     "private_token": {"saved": false, "hint": null, "saved_epoch": null, "bad": false},
     "browser_plans": [
-      {"id": "free", "label": "Free", "tier": "entry", "paid": false, "profiles": 3, "seats": 10000, "vault_versions": 2, "vault_max_bytes": 5242880, "teams": 2, "swap_hours": 72},
+      {"id": "free", "label": "Free", "tier": "entry", "paid": false, "profiles": 3, "seats": 10000, "vault_versions": 0, "vault_max_bytes": 0, "teams": 2, "swap_hours": 72},
       {"id": "pro", "label": "Pro", "tier": "standard", "paid": true, "profiles": 20, "seats": 10000, "vault_versions": 10, "vault_max_bytes": 10485760, "teams": null, "swap_hours": 0},
       {"id": "max", "label": "Max", "tier": "advanced", "paid": true, "profiles": 60, "seats": 10000, "vault_versions": 20, "vault_max_bytes": 20971520, "teams": null, "swap_hours": 0},
       {"id": "ultra", "label": "Ultra", "tier": "premium", "paid": true, "profiles": 200, "seats": 10000, "vault_versions": 20, "vault_max_bytes": 20971520, "teams": null, "swap_hours": 0}
@@ -4497,11 +4497,14 @@
             "from": null,
             "cloud_synced_epoch": 1793990000,
             "team_profile": true,
+            "cloud": "save",
+            "kernel": {"version": "159.0.8154.108-cca.3", "auto": true, "newer": null},
             "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null,
                       "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
             "offer": null,
             "config": {"state": "synced", "team": "书房组", "rev": 2, "at_epoch": 1793800000, "by": "studio-mac",
-                       "now": {"model": "MacBook Air 13\"", "chip": "Apple M3", "cores": 8, "memory_gb": 16, "screen": "1470×956", "os": "15.6.1", "storage_gb": 512}, "theirs": null, "own_kept": true},
+                       "now": {"model": "MacBook Air 13\"", "chip": "Apple M3", "cores": 8, "memory_gb": 16, "screen": "1470×956", "os": "15.6.1", "storage_gb": 512}, "theirs": null, "own_kept": true,
+                       "pick": {"model": "apple-m3-air13", "os": "15.6.1", "team": true}},
             "used": true,
             "keep": 5,
             "backups": [
@@ -6219,7 +6222,7 @@
         },
         {
           "key": "carol@example.com",
-          "browser": {"kind": "system-chrome", "id": null, "chip": null, "created_epoch": null, "device": null, "from": null, "cloud_synced_epoch": null, "team_profile": false,
+          "browser": {"kind": "system-chrome", "id": null, "chip": null, "created_epoch": null, "device": null, "from": null, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "kernel": null,
                       "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
                       "offer": {"ready": false, "step": "slot", "action": "enable", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": "「书房组」的 Pro 套餐还有 18 个名额（已用 2/20）", "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": false}]},
                       "config": null,
@@ -7248,7 +7251,7 @@
         },
         {
           "key": "测试(dave@example.com)",
-          "browser": {"kind": "system-chrome", "id": "3c7e90aa51d2f604", "chip": null, "created_epoch": 1790000000, "device": "mac-air", "from": {"device": "mac-air", "made_epoch": 1793900000, "at_epoch": 1793990000}, "cloud_synced_epoch": null, "team_profile": false,
+          "browser": {"kind": "system-chrome", "id": "3c7e90aa51d2f604", "chip": null, "created_epoch": 1790000000, "device": "mac-air", "from": {"device": "mac-air", "made_epoch": 1793900000, "at_epoch": 1793990000}, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "kernel": null,
                       "setup": {"ready": true, "step": "ready", "action": null, "team": null, "team_name": null, "admin": false, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
                       "offer": {"ready": false, "step": "slot", "action": "enroll", "team": null, "team_name": null, "admin": false, "why": "先在这台 Mac 上建一个「个人组」：免费版不用注册，最多 3 个账号用独立浏览器", "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": false}]},
                       "config": null,
@@ -8494,10 +8497,11 @@
         },
         {
           "key": "grace@example.com",
-          "browser": {"kind": "cca-chromium", "id": "5b1d7e2c9a04f3e8", "chip": "Apple M3 Pro", "created_epoch": 1793000000, "device": "mini", "from": null, "cloud_synced_epoch": null, "team_profile": true,
+          "browser": {"kind": "cca-chromium", "id": "5b1d7e2c9a04f3e8", "chip": "Apple M3 Pro", "created_epoch": 1793000000, "device": "mini", "from": null, "cloud_synced_epoch": null, "team_profile": true, "cloud": "save",
+                      "kernel": {"version": "159.0.8154.108-cca.2", "auto": false, "newer": "159.0.8154.108-cca.3"},
                       "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
                       "offer": null,
-                      "config": {"state": "differs", "team": "书房组", "rev": 1, "at_epoch": 1793700000, "by": "studio-mac", "now": {"model": "MacBook Pro 14\"", "chip": "Apple M3 Pro", "cores": 12, "memory_gb": 18, "screen": "1512×982", "os": "15.6.1", "storage_gb": 512}, "theirs": {"model": "MacBook Air 13\"", "chip": "Apple M2", "cores": 8, "memory_gb": 8, "screen": "1470×956", "os": "15.5", "storage_gb": 256}, "own_kept": false},
+                      "config": {"state": "differs", "team": "书房组", "rev": 1, "at_epoch": 1793700000, "by": "studio-mac", "now": {"model": "MacBook Pro 14\"", "chip": "Apple M3 Pro", "cores": 12, "memory_gb": 18, "screen": "1512×982", "os": "15.6.1", "storage_gb": 512}, "theirs": {"model": "MacBook Air 13\"", "chip": "Apple M2", "cores": 8, "memory_gb": 8, "screen": "1470×956", "os": "15.5", "storage_gb": 256}, "own_kept": false, "pick": {"model": "apple-m3-pro-mbp14", "os": "15.6.1", "team": false}},
                       "used": true, "keep": 5, "backups": []},
           "id": "grace-example-com-0d1e2f",
           "alias": "",

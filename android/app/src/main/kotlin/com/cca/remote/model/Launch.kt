@@ -35,6 +35,9 @@ data class AliasResetTeam(val id: String, val name: String, val count: Int)
 /** 「调整顺序」那一页开着的：哪台电脑上哪个工具的账号 */
 data class ReorderTarget(val peer: Peer, val tool: String)
 
+/** 「机型和系统」那一页开着的：给哪台电脑上哪个账号（编号：AccountStatus.id）的浏览器选（BrowserPickScreen） */
+data class BrowserPickTarget(val peer: Peer, val account: String)
+
 /** 能挑的账号是不是「账号」页里的这一个：编号是同一个（都按这个配对算），对不上的再照账号摘要找（iPhone 的 LaunchSheet.same） */
 fun sameAccount(a: LaunchAccount, s: AccountStatus): Boolean = a.id == s.id || (a.aid.isNotEmpty() && a.aid == s.aid)
 
