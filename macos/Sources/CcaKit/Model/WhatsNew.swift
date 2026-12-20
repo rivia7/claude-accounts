@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.7", title: "并行评审看得到长会话里的这一轮，不再只说「输入被截断」", points: [
+            .init(symbol: "checkmark.circle",
+                  text: "以前会话一长，请 Gemini 评审时它常常看不到这一轮的内容，只说一句「输入被截断」。现在放不下的分几条送，对话快满时换一个新的，窗口小的型号少送一些。"),
+            .init(symbol: "text.bubble",
+                  text: "一轮实在太长时，留下你说的话和最后做的；没发现问题时，也写明较早的几段没给它看。长的一轮会比以前多用评审账号的额度。手机的 App 和 Team 的服务器都不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0-beta.6", title: "浏览器能指定机型和系统，没启用独立浏览器的用 Google Chrome", points: [
             .init(symbol: "globe",
                   text: "没启用独立浏览器的账号用这台 Mac 上的 Google Chrome，个数不限。前几个测试版里用着 CCA-Chromium 的，更新后第一次打开会换过去：登录状态自动搬，搬以前先备份。"),
