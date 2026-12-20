@@ -111,6 +111,11 @@ pub const OSASCRIPT: &str = r#"{ printf 'OSA'; printf ' [%s]' "$@"; echo; } >> "
 [ "${1:-}" = - ] && cat > /dev/null
 exit 0
 "#;
+/// 假主目录里的系统语言设置（cca 打开账号的浏览器、App 前和出口比的语言从这里来）：英语
+const GLOBAL_PREFS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>AppleLanguages</key><array><string>en-US</string></array></dict></plist>
+"#;
 /// 默认：钥匙串碰不到（key 存成文件，CCA_KEYSTORE=file）
 pub const NO_KEYCHAIN: &str = r#"echo "测试不碰钥匙串：security $*" >> "$HOME/security.log"
 exit 1
@@ -734,6 +739,12 @@ impl Device {
         fs::create_dir(&cca).unwrap_or_else(|e| panic!("建 {}：{e}", cca.display()));
         fs::create_dir(home.join("bin")).unwrap_or_else(|e| panic!("建 {}/bin：{e}", home.display()));
         let bin = home.join("bin");
+        std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Los_Angeles", home.join("localtime"))
+            .unwrap_or_else(|e| panic!("建 {}/localtime：{e}", home.display()));
+        // 这台机器的系统语言（同上）：英语，出口在哪里都对得上
+        let prefs = home.join("Library/Preferences");
+        fs::create_dir_all(&prefs).unwrap_or_else(|e| panic!("建 {}：{e}", prefs.display()));
+        fsx::write(prefs.join(".GlobalPreferences.plist"), GLOBAL_PREFS);
         let mut env = BTreeMap::new();
         for (k, v) in [
             ("HOME", text(home)),
@@ -750,6 +761,8 @@ impl Device {
             // 局域网直连一个端口都不开（lan.rs）：不然转接进程在这台机器真的局域网地址上开端口，同一台机器上的接入方都直接连过去，
             // 测不到经服务器的那条路。测它的用例换成 127.0.0.1
             ("CCA_REMOTE_LAN", String::new()),
+            // 这台机器的时区（打开浏览器、App 前和出口比）：在哪里跑都是洛杉矶，和假的出口一样
+            ("CCA_LOCALTIME", text(&home.join("localtime"))),
         ] {
             env.insert(k.to_string(), v);
         }

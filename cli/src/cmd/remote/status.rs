@@ -79,6 +79,9 @@ struct Acct {
     /// 账号的浏览器和桌面 App 用不用出口所在地的时区（快照里账号的 exit_tz）：能切换的（can.exit_tz：macOS 上的官方账号）才有；
     /// 只给能远程管理的手机（doc_for 写成 tz）
     tz: Option<bool>,
+    /// 它的浏览器、App 的时区或者语言和出口对不上（快照里账号的 exit_match）：那句话、选过以后不再问没有；同样只给能远程管理的手机
+    /// （doc_for 写成 tz_diff：`{t, muted?}`，手机写在「时区跟出口」的开关下面）
+    tz_diff: Option<(String, bool)>,
     /// Team 不再分配了、这台电脑本来就有、还没定删除还是保留（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
     /// （doc_for 写成 dropped，带着 `"del": true`：这台电脑的 cca 能删（3.9.18 起），手机照它给「删除」，没有的是旧版、只有「移出」；
     /// 远程管理的 team_rm / team_keep / team_park 照它问）
@@ -1774,6 +1777,10 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 name,
                 aliases,
                 tz: a.dict("can").filter(|c| flag(c, "exit_tz")).map(|_| flag(&a, "exit_tz")),
+                tz_diff: a.dict("exit_match").filter(|m| m.str("result").as_deref() == Some("mismatch")).and_then(|m| {
+                    let said = text(&m, "message", 200);
+                    (!said.is_empty()).then(|| (said, flag(&m, "muted")))
+                }),
                 dropped: a.dict("team_dropped").and_then(|d| {
                     let tid = d.str("team").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
                     Some((tid, text(&d, "name", 64)))
@@ -2032,6 +2039,14 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 时区跟出口开没开（远程管理的 exit_tz 照它切换）：同样只给能管理的手机
         if let Some(on) = a.tz.filter(|_| cx.manage) {
             row.set("tz", on);
+            // 打开它的浏览器、App 前会问的那一句（对得上的、说不准的不写）
+            if let Some((said, muted)) = &a.tz_diff {
+                let e = dict! { "t" => said.as_str() };
+                if *muted {
+                    e.set("muted", true);
+                }
+                row.set("tz_diff", e);
+            }
         }
         // 账号浏览器的资料（远程管理的 browser_backup / browser_restore 照它请）：同样只给能管理的手机；一个账号几百字节，不在少放的先后里
         if let Some(b) = a.browser.as_ref().filter(|_| cx.manage) {
@@ -2838,6 +2853,34 @@ mod tests {
         let managed = rows(&m);
         assert!(matches!(managed.get(0).unwrap().as_dict().unwrap().get("tz"), Some(V::Bool(false))));
         assert!(managed.get(1).unwrap().as_dict().unwrap().get("tz").is_none(), "切换不了的账号：不写");
+    }
+
+    /// 浏览器、App 和出口对不上的那一句（快照里账号的 exit_match）：同样只给能远程管理的手机；对得上、说不准、没测过的不写
+    #[test]
+    fn what_differs_from_the_exit_goes_to_managing_phones() {
+        let of = |m: V| {
+            let a = acct(V::None, V::None);
+            a.set("exit_tz", false);
+            a.set("can", dict! { "exit_tz" => true });
+            a.set("exit_match", m);
+            let accts = accts_of(&[a]);
+            let refs: Vec<&Acct> = accts.iter().collect();
+            let mut managing = cx(None);
+            managing.manage = true;
+            [cx(None), managing].map(|c| {
+                let row = doc_for(&P, &refs, &c, full(1)).list("accounts").unwrap().get(0).unwrap().as_dict().unwrap();
+                row.dict("tz_diff").map(|d| (d.str("t").unwrap().to_string(), flag(&d, "muted")))
+            })
+        };
+        let state =
+            |result: &str, muted: bool, said: &str| V::Dict(dict! { "result" => result, "muted" => muted, "message" => said });
+        let said = "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上，打开浏览器和 App 前会先问";
+        assert_eq!(of(state("mismatch", false, said)), [None, Some((said.to_string(), false))]);
+        assert_eq!(of(state("mismatch", true, said)), [None, Some((said.to_string(), true))]);
+        for quiet in [state("ok", false, ""), state("unknown", false, "没拿到出口所在地的时区，没法比对时区"), V::None]
+        {
+            assert_eq!(of(quiet), [None, None]);
+        }
     }
 
     /// 并行评审请哪个账号：哪台手机都给，账号用按配对算的编号；这个配对看不到的账号只说有这回事

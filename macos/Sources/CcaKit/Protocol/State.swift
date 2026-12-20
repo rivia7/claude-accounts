@@ -560,6 +560,27 @@ struct TeamDropped: Decodable, Sendable, Equatable {
     }
 }
 
+/// 账号的 `exit_match`（PROTOCOL 2.2）：cca 照最近一次的出口检测比的，App 只显示 `message`，不自己比
+struct ExitMatch: Decodable, Sendable, Equatable {
+    var result: ExitMatchResult
+    /// 对不上的这几样，用户选过「以后不再问」了
+    var muted = false
+    /// 给人看的那句话，对得上时是空的
+    var message = ""
+
+    enum CodingKeys: String, CodingKey { case result, muted, message }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        result = c.lossy(ExitMatchResult.self, .result) ?? .unknown
+        muted = c.bool(.muted) ?? false
+        message = c.string(.message) ?? ""
+    }
+
+    /// 打开它的浏览器、App 以前会问
+    var willAsk: Bool { result == .mismatch && !muted }
+}
+
 /// 一个账号（`tools[].accounts[]`）。
 struct Account: Decodable, Sendable, Equatable, Identifiable {
     /// 所属工具：解码后由 ToolState 填上（账号对象里没有这个字段）。
@@ -585,6 +606,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     /// 时区跟出口（cca 3.9.3 起，PROTOCOL 2.2）：开着时 cca 用出口所在地的时区打开这个账号的浏览器和 App；终端里的会话不变。
     /// 能不能改看 `can.exitTz`；旧版 cca 没有这个字段，当作开着
     var exitTz: Bool = true
+    /// 它的浏览器、App 会报给网站的时区和语言跟出口对不对得上（cca 4.1.0 起，PROTOCOL 2.2）：没测过出口、没有账号专属的浏览器的、旧版 cca 是 nil
+    var exitMatch: ExitMatch?
     /// 别名被 Team 的管理员锁定了（`cca rename` 改不了：`alias_locked`）；旧版 cca 没有这个字段是 false
     var aliasLocked: Bool
     /// 「恢复默认别名」能改回哪几个 Team 给的别名（`team_aliases`，照加入 Team 的先后；cca 3.8.6 起）：空的（旧版 cca、不是 Team 给了别名的）
@@ -637,6 +660,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case node, port, slot, group, pinned
         case pinnedNode = "pinned_node"
         case exitTz = "exit_tz"
+        case exitMatch = "exit_match"
         case aliasLocked = "alias_locked"
         case teamAliases = "team_aliases"
         case teamDropped = "team_dropped"
@@ -678,6 +702,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         pinned = c.bool(.pinned) ?? false
         pinnedNode = c.string(.pinnedNode)
         exitTz = c.bool(.exitTz) ?? true
+        exitMatch = c.lossy(ExitMatch.self, .exitMatch)
         aliasLocked = c.bool(.aliasLocked) ?? false
         teamAliases = c.lossyArray(TeamAlias.self, .teamAliases) ?? []
         teamDropped = c.lossy(TeamDropped.self, .teamDropped)

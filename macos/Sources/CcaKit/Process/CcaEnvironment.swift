@@ -4,7 +4,7 @@ import Foundation
 /// PATH 后面补上常见的安装位置；设 CCA_GUI=1、NO_COLOR=1；按需设 CCA_EVENTS、CCA_GRANT、CCA_PROMPT。
 enum CcaEnvironment {
     /// 一律去掉。CCA_SKIP_CHECK 不在 PROTOCOL 的去掉列表里，但规则是“绝不设”，继承来的也不能带过去。
-    static let removed: Set<String> = ["CCA_TTY", "CCA_YES", "CCA_GRANT", "CCA_EVENTS", "CCA_RO", "CCA_SKIP_CHECK", "CCA_PROMPT"]
+    static let removed: Set<String> = ["CCA_TTY", "CCA_YES", "CCA_GRANT", "CCA_EVENTS", "CCA_RO", "CCA_SKIP_CHECK", "CCA_PROMPT", "CCA_DIALOG"]
     /// 只有 App 自己能设的变量（调用方传进来的 extra 里也不收）。
     static let forbidden: Set<String> = ["CCA_TTY", "CCA_YES", "CCA_SKIP_CHECK", "CCA_RO"]
 

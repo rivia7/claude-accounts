@@ -3,6 +3,12 @@ import Foundation
 /// 问用户同不同意（PROTOCOL 4.2）。App 里是 NSAlert；测试里按剧本回答。
 protocol Prompter: Sendable {
     func confirm(_ consent: ConsentEvent) async -> Bool
+    /// 同意的办法不止一种的（`choices`）：用户选的那一种的授权，不同意是 nil
+    func choose(_ consent: ConsentEvent) async -> String?
+}
+
+extension Prompter {
+    func choose(_ consent: ConsentEvent) async -> String? { await confirm(consent) ? consent.grant : nil }
 }
 
 /// 移除邮箱助手设置的范围（`cca mail forget`，PROTOCOL 4.11）：只移这个账号单独配的（改回默认）/ 只移默认（各账号单独配的留着）。
@@ -708,6 +714,7 @@ actor CcaClient {
     private func rounds<T: Sendable>(_ command: CcaCommand, prompter: Prompter?, decode: @Sendable (CcaResponse) -> T?,
                                      onEvent: (@Sendable (CcaEvent) -> Void)?) async -> (T?, ExecResult) {
         var grants: [String] = []
+        var answered = Set<String>()   // 问过、同意了的（事件的 grant）：选了别的办法的，回传的授权和它不一样
         var runs = 0
         func result(_ status: ExecStatus, _ resp: CcaResponse?, _ doc: T?) -> (T?, ExecResult) {
             (doc, ExecResult(status: status, last: resp, runs: runs, grants: grants))
@@ -735,7 +742,7 @@ actor CcaClient {
             // 同一个授权被再次要求：停下（防止死循环）
             var seen = Set<String>()
             let consents = resp.events.compactMap(\.consent).filter { seen.insert($0.grant).inserted }
-            if let again = consents.first(where: { grants.contains($0.grant) }) {
+            if let again = consents.first(where: { answered.contains($0.grant) }) {
                 let what = again.title.isEmpty ? again.grant : again.title
                 return fail(.loopGuard, "已经同意过「\(what)」，cca 仍然要求同意，已停止", resp, doc)
             }
@@ -744,10 +751,14 @@ actor CcaClient {
                 if runs > maxReruns {
                     return fail(.tooManyRounds, "重跑了 \(maxReruns) 次仍然需要同意，已停止", resp, doc)
                 }
+                var picked: [String] = []
                 for c in consents {
-                    if !(await prompter.confirm(c)) { return result(.refused(c), resp, doc) }
+                    let grant = c.choices.isEmpty ? (await prompter.confirm(c) ? c.grant : nil) : await prompter.choose(c)
+                    guard let grant else { return result(.refused(c), resp, doc) }
+                    picked.append(grant)
                 }
-                grants.append(contentsOf: consents.map(\.grant))
+                grants.append(contentsOf: picked)
+                answered.formUnion(consents.map(\.grant))
                 continue
             }
             if let t = resp.events.compactMap(\.terminal).last { return result(.terminal(t), resp, doc) }

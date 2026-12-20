@@ -94,10 +94,21 @@ final class TextBox: @unchecked Sendable {
 final class ScriptedPrompter: Prompter, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [Bool]
+    /// 同意的办法不止一种的：依次选第几种，nil 是不同意
+    private var picks: [Int?]
     private var _asked: [ConsentEvent] = []
 
-    init(_ answers: [Bool]) {
+    init(_ answers: [Bool], picks: [Int?] = []) {
         self.answers = answers
+        self.picks = picks
+    }
+
+    func choose(_ consent: ConsentEvent) async -> String? {
+        lock.withLock {
+            _asked.append(consent)
+            guard !picks.isEmpty, let at = picks.removeFirst() else { return nil }
+            return consent.choices[at].grant
+        }
     }
 
     var asked: [ConsentEvent] { lock.lock(); defer { lock.unlock() }; return _asked }

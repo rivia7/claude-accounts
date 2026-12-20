@@ -625,7 +625,7 @@ private struct BrowserMenu: View {
 
 /// 时区跟出口（Mac App 账号页的同一个开关，cca tz 账号 on|off）：开着时那台电脑给这个账号开的浏览器和桌面 App 用出口所在地的时区。
 /// 拨一下请电脑改（ManageOp.exitTz，结果在底下的提示里说：AppModel.manage）；等电脑回话时开关显示要改成的样子、转圈，之后照下一轮
-/// 账号的状态。电脑在做别的（manageBlocked）时不能拨
+/// 账号的状态。电脑在做别的（manageBlocked）时不能拨。和出口对不上时下面写着哪里对不上（exitDiff，Mac App 上同一句）
 private struct ExitTzSection: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -654,6 +654,12 @@ private struct ExitTzSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let d = account.exitDiff, pending == nil {
+                Label(d.text, systemImage: d.muted ? "info.circle" : "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(d.muted ? Color.secondary : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .font(.callout)
         .padding(14)

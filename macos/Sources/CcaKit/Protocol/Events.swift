@@ -35,7 +35,13 @@ struct StepEvent: Sendable, Equatable {
     var code: StepCode
 }
 
-/// 要用户同意的一件事。对话框只用这里的 title / question / detail / severity / default；`grant` 原样回传。
+/// 同意的一种办法：按钮上的字、选它时原样回传的授权。
+struct ConsentChoice: Decodable, Sendable, Equatable, Hashable {
+    var grant: String
+    var label: String
+}
+
+/// 要用户同意的一件事。对话框只用这里的 title / question / detail / severity / default / choices / refuse；`grant` 原样回传。
 struct ConsentEvent: Sendable, Equatable, Hashable {
     var item: ConsentItem
     var scope: String
@@ -46,6 +52,10 @@ struct ConsentEvent: Sendable, Equatable, Hashable {
     var severity: Severity
     /// `default` 为 "yes" 时默认按钮是同意；其它值（包括不认识的）默认不同意。
     var defaultYes: Bool
+    /// 同意的办法不止一种时（cca 4.1.0 起）一种一个按钮，选哪种就回传哪种的授权；空的照平常问是 / 否，同意回传 `grant`
+    var choices: [ConsentChoice] = []
+    /// 有 `choices` 时，不同意的那个按钮上的字（没给是「否」）
+    var refuse: String = ""
 }
 
 struct TerminalEvent: Sendable, Equatable, Hashable {
@@ -85,6 +95,8 @@ private struct RawEvent: Decodable {
     var detail: String?
     var severity: Severity?
     var defaultValue: String?
+    var choices: [ConsentChoice]?
+    var refuse: String?
     var argv: [String]?
     var display: String?
     var message: String?
@@ -101,6 +113,7 @@ private struct RawEvent: Decodable {
     enum CodingKeys: String, CodingKey {
         case v, ev, code, item, scope, grant, title, question, detail, severity
         case defaultValue = "default"
+        case choices, refuse
         case argv, display, message, route, node, port, seq, q, fields, submit, tool, key
     }
 
@@ -117,6 +130,8 @@ private struct RawEvent: Decodable {
         detail = c.string(.detail)
         severity = c.lossy(Severity.self, .severity)
         defaultValue = c.stringish(.defaultValue)
+        choices = c.lossyArray(ConsentChoice.self, .choices)
+        refuse = c.string(.refuse)
         argv = c.lossyArray(String.self, .argv)
         display = c.string(.display)
         message = c.string(.message)
@@ -151,7 +166,8 @@ enum EventLog {
             guard let grant = raw.grant, !grant.isEmpty else { return .other(ev) }
             return .consent(ConsentEvent(item: raw.item ?? ConsentItem(rawValue: ""), scope: raw.scope ?? "", grant: grant,
                                          title: raw.title ?? "", question: raw.question ?? "", detail: raw.detail ?? "",
-                                         severity: raw.severity ?? .info, defaultYes: raw.defaultValue == "yes"))
+                                         severity: raw.severity ?? .info, defaultYes: raw.defaultValue == "yes",
+                                         choices: (raw.choices ?? []).filter { !$0.grant.isEmpty && !$0.label.isEmpty }, refuse: raw.refuse ?? ""))
         case .terminal:
             guard let argv = raw.argv, !argv.isEmpty else { return .other(ev) }
             return .terminal(TerminalEvent(code: TerminalCode(rawValue: raw.code ?? ""), argv: argv, display: nonEmpty(raw.display),

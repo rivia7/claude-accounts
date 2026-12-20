@@ -530,7 +530,7 @@ struct HealthSummary: View {
     }
 }
 
-/// 「时区跟出口」（`can.exit_tz`：macOS 上的官方账号）：开关和一句说明，之后打开的浏览器和 App 才照它
+/// 「时区跟出口」（`can.exit_tz`：macOS 上的官方账号）：开关和一句说明，之后打开的浏览器和 App 才照它；和出口对不上时下面写着哪里对不上（`exit_match`）
 private struct ExitTzRow: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -546,6 +546,13 @@ private struct ExitTzRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let m = a.exitMatch, !m.message.isEmpty, model.exitTzPending[a.ref] == nil {
+                Label(m.message, systemImage: m.willAsk ? "exclamationmark.triangle.fill" : "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(m.willAsk ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
         }
         .font(.callout)
     }

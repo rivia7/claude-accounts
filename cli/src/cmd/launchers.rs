@@ -39,7 +39,8 @@ const LAUNCHER_SH: &str = r#"#!/bin/bash
 export PATH="${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 CCA="$HOME/.local/bin/cca"
 [ -x "$CCA" ] || CCA=%(cca)s
-out=$(CCA_GUI=1 "$CCA" %(cmd)s %(key)s 2>&1 </dev/null) && exit 0
+out=$(CCA_GUI=1 CCA_DIALOG=1 "$CCA" %(cmd)s %(key)s 2>&1 </dev/null) && exit 0
+[ $? -ne 10 ] || exit 0   # 问要不要打开的那个框里选了不打开
 osascript - %(title)s "$(printf '%%s\n' "$out" | tail -n 8)" <<'OSA' >/dev/null 2>&1
 on run argv
 	display alert (item 1 of argv) message (item 2 of argv) as critical

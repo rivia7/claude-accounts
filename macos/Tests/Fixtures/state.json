@@ -4458,6 +4458,7 @@
           "group": "CCA-1",
           "pinned": true,
           "exit_tz": true,
+          "exit_match": {"result": "ok", "muted": false, "message": ""},
           "pinned_node": "US-B",
           "team_aliases": [
             {
@@ -6173,6 +6174,7 @@
             "outdated_login_plan": "Pro"
           },
           "health": {
+            "timezone": "America/Los_Angeles", "languages": {"browser": "zh-TW", "app": "zh-TW"},
             "version": 1,
             "checked_at": 1794041000.0,
             "age_seconds": 1000,
@@ -6244,6 +6246,7 @@
           "group": "CCA-2",
           "pinned": false,
           "exit_tz": false,
+          "exit_match": null,
           "pinned_node": null,
           "alias_locked": true,
           "is_last": false,
@@ -7272,6 +7275,7 @@
           "group": "CCA-3",
           "pinned": false,
           "exit_tz": true,
+          "exit_match": null,
           "pinned_node": null,
           "is_last": false,
           "api": null,
@@ -7347,7 +7351,8 @@
           "slot": 6,
           "group": "CCA-6",
           "pinned": false,
-          "exit_tz": true,
+          "exit_tz": false,
+          "exit_match": {"result": "mismatch", "muted": false, "message": "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上，打开浏览器和 App 前会先问"},
           "pinned_node": null,
           "is_last": false,
           "api": null,
@@ -8456,6 +8461,7 @@
             "outdated_login_plan": null
           },
           "health": {
+            "timezone": "America/Los_Angeles", "languages": {"browser": "zh-TW", "app": "zh-TW"},
             "version": 1,
             "checked_at": 1794038400.0,
             "age_seconds": 3600,
@@ -8520,6 +8526,7 @@
           "group": "CCA-7",
           "pinned": false,
           "exit_tz": true,
+          "exit_match": {"result": "ok", "muted": false, "message": ""},
           "pinned_node": null,
           "team_aliases": [
             {
@@ -9511,6 +9518,7 @@
             "outdated_login_plan": null
           },
           "health": {
+            "timezone": "Asia/Shanghai", "languages": {"browser": "zh-TW", "app": "zh-TW"},
             "version": 1,
             "checked_at": 1794038400.0,
             "age_seconds": 3600,
@@ -9580,6 +9588,7 @@
           "group": null,
           "pinned": false,
           "exit_tz": true,
+          "exit_match": null,
           "pinned_node": null,
           "is_last": false,
           "api": {
@@ -9666,6 +9675,7 @@
           "group": "CCA-4",
           "pinned": false,
           "exit_tz": true,
+          "exit_match": null,
           "pinned_node": null,
           "is_last": false,
           "api": {
@@ -9756,6 +9766,7 @@
           "group": "CCA-5",
           "pinned": false,
           "exit_tz": true,
+          "exit_match": null,
           "pinned_node": null,
           "is_last": true,
           "api": null,
@@ -10939,6 +10950,7 @@
             }
           },
           "health": {
+            "timezone": "America/New_York", "languages": {"browser": "zh-TW", "app": "zh-TW"},
             "version": 1,
             "checked_at": 1794013200.0,
             "age_seconds": 28800,

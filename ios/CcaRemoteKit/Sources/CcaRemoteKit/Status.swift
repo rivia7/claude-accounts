@@ -365,6 +365,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// 时区跟出口开没开（cca tz；ManageOp.exitTz 开关它）：那台电脑让这台手机远程管理、这个账号能切换时（Mac 上的官方账号）才给；
     /// 不给是 nil（不显示这个开关）
     public let exitTz: Bool?
+    /// 它的浏览器、App 的时区或者语言和出口对不上（宿主的 tz_diff，cca 4.1.0 起；写在「时区跟出口」的开关下面）：和 tz 一起给；对得上、说不准、
+    /// 没测过出口、旧版的宿主是 nil
+    public let exitDiff: AccountExitDiff?
     /// Team 不再给了、那台电脑本来就有、还没定删除还是保留（cca 3.9.6 起；ManageOp.teamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
     /// 才给；别的账号、旧版的宿主是 nil
     public let dropped: AccountDropped?
@@ -424,6 +427,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         teamAliases = (j["team_aliases"] as? [Any] ?? []).prefix(AccountTeamAlias.max).compactMap { AccountTeamAlias(json: $0) }
             .filter { teams.insert($0.id).inserted }
         exitTz = jsonBool(j["tz"])
+        exitDiff = exitTz == nil ? nil : AccountExitDiff(json: j["tz_diff"])
         dropped = AccountDropped(json: j["dropped"])
         fingerprint = AccountFingerprint(json: j["fp"])
         fingerprintCan = jsonBool(j["fp_can"]) ?? false
@@ -508,6 +512,25 @@ public struct AccountTeamAlias: Sendable, Equatable, Identifiable {
         guard !alias.isEmpty else { return nil }
         self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)) ?? "Team", alias: alias, same: jsonBool(j["same"]) ?? false,
                   locked: jsonBool(j["locked"]) ?? false)
+    }
+}
+
+/// 账号的 `tz_diff`（辅助程序 status.rs 的 doc_for）：打开它的浏览器、App 会报给网站的时区或者语言，和出口所在地对不上
+public struct AccountExitDiff: Sendable, Equatable {
+    /// 给人看的那句话（哪里对不上、打开以前会不会问：电脑上的 cca 写的）
+    public let text: String
+    /// 在那台电脑上选过「以后不再问」了
+    public let muted: Bool
+
+    public init(text: String, muted: Bool = false) {
+        self.text = text
+        self.muted = muted
+    }
+
+    /// 没有话的不要；muted 是 true 才算不再问
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any], let t = Texts0.nonEmpty(clean(j["t"], 200)) else { return nil }
+        self.init(text: t, muted: jsonBool(j["muted"]) == true)
     }
 }
 

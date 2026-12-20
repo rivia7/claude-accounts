@@ -62,7 +62,7 @@ App 从这个目录取固定的输出（`FixtureTransport`），绝不运行 cca
 | `CCA_GUI_FIXTURE_HELLO` | hello.json | hello_nocodex_notinstalled.json（安装引导） |
 | `CCA_GUI_FIXTURE_STATE` | state.json | state_nocodex.json（账号表校验不过的横幅） |
 | `CCA_GUI_FIXTURE_LIVE` | live_router.json（看本机时 live_local.json） | live_unreachable.json |
-| `CCA_GUI_FIXTURE_APP` / `_WEB` | events_open.jsonl | events_fail.jsonl（失败说明）、events_terminal.jsonl（终端交接）、events_consent.jsonl（低纯度要同意） |
+| `CCA_GUI_FIXTURE_APP` / `_WEB` | events_open.jsonl | events_fail.jsonl（失败说明）、events_terminal.jsonl（终端交接）、events_consent.jsonl（低纯度要同意）、events_exit_mismatch.jsonl（和出口对不上：同意的办法不止一种） |
 | `CCA_GUI_FIXTURE_SYNC` | events_sync.jsonl（先要同意重载，同意后成功） | |
 
 提问会话（添加账号、换 key、删除账号、账号浏览器的安装引导……）回放 `flow_<参数用 _ 连起来>.flow`（`FixtureTransport.startSession`）：每行一个 `ask`、`step`、`result`、`fail` 事件。

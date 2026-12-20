@@ -826,7 +826,8 @@ enum DemoAccounts {
         let weekly = now + 4 * 86400 + 7 * 3600
         return ["id": id(2), "aid": aid(2), "tool": "codex", "name": "个人", "kind": "oauth", "login": "logged_in", "plan": "Plus",
                 "tier": "standard", "busy": false, "color": "#30A46C", "badge": "个", "team": "示例 Team",
-                "tz": true,
+                // 时区跟出口关着，和出口对不上（打开它就对得上了：DemoTweaks.apply）
+                "tz": false, "tz_diff": ["t": "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上，打开浏览器和 App 前会先问"],
                 // 浏览器：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份；Team 后来定了一份
                 // 别的配置，还用着自己的（能改用 Team 的；指定机型和系统只改这台电脑的）；内核停在旧的一版，不跟着自动更新
                 "browser": browser(id: "3b7e90c2d14f6a85", made: browserSince - 30 * 86400, dev: "macbook-air",
@@ -1300,7 +1301,10 @@ struct DemoTweaks {
             let id = a["id"] as? String ?? ""
             let tool = a["tool"] as? String ?? "claude"
             if let n = names[id] { a["name"] = n }
-            if a["tz"] != nil, let on = exitTz[id] { a["tz"] = on }
+            if a["tz"] != nil, let on = exitTz[id] {
+                a["tz"] = on
+                if on { a["tz_diff"] = nil }
+            }
             if dropped[id] != nil { a["dropped"] = nil }
             if let team = browserConfigs[id], let b = a["browser"] as? [String: Any] { a["browser"] = DemoAccounts.switched(b, team: team) }
             if let p = browserPicks[id], let b = a["browser"] as? [String: Any] { a["browser"] = DemoAccounts.picked(b, model: p.model, system: p.system) }

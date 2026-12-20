@@ -102,7 +102,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_COMMERCIAL_PUBKEY="${CS_KEY:-}" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_COMMERCIAL_PUBKEY="${CS_KEY:-}" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -112,7 +112,7 @@ sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 }
 pass=0; fail=0
@@ -576,6 +576,85 @@ cp "$T/config.tz" "$H/.cca/config.json"
 mkdir -p "$T/risk"; printf '{"countryCode":"us","trust_score":97}' > "$T/risk/203.0.113.2.json"
 out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?; rm -f "$T/risk/203.0.113.2.json"
 ok "出口检测没给时区：说一句这次用这台 Mac 的时区，照样打开、不带 TZ" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "没拿到出口所在地的时区，这次 副号 的浏览器和 App 用这台 Mac 的时区" && ! grep -F -- "[$T/Claude.app]" open.log | tail -n 1 | grep -qF "TZ="'
+# 打开前比对（docs/dev/isolation.md「打开前比对」）：浏览器、App 的时区和语言跟出口所在地对不上时先问再打开。沙箱里这台 Mac 平常在洛杉矶
+# （和假的出口一样），这里换到台北；假的出口在美国，副号 走 203.0.113.2
+ln -sf /usr/share/zoneinfo/Asia/Taipei "$T/localtime.tpe"
+em() { run CCA_LOCALTIME="$T/localtime.tpe" "$@"; }
+emapps() { grep -cF -- "[$T/Claude.app]" open.log; }
+emlast() { grep -F -- "[$1]" open.log | tail -n 1; }   # emlast App：最后一次打开它的那一行
+eq=$(em cca tz 副号 2>&1 >/dev/null); n0=$(emapps)
+out=$(em CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?
+ok "打开前比对：开着「时区跟出口」的对得上，不问、不说" '[ $rc -eq 0 ] && [ "$(emapps)" = $((n0 + 1)) ] && ! printf "%s" "$out$eq" | grep -q "对不上"'
+run cca tz 副号 off >/dev/null 2>&1; n0=$(emapps)
+out=$(em CCA_TTY="$(ans '')" cca app 副号 2>&1); rc=$?
+ok "打开前比对：关着「时区跟出口」、这台 Mac 的时区和出口对不上，先问；说清楚哪里对不上、怎么对上，回车是不打开" '[ $rc -eq 1 ] && [ "$(emapps)" = "$n0" ] && printf "%s" "$out" | grep -qF "副号 的 Claude App 和出口对不上：时区是 Asia/Taipei，出口在 US（America/Los_Angeles）" && printf "%s" "$out" | grep -qF "「时区跟出口」关着：打开它，以后这个账号的浏览器和 App 都照出口所在地来（时区）" && printf "%s" "$out" | grep -qF "1. 用出口的时区打开，以后都这样" && printf "%s" "$out" | grep -qF "输入编号（回车是 4）" && printf "%s" "$out" | grep -qF "没有打开"'
+out=$(em CCA_TTY="$(ans 2)" cca app 副号 2>&1); rc=$?
+em CCA_TTY="$(ans 4)" cca app 副号 >/dev/null 2>&1; rc2=$?
+ok "打开前比对：选「这次照样打开」用这台 Mac 的时区打开，什么都不记，下次还问" '[ $rc -eq 0 ] && [ "$(emapps)" = $((n0 + 1)) ] && ! emlast "$T/Claude.app" | grep -qF "TZ=" && cfgok "\"exit_match_ok\" not in c" && [ $rc2 -eq 1 ]'
+out=$(em CCA_TTY="$(ans 3)" cca app 副号 2>&1); rc=$?
+out2=$(em CCA_TTY="$(ans)" cca app 副号 2>&1); rc2=$?
+ok "打开前比对：选「照样打开，以后不再问」记进 exit_match_ok（账号目录名 → 国家:时区:语言），对不上的还是这几样时不再问" '[ $rc -eq 0 ] && cfgok "c[\"exit_match_ok\"] == {\"$bid\": [\"US:Asia/Taipei:\"]}" && printf "%s" "$out" | grep -qF "要重新问：cca tz 副号 off" && [ $rc2 -eq 0 ] && [ "$(emapps)" = $((n0 + 3)) ] && ! printf "%s" "$out2" | grep -q "对不上"'
+emst=$(em cca _gui state </dev/null 2>/dev/null)
+ok "_gui state 的 exit_match：照最近一次的出口检测说对不对得上（不联网）；选过不再问的带 muted；同一句 cca tz、cca check 也说" 'printf "%s" "$emst" | jok "[a[\"exit_match\"] for a in d[\"tools\"][0][\"accounts\"] if a[\"email\"] == \"bob@example.com\"] == [{\"result\": \"mismatch\", \"muted\": True, \"message\": \"时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上（选过以后不再问；改一次「时区跟出口」就重新问）\"}]" && em cca tz 副号 2>&1 | grep -qF "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上（选过以后不再问" && em cca check 副号 2>&1 | grep -qF "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上（选过以后不再问"'
+ok "health.json 记下出口所在地的时区和这个账号的浏览器、App 的语言（没另外设过的照系统的）" '"$TESTBIN" check -f "h=$BD/health.json" "h[\"timezone\"] == \"America/Los_Angeles\" and h[\"languages\"] == {\"browser\": \"en-US\", \"app\": \"en-US\"}"'
+printf '{"countryCode":"jp","timezone":"Asia/Tokyo","trust_score":97}' > "$T/risk/203.0.113.2.json"
+out=$(em CCA_TTY="$(ans '')" cca app 副号 2>&1); rc=$?
+ok "打开前比对：出口换了国家，选过「以后不再问」的也重新问" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qF "时区是 Asia/Taipei，出口在 JP（Asia/Tokyo）"'
+run cca tz 副号 on >/dev/null 2>&1; cfgok '"exit_match_ok" not in c'; rc3=$?
+mkdir -p "$BD/chrome/Default"; [ -s "$BD/chrome/Default/Preferences" ] || echo '{}' > "$BD/chrome/Default/Preferences"
+cp "$BD/chrome/Default/Preferences" "$T/em.prefs"
+"$TESTBIN" edit "p=$BD/chrome/Default/Preferences" 'p["intl"] = {"accept_languages": "zh-TW,zh,en-US,en"}'
+out=$(em CCA_TTY="$(ans '')" cca web 副号 2>&1); rc=$?
+out3=$(em cca web 副号 2>&1 </dev/null); rc4=$?; out4=$(em CCA_TTY="$(ans 2)" cca web 副号 2>&1); rc5=$?
+ok "只是语言对不上、「时区跟出口」开着：没有用出口的时区那一项，提示里也不说去打开它；选以后不再问，写的重新问的办法不会把开关关掉" '[ $rc4 -eq 1 ] && printf "%s" "$out3" | grep -qF "在终端里运行 cca web 副号" && ! printf "%s" "$out3$out" | grep -qE "先打开「时区跟出口」|用出口的时区" && [ $rc5 -eq 0 ] && cfgok "c[\"exit_match_ok\"] == {\"$bid\": [\"JP::zh\"]}" && printf "%s" "$out4" | grep -qF "要重新问：cca tz 副号 on）"'
+run cca tz 副号 on >/dev/null 2>&1
+"$TESTBIN" edit "p=$BD/chrome/Default/Preferences" 'p["intl"] = {"accept_languages": "en-US,en"}'
+out2=$(em CCA_TTY="$(ans)" cca web 副号 2>&1); rc2=$?
+ok "改一次「时区跟出口」的开关，记下的不再问就不算了；时区对得上时也比语言：浏览器是中文、出口在日本时问，英语哪里都算" '[ $rc3 -eq 0 ] && [ $rc -eq 1 ] && printf "%s" "$out" | grep -qF "副号 的浏览器和出口对不上：语言是 zh-TW，出口在 JP（Asia/Tokyo）" && printf "%s" "$out" | grep -qF "设置 → 语言" && printf "%s" "$out" | grep -qF "回车是 3" && [ $rc2 -eq 0 ] && ! printf "%s" "$out2" | grep -q "对不上"'
+cp "$T/em.prefs" "$BD/chrome/Default/Preferences"; rm -f "$T/risk/203.0.113.2.json" "$T/em.prefs"
+run cca tz 副号 off >/dev/null 2>&1; emg="$bid:US:Asia/Taipei:"; : > "$T/em.ev"; : > open.log
+em CCA_EVENTS="$T/em.ev" cca web 副号 >/dev/null 2>&1 </dev/null; rc=$?
+em CCA_GRANT="exit_mismatch:别的账号:US:Asia/Taipei:" cca web 副号 >/dev/null 2>&1 </dev/null; rc2=$?
+ok "打开前比对，图形界面里：记一条 consent（几种同意在 choices 里，平常的就是 grant；范围是哪个账号的哪几样，没有出口 IP）和 fail 的 exit_mismatch，没打开；给别的账号的同意不算" '[ $rc -eq 1 ] && [ $rc2 -eq 1 ] && [ ! -s open.log ] && grep "\"ev\":\"consent\"" "$T/em.ev" | jok "d[\"item\"] == \"exit_mismatch\" and d[\"grant\"] == \"exit_mismatch:$emg\" and d[\"default\"] == \"no\" and d[\"refuse\"] == \"不打开\" and [(x[\"grant\"], x[\"label\"]) for x in d[\"choices\"]] == [(\"exit_mismatch.follow:$emg\", \"用出口的时区打开，以后都这样\"), (\"exit_mismatch:$emg\", \"这次照样打开\"), (\"exit_mismatch.keep:$emg\", \"照样打开，以后不再问\")]" && grep "\"ev\":\"fail\"" "$T/em.ev" | jok "d[\"code\"] == \"exit_mismatch\""'
+em CCA_GRANT="exit_mismatch:$emg" cca web 副号 >/dev/null 2>&1 </dev/null; rc=$?; out=$(emlast "$T/fakechrome/Google Chrome.app")
+em CCA_GRANT="exit_mismatch.follow:$emg" cca web 副号 >/dev/null 2>&1 </dev/null; rc2=$?; out2=$(grep -F "[about:blank]" open.log | tail -n 1)
+ok "打开前比对，带着同意重新运行：平常的同意照样打开；exit_mismatch.follow 打开「时区跟出口」，这一次就带上出口的时区" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "https://claude.ai/" && ! printf "%s" "$out" | grep -qF "TZ=" && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -qF -- "[--env] [TZ=America/Los_Angeles]" && cfgok "\"exit_tz_off\" not in c"'
+run cca tz 副号 off >/dev/null 2>&1; : > osascript.log; : > claude.log; : > open.log
+echo st-em > "$T/oauth_flow"   # 假 claude 照真的走：经 BROWSER 打开登录页，等浏览器跳回本机的端口（下面这个循环扮演浏览器，登录页打开了才跳）
+( p=""; i=0
+  while [ -z "$p" ] && [ $i -lt 150 ]; do
+	p=$(sed -n 's/.*oauth\/authorize.*localhost%3A\([0-9]*\)%2Fcallback.*/\1/p' open.log | tail -n 1)
+	i=$((i + 1)); [ -n "$p" ] || sleep 0.1
+  done
+  [ -z "$p" ] || /usr/bin/curl -q -s --noproxy '*' -o /dev/null "http://localhost:$p/callback?code=good-em&state=st-em" ) &
+out=$(em CCA_TTY="$(ans 2)" cca login 副号 2>&1); rc=$?; wait $!; rm -f "$T/oauth_flow"
+ok "登录前也比：先在终端里问，答应了，Claude Code 登录时经 cca _browser 打开登录页不再问第二遍（CCA_EXIT_MATCH），也不弹对话框" '[ $rc -eq 0 ] && [ "$(printf "%s" "$out" | grep -c "仍然打开吗")" = 1 ] && grep -q "ARGS: auth login" claude.log && grep -q "oauth/authorize" open.log && ! grep -q "cca-ask" osascript.log'
+n1=$(grep -c "ARGS: auth login" claude.log); out=$(em CCA_TTY="$(ans '')" cca login 副号 2>&1); rc=$?
+ok "登录前比对，选了不打开：不起登录" '[ $rc -ne 0 ] && [ "$(grep -c "ARGS: auth login" claude.log)" = "$n1" ] && printf "%s" "$out" | grep -q "登录没有完成"'
+run CCA_TTY="$(ans)" cca login 副号 >/dev/null 2>&1   # 重新登上（这台 Mac 换回洛杉矶，不问）
+embr() { em CCA_ACCOUNT="副号(bob@example.com)" cca _browser "$1" </dev/null; }
+: > osascript.log; echo 0 > "$T/dialog"; out=$(embr https://example.com/cca-em-no 2>&1); rc=$?
+echo 2 > "$T/dialog"; embr https://example.com/cca-em-once >/dev/null 2>&1; rc2=$?
+rm -f "$T/dialog"; out3=$(embr https://example.com/cca-em-none 2>&1); rc3=$?
+ok "会话里点开的链接（cca _browser）：终端是工具的，弹系统的对话框问，第一个按钮（回车）是不打开、退出码 10；选照样打开就打开；弹不出来时不打开，说在哪里问" '[ $rc -eq 10 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 1 ] && ! grep -qE "cca-em-no(ne)?\]" open.log && grep -q "cca-em-once\]" open.log && grep -qF "[cca-ask] [副号 的浏览器和出口对不上] [仍然打开吗？" osascript.log && grep -qF "[不打开] [用出口的时区打开，以后都这样] [这次照样打开] [照样打开，以后不再问]" osascript.log && printf "%s" "$out3" | grep -qF "在终端里运行 cca web 副号，或者先打开「时区跟出口」：cca tz 副号 on"'
+: > osascript.log; echo 2 > "$T/dialog"; out=$(printf '%s\n' "https://claude.ai/magic-link#tok-em" | em CCA_DIALOG=1 cca _mail-open "副号(bob@example.com)" 2>&1); rc=$?
+ok "后台任务不带 CCA_DIALOG（邮箱助手打开链接的 cca _mail-open，从带着它的命令里起的）：对不上、没同意过的不弹对话框，不打开，说在哪里问" '[ $rc -eq 3 ] && ! grep -q "cca-ask" osascript.log && ! grep -q "tok-em" open.log && printf "%s" "$out" | grep -qF "在终端里运行 cca web 副号"'
+: > osascript.log; n0=$(emapps); echo 0 > "$T/dialog"; em "$L/Claude 副号.app/Contents/MacOS/cca-launcher" >/dev/null 2>&1; rc=$?; n1=$(emapps); nd=$(grep -c "没有打开" osascript.log)
+echo 1 > "$T/dialog"; em "$L/Claude 副号.app/Contents/MacOS/cca-launcher" >/dev/null 2>&1; rc2=$?
+ok "启动器：也弹对话框问；选了不打开就完了，不再弹「没有打开」；选用出口的时区就打开「时区跟出口」再开" '[ $rc -eq 0 ] && [ "$n1" = "$n0" ] && [ "$nd" = 0 ] && [ $rc2 -eq 0 ] && emlast "$T/Claude.app" | grep -qF -- "[--env] [TZ=America/Los_Angeles]" && [ "$(run cca tz 副号 2>/dev/null)" = on ]'
+rm -f "$T/dialog"; run cca tz 副号 off >/dev/null 2>&1; n0=$(emapps)
+em CCA_SKIP_CHECK=1 cca app 副号 >/dev/null 2>&1 </dev/null; rc=$?
+ok "跳过了出口检测（CCA_SKIP_CHECK）没有出口可比：不问" '[ $rc -eq 0 ] && [ "$(emapps)" = $((n0 + 1)) ]'
+mv "$H/Library/Preferences/.GlobalPreferences.plist" "$T/em.global"; : > open.log
+out=$(run CCA_TTY="$(ans)" cca web 副号 2>&1); rc=$?; emst=$(run cca _gui state </dev/null 2>/dev/null); mv "$T/em.global" "$H/Library/Preferences/.GlobalPreferences.plist"
+"$TESTBIN" edit "h=$BD/health.json" 'h.pop("languages")'; emst2=$(run cca _gui state </dev/null 2>/dev/null)
+ok "读不到系统的语言设置：不当成对得上，说一句没法比、照样打开，_gui state 里是 unknown；以前的版本测的（没记语言）算还没测过，是 null" '[ $rc -eq 0 ] && [ "$(printf "%s" "$out" | grep -c "读不到系统的语言设置，没法比对语言")" = 1 ] && grep -q "https://claude.ai/" open.log && printf "%s" "$emst" | jok "[a[\"exit_match\"] for a in d[\"tools\"][0][\"accounts\"] if a[\"email\"] == \"bob@example.com\"] == [{\"result\": \"unknown\", \"muted\": False, \"message\": \"读不到系统的语言设置，没法比对语言\"}]" && printf "%s" "$emst2" | jok "[a[\"exit_match\"] for a in d[\"tools\"][0][\"accounts\"] if a[\"email\"] == \"bob@example.com\"] == [None]"'
+printf '{"countryCode":"us","trust_score":97}' > "$T/risk/203.0.113.2.json"; : > open.log
+out=$(run CCA_TTY="$(ans)" cca web 副号 2>&1); rc=$?
+ok "没拿到出口的时区、出口那个国家又不止一个时区：不当成对得上，说一句没法比（只说一遍），照样打开" '[ $rc -eq 0 ] && [ "$(printf "%s" "$out" | grep -c "没拿到出口所在地的时区，没法比对时区")" = 1 ] && ! printf "%s" "$out" | grep -q "对不上" && grep -q "https://claude.ai/" open.log'
+run cca tz 副号 on >/dev/null 2>&1
+out=$(run CCA_TTY="$(ans)" cca web 副号 2>&1); out2=$(run CCA_TTY="$(ans)" cca login 副号 2>&1); rc=$?; rm -f "$T/risk/203.0.113.2.json"
+ok "开着「时区跟出口」、没拿到出口的时区：打开网页版时说过改用这台 Mac 的时区，比对不说第二遍；登录时没人说过，由比对说" '[ $rc -eq 0 ] && [ "$(printf "%s" "$out" | grep -c "没拿到出口所在地的时区")" = 1 ] && printf "%s" "$out" | grep -qF "用这台 Mac 的时区" && [ "$(printf "%s" "$out2" | grep -c "没拿到出口所在地的时区，没法比对时区")" = 1 ]'
 mkdir -p "$T/fakerun/Contents/MacOS"
 cat > "$T/fakerun/Contents/MacOS/Claude" <<'SH'
 #!/bin/bash
@@ -696,7 +775,7 @@ if sect 3e; then
 rs_pty() {   # rs_pty 环境…：在真的终端里（script，不设 CCA_TTY）运行 cca @alice --version，退出码写进 $T/rs.rc，完了建 $T/rs.done
 	rm -f "$T/rs.done" "$T/rs.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/rs.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; echo $? > "$CCA_T/rs.rc"; touch "$CCA_T/rs.done"' >/dev/null 2>&1
 }
 rs_last() { grep "^$1:" claude.log | tail -n 1; }   # 假 claude 最近一次记下的参数（ARGS）、环境（ENV）
@@ -988,7 +1067,7 @@ ok "名字和服务器地址都变了（认不出）、非交互：说明哪个�
 # 在真的终端里（pty，不设 CCA_TTY）："换成哪个节点"和"现在重载吗"都要问得出来
 rm -f "$T/pty.done"
 { printf '%s\n' 3 y; for i in $(seq 1 300); do [ -f "$T/pty.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" \
+	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; touch "$CCA_T/pty.done"' >/dev/null 2>&1
 ok "认不出、在真的终端里：列出路由器上的节点让用户选一个代替（选 US-C9），账号表跟着改，问过之后重载，照常启动" '[ -f "$T/pty.done" ] && grep -q "3\. US-C9" "$T/pty.log" && grep -q "「US-C」换成了「US-C9」" "$T/pty.log" && grep -q "现在重载吗" "$T/pty.log" && tblok "t[\"alice@example.com\"] == \"US-C9\"" && [ "$(sel CCA-1)" = US-C9 ]'
 ok "用户自己选的代替节点不算改名（Team 的配置里写着 US-C 时照样要求 US-C）" 'cfgok "\"US-C\" not in c.get(\"node_renames\", {})"'
@@ -1533,7 +1612,7 @@ fi
 if sect 10e; then
 # 10e. 不用路由器、只用直连的第三方 API 账号
 H4="$T/home4"; mkdir -p "$H4/.claude"
-r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 r4 CCA_TTY="$(ans n n)" bash "$CCA" install >/dev/null 2>&1
 out=$(r4 CCA_TTY="$(ans solo https://api.example.com/anthropic "$S1" '')" cca add api 2>&1); rc=$?
 out2=$(r4 CCA_TTY="$(ans)" cca @solo --version 2>&1); rc2=$?
@@ -1706,7 +1785,7 @@ ok "（探测结果按 codex 程序缓存）" '[ "$(grep -c "FEATURES list" code
 cx_pty() {   # cx_pty：在真的终端里（script）、远程会话的开关开着运行 cca codex @alice（客户端跑在会话宿主里），退出码写进 $T/cx.rc，完了建 $T/cx.done
 	rm -f "$T/cx.done" "$T/cx.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/cx.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
+		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca codex @alice; echo $? > "$CCA_T/cx.rc"; touch "$CCA_T/cx.done"' >/dev/null 2>&1
 }
 CXF="ARGS: --no-daemon --disable system_proxy_fallback --disable respect_system_proxy"
@@ -1908,6 +1987,9 @@ ok "ChatGPT App：问过之后用 codex 自己的命令关掉 system_proxy_fallb
 ok "ChatGPT App：账号自己的 CODEX_HOME、资料目录（CODEX_ELECTRON_USER_DATA_PATH + --user-data-dir）和端口" 'grep -qF -- "[-n] [-a] [$T/ChatGPT.app] [--env] [CODEX_HOME=$CH] [--env] [CODEX_SQLITE_HOME=$X] [--env] [CODEX_ELECTRON_USER_DATA_PATH=$CD/desktop]" open.log && grep -qF -- "[--args] [--user-data-dir=$CD/desktop] [--proxy-server=http://192.0.2.10:7902]" open.log && printf "%s" "$out" | grep -q "已打开 alice@example.com 的 ChatGPT App，出口 US-B（端口 7902）"'
 ok "ChatGPT App 第一次打开：说明 App 里要求登录时别在 App 里登，改用 cca codex login" 'printf "%s" "$out" | grep -q "运行 cca codex login alice@example.com，再打开 App"'
 ok "时区跟出口（Codex 账号一样）：ChatGPT App 经 open --env 拿到出口的时区；cca codex tz 看得到、关得掉，和 Claude 的同名账号互不影响" 'grep -F -- "[$T/ChatGPT.app]" open.log | tail -n 1 | grep -qF -- "[--env] [TZ=America/Los_Angeles]" && grep -q "\"tz\": \"America/Los_Angeles\"" "$CD/app-runtime.json" && [ "$(run cca codex tz alice 2>/dev/null)" = on ] && run cca codex tz alice off >/dev/null 2>&1 && [ "$(run cca codex tz alice 2>/dev/null)" = off ] && [ "$(run cca tz alice 2>/dev/null)" = on ] && run cca codex tz alice on >/dev/null 2>&1 && cfgok "\"exit_tz_off\" not in c.get(\"codex\", {})"'
+run cca codex tz alice off >/dev/null 2>&1; n0=$(grep -cF -- "[$T/ChatGPT.app]" open.log)
+out=$(em CCA_TTY="$(ans '')" cca codex app alice 2>&1); rc=$?; out2=$(em CCA_TTY="$(ans 1)" cca codex web alice 2>&1); rc2=$?
+ok "打开前比对（Codex 账号一样）：ChatGPT App 和浏览器的时区跟出口对不上时先问，选用出口的时区就打开这个账号的「时区跟出口」" '[ $rc -eq 1 ] && [ "$(grep -cF -- "[$T/ChatGPT.app]" open.log)" = "$n0" ] && printf "%s" "$out" | grep -qF "alice@example.com 的 ChatGPT App 和出口对不上：时区是 Asia/Taipei" && [ $rc2 -eq 0 ] && grep -F "[about:blank]" open.log | grep -F -- "--user-data-dir=$CD/chrome" | tail -n 1 | grep -qF -- "[--env] [TZ=America/Los_Angeles]" && [ "$(run cca codex tz alice 2>/dev/null)" = on ] && cfgok "\"exit_tz_off\" not in c.get(\"codex\", {})"'
 sed -i '' '/system_proxy_fallback = false/d' "$X/config.toml"; nf=$(grep -c "FEATURES disable system_proxy_fallback" codex.log)
 out=$(runev CCA_GRANT=codex_fallback_off cca codex app alice 2>&1); rc=$?
 ok "图形界面：同意之后带着授权重跑：用 codex 自己的命令关掉它，照常打开 ChatGPT App" '[ $rc -eq 0 ] && [ "$(grep -c "FEATURES disable system_proxy_fallback" codex.log)" = $((nf + 1)) ] && grep -q "system_proxy_fallback = false" "$X/config.toml" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"opened\""'
@@ -2052,7 +2134,7 @@ ok "不用问的不问、参数原样：写了是哪个会话、codex exec resum
 xr_pty() {   # xr_pty 按键…（printf 的写法）：在 24 行、100 列的终端里运行 cca codex @alice resume，列表出来了逐个按；屏幕上的都在 $T/xr.log
 	local k i; : > "$T/codex.log"; : > "$T/xr.log"; rm -f "$T/xr.done"
 	{ sl_wait "q 取消" "$T/xr.log"; for k in "$@"; do sleep 0.3; printf "$k"; done; for i in $(seq 1 200); do [ -f "$T/xr.done" ] && break; sleep 0.1; done; } |
-		script -q -t 0 "$T/xr.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 \
+		script -q -t 0 "$T/xr.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=xterm-256color /bin/bash -c 'stty rows 24 cols 100; cca codex @alice resume; touch "$CCA_T/xr.done"' >/dev/null 2>&1
 }
 xr_many=(); for i in $(seq 10 49); do xr_many+=("$(xr_one "$i" $((i * 100)) openai "$([ $((i % 2)) = 1 ] && echo bob@example.com || echo alice@example.com)" "会话 $i")"); done
@@ -2350,6 +2432,9 @@ run CCA_TTY="$(ans)" cca agy web alice >/dev/null 2>&1
 out=$(run cca agy check alice 2>&1)
 ok "cca agy web 用账号专属的浏览器打开 gemini.google.com；cca agy check 经账号的端口检测出口" 'grep -F "https://gemini.google.com/" open.log | grep -qF -- "--user-data-dir=$AGD/chrome" && printf "%s" "$out" | grep -qE "alice@example.com +US-A +:7902"'
 ok "时区跟出口（Antigravity 账号一样）：账号的 Chrome 经 open --env 带上出口的时区；cca agy tz 看得到" 'grep -F "[about:blank]" open.log | grep -F -- "--user-data-dir=$AGD/chrome" | tail -n 1 | grep -qF -- "[--env] [TZ=America/Los_Angeles] [--args]" && [ "$(run cca agy tz alice 2>/dev/null)" = on ]'
+run cca agy tz alice off >/dev/null 2>&1; : > open.log
+out=$(em CCA_TTY="$(ans '')" cca agy web alice 2>&1); rc=$?; n0=$(grep -c "chrome" open.log); out2=$(em CCA_TTY="$(ans 3)" cca agy web alice 2>&1); rc2=$?
+ok "打开前比对（Antigravity 账号一样）：浏览器的时区跟出口对不上时先问；选以后不再问记在 agy 自己的那一节" '[ $rc -eq 1 ] && [ "$n0" = 0 ] && printf "%s" "$out" | grep -qF "alice@example.com 的浏览器和出口对不上：时区是 Asia/Taipei" && [ $rc2 -eq 0 ] && grep -qF "https://gemini.google.com/" open.log && cfgok "list(c[\"agy\"][\"exit_match_ok\"].values()) == [[\"US:Asia/Taipei:\"]]" && run cca agy tz alice on >/dev/null 2>&1 && cfgok "\"exit_match_ok\" not in c.get(\"agy\", {})"'
 # cca agy gemini（4.0.23 的 Gemini 的 App 窗口，4.0.24 去掉了）：名字留着（4.0.23 的「Gemini 别名」调的就是它），改开网页版，顺手删留下的启动器
 gemwin_plant; : > open.log
 out=$(run CCA_TTY="$(ans)" cca agy gemini alice 2>&1); rc=$?
@@ -3230,6 +3315,8 @@ run cca @alice --version >/dev/null 2>&1 </dev/null   # 先跑一次：上一条
 out=$(run cca @alice --version 2>&1 </dev/null); rc=$?
 out2=$(run CCA_EVENTS=/nonexistent/dir/ev.jsonl cca @alice --version 2>&1 </dev/null); rc2=$?
 ok "事件文件指向写不了的地方：命令照常，输出和不设事件文件时一样（bash 打不开文件的报错也不漏出来）" '[ $rc -eq 3 ] && [ $rc2 -eq 3 ] && [ "$out" = "$out2" ]'
+run cca tz alice off >/dev/null 2>&1; runev CCA_LOCALTIME="$T/localtime.tpe" cca app alice >/dev/null 2>&1; rc=$?; cp "$T/ev.jsonl" "$GF/events_exit_mismatch.jsonl"; run cca tz alice on >/dev/null 2>&1
+ok "打开 App 以前时区跟出口对不上：记一条 consent（exit_mismatch，默认不打开，同意的办法在 choices 里），没打开（给契约测试的那一份）" '[ $rc -eq 1 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"exit_mismatch\" and e[\"default\"] == \"no\" and len(e[\"choices\"]) == 3" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"exit_mismatch\""'
 # Claude Code 记的套餐过时了（outdated_login_plan）：契约测试要解码不是 null 的（下面查用量时 alice 又回到 max）
 canned alice@example.com 13 41 pro
 out=$(run cca usage --json 2>/dev/null); printf '%s' "$out" > "$GF/usage_claude_outdated.json"
@@ -3687,7 +3774,7 @@ ok "会话结束：记下的删掉了" '! ls "$H"/.cca/accounts/*/live/cli-*.jso
 # 在真的终端里（stderr 是终端）：会话结束时说一句本次花了多少
 rm -f "$T/sl.done"
 { for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 \
+	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cd "$CCA_T/slp" && cca @alice -p hi; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 ok "在真的终端里：会话结束时说一句本次花了多少（状态栏记下的；会话记录里没有 cost-state 时只说金额）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$1.25" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
 # 用户自己配了状态栏（这里是项目里的 .claude/settings.json）：cca 不加自己的 statusLine（--settings 里的会顶掉用户的），照 Claude Code 自己的
@@ -4211,7 +4298,7 @@ if command -v swiftc >/dev/null 2>&1 && [ -f "$D/../macos/test.sh" ]; then
 	# 读到头时送的 ^D：宿主把这个终端设成了原始模式，script 只在行模式下送）
 	rm -rf "$H/.cca/remote" "$T"/rt.*   # 会话目录先清空：下面取到的一定是这一个会话
 	{ for i in $(seq 1 600); do [ -f "$T/rt.end" ] && break; sleep 0.1; done; } |
-		script -q "$T/rt.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_HELPER="$HELPERWRAP" PATH="/usr/bin:/bin" TERM=dumb "$HELPER_BIN" remote-host claude alice@example.com alice@example.com -- \
+		script -q "$T/rt.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_HELPER="$HELPERWRAP" PATH="/usr/bin:/bin" TERM=dumb "$HELPER_BIN" remote-host claude alice@example.com alice@example.com -- \
 		/bin/bash -c 'trap "echo size:\$(stty size)" WINCH; echo SMOKE-READY; while [ ! -e "$CCA_T/rt.end" ]; do IFS= read -r -t 1 l && echo "got:$l"; done; exit 0' >/dev/null 2>&1 &
 	rt_bg=$!
 	rt_id=""; for i in $(seq 1 150); do rt_id=$(run cca remote list --json 2>/dev/null </dev/null | "$TESTBIN" val -f d=- 's=d["sessions"]; s[0]["id"] if s else ""' 2>/dev/null); [ -n "$rt_id" ] && break; sleep 0.1; done
@@ -6477,7 +6564,7 @@ if sect 11b6; then
 #       只说一声去掉了。这一节结束时停掉 Team 的服务器，假命令还原
 SH="$T/homes"; mkdir -p "$SH/Applications/cca.app/Contents/MacOS"
 printf '<plist><dict><key>CFBundleIdentifier</key><string>local.cca.app</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>' "$(ver)" > "$SH/Applications/cca.app/Contents/Info.plist"
-rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 scfg() { "$TESTBIN" check -f "c=$SH/.cca/config.json" -- "$1"; }   # 服务器那边的 config.json（c）
 # Team「云上组」：配置给 sam（走 US-S），指定安装节点 US-I，带着三个节点（US-X 没人用）
 SVT="$T/srv6"; tm_cert "$SVT"; ssh-keygen -q -t ed25519 -N '' -C root -f "$SVT/root" </dev/null >/dev/null 2>&1
@@ -6519,7 +6606,7 @@ if sect 11c; then
 # 11c. 一键安装（install.sh）：全新的 HOME，下载最新版、验签、安装
 H3="$T/home3"; mkdir -p "$H3" "$T/tmp3"
 sed "s|^RELEASE_KEY=\".*\"$|RELEASE_KEY=\"$TESTPUB test-release\"|" "$D/../install.sh" > "$T/install.sh"
-r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 publish 9.9.20
 out=$(r3 CCA_TTY="$(ans y n n)" CCA_POLICY_REPO=example/cca-policy bash "$T/install.sh" 2>&1); rc=$?
 ok "一键安装时带着 CCA_POLICY_REPO（3.6.0 以前打开维护者的共享）：只说一声去掉了、向 Team 的管理员要邀请链接，不生成 deploy key、不拉映射、不写进配置" 'printf "%s" "$out" | grep -q "维护者的映射 3.6.0 起去掉了（CCA_POLICY_REPO 不再起作用）：向 Team 的管理员要一个邀请链接，装好后运行 cca team join 加入" && [ ! -e "$H3/.cca/policy" ] && ! grep -q "\"policy\"" "$H3/.cca/config.json" && ! printf "%s" "$out" | grep -q "policy\.sh"'

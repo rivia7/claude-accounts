@@ -26,7 +26,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 /// 内核（`cca _core run`）不带的：App 的提问会话、事件这些，和别的后台进程一样
-const KEEP_ENV_DROP: [&str; 7] = ["CCA_EVENTS", "CCA_GRANT", "CCA_RO", "CCA_PROMPT", "CCA_TTY", "CCA_YES", "CCA_TOOL"];
+const KEEP_ENV_DROP: [&str; 8] =
+    ["CCA_EVENTS", "CCA_GRANT", "CCA_RO", "CCA_PROMPT", "CCA_DIALOG", "CCA_TTY", "CCA_YES", "CCA_TOOL"];
 /// 内核的输出超过这么大，下次启动前清空
 const LOG_MAX: u64 = 1048576;
 

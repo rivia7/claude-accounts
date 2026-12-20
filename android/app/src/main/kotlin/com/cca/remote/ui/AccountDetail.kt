@@ -550,7 +550,7 @@ private fun BrowserMenu(
 /**
  * 时区跟出口（Mac App 账号页的同一个开关，cca tz 账号 on|off）：开着时那台电脑给这个账号开的浏览器和桌面 App 用出口所在地的时区。拨一下请电脑改
  * （ManageOp.ExitTz，结果在底下的提示里说：AppModel.manage）；等电脑回话时开关显示要改成的样子、转圈，之后照下一轮账号的状态。电脑在做别的
- * （manageBlocked）时不能拨
+ * （manageBlocked）时不能拨。和出口对不上时下面写着哪里对不上（exitDiff，Mac App 上同一句）
  */
 @Composable
 private fun ExitTzSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus) {
@@ -583,6 +583,9 @@ private fun ExitTzSection(model: AppModel, state: AppState, peer: Peer, a: Accou
             )
         }
         Text(Texts.exitTzNote, style = Type.caption, color = palette.secondary)
+        a.exitDiff?.takeIf { pending == null }?.let {
+            if (it.muted) InfoLabel(it.text) else InfoLabel(it.text, Glyph.WarningFill, tint = palette.orange)
+        }
     }
 }
 

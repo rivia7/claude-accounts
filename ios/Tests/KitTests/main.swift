@@ -727,6 +727,16 @@ do {
     check(row(true)?.exitTz == true && row(false)?.exitTz == false && row(nil)?.exitTz == nil
           && row(1)?.exitTz == nil && row("on")?.exitTz == nil && row(NSNull())?.exitTz == nil,
           "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）")
+    let diff = { (d: Any?, tz: Any?) -> AccountExitDiff? in
+        var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a", "tz_diff": d ?? NSNull()]
+        if let tz { j["tz"] = tz }
+        return AccountStatus(json: j)?.exitDiff
+    }
+    let said = "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上"
+    check(diff(["t": said], false) == AccountExitDiff(text: said) && diff(["t": said, "muted": true], true) == AccountExitDiff(text: said, muted: true)
+          && diff(["t": said, "muted": 1], false)?.muted == false && diff(["t": ""], false) == nil && diff(said, false) == nil
+          && diff(nil, false) == nil && diff(["t": said], nil) == nil,
+          "账号的 tz_diff：有话的才认，muted 是 true 才算不再问；没有开关的不要")
 }
 // Team 不再给、还没定删除还是保留：MANAGE（cca team dropped delete|keep|park），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
 check(mp(.teamDropped(account: macc, choice: .delete(granted: false))) == #"{"v":1,"op":"team_rm","a":"0011223344556677"}"#

@@ -440,6 +440,11 @@ data class AccountStatus(
      */
     val exitTz: Boolean?,
     /**
+     * 它的浏览器、App 的时区或者语言和出口对不上（宿主的 tz_diff，cca 4.1.0 起；写在「时区跟出口」的开关下面）：和 tz 一起给；对得上、说不准、
+     * 没测过出口、旧版的宿主是 null
+     */
+    val exitDiff: AccountExitDiff? = null,
+    /**
      * Team 不再给了、那台电脑本来就有、还没定删除还是保留（cca 3.9.6 起；ManageOp.TeamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
      * 才给；别的账号、旧版的宿主是 null
      */
@@ -575,6 +580,7 @@ data class AccountStatus(
                     .mapNotNull { AccountTeamAlias.fromJson(it) }
                     .filter { teams.add(it.id) },
                 exitTz = jsonBool(j["tz"]),
+                exitDiff = if (jsonBool(j["tz"]) == null) null else AccountExitDiff.fromJson(j["tz_diff"]),
                 dropped = AccountDropped.fromJson(j["dropped"]),
                 fingerprint = AccountFingerprint.fromJson(j["fp"]),
                 fingerprintCan = jsonBool(j["fp_can"]) ?: false,
@@ -620,6 +626,23 @@ data class AccountTeamAlias(
                 same = jsonBool(j["same"]) ?: false,
                 locked = jsonBool(j["locked"]) ?: false,
             )
+        }
+    }
+}
+
+/** 账号的 tz_diff（辅助程序 status.rs 的 doc_for）：打开它的浏览器、App 会报给网站的时区或者语言，和出口所在地对不上 */
+data class AccountExitDiff(
+    /** 给人看的那句话（哪里对不上、打开以前会不会问：电脑上的 cca 写的） */
+    val text: String,
+    /** 在那台电脑上选过「以后不再问」了 */
+    val muted: Boolean = false,
+) {
+    companion object {
+        /** 没有话的不要；muted 是 true 才算不再问 */
+        fun fromJson(x: Any?): AccountExitDiff? {
+            val j = jsonObject(x) ?: return null
+            val t = Texts0.nonEmpty(clean(j["t"], 200)) ?: return null
+            return AccountExitDiff(t, jsonBool(j["muted"]) == true)
         }
     }
 }

@@ -164,10 +164,10 @@ func shellTests() async {
 func environmentTests() {
     section("环境")
     let base = ["PATH": "/usr/bin:/bin", "CCA_TTY": "/tmp/answers", "CCA_YES": "1", "CCA_GRANT": "old", "CCA_EVENTS": "/tmp/old",
-                "CCA_RO": "1", "CCA_SKIP_CHECK": "1", "KEEP": "1", "HOME": "/Users/me"]
+                "CCA_RO": "1", "CCA_SKIP_CHECK": "1", "CCA_DIALOG": "1", "KEEP": "1", "HOME": "/Users/me"]
     let env = CcaEnvironment.make(base: base, home: "/Users/me", eventsPath: "/tmp/e.jsonl", grants: ["router_reload:OpenClash", "low_purity:203.0.113.20"],
                                   extra: ["CCA_ROUTE": "local", "CCA_YES": "1", "CCA_TTY": "/x", "CCA_SKIP_CHECK": "1"])
-    check("去掉 CCA_TTY / CCA_YES / CCA_SKIP_CHECK / CCA_RO", env["CCA_TTY"] == nil && env["CCA_YES"] == nil && env["CCA_SKIP_CHECK"] == nil && env["CCA_RO"] == nil)
+    check("去掉 CCA_TTY / CCA_YES / CCA_SKIP_CHECK / CCA_RO / CCA_DIALOG", ["CCA_TTY", "CCA_YES", "CCA_SKIP_CHECK", "CCA_RO", "CCA_DIALOG"].allSatisfy { env[$0] == nil })
     check("CCA_GRANT 用逗号连起来", env["CCA_GRANT"] == "router_reload:OpenClash,low_purity:203.0.113.20")
     check("CCA_EVENTS", env["CCA_EVENTS"] == "/tmp/e.jsonl")
     check("CCA_GUI、NO_COLOR", env["CCA_GUI"] == "1" && env["NO_COLOR"] == "1")
