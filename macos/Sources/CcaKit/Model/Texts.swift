@@ -1219,12 +1219,18 @@ enum Texts {
         return s.pending ? "退出浏览器后自动存到云端" : "自动同步开着"
     }
 
-    /// 「浏览器」那一页一行里的小字：上次备份；自动同步有话要说的接在后面（开着、关着看旁边的开关）
+    /// 「浏览器」那一页一行里的小字：Team 换了新的一版、还没换上的先说一句（那一行写的还是网站现在看到的那一台）；上次备份；
+    /// 自动同步有话要说的接在后面（开着、关着看旁边的开关）
     static func browsersNote(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
+        let change = b?.config?.state == BrowserConfigState.pending ? browserComputerNote(b) : nil
         let last = browserBackedUp(b, now: now, calendar: calendar)
-        guard let b, b.used || last != nil else { return "还没用过" }
-        let note = b.sync.flatMap { $0.auto && ($0.pending || $0.note != nil) ? browserSyncNote(b) : nil }
-        return [last ?? "还没备份过", note].compactMap { $0 }.joined(separator: "。")
+        var parts = [change]
+        if let b, b.used || last != nil {
+            parts += [last ?? "还没备份过", b.sync.flatMap { $0.auto && ($0.pending || $0.note != nil) ? browserSyncNote(b) : nil }]
+        } else {
+            parts.append("还没用过")
+        }
+        return parts.compactMap { $0 }.joined(separator: "。")
     }
 
     /// 「浏览器」那一页：标题下面的一句、「自动同步」那张卡片的说明（有几个单独关着的、一个能存到云端的都没有的另说）

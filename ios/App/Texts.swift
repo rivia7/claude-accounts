@@ -1005,12 +1005,18 @@ enum Texts {
     /// 一台电脑上所有账号的浏览器那一页（Mac App 侧栏的「浏览器」）：菜单里打开它的那一项
     static let browsersTitle = "所有账号的浏览器"
 
-    /// 那一页一行里的小字（Mac 的 browsersNote）：上次备份；自动同步有话要说的接在后面（开着、关着看旁边的开关）
-    static func browsersNote(_ b: AccountBrowser, now: Double) -> String {
+    /// 那一页一行里的小字（Mac 的 browsersNote）：Team 换了新的一版、还没换上的先说一句（那一行写的还是网站现在看到的那一台）；上次备份；
+    /// 自动同步有话要说的接在后面（开着、关着看旁边的开关）。team：这个账号是哪个 Team 给的
+    static func browsersNote(_ b: AccountBrowser, team: String?, now: Double) -> String {
+        let change = b.config == "pending" ? browserComputerNote(b, team: team) : nil
         let last = browserBackedUp(b, now: now)
-        guard b.used || last != nil else { return "还没用过" }
-        let note = b.sync?.on == true && b.sync?.why != nil ? browserSyncNote(b) : nil
-        return [last ?? "还没备份过", note].compactMap { $0 }.joined(separator: "。")
+        var parts = [change]
+        if b.used || last != nil {
+            parts += [last ?? "还没备份过", b.sync?.on == true && b.sync?.why != nil ? browserSyncNote(b) : nil]
+        } else {
+            parts.append("还没用过")
+        }
+        return parts.compactMap { $0 }.joined(separator: "。")
     }
 
     /// 那一页标题下面的一句、「自动同步」那张卡片的说明（有几个单独关着的、一个能存到云端的都没有的另说；Mac 的 browsersSummary、browsersSyncAbout）

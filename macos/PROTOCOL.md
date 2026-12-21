@@ -593,7 +593,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     `memory_gb`、`storage_gb` 是这台「电脑」的内存、硬盘，GB，总是这一款 Mac 真卖过的那几种之一，App 照写，整 TB 的硬盘写成 TB；4.1.1 及以前的 `memory_gb` 是网页读到的那一档，最多 8），
     `theirs` 是 Team 定的那一份（和现在的一样、没有时是 null）；`own_kept`：这台 Mac 自己原来的还留着，能换回去（`browser config own`）。
     `pick`（新加的）：能给它指定机型和 macOS 的版本（`browser config set`，4.4b）；现在打不开的是 null，App 不给「机型和系统…」。`model` 是现在的机型的编号、`os` 是系统的版本（下次打开时要用的那一份：机型不给选了的是接替它的那一款；还没有的是 null）；
-    `team`：改的是 Team 给它定的那一份（这台设备管得了这个 Team、用的就是 Team 的）：拿到这个账号的每台 Mac 下次打开时都换上；false 是只改这台 Mac 的。
+    `team`：改的是 Team 给它定的那一份（这台设备管得了这个 Team、用的就是 Team 的）：这台 Mac 的浏览器没开着的当场换上（`state` 是 `synced`），开着的、拿到这个账号的别的 Mac 下次打开时换上；false 是只改这台 Mac 的。
   - `kernel`（新加的；用 Google Chrome 的、现在打不开的是 null）：`{"version": "159.0.8154.108-cca.2", "auto": false, "newer": "159.0.8154.108-cca.3"}`（docs/dev/browser.md「内核的自动更新」）：`version` 是下次打开它用哪一版 CCA-Chromium，
     `auto` 是跟不跟着自动更新内核（默认跟着；关了的停在 `version` 这一版），`newer` 是停在旧版的、这台 Mac 上已经装着的更新的那一版（没有是 null）。App 给一个开关，运行 `browser kernel auto on|off`（4.4b）。
 

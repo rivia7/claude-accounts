@@ -237,7 +237,7 @@ private fun BrowserRow(model: AppModel, state: AppState, peer: Peer, a: AccountS
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(waiting?.let { Texts.browserNeed(it) } ?: Texts.browserComputer(b), style = Type.callout, color = p.primary)
-                    if (waiting == null) Text(Texts.browsersNote(b, now), style = Type.caption, color = p.secondary)
+                    if (waiting == null) Text(Texts.browsersNote(b, a.team, now), style = Type.caption, color = p.secondary)
                 }
             }
             BrowserMenu(model, state, peer, a, b, now, blocked, AccountDetail.browserWorking(state.managingOp(peer), a.id), inPage = true)

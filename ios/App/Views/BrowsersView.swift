@@ -263,7 +263,7 @@ private struct BrowsersRow: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 if waiting == nil {
-                    Text(Texts.browsersNote(b, now: now))
+                    Text(Texts.browsersNote(b, team: a.team, now: now))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

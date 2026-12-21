@@ -109,6 +109,13 @@ fn follow(t: &Team, tool: &str, email: &str, entry: &Dict) {
     }
 }
 
+/// 在这台上换了一版：这台跟着 Team、浏览器没开着的当场换上（没换成不要紧：下次打开时照样换上）
+fn adopt(t: &Team, tool: &str, email: &str, entry: &Dict) {
+    if let Some(tool) = tools().iter().find(|x| x.name == tool) {
+        let _ = conf::adopt(&account_dir(tool, email), &t.id, &t.name, entry);
+    }
+}
+
 /// 有没有还没定配置的槽位（管理员的 App 打开 Team 那一节时补发一次：admin.rs 的 cmd_team_devices）
 pub fn missing(config: &Dict) -> bool {
     doc_browser_profiles(config).iter().any(|(x, e)| get(config, x, e).is_none())
@@ -228,7 +235,8 @@ fn key_of(tool: &Tool, email: &str) -> Option<String> {
 /// `py team-browser-config Team list|set 账号|new 账号 [机型的编号 [系统]]|pick 账号 机型|- 系统|- [--color] | models`（`cca team browser-config`）：
 /// - `list`：给人看的几行：一个账号一行，硬件、第几版、谁在什么时候定的
 /// - `set`：换成这台 Mac 正在用的；`new`：重新生成一份（可以指定机型、系统）；`pick`：在现在那一份上换机型、系统，种子这些不动
-///   （`cca browser config set` 用的）。stdout：Team 的名字、工具、邮箱、第几版、硬件、存上了几台设备的配置（没变的是 -）
+///   （`cca browser config set` 用的）。`new`、`pick` 以后这台跟着 Team、浏览器没开着的当场换上，别的设备下次打开时换上。
+///   stdout：Team 的名字、工具、邮箱、第几版、硬件、存上了几台设备的配置（没变的是 -）
 /// - `models`：能选的机型，一行一个：编号、名字
 pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
     const USE: &str = "用法: cca team browser-config Team [list | set 账号 | new 账号 [机型 [系统]]]";
@@ -338,7 +346,7 @@ pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
                 return fail("quota", &why);
             }
         }
-        // 这台用的就是改以前那一份的，先记成跟着 Team：改好的下次打开时换上（不记的话会当成这台自己的、不换）
+        // 这台用的就是改以前那一份的，先记成跟着 Team（不记的话会当成这台自己的、不换）：发布以后浏览器没开着的当场换上，开着的下次打开时换上
         let was = match verb {
             "set" => None,
             "pick" => prev.or_else(|| conf::entry(None, &local_fp(tool.name, &email)?, &t.device)),
@@ -351,6 +359,9 @@ pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
         a.set("config", config);
         stored = admin::save_and_publish_if_attached(&t, &a)?;
         forget_grants();
+        if verb != "set" {
+            adopt(&t, tool.name, &email, &shown);
+        }
     }
     if verb == "set" {
         follow(&t, tool.name, &email, &shown);

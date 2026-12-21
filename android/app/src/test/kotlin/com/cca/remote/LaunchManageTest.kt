@@ -1022,8 +1022,15 @@ class LaunchManageTest {
             assertTrue(model.state.value.canOpenBrowsers(p))
             assertEquals(listOf(true, false, null), listOf(on("工作"), on("个人"), on("备用")))
             assertEquals(listOf("自动同步开着", "自动同步关着", null), listOf("工作", "个人", "备用").map { Texts.browserSyncNote(browser(it)) })
-            assertEquals("还没用过", Texts.browsersNote(browser("备用"), nowEpoch()))
-            assertTrue(Texts.browsersNote(browser("工作"), nowEpoch()).endsWith("，在云端"))
+            assertEquals("还没用过", Texts.browsersNote(browser("备用"), acct("备用").team, nowEpoch()))
+            val workNote = Texts.browsersNote(browser("工作"), acct("工作").team, nowEpoch())
+            assertTrue(workNote, workNote.endsWith("，在云端"))
+            // Team 换了新的一版、还没换上的：先说一句（那一行写的还是网站现在看到的那一台），再说上次备份
+            val pendingWork = browser("工作").copy(config = "pending", teamHardware = "MacBook Air (13-inch, 2025) · Apple M4 · macOS 27.3.0")
+            assertEquals(
+                "「示例 Team」换了新的一版（MacBook Air (13-inch, 2025) · Apple M4 · macOS 27.3.0），下次打开时换上。" + workNote,
+                Texts.browsersNote(pendingWork, acct("工作").team, nowEpoch()),
+            )
             // 等电脑回话时就是要改成的样子（这一个、一起的；别的账号照账号的状态）
             fun waiting(op: ManageOp) = model.state.value.copy(managingOps = mapOf(p.pid to op)).let { s -> listOf("工作", "个人", "备用").map { s.browserSyncOn(p, acct(it)) } }
             assertEquals(listOf(true, true, null), waiting(ManageOp.BrowserSync(acct("个人").id, on = true)))

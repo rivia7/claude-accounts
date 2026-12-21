@@ -2,7 +2,7 @@
 //! macOS 的版本，管理员给全组换、成员只换自己这台的；跟不跟着自动更新内核。真的授权网关、真的 Team 服务器，辅助程序当黑盒跑；命令怎么问、
 //! 后台多久查一次在回归的 10h，查到新内核怎么下、怎么装在 `cmd/clients/tests.rs`。
 
-use crate::browser_data::{exported_profile, jar_values, lines, refused, Mac, ALICE, BOB};
+use crate::browser_data::{exported_profile, jar_values, lines, refused, Holder, Mac, ALICE, BOB};
 use crate::browser_plans::{
     brief, config, days, helper, identity, join, key, new_team, peek, plan, prepare, record, seen, serve, sync, Gateway, DAY,
 };
@@ -93,7 +93,8 @@ fn cols(line: &str) -> Vec<String> {
     line.split('\t').map(String::from).collect()
 }
 
-/// 管理员指定的全组的设备都换，成员指定的只换自己这台；种子不动，所以还是同一份配置；装不上的系统、没有的机型说清楚
+/// 管理员指定的全组的设备都换（这台的浏览器没开着的当场换上，开着的、别的 Mac 下次打开时），成员指定的只换自己这台；种子不动，所以还是同一份配置；
+/// 装不上的系统、没有的机型说清楚
 fn an_account_gets_the_mac_it_is_told(t: &mut Ctx) {
     let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
     let (admin, member) = (gw.mac(t, "admin").with_chrome(), gw.mac(t, "member"));
@@ -137,12 +138,16 @@ fn an_account_gets_the_mac_it_is_told(t: &mut Ctx) {
     let same = lines(&give([&late[0], &os]));
     assert_eq!((&*same[3], &*same[5]), ("2", "-"), "没变的不涨版本：{same:?}");
     sync(&member, tid);
+    // 管理员这台的浏览器没开着：当场换上，App 上马上就是新的那一台电脑、打开时不用再说；别的 Mac 下次打开时换上，换的时候说一句
     for (m, team) in [(&admin, true), (&member, false)] {
-        assert_eq!(peek(m, ALICE)[..3], ["pending", "示例组", "2"]);
-        let pick = seen(m, ALICE)["browser"]["config"]["pick"].clone();
-        assert_eq!(pick, obj! { "model" => late[0].as_str(), "os" => os.as_str(), "team" => team }, "App 照它选中现在的");
+        let g = seen(m, ALICE)["browser"]["config"].clone();
+        let (state, shown) = if team { ("synced", &g["now"]) } else { ("pending", &g["theirs"]) };
+        assert_eq!((g["state"].str(), g["rev"].i64(), shown["os"].str()), (state, 2, os.as_str()), "{g}");
+        assert_eq!(peek(m, ALICE)[..3], [state, "示例组", "2"]);
+        assert_eq!(g["pick"], obj! { "model" => late[0].as_str(), "os" => os.as_str(), "team" => team }, "App 照它选中现在的");
         let r = prepare(m, ALICE);
-        assert!(r.code == 0 && r.err.contains(&said), "{r:?}");
+        let told = r.err.contains("已换上「示例组」定的浏览器配置（第 2 版") && r.err.contains(&said);
+        assert!(r.code == 0 && told != team, "当场换上了的打开时不再说：{r:?}");
         let fp = record(m, ALICE)["fingerprint"].clone();
         assert_eq!((&fp["seed"], fp["hardware_tier_id"].str()), (&seed, late[0].as_str()), "还是那一份，只换了机型和系统");
         assert_eq!(identity(m, ALICE)["platform_version"].str(), os, "网站问到的就是它");
@@ -163,7 +168,14 @@ fn an_account_gets_the_mac_it_is_told(t: &mut Ctx) {
     let set = cols(&lines(&member.run(&["config", &key(&member, ALICE), "set", &any[0], "-"], ""))[0]);
     assert!(set[0] == "own" && set[1].contains(&any[1]) && set[1].ends_with(&format!("macOS {os}")), "{set:?}");
     assert_eq!((peek(&member, ALICE)[0].as_str(), peek(&admin, ALICE)[0].as_str()), ("differs", "synced"));
+    // 管理员这台的浏览器开着时再换一次：开着的窗口用的还是原来那一份，不动它，照旧下次打开时换上
+    let chrome = Holder::open(&admin.live(ALICE));
     lines(&give([&any[0], "-"]));
+    assert_eq!(peek(&admin, ALICE)[..3], ["pending", "示例组", "3"]);
+    drop(chrome);
+    let r = prepare(&admin, ALICE);
+    assert!(r.code == 0 && r.err.contains("已换上「示例组」定的浏览器配置（第 3 版"), "{r:?}");
+    assert_eq!(peek(&admin, ALICE)[..3], ["synced", "示例组", "3"]);
     sync(&member, tid);
     assert_eq!(prepare(&member, ALICE).code, 0);
     let mine = seen(&member, ALICE)["browser"]["config"].clone();

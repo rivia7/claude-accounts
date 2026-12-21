@@ -284,11 +284,18 @@ fn short_host() -> String {
 }
 
 /// 一个命令行里带着资料目录的进程（扮演开着这份资料的 Chrome），用完结束它
-struct Holder(std::process::Child);
+pub struct Holder(std::process::Child);
 
 impl Holder {
     fn new(live: &Path) -> Holder {
         Holder(std::process::Command::new("/bin/sh").args(["-c", "sleep 60; :"]).arg(live).spawn().expect("起 sh"))
+    }
+
+    /// 这份资料像正被一个 Chrome 开着：起一个，`SingletonLock` 指向它
+    pub fn open(live: &Path) -> Holder {
+        let h = Holder::new(live);
+        lock_to(live, h.0.id());
+        h
     }
 }
 
@@ -404,8 +411,7 @@ fn nothing_happens_while_the_accounts_chrome_is_open(t: &mut Ctx) {
     fill(&live, "one");
     chromefake::write_sqlite_jar(&live, &m.master_key, &[cookie("sid", "v", ".example.com", -1.0)]);
     let id = lines(&m.run(&["backup", ALICE], ""))[0].clone();
-    let chrome = Holder::new(&live);
-    lock_to(&live, chrome.0.id());
+    let chrome = Holder::open(&live);
     for args in [vec!["backup", ALICE], vec!["restore", ALICE, id.as_str()]] {
         let why = refused(&m.run(&args, ""), "browser_open");
         assert!(why.contains("alice@example.com 的 Chrome 还开着"), "{why}");

@@ -478,7 +478,7 @@ pub fn before_launch(key: &str, was_used: bool) -> R<Option<String>> {
     Ok(say)
 }
 
-/// 管理员把这台正在用的那一份定给 Team 以后：这台从此也跟着 Team（以后换了新的一版，和别的设备一样下次打开时换上）。
+/// 管理员把这台正在用的那一份定给 Team 以后：这台从此也跟着 Team（以后别的设备上换了新的一版，和别的设备一样下次打开时换上；在这台上换的见 `adopt`）。
 /// 记录里的和定下来的不是同一份（这中间换过了）就不动。调用的拿着 Team 的锁，没拿着 Lock
 pub fn follow(acc: &str, tid: &str, team: &str, entry: &Dict) -> R<()> {
     let Some(team) = TeamConfig::read(tid, team, entry) else { return Ok(()) };
@@ -486,6 +486,24 @@ pub fn follow(acc: &str, tid: &str, team: &str, entry: &Dict) -> R<()> {
     let Some(rec) = record_of(acc).filter(|r| r.dict("fingerprint").is_some_and(|fp| same(&fp, &team.fp))) else { return Ok(()) };
     take(&rec, &team, false);
     save_json(&path::join(acc, RECORD), &V::Dict(rec), Some(0o600), false)
+}
+
+/// 管理员在这台设备上给 Team 换了一版以后（`py team-browser-config Team pick|new`）：这台跟着这个 Team、浏览器又没开着的当场换上，
+/// 界面上马上就是新的那一台电脑，打开时不用再说；开着的照旧下次打开时换上（开着的窗口用的还是原来那一份）。用着自己那一份的不动。
+/// 返回换上了没有。调用的拿着 Team 的锁，没拿着 Lock
+pub fn adopt(acc: &str, tid: &str, team: &str, entry: &Dict) -> R<bool> {
+    let Some(team) = TeamConfig::read(tid, team, entry) else { return Ok(false) };
+    // 开没开着要问 ps：不拿着 Lock 问
+    if super::in_use(&path::join(acc, "chrome")) {
+        return Ok(false);
+    }
+    let _lock = Lock::acquire()?;
+    let follows =
+        |r: &Dict| r.dict("cfg").is_some_and(|m| m.str("src").as_deref() == Some("team") && m.str("team").as_deref() == Some(tid));
+    let Some(rec) = record_of(acc).filter(follows) else { return Ok(false) };
+    take(&rec, &team, false);
+    save_json(&path::join(acc, RECORD), &V::Dict(rec), Some(0o600), false)?;
+    Ok(true)
 }
 
 fn save_record(key: &str, rec: &Dict) -> R<()> {

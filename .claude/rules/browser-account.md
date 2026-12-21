@@ -21,7 +21,7 @@ paths:
 
 怎么定的、怎么算见 docs/dev/browser.md（「指定机型和系统」「内核的自动更新」「套餐」「自动同步」「一键备份、所有账号的浏览器」）。别的（用哪个浏览器、安装引导、配置的同步、备份）在 `browser.md`。
 
-- 指定机型和系统：`config.rs` 的 `pick`、`Target`（改 Team 的那一份还是只改这台）、`Refused` 的原因码 ↔ bash 的 `browser_config_set`（`py browser-data config 账号 target|set`、`models all|编号|show`，`py team-browser-config Team pick`）↔ PROTOCOL 2.2 的 `config.pick`、4.4b、4.6 的 `browser.config_model`、`browser.config_os` ↔
+- 指定机型和系统：`config.rs` 的 `pick`、`Target`（改 Team 的那一份还是只改这台）、`Refused` 的原因码、改了 Team 的以后这台当场换上的 `adopt`（开着的不换：`in_use`）↔ bash 的 `browser_config_set`（`py browser-data config 账号 target|set`、`models all|编号|show`，`py team-browser-config Team pick`）↔ PROTOCOL 2.2 的 `config.pick`、4.4b、4.6 的 `browser.config_model`、`browser.config_os` ↔
   Swift 的 `BrowserConfig.pick`、`Handoff` 的 `browserConfigSet` ↔ 夹具 `flow_browser_config_set.flow` ↔ 回归 10h、`tests/browser_account.rs`
 - 目录 `fingerprint_catalog.json`：`hardware_tiers` 一款一个编号（`id` 写进了 `browser.json` 和 Team 的配置：**不改、不重用**），能选的是 Geekbench 单核前 50（带 `geekbench`、没有 `replaced_by`），掉出去的写 `replaced_by`、打开时换（`settle_hardware` ↔ `Prepared::Refit` ↔ `config.rs` 的 `settled`）；`min_os` 照出厂带的系统，`memory_gb`、`storage_gb` 是真卖过的（标配在前，`device_memory_for`）；`os_versions` 只放近三年占有率高的小版本，旧的在前。cca-browser 仓库里也有一份：`merge_catalogs` 以 `catalog_version` 新的为准，那边没写的 `CCA_TIER_KEYS` 留用内置的。
   加了机型、系统：两个手机的演示（`Demo.swift` ↔ `Demo.kt`、`DemoAccounts.kt`）跟着看

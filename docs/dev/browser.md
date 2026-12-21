@@ -100,7 +100,7 @@
 - `cca browser sync now --all [工具:账号…]`：「全部同步」，上面「备份和同步分开」。
 - `cca browser list`：每个账号一行是什么样的电脑、一行自动同步和上次备份。
 - Mac App 侧栏的「浏览器」一页（`BrowsersPage`，要 `hello.browser_sync`）；手机上一台电脑一页「所有账号的浏览器」（iPhone `BrowsersView`、Android `Browsers.kt`，从那台电脑的「⋯」、账号页的「更多」进，要电脑放上来 `browser_all`）。都一样：上面是「全部备份」（这台管的账号，一个都没有时不放）、「全部同步」（存得了云端的账号，都关着自动同步时灰着；4.1.2 起，`hello.browser_sync_now`、手机的 `browser_now`：以前的 cca 是一个「全部备份并同步」，一个都存不了云端时是「全部备份」）和自动同步的总开关，
-  下面按工具列出每个账号：是什么样的电脑、上次备份，行上直接改机型和系统、开关自动同步，别的在它的「更多」里（和账号页的是同一份菜单）。用 Google Chrome 的也列着，照实写没有固定的电脑。
+  下面按工具列出每个账号：是什么样的电脑（网站现在看到的；Team 换了新的一版、还没换上的，小字先说一句下次打开时换上，和账号页的那一句一样）、上次备份，行上直接改机型和系统、开关自动同步，别的在它的「更多」里（和账号页的是同一份菜单）。用 Google Chrome 的也列着，照实写没有固定的电脑。
 
 ## 套餐（`cli/src/cmd/team/plans.rs`）
 **按独立浏览器的个数卖，设备都不限**（维护者 2026-12-19 定的：以前还按设备数卖，多一样要比的、却没有多给什么）。功能只差一样：**云端备份付费的才有**（2026-12-20 定的：以前免费版也留 2 份），自动同步靠它，也跟着它。
@@ -159,13 +159,15 @@
 |---|---|---|
 | `first` | 还没打开过 | 第一次打开时用 Team 的 |
 | `synced` | 就是 Team 的这一版 | — |
-| `pending` | 跟着 Team 的，它换了新的一版 | 下次打开时换上，说一句 |
+| `pending` | 跟着 Team 的，它换了新的一版 | 下次打开时换上，说一句（管理员在这台 Mac 上换的、浏览器没开着的当场就换上了，到不了这一步：下面「管理员改」） |
 | `differs` | 已经在用自己的那一份 | **不悄悄换**（网站会当成换了电脑，可能要重新验证登录）：照实说，给「改用 Team 的…」 |
 | `none` | Team 没给它定 | 用自己的 |
 
 - 换上、换回：`cca [codex|agy] browser config team|own [账号]`，要同意（`browser_config`，范围 `账号目录名:team|own`；本来就会换上的 `first`、`pending` 不问），下次打开时生效，Cookie、书签不动；没有能换的是
   `browser_config_none`。不带 `team`、`own` 是看。导入、从云端恢复以后指纹换成了来源的，重新对一遍（`after_import`）。
 - 管理员改：`cca team browser-config Team [list | set 账号 | new 账号 [机型 [系统]]]`：`set` 换成这台 Mac 正在用的，`new` 重新生成一份（不写机型时问 `team.browser_model`）；和原来一样的不涨版本。App 在 Team 卡片的「浏览器服务」里。给一个账号挑机型和系统从账号页走（下一节）。
+  `new`、`pick`（下一节）以后，这台跟着这个 Team、浏览器又没开着的当场换上（`config.rs` 的 `adopt`）：界面上马上就是新的那一台电脑，打开时不用再说；开着的（`in_use`：开着的窗口用的还是原来那一份）、别的设备照旧下次打开时换上（`pending`）。
+  维护者 2026-12-21 要的：以前这台也要等下次打开，「浏览器」那一页的那一行一直写着原来那一台，看着像没换成。
 
 ## 指定机型和系统（`browser/config.rs` 的 `pick`、`Target`，`identity.rs` 的 `os_versions_for`）
 维护者 2026-12-20 要的：每个账号能自己定是哪一款 Mac、哪一版 macOS。`cca [codex|agy] browser config set [账号] [--model 机型的编号] [--macos 版本]`，能选的在 `browser config models`；三个 App 在账号页「更多」的「机型和系统…」。
@@ -198,7 +200,7 @@
 
 | 这个账号 | 改哪里 | 谁跟着换 |
 |---|---|---|
-| 用的就是 Team 定的（`first`、`synced`、`pending`），这台设备管得了这个 Team | Team 的那一份（`py team-browser-config Team pick`，版本加一，发布） | 拿到这个账号的每台 Mac，下次打开时 |
+| 用的就是 Team 定的（`first`、`synced`、`pending`），这台设备管得了这个 Team | Team 的那一份（`py team-browser-config Team pick`，版本加一，发布） | 这台 Mac 的浏览器没开着的当场换上（`adopt`），开着的、拿到这个账号的别的 Mac 下次打开时 |
 | 同上，但这台是成员 | 只改这台 Mac（`src: own`），以后不跟着 Team 换 | 只有这台；换回去是 `config team` |
 | 用着自己的那一份（`differs`、`none`） | 只改这台 Mac | 只有这台 |
 
@@ -258,7 +260,7 @@
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
   免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl；别的状态码用 `Mac::in_front`）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人；内核自己验的授权（`the_kernel_opens_only_what_the_gateway_signed`、`a_licence_is_for_the_teams_own_devices_and_accounts`：假的内核用 `kit::chromefake::want_license` 写上要第几版，按 `kit::spec` 验 cca 写出来的那一份；没有网的时候、换了配置、到期以后、别人来要的、时间不准的；离线激活的是 `an_offline_team_gets_its_licences_once_online`）。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
-- `tests/browser_account.rs`（unit 一节）：每个账号自己的几样，真的网关、辅助程序当黑盒跑：免费版存不上云端（cca 自己先拦，绕过它网关也拦），付费的存得上，到期以后存不了、取得回来；指定机型和系统改的是哪一份、没有的组合不收、第二台设备下次打开换上、成员只改自己那台；
+- `tests/browser_account.rs`（unit 一节）：每个账号自己的几样，真的网关、辅助程序当黑盒跑：免费版存不上云端（cca 自己先拦，绕过它网关也拦），付费的存得上，到期以后存不了、取得回来；指定机型和系统改的是哪一份、没有的组合不收、管理员这台的浏览器没开着的当场换上（开着的、第二台设备下次打开换上）、成员只改自己那台；
   一个账号停在一版上（别的账号换新的、清理时留着它、那一版没了怎么办、重新跟着）；开着的窗口一直用启动时的那一版。自动更新自己怎么查、怎么装在 `clients/tests.rs`（`cca_chromium_check_stage_hot_upgrade_and_auto_install` 的后几步，`cargo test`）。
 - `tests/browser_pay.rs`（unit 一节）：在线付款，收款那头是假的 Stripe（`kit::stripefake`：照它的官方文档独立写的，每个请求逐项核对，不合规矩的记在 `complaints()`，用例最后查它是空的）：付好了当场换上、天数接着算；没人等着的由 `refresh` 和网关的后台补上；退款、拒付收回去，打赢了的又算回来；账本丢了照 Stripe 重建；别的 Team 拿着编号认领不了、乱编的编号不拿去问 Stripe；没登记过的 Team 开付款页有限额；没等到结果时不说成没付、以后付好了照样换上；网络断在半路只开一页；没开通时什么都不卖、密钥的种类不对不起来；网关自己的网页没有脚本、Cookie。
   `ledger.rs`、`pay.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。

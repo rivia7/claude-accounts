@@ -328,7 +328,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   同意了带着同意再请一次；安装、启用、升级和续费，导出、导入手机上没有（ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：「工作」和 Team 一致、「个人」不一样、「备用」还没启用；和真的 cca 说的一样）。
   「机型和系统…」是一整页（`BrowserPickScreen`，`ui/ManageViews.kt` ↔ iPhone 的 `BrowserPickSheet`）：机型、系统两行，点一行换到选那一样的一层，返回键先回两行那一层；能选的、换了机型系统怎么跟着变和 iPhone 一样（`HostMacs`）。
   自动同步（4.1.1 起，browser.md「自动同步」；`AccountBrowser.Sync`）：上次备份那一行下面一句、「更多」里的开关（`ManageOp.BrowserSync`）；「所有账号的浏览器」（`ui/Browsers.kt` ↔ iPhone 的 `BrowsersView.swift`，`PageRoute.Browsers`）从总览那台电脑的「⋯」、账号页的「更多」进：
-  「全部备份」「全部同步」（`ManageOp.BrowserBackupAll`、`BrowserSyncNow`，等 90 秒；电脑放上来 `browser_now` 时，`Actions`，「全部同步」的图标是新画的 `Glyph.CloudSync`；4.1.1 的电脑是一个「全部备份并同步」）、自动同步的总开关、按工具一个账号一行（行上的开关和「机型和系统…」，别的是同一个 `BrowserMenu`）
+  「全部备份」「全部同步」（`ManageOp.BrowserBackupAll`、`BrowserSyncNow`，等 90 秒；电脑放上来 `browser_now` 时，`Actions`，「全部同步」的图标是新画的 `Glyph.CloudSync`；4.1.1 的电脑是一个「全部备份并同步」）、自动同步的总开关、按工具一个账号一行（小字照 iPhone 的 `browsersNote`：Team 换了新的一版、还没换上的先说一句；行上的开关和「机型和系统…」，别的是同一个 `BrowserMenu`）
 - Team 的身份牌（照 iPhone，browser.md「套餐」的「身份牌」）：「共享与同步」里 Team 的卡片顶上一排（`TeamIdentity`：牌子、名字、「Pro · 你创建的」、服务器；`TeamGroup.plan`，几台电脑都在时照管理员的那台的），下面一行 `Texts.teamBrowser`；
   各页电脑的标题行（`MachineTitle` 的 `tier`）、账号页名字下面是 `TeamTag`，总览按 Team 筛着时按钮前面是它的牌子（`FilterMenu` 的 `seal`）。颜色只在牌子上，那一排的底和字都是中性的。画法在 `ui/Marks.kt`（`TierStyle`、`TierSeal`），哪一档照 `AppState.teamTier`
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、

@@ -4242,9 +4242,11 @@ ok "移出一个账号（result 事件 team_browser_profile）：它的网页版
 out=$(sess '{"browser.setup_slot":[{"v":"y"}]}' -- /usr/bin/env "${CSE[@]}" cca web alice 2>&1); rc=$?
 ok "App 里打开还没准备好的账号的网页版（提问会话）：先问要不要启用，弄好了接着打开，不顺带登录" '[ $rc -eq 0 ] && [ "$(asks)" = browser.setup_slot ] && [ "$(lastres)" = opened ] && [ "$(evn terminal)" = 0 ]'
 rm -f "$T/app-open/$((900000000 + $$))"
+(exec -a "$AD/chrome" sleep 60) & hp=$!; ln -sfn "$(hostname)-$hp" "$AD/chrome/SingletonLock"   # alice 的浏览器开着：SingletonLock 指着一个命令行里带着这份资料的进程
 out=$(sess '{"team.browser_model":[{"v":"any"}]}' -- /usr/bin/env "${CSE[@]}" cca team browser-config 个人组 new claude:alice@example.com 2>&1); rc=$?; rv=$(lastres)
 cf_t=$(run "${CSE[@]}" cca browser config alice 2>&1)
-ok "给账号重新定一份浏览器的配置：问要什么样的电脑（result 事件 team_browser_config）；跟着 Team 的这台说下次打开时换上" '[ $rc -eq 0 ] && [ "$(asks)" = team.browser_model ] && [ "$rv" = team_browser_config ] && printf "%s" "$cf_t" | grep -q "「个人组」换了新的一版，下次打开时换上"'
+kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null; rm -f "$AD/chrome/SingletonLock"
+ok "给账号重新定一份浏览器的配置：问要什么样的电脑（result 事件 team_browser_config）；这台开着它的浏览器：开着的不动，说下次打开时换上（没开着的当场换上，在 suite 的 browser_plans）" '[ $rc -eq 0 ] && [ "$(asks)" = team.browser_model ] && [ "$rv" = team_browser_config ] && printf "%s" "$cf_t" | grep -q "「个人组」换了新的一版，下次打开时换上"'
 "$TESTBIN" edit --indent 2 --unicode "j=$AD/browser.json" 'j.pop("cfg")'   # 像以前的 cca 建的、别处导入的：一直用着自己的那一份
 cp "$AD/browser.json" "$T/bj.before"
 out=$(runev "${CSE[@]}" cca browser config team alice 2>&1); rc=$?
@@ -7038,7 +7040,7 @@ mod isolation_browser "浏览器隔离：不降级默认浏览器，预检和启
 mod browser_data "账号浏览器的资料：本机的备份（不带缓存、不跟着链接走、留最近的 5 份，刚要恢复的那一份不清）、恢复（先自动备份现在的，换回来、标成正常退出）、中途被打断的换回去、Chrome 开着时什么都不做；换一台 Mac 的导出、导入（经假的无界面 Chrome 读写 Cookie：口令加密、文件里没有明文、只带登录状态 书签 Local Storage，另一台用自己的密钥写回去、读回来核对过才换上，编号跟着走），口令、文件、账号、工具不对时停下，_gui state 只读"
 mod browser_plans "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用，续费的天数往后加、升档当场换上、剩的天数留着，退了款的收回去，到期以后启用过的照常打得开，免费版什么都不填、按网络限量，以前的账本接着用，引导照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动"
 mod browser_pay "在线付款（假的 Stripe，照官方文档核对每个请求）：付好了换上、天数和激活码的算在同一本账上，没人等着的后台补上，钱退回去了的收回来，账本没了照 Stripe 的重建；别的 Team 拿着编号认领不了，网络断在半路也只开一页；没有开通时什么都不卖；网关自己的网页不放脚本和 Cookie"
-mod browser_account "每个账号的浏览器：免费版没有云端备份、付费的有，到期了的存不上、取得回来；指定机型和系统（只收真的有的组合，管理员改 Team 的、成员只改自己的，别的设备下次打开时换上）；关了自动更新内核的账号停在原来那一版、清理旧版本时给它留着，开着的窗口还用原来那一版"
+mod browser_account "每个账号的浏览器：免费版没有云端备份、付费的有，到期了的存不上、取得回来；指定机型和系统（只收真的有的组合，管理员改 Team 的、成员只改自己的，管理员这台没开着的当场换上，开着的、别的设备下次打开时换上）；关了自动更新内核的账号停在原来那一版、清理旧版本时给它留着，开着的窗口还用原来那一版"
 mod browser_sync "账号浏览器的自动同步（真的授权网关、两台 Mac）：用完就存上去，另一台打开以前换上；两台同时用了的以建 Team 的设备为准，先后用的以后用的为准，没留下的先在本机备份；两台一起存也不丢；退出了登录的不换掉登录着的；开着的也隔一阵存一次；网关、那一份出什么事都不挡着打开；关了的不存也不换；云端单独留的一份只由建 Team 的设备存，别的设备（协管理员也是）只同步"
 mod isolation_leaks "泄露检测：失败结果不误报通过，区分宿主探针与浏览器"
 mod local_udp "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要"

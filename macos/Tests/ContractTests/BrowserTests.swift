@@ -186,6 +186,14 @@ func browserProtocolTests() {
           Texts.browsersNote(bob, now: now, calendar: utc) == "上次备份：08:34，在这台 Mac 上。退出浏览器后自动存到云端"
           && Texts.browsersNote(grace, now: now, calendar: utc) == "还没备份过" && Texts.browsersNote(carol?.browser, now: now, calendar: utc) == "还没用过"
           && Texts.browsersNote(dave, now: now, calendar: utc) == "上次备份：昨天 18:33，在这台 Mac 上" && Texts.browsersNote(nil, now: now, calendar: utc) == "还没用过")
+    func row(_ state: String) -> String {
+        let config: [String: Any] = ["state": state, "team": "书房组", "theirs": ["model": "MacBook Air (13-inch, 2025)", "chip": "Apple M4"]]
+        return Texts.browsersNote(Account.sample(["key": "x@example.com", "kind": "oauth", "can": ["browser": true],
+                                                  "browser": ["used": true, "config": config]], tool: .claude).browser, now: now, calendar: utc)
+    }
+    check("「浏览器」那一页一行：Team 换了新的一版、还没换上的先说一句（那一行写的还是网站现在看到的那一台），再说上次备份；别的不说",
+          row("pending") == "「书房组」换了新的一版（MacBook Air (13-inch, 2025) · Apple M4），下次打开时换上。还没备份过"
+          && row("synced") == "还没备份过" && row("differs") == "还没备份过" && row("first") == "还没备份过")
     check("「自动同步」那张卡片：都开着、都关着只说它做什么，有几个单独关着的数出来，一个能存的都没有时说为什么；页头的按钮照有没有要同步的写",
           Texts.browsersSyncAbout(on: 2, of: 2) == Texts.browserSyncHelp && Texts.browsersSyncAbout(on: 0, of: 2) == Texts.browserSyncHelp
           && Texts.browsersSyncAbout(on: 1, of: 3) == Texts.browserSyncHelp + "现在 3 个账号里有 2 个关着。" && Texts.browsersSyncAbout(on: 0, of: 0).hasPrefix("还没有能存到云端的账号")

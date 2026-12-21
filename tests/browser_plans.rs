@@ -719,18 +719,19 @@ fn the_teams_config_follows_the_account(t: &mut Ctx) {
     assert_eq!(peek(&member, ALICE)[0], "synced");
     fill(&member.live(ALICE), "member");
 
-    // 管理员重新定一份：两台都是下次打开时换上，换的时候说一声
+    // 管理员重新定一份：管理员这台的浏览器没开着，当场换上（打开时没什么要说的）；别的设备下次打开时换上，换的时候说一声
     let new = lines(&helper(&admin, &["team-browser-config", tid, "new", "claude:alice@example.com"], ""));
     assert_eq!((new[0].as_str(), new[2].as_str(), new[3].as_str(), new[5].as_str()), ("示例组", ALICE, "2", "2"), "{new:?}");
+    assert_eq!(peek(&admin, ALICE)[..3], ["synced", "示例组", "2"]);
     sync(&member, tid);
+    assert_eq!(peek(&member, ALICE)[..3], ["pending", "示例组", "2"]);
+    let g = seen(&member, ALICE)["browser"]["config"].clone();
+    assert_eq!((g["state"].str(), g["rev"].i64(), g["theirs"]["chip"].is_null()), ("pending", 2, false), "{g}");
+    let r = prepare(&member, ALICE);
+    assert!(r.code == 0 && r.err.contains("已换上「示例组」定的浏览器配置（第 2 版"), "{r:?}");
+    assert!(r.err.contains(&new[4]), "说清楚换成了什么样的电脑：{r:?}");
+    assert_eq!(peek(&member, ALICE)[0], "synced");
     for m in [&admin, &member] {
-        assert_eq!(peek(m, ALICE)[..3], ["pending", "示例组", "2"]);
-        let g = seen(m, ALICE)["browser"]["config"].clone();
-        assert_eq!((g["state"].str(), g["rev"].i64(), g["theirs"]["chip"].is_null()), ("pending", 2, false), "{g}");
-        let r = prepare(m, ALICE);
-        assert!(r.code == 0 && r.err.contains("已换上「示例组」定的浏览器配置（第 2 版"), "{r:?}");
-        assert!(r.err.contains(&new[4]), "说清楚换成了什么样的电脑：{r:?}");
-        assert_eq!(peek(m, ALICE)[0], "synced");
         assert!(!prepare(m, ALICE).err.contains("已换上"), "只在换的那一次说");
     }
     assert_eq!(record(&admin, ALICE)["fingerprint"], record(&member, ALICE)["fingerprint"]);

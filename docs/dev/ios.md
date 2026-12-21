@@ -606,7 +606,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
     装不上的换成它装得上的最新一版，系统那一行只列装得上的、新的在前。下面写着网站会看到什么、哪几台电脑跟着换。点 ✓ 请电脑做，电脑先问一遍（`browser_config`，「更换」）。有了更新的机型、系统，手机不用更新
   - 自动同步（4.1.1 起）：账号的状态里的 `sync`（`AccountBrowser.Sync`）：上次备份那一行下面写开着、上次为什么没存上（`Texts.browserSyncNote`），「更多」里一个开关（`ManageOp.browserSync`；拨了还没回话时显示要改成的样子）。存不了云端的（用 Google Chrome、免费版）没有
   - 「所有账号的浏览器」（`Views/BrowsersView.swift`，Mac 侧栏的「浏览器」一页；`AppModel.canOpenBrowsers`：那台电脑放上来 `browser_all`）：一台电脑一页，从总览那台电脑的「⋯」、账号页的「更多」进（`BrowsersRef`，推进当前那一栏）。上面「全部备份」（`ManageOp.browserBackupAll`：只算电脑管的账号，`AccountBrowser.backsUp`）、「全部同步」（`ManageOp.browserSyncNow`；电脑放上来 `browser_now` 时，`BrowsersActions`；4.1.1 的电脑是一个「全部备份并同步」，`BrowsersSaveButton`；手机等 90 秒、电脑等 75 秒）
-    和「自动同步到云端」的总开关（不带账号的 `browserSync`；有开有关时说几个关着），下面按工具一个账号一行：是什么样的电脑、上次备份，行上改机型和系统、开关自动同步，别的在它的「更多」里（同一个 `BrowserMenu`）。有没备份成、同步成的照电脑说的那句说（`browser_backup_part`、`browser_sync_part`）
+    和「自动同步到云端」的总开关（不带账号的 `browserSync`；有开有关时说几个关着），下面按工具一个账号一行：是什么样的电脑、上次备份（Team 换了新的一版、还没换上的先说一句，`Texts.browsersNote`），行上改机型和系统、开关自动同步，别的在它的「更多」里（同一个 `BrowserMenu`）。有没备份成、同步成的照电脑说的那句说（`browser_backup_part`、`browser_sync_part`）
 - 代理中转（新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节「代理中转」（`Views/RelaySection.swift`，照 Mac「节点分流」页的同一节；账号的状态里有 `relay` 的电脑：
   这个 Team 定了中转、那台电脑的账号用着要经中转的节点，`HostRelay`；这个 Team 里头一台有它的电脑上面说一句是做什么的）。路由器、内置代理各一块：哪几个节点经中转（`relayLabel`）、
   用哪个中转——让这台手机远程管理的电脑是选单（各个中转和「网络直连」，`ManageOp.relayUse`），没让的只写着、说去电脑上换；标题右边「测延迟」（`relayTest`：
