@@ -804,7 +804,7 @@ data class AccountBrowser(
  */
 data class HostMacs(val models: List<Model>, val systems: List<String>) {
     /**
-     * 一款 Mac：cca 的编号（apple-m4-mbp14：请那台电脑换时交给它，ManageOp.BrowserPick）、「MacBook Pro 14" · Apple M4 · 10 核」、最早装得上
+     * 一款 Mac：cca 的编号（apple-m4-mbp14：请那台电脑换时交给它，ManageOp.BrowserPick）、「MacBook Pro (14-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU」、最早装得上
      * systems 的第几个（从 0 数）
      */
     data class Model(val id: String, val name: String, val from: Int)

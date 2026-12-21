@@ -938,9 +938,9 @@ class LaunchManageTest {
             fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
             fun browser(name: String) = acct(name).browser ?: throw AssertionError("「$name」没有浏览器资料")
             val macs = model.state.value.status(p)?.macs ?: throw AssertionError("没有能选的机型")
-            assertEquals(listOf(18, 25), listOf(macs.models.size, macs.systems.size))
-            assertEquals(AccountBrowser.Pick("apple-m3-air13", "15.6.1", team = true), browser("工作").pick)
-            val mac = "MacBook Pro 14\" · Apple M4 · 10 核"
+            assertEquals(listOf(50, 15), listOf(macs.models.size, macs.systems.size))
+            assertEquals(AccountBrowser.Pick("apple-m4-air13-8g", "15.8.4", team = true), browser("工作").pick)
+            val mac = "MacBook Pro (14-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU"
             val system = macs.systems("apple-m4-mbp14").first()
             assertEquals("新的在前", "27.3.0", system)
             assertTrue(Texts.browserPickNote(browser("工作").pick!!, p.name, acct("工作").team).contains("这是「示例 Team」给它定的：拿到这个账号的电脑下次打开它的浏览器时都换上。"))
@@ -950,7 +950,7 @@ class LaunchManageTest {
             val ask = waitFor("电脑问的那一句") { model.state.value.manageAsk }
             assertEquals(ManageOp.BrowserPick(id, "apple-m4-mbp14", system, granted = true), ask.op)
             assertEquals("把 工作 的浏览器换成 " + mac + " · macOS 27.3.0 吗？", ask.question)
-            assertTrue(ask.detail, ask.detail.startsWith("现在是 MacBook Air 13.6\" · Apple M3 · 8 核 · macOS 15.6.1。网站会当成换了一台电脑"))
+            assertTrue(ask.detail, ask.detail.startsWith("现在是 MacBook Air (13-inch, 2025) · Apple M4 · 10 核 · 8 核 GPU · macOS 15.8.4。网站会当成换了一台电脑"))
             assertEquals("更换", ask.confirm)
             assertFalse("不是红的", ask.destructive)
             model.answer(ask, yes = true)
@@ -958,7 +958,7 @@ class LaunchManageTest {
             assertEquals("「" + p.name + "」：工作 的浏览器定成了 " + mac + " · macOS 27.3.0，下次打开时换上", done.text)
             runBlocking(main) { model.fetch() }
             assertEquals(AccountBrowser.Pick("apple-m4-mbp14", "27.3.0", team = true), browser("工作").pick)
-            assertEquals(listOf("synced", "MacBook Pro 14\" · Apple M4 · macOS 27.3.0", 3), listOf(browser("工作").config, browser("工作").hardware, browser("工作").revision))
+            assertEquals(listOf("synced", "MacBook Pro (14-inch, 2024) · Apple M4 · macOS 27.3.0", 3), listOf(browser("工作").config, browser("工作").hardware, browser("工作").revision))
             // 只改这台电脑的：只换系统
             val own = acct("个人").id
             model.manage(ManageOp.BrowserPick(own, "apple-m4-pro-mbp14", "27.0.0", granted = false), p)
@@ -969,9 +969,9 @@ class LaunchManageTest {
             runBlocking(main) { model.fetch() }
             assertEquals(listOf("differs", "apple-m4-pro-mbp14", "27.0.0"), listOf(browser("个人").config, browser("个人").pick?.model, browser("个人").pick?.os))
             // 这一款出厂的系统更新：装不上
-            model.manage(ManageOp.BrowserPick(own, "apple-m6-mini", "26.4.1", granted = false), p)
+            model.manage(ManageOp.BrowserPick(own, "apple-m6-mini-12c", "26.7.4", granted = false), p)
             val bad = waitFor("装不上") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
-            assertEquals("Mac mini · Apple M6 · 10 核 装不了 macOS 26.4.1：它最早的是 macOS 27.0.0", bad.text)
+            assertEquals("Mac mini (2026) · Apple M6 · 12 核 · 12 核 GPU 装不了 macOS 26.7.4：它最早的是 macOS 27.0.0", bad.text)
             assertEquals("用 Google Chrome 的没有这两项", listOf(null, null), listOf(browser("备用").pick, browser("备用").kernel))
         }
     }

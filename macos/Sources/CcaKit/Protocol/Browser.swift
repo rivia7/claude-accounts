@@ -265,11 +265,13 @@ struct BrowserPick: Decodable, Sendable, Equatable {
     }
 }
 
-/// 一台电脑的样子（`browser.config.now` / `theirs`）：机型、芯片、几核、内存、屏幕、系统版本、硬盘；认不出的是 nil
+/// 一台电脑的样子（`browser.config.now` / `theirs`）：机型、芯片、几核（CPU、GPU）、内存、屏幕、系统版本、硬盘；认不出的是 nil
 struct BrowserHardware: Decodable, Sendable, Equatable {
     var model: String?
     var chip: String?
     var cores: Int?
+    /// GPU 的核数（同一款分 GPU 的核数时分得清；网站看不到）：旧版 cca 不给
+    var gpuCores: Int?
     var memoryGB: Int?
     var screen: String?
     var os: String?
@@ -277,6 +279,7 @@ struct BrowserHardware: Decodable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case model, chip, cores, screen, os
+        case gpuCores = "gpu_cores"
         case memoryGB = "memory_gb"
         case storageGB = "storage_gb"
     }
@@ -286,6 +289,7 @@ struct BrowserHardware: Decodable, Sendable, Equatable {
         model = c.string(.model).flatMap { $0.isEmpty ? nil : $0 }
         chip = c.string(.chip).flatMap { $0.isEmpty ? nil : $0 }
         cores = c.int(.cores)
+        gpuCores = c.int(.gpuCores)
         memoryGB = c.int(.memoryGB)
         screen = c.string(.screen).flatMap { $0.isEmpty ? nil : $0 }
         os = c.string(.os).flatMap { $0.isEmpty ? nil : $0 }

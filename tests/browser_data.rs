@@ -233,6 +233,11 @@ fn listing(dir: &Path) -> (Vec<String>, Vec<String>) {
     names.into_iter().partition(|n| stamp_like(n))
 }
 
+/// 抽到的是哪一款都行：目录里的 Apple 芯片（M 系列，MacBook Neo 的 A18 Pro）
+fn apple_chip(s: &str) -> bool {
+    s.starts_with("Apple M") || s.starts_with("Apple A")
+}
+
 fn stamp_like(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 15
@@ -324,7 +329,7 @@ fn backup_then_restore_brings_back_the_same_profile(t: &mut Ctx) {
     let rid = rec["id"].str().to_string();
     assert!(rid.len() == 16 && rid.bytes().all(|b| b.is_ascii_hexdigit()), "资料的编号：{rec}");
     assert!(
-        rec["fingerprint"]["seed"].i64() != 0 && rec["fingerprint"]["chip"].str().starts_with("Apple M"),
+        rec["fingerprint"]["seed"].i64() != 0 && apple_chip(rec["fingerprint"]["chip"].str()),
         "固定 Apple Silicon 硬件指纹：{rec}"
     );
     assert_eq!((rec["device"].str(), rec["from"].is_null(), meta["profile"].str()), (short_host().as_str(), true, rid.as_str()));
@@ -799,7 +804,7 @@ fn gui_state_shows_the_profile_without_writing(t: &mut Ctx) {
             (rec["id"].str(), rec["device"].str(), true, 5),
             "{br}"
         );
-        assert!(br["chip"].str().starts_with("Apple M"), "只读带出固定的 Apple Silicon 档位：{br}");
+        assert!(apple_chip(br["chip"].str()), "只读带出固定的 Apple Silicon 档位：{br}");
         assert_eq!(br["created_epoch"].i64(), rec["created"].f64().floor() as i64);
         assert_eq!(
             (br["from"]["device"].str(), br["from"]["at_epoch"].i64()),

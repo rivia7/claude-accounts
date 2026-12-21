@@ -1547,7 +1547,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!(
         r.out.trim(),
         "consent browser_config\t更换 alice(alice) 的浏览器配置\t让 alice(alice) 的浏览器改用「书房组」定的配置吗？\t\
-         从 MacBook Pro 14\" · Apple M4 Pro 换成 MacBook Air 13\" · Apple M3。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动，以后能换回来"
+         从 MacBook Pro (14-inch, 2024) · Apple M4 Pro 换成 MacBook Air (13-inch, 2025) · Apple M4。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动，以后能换回来"
     );
     relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_config", &alice, "team", "--granted"]);
@@ -1571,15 +1571,15 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
     assert_eq!(
         r.out.trim(),
-        "consent browser_config\t指定 alice(alice) 的浏览器\t把 alice(alice) 的浏览器换成 MacBook Pro 14\" · Apple M4 · 10 核 · macOS 27.3.0 吗？\t\
-         现在是 MacBook Air 13.6\" · Apple M3 · 8 核 · macOS 15.6.1。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动。\
+        "consent browser_config\t指定 alice(alice) 的浏览器\t把 alice(alice) 的浏览器换成 MacBook Pro (14-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU · macOS 27.3.0 吗？\t\
+         现在是 MacBook Air (13-inch, 2025) · Apple M4 · 10 核 · 8 核 GPU · macOS 15.8.4。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动。\
          改的是「书房组」给它定的那一份：拿到这个账号的每台 Mac 下次打开它时都换上"
     );
     relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m4-mbp14", "27.3.0", "--granted"]);
     assert_eq!(
         (r.code, r.out.trim()),
-        (0, "done alice(alice) 的浏览器定成了 MacBook Pro 14\" · Apple M4 · 10 核 · macOS 27.3.0，下次打开时换上"),
+        (0, "done alice(alice) 的浏览器定成了 MacBook Pro (14-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU · macOS 27.3.0，下次打开时换上"),
         "{}",
         r.err
     );
@@ -1589,10 +1589,10 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     );
     assert!(said().contains(&grant), "{}", said());
     relay::join_gap();
-    let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m6-mini", "26.4.1"]);
+    let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m6-mini-12c", "26.7.4"]);
     assert_eq!(
         (r.code, r.out.trim()),
-        (1, "refused browser_config_bad Mac mini · Apple M6 装不了 macOS 26.4.1：它最早的是 macOS 27.0.0"),
+        (1, "refused browser_config_bad Mac mini (2026) · Apple M6 装不了 macOS 26.7.4：它最早的是 macOS 27.0.0"),
         "{}",
         r.err
     );

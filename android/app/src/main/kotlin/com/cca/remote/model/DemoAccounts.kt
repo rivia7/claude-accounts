@@ -179,7 +179,7 @@ object DemoAccounts {
         mapOf("id" to "pro", "label" to "Pro", "tier" to "standard", "used" to 2, "max" to 20, "exp" to roundAway(now + 323 * 86400))
 
     /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑） */
-    const val OWN_HARDWARE = "MacBook Pro 14\" · Apple M4 Pro · macOS 26.3.1"
+    const val OWN_HARDWARE = "MacBook Pro (14-inch, 2024) · Apple M4 Pro · macOS 26.7.4"
 
     /** 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样 */
     fun switched(old: Map<String, Any?>, team: Boolean): Map<String, Any?> {
@@ -226,28 +226,60 @@ object DemoAccounts {
 
     /** 能指定的机型和系统（status.rs 放上来的 browser_macs，照 cca 内置的那份目录）：机型是（编号、名字、从第几个系统起装得上），系统旧的在前 */
     val macs: List<Triple<String, String, Int>> = listOf(
-        Triple("apple-m1-air13", "MacBook Air 13\" · Apple M1 · 8 核", 0),
-        Triple("apple-m2-air13", "MacBook Air 13.6\" · Apple M2 · 8 核", 0),
-        Triple("apple-m2-pro-mbp14", "MacBook Pro 14\" · Apple M2 Pro · 10 核", 0),
-        Triple("apple-m2-max-mbp16", "MacBook Pro 16\" · Apple M2 Max · 12 核", 0),
-        Triple("apple-m3-air13", "MacBook Air 13.6\" · Apple M3 · 8 核", 0),
-        Triple("apple-m3-air15", "MacBook Air 15.3\" · Apple M3 · 8 核", 0),
-        Triple("apple-m3-pro-mbp14", "MacBook Pro 14\" · Apple M3 Pro · 12 核", 0),
-        Triple("apple-m3-max-mbp16", "MacBook Pro 16\" · Apple M3 Max · 14 核", 0),
-        Triple("apple-m4-mbp14", "MacBook Pro 14\" · Apple M4 · 10 核", 0),
-        Triple("apple-m4-air15", "MacBook Air 15.3\" · Apple M4 · 10 核", 0),
-        Triple("apple-m4-pro-mbp14", "MacBook Pro 14\" · Apple M4 Pro · 14 核", 0),
-        Triple("apple-m4-max-mbp16", "MacBook Pro 16\" · Apple M4 Max · 16 核", 0),
-        Triple("apple-m5-air13", "MacBook Air 13.6\" · Apple M5 · 10 核", 16),
-        Triple("apple-m5-mbp14", "MacBook Pro 14\" · Apple M5 · 10 核", 11),
-        Triple("apple-m5-max-mbp16", "MacBook Pro 16\" · Apple M5 Max · 18 核", 16),
-        Triple("apple-m5-ultra-studio", "Mac Studio · Apple M5 Ultra · 36 核", 20),
-        Triple("apple-m6-mbp14", "MacBook Pro 14\" · Apple M6 · 12 核", 22),
-        Triple("apple-m6-mini", "Mac mini · Apple M6 · 10 核", 20),
+        Triple("apple-m6-mini-12c", "Mac mini (2026) · Apple M6 · 12 核 · 12 核 GPU", 10),
+        Triple("apple-m6-mbp14", "MacBook Pro (14-inch, M6) · Apple M6 · 12 核 · 12 核 GPU", 12),
+        Triple("apple-m6-imac24-12c", "iMac (24-inch, 2026) · Apple M6 · 12 核 · 12 核 GPU", 12),
+        Triple("apple-m6-imac24-10c", "iMac (24-inch, 2026) · Apple M6 · 10 核 · 10 核 GPU", 12),
+        Triple("apple-m5-max-studio-32g", "Mac Studio (2026) · Apple M5 Max · 18 核 · 32 核 GPU", 10),
+        Triple("apple-m5-max-studio-40g", "Mac Studio (2026) · Apple M5 Max · 18 核 · 40 核 GPU", 10),
+        Triple("apple-m5-ultra-studio", "Mac Studio (2026) · Apple M5 Ultra · 36 核 · 80 核 GPU", 10),
+        Triple("apple-m5-max-mbp16", "MacBook Pro (16-inch, 2026) · Apple M5 Max · 18 核 · 40 核 GPU", 3),
+        Triple("apple-m5-max-mbp16-32g", "MacBook Pro (16-inch, 2026) · Apple M5 Max · 18 核 · 32 核 GPU", 3),
+        Triple("apple-m5-max-mbp16-oled-32g", "MacBook Pro (16-inch PROLED XDR, 2026) · Apple M5 Max · 18 核 · 32 核 GPU", 12),
+        Triple("apple-m5-max-mbp16-oled-40g", "MacBook Pro (16-inch PROLED XDR, 2026) · Apple M5 Max · 18 核 · 40 核 GPU", 12),
+        Triple("apple-m5-ultra-studio-30c", "Mac Studio (2026) · Apple M5 Ultra · 30 核 · 64 核 GPU", 10),
+        Triple("apple-m5-max-mbp14-40g", "MacBook Pro (14-inch, 2026) · Apple M5 Max · 18 核 · 40 核 GPU", 3),
+        Triple("apple-m5-max-mbp14-32g", "MacBook Pro (14-inch, 2026) · Apple M5 Max · 18 核 · 32 核 GPU", 3),
+        Triple("apple-m5-pro-mbp16", "MacBook Pro (16-inch, 2026) · Apple M5 Pro · 18 核 · 20 核 GPU", 3),
+        Triple("apple-m5-pro-mbp14-oled-18c", "MacBook Pro (14-inch PROLED XDR, 2026) · Apple M5 Pro · 18 核 · 20 核 GPU", 12),
+        Triple("apple-m5-pro-mbp14-15c", "MacBook Pro (14-inch, 2026) · Apple M5 Pro · 15 核 · 16 核 GPU", 3),
+        Triple("apple-m5-pro-mini-15c", "Mac mini (2026) · Apple M5 Pro · 15 核 · 16 核 GPU", 10),
+        Triple("apple-m5-pro-mbp16-oled", "MacBook Pro (16-inch PROLED XDR, 2026) · Apple M5 Pro · 18 核 · 20 核 GPU", 12),
+        Triple("apple-m5-pro-mbp14-18c", "MacBook Pro (14-inch, 2026) · Apple M5 Pro · 18 核 · 20 核 GPU", 3),
+        Triple("apple-m5-pro-mbp14-oled-15c", "MacBook Pro (14-inch PROLED XDR, 2026) · Apple M5 Pro · 15 核 · 16 核 GPU", 12),
+        Triple("apple-m5-max-mbp14-oled-40g", "MacBook Pro (14-inch PROLED XDR, 2026) · Apple M5 Max · 18 核 · 40 核 GPU", 12),
+        Triple("apple-m5-max-mbp14-oled-32g", "MacBook Pro (14-inch PROLED XDR, 2026) · Apple M5 Max · 18 核 · 32 核 GPU", 12),
+        Triple("apple-m5-pro-mini-18c", "Mac mini (2026) · Apple M5 Pro · 18 核 · 20 核 GPU", 10),
+        Triple("apple-m5-mbp14", "MacBook Pro (14-inch, 2025) · Apple M5 · 10 核 · 10 核 GPU", 3),
+        Triple("apple-m5-air15", "MacBook Air (15-inch, 2026) · Apple M5 · 10 核 · 10 核 GPU", 3),
+        Triple("apple-m5-air13", "MacBook Air (13-inch, 2026) · Apple M5 · 10 核 · 10 核 GPU", 3),
+        Triple("apple-m5-air13-8g", "MacBook Air (13-inch, 2026) · Apple M5 · 10 核 · 8 核 GPU", 3),
+        Triple("apple-m4-max-studio-16c", "Mac Studio (2025) · Apple M4 Max · 16 核 · 40 核 GPU", 0),
+        Triple("apple-m4-max-studio-14c", "Mac Studio (2025) · Apple M4 Max · 14 核 · 32 核 GPU", 0),
+        Triple("apple-m4-max-mbp16-14c", "MacBook Pro (16-inch, 2024) · Apple M4 Max · 14 核 · 32 核 GPU", 0),
+        Triple("apple-m4-max-mbp16", "MacBook Pro (16-inch, 2024) · Apple M4 Max · 16 核 · 40 核 GPU", 0),
+        Triple("apple-m4-pro-mbp16", "MacBook Pro (16-inch, 2024) · Apple M4 Pro · 14 核 · 20 核 GPU", 0),
+        Triple("apple-m4-max-mbp14-16c", "MacBook Pro (14-inch, 2024) · Apple M4 Max · 16 核 · 40 核 GPU", 0),
+        Triple("apple-m4-max-mbp14-14c", "MacBook Pro (14-inch, 2024) · Apple M4 Max · 14 核 · 32 核 GPU", 0),
+        Triple("apple-m4-pro-mbp14", "MacBook Pro (14-inch, 2024) · Apple M4 Pro · 14 核 · 20 核 GPU", 0),
+        Triple("apple-m4-pro-mbp14-12c", "MacBook Pro (14-inch, 2024) · Apple M4 Pro · 12 核 · 16 核 GPU", 0),
+        Triple("apple-m4-pro-mini-12c", "Mac mini (2024) · Apple M4 Pro · 12 核 · 16 核 GPU", 0),
+        Triple("apple-m4-pro-mini-14c", "Mac mini (2024) · Apple M4 Pro · 14 核 · 20 核 GPU", 0),
+        Triple("apple-m4-mini", "Mac mini (2024) · Apple M4 · 10 核 · 10 核 GPU", 0),
+        Triple("apple-m4-mbp14", "MacBook Pro (14-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU", 0),
+        Triple("apple-m4-imac24-10c", "iMac (24-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU", 0),
+        Triple("apple-m4-air15", "MacBook Air (15-inch, 2025) · Apple M4 · 10 核 · 10 核 GPU", 0),
+        Triple("apple-m4-air13-8g", "MacBook Air (13-inch, 2025) · Apple M4 · 10 核 · 8 核 GPU", 0),
+        Triple("apple-m4-air13-10g", "MacBook Air (13-inch, 2025) · Apple M4 · 10 核 · 10 核 GPU", 0),
+        Triple("apple-m4-imac24-8c", "iMac (24-inch, 2024) · Apple M4 · 8 核 · 8 核 GPU", 0),
+        Triple("apple-a18-pro-neo", "MacBook Neo · Apple A18 Pro · 6 核 · 5 核 GPU", 3),
+        Triple("apple-m3-ultra-studio-28c", "Mac Studio (2025) · Apple M3 Ultra · 28 核 · 60 核 GPU", 0),
+        Triple("apple-m3-ultra-studio-32c", "Mac Studio (2025) · Apple M3 Ultra · 32 核 · 80 核 GPU", 0),
+        Triple("apple-m3-max-mbp16-16c", "MacBook Pro (16-inch, Nov 2023) · Apple M3 Max · 16 核 · 40 核 GPU", 0),
     )
     val macSystems = listOf(
-        "15.2.0", "15.3.1", "15.3.2", "15.4.0", "15.4.1", "15.5.0", "15.6.0", "15.6.1", "15.7.0", "15.7.1", "15.7.2", "26.0.0", "26.0.1",
-        "26.1.0", "26.2.0", "26.3.0", "26.3.1", "26.3.2", "26.4.0", "26.4.1", "27.0.0", "27.0.1", "27.2.0", "27.2.1", "27.3.0",
+        "15.7.9", "15.8.3", "15.8.4", "26.5.1", "26.5.2", "26.6.0", "26.6.2", "26.7.2", "26.7.3", "26.7.4", "27.0.0", "27.0.1", "27.2.0",
+        "27.2.1", "27.3.0",
     )
 
     private fun macsDoc(): Map<String, Any?> =
@@ -331,8 +363,8 @@ object DemoAccounts {
                 backups = listOf(DemoBrowserBackup(browserSince - 26 * 3600, 1_014_784), DemoBrowserBackup(browserSince - 9 * 86400 - 5400, 986_112, "restore")),
                 // 这台电脑管得了示例 Team：指定机型和系统改的是 Team 定的那一份；内核跟着自动更新；和云端自动同步：两小时前用完存了一份
                 extra = mapOf(
-                    "hw" to "MacBook Air 13.6\" · Apple M3 · macOS 15.6.1", "cfg" to "synced", "rev" to 2, "own" to true,
-                    "pick" to mapOf("m" to "apple-m3-air13", "os" to "15.6.1", "team" to true), "ker" to mapOf("v" to "159.0.8154.108-cca.3", "auto" to true),
+                    "hw" to "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4", "cfg" to "synced", "rev" to 2, "own" to true,
+                    "pick" to mapOf("m" to "apple-m4-air13-8g", "os" to "15.8.4", "team" to true), "ker" to mapOf("v" to "159.0.8154.108-cca.3", "auto" to true),
                     "cloud" to roundAway(browserSince - 2 * 3600), "sync" to mapOf("on" to true),
                 ),
             ),
@@ -379,8 +411,8 @@ object DemoAccounts {
                 "3b7e90c2d14f6a85", browserSince - 30 * 86400, "macbook-air", Triple("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
                 listOf(DemoBrowserBackup(browserSince - 2 * 86400, 1_286_144), DemoBrowserBackup(browserSince - 5 * 86400 - 60, 402_653, "import")),
                 extra = mapOf(
-                    "hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air 13.6\" · Apple M2 · macOS 15.5.0",
-                    "pick" to mapOf("m" to "apple-m4-pro-mbp14", "os" to "26.3.1"), "sync" to mapOf("on" to false),
+                    "hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3",
+                    "pick" to mapOf("m" to "apple-m4-pro-mbp14", "os" to "26.7.4"), "sync" to mapOf("on" to false),
                     "ker" to mapOf("v" to "159.0.8154.108-cca.2", "auto" to false, "new" to "159.0.8154.108-cca.3"),
                 ),
             ),

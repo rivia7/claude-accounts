@@ -1140,13 +1140,16 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert_eq!((got["item"].str(), got["title"].str()), ("browser_config", "指定 alice(alice) 的浏览器"));
     assert!(got.get("s").is_none() && got["detail"].str().ends_with("拿到这个账号的每台 Mac 下次打开它时都换上"), "{got}");
     let got = ask(pick("apple-m4-mbp14", "27.3.0", true));
-    assert!(ok(&got) && got["text"].str().starts_with("alice(alice) 的浏览器定成了 MacBook Pro 14\""), "{got}");
+    assert!(
+        ok(&got) && got["text"].str().starts_with("alice(alice) 的浏览器定成了 MacBook Pro (14-inch, 2024) · Apple M4 · 10 核"),
+        "{got}"
+    );
     let grant = format!(
         "\nbrowser config set alice(alice@example.com) --model apple-m4-mbp14 --macos 27.3.0 |grant=browser_config:{}:set:apple-m4-mbp14:27.3.0 |",
         kit::sandbox::ident("alice@example.com")
     );
     assert!(said().contains(&grant), "{}", said());
-    assert_eq!(refused(&ask(pick("apple-m6-mini", "26.4.1", false))), ("browser_config_bad".to_string(), true));
+    assert_eq!(refused(&ask(pick("apple-m6-mini-12c", "26.7.4", false))), ("browser_config_bad".to_string(), true));
     // 跟不跟着自动更新内核（cca [codex|agy] browser kernel auto）：不用同意；用 Google Chrome 的照 cca 说的回
     let got = ask(obj! { "v" => 1, "op" => "browser_kernel", "a" => alice.as_str(), "on" => false });
     assert!(ok(&got) && got["text"].str().ends_with("不跟着自动更新"), "{got}");

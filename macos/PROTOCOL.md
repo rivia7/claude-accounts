@@ -586,12 +586,13 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   - `offer`（新加的）：用着 Google Chrome、能换成独立浏览器的账号（只有 `kind` 是 `system-chrome` 的；Intel 的 Mac 上没有）换过去差哪一步，和 `setup` 一样的样子；别的是 null。App 在「更多」里给「换成独立浏览器…」（`action` 是 `ask` 的不给），
     跑的也是 `cca [codex|agy] browser setup KEY`：登录状态会带过去。不催，不算差了什么。
   - `config`（新加的；用 Google Chrome 的是 null）：网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样（docs/dev/browser.md「配置的同步」）：
-    `{"state": "synced", "team": "书房组", "rev": 2, "at_epoch": 1794041000, "by": "mini", "now": {"model": "MacBook Air 13\"", "chip": "Apple M3", "cores": 8, "memory_gb": 8, "screen": "1470×956", "os": "15.5.0", "storage_gb": 256},
-      "theirs": null, "own_kept": true, "pick": {"model": "apple-m3-air13", "os": "15.5.0", "team": true}}`。`state`：`none`（Team 没给它定，这几项 Team 的都是 null）| `first`（还没打开过：第一次打开时用 Team 的）| `synced`（用的就是 Team 的这一版）| `pending`（Team 换了新的一版，下次打开时换上）|
+    `{"state": "synced", "team": "书房组", "rev": 2, "at_epoch": 1794041000, "by": "mini", "now": {"model": "MacBook Air (13-inch, 2025)", "chip": "Apple M4", "cores": 10, "gpu_cores": 8, "memory_gb": 16, "screen": "1470×956", "os": "15.5.0", "storage_gb": 256},
+      "theirs": null, "own_kept": true, "pick": {"model": "apple-m4-air13-8g", "os": "15.5.0", "team": true}}`。`state`：`none`（Team 没给它定，这几项 Team 的都是 null）| `first`（还没打开过：第一次打开时用 Team 的）| `synced`（用的就是 Team 的这一版）| `pending`（Team 换了新的一版，下次打开时换上）|
     `differs`（用的是这台 Mac 自己的，和 Team 的不一样：不悄悄换，App 给「改用 Team 的」），不认识的当 `none`。`rev`、`at_epoch`、`by` 是 Team 的第几版、什么时候、在哪台设备上定的；`now` 是现在这一份（还没有是 null，各项认不出的是 null；
+    `model` 是 Geekbench 单核排行上的机型名（4.1.2 及以前是「MacBook Air 13"」这样的）；`gpu_cores`（新加的）是 GPU 的核数，同一款分 GPU 的核数时分得清（网站看不到，认不出的是 null）；
     `memory_gb`、`storage_gb` 是这台「电脑」的内存、硬盘，GB，总是这一款 Mac 真卖过的那几种之一，App 照写，整 TB 的硬盘写成 TB；4.1.1 及以前的 `memory_gb` 是网页读到的那一档，最多 8），
     `theirs` 是 Team 定的那一份（和现在的一样、没有时是 null）；`own_kept`：这台 Mac 自己原来的还留着，能换回去（`browser config own`）。
-    `pick`（新加的）：能给它指定机型和 macOS 的版本（`browser config set`，4.4b）；现在打不开的是 null，App 不给「机型和系统…」。`model` 是现在的机型的编号、`os` 是系统的版本（下次打开时要用的那一份；还没有的是 null）；
+    `pick`（新加的）：能给它指定机型和 macOS 的版本（`browser config set`，4.4b）；现在打不开的是 null，App 不给「机型和系统…」。`model` 是现在的机型的编号、`os` 是系统的版本（下次打开时要用的那一份：机型不给选了的是接替它的那一款；还没有的是 null）；
     `team`：改的是 Team 给它定的那一份（这台设备管得了这个 Team、用的就是 Team 的）：拿到这个账号的每台 Mac 下次打开时都换上；false 是只改这台 Mac 的。
   - `kernel`（新加的；用 Google Chrome 的、现在打不开的是 null）：`{"version": "159.0.8154.108-cca.2", "auto": false, "newer": "159.0.8154.108-cca.3"}`（docs/dev/browser.md「内核的自动更新」）：`version` 是下次打开它用哪一版 CCA-Chromium，
     `auto` 是跟不跟着自动更新内核（默认跟着；关了的停在 `version` 这一版），`newer` 是停在旧版的、这台 Mac 上已经装着的更新的那一版（没有是 null）。App 给一个开关，运行 `browser kernel auto on|off`（4.4b）。

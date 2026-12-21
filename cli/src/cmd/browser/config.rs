@@ -217,6 +217,8 @@ pub struct Hardware {
     pub model: String,
     pub chip: String,
     pub cores: i64,
+    /// GPU 的核数（目录里那一款写的，Geekbench 排行上同一款分 GPU 的核数）：网站看不到，给人分清是哪一款；没写的是 0
+    pub gpu: i64,
     /// 这台「电脑」的内存（不是网页读到的那个档）；认不出机型、目录里没写它卖过哪几种的是 0
     pub memory_gb: i64,
     pub screen: String,
@@ -234,17 +236,25 @@ pub fn disk_text(gb: i64) -> String {
 }
 
 impl Hardware {
-    /// 照打开时网站会看到的说：内存、硬盘不是这一款卖过的，照打开以前会换成的那样说（identity::settle_hardware），和系统的版本一样
+    /// 照打开时网站会看到的说：机型不再给选了、内存硬盘不是这一款卖过的，照打开以前会换成的那样说（identity::settle_hardware），
+    /// 和系统的版本一样
     pub fn of(fp: &Dict, models: &Dict) -> Hardware {
         let fp = &fp.copy();
         identity::settle_hardware(fp);
+        Hardware::as_is(fp, models)
+    }
+
+    /// 照这份配置现在写着的说，不规整（换以前是什么样）
+    pub fn as_is(fp: &Dict, models: &Dict) -> Hardware {
         let int = |k: &str, d: i64| fp.get(k).and_then(|v| v.as_int()).unwrap_or(d);
         let rec = dict! { "fingerprint" => fp.clone() };
         let said = fp.str("os_version").is_some_and(|s| !s.trim().is_empty());
+        let tier = fp.str("hardware_tier_id").filter(|s| !s.is_empty()).and_then(|id| identity::tier_of(&id));
         Hardware {
             model: fp.str("hardware_tier_id").and_then(|id| models.str(&id)).map(|s| s.to_string()).unwrap_or_default(),
             chip: identity::chip_of(&rec).unwrap_or_default(),
             cores: int("hardware_concurrency", 0),
+            gpu: tier.and_then(|t| t.get("gpu_cores")).and_then(|v| v.as_int()).unwrap_or(0),
             memory_gb: int("memory_gb", 0),
             screen: match (int("screen_width", 0), int("screen_height", 0)) {
                 (w, h) if w > 0 && h > 0 => format!("{w}×{h}"),
@@ -255,11 +265,14 @@ impl Hardware {
         }
     }
 
-    /// `MacBook Pro 14" · Apple M3 Pro · 12 核 · macOS 26.3.1`
+    /// `MacBook Pro (14-inch, 2024) · Apple M4 Pro · 12 核 · 16 核 GPU · macOS 26.7.4`
     pub fn line(&self) -> String {
         let mut parts: Vec<String> = [&self.model, &self.chip].into_iter().filter(|s| !s.is_empty()).cloned().collect();
         if self.cores > 0 {
             parts.push(format!("{} 核", self.cores));
+        }
+        if self.gpu > 0 {
+            parts.push(format!("{} 核 GPU", self.gpu));
         }
         if !self.os.is_empty() {
             parts.push(format!("macOS {}", self.os));
@@ -271,32 +284,33 @@ impl Hardware {
         let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
         let num = |n: i64| if n > 0 { V::Int(n) } else { V::None };
         V::Dict(dict! {
-            "model" => text(&self.model), "chip" => text(&self.chip), "cores" => num(self.cores), "memory_gb" => num(self.memory_gb),
+            "model" => text(&self.model), "chip" => text(&self.chip), "cores" => num(self.cores), "gpu_cores" => num(self.gpu),
+            "memory_gb" => num(self.memory_gb),
             "screen" => text(&self.screen), "os" => text(&self.os), "storage_gb" => num(self.storage_gb),
         })
     }
 }
 
-/// 指纹目录里各档的机型：`{档位的编号: MacBook Pro 14"}`（目录里的名字是「芯片 · 几核 · 机型 (屏幕)」）
+/// 指纹目录里各档的机型（不再给选的也有：说换以前是什么）：`{档位的编号: MacBook Pro (14-inch, 2024)}`。目录里写着 `model` 的照它，
+/// 没写的（以前的、内核带的目录里的）取名字「芯片 · 几核 · 机型 (屏幕)」的最后一段
 pub fn models() -> Dict {
     let out = Dict::new();
-    for tier in tiers() {
-        let (Some(id), Some(label)) = (tier.str("id"), tier.str("label")) else { continue };
+    for tier in identity::mac_tiers() {
+        let Some(id) = tier.str("id") else { continue };
+        if let Some(model) = tier.str("model").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            out.set(&*id, model.as_str());
+            continue;
+        }
+        let Some(label) = tier.str("label") else { continue };
         let Some(last) = label.rsplit(" · ").next() else { continue };
         out.set(&*id, last.split(" (").next().unwrap_or(last).trim());
     }
     out
 }
 
-/// 能选的机型（macOS 的几档，目录里的先后）
+/// 能选的机型：Geekbench 单核排行前 50 的那几款（identity::selectable），目录里的先后（分数高的在前）
 pub fn tiers() -> Vec<Dict> {
-    identity::load_effective_catalog()
-        .list("hardware_tiers")
-        .map(|l| l.items().into_iter().filter_map(|v| v.as_dict()).collect::<Vec<_>>())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|d| d.str("os").as_deref().unwrap_or("macos") == "macos" && d.str("id").is_some_and(|s| !s.is_empty()))
-        .collect()
+    identity::mac_tiers().into_iter().filter(identity::selectable).collect()
 }
 
 /// Team 给这个账号定的配置
@@ -514,7 +528,7 @@ pub fn state_view(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, of: 
         // 能给它指定机型、系统（cca browser config set）：下次打开时是哪个机型、哪个系统；team：改了全组的设备都换
         "pick" => of.map_or(V::None, |t| {
             let x = target_of(rec, was_used, team, Some(t));
-            let fp = x.base.unwrap_or_default();
+            let fp = x.base.map(|fp| settled(&fp)).unwrap_or_default();
             let model = fp.str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default();
             let os = if fp.is_empty() { String::new() } else { identity::os_version_of(&fp) };
             V::Dict(dict! { "model" => text(&model), "os" => text(&os), "team" => x.team.is_some() })
@@ -682,14 +696,17 @@ pub type Refused = (&'static str, String);
 fn tier_named(id: &str) -> Result<Dict, Refused> {
     tiers().into_iter().find(|d| d.str("id").as_deref() == Some(id)).ok_or_else(|| {
         let how = "能选的在 cca browser config models 里";
-        (
-            "browser_config_bad",
-            format!("没有「{}」这个机型：{how}", id.chars().filter(|c| !c.is_control()).take(40).collect::<String>()),
-        )
+        let id: String = id.chars().filter(|c| !c.is_control()).take(40).collect();
+        let why = if identity::tier_of(&id).is_some() {
+            format!("「{id}」这一款不在能选的机型里了（Geekbench 单核排行前 50）：{how}")
+        } else {
+            format!("没有「{id}」这个机型：{how}")
+        };
+        ("browser_config_bad", why)
     })
 }
 
-/// 一个机型给人看的一行：`MacBook Pro 14" · Apple M4 Pro · 14 核`
+/// 一个机型给人看的一行：`MacBook Pro (14-inch, 2024) · Apple M4 Pro · 14 核 · 20 核 GPU`
 fn tier_line(d: &Dict, models: &Dict) -> String {
     let int = |k: &str| d.get(k).and_then(|v| v.as_int()).unwrap_or(0);
     let id = d.str("id").unwrap_or_default();
@@ -697,6 +714,7 @@ fn tier_line(d: &Dict, models: &Dict) -> String {
         model: models.str(&id).map(|s| s.to_string()).unwrap_or_default(),
         chip: d.str("chip").map(|s| s.to_string()).unwrap_or_default(),
         cores: int("hardware_concurrency"),
+        gpu: int("gpu_cores"),
         memory_gb: 0,
         screen: String::new(),
         os: String::new(),
@@ -710,6 +728,7 @@ fn tier_line(d: &Dict, models: &Dict) -> String {
 pub fn pick(fp: &Dict, tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
     let out = fp.copy();
     identity::settle_os_version(&out); // 没写定的先照原来的机型定下：换了机型再照种子挑的话，没说要换的系统也会变
+    identity::settle_hardware(&out); // 不再给选的机型先换成接替它的那一款（打开时也会这样换）：只换系统的也照它要授权、比较
     if let Some(id) = tier {
         identity::apply_tier(&out, &tier_named(id)?);
     }
@@ -780,6 +799,13 @@ fn target(key: &str) -> Target {
     target_of(record_of(&acc).as_ref(), used(&acc), team.as_ref(), view.map(|v| &v.team))
 }
 
+/// 打开时会是的样子（不再给选的机型换成接替它的那一款、内存硬盘这一款卖过的，identity::settle_hardware）：现在是哪一款照它说
+fn settled(fp: &Dict) -> Dict {
+    let out = fp.copy();
+    identity::settle_hardware(&out);
+    out
+}
+
 /// 在这个账号的那一份上换（还没有的新抽一份）
 fn picked(base: Option<&Dict>, tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
     base.map_or_else(|| fresh(tier, os), |fp| pick(fp, tier, os))
@@ -802,7 +828,9 @@ pub fn target_line(key: &str, tier: Option<&str>, os: Option<&str>) -> R<()> {
     let (tid, name) = x.team.clone().unwrap_or_else(|| ("-".into(), x.leaves.clone().unwrap_or_else(|| "-".into())));
     let dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
     let (id, hw) = match &x.base {
-        Some(fp) => (fp.str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default(), Some(Hardware::of(fp, &models))),
+        Some(fp) => {
+            (settled(fp).str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default(), Some(Hardware::of(fp, &models)))
+        }
         None => (String::new(), None),
     };
     out!(
@@ -936,7 +964,7 @@ mod tests {
 
     #[test]
     fn every_field_survives_when_it_is_not_the_default() {
-        let fp = fresh(Some("apple-m3-pro-mbp14"), None).expect("认得的机型"); // 装得上 26.1.0 的
+        let fp = fresh(Some("apple-m4-pro-mbp14-12c"), None).expect("认得的机型"); // 装得上 26.1.0 的
         for (k, v) in [
             ("os_version", V::from("26.1.0")),
             ("canvas_noise", V::Bool(true)),
@@ -1039,13 +1067,13 @@ mod tests {
 
     #[test]
     fn hardware_is_readable() {
-        let d = tiers().into_iter().find(|d| d.str("id").as_deref() == Some("apple-m3-pro-mbp14")).expect("内置目录里有");
-        let fp = fresh(d.str("id").as_deref(), Some("26.3")).expect("认得的机型");
+        let d = tiers().into_iter().find(|d| d.str("id").as_deref() == Some("apple-m4-pro-mbp14-12c")).expect("内置目录里有");
+        let fp = fresh(d.str("id").as_deref(), Some("26.6")).expect("认得的机型");
         let h = Hardware::of(&fp, &models());
-        assert_eq!(h.line(), "MacBook Pro 14\" · Apple M3 Pro · 12 核 · macOS 26.3.0");
+        assert_eq!(h.line(), "MacBook Pro (14-inch, 2024) · Apple M4 Pro · 12 核 · 16 核 GPU · macOS 26.6.0");
         assert_eq!(h.screen, "1512×982");
         assert!(sold(&d, "memory_gb").contains(&h.memory_gb) && sold(&d, "storage_gb").contains(&h.storage_gb), "{h:?}");
-        assert_eq!(h.os, "26.3.0");
+        assert_eq!(h.os, "26.6.0");
         // 4.1.1 及以前抽的：内存没写、网页读到的一律 8，硬盘不看机型。照打开以前会换成的那样说：这一款卖过的
         let old = fp.copy();
         for (k, v) in [("device_memory", 8), ("storage_quota_gb", 256)] {
@@ -1083,27 +1111,31 @@ mod tests {
 
     #[test]
     fn picking_a_mac_and_a_system() {
-        let m3 = fresh(Some("apple-m3-pro-mbp14"), Some("15.7.2")).expect("装得上");
+        let m3 = fresh(Some("apple-m4-pro-mbp14-12c"), Some("15.7.9")).expect("装得上");
         // 只换系统：机型、种子都不动
-        let up = pick(&m3, None, Some("26.3")).expect("装得上");
-        assert_eq!(up.str("os_version").as_deref(), Some("26.3.0"));
+        let up = pick(&m3, None, Some("26.6")).expect("装得上");
+        assert_eq!(up.str("os_version").as_deref(), Some("26.6.0"));
         assert_eq!(up.str("hardware_tier_id"), m3.str("hardware_tier_id"));
         same_seed_parts(&m3, &up);
         assert!(!same(&m3, &up), "换了系统不是同一份");
         // 只换机型：现在的系统装得上就不变，装不上的用它装得上的最新一版
         let m4 = pick(&m3, Some("apple-m4-mbp14"), None).expect("认得的机型");
-        assert_eq!((m4.str("os_version").as_deref(), m4.str("chip").as_deref()), (Some("15.7.2"), Some("Apple M4")));
+        assert_eq!((m4.str("os_version").as_deref(), m4.str("chip").as_deref()), (Some("15.7.9"), Some("Apple M4")));
         same_seed_parts(&m3, &m4);
         let m6 = pick(&m3, Some("apple-m6-mbp14"), None).expect("认得的机型");
         assert_eq!(m6.str("os_version"), identity::os_versions_of(&m6).last().map(|s| s.as_str().into()));
         assert!(identity::os_versions_of(&m6).len() > 1, "M6 装得上不止一版：最新的和最早的不一样，测得出来");
         // 一起指定；写的是装不上的系统：说清楚最早是哪一版，不悄悄换一个
-        let both = pick(&m3, Some("apple-m5-mbp14"), Some("26.3.1")).expect("装得上");
-        assert_eq!(Hardware::of(&both, &models()).line(), "MacBook Pro 14\" · Apple M5 · 10 核 · macOS 26.3.1");
-        let (code, why) = pick(&m3, Some("apple-m6-mbp14"), Some("15.7.2")).expect_err("M6 装不了 macOS 15");
+        let both = pick(&m3, Some("apple-m5-mbp14"), Some("26.5.1")).expect("装得上");
+        assert_eq!(
+            Hardware::of(&both, &models()).line(),
+            "MacBook Pro (14-inch, 2025) · Apple M5 · 10 核 · 10 核 GPU · macOS 26.5.1"
+        );
+        let (code, why) = pick(&m3, Some("apple-m6-mbp14"), Some("15.7.9")).expect_err("M6 装不了 macOS 15");
         assert_eq!(code, "browser_config_bad");
-        assert!(why.contains("macOS 15.7.2") && why.contains("macOS 27.2.0"), "{why}");
-        for bad in ["10.15.7", "x", "26.3.1.1", "99"] {
+        assert!(why.contains("macOS 15.7.9") && why.contains("macOS 27.2.0"), "{why}");
+        // 不在能选的里的（写错的、占有率低的 26.3.1）：说能选的在哪
+        for bad in ["10.15.7", "x", "26.3.1.1", "99", "26.3.1"] {
             let (_, why) = pick(&m3, None, Some(bad)).expect_err(bad);
             assert!(why.contains("config models"), "{why}");
         }
@@ -1111,10 +1143,37 @@ mod tests {
         let old = m3.copy();
         old.set("os_version", "");
         let was = identity::os_version_of(&old);
-        let now = pick(&old, Some("apple-m3-air13"), None).expect("认得的机型");
+        let now = pick(&old, Some("apple-m4-mbp14"), None).expect("认得的机型");
         assert_eq!(now.str("os_version").as_deref(), Some(was.as_str()));
         // 什么都不指定：还是同一份
         assert!(same(&m3, &pick(&m3, None, None).expect("没什么要查的")));
+    }
+
+    #[test]
+    fn models_that_left_the_fifty_cannot_be_picked() {
+        // 不给选了（掉出 Geekbench 单核排行前 50）：说清楚，不当成不认得
+        let (code, why) = fresh(Some("apple-m3-pro-mbp14"), None).expect_err("不给选了");
+        assert_eq!(code, "browser_config_bad");
+        assert!(why.contains("不在能选的机型里了") && why.contains("config models"), "{why}");
+        assert!(!tiers().iter().any(|d| d.str("id").as_deref() == Some("apple-m3-pro-mbp14")));
+        assert!(!catalog_doc()
+            .list("models")
+            .expect("有")
+            .items()
+            .iter()
+            .filter_map(|v| v.as_dict())
+            .any(|m| m.at("id").py_str() == "apple-m3-pro-mbp14"));
+        // 用着它的：只换系统时机型换成接替它的那一款（打开时也会这样换），说的、比的、要授权的都是换了以后的
+        let old = fresh(Some("apple-m4-pro-mbp14-12c"), Some("15.7.9")).expect("装得上");
+        identity::apply_tier(&old, &identity::tier_of("apple-m3-pro-mbp14").expect("还认得"));
+        let next = identity::tier_of("apple-m3-pro-mbp14").and_then(|t| t.str("replaced_by").map(|s| s.to_string())).expect("有");
+        let up = pick(&old, None, Some("26.6")).expect("装得上");
+        assert_eq!(
+            (up.str("hardware_tier_id").map(|s| s.to_string()), up.str("os_version").as_deref()),
+            (Some(next.clone()), Some("26.6.0"))
+        );
+        assert!(same(&settled(&old), &pick(&old, None, None).expect("没什么要查的")), "没指定什么：就是打开时会换成的那一份");
+        assert_eq!(Hardware::of(&old, &models()).line(), Hardware::of(&settled(&old), &models()).line(), "给人看的是换了以后的");
     }
 
     #[test]
@@ -1135,12 +1194,15 @@ mod tests {
             let fp = fresh(Some(&id), None).expect("认得的机型");
             assert_eq!(fp.str("os_version").map(|s| s.to_string()), newest(&id), "只指定机型的：{id}");
         }
-        // 自己选的、以前定下的照旧：目录里有了新的也不跟着变
-        let old = fresh(Some("apple-m1-air13"), Some("15.3.1")).expect("装得上");
-        assert_eq!(
-            (identity::os_version_of(&old), pick(&old, None, None).expect("没什么要查的").str("os_version")),
-            ("15.3.1".into(), Some("15.3.1".into()))
-        );
+        // 自己选的、以前定下的照旧：目录里有了新的也不跟着变，不在能选的里了（只留占有率高的，15.3.1 拿掉了）也不变
+        for was in ["15.8.3", "15.3.1"] {
+            let old = fresh(Some("apple-m4-mbp14"), Some("15.8.3")).expect("装得上");
+            old.set("os_version", was);
+            assert_eq!(
+                (identity::os_version_of(&old), pick(&old, None, None).expect("没什么要查的").str("os_version")),
+                (was.into(), Some(was.into()))
+            );
+        }
     }
 
     #[test]
@@ -1152,7 +1214,7 @@ mod tests {
         for m in doc.list("models").expect("有").items().iter().filter_map(|v| v.as_dict()) {
             let id = m.str("id").expect("有编号").to_string();
             let from = m.at("from").as_int().expect("有") as usize;
-            assert!(m.str("name").is_some_and(|n| n.contains("Apple M") && n.ends_with('核')), "{id}");
+            assert!(m.str("name").is_some_and(|n| n.contains(" · Apple ") && n.ends_with("核 GPU")), "{id}");
             let base = fresh(Some(&id), None).expect("认得的机型");
             for (i, v) in pool.iter().enumerate() {
                 assert_eq!(pick(&base, None, Some(v)).is_ok(), i >= from, "{id} {v}");

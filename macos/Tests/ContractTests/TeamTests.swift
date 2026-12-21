@@ -211,7 +211,7 @@ func teamBrowserFixtureTests() {
               Texts.teamBrowser(p, now: now, calendar: utc) == "浏览器服务：2/20 个账号用独立浏览器，2027 年 11 月 7 日到期"
               && Texts.browserPlanName("Pro") == "浏览器服务：Pro 套餐")
         check("给一个账号定的配置：机型 · 芯片 · 第几版；还没定的照说；谁在哪天定的在悬停里",
-              Texts.teamBrowserConfig(p?.config(bob)) == "MacBook Air 13\" · Apple M3 · 第 2 版" && Texts.teamBrowserConfig(nil) == "还没定配置"
+              Texts.teamBrowserConfig(p?.config(bob)) == "MacBook Air (13-inch, 2025) · Apple M4 · 第 2 版" && Texts.teamBrowserConfig(nil) == "还没定配置"
               && Texts.teamBrowserConfigBy(p?.config(bob), now: now, calendar: utc) == "11 月 4 日在 studio-mac 上定的" && Texts.teamBrowserConfigBy(nil, now: now) == nil)
     }
     func tier(_ d: String) -> PlanTier? {

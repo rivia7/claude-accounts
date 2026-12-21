@@ -139,7 +139,7 @@ func browserProtocolTests() {
           && erin?.kind == nil && erin?.setup == nil && erin?.config == nil && erin?.canSwitch == false && erin?.usesChrome == false)
     check("state 里启用了的有云端、内核、能指定机型和系统（管理员的改 Team 定的那一份，说清楚别的 Mac 也会换）；用 Google Chrome 的都没有",
           bob?.cloud == .save && bob?.kernel?.auto == true && bob?.kernel?.version == "159.0.8154.108-cca.3" && bob?.kernel?.newer == nil
-          && bob?.config?.pick?.model == "apple-m3-air13" && bob?.config?.pick?.os == "15.6.1" && bob?.config?.pick?.team == true
+          && bob?.config?.pick?.model == "apple-m4-air13-8g" && bob?.config?.pick?.os == "15.8.4" && bob?.config?.pick?.team == true
           && grace?.kernel?.auto == false && grace?.kernel?.newer == "159.0.8154.108-cca.3" && grace?.config?.pick?.team == false
           && carol?.browser?.cloud == nil && carol?.browser?.kernel == nil && carol?.browser?.config?.pick == nil && dave?.cloud == nil && erin?.kernel == nil
           && bob?.config?.pick.map { Texts.browserPickHelp($0, team: "书房组") } == "选网站看到的是哪种 Mac、哪一版 macOS。这是「书房组」定的，拿到这个账号的 Mac 都会换")
@@ -151,24 +151,24 @@ func browserProtocolTests() {
               return s.map(Texts.browserStep) == title && s?.action.map(Texts.browserStepAction) == button && s?.canContinue == true
           } && setupDoc("slot", "ask").map(Texts.browserStep) == "请 Team 的管理员启用" && setupDoc("slot", "ask")?.canContinue == false)
     check("网站看到的是什么样的电脑：机型 · 芯片 · macOS 的版本；用 Google Chrome 的就写它；还没打开过的说什么时候定；旧版 cca 只有芯片",
-          Texts.browserComputer(bob) == "MacBook Air 13\" · Apple M3 · macOS 15.6.1" && Texts.browserComputer(grace) == "MacBook Pro 14\" · Apple M3 Pro · macOS 15.6.1"
+          Texts.browserComputer(bob) == "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4" && Texts.browserComputer(grace) == "MacBook Pro (14-inch, 2024) · Apple M4 Pro · macOS 15.8.4"
           && Texts.browserComputer(carol?.browser) == "Google Chrome" && Texts.browserComputerNote(carol?.browser) == "用这个账号自己的资料和出口打开"
           && Texts.browserComputer(nil) == "第一次打开时定下来" && Texts.browserHardware(nil) == nil)
     func note(_ state: String, theirs: Bool = true) -> String {
         var config: [String: Any] = ["state": state, "team": "书房组"]
-        if theirs { config["theirs"] = ["model": "MacBook Air 13\"", "chip": "Apple M2"] }
+        if theirs { config["theirs"] = ["model": "MacBook Air (13-inch, 2025)", "chip": "Apple M4"] }
         return Texts.browserComputerNote(Account.sample(["key": "x@example.com", "kind": "oauth", "can": ["browser": true],
                                                          "browser": ["config": config]], tool: .claude).browser)
     }
     check("和 Team 定的一样不一样：一句话说清楚；不一样的说 Team 定的是什么",
           Texts.browserComputerNote(bob) == "网站看到的电脑，和「书房组」定的一致"
-          && Texts.browserComputerNote(grace) == "网站看到的电脑，和「书房组」定的不一样（MacBook Air 13\" · Apple M2 · macOS 15.5）"
-          && note("pending") == "「书房组」换了新的一版（MacBook Air 13\" · Apple M2），下次打开时换上"
-          && note("first") == "用「书房组」定的：MacBook Air 13\" · Apple M2" && note("first", theirs: false) == "用「书房组」定的那一份"
+          && Texts.browserComputerNote(grace) == "网站看到的电脑，和「书房组」定的不一样（MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3）"
+          && note("pending") == "「书房组」换了新的一版（MacBook Air (13-inch, 2025) · Apple M4），下次打开时换上"
+          && note("first") == "用「书房组」定的：MacBook Air (13-inch, 2025) · Apple M4" && note("first", theirs: false) == "用「书房组」定的那一份"
           && note("none") == "网站看到的电脑：定下来以后一直是这一台" && Texts.browserComputerNote(nil) == "网站看到的电脑：定下来以后一直是这一台")
     check("悬停说细节：几核、内存、屏幕、系统，编号的前 8 位、哪天在哪台设备上建的、用的哪一版内核；导入的说从哪来；还没打开过的照说",
           Texts.browserDetail(bob, now: now, calendar: utc)
-              == "8 核，内存 16 GB，硬盘 512 GB，屏幕 1470×956，macOS 15.6.1\n资料编号 9f2c41d0，11 月 1 日在 mini 上建的\n内核 CCA-Chromium 159.0.8154.108-cca.3，跟着自动更新"
+              == "10 核，8 核 GPU，内存 16 GB，硬盘 512 GB，屏幕 1470×956，macOS 15.8.4\n资料编号 9f2c41d0，11 月 1 日在 mini 上建的\n内核 CCA-Chromium 159.0.8154.108-cca.3，跟着自动更新"
           && Texts.browserDetail(grace, now: now, calendar: utc).hasSuffix("\n内核停在 CCA-Chromium 159.0.8154.108-cca.2（这台 Mac 上已经有 159.0.8154.108-cca.3）")
           && Texts.browserDetail(dave, now: now, calendar: utc).hasSuffix("在 mac-air 上建的\n从 mac-air 导入（11 月 5 日导出）")
           && Texts.browserDetail(carol?.browser, now: now, calendar: utc) == "还没打开过这个账号的浏览器")

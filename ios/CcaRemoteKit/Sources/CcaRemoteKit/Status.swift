@@ -749,7 +749,7 @@ public struct HostMacs: Sendable, Equatable {
     public struct Model: Sendable, Equatable, Identifiable {
         /// cca 的编号（`apple-m4-mbp14`）：请那台电脑换时交给它（ManageOp.browserPick）
         public let id: String
-        /// 「MacBook Pro 14" · Apple M4 · 10 核」
+        /// 「MacBook Pro (14-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU」
         public let name: String
         /// 它最早装得上 systems 的第几个（从 0 数）
         public let from: Int

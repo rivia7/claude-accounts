@@ -2326,7 +2326,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if cx.manage {
         d.set("manage", true);
-        // 有账号能指定机型、系统（browser.pick）的才带：一份约一千字节，不在少放的先后里
+        // 有账号能指定机型、系统（browser.pick）的才带：50 款，JSON 约六千字节、压过的不到一千，不在少放的先后里
         if let Some(m) = cx.macs.filter(|_| accts.iter().any(|a| a.can_pick())) {
             d.set("browser_macs", m);
         }
@@ -3260,8 +3260,13 @@ mod tests {
             let from = m.get("from").and_then(|n| n.as_int()).unwrap();
             assert!((from as usize) < systems.len() && m.str("name").is_some_and(|s| !s.is_empty()), "{}", V::Dict(m).py_repr());
         }
-        let size = json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact()).len();
-        assert!(size < 2500, "整机一份，不在少放的先后里：别长得太多（{size}）");
+        let text = json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact());
+        let packed = crate::py::zlib::compress(text.as_bytes(), 9).len();
+        assert!(
+            text.len() < 7000 && packed < 1200,
+            "整机一份，不在少放的先后里：别长得太多（{} 字节，压过的 {packed}）",
+            text.len()
+        );
         // 一键备份、一起开关自动同步：能管理的手机，有账号带着浏览器的才说
         let all = |manage: bool, accts: &[&Acct]| {
             doc_for(&P, accts, &Ctx { manage, ..cx(None) }, full(4)).get("browser_all").and_then(|v| v.as_bool())

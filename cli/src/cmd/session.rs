@@ -378,7 +378,7 @@ pub struct BrowserLaunchVars {
     pub accept_lang: String,
 }
 
-/// `browser.json` 里记着上次去要「内存、硬盘换成这一款卖过的」那份授权没要到的时间（`Prepared::Refit`）：这么久以内不再要
+/// `browser.json` 里记着上次去要「换成一台真有的、能选的 Mac」那份授权没要到的时间（`Prepared::Refit`）：这么久以内不再要
 const REFIT_FAILED: &str = "refit_failed";
 const REFIT_RETRY: f64 = 12.0 * 3600.0;
 
@@ -389,14 +389,15 @@ pub enum Prepared {
     Dedicated(BrowserLaunchVars),
     /// 内核要自己验授权，手里没有这份配置的：放开锁向网关要一份，再来一遍
     License(Box<super::browser::license::Want>),
-    /// 内存、硬盘要换成这一款卖过的（identity::settle_hardware），手里只有原来那一份的授权：放开锁去要新的一份，要到了再来一遍时换上，
+    /// 机型、内存、硬盘要换（identity::settle_hardware：不再给选的机型换成接替它的那一款，内存、硬盘换成这一款卖过的），手里只有原来那一份的
+    /// 授权：放开锁去要新的一份，要到了再来一遍时换上，
     /// 没要到的再来一遍时 `refit` 给 false，照原来的打开（原来的授权还能用，不因为这个打不开）
     Refit(Box<super::browser::license::Want>),
 }
 
 /// 浏览器冷启动前的准备：写 WebRTC 与首次启动偏好，补齐账号的记录。启用了独立浏览器的用 `CCA-Chromium`：换内核版本时清缓存，写
 /// `<chrome>/cca-identity.json`（连同内核自己验的授权，license.rs）和一次性的 OSCrypt 密钥文件；没启用的和以前一样用本机的 Google Chrome。
-/// 换了一种浏览器的，登录状态也搬过来（switch.rs）：别的都备齐了才搬，搬完就打开。refit：内存、硬盘不是这一款卖过的，要不要先去要换了以后的授权
+/// 换了一种浏览器的，登录状态也搬过来（switch.rs）：别的都备齐了才搬，搬完就打开。refit：机型、内存、硬盘要换的，要不要先去要换了以后的授权
 pub fn prepare_browser_launch(key: &str, wanted_tz: &str, refit: bool) -> R<Prepared> {
     use super::browser::{identity, kernel, license, setup, switch, sync};
     let (_, email) = parse_key(key);
@@ -451,17 +452,27 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str, refit: bool) -> R<Prep
     ]
     .contains(&true);
     let level = kernel::license_level(&active.app_path);
-    // 内存、硬盘不是这一款 Mac 卖过的（4.1.1 及以前抽的）换成它卖过的：网页读到的内存、存储的上限跟着变，验授权的内核要另一份授权。
-    // 手里只有原来那份的授权时先去要（Refit），没要到的照原来的打开、下次再要；本来就要去要授权的直接要换了以后的
+    // 机型不再给选了的（掉出 Geekbench 单核排行前 50）换成接替它的那一款，内存、硬盘不是这一款 Mac 卖过的（4.1.1 及以前抽的）换成它卖过的：
+    // 网站看到的跟着变，验授权的内核要另一份授权。手里只有原来那份的授权时先去要（Refit），没要到的照原来的打开、下次再要；
+    // 本来就要去要授权的直接要换了以后的
     let fitted = fp.copy();
     let mut ask = None;
     if identity::settle_hardware(&fitted) {
         let want_of = |x: &Dict| access.as_ref().and_then(|a| license::Want::of(a, x));
         let held_for = |x: &Dict| want_of(x).is_some_and(|w| w.held(&rec).is_some());
         if level == 0 || held_for(&fitted) || !held_for(&fp) {
-            // 网站见过原来那样的（浏览器开过）、看到的变了才说
+            // 网站见过原来那样的（浏览器开过）、看到的变了才说：换了一款 Mac（原来的不在能选的里了），或者只是内存、硬盘
+            let model = |x: &Dict| x.str("hardware_tier_id").map(|s| s.to_string());
             let seen = |x: &Dict| ["device_memory", "storage_quota_gb"].map(|k| x.get(k).and_then(|v| v.as_int()));
-            if was_used && seen(&fp) != seen(&fitted) {
+            if was_used && model(&fp) != model(&fitted) {
+                use super::browser::config::{models, Hardware};
+                let models = models();
+                err!(
+                    "这个账号的浏览器换成了 {}：原来的 {} 不在能选的机型里了（Geekbench 单核排行前 50）",
+                    Hardware::as_is(&fitted, &models).line(),
+                    Hardware::as_is(&fp, &models).line()
+                );
+            } else if was_used && seen(&fp) != seen(&fitted) {
                 let h = super::browser::config::Hardware::of(&fitted, &Dict::new());
                 err!(
                     "这个账号的浏览器换成了这一款 Mac 真有的内存、硬盘：内存 {} GB、硬盘 {}",

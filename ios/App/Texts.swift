@@ -947,7 +947,7 @@ enum Texts {
 
     static let browserNeedNote = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
 
-    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3 · macOS 15.6.1」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，
+    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，
     /// 还没打开过的说什么时候定
     static func browserComputer(_ b: AccountBrowser) -> String { b.hardware ?? b.chip ?? "第一次打开时定下来" }
 

@@ -103,24 +103,31 @@ pub fn load_effective_catalog() -> Dict {
     got
 }
 
+/// 目录里一款机型的这几项是 cca 自己的（cca-browser 的那一份没有）：最早装得上的系统、卖过的内存和硬盘、Geekbench 排行上的编号、
+/// 不再给选的换成哪一款、机型的名字、GPU 的核数
+const CCA_TIER_KEYS: [&str; 7] = ["min_os", "memory_gb", "storage_gb", "geekbench", "replaced_by", "model", "gpu_cores"];
+
 fn merge_catalogs(base: &Dict, inc: &Dict) -> Dict {
     let out = base.copy();
-    // 1. OS 版本池求并集并按版本号排序
-    if let (Some(b_os), Some(i_os)) = (base.dict("os_versions"), inc.dict("os_versions")) {
+    // 两份都有的照目录的版本（catalog_version）新的那一份；一样新的用内置的（内核带的那一份是 cca-browser 的，可能还是改以前的样子：
+    // 像 Mac mini M6 写成 10 核，系统还列着占有率低了的那几版）
+    let newer =
+        ver_tuple(&inc.str("catalog_version").unwrap_or_default()) > ver_tuple(&base.str("catalog_version").unwrap_or_default());
+    // 1. 系统的版本：新的那一份写了的那种系统整个用它的（不并在一起：内置的删掉的版本，旧的那一份不会又加回来），按版本号排
+    if let (true, Some(b_os), Some(i_os)) = (newer, base.dict("os_versions"), inc.dict("os_versions")) {
         let merged_os = b_os.copy();
         for plat in ["macos", "windows", "linux"] {
-            let mut set: Vec<String> = b_os
-                .list(plat)
-                .map(|l| l.items().into_iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            if let Some(il) = i_os.list(plat) {
-                for item in il.items() {
-                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        if !set.iter().any(|x| x == s) {
-                            set.push(s.to_string());
-                        }
+            let Some(il) = i_os.list(plat) else { continue };
+            let mut set: Vec<String> = Vec::new();
+            for item in il.items() {
+                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !set.iter().any(|x| x == s) {
+                        set.push(s.to_string());
                     }
                 }
+            }
+            if set.is_empty() {
+                continue;
             }
             set.sort_by_key(|v| ver_tuple(v));
             merged_os.set(plat, V::List(List::from_vec(set.into_iter().map(V::from).collect())));
@@ -135,8 +142,11 @@ fn merge_catalogs(base: &Dict, inc: &Dict) -> Dict {
             let Some(d) = item.as_dict() else { continue };
             let Some(id) = d.str("id").filter(|s| !s.is_empty()) else { continue };
             if let Some(slot) = tiers.iter_mut().find(|t| t.str("id").as_deref() == Some(&*id)) {
-                // 那一份可能还不认得这几项（cca-browser 的目录没有，它规整目录时也只留它认得的）：留着内置的
-                for k in ["min_os", "memory_gb", "storage_gb"] {
+                if !newer {
+                    continue;
+                }
+                // cca 自己的几项那一份没有（cca-browser 规整目录时也只留它认得的）：留着内置的
+                for k in CCA_TIER_KEYS {
                     if let Some(v) = slot.get(k).filter(|_| !d.has(k)) {
                         d.set(k, v);
                     }
@@ -259,26 +269,55 @@ pub fn fit_hardware(fp: &Dict, tier: &Dict) -> bool {
     changed
 }
 
-/// [`fit_hardware`]，机型照这份配置的 `hardware_tier_id` 在目录里找；认不出的不动。打开浏览器以前、打包和比较配置、给人看的时候都照它：
-/// 以前抽的不看机型（4.1.1 及以前：硬盘在 256 GB～2 TB 里随便挑，网页读到的内存一律 8 GB），会有「M4 Max、8 GB 内存、256 GB 硬盘」这种
-/// 不存在的 Mac。只看种子和这份配置本身：各台设备算出来一样，Team 的那一份不用重新发
+/// 能选、能抽的机型：目录里照 Geekbench 单核排行前 50 写的那几款（有 `geekbench`）。不再给选的（`replaced_by`）、只在内核带的目录里有的
+/// 认得，不给选
+pub fn selectable(tier: &Dict) -> bool {
+    tier.str("geekbench").is_some_and(|s| !s.is_empty()) && tier.str("replaced_by").is_none_or(|s| s.is_empty())
+}
+
+/// 目录里 macOS 的各档机型（目录里的先后）
+pub fn mac_tiers() -> Vec<Dict> {
+    load_effective_catalog()
+        .list("hardware_tiers")
+        .map(|l| l.items().into_iter().filter_map(|v| v.as_dict()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.str("os").as_deref().unwrap_or("macos") == "macos" && d.str("id").is_some_and(|s| !s.is_empty()))
+        .collect()
+}
+
+/// 这份配置的机型现在该是哪一档：不再给选的（`replaced_by`）顺着换成它指的那一款；认不出的是 None
+fn settled_tier(id: &str) -> Option<Dict> {
+    let mut tier = tier_of(id)?;
+    for _ in 0..8 {
+        let Some(next) = tier.str("replaced_by").filter(|s| !s.is_empty()).and_then(|n| tier_of(&n)) else { break };
+        tier = next;
+    }
+    Some(tier)
+}
+
+/// 让一份配置是目录里一台真有的 Mac，机型照这份配置的 `hardware_tier_id` 在目录里找，认不出的不动：
+/// - 这一款不再给选了的（掉出 Geekbench 单核排行前 50、目录写错了的，`replaced_by`）换成它指的那一款（同一类里分数最接近的）：
+///   机型那几项照新的那一款写（[`apply_tier`]，内存、硬盘新的那一款也卖的不动）。系统不动，新的那一款装不上的照它装得上的最早一版报
+///   （[`os_version_of`]）。一个编号说的那一款定了就不改：改正是加一个新的编号、旧的指过去
+/// - 内存、硬盘不是这一款卖过的换成卖过的（[`fit_hardware`]）：4.1.1 及以前抽的不看机型，会有「M4 Max、8 GB 内存、256 GB 硬盘」
+///
+/// 打开浏览器以前、打包和比较配置、给人看的时候都照它。只看目录、种子和这份配置本身：各台设备算出来一样，Team 的那一份不用重新发
 pub fn settle_hardware(fp: &Dict) -> bool {
-    fp.str("hardware_tier_id").filter(|s| !s.is_empty()).and_then(|id| tier_of(&id)).is_some_and(|tier| fit_hardware(fp, &tier))
+    let Some(id) = fp.str("hardware_tier_id").filter(|s| !s.is_empty()) else { return false };
+    let Some(tier) = settled_tier(&id) else { return false };
+    if tier.str("id").as_deref() != Some(&*id) {
+        apply_tier(fp, &tier);
+        return true;
+    }
+    fit_hardware(fp, &tier)
 }
 
 /// 按权重随机抽取一个 macOS Apple Silicon 硬件档位，生成账号固定的 `fingerprint` 配置（写进 `browser.json`）
 pub fn sample_apple_silicon_fingerprint() -> Dict {
     let cat = load_effective_catalog();
-    let mut tiers: Vec<Dict> = cat
-        .list("hardware_tiers")
-        .map(|l| {
-            l.items()
-                .into_iter()
-                .filter_map(|v| v.as_dict())
-                .filter(|d| d.str("os").as_deref().unwrap_or("macos") == "macos")
-                .collect()
-        })
-        .unwrap_or_default();
+    // 只在能选的那几款（Geekbench 单核排行前 50）里抽
+    let mut tiers: Vec<Dict> = mac_tiers().into_iter().filter(selectable).collect();
 
     let seed = generate_seed();
     let chosen = if tiers.is_empty() {
@@ -478,8 +517,8 @@ fn min_os(tier: Option<&Dict>, chip: &str) -> String {
     }
 }
 
-/// 目录里 macOS 的这一档（`hardware_tier_id`）
-fn tier_of(id: &str) -> Option<Dict> {
+/// 目录里 macOS 的这一档（`hardware_tier_id`），不再给选的也认得
+pub fn tier_of(id: &str) -> Option<Dict> {
     let all = load_effective_catalog().list("hardware_tiers")?;
     all.items().into_iter().filter_map(|v| v.as_dict()).find(|d| d.str("id").as_deref() == Some(id))
 }
@@ -888,7 +927,7 @@ mod tests {
         for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
             assert_eq!(fp.get(k).and_then(|v| v.as_bool()), Some(false), "默认关闭破坏标准 Web API 行为的 {k}");
         }
-        assert!(chip_of(&dict! { "fingerprint" => fp.clone() }).unwrap_or_default().starts_with("Apple M"));
+        assert!(chip_of(&dict! { "fingerprint" => fp.clone() }).unwrap_or_default().starts_with("Apple "));
 
         // 旧版（无 fp_v）带噪声的记录经 valid_fingerprint 自动升级为干净配置，同时保留固定的 seed 与硬件档位
         let legacy_fp = dict! {
@@ -996,15 +1035,15 @@ mod tests {
         let again = old("apple-m4-max-mbp16", 256);
         settle_hardware(&again);
         assert!(V::Dict(again).py_eq(&V::Dict(max)), "各台设备换出来一样");
-        // 那一款真有 8 GB 的：网页看到的什么都不变，只是记下内存
+        // 那一款真有 8 GB 的：网页看到的什么都不变，只是记下内存（M1 的 Air 不给选了，打开时还要换机型：这里只看内存、硬盘）
         let air = old("apple-m1-air13", 256);
-        assert!(settle_hardware(&air));
+        assert!(fit_hardware(&air, &tier("apple-m1-air13")));
         assert_eq!([int(&air, "memory_gb"), int(&air, "device_memory"), int(&air, "storage_quota_gb")], [8, 8, 256]);
         assert_eq!(fixed_part(&air).get("device_memory").and_then(|v| v.as_int()), Some(8));
         // 比哪一档都大的硬盘换成最大的；认不出的机型不动
-        let big = old("apple-m1-air13", 65_536);
+        let big = old("apple-m4-mbp14", 65_536);
         settle_hardware(&big);
-        assert_eq!(int(&big, "storage_quota_gb"), *tier_options(&tier("apple-m1-air13"), "storage_gb").last().expect("有"));
+        assert_eq!(int(&big, "storage_quota_gb"), *tier_options(&tier("apple-m4-mbp14"), "storage_gb").last().expect("有"));
         let unknown = old("someone-elses-mac", 256);
         assert!(!settle_hardware(&unknown) && int(&unknown, "memory_gb") == 0);
     }
@@ -1016,7 +1055,7 @@ mod tests {
         apply_tier(&fp, &tier("apple-m1-air13"));
         fp.set("memory_gb", 16);
         fp.set("storage_quota_gb", 1024);
-        settle_hardware(&fp);
+        fit_hardware(&fp, &tier("apple-m1-air13"));
         assert_eq!([int(&fp, "memory_gb"), int(&fp, "device_memory"), int(&fp, "storage_quota_gb")], [16, 16, 1024]);
         // M4 Max 也有 1 TB 的，没有 16 GB 的
         apply_tier(&fp, &tier("apple-m4-max-mbp16"));
@@ -1034,27 +1073,120 @@ mod tests {
 
     #[test]
     fn a_kernel_catalog_without_the_options_keeps_ours() {
-        // cca-browser 规整目录时只留它认得的几项：内核带来的那一份没有 min_os、内存、硬盘
+        // cca-browser 规整目录时只留它认得的几项：内核带来的那一份没有 min_os、内存、硬盘、Geekbench 的编号这些
         let base = builtin_catalog();
-        let theirs = dict! {
-            "hardware_tiers" => V::List(List::from_vec(vec![V::Dict(dict! {
-                "id" => "apple-m4-max-mbp16", "os" => "macos", "chip" => "Apple M4 Max", "device_memory" => 8, "weight" => 3,
-            })])),
-        };
-        let merged = merge_catalogs(&base, &theirs);
-        let t = merged
-            .list("hardware_tiers")
-            .expect("有")
-            .items()
-            .into_iter()
-            .filter_map(|v| v.as_dict())
-            .find(|d| d.str("id").as_deref() == Some("apple-m4-max-mbp16"))
-            .expect("还在");
         let ours = tier_of("apple-m4-max-mbp16").expect("内置的");
-        for k in ["min_os", "memory_gb", "storage_gb"] {
-            assert!(t.get(k).is_some_and(|v| ours.get(k).is_some_and(|o| o.py_eq(&v))), "{k} 留着内置的");
+        let theirs = |version: &str| {
+            dict! {
+                "catalog_version" => version,
+                "os_versions" => dict! { "macos" => V::List(List::from_vec(vec![V::from("27.3.0"), V::from("14.0.0")])) },
+                "hardware_tiers" => V::List(List::from_vec(vec![V::Dict(dict! {
+                    "id" => "apple-m4-max-mbp16", "os" => "macos", "chip" => "Apple M4 Max", "device_memory" => 8, "weight" => 3,
+                })])),
+            }
+        };
+        let macos = |cat: &Dict| -> Vec<String> {
+            cat.dict("os_versions")
+                .and_then(|d| d.list("macos"))
+                .map(|l| l.items().iter().map(|v| v.py_str()).collect())
+                .unwrap_or_default()
+        };
+        // 系统的版本：新的那一份整个用它的；不比内置的新的不并进来（内置的删掉的不会又回来）
+        assert_eq!(macos(&merge_catalogs(&base, &theirs("2099.1.1"))), ["14.0.0", "27.3.0"]);
+        assert_eq!(macos(&merge_catalogs(&base, &theirs("2026.12.3"))), macos(&base));
+        let merged_tier = |inc: &Dict| {
+            merge_catalogs(&base, inc)
+                .list("hardware_tiers")
+                .expect("有")
+                .items()
+                .into_iter()
+                .filter_map(|v| v.as_dict())
+                .find(|d| d.str("id").as_deref() == Some("apple-m4-max-mbp16"))
+                .expect("还在")
+        };
+        // 比内置的新的：照它的，cca 自己的几项留着内置的
+        let t = merged_tier(&theirs("2099.1.1"));
+        for k in CCA_TIER_KEYS {
+            assert!(ours.get(k).is_none_or(|o| t.get(k).is_some_and(|v| o.py_eq(&v))), "{k} 留着内置的");
         }
+        assert!(selectable(&t), "还能选");
         assert_eq!(int(&t, "weight"), 3, "别的照它的");
+        // 不比内置的新（内核带的多半是 cca-browser 改正以前的那一份）：用内置的
+        for old in ["", "2026.12.3", &base.str("catalog_version").expect("内置的有版本")] {
+            assert!(V::Dict(merged_tier(&theirs(old))).py_eq(&V::Dict(ours.clone())), "{old}");
+        }
+    }
+
+    #[test]
+    fn the_fifty_from_geekbench() {
+        let all = mac_tiers();
+        let fifty: Vec<Dict> = all.iter().filter(|t| selectable(t)).cloned().collect();
+        assert_eq!(fifty.len(), 50, "Geekbench 单核排行前 50");
+        let mut ids = std::collections::HashSet::new();
+        let mut slugs = std::collections::HashSet::new();
+        for t in &all {
+            let id = t.str("id").expect("有编号").to_string();
+            assert!(ids.insert(id.clone()), "{id} 重了");
+            if let Some(slug) = t.str("geekbench").filter(|s| !s.is_empty()) {
+                assert!(slugs.insert(slug.to_string()), "{id}：{slug} 重了");
+            }
+            if selectable(t) {
+                for k in ["label", "model", "chip", "min_os", "webgl_renderer"] {
+                    assert!(t.str(k).is_some_and(|s| !s.trim().is_empty()), "{id} 没有 {k}");
+                }
+                for k in ["hardware_concurrency", "gpu_cores", "screen_width", "screen_height", "menu_bar_height", "weight"] {
+                    assert!(int(t, k) > 0, "{id} 没有 {k}");
+                }
+                assert!(!tier_options(t, "memory_gb").is_empty() && !tier_options(t, "storage_gb").is_empty(), "{id}");
+                assert_eq!(int(t, "device_memory"), device_memory_for(tier_options(t, "memory_gb")[0]), "{id}：照标配的内存算");
+                let min = ver3(&t.str("min_os").expect("有"));
+                assert!(os_pool("macos").iter().any(|v| ver3(v) >= min), "{id} 装得上目录里的系统");
+                assert!(t.str("webgl_renderer").is_some_and(|r| r.contains(&*t.str("chip").expect("有"))), "{id}");
+            } else {
+                // 不给选的：以前写进过配置，一直认得，打开时换成接替它的那一款（能选的，一步到）
+                let next = t.str("replaced_by").and_then(|n| tier_of(&n)).unwrap_or_else(|| panic!("{id} 没说换成哪一款"));
+                assert!(selectable(&next), "{id} → {:?}", next.str("id"));
+            }
+        }
+        // 只在这 50 款里抽
+        for _ in 0..300 {
+            let fp = sample_apple_silicon_fingerprint();
+            let id = fp.str("hardware_tier_id").expect("有");
+            assert!(fifty.iter().any(|t| t.str("id").as_deref() == Some(&*id)), "{id}");
+        }
+    }
+
+    #[test]
+    fn models_that_left_the_fifty_become_the_closest_one() {
+        let tier = |id: &str| tier_of(id).expect("目录里的机型");
+        for old in mac_tiers().into_iter().filter(|t| !selectable(t)) {
+            let (id, next) = (old.str("id").expect("有"), tier(&old.str("replaced_by").expect("有")));
+            for os in ["15.2.0", "26.3.1", "27.3.0"] {
+                let fp = sample_apple_silicon_fingerprint();
+                apply_tier(&fp, &old);
+                fp.set("os_version", os);
+                let before = fixed_part(&fp);
+                assert!(settle_hardware(&fp), "{id}");
+                assert_eq!(fp.str("hardware_tier_id"), next.str("id"), "{id}");
+                for k in ["chip", "webgl_renderer", "hardware_concurrency", "screen_width", "screen_height", "menu_bar_height"] {
+                    assert!(fp.at(k).py_eq(&next.at(k)), "{id}：{k}");
+                }
+                assert!(tier_options(&next, "memory_gb").contains(&int(&fp, "memory_gb")), "{id}：内存是新的那一款卖过的");
+                assert!(!settle_hardware(&fp), "{id}：换过的不再换");
+                // 系统不动（不在能选的里了也留着）；新的那一款装不上的，照它装得上的最早一版报
+                let can = os_versions_for(&next);
+                let min = ver3(&min_os(Some(&next), &next.str("chip").unwrap_or_default()));
+                let want = if ver3(os) >= min { os.to_string() } else { can[0].clone() };
+                assert_eq!(os_version_of(&fp), want, "{id} {os}");
+                assert!(!V::Dict(before).py_eq(&V::Dict(fixed_part(&fp))), "{id}：网站看到的变了，要另一份授权");
+            }
+        }
+        // 目录写错了的也是这样改：Mac mini M6 没有 10 核的
+        let fp = sample_apple_silicon_fingerprint();
+        apply_tier(&fp, &tier("apple-m6-mini"));
+        assert_eq!(int(&fp, "hardware_concurrency"), 10);
+        settle_hardware(&fp);
+        assert_eq!((fp.str("hardware_tier_id").as_deref(), int(&fp, "hardware_concurrency")), (Some("apple-m6-mini-12c"), 12));
     }
 
     #[test]

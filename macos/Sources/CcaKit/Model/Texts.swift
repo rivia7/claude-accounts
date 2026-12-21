@@ -1124,7 +1124,7 @@ enum Texts {
         }
     }
 
-    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3 · macOS 15.6.1」；机型、芯片都认不出时是 nil
+    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.6.1」；机型、芯片都认不出时是 nil
     static func browserHardware(_ h: BrowserHardware?) -> String? {
         guard let h, h.model != nil || h.chip != nil else { return nil }
         return [h.model, h.chip, h.os.map { "macOS \($0)" }].compactMap { $0 }.joined(separator: " · ")
@@ -1161,7 +1161,7 @@ enum Texts {
         guard let b, let id = b.id else { return "还没打开过这个账号的浏览器" }
         var lines: [String] = []
         if let h = b.config?.now {
-            let spec = [h.cores.map { "\($0) 核" }, h.memoryGB.map { "内存 \($0) GB" }, h.storageGB.map { "硬盘 " + diskText($0) },
+            let spec = [h.cores.map { "\($0) 核" }, h.gpuCores.map { "\($0) 核 GPU" }, h.memoryGB.map { "内存 \($0) GB" }, h.storageGB.map { "硬盘 " + diskText($0) },
                         h.screen.map { "屏幕 \($0)" }, h.os.map { "macOS \($0)" }].compactMap { $0 }
             if !spec.isEmpty { lines.append(spec.joined(separator: "，")) }
         }
