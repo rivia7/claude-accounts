@@ -893,8 +893,8 @@ class LaunchManageTest {
             fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
             fun browser() = acct("个人").browser ?: throw AssertionError("「个人」没有浏览器资料")
             val id = acct("个人").id
-            val own = "MacBook Pro 14\" · Apple M4 Pro · macOS 26.3.1"
-            val team = "MacBook Air 13.6\" · Apple M2 · macOS 15.5.0"
+            val own = "MacBook Pro (14-inch, 2024) · Apple M4 Pro · macOS 26.7.4"
+            val team = "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3"
             assertEquals(listOf("differs", own, team), listOf(browser().config, browser().hardware, browser().teamHardware))
             assertEquals("网站看到的电脑，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
             model.manage(ManageOp.BrowserConfig(id, team = true, granted = false), p)
