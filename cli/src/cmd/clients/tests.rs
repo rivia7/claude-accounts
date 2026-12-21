@@ -950,6 +950,7 @@ fn gemini_crx3_extract() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "桌面 App 的更新只在 macOS 上：装的那一步要不覆盖的改名（renameatx_np）")]
 fn gemini_check_stage_install() {
     // 整条路：Omaha 说没有新版本、后台来问的这次不给 → 用户点「立即检查」就给：下载、比对校验值、解出来验签名、暂存 → 后台再问
     // 又不给时下载好的还留着 → 菜单栏里的启动器开着时不装（说要退出它）→ 允许自动更新后等它退出 → 退出了自动装上
@@ -1117,6 +1118,7 @@ fn gemini_check_stage_install() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "「App管理」、装桌面 App 都只在 macOS 上：装的那一步要不覆盖的改名（renameatx_np）")]
 fn app_management_refusal_keeps_the_download() {
     // macOS 的「App管理」挡住了替换（改名给 EPERM）：那一行说怎么允许（needs），原来的程序不动、下载好的照样能装；记下来，允许了
     // 自动更新时后台也不一次次再试；允许了以后点一下就装上，needs 跟着没了
@@ -1874,15 +1876,21 @@ fn check_scenarios(v: &Dict, wrong: &mut Vec<String>) {
     }
 }
 
-/// 对照数据的几组检查（为什么放在一个测试里见这个文件开头）
+/// 对照数据的几组检查（为什么放在一个测试里见这个文件开头）。解压、整条路的场景只在 macOS 上比：数据是 Mac 上录的
+/// （APFS 不分大小写、`/private/tmp`、装桌面 App 时不覆盖的改名 `renameatx_np`），桌面 App 的更新也只有 macOS 上有
+/// （别的系统上 `cu_host` 就不行）；函数、网址的两组哪里都比
 #[test]
 fn like_python() {
     let v = vectors();
     let mut wrong = Vec::new();
     check_functions(&v, &mut wrong);
-    check_extract(&v, &mut wrong);
+    if cfg!(target_os = "macos") {
+        check_extract(&v, &mut wrong);
+    }
     check_urljoin(&mut wrong);
-    check_scenarios(&v, &mut wrong);
+    if cfg!(target_os = "macos") {
+        check_scenarios(&v, &mut wrong);
+    }
     assert!(wrong.is_empty(), "{} 处和 Python 不一样：\n{}", wrong.len(), wrong[..wrong.len().min(30)].join("\n"));
 }
 

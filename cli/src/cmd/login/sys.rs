@@ -333,7 +333,13 @@ mod tests {
     #[test]
     fn sendall_gives_up_at_the_deadline() {
         let (a, _b) = pair();
-        // 对方不收：缓冲区满了以后等到点
+        // 对方不收：缓冲区满了以后等到点。发送缓冲区先设小：照系统默认的话，调过的机器上 8 MiB 一下子全写得进去
+        // （测试机的 wmem_default 是 128 MiB），等不到满
+        let small: libc::c_int = 64 * 1024;
+        let len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: a 的描述符开着；small 是这里的局部变量，长度如实给出
+        let set = unsafe { libc::setsockopt(a.fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&raw const small).cast(), len) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
         let t0 = monotonic();
         assert!(matches!(a.sendall(&vec![0u8; 8 << 20]), Err(NetErr::Timeout)));
         assert!((0.25..20.0).contains(&(monotonic() - t0)));

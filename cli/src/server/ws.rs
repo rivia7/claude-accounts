@@ -32,6 +32,11 @@ use std::time::{Duration, Instant};
 /// 一次从哪一头读多少（Python 的 recv(65536)）
 const CHUNK: usize = 65536;
 
+/// 往中转写的那一头最多缓冲多少（SO_SNDBUF，比它大的降到它；Linux 上内核再翻一倍）。Linux 默认的是 208 KB（macOS 上 8 KB），
+/// 有的服务器调得很大（测试机是 128 MiB）：中转不读时浏览器发来的全堆进内核，堆满以前看不出卡住（`WS_STALL` 管不着），
+/// 每条连接都能这样占住那么多内存
+const RELAY_SNDBUF: libc::c_int = 512 * 1024;
+
 /// 服务器发的一帧（不加掩码）：op 是操作码（2 二进制、8 关闭、10 pong）（Py:1720-1724）
 pub fn frame(op: u8, data: &[u8]) -> Vec<u8> {
     let n = data.len();
@@ -235,14 +240,29 @@ pub enum End {
 
 /// 一条网页端的 WebSocket，从答应升级以后到完（Python 的 `ws_pump`，Py:1754-1796）。early：读请求时多读进来的字节
 /// （浏览器等到回了 101 才发帧，一般没有）；adopt：把字节流的一头交给中转（`relay.adopt(a, ip)`）。
-/// 停了以后给浏览器发一个关闭帧（发不出去不管）、关掉中转那一头；这条连接本身由调用的人关（它这时是不阻塞的）
+/// 停了以后给浏览器发一个关闭帧（发不出去不管）、关掉中转那一头；这条连接本身由调用的人关（它这时是不阻塞的）。
+/// 往中转写的那一头缓冲区最多 `RELAY_SNDBUF`（Python 照系统默认）
 pub fn pump<C: WsConn>(conn: &mut C, early: &[u8], adopt: impl FnOnce(UnixStream), times: Times) -> End {
     let Ok((a, mut b)) = UnixStream::pair() else { return End::NoPair };
+    cap_send_buffer(&b, RELAY_SNDBUF);
     adopt(a);
     let end = shuttle(conn, &mut b, early, times).unwrap_or_else(|e| End::Io(e.kind()));
     let _ = send_all(conn, &frame(8, b""), times.stall);
     drop(b);
     end
+}
+
+/// 套接字的发送缓冲区比 most 大就降到 most；问不到、设不上照系统默认
+fn cap_send_buffer(s: &UnixStream, most: libc::c_int) {
+    let fd = s.as_raw_fd();
+    let mut now: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: fd 是开着的套接字；now、len、most 都是这里的局部变量，长度如实给出
+    unsafe {
+        if libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, (&raw mut now).cast(), &mut len) == 0 && now > most {
+            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, (&raw const most).cast(), len);
+        }
+    }
 }
 
 /// pump 里面那个循环（Py:1761-1788）

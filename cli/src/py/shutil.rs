@@ -978,15 +978,17 @@ mod tests {
         assert!(!path::lexists(&src));
         assert_eq!(tree(&dst), before);
         let hidden = if cfg!(target_os = "macos") { "0x8000" } else { "0x0" };
+        // 链接自己的权限：macOS 上建的时候照 umask（755）、拷的时候跟着；Linux 上的链接没有权限可言，总是 777
+        let link = if cfg!(target_os = "macos") { 755 } else { 777 };
         assert_eq!(
             tree(&dst),
             [
                 format!("a.md: file \"a\" mode=640 mtime=100000000000 flags={hidden}"),
-                "dirlink: link -> sub mode=755 mtime=444000000000 flags=0x0".to_string(),
+                format!("dirlink: link -> sub mode={link} mtime=444000000000 flags=0x0"),
                 "empty: dir mode=555 mtime=300000000000 flags=0x0".to_string(),
-                "link: link -> a.md mode=755 mtime=222000000456 flags=0x0".to_string(),
+                format!("link: link -> a.md mode={link} mtime=222000000456 flags=0x0"),
                 "sub/b.md: file \"b\" mode=644 mtime=200123456789 flags=0x0".to_string(),
-                "sub/dangling: link -> /nonexistent mode=755 mtime=333000000000 flags=0x0".to_string(),
+                format!("sub/dangling: link -> /nonexistent mode={link} mtime=333000000000 flags=0x0"),
                 "sub: dir mode=750 mtime=300000000000 flags=0x0".to_string(),
             ]
         );

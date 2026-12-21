@@ -1265,10 +1265,10 @@ mod tests {
             run_with(&|a| a.port_file = Some(format!("{nowhere}/port"))),
             said(&format!("[Errno 2] No such file or directory: '{nowhere}/port.tmp'"))
         );
-        // 端口占着
+        // 端口占着：说法照这台机器的 C 库（和 Python 一样：macOS、glibc 是 Address already in use，musl 是 Address in use）
         let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (code, why) = run_with(&|a| a.listen = format!("127.0.0.1:{}", busy.local_addr().unwrap().port()));
-        assert!(code == 2 && why[0].starts_with("起不来：[Errno ") && why[0].ends_with("Address already in use"), "{why:?}");
+        let in_use = crate::py::fail::os_error_text(&std::io::Error::from_raw_os_error(libc::EADDRINUSE));
+        assert_eq!(run_with(&|a| a.listen = format!("127.0.0.1:{}", busy.local_addr().unwrap().port())), said(&in_use));
         // 起得来：手里有用得了的证书，带 --once 什么都不做、退出码 0；端口文件里是实际听的端口
         put_pair(&base.out, &v4());
         let port_file = format!("{}/port", d.path);

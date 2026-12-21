@@ -142,7 +142,7 @@ pub fn strftime(fmt: &str, tm: &Tm) -> String {
     if fmt.is_empty() {
         return String::new();
     }
-    let cfmt = std::ffi::CString::new(fmt).expect("格式里没有 0 字节");
+    let cfmt = std::ffi::CString::new(&*wide_year(fmt, tm.year)).expect("格式里没有 0 字节");
     let mut t = tm.to_c();
     // %Z、%z 要时区的名字和偏移：让 C 库照这个时间重新算一遍
     // SAFETY: t 是有效的可写内存；mktime 只改 t
@@ -164,6 +164,31 @@ pub fn strftime(fmt: &str, tm: &Tm) -> String {
     }
 }
 
+/// 五位数的年份（10000 年起）时格式里的 `%Y` 自己写成数字：musl（Linux 版辅助程序的 C 库）这时在前面加「+」（ISO 8601
+/// 的扩展写法），macOS 和 glibc 的不加，几个平台说的要一样。`%%` 是字面的百分号，跳过
+fn wide_year(fmt: &str, year: i32) -> std::borrow::Cow<'_, str> {
+    if year < 10000 || !fmt.contains("%Y") {
+        return std::borrow::Cow::Borrowed(fmt);
+    }
+    let mut out = String::with_capacity(fmt.len() + 8);
+    let mut it = fmt.chars();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('Y') => out.push_str(&year.to_string()),
+            Some(n) => {
+                out.push('%');
+                out.push(n);
+            }
+            None => out.push('%'),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// `time.strftime(fmt, time.localtime(t))`
 pub fn strftime_local(fmt: &str, t: f64) -> String {
     strftime(fmt, &localtime(t))
@@ -173,7 +198,7 @@ pub fn strftime_local(fmt: &str, t: f64) -> String {
 pub fn strftime_utc(fmt: &str, t: f64) -> String {
     let tm = gmtime(t);
     // gmtime 的结果直接格式化（不能经 mktime，那是按本地时间算的）
-    let cfmt = std::ffi::CString::new(fmt).expect("格式里没有 0 字节");
+    let cfmt = std::ffi::CString::new(&*wide_year(fmt, tm.year)).expect("格式里没有 0 字节");
     let c = tm.to_c();
     let mut buf = vec![0u8; 256];
     // SAFETY: 同 strftime
@@ -242,6 +267,15 @@ mod tests {
         assert_eq!(strptime_local(&text, "%a %b %d %H:%M:%S %Y"), Some(now));
         assert_eq!(strptime_local("nonsense", "%a %b %d %H:%M:%S %Y"), None);
         assert_eq!(local_days_between(now, now - 86400.0 * 3.0), 3);
+    }
+
+    /// 五位数的年份：%Y 照 macOS、glibc 写，不带 musl 加的「+」；%% 后面的 Y 是字面的
+    #[test]
+    fn wide_years_have_no_plus() {
+        assert_eq!(strftime_utc("%Y-%m-%dT%H:%M:%SZ %%Y", 253402300800.0), "10000-01-01T00:00:00Z %Y");
+        assert_eq!(strftime_utc("%Y-%m-%d", 0.0), "1970-01-01");
+        assert_eq!(wide_year("%%Y %Y %m%", 12345), "%%Y 12345 %m%");
+        assert_eq!(wide_year("%Y", 9999), "%Y");
     }
 
     #[test]

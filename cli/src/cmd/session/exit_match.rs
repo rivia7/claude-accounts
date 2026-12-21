@@ -460,7 +460,9 @@ mod tests {
         assert_eq!(of("US", "America/Los_Angeles", "Asia/Taipei"), Verdict::Differs);
         assert_eq!(of("US", "America/Los_Angeles", "America/New_York"), Verdict::Differs, "同一个国家的另一个时区");
         assert_eq!(of("HK", "Asia/Hong_Kong", "Asia/Shanghai"), Verdict::Differs, "钟点一样，网页看得到的名字不一样");
-        assert_eq!(of("IN", "Asia/Kolkata", "Asia/Calcutta"), Verdict::Same, "旧名字");
+        // 旧名字是时区库里的一份拷贝：macOS 自带；Debian 13 起挪进了 tzdata-legacy（测试机的镜像装了它），没装的机器上
+        // 系统根本不认这个名字（valid_tz 先就拦下了，碰不到这里）
+        assert_eq!(of("IN", "Asia/Kolkata", "Asia/Calcutta"), Verdict::Same, "旧名字（时区库里要有 Asia/Calcutta）");
         assert_eq!(of("US", "America/Los_Angeles", ""), Verdict::Unknown, "读不到这台 Mac 的时区");
     }
 
