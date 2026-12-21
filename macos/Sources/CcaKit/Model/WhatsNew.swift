@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.4", title: "评审的意见在输入框上面选交不交给 Claude", points: [
+            .init(symbol: "hand.tap",
+                  text: "并行评审说有问题时，Claude Code 的输入框上面一行「1: 交给 Claude　2: 不交」，点它或者在空着的输入框里按 1、2。交给的马上写进对话：Claude 正在做的时候这一轮里就看到，闲着时随你的下一句话带去。"),
+            .init(symbol: "text.bubble",
+                  text: "交给 Claude 的一段写着谁评的、评的是哪一轮、那以后它又做了几轮，几次的意见合成一段。没选的，你发下一句话时照旧问一句；提交时不再等上一轮的评审。"),
+            .init(symbol: "laptopcomputer",
+                  text: "更新以后新开的 Claude Code 会话才有这两个按钮。用并行评审的电脑更新 cca 就行，手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.3", title: "浏览器能选的 Mac 换成跑分前 50 款，客户端更新缺权限时说清楚", points: [
             .init(symbol: "laptopcomputer",
                   text: "账号的浏览器能选的机型换成 Geekbench 单核排行前 50 的 Mac，写着 GPU 的核数；macOS 只给最近 3 年里用的人多的版本。以前定下的机型不在里面的，下次打开时换成最接近的一款，网站可能要重新验证登录。"),
