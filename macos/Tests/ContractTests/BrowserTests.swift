@@ -164,6 +164,8 @@ func browserProtocolTests() {
           && Texts.browserDetail(grace, now: now, calendar: utc).hasSuffix("\n内核停在 CCA-Chromium 159.0.8154.108-cca.2（这台 Mac 上已经有 159.0.8154.108-cca.3）")
           && Texts.browserDetail(dave, now: now, calendar: utc).hasSuffix("在 mac-air 上建的\n从 mac-air 导入（11 月 5 日导出）")
           && Texts.browserDetail(carol?.browser, now: now, calendar: utc) == "还没打开过这个账号的浏览器")
+    check("硬盘整 TB 的说 TB，和终端里一样",
+          Texts.diskText(512) == "512 GB" && Texts.diskText(1024) == "1 TB" && Texts.diskText(8192) == "8 TB" && Texts.diskText(1536) == "1536 GB")
     check("上次备份：这台 Mac 上的、云端的里面最近的一次（今天的写几点、昨天的「昨天 几点」）；都没有就没有这一行",
           Texts.browserBackedUp(bob, now: now, calendar: utc) == "上次备份：08:34，在这台 Mac 上"
           && Texts.browserBackedUp(dave, now: now, calendar: utc) == "上次备份：昨天 18:33，在这台 Mac 上"

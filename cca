@@ -5097,10 +5097,11 @@ browser_config_set() {   # cca browser config set [账号] [--model 机型的编
 		done <<< "$(py browser-data models all)"
 		model=$(choose_opt browser.config_model "$title" "$note" "哪一款 Mac？" "$def" "先不改" "${opts[@]}") || { info "没有改动"; gui_cancelled; return 1; }
 		opts=() def=""
-		while IFS= read -r id; do   # 新的在前；现在的系统这一款装不上的，默认是它最早的那一版
+		while IFS= read -r id; do   # 新的在前；默认是现在的系统，这一款装不上的默认是它装得上的最新一版
 			[ -n "$id" ] || continue
 			opts+=("${id}"$'\t'"macOS ${id}"$'\t'"$([ "$id" != "$cur_os" ] || printf '现在的')")
-			[ "$def" = "$cur_os" ] || def=$id
+			[ -n "$def" ] || def=$id
+			[ "$id" != "$cur_os" ] || def=$id
 		done <<< "$(py browser-data models "$model")"
 		macos=$(choose_opt browser.config_os "$title" "$note" "哪一版 macOS？" "$def" "先不改" "${opts[@]}") || { info "没有改动"; gui_cancelled; return 1; }
 		picked=1

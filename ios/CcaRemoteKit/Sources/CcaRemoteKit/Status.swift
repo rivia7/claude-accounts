@@ -802,10 +802,10 @@ public struct HostMacs: Sendable, Equatable {
         models.first { $0.id == model }.map { m in Array(systems[m.from...].reversed()) } ?? []
     }
 
-    /// 换成这一款时选哪个系统：现在的装得上就还是它，不然是这一款最早的那一版（和电脑上的 cca 一样）
+    /// 换成这一款时选哪个系统：现在的装得上就还是它，不然是这一款装得上的最新一版（和电脑上的 cca 一样）
     public func system(for model: String?, now: String?) -> String? {
         let all = systems(for: model)
-        return now.flatMap { all.contains($0) ? $0 : nil } ?? all.last
+        return now.flatMap { all.contains($0) ? $0 : nil } ?? all.first
     }
 }
 

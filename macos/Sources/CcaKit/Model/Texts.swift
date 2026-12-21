@@ -1150,12 +1150,17 @@ enum Texts {
         }
     }
 
+    /// 硬盘多大：cca 给的是 GB，整 TB 的说 TB（`512 GB`、`2 TB`），和终端里一样
+    static func diskText(_ gb: Int) -> String {
+        gb >= 1024 && gb % 1024 == 0 ? "\(gb / 1024) TB" : "\(gb) GB"
+    }
+
     /// 那一行的悬停提示：几核、屏幕这些细节，这份资料的编号、在哪建的、从哪导入的
     static func browserDetail(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
         guard let b, let id = b.id else { return "还没打开过这个账号的浏览器" }
         var lines: [String] = []
         if let h = b.config?.now {
-            let spec = [h.cores.map { "\($0) 核" }, h.memoryGB.map { "内存 \($0) GB" }, h.storageGB.map { "硬盘 \($0) GB" },
+            let spec = [h.cores.map { "\($0) 核" }, h.memoryGB.map { "内存 \($0) GB" }, h.storageGB.map { "硬盘 " + diskText($0) },
                         h.screen.map { "屏幕 \($0)" }, h.os.map { "macOS \($0)" }].compactMap { $0 }
             if !spec.isEmpty { lines.append(spec.joined(separator: "，")) }
         }

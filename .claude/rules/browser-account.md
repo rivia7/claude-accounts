@@ -23,9 +23,9 @@ paths:
 
 - 指定机型和系统：`config.rs` 的 `pick`、`Target`（改 Team 的那一份还是只改这台）、`Refused` 的原因码 ↔ bash 的 `browser_config_set`（`py browser-data config 账号 target|set`、`models all|编号|show`，`py team-browser-config Team pick`）↔ PROTOCOL 2.2 的 `config.pick`、4.4b、4.6 的 `browser.config_model`、`browser.config_os` ↔
   Swift 的 `BrowserConfig.pick`、`Handoff` 的 `browserConfigSet` ↔ 夹具 `flow_browser_config_set.flow` ↔ 回归 10h、`tests/browser_account.rs`
-- 目录 `fingerprint_catalog.json`：`hardware_tiers` 一款一个编号（`id` 写进了 `browser.json` 和 Team 的配置：**不改、不重用**），`min_os` 是它最早装得上的系统（照真的 Mac 出厂带的写）；`os_versions` 旧的在前。cca-browser 仓库里也有一份（那边没有 `min_os` 时留用内置的）。
+- 目录 `fingerprint_catalog.json`：`hardware_tiers` 一款一个编号（`id` 写进了 `browser.json` 和 Team 的配置：**不改、不重用**），`min_os` 是它最早装得上的系统（照真的 Mac 出厂带的写），`memory_gb`、`storage_gb` 是它真卖过的内存、硬盘（GB，标配在最前、常见的在前，照苹果的技术规格和配置器写，订不到的不写；`device_memory` 照标配的算，`device_memory_for`）；`os_versions` 旧的在前。cca-browser 仓库里也有一份（那边没有这三项时留用内置的）。
   加了机型、系统：两个手机的演示（`Demo.swift` ↔ `Demo.kt`、`DemoAccounts.kt`）跟着看
-- 抽配置、打开、比较时系统都要配得上机型：`draw_os_version`、`os_version_of`、`settle_os_version` ↔ `config.rs` 的比较和打包；`os_version` 不在 `identity::fixed_part` 里（只换系统不用重新要授权，换机型要）
+- 抽配置、打开、比较时系统都要配得上机型（cca 替人挑的用装得上的最新一版：`latest_os_version`、`pick`、`browser_config_set` 的默认、两个手机的 `system(for:now:)`）：`os_version_of`、`settle_os_version` ↔ `config.rs` 的比较和打包；`os_version` 不在 `identity::fixed_part` 里（只换系统不用重新要授权，换机型要）；内存、硬盘也要是这一款卖过的：`fit_hardware`、`settle_hardware` ↔ `config.rs` 的 `pack`、`Hardware::of`、`device_memory` 照 `memory_gb` 算的默认值 ↔ `session.rs` 的 `Prepared::Refit`（`device_memory`、`storage_quota_gb` 在授权里：先要到才换）
 - 同意项 `browser_config` 的范围 `账号目录名:set:机型|-:版本|-`：bash 的 `consent` ↔ `ops.rs` 算的 `CCA_GRANT` ↔ PROTOCOL 4.2
 - 自动更新内核：`hold.rs` 的 `held`（`browser.json` 的 `kernel`；导出、云端、Team 的配置都不带）↔ `kernel.rs` 的 `path 账号`、`running`、`gc_unused_versions` ↔ bash 的 `cmd_browser_kernel` 的 `auto)`、`open_chrome`、`kernel_hook` ↔ `_gui state` 的 `browser.kernel`（PROTOCOL 2.2）↔
   Swift 的 `BrowserProfile.kernel`；查到就装：`clients.rs` 的 `cu_kernel_auto` ↔ 状态文档的 `kernel_auto`（PROTOCOL 8）↔ Mac App 让后台检查跑完

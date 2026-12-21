@@ -893,8 +893,9 @@ do {
     check(all(true) == true && all(false) == false && all(1) == false && all(nil) == false, "那台电脑能一键备份、一起开关自动同步（browser_all）：旧版的宿主不给是 false")
     check(m?.systems(for: "apple-m4-mbp14") == ["27.0.0", "26.4.1", "15.2.0"] && m?.systems(for: "apple-m6-mini") == ["27.0.0"] && m?.systems(for: "x") == []
           && m?.systems(for: nil) == [] && m?.system(for: "apple-m4-mbp14", now: "26.4.1") == "26.4.1" && m?.system(for: "apple-m6-mini", now: "26.4.1") == "27.0.0"
-          && m?.system(for: "apple-m4-mbp14", now: nil) == "15.2.0" && m?.system(for: "x", now: "26.4.1") == nil,
-          "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款最早的那一版")
+          && m?.system(for: "apple-m4-mbp14", now: nil) == "27.0.0" && m?.system(for: "apple-m4-mbp14", now: "14.0.0") == "27.0.0"
+          && m?.system(for: "x", now: "26.4.1") == nil,
+          "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款装得上的最新一版")
 }
 do {
     let team = { (p: Any?) -> HostTeam? in

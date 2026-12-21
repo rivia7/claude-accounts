@@ -292,7 +292,7 @@ struct ReorderSheet: View {
 }
 
 /// 「机型和系统」（账号页「浏览器」一节的「更多」里；Mac App 的同一项由 cca 分两页问，cca browser config set）：给这个账号的浏览器选一款 Mac、一版
-/// macOS，网站看到的就是它。换了机型，现在的系统这一款装不上的换成它最早的那一版。点右上角的 ✓（读屏念「完成」）请电脑换：电脑上的 cca 先问一遍
+/// macOS，网站看到的就是它。换了机型，现在的系统这一款装不上的换成它装得上的最新一版。点右上角的 ✓（读屏念「完成」）请电脑换：电脑上的 cca 先问一遍
 /// （换成什么样、哪几台跟着换），在这里同意了才换
 struct BrowserPickSheet: View {
     @Environment(AppModel.self) private var model

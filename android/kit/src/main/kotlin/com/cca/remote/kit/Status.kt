@@ -809,10 +809,10 @@ data class HostMacs(val models: List<Model>, val systems: List<String>) {
     /** 这一款装得上的系统，新的在前（没有这一款是空的） */
     fun systems(model: String?): List<String> = models.firstOrNull { it.id == model }?.let { systems.drop(it.from).reversed() } ?: emptyList()
 
-    /** 换成这一款时选哪个系统：现在的装得上就还是它，不然是这一款最早的那一版（和电脑上的 cca 一样） */
+    /** 换成这一款时选哪个系统：现在的装得上就还是它，不然是这一款装得上的最新一版（和电脑上的 cca 一样） */
     fun system(model: String?, now: String?): String? {
         val all = systems(model)
-        return now?.takeIf { it in all } ?: all.lastOrNull()
+        return now?.takeIf { it in all } ?: all.firstOrNull()
     }
 
     companion object {

@@ -603,7 +603,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   「恢复」「取消」，不是红的：换错了能换回来），点了「恢复」带着同意（`g`）再请一次，启动器自己算范围（账号目录名:备份的编号）。这个账号的 Chrome 开着时电脑说 `browser_open`，
   底下浮出 cca 说的那句；那一份备份没了是 `browser_none`，顺手刷新。做完了底下浮出 cca 说的那句（备份好了多大、换成了哪一份）
   - 「机型和系统…」（`BrowserPickSheet`，`ManageViews.swift`；browser.md「指定机型和系统」）：一页两行，机型、系统各点进去选。能选的照那台电脑放上来的（`HostStatus.macs`：机型连同它最早装得上的系统、系统旧的在前）：换了机型，现在的系统装得上就不动，
-    装不上的换成它最早的那一版，系统那一行只列装得上的、新的在前。下面写着网站会看到什么、哪几台电脑跟着换。点 ✓ 请电脑做，电脑先问一遍（`browser_config`，「更换」）。有了更新的机型、系统，手机不用更新
+    装不上的换成它装得上的最新一版，系统那一行只列装得上的、新的在前。下面写着网站会看到什么、哪几台电脑跟着换。点 ✓ 请电脑做，电脑先问一遍（`browser_config`，「更换」）。有了更新的机型、系统，手机不用更新
   - 自动同步（4.1.1 起）：账号的状态里的 `sync`（`AccountBrowser.Sync`）：上次备份那一行下面写开着、上次为什么没存上（`Texts.browserSyncNote`），「更多」里一个开关（`ManageOp.browserSync`；拨了还没回话时显示要改成的样子）。存不了云端的（用 Google Chrome、免费版）没有
   - 「所有账号的浏览器」（`Views/BrowsersView.swift`，Mac 侧栏的「浏览器」一页；`AppModel.canOpenBrowsers`：那台电脑放上来 `browser_all`）：一台电脑一页，从总览那台电脑的「⋯」、账号页的「更多」进（`BrowsersRef`，推进当前那一栏）。上面「全部备份并同步」（`ManageOp.browserBackupAll`：手机等 90 秒、电脑等 75 秒）
     和「自动同步到云端」的总开关（不带账号的 `browserSync`；有开有关时说几个关着），下面按工具一个账号一行：是什么样的电脑、上次备份，行上改机型和系统、开关自动同步，别的在它的「更多」里（同一个 `BrowserMenu`）。有没备份成的照电脑说的那句说（`browser_backup_part`）

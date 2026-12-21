@@ -584,7 +584,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   - `config`（新加的；用 Google Chrome 的是 null）：网站看到的是什么样的电脑、和 Team 给这个账号定的一样不一样（docs/dev/browser.md「配置的同步」）：
     `{"state": "synced", "team": "书房组", "rev": 2, "at_epoch": 1794041000, "by": "mini", "now": {"model": "MacBook Air 13\"", "chip": "Apple M3", "cores": 8, "memory_gb": 8, "screen": "1470×956", "os": "15.5.0", "storage_gb": 256},
       "theirs": null, "own_kept": true, "pick": {"model": "apple-m3-air13", "os": "15.5.0", "team": true}}`。`state`：`none`（Team 没给它定，这几项 Team 的都是 null）| `first`（还没打开过：第一次打开时用 Team 的）| `synced`（用的就是 Team 的这一版）| `pending`（Team 换了新的一版，下次打开时换上）|
-    `differs`（用的是这台 Mac 自己的，和 Team 的不一样：不悄悄换，App 给「改用 Team 的」），不认识的当 `none`。`rev`、`at_epoch`、`by` 是 Team 的第几版、什么时候、在哪台设备上定的；`now` 是现在这一份（还没有是 null，各项认不出的是 null），
+    `differs`（用的是这台 Mac 自己的，和 Team 的不一样：不悄悄换，App 给「改用 Team 的」），不认识的当 `none`。`rev`、`at_epoch`、`by` 是 Team 的第几版、什么时候、在哪台设备上定的；`now` 是现在这一份（还没有是 null，各项认不出的是 null；
+    `memory_gb`、`storage_gb` 是这台「电脑」的内存、硬盘，GB，总是这一款 Mac 真卖过的那几种之一，App 照写，整 TB 的硬盘写成 TB；4.1.1 及以前的 `memory_gb` 是网页读到的那一档，最多 8），
     `theirs` 是 Team 定的那一份（和现在的一样、没有时是 null）；`own_kept`：这台 Mac 自己原来的还留着，能换回去（`browser config own`）。
     `pick`（新加的）：能给它指定机型和 macOS 的版本（`browser config set`，4.4b）；现在打不开的是 null，App 不给「机型和系统…」。`model` 是现在的机型的编号、`os` 是系统的版本（下次打开时要用的那一份；还没有的是 null）；
     `team`：改的是 Team 给它定的那一份（这台设备管得了这个 Team、用的就是 Team 的）：拿到这个账号的每台 Mac 下次打开时都换上；false 是只改这台 Mac 的。
@@ -1436,7 +1437,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 - `browser config team|own KEY`（新加的）：这个账号的浏览器改用 Team 定的配置（`team`）、换回这台 Mac 自己原来的（`own`，2.2 的 `config.own_kept` 是 true 才有）。无交互命令，要同意（4.2 的 `browser_config`）；做完 `result` 的 `browser_config`，
   下次打开它的浏览器时生效，开着的窗口不受影响。没有能换的：`browser_config_none`。不带 `team`、`own` 时在终端里说现在是什么样的电脑、和 Team 的一样不一样（给人看，App 不用）。
 - `browser config set KEY [--model 机型的编号] [--macos 版本]`（新加的，2.2 的 `config.pick` 不是 null 才给）：给这个账号的浏览器指定机型和 macOS 的版本（docs/dev/browser.md「指定机型和系统」）。App 不带那两样、跑成提问会话：先问机型（`browser.config_model`），再问这一款装得上的系统
-  （`browser.config_os`）。改的是哪一份由 cca 定（2.2 的 `pick.team`），问的那几句里说清楚。带着机型或系统的（手机上的远程管理）是无交互命令，要同意（4.2 的 `browser_config`）；只写机型时系统不变，这一款装不上的换成它最早的那一版。做完 `result` 的 `browser_config`，下次打开时生效。
+  （`browser.config_os`）。改的是哪一份由 cca 定（2.2 的 `pick.team`），问的那几句里说清楚。带着机型或系统的（手机上的远程管理）是无交互命令，要同意（4.2 的 `browser_config`）；只写机型时系统不变，这一款装不上的换成它装得上的最新一版。做完 `result` 的 `browser_config`，下次打开时生效。
   不行的：`browser_config_bad`（没有这个机型、装不了这一版系统）、`browser_config_none`（用的是 Google Chrome）、`browser_quota`（这个月给这个账号换机型的次数用完了）、`team_…`（改 Team 的那一份时）。有哪些机型、系统：`browser config models`（给人看，App 不用）。
 - `browser kernel auto on|off KEY`（新加的，2.2 的 `kernel` 不是 null 才给）：这个账号的浏览器跟不跟着自动更新内核。`off` 停在它上次打开时用的那一版，不再换；`on` 下次打开时用这台 Mac 上最新的那一版。只管这台 Mac，不交互、不联网、不用同意；做完 `result` 的 `browser_kernel`（带 `tool`、`key`）。
   用 Google Chrome 的：`browser_config_none`。新内核在后台怎么查、怎么装见 8 的「账号浏览器的内核」。
@@ -1630,7 +1631,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `browser.setup_full` | `browser setup`（名额满了；`web` 这些顺带走到的） | `choice` | 怎么办（新加的）：付费的 `swap` 换下一个不用的账号（默认）/ `upgrade` 升级（接着问 `team.upgrade`）；免费版当场换不了，是 `upgrade`（默认）/ `rm` 移出一个不用的（名额 72 小时后空出来：移出以后是 `fail` 的 `browser_quota`，到时候再来）。套餐到期了的不问它，直接是 `team.upgrade`。4.1.0 的测试版里 `upgrade` 叫 `code`（直接问激活码） |
 | `browser.setup_swap` | 同上（选了 `swap`、`rm`） | `choice` | 换下（移出）哪个账号：各项的值是 `工具:邮箱`。`message` 说它在终端里照常能用、浏览器资料留着 |
 | `browser.config_model` | `[codex\|agy] browser config set KEY`（没写机型、系统时） | `choice` | 给账号的浏览器指定哪一款 Mac（新加的，4.4b）：选项的值是机型的编号，`label` 是那一行（`MacBook Pro 14" · Apple M4 Pro · 14 核`），`note` 是最早的系统；默认是现在的。`message` 说网站会看到什么、改的是哪一份。取消就是不改（`cancelled`） |
-| `browser.config_os` | 同上（选了机型以后） | `choice` | 哪一版 macOS（新加的）：只列这一款装得上的，新的在前；默认是现在的，装不上的默认是它最早的那一版。`message` 同上 |
+| `browser.config_os` | 同上（选了机型以后） | `choice` | 哪一版 macOS（新加的）：只列这一款装得上的，新的在前；默认是现在的，装不上的默认是它装得上的最新一版。`message` 同上 |
 | `consent.<item>` | 流程里需要同意时 | `confirm`；同意的办法不止一种的是 `choice` | 4.2 的同意，默认值和 `severity` 不变。`consent.exit_mismatch` 是 `choice`：值是 `follow`（对得上的才有）、`once`、`keep`，一个都不先选（`default` 是空的），取消就是不打开 |
 
 3.6.0 以前还有维护者的共享的 `policy.repo`、`onboard.policy`（`cca policy on`，4.12），3.6.0 去掉了。

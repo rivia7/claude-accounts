@@ -48,7 +48,9 @@ const FIELDS: &[(&str, Kind)] = &[
     ("hardware_tier_id", Text("", 64)),
     ("chip", Text("", 64)),
     ("hardware_concurrency", Int(10, 2, 64)),
-    ("device_memory", Int(8, 4, 8)),
+    // 网页读到的内存：4.1.1 及以前最多 8（以前的 Chrome 封顶 8），后来照这一款的内存报到 32（Chrome 147 起）。写了内存（`memory_gb`）的默认值
+    // 照内存算（default_of）：打包时省掉，旧版的 cca 拿到的是 8、不会因为超出它的范围整份不认
+    ("device_memory", Int(8, 4, 32)),
     ("device_scale_factor", Num(2.0, 1.0, 4.0)),
     ("storage_quota_gb", Int(512, 64, 65536)),
     ("screen_width", Int(1512, 640, 16384)),
@@ -70,6 +72,8 @@ const FIELDS: &[(&str, Kind)] = &[
     ("latitude", Geo(90.0)),
     ("longitude", Geo(180.0)),
     ("accuracy", Geo(100_000.0)),
+    // 这台「电脑」的内存（GB，这一款真卖过的那几种之一）：4.1.1 及以前的没有，是 0：照机型、种子补（identity::settle_hardware）
+    ("memory_gb", MEMORY),
 ];
 
 /// 一份配置（打包的）最大多少字节：一项都不省也才约 700
@@ -93,8 +97,28 @@ fn clean(kind: &Kind, v: &V) -> Option<V> {
     }
 }
 
-fn default_of(name: &str, kind: &Kind, chip: &str) -> Option<V> {
+/// 照别的项算默认值的那几项要的：芯片（`webgl_renderer`）、内存（`device_memory`）
+struct Base {
+    chip: String,
+    ram: i64,
+}
+
+impl Base {
+    /// `memory_gb` 不像话的不算（拆开时整份不认，这里先当没写）
+    fn of(chip: String, d: &Dict) -> Base {
+        let ram = d.get("memory_gb").and_then(|v| clean(&MEMORY, &v)).and_then(|v| v.as_int()).unwrap_or(0);
+        Base { chip, ram }
+    }
+}
+
+/// `memory_gb` 那一项（FIELDS 的最后一项）
+const MEMORY: Kind = Int(0, 0, 4096);
+
+fn default_of(name: &str, kind: &Kind, base: &Base) -> Option<V> {
+    let chip = base.chip.as_str();
     match kind {
+        // 写了内存的，网页读到的照它算（Chrome 报的那个数）：打包时省掉，4.1.1 及以前的 cca 照旧当 8，整份照样认得
+        Int(..) if name == "device_memory" && base.ram > 0 => Some(V::Int(identity::device_memory_for(base.ram))),
         Int(d, ..) => Some(V::Int(*d)),
         Num(d, ..) => Some(V::from(*d)),
         Flag(d) => Some(V::Bool(*d)),
@@ -109,26 +133,27 @@ fn seed_of(fp: &Dict) -> Option<i64> {
 }
 
 /// 打包：只留种子和跟默认值不一样的项（键的先后固定：同样的配置打出来一样）。没有种子的不算配置。旧版策略的先规整：打开浏览器时就地升级
-/// （ensure_record）以前、以后打出来是同一份，旧的默认噪声也不会发给别的设备
+/// （ensure_record）以前、以后打出来是同一份，旧的默认噪声也不会发给别的设备。内存、硬盘不是这一款卖过的也先规整（打开时也会这样换）
 pub fn pack(fp: &Dict) -> Option<Dict> {
     let seed = seed_of(fp)?;
     let fp = fp.copy();
     identity::upgrade_policy(&fp);
+    identity::settle_hardware(&fp);
     let out = dict! { "seed" => seed };
-    let chip = fp.str("chip").map(|s| s.trim().to_string()).unwrap_or_default();
+    let base = Base::of(fp.str("chip").map(|s| s.trim().to_string()).unwrap_or_default(), &fp);
     let locked = fp.str("version_policy").as_deref() == Some("locked");
     for (name, kind) in FIELDS {
         if *name == "brand_version" && !locked {
             continue;
         }
-        let mut v = fp.get(name).and_then(|v| clean(kind, &v)).or_else(|| default_of(name, kind, &chip));
+        let mut v = fp.get(name).and_then(|v| clean(kind, &v)).or_else(|| default_of(name, kind, &base));
         if *name == "os_version" {
             // 没写定的照种子挑、这个机型装不上的换成装得上的（identity.rs）：各台设备打出来是同一个
             fp.set("os_version", v.unwrap_or_else(|| V::from("")));
             v = Some(V::from(identity::os_version_of(&fp)));
         }
         let Some(v) = v else { continue };
-        if default_of(name, kind, &chip).is_none_or(|d| !d.py_eq(&v)) {
+        if default_of(name, kind, &base).is_none_or(|d| !d.py_eq(&v)) {
             out.set(*name, v);
         }
     }
@@ -142,11 +167,12 @@ pub fn unpack(packed: &Dict) -> Option<Dict> {
         Some(v) => v.as_str()?.trim().to_string(),
         None => String::new(),
     };
+    let base = Base::of(chip, packed);
     for (name, kind) in FIELDS {
         match packed.get(name) {
             Some(v) => out.set(*name, clean(kind, &v)?),
             None => {
-                if let Some(d) = default_of(name, kind, &chip) {
+                if let Some(d) = default_of(name, kind, &base) {
                     out.set(*name, d);
                 }
             }
@@ -191,14 +217,27 @@ pub struct Hardware {
     pub model: String,
     pub chip: String,
     pub cores: i64,
+    /// 这台「电脑」的内存（不是网页读到的那个档）；认不出机型、目录里没写它卖过哪几种的是 0
     pub memory_gb: i64,
     pub screen: String,
     pub os: String,
     pub storage_gb: i64,
 }
 
+/// 硬盘给人看：`512 GB`、`1 TB`
+pub fn disk_text(gb: i64) -> String {
+    if gb >= 1024 && gb % 1024 == 0 {
+        format!("{} TB", gb / 1024)
+    } else {
+        format!("{gb} GB")
+    }
+}
+
 impl Hardware {
+    /// 照打开时网站会看到的说：内存、硬盘不是这一款卖过的，照打开以前会换成的那样说（identity::settle_hardware），和系统的版本一样
     pub fn of(fp: &Dict, models: &Dict) -> Hardware {
+        let fp = &fp.copy();
+        identity::settle_hardware(fp);
         let int = |k: &str, d: i64| fp.get(k).and_then(|v| v.as_int()).unwrap_or(d);
         let rec = dict! { "fingerprint" => fp.clone() };
         let said = fp.str("os_version").is_some_and(|s| !s.trim().is_empty());
@@ -206,7 +245,7 @@ impl Hardware {
             model: fp.str("hardware_tier_id").and_then(|id| models.str(&id)).map(|s| s.to_string()).unwrap_or_default(),
             chip: identity::chip_of(&rec).unwrap_or_default(),
             cores: int("hardware_concurrency", 0),
-            memory_gb: int("device_memory", 0),
+            memory_gb: int("memory_gb", 0),
             screen: match (int("screen_width", 0), int("screen_height", 0)) {
                 (w, h) if w > 0 && h > 0 => format!("{w}×{h}"),
                 _ => String::new(),
@@ -504,7 +543,15 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
         if state != State::First {
             out.push(format!("  硬件配置  {}", h.line()));
             if full {
-                out.push(format!("            屏幕 {}，内存 {} GB，存储 {} GB", h.screen, h.memory_gb, h.storage_gb));
+                let parts = [
+                    Some(h.screen.clone()).filter(|s| !s.is_empty()).map(|s| format!("屏幕 {s}")),
+                    Some(h.memory_gb).filter(|n| *n > 0).map(|n| format!("内存 {n} GB")),
+                    Some(h.storage_gb).filter(|n| *n > 0).map(|n| format!("硬盘 {}", disk_text(n))),
+                ];
+                let parts: Vec<String> = parts.into_iter().flatten().collect();
+                if !parts.is_empty() {
+                    out.push(format!("            {}", parts.join("，")));
+                }
             }
         }
     }
@@ -621,8 +668,8 @@ pub fn fresh(tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
     if let Some(id) = tier {
         let d = tier_named(id)?;
         identity::apply_tier(&fp, &d);
-        // 没指定系统的：照种子在指定的这个机型装得上的里面挑，不跟着先抽到的那个机型
-        fp.set("os_version", identity::draw_os_version(&d, seed_of(&fp).unwrap_or(1) as u64));
+        // 没指定系统的：这个机型装得上的最新一版
+        fp.set("os_version", identity::latest_os_version(&d));
     }
     pick(&fp, None, os)
 }
@@ -658,7 +705,7 @@ fn tier_line(d: &Dict, models: &Dict) -> String {
     .line()
 }
 
-/// 在一份配置上换机型、换系统（None 的不换）：种子、存储这些别的不动。只换机型时，现在的系统装得上就不变，装不上的用它最早装得上的那一版；
+/// 在一份配置上换机型、换系统（None 的不换）：种子、存储这些别的不动。只换机型时，现在的系统装得上就不变，装不上的用它装得上的最新一版；
 /// 指定的系统要在目录里、这个机型装得上
 pub fn pick(fp: &Dict, tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
     let out = fp.copy();
@@ -667,7 +714,15 @@ pub fn pick(fp: &Dict, tier: Option<&str>, os: Option<&str>) -> Result<Dict, Ref
         identity::apply_tier(&out, &tier_named(id)?);
     }
     let ver = match os {
-        None => identity::os_version_of(&out),
+        None => {
+            let ver = identity::os_version_of(&out);
+            let stored = out.str("os_version").map(|s| s.trim().to_string()).unwrap_or_default();
+            match tier {
+                // 换了机型、现在的系统它装不上：用它装得上的最新一版（cca 替人挑的都用最新的）。什么都没指定的照旧
+                Some(_) if ver != stored => identity::os_versions_of(&out).last().cloned().unwrap_or(ver),
+                _ => ver,
+            }
+        }
         Some(want) => {
             let fits = identity::os_versions_of(&out);
             match identity::find_os_version(&fits, want) {
@@ -910,6 +965,8 @@ mod tests {
             ("latitude", V::from(123.0)),
             ("canvas_noise", V::Int(1)),
             ("fp_v", V::Int(0)),
+            ("device_memory", V::Int(64)),
+            ("memory_gb", V::from("16")),
         ] {
             let bad = packed.copy();
             bad.set(k, v.clone());
@@ -986,15 +1043,41 @@ mod tests {
         let fp = fresh(d.str("id").as_deref(), Some("26.3")).expect("认得的机型");
         let h = Hardware::of(&fp, &models());
         assert_eq!(h.line(), "MacBook Pro 14\" · Apple M3 Pro · 12 核 · macOS 26.3.0");
-        assert_eq!((h.screen.as_str(), h.memory_gb), ("1512×982", 8));
+        assert_eq!(h.screen, "1512×982");
+        assert!(sold(&d, "memory_gb").contains(&h.memory_gb) && sold(&d, "storage_gb").contains(&h.storage_gb), "{h:?}");
         assert_eq!(h.os, "26.3.0");
+        // 4.1.1 及以前抽的：内存没写、网页读到的一律 8，硬盘不看机型。照打开以前会换成的那样说：这一款卖过的
+        let old = fp.copy();
+        for (k, v) in [("device_memory", 8), ("storage_quota_gb", 256)] {
+            old.set(k, v);
+        }
+        old.pop("memory_gb");
+        let h = Hardware::of(&old, &models());
+        let up = sold(&d, "storage_gb").into_iter().filter(|g| *g >= 256).min();
+        assert!(sold(&d, "memory_gb").contains(&h.memory_gb) && Some(h.storage_gb) == up, "{h:?}");
+        assert!(old.get("memory_gb").is_none(), "给人看不改记录");
+        assert_eq!((disk_text(512), disk_text(2048), disk_text(1536)), ("512 GB".into(), "2 TB".into(), "1536 GB".into()));
         assert_eq!(fresh(Some("no-such-mac"), None).expect_err("不认得的").0, "browser_config_bad");
     }
 
-    /// 除了机型那几项和系统，两份是一样的
+    /// 这一款卖过的内存或硬盘（目录里写的）
+    fn sold(tier: &Dict, k: &str) -> Vec<i64> {
+        tier.list(k).map(|l| l.items().iter().filter_map(|v| v.as_int()).collect()).unwrap_or_default()
+    }
+
+    /// 除了机型那几项和系统，两份是一样的；内存、硬盘新的那一款也卖的不变，不卖的换成它卖的
     fn same_seed_parts(a: &Dict, b: &Dict) {
-        for k in ["seed", "storage_quota_gb", "canvas_noise", "version_policy", "brand"] {
+        for k in ["seed", "canvas_noise", "version_policy", "brand"] {
             assert!(a.at(k).py_eq(&b.at(k)), "{k}");
+        }
+        let id = b.str("hardware_tier_id");
+        let tier = tiers().into_iter().find(|d| d.str("id") == id).expect("内置目录里有");
+        for (k, opts) in [("memory_gb", "memory_gb"), ("storage_quota_gb", "storage_gb")] {
+            let (had, has, sold) = (a.at(k).as_int(), b.at(k).as_int().unwrap_or(0), sold(&tier, opts));
+            assert!(sold.contains(&has), "{k} = {has}");
+            if had.is_some_and(|v| sold.contains(&v)) {
+                assert_eq!(Some(has), had, "{k}");
+            }
         }
     }
 
@@ -1007,12 +1090,13 @@ mod tests {
         assert_eq!(up.str("hardware_tier_id"), m3.str("hardware_tier_id"));
         same_seed_parts(&m3, &up);
         assert!(!same(&m3, &up), "换了系统不是同一份");
-        // 只换机型：现在的系统装得上就不变，装不上的用它最早的那一版
+        // 只换机型：现在的系统装得上就不变，装不上的用它装得上的最新一版
         let m4 = pick(&m3, Some("apple-m4-mbp14"), None).expect("认得的机型");
         assert_eq!((m4.str("os_version").as_deref(), m4.str("chip").as_deref()), (Some("15.7.2"), Some("Apple M4")));
         same_seed_parts(&m3, &m4);
         let m6 = pick(&m3, Some("apple-m6-mbp14"), None).expect("认得的机型");
-        assert_eq!(m6.str("os_version").as_deref(), Some("27.2.0"));
+        assert_eq!(m6.str("os_version"), identity::os_versions_of(&m6).last().map(|s| s.as_str().into()));
+        assert!(identity::os_versions_of(&m6).len() > 1, "M6 装得上不止一版：最新的和最早的不一样，测得出来");
         // 一起指定；写的是装不上的系统：说清楚最早是哪一版，不悄悄换一个
         let both = pick(&m3, Some("apple-m5-mbp14"), Some("26.3.1")).expect("装得上");
         assert_eq!(Hardware::of(&both, &models()).line(), "MacBook Pro 14\" · Apple M5 · 10 核 · macOS 26.3.1");
@@ -1031,6 +1115,32 @@ mod tests {
         assert_eq!(now.str("os_version").as_deref(), Some(was.as_str()));
         // 什么都不指定：还是同一份
         assert!(same(&m3, &pick(&m3, None, None).expect("没什么要查的")));
+    }
+
+    #[test]
+    fn new_configs_use_the_newest_macos() {
+        let newest = |id: &str| {
+            tiers()
+                .into_iter()
+                .find(|d| d.str("id").as_deref() == Some(id))
+                .and_then(|d| identity::os_versions_for(&d).last().cloned())
+        };
+        for _ in 0..40 {
+            let fp = sample_apple_silicon_fingerprint();
+            let id = fp.str("hardware_tier_id").unwrap_or_default().to_string();
+            assert_eq!(fp.str("os_version").map(|s| s.to_string()), newest(&id), "新抽的：{id}");
+        }
+        for d in tiers() {
+            let id = d.str("id").unwrap_or_default().to_string();
+            let fp = fresh(Some(&id), None).expect("认得的机型");
+            assert_eq!(fp.str("os_version").map(|s| s.to_string()), newest(&id), "只指定机型的：{id}");
+        }
+        // 自己选的、以前定下的照旧：目录里有了新的也不跟着变
+        let old = fresh(Some("apple-m1-air13"), Some("15.3.1")).expect("装得上");
+        assert_eq!(
+            (identity::os_version_of(&old), pick(&old, None, None).expect("没什么要查的").str("os_version")),
+            ("15.3.1".into(), Some("15.3.1".into()))
+        );
     }
 
     #[test]

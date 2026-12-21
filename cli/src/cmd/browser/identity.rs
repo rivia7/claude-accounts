@@ -135,9 +135,11 @@ fn merge_catalogs(base: &Dict, inc: &Dict) -> Dict {
             let Some(d) = item.as_dict() else { continue };
             let Some(id) = d.str("id").filter(|s| !s.is_empty()) else { continue };
             if let Some(slot) = tiers.iter_mut().find(|t| t.str("id").as_deref() == Some(&*id)) {
-                // 那一份可能还不认得这一项（cca-browser 的目录以前没有）：留着内置的
-                if let Some(min) = slot.str("min_os").filter(|_| !d.has("min_os")) {
-                    d.set("min_os", &*min);
+                // 那一份可能还不认得这几项（cca-browser 的目录没有，它规整目录时也只留它认得的）：留着内置的
+                for k in ["min_os", "memory_gb", "storage_gb"] {
+                    if let Some(v) = slot.get(k).filter(|_| !d.has(k)) {
+                        d.set(k, v);
+                    }
                 }
                 *slot = d;
             } else {
@@ -180,12 +182,88 @@ fn infer_mac_menu_bar(width: i64, height: i64) -> i64 {
     25
 }
 
-fn clamp_w3c_device_memory(val: i64) -> i64 {
-    if val <= 4 {
-        4
-    } else {
-        8
+/// 网页读到的内存（`navigator.deviceMemory`）的档：和内核一样分（cca-chromium 补丁 000 的 `FinalizeDerivedFields`：4 及以下算 4，
+/// 再往上 8、16、32），内核再照 Chromium 自己的上下限截一次（Chrome 147 起桌面上是 2～32，以前封顶 8）。
+/// 4.1.1 及以前写下的只有 4 和 8：还是它们，授权管的那段原文（[`fixed_part`]）不变
+fn device_memory_bucket(val: i64) -> i64 {
+    match val {
+        ..=4 => 4,
+        5..=8 => 8,
+        9..=16 => 16,
+        _ => 32,
     }
+}
+
+/// 真的 Chrome 在这么大内存（GB）的 Mac 上报的 `navigator.deviceMemory`：取最近的 2 的幂，一样近取小的（规范的算法：24 GB 报 16，
+/// 36、48 GB 报 32），桌面上最多 32（Chrome 147 起；这台 16 GB 的 Mac 上 Chrome 159 报的就是 16）
+pub fn device_memory_for(ram_gb: i64) -> i64 {
+    let ram = ram_gb.max(1) as u64;
+    let lower = 1u64 << (63 - ram.leading_zeros());
+    let near = if ram - lower <= (lower << 1) - ram { lower } else { lower << 1 };
+    device_memory_bucket(near.min(32) as i64)
+}
+
+/// 这一档机型卖过的内存或硬盘（`memory_gb`、`storage_gb`，GB：标配在最前，常见的在前，只有从低配的那一款改芯片才订得到的放在最后）：目录里没写的是空的
+fn tier_options(tier: &Dict, key: &str) -> Vec<i64> {
+    tier.list(key).map(|l| l.items().into_iter().filter_map(|v| v.as_int()).filter(|n| *n > 0).collect()).unwrap_or_default()
+}
+
+/// 按种子挑一个，越靠前的越常见（第 i 个的份量是后一个的两倍）：同一个种子在哪台设备上挑出来都一样
+fn weighted_pick(opts: &[i64], seed: u64, stream: u64) -> Option<i64> {
+    let n = opts.len().min(16);
+    let mut draw = splitmix64(seed, stream) % ((1u64 << n) - 1).max(1);
+    for (i, v) in opts.iter().take(n).enumerate() {
+        let w = 1u64 << (n - 1 - i);
+        if draw < w {
+            return Some(*v);
+        }
+        draw -= w;
+    }
+    opts.first().copied()
+}
+
+/// 让一份配置的内存、硬盘是这一档机型真卖过的（目录里的 `memory_gb`、`storage_gb`）：本来就是的不动。内存不是的，在网页读到的内存
+/// 不变的几档里按种子挑，没有这样的（M4 起没有 8 GB 的了）在全部里挑；硬盘不是的换成往上最近的一档，比哪一档都大的换成最大的。
+/// 网页读到的内存（`device_memory`）照内存算。目录里没写这两项的不动。改了返回 true
+pub fn fit_hardware(fp: &Dict, tier: &Dict) -> bool {
+    let seed = fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0).unwrap_or(123_456_789) as u64;
+    let int = |k: &str| fp.get(k).and_then(|v| v.as_int());
+    let mut changed = false;
+    let mems = tier_options(tier, "memory_gb");
+    if let Some(&first) = mems.first() {
+        let has = int("memory_gb");
+        let ram = has.filter(|m| mems.contains(m)).unwrap_or_else(|| {
+            let shown = int("device_memory").map(device_memory_bucket);
+            let same: Vec<i64> = mems.iter().copied().filter(|m| Some(device_memory_for(*m)) == shown).collect();
+            weighted_pick(if same.is_empty() { &mems } else { &same }, seed, 0x206).unwrap_or(first)
+        });
+        let dm = device_memory_for(ram);
+        if has != Some(ram) {
+            fp.set("memory_gb", ram);
+            changed = true;
+        }
+        if int("device_memory") != Some(dm) {
+            fp.set("device_memory", dm);
+            changed = true;
+        }
+    }
+    let disks = tier_options(tier, "storage_gb");
+    if let Some(&most) = disks.iter().max() {
+        let has = int("storage_quota_gb");
+        if !has.is_some_and(|s| disks.contains(&s)) {
+            let s = has.unwrap_or(0);
+            fp.set("storage_quota_gb", disks.iter().copied().filter(|d| *d >= s).min().unwrap_or(most));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// [`fit_hardware`]，机型照这份配置的 `hardware_tier_id` 在目录里找；认不出的不动。打开浏览器以前、打包和比较配置、给人看的时候都照它：
+/// 以前抽的不看机型（4.1.1 及以前：硬盘在 256 GB～2 TB 里随便挑，网页读到的内存一律 8 GB），会有「M4 Max、8 GB 内存、256 GB 硬盘」这种
+/// 不存在的 Mac。只看种子和这份配置本身：各台设备算出来一样，Team 的那一份不用重新发
+pub fn settle_hardware(fp: &Dict) -> bool {
+    fp.str("hardware_tier_id").filter(|s| !s.is_empty()).and_then(|id| tier_of(&id)).is_some_and(|tier| fit_hardware(fp, &tier))
 }
 
 /// 按权重随机抽取一个 macOS Apple Silicon 硬件档位，生成账号固定的 `fingerprint` 配置（写进 `browser.json`）
@@ -236,30 +314,36 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
         tiers.swap_remove(idx)
     };
 
-    let os = draw_os_version(&chosen, seed as u64);
-    let quotas: Vec<i64> = cat
-        .list("storage_quotas_gb")
-        .map(|l| l.items().into_iter().filter_map(|q| q.as_int()).filter(|q| *q >= 64).collect())
-        .filter(|v: &Vec<i64>| !v.is_empty())
-        .unwrap_or_else(|| vec![256, 512, 1024, 2048]);
-    let q_idx = (splitmix64(seed as u64, 0x202) as usize) % quotas.len();
+    let os = latest_os_version(&chosen);
+    // 内存、硬盘在这一档真卖过的里面按种子挑（标配最常见）；目录里没写的照以前：硬盘在通用的几档里挑，网页读到的内存照这一档写的
+    let storage = weighted_pick(&tier_options(&chosen, "storage_gb"), seed as u64, 0x202).unwrap_or_else(|| {
+        let quotas: Vec<i64> = cat
+            .list("storage_quotas_gb")
+            .map(|l| l.items().into_iter().filter_map(|q| q.as_int()).filter(|q| *q >= 64).collect())
+            .filter(|v: &Vec<i64>| !v.is_empty())
+            .unwrap_or_else(|| vec![256, 512, 1024, 2048]);
+        quotas[(splitmix64(seed as u64, 0x202) as usize) % quotas.len()]
+    });
+    let ram = weighted_pick(&tier_options(&chosen, "memory_gb"), seed as u64, 0x205);
+    let shown_memory = ram
+        .map_or_else(|| device_memory_bucket(chosen.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8)), device_memory_for);
     let sw = chosen.get("screen_width").and_then(|v| v.as_int()).unwrap_or(1512);
     let sh = chosen.get("screen_height").and_then(|v| v.as_int()).unwrap_or(982);
     let mb = chosen.get("menu_bar_height").and_then(|v| v.as_int()).unwrap_or_else(|| infer_mac_menu_bar(sw, sh));
 
-    dict! {
+    let fp = dict! {
         "fp_v" => FINGERPRINT_POLICY_VERSION,
         "seed" => seed,
         "os" => "macos",
-        "os_version" => os.as_str(), // 这个机型装得上的里面挑的，从此不变
+        "os_version" => os.as_str(), // 这个机型装得上的最新一版，从此不变（目录里以后加了新的，这一份不跟着变）
         "brand" => "Chrome",
         "brand_version" => "",
         "hardware_tier_id" => chosen.str("id").unwrap_or_default().as_ref(),
         "chip" => chosen.str("chip").unwrap_or_else(|| "Apple M4".into()).as_ref(),
         "hardware_concurrency" => chosen.get("hardware_concurrency").and_then(|v| v.as_int()).unwrap_or(10),
-        "device_memory" => clamp_w3c_device_memory(chosen.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8)),
+        "device_memory" => shown_memory,
         "device_scale_factor" => chosen.get("device_scale_factor").and_then(|v| v.as_num()).unwrap_or(2.0),
-        "storage_quota_gb" => quotas[q_idx],
+        "storage_quota_gb" => storage,
         "screen_width" => sw,
         "screen_height" => sh,
         "menu_bar_height" => mb,
@@ -278,10 +362,15 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
         "webgl_spoof" => true,
         "anti_tamper_mode" => true,
         "version_policy" => "follow_kernel",
+    };
+    if let Some(m) = ram {
+        fp.set("memory_gb", m);
     }
+    fp
 }
 
-/// 把一档硬件写进指纹（给账号指定机型：config.rs 的 fresh、set）；种子、存储、系统的版本这些别的不动
+/// 把一档硬件写进指纹（给账号指定机型：config.rs 的 fresh、set）；种子、系统的版本这些别的不动。内存、硬盘这一款也有的不动，
+/// 没有的换成它有的（[`fit_hardware`]）
 pub fn apply_tier(fp: &Dict, tier: &Dict) {
     if let Some(id) = tier.str("id") {
         fp.set("hardware_tier_id", &*id);
@@ -299,9 +388,14 @@ pub fn apply_tier(fp: &Dict, tier: &Dict) {
     if let Some(n) = tier.get("device_scale_factor").and_then(|v| v.as_num()) {
         fp.set("device_scale_factor", n);
     }
-    if let Some(n) = tier.get("device_memory").and_then(|v| v.as_int()) {
-        fp.set("device_memory", clamp_w3c_device_memory(n));
+    if tier_options(tier, "memory_gb").is_empty() {
+        // 目录里没写这一款卖过哪几种内存：网页读到的照它写的，原来那一款的内存不算数了
+        fp.pop("memory_gb");
+        if let Some(n) = tier.get("device_memory").and_then(|v| v.as_int()) {
+            fp.set("device_memory", device_memory_bucket(n));
+        }
     }
+    fit_hardware(fp, tier);
 }
 
 /// 旧版（`fp_v < 2`，没写的算 1）的默认噪声配置就地升级为干净隔离策略；种子、机型不动。配置的同步打包、比较以前也照它规整（config.rs）
@@ -323,12 +417,13 @@ pub fn valid_fingerprint(d: &Dict) -> Option<Dict> {
     upgrade_policy(&d);
     let out = sample_apple_silicon_fingerprint();
     out.set("os_version", ""); // 原来没写定的还是没写定：补上的是新抽的那一份的，和这份配置没关系
+    out.pop("memory_gb"); // 内存也是：以前的没写（照机型补，settle_hardware）
     for (k, v) in d.items() {
         out.set(k, v);
     }
     out.set("seed", seed);
     let mem = out.get("device_memory").and_then(|v| v.as_int()).unwrap_or(8);
-    out.set("device_memory", clamp_w3c_device_memory(mem));
+    out.set("device_memory", device_memory_bucket(mem));
     Some(out)
 }
 
@@ -397,10 +492,10 @@ pub fn os_versions_for(tier: &Dict) -> Vec<String> {
     pool.get(at..).unwrap_or_default().to_vec()
 }
 
-/// 新抽一份配置时写定的系统：按种子在这个机型装得上的里面挑
-pub fn draw_os_version(tier: &Dict, seed: u64) -> String {
-    let pool = os_versions_for(tier);
-    pool.get((splitmix64(seed, 0x302) as usize) % pool.len().max(1)).cloned().unwrap_or_default()
+/// 新定一份配置时写定的系统：这个机型装得上的最新一版（维护者 2026-12-21 定的：cca 替人挑的都用最新的，真的 Mac 多半跟着更新）。
+/// 4.1.1 及以前按种子在装得上的里面挑，已经定下的不跟着变
+pub fn latest_os_version(tier: &Dict) -> String {
+    os_versions_for(tier).last().cloned().unwrap_or_default()
 }
 
 /// 这份配置的机型装得上的 macOS，旧的在前（目录里没有这个机型的照芯片推）
@@ -658,7 +753,7 @@ pub fn fixed_part(fp: &Dict) -> Dict {
         "platform" => os_plat.as_str(),
         "brand" => brand.as_str(),
         "hardware_concurrency" => int("hardware_concurrency", 10).clamp(2, 64),
-        "device_memory" => clamp_w3c_device_memory(int("device_memory", 8)),
+        "device_memory" => device_memory_bucket(int("device_memory", 8)),
         "screen_width" => screen_w,
         "screen_height" => screen_h,
         "device_scale_factor" => fp.get("device_scale_factor").and_then(|v| v.as_num()).unwrap_or(if mac { 2.0 } else { 1.0 }),
@@ -787,7 +882,8 @@ mod tests {
         let fp = sample_apple_silicon_fingerprint();
         assert_eq!(fp.str("os").as_deref(), Some("macos"));
         assert_eq!(fp.get("fp_v").and_then(|v| v.as_int()), Some(FINGERPRINT_POLICY_VERSION));
-        assert_eq!(fp.get("device_memory").and_then(|v| v.as_int()), Some(8), "严格遵守 W3C 8GB 上限");
+        let ram = fp.get("memory_gb").and_then(|v| v.as_int()).expect("新抽的写着内存");
+        assert_eq!(fp.get("device_memory").and_then(|v| v.as_int()), Some(device_memory_for(ram)), "网页读到的内存照内存算");
         assert!(fp.truthy("anti_tamper_mode"), "默认启用干净隔离的 anti_tamper_mode");
         for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
             assert_eq!(fp.get(k).and_then(|v| v.as_bool()), Some(false), "默认关闭破坏标准 Web API 行为的 {k}");
@@ -818,6 +914,147 @@ mod tests {
         assert!(bv.starts_with("159.0.8154."), "{bv}");
         let osv = select_deterministic_os_version("macos", 123_456_789);
         assert_eq!(osv.split('.').count(), 3, "{osv}");
+    }
+
+    fn int(fp: &Dict, k: &str) -> i64 {
+        fp.get(k).and_then(|v| v.as_int()).unwrap_or(0)
+    }
+
+    fn mac_tiers() -> Vec<Dict> {
+        builtin_catalog()
+            .list("hardware_tiers")
+            .expect("内置目录有机型")
+            .items()
+            .into_iter()
+            .filter_map(|v| v.as_dict())
+            .filter(|d| d.str("os").as_deref() == Some("macos"))
+            .collect()
+    }
+
+    #[test]
+    fn device_memory_is_what_chrome_reports() {
+        // 规范的算法：最近的 2 的幂，一样近取小的；Chrome 147 起桌面上最多 32（这台 16 GB 的 Mac 上 Chrome 159 报 16）
+        for (ram, shown) in
+            [(8, 8), (16, 16), (18, 16), (24, 16), (32, 32), (36, 32), (48, 32), (64, 32), (96, 32), (128, 32), (512, 32)]
+        {
+            assert_eq!(device_memory_for(ram), shown, "{ram} GB");
+        }
+        // 授权管的那段原文：以前写下的 4、8 不变（已经签过的授权照样对得上），16、32 照写，和内核分档一样
+        for (v, want) in [(2, 4), (4, 4), (6, 8), (8, 8), (12, 16), (16, 16), (32, 32), (64, 32)] {
+            let fixed = fixed_part(&dict! { "seed" => 7, "device_memory" => v });
+            assert_eq!(fixed.get("device_memory").and_then(|x| x.as_int()), Some(want), "{v}");
+        }
+    }
+
+    #[test]
+    fn every_mac_drawn_is_one_apple_sold() {
+        let tiers = mac_tiers();
+        assert!(tiers.len() >= 10);
+        for t in &tiers {
+            let id = t.str("id").unwrap_or_default();
+            let (mems, disks) = (tier_options(t, "memory_gb"), tier_options(t, "storage_gb"));
+            assert!(!mems.is_empty() && !disks.is_empty(), "{id}：要写它卖过哪几种内存、硬盘");
+            let distinct = |v: &[i64]| v.iter().enumerate().all(|(i, x)| !v[..i].contains(x));
+            assert!(distinct(&mems) && distinct(&disks), "{id}：一种只写一次");
+            assert_eq!(int(t, "device_memory"), device_memory_for(mems[0]), "{id}：写着的网页读到的内存是标配的");
+        }
+        // 新抽的：内存、硬盘是那一款卖过的，网页读到的内存照内存算
+        for _ in 0..400 {
+            let fp = sample_apple_silicon_fingerprint();
+            let t = tier_of(&fp.str("hardware_tier_id").unwrap_or_default()).expect("目录里的机型");
+            let (ram, disk) = (int(&fp, "memory_gb"), int(&fp, "storage_quota_gb"));
+            assert!(tier_options(&t, "memory_gb").contains(&ram), "{ram} GB");
+            assert!(tier_options(&t, "storage_gb").contains(&disk), "{disk} GB");
+            assert_eq!(int(&fp, "device_memory"), device_memory_for(ram));
+            assert!(!settle_hardware(&fp), "新抽的不用再换");
+        }
+        // 越靠前越常见（标配过半），同一个种子挑出来一样（固定的种子：每次跑结果一样）
+        let opts = [16, 24, 32];
+        let mut n = [0; 3];
+        for seed in 1..=3000u64 {
+            let got = weighted_pick(&opts, seed, 0x205).expect("有得挑");
+            assert_eq!(weighted_pick(&opts, seed, 0x205), Some(got));
+            n[opts.iter().position(|o| *o == got).expect("挑的是里面的")] += 1;
+        }
+        assert!(n[0] * 2 > 3000 && n[0] > n[1] && n[1] > n[2] && n[2] > 0, "{n:?}");
+        assert_eq!((weighted_pick(&[], 7, 1), weighted_pick(&[512], 7, 1)), (None, Some(512)));
+    }
+
+    #[test]
+    fn old_configs_become_macs_that_exist() {
+        let tier = |id: &str| tier_of(id).expect("目录里的机型");
+        // 4.1.1 及以前抽的：网页读到的内存一律 8，硬盘在 256 GB～2 TB 里随便挑
+        let old = |id: &str, disk: i64| dict! { "seed" => 424_242_424, "hardware_tier_id" => id, "device_memory" => 8, "storage_quota_gb" => disk };
+        let max = old("apple-m4-max-mbp16", 256);
+        assert!(settle_hardware(&max));
+        let (mems, disks) =
+            (tier_options(&tier("apple-m4-max-mbp16"), "memory_gb"), tier_options(&tier("apple-m4-max-mbp16"), "storage_gb"));
+        assert!(mems.contains(&int(&max, "memory_gb")) && !mems.contains(&8), "M4 Max 没有 8 GB 的");
+        assert_eq!(int(&max, "device_memory"), 32, "它的内存在 Chrome 里报 32");
+        assert_eq!(Some(int(&max, "storage_quota_gb")), disks.iter().copied().filter(|g| *g >= 256).min(), "256 GB 往上最近的一档");
+        assert!(!settle_hardware(&max), "换过的不再换");
+        let again = old("apple-m4-max-mbp16", 256);
+        settle_hardware(&again);
+        assert!(V::Dict(again).py_eq(&V::Dict(max)), "各台设备换出来一样");
+        // 那一款真有 8 GB 的：网页看到的什么都不变，只是记下内存
+        let air = old("apple-m1-air13", 256);
+        assert!(settle_hardware(&air));
+        assert_eq!([int(&air, "memory_gb"), int(&air, "device_memory"), int(&air, "storage_quota_gb")], [8, 8, 256]);
+        assert_eq!(fixed_part(&air).get("device_memory").and_then(|v| v.as_int()), Some(8));
+        // 比哪一档都大的硬盘换成最大的；认不出的机型不动
+        let big = old("apple-m1-air13", 65_536);
+        settle_hardware(&big);
+        assert_eq!(int(&big, "storage_quota_gb"), *tier_options(&tier("apple-m1-air13"), "storage_gb").last().expect("有"));
+        let unknown = old("someone-elses-mac", 256);
+        assert!(!settle_hardware(&unknown) && int(&unknown, "memory_gb") == 0);
+    }
+
+    #[test]
+    fn switching_models_keeps_what_the_new_one_also_had() {
+        let tier = |id: &str| tier_of(id).expect("目录里的机型");
+        let fp = sample_apple_silicon_fingerprint();
+        apply_tier(&fp, &tier("apple-m1-air13"));
+        fp.set("memory_gb", 16);
+        fp.set("storage_quota_gb", 1024);
+        settle_hardware(&fp);
+        assert_eq!([int(&fp, "memory_gb"), int(&fp, "device_memory"), int(&fp, "storage_quota_gb")], [16, 16, 1024]);
+        // M4 Max 也有 1 TB 的，没有 16 GB 的
+        apply_tier(&fp, &tier("apple-m4-max-mbp16"));
+        assert_eq!(int(&fp, "storage_quota_gb"), 1024);
+        assert!(tier_options(&tier("apple-m4-max-mbp16"), "memory_gb").contains(&int(&fp, "memory_gb")));
+        assert_eq!(int(&fp, "device_memory"), device_memory_for(int(&fp, "memory_gb")));
+        // 换回 M1 Air：它最大 16 GB，网页读到的内存没有一样的，在它有的里面挑；硬盘还是 1 TB
+        apply_tier(&fp, &tier("apple-m1-air13"));
+        assert!([8, 16].contains(&int(&fp, "memory_gb")) && int(&fp, "storage_quota_gb") == 1024);
+        // 目录里没写卖过哪几种的机型（以后热更新加的）：网页读到的照它写的，原来的内存不算数了
+        let bare = dict! { "id" => "apple-m9-future", "chip" => "Apple M9", "device_memory" => 16 };
+        apply_tier(&fp, &bare);
+        assert_eq!((int(&fp, "memory_gb"), int(&fp, "device_memory")), (0, 16));
+    }
+
+    #[test]
+    fn a_kernel_catalog_without_the_options_keeps_ours() {
+        // cca-browser 规整目录时只留它认得的几项：内核带来的那一份没有 min_os、内存、硬盘
+        let base = builtin_catalog();
+        let theirs = dict! {
+            "hardware_tiers" => V::List(List::from_vec(vec![V::Dict(dict! {
+                "id" => "apple-m4-max-mbp16", "os" => "macos", "chip" => "Apple M4 Max", "device_memory" => 8, "weight" => 3,
+            })])),
+        };
+        let merged = merge_catalogs(&base, &theirs);
+        let t = merged
+            .list("hardware_tiers")
+            .expect("有")
+            .items()
+            .into_iter()
+            .filter_map(|v| v.as_dict())
+            .find(|d| d.str("id").as_deref() == Some("apple-m4-max-mbp16"))
+            .expect("还在");
+        let ours = tier_of("apple-m4-max-mbp16").expect("内置的");
+        for k in ["min_os", "memory_gb", "storage_gb"] {
+            assert!(t.get(k).is_some_and(|v| ours.get(k).is_some_and(|o| o.py_eq(&v))), "{k} 留着内置的");
+        }
+        assert_eq!(int(&t, "weight"), 3, "别的照它的");
     }
 
     #[test]

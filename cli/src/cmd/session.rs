@@ -378,6 +378,10 @@ pub struct BrowserLaunchVars {
     pub accept_lang: String,
 }
 
+/// `browser.json` 里记着上次去要「内存、硬盘换成这一款卖过的」那份授权没要到的时间（`Prepared::Refit`）：这么久以内不再要
+const REFIT_FAILED: &str = "refit_failed";
+const REFIT_RETRY: f64 = 12.0 * 3600.0;
+
 /// 打开之前的准备做完了，或者还差一份授权
 pub enum Prepared {
     /// 用本机的 Google Chrome：没有要另外传给它的
@@ -385,12 +389,15 @@ pub enum Prepared {
     Dedicated(BrowserLaunchVars),
     /// 内核要自己验授权，手里没有这份配置的：放开锁向网关要一份，再来一遍
     License(Box<super::browser::license::Want>),
+    /// 内存、硬盘要换成这一款卖过的（identity::settle_hardware），手里只有原来那一份的授权：放开锁去要新的一份，要到了再来一遍时换上，
+    /// 没要到的再来一遍时 `refit` 给 false，照原来的打开（原来的授权还能用，不因为这个打不开）
+    Refit(Box<super::browser::license::Want>),
 }
 
 /// 浏览器冷启动前的准备：写 WebRTC 与首次启动偏好，补齐账号的记录。启用了独立浏览器的用 `CCA-Chromium`：换内核版本时清缓存，写
 /// `<chrome>/cca-identity.json`（连同内核自己验的授权，license.rs）和一次性的 OSCrypt 密钥文件；没启用的和以前一样用本机的 Google Chrome。
-/// 换了一种浏览器的，登录状态也搬过来（switch.rs）：别的都备齐了才搬，搬完就打开
-pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
+/// 换了一种浏览器的，登录状态也搬过来（switch.rs）：别的都备齐了才搬，搬完就打开。refit：内存、硬盘不是这一款卖过的，要不要先去要换了以后的授权
+pub fn prepare_browser_launch(key: &str, wanted_tz: &str, refit: bool) -> R<Prepared> {
     use super::browser::{identity, kernel, license, setup, switch, sync};
     let (_, email) = parse_key(key);
     let refuse = |code: &str, why: &str| {
@@ -431,26 +438,59 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
         err!("{line}");
     }
     let rec = super::browser::ensure_record(key)?;
-    let fp = rec
+    let mut fp = rec
         .dict("fingerprint")
         .and_then(|d| identity::valid_fingerprint(&d))
         .unwrap_or_else(identity::sample_apple_silicon_fingerprint);
     // 还没写定 macOS 版本的写定它；关了自动更新、停着的那一版内核不在了的，从此停在这一版上
-    let changed = [
+    let mut changed = [
         identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version),
         identity::settle_os_version(&fp),
         super::browser::hold::settle(&rec, &active),
         sync::opening(key, &rec, access.as_ref(), used),
-    ];
-    if changed.contains(&true) {
+    ]
+    .contains(&true);
+    let level = kernel::license_level(&active.app_path);
+    // 内存、硬盘不是这一款 Mac 卖过的（4.1.1 及以前抽的）换成它卖过的：网页读到的内存、存储的上限跟着变，验授权的内核要另一份授权。
+    // 手里只有原来那份的授权时先去要（Refit），没要到的照原来的打开、下次再要；本来就要去要授权的直接要换了以后的
+    let fitted = fp.copy();
+    let mut ask = None;
+    if identity::settle_hardware(&fitted) {
+        let want_of = |x: &Dict| access.as_ref().and_then(|a| license::Want::of(a, x));
+        let held_for = |x: &Dict| want_of(x).is_some_and(|w| w.held(&rec).is_some());
+        if level == 0 || held_for(&fitted) || !held_for(&fp) {
+            // 网站见过原来那样的（浏览器开过）、看到的变了才说
+            let seen = |x: &Dict| ["device_memory", "storage_quota_gb"].map(|k| x.get(k).and_then(|v| v.as_int()));
+            if was_used && seen(&fp) != seen(&fitted) {
+                let h = super::browser::config::Hardware::of(&fitted, &Dict::new());
+                err!(
+                    "这个账号的浏览器换成了这一款 Mac 真有的内存、硬盘：内存 {} GB、硬盘 {}",
+                    h.memory_gb,
+                    super::browser::config::disk_text(h.storage_gb)
+                );
+            }
+            fp = fitted;
+            rec.pop(REFIT_FAILED);
+            changed = true;
+        } else if !refit {
+            // 刚才没要到：照原来的打开，记下来，过一阵再要（连不上网关时不让每次打开都白等）
+            rec.set(REFIT_FAILED, time());
+            changed = true;
+        } else if rec.get(REFIT_FAILED).and_then(|v| v.as_num()).is_none_or(|t| (time() - t).abs() > REFIT_RETRY) {
+            ask = want_of(&fitted);
+        }
+    }
+    if changed {
         rec.set("fingerprint", fp.clone());
         save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec.copy()), Some(0o600), false)?;
+    }
+    if let Some(w) = ask {
+        return Ok(Prepared::Refit(Box::new(w)));
     }
 
     // 内核自己验授权：手里有这份配置的就带上，没有的先去要（以前不验的内核不用）
     let want = access.as_ref().and_then(|a| license::Want::of(a, &fp));
     let held = want.as_ref().and_then(|w| w.held(&rec));
-    let level = kernel::license_level(&active.app_path);
     if level > license::LEVEL {
         return refuse("browser_license", "这一版 CCA-Chromium 要更新的 cca：先更新 cca（cca update）");
     }
@@ -485,26 +525,32 @@ pub fn cmd_browser_profile(args: &[String]) -> R<()> {
     arity("cmd_browser_profile", args, 2, 3)?;
     match args[0].as_str() {
         "prepare" => {
-            let ready = || {
+            let ready = |refit: bool| {
                 let _lock = Lock::acquire()?;
-                prepare_browser_launch(&args[1], arg(args, 2, ""))
+                prepare_browser_launch(&args[1], arg(args, 2, ""), refit)
             };
-            let mut got = ready()?;
+            let mut got = ready(true)?;
+            if let Prepared::Refit(want) = got {
+                // 内存、硬盘换成这一款卖过的要另一份授权：要联网，不拿着锁等。没要到的（连不上、这个月换得太多了，出了什么错也一样）
+                // 照原来的打开：原来那份授权还在，不因为这个打不开
+                let ok = matches!(want.get(&args[1]), Ok(Ok(())));
+                got = ready(ok)?;
+            }
             if let Prepared::License(want) = got {
                 // 第一次打开、换过配置的：要联网，不拿着锁等
                 if let Err((code, why)) = want.get(&args[1])? {
                     out!("{code}\t{why}");
                     return crate::py::exit(1);
                 }
-                got = ready()?;
+                got = ready(false)?;
             }
             // 退出以后要存到云端的：bash 起一个等着它退出的（browser_sync_watch）
-            if !matches!(got, Prepared::License(_)) && super::browser::sync::watches(&args[1]) {
+            if matches!(got, Prepared::Chrome | Prepared::Dedicated(_)) && super::browser::sync::watches(&args[1]) {
                 out!("B_SYNC=1");
             }
             match got {
                 Prepared::Chrome => Ok(()),
-                Prepared::License(_) => {
+                Prepared::License(_) | Prepared::Refit(_) => {
                     out!("browser_license\t刚拿到的浏览器授权对不上现在的配置：再打开一次");
                     crate::py::exit(1)
                 }

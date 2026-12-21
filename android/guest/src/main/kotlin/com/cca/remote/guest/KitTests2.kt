@@ -757,8 +757,9 @@ private fun macsChecks() {
     check(
         m != null && m.systems("apple-m4-mbp14") == listOf("27.0.0", "26.4.1", "15.2.0") && m.systems("apple-m6-mini") == listOf("27.0.0") &&
             m.systems("x").isEmpty() && m.systems(null).isEmpty() && m.system("apple-m4-mbp14", "26.4.1") == "26.4.1" &&
-            m.system("apple-m6-mini", "26.4.1") == "27.0.0" && m.system("apple-m4-mbp14", null) == "15.2.0" && m.system("x", "26.4.1") == null,
-        "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款最早的那一版",
+            m.system("apple-m6-mini", "26.4.1") == "27.0.0" && m.system("apple-m4-mbp14", null) == "27.0.0" &&
+            m.system("apple-m4-mbp14", "14.0.0") == "27.0.0" && m.system("x", "26.4.1") == null,
+        "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款装得上的最新一版",
     )
     fun all(x: Any?): Boolean? {
         val j = hashMapOf<String, Any?>("v" to 1L, "machine" to "m", "accounts" to emptyList<Any?>(), "at" to 1L)
