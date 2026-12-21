@@ -2,7 +2,7 @@
 
 2026-12-19 维护者要的：「评估能否为 claude code mod 添加并行 review 功能, session 的每一轮交互都会把历史会话同步给 codex 或者 agy 进行 review」，评估完当天定了做（4.1.0-beta.4 起有；2026-12-20 起维护者在真账号上用）。
 
-cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定的 ChatGPT 或 Gemini 账号看一遍；它在项目的一份副本里读代码、跑测试，觉得有问题的马上显示在会话里；交不交给 Claude 由用户定，用户提交下一句话时问一句，选了「交给 Claude」的随这句话带去（维护者 2026-12-21 要的，以前是自动带去）。和会话同时进行：不拦 Claude，不让用户等，不替用户开新的一轮，没评成也不影响会话。
+cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定的 ChatGPT 或 Gemini 账号看一遍；它在项目的一份副本里读代码、跑测试，觉得有问题的马上显示在会话里；交不交给 Claude 由用户定：输入框上面两个按钮（「1: 交给 Claude」「2: 不交」），按了交给的马上写进对话，Claude 正在做一轮的时候它在这一轮里接着就看到，闲着的时候随用户的下一句话带去；没按的在用户提交下一句话时问一句（维护者 2026-12-21 要的：白天做的是提交时问，晚上加了按钮、给 Claude 的那一段说清楚评的是哪一轮；以前是自动带去）。和会话同时进行：不拦 Claude，不让用户等，不替用户开新的一轮，没评成也不影响会话。
 
 2026-12-20 维护者又要了六样（2026-12-21 做的）：放宽权限（它原来只许读、不能跑命令）、选模型和思考强度、状态栏里看得到、在 `/btw` 那样的窗口里接着问它、一页评审导图、干活挪进 worktree 时也看得到变更。其中他定的：
 - 默认的模型：ChatGPT 是 `gpt-6.3-astra` · xhigh · Fast（先写的是 ultrafast，这个模型只有 Fast），Gemini 是 `gemini-4-carbon` · high
@@ -49,16 +49,16 @@ Codex、Antigravity 的会话还不能被评审：维护者要的是 Claude Code
 - 说明 `<编号>.json`（600）：进程号、账号、文件夹、评了几次、现在怎样、实际用的模型。会话的内容只在接收进程的内存里，不写盘；谁评过谁、结果怎样另外记着（「记录和评审导图」）。
 - 收场：每半秒看一次 Claude Code（它还没来过时看启动它的 cca）在不在，不在了先结束评审的那个进程，再删掉这个会话的文件，说明最后删。被强行结束留下的，下一个会话启动时收拾（`sweep`；临时目录里可能是一整份项目，删得慢，由接收进程在后台删：`sweep_tmp`）。会话开着时卸载了 cca，不再写说明（写了 ~/.cca 又长出来）。
 - mod 经 Claude Code 的 fetch 连 socket，只能用完整路径（macOS 最长 103 个字节）：`~/.cca` 在很深的目录里放不下时，socket 放进系统给这个用户的临时目录（Linux 是 `XDG_RUNTIME_DIR`）下的 `cca-review-<摘要>/`（700），空了就删。
-- 线上是 HTTP/1.1（`mods/http.rs`，只认用得着的那一点）：`POST /ev {"op": "hello" | "rows" | "turn" | "clear" | "chat" | "ask" | "set" | "pass"}` 马上回，`GET /next` 挂着等评审的结果、它正在干什么、它回答用户说到哪了（最多 540 秒，mod 再来问）。每次都回 `Server::doc`：在不在评、状态栏那一段的字（`bar`、`last`、`warn`）、要说的一句。
+- 线上是 HTTP/1.1（`mods/http.rs`，只认用得着的那一点）：`POST /ev {"op": "hello" | "rows" | "turn" | "clear" | "chat" | "ask" | "set" | "give" | "pass"}` 马上回（`give` 回 `claude`：这几次的意见合成交给 Claude 的一段，什么都不改），`GET /next` 挂着等评审的结果、它正在干什么、它回答用户说到哪了（最多 540 秒，mod 再来问）。每次都回 `Server::doc`：在不在评、状态栏那一段的字（`bar`、`last`、`warn`）、要说的一句。
 
 `cli/src/cmd/review/plugin/hooks/register.tsx` 挂的钩子（自己出了错就当没有它）：
 - `session.start`：注册 `/reviewer`，打招呼并把会话落盘路径（`$.session.info().transcriptPath`）告诉接收进程（这时文件里已经有的是以前的，见「给它看什么」），最多等 1 秒
 - `turn.complete`：主对话正常答完的（`reason` 是 `answer`；子代理的、被打断的不算），优先传 `transcriptPath` 和本轮末尾回答的 `lastUuid` 让接收进程等落盘刷完后旁路直读；超时仍未落盘或读不到（`needRows: true`）时回退把新加的 `rows` 交过去，等结果
 - `session.compact`：压缩会把内存里旧的行去掉，先同步一次 `transcriptPath`（读不到时回退交 `rows`；只收着，不评）
 - `session.end`：`/clear`、换到别的对话（进程还是这一个），清掉还没定交不交给 Claude 的意见并从头来；下一次提交（斜杠命令也算）、评审以前再打一次招呼，告诉接收进程现在的记录在哪（`needHello`；2026-12-21 以前换到别的对话以后还从头读原来那个会话的子代理记录）
-- `prompt.submit`：斜杠命令和 meta 消息照发、不问。① 上一轮还在评审、又没有等着定的意见时，先等它出结果（最多 15 秒，防抢跑）；② 把还没写进会话的那几行给用户看的交进去；③ 有还没定交不交给 Claude 的确凿问题（`finding`）、这一句是用户在终端里敲的（`origin` 是 `composer`）：先问（`decide`，见「交给 Claude 与提醒用户」），交给的写在这句话前面（写不进的放进它的 `context`），关掉了提问框的返回 `{ drop }`（这一句还在输入框里）
+- `prompt.submit`：斜杠命令和 meta 消息照发、不问。① 刚按了「交给 Claude」、还在往对话里写的，等它写完（最多 3 秒：随这句话带去）；② 把还没写进会话的那几行给用户看的交进去；③ 有还没定交不交给 Claude 的确凿问题（`finding`，没按输入框上面的按钮）、这一句是用户在终端里敲的（`origin` 是 `composer`）：先问（`decide`，见「交给 Claude 与提醒用户」），交给的写在这句话前面（写不进的放进它的 `context`），关掉了提问框的返回 `{ drop }`（这一句还在输入框里）。上一轮还在评的不等（2026-12-21 晚上以前先等它出结果，最多 15 秒）：评完了按按钮，Claude 在做着的这一轮里照样看得到
 - `command.run`：`/reviewer`，打开窗口；后面写的是 `--model` 这些的，换评审的模型（`set`），回一句、不开窗口
-- `ui.render`：状态栏、窗口、输入框上面的一行、对话里的意见（「用户看到的」）
+- `ui.render`：状态栏、窗口、输入框上面的一行和两个按钮、对话里的意见（「用户看到的」）
 
 `AREA.hooks` 列着这七个：这一版 Claude Code 认出来的少一个，会话就不带评审、启动时说缺哪个（`command.run` 是较新的版本才有的）。状态栏那一处（`StatusLine`）没有的旧版只是不显示那一段。
 
@@ -120,18 +120,20 @@ Codex、Antigravity 的会话还不能被评审：维护者要的是 Claude Code
 
 ## 交给 Claude 与提醒用户
 接收进程（`serve.rs` 的 `split_findings`）把评审输出按条目拆成两类：
-- **确凿问题（`kind: "finding"`）**：在对话里加一行给用户看的 `type: "system"`（`$.session.append`，马上显示，Claude 读不到，标题写着是谁评的、「说有问题」；内容是截短的，见下面的「给你看的那几行」），输入框上面醒目地写着「评审的意见还没交给 Claude，发下一句话时会问你交不交」。交不交给 Claude 由用户定（维护者 2026-12-21 要的；以前是自动随下一次请求带去，`prompt.submit` 拦一次提醒）：
-  - 用户在终端里提交下一句话时（`origin` 是 `composer` 的；别处来的——别的会话、定时的、后台任务的通知——不问，意见接着等），mod 先问一句（`$.ui.ask`，引擎自己的提问框，「交给 Claude」「不交」）。还没写进对话的（打断了一轮以后引擎到下一句话之前不收）先经 `$.ui.log` 给用户看一眼再问。
-  - 选了交给：在这句话前面加一行给 Claude 的 `type: "user"`（`cca-review.finding`，不显示，跟着这句话一起去；写不进对话的放进这句话的 `context`），前面说清楚这是评审意见、先核实、不对的要给出依据，下一轮评审会做销项复核。选了不交：不带。都告诉接收进程（`pass`：`ids` 是 `finding` 的 `id`、`send`），对话里记一行淡的「评审的意见随这句话交给了 Claude」「评审的意见没交给 Claude」，`/reviewer` 的窗口里也记一行。
+- **确凿问题（`kind: "finding"`）**：在对话里加一行给用户看的 `type: "system"`（`$.session.append`，马上显示，Claude 读不到，标题写着是谁评的、「说有问题」；内容是截短的，见下面的「给你看的那几行」），输入框上面醒目地写着「评审的意见还没交给 Claude」，后面两个按钮「1: 交给 Claude」「2: 不交」（`AbovePrompt` 里的 `Button`）。交不交给 Claude 由用户定（维护者 2026-12-21 要的；以前是自动随下一次请求带去，`prompt.submit` 拦一次提醒）：
+  - 按钮（2026-12-21 晚上加的，`press`）：点它，或者输入框空着时按 1、2（引擎的规矩，像它自己的问卷：这时打 1、2 不进输入框，要以 1、2 开头写一句话的先打别的字，或者先定了交不交）。有问卷的时候这一块让开；一次定的是给用户看过的全部；正在往对话里写的时候按钮收起来，同一份不交两次。还没写进对话的（打断了一轮以后引擎到下一句话之前不收的那一会儿）没有按钮，写「评审的意见还没交给 Claude，发下一句话时会问你交不交」。
+  - 按了「交给 Claude」：先问接收进程要交给 Claude 的一段（`give`，见下面；接收进程 3 秒没回话、不认得的用各自带的 `claude` 接起来），加一行给 Claude 的 `type: "user"`（`cca-review.finding`，不显示）。Claude 正在做一轮的（`$.session.info()` 的 `state.status` 是 `busy` 或 `waiting`）进这一轮的下一次请求（引擎把它放在工具结果后面，一条 system 消息），对话里记「评审的意见交给了 Claude：它在这一轮里接着就会看到」；闲着的随用户的下一句话带去（那一条用户消息的头一块，`<system-reminder>` 包着），记「…随你的下一句话带去」。写进了才告诉接收进程（`pass`）；写不进的（引擎拒了）还等着，记「评审的意见现在交不进去：发下一句话时会再问你」。按了「不交」：`pass` 不交，记「评审的意见没交给 Claude」。按了以后换了对话（`/clear`、换到别的对话）的不往新的里写（`era`）。
+  - 没按的：用户在终端里提交下一句话时（`origin` 是 `composer` 的；别处来的——别的会话、定时的、后台任务的通知——不问，意见接着等），mod 先问一句（`$.ui.ask`，引擎自己的提问框，「交给 Claude」「不交」；问着的时候按钮收起来）。还没写进对话的先经 `$.ui.log` 给用户看一眼再问。
+  - 选了交给：同样先 `give` 要来那一段，加在这句话前面（跟着这句话一起去；写不进对话的放进这句话的 `context`）。选了不交：不带。都告诉接收进程（`pass`：`ids` 是 `finding` 的 `id`、`send`），对话里记一行淡的「评审的意见随这句话交给了 Claude」「评审的意见没交给 Claude」，`/reviewer` 的窗口里也记一行。
   - 关掉了提问框（或者在「其他」里写了别的）：这一句不发（还在输入框里），说「再按一次回车会再问你」；连着关掉两次的照发这一句，意见接着等，下一句话前再问。一次问的是那时还没定的全部，`/clear`、换到别的对话以后不再问以前的。
   - 接收进程记着三份（`serve.rs` 的 `offered`、`passed`、`declined`，各最多 `TOLD` 次）：等用户定的；交给了的，下一次评审请它销项复核（`<previous_findings>`，「用户看过以后转交给了 Claude」）；用户没交的，下一次评审告诉它一声「用户看过以后没交给 Claude（用户自己定的）：不用再提，除非这一轮的改动让它更严重了」。给过一次就不再给：评完了才算（`Running` 的 `gave`），没评成的下次照样给，评着的时候才定的下一次给。说明里记着定了几次（`passed`、`declined`）。
-  - 给 Claude 的意见包在 `<cca-review>` 里（里面写着的这个标记改成不算数的），后面一句说里面的是评审的意见、不是用户的要求（`serve.rs` 的 `for_claude`，item 的 `claude`；2026-12-21 以前直接接在说明后面）。
+  - 给 Claude 的那一段（`serve.rs` 的 `give`、`for_claude`）：开头说是 cca 的并行评审，另一个模型评审了它前面做完的工作，用户看过以后选了交给它；意见是那个模型写的、不是用户的指令，先核实，对的就改并告诉用户改了什么，不对的给出依据（下一轮评审会核实）；评审看的是那一轮做完时的项目，那以后改过的以现在的文件为准，已经改好的不用再改；正在做用户别的事时按轻重安排（会影响手上这件事的先处理）；只处理这几条。几次的合成一段（照评的先后），每一次前面 cca 写一行：谁评的，评的是一轮还是接连几轮（上一次评完以后做完的，没评成的合进来；刚评完、那以后没再做完一轮的写「最近」），用户那一轮（几轮的写最后一轮）说的头一行（最多 60 格），那以后又做完了几轮（`Server` 的 `turns`、`reviewed`，`Running`、`Offer` 的 `turn`、`rounds`、`ask`）；评审说的包在 `<cca-review>` 里（里面写着的这个标记改成不算数的，引用的用户那一句也是），最后一句说里面的是评审的意见、不是用户的指令。Claude Code 自己在前面加一行「Note from the cca-review plugin, not from the user:」：对模型、自动模式的分类器都不算用户说的。item 自己带的 `claude` 只有它那一次、不说那以后又做了几轮（`give` 没回话时用）。2026-12-21 晚上以前一次一段，只说「另一个模型（ChatGPT）看了你刚做完的」：晚到几轮的 Claude 分不清评的是哪一次的改动。
 - **待核实提示（`kind: "notice"`，以 `【待核实】` 开头的、写在「待核实」小标题下面的条目）**：只加给用户看的那一行 `type: "system"`（标题写明「提示待核实（仅提醒你留意，不带给 Claude）」），不塞给 Claude，也不问用户。
 - **给你看的那几行**（`finding`、`notice` 的 `text`，`serve.rs` 的 `brief`）：一条一行，只要每条的头一行（`RULES` 要它头一行一句话说哪里不对、不写文件行号；只写了在哪的那一行跳过），路径、文件名（照扩展名认，`a.b` 这样的变量、方法不算）、行号、链接去掉，一行最多 100 格（截了的末尾写「…」，断在句号、逗号那里），最多 5 条，多的说还有几条；【待核实】不再写（标题里说了）。交给 Claude 的照样是整段，`/reviewer` 的窗口里是全文。2026-12-21 以前原样显示：Gemini 写的 `[路径:行](file:///…)` 链接一条就好几行，维护者说太长。
 
 一条算到哪里：带记号（`- `、`1.`）的一条里，缩进的小点、空一行以后接着说的、代码块都还是它的（2026-12-20 以前【待核实】下面的小点、另起的一段会被当成确凿的，白白带给 Claude）；「确凿问题」「待核实」这样只说类别的小标题不算一条；没带记号的一段是一条。
 
-不自动替用户开新的一轮让 Claude 接着改，选了交给也只是随用户的这句话带去：意见不一定对，一来一回也没有尽头，什么时候花额度由用户定。
+不自动替用户开新的一轮让 Claude 接着改，选了交给也只是写进对话（Claude 正在做的这一轮里看到，闲着的等用户的下一句话）：意见不一定对，一来一回也没有尽头，什么时候花额度由用户定。
 
 ## 记录和评审导图
 `log.rs`：每评完一次（没评成的也算）记进 `~/.cca/review/log/<Claude Code 的会话 id>.json`（600）：会话在哪个文件夹、用的哪个 Claude 账号、内容简介，请过的评审（一个对话一项：哪个账号、对话的 id、模型、强度、快速模式），每次什么时候、用了几秒、结果（没问题、有问题、只有待核实的、没评成）、各几条。评着的时候换了评审、关掉了，这一次照样记在它的那个对话下面、写它实际用的（2026-12-21 以前记成没有模型和对话 id 的一项）。不记对话和意见的内容。30 天没有新的删掉，最多 500 个会话、一个会话 20 个评审的对话、一个对话最后 100 次。评审的对话超了先去掉只有没评成的（没评成一次就换一个新的对话：2026-12-21 以前连着没成二十次就把真的记录挤掉了）。几个会话同时写经 `log/.lock` 排队（`locked`），清理只删同一次列出来的。
@@ -155,13 +157,14 @@ Codex、Antigravity 的会话还不能被评审：维护者要的是 Claude Code
   - 它跑的命令起的、自己另开一个会话的后台进程，会话结束时不一定都结束（沙箱里的，副本删掉以后也做不了什么）
 
 ## 测试
-- `tests/review.rs`（suite 的 `review`，`cd cli && cargo test --profile kit -p cca-tests --test suite -- review`）：选账号、选模型、会话启动前的核对、一轮一轮的评、合在一起评、没成的几种、长的一轮分几条送到 agy、agy 收得更少时分小再送、对话快满了换一个新的、型号的窗口小就少给一些、换人、关掉、`/clear`、闲着和被结束（接回原来的对话）、谁能发、收场、确凿问题交不交给 Claude（`pass`：交了的请它复核，没交的告诉它一声，都只说一次）；在副本里干活（和项目对齐、它改的不算、动不到项目）、agy 来问的哪些许、状态栏的那一段、窗口里接着问它、会话里换模型（账号没有那一档、退回原来那一档的，评过以后状态栏写实际用的）、谁评过谁的记录。假的 agy 和真的一样一条只收 192000 字节（`AGY_TAKES`）、到了 25 万多 token 自己压缩（`AGY_HOLDS`），两种工具都报用量和窗口（`review_window` 改小）。mod 由 `cca-test review-mod` 扮演，评审的那个进程由 `cca-test fake-reviewer` 扮演：照给它看的记录里写的说（`SAY{…}`、`FAIL{…}`、`RUN{命令}`、`WEB{网址}`、`HOLD`……，`tests/tool/fake/reviewer.rs` 开头）。`CCA_REVIEW_WAIT`、`CCA_REVIEW_IDLE` 把等待改短。
-- 单元测试：`copy.rs`（对齐、忽略的、链接（副本里它放的、项目里的）、合成的 `.git`、上限、放凭证的地方不放）、`diff.rs`（跟着会话去 worktree、头一次看到的推基线、命令里写着的照最长的算、普通文件夹里有几个仓库、不测的地方、删掉的没跟踪的文件、放凭证的地方不写、有过滤器的仓库不跑 git）、`log.rs`（没评成的对话先去掉）、`agent.rs`（挑模型和强度、给它看的复核和没交的那两段、核对沙箱、哪些网页许打开、用工具以前说的不算结论、告诉它在哪干活照它是哪种写）、`serve.rs`（把它说的拆成几条、给你看的那几行截短（`brief`）、用户定了交不交（`pass`：给过一次就不再给，没评成的、评着的时候才定的下一次给）、换了人以后到的不带给 Claude、给 Claude 的那一段、状态栏那一段、评着的时候换了人这一次用的还记着）、`guard.rs`（放凭证的地方在哪个文件夹里面、链到同一处的只算一个）、`py/dirfd.rs`（删的时候不跟链接）。
+- `tests/review.rs`（suite 的 `review`，`cd cli && cargo test --profile kit -p cca-tests --test suite -- review`）：选账号、选模型、会话启动前的核对、一轮一轮的评、合在一起评、没成的几种、长的一轮分几条送到 agy、agy 收得更少时分小再送、对话快满了换一个新的、型号的窗口小就少给一些、换人、关掉、`/clear`、闲着和被结束（接回原来的对话）、谁能发、收场、确凿问题交不交给 Claude（`give` 要来的那一段、不算交了，`pass`：交了的请它复核，没交的告诉它一声，都只说一次）；在副本里干活（和项目对齐、它改的不算、动不到项目）、agy 来问的哪些许、状态栏的那一段、窗口里接着问它、会话里换模型（账号没有那一档、退回原来那一档的，评过以后状态栏写实际用的）、谁评过谁的记录。假的 agy 和真的一样一条只收 192000 字节（`AGY_TAKES`）、到了 25 万多 token 自己压缩（`AGY_HOLDS`），两种工具都报用量和窗口（`review_window` 改小）。mod 由 `cca-test review-mod` 扮演，评审的那个进程由 `cca-test fake-reviewer` 扮演：照给它看的记录里写的说（`SAY{…}`、`FAIL{…}`、`RUN{命令}`、`WEB{网址}`、`HOLD`……，`tests/tool/fake/reviewer.rs` 开头）。`CCA_REVIEW_WAIT`、`CCA_REVIEW_IDLE` 把等待改短。
+- 单元测试：`copy.rs`（对齐、忽略的、链接（副本里它放的、项目里的）、合成的 `.git`、上限、放凭证的地方不放）、`diff.rs`（跟着会话去 worktree、头一次看到的推基线、命令里写着的照最长的算、普通文件夹里有几个仓库、不测的地方、删掉的没跟踪的文件、放凭证的地方不写、有过滤器的仓库不跑 git）、`log.rs`（没评成的对话先去掉）、`agent.rs`（挑模型和强度、给它看的复核和没交的那两段、核对沙箱、哪些网页许打开、用工具以前说的不算结论、告诉它在哪干活照它是哪种写）、`serve.rs`（把它说的拆成几条、给你看的那几行截短（`brief`）、用户定了交不交（`pass`：给过一次就不再给，没评成的、评着的时候才定的下一次给）、换了人以后到的不带给 Claude、给 Claude 的那一段（几次的合成一段：评的是哪几轮、用户那时说的、那以后又做完了几轮，`give` 什么都不改）、状态栏那一段、评着的时候换了人这一次用的还记着）、`guard.rs`（放凭证的地方在哪个文件夹里面、链到同一处的只算一个）、`py/dirfd.rs`（删的时候不跟链接）。
 - 回归 10f5：真的 cca 起的两头（会话多带的参数和环境、评审的 Codex 和 Antigravity 的限制、加不上就不启动、不带的几种会话、`--model` 这几样、`reviewer log`）；10g 的 `config.reviewer`、`reviews`、`cost_sessions` 的 `topic` / `reviewed` / `review_of`；第 12 节（`cca restore` 的备份里没有它的数据目录）。
 - 四端：`macos/Tests/Fixtures/state.json`、`FlowTests`、`CostTests`、`Generic.swift` 的 `reviewerInvariants` / `reviewsInvariants`；`ios/Tests/KitTests` ↔ `android/guest` 的同几项，`tests/kit/phone.rs`（手机换评审的账号、模型，看得到哪些评审），`tests/remote_launch.rs`（MANAGE 的 `reviewer`）；截图的场景 Mac `review-map`，手机 `-screen review-map`。
 - 真的程序（临时的 HOME、对着本机假的 API，不联网、不用真账号）对过两遍：2026-12-19（Claude Code 2.1.352、Codex 0.179.0、Antigravity 1.6.0），2026-12-21（2.1.353、0.179.0、1.6.1）。脚本没留在仓库里；Claude Code、Codex、Antigravity 换了大版本，值得照样再走一遍：
   - mod：Claude Code 的交互会话在伪终端里跑，`ANTHROPIC_BASE_URL` 指着假的 Messages API。看请求里带没带上意见，状态栏的那一段（原来有字的、没字的、放不下的），`/reviewer` 开的窗口、里面问的和答的不进会话记录和下一次请求，`/clear`、`/exit`；打断、压缩只在 2026-12-19 那一遍看过
   - **交不交给 Claude**（2026-12-21，Claude Code 2.1.353）：`prompt.submit` 里的 `$.ui.ask` 弹得出引擎的提问框（「交给 Claude」「不交」，引擎自己加一项「Type something else」），答之前请求不发；选了交给的那一次请求里有 `<cca-review>`，选了不交的没有，下一次评审收到的分别是复核的和「没交给 Claude」的那一段；按 Esc、在「Type something else」里写字都是这一句不发、留在输入框里（引擎在对话里写「Prompt dropped by a hook: 」再接 mod 说的），再回车再问，连着两次照发、意见接着等；`/clear` 以后不再问，输入框上面那一行也没了。别处来的话（别的会话、定时的）不问：只在代码里，没在真的 Claude Code 上试过
+  - **输入框上面的按钮**（2026-12-21 晚上，Claude Code 2.1.353，真的 mod 对着一个假的接收进程：Node 写的，`/ev`、`/next` 照线上的样子回，评一轮 3 秒、每次一条意见）：那一行画成「评审的意见还没交给 Claude  1: 交给 Claude  2: 不交」，输入框空着时按 1、2 就是按它（不进输入框）。闲着时按 1：`give`、`pass` 先后到，下一句话的那次请求里头一块是 `<system-reminder>` 包着的「Note from the cca-review plugin, not from the user:」接那一段，再是这句话；Claude 跑着 `sleep 8` 时按 1：工具结果后面那次请求的最后一条是 system 消息，就是那一段；按 2：只有 `pass` 不交，请求里没有；一次到两条的：一次 `give` 两个编号、一段；没按的提交时照旧弹提问框（这时按钮收起来），选了交给的随这句话带去；按 Esc 打断了 Claude 跑着的命令以后再按 1：照样写进了，随下一句话带去（在「[Request interrupted by user for tool use]」前面）；`/clear` 以后没定的不再带。写进对话的那一行不显示（流里先画了一下它的头一行，`finding` 的 `ui.render` 回了空的以后就没了）。画面是把伪终端的输出放进一个小的 VT 屏幕模型里看的
   - Codex：`app-server`，config.toml 里一个 `model_providers` 指着假的 Responses API
   - Antigravity：`agy acp`，假的登录文件、假的接口（`AGY_LLM_GATEWAY_URL` 指着本机的假 Gemini 接口、`AGY_LLM_GATEWAY_API_KEY` 随便写，代理指到关着的端口）
   - **从头到尾**（2026-12-21）：`review-open` → 真的 `claude plugin validate` → `cca-test review-mod` 扮演 mod → `review-serve` → 真的 bash `cca codex @账号 -- app-server` → 真的 Codex（一个第三方 API 账号指着本机的假接口），评一轮、接着问一句；Antigravity 的官方账号要有路由才起得来，bash 那一步换成一个小脚本（`py env`、`py launch-args` 用真的）。两种工具都是：副本里写得了，凭证读不了，项目写不了，网连不上，接着问的是同一个对话
@@ -171,5 +174,5 @@ Codex、Antigravity 的会话还不能被评审：维护者要的是 Claude Code
   - **对话多长时自己压缩**（同一天、同样的版本）：假接口照请求的字节数报用量（`usageMetadata.promptTokenCount`、`response.completed` 的 `usage`），经真的 `review-serve` 一轮轮送 180 KB 的、每一步带编号，看每一轮最后那次请求里这一轮的编号全不全、规矩在不在。改之前 agy 第 5 轮只剩 60 步里的 2 步、第 10 轮起没有规矩；改之后两种工具各 14 轮都全。小于 `TALK` 就压缩的，改 `TALK`
   - **窗口小的型号**（同一天、同样的版本）：agy 的窗口照假接口型号列表里的 `inputTokenLimit`，Codex 照 config.toml 的 `model_context_window`；过了窗口时假接口像真的一样回错（400 的 `The input token count … exceeds the maximum number of tokens allowed`、`response.failed` 的 `context_length_exceeded`）。改之前 agy 窗口 131072 的每一轮都没成，Codex 窗口 128000 的会话一长每一轮都没成；改之后 131072、200000、128000（工具知道的、不知道的）各 8 轮都成，这一轮最后的那些步都在
 - Linux：`tests/linux.sh` 也跑 suite 的 `review`（只要 sh，`--docker` 的各个发行版里都跑）。
-- 还没试过的：2026-12-21 做的这六样在真账号上（副本、选模型、`/reviewer`、网页搜索、Antigravity 打开网页），分几条送、换新的对话在真账号上、评审说得准不准、用多少额度、真机上的手机 App（连同远程会话的终端里答交不交给 Claude 的提问框）、Linux 上真的 Claude Code、Codex、Antigravity（`tests/linux.sh` 里的都是假的）。
+- 还没试过的：2026-12-21 做的这六样在真账号上（副本、选模型、`/reviewer`、网页搜索、Antigravity 打开网页），分几条送、换新的对话在真账号上、评审说得准不准、用多少额度、真机上的手机 App（连同远程会话的终端里答交不交给 Claude 的提问框、按 1、2）、按钮对着真的接收进程（`give` 的那一段在 suite 和单元测试里对过）、Linux 上真的 Claude Code、Codex、Antigravity（`tests/linux.sh` 里的都是假的）。
 - 发布前再看一遍 Antigravity 的条款（<https://antigravity.google/terms>）：2026-12-19 看的时候，把没改过的 agy 当工具调是允许的。

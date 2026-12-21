@@ -14,7 +14,7 @@ extension Texts {
     /// 选着的账号不在账号列表里了（删掉了）
     static func reviewerGone(_ tool: ToolID) -> String { "\(product(tool)) 的账号（已不在列表中）" }
 
-    static let reviewerCaption = "Claude Code 的会话每做完一轮，就请这个 ChatGPT 或 Gemini 账号把这一轮看一遍。它在项目的副本里查代码、跑命令和测试，不联网，改不了你的项目；查资料可以看网页。有问题的在会话里说出来，你发下一句话时问一句交不交给 Claude；在会话里输入 /reviewer 可以接着问它。每一轮的对话会发给这个账号的服务商，用这个账号的额度。选了以后新启动的会话才有；换账号、换模型、关闭对开着的会话也生效。"
+    static let reviewerCaption = "Claude Code 的会话每做完一轮，就请这个 ChatGPT 或 Gemini 账号把这一轮看一遍。它在项目的副本里查代码、跑命令和测试，不联网，改不了你的项目；查资料可以看网页。有问题的在会话里说出来，在输入框上面选交不交给 Claude（没选的，发下一句话时问一句）；在会话里输入 /reviewer 可以接着问它。每一轮的对话会发给这个账号的服务商，用这个账号的额度。选了以后新启动的会话才有；换账号、换模型、关闭对开着的会话也生效。"
     static let reviewerNeedsAccount = "Claude Code 的会话每做完一轮，可以请一个 ChatGPT 或 Gemini 账号把这一轮看一遍。先添加一个 ChatGPT 或 Gemini 账号。"
 
     /// 「模型」「思考强度」的选项：默认的注明；nil 是没另外设（第三方 API 账号）

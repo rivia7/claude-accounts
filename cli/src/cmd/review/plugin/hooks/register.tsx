@@ -1,6 +1,6 @@
 // 并行评审（docs/dev/review.md）：每做完一轮，通知这台机器上 cca 的接收进程（经 Unix socket）旁路读取会话落盘 `.jsonl`
-// （含子代理）和工作区真实 Diff；读不到落盘记录时回退交 `rows`。评审回来了在对话里显示出来（`finding` 交不交给 Claude 由用户定，
-// `notice` 仅提醒用户留意）；用户提交下一句时，若上一轮还在评审则短暂等待，有还没定的确凿问题就问一句交不交给 Claude。
+// （含子代理）和工作区真实 Diff；读不到落盘记录时回退交 `rows`。评审回来了在对话里显示出来（`finding` 交不交给 Claude 由用户定：
+// 输入框上面两个按钮，按了交给的马上写进对话，没按的在用户提交下一句话时问一句；`notice` 仅提醒用户留意）。
 // 状态栏里多一段：用的模型、账号和上一轮的结果。`/reviewer` 打开一个窗口，接着评审的那个对话问它；`/reviewer --model …` 换它用的模型。
 import type { Register } from 'claude-code'
 
@@ -11,18 +11,17 @@ const INPUT_READ = 4000
 const RESULT = 3000
 // 回退 `rows` 一次最多交这么多
 const ALL = 400000
-// 提交下一句时，上一轮还在评审的话最多等这么久（毫秒）
-const GATE_WAIT_MS = 15000
 // /reviewer 的窗口，和里面最多留几行对话
 const PANE = 'cca-review'
 const CHAT = 80
-// 提交下一句话时问交不交给 Claude 的两个选项
+// 交不交给 Claude 的两个选项（输入框上面的按钮、提交下一句话时问的）
 const SEND = '交给 Claude'
 const SKIP = '不交'
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'ToolSearch', 'TodoRead', 'TodoWrite', 'TaskList', 'TaskGet'])
 
-// claude：交给 Claude 的整段（说明加上包在 <cca-review> 里的意见）；旧的接收进程没有，照 note、text 拼。id：第几次评的（告诉接收进程交没交）
+// id：第几次评的（`give` 要交给 Claude 的一段、`pass` 告诉接收进程交没交）。claude：这一次的交给 Claude 的整段（说明加上包在
+// <cca-review> 里的意见），`give` 没回话时用；旧的接收进程没有，照 note、text 拼
 type FindingItem = { kind: 'finding'; id?: number; title: string; text: string; note: string; claude?: string; isShown?: boolean }
 type NoticeItem = { kind: 'notice'; title: string; text: string; isShown?: boolean }
 type Item = FindingItem | NoticeItem | { kind: 'say'; text: string }
@@ -41,6 +40,8 @@ type Next = {
   chat?: Chat
   // set（/reviewer --model …）回给用户的一句
   text?: string
+  // give 回的：这几次的意见合成交给 Claude 的一段（不认得的是空的）
+  claude?: string
 }
 
 let sock = ''
@@ -51,14 +52,15 @@ let line: Promise<unknown> = Promise.resolve()
 let isPolling = false
 let isAgain = false
 let isServerBusy = false
-// 等上一轮评审结束或出结果的回调
-let waiters: Array<() => void> = []
 // 还没写进对话的意见或待核实提示
 let held: Array<FindingItem | NoticeItem> = []
 let delivering: Promise<unknown> | undefined
-// 等用户定交不交给 Claude 的确凿问题（提交下一句话时问）；问了没答（关掉了问题）的次数
+// 等用户定交不交给 Claude 的确凿问题（输入框上面的按钮，没按的提交下一句话时问）；问了没答（关掉了问题）的次数；按了交给、还在往对话里写的
 let pending: FindingItem[] = []
 let unanswered = 0
+let handing: Promise<unknown> | undefined
+// 第几个对话（/clear、换到别的对话加一）：按的时候的那个对话已经不在了的，不往新的里写
+let era = 0
 // 输入框上面的那一行（正在评审）
 let band = ''
 // 状态栏里的那一段，和上一轮的结果（isWarning：有问题、没评成）
@@ -77,25 +79,9 @@ function queue(fn: () => Promise<unknown>): Promise<unknown> {
   return line
 }
 
-function wakeWaiters() {
-  if (waiters.length === 0) return
-  const list = waiters
-  waiters = []
-  for (const fn of list) fn()
-}
-
 // 等 p，最多等 ms 毫秒（到时候还没好就不等了：它自己接着做完）
 function within($: any, p: Promise<unknown>, ms: number): Promise<unknown> {
   return Promise.race([p.catch(() => undefined), new Promise((ok) => $.clock.after(ms, () => ok(undefined)))])
-}
-
-// 等上一轮正在跑的评审出结果（闲下来，或者已经抓出了确凿问题）
-function waitReviewSettled($: any, ms: number): Promise<unknown> {
-  if (!isServerBusy || pending.length > 0) return Promise.resolve()
-  const settled = new Promise<void>((ok) => {
-    waiters.push(ok)
-  })
-  return within($, settled, ms)
 }
 
 // 太长的去掉中间，留三分之二的开头、三分之一的结尾，并显式提醒评审直接读磁盘原文件核实全文
@@ -184,7 +170,7 @@ async function post($: any, body: Record<string, unknown>): Promise<Next> {
 }
 
 // 正在评审的写在输入框上面，淡的一行；没评成的经引擎钉在下面（它在前面加 ⚠ 和 mod 的名字）；模型、账号、结果写进状态栏
-function tell($: any, d: Next, shouldWake = true) {
+function tell($: any, d: Next) {
   isServerBusy = d.busy === true
   const was = [band, bar, last, isWarning, isTalking].join('\n')
   isTalking = d.talking === true
@@ -196,7 +182,6 @@ function tell($: any, d: Next, shouldWake = true) {
   }
   if ([band, bar, last, isWarning, isTalking].join('\n') !== was) $.ui.invalidate('ui.render')
   $.ui.status(isServerBusy ? undefined : d.say || undefined)
-  if (!isServerBusy && shouldWake) wakeWaiters()
 }
 
 // 告诉接收进程现在的记录在哪：文件里已经有的是以前的
@@ -258,7 +243,6 @@ async function poll($: any) {
     tell($, { bar: '' })
   } finally {
     isPolling = false
-    wakeWaiters()
   }
 }
 
@@ -275,18 +259,14 @@ async function show($: any, d: Next) {
     }
   }
   const hasAnswered = isTalking && d.talking !== true
-  tell($, d, false)
+  tell($, d)
   await hear($, d.chat)
   if (hasAnswered && !(await isOpen($))) $.ui.toast('评审答完了：/reviewer 打开看', { timeoutMs: 10000 })
-  try {
-    await deliver($)
-  } finally {
-    if (!isServerBusy || pending.length > 0) wakeWaiters()
-  }
+  await deliver($)
 }
 
-// 评审回来的在对话里写一行给你看的（马上显示，Claude 读不到）；`finding` 交不交给 Claude 等你提交下一句话时定（decide），
-// `notice`（【待核实】）只给你看。打断了一轮以后，引擎到下一句话之前不收新的：留着，到时候再写
+// 评审回来的在对话里写一行给你看的（马上显示，Claude 读不到）；`finding` 交不交给 Claude 由你定（输入框上面的按钮 press，没按的
+// 提交下一句话时问 decide），`notice`（【待核实】）只给你看。打断了一轮以后，引擎到下一句话之前不收新的：留着，到时候再写
 async function deliver($: any) {
   if (delivering) return delivering
   delivering = (async () => {
@@ -304,11 +284,86 @@ async function deliver($: any) {
   return delivering
 }
 
-// 用户在终端里提交下一句话时，有还没定的确凿问题：问一句交不交给 Claude。交的随这句话带去（在它前面写进对话，不显示；写不进的
-// 放进这句话的 context），不交的告诉接收进程（下一轮评审知道用户没交）。关掉了问题：这一句先不发（还在输入框里），再提交再问；
-// 连着关掉两次的照发，意见接着等
+function idsOf(these: FindingItem[]): number[] {
+  return these.flatMap((x) => (typeof x.id === 'number' ? [x.id] : []))
+}
+
+// 交给 Claude 的一段：接收进程照评的先后合成一段（说评的是哪几轮、用户那时说的、那以后又做完了几轮）；它不在了、答得太慢的照各自带的拼
+async function letter($: any, these: FindingItem[]): Promise<string> {
+  const ids = idsOf(these)
+  if (ids.length === these.length) {
+    const d = (await within($, queue(() => post($, { op: 'give', ids })), 3000)) as Next | undefined
+    if (typeof d?.claude === 'string' && d.claude !== '') return d.claude
+  }
+  return these.map((x) => x.claude ?? x.note + '\n\n' + x.text).join('\n\n')
+}
+
+// 写进对话，不显示：Claude 正在做一轮的时候进这一轮的下一次请求，闲着的时候随下一句话带去。写不进（打断了一轮以后引擎不收）的是 false
+async function toClaude($: any, text: string): Promise<boolean> {
+  const a = await $.session
+    .append({ message: { type: 'user', name: 'cca-review.finding', content: [{ type: 'text', text }] } })
+    .catch(() => ({ deny: '' }))
+  return !(a && 'deny' in a)
+}
+
+// 告诉接收进程用户定了：交了的下一轮评审请它复核，没交的告诉它一声
+function decided($: any, these: FindingItem[], send: boolean) {
+  const ids = idsOf(these)
+  if (ids.length > 0) void queue(async () => tell($, await post($, { op: 'pass', ids, send })))
+}
+
+// Claude 这时在不在做一轮（等你答它的问题也算）
+async function isBusy($: any): Promise<boolean> {
+  try {
+    const status = (await $.session.info())?.state?.status
+    return status === 'busy' || status === 'waiting'
+  } catch {
+    return false
+  }
+}
+
+// 输入框上面按的：1 交给 Claude、2 不交（给你看过的那几条）。交的马上写进对话；写不进的还等着，发下一句话时再问
+async function press($: any, send: boolean) {
+  if (handing) return
+  const these = pending.filter((x) => x.isShown)
+  if (these.length === 0) return
+  pending = pending.filter((x) => !these.includes(x))
+  $.ui.invalidate('ui.render')
+  const at = era
+  handing = (async () => {
+    if (!send) {
+      decided($, these, false)
+      $.ui.log('评审的意见没交给 Claude')
+      return
+    }
+    const text = await letter($, these)
+    if (at !== era) return
+    const busy = await isBusy($)
+    if (!(await toClaude($, text))) {
+      if (at === era) pending = [...these, ...pending]
+      $.ui.invalidate('ui.render')
+      $.ui.log('评审的意见现在交不进去：发下一句话时会再问你')
+      return
+    }
+    decided($, these, true)
+    $.ui.log(busy ? '评审的意见交给了 Claude：它在这一轮里接着就会看到' : '评审的意见交给了 Claude：随你的下一句话带去')
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      handing = undefined
+      $.ui.invalidate('ui.render')
+    })
+  await handing
+}
+
+// 用户在终端里提交下一句话时，还有没定的确凿问题（没按输入框上面的按钮）：问一句交不交给 Claude。交的随这句话带去（在它前面写进对话，
+// 不显示；写不进的放进这句话的 context），不交的告诉接收进程（下一轮评审知道用户没交）。关掉了问题：这一句先不发（还在输入框里），
+// 再提交再问；连着关掉两次的照发，意见接着等
 async function decide($: any): Promise<{ drop: string } | { context: string[] }> {
-  const these = pending.slice()
+  // 问着的时候按钮不留：同一份不交两次
+  const these = pending
+  pending = []
+  $.ui.invalidate('ui.render')
   for (const x of these) {
     // 还没写进对话的（打断了一轮以后引擎不收）：先给用户看一眼再问
     if (x.isShown) continue
@@ -321,6 +376,8 @@ async function decide($: any): Promise<{ drop: string } | { context: string[] }>
     answer = await $.ui.ask('并行评审说的问题（见上方）要随这句话交给 Claude 吗？', { options: [SEND, SKIP], header: '并行评审' })
   } catch {}
   if (answer !== SEND && answer !== SKIP) {
+    pending = [...these, ...pending]
+    $.ui.invalidate('ui.render')
     unanswered += 1
     if (unanswered < 2) return { drop: '这一句还没发（还在输入框里）：先定评审的意见交不交给 Claude，再按一次回车会再问你' }
     unanswered = 0
@@ -328,21 +385,13 @@ async function decide($: any): Promise<{ drop: string } | { context: string[] }>
     return { context: [] }
   }
   unanswered = 0
-  pending = pending.filter((x) => !these.includes(x))
-  $.ui.invalidate('ui.render')
   const send = answer === SEND
   const context: string[] = []
   if (send) {
-    for (const x of these) {
-      const text = x.claude ?? x.note + '\n\n' + x.text
-      const a = await $.session
-        .append({ message: { type: 'user', name: 'cca-review.finding', content: [{ type: 'text', text }] } })
-        .catch(() => ({ deny: '' }))
-      if (a && 'deny' in a) context.push(text)
-    }
+    const text = await letter($, these)
+    if (!(await toClaude($, text))) context.push(text)
   }
-  const ids = these.flatMap((x) => (typeof x.id === 'number' ? [x.id] : []))
-  if (ids.length > 0) void queue(async () => tell($, await post($, { op: 'pass', ids, send })))
+  decided($, these, send)
   $.ui.log(send ? '评审的意见随这句话交给了 Claude' : '评审的意见没交给 Claude')
   return { context }
 }
@@ -464,19 +513,10 @@ export const register: Register = (on) => {
       }
       if (e.command !== undefined || e.isMeta === true) return next(e)
       await within($, line, 2000)
-      // 1. 上一轮还在评审中：先短暂等它出结果，防抢跑
-      if (isServerBusy && pending.length === 0) {
-        const prevBand = band
-        band = '正在等上一轮并行评审做完…'
-        $.ui.invalidate('ui.render')
-        await waitReviewSettled($, GATE_WAIT_MS)
-        if (isServerBusy && band === '正在等上一轮并行评审做完…') {
-          band = prevBand
-          $.ui.invalidate('ui.render')
-        }
-      }
+      // 刚按了交给 Claude、还在往对话里写的：写完了它随这句话带去。还在评的不等：评完了在下一轮里照样交得进去
+      if (handing) await within($, handing, 3000)
       if (held.length > 0) await within($, deliver($), 1500)
-      // 2. 有确凿问题还没定交不交给 Claude：用户在终端里敲的这一句先问（drop 了的还在输入框里）；别处来的不问，意见接着等
+      // 有确凿问题还没定交不交给 Claude：用户在终端里敲的这一句先问（drop 了的还在输入框里）；别处来的不问，意见接着等
       if (pending.length > 0 && e.origin.kind === 'composer') {
         const r = await decide($)
         if ('drop' in r) return { drop: r.drop }
@@ -520,6 +560,7 @@ export const register: Register = (on) => {
     try {
       // /clear、换到别的对话：进程接着在新的对话里（Claude Code 不为它再来一次 session.start：下一句话以前 hello）
       if (sock && (e.reason === 'clear' || e.reason === 'resume')) {
+        era += 1
         cursor = undefined
         held = []
         pending = []
@@ -533,14 +574,27 @@ export const register: Register = (on) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // 输入框上面：正在评审的（淡的），还没定交不交给 Claude 的意见（醒目的）
+  // 输入框上面：正在评审的（淡的）；给你看过、还没定交不交给 Claude 的意见（醒目的）和两个按钮（输入框空着时按 1、2 也行）；
+  // 还没写进对话的（打断了一轮以后）提交下一句话时问
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
-    const wait = pending.length > 0 ? '评审的意见还没交给 Claude，发下一句话时会问你交不交' : ''
-    if ((!band && !wait) || e.props.hasSurvey) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
+    const ready = !handing && pending.some((x) => x.isShown)
+    const wait = pending.length > 0 && !ready && !handing ? '评审的意见还没交给 Claude，发下一句话时会问你交不交' : ''
+    if ((!band && !ready && !wait) || e.props.hasSurvey) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
         {band !== '' && <Text dimColor>{band}</Text>}
+        {ready && (
+          <Box flexDirection="row" gap={2}>
+            <Text color="warning">评审的意见还没交给 Claude</Text>
+            <Button plain hotkey="1" onPress={() => void press($, true)}>
+              {SEND}
+            </Button>
+            <Button plain hotkey="2" onPress={() => void press($, false)}>
+              {SKIP}
+            </Button>
+          </Box>
+        )}
         {wait !== '' && <Text color="warning">{wait}</Text>}
       </Box>
     )

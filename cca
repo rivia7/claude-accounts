@@ -12171,10 +12171,11 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
   cca reviewer [codex[:账号] | agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
                              并行评审：Claude Code 的会话每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍：它在项目的一份
-                             副本里读代码、跑测试（动不了你的项目，命令不联网），有问题的在会话里显示出来，你发下一句话时问一句
-                             交不交给 Claude；在会话里用 /reviewer 接着问它，状态栏里有它用的模型、账号和上一轮的结果。每一轮的
-                             对话会发给 OpenAI 或 Google，用那个账号的额度。默认用 gpt-6.3-astra xhigh Fast、gemini-4-carbon high
-                             （只换模型这几样时不用写账号，写 default 是改回默认的）。不写是看现在的；以后启动的会话才有
+                             副本里读代码、跑测试（动不了你的项目，命令不联网），有问题的在会话里显示出来，输入框上面按 1 交给
+                             Claude、按 2 不交（都没按的你发下一句话时问一句）；在会话里用 /reviewer 接着问它，状态栏里有它用的
+                             模型、账号和上一轮的结果。每一轮的对话会发给 OpenAI 或 Google，用那个账号的额度。默认用
+                             gpt-6.3-astra xhigh Fast、gemini-4-carbon high（只换模型这几样时不用写账号，写 default 是改回
+                             默认的）。不写是看现在的；以后启动的会话才有
   cca reviewer off           关掉并行评审：开着的会话也不再评审
   cca reviewer log [--json]  评审过的会话（30 天）：各自请过谁、每一轮有没有问题
 

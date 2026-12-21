@@ -298,10 +298,16 @@ impl Mod {
         self.ev(&obj! { "v" => 1, "op" => "set", "text" => text }.compact())
     }
 
-    /// 用户提交下一句话时定了：这几次评的确凿问题（`finding` 的 `id`）交不交给 Claude
+    /// 用户定了（输入框上面按的、提交下一句话时答的）：这几次评的确凿问题（`finding` 的 `id`）交不交给 Claude
     fn pass(&mut self, ids: &[i64], send: bool) -> Value {
         let ids = Value::List(ids.iter().map(|&n| Value::Int(n.into())).collect());
         self.ev(&obj! { "v" => 1, "op" => "pass", "ids" => ids, "send" => send }.compact())
+    }
+
+    /// 用户选了交给 Claude：这几次的意见合成交给 Claude 的一段（什么都不改，mod 写进对话以后才 `pass`）
+    fn give(&mut self, ids: &[i64]) -> String {
+        let ids = Value::List(ids.iter().map(|&n| Value::Int(n.into())).collect());
+        self.ev(&obj! { "v" => 1, "op" => "give", "ids" => ids }.compact())["claude"].str().to_string()
     }
 
     /// 窗口里现在的样子
@@ -493,7 +499,7 @@ fn a_turn_is_reviewed(t: &mut Ctx) {
     let item = &d["items"].list()[0];
     assert_eq!(item["title"].str(), "评审（ChatGPT · 乙）说有问题：");
     let id = item["id"].i64();
-    assert!(item["note"].str().starts_with("cca 的并行评审：另一个模型（ChatGPT）"), "{item:?}");
+    assert!(item["note"].str().starts_with("cca 的并行评审：另一个模型评审了你前面做完的工作"), "{item:?}");
     // 评审的那个进程：照平时那样经 cca 启动，在项目的副本里；环境只有白名单里的，加上它是谁、cca 的事件写在哪
     let start = &fx.heard("start")[0];
     assert_eq!(start["args"], list!["codex", format!("@{B}"), "--", "app-server"]);
@@ -519,7 +525,12 @@ fn a_turn_is_reviewed(t: &mut Ctx) {
     assert!(
         place.contains(&format!("项目在 {}（只能读）", root.display())) && place.contains(&format!("副本在 {}：", copy.display()))
     );
-    // 用户提交下一句话时选了交给 Claude。下一轮：同一个对话，带上上一轮确凿问题的销项复核要求 + 新一轮记录；没有要说的时清掉待复核项
+    // 用户按了「交给 Claude」：mod 先要交给 Claude 的一段（评的是哪一轮、用户那一轮说的；什么都不改），写进对话以后 pass。
+    // 下一轮：同一个对话，带上上一轮确凿问题的销项复核要求 + 新一轮记录；没有要说的时清掉待复核项
+    let c = s.m.give(&[id]);
+    let block = "【ChatGPT 评审了你最近做完的一轮（用户那一轮说的是「改 a.txt SAY{a.txt:1 写错了}」）】\n<cca-review>\na.txt:1 写错了\n</cca-review>";
+    assert!(c.starts_with("cca 的并行评审：") && c.contains(&format!("\n\n{block}\n\n")), "{c}");
+    assert!(fx.meta(&s).get("passed").is_none(), "give 不算交了");
     s.m.pass(&[id], true);
     s.m.turn(&round(9, "再改一下"));
     let d = s.m.next();

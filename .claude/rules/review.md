@@ -12,7 +12,7 @@ paths:
 
 # 并行评审的成对修改
 
-`cca reviewer`：Claude Code 的会话每做完一轮，请选定的 ChatGPT 或 Gemini 账号在项目的副本里看一遍，意见显示在会话里，用户提交下一句话时定交不交给 Claude。怎么实现、怎么测见 docs/dev/review.md；
+`cca reviewer`：Claude Code 的会话每做完一轮，请选定的 ChatGPT 或 Gemini 账号在项目的副本里看一遍，意见显示在会话里，用户按输入框上面的按钮定交不交给 Claude（没按的提交下一句话时问）。怎么实现、怎么测见 docs/dev/review.md；
 评审的记录、导图、会话的内容简介、手机上的在 `review-map.md`，远程管理的帧、启动器别的成对修改在 `launch.md`。
 
 - 选的账号、模型：config.json 的 `reviewer`（`review.rs` 的 `CFG_KEY`）、`reviewer_knobs`（`KNOBS_KEY`；旧版的 cca 不认，别并进前一项）↔ `py env` 的 `CFG_REVIEWER` ↔ bash 的 `review_prepare` ↔ `cca help` 里 config.json 的那一行；
@@ -23,10 +23,10 @@ paths:
 - 能当评审的工具：`reviewer_tool` ↔ `HostReviewer.tools`（两份）↔ Mac 的 `AppModel.reviewerAccounts` ↔ `Generic.swift` 的 `reviewerTools`
 - mod 挂的钩子：`plugin/hooks/register.tsx` ↔ `review.rs` 的 `AREA.hooks`（`claude plugin validate` 认出来的要一个不少：旧版 Claude Code 没有的那一个，会话就不带评审）↔ 假 claude 说的那一行（`tests/setup.sh`、`tests/review.rs` 的 `fake_claude`）；
   mod 的名字 `cca-review`：`plugin.json` ↔ register.tsx 里加的行、画它们的 `plugin: 'cca-review'`；命令 `/reviewer` ↔ docs/dev/review.md ↔ 两份 README。改了 mod 跑 `claude plugin validate`，辅助程序重编（`include_str!`）
-- mod ↔ 接收进程：`op`（`hello`、`rows`、`turn`、`clear`、`chat`、`ask`、`set`、`pass`：`finding` 的 `id`）、`/ev`、`/next`，回话（`items` 的 `finding` / `notice` / `say`，`chat`，状态栏那一段，`set` 回的 `text`）：register.tsx ↔ `serve.rs` ↔ `cca-test review-mod`；`set`（`/reviewer --model …`；register.tsx 的 `isSetting` 认的目标 codex、agy、off ↔ `Asked::parse` 认的）↔ `review.rs` 的 `set_knobs`（和 `cmd_reviewer` 同一个 `Asked`）；`finding` / `notice` 给你看的 `text`（`serve.rs` 的 `brief`，只要每条的头一行）↔ `agent.rs` 的 `RULES` 要的头一行；
+- mod ↔ 接收进程：`op`（`hello`、`rows`、`turn`、`clear`、`chat`、`ask`、`set`、`give`、`pass`：`finding` 的 `id`）、`/ev`、`/next`，回话（`items` 的 `finding` / `notice` / `say`，`chat`，状态栏那一段，`set` 回的 `text`）：register.tsx ↔ `serve.rs` ↔ `cca-test review-mod`；`set`（`/reviewer --model …`；register.tsx 的 `isSetting` 认的目标 codex、agy、off ↔ `Asked::parse` 认的）↔ `review.rs` 的 `set_knobs`（和 `cmd_reviewer` 同一个 `Asked`）；`finding` / `notice` 给你看的 `text`（`serve.rs` 的 `brief`，只要每条的头一行）↔ `agent.rs` 的 `RULES` 要的头一行；
   `transcript`（`$.session.info().transcriptPath`）↔ `transcript.rs` 的 `start`（`hello` 时已经有的是以前的）、`sync`（连同 `<会话>/subagents/**/*.jsonl`），读不到时 `needRows` 回退 `pack` ↔ `record.rs` 的 `add`；
   `poll` 的 `timeoutMs` 比 `HOLD` 长；`ALL` 比 `mods/http.rs` 的 `BODY_MAX` 小得多；交给 Claude 的话用 `NOTE_HEAD` / `cca-review.*`（`record.rs`、`transcript.rs` 照它跳过评审自己的话）；
-  给 Claude 的那一段：`serve.rs` 的 `for_claude`（item 的 `claude`）↔ register.tsx 的 `decide`（没有这一项的照旧拼）；`/clear`、换对话以后再 `hello`：register.tsx 的 `needHello` ↔ `serve.rs` 的 `hello`；评审说的先过 `plain`（`cleaned`）
+  给 Claude 的那一段：`serve.rs` 的 `give`、`for_claude`（回的 `claude`，item 的 `claude`）↔ register.tsx 的 `letter`（`give` 没回话的用 item 的，没有这一项的照旧拼）、`press` 和 `decide`（写进了对话才 `pass`）；数轮数的 `turns`、`reviewed` ↔ mod 交 `turn` 的那一处（只交主对话答完的）；`/clear`、换对话以后再 `hello`：register.tsx 的 `needHello` ↔ `serve.rs` 的 `hello`；评审说的先过 `plain`（`cleaned`）
 - 给评审的材料：`agent.rs` 的 `words` 包的标签（`<record>`、`<workspace_diff>`、`<previous_findings>`）↔ `record.rs` 的 `tame` 转义的结尾标签；去过哪些地方：`transcript.rs` 的 `Touched` ↔ `diff.rs`
 - 一条消息、一个对话送多少：`AGY_MESSAGE`（比真的 agy 收的 192000 字节小）、`TALK`（比两种工具自己压缩的都小）、`AGY_REPLY` ↔ 假 agy 的 `AGY_TAKES`、`AGY_HOLDS`、`AGY_REPLY` ↔ docs/dev/review.md「给它看什么」；`RULES` 里的「后面还有」、`INPUT_CUT` ↔ `words` 写在最后的那句、`CUT` ↔ 假 agy 认的；
   `tame` 转义的 `<truncated N bytes>` ↔ agy 自己写的那一句；`Turn::note` 认的用量和窗口、`too_big` 认的几句 ↔ 假评审报的、说的；bash 的 `agy_env` 给评审的 agy 的 `AGY_CLI_AUTO_COMPACT_OVERRIDE` ↔ 回归 10f5
