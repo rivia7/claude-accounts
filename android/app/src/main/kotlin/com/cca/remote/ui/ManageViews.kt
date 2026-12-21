@@ -67,8 +67,10 @@ import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
+import com.cca.remote.kit.reviewerBlocks
 import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AliasResetAsk
 import com.cca.remote.model.AppModel
@@ -154,15 +156,15 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
     var fpPage by remember { mutableStateOf<String?>(null) }
     // 点了「会话限制」：null 没点，"" 是那几项，项的名字是这一项能选的几档（iPhone 的子菜单、子菜单里的 Picker）
     var limitPage by remember { mutableStateOf<String?>(null) }
-    // 点了「并行评审」：null 没点，别的是它的菜单在哪一层（ReviewerMenu；iPhone 的子菜单）
-    var reviewerPage by remember { mutableStateOf<ReviewerPage?>(null) }
+    // 点了「并行评审」：null 没点，别的是它的菜单在哪一层（ReviewerMenu 的 ReviewerAt；iPhone 的子菜单）
+    var reviewerAt by remember { mutableStateOf<ReviewerAt?>(null) }
     Box {
         IconButton(
             onClick = {
                 reviewing = false
                 fpPage = null
                 limitPage = null
-                reviewerPage = null
+                reviewerAt = null
                 open = true
             },
             modifier = Modifier.size(40.dp).semantics {
@@ -184,8 +186,7 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
             val lim = st?.sessionLimits
             val limAt = limitPage
             val limItem = if (limAt != null && lim != null) lim.items[limAt] else null
-            val rv = st?.reviewer
-            val rvAt = reviewerPage
+            val rvAt = reviewerAt
             if (limAt != null && lim != null && limAt.isEmpty()) {
                 MenuRow("会话限制", Glyph.Back) { limitPage = null }
                 for (k in lim.shown) {
@@ -234,10 +235,10 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                         modifier = Modifier.semantics { selected = on },
                     )
                 }
-            } else if (rvAt != null && rv != null) {
-                // 点开了模型、思考强度、快速模式的那一层，返回的那一行由 ReviewerMenu 自己画
-                if (rvAt == ReviewerPage.Accounts) MenuRow(ReviewerOptions.title(rvAt), Glyph.Back) { reviewerPage = null }
-                ReviewerMenu(st, rvAt, ok, go = { reviewerPage = it }) { op -> if (op != null) act(op) else open = false }
+            } else if (rvAt != null && st != null && st.reviewerBlocks.isNotEmpty()) {
+                // 最上面那一层（三种工具的会话那三行；旧版的 cca 是请哪个账号）返回的那一行在这里画，再往里的几层由 ReviewerMenu 自己画
+                if (rvAt == ReviewerOptions.start(st)) MenuRow("并行评审", Glyph.Back) { reviewerAt = null }
+                ReviewerMenu(st, rvAt, ok, go = { reviewerAt = it }) { op -> if (op != null) act(op) else open = false }
             } else if (reviewing && review != null) {
                 MenuRow(Texts.costReviewLabel, Glyph.Back) { reviewing = false }
                 for (c in review.choices) {
@@ -326,11 +327,12 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 if (lim != null) {
                     MenuRow("会话限制", Glyph.Hourglass, sub = Texts.sessionLimitsNow(lim), more = true, enabled = ok) { limitPage = "" }
                 }
-                // 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca reviewer）
-                if (rv != null && MachineMenu.offersReviewer(st)) {
-                    MenuRow("并行评审", Glyph.CheckCircle, sub = Texts.reviewerNow(rv, st.accounts, st.reviewerKnobs), more = true, enabled = ok) {
-                        reviewerPage = ReviewerPage.Accounts
-                    }
+                // 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca [codex|agy] reviewer）。三种工具的会话
+                // 各选一份的（新版的 cca）下面一行说哪几种开着，旧版的说现在请的谁
+                if (st != null && MachineMenu.offersReviewer(st)) {
+                    val sub = if (st.reviewers.isEmpty()) Texts.reviewerNow(st.reviewer ?: HostReviewer.Off, st.accounts, st.reviewerKnobs)
+                        else Texts.reviewerSummary(st.reviewers)
+                    MenuRow("并行评审", Glyph.CheckCircle, sub = sub, more = true, enabled = ok) { reviewerAt = ReviewerOptions.start(st) }
                 }
                 // 只是打开一页：电脑暂时请不了时也看得到
                 if (reorderTool != null && state.canOpenBrowsers(peer)) {
@@ -349,11 +351,19 @@ object MachineMenu {
     /** 菜单里给哪几种工具改模型检测的阈值：这台手机看得到账号的（照 cca 的工具先后） */
     fun thresholdTools(st: HostStatus?): List<String> = AccountShelf.knownTools.filter { t -> st?.accounts?.any { it.tool == t } == true }
 
-    /** 菜单里能请谁评审：这台手机看得到的 ChatGPT、Gemini 账号（Claude Code 是被评审的），照那台电脑上的先后 */
-    fun reviewerAccounts(st: HostStatus?): List<AccountStatus> = st?.accounts.orEmpty().filter { it.tool in HostReviewer.tools }
+    /**
+     * 菜单里能请谁评审 reviewing 的会话：这台手机看得到的另外两种工具的账号（Claude Code 的会话是 ChatGPT、Gemini 账号……），照那台电脑上的先后
+     */
+    fun reviewerAccounts(st: HostStatus?, reviewing: String = "claude"): List<AccountStatus> {
+        val can = HostReviewer.tools(reviewing)
+        return st?.accounts.orEmpty().filter { it.tool in can }
+    }
 
-    /** 放不放「并行评审」：那台电脑给了现在的设置，并且开着或者有账号可选（旧版的 cca 不给：没有这一项） */
-    fun offersReviewer(st: HostStatus?): Boolean = st?.reviewer?.let { it != HostReviewer.Off || reviewerAccounts(st).isNotEmpty() } == true
+    /** 给不给这一份（一种工具的会话）：开着的总能关掉；关着、一个能请的账号都没有的不给 */
+    fun offersReviewer(st: HostStatus, b: HostToolReviewer): Boolean = b.reviewer != HostReviewer.Off || reviewerAccounts(st, b.tool).isNotEmpty()
+
+    /** 放不放「并行评审」：那台电脑给了现在的设置（HostStatus.reviewerBlocks），有一份给的（旧版的 cca 不给：没有这一项） */
+    fun offersReviewer(st: HostStatus?): Boolean = st != null && st.reviewerBlocks.any { offersReviewer(st, it) }
 
     /** 能不能一起恢复默认别名：这台电脑上有 Team 给了别名的账号（那台电脑让这台手机远程管理时才给 team_aliases；旧版的 cca 不给：没有这一项） */
     fun canResetAliases(st: HostStatus?): Boolean = st?.accounts?.any { it.teamAliases.isNotEmpty() } == true

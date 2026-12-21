@@ -384,7 +384,10 @@ private fun TerminalPane(
                     .border(if (marked) 2.dp else 1.dp, if (marked) palette.accent else Color.White.copy(alpha = 0.12f), shape),
             ) {
                 PaneHeader(model, state, t, ui, focused, marked, exitFullScreen, view, drag.takeIf { !single }, onEnd = { confirmingEnd = true }, onSelect = select)
-                if (problem == null) StatusBar(model, t, ui, closable = false)
+                if (problem == null) {
+                    StatusBar(model, t, ui, closable = false)
+                    ReviewStrip(t, ui)
+                }
                 TermSurface(t, problem, Modifier.layoutId(PANE_TERM), autofocus = focused, onFocus = { model.focus(t) }, covered = state.overlaid, onSelect = select) {
                     view = it
                     onView(it)

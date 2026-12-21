@@ -92,6 +92,12 @@ pub const PASTED: u8 = 0x1c;
 pub const RENAMED: u8 = 0x1d;
 /// 宿主 → 接入方：会话现在的内容简介（UTF-8，宿主清理过；空的是没有）。说过 HELLO 以后说一次，变了再说
 pub const TOPIC: u8 = 0x1b;
+/// 接入方 → 宿主：定并行评审等着的意见交不交给会话里的模型（JSON `{"send": 交不交, "ids": [编号…]}`；不用先 HELLO）。只有能操作的配对的转接那头才转
+pub const REVIEW_SET: u8 = 0x10;
+/// 宿主 → 接入方：并行评审有等着定的意见（JSON `{"to", "n", "items": [{"id", "text"}]}`；空的是没有了）。说过 HELLO 以后有就说一次，变了再说
+pub const REVIEW: u8 = 0x22;
+/// 宿主 → 说 REVIEW_SET 的那一处：定下了没有（一个字节：0 定了、1 说的那几条已经不在等了、2 这个会话没开评审或者评审没有回应）
+pub const REVIEWED: u8 = 0x23;
 
 /// 一张图片拆成的 IMAGE 帧（每帧最多 chunk 个字节的数据）：照 server/README.md 自己拼的
 pub fn image_frames(data: &[u8], chunk: usize) -> Vec<Vec<u8>> {

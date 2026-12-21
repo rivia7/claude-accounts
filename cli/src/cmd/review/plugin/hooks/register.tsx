@@ -17,6 +17,10 @@ const CHAT = 80
 // 交不交给 Claude 的两个选项（输入框上面的按钮、提交下一句话时问的）
 const SEND = '交给 Claude'
 const SKIP = '不交'
+// 一句话开头写了它：等着的意见不问就交（记号不带给 Claude；Codex、agy 的会话里只认它，review.rs 的 MARK）
+const MARK = '+评审'
+// 中文输入法打出来的全角「＋」也认（review.rs 的 `marked` 一样认）；两种写法一样长
+const MARKS = [MARK, '＋评审']
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'ToolSearch', 'TodoRead', 'TodoWrite', 'TaskList', 'TaskGet'])
 
@@ -356,10 +360,10 @@ async function press($: any, send: boolean) {
   await handing
 }
 
-// 用户在终端里提交下一句话时，还有没定的确凿问题（没按输入框上面的按钮）：问一句交不交给 Claude。交的随这句话带去（在它前面写进对话，
-// 不显示；写不进的放进这句话的 context），不交的告诉接收进程（下一轮评审知道用户没交）。关掉了问题：这一句先不发（还在输入框里），
-// 再提交再问；连着关掉两次的照发，意见接着等
-async function decide($: any): Promise<{ drop: string } | { context: string[] }> {
+// 用户在终端里提交下一句话时，还有没定的确凿问题（没按输入框上面的按钮）：问一句交不交给 Claude（这句话开头写了 +评审 的不问，交）。
+// 交的随这句话带去（在它前面写进对话，不显示；写不进的放进这句话的 context），不交的告诉接收进程（下一轮评审知道用户没交）。关掉了
+// 问题：这一句先不发（还在输入框里），再提交再问；连着关掉两次的照发，意见接着等
+async function decide($: any, isMarked: boolean): Promise<{ drop: string } | { context: string[] }> {
   // 问着的时候按钮不留：同一份不交两次
   const these = pending
   pending = []
@@ -371,10 +375,12 @@ async function decide($: any): Promise<{ drop: string } | { context: string[] }>
     x.isShown = true
     held = held.filter((h) => h !== x)
   }
-  let answer: string | undefined
-  try {
-    answer = await $.ui.ask('并行评审说的问题（见上方）要随这句话交给 Claude 吗？', { options: [SEND, SKIP], header: '并行评审' })
-  } catch {}
+  let answer: string | undefined = isMarked ? SEND : undefined
+  if (!isMarked) {
+    try {
+      answer = await $.ui.ask('并行评审说的问题（见上方）要随这句话交给 Claude 吗？', { options: [SEND, SKIP], header: '并行评审' })
+    } catch {}
+  }
   if (answer !== SEND && answer !== SKIP) {
     pending = [...these, ...pending]
     $.ui.invalidate('ui.render')
@@ -512,15 +518,23 @@ export const register: Register = (on) => {
         void queue(() => hello($))
       }
       if (e.command !== undefined || e.isMeta === true) return next(e)
+      // 开头写了 +评审：等着的意见不问就交；记号不带给 Claude（只写了它的照原样发）
+      const said = typeof e.text === 'string' ? e.text.trimStart() : ''
+      const isMarked = MARKS.some((m) => said.startsWith(m))
+      const rest = isMarked ? said.slice(MARK.length).trimStart() : ''
+      if (isMarked && rest) e = { ...e, text: rest }
       await within($, line, 2000)
       // 刚按了交给 Claude、还在往对话里写的：写完了它随这句话带去。还在评的不等：评完了在下一轮里照样交得进去
       if (handing) await within($, handing, 3000)
       if (held.length > 0) await within($, deliver($), 1500)
-      // 有确凿问题还没定交不交给 Claude：用户在终端里敲的这一句先问（drop 了的还在输入框里）；别处来的不问，意见接着等
-      if (pending.length > 0 && e.origin.kind === 'composer') {
-        const r = await decide($)
+      // 有确凿问题还没定交不交给 Claude：用户在终端里敲的这一句先问（drop 了的还在输入框里）；别处来的不问，意见接着等。开头写了
+      // +评审 的不问，交
+      if (pending.length > 0 && (e.origin.kind === 'composer' || isMarked)) {
+        const r = await decide($, isMarked)
         if ('drop' in r) return { drop: r.drop }
         if (r.context.length > 0) return next({ ...e, context: [...(e.context ?? []), ...r.context] })
+      } else if (isMarked) {
+        $.ui.log(isServerBusy ? '还在评审：评完了按输入框上面的 1 交给 Claude' : '没有等着交的评审意见')
       }
     } catch {}
     return next(e)

@@ -1,7 +1,104 @@
 // 并行评审放在账号的状态里的（Review.swift；docs/dev/review.md）：请的那个账号用什么模型评审（宿主的 `reviewer` 里，status.rs 的 reviewer_of），
 // 评审过的会话、各自请过谁、结果怎样（宿主的 `reviews`，reviews_doc）。格式见 docs/dev/remote.md「手机上的账号」。「会话与评审」页和远程管理的
-// 菜单用它；请的是哪个账号在 Status.kt 的 HostReviewer
+// 菜单用它；请的是哪个账号在 Status.kt 的 HostReviewer、HostToolReviewer。
+// 会话里等着定交不交的意见（REVIEW、REVIEW_SET、REVIEWED 帧，会话的说明里的 `review`）：Review、ReviewDecision
 package com.cca.remote.kit
+
+/**
+ * 并行评审等着定交不交给会话里的模型的意见（宿主的 REVIEW 帧、会话的说明里的 `review`；辅助程序 local.rs 的 `Review`）：交给谁（会话里的模型：
+ * ChatGPT、Gemini）、一共几条、前几条（编号、头一行）。JSON `{"to":"ChatGPT","n":2,"items":[{"id":3,"text":"…"}]}`。只有 Codex、Antigravity 的会话有
+ * （Claude Code 的在它的终端里问）。照着认的做出来用 of（Swift 的 init?(to:n:items:)）
+ */
+data class Review(
+    /** 交给谁：会话里的模型（ChatGPT、Gemini；一行、最多 toMax 个字） */
+    val to: String,
+    /** 一共几条（不比 items 少，最多 nMax） */
+    val n: Long,
+    /** 前几条（最多 itemsMax 条） */
+    val items: List<Item>,
+) {
+    data class Item(
+        /** 意见的编号（定交不交时说的是哪几条：ReviewDecision.payload） */
+        val id: Long,
+        /** 这条意见的头一行（一行、最多 textMax 个字） */
+        val text: String,
+    )
+
+    /** 显示着的那几条的编号（定交不交时说的就是它们） */
+    val ids: List<Long> get() = items.map { it.id }
+
+    companion object {
+        /** 最多几条、每条最多几个字（辅助程序的 REVIEW_ITEMS、REVIEW_TEXT_MAX）；交给谁最多几个字、一共几条最多写多少 */
+        const val itemsMax = 4
+        const val textMax = 100
+        internal const val toMax = 16
+        internal const val nMax = 999L
+
+        /**
+         * 照宿主的规矩清理（和 local.rs 的 Review::from_dict 一样）：编号是负的不要，只要前 itemsMax 条，每条一行最多 textMax 个字，一共几条
+         * 不比给的少；交给谁是空的、一条都没有的是 null（没有等着的）
+         */
+        fun of(to: String, n: Long, items: List<Item>): Review? {
+            val who = line(to, toMax)
+            val kept = items.take(itemsMax).filter { it.id >= 0 }.map { Item(it.id, line(it.text, textMax)) }
+            val count = maxOf(minOf(maxOf(n, 0L), nMax), kept.size.toLong())
+            if (count <= 0 || who.isEmpty()) return null
+            return Review(who, count, kept)
+        }
+
+        /** 说明里的、帧里的那个对象：不是对象、没有 to 的是 null；items 里不是对象的、编号不是整数或是负的、没有 text 的那一条不要（只看前 itemsMax 项） */
+        fun fromJson(json: Any?): Review? {
+            val d = jsonObject(json) ?: return null
+            val to = d["to"] as? String ?: return null
+            val items = (jsonArray(d["items"]) ?: emptyList()).take(itemsMax).mapNotNull { x ->
+                val o = jsonObject(x) ?: return@mapNotNull null
+                val id = jsonInt(o["id"])?.takeIf { it >= 0 } ?: return@mapNotNull null
+                val text = o["text"] as? String ?: return@mapNotNull null
+                Item(id, text)
+            }
+            return of(to, jsonInt(d["n"]) ?: 0, items)
+        }
+
+        /** REVIEW 帧的内容（JSON）；空的、解不开的是 null（没有等着的了） */
+        fun parse(payload: ByteArray): Review? = if (payload.isEmpty()) null else fromJson(Json.parse(payload))
+
+        /** 换行、几个空白并成一个空格，去掉控制字符，最多 max 个字（local.rs 的 one_line） */
+        internal fun line(s: String, max: Int): String = clean(words(s).joinToString(" "), max)
+    }
+}
+
+/** 定交不交的结果（宿主回的 REVIEWED，Attachment.decideReview） */
+enum class ReviewDecision(val raw: String) {
+    /** 定下了 */
+    Ok("ok"),
+
+    /** 说的那几条已经不在等了（别处定过了，或者评审换了一轮） */
+    Stale("stale"),
+
+    /** 这个会话的并行评审没开着、接收进程没有回应（等了 wait 秒没回话的也算） */
+    Off("off"),
+
+    /** 没送出去：断着、还没接上、只看的 */
+    Offline("offline"),
+    ;
+
+    companion object {
+        /** 送出去以后最多等多久（秒）：没回话的当 Off（宿主等接收进程 3 秒） */
+        const val wait = 15.0
+
+        /** REVIEWED 的那个字节（local.rs 的 REVIEW_OK…REVIEW_OFF）；认不出的当 Off */
+        fun reply(b: Int): ReviewDecision =
+            when (b) {
+                0 -> Ok
+                1 -> Stale
+                else -> Off
+            }
+
+        /** REVIEW_SET 的内容：`{"send":交不交,"ids":[编号…]}`（编号去掉负的、重复的，最多 64 个；空的是现在等着的全部） */
+        fun payload(send: Boolean, ids: List<Long>): ByteArray =
+            utf8("{\"send\":$send,\"ids\":[" + ids.filter { it >= 0 }.distinct().take(64).joinToString(",") + "]}")
+    }
+}
 
 /** 一次评审的结果（宿主的 outcome_of 给的一个字母；Mac App 的 ReviewResult） */
 enum class ReviewResult(val raw: String) {
@@ -24,7 +121,7 @@ enum class ReviewResult(val raw: String) {
     }
 }
 
-/** 会话用量的一项里「评审」那一样（宿主的 sess_review：`[评了几次, 几次有问题, 最后一次的结果]`）：这个 Claude Code 会话请别的账号评过几次。自己拼的用 of */
+/** 会话用量的一项里「评审」那一样（宿主的 sess_review：`[评了几次, 几次有问题, 最后一次的结果]`）：这个会话请别的账号评过几次。自己拼的用 of */
 data class SessionReviewed(val count: Long, val found: Long, val last: ReviewResult) {
     companion object {
         fun of(count: Long, found: Long, last: ReviewResult): SessionReviewed =
@@ -62,7 +159,7 @@ data class HostReviewRound(
  * 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]`。自己拼的用 of
  */
 data class HostReviewTalk(
-    /** codex、agy */
+    /** 评审用的工具：claude、codex、agy（被评审的会话以外的那两种） */
     val tool: String,
     /** 账号在这个配对里的编号（AccountStatus.id）；不在那台电脑的账号表里了的（name 是那时的名字）、别的 Team 的（两样都没有）是 null */
     val account: String?,
@@ -112,11 +209,11 @@ data class HostReviewTalk(
 }
 
 /**
- * 那台电脑上评审过的一个 Claude Code 会话（宿主的 reviews_doc 给的一项：`[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…]]`，取自
- * `_gui state` 的 reviews，PROTOCOL 2.2）：「评审导图」里的一棵。不带会话的编号（同 HostSession）
+ * 那台电脑上评审过的一个会话（宿主的 reviews_doc 给的一项：`[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…], 工具]`，取自
+ * `_gui state` 的 reviews，PROTOCOL 2.2；工具只有 Codex、Antigravity 的会话写，新版的 cca 才写）：「评审导图」里的一棵。不带会话的编号（同 HostSession）
  */
 data class HostReview(
-    /** Claude 账号在这个配对里的编号（AccountStatus.id）；不在那台电脑的账号表里了的是 null（name 是那时的名字） */
+    /** 会话用的账号（这种工具的）在这个配对里的编号（AccountStatus.id）；不在那台电脑的账号表里了的是 null（name 是那时的名字） */
     val account: String?,
     val name: String? = null,
     /** 内容简介（会话的标题）；还没有标题的是 null */
@@ -129,22 +226,26 @@ data class HostReview(
     val by: List<HostReviewTalk>,
     /** 在那台电脑给的列表里第几个（最后评审的在前） */
     val index: Long,
+    /** 被评审的会话是哪种工具的：claude、codex、agy（宿主给的第 7 样；没写的是 claude：旧版的宿主只评 Claude Code 的会话） */
+    val tool: String = "claude",
 ) {
     companion object {
         /** 最多认几项、一项最多认几个评审（宿主的 REVIEWS_PHONE、REVIEWS_PHONE_TALKS 还有富余） */
         const val scanMax = 50
         const val talksMax = 12
 
-        /** 不是六样的、没有时间的、一个评审都没有的不要 */
+        /** 不是六样的、没有时间的、一个评审都没有的不要；第 7 样（工具）不是字的、空的当 claude */
         fun fromJson(x: Any?, index: Long): HostReview? {
             val l = jsonArray(x) ?: return null
             if (l.size < 6) return null
             val at = finiteNumber(l[4]) ?: return null
             val by = (jsonArray(l[5]) ?: emptyList()).takeLast(talksMax).mapNotNull { HostReviewTalk.fromJson(it) }
             if (by.isEmpty()) return null
+            val tool = if (l.size > 6) Texts0.nonEmpty(clean(l[6], 16)) else null
             return HostReview(
                 account = (l[0] as? String)?.takeIf { lowerHex(it, 16) }, name = Texts0.nonEmpty(clean(l[1], 64)),
                 topic = Texts0.nonEmpty(clean(l[2], HostSession.topicMax)), dir = Texts0.nonEmpty(clean(l[3], 256)), atEpoch = at, by = by, index = index,
+                tool = tool ?: "claude",
             )
         }
 

@@ -1,9 +1,10 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 「会话与评审」页的「评审导图」（各台电脑放上来的 reviews，Review.swift；Mac App 的 ReviewMapContent）：最上面是各台电脑现在请谁评审、用什么
-/// 模型（让这台手机远程管理的能就地换），下面一个会话一棵：会话在上面，请过的评审缩进在下面、用线连着（手机窄，Mac 上是左右两栏）。
-/// 圆点是最后几次的结果；手机上没有鼠标指着看，点评审的卡片展开，写着各是什么时候、有几条
+/// 「会话与评审」页的「评审导图」（各台电脑放上来的 reviews，Review.swift；Mac App 的 ReviewMapContent）：提示卡片下面是「并行评审怎么用」，再下面是
+/// 各台电脑现在请谁评审、用什么模型（三种工具的会话各一句；让这台手机远程管理的能就地换），下面一个会话一棵（Claude Code、Codex、Antigravity 的
+/// 会话都有）：会话在上面，请过的评审缩进在下面、用线连着（手机窄，Mac 上是左右两栏）。圆点是最后几次的结果；手机上没有鼠标指着看，点评审的卡片
+/// 展开，写着各是什么时候、有几条
 struct ReviewMapContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
@@ -22,6 +23,7 @@ struct ReviewMapContent: View {
         let machines = Set(found.items.map(\.peer.fp)).count > 1
         VStack(alignment: .leading, spacing: 18) {
             TipCard(id: .reviewMap, title: "这张图怎么看", message: Texts.reviewMapTip)
+            ReviewGuide(empty: found.items.isEmpty)
             if !settings.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(Array(settings.enumerated()), id: \.element.peer.pid) { i, h in
@@ -39,7 +41,7 @@ struct ReviewMapContent: View {
             }
             if found.items.isEmpty {
                 if found.leftOut.isEmpty {
-                    Text(Texts.reviewMapEmpty(on: hosts.contains { ($0.host.reviewer ?? .off) != .off }))
+                    Text(Texts.reviewMapEmpty(on: hosts.contains { $0.host.reviewerOn }))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -88,28 +90,38 @@ struct ReviewMapContent: View {
     }
 }
 
-/// 一台电脑现在请谁评审、用什么模型（named：几台电脑时写上是哪台）；让这台手机远程管理的，右边是「更换」（和总览「⋯」里的「并行评审」是同一个菜单）
+/// 一台电脑现在请谁评审、用什么模型（named：几台电脑时写上是哪台）：三种工具的会话各选一份的（宿主的 reviewers）一种一句，都关着的只说一句关着
+/// （Mac App 的 ReviewerLine）；让这台手机远程管理的，右边是「更换」（和总览「⋯」里的「并行评审」是同一个菜单）
 private struct ReviewerLine: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let host: HostStatus
     let named: Bool
 
+    /// 一种工具的会话一句；旧版的 cca 只有 Claude Code 的会话那一句
+    private var lines: [String] {
+        guard !host.reviewers.isEmpty else {
+            return [Texts.reviewerLine(host.reviewer ?? .off, accounts: host.accounts, knobs: host.reviewerKnobs)]
+        }
+        guard host.reviewerOn else { return [Texts.reviewerAllOff] }
+        return host.reviewers.map { Texts.reviewerLine(for: $0.tool, $0.reviewer, accounts: host.accounts, knobs: $0.knobs) }
+    }
+
     var body: some View {
-        let setting = host.reviewer ?? .off
-        let text = Texts.reviewerLine(setting, accounts: host.accounts, knobs: host.reviewerKnobs)
         HStack(alignment: .center, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: setting == .off ? "circle.dashed" : "checkmark.circle")
+                Image(systemName: host.reviewerOn ? "checkmark.circle" : "circle.dashed")
                     .foregroundStyle(.secondary)
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     if named { Text(peer.name).font(.callout.weight(.medium)).lineLimit(1) }
-                    Text(text)
-                        .font(named ? .caption : .callout)
-                        .foregroundStyle(named ? .secondary : .primary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, text in
+                        Text(text)
+                            .font(named ? .caption : .callout)
+                            .foregroundStyle(named ? .secondary : .primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .accessibilityElement(children: .combine)
@@ -144,31 +156,79 @@ private struct ReviewerLine: View {
     }
 }
 
-/// 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」；总览「⋯」的那一项、评审导图顶上的「更换」里都是它）：这台手机看得到的 ChatGPT、
-/// Gemini 账号，选了就请电脑换（cca reviewer）；评审账号看得到、那台电脑给了能选哪些时，再有模型、思考强度、快速模式（Antigravity 没有快速模式，
-/// 第三方 API 账号不知道有哪些模型）。选的是默认的那一项时请它改回默认：以后 cca 换了默认的跟着换
+/// 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」；总览「⋯」的那一项、评审导图顶上的「更换」里都是它）。电脑上的 cca 三种工具的会话
+/// 各选一份的（宿主的 reviewers：新版的 cca）一种工具的会话一个子菜单：Claude Code、Codex、Antigravity 的会话，下面一行是现在请的谁（ReviewerOptions）；
+/// 旧版的 cca 只有 Claude Code 的会话那一份，照旧直接列在这里
 struct ReviewerMenu: View {
-    @Environment(AppModel.self) private var model
     let peer: Peer
     let host: HostStatus
 
     var body: some View {
-        if let rv = host.reviewer {
-            let other = Texts.reviewerOther(rv)
-            Section(Texts.reviewerNote) {
-                Picker("评审账号", selection: Binding(get: { other == nil ? rv.accountID : "" }, set: { id in
-                    if id != rv.accountID || other != nil, id != "" { model.manage(.reviewer(account: id), on: peer) }
-                })) {
-                    Text("关闭").tag(String?.none)
-                    ForEach(Self.accounts(host)) { a in Text(Texts.reviewerChoice(a)).tag(String?.some(a.id)) }
-                    if let other { Text(other).tag(String?.some("")) }
+        if host.reviewers.isEmpty {
+            if let rv = host.reviewer {
+                ReviewerOptions(peer: peer, host: host, block: HostToolReviewer(tool: "claude", reviewer: rv, knobs: host.reviewerKnobs))
+            }
+        } else {
+            ForEach(host.reviewers.filter { Self.offered(host, $0) }) { b in
+                Menu {
+                    ReviewerOptions(peer: peer, host: host, block: b, perTool: true)
+                } label: {
+                    // 关着的写「不评审」：和点进去的那一项、Mac 设置里的一样（Texts.reviewerOff；「关闭」是旧版 cca 只有一份时的说法）
+                    Label {
+                        Text(Texts.reviewerFor(b.tool))
+                        Text(b.reviewer == .off ? Texts.reviewerOff : Texts.reviewerNow(b.reviewer, accounts: host.accounts, knobs: b.knobs))
+                    } icon: {
+                        Image(systemName: b.reviewer == .off ? "circle.dashed" : "checkmark.circle")
+                    }
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
             }
-            if let id = rv.accountID, let k = host.reviewerKnobs {
-                Section { knobs(k, account: id) }
+        }
+    }
+
+    /// 能请谁评审 tool 的会话：这台手机看得到的另外两种工具的账号（Claude Code 的会话是 ChatGPT、Gemini 账号……），照那台电脑上的先后
+    static func accounts(_ st: HostStatus?, reviewing tool: String = "claude") -> [AccountStatus] {
+        let can = HostReviewer.tools(reviewing: tool)
+        return (st?.accounts ?? []).filter { can.contains($0.tool) }
+    }
+
+    /// 给不给这一份：开着的总能关掉；关着、一个能请的账号都没有的不给
+    static func offered(_ st: HostStatus, _ b: HostToolReviewer) -> Bool {
+        b.reviewer != .off || !accounts(st, reviewing: b.tool).isEmpty
+    }
+
+    /// 给不给这一项：有一份给的（HostStatus.reviewerBlocks）；旧版的 cca（没有 reviewer）没有
+    static func offered(_ st: HostStatus?) -> Bool {
+        guard let st else { return false }
+        return st.reviewerBlocks.contains { offered(st, $0) }
+    }
+}
+
+/// 一种工具的会话（block.tool）请哪个账号、用什么模型：这台手机看得到的另外两种工具的账号，选了就请电脑换（cca [codex|agy] reviewer，MANAGE 的
+/// reviewer 带 `t`）；评审账号看得到、那台电脑给了能选哪些时，再有模型、思考强度、快速模式（Antigravity 没有快速模式，第三方 API 账号不知道有哪些
+/// 模型）。选的是默认的那一项时请它改回默认：以后 cca 换了默认的跟着换。perTool：三种工具各一份时（关掉那一项叫「不评审」）
+struct ReviewerOptions: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let host: HostStatus
+    let block: HostToolReviewer
+    var perTool = false
+
+    var body: some View {
+        let rv = block.reviewer, tool = block.tool
+        let other = Texts.reviewerOther(rv)
+        Section(Texts.reviewerNote(tool)) {
+            Picker("评审账号", selection: Binding(get: { other == nil ? rv.accountID : "" }, set: { id in
+                if id != rv.accountID || other != nil, id != "" { model.manage(.reviewer(account: id, tool: tool), on: peer) }
+            })) {
+                Text(perTool ? Texts.reviewerOff : "关闭").tag(String?.none)
+                ForEach(ReviewerMenu.accounts(host, reviewing: tool)) { a in Text(Texts.reviewerChoice(a)).tag(String?.some(a.id)) }
+                if let other { Text(other).tag(String?.some("")) }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        if let id = rv.accountID, let k = block.knobs {
+            Section { knobs(k, account: id) }
         }
     }
 
@@ -208,17 +268,57 @@ struct ReviewerMenu: View {
         ForEach(values, id: \.self) { v in Text(Texts.reviewerOption(v, usual: usual)).tag(String?.some(v)) }
     }
 
-    private func set(_ knob: ReviewerKnob, _ account: String) { model.manage(.reviewerKnob(account: account, knob), on: peer) }
+    private func set(_ knob: ReviewerKnob, _ account: String) { model.manage(.reviewerKnob(account: account, knob, tool: block.tool), on: peer) }
+}
 
-    /// 能请谁评审：这台手机看得到的 ChatGPT、Gemini 账号（Claude Code 是被评审的），照那台电脑上的先后
-    static func accounts(_ st: HostStatus?) -> [AccountStatus] {
-        (st?.accounts ?? []).filter { HostReviewer.tools.contains($0.tool) }
-    }
+/// 导图顶上的「并行评审怎么用」（Mac App 的 ReviewGuide）：点标题展开、收起（记着：AppModel.reviewGuideOpen；没点过的，还没有评过的会话时展开着，
+/// 有了就收起）。几步和 Mac、Android 上的一字不差，最后一句说在哪选（手机上的说法）。字能选中拷贝（终端里的命令）；不画框、不上色
+private struct ReviewGuide: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
+    /// 还没有评过的会话（没点过时照它展开）
+    let empty: Bool
 
-    /// 给不给这一项：开着的总能关掉；关着、一个能请的账号都没有的不给；旧版的 cca（没有 reviewer）没有
-    static func offered(_ st: HostStatus?) -> Bool {
-        guard let rv = st?.reviewer else { return false }
-        return rv != .off || !accounts(st).isEmpty
+    var body: some View {
+        let open = model.reviewGuideOpen ?? empty
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(motion(.snappy(duration: 0.2))) { model.reviewGuideOpen = !open }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 12)
+                    Text(Texts.reviewGuideTitle).font(.callout.weight(.semibold)).foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "已展开" : "已收起")
+            .accessibilityHint(open ? "收起这几句说明" : "展开这几句说明")
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(Texts.reviewGuideSteps.enumerated()), id: \.offset) { i, step in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 16, alignment: .trailing)
+                            Text(step).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Text(Texts.reviewGuideWhere)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 22)
+                        .padding(.top, 2)
+                }
+                .font(.callout)
+                .textSelection(.enabled)
+                .padding(.leading, 18)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -250,8 +350,9 @@ private struct ReviewTree: View {
 
     private var review: HostReview { item.review }
 
-    private func account(_ id: String?) -> AccountStatus? {
-        id.flatMap { i in item.host.accounts.first { $0.id == i } }
+    /// 那种工具的账号里找（被评审的会话、评审各是各的工具）
+    private func account(_ tool: String, _ id: String?) -> AccountStatus? {
+        id.flatMap { i in item.host.accounts.first { $0.id == i && $0.tool == tool } }
     }
 
     private func talkID(_ i: Int) -> String { item.id + ":" + String(i) }
@@ -265,7 +366,7 @@ private struct ReviewTree: View {
         VStack(alignment: .leading, spacing: 0) {
             sessionCard
             ForEach(Array(review.by.enumerated()), id: \.offset) { i, t in
-                let color = account(t.account)?.color.flatMap { Color(hexString: $0) } ?? Color(uiColor: .systemGray)
+                let color = account(t.tool, t.account)?.color.flatMap { Color(hexString: $0) } ?? Color(uiColor: .systemGray)
                 talkCard(t, id: talkID(i))
                     .padding(.top, ReviewBranch.gap)
                     .padding(.leading, ReviewBranch.width)
@@ -281,11 +382,12 @@ private struct ReviewTree: View {
 
     private var sessionCard: some View {
         let who = Texts.reviewAccountName(review, accounts: item.host.accounts)
-        // 目录里的「/」后面不断行（同 costSessionLine）
-        let line = [machine, who, review.dir.map { $0.replacingOccurrences(of: "/", with: "/\u{2060}") }].compactMap { $0 }.joined(separator: " · ")
+        // 先写是哪个程序（三种工具的会话都有）；目录里的「/」后面不断行（同 costSessionLine）
+        let dir = review.dir.map { $0.replacingOccurrences(of: "/", with: "/\u{2060}") }
+        let line = [machine, Texts.reviewSessionLine(review, who: who, path: dir)].compactMap { $0 }.joined(separator: " · ")
         let time = "最后评审 " + Texts.costSessionTime(review.atEpoch, now: now)
         return HStack(alignment: .top, spacing: 10) {
-            ReviewAvatar(account: account(review.account), size: ReviewBranch.avatar)
+            ReviewAvatar(account: account(review.tool, review.account), size: ReviewBranch.avatar)
             VStack(alignment: .leading, spacing: 3) {
                 Text(review.topic ?? Texts.sessionUntitled)
                     .font(.callout.weight(.medium))
@@ -298,7 +400,7 @@ private struct ReviewTree: View {
         }
         .modifier(ReviewCardLook())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Claude Code 的会话：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
+        .accessibilityLabel(Texts.reviewerFor(review.tool) + "：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
     }
 
     private func talkCard(_ t: HostReviewTalk, id: String) -> some View {
@@ -306,7 +408,7 @@ private struct ReviewTree: View {
         let shown = open.contains(id)
         return Button { toggle(id) } label: {
             HStack(alignment: .top, spacing: 10) {
-                ReviewAvatar(account: account(t.account), size: ReviewBranch.avatar)
+                ReviewAvatar(account: account(t.tool, t.account), size: ReviewBranch.avatar)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)

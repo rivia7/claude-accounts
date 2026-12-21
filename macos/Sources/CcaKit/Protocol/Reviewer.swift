@@ -1,7 +1,8 @@
 import Foundation
 
-/// 并行评审请哪个账号、用什么模型（PROTOCOL 2.2 的 `config.reviewer`；`cca reviewer`）：Claude Code 的会话每做完一轮，请这个 ChatGPT 或 Gemini
-/// 账号在旁边看一遍。关着时几项都是 nil
+/// 并行评审请哪个账号、用什么模型（PROTOCOL 2.2 的 `config.reviewer`、`config.reviewers` 的一份；`cca [codex|agy] reviewer`）：一种工具的会话每做完
+/// 一轮，请另一种工具的这个账号在旁边看一遍（Claude Code 的会话请 ChatGPT、Gemini，Codex 的请 Claude、Gemini，Antigravity 的请 Claude、ChatGPT）。
+/// 关着时几项都是 nil
 struct ReviewerSetting: Decodable, Sendable, Equatable {
     /// 哪种工具的账号；关着是 nil（cca 写 null）
     var tool: ToolID?
@@ -127,14 +128,16 @@ struct ReviewResult: KnownValues {
     static let allKnown: [ReviewResult] = [.ok, .found, .suspect, .failed]
 }
 
-/// `reviews[]`（PROTOCOL 2.2）：并行评审评过的一个 Claude Code 会话，和请过的评审。「会话与评审」页的「评审导图」
+/// `reviews[]`（PROTOCOL 2.2）：并行评审评过的一个会话（三种工具的都有），和请过的评审。「会话与评审」页的「评审导图」
 struct ReviewedSession: Decodable, Sendable, Equatable, Identifiable {
-    /// Claude Code 的会话 id
+    /// 哪种工具的会话（4.1.6 起；旧版 cca 没有这一项：都是 Claude Code 的）
+    var tool: ToolID
+    /// 会话 id：Claude Code 的会话 id、Codex 的 thread id、Antigravity 的对话 id
     var session: String
     /// 内容简介；还没有标题的是 nil
     var topic: String?
     var cwd: String?
-    /// 会话用的 Claude 账号在账号表里的键；不在账号表里了是 nil，`name` 是那时的名字
+    /// 会话用的账号在 `tool` 的账号表里的键；不在账号表里了是 nil，`name` 是那时的名字
     var account: String?
     var name: String?
     /// 最后一次评审
@@ -142,19 +145,22 @@ struct ReviewedSession: Decodable, Sendable, Equatable, Identifiable {
     /// 请过的评审，一个对话一项，先请的在前
     var by: [ReviewTalk]
 
-    var id: String { session }
+    /// 和会话用量里的编号一样（CostSession.id）：`工具:会话 id`
+    var id: String { tool.rawValue + ":" + session }
 
     enum CodingKeys: String, CodingKey {
-        case session, topic, cwd, account, name, by
+        case tool, session, topic, cwd, account, name, by
         case atEpoch = "at_epoch"
     }
 
     /// 没有会话编号、时间的，一个评审都没有的：这一项不要
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let tool = nonEmpty(c.string(.tool)).map(ToolID.init(rawValue:)) ?? .claude
         guard let s = nonEmpty(c.string(.session)), let at = c.double(.atEpoch), let by = c.lossyArray(ReviewTalk.self, .by), !by.isEmpty else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "review without session/at_epoch/by"))
         }
+        self.tool = tool
         session = s
         topic = nonEmpty(c.string(.topic))
         cwd = nonEmpty(c.string(.cwd))
@@ -232,7 +238,7 @@ struct ReviewRound: Decodable, Sendable, Equatable {
     }
 }
 
-/// `cost_sessions[].reviewed`：这个 Claude Code 会话请别的账号评过几次、几次有问题、最后一次怎样
+/// `cost_sessions[].reviewed`：这个会话请别的账号评过几次、几次有问题、最后一次怎样（4.1.6 起三种工具的会话都可能有）
 struct CostSessionReviewed: Decodable, Sendable, Equatable {
     var count: Int
     var found: Int
@@ -256,18 +262,24 @@ struct CostSessionReviewed: Decodable, Sendable, Equatable {
     }
 }
 
-/// `cost_sessions[].review_of`：这是评审自己的对话，评的是哪个 Claude Code 会话
+/// `cost_sessions[].review_of`：这是评审自己的对话，评的是哪个会话
 struct CostSessionReviewOf: Decodable, Sendable, Equatable {
+    /// 被评审的会话是哪种工具的（4.1.6 起；旧版 cca 没有这一项：Claude Code 的）
+    var tool: ToolID
     var session: String
     var topic: String?
 
-    enum CodingKeys: String, CodingKey { case session, topic }
+    /// 被评审的那个会话在会话用量、导图里的编号（CostSession.id、ReviewedSession.id）
+    var id: String { tool.rawValue + ":" + session }
+
+    enum CodingKeys: String, CodingKey { case tool, session, topic }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard let s = nonEmpty(c.string(.session)) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "review_of without session"))
         }
+        tool = nonEmpty(c.string(.tool)).map(ToolID.init(rawValue:)) ?? .claude
         session = s
         topic = nonEmpty(c.string(.topic))
     }

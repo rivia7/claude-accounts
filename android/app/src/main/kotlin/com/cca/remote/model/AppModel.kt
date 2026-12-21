@@ -189,6 +189,8 @@ data class AppState(
     val costScope: CostScope = CostScope.All,
     /** 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered） */
     val sessionsMode: SessionsMode = SessionsMode.Usage,
+    /** 评审导图顶上的「并行评审怎么用」点开、收起过（Mac App 的 reviewGuideOpen），记着；null 是没点过：还没有评过的会话时展开着，有了就收起 */
+    val reviewGuideOpen: Boolean? = null,
     /**
      * 会话用量按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
      * （Pages.costSessionsOfferUSD）
@@ -452,6 +454,7 @@ class AppModel(
                 appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
                 tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
                 sessionsMode = SessionsMode.of(prefs.get(SESSIONS_MODE)), costSessionOrder = CostSessionOrder.of(prefs.get(COST_SESSION_ORDER)),
+                reviewGuideOpen = guideOpenOf(prefs.get(REVIEW_GUIDE)),
                 accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
                 deckCells = prefs.get(DECK_CELLS)?.toIntOrNull()?.takeIf { it in DECK_CHOICES } ?: 2,
@@ -493,7 +496,7 @@ class AppModel(
                 demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, sessionsMode = it.sessionsMode, costSessionOrder = it.costSessionOrder,
-                accountTool = it.accountTool, accountPlan = it.accountPlan,
+                reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
                 keysPinned = it.keysPinned, dragStats = it.dragStats, dragRate = it.dragRate,
             )
@@ -1654,6 +1657,12 @@ class AppModel(
         mutable.update { it.copy(sessionsMode = m) }
     }
 
+    /** 点开、收起了「并行评审怎么用」（null：照没点过的，截图用） */
+    fun setReviewGuideOpen(open: Boolean?) {
+        prefs.set(REVIEW_GUIDE, open?.let { if (it) "open" else "closed" })
+        mutable.update { it.copy(reviewGuideOpen = open) }
+    }
+
     fun setCostSessionOrder(o: CostSessionOrder) {
         prefs.set(COST_SESSION_ORDER, o.raw)
         mutable.update { it.copy(costSessionOrder = o) }
@@ -1836,6 +1845,15 @@ class AppModel(
         const val COST_DAYS = "costDays"
         const val COST_SCOPE = "costScope"
         const val SESSIONS_MODE = "sessionsMode"
+        const val REVIEW_GUIDE = "reviewGuide"
+
+        /** 记着的「并行评审怎么用」：open、closed，别的是没点过 */
+        fun guideOpenOf(raw: String?): Boolean? =
+            when (raw) {
+                "open" -> true
+                "closed" -> false
+                else -> null
+            }
         const val COST_SESSION_ORDER = "costSessionOrder"
         const val ACCOUNT_TOOL = "accountTool"
         const val ACCOUNT_PLAN = "accountPlan"

@@ -65,6 +65,18 @@
       "default": {"model": "gpt-6.3-astra", "effort": "xhigh", "fast": true},
       "choices": {"models": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"],
         "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
+    "reviewers": {
+      "claude": {"tool": "codex", "id": "frank-example-com-2b3c4d", "key": "frank@example.com", "name": "frank@example.com",
+        "model": "gpt-6.3-astra", "effort": "high", "fast": true,
+        "default": {"model": "gpt-6.3-astra", "effort": "xhigh", "fast": true},
+        "choices": {"models": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"],
+          "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
+      "codex": {"tool": "claude", "id": "bob-example-com-1a2b3c", "key": "工作(bob@example.com)", "name": "工作",
+        "model": "fable", "effort": "high", "fast": false,
+        "default": {"model": "opus", "effort": "high", "fast": false},
+        "choices": {"models": ["fable", "opus", "sonnet", "haiku"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
+      "agy": {"tool": null, "id": null, "key": null, "name": null, "model": null, "effort": null, "fast": null, "default": null, "choices": null}
+    },
     "relay": {
       "router": [
         {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "SG-CF",
@@ -3984,6 +3996,7 @@
   },
   "reviews": [
     {
+      "tool": "claude",
       "session": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
       "topic": "给登录页加上短信验证码",
       "cwd": "/Users/demo/work/app",
@@ -4127,6 +4140,44 @@
       ]
     },
     {
+      "tool": "codex",
+      "session": "019a7c3e-1111-7000-8000-000000000003",
+      "topic": "给接口补上限流",
+      "cwd": "/Users/demo/work/api",
+      "account": "frank@example.com",
+      "name": "frank@example.com",
+      "at_epoch": 1793944500,
+      "by": [
+        {
+          "tool": "claude",
+          "account": "工作(bob@example.com)",
+          "name": "工作",
+          "session": "c0ffee00-2222-4222-8333-000000000002",
+          "model": "fable",
+          "effort": "high",
+          "fast": false,
+          "count": 2,
+          "found": 1,
+          "rounds": [
+            {
+              "at_epoch": 1793872800,
+              "secs": 88,
+              "result": "found",
+              "confirmed": 1,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1793944500,
+              "secs": 54,
+              "result": "ok",
+              "confirmed": 0,
+              "suspects": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
       "session": "a1b2c3d4-0000-4000-8000-000000000009",
       "topic": null,
       "cwd": null,
@@ -4212,6 +4263,7 @@
       "topic": null,
       "review_of": {
         "session": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+        "tool": "claude",
         "topic": "给登录页加上短信验证码"
       },
       "first_epoch": 1794032400,
@@ -4297,6 +4349,12 @@
       "id": "019a7c3e-1111-7000-8000-000000000003",
       "cwd": "/Users/demo/work/api",
       "topic": "给接口补上限流",
+      "reviewed": {
+        "count": 2,
+        "found": 1,
+        "last": "ok",
+        "at_epoch": 1793944500
+      },
       "first_epoch": 1793869200,
       "last_epoch": 1793944800,
       "usd": 1.85,
@@ -4569,6 +4627,12 @@
       "id": "019a7c3e-1111-7000-8000-000000000003",
       "cwd": "/Users/demo/work/api",
       "topic": "给接口补上限流",
+      "reviewed": {
+        "count": 2,
+        "found": 1,
+        "last": "ok",
+        "at_epoch": 1793944500
+      },
       "first_epoch": 1793869200,
       "last_epoch": 1793944800,
       "usd": 1.85,
@@ -4606,6 +4670,7 @@
       "topic": null,
       "review_of": {
         "session": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+        "tool": "claude",
         "topic": "给登录页加上短信验证码"
       },
       "first_epoch": 1794032400,

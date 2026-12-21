@@ -1,6 +1,7 @@
 import Foundation
 
-// 并行评审的字：设置里的「并行评审」、「会话与评审」页的「评审导图」。iPhone、Android 上同名的几个一字不差。
+// 并行评审的字：设置里的「并行评审」、「会话与评审」页的「评审导图」和「并行评审怎么用」、远程会话里等着定的意见。
+// 「并行评审怎么用」的几句（reviewGuideTitle、reviewGuideSteps）和远程会话里的那一排（reviewWaiting、reviewPass、reviewDecline）和 iPhone、Android 上同名的一字不差。
 // 一次评审的几句和终端里的 `cca reviewer log` 一样的说法（cli/src/cmd/review/log.rs）。
 
 extension Texts {
@@ -14,8 +15,25 @@ extension Texts {
     /// 选着的账号不在账号列表里了（删掉了）
     static func reviewerGone(_ tool: ToolID) -> String { "\(product(tool)) 的账号（已不在列表中）" }
 
-    static let reviewerCaption = "Claude Code 的会话每做完一轮，就请这个 ChatGPT 或 Gemini 账号把这一轮看一遍。它在项目的副本里查代码、跑命令和测试，不联网，改不了你的项目；查资料可以看网页。有问题的在会话里说出来，在输入框上面选交不交给 Claude（没选的，发下一句话时问一句）；在会话里输入 /reviewer 可以接着问它。每一轮的对话会发给这个账号的服务商，用这个账号的额度。选了以后新启动的会话才有；换账号、换模型、关闭对开着的会话也生效。"
-    static let reviewerNeedsAccount = "Claude Code 的会话每做完一轮，可以请一个 ChatGPT 或 Gemini 账号把这一轮看一遍。先添加一个 ChatGPT 或 Gemini 账号。"
+    /// 设置里一份的选择栏叫什么：评哪种工具的会话（`config.reviewers` 的一份）
+    static func reviewerFor(_ reviewed: ToolID) -> String { "\(cliProduct(reviewed)) 的会话" }
+    /// 这种工具的会话不请评审
+    static let reviewerOff = "不评审"
+
+    /// 设置里「并行评审」最下面那一段（三种工具各选一份的：`config.reviewers`）
+    static let reviewerCaption = "每种工具的会话每做完一轮，就请选的另一种工具的账号把这一轮看一遍。它在项目的副本里查代码、跑命令和测试，不联网，改不了你的项目；查资料可以看网页。"
+        + "有问题的在会话里说出来，你定交不交给会话里的模型：Claude Code 的会话在输入框上面选（没选的，发下一句话时问一句），输入 /reviewer 可以接着问它；"
+        + "Codex、Antigravity 的会话是下一句话开头写 +评审 才交（在 cca App、手机上接着会话时也可以点终端上面的按钮）。"
+        + "每一轮的对话会发给评审账号的服务商，用那个账号的额度。选了以后新启动的会话才有；换账号、换模型、关闭对开着的会话也生效。"
+    /// 这种工具的会话没有能请的账号（另外两种工具的一个都没有）
+    static func reviewerNeedsAccount(_ reviewed: ToolID) -> String {
+        let others = ToolID.allKnown.filter { $0 != reviewed }.map(product).joined(separator: " 或 ")
+        return "评审 \(cliProduct(reviewed)) 的会话要用另一种工具的账号：先添加一个 \(others) 账号。"
+    }
+
+    /// 旧版 cca（没有 `config.reviewers`）只评 Claude Code 的会话：设置里只有这一份，用这两句
+    static let reviewerCaptionClaude = "Claude Code 的会话每做完一轮，就请这个 ChatGPT 或 Gemini 账号把这一轮看一遍。它在项目的副本里查代码、跑命令和测试，不联网，改不了你的项目；查资料可以看网页。有问题的在会话里说出来，在输入框上面选交不交给 Claude（没选的，发下一句话时问一句）；在会话里输入 /reviewer 可以接着问它。每一轮的对话会发给这个账号的服务商，用这个账号的额度。选了以后新启动的会话才有；换账号、换模型、关闭对开着的会话也生效。"
+    static let reviewerNeedsAccountClaude = "Claude Code 的会话每做完一轮，可以请一个 ChatGPT 或 Gemini 账号把这一轮看一遍。先添加一个 ChatGPT 或 Gemini 账号。"
 
     /// 「模型」「思考强度」的选项：默认的注明；nil 是没另外设（第三方 API 账号）
     static func reviewerOption(_ value: String?, usual: String?) -> String {
@@ -29,12 +47,27 @@ extension Texts {
         [model, effort, fast ? "Fast" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// 评审导图顶上那一行：现在请谁、用什么模型
+    /// 评审导图顶上那一行：现在请谁、用什么模型（旧版 cca：只有 Claude Code 的会话那一份）
     static func reviewerNow(_ r: ReviewerSetting, knobs k: ReviewerKnobs) -> String {
-        guard let t = r.tool, r.choice != .off else { return "并行评审关着：新启动的会话不会评审。" }
+        guard let t = r.tool, r.choice != .off else { return reviewerAllOff }
         guard let name = r.name else { return "现在请的是 \(product(t)) 的账号，已不在列表中：换一个，或者关掉。" }
-        let used = reviewerKnobs(model: k.model ?? "账号自己的模型", effort: k.effort, fast: k.fast)
-        return "现在请 \(product(t)) · \(name) 评审" + (r.choices == nil ? "。" : "，用 \(used)。")
+        return "现在请 \(product(t)) · \(name) 评审" + reviewerUsed(r, knobs: k)
+    }
+
+    /// 三种工具各选一份时那一行里的一句：「Codex 的会话请 Claude · 工作 评审，用 claude-opus-5-5 · high。」
+    static func reviewerNow(for reviewed: ToolID, _ r: ReviewerSetting, knobs k: ReviewerKnobs) -> String {
+        let who = reviewerFor(reviewed)
+        guard let t = r.tool, r.choice != .off else { return "\(who)不评审。" }
+        guard let name = r.name else { return "\(who)请的是 \(product(t)) 的账号，已不在列表中：换一个，或者关掉。" }
+        return "\(who)请 \(product(t)) · \(name) 评审" + reviewerUsed(r, knobs: k)
+    }
+
+    /// 哪一份都没开
+    static let reviewerAllOff = "并行评审关着：新启动的会话不会评审。"
+
+    /// 「，用 gpt-6.3-astra · xhigh · Fast。」；旧版 cca 没给能换的模型时只有句号
+    private static func reviewerUsed(_ r: ReviewerSetting, knobs k: ReviewerKnobs) -> String {
+        r.choices == nil ? "。" : "，用 \(reviewerKnobs(model: k.model ?? "账号自己的模型", effort: k.effort, fast: k.fast))。"
     }
 
     // MARK: 评审导图（reviews）
@@ -42,16 +75,54 @@ extension Texts {
     static let sessionsViewUsage = "用量"
     static let sessionsViewMap = "评审导图"
 
-    static let reviewMapSubtitle = "这台 Mac 上近 30 天评审过的 Claude Code 会话，最后评审的在前；记录只在这台 Mac 上，没有对话和意见的内容。"
+    static let reviewMapSubtitle = "这台 Mac 上近 30 天评审过的会话，最后评审的在前；记录只在这台 Mac 上，没有对话和意见的内容。"
 
-    static let reviewMapTip = "左边是 Claude Code 的会话，连着的是请过的评审：每张卡片是评审的一个对话，换了账号、对话太长时会另起一个。"
+    static let reviewMapTip = "左边是评审过的会话（Claude Code、Codex 或 Antigravity 的），连着的是请过的评审：每张卡片是评审的一个对话，换了账号、对话太长时会另起一个。"
         + "圆点是最后几次的结果，鼠标指着能看到时间和几条。点击卡片查看那个会话的用量。"
 
-    /// 一个评过的会话都没有时
+    /// 一个评过的会话都没有时（on：有一种工具的会话选了评审）
     static func reviewMapEmpty(on: Bool) -> String {
-        on ? "还没有评审过的会话：新启动的 Claude Code 会话每做完一轮，结果显示在这里。"
-            : "还没有评审过的会话。打开并行评审以后，新启动的 Claude Code 会话每做完一轮就请选定的 ChatGPT 或 Gemini 账号看一遍，结果显示在这里。"
+        on ? "还没有评审过的会话：选了评审的那几种工具，新启动的会话每做完一轮，结果显示在这里。"
+            : "还没有评审过的会话。给一种工具的会话选了评审账号（另一种工具的）以后，新启动的会话每做完一轮就请它看一遍，结果显示在这里。"
     }
+
+    /// 导图里被评审的那个会话的第二行：「Codex · 账号名 · ~/work/api」
+    static func reviewSessionLine(_ r: ReviewedSession, who: String, path: String?) -> String {
+        ([cliProduct(r.tool), who] + [path].compactMap { $0 }).joined(separator: " · ")
+    }
+
+    // MARK: 并行评审怎么用（导图顶上那一块）
+
+    static let reviewGuideTitle = "并行评审怎么用"
+    static let reviewGuideSteps = [
+        "开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审",
+        "每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果",
+        "Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型",
+        "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」",
+        "每一轮的对话会发给评审的那一家，用那个账号的额度",
+    ]
+    /// 只有 Mac 上有的最后一句
+    static let reviewGuideWhere = "在哪选：设置里的「并行评审」，或者终端里的 cca reviewer、cca codex reviewer、cca agy reviewer"
+
+    // MARK: 远程会话里等着定的意见（remote list 的 review）
+
+    /// 那一排的说明：「评审有 2 条意见等着定交不交给 ChatGPT」
+    static func reviewWaiting(_ n: Int, to: String) -> String { "评审有 \(n) 条意见等着定交不交给 \(to)" }
+    static func reviewPass(_ to: String) -> String { "交给 \(to)" }
+    static let reviewDecline = "不交"
+
+    /// 鼠标指着那一排：列出来的几条（一条一行），没列出来的说还有几条；一条的字都没有时是空的
+    static func reviewWaitingHelp(_ r: RemoteReview) -> String {
+        let lines = r.items.map(\.text).filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "" }
+        let more = r.count - lines.count
+        return (lines + (more > 0 ? ["还有 \(more) 条"] : [])).joined(separator: "\n")
+    }
+
+    static func reviewPassHelp(_ to: String) -> String { "把这几条意见交给 \(to)：随你在会话里说的下一句话带去" }
+    static func reviewDeclineHelp(_ to: String) -> String { "这几条意见不交给 \(to)，会话照常往下" }
+    /// 定的时候已经不在等了（退出码 67），cca 没说原因时：和 cca、iPhone 上的那一句一样
+    static let reviewGone = "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"
 
     /// 没有内容简介的会话
     static let sessionUntitled = "（没有标题）"

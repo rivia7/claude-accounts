@@ -88,16 +88,23 @@ func flowProtocolTests() async {
           ft.arguments == ["codex", "fingerprint", "threshold", "70"] && CcaCommand.fpThreshold(.claude, percent: 45).arguments == ["fingerprint", "threshold", "45"]
           && ft.gate == "fp-threshold" && ft.timeout <= 60 && !ft.runsToCompletion && !ft.isBackground && ft.tool == .codex && ft.key == nil
           && ResultCode.allKnown.contains(.fpThreshold))
-    let rv = CcaCommand.reviewer(.account(.agy, id: "erin-example-com-5e6f7a"))
-    check("命令：reviewer 工具:账号的 id、off（只改 config.json：闸门 reviewer、等得不久，和工具无关）；reviewer 是认得的结果码",
-          rv.arguments == ["reviewer", "agy:erin-example-com-5e6f7a"] && CcaCommand.reviewer(.off).arguments == ["reviewer", "off"]
+    let rv = CcaCommand.reviewer(.claude, .account(.agy, id: "erin-example-com-5e6f7a"))
+    check("命令：reviewer 工具:账号的 id、off（只改 config.json：闸门 reviewer、等得不久）；评 Claude Code 的会话的没有前缀、和工具无关；reviewer 是认得的结果码",
+          rv.arguments == ["reviewer", "agy:erin-example-com-5e6f7a"] && CcaCommand.reviewer(.claude, .off).arguments == ["reviewer", "off"]
           && rv.gate == "reviewer" && rv.timeout <= 60 && !rv.runsToCompletion && !rv.isBackground && rv.tool == nil && rv.key == nil
           && ResultCode.allKnown.contains(.reviewer))
+    let cxr = CcaCommand.reviewer(.codex, .account(.claude, id: "bob-example-com-1a2b3c")), agr = CcaCommand.reviewer(.agy, .off)
+    check("命令：评 Codex、Antigravity 的会话的（4.1.6 起）前缀是它们的（cca codex|agy reviewer），工具是它们（没启用时不跑），同一个闸门",
+          cxr.arguments == ["codex", "reviewer", "claude:bob-example-com-1a2b3c"] && agr.arguments == ["agy", "reviewer", "off"]
+          && cxr.tool == .codex && agr.tool == .agy && cxr.key == nil && cxr.gate == "reviewer" && agr.gate == "reviewer" && cxr.timeout <= 60
+          && CcaCommand.reviewerKnob(.agy, .model("opus")).arguments == ["agy", "reviewer", "--model", "opus"]
+          && CcaCommand.reviewerKnob(.codex, .fast(nil)).arguments == ["codex", "reviewer", "--fast", "default"]
+          && CcaCommand.reviewerKnob(.codex, .effort("high")).tool == .codex)
     let knobs: [ReviewerKnob] = [.model("gpt-6.3-astra"), .model(nil), .effort("high"), .effort(nil), .fast(true), .fast(false), .fast(nil)]
     check("命令：reviewer 换模型、思考强度、快速模式（不带账号：关着的时候 cca 不收）；改回默认的写 default",
-          knobs.map { CcaCommand.reviewerKnob($0).arguments.dropFirst().joined(separator: " ") }
+          knobs.map { CcaCommand.reviewerKnob(.claude, $0).arguments.dropFirst().joined(separator: " ") }
               == ["--model gpt-6.3-astra", "--model default", "--effort high", "--effort default", "--fast on", "--fast off", "--fast default"]
-          && knobs.allSatisfy { let c = CcaCommand.reviewerKnob($0); return c.arguments.first == "reviewer" && c.gate == "reviewer" && c.timeout <= 60
+          && knobs.allSatisfy { let c = CcaCommand.reviewerKnob(.claude, $0); return c.arguments.first == "reviewer" && c.gate == "reviewer" && c.timeout <= 60
               && !c.runsToCompletion && !c.isBackground && c.tool == nil && c.key == nil })
     check("fp_data、fp_recent、fp_busy、fp_admin、fp_offline 是认得的失败原因",
           [FailCode.fpData, .fpRecent, .fpBusy, .fpAdmin, .fpOffline].allSatisfy(FailCode.allKnown.contains))
@@ -160,6 +167,25 @@ func flowProtocolTests() async {
               && Texts.reviewerOption("xhigh", usual: "xhigh") == "xhigh（默认）" && Texts.reviewerOption("high", usual: "xhigh") == "high"
               && Texts.reviewerFast(true, usual: true) == "开（默认）" && Texts.reviewerFast(false, usual: true) == "关"
               && picked.map { Texts.reviewerNow($0, knobs: $0.knobs) } == "现在请 ChatGPT · frank@example.com 评审，用 gpt-6.3-astra · high · Fast。")
+        let per = s.config?.reviewers
+        check("config.reviewers（4.1.6 起）：三种工具的会话各一份，Claude Code 的就是 config.reviewer；Codex 的会话请的是 Claude 账号，Antigravity 的会话不评审",
+              per.map { Set($0.keys) == Set(ToolID.allKnown) } == true && per?[.claude]?.choice == picked?.choice && per?[.claude]?.knobs == picked?.knobs
+              && per?[.codex]?.choice == .account(.claude, id: "bob-example-com-1a2b3c") && per?[.codex]?.name == "工作"
+              && per?[.codex]?.knobs == ReviewerKnobs(model: "fable", effort: "high", fast: false)
+              && per?[.codex]?.usual == ReviewerKnobs(model: "opus", effort: "high", fast: false)
+              && per?[.codex]?.models == ["fable", "opus", "sonnet", "haiku"] && per?[.agy]?.choice == .off)
+        check("一份的说法：哪种工具的会话、请谁、用什么；不评审的照说；没有能请的账号时说要添加哪两种",
+              per?[.codex].map { Texts.reviewerNow(for: .codex, $0, knobs: $0.knobs) } == "Codex 的会话请 Claude · 工作 评审，用 fable · high。"
+              && per?[.claude].map { Texts.reviewerNow(for: .claude, $0, knobs: $0.knobs) } == "Claude Code 的会话请 ChatGPT · frank@example.com 评审，用 gpt-6.3-astra · high · Fast。"
+              && per?[.agy].map { Texts.reviewerNow(for: .agy, $0, knobs: $0.knobs) } == "Antigravity 的会话不评审。"
+              && Texts.reviewerFor(.agy) == "Antigravity 的会话" && Texts.reviewerOff == "不评审"
+              && Texts.reviewerNeedsAccount(.claude) == "评审 Claude Code 的会话要用另一种工具的账号：先添加一个 ChatGPT 或 Gemini 账号。"
+              && Texts.reviewerNeedsAccount(.agy) == "评审 Antigravity 的会话要用另一种工具的账号：先添加一个 Claude 或 ChatGPT 账号。")
+        func config(_ json: String) -> StateConfig? { try? JSONDecoder().decode(StateConfig.self, from: Data(json.utf8)) }
+        let odd = config(#"{"reviewers": {"claude": {"tool": "codex", "id": "x"}, "nova": {"tool": "claude", "id": "y"}, "agy": 3}}"#)
+        check("config.reviewers：不认得的工具不要，不是对象的那一份当没有；旧版 cca 没有这一项：nil",
+              odd?.reviewers.map { Array($0.keys) } == [.claude] && odd?.reviewers?[.claude]?.choice == .account(.codex, id: "x")
+              && config("{}").map { $0.reviewers == nil } == true)
         func reviewer(_ json: String) -> ReviewerSetting? { try? JSONDecoder().decode(ReviewerSetting.self, from: Data(json.utf8)) }
         check("config.reviewer：关着时几项是 null；账号不在账号表里了时 key、name 是 null，照样认得出选的是哪一个",
               reviewer(#"{"tool": null, "id": null, "key": null, "name": null}"#)?.choice == .off

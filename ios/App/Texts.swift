@@ -693,8 +693,8 @@ enum Texts {
         case .fingerprint: return "检测模型"
         case .fpThreshold: return "改模型检测的阈值"
         case .sessionLimit: return "改会话限制"
-        case .reviewer(let a): return a == nil ? "关闭并行评审" : "更换评审账号"
-        case .reviewerKnob(_, let k):
+        case .reviewer(let a, _): return a == nil ? "关闭并行评审" : "更换评审账号"
+        case .reviewerKnob(_, let k, _):
             switch k {
             case .model: return "更换评审的模型"
             case .effort: return "更换评审的思考强度"
@@ -769,9 +769,11 @@ enum Texts {
         case .sessionLimit(let key, let n):
             // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
             return "「\(machine)」" + (nonEmpty(text) ?? "已改好：" + sessionLimitSaid(key, n, window: nil))
-        case .reviewer(let a):
-            // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
-            return "「\(machine)」：" + (nonEmpty(text) ?? (a == nil ? "并行评审已关闭" : "之后启动的 Claude Code 会话每做完一轮，请\(who)评审"))
+        case .reviewer(let a, let tool):
+            // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里（哪种工具的会话：旧版 cca 只有 Claude Code 的）
+            let program = cliProduct(tool) ?? tool
+            return "「\(machine)」：" + (nonEmpty(text) ?? (a == nil ? (tool == "claude" ? "并行评审已关闭" : "\(program) 会话的并行评审已关闭")
+                : "之后启动的 \(program) 会话每做完一轮，请\(who)评审"))
         case .reviewerKnob:
             // cca 说的那句（改成用什么、本来就是）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "评审的设置已改好：开着的会话从下一次评审起用它")
@@ -838,8 +840,8 @@ enum Texts {
             if case .browserPick = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserKernel = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserSync = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
-            if case .reviewer = op { return "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）" }
-            if case .reviewerKnob = op { return "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）" }
+            if case .reviewer(_, let tool) = op { return reviewerUnsupported(tool) }
+            if case .reviewerKnob(_, _, let tool) = op { return reviewerUnsupported(tool) }
             return "这个账号不能\(what)"
         case "alias_no_team":
             if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }

@@ -15,6 +15,8 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.Review
+import com.cca.remote.kit.ReviewDecision
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SwarmReply
@@ -83,6 +85,15 @@ internal class FakeLink(val cols: Int, val rows: Int, val readOnly: Boolean, val
         ImagePaste.check(data)?.let { return it }
         images += data
         return null
+    }
+
+    override var onReview: (Review?) -> Unit = {}
+
+    /** 送出去了的定交不交（交不交、哪几条、回话交给谁）：宿主的回话由测试调 */
+    val reviewAsks = ArrayList<Triple<Boolean, List<Long>, (ReviewDecision) -> Unit>>()
+
+    override fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) {
+        reviewAsks += Triple(send, ids, done)
     }
 }
 
@@ -162,6 +173,70 @@ class TerminalSessionTest {
             assertEquals(listOf(ImagePaste.Tool), got)
             assertTrue(b.made.last().images.isEmpty())
         }
+    }
+
+    /**
+     * 并行评审等着定的意见（终端上面那一排）：宿主说了才有，每次接上时先清掉；能操作、接着的才定得了，定的是显示着的那几条，等回话时不再送；
+     * 回了说一句（和 cca remote review 一样）；等着时断了的不说；只看的看得到、定不了
+     */
+    @Test
+    fun reviewDecisions() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope)
+        t.sized(80, 24)
+        val l = b.made.single()
+        val waiting = Review.of("ChatGPT", 3, listOf(Review.Item(3, "改了登录"), Review.Item(5, "第二条")))
+        l.onState(Attachment.State.Open)
+        assertEquals(null, t.ui.value.review)
+        assertFalse(t.canDecideReview)
+        l.onReview(waiting)
+        assertEquals(waiting, t.ui.value.review)
+        assertTrue(t.canDecideReview)
+        t.decideReview(true)
+        t.decideReview(false)
+        assertEquals("等回话时不再送", 1, l.reviewAsks.size)
+        assertEquals(true to listOf(3L, 5L), l.reviewAsks[0].first to l.reviewAsks[0].second)
+        assertTrue(t.ui.value.reviewDeciding)
+        l.reviewAsks[0].third(ReviewDecision.Ok)
+        assertFalse(t.ui.value.reviewDeciding)
+        assertEquals("评审的意见定了交给 ChatGPT：随下一句话带去", t.ui.value.reviewSaid)
+        l.onReview(null)
+        assertFalse(t.canDecideReview)
+        // 断了又接上：先清掉，宿主那时还有的接着说
+        l.onReview(waiting)
+        l.onState(Attachment.State.Retrying)
+        assertEquals("断着的时候还显示着", waiting, t.ui.value.review)
+        assertFalse(t.canDecideReview)
+        l.onState(Attachment.State.Open)
+        assertEquals(null, t.ui.value.review)
+        l.onReview(waiting)
+        t.decideReview(false)
+        l.reviewAsks[1].third(ReviewDecision.Stale)
+        assertEquals("说的那几条已经不在等了（别处定过了，或者评审换了一轮）", t.ui.value.reviewSaid)
+        t.decideReview(false)
+        l.reviewAsks[2].third(ReviewDecision.Ok)
+        assertEquals("评审的意见定了不交给 ChatGPT", t.ui.value.reviewSaid)
+        // 等着的时候断了：不说评审（上面说着断了）
+        val t2 = TerminalSession(b, peer, session(), false, scope)
+        t2.sized(80, 24)
+        val l2 = b.made.last()
+        l2.onState(Attachment.State.Open)
+        l2.onReview(waiting)
+        t2.decideReview(true)
+        l2.onState(Attachment.State.Retrying)
+        l2.reviewAsks.single().third(ReviewDecision.Off)
+        assertEquals(null, t2.ui.value.reviewSaid)
+        assertFalse(t2.ui.value.reviewDeciding)
+        // 只看的
+        val v = TerminalSession(b, peer, session(), true, scope)
+        v.sized(80, 24)
+        val lv = b.made.last()
+        lv.onState(Attachment.State.Open)
+        lv.onReview(waiting)
+        assertEquals(waiting, v.ui.value.review)
+        assertFalse(v.canDecideReview)
+        v.decideReview(true)
+        assertTrue(lv.reviewAsks.isEmpty())
     }
 
     /** 按键送不送得到会话里的程序（送不到时 Ctrl+C 是关掉终端）：能操作、接着的才送得到 */

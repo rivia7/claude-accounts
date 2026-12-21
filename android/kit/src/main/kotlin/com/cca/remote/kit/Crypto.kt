@@ -287,7 +287,14 @@ class SessionInfo(
     val swarm: SwarmTag? = null,
     /** 协作的队员这一轮怎么样了（说明里的 turn，只有队员有）：旧版的宿主不给、状态认不出是 null（当在干活） */
     val turn: SwarmTurn? = null,
+    review: Review? = null,
 ) {
+    /**
+     * 并行评审有等着定交不交给会话里的模型的意见（说明里的 review：只给能操作的配对，只有 Codex、Antigravity 的会话有；Review.kt）：会话列表里
+     * 说一句。没有、只让看的、旧版的宿主不给是 null；接着的终端照宿主说的 REVIEW 帧（Attachment.onReview）
+     */
+    val review: Review? = if (viewOnly) null else review
+
     /** 这台手机结束得了它（宿主说的 end：能操作的配对，远程启动的、终端里起的会话都算；4.0.17 及以前的宿主只给远程启动的；只看的总是不能） */
     val canEnd: Boolean = canEnd && !viewOnly
 
@@ -307,13 +314,13 @@ class SessionInfo(
         other is SessionInfo && machine == other.machine && tool == other.tool && name == other.name && cwd == other.cwd &&
             since == other.since && viewOnly == other.viewOnly && aid == other.aid && canEnd == other.canEnd && topic == other.topic &&
             alias == other.alias && canRename == other.canRename && canImage == other.canImage && lan == other.lan && swarm == other.swarm &&
-            turn == other.turn
+            turn == other.turn && review == other.review
 
     override fun hashCode(): Int = listOf(machine, name, cwd, since).hashCode()
 
     override fun toString(): String =
         "SessionInfo(machine=$machine, tool=$tool, name=$name, cwd=$cwd, since=$since, viewOnly=$viewOnly, aid=$aid, canEnd=$canEnd, topic=$topic, " +
-            "alias=$alias, canRename=$canRename, canImage=$canImage, lan=$lan, swarm=$swarm, turn=$turn)"
+            "alias=$alias, canRename=$canRename, canImage=$canImage, lan=$lan, swarm=$swarm, turn=$turn, review=$review)"
 
     companion object {
         /** 内容简介最多几个字（辅助程序的 TOPIC_MAX） */
@@ -335,7 +342,11 @@ fun dirKeys(p: ByteArray): SealKeys = SealKeys(Mac(hmac(p, utf8("cca-remote/v1/d
 
 fun dirOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): SessionInfo? {
     val pt = unseal("cca-remote-dir", keys, listOf(pid, sid), blob) ?: return null
-    val j = parsed(pt) ?: return null
+    return dirInfo(parsed(pt) ?: return null)
+}
+
+/** 解开的说明（JSON）读成 SessionInfo：不是 v1 的是 null */
+fun dirInfo(j: Map<String, Any?>): SessionInfo? {
     if (jsonInt(j["v"]) != 1L) return null
     val since = jsonNumber(j["since"])?.takeIf { it.isFinite() } ?: 0.0
     val aid = (j["aid"] as? String)?.takeIf { lowerHex(it, 32) } ?: ""
@@ -358,6 +369,7 @@ fun dirOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): SessionInfo? 
         lan = jsonArray(j["lan"])?.mapNotNull { it as? String } ?: emptyList(),
         swarm = SwarmTag.fromJson(j["swarm"]),
         turn = SwarmTurn.fromJson(j["turn"]),
+        review = Review.fromJson(j["review"]),
     )
 }
 

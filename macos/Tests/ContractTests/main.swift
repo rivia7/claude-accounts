@@ -60,6 +60,7 @@ if fullMode {
     remoteProtocolTests()
     await remoteFlowTests()
     await remoteModelTests()
+    await remoteReviewTests()
     remoteLaunchProtocolTests()
     await remoteLaunchModelTests()
     await remoteLaunchGuestTests()

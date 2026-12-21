@@ -37,6 +37,7 @@ pub const MODULE: Module = Module {
         case!(long_turns_reach_agy_whole),
         case!(a_smaller_limit_is_found_out),
         case!(a_full_conversation_starts_over),
+        case!(a_big_window_keeps_one_conversation),
         case!(a_small_window_gets_less),
         case!(agy_gets_its_own_settings),
         case!(model_effort_and_fast),
@@ -46,6 +47,8 @@ pub const MODULE: Module = Module {
         case!(switched_off_cleared),
         case!(idle_and_lost_reviewers_start_over),
         case!(who_may_write_and_who_it_follows),
+        case!(codex_sessions_by_their_hooks),
+        case!(agy_sessions_by_their_plugin),
     ],
 };
 
@@ -127,6 +130,17 @@ impl Fx {
         r.out
     }
 
+    /// 同 [`Fx::run`]，是给这种工具的会话的（`cca codex …`、`cca agy …`）
+    fn run_as(&self, tool: &str, args: &[&str]) -> sandbox::Ran {
+        ran(self.sb.helper(args).env("CCA_TOOL", tool).cwd(&self.work).timeout(Duration::from_secs(60)))
+    }
+
+    fn ok_as(&self, tool: &str, args: &[&str]) -> String {
+        let r = self.run_as(tool, args);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{tool} {args:?}：{}", r.out);
+        r.out
+    }
+
     /// 选评审的账号（cca reviewer 那一句）
     fn pick(&self, what: &str) -> String {
         self.ok(&["reviewer", what])
@@ -186,9 +200,39 @@ impl Fx {
 
     /// 这个会话的接收进程收场、收拾完了（说明是最后删的）
     fn gone(&self, s: &Session) {
-        fsx::wait_for("接收进程收场", T, || !self.dir().join(format!("{}.json", s.id)).exists());
-        assert!(!self.names().iter().any(|n| n.starts_with(&s.id)), "{:?}", self.names());
-        assert!(!Path::new(&s.sock).exists());
+        self.gone_id(&s.id, &s.sock);
+    }
+
+    fn gone_id(&self, id: &str, sock: &str) {
+        fsx::wait_for("接收进程收场", T, || !self.dir().join(format!("{id}.json")).exists());
+        assert!(!self.names().iter().any(|n| n.starts_with(id)), "{:?}", self.names());
+        assert!(!Path::new(sock).exists());
+    }
+
+    /// 开一个 Codex（乙）或 agy（丙）的会话：像 bash 的 `review_prepare` 那样 review-open，启动它的 cca 是一个 [`Launcher`]。没有 mod，
+    /// 只有接收进程
+    fn hooked(&self, tool: &str) -> Hooked {
+        let (key, name) = if tool == "codex" { (B, "乙") } else { (C, "丙") };
+        let cca = Launcher::new(self, tool);
+        let (bin, pid) = (self.sb.bin().join(tool).display().to_string(), cca.child.pid().to_string());
+        let v = sandbox::shell_vars(&self.ok_as(tool, &["review-open", &bin, &pid, key, name, "--"]));
+        assert_eq!((v["REVIEW_MOD"].as_str(), v["REVIEW_NOTE"].as_str()), ("", ""), "{v:?}");
+        let sock = v["REVIEW_SOCK"].clone();
+        let id = Path::new(&sock).file_name().unwrap().to_str().unwrap().strip_suffix(".sock").unwrap().to_string();
+        assert_has(&self.meta_of(&id), obj! { "tool" => tool, "key" => key, "name" => name, "state" => "idle" }, "说明");
+        Hooked { id, sock, cca }
+    }
+
+    fn meta_of(&self, id: &str) -> Value {
+        fsx::read_json(self.dir().join(format!("{id}.json")))
+    }
+
+    /// 等这个会话评完第 n 次：回那时的说明
+    fn rounds(&self, id: &str, n: i64) -> Value {
+        fsx::wait_for("评完了", T, || {
+            let m = self.meta_of(id);
+            (m["rounds"].i64() == n && m["state"].str() != "busy").then_some(m)
+        })
     }
 
     /// 评审的那一头记下的（op 是这个的）
@@ -216,6 +260,79 @@ struct Session {
     sock: String,
     launcher: Child,
     m: Mod,
+}
+
+/// Codex、agy 的会话：接收进程的编号和 socket（会话的环境里的 CCA_REVIEW_SOCK），启动它的 cca
+struct Hooked {
+    id: String,
+    sock: String,
+    cca: Launcher,
+}
+
+impl Hooked {
+    /// 工具起一次这个会话的钩子（cmd 是那一条命令，input 是工具交给它的）：回它交给工具的
+    fn hook(&mut self, cmd: &str, input: &Value) -> String {
+        let d = self.cca.send(cmd, Some(&self.sock), input);
+        self.cca.result(&d)
+    }
+}
+
+/// 扮演启动 Codex、agy 会话的那个 cca：工具是它起的、钩子是工具起的（接收进程只收它的子孙发来的，它退出了就收场）。一个一直开着的 sh，
+/// 交给它的一行是一个目录：照里面的 cmd 像工具那样起一次钩子（`sh -c`，标准输入是 in，环境里的 CCA_REVIEW_SOCK 是 sock 里写的，没有 sock
+/// 的不设），输出写进 out、err，退出码最后写进 rc
+struct Launcher {
+    child: Child,
+    dir: PathBuf,
+    n: usize,
+}
+
+const LAUNCHER: &str = r#"while IFS= read -r d; do
+  if [ -f "$d/sock" ]; then CCA_REVIEW_SOCK=$(cat "$d/sock"); export CCA_REVIEW_SOCK; else unset CCA_REVIEW_SOCK; fi
+  sh -c "$(cat "$d/cmd")" < "$d/in" > "$d/out" 2> "$d/err"
+  echo $? > "$d/rc.tmp" && mv "$d/rc.tmp" "$d/rc"
+done"#;
+
+impl Launcher {
+    fn new(fx: &Fx, tool: &str) -> Launcher {
+        let dir = sandbox::mkdtemp(&fx.sb.home, &format!("{tool}-hooks-"));
+        let mut c = Cmd::new("/bin/sh");
+        c.args(["-c", LAUNCHER]).stdin(Stdio::Piped).env("CCA_TOOL", tool);
+        for k in ["HOME", "CCA_HOME", "PATH", "LANG"] {
+            c.env(k, fx.sb.env(k).unwrap());
+        }
+        Launcher { child: c.spawn().unwrap(), dir, n: 0 }
+    }
+
+    /// 交给它起一次钩子，不等：回放这一次的目录
+    fn send(&mut self, cmd: &str, sock: Option<&str>, input: &Value) -> PathBuf {
+        self.n += 1;
+        let d = self.dir.join(self.n.to_string());
+        fsx::write(d.join("cmd"), cmd);
+        fsx::write(d.join("in"), input.compact());
+        if let Some(s) = sock {
+            fsx::write(d.join("sock"), s);
+        }
+        let w = self.child.stdin.as_mut().expect("stdin 是管道");
+        writeln!(w, "{}", d.display()).and_then(|()| w.flush()).unwrap();
+        d
+    }
+
+    /// 等那一次跑完：钩子总是成功、不往 stderr 说（出错会挡住工具）；回它的输出
+    fn result(&self, d: &Path) -> String {
+        let rc = fsx::wait_for("钩子跑完", T, || fsx::try_read_text(d.join("rc")));
+        assert_eq!((rc.trim(), fsx::read_text(d.join("err")).as_str()), ("0", ""), "{}", d.display());
+        fsx::read_text(d.join("out"))
+    }
+
+    fn hook(&mut self, cmd: &str, sock: Option<&str>, input: &Value) -> String {
+        let d = self.send(cmd, sock, input);
+        self.result(&d)
+    }
+
+    /// 会话完了：cca 退出（收走以前它是僵尸，接收进程看它还在）
+    fn quit(&mut self) {
+        self.child.wait().unwrap();
+    }
 }
 
 fn parse(s: &str) -> Value {
@@ -372,7 +489,7 @@ fn the_setting(t: &mut Ctx) {
     let fx = Fx::new(t);
     let saved = || fsx::read_json(fx.home.join("config.json")).get("reviewer").cloned();
     let id = |e: &str| ident(e);
-    assert!(fx.ok(&["reviewer"]).starts_with("并行评审：关着\n"));
+    assert!(fx.ok(&["reviewer"]).starts_with("Claude Code 会话的并行评审：关着\n"));
     let doc = parse(&fx.ok(&["reviewer", "--json"]));
     assert_has(&doc, obj! { "kind" => "reviewer", "sessions" => list![] }, "没选");
     assert!(["tool", "id", "key", "name", "model", "effort", "fast", "default", "choices"]
@@ -966,53 +1083,86 @@ fn a_smaller_limit_is_found_out(t: &mut Ctx) {
     s.launcher.stop().unwrap();
 }
 
-/// 对话长了两种工具自己都会压缩，agy 就在一轮中间压缩，这一轮的记录就没了：在那以前换一个新的对话，从头给它看
+/// 对话长了两种工具自己都会压缩，agy 就在一轮中间压缩，这一轮的记录就没了：在那以前换一个新的对话，从头给它看。送多少照窗口的七成：
+/// agy 1.5.32 起认 cca 设的「到窗口的八成才压缩」（这里把窗口设成 33 万，十轮里要换）；更旧的早早就压缩（25.6 万），一个对话照以前最多 18 万
 fn a_full_conversation_starts_over(t: &mut Ctx) {
-    for tool in ["agy", "codex"] {
+    for (tool, old) in [("agy", false), ("agy", true), ("codex", false)] {
         let fx = Fx::new(t);
         fx.pick(tool);
+        let case = if old { "agy 1.5.31" } else { tool };
+        if old {
+            fx.flag("review_agy_version", "1.5.31");
+        } else if tool == "agy" {
+            fx.flag("review_window", "330000");
+        }
         let log = fx.sb.home.join("s1.jsonl");
         let mut s = fx.session();
         let turn = obj! { "v" => 1, "op" => "turn", "transcript" => log.display().to_string() }.compact();
         let mut round = |from: u32, steps: u32| {
             append(&log, &long_turn(from, &format!("改 SAY{{a.rs:{from}}}"), steps));
             s.m.ev(&turn);
-            assert_eq!(finding(&s.m.next()), format!("a.rs:{from}"), "{tool}");
+            assert_eq!(finding(&s.m.next()), format!("a.rs:{from}"), "{case}");
         };
         // 十轮，一轮约 9 万字节：不换的话第九轮就压缩了
         for k in 1..=10 {
             round(k * 100, 30);
         }
         let (turns, mut talks) = (fx.heard("turn"), Vec::new());
-        assert_eq!((turns.len(), fx.heard("compact").len()), (10, 0), "{tool}");
+        assert_eq!((turns.len(), fx.heard("compact").len()), (10, 0), "{case}");
         for (k, v) in (1..).zip(&turns) {
             let text = v["text"].str();
             let this = text.rsplit("这一轮的记录：").next().unwrap();
-            assert!((k * 100 + 1..=k * 100 + 30).all(|n| this.contains(&format!("第 {n} 步。"))), "{tool} 第 {k} 轮");
+            assert!((k * 100 + 1..=k * 100 + 30).all(|n| this.contains(&format!("第 {n} 步。"))), "{case} 第 {k} 轮");
             if talks.last() != Some(&&v["thread"]) {
                 talks.push(&v["thread"]);
                 // 新的对话从头说起（Codex 的规矩经 developerInstructions 给）
-                assert_eq!(text.starts_with("你是评审。"), tool == "agy", "{tool} 第 {k} 轮");
-                assert_eq!(text.contains("在这以前的记录"), k > 1, "{tool} 第 {k} 轮");
+                assert_eq!(text.starts_with("你是评审。"), tool == "agy", "{case} 第 {k} 轮");
+                assert_eq!(text.contains("在这以前的记录"), k > 1, "{case} 第 {k} 轮");
             }
         }
-        assert!((2..=4).contains(&talks.len()), "{tool}：十轮用了 {} 个对话", talks.len());
-        // 它自己读文件也占地方：照它报的算，不只看送了多少
+        assert!((2..=4).contains(&talks.len()), "{case}：十轮用了 {} 个对话", talks.len());
+        // 它自己读文件也占地方：照它报的算，不只看送了多少（20 万 token 过了这三样的上限，没到假 agy 自己压缩的地方）
         let starts = fx.heard("start").len();
-        let used = fx.flag("review_used", "185000");
+        let used = fx.flag("review_used", "200000");
         round(2000, 1);
         std::fs::remove_file(&used).unwrap();
-        assert_eq!(fx.heard("start").len(), starts, "{tool}");
+        assert_eq!(fx.heard("start").len(), starts, "{case}");
         round(2100, 1);
-        assert_eq!(fx.heard("start").len(), starts + 1, "{tool}");
+        assert_eq!(fx.heard("start").len(), starts + 1, "{case}");
         // 比量过的压缩得早：它说没收全，换一个新的对话从头送，一条还是那么长
         if tool == "agy" {
             fx.flag("review_holds", "75000");
             round(3000, 30);
-            assert_eq!((fx.heard("compact").len(), fx.heard("start").len()), (1, starts + 2));
+            assert_eq!((fx.heard("compact").len(), fx.heard("start").len()), (1, starts + 2), "{case}");
             let last = fx.heard("turn").pop().unwrap()["text"].str().to_string();
-            assert!(last.starts_with("你是评审。") && last.len() > 150_000, "{}", last.len());
+            assert!(last.starts_with("你是评审。") && last.len() > 150_000, "{case} {}", last.len());
         }
+        s.m.close();
+        fx.gone(&s);
+        s.launcher.stop().unwrap();
+    }
+}
+
+/// 窗口大的（100 万 token）对话可以长得多：送多少照窗口的七成，最多 100 万（维护者 2026-12-22 定的，以前一律 18 万）。认压缩设置的 agy
+/// 到窗口的八成才压缩，Codex 快满了才压缩：十轮（约 30 万 token）一个对话就放得下，不用换、也不压缩
+fn a_big_window_keeps_one_conversation(t: &mut Ctx) {
+    for tool in ["agy", "codex"] {
+        let fx = Fx::new(t);
+        fx.pick(tool);
+        if tool == "codex" {
+            fx.flag("review_window", "1048576");
+        }
+        let log = fx.sb.home.join("s1.jsonl");
+        let mut s = fx.session();
+        let turn = obj! { "v" => 1, "op" => "turn", "transcript" => log.display().to_string() }.compact();
+        for k in 1..=10u32 {
+            append(&log, &long_turn(k * 100, &format!("改 SAY{{a.rs:{k}}}"), 30));
+            s.m.ev(&turn);
+            assert_eq!(finding(&s.m.next()), format!("a.rs:{k}"), "{tool}");
+        }
+        let turns = fx.heard("turn");
+        let talks: std::collections::BTreeSet<String> = turns.iter().map(|v| v["thread"].str().to_string()).collect();
+        assert_eq!((turns.len(), talks.len(), fx.heard("compact").len(), fx.heard("start").len()), (10, 1, 0, 1), "{tool}");
         s.m.close();
         fx.gone(&s);
         s.launcher.stop().unwrap();
@@ -1141,7 +1291,7 @@ fn model_effort_and_fast(t: &mut Ctx) {
     let said = set(&["--model", "gpt-6.2-sol", "--effort=max"]);
     assert_eq!(said, "评审改用 gpt-6.2-sol · max · Fast：开着的会话从下一次评审起用它\n");
     assert_eq!(saved(), Some(obj! { "codex" => obj! { "model" => "gpt-6.2-sol", "effort" => "max" } }));
-    assert!(set(&[]).starts_with("并行评审：ChatGPT（乙），用 gpt-6.2-sol · max · Fast\n"));
+    assert!(set(&[]).starts_with("Claude Code 会话的并行评审：ChatGPT（乙），用 gpt-6.2-sol · max · Fast\n"));
     s.m.turn(&round(2, "乙 SAY{有一条}"));
     assert_eq!(bar(&s.m.next()), ("评审 gpt-6.2-sol high · 乙", "上一轮有问题", true));
     assert_eq!((with(1), with(2)), (list![Value::Null, Value::Null, Value::Null], list!["gpt-6.2-sol", "high", "default"]));
@@ -1485,4 +1635,285 @@ fn who_may_write_and_who_it_follows(t: &mut Ctx) {
     let (dir, _, _) = fx.open(l.pid(), &[]);
     l.stop().unwrap();
     fsx::wait_for("接收进程收场", T, || !Path::new(&dir).exists() && fx.names() == ["checked.json"]);
+}
+
+// --- Codex、agy 的会话（没有 mod，经它们的钩子：hook.rs）------------------------------------------------------------------------
+
+/// 交给模型的那一段末尾说的（serve.rs 的 `marked_tip`）：记号还在用户的话里，它不是要模型另做一次评审
+const MARKED_TIP: &str =
+    "\n\n用户这句话开头的 +评审 是 cca 的记号，意思是把上面的评审意见交给你，不是要你另做一次评审；照这句话后面写的做。";
+
+/// agy 会话用的模型：和评审的 ChatGPT 是同一家的
+const AGY_MODEL: &str = "gpt-oss-120b";
+
+/// Codex 起的钩子（`py launch-args` 加的 `-c hooks=` 里那一条最后起的就是它）
+fn codex_hook(event: &str) -> String {
+    format!("exec '{}' review-hook codex {event}", harness::helper().display())
+}
+
+/// Codex 的 rollout 一行（0.179：`{"timestamp", "ordinal", "type", "payload"}`）
+fn rollout(n: i64, ty: &str, payload: Value) -> String {
+    let at = format!("2026-12-21T10:00:{n:02}.000Z");
+    obj! { "timestamp" => at, "ordinal" => n, "type" => ty, "payload" => payload }.compact() + "\n"
+}
+
+/// rollout 里说的一句：user 是用户敲的，assistant 是 ChatGPT 说的，developer 是钩子交的 additionalContext
+fn codex_said(n: i64, role: &str, text: &str) -> String {
+    let kind = if role == "assistant" { "output_text" } else { "input_text" };
+    let content = list![obj! { "type" => kind, "text" => text }];
+    let payload = match role {
+        "user" => obj! {
+            "type" => "message", "role" => role, "content" => content,
+            "internal_chat_message_metadata_passthrough" => obj! { "content_item_kinds" => list!["user.text"] }
+        },
+        _ => obj! { "type" => "message", "role" => role, "content" => content },
+    };
+    rollout(n, "response_item", payload)
+}
+
+/// agy 的 transcript_full.jsonl 一步（1.6.1）
+fn agy_step(n: i64, ty: &str, content: &str) -> String {
+    let step = match ty {
+        "PLANNER_RESPONSE" => {
+            obj! { "step_index" => n, "type" => ty, "status" => "DONE", "content" => content, "model" => AGY_MODEL }
+        }
+        _ => obj! { "step_index" => n, "type" => ty, "status" => "DONE", "content" => content },
+    };
+    step.compact() + "\n"
+}
+
+/// 用户说的一句：agy 包在 `<USER_REQUEST>` 里，后面接着它自己加的
+fn agy_asked(n: i64, said: &str) -> String {
+    let extra = "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-21T10:00:00+08:00.\n</ADDITIONAL_METADATA>";
+    agy_step(n, "USER_INPUT", &format!("<USER_REQUEST>\n{said}\n</USER_REQUEST>\n{extra}"))
+}
+
+/// Codex 的会话（docs/dev/review.md「Codex、agy 的会话」）：经它的两个钩子，一轮做完（Stop）请评审看；意见在下一句话的钩子里给你看
+/// （systemMessage），不交给模型；下一句话开头写了 +评审 的才交（additionalContext，末尾说清楚记号是什么），看过了还没写的记成没交、下一次
+/// 告诉评审，交了的下一次请它复核。不是启动会话的 cca 的子孙发来的不收；cca 退出了就收场
+fn codex_sessions_by_their_hooks(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    // Codex 的会话另选：config.json 的 reviewer_codex（Claude Code 的会话那一项不动）；同一种工具不行
+    let r = fx.run_as("codex", &["reviewer", "codex"]);
+    assert!(r.code == 3 && r.out.starts_with("用法：cca codex reviewer claude[:账号] 或 cca codex reviewer agy[:账号]，"), "{r:?}");
+    let said = fx.ok_as("codex", &["reviewer", "agy"]);
+    assert!(said.starts_with("以后启动的 Codex 会话每做完一轮，请 Gemini（丙）评审"), "{said}");
+    let cfg = fsx::read_json(fx.home.join("config.json"));
+    assert!(cfg["reviewer_codex"].str() == format!("agy:{}", ident("c@example.com")) && cfg.get("reviewer").is_none(), "{cfg:?}");
+    let mut h = fx.hooked("codex");
+    // Codex 起会话时写下的 rollout；交进一句话时、一轮做完时起钩子
+    let sid = "0a1b2c3d-0000-4000-8000-000000000002";
+    let log = fx.sb.home.join(".codex/sessions/2026/12/21").join(format!("rollout-2026-12-21T10-00-00-{sid}.jsonl"));
+    let (tr, work) = (log.display().to_string(), fx.work.display().to_string());
+    fsx::write(&log, rollout(0, "session_meta", obj! { "id" => sid, "cwd" => work.as_str(), "cli_version" => "0.179.0" }));
+    let ask = |text: &str| {
+        obj! {
+            "session_id" => sid, "transcript_path" => tr.as_str(), "cwd" => work.as_str(), "hook_event_name" => "UserPromptSubmit",
+            "model" => "gpt-6.3-astra", "prompt" => text
+        }
+    };
+    let stop = obj! {
+        "session_id" => sid, "transcript_path" => tr.as_str(), "cwd" => work.as_str(), "hook_event_name" => "Stop",
+        "model" => "gpt-6.3-astra", "stop_hook_active" => false
+    };
+    let (prompt, done) = (codex_hook("UserPromptSubmit"), codex_hook("Stop"));
+    let t1 = "改 a.rs SAY{a.rs:3 下标越界}";
+    assert_eq!(h.hook(&prompt, &ask(t1)), "", "还没有要说的");
+    let turn_context = rollout(1, "turn_context", obj! { "cwd" => work.as_str(), "model" => "gpt-6.3-astra" });
+    append(&log, &(turn_context + &codex_said(2, "user", t1) + &codex_said(3, "assistant", "改好了")));
+    // 不是启动这个会话的 cca 的子孙发来的（别的会话、别的程序）：不收，这一轮没评
+    let r = ran(fx.sb.helper(["review-hook", "codex", "Stop"]).env("CCA_REVIEW_SOCK", &h.sock).input(stop.compact()).timeout(T));
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "", ""));
+    assert!(fx.meta_of(&h.id)["state"].str() == "idle" && fx.heard("start").is_empty());
+    // 一轮做完：请评审看（这时还没有要说的，Stop 什么都不输出）
+    assert_eq!(h.hook(&done, &stop), "");
+    let m = fx.rounds(&h.id, 1);
+    assert_has(&m, obj! { "state" => "idle", "found" => 1, "offered" => 1 }, "等你定");
+    let waiting = obj! { "to" => "ChatGPT", "n" => 1, "items" => list![obj! { "id" => 1, "text" => "下标越界" }] };
+    assert_eq!(m["review"], waiting, "远程会话里的按钮照它");
+    assert_eq!(fx.heard("start")[0]["args"], list!["agy", format!("@{C}"), "--", "acp", "--sandbox"]);
+    let rec = |said: &str, reply: &str| format!("这一轮的记录：\n<record>\n【用户】\n{said}\n\n【ChatGPT】\n{reply}\n\n</record>");
+    let shown = fx.shown(1);
+    assert!(shown.starts_with("你是评审。") && shown.contains(&rec(t1, "改好了")) && !shown.contains("在这以前的记录"), "{shown}");
+    // 下一句话没写 +评审：给你看（Codex 显示成「↳ Hook · …」），不交给模型
+    let tip = "要交给 ChatGPT 的话，下一句话开头写 +评审；不写就不交";
+    let t2 = "看看 b.rs SAY{b.rs:7 漏了 return}";
+    let out = parse(&h.hook(&prompt, &ask(t2)));
+    assert_eq!(out, obj! { "systemMessage" => format!("评审（Gemini · 丙）说有问题：\n- 下标越界\n{tip}") });
+    append(&log, &(codex_said(4, "user", t2) + &codex_said(5, "assistant", "看过了")));
+    assert_eq!(h.hook(&done, &stop), "");
+    fx.rounds(&h.id, 2);
+    assert!(!fx.shown(2).contains("<previous_findings>"), "还没定的什么都不说：{}", fx.shown(2));
+    // 看过了，这一句还是没写：记成没交（下一次告诉评审），这一次的给你看
+    let t3 = "不用管它，接着做 c.rs";
+    let out = parse(&h.hook(&prompt, &ask(t3)));
+    let no = "评审的意见没交给 ChatGPT（这句话开头没写 +评审）";
+    assert_eq!(out, obj! { "systemMessage" => format!("评审（Gemini · 丙）说有问题：\n- 漏了 return\n{tip}\n\n{no}") });
+    let m = fx.meta_of(&h.id);
+    assert!(m["declined"].i64() == 1 && m["offered"].i64() == 1 && m["review"]["items"][0]["id"].i64() == 2, "{m:?}");
+    append(&log, &(codex_said(6, "user", t3) + &codex_said(7, "assistant", "c.rs 做好了")));
+    assert_eq!(h.hook(&done, &stop), "");
+    fx.rounds(&h.id, 3);
+    let told = "你前面指出的下面这几条，用户看过以后没交给 ChatGPT（用户自己定的）：不用再提，除非这一轮的改动让它更严重了。\n\
+                <previous_findings>\na.rs:3 下标越界\n</previous_findings>";
+    let shown = fx.shown(3);
+    assert!(shown.starts_with(told) && shown.contains(&rec(t3, "c.rs 做好了")), "{shown}");
+    // 写了 +评审：等着的交给模型，说清楚是哪一轮、那以后又做了几轮，末尾说清楚记号；没交的那一条不再交
+    let t4 = "+评审 照它说的改 b.rs";
+    let out = parse(&h.hook(&prompt, &ask(t4)));
+    let gave = "评审的意见随这句话交给了 ChatGPT";
+    assert_eq!(out["systemMessage"].str(), format!("评审（Gemini · 丙）：没发现问题\n\n{gave}"));
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"].str(), "UserPromptSubmit");
+    let model = out["hookSpecificOutput"]["additionalContext"].str();
+    let block = "【Gemini 评审了你做完的一轮（用户那一轮说的是「看看 b.rs SAY{b.rs:7 漏了 return}」；那以后你又做完了 1 轮）】\n\
+                 <cca-review>\nb.rs:7 漏了 return\n</cca-review>";
+    assert!(
+        model.starts_with("cca 的并行评审：") && model.contains(&format!("\n\n{block}\n\n")) && model.ends_with(MARKED_TIP),
+        "{model}"
+    );
+    assert!(!model.contains("a.rs:3"), "{model}");
+    let m = fx.meta_of(&h.id);
+    assert!(m["passed"].i64() == 1 && m["offered"].i64() == 0 && m["review"].is_null(), "{m:?}");
+    // 交了的下一次请它复核；记号、钩子交给模型的（rollout 里记成 developer 说的）不给评审看
+    append(&log, &(codex_said(8, "user", t4) + &codex_said(9, "developer", model) + &codex_said(10, "assistant", "b.rs 改好了")));
+    assert_eq!(h.hook(&done, &stop), "");
+    fx.rounds(&h.id, 4);
+    let verify = "上一轮你指出了下面的确凿问题（用户看过以后转交给了 ChatGPT）：\n<previous_findings>\nb.rs:7 漏了 return\n</previous_findings>";
+    let shown = fx.shown(4);
+    assert!(shown.starts_with(verify) && shown.contains(&rec("照它说的改 b.rs", "b.rs 改好了")), "{shown}");
+    assert!(!shown.contains("cca 的并行评审") && !shown.contains("+评审"), "{shown}");
+    // 写了 +评审、没有等着的：只说记号（单独一段）
+    let out = parse(&h.hook(&prompt, &ask("+评审 还有吗")));
+    assert_eq!(out["systemMessage"].str(), "评审（Gemini · 丙）：没发现问题\n\n没有等着交的评审意见");
+    let alone = "cca 的并行评审：用户这句话开头的 +评审 是 cca 的记号，意思是把评审的意见交给你（这一次没有要交的），不是要你另做一次评审；\
+                 照这句话后面写的做。";
+    assert_eq!(out["hookSpecificOutput"]["additionalContext"].str(), alone);
+    // 谁评过谁：记的是 Codex 的会话（thread id）
+    let doc = parse(&fx.ok(&["reviewer", "log", "--json"]));
+    let one = &doc["sessions"][0];
+    assert_has(one, obj! { "session" => sid, "tool" => "codex", "account" => B, "name" => "乙" }, "被评审的会话");
+    assert_has(&one["by"][0], obj! { "tool" => "agy", "name" => "丙", "count" => 4, "found" => 2 }, "评审");
+    // 启动它的 cca 退出了：评审的那个进程先结束，这个会话的文件都删掉
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+    assert_eq!(fx.heard("exit").len(), 1);
+}
+
+/// agy 的会话：经全局的插件（`<数据目录>/config/plugins/cca-review/`，review-open 写的）里的两个钩子。没开评审的会话钩子什么都不做；
+/// 只读 agy 放会话记录的地方；被打断的一轮接着下一轮一起评；还没看到就写了 +评审 的照样交，上一轮还在评时写的等它出结果再交；意见、
+/// 提醒显示成「⚠ …」（errorMessage），交的进模型（systemMessage）；会话的模型和评审是同一家的提醒一句
+fn agy_sessions_by_their_plugin(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let said = fx.ok_as("agy", &["reviewer", "codex"]);
+    assert!(said.starts_with("以后启动的 Antigravity 会话每做完一轮，请 ChatGPT（乙）评审"), "{said}");
+    assert_eq!(fsx::read_json(fx.home.join("config.json"))["reviewer_agy"].str(), format!("codex:{}", ident("b@example.com")));
+    let mut h = fx.hooked("agy");
+    let plugin = fx.sb.home.join(".gemini/config/plugins/cca-review");
+    assert_eq!(fsx::read_json(plugin.join("plugin.json")), obj! { "name" => "cca-review" });
+    let hooks = fsx::read_json(plugin.join("hooks.json"));
+    let cmd = |event: &str| {
+        let all = hooks["cca-review"][event].list();
+        assert!(all.len() == 1 && all[0]["type"].str() == "command", "{hooks:?}");
+        all[0]["command"].str().to_string()
+    };
+    let (pre, end) = (cmd("PreInvocation"), cmd("Stop"));
+    assert!(
+        pre.starts_with("[ -n \"${CCA_REVIEW_SOCK:-}\" ] || exit 0; ") && pre.contains("review-hook agy PreInvocation"),
+        "{pre}"
+    );
+    // 下一个会话启动时内容没变：不重写（agy 照修改时间重新加载）
+    let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+    std::fs::File::options().write(true).open(plugin.join("hooks.json")).unwrap().set_modified(then).unwrap();
+    let mut h2 = fx.hooked("agy");
+    assert_eq!(std::fs::metadata(plugin.join("hooks.json")).unwrap().modified().unwrap(), then);
+    h2.cca.quit();
+    fx.gone_id(&h2.id, &h2.sock);
+    let conv = "c0ffee00-0000-4000-8000-000000000003";
+    let brain = fx.sb.home.join(".gemini/antigravity-cli/brain");
+    let tr = brain.join(conv).join(".system_generated/logs/transcript_full.jsonl");
+    fsx::write(&tr, "");
+    let trs = tr.display().to_string();
+    let ask = |n: i64, said: &str| {
+        obj! {
+            "conversationId" => conv, "transcriptPath" => trs.as_str(), "invocationNum" => n, "lastUserInput" => said,
+            "modelName" => AGY_MODEL
+        }
+    };
+    let stopped = |why: &str| {
+        obj! { "conversationId" => conv, "transcriptPath" => trs.as_str(), "terminationReason" => why, "modelName" => AGY_MODEL }
+    };
+    // 没开评审的会话（环境里没有 CCA_REVIEW_SOCK）、不经 cca 起的 agy 也加载这个插件：钩子什么都不做
+    assert_eq!(h.cca.hook(&pre, None, &ask(0, "+评审 你好")), "");
+    assert_eq!(h.cca.hook(&end, None, &stopped("NO_TOOL_CALL")), "");
+    // 钩子说的记录不在 agy 放会话记录的地方（从那里链出去的照真的位置算）：不读
+    let elsewhere = fx.work.join("别处.jsonl");
+    fsx::write(&elsewhere, agy_asked(0, "改 x.rs SAY{x.rs:1 不该读到}") + &agy_step(1, "PLANNER_RESPONSE", "好"));
+    let evil = brain.join("evil/.system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(evil.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &evil).unwrap();
+    let bad =
+        obj! { "conversationId" => "evil", "transcriptPath" => evil.display().to_string(), "terminationReason" => "NO_TOOL_CALL" };
+    assert_eq!(h.hook(&end, &bad), "");
+    assert_has(&fx.meta_of(&h.id), obj! { "state" => "failed", "why" => "Antigravity 没说这个会话的记录在哪" }, "没读");
+    assert!(fx.heard("start").is_empty());
+    // 一轮：一句话的开头（invocationNum 是 0）、当中又调模型、停下（NO_TOOL_CALL 是做完了）；agy 的 Stop 什么都不显示
+    let t1 = "改 b.rs SAY{b.rs:2 漏了判空}";
+    assert_eq!(h.hook(&pre, &ask(0, t1)), "");
+    append(&tr, &(agy_asked(0, t1) + &agy_step(1, "PLANNER_RESPONSE", "改好了")));
+    assert_eq!(h.hook(&pre, &ask(1, t1)), "");
+    assert_eq!(h.hook(&end, &stopped("NO_TOOL_CALL")), "");
+    assert_has(&fx.rounds(&h.id, 1), obj! { "found" => 1, "offered" => 1 }, "");
+    // 还没看到意见（状态栏里写着上一轮有问题）就写了 +评审：等着的都交（进模型），给你看的显示成「⚠ …」，提醒在前面（只说一次）
+    let t2 = "+评审 看看 c.rs";
+    let out = parse(&h.hook(&pre, &ask(0, t2)));
+    let steps = out["injectSteps"].list();
+    assert!(steps.len() == 2 && out["terminationBehavior"].str().is_empty(), "{out:?}");
+    let model = steps[0]["systemMessage"]["systemMessage"].str();
+    let block = "【ChatGPT 评审了你最近做完的一轮（用户那一轮说的是「改 b.rs SAY{b.rs:2 漏了判空}」）】\n<cca-review>\nb.rs:2 漏了判空\n</cca-review>";
+    assert!(model.starts_with("cca 的并行评审：") && model.contains(block) && model.ends_with(MARKED_TIP), "{model}");
+    let same = format!(
+        "提醒：会话用的 {AGY_MODEL} 和评审用的 gpt-6.3-astra 都是 OpenAI 的模型。照样评审，只是同一家的模型不容易看出彼此的问题；想换一个用 \
+         cca agy reviewer"
+    );
+    let shown = format!("{same}\n\n评审（ChatGPT · 乙）说有问题：\n- 漏了判空\n\n评审的意见随这句话交给了 Gemini");
+    assert_eq!(steps[1]["errorMessage"]["userMessage"].str(), shown);
+    // agy 记下钩子插进去的那两步（不给评审看），这一轮被打断：先不评
+    let injected = agy_step(3, "SYSTEM_MESSAGE", model) + &agy_step(4, "ERROR_MESSAGE", &shown);
+    append(&tr, &(agy_asked(2, t2) + &injected + &agy_step(5, "PLANNER_RESPONSE", "我先看看")));
+    assert_eq!(h.hook(&end, &stopped("USER_CANCELED")), "");
+    assert_has(&fx.meta_of(&h.id), obj! { "state" => "idle", "rounds" => 1 }, "没评");
+    // 接着做完了：和被打断的那一轮一起评，请它复核交了的那一条
+    let t3 = "接着看 c.rs SAY{c.rs:5 条件写反了} HOLD";
+    assert_eq!(h.hook(&pre, &ask(0, t3)), "", "该说的都说过了");
+    append(&tr, &(agy_asked(6, t3) + &agy_step(7, "PLANNER_RESPONSE", "c.rs 第 5 行写反了，改好了")));
+    let hold = fx.flag("review_hold", "");
+    assert_eq!(h.hook(&end, &stopped("NO_TOOL_CALL")), "");
+    let shown = fx.shown(2);
+    let verify =
+        "上一轮你指出了下面的确凿问题（用户看过以后转交给了 Gemini）：\n<previous_findings>\nb.rs:2 漏了判空\n</previous_findings>";
+    let rec = |said: &str, reply: &str| format!("【用户】\n{said}\n\n【Gemini】\n{reply}\n\n");
+    let both =
+        format!("这一轮的记录：\n<record>\n{}{}</record>", rec("看看 c.rs", "我先看看"), rec(t3, "c.rs 第 5 行写反了，改好了"));
+    assert!(shown.starts_with(verify) && shown.contains(&both) && !shown.contains("cca 的并行评审"), "{shown}");
+    // 还在评的时候写了 +评审：钩子等它出结果（每 300 毫秒问一次），出来了随这句话交
+    let d = h.cca.send(&pre, Some(&h.sock), &ask(0, "+评审 照它说的改"));
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(!d.join("rc").exists(), "还在等评审");
+    std::fs::remove_file(hold).unwrap();
+    let out = parse(&h.cca.result(&d));
+    let steps = out["injectSteps"].list();
+    let model = steps[0]["systemMessage"]["systemMessage"].str();
+    let block = "【ChatGPT 评审了你最近做完的一轮（用户那一轮说的是「接着看 c.rs SAY{c.rs:5 条件写反了} HOLD」）】\n<cca-review>\nc.rs:5 条件写反了\n</cca-review>";
+    assert!(model.contains(block) && model.ends_with(MARKED_TIP) && !model.contains("b.rs:2"), "{model}");
+    let shown = "评审（ChatGPT · 乙）说有问题：\n- 条件写反了\n\n评审的意见随这句话交给了 Gemini";
+    assert_eq!((steps.len(), steps[1]["errorMessage"]["userMessage"].str()), (2, shown));
+    let doc = parse(&fx.ok(&["reviewer", "log", "--json"]));
+    let one = &doc["sessions"][0];
+    assert_has(one, obj! { "session" => conv, "tool" => "agy", "account" => C, "name" => "丙" }, "被评审的会话");
+    assert_has(&one["by"][0], obj! { "tool" => "codex", "name" => "乙", "count" => 2, "found" => 2 }, "评审");
+    // cca 退出了：Codex 的对话收进归档，评审的那个进程结束，这个会话的文件都删掉
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+    assert_eq!(fx.heard("archive")[0]["thread"], fx.heard("turn")[0]["thread"]);
+    assert_eq!(fx.heard("exit").len(), 1);
 }

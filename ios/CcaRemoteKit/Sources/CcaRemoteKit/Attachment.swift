@@ -27,6 +27,10 @@ final class Link: @unchecked Sendable {
         var pasted: (UInt8) -> Void = { _ in }
         /// 宿主说别名改好了（RENAMED 的内容：现在的别名）
         var renamed: (Bytes) -> Void = { _ in }
+        /// 并行评审等着定交不交的意见（REVIEW 的内容，还没解：空的是没有了）
+        var review: (Bytes) -> Void = { _ in }
+        /// 定交不交的回话（REVIEWED 的那个字节，ReviewDecision.reply）
+        var reviewed: (UInt8) -> Void = { _ in }
         var close: (String) -> Void = { _ in }
     }
 
@@ -234,6 +238,11 @@ final class Link: @unchecked Sendable {
                 // 改别名（RemoteClient.rename：头一帧就是 RENAME）的回话：回完这一头就收了
                 events.renamed(payload)
                 if first != nil { finish("renamed") }
+            } else if kind == Frame.review, first == nil {
+                // 并行评审等着定的意见（空的是没有了）：接上时有就说一次，变了再说
+                events.review(payload)
+            } else if kind == Frame.reviewed, first == nil, let code = payload.first {
+                events.reviewed(code)
             }
             // 别的帧（宿主那头已经滤掉了）不理
         }
@@ -304,6 +313,14 @@ final class Link: @unchecked Sendable {
         queue.async { [self] in
             guard !readOnly else { return }
             guarded { try write(Frame.make(Frame.end, [])) }
+        }
+    }
+
+    /// 定并行评审等着的意见交不交（REVIEW_SET，内容是 ReviewDecision.payload）：只在接进了会话、能操作的连接上。宿主回 REVIEWED（events.reviewed）
+    func reviewSet(_ payload: Bytes) {
+        queue.async { [self] in
+            guard !readOnly, first == nil else { return }
+            guarded { try write(Frame.make(Frame.reviewSet, payload)) }
         }
     }
 
@@ -411,6 +428,13 @@ public final class Attachment: @unchecked Sendable {
     public var onTopic: (String) -> Void = { _ in }
     /// 宿主说贴来的图片贴上了没有（pasteImage 送出去的一张一个回话；旧版的宿主不回）
     public var onPasted: (ImagePaste) -> Void = { _ in }
+    /// 并行评审有等着定交不交给会话里的模型的意见（主线程上；nil 是没有了）：新的宿主每次接上时有就说一次（在回放前面），变了再说；只看的也收得到
+    /// （按钮只给能操作的）。只有 Codex、Antigravity 的会话有；旧的宿主不说
+    public var onReview: (Review?) -> Void = { _ in }
+    /// 送出去还没回话的定交不交（decideReview）：App 一次只送一个（几个一起等着时宿主谁先定下先回谁，不保证先后），回话交给最早的那一个；
+    /// 连接换了的、等了 ReviewDecision.wait 的算 off
+    private var reviewAsks: [(n: Int, done: (ReviewDecision) -> Void)] = []
+    private var reviewSeq = 0
     /// 测试、查问题用（App 的 TestDriver，-test-watch）：断开的原因（`drop lost`：连接断了或者 60 秒没听到对面；`drop quiet`：
     /// 回到前台时 nudge 看出来的）、回到前台时多久没听到对面了（`wake 秒数`；等了 wakeGrace 再看的 `grace 秒数`）。在 queue 上调
     nonisolated(unsafe) public static var spy: ((String) -> Void)?
@@ -504,6 +528,21 @@ public final class Attachment: @unchecked Sendable {
                     DispatchQueue.main.async { self.onPasted(ImagePaste.reply(code)) }
                 }
             },
+            review: { [weak self] b in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.attempt == me else { return }
+                    let r = Review.parse(b)
+                    DispatchQueue.main.async { self.onReview(r) }
+                }
+            },
+            reviewed: { [weak self] code in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.attempt == me else { return }
+                    self.answerReview(ReviewDecision.reply(code))
+                }
+            },
             close: { [weak self] why in self?.queue.async { self?.closed(me, why) } })
         let (cols, rows) = (self.cols, self.rows)
         Task {
@@ -564,6 +603,7 @@ public final class Attachment: @unchecked Sendable {
         guard attempt == me else { return }
         Self.spy?("drop " + why)
         link = nil
+        dropReviewAsks()
         if ["detached", "ended", "refused", "version", "auth"].contains(why) { return stop(why) }
         if stateNow == .open {
             flaps = monotonic() - openedAt < 10 ? flaps + 1 : 0
@@ -591,6 +631,7 @@ public final class Attachment: @unchecked Sendable {
     private func stop(_ why: String) {
         attempt += 1
         timer?.cancel()
+        dropReviewAsks()
         set(.closed(why))
     }
 
@@ -687,6 +728,50 @@ public final class Attachment: @unchecked Sendable {
         }
     }
 
+    /// 定并行评审等着的意见交不交给会话里的模型（REVIEW_SET）：send 是交，ids 是定的哪几条（显示着的那几条：Review.ids）。只给能操作的、接着的
+    /// （宿主那头的转接进程只替能操作的配对转）。done 在主线程上回结果：宿主回的（定下了、那几条已经不在等了、评审没开着），等了 ReviewDecision.wait
+    /// 秒没回话、等着时断了的是 off；断着、还没接上、只看的马上回 offline（没送出去）
+    public func decideReview(send: Bool, ids: [Int], done: @escaping (ReviewDecision) -> Void) {
+        queue.async {
+            guard !self.readOnly, self.stateNow == .open, let link = self.link else {
+                DispatchQueue.main.async { done(.offline) }
+                return
+            }
+            self.reviewSeq += 1
+            let n = self.reviewSeq
+            self.reviewAsks.append((n, done))
+            link.reviewSet(ReviewDecision.payload(send: send, ids: ids))
+            // 等着回话的这一阵留着这个对象（最多 wait 秒）
+            self.queue.asyncAfter(deadline: .now() + ReviewDecision.wait) { [self] in
+                guard let i = self.reviewAsks.firstIndex(where: { $0.n == n }) else { return }
+                let ask = self.reviewAsks.remove(at: i)
+                DispatchQueue.main.async { ask.done(.off) }
+            }
+        }
+    }
+
+    /// 同上，等到结果再回
+    public func decideReview(send: Bool, ids: [Int]) async -> ReviewDecision {
+        await withCheckedContinuation { c in
+            decideReview(send: send, ids: ids) { c.resume(returning: $0) }
+        }
+    }
+
+    /// 宿主回了 REVIEWED：交给最早送出去的那一个（在 queue 上调）
+    private func answerReview(_ d: ReviewDecision) {
+        guard !reviewAsks.isEmpty else { return }
+        let ask = reviewAsks.removeFirst()
+        DispatchQueue.main.async { ask.done(d) }
+    }
+
+    /// 连接没了：还没回话的都算 off（新的连接上宿主不会替旧的回；在 queue 上调）
+    private func dropReviewAsks() {
+        let asks = reviewAsks
+        reviewAsks = []
+        guard !asks.isEmpty else { return }
+        DispatchQueue.main.async { asks.forEach { $0.done(.off) } }
+    }
+
     /// 自己断开（会话接着运行）
     public func detach() {
         queue.async {
@@ -696,6 +781,7 @@ public final class Attachment: @unchecked Sendable {
             self.attempt += 1
             self.timer?.cancel()
             l?.detach()
+            self.dropReviewAsks()
             self.set(.closed("detached"))
         }
     }

@@ -15,6 +15,8 @@ final class DemoBackend: Backend {
     private var tweaks = DemoTweaks()
     /// 在列表里给会话起的别名（会话编号 → 别名，空的是去掉了）：列出来的会话照它
     private var aliases: [String: String] = [:]
+    /// 在终端里定过评审的意见交不交的会话：不再列它等着的意见
+    private var reviewed: Set<String> = []
 
     init() {
         let server = ServerRef(url: "https://demo.example.com", pins: [])!
@@ -47,6 +49,12 @@ final class DemoBackend: Backend {
                                   info: SessionInfo(machine: p.name, tool: "codex", name: "个人", cwd: "~/notes", since: t - 25 * 60, viewOnly: true,
                                                     aid: DemoAccounts.aid(2), topic: "整理这周的读书笔记"),
                                   online: true, viewers: 1),
+                    // Codex 的会话，请了 Claude 的「工作」评审（DemoTweaks.reviewer）：评审有 2 条意见等着定交不交给 ChatGPT（列表里一行字，终端上面
+                    // 「交给 ChatGPT」「不交」；定了以后就没有了）
+                    RemoteSession(sid: DemoReview.sid,
+                                  info: SessionInfo(machine: p.name, tool: "codex", name: "个人", cwd: "~/srv/billing", since: t - 70 * 60, viewOnly: false,
+                                                    aid: DemoAccounts.aid(2), canEnd: true, topic: "账单导出改成按月分文件", review: DemoReview.waiting),
+                                  online: true, viewers: 0),
                     // 电脑连着服务器，这个会话的宿主却没有回应（终端里被挂起了）：「无响应」，接不上
                     RemoteSession(sid: String(repeating: "5", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "claude", name: "备用", cwd: "~/Projects/docs", since: t - 50 * 60, viewOnly: false,
@@ -137,33 +145,37 @@ final class DemoBackend: Backend {
             guard before != n else { return .done(text: "本来就是：" + Texts.sessionLimitSaid(k, n, window: nil)) }
             tweaks.sessionLimits[key] = n == d ? nil : n
             return .done(text: (n == d ? "已改回默认" : "已改好") + "：" + Texts.sessionLimitSaid(k, n, window: nil))
-        case .reviewer(let a):
-            // 和真的 cca 一样说一句（本来就是的只说「本来就是」）
-            let before = tweaks.reviewer[peer.pid]
+        case .reviewer(let a, let reviewed):
+            // 和真的 cca 一样说一句（本来就是的只说「本来就是」）：哪种工具的会话各是一份（cca [codex|agy] reviewer）
+            let key = peer.pid + "|" + reviewed, before = tweaks.reviewer[key]
+            let program = Texts.cliProduct(reviewed) ?? reviewed
             guard let a else {
-                tweaks.reviewer[peer.pid] = nil
-                return .done(text: before == nil ? "本来就是：关着" : "并行评审关掉了：开着的会话也不再评审")
+                tweaks.reviewer[key] = nil
+                return .done(text: before == nil ? "本来就是：关着" : "\(program) 会话的并行评审关掉了：开着的会话也不再评审")
             }
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
-            guard HostReviewer.tools.contains(x.tool) else { return .refused(code: "unsupported", text: "") }
-            let used = tweaks.reviewerUsed(peer.pid, x.tool)
+            guard HostReviewer.tools(reviewing: reviewed).contains(x.tool) else { return .refused(code: "unsupported", text: "") }
+            let used = tweaks.reviewerUsed(peer.pid, reviewed, x.tool)
             let who = "\(Texts.toolName(x.tool))（\(x.name)）", what = "用 " + Texts.reviewerKnobs(model: used.model, effort: used.effort, fast: used.fast)
             guard before != a else { return .done(text: "本来就是：\(who)，\(what)") }
-            tweaks.reviewer[peer.pid] = a
-            return .done(text: (before == nil ? "以后启动的 Claude Code 会话每做完一轮" : "以后每做完一轮")
-                + "，请 \(who)评审，\(what)：每一轮的对话会发给 \(x.tool == "agy" ? "Google" : "OpenAI")，用这个账号的额度")
-        case .reviewerKnob(let a, let k):
+            tweaks.reviewer[key] = a
+            let sent = x.tool == "agy" ? "Google" : x.tool == "claude" ? "Anthropic" : "OpenAI"
+            return .done(text: (before == nil ? "以后启动的 \(program) 会话每做完一轮" : "以后 \(program) 的会话每做完一轮")
+                + "，请 \(who)评审，\(what)：每一轮的对话会发给 \(sent)，用这个账号的额度")
+        case .reviewerKnob(let a, let k, let reviewed):
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
-            guard let x = st?.accounts.first(where: { $0.id == a }), tweaks.reviewer[peer.pid] == a else { return .refused(code: "no_account", text: "") }
+            guard let x = st?.accounts.first(where: { $0.id == a }), tweaks.reviewer[peer.pid + "|" + reviewed] == a else {
+                return .refused(code: "no_account", text: "")
+            }
             let usual = DemoTweaks.reviewerUsual(x.tool)
-            var used = tweaks.reviewerUsed(peer.pid, x.tool)
+            var used = tweaks.reviewerUsed(peer.pid, reviewed, x.tool)
             switch k {
             case .model(let m): used.model = m ?? usual.model
             case .effort(let e): used.effort = e ?? usual.effort
             case .fast(let f): used.fast = f ?? usual.fast
             }
-            tweaks.reviewerKnobs[peer.pid + "|" + x.tool] = used
+            tweaks.reviewerKnobs[peer.pid + "|" + reviewed + "|" + x.tool] = used
             return .done(text: "评审改用 " + Texts.reviewerKnobs(model: used.model, effort: used.effort, fast: used.fast) + "：开着的会话从下一次评审起用它")
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
@@ -459,12 +471,12 @@ final class DemoBackend: Backend {
         return true
     }
 
-    /// 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）
+    /// 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列
     private func dressed(_ s: RemoteSession) -> RemoteSession {
         let i = s.info
         let info = SessionInfo(machine: i.machine, tool: i.tool, name: i.name, cwd: i.cwd, since: i.since, viewOnly: i.viewOnly, aid: i.aid,
                                canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true,
-                               swarm: i.swarm, turn: i.turn)
+                               swarm: i.swarm, turn: i.turn, review: reviewed.contains(s.sid) ? nil : i.review)
         return RemoteSession(sid: s.sid, info: info, online: s.online, viewers: s.viewers, busy: s.busy)
     }
 
@@ -487,6 +499,9 @@ final class DemoBackend: Backend {
             // 结束领队就是结束整个协作：队员一起结束（和电脑上的 cca 一样）
             if lead { self?.ended.formUnion(DemoSwarm.workers) }
         }
+        l.decided = { [weak self] in _ = self?.reviewed.insert(sid) }
+        // 定过了的不再说（重新接入也一样）
+        if reviewed.contains(sid) { l.review = nil }
         return l
     }
 
@@ -498,6 +513,16 @@ final class DemoBackend: Backend {
         .failed(RemoteFailure("demo"))
     }
     func syncNoteKeys() {}
+}
+
+/// 演示的那个 Codex 会话（工作室的 Mac mini 上的「个人」，请了 Claude 的「工作」评审）里评审等着定的意见：2 条，定交不交给 ChatGPT（会话里的模型）。
+/// 会话的说明里有（列表里那一行），接上以后终端上面那一排；定了以后就没有了（DemoBackend 的 reviewed）
+enum DemoReview {
+    static let sid = String(repeating: "9", count: 32)
+    static let waiting = Review(to: "ChatGPT", n: 2, items: [
+        Review.Item(id: 7, text: "按月切文件用的是服务器的时区：月底最后几个小时的账单会落进下个月的文件"),
+        Review.Item(id: 8, text: "新加的 splitByMonth 没有测试；文件名改了格式，旧的导入脚本读不到"),
+    ])
 }
 
 /// 演示的多账号协作（工作室的 Mac mini 上的）：协作的编号、领队和两个队员（api、copy）的会话编号，看板上的几条，判别器的偏好表
@@ -642,7 +667,10 @@ enum DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
-            doc["reviewer"] = tweaks.reviewerDoc(pid, accounts: doc["accounts"] as? [[String: Any]] ?? [])
+            // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers）
+            let listed = doc["accounts"] as? [[String: Any]] ?? []
+            doc["reviewer"] = tweaks.reviewerDoc(pid, reviewed: "claude", accounts: listed)
+            doc["reviewers"] = Dictionary(uniqueKeysWithValues: HostReviewer.reviewed.map { ($0, tweaks.reviewerDoc(pid, reviewed: $0, accounts: listed)) })
             doc["reviews"] = reviews(now)
             doc["browser_macs"] = macsDoc()
             // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份）
@@ -1144,15 +1172,18 @@ enum DemoAccounts {
         ]
     }
 
-    /// 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
-    /// 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…]]）：和上面评审过的三个会话对得上；中间那个先请的是已经不在
-    /// 列表里的 Antigravity 账号，后来换成了「个人」
+    /// 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
+    /// 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具（Claude Code 的不写）]）：最前面是那个 Codex 的会话
+    /// （DemoReview：请的是 Claude 的「工作」，上一轮的 2 条正等着定交不交；刚开始评，会话用量里还没统计到它），后面三个是 Claude Code 的、和上面评审过的
+    /// 三个会话对得上；中间那个先请的是已经不在列表里的 Antigravity 账号，后来换成了「个人」
     private static func reviews(_ now: Double) -> [[Any]] {
         func round(_ ago: Double, _ r: String, _ confirmed: Int = 0, _ suspects: Int = 0) -> [Any] { [(now - ago).rounded(), r, confirmed, suspects] }
         func codex(_ count: Int, _ found: Int, _ rounds: [[Any]]) -> [Any] {
             ["codex", id(2), NSNull(), "gpt-6.3-astra", "xhigh", 1, count, found, rounds]
         }
         return [
+            [id(2), NSNull(), "账单导出改成按月分文件", "~/srv/billing", (now - 60).rounded(),
+             [["claude", id(1), NSNull(), "opus", "high", 0, 3, 2, [round(2400, "o"), round(1300, "f", 1), round(60, "f", 2)]]], "codex"],
             [id(1), NSNull(), "给订单接口加幂等键", "~/srv/api", (now - 95).rounded(),
              [codex(6, 2, [round(7800, "o"), round(6100, "f", 2, 1), round(4300, "f", 1), round(2700, "s", 0, 1), round(1300, "o"), round(95, "o")])]],
             [id(3), NSNull(), "把安装说明改成三步，配上截图", "~/Projects/docs", (now - 1240).rounded(),
@@ -1287,9 +1318,11 @@ struct DemoTweaks {
     var fpThreshold: [String: Int] = [:]
     /// 会话限制（电脑|项 → 数；没改过的是 cca 默认的）
     var sessionLimits: [String: Int] = [:]
-    /// 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 请着「个人」（ChatGPT）
-    var reviewer: [String: String] = [String(repeating: "a1", count: 16): DemoAccounts.id(2)]
-    /// 评审用的模型、思考强度、快速模式（电脑|工具；没改过的照 reviewerUsual）
+    /// 并行评审三种工具的会话各请哪个账号（电脑|被评审的工具 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 上 Claude Code 的会话
+    /// 请着「个人」（ChatGPT），Codex 的会话请着「工作」（Claude），Antigravity 的会话不评审
+    var reviewer: [String: String] = [String(repeating: "a1", count: 16) + "|claude": DemoAccounts.id(2),
+                                      String(repeating: "a1", count: 16) + "|codex": DemoAccounts.id(1)]
+    /// 评审用的模型、思考强度、快速模式（电脑|被评审的工具|评审的工具；没改过的照 reviewerUsual）
     var reviewerKnobs: [String: ReviewerKnobs] = [:]
     /// 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的）
     var route: [String: [String: [String]]] = [:]
@@ -1350,18 +1383,31 @@ struct DemoTweaks {
 
     /// 评审默认用的模型、思考强度、快速模式（和 cca 的 review.rs 一样）
     static func reviewerUsual(_ tool: String) -> ReviewerKnobs {
-        tool == "agy" ? ReviewerKnobs(model: "gemini-4-carbon", effort: "high") : ReviewerKnobs(model: "gpt-6.3-astra", effort: "xhigh", fast: true)
+        switch tool {
+        case "agy": return ReviewerKnobs(model: "gemini-4-carbon", effort: "high")
+        case "claude": return ReviewerKnobs(model: "opus", effort: "high")
+        default: return ReviewerKnobs(model: "gpt-6.3-astra", effort: "xhigh", fast: true)
+        }
     }
 
-    func reviewerUsed(_ pid: String, _ tool: String) -> ReviewerKnobs { reviewerKnobs[pid + "|" + tool] ?? Self.reviewerUsual(tool) }
+    /// 评哪种工具的会话（reviewed）的评审用 tool 的账号时用的模型等
+    func reviewerUsed(_ pid: String, _ reviewed: String, _ tool: String) -> ReviewerKnobs {
+        reviewerKnobs[pid + "|" + reviewed + "|" + tool] ?? Self.reviewerUsual(tool)
+    }
 
-    /// 那台电脑的并行评审请哪个账号、用什么模型、能换成哪些（宿主的 reviewer，status.rs 的 reviewer_of）
-    func reviewerDoc(_ pid: String, accounts: [[String: Any]]) -> [String: Any] {
-        guard let id = reviewer[pid], let a = accounts.first(where: { $0["id"] as? String == id }), let tool = a["tool"] as? String else { return ["on": false] }
+    /// 那台电脑上评哪种工具的会话（reviewed）请哪个账号、用什么模型、能换成哪些（宿主的 reviewer、reviewers 里的一份，status.rs 的 reviewer_of）
+    func reviewerDoc(_ pid: String, reviewed: String, accounts: [[String: Any]]) -> [String: Any] {
+        guard let id = reviewer[pid + "|" + reviewed], let a = accounts.first(where: { $0["id"] as? String == id }), let tool = a["tool"] as? String else {
+            return ["on": false]
+        }
         func doc(_ k: ReviewerKnobs) -> [String: Any] { ["model": k.model ?? NSNull(), "effort": k.effort ?? NSNull(), "fast": k.fast] }
-        let models = tool == "agy" ? ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]
-            : ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol"]
-        let used = doc(reviewerUsed(pid, tool))
+        let models: [String]
+        switch tool {
+        case "agy": models = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]
+        case "claude": models = ["fable", "opus", "sonnet", "haiku"]
+        default: models = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol"]
+        }
+        let used = doc(reviewerUsed(pid, reviewed, tool))
         return used.merging(["on": true, "tool": tool, "id": id, "default": doc(Self.reviewerUsual(tool)),
                              "choices": ["models": models, "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": tool != "agy"]]) { $1 }
     }
@@ -1522,6 +1568,11 @@ final class DemoLink: TerminalLink {
     var onNote: (Note) -> Void = { _ in }
     var onTopic: (String) -> Void = { _ in }
     var onPasted: (ImagePaste) -> Void = { _ in }
+    var onReview: (Review?) -> Void = { _ in }
+    /// 评审等着定的意见（会话说明里的 review：DemoReview）：接上时说；定下了就没有了
+    var review: Review?
+    /// 定下了评审的意见交不交：演示的那一头不再列它等着的意见
+    var decided: () -> Void = {}
     /// 贴了几张图片（演示的那一行照它编号，像 Claude Code 写的「[Image #1]」）
     private var images = 0
     private let session: RemoteSession
@@ -1541,6 +1592,7 @@ final class DemoLink: TerminalLink {
         self.readOnly = readOnly
         self.launched = launched
         opening = line
+        review = session.info.review
     }
 
     func start() {
@@ -1554,6 +1606,8 @@ final class DemoLink: TerminalLink {
             }
             opened = true
             onState(.open)
+            // 和真的宿主一样：接上以后先说等着定的意见
+            if let review { onReview(review) }
             for chunk in launched ? Self.fresh(session, line: opening) : Self.script(session) {
                 try? await Task.sleep(for: .milliseconds(chunk.delay))
                 guard !closed else { return }
@@ -1680,6 +1734,18 @@ final class DemoLink: TerminalLink {
         guard !closed else { return }
         closed = true
         onState(.closed("detached"))
+    }
+
+    /// 定评审的意见交不交：和真的一样过一会儿回话，定下了就没有了（宿主接着说没有了）；说的不是还等着的那几条（定过了）是 stale
+    func decideReview(send: Bool, ids: [Int]) async -> ReviewDecision {
+        guard opened, !closed, !readOnly else { return .offline }
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !closed else { return .off }
+        guard let r = review, !ids.isEmpty, Set(ids).isSubset(of: Set(r.ids)) else { return .stale }
+        review = nil
+        decided()
+        onReview(nil)
+        return .ok
     }
 
     /// 结束会话：和真的一样，里面的程序收到 SIGHUP 退出（128 + 1），一会儿以后连接关上

@@ -126,11 +126,13 @@ enum CcaCommand: Sendable, Hashable {
     /// 官方账号的会话限制（`cca session-limits 项 数`，cca 4.0.22 起）：单账号同时运行几个、新建的频率，0 是不限；只改 config.json，
     /// emit `session_limits`。要 state 的 `config.session_limits`。和工具无关，没有前缀
     case sessionLimit(key: String, value: Int)
-    /// 并行评审请哪个账号（`cca reviewer 工具:账号|off`）：只改 config.json，emit `reviewer`。要 state 的 `config.reviewer`。和工具无关，没有前缀
-    case reviewer(ReviewerChoice)
-    /// 换并行评审的模型、思考强度、快速模式（`cca reviewer --model …`、`--effort …`、`--fast on|off`；`default` 是改回默认的）：同上。
-    /// 要 `config.reviewer.choices`；并行评审关着时 cca 不收
-    case reviewerKnob(ReviewerKnob)
+    /// 并行评审请哪个账号（`cca [codex|agy] reviewer 工具:账号|off`）：第一项是评哪种工具的会话——Claude Code 的没有前缀（`cca reviewer`，
+    /// 要 state 的 `config.reviewer`），Codex、Antigravity 的前缀是它们的（`cca codex|agy reviewer`，4.1.6 起：要 `hello.reviewers` 和 `config.reviewers`）。
+    /// 账号是另外两种工具的。只改 config.json，emit `reviewer`
+    case reviewer(ToolID, ReviewerChoice)
+    /// 换并行评审的模型、思考强度、快速模式（`cca [codex|agy] reviewer --model …`、`--effort …`、`--fast on|off`；`default` 是改回默认的）：同上。
+    /// 要那一份的 `choices`；那种工具的会话没开评审时 cca 不收
+    case reviewerKnob(ToolID, ReviewerKnob)
     /// 账号的节点先连到哪个中转（`cca relay use 节点|direct --team 编号 --router|--local`，PROTOCOL 2.5）：name 是 state 的 `config.relay` 里中转的名字，
     /// 或者 `RelayTeam.direct`（网络直连）。只切内核里的策略组，不断开会话；路由器上还没有配进去时要先同步，可能要重载（先问）。要 `config.relay`
     case relayUse(team: String, place: RelayPlace, name: String)
@@ -161,6 +163,10 @@ enum CcaCommand: Sendable, Hashable {
     /// 给一个会话起别名（`cca remote rename <会话的 id> <别名>`，PROTOCOL 9.2）：这台 Mac 上的、别的机器上能操作的都行；别名记在会话的宿主那里，
     /// 各处都照它显示。空的是去掉。不用同意。要 `hello.remote_rename` 和会话的 `can_rename`。
     case remoteRename(session: String, alias: String)
+    /// 定一个会话里并行评审等着的意见交不交给会话里的模型（`cca remote review <会话的 id> pass|decline [意见的编号…]`，PROTOCOL 9.2，4.1.6 起）：
+    /// 这台 Mac 上的、别的机器上能操作的 Codex、Antigravity 会话；编号是 9.1 的 `review.items[].id`（没写是等着的全部）。交的随会话的下一句话带去。
+    /// 不用同意。要 `hello.remote_review` 和会话的 `review`
+    case remoteReview(session: String, send: Bool, ids: [Int])
     /// 远程启动用的模板（`cca remote template list --json`，PROTOCOL 9.4）：只读、不联网。要 `hello.remote_launch`。
     case remoteTemplates
     /// 存一个模板（`cca remote template add --name … --tool … --dir … [--replace <编号>] [--model …] [--effort …] [--fast on|off] --args-line …`）：
@@ -257,8 +263,10 @@ enum CcaCommand: Sendable, Hashable {
     var tool: ToolID? {
         switch self {
         case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _), .browserSync(let t, _, _): return t
+        // Claude Code 的会话的评审没有前缀（`cca reviewer`）；Codex、Antigravity 的是 `cca codex|agy reviewer`，那种工具没启用时不跑
+        case .reviewer(let t, _), .reviewerKnob(let t, _): return t == .claude ? nil : t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall, .browserSyncAll, .browserBackupAll, .browserSyncNow,
-             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
+             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
@@ -272,7 +280,7 @@ enum CcaCommand: Sendable, Hashable {
         case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _), .browserKernelAuto(_, let k, _), .browserSync(_, let k, _): return k
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .browserSyncAll, .browserBackupAll, .browserSyncNow, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
-             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
+             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
@@ -329,8 +337,8 @@ enum CcaCommand: Sendable, Hashable {
         case .costLine(let on): return ["cost", "line", on ? "on" : "off"]
         case .costReview(let m): return ["cost", "review", m]
         case .sessionLimit(let k, let v): return ["session-limits", k, String(v)]
-        case .reviewer(let c): return ["reviewer", c.argument]
-        case .reviewerKnob(let k): return ["reviewer"] + k.arguments
+        case .reviewer(_, let c): return prefix + ["reviewer", c.argument]
+        case .reviewerKnob(_, let k): return prefix + ["reviewer"] + k.arguments
         case .relayUse(let t, let p, let n): return ["relay", "use", n, "--team", t, "--" + p.rawValue]
         case .relayPrefer(let t, let p): return ["relay", "prefer", t, "--" + p.rawValue]
         case .relaySpeed(let t, let p, let n): return ["relay", "speedtest", n, "--team", t, "--" + p.rawValue]
@@ -363,6 +371,7 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteUnpair(let peer): return ["remote", "unpair", peer]
         case .remoteEnd(let session): return ["remote", "end", session]
         case .remoteRename(let session, let alias): return ["remote", "rename", session, alias]
+        case .remoteReview(let session, let send, let ids): return ["remote", "review", session, send ? "pass" : "decline"] + ids.map(String.init)
         case .remoteTemplates: return ["remote", "template", "list", "--json"]
         case .remoteTemplateSave(let name, let tool, let dir, let argsLine, let replace, let model, let effort, let fast, let swarmAllow, let swarmMax):
             // 参数是弹层里的那一行字，原样交给 cca 拆（照 shell 的写法；拆不开的 cca 说原因）：放在最后，没有参数也写。模板不分 Team：不给 --team
@@ -443,6 +452,7 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteSwitch, .remoteSetting: return 30   // 只改 config.json
         case .remoteEnd: return 60   // 里面的程序不理会时 cca 等宿主强行结束它（5 秒），再等它收场；别的机器上的会话还要问服务器、经服务器接上
         case .remoteRename: return 40   // 别的机器上的会话：问一次服务器、等宿主回话
+        case .remoteReview: return 40   // 同上：经服务器接上那台机器的宿主，等它回话（最多 15 秒）
         case .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove: return 30   // 只读写这台 Mac 上的文件
         case .remoteLaunch, .remoteManage: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）
         case .remoteStart: return 100   // 问服务器、进启动器、等它回话（最多 25 秒），再等新会话登记好（最多 45 秒）
@@ -467,7 +477,7 @@ enum CcaCommand: Sendable, Hashable {
         case .clientCheck(_, let install): return install   // 允许自动更新、有账号跟着更新内核时检查完可能马上装上：半路杀掉要等下次检查才回滚、接着下
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
-             .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
+             .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
              .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped,
@@ -504,6 +514,7 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteList, .remoteTemplates, .swarmList: return nil   // AppModel 保证一次一个
         case .swarmBoard, .swarmBoardEntry, .swarmRoute: return nil   // 只读：AppModel 保证同一份一次一个
         case .swarmRouteSet, .swarmRouteReset: return "swarm-route"   // 改偏好表：一个接一个，最后改的写在最后
+        case .remoteReview: return "remote-review"   // 定评审的意见：一个接一个，不在改配对表、结束会话的后面排队（按了要马上有回话）
         case .remoteStart: return "remote-start"   // 在别的机器上起会话：一个接一个（那台机器的启动器 3 秒内只认同一台的一次），不和改配对表的排队
         case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove, .swarmStop, .swarmClean:
             return "remote"   // 改配对表、开关、模板、结束会话、改名、结束和清理协作：一个接一个

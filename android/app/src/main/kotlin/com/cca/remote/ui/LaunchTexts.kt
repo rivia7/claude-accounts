@@ -203,8 +203,16 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
         is ManageOp.SessionLimit -> host + (nonEmpty(text) ?: ("已改好：" + sessionLimitSaid(op.key, op.value, null)))
         // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
-        is ManageOp.Reviewer ->
-            host + "：" + (nonEmpty(text) ?: (if (op.account == null) "并行评审已关闭" else "之后启动的 Claude Code 会话每做完一轮，请" + who + "评审"))
+        // （哪种工具的会话：旧版 cca 只有 Claude Code 的）
+        is ManageOp.Reviewer -> {
+            val program = cliProduct(op.tool) ?: op.tool
+            val said = when {
+                op.account != null -> "之后启动的 " + program + " 会话每做完一轮，请" + who + "评审"
+                op.tool == "claude" -> "并行评审已关闭"
+                else -> program + " 会话的并行评审已关闭"
+            }
+            host + "：" + (nonEmpty(text) ?: said)
+        }
         // cca 说的那句（改成用什么、本来就是）；没说的照这里
         is ManageOp.ReviewerKnob -> host + "：" + (nonEmpty(text) ?: "评审的设置已改好：开着的会话从下一次评审起用它")
         // cca 说的那句（备份好了谁的、多大）；没说的照这里
@@ -255,7 +263,8 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
                 is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
                 is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig, is ManageOp.BrowserPick, is ManageOp.BrowserKernel, is ManageOp.BrowserSync ->
                     "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
-                is ManageOp.Reviewer, is ManageOp.ReviewerKnob -> "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）"
+                is ManageOp.Reviewer -> reviewerUnsupported(op.tool)
+                is ManageOp.ReviewerKnob -> reviewerUnsupported(op.tool)
                 else -> "这个账号不能" + what
             }
         "alias_no_team" ->

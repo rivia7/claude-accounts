@@ -1,0 +1,6 @@
+{
+  "name": "cca-reviewer",
+  "version": "0.1.0",
+  "description": "cca：当评审的 Claude Code，从接收进程领要评的内容",
+  "author": { "name": "cca" }
+}

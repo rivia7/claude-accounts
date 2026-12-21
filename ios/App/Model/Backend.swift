@@ -62,6 +62,11 @@ protocol TerminalLink: AnyObject {
     func pasteImage(_ data: Bytes) -> ImagePaste?
     /// 接着、直接连着那台电脑（局域网直连，Attachment.direct），不经服务器中转；演示的总是 false
     var direct: Bool { get }
+    /// 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话，接上时说一次、变了再说，Attachment.onReview）：nil 是没有了。
+    /// 演示的那个 Codex 会话一接上就有一份
+    var onReview: (Review?) -> Void { get set }
+    /// 定显示着的那几条交不交（REVIEW_SET，Attachment.decideReview）：宿主回的结果；演示的过一会儿说定下了
+    func decideReview(send: Bool, ids: [Int]) async -> ReviewDecision
 }
 
 extension Attachment: TerminalLink {}

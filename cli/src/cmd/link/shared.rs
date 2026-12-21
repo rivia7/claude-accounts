@@ -101,6 +101,8 @@ fn trusted_dirs(key: &str) -> Vec<String> {
             dirs.push(cwd.to_string_lossy().into_owned());
         }
     }
+    // 并行评审的 Claude Code（也是无头的）：放各个会话的副本的那一层（review.rs 的 `reviewer_trust_dir`）
+    dirs.extend(crate::cmd::review::reviewer_trust_dir());
     for d in dirs {
         let real = path::realpath(&d);
         for p in [d, real] {

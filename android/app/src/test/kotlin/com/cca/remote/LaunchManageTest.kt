@@ -7,6 +7,7 @@ import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostReviewerKnobs
+import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
@@ -37,6 +38,7 @@ import com.cca.remote.model.sameAccount
 import com.cca.remote.ui.Browsers
 import com.cca.remote.ui.LaunchSheet
 import com.cca.remote.ui.MachineMenu
+import com.cca.remote.ui.ReviewerAt
 import com.cca.remote.ui.ReviewerOptions
 import com.cca.remote.ui.ReviewerPage
 import com.cca.remote.ui.Texts
@@ -72,7 +74,11 @@ import com.cca.remote.ui.relayIPsBad
 import com.cca.remote.ui.relayIPsMessage
 import com.cca.remote.ui.relayLabel
 import com.cca.remote.ui.reviewerChoice
+import com.cca.remote.ui.reviewerFor
+import com.cca.remote.ui.reviewerNote
 import com.cca.remote.ui.reviewerNow
+import com.cca.remote.ui.reviewerSummary
+import com.cca.remote.ui.reviewerUnsupported
 import com.cca.remote.ui.sessionLimitChoice
 import com.cca.remote.ui.sessionLimitLabel
 import com.cca.remote.ui.sessionLimitSaid
@@ -261,11 +267,37 @@ class LaunchManageTest {
         assertEquals(listOf("ChatGPT · 个人"), MachineMenu.reviewerAccounts(st).map { Texts.reviewerChoice(it) })
         assertEquals(emptyList<String>(), MachineMenu.reviewerAccounts(null).map { it.id })
         assertTrue(MachineMenu.offersReviewer(st))
-        assertFalse("旧版的 cca", MachineMenu.offersReviewer(st.copy(reviewer = null)))
-        val only = st.copy(accounts = st.accounts.filter { it.tool == "claude" })
-        assertTrue("关着、有账号可选", MachineMenu.offersReviewer(st.copy(reviewer = HostReviewer.Off)))
+        // 旧版的 cca 只有 reviewer（Claude Code 的会话那一份）
+        val old = st.copy(reviewers = emptyList())
+        assertFalse("更旧的 cca", MachineMenu.offersReviewer(old.copy(reviewer = null)))
+        val only = old.copy(accounts = st.accounts.filter { it.tool == "claude" })
+        assertTrue("关着、有账号可选", MachineMenu.offersReviewer(old.copy(reviewer = HostReviewer.Off)))
         assertFalse("没有能请的账号", MachineMenu.offersReviewer(only.copy(reviewer = HostReviewer.Off)))
         assertTrue("开着的还能关掉", MachineMenu.offersReviewer(only.copy(reviewer = HostReviewer.Hidden("agy"))))
+        // 新版的 cca 三种工具的会话各一份（Claude Code 的请着「个人」，Codex 的请着 Claude 的「工作」，Antigravity 的不评审）：能请的是另外两种工具的账号
+        assertEquals(listOf("claude", "codex", "agy"), st.reviewers.map { it.tool })
+        assertEquals(ReviewerAt(null), ReviewerOptions.start(st))
+        assertEquals(ReviewerAt("claude"), ReviewerOptions.start(old))
+        val codexBlock = ReviewerOptions.block(st, "codex") ?: throw AssertionError("没有 Codex 的会话那一份")
+        assertEquals(HostReviewer.Account("claude", st.accounts.first { it.name == "工作" && it.tool == "claude" }.id), codexBlock.reviewer)
+        assertEquals("Claude · 工作 · opus · high", Texts.reviewerNow(codexBlock.reviewer, st.accounts, codexBlock.knobs))
+        assertEquals(HostReviewer.Off, ReviewerOptions.block(st, "agy")?.reviewer)
+        assertNull("旧版的 cca 没有 Codex 的会话那一份", ReviewerOptions.block(old, "codex"))
+        assertEquals(st.reviewerKnobs, ReviewerOptions.block(old, "claude")?.knobs)
+        assertEquals(st.accounts.filter { it.tool == "claude" }.map { it.id }, MachineMenu.reviewerAccounts(st, "codex").map { it.id })
+        assertEquals(st.accounts.filter { it.tool != "agy" }.map { it.id }, MachineMenu.reviewerAccounts(st, "agy").map { it.id })
+        assertEquals(emptyList<String>(), MachineMenu.reviewerAccounts(st, "gemini").map { it.id })
+        val nobody = st.copy(accounts = emptyList())
+        assertEquals("关着、没有能请的账号的那一份不给", listOf(true, true, false), nobody.reviewers.map { MachineMenu.offersReviewer(nobody, it) })
+        assertTrue(MachineMenu.offersReviewer(nobody))
+        assertEquals("Claude Code、Codex 的会话有评审", Texts.reviewerSummary(st.reviewers))
+        assertEquals("关闭", Texts.reviewerSummary(st.reviewers.map { HostToolReviewer.of(it.tool, HostReviewer.Off) }))
+        assertEquals(listOf("Claude Code 的会话", "Codex 的会话", "Antigravity 的会话"), st.reviewers.map { Texts.reviewerFor(it.tool) })
+        assertEquals("Codex 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度", Texts.reviewerNote("codex"))
+        assertEquals(
+            listOf("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", "这个账号不能当评审（只有 Claude、Gemini 账号可以）", "这个账号不能当评审"),
+            listOf("claude", "codex", "gemini").map { Texts.reviewerUnsupported(it) },
+        )
         val personal = MachineMenu.reviewerAccounts(st).first()
         assertEquals(
             listOf("关闭", "ChatGPT · 个人", "Gemini 的账号（这台手机看不到）", "ChatGPT 的账号（已不在列表中）", "已打开"),
@@ -771,7 +803,7 @@ class LaunchManageTest {
             model.manage(ManageOp.Reviewer(acct("工作").id), p)
             assertEquals("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", said(Toast.Style.Warning, "Claude 账号"))
             model.manage(ManageOp.Reviewer(null), p)
-            assertEquals("「" + p.name + "」：并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "关掉了"))
+            assertEquals("「" + p.name + "」：Claude Code 会话的并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "关掉了"))
             runBlocking(main) { model.fetch() }
             assertEquals(HostReviewer.Off, now())
             assertNull("关着时没有模型可换", knobs())
@@ -782,6 +814,28 @@ class LaunchManageTest {
                 "「" + p.name + "」：以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（个人）评审，用 gpt-6.3-astra · xhigh：每一轮的对话会发给 OpenAI，用这个账号的额度",
                 said(Toast.Style.Success, "换好了"),
             )
+            // 三种工具的会话各是一份（cca codex reviewer、cca agy reviewer）：Codex 的会话请着 Claude 的「工作」，ChatGPT 账号评不了 Codex 的会话
+            fun block(tool: String) = model.state.value.status(p)?.reviewers?.firstOrNull { it.tool == tool }
+            val work = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "工作" && it.tool == "claude" } ?: throw AssertionError("没有 Claude 的「工作」")
+            model.manage(ManageOp.Reviewer(work.id, "codex"), p)
+            assertEquals("「" + p.name + "」：本来就是：Claude（工作），用 opus · high", said(Toast.Style.Success, "Codex 的会话本来就是"))
+            model.manage(ManageOp.Reviewer(acct("个人").id, "codex"), p)
+            assertEquals("这个账号不能当评审（只有 Claude、Gemini 账号可以）", said(Toast.Style.Warning, "同一种工具的账号"))
+            model.manage(ManageOp.ReviewerKnob(work.id, ReviewerKnob.Model("sonnet"), "codex"), p)
+            assertEquals("「" + p.name + "」：评审改用 sonnet · high：开着的会话从下一次评审起用它", said(Toast.Style.Success, "Codex 的会话换了模型"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(ReviewerKnobs("sonnet", "high"), block("codex")?.knobs?.now)
+            assertEquals("Claude Code 的那一份不跟着变", ReviewerKnobs("gpt-6.3-astra", "xhigh"), knobs())
+            model.manage(ManageOp.Reviewer(null, "codex"), p)
+            assertEquals("「" + p.name + "」：Codex 会话的并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "Codex 的会话关掉了"))
+            model.manage(ManageOp.Reviewer(work.id, "agy"), p)
+            assertEquals(
+                "「" + p.name + "」：以后启动的 Antigravity 会话每做完一轮，请 Claude（工作）评审，用 opus · high：每一轮的对话会发给 Anthropic，用这个账号的额度",
+                said(Toast.Style.Success, "Antigravity 的会话换好了"),
+            )
+            runBlocking(main) { model.fetch() }
+            assertEquals(listOf(HostReviewer.Account("codex", acct("个人").id), HostReviewer.Off, HostReviewer.Account("claude", work.id)), HostReviewer.reviewed.map { block(it)?.reviewer })
+            assertEquals("旧版的手机看的还是 Claude Code 的那一份", block("claude")?.reviewer, now())
         }
     }
 

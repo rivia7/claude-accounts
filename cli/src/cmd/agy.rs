@@ -984,9 +984,15 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
     }
     if a.pid.is_some() && !a.quiet && a.then.is_none() {
         use crate::cmd::cost::fmt;
-        // 模型检测的结论是疑似降智时最前面加一句提醒（meter.rs 的 `suspect_of`），不然和以前一样
+        // 模型检测的结论是疑似降智时最前面加一句提醒（meter.rs 的 `suspect_of`）；开着并行评审的，最后接上评审的那一段（review.rs 的
+        // `session_line`：要留意的是黄的），不然和以前一样
         let note = agy().account_dir(a.id).and_then(|d| crate::cmd::meter::suspect_of(agy(), &d));
-        let text = fmt::with_note(note.as_deref(), &fmt::segment(usd, ctx, five, week), crate::cmd::meter::color_ok());
+        let color = crate::cmd::meter::color_ok();
+        let mut text = fmt::with_note(note.as_deref(), &fmt::segment(usd, ctx, five, week), color);
+        if let Some((r, warn)) = a.pid.and_then(|p| crate::cmd::review::session_line(agy(), p)) {
+            let r = if warn && color { format!("\x1b[33m{r}\x1b[39m") } else { r };
+            text = if text.is_empty() { r } else { format!("{text} · {r}") };
+        }
         if !text.is_empty() {
             out_raw!("{text}\n");
         }

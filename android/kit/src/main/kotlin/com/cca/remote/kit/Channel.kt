@@ -139,6 +139,19 @@ object Frame {
      */
     const val topic = 0x1b
 
+    /**
+     * 并行评审有等着定交不交给会话里的模型的意见（宿主 → 接入方，JSON：Review；空的是没有了）：新的宿主在 HELLO 以后有就说一次（在 TOPIC 后面、
+     * 回放前面），变了再说；只看的也收得到（看得到终端，按钮只给能操作的）。只有 Codex、Antigravity 的会话有（cli/src/cmd/remote/local.rs 的 REVIEW）
+     */
+    const val review = 0x22
+
+    /**
+     * 定交不交（接入方 → 宿主，JSON `{"send":交不交,"ids":[意见的编号…]}`：ReviewDecision.payload；不用先 HELLO，宿主那头的转接进程只替能操作的
+     * 配对转）、定下了没有（宿主 → 说的那一处，一个字节：ReviewDecision.reply）。local.rs 的 REVIEW_SET、REVIEWED
+     */
+    const val reviewSet = 0x10
+    const val reviewed = 0x23
+
     /** 一张图片最多多大、一帧最多带多少（辅助程序的 IMAGE_MAX、IMAGE_CHUNK） */
     const val imageMax = 10 shl 20
     const val imageChunk = 256 shl 10

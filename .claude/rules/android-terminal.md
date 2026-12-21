@@ -50,3 +50,4 @@ paths:
   `-test-keys` 最后点的按键条上的回车 ↔ `TestDriver.kt` 的 `keys` ↔ `tests/ios_kit.rs`、`tests/android_kit.rs` 等的那一行回显；教程里说按键条的那一句 `Guide.swift` ↔ `Guide.kt`
 - App 自己接键盘（打开、平板分栏里换一格、盖着的那一页拿掉以后；docs/dev/android.md「终端」）：只有手机整个屏幕时弹，平板、展开的折叠屏、分屏、小窗里没接实体键盘、键盘没在别的终端上时不弹：
   `TermView.takeKeyboard`、`TermInput.popsKeyboard`（`isTablet`、`isInMultiWindowMode`、`Configuration.hardKeys`）↔ iOS `TerminalSurface.autoFocus`（iPad、`GCKeyboard`、`SizedTerminalView.holder`）
+- 并行评审的那一排：两边的 `ReviewStrip`（分栏的每一格也有）↔ Mac 的 `RemoteReviewStrip`，`TerminalSession.decideReview` 等两边同名，详细的在 `review-tools.md`

@@ -23,6 +23,8 @@ import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.Review
+import com.cca.remote.kit.ReviewDecision
 import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
@@ -71,6 +73,9 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     /** 在列表里给会话起的别名（会话编号 → 别名，空的是去掉了）：列出来的会话照它 */
     private val aliases = HashMap<String, String>()
 
+    /** 在终端里定过评审的意见交不交的会话：不再列它等着的意见 */
+    private val reviewed = HashSet<String>()
+
     /** 「新建会话」起的（哪台电脑、会话、开场白）：和写好的那几个一起列 */
     private val launched = ArrayList<Launched>()
 
@@ -109,6 +114,17 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                             SessionInfo(p.name, "codex", "个人", "~/notes", t - 25 * 60, true, aid(2), topic = "整理这周的读书笔记"),
                             online = true,
                             viewers = 1,
+                        ),
+                        // Codex 的会话，请了 Claude 的「工作」评审（DemoTweaks.reviewer）：评审有 2 条意见等着定交不交给 ChatGPT（列表里一行字，终端上面
+                        // 「交给 ChatGPT」「不交」；定了以后就没有了）
+                        RemoteSession(
+                            DemoReview.SID,
+                            SessionInfo(
+                                p.name, "codex", "个人", "~/srv/billing", t - 70 * 60, false, aid(2), canEnd = true, topic = "账单导出改成按月分文件",
+                                review = DemoReview.waiting,
+                            ),
+                            online = true,
+                            viewers = 0,
                         ),
                         // 电脑连着服务器，这个会话的宿主却没有回应（终端里被挂起了）：「无响应」，接不上
                         RemoteSession(
@@ -185,12 +201,15 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     override fun fingerprint(server: ServerRef): String = "SHA256:demo"
 
-    /** 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）。调用时已经锁着 */
+    /**
+     * 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列。
+     * 调用时已经锁着
+     */
     private fun dressed(s: RemoteSession): RemoteSession {
         val i = s.info
         val info = SessionInfo(
             i.machine, i.tool, i.name, i.cwd, i.since, i.viewOnly, i.aid, canEnd = i.canEnd, topic = i.topic, alias = aliases[s.sid] ?: i.alias,
-            canRename = true, canImage = true, swarm = i.swarm, turn = i.turn,
+            canRename = true, canImage = true, swarm = i.swarm, turn = i.turn, review = if (s.sid in reviewed) null else i.review,
         )
         return RemoteSession(s.sid, info, online = s.online, viewers = s.viewers, busy = s.busy)
     }
@@ -216,6 +235,9 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     if (lead) ended += DemoSwarm.workers
                 }
             }
+            l.decided = { synchronized(this) { reviewed += sid } }
+            // 定过了的不再说（重新接入也一样）
+            if (synchronized(this) { sid in reviewed }) l.review = null
         }
     }
 
@@ -280,36 +302,43 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     return ManageResult.Done((if (op.value == d) "已改回默认" else "已改好") + "：" + said)
                 }
                 is ManageOp.Reviewer -> {
-                    // 和真的 cca 一样说一句（本来就是的只说「本来就是」）
-                    val before = tweaks.reviewer[peer.pid]
+                    // 和真的 cca 一样说一句（本来就是的只说「本来就是」）：哪种工具的会话各是一份（cca [codex|agy] reviewer）
+                    val key = peer.pid + "|" + op.tool
+                    val before = tweaks.reviewer[key]
+                    val program = Texts.cliProduct(op.tool) ?: op.tool
                     val id = op.account
                     if (id == null) {
-                        tweaks.reviewer.remove(peer.pid)
-                        return ManageResult.Done(if (before == null) "本来就是：关着" else "并行评审关掉了：开着的会话也不再评审")
+                        tweaks.reviewer.remove(key)
+                        return ManageResult.Done(if (before == null) "本来就是：关着" else program + " 会话的并行评审关掉了：开着的会话也不再评审")
                     }
                     val x = statusOf(peer)?.accounts?.firstOrNull { it.id == id } ?: return ManageResult.Refused("no_account", "")
-                    if (x.tool !in HostReviewer.tools) return ManageResult.Refused("unsupported", "")
-                    val used = tweaks.reviewerUsed(peer.pid, x.tool)
+                    if (x.tool !in HostReviewer.tools(op.tool)) return ManageResult.Refused("unsupported", "")
+                    val used = tweaks.reviewerUsed(peer.pid, op.tool, x.tool)
                     val who = Texts.toolName(x.tool) + "（" + x.name + "）"
                     val what = "用 " + Texts.reviewerKnobs(used.model, used.effort, used.fast)
                     if (before == id) return ManageResult.Done("本来就是：" + who + "，" + what)
-                    tweaks.reviewer[peer.pid] = id
+                    tweaks.reviewer[key] = id
+                    val sent = when (x.tool) {
+                        "agy" -> "Google"
+                        "claude" -> "Anthropic"
+                        else -> "OpenAI"
+                    }
                     return ManageResult.Done(
-                        (if (before == null) "以后启动的 Claude Code 会话每做完一轮" else "以后每做完一轮") +
-                            "，请 " + who + "评审，" + what + "：每一轮的对话会发给 " + (if (x.tool == "agy") "Google" else "OpenAI") + "，用这个账号的额度",
+                        (if (before == null) "以后启动的 " + program + " 会话每做完一轮" else "以后 " + program + " 的会话每做完一轮") +
+                            "，请 " + who + "评审，" + what + "：每一轮的对话会发给 " + sent + "，用这个账号的额度",
                     )
                 }
                 is ManageOp.ReviewerKnob -> {
-                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account }?.takeIf { tweaks.reviewer[peer.pid] == op.account }
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account }?.takeIf { tweaks.reviewer[peer.pid + "|" + op.tool] == op.account }
                         ?: return ManageResult.Refused("no_account", "")
                     val usual = DemoTweaks.reviewerUsual(x.tool)
-                    val old = tweaks.reviewerUsed(peer.pid, x.tool)
+                    val old = tweaks.reviewerUsed(peer.pid, op.tool, x.tool)
                     val used = when (val k = op.knob) {
                         is ReviewerKnob.Model -> old.copy(model = k.value ?: usual.model)
                         is ReviewerKnob.Effort -> old.copy(effort = k.value ?: usual.effort)
                         is ReviewerKnob.Fast -> old.copy(fast = k.on ?: usual.fast)
                     }
-                    tweaks.reviewerKnobs[peer.pid + "|" + x.tool] = used
+                    tweaks.reviewerKnobs[peer.pid + "|" + op.tool + "|" + x.tool] = used
                     return ManageResult.Done("评审改用 " + Texts.reviewerKnobs(used.model, used.effort, used.fast) + "：开着的会话从下一次评审起用它")
                 }
                 is ManageOp.Rename -> {
@@ -669,6 +698,13 @@ class DemoLink(
     override var onNote: (Note) -> Unit = {}
     override var onTopic: (String) -> Unit = {}
     override var onPasted: (ImagePaste) -> Unit = {}
+    override var onReview: (Review?) -> Unit = {}
+
+    /** 评审等着定的意见（会话说明里的 review：DemoReview）：接上时说；定下了就没有了 */
+    var review: Review? = session.info.review
+
+    /** 定下了评审的意见交不交：演示的那一头不再列它等着的意见 */
+    var decided: () -> Unit = {}
 
     /** 贴了几张图片（演示的那一行照它编号，像 Claude Code 写的「[Image #1]」） */
     private var images = 0
@@ -693,6 +729,8 @@ class DemoLink(
             }
             opened = true
             onState(Attachment.State.Open)
+            // 和真的宿主一样：接上以后先说等着定的意见
+            review?.let { onReview(it) }
             for ((ms, text) in if (launched) fresh(session, opening) else script(session)) {
                 delay(ms)
                 if (closed) return@launch
@@ -754,6 +792,30 @@ class DemoLink(
         if (closed) return
         closed = true
         onState(Attachment.State.Closed("detached"))
+    }
+
+    /** 定评审的意见交不交：和真的一样过一会儿回话，定下了就没有了（宿主接着说没有了）；说的不是还等着的那几条（定过了）是 Stale */
+    override fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) {
+        if (!opened || closed || readOnly) {
+            done(ReviewDecision.Offline)
+            return
+        }
+        scope.launch {
+            delay(600)
+            if (closed) {
+                done(ReviewDecision.Off)
+                return@launch
+            }
+            val r = review
+            if (r == null || ids.isEmpty() || !r.ids.containsAll(ids)) {
+                done(ReviewDecision.Stale)
+                return@launch
+            }
+            review = null
+            decided()
+            onReview(null)
+            done(ReviewDecision.Ok)
+        }
     }
 
     /** 贴图片：和真的一样先看是不是认得的图片、大不大，一会儿以后「贴上了」，在打的这一行里接上一个记号（演示不送到任何地方） */
@@ -855,6 +917,21 @@ class DemoLink(
             return out.toByteArray()
         }
     }
+}
+
+/**
+ * 演示的那个 Codex 会话（工作室的 Mac mini 上的「个人」，请了 Claude 的「工作」评审；iPhone 的 DemoReview）里评审等着定的意见：2 条，定交不交给
+ * ChatGPT（会话里的模型）。会话的说明里有（列表里那一行），接上以后终端上面那一排；定了以后就没有了（DemoBackend 的 reviewed）
+ */
+object DemoReview {
+    val SID = "9".repeat(32)
+    val waiting: Review? = Review.of(
+        "ChatGPT", 2,
+        listOf(
+            Review.Item(7, "按月切文件用的是服务器的时区：月底最后几个小时的账单会落进下个月的文件"),
+            Review.Item(8, "新加的 splitByMonth 没有测试；文件名改了格式，旧的导入脚本读不到"),
+        ),
+    )
 }
 
 /**

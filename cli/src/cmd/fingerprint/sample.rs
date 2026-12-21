@@ -44,7 +44,7 @@ fn session_max() -> f64 {
 }
 /// 起来这么久题目还没交出去时，看看屏幕上是不是在要登录
 const START_GRACE: f64 = 45.0;
-const SIZE: Size = Size { cols: 120, rows: 40 };
+pub(crate) const SIZE: Size = Size { cols: 120, rows: 40 };
 /// 屏幕上的字留最后这么多（找登录、信任文件夹的提示，出错时说一句）
 const SCREEN_KEEP: usize = 16 * 1024;
 /// Codex 能关的工具（`--disable`，这一版认的才加：`codex features list`）
@@ -138,7 +138,7 @@ impl Sample {
 // --- 替终端答查询、留着屏幕上的字 -----------------------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Term {
+pub(crate) struct Term {
     scanner: Scanner,
     screen: String,
     /// 要写给工具的（查询的回答、按键）
@@ -148,7 +148,7 @@ struct Term {
 }
 
 impl Term {
-    fn new(argv: &[String]) -> Term {
+    pub(crate) fn new(argv: &[String]) -> Term {
         use std::io::Write;
         let trace = std::env::var("CCA_FP_TRACE").ok().filter(|p| !p.is_empty()).and_then(|p| {
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).ok()?;
@@ -158,7 +158,7 @@ impl Term {
         Term { trace, ..Term::default() }
     }
 
-    fn feed(&mut self, data: &[u8]) {
+    pub(crate) fn feed(&mut self, data: &[u8]) {
         if let Some(f) = self.trace.as_mut() {
             use std::io::Write;
             let _ = f.write_all(data);
@@ -192,7 +192,7 @@ impl Term {
     }
 
     /// 屏幕上最后的几行字（出错时说一句；空白压成一个空格）
-    fn tail(&self) -> String {
+    pub(crate) fn tail(&self) -> String {
         let words: Vec<&str> = self.screen.split_whitespace().collect();
         let text = words.join(" ");
         let chars: Vec<char> = text.chars().collect();
@@ -201,13 +201,13 @@ impl Term {
 
     /// 屏幕上有没有这几句里的一句。空白压成一个空格再比：Claude Code 2.1.336 词和词之间不写空格，用光标定位（CSI n G）隔开，
     /// 一个词前后还常常跟着几段换颜色的
-    fn says(&self, any: &[&str]) -> bool {
+    pub(crate) fn says(&self, any: &[&str]) -> bool {
         let lower = self.screen.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
         any.iter().any(|w| lower.contains(w))
     }
 
     /// 那个框里说为什么的几行（最后画的那一次；一行一句，去掉框线、空白压成一个空格，句末的「Switch models?」不要）
-    fn switch_reason(&self) -> Option<String> {
+    pub(crate) fn switch_reason(&self) -> Option<String> {
         let mut seen: Vec<String> = Vec::new();
         for line in self.screen.lines().rev().take(60) {
             let line: String = line.chars().filter(|c| !('\u{2500}'..='\u{257f}').contains(c) && *c != '\u{276f}').collect();
@@ -285,9 +285,9 @@ fn answer_for_term(seq: &[u8], term_prog: Option<&str>, term_ver: Option<&str>) 
 
 /// 屏幕上在问信任不信任这个文件夹：工作目录事先都信任过了（Claude Code 记在账号的 .claude.json 里，Codex 经 -c，agy 经
 /// --settings 的 trustedWorkspaces），还问就是没生效。不替用户答（Claude Code 2.1.336 的第一项、默认的是「No, exit」）
-const TRUST_WORDS: &[&str] = &["trust this folder", "trust the files", "trust the contents"];
+pub(crate) const TRUST_WORDS: &[&str] = &["trust this folder", "trust the files", "trust the contents"];
 /// 屏幕上在要登录
-const LOGIN_WORDS: &[&str] = &["/login", "log in", "login", "sign in", "sign-in"];
+pub(crate) const LOGIN_WORDS: &[&str] = &["/login", "log in", "login", "sign in", "sign-in"];
 /// 屏幕上在问要不要换个模型（Claude Code 2.1.336 起）：要的模型要另外付费（usage credits），或者这个模型这周的额度用完了时，
 /// 交题目以前先弹一个框。2026-12-05 真账号上看到的是「Fable 5.2 now uses usage credits」（先「Checking usage credits…」），
 /// 「Fable 5.2 runs on usage credits, purchased separately from your plan.」「You don't have usage credits yet.」，选项「Switch
@@ -295,12 +295,12 @@ const LOGIN_WORDS: &[&str] = &["/login", "log in", "login", "sign in", "sign-in"
 /// credits. Switch models?」「You've reached your Fable limit for this week. Switch models?」，选项里有「Continue with usage
 /// credits」）。不替用户选，也不按 Ctrl+C、Esc：它当成换成默认的模型，接着就拿那个模型把题目交出去了（实测）。认出来就结束会话，
 /// 另外花钱的那一项绝不选
-const SWITCH_WORDS: &[&str] =
+pub(crate) const SWITCH_WORDS: &[&str] =
     &["runs on usage credits", "usage credits yet", "continue with usage credits", "set up usage credits", "switch models?"];
 /// 框里说为什么的那几行
 const SWITCH_REASON: &[&str] = &["runs on usage credits", "usage credits yet", "limit for this week", "switch models?"];
 /// 屏幕上说着这些时退出也不按键（框还没画完、还在查 usage credits 时也一样）
-const NO_KEYS: &[&str] = &["usage credits", "switch models?"];
+pub(crate) const NO_KEYS: &[&str] = &["usage credits", "switch models?"];
 
 // --- 会话记录 ------------------------------------------------------------------------------------------------------------
 
@@ -663,7 +663,7 @@ pub fn classify(message: &str) -> &'static str {
 }
 
 /// 读出现在能读的（查询当场答）；读到头、出错（客户端没了）是 false
-fn pump(fd: RawFd, term: &mut Term) -> bool {
+pub(crate) fn pump(fd: RawFd, term: &mut Term) -> bool {
     let mut buf = [0u8; 65536];
     loop {
         match pty::read_some(fd, &mut buf) {
@@ -675,7 +675,7 @@ fn pump(fd: RawFd, term: &mut Term) -> bool {
 }
 
 /// 写出攒着的回答、按键（写不进去的下次再写）
-fn flush(fd: RawFd, term: &mut Term) {
+pub(crate) fn flush(fd: RawFd, term: &mut Term) {
     if !term.replies.is_empty() {
         if let Ok(n) = pty::write_some(fd, &term.replies) {
             if let Some(f) = term.trace.as_mut() {
@@ -688,7 +688,7 @@ fn flush(fd: RawFd, term: &mut Term) {
 }
 
 /// 等主的那头有东西读，最多 ms 毫秒
-fn wait(fd: RawFd, ms: i32) {
+pub(crate) fn wait(fd: RawFd, ms: i32) {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     // SAFETY: p 是有效的 pollfd，只有一个
     unsafe { libc::poll(&mut p, 1, ms) };

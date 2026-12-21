@@ -446,6 +446,16 @@ drag_up() { # drag_up：往上拖 1600 像素，停住一秒再松手（input sw
 	sleep 1
 }
 
+nudge_up() { # nudge_up 像素：把页面往上推这么多（照 drag_up：按住，停住一秒再松手，不甩；按在屏幕中间那一列，排序时那里不是把手）
+	local y=1600 to=$((1600 - $1))
+	emu shell input motionevent DOWN 540 "$y"
+	emu shell input motionevent MOVE 540 $(((y + to) / 2))
+	emu shell input motionevent MOVE 540 "$to"
+	sleep 1
+	emu shell input motionevent UP 540 "$to"
+	sleep 1
+}
+
 ui_find() { # ui_find 属性 开头：uiautomator 看到的、这个属性（text、content-desc）以它开头的头一个的「左 上 右 下」；还没出来时等一会儿（最多 5 秒），找不到回 1。
 	# UI_WINDOWS=1：所有的窗口都看（--windows：不抢焦点的弹窗，像终端的菜单，是另一个窗口，默认只看拿着焦点的那一个）
 	local i b
@@ -564,31 +574,33 @@ menu_check() { # menu_check 设备：终端右上角的菜单（TerminalMenu 只
 }
 
 drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说出拖完的先后（TestDriver 的 --ez order true），不对就停
-	local d=$1 o dpi s0 s1 s2 w0 w1 w2 more sw
+	local d=$1 o dpi s0 s1 s2 s3 w0 w1 w2 more sw
 	app --ez demo true --es screen sorting --ez order true
 	o=$(said 'order ' 20) || die "${d}：App 没说会话的先后"
 	o=${o#order }
-	# 演示的第一台电脑：三个会话，后面是一次多账号协作的三行（领队、两个队员：是一块，只拖得动领队那一行，整块跟着挪）
-	IFS=, read -r s0 s1 s2 w0 w1 w2 more <<<"$o"
-	[ -n "$w2" ] && [ -z "$more" ] || die "${d}：演示的第一台电脑应该是三个会话、后面一次协作的三行（${o}）"
+	# 演示的第一台电脑：四个会话（第三个是评审有意见等着定的 Codex 会话，DemoReview），后面是一次多账号协作的三行（领队、两个队员：是一块，
+	# 只拖得动领队那一行，整块跟着挪）
+	IFS=, read -r s0 s1 s2 s3 w0 w1 w2 more <<<"$o"
+	[ -n "$w2" ] && [ -z "$more" ] || die "${d}：演示的第一台电脑应该是四个会话、后面一次协作的三行（${o}）"
 	sw="$w0,$w1,$w2"
 	dpi=$(emu shell wm density | tr -d '\r' | awk '{ v = $NF } END { print v }')
 	# 排序时拖把手，连着三次（审查时找到过：列表重组以后，手势还读写组里旧的那一份状态）：第一个往下一格，第三个往上一格，再把第三个往上一格
 	drag_rows "$d" "$dpi" handle 0 1
-	expect_order "$d" "$s1,$s0,$s2,$sw"
+	expect_order "$d" "$s1,$s0,$s2,$s3,$sw"
 	drag_rows "$d" "$dpi" handle 2 -1
-	expect_order "$d" "$s1,$s2,$s0,$sw"
+	expect_order "$d" "$s1,$s2,$s0,$s3,$sw"
 	drag_rows "$d" "$dpi" handle 2 -1
-	expect_order "$d" "$s1,$s0,$s2,$sw"
+	expect_order "$d" "$s1,$s0,$s2,$s3,$sw"
 	if [ "$d" = api37 ]; then
-		# 协作的那一块：拖领队那一行（第四行）的把手往上一格，三行一起挪到第三个会话上面（api26 的屏幕矮，领队那一行在底下的标签栏
-		# 下面，按不到把手）
-		drag_rows "$d" "$dpi" handle 3 -1
-		expect_order "$d" "$s1,$s0,$sw,$s2"
+		# 协作的那一块：拖领队那一行（第五行）的把手往上一格，三行一起挪到第四个会话上面。多了有评审意见的那个会话以后，领队那一行
+		# 在底下的标签栏下面，先把页面往上推 500 像素（api26 的屏幕更矮，又没有 input motionevent、推不稳，不拖这一块）
+		nudge_up 500
+		drag_rows "$d" "$dpi" handle 4 -1
+		expect_order "$d" "$s1,$s0,$s2,$sw,$s3"
 		# 不点「排序」，长按一行拖（和 iPhone 一样）：第二个拖回最上面
 		again --es screen sessions
 		drag_rows "$d" "$dpi" press 1 -1
-		expect_order "$d" "$s0,$s1,$sw,$s2"
+		expect_order "$d" "$s0,$s1,$s2,$sw,$s3"
 	fi
 	say "${d}：拖动调整先后试过了"
 }
@@ -651,6 +663,10 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		app --ez demo true --es screen terminal-keys
 		said 'terminal ready' 30 >/dev/null || die "${d}：收起键盘的终端没摆好"
 		shot "$d-terminal-keys"
+		# 并行评审有意见等着定的那个 Codex 会话（演示的 DemoReview）：终端上面那一排「交给 ChatGPT」「不交」
+		app --ez demo true --es screen terminal-review
+		said 'terminal ready' 30 >/dev/null || die "${d}：有评审意见的终端没摆好"
+		shot "$d-terminal-review"
 		motion_check "$d" 1
 		menu_check "$d"
 		app --ez demo true --es screen sorting
@@ -736,6 +752,9 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on content-desc "更换" || die "${d}：评审导图上找不到「更换」"
 		sleep 1
 		shot "$d-review-map-change"
+		# 评审导图顶上的「并行评审怎么用」点开了的样子
+		page "$d" review-guide --es tips off
+		shot "$d-review-guide"
 		page "$d" cost --ez days true
 		shot "$d-cost-days"
 		page "$d" cost --es scope d:5e1f0a2b3c4d6e7f
@@ -776,15 +795,21 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on content-desc "管理「工作室的 Mac mini」" || die "${d}：会话列表里找不到「⋯」"
 		sleep 1
 		shot "$d-machine-menu"
-		# 「⋯」里的「并行评审」：一句说明、关闭、这台手机看得到的 ChatGPT、Gemini 账号（工作室的 Mac mini 上请着「个人」），下面是模型、思考强度、
-		# 快速模式，点「模型」看能选哪些；两次都点最上面那一行回到上一层
+		# 「⋯」里的「并行评审」：三种工具的会话各一行（工作室的 Mac mini 上 Claude Code 的会话请着「个人」，Codex 的请着「工作」，Antigravity 的不评审）；
+		# 点 Claude Code 的会话：一句说明、不评审、这台手机看得到的 ChatGPT、Gemini 账号，下面是模型、思考强度、快速模式，点「模型」看能选哪些；
+		# 三次都点最上面那一行回到上一层
 		tap_on text "并行评审" || die "${d}：「⋯」里找不到「并行评审」"
 		sleep 1
 		shot "$d-machine-reviewer"
-		tap_on text "模型" || die "${d}：「并行评审」那一层找不到「模型」"
+		tap_on text "Claude Code 的会话" || die "${d}：「并行评审」那一层找不到「Claude Code 的会话」"
+		sleep 1
+		shot "$d-machine-reviewer-claude"
+		tap_on text "模型" || die "${d}：「Claude Code 的会话」那一层找不到「模型」"
 		sleep 1
 		shot "$d-machine-reviewer-model"
 		tap_on text "模型" || die "${d}：「模型」那一层找不到返回的那一行"
+		sleep 1
+		tap_on text "Claude Code 的会话" || die "${d}：「Claude Code 的会话」那一层找不到返回的那一行"
 		sleep 1
 		tap_on text "并行评审" || die "${d}：「并行评审」那一层找不到返回的那一行"
 		sleep 1

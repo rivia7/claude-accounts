@@ -141,7 +141,7 @@ fn shape(a: &[Allowed]) -> Vec<(String, Incoming)> {
     a.iter().map(|x| (x.peer.pid.clone(), x.peer.incoming)).collect()
 }
 
-/// 把会话的说明（`far::dir_doc`）封给每个允许接入的配对，一帧 ANNOUNCE。太大时不带内容简介再封一遍（`ANNOUNCE_MAX`）
+/// 把会话的说明（`far::dir_doc`）封给每个允许接入的配对，一帧 ANNOUNCE。太大时不带内容简介、评审意见的那几条再封一遍（`ANNOUNCE_MAX`）
 fn announce(meta: &Meta, said: &far::Said, allowed: &[Allowed]) -> Vec<u8> {
     // 这几个配对都在同一台服务器（同一个 Team）上：盐只要找一次
     let salt = allowed.first().and_then(|a| far::team_salt(a.peer.hub));
@@ -156,8 +156,9 @@ fn announce(meta: &Meta, said: &far::Said, allowed: &[Allowed]) -> Vec<u8> {
         json::dumps(&V::Dict(blobs), json::Fmt::new().utf8().compact())
     };
     let mut payload = sealed(said);
-    if payload.len() > ANNOUNCE_MAX && !said.topic.is_empty() {
-        payload = sealed(&far::Said { topic: String::new(), ..said.clone() });
+    if payload.len() > ANNOUNCE_MAX && (!said.topic.is_empty() || said.review.as_ref().is_some_and(|r| !r.items.is_empty())) {
+        let review = said.review.clone().map(|r| local::Review { items: Vec::new(), ..r });
+        payload = sealed(&far::Said { topic: String::new(), review, ..said.clone() });
     }
     ctl_frame(relay::F_ANNOUNCE, payload.as_bytes())
 }
@@ -277,8 +278,8 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
         }
         // 接入方发来的：只让看的，按键、改窗口大小的不转（它的窗口多小都不该影响会话）；问宿主状态的谁都不转；结束会话的（END）只转
         // 能操作的、说过 HELLO 的（终端里起的、远程启动的会话都是：能操作的本来就能在里面让程序退出；旧版只转远程启动的）；
-        // 起会话的（LAUNCH）、远程管理的（MANAGE）：只在启动器的通道上有用（launch.rs、ops.rs），也不转。改别名（RENAME）只转能操作的
-        // （不用先 HELLO：手机改个名字不用接进会话），贴图片（IMAGE）只转能操作的、接进来了的
+        // 起会话的（LAUNCH）、远程管理的（MANAGE）：只在启动器的通道上有用（launch.rs、ops.rs），也不转。改别名（RENAME）、定评审的意见交不交
+        // （REVIEW_SET）只转能操作的（不用先 HELLO：手机改个名字不用接进会话），贴图片（IMAGE）只转能操作的、接进来了的
         if fds[0].revents & (libc::POLLIN | BAD) != 0 {
             match tun.recv() {
                 Ok(Some(data)) => from_far.push(&data),
@@ -296,7 +297,7 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
                     Ok(Some((kind @ (local::INPUT | local::RESIZE | local::IMAGE), p))) if greeted && control => {
                         conn.send(&local::frame(kind, &p))
                     }
-                    Ok(Some((local::RENAME, p))) if control => conn.send(&local::frame(local::RENAME, &p)),
+                    Ok(Some((kind @ (local::RENAME | local::REVIEW_SET), p))) if control => conn.send(&local::frame(kind, &p)),
                     Ok(Some((local::DETACH, p))) if greeted => conn.send(&local::frame(local::DETACH, &p)),
                     Ok(Some((local::END, p))) if greeted && control => conn.send(&local::frame(local::END, &p)),
                     Ok(Some(_)) => {}
@@ -306,7 +307,7 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
             }
         }
         // 宿主发来的：只转输出、“会话结束了”、通知（会话里的钩子推的，宿主清理过）、会话的大小（给能缩放的接入方）、内容简介（会话的说明里
-        // 本来就给了这个配对）和给这一处的回话（图片贴进去了没有、现在的别名）
+        // 本来就给了这个配对）、并行评审等着定的意见（看得到终端的都看得到它们）和给这一处的回话（图片贴进去了没有、现在的别名、意见定下了没有）
         if fds[1].revents & (libc::POLLIN | BAD) != 0 {
             match conn.recv() {
                 Ok(Some(data)) => from_host.push(&data),
@@ -322,7 +323,9 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
                         | local::TOPIC
                         | local::PAST
                         | local::PASTED
-                        | local::RENAMED),
+                        | local::RENAMED
+                        | local::REVIEW
+                        | local::REVIEWED),
                         p,
                     ))) => tun.send(&local::frame(kind, &p)),
                     Ok(Some(_)) => {}
@@ -425,6 +428,7 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                     Ok(Some((local::TOPIC, p))) => at.said.topic = local::topic_text(&String::from_utf8_lossy(&p)),
                     Ok(Some((local::ALIAS, p))) => at.said.alias = local::alias_text(&String::from_utf8_lossy(&p)),
                     Ok(Some((local::TURN, p))) => at.said.turn = local::Turn::from_json(&p),
+                    Ok(Some((local::REVIEW, p))) => at.said.review = local::Review::from_json(&p),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(()) => {
@@ -442,13 +446,15 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                 for (_, n) in notes.drain(..) {
                     push_note(c, &at.meta, &link.allowed, &n);
                 }
-                // 内容简介、别名、局域网的地址、协作的队员这一轮变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔
-                // TOPIC_GAP 秒——别名是人改的、地址变了旧的就连不上了、队员做完了在等你（手机上要马上看到），隔得够久了马上说（`ALIAS_GAP`）
+                // 内容简介、别名、局域网的地址、协作的队员这一轮、评审等着定的意见变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间
+                // 至少隔 TOPIC_GAP 秒——别名是人改的、地址变了旧的就连不上了、队员做完了在等你、评审有意见等你定（别的机器、手机上要马上看到），隔得
+                // 够久了马上说（`ALIAS_GAP`）
                 let turned = |s: &far::Said| s.turn.as_ref().map(|t| (t.state, t.limit));
                 let quick = at.said.alias != told.alias
                     || at.said.lan != told.lan
                     || turned(&at.said) != turned(&told)
-                    || at.said.board != told.board;
+                    || at.said.board != told.board
+                    || at.said.review != told.review;
                 let gap = if quick { ALIAS_GAP } else { TOPIC_GAP };
                 if at.said != told && now - told_at >= gap {
                     c.out.extend(announce(&at.meta, &at.said, &link.allowed));

@@ -491,7 +491,7 @@ const CREDENTIALS: &[&str] = &[
 
 /// CREDENTIALS 里这台机器上有的，解开链接以后的路径（两种工具的沙箱都照解开以后的认）。解开以后是同一处的只留头一个，隔着别的
 /// 也是：Codex 的规则是一张表，同一个键写两遍整条 -c 都不认，评审就起不来
-fn credential_paths(home: &str) -> Vec<String> {
+pub(crate) fn credential_paths(home: &str) -> Vec<String> {
     let have = CREDENTIALS.iter().map(|p| path::join(home, p)).filter(|p| path::exists(p));
     let mut out: Vec<String> = Vec::new();
     for p in have.map(|p| path::realpath(&p)) {
@@ -587,7 +587,7 @@ pub fn untrusted_arg(dir: &str) -> String {
 /// CCA_DIR_PRIVATE 照这台机器上现在有的展开成具体的路径（agy 的规则里文件、目录写全路径，目录连同里面的都算，通配符只有整条
 /// 规则的 *）：结尾的 /** 去掉（就是那个目录），中间的 * 换成那一层现在有的目录（一个都没有就没有这一项），别的照写（还没有的
 /// 文件、目录也挡）
-fn private_paths(root: &str) -> Vec<String> {
+pub(crate) fn private_paths(root: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for p in CCA_DIR_PRIVATE {
         let mut found = vec![root.to_string()];

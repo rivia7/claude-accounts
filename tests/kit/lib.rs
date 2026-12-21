@@ -25,6 +25,7 @@ pub mod proc;
 pub mod pty;
 pub mod py;
 pub mod relay;
+pub mod reviewfake;
 pub mod sandbox;
 pub mod server;
 pub mod spec;

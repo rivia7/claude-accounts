@@ -321,7 +321,12 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
 
 宿主把每个会话的说明封给各个允许接入的配对：`{"v":1,"machine":机器名,"tool":工具,"name":账号的短名字,"cwd":文件夹,"since":开始的时间,
 "access":"control" | "view","aid":账号摘要,"end":true,"topic":内容简介,"alias":别名,"rename":true,"image":true,"lan":["IP:端口",…],
-"swarm":{"id":协作的编号,"role":"lead" | "worker","name":队员的名字,"board":看板的编号},"turn":{"state":…,"at":Unix 时间,"limit":true,"code":退出码}}`（没有邮箱；
+"swarm":{"id":协作的编号,"role":"lead" | "worker","name":队员的名字,"board":看板的编号},"turn":{"state":…,"at":Unix 时间,"limit":true,"code":退出码},
+"review":{"to":交给谁,"n":几条,"items":[{"id":编号,"text":头一行}]}}`（没有邮箱；
+`review` 是新加的，可以没有：并行评审有等着定交不交给会话里的模型的意见（Codex、Antigravity 的会话，docs/dev/review.md「远程会话里的按钮」）——`to` 是交给谁
+（`ChatGPT`、`Gemini`，一行、最多 16 个字），`n` 是一共几条（1～999），`items` 是前几条（最多 4 条：`id` 是意见的编号，0 起的整数，`text` 是它的头一行，最多 100 个字；
+说明太长时宿主不带这几条再封一遍，`items` 是空的）；只在能操作的配对的说明里有、有等着的才写，变了宿主再 ANNOUNCE（隔 1 秒就行：在等你定），样子不对的当没有。
+接入方照它给「交给 …」「不交」，按了发 REVIEW_SET（下面「两头之间的通道」）；
 `swarm`、`turn` 是多账号协作加的（docs/dev/swarm.md），可以没有：`swarm` 说这个会话在哪一次协作里——`id` 是协作的编号（16 个小写的十六进制字符），
 `role` 是 `lead`（领队）或者 `worker`（队员），`name` 只有队员有（1～24 个小写字母、数字、`-`，不以 `-` 开头），`board` 只有领队有、可以没有：这次协作的看板最新一条的编号
 （正整数；变了宿主再 ANNOUNCE，隔 1 秒就行，接入方看到变了再经 MANAGE 的 `swarm_board` 要）；样子不对的接入方当这个会话不在协作里，
@@ -398,9 +403,11 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `fp_threshold`（3.9.20 起，`k`：工具，`p`：1～99 的整数：模型检测的阈值，`cca [codex|agy] fingerprint threshold 百分比`，docs/dev/fingerprint.md「阈值」；手机只在「账号的状态」里有 `fp_threshold` 时给，旧版 cca 不认、回 `bad`）、
     `session_limit`（4.0.22 起，`i`：项（`max`、`gap`、`acct`、`burst`、`global`），`x`：0 起的整数，0 是不限：官方账号的会话限制，`cca session-limits 项 数`，
     docs/dev/usage.md「命令行会话登记」；超出那一项能设的范围、不认识的项是 `bad`；手机只在「账号的状态」里有 `session_limits` 时给，旧版 cca 不认、回 `bad`）、
-    `reviewer`（新加的，`on`：`true` 带 `a`（一个 ChatGPT、Gemini 账号）、`false` 不带：那台机器的 Claude Code 会话每做完一轮请哪个账号评审、不评审，`cca reviewer 工具:账号目录名|off`，docs/dev/review.md；
-    `true` 时还可以带 `m`（模型，最多 64 个字符，没有空白）、`e`（`low`、`medium`、`high`、`xhigh`、`max`）、`f`（快速模式：`true`、`false`），都可以是 `"default"`（改回默认的）：给哪几样就换哪几样，`cca reviewer 工具:账号目录名 --model m --effort e --fast on|off`，
-    样子不对是 `bad`；手机只在「账号的状态」的 `reviewer` 里有 `choices` 时给这三样；Claude 账号是 `unsupported`；手机只在「账号的状态」里有 `reviewer` 时给，旧版 cca 不认、回 `bad`）、
+    `reviewer`（新加的，`on`：`true` 带 `a`（一个账号）、`false` 不带；`t`（新加的，可以不带）：评审哪一种工具的会话，`claude`（不带就是它）、`codex`、`agy`——
+    那台机器上这种工具的会话每做完一轮请哪个账号评审、不评审，`cca [codex|agy] reviewer 工具:账号目录名|off`，docs/dev/review.md；`a` 和 `t` 是同一种工具的（自己评自己）是 `unsupported`，
+    别的 `t` 是 `bad`；手机只在「账号的状态」里有 `reviewers` 时给 `t`（旧版 cca 不认它、照旧当成 Claude Code 的会话：别给）；
+    `true` 时还可以带 `m`（模型，最多 64 个字符，没有空白）、`e`（`low`、`medium`、`high`、`xhigh`、`max`）、`f`（快速模式：`true`、`false`），都可以是 `"default"`（改回默认的）：给哪几样就换哪几样，`cca [codex|agy] reviewer 工具:账号目录名 --model m --effort e --fast on|off`，
+    样子不对是 `bad`；手机只在「账号的状态」里这种工具的那一份（`reviewers` 里的，没有 `reviewers` 的旧版 cca 是 `reviewer`）有 `choices` 时给这三样；手机只在「账号的状态」里有 `reviewer` 时给，旧版 cca 不认、回 `bad`）、
     `relay`、`relay_prefer`、`relay_speed`、`relay_ip`、`relay_test`（新加的，这个配对所在的 Team 的代理中转，docs/dev/relay.md；`w`：哪一边，`router` 是路由器上的、`local` 是内置代理的；`n`：哪个中转，「账号的状态」里 `relay` 那一边的一个 `id`，
     6 个小写十六进制字符）：`relay`（`n` 还可以是 `direct`：网络直连）换着用，`cca relay use`；`relay_prefer`（不带 `n`；「账号的状态」里
     `relay` 那一边有 `away` 时才有意义）几个 Team 都要经中转连的节点优先用这个配对的 Team 的中转，`cca relay prefer`；`relay_speed`（只有走 Cloudflare 的）在那台机器上测速、挑优选 IP，`cca relay speedtest`；`relay_ip`（只有走 Cloudflare 的，
@@ -503,10 +510,18 @@ RESIZE 是 `列(2) 行(2)`，后面可以多一个字节（后加的）：1 是�
   会话结束时删掉），把文件的路径当成一次粘贴敲给会话里的程序（程序开着括号粘贴时带上标记），回 PASTED `0x1c`：一个字节，0 贴上了、1 太大、
   2 不是认得的图片、3 会话里的程序不收图片、4 存不下（偏移对不上、半截又从 0 开始的也是 4）。
 
+并行评审的按钮（新加的，Codex、Antigravity 的会话：docs/dev/review.md「远程会话里的按钮」；旧的宿主不说 REVIEW，收到 REVIEW_SET 什么都不回）：
+- REVIEW `0x22`（宿主 → 接入方）：等着定交不交给会话里的模型的意见，内容是 JSON，和说明里的 `review` 一样（这里的 `items` 总是带着）；空的是没有了（定了、换了一轮、
+  评审关了）。说过 HELLO 的接入方都给（只看的也给：意见在终端里它也看得到；按钮只给能操作的）：接上时有就说一次（在回放前面），变了再说。
+- REVIEW_SET `0x10`（接入方 → 宿主）：定交不交，JSON `{"send": true | false, "ids": [意见的编号…]}`（`ids` 是 REVIEW、说明里给的编号，最多 64 个；没有、空的是现在等着的全部），
+  不用先 HELLO（像 RENAME：列表里按了就说，等回话就走）。宿主交给这个会话的评审，回 REVIEWED `0x23`：一个字节，0 定下了（交的随用户在会话里说的下一句话带给模型），
+  1 说的那几条已经不在等了（别处定过了、评审换了一轮：看最新的再定），2 这个会话没开评审、评审没有回应。一个连接上等到 REVIEWED 再送下一个：
+  几个一起等着时宿主谁先定下先回谁，不保证照送来的先后。
+
 对方能做什么由宿主那头把关（配对表里写的），两个方向的帧都一个个看过再转：
 - 接入方 → 宿主：只转头一个 HELLO、INPUT、RESIZE（内容原样，第 5 个字节也是）、DETACH，和能操作的配对在 HELLO 以后说的 END（说明里 `end` 是 true 的就是这些；4.0.17 及以前只转远程启动的会话上的）。
-  能操作的配对另转 RENAME（HELLO 以前也转）、IMAGE（HELLO 以后）。只让看的：HELLO 的标志上加“只看”（1）和“不算进窗口大小”（2），INPUT、RESIZE、END、RENAME、IMAGE 不转（它敲不进键、改不了名、贴不了图片，窗口多小也不让会话跟着变）；别的标志（“能缩放” 4、“回放要分段” 8）原样转
-- 宿主 → 接入方：只转 OUTPUT、EXIT、NOTIFY、SIZE、PAST、TOPIC、PASTED、RENAMED（宿主的状态里有账号的邮箱、完整的路径、进程号，不给；TOPIC 只看的也给：说明里本来就有）
+  能操作的配对另转 RENAME、REVIEW_SET（HELLO 以前也转）、IMAGE（HELLO 以后）。只让看的：HELLO 的标志上加“只看”（1）和“不算进窗口大小”（2），INPUT、RESIZE、END、RENAME、REVIEW_SET、IMAGE 不转（它敲不进键、改不了名、定不了评审的意见、贴不了图片，窗口多小也不让会话跟着变）；别的标志（“能缩放” 4、“回放要分段” 8）原样转
+- 宿主 → 接入方：只转 OUTPUT、EXIT、NOTIFY、SIZE、PAST、TOPIC、PASTED、RENAMED、REVIEW、REVIEWED（宿主的状态里有账号的邮箱、完整的路径、进程号，不给；TOPIC 只看的也给：说明里本来就有；REVIEW 只看的也给：意见在终端里它也看得到）
 - 不让接入的不给它 ANNOUNCE（服务器也就不给票据）
 
 ### 局域网直连

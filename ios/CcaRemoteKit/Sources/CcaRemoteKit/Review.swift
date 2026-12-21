@@ -2,7 +2,105 @@ import Foundation
 
 // 并行评审（docs/dev/review.md）放在账号的状态里的：请的那个账号用什么模型评审（宿主的 `reviewer` 里，status.rs 的 reviewer_of），评审过的会话、
 // 各自请过谁、结果怎样（宿主的 `reviews`，reviews_doc）。格式见 docs/dev/remote.md「手机上的账号」。「会话与评审」页和远程管理的菜单用它；
-// 请的是哪个账号在 Status.swift 的 HostReviewer
+// 请的是哪个账号在 Status.swift 的 HostReviewer、HostToolReviewer。
+// 会话里等着定交不交的意见（REVIEW、REVIEW_SET、REVIEWED 帧，会话的说明里的 `review`）：Review、ReviewDecision
+
+/// 并行评审等着定交不交给会话里的模型的意见（宿主的 REVIEW 帧、会话的说明里的 `review`；辅助程序 local.rs 的 `Review`）：交给谁（会话里的模型：
+/// ChatGPT、Gemini）、一共几条、前几条（编号、头一行）。JSON `{"to":"ChatGPT","n":2,"items":[{"id":3,"text":"…"}]}`。只有 Codex、Antigravity 的会话有
+/// （Claude Code 的在它的终端里问）
+public struct Review: Sendable, Equatable {
+    public struct Item: Sendable, Equatable, Identifiable {
+        /// 意见的编号（定交不交时说的是哪几条：ReviewDecision.payload）
+        public let id: Int
+        /// 这条意见的头一行（一行、最多 textMax 个字）
+        public let text: String
+
+        public init(id: Int, text: String) {
+            self.id = id
+            self.text = text
+        }
+    }
+
+    /// 交给谁：会话里的模型（ChatGPT、Gemini；一行、最多 toMax 个字）
+    public let to: String
+    /// 一共几条（不比 items 少，最多 nMax）
+    public let n: Int
+    /// 前几条（最多 itemsMax 条）
+    public let items: [Item]
+
+    /// 最多几条、每条最多几个字（辅助程序的 REVIEW_ITEMS、REVIEW_TEXT_MAX）；交给谁最多几个字、一共几条最多写多少
+    public static let itemsMax = 4
+    public static let textMax = 100
+    static let toMax = 16
+    static let nMax = 999
+
+    /// 照宿主的规矩清理（和 local.rs 的 Review::from_dict 一样）：编号是负的不要，只要前 itemsMax 条，每条一行最多 textMax 个字，一共几条
+    /// 不比给的少；交给谁是空的、一条都没有的是 nil（没有等着的）
+    public init?(to: String, n: Int, items: [Item]) {
+        let to = Self.line(to, Self.toMax)
+        let items = items.prefix(Self.itemsMax).filter { $0.id >= 0 }.map { Item(id: $0.id, text: Self.line($0.text, Self.textMax)) }
+        let n = max(min(max(n, 0), Self.nMax), items.count)
+        guard n > 0, !to.isEmpty else { return nil }
+        self.to = to
+        self.n = n
+        self.items = items
+    }
+
+    /// 说明里的、帧里的那个对象：不是对象、没有 to 的是 nil；items 里不是对象的、编号不是整数或是负的、没有 text 的那一条不要（只看前 itemsMax 项）
+    init?(json: Any?) {
+        guard let d = json as? [String: Any], let to = d["to"] as? String else { return nil }
+        let items = (d["items"] as? [Any] ?? []).prefix(Self.itemsMax).compactMap { x -> Item? in
+            guard let it = x as? [String: Any], let id = jsonInt(it["id"]), id >= 0, let text = it["text"] as? String else { return nil }
+            return Item(id: id, text: text)
+        }
+        self.init(to: to, n: jsonInt(d["n"]) ?? 0, items: items)
+    }
+
+    /// REVIEW 帧的内容（JSON）；空的、解不开的是 nil（没有等着的了）
+    static func parse(_ payload: Bytes) -> Review? {
+        guard !payload.isEmpty, let j = try? JSONSerialization.jsonObject(with: Data(payload)) else { return nil }
+        return Review(json: j)
+    }
+
+    /// 显示着的那几条的编号（定交不交时说的就是它们）
+    public var ids: [Int] { items.map(\.id) }
+
+    /// 换行、几个空白并成一个空格，去掉控制字符，最多 max 个字（local.rs 的 one_line）
+    static func line(_ s: String, _ max: Int) -> String {
+        clean(s.split(whereSeparator: \.isWhitespace).joined(separator: " "), max)
+    }
+}
+
+/// 定交不交的结果（宿主回的 REVIEWED，Attachment.decideReview）
+public enum ReviewDecision: String, Sendable, Equatable {
+    /// 定下了
+    case ok
+    /// 说的那几条已经不在等了（别处定过了，或者评审换了一轮）
+    case stale
+    /// 这个会话的并行评审没开着、接收进程没有回应（等了 wait 秒没回话的也算）
+    case off
+    /// 没送出去：断着、还没接上、只看的
+    case offline
+
+    /// 送出去以后最多等多久（秒）：没回话的当 off（宿主等接收进程 3 秒）
+    public static let wait = 15.0
+
+    /// REVIEWED 的那个字节（local.rs 的 REVIEW_OK…REVIEW_OFF）；认不出的当 off
+    static func reply(_ b: UInt8) -> ReviewDecision {
+        switch b {
+        case 0: return .ok
+        case 1: return .stale
+        default: return .off
+        }
+    }
+
+    /// REVIEW_SET 的内容：`{"send":交不交,"ids":[编号…]}`（编号去掉负的、重复的，最多 64 个；空的是现在等着的全部）
+    static func payload(send: Bool, ids: [Int]) -> Bytes {
+        var seen = Set<Int>()
+        let ids = ids.filter { $0 >= 0 && seen.insert($0).inserted }.prefix(64)
+        return Bytes(utf8: "{\"send\":\(send),\"ids\":[" + ids.map(String.init).joined(separator: ",") + "]}")
+    }
+}
 
 /// 一次评审的结果（宿主的 outcome_of 给的一个字母；Mac App 的 ReviewResult）
 public enum ReviewResult: String, Sendable, Equatable, CaseIterable {
@@ -22,7 +120,7 @@ public enum ReviewResult: String, Sendable, Equatable, CaseIterable {
     }
 }
 
-/// 会话用量的一项里「评审」那一样（宿主的 sess_review：`[评了几次, 几次有问题, 最后一次的结果]`）：这个 Claude Code 会话请别的账号评过几次
+/// 会话用量的一项里「评审」那一样（宿主的 sess_review：`[评了几次, 几次有问题, 最后一次的结果]`）：这个会话请别的账号评过几次
 public struct SessionReviewed: Sendable, Equatable {
     public let count: Int
     public let found: Int
@@ -65,7 +163,7 @@ public struct HostReviewRound: Sendable, Equatable {
 /// 请过的一个评审：一个对话一项（换了账号、对话太长换一个新的，各是一项）。宿主给的是 `[工具, 账号编号, 名字, 模型, 思考强度, 快速模式 1|0,
 /// 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]`
 public struct HostReviewTalk: Sendable, Equatable {
-    /// codex、agy
+    /// 评审用的工具：claude、codex、agy（被评审的会话以外的那两种）
     public let tool: String
     /// 账号在这个配对里的编号（AccountStatus.id）；不在那台电脑的账号表里了的（name 是那时的名字）、别的 Team 的（两样都没有）是 nil
     public let account: String?
@@ -107,10 +205,12 @@ public struct HostReviewTalk: Sendable, Equatable {
     }
 }
 
-/// 那台电脑上评审过的一个 Claude Code 会话（宿主的 reviews_doc 给的一项：`[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…]]`，取自
-/// `_gui state` 的 reviews，PROTOCOL 2.2）：「评审导图」里的一棵。不带会话的编号（同 HostSession）
+/// 那台电脑上评审过的一个会话（宿主的 reviews_doc 给的一项：`[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [评审…], 工具]`，取自
+/// `_gui state` 的 reviews，PROTOCOL 2.2；工具只有 Codex、Antigravity 的会话写，新版的 cca 才写）：「评审导图」里的一棵。不带会话的编号（同 HostSession）
 public struct HostReview: Sendable, Equatable, Identifiable {
-    /// Claude 账号在这个配对里的编号（AccountStatus.id）；不在那台电脑的账号表里了的是 nil（name 是那时的名字）
+    /// 被评审的会话是哪种工具的：claude、codex、agy（宿主给的第 7 样；没写的是 claude：旧版的宿主只评 Claude Code 的会话）
+    public let tool: String
+    /// 会话用的账号（这种工具的）在这个配对里的编号（AccountStatus.id）；不在那台电脑的账号表里了的是 nil（name 是那时的名字）
     public let account: String?
     public let name: String?
     /// 内容简介（会话的标题）；还没有标题的是 nil
@@ -130,7 +230,9 @@ public struct HostReview: Sendable, Equatable, Identifiable {
     static let scanMax = 50
     static let talksMax = 12
 
-    public init(account: String?, name: String? = nil, topic: String?, dir: String?, atEpoch: Double, by: [HostReviewTalk], index: Int) {
+    public init(account: String?, name: String? = nil, topic: String?, dir: String?, atEpoch: Double, by: [HostReviewTalk], index: Int,
+                tool: String = "claude") {
+        self.tool = tool
         self.account = account
         self.name = name
         self.topic = topic
@@ -140,13 +242,15 @@ public struct HostReview: Sendable, Equatable, Identifiable {
         self.index = index
     }
 
-    /// 不是六样的、没有时间的、一个评审都没有的不要
+    /// 不是六样的、没有时间的、一个评审都没有的不要；第 7 样（工具）不是字的、空的当 claude
     init?(json x: Any?, index: Int) {
         guard let l = x as? [Any], l.count >= 6, let at = finiteNumber(l[4]) else { return nil }
         let by = (l[5] as? [Any] ?? []).suffix(Self.talksMax).compactMap(HostReviewTalk.init(json:))
         guard !by.isEmpty else { return nil }
+        let tool = l.count > 6 ? Texts0.nonEmpty(clean(l[6], 16)) : nil
         self.init(account: (l[0] as? String).flatMap { lowerHex($0, 16) ? $0 : nil }, name: Texts0.nonEmpty(clean(l[1], 64)),
-                  topic: Texts0.nonEmpty(clean(l[2], HostSession.topicMax)), dir: Texts0.nonEmpty(clean(l[3], 256)), atEpoch: at, by: by, index: index)
+                  topic: Texts0.nonEmpty(clean(l[2], HostSession.topicMax)), dir: Texts0.nonEmpty(clean(l[3], 256)), atEpoch: at, by: by, index: index,
+                  tool: tool ?? "claude")
     }
 
     /// 宿主给的那一串；不是数组的是空的

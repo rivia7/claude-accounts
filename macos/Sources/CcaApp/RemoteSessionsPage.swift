@@ -800,13 +800,25 @@ private struct RemoteTeamTag: View {
 
 /// 一个会话：状态点、名字，内容简介（会话的标题，有才有），在哪个文件夹、开了多久、这次花了多少（这台 Mac 上的，记下了才有）；右边是「接入」
 /// （那台机器只让看时是「只看」），接不上时说原因。结束得了的会话还有「结束…」（等于关掉它的终端；cca 先问一句）：这台 Mac 上的，
-/// 别的机器上能操作、那边说结束得了的（`AppModel.canEndRemote`）。
+/// 别的机器上能操作、那边说结束得了的（`AppModel.canEndRemote`）。评审有意见等着定交不交的（Codex、Antigravity 的会话）底下多一行（RemoteReviewStrip）
 private struct RemoteSessionLine: View {
     @Environment(AppModel.self) private var model
     let session: RemoteSession
     let now: Double
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            line
+            if let review = model.remoteReview(session) {
+                // 和名字那一列对齐（状态点 8 + 间距 10）
+                RemoteReviewStrip(session: session, review: review).padding(.leading, 18).padding(.bottom, 4)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var line: some View {
         let detail = Texts.remoteDetail(session, now: now, usd: model.remoteUSD(session))
         let canEnd = model.canEndRemote(session)
         // 这个会话在这里已经接着（开着它的终端、还没断开）：右边是「切换」，不再接一次
@@ -876,7 +888,44 @@ private struct RemoteSessionLine: View {
         }
         .font(.callout)
         .frame(minHeight: 34)
+    }
+}
+
+/// 评审等着定的意见（`remote list --json` 的会话的 `review`，PROTOCOL 9.1；Codex、Antigravity 的会话，这台 Mac 能操作的才有）：一行说几条、等着定交不交给谁，
+/// 后面接第一条（放不下的截掉，鼠标指着看列出来的几条），右边「交给 ChatGPT」「不交」（`cca remote review`：定的是列出来的这几条，交的随会话的下一句话带去）。
+/// 会话那一行底下、接着它的终端上面各一行；不画框、不上色，和别的说明一样是一行字
+struct RemoteReviewStrip: View {
+    @Environment(AppModel.self) private var model
+    let session: RemoteSession
+    let review: RemoteReview
+
+    var body: some View {
+        let busy = model.remoteReviewPending.contains(session.id)
+        HStack(spacing: 10) {
+            Image(systemName: "text.bubble")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Self.line(review)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(Texts.reviewWaitingHelp(review))
+            Spacer(minLength: 8)
+            GlassRow(spacing: 10) {
+                RowAction(Texts.reviewPass(review.to), systemImage: "paperplane") { model.decideRemoteReview(session, send: true) }
+                    .help(Texts.reviewPassHelp(review.to))
+                RowAction(Texts.reviewDecline, systemImage: "xmark.circle") { model.decideRemoteReview(session, send: false) }
+                    .help(Texts.reviewDeclineHelp(review.to))
+            }
+            .disabled(busy)
+        }
+        .font(.callout)
         .accessibilityElement(children: .contain)
+    }
+
+    /// 「评审有 3 条意见等着定交不交给 ChatGPT：第一条」，第一条的字淡一些（全屏时浮着的那一排也用它）
+    static func line(_ r: RemoteReview) -> Text {
+        let first = Text(r.firstText.map { "：" + $0 } ?? "").foregroundStyle(.secondary)
+        return Text("\(Texts.reviewWaiting(r.count, to: r.to))\(first)")
     }
 }
 
@@ -1406,6 +1455,7 @@ private struct RemoteTerminalPane: View {
                 VStack(alignment: .leading, spacing: 12) {
                     header
                     ended
+                    if let s = liveSession, let r = model.remoteReview(s) { RemoteReviewStrip(session: s, review: r) }
                 }
                 .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
             }
@@ -1414,11 +1464,15 @@ private struct RemoteTerminalPane: View {
                 // 黑底只铺到这一栏的边上：`background(Color)` 默认铺进安全区，贴着侧栏时会铺到侧栏底下，侧栏的玻璃跟着发灰
                 .background { Color(nsColor: TerminalSurface.background) }
                 .accessibilityLabel("终端：" + Texts.remoteName(model.remoteSessionNow(terminal)))
-                // 浮在终端上面，不挤占它：出现、消失时终端的行数不变
-                .overlay(alignment: .top) { if full { fullScreenNotice } }
-                // 浮着的提示：接着的时候浮在终端这一块的顶上（不压着最下面的输入框、上面的标签和标题），和终端一样照深色画；
-                // 断开了的照常在详情那一栏底下（ToastHost.overTerminal）
-                .overlay { if ToastHost.overTerminal(model) { ToastHost(edge: .top).environment(\.colorScheme, .dark) } }
+                // 浮在终端上面，不挤占它：出现、消失时终端的行数不变。
+                // 浮着的提示：接着的时候浮在终端这一块的顶上（不压着最下面的输入框、上面的标签和标题），和终端一样照深色画；全屏时顶上有那一排
+                // （评审的意见等着定）就接在它下面，不叠在一起。断开了的照常在详情那一栏底下（ToastHost.overTerminal）
+                .overlay(alignment: .top) {
+                    VStack(spacing: 0) {
+                        if full { fullScreenNotice }
+                        if ToastHost.overTerminal(model) { ToastHost(edge: .top).environment(\.colorScheme, .dark) }
+                    }
+                }
         }
         // 点了「全屏」「退出全屏」的按钮以后键盘焦点放回终端，接着打字
         .onChange(of: full) { _, _ in
@@ -1427,6 +1481,11 @@ private struct RemoteTerminalPane: View {
     }
 
     private var place: String { model.remotePlace(terminal) }
+
+    /// 接着的这个会话在最近一次查到的列表里的样子（评审等着定的意见只认它的：接入时记下的那一份早就过时了）；终端断开了的不给
+    private var liveSession: RemoteSession? {
+        terminal.hasEnded ? nil : model.remote.doc?.session(terminal.session.id)
+    }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -1472,11 +1531,41 @@ private struct RemoteTerminalPane: View {
     }
 
     /// 全屏时浮在终端上面的一排玻璃：会话结束了、连接断了、终端没打开时说一句（和平时那一行同样的说法），带「重新接入」（还在列表里、接得上时）、
-    /// 「关闭」（有别的终端开着时换到旁边那个，照样全屏）、「退出全屏」。接着的时候没有这一排，整块都是终端。照深色画（底下是终端的黑底）
+    /// 「关闭」（有别的终端开着时换到旁边那个，照样全屏）、「退出全屏」。接着的时候只有评审有意见等着定时才有这一排（同 RemoteReviewStrip：一句、「交给 …」「不交」），
+    /// 别的时候整块都是终端。照深色画（底下是终端的黑底）
     @ViewBuilder
     private var fullScreenNotice: some View {
         let failure: String? = { if case .failed(let m) = terminal.status { return m } else { return nil } }()
-        if terminal.hasEnded {
+        if let s = liveSession, let r = model.remoteReview(s) {
+            let busy = model.remoteReviewPending.contains(s.id)
+            GlassRow {
+                HStack(spacing: 8) {
+                    Image(systemName: "text.bubble").foregroundStyle(.secondary)
+                    RemoteReviewStrip.line(r)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .help(Texts.reviewWaitingHelp(r))
+                .padding(.horizontal, 14).padding(.vertical, 3)
+                .frame(maxHeight: .infinity)
+                .glassEffect(.regular, in: .capsule)
+                Button(Texts.reviewPass(r.to)) { model.decideRemoteReview(s, send: true) }
+                    .buttonStyle(.glass)
+                    .help(Texts.reviewPassHelp(r.to))
+                    .disabled(busy)
+                Button(Texts.reviewDecline) { model.decideRemoteReview(s, send: false) }
+                    .buttonStyle(.glass)
+                    .help(Texts.reviewDeclineHelp(r.to))
+                    .disabled(busy)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .buttonBorderShape(.capsule)
+            .font(.callout)
+            .controlSize(.regular)
+            .padding(.horizontal, 16).padding(.top, 14)
+            .environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .contain)
+        } else if terminal.hasEnded {
             GlassRow {
                 HStack(spacing: 8) {
                     Image(systemName: failure == nil ? "info.circle" : "exclamationmark.triangle")

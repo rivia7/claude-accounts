@@ -10,6 +10,7 @@ import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.UsageWeeks
+import com.cca.remote.kit.reviewerBlocks
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.costMenuName
 
@@ -507,15 +508,15 @@ object Pages {
     data class Reviews(val items: List<ReviewedItem>, val leftOut: List<Peer>)
 
     /**
-     * 评审导图（各台电脑放上来的 reviews，每台最后评审的几个）：放在一起，最后评审的在前。leftOut：太长、没放上来的电脑。Claude 账号不在账号
-     * 列表里了的会话，一台电脑经几个 Team 配对时每一份里都有：只留头一份（同一刻评完、同一个标题和目录的）
+     * 评审导图（各台电脑放上来的 reviews，每台最后评审的几个）：放在一起，最后评审的在前。leftOut：太长、没放上来的电脑。账号不在账号列表里了的
+     * 会话，一台电脑经几个 Team 配对时每一份里都有：只留头一份（同一种工具、同一刻评完、同一个标题和目录的）
      */
     fun reviews(hosts: List<Pair<Peer, HostStatus>>): Reviews {
         val seen = HashSet<List<Any?>>()
         val items = ArrayList<ReviewedItem>()
         for ((p, st) in hosts) {
             for (r in st.reviews) {
-                if (r.account == null && !seen.add(listOf(r.atEpoch, r.name, r.topic, r.dir))) continue
+                if (r.account == null && !seen.add(listOf(r.atEpoch, r.tool, r.name, r.topic, r.dir))) continue
                 items.add(ReviewedItem(p, st, r))
             }
         }
@@ -523,21 +524,24 @@ object Pages {
         return Reviews(items.sortedByDescending { it.review.atEpoch }, hosts.filter { it.second.reviewsLeftOut }.map { it.first })
     }
 
-    /** 有没有评审导图可看（Mac App 的 reviewsAvailable）：电脑上的 cca 有并行评审（给了请的是哪个账号，开没开都算），或者有评审过的会话 */
+    /**
+     * 有没有评审导图可看（Mac App 的 reviewsAvailable）：电脑上的 cca 有并行评审（给了请的是哪个账号，开没开都算；三种工具的会话各一份的也算），
+     * 或者有评审过的会话
+     */
     fun reviewsOffered(hosts: List<Pair<Peer, HostStatus>>): Boolean =
-        hosts.any { (_, st) -> st.reviewer != null || st.reviews.isNotEmpty() || st.reviewsLeftOut }
+        hosts.any { (_, st) -> st.reviewerBlocks.isNotEmpty() || st.reviews.isNotEmpty() || st.reviewsLeftOut }
 
-    /** 并行评审开着，或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口 */
-    fun reviewsInUse(hosts: List<Pair<Peer, HostStatus>>): Boolean =
-        hosts.any { (_, st) -> (st.reviewer ?: HostReviewer.Off) != HostReviewer.Off || st.reviews.isNotEmpty() }
+    /** 并行评审开着（哪种工具的会话开着都算），或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口 */
+    fun reviewsInUse(hosts: List<Pair<Peer, HostStatus>>): Boolean = hosts.any { (_, st) -> st.reviewerOn || st.reviews.isNotEmpty() }
 
-    /** 评审导图顶上列哪几台电脑（现在请谁评审）：给了请的是谁的；一台电脑经几个 Team 配对时只列一次，留看得到评审账号的那一份 */
+    /** 评审导图顶上列哪几台电脑（现在请谁评审）：给了请的是谁的；一台电脑经几个 Team 配对时只列一次，留看得到的评审账号最多的那一份 */
     fun reviewerHosts(hosts: List<Pair<Peer, HostStatus>>): List<Pair<Peer, HostStatus>> {
+        fun seen(st: HostStatus): Int = st.reviewerBlocks.count { it.reviewer.accountID != null }
         val out = ArrayList<Pair<Peer, HostStatus>>()
         for (h in hosts) {
-            if (h.second.reviewer == null) continue
+            if (h.second.reviewerBlocks.isEmpty()) continue
             val i = out.indexOfFirst { it.first.fp == h.first.fp }
-            if (i < 0) out.add(h) else if (out[i].second.reviewer?.accountID == null && h.second.reviewer?.accountID != null) out[i] = h
+            if (i < 0) out.add(h) else if (seen(h.second) > seen(out[i].second)) out[i] = h
         }
         return out
     }
@@ -552,3 +556,6 @@ object Pages {
     /** 列出来的账号里有几台电脑：两台以上时每一行写上是哪台电脑的（几台电脑上都有的那几个不写） */
     fun machines(rows: List<HostedAccount>): Int = rows.map { it.peer.pid }.toSet().size
 }
+
+/** 并行评审开着：哪种工具的会话请了评审都算（旧版的 cca 只有 Claude Code 的那一份；iPhone 的 HostStatus.reviewerOn） */
+val HostStatus.reviewerOn: Boolean get() = reviewerBlocks.any { it.reviewer != HostReviewer.Off }

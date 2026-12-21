@@ -85,7 +85,7 @@ pub fn cmd_remote_set(args: &[String]) -> R<()> {
 }
 
 /// 列表里的一行：编号的前 8 位、用户起的别名（有才写）、工具、账号、文件夹、几点开始的、现在谁接着、这次花了多少（`hosted_usd`，有才写）；
-/// 会话走哪个 Team 的服务器中转时带上它的名字；最后是会话的内容简介（`topic_tail`，有才写）
+/// 会话走哪个 Team 的服务器中转时带上它的名字；并行评审有等着定的意见时说一句（`review_tail`）；最后是会话的内容简介（`topic_tail`，有才写）
 pub fn row(s: &Status) -> String {
     let team = relay::session_hub(&s.meta.tool, &s.meta.key).map(|k| format!("  「{}」", relay::team_name(k))).unwrap_or_default();
     let cwd = home_tilde(&s.meta.cwd);
@@ -98,7 +98,7 @@ pub fn row(s: &Status) -> String {
     };
     let usd = hosted_usd(s).map(|u| format!("  本次 {}", crate::cmd::cost::fmt::money(u))).unwrap_or_default();
     format!(
-        "{}  {}{}  {}  {}  {} 开始  {}{}{}{}",
+        "{}  {}{}  {}  {}  {} 开始  {}{}{}{}{}",
         &s.meta.sid[..8],
         far::alias_head(&s.alias),
         s.meta.tool,
@@ -108,6 +108,7 @@ pub fn row(s: &Status) -> String {
         who,
         usd,
         team,
+        far::review_tail(s.review.as_ref()),
         topic_tail(&s.topic)
     )
 }
@@ -248,8 +249,13 @@ pub fn cmd_remote_notify(args: &[String]) -> R<()> {
 
 /// 这个进程往上的各层父进程（最近的在前）：最多 64 层，到 1 号进程、问不到为止
 pub fn ancestors() -> Vec<i64> {
+    ancestors_of(i64::from(std::process::id()))
+}
+
+/// pid 这个进程往上的各层父进程（同上；并行评审照它认连上来的是不是自己起的那个工具：review/serve.rs、review/claude.rs）
+pub fn ancestors_of(pid: i64) -> Vec<i64> {
     let mut up = Vec::new();
-    let mut pid = i64::from(std::process::id());
+    let mut pid = pid;
     for _ in 0..64 {
         match parent_of(pid) {
             Some(p) if p > 1 => pid = p,
@@ -367,6 +373,8 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
             // swarm：在哪一次多账号协作里、是领队还是哪个队员；turn：协作的队员这一轮怎么样了（不是队员、旧版的宿主是 null）
             entry.set("swarm", swarm_v(s.meta.swarm.as_ref()));
             entry.set("turn", s.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc())));
+            // review：并行评审等着定交不交的意见（Codex、Antigravity 的会话；没有、宿主是旧版的是 null）：`cca remote review` 定
+            entry.set("review", review_v(s.review.as_ref()));
             sessions.push(entry);
         }
     }
@@ -447,8 +455,13 @@ pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
         "state" => far_state(f.online, f.busy), "access" => if f.view_only { "view" } else { "control" },
         "team" => team, "topic" => topic_v(&f.topic), "alias" => topic_v(&f.alias), "can_rename" => f.rename,
         "can_image" => f.image, "can_end" => f.end, "swarm" => swarm_v(f.swarm.as_ref()),
-        "turn" => f.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc()))
+        "turn" => f.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc())), "review" => review_v(f.review.as_ref())
     }
+}
+
+/// 并行评审等着定交不交的意见（PROTOCOL 9.1 的 `review`）：交给谁、一共几条、前几条（编号、头一行）；没有是 null
+fn review_v(r: Option<&local::Review>) -> V {
+    r.map_or(V::None, |r| V::Dict(r.to_dict()))
 }
 
 /// 会话在哪一次多账号协作里（PROTOCOL 9.1 的 `swarm`）：编号、领队还是队员、队员的名字（领队的是 null）；不在协作里是 null

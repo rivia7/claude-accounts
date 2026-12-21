@@ -2783,7 +2783,9 @@ fn session_topics(t: &mut Ctx) {
     assert!(others.iter().all(|r| !r.obj().contains_key("reviewed") && !r.obj().contains_key("review_of")));
     let codexes = rows(&fx, "codex");
     assert_eq!(col(&codexes, "topic"), list![Value::Null, "加一个 开关", "看一下构建"], "评审自己的对话没有自己的标题");
-    assert_eq!(codexes.list()[0]["review_of"], obj! { "session" => sids[0].as_str(), "topic" => "修复登录" });
+    // 评的是哪种工具的会话（tool）：记录里没写的是旧版记下的 Claude Code 的会话
+    let of = obj! { "session" => sids[0].as_str(), "tool" => "claude", "topic" => "修复登录" };
+    assert_has(&codexes.list()[0]["review_of"], of, "评审自己的对话说评的是哪个会话");
 
     let table = run(&fx, "claude", &["table", "200", "20", "time"]);
     let head: Vec<&str> = table.lines().nth(1).expect("表头").split("  ").map(str::trim).filter(|s| !s.is_empty()).collect();

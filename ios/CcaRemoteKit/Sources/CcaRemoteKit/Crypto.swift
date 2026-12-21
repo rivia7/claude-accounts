@@ -264,10 +264,13 @@ public struct SessionInfo: Sendable, Equatable {
     public let swarm: SwarmTag?
     /// 协作的队员这一轮怎么样了（说明里的 turn，只有队员有）：旧版的宿主不给、状态认不出是 nil（当在干活）
     public let turn: SwarmTurn?
+    /// 并行评审有等着定交不交给会话里的模型的意见（说明里的 review：只给能操作的配对，只有 Codex、Antigravity 的会话有；Review.swift）：会话列表里
+    /// 说一句。没有、只让看的、旧版的宿主不给是 nil；接着的终端照宿主说的 REVIEW 帧（Attachment.onReview）
+    public let review: Review?
 
     public init(machine: String, tool: String, name: String, cwd: String, since: Double, viewOnly: Bool, aid: String = "", canEnd: Bool = false,
                 topic: String = "", alias: String = "", canRename: Bool = false, canImage: Bool = false, lan: [String] = [],
-                swarm: SwarmTag? = nil, turn: SwarmTurn? = nil) {
+                swarm: SwarmTag? = nil, turn: SwarmTurn? = nil, review: Review? = nil) {
         self.machine = machine
         self.tool = tool
         self.name = name
@@ -283,6 +286,7 @@ public struct SessionInfo: Sendable, Equatable {
         self.lan = Array(lan.filter { Lan.parse($0) != nil }.prefix(Self.lanMax))
         self.swarm = swarm
         self.turn = turn
+        self.review = viewOnly ? nil : review
     }
 }
 
@@ -362,7 +366,13 @@ func dirKeys(_ p: Bytes) -> SealKeys {
 }
 
 func dirOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> SessionInfo? {
-    guard let pt = unseal("cca-remote-dir", keys, [pid, sid], blob), let j = parsed(pt), jsonInt(j["v"]) == 1 else { return nil }
+    guard let pt = unseal("cca-remote-dir", keys, [pid, sid], blob), let j = parsed(pt) else { return nil }
+    return dirInfo(j)
+}
+
+/// 解开的说明（JSON）读成 SessionInfo：不是 v1 的是 nil
+func dirInfo(_ j: [String: Any]) -> SessionInfo? {
+    guard jsonInt(j["v"]) == 1 else { return nil }
     let since = jsonNumber(j["since"]).flatMap { $0.isFinite ? $0 : nil } ?? 0
     let aid = (j["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? ""
     // 内容简介、别名：换行、几个空白并成一个空格（宿主那边也这样做过；别的宿主送来的照样整理）
@@ -373,5 +383,5 @@ func dirOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Sessio
                        topic: clean(topic, SessionInfo.topicMax), alias: clean(line(j["alias"]), SessionInfo.aliasMax),
                        canRename: jsonBool(j["rename"]) == true, canImage: jsonBool(j["image"]) == true,
                        lan: (j["lan"] as? [Any] ?? []).compactMap { $0 as? String },
-                       swarm: SwarmTag(json: j["swarm"]), turn: SwarmTurn(json: j["turn"]))
+                       swarm: SwarmTag(json: j["swarm"]), turn: SwarmTurn(json: j["turn"]), review: Review(json: j["review"]))
 }

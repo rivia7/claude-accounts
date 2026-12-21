@@ -1,8 +1,9 @@
 import CcaRemoteKit
 import Foundation
 
-// 并行评审的字：远程管理菜单里的「并行评审」、「会话与评审」页的「评审导图」和会话那几行里的评审。Mac App 的 ReviewTexts.swift 里同名的几个
-// 说法一样（手机上多说是哪台电脑、这台手机看不到的账号），Android 的 ui/ReviewTexts.kt 照这一份一字不差。
+// 并行评审的字：远程管理菜单里的「并行评审」、「会话与评审」页的「评审导图」「并行评审怎么用」和会话那几行里的评审、终端上面等着定的意见那一排。
+// Mac App 的 ReviewTexts.swift 里同名的几个说法一样（手机上多说是哪台电脑、这台手机看不到的账号；「并行评审怎么用」的几步、那一排的字一字不差），
+// Android 的 ui/ReviewTexts.kt 照这一份一字不差。
 
 extension Texts {
     // MARK: 请谁评审、用什么模型（宿主的 reviewer）
@@ -28,8 +29,27 @@ extension Texts {
         return [accounts.first { $0.id == id }.map(reviewerChoice) ?? "已打开", used].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    /// 选之前先说清楚的那一句
-    static let reviewerNote = "Claude Code 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"
+    /// 选之前先说清楚的那一句（tool：评哪种工具的会话）
+    static func reviewerNote(_ tool: String = "claude") -> String {
+        "\(cliProduct(tool) ?? tool) 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"
+    }
+
+    /// 三种工具的会话各选一份时（宿主的 reviewers）一份的叫法：评哪种工具的会话（Mac 的 Texts.reviewerFor）
+    static func reviewerFor(_ reviewed: String) -> String { "\(cliProduct(reviewed) ?? reviewed) 的会话" }
+    /// 这种工具的会话不请评审（Mac 的 Texts.reviewerOff）
+    static let reviewerOff = "不评审"
+
+    /// 「⋯」里「并行评审」下面那一行，三种工具的会话各选一份时：哪几种开着（Claude Code、Codex 的会话有评审）；都关着是「关闭」
+    static func reviewerSummary(_ blocks: [HostToolReviewer]) -> String {
+        let on = blocks.filter { $0.reviewer != .off }.map { cliProduct($0.tool) ?? $0.tool }
+        return on.isEmpty ? "关闭" : on.joined(separator: "、") + " 的会话有评审"
+    }
+
+    /// 选的账号当不了这种工具的会话的评审（MANAGED 的 unsupported：同一种工具的、认不出的）
+    static func reviewerUnsupported(_ tool: String) -> String {
+        let can = HostReviewer.tools(reviewing: tool).map(toolName)
+        return can.isEmpty ? "这个账号不能当评审" : "这个账号不能当评审（只有 \(can.joined(separator: "、")) 账号可以）"
+    }
 
     /// 「模型」「思考强度」的选项：默认的注明；nil 是没另外设（第三方 API 账号）
     static func reviewerOption(_ value: String?, usual: String?) -> String {
@@ -43,17 +63,37 @@ extension Texts {
         [model, effort, fast ? "Fast" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// 评审导图顶上一台电脑的那一行：现在请谁、用什么模型（Mac 的 Texts.reviewerNow）
+    /// 评审导图顶上一台电脑的那一行：现在请谁、用什么模型（Mac 的 Texts.reviewerNow；旧版的 cca：只有 Claude Code 的会话那一份）
     static func reviewerLine(_ r: HostReviewer, accounts: [AccountStatus], knobs: HostReviewerKnobs?) -> String {
         switch r {
-        case .off: return "并行评审关着：新启动的会话不会评审。"
+        case .off: return reviewerAllOff
         case .gone(let t): return "现在请的是 \(toolName(t)) 的账号，已不在列表中：换一个，或者关掉。"
         case .hidden(let t): return "现在请的是 \(toolName(t)) 的账号，这台手机看不到是哪个。"
         case .account(let t, let id):
             guard let a = accounts.first(where: { $0.id == id }) else { return "现在请的是 \(toolName(t)) 的账号，这台手机看不到是哪个。" }
-            let used = knobs.map { reviewerKnobs(model: $0.now.model ?? "账号自己的模型", effort: $0.now.effort, fast: $0.now.fast) }
-            return "现在请 \(toolName(t)) · \(a.name) 评审" + (used.map { "，用 \($0)。" } ?? "。")
+            return "现在请 \(toolName(t)) · \(a.name) 评审" + reviewerUsed(knobs)
         }
+    }
+
+    /// 三种工具的会话各选一份时那一行里的一句（Mac 的 Texts.reviewerNow(for:)）：「Codex 的会话请 Claude · 工作 评审，用 opus · high。」
+    static func reviewerLine(for reviewed: String, _ r: HostReviewer, accounts: [AccountStatus], knobs: HostReviewerKnobs?) -> String {
+        let who = reviewerFor(reviewed)
+        switch r {
+        case .off: return "\(who)不评审。"
+        case .gone(let t): return "\(who)请的是 \(toolName(t)) 的账号，已不在列表中：换一个，或者关掉。"
+        case .hidden(let t): return "\(who)请的是 \(toolName(t)) 的账号，这台手机看不到是哪个。"
+        case .account(let t, let id):
+            guard let a = accounts.first(where: { $0.id == id }) else { return "\(who)请的是 \(toolName(t)) 的账号，这台手机看不到是哪个。" }
+            return "\(who)请 \(toolName(t)) · \(a.name) 评审" + reviewerUsed(knobs)
+        }
+    }
+
+    /// 哪一份都没开（Mac 的 Texts.reviewerAllOff）
+    static let reviewerAllOff = "并行评审关着：新启动的会话不会评审。"
+
+    /// 「，用 gpt-6.3-astra · xhigh · Fast。」；旧版的 cca、看不到的账号没给模型时只有句号
+    private static func reviewerUsed(_ knobs: HostReviewerKnobs?) -> String {
+        knobs.map { "，用 \(reviewerKnobs(model: $0.now.model ?? "账号自己的模型", effort: $0.now.effort, fast: $0.now.fast))。" } ?? "。"
     }
 
     // MARK: 评审导图（宿主的 reviews）
@@ -61,16 +101,62 @@ extension Texts {
     static let sessionsViewUsage = "用量"
     static let sessionsViewMap = "评审导图"
 
-    static let reviewMapSubtitle = "各台电脑上最近评审过的 Claude Code 会话，最后评审的在前；记录只在那台电脑上，没有对话和意见的内容。"
+    static let reviewMapSubtitle = "各台电脑上最近评审过的会话，最后评审的在前；记录只在那台电脑上，没有对话和意见的内容。"
 
-    static let reviewMapTip = "上面是 Claude Code 的会话，下面连着的是请过的评审：每张卡片是评审的一个对话，换了账号、对话太长时会另起一个。"
+    static let reviewMapTip = "上面是评审过的会话（Claude Code、Codex 或 Antigravity 的），下面连着的是请过的评审：每张卡片是评审的一个对话，换了账号、对话太长时会另起一个。"
         + "圆点是最后几次的结果，点击卡片查看各是什么时候、有几条。"
 
-    /// 一个评过的会话都没有时。手机分不出是没有还是电脑上的 cca 太旧，两样一起说
+    /// 一个评过的会话都没有时（on：有一种工具的会话选了评审）。手机分不出是没有还是电脑上的 cca 太旧，两样一起说
     static func reviewMapEmpty(on: Bool) -> String {
-        (on ? "还没有评审过的会话：新启动的 Claude Code 会话每做完一轮，结果显示在这里。"
-            : "还没有评审过的会话。打开并行评审以后，新启动的 Claude Code 会话每做完一轮就请选定的 ChatGPT 或 Gemini 账号看一遍，结果显示在这里。")
+        (on ? "还没有评审过的会话：选了评审的那几种工具，新启动的会话每做完一轮，结果显示在这里。"
+            : "还没有评审过的会话。给一种工具的会话选了评审账号（另一种工具的）以后，新启动的会话每做完一轮就请它看一遍，结果显示在这里。")
             + "电脑上的 cca 要比 4.1.0 新才会上传。"
+    }
+
+    /// 导图里被评审的那个会话的第二行（Mac 的 Texts.reviewSessionLine）：「Codex · 账号名 · ~/work/api」
+    static func reviewSessionLine(_ r: HostReview, who: String, path: String?) -> String {
+        ([cliProduct(r.tool) ?? r.tool, who] + [path].compactMap { $0 }).joined(separator: " · ")
+    }
+
+    // MARK: 并行评审怎么用（导图顶上那一块）
+
+    static let reviewGuideTitle = "并行评审怎么用"
+    static let reviewGuideSteps = [
+        "开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审",
+        "每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果",
+        "Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型",
+        "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」",
+        "每一轮的对话会发给评审的那一家，用那个账号的额度",
+    ]
+    /// 只有手机上有的最后一句（Mac 上说的是设置里的「并行评审」）
+    static let reviewGuideWhere = "在哪选：电脑名字右边的「⋯」里的「并行评审」（电脑要允许这台手机远程管理），或者电脑的终端里的 cca reviewer、cca codex reviewer、cca agy reviewer"
+
+    // MARK: 远程会话里等着定的意见（宿主的 REVIEW、会话说明里的 review）
+
+    /// 那一排的说明、会话列表里那一行：「评审有 2 条意见等着定交不交给 ChatGPT」
+    static func reviewWaiting(_ n: Int, to: String) -> String { "评审有 \(n) 条意见等着定交不交给 \(to)" }
+    static func reviewPass(_ to: String) -> String { "交给 \(to)" }
+    static let reviewDecline = "不交"
+
+    /// 读屏念的那几条（Mac 鼠标指着看的）：列出来的几条（一条一行），没列出来的说还有几条；一条的字都没有时是空的
+    static func reviewWaitingHelp(_ r: Review) -> String {
+        let lines = r.items.map(\.text).filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "" }
+        let more = r.n - lines.count
+        return (lines + (more > 0 ? ["还有 \(more) 条"] : [])).joined(separator: "\n")
+    }
+
+    static func reviewPassHelp(_ to: String) -> String { "把这几条意见交给 \(to)：随你在会话里说的下一句话带去" }
+    static func reviewDeclineHelp(_ to: String) -> String { "这几条意见不交给 \(to)，会话照常往下" }
+
+    /// 点了以后宿主回的（REVIEWED，和 cca remote review 说的一样）；没送出去的（断着）不说
+    static func reviewDecided(_ d: ReviewDecision, send: Bool, to: String) -> String? {
+        switch d {
+        case .ok: return send ? "评审的意见定了交给 \(to)：随下一句话带去" : "评审的意见定了不交给 \(to)"
+        case .stale: return "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"
+        case .off: return "评审没有回应：这个会话的并行评审可能刚关掉了"
+        case .offline: return nil
+        }
     }
 
     /// 太长、那几台电脑没放上来（同会话用量的 costSessionsLeftOut）
@@ -116,16 +202,16 @@ extension Texts {
         [toolName(t.tool), reviewerKnobs(model: t.model, effort: t.effort, fast: t.fast)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    /// 评审的账号叫什么：看得到的照账号列表，已经不在列表里的是那时的名字，别的 Team 的看不到
+    /// 评审的账号叫什么：看得到的照账号列表（评审用的那种工具的账号里找），已经不在列表里的是那时的名字，别的 Team 的看不到
     static func reviewTalkName(_ t: HostReviewTalk, accounts: [AccountStatus]) -> String {
         guard let id = t.account else { return t.name ?? "这台手机看不到的账号" }
-        return accounts.first { $0.id == id }.flatMap { nonEmpty($0.name) } ?? "其他账号"
+        return accounts.first { $0.id == id && $0.tool == t.tool }.flatMap { nonEmpty($0.name) } ?? "其他账号"
     }
 
-    /// 会话用的 Claude 账号叫什么（同 costSessionAccount）
+    /// 会话用的账号叫什么（那种工具的账号里找：同 costSessionAccount）
     static func reviewAccountName(_ r: HostReview, accounts: [AccountStatus]) -> String {
         guard let id = r.account else { return r.name ?? "无法识别账号" }
-        return accounts.first { $0.id == id }.flatMap { nonEmpty($0.name) } ?? "其他账号"
+        return accounts.first { $0.id == id && $0.tool == r.tool }.flatMap { nonEmpty($0.name) } ?? "其他账号"
     }
 
     /// 读屏念的一张评审卡片

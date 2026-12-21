@@ -64,7 +64,8 @@
       "alias": null,
       "can_rename": true,
       "can_image": true,
-      "can_end": true
+      "can_end": true,
+      "review": null
     },
     {
       "id": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
@@ -124,6 +125,7 @@
       "can_image": true,
       "can_end": true,
       "swarm": {"id": "0a1b2c3d4e5f6a7b", "role": "worker", "name": "api"},
+      "review": {"to": "ChatGPT", "n": 3, "items": [{"id": 4, "text": "api/retry.rs:42 重试没有上限：接口一直超时时会一直重试下去"}, {"id": 4, "text": "api/retry.rs:57 退避的时间没加抖动，几个请求会同时重试"}]},
       "turn": {"state": "done", "at_epoch": 1794041820, "limit": false, "code": null}
     },
     {

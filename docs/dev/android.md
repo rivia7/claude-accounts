@@ -234,7 +234,7 @@ android/
   `Motion.kt`（进出全屏、平板分栏换布局的过渡动画：下面「终端」「平板、键盘快捷键」）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
-  （账号的几页：`--es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|review-map|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
+  （账号的几页：`--es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|review-map|review-guide|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
   远程启动、远程管理：`--es screen launch|reorder|browser-pick|browsers|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
   说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
@@ -313,8 +313,11 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 电脑「⋯」里的「并行评审」（照 iPhone，新加的，review.md；`ManageOp.Reviewer`，宿主给了 `reviewer`、有账号可选或者开着才有：`MachineMenu.offersReviewer`）：点开是一句说明、「关闭」、
   这台手机看得到的 ChatGPT 和 Gemini 账号（`MachineMenu.reviewerAccounts`，没登录的注明），现在请的看不到、不在列表中时照样写出来打着勾；选了请电脑换（`cca reviewer`），cca 说的那一句照说。
   宿主给了 `choices` 的（4.1.0 以后的 cca），账号下面另有「模型」「思考强度」「快速模式」三行（下面写着现在的），各再点开一层选（`ManageOp.ReviewerKnob`，默认的注明，现在用的不在里面时照样写出来：`ReviewerOptions`）。
-  iPhone 是子菜单里的 Picker，这边同样换一层（`ReviewerMenu` 的 `ReviewerPage`，截图 `machine-reviewer`、`machine-reviewer-model`；评审导图顶上的「更换」是同一个菜单，截图 `review-map-change`）；演示的照 `DemoTweaks.reviewerDoc` 给、照改。2026-12-19 在测试机上（那时只能换账号）：`box.sh test` 单元测试 218 个都过
+  iPhone 是子菜单里的 Picker，这边同样换一层（`ui/ReviewMap.kt` 的 `ReviewerMenu`、`ReviewerPage`，截图 `machine-reviewer`、`machine-reviewer-model`；评审导图顶上的「更换」是同一个菜单，截图 `review-map-change`）；演示的照 `DemoTweaks.reviewerDoc` 给、照改。2026-12-19 在测试机上（那时只能换账号）：`box.sh test` 单元测试 218 个都过
   （`LaunchManageTest` 多了 `reviewerChanges`）、拖动调整先后两台都过，`e2e` android_kit 21 个过（跳过的一个是 `term_page`）
+  2026-12-21 起（三种工具互相评审，宿主给了 `reviewers` 的）最上面一层是「Claude Code 的会话」「Codex 的会话」「Antigravity 的会话」各一行、写着现在请谁（关着的写「不评审」，和点进去那一项、Mac 一样；菜单停在哪一层是 `ui/ReviewMap.kt` 的 `ReviewerAt(tool, page)`，
+  `tool` 是 null 时是这一层，截图 `machine-reviewer`）；点一行才是上面说的那一层：说明、「不评审」、另两种工具的账号（`HostReviewer.tools(reviewing)`）、模型这几样（截图 `machine-reviewer-claude`、`machine-reviewer-model`），
+  `ManageOp.Reviewer`、`ReviewerKnob` 带着 `tool`（Claude Code 的不写 `t`）；旧的 cca（没有 `reviewers`）照旧只有一层。2026-12-22 在测试机上 `test`（单元测试 229 个）、`e2e`（android_kit 23 个，`term_page` 照例跳过）都过了
 - 代理中转（照 iPhone，新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节（`ui/RelaySection.kt` 的 `RelaySection`，`Sharing.kt` 的 `MachineInTeam` 放它，
   这个 Team 里头一台有它的电脑上面说一句是做什么的；数据是 `:kit` 的 `HostRelay`），样子、说法照 iPhone 的 `RelaySection`：路由器、内置代理各一块，用哪个中转（能管理的电脑是
   `ChoiceMenu` 的选单，换的时候转圈，别的操作灰着）、「测延迟」（结果记在 `AppState.relayTested`，`AppModel.relayDelays` 按「；」拆成几行，换了中转、改了优选 IP 去掉）、
@@ -342,6 +345,10 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   `nudge` / `asleep`、`reconnect`；`close` 以后再排版也不再接上：`dropped`），经 `TerminalLink` 接 `:kit` 的 `Attachment`（演示的、单元测试的换成假的：`DemoLink`、`FakeLink`）。
   `AppModel` 的 `attach`（同一个会话同一种接法用原来的；换一种接法、原来的断了时换掉）、`leaveTerminal`（返回就断开，和 iPhone 一样）、`closeTerminal`、
   `detach`（断开以后头一次查列表等一秒：`DETACH_SETTLE_MS`）、全屏（`setTerminalFullScreen`，只在看着终端时算）、`syncFill`；看着终端时不再 15 秒查一次列表
+- 并行评审等着定的意见（2026-12-21，Codex、Antigravity 的会话，照 iPhone 的 `ReviewStrip`）：`ui/TerminalScreen.kt` 的 `ReviewStrip` 在终端上面（平板分栏里每一格也有：`ui/TerminalDeck.kt`），
+  一行「评审有 n 条意见等着定交不交给 …」、头一条意见、「交给 …」「不交」（宽的一排、窄的两排；只看的只有那一行）；按了是 `TerminalSession.decideReview`（定的是显示着的那几条，一次一个），
+  宿主回了说一句（`Texts.reviewDecided`）、`REVIEW_SAID_MS` 以后收起。它是自己写的 `Layout`（`StripRowsPolicy`，intrinsics 都写了）：分栏的 `PaneColumn` 要量 intrinsics，
+  `SubcomposeLayout`、`BoxWithConstraints` 放在那里会崩
 - `ui/TermView.kt`：一个 WebView，开 App 自己的页面 `assets/term/`（`index.html`、`term.js`；`xterm.js`、`xterm.css` 是网页端 `server/web` 的那一份，`tests/android_kit.rs` 的 `same_xterm` 查）。
   页面由 App 经 `shouldInterceptRequest` 给（`https://appassets.androidplatform.net/term/…`，只有这四个文件，别的 404；不用 androidx.webkit），内容安全策略不让连任何地方，
   点了链接也不在 WebView 里开。和页面经 WebMessagePort 一来一回，一条消息头一个字说是哪一种（说明在 TermView.kt 开头）。WebView 不拿焦点、不弹它自己的输入法：
@@ -584,7 +591,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 不走明文的 HTTP（`usesCleartextTraffic="false"`）
 - 配对表（`peers.json`）、封好的密钥（`secrets.json`：这台手机在每台服务器上的身份、每个配对的密钥，各自 AES-256-GCM 封过，附带的数据是这一项的键，对调、改过的开不了）在 App 的 `noBackupFilesDir/remote/`，
   写的时候先写临时文件、落盘再换名。封的钥匙在 Android 的密钥库里（`cca.remote.store`）：取不出来，不要求屏幕解着锁（锁着屏时直推收到的通知要拿配对的密钥解开），卸载时系统一起删。开不了的当没有：身份重新生成、那台电脑说缺少配对的密钥
-- 设置（深浅色、手机的名称、会话的先后、推送的开关和每台服务器上登记的、点通知用的记号 `noteSecret`、交过加小组件时的预览的那一版、问过本地网络的权限没有 `localNetworkAsked`）在 SharedPreferences 的 `cca` 里
+- 设置（深浅色、手机的名称、会话的先后、推送的开关和每台服务器上登记的、点通知用的记号 `noteSecret`、交过加小组件时的预览的那一版、问过本地网络的权限没有 `localNetworkAsked`、「并行评审怎么用」点开着没有 `reviewGuide`）在 SharedPreferences 的 `cca` 里
 - 小组件的那一份在 `noBackupFilesDir/glance.bin`（同一把钥匙封着，「小组件」）；Glance 给每个小组件存的（看哪个工具）在 `files/datastore/`，它排重画用的 WorkManager 的数据库在 `noBackupFilesDir`：
   都在上面不备份、不迁移的规则里
 - 要的权限、对外开放的界面写在 `tests/android_kit.rs` 的 `PERMISSIONS`、`EXPORTED`，说清楚为什么（装的时候、系统设置里用户看得到）：联网；相机（扫码，只在配对那一页、要扫的时候才问，拒绝两次以后系统不再弹，App 让去系统设置里开；没有相机、不给都能「粘贴」）；
@@ -643,12 +650,13 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步：顶上带着提示卡片）、新手教程的第一张、更新说明；api37 另有深色的七张（多了新手教程）、
   新手教程的最后一张、不带提示卡片的总览和账号页（照坐标点、照位置滚的那几张都带 `--es tips off`，和 iPhone 的 `ios/test.sh` 一样不带提示卡片）、
   收起键盘以后的终端（`--es screen terminal-keys`：「一直显示按键条」开着，按键条还在终端下面，多一个回车）、
+  并行评审有意见等着定的 Codex 会话（`--es screen terminal-review`：演示的 `DemoReview`，终端上面那一排「交给 ChatGPT」「不交」）、
   终端的菜单（`menu_check`，在收起键盘的那一页：键盘出来着时返回键先收起键盘；点开「⋯」、换到「快捷键」那一层各截一张，返回键先回到最上面那一层、再按一次关掉，
   终端那一页还在；菜单不抢焦点，是另一个窗口，
   uiautomator 要 `dump --windows`（Android 13 起）才看得到；iPhone 的是系统的菜单、没有返回键，`ios/test.sh` 不截）、
   系统画的启动器图标、有新版本时的两张（会话列表上面的提示、设置的「关于」，TestDriver 的 `--es update 版本`）、设置里「通知」那一节、拉下来的通知栏（演示的一条，
   TestDriver 的 `--ez sample-note true`）、账号的几页的别的样子（账号页、折合金额页往下滚的几张，
-  滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，「会话与评审」展开一个、按金额排的，它的评审导图（`review-map`、往下滚的 `review-map-more`、点开「更换」的 `review-map-change`），按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
+  滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，「会话与评审」展开一个、按金额排的，它的评审导图（`review-map`、往下滚的 `review-map-more`、点开「更换」的 `review-map-change`、点开「并行评审怎么用」的 `review-guide`），按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
   照小组件的尺寸画的小组件（`--es screen widgets|widgets-more`：Claude 的小、中、大和 ChatGPT 的小；ChatGPT、Gemini 的中，没配对过的，最矮的；深色的一张；
   `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
   远程启动、远程管理的 26 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「并行评审」的两层（账号、模型）、「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），再往下「浏览器」点开的「更多」、给它选机型和系统的那一页、所有账号的浏览器，重置额度、一起恢复默认别名先问的、选 Team 的，

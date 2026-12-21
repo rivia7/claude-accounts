@@ -81,8 +81,9 @@ enum class Glyph {
     // 所有账号的浏览器：自动同步到云端（icloud）、「全部同步」（arrow.triangle.2.circlepath.icloud）
     Cloud, CloudSync,
 
-    // 评审导图：请谁评审那一行的「更换」（slider.horizontal.3）、并行评审关着（circle.dashed）
-    Sliders, CircleDashed,
+    // 评审导图：请谁评审那一行的「更换」（slider.horizontal.3）、并行评审关着（circle.dashed）；评审的意见等着定交不交：终端上面那一排、
+    // 会话列表里那一行（text.bubble）
+    Sliders, CircleDashed, Bubble,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -809,6 +810,13 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
                 drawPath(poly(x + 2.4f, y, 21f, y), c, style = line)
                 ring(x, y, 2.4f)
             }
+        }
+        Glyph.Bubble -> {
+            // 圆角的对话框，左下角一个小尾巴，里面两行字
+            box(2.5f, 3.5f, 21.5f, 16.5f, 4f)
+            drawPath(poly(7f, 16.5f, 6f, 21f, 11.5f, 16.5f), c, style = line)
+            drawPath(poly(7f, 8.2f, 17f, 8.2f), c, style = line)
+            drawPath(poly(7f, 11.8f, 13.5f, 11.8f), c, style = line)
         }
         Glyph.CircleDashed -> {
             // 虚线的圈：八小段弧

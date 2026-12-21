@@ -1,6 +1,6 @@
-//! 评审的记录：哪个会话请谁评过、每一次的结果（`~/.cca/review/log/<Claude Code 的会话 id>.json`，600；30 天没有新的就删）。`cca reviewer log`、
-//! 各个 App 的评审导图（`map`）、会话用量里谁评了谁（`Links`）照它。只有时间、结果、几条，没有对话和意见的内容；内容简介是 Claude Code
-//! 自己给会话起的标题（cmd/topic.rs）。
+//! 评审的记录：哪个会话请谁评过、每一次的结果（`~/.cca/review/log/<会话 id>.json`，600；30 天没有新的就删）。会话是三种工具的：Claude Code
+//! 的会话 id、Codex 的 thread id、agy 的对话 id（`tool` 记着是哪种，旧的记录没有这一项：都是 Claude Code 的）。`cca reviewer log`、各个 App 的
+//! 评审导图（`map`）、会话用量里谁评了谁（`Links`）照它。只有时间、结果、几条，没有对话和意见的内容；内容简介是工具自己给会话起的标题（cmd/topic.rs）。
 
 use super::agent::Actual;
 use super::{knobs_line, Picked, AREA};
@@ -170,12 +170,13 @@ fn some(s: &str) -> V {
 /// 被评审的一个会话
 #[derive(Clone)]
 pub struct Logged {
-    /// Claude Code 的会话 id
+    /// 哪种工具的会话、它的 id
+    pub tool: &'static Tool,
     pub session: String,
     /// 内容简介；还没有标题是空的
     pub topic: String,
     pub cwd: String,
-    /// 会话用的 Claude 账号：账号目录名、那时的名字
+    /// 会话用的账号（`tool` 的）：账号目录名、那时的名字
     pub account: String,
     pub name: String,
     /// 最后一次评审
@@ -188,8 +189,8 @@ impl Logged {
     /// 写进文件的
     fn doc(&self) -> Dict {
         dict! {
-            "v" => 1, "topic" => self.topic.as_str(), "cwd" => self.cwd.as_str(), "account" => self.account.as_str(),
-            "name" => self.name.as_str(), "at" => self.at.round(),
+            "v" => 1, "tool" => self.tool.name, "topic" => self.topic.as_str(), "cwd" => self.cwd.as_str(),
+            "account" => self.account.as_str(), "name" => self.name.as_str(), "at" => self.at.round(),
             "by" => List::from_vec(self.by.iter().map(|b| V::Dict(b.row())).collect())
         }
     }
@@ -198,8 +199,8 @@ impl Logged {
     fn view(&self, keys: &Keys, talks: usize, rounds: usize) -> V {
         let skip = self.by.len().saturating_sub(talks);
         V::Dict(dict! {
-            "session" => self.session.as_str(), "topic" => some(&self.topic), "cwd" => some(&self.cwd),
-            "account" => key_in(keys, claude(), &self.account), "name" => self.name.as_str(), "at_epoch" => self.at.round(),
+            "session" => self.session.as_str(), "tool" => self.tool.name, "topic" => some(&self.topic), "cwd" => some(&self.cwd),
+            "account" => key_in(keys, self.tool, &self.account), "name" => self.name.as_str(), "at_epoch" => self.at.round(),
             "by" => List::from_vec(self.by[skip..].iter().map(|b| b.view(keys, rounds)).collect())
         })
     }
@@ -207,6 +208,7 @@ impl Logged {
     fn of(session: &str, d: &Dict) -> Option<Logged> {
         let s = |k: &str| d.str(k).map(|s| s.to_string()).unwrap_or_default();
         Some(Logged {
+            tool: tools().iter().find(|t| t.name == s("tool")).unwrap_or(claude()),
             session: session.to_string(),
             topic: s("topic"),
             cwd: s("cwd"),
@@ -231,11 +233,12 @@ fn read(session: &str) -> Option<Logged> {
     Logged::of(session, &fs::load_quiet(&path::join(&dir(), &format!("{session}.json")))?.as_dict()?)
 }
 
-/// 被评审的会话：是谁的、在哪、叫什么
+/// 被评审的会话：哪种工具的、是谁的、在哪、叫什么
 pub struct Session<'a> {
+    pub tool: &'static Tool,
     pub id: &'a str,
     pub cwd: &'a str,
-    /// Claude 账号在账号表里的键
+    /// 会话的账号在账号表里的键
     pub key: &'a str,
     pub topic: &'a str,
 }
@@ -270,6 +273,7 @@ fn locked() -> Option<std::fs::File> {
 /// 加上这一次
 fn noted(was: Option<Logged>, s: &Session, who: &Picked, actual: &Actual, round: Round) -> Logged {
     let mut all = was.unwrap_or(Logged {
+        tool: s.tool,
         session: s.id.to_string(),
         topic: String::new(),
         cwd: String::new(),
@@ -281,7 +285,8 @@ fn noted(was: Option<Logged>, s: &Session, who: &Picked, actual: &Actual, round:
     if !s.topic.is_empty() {
         all.topic = s.topic.to_string();
     }
-    (all.cwd, all.account, all.name, all.at) = (s.cwd.to_string(), acct_id(s.key, claude()), name_of(s.key), round.at);
+    (all.tool, all.cwd, all.account, all.name, all.at) =
+        (s.tool, s.cwd.to_string(), acct_id(s.key, s.tool), name_of(s.key), round.at);
     // 同一个对话（没开成对话的：同一个账号）接着记
     let same = |b: &By| b.tool.name == who.tool.name && b.id == who.id && (actual.thread.is_empty() || b.thread == actual.thread);
     let i = match all.by.iter().rposition(same) {
@@ -345,9 +350,9 @@ pub fn map(all: &[Logged]) -> List {
 
 /// 会话用量里的会话和评审的关系：哪个会话评过、结果怎样，哪个会话是评审自己的对话（PROTOCOL 2.2 的 `cost_sessions` 的 `reviewed`、`review_of`）
 pub struct Links {
-    /// Claude Code 的会话 id → 评过几次、几次有问题、最后一次
-    reviewed: HashMap<String, Dict>,
-    /// (工具名, 评审的对话编号) → 评的是哪个会话、它在哪
+    /// (工具名, 会话 id) → 评过几次、几次有问题、最后一次
+    reviewed: HashMap<(&'static str, String), Dict>,
+    /// (工具名, 评审的对话编号) → 评的是哪个会话（哪种工具的、标题）、它在哪
     of: HashMap<(&'static str, String), (Dict, String)>,
 }
 
@@ -361,9 +366,9 @@ impl Links {
                 "count" => sum(|b| b.count), "found" => sum(|b| b.found), "last" => last.map_or("", |r| r.outcome.word()),
                 "at_epoch" => l.at.round()
             };
-            reviewed.insert(l.session.clone(), d);
+            reviewed.insert((l.tool.name, l.session.clone()), d);
             for b in l.by.iter().filter(|b| !b.thread.is_empty()) {
-                let d = dict! { "session" => l.session.as_str(), "topic" => some(&l.topic) };
+                let d = dict! { "session" => l.session.as_str(), "tool" => l.tool.name, "topic" => some(&l.topic) };
                 of.insert((b.tool.name, b.thread.clone()), (d, l.cwd.clone()));
             }
         }
@@ -372,11 +377,10 @@ impl Links {
 
     /// 给会话用量的一行加上。是评审自己的对话时，它的标题是给它的规矩的开头、目录是用完就删的副本：标题不要，目录写被评审的会话的
     pub fn mark(&self, tool: &'static str, id: &str, row: &Dict) {
-        if tool == claude().name {
-            if let Some(d) = self.reviewed.get(id) {
-                row.set("reviewed", d.clone());
-            }
-        } else if let Some((d, cwd)) = self.of.get(&(tool, id.to_string())) {
+        let at = (tool, id.to_string());
+        if let Some(d) = self.reviewed.get(&at) {
+            row.set("reviewed", d.clone());
+        } else if let Some((d, cwd)) = self.of.get(&at) {
             row.set("review_of", d.clone());
             row.set("topic", V::None);
             row.set("cwd", some(cwd));
@@ -420,7 +424,7 @@ pub fn cmd_log(args: &[String]) -> R<()> {
     for l in &all {
         out!("");
         out!("{}", if l.topic.is_empty() { "（没有标题）" } else { &l.topic });
-        out!("  Claude Code（{}）  {}", l.name, crate::cmd::settings::home_tilde(&l.cwd));
+        out!("  {}（{}）  {}", l.tool.product, l.name, crate::cmd::settings::home_tilde(&l.cwd));
         for (i, b) in l.by.iter().enumerate() {
             let (turn, bar) = if i + 1 < l.by.len() { ("├─", "│ ") } else { ("└─", "  ") };
             let knobs = knobs_line(&b.model, &b.effort, b.fast);
@@ -469,7 +473,13 @@ mod tests {
     /// 同一个对话接着记，换了对话、账号另起一个；没开成对话的记在这个账号最后的那个里；写下去再读出来一样
     #[test]
     fn rounds_under_their_conversations() {
-        let s = Session { id: "0f0f0f0f-1111-4222-8333-444444444444", cwd: "/w", key: "主号(a@example.com)", topic: "改登录" };
+        let s = Session {
+            tool: claude(),
+            id: "0f0f0f0f-1111-4222-8333-444444444444",
+            cwd: "/w",
+            key: "主号(a@example.com)",
+            topic: "改登录",
+        };
         let on = |thread: &str| Actual { model: "m".into(), effort: "high".into(), fast: true, thread: thread.into() };
         let mut l = None;
         for (at, w, thread, outcome) in [
@@ -495,7 +505,7 @@ mod tests {
     /// 会话用量里的对上：被评审的带着评过几次、最后的结果，评审自己的对话说得出评的是谁、不写它自己的标题；导图只带最后几个评审、几次
     #[test]
     fn links_and_the_map() {
-        let s = Session { id: "0f0f0f0f-1111", cwd: "/w", key: "主号(a@example.com)", topic: "改登录" };
+        let s = Session { tool: claude(), id: "0f0f0f0f-1111", cwd: "/w", key: "主号(a@example.com)", topic: "改登录" };
         let on = |thread: &str| Actual { thread: thread.into(), ..Actual::default() };
         let mut l = None;
         for n in 0..MAP_ROUNDS + 2 {
@@ -517,7 +527,8 @@ mod tests {
             n + MAP_TALKS
         );
         assert_eq!(row("claude", "0f0f0f0f-1111"), want);
-        let want = r#"{"topic": null, "review_of": {"session": "0f0f0f0f-1111", "topic": "改登录"}, "cwd": "/w"}"#;
+        let want =
+            r#"{"topic": null, "review_of": {"session": "0f0f0f0f-1111", "tool": "claude", "topic": "改登录"}, "cwd": "/w"}"#;
         assert_eq!(row("codex", "t1"), want);
         for (tool, id) in [("agy", "t1"), ("claude", "t1"), ("codex", "0f0f0f0f-1111")] {
             assert_eq!(row(tool, id), r#"{"topic": "原来的"}"#, "{tool} {id}");
@@ -534,7 +545,7 @@ mod tests {
 
     #[test]
     fn keeps_the_latest_rounds() {
-        let s = Session { id: "0f0f0f0f", cwd: "/w", key: "a(a@example.com)", topic: "" };
+        let s = Session { tool: claude(), id: "0f0f0f0f", cwd: "/w", key: "a(a@example.com)", topic: "" };
         let on = Actual { thread: "t".into(), ..Actual::default() };
         let l = (0..ROUNDS_MAX + 5).fold(None, |l, i| Some(noted(l, &s, &who(codex(), "a"), &on, round(i as f64, Outcome::Found))));
         let b = &l.unwrap().by[0];
@@ -547,7 +558,13 @@ mod tests {
     /// 对话太多了：先去掉一次都没评成的，评过的留着；刚记的留着
     #[test]
     fn failed_talks_go_first() {
-        let s = Session { id: "0f0f0f0f-1111-4222-8333-444444444444", cwd: "/w", key: "主号(a@example.com)", topic: "" };
+        let s = Session {
+            tool: claude(),
+            id: "0f0f0f0f-1111-4222-8333-444444444444",
+            cwd: "/w",
+            key: "主号(a@example.com)",
+            topic: "",
+        };
         let on = |t: String| Actual { model: "m".into(), effort: "high".into(), fast: false, thread: t };
         let mut l = None;
         for n in 0..TALKS_MAX {

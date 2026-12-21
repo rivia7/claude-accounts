@@ -1,5 +1,6 @@
 package com.cca.remote.model
 
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.ReviewerKnobs
@@ -74,7 +75,9 @@ object DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
-            doc["reviewer"] = tweaks.reviewerDoc(pid, accounts)
+            // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers）
+            doc["reviewer"] = tweaks.reviewerDoc(pid, "claude", accounts)
+            doc["reviewers"] = HostReviewer.reviewed.associateWith { tweaks.reviewerDoc(pid, it, accounts) }
             doc["reviews"] = reviews(now)
             doc["browser_macs"] = macsDoc()
             // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份）
@@ -710,15 +713,21 @@ object DemoAccounts {
     }
 
     /**
-     * 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
-     * 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…]]）：和上面评审过的三个会话对得上；中间那个先请的是已经不在
-     * 列表里的 Antigravity 账号，后来换成了「个人」
+     * 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
+     * 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具（Claude Code 的不写）]）：最前面是那个 Codex 的会话
+     * （DemoReview：请的是 Claude 的「工作」，上一轮的 2 条正等着定交不交；刚开始评，会话用量里还没统计到它），后面三个是 Claude Code 的、和上面评审过的
+     * 三个会话对得上；中间那个先请的是已经不在列表里的 Antigravity 账号，后来换成了「个人」
      */
     private fun reviews(now: Double): List<List<Any?>> {
         fun round(ago: Double, r: String, confirmed: Int = 0, suspects: Int = 0): List<Any?> = listOf(roundAway(now - ago), r, confirmed, suspects)
         fun codex(count: Int, found: Int, rounds: List<List<Any?>>): List<Any?> =
             listOf("codex", id(2), null, "gpt-6.3-astra", "xhigh", 1, count, found, rounds)
         return listOf(
+            listOf(
+                id(2), null, "账单导出改成按月分文件", "~/srv/billing", roundAway(now - 60),
+                listOf(listOf("claude", id(1), null, "opus", "high", 0, 3, 2, listOf(round(2400.0, "o"), round(1300.0, "f", 1), round(60.0, "f", 2)))),
+                "codex",
+            ),
             listOf(
                 id(1), null, "给订单接口加幂等键", "~/srv/api", roundAway(now - 95),
                 listOf(
@@ -899,10 +908,13 @@ class DemoTweaks {
     /** 会话限制（电脑|项 → 数；没改过的是 cca 默认的） */
     val sessionLimits = HashMap<String, Int>()
 
-    /** 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 请着「个人」（ChatGPT） */
-    val reviewer = hashMapOf("a1".repeat(16) to DemoAccounts.id(2))
+    /**
+     * 并行评审三种工具的会话各请哪个账号（电脑|被评审的工具 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 上 Claude Code 的会话
+     * 请着「个人」（ChatGPT），Codex 的会话请着「工作」（Claude），Antigravity 的会话不评审
+     */
+    val reviewer = hashMapOf("a1".repeat(16) + "|claude" to DemoAccounts.id(2), "a1".repeat(16) + "|codex" to DemoAccounts.id(1))
 
-    /** 评审用的模型、思考强度、快速模式（电脑|工具；没改过的照 reviewerUsual） */
+    /** 评审用的模型、思考强度、快速模式（电脑|被评审的工具|评审的工具；没改过的照 reviewerUsual） */
     val reviewerKnobs = HashMap<String, ReviewerKnobs>()
 
     /** 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的） */
@@ -969,16 +981,20 @@ class DemoTweaks {
             "tools" to AccountShelf.knownTools.associateWith { fpThreshold[pid + "|" + it] ?: 60 },
         )
 
-    fun reviewerUsed(pid: String, tool: String): ReviewerKnobs = reviewerKnobs[pid + "|" + tool] ?: reviewerUsual(tool)
+    /** 评哪种工具的会话（reviewed）的评审用 tool 的账号时用的模型等 */
+    fun reviewerUsed(pid: String, reviewed: String, tool: String): ReviewerKnobs = reviewerKnobs[pid + "|" + reviewed + "|" + tool] ?: reviewerUsual(tool)
 
-    /** 那台电脑的并行评审请哪个账号、用什么模型、能换成哪些（宿主的 reviewer，status.rs 的 reviewer_of） */
-    fun reviewerDoc(pid: String, accounts: List<Map<String, Any?>>): Map<String, Any?> {
-        val id = reviewer[pid] ?: return mapOf("on" to false)
+    /** 那台电脑上评哪种工具的会话（reviewed）请哪个账号、用什么模型、能换成哪些（宿主的 reviewer、reviewers 里的一份，status.rs 的 reviewer_of） */
+    fun reviewerDoc(pid: String, reviewed: String, accounts: List<Map<String, Any?>>): Map<String, Any?> {
+        val id = reviewer[pid + "|" + reviewed] ?: return mapOf("on" to false)
         val tool = accounts.firstOrNull { it["id"] == id }?.get("tool") as? String ?: return mapOf("on" to false)
         fun doc(k: ReviewerKnobs): Map<String, Any?> = mapOf("model" to k.model, "effort" to k.effort, "fast" to k.fast)
-        val models = if (tool == "agy") listOf("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon")
-            else listOf("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol")
-        return doc(reviewerUsed(pid, tool)) + mapOf(
+        val models = when (tool) {
+            "agy" -> listOf("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon")
+            "claude" -> listOf("fable", "opus", "sonnet", "haiku")
+            else -> listOf("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol")
+        }
+        return doc(reviewerUsed(pid, reviewed, tool)) + mapOf(
             "on" to true, "tool" to tool, "id" to id, "default" to doc(reviewerUsual(tool)),
             "choices" to mapOf("models" to models, "efforts" to listOf("low", "medium", "high", "xhigh", "max"), "fast" to (tool != "agy")),
         )
@@ -1116,7 +1132,11 @@ class DemoTweaks {
 
         /** 评审默认用的模型、思考强度、快速模式（和 cca 的 review.rs 一样） */
         fun reviewerUsual(tool: String): ReviewerKnobs =
-            if (tool == "agy") ReviewerKnobs("gemini-4-carbon", "high") else ReviewerKnobs("gpt-6.3-astra", "xhigh", fast = true)
+            when (tool) {
+                "agy" -> ReviewerKnobs("gemini-4-carbon", "high")
+                "claude" -> ReviewerKnobs("opus", "high")
+                else -> ReviewerKnobs("gpt-6.3-astra", "xhigh", fast = true)
+            }
 
         /** 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样） */
         val limitDefaults = mapOf("max" to 10, "gap" to 3, "acct" to 3, "burst" to 4, "global" to 12)

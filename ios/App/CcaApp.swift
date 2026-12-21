@@ -163,11 +163,18 @@ struct CcaApp: App {
             model.sessionsMode = .usage
             model.costSessionOrder = .usd
             model.costPath = NavigationPath([CostPage.sessions])
-        case "review-map":
-            // 同一页的「评审导图」，展开头一个评审
+        case "review-map", "review-guide":
+            // 同一页的「评审导图」，展开头一个评审；「并行评审怎么用」照没点过的（有评过的会话：收着），review-guide 是点开了的样子
             model.sessionsMode = .map
+            model.reviewGuideOpen = screen == "review-guide" ? true : nil
             model.costPath = NavigationPath([CostPage.sessions])
             model.costSessionsOpenOne = true
+        case "terminal-review":
+            // 并行评审有意见等着定的那个 Codex 会话（演示的 DemoReview）：终端上面那一排「交给 ChatGPT」「不交」
+            if let p = model.peers.first(where: { model.listing($0)?.sessions.contains { $0.info.review != nil } == true }),
+               let s = model.listing(p)?.sessions.first(where: { $0.info.review != nil }) {
+                model.attach(s, on: p, readOnly: false)
+            }
         case "terminal", "terminal-full", "terminal-keys":
             if let p = model.peers.first, let s = model.listing(p)?.sessions.first { model.attach(s, on: p, readOnly: false) }
             if screen == "terminal-full" { model.setTerminalFullScreen(true) }
@@ -285,7 +292,7 @@ struct CcaApp: App {
         switch screen {
         case "accounts", "account", "account-fp", "browser-pick", "browsers", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
-        case "cost", "cost-sessions", "cost-sessions-usd", "review-map", "account-cost": return .cost
+        case "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "account-cost": return .cost
         case "sharing": return .sharing
         default: return .sessions
         }

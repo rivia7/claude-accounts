@@ -79,16 +79,17 @@ sealed class ManageOp {
     data class SessionLimit(val key: String, val value: Int) : ManageOp()
 
     /**
-     * 并行评审请哪个账号（cca reviewer 工具:账号|off）：account 是 ChatGPT、Gemini 账号的编号，null 是关掉；那台电脑的账号的状态里有 reviewer 时才有
-     * （旧版的宿主不给）
+     * 并行评审请哪个账号（cca [codex|agy] reviewer 工具:账号|off）：tool 是哪种工具的会话（claude、codex、agy：HostReviewer.reviewed），account 是
+     * 另一种工具的账号的编号，null 是关掉；那台电脑的账号的状态里有 reviewer 时才有（旧版的宿主不给），tool 不是 claude 的要有 reviewers（新版的 cca：
+     * MANAGE 里带 `t`；claude 的不带，和以前一样）
      */
-    data class Reviewer(val account: String?) : ManageOp()
+    data class Reviewer(val account: String?, val tool: String = "claude") : ManageOp()
 
     /**
-     * 换评审用的模型、思考强度、快速模式（cca reviewer 工具:账号 --model … / --effort … / --fast …）：account 是现在的评审账号的编号；账号的状态里
-     * 有 reviewerKnobs 时才有（旧版的宿主不给）
+     * 换评审用的模型、思考强度、快速模式（cca [codex|agy] reviewer 工具:账号 --model … / --effort … / --fast …）：account 是这种工具的会话现在的评审
+     * 账号的编号；账号的状态里有那一块的 knobs 时才有（旧版的宿主不给）
      */
-    data class ReviewerKnob(val account: String, val knob: com.cca.remote.kit.ReviewerKnob) : ManageOp()
+    data class ReviewerKnob(val account: String, val knob: com.cca.remote.kit.ReviewerKnob, val tool: String = "claude") : ManageOp()
 
     /**
      * 备份账号浏览器的资料（cca browser backup 账号）：那台电脑把这个账号专属的 Chrome 的资料复制一份留在它那里；账号的状态里有 browser 时才有
@@ -258,17 +259,19 @@ sealed class ManageOp {
                     s.append("\"session_limit\",\"i\":\"$key\",\"x\":$value")
                 }
                 is Reviewer -> {
+                    val t = reviewedField(tool) ?: return null
                     if (account == null) {
-                        s.append("\"reviewer\",\"on\":false")
+                        s.append("\"reviewer\",\"on\":false").append(t)
                     } else {
                         if (!lowerHex(account, 16)) return null
-                        s.append("\"reviewer\",\"on\":true,\"a\":\"$account\"")
+                        s.append("\"reviewer\",\"on\":true,\"a\":\"$account\"").append(t)
                     }
                 }
                 is ReviewerKnob -> {
                     val field = knob.field
-                    if (!lowerHex(account, 16) || field == null) return null
-                    s.append("\"reviewer\",\"on\":true,\"a\":\"$account\"").append(field)
+                    val t = reviewedField(tool)
+                    if (!lowerHex(account, 16) || field == null || t == null) return null
+                    s.append("\"reviewer\",\"on\":true,\"a\":\"$account\"").append(t).append(field)
                 }
                 is BrowserBackup -> {
                     if (!lowerHex(account, 16)) return null
@@ -368,6 +371,14 @@ sealed class ManageOp {
 
         /** 会话限制的一项能设多少（辅助程序 session/limit.rs 的 KNOBS 里最大的那个 max） */
         val sessionLimitRange = 0..999
+
+        /** reviewer 的 `t`（哪种工具的会话）：claude 不写（旧版的 cca 只认这一种，没写的就是它），codex、agy 写 `,"t":"codex"`；认不出的是 null（不发） */
+        internal fun reviewedField(tool: String): String? =
+            when {
+                tool !in HostReviewer.reviewed -> null
+                tool == "claude" -> ""
+                else -> ",\"t\":\"$tool\""
+            }
 
         /** JSON 里的阈值（百分之几，四舍五入同 Swift 的 roundedInt）：不在 thresholdRange 里的、不是数的是 null */
         fun threshold(x: Any?): Int? = roundedInt(x)?.takeIf { it in thresholdRange.first.toLong()..thresholdRange.last.toLong() }?.toInt()

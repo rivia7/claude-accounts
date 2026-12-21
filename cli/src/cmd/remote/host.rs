@@ -203,6 +203,27 @@ struct Worker {
     review_text: String,
 }
 
+/// 并行评审（Codex、Antigravity 的会话：docs/dev/review.md「远程会话里的按钮」）：隔这么久（秒）看一眼接收进程的说明，没找到它的隔这么久再找；
+/// 按钮交给它最多等这么久、最多同时交几个
+const REVIEWING_LOOK: f64 = 1.0;
+const REVIEWING_FIND: f64 = 5.0;
+const REVIEWING_WAIT: f64 = 3.0;
+const REVIEWING_ASKS: usize = 8;
+
+/// 这个会话的并行评审：接收进程记下的等着定交不交的意见（它的说明文件里的 `review`，review.rs 的 `waiting_of`），变了告诉接着的各处和转接进程
+/// （`REVIEW`）；远程会话里的按钮（`REVIEW_SET`）在另一个线程里交给它，回话到了交给按的那一处（`REVIEWED`）
+#[derive(Default)]
+struct Reviewing {
+    /// 接收进程的 socket、说明文件（review.rs 的 `session_of`）
+    at: Option<(String, String)>,
+    stamp: Option<(std::time::SystemTime, u64)>,
+    now: Option<local::Review>,
+    look_at: f64,
+    find_at: f64,
+    /// 交给接收进程、还没回话的按钮：(按的那一处的编号, 回话)
+    asks: Vec<(u64, std::sync::mpsc::Receiver<u8>)>,
+}
+
 /// 环境变量里的秒数（测试里调短）；没有、不是正数用 default
 fn env_secs(name: &str, default: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default)
@@ -268,6 +289,8 @@ struct Host {
     pastes: u32,
     /// 多账号协作的队员才有
     worker: Option<Worker>,
+    /// 并行评审等着定的意见（Codex、Antigravity 的会话才看）
+    review: Reviewing,
 }
 
 fn push(q: &mut VecDeque<u8>, data: &[u8]) {
@@ -383,6 +406,7 @@ impl Host {
             topic: String::new(),
             alias: String::new(),
             pastes: 0,
+            review: Reviewing::default(),
             // 队员起来时就带着领队派的活（开场白）：一开始就是在干活
             worker: swarm.filter(|s| s.worker).map(|tag| {
                 let check_every = env_secs("CCA_SWARM_CHECK", LEAD_CHECK);
@@ -611,7 +635,119 @@ impl Host {
             rename: true,
             image: local::takes_images(&self.meta.tool),
             turn: self.worker.as_ref().map(|w| w.turn.clone()),
+            review: self.review.now.clone(),
         }
+    }
+
+    /// 并行评审（Codex、Antigravity 的会话）：按钮的回话交给按的那一处；到点看一眼接收进程的说明（找到它以前隔 REVIEWING_FIND 秒找一次），
+    /// 等着定的意见变了告诉各处（`set_review`）
+    fn review_tick(&mut self, now: f64) {
+        if !matches!(self.meta.tool.as_str(), "codex" | "agy") {
+            return;
+        }
+        let mut answered = Vec::new();
+        self.review.asks.retain(|(id, rx)| match rx.try_recv() {
+            Ok(code) => {
+                answered.push((*id, code));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => {
+                answered.push((*id, local::REVIEW_OFF));
+                false
+            }
+        });
+        for (id, code) in &answered {
+            if let Some(v) = self.viewers.iter_mut().find(|v| v.id == *id && !v.dead) {
+                push(&mut v.out, &local::frame(local::REVIEWED, &[*code]));
+            }
+        }
+        if !answered.is_empty() {
+            self.review.look_at = now; // 定了：马上看一眼（各处的按钮跟着收起来）
+        }
+        if now < self.review.look_at {
+            return;
+        }
+        self.review.look_at = now + REVIEWING_LOOK;
+        if self.review.at.is_none() {
+            if now < self.review.find_at {
+                return;
+            }
+            self.review.find_at = now + REVIEWING_FIND;
+            // 启动这个会话的 cca：终端里起的是宿主的父进程，远程启动的（无头的）是宿主起的那一个
+            // SAFETY: getppid 没有参数、不会失败
+            let launchers = [i64::from(unsafe { libc::getppid() }), i64::from(self.child)];
+            let tool = crate::core::tool::tools().iter().find(|t| t.name == self.meta.tool);
+            self.review.at = tool.and_then(|t| crate::cmd::review::session_of(&launchers, t));
+            self.review.stamp = None;
+        }
+        let Some((_, meta)) = self.review.at.clone() else { return };
+        let st = std::fs::metadata(&meta).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+        if st.is_none() {
+            // 接收进程不在了（会话关了评审、换了一个）：等着的都不算了，过一会儿再找
+            self.review.at = None;
+            self.set_review(None);
+            return;
+        }
+        if st == self.review.stamp {
+            return;
+        }
+        // 读不出来（正在换）的下一次再看
+        let Some(m) = fs::load_quiet(&meta).and_then(|v| v.as_dict()) else { return };
+        self.review.stamp = st;
+        self.set_review(crate::cmd::review::waiting_of(&m));
+    }
+
+    /// 等着定的意见变了：记下，告诉转接进程（它重新封一遍会话的说明）和说过 HELLO 的各处（空的是没有了）
+    fn set_review(&mut self, r: Option<local::Review>) {
+        if r == self.review.now {
+            return;
+        }
+        self.review.now = r;
+        let body = self.review.now.as_ref().map(|r| r.to_json()).unwrap_or_default();
+        self.tell_link(local::REVIEW, &body);
+        let f = local::frame(local::REVIEW, &body);
+        for v in self.viewers.iter_mut().filter(|v| v.size.is_some() && !v.dead) {
+            push(&mut v.out, &f);
+        }
+    }
+
+    /// 第 i 个接入方按了「交给 …」「不交」（`REVIEW_SET`）：在另一个线程里交给接收进程（serve.rs 的 `button`），回话到了 `review_tick`
+    /// 交给它；这个会话没开评审、说的看不懂的马上回 `REVIEW_OFF`
+    fn review_set(&mut self, i: usize, payload: &[u8]) {
+        let id = self.viewers[i].id;
+        let set = local::ReviewSet::from_json(payload);
+        let sock = self.review.at.as_ref().map(|(s, _)| s.clone());
+        let (Some(set), Some(sock)) = (set, sock) else {
+            push(&mut self.viewers[i].out, &local::frame(local::REVIEWED, &[local::REVIEW_OFF]));
+            return;
+        };
+        if self.review.asks.len() >= REVIEWING_ASKS {
+            push(&mut self.viewers[i].out, &local::frame(local::REVIEWED, &[local::REVIEW_OFF]));
+            return;
+        }
+        let ids = crate::py::obj::List::new();
+        for n in &set.ids {
+            ids.push(*n);
+        }
+        let body = crate::py::json::dumps(
+            &crate::py::obj::V::Dict(crate::dict! { "v" => 1, "op" => "button", "send" => set.send, "ids" => ids }),
+            crate::py::json::LINE,
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let got = crate::cmd::mods::http::post(&sock, "/ev", body.as_bytes(), REVIEWING_WAIT);
+            let done = got
+                .and_then(|b| crate::py::json::loads(&String::from_utf8_lossy(&b)).ok())
+                .and_then(|v| v.as_dict())
+                .and_then(|d| d.get("done").and_then(|n| n.as_int()));
+            let _ = tx.send(match done {
+                Some(n) if n > 0 => local::REVIEW_OK,
+                Some(0) => local::REVIEW_STALE,
+                _ => local::REVIEW_OFF,
+            });
+        });
+        self.review.asks.push((id, rx));
     }
 
     /// 内容简介变了：记下，告诉转接进程（`TOPIC`：它重新封一遍会话的说明）。它这会儿不在的不用说：起来时从状态里拿
@@ -1164,6 +1300,10 @@ impl Host {
                     push(&mut self.viewers[i].out, &welcome);
                     // 现在的内容简介（空的也说：接入方照它，不再用会话的说明里可能旧了的那一份）。欢迎帧转接那头不转，这一帧转
                     push(&mut self.viewers[i].out, &local::frame(local::TOPIC, self.topic.as_bytes()));
+                    // 并行评审有等着定的意见：也先说（远程会话里给按钮）
+                    if let Some(r) = &self.review.now {
+                        push(&mut self.viewers[i].out, &local::frame(local::REVIEW, &r.to_json()));
+                    }
                     // 能缩放的先知道会话多大，再收回放（照这个大小画的；说过 `FLAG_SIZED` 的收一段一段的 `PAST`，各照写的时候的大小，最后一段
                     // 是现在的大小）；大小变了的话别的能缩放的也要知道
                     if changed {
@@ -1247,6 +1387,9 @@ impl Host {
                     let f = local::frame(local::RENAMED, self.alias.as_bytes());
                     push(&mut self.viewers[i].out, &f);
                 }
+                // 并行评审的按钮（Mac App、手机、`cca remote review`；别的机器上的转接那头只替能操作的转）：不用先说 HELLO，只看的说了不算。
+                // 交给评审的接收进程，回 REVIEWED
+                local::REVIEW_SET if !self.viewers[i].read_only => self.review_set(i, &payload),
                 // 贴一张图片：说过 HELLO、能操作的才收；收齐了贴进会话（`paste_image`），回 PASTED
                 local::IMAGE if self.viewers[i].size.is_some() && !self.viewers[i].read_only => {
                     let code = match self.viewers[i].image.feed(&payload) {
@@ -1331,6 +1474,7 @@ impl Host {
             self.codex_tick(now);
             self.done_tick(now);
             self.worker_tick(now);
+            self.review_tick(now);
             if self.ended.is_none() && self.kill_at.is_some_and(|t| now >= t) {
                 self.kill_at = Some(now + local::END_GRACE); // 万一这一下没结束掉（换了前台进程组），过一阵再来一次
                 self.signal_session(libc::SIGKILL);
@@ -1395,7 +1539,9 @@ impl Host {
             // 到点了要醒：改回行数、推压着的 Codex 通知、定 notify 推来的「做完了」、协作的队员按回车
             let settle = self.done_reqs.iter().map(|r| r.2).reduce(f64::min);
             let cr = self.worker.as_ref().and_then(|w| w.cr_at);
-            let wake = [self.restore_at, self.codex.deadline(), settle, cr].into_iter().flatten().reduce(f64::min);
+            // 按钮交给了评审、等着回话：常看一眼
+            let asked = (!self.review.asks.is_empty()).then_some(now + 0.05);
+            let wake = [self.restore_at, self.codex.deadline(), settle, cr, asked].into_iter().flatten().reduce(f64::min);
             let timeout = match (self.ended, wake) {
                 (Some((_, at)), _) if self.lingering(now, at) => 1000,
                 (Some(_), _) => 50,

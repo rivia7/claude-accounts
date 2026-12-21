@@ -1,56 +1,84 @@
 import AppKit
 import SwiftUI
 
-// 并行评审（docs/dev/review.md）在界面里的两处：设置里「并行评审」那一节（ReviewerSection；导图顶上的「评审设置…」弹出来的也是它），
-// 「会话与评审」页的「评审导图」（ReviewMapContent，页面本身在 CostSessions.swift）。
+// 并行评审（docs/dev/review.md）在界面里的几处：设置里「并行评审」那一节（ReviewerSection；导图顶上的「评审设置…」弹出来的也是它），
+// 「会话与评审」页的「评审导图」（ReviewMapContent，页面本身在 CostSessions.swift；顶上是「并行评审怎么用」ReviewGuide），
+// 「远程会话」页里 Codex、Antigravity 的会话等着定的意见（RemoteSessionsPage.swift 的 RemoteReviewStrip）。
 
-/// 请哪个账号评审、用什么模型（state 的 `config.reviewer`，PROTOCOL 2.2）。旧版 cca 没有 `choices` 时只能选账号
+/// 请哪个账号评审、用什么模型（state 的 `config.reviewers`，PROTOCOL 2.2）：一种工具的会话一份（显示着的工具，照总览的先后），选另外两种工具的
+/// 账号或者「不评审」，各自的模型、思考强度、快速模式；一份一块，最下面一段说明。旧版 cca（没有 `config.reviewers`）只有 Claude Code 的会话那一份
+/// （`config.reviewer`），照原来的一块；没有 `choices` 时只能选账号
 struct ReviewerSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let picked = model.reviewer {
-            let accounts = model.reviewerAccounts
-            let busy = model.reviewerPending != nil || model.reviewerKnobPending != nil
+        let tools = model.reviewedTools
+        if model.reviewersPerTool {
+            ForEach(Array(tools.enumerated()), id: \.element) { i, t in
+                Section {
+                    block(t, label: Texts.reviewerFor(t), off: Texts.reviewerOff)
+                    if model.reviewerAccounts(for: t).isEmpty && model.reviewerChoice(t) == .off { caption(Texts.reviewerNeedsAccount(t)) }
+                    if i == tools.count - 1 { caption(Texts.reviewerCaption) }
+                } header: {
+                    if i == 0 { Text("并行评审") }
+                }
+            }
+        } else if tools.contains(.claude) {
             Section {
-                Picker("评审账号", selection: Binding(get: { model.reviewerChoice }, set: { model.setReviewer($0) })) {
-                    Text("关闭").tag(ReviewerChoice.off)
-                    ForEach(accounts.filter { $0.accountID != nil }) { a in
-                        Text(Texts.reviewerChoice(a)).tag(ReviewerChoice.account(a.tool, id: a.accountID ?? ""))
-                    }
-                    // 选着的账号不在上面这些里（删掉了、那种工具没启用）：也要有一项，不然选择栏是空的
-                    if case .account(let t, let id) = model.reviewerChoice, !accounts.contains(where: { $0.tool == t && $0.accountID == id }) {
-                        Text(picked.key == nil ? Texts.reviewerGone(t) : "\(Texts.product(t)) · \(picked.name ?? id)").tag(model.reviewerChoice)
-                    }
-                }
-                .disabled(busy)
-                // 正在换账号时先不给：换好以后的模型、档位是那个账号的
-                if model.reviewerPending == nil, let choices = picked.choices, let now = model.reviewerKnobs {
-                    knobs(picked, choices, now).disabled(busy)
-                }
-                Text(accounts.isEmpty && model.reviewerChoice == .off ? Texts.reviewerNeedsAccount : Texts.reviewerCaption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                block(.claude, label: "评审账号", off: "关闭")
+                caption(model.reviewerAccounts(for: .claude).isEmpty && model.reviewerChoice(.claude) == .off
+                        ? Texts.reviewerNeedsAccountClaude : Texts.reviewerCaptionClaude)
             } header: {
                 Text("并行评审")
             }
         }
     }
 
+    /// 评一种工具的会话的那一份：请哪个账号、模型这几项
+    @ViewBuilder
+    private func block(_ t: ToolID, label: String, off: String) -> some View {
+        if let picked = model.reviewer(t) {
+            let accounts = model.reviewerAccounts(for: t)
+            let choice = model.reviewerChoice(t)
+            let busy = model.reviewerPending[t] != nil || model.reviewerKnobPending[t] != nil
+            Picker(label, selection: Binding(get: { model.reviewerChoice(t) }, set: { model.setReviewer(t, $0) })) {
+                Text(off).tag(ReviewerChoice.off)
+                ForEach(accounts.filter { $0.accountID != nil }) { a in
+                    Text(Texts.reviewerChoice(a)).tag(ReviewerChoice.account(a.tool, id: a.accountID ?? ""))
+                }
+                // 选着的账号不在上面这些里（删掉了、那种工具没启用）：也要有一项，不然选择栏是空的
+                if case .account(let rt, let id) = choice, !accounts.contains(where: { $0.tool == rt && $0.accountID == id }) {
+                    Text(picked.key == nil ? Texts.reviewerGone(rt) : "\(Texts.product(rt)) · \(picked.name ?? id)").tag(choice)
+                }
+            }
+            .disabled(busy)
+            // 正在换账号时先不给：换好以后的模型、档位是那个账号的
+            if model.reviewerPending[t] == nil, let choices = picked.choices, let now = model.reviewerKnobs(t) {
+                knobs(t, picked, choices, now).disabled(busy)
+            }
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     /// 模型、思考强度、快速模式。第三方 API 账号不知道有哪些模型：没另外设过（在终端里设）就不给「模型」
     @ViewBuilder
-    private func knobs(_ r: ReviewerSetting, _ choices: RemoteTemplateChoices, _ now: ReviewerKnobs) -> some View {
+    private func knobs(_ t: ToolID, _ r: ReviewerSetting, _ choices: RemoteTemplateChoices, _ now: ReviewerKnobs) -> some View {
         if !r.models.isEmpty {
-            Picker("模型", selection: Binding(get: { now.model }, set: { model.setReviewerKnob(.model($0 == r.usual.model ? nil : $0)) })) {
+            Picker("模型", selection: Binding(get: { now.model }, set: { model.setReviewerKnob(t, .model($0 == r.usual.model ? nil : $0)) })) {
                 options(r.models, usual: r.usual.model)
             }
         }
-        Picker("思考强度", selection: Binding(get: { now.effort }, set: { model.setReviewerKnob(.effort($0 == r.usual.effort ? nil : $0)) })) {
+        Picker("思考强度", selection: Binding(get: { now.effort }, set: { model.setReviewerKnob(t, .effort($0 == r.usual.effort ? nil : $0)) })) {
             options(choices.efforts, usual: r.usual.effort)
         }
         if choices.fast {
-            Picker("快速模式", selection: Binding(get: { now.fast }, set: { model.setReviewerKnob(.fast($0 == r.usual.fast ? nil : $0)) })) {
+            Picker("快速模式", selection: Binding(get: { now.fast }, set: { model.setReviewerKnob(t, .fast($0 == r.usual.fast ? nil : $0)) })) {
                 Text(Texts.reviewerFast(true, usual: r.usual.fast)).tag(true)
                 Text(Texts.reviewerFast(false, usual: r.usual.fast)).tag(false)
             }
@@ -66,7 +94,8 @@ struct ReviewerSection: View {
 
 // MARK: - 评审导图
 
-/// 「会话与评审」页的「评审导图」（cca 给的 `reviews`，PROTOCOL 2.2）：现在请谁评审，评过的会话各请过谁、最后几次怎样
+/// 「会话与评审」页的「评审导图」（cca 给的 `reviews`，PROTOCOL 2.2）：顶上是「并行评审怎么用」，现在请谁评审，评过的会话（三种工具的）各请过谁、
+/// 最后几次怎样。「这张图怎么看」的提示卡片有评过的会话才有（说的是那些卡片）
 struct ReviewMapContent: View {
     @Environment(AppModel.self) private var model
     let now: Double
@@ -81,18 +110,21 @@ struct ReviewMapContent: View {
         let sessions = model.state?.reviews ?? []
         let shown = all.wrappedValue ? sessions : Array(sessions.prefix(Self.initial))
         VStack(alignment: .leading, spacing: 18) {
-            TipCard(id: .reviewMap, title: "这张图怎么看", message: Texts.reviewMapTip)
+            ReviewGuide()
+            if !sessions.isEmpty {
+                TipCard(id: .reviewMap, title: "这张图怎么看", message: Texts.reviewMapTip)
+            }
             VStack(alignment: .leading, spacing: 12) {
                 ReviewerLine()
                 if sessions.isEmpty {
-                    Text(Texts.reviewMapEmpty(on: model.reviewer.map { $0.choice != .off } == true))
+                    Text(Texts.reviewMapEmpty(on: model.reviewerOn))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     legend
                     ForEach(shown) { s in
                         ReviewTree(review: s, now: now, listed: model.listedSessions, reveal: reveal)
-                            .id(Self.anchor(s.session))
+                            .id(Self.anchor(s.id))
                     }
                 }
             }
@@ -104,8 +136,8 @@ struct ReviewMapContent: View {
         }
     }
 
-    /// 滚过去认的：这个会话的那一棵
-    static func anchor(_ session: String) -> String { "review:" + session }
+    /// 滚过去认的：这个会话（ReviewedSession.id）的那一棵
+    static func anchor(_ id: String) -> String { "review:" + id }
 
     private var legend: some View {
         HStack(spacing: 14) {
@@ -122,15 +154,24 @@ struct ReviewMapContent: View {
     }
 }
 
-/// 导图顶上那一行：现在请谁、用什么模型；「评审设置…」就地改（和设置窗口里的是同一节）
+/// 导图顶上那一行：现在请谁、用什么模型（一种工具的会话一句；都没开的只说一句关着）；「评审设置…」就地改（和设置窗口里的是同一节）
 private struct ReviewerLine: View {
     @Environment(AppModel.self) private var model
     private let open = State<Bool>(initialValue: false)
 
+    private var lines: [String] {
+        let tools = model.reviewedTools
+        if !model.reviewersPerTool {
+            return tools.contains(.claude) ? model.reviewer(.claude).map { [Texts.reviewerNow($0, knobs: model.reviewerKnobs(.claude) ?? $0.knobs)] } ?? [] : []
+        }
+        guard model.reviewerOn else { return tools.isEmpty ? [] : [Texts.reviewerAllOff] }
+        return tools.compactMap { t in model.reviewer(t).map { Texts.reviewerNow(for: t, $0, knobs: model.reviewerKnobs(t) ?? $0.knobs) } }
+    }
+
     var body: some View {
-        if let r = model.reviewer {
-            InfoRow(Text(Texts.reviewerNow(r, knobs: model.reviewerKnobs ?? r.knobs)),
-                    systemImage: r.choice == .off ? "circle.dashed" : "checkmark.circle") {
+        let lines = lines
+        if !lines.isEmpty {
+            InfoRow(Text(lines.joined(separator: "\n")), systemImage: model.reviewerOn ? "checkmark.circle" : "circle.dashed") {
                 RowAction("评审设置…", systemImage: "slider.horizontal.3") { open.wrappedValue = true }
                     .popover(isPresented: Binding(get: { open.wrappedValue }, set: { open.wrappedValue = $0 }), arrowEdge: .bottom) {
                         Form { ReviewerSection() }
@@ -140,6 +181,52 @@ private struct ReviewerLine: View {
                     }
             }
         }
+    }
+}
+
+/// 导图顶上的「并行评审怎么用」：点标题展开、收起（记在设置里；没点过的，还没有评过的会话时展开着，有了就收起）。几步和 iPhone、Android 上的一字不差，
+/// 最后一句说在哪选（只有 Mac 上有）。字能选中复制（终端里的命令）。不画框、不上色：和下面的那一行一样是页面上的字
+private struct ReviewGuide: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.motionAllowed) private var motion
+
+    var body: some View {
+        let open = model.reviewGuideShown
+        VStack(alignment: .leading, spacing: 10) {
+            Button { withMotion(motion) { model.toggleReviewGuide() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 12)
+                    Text(Texts.reviewGuideTitle).font(.callout.weight(.semibold))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "已展开" : "已收起")
+            .accessibilityHint(open ? "收起这几句说明" : "展开这几句说明")
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(Texts.reviewGuideSteps.enumerated()), id: \.offset) { i, step in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 16, alignment: .trailing)
+                            Text(step).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Text(Texts.reviewGuideWhere)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 22)
+                        .padding(.top, 2)
+                }
+                .font(.callout)
+                .textSelection(.enabled)
+                .padding(.leading, 18)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -159,7 +246,7 @@ private struct ReviewDot: View {
     }
 }
 
-/// 一个会话和请过的评审：左边是 Claude Code 的会话，从它分出几条线（那个评审账号的颜色，和分流图一样），各连着评审的一个对话。
+/// 一个会话和请过的评审：左边是被评审的会话（三种工具的都有，第二行先写是哪个程序），从它分出几条线（那个评审账号的颜色，和分流图一样），各连着评审的一个对话。
 /// 最近在用的那个对话的线是实的，以前的淡一些
 private struct ReviewTree: View {
     @Environment(AppModel.self) private var model
@@ -227,11 +314,11 @@ private struct ReviewTree: View {
     }
 
     private var sessionCard: some View {
-        let a = account(.claude, review.account)
+        let a = account(review.tool, review.account)
         let who = a?.displayName ?? review.name ?? "无法识别账号"
-        let line = ([who] + [review.cwd.map(model.displayPath)].compactMap { $0 }).joined(separator: " · ")
+        let line = Texts.reviewSessionLine(review, who: who, path: review.cwd.map(model.displayPath))
         let time = "最后评审 " + Texts.costSessionTime(review.atEpoch, now: now)
-        return ReviewCard(id: ToolID.claude.rawValue + ":" + review.session, session: review.session, cwd: review.cwd, listed: listed, reveal: reveal) {
+        return ReviewCard(id: review.id, session: review.session, cwd: review.cwd, listed: listed, reveal: reveal) {
             HStack(alignment: .top, spacing: 10) {
                 BadgeAvatar(badge: a?.badge, isAPI: a?.isAPI ?? false, size: 26)
                 VStack(alignment: .leading, spacing: 3) {
@@ -246,7 +333,7 @@ private struct ReviewTree: View {
             }
         }
         .help(review.topic ?? Texts.sessionUntitled)
-        .accessibilityLabel("Claude Code 的会话：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
+        .accessibilityLabel(Texts.reviewerFor(review.tool) + "：" + [review.topic ?? Texts.sessionUntitled, line, time].joined(separator: "，"))
     }
 
     private func talkCard(_ t: ReviewTalk) -> some View {

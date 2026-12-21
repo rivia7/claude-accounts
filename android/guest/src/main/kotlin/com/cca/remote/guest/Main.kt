@@ -29,6 +29,7 @@ import com.cca.remote.kit.HostReviewerKnobs
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.Listener
 import com.cca.remote.kit.LaunchResult
@@ -44,6 +45,7 @@ import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteStore
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.Review
 import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ReviewerKnobs
 import com.cca.remote.kit.SerialQueue
@@ -196,6 +198,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
         "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "reviewer_knobs" to knobsJSON(s.reviewerKnobs),
+        "reviewers" to reviewersJSON(s.reviewers),
         "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
         "browser_all" to s.browserAll, "browser_now" to s.browserNow,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
@@ -265,6 +268,10 @@ fun reviewerJSON(r: HostReviewer?): Any? =
         is HostReviewer.Gone -> listOf("gone", r.tool, null)
     }
 
+/** 三种工具的会话各请谁（宿主的 reviewers）：{被评审的工具: {"reviewer": reviewerJSON, "knobs": knobsJSON}}；旧版的宿主不给是 null */
+fun reviewersJSON(l: List<HostToolReviewer>): Any? =
+    if (l.isEmpty()) null else l.associate { it.tool to mapOf("reviewer" to reviewerJSON(it.reviewer), "knobs" to knobsJSON(it.knobs)) }
+
 /** 评审用的模型、思考强度、快速模式，默认的，能选的：解开、清理以后的样子（没有的是 null） */
 fun knobsJSON(k: HostReviewerKnobs?): Any? {
     if (k == null) return null
@@ -272,7 +279,10 @@ fun knobsJSON(k: HostReviewerKnobs?): Any? {
     return mapOf("now" to one(k.now), "default" to one(k.usual), "models" to k.models, "efforts" to k.efforts, "fast" to k.hasFast)
 }
 
-/** 评过的一个会话：解开、清理以后的样子（评审是 [工具, 账号编号, 名字, 模型, 思考强度, 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]） */
+/**
+ * 评过的一个会话：解开、清理以后的样子（[账号编号, 名字, 内容简介, 目录, 时间, [评审…], 会话的工具]；评审是 [工具, 账号编号, 名字, 模型, 思考强度,
+ * 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]）
+ */
 fun reviewedJSON(r: HostReview): List<Any?> =
     listOf(
         r.account, r.name, r.topic, r.dir, r.atEpoch,
@@ -282,7 +292,11 @@ fun reviewedJSON(r: HostReview): List<Any?> =
                 t.rounds.map { listOf(it.atEpoch, it.result.raw, it.confirmed, it.suspects) },
             )
         },
+        r.tool,
     )
+
+/** 并行评审等着定交不交的意见（REVIEW 帧、会话的说明里的 review）：解开、清理以后的样子（没有是 null） */
+fun waitingJSON(r: Review?): Any? = r?.let { mapOf("to" to it.to, "n" to it.n, "items" to it.items.map { x -> mapOf("id" to x.id, "text" to x.text) }) }
 
 /** 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun reviewJSON(r: HostCostReview?): Any? =
@@ -475,6 +489,7 @@ fun main(argv: Array<String>) {
                         "online" to s.online, "busy" to s.busy, "view" to s.info.viewOnly, "viewers" to s.viewers, "aid" to s.info.aid,
                         "end" to s.info.canEnd, "topic" to s.info.topic, "alias" to s.info.alias, "rename" to s.info.canRename,
                         "image" to s.info.canImage, "lan" to s.info.lan, "swarm" to swarmTagJSON(s.info.swarm), "turn" to turnJSON(s.info.turn),
+                        "review" to waitingJSON(s.info.review),
                     )
                     put(jsonLine(j))
                 }
@@ -541,6 +556,13 @@ fun main(argv: Array<String>) {
                 finish(1)
             }
             val peer = peerOf(args[1])
+            // --review 只认 pass、decline
+            args.indexOf("--review").takeIf { it >= 0 }?.let { i ->
+                if (args.getOrNull(i + 1) !in listOf("pass", "decline")) {
+                    put("fail usage")
+                    finish(1)
+                }
+            }
             val (cols, rows) = sizeArg(args)
             val att = Attachment(client, peer, args[2], cols, rows, readOnly = "--view" in args, fresh = "--fresh" in args)
             att.onOutput = { b ->
@@ -557,6 +579,19 @@ fun main(argv: Array<String>) {
                 if (n.id.isNotEmpty()) j["id"] = n.id
                 say("note " + jsonLine(j))
             }
+            // --review pass|decline [--ids 3,4]：定交不交（带了 --ids 的接上就送，不然等头一次收到等着的意见）
+            val decide = args.indexOf("--review").takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }
+            val decideIDs = args.indexOf("--ids").takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }?.split(",")?.mapNotNull { it.toLongOrNull() }
+            var decided = false
+            fun decideReview(ids: List<Long>) {
+                if (decide == null || decided) return
+                decided = true
+                att.decideReview(decide == "pass", ids) { say("reviewed ${it.raw}") }
+            }
+            att.onReview = { r ->
+                say("review " + (if (r == null) "null" else jsonLine(waitingJSON(r))))
+                if (r != null && decideIDs == null) decideReview(r.ids)
+            }
             // --image：要贴的图片（stdin 头一块送出去以后贴）；读不出的当作空的（送不出去：不是图片）
             var image: ByteArray? = args.indexOf("--image").takeIf { it >= 0 }?.let { i ->
                 if (i + 1 < args.size) runCatching { File(args[i + 1]).readBytes() }.getOrNull() ?: ByteArray(0) else null
@@ -570,6 +605,7 @@ fun main(argv: Array<String>) {
                         if (!reading) {
                             reading = true
                             if ("--end" in args) say(if (att.end()) "end sent" else "end not_sent")
+                            if (decideIDs != null) decideReview(decideIDs)
                             // 敲的键：stdin 读到什么送什么，读到头就断开
                             thread(isDaemon = true, name = "ccaguest.stdin") {
                                 val input = FileInputStream(FileDescriptor.`in`)
@@ -775,7 +811,9 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
             fun usual(s: String): String? = if (s == "default") null else s
             val knob: ReviewerKnob? = opt("--model")?.let { ReviewerKnob.Model(usual(it)) } ?: opt("--effort")?.let { ReviewerKnob.Effort(usual(it)) }
                 ?: opt("--fast")?.let { s -> ReviewerKnob.Fast(usual(s)?.let { it == "on" }) }
-            rest.firstOrNull()?.let { a -> if (knob != null) ManageOp.ReviewerKnob(a, knob) else ManageOp.Reviewer(if (a == "off") null else a) }
+            // --tool：哪种工具的会话（不写是 Claude Code 的，MANAGE 里不带 t）
+            val tool = opt("--tool") ?: "claude"
+            rest.firstOrNull()?.let { a -> if (knob != null) ManageOp.ReviewerKnob(a, knob, tool) else ManageOp.Reviewer(if (a == "off") null else a, tool) }
         }
         "browser_backup" -> rest.firstOrNull()?.let { ManageOp.BrowserBackup(it) }
         "browser_restore" -> if (rest.size >= 2) ManageOp.BrowserRestore(rest[0], rest[1], "--granted" in rest) else null

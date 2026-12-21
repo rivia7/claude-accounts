@@ -147,6 +147,9 @@ struct StateConfig: Decodable, Sendable, Equatable {
     var sessionLimits: SessionLimitsSetting?
     /// 并行评审请哪个账号（`cca reviewer`，PROTOCOL 2.2 的 `config.reviewer`）；旧版 cca 没有这个字段：nil，设置里不给这一节
     var reviewer: ReviewerSetting?
+    /// 三种工具的会话各请谁评审（PROTOCOL 2.2 的 `config.reviewers`，4.1.6 起；`cca [codex|agy] reviewer`）：Claude Code 的那一份和 `reviewer` 一样。
+    /// 旧版 cca 没有这个字段：nil，设置里只给 `reviewer`；不认识的工具名不要
+    var reviewers: [ToolID: ReviewerSetting]?
     /// 代理中转（`cca relay`，PROTOCOL 2.2 的 `config.relay`）：账号的节点先连到哪个中转，路由器上的、内置代理的各一份；没有 Team 定中转、旧版 cca
     /// 没有这个字段：nil，分流页不放这一节
     var relay: RelayConfig?
@@ -175,7 +178,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case sessionLimits = "session_limits"
         case privateToken = "private_token"
         case browserPlans = "browser_plans"
-        case reviewer, relay, update, hubs, teams, onboarded
+        case reviewer, reviewers, relay, update, hubs, teams, onboarded
     }
 
     init(from decoder: Decoder) throws {
@@ -191,6 +194,9 @@ struct StateConfig: Decodable, Sendable, Equatable {
         fingerprintThreshold = c.lossy(FingerprintThresholdSetting.self, .fingerprintThreshold)
         sessionLimits = c.lossy(SessionLimitsSetting.self, .sessionLimits)
         reviewer = c.lossy(ReviewerSetting.self, .reviewer)
+        reviewers = c.lossyDictionary(ReviewerSetting.self, .reviewers).map { all in
+            Dictionary(uniqueKeysWithValues: all.compactMap { k, v in ToolID.allKnown.contains(ToolID(rawValue: k)) ? (ToolID(rawValue: k), v) : nil })
+        }
         relay = c.lossy(RelayConfig.self, .relay)
         privateToken = c.lossy(PrivateToken.self, .privateToken)
         update = c.stringish(.update)

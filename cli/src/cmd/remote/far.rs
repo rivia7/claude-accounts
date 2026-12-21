@@ -5,7 +5,7 @@
 //! （`crypto::launch_open`，server/README.md「启动器」），打开了是一份模板的清单（`FarLauncher`）。
 
 use super::crypto;
-use super::local::{alias_text, topic_text, Meta, SwarmTag, Turn};
+use super::local::{alias_text, topic_text, Meta, Review, SwarmTag, Turn};
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::hub::HubKind;
@@ -61,6 +61,8 @@ pub struct Far {
     pub swarm: Option<SwarmTag>,
     /// 协作的队员这一轮怎么样了（说明里的 `turn`：状态、什么时候、额度用完了没有、退出码）
     pub turn: Option<Turn>,
+    /// 并行评审等着定交不交的意见（说明里的 `review`：只给能操作的配对；旧版的 cca、Claude Code 的会话没有）
+    pub review: Option<Review>,
 }
 
 /// 别的机器上的启动器（远程启动：那台机器允许这台机器用它的模板新建会话，start.rs）
@@ -222,7 +224,8 @@ fn local_names(salt: &str) -> HashMap<(String, String), String> {
 }
 
 /// 会话的说明里宿主记着、会变的那几样：内容简介、用户起的别名，和宿主的本事（认不认 `RENAME`、收不收图片：宿主的状态里说的，
-/// 旧版的宿主不说）；转接进程在局域网里开着的地址（lan.rs 的 `Lan::addrs`，`IP:端口`）；协作的队员这一轮怎么样了（宿主说的 `TURN`）
+/// 旧版的宿主不说）；转接进程在局域网里开着的地址（lan.rs 的 `Lan::addrs`，`IP:端口`）；协作的队员这一轮怎么样了（宿主说的 `TURN`）；
+/// 并行评审等着定的意见（宿主说的 `REVIEW`）
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
     pub topic: String,
@@ -233,6 +236,7 @@ pub struct Said {
     pub turn: Option<Turn>,
     /// 协作的领队：看板最新一条的编号（0 是还没有；转接进程隔一会儿看一眼，手机看到变了再经 MANAGE `swarm_board` 要）
     pub board: i64,
+    pub review: Option<Review>,
 }
 
 impl Said {
@@ -245,6 +249,7 @@ impl Said {
             lan: Vec::new(),
             turn: st.turn.clone(),
             board: 0,
+            review: st.review.clone(),
         }
     }
 }
@@ -300,6 +305,10 @@ pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -
     if let Some(t) = &said.turn {
         d.set("turn", t.wire());
     }
+    // 并行评审等着定交不交的意见：只给能操作的配对（按钮只给它们；只看的接进来看终端、收 REVIEW 帧）
+    if let Some(r) = said.review.as_ref().filter(|_| access == Incoming::Control) {
+        d.set("review", r.to_dict());
+    }
     d
 }
 
@@ -318,7 +327,13 @@ pub fn row(f: &Far) -> String {
         note.push_str("，那台机器没有回应");
     }
     let when = if f.since > 0.0 { format!("{} 开始  ", strftime_local("%m-%d %H:%M", f.since)) } else { String::new() };
-    format!("{}  {}{}  {}  {}  {}{}", &f.sid[..8], alias_head(&f.alias), f.tool, f.name, f.cwd, when, note)
+    let review = review_tail(f.review.as_ref());
+    format!("{}  {}{}  {}  {}  {}{}{}", &f.sid[..8], alias_head(&f.alias), f.tool, f.name, f.cwd, when, note, review)
+}
+
+/// 列表里一行的后面：并行评审有几条意见等着定交不交（`cca remote review 编号 pass|decline`）；没有是空的
+pub fn review_tail(r: Option<&Review>) -> String {
+    r.map(|r| format!("  评审有 {} 条意见等着定交不交给 {}", r.n, r.to)).unwrap_or_default()
 }
 
 /// 列表里一行的编号后面：用户给会话起的别名（有才有）
@@ -490,6 +505,7 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                 lan: lan_of(&doc),
                 swarm: doc.dict("swarm").and_then(|s| SwarmTag::from_dict(&s)),
                 turn: doc.dict("turn").and_then(|t| Turn::from_dict(&t)).map(|t| Turn { at: sane_time(t.at), ..t }),
+                review: doc.dict("review").filter(|_| !view_only).and_then(|r| Review::from_dict(&r)),
             });
         }
     }
@@ -611,6 +627,7 @@ mod tests {
             lan: Vec::new(),
             swarm: None,
             turn: None,
+            review: None,
         };
         let r = row(&f);
         assert_eq!(
@@ -757,6 +774,15 @@ mod tests {
         let d = dir_doc(&meta, &Said::default(), Incoming::Control, None);
         assert!(d.get("alias").is_none() && d.get("rename").is_none() && d.get("image").is_none(), "旧版的宿主：都不写");
         assert!(d.get("lan").is_none(), "局域网里没开端口：不写");
+        // 并行评审等着定的意见：只给能操作的配对（按钮只给它们）；读的这头只看的不认
+        let waiting = Review { to: "ChatGPT".into(), n: 2, items: vec![(7, "a.rs 改错了".into())] };
+        let r = Said { review: Some(waiting.clone()), ..Said::default() };
+        let d = dir_doc(&meta, &r, Incoming::Control, None);
+        assert_eq!(d.dict("review").and_then(|r| Review::from_dict(&r)), Some(waiting.clone()));
+        assert!(dir_doc(&meta, &r, Incoming::View, None).get("review").is_none(), "只让看的：不给");
+        assert!(dir_doc(&meta, &Said::default(), Incoming::Control, None).get("review").is_none(), "没有等着的：不写");
+        assert_eq!(review_tail(Some(&waiting)), "  评审有 2 条意见等着定交不交给 ChatGPT");
+        assert_eq!(review_tail(None), "");
         // 局域网里开着的地址：只看的也给；读的这头只认 IP:端口（最多 lan::MAX_ADDRS 个）
         let lan = Said { lan: vec!["192.168.1.20:52011".into(), "10.0.0.5:52012".into()], ..Said::default() };
         let d = dir_doc(&meta, &lan, Incoming::View, None);
@@ -850,6 +876,7 @@ mod tests {
             lan: Vec::new(),
             swarm: None,
             turn: None,
+            review: None,
         };
         let names = HashMap::from([(("claude".to_string(), aid.clone()), "这边的名字".to_string())]);
         let mut s = vec![far(&aid, "claude"), far(&aid, "codex"), far("", "claude"), far(&"0".repeat(32), "claude")];

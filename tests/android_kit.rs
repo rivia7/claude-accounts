@@ -16,7 +16,8 @@
 //!   不比 VERSION 新，「更新了什么」（model/WhatsNew.kt）最前面那一条就是它；下载的固定链接（App 里的、两份 README、cca remote pair --web 说的）是同一个，release.sh 附上 box.sh 签好的那一份；
 //!   签好的安装包要的权限（box.sh 的 APK_PERMISSIONS，box.sh release 拿签好的核对）正好是 PERMISSIONS 加上依赖带进来的 LIBRARY_PERMISSIONS
 //! - shared_cases：kit::phone 里和 iPhone 共用的用例，tests/ios_kit.rs、这里都登记了、都转给了它（只在一边加的话另一边不跑也不报）
-//! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、lan_direct_from_the_phone、
+//! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_decides_review_findings、
+//!   lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、
 //!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
@@ -67,6 +68,7 @@ pub const MODULE: Module = Module {
         case!(wrong_pin_and_used_code).needs(GUEST).timeout(600),
         case!(session_ends).needs(GUEST).timeout(600),
         case!(a_phone_renames_and_pastes).needs(GUEST).timeout(600),
+        case!(a_phone_decides_review_findings).needs(GUEST).timeout(600),
         case!(lan_direct_from_the_phone).needs(GUEST).timeout(600),
         case!(a_phone_launches_a_session).needs(GUEST).timeout(600),
         case!(a_phone_manages_the_host).needs(GUEST).timeout(600),
@@ -752,6 +754,10 @@ fn session_ends(t: &mut Ctx) {
 
 fn a_phone_renames_and_pastes(t: &mut Ctx) {
     phone::a_phone_renames_and_pastes(t, &guest());
+}
+
+fn a_phone_decides_review_findings(t: &mut Ctx) {
+    phone::a_phone_decides_review_findings(t, &guest());
 }
 
 fn lan_direct_from_the_phone(t: &mut Ctx) {

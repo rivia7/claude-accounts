@@ -1095,6 +1095,11 @@ data class HostStatus(
     /** 评审用的模型、思考强度、快速模式，能换成哪些（Review.kt）：评审账号这台手机看得到时才有；旧版的宿主不给是 null（菜单里只能换账号） */
     val reviewerKnobs: HostReviewerKnobs? = null,
     /**
+     * 三种工具的会话各请谁评审（宿主的 reviewers，新版的 cca 才有；照 claude、codex、agy 的先后）：远程管理的菜单里一种工具一块，MANAGE 的 reviewer
+     * 带上是哪种工具的会话（`t`）。旧版的宿主不给是空的：只有 reviewer（Claude Code 的会话的），菜单照旧
+     */
+    val reviewers: List<HostToolReviewer> = emptyList(),
+    /**
      * 那台电脑上并行评审评过的会话（宿主的 reviews_doc：最多 10 个，最后评审的在前）：「评审导图」。没评过、旧版的宿主没给、太长没放
      * （reviewsLeftOut）时是空的；折合金额关着也有
      */
@@ -1175,6 +1180,7 @@ data class HostStatus(
                 sessionLimits = HostSessionLimits.fromJson(j["session_limits"]),
                 reviewer = reviewer,
                 reviewerKnobs = if (reviewer?.accountID == null) null else HostReviewerKnobs.fromJson(j["reviewer"]),
+                reviewers = HostToolReviewer.list(j["reviewers"]),
                 reviews = HostReview.list(j["reviews"]),
                 reviewsLeftOut = jsonBool(j["reviews"]) == false,
                 macs = HostMacs.fromJson(j["browser_macs"]),
@@ -1288,8 +1294,8 @@ data class HostSessionLimits(
 }
 
 /**
- * 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of，同 PROTOCOL 2.2 的 config.reviewer）：Claude Code 的会话每做完一轮，请
- * 那个 ChatGPT 或 Gemini 账号在旁边看一遍。远程管理的菜单里换它（ManageOp.Reviewer）
+ * 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of，同 PROTOCOL 2.2 的 config.reviewer；三种工具的会话各一个的是 reviewers，
+ * HostToolReviewer）：那种工具的会话每做完一轮，请另一种工具的那个账号在旁边看一遍。远程管理的菜单里换它（ManageOp.Reviewer）
  */
 sealed class HostReviewer {
     /** 关着 */
@@ -1308,15 +1314,24 @@ sealed class HostReviewer {
     val accountID: String? get() = (this as? Account)?.id
 
     companion object {
-        /** 能当评审的工具（Claude Code 是被评审的） */
+        /** 能当 Claude Code 的会话的评审的工具（tools(reviewing = "claude")） */
         val tools = listOf("codex", "agy")
 
-        /** 不是对象的、没说开没开的、开着却说不出是哪种工具的是 null（菜单里不放这一项）；编号不像样的当看不到 */
-        fun fromJson(json: Any?): HostReviewer? {
+        /** 会话被评审的工具，照 cca 的 TOOLS 的先后（远程管理的菜单一种一块） */
+        val reviewed = listOf("claude", "codex", "agy")
+
+        /** 能当这种工具的会话的评审的：另外两种（辅助程序 review.rs 的 reviewer_tool）；认不出的工具是空的 */
+        fun tools(reviewing: String): List<String> = if (reviewing in reviewed) reviewed.filter { it != reviewing } else emptyList()
+
+        /**
+         * reviewing：被评审的是哪种工具的会话（宿主的 reviewer 是 Claude Code 的会话的）。不是对象的、没说开没开的、开着却说不出是哪种工具的、
+         * 说的工具当不了这种会话的评审的是 null（菜单里不放这一项）；编号不像样的当看不到
+         */
+        fun fromJson(json: Any?, reviewing: String = "claude"): HostReviewer? {
             val d = jsonObject(json) ?: return null
             val on = jsonBool(d["on"]) ?: return null
             if (!on) return Off
-            val tool = (d["tool"] as? String)?.takeIf { it in tools } ?: return null
+            val tool = (d["tool"] as? String)?.takeIf { it in tools(reviewing) } ?: return null
             val id = d["id"] as? String
             return when {
                 jsonBool(d["gone"]) == true -> Gone(tool)
@@ -1326,6 +1341,38 @@ sealed class HostReviewer {
         }
     }
 }
+
+/**
+ * 一种工具的会话请谁评审（宿主的 reviewers 里的一项，新版的 cca 才有：`{"claude": …, "codex": …, "agy": …}`，每一项和 reviewer 一个样子）：远程管理的
+ * 菜单里一种工具一块。旧版的宿主只给 reviewer（Claude Code 的会话的那一块：HostStatus.reviewerBlocks）。自己拼的用 of（看不到账号的没有 knobs）
+ */
+data class HostToolReviewer(
+    /** 被评审的是哪种工具的会话：claude、codex、agy */
+    val tool: String,
+    val reviewer: HostReviewer,
+    /** 评审用的模型、思考强度、快速模式，能换成哪些：评审账号这台手机看得到、宿主给了 choices 时才有 */
+    val knobs: HostReviewerKnobs? = null,
+) {
+    companion object {
+        fun of(tool: String, reviewer: HostReviewer, knobs: HostReviewerKnobs? = null): HostToolReviewer =
+            HostToolReviewer(tool, reviewer, if (reviewer.accountID == null) null else knobs)
+
+        /** 宿主的 reviewers：照 HostReviewer.reviewed 的先后，认不出的工具、坏的那一项不放；不是对象的是空的 */
+        fun list(json: Any?): List<HostToolReviewer> {
+            val d = jsonObject(json) ?: return emptyList()
+            return HostReviewer.reviewed.mapNotNull { tool ->
+                HostReviewer.fromJson(d[tool], reviewing = tool)?.let { of(tool, it, HostReviewerKnobs.fromJson(d[tool])) }
+            }
+        }
+    }
+}
+
+/**
+ * 远程管理的菜单里「并行评审」的几块：新的宿主给了 reviewers 的是三种工具的会话各一块（MANAGE 的 reviewer 带 `t`）；旧版的只有 reviewer，
+ * 是 Claude Code 的会话那一块（不带 `t`，和以前一样）；都没有是空的（菜单里不放这一项）
+ */
+val HostStatus.reviewerBlocks: List<HostToolReviewer>
+    get() = reviewers.ifEmpty { listOfNotNull(reviewer?.let { HostToolReviewer.of("claude", it, reviewerKnobs) }) }
 
 /**
  * 那台电脑上 Codex 的自动审查按哪个模型的价格折算（宿主的 cost_review，同 PROTOCOL 2.2 的 config.cost_review）：自动审查用的模型官方没有

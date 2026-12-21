@@ -316,12 +316,24 @@ final class AppModel {
         }
     }
 
+    /// 「评审导图」顶上的「并行评审怎么用」：点过的（展开、收起）记在设置里；没点过的是 nil，照有没有评过的会话（还没有时展开着）
+    var reviewGuideOpen: Bool? {
+        didSet {
+            guard reviewGuideOpen != oldValue else { return }
+            defaults.set(reviewGuideOpen.map { $0 ? "open" : "closed" }, forKey: Prefs.reviewGuide)
+        }
+    }
+    /// 现在展开着没有
+    var reviewGuideShown: Bool { reviewGuideOpen ?? (state?.reviews ?? []).isEmpty }
+    /// 点了标题：展开、收起（记下来，以后照它）
+    func toggleReviewGuide() { reviewGuideOpen = !reviewGuideShown }
+
     /// cca 给了评审的记录（`reviews`；旧版没有）：这一页才有「评审导图」
     var reviewsAvailable: Bool { state?.reviews != nil }
     /// 折合金额用不了（关掉了、没有能统计的账号），并行评审开着或者有评过的会话：这一页只有导图，不用切换
     private var onlyReviews: Bool {
         guard let s = state, s.costTotal == nil, let reviews = s.reviews else { return false }
-        return !reviews.isEmpty || s.config?.reviewer.map { $0.choice != .off } == true
+        return !reviews.isEmpty || reviewerOn
     }
     /// 「用量」里列得出来的会话（CostSession.id；按时间、按金额两份合起来）：导图里点了能过去
     var listedSessions: Set<String> {
@@ -453,6 +465,8 @@ final class AppModel {
         static let costSessionOrder = "cost.sessions.order"
         /// 「会话与评审」页看哪一样（SessionsView：usage、map）
         static let sessionsView = "sessions.view"
+        /// 评审导图顶上的「并行评审怎么用」点过没有：open、closed（没点过的没有这一项：照有没有评过的会话）
+        static let reviewGuide = "review.guide"
         /// 按 Team 筛选账号（TeamFilter.stored）：侧栏、总览、菜单栏面板共用
         static let teamFilter = "team.filter"
         /// 总览怎么排（OfficeLayout：cards、compact）
@@ -501,6 +515,11 @@ final class AppModel {
         if let v = defaults.string(forKey: Prefs.costScope).flatMap(CostScope.init(rawValue:)) { costScope = v }
         if let o = defaults.string(forKey: Prefs.costSessionOrder).flatMap(CostSessionOrder.init(rawValue:)) { costSessionOrder = o }
         if let v = defaults.string(forKey: Prefs.sessionsView).flatMap(SessionsView.init(rawValue:)) { sessionsView = v }
+        switch defaults.string(forKey: Prefs.reviewGuide) {
+        case "open": reviewGuideOpen = true
+        case "closed": reviewGuideOpen = false
+        default: break
+        }
         if let l = defaults.string(forKey: Prefs.officeLayout).flatMap(OfficeLayout.init(rawValue:)) { officeLayout = l }
         updateDismissed = defaults.string(forKey: Prefs.updateDismissed)
         self.scheduler.onUsageTick = { [weak self] in
@@ -1994,49 +2013,67 @@ final class AppModel {
         }
     }
 
-    /// 并行评审请哪个账号（state 的 `config.reviewer`；旧版 cca 没有：nil，设置里不给这一节）
-    var reviewer: ReviewerSetting? { state?.config?.reviewer }
-    /// 正在换成的（换完、读回 state 以后照 cca 的）
-    private(set) var reviewerPending: ReviewerChoice?
+    /// cca 给了三种工具各一份（`hello.reviewers` 和 state 的 `config.reviewers`，4.1.6 起）：设置里一种工具的会话一份。
+    /// 没有的旧版 cca 只评 Claude Code 的会话（`config.reviewer`）
+    var reviewersPerTool: Bool { hello?.reviewers == 1 && state?.config?.reviewers != nil }
+    /// 设置里给哪几种工具的会话选评审：显示着的工具，照总览的先后（没启用的那种没有会话可评，`cca codex|agy` 也不跑）；
+    /// 旧版 cca 只有 Claude Code 的，再旧的（没有 `config.reviewer`）一种都没有：设置里不给这一节
+    var reviewedTools: [ToolID] {
+        guard let c = state?.config else { return [] }
+        if reviewersPerTool, let all = c.reviewers { return visibleTools.filter { all[$0] != nil } }
+        return c.reviewer == nil ? [] : [.claude]
+    }
+    /// 这种工具的会话请谁评审（`config.reviewers` 的那一份；旧版 cca 只有 Claude Code 的会话的 `config.reviewer`）
+    func reviewer(_ reviewed: ToolID) -> ReviewerSetting? {
+        guard let c = state?.config else { return nil }
+        if reviewersPerTool, let r = c.reviewers?[reviewed] { return r }
+        return reviewed == .claude ? c.reviewer : nil
+    }
+    /// 有一种工具的会话开着评审（「会话与评审」页、导图空着时怎么说）
+    var reviewerOn: Bool { reviewedTools.contains { reviewer($0).map { $0.choice != .off } == true } }
+    /// 正在换成的（评哪种工具的会话 → 换成的；换完、读回 state 以后照 cca 的）
+    private(set) var reviewerPending: [ToolID: ReviewerChoice] = [:]
     /// 现在选着的（正在换的是换成的那个）
-    var reviewerChoice: ReviewerChoice { reviewerPending ?? reviewer?.choice ?? .off }
-    /// 能选的：ChatGPT、Gemini 的账号，照总览里的先后（Claude Code 是被评审的）
-    var reviewerAccounts: [Account] { visibleTools.filter { $0 != .claude }.flatMap { accounts($0) } }
+    func reviewerChoice(_ reviewed: ToolID) -> ReviewerChoice { reviewerPending[reviewed] ?? reviewer(reviewed)?.choice ?? .off }
+    /// 能请来评审这种工具的会话的：另外两种工具的账号（同一种工具自己评自己不行），照总览里的先后
+    func reviewerAccounts(for reviewed: ToolID) -> [Account] { visibleTools.filter { $0 != reviewed }.flatMap { accounts($0) } }
 
-    /// 换并行评审的账号、关掉（`cca reviewer 工具:账号|off`，PROTOCOL 2.2）：只改 config.json
-    func setReviewer(_ c: ReviewerChoice) {
-        guard phase == .ready, let client, reviewer != nil, reviewerPending == nil, reviewerKnobPending == nil, c != reviewerChoice else { return }
-        reviewerPending = c
+    /// 换评审这种工具的会话的账号、不评审（`cca [codex|agy] reviewer 工具:账号|off`，PROTOCOL 2.2）：只改 config.json。
+    /// 几种工具的可以接着改（cca 一个接一个地跑），同一种的等上一次改完
+    func setReviewer(_ reviewed: ToolID, _ c: ReviewerChoice) {
+        guard phase == .ready, let client, reviewer(reviewed) != nil, reviewerPending[reviewed] == nil, reviewerKnobPending[reviewed] == nil,
+              c != reviewerChoice(reviewed) else { return }
+        reviewerPending[reviewed] = c
         let prompter = hooks.prompter
         Task { [weak self] in
-            let res = await client.execute(.reviewer(c), prompter: prompter)
+            let res = await client.execute(.reviewer(reviewed, c), prompter: prompter)
             guard let self else { return }
             self.finish(res, failureTitle: "修改并行评审失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
             await self.loadState()
-            self.reviewerPending = nil
+            self.reviewerPending[reviewed] = nil
         }
     }
 
-    /// 正在换的模型、思考强度、快速模式（换完、读回 state 以后照 cca 的）
-    private(set) var reviewerKnobPending: ReviewerKnob?
-    /// 评审现在用的（正在换的是换成的那个）
-    var reviewerKnobs: ReviewerKnobs? {
-        guard let r = reviewer else { return nil }
-        return reviewerKnobPending.map { r.knobs.with($0, usual: r.usual) } ?? r.knobs
+    /// 正在换的模型、思考强度、快速模式（评哪种工具的会话 → 换的那一项；换完、读回 state 以后照 cca 的）
+    private(set) var reviewerKnobPending: [ToolID: ReviewerKnob] = [:]
+    /// 评审这种工具的会话现在用的（正在换的是换成的那个）
+    func reviewerKnobs(_ reviewed: ToolID) -> ReviewerKnobs? {
+        guard let r = reviewer(reviewed) else { return nil }
+        return reviewerKnobPending[reviewed].map { r.knobs.with($0, usual: r.usual) } ?? r.knobs
     }
 
-    /// 换评审用的模型、思考强度、快速模式（`cca reviewer --model …` 这些）：选的是默认的那个就改回默认，以后默认的变了跟着变
-    func setReviewerKnob(_ k: ReviewerKnob) {
-        guard phase == .ready, let client, let r = reviewer, r.choice != .off, r.choices != nil, reviewerPending == nil, reviewerKnobPending == nil,
-              let now = reviewerKnobs, r.knobs.with(k, usual: r.usual) != now else { return }
-        reviewerKnobPending = k
+    /// 换评审用的模型、思考强度、快速模式（`cca [codex|agy] reviewer --model …` 这些）：选的是默认的那个就改回默认，以后默认的变了跟着变
+    func setReviewerKnob(_ reviewed: ToolID, _ k: ReviewerKnob) {
+        guard phase == .ready, let client, let r = reviewer(reviewed), r.choice != .off, r.choices != nil, reviewerPending[reviewed] == nil,
+              reviewerKnobPending[reviewed] == nil, let now = reviewerKnobs(reviewed), r.knobs.with(k, usual: r.usual) != now else { return }
+        reviewerKnobPending[reviewed] = k
         let prompter = hooks.prompter
         Task { [weak self] in
-            let res = await client.execute(.reviewerKnob(k), prompter: prompter)
+            let res = await client.execute(.reviewerKnob(reviewed, k), prompter: prompter)
             guard let self else { return }
             self.finish(res, failureTitle: "修改并行评审失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
             await self.loadState()
-            self.reviewerKnobPending = nil
+            self.reviewerKnobPending[reviewed] = nil
         }
     }
 
@@ -2846,6 +2883,10 @@ final class AppModel {
             self.remoteLoading = false
             if let doc {
                 self.remote = RemoteSnapshot(doc: doc, error: nil, fetchedEpoch: doc.generatedEpoch ?? Date().timeIntervalSince1970)
+                // 刚定好的：查回来的还是那一份（宿主还没换）接着收起，不是了的不再记
+                if !self.remoteReviewDecided.isEmpty {
+                    self.remoteReviewDecided = self.remoteReviewDecided.filter { id, r in doc.session(id)?.review == r }
+                }
                 if self.swarmsWanted(after: doc, manual: manual) { self.refreshSwarms() }
                 // 列表里说的模板个数和手里的对不上（还没查过、在终端里加过删过）：再查一次模板（正在查、上次没查成的不跟着列表一遍遍查）
                 if let n = doc.launcher?.templates, n != self.remoteTemplates.doc?.templates.count, !self.remoteTemplatesLoading,
@@ -2908,6 +2949,42 @@ final class AppModel {
         let clean = Texts.plainLine(alias, max: RemoteSession.aliasMax)
         guard clean != (session.alias ?? "") else { return }
         runRemote(.remoteRename(session: session.id, alias: clean), failureTitle: "改名失败")
+    }
+
+    /// cca 能在远程会话里定评审的意见交不交（`hello.remote_review`，4.1.6 起；旧版 cca 没有：不给那一排）
+    var remoteReviewAvailable: Bool { remoteAvailable && hello?.remoteReview == 1 }
+    /// 正在定的会话（会话的 id）：那一排的按钮先停用
+    private(set) var remoteReviewPending: Set<String> = []
+    /// 定好了、列表还没查回来的（会话的 id → 定的那一份）：那一排先收起；查回来的不是这一份了（定好了、又有了新的）就不再记
+    private var remoteReviewDecided: [String: RemoteReview] = [:]
+
+    /// 这个会话那一排显示什么：评审等着定的意见（9.1 的 `review`；cca 定得了、刚定好的不算）；没有是 nil
+    func remoteReview(_ session: RemoteSession) -> RemoteReview? {
+        guard remoteReviewAvailable, let r = session.review, remoteReviewDecided[session.id] != r else { return nil }
+        return r
+    }
+
+    /// 定一个会话里评审等着的意见交不交给会话里的模型（`cca remote review <会话的 id> pass|decline <意见的编号…>`，PROTOCOL 9.2）：只定显示着的
+    /// 这几条（定的时候评审又说了新的，新的接着等），交的随会话的下一句话带去。这台 Mac 上的、别的机器上能操作的都行。做完显示 cca 说的那一句，
+    /// 再查一次列表；别处定过了、评审换了一轮（退出码 67）不算出错，提一句原因
+    func decideRemoteReview(_ session: RemoteSession, send: Bool) {
+        guard phase == .ready, let client, let r = remoteReview(session), !remoteReviewPending.contains(session.id) else { return }
+        remoteReviewPending.insert(session.id)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.remoteReview(session: session.id, send: send, ids: r.ids), prompter: prompter)
+            guard let self else { return }
+            self.remoteReviewPending.remove(session.id)
+            if case .failed(let f) = res.status, f.exitCode == 67 {
+                self.remoteReviewDecided[session.id] = r
+                self.showToast(nonEmpty(f.message) ?? Texts.reviewGone, .info)
+            } else {
+                if case .success = res.status { self.remoteReviewDecided[session.id] = r }
+                let done = send ? "评审的意见定了交给 \(r.to)" : "评审的意见定了不交给 \(r.to)"
+                self.finish(res, failureTitle: "没能定下评审的意见", success: nonEmpty(res.resultEvent?.message) ?? done)
+            }
+            self.refreshRemote(manual: true)
+        }
     }
 
     /// 开关、对方能做什么、取消配对、结束会话（只有它 cca 要先问同意，走平时的重跑流程）：做完显示 cca 说的那句话，再查一次

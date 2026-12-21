@@ -35,6 +35,7 @@
 | 空了的 `~/.local/bin` | | `path_unhint`（`rmdir`：里面还有东西就删不掉） |
 | 远程启动的后台进程（launch.md） | macOS：`~/Library/LaunchAgents/local.cca.remote-launcher.plist`；Linux：用户 crontab 里带 `# cca-remote-launcher` 的两行 | 第 3 步、`py remote-forget` 之前的 `remote_launcher_remove`：`bootout`、删掉 / 删掉那两行，再停掉在跑的 |
 | Claude App 里的会话记下账号的 hook（3.6.9 起） | 共享的 `~/.claude/settings.json` 的 `hooks.SessionStart` 里命令带 ` _session-start --desktop` 的那一条 | 第 3 步的 `py cost-hook off`（只去掉这一条；第 2 步的清单里开着时才列）。文件是 cca 为它新建的，去掉以后留下 `{}` |
+| 并行评审给 Antigravity 的会话放的全局插件（review.md「Codex、agy 的会话」） | agy 共享的数据目录（`~/.gemini`）的 `config/plugins/cca-review/`，和 agy 头一次加载它时自己在 `config/config.json` 里记下的 `plugins.cca-review` | 第 3 步的 `py review-forget`（`hook.rs` 的 `forget_agy`：删这个目录——是链接的只删链接——和那一项，`plugins` 空了一起去掉；设置文件不是 JSON 的不碰）。没开过 Antigravity 会话的评审就没有它们 |
 
 `path_unhint` 的规矩：
 - 只认 `PATH_MARK`、`PATH_LINE` 这两行一字不差、挨在一起的（`path_hint` 写的就是这两个变量：改了它们，以前写下的就认不出来了）；

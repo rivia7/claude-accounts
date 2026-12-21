@@ -837,7 +837,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`fp_threshold`（3.9.20 起，模型检测的阈值，PROTOCOL 2.2 的 `config.fingerprint_threshold`：
   `{default, choices, tools}`；给所有手机：账号页「模型检测」照它说阈值，能远程管理的在「⋯」里改它，fingerprint.md「阈值」；旧版的 cca 不给）、`session_limits`（4.0.22 起，官方账号的会话限制，PROTOCOL 2.2 的
   `config.session_limits` 原样：每一项 `{value, default, max, choices, window?}`；能远程管理的在「⋯」里改它，usage.md「命令行会话登记」；旧版的 cca 不给）、`reviewer`（新加的，并行评审请哪个账号，review.md：`{on: false}`，
-  或者 `{on: true, tool}` 加上 `id`（这个配对看得到的账号：「一个账号」里的编号）、`hidden: true`（别的 Team 的、看不到的账号：只说有）、`gone: true`（不在账号表里了），看得到的账号另有 `model`、`effort`、`fast`、`default`、`choices`（PROTOCOL 2.2 的同名几项原样；4.1.0 及以前的 cca 没有这几项：手机只给换账号）；能远程管理的在「⋯」里换它；旧版的 cca 不给）、`browser_macs`（4.1.0 起，账号的浏览器指定得了的机型和系统，browser.md「指定机型和系统」：
+  或者 `{on: true, tool}` 加上 `id`（这个配对看得到的账号：「一个账号」里的编号）、`hidden: true`（别的 Team 的、看不到的账号：只说有）、`gone: true`（不在账号表里了），看得到的账号另有 `model`、`effort`、`fast`、`default`、`choices`（PROTOCOL 2.2 的同名几项原样；4.1.0 及以前的 cca 没有这几项：手机只给换账号）；能远程管理的在「⋯」里换它；旧版的 cca 不给）、`reviewers`（新加的，三种工具的会话各请谁：`{"claude": …, "codex": …, "agy": …}`，每一份的样子和 `reviewer` 一样（`reviewer` 还是 Claude Code 的会话的那一份，给旧版的手机）；能远程管理的在「⋯」里分开换，MANAGE 的 `reviewer` 带 `t`；旧版的 cca 不给：手机只换得了 Claude Code 的）、`browser_macs`（4.1.0 起，账号的浏览器指定得了的机型和系统，browser.md「指定机型和系统」：
   `{models: [{id, name, from}], systems: [旧的在前]}`，`from` 是这一款最早装得上 `systems` 里的第几个；只给能远程管理、又有账号带着 `browser.pick` 的手机：账号页的「机型和系统…」照它列；旧版的 cca 不给）、`browser_all`（4.1.1 起，只在是 `true` 时有：能一键备份、一起开关自动同步，browser.md「一键备份」；只给能远程管理、又有账号带着 `browser` 的手机：「所有账号的浏览器」那一页照它给）、`browser_now`（4.1.2 起，和 `browser_all` 一起有：备份、同步分开，那一页给「全部备份」「全部同步」两个按钮，MANAGE 的 `browser_sync_now`；没有的是一个「全部备份并同步」）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
@@ -956,8 +956,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   按时间挑的那 20 个里没有的贵的会话在这里（手机按金额看时才排得对）。两份都是空的时都不写；太长时比 `sessions` 先去掉（写 `"sessions_by_usd": false`，
   `sessions` 还带着：手机按金额只排得了最后使用的那几个，照它说一声）；`sessions` 是 `false` 时不写这一项。以前的 cca 没有它，旧的手机 App 不认它
 - `reviews`（新加的，`reviews_of`；review.md「记录和评审导图」）：并行评审评过的会话，取自 PROTOCOL 2.2 的 `reviews`，最后评审的在前；没评审过的不写，折合金额关着也有。近 14 天的最多 10 个会话（`REVIEWS_PHONE`）、
-  各自最后的 3 个评审（`REVIEWS_PHONE_TALKS`）、各自最后 8 次（`REVIEWS_PHONE_ROUNDS`）：`[Claude 账号的编号|null, 名字|null, 内容简介|null, 目录|null, 最后一次评审的时间, [[工具, 账号编号|null, 名字|null, 模型, 思考强度, 快速模式（1 / 0）, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…]]`（目录、结果的写法同上面的会话）。
-  账号是这个配对看得到的只写编号，不在账号表里了的只写那时的名字，别的 Team 的评审两样都是 null；会话用的是别的 Team 的 Claude 账号时整个会话不给。不带会话的 id。太长时在两份会话用量后面去掉（下面），写 `"reviews": false`：手机说那台电脑上的没有上传
+  各自最后的 3 个评审（`REVIEWS_PHONE_TALKS`）、各自最后 8 次（`REVIEWS_PHONE_ROUNDS`）：`[会话的账号的编号|null, 名字|null, 内容简介|null, 目录|null, 最后一次评审的时间, [[工具, 账号编号|null, 名字|null, 模型, 思考强度, 快速模式（1 / 0）, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…], 会话的工具?]`（目录、结果的写法同上面的会话；第 7 项是新加的：Codex、Antigravity 的会话写 `codex`、`agy`，Claude Code 的不写）。
+  账号是这个配对看得到的只写编号，不在账号表里了的只写那时的名字，别的 Team 的评审两样都是 null；会话用的是别的 Team 的账号时整个会话不给。不带会话的 id。太长时在两份会话用量后面去掉（下面），写 `"reviews": false`：手机说那台电脑上的没有上传
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
   `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?,"plan"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）。
   `plan`（4.1.0 起，激活过浏览器服务才有；browser.md「套餐」）：`{"id","label","tier","used","max","exp"?,"expired"?,"then"?}`：哪一档（叫法、徽标照 `label`、`tier`）、几个账号用着独立浏览器、最多几个、什么时候到期（免费版不到期，没有 `exp`）；

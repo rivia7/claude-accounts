@@ -143,6 +143,11 @@ impl Area {
         path::join(&self.sock_dir(), &sock_name(id))
     }
 
+    /// 同一个会话另一个 socket（`<编号>.<ext>`，和 `sock_path` 在同一个目录：评审的 Claude Code 来领话的那个）
+    pub fn side_sock(&self, id: &str, ext: &str) -> String {
+        path::join(&self.sock_dir(), &format!("{id}.{ext}"))
+    }
+
     pub fn meta_path(&self, id: &str) -> String {
         path::join(&self.dir(), &format!("{id}.json"))
     }
@@ -176,6 +181,7 @@ impl Area {
     /// 同上，留着临时目录（里面可能是一整份项目，删起来慢：`sweep_tmp` 删）
     fn remove_files(&self, id: &str) {
         let _ = std::fs::remove_file(self.sock_path(id));
+        let _ = std::fs::remove_file(self.side_sock(id, "job"));
         let (d, meta) = (self.dir(), self.meta_path(id));
         for n in fs::listdir_sorted(&d).unwrap_or_default() {
             let p = path::join(&d, &n);
@@ -189,6 +195,24 @@ impl Area {
 
     /// 准备好一个会话的 mod，核对 claude 这个程序加载得了它。Err 是给人看的原因（一点东西都不留下）
     pub fn open(&self, claude: &str) -> Result<Opened, String> {
+        let o = self.reserve()?;
+        let ready =
+            self.unpack(&o.dir).map_err(|e| format!("放不了 mod：{}", os_error_text(&e))).and_then(|()| self.check(claude, &o.dir));
+        if let Err(why) = ready {
+            self.remove(&o.id);
+            return Err(why);
+        }
+        Ok(o)
+    }
+
+    /// 只要接收进程、不带 mod 的会话（Codex、agy 的：它们经钩子找接收进程）：编号、socket 订好，`dir` 是空的
+    pub fn open_bare(&self) -> Result<Opened, String> {
+        let o = self.reserve()?;
+        Ok(Opened { dir: String::new(), ..o })
+    }
+
+    /// 订一个编号：目录建好、收拾了不在了的，socket 的路径放得下。`dir` 是这个会话的 mod 该放在哪（还没放）
+    fn reserve(&self) -> Result<Opened, String> {
         let d = self.ensure_dir().map_err(|e| format!("用不了 {}：{}", self.dir(), os_error_text(&e)))?;
         self.sweep();
         let sd = self.sock_dir();
@@ -205,13 +229,8 @@ impl Area {
             self.drop_sock_dir();
             return Err(format!("socket 的路径太长（{} 个字节，最多 {}）：{sock}", sock.len(), SOCK_MAX - 1));
         }
-        let m = self.mod_path(&id);
-        let ready = self.unpack(&m).map_err(|e| format!("放不了 mod：{}", os_error_text(&e))).and_then(|()| self.check(claude, &m));
-        if let Err(why) = ready {
-            self.remove(&id);
-            return Err(why);
-        }
-        Ok(Opened { id, dir: m, sock })
+        let dir = self.mod_path(&id);
+        Ok(Opened { id, dir, sock })
     }
 
     /// 起接收进程（辅助程序自己的子命令：argv 不带程序名），等它写好说明（听着了）。没起来时把 id 的东西收拾掉，Err 是原因
@@ -245,6 +264,12 @@ impl Area {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// 把这一种 mod 放进 dir（不是 `open` 订的那一份：评审的 Claude Code 用的 `<编号>.rmod`），核对 claude 加载得了它。Err 是原因
+    pub fn place(&self, dir: &str, claude: &str) -> Result<(), String> {
+        self.unpack(dir).map_err(|e| format!("放不了 mod：{}", os_error_text(&e)))?;
+        self.check(claude, dir)
     }
 
     /// 把 mod 放进 m（新建的，700；文件 600）

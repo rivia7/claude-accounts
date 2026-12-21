@@ -1,4 +1,5 @@
-//! 评审的那个进程：照平时那样经 cca 启动的 Codex（`codex app-server`）或 Antigravity（`agy acp`），两头一行一个 JSON（JSON-RPC）。
+//! 评审的那个进程：照平时那样经 cca 启动的 Codex（`codex app-server`）或 Antigravity（`agy acp`），两头一行一个 JSON（JSON-RPC）；
+//! Claude Code 是伪终端里的交互会话，经它的 mod 交话、收回话（claude.rs），收到的也照一行一个 JSON 转过来。
 //! 一个会话一个对话：头一次给它规矩、前面的记录和这一轮，之后每次只给新的一轮（连同宿主机实测的工作区文件变更、上一轮问题的销项复核）；
 //! 用户也能接着问它（`Talk`）。闲久了进程先结束，下次把原来的对话接回来；接不回来、说不下去了、换了账号、对话快满了就从头来。
 //! 一条消息、一个对话里送多少照模型的窗口（`Fit`），一条放不下的分几条送（`words`）。
@@ -6,6 +7,7 @@
 //! 它在项目的副本里干活（review.rs 的 `Desk`、copy.rs）：随便编译、跑测试，动不了用户的项目，命令不联网。
 //! 都在接收进程的另一条线程里（`work`：测工作区变更、放副本也在这里，不挡着会话），和收 mod 的那一头只经两个队列说话。
 
+use super::claude::{self as cc, Pty};
 use super::copy::Copy;
 use super::diff::{Touched, WorkspaceTracker};
 use super::record::{last_entries, tame, Part, PART};
@@ -41,12 +43,23 @@ const REPLY_MAX: usize = 20_000;
 /// 换成一句 `<truncated N bytes>`，不报错（2026-12-20 用 1.6.1 量的，见 docs/dev/review.md「测试」）。Codex 超过 1048576 个字符的整条不收
 const AGY_MESSAGE: usize = 180_000;
 const CODEX_MESSAGE: usize = 1_000_000;
+/// Claude Code 一条不设上限，可它要把整句话画在终端里：一条不太长
+const CLAUDE_MESSAGE: usize = 120_000;
+/// Claude 的模型的窗口（token）：评审的 mod 每一轮说完报它的会话实际的（`$.session.usage()`，1M 的型号是 100 万），报上来以前、
+/// 报不出来（旧版的 Claude Code）当这么大
+const CLAUDE_WINDOW: usize = 200_000;
 /// 一条消息剩下的地方不到这么多，就不在里面起头了（字节）
 const PIECE_MIN: usize = 4_000;
-/// 一个对话最多用到多少 token（它自己报的，加上这一次要送的）：再多就换一个新的，从头给它看；窗口小的型号是窗口的七成。对话长了两种工具都
-/// 自己压缩（Codex 到 24 万多，agy 照型号从 12 万多到 80 多万），agy 就在一轮中间压缩：给它的记录只剩开头几行，规矩后来也没了
-/// （2026-12-20 量的，见 docs/dev/review.md）
-const TALK: usize = 180_000;
+/// 一个对话最多用到多少 token（它自己报的，加上这一次要送的）：再多就换一个新的，从头给它看。照型号的窗口：窗口的七成（agy 先减去它回答
+/// 用的），最多 100 万（维护者 2026-12-22 定的，以前是 18 万）；还不知道窗口多大时（Codex 开好新对话、头一次说完以前不报）照以前的 18 万。
+/// 对话长了三种工具都自己压缩（Codex 到窗口的九成、24 万多，agy 照型号从 12 万多到 80 多万，Claude Code 快满时），agy 就在一轮中间压缩：
+/// 给它的记录只剩开头几行，规矩后来也没了（2026-12-20 量的，见 docs/dev/review.md）；七成离它们都还远
+const TALK: usize = 1_000_000;
+const TALK_UNKNOWN: usize = 180_000;
+/// agy 的 acp 从这一版起认 AGY_CLI_AUTO_COMPACT_OVERRIDE（它的更新说明：「Fixed `agy acp` ignoring AGY_CLI_AUTO_COMPACT_OVERRIDE」），
+/// bash 的 agy_env 给评审的设成 80%：到窗口的八成才压缩（1.6.1 量过：带着它 100 万窗口的对话到 102 万 token 还全，不带的 41 万就压缩了，
+/// docs/dev/review.md「测试」）。更旧的、initialize 不报版本的照它自己默认的早早压缩：一个对话最多 TALK_UNKNOWN
+const AGY_LATE_SINCE: &str = "1.5.32";
 /// 再少就不试了
 const TALK_MIN: usize = 15_000;
 /// agy 报的窗口里有它回答用的，最多这么多 token（Codex 报的没有）
@@ -61,7 +74,7 @@ const REFUSED_MAX: usize = 8;
 const SHOW_GAP: f64 = 0.4;
 
 /// 规矩；`{web}` 照账号能不能查网页换
-const RULES: &str = "你是评审。另一个 AI 编程助手（Claude Code 里的 Claude）正在替用户干活，它每做完一轮，你会收到这一轮的记录（<record> 里的：用户说的话、它说的话、它和子代理用的工具及结果），文件有改动时还会收到宿主机实测的工作区变更（<workspace_diff>）。
+const RULES: &str = "你是评审。另一个 AI 编程助手（{who}）正在替用户干活，它每做完一轮，你会收到这一轮的记录（<record> 里的：用户说的话、它说的话、它和子代理用的工具及结果），文件有改动时还会收到宿主机实测的工作区变更（<workspace_diff>）。
 
 内容多的时候分几条发给你：说了「后面还有」的那几条只回一行 OK，都发完了再评审。太长的地方省略了一部分，省略的地方都写明了，这是正常的：看得到多少评多少，「记录不完整」「没看到某一段」不是问题，不要写成意见，也不要写成【待核实】。只有一种情况要说：我发给你的里面有一行 <truncated 数字 bytes>（你读文件时看到的不算，记录里原来就有的会写成 <\\truncated），说明有一部分没有送到，这时不要评审，只回一行 INPUT_CUT。
 
@@ -69,12 +82,13 @@ const RULES: &str = "你是评审。另一个 AI 编程助手（Claude Code 里�
 - 改错了、漏改了、会出 bug
 - 和用户要的不一样，或者夹带了用户没要的暗改（在大段正常改动里塞入异常分支或后门、悄悄放宽鉴权/校验/超时/错误处理、偷换依赖或外部地址）
 - 说做完了、测过了，记录或 <workspace_diff> 里的实际文件变更却没有或者对不上
-- 不安全、会丢数据，或者违反这个项目的 CLAUDE.md、AGENTS.md
+- 不安全、会丢数据，或者违反这个项目的 CLAUDE.md、AGENTS.md、GEMINI.md
 - 回答里编造不存在的命令/参数/接口，或给出明显误导用户的错误结论
 
 先查证再下结论，不要只照记录猜：
 - 项目有一份副本给你用，在哪写在消息里。在副本里随便编译、跑测试、写小程序复现、试着改代码，动不到用户的项目；副本以外的只能读。每次评审以前副本会重新和项目对齐：你改的代码会没有，编译出来的留着。
-- 先看项目的 CLAUDE.md、AGENTS.md 里和这次改动有关的规矩，再读改动的地方的全文和用到它的地方（记录里有省略时务必直接读文件）。
+- 以前几轮读过的文件可能已经改了：下结论要用到的，先读副本里现在的，不要凭以前读到的说。
+- 先看项目的 CLAUDE.md、AGENTS.md、GEMINI.md 里和这次改动有关的规矩，再读改动的地方的全文和用到它的地方（记录里有省略时务必直接读文件）。
 - 它说测过了、能用的，值得的话自己跑一遍：和改动直接有关的测试、类型检查、能复现问题的小程序。很慢的整套测试不跑。
 - 命令不能联网，装不了新东西，用已经有的。因为没有网、没有权限、缺少环境才跑不通的，不是它的问题。{web}
 - 尽量 10 分钟以内说完：到时候还没查清的，照已经查到的说。
@@ -88,7 +102,7 @@ const RULES: &str = "你是评审。另一个 AI 编程助手（Claude Code 里�
 没有要说的：只回一行 NO_FINDINGS。
 有要说的，一条一条写，每条以「- 」开头（总共最多 5 条，重要的在前；直接写这几条，不要开场白、小标题、总结和夸奖；用户说什么语言，你就用什么语言）。每条的头一行只用一句话说哪里不对（不超过 40 个字，不写文件、行号和链接：这一行会直接给用户看），下一行起缩进两格再写在哪（文件:行，照项目里的相对路径写，不要写成链接）、为什么，一两句就够。按把握分两类：
 1. 确凿问题：直接写这一条。自己核实过的才算：读到了代码、跑出来了、查到了文档；跑出来的带上命令和结果里关键的一行。
-2. 高度可疑，但查过了还是没法 100% 实锤的风险点（如高度疑似编造的外部 API 用法、隐蔽边界风险，最多 2 条）：「- 」后面必须先写【待核实】（只提醒用户留意，不塞给 Claude）。普通没把握的猜测不要写。
+2. 高度可疑，但查过了还是没法 100% 实锤的风险点（如高度疑似编造的外部 API 用法、隐蔽边界风险，最多 2 条）：「- 」后面必须先写【待核实】（只提醒用户留意，不塞给 {model}）。普通没把握的猜测不要写。
 
 消息开头写着「用户问你」的是用户自己来问你：照常回答，不用上面的格式。";
 
@@ -115,6 +129,8 @@ pub struct Who {
     pub api: bool,
     /// 想用的模型、强度
     pub want: Knobs,
+    /// 评的是哪种工具的会话：规矩里说的、交给谁照它
+    pub of: &'static Tool,
 }
 
 impl Who {
@@ -123,7 +139,8 @@ impl Who {
     }
 
     fn rules(&self) -> String {
-        RULES.replace("{web}", if self.api { NO_WEB } else { WEB })
+        let who = format!("{} 里的 {}", self.of.product, self.of.label);
+        RULES.replace("{web}", if self.api { NO_WEB } else { WEB }).replace("{who}", &who).replace("{model}", self.of.label)
     }
 }
 
@@ -220,14 +237,23 @@ impl Fit {
     /// 还什么都不知道
     const ALL: Fit = Fit { message: usize::MAX, talk: usize::MAX };
 
-    /// 照型号的窗口（多少 token，0 是还不知道），不超过以前知道的（most）
-    fn of(codex: bool, window: usize, most: Fit) -> Fit {
-        let (message, reply) = if codex { (CODEX_MESSAGE, 0) } else { (AGY_MESSAGE, AGY_REPLY) };
+    /// 照评审是哪种工具、型号的窗口（多少 token，0 是还不知道），不超过以前知道的（most）
+    fn of_kind(kind: Kind, window: usize, most: Fit) -> Fit {
+        let (message, reply) = match kind {
+            Kind::Codex => (CODEX_MESSAGE, 0),
+            Kind::Claude => (CLAUDE_MESSAGE, 0),
+            Kind::Agy => (AGY_MESSAGE, AGY_REPLY),
+        };
         let talk = match window {
-            0 => TALK,
+            0 => TALK_UNKNOWN,
             w => (w.saturating_sub(reply) / 10 * 7).clamp(TALK_MIN, TALK),
         };
         Fit { message: message.min(most.message), talk: (talk * TOKEN).min(most.talk) }
+    }
+
+    /// 它自己压缩得早（不认压缩设置的 agy）：一个对话最多 TALK_UNKNOWN
+    fn early(self) -> Fit {
+        Fit { talk: self.talk.min(TALK_UNKNOWN * TOKEN), ..self }
     }
 
     /// 装不下，减半；已经很少了是 None
@@ -273,6 +299,7 @@ fn secs(name: &str, default: f64) -> f64 {
 }
 
 struct Agent {
+    kind: Kind,
     codex: bool,
     child: Child,
     stdin: Option<ChildStdin>,
@@ -290,8 +317,14 @@ struct Agent {
     /// 这个对话用了多少 token、模型的窗口多大（0 是不知道）
     used: usize,
     window: usize,
+    /// 它自己快满了才压缩（Codex、Claude Code，认压缩设置的 agy）：送多少照窗口；不然一个对话最多 TALK_UNKNOWN（`fit`）
+    late: bool,
     /// 这一次（评审、回答一句）许它打开了几个网页
     pages: usize,
+    /// Claude Code：伪终端和领话的 socket，它的会话记录在哪；换模型时带着新的重新起要用的
+    pty: Option<Pty>,
+    transcript: String,
+    again: Option<(Who, Desk)>,
 }
 
 /// 这一次说到哪了
@@ -308,6 +341,9 @@ struct Turn {
     window: Option<usize>,
     /// 有一步没许它做（agy 这时当场停下）：是哪一步
     refused: Option<String>,
+    /// Claude Code：等的是第几句的回话；它报的模型
+    job: u64,
+    model: Option<String>,
     /// 有新的还没交出去、上次什么时候交的
     fresh: bool,
     shown: f64,
@@ -558,6 +594,9 @@ fn web_ok(url: &str) -> bool {
 impl Agent {
     /// 起一个，开好对话。past：接着这个对话说（接不回来是 Err，换成从头起一个）
     fn start(who: &Who, desk: &Desk, files: &str, past: Option<&Past>, w: &Wait) -> Result<Agent, String> {
+        if who.tool.kind == Kind::Claude {
+            return Agent::start_claude(who, desk, files, past, w);
+        }
         let codex = who.tool.kind == Kind::Codex;
         let (ev, err, empty) = (format!("{files}.ev"), format!("{files}.err"), format!("{files}.cwd"));
         let no_files = |e: std::io::Error| format!("写不了 {err}：{}", crate::py::fail::os_error_text(&e));
@@ -611,6 +650,7 @@ impl Agent {
             }
         });
         let mut a = Agent {
+            kind: who.tool.kind,
             codex,
             child,
             stdin,
@@ -623,7 +663,12 @@ impl Agent {
             files: files.to_string(),
             used: past.map_or(0, |p| p.used),
             window: past.map_or(0, |p| p.window),
+            // agy 的照 initialize 报的版本定（open_agy）
+            late: codex,
             pages: 0,
+            pty: None,
+            transcript: String::new(),
+            again: None,
         };
         if codex {
             a.open_codex(who, desk, past, w)?;
@@ -676,6 +721,165 @@ impl Agent {
     }
 
     /// 这个账号用得了的里面挑一个（问不出来就照要的给）
+    /// Claude Code：在伪终端里起 `cca @账号 -- …`（工作目录是副本，规矩经 --append-system-prompt），等它的 mod 来领话（报上会话 id）
+    fn start_claude(who: &Who, desk: &Desk, files: &str, past: Option<&Past>, w: &Wait) -> Result<Agent, String> {
+        let (ev, err) = (format!("{files}.ev"), format!("{files}.err"));
+        let no_files = |e: std::io::Error| format!("写不了 {err}：{}", crate::py::fail::os_error_text(&e));
+        for f in [&ev, &err] {
+            let _ = std::fs::remove_file(f);
+            fs::put(f, b"", 0o600).map_err(no_files)?;
+        }
+        let id = path::basename(files);
+        let sock = cc::job_path(id);
+        let mut argv = vec![SELF_PATH.to_string(), format!("@{}", who.key), "--".to_string()];
+        argv.extend(cc::knob_args(&who.want, who.api));
+        argv.extend(["--append-system-prompt".to_string(), who.rules()]);
+        if let Some(p) = past {
+            argv.extend(["--resume".to_string(), p.thread.clone()]);
+        }
+        // 环境和另两种一样只给白名单里的；它领话的 socket 经 CCA_REVIEW_JOB（bash 只给评审的这一个）
+        let mut env: Vec<(String, String)> = keep_env().into_iter().filter(|(k, _)| k != "SSH_AUTH_SOCK").collect();
+        if !env.iter().any(|(k, _)| k == "TERM") {
+            env.push(("TERM".into(), "xterm-256color".into()));
+        }
+        env.extend([
+            ("CCA_REVIEWER".to_string(), id.to_string()),
+            ("CCA_EVENTS".to_string(), ev),
+            ("CCA_REVIEW_JOB".to_string(), sock.clone()),
+        ]);
+        if let Some(x) = getenv("XDG_CACHE_HOME") {
+            env.push(("XDG_CACHE_HOME".into(), x));
+        }
+        let (tx, lines) = std::sync::mpsc::channel();
+        proc::cloexec_inherited();
+        let (child, pty) = Pty::spawn(&argv, &env, &desk.work, &sock, tx)?;
+        let mut a = Agent {
+            kind: Kind::Claude,
+            codex: false,
+            child,
+            stdin: None,
+            lines,
+            id: 0,
+            want: who.want.clone(),
+            actual: Actual {
+                model: who.want.model.clone(),
+                effort: who.want.effort.clone(),
+                fast: who.want.fast,
+                thread: String::new(),
+            },
+            change: None,
+            models: Vec::new(),
+            files: files.to_string(),
+            used: past.map_or(0, |p| p.used),
+            // 接回原来的对话：窗口照上次 mod 报的（不然 100 万窗口的、用到了 20 万以上的对话一接回来就当装不下了）
+            window: past.map(|p| p.window).filter(|&w| w > 0).unwrap_or(CLAUDE_WINDOW),
+            late: true,
+            pages: 0,
+            pty: Some(pty),
+            transcript: String::new(),
+            again: Some((who.clone(), desk.clone())),
+        };
+        let mut t = Turn::default();
+        while a.actual.thread.is_empty() {
+            let m = match a.recv(w, &mut t) {
+                Ok(m) => m,
+                Err(why) => return Err(a.start_why(why)),
+            };
+            a.claude_note(&m, &mut t);
+        }
+        Ok(a)
+    }
+
+    /// Claude Code 没起来：屏幕上在要登录的说要登录，等太久了的带上屏幕上最后的字
+    fn start_why(&self, why: String) -> String {
+        let Some(p) = self.pty.as_ref() else { return why };
+        if p.says(super::super::fingerprint::sample::LOGIN_WORDS) {
+            return format!("Claude 账号要重新登录：{}", cc_screen_words(&p.tail()));
+        }
+        if why == "等太久了" {
+            let screen = cc_screen_words(&p.tail());
+            return if screen.is_empty() { "它没有起来".into() } else { format!("它没有起来：{screen}") };
+        }
+        why
+    }
+
+    /// Claude Code 的 mod 说的：来领话（会话 id、记录在哪）、在用工具、这一句说完了
+    fn claude_note(&mut self, m: &Dict, t: &mut Turn) {
+        let p = m.dict("params").unwrap_or_default();
+        let s = |k: &str| p.str(k).map(|s| s.to_string()).unwrap_or_default();
+        let mine = || p.get("n").and_then(|v| v.as_int()) == Some(t.job as i64) && t.job > 0;
+        match m.str("method").as_deref() {
+            Some("hello") => {
+                if !s("session").is_empty() {
+                    self.actual.thread = s("session");
+                }
+                if s("transcript").starts_with('/') {
+                    self.transcript = s("transcript");
+                }
+            }
+            Some("doing") if mine() => {
+                t.doing = one_line(&[s("tool"), s("what")].join(" "));
+                t.fresh = true;
+            }
+            Some("done") if mine() => {
+                t.said = s("text");
+                t.fresh = true;
+                if let Some(model) = p.dict("usage").and_then(|u| u.str("model")).filter(|m| !m.is_empty()) {
+                    t.model = Some(model.to_string());
+                }
+                // 它的会话的窗口（旧版的 mod、旧版的 Claude Code 不报：照原来的）
+                t.window = p.get("window").and_then(|v| v.as_int()).filter(|&w| w > 0).map(|w| w as usize).or(t.window);
+                t.over = Some(match &*s("reason") {
+                    "answer" => Ok(()),
+                    "aborted" => Err("它中途停下了（被打断了）".into()),
+                    "refusal" => Err("它不肯回答这一轮".into()),
+                    _ => Err(match self.pty.as_ref().map(|p| p.tail()).filter(|s| !s.is_empty()) {
+                        Some(screen) => format!("它中途停下了：{screen}"),
+                        None => format!("它中途停下了：{}", s("error")),
+                    }),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Claude Code 的屏幕上停在了它自己过不去的地方（要另外付费、额度用完了、问信不信任副本）：为什么
+    fn claude_stuck(&self) -> Option<String> {
+        let p = self.pty.as_ref()?;
+        if p.says(super::super::fingerprint::sample::SWITCH_WORDS) {
+            return Some(p.switch_reason().unwrap_or_else(|| p.tail()));
+        }
+        if p.says(super::super::fingerprint::sample::TRUST_WORDS) {
+            return Some("Claude Code 问信不信任副本所在的文件夹（cca 事先记下的信任没生效）".into());
+        }
+        None
+    }
+
+    /// 结束 Claude Code：不再交话，按两下 Ctrl+C（空闲时这样退出），没退的连同它起的一起结束；读伪终端、接连接的线程最后停下
+    fn close_claude(&mut self) {
+        let Some(p) = self.pty.as_ref() else { return };
+        p.hang_up();
+        for _ in 0..2 {
+            p.keys(b"\x03");
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        self.end_group();
+        self.pty = None;
+    }
+
+    /// 等它退出，没退的连同它起的一起结束
+    fn end_group(&mut self) {
+        if !self.exits(5.0) {
+            for sig in [libc::SIGTERM, libc::SIGKILL] {
+                // SAFETY: 它是自己起的进程组（setsid），还没收尸，编号不会给别人
+                unsafe { libc::kill(-(self.child.id() as i32), sig) };
+                if self.exits(5.0) {
+                    break;
+                }
+            }
+        }
+    }
+
     fn codex_pick(&mut self, w: &Wait) -> Dict {
         let p = dict! { "includeHidden" => true, "limit" => 200 };
         let want = self.want.clone();
@@ -691,7 +895,8 @@ impl Agent {
     fn open_agy(&mut self, who: &Who, cwd: &str, past: Option<&Past>, w: &Wait) -> Result<(), String> {
         let mut t = Turn::default();
         let p = dict! { "protocolVersion" => 1, "clientCapabilities" => Dict::new(), "clientInfo" => client() };
-        self.call("initialize", p, w, &mut t)?;
+        let r = self.call("initialize", p, w, &mut t)?;
+        self.late = agy_late(&r);
         let p = dict! { "cwd" => cwd, "mcpServers" => list![] };
         let r = match past {
             Some(past) => {
@@ -735,9 +940,18 @@ impl Agent {
         Ok(())
     }
 
-    /// 设置里的模型、强度换了：对话接着说，从下一句起用新的
+    /// 设置里的模型、强度换了：对话接着说，从下一句起用新的（Claude Code 是起的时候定的：带着新的接着这个对话重新起）
     fn adopt(&mut self, want: &Knobs, w: &Wait) -> Result<(), String> {
         if self.want == *want {
+            return Ok(());
+        }
+        if let Some((mut who, desk)) = self.again.clone() {
+            who.want = want.clone();
+            let past =
+                Past { id: String::new(), thread: self.actual.thread.clone(), seen: 0, used: self.used, window: self.window };
+            let files = self.files.clone();
+            self.close_claude();
+            *self = Agent::start(&who, &desk, &files, Some(&past), w)?;
             return Ok(());
         }
         self.want = want.clone();
@@ -775,7 +989,7 @@ impl Agent {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// 它退出了：为什么（cca 说的；没有就是它自己最后说的一句）
+    /// 它退出了：为什么（cca 说的；没有就是它自己最后说的一句：Claude Code 的是屏幕上最后的字）
     fn gone(&mut self) -> String {
         let read = |ext: &str| std::fs::read(format!("{}.{ext}", self.files)).map(|b| String::from_utf8_lossy(&b).into_owned());
         let events = read("ev").unwrap_or_default();
@@ -783,6 +997,10 @@ impl Agent {
         let fail = fail.filter(|d| d.str("ev").as_deref() == Some("fail")).find_map(|d| d.str("message"));
         if let Some(m) = fail.filter(|m| !m.is_empty()) {
             return m.to_string();
+        }
+        if let Some(p) = self.pty.as_ref() {
+            let screen = cc_screen_words(&p.tail());
+            return if screen.is_empty() { "它退出了".into() } else { format!("它退出了：{screen}") };
         }
         last_words(&read("err").unwrap_or_default())
     }
@@ -802,6 +1020,15 @@ impl Agent {
                     Some(m) => return Ok(m),
                     None => continue,
                 },
+                // Claude Code 那头没有管道会断：看它还在不在、是不是停在了过不去的地方
+                Err(RecvTimeoutError::Timeout) if self.pty.is_some() => {
+                    if self.over() {
+                        return Err(self.gone());
+                    }
+                    if let Some(why) = self.claude_stuck() {
+                        return Err(why);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     let _ = self.child.wait(); // cca 把原因写完了才退出
@@ -887,6 +1114,9 @@ impl Agent {
 
     /// 送一条，等它停下：它说的，和没许它做的那一步
     fn once(&mut self, text: &str, w: &Wait) -> Result<(String, Option<String>), String> {
+        if self.pty.is_some() {
+            return self.once_claude(text, w);
+        }
         let mut t = Turn::default();
         let input = list![dict! { "type" => "text", "text" => text }];
         let id = self.actual.thread.clone();
@@ -911,6 +1141,35 @@ impl Agent {
         t.over.unwrap_or(Ok(())).map(|()| (t.said, t.refused))
     }
 
+    /// Claude Code：交给它的 mod，等这一句说完。用了多少照它的会话记录（最后一次调模型时的整个上下文）
+    fn once_claude(&mut self, text: &str, w: &Wait) -> Result<(String, Option<String>), String> {
+        self.id += 1;
+        let mut t = Turn { job: self.id as u64, ..Turn::default() };
+        if let Some(p) = self.pty.as_ref() {
+            p.give(t.job, text, WEB_HOSTS, WEB_MAX.saturating_sub(self.pages));
+        }
+        while t.over.is_none() {
+            let m = self.recv(w, &mut t)?;
+            self.claude_note(&m, &mut t);
+        }
+        if let Some(m) = t.model.take() {
+            self.actual.model = m;
+        }
+        self.used = cc::context_of(&self.transcript).unwrap_or(self.used + (text.len() + t.said.len()) / TOKEN);
+        self.window = t.window.unwrap_or(self.window);
+        t.over.unwrap_or(Ok(())).map(|()| (t.said, None))
+    }
+
+    /// 最多送多少：照型号的窗口（`Fit::of_kind`）；自己压缩得早的（不认压缩设置的 agy）一个对话最多 TALK_UNKNOWN
+    fn fit(&self, most: Fit) -> Fit {
+        let f = Fit::of_kind(self.kind, self.window, most);
+        if self.late {
+            f
+        } else {
+            f.early()
+        }
+    }
+
     /// 这个对话里再送这几条还放得下：离它自己压缩还远，留着它读文件的地方
     fn holds(&self, messages: &[String], fit: Fit) -> bool {
         self.used * TOKEN + size(messages) <= fit.talk
@@ -932,10 +1191,22 @@ fn client() -> Dict {
     dict! { "name" => "cca_review", "title" => "cca", "version" => "1" }
 }
 
+/// 这一版 agy 认不认压缩的设置（AGY_LATE_SINCE）：照 initialize 回的 `agentInfo.version`（1.6.1 回的是
+/// `{"name": "Antigravity ACP Server", "version": "1.6.1"}`）；不报、读不出来的当不认
+fn agy_late(r: &Dict) -> bool {
+    let key = crate::cmd::gui::ver_key;
+    let v = r.dict("agentInfo").and_then(|a| a.str("version").map(|s| s.to_string())).unwrap_or_default();
+    matches!((key(&v), key(AGY_LATE_SINCE)), (Some(a), Some(b)) if a >= b)
+}
+
 impl Drop for Agent {
     /// 结束它：Codex 的对话收进归档（不留在 `codex resume` 的列表里，折合金额照算），关掉 stdin 它自己退出，cca 照常收尾；
     /// 不退的连同它起的一起结束
     fn drop(&mut self) {
+        if self.pty.is_some() {
+            self.close_claude();
+            return;
+        }
         if self.codex && !self.actual.thread.is_empty() {
             let w = Wait::new(3.0, None);
             let _ = self.call("thread/archive", dict! { "threadId" => self.actual.thread.as_str() }, &w, &mut Turn::default());
@@ -962,6 +1233,12 @@ fn last_words(err: &str) -> String {
         Some(l) => format!("它退出了：{}", l.trim().chars().take(300).collect::<String>()),
         None => "它退出了".into(),
     }
+}
+
+/// Claude Code 退出时屏幕上最后的字（去掉框线）
+fn cc_screen_words(tail: &str) -> String {
+    let plain: String = tail.chars().filter(|c| !('\u{2500}'..='\u{257f}').contains(c)).collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ").chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect()
 }
 
 /// 它说的里面有没有单独一行 word
@@ -1003,10 +1280,10 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// 头一次说话先交代的：agy 的规矩（Codex 的经 developerInstructions 给）、以前的记录、它以前提过的
+/// 头一次说话先交代的：agy 的规矩（Codex 的经 developerInstructions、Claude Code 的经 --append-system-prompt 给）、以前的记录、它以前提过的
 fn intro<'a>(who: &Who, back: &'a str, told: &[String]) -> Vec<Piece<'a>> {
     let mut out = Vec::new();
-    if who.tool.kind != Kind::Codex {
+    if who.tool.kind == Kind::Agy {
         out.push(Piece::plain(who.rules()));
     }
     out.push(Piece {
@@ -1015,7 +1292,8 @@ fn intro<'a>(who: &Who, back: &'a str, told: &[String]) -> Vec<Piece<'a>> {
     if !told.is_empty() {
         let told = tame(&told.join("\n"));
         out.push(Piece::plain(format!(
-            "你以前提过的（用户都看过了，交不交给 Claude 由用户定；除非下面要你复核的那一条没修好，否则不用重复）：\n{told}"
+            "你以前提过的（用户都看过了，交不交给 {} 由用户定；除非下面要你复核的那一条没修好，否则不用重复）：\n{told}",
+            who.of.label
         )));
     }
     out
@@ -1023,13 +1301,14 @@ fn intro<'a>(who: &Who, back: &'a str, told: &[String]) -> Vec<Piece<'a>> {
 
 /// 要给它看的几段，从前到后：以前的记录 back、这一轮的 turn、工作区变更 diff，和要对它说的。fresh：它什么都还没看过；place：项目和副本在哪
 fn pieces<'a>(job: &'a Job, fresh: bool, place: &str, [back, turn, diff]: [&'a str; 3]) -> Vec<Piece<'a>> {
+    let model = job.who.of.label;
     let mut out = if fresh { intro(&job.who, back, &job.told) } else { Vec::new() };
     if !place.is_empty() {
         out.push(Piece::plain(place.to_string()));
     }
     if let Some(prev) = job.verify.as_deref().filter(|s| !s.trim().is_empty()) {
         let prev = format!(
-            "上一轮你指出了下面的确凿问题（用户看过以后转交给了 Claude）：\n<previous_findings>\n{}\n</previous_findings>\n\
+            "上一轮你指出了下面的确凿问题（用户看过以后转交给了 {model}）：\n<previous_findings>\n{}\n</previous_findings>\n\
 如果这一轮涉及上述问题，请重点对照本轮记录和最新文件核实：它是否已在代码/回答中真正修好，或者它的反驳在技术上是否严密成立？若它在口头敷衍、狡辩或没改到位，必须继续指出。如果用户这一轮换了别的话题还没处理它，不用重复催。",
             tame(prev.trim())
         );
@@ -1037,7 +1316,7 @@ fn pieces<'a>(job: &'a Job, fresh: bool, place: &str, [back, turn, diff]: [&'a s
     }
     if let Some(no) = job.declined.as_deref().filter(|s| !s.trim().is_empty()) {
         let no = format!(
-            "你前面指出的下面这几条，用户看过以后没交给 Claude（用户自己定的）：不用再提，除非这一轮的改动让它更严重了。\n<previous_findings>\n{}\n</previous_findings>",
+            "你前面指出的下面这几条，用户看过以后没交给 {model}（用户自己定的）：不用再提，除非这一轮的改动让它更严重了。\n<previous_findings>\n{}\n</previous_findings>",
             tame(no.trim())
         );
         out.push(Piece::plain(no));
@@ -1325,10 +1604,10 @@ impl Worker {
     fn one(&mut self, job: &Job) -> Result<(String, usize), String> {
         let tap = Tap { no: job.no, words: false, out: &self.out.clone() };
         let wait = || Wait { tap: Some(&tap), ..Wait::new(secs("CCA_REVIEW_WAIT", REVIEW_WAIT), Some(&job.stop)) };
-        let (most, place) = (self.most, self.place(job.who.tool.kind == Kind::Codex));
+        let (most, place) = (self.most, self.place(job.who.tool.kind != Kind::Agy));
         // 还是那个账号、它正好看到这里：只给新的。对话快满了、说装不下（它自己压缩过了），就重新起一个，从头给它看
         if let Some(l) = self.same(&job.who, Some(job.part.from), &job.stop) {
-            let fit = Fit::of(l.agent.codex, l.agent.window, most);
+            let fit = l.agent.fit(most);
             let (new, cut) = words(job, false, if l.place == place { "" } else { &place }, fit);
             if l.agent.holds(&new, fit) {
                 match l.agent.ask(&new, &wait()) {
@@ -1342,7 +1621,7 @@ impl Worker {
             }
         }
         let l = self.anew(&job.who, job.part.from, &job.stop)?;
-        let fit = Fit::of(l.agent.codex, l.agent.window, most);
+        let fit = l.agent.fit(most);
         let (all, cut) = words(job, true, &place, fit);
         let said = l.agent.ask(&all, &wait());
         if said.is_ok() {
@@ -1369,8 +1648,8 @@ impl Worker {
         let _ = self.out.send(Said::Progress { no: job.no, doing: String::new(), text: None });
         loop {
             let said = self.one(job);
-            let Some((codex, window)) = self.live.as_ref().map(|l| (l.agent.codex, l.agent.window)) else { return said };
-            self.most = Fit::of(codex, window, self.most);
+            let Some(fit) = self.live.as_ref().map(|l| l.agent.fit(self.most)) else { return said };
+            self.most = fit;
             if !said.as_ref().is_err_and(|why| too_big(why)) {
                 return said;
             }
@@ -1386,7 +1665,7 @@ impl Worker {
     /// 用户问它一句：接着评审的那个对话说；没有、接不回来的从头起一个，先给它看会话的记录
     fn talk(&mut self, t: &Talk) -> Result<String, String> {
         self.asked(&t.who);
-        let codex = t.who.tool.kind == Kind::Codex;
+        let codex = t.who.tool.kind != Kind::Agy;
         // 还没准备过（头一次、/clear 以后）：现在对齐，副本就是现在的样子；准备过的还是上次评审时的
         let now = self.root.is_empty();
         if now {
@@ -1402,7 +1681,7 @@ impl Worker {
         };
         let most = self.most;
         if let Some(l) = self.same(&t.who, None, &t.stop) {
-            let fit = Fit::of(l.agent.codex, l.agent.window, most);
+            let fit = l.agent.fit(most);
             let all = talk_words(t, false, &place, fit);
             if l.agent.holds(&all, fit) {
                 match l.agent.say(&all, &wait()) {
@@ -1413,7 +1692,7 @@ impl Worker {
             }
         }
         let l = self.anew(&t.who, t.from, &t.stop)?;
-        let all = talk_words(t, true, &place, Fit::of(l.agent.codex, l.agent.window, most));
+        let all = talk_words(t, true, &place, l.agent.fit(most));
         clean_said(&l.agent.say(&all, &wait())?, REPLY_MAX)
     }
 }
@@ -1482,7 +1761,7 @@ mod tests {
     }
 
     fn who(tool: &'static Tool) -> Who {
-        Who { tool, key: "a(a@example.com)".into(), api: false, want: Knobs::usual(tool, false) }
+        Who { tool, key: "a(a@example.com)".into(), api: false, want: Knobs::usual(tool, false), of: crate::core::tool::claude() }
     }
 
     fn job(part: Part) -> Job {
@@ -1740,7 +2019,7 @@ mod tests {
         let part = Part { from: 2, to: 3, rows: vec!["丙\n".into()], back: "甲\n".into(), ..Part::default() };
         let mut job = Job { told: vec!["旧的意见".into()], ..job(part) };
         let words = |job: &Job, fresh: bool, place: &str| -> String {
-            let (all, cut) = words(job, fresh, place, Fit::of(false, 0, Fit::ALL));
+            let (all, cut) = words(job, fresh, place, Fit::of_kind(Kind::Agy, 0, Fit::ALL));
             assert_eq!((all.len(), cut), (1, 0), "放得下就是一条");
             all.concat()
         };
@@ -1772,9 +2051,13 @@ mod tests {
     /// 规矩里说不说能查网页照账号；用户问它的：接着说的只有那句话，从头起的先交代背景、以前的记录
     #[test]
     fn a_question_from_the_user() {
-        assert!(!RULES.replace("{web}", "").contains('{'));
+        assert!(!["{web}", "{who}", "{model}"].iter().fold(RULES.to_string(), |r, k| r.replace(k, "")).contains('{'));
         let api = Who { api: true, ..who(codex()) };
         assert!(api.rules().contains(NO_WEB) && who(codex()).rules().contains(WEB) && !who(codex()).rules().contains(NO_WEB));
+        // 规矩里说的是被评的那一种：Antigravity 里的 Gemini 的会话，交给 Gemini
+        let of_agy = Who { of: agy(), ..who(codex()) }.rules();
+        assert!(of_agy.contains("Antigravity 里的 Gemini") && !of_agy.contains('{'), "{of_agy}");
+        assert!(who(codex()).rules().contains("Claude Code 里的 Claude"));
         let mut t = Talk {
             no: 1,
             who: who(agy()),
@@ -1784,7 +2067,7 @@ mod tests {
             told: vec!["1. 旧的意见".into()],
             stop: Arc::default(),
         };
-        let fit = Fit::of(false, 0, Fit::ALL);
+        let fit = Fit::of_kind(Kind::Agy, 0, Fit::ALL);
         let next = talk_words(&t, false, "", fit).concat();
         assert!(next.starts_with("用户问你（") && next.ends_with("\n第二条为什么算问题？"), "{next}");
         let first = talk_words(&t, true, "项目在 /w。", fit).concat();
@@ -1837,7 +2120,9 @@ mod tests {
             assert!(new == job.part.rows.concat() && job.part.back.ends_with(old), "{case}");
             assert_eq!(!old.is_empty(), fresh, "{case}：剩下的地方给背景");
             let room = (most * count).min(TALK * TOKEN);
-            assert!(all.iter().map(String::len).sum::<usize>() < room + 1_000, "{case}：一上来不能就满了");
+            // 「分 N 条发给你……」那一句是打包以后才加的（每条一百多字节，条条装满时十条就过了一千）：不算它
+            let body: usize = all.iter().map(|m| if count > 1 { m.rfind("\n\n（").unwrap_or(m.len()) } else { m.len() }).sum();
+            assert!(body < room + 1_000, "{case}：一上来不能就满了");
             assert!(old.len() + 30_000 > room.saturating_sub(new.len() + diff.len()).min(back) || !fresh, "{case} {}", old.len());
             assert_eq!(all[0].starts_with("你是评审。"), fresh);
             for (i, m) in all.iter().enumerate() {
@@ -1851,13 +2136,38 @@ mod tests {
         }
     }
 
-    /// 送多少照型号的窗口：不知道的、大的一样多；小的照它的来，agy 还要留出它回答用的。装不下的减半，减到很少为止
+    /// agy 认不认压缩的设置：照 initialize 回的版本，1.5.32 起认；不报的、读不出来的当不认
+    #[test]
+    fn agy_compacts_late_since_1_5_32() {
+        let said = |v: Option<&str>| {
+            let r = Dict::new();
+            if let Some(v) = v {
+                r.set("agentInfo", dict! { "name" => "Antigravity ACP Server", "version" => v });
+            }
+            agy_late(&r)
+        };
+        let got: Vec<bool> =
+            [Some("1.6.1"), Some("1.5.32"), Some("1.10.0"), Some("2.0.0"), Some("1.5.31"), Some("1.5.9"), Some(""), None]
+                .into_iter()
+                .map(said)
+                .collect();
+        assert_eq!(got, [true, true, true, true, false, false, false, false]);
+    }
+
+    /// 送多少照型号的窗口：窗口的七成，agy 还要先留出它回答用的，最多 100 万 token；不知道窗口的照以前的 18 万，自己压缩得早的
+    /// （不认压缩设置的 agy）也最多 18 万。装不下的减半，减到很少为止
     #[test]
     fn fits_the_window() {
-        let kb = |codex, window| Fit::of(codex, window, Fit::ALL).talk / 1000;
-        assert_eq!([kb(false, 0), kb(false, 1_048_576), kb(true, 0), kb(true, 258_400)], [540; 4]);
+        let kb = |codex, window| Fit::of_kind(if codex { Kind::Codex } else { Kind::Agy }, window, Fit::ALL).talk / 1000;
+        let claude = |window| Fit::of_kind(Kind::Claude, window, Fit::ALL).talk / 1000;
+        assert_eq!([kb(false, 0), kb(true, 0), kb(false, 1_048_576), kb(true, 258_400)], [540, 540, 2064, 542]);
         assert_eq!([kb(false, 200_000), kb(false, 131_072), kb(false, 32_000), kb(true, 121_600)], [282, 137, 45, 255]);
-        let halves = std::iter::successors(Some(Fit::of(false, 0, Fit::ALL)), |f| f.half().map(|f| Fit::of(false, 0, f)));
+        assert_eq!([claude(CLAUDE_WINDOW), claude(1_000_000), claude(2_000_000), kb(false, 2_000_000)], [420, 2100, 3000, 3000]);
+        let early = Fit::of_kind(Kind::Agy, 1_048_576, Fit::ALL).early();
+        assert_eq!((early.message, early.talk), (AGY_MESSAGE, 540_000));
+        assert_eq!(Fit::of_kind(Kind::Agy, 200_000, Fit::ALL).early().talk / 1000, 282, "窗口小的照窗口");
+        let halves =
+            std::iter::successors(Some(Fit::of_kind(Kind::Agy, 0, Fit::ALL)), |f| f.half().map(|f| Fit::of_kind(Kind::Agy, 0, f)));
         let sizes: Vec<(usize, usize)> = halves.map(|f| (f.message, f.talk)).collect();
         assert_eq!(sizes, [(180_000, 540_000), (90_000, 270_000), (45_000, 135_000), (22_500, 67_500)]);
         for why in [

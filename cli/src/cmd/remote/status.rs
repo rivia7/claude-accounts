@@ -970,9 +970,11 @@ fn outcome_of(d: &Dict, k: &str) -> V {
 
 /// 手机的评审导图的一个会话（_gui state 的 reviews 的一项，PROTOCOL 2.2）
 struct Rev {
-    /// 会话用的 Claude 账号（账号表里的键）；不在账号表里了是 None
+    /// 哪种工具的会话（旧的记录没写：Claude Code 的）、会话用的账号（账号表里的键）；不在账号表里了是 None
+    tool: String,
     key: Option<String>,
-    /// [账号编号, 名字, 内容简介, 目录（主目录写成 ~）, 最后一次评审的时间, 评审们]：头两项 reviews_doc 填，末一项在 by 里
+    /// [账号编号, 名字, 内容简介, 目录（主目录写成 ~）, 最后一次评审的时间, 评审们, 工具]：头两项 reviews_doc 填，评审们在 by 里；工具只有不是
+    /// Claude Code 的会话才写（新加的）
     row: Vec<V>,
     by: Vec<RevBy>,
 }
@@ -1014,6 +1016,7 @@ fn reviews_of(snap: &Dict, now: f64) -> Vec<Rev> {
         .iter()
         .filter(|r| number(r, "at_epoch").is_some_and(|z| z >= lo))
         .map(|r| Rev {
+            tool: Some(text(r, "tool", 16)).filter(|t| !t.is_empty()).unwrap_or_else(|| "claude".to_string()),
             key: key(r),
             row: vec![
                 V::None,
@@ -1027,7 +1030,7 @@ fn reviews_of(snap: &Dict, now: f64) -> Vec<Rev> {
         .collect()
 }
 
-/// 这个配对看得到的（手机那一份里的 `reviews`，手机的「评审导图」）：会话用的 Claude 账号走这台服务器的，和账号不在账号表里了的。账号在
+/// 这个配对看得到的（手机那一份里的 `reviews`，手机的「评审导图」）：会话用的账号（三种工具的）走这台服务器的，和账号不在账号表里了的。账号在
 /// 这一份里的只给编号（名字手机照编号找），不在账号表里了的只给那时的名字，别的 Team 的评审账号两样都是 null
 fn reviews_doc(p: &[u8], accts: &[&Acct], all: &[Rev]) -> List {
     let who = |tool: &str, key: &Option<String>, row: &mut [V]| -> bool {
@@ -1039,7 +1042,7 @@ fn reviews_doc(p: &[u8], accts: &[&Acct], all: &[Rev]) -> List {
     let out = List::new();
     for r in all {
         let mut row = r.row.clone();
-        if !who("claude", &r.key, &mut row) {
+        if !who(&r.tool, &r.key, &mut row) {
             continue;
         }
         let by = r.by.iter().map(|b| {
@@ -1048,6 +1051,9 @@ fn reviews_doc(p: &[u8], accts: &[&Acct], all: &[Rev]) -> List {
             V::from(row)
         });
         row.push(V::from(by.collect::<Vec<V>>()));
+        if r.tool != "claude" {
+            row.push(V::from(r.tool.as_str()));
+        }
         out.push(V::from(row));
         if out.len() >= REVIEWS_PHONE {
             break;
@@ -2155,6 +2161,8 @@ struct Ctx<'a> {
     host: Option<&'a Dict>,
     /// 并行评审请哪个账号（快照的 config.reviewer；旧版 cca 没有）：按配对改写成 reviewer_of
     reviewer: Option<&'a Dict>,
+    /// 三种工具的会话各请谁（快照的 config.reviewers，新加的；旧版 cca 没有）：一样按配对改写，`{"claude": …, "codex": …, "agy": …}`
+    reviewers: Option<&'a Dict>,
     /// 给账号的浏览器指定机型、系统时能选的（config.rs 的 catalog_doc；没有账号能指定时是 None）
     macs: Option<&'a Dict>,
     allow: &'a str,
@@ -2315,6 +2323,15 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if let Some(r) = cx.reviewer {
         d.set("reviewer", reviewer_of(p, accts, r));
+    }
+    if let Some(all) = cx.reviewers {
+        let each = Dict::new();
+        for (tool, r) in all.items() {
+            if let Some(r) = r.as_dict() {
+                each.set(&*far::clean(&tool, 16), reviewer_of(p, accts, &r));
+            }
+        }
+        d.set("reviewers", each);
     }
     // 评审导图：会话用量都去掉了还放不下才去掉（false：手机照它说一声）；没有评审过的不写
     let reviews = reviews_doc(p, accts, cx.reviews);
@@ -2629,6 +2646,7 @@ fn publish(now: f64) -> R<()> {
         let (update, android) = (update_of(now), android_of());
         let host = snap.as_ref().map(|s| host_of(s, sw, &extra, update.as_deref(), android.as_deref()));
         let reviewer = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewer"));
+        let reviewers = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewers"));
         let macs = accts.iter().any(Acct::can_pick).then(crate::cmd::browser::config::catalog_doc);
         let mut hubs: Vec<HubKind> = Vec::new();
         for p in &phones {
@@ -2658,6 +2676,7 @@ fn publish(now: f64) -> R<()> {
                     relay: relay.as_ref(),
                     host: host.as_ref(),
                     reviewer: reviewer.as_ref(),
+                    reviewers: reviewers.as_ref(),
                     macs: macs.as_ref(),
                     allow: peer.incoming.word(),
                     manage: peer.manages(),
@@ -3109,6 +3128,16 @@ mod tests {
         assert_eq!(doc(Some("agy"), &id, Some("x")), r#"{"on":true,"tool":"agy","hidden":true}"#, "别的 Team 的账号");
         assert_eq!(doc(Some("codex"), &id, None), r#"{"on":true,"tool":"codex","gone":true}"#, "账号表里没有了");
         assert!(doc_for(&P, &refs, &cx(None), full(1)).get("reviewer").is_none(), "旧版 cca 没有这一项");
+        // 三种工具的会话各请谁：一样按配对改写
+        let codex_key = dict! { "tool" => "codex", "id" => id.as_str(), "key" => "x", "name" => "x" };
+        let all = dict! { "claude" => codex_key, "codex" => dict! { "tool" => V::None }, "agy" => dict! { "tool" => "agy", "id" => id.as_str() } };
+        let got = doc_for(&P, &refs, &Ctx { reviewers: Some(&all), ..cx(None) }, full(1)).dict("reviewers").unwrap();
+        let got = json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact());
+        let want = format!(
+            r#"{{"claude":{{"on":true,"tool":"codex","id":"{tag}"}},"codex":{{"on":false}},"agy":{{"on":true,"tool":"agy","gone":true}}}}"#
+        );
+        assert_eq!(got, want);
+        assert!(doc_for(&P, &refs, &cx(None), full(1)).get("reviewers").is_none(), "旧版 cca 没有这一项");
     }
 
     #[test]
@@ -3283,6 +3312,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "",
             manage: false,
@@ -3763,6 +3793,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "",
             manage: false,
@@ -3810,6 +3841,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "",
             manage: false,
@@ -4227,6 +4259,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "",
             manage: false,
@@ -4279,6 +4312,7 @@ mod tests {
                       "rounds": [{{"at_epoch": {z}, "secs": 3, "result": "failed", "confirmed": 0, "suspects": 0}}]}}]}},
                 {{"session": "s2", "topic": "别的 Team 的", "account": "其他(carol@example.com)", "name": "其他", "at_epoch": {z}, "by": []}},
                 {{"session": "s3", "topic": null, "cwd": null, "account": null, "name": "删掉了", "at_epoch": {z}, "by": []}},
+                {{"session": "g1", "tool": "agy", "topic": null, "cwd": null, "account": null, "name": "agy 的", "at_epoch": {z}, "by": []}},
                 {{"session": "s4", "topic": "太早", "account": null, "name": "x", "at_epoch": {old}, "by": []}}]}}"#,
             long = "长".repeat(TOPIC_PHONE + 5),
             old = z - 15 * 86400,
@@ -4311,8 +4345,9 @@ mod tests {
                     kept.join(",")
                 ),
                 format!(r#"[null,"删掉了",null,null,{z},[]]"#),
+                format!(r#"[null,"agy 的",null,null,{z},[],"agy"]"#),
             ],
-            "一个评审只带最后 {REVIEWS_PHONE_ROUNDS} 次"
+            "一个评审只带最后 {REVIEWS_PHONE_ROUNDS} 次；不是 Claude Code 的会话最后写是哪种工具的"
         );
         // 太长时会话用量先去掉，导图后去掉；没有评审过的不写
         let meta = meta_of(dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 });
@@ -4331,7 +4366,7 @@ mod tests {
             assert_eq!(has(f), (Some(want.0), Some(want.1)), "{f:?}");
         }
         let off = doc_for(&P, &refs, &Ctx { cost: None, ..c }, full(1));
-        assert!(off.get("cost").is_none() && off.list("reviews").is_some_and(|l| l.len() == 2), "折合金额关着也有导图");
+        assert!(off.get("cost").is_none() && off.list("reviews").is_some_and(|l| l.len() == 3), "折合金额关着也有导图");
         assert!(doc_for(&P, &refs, &cx(None), full(1)).get("reviews").is_none());
     }
 
@@ -4392,6 +4427,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "",
             manage: false,
@@ -4470,6 +4506,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "",
             manage: false,
@@ -4558,6 +4595,7 @@ mod tests {
             relay: None,
             host: None,
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "",
             manage: false,
@@ -4797,6 +4835,7 @@ mod tests {
             relay: None,
             host: Some(&h),
             reviewer: None,
+            reviewers: None,
             macs: None,
             allow: "view",
             manage: false,

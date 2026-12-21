@@ -55,12 +55,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -160,7 +169,10 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
                 // 全屏、旁边没有空着的那一截（没有挖孔的屏幕）：顶上空出细的一条放那两个小按钮（按钮另外盖在上面）
                 if (full && ear == null) Spacer(Modifier.height(THIN_BAR))
                 Column(Modifier.weight(1f).fillMaxWidth().glide(full)) {
-                    if (problem == null) StatusBar(model, t, ui, closable = full)
+                    if (problem == null) {
+                        StatusBar(model, t, ui, closable = full)
+                        ReviewStrip(t, ui)
+                    }
                     TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), covered = covered, onSelect = select) { view = it }
                     // 按键条（TermInput.keyBar）：「一直显示按键条」开着（默认）时能打字、没关掉的会话一直有，键盘不在时多一个回车；关着时
                     // 要了键盘、软键盘出来了才有（接着实体键盘时没有软键盘，按键条照样在下面）
@@ -536,14 +548,140 @@ internal fun StatusBar(model: AppModel, t: TerminalSession, ui: TermUi, closable
     }
 }
 
+/** 「重新接入」「交给 ChatGPT」那种小按钮（enabled：灰着、点不了；hint：读屏说点了做什么） */
 @Composable
-private fun PillButton(text: String, onClick: () -> Unit) {
+private fun PillButton(text: String, enabled: Boolean = true, hint: String? = null, onClick: () -> Unit) {
     Box(
-        Modifier.height(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+        Modifier.height(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+            .clickable(enabled = enabled, onClickLabel = hint, role = Role.Button, onClick = onClick).padding(horizontal = PILL_PAD),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = Type.footnote.copy(fontWeight = FontWeight.Medium), color = Color.White)
+        Text(text, style = PILL_TEXT, color = Color.White.copy(alpha = if (enabled) 1f else 0.45f), maxLines = 1)
+    }
+}
+
+/** PillButton 的字、两边空出来的（ReviewStrip 照它们量放不放得下一行） */
+private val PILL_TEXT = Type.footnote.copy(fontWeight = FontWeight.Medium)
+private val PILL_PAD = 12.dp
+
+/**
+ * 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话；iPhone 的 ReviewStrip）：终端上面一排，说几条、等着定交不交给谁，接着第一条
+ * （放不下的截掉）；能操作的右边「交给 ChatGPT」「不交」（定的是显示着的这几条，交的随会话的下一句话带去）。点了先灰着等宿主回话，回了在这一排说一句、
+ * 过几秒收起；只看的只有那一句、没有按钮。接着时才有（断着的时候不知道还在不在等）。不画框、不上色：和断了时那一句（StatusBar）一个样子
+ */
+@Composable
+internal fun ReviewStrip(t: TerminalSession, ui: TermUi) {
+    val fg = Color.White.copy(alpha = 0.85f)
+    val look = Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.08f)).padding(horizontal = 14.dp, vertical = 9.dp)
+    val said = ui.reviewSaid
+    if (said != null) {
+        Row(look.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlyphIcon(Glyph.Bubble, tint = fg, size = 18.dp)
+            Text(said, style = Type.footnote, color = fg, modifier = Modifier.weight(1f))
+        }
+        return
+    }
+    val r = ui.review ?: return
+    if (!ui.isOpen) return
+    val head = Texts.reviewWaiting(r.n, r.to)
+    val first = r.items.map { it.text }.firstOrNull { it.isNotEmpty() }
+    val decide = t.canDecideReview
+    // 读屏念的：几条等着定交不交给谁，再念列出来的那几条（第一条的字读屏不另念）
+    val items = Texts.reviewWaitingHelp(r)
+    val heard = head + (if (items.isEmpty()) "" else "：" + items.replace("\n", "；"))
+    val dim = Color.White.copy(alpha = 0.6f)
+    StripRows(look) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (ui.reviewDeciding) {
+                CircularProgressIndicator(Modifier.size(18.dp).padding(1.dp), color = Color.White, strokeWidth = 2.dp)
+            } else {
+                GlyphIcon(Glyph.Bubble, tint = fg, size = 18.dp)
+            }
+            Text(head, style = Type.footnote, color = fg, modifier = Modifier.semantics { contentDescription = heard })
+        }
+        // 第一条：一行里接在说明后面的（带冒号），两行时第二行的
+        Box(Modifier.clearAndSetSemantics {}) {
+            if (first != null) Text("：" + first, style = Type.footnote, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.clearAndSetSemantics {}) {
+            if (first != null) Text(first, style = Type.footnote, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box {
+            if (decide) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PillButton(Texts.reviewPass(r.to), enabled = !ui.reviewDeciding, hint = Texts.reviewPassHelp(r.to)) { t.decideReview(true) }
+                    PillButton(Texts.reviewDecline, enabled = !ui.reviewDeciding, hint = Texts.reviewDeclineHelp(r.to)) { t.decideReview(false) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * ReviewStrip 等着定的那一排怎么排（iPhone 的 ViewThatFits）：content 依次是说明（图标和字）、一行时接在后面的第一条、两行时的第一条、按钮，
+ * 四样都要有（没有的放空的 Box）。宽的放得下就一行（说明、第一条至少 80 点宽、按钮靠右；第一条放不下的截掉），放不下的两行（第二行是第一条和
+ * 按钮，第一条对着说明的字）。平板分栏的一格先问它多高（PaneColumn 的 minIntrinsicHeight），所以不用 BoxWithConstraints，问的照同样的规矩答
+ */
+@Composable
+private fun StripRows(modifier: Modifier, content: @Composable () -> Unit) {
+    val d = LocalDensity.current
+    val policy = remember(d) { StripRowsPolicy(with(d) { 10.dp.roundToPx() }, with(d) { 80.dp.roundToPx() }, with(d) { 28.dp.roundToPx() }, with(d) { 6.dp.roundToPx() }) }
+    Layout(content, modifier, policy)
+}
+
+private class StripRowsPolicy(private val gap: Int, private val minFirst: Int, private val indent: Int, private val rowGap: Int) : MeasurePolicy {
+    /** 一行放得下：说明、第一条至少 minFirst、按钮（有的话） */
+    private fun fits(head: Int, buttons: Int, width: Int): Boolean = head + gap + minFirst + (if (buttons > 0) gap + buttons else 0) <= width
+
+    /** 第一条能用多宽：一行时是说明和按钮剩下的，两行时是空出说明的图标、按钮剩下的 */
+    private fun room(oneRow: Boolean, head: Int, buttons: Int, width: Int): Int =
+        (width - (if (oneRow) head else indent) - (if (buttons > 0) gap + buttons else 0)).coerceAtLeast(0)
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val b = measurables[3].measure(loose)
+        val headWidth = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else headWidth + gap + minFirst + gap + b.width
+        val oneRow = fits(headWidth, b.width, width)
+        val h = measurables[0].measure(loose.copy(maxWidth = width))
+        val f = measurables[if (oneRow) 1 else 2].measure(loose.copy(maxWidth = room(oneRow, h.width, b.width, width)))
+        if (oneRow) {
+            val height = maxOf(h.height, f.height, b.height)
+            return layout(width, height) {
+                h.place(0, (height - h.height) / 2)
+                f.place(h.width, (height - f.height) / 2)
+                b.place(width - b.width, (height - b.height) / 2)
+            }
+        }
+        val second = maxOf(f.height, b.height)
+        val height = h.height + (if (second > 0) rowGap + second else 0)
+        return layout(width, height) {
+            h.place(0, 0)
+            val y = h.height + rowGap
+            f.place(indent, y + (second - f.height) / 2)
+            b.place(width - b.width, y + (second - b.height) / 2)
+        }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int {
+        val bw = measurables[3].maxIntrinsicWidth(Constraints.Infinity)
+        val bh = measurables[3].minIntrinsicHeight(bw)
+        val hw = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+        if (fits(hw, bw, width)) {
+            return maxOf(measurables[0].minIntrinsicHeight(hw), measurables[1].minIntrinsicHeight(room(true, hw, bw, width)), bh)
+        }
+        val second = maxOf(measurables[2].minIntrinsicHeight(room(false, hw, bw, width)), bh)
+        return measurables[0].minIntrinsicHeight(width) + (if (second > 0) rowGap + second else 0)
+    }
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = minIntrinsicHeight(measurables, width)
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int =
+        measurables[0].minIntrinsicWidth(height).coerceAtLeast(indent + measurables[3].minIntrinsicWidth(height))
+
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int {
+        val bw = measurables[3].maxIntrinsicWidth(height)
+        return measurables[0].maxIntrinsicWidth(height) + measurables[1].maxIntrinsicWidth(height) + (if (bw > 0) gap + bw else 0)
     }
 }
 

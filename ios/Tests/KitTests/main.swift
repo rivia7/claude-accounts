@@ -144,6 +144,43 @@ check(ImagePaste.check(Bytes(utf8: "GIF87a")) == nil && ImagePaste.check(Bytes(u
       && ImagePaste.check([0xff, 0xd8, 0xff] + Bytes(repeating: 0, count: Frame.imageMax)) == .big, "送之前先看：不是图片、太大的不送")
 check((0...5).map { ImagePaste.reply(UInt8($0)) } == [.pasted, .big, .kind, .tool, .save, .save], "PASTED 的那个字节")
 
+// 并行评审等着定交不交的意见（和辅助程序 local.rs 的 REVIEW、REVIEW_SET、REVIEWED、Review::from_dict 一样）
+check(Frame.review == 0x22 && Frame.reviewSet == 0x10 && Frame.reviewed == 0x23 && Review.itemsMax == 4 && Review.textMax == 100,
+      "并行评审的帧的类型，最多几条、每条最多几个字")
+let rj = { (s: String) in Review.parse(Bytes(utf8: s)) }
+let r1 = rj(#"{"to":"ChatGPT","n":2,"items":[{"id":3,"text":" 改了\n登录\u0007 的\t超时 "},{"id":5,"text":"第二条"}]}"#)
+check(r1 == Review(to: "ChatGPT", n: 2, items: [.init(id: 3, text: "改了 登录 的 超时"), .init(id: 5, text: "第二条")]) && r1?.ids == [3, 5],
+      "REVIEW：交给谁、一共几条、前几条（每条一行：换行、几个空白并成一个空格，看不见的字符去掉）：\(String(describing: r1))")
+check(rj(#"{"to":"Gemini","n":1,"items":[{"id":-1,"text":"负的"},{"text":"没有编号"},{"id":"4","text":"编号是字"},{"id":2.5,"text":"不是整数"},{"id":6,"text":"第五项"}]}"#)
+        == Review(to: "Gemini", n: 1, items: [])
+      && rj(#"{"to":"Gemini","n":3,"items":[{"id":7},"x",{"id":8,"text":5},{"id":9,"text":"留下"}]}"#)?.items == [.init(id: 9, text: "留下")],
+      "REVIEW：编号是负的、不是整数的、没有编号的，没有字的、不是对象的那一条不要；只看前 4 项")
+check(rj(#"{"to":"ChatGPT","n":1,"items":[{"id":1,"text":"a"},{"id":2,"text":"b"}]}"#)?.n == 2 && rj(#"{"to":"ChatGPT","n":5000}"#)?.n == 999
+      && rj(#"{"to":"ChatGPT","items":[{"id":1,"text":"a"}]}"#)?.n == 1 && rj(#"{"to":"ChatGPT","n":-4,"items":[{"id":1,"text":"a"}]}"#)?.n == 1
+      && rj(#"{"to":"ChatGPT","n":"3"}"#) == nil,
+      "REVIEW：一共几条不比给的少、最多 999；不是整数的当 0")
+check(rj(#"{"to":"ChatGPT","n":0,"items":[]}"#) == nil && rj(#"{"to":" \t ","n":3}"#) == nil && rj(#"{"n":3,"items":[{"id":1,"text":"a"}]}"#) == nil
+      && rj(#"{"to":5,"n":3}"#) == nil && Review.parse([]) == nil && rj("[1]") == nil && rj("x") == nil && rj("null") == nil,
+      "REVIEW：空的、交给谁是空的或者不是字、一条都没有的、不是对象的是没有等着的")
+let rlong = rj("{\"to\":\"ChatGPT ChatGPT ChatGPT\",\"n\":1,\"items\":[{\"id\":1,\"text\":\"\(String(repeating: "长", count: 150))\"}]}")
+check(rlong?.to == "ChatGPT ChatGPT" && rlong?.items.first?.text.unicodeScalars.count == Review.textMax
+      && Review(to: "ChatGPT", n: 0, items: [.init(id: 1, text: "a"), .init(id: -2, text: "b")])?.items == [.init(id: 1, text: "a")],
+      "REVIEW：交给谁最多 16 个字、每条最多 100 个字：\(String(describing: rlong?.to))")
+check((0...3).map { ReviewDecision.reply(UInt8($0)) } == [.ok, .stale, .off, .off] && ReviewDecision.wait == 15, "REVIEWED 的那个字节；最多等 15 秒")
+check(String(decoding: ReviewDecision.payload(send: true, ids: [3, 4, 3, -1]), as: UTF8.self) == #"{"send":true,"ids":[3,4]}"#
+      && String(decoding: ReviewDecision.payload(send: false, ids: []), as: UTF8.self) == #"{"send":false,"ids":[]}"#,
+      "REVIEW_SET：交不交、定的是哪几条（负的、重复的不要；空的是现在等着的全部）")
+// 会话的说明里的 review（far.rs 的 dir_doc：只给能操作的配对）
+let dirReview: [String: Any] = ["v": 1, "machine": "m", "tool": "codex", "name": "个人", "cwd": "~/notes", "since": 1,
+                                "review": ["to": "ChatGPT", "n": 2, "items": [["id": 3, "text": "改登录"]]]]
+check(dirInfo(dirReview)?.review == Review(to: "ChatGPT", n: 2, items: [.init(id: 3, text: "改登录")])
+      && dirInfo(dirReview.merging(["access": "view"]) { $1 })?.review == nil
+      && dirInfo(dirReview.merging(["review": ["to": "ChatGPT", "n": 0]]) { $1 })?.review == nil
+      && dirInfo(dirReview.merging(["review": "x"]) { $1 })?.review == nil && dirInfo(["v": 1])?.review == nil
+      && dirInfo(dirReview.merging(["v": 2]) { $1 }) == nil
+      && SessionInfo(machine: "m", tool: "codex", name: "n", cwd: "~", since: 0, viewOnly: true, review: Review(to: "ChatGPT", n: 1, items: [])).review == nil,
+      "会话的说明里等着定的意见：只让看的写了也不算，没有等着的、样子不对的当没有")
+
 // 握手和记录：kit::spec 扮演宿主
 if let c = v["chan"] as? [String: Any], let ch = Channel(p: hx(c["p"]), pid: c["pid"] as? String ?? "", sid: c["sid"] as? String ?? "",
                                                            fpH: c["fph"] as? String ?? "", fpV: c["fpv"] as? String ?? "") {
@@ -945,6 +982,49 @@ check(mp(.reviewerKnob(account: macc, .model("gpt-6.2-sol"))) == #"{"v":1,"op":"
       && mp(.reviewerKnob(account: "x", .fast(true))) == nil && mp(.reviewerKnob(account: macc, .model("--json"))) == nil
       && mp(.reviewerKnob(account: macc, .model("a b"))) == nil && mp(.reviewerKnob(account: macc, .effort("HIGH"))) == nil,
       "MANAGE：换评审的模型、思考强度、快速模式（编号不对、名字发不了的不发）")
+// 三种工具的会话各请谁评审（宿主的 reviewers，status.rs 的 reviewer_of；MANAGE 的 reviewer 带 `t`：ops.rs 的 Op::parse）
+check(mp(.reviewer(account: macc, tool: "codex")) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","t":"codex"}"#
+      && mp(.reviewer(account: nil, tool: "agy")) == #"{"v":1,"op":"reviewer","on":false,"t":"agy"}"#
+      && mp(.reviewer(account: macc, tool: "claude")) == mp(.reviewer(account: macc)) && mp(.reviewer(account: nil, tool: "claude")) == mp(.reviewer(account: nil))
+      && mp(.reviewer(account: macc, tool: "gemini")) == nil && mp(.reviewer(account: nil, tool: "")) == nil
+      && mp(.reviewerKnob(account: macc, .model("opus"), tool: "agy")) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","t":"agy","m":"opus"}"#
+      && mp(.reviewerKnob(account: macc, .fast(true), tool: "x")) == nil,
+      "MANAGE：哪种工具的会话（Claude Code 的不写 t，和以前一样；认不得的不发）")
+check(HostReviewer.tools == HostReviewer.tools(reviewing: "claude") && HostReviewer.tools(reviewing: "codex") == ["claude", "agy"]
+      && HostReviewer.tools(reviewing: "agy") == ["claude", "codex"] && HostReviewer.tools(reviewing: "gemini") == []
+      && HostReviewer(json: ["on": true, "tool": "claude", "id": macc], reviewing: "codex") == .account(tool: "claude", id: macc)
+      && HostReviewer(json: ["on": true, "tool": "agy", "gone": true], reviewing: "codex") == .gone(tool: "agy")
+      && HostReviewer(json: ["on": true, "tool": "codex", "id": macc], reviewing: "codex") == nil
+      && HostReviewer(json: ["on": true, "tool": "agy", "id": macc], reviewing: "agy") == nil,
+      "能当评审的是另外两种工具：评不了自己这一种的会话")
+let rnow = 1_800_000_000.0
+let rvs = HostStatus(json: ["v": 1, "reviewer": ["on": true, "tool": "codex", "id": macc],
+                            "reviewers": ["agy": ["on": true, "tool": "claude", "id": macc2, "model": "opus",
+                                                  "choices": ["models": ["opus", "sonnet"], "efforts": ["high"], "fast": true]],
+                                          "claude": ["on": true, "tool": "codex", "id": macc], "codex": ["on": false], "gemini": ["on": false]]],
+                     age: 0, received: rnow)
+check(rvs?.reviewers.map(\.tool) == ["claude", "codex", "agy"] && rvs?.reviewers.first?.reviewer == .account(tool: "codex", id: macc)
+      && rvs?.reviewers[1].reviewer == .off && rvs?.reviewers[2].reviewer == .account(tool: "claude", id: macc2)
+      && rvs?.reviewers[2].knobs?.models == ["opus", "sonnet"] && rvs?.reviewers[2].knobs?.now.model == "opus" && rvs?.reviewers.first?.knobs == nil
+      && rvs?.reviewerBlocks == rvs?.reviewers && rvs?.reviewer == .account(tool: "codex", id: macc),
+      "三种工具的会话各请谁：照 claude、codex、agy 的先后，认不得的工具不要：\(String(describing: rvs?.reviewers))")
+let rvsOdd = HostStatus(json: ["v": 1, "reviewers": ["codex": ["on": true, "tool": "codex", "id": macc], "agy": "x", "claude": ["on": true]]],
+                        age: 0, received: rnow)
+let rvsOld = HostStatus(json: ["v": 1, "reviewer": ["on": true, "tool": "agy", "hidden": true]], age: 0, received: rnow)
+check(rvsOdd?.reviewers == [] && rvsOdd?.reviewerBlocks == [] && HostStatus(json: ["v": 1, "reviewers": "x"], age: 0, received: rnow)?.reviewers == []
+      && rvsOld?.reviewers == [] && rvsOld?.reviewerBlocks == [HostToolReviewer(tool: "claude", reviewer: .hidden(tool: "agy"))]
+      && HostStatus(json: ["v": 1], age: 0, received: rnow)?.reviewerBlocks == []
+      && HostToolReviewer(tool: "codex", reviewer: .hidden(tool: "agy"), knobs: rvs?.reviewers[2].knobs).knobs == nil,
+      "三种工具的会话各请谁：评自己这一种的、坏的那一项不要；旧版的宿主只有 Claude Code 的会话那一块；看不到的账号没有模型")
+let toolReviews = HostReview.list(json: [
+    [String(repeating: "c", count: 16), NSNull(), "修登录", "~/w", rnow - 5, [["claude", macc2, NSNull(), "opus", "high", 0, 1, 0, [[rnow - 5, "o", 0, 0]]]], "codex"],
+    [NSNull(), "旧的", NSNull(), NSNull(), rnow - 9, [["codex", NSNull(), NSNull(), NSNull(), NSNull(), 0, 1, 0, [Any]()]], 7],
+    [NSNull(), "空的", NSNull(), NSNull(), rnow - 9, [["agy", NSNull(), NSNull(), NSNull(), NSNull(), 0, 1, 0, [Any]()]], " "],
+    [NSNull(), "以前的", NSNull(), NSNull(), rnow - 9, [["agy", NSNull(), NSNull(), NSNull(), NSNull(), 0, 1, 0, [Any]()]]],
+] as [Any])
+check(toolReviews.map(\.tool) == ["codex", "claude", "claude", "claude"] && toolReviews.first?.by.first?.tool == "claude"
+      && toolReviews.first?.by.first?.account == macc2 && toolReviews.first?.account == String(repeating: "c", count: 16),
+      "评过的会话是哪种工具的（第 7 样；不是字、空的、没写的是 Claude Code 的），评审可以是 Claude：\(toolReviews.map(\.tool))")
 // 代理中转（Relay.swift；辅助程序 ops.rs 的 Op::Relay）
 check(mp(.relayUse(place: .router, relay: "9e6c92")) == #"{"v":1,"op":"relay","w":"router","n":"9e6c92"}"#
       && mp(.relayUse(place: .local, relay: HostRelay.direct)) == #"{"v":1,"op":"relay","w":"local","n":"direct"}"#

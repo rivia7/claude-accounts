@@ -68,8 +68,8 @@
 | 多账号协作的看板：别人新贴的进上下文（swarm.md「共享看板和判别器」：新开、压缩以后给快照，平时只给新的） | ✓（`--settings` 的 `SessionStart`、`UserPromptSubmit`、`PostToolUse` 钩子） | ✓（`-c hooks={…}` 带着 cca 算好的信任记录：0.175.0 起，探测说认才加；还是弹「Hooks need review」时宿主替队员选不信任、告诉领队） | ✓（只当队员：worktree 里的工作区插件的 `SessionStart`、`PreInvocation`，压缩以后看会话记录的 `CHECKPOINT`；不在 git 仓库里时没有，见「做不了的」） |
 | 多账号协作的看板：自己看、贴（`swarm_post`、`swarm_board`） | ✓（领队、队员：`--mcp-config=`） | ✓（领队、队员：`-c mcp_servers.cca_swarm.*`） | ✓（只当队员：插件的 `mcp_config.json`，`permissions.allow` 放行；第一轮用不了，见「做不了的」） |
 | 多账号协作：队员被模型的 safeguards 拦下（宿主照会话记录认、贴结果、记下，这次协作里同一类的活判别器躲开；swarm.md「Claude 的 safeguards」） | ✓（2.1.341 的 `refusalRetry`、`model_refusal_fallback`：重试、换成后备模型、停下等人选） | ✗（Codex 没有拦下以后整个会话换模型、停下等人选的事：拒答只是一条回复，照常贴结果） | ✗（同左；Antigravity 里的 Claude 模型判别器照 Claude 算、一起躲开） |
-| 并行评审：被评审的会话（每做完一轮请选定的账号看一遍，意见显示在会话里、用户同意了才带给模型，状态栏里写着谁在评、上一轮有没有问题，`/reviewer` 接着问它，`cca reviewer`，review.md） | ✓（经 Claude Code 的 mod，每个会话一份） | ✗ | ✗ |
-| 并行评审：当评审的账号（在项目的副本里跑命令、跑测试，命令不联网；模型、思考强度选得了） | —（要的是另一家的模型来看） | ✓（`app-server`，它的沙箱；快速模式选得了；网页只有它自带的搜索、查的是存好的；第三方 API 账号也行，不带搜索） | ✓（`acp`，自己的一份设置、它的沙箱；没有快速模式；网页一个一个打开，只许公网上的 https；`swiftc` 在它的沙箱里跑不起来） |
+| 并行评审：被评审的会话（每做完一轮请选定的另一种工具的账号看一遍，意见显示在会话里、用户同意了才带给模型，状态栏里写着谁在评、上一轮有没有问题，`cca [codex\|agy] reviewer`，review.md） | ✓（经 Claude Code 的 mod，每个会话一份；输入框上面的按钮定交不交，`/reviewer` 接着问它） | ✓（2026-12-21 起，经它的钩子 `UserPromptSubmit`、`Stop`：意见在下一句话时显示，开头写 `+评审` 才交给模型，远程会话里点按钮；没有接着问它的窗口：钩子开不了窗口） | ✓（2026-12-21 起，经全局的插件 `~/.gemini/config/plugins/cca-review` 的 `PreInvocation`、`Stop`：同 Codex） |
+| 并行评审：当评审的账号（在项目的副本里跑命令、跑测试，命令不联网；模型、思考强度选得了；同一种工具的会话不评：要的是另一家的模型来看） | ✓（2026-12-21 起，给 Codex、Antigravity 的会话评：后台的交互会话（伪终端里的 Claude Code，不用打印模式），它的沙箱；快速模式选得了；网页只开几个写文档的网站，官方账号另有它的网页搜索） | ✓（`app-server`，它的沙箱；快速模式选得了；网页只有它自带的搜索、查的是存好的；第三方 API 账号也行，不带搜索） | ✓（`acp`，自己的一份设置、它的沙箱；没有快速模式；网页一个一个打开，只许公网上的 https；`swiftc` 在它的沙箱里跑不起来） |
 | Team：账号表、别名、固定节点、给了马上加进来 | ✓ | ✓（马上加进来：3.7.13 起） | ✓（同左） |
 | Team：恢复默认别名（在几个 Team 里时选用哪个的，以后跟着它改） | ✓ | ✓ | ✓（没有启动器要跟着改名） |
 | 配置向导、`cca install` 先问加哪种 | ✓ | ✓ | ✓ |
@@ -90,8 +90,7 @@
 3. **拿真的登录页核对自动填 Team 给的登录密码**（3.8.9 起，team.md「登录密码」）：Google 的邮箱页、密码页 2026-11-30 在真的页面上走过一遍（team.md「真的登录页上试过的」，照它改了三处）；还没试过的：OpenAI 的密码页、agy 登录完跳到的那一页上接授权码（要一次真的登录走到底）。头一回真用时看一遍，不对的照真的页面改 `fill.rs` 的 `decide`
 4. **拿真的 Codex、agy 核对本次金额**（2026-12-01 做好，cost.md「状态栏里的本次金额」）：Codex 的底栏加的几项（照 0.172 的程序写的；2026-12-02 用真的 0.172.0 起过：都认，上下文那两项画出来了，额度那两项要 ChatGPT 登录才画、还没看到）、notify 起的时候这一轮的会话记录写完了没有（结束时会再读一遍）只用假的 codex 测过；agy 的上下文、周额度、本次 2026-12-02 用真的 1.5.21 核对过（一句话的会话，cost.md「状态栏里的本次金额」Antigravity 那一条：`used_percentage` 就是 `/context` 的那个数，额度的桶名、`model` 的写法照实际的改了测试，本次和会话库对得上；agy 自己的 `cost` 订阅的账号不给），Claude、Orchestrator 模型时 `model` 的写法和状态栏刷新时会话库写好了没有也看过了（都写好了）；还没看过的：GPT 模型时 `model` 的写法（这个账号没有 GPT 的模型）
 5. **Antigravity App 剩下的**（4.0.22，desktop.md「Antigravity App」）：App 的设备标识（安装号、机器号）还没按账号固定；客户端更新里还没有它（它有自己的更新器）；代理另开的浏览器、App 里发消息还没在真账号上试过（2026-12-11 在真账号上走过打开、登录、出口，desktop.md）
-6. **Codex、Antigravity 的会话被并行评审**（2026-12-19，review.md）：只给 Claude Code 做了。Codex 的钩子（0.175 起，协作的看板在用）能在用户下一句话时把意见带进去，
-   但没有在会话里马上显示出来的地方；Antigravity 的钩子只能经工作目录里的插件接，不往用户自己的文件夹里写；2026-12-21 起交不交给模型要先问用户，两种工具的钩子能不能问也没查过。都还没试过
+6. **并行评审的 Codex、Antigravity 会话和 Claude Code 当评审在真账号上走一遍**（2026-12-21 做的，review.md「Codex、agy 的会话」「Claude Code 当评审」）：真的 Codex 0.179.0、agy 1.6.1、Claude Code 2.1.353 在离线的实验里（假的 API）核对过钩子收到的字段、显示出来的样子、Claude Code 的评审 mod 领话和它的沙箱；经 cca 一路起来的只在 suite 里用假的程序测过，Claude Code 当评审在 suite 里还没有用例（要另写一个假的 Claude Code）。意见在会话闲着时到的，要等下一句话才显示：两种工具都没有随时往会话里写的办法
 
 ## 做不了的（卡在上游或 cca 的规矩，条件变了再做）
 - **Google 的 Gemini 桌面 App 按账号打开**：它（`com.google.GeminiMacOS`，客户端更新里管它的更新，clients.md）不在沙盒里、带着 `keychain-access-groups`，登录多半存在钥匙串里，没看到按资料目录分开的办法（2026-12-02 只看了签名里的权限，没实测）。2026-12-13 又看了 1.153.4 的程序：登录存在钥匙串的 `EQHXZ8M8AV.com.google.GeminiMacOS` 分组里（开几份、拷几份都共用这一份），App 里有自己的换账号；联网经 URLSession / WebKit，照系统的代理设置（只有 gRPC 那一段读 `HTTP(S)_PROXY`），出口也分不开（只看了程序里的字和签名的权限，没实测）。所以 Gemini 账号用 Gemini 开网页版（`cca agy web`，账号专属的 Chrome；4.0.23 开成 App 窗口的 `cca agy gemini` 4.0.24 去掉了，desktop.md）。要等它能按资料目录多开、登录也存在资料目录里（Claude App 多开只认 `--user-data-dir` 的规矩一样适用）。Gemini 账号的桌面 App 是 Antigravity App（4.0.22 起：它也不认换登录的参数，cca 给每个账号一个自己的 HOME，desktop.md「Antigravity App」）

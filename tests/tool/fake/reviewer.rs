@@ -12,9 +12,9 @@
 //! 才接着说）、HOLD（等同一个目录里的 review_hold 没了再说）、HANG（不回话）、QUIT（马上退出）；都没有是 NO_FINDINGS。有 review_writable 时 Codex 的沙箱
 //! 放行了联网，有 review_lost 时以前的对话接不回来，有 review_refuse 时像 cca 没让它启动（原因是里面的字）。
 //! 两种工具都报这个对话用了多少 token（有 review_used 时照里面写的；对话里收到过的记在 review_talks/ 下，接回来时接着算）、模型的窗口多大
-//! （review_window；agy 开好对话先报一次，Codex 评完才报），装不下时记一行 full，说的和真的一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，对话到了
-//! AGY_HOLDS 个 token 也自己压缩（记一行 compact；有 review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面
-//! 还有的只回 OK
+//! （review_window；agy 开好对话先报一次，Codex 评完才报），装不下时记一行 full，说的和真的一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，
+//! initialize 报版本（review_agy_version，没有是 1.6.1），对话长了也自己压缩（`agy_holds`：认压缩设置的版本照 cca 设的窗口的八成，旧的照
+//! AGY_HOLDS；记一行 compact；有 review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面还有的只回 OK
 
 use super::*;
 use kit::list;
@@ -36,6 +36,23 @@ fn is_set(name: &str) -> bool {
 /// 旁边放的开关里写的数
 fn flag(name: &str) -> Option<usize> {
     read_text(&join(&[&dir(), name])).ok().and_then(|s| py::strip(&s).parse().ok())
+}
+
+/// agy 的版本（initialize 回的 agentInfo.version）：review_agy_version 里写的，没有是 AGY_VERSION
+fn agy_version() -> String {
+    read_text(&join(&[&dir(), "review_agy_version"])).map(|s| py::strip(&s).to_string()).unwrap_or_else(|_| AGY_VERSION.into())
+}
+
+/// 对话到了多少 token 它自己压缩：有 review_holds 照里面写的；认压缩设置的版本（1.5.32 起）照 cca 给评审设的窗口的 AGY_OVERRIDE 成，
+/// 更旧的照量过的 AGY_HOLDS（这个假命令连 cca 一起顶替：bash 的 agy_env 设的那一个在这里算进去）
+fn agy_holds() -> i64 {
+    let ver = |v: &str| v.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    let late = ver(&agy_version()).zip(ver(AGY_LATE_SINCE)).is_some_and(|(a, b)| a >= b);
+    match flag("review_holds") {
+        Some(n) => n as i64,
+        None if late => window(AGY_WINDOW) * AGY_OVERRIDE / 100,
+        None => AGY_HOLDS as i64,
+    }
 }
 
 /// 这个对话里收到过的
@@ -199,10 +216,14 @@ pub fn codex(m: &Value) -> R<bool> {
     Ok(true)
 }
 
-/// 真的 agy 一条消息只收这么多字节（连它自己包在外面的），多出来的从后面截掉，换成一句；对话到了这么多 token 就自己压缩，每条只记得开头
-/// （1.6.1，docs/dev/review.md「测试」）
+/// 真的 agy 一条消息只收这么多字节（连它自己包在外面的），多出来的从后面截掉，换成一句；不带压缩的设置时对话到了这么多 token 就自己压缩，
+/// 每条只记得开头（1.6.1，docs/dev/review.md「测试」）
 const AGY_TAKES: usize = 192_000;
 const AGY_HOLDS: usize = 256_000;
+/// 平时报的版本；acp 从 AGY_LATE_SINCE 起认 AGY_CLI_AUTO_COMPACT_OVERRIDE，cca 给评审的设成窗口的 AGY_OVERRIDE 成
+const AGY_VERSION: &str = "1.6.1";
+const AGY_LATE_SINCE: &str = "1.5.32";
+const AGY_OVERRIDE: i64 = 80;
 /// 平时报的窗口；agy 的里面有它回答用的
 const AGY_WINDOW: usize = 1_048_576;
 const AGY_REPLY: i64 = 65_536;
@@ -262,7 +283,10 @@ pub fn acp() -> R<i32> {
             update(obj! { "sessionUpdate" => "agent_message_chunk", "content" => obj! { "type" => "text", "text" => text } });
         };
         match m.get("method").and_then(|x| x.as_str()).unwrap_or("") {
-            "initialize" => reply(obj! { "protocolVersion" => 1, "agentCapabilities" => obj! {} }),
+            "initialize" => {
+                let info = obj! { "name" => "Antigravity ACP Server", "version" => agy_version() };
+                reply(obj! { "protocolVersion" => 1, "agentCapabilities" => obj! {}, "agentInfo" => info })
+            }
             "session/resume" if is_set("review_lost") => refuse(-32002, format!("session not found: {session}")),
             way @ ("session/new" | "session/resume") => {
                 let id = if way == "session/new" { uuid4() } else { session.clone() };
@@ -286,7 +310,7 @@ pub fn acp() -> R<i32> {
             "session/prompt" => {
                 let text = taken(&words(&p, "prompt"));
                 note(obj! { "op" => "turn", "thread" => session.as_str(), "text" => text.as_str() })?;
-                let room = (flag("review_holds").unwrap_or(AGY_HOLDS) as i64).min(window(AGY_WINDOW) - AGY_REPLY);
+                let room = agy_holds().min(window(AGY_WINDOW) - AGY_REPLY);
                 if used(text.len()) > room {
                     // 这一条自己就放不下
                     note(obj! { "op" => "full" })?;

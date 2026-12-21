@@ -25,6 +25,7 @@ struct TerminalScreen: View {
                         .padding(.vertical, 4)
                 }
                 TerminalStatusBar(session: session, closable: full)
+                ReviewStrip(session: session)
                 TerminalHost(session: session, keysPinned: model.keysPinned)
                     .background(Color(uiColor: TerminalSurface.background))
                     .accessibilityLabel("终端：" + Texts.sessionName(session.session))
@@ -304,6 +305,127 @@ struct FullScreenControls: View {
         .glassEffectID(label, in: glass)
         .environment(\.colorScheme, .dark)
         .accessibilityLabel(label)
+    }
+}
+
+/// 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话；Mac App 的 RemoteReviewStrip）：终端上面一排，说几条、等着定交不交给谁，
+/// 接着第一条（放不下的截掉）；能操作的右边「交给 ChatGPT」「不交」（定的是显示着的这几条，交的随会话的下一句话带去）。点了先灰着等宿主回话，回了在
+/// 这一排说一句、过几秒收起；只看的只有那一句、没有按钮。接着时才有（断着的时候不知道还在不在等）。不画框、不上色：和断了时那一句一个样子
+struct ReviewStrip: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let session: TerminalSession
+
+    var body: some View {
+        if let said = session.reviewSaid {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "text.bubble").accessibilityHidden(true)
+                Text(said).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .modifier(StripLook(contrast: contrast))
+            .accessibilityElement(children: .combine)
+        } else if let r = session.review, session.isOpen {
+            waiting(r)
+                .modifier(StripLook(contrast: contrast))
+                .accessibilityElement(children: .contain)
+        }
+    }
+
+    /// 等着定的：宽的一行放得下就一行（说明、第一条、两个按钮；第一条放不下的截掉，至少留 80 点宽），放不下的两行（第二行是第一条和按钮）
+    private func waiting(_ r: Review) -> some View {
+        let first = r.items.lazy.map(\.text).first { !$0.isEmpty }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                icon
+                HStack(spacing: 0) {
+                    Text(Texts.reviewWaiting(r.n, to: r.to))
+                        .fixedSize()
+                        .accessibilityLabel(said(r))
+                    if let first {
+                        Text("：" + first)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(idealWidth: 80, alignment: .leading)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                buttons(r)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    icon
+                    Text(Texts.reviewWaiting(r.n, to: r.to))
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(said(r))
+                }
+                if first != nil || session.canDecideReview {
+                    HStack(spacing: 10) {
+                        if let first {
+                            Text(first)
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.6))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .accessibilityHidden(true)
+                        }
+                        Spacer(minLength: 8)
+                        buttons(r)
+                    }
+                    .padding(.leading, 26)
+                }
+            }
+        }
+    }
+
+    /// 等宿主回话时是转圈
+    @ViewBuilder
+    private var icon: some View {
+        if session.reviewDeciding {
+            ProgressView().controlSize(.small).tint(.white).frame(width: 16)
+        } else {
+            Image(systemName: "text.bubble").frame(width: 16).accessibilityHidden(true)
+        }
+    }
+
+    /// 读屏念的：几条等着定交不交给谁，再念列出来的那几条
+    private func said(_ r: Review) -> String {
+        let items = Texts.reviewWaitingHelp(r)
+        return Texts.reviewWaiting(r.n, to: r.to) + (items.isEmpty ? "" : "：" + items.replacingOccurrences(of: "\n", with: "；"))
+    }
+
+    /// 「交给 ChatGPT」「不交」：和断了时那一句的「重新接入」一个样子（手机窄，不带图标）
+    @ViewBuilder
+    private func buttons(_ r: Review) -> some View {
+        if session.canDecideReview {
+            HStack(spacing: 8) {
+                Button(Texts.reviewPass(r.to)) { session.decideReview(send: true) }
+                    .accessibilityHint(Texts.reviewPassHelp(r.to))
+                Button(Texts.reviewDecline) { session.decideReview(send: false) }
+                    .accessibilityHint(Texts.reviewDeclineHelp(r.to))
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+            .disabled(session.reviewDeciding)
+            .fixedSize()
+        }
+    }
+}
+
+/// ReviewStrip 那一排的样子（和 TerminalStatusBar 一样）：白字，底色比终端亮一点，开了「增强对比度」时亮一倍
+private struct StripLook: ViewModifier {
+    let contrast: ColorSchemeContrast
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(contrast == .increased ? 0.16 : 0.08))
     }
 }
 

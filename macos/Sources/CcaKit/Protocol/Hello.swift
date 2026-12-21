@@ -57,6 +57,12 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 界面里的终端能贴图片（3.9.5 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;image=路径 ESC \`，PROTOCOL 9.3）。旧版 cca 没有这个字段：
     /// App 不写（旧的接入端会把这一句当成按键送给会话），⌘V 照旧只贴字
     var remoteImage: Int?
+    /// 远程会话里能定评审的意见交不交（4.1.6 起：`remote list --json` 的会话有 `review`、`cca remote review`，PROTOCOL 9.1、9.2）。旧版 cca 没有这个字段：
+    /// App 不给终端上面的「交给 …」「不交」
+    var remoteReview: Int?
+    /// 三种工具的会话各请谁评审（4.1.6 起：`cca codex reviewer`、`cca agy reviewer`，state 的 `config.reviewers`，PROTOCOL 2.2）。旧版 cca 没有这个字段：
+    /// 设置里只给 Claude Code 的会话那一份（`config.reviewer`）
+    var reviewers: Int?
     /// 有多账号协作（PROTOCOL 9.6：`cca swarm list --json`、`cca swarm stop|clean`，开协作交给终端；`remote list --json` 的会话有 `swarm`、`turn`）。
     /// 旧版 cca 没有这个字段：App 不给「开协作…」、不按协作把会话分在一起、不调 `cca swarm`（旧版 cca 会把它当成启动账号的参数）
     var swarm: Int?
@@ -102,6 +108,8 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteFill = "remote_fill"
         case remoteRename = "remote_rename"
         case remoteImage = "remote_image"
+        case remoteReview = "remote_review"
+        case reviewers
         case swarm
         case teamConfig = "team_config"
         case teamUpgrade = "team_upgrade"
@@ -139,6 +147,8 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteFill = c.int(.remoteFill)
         remoteRename = c.int(.remoteRename)
         remoteImage = c.int(.remoteImage)
+        remoteReview = c.int(.remoteReview)
+        reviewers = c.int(.reviewers)
         swarm = c.int(.swarm)
         team = c.int(.team)
         teamConfig = c.int(.teamConfig)

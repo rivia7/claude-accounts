@@ -168,11 +168,15 @@ class Link(
         val pasted: (Int) -> Unit = {},
         /** 宿主说别名改好了（RENAMED 的内容：现在的别名） */
         val renamed: (ByteArray) -> Unit = {},
+        /** 并行评审等着定交不交的意见（REVIEW 的内容，还没解：空的是没有了） */
+        val review: (ByteArray) -> Unit = {},
+        /** 定交不交的回话（REVIEWED 的那个字节，ReviewDecision.reply） */
+        val reviewed: (Int) -> Unit = {},
         val close: (String) -> Unit = {},
     ) {
         /** 换掉握完手、关掉这两样的一份（局域网直连：握完手以前关掉的不交出去，Lan.dial） */
         fun with(open: (Boolean) -> Unit, close: (String) -> Unit): Events =
-            Events(open, output, size, past, exit, note, topic, launched, managed, pasted, renamed, close)
+            Events(open, output, size, past, exit, note, topic, launched, managed, pasted, renamed, review, reviewed, close)
     }
 
     private enum class Phase { Line, Reply, Open }
@@ -348,6 +352,11 @@ class Link(
                 // 改别名（RemoteClient.rename：头一帧就是 RENAME）的回话：回完这一头就收了
                 events.renamed(payload)
                 if (first != null) finish("renamed")
+            } else if (kind == Frame.review && first == null) {
+                // 并行评审等着定的意见（空的是没有了）：接上时有就说一次，变了再说
+                events.review(payload)
+            } else if (kind == Frame.reviewed && first == null && payload.isNotEmpty()) {
+                events.reviewed(payload[0].toInt() and 0xff)
             }
             // 别的帧（宿主那头已经滤掉了）不理
         }
@@ -420,6 +429,14 @@ class Link(
         queue.async {
             if (readOnly) return@async
             guarded { write(Frame.make(Frame.end, ByteArray(0))) }
+        }
+    }
+
+    /** 定并行评审等着的意见交不交（REVIEW_SET，内容是 ReviewDecision.payload）：只在接进了会话、能操作的连接上。宿主回 REVIEWED（events.reviewed） */
+    fun reviewSet(payload: ByteArray) {
+        queue.async {
+            if (readOnly || first != null) return@async
+            guarded { write(Frame.make(Frame.reviewSet, payload)) }
         }
     }
 
@@ -543,6 +560,20 @@ class Attachment(
     @Volatile
     var onPasted: (ImagePaste) -> Unit = {}
 
+    /**
+     * 并行评审有等着定交不交给会话里的模型的意见（主线程上；null 是没有了）：新的宿主每次接上时有就说一次（在回放前面），变了再说；只看的也收得到
+     * （按钮只给能操作的）。只有 Codex、Antigravity 的会话有；旧的宿主不说
+     */
+    @Volatile
+    var onReview: (Review?) -> Unit = {}
+
+    /**
+     * 送出去还没回话的定交不交（decideReview）：App 一次只送一个（几个一起等着时宿主谁先定下先回谁，不保证先后），回话交给最早的那一个；
+     * 连接换了的、等了 ReviewDecision.wait 的算 Off。在 queue 上动
+     */
+    private val reviewAsks = ArrayList<Pair<Int, (ReviewDecision) -> Unit>>()
+    private var reviewSeq = 0
+
     /** 开始接（回调都设好以后调一次） */
     fun start() {
         queue.async {
@@ -589,6 +620,15 @@ class Attachment(
                 }
             },
             pasted = { code -> queue.async { if (attempt == me) mainExecutor.execute { onPasted(ImagePaste.reply(code)) } } },
+            review = { b ->
+                queue.async {
+                    if (attempt == me) {
+                        val r = Review.parse(b)
+                        mainExecutor.execute { onReview(r) }
+                    }
+                }
+            },
+            reviewed = { code -> queue.async { if (attempt == me) answerReview(ReviewDecision.reply(code)) } },
             close = { why -> queue.async { closed(me, why) } },
         )
         val cols = this.cols
@@ -646,6 +686,7 @@ class Attachment(
         if (attempt != me) return
         spy?.invoke("drop $why")
         link = null
+        dropReviewAsks()
         if (why in listOf("detached", "ended", "refused", "version", "auth")) return stop(why)
         if (stateNow == State.Open) {
             flaps = if (monotonic() - openedAt < 10) flaps + 1 else 0
@@ -669,6 +710,7 @@ class Attachment(
     private fun stop(why: String) {
         attempt += 1
         timer?.cancel(false)
+        dropReviewAsks()
         set(State.Closed(why))
     }
 
@@ -784,6 +826,46 @@ class Attachment(
             }
         }
 
+    /**
+     * 定并行评审等着的意见交不交给会话里的模型（REVIEW_SET）：send 是交，ids 是定的哪几条（显示着的那几条：Review.ids）。只给能操作的、接着的
+     * （宿主那头的转接进程只替能操作的配对转）。done 在主线程上回结果：宿主回的（定下了、那几条已经不在等了、评审没开着），等了 ReviewDecision.wait
+     * 秒没回话、等着时断了的是 Off；断着、还没接上、只看的马上回 Offline（没送出去）
+     */
+    fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) {
+        queue.async {
+            val l = link
+            if (readOnly || stateNow != State.Open || l == null) {
+                mainExecutor.execute { done(ReviewDecision.Offline) }
+                return@async
+            }
+            reviewSeq += 1
+            val n = reviewSeq
+            reviewAsks.add(n to done)
+            l.reviewSet(ReviewDecision.payload(send, ids))
+            queue.after(ReviewDecision.wait) {
+                val i = reviewAsks.indexOfFirst { it.first == n }
+                if (i < 0) return@after
+                val ask = reviewAsks.removeAt(i)
+                mainExecutor.execute { ask.second(ReviewDecision.Off) }
+            }
+        }
+    }
+
+    /** 宿主回了 REVIEWED：交给最早送出去的那一个（在 queue 上调） */
+    private fun answerReview(d: ReviewDecision) {
+        if (reviewAsks.isEmpty()) return
+        val ask = reviewAsks.removeAt(0)
+        mainExecutor.execute { ask.second(d) }
+    }
+
+    /** 连接没了：还没回话的都算 Off（新的连接上宿主不会替旧的回；在 queue 上调） */
+    private fun dropReviewAsks() {
+        if (reviewAsks.isEmpty()) return
+        val asks = reviewAsks.toList()
+        reviewAsks.clear()
+        mainExecutor.execute { asks.forEach { it.second(ReviewDecision.Off) } }
+    }
+
     /** 自己断开（会话接着运行） */
     fun detach() {
         queue.async {
@@ -793,6 +875,7 @@ class Attachment(
             attempt += 1
             timer?.cancel(false)
             l?.detach()
+            dropReviewAsks()
             set(State.Closed("detached"))
         }
     }

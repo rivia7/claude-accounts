@@ -194,10 +194,17 @@ enum Snapshot {
                 m.costSessionOrder = .usd
                 m.selection = .costSessions
             },
-            // 同一页的评审导图：一个会话请过两个评审、一个的对话在账号列表里找不到账号了、一个没评成
+            // 同一页的评审导图：一个会话请过两个评审、一个的对话在账号列表里找不到账号了、一个 Codex 的会话请的是 Claude 账号、一个没评成；
+            // 顶上的「并行评审怎么用」收着（有评过的会话）
             Scene(name: "review-map") { m in
                 m.sessionsView = .map
                 m.selection = .costSessions
+            },
+            // 同一页，「并行评审怎么用」展开着（截完改回没点过）
+            Scene(name: "review-map-guide") { m in
+                m.sessionsView = .map
+                m.selection = .costSessions
+                m.reviewGuideOpen = true
             },
             Scene(name: "account-cost") { m in
                 m.costScope = .all
@@ -279,6 +286,16 @@ enum Snapshot {
             Scene(name: "remote-terminal-full-ended") { m in
                 m.remoteTerminal?.close()
             },
+            // 评审有意见等着定的 Codex 会话（演示数据里这台 Mac 上的那个队员）：接着它的终端上面那一排「交给 ChatGPT」「不交」；
+            // 再全屏：浮在终端上面的那一排（「按 ⌘⏎ 退出全屏」的提示接在它下面）。会话那一行底下的那一排在 remote 场景里
+            Scene(name: "remote-review") { m in
+                m.closeAllRemoteTerminals()
+                m.selection = .remoteSessions
+                if let s = m.remote.doc?.sessions.first(where: { m.remoteReview($0) != nil && $0.attachable }) { m.attachRemote(s, readOnly: false) }
+            },
+            Scene(name: "remote-review-full") { m in
+                m.setRemoteFullScreen(true)
+            },
             Scene(name: "remote-off") { m in
                 m.closeAllRemoteTerminals()
                 m.selection = .office
@@ -333,6 +350,8 @@ enum Snapshot {
             window.setContentSize(size)   // 宽窗口的场景自己再放大
             scene.apply(model)
             if scene.name == "routing" || scene.name.hasPrefix("office") { model.refreshLive() }
+            // 换掉前面开着的终端（标签淡出淡入、新终端写出演示的那一屏）、全屏时浮出「按 ⌘⏎ 退出全屏」：等动画走完再截
+            if scene.name.hasPrefix("remote-review") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
             for (label, name) in appearances {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
@@ -352,7 +371,8 @@ enum Snapshot {
             if scene.name == "routing-relay" { model.relayDraft = nil }
             if scene.name == "cost-sessions" { CostSessionsPage.openAtStart = [] }
             if scene.name == "cost-sessions-usd" { model.costSessionOrder = .time }
-            if scene.name == "review-map" { model.sessionsView = .usage }
+            if scene.name == "review-map" || scene.name == "review-map-guide" { model.sessionsView = .usage }
+            if scene.name == "review-map-guide" { model.reviewGuideOpen = nil }
             if scene.name == "office-compact" { model.officeLayout = .cards }
         }
         // 显示细节时的账号页、分流页
@@ -610,6 +630,16 @@ enum Snapshot {
                 panel.close()
             }
         }
+        // 「并行评审」那一节（导图顶上「评审设置…」弹出来的那一块，和设置窗口里的是同一个）：在设置窗口的中间，上面两张都看不全，另截一张
+        if only.isEmpty || only.contains("settings") || only.contains("settings-review") {
+            for (label, name) in appearances {
+                NSApp.appearance = NSAppearance(named: name)
+                let panel = reviewerPanel(model: model)
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                await capture(panel, to: dir.appendingPathComponent("settings-review-\(label).png"))
+                panel.close()
+            }
+        }
         // 「增强对比度」（系统的辅助功能设置）：几页换成高对比度的外观再截（自己画的淡底、细线、提示条的边要更清楚；玻璃由系统处理）
         if only.isEmpty || only.contains("contrast") {
             let contrast: [(String, NSAppearance.Name)] = [("light", .accessibilityHighContrastAqua), ("dark", .accessibilityHighContrastDarkAqua)]
@@ -691,6 +721,23 @@ enum Snapshot {
         let panel = NSPanel(contentRect: NSRect(x: 60, y: 60, width: fit.width, height: fit.height),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "设置"
+        panel.contentView = host
+        panel.orderBack(nil)
+        return panel
+    }
+
+    /// 「评审设置…」弹出来的那一块（ReviewerLine 的弹层里一样的写法）
+    private static func reviewerPanel(model: AppModel) -> NSPanel {
+        let view = Form { ReviewerSection() }
+            .formStyle(.grouped)
+            .frame(width: 440)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(model)
+        let host = NSHostingView(rootView: view)
+        let fit = host.fittingSize
+        let panel = NSPanel(contentRect: NSRect(x: 60, y: 60, width: fit.width, height: fit.height),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "评审设置"
         panel.contentView = host
         panel.orderBack(nil)
         return panel

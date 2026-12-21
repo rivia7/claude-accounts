@@ -6,8 +6,8 @@
 //! 带着显示的那个对话的快照（`_meta` 的 `com.openai/codex-statusline-state`：对话 id、上下文、5 小时 / 每周的额度……），回一棵 UI 树。一次读要在 1 秒内回，出错、超时 Codex 就不再读（退回它自己的底栏：cca 照旧带着 `tui.status_line`）。
 //!
 //! 只写 cca 的那一段（`fmt::segment_with`，和 Claude Code 状态栏里的一样：「本次 $0.42 · 上下文 81K/475K 15% · 5h 32% · 周 41%」；
-//! 用户在 /statusline 选的几项不写，维护者要的；账号的模型检测是疑似降智时最前面加一句提醒，`render`）。本次金额照
-//! meter/codex.rs 的 `tally` 算（读会话记录，和 notify 的同一份），放在另一个线程里：第一次读一个很长的续接会话也不会让读超时。
+//! 用户在 /statusline 选的几项不写，维护者要的；账号的模型检测是疑似降智时最前面加一句提醒，开着并行评审的后面接上评审的那一段，`render`）。
+//! 本次金额照 meter/codex.rs 的 `tally` 算（读会话记录，和 notify 的同一份），放在另一个线程里：第一次读一个很长的续接会话也不会让读超时。
 
 use super::codex::tally;
 use crate::cmd::arity;
@@ -39,6 +39,8 @@ struct Shared {
     usd: Option<f64>,
     /// 账号的模型检测是疑似降智时的提醒（meter.rs 的 `suspect_of`）
     note: Option<String>,
+    /// 并行评审的那一段和要不要留意（review.rs 的 `session_line`）
+    review: Option<(String, bool)>,
 }
 
 /// 一个文件的样子（修改时间、大小）：没变就不重读
@@ -78,6 +80,7 @@ pub fn cmd_codex_statusline(args: &[String]) -> R<()> {
     let sh = shared.clone();
     std::thread::spawn(move || loop {
         let note = dir.as_deref().and_then(|d| fp.note(d));
+        let review = pid.and_then(|p| crate::cmd::review::session_line(codex(), p));
         let thread = sh.lock().ok().and_then(|s| s.thread.clone());
         // 本次金额：进程号对得上这次运行、知道是哪个对话时才算
         let usd = match (pid, thread) {
@@ -85,7 +88,7 @@ pub fn cmd_codex_statusline(args: &[String]) -> R<()> {
             _ => None,
         };
         if let Ok(mut s) = sh.lock() {
-            s.note = note;
+            (s.note, s.review) = (note, review);
             if let Some(usd) = usd {
                 s.usd = usd;
             }
@@ -176,15 +179,15 @@ fn respond(method: &str, params: &Dict, shared: &Mutex<Shared>) -> Option<V> {
         "resources/templates/list" => dict! { "resourceTemplates" => List::new() },
         "resources/read" => {
             let state = params.dict("_meta").and_then(|m| m.dict("com.openai/codex-statusline-state")).unwrap_or_default();
-            let (usd, note) = {
+            let (usd, note, review) = {
                 let mut s = shared.lock().ok()?;
                 let thread = state.dict("thread").and_then(|t| t.str("id")).map(|t| t.to_string()).filter(|t| !t.is_empty());
                 if thread.is_some() && thread != s.thread {
                     s.thread = thread;
                 }
-                (s.usd, s.note.clone())
+                (s.usd, s.note.clone(), s.review.clone())
             };
-            let tree = render(&state, usd, note.as_deref());
+            let tree = render(&state, usd, note.as_deref(), review.as_ref());
             dict! { "contents" => list![dict! { "uri" => URI, "mimeType" => "application/json", "text" => json::dumps(&tree, json::LINE) }] }
         }
         _ => return None,
@@ -205,8 +208,37 @@ fn named_colors(state: &Dict) -> bool {
 
 /// 底栏只写 cca 那一段（`fmt::segment_with`，和 Claude Code 状态栏里的一样）：用户在 /statusline 选的几项不写（维护者要的：只留这一段）；
 /// 什么都没有时是 null（Codex 清空底栏）。note 是模型检测的提醒（疑似降智时有，`Shared::note`）：放在最前面，认得具名颜色的 Codex 上是
-/// 红的（一行里两段，中间隔一格），别的和那一段同一个颜色；没有提醒时和以前一样
-pub fn render(state: &Dict, usd: Option<f64>, note: Option<&str>) -> V {
+/// 红的（一行里两段，中间隔一格），别的和那一段同一个颜色；review 是并行评审的那一段（`Shared::review`）：接在最后，要留意的在认得具名
+/// 颜色的 Codex 上是黄的。都没有时和以前一样
+pub fn render(state: &Dict, usd: Option<f64>, note: Option<&str>, review: Option<&(String, bool)>) -> V {
+    let base = render_usage(state, usd, note);
+    let Some((r, warn)) = review else { return base };
+    let named = named_colors(state);
+    let color = if *warn && named { "yellow" } else { "status-usage" };
+    let text =
+        |color: &str, s: String| V::Dict(dict! { "type" => "text", "props" => dict! { "color" => color }, "children" => list![s] });
+    match base {
+        V::None => text(color, r.clone()),
+        V::Dict(d) if named && d.str("type").as_deref() == Some("row") => {
+            if let Some(kids) = d.list("children") {
+                kids.push(text(color, format!("· {r}")));
+            }
+            V::Dict(d)
+        }
+        b if named => V::Dict(dict! {
+            "type" => "row", "props" => dict! { "gap" => 1 }, "children" => list![b, text(color, format!("· {r}"))],
+        }),
+        // 不认得具名颜色的：一段字，接在后面
+        V::Dict(d) => {
+            let was = d.list("children").and_then(|c| c.items().first().and_then(|s| s.as_str().map(str::to_string)));
+            text("status-usage", format!("{} · {r}", was.unwrap_or_default()))
+        }
+        other => other,
+    }
+}
+
+/// 不算评审的那一段的
+fn render_usage(state: &Dict, usd: Option<f64>, note: Option<&str>) -> V {
     let ctx = state.dict("thread").and_then(|t| t.dict("usage")).and_then(|u| u.dict("context"));
     let num = |k: &str| ctx.as_ref().and_then(|d| super::live::num(d, k)).filter(|x| *x >= 0.0);
     let ctx_text = match (num("used_tokens"), num("context_window_size").filter(|w| *w >= 1.0)) {
@@ -278,12 +310,12 @@ mod tests {
             "thread":{"id":"t1","name":"hello","agent":{"state":"ready"},"model":{"display_name":"GPT-6.2-Sol","id":"gpt-6.2-sol","provider":"fake"},
             "workspace":{"cwd":"/Users/me/proj"},"usage":{"context":{"context_window_size":475000,"used_tokens":81000,"used_percentage":15}}}}"#,
         );
-        assert_eq!(text(&render(&s, Some(0.42), None)), "本次 $0.42 · 上下文 81K/475K 15%");
+        assert_eq!(text(&render(&s, Some(0.42), None, None)), "本次 $0.42 · 上下文 81K/475K 15%");
         // 还没回复过（used_tokens 是 0）不写上下文；还没算出金额、什么都没有时清空底栏
         let s2 = state(r#"{"thread":{"id":"t","usage":{"context":{"context_window_size":475000,"used_tokens":0}}}}"#);
-        assert_eq!(text(&render(&s2, Some(0.0), None)), "本次 $0");
-        assert!(matches!(render(&s2, None, None), V::None));
-        assert!(matches!(render(&state("{}"), None, None), V::None));
+        assert_eq!(text(&render(&s2, Some(0.0), None, None)), "本次 $0");
+        assert!(matches!(render(&s2, None, None, None), V::None));
+        assert!(matches!(render(&state("{}"), None, None, None), V::None));
     }
 
     /// 模型检测是疑似降智：提醒在最前面。认得具名颜色的 Codex（0.173 起）上是红的、和那一段分成一行里的两段；0.172 和认不出的版本上
@@ -296,7 +328,7 @@ mod tests {
             ))
         };
         let note = Some("Astra 疑似降智");
-        let tree = render(&at("0.174.0"), Some(1.0), note);
+        let tree = render(&at("0.174.0"), Some(1.0), note, None);
         let row = tree.as_dict().unwrap();
         assert_eq!(row.str("type").as_deref(), Some("row"));
         assert_eq!(row.dict("props").unwrap().get("gap").and_then(|g| g.as_int()), Some(1));
@@ -308,16 +340,50 @@ mod tests {
             (Some("status-usage"), "· 本次 $1.00 · 上下文 100K/400K 22%")
         );
         // 只有提醒（还没有金额、上下文）：一段红的
-        let alone = render(&state(r#"{"app":{"cli_version":"0.173.0"}}"#), None, note);
+        let alone = render(&state(r#"{"app":{"cli_version":"0.173.0"}}"#), None, note, None);
         assert_eq!((color(&alone).as_deref(), text(&alone).as_str()), (Some("red"), "Astra 疑似降智"));
         for v in ["0.172.0", "0.172.1", "0.173.0-alpha.2", ""] {
-            let t = render(&at(v), Some(1.0), note);
+            let t = render(&at(v), Some(1.0), note, None);
             assert_eq!(color(&t).as_deref(), Some("status-usage"), "{v}");
             assert_eq!(text(&t), "Astra 疑似降智 · 本次 $1.00 · 上下文 100K/400K 22%", "{v}");
         }
-        assert_eq!(text(&render(&state("{}"), None, note)), "Astra 疑似降智");
+        assert_eq!(text(&render(&state("{}"), None, note, None)), "Astra 疑似降智");
         // 没有提醒：和以前一样
-        assert_eq!(text(&render(&at("0.174.0"), Some(1.0), None)), "本次 $1.00 · 上下文 100K/400K 22%");
+        assert_eq!(text(&render(&at("0.174.0"), Some(1.0), None, None)), "本次 $1.00 · 上下文 100K/400K 22%");
+    }
+
+    /// 开着并行评审：评审的那一段接在最后，要留意的在认得具名颜色的 Codex 上是黄的；不认得的接在同一段字后面
+    #[test]
+    fn footer_with_the_review() {
+        let at = |v: &str| {
+            state(&format!(
+                r#"{{"app":{{"cli_version":"{v}"}},"thread":{{"id":"t","usage":{{"context":{{"context_window_size":400000,"used_tokens":100000,"used_percentage":22}}}}}}}}"#
+            ))
+        };
+        let color = |v: &V| v.as_dict().unwrap().dict("props").unwrap().str("color").map(|c| c.to_string());
+        let warn = ("评审 opus high · a · 上一轮有问题 · 开头写 +评审 交给 ChatGPT".to_string(), true);
+        let calm = ("评审 opus high · a · 上一轮没问题".to_string(), false);
+        let tree = render(&at("0.174.0"), Some(1.0), None, Some(&warn));
+        let kids = tree.as_dict().unwrap().list("children").unwrap();
+        assert_eq!(
+            (color(&kids.at(0)).as_deref(), text(&kids.at(0)).as_str()),
+            (Some("status-usage"), "本次 $1.00 · 上下文 100K/400K 22%")
+        );
+        assert_eq!((color(&kids.at(1)).as_deref(), text(&kids.at(1))), (Some("yellow"), format!("· {}", warn.0)));
+        // 和模型检测的提醒一起：一行里三段
+        let three = render(&at("0.174.0"), Some(1.0), Some("Astra 疑似降智"), Some(&calm));
+        let kids = three.as_dict().unwrap().list("children").unwrap();
+        assert_eq!(kids.len(), 3);
+        assert_eq!((color(&kids.at(2)).as_deref(), text(&kids.at(2))), (Some("status-usage"), format!("· {}", calm.0)));
+        // 只有评审的那一段
+        let alone = render(&state(r#"{"app":{"cli_version":"0.174.0"}}"#), None, None, Some(&warn));
+        assert_eq!((color(&alone).as_deref(), text(&alone)), (Some("yellow"), warn.0.clone()));
+        // 0.172：一段字，同一个颜色
+        let old = render(&at("0.172.0"), Some(1.0), None, Some(&warn));
+        assert_eq!(
+            (color(&old).as_deref(), text(&old)),
+            (Some("status-usage"), format!("本次 $1.00 · 上下文 100K/400K 22% · {}", warn.0))
+        );
     }
 
     /// 底栏里的提醒跟着账号目录的 fingerprint.json：没有时没有，检测完了（文件变了）重读，照现在的阈值说
@@ -348,7 +414,7 @@ mod tests {
             {"limit_id":"codex","primary_limit":{"used_percent":31.6,"window_minutes":300},"secondary_limit":{"used_percent":41,"window_minutes":10080}}]}}"#,
         );
         assert_eq!(limits(&s), (Some(31.6), Some(41.0)));
-        assert_eq!(text(&render(&s, Some(1.0), None)), "本次 $1.00 · 5h 32% · 周 41%");
+        assert_eq!(text(&render(&s, Some(1.0), None, None)), "本次 $1.00 · 5h 32% · 周 41%");
         // 只有每周的（窗口说了算）、不知道窗口时照 primary / secondary
         let s =
             state(r#"{"account":{"rate_limits":[{"limit_id":"x","primary_limit":{"used_percent":7,"window_minutes":10080}}]}}"#);

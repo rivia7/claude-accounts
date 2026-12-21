@@ -98,6 +98,15 @@ func remoteProtocolTests() {
     check("hello 的 remote_rename、remote_image（改名、终端里贴图片）；3.9.4 及更早的 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_rename":1,"remote_image":1}"#.utf8))).map { $0.remoteRename == 1 && $0.remoteImage == 1 } == true
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8))).map { $0.remoteRename == nil && $0.remoteImage == nil } == true)
+    let rr = CcaCommand.remoteReview(session: sid, send: true, ids: [3, 5])
+    check("定评审的意见交不交（cca remote review <会话的 id> pass|decline <编号…>，4.1.6 起）：没有编号的是全部；自己一个闸门（不排在改配对表的后面）、等得比 cca 等评审的 15 秒长，和工具无关",
+          rr.arguments == ["remote", "review", sid, "pass", "3", "5"]
+          && CcaCommand.remoteReview(session: sid, send: false, ids: []).arguments == ["remote", "review", sid, "decline"]
+          && rr.gate == "remote-review" && rr.gate != CcaCommand.remoteUnpair(peer: pid).gate && rr.timeout >= 30 && rr.timeout <= 60
+          && rr.tool == nil && rr.key == nil && !rr.runsToCompletion && !rr.isBackground)
+    check("hello 的 remote_review（远程会话里定评审的意见）、reviewers（三种工具的会话各请谁评审）：4.1.6 起，旧版 cca 没有",
+          (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_review":1,"reviewers":1}"#.utf8))).map { $0.remoteReview == 1 && $0.reviewers == 1 } == true
+          && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8))).map { $0.remoteReview == nil && $0.reviewers == nil } == true)
     check("hello 的 remote_fill（全屏时照这个终端排）；3.9.2 及更早的 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_fill":1}"#.utf8)))?.remoteFill == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remoteFill == nil)
@@ -156,6 +165,35 @@ func remoteProtocolTests() {
           && endable?.sessions.map(\.canEnd) == [false, false, false, true], String(describing: endable?.sessions.map(\.canEnd)))
     check("别的机器上的会话：名字以这台 Mac 为准，那台机器说的另给", far[0].name == "工作" && far[0].hostName == "主力"
           && doc.sessions.filter(\.isLocal).allSatisfy { $0.hostName == nil })
+    let waiting = doc.sessions.first { $0.review != nil }
+    check("评审等着定的意见（review，4.1.6 起）：这台 Mac 能操作的 Codex、Antigravity 的会话才有；交给谁、几条、列出来的几条（编号可能一样）；null、没有这一项的是 nil",
+          doc.sessions.filter { $0.review != nil }.map(\.short) == ["4b4b4b4b"] && waiting?.tool == .codex && waiting?.access == .control
+          && waiting?.review.map { $0.to == "ChatGPT" && $0.count == 3 && $0.items.map(\.id) == [4, 4] && $0.ids == [4]
+              && $0.firstText == "api/retry.rs:42 重试没有上限：接口一直超时时会一直重试下去" } == true)
+    check("那一排的字（和手机上的一字不差）：几条、交给谁，两个按钮；鼠标指着看列出来的几条，没列出来的说还有几条",
+          waiting?.review.map { Texts.reviewWaiting($0.count, to: $0.to) } == "评审有 3 条意见等着定交不交给 ChatGPT"
+          && Texts.reviewPass("Gemini") == "交给 Gemini" && Texts.reviewDecline == "不交"
+          && waiting?.review.map(Texts.reviewWaitingHelp) == "api/retry.rs:42 重试没有上限：接口一直超时时会一直重试下去\napi/retry.rs:57 退避的时间没加抖动，几个请求会同时重试\n还有 1 条")
+    let rv = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"""
+        {"version":1,"kind":"remote","sessions":[
+          {"id":"aa","access":"control","review":{"to":"Gemini","n":7,"items":[{"id":2,"text":"a\tb"},{"id":-1,"text":"x"},{"text":"没有编号"},{"id":3,"text":7},{"id":4,"text":"4"},{"id":5,"text":"5"},{"id":6,"text":"6"}]}},
+          {"id":"bb","access":"view","review":{"to":"ChatGPT","n":1,"items":[{"id":1,"text":"只看的"}]}},
+          {"id":"cc","access":"control","review":{"to":"","n":1,"items":[{"id":1,"text":"没说交给谁"}]}},
+          {"id":"dd","access":"control","review":{"to":"ChatGPT","n":0,"items":[]}},
+          {"id":"ee","access":"control","review":{"to":"ChatGPT","n":"几条","items":"x"}},
+          {"id":"ff","access":"control","review":{"to":"ChatGPT","n":1}},
+          {"id":"gg","access":"control","review":"x"},
+          {"id":"hh","access":"control","review":{"to":"ChatGPT","n":2000,"items":[{"id":1,"text":"\#(String(repeating: "长", count: 150))"}]}}
+        ],"peers":[]}
+        """#.utf8))
+    let rs = rv?.sessions.map(\.review) ?? [], aa = rs.first ?? nil
+    check("review 宽容地读：编号不对的那一条不要，字不对的当空的，最多 4 条、每条最多 100 个字、去掉控制字符；只看的会话没有（定不了）；没说交给谁、一条都不等、不是对象的当没有；n 不比列出来的少、最多 999",
+          rs.map { $0?.count } == [7, nil, nil, nil, nil, 1, nil, 999] && aa?.items.map(\.id) == [2, 3, 4, 5]
+          && aa?.items.map(\.text) == ["ab", "", "4", "5"] && aa?.firstText == "ab" && aa?.ids == [2, 3, 4, 5]
+          && rs[5]?.items.isEmpty == true && rs[5]?.ids == [] && rs[5]?.firstText == nil && rs[7]?.items.first?.text.count == 100,
+          String(describing: rs.map { $0?.count }))
+    check("鼠标指着的：字是空的那几条不列；一条字都没有时是空的（不显示）", aa.map(Texts.reviewWaitingHelp) == "ab\n4\n5\n还有 4 条"
+          && rs[5].map(Texts.reviewWaitingHelp) == "")
 
     let problem = #"{"version":1,"kind":"remote","generated_epoch":1,"enabled":false,"relay":{"available":false,"message":"先加入或者新建一个 Team：远程会话经 Team 的服务器中转"},"sessions":[{"id":"aa","where":"zz_new","state":"zz","access":"zz"},{"short":"没有 id"}],"peers":[{"id":"bb","incoming":"zz"}],"errors":[{"code":"relay_off","message":"先加入或者新建一个 Team：远程会话经 Team 的服务器中转"},{"code":"zz_new","message":"别的"}]}"#
     let pd = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(problem.utf8))
@@ -899,4 +937,135 @@ func ptyProcessTests() async {
 
     let bad = ProcessSpec(executable: "/nonexistent/cca", arguments: [], environment: [:], timeout: nil)
     check("起不来：抛错，不留下伪终端", (try? PtyProcess(spec: bad, cols: 80, rows: 24, onEvent: { _ in })) == nil)
+}
+
+// MARK: - 评审的意见交不交（cca remote review，4.1.6 起）
+
+/// 这一回 cca 怎么答：退出码、fail 的原因；查列表时给哪一份
+private final class ReviewScript: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _code: Int32 = 0
+    private var _list = ""
+    var code: Int32 {
+        get { lock.withLock { _code } }
+        set { lock.withLock { _code = newValue } }
+    }
+    var list: String {
+        get { lock.withLock { _list } }
+        set { lock.withLock { _list = newValue } }
+    }
+}
+
+/// Codex、Antigravity 的会话里评审等着定的意见（PROTOCOL 9.1 的 `review`、9.2 的 `cca remote review`）：旧版 cca 不给那一排；按了跑哪条命令（只定列出来的几条）、
+/// 正在定时按钮停用、做完说 cca 的那一句并再查一次（查回来的还是那一份时先收着，换了一份的再给）；别处定过了（67）提一句，别的错弹框、那一排留着
+@MainActor func remoteReviewTests() async {
+    section("远程会话：评审的意见交不交")
+    guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }),
+          let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }),
+          let list = fixture("remote_list.json").map({ String(decoding: $0, as: UTF8.self) }) else {
+        check("夹具", false)
+        return
+    }
+    let sid = String(repeating: "4b", count: 16)
+    /// 列表里那个会话的 review 换成别的（夹具里它在一行里）
+    func listWith(review: String) -> String {
+        list.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.contains(#""review": {"to""#) ? #"      "review": \#(review),"# : String($0) }.joined(separator: "\n")
+    }
+    let script = ReviewScript()
+    script.list = list
+    func transport(_ hello: String) -> ScriptedTransport {
+        ScriptedTransport { request, _ in
+            switch request.arguments {
+            case ["_gui", "hello"]: return response(0, stdout: hello)
+            case ["_gui", "state"]: return response(0, stdout: state)
+            case let a where a.prefix(2) == ["remote", "list"]: return response(0, stdout: script.list)
+            case let a where a.prefix(2) == ["remote", "review"]:
+                let to = "ChatGPT", pass = a.dropFirst(3).first == "pass"
+                switch script.code {
+                case 0:
+                    let line = pass ? "评审的意见定了交给 \(to)：随下一句话带去" : "评审的意见定了不交给 \(to)"
+                    return response(0, [.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: line))], stdout: line + "\n")
+                case 67: return response(67, [.fail(FailEvent(code: .error, message: "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"))])
+                default: return response(script.code, [.fail(FailEvent(code: .error, message: "评审没有回话：等一会儿再试"))])
+                }
+            default: return response(0, stdout: SampleDocs.clientUpdates)
+            }
+        }
+    }
+
+    // 旧版 cca（hello 没有 remote_review）：列表里有也不给，不跑命令
+    do {
+        let t = transport(hello.replacingOccurrences(of: #""remote_review": 1, "#, with: ""))
+        let m = makeModel(t)
+        await m.start()
+        m.refreshRemote(manual: true)
+        _ = await waitUntil { m.remote.doc != nil }
+        if let s = m.remote.doc?.session(sid) { m.decideRemoteReview(s, send: true) }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        check("旧版 cca（hello 没有 remote_review）：会话里有 review 也不给那一排，不跑 cca remote review",
+              m.remote.doc?.session(sid)?.review != nil && !m.remoteReviewAvailable && m.remote.doc?.session(sid).flatMap { m.remoteReview($0) } == nil
+              && !t.requests.contains { $0.arguments.prefix(2) == ["remote", "review"] })
+        m.shutdown()
+    }
+
+    let t = transport(hello)
+    let m = makeModel(t)
+    await m.start()
+    func asked() -> [[String]] { t.requests.map(\.arguments).filter { $0.first == "remote" && $0.dropFirst().first != "template" } }
+    m.refreshRemote(manual: true)
+    _ = await waitUntil { m.remote.doc != nil && !m.remoteLoading }
+    guard let s = m.remote.doc?.session(sid), let r = m.remoteReview(s) else {
+        check("夹具里这台 Mac 上的 Codex 会话有评审等着定的意见", false)
+        return
+    }
+    check("那一排：这台 Mac 能操作的、有 review 的会话才有（别的会话没有）",
+          m.remoteReviewAvailable && r.to == "ChatGPT" && r.count == 3
+          && (m.remote.doc?.sessions ?? []).filter { m.remoteReview($0) != nil }.map(\.id) == [sid])
+    let n = asked().count
+    m.decideRemoteReview(s, send: true)
+    let busy = m.remoteReviewPending.contains(sid)
+    m.decideRemoteReview(s, send: false)
+    let done = await waitUntil { !m.remoteReviewPending.contains(sid) && asked().count >= n + 2 && !m.remoteLoading }
+    check("按「交给 ChatGPT」：cca remote review <会话的 id> pass <列出来的几条的编号>（一样的编号只写一次）；正在定时按钮停用、再按不跑",
+          busy && done && asked()[n] == ["remote", "review", sid, "pass", "4"]
+              && asked().filter { $0.prefix(2) == ["remote", "review"] }.count == 1, "\(asked().suffix(3))")
+    check("做完：显示 cca 说的那一句，再查一次列表", m.toast?.text == "评审的意见定了交给 ChatGPT：随下一句话带去" && m.toast?.style == .success
+          && asked().last == ["remote", "list", "--json"], "\(String(describing: m.toast))")
+    check("查回来的还是那一份（宿主还没换）：那一排收着，不再给", m.remote.doc?.session(sid)?.review == r && m.remoteReview(m.remote.doc!.session(sid)!) == nil)
+
+    // 评审又说了新的：换了一份的照给
+    script.list = listWith(review: #"{"to": "ChatGPT", "n": 1, "items": [{"id": 5, "text": "api/limit.rs:12 限流的计数没有按用户分开"}]}"#)
+    m.refreshRemote(manual: true)
+    _ = await waitUntil { m.remote.doc?.session(sid)?.review?.ids == [5] && !m.remoteLoading }
+    guard let s2 = m.remote.doc?.session(sid), let r2 = m.remoteReview(s2) else {
+        check("评审又说了新的：那一排又有了", false)
+        return
+    }
+    check("评审又说了新的：那一排又有了，说的是新的那几条", r2.ids == [5] && r2.firstText == "api/limit.rs:12 限流的计数没有按用户分开")
+
+    // 别处定过了（退出码 67）：不算出错，提一句原因，那一排收起，再查一次
+    script.code = 67
+    let k = asked().count
+    m.decideRemoteReview(s2, send: false)
+    _ = await waitUntil { !m.remoteReviewPending.contains(sid) && asked().count >= k + 2 && !m.remoteLoading }
+    check("按「不交」：cca remote review <会话的 id> decline <编号>", asked()[k] == ["remote", "review", sid, "decline", "5"], "\(asked().suffix(3))")
+    check("别处定过了、评审换了一轮（67）：不弹框，提一句 cca 说的原因；那一排收起，再查一次",
+          m.sheet == nil && m.toast?.style == .info && m.toast?.text == "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"
+              && m.remoteReview(m.remote.doc!.session(sid)!) == nil && asked().last == ["remote", "list", "--json"], "\(String(describing: m.toast))")
+
+    // 别的错（评审没回话、连不上）：弹框说原因，那一排留着（可以再按）
+    script.list = listWith(review: #"{"to": "ChatGPT", "n": 2, "items": [{"id": 6, "text": "第六轮的一条"}]}"#)
+    m.refreshRemote(manual: true)
+    _ = await waitUntil { m.remote.doc?.session(sid)?.review?.ids == [6] && !m.remoteLoading }
+    script.code = 1
+    if let s3 = m.remote.doc?.session(sid) { m.decideRemoteReview(s3, send: true) }
+    _ = await waitUntil { m.sheet != nil && !m.remoteReviewPending.contains(sid) }
+    if case .failure(let info)? = m.sheet {
+        check("别的错：弹框说 cca 给的原因，那一排留着（可以再按）", info.title == "没能定下评审的意见" && info.failure.message == "评审没有回话：等一会儿再试"
+              && m.remote.doc?.session(sid).flatMap { m.remoteReview($0) }?.ids == [6])
+    } else {
+        check("别的错：弹框说 cca 给的原因，那一排留着（可以再按）", false, "\(String(describing: m.sheet))")
+    }
+    m.shutdown()
 }

@@ -5,6 +5,16 @@ package com.cca.remote.guest
 import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountDropped
+import com.cca.remote.kit.Frame
+import com.cca.remote.kit.HostToolReviewer
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.Review
+import com.cca.remote.kit.ReviewDecision
+import com.cca.remote.kit.ReviewerKnob
+import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.dirInfo
+import com.cca.remote.kit.reviewerBlocks
+import com.cca.remote.kit.scalarCount
 import com.cca.remote.kit.AccountExitDiff
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
@@ -1029,4 +1039,140 @@ internal fun keyChecks() {
     check(Shortcuts.groups("codex").flatMap { it.items }.contains(Shortcut("完整记录", TermKey.ctrl('t'.code))), "快捷键 codex：Ctrl+T 完整记录")
     check(Shortcuts.groups("agy").flatMap { it.items }.contains(Shortcut("展开工具详情", ctrlO)), "快捷键 agy：Ctrl+O 展开工具详情")
     check(Shortcuts.groups("").flatMap { it.items }.size == 3, "快捷键：认不出的工具只有三个都认的那几个")
+}
+
+/** 并行评审等着定交不交的意见（和辅助程序 local.rs 的 REVIEW、REVIEW_SET、REVIEWED、Review::from_dict 一样）：KitTests.kt 在 PASTED 那一项后面调 */
+internal fun reviewWaitChecks() {
+    check(
+        Frame.review == 0x22 && Frame.reviewSet == 0x10 && Frame.reviewed == 0x23 && Review.itemsMax == 4 && Review.textMax == 100,
+        "并行评审的帧的类型，最多几条、每条最多几个字",
+    )
+    fun rj(s: String): Review? = Review.parse(utf8(s))
+    val r1 = rj("""{"to":"ChatGPT","n":2,"items":[{"id":3,"text":" 改了\n登录\u0007 的\t超时 "},{"id":5,"text":"第二条"}]}""")
+    check(
+        r1 == Review.of("ChatGPT", 2, listOf(Review.Item(3, "改了 登录 的 超时"), Review.Item(5, "第二条"))) && r1?.ids == listOf(3L, 5L),
+        "REVIEW：交给谁、一共几条、前几条（每条一行：换行、几个空白并成一个空格，看不见的字符去掉）：$r1",
+    )
+    check(
+        rj("""{"to":"Gemini","n":1,"items":[{"id":-1,"text":"负的"},{"text":"没有编号"},{"id":"4","text":"编号是字"},{"id":2.5,"text":"不是整数"},{"id":6,"text":"第五项"}]}""") ==
+            Review.of("Gemini", 1, emptyList()) &&
+            rj("""{"to":"Gemini","n":3,"items":[{"id":7},"x",{"id":8,"text":5},{"id":9,"text":"留下"}]}""")?.items == listOf(Review.Item(9, "留下")),
+        "REVIEW：编号是负的、不是整数的、没有编号的，没有字的、不是对象的那一条不要；只看前 4 项",
+    )
+    check(
+        rj("""{"to":"ChatGPT","n":1,"items":[{"id":1,"text":"a"},{"id":2,"text":"b"}]}""")?.n == 2L && rj("""{"to":"ChatGPT","n":5000}""")?.n == 999L &&
+            rj("""{"to":"ChatGPT","items":[{"id":1,"text":"a"}]}""")?.n == 1L && rj("""{"to":"ChatGPT","n":-4,"items":[{"id":1,"text":"a"}]}""")?.n == 1L &&
+            rj("""{"to":"ChatGPT","n":"3"}""") == null,
+        "REVIEW：一共几条不比给的少、最多 999；不是整数的当 0",
+    )
+    check(
+        rj("""{"to":"ChatGPT","n":0,"items":[]}""") == null && rj("""{"to":" \t ","n":3}""") == null && rj("""{"n":3,"items":[{"id":1,"text":"a"}]}""") == null &&
+            rj("""{"to":5,"n":3}""") == null && Review.parse(ByteArray(0)) == null && rj("[1]") == null && rj("x") == null && rj("null") == null,
+        "REVIEW：空的、交给谁是空的或者不是字、一条都没有的、不是对象的是没有等着的",
+    )
+    val rlong = rj("{\"to\":\"ChatGPT ChatGPT ChatGPT\",\"n\":1,\"items\":[{\"id\":1,\"text\":\"" + "长".repeat(150) + "\"}]}")
+    check(
+        rlong?.to == "ChatGPT ChatGPT" && rlong?.items?.firstOrNull()?.text?.let { scalarCount(it) } == Review.textMax &&
+            Review.of("ChatGPT", 0, listOf(Review.Item(1, "a"), Review.Item(-2, "b")))?.items == listOf(Review.Item(1, "a")),
+        "REVIEW：交给谁最多 16 个字、每条最多 100 个字：${rlong?.to}",
+    )
+    check(
+        (0..3).map { ReviewDecision.reply(it) } == listOf(ReviewDecision.Ok, ReviewDecision.Stale, ReviewDecision.Off, ReviewDecision.Off) &&
+            ReviewDecision.wait == 15.0,
+        "REVIEWED 的那个字节；最多等 15 秒",
+    )
+    check(
+        String(ReviewDecision.payload(true, listOf(3L, 4L, 3L, -1L)), Charsets.UTF_8) == """{"send":true,"ids":[3,4]}""" &&
+            String(ReviewDecision.payload(false, emptyList()), Charsets.UTF_8) == """{"send":false,"ids":[]}""",
+        "REVIEW_SET：交不交、定的是哪几条（负的、重复的不要；空的是现在等着的全部）",
+    )
+    // 会话的说明里的 review（far.rs 的 dir_doc：只给能操作的配对）
+    val dirReview = mapOf<String, Any?>(
+        "v" to 1L, "machine" to "m", "tool" to "codex", "name" to "个人", "cwd" to "~/notes", "since" to 1L,
+        "review" to mapOf("to" to "ChatGPT", "n" to 2L, "items" to listOf(mapOf("id" to 3L, "text" to "改登录"))),
+    )
+    check(
+        dirInfo(dirReview)?.review == Review.of("ChatGPT", 2, listOf(Review.Item(3, "改登录"))) &&
+            dirInfo(dirReview + ("access" to "view"))?.review == null &&
+            dirInfo(dirReview + ("review" to mapOf("to" to "ChatGPT", "n" to 0L)))?.review == null &&
+            dirInfo(dirReview + ("review" to "x"))?.review == null && dirInfo(mapOf("v" to 1L))?.review == null &&
+            dirInfo(dirReview + ("v" to 2L)) == null &&
+            SessionInfo("m", "codex", "n", "~", 0.0, true, review = Review.of("ChatGPT", 1, emptyList())).review == null,
+        "会话的说明里等着定的意见：只让看的写了也不算，没有等着的、样子不对的当没有",
+    )
+}
+
+/** 三种工具的会话各请谁评审（宿主的 reviewers，status.rs 的 reviewer_of；MANAGE 的 reviewer 带 `t`：ops.rs 的 Op::parse）：KitTests.kt 在换评审的模型那一项后面调 */
+internal fun reviewerToolChecks(macc: String, macc2: String) {
+    fun mp(op: ManageOp): String? = op.payload?.let { String(it, Charsets.UTF_8) }
+    check(
+        mp(ManageOp.Reviewer(macc, "codex")) == """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","t":"codex"}""" &&
+            mp(ManageOp.Reviewer(null, "agy")) == """{"v":1,"op":"reviewer","on":false,"t":"agy"}""" &&
+            mp(ManageOp.Reviewer(macc, "claude")) == mp(ManageOp.Reviewer(macc)) && mp(ManageOp.Reviewer(null, "claude")) == mp(ManageOp.Reviewer(null)) &&
+            mp(ManageOp.Reviewer(macc, "gemini")) == null && mp(ManageOp.Reviewer(null, "")) == null &&
+            mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Model("opus"), "agy")) ==
+            """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","t":"agy","m":"opus"}""" &&
+            mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Fast(true), "x")) == null,
+        "MANAGE：哪种工具的会话（Claude Code 的不写 t，和以前一样；认不得的不发）",
+    )
+    check(
+        HostReviewer.tools == HostReviewer.tools("claude") && HostReviewer.tools("codex") == listOf("claude", "agy") &&
+            HostReviewer.tools("agy") == listOf("claude", "codex") && HostReviewer.tools("gemini").isEmpty() &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "claude", "id" to macc), "codex") == HostReviewer.Account("claude", macc) &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "agy", "gone" to true), "codex") == HostReviewer.Gone("agy") &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "codex", "id" to macc), "codex") == null &&
+            HostReviewer.fromJson(mapOf("on" to true, "tool" to "agy", "id" to macc), "agy") == null,
+        "能当评审的是另外两种工具：评不了自己这一种的会话",
+    )
+    val rnow = 1_800_000_000.0
+    val rvs = HostStatus.fromJson(
+        mapOf(
+            "v" to 1L, "reviewer" to mapOf("on" to true, "tool" to "codex", "id" to macc),
+            "reviewers" to mapOf(
+                "agy" to mapOf(
+                    "on" to true, "tool" to "claude", "id" to macc2, "model" to "opus",
+                    "choices" to mapOf("models" to listOf("opus", "sonnet"), "efforts" to listOf("high"), "fast" to true),
+                ),
+                "claude" to mapOf("on" to true, "tool" to "codex", "id" to macc), "codex" to mapOf("on" to false), "gemini" to mapOf("on" to false),
+            ),
+        ),
+        0.0, rnow,
+    )
+    val rl = rvs?.reviewers ?: emptyList()
+    check(
+        rl.map { it.tool } == listOf("claude", "codex", "agy") && rl.getOrNull(0)?.reviewer == HostReviewer.Account("codex", macc) &&
+            rl.getOrNull(1)?.reviewer == HostReviewer.Off && rl.getOrNull(2)?.reviewer == HostReviewer.Account("claude", macc2) &&
+            rl.getOrNull(2)?.knobs?.models == listOf("opus", "sonnet") && rl.getOrNull(2)?.knobs?.now?.model == "opus" && rl.getOrNull(0)?.knobs == null &&
+            rvs?.reviewerBlocks == rl && rvs?.reviewer == HostReviewer.Account("codex", macc),
+        "三种工具的会话各请谁：照 claude、codex、agy 的先后，认不得的工具不要：$rl",
+    )
+    val rvsOdd = HostStatus.fromJson(
+        mapOf("v" to 1L, "reviewers" to mapOf("codex" to mapOf("on" to true, "tool" to "codex", "id" to macc), "agy" to "x", "claude" to mapOf("on" to true))),
+        0.0, rnow,
+    )
+    val rvsOld = HostStatus.fromJson(mapOf("v" to 1L, "reviewer" to mapOf("on" to true, "tool" to "agy", "hidden" to true)), 0.0, rnow)
+    val none = emptyList<HostToolReviewer>()
+    check(
+        rvsOdd?.reviewers == none && rvsOdd?.reviewerBlocks == none && HostStatus.fromJson(mapOf("v" to 1L, "reviewers" to "x"), 0.0, rnow)?.reviewers == none &&
+            rvsOld?.reviewers == none && rvsOld?.reviewerBlocks == listOf(HostToolReviewer.of("claude", HostReviewer.Hidden("agy"))) &&
+            HostStatus.fromJson(mapOf("v" to 1L), 0.0, rnow)?.reviewerBlocks == none &&
+            HostToolReviewer.of("codex", HostReviewer.Hidden("agy"), rl.getOrNull(2)?.knobs).knobs == null,
+        "三种工具的会话各请谁：评自己这一种的、坏的那一项不要；旧版的宿主只有 Claude Code 的会话那一块；看不到的账号没有模型",
+    )
+    val toolReviews = HostReview.list(
+        listOf(
+            listOf(
+                "c".repeat(16), null, "修登录", "~/w", rnow - 5,
+                listOf(listOf("claude", macc2, null, "opus", "high", 0L, 1L, 0L, listOf(listOf(rnow - 5, "o", 0L, 0L)))), "codex",
+            ),
+            listOf(null, "旧的", null, null, rnow - 9, listOf(listOf("codex", null, null, null, null, 0L, 1L, 0L, emptyList<Any?>())), 7L),
+            listOf(null, "空的", null, null, rnow - 9, listOf(listOf("agy", null, null, null, null, 0L, 1L, 0L, emptyList<Any?>())), " "),
+            listOf(null, "以前的", null, null, rnow - 9, listOf(listOf("agy", null, null, null, null, 0L, 1L, 0L, emptyList<Any?>()))),
+        ),
+    )
+    check(
+        toolReviews.map { it.tool } == listOf("codex", "claude", "claude", "claude") && toolReviews.firstOrNull()?.by?.firstOrNull()?.tool == "claude" &&
+            toolReviews.firstOrNull()?.by?.firstOrNull()?.account == macc2 && toolReviews.firstOrNull()?.account == "c".repeat(16),
+        "评过的会话是哪种工具的（第 7 样；不是字、空的、没写的是 Claude Code 的），评审可以是 Claude：${toolReviews.map { it.tool }}",
+    )
 }

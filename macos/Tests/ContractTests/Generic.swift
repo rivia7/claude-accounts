@@ -645,7 +645,7 @@ func costSessionsByUSDInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
 }
 
 /// 会话用量里的一项（cost_sessions、cost_sessions_by_usd 的）：数字自洽、账号和模型的先后、账号表里的键；内容简介最多 80 个字；
-/// 评过几次（reviewed）只有 Claude Code 的会话有，「评的是哪个」（review_of）只有能当评审的工具有，这时没有自己的内容简介
+/// 评过几次（reviewed）三种工具的会话都可能有（4.1.6 起；以前只有 Claude Code 的），「评的是哪个」（review_of）评的是另一种工具的会话，这时没有自己的内容简介
 private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDoc) {
     check("\(p) 工具是启用了的", doc.tool(x.tool)?.enabled == true)
     check("\(p) 开始不晚于最后，没算钱的请求不比请求多，补上的不比金额多",
@@ -658,32 +658,37 @@ private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDo
         (a.account.map { k in doc.account(AccountRef(tool: x.tool, key: k)).map { !$0.isAPI } ?? false } ?? true) && (a.account == nil || a.email != nil)
     })
     check("\(p) 内容简介最多 80 个字", (x.topic?.count ?? 0) <= 80, x.topic ?? "")
-    check("\(p) 评过几次只有 Claude Code 的会话有，「评的是哪个」只有能当评审的工具有", (x.reviewed == nil || x.tool == .claude)
-          && (x.reviewOf == nil || (reviewerTools.contains(x.tool) && x.topic == nil)))
+    check("\(p) 评过几次的会话是认得的工具的，「评的是哪个」是另一种工具的会话、自己没有内容简介；两样不会都有",
+          (x.reviewed == nil || x.tool.isKnown)
+          && (x.reviewOf.map { o in o.tool.isKnown && reviewerTools(for: o.tool).contains(x.tool) && x.topic == nil } ?? true)
+          && (x.reviewed == nil || x.reviewOf == nil))
     if let reviews = doc.reviews, reviews.count < 50 {
-        // 导图没截过：两边说的是同一件事
-        let of = x.tool == .claude ? reviews.first { $0.session == x.sessionID } : nil
+        // 导图没截过：两边说的是同一件事（工具和会话的 id 都对上）
+        let of = reviews.first { $0.id == x.id }
         check("\(p) 评过的会话在 reviews 里，最后一次的结果一样", (x.reviewed == nil) == (of == nil) && of.map { r in
             r.by.flatMap(\.rounds).max { $0.atEpoch < $1.atEpoch }?.result == x.reviewed?.last && r.atEpoch == x.reviewed?.atEpoch
         } ?? true)
-        check("\(p) 评审自己的对话评的那个会话在 reviews 里", x.reviewOf.map { o in reviews.contains { $0.session == o.session && $0.topic == o.topic } } ?? true)
+        check("\(p) 评审自己的对话评的那个会话在 reviews 里", x.reviewOf.map { o in reviews.contains { $0.id == o.id && $0.topic == o.topic } } ?? true)
     }
 }
 
-/// 能当评审的工具（`cca reviewer` 认的）
-private let reviewerTools: [ToolID] = [.codex, .agy]
+/// 能当这种工具的会话的评审的（`reviewer_tool`）：另外两种工具（同一种工具自己评自己不行）
+private func reviewerTools(for reviewed: ToolID) -> [ToolID] { ToolID.allKnown.filter { $0 != reviewed } }
 
-/// `reviews`（PROTOCOL 2.2）：总是数组，最多 50 个会话、最后评的在前、不重复；一个会话最多 6 个评审、各自最多 20 次，先评的在前；
-/// 次数不比列出来的少、有问题的不比次数多；结果和几条对得上；账号表里的键是那个工具的账号
+/// `reviews`（PROTOCOL 2.2）：总是数组，最多 50 个会话、最后评的在前、不重复（工具和会话的 id 一起算）；一个会话最多 6 个评审、各自最多 20 次，先评的在前；
+/// 次数不比列出来的少、有问题的不比次数多；结果和几条对得上；被评的会话是认得的工具的（4.1.6 以前没有 `tool`：都是 Claude Code 的），账号表里的键是那个工具的账号，
+/// 评审是另外两种工具的
 func reviewsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
     let list = raw as? [Any], s = doc.reviews ?? []
     check("\(n) 是对象数组、都解码了，最多 50 个", list != nil && list?.count == s.count && s.count <= 50, "\(list?.count ?? -1) vs \(s.count)")
     check("\(n) 最后评的在前、不重复", zip(s, s.dropFirst()).allSatisfy { $0.atEpoch >= $1.atEpoch } && Set(s.map(\.id)).count == s.count)
-    for x in s {
-        let p = "\(n) \(x.session)"
-        check("\(p) 账号表里的键是 Claude 账号", x.account.map { doc.account(AccountRef(tool: .claude, key: $0)) != nil } ?? true, x.account ?? "")
-        check("\(p) 请过的评审 1 到 6 个，都是能当评审的工具、账号表里有的账号", (1...6).contains(x.by.count) && x.by.allSatisfy { t in
-            reviewerTools.contains(t.tool) && (t.account.map { doc.account(AccountRef(tool: t.tool, key: $0)) != nil } ?? true)
+    for (i, x) in s.enumerated() {
+        let p = "\(n) \(x.id)"
+        let tool = (list?[i] as? [String: Any])?["tool"]
+        check("\(p) tool 是字符串（旧版 cca 没有这一项），是认得的工具", (tool == nil || tool is String) && x.tool.isKnown, "\(tool ?? "nil")")
+        check("\(p) 账号表里的键是 \(x.tool.rawValue) 的账号", x.account.map { doc.account(AccountRef(tool: x.tool, key: $0)) != nil } ?? true, x.account ?? "")
+        check("\(p) 请过的评审 1 到 6 个，都是另外两种工具的、账号表里有的账号", (1...6).contains(x.by.count) && x.by.allSatisfy { t in
+            reviewerTools(for: x.tool).contains(t.tool) && (t.account.map { doc.account(AccountRef(tool: t.tool, key: $0)) != nil } ?? true)
         })
         check("\(p) 每个评审最多 20 次、先评的在前，次数、有问题的次数对得上", x.by.allSatisfy { t in
             (1...20).contains(t.rounds.count) && t.count >= t.rounds.count && t.found >= t.rounds.filter { $0.result == .found }.count
@@ -700,18 +705,32 @@ func reviewsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
     }
 }
 
-/// `config.reviewer`（PROTOCOL 2.2）：关着时几项都是 null；开着时是能当评审的工具，现在用的、默认的、能选的都有
-func reviewerInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc) {
-    guard let r = doc.config?.reviewer else {
-        check("\(n) 是对象", false)
-        return
+/// `config.reviewers`（PROTOCOL 2.2，4.1.6 起）：三种工具各一份（照 `TOOLS` 的先后，没启用的也有），每一份和 `config.reviewer` 一样的样子；
+/// Claude Code 的会话那一份就是 `config.reviewer`（旧版 App 读它）
+func reviewersInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc) {
+    let all = doc.config?.reviewers ?? [:]
+    check("\(n) 是对象，三种工具各一份", Set(raw.keys) == Set(ToolID.allKnown.map(\.rawValue)) && Set(all.keys) == Set(ToolID.allKnown), "\(raw.keys.sorted())")
+    for t in ToolID.allKnown {
+        guard let one = raw[t.rawValue] as? [String: Any], let r = all[t] else {
+            check("\(n).\(t.rawValue) 是对象", false)
+            continue
+        }
+        reviewerInvariants("\(n).\(t.rawValue)", one, r, reviewed: t, doc)
     }
+    if let r = all[.claude], let old = doc.config?.reviewer {
+        check("\(n).claude 和 config.reviewer 一样", r.choice == old.choice && r.key == old.key && r.name == old.name && r.knobs == old.knobs && r.usual == old.usual
+              && r.choices?.models == old.choices?.models && r.choices?.efforts == old.choices?.efforts)
+    }
+}
+
+/// `config.reviewer`、`config.reviewers` 的一份（PROTOCOL 2.2）：关着时几项都是 null；开着时是另外两种工具的（评 reviewed 那种工具的会话），现在用的、默认的、能选的都有
+func reviewerInvariants(_ n: String, _ raw: [String: Any], _ r: ReviewerSetting, reviewed: ToolID, _ doc: StateDoc) {
     let choices = raw["choices"] as? [String: Any]
     if r.choice == .off {
         check("\(n) 关着时几项都是 null", raw.values.allSatisfy(isNull), "\(raw)")
         return
     }
-    check("\(n) 是能当评审的工具，账号还在时 key、name 都有", r.tool.map(reviewerTools.contains) == true && (r.key == nil) == (r.name == nil))
+    check("\(n) 是另外两种工具的，账号还在时 key、name 都有", r.tool.map(reviewerTools(for: reviewed).contains) == true && (r.key == nil) == (r.name == nil))
     // 2026-12-21 起有模型的几项
     guard raw.keys.contains("choices") else { return }
     check("\(n) fast、默认的 fast 是布尔值，默认的、能选的是对象", isBool(raw["fast"]) && isBool((raw["default"] as? [String: Any])?["fast"])
@@ -1180,7 +1199,11 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
         reviewsInvariants(name + " reviews", rr, doc)
     }
     if let rv = (raw["config"] as? [String: Any])?["reviewer"] as? [String: Any] {
-        reviewerInvariants(name + " config.reviewer", rv, doc)
+        if let r = doc.config?.reviewer { reviewerInvariants(name + " config.reviewer", rv, r, reviewed: .claude, doc) } else { check(name + " config.reviewer 是对象", false) }
+    }
+    // config.reviewers（4.1.6 起）
+    if let rs = (raw["config"] as? [String: Any])?["reviewers"] {
+        reviewersInvariants(name + " config.reviewers", rs as? [String: Any] ?? [:], doc)
     }
     var secrets: [String] = []
     walkStrings(raw) { if looksSecret($0) { secrets.append($0) } }

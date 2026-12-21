@@ -1181,15 +1181,21 @@ func costSessionTests() {
     check("标题下面那一行：账号、目录（主目录写成 ~）、请求数；没有目录的不写，不写工具（按工具分组了）",
           [s1, s3, s4].map { Texts.costSessionLine($0, name: name($0), path: tilde) }
               == ["工作 · ~/work/app · 186 次请求", "frank@example.com · ~/work/api · 40 次请求", "无法识别账号 · 3 次请求"])
-    let review = s.reviews?.first { $0.session == s1.sessionID }
+    let review = s.reviews?.first { $0.id == s1.id }
     let reviewer = { (t: ReviewTalk) in t.account ?? t.name ?? "" }
     check("评审过的会话：几次、最后怎样；展开以后一个评审的对话一行（导图里没有它了时只说几次）",
-          s1.reviewed.map { Texts.reviewedMark($0) } == "评审 9 次" && s3.reviewed == nil && own.reviewed == nil
+          s1.reviewed.map { Texts.reviewedMark($0) } == "评审 9 次" && own.reviewed == nil && s4.reviewed == nil
               && s1.reviewed.map { Texts.reviewedHelp($0, now: generatedAt, calendar: shanghai) } == "并行评审评了 9 次，2 次有问题；最后一次 16:55 没问题"
               && Texts.costSessionReviews(s1, review: review, name: reviewer)
                   == "gina@example.com（Gemini · gemini-4-carbon · high）评了 3 次，最后一次没有确凿的问题，1 条待核实\n"
                   + "frank@example.com（ChatGPT · gpt-6.3-astra · xhigh · Fast）评了 6 次，2 次有问题，最后一次没问题"
-              && Texts.costSessionReviews(s1, review: nil, name: reviewer) == "评了 9 次，2 次有问题" && Texts.costSessionReviews(s3, review: nil, name: reviewer) == nil)
+              && Texts.costSessionReviews(s1, review: nil, name: reviewer) == "评了 9 次，2 次有问题" && Texts.costSessionReviews(s4, review: nil, name: reviewer) == nil)
+    // 4.1.6 起 Codex、Antigravity 的会话也评（请 Claude 或另一种的账号）：导图里那一项按工具和会话的 id 对上（两种工具的会话 id 可能一样）
+    let codexReview = s.reviews?.first { $0.id == s3.id }
+    check("Codex 的会话也有评过几次；对得上导图里 Codex 的那一项（不是同 id 的别的工具的），评审是 Claude 账号；评审自己的对话写着评的是哪种工具的会话",
+          s3.reviewed.map { Texts.reviewedMark($0) } == "评审 2 次" && codexReview?.tool == .codex && codexReview?.by.map(\.tool) == [.claude]
+              && Texts.costSessionReviews(s3, review: codexReview, name: reviewer) == "工作(bob@example.com)（Claude · fable · high）评了 2 次，1 次有问题，最后一次没问题"
+              && own.reviewOf?.tool == .claude && own.reviewOf?.id == s1.id)
     let groups = CostSessionGroup.make(list, tools: [.claude, .codex, .agy])
     check("会话用量页按工具分组：照给的工具的先后，组里照 cca 排好的先后，没有会话的工具不列",
           groups.map(\.tool) == [.claude, .codex] && groups.first?.sessions.map(\.id) == [s1, s2, s4, s5, s6].map(\.id)
@@ -1267,16 +1273,32 @@ func costSessionTests() {
 @MainActor
 func reviewMapTests() async {
     section("会话与评审 · 评审导图")
-    guard let s = loadFixture(StateDoc.self, "state.json"), let all = s.reviews, all.count == 3, let first = all.first, first.by.count == 2 else {
-        check("state.json 有 3 个评审过的会话（reviews）", false)
+    guard let s = loadFixture(StateDoc.self, "state.json"), let all = s.reviews, all.count == 4, let first = all.first, first.by.count == 2 else {
+        check("state.json 有 4 个评审过的会话（reviews）", false)
         return
     }
+    let (codex, judy) = (all[2], all[3])
+    check("评过的会话是哪种工具的（tool，4.1.6 起）：没有这一项的旧记录是 Claude Code 的；编号连着工具（和会话用量的一样）",
+          all.map(\.tool) == [.claude, .claude, .codex, .claude] && codex.id == "codex:019a7c3e-1111-7000-8000-000000000003"
+              && codex.id == s.costSessions?.first { $0.reviewed != nil && $0.tool == .codex }?.id)
+    check("Codex 的会话：账号是 Codex 账号表里的键，评审是 Claude 账号；卡片第二行先写是哪个程序",
+          codex.account == "frank@example.com" && s.account(AccountRef(tool: .codex, key: codex.account ?? "")) != nil && codex.by.map(\.tool) == [.claude]
+              && Texts.reviewSessionLine(codex, who: "frank@example.com", path: "~/work/api") == "Codex · frank@example.com · ~/work/api"
+              && Texts.reviewSessionLine(judy, who: "judy@example.com", path: nil) == "Claude Code · judy@example.com"
+              && Texts.reviewTalkLine(codex.by[0]) == "Claude · fable · high")
+    check("导图的说明不只说 Claude Code（三种工具的会话都评）", !Texts.reviewMapSubtitle.contains("Claude Code") && Texts.reviewMapTip.contains("Codex")
+          && !Texts.reviewMapEmpty(on: false).contains("ChatGPT 或 Gemini") && !Texts.reviewMapEmpty(on: true).contains("Claude Code"))
+    check("「并行评审怎么用」的几句（和 iPhone、Android 上的一字不差）", Texts.reviewGuideTitle == "并行评审怎么用" && Texts.reviewGuideSteps.count == 5
+          && Texts.reviewGuideSteps.first == "开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审"
+          && Texts.reviewGuideSteps[3] == "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」"
+          && Texts.reviewGuideSteps.last == "每一轮的对话会发给评审的那一家，用那个账号的额度"
+          && Texts.reviewGuideWhere == "在哪选：设置里的「并行评审」，或者终端里的 cca reviewer、cca codex reviewer、cca agy reviewer")
     let (gina, frank) = (first.by[0], first.by[1])
     check("最后评的在前；评审的对话先请的在前，编号对得上会话用量里的那一行", all.map(\.session).first == s.costSessions?.first?.sessionID
           && first.by.map(\.tool) == [.agy, .codex] && frank.sessionID == s.costSessions?.first { $0.reviewOf != nil }?.id)
     check("账号不在账号表里了的：键是 nil，留着那时的名字；没开成对话的没有编号、模型", gina.account == nil && gina.name == "gina@example.com"
-          && all[2].account == nil && all[2].topic == nil && all[2].by.first?.session == nil && all[2].by.first?.model == nil && all[2].by.first?.sessionID == nil)
-    check("卡片上的字：模型那一行、评了几次（没有有问题的不说 0 次）", [gina, frank, all[2].by[0]].map(Texts.reviewTalkLine)
+          && judy.account == nil && judy.topic == nil && judy.by.first?.session == nil && judy.by.first?.model == nil && judy.by.first?.sessionID == nil)
+    check("卡片上的字：模型那一行、评了几次（没有有问题的不说 0 次）", [gina, frank, judy.by[0]].map(Texts.reviewTalkLine)
           == ["Gemini · gemini-4-carbon · high", "ChatGPT · gpt-6.3-astra · xhigh · Fast", "ChatGPT"]
           && Texts.reviewCount(gina.count, found: gina.found) == "评了 3 次" && Texts.reviewCount(frank.count, found: frank.found) == "评了 6 次，2 次有问题")
     check("圆点的说明：时间、结果、几条、用了多久", frank.rounds.prefix(5).map { Texts.reviewRound($0, now: generatedAt, calendar: shanghai) }
@@ -1300,14 +1322,24 @@ func reviewMapTests() async {
 
     // 页面看哪一样
     let t = fixtureTransport()
-    let m = makeModel(t)
+    let prefs = MemoryPrefs()
+    let m = makeModel(t, prefs: prefs)
     await m.start()
     check("有评审的记录：能切换，默认看用量", m.reviewsAvailable && m.sessionsViewSwitchable && m.sessionsViewShown == .usage
           && m.listedSessions.count == 7 && m.listedSessions.contains("claude:" + first.session))
     m.sessionsView = .map
     check("切到评审导图", m.sessionsViewShown == .map)
+    check("「并行评审怎么用」：有评过的会话时收着（没点过）", m.reviewGuideOpen == nil && !m.reviewGuideShown && prefs.string(forKey: "review.guide") == nil)
+    m.toggleReviewGuide()
+    check("点了标题：展开，记在设置里", m.reviewGuideShown && prefs.string(forKey: "review.guide") == "open")
     m.shutdown()
-    func shown(_ extra: String) async -> (switchable: Bool, view: SessionsView) {
+    let again = makeModel(fixtureTransport(), prefs: prefs)
+    await again.start()
+    check("下次打开照点过的（展开着）", again.reviewGuideOpen == true && again.reviewGuideShown)
+    again.toggleReviewGuide()
+    check("再点：收起，也记下来", !again.reviewGuideShown && prefs.string(forKey: "review.guide") == "closed")
+    again.shutdown()
+    func shown(_ extra: String) async -> (switchable: Bool, view: SessionsView, guide: Bool) {
         let state = #"{"version": 1, "kind": "state", "tools": [], \#(extra)}"#
         let t = ScriptedTransport { request, _ in
             switch request.arguments {
@@ -1319,15 +1351,17 @@ func reviewMapTests() async {
         let m = makeModel(t)
         await m.start()
         defer { m.shutdown() }
-        return (m.sessionsViewSwitchable, m.sessionsViewShown)
+        return (m.sessionsViewSwitchable, m.sessionsViewShown, m.reviewGuideShown)
     }
     let talk = #"[{"session": "b", "at_epoch": 2, "by": [{"tool": "codex"}]}]"#
     let old = await shown(#""config": {}"#)
-    check("旧版 cca 没有 reviews：只有用量，不给切换", old == (false, .usage))
+    check("旧版 cca 没有 reviews：只有用量，不给切换", old.switchable == false && old.view == .usage)
     let reviewed = await shown(#""reviews": \#(talk)"#)
     let on = await shown(#""reviews": [], "config": {"reviewer": {"tool": "codex", "id": "x"}}"#)
     let nothing = await shown(#""reviews": []"#)
-    check("折合金额用不了：评过的、评审开着的只有导图；都没有的照旧说折合金额用不了", reviewed == (false, .map) && on == (false, .map) && nothing == (true, .usage))
+    check("折合金额用不了：评过的、评审开着的只有导图；都没有的照旧说折合金额用不了", reviewed.switchable == false && reviewed.view == .map
+          && on.switchable == false && on.view == .map && nothing.switchable == true && nothing.view == .usage)
+    check("「并行评审怎么用」：还没有评过的会话时展开着，有了就收着（都没点过时）", on.guide && nothing.guide && !reviewed.guide)
 
     // 设置里换模型、思考强度、快速模式
     guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }),
@@ -1343,19 +1377,48 @@ func reviewMapTests() async {
     }
     let s2 = makeModel(st)
     await s2.start()
-    s2.setReviewerKnob(.model("gpt-6.3-astra"))
-    let same = s2.reviewerKnobPending == nil
-    s2.setReviewerKnob(.model("gpt-6.2-sol"))
-    let pending = s2.reviewerKnobs
-    s2.setReviewerKnob(.fast(false))
-    s2.setReviewer(.off)
-    _ = await waitUntil { s2.reviewerKnobPending == nil }
-    s2.setReviewerKnob(.effort(nil))
-    let usual = s2.reviewerKnobs?.effort
-    _ = await waitUntil { s2.reviewerKnobPending == nil }
-    check("换一项：选的就是现在的不跑；正在换时先照换成的显示、别的改动不收；选默认的那个写 default（以后默认的变了跟着变）",
+    s2.setReviewerKnob(.claude, .model("gpt-6.3-astra"))
+    let same = s2.reviewerKnobPending[.claude] == nil
+    s2.setReviewerKnob(.claude, .model("gpt-6.2-sol"))
+    let pending = s2.reviewerKnobs(.claude)
+    s2.setReviewerKnob(.claude, .fast(false))
+    s2.setReviewer(.claude, .off)
+    // 别的工具的那一份照样改得了（cca 一个接一个地跑）
+    s2.setReviewerKnob(.codex, .model("sonnet"))
+    let codexPending = s2.reviewerKnobs(.codex)
+    _ = await waitUntil { s2.reviewerKnobPending.isEmpty }
+    s2.setReviewerKnob(.claude, .effort(nil))
+    let usual = s2.reviewerKnobs(.claude)?.effort
+    _ = await waitUntil { s2.reviewerKnobPending.isEmpty }
+    let asked = st.requests.map(\.arguments).filter { $0.contains("reviewer") }
+    check("换一项：选的就是现在的不跑；正在换时先照换成的显示、同一份别的改动不收；选默认的那个写 default（以后默认的变了跟着变）",
           same && pending == ReviewerKnobs(model: "gpt-6.2-sol", effort: "high", fast: true) && usual == "xhigh"
-              && st.requests.filter { $0.arguments.first == "reviewer" }.map(\.arguments)
-                  == [["reviewer", "--model", "gpt-6.2-sol"], ["reviewer", "--effort", "default"]], "\(st.requests.map(\.arguments))")
+              && asked.filter { $0.first == "reviewer" } == [["reviewer", "--model", "gpt-6.2-sol"], ["reviewer", "--effort", "default"]], "\(asked)")
+    check("三种工具各一份：评 Codex 的会话的那一份是 cca codex reviewer，和 Claude Code 的那一份互不挡",
+          codexPending == ReviewerKnobs(model: "sonnet", effort: "high", fast: false) && asked.filter { $0.first == "codex" } == [["codex", "reviewer", "--model", "sonnet"]]
+              && s2.reviewersPerTool && s2.reviewedTools == [.claude, .codex] && s2.reviewerOn
+              && s2.reviewerAccounts(for: .codex).allSatisfy { $0.tool == .claude } && s2.reviewerAccounts(for: .claude).allSatisfy { $0.tool == .codex }
+              && !s2.reviewerAccounts(for: .codex).isEmpty && !s2.reviewerAccounts(for: .claude).isEmpty, "\(asked)")
     s2.shutdown()
+
+    // 旧版 cca（hello 没有 reviewers）：只有 Claude Code 的会话那一份（config.reviewer），别的工具的不改
+    let oldHello = hello.replacingOccurrences(of: #""reviewers": 1, "#, with: "")
+    let ot = ScriptedTransport { request, _ in
+        switch request.arguments {
+        case ["_gui", "hello"]: return response(0, stdout: oldHello)
+        case ["_gui", "state"]: return response(0, stdout: state)
+        case let a where a.contains("reviewer"):
+            return response(0, [.result(ResultEvent(code: .reviewer, message: "并行评审关了"))])
+        default: return response(0, stdout: SampleDocs.clientUpdates)
+        }
+    }
+    let s3m = makeModel(ot)
+    await s3m.start()
+    s3m.setReviewer(.codex, .off)
+    s3m.setReviewer(.claude, .off)
+    _ = await waitUntil { s3m.reviewerPending.isEmpty && ot.requests.contains { $0.arguments.contains("reviewer") } }
+    check("旧版 cca（hello 没有 reviewers）：设置里只有 Claude Code 的会话那一份，别的工具的不跑",
+          !s3m.reviewersPerTool && s3m.reviewedTools == [.claude] && s3m.reviewer(.codex) == nil
+              && ot.requests.map(\.arguments).filter { $0.contains("reviewer") } == [["reviewer", "off"]], "\(ot.requests.map(\.arguments))")
+    s3m.shutdown()
 }

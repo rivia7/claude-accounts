@@ -467,14 +467,16 @@ enum Pages {
         return (tools.map { t in CostSessionGroup(tool: t, items: sorted.filter { $0.session.tool == t }) }, leftOut, partial)
     }
 
-    /// 评审导图（各台电脑放上来的 reviews，每台最后评审的几个）：放在一起，最后评审的在前。leftOut：太长、没放上来的电脑。Claude 账号不在账号
-    /// 列表里了的会话，一台电脑经几个 Team 配对时每一份里都有：只留头一份（同一刻评完、同一个标题和目录的）
+    /// 评审导图（各台电脑放上来的 reviews，每台最后评审的几个）：放在一起，最后评审的在前。leftOut：太长、没放上来的电脑。账号不在账号列表里了的
+    /// 会话，一台电脑经几个 Team 配对时每一份里都有：只留头一份（同一种工具、同一刻评完、同一个标题和目录的）
     static func reviews(_ hosts: [(peer: Peer, host: HostStatus)]) -> (items: [ReviewedItem], leftOut: [Peer]) {
         var seen = Set<String>()
         var items: [ReviewedItem] = []
         for (p, st) in hosts {
             for r in st.reviews {
-                if r.account == nil, !seen.insert([String(r.atEpoch), r.name ?? "", r.topic ?? "", r.dir ?? ""].joined(separator: "\u{0}")).inserted { continue }
+                if r.account == nil, !seen.insert([String(r.atEpoch), r.tool, r.name ?? "", r.topic ?? "", r.dir ?? ""].joined(separator: "\u{0}")).inserted {
+                    continue
+                }
                 items.append(ReviewedItem(peer: p, host: st, review: r))
             }
         }
@@ -485,25 +487,27 @@ enum Pages {
         return (sorted, hosts.filter(\.host.reviewsLeftOut).map(\.peer))
     }
 
-    /// 有没有评审导图可看（Mac App 的 reviewsAvailable）：电脑上的 cca 有并行评审（给了请的是哪个账号，开没开都算），或者有评审过的会话
+    /// 有没有评审导图可看（Mac App 的 reviewsAvailable）：电脑上的 cca 有并行评审（给了请的是哪个账号，开没开都算；三种工具的会话各一份的也算），
+    /// 或者有评审过的会话
     static func reviewsOffered(_ hosts: [(peer: Peer, host: HostStatus)]) -> Bool {
-        hosts.contains { $0.host.reviewer != nil || !$0.host.reviews.isEmpty || $0.host.reviewsLeftOut }
+        hosts.contains { !$0.host.reviewerBlocks.isEmpty || !$0.host.reviews.isEmpty || $0.host.reviewsLeftOut }
     }
 
-    /// 并行评审开着，或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口
+    /// 并行评审开着（哪种工具的会话开着都算），或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口
     static func reviewsInUse(_ hosts: [(peer: Peer, host: HostStatus)]) -> Bool {
-        hosts.contains { ($0.host.reviewer ?? .off) != .off || !$0.host.reviews.isEmpty }
+        hosts.contains { $0.host.reviewerOn || !$0.host.reviews.isEmpty }
     }
 
-    /// 评审导图顶上列哪几台电脑（现在请谁评审）：给了请的是谁的；一台电脑经几个 Team 配对时只列一次，留看得到评审账号的那一份
+    /// 评审导图顶上列哪几台电脑（现在请谁评审）：给了请的是谁的；一台电脑经几个 Team 配对时只列一次，留看得到的评审账号最多的那一份
     static func reviewerHosts(_ hosts: [(peer: Peer, host: HostStatus)]) -> [(peer: Peer, host: HostStatus)] {
+        func seen(_ st: HostStatus) -> Int { st.reviewerBlocks.filter { $0.reviewer.accountID != nil }.count }
         var out: [(peer: Peer, host: HostStatus)] = []
-        for h in hosts where h.host.reviewer != nil {
+        for h in hosts where !h.host.reviewerBlocks.isEmpty {
             guard let i = out.firstIndex(where: { $0.peer.fp == h.peer.fp }) else {
                 out.append(h)
                 continue
             }
-            if out[i].host.reviewer?.accountID == nil, h.host.reviewer?.accountID != nil { out[i] = h }
+            if seen(h.host) > seen(out[i].host) { out[i] = h }
         }
         return out
     }
@@ -518,4 +522,9 @@ enum Pages {
     static func machines(_ rows: [HostedAccount]) -> Int {
         Set(rows.map(\.peer.pid)).count
     }
+}
+
+extension HostStatus {
+    /// 并行评审开着：哪种工具的会话请了评审都算（旧版的 cca 只有 Claude Code 的那一份）
+    var reviewerOn: Bool { reviewerBlocks.contains { $0.reviewer != .off } }
 }

@@ -264,7 +264,7 @@ struct FixtureTransport: Transport {
         case ("remote", "template"):   // add、rm
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：模板没有真的改", tool: .claude, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
-        case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "unpair"), ("remote", "end"):
+        case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "unpair"), ("remote", "end"), ("remote", "review"):
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: .claude, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("swarm", "list"):

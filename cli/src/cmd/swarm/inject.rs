@@ -88,19 +88,39 @@ pub fn codex_trust_hash(label: &str, command: &str) -> String {
     format!("sha256:{}", crate::py::hash::sha256_hex(text))
 }
 
-/// Codex 的 `-c hooks={…}`：三个钩子，再带上 cca 算好的信任记录（不然每次先弹「Hooks need review」）。经 `-c` 只管这一次，不写进
-/// 共享的 config.toml；用户自己的钩子照常跑（键在它自己那一层）
-pub fn codex_hooks_arg(id: &str, member: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
+/// 交给 Codex 的一个钩子：(事件, 信任记录的键里事件的写法, 命令)
+pub type CodexHook = (&'static str, &'static str, String);
+
+/// 看板的三个钩子
+pub fn codex_hooks(id: &str, member: &str) -> Vec<CodexHook> {
+    EVENTS.iter().zip(CODEX_LABELS).map(|(event, label)| (*event, label, hook_command(id, member, "codex", event))).collect()
+}
+
+/// Codex 的 `-c hooks={…}`：给的几个钩子（看板的、并行评审的：review/hook.rs），同一个事件的各是一组、照给的先后，再带上 cca 算好的
+/// 信任记录（不然每次先弹「Hooks need review」；键里的组号照先后数：`…:<事件>:<组号>:0`，每组的 hash 各算各的，0.179 实测）。经 `-c`
+/// 只管这一次，不写进共享的 config.toml；用户自己的钩子照常跑（键在它自己那一层）。没有钩子是 None
+pub fn codex_hooks_arg(hooks: &[CodexHook]) -> Option<String> {
+    let mut events: Vec<(&str, Vec<String>)> = Vec::new();
     let mut state: Vec<String> = Vec::new();
-    for (event, label) in EVENTS.iter().zip(CODEX_LABELS) {
-        let cmd = hook_command(id, member, "codex", event);
-        parts.push(format!("{event}=[{{hooks=[{{type=\"command\",command={}}}]}}]", toml_str(&cmd)));
-        let key = format!("/<session-flags>/config.toml:{label}:0:0");
-        state.push(format!("{}={{trusted_hash={}}}", toml_str(&key), toml_str(&codex_trust_hash(label, &cmd))));
+    for (event, label, cmd) in hooks {
+        let at = match events.iter().position(|(e, _)| e == event) {
+            Some(i) => i,
+            None => {
+                events.push((event, Vec::new()));
+                events.len() - 1
+            }
+        };
+        let groups = &mut events[at].1;
+        let key = format!("/<session-flags>/config.toml:{label}:{}:0", groups.len());
+        groups.push(format!("{{hooks=[{{type=\"command\",command={}}}]}}", toml_str(cmd)));
+        state.push(format!("{}={{trusted_hash={}}}", toml_str(&key), toml_str(&codex_trust_hash(label, cmd))));
+    }
+    if events.is_empty() {
+        return None;
     }
     state.sort();
-    format!("hooks={{{},state={{{}}}}}", parts.join(","), state.join(","))
+    let parts: Vec<String> = events.iter().map(|(e, g)| format!("{e}=[{}]", g.join(","))).collect();
+    Some(format!("hooks={{{},state={{{}}}}}", parts.join(","), state.join(",")))
 }
 
 /// agy 队员的工作区插件：`<worktree>/.agents/plugins/cca-swarm/` 的 plugin.json、hooks.json（SessionStart、PreInvocation 回调
@@ -177,7 +197,7 @@ mod tests {
 
     #[test]
     fn codex_hooks_carry_their_trust() {
-        let arg = codex_hooks_arg("0123456789abcdef", "w2");
+        let arg = codex_hooks_arg(&codex_hooks("0123456789abcdef", "w2")).unwrap();
         assert!(arg.starts_with("hooks={SessionStart=[{hooks=[{type=\"command\",command=\""), "{arg}");
         for (event, label) in EVENTS.iter().zip(CODEX_LABELS) {
             let cmd = hook_command("0123456789abcdef", "w2", "codex", event);
@@ -188,6 +208,20 @@ mod tests {
             assert!(arg.contains(&key), "{arg}");
         }
         assert!(arg.ends_with("}}}"), "{arg}");
+        assert_eq!(codex_hooks_arg(&[]), None);
+        // 同一个事件的第二组（并行评审的）：组号 1，hash 照它自己的命令算
+        let mut more = codex_hooks("0123456789abcdef", "w2");
+        more.push(("UserPromptSubmit", "user_prompt_submit", "echo review".to_string()));
+        more.push(("Stop", "stop", "echo stop".to_string()));
+        let arg = codex_hooks_arg(&more).unwrap();
+        let ups = format!("UserPromptSubmit=[{{hooks=[{{type=\"command\",command={}}}]}},{{hooks=[{{type=\"command\",command=\"echo review\"}}]}}]", toml_str(&more[1].2));
+        assert!(arg.contains(&ups), "{arg}");
+        assert!(arg.contains(",Stop=[{hooks=[{type=\"command\",command=\"echo stop\"}]}]"), "{arg}");
+        for (label, n, cmd) in [("user_prompt_submit", 1, "echo review"), ("stop", 0, "echo stop")] {
+            let key =
+                format!("\"/<session-flags>/config.toml:{label}:{n}:0\"={{trusted_hash=\"{}\"}}", codex_trust_hash(label, cmd));
+            assert!(arg.contains(&key), "{arg}");
+        }
     }
 
     #[test]

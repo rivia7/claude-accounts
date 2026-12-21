@@ -6,7 +6,7 @@ import SwiftUI
 ///   显示着的、有折合金额的工具），组里一个会话一行，默认最后一条回复新的在前；「按金额」换成 cca 给的 `cost_sessions_by_usd`（近 30 天全部会话里金额
 ///   最多的在前，记在 App 的设置里）。两份都是 cca 挑好、排好的。每组先列 `initial` 个，「显示全部」列出 cca 给的这个工具的全部（每种工具最多 100 个）。
 ///   点一行展开：起止时间、token、模型、用过的几个账号、评审的结果、补上的和估算的说明，「复制会话 ID」「在访达中显示」
-/// - 「评审导图」（`reviews`，Review.swift）：并行评审评过的会话、各自请过谁、结果怎样。折合金额关着也有；旧版 cca 没有，不给切换
+/// - 「评审导图」（`reviews`，Review.swift）：并行评审评过的会话（三种工具的）、各自请过谁、结果怎样。折合金额关着也有；旧版 cca 没有，不给切换
 /// 两边能互相跳：导图的卡片 → 用量里那一行，展开的细节里「看评审导图」→ 那一棵。只是记录，接不进会话：不叫「会话」，免得当成「远程会话」。
 /// 会话只记在这台 Mac 上、不同步，所以不跟着折合金额页选的设备走。数字都是 cca 给的，App 只排版
 struct CostSessionsPage: View {
@@ -72,12 +72,12 @@ struct CostSessionsPage: View {
         target.wrappedValue = id
     }
 
-    /// 到「评审导图」里看一个 Claude Code 会话的那一棵
-    private func showReview(_ session: String) {
-        guard let i = model.state?.reviews?.firstIndex(where: { $0.session == session }) else { return }
+    /// 到「评审导图」里看一个会话的那一棵（ReviewedSession.id：工具和会话的 id）
+    private func showReview(_ id: String) {
+        guard let i = model.state?.reviews?.firstIndex(where: { $0.id == id }) else { return }
         if i >= ReviewMapContent.initial { allReviews.wrappedValue = true }
         model.sessionsView = .map
-        target.wrappedValue = ReviewMapContent.anchor(session)
+        target.wrappedValue = ReviewMapContent.anchor(id)
     }
 
     /// 标题、「按时间」「按金额」、「刷新」（和折合金额页的一样：统计一遍，会话也跟着更新），一句说明（数字是什么、多久以前统计的），
@@ -277,7 +277,7 @@ private struct CostSessionRow: View {
     let currency: String
     let now: Double
     let open: Bool
-    /// 到评审导图里看这个（Claude Code 的会话 id）
+    /// 到评审导图里看这个（ReviewedSession.id：工具和会话的 id）
     let showReview: (String) -> Void
     let toggle: () -> Void
     /// 鼠标在不在这一行上
@@ -378,8 +378,8 @@ private struct CostSessionRow: View {
     /// 展开以后：左边一栏说明、右边是 cca 给的数（可以选中复制），下面几句说明和两个操作
     private var details: some View {
         let s = session
-        // 评审过的会话在导图里的那一项；是评审自己的对话时，被评审的那个会话的
-        let review = (s.reviewed != nil ? s.sessionID : s.reviewOf?.session).flatMap { id in model.state?.reviews?.first { $0.session == id } }
+        // 评审过的会话在导图里的那一项；是评审自己的对话时，被评审的那个会话的（工具和会话的 id 都对上：两种工具的会话 id 可能一样）
+        let review = (s.reviewed != nil ? s.id : s.reviewOf?.id).flatMap { id in model.state?.reviews?.first { $0.id == id } }
         let rows: [(String, String)] = [
             ("时间", Texts.costSessionSpan(s, now: now)),
             ("token", Texts.costSessionTokens(s)),
@@ -408,7 +408,7 @@ private struct CostSessionRow: View {
             }
             HStack(spacing: 8) {
                 if let review {
-                    RowAction("看评审导图", systemImage: "arrow.triangle.branch") { showReview(review.session) }
+                    RowAction("看评审导图", systemImage: "arrow.triangle.branch") { showReview(review.id) }
                 }
                 RowAction("复制会话 ID", systemImage: "doc.on.doc") { model.copy(s.sessionID) }
                     .help("复制这个会话的 ID：" + s.sessionID)

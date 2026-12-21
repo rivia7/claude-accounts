@@ -5,6 +5,10 @@ import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.Review
+import com.cca.remote.kit.ReviewDecision
+import com.cca.remote.ui.Texts
+import com.cca.remote.ui.reviewDecided
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -58,6 +62,15 @@ interface TerminalLink {
 
     /** 接着、直接连着那台电脑（局域网直连，Attachment.direct），不经服务器中转；演示的总是 false */
     val direct: Boolean
+
+    /**
+     * 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话，接上时说一次、变了再说，Attachment.onReview）：null 是没有了。
+     * 演示的那个 Codex 会话一接上就有一份
+     */
+    var onReview: (Review?) -> Unit
+
+    /** 定显示着的那几条交不交（REVIEW_SET，Attachment.decideReview）：done 在主线程上回宿主回的结果；演示的过一会儿说定下了 */
+    fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit)
 }
 
 /** kit 的 Attachment 当 TerminalLink 用（Swift 里是 extension Attachment: TerminalLink） */
@@ -127,6 +140,14 @@ class AttachmentLink(private val a: Attachment) : TerminalLink {
     override fun pasteImage(data: ByteArray): ImagePaste? = a.pasteImage(data)
 
     override val direct: Boolean get() = a.direct
+
+    override var onReview: (Review?) -> Unit
+        get() = a.onReview
+        set(v) {
+            a.onReview = v
+        }
+
+    override fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) = a.decideReview(send, ids, done)
 }
 
 /** 终端那一页看的：接着的会话（列表里新查到的说明换上）、连接的状态、退出码、会话的内容简介 */
@@ -142,6 +163,15 @@ data class TermUi(
     val resuming: Boolean = false,
     /** 点了「结束会话」、送出去了：结束时不说退出码（是这台手机让它结束的） */
     val ending: Boolean = false,
+    /**
+     * 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话，接上时有就说、变了再说；只看的也收得到）：没有、还没说是 null。
+     * 每次接上时先清掉（断着的时候别处定过了的话宿主不再说），宿主那时还有的接着就说
+     */
+    val review: Review? = null,
+    /** 点了「交给 …」「不交」、等宿主回话（那两个按钮先灰着） */
+    val reviewDeciding: Boolean = false,
+    /** 定了以后宿主回的那一句（ReviewStrip 在那一排说，过 REVIEW_SAID_MS 收起） */
+    val reviewSaid: String? = null,
 ) {
     val isOpen: Boolean get() = state == Attachment.State.Open
 
@@ -275,6 +305,34 @@ class TerminalSession(
         refused?.let { onPasted?.invoke(it) }
     }
 
+    /** 能定评审的意见交不交：能操作、接着，宿主列出了是哪几条（只看的只看得到那一句，没有按钮） */
+    val canDecideReview: Boolean get() = !readOnly && isOpen && !ui.value.review?.ids.isNullOrEmpty()
+
+    private var reviewSaidJob: Job? = null
+
+    /**
+     * 点了「交给 …」「不交」（send：交）：定的是显示着的那几条（Review.ids），交的随会话里的下一句话带去。等宿主回话时按钮灰着，回了在那一排说一句
+     * （Texts.reviewDecided），过几秒收起；定下了的宿主接着说没有了（REVIEW 是空的），那一排就没了
+     */
+    fun decideReview(send: Boolean) {
+        val r = ui.value.review ?: return
+        val l = link ?: return
+        if (!canDecideReview || ui.value.reviewDeciding) return
+        mutable.update { it.copy(reviewDeciding = true) }
+        l.decideReview(send, r.ids) answered@{ d ->
+            mutable.update { it.copy(reviewDeciding = false) }
+            // 等着的时候断了（也算没有回应）：上面那一句说着断了，不再说评审
+            if (d == ReviewDecision.Off && !isOpen) return@answered
+            val said = Texts.reviewDecided(d, send, r.to) ?: return@answered
+            mutable.update { it.copy(reviewSaid = said) }
+            reviewSaidJob?.cancel()
+            reviewSaidJob = scope.launch {
+                delay(REVIEW_SAID_MS)
+                mutable.update { it.copy(reviewSaid = null) }
+            }
+        }
+    }
+
     /** 列表里新查到的这个会话的说明（同一个会话）：换上 */
     fun adopt(s: RemoteSession) {
         if (s.sid != session.sid || s == session) return
@@ -314,6 +372,7 @@ class TerminalSession(
         l.onNote = { n -> if (link === l) noted(n) }
         l.onTopic = { t -> if (link === l) mutable.update { it.copy(hostTopic = t) } }
         l.onPasted = { r -> if (link === l) onPasted?.invoke(r) }
+        l.onReview = { r -> if (link === l) mutable.update { it.copy(review = r) } }
         link = l
         if (filling) l.fill(true)
         l.start()
@@ -324,12 +383,14 @@ class TerminalSession(
      * 可能正写到一条序列的半中间）、RIS（整个复位）——不然重放的叠在原来的画面上（网页端、iPhone 也这样）
      */
     private fun changed(s: Attachment.State) {
-        if (s == Attachment.State.Open) {
+        val open = s == Attachment.State.Open
+        if (open) {
             if (everOpen) output(byteArrayOf(0x18, 0x1b, 0x63))
             everOpen = true
         }
-        val direct = s == Attachment.State.Open && link?.direct == true
-        mutable.update { it.copy(state = s, direct = direct) }
+        val direct = open && link?.direct == true
+        // 等着定的意见照这一次接上以后宿主说的（接上的消息排在宿主说的前面）
+        mutable.update { it.copy(state = s, direct = direct, review = if (open) null else it.review) }
     }
 
     private fun hostSized(c: Int, r: Int) {
@@ -420,5 +481,8 @@ class TerminalSession(
     companion object {
         /** 回到前台以后这么久里正在重新接上的不说断了（Attachment.nudge 看连接还活不活着要 3 秒，接上一般一两秒） */
         const val RESUME_GRACE_MS = 5_000L
+
+        /** 定了评审的意见以后那一句说多久（iPhone 的 reviewSaidFor） */
+        const val REVIEW_SAID_MS = 4_000L
     }
 }

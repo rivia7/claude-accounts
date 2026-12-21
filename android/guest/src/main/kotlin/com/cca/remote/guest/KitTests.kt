@@ -244,6 +244,7 @@ fun kitTests(input: File, output: File): Int {
             listOf(ImagePaste.Pasted, ImagePaste.Big, ImagePaste.Kind, ImagePaste.Tool, ImagePaste.Save, ImagePaste.Save),
         "PASTED 的那个字节",
     )
+    reviewWaitChecks()
 
     // 握手和记录：kit::spec 扮演宿主
     val c = jsonObject(v["chan"])
@@ -664,6 +665,7 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Model("a b"))) == null && mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Effort("HIGH"))) == null,
         "MANAGE：换评审的模型、思考强度、快速模式（编号不对、名字发不了的不发）",
     )
+    reviewerToolChecks(macc, macc2)
     relayChecks()
     swarmChecks()
     fingerprintChecks(macc)

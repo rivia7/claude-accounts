@@ -214,10 +214,10 @@ object TestDriver {
                 model.setTab(AppTab.Sessions)
                 model.setSorting(false)
             }
-            "accounts", "account", "account-cost", "account-fp", "stats", "cost", "cost-sessions", "cost-sessions-usd", "review-map", "sharing", "manage-ask",
-            "alias-teams", "alias-ask" ->
+            "accounts", "account", "account-cost", "account-fp", "stats", "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "sharing",
+            "manage-ask", "alias-teams", "alias-ask" ->
                 accountPage(model, e, screen)
-            "terminal", "terminal-full", "terminal-view", "terminal-keys" -> demoTerminal(model, e.getString("screen") ?: "")
+            "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
             "launch", "reorder", "browser-pick", "browsers", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
@@ -351,7 +351,7 @@ object TestDriver {
         val tab = when (screen) {
             "accounts", "account", "account-fp", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
             "stats" -> AppTab.Stats
-            "cost", "cost-sessions", "cost-sessions-usd", "review-map", "account-cost" -> AppTab.Cost
+            "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "account-cost" -> AppTab.Cost
             else -> AppTab.Sharing
         }
         model.setTab(tab)
@@ -376,9 +376,10 @@ object TestDriver {
                 model.setCostSessionOrder(CostSessionOrder.Usd)
                 model.push(tab, PageRoute.CostSessions)
             }
-            "review-map" -> {
-                // 同一页的评审导图，点开头一个评审
+            "review-map", "review-guide" -> {
+                // 同一页的评审导图，点开头一个评审；「并行评审怎么用」照没点过的（有评过的会话：收着），review-guide 是点开了的样子
                 model.setSessionsMode(SessionsMode.Map)
+                model.setReviewGuideOpen(if (screen == "review-guide") true else null)
                 model.setCostSessionsOpenOne(true)
                 model.push(tab, PageRoute.CostSessions)
             }
@@ -592,14 +593,19 @@ object TestDriver {
         return t
     }
 
-    /** 截图用（演示模式）：接入第一台电脑的一个会话（terminal-view 是只让看的那个），等演示的输出放完；terminal-keys 再收起键盘 */
+    /**
+     * 截图用（演示模式）：接入第一台电脑的一个会话（terminal-view 是只让看的那个，terminal-review 是并行评审有意见等着定的那个 Codex 会话：
+     * 演示的 DemoReview），等演示的输出放完；terminal-keys 再收起键盘
+     */
     private suspend fun demoTerminal(model: AppModel, screen: String) {
         val view = screen == "terminal-view"
+        val review = screen == "terminal-review"
         var target: Pair<Peer, RemoteSession>? = null
         for (i in 0 until 50) {
             val s = model.state.value
             val p = s.peers.firstOrNull()
-            target = p?.let { s.listings[it.pid] }?.sessions?.firstOrNull { it.attachable && it.info.viewOnly == view }?.let { p to it }
+            target = p?.let { s.listings[it.pid] }?.sessions?.firstOrNull { it.attachable && it.info.viewOnly == view && (!review || it.info.review != null) }
+                ?.let { p to it }
             if (target != null) break
             delay(100)
         }

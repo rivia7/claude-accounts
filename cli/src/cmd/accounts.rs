@@ -184,8 +184,8 @@ pub fn cmd_env(args: &[String]) -> R<()> {
         // 这次用普通屏幕（remote/manage.rs 的 inline_screen：远程启动的会话、cca remote inline on）：run_account 照它给 py launch-args
         // 加 --inline（Codex、agy）；Claude Code 的在下面的 ACC_ARGS 里
         ("ACC_INLINE", V::from(if super::remote::inline_screen() { "1" } else { "" })),
-        // 选了并行评审的账号（cca reviewer）：run_account 启动 Claude Code 的会话前调 review_prepare
-        ("CFG_REVIEWER", V::from(if super::review::is_on(&c) { "1" } else { "" })),
+        // 这种工具的会话选了并行评审的账号（cca [codex|agy] reviewer）：run_account 启动会话前调 review_prepare
+        ("CFG_REVIEWER", V::from(if super::review::is_on(&c, t()) { "1" } else { "" })),
     ]);
     sh_array("ACC_ARGS", &t().run_args(&key, &v));
     sh_array("ACC_FLAGS", &t().flags());
@@ -221,8 +221,7 @@ pub fn api_settings(key: &str, v: &Dict) -> String {
 
 /// `api_settings` 的那一份，还没写成 JSON（`run_args` 还要往里加）
 fn api_settings_dict(key: &str, v: &Dict) -> Dict {
-    let helper = format!("{} _api-key {}", sh_quote(&SELF_PATH), sh_quote(&acct_id(key, t())));
-    let settings = dict! { "apiKeyHelper" => helper, "env" => api_env(v) };
+    let settings = api_base_settings(key, v);
     if let Some(h) = claude_hooks(key) {
         settings.set("hooks", h);
     }
@@ -241,6 +240,12 @@ pub fn session_hook(key: &str) -> Option<Dict> {
     let command = format!("{} _session-start {}", sh_quote(&SELF_PATH), sh_quote(&acct_id(key, t())));
     let hook = dict! { "type" => "command", "command" => command, "timeout" => 10 };
     Some(dict! { "SessionStart" => crate::list![dict! { "hooks" => crate::list![hook] }] })
+}
+
+/// 第三方 API 账号的地址、模型和 apiKeyHelper（不带钩子：并行评审的 Claude Code 只要这几样，review/claude.rs）
+pub(crate) fn api_base_settings(key: &str, v: &Dict) -> Dict {
+    let helper = format!("{} _api-key {}", sh_quote(&SELF_PATH), sh_quote(&acct_id(key, t())));
+    dict! { "apiKeyHelper" => helper, "env" => api_env(v) }
 }
 
 /// 经 --settings 交给 Claude Code 的全部 hooks：session_hook，再加 cca 自己带的「做完了 / 在等你」（remote/hook.rs：Stop、
@@ -1495,6 +1500,8 @@ impl Tool {
             // 远程会话开着时还有「做完了 / 在等你」），官方账号的还有 cca 的状态栏（meter/claude.rs 的 status_line：本次金额、
             // 5 小时 / 每周的额度），第三方 API 账号的还有地址、模型和 apiKeyHelper；这次用普通屏幕时（remote/manage.rs 的
             // inline_screen）再加 tui：default 是不进全屏的那一种（盖过共享 settings.json 里的 "tui": "fullscreen"，实测 2.1.337）
+            // 并行评审的那个 Claude Code（review.rs 的 is_reviewer）：这些都不加，它的限制、第三方 API 账号的地址和 key 在 launch_args 里
+            Kind::Claude if super::review::is_reviewer() => Vec::new(),
             Kind::Claude => {
                 let mut out = cca_dir_args(key);
                 let s = match v.as_dict() {

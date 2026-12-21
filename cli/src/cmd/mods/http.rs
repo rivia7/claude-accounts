@@ -120,6 +120,36 @@ pub fn refuse(status: &str) -> Vec<u8> {
     format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").into_bytes()
 }
 
+/// 这一头发一个 `POST`、等回话（钩子用：review/hook.rs）：回话的内容。连不上、wait 秒内没回完、不是 200 是 None。回话的样子和请求一样
+/// （头一行是 `HTTP/1.1 200 OK`），照 `take_request` 拆
+pub fn post(sock: &str, target: &str, body: &[u8], wait: f64) -> Option<Vec<u8>> {
+    use std::io::{Read, Write};
+    let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(wait);
+    let mut s = UnixStream::connect(sock).ok()?;
+    let t = Some(std::time::Duration::from_secs_f64(wait.max(0.01)));
+    s.set_read_timeout(t).ok()?;
+    s.set_write_timeout(t).ok()?;
+    let head = format!(
+        "POST {target} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).ok()?;
+    s.write_all(body).ok()?;
+    let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+    loop {
+        if let Some(r) = take_request(&mut got).ok()? {
+            return (r.target == "200").then_some(r.body);
+        }
+        if std::time::Instant::now() > until {
+            return None;
+        }
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

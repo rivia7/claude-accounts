@@ -241,7 +241,8 @@ pub fn codex_probe(bin_: &str) -> Dict {
     let version = ver.last().copied().unwrap_or("");
     // 看板的钩子：认那个 -c（不认的配置项 codex 报错退出），探测时的钩子不会跑（features list）
     let hooks = since(version, CODEX_HOOKS_SINCE) && {
-        let arg = crate::cmd::swarm::inject::codex_hooks_arg(&"0".repeat(16), "w1");
+        let arg = crate::cmd::swarm::inject::codex_hooks_arg(&crate::cmd::swarm::inject::codex_hooks(&"0".repeat(16), "w1"));
+        let arg = arg.unwrap_or_default();
         let (rc, out) = run(&["-c", &arg, "features", "list"]);
         rc == 0 && !text::strip(&out).is_empty()
     };
@@ -380,8 +381,10 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool)
     if !codex_interactive(user) {
         return Vec::new();
     }
-    // 多账号协作的领队、队员：看板的三个钩子（带着信任记录，不弹「Hooks need review」）。认它的版本才加（`codex_probe` 的 hooks）
+    // 多账号协作的领队、队员：看板的三个钩子（带着信任记录，不弹「Hooks need review」）；并行评审开着的会话：评审的两个（review/hook.rs，
+    // 队员、评审自己不评）。认钩子的版本才加（`codex_probe` 的 hooks）
     let board = crate::cmd::swarm::inject::member();
+    let review = super::review::hook::codex_wanted();
     let official = codex_official(key);
     let run = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on() && official);
     // 第三方 API 账号：折合金额开着时（本次金额不显示）带 `--mark 账号目录名 进程号`，每一轮做完了记下这个对话在它下面运行过
@@ -389,13 +392,19 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool)
     let mark =
         crate::cmd::meter::run_pid().filter(|_| !official && crate::cmd::meter::meter_mode() != crate::cmd::meter::Meter::Off);
     let notify = hosted || super::remote::popup_on() || run.is_some() || mark.is_some();
-    if !(notify || inline || board.is_some()) {
+    if !(notify || inline || board.is_some() || review) {
         return Vec::new();
     }
     let probe = codex_probe(&env_or_empty("CCA_BIN"));
     let mut out = Vec::new();
-    if let Some((id, me)) = board.as_ref().filter(|_| probe.truthy("hooks")) {
-        out.extend(["-c".to_string(), crate::cmd::swarm::inject::codex_hooks_arg(id, me)]);
+    if probe.truthy("hooks") {
+        let mut hooks = board.as_ref().map(|(id, me)| crate::cmd::swarm::inject::codex_hooks(id, me)).unwrap_or_default();
+        if review {
+            hooks.extend(super::review::hook::codex_hooks());
+        }
+        if let Some(arg) = crate::cmd::swarm::inject::codex_hooks_arg(&hooks) {
+            out.extend(["-c".to_string(), arg]);
+        }
     }
     if inline && probe.truthy("inline") && !user.iter().any(|a| a == "--no-alt-screen") {
         out.push("--no-alt-screen".to_string());

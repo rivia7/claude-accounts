@@ -291,6 +291,10 @@ final class AppModel {
     var sessionsMode: SessionsMode {
         didSet { UserDefaults.standard.set(sessionsMode.rawValue, forKey: "sessionsMode") }
     }
+    /// 评审导图顶上的「并行评审怎么用」点开、收起过（Mac App 的 reviewGuideOpen），记着；nil 是没点过：还没有评过的会话时展开着，有了就收起
+    var reviewGuideOpen: Bool? {
+        didSet { UserDefaults.standard.set(reviewGuideOpen.map { $0 ? "open" : "closed" }, forKey: "reviewGuide") }
+    }
     /// 会话用量按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
     /// （Pages.costSessionsOfferUSD）
     var costSessionOrder: CostSessionOrder {
@@ -357,6 +361,11 @@ final class AppModel {
         keysPinned = d.object(forKey: "keysPinned") == nil || d.bool(forKey: "keysPinned")
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
         sessionsMode = SessionsMode(rawValue: d.string(forKey: "sessionsMode") ?? "") ?? .usage
+        switch d.string(forKey: "reviewGuide") {
+        case "open": reviewGuideOpen = true
+        case "closed": reviewGuideOpen = false
+        default: reviewGuideOpen = nil
+        }
         costSessionOrder = CostSessionOrder(rawValue: d.string(forKey: "costSessionOrder") ?? "") ?? .time
         let name = Texts.nonEmpty(d.string(forKey: "deviceName")) ?? Self.defaultName
         deviceName = name
@@ -956,8 +965,8 @@ final class AppModel {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
              .browserRestore(let a, _, _), .browserConfig(let a, _, _), .browserPick(let a, _, _, _), .browserKernel(let a, _): id = a
-        case .reviewer(let a), .browserSync(let a, _): id = a
-        case .reviewerKnob(let a, _): id = a
+        case .reviewer(let a, _), .browserSync(let a, _): id = a
+        case .reviewerKnob(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .browserSyncNow, .relayUse,
              .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
         }
@@ -1508,6 +1517,16 @@ final class TerminalSession: Identifiable, Hashable {
     private(set) var exitCode: Int32?
     /// 宿主说的内容简介（TOPIC：接上时说一次、变了再说）；还没说过（旧版的宿主、正在接）是 nil
     private(set) var hostTopic: String?
+    /// 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话，接上时有就说、变了再说；只看的也收得到）：没有、还没说是 nil。
+    /// 每次接上时先清掉（断着的时候别处定过了的话宿主不再说），宿主那时还有的接着就说
+    private(set) var review: Review?
+    /// 点了「交给 …」「不交」、等宿主回话（那两个按钮先灰着）
+    private(set) var reviewDeciding = false
+    /// 定了以后宿主回的那一句（ReviewStrip 在那一排说，过 reviewSaidFor 秒收起）
+    private(set) var reviewSaid: String?
+    @ObservationIgnored private var reviewSaidTask: Task<Void, Never>?
+    /// 定了以后那一句说多久（秒）
+    static let reviewSaidFor = 4.0
     @ObservationIgnored private let backend: Backend
     @ObservationIgnored private var link: TerminalLink?
     /// 终端的字节交给谁（TerminalSurface 接上以后设）：at 不是 nil 的是回放的一段，会话照这么大时写的（Attachment.onPast：终端先排成
@@ -1585,6 +1604,31 @@ final class TerminalSession: Identifiable, Hashable {
         }
         if let refused { onPasted?(refused) }
     }
+    /// 能定评审的意见交不交：能操作、接着，宿主列出了是哪几条（只看的只看得到那一句，没有按钮）
+    var canDecideReview: Bool { !readOnly && isOpen && !(review?.ids.isEmpty ?? true) }
+
+    /// 点了「交给 …」「不交」（send：交）：定的是显示着的那几条（Review.ids），交的随会话里的下一句话带去。等宿主回话时按钮灰着，回了在那一排说一句
+    /// （Texts.reviewDecided），过几秒收起；定下了的宿主接着说没有了（REVIEW 是空的），那一排就没了
+    func decideReview(send: Bool) {
+        guard let r = review, canDecideReview, !reviewDeciding, let link else { return }
+        reviewDeciding = true
+        Task { [weak self] in
+            let d = await link.decideReview(send: send, ids: r.ids)
+            guard let self else { return }
+            self.reviewDeciding = false
+            // 等着的时候断了（也算没有回应）：上面那一句说着断了，不再说评审
+            if d == .off, !self.isOpen { return }
+            guard let said = Texts.reviewDecided(d, send: send, to: r.to) else { return }
+            self.reviewSaid = said
+            self.reviewSaidTask?.cancel()
+            self.reviewSaidTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.reviewSaidFor))
+                guard !Task.isCancelled else { return }
+                self?.reviewSaid = nil
+            }
+        }
+    }
+
     /// 点了「结束会话」、送出去了：结束时不说退出码（是这台手机让它结束的）
     private(set) var ending = false
 
@@ -1629,6 +1673,7 @@ final class TerminalSession: Identifiable, Hashable {
         l.onNote = { [weak self, weak l] n in if let self, self.link === l { self.noted(n) } }
         l.onTopic = { [weak self, weak l] t in if let self, self.link === l { self.hostTopic = t } }
         l.onPasted = { [weak self, weak l] r in if let self, self.link === l { self.onPasted?(r) } }
+        l.onReview = { [weak self, weak l] r in if let self, self.link === l { self.review = r } }
         link = l
         if filling { l.fill(true) }
         l.start()
@@ -1641,6 +1686,8 @@ final class TerminalSession: Identifiable, Hashable {
         if s == .open {
             if everOpen { output([0x18, 0x1B, 0x63]) }
             everOpen = true
+            // 等着定的意见照这一次接上以后宿主说的（接上的消息排在宿主说的前面）
+            review = nil
         }
         direct = s == .open && link?.direct == true
         state = s

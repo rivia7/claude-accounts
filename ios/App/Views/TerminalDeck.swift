@@ -221,6 +221,7 @@ struct TerminalPane: View {
         VStack(spacing: 0) {
             header
             TerminalStatusBar(session: session)
+            ReviewStrip(session: session)
             TerminalHost(session: session, autofocus: focused, keysPinned: model.keysPinned, onFocus: { model.focus(session) })
                 .background(Color(uiColor: TerminalSurface.background))
                 .accessibilityLabel("终端：" + Texts.sessionName(session.session))

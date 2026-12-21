@@ -21,7 +21,7 @@ use kit::relay::{cols, has, matches, named_like, names, only, parsed, rows_of, s
 use kit::relay::{Base, Popen, Reader, RelayOpts, RelayServer, SpecPeer};
 use kit::relay::{
     DETACH, EXIT, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, HELLO, IMAGE, INPUT, OUTPUT, PAST, PASTED, RENAME, RENAMED, RESIZE,
-    TOPIC,
+    REVIEWED, REVIEW_SET, TOPIC,
 };
 use kit::term::{self, Term};
 use kit::{case, crypto, list, obj, spec};
@@ -1325,7 +1325,7 @@ fn what_the_other_side_may_do(t: &mut Ctx) {
     assert_eq!(h.wait(), 0);
 }
 
-/// 另一头是照文档独立实现的那一份：能和 cca 配对、握手、收发；宿主那头的规矩不靠接入方自觉
+/// 另一头是照文档独立实现的那一份：能和 cca 配对、握手、收发；宿主那头的规矩不靠接入方自觉（只让看的改不了窗口大小、结束不了会话、定不了评审的意见）
 fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     let (fx, a, b, _asked) = client_fx(t);
     let other = fx.device("other");
@@ -1384,6 +1384,11 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     h.send("title ✳ 修 登录\n");
     h.expect_since("<title>", at);
     assert_eq!(r.frame_of(TOPIC), "修 登录".as_bytes());
+    // 远程会话里并行评审的按钮（REVIEW_SET）：能操作的转给宿主，宿主回 REVIEWED（这个会话没开评审：2）
+    r.send(&frame(REVIEW_SET, br#"{"send":true,"ids":[1]}"#));
+    r.send(&frame(INPUT, b"say after-review\n"));
+    r.until(|out| has(out, "<after-review>"));
+    assert_eq!(r.frame_of(REVIEWED), [2], "没开评审");
     let work = relay::work(&a);
     for word in ["example.com", work.to_str().expect("临时目录的路径是 UTF-8"), "\"pid\""] {
         assert!(!has(&r.raw, word), "{word}");
@@ -1419,6 +1424,7 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     r.send(&frame(INPUT, b"say forced-input\n"));
     r.send(&frame(RESIZE, &[0, 2, 0, 2]));
     r.send(&frame(0x07, b""));
+    r.send(&frame(REVIEW_SET, br#"{"send":false}"#));
     h.send("say host-typed\n");
     r.until(|out| has(out, "<host-typed>"));
     h.expect_since("<host-typed>", mark);
@@ -1432,7 +1438,7 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     h.send("exit 3\n");
     assert_eq!(h.wait(), 3, "只让看的要结束会话不算：会话照常，最后是它自己退出的");
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 3>"));
-    assert_eq!(r.kinds, BTreeSet::from([OUTPUT, TOPIC, EXIT]));
+    assert_eq!(r.kinds, BTreeSet::from([OUTPUT, TOPIC, EXIT]), "只看的定评审的意见（REVIEW_SET）不转：没有 REVIEWED");
     assert_eq!(r.frame_of(TOPIC), "修 登录".as_bytes(), "只看的也知道内容简介（会话的说明里本来就给了它）");
 }
 

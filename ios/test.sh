@@ -162,7 +162,7 @@ SIM="$UDID"
 shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台模拟器上；有终端的等它接上、画出来）
 	local wait=3
 	# 看板要展开一条的全文：再进一次启动器（同一台手机两次要隔 3.2 秒）
-	case "$1" in terminal | terminal-full | terminal-keys | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board) wait=7 ;; esac
+	case "$1" in terminal | terminal-full | terminal-keys | terminal-review | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board) wait=7 ;; esac
 	xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
 	xcrun simctl launch "$SIM" "$BUNDLE" -demo "${@:2}" >/dev/null
 	sleep "$wait"
@@ -211,6 +211,9 @@ for mode in light dark; do
 	shot alias-ask -screen alias-ask -tips off
 	shot reorder -screen reorder
 	shot list-manage -screen list-manage
+	# 并行评审：Codex 的会话里评审有意见等着定（终端上面那一排「交给 ChatGPT」「不交」）；评审导图顶上的「并行评审怎么用」点开了的样子
+	shot terminal-review -screen terminal-review -tips off
+	shot review-guide -screen review-guide -tips off
 	# 多账号协作：领队那一行的「看板」（展开另存了全文的那一条）、「⋯」里的「判别器…」（在改一类）
 	shot swarm-board -screen swarm-board
 	shot swarm-route -screen swarm-route

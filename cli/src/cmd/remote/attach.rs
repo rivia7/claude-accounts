@@ -720,6 +720,90 @@ pub fn cmd_remote_rename(args: &[String]) -> R<()> {
     }
 }
 
+/// `remote-review 会话编号的前几位 pass|decline [意见的编号…]`：定一个 Codex、Antigravity 会话里并行评审等着的意见交不交给会话里的模型
+/// （远程会话里的按钮：Mac App 照 `remote list --json` 的 `review` 显示，按了跑它；手机上的在终端里直接发 `REVIEW_SET`）。这台机器上的经
+/// 宿主的 socket；别的机器上的经服务器（这台机器要能操作它：说明里有 `review` 才给），不用接进会话。编号是 `review.items[].id`
+/// （没写是现在等着的全部）。交的随会话的下一句话带去。stdout 一句话；退出码照 `remote-rename` 的，67 是没有等着定的意见（别处定过了、
+/// 这个会话没开评审、只让看），1 说了以后没回话、评审没有回应
+pub fn cmd_remote_review(args: &[String]) -> R<()> {
+    const USAGE: &str =
+        "用法：cca remote review 会话编号的前几位 pass|decline [意见的编号…]（pass 交给会话里的模型，decline 不交）";
+    let usage = || {
+        crate::err!("{USAGE}");
+        exit(EXIT_USAGE)
+    };
+    let [prefix, verb, ids @ ..] = args else { return usage() };
+    if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return usage();
+    }
+    let send = match verb.as_str() {
+        "pass" => true,
+        "decline" => false,
+        _ => return usage(),
+    };
+    let Some(ids) = ids.iter().map(|s| s.parse::<i64>().ok().filter(|n| *n >= 0)).collect::<Option<Vec<i64>>>() else {
+        return usage();
+    };
+    let all = peers::load();
+    let (target, srv) = match pick_for(Some(prefix), &all, "定", "cca remote review 编号 pass|decline")? {
+        Ok(t) => t,
+        Err(code) => return exit(code),
+    };
+    let none = || {
+        crate::err!("这个会话没有等着定的评审意见（定过了，或者没开并行评审）");
+        exit(EXIT_CANT)
+    };
+    let (mut wire, to) = match &target {
+        Target::Near(s) => {
+            let Some(r) = &s.review else { return none() };
+            let conn = local::connect(&local::dir(), &format!("{}.sock", local::short(&s.meta.sid))).and_then(Conn::new);
+            let Ok(conn) = conn else {
+                crate::err!("连不上这个会话（它可能刚结束）");
+                return exit(EXIT_NOT_FOUND);
+            };
+            (Wire::Near(conn), r.to.clone())
+        }
+        Target::Far(f) => {
+            if f.view_only {
+                crate::err!("「{}」只让这台机器看这个会话，定不了评审的意见", f.peer);
+                return exit(EXIT_CANT);
+            }
+            let Some(r) = &f.review else { return none() };
+            let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
+            let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
+                crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
+                return exit(EXIT_RELAY);
+            };
+            match dial_far(f, peer, &secret, srv)? {
+                Ok(t) => (Wire::Far(Box::new(t)), r.to.clone()),
+                Err(m) => {
+                    crate::err!("{}{}", if m.dialed { "没接上：" } else { "" }, m.why);
+                    return exit(m.code);
+                }
+            }
+        }
+    };
+    wire.send(&local::frame(local::REVIEW_SET, &local::ReviewSet { send, ids }.to_json()));
+    let got = wait_for(&mut wire, local::REVIEWED, 15.0);
+    wire.close();
+    match got.and_then(|b| b.first().copied()) {
+        Some(local::REVIEW_OK) if send => {
+            crate::out!("评审的意见定了交给 {to}：随下一句话带去");
+            Ok(())
+        }
+        Some(local::REVIEW_OK) => {
+            crate::out!("评审的意见定了不交给 {to}");
+            Ok(())
+        }
+        Some(local::REVIEW_STALE) => {
+            crate::err!("说的那几条已经不在等了（别处定过了，或者评审换了一轮）");
+            exit(EXIT_CANT)
+        }
+        Some(_) => die("评审没有回应：这个会话的并行评审可能刚关掉了"),
+        None => die("说了以后没有回话：会话可能刚结束，或者那台机器没有回应（cca remote list 看它还在不在）"),
+    }
+}
+
 /// 说完以后等宿主回一帧 kind（最多 secs 秒），交出它的内容；连接断了、没等到是 None。别的帧不管
 fn wait_for(wire: &mut Wire, kind: u8, secs: f64) -> Option<Vec<u8>> {
     let deadline = monotonic() + secs;

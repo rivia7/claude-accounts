@@ -12,7 +12,7 @@ use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Style, Value};
 use kit::proc::{Cmd, Output};
 use kit::term::{self, Term};
-use kit::{case, list};
+use kit::{case, list, reviewfake};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -37,6 +37,7 @@ pub const MODULE: Module = Module {
         case!(attach_from_a_terminal_the_app_owns),
         case!(attach_errors),
         case!(end_a_session),
+        case!(review_buttons),
         case!(a_host_that_does_not_answer_is_not_cleaned_up),
         case!(headless_sessions),
         case!(switch),
@@ -621,6 +622,69 @@ fn end_a_session(t: &mut Ctx) {
         assert_eq!(fx.files(), NO_FILES);
         assert_eq!(fx.run_helper(&["remote-end", sid]).status.py(), 65, "已经结束的：没有这个会话");
     });
+}
+
+/// 远程会话里并行评审的按钮（docs/dev/review.md「远程会话里的按钮」）：Codex、agy 的会话的接收进程在说明里写着等着定的意见（`review`），
+/// 宿主照它告诉各处（remote list 的 `review`）；`cca remote review 编号 pass|decline [编号…]` 经宿主交给接收进程（`op` 是 `button`），
+/// 回一句话。说的那几条已经不在等了、没有等着的是 67，接收进程不回话的说没有回应。接收进程是这里假的：说明文件加一个 socket，
+/// 启动会话的 cca 是宿主的上一层（这里就是测试程序自己）
+fn review_buttons(t: &mut Ctx) {
+    let fx = Fx::new(t, false);
+    let mut h = fx.term(&["remote-host", "codex", "乙(b@example.com)", "乙", "--", fx.client.as_str()], 24, 80);
+    h.expect("<ready");
+    let sid = only(fx.metas(h.pid()))["sid"].str().to_string();
+    let short = &sid[..8];
+    let dir = fx.cca.join("review");
+    let sock = reviewfake::sock(t, &fx.cca, "abcdef12");
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = |review: &str| reviewfake::meta("abcdef12", std::process::id(), "codex", review);
+    let waiting =
+        r#", "review": {"to": "ChatGPT", "n": 3, "items": [{"id": 3, "text": "a.rs:1 改错了"}, {"id": 3, "text": "漏了"}]}"#;
+    let rx = reviewfake::Receiver::start(sock.clone());
+    fsx::write(dir.join("abcdef12.json"), meta(waiting));
+    let listed =
+        || json::parse(&fx.run_helper(&["remote-list", "--json", "--local"]).out()).unwrap()["sessions"][0]["review"].clone();
+    let r = wait_for("宿主看到等着定的意见", Duration::from_secs(30), || Some(listed()).filter(|r| *r != Value::Null));
+    assert_eq!(r.compact(), r#"{"to":"ChatGPT","n":3,"items":[{"id":3,"text":"a.rs:1 改错了"},{"id":3,"text":"漏了"}]}"#);
+    assert!(fx.run_helper(&["remote-list"]).out().contains("评审有 3 条意见等着定交不交给 ChatGPT"));
+    // 交：经宿主说给接收进程，回一句话
+    let r = fx.run_helper(&["remote-review", short, "pass", "3"]);
+    assert_eq!((r.status.py(), r.out().as_str()), (0, "评审的意见定了交给 ChatGPT：随下一句话带去\n"), "{}", r.err());
+    let said = rx.heard();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].compact(), r#"{"v":1,"op":"button","send":true,"ids":[3]}"#);
+    // 不交、没说编号：是等着的全部（空的）；接收进程说已经不在等了：67
+    rx.answer(r#"{"done": 0}"#);
+    let r = fx.run_helper(&["remote-review", short, "decline"]);
+    assert_eq!((r.status.py(), r.out().as_str()), (67, ""));
+    assert!(r.err().contains("已经不在等了"), "{}", r.err());
+    assert_eq!(rx.heard()[0].compact(), r#"{"v":1,"op":"button","send":false,"ids":[]}"#);
+    // 接收进程不认（不是会话的宿主说的那样）：说没有回应
+    rx.answer(r#"{"done": -1}"#);
+    let r = fx.run_helper(&["remote-review", short, "pass"]);
+    assert_eq!(r.status.py(), 1);
+    assert!(r.err().contains("评审没有回应"), "{}", r.err());
+    // 定完了（说明里没有了）：各处跟着去掉，再按是 67、不去问接收进程
+    fsx::write(dir.join("abcdef12.json"), meta(""));
+    wait_for("等着的意见去掉了", Duration::from_secs(30), || listed() == Value::Null);
+    rx.heard();
+    let r = fx.run_helper(&["remote-review", short, "pass"]);
+    assert_eq!((r.status.py(), r.out().as_str()), (67, ""));
+    assert!(r.err().contains("没有等着定的评审意见"), "{}", r.err());
+    assert!(rx.heard().is_empty());
+    // 用法不对的 64，没有这个会话的 65
+    for bad in [
+        &["remote-review", short][..],
+        &["remote-review", short, "maybe"],
+        &["remote-review", "xyz", "pass"],
+        &["remote-review", short, "pass", "-1"],
+    ] {
+        assert_eq!(fx.run_helper(bad).status.py(), 64, "{bad:?}");
+    }
+    assert_eq!(fx.run_helper(&["remote-review", "ffffffff0000", "pass"]).status.py(), 65);
+    drop(rx);
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
 }
 
 /// 无头的会话（远程启动起的，docs/dev/launch.md）：没有终端，会话编号、窗口大小是给的。客户端退出时还没人接入过：留着

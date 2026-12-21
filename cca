@@ -659,6 +659,8 @@ helper_find || exit 1
 [ "${1:-}" != _swarm-mcp ] || { shift; CCA_SELF="$SELF" exec "$HELPER" swarm-mcp "$@"; }
 # 协作看板的钩子（三种工具的领队、队员在调用工具以后、交进一句话时起它，见辅助程序的 swarm/board.rs）：同上，辅助程序被清掉时才经这里
 [ "${1:-}" != _swarm-hook ] || { shift; CCA_TOOL="${3:-claude}" CCA_SELF="$SELF" exec "$HELPER" swarm-hook "$@"; }
+# 并行评审的钩子（Codex、agy 的会话交进一句话、一轮停下时起它，见辅助程序的 review/hook.rs）：同上
+[ "${1:-}" != _review-hook ] || { shift; CCA_TOOL="${1:-codex}" CCA_SELF="$SELF" exec "$HELPER" review-hook "$@"; }
 # 3.7.6 启动的 Claude Code 会话带着的状态栏命令（那一版用它记下用量，之后改回查用量、不加它了）：这些会话关掉以前还会起它。
 # 带着 --then（用户自己的状态栏命令）时用同一份 JSON 接着运行它（它的输出、退出码就是状态栏，和那一版一样用 bash），不然什么都不输出
 if [ "${1:-}" = _claude-statusline ]; then
@@ -3167,8 +3169,10 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_DIALOG -u CCA_SESSION_LIMIT)   # 图形界面和测试给 cca 的变量不带给工具
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
-	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上
+	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK -u CCA_REVIEW_JOB)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上
 	tool env
+	# 当评审的 Claude Code（辅助程序起的，CCA_REVIEWER）：它的 mod 领要评的内容的 socket 只给它（辅助程序的 review/claude.rs）
+	[ -z "${CCA_REVIEWER:-}" ] || [ "$TOOL" != claude ] || [ -z "${CCA_REVIEW_JOB:-}" ] || SETS+=("CCA_REVIEW_JOB=${CCA_REVIEW_JOB}")
 	# 账号的 Chrome 用的时区（exit_tz_pick）：工具登录时经 BROWSER 调回 cca _browser，它照这个打开（不是 TZ，工具自己不受影响）
 	if [ -n "${EXIT_TZ:-}" ]; then SETS+=(CCA_EXIT_TZ="$EXIT_TZ"); else UNSETS+=(-u CCA_EXIT_TZ); fi
 	if [ -n "${EXIT_MATCH_OK:-}" ]; then SETS+=(CCA_EXIT_MATCH="$EXIT_MATCH_OK"); else UNSETS+=(-u CCA_EXIT_MATCH); fi   # 对不上、同意过的：它再打开浏览器时不问第二遍
@@ -7292,10 +7296,16 @@ session_open() {
 }
 session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）。要紧跟着工具退出：agy 排着的通知到点时照登记在不在看会话结束了没有（agy.rs 的 to_deliver）
 
-cmd_reviewer() {   # cca reviewer [codex[:账号] | agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off] | off | log [--json] | --json：并行评审
-	# （docs/dev/review.md）请哪个账号、用什么模型（config.json 的 reviewer、reviewer_knobs，py reviewer），log 是评过哪些会话。以后启动的 Claude Code 会话
-	# 照它开，关掉、换账号、换模型开着的会话也照新的；Mac App 的设置、手机的远程管理也改它
-	local out use="用法: cca reviewer [codex[:账号] | agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]、cca reviewer off、cca reviewer log"
+cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号]] [--model 模型] [--effort 强度] [--fast on|off] | off | log [--json] | --json：并行评审
+	# （docs/dev/review.md）这种工具的会话请哪个账号（另外两种工具的）、用什么模型（config.json 的 reviewer、reviewer_codex、reviewer_agy、reviewer_knobs，
+	# py reviewer 照 TOOL 认是哪一项），log 是评过哪些会话。以后启动的会话照它开，关掉、换账号、换模型开着的会话也照新的；Mac App 的设置、手机的远程管理也改它
+	local out pre="cca" others
+	case "$TOOL" in
+		codex) pre="cca codex" others="claude[:账号] | agy[:账号]" ;;
+		agy) pre="cca agy" others="claude[:账号] | codex[:账号]" ;;
+		*) others="codex[:账号] | agy[:账号]" ;;
+	esac
+	local use="用法: ${pre} reviewer [${others}] [--model 模型] [--effort 强度] [--fast on|off]、${pre} reviewer off、${pre} reviewer log"
 	case "${1:-}" in
 		"") out=$(py reviewer) || die "没能读 config.json"; say "$out" ;;
 		--json) py reviewer --json || die "没能读 config.json" ;;
@@ -7626,7 +7636,14 @@ cmd_remote() {
 			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }   # 和 die 一样说，退出码照辅助程序的
 			if [ -n "$out" ]; then okay "会话 ${2:0:8} 的别名改成了「${out}」"; gui_done remote_updated "已改名"
 			else okay "会话 ${2:0:8} 的别名去掉了"; gui_done remote_updated "已去掉别名"; fi ;;
-		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		review)   # 定 Codex、Antigravity 会话里并行评审等着的意见交不交给会话里的模型（远程会话里的按钮；docs/dev/review.md「远程会话里的按钮」）。
+			        # 找会话、交给宿主都在辅助程序（remote-review：退出码照 remote-rename 的，67 是没有等着定的）；stdout 是那一句
+			[ $# -ge 3 ] || die "用法：cca remote review 会话编号 pass|decline [意见的编号…]（pass 交给会话里的模型，decline 不交）"
+			shift
+			out=$(py remote-review "$@" 2>&1); rc=$?   # 成了只有 stdout 那一行，没成只有 stderr 的原因
+			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }
+			okay "$out"; gui_done remote_updated "$out" ;;
+		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|review 会话编号 pass|decline|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
 	esac
 }
 
@@ -7842,12 +7859,14 @@ codex_resume() {   # codex_resume 账号键 用户参数…（先 child_env）
 	return 0
 }
 
-review_prepare() {   # 并行评审（cca reviewer 选了账号时）：准备好这个 Claude Code 会话的 mod 和接收进程（辅助程序的 review-open，docs/dev/review.md），经
-	# --plugin-dir 和 CCA_REVIEW_SOCK 交给它；开不了的说一句，会话照常启动。协作的队员、评审自己的会话没有
+review_prepare() {   # 并行评审（cca [codex|agy] reviewer 给这种工具的会话选了账号时）：准备好这个会话的接收进程（辅助程序的 review-open，docs/dev/review.md），
+	# 经 CCA_REVIEW_SOCK 交给会话；Claude Code 的再带上 mod（--plugin-dir），Codex 的钩子 py launch-args 已经加上了，agy 的是全局的插件。开不了的
+	# 说一句，会话照常启动。协作的队员、评审自己的会话没有
 	local REVIEW_MOD="" REVIEW_SOCK="" REVIEW_NOTE=""
-	[ "$TOOL" = claude ] && [ -n "${CFG_REVIEWER:-}" ] && [ -z "${CCA_SWARM_WORKER:-}${CCA_REVIEWER:-}" ] || return 0
+	[ -n "${CFG_REVIEWER:-}" ] && [ -z "${CCA_SWARM_WORKER:-}${CCA_REVIEWER:-}" ] || return 0
 	eval "$(py review-open "$TOOL_BIN" "$$" "$ACC_KEY" "$ACC_NAME" -- "$@")"
-	if [ -n "$REVIEW_MOD" ]; then LAUNCH_ARGS+=("--plugin-dir=${REVIEW_MOD}"); SETS+=("CCA_REVIEW_SOCK=${REVIEW_SOCK}"); fi
+	[ -z "$REVIEW_MOD" ] || LAUNCH_ARGS+=("--plugin-dir=${REVIEW_MOD}")
+	[ -z "$REVIEW_SOCK" ] || SETS+=("CCA_REVIEW_SOCK=${REVIEW_SOCK}")
 	[ -z "$REVIEW_NOTE" ] || warn "$REVIEW_NOTE"
 }
 
@@ -7914,8 +7933,9 @@ run_account() {
 	# 这次用普通屏幕（py env 的 ACC_INLINE：远程启动的会话一直用，在终端里开的照 cca remote inline）：Codex 加 --no-alt-screen，agy 的渲染模式
 	# 是整个全屏的这一次改回默认的；Claude Code 的已经在 ACC_ARGS 的 --settings 里（tui）
 	# 多账号协作的领队（cmd_swarm 设的 SWARM_ID、SWARM_SEAL）：Claude Code 也要经它加上协作的 MCP 服务（辅助程序的 swarm/mcp.rs 的 lead_args）
+	# 并行评审的那个 Claude Code（CCA_REVIEWER）也要：它的限制在这里加
 	LAUNCH_ARGS=(); LAUNCH_NOTE=""; LAUNCH_TMPDIR=""
-	if [ "$TOOL" != claude ] || [ -n "${SWARM_ID:-}" ]; then
+	if [ "$TOOL" != claude ] || [ -n "${SWARM_ID:-}" ] || [ -n "${CCA_REVIEWER:-}" ]; then
 		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} ${SWARM_ID:+--swarm "${SWARM_ID}:${SWARM_SEAL}"} -- "$@")"
 		# 并行评审的那个进程（辅助程序起的，CCA_REVIEWER）：限制（只写得了项目的副本、命令不联网）加不上就不启动；一样都没打印出来（辅助程序自己没跑成）也算没加上
 		if [ -n "${CCA_REVIEWER:-}" ] && { [ -n "$LAUNCH_NOTE" ] || [ ${#LAUNCH_ARGS[@]} -eq 0 ] || [ -z "$LAUNCH_TMPDIR" ]; }; then
@@ -8981,7 +9001,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -11999,6 +12019,9 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	say "  · 本机：${a} ~/.local/bin 里的 cca、${CODEX_ALIAS}、${AGY_ALIAS}，${CCA_HOME} 和各账号的 App 启动器$(gui_ours "$GUI_APP" && printf '，还有图形界面 %s' "$GUI_APP")"
 	say "  · cca 放在别处的也清掉：解出来的辅助程序和缓存$(on_linux || printf '、界面 App 的缓存和设置')、shell 启动文件里 cca 加的那两行（~/.local/bin 里还有别的命令时留着）"
 	[ "$(py cost-hook status 2>/dev/null)" != on ] || say "  · ~/.claude/settings.json：去掉 cca cost hook 加的那条 hook（Claude App 里的会话记下账号），别的设置不动"
+	if [ -e "$HOME/.gemini/config/plugins/cca-review" ] || [ -L "$HOME/.gemini/config/plugins/cca-review" ]; then
+		say "  · ~/.gemini/config：去掉并行评审给 Antigravity 放的插件 cca-review（和 agy 在 config.json 里记下的那一项），别的插件、设置不动"
+	fi
 	say "  · ~/.claude、~/.claude.json、~/.codex 和 ~/.gemini 保持现状（共享主目录本来就是你的数据${backup:+；安装前的备份在打包里}）"
 	[ -z "$wt" ] || say "  · ${C_Y}这些 ChatGPT 账号建的 git 工作树（worktrees）会一起删掉：${wt}。还没提交的改动先处理好${C_0}"
 	[ "$(ask "确认请输入 ${word}: " '')" = "$word" ] || { say "已取消"; return 0; }
@@ -12046,6 +12069,14 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		warn "${out:-没能读取 ~/.claude/settings.json}：里面 cca 加的 hook 没去掉（cca 删掉以后它什么也不做），要的话自己删掉 hooks.SessionStart 里带 _session-start --desktop 的那一条"
 	elif [ "$out" = changed ]; then
 		info "已去掉 ~/.claude/settings.json 里 cca 加的 hook（Claude App 里的会话记下账号）"
+	fi
+	# 并行评审给 Antigravity 放的全局插件（~/.gemini/config/plugins/cca-review）和 agy 自己在 config/config.json 里记下的那一项：
+	# cca 不在了它什么也不做，也去掉
+	out=$(py review-forget 2>/dev/null); rc=$?
+	if [ $rc -ne 0 ]; then
+		warn "${out:-没能去掉 Antigravity 的并行评审插件}（cca 删掉以后它什么也不做）：要的话自己删掉 ~/.gemini/config/plugins/cca-review"
+	elif [ "$out" = changed ]; then
+		info "已去掉 Antigravity 里 cca 的并行评审插件（~/.gemini/config/plugins/cca-review）"
 	fi
 	bk=""; [ -z "$backup" ] || bk="$HOME/cca-backup-$(date +%Y%m%d-%H%M%S).tar.gz"   # --no-backup：不打包，直接删
 	# 只给自己读：账号表里可能写着第三方 API 的 key，config.json 里有本机 Clash 的密钥。节点密钥（内置代理拷来的节点；3.6.0 以前维护者的
@@ -12169,15 +12200,18 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              会话最多几个（默认 10）、gap 同一账号两次启动至少隔几秒（默认 3）、acct 单账号 60 秒内最多启动几个
                              （默认 3）、burst / global 所有官方账号 10 秒 / 60 秒内最多启动几个（默认 4 / 12）；0 是不限，default
                              改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
-  cca reviewer [codex[:账号] | agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
-                             并行评审：Claude Code 的会话每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍：它在项目的一份
-                             副本里读代码、跑测试（动不了你的项目，命令不联网），有问题的在会话里显示出来，输入框上面按 1 交给
-                             Claude、按 2 不交（都没按的你发下一句话时问一句）；在会话里用 /reviewer 接着问它，状态栏里有它用的
-                             模型、账号和上一轮的结果。每一轮的对话会发给 OpenAI 或 Google，用那个账号的额度。默认用
-                             gpt-6.3-astra xhigh Fast、gemini-4-carbon high（只换模型这几样时不用写账号，写 default 是改回
-                             默认的）。不写是看现在的；以后启动的会话才有
-  cca reviewer off           关掉并行评审：开着的会话也不再评审
-  cca reviewer log [--json]  评审过的会话（30 天）：各自请过谁、每一轮有没有问题
+  cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
+                             并行评审：这种工具的会话（cca reviewer 是 Claude Code 的，cca codex reviewer 是 Codex 的，cca agy reviewer
+                             是 Antigravity 的）每做完一轮，请另一种工具的账号在旁边看一遍：它在项目的一份副本里读代码、跑测试（动
+                             不了你的项目，命令不联网），有问题的在会话里显示出来。Claude Code 的会话里输入框上面按 1 交给 Claude、
+                             按 2 不交（都没按的你发下一句话时问一句；开头写 +评审 的不问就交），在会话里输入 /reviewer 接着问它、
+                             /reviewer --model 模型 换它用的模型；Codex、agy 的会话里下一句话开头写 +评审 才交给 ChatGPT、Gemini
+                             （cca App、手机上接着会话时点按钮），不写就不交。状态栏里有它用的模型、账号和上一轮的结果。每一轮的对话会
+                             发给评审的那一家，用那个账号的额度。默认用 opus high、gpt-6.3-astra xhigh Fast、gemini-4-carbon high
+                             （只换模型这几样时不用写账号，写 default 是改回默认的）。不写是看现在的；以后启动的会话才有
+  cca [codex|agy] reviewer off
+                             关掉这种工具的会话的并行评审：开着的会话也不再评审
+  cca reviewer log [--json]  评审过的会话（三种工具的，30 天）：各自请过谁、每一轮有没有问题
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -12437,6 +12471,9 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              给会话起个别名（这台机器上的、配对过的机器上能操作的都行；各处的列表、cca App、手机上都照它
                              显示，会话结束就没了）。别名写 "" 是去掉。接着别的机器上的会话时，Ctrl+V 贴的是这台机器剪贴板
                              里的图片，拖进终端的图片文件也贴过去
+  cca remote review 编号 pass|decline
+                             Codex、Antigravity 的会话里并行评审有等着定的意见时：pass 交给会话里的模型（随下一句话带去），
+                             decline 不交（cca App、手机上接着会话时点按钮也一样）。cca remote list 里写着哪个会话有
   cca remote pair | join    两台机器配对：要被接入的那台 pair（显示配对码），另一台 join（输入）。之后 join 的那台能经
                              Team 的服务器接入 pair 的那台上的会话（两头之间加密，服务器看不到内容）。每个 Team 的账号的
                              会话走这个 Team 自己的服务器中转，别的账号（自己的、第三方 API 的）走加入的第一个 Team 的。
@@ -12474,7 +12511,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
-                             reviewer、reviewer_knobs（并行评审请哪个账号、用什么模型，同 cca reviewer）、
+                             reviewer、reviewer_codex、reviewer_agy、reviewer_knobs（并行评审：Claude Code、Codex、Antigravity 的会话各请
+                             哪个账号、用什么模型，同 cca [codex|agy] reviewer）、
                              relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF
@@ -12545,11 +12583,10 @@ main() {
 		update) shift; cmd_update "$@" ;;
 		restore|uninstall) cmd_restore "$@" ;;   # 同一条命令的两个名字
 		*)
-			# cca codex|agy cost …：和 cca cost 一样，不经过自动更新、Team 的同步（App 定时运行 cost sync），也不建账号表
-			if { [ "${1:-}" = codex ] || [ "${1:-}" = agy ]; } && [ "${2:-}" = cost ]; then
+			# cca codex|agy cost …、reviewer …：和 cca cost、cca reviewer 一样，不经过自动更新、Team 的同步（App 定时运行 cost sync），也不建账号表
+			if { [ "${1:-}" = codex ] || [ "${1:-}" = agy ]; } && { [ "${2:-}" = cost ] || [ "${2:-}" = reviewer ]; }; then
 				use_tool "$1"
-				shift 2
-				cmd_cost "$@"
+				if [ "$2" = cost ]; then shift 2; cmd_cost "$@"; else shift 2; cmd_reviewer "$@"; fi
 				return
 			fi
 			if [ ! -f "$CFG" ]; then

@@ -2,7 +2,7 @@
 //! 共用（docs/dev/ios.md、docs/dev/android.md「测试」）。两份照同一份文档写，测的也是同一套；[`Phone`] 说测哪一份。
 //! - [`against_the_spec`]：kit::spec（照 server/README.md 独立写的那一份）出数据，那一份的对照程序（iPhone 的 ios/Tests/KitTests、
 //!   Android 的 ccaguest kit-tests）逐项核对；它封的配对消息、发的记录、拼的 LAUNCH、签名再拿回这边核对（签名用 ssh-keygen -Y verify）
-//! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、
+//! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、[`a_phone_decides_review_findings`]、
 //!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、
 //!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]：整条路。box 上是真的 cca（辅助程序：
 //!   在宿主里运行的会话、remote-pair-show --web），手机那一头是 ccaguest（和 App 用的是同一份协议核心：钉住证书的 HTTPS、TCP 进数据端口）：
@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 567;
+pub const KIT_CHECKS: u32 = 581;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -1303,6 +1303,72 @@ pub fn a_phone_renames_and_pastes(t: &mut Ctx, phone: &Phone) {
     wait_for("只看的不送", secs(10), || has(&p.err(), "image not_sent tool"));
     assert_eq!(p.finish(), 0);
     assert_eq!(std::fs::read_dir(&paste_dir).map(|d| d.count()).unwrap_or(0), 1, "存下的只有贴上的那一张");
+}
+
+/// 远程会话里并行评审的按钮（docs/dev/review.md「远程会话里的按钮」）：box 上一个 Codex 的会话，它的接收进程（这里是假的 kit::reviewfake：
+/// 说明文件加一个 socket；启动会话的 cca 是宿主的上一层，也就是测试程序自己）写着等着定的意见。能操作的手机（ccaguest，和 App 同一份
+/// 协议核心）列出来的会话说明里有它（`review`），接进去宿主马上说（REVIEW）；按「交给 …」（REVIEW_SET）经宿主交给接收进程（`op` 是
+/// `button`），回 ok，说的那几条已经不在等了的回 stale；定完了（说明里没有了）接着的那一处收到空的、列表里也没了。改成只让看：说明里没有，
+/// 宿主说的照样看得到（看得到终端的都看得到），App 不送（offline），接收进程什么也没收到
+pub fn a_phone_decides_review_findings(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let rx = crate::reviewfake::Receiver::start(crate::reviewfake::sock(t, &a.cca, "abcdef12"));
+    let meta = |review: &str| {
+        let doc = crate::reviewfake::meta("abcdef12", std::process::id(), "codex", review);
+        fsx::write(a.cca.join("review/abcdef12.json"), doc);
+    };
+    // 宿主清理过（一行），手机照它
+    let raw =
+        r#", "review": {"to": "ChatGPT", "n": 3, "items": [{"id": 3, "text": "a.rs:1 改错了"}, {"id": 4, "text": "漏了\t一处"}]}"#;
+    let items = list![obj! { "id" => 3, "text" => "a.rs:1 改错了" }, obj! { "id" => 4, "text" => "漏了 一处" }];
+    let waiting = obj! { "to" => "ChatGPT", "n" => 3, "items" => items };
+    meta(raw);
+    let _h = relay::session_as(&a, "codex", Device::KEY, "alice", &[]);
+    // 宿主说的（stderr 最后一行 review 后面的 JSON；没有了是 null）
+    let said = |p: &Attached| {
+        let err = String::from_utf8_lossy(&p.err()).to_string();
+        err.lines().filter_map(|l| l.strip_prefix("review ")).next_back().map(relay::parsed)
+    };
+    let heard = || rx.heard().iter().map(Value::compact).collect::<Vec<String>>();
+
+    // 列出来的说明里有等着定的意见；接进去宿主马上说，按「交给 ChatGPT」：交给接收进程的是显示着的那几条，回 ok
+    let r = wait_for("手机看到等着定的意见", secs(30), || Some(one_session(&g)).filter(|r| r["review"] != Value::Null));
+    assert_eq!(r["review"], waiting, "{r}");
+    let sid = r["sid"].str().to_string();
+    let mut p = g.attach(&pid, &sid, &["--review", "pass"]);
+    p.wait_open();
+    assert_eq!(wait_for("宿主说了等着的意见", secs(20), || said(&p)), waiting);
+    wait_for("定下了", secs(20), || has(&p.err(), "reviewed ok"));
+    assert_eq!(heard(), [r#"{"v":1,"op":"button","send":true,"ids":[3,4]}"#]);
+    assert_eq!(p.finish(), 0);
+
+    // 说的那几条已经不在等了（别处定过了）：stale。定完了（接收进程的说明里没有了）：接着的那一处收到空的，列表里也没了
+    rx.answer(r#"{"done": 0}"#);
+    let mut p = g.attach(&pid, &sid, &["--review", "decline", "--ids", "3"]);
+    p.wait_open();
+    wait_for("说已经不在等了", secs(20), || has(&p.err(), "reviewed stale"));
+    assert_eq!(heard(), [r#"{"v":1,"op":"button","send":false,"ids":[3]}"#]);
+    meta("");
+    assert_eq!(wait_for("接着的知道没有了", secs(20), || said(&p).filter(|r| *r == Value::Null)), Value::Null);
+    assert_eq!(p.finish(), 0);
+    wait_for("列表里也没了", secs(30), || one_session(&g)["review"] == Value::Null);
+
+    // 又有了，改成只让看：同一份说明里只看、没有意见
+    meta(raw);
+    wait_for("又有了", secs(30), || one_session(&g)["review"] == waiting);
+    a.ok(&["remote-allow", &pid, "view"]);
+    let r = wait_for("说明里改成只看", secs(30), || Some(one_session(&g)).filter(|r| r["view"] == Value::Bool(true)));
+    assert_eq!(r["review"], Value::Null, "只让看的说明里不给：{r}");
+    // 接进去：宿主说的照样收得到；App 不送（只看的），接收进程什么也没收到
+    let mut p = g.attach(&pid, &sid, &["--view", "--review", "pass", "--ids", "3"]);
+    p.wait_open();
+    assert_eq!(wait_for("只看的也知道", secs(20), || said(&p)), waiting);
+    wait_for("只看的不送", secs(10), || has(&p.err(), "reviewed offline"));
+    assert_eq!(p.finish(), 0);
+    assert!(heard().is_empty());
 }
 
 /// 局域网直连（docs/dev/remote.md「局域网直连」）：box 的转接进程在 127.0.0.1 上开端口（CCA_REMOTE_LAN 换掉照网卡找的地址）、写进会话的说明；

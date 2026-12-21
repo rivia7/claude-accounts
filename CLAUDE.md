@@ -90,7 +90,7 @@
   - `end-session.md` — 结束会话（本机、配对过的机器）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
-  - `review.md`、`review-map.md` — 并行评审、mod：`cmd_reviewer`、`review_prepare`
+  - `review*.md` — 并行评审、mod、三种工具互评：`cmd_reviewer`、`review_prepare`
   - `browser.md`、`browser-plans.md`（套餐）、`browser-account.md`（机型、内核、同步）、`exit-match.md`（`exit_match`）— 账号浏览器：`browser_*`、`kernel_hook`、`team_{activate,upgrade,buy,pay,browser}*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
 

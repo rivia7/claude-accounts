@@ -4,7 +4,8 @@
 //   list                    一行一个 JSON：配对过的机器（没有 sid；served：服务器转不转账号的状态，status：那台机器放上来的账号的状态，
 //                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l}],
 //                           accounts: [能挑的账号 {i, k, n, aid}]（旧版的 cca 没有：null）}，没有是 null）、它上面的会话（有 sid；
-//                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片；lan：宿主在局域网里的地址）
+//                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片；lan：宿主在局域网里的地址；
+//                           review：并行评审等着定的意见，同 attach 说的那个 JSON，没有是 null）
 //   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end] [--lan]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
 //                           字节；stderr：state open|retrying（接上时直接连着宿主的，后面一行 direct）、size 会话的列 行（宿主说的）、exit 退出码、
 //                           note 通知的 JSON、closed 原因。--lan：先列一遍所有配对的会话（像 App 那样；不带时接入只列这一台，RemoteClient.link）。
@@ -13,6 +14,10 @@
 //                           --fill：像全屏时一样叫会话照这块屏幕排（Attachment.fill，接上之前就说）
 //                           --image 文件：stdin 头一块送出去以后（测试先敲一行的开头），把这个文件当成图片贴过去（Attachment.pasteImage，
 //                           不看说明里说没说收图片），stderr 说 image sent|image not_sent 原因；宿主回了是 pasted 结果（ImagePaste 的名字）
+//                           宿主说的并行评审等着定的意见：stderr 一行 review 加 JSON（{"items":[{"id":编号,"text":头一行}…],"n":一共几条,"to":交给谁}，
+//                           没有了是 review null）。--review pass|decline：定交不交（Attachment.decideReview），头一次收到等着的意见时送出去，定的是
+//                           那几条；带 --ids 3,4 的接上就送，定的是这几条。stderr 说 reviewed 结果（ok|stale|off|offline：ReviewDecision 的名字；
+//                           没回话以前 stdin 读到头断开了的是 off）。--review 后面不是 pass、decline 的：stdout fail usage（退出码 1）
 //   rename 配对编号 会话编号 别名   给会话起别名（RemoteClient.rename；空的是去掉）：stdout renamed 宿主回的别名，没成是 fail 原因（退出码 1）
 //   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号]   远程启动（大小默认 80x24）：先列一遍找那台机器的
 //                           启动器；--account 原样放进 LAUNCH（不查是不是能挑的）。stdout：launched 新会话的编号，没起是 refused 原因码
@@ -136,6 +141,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold),
             "session_limits": limitsJSON(s.sessionLimits), "reviewer": reviewerJSON(s.reviewer), "reviewer_knobs": knobsJSON(s.reviewerKnobs),
+            "reviewers": reviewersJSON(s.reviewers),
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "browser_now": s.browserNow,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm]
@@ -152,6 +158,12 @@ func reviewerJSON(_ r: HostReviewer?) -> Any {
     }
 }
 
+/// 三种工具的会话各请谁（宿主的 reviewers）：{被评审的工具: {"reviewer": reviewerJSON, "knobs": knobsJSON}}；旧版的宿主不给是 null
+func reviewersJSON(_ l: [HostToolReviewer]) -> Any {
+    guard !l.isEmpty else { return NSNull() }
+    return Dictionary(uniqueKeysWithValues: l.map { ($0.tool, ["reviewer": reviewerJSON($0.reviewer), "knobs": knobsJSON($0.knobs)] as [String: Any]) })
+}
+
 /// 评审用的模型、思考强度、快速模式，默认的，能选的：解开、清理以后的样子（没有的是 null）
 func knobsJSON(_ k: HostReviewerKnobs?) -> Any {
     guard let k else { return NSNull() }
@@ -159,12 +171,19 @@ func knobsJSON(_ k: HostReviewerKnobs?) -> Any {
     return ["now": one(k.now), "default": one(k.usual), "models": k.models, "efforts": k.efforts, "fast": k.hasFast] as [String: Any]
 }
 
-/// 评过的一个会话：解开、清理以后的样子（评审是 [工具, 账号编号, 名字, 模型, 思考强度, 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]）
+/// 评过的一个会话：解开、清理以后的样子（[账号编号, 名字, 内容简介, 目录, 时间, [评审…], 会话的工具]；评审是 [工具, 账号编号, 名字, 模型, 思考强度,
+/// 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]）
 func reviewedJSON(_ r: HostReview) -> [Any] {
     [r.account ?? NSNull(), r.name ?? NSNull(), r.topic ?? NSNull(), r.dir ?? NSNull(), r.atEpoch, r.by.map { t in
         [t.tool, t.account ?? NSNull(), t.name ?? NSNull(), t.model ?? NSNull(), t.effort ?? NSNull(), t.fast, t.count, t.found,
          t.rounds.map { [$0.atEpoch, $0.result.rawValue, $0.confirmed, $0.suspects] as [Any] }] as [Any]
-    }]
+    }, r.tool]
+}
+
+/// 并行评审等着定交不交的意见（REVIEW 帧、会话的说明里的 review）：解开、清理以后的样子（没有是 null）
+func waitingJSON(_ r: Review?) -> Any {
+    guard let r else { return NSNull() }
+    return ["to": r.to, "n": r.n, "items": r.items.map { ["id": $0.id, "text": $0.text] as [String: Any] }] as [String: Any]
 }
 
 /// 那台电脑上一边的代理中转：解开、清理以后的样子（中转是 [代号, 名字, 走不走 Cloudflare, 几个优选 IP, 什么时候定的, 是不是测速挑的]）
@@ -328,7 +347,8 @@ case "list":
                 let j = base.merging(["sid": s.sid, "machine": s.info.machine, "tool": s.info.tool, "name": s.info.name, "cwd": s.info.cwd,
                                       "online": s.online, "busy": s.busy, "view": s.info.viewOnly, "viewers": s.viewers, "aid": s.info.aid,
                                       "end": s.info.canEnd, "topic": s.info.topic, "alias": s.info.alias, "rename": s.info.canRename,
-                                      "image": s.info.canImage, "lan": s.info.lan, "swarm": swarmTagJSON(s.info.swarm), "turn": turnJSON(s.info.turn)]) { $1 }
+                                      "image": s.info.canImage, "lan": s.info.lan, "swarm": swarmTagJSON(s.info.swarm), "turn": turnJSON(s.info.turn),
+                                      "review": waitingJSON(s.info.review)]) { $1 }
                 print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
             }
         }
@@ -388,6 +408,11 @@ case "attach":
         print("fail no_peer")
         finish(1)
     }
+    // --review 只认 pass、decline
+    if let i = args.firstIndex(of: "--review"), !(i + 1 < args.count && ["pass", "decline"].contains(args[i + 1])) {
+        print("fail usage")
+        finish(1)
+    }
     let (cols, rows) = sizeArg(args)
     let att = Attachment(client: client, peer: peer, sid: args[2], cols: cols, rows: rows, readOnly: args.contains("--view"),
                          fresh: args.contains("--fresh"))
@@ -404,6 +429,21 @@ case "attach":
         if !n.id.isEmpty { j["id"] = n.id }
         say("note " + String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
     }
+    // --review pass|decline [--ids 3,4]：定交不交（带了 --ids 的接上就送，不然等头一次收到等着的意见）
+    let decide = args.firstIndex(of: "--review").flatMap { i in i + 1 < args.count ? args[i + 1] : nil }
+    let decideIDs = args.firstIndex(of: "--ids").flatMap { i in i + 1 < args.count ? args[i + 1] : nil }
+        .map { $0.split(separator: ",").compactMap { Int($0) } }
+    var decided = false
+    func decideReview(_ ids: [Int]) {
+        guard let decide, !decided else { return }
+        decided = true
+        att.decideReview(send: decide == "pass", ids: ids) { say("reviewed \($0.rawValue)") }
+    }
+    att.onReview = { r in
+        let j = waitingJSON(r)
+        say("review " + (r == nil ? "null" : String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self)))
+        if let r, decideIDs == nil { decideReview(r.ids) }
+    }
     // --image：要贴的图片（stdin 头一块送出去以后贴）
     var image: Bytes? = args.firstIndex(of: "--image").flatMap { i in
         i + 1 < args.count ? FileManager.default.contents(atPath: args[i + 1]).map { Bytes($0) } ?? [] : nil
@@ -417,6 +457,7 @@ case "attach":
             guard !reading else { return }
             reading = true
             if args.contains("--end") { say(att.end() ? "end sent" : "end not_sent") }
+            if let decideIDs { decideReview(decideIDs) }
             // 敲的键：stdin 读到什么送什么，读到头就断开
             Thread.detachNewThread {
                 while true {
@@ -496,7 +537,8 @@ case "launch":
 case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
-    //   fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off [--model 模型|default | --effort 强度|default | --fast on|off|default] | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
+    //   fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off [--tool codex|agy] [--model 模型|default | --effort 强度|default | --fast on|off|default] |
+    //   team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
     //   browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
     //   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now |
     //   relay router|local 代号|direct | relay_prefer router|local | relay_speed router|local 代号 |
@@ -534,7 +576,9 @@ case "manage":
         let usual = { (s: String) -> String? in s == "default" ? nil : s }
         let knob: ReviewerKnob? = opt("--model").map { .model(usual($0)) } ?? opt("--effort").map { .effort(usual($0)) }
             ?? opt("--fast").map { .fast(usual($0).map { $0 == "on" }) }
-        op = rest.first.map { a in knob.map { .reviewerKnob(account: a, $0) } ?? .reviewer(account: a == "off" ? nil : a) }
+        // --tool：哪种工具的会话（不写是 Claude Code 的，MANAGE 里不带 t）
+        let tool = opt("--tool") ?? "claude"
+        op = rest.first.map { a in knob.map { .reviewerKnob(account: a, $0, tool: tool) } ?? .reviewer(account: a == "off" ? nil : a, tool: tool) }
     case "browser_backup": op = rest.first.map { .browserBackup(account: $0) }
     case "browser_restore": op = rest.count >= 2 ? .browserRestore(account: rest[0], backup: rest[1], granted: rest.contains("--granted")) : nil
     case "browser_config":

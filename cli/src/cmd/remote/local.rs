@@ -50,6 +50,10 @@ pub const SAY: u8 = 0x0e;
 /// 要会话最近的输出（多账号协作的领队看队员的屏幕：`swarm_peek`）：同 SAY，只在这台机器上、不用先说 HELLO、只有协作里的会话收。
 /// 宿主回一帧 `OUTPUT`（和接入时的回放一样：终端的模式、最近的输出）
 pub const PEEK: u8 = 0x0f;
+/// 定并行评审等着的意见交不交给会话里的模型（远程会话里的按钮：Mac App、手机；`cca remote review`）：JSON `{"send": 交不交, "ids": [意见的编号…]}`
+/// （`ReviewSet`；编号是 `REVIEW` 里给的，没有、空的是现在等着的全部）。这台机器上的 socket 上不用先说 HELLO；别的机器上的接入方，转接那头
+/// 只替能操作的配对转（也不用先 HELLO，像 RENAME）。只看的说了不算。宿主交给这个会话的评审的接收进程（review/serve.rs 的 `button`），回 `REVIEWED`
+pub const REVIEW_SET: u8 = 0x10;
 /// 宿主 → 接入方
 pub const WELCOME: u8 = 0x11;
 pub const OUTPUT: u8 = 0x12;
@@ -85,6 +89,19 @@ pub const SAID: u8 = 0x20;
 /// 宿主 → 转接进程（写进它的标准输入）：协作的队员这一轮变了（JSON：`Turn::to_json`）。和 `ALIAS` 一样，转接那头照它重新封一遍会话的说明
 /// （说明里的 `turn`：别的机器、手机上看得到队员做完了、在等你、额度用完）。不给接入方
 pub const TURN: u8 = 0x21;
+/// 并行评审有等着定交不交的意见（JSON：`Review::to_json`；空的是没有了）。宿主 → 说过 HELLO 的接入方：接上时有就说一次（在回放前面），
+/// 变了再说，转接那头照转（只看的也转：它看得到终端，按钮只给能操作的）；宿主 → 转接进程（写进它的标准输入）：照它重新封一遍会话的说明
+/// （说明里的 `review` 只给能操作的配对）。只有 Codex、Antigravity 的会话有（Claude Code 的在终端里问，review/plugin 的 `decide`）
+pub const REVIEW: u8 = 0x22;
+/// 宿主 → 说 REVIEW_SET 的那一处：定下了没有（1 个字节：`REVIEW_OK`…`REVIEW_OFF`）。转接那头照转
+pub const REVIEWED: u8 = 0x23;
+/// `REVIEWED` 的那一个字节：定下了；说的那几条已经不在等了（别处定过了、换了一轮）；这个会话没开评审、接收进程没有回应
+pub const REVIEW_OK: u8 = 0;
+pub const REVIEW_STALE: u8 = 1;
+pub const REVIEW_OFF: u8 = 2;
+/// `Review` 里最多放几条意见、每条最多几个字（会话的说明里也放它：封给每个配对一份，不能大）
+pub const REVIEW_ITEMS: usize = 4;
+pub const REVIEW_TEXT_MAX: usize = 100;
 /// 内容简介最多这么多个字（会话的说明里、列表里都是）
 pub const TOPIC_MAX: usize = 80;
 /// 会话的别名最多这么多个字
@@ -247,6 +264,73 @@ pub fn topic_text(s: &str) -> String {
 /// 会话的别名（用户起的：这台机器上、别的机器上说的）清理成一行：和内容简介一样的规矩（`topic_text`），最多 `ALIAS_MAX` 个字
 pub fn alias_text(s: &str) -> String {
     one_line(s, ALIAS_MAX)
+}
+
+/// 并行评审等着定交不交的意见（`REVIEW` 帧、宿主的状态、会话的说明里的 `review`）：交给谁（会话里的模型：ChatGPT、Gemini）、一共几条、
+/// 前几条（编号、头一行：`REVIEW_ITEMS` 条，每条 `REVIEW_TEXT_MAX` 个字）。JSON `{"to": "ChatGPT", "n": 2, "items": [{"id": 3, "text": "…"}]}`
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Review {
+    pub to: String,
+    pub n: i64,
+    pub items: Vec<(i64, String)>,
+}
+
+impl Review {
+    pub fn to_dict(&self) -> Dict {
+        let items = crate::py::obj::List::new();
+        for (id, text) in self.items.iter().take(REVIEW_ITEMS) {
+            items.push(dict! { "id" => *id, "text" => one_line(text, REVIEW_TEXT_MAX) });
+        }
+        dict! { "to" => one_line(&self.to, 16), "n" => self.n.max(self.items.len() as i64), "items" => items }
+    }
+
+    pub fn to_json(&self) -> Vec<u8> {
+        json::dumps(&V::Dict(self.to_dict()), json::LINE).into_bytes()
+    }
+
+    /// 认不出的、一条都没有的是 None（没有等着的）
+    pub fn from_dict(d: &Dict) -> Option<Review> {
+        let to = one_line(&d.str("to")?, 16);
+        let mut items = Vec::new();
+        for it in d.list("items").map(|l| l.items()).unwrap_or_default().iter().take(REVIEW_ITEMS) {
+            let Some(it) = it.as_dict() else { continue };
+            let (Some(id), Some(text)) = (it.get("id").and_then(|v| v.as_int()).filter(|i| *i >= 0), it.str("text")) else {
+                continue;
+            };
+            items.push((id, one_line(&text, REVIEW_TEXT_MAX)));
+        }
+        let n = d.get("n").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 999).max(items.len() as i64);
+        (n > 0 && !to.is_empty()).then_some(Review { to, n, items })
+    }
+
+    pub fn from_json(b: &[u8]) -> Option<Review> {
+        Review::from_dict(&json::loads(std::str::from_utf8(b).ok()?).ok()?.as_dict()?)
+    }
+}
+
+/// REVIEW_SET 的内容：交不交，定的是哪几条（空的是现在等着的全部）
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewSet {
+    pub send: bool,
+    pub ids: Vec<i64>,
+}
+
+impl ReviewSet {
+    pub fn to_json(&self) -> Vec<u8> {
+        let ids = crate::py::obj::List::new();
+        for i in &self.ids {
+            ids.push(*i);
+        }
+        json::dumps(&V::Dict(dict! { "send" => self.send, "ids" => ids }), json::LINE).into_bytes()
+    }
+
+    pub fn from_json(b: &[u8]) -> Option<ReviewSet> {
+        let d = json::loads(std::str::from_utf8(b).ok()?).ok()?.as_dict()?;
+        let send = d.get("send")?.as_bool()?;
+        let ids = d.list("ids").map(|l| l.items()).unwrap_or_default();
+        let ids: Vec<i64> = ids.iter().filter_map(|v| v.as_int()).filter(|i| *i >= 0).take(64).collect();
+        Some(ReviewSet { send, ids })
+    }
 }
 
 fn one_line(s: &str, max: usize) -> String {
@@ -892,6 +976,8 @@ pub struct Status {
     pub image: bool,
     /// 协作的队员这一轮怎么样了（`Meta.swarm` 是队员的才有）
     pub turn: Option<Turn>,
+    /// 并行评审等着定交不交的意见（`REVIEW`；没有、旧版的宿主是 None）
+    pub review: Option<Review>,
 }
 
 impl Status {
@@ -916,6 +1002,9 @@ impl Status {
         if let Some(t) = &self.turn {
             d.set("turn", t.to_dict());
         }
+        if let Some(r) = &self.review {
+            d.set("review", r.to_dict());
+        }
         json::dumps(&V::Dict(d), json::LINE)
     }
 
@@ -933,6 +1022,7 @@ impl Status {
             rename: yes("rename"),
             image: yes("image"),
             turn: d.dict("turn").and_then(|t| Turn::from_dict(&t)),
+            review: d.dict("review").and_then(|r| Review::from_dict(&r)),
         })
     }
 }
@@ -1035,6 +1125,18 @@ pub fn activity_in(d: &str) -> std::collections::HashMap<i64, f64> {
 }
 
 /// 这台机器上现在在宿主里运行的会话（按开始的先后）。clean：宿主已经不在了的，把它留下的 socket 和说明删掉
+/// 这台机器上登记着的宿主的进程号（只读说明文件，不问宿主：并行评审的接收进程认按钮是不是会话的宿主说的，review/serve.rs 的 `host_of_session`）
+pub fn host_pids() -> Vec<i64> {
+    let d = dir();
+    let Ok(names) = fs::listdir_sorted(&d) else { return Vec::new() };
+    names
+        .iter()
+        .filter(|n| n.ends_with(".json"))
+        .filter_map(|n| fs::load_quiet(&path::join(&d, n)).and_then(|j| j.as_dict()).and_then(|j| Meta::from_dict(&j)))
+        .map(|m| m.pid)
+        .collect()
+}
+
 pub fn sessions(clean: bool) -> Vec<Status> {
     sessions_in(&dir(), clean)
 }
@@ -1064,6 +1166,7 @@ pub fn sessions_in(d: &str, clean: bool) -> Vec<Status> {
                         rename: false,
                         image: false,
                         turn: None,
+                        review: None,
                     });
                 }
             }
@@ -1207,6 +1310,36 @@ mod tests {
         assert_eq!(got.feed(b"\0\0"), Err(PASTE_SAVE));
     }
 
+    /// 并行评审等着定的意见（REVIEW 帧、状态、会话的说明里的 `review`）：最多 REVIEW_ITEMS 条、每条一行最多 REVIEW_TEXT_MAX 个字，
+    /// 一共几条不比给的少；没有交给谁、一条都没有的当没有。REVIEW_SET：交不交是必须的，编号认不出的丢掉
+    #[test]
+    fn review_docs() {
+        let many: Vec<(i64, String)> = (0..9).map(|i| (i, format!("第 {i} 条\n第二行\u{202e}"))).collect();
+        let r = Review { to: " ChatGPT\n".into(), n: 0, items: many };
+        let d = r.to_dict();
+        assert_eq!(d.str("to").as_deref(), Some("ChatGPT"));
+        assert_eq!(d.at("n").as_int(), Some(9), "一共几条不比给的少");
+        let items = d.list("items").unwrap();
+        assert_eq!(items.len(), REVIEW_ITEMS);
+        assert_eq!(items.at(0).as_dict().unwrap().str("text").as_deref(), Some("第 0 条 第二行"));
+        let back = Review::from_json(&r.to_json()).unwrap();
+        assert_eq!((back.n, back.items.len(), back.items[1].clone()), (9, REVIEW_ITEMS, (1, "第 1 条 第二行".to_string())));
+        let long = Review { to: "Gemini".into(), n: 1, items: vec![(1, "长".repeat(300))] };
+        assert_eq!(Review::from_json(&long.to_json()).unwrap().items[0].1.chars().count(), REVIEW_TEXT_MAX);
+        for bad in [r#"{"to":"","n":2}"#, r#"{"to":"ChatGPT","n":0,"items":[]}"#, r#"{"n":1}"#, "[]", "", "x"] {
+            assert_eq!(Review::from_json(bad.as_bytes()), None, "{bad}");
+        }
+        // 只有几条、没有内容的也认（会话的说明太长时去掉了内容）
+        assert_eq!(Review::from_json(br#"{"to":"Gemini","n":2}"#), Some(Review { to: "Gemini".into(), n: 2, items: Vec::new() }));
+        let set = ReviewSet { send: true, ids: vec![3, 5] };
+        assert_eq!(ReviewSet::from_json(&set.to_json()), Some(set));
+        assert_eq!(ReviewSet::from_json(br#"{"send":false}"#), Some(ReviewSet { send: false, ids: Vec::new() }));
+        assert_eq!(ReviewSet::from_json(br#"{"send":true,"ids":[1,"x",-2,7]}"#), Some(ReviewSet { send: true, ids: vec![1, 7] }));
+        for bad in [r#"{"ids":[1]}"#, r#"{"send":1}"#, "{", ""] {
+            assert_eq!(ReviewSet::from_json(bad.as_bytes()), None, "{bad}");
+        }
+    }
+
     #[test]
     fn meta_and_status_round_trip() {
         let m = meta();
@@ -1222,6 +1355,7 @@ mod tests {
             rename: false,
             image: false,
             turn: None,
+            review: None,
         };
         assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
         assert!(!st.to_json().contains("topic"), "没有内容简介时不写这一项（和旧版的宿主答的一样）");
@@ -1238,6 +1372,11 @@ mod tests {
         assert_eq!(Status::from_json(&a.to_json()), Some(a.clone()));
         let raw = a.to_json().replace("前端 重构", "前端\\n\u{200b}重构");
         assert_eq!(Status::from_json(&raw).map(|s| s.alias), Some("前端 重构".into()));
+        // 并行评审等着定的意见：有才写，读的时候照样清理
+        assert!(!st.to_json().contains("review"));
+        let r = Review { to: "ChatGPT".into(), n: 3, items: vec![(4, "a.rs 改错了".into()), (4, "漏了".into())] };
+        let w = Status { review: Some(r.clone()), ..st.clone() };
+        assert_eq!(Status::from_json(&w.to_json()), Some(w.clone()));
         // 无头的（远程启动的）记一笔，STATUS 里也有；不是的不写这一项（和以前的说明一样）
         assert!(m.to_dict().get("headless").is_none());
         let h = Meta { headless: true, ..m.clone() };
@@ -1254,6 +1393,7 @@ mod tests {
             rename: true,
             image: false,
             turn: None,
+            review: None,
         };
         assert_eq!(Status::from_json(&st.to_json()).map(|s| s.meta.headless), Some(true));
         // 编号不是 32 个十六进制字符、版本不对：不认
@@ -1307,6 +1447,7 @@ mod tests {
             rename: true,
             image: true,
             turn: Some(turn.clone()),
+            review: None,
         };
         assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
         let ended = Turn { state: "ended", code: Some(1), ..turn };
@@ -1348,6 +1489,7 @@ mod tests {
             rename: true,
             image: true,
             turn: None,
+            review: None,
         };
         let reply = frame(STATUS, st.to_json().as_bytes());
         let server = std::thread::spawn(move || {

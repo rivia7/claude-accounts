@@ -344,8 +344,8 @@ class AppModelTest {
             val s = model.state.value
             val l = s.listings.getValue(s.peers.first().pid)
             val ids = s.sessions(l).map { it.sid }
-            // 三个自己的，一次协作（领队、两个队员）
-            assertEquals(6, ids.size)
+            // 四个自己的（其中一个 Codex 的会话有评审的意见等着定：DemoReview），一次协作（领队、两个队员）
+            assertEquals(7, ids.size)
             runBlocking(main) { model.moveSessions(l, ids) }
             assertNull("没挪动的不记", prefs.get("sessionOrder"))
             val next = swapSolo(s.sessions(l))

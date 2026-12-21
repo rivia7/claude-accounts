@@ -133,9 +133,11 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     var swarm: RemoteSwarmTag?
     /// 队员这一轮怎么样了（9.1 的 `turn`，只有队员有）；旧版 cca、领队、不在协作里的是 nil
     var turn: RemoteTurn?
+    /// 并行评审等着定交不交的意见（9.1 的 `review`，4.1.6 起：Codex、Antigravity 的会话，这台 Mac 能操作的才有）；没有等着的、旧版 cca 给的是 nil
+    var review: RemoteReview?
 
     enum CodingKeys: String, CodingKey {
-        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias, swarm, turn
+        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias, swarm, turn, review
         case place = "where"
         case sinceEpoch = "since_epoch"
         case localTerminal = "local_terminal"
@@ -175,6 +177,8 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         canEnd = c.bool(.canEnd) == true && access == .control
         swarm = c.lossy(RemoteSwarmTag.self, .swarm)
         turn = swarm?.isLead == false ? c.lossy(RemoteTurn.self, .turn) : nil
+        // 只看的会话定不了（cca 本来就不给；再守一道）
+        review = access == .control ? c.lossy(RemoteReview.self, .review) : nil
     }
 
     /// 别名最多几个字（cca 的 `ALIAS_MAX`）
@@ -183,6 +187,70 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     var isLocal: Bool { place == .local }
     /// 现在接得上：宿主有回应、那台机器连着服务器
     var attachable: Bool { state == .ok }
+}
+
+/// 并行评审等着定交不交的意见（9.1 的 `review`）：Codex、Antigravity 的会话每做完一轮评审看一遍，有意见时等用户定交不交给会话里的模型
+/// （`cca remote review`；在会话里是下一句话开头写 `+评审`）。交的随会话的下一句话带去
+struct RemoteReview: Decodable, Sendable, Equatable {
+    /// 交给谁：会话里的模型（Codex 的会话是 ChatGPT，Antigravity 的是 Gemini；cca 给的名字）
+    var to: String
+    /// 一共几条等着定（不比 `items` 少）
+    var count: Int
+    /// 头几条：编号是第几轮评审的（同一轮的几条一样），字是每条的头一行
+    var items: [RemoteReviewItem]
+
+    enum CodingKeys: String, CodingKey {
+        case to, items
+        case count = "n"
+    }
+
+    /// cca 的上限（`REVIEW_ITEMS`、`REVIEW_TEXT_MAX`；`to` 最多 16 个字）
+    static let itemsMax = 4
+    static let textMax = 100
+    static let toMax = 16
+
+    /// 没说交给谁的、一条都不等的（`n` 是 0，列出来的也没有）：当没有等着的。`n` 比列出来的多时只列了头几条
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let items = Array((c.lossyArray(RemoteReviewItem.self, .items) ?? []).prefix(Self.itemsMax))
+        let n = max(min(c.int(.count) ?? 0, 999), items.count)
+        guard let to = nonEmpty(c.string(.to).map { Texts.plainLine($0, max: Self.toMax) }), n > 0 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "review without to/n"))
+        }
+        self.to = to
+        count = n
+        self.items = items
+    }
+
+    /// `cca remote review` 后面写的意见编号：列出来的这几条的（同一轮的只写一次）。只定看到了的：定的时候评审又说了新的，新的接着等。
+    /// 一条都没列出来的是空的（cca 照等着的全部定）
+    var ids: [Int] {
+        var seen = Set<Int>()
+        return items.map(\.id).filter { seen.insert($0).inserted }
+    }
+
+    /// 头一条的字（空的跳过）
+    var firstText: String? { items.lazy.compactMap { nonEmpty($0.text) }.first }
+}
+
+/// `review.items[]`：等着定的一条
+struct RemoteReviewItem: Decodable, Sendable, Equatable {
+    /// 第几轮评审的（`cca remote review` 认的编号）
+    var id: Int
+    /// 这一条的头一行（cca 截过：一行，最多 100 个字）
+    var text: String
+
+    enum CodingKeys: String, CodingKey { case id, text }
+
+    /// 没有编号、编号是负的：这一条不要
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = c.int(.id), id >= 0 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "review item without id"))
+        }
+        self.id = id
+        text = Texts.plainLine(c.string(.text) ?? "", max: RemoteReview.textMax)
+    }
 }
 
 /// 一台用得了的中转服务器（`relay.hubs[]`）：某个 Team 的同步服务器。没有 `team` 的（3.6.0 以前的 cca 给的维护者的那一台）解不出来，

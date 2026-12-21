@@ -48,12 +48,13 @@ public enum ManageOp: Equatable, Sendable {
     /// 官方账号的会话限制（cca session-limits 项 数）：key 是 HostSessionLimits.keys 的一个，value 是 0 起的整数（0 是不限；那台电脑还会照
     /// 那一项的 max 查一遍）；那台电脑的账号的状态里有 session_limits 时才有（cca 4.0.22 起，旧版的宿主不给）
     case sessionLimit(key: String, value: Int)
-    /// 并行评审请哪个账号（cca reviewer 工具:账号|off）：account 是 ChatGPT、Gemini 账号的编号，nil 是关掉；那台电脑的账号的状态里有 reviewer 时才有
-    /// （旧版的宿主不给）
-    case reviewer(account: String?)
-    /// 换评审用的模型、思考强度、快速模式（cca reviewer 工具:账号 --model … / --effort … / --fast …）：account 是现在的评审账号的编号；账号的状态里
-    /// 有 reviewerKnobs 时才有（旧版的宿主不给）
-    case reviewerKnob(account: String, ReviewerKnob)
+    /// 并行评审请哪个账号（cca [codex|agy] reviewer 工具:账号|off）：tool 是哪种工具的会话（claude、codex、agy：HostReviewer.reviewed），account 是
+    /// 另一种工具的账号的编号，nil 是关掉；那台电脑的账号的状态里有 reviewer 时才有（旧版的宿主不给），tool 不是 claude 的要有 reviewers（新版的 cca：
+    /// MANAGE 里带 `t`；claude 的不带，和以前一样）
+    case reviewer(account: String?, tool: String = "claude")
+    /// 换评审用的模型、思考强度、快速模式（cca [codex|agy] reviewer 工具:账号 --model … / --effort … / --fast …）：account 是这种工具的会话现在的评审
+    /// 账号的编号；账号的状态里有那一块的 knobs 时才有（旧版的宿主不给）
+    case reviewerKnob(account: String, ReviewerKnob, tool: String = "claude")
     /// 备份账号浏览器的资料（cca browser backup 账号）：那台电脑把这个账号专属的 Chrome 的资料复制一份留在它那里；账号的状态里有 browser 时才有
     /// （cca 4.0.27 起）。不用同意；这个账号的 Chrome 开着时电脑说 browser_open
     case browserBackup(account: String)
@@ -125,6 +126,12 @@ public enum ManageOp: Equatable, Sendable {
         var out = String.UnicodeScalarView()
         out.append(contentsOf: u)
         return String(out)
+    }
+
+    /// reviewer 的 `t`（哪种工具的会话）：claude 不写（旧版的 cca 只认这一种，没写的就是它），codex、agy 写 `,"t":"codex"`；认不出的是 nil（不发）
+    static func reviewedField(_ tool: String) -> String? {
+        guard HostReviewer.reviewed.contains(tool) else { return nil }
+        return tool == "claude" ? "" : ",\"t\":\"\(tool)\""
     }
 
     /// 别名能不能发（去掉首尾的空白以后）：最多 64 个字、没有控制字符、不以 - 开头（cca 拿「-」当去掉别名）；空的能发（去掉别名）
@@ -208,16 +215,17 @@ public enum ManageOp: Equatable, Sendable {
         case .sessionLimit(let key, let value):
             guard HostSessionLimits.keys.contains(key), Self.sessionLimitRange.contains(value) else { return nil }
             s += "\"session_limit\",\"i\":\"\(key)\",\"x\":\(value)"
-        case .reviewer(let account):
+        case .reviewer(let account, let tool):
+            guard let t = Self.reviewedField(tool) else { return nil }
             if let account {
                 guard lowerHex(account, 16) else { return nil }
-                s += "\"reviewer\",\"on\":true,\"a\":\"\(account)\""
+                s += "\"reviewer\",\"on\":true,\"a\":\"\(account)\"" + t
             } else {
-                s += "\"reviewer\",\"on\":false"
+                s += "\"reviewer\",\"on\":false" + t
             }
-        case .reviewerKnob(let account, let knob):
-            guard lowerHex(account, 16), let field = knob.field else { return nil }
-            s += "\"reviewer\",\"on\":true,\"a\":\"\(account)\"" + field
+        case .reviewerKnob(let account, let knob, let tool):
+            guard lowerHex(account, 16), let field = knob.field, let t = Self.reviewedField(tool) else { return nil }
+            s += "\"reviewer\",\"on\":true,\"a\":\"\(account)\"" + t + field
         case .browserBackup(let account):
             guard lowerHex(account, 16) else { return nil }
             s += "\"browser_backup\",\"a\":\"\(account)\""
