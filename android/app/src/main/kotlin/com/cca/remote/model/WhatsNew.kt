@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.3",
+            title = "浏览器能选的 Mac 换成跑分前 50 款",
+            points = listOf(
+                CardPoint(Glyph.Globe, "账号页「浏览器」一节「更多」里的「机型和系统…」和「所有账号的浏览器」页，能选的机型换成 Geekbench 单核排行前 50 的 Mac，写着 GPU 的核数；macOS 只给最近 3 年里用的人多的版本。以前定下的机型不在里面的，下次在电脑上打开时换成最接近的一款，网站可能要重新验证登录。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.3，用同一个账号的几台电脑都要更新。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.2",
             title = "「会话与评审」看评审导图，浏览器能全部同步",
             points = listOf(
