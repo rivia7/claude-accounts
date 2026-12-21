@@ -350,7 +350,9 @@ struct ClientUpdatesRow: View {
                 Text("桌面 App 和终端工具").font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
             }
             Spacer(minLength: 4)
-            if model.clientUpdatesReady > 0 {
+            if model.waitingForAppManagement {
+                Tag(text: Texts.clientUpdatesNeedsPermission, color: .orange)
+            } else if model.clientUpdatesReady > 0 {
                 Tag(text: Texts.clientUpdatesTag(model.clientUpdatesReady), color: .accentColor)
             }
         }

@@ -44,6 +44,9 @@ struct ClientUpdatesDoc: CcaDocument, Equatable {
 
     /// 有新版本的客户端有几个（侧栏「客户端更新」右边的标签）
     var updatableCount: Int { clients.filter(\.hasUpdate).count }
+
+    /// 被 macOS 的「App管理」挡住了替换的客户端（`needs`）：「客户端更新」页最上面的提示条、侧栏的标签，系统设置的「退出并重新打开」照办
+    var appManagementLabels: [String] { clients.filter(\.needsAppManagement).map { nonEmpty($0.label) ?? $0.id } }
 }
 
 struct ClientUpdateEntry: Decodable, Sendable, Equatable, Identifiable {
@@ -64,9 +67,12 @@ struct ClientUpdateEntry: Decodable, Sendable, Equatable, Identifiable {
     var packageBuild: String?
     /// 允许自动更新、下载好了而客户端还开着：等它退出后由 cca 自动安装（安装按钮照样能用）
     var autoInstallPending: Bool
+    /// 要用户先做的：`app_management` 是 macOS 的「App管理」挡住了替换（在系统设置里允许 cca、退出并重新打开以后再装）。
+    /// 下载好的照样能装（`status` 多半还是 `staged`）；旧版 cca 没有这个字段
+    var needs: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, label, kind, path, status, message
+        case id, label, kind, path, status, message, needs
         case installedVersion = "installed_version", availableVersion = "available_version", stagedVersion = "staged_version"
         case checkedEpoch = "checked_epoch", installToken = "install_token", canInstall = "can_install"
         case packageVersion = "package_version", packageBuild = "package_build"
@@ -90,9 +96,12 @@ struct ClientUpdateEntry: Decodable, Sendable, Equatable, Identifiable {
         packageVersion = c.string(.packageVersion)
         packageBuild = c.stringish(.packageBuild)
         autoInstallPending = c.bool(.autoInstallPending) ?? false
+        needs = c.string(.needs)
     }
 
     var isCLI: Bool { kind == "cli" }
+
+    var needsAppManagement: Bool { needs == "app_management" }
 
     /// 有新版本：查到了（available）、下载好了（staged），或者下载好了、客户端还开着（running）。
     /// 出错、被拦住、要重新检查的不算（那些在卡片上说原因）。
@@ -104,6 +113,7 @@ struct ClientUpdateEntry: Decodable, Sendable, Equatable, Identifiable {
     }
 
     var statusText: String {
+        if needsAppManagement { return "需要「App管理」权限" }
         if autoInstallPending { return "退出后自动安装" }
         switch status {
         case "missing": return "未安装"

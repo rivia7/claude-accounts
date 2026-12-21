@@ -31,6 +31,13 @@ func clientUpdateProtocolTests() async {
           waiting?.autoInstall == true && waiting?.autoInstallPending == true && waiting?.clients.first?.statusText == "退出后自动安装"
           && waiting?.clients.first?.readyToInstall == true
           && plain?.autoInstall == nil && plain?.autoInstallPending == false && plain?.clients.first?.statusText == "可以安装了")
+    let refused = try? DocumentDecoder.decode(ClientUpdatesDoc.self, from: Data(SampleDocs.clientUpdates
+        .replacingOccurrences(of: #""can_install":true,"#, with: #""can_install":true,"needs":"app_management","#).utf8))
+    check("被「App管理」挡住了：照样能装，状态说要权限，提示条列出是哪个；旧版 cca 没有这一项时不提",
+          refused?.clients.first?.needsAppManagement == true && refused?.clients.first?.readyToInstall == true
+          && refused?.clients.first?.statusText == "需要「App管理」权限" && refused?.appManagementLabels == ["ChatGPT"]
+          && plain?.appManagementLabels == [] && plain?.clients.first?.needs == nil
+          && Texts.appManagementTitle(["Claude", "Gemini"]) == "需要「App管理」权限才能更新 Claude、Gemini")
     let kernel = try? DocumentDecoder.decode(ClientUpdatesDoc.self, from: Data(SampleDocs.clientUpdates
         .replacingOccurrences(of: #""mode":"auto","#, with: #""mode":"auto","kernel_auto":true,"#).utf8))
     check("有账号的浏览器跟着自动更新内核：检查时可能顺带装上，要跑完为止（客户端的「允许自动更新」没开也一样）；没有这一项的照旧",
@@ -155,6 +162,23 @@ func clientUpdateProtocolTests() async {
     check("开发模式不自动检查", !devModel.scheduler.clientChecksRunning
           && !devTransport.requests.contains { $0.arguments.contains("check") })
     devModel.shutdown()
+
+    // 被「App管理」挡住了：cca 的那一行带 needs（还能装）。页顶的提示条、侧栏的标签、退出请求照办都看 waitingForAppManagement
+    let refusedDoc = SampleDocs.clientUpdates.replacingOccurrences(of: #""can_install":true,"#, with: #""can_install":true,"needs":"app_management","#)
+    let refusedTransport = ScriptedTransport { request, _ in
+        if request.arguments == ["_gui", "hello"] { return response(0, stdout: tinyHello) }
+        if request.arguments == ["_gui", "state"] { return response(0, stdout: state) }
+        return response(0, stdout: refusedDoc)
+    }
+    let log = HookLog()
+    let refusedModel = AppModel(environment: [:], home: tmpRoot.path, appVersion: "9.9.9", defaults: MemoryPrefs(),
+                                hooks: makeHooks(log, ScriptedPrompter([])), transport: refusedTransport, scheduler: Scheduler(clientCheckInterval: 60))
+    await refusedModel.start()
+    refusedModel.openAppManagementSettings()
+    check("被「App管理」挡住了：等着权限，按钮打开系统设置的「App管理」那一页；没有这一项的不等",
+          refusedModel.waitingForAppManagement && !devModel.waitingForAppManagement
+          && log.urls.last?.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")
+    refusedModel.shutdown()
 }
 
 @MainActor func clientAutoInstallModelTests() async {

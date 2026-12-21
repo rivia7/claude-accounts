@@ -1435,6 +1435,17 @@ enum Texts {
     /// 侧栏「客户端更新」右边的标签：有几个客户端有新版本。
     static func clientUpdatesTag(_ n: Int) -> String { "\(n) 个可更新" }
 
+    /// 侧栏「客户端更新」右边：被 macOS 的「App管理」挡住了替换，要先去允许（代替「几个可更新」）
+    static let clientUpdatesNeedsPermission = "需要权限"
+
+    /// 「客户端更新」页最上面的提示条（PROTOCOL 8 的 `needs`）：labels 是被挡住的客户端
+    static func appManagementTitle(_ labels: [String]) -> String {
+        "需要「App管理」权限才能更新 " + labels.joined(separator: "、")
+    }
+
+    /// 系统设置里打开开关要输入这台 Mac 的登录密码，打开以后系统会问要不要退出 cca（权限要重新打开才生效）
+    static let appManagementMessage = "macOS 不让 cca 替换别的开发者的 App。在「系统设置 › 隐私与安全性 › App管理」里打开 cca 旁边的开关，系统问时选「退出并重新打开」（选了「以后」的话，从菜单栏退出 cca 再打开），回来点「安装更新…」。"
+
     /// “16:00 恢复”；时间已经过了是“马上恢复”（等下一次读到新的用量）。
     static func backAt(epoch: Double, now: Double, calendar: Calendar = .current) -> String {
         epoch <= now ? "马上恢复" : backTime(epoch: epoch, now: now, calendar: calendar) + " 恢复"

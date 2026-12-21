@@ -2076,6 +2076,8 @@ ZeroTier / Tailscale、代理内核自己的流量照旧直连。
 - `auto_install_pending`（每一行；旧版 cca 没有，当作 false）：允许了自动更新、下载好了而桌面客户端还开着，等它退出后由 cca 自动装（这一行 `can_install` 照样为 true，安装按钮照样能用；
   `message` 说明在等）。GUI 看到 Claude / ChatGPT / Gemini 桌面 App 退出（Gemini 还有它菜单栏里的启动器：关掉窗口以后它还开着，在 App 里面，也要退出；它退出也算）、又有这样的行时，
   过几秒（它的辅助进程比主程序晚退出）跑一次后台的 `clients check`。
+- `needs`（每一行；旧版 cca 没有，当作没有）：要用户先做的事。现在只有 `app_management`：macOS 的「App管理」挡住了替换这个桌面客户端（macOS 13 起替换别的开发者的 App 要在「系统设置 › 隐私与安全性 › App管理」里允许过；权限算在 cca.app 头上）。下载好的照样能装（`status` 还是 `staged`、`can_install` 为 true，`message` 说要允许谁、怎么做）；这一次装不了、又没有能装的时 `status=blocked`。cca 记着它直到装上、或者没有要装的了；记着时允许了自动更新也不在后台装。
+  App 在「客户端更新」页最上面放一条提示和「打开系统设置…」（打开 `x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles`），侧栏那一行标「需要权限」；在系统设置里打开开关后系统设置发来的退出请求（「退出并重新打开」）App 照办，重新打开以后回到「客户端更新」页。
 - 没允许自动更新时，安装仅在用户点击并同意后进行。不管哪种，所有对应客户端进程退出后才允许替换；不强杀进程，不注册 LaunchAgent，不修改原生 updater 设置。
 
 ### 8.1 在解压前验证官方归档签名

@@ -231,8 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CopyWatch.applies { copies = CopyWatch(model: model) }
         Task { [self] in
             await model.start()
+            // 刚为了让「App管理」的权限生效退出过（系统设置重新打开的）：回到「客户端更新」页接着装
+            let reopen = !model.isFixtureMode && AppExit.takeReopen()
             // 第一次打开、cca 没准备好：只有菜单栏图标的话用户不知道该做什么（教程和引导都在主窗口里）
-            if !CcaApp.launchedForCore, model.phase != .ready || !guide.tutorialDone { WindowOpener.shared.showMain() }
+            if !CcaApp.launchedForCore, reopen || model.phase != .ready || !guide.tutorialDone { WindowOpener.shared.showMain() }
+            if reopen, model.phase == .ready { model.selection = .clientUpdates }
         }
         #if DEBUG
         if let dir = Snapshot.directory {
@@ -247,9 +250,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    /// 不是真的要退出（Dock 里的“退出”）：回到后台继续运行。
+    /// 不是真的要退出（Dock 里的“退出”）：回到后台继续运行。等着「App管理」的权限时系统设置要 cca 退出：照办，重新打开以后回到「客户端更新」页
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if AppExit.shouldExit(policy: sender.activationPolicy(), event: NSAppleEventManager.shared().currentAppleEvent) { return .terminateNow }
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let pending = model.waitingForAppManagement
+        if AppExit.shouldExit(policy: sender.activationPolicy(), event: event, permissionPending: pending) {
+            if pending && AppExit.quitFromElsewhere(event) { AppExit.markReopen() }
+            return .terminateNow
+        }
         WindowOpener.shared.toBackground()
         return .terminateCancel
     }

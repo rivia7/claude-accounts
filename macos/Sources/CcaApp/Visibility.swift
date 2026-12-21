@@ -222,7 +222,8 @@ final class WindowOpener {
 }
 
 /// 退出分两种：真的退出（菜单栏面板和应用菜单的“退出”、更新后重新打开、注销关机）和“不看了”（Dock 里的“退出”、⌘Q），后一种只回到后台。
-/// 没有 Dock 图标时收到的退出请求（脚本、活动监视器）无所谓回到后台，照办。
+/// 没有 Dock 图标时收到的退出请求（脚本、活动监视器）无所谓回到后台，照办。客户端更新等着「App管理」的权限时（PROTOCOL 8 的 `needs`），
+/// 别的进程发来的退出请求也照办：系统设置的「退出并重新打开」要 cca 真的退出，权限才生效、才重新打开得了。
 @MainActor
 enum AppExit {
     private static var confirmed = false
@@ -235,8 +236,30 @@ enum AppExit {
         confirmed = false   // 走到这里是没退成（窗口上挂着弹层时 AppKit 不让退出）：这次不算数，免得下次 Dock 里的“退出”真的退出
     }
 
-    static func shouldExit(policy: NSApplication.ActivationPolicy, event: NSAppleEventDescriptor?) -> Bool {
-        confirmed || systemEnding || policy != .regular || systemQuit(event)
+    static func shouldExit(policy: NSApplication.ActivationPolicy, event: NSAppleEventDescriptor?, permissionPending: Bool = false) -> Bool {
+        confirmed || systemEnding || policy != .regular || systemQuit(event) || (permissionPending && quitFromElsewhere(event))
+    }
+
+    /// 别的进程发来的退出事件，不是 Dock 里的“退出”（那个只回到后台）。看不出是谁发的也算别的进程
+    static func quitFromElsewhere(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication) else { return false }
+        guard let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value, pid > 0 else { return true }
+        return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier != "com.apple.dock"
+    }
+
+    /// 为了让「App管理」的权限生效退出的：记下时间，系统设置重新打开 cca 时直接回到「客户端更新」页（AppDelegate 启动时取）
+    private static let reopenKey = "reopen.clientUpdates"
+
+    static func markReopen() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: reopenKey)
+    }
+
+    /// 刚才是不是为这个退出的（10 分钟以内）；看过就清掉
+    static func takeReopen() -> Bool {
+        let at = UserDefaults.standard.double(forKey: reopenKey)
+        guard at > 0 else { return false }
+        UserDefaults.standard.removeObject(forKey: reopenKey)
+        return Date().timeIntervalSince1970 - at < 600
     }
 
     /// 注销、重启、关机发来的退出事件里写着原因；拦住它们，系统会说 cca 中断了关机。

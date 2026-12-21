@@ -3,7 +3,7 @@
 use super::pyv::*;
 use super::{
     bytes_strip, cli, cu, cu_build, cu_bundle, cu_content, cu_private, cu_root, cu_run, cu_save_state, cu_snapshot,
-    cu_validate_plan, cu_verify_archive, extract, strs, ClientUpdateLock,
+    cu_validate_plan, cu_verify_archive, extract, strs, ClientUpdateLock, CU_APP_MANAGEMENT,
 };
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::obj::{Dict, V};
@@ -114,13 +114,21 @@ pub(super) fn rename_exclusive(source: &str, destination: &str) -> R<()> {
     };
     // SAFETY: from、to 是以 0 结尾的路径，调用期间都活着
     if unsafe { libc::renameatx_np(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_EXCL) } != 0 {
-        return match std::io::Error::last_os_error().raw_os_error() {
-            Some(libc::EEXIST | libc::ENOTEMPTY) => cu_error("needs_recheck", "安装目标已由其他更新器创建，未覆盖它"),
-            Some(libc::EACCES | libc::EPERM | libc::EROFS) => cu_error("blocked", "没有替换此客户端的权限；未请求管理员权限"),
-            _ => cu_error("blocked", "无法安全移动客户端程序"),
-        };
+        return rename_refused(std::io::Error::last_os_error().raw_os_error());
     }
     Ok(())
+}
+
+/// 改名没成：照 errno 说。EPERM 是 macOS 的「App管理」（动别的开发者的 App 要用户允许过；没允许时系统还弹一条通知），
+/// 不是文件的权限（那是 EACCES）
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn rename_refused(errno: Option<i32>) -> R<()> {
+    match errno {
+        Some(libc::EEXIST | libc::ENOTEMPTY) => cu_error("needs_recheck", "安装目标已由其他更新器创建，未覆盖它"),
+        Some(libc::EPERM) => cu_error(CU_APP_MANAGEMENT, super::cu_app_management_text(cu().label)),
+        Some(libc::EACCES | libc::EROFS) => cu_error("blocked", "没有替换此客户端的权限；未请求管理员权限"),
+        _ => cu_error("blocked", "无法安全移动客户端程序"),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -239,6 +247,7 @@ pub fn cu_recover(state: &Dict) -> R<()> {
             cu_bundle(&target, &root, Some(&at(&data, "metadata")?))?;
             // 崩溃可能发生在新程序到位后、状态保存前；不再移动已完成的目标。
             state.pop("stage");
+            state.pop("needs");
             state.set("status", "updated");
             state.set("message", "官方客户端更新已安装");
             cleanup_work = true;
@@ -365,6 +374,7 @@ pub fn cu_install(state: &Dict, token: &V) -> R<()> {
             return cu_error("needs_recheck", "客户端在安装后被其他更新器改变，已保留现场");
         }
         state.pop("stage");
+        state.pop("needs");
         state.set("status", "updated");
         state.set("message", "官方客户端更新已安装");
         cu_save_state(state)?;
@@ -386,5 +396,19 @@ pub fn cu_install(state: &Dict, token: &V) -> R<()> {
     if !journal_written {
         rmtree(&work)?;
     }
+    if result.as_ref().is_err_and(|e| cu_status(e) == CU_APP_MANAGEMENT) {
+        cu_refused(state, token, &root)?;
+    }
     result
+}
+
+/// 被「App管理」挡住了：记下来（needs），允许了自动更新也不在后台再试（cu_auto）。原来的程序没动过（cu_recover 照记录收拾好了）、
+/// 下载好的那一份还核对得上的，照样能装：用户允许了、重新打开 cca 以后点一下就装，不用再检查一遍
+fn cu_refused(state: &Dict, token: &V, root: &str) -> R<()> {
+    state.set("needs", CU_APP_MANAGEMENT);
+    if !path::lexists(&path::join(root, "transaction.json")) && cu_validate_plan(state, token).is_ok() {
+        state.set("status", "staged");
+        state.set("message", "官方更新已暂存，等待确认安装");
+    }
+    cu_save_state(state)
 }

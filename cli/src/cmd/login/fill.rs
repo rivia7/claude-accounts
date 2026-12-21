@@ -433,8 +433,8 @@ fn chrome_pid(key: &str) -> Option<i32> {
     (started != 0 && proc_starts(&[pid]).get(&pid) == Some(&started)).then_some(i32::try_from(pid).ok()?)
 }
 
-/// 运行 cca 的终端叫什么（说要在哪儿允许辅助功能用）
-fn terminal_name() -> String {
+/// 运行 cca 的终端叫什么（说要在系统设置里允许谁：这里的辅助功能、客户端更新的「App管理」）
+pub(crate) fn terminal_name() -> String {
     match proc::getenv("TERM_PROGRAM").unwrap_or_default().as_str() {
         "Apple_Terminal" => "「终端」".into(),
         "iTerm.app" => "iTerm".into(),

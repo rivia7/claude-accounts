@@ -234,6 +234,11 @@ final class AppModel {
     private(set) var clientUpdates: ClientUpdatesDoc?
     /// 有新版本的客户端有几个（侧栏「客户端更新」右边的标签）
     var clientUpdatesReady: Int { clientUpdates?.updatableCount ?? 0 }
+    /// 客户端更新被 macOS 的「App管理」挡住了，等用户在系统设置里允许 cca（PROTOCOL 8 的 `needs`）：页顶的提示条、侧栏的标签，
+    /// 系统设置为了让权限生效发来的退出请求照办（AppExit）
+    var waitingForAppManagement: Bool { clientUpdates?.appManagementLabels.isEmpty == false }
+    /// 系统设置里「App管理」那一页（cca 的 `CU_APP_MANAGEMENT_URL` 是同一个）
+    static let appManagementSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")!
     private(set) var clientUpdatesError: String?
     private(set) var clientUpdatesLoading = false
     enum ClientUpdateActivity: Equatable { case check, mode, autoInstall, install }
@@ -3734,6 +3739,11 @@ final class AppModel {
     func setClientUpdateAutoInstall(_ enabled: Bool) {
         guard !isFixtureMode else { showToast("演示模式：不会更改自动更新设置", .info); return }
         runClientUpdate(.clientAutoInstall(enabled: enabled), activity: .autoInstall, manual: true)
+    }
+
+    /// 「客户端更新」页提示条上的「打开系统设置…」：直接到「隐私与安全性 › App管理」
+    func openAppManagementSettings() {
+        hooks.openURL(Self.appManagementSettings)
     }
 
     func installClientUpdate(_ entry: ClientUpdateEntry) {

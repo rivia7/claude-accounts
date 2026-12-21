@@ -380,6 +380,26 @@ fn getenv(k: &str) -> Option<String> {
     crate::py::proc::getenv(k)
 }
 
+/// macOS 的「App管理」挡住了替换桌面客户端（13 起，动别的开发者的 App 要用户在系统设置里允许过；改名给 EPERM）。是这一次出的事的
+/// status（`install::rename_refused`），不写进那一行的 status：记在 state.json 和那一行的 `needs` 里（PROTOCOL 8）
+pub const CU_APP_MANAGEMENT: &str = "app_management";
+
+/// 系统设置里「App管理」那一页（App 的「打开系统设置…」、命令行里说的 open）
+pub const CU_APP_MANAGEMENT_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles";
+
+/// 被「App管理」挡住了怎么办。权限算在打开 cca 的那个 App 头上：App 里点的（CCA_GUI）是 cca，终端里运行的是那个终端
+fn cu_app_management_text(label: &str) -> String {
+    let path = "「系统设置 › 隐私与安全性 › App管理」";
+    if getenv("CCA_GUI").is_some_and(|v| !v.is_empty()) {
+        return format!(
+            "macOS 的「App管理」没让 cca 替换 {label}：在{path}里允许 cca，系统问时选「退出并重新打开」，回来再点「安装更新…」"
+        );
+    }
+    let who = crate::cmd::login::fill::terminal_name();
+    let who = if who.starts_with(|c: char| c.is_ascii_alphanumeric()) { format!(" {who} ") } else { who };
+    format!("macOS 的「App管理」没让{who}替换 {label}：在{path}里允许它，退出它、重新打开以后再运行一次")
+}
+
 /// `with Lock():`
 fn sync_lock() -> R<Box<dyn std::any::Any>> {
     #[cfg(test)]
@@ -1442,12 +1462,23 @@ fn cu_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dict> {
         row.set("can_install", false);
         row.set("auto_install_pending", false);
     }
+    // 这一次被「App管理」挡住了：装得上的那一行照 state 说（cu_install 记好了：还是 staged，needs），别的照常是 blocked
+    let refused = problem.is_some_and(|(status, _)| status == CU_APP_MANAGEMENT);
     if let Some((status, message)) = problem {
-        row.set("status", status.as_str());
-        row.set("message", message.as_str());
-        row.set("install_token", V::None);
-        row.set("can_install", false);
-        row.set("auto_install_pending", false);
+        if !(refused && row.truthy("can_install")) {
+            row.set("status", if refused { "blocked" } else { status.as_str() });
+            row.set("message", message.as_str());
+            row.set("install_token", V::None);
+            row.set("can_install", false);
+            row.set("auto_install_pending", false);
+        }
+    }
+    let waiting = state.get("needs").is_some_and(|n| n.as_str() == Some(CU_APP_MANAGEMENT));
+    if refused || (waiting && row.truthy("can_install")) {
+        row.set("needs", CU_APP_MANAGEMENT);
+        if row.truthy("can_install") {
+            row.set("message", cu_app_management_text(cu.label)); // 照现在是谁在看说：App 里说 cca，终端里说终端
+        }
     }
     Ok(row)
 }
@@ -1653,6 +1684,9 @@ fn cu_check(state: &Dict, force: bool) -> R<()> {
             state.pop("stage");
         }
     }
+    if !state.truthy("stage") {
+        state.pop("needs"); // 没有要装的了：不再说要「App管理」，下一份照常自动装（还被挡住的话再记）
+    }
     cu_save_state(state)?; // finally
     result
 }
@@ -1679,6 +1713,9 @@ fn cu_auto(state: &Dict) -> R<()> {
             Err(e) => return Err(e),
         }
     } else if !matches!(state.get("status"), Some(V::Str(s)) if matches!(&*s, "staged" | "running")) {
+        return Ok(());
+    } else if state.get("needs").is_some_and(|n| n.as_str() == Some(CU_APP_MANAGEMENT)) {
+        // 上次被「App管理」挡住了：等用户允许以后自己点安装。不在后台一次次解压几百 MB 再被挡住（系统每次还弹一条通知）
         return Ok(());
     }
     let install = || -> R<bool> {

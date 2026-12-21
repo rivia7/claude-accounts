@@ -192,7 +192,13 @@ pub fn cmd_clients_text(args: &[String]) -> R<()> {
         } else {
             String::new()
         };
-        out!("{label}：{message}{install}");
+        // 被 macOS 的「App管理」挡住了：顺带给打开那一页的命令
+        let settings = if c.get("needs").is_some_and(|n| n.as_str() == Some(crate::cmd::clients::CU_APP_MANAGEMENT)) {
+            format!("\n打开那一页：open '{}'", crate::cmd::clients::CU_APP_MANAGEMENT_URL)
+        } else {
+            String::new()
+        };
+        out!("{label}：{message}{settings}{install}");
     }
     Ok(())
 }

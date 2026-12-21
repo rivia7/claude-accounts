@@ -11,6 +11,13 @@ struct ClientUpdatesPage: View {
                     HStack(alignment: .center) { heading; Spacer(minLength: 20); checkButton }
                     VStack(alignment: .leading, spacing: 14) { heading; checkButton }
                 }
+                // 被 macOS 的「App管理」挡住了（PROTOCOL 8 的 `needs`）：放在最上面，按钮直接打开系统设置的那一页
+                if let labels = model.clientUpdates?.appManagementLabels, !labels.isEmpty {
+                    Banner(systemImage: "lock.shield", tint: .orange, title: Texts.appManagementTitle(labels), message: Texts.appManagementMessage) {
+                        Button("打开系统设置…") { model.openAppManagementSettings() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
                 Card("自动检查", systemImage: "arrow.clockwise.circle") {
                     Toggle(isOn: Binding(get: { model.clientUpdates?.mode == "auto" },
                                          set: { model.setClientUpdateAutomatic($0) })) {
@@ -148,6 +155,7 @@ private struct ClientUpdateCard: View {
     }
 
     private var statusColor: Color {
+        if entry.needsAppManagement { return .orange }
         switch entry.status {
         case "error": return .red
         case "blocked", "unverified", "needs_recheck", "unsupported": return .orange

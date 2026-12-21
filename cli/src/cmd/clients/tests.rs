@@ -1116,6 +1116,125 @@ fn gemini_check_stage_install() {
     assert_eq!(requests.borrow().len(), 4); // 自动安装那两次没到 6 小时，不再去问
 }
 
+#[test]
+fn app_management_refusal_keeps_the_download() {
+    // macOS 的「App管理」挡住了替换（改名给 EPERM）：那一行说怎么允许（needs），原来的程序不动、下载好的照样能装；记下来，允许了
+    // 自动更新时后台也不一次次再试；允许了以后点一下就装上，needs 跟着没了
+    let _reset = Reset;
+    let temp = Temp::new("appmgmt");
+    let app = path::join(&temp.0, "Applications/Gemini.app");
+    put_gemini(&app, "1.150.3.1601");
+    let env = HashMap::from([
+        ("CCA_CLIENT_GEMINI_APP".to_string(), app.clone()),
+        ("CCA_CLIENT_CLAUDE_APP".to_string(), String::new()),
+        ("CCA_CLIENT_CODEX_APP".to_string(), String::new()),
+        ("CCA_GUI".to_string(), "1".to_string()),
+    ]);
+    WORLD.with(|w| *w.borrow_mut() = Some(World { home: temp.0.clone(), cca_home: path::join(&temp.0, ".cca"), env }));
+    let package = crx3(3, &[7; 1309], &stored_zip(&gemini_entries("1.151.0.1")));
+    let answer = omaha_ok("1.151.0.1", &crate::py::hash::sha256_hex(&package), package.len());
+    let refused = Rc::new(RefCell::new(true));
+    let renames = Rc::new(RefCell::new(0));
+    {
+        let (pkg, refused, renames) = (package.clone(), refused.clone(), renames.clone());
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            h.run = Some(Rc::new(|args: &[String], _folder: &str, _timeout: f64, _env: Option<&[(String, String)]>| {
+                let out = |s: &str| Ok(Done { rc: 0, stdout: s.as_bytes().to_vec(), stderr: Vec::new() });
+                match args[0].as_str() {
+                    "/usr/bin/codesign" if args.iter().any(|a| a == "--display") => {
+                        out("Executable=x\nTeamIdentifier=EQHXZ8M8AV\nIdentifier=com.google.GeminiMacOS\n")
+                    }
+                    "/usr/bin/codesign" | "/usr/sbin/spctl" => out(""),
+                    "/usr/bin/lipo" => out("arm64\n"),
+                    "/bin/ps" => out("1 /sbin/launchd\n"),
+                    other => panic!("没想到会起这个命令：{other} {args:?}"),
+                }
+            }));
+            h.post = Some(Rc::new(move |_url: &str, _request: &str, destination: &str| {
+                std::fs::write(destination, &answer).unwrap();
+                Ok(())
+            }));
+            h.download = Some(Rc::new(move |url: &str, destination: &str, _folder: &str, package: bool| {
+                cu_url(url, package)?;
+                std::fs::write(destination, &pkg).unwrap();
+                crate::py::fs::chmod(destination, 0o600).unwrap();
+                Ok(None)
+            }));
+            h.rename = Some(Rc::new(move |source: &str, destination: &str| {
+                *renames.borrow_mut() += 1;
+                if *refused.borrow() {
+                    return install::rename_refused(Some(libc::EPERM));
+                }
+                install::rename_exclusive(source, destination)
+            }));
+            h.host = Some(("arm64".into(), "27.2.1".into()));
+            h.slept = Some(Vec::new());
+        });
+    }
+    let act = |action: &str, arg: &str| -> (Result<(), String>, Dict) {
+        let mut printed = String::new();
+        let result = match client_updates(action, arg, &mut printed) {
+            Ok(()) => Ok(()),
+            Err(Fail::Die(msg)) => Err(msg),
+            Err(e) => panic!("{action} 出了没人接的错：{e:?}"),
+        };
+        let doc = json::loads(&printed).unwrap().as_dict().unwrap();
+        let rows = doc.list("clients").unwrap().items();
+        let row = rows.into_iter().map(|c| c.as_dict().unwrap()).find(|c| c.at("id").py_str() == "gemini");
+        (result, row.expect("有 gemini 这一行"))
+    };
+    let shown = |row: &Dict, k: &str| row.get(k).map_or(String::new(), |v| v.py_str());
+    let hint = "macOS 的「App管理」没让 cca 替换 Gemini：在「系统设置 › 隐私与安全性 › App管理」里允许 cca，系统问时选「退出并重新打开」，回来再点「安装更新…」";
+    let looks = |row: &Dict| (shown(row, "status"), shown(row, "message"), shown(row, "needs"), row.truthy("can_install"));
+    let waiting = ("staged".to_string(), hint.to_string(), CU_APP_MANAGEMENT.to_string(), true);
+
+    let (result, row) = act("check", "force");
+    assert_eq!(
+        (result, shown(&row, "status"), shown(&row, "needs")),
+        (Ok(()), "staged".to_string(), String::new()),
+        "{}",
+        show(&row)
+    );
+    let token = shown(&row, "install_token");
+
+    // 挡住了：退出码 1、说怎么允许；原来的程序没动，旁边不留东西；那一份照样能装（还是这个凭据）
+    let (result, row) = act("install", &token);
+    assert_eq!(result, Err(hint.to_string()));
+    assert_eq!(looks(&row), waiting, "{}", show(&row));
+    assert_eq!(shown(&row, "install_token"), token);
+    assert_eq!(std::fs::read_to_string(path::join(&app, "Contents/MacOS/Gemini")).unwrap(), "binary 1.150.3.1601");
+    assert_eq!(crate::py::shutil::listdir(&path::dirname(&app)).unwrap(), ["Gemini.app"]);
+    assert_eq!(*renames.borrow(), 1);
+    // 记下来了：App 重新打开以后（status）还这么说
+    let (result, row) = act("status", "");
+    assert_eq!((result, looks(&row)), (Ok(()), waiting.clone()));
+    // 允许了自动更新：后台的检查不去装（不解压、不改名，系统也就不再弹通知）
+    assert_eq!(act("auto-install", "on").0, Ok(()));
+    let (result, row) = act("check", "");
+    assert_eq!((result, looks(&row)), (Ok(()), waiting.clone()));
+    assert_eq!(*renames.borrow(), 1);
+    // 终端里看：要允许的是运行 cca 的终端
+    WORLD.with(|w| w.borrow_mut().as_mut().unwrap().env.remove("CCA_GUI"));
+    let said = shown(&act("status", "").1, "message");
+    assert!(said.starts_with("macOS 的「App管理」没让") && said.ends_with("里允许它，退出它、重新打开以后再运行一次"), "{said}");
+    WORLD.with(|w| w.borrow_mut().as_mut().unwrap().env.insert("CCA_GUI".into(), "1".into()));
+    // 文件的权限不够（EACCES）照旧
+    let plain = install::rename_refused(Some(libc::EACCES)).unwrap_err();
+    assert_eq!(cu_parts(&plain), Some(("blocked", "没有替换此客户端的权限；未请求管理员权限")));
+
+    // 允许了：点一下就装上，needs 没了
+    *refused.borrow_mut() = false;
+    let (result, row) = act("install", &token);
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        (shown(&row, "status"), shown(&row, "installed_version"), shown(&row, "needs")),
+        ("updated".to_string(), "1.151.0.1".to_string(), String::new())
+    );
+    set_cu(&CU_GEMINI);
+    assert!(cu_read_state().unwrap().get("needs").is_none());
+}
+
 // --- 场景重放 ------------------------------------------------------------------------------------------------------------
 
 /// 装着的一个钩子（场景里 `hook` 那一步）
