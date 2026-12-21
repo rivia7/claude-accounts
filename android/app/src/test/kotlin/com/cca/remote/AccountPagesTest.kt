@@ -6,6 +6,7 @@ import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.Peer
@@ -38,6 +39,7 @@ import com.cca.remote.ui.CostTotal
 import com.cca.remote.ui.DeskPainter
 import com.cca.remote.ui.Glyph
 import com.cca.remote.ui.Overview
+import com.cca.remote.ui.ReviewMap
 import com.cca.remote.ui.SharingGroups
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UploadedLine
@@ -47,10 +49,19 @@ import com.cca.remote.ui.browserPlanName
 import com.cca.remote.ui.canWhy
 import com.cca.remote.ui.costOrphanNote
 import com.cca.remote.ui.costRemovedNote
+import com.cca.remote.ui.costSessionLine
+import com.cca.remote.ui.costSessionSummary
+import com.cca.remote.ui.costSessionTitle
 import com.cca.remote.ui.costUnattributedOld
 import com.cca.remote.ui.deskLabel
 import com.cca.remote.ui.fingerprintGlance
 import com.cca.remote.ui.launchCommand
+import com.cca.remote.ui.reviewCount
+import com.cca.remote.ui.reviewMapEmpty
+import com.cca.remote.ui.reviewOutcome
+import com.cca.remote.ui.reviewTalkLine
+import com.cca.remote.ui.reviewTalkName
+import com.cca.remote.ui.reviewerLine
 import com.cca.remote.ui.teamBrowser
 import com.cca.remote.ui.teamStanding
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +72,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 账号的几页（总览、账号页、用量统计、折合金额、会话用量、共享与同步）的口径和说法：拿演示的两台电脑（DemoAccounts，和 iPhone 的演示数据一样）
+ * 账号的几页（总览、账号页、用量统计、折合金额、会话与评审、共享与同步）的口径和说法：拿演示的两台电脑（DemoAccounts，和 iPhone 的演示数据一样）
  * 放上来的账号查
  */
 class AccountPagesTest {
@@ -521,7 +532,66 @@ class AccountPagesTest {
         val first = found.groups.first().items.first()
         val lines = CostSessions.detailLines(first.session, now)
         assertEquals("时间", lines.first().first)
-        assertTrue(lines.map { it.first }.all { it in listOf("时间", "请求", "token", "模型") })
+        assertTrue(lines.map { it.first }.all { it in listOf("时间", "请求", "token", "模型", "评审", "评审的会话") })
+        assertTrue(lines.contains("评审" to "评了 6 次，2 次有问题；最后一次没问题"))
+        // 评审自己的对话：写评的是哪个会话
+        val own = found.groups.first { it.tool == "codex" }.items.first { it.session.reviewOf != null }
+        assertTrue(CostSessions.detailLines(own.session, now).contains("评审的会话" to "给订单接口加幂等键"))
+    }
+
+    /** 会话那一行的标题是内容简介，账号挪到小字里；没有标题的写「（没有标题）」，评审自己的对话写评的是哪个；以前的 cca 不给简介：照旧写账号 */
+    @Test
+    fun sessionTitles() {
+        val hosts = state.hostStatuses()
+        val items = Pages.costSessions(hosts).groups.flatMap { it.items }.filter { it.peer.pid == hosts.first().first.pid }
+        assertEquals(
+            listOf("给订单接口加幂等键", "把安装说明改成三步，配上截图", "（没有标题）", "把用户表拆成两张，迁移数据", "评审：给订单接口加幂等键", "整理上周的会议记录"),
+            items.map { Texts.costSessionTitle(it) },
+        )
+        val j = Char(0x2060)
+        assertEquals("工作室的 Mac mini · 工作 · ~/" + j + "srv/" + j + "api", Texts.costSessionLine(items[0], machines = true))
+        assertEquals("无法识别账号", Texts.costSessionLine(items[2], machines = false))
+        val spoken = Texts.costSessionSummary(items[0], now, machines = true)
+        assertTrue(spoken, spoken.startsWith("Claude Code，工作室的 Mac mini，工作，~/srv/api，$12.43，最后使用 ") && spoken.endsWith("，评审 6 次"))
+        val oldCost = HostCost.fromJson(mapOf("sessions" to listOf(listOf("claude", null, "~/srv", now - 600, now - 60, 1.5, 3))))
+        val old = Pages.costSessions(listOf(hosts.first().first to hosts.first().second.copy(cost = oldCost))).groups.single().items.single()
+        assertEquals("无法识别账号" to "~/" + j + "srv", Texts.costSessionTitle(old) to Texts.costSessionLine(old, machines = false))
+    }
+
+    /** 评审导图：最后评审的在前；请过谁、结果怎样照宿主给的说，已经不在列表里的写那时的名字；顶上是各台电脑现在请谁 */
+    @Test
+    fun reviewMapOfTheDemo() {
+        val hosts = state.hostStatuses()
+        assertTrue(Pages.reviewsOffered(hosts) && Pages.reviewsInUse(hosts))
+        val found = Pages.reviews(hosts)
+        assertTrue(found.leftOut.isEmpty())
+        assertEquals(listOf("给订单接口加幂等键", "把安装说明改成三步，配上截图", "把用户表拆成两张，迁移数据"), found.items.map { it.review.topic })
+        val j = Char(0x2060)
+        assertEquals("工作 · ~/" + j + "srv/" + j + "api", ReviewMap.sessionLine(found.items[0], null))
+        // 中间换过账号的：先请的 Antigravity 账号已经不在列表里了，最近在用的是后来的「个人」
+        val x = found.items[1]
+        assertEquals(listOf("旧的 Gemini", "个人"), x.review.by.map { Texts.reviewTalkName(it, x.host.accounts) })
+        assertEquals(1, ReviewMap.latest(x.review))
+        assertEquals(listOf("Gemini · gemini-4-carbon · high", "ChatGPT · gpt-6.3-astra · xhigh · Fast"), x.review.by.map { Texts.reviewTalkLine(it) })
+        assertEquals(listOf("评了 2 次，1 次有问题", "评了 3 次"), x.review.by.map { Texts.reviewCount(it.count, it.found) })
+        assertEquals(listOf("没问题", "有问题（1 条）"), x.review.by[0].rounds.map { Texts.reviewOutcome(it) })
+        assertEquals("没有确凿的问题，2 条待核实", Texts.reviewOutcome(x.review.by[1].rounds.last()))
+        assertEquals("有问题（2 条，另有 1 条待核实）", Texts.reviewOutcome(found.items[0].review.by[0].rounds[1]))
+        fun now(list: List<Pair<Peer, HostStatus>>) =
+            Pages.reviewerHosts(list).map { (p, st) -> p.name to Texts.reviewerLine(st.reviewer ?: HostReviewer.Off, st.accounts, st.reviewerKnobs) }
+        assertEquals(listOf("工作室的 Mac mini" to "现在请 ChatGPT · 个人 评审，用 gpt-6.3-astra · xhigh · Fast。"), now(hosts))
+        // 同一台电脑经几个 Team 配对：请谁只列一次，留看得到评审账号的那一份；不知道是哪个 Claude 账号的会话只列一次
+        val (one, two) = hosts
+        val blind = one.first.copy(pid = "c3".repeat(16), name = "工作室的 Mac mini（书房组）") to one.second.copy(reviewer = HostReviewer.Hidden("codex"), reviewerKnobs = null)
+        assertEquals(listOf("工作室的 Mac mini"), now(listOf(blind, one, two)).map { it.first })
+        val nameless = { h: Pair<Peer, HostStatus> -> h.first to h.second.copy(reviews = h.second.reviews.map { it.copy(account = null, name = "旧账号") }) }
+        assertEquals(3, Pages.reviews(listOf(nameless(one), nameless(blind))).items.size)
+        // 关着、也没有评审过的：「会话与评审」的入口照折合金额有没有；电脑上的 cca 没有并行评审的，不给切换
+        val off = listOf(one.first to one.second.copy(reviewer = HostReviewer.Off, reviewerKnobs = null, reviews = emptyList()))
+        assertTrue(Pages.reviewsOffered(off) && !Pages.reviewsInUse(off))
+        assertFalse(Pages.reviewsOffered(listOf(two)))
+        assertEquals("并行评审关着：新启动的会话不会评审。", now(off).single().second)
+        assertTrue(Texts.reviewMapEmpty(on = false).contains("打开并行评审以后"))
     }
 
     @Test

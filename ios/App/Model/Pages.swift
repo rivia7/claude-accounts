@@ -116,7 +116,7 @@ struct CostRemoved: Identifiable {
     var id: String { peer.pid + ":" + tool }
 }
 
-/// 「折合金额」那一页推进去的（AppModel.costPath 里除了账号还有它）：会话用量页
+/// 「折合金额」那一页推进去的（AppModel.costPath 里除了账号还有它）：「会话与评审」页
 enum CostPage: Hashable {
     case sessions
 }
@@ -126,13 +126,19 @@ struct BrowsersRef: Hashable {
     let pid: String
 }
 
-/// 会话用量页怎么排（Mac App 的 CostSessionOrder；AppModel.costSessionOrder 记着，默认按时间）：按时间是各台电脑的 cost.sessions
+/// 「会话与评审」页看哪一样（Mac App 的 SessionsView；这里的 SessionsView 是「远程会话」页。AppModel.sessionsMode 记着，默认用量）：每个会话在做什么、折合多少，还是并行评审评过哪些会话、
+/// 各自请过谁
+enum SessionsMode: String {
+    case usage, map
+}
+
+/// 会话用量怎么排（Mac App 的 CostSessionOrder；AppModel.costSessionOrder 记着，默认按时间）：按时间是各台电脑的 cost.sessions
 /// （最后使用的在前），按金额是 cost.sessions_by_usd（近 14 天的会话里金额最多的在前，不只是最后使用的那些）
 enum CostSessionOrder: String {
     case time, usd
 }
 
-/// 会话用量页的一组（Mac App 的 CostSessionGroup）：一种工具的会话（Claude、ChatGPT、Antigravity 各一组），各台电脑放上来的放在一起，
+/// 会话用量的一组（Mac App 的 CostSessionGroup）：一种工具的会话（Claude、ChatGPT、Antigravity 各一组），各台电脑放上来的放在一起，
 /// 最后使用的在前（按金额时金额多的在前）
 struct CostSessionGroup: Identifiable {
     let tool: String
@@ -149,7 +155,17 @@ struct CostSessionItem: Identifiable {
     var review: String? = nil
     /// 取自那台电脑按金额挑的那一份（cost.sessions_by_usd；session.index 是在那一份里第几个）
     var byUSD = false
+    /// 那台电脑给不给内容简介（4.1.0 以后的 cca）：不给的标题照旧写账号
+    var titled = false
     var id: String { peer.pid + (byUSD ? ":u" : ":") + String(session.index) }
+}
+
+/// 「评审导图」里的一个会话、它在哪台电脑上
+struct ReviewedItem: Identifiable {
+    let peer: Peer
+    let host: HostStatus
+    let review: HostReview
+    var id: String { peer.pid + ":r" + String(review.index) }
 }
 
 /// 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组）
@@ -417,7 +433,7 @@ enum Pages {
         }
     }
 
-    /// 会话用量页（各台电脑放上来的 cost.sessions，按金额时是 cost.sessions_by_usd）：按工具分组（Claude、ChatGPT、Antigravity 的先后，
+    /// 会话用量（各台电脑放上来的 cost.sessions，按金额时是 cost.sessions_by_usd）：按工具分组（Claude、ChatGPT、Antigravity 的先后，
     /// 认不出的新工具照出现的先后排在后面；没有会话的工具不列），各台电脑的放在一起：按时间是最后使用的在前，按金额是金额多的在前（一样多的
     /// 最后使用的在前）；再一样的照配对的先后、电脑排好的先后。会话只在那台电脑上，不跟着折合金额页选的设备走（Mac App 的会话用量页也不跟）。
     /// leftOut：太长、没放上来会话的电脑；partial：按金额时没放上来按金额挑的那一份的电脑（以前的 cca、太长没放）：只排得了它最后使用的那几个。
@@ -434,9 +450,11 @@ enum Pages {
             if c.sessionsLeftOut { leftOut.append(p) }
             let byUSD = order == .usd ? c.sessionsByUSD : nil
             if order == .usd, byUSD == nil, !c.sessions.isEmpty { partial.append(p) }
+            // 有一个带着简介的就是给简介的 cca（没有标题的会话那一项是空的，单看一个分不出来）
+            let titled = (c.sessions + (c.sessionsByUSD ?? [])).contains { $0.topic != nil || $0.reviewOf != nil }
             items += list(c).filter { $0.account != nil || own.contains(p.pid) }.map { s in
                 CostSessionItem(peer: p, session: s, account: s.account.flatMap { id in st.accounts.first { $0.id == id } },
-                                review: st.costReview?.model, byUSD: byUSD != nil)
+                                review: st.costReview?.model, byUSD: byUSD != nil, titled: titled)
             }
         }
         let sorted = items.enumerated().sorted { a, b in
@@ -449,7 +467,48 @@ enum Pages {
         return (tools.map { t in CostSessionGroup(tool: t, items: sorted.filter { $0.session.tool == t }) }, leftOut, partial)
     }
 
-    /// 会话用量页给不给「按金额」：有电脑放上来了按金额挑的那一份（太长没放的也算：那几台只排得了最后使用的，页面说一声）。
+    /// 评审导图（各台电脑放上来的 reviews，每台最后评审的几个）：放在一起，最后评审的在前。leftOut：太长、没放上来的电脑。Claude 账号不在账号
+    /// 列表里了的会话，一台电脑经几个 Team 配对时每一份里都有：只留头一份（同一刻评完、同一个标题和目录的）
+    static func reviews(_ hosts: [(peer: Peer, host: HostStatus)]) -> (items: [ReviewedItem], leftOut: [Peer]) {
+        var seen = Set<String>()
+        var items: [ReviewedItem] = []
+        for (p, st) in hosts {
+            for r in st.reviews {
+                if r.account == nil, !seen.insert([String(r.atEpoch), r.name ?? "", r.topic ?? "", r.dir ?? ""].joined(separator: "\u{0}")).inserted { continue }
+                items.append(ReviewedItem(peer: p, host: st, review: r))
+            }
+        }
+        let sorted = items.enumerated().sorted { a, b in
+            let (x, y) = (a.element.review.atEpoch, b.element.review.atEpoch)
+            return x != y ? x > y : a.offset < b.offset
+        }.map(\.element)
+        return (sorted, hosts.filter(\.host.reviewsLeftOut).map(\.peer))
+    }
+
+    /// 有没有评审导图可看（Mac App 的 reviewsAvailable）：电脑上的 cca 有并行评审（给了请的是哪个账号，开没开都算），或者有评审过的会话
+    static func reviewsOffered(_ hosts: [(peer: Peer, host: HostStatus)]) -> Bool {
+        hosts.contains { $0.host.reviewer != nil || !$0.host.reviews.isEmpty || $0.host.reviewsLeftOut }
+    }
+
+    /// 并行评审开着，或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口
+    static func reviewsInUse(_ hosts: [(peer: Peer, host: HostStatus)]) -> Bool {
+        hosts.contains { ($0.host.reviewer ?? .off) != .off || !$0.host.reviews.isEmpty }
+    }
+
+    /// 评审导图顶上列哪几台电脑（现在请谁评审）：给了请的是谁的；一台电脑经几个 Team 配对时只列一次，留看得到评审账号的那一份
+    static func reviewerHosts(_ hosts: [(peer: Peer, host: HostStatus)]) -> [(peer: Peer, host: HostStatus)] {
+        var out: [(peer: Peer, host: HostStatus)] = []
+        for h in hosts where h.host.reviewer != nil {
+            guard let i = out.firstIndex(where: { $0.peer.fp == h.peer.fp }) else {
+                out.append(h)
+                continue
+            }
+            if out[i].host.reviewer?.accountID == nil, h.host.reviewer?.accountID != nil { out[i] = h }
+        }
+        return out
+    }
+
+    /// 会话用量给不给「按金额」：有电脑放上来了按金额挑的那一份（太长没放的也算：那几台只排得了最后使用的，页面说一声）。
     /// 都是以前的 cca 时不给、按时间排（Mac App 遇到以前的 cca 也不给）
     static func costSessionsOfferUSD(_ hosts: [(peer: Peer, host: HostStatus)]) -> Bool {
         hosts.contains { $0.host.cost.map { $0.sessionsByUSD != nil || $0.sessionsByUSDLeftOut } ?? false }

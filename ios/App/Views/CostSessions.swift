@@ -1,11 +1,13 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 会话用量（Mac App 的 CostSessionsPage；折合金额页上那一行点进来）：各台电脑放上来的会话（cost.sessions：近 14 天、每台电脑每种工具
-/// 最多 20 个）按工具分组（Claude、ChatGPT、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；「按金额」
-/// 换成各台电脑按金额挑的 cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列
-/// `initial` 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，
-/// 免得当成「远程会话」。会话只记在那台电脑上，不经 Team 同步；数字都是电脑上的 cca 算好的，这里只排版
+/// 会话与评审（Mac App 的 CostSessionsPage；折合金额页上那一行点进来），两样，标题下面切换（AppModel.sessionsMode，记着）：
+/// - 「用量」：各台电脑放上来的会话（cost.sessions：近 14 天、每台电脑每种工具最多 20 个）在做什么（内容简介）、折合多少，按工具分组（Claude Code、
+///   Codex、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；「按金额」换成各台电脑按金额挑的
+///   cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列 `initial` 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型、评审
+/// - 「评审导图」（reviews，ReviewMap.swift）：并行评审评过的会话、各自请过谁、结果怎样。折合金额关着也有；电脑上的 cca 都没有并行评审时不给切换
+/// 会话的编号不放上来，两边不能互相跳（Mac 上能）。只是记录，接不进会话：不叫「会话」，免得当成「远程会话」。会话只记在那台电脑上，不经 Team
+/// 同步；数字都是电脑上的 cca 算好的，这里只排版
 struct CostSessionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
@@ -13,6 +15,9 @@ struct CostSessionsView: View {
     @State private var open: Set<String> = []
     /// 列出全部的组（CostSessionGroup.id）
     @State private var showAll: Set<String> = []
+    /// 导图列出全部、展开了的评审
+    @State private var allReviews = false
+    @State private var openReviews: Set<String> = []
     /// 每组先列几个（Mac 是 8 个；手机窄，同以前一台电脑一组时一样先列 5 个）
     static let initial = 5
 
@@ -21,50 +26,28 @@ struct CostSessionsView: View {
             let now = ctx.date.timeIntervalSince1970
             let hostList = model.hostStatuses()
             let offerUSD = Pages.costSessionsOfferUSD(hostList)
-            let found = Pages.costSessions(hostList, order: offerUSD ? model.costSessionOrder : .time)
-            let machines = Set(found.groups.flatMap { $0.items.map(\.peer.pid) }).count > 1
+            let offerMap = Pages.reviewsOffered(hostList), hasCost = hostList.contains { $0.host.cost != nil }
+            let map = offerMap && (model.sessionsMode == .map || !hasCost)
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    Text(Texts.costSessionsSubtitle(hostList.compactMap(\.host.cost), now: now))
+                    Text(map ? Texts.reviewMapSubtitle : Texts.costSessionsSubtitle(hostList.compactMap(\.host.cost), now: now))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if offerUSD {
-                        HStack {
+                    if offerMap && hasCost || offerUSD && !map {
+                        HStack(spacing: 12) {
+                            if offerMap, hasCost { SessionsModePicker() }
                             Spacer(minLength: 0)
-                            CostSessionOrderPicker()
+                            if offerUSD, !map { CostSessionOrderPicker() }
                         }
                     }
-                    TipCard(id: .costSessions, message: Texts.costSessionsTip)
                     if model.fetchedAt == nil, hostList.isEmpty {
                         HStack(spacing: 8) { ProgressView(); Text("正在查询…").foregroundStyle(.secondary) }
+                    } else if map {
+                        ReviewMapContent(hosts: hostList, now: now, all: $allReviews, open: $openReviews)
+                        UploadedLine(now: now)
                     } else {
-                        if !found.leftOut.isEmpty {
-                            Label(Texts.costSessionsLeftOut(found.leftOut.map(\.name)), systemImage: "info.circle")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if !found.partial.isEmpty {
-                            Label(Texts.costSessionsPartial(found.partial.map(\.name)), systemImage: "info.circle")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if found.groups.isEmpty {
-                            Text(hostList.contains { $0.host.cost != nil } ? Texts.costSessionsEmpty
-                                 : "电脑上的 cca 还没有上传折合金额：更新到最新版、统计一次后就会显示（电脑上关闭了折合金额时不显示）。")
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            ForEach(found.groups) { g in
-                                group(g, machines: machines, now: now)
-                            }
-                            Text(Texts.costFootnote(found.groups.map(\.tool), pricesDate: hostList.compactMap { $0.host.cost?.pricesDate }.max()))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        usage(hostList, order: offerUSD ? model.costSessionOrder : .time, now: now)
                         UploadedLine(now: now)
                     }
                 }
@@ -76,13 +59,46 @@ struct CostSessionsView: View {
         }
         .navigationTitle(Texts.costSessionsTitle)
         .refreshable { await model.fetch() }
-        // 演示模式截图（-screen cost-sessions）：展开一个（头一个按同系列估算的，没有就是头一个），看细节和说明排得下
+        // 演示模式截图（-screen cost-sessions、review-map）：展开一个（用量是头一个按同系列估算的，没有就是头一个；导图是头一个会话的第一个评审），
+        // 看细节和说明排得下
         .onAppear {
             guard model.costSessionsOpenOne else { return }
             model.costSessionsOpenOne = false
             let all = Pages.costSessions(model.hostStatuses()).groups.flatMap(\.items)
             if let pick = all.first(where: { $0.session.estimated }) ?? all.first { open = [pick.id] }
+            if let x = Pages.reviews(model.hostStatuses()).items.first { openReviews = [x.id + ":0"] }
         }
+    }
+
+    /// 「用量」：各台电脑的会话按工具分组
+    @ViewBuilder
+    private func usage(_ hostList: [(peer: Peer, host: HostStatus)], order: CostSessionOrder, now: Double) -> some View {
+        let found = Pages.costSessions(hostList, order: order)
+        let machines = Set(found.groups.flatMap { $0.items.map(\.peer.pid) }).count > 1
+        TipCard(id: .costSessions, message: Texts.costSessionsTip)
+        if !found.leftOut.isEmpty { note(Texts.costSessionsLeftOut(found.leftOut.map(\.name))) }
+        if !found.partial.isEmpty { note(Texts.costSessionsPartial(found.partial.map(\.name))) }
+        if found.groups.isEmpty {
+            Text(hostList.contains { $0.host.cost != nil } ? Texts.costSessionsEmpty
+                 : "电脑上的 cca 还没有上传折合金额：更新到最新版、统计一次后就会显示（电脑上关闭了折合金额时不显示）。")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            ForEach(found.groups) { g in
+                group(g, machines: machines, now: now)
+            }
+            Text(Texts.costFootnote(found.groups.map(\.tool), pricesDate: hostList.compactMap { $0.host.cost?.pricesDate }.max()))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Label(text, systemImage: "info.circle")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     /// 一种工具的会话：标题是工具的名字（同折合金额页的分组），一块底色上的几行，先列 initial 个
@@ -115,7 +131,22 @@ struct CostSessionsView: View {
     }
 }
 
-/// 会话用量页的「按时间」「按金额」（Mac App 的 CostSessionOrderPicker；AppModel.costSessionOrder）：样子同折合金额页的「周」「日」
+/// 「用量」「评审导图」（Mac App 的 SessionsViewPicker；AppModel.sessionsMode）
+private struct SessionsModePicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Picker("看哪一样", selection: Binding(get: { model.sessionsMode }, set: { model.sessionsMode = $0 })) {
+            Text(Texts.sessionsViewUsage).tag(SessionsMode.usage)
+            Text(Texts.sessionsViewMap).tag(SessionsMode.map)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+}
+
+/// 会话用量的「按时间」「按金额」（Mac App 的 CostSessionOrderPicker；AppModel.costSessionOrder）：样子同折合金额页的「周」「日」
 private struct CostSessionOrderPicker: View {
     @Environment(AppModel.self) private var model
 
@@ -130,7 +161,7 @@ private struct CostSessionOrderPicker: View {
     }
 }
 
-/// 折合金额页上去「会话用量」的那一行（Mac App 侧栏里「折合金额」下面那一行；手机底下只有五个位置，放在折合金额页的上面）
+/// 折合金额页上去「会话与评审」的那一行（Mac App 侧栏里「折合金额」下面那一行；手机底下只有五个位置，放在折合金额页的上面）
 struct CostSessionsEntry: View {
     var body: some View {
         NavigationLink(value: CostPage.sessions) {
@@ -153,13 +184,13 @@ struct CostSessionsEntry: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("打开会话用量：各台电脑上每个会话折合多少钱")
+        .accessibilityHint("打开会话与评审：各台电脑上每个会话在做什么、折合多少，请谁评审过")
     }
 }
 
-/// 一个会话一行（Mac App 的 CostSessionRow）：左边是账号的头像（认不出是哪个账号的、没放上来的是一个问号），名字是用过的账号，下面一行
-/// 小字是哪台电脑（几台电脑时）、目录（长的折成两行；是哪个工具看组的标题）；右边是金额，下面是最后使用的时间。点了展开 / 收起细节：
-/// 时间、请求、token、模型和几句说明
+/// 一个会话一行（Mac App 的 CostSessionRow）：左边是账号的头像（认不出是哪个账号的、没放上来的是一个问号），标题是内容简介（长的折成两行；以前的
+/// cca 没有，写用过的账号），下面一行小字是哪台电脑（几台电脑时）、用过的账号、目录（是哪个工具看组的标题），评审过的再有一个小标记；右边是金额，
+/// 下面是最后使用的时间。点了展开 / 收起细节：时间、请求、token、模型、评审和几句说明
 private struct CostSessionRow: View {
     let item: CostSessionItem
     /// 几台电脑的会话放在一起：那一行写上是哪台电脑的
@@ -173,13 +204,16 @@ private struct CostSessionRow: View {
 
     var body: some View {
         let s = item.session
-        let who = Texts.costSessionAccount(item)
+        let title = Texts.costSessionTitle(item)
         Button(action: toggle) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 10) {
                     avatar
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(who).font(.body.weight(.medium)).lineLimit(1)
+                        Text(title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(title == Texts.sessionUntitled ? .secondary : .primary)
+                            .lineLimit(2)
                         let line = Texts.costSessionLine(item, machines: machines)
                         if !line.isEmpty {
                             Text(line)
@@ -188,6 +222,7 @@ private struct CostSessionRow: View {
                                 .lineLimit(2)
                                 .truncationMode(.middle)
                         }
+                        if let r = s.reviewed { Tag(text: Texts.reviewedMark(r), color: Palette.review(r.last)).padding(.top, 2) }
                     }
                     Spacer(minLength: 6)
                     VStack(alignment: .trailing, spacing: 3) {
@@ -214,7 +249,7 @@ private struct CostSessionRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(who)
+        .accessibilityLabel(title)
         .accessibilityValue(spoken(s))
         .accessibilityHint(open ? "收起这个会话的细节" : "展开这个会话的细节")
     }
@@ -237,7 +272,7 @@ private struct CostSessionRow: View {
 
     /// 读屏念的：那一行，展开着时再加上细节
     private func spoken(_ s: HostSession) -> String {
-        var parts = [Texts.costSessionSummary(s, now: now, machine: machines ? item.peer.name : nil)]
+        var parts = [Texts.costSessionSummary(item, now: now, machines: machines)]
         if open {
             parts += detailLines(s).map { k, v in k + " " + v }
             parts += Texts.costSessionNotes(s, review: review)
@@ -248,7 +283,7 @@ private struct CostSessionRow: View {
     /// 展开以后的几行：左边说明、右边电脑给的数
     private func detailLines(_ s: HostSession) -> [(String, String)] {
         [("时间", Texts.costSessionSpan(s, now: now)), ("请求", Texts.costSessionRequests(s)), ("token", Texts.costSessionTokens(s)),
-         ("模型", Texts.costSessionModels(s))]
+         ("模型", Texts.costSessionModels(s)), ("评审", s.reviewed.map(Texts.reviewedHelp)), ("评审的会话", Texts.costSessionReviewOf(s))]
             .compactMap { k, v in v.map { (k, $0) } }
     }
 

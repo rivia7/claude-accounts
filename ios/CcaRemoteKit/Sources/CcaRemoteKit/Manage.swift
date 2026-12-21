@@ -51,6 +51,9 @@ public enum ManageOp: Equatable, Sendable {
     /// 并行评审请哪个账号（cca reviewer 工具:账号|off）：account 是 ChatGPT、Gemini 账号的编号，nil 是关掉；那台电脑的账号的状态里有 reviewer 时才有
     /// （旧版的宿主不给）
     case reviewer(account: String?)
+    /// 换评审用的模型、思考强度、快速模式（cca reviewer 工具:账号 --model … / --effort … / --fast …）：account 是现在的评审账号的编号；账号的状态里
+    /// 有 reviewerKnobs 时才有（旧版的宿主不给）
+    case reviewerKnob(account: String, ReviewerKnob)
     /// 备份账号浏览器的资料（cca browser backup 账号）：那台电脑把这个账号专属的 Chrome 的资料复制一份留在它那里；账号的状态里有 browser 时才有
     /// （cca 4.0.27 起）。不用同意；这个账号的 Chrome 开着时电脑说 browser_open
     case browserBackup(account: String)
@@ -209,6 +212,9 @@ public enum ManageOp: Equatable, Sendable {
             } else {
                 s += "\"reviewer\",\"on\":false"
             }
+        case .reviewerKnob(let account, let knob):
+            guard lowerHex(account, 16), let field = knob.field else { return nil }
+            s += "\"reviewer\",\"on\":true,\"a\":\"\(account)\"" + field
         case .browserBackup(let account):
             guard lowerHex(account, 16) else { return nil }
             s += "\"browser_backup\",\"a\":\"\(account)\""

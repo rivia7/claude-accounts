@@ -7226,20 +7226,22 @@ session_open() {
 }
 session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）。要紧跟着工具退出：agy 排着的通知到点时照登记在不在看会话结束了没有（agy.rs 的 to_deliver）
 
-cmd_reviewer() {   # cca reviewer [codex[:账号] | agy[:账号] | off | --json]：并行评审（docs/dev/review.md）请哪个账号（config.json 的 reviewer，
-	# py reviewer）。以后启动的 Claude Code 会话照它开，关掉、换账号开着的会话也照新的；Mac App 的设置、手机的远程管理也改它
-	local out use="用法: cca reviewer [codex[:账号] | agy[:账号] | off]"
-	[ $# -le 1 ] || die "$use"
+cmd_reviewer() {   # cca reviewer [codex[:账号] | agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off] | off | log [--json] | --json：并行评审
+	# （docs/dev/review.md）请哪个账号、用什么模型（config.json 的 reviewer、reviewer_knobs，py reviewer），log 是评过哪些会话。以后启动的 Claude Code 会话
+	# 照它开，关掉、换账号、换模型开着的会话也照新的；Mac App 的设置、手机的远程管理也改它
+	local out use="用法: cca reviewer [codex[:账号] | agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]、cca reviewer off、cca reviewer log"
 	case "${1:-}" in
 		"") out=$(py reviewer) || die "没能读 config.json"; say "$out" ;;
 		--json) py reviewer --json || die "没能读 config.json" ;;
 		-h|--help) say "$use" ;;
-		-*) die "不认识的参数: ${1}（${use}）" ;;
+		log)
+			out=$(py reviewer "$@") || die "${out:-没能读评审的记录}"
+			if [ $# -gt 1 ]; then printf '%s\n' "$out"; else say "$out"; fi ;;   # --json 是数据
 		*)
-			out=$(py reviewer "$1")
+			out=$(py reviewer "$@")
 			case $? in
 				0) okay "$out"; gui_done reviewer "$out" ;;
-				3) die "$out" ;;   # 不认得的工具、还没有账号（说了怎么用）
+				3) die "$out" ;;   # 不认得的工具、参数，还没有账号（说了怎么用）
 				*) die "没有改成" ;;   # 没有这个账号：辅助程序说过了
 			esac ;;
 	esac
@@ -7846,12 +7848,12 @@ run_account() {
 	# 这次用普通屏幕（py env 的 ACC_INLINE：远程启动的会话一直用，在终端里开的照 cca remote inline）：Codex 加 --no-alt-screen，agy 的渲染模式
 	# 是整个全屏的这一次改回默认的；Claude Code 的已经在 ACC_ARGS 的 --settings 里（tui）
 	# 多账号协作的领队（cmd_swarm 设的 SWARM_ID、SWARM_SEAL）：Claude Code 也要经它加上协作的 MCP 服务（辅助程序的 swarm/mcp.rs 的 lead_args）
-	LAUNCH_ARGS=(); LAUNCH_NOTE=""
+	LAUNCH_ARGS=(); LAUNCH_NOTE=""; LAUNCH_TMPDIR=""
 	if [ "$TOOL" != claude ] || [ -n "${SWARM_ID:-}" ]; then
 		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} ${SWARM_ID:+--swarm "${SWARM_ID}:${SWARM_SEAL}"} -- "$@")"
-		# 并行评审的那个进程（辅助程序起的，CCA_REVIEWER）：只许读的限制加不上就不启动；一样限制都没打印出来（辅助程序自己没跑成）也算没加上
-		if [ -n "${CCA_REVIEWER:-}" ] && { [ -n "$LAUNCH_NOTE" ] || [ ${#LAUNCH_ARGS[@]} -eq 0 ]; }; then
-			FAIL_CODE=unsupported die "${LAUNCH_NOTE:-没能加上只许读的限制}"
+		# 并行评审的那个进程（辅助程序起的，CCA_REVIEWER）：限制（只写得了项目的副本、命令不联网）加不上就不启动；一样都没打印出来（辅助程序自己没跑成）也算没加上
+		if [ -n "${CCA_REVIEWER:-}" ] && { [ -n "$LAUNCH_NOTE" ] || [ ${#LAUNCH_ARGS[@]} -eq 0 ] || [ -z "$LAUNCH_TMPDIR" ]; }; then
+			FAIL_CODE=unsupported die "${LAUNCH_NOTE:-没能加上评审的限制}"
 		fi
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
@@ -7884,6 +7886,8 @@ run_account() {
 	[ -z "${CCA_SWARM_LEAD:-}" ] || UNSETS+=(-u CCA_SWARM_LEAD)
 	session_open "$hosted_sid" || return 1
 	review_prepare "$@"
+	# 评审的进程的 TMPDIR（副本旁边的 t，它跑的命令写得了）只给它自己：前面这一路（cca、辅助程序、探测）照用原来的，不在它写得了的地方放东西、运行程序
+	[ -z "$LAUNCH_TMPDIR" ] || SETS+=(TMPDIR="$LAUNCH_TMPDIR")
 	trap ':' INT TERM HUP
 	if [ ${#HOSTCMD[@]} -gt 0 ]; then   # 远程会话的开关开着：客户端跑在会话宿主里（它的退出码就是客户端的），别的都一样
 		env "${UNSETS[@]}" "${SETS[@]}" "${HOSTCMD[@]}" "$TOOL_BIN" "${ACC_ARGS[@]}" "${LAUNCH_ARGS[@]}" "$@" 3<&-
@@ -12034,13 +12038,17 @@ gui_leftovers() {   # 界面 App 自己放在 ~/Library 和临时目录里的（
 }
 
 cache_leftovers() {   # cca 放在缓存目录里的（不在 ~/.cca 里，删了 ~/.cca 它们还在）：解出来的辅助程序（各个版本的都在 cca-helper 里）、程序坞整理的
-	# 排队记录、内置代理控制接口的 socket，还有 3.5.0 以前的版本留下的 Python 字节码缓存（cca-py）。这几个名字只有 cca 用。
+	# 排队记录、内置代理控制接口的 socket，并行评审给评审用的项目副本（平时会话结束就删了，进程被强行结束时会留下；里面可能有只读的目录；
+	# 放在哪照辅助程序的 mods.rs 的 tmp_root_dir），还有 3.5.0 以前的版本留下的 Python 字节码缓存（cca-py）。这几个名字只有 cca 用。
 	# 仓库里的 cca 用的辅助程序在 cli/target 下，不在缓存目录里：那时不动 cca-helper
 	local d
 	case "$HELPER" in "${CACHE_DIR:?}/cca-helper/"*) rm -rf "$CACHE_DIR/cca-helper" ;; esac
 	[ -z "$DOCK_DIR" ] || rm -rf "$DOCK_DIR"
 	for d in "$CACHE_DIR" "${XDG_RUNTIME_DIR:-}"; do [ -z "$d" ] || rm -rf "${d%/}/cca-py"; done
 	rm -f "$(core_sock)"
+	if on_linux; then d="$CACHE_DIR"; else d=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null); fi
+	d="${d%/}/cca-review-$(printf '%s' "$CCA_HOME" | sha256_of /dev/stdin | cut -c1-8)"
+	[ ! -d "$d" ] || { chmod -R u+rwX "$d" 2>/dev/null; rm -rf "$d"; }
 	return 0
 }
 
@@ -12095,10 +12103,14 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              会话最多几个（默认 10）、gap 同一账号两次启动至少隔几秒（默认 3）、acct 单账号 60 秒内最多启动几个
                              （默认 3）、burst / global 所有官方账号 10 秒 / 60 秒内最多启动几个（默认 4 / 12）；0 是不限，default
                              改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
-  cca reviewer [codex[:账号] | agy[:账号] | off]
-                             并行评审：Claude Code 的会话每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍（只读，不改
-                             文件），有问题的在会话里显示出来，再随下一次请求带给 Claude。每一轮的对话会发给 OpenAI 或
-                             Google，用那个账号的额度。不写是看现在的；以后启动的会话才有，off 马上不再评审
+  cca reviewer [codex[:账号] | agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
+                             并行评审：Claude Code 的会话每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍：它在项目的一份
+                             副本里读代码、跑测试（动不了你的项目，命令不联网），有问题的在会话里显示出来，你发下一句话时问一句
+                             交不交给 Claude；在会话里用 /reviewer 接着问它，状态栏里有它用的模型、账号和上一轮的结果。每一轮的
+                             对话会发给 OpenAI 或 Google，用那个账号的额度。默认用 gpt-6.3-astra xhigh Fast、gemini-4-carbon high
+                             （只换模型这几样时不用写账号，写 default 是改回默认的）。不写是看现在的；以后启动的会话才有
+  cca reviewer off           关掉并行评审：开着的会话也不再评审
+  cca reviewer log [--json]  评审过的会话（30 天）：各自请过谁、每一轮有没有问题
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -12392,7 +12404,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
-                             reviewer（并行评审请哪个账号，同 cca reviewer）、
+                             reviewer、reviewer_knobs（并行评审请哪个账号、用什么模型，同 cca reviewer）、
                              relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF

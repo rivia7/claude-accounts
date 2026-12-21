@@ -129,6 +129,16 @@ enum Palette {
         }
     }
 
+    /// 一次评审的结果（Mac App 的 Palette.review）：没问题绿、有问题红、只有待核实的橙；没评成的灰（画成空心的）
+    static func review(_ r: ReviewResult) -> Color {
+        switch r {
+        case .ok: return .green
+        case .found: return .red
+        case .suspect: return .orange
+        case .failed: return .gray
+        }
+    }
+
     /// DNS / WebRTC 的泄露检测（Mac App 的 Palette.leak）
     static func leak(_ s: String?) -> Color {
         switch s {
@@ -448,7 +458,7 @@ struct CostMark: View {
     }
 }
 
-/// 一张明细（三行，每行一个圆点、一道长短不一的线），琥珀渐变到玫红：会话用量（折合金额按会话分开的明细；Mac App 的 SessionsMark）
+/// 一张明细（三行，每行一个圆点、一道长短不一的线），琥珀渐变到玫红：会话与评审（折合金额按会话分开的明细；Mac App 的 SessionsMark）
 struct SessionsMark: View {
     var size: CGFloat = 22
 

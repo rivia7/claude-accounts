@@ -138,7 +138,7 @@ fun ManageAction(
  * 那台电脑的 cca 不给这两个开关的没有）、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
  * Codex 自动审查的等效模型（同上，点开换成能选的那几个）、模型检测的阈值（设置里「模型检测」那几项：点开是这台手机看得到账号的那几种工具，
  * 再点开是能选的百分比；iPhone 是子菜单里每种工具一个 Picker）、会话限制（设置里「会话限制」那几项：点开是每一项，再点开是能选的几档；
- * iPhone 是子菜单里每一项一个 Picker）、并行评审请哪个账号（设置里「并行评审」那一项，点开是这台手机看得到的 ChatGPT、Gemini 账号）；
+ * iPhone 是子菜单里每一项一个 Picker）、并行评审请哪个账号、用什么模型（设置里「并行评审」那一项，点开是 ReviewMap.kt 的 ReviewerMenu）；
  * 总览上最下面是「所有账号的浏览器」（Mac App 侧栏的「浏览器」：推进去一页，BrowsersPage）。现在请不了时各项灰着（打开一页的那一项除外），最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
  */
 @Composable
@@ -154,15 +154,15 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
     var fpPage by remember { mutableStateOf<String?>(null) }
     // 点了「会话限制」：null 没点，"" 是那几项，项的名字是这一项能选的几档（iPhone 的子菜单、子菜单里的 Picker）
     var limitPage by remember { mutableStateOf<String?>(null) }
-    // 点了「并行评审」：菜单换成能请的那几个账号（iPhone 的子菜单）
-    var reviewerPage by remember { mutableStateOf(false) }
+    // 点了「并行评审」：null 没点，别的是它的菜单在哪一层（ReviewerMenu；iPhone 的子菜单）
+    var reviewerPage by remember { mutableStateOf<ReviewerPage?>(null) }
     Box {
         IconButton(
             onClick = {
                 reviewing = false
                 fpPage = null
                 limitPage = null
-                reviewerPage = false
+                reviewerPage = null
                 open = true
             },
             modifier = Modifier.size(40.dp).semantics {
@@ -185,7 +185,7 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
             val limAt = limitPage
             val limItem = if (limAt != null && lim != null) lim.items[limAt] else null
             val rv = st?.reviewer
-            val rvAccounts = MachineMenu.reviewerAccounts(st)
+            val rvAt = reviewerPage
             if (limAt != null && lim != null && limAt.isEmpty()) {
                 MenuRow("会话限制", Glyph.Back) { limitPage = null }
                 for (k in lim.shown) {
@@ -234,36 +234,10 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                         modifier = Modifier.semantics { selected = on },
                     )
                 }
-            } else if (reviewerPage && rv != null) {
-                MenuRow("并行评审", Glyph.Back) { reviewerPage = false }
-                DropdownMenuItem(
-                    text = { Text(Texts.reviewerNote, style = Type.footnote, color = palette.secondary) },
-                    onClick = {},
-                    enabled = false,
-                    modifier = Modifier.widthIn(max = 280.dp),
-                )
-                val other = Texts.reviewerOther(rv)
-                val now = rv.accountID
-                for (a in listOf<AccountStatus?>(null) + rvAccounts) {
-                    val on = other == null && a?.id == now
-                    DropdownMenuItem(
-                        text = { Text(a?.let { Texts.reviewerChoice(it) } ?: "关闭", style = Type.callout) },
-                        onClick = { if (on) open = false else act(ManageOp.Reviewer(a?.id)) },
-                        enabled = ok,
-                        leadingIcon = { Box(Modifier.size(18.dp)) { if (on) GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) } },
-                        modifier = Modifier.semantics { selected = on },
-                    )
-                }
-                // 现在请的那个不在上面：照样写出来、打着勾，点它没有事做
-                if (other != null) {
-                    DropdownMenuItem(
-                        text = { Text(other, style = Type.callout) },
-                        onClick = { open = false },
-                        enabled = ok,
-                        leadingIcon = { GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) },
-                        modifier = Modifier.semantics { selected = true },
-                    )
-                }
+            } else if (rvAt != null && rv != null) {
+                // 点开了模型、思考强度、快速模式的那一层，返回的那一行由 ReviewerMenu 自己画
+                if (rvAt == ReviewerPage.Accounts) MenuRow(ReviewerOptions.title(rvAt), Glyph.Back) { reviewerPage = null }
+                ReviewerMenu(st, rvAt, ok, go = { reviewerPage = it }) { op -> if (op != null) act(op) else open = false }
             } else if (reviewing && review != null) {
                 MenuRow(Texts.costReviewLabel, Glyph.Back) { reviewing = false }
                 for (c in review.choices) {
@@ -352,9 +326,11 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 if (lim != null) {
                     MenuRow("会话限制", Glyph.Hourglass, sub = Texts.sessionLimitsNow(lim), more = true, enabled = ok) { limitPage = "" }
                 }
-                // 并行评审请哪个账号（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca reviewer）
+                // 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca reviewer）
                 if (rv != null && MachineMenu.offersReviewer(st)) {
-                    MenuRow("并行评审", Glyph.CheckCircle, sub = Texts.reviewerNow(rv, st.accounts), more = true, enabled = ok) { reviewerPage = true }
+                    MenuRow("并行评审", Glyph.CheckCircle, sub = Texts.reviewerNow(rv, st.accounts, st.reviewerKnobs), more = true, enabled = ok) {
+                        reviewerPage = ReviewerPage.Accounts
+                    }
                 }
                 // 只是打开一页：电脑暂时请不了时也看得到
                 if (reorderTool != null && state.canOpenBrowsers(peer)) {

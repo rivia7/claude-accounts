@@ -83,14 +83,14 @@ pub fn cmd_launch_args(args: &[String]) -> R<()> {
         at += 1;
     }
     let user = &args[at + 1..];
-    // 并行评审的那个进程（review.rs）：只许读的限制；加不上时 LAUNCH_NOTE 是原因，bash 不启动它
+    // 并行评审的那个进程（review.rs）：只许读的限制和它的 TMPDIR（LAUNCH_TMPDIR）；加不上时 LAUNCH_NOTE 是原因，bash 不启动它
     if super::review::is_reviewer() {
-        let (out, note) = match super::review::launch_args(t(), &args[0]) {
-            Ok(out) => (out, String::new()),
-            Err(why) => (Vec::new(), why),
+        let ((out, tmp), note) = match super::review::launch_args(t(), &args[0]) {
+            Ok(got) => (got, String::new()),
+            Err(why) => ((Vec::new(), String::new()), why),
         };
         sh_array("LAUNCH_ARGS", &out);
-        sh(&[("LAUNCH_NOTE", &note)]);
+        sh(&[("LAUNCH_NOTE", &note), ("LAUNCH_TMPDIR", &tmp)]);
         return Ok(());
     }
     let (mut out, note) = match t().kind {
@@ -185,7 +185,7 @@ pub fn cmd_env(args: &[String]) -> R<()> {
         // 加 --inline（Codex、agy）；Claude Code 的在下面的 ACC_ARGS 里
         ("ACC_INLINE", V::from(if super::remote::inline_screen() { "1" } else { "" })),
         // 选了并行评审的账号（cca reviewer）：run_account 启动 Claude Code 的会话前调 review_prepare
-        ("CFG_REVIEWER", V::from(if super::review::picked(&c).is_some() { "1" } else { "" })),
+        ("CFG_REVIEWER", V::from(if super::review::is_on(&c) { "1" } else { "" })),
     ]);
     sh_array("ACC_ARGS", &t().run_args(&key, &v));
     sh_array("ACC_FLAGS", &t().flags());

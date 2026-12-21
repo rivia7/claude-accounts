@@ -125,6 +125,14 @@ const SESS_PHONE: usize = 20;
 const SESS_PHONE_DAYS: f64 = 14.0 * 86400.0;
 /// 一个会话带几个模型（cca 的 cost_sessions 给的也是最多 3 个）
 const SESS_PHONE_MODELS: usize = 3;
+/// 会话的内容简介（会话用量、评审导图里的）最多几个字：两份会话用量里都有，手机上也只显示一两行
+const TOPIC_PHONE: usize = 60;
+/// 会话用量的一行里第几项是并行评审（Sess 的 row）
+const SESS_REVIEW: usize = 13;
+/// 手机的评审导图（_gui state 的 reviews）最多几个会话，一个会话最后请的几个评审，各自最后几次（近 SESS_PHONE_DAYS 天的）
+const REVIEWS_PHONE: usize = 10;
+const REVIEWS_PHONE_TALKS: usize = 3;
+const REVIEWS_PHONE_ROUNDS: usize = 8;
 
 impl Acct {
     /// 按配对算的编号：同一个账号在这个配对里一直是它（换别名不变），别的配对、服务器看不出是哪个账号
@@ -838,8 +846,11 @@ struct Sess {
     /// 用过的账号（账号表里的键，金额多的在前；不在账号表里的、认不出的不算）
     keys: Vec<String>,
     /// 放进手机那一份的 [工具, 账号编号（按配对算，sessions_doc 填）, 目录（主目录写成 ~）, 第一条回复的时间, 最后一条的, 美分, 请求数,
-    /// token [输入, 输出, 缓存读, 缓存写], 金额前面的记号（sess_mark）, 其中补上的美分, 没算钱的请求数, 模型（sess_models）]
+    /// token [输入, 输出, 缓存读, 缓存写], 金额前面的记号（sess_mark）, 其中补上的美分, 没算钱的请求数, 模型（sess_models）,
+    /// 内容简介, 并行评审（sess_review）]；后两项没有的是 null，放进去的时候末尾的 null 去掉
     row: Vec<V>,
+    /// 是评审自己的对话：评的那个会话用的 Claude 账号（账号表里的键）。这个配对看不到这个账号的，不说它评的是什么
+    of: Option<String>,
 }
 
 /// _gui state 里 list（cost_sessions、cost_sessions_by_usd）近 SESS_PHONE_DAYS 天的会话，照给的先后
@@ -851,7 +862,17 @@ fn sessions_in(snap: &Dict, list: &str, now: f64) -> Vec<Dict> {
 
 /// 这台电脑近 SESS_PHONE_DAYS 天的会话（cost_sessions 已经是最后一条回复新的在前）；折合金额关着时没有
 fn sessions_of(snap: &Dict, now: f64) -> Vec<Sess> {
-    sessions_in(snap, "cost_sessions", now).iter().map(sess_of).collect()
+    let who = reviewed_by(snap);
+    sessions_in(snap, "cost_sessions", now).iter().map(|r| sess_of(r, &who)).collect()
+}
+
+/// 评审过的会话（_gui state 的 reviews）：会话 id → 它用的 Claude 账号（账号表里的键；不在账号表里了是 None）
+type Reviewed = HashMap<String, Option<String>>;
+
+fn reviewed_by(snap: &Dict) -> Reviewed {
+    let l = snap.list("reviews").map(|l| l.items()).unwrap_or_default();
+    let of = |d: Dict| Some((d.str("session")?.to_string(), d.str("account").map(|k| k.to_string())));
+    l.iter().filter_map(|v| v.as_dict().and_then(of)).collect()
 }
 
 /// 手机的「会话用量」按金额看的那一份的底子：近 SESS_PHONE_DAYS 天的会话，金额多的在前（一样多时最后使用的在前，再照会话 id）。
@@ -872,11 +893,12 @@ fn sessions_by_usd_of(snap: &Dict, now: f64) -> Vec<Sess> {
             .then(n(b, "last_epoch").total_cmp(&n(a, "last_epoch")))
             .then_with(|| key(a).cmp(&key(b)))
     });
-    rows.iter().map(sess_of).collect()
+    let who = reviewed_by(snap);
+    rows.iter().map(|r| sess_of(r, &who)).collect()
 }
 
 /// _gui state 的会话的一项 → 手机那一份的一行（Sess）
-fn sess_of(r: &Dict) -> Sess {
+fn sess_of(r: &Dict, who: &Reviewed) -> Sess {
     let keys = r
         .list("accounts")
         .map(|l| l.items())
@@ -885,6 +907,7 @@ fn sess_of(r: &Dict) -> Sess {
         .filter_map(|a| a.as_dict()?.str("account").map(|k| k.to_string()))
         .collect();
     let dir = r.str("cwd").map_or(V::None, |c| V::from(far::clean(&home_tilde(&c), 256)));
+    let (review, of) = sess_review(r, who);
     let row = vec![
         V::from(text(r, "tool", 16)),
         V::None,
@@ -898,8 +921,139 @@ fn sess_of(r: &Dict) -> Sess {
         cents0(r, "gap_usd"),
         count0(r, "unpriced_requests"),
         sess_models(r),
+        topic_phone(r),
+        review,
     ];
-    Sess { tool: text(r, "tool", 16), keys, row }
+    Sess { tool: text(r, "tool", 16), keys, row, of }
+}
+
+/// 内容简介，太长的截短；没有是 ""
+fn topic_text(r: &Dict) -> String {
+    let t = text(r, "topic", super::local::TOPIC_MAX);
+    match t.char_indices().nth(TOPIC_PHONE) {
+        None => t,
+        Some(_) => t.chars().take(TOPIC_PHONE - 1).chain(['…']).collect(),
+    }
+}
+
+/// 同上，没有是 null
+fn topic_phone(r: &Dict) -> V {
+    match topic_text(r) {
+        t if t.is_empty() => V::None,
+        t => V::from(t),
+    }
+}
+
+/// 会话和并行评审的关系：评审过的 Claude Code 会话是 [评了几次, 几次有问题, 最后一次的结果（outcome_of）]；评审自己的对话是它评的那个会话的
+/// 内容简介（不知道是 ""）和那个会话的账号（Sess 的 of）；别的是 null
+fn sess_review(r: &Dict, who: &Reviewed) -> (V, Option<String>) {
+    if let Some(d) = r.dict("reviewed") {
+        return (V::from(vec![count0(&d, "count"), count0(&d, "found"), outcome_of(&d, "last")]), None);
+    }
+    let Some(d) = r.dict("review_of") else { return (V::None, None) };
+    match d.str("session").and_then(|s| who.get(&*s)) {
+        Some(key) => (V::from(topic_text(&d)), key.clone()),
+        None => (V::from(""), None), // 不在导图里了：说不准是哪个账号的会话
+    }
+}
+
+/// 一次评审的结果写成一个字母：o 没问题、f 有问题、s 只有待核实的、x 没评成；不认识的是 ""
+fn outcome_of(d: &Dict, k: &str) -> V {
+    V::from(match d.str(k).as_deref() {
+        Some("ok") => "o",
+        Some("found") => "f",
+        Some("suspect") => "s",
+        Some("failed") => "x",
+        _ => "",
+    })
+}
+
+/// 手机的评审导图的一个会话（_gui state 的 reviews 的一项，PROTOCOL 2.2）
+struct Rev {
+    /// 会话用的 Claude 账号（账号表里的键）；不在账号表里了是 None
+    key: Option<String>,
+    /// [账号编号, 名字, 内容简介, 目录（主目录写成 ~）, 最后一次评审的时间, 评审们]：头两项 reviews_doc 填，末一项在 by 里
+    row: Vec<V>,
+    by: Vec<RevBy>,
+}
+
+/// 请过的一个评审
+struct RevBy {
+    tool: String,
+    key: Option<String>,
+    /// [工具, 账号编号, 名字, 模型, 思考强度, 快速模式 1|0, 评了几次, 几次有问题, [[时间, 结果（outcome_of）, 确凿的几条, 待核实的几条]…]]
+    row: Vec<V>,
+}
+
+/// 这台电脑近 SESS_PHONE_DAYS 天评审过的会话，最后评的在前
+fn reviews_of(snap: &Dict, now: f64) -> Vec<Rev> {
+    let lo = now - SESS_PHONE_DAYS;
+    let dicts = |d: &Dict, k: &str| -> Vec<Dict> {
+        d.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(|v| v.as_dict()).collect()
+    };
+    let key = |d: &Dict| d.str("account").map(|k| k.to_string());
+    let last = |l: Vec<Dict>, n: usize| -> Vec<Dict> { l[l.len().saturating_sub(n)..].to_vec() };
+    let round =
+        |r: &Dict| V::from(vec![epoch(r, "at_epoch"), outcome_of(r, "result"), count0(r, "confirmed"), count0(r, "suspects")]);
+    let by = |b: &Dict| RevBy {
+        tool: text(b, "tool", 16),
+        key: key(b),
+        row: vec![
+            V::from(text(b, "tool", 16)),
+            V::None,
+            V::from(text(b, "name", 64)),
+            V::from(text(b, "model", 48)),
+            V::from(text(b, "effort", 16)),
+            V::Int(i64::from(flag(b, "fast"))),
+            count0(b, "count"),
+            count0(b, "found"),
+            V::from(last(dicts(b, "rounds"), REVIEWS_PHONE_ROUNDS).iter().map(round).collect::<Vec<V>>()),
+        ],
+    };
+    dicts(snap, "reviews")
+        .iter()
+        .filter(|r| number(r, "at_epoch").is_some_and(|z| z >= lo))
+        .map(|r| Rev {
+            key: key(r),
+            row: vec![
+                V::None,
+                V::from(text(r, "name", 64)),
+                topic_phone(r),
+                r.str("cwd").map_or(V::None, |c| V::from(far::clean(&home_tilde(&c), 256))),
+                epoch(r, "at_epoch"),
+            ],
+            by: last(dicts(r, "by"), REVIEWS_PHONE_TALKS).iter().map(by).collect(),
+        })
+        .collect()
+}
+
+/// 这个配对看得到的（手机那一份里的 `reviews`，手机的「评审导图」）：会话用的 Claude 账号走这台服务器的，和账号不在账号表里了的。账号在
+/// 这一份里的只给编号（名字手机照编号找），不在账号表里了的只给那时的名字，别的 Team 的评审账号两样都是 null
+fn reviews_doc(p: &[u8], accts: &[&Acct], all: &[Rev]) -> List {
+    let who = |tool: &str, key: &Option<String>, row: &mut [V]| -> bool {
+        let Some(k) = key else { return true };
+        let id = accts.iter().find(|a| a.tool == tool && a.key == *k).map(|a| a.tag(p));
+        (row[0], row[1]) = (id.clone().map_or(V::None, V::from), V::None);
+        id.is_some()
+    };
+    let out = List::new();
+    for r in all {
+        let mut row = r.row.clone();
+        if !who("claude", &r.key, &mut row) {
+            continue;
+        }
+        let by = r.by.iter().map(|b| {
+            let mut row = b.row.clone();
+            who(&b.tool, &b.key, &mut row[1..3]);
+            V::from(row)
+        });
+        row.push(V::from(by.collect::<Vec<V>>()));
+        out.push(V::from(row));
+        if out.len() >= REVIEWS_PHONE {
+            break;
+        }
+    }
+    out
 }
 
 /// 一个会话的金额前面写什么（Mac App 的 CostSession.allUnpriced、estimated）：2 是请求都用的没有公开价格的模型（写「没有公开价格」），
@@ -957,6 +1111,12 @@ fn sessions_doc(p: &[u8], accts: &[&Acct], all: &[Sess]) -> List {
         *n += 1;
         let mut row = s.row.clone();
         row[1] = id.map_or(V::None, V::from);
+        if s.of.as_ref().is_some_and(|k| !accts.iter().any(|a| a.tool == "claude" && a.key == *k)) {
+            row[SESS_REVIEW] = V::from("");
+        }
+        while row.last().is_some_and(|v| v.is_none()) {
+            row.pop();
+        }
         out.push(V::from(row));
     }
     out
@@ -1954,15 +2114,17 @@ struct Fit {
     cost: CostFit,
     /// 只放前几个账号
     n: usize,
-    /// 带多少会话用量（折合金额里的 sessions、sessions_by_usd）
+    /// 带多少会话用量（折合金额里的 sessions、sessions_by_usd）和评审导图（reviews）
     sessions: SessFit,
 }
 
-/// 会话用量带多少：两份都带、只带最后使用的那一份（按金额挑的写 false）、不带（sessions 写 false）
+/// 会话用量带多少：两份都带、只带最后使用的那一份（按金额挑的写 false）、不带（sessions 写 false），只留评审导图（它小得多）、导图也不带
+/// （reviews 写 false）
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SessFit {
     Both,
     Recent,
+    Map,
     Off,
 }
 
@@ -1997,10 +2159,13 @@ struct Ctx<'a> {
     sessions: &'a [Sess],
     /// 同上，按金额挑的那一份的底子（sessions_by_usd_of）
     by_usd: &'a [Sess],
+    /// 评审过的会话（reviews_of）；和折合金额开没开无关
+    reviews: &'a [Rev],
 }
 
-/// 并行评审请哪个账号（快照的 config.reviewer，review.rs 的 doc）给手机的那一份：关着是 `{"on": false}`；开着是 `{"on": true, "tool": 工具, "id": 账号的编号}`。
-/// 这个配对看不到的账号（别的 Team 给的）不给编号，写 `"hidden": true`；账号不在账号表里了写 `"gone": true`
+/// 并行评审请哪个账号（快照的 config.reviewer，review.rs 的 doc）给手机的那一份：关着是 `{"on": false}`；开着是 `{"on": true, "tool": 工具, "id": 账号的编号,
+/// "model", "effort", "fast", "default", "choices"}`（后面几样原样是 PROTOCOL 2.2 的；旧版 cca 没有，手机就不给选模型）。
+/// 这个配对看不到的账号（别的 Team 给的）不给编号，写 `"hidden": true`；账号不在账号表里了写 `"gone": true`；这两种不带模型
 fn reviewer_of(p: &[u8], accts: &[&Acct], r: &Dict) -> Dict {
     let Some(tool) = r.str("tool") else { return dict! { "on" => false } };
     let ident = r.str("id").unwrap_or_default();
@@ -2009,6 +2174,11 @@ fn reviewer_of(p: &[u8], accts: &[&Acct], r: &Dict) -> Dict {
         d.set("gone", true);
     } else if let Some(a) = accts.iter().find(|a| *a.tool == *tool && *a.ident == *ident) {
         d.set("id", a.tag(p));
+        for k in ["model", "effort", "fast", "default", "choices"] {
+            if let Some(v) = r.get(k) {
+                d.set(k, v);
+            }
+        }
     } else {
         d.set("hidden", true);
     }
@@ -2124,7 +2294,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
                         c.set("sessions", list);
                         c.set("sessions_by_usd", false);
                     }
-                    SessFit::Off => c.set("sessions", false),
+                    SessFit::Map | SessFit::Off => c.set("sessions", false),
                 }
             }
             d.set("cost", c);
@@ -2141,6 +2311,11 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if let Some(r) = cx.reviewer {
         d.set("reviewer", reviewer_of(p, accts, r));
+    }
+    // 评审导图：会话用量都去掉了还放不下才去掉（false：手机照它说一声）；没有评审过的不写
+    let reviews = reviews_doc(p, accts, cx.reviews);
+    if !reviews.is_empty() {
+        d.set("reviews", if fit.sessions == SessFit::Off { V::Bool(false) } else { V::List(reviews) });
     }
     if !cx.allow.is_empty() {
         d.set("allow", cx.allow);
@@ -2163,7 +2338,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
 }
 
 /// 封好的那一份和它的摘要（不算放的时间：没变就不用再放）。太长（服务器不收）时一级一级少放：先不带设备那几行按模型的 token，
-/// 再不带按金额挑的会话（设备的 token 再带上试一次），再不带会话用量（同上），再不带折合金额里每一项、每个模型的 token，
+/// 再不带按金额挑的会话（设备的 token 再带上试一次），再不带会话用量（同上），再不带评审导图（同上），再不带折合金额里每一项、每个模型的 token，
 /// 再不带按模型、按设备的，再不带每周用量（连同远程会话各花了多少：ss），再不带折合金额，最后少放账号（放得下的最多几个：压过的长短
 /// 跟着账号的个数涨，二分着找）；一个都放不下是 None
 fn seal_doc(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64) -> R<Option<(Dict, String)>> {
@@ -2186,6 +2361,8 @@ fn seal_within(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64, limit: 
         Fit { weeks: true, cost: CostFit::NoDeviceTokens, n: all, sessions: SessFit::Both },
         Fit { weeks: true, cost: CostFit::Full, n: all, sessions: SessFit::Recent },
         Fit { weeks: true, cost: CostFit::NoDeviceTokens, n: all, sessions: SessFit::Recent },
+        Fit { weeks: true, cost: CostFit::Full, n: all, sessions: SessFit::Map },
+        Fit { weeks: true, cost: CostFit::NoDeviceTokens, n: all, sessions: SessFit::Map },
         fit(true, CostFit::Full, all),
         fit(true, CostFit::NoDeviceTokens, all),
         fit(true, CostFit::NoTokens, all),
@@ -2428,6 +2605,7 @@ fn publish(now: f64) -> R<()> {
         let cost = snap.as_ref().and_then(cost_meta);
         let sessions = snap.as_ref().filter(|_| cost.is_some()).map_or_else(Vec::new, |s| sessions_of(s, now));
         let by_usd = snap.as_ref().filter(|_| cost.is_some()).map_or_else(Vec::new, |s| sessions_by_usd_of(s, now));
+        let reviews = snap.as_ref().map_or_else(Vec::new, |s| reviews_of(s, now));
         let sw = Switches::of(fs::load_quiet(&crate::core::base::CFG).and_then(|c| c.as_dict()).as_ref());
         // Mac App 看得到的那几样：App 开着才给（watched）。端口的问题照记着的实况（查在放完以后，live_refresh）
         let watched = snap.is_some() && watched();
@@ -2479,6 +2657,7 @@ fn publish(now: f64) -> R<()> {
                     manage: peer.manages(),
                     sessions: &sessions,
                     by_usd: &by_usd,
+                    reviews: &reviews,
                 };
                 let st = pids.dict(&peer.pid).unwrap_or_default();
                 publish_peer(&srv, peer, &secret, &mine, &cx, now, &st)?;
@@ -2913,13 +3092,14 @@ mod tests {
         let refs: Vec<&Acct> = accts.iter().collect();
         let id = a.str("id").unwrap().to_string();
         let doc = |tool: Option<&str>, id: &str, key: Option<&str>| {
-            let r = dict! { "tool" => tool, "id" => id, "key" => key, "name" => key };
+            let r = dict! { "tool" => tool, "id" => id, "key" => key, "name" => key, "model" => "m", "fast" => true };
             let got = doc_for(&P, &refs, &Ctx { reviewer: Some(&r), ..cx(None) }, full(1)).dict("reviewer").unwrap();
             json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact())
         };
         assert_eq!(doc(None, "", None), r#"{"on":false}"#);
         let tag = account_tag(&P, "codex", &id);
-        assert_eq!(doc(Some("codex"), &id, Some("x")), format!(r#"{{"on":true,"tool":"codex","id":"{tag}"}}"#));
+        let mine = format!(r#"{{"on":true,"tool":"codex","id":"{tag}","model":"m","fast":true}}"#);
+        assert_eq!(doc(Some("codex"), &id, Some("x")), mine, "模型原样带着，旧版 cca 没有的不编");
         assert_eq!(doc(Some("agy"), &id, Some("x")), r#"{"on":true,"tool":"agy","hidden":true}"#, "别的 Team 的账号");
         assert_eq!(doc(Some("codex"), &id, None), r#"{"on":true,"tool":"codex","gone":true}"#, "账号表里没有了");
         assert!(doc_for(&P, &refs, &cx(None), full(1)).get("reviewer").is_none(), "旧版 cca 没有这一项");
@@ -3097,6 +3277,7 @@ mod tests {
             manage: false,
             sessions: &[],
             by_usd: &[],
+            reviews: &[],
         }
     }
 
@@ -3576,6 +3757,7 @@ mod tests {
             manage: false,
             sessions: &[],
             by_usd: &[],
+            reviews: &[],
         };
         let doc = doc_for(&P, &refs, &c, full(1));
         let row = doc.list("accounts").unwrap().get(0).unwrap().as_dict().unwrap();
@@ -3622,6 +3804,7 @@ mod tests {
             manage: false,
             sessions: &[],
             by_usd: &[],
+            reviews: &[],
         };
         assert!(doc_for(&P, &refs, &c, full(1)).dict("cost").unwrap().dict("orphan").is_some());
         let brief = doc_for(&P, &refs, &c, Fit { weeks: true, cost: CostFit::Brief, n: 1, sessions: SessFit::Off });
@@ -4038,6 +4221,7 @@ mod tests {
             manage: false,
             sessions: &sess,
             by_usd: &[],
+            reviews: &[],
         };
         assert_eq!(doc_for(&P, &refs, &c, full(1)).dict("cost").unwrap().list("sessions").unwrap().len(), 2);
         let lean = doc_for(&P, &refs, &c, Fit { sessions: SessFit::Off, ..full(1) });
@@ -4060,6 +4244,84 @@ mod tests {
         let open = crypto::status_open(&P, &pid, &V::Dict(blob)).unwrap();
         let cost = open.dict("cost").unwrap();
         assert_eq!((cost.get("sessions").unwrap().as_bool(), cost.get("brief").is_none()), (Some(false), true), "token 这些还带着");
+    }
+
+    /// 会话的内容简介、和并行评审的关系、评审导图：别的 Team 的账号的会话不给，说不准、看不到的不说它评的是什么，别的 Team 的评审只说有这一个
+    #[test]
+    fn topics_and_reviews_for_the_phone() {
+        let accts = accts_of(&[acct(w(10.0, None), w(20.0, None))]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let (id, z) = (refs[0].tag(&P), NOW as i64 - 60);
+        let snap = format!(
+            r#"{{"cost_sessions": [
+                {{"tool": "claude", "id": "s1", "last_epoch": {z}, "accounts": [{{"account": "工作(alice@example.com)"}}], "topic": "{long}",
+                  "reviewed": {{"count": 3, "found": 1, "last": "suspect", "at_epoch": {z}}}}},
+                {{"tool": "codex", "id": "c1", "last_epoch": {z}, "topic": null, "review_of": {{"session": "s1", "topic": "修登录"}}}},
+                {{"tool": "codex", "id": "c2", "last_epoch": {z}, "topic": null, "review_of": {{"session": "s2", "topic": "别的 Team 的"}}}},
+                {{"tool": "codex", "id": "c3", "last_epoch": {z}, "topic": null, "review_of": {{"session": "早就没有了", "topic": "说不准"}}}},
+                {{"tool": "claude", "id": "s5", "last_epoch": {z}, "topic": null}}],
+              "reviews": [
+                {{"session": "s1", "topic": "修登录", "cwd": "/srv/x", "account": "工作(alice@example.com)", "name": "工作", "at_epoch": {z}, "by": [
+                    {{"tool": "codex", "account": "乙(b@example.com)", "name": "乙", "session": "c1", "model": "gpt-6.3-astra", "effort": "xhigh", "fast": true,
+                      "count": 12, "found": 5, "rounds": [{rounds}]}},
+                    {{"tool": "agy", "account": null, "name": "旧的", "session": null, "model": null, "effort": null, "fast": false, "count": 1, "found": 0,
+                      "rounds": [{{"at_epoch": {z}, "secs": 3, "result": "failed", "confirmed": 0, "suspects": 0}}]}}]}},
+                {{"session": "s2", "topic": "别的 Team 的", "account": "其他(carol@example.com)", "name": "其他", "at_epoch": {z}, "by": []}},
+                {{"session": "s3", "topic": null, "cwd": null, "account": null, "name": "删掉了", "at_epoch": {z}, "by": []}},
+                {{"session": "s4", "topic": "太早", "account": null, "name": "x", "at_epoch": {old}, "by": []}}]}}"#,
+            long = "长".repeat(TOPIC_PHONE + 5),
+            old = z - 15 * 86400,
+            rounds = (0..9)
+                .map(|n| format!(
+                    r#"{{"at_epoch": {}, "secs": 60, "result": "{}", "confirmed": {n}, "suspects": 1}}"#,
+                    z + n,
+                    if n == 8 { "ok" } else { "found" }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let snap = json::loads(&snap).unwrap().as_dict().unwrap();
+        let (sess, reviews) = (sessions_of(&snap, NOW), reviews_of(&snap, NOW));
+        let rows = sessions_doc(&P, &refs, &sess).items();
+        let tail: Vec<String> = rows
+            .iter()
+            .map(|r| json::dumps(&V::from(r.as_list().unwrap().items()[12..].to_vec()), json::Fmt::new().utf8().compact()))
+            .collect();
+        let said = format!(r#"["{}…",[3,1,"s"]]"#, "长".repeat(TOPIC_PHONE - 1));
+        assert_eq!(tail, [said.as_str(), r#"[null,"修登录"]"#, r#"[null,""]"#, r#"[null,""]"#, "[]"]);
+        let got: Vec<String> =
+            reviews_doc(&P, &refs, &reviews).items().iter().map(|r| json::dumps(r, json::Fmt::new().utf8().compact())).collect();
+        let kept: Vec<String> = (1..9).map(|n| format!(r#"[{},"{}",{n},1]"#, z + n, if n == 8 { "o" } else { "f" })).collect();
+        assert_eq!(
+            got,
+            [
+                format!(
+                    r#"["{id}",null,"修登录","/srv/x",{z},[["codex",null,null,"gpt-6.3-astra","xhigh",1,12,5,[{}]],["agy",null,"旧的","","",0,1,0,[[{z},"x",0,0]]]]]"#,
+                    kept.join(",")
+                ),
+                format!(r#"[null,"删掉了",null,null,{z},[]]"#),
+            ],
+            "一个评审只带最后 {REVIEWS_PHONE_ROUNDS} 次"
+        );
+        // 太长时会话用量先去掉，导图后去掉；没有评审过的不写
+        let meta = meta_of(dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 });
+        let c = Ctx { cost: Some(&meta), sessions: &sess, reviews: &reviews, ..cx(None) };
+        let has = |f: SessFit| {
+            let doc = doc_for(&P, &refs, &c, Fit { sessions: f, ..full(1) });
+            let listed = |d: &Dict, k: &str| d.get(k).map(|v| v.as_list().is_some());
+            (listed(&doc.dict("cost").unwrap(), "sessions"), listed(&doc, "reviews"))
+        };
+        for (f, want) in [
+            (SessFit::Both, (true, true)),
+            (SessFit::Recent, (true, true)),
+            (SessFit::Map, (false, true)),
+            (SessFit::Off, (false, false)),
+        ] {
+            assert_eq!(has(f), (Some(want.0), Some(want.1)), "{f:?}");
+        }
+        let off = doc_for(&P, &refs, &Ctx { cost: None, ..c }, full(1));
+        assert!(off.get("cost").is_none() && off.list("reviews").is_some_and(|l| l.len() == 2), "折合金额关着也有导图");
+        assert!(doc_for(&P, &refs, &cx(None), full(1)).get("reviews").is_none());
     }
 
     /// 按金额挑的那一份（cost.sessions_by_usd，手机的「会话用量」按金额看）：_gui state 的两份并在一起、去掉重的，只要 14 天以内的、
@@ -4124,6 +4386,7 @@ mod tests {
             manage: false,
             sessions: &recent,
             by_usd: &by_usd,
+            reviews: &[],
         };
         let cost = |f: SessFit| doc_for(&P, &refs, &c, Fit { sessions: f, ..full(1) }).dict("cost").unwrap();
         let both = cost(SessFit::Both);
@@ -4201,6 +4464,7 @@ mod tests {
             manage: false,
             sessions: &[],
             by_usd: &[],
+            reviews: &[],
         };
         let pid = "ab".repeat(16);
         const LIMIT: usize = 8000;
@@ -4288,6 +4552,7 @@ mod tests {
             manage: false,
             sessions: &[],
             by_usd: &[],
+            reviews: &[],
         };
         let pid = "ab".repeat(16);
         let (blob, _) = seal_doc(&P, &pid, &refs, &c, NOW).unwrap().unwrap();
@@ -4526,6 +4791,7 @@ mod tests {
             manage: false,
             sessions: &[],
             by_usd: &[],
+            reviews: &[],
         };
         let doc = doc_for(&P, &refs, &c, full(3));
         assert_eq!((doc.str("cca").as_deref(), doc.get("remote").unwrap().as_bool()), (Some("3.8.0-beta.2"), Some(true)));

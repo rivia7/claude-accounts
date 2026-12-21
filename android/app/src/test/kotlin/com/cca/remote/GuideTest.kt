@@ -151,7 +151,7 @@ class GuideTest {
     fun tipsStayDismissed() {
         assertEquals(
             "和 iPhone、Mac App 的同一页同一个值",
-            listOf("office-page", "account-page", "usage-stats-page", "cost-stats-page", "cost-sessions-page"),
+            listOf("office-page", "account-page", "usage-stats-page", "cost-stats-page", "cost-sessions-page", "review-map"),
             Tip.entries.map { it.key },
         )
         val prefs = MemPrefs()

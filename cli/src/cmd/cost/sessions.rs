@@ -13,12 +13,15 @@
 //!
 //! 每一遍读完发布 cost/session-usage.json（SESS_FILE）：近 SESS_DAYS 的，每种工具留最后使用的 SESS_PUBLISH 个和金额最多的
 //! SESS_PUBLISH 个（按金额看的也要照近 SESS_DAYS 的全部挑，不只是最近的那些），按最后一条回复从新到旧；补缺口
-//! 补上的（ss 的 g，cost/gap.rs）加进那个会话，g 另记补了多少；带上用到的身份 → 邮箱。只在这台设备上：不进经 Team 同步的
+//! 补上的（ss 的 g，cost/gap.rs）加进那个会话，g 另记补了多少；n 是会话的内容简介（cmd/topic.rs：发布时各工具自己那里现查，不进
+//! scan.json；查不到了照上次的）；带上用到的身份 → 邮箱。只在这台设备上：不进经 Team 同步的
 //! local.json，cca restore 的备份也不带（统计一遍就又有了）。_gui state 的 cost_sessions、cost_sessions_by_usd（App 的「会话用量」
 //! 按时间、按金额）、cca cost sessions（--sort）、手机的「会话用量」都照它（sessions_view，SessOrder）。个数都是每种工具各算各的
 //! （per_tool_cap）：App、手机按工具分组，按总数截的话用得多的工具把别的挤掉
 
 use super::*;
+use crate::cmd::review::Links;
+use crate::cmd::topic;
 use crate::core::tool::tools;
 use std::collections::{BTreeMap, HashMap};
 
@@ -221,6 +224,29 @@ fn per_tool_cap(limit: usize) -> impl FnMut(&str) -> bool {
     }
 }
 
+/// 这几个会话（si 的键）的内容简介：键 → 一句话。会话记录删掉了、这一次没查到的照上次发布的（was）
+fn topics(keys: &[&str], files: &Dict, was: &Dict) -> HashMap<String, String> {
+    let mut ids: HashMap<&str, Vec<&str>> = HashMap::new();
+    for k in keys {
+        let (tool, _, sid) = text::partition(k, ":");
+        ids.entry(tool).or_default().push(sid);
+    }
+    let of = |tool: &str| ids.get(tool).cloned().unwrap_or_default();
+    let mut out: HashMap<String, String> = HashMap::new();
+    for r in was.list("rows").map(|l| l.items()).unwrap_or_default().iter().filter_map(|r| r.as_dict()) {
+        if let (Some(t), Some(id), Some(n)) = (r.str("t"), r.str("id"), r.str("n")) {
+            out.insert(format!("{t}:{id}"), n.to_string());
+        }
+    }
+    let records = topic::claude_files(&path::join(&claude().master, "projects"), files);
+    let claudes = of("claude").into_iter().filter_map(|id| Some((id.to_string(), topic::claude(records.get(id)?))));
+    let found = claudes.filter(|(_, n)| !n.is_empty()).map(|(id, n)| (format!("claude:{id}"), n));
+    out.extend(found);
+    out.extend(topic::codex(&of("codex")).into_iter().map(|(id, n)| (format!("codex:{id}"), n)));
+    out.extend(topic::antigravity(&of("agy")).into_iter().map(|(id, n)| (format!("agy:{id}"), n)));
+    out
+}
+
 /// 发布 cost/session-usage.json（见上）：内容变了才写
 pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
     let lo = now - SESS_DAYS;
@@ -249,7 +275,10 @@ pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
         })
         .collect();
     let (list, names) = (List::new(), Dict::new());
-    for i in published(&keys, SESS_PUBLISH) {
+    let was = cost_json(SESS_FILE);
+    let picked = published(&keys, SESS_PUBLISH);
+    let about = topics(&picked.iter().map(|&i| &*rows[i].0).collect::<Vec<&str>>(), &j.dict("files").unwrap_or_default(), &was);
+    for i in picked {
         let (k, r, (m, w, gap)) = &rows[i];
         let (tool, _, sid) = text::partition(k, ":");
         for ident in w.keys().filter(|i| !i.is_empty()) {
@@ -264,10 +293,13 @@ pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
         if *gap != 0 {
             row.set("g", *gap);
         }
+        if let Some(n) = about.get(&**k) {
+            row.set("n", n.as_str());
+        }
         list.push(row);
     }
     let doc = dict! { "v" => 1, "build" => COST_BUILD, "who" => names, "rows" => list };
-    if !V::Dict(cost_json(SESS_FILE)).py_eq(&V::Dict(doc.clone())) {
+    if !V::Dict(was).py_eq(&V::Dict(doc.clone())) {
         cost_save(SESS_FILE, &V::Dict(doc))?;
     }
     Ok(())
@@ -296,8 +328,8 @@ fn by_usd(m: &BTreeMap<String, [i64; 7]>) -> Vec<(&String, &[i64; 7])> {
     v
 }
 
-/// 发布的一行 → PROTOCOL 2.2 的 cost_sessions[] 的一项，和挑、排它用的几样；不像样的是 None
-fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>) -> Option<(Dict, SortKey)> {
+/// 发布的一行 → PROTOCOL 2.2 的 cost_sessions[] 的一项，和挑、排它用的几样；不像样的是 None。links：和并行评审的关系（review/log.rs）
+fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>, links: &Links) -> Option<(Dict, SortKey)> {
     let tool = tools().iter().find(|t| r.str("t").as_deref() == Some(t.name))?;
     let id = r.str("id").filter(|s| sid_ok(s))?;
     let (a, z) = (r.get("a")?.as_int()?, r.get("z")?.as_int()?);
@@ -337,23 +369,25 @@ fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>
         "input" => count_v(total[2]), "output" => count_v(total[3]), "cache_read" => count_v(total[4]), "cache_write" => count_v(total[5]),
     };
     let view = dict! {
-        "tool" => tool.name, "id" => &*id, "cwd" => r.get("c").filter(|c| c.is_str()).unwrap_or(V::None),
+        "tool" => tool.name, "id" => &*id, "topic" => r.get("n").filter(|n| n.is_str()).unwrap_or(V::None),
+        "cwd" => r.get("c").filter(|c| c.is_str()).unwrap_or(V::None),
         "first_epoch" => a, "last_epoch" => z, "usd" => usd(total[0]), "gap_usd" => usd(i128::from(r.get("g").and_then(|g| g.as_int()).unwrap_or(0))),
         "requests" => count_v(total[1]), "unpriced_requests" => count_v(total[6]), "tokens" => tokens, "cache_hit" => cache_hit(&total),
         "accounts" => accounts, "models" => models,
     };
+    links.mark(tool.name, &id, &view);
     Some((view, SortKey { tool: tool.name.to_string(), z, usd: total[0], key: format!("{}:{id}", tool.name) }))
 }
 
 /// PROTOCOL 2.2 的 cost_sessions（order 是 Recent：最后一条回复新的在前）、cost_sessions_by_usd（Usd：金额多的在前）：这台设备近
 /// SESS_DAYS 天的会话（cost/session-usage.json），照 order 挑、排，每种工具最多 limit 个；只要 tools 里这几个工具的。账号照各工具的
 /// 账号表认：身份 → 邮箱 → 账号表里的键（不在账号表里的 account 是 null，认不出是谁的 email 也是 null）。还没统计过是空的
-pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64, order: SessOrder) -> Vec<V> {
-    sessions_views(tool_names, limit, now, &[order]).pop().unwrap_or_default()
+pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64, order: SessOrder, links: &Links) -> Vec<V> {
+    sessions_views(tool_names, limit, now, &[order], links).pop().unwrap_or_default()
 }
 
 /// 同 sessions_view，文件只读一遍、照几种 orders 各挑一份（_gui state 两份都要）。同一个会话在几份里是同一项
-pub fn sessions_views(tool_names: &[&str], limit: usize, now: f64, orders: &[SessOrder]) -> Vec<Vec<V>> {
+pub fn sessions_views(tool_names: &[&str], limit: usize, now: f64, orders: &[SessOrder], links: &Links) -> Vec<Vec<V>> {
     let doc = cost_json(SESS_FILE);
     let who = doc.dict("who").unwrap_or_default();
     let keys = account_keys();
@@ -367,7 +401,7 @@ pub fn sessions_views(tool_names: &[&str], limit: usize, now: f64, orders: &[Ses
         .filter(|r| {
             r.str("t").is_some_and(|t| tool_names.contains(&&*t)) && r.get("z").and_then(|z| z.as_num()).is_some_and(|z| z >= lo)
         })
-        .filter_map(|r| row_view(&r, &who, &keys))
+        .filter_map(|r| row_view(&r, &who, &keys, links))
         .unzip();
     orders.iter().map(|&o| pick(&sort, limit, o).into_iter().map(|i| V::Dict(views[i].clone())).collect()).collect()
 }

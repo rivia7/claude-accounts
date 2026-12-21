@@ -60,7 +60,11 @@
       "global": {"value": 12, "default": 12, "max": 999, "choices": [0, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100], "window": 60},
       "later": {"value": 1, "default": 1}
     },
-    "reviewer": {"tool": "codex", "id": "frank-example-com-2b3c4d", "key": "frank@example.com", "name": "frank@example.com"},
+    "reviewer": {"tool": "codex", "id": "frank-example-com-2b3c4d", "key": "frank@example.com", "name": "frank@example.com",
+      "model": "gpt-6.3-astra", "effort": "high", "fast": true,
+      "default": {"model": "gpt-6.3-astra", "effort": "xhigh", "fast": true},
+      "choices": {"models": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"],
+        "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
     "relay": {
       "router": [
         {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "SG-CF",
@@ -3978,11 +3982,193 @@
       ]
     }
   },
+  "reviews": [
+    {
+      "session": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+      "topic": "给登录页加上短信验证码",
+      "cwd": "/Users/demo/work/app",
+      "account": "工作(bob@example.com)",
+      "name": "工作",
+      "at_epoch": 1794041700,
+      "by": [
+        {
+          "tool": "agy",
+          "account": null,
+          "name": "gina@example.com",
+          "session": "c0ffee00-1111-4222-8333-000000000001",
+          "model": "gemini-4-carbon",
+          "effort": "high",
+          "fast": false,
+          "count": 3,
+          "found": 0,
+          "rounds": [
+            {
+              "at_epoch": 1794031500,
+              "secs": 41,
+              "result": "ok",
+              "confirmed": 0,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1794031900,
+              "secs": 38,
+              "result": "ok",
+              "confirmed": 0,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1794032200,
+              "secs": 64,
+              "result": "suspect",
+              "confirmed": 0,
+              "suspects": 1
+            }
+          ]
+        },
+        {
+          "tool": "codex",
+          "account": "frank@example.com",
+          "name": "frank@example.com",
+          "session": "019a7c3e-2222-7000-8000-000000000007",
+          "model": "gpt-6.3-astra",
+          "effort": "xhigh",
+          "fast": true,
+          "count": 6,
+          "found": 2,
+          "rounds": [
+            {
+              "at_epoch": 1794032580,
+              "secs": 132,
+              "result": "found",
+              "confirmed": 2,
+              "suspects": 1
+            },
+            {
+              "at_epoch": 1794034020,
+              "secs": 95,
+              "result": "ok",
+              "confirmed": 0,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1794036300,
+              "secs": 71,
+              "result": "suspect",
+              "confirmed": 0,
+              "suspects": 1
+            },
+            {
+              "at_epoch": 1794038760,
+              "secs": 118,
+              "result": "found",
+              "confirmed": 1,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1794040200,
+              "secs": 6,
+              "result": "failed",
+              "confirmed": 0,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1794041700,
+              "secs": 72,
+              "result": "ok",
+              "confirmed": 0,
+              "suspects": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "session": "a1b2c3d4-0000-4000-8000-000000000002",
+      "topic": "把官网的价格表换成新套餐",
+      "cwd": "/Users/demo/work/site",
+      "account": "carol@example.com",
+      "name": "carol@example.com",
+      "at_epoch": 1794023000,
+      "by": [
+        {
+          "tool": "codex",
+          "account": "frank@example.com",
+          "name": "frank@example.com",
+          "session": "019a7c3e-3333-7000-8000-000000000008",
+          "model": "gpt-6.3-astra",
+          "effort": "high",
+          "fast": false,
+          "count": 3,
+          "found": 1,
+          "rounds": [
+            {
+              "at_epoch": 1793952000,
+              "secs": 60,
+              "result": "ok",
+              "confirmed": 0,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1794016800,
+              "secs": 54,
+              "result": "ok",
+              "confirmed": 0,
+              "suspects": 0
+            },
+            {
+              "at_epoch": 1794023000,
+              "secs": 83,
+              "result": "found",
+              "confirmed": 1,
+              "suspects": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "session": "a1b2c3d4-0000-4000-8000-000000000009",
+      "topic": null,
+      "cwd": null,
+      "account": null,
+      "name": "judy@example.com",
+      "at_epoch": 1793600000,
+      "by": [
+        {
+          "tool": "codex",
+          "account": null,
+          "name": "kevin@example.com",
+          "session": null,
+          "model": null,
+          "effort": null,
+          "fast": false,
+          "count": 1,
+          "found": 0,
+          "rounds": [
+            {
+              "at_epoch": 1793600000,
+              "secs": 3,
+              "result": "failed",
+              "confirmed": 0,
+              "suspects": 0
+            }
+          ]
+        }
+      ]
+    }
+  ],
   "cost_sessions": [
     {
       "tool": "claude",
       "id": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
       "cwd": "/Users/demo/work/app",
+      "topic": "给登录页加上短信验证码",
+      "reviewed": {
+        "count": 9,
+        "found": 2,
+        "last": "ok",
+        "at_epoch": 1794041700
+      },
       "first_epoch": 1794031200,
       "last_epoch": 1794041880,
       "usd": 12.4321,
@@ -4020,9 +4206,55 @@
       ]
     },
     {
+      "tool": "codex",
+      "id": "019a7c3e-2222-7000-8000-000000000007",
+      "cwd": "/Users/demo/work/app",
+      "topic": null,
+      "review_of": {
+        "session": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+        "topic": "给登录页加上短信验证码"
+      },
+      "first_epoch": 1794032400,
+      "last_epoch": 1794041700,
+      "usd": 0.8412,
+      "gap_usd": 0,
+      "requests": 21,
+      "unpriced_requests": 0,
+      "tokens": {
+        "input": 52000,
+        "output": 9100,
+        "cache_read": 418000,
+        "cache_write": 0
+      },
+      "cache_hit": 0.8893,
+      "accounts": [
+        {
+          "account": "frank@example.com",
+          "email": "frank@example.com",
+          "usd": 0.8412,
+          "requests": 21
+        }
+      ],
+      "models": [
+        {
+          "model": "gpt-6.3-astra",
+          "usd": 0.8412,
+          "requests": 21,
+          "unpriced_requests": 0
+        }
+      ]
+    },
+    {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000002",
       "cwd": "/Users/demo/work/site",
+      "topic": "把官网的价格表换成新套餐",
+      "reviewed": {
+        "count": 3,
+        "found": 1,
+        "last": "found",
+        "at_epoch": 1794023000
+      },
       "first_epoch": 1793948400,
       "last_epoch": 1794024000,
       "usd": 3.2,
@@ -4064,6 +4296,7 @@
       "tool": "codex",
       "id": "019a7c3e-1111-7000-8000-000000000003",
       "cwd": "/Users/demo/work/api",
+      "topic": "给接口补上限流",
       "first_epoch": 1793869200,
       "last_epoch": 1793944800,
       "usd": 1.85,
@@ -4098,6 +4331,7 @@
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000004",
       "cwd": null,
+      "topic": null,
       "first_epoch": 1793264400,
       "last_epoch": 1793264400,
       "usd": 0.0213,
@@ -4132,6 +4366,7 @@
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000005",
       "cwd": "/Users/demo/scratch",
+      "topic": "试一下新模型",
       "first_epoch": 1793001600,
       "last_epoch": 1793005200,
       "usd": 0,
@@ -4166,6 +4401,7 @@
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000006",
       "cwd": "/Users/demo/work/migrate",
+      "topic": "把订单库迁到新的集群，分三步切流量，每一步都能退回去",
       "first_epoch": 1792303200,
       "last_epoch": 1792312200,
       "usd": 48.2035,
@@ -4202,6 +4438,7 @@
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000006",
       "cwd": "/Users/demo/work/migrate",
+      "topic": "把订单库迁到新的集群，分三步切流量，每一步都能退回去",
       "first_epoch": 1792303200,
       "last_epoch": 1792312200,
       "usd": 48.2035,
@@ -4236,6 +4473,13 @@
       "tool": "claude",
       "id": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
       "cwd": "/Users/demo/work/app",
+      "topic": "给登录页加上短信验证码",
+      "reviewed": {
+        "count": 9,
+        "found": 2,
+        "last": "ok",
+        "at_epoch": 1794041700
+      },
       "first_epoch": 1794031200,
       "last_epoch": 1794041880,
       "usd": 12.4321,
@@ -4276,6 +4520,13 @@
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000002",
       "cwd": "/Users/demo/work/site",
+      "topic": "把官网的价格表换成新套餐",
+      "reviewed": {
+        "count": 3,
+        "found": 1,
+        "last": "found",
+        "at_epoch": 1794023000
+      },
       "first_epoch": 1793948400,
       "last_epoch": 1794024000,
       "usd": 3.2,
@@ -4317,6 +4568,7 @@
       "tool": "codex",
       "id": "019a7c3e-1111-7000-8000-000000000003",
       "cwd": "/Users/demo/work/api",
+      "topic": "给接口补上限流",
       "first_epoch": 1793869200,
       "last_epoch": 1793944800,
       "usd": 1.85,
@@ -4348,9 +4600,49 @@
       ]
     },
     {
+      "tool": "codex",
+      "id": "019a7c3e-2222-7000-8000-000000000007",
+      "cwd": "/Users/demo/work/app",
+      "topic": null,
+      "review_of": {
+        "session": "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d",
+        "topic": "给登录页加上短信验证码"
+      },
+      "first_epoch": 1794032400,
+      "last_epoch": 1794041700,
+      "usd": 0.8412,
+      "gap_usd": 0,
+      "requests": 21,
+      "unpriced_requests": 0,
+      "tokens": {
+        "input": 52000,
+        "output": 9100,
+        "cache_read": 418000,
+        "cache_write": 0
+      },
+      "cache_hit": 0.8893,
+      "accounts": [
+        {
+          "account": "frank@example.com",
+          "email": "frank@example.com",
+          "usd": 0.8412,
+          "requests": 21
+        }
+      ],
+      "models": [
+        {
+          "model": "gpt-6.3-astra",
+          "usd": 0.8412,
+          "requests": 21,
+          "unpriced_requests": 0
+        }
+      ]
+    },
+    {
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000004",
       "cwd": null,
+      "topic": null,
       "first_epoch": 1793264400,
       "last_epoch": 1793264400,
       "usd": 0.0213,
@@ -4385,6 +4677,7 @@
       "tool": "claude",
       "id": "a1b2c3d4-0000-4000-8000-000000000005",
       "cwd": "/Users/demo/scratch",
+      "topic": "试一下新模型",
       "first_epoch": 1793001600,
       "last_epoch": 1793005200,
       "usd": 0,

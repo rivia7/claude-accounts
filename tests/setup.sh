@@ -975,7 +975,7 @@ cat > "$T/bin/claude" <<'S'
 if [ "$1 $2" = "plugin validate" ] && [ -f "$3/hooks/register.tsx" ]; then
 	t=${0%/bin/claude}
 	echo "VALIDATE $3 HOME=$HOME CCA_T=${CCA_T-unset} ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY-unset}" >> "$t/claude-validate.log"
-	[ -f "$t/claude_nomod" ] || echo "  ❯ ./register.tsx hooks: session.start, prompt.submit, session.compact, turn.complete, session.end, ui.render{component=AbovePrompt}"
+	[ -f "$t/claude_nomod" ] || echo "  ❯ ./register.tsx hooks: session.start, command.run{command=reviewer}, prompt.submit, session.compact, turn.complete, session.end, ui.render{component=AbovePrompt}"
 	exit 0
 fi
 LOG="$CCA_T/claude.log"
@@ -1058,7 +1058,7 @@ cat > "$T/bin/codex" <<'S'
 #!/bin/bash
 LOG="$CCA_T/codex.log"
 echo "ARGS: $*" >> "$LOG"
-echo "ENV: CODEX_HOME=${CODEX_HOME-unset} CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} OPENAI_API_KEY=${OPENAI_API_KEY-unset} OPENAI_BASE_URL=${OPENAI_BASE_URL-unset} CODEX_ACCESS_TOKEN=${CODEX_ACCESS_TOKEN-unset} CODEX_API_KEY=${CODEX_API_KEY-unset} CODEX_CA_CERTIFICATE=${CODEX_CA_CERTIFICATE-unset} ALL_PROXY=${ALL_PROXY-unset} BROWSER=${BROWSER-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
+echo "ENV: CODEX_HOME=${CODEX_HOME-unset} CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} OPENAI_API_KEY=${OPENAI_API_KEY-unset} OPENAI_BASE_URL=${OPENAI_BASE_URL-unset} CODEX_ACCESS_TOKEN=${CODEX_ACCESS_TOKEN-unset} CODEX_API_KEY=${CODEX_API_KEY-unset} CODEX_CA_CERTIFICATE=${CODEX_CA_CERTIFICATE-unset} ALL_PROXY=${ALL_PROXY-unset} BROWSER=${BROWSER-unset} TMPDIR=${TMPDIR-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
 args=("$@"); i=0; perm=""; perms=" "
 while [ $i -lt ${#args[@]} ]; do   # 跳过 cca 加在前面的全局参数
 	case "${args[$i]}" in
@@ -1148,7 +1148,7 @@ cat > "$T/bin/agy" <<'S'
 #!/bin/bash
 LOG="$CCA_T/agy.log"
 echo "ARGS: $*" >> "$LOG"
-echo "ENV: SSH_CONNECTION=${SSH_CONNECTION-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} no_proxy=${no_proxy-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} CCA_PROXY=${CCA_PROXY-unset} GEMINI_API_KEY=${GEMINI_API_KEY-unset} GOOGLE_API_KEY=${GOOGLE_API_KEY-unset} GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT-unset} ANTIGRAVITY_GEMINI_DIR=${ANTIGRAVITY_GEMINI_DIR-unset} AGY_ACCOUNT=${AGY_ACCOUNT-unset} AGY_CA_CERT=${AGY_CA_CERT-unset} AGY_CLI_THEME=${AGY_CLI_THEME-unset} ALL_PROXY=${ALL_PROXY-unset} CLOUD_CODE_URL=${CLOUD_CODE_URL-unset} BROWSER=${BROWSER-unset} CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-unset} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset} AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE-unset} AGY_CLI_AUTO_COMPACT_OVERRIDE=${AGY_CLI_AUTO_COMPACT_OVERRIDE-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
+echo "ENV: SSH_CONNECTION=${SSH_CONNECTION-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} no_proxy=${no_proxy-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} CCA_PROXY=${CCA_PROXY-unset} GEMINI_API_KEY=${GEMINI_API_KEY-unset} GOOGLE_API_KEY=${GOOGLE_API_KEY-unset} GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT-unset} ANTIGRAVITY_GEMINI_DIR=${ANTIGRAVITY_GEMINI_DIR-unset} AGY_ACCOUNT=${AGY_ACCOUNT-unset} AGY_CA_CERT=${AGY_CA_CERT-unset} AGY_CLI_THEME=${AGY_CLI_THEME-unset} ALL_PROXY=${ALL_PROXY-unset} CLOUD_CODE_URL=${CLOUD_CODE_URL-unset} BROWSER=${BROWSER-unset} CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-unset} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset} AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE-unset} AGY_CLI_AUTO_COMPACT_OVERRIDE=${AGY_CLI_AUTO_COMPACT_OVERRIDE-unset} TMPDIR=${TMPDIR-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
 exec -a "$CCA_T/fake_agy" "$CCA_T/cca-test" fake-agy "$@"   # 回归按 $CCA_T/fake_agy 找进程
 S
 # 假 claude 的 auth login 在 $CCA_T/oauth_flow 存在时（内容是这次的 state）照真的 Claude Code 2.1.322 走（cca-test fake-oauth，用 exec -a 起：
@@ -1165,7 +1165,7 @@ S
 # （假的 id_token，邮箱默认取 CCA_ACCOUNT 里的，一次性的 codex_login_as 模拟登错号；oauth_flow 在时照真的 codex 开本机回调）；
 # account/rateLimits/read 按登录的邮箱回 codex_usage/<邮箱>.json，account/rateLimitResetCredit/consume 用掉一次重置机会；thread/list 回
 # codex_threads.json 里的会话（每项的 by 是谁建的，像 0.168 以后那样能只要当前账号的），codex_threads_error 里的话当出错说明回；
-# thread/start、turn/start、thread/archive 是并行评审的那一头（fake/reviewer.rs，记在 review.log）。
+# model/list、thread/start、thread/resume、turn/start、thread/archive 是并行评审的那一头（fake/reviewer.rs，记在 review.log）。
 # codex_rpc_off：不支持 app-server；codex_usage/unsupported、hang：不支持查用量、卡住；rpc_error：里面的话当出错说明回
 # 假的 ChatGPT App（Codex 桌面版），同样提供可核验的程序身份和文件。
 mkdir -p "$T/ChatGPT.app/Contents/Resources" "$T/ChatGPT.app/Contents/MacOS"

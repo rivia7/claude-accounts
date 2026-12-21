@@ -6,7 +6,7 @@ import Foundation
 /// accounts/*/fingerprint.json、fingerprint.lock（模型检测的结论、这台设备上正在检测 / 排着队）、accounts/*/browser.json（账号的浏览器：自动同步在后台存了、没存成）、
 /// cost/ 里的 local.json、session-usage.json（会话用量：每个会话各花了多少）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
 /// （折合金额，cost/ 里别的文件不算）、
-/// presence/team.<编号>.status.json（设备统计报没报上去）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
+/// presence/team.<编号>.status.json（设备统计报没报上去）、review/log/<会话>.json（并行评审评完一次）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
 /// 也是读 state，但限着频率，见 liveChanged），
 /// core/config.yaml（→ core：内置代理的配置，看不见时也要马上读 state，见 AppModel），bin/cca（→ hello），
 /// swarm/<协作的编号>/board.jsonl（→ swarm：多账号协作的看板，不读 state，开着的「看板」再要一次，见 AppModel）。
@@ -66,6 +66,8 @@ final class CcaWatcher: @unchecked Sendable {
         if statePaths.contains(clean) { return .state }
         // 设备统计报给各个 Team 的服务器的状态：presence/team.<编号>.status.json
         if comps.count == 2, comps[0] == "presence" { return teamFile(comps[1], ["status.json"]) ? .state : nil }
+        // 并行评审评过哪些会话（PROTOCOL 1）：评完一次改写一次；review/ 下面别的（评审的对话、临时文件）不算
+        if comps[0] == "review" { return comps.count == 3 && comps[1] == "log" && comps[2].hasSuffix(".json") ? .state : nil }
         // 折合金额（PROTOCOL 1）：只认这几个文件，cost/ 里别的（统计用的中间文件、临时文件）不算
         if comps[0] == "cost" { return comps.count == 2 && (costPaths.contains(comps[1]) || teamFile(comps[1], ["remote.json", "sync.json"])) ? .state : nil }
         if comps.count >= 2, let last = comps.last, last == "usage.json" || last == "health.json" { return .state }

@@ -657,7 +657,8 @@ public struct HostRemovedShare: Sendable, Equatable {
 }
 
 /// 那台电脑上最近的一个会话（宿主的 sessions_doc 给的一项：`[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写],
-/// 记号, 其中补上的美分, 没算钱的请求数, [模型…]]`，取自 cca 的 cost_sessions，PROTOCOL 2.2）。不带会话的编号（手机上用不上：续接要在电脑上）
+/// 记号, 其中补上的美分, 没算钱的请求数, [模型…], 内容简介, 评审]`，取自 cca 的 cost_sessions，PROTOCOL 2.2；后面没有的几样不写）。不带会话的编号
+/// （手机上用不上：续接要在电脑上）
 public struct HostSession: Sendable, Equatable, Identifiable {
     /// claude、codex、agy
     public let tool: String
@@ -682,8 +683,17 @@ public struct HostSession: Sendable, Equatable, Identifiable {
     public let unpricedRequests: Int
     /// 金额最多的几个模型（cca 给的，最多 3 个，金额多的在前）
     public let models: [HostSessionModel]
+    /// 内容简介（会话的标题，没有标题的是说的头一句、最后一句）；没有的、以前的宿主没给的是 nil
+    public let topic: String?
+    /// 并行评审评过它（Claude Code 的会话）；没评过的是 nil
+    public let reviewed: SessionReviewed?
+    /// 这是评审自己的对话：评的那个会话的内容简介（说不出来的是 ""）；不是评审的对话是 nil
+    public let reviewOf: String?
     /// 在那台电脑给的列表（sessions 或者 sessions_by_usd）里第几个（宿主排好的先后）
     public let index: Int
+
+    /// 内容简介最多认几个字（宿主的 TOPIC_PHONE 还有富余）
+    static let topicMax = 80
 
     public var id: Int { index }
     /// 都没有公开价格（金额写「没有公开价格」）
@@ -692,7 +702,8 @@ public struct HostSession: Sendable, Equatable, Identifiable {
     public var estimated: Bool { mark == 1 }
 
     public init(tool: String, account: String?, dir: String?, firstEpoch: Double, lastEpoch: Double, cents: Int, requests: Int,
-                tokens: CostTokens?, mark: Int = 0, gapCents: Int = 0, unpricedRequests: Int = 0, models: [HostSessionModel] = [], index: Int) {
+                tokens: CostTokens?, mark: Int = 0, gapCents: Int = 0, unpricedRequests: Int = 0, models: [HostSessionModel] = [],
+                topic: String? = nil, reviewed: SessionReviewed? = nil, reviewOf: String? = nil, index: Int) {
         self.tool = tool
         self.account = account
         self.dir = dir
@@ -705,6 +716,9 @@ public struct HostSession: Sendable, Equatable, Identifiable {
         self.gapCents = max(gapCents, 0)
         self.unpricedRequests = max(unpricedRequests, 0)
         self.models = models
+        self.topic = topic
+        self.reviewed = reviewed
+        self.reviewOf = reviewOf
         self.index = index
     }
 
@@ -718,7 +732,10 @@ public struct HostSession: Sendable, Equatable, Identifiable {
                   cents: costCents(l[5]), requests: costCount(l[6]), tokens: l.count > 7 ? CostTokens(json: l[7]) : nil,
                   mark: l.count > 8 ? roundedInt(l[8]) ?? 0 : 0, gapCents: l.count > 9 ? costCents(l[9]) : 0,
                   unpricedRequests: l.count > 10 ? costCount(l[10]) : 0,
-                  models: l.count > 11 ? (l[11] as? [Any] ?? []).prefix(3).compactMap(HostSessionModel.init(json:)) : [], index: index)
+                  models: l.count > 11 ? (l[11] as? [Any] ?? []).prefix(3).compactMap(HostSessionModel.init(json:)) : [],
+                  topic: l.count > 12 ? Texts0.nonEmpty(clean(l[12], Self.topicMax)) : nil,
+                  reviewed: l.count > 13 ? SessionReviewed(json: l[13]) : nil,
+                  reviewOf: l.count > 13 && l[13] is String ? clean(l[13], Self.topicMax) : nil, index: index)
     }
 }
 

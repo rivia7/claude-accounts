@@ -158,7 +158,7 @@ pub fn sh_array(name: &str, items: &[String]) {
     crate::out!("{}=({})", name, items.iter().map(|x| sh_quote(x)).collect::<Vec<_>>().join(" "));
 }
 
-/// `with Lock():`：拿着 `~/.cca/sync.lock` 的排他锁，放手（离开作用域）时解开。等锁没有时限，不能重入
+/// `with Lock():`：拿着 `~/.cca/sync.lock` 的排他锁，放手（离开作用域）时解开。`acquire` 等锁没有时限（有时限的是 `within`），不能重入
 pub struct Lock {
     _file: std::fs::File,
 }
@@ -177,6 +177,28 @@ impl Lock {
             if e.kind() != std::io::ErrorKind::Interrupted {
                 return Err(e.into());
             }
+        }
+    }
+
+    /// 最多等 secs 秒，等不到是 None（一直开着的进程里用，比如评审的接收进程：别的命令拿着锁的时候别整个卡住）
+    pub fn within(secs: f64) -> R<Option<Lock>> {
+        use std::os::fd::AsRawFd;
+        fs::makedirs(&CCA_HOME)?;
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path::join(&CCA_HOME, "sync.lock"))?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
+        loop {
+            // SAFETY: file 开着，fd 有效
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Some(Lock { _file: file }));
+            }
+            let e = std::io::Error::last_os_error();
+            if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+                return Err(e.into());
+            }
+            if std::time::Instant::now() >= until {
+                return Ok(None);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 }

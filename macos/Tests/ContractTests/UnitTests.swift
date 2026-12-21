@@ -243,6 +243,10 @@ func watcherTests() async {
         // 账号浏览器的记录：后台的自动同步存了、没存成；资料目录里的、别处的同名文件不看
         ("/Users/me/.cca/accounts/bob-1/browser.json", .state), ("/Users/me/.cca/codex/accounts/frank-1/browser.json", .state),
         ("/Users/me/.cca/accounts/bob-1/browser.json.cca-9.tmp", nil), ("/Users/me/.cca/accounts/bob-1/chrome/browser.json", nil), ("/Users/me/.cca/browser.json", nil),
+        // 并行评审评过的会话（评完一次改写一次）：评审的对话、写到一半的临时文件、这两个目录本身不看
+        ("/Users/me/.cca/review/log/5f3c2a10-8d4e.json", .state), ("/Users/me/.cca/review/log/5f3c2a10-8d4e.json.cca-9.tmp", nil),
+        ("/Users/me/.cca/review/log", nil), ("/Users/me/.cca/review/x.json", nil), ("/Users/me/.cca/review/0a1b2c3d.tmp/work/a.json", nil),
+        ("/Users/me/.cca/accounts/bob-1/review/log/a.json", nil),
         // CCA-Chromium 内核指针：热升级或回滚切换 current.json / version.json 时重读 state；版本目录里的文件不看
         ("/Users/me/.cca/kernels/cca-chromium/current.json", .state), ("/Users/me/.cca/kernels/cca-chromium/version.json", .state),
         ("/Users/me/.cca/kernels/cca-chromium/current.json.123.tmp", nil), ("/Users/me/.cca/kernels/cca-chromium/versions/159.0/current.json", nil),

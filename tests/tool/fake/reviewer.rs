@@ -1,22 +1,25 @@
 //! 并行评审（docs/dev/review.md）请来的那一头，和 Claude Code 里的 mod：
 //! - `codex`、`acp`：假的 Codex 的 app-server、假的 agy acp 里评审用到的那几个请求（codex_server.rs、agy.rs 交过来）
-//! - fake-reviewer 程序 [工具] @账号 -- app-server|acp：顶替 cca 和工具两样（tests/review.rs 里 CCA_SELF 指着它）
+//! - fake-reviewer 程序 [工具] @账号 -- app-server|acp --sandbox：顶替 cca 和工具两样（tests/review.rs 里 CCA_SELF 指着它）
 //! - review-mod socket：扮演 mod。stdin 一行一个：`next` 是等结果（GET /next，另开一条连接，等着的时候照样收下一行），别的原样 POST 给
 //!   /ev。每个请求回来了打印一行「next|ev 状态码 内容」（连不上、断了是「next|ev closed」）；stdin 完了等剩下的回来再退出
 //!
-//! 收到什么都记在 review.log 里（沙箱里在 $CCA_T，没有它在 $HOME），一行一个 JSON，`op` 是：start（参数、工作目录、环境）、open（开对话的
-//! 参数）、turn（给它看的）、permission（它问能不能写文件，cca 怎么答的）、archive、exit。怎么说照记录里用户最后那一句写的：SAY{意见}、
-//! FAIL{原因}（这一次没成）、ASK（先问能不能写文件，只有 agy）、HOLD（等同一个目录里的 review_hold 没了再说）、HANG（不回话）、QUIT（马上
-//! 退出）；都没有是 NO_FINDINGS。有 review_writable 时 Codex 的沙箱不是只读的，有 review_refuse 时像 cca 没让它启动（原因是里面的字）。
-//! 两种工具都报这个对话用了多少 token（有 review_used 时照里面写的）、型号的窗口多大（review_window；agy 开好对话先报一次，Codex 评完才报），
-//! 装不下时记一行 full，说的和真的一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，对话到了 AGY_HOLDS 个 token 也自己压缩（记一行 compact；有
-//! review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面还有的只回 OK
+//! 收到什么都记在 review.log 里（沙箱里在 $CCA_T，没有它在 $HOME），一行一个 JSON，`op` 是：launch（像 bash 那样问辅助程序的 launch-args，
+//! 它说的）、start（参数、工作目录、环境）、open（开对话的
+//! 参数）、resume（把哪个对话接回来）、unarchive、model（agy 换模型）、turn（给它看的；Codex 跟着换的模型、强度、快速模式在 with 里）、permission（它来问的，cca
+//! 怎么答的）、archive、exit。怎么说照用户最后那一句（记录里的，或者问它的）写的：SAY{意见}、FAIL{原因}（这一次没成）、RUN{命令}（先跑这个命令）、
+//! HALF{半截话}（先说到这里，只有 Codex）、ASK（先要写文件，只有 agy）、WEB{网址}（先要打开它，只有 agy；不许的话像真的一样当场停下，cca 叫它换个办法
+//! 才接着说）、HOLD（等同一个目录里的 review_hold 没了再说）、HANG（不回话）、QUIT（马上退出）；都没有是 NO_FINDINGS。有 review_writable 时 Codex 的沙箱
+//! 放行了联网，有 review_lost 时以前的对话接不回来，有 review_refuse 时像 cca 没让它启动（原因是里面的字）。
+//! 两种工具都报这个对话用了多少 token（有 review_used 时照里面写的；对话里收到过的记在 review_talks/ 下，接回来时接着算）、模型的窗口多大
+//! （review_window；agy 开好对话先报一次，Codex 评完才报），装不下时记一行 full，说的和真的一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，对话到了
+//! AGY_HOLDS 个 token 也自己压缩（记一行 compact；有 review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面
+//! 还有的只回 OK
 
 use super::*;
 use kit::list;
 use std::io::BufRead;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn dir() -> String {
     env("CCA_T").unwrap_or_else(home_dir)
@@ -26,9 +29,24 @@ fn note(v: Value) -> R<()> {
     append_text(&join(&[&dir(), "review.log"]), &format!("{}\n", dumps(&v)))
 }
 
+fn is_set(name: &str) -> bool {
+    exists(&join(&[&dir(), name]))
+}
+
 /// 旁边放的开关里写的数
 fn flag(name: &str) -> Option<usize> {
     read_text(&join(&[&dir(), name])).ok().and_then(|s| py::strip(&s).parse().ok())
+}
+
+/// 这个对话里收到过的
+fn heard(id: &str) -> String {
+    read_text(&join(&[&dir(), "review_talks", id])).unwrap_or_default()
+}
+
+fn keep_heard(id: &str, text: &str) -> R<()> {
+    let d = join(&[&dir(), "review_talks"]);
+    std::fs::create_dir_all(&d)?;
+    write_text(&join(&[&d, id]), text)
 }
 
 /// 收到了 heard 个字节的对话用了多少 token
@@ -46,27 +64,32 @@ enum Say {
     Fail(String),
 }
 
-/// 给它看的记录里，从用户最后说的那一句起
+/// 用户最后说的那一句起：给它看的记录里的，或者问它的
 fn last(text: &str) -> &str {
-    text.rsplit("【用户】").next().unwrap_or(text)
+    let at = ["【用户】", "用户问你（"].iter().filter_map(|m| text.rfind(m)).max();
+    &text[at.unwrap_or(0)..]
+}
+
+/// 那一句里写的 `k{…}`
+fn arg(text: &str, k: &str) -> Option<String> {
+    last(text).split_once(&format!("{k}{{")).and_then(|(_, r)| r.split_once('}')).map(|(v, _)| v.to_string())
 }
 
 /// 照用户最后那一句里写的说；None 是不回话
 fn answer(text: &str) -> Option<Say> {
     let last = last(text);
-    let arg = |k: &str| last.split_once(&format!("{k}{{")).and_then(|(_, r)| r.split_once('}')).map(|(v, _)| v.to_string());
     if last.contains("QUIT") {
         std::process::exit(9);
     }
     if last.contains("HANG") {
         return None;
     }
-    while last.contains("HOLD") && exists(&join(&[&dir(), "review_hold"])) {
+    while last.contains("HOLD") && is_set("review_hold") {
         sleep(0.05);
     }
-    Some(match arg("FAIL") {
+    Some(match arg(text, "FAIL") {
         Some(why) => Say::Fail(why),
-        None => Say::Text(arg("SAY").unwrap_or_else(|| "NO_FINDINGS".into())),
+        None => Say::Text(arg(text, "SAY").unwrap_or_else(|| "NO_FINDINGS".into())),
     })
 }
 
@@ -74,32 +97,78 @@ fn params(m: &Value) -> Value {
     m.get("params").cloned().unwrap_or_else(|| obj! {})
 }
 
+fn field(p: &Value, k: &str) -> Value {
+    p.get(k).cloned().unwrap_or(Value::Null)
+}
+
 /// 请求里的第一段字（Codex 的 input、agy 的 prompt）
 fn words(p: &Value, k: &str) -> String {
     p.get(k).and_then(|l| l.at(0)).and_then(|x| x.get("text")).and_then(|t| t.as_str()).unwrap_or("").to_string()
 }
 
-/// Codex 的这个对话里收到过多少字节
-static HEARD: AtomicUsize = AtomicUsize::new(0);
+/// 假的 Codex 账号用得了的：头一个有快速模式
+fn codex_models() -> Value {
+    let model = |id: &str, is_default: bool, efforts: &[&str], tiers: Value| {
+        let efforts = efforts.iter().map(|e| obj! { "reasoningEffort" => *e, "description" => "" }).collect();
+        obj! { "id" => id, "model" => id, "isDefault" => is_default, "supportedReasoningEfforts" => Value::List(efforts), "serviceTiers" => tiers }
+    };
+    list![
+        model("gpt-6.3-astra", true, &["low", "medium", "high", "xhigh"], list![obj! { "id" => "priority", "name" => "Fast" }]),
+        model("gpt-6.2-sol", false, &["low", "medium", "high"], list![])
+    ]
+}
 
 /// Codex 的 app-server 里评审用的请求；不是的话是 false
 pub fn codex(m: &Value) -> R<bool> {
     let (rid, p) = (m.get("id").cloned().unwrap_or(Value::Null), params(m));
     let reply = |v: Value| print_flush(&dumps(&obj! { "id" => rid.clone(), "result" => v }));
     let tell = |method: &str, v: Value| print_flush(&dumps(&obj! { "method" => method, "params" => v }));
+    let id = p.get("threadId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
     match m.get("method").and_then(|x| x.as_str()).unwrap_or("") {
-        "thread/start" => {
-            note(obj! { "op" => "open", "params" => p })?;
-            HEARD.store(0, Ordering::Relaxed);
-            let kind = if exists(&join(&[&dir(), "review_writable"])) { "workspaceWrite" } else { "readOnly" };
-            reply(obj! { "thread" => obj! { "id" => uuid4() }, "sandbox" => obj! { "type" => kind } });
+        "model/list" => reply(obj! { "data" => codex_models(), "nextCursor" => Value::Null }),
+        "thread/unarchive" => {
+            note(obj! { "op" => "unarchive", "thread" => id })?;
+            reply(obj! {});
+        }
+        "thread/resume" if is_set("review_lost") => {
+            let e = obj! { "code" => -32600, "message" => format!("no rollout found for thread id {id}") };
+            print_flush(&dumps(&obj! { "id" => rid.clone(), "error" => e }));
+        }
+        way @ ("thread/start" | "thread/resume") => {
+            let id = if way == "thread/start" { uuid4() } else { id };
+            note(
+                obj! { "op" => if way == "thread/start" { "open" } else { "resume" }, "thread" => id.as_str(), "params" => p.clone() },
+            )?;
+            let effort = p.get("config").and_then(|c| c.get("model_reasoning_effort")).cloned().unwrap_or(Value::Null);
+            let sandbox = obj! {
+                "type" => "workspaceWrite", "writableRoots" => list![env_or("TMPDIR", "")], "networkAccess" => is_set("review_writable"),
+                "excludeTmpdirEnvVar" => true, "excludeSlashTmp" => true
+            };
+            reply(obj! {
+                "thread" => obj! { "id" => id }, "model" => p.get("model").cloned().unwrap_or_else(|| "its-own".into()), "reasoningEffort" => effort,
+                "serviceTier" => field(&p, "serviceTier"), "sandbox" => sandbox
+            });
         }
         "turn/start" => {
             let text = words(&p, "input");
-            note(obj! { "op" => "turn", "thread" => p.get("threadId").cloned().unwrap_or(Value::Null), "text" => text.as_str() })?;
-            let said = answer(&text);
-            let used = used(HEARD.fetch_add(text.len(), Ordering::Relaxed) + text.len());
+            let with = list![field(&p, "model"), field(&p, "effort"), field(&p, "serviceTier")];
+            note(obj! { "op" => "turn", "thread" => id.as_str(), "text" => text.as_str(), "with" => with })?;
             reply(obj! { "turn" => obj! { "id" => "T1", "status" => "inProgress" } });
+            let item = |v: Value| obj! { "threadId" => id.as_str(), "turnId" => "T1", "item" => v };
+            if let Some(cmd) = arg(&text, "RUN") {
+                let v = obj! { "type" => "commandExecution", "id" => "c1", "command" => format!("/bin/zsh -lc '{cmd}'") };
+                tell("item/started", item(v));
+            }
+            if let Some(half) = arg(&text, "HALF") {
+                tell(
+                    "item/agentMessage/delta",
+                    obj! { "threadId" => id.as_str(), "turnId" => "T1", "itemId" => "m1", "delta" => half },
+                );
+            }
+            let said = answer(&text);
+            let all = heard(&id) + &text;
+            keep_heard(&id, &all)?;
+            let used = used(all.len());
             let over = |status: &str, error: Value| {
                 tell("turn/completed", obj! { "turn" => obj! { "id" => "T1", "status" => status, "error" => error } })
             };
@@ -113,7 +182,7 @@ pub fn codex(m: &Value) -> R<bool> {
                 Some(Say::Fail(why)) => over("failed", obj! { "message" => why }),
                 Some(Say::Text(s)) => {
                     for text in ["我先看看。".to_string(), s] {
-                        tell("item/completed", obj! { "item" => obj! { "type" => "agentMessage", "text" => text } });
+                        tell("item/completed", item(obj! { "type" => "agentMessage", "text" => text }));
                     }
                     let usage = obj! { "last" => obj! { "totalTokens" => used }, "modelContextWindow" => window(CODEX_WINDOW) };
                     tell("thread/tokenUsage/updated", obj! { "tokenUsage" => usage });
@@ -122,7 +191,7 @@ pub fn codex(m: &Value) -> R<bool> {
             }
         }
         "thread/archive" => {
-            note(obj! { "op" => "archive", "thread" => p.get("threadId").cloned().unwrap_or(Value::Null) })?;
+            note(obj! { "op" => "archive", "thread" => id })?;
             reply(obj! {});
         }
         _ => return Ok(false),
@@ -138,6 +207,9 @@ const AGY_HOLDS: usize = 256_000;
 const AGY_WINDOW: usize = 1_048_576;
 const AGY_REPLY: i64 = 65_536;
 const CODEX_WINDOW: usize = 258_400;
+/// 假的 agy 账号用得了的；头一个是它自己默认的
+const AGY_MODELS: &[&str] =
+    &["gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-low", "gemini-4-carbon-high"];
 
 /// agy 收到的：太长的后面没有了
 fn taken(text: &str) -> String {
@@ -154,19 +226,36 @@ fn taken(text: &str) -> String {
     format!("{}\n<truncated {} bytes>", &text[..end], total - head.len() - end)
 }
 
+/// 它来问的：写文件、打开网址
+fn asked(text: &str) -> Option<Value> {
+    let last = last(text);
+    if last.contains("刚才那一步不许做") {
+        return None;
+    }
+    if let Some(url) = arg(text, "WEB") {
+        return Some(
+            obj! { "name" => "read_url_content", "kind" => "fetch", "title" => format!("Read {url}"), "rawInput" => obj! { "Url" => url } },
+        );
+    }
+    let input = obj! { "TargetFile" => "b.txt" };
+    last.contains("ASK")
+        .then(|| obj! { "name" => "write_to_file", "kind" => "edit", "title" => "Write b.txt", "rawInput" => input })
+}
+
 /// agy acp：读到头为止
 pub fn acp() -> R<i32> {
     let send = |v: Value| print_flush(&dumps(&v));
-    // 这个对话里收到过的
-    let mut heard = String::new();
     let mut lines = io::stdin().lock().lines();
     while let Some(Ok(line)) = lines.next() {
         let Ok(m) = json::parse(&line) else { continue };
         let (rid, p) = (m.get("id").cloned().unwrap_or(Value::Null), params(&m));
         let reply = |v: Value| send(obj! { "jsonrpc" => "2.0", "id" => rid.clone(), "result" => v });
-        let session = p.get("sessionId").cloned().unwrap_or(Value::Null);
+        let refuse = |code: i64, why: String| {
+            send(obj! { "jsonrpc" => "2.0", "id" => rid.clone(), "error" => obj! { "code" => code, "message" => why } })
+        };
+        let session = p.get("sessionId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
         let update = |v: Value| {
-            let p = obj! { "sessionId" => session.clone(), "update" => v };
+            let p = obj! { "sessionId" => session.as_str(), "update" => v };
             send(obj! { "jsonrpc" => "2.0", "method" => "session/update", "params" => p });
         };
         let chunk = |text: &str| {
@@ -174,14 +263,29 @@ pub fn acp() -> R<i32> {
         };
         match m.get("method").and_then(|x| x.as_str()).unwrap_or("") {
             "initialize" => reply(obj! { "protocolVersion" => 1, "agentCapabilities" => obj! {} }),
-            "session/new" => {
-                note(obj! { "op" => "open", "params" => p })?;
-                reply(obj! { "sessionId" => uuid4() });
+            "session/resume" if is_set("review_lost") => refuse(-32002, format!("session not found: {session}")),
+            way @ ("session/new" | "session/resume") => {
+                let id = if way == "session/new" { uuid4() } else { session.clone() };
+                note(
+                    obj! { "op" => if way == "session/new" { "open" } else { "resume" }, "thread" => id.as_str(), "params" => p.clone() },
+                )?;
+                let have = AGY_MODELS.iter().map(|id| obj! { "modelId" => *id, "name" => *id }).collect();
+                let models = obj! { "availableModels" => Value::List(have), "currentModelId" => AGY_MODELS[0] };
+                reply(obj! { "sessionId" => id, "models" => models });
                 update(obj! { "sessionUpdate" => "usage_update", "used" => 0, "size" => window(AGY_WINDOW) });
+            }
+            "session/set_model" => {
+                let id = p.get("modelId").and_then(|v| v.as_str()).unwrap_or_default();
+                if !AGY_MODELS.contains(&id) {
+                    refuse(-32602, format!("unknown model: {id}"));
+                    continue;
+                }
+                note(obj! { "op" => "model", "thread" => session.as_str(), "id" => id })?;
+                reply(obj! {});
             }
             "session/prompt" => {
                 let text = taken(&words(&p, "prompt"));
-                note(obj! { "op" => "turn", "thread" => session.clone(), "text" => text.as_str() })?;
+                note(obj! { "op" => "turn", "thread" => session.as_str(), "text" => text.as_str() })?;
                 let room = (flag("review_holds").unwrap_or(AGY_HOLDS) as i64).min(window(AGY_WINDOW) - AGY_REPLY);
                 if used(text.len()) > room {
                     // 这一条自己就放不下
@@ -190,14 +294,14 @@ pub fn acp() -> R<i32> {
                     reply(obj! { "stopReason" => "end_turn" });
                     continue;
                 }
-                heard.push_str(&text);
-                heard.push('\n');
+                let mut heard = format!("{}{text}\n", heard(&session));
                 if used(heard.len()) > room {
                     note(obj! { "op" => "compact" })?;
                     let head: String = text.chars().take(300).collect();
                     let left = text.len() - head.len();
                     heard = format!("<CONTEXT_SUMMARY>\n{head}\n<truncated {left} bytes>\n</CONTEXT_SUMMARY>\n");
                 }
+                keep_heard(&session, &heard)?;
                 update(obj! { "sessionUpdate" => "usage_update", "used" => used(heard.len()), "size" => window(AGY_WINDOW) });
                 let is_cut = heard.lines().any(|l| l.starts_with("<truncated ") && l.ends_with(" bytes>"));
                 if is_cut || heard.lines().last().is_some_and(|l| l.contains("后面还有")) {
@@ -205,18 +309,25 @@ pub fn acp() -> R<i32> {
                     reply(obj! { "stopReason" => "end_turn" });
                     continue;
                 }
-                if last(&heard).contains("ASK") {
+                if let Some(call) = asked(&heard) {
                     let options = list![
                         obj! { "optionId" => "yes", "name" => "Allow", "kind" => "allow_once" },
                         obj! { "optionId" => "no", "name" => "Deny", "kind" => "reject_once" }
                     ];
-                    let p =
-                        obj! { "sessionId" => session.clone(), "toolCall" => obj! { "title" => "Write" }, "options" => options };
+                    let p = obj! { "sessionId" => session.as_str(), "toolCall" => call, "options" => options };
                     send(obj! { "jsonrpc" => "2.0", "id" => "ask-1", "method" => "session/request_permission", "params" => p });
                     let Some(Ok(a)) = lines.next() else { break };
                     let a = json::parse(&a).unwrap_or(Value::Null);
-                    note(obj! { "op" => "permission", "answer" => a.path(&["result", "outcome"]).clone() })?;
+                    let a = a.path(&["result", "outcome"]).clone();
+                    note(obj! { "op" => "permission", "answer" => a.clone() })?;
+                    if a.get("optionId").and_then(|v| v.as_str()) != Some("yes") {
+                        reply(obj! { "stopReason" => "end_turn" });
+                        continue;
+                    }
                 }
+                let title = arg(&heard, "RUN").unwrap_or_else(|| "Read".into());
+                chunk("我先看看。");
+                update(obj! { "sessionUpdate" => "tool_call", "toolCallId" => "1", "title" => title });
                 match answer(&heard) {
                     None => {}
                     // 请求没成时 agy 这么说，照样算做完了
@@ -225,8 +336,6 @@ pub fn acp() -> R<i32> {
                         reply(obj! { "stopReason" => "end_turn" });
                     }
                     Some(Say::Text(s)) => {
-                        chunk("我先看看。");
-                        update(obj! { "sessionUpdate" => "tool_call", "toolCallId" => "1", "title" => "Read" });
                         let half = s.char_indices().nth(s.chars().count() / 2).map_or(0, |(i, _)| i);
                         chunk(&s[..half]);
                         chunk(&s[half..]);
@@ -234,17 +343,40 @@ pub fn acp() -> R<i32> {
                     }
                 }
             }
-            _ if !rid.is_null() => {
-                let e = obj! { "code" => -32601, "message" => "Method not found" };
-                send(obj! { "jsonrpc" => "2.0", "id" => rid.clone(), "error" => e });
-            }
+            _ if !rid.is_null() => refuse(-32601, "Method not found".into()),
             _ => {}
         }
     }
     Ok(0)
 }
 
+/// cca 会给它的 TMPDIR：和 bash 一样问辅助程序（`launch-args` 的 `LAUNCH_TMPDIR`，bash 到最后才换上）；没给的（这里没有真的 Codex，
+/// 它不认这一版能限制住）照副本旁边的 `t`（Codex 的工作目录是副本）。a 是 `[程序, 工具, @账号, --, …]`
+fn launch_tmpdir(a: &[String]) -> Option<String> {
+    asked_tmpdir(a).or_else(|| {
+        let cwd = getcwd().ok()?;
+        cwd.ends_with("/work").then(|| join(&[&cwd[..cwd.len() - 5], "t"]))
+    })
+}
+
+fn asked_tmpdir(a: &[String]) -> Option<String> {
+    let (tool, key) = (a.get(1)?, a.get(2)?.strip_prefix('@')?);
+    let rest: Vec<&String> = a.iter().skip_while(|x| *x != "--").collect();
+    let mut c = std::process::Command::new(env("CCA_HELPER")?);
+    c.arg("launch-args").arg(key).args(rest).env("CCA_TOOL", tool).stdin(std::process::Stdio::null());
+    let out = c.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let said = format!("{text}{}", String::from_utf8_lossy(&out.stderr));
+    let _ = note(obj! { "op" => "launch", "code" => out.status.code().unwrap_or(-1), "out" => said });
+    let v = text.lines().find_map(|l| l.strip_prefix("LAUNCH_TMPDIR="))?;
+    let v = v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).map_or(v.to_string(), |v| v.replace("'\"'\"'", "'"));
+    (!v.is_empty()).then_some(v)
+}
+
 pub fn run(a: &[String]) -> R<i32> {
+    if let Some(tmp) = launch_tmpdir(a) {
+        std::env::set_var("TMPDIR", tmp);
+    }
     let mut vars = json::Obj::new();
     for (k, v) in std::env::vars() {
         vars.insert(k, v);
@@ -258,7 +390,7 @@ pub fn run(a: &[String]) -> R<i32> {
         eprintln!("没让它启动");
         return Ok(1);
     }
-    if a.last().is_some_and(|x| x == "acp") {
+    if a.iter().any(|x| x == "acp") {
         acp()?;
     } else {
         for line in io::stdin().lock().lines() {

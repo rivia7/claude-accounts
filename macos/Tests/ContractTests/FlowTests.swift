@@ -93,6 +93,12 @@ func flowProtocolTests() async {
           rv.arguments == ["reviewer", "agy:erin-example-com-5e6f7a"] && CcaCommand.reviewer(.off).arguments == ["reviewer", "off"]
           && rv.gate == "reviewer" && rv.timeout <= 60 && !rv.runsToCompletion && !rv.isBackground && rv.tool == nil && rv.key == nil
           && ResultCode.allKnown.contains(.reviewer))
+    let knobs: [ReviewerKnob] = [.model("gpt-6.3-astra"), .model(nil), .effort("high"), .effort(nil), .fast(true), .fast(false), .fast(nil)]
+    check("命令：reviewer 换模型、思考强度、快速模式（不带账号：关着的时候 cca 不收）；改回默认的写 default",
+          knobs.map { CcaCommand.reviewerKnob($0).arguments.dropFirst().joined(separator: " ") }
+              == ["--model gpt-6.3-astra", "--model default", "--effort high", "--effort default", "--fast on", "--fast off", "--fast default"]
+          && knobs.allSatisfy { let c = CcaCommand.reviewerKnob($0); return c.arguments.first == "reviewer" && c.gate == "reviewer" && c.timeout <= 60
+              && !c.runsToCompletion && !c.isBackground && c.tool == nil && c.key == nil })
     check("fp_data、fp_recent、fp_busy、fp_admin、fp_offline 是认得的失败原因",
           [FailCode.fpData, .fpRecent, .fpBusy, .fpAdmin, .fpOffline].allSatisfy(FailCode.allKnown.contains))
     let oldFp = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
@@ -146,6 +152,14 @@ func flowProtocolTests() async {
               && frankAccount.map(Texts.reviewerChoice) == "ChatGPT · frank@example.com"
               && all.first { $0.key == "carol@example.com" }.map(Texts.reviewerChoice) == "Claude · carol@example.com（未登录）"
               && Texts.reviewerGone(.agy) == "Gemini 的账号（已不在列表中）")
+        check("config.reviewer：现在用的、默认的、能选的；选项注明默认的；终端里设了别的模型也列上",
+              picked?.knobs == ReviewerKnobs(model: "gpt-6.3-astra", effort: "high", fast: true)
+              && picked?.usual == ReviewerKnobs(model: "gpt-6.3-astra", effort: "xhigh", fast: true)
+              && picked?.choices?.efforts == ["low", "medium", "high", "xhigh", "max"] && picked?.choices?.fast == true
+              && picked.map { $0.models == $0.choices?.models && $0.models.count == 9 } == true
+              && Texts.reviewerOption("xhigh", usual: "xhigh") == "xhigh（默认）" && Texts.reviewerOption("high", usual: "xhigh") == "high"
+              && Texts.reviewerFast(true, usual: true) == "开（默认）" && Texts.reviewerFast(false, usual: true) == "关"
+              && picked.map { Texts.reviewerNow($0, knobs: $0.knobs) } == "现在请 ChatGPT · frank@example.com 评审，用 gpt-6.3-astra · high · Fast。")
         func reviewer(_ json: String) -> ReviewerSetting? { try? JSONDecoder().decode(ReviewerSetting.self, from: Data(json.utf8)) }
         check("config.reviewer：关着时几项是 null；账号不在账号表里了时 key、name 是 null，照样认得出选的是哪一个",
               reviewer(#"{"tool": null, "id": null, "key": null, "name": null}"#)?.choice == .off

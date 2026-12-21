@@ -991,11 +991,20 @@ struct CostSession: Decodable, Sendable, Equatable, Identifiable {
     var accounts: [CostSessionAccount]
     /// 金额最多的几个模型（最多 3 个，cca 排好的）
     var models: [CostSessionModel]
+    /// 内容简介（工具给会话起的标题，没有标题时是用户说过的一句话）；找不到的是 nil
+    var topic: String?
+    /// cca 给不给内容简介（旧版没有 `topic` 这一项：行里照旧先写账号）
+    var hasTopic: Bool
+    /// 并行评审评过的 Claude Code 会话：评过几次、最后怎样
+    var reviewed: CostSessionReviewed?
+    /// 这是评审自己的对话：评的是哪个会话（这时 topic 是 nil）
+    var reviewOf: CostSessionReviewOf?
 
     var id: String { tool.rawValue + ":" + sessionID }
 
     enum CodingKeys: String, CodingKey {
-        case tool, id, cwd, usd, requests, tokens, accounts, models
+        case tool, id, cwd, usd, requests, tokens, accounts, models, topic, reviewed
+        case reviewOf = "review_of"
         case firstEpoch = "first_epoch"
         case lastEpoch = "last_epoch"
         case gapUSD = "gap_usd"
@@ -1022,6 +1031,10 @@ struct CostSession: Decodable, Sendable, Equatable, Identifiable {
         cacheHit = c.double(.cacheHit).map { min(max($0, 0), 1) }
         accounts = c.lossyArray(CostSessionAccount.self, .accounts) ?? []
         models = c.lossyArray(CostSessionModel.self, .models) ?? []
+        topic = nonEmpty(c.string(.topic))
+        hasTopic = c.contains(.topic)
+        reviewed = c.lossy(CostSessionReviewed.self, .reviewed)
+        reviewOf = c.lossy(CostSessionReviewOf.self, .reviewOf)
     }
 
     /// 都是没有公开价格的请求（没算钱）

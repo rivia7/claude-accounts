@@ -1098,8 +1098,12 @@ case "$*" in
 			ev '{"v":1,"ev":"result","code":"session_limits","tool":"claude","key":null,"message":"已改好：单账号同时运行的会话最多 5 个"}'
 		fi
 		exit 0 ;;
+	"reviewer codex:"*" --"*)
+		# 换模型、思考强度、快速模式：开着的会话从下一次评审起用它
+		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"评审改用 gpt-6.3-astra · high · Fast：开着的会话从下一次评审起用它"}'
+		exit 0 ;;
 	"reviewer codex:"*)
-		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob@example.com）评审：每一轮的对话会发给 OpenAI，用这个账号的额度"}'
+		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob@example.com）评审，用 gpt-6.3-astra · xhigh · Fast：每一轮的对话会发给 OpenAI，用这个账号的额度"}'
 		exit 0 ;;
 	"reviewer off")
 		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"并行评审关掉了：开着的会话也不再评审"}'

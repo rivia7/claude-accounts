@@ -87,12 +87,12 @@ enum class AppTab(val raw: String, val title: String) {
     }
 }
 
-/** 总览、用量统计、折合金额那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath 里的）：一个账号、一台电脑上所有账号的浏览器，或者会话用量页 */
+/** 总览、用量统计、折合金额那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath 里的）：一个账号、一台电脑上所有账号的浏览器，或者「会话与评审」页 */
 sealed interface PageRoute {
     /** 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块）；fingerprint：截图用的（调试版 TestDriver 的 account-fp：滚到模型检测那一节） */
     data class Account(val ref: AccountRef, val cost: Boolean = false, val fingerprint: Boolean = false) : PageRoute
 
-    /** 会话用量页（折合金额页上那一行点进来的） */
+    /** 「会话与评审」页（折合金额页上那一行点进来的） */
     data object CostSessions : PageRoute
 
     /** 一台电脑上所有账号的浏览器（iPhone 的 BrowsersRef；总览那台电脑的「⋯」、账号页「浏览器」一节的「更多」点进来的）：那台电脑的配对编号 */
@@ -134,7 +134,7 @@ data class AppState(
     val pairing: PairPhase? = null,
     /** 「排序」：拖动右边的把手调整会话的先后 */
     val sorting: Boolean = false,
-    /** 截图（调试版 TestDriver 的 cost-sessions）：会话用量那一页打开时展开一个（iPhone 的 costSessionsOpenOne） */
+    /** 截图（调试版 TestDriver 的 cost-sessions、review-map）：「会话与评审」那一页打开时展开一个（iPhone 的 costSessionsOpenOne） */
     val costSessionsOpenOne: Boolean = false,
     /** 拖动排过的会话的先后（SessionOrder 的 ids） */
     val order: List<String> = emptyList(),
@@ -187,8 +187,10 @@ data class AppState(
     val costDays: Boolean = false,
     /** 折合金额看哪台设备（所有设备，或者其中一台：CostScope）：账号页的「折合金额」、折合金额页共用（Mac App 的 costScope），记着 */
     val costScope: CostScope = CostScope.All,
+    /** 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered） */
+    val sessionsMode: SessionsMode = SessionsMode.Usage,
     /**
-     * 会话用量页按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
+     * 会话用量按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
      * （Pages.costSessionsOfferUSD）
      */
     val costSessionOrder: CostSessionOrder = CostSessionOrder.Time,
@@ -449,7 +451,7 @@ class AppModel(
                 peers = peersOf(live), order = storedOrder(), appearance = Appearance.of(prefs.get(APPEARANCE)), deviceName = name,
                 appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
                 tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
-                costSessionOrder = CostSessionOrder.of(prefs.get(COST_SESSION_ORDER)),
+                sessionsMode = SessionsMode.of(prefs.get(SESSIONS_MODE)), costSessionOrder = CostSessionOrder.of(prefs.get(COST_SESSION_ORDER)),
                 accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
                 deckCells = prefs.get(DECK_CELLS)?.toIntOrNull()?.takeIf { it in DECK_CHOICES } ?: 2,
@@ -490,8 +492,8 @@ class AppModel(
             AppState(
                 demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
-                tab = it.tab, costDays = it.costDays, costScope = it.costScope, costSessionOrder = it.costSessionOrder, accountTool = it.accountTool,
-                accountPlan = it.accountPlan,
+                tab = it.tab, costDays = it.costDays, costScope = it.costScope, sessionsMode = it.sessionsMode, costSessionOrder = it.costSessionOrder,
+                accountTool = it.accountTool, accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
                 keysPinned = it.keysPinned, dragStats = it.dragStats, dragRate = it.dragRate,
             )
@@ -1336,6 +1338,7 @@ class AppModel(
             is ManageOp.BrowserKernel -> op.account
             is ManageOp.BrowserSync -> op.account
             is ManageOp.Reviewer -> op.account
+            is ManageOp.ReviewerKnob -> op.account
             else -> null
         } ?: return null
         return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
@@ -1589,7 +1592,7 @@ class AppModel(
         syncFill()
     }
 
-    /** 在一页里推进去一页（点了一个账号、会话用量那一行）；最上面已经是它时不再推一份（转场的那一下又点了一次，不然要返回两次） */
+    /** 在一页里推进去一页（点了一个账号、会话与评审那一行）；最上面已经是它时不再推一份（转场的那一下又点了一次，不然要返回两次） */
     fun push(t: AppTab, r: PageRoute) = mutable.update { s -> if (s.path(t).lastOrNull() == r) s else s.copy(paths = s.paths + (t to (s.path(t) + r))) }
 
     /** 打开一台电脑上所有账号的浏览器（iPhone 的 openBrowsers）：推进当时看着的那一页里，返回时回到点它的地方 */
@@ -1644,6 +1647,11 @@ class AppModel(
     fun setCostScope(s: CostScope) {
         prefs.set(COST_SCOPE, s.raw)
         mutable.update { it.copy(costScope = s) }
+    }
+
+    fun setSessionsMode(m: SessionsMode) {
+        prefs.set(SESSIONS_MODE, m.raw)
+        mutable.update { it.copy(sessionsMode = m) }
     }
 
     fun setCostSessionOrder(o: CostSessionOrder) {
@@ -1827,6 +1835,7 @@ class AppModel(
         val DECK_CHOICES = listOf(1, 2, 4)
         const val COST_DAYS = "costDays"
         const val COST_SCOPE = "costScope"
+        const val SESSIONS_MODE = "sessionsMode"
         const val COST_SESSION_ORDER = "costSessionOrder"
         const val ACCOUNT_TOOL = "accountTool"
         const val ACCOUNT_PLAN = "accountPlan"

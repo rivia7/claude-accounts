@@ -23,6 +23,7 @@ import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SwarmBoard
@@ -42,6 +43,7 @@ import com.cca.remote.ui.Texts
 import com.cca.remote.ui.browserBackupWhy
 import com.cca.remote.ui.browserSize
 import com.cca.remote.ui.relayPlace
+import com.cca.remote.ui.reviewerKnobs
 import com.cca.remote.ui.sessionLimitSaid
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
@@ -287,12 +289,28 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     }
                     val x = statusOf(peer)?.accounts?.firstOrNull { it.id == id } ?: return ManageResult.Refused("no_account", "")
                     if (x.tool !in HostReviewer.tools) return ManageResult.Refused("unsupported", "")
+                    val used = tweaks.reviewerUsed(peer.pid, x.tool)
                     val who = Texts.toolName(x.tool) + "（" + x.name + "）"
-                    if (before == id) return ManageResult.Done("本来就是：" + who)
+                    val what = "用 " + Texts.reviewerKnobs(used.model, used.effort, used.fast)
+                    if (before == id) return ManageResult.Done("本来就是：" + who + "，" + what)
                     tweaks.reviewer[peer.pid] = id
                     return ManageResult.Done(
-                        "以后启动的 Claude Code 会话每做完一轮，请 " + who + "评审：每一轮的对话会发给 " + (if (x.tool == "agy") "Google" else "OpenAI") + "，用这个账号的额度",
+                        (if (before == null) "以后启动的 Claude Code 会话每做完一轮" else "以后每做完一轮") +
+                            "，请 " + who + "评审，" + what + "：每一轮的对话会发给 " + (if (x.tool == "agy") "Google" else "OpenAI") + "，用这个账号的额度",
                     )
+                }
+                is ManageOp.ReviewerKnob -> {
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account }?.takeIf { tweaks.reviewer[peer.pid] == op.account }
+                        ?: return ManageResult.Refused("no_account", "")
+                    val usual = DemoTweaks.reviewerUsual(x.tool)
+                    val old = tweaks.reviewerUsed(peer.pid, x.tool)
+                    val used = when (val k = op.knob) {
+                        is ReviewerKnob.Model -> old.copy(model = k.value ?: usual.model)
+                        is ReviewerKnob.Effort -> old.copy(effort = k.value ?: usual.effort)
+                        is ReviewerKnob.Fast -> old.copy(fast = k.on ?: usual.fast)
+                    }
+                    tweaks.reviewerKnobs[peer.pid + "|" + x.tool] = used
+                    return ManageResult.Done("评审改用 " + Texts.reviewerKnobs(used.model, used.effort, used.fast) + "：开着的会话从下一次评审起用它")
                 }
                 is ManageOp.Rename -> {
                     val t = ManageOp.trimmed(op.alias)

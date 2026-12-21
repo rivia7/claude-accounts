@@ -2,6 +2,7 @@ package com.cca.remote.model
 
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
+import com.cca.remote.kit.ReviewerKnobs
 import com.cca.remote.kit.jsonObject
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.roundAway
@@ -74,6 +75,7 @@ object DemoAccounts {
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
             doc["reviewer"] = tweaks.reviewerDoc(pid, accounts)
+            doc["reviews"] = reviews(now)
             doc["browser_macs"] = macsDoc()
             // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）
             doc["browser_all"] = true
@@ -615,15 +617,19 @@ object DemoAccounts {
 
     /**
      * 那台电脑上的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
-     * 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上五个（有一个按同系列估算的新模型、一个认不出是
-     * 哪个账号的，最早的那个金额最多：按金额排在最前面），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
+     * 模型, 内容简介, 评审]，最后使用的在前；「会话与评审」页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上六个（有一个按同系列估算的新模型、
+     * 一个认不出是哪个账号的也没有标题，最早的那个金额最多：按金额排在最前面；三个评审过，Codex 的一个是评审自己的对话），MacBook Air 上三个
+     * （Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
      */
     private fun sessions(pid: String, now: Double): List<List<Any?>> {
         fun row(
             tool: String, account: Int?, dir: String?, first: Double, last: Double, cents: Int, requests: Int, tokens: List<Int>,
-            mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: List<List<Any?>>,
+            mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: List<List<Any?>>, topic: String? = null, review: Any? = null,
         ): List<Any?> =
-            listOf(tool, account?.let { id(it) }, dir, roundAway(now - first), roundAway(now - last), cents, requests, tokens, mark, gap, unpriced, models)
+            listOf(
+                tool, account?.let { id(it) }, dir, roundAway(now - first), roundAway(now - last), cents, requests, tokens, mark, gap, unpriced, models,
+                topic, review,
+            )
         fun model(name: String, cents: Int, requests: Int, unpriced: Int = 0, pricedAs: String? = null): List<Any?> =
             listOf(name, cents, requests, unpriced, pricedAs)
         if (pid.startsWith("a1")) {
@@ -631,31 +637,78 @@ object DemoAccounts {
                 row(
                     "claude", 1, "~/srv/api", 2 * 3600 + 640.0, 90.0, 1243, 186, listOf(41230, 98211, 8_233_190, 412_003),
                     models = listOf(model("claude-opus-5-5", 1190, 160), model("claude-haiku-4-5", 53, 26)),
+                    topic = "给订单接口加幂等键", review = listOf(6, 2, "o"),
                 ),
-                row("codex", 2, "~/notes", 25 * 60.0, 300.0, 186, 40, listOf(30000, 12000, 50000, 0), models = listOf(model("gpt-6-astra", 186, 40))),
+                row(
+                    "codex", 2, "~/srv/api", 2 * 3600 + 600.0, 95.0, 412, 58, listOf(96000, 21000, 1_140_000, 0),
+                    models = listOf(model("gpt-6.3-astra", 412, 58)), review = "给订单接口加幂等键",
+                ),
+                row(
+                    "codex", 2, "~/notes", 25 * 60.0, 300.0, 186, 40, listOf(30000, 12000, 50000, 0), models = listOf(model("gpt-6-astra", 186, 40)),
+                    topic = "整理上周的会议记录",
+                ),
                 row(
                     "claude", 3, "~/Projects/docs", 50 * 60.0, 1200.0, 320, 54, listOf(120_000, 45000, 2_400_000, 160_000), mark = 1,
                     models = listOf(model("claude-sonnet-5-6", 300, 50, pricedAs = "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)),
+                    topic = "把安装说明改成三步，配上截图", review = listOf(5, 1, "s"),
                 ),
                 row("claude", null, null, 9 * 86400.0, 9 * 86400 - 300.0, 2, 3, listOf(3000, 300, 0, 0), models = listOf(model("claude-haiku-4-5", 2, 3))),
                 row(
                     "claude", 1, "~/srv/migrate", 10 * 86400 + 5400.0, 10 * 86400.0, 4820, 412, listOf(120_400, 301_822, 30_210_988, 1_288_410),
                     models = listOf(model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)),
+                    topic = "把用户表拆成两张，迁移数据", review = listOf(14, 5, "x"),
                 ),
             )
         }
         return listOf(
             row(
                 "agy", 5, null, 6 * 3600.0, 5 * 3600.0, 640, 18, listOf(210_000, 9000, 1_300_000, 0),
-                models = listOf(model("gemini-3-pro", 590, 14), model("gemini-3-flash", 50, 4)),
+                models = listOf(model("gemini-3-pro", 590, 14), model("gemini-3-flash", 50, 4)), topic = "画登录流程的示意图",
             ),
             row(
                 "claude", 4, "~/Projects/site", 86400 + 3600.0, 86400 - 1800.0, 905, 120, listOf(88000, 61000, 5_100_000, 230_000), gap = 120,
-                models = listOf(model("claude-opus-5-5", 905, 120)),
+                models = listOf(model("claude-opus-5-5", 905, 120)), topic = "首页改版：导航和页脚",
             ),
             row(
                 "codex", 6, "~/scratch", 3 * 86400.0, 3 * 86400 - 2400.0, 0, 2, listOf(2000, 400, 0, 0), mark = 2, unpriced = 2,
-                models = listOf(model("gpt-new-9", 0, 2, unpriced = 2)),
+                models = listOf(model("gpt-new-9", 0, 2, unpriced = 2)), topic = "试试新模型",
+            ),
+        )
+    }
+
+    /**
+     * 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
+     * 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…]]）：和上面评审过的三个会话对得上；中间那个先请的是已经不在
+     * 列表里的 Antigravity 账号，后来换成了「个人」
+     */
+    private fun reviews(now: Double): List<List<Any?>> {
+        fun round(ago: Double, r: String, confirmed: Int = 0, suspects: Int = 0): List<Any?> = listOf(roundAway(now - ago), r, confirmed, suspects)
+        fun codex(count: Int, found: Int, rounds: List<List<Any?>>): List<Any?> =
+            listOf("codex", id(2), null, "gpt-6.3-astra", "xhigh", 1, count, found, rounds)
+        return listOf(
+            listOf(
+                id(1), null, "给订单接口加幂等键", "~/srv/api", roundAway(now - 95),
+                listOf(
+                    codex(6, 2, listOf(round(7800.0, "o"), round(6100.0, "f", 2, 1), round(4300.0, "f", 1), round(2700.0, "s", 0, 1), round(1300.0, "o"), round(95.0, "o"))),
+                ),
+            ),
+            listOf(
+                id(3), null, "把安装说明改成三步，配上截图", "~/Projects/docs", roundAway(now - 1240),
+                listOf(
+                    listOf("agy", null, "旧的 Gemini", "gemini-4-carbon", "high", 0, 2, 1, listOf(round(2900.0, "o"), round(2500.0, "f", 1))),
+                    codex(3, 0, listOf(round(2100.0, "o"), round(1700.0, "o"), round(1240.0, "s", 0, 2))),
+                ),
+            ),
+            listOf(
+                id(1), null, "把用户表拆成两张，迁移数据", "~/srv/migrate", roundAway(now - 10 * 86400 - 120),
+                listOf(
+                    codex(
+                        14, 5,
+                        listOf("o", "f", "o", "o", "f", "s", "o", "x").zip(listOf(0, 1, 0, 0, 3, 0, 0, 0)).mapIndexed { i, (r, n) ->
+                            round(10 * 86400 + 120 + (7 - i) * 640.0, r, n, if (i == 5) 1 else 0)
+                        },
+                    ),
+                ),
             ),
         )
     }
@@ -813,8 +866,11 @@ class DemoTweaks {
     /** 会话限制（电脑|项 → 数；没改过的是 cca 默认的） */
     val sessionLimits = HashMap<String, Int>()
 
-    /** 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的） */
-    val reviewer = HashMap<String, String>()
+    /** 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 请着「个人」（ChatGPT） */
+    val reviewer = hashMapOf("a1".repeat(16) to DemoAccounts.id(2))
+
+    /** 评审用的模型、思考强度、快速模式（电脑|工具；没改过的照 reviewerUsual） */
+    val reviewerKnobs = HashMap<String, ReviewerKnobs>()
 
     /** 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的） */
     val route = HashMap<String, Map<String, List<String>>>()
@@ -880,11 +936,19 @@ class DemoTweaks {
             "tools" to AccountShelf.knownTools.associateWith { fpThreshold[pid + "|" + it] ?: 60 },
         )
 
-    /** 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of） */
+    fun reviewerUsed(pid: String, tool: String): ReviewerKnobs = reviewerKnobs[pid + "|" + tool] ?: reviewerUsual(tool)
+
+    /** 那台电脑的并行评审请哪个账号、用什么模型、能换成哪些（宿主的 reviewer，status.rs 的 reviewer_of） */
     fun reviewerDoc(pid: String, accounts: List<Map<String, Any?>>): Map<String, Any?> {
         val id = reviewer[pid] ?: return mapOf("on" to false)
-        val tool = accounts.firstOrNull { it["id"] == id }?.get("tool") ?: return mapOf("on" to false)
-        return mapOf("on" to true, "tool" to tool, "id" to id)
+        val tool = accounts.firstOrNull { it["id"] == id }?.get("tool") as? String ?: return mapOf("on" to false)
+        fun doc(k: ReviewerKnobs): Map<String, Any?> = mapOf("model" to k.model, "effort" to k.effort, "fast" to k.fast)
+        val models = if (tool == "agy") listOf("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon")
+            else listOf("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol")
+        return doc(reviewerUsed(pid, tool)) + mapOf(
+            "on" to true, "tool" to tool, "id" to id, "default" to doc(reviewerUsual(tool)),
+            "choices" to mapOf("models" to models, "efforts" to listOf("low", "medium", "high", "xhigh", "max"), "fast" to (tool != "agy")),
+        )
     }
 
     /** 那台电脑上官方账号的会话限制（宿主的 session_limits，同 cca 的 config.session_limits），演示里改过的照改过的 */
@@ -1016,6 +1080,10 @@ class DemoTweaks {
         /** 一个账号检测要多久、检测完到下一个开始隔多久（秒：演示里缩短了） */
         const val fpTakes = 20.0
         const val fpPause = 5.0
+
+        /** 评审默认用的模型、思考强度、快速模式（和 cca 的 review.rs 一样） */
+        fun reviewerUsual(tool: String): ReviewerKnobs =
+            if (tool == "agy") ReviewerKnobs("gemini-4-carbon", "high") else ReviewerKnobs("gpt-6.3-astra", "xhigh", fast = true)
 
         /** 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样） */
         val limitDefaults = mapOf("max" to 10, "gap" to 3, "acct" to 3, "burst" to 4, "global" to 12)

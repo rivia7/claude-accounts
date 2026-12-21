@@ -109,7 +109,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
         l.map { x -> [Any] in
             [x.tool, x.account ?? NSNull(), x.dir ?? NSNull(), x.firstEpoch, x.lastEpoch, x.cents, x.requests,
              x.tokens.map { [$0.input, $0.output, $0.cacheRead, $0.cacheWrite] } ?? NSNull(), x.mark, x.gapCents, x.unpricedRequests,
-             x.models.map { [$0.name, $0.cents, $0.requests, $0.unpricedRequests, $0.pricedAs ?? NSNull()] as [Any] }]
+             x.models.map { [$0.name, $0.cents, $0.requests, $0.unpricedRequests, $0.pricedAs ?? NSNull()] as [Any] },
+             x.topic ?? NSNull(), x.reviewed.map { [$0.count, $0.found, $0.last.rawValue] as [Any] } ?? NSNull(), x.reviewOf ?? NSNull()]
         }
     }
     let cost: Any = s.cost.map { c -> [String: Any] in
@@ -134,7 +135,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "inline": s.inlineOn ?? NSNull(), "lan": s.lanOn ?? NSNull(),
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold),
-            "session_limits": limitsJSON(s.sessionLimits), "reviewer": reviewerJSON(s.reviewer), "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
+            "session_limits": limitsJSON(s.sessionLimits), "reviewer": reviewerJSON(s.reviewer), "reviewer_knobs": knobsJSON(s.reviewerKnobs),
+            "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm]
 }
 
@@ -147,6 +149,21 @@ func reviewerJSON(_ r: HostReviewer?) -> Any {
     case .hidden(let tool): return ["hidden", tool, NSNull()] as [Any]
     case .gone(let tool): return ["gone", tool, NSNull()] as [Any]
     }
+}
+
+/// 评审用的模型、思考强度、快速模式，默认的，能选的：解开、清理以后的样子（没有的是 null）
+func knobsJSON(_ k: HostReviewerKnobs?) -> Any {
+    guard let k else { return NSNull() }
+    let one = { (x: ReviewerKnobs) in [x.model ?? NSNull(), x.effort ?? NSNull(), x.fast] as [Any] }
+    return ["now": one(k.now), "default": one(k.usual), "models": k.models, "efforts": k.efforts, "fast": k.hasFast] as [String: Any]
+}
+
+/// 评过的一个会话：解开、清理以后的样子（评审是 [工具, 账号编号, 名字, 模型, 思考强度, 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]）
+func reviewedJSON(_ r: HostReview) -> [Any] {
+    [r.account ?? NSNull(), r.name ?? NSNull(), r.topic ?? NSNull(), r.dir ?? NSNull(), r.atEpoch, r.by.map { t in
+        [t.tool, t.account ?? NSNull(), t.name ?? NSNull(), t.model ?? NSNull(), t.effort ?? NSNull(), t.fast, t.count, t.found,
+         t.rounds.map { [$0.atEpoch, $0.result.rawValue, $0.confirmed, $0.suspects] as [Any] }] as [Any]
+    }]
 }
 
 /// 那台电脑上一边的代理中转：解开、清理以后的样子（中转是 [代号, 名字, 走不走 Cloudflare, 几个优选 IP, 什么时候定的, 是不是测速挑的]）
@@ -478,7 +495,7 @@ case "launch":
 case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
-    //   fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
+    //   fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off [--model 模型|default | --effort 强度|default | --fast on|off|default] | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
     //   browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
     //   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all |
     //   relay router|local 代号|direct | relay_prefer router|local | relay_speed router|local 代号 |
@@ -512,7 +529,11 @@ case "manage":
     case "fingerprint": op = rest.first.map { .fingerprint(account: $0) }
     case "fp_threshold": op = rest.count >= 2 ? Int(rest[1]).map { .fpThreshold(tool: rest[0], percent: $0) } : nil
     case "session_limit": op = rest.count >= 2 ? Int(rest[1]).map { .sessionLimit(key: rest[0], value: $0) } : nil
-    case "reviewer": op = rest.first.map { .reviewer(account: $0 == "off" ? nil : $0) }
+    case "reviewer":
+        let usual = { (s: String) -> String? in s == "default" ? nil : s }
+        let knob: ReviewerKnob? = opt("--model").map { .model(usual($0)) } ?? opt("--effort").map { .effort(usual($0)) }
+            ?? opt("--fast").map { .fast(usual($0).map { $0 == "on" }) }
+        op = rest.first.map { a in knob.map { .reviewerKnob(account: a, $0) } ?? .reviewer(account: a == "off" ? nil : a) }
     case "browser_backup": op = rest.first.map { .browserBackup(account: $0) }
     case "browser_restore": op = rest.count >= 2 ? .browserRestore(account: rest[0], backup: rest[1], granted: rest.contains("--granted")) : nil
     case "browser_config":

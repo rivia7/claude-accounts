@@ -47,7 +47,7 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 | | iPhone、iPad | Android 手机、平板 |
 |---|---|---|
 | 数据 | 配对的电脑放上来的账号状态和会话的说明（协议核心 CcaRemoteKit） | 同一份（`:kit`，和 CcaRemoteKit 一个文件对一个文件） |
-| 页、操作 | 总览（点进去是账号页）、用量统计、折合金额（会话用量）、远程会话、共享与同步；设置、配对、新手教程和提示卡片。接入（操作 / 只看）、贴图片、给会话起别名、远程启动、结束会话、远程管理 | 同左 |
+| 页、操作 | 总览（点进去是账号页）、用量统计、折合金额（会话与评审）、远程会话、共享与同步；设置、配对、新手教程和提示卡片。接入（操作 / 只看）、贴图片、给会话起别名、远程启动、结束会话、远程管理 | 同左 |
 | 通知 | Apple 的推送服务转来，通知扩展解开 | App 在前台服务里连着 Team 的服务器收（直推），自己解开 |
 | 小组件 | 主屏幕的小、中、大，锁屏上的长条 | 桌面上的「账号额度」，大小照桌面给的 |
 | 大屏、键盘 | iPad：侧栏、分栏（1、2、4 格），⌘ 的快捷键 | 平板：左边一竖排、分栏（1、2、4 格），Ctrl+Alt 的快捷键 |
@@ -109,7 +109,7 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 主屏上翻 xterm.js 自己的回滚也跟手（iPhone 是 UIScrollView 自己的回滚；照 Mac 的 `LocalFill` 拼一条盖着挪：DOM 的画法只能整行翻）同一天补上了（都在「终端」的「拖动」）。
 
 ### 做不了、不做的
-- iPhone 做不了、不做的这边一样（ios.md「做不了、不做的」：当宿主、在手机上运行三种工具，要电脑上的浏览器、终端、钥匙串的，明文定下来不给的，显示、输入配对码，换私有版，会话用量里的「复制会话 ID」「在访达中显示」）
+- iPhone 做不了、不做的这边一样（ios.md「做不了、不做的」：当宿主、在手机上运行三种工具，要电脑上的浏览器、终端、钥匙串的，明文定下来不给的，显示、输入配对码，换私有版，「会话与评审」里的「复制会话 ID」「在访达中显示」、从评审导图跳到那个会话的用量）
 - 经推送服务（FCM）推：不用 Google Play 服务（上面「定下来的」）；收通知靠前台服务，各家手机厂商自己的后台管理可能停掉它（「推送」的「没验证的」）
 - 锁屏上的小组件：手机的锁屏上放不了 App 的小组件
 
@@ -234,7 +234,7 @@ android/
   `Motion.kt`（进出全屏、平板分栏换布局的过渡动画：下面「终端」「平板、键盘快捷键」）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
-  （账号的几页：`--es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
+  （账号的几页：`--es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|review-map|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
   远程启动、远程管理：`--es screen launch|reorder|browser-pick|browsers|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
   说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
@@ -257,13 +257,13 @@ android/
 
 ### 账号的几页
 A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折合金额、远程会话、共享与同步。选着哪个记在设置里（`AppState.tab`，没选过是总览，和 Mac App 一样是首页）；
-总览、用量统计、折合金额各自推进去的页（账号页、会话用量：`PageRoute`）记在 `AppState.paths`，返回键退一页，再点一次选着的标签回到最上面一层；每一页滚到哪儿各自记着
+总览、用量统计、折合金额各自推进去的页（账号页、会话与评审：`PageRoute`）记在 `AppState.paths`，返回键退一页，再点一次选着的标签回到最上面一层；每一页滚到哪儿各自记着
 （`rememberSaveableStateHolder`），退出去的那一页再推进来从头开始。「共享与同步」的角标是几台电脑的 Team 要处理（`teamsNeedingAttention`）。
 - 文件和 iPhone 的对照：`model/Accounts.kt` ↔ `Model/Accounts.swift`（`AccountMood` 一个账号现在怎么样、`AccountShelf` 总览的筛选）；`model/Pages.kt` ↔ `Model/Pages.swift`
   （用量统计、折合金额页列哪些账号、怎么分组，`CostScope`）；`model/DemoAccounts.kt` ↔ `Demo.swift` 的 `DemoAccounts`；`ui/Overview.kt` ↔ `Views/AccountsView.swift`（卡片、紧凑；
   卡片上的画 `DeskArt.kt` ↔ `Views/DeskArt.swift`）；`ui/AccountDetail.kt` ↔ `Views/AccountDetailView.swift`（头、那一句建议 `Advice`、用量、每周用量、折合金额、网络出口、会话），
   其中的折合金额 `ui/CostSection.kt` ↔ `Views/CostSection.swift`；`ui/UsageStats.kt` ↔ `Views/UsageStatsView.swift`；`ui/CostStats.kt` ↔ `Views/CostStatsView.swift`；
-  `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
+  `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/ReviewMap.kt` ↔ `Views/ReviewMap.swift`，`ui/ReviewTexts.kt` ↔ `ReviewTexts.swift`（评审的说法，一字不差）；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
 - 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记；版心 `PageColumn`：和 iPhone 的 `pageColumn` 一样最宽 640、含两边的页边）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
@@ -312,7 +312,8 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   iPhone 是子菜单里每一项一个 Picker，这边同样在同一个菜单里换一层（`limitPage`）；演示的照 `DemoTweaks.limitsDoc` 给、照改
 - 电脑「⋯」里的「并行评审」（照 iPhone，新加的，review.md；`ManageOp.Reviewer`，宿主给了 `reviewer`、有账号可选或者开着才有：`MachineMenu.offersReviewer`）：点开是一句说明、「关闭」、
   这台手机看得到的 ChatGPT 和 Gemini 账号（`MachineMenu.reviewerAccounts`，没登录的注明），现在请的看不到、不在列表中时照样写出来打着勾；选了请电脑换（`cca reviewer`），cca 说的那一句照说。
-  iPhone 是子菜单里一个 Picker，这边同样换一层（`reviewerPage`，截图 `machine-reviewer`）；演示的照 `DemoTweaks.reviewerDoc` 给、照改。2026-12-19 在测试机上：`box.sh test` 单元测试 218 个都过
+  宿主给了 `choices` 的（4.1.0 以后的 cca），账号下面另有「模型」「思考强度」「快速模式」三行（下面写着现在的），各再点开一层选（`ManageOp.ReviewerKnob`，默认的注明，现在用的不在里面时照样写出来：`ReviewerOptions`）。
+  iPhone 是子菜单里的 Picker，这边同样换一层（`ReviewerMenu` 的 `ReviewerPage`，截图 `machine-reviewer`、`machine-reviewer-model`；评审导图顶上的「更换」是同一个菜单，截图 `review-map-change`）；演示的照 `DemoTweaks.reviewerDoc` 给、照改。2026-12-19 在测试机上（那时只能换账号）：`box.sh test` 单元测试 218 个都过
   （`LaunchManageTest` 多了 `reviewerChanges`）、拖动调整先后两台都过，`e2e` android_kit 21 个过（跳过的一个是 `term_page`）
 - 代理中转（照 iPhone，新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节（`ui/RelaySection.kt` 的 `RelaySection`，`Sharing.kt` 的 `MachineInTeam` 放它，
   这个 Team 里头一台有它的电脑上面说一句是做什么的；数据是 `:kit` 的 `HostRelay`），样子、说法照 iPhone 的 `RelaySection`：路由器、内置代理各一块，用哪个中转（能管理的电脑是
@@ -567,7 +568,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 样子：手机上盖住整个屏幕、从下面滑上来（`GuideOverlay`）；平板上（`isTablet`）是中间一张卡片（最大 540 × 720dp，离边上至少 24dp），外面一层半透明的、点了收起（iPad 弹出的那种）。
   弹着时和配对、新建会话那几页一样盖在上面（`AppState.guideOpen` 算进 `overlaid`）：下面那几页读屏不念、摸不到，终端不收按键，「设置…」「新手教程」的快捷键用不了；返回键收起（弹出来时才登记返回键：后登记的先收到，排在底下那几页、平板全屏的终端前面）
 - 提示卡片（`ui/Guide.kt` 的 `TipCard`、`tipItem`）：总览（卡片、紧凑两种样子各一句）、账号页（`AccountDetail.tip`：那台电脑让这台手机远程管理时说能请电脑做的那几样）、用量统计、折合金额、
-  会话用量顶上的「这一页怎么看」，字照 iPhone；点「知道了」淡出、收起，下面的跟着挪上来（iPhone 的 `withAnimation`），以后不再出现；那一项一直在列表里（关掉了是空的），后面的是第几项不跟着变（`AccountDetail.costIndex`）；编号（`model/Guide.kt` 的 `Tip`）和 iPhone、Mac 的一样
+  会话与评审（两半各一张：`cost-sessions`、`review-map`）顶上的「这一页怎么看」，字照 iPhone；点「知道了」淡出、收起，下面的跟着挪上来（iPhone 的 `withAnimation`），以后不再出现；那一项一直在列表里（关掉了是空的），后面的是第几项不跟着变（`AccountDetail.costIndex`）；编号（`model/Guide.kt` 的 `Tip`）和 iPhone、Mac 的一样
 - 记在设置里：`guide.tutorialDone`、`guide.dismissedTips`、`guide.whatsNewSeen`（和 iPhone、Mac 同名）；演示模式只记在内存里，每次进演示都像刚装好（会弹教程），退出演示照真的那一份
 - 设置里的「帮助」：新手教程、更新说明（全部的，新的在前）、重新显示提示卡片（底下说一句「各页的提示卡片已重新显示」）
 - iPhone 和引导一起补的另外几样，这边前几个阶段就照着做了：演示模式时各页的标题下面写着「演示模式」（`Design.kt` 的页头；终端页的写在第二行最前面），浮出的提示
@@ -605,11 +606,11 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
   `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、折合金额页只列有记录的第三方 API 账号（在官方账号后面、算进合计）、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、总览里上次模型检测的结论（`overviewShowsTheLastModelCheck`：一个系列一句、读屏的整句最后是它、没比出来的不放、登录有问题时不放、提示卡片多的那一句）、几台电脑上的同一个账号总览只列一次（`overviewListsEachAccountOnce`：留哪一份（别的都一样时留能请电脑检测模型的）、没有 `aid` 的照列、别的电脑下面那一句）、
-  会话用量展开的几行、按时间 / 按金额排、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
+  会话用量展开的几行、按时间 / 按金额排、评审导图（列哪几个会话、几台电脑放在一起的先后、账号和会话的说法、什么时候有入口、顶上列哪几台电脑）、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
   重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），给它指定机型和系统（`browserPicksAMac`：先问换成什么样的、哪几台跟着换，装不上的），开关自动更新内核（`browserKernelFollowsOrStays`），开关自动同步和一键备份（`browsersSyncAndBackUpTogether`：一个账号的、一起的，等回话时显示要改成的样子，存不了云端的）、「所有账号的浏览器」那一页（`browsersPage`：列哪些、说几个关着、推进哪一栏、只能看的电脑没有），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），
-  `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、给会话起别名（清理过的、做完了那一句、再查的列表里是新的别名、去掉别名、只看的不请）、终端交给 AppModel 的两样（贴图片的结果：贴上了不说、没贴上说为什么；键送不到时的 Ctrl+C 关掉它）、会话用量的排法记进设置、「一直显示按键条」默认开着、关了记进设置、
+  `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、给会话起别名（清理过的、做完了那一句、再查的列表里是新的别名、去掉别名、只看的不请）、终端交给 AppModel 的两样（贴图片的结果：贴上了不说、没贴上说为什么；键送不到时的 Ctrl+C 关掉它）、会话用量的排法、「会话与评审」上次看的是哪一半记进设置、「一直显示按键条」默认开着、关了记进设置、
   新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
   底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）、
   被系统关掉以后接回（记的是什么、没在看终端和演示模式里是空的，只接一次、照原来的接法，记的不全不接；等列表时用户点了小组件、通知、列表里的会话，照用户点的、
@@ -647,10 +648,10 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   uiautomator 要 `dump --windows`（Android 13 起）才看得到；iPhone 的是系统的菜单、没有返回键，`ios/test.sh` 不截）、
   系统画的启动器图标、有新版本时的两张（会话列表上面的提示、设置的「关于」，TestDriver 的 `--es update 版本`）、设置里「通知」那一节、拉下来的通知栏（演示的一条，
   TestDriver 的 `--ez sample-note true`）、账号的几页的别的样子（账号页、折合金额页往下滚的几张，
-  滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，会话用量展开一个、按金额排的，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
+  滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，「会话与评审」展开一个、按金额排的，它的评审导图（`review-map`、往下滚的 `review-map-more`、点开「更换」的 `review-map-change`），按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
   照小组件的尺寸画的小组件（`--es screen widgets|widgets-more`：Claude 的小、中、大和 ChatGPT 的小；ChatGPT、Gemini 的中，没配对过的，最矮的；深色的一张；
   `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
-  远程启动、远程管理的 26 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「并行评审」的一层、「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），再往下「浏览器」点开的「更多」、给它选机型和系统的那一页、所有账号的浏览器，重置额度、一起恢复默认别名先问的、选 Team 的，
+  远程启动、远程管理的 26 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「并行评审」的两层（账号、模型）、「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），再往下「浏览器」点开的「更多」、给它选机型和系统的那一页、所有账号的浏览器，重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
   `--es screen launch|reorder|browser-pick|browsers|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），

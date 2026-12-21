@@ -48,6 +48,7 @@ import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.NoteShown
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.ReorderTarget
+import com.cca.remote.model.SessionsMode
 import com.cca.remote.model.TerminalSession
 import com.cca.remote.model.Tip
 import com.cca.remote.model.Toast
@@ -88,9 +89,9 @@ import kotlin.math.roundToLong
  *   接入第一台电脑的会话，terminal-full 再全屏显示，terminal-view 接的是只让看的那个，terminal-keys 再收起键盘（按键条留在终端下面、多一个回车），
  *   等演示的输出放完 → terminal ready；deck|deck-full|deck-keys：（平板分栏）最多两格，接入各台电脑能接的头两个会话（后接的那一格是正在用的），
  *   deck-full 再全屏显示，deck-keys 换到能打字的那一格、收起键盘（按键条在几格下面）→ terminal ready（不够宽是 terminal fail narrow）
- * - --es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|sharing（照 iPhone 的 -screen）：换到底下那一页
+ * - --es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|review-map|sharing（照 iPhone 的 -screen）：换到底下那一页
  *   （accounts 是总览，account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，account-fp 是同一页滚到「模型检测」，
- *   cost-sessions 是折合金额页上点进去的「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排）
+ *   cost-sessions 是折合金额页上点进去的「会话与评审」、展开一个，cost-sessions-usd 是同一页按金额排，review-map 是同一页的评审导图、点开一个评审）
  *   → screen ready（找不到那个账号是 screen fail no_account）。另带 --es tool 工具、--es plan 套餐、--es team outside|team:名字、
  *   --es layout compact：总览看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；--ez days true：折合金额按天看；--es scope d:设备编号：
  *   只看一台设备；--ei account 第几个（从 0 数，各台电脑的账号接着数）：哪个账号。带了 --es screen 时这几样没写的照默认（上次记下的不算）
@@ -213,7 +214,7 @@ object TestDriver {
                 model.setTab(AppTab.Sessions)
                 model.setSorting(false)
             }
-            "accounts", "account", "account-cost", "account-fp", "stats", "cost", "cost-sessions", "cost-sessions-usd", "sharing", "manage-ask",
+            "accounts", "account", "account-cost", "account-fp", "stats", "cost", "cost-sessions", "cost-sessions-usd", "review-map", "sharing", "manage-ask",
             "alias-teams", "alias-ask" ->
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys" -> demoTerminal(model, e.getString("screen") ?: "")
@@ -340,7 +341,7 @@ object TestDriver {
         model.setCostScope(CostScope.of(e.getString("scope")) ?: CostScope.All)
     }
 
-    /** 截图用：换到底下的那一页（账号的几页），推进去一个账号或者会话用量 */
+    /** 截图用：换到底下的那一页（账号的几页），推进去一个账号或者「会话与评审」 */
     private suspend fun accountPage(model: AppModel, e: Bundle, screen: String) {
         // 等列表查回来（演示的数据一下就有）
         for (i in 0 until 50) {
@@ -350,7 +351,7 @@ object TestDriver {
         val tab = when (screen) {
             "accounts", "account", "account-fp", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
             "stats" -> AppTab.Stats
-            "cost", "cost-sessions", "cost-sessions-usd", "account-cost" -> AppTab.Cost
+            "cost", "cost-sessions", "cost-sessions-usd", "review-map", "account-cost" -> AppTab.Cost
             else -> AppTab.Sharing
         }
         model.setTab(tab)
@@ -363,14 +364,22 @@ object TestDriver {
                 model.push(tab, PageRoute.Account(ref, cost = screen == "account-cost", fingerprint = screen == "account-fp"))
             }
             "cost-sessions" -> {
-                // 按时间排（按金额的那一张截过以后记着的是按金额）
+                // 用量，按时间排（截过评审导图、按金额的那几张以后记着的是它们）
+                model.setSessionsMode(SessionsMode.Usage)
                 model.setCostSessionOrder(CostSessionOrder.Time)
                 model.setCostSessionsOpenOne(true)
                 model.push(tab, PageRoute.CostSessions)
             }
             "cost-sessions-usd" -> {
                 // 同一页按金额排
+                model.setSessionsMode(SessionsMode.Usage)
                 model.setCostSessionOrder(CostSessionOrder.Usd)
+                model.push(tab, PageRoute.CostSessions)
+            }
+            "review-map" -> {
+                // 同一页的评审导图，点开头一个评审
+                model.setSessionsMode(SessionsMode.Map)
+                model.setCostSessionsOpenOne(true)
                 model.push(tab, PageRoute.CostSessions)
             }
             "manage-ask" -> {

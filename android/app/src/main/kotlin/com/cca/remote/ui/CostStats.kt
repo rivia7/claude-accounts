@@ -132,6 +132,8 @@ fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
                     color = palette.secondary,
                 )
             }
+            // 折合金额关着、没有能统计的账号时：并行评审开着、有评审过的会话的，照样去得了「会话与评审」（那一页就是评审导图）
+            if (Pages.reviewsInUse(hostList)) pageItem("sessions-entry", top = 22.dp) { CostSessionsEntry(model) }
         } else {
             pageItem("sessions-entry", top = 22.dp) { CostSessionsEntry(model) }
             pageItem("total", top = 22.dp) {
@@ -176,7 +178,7 @@ object CostStats {
         "Team 不再分配而移出的，别的设备上的第三方 API 账号）的用量也计入合计，列在各组最后；无法识别账号的用量单独列在最下面，不计入合计；" +
         "不经 cca 登录的账号不计入。" +
         "点击一行查看这个账号的柱状图。" +
-        "每个会话各折合多少在下面的「会话用量」里。"
+        "每个会话在做什么、各折合多少在下面的「会话与评审」里。"
 
     /** 标题下面那一句：数字是什么、多久以前统计的（几台电脑时说最近的那一次；Mac App 的 costFreshness：都还没统计过时照实说） */
     fun subtitle(hosts: List<HostCost>, now: Double): String {
@@ -704,11 +706,11 @@ private fun CostDeviceTitle(d: CostDevice, stale: Boolean, modifier: Modifier) {
     }
 }
 
-/** 认不出是哪个账号的：一个问号（没有账号的头像；「无法识别账号」、会话用量里没放上来的账号）；「不在列表里的账号」是一个人形 */
+/** 认不出是哪个账号的：一个问号（没有账号的头像；「无法识别账号」、会话用量和评审导图里没放上来的账号）；「不在列表里的账号」是一个人形 */
 @Composable
-internal fun QuestionAvatar(glyph: Glyph = Glyph.Question) {
-    Box(Modifier.size(StatsColumns.avatar).background(palette.primary.copy(alpha = 0.08f), CircleShape).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-        GlyphIcon(glyph, tint = palette.secondary, size = 15.dp)
+internal fun QuestionAvatar(glyph: Glyph = Glyph.Question, size: Dp = StatsColumns.avatar) {
+    Box(Modifier.size(size).background(palette.primary.copy(alpha = 0.08f), CircleShape).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+        GlyphIcon(glyph, tint = palette.secondary, size = if (size < StatsColumns.avatar) 14.dp else 15.dp)
     }
 }
 
@@ -785,13 +787,15 @@ private fun CostOrphanRow(o: CostOrphan, scale: CostScale, now: Double) {
     }
 }
 
-/** 折合金额页上去「会话用量」的那一行（Mac App 侧栏里「折合金额」下面那一行；手机底下只有五个位置，放在折合金额页的上面） */
+/** 折合金额页上去「会话与评审」的那一行（Mac App 侧栏里「折合金额」下面那一行；手机底下只有五个位置，放在折合金额页的上面） */
 @Composable
 private fun CostSessionsEntry(model: AppModel) {
     val p = palette
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.tile)
-            .clickable(onClickLabel = "打开会话用量：各台电脑上每个会话折合多少钱", role = Role.Button) { model.push(AppTab.Cost, PageRoute.CostSessions) }
+            .clickable(onClickLabel = "打开会话与评审：各台电脑上每个会话在做什么、折合多少，请谁评审过", role = Role.Button) {
+                model.push(AppTab.Cost, PageRoute.CostSessions)
+            }
             .semantics(mergeDescendants = true) {}
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

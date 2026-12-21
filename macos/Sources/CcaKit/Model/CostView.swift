@@ -287,6 +287,11 @@ enum CostChart {
     }
 }
 
+/// 「会话与评审」页看哪一样（AppModel.sessionsView，记在 App 的设置里，默认用量）：每个会话在做什么、折合多少，还是并行评审评过哪些会话、各自请过谁
+enum SessionsView: String, Sendable, CaseIterable {
+    case usage, map
+}
+
 /// 会话用量页怎么排（AppModel.costSessionOrder，记在 App 的设置里，默认按时间）：按时间是 cca 给的 `cost_sessions`（最后一条回复新的在前），
 /// 按金额是 `cost_sessions_by_usd`（近 30 天的会话里金额最多的在前，不只是最后使用的那些）。两份都是 cca 挑好、排好的，App 不重排
 enum CostSessionOrder: String, Sendable, CaseIterable {

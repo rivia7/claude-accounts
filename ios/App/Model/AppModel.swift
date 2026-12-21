@@ -275,7 +275,7 @@ final class AppModel {
             syncFill()
         }
     }
-    /// 「总览」「用量统计」「折合金额」各自推进去的：账号（AccountRef）、一台电脑上所有账号的浏览器（BrowsersRef）、折合金额那一页的会话用量（CostPage.sessions）
+    /// 「总览」「用量统计」「折合金额」各自推进去的：账号（AccountRef）、一台电脑上所有账号的浏览器（BrowsersRef）、折合金额那一页的「会话与评审」（CostPage.sessions）
     var accountPath = NavigationPath()
     var statsPath = NavigationPath()
     var costPath = NavigationPath()
@@ -287,12 +287,16 @@ final class AppModel {
     var costScope: CostScope {
         didSet { UserDefaults.standard.set(costScope.rawValue, forKey: "costScope") }
     }
-    /// 会话用量页按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
+    /// 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered）
+    var sessionsMode: SessionsMode {
+        didSet { UserDefaults.standard.set(sessionsMode.rawValue, forKey: "sessionsMode") }
+    }
+    /// 会话用量按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
     /// （Pages.costSessionsOfferUSD）
     var costSessionOrder: CostSessionOrder {
         didSet { UserDefaults.standard.set(costSessionOrder.rawValue, forKey: "costSessionOrder") }
     }
-    /// 演示模式截图（-screen cost-sessions）：会话用量页一出来就展开一个（展开以后那一页把它放回 false）
+    /// 演示模式截图（-screen cost-sessions、review-map）：「会话与评审」页一出来就展开一个（展开以后那一页把它放回 false）
     var costSessionsOpenOne = false
     /// 演示模式截图（-screen account-fp）：账号页一出来就滚到「模型检测」那一节（滚过以后那一页把它放回 false）
     var accountScrollToFingerprint = false
@@ -352,6 +356,7 @@ final class AppModel {
         // 没记过的照默认（开）；启动参数 -keysPinned NO 也认（截图、测试用）
         keysPinned = d.object(forKey: "keysPinned") == nil || d.bool(forKey: "keysPinned")
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
+        sessionsMode = SessionsMode(rawValue: d.string(forKey: "sessionsMode") ?? "") ?? .usage
         costSessionOrder = CostSessionOrder(rawValue: d.string(forKey: "costSessionOrder") ?? "") ?? .time
         let name = Texts.nonEmpty(d.string(forKey: "deviceName")) ?? Self.defaultName
         deviceName = name
@@ -952,6 +957,7 @@ final class AppModel {
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
              .browserRestore(let a, _, _), .browserConfig(let a, _, _), .browserPick(let a, _, _, _), .browserKernel(let a, _): id = a
         case .reviewer(let a), .browserSync(let a, _): id = a
+        case .reviewerKnob(let a, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse, .relayPrefer,
              .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
         }

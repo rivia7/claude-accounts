@@ -644,7 +644,8 @@ func costSessionsByUSDInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
     for x in s where same[x.id] == nil { costSessionInvariants("\(n) \(x.id)", x, doc) }
 }
 
-/// 会话用量里的一项（cost_sessions、cost_sessions_by_usd 的）：数字自洽、账号和模型的先后、账号表里的键
+/// 会话用量里的一项（cost_sessions、cost_sessions_by_usd 的）：数字自洽、账号和模型的先后、账号表里的键；内容简介最多 80 个字；
+/// 评过几次（reviewed）只有 Claude Code 的会话有，「评的是哪个」（review_of）只有能当评审的工具有，这时没有自己的内容简介
 private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDoc) {
     check("\(p) 工具是启用了的", doc.tool(x.tool)?.enabled == true)
     check("\(p) 开始不晚于最后，没算钱的请求不比请求多，补上的不比金额多",
@@ -656,6 +657,69 @@ private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDo
     check("\(p) 账号表里的键是这个工具的官方账号，有键的有邮箱", x.accounts.allSatisfy { a in
         (a.account.map { k in doc.account(AccountRef(tool: x.tool, key: k)).map { !$0.isAPI } ?? false } ?? true) && (a.account == nil || a.email != nil)
     })
+    check("\(p) 内容简介最多 80 个字", (x.topic?.count ?? 0) <= 80, x.topic ?? "")
+    check("\(p) 评过几次只有 Claude Code 的会话有，「评的是哪个」只有能当评审的工具有", (x.reviewed == nil || x.tool == .claude)
+          && (x.reviewOf == nil || (reviewerTools.contains(x.tool) && x.topic == nil)))
+    if let reviews = doc.reviews, reviews.count < 50 {
+        // 导图没截过：两边说的是同一件事
+        let of = x.tool == .claude ? reviews.first { $0.session == x.sessionID } : nil
+        check("\(p) 评过的会话在 reviews 里，最后一次的结果一样", (x.reviewed == nil) == (of == nil) && of.map { r in
+            r.by.flatMap(\.rounds).max { $0.atEpoch < $1.atEpoch }?.result == x.reviewed?.last && r.atEpoch == x.reviewed?.atEpoch
+        } ?? true)
+        check("\(p) 评审自己的对话评的那个会话在 reviews 里", x.reviewOf.map { o in reviews.contains { $0.session == o.session && $0.topic == o.topic } } ?? true)
+    }
+}
+
+/// 能当评审的工具（`cca reviewer` 认的）
+private let reviewerTools: [ToolID] = [.codex, .agy]
+
+/// `reviews`（PROTOCOL 2.2）：总是数组，最多 50 个会话、最后评的在前、不重复；一个会话最多 6 个评审、各自最多 20 次，先评的在前；
+/// 次数不比列出来的少、有问题的不比次数多；结果和几条对得上；账号表里的键是那个工具的账号
+func reviewsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
+    let list = raw as? [Any], s = doc.reviews ?? []
+    check("\(n) 是对象数组、都解码了，最多 50 个", list != nil && list?.count == s.count && s.count <= 50, "\(list?.count ?? -1) vs \(s.count)")
+    check("\(n) 最后评的在前、不重复", zip(s, s.dropFirst()).allSatisfy { $0.atEpoch >= $1.atEpoch } && Set(s.map(\.id)).count == s.count)
+    for x in s {
+        let p = "\(n) \(x.session)"
+        check("\(p) 账号表里的键是 Claude 账号", x.account.map { doc.account(AccountRef(tool: .claude, key: $0)) != nil } ?? true, x.account ?? "")
+        check("\(p) 请过的评审 1 到 6 个，都是能当评审的工具、账号表里有的账号", (1...6).contains(x.by.count) && x.by.allSatisfy { t in
+            reviewerTools.contains(t.tool) && (t.account.map { doc.account(AccountRef(tool: t.tool, key: $0)) != nil } ?? true)
+        })
+        check("\(p) 每个评审最多 20 次、先评的在前，次数、有问题的次数对得上", x.by.allSatisfy { t in
+            (1...20).contains(t.rounds.count) && t.count >= t.rounds.count && t.found >= t.rounds.filter { $0.result == .found }.count
+                && zip(t.rounds, t.rounds.dropFirst()).allSatisfy { $0.atEpoch <= $1.atEpoch }
+        })
+        check("\(p) 结果和几条对得上", x.by.flatMap(\.rounds).allSatisfy { r in
+            switch r.result {
+            case .found: return r.confirmed > 0
+            case .suspect: return r.confirmed == 0 && r.suspects > 0
+            default: return r.confirmed == 0 && r.suspects == 0
+            }
+        })
+        check("\(p) at_epoch 是最后一次的", x.by.flatMap(\.rounds).map(\.atEpoch).max() == x.atEpoch)
+    }
+}
+
+/// `config.reviewer`（PROTOCOL 2.2）：关着时几项都是 null；开着时是能当评审的工具，现在用的、默认的、能选的都有
+func reviewerInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc) {
+    guard let r = doc.config?.reviewer else {
+        check("\(n) 是对象", false)
+        return
+    }
+    let choices = raw["choices"] as? [String: Any]
+    if r.choice == .off {
+        check("\(n) 关着时几项都是 null", raw.values.allSatisfy(isNull), "\(raw)")
+        return
+    }
+    check("\(n) 是能当评审的工具，账号还在时 key、name 都有", r.tool.map(reviewerTools.contains) == true && (r.key == nil) == (r.name == nil))
+    // 2026-12-21 起有模型的几项
+    guard raw.keys.contains("choices") else { return }
+    check("\(n) fast、默认的 fast 是布尔值，默认的、能选的是对象", isBool(raw["fast"]) && isBool((raw["default"] as? [String: Any])?["fast"])
+          && choices?["models"] is [String] && choices?["efforts"] is [String] && isBool(choices?["fast"]))
+    let api = r.tool.flatMap { t in r.key.flatMap { doc.account(AccountRef(tool: t, key: $0)) } }?.isAPI ?? false
+    check("\(n) 官方账号有模型、思考强度，默认的在能选的里面", api || (r.knobs.model != nil && r.knobs.effort != nil
+          && r.usual.model.map { r.choices?.models.contains($0) ?? false } ?? false && r.usual.effort.map { r.choices?.efforts.contains($0) ?? false } ?? false))
+    check("\(n) 不能用快速模式的不会开着", r.choices?.fast == true || (!r.knobs.fast && !r.usual.fast))
 }
 
 /// `cca cost sync --json`（PROTOCOL 3.5）：统计和同步得怎么样（金额本身在 `_gui state` 里）
@@ -1110,6 +1174,13 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     // cost_sessions_by_usd（PROTOCOL 2.2）：旧版 cca 没有
     if let ru = raw["cost_sessions_by_usd"] {
         costSessionsByUSDInvariants(name + " cost_sessions_by_usd", ru, doc)
+    }
+    // reviews、config.reviewer（PROTOCOL 2.2）：旧版 cca 没有
+    if let rr = raw["reviews"] {
+        reviewsInvariants(name + " reviews", rr, doc)
+    }
+    if let rv = (raw["config"] as? [String: Any])?["reviewer"] as? [String: Any] {
+        reviewerInvariants(name + " config.reviewer", rv, doc)
     }
     var secrets: [String] = []
     walkStrings(raw) { if looksSecret($0) { secrets.append($0) } }
@@ -1823,10 +1894,13 @@ func stateCounts(_ s: StateDoc) -> [Int] {
         + [s.tools.flatMap(\.accounts).reduce(0) { $0 + ($1.fingerprint?.models.count ?? 0) }]
 }
 
-/// 每个会话的用量（cost_sessions）：几个会话，账号、模型一共几项（拆出来：一个式子里太多，编译器推不动类型）
+/// 每个会话的用量（cost_sessions）：几个会话，账号、模型一共几项；评审过的会话（reviews）：几个、几个评审、几次
+/// （拆出来：一个式子里太多，编译器推不动类型）
 private func sessionCounts(_ s: StateDoc) -> [Int] {
     let parts: [Int] = (s.costSessions ?? []).map { $0.accounts.count + $0.models.count }
-    return [s.costSessions?.count ?? -1, parts.reduce(0, +), s.costSessionsByUSD?.count ?? -1]
+    let talks = (s.reviews ?? []).flatMap(\.by)
+    return [s.costSessions?.count ?? -1, parts.reduce(0, +), s.costSessionsByUSD?.count ?? -1,
+            s.reviews?.count ?? -1, talks.count, talks.map(\.rounds.count).reduce(0, +)]
 }
 
 /// `cca swarm list --json`（PROTOCOL 9.6）：协作的编号是 16 个十六进制字符、不重复，照开的先后；文件夹是绝对路径，仓库是空字符串或绝对路径；
@@ -2111,8 +2185,20 @@ func auditState(_ s: StateDoc) -> [String] {
         }
     }
     a.add("cost_total.scan.state", s.costTotal?.scan.state)
-    for (i, x) in (s.costSessions ?? []).enumerated() { a.add("cost_sessions[\(i)].tool", x.tool) }
-    for (i, x) in (s.costSessionsByUSD ?? []).enumerated() { a.add("cost_sessions_by_usd[\(i)].tool", x.tool) }
+    for (i, x) in (s.costSessions ?? []).enumerated() {
+        a.add("cost_sessions[\(i)].tool", x.tool)
+        a.add("cost_sessions[\(i)].reviewed.last", x.reviewed?.last)
+    }
+    for (i, x) in (s.costSessionsByUSD ?? []).enumerated() {
+        a.add("cost_sessions_by_usd[\(i)].tool", x.tool)
+        a.add("cost_sessions_by_usd[\(i)].reviewed.last", x.reviewed?.last)
+    }
+    for (i, x) in (s.reviews ?? []).enumerated() {
+        for (j, t) in x.by.enumerated() {
+            a.add("reviews[\(i)].by[\(j)].tool", t.tool)
+            for (k, r) in t.rounds.enumerated() { a.add("reviews[\(i)].by[\(j)].rounds[\(k)].result", r.result) }
+        }
+    }
     a.add("cost_total.unattributed.app_hook", s.costTotal?.unattributed?.appHook)
     if let c = s.costTotal?.unattributed?.cost {
         for (i, w) in c.weeks.enumerated() { a.add("cost_total.unattributed.cost.weeks[\(i)].basis", w.basis) }

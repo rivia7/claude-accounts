@@ -23,6 +23,7 @@ import com.cca.remote.model.Backend
 import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.PageRoute
+import com.cca.remote.model.SessionsMode
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.settled
 import com.cca.remote.ui.Texts
@@ -116,6 +117,26 @@ class AppModelTest {
             val viewOnly = model.state.value.listings.values.flatMap { it.sessions }.first { it.info.viewOnly }
             runBlocking(main) { model.rename(viewOnly, p, "x") }
             assertTrue(model.state.value.renamingSessions.isEmpty())
+        } finally {
+            main.close()
+        }
+    }
+
+    /** 「会话与评审」页看用量还是评审导图：记在设置里（键和 iPhone 一样），重开 App 还是它；默认用量；进演示模式不变 */
+    @Test
+    fun sessionsModeIsKept() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val prefs = MemPrefs()
+            val model = AppModel(prefs, { Listed() }, "我的 Android 手机", main)
+            assertEquals(SessionsMode.Usage, model.state.value.sessionsMode)
+            runBlocking(main) { model.setSessionsMode(SessionsMode.Map) }
+            assertEquals(SessionsMode.Map, model.state.value.sessionsMode)
+            assertEquals("map", prefs.get("sessionsMode"))
+            assertEquals(SessionsMode.Map, AppModel(prefs, { Listed() }, "我的 Android 手机", main).state.value.sessionsMode)
+            assertEquals("认不出的照默认", SessionsMode.Usage, SessionsMode.of("graph"))
+            runBlocking(main) { model.enterDemo() }
+            assertEquals(SessionsMode.Map, model.state.value.sessionsMode)
         } finally {
             main.close()
         }

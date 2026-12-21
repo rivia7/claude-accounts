@@ -85,6 +85,12 @@ sealed class ManageOp {
     data class Reviewer(val account: String?) : ManageOp()
 
     /**
+     * 换评审用的模型、思考强度、快速模式（cca reviewer 工具:账号 --model … / --effort … / --fast …）：account 是现在的评审账号的编号；账号的状态里
+     * 有 reviewerKnobs 时才有（旧版的宿主不给）
+     */
+    data class ReviewerKnob(val account: String, val knob: com.cca.remote.kit.ReviewerKnob) : ManageOp()
+
+    /**
      * 备份账号浏览器的资料（cca browser backup 账号）：那台电脑把这个账号专属的 Chrome 的资料复制一份留在它那里；账号的状态里有 browser 时才有
      * （cca 4.0.27 起）。不用同意；这个账号的 Chrome 开着时电脑说 browser_open
      */
@@ -252,6 +258,11 @@ sealed class ManageOp {
                         if (!lowerHex(account, 16)) return null
                         s.append("\"reviewer\",\"on\":true,\"a\":\"$account\"")
                     }
+                }
+                is ReviewerKnob -> {
+                    val field = knob.field
+                    if (!lowerHex(account, 16) || field == null) return null
+                    s.append("\"reviewer\",\"on\":true,\"a\":\"$account\"").append(field)
                 }
                 is BrowserBackup -> {
                     if (!lowerHex(account, 16)) return null

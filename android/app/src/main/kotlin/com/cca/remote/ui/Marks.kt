@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.ReviewResult
 
 /** 系统的灰（iOS 的 systemGray）：认不出的出口检测结果、没有颜色的头像 */
 val SystemGray = Color(0xFF8E8E93)
@@ -84,6 +85,15 @@ fun Palette.fingerprint(v: String): Color =
         "downgraded", "other_vendor" -> red
         "mismatch", "unscorable", "not_model", "limit" -> orange
         else -> SystemGray
+    }
+
+/** 并行评审一次的结果（Mac App 的 Palette.review）：没问题绿、有问题红、有待核实的橙、没评成灰（导图里是空心的圈） */
+fun Palette.review(r: ReviewResult): Color =
+    when (r) {
+        ReviewResult.Ok -> green
+        ReviewResult.Found -> red
+        ReviewResult.Suspect -> orange
+        ReviewResult.Failed -> SystemGray
     }
 
 /** DNS / WebRTC 的泄露检测（Mac App 的 Palette.leak） */
@@ -288,7 +298,7 @@ fun OverviewMark(size: Dp = 22.dp) {
 }
 
 /**
- * 「用量统计」「折合金额」「会话用量」「共享与同步」的图标（Mac App 的 StatsMark、CostMark、SessionsMark、SharingMark）：粗圆的线（线宽是边长的 0.15，
+ * 「用量统计」「折合金额」「会话与评审」「共享与同步」的图标（Mac App 的 StatsMark、CostMark、SessionsMark、SharingMark）：粗圆的线（线宽是边长的 0.15，
  * 和 Logo 一样）、不带底，Logo 的两种颜色渐变过去（左上角先掺一点白）
  */
 @Composable
@@ -332,7 +342,7 @@ fun CostMark(size: Dp = 22.dp) =
         }
     }
 
-/** 一张明细（三行，每行一个圆点、一道长短不一的线），琥珀渐变到玫红：会话用量（Mac App 的 SessionsMark） */
+/** 一张明细（三行，每行一个圆点、一道长短不一的线），琥珀渐变到玫红：会话与评审（Mac App 的 SessionsMark） */
 @Composable
 fun SessionsMark(size: Dp = 22.dp) =
     StrokeMark(size, Brand.amber, Brand.rose) { w ->

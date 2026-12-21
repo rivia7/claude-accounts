@@ -77,9 +77,9 @@ impl Area {
         format!("cca-{}-{}", path::basename(self.name), &hash::sha256_hex(CCA_HOME.as_bytes())[..8])
     }
 
-    /// `~/.cca` 之外、只有当前用户能进（0700）的短路径临时根目录（给评审沙箱放临时可写目录用，避免落在 `CCA_DIR_PRIVATE` 里）
+    /// `~/.cca` 之外、只有当前用户能进（0700）的临时根目录（给评审沙箱放可写的目录用，避免落在 `CCA_DIR_PRIVATE` 里）
     fn tmp_root_dir(&self) -> String {
-        match short_base() {
+        match tmp_base() {
             Some(base) => path::join(&base, &self.runtime_tag()),
             // SAFETY: geteuid 没有参数、不会失败
             None => format!("/tmp/{}-u{}", self.runtime_tag(), unsafe { libc::geteuid() }),
@@ -97,13 +97,16 @@ impl Area {
         ensure_private(&real_root)?;
         let tmp = path::join(&real_root, &format!("{id}.tmp"));
         if path::lexists(&tmp) {
-            fs::rmtree(&tmp)?;
+            drop_tmp(&tmp);
+            if path::lexists(&tmp) {
+                return Err(io::Error::other("删不掉上次留下的临时目录"));
+            }
         }
         ensure_private(&tmp)?;
         Ok(path::realpath(&tmp))
     }
 
-    /// 会话 `id` 已经准备好的独立 0700 临时目录（核对过归属、权限且不是符号链接）
+    /// 会话 `id` 已经准备好的独立临时目录（核对过归属、权限且不是符号链接；评审的准备好以后改成 0500，review.rs 的 `Desk::prepare`）
     pub fn existing_tmp(&self, id: &str) -> Option<String> {
         if !id_ok(id) {
             return None;
@@ -115,7 +118,11 @@ impl Area {
         let tmp = path::join(&path::realpath(&root), &format!("{id}.tmp"));
         let m = std::fs::symlink_metadata(&tmp).ok()?;
         // SAFETY: geteuid 没有参数、不会失败
-        if m.file_type().is_symlink() || !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || (m.mode() & 0o777) != 0o700 {
+        if m.file_type().is_symlink()
+            || !m.is_dir()
+            || m.uid() != unsafe { libc::geteuid() }
+            || !matches!(m.mode() & 0o777, 0o700 | 0o500)
+        {
             return None;
         }
         Some(tmp)
@@ -161,14 +168,14 @@ impl Area {
 
     /// 删掉一个会话留下的（socket、mod、临时目录、接收进程写的别的 `<编号>.…`）。说明最后删：它不在了就是都收拾完了
     pub fn remove(&self, id: &str) {
+        drop_tmp(&path::join(&self.tmp_root_dir(), &format!("{id}.tmp")));
+        self.drop_tmp_root();
+        self.remove_files(id);
+    }
+
+    /// 同上，留着临时目录（里面可能是一整份项目，删起来慢：`sweep_tmp` 删）
+    fn remove_files(&self, id: &str) {
         let _ = std::fs::remove_file(self.sock_path(id));
-        let tr = self.tmp_root_dir();
-        for base in [tr.clone(), path::realpath(&tr)] {
-            let tmp = path::join(&base, &format!("{id}.tmp"));
-            if path::lexists(&tmp) {
-                let _ = if path::isdir(&tmp) && !path::islink(&tmp) { fs::rmtree(&tmp) } else { std::fs::remove_file(&tmp) };
-            }
-        }
         let (d, meta) = (self.dir(), self.meta_path(id));
         for n in fs::listdir_sorted(&d).unwrap_or_default() {
             let p = path::join(&d, &n);
@@ -177,7 +184,6 @@ impl Area {
             }
         }
         self.drop_sock_dir();
-        self.drop_tmp_root();
         let _ = std::fs::remove_file(meta);
     }
 
@@ -326,7 +332,7 @@ impl Area {
     }
 
     /// 收拾不在了的：接收进程不在了的会话留下的文件（被强行结束时它来不及删）、没有说明的（起接收进程之前就出了错；刚建的不动，
-    /// 可能是别的会话正在准备）
+    /// 可能是别的会话正在准备）。会话启动的路上跑，临时目录不在这里删
     pub fn sweep(&self) {
         let d = self.dir();
         let Ok(names) = fs::listdir_sorted(&d) else { return };
@@ -336,7 +342,7 @@ impl Area {
                 let gone =
                     if path::lexists(&meta) { !meta_at(&meta).is_some_and(|m| running(&m)) } else { older(&path::join(&d, n), 60) };
                 if gone {
-                    self.remove(id);
+                    self.remove_files(id);
                 }
             } else if let Some(pid) = n.strip_prefix(".check-") {
                 if !pid.parse::<i32>().is_ok_and(alive) {
@@ -344,7 +350,7 @@ impl Area {
                 }
             }
         }
-        // 放在短的目录里的 socket 和临时目录：说明没了或接收进程不在了的
+        // 放在短的目录里的 socket：说明没了的
         let sd = self.sock_dir();
         if sd != d {
             for n in fs::listdir_sorted(&sd).unwrap_or_default() {
@@ -356,20 +362,20 @@ impl Area {
             }
             self.drop_sock_dir();
         }
+    }
+
+    /// 收拾不在了的会话留下的临时目录（接收进程在后台做：里面可能是一整份项目）
+    pub fn sweep_tmp(&self) {
         let tr = self.tmp_root_dir();
-        if tr != d && path::isdir(&tr) {
-            let real_tr = path::realpath(&tr);
-            for n in fs::listdir_sorted(&real_tr).unwrap_or_default() {
-                let Some(id) = n.strip_suffix(".tmp").filter(|id| id_ok(id)) else { continue };
-                let p = path::join(&real_tr, &n);
-                let meta = self.meta_path(id);
-                let gone = if path::lexists(&meta) { !meta_at(&meta).is_some_and(|m| running(&m)) } else { older(&p, 60) };
-                if gone {
-                    let _ = if path::isdir(&p) && !path::islink(&p) { fs::rmtree(&p) } else { std::fs::remove_file(&p) };
-                }
+        for n in fs::listdir_sorted(&tr).unwrap_or_default() {
+            let Some(id) = n.strip_suffix(".tmp").filter(|id| id_ok(id)) else { continue };
+            let (p, meta) = (path::join(&tr, &n), self.meta_path(id));
+            let gone = if path::lexists(&meta) { !meta_at(&meta).is_some_and(|m| running(&m)) } else { older(&p, 60) };
+            if gone {
+                drop_tmp(&p);
             }
-            self.drop_tmp_root();
         }
+        self.drop_tmp_root();
     }
 
     /// 一个会话的说明（接收进程写的）；没有是 None
@@ -440,6 +446,27 @@ pub fn ensure_private(d: &str) -> io::Result<()> {
         fs::chmod(d, 0o700)?;
     }
     Ok(())
+}
+
+/// 删掉一个临时目录：经目录的 fd 一层层往下删（评审写得了里面：换进去的链接只删它自己，不跟），只读的、打不开的文件夹先放开（有的依赖
+/// 这样放，评审的那一份它自己是 0500）
+fn drop_tmp(p: &str) {
+    let up = crate::py::dirfd::Dir::open(&path::dirname(p));
+    if let (Ok(up), Ok(name)) = (up, crate::py::dirfd::cstr(path::basename(p).as_bytes())) {
+        let _ = up.remove(&name);
+    }
+}
+
+/// 临时根目录放在哪：macOS 是 `short_base`；Linux 是 ~/.cache（`XDG_RUNTIME_DIR` 是内存盘，放不下一份项目）
+#[cfg(target_os = "macos")]
+fn tmp_base() -> Option<String> {
+    short_base()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tmp_base() -> Option<String> {
+    let full = |k: &str| proc::getenv(k).filter(|s| s.starts_with('/'));
+    full("XDG_CACHE_HOME").or_else(|| full("HOME").map(|h| path::join(&h, ".cache")))
 }
 
 /// macOS：系统给这个用户的临时目录（confstr：不看 TMPDIR，cca 起的各个进程都一样）

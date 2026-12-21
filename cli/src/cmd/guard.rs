@@ -444,26 +444,117 @@ pub fn codex_guard_args(key: &str, user: &[String]) -> (Vec<String>, Option<Stri
     }
 }
 
-/// 并行评审的那个 Codex（review.rs）用的：内置的 :read-only，~/.cca 里的登录凭证照样挡住；给了 `tmp_write`（`~/.cca` 之外的独立 0700
-/// 真实路径目录）时只额外放行这一处可写，供只读验证命令写临时文件。写不了的不放行（Err 是原因）
-pub fn codex_read_only(key: &str, tmp_write: Option<&str>) -> Result<Vec<String>, String> {
+/// 家目录里常见的放登录凭证、浏览器资料的地方。评审别的哪里都读得到（跑测试要用编译器、依赖），这些单独挡住
+const CREDENTIALS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".gnupg",
+    ".kube",
+    ".docker/config.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".my.cnf",
+    ".vault-token",
+    ".git-credentials",
+    ".password-store",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".terraform.d/credentials.tfrc.json",
+    ".config/gh",
+    ".config/git/credentials",
+    ".config/gcloud",
+    ".config/hub",
+    ".config/op",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".mozilla",
+    ".local/share/keyrings",
+    ".claude.json",
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+    ".gemini/oauth_creds.json",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/Safari",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Firefox",
+];
+
+/// CREDENTIALS 里这台机器上有的，解开链接以后的路径（两种工具的沙箱都照解开以后的认）。解开以后是同一处的只留头一个，隔着别的
+/// 也是：Codex 的规则是一张表，同一个键写两遍整条 -c 都不认，评审就起不来
+fn credential_paths(home: &str) -> Vec<String> {
+    let have = CREDENTIALS.iter().map(|p| path::join(home, p)).filter(|p| path::exists(p));
+    let mut out: Vec<String> = Vec::new();
+    for p in have.map(|p| path::realpath(&p)) {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// 这台机器上放登录凭证的地方（credential_paths，家目录照 HOME）
+fn home_credentials() -> Vec<String> {
+    let home = env_or_empty("HOME");
+    if home.starts_with('/') {
+        credential_paths(&home)
+    } else {
+        Vec::new()
+    }
+}
+
+/// 放登录凭证的地方在 real 这个文件夹（解开链接以后的路径）里面的：从它算起的路径。评审的副本、给评审看的工作区变更都不放它们
+/// （评审不许读的，抄出来、写进变更里它就看到了）
+pub(super) fn credentials_in(real: &str) -> Vec<String> {
+    inside_of(real, &home_credentials())
+}
+
+/// real 这个文件夹就是、或者在放登录凭证的地方里面
+pub(super) fn in_credentials(real: &str) -> bool {
+    home_credentials().iter().any(|c| real == c || real.starts_with(&format!("{}/", c.trim_end_matches('/'))))
+}
+
+fn inside_of(real: &str, list: &[String]) -> Vec<String> {
+    let prefix = format!("{}/", real.trim_end_matches('/'));
+    list.iter().filter_map(|c| c.strip_prefix(&prefix)).filter(|r| !r.is_empty()).map(String::from).collect()
+}
+
+/// 并行评审的那个 Codex（review.rs）用的：在内置的 :read-only 上只放行 write 里的几处（项目的副本、它的 TMPDIR），其中 keep 里的照样
+/// 不许写；~/.cca 里的登录凭证、家目录里常见的放凭证的地方不许读；命令不能联网。写不了规则的不放行（Err 是原因）
+pub fn codex_reviewer(key: &str, write: &[&str], keep: &[&str]) -> Result<Vec<String>, String> {
     if !codex_probe(&env_or_empty("CCA_BIN")).get("perm").is_some_and(|v| v.truthy()) {
-        return Err("这一版 Codex 不支持权限配置，没法只让它读：先 cca codex update".into());
+        return Err("这一版 Codex 不支持权限配置，没法限制它：先 cca codex update".into());
     }
     let root = path::realpath(&CCA_HOME);
     if root.contains(GLOB_CHARS) {
         return Err(format!("~/.cca 的路径里有通配符（{root}）"));
+    }
+    if let Some(p) = write.iter().chain(keep).find(|p| !p.starts_with('/') || p.contains(GLOB_CHARS) || within(p, &root)) {
+        return Err(format!("评审写的地方不对（{p}）"));
     }
     let cfg = codex_config(&cdir(key), None).ok_or("Codex 的 config.toml 读不了")?;
     if cfg.dict("permissions").is_some_and(|p| p.has(CODEX_PROFILE)) {
         return Err(format!("Codex 的配置里已经有一份叫 {CODEX_PROFILE} 的权限配置（[permissions.{CODEX_PROFILE}]）"));
     }
     let collapse = cfg!(target_os = "linux");
-    let mut fs: Vec<String> =
-        deny_paths(&root, collapse).into_iter().map(|p| format!("{} = \"deny\"", toml_str(&format!("{root}/{p}")))).collect();
-    if let Some(tmp) = tmp_write.filter(|t| t.starts_with('/') && !t.contains(GLOB_CHARS) && !within(t, &root)) {
-        fs.push(format!("{} = \"write\"", toml_str(tmp)));
+    let rule = |p: &str, how: &str| format!("{} = \"{how}\"", toml_str(p));
+    let mut fs: Vec<String> = deny_paths(&root, collapse).into_iter().map(|p| rule(&format!("{root}/{p}"), "deny")).collect();
+    let creds = credential_paths(&env_or_empty("HOME"));
+    if let Some(p) = creds.iter().find(|p| p.contains(GLOB_CHARS)) {
+        return Err(format!("放登录凭证的地方的路径里有通配符，规则写不准（{p}）"));
     }
+    fs.extend(creds.iter().filter(|p| !within(p, &root)).map(|p| rule(p, "deny")));
+    fs.extend(write.iter().map(|p| rule(p, "write")));
+    fs.extend(keep.iter().map(|p| rule(p, "read")));
     let p = CODEX_PROFILE;
     Ok(vec![
         "-c".to_string(),
@@ -525,15 +616,40 @@ pub fn agy_permissions(user: Option<V>) -> Result<Dict, String> {
     agy_permissions_in(&path::realpath(&CCA_HOME), user)
 }
 
-/// 并行评审的那个 agy（review.rs）用的：写文件、跑命令、MCP、打开网页都不许（不许的不问，直接告诉它不行），用户自己不许的、~/.cca 里的
-/// 登录凭证照样不许读
-pub fn agy_read_only(user: Option<V>) -> Result<Dict, String> {
+/// 并行评审的那个 agy（review.rs）用的：哪里都读得到，只有 write 里的几处（项目的副本、它的 TMPDIR）写得了，keep 里的不许写；用户自己
+/// 不许的、~/.cca 里的登录凭证、家目录里常见的放凭证的地方不许读；MCP、浏览器不许。命令能不能跑、在不在沙箱里跑归别的设置管
+/// （review.rs 的 overlay），命令能读写哪里照这几条。
+///
+/// 放行联网的规则（`read_url(*)`）不能写：它连命令的网一起放开。`write_file` 的规则连改文件的工具一起管（1.6.1 没有 `edit_file` 这条规则）
+pub fn agy_reviewer(user: Option<V>, write: &[&str], keep: &[&str]) -> Result<Dict, String> {
+    if let Some(p) = write.iter().chain(keep).find(|p| !p.starts_with('/') || p.contains(['(', ')'])) {
+        return Err(format!("评审写的地方里有括号，规则写不准（{p}）"));
+    }
     let mine = user.and_then(|u| u.as_dict()).and_then(|d| d.get("deny"));
     let perms = agy_permissions(mine.map(|d| V::Dict(crate::dict! { "deny" => d })))?;
     let deny = perms.list("deny").unwrap_or_default();
-    for kind in ["write_file", "edit_file", "command", "mcp", "read_url", "execute_url"] {
-        deny.push(format!("{kind}(*)"));
+    let add = |rule: String| {
+        let rule = V::str(rule);
+        if !deny.contains(&rule) {
+            deny.push(rule);
+        }
+    };
+    let creds = credential_paths(&env_or_empty("HOME"));
+    if let Some(p) = creds.iter().find(|p| p.contains(['(', ')'])) {
+        return Err(format!("放登录凭证的地方的路径里有括号，规则写不准（{p}）"));
     }
+    for p in &creds {
+        add(format!("read_file({p})"));
+    }
+    for p in keep {
+        add(format!("write_file({p})"));
+    }
+    for kind in ["mcp", "execute_url"] {
+        add(format!("{kind}(*)"));
+    }
+    let mut allow = vec![V::from("read_file(*)")];
+    allow.extend(write.iter().map(|p| V::from(format!("write_file({p})"))));
+    perms.set("allow", List::from_vec(allow));
     perms.set("deny", deny);
     Ok(perms)
 }
@@ -909,5 +1025,27 @@ mod tests {
         assert!(agy_permissions_in(&r, Some(V::str("x"))).is_err());
         assert!(agy_permissions_in(&r, Some(json::loads(r#"{"deny": "x"}"#).unwrap())).is_err());
         assert!(agy_permissions_in("/h/a(b)", None).is_err());
+    }
+
+    /// 放凭证的地方在哪个文件夹里面：从它算起的路径；它自己、在它外面的、名字只是开头一样的不算
+    #[test]
+    fn credentials_inside_a_folder() {
+        let list = s(&["/h/.ssh", "/h/.aws", "/h2/.ssh", "/w/p/keys"]);
+        assert_eq!(inside_of("/h", &list), [".ssh", ".aws"]);
+        assert_eq!(inside_of("/h/", &list), [".ssh", ".aws"]);
+        assert_eq!(inside_of("/w", &list), ["p/keys"]);
+        assert!(inside_of("/h/.ssh", &list).is_empty() && inside_of("/w/p/keys/x", &list).is_empty());
+        assert_eq!(inside_of("/", &list).len(), 4);
+    }
+
+    /// 链到同一处的放凭证的地方只算一个，中间隔着别的也是（Codex 的规则表里同一个键写两遍，整条 -c 都不认）
+    #[test]
+    fn linked_credentials_count_once() {
+        let t = Tmp::new("credlinks");
+        let git = t.mk(".config/git");
+        std::fs::write(path::join(&git, "credentials"), "").unwrap();
+        let store = t.mk(".password-store");
+        std::os::unix::fs::symlink(path::join(&git, "credentials"), path::join(&t.0, ".git-credentials")).unwrap();
+        assert_eq!(credential_paths(&t.0), [path::join(&git, "credentials"), store]);
     }
 }

@@ -14,6 +14,9 @@ enum class Tip(val key: String) {
     UsageStats("usage-stats-page"),
     CostStats("cost-stats-page"),
     CostSessions("cost-sessions-page"),
+
+    /** 「会话与评审」页的「评审导图」 */
+    ReviewMap("review-map"),
 }
 
 /**

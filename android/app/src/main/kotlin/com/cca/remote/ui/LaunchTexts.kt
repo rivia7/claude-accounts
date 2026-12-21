@@ -11,6 +11,7 @@ import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.SwarmRouteChange
 import com.cca.remote.model.AliasResetTeam
 
@@ -124,6 +125,12 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.FpThreshold -> "改模型检测的阈值"
         is ManageOp.SessionLimit -> "改会话限制"
         is ManageOp.Reviewer -> if (op.account == null) "关闭并行评审" else "更换评审账号"
+        is ManageOp.ReviewerKnob ->
+            when (op.knob) {
+                is ReviewerKnob.Model -> "更换评审的模型"
+                is ReviewerKnob.Effort -> "更换评审的思考强度"
+                is ReviewerKnob.Fast -> "更改评审的快速模式"
+            }
         is ManageOp.BrowserBackup -> "备份浏览器资料"
         is ManageOp.BrowserRestore -> "恢复浏览器资料"
         is ManageOp.BrowserConfig -> "换浏览器的配置"
@@ -197,6 +204,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
         is ManageOp.Reviewer ->
             host + "：" + (nonEmpty(text) ?: (if (op.account == null) "并行评审已关闭" else "之后启动的 Claude Code 会话每做完一轮，请" + who + "评审"))
+        // cca 说的那句（改成用什么、本来就是）；没说的照这里
+        is ManageOp.ReviewerKnob -> host + "：" + (nonEmpty(text) ?: "评审的设置已改好：开着的会话从下一次评审起用它")
         // cca 说的那句（备份好了谁的、多大）；没说的照这里
         is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("备份好了" + who + "的浏览器资料"))
         // cca 说的那句（换成了哪一天的备份）；没说的照这里
@@ -243,7 +252,7 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
                 is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
                 is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig, is ManageOp.BrowserPick, is ManageOp.BrowserKernel, is ManageOp.BrowserSync ->
                     "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
-                is ManageOp.Reviewer -> "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）"
+                is ManageOp.Reviewer, is ManageOp.ReviewerKnob -> "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）"
                 else -> "这个账号不能" + what
             }
         "alias_no_team" ->

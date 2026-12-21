@@ -308,13 +308,13 @@ fun Texts.costSince(epoch: Double, tool: String, now: Double): String {
 /** 还没有记录（这个账号在那台电脑上没用过，别的设备也没同步来） */
 fun Texts.costEmpty(tool: String): String = "还没有记录：用 " + (cliProduct(tool) ?: tool) + " 工作后会显示在这里。"
 
-// ---- 会话用量（各台电脑放上来的 cost.sessions；Mac App 的「会话用量」，CostTexts.swift 的 costSession…）
+// ---- 会话与评审（各台电脑放上来的 cost.sessions；Mac App 的 CostTexts.swift 的 costSession…；评审导图的字在 ReviewTexts.kt）
 
-/** 那一页的标题、折合金额页上那一行的名字（Mac App 侧栏那一行）。叫「会话用量」不叫「最近的会话」：只是用量的记录，免得当成「远程会话」那样能接入 */
-val Texts.costSessionsTitle: String get() = "会话用量"
+/** 那一页的标题、折合金额页上那一行的名字（Mac App 侧栏那一行）。不叫「会话」「最近的会话」：这一页只是记录，免得当成「远程会话」那样能接入 */
+val Texts.costSessionsTitle: String get() = "会话与评审"
 
 /** 折合金额页上那一行的第二行（Mac App 侧栏那一行的第二行） */
-val Texts.costSessionsEntry: String get() = "每个会话折合多少钱"
+val Texts.costSessionsEntry: String get() = "每个会话的内容、金额和评审"
 
 /** 页面最上面那一句（Mac App 的 costSessionsSubtitle）：数字是什么、只记在那台电脑上、多久以前统计的（几台电脑时说最近的那一次） */
 fun Texts.costSessionsSubtitle(hosts: List<HostCost>, now: Double): String {
@@ -326,9 +326,9 @@ fun Texts.costSessionsSubtitle(hosts: List<HostCost>, now: Double): String {
 
 /** 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组、怎么排，以及这里接不进会话（接入在「远程会话」） */
 val Texts.costSessionsTip: String
-    get() = "按 Claude Code、Codex、Antigravity 分组，各台电脑的会话放在一起，默认最后使用的在前，选「按金额」改为近 14 天金额最多的在前；" +
-        "点击一个会话查看时间、token 和模型。" +
-        "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
+    get() = "按 Claude Code、Codex、Antigravity 分组，各台电脑的会话放在一起，每个会话写着它的标题；默认最后使用的在前，选「按金额」改为近 14 天金额最多的在前。" +
+        "点击一个会话查看时间、token 和模型。打开了并行评审的，切到「评审导图」看每个会话请谁评审过、结果怎样。" +
+        "这里只是记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
 
 /**
  * 一个会话都没有时（Mac App 的 costSessionsEmpty、costSessionsOld）。手机分不出是没有会话还是电脑上的 cca 太旧（3.8.12 起才放上来；
@@ -344,7 +344,16 @@ fun Texts.costSessionsPartial(names: List<String>): String =
     names.joinToString("、") + " 没有上传按金额挑的会话（电脑上的 cca 较旧，或者内容太多放不下），这里只按金额排了它最后使用的几个。"
 
 /**
- * 会话那一行的名字（Mac App 的 costSessionAccount）：用过的账号（用过几个的是金额最多的那个）；认不出是哪个账号的写「无法识别账号」，
+ * 会话那一行的标题（Mac App 的 costSessionTitle）：内容简介（工具给会话起的标题），没有的写「（没有标题）」；评审自己的对话写评的是哪个会话。
+ * 以前的 cca 不给简介：照旧写用过的账号
+ */
+fun Texts.costSessionTitle(x: CostSessionItem): String {
+    x.session.reviewOf?.let { return if (it.isEmpty()) "评审" else "评审：$it" }
+    return if (x.titled) x.session.topic ?: sessionUntitled else costSessionAccount(x)
+}
+
+/**
+ * 会话用的账号（Mac App 的 costSessionAccount）：用过的账号（用过几个的是金额最多的那个）；认不出是哪个账号的写「无法识别账号」，
  * 电脑上的账号太多、这个账号没放上来的写「其他账号」
  */
 fun Texts.costSessionAccount(x: CostSessionItem): String {
@@ -353,14 +362,18 @@ fun Texts.costSessionAccount(x: CostSessionItem): String {
 }
 
 /**
- * 名字下面那一行小字（Mac App 的 costSessionLine）：「studio-mac · ~/work/app」：几台电脑的会话放在一起时是哪台电脑、工作目录（电脑把
- * 主目录写成了 ~；没有的不写）；不写是哪个工具（按工具分组了）。都没有时是空的，那一行不画。手机上窄，请求数挪到展开以后的「请求」
+ * 标题下面那一行小字（Mac App 的 costSessionLine）：「studio-mac · 工作 · ~/work/app」：几台电脑的会话放在一起时是哪台电脑、用过的账号（以前的
+ * cca 标题就是它，不再写）、工作目录（电脑把主目录写成了 ~；没有的不写）；不写是哪个工具（按工具分组了）。都没有时是空的，那一行不画。
+ * 手机上窄，请求数挪到展开以后的「请求」
  */
 fun Texts.costSessionLine(x: CostSessionItem, machines: Boolean): String {
     // 目录里的「/」后面不断行（U+2060）：放不下时整个目录挪到第二行，不在「~/」后面断开
     val dir = x.session.dir?.replace("/", "/" + Char(0x2060))
-    return ((if (machines) listOf(x.peer.name) else emptyList()) + listOfNotNull(dir)).joinToString(" · ")
+    return listOfNotNull(if (machines) x.peer.name else null, if (x.titled) costSessionAccount(x) else null, dir).joinToString(" · ")
 }
+
+/** 展开以后的「评审的会话」：这是评审自己的对话时，它评的那个会话的标题；别的是 null */
+fun Texts.costSessionReviewOf(s: HostSession): String? = s.reviewOf?.let { it.ifEmpty { sessionUntitled } }
 
 /** 展开以后的「请求」：「186 次」；只有补上的用量、没有请求时 null */
 fun Texts.costSessionRequests(s: HostSession): String? = if (s.requests > 0) grouped(s.requests) + " 次" else null
@@ -417,13 +430,19 @@ fun Texts.costSessionNotes(s: HostSession, review: String? = null): List<String>
     return out
 }
 
-/** 读屏念的一行（Mac App 的 costSessionSummary）：「Claude Code，studio-mac，~/work/app，≈ $1.23，最后使用 14:05」（machine：几台电脑的会话放在一起时是哪台） */
-fun Texts.costSessionSummary(s: HostSession, now: Double, machine: String? = null): String {
+/**
+ * 读屏念的一行（Mac App 的 costSessionSummary）：「Claude Code，studio-mac，工作，~/work/app，≈ $1.23，最后使用 14:05，评审 6 次」
+ * （machines：几台电脑的会话放在一起，写上是哪台）
+ */
+fun Texts.costSessionSummary(x: CostSessionItem, now: Double, machines: Boolean = false): String {
+    val s = x.session
     val parts = arrayListOf(cliProduct(s.tool) ?: s.tool)
-    machine?.let { parts.add(it) }
+    if (machines) parts.add(x.peer.name)
+    if (x.titled) parts.add(costSessionAccount(x))
     s.dir?.let { parts.add(it) }
     parts.add(costSessionMoney(s))
     parts.add("最后使用 " + costSessionTime(s.lastEpoch, now))
+    s.reviewed?.let { parts.add(reviewedMark(it)) }
     return parts.joinToString("，")
 }
 

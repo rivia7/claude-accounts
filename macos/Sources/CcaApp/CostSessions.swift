@@ -1,11 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// 会话用量（侧栏「折合金额」下面那一页；cca 给的 `cost_sessions`，PROTOCOL 2.2）：这台 Mac 上近 30 天每个会话折合多少，按工具分组
-/// （Claude、ChatGPT、Antigravity，和折合金额页一样只列显示着的、有折合金额的工具），组里一个会话一行，默认最后一条回复新的在前；页头的
-/// 「按金额」换成 cca 给的 `cost_sessions_by_usd`（近 30 天全部会话里金额最多的在前，记在 App 的设置里）。两份都是 cca 挑好、排好的。
-/// 每组先列 `initial` 个，「显示全部」列出 cca 给的这个工具的全部（每种工具最多 100 个）。点一行展开：起止时间、token、模型、用过的几个账号、
-/// 补上的和估算的说明，「复制会话 ID」「在访达中显示」。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，免得当成「远程会话」。
+/// 会话与评审（侧栏「折合金额」下面那一页），两样，标题下面切换：
+/// - 「用量」（cca 给的 `cost_sessions`，PROTOCOL 2.2）：这台 Mac 上近 30 天每个会话在做什么（内容简介）、折合多少，按工具分组（和折合金额页一样只列
+///   显示着的、有折合金额的工具），组里一个会话一行，默认最后一条回复新的在前；「按金额」换成 cca 给的 `cost_sessions_by_usd`（近 30 天全部会话里金额
+///   最多的在前，记在 App 的设置里）。两份都是 cca 挑好、排好的。每组先列 `initial` 个，「显示全部」列出 cca 给的这个工具的全部（每种工具最多 100 个）。
+///   点一行展开：起止时间、token、模型、用过的几个账号、评审的结果、补上的和估算的说明，「复制会话 ID」「在访达中显示」
+/// - 「评审导图」（`reviews`，Review.swift）：并行评审评过的会话、各自请过谁、结果怎样。折合金额关着也有；旧版 cca 没有，不给切换
+/// 两边能互相跳：导图的卡片 → 用量里那一行，展开的细节里「看评审导图」→ 那一棵。只是记录，接不进会话：不叫「会话」，免得当成「远程会话」。
 /// 会话只记在这台 Mac 上、不同步，所以不跟着折合金额页选的设备走。数字都是 cca 给的，App 只排版
 struct CostSessionsPage: View {
     @Environment(AppModel.self) private var model
@@ -14,6 +16,10 @@ struct CostSessionsPage: View {
     private let showAll = State<Set<ToolID>>(initialValue: [])
     /// 展开了的会话（CostSession.id）
     private let open = State<Set<String>>(initialValue: Self.openAtStart)
+    /// 导图列出全部
+    private let allReviews = State<Bool>(initialValue: false)
+    /// 要滚到的：一个会话（CostSession.id）、导图里的一棵（ReviewMapContent.anchor）
+    private let target = State<String?>(initialValue: nil)
     /// 每组先列几个
     static let initial = 8
     #if DEBUG
@@ -24,25 +30,61 @@ struct CostSessionsPage: View {
     #endif
 
     var body: some View {
-        ScrollView {
-            TimelineView(.periodic(from: .now, by: 60)) { ctx in
-                let now = ctx.date.timeIntervalSince1970
-                VStack(alignment: .leading, spacing: 26) {
-                    header(now: now)
-                    content(now: now)
+        ScrollViewReader { proxy in
+            ScrollView {
+                TimelineView(.periodic(from: .now, by: 60)) { ctx in
+                    let now = ctx.date.timeIntervalSince1970
+                    VStack(alignment: .leading, spacing: 26) {
+                        header(now: now)
+                        if model.sessionsViewShown == .map {
+                            ReviewMapContent(now: now, all: Binding(get: { allReviews.wrappedValue }, set: { allReviews.wrappedValue = $0 }),
+                                             reveal: showSession)
+                        } else {
+                            content(now: now)
+                        }
+                    }
+                    .padding(.top, 24)
+                    .padding(.bottom, 36)
+                    .pageColumn()
                 }
-                .padding(.top, 24)
-                .padding(.bottom, 36)
-                .pageColumn()
+            }
+            .task(id: target.wrappedValue) {
+                guard let id = target.wrappedValue else { return }
+                // 刚换了一样、刚展开：等这一遍排好，才有地方可滚
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                withMotion(motion) { proxy.scrollTo(id, anchor: .center) }
+                target.wrappedValue = nil
             }
         }
         .navigationTitle(Texts.costSessionsTitle)
     }
 
-    /// 标题、「按时间」「按金额」、「刷新」（和折合金额页的一样：统计一遍，会话也跟着更新）和一句说明（数字是什么、多久以前统计的）。
-    /// 窗口窄、一行放不下时切换和「刷新」换到标题下面一行（同折合金额页）
+    /// 到「用量」里看一个会话：展开它、滚过去。它只在另一种排法里时换过去，排在后面的先列出全部
+    private func showSession(_ id: String) {
+        if model.state?.costSessions(model.costSessionOrderShown)?.contains(where: { $0.id == id }) != true {
+            model.costSessionOrder = model.costSessionOrder == .time ? .usd : .time
+        }
+        let list = model.state?.costSessions(model.costSessionOrderShown) ?? []
+        guard let s = list.first(where: { $0.id == id }) else { return }
+        if list.filter({ $0.tool == s.tool }).prefix(Self.initial).allSatisfy({ $0.id != id }) { showAll.wrappedValue.insert(s.tool) }
+        open.wrappedValue.insert(id)
+        model.sessionsView = .usage
+        target.wrappedValue = id
+    }
+
+    /// 到「评审导图」里看一个 Claude Code 会话的那一棵
+    private func showReview(_ session: String) {
+        guard let i = model.state?.reviews?.firstIndex(where: { $0.session == session }) else { return }
+        if i >= ReviewMapContent.initial { allReviews.wrappedValue = true }
+        model.sessionsView = .map
+        target.wrappedValue = ReviewMapContent.anchor(session)
+    }
+
+    /// 标题、「按时间」「按金额」、「刷新」（和折合金额页的一样：统计一遍，会话也跟着更新），一句说明（数字是什么、多久以前统计的），
+    /// 「用量」「评审导图」的切换（单独一行：换过去以后还在原处）。窗口窄、一行放不下时右边的几个换到标题下面一行（同折合金额页）
     private func header(now: Double) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let map = model.sessionsViewShown == .map
+        return VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     StatsPageTitle(text: Texts.costSessionsTitle)
@@ -55,20 +97,24 @@ struct CostSessionsPage: View {
                     HStack(spacing: 10) { controls }
                 }
             }
-            Text(Texts.costSessionsSubtitle(model.state?.costTotal?.scan, scanning: model.costScanning, now: now))
+            Text(map ? Texts.reviewMapSubtitle : Texts.costSessionsSubtitle(model.state?.costTotal?.scan, scanning: model.costScanning, now: now))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if model.sessionsViewSwitchable {
+                SessionsViewPicker().padding(.top, 10)
+            }
         }
     }
 
-    /// 「按时间」「按金额」（cca 给了按金额的那一份时才有）和「刷新」
+    /// 「按时间」「按金额」（cca 给了按金额的那一份时才有）和「刷新」：只管用量
     @ViewBuilder
     private var controls: some View {
-        if model.state?.costSessionsByUSD != nil {
+        let usage = model.sessionsViewShown == .usage
+        if usage, model.state?.costSessionsByUSD != nil {
             CostSessionOrderPicker()
         }
-        if model.costEnabled {
+        if usage, model.costEnabled {
             SectionAction(model.costRefreshing ? "刷新中…" : "刷新", systemImage: "arrow.clockwise") { model.refreshCost() }
                 .disabled(model.costRefreshing)
                 .help("立即统计，并与各账号的其他设备同步")
@@ -129,11 +175,12 @@ struct CostSessionsPage: View {
             VStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, s in
                     if i > 0 { Divider().padding(.horizontal, 14) }
-                    CostSessionRow(session: s, currency: currency, now: now, open: open.wrappedValue.contains(s.id)) {
+                    CostSessionRow(session: s, currency: currency, now: now, open: open.wrappedValue.contains(s.id), showReview: showReview) {
                         withMotion(motion, .snappy(duration: 0.2)) {
                             if open.wrappedValue.contains(s.id) { open.wrappedValue.remove(s.id) } else { open.wrappedValue.insert(s.id) }
                         }
                     }
+                    .id(s.id)
                 }
             }
             .padding(.vertical, 4)
@@ -149,7 +196,22 @@ struct CostSessionsPage: View {
     }
 }
 
-/// 会话用量页的「按时间」「按金额」（AppModel.costSessionOrder）：样子同折合金额页的「周」「日」
+/// 「用量」「评审导图」（AppModel.sessionsView）
+private struct SessionsViewPicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Picker("看哪一样", selection: Binding(get: { model.sessionsView }, set: { model.sessionsView = $0 })) {
+            Text(Texts.sessionsViewUsage).tag(SessionsView.usage)
+            Text(Texts.sessionsViewMap).tag(SessionsView.map)
+        }
+        .toolPickerStyle()
+        .labelsHidden()
+        .fixedSize()
+    }
+}
+
+/// 会话用量的「按时间」「按金额」（AppModel.costSessionOrder）：样子同折合金额页的「周」「日」
 private struct CostSessionOrderPicker: View {
     @Environment(AppModel.self) private var model
 
@@ -165,7 +227,7 @@ private struct CostSessionOrderPicker: View {
     }
 }
 
-/// 侧栏「折合金额」下面那一行：会话用量（自己的图标 SessionsMark）。只在 cca 有折合金额时列（Sidebar）
+/// 侧栏「折合金额」下面那一行：会话与评审（自己的图标 SessionsMark）。只在 cca 有折合金额时列（Sidebar）
 struct CostSessionsRow: View {
     var body: some View {
         HStack(spacing: 10) {
@@ -182,7 +244,7 @@ struct CostSessionsRow: View {
     }
 }
 
-/// “会话用量”的图标：一张明细（三行，每行一个圆点、一道长短不一的线）。和折合金额、用量统计的图标一套画法（粗圆的线，线宽是边长的 0.15，
+/// “会话与评审”的图标：一张明细（三行，每行一个圆点、一道长短不一的线）。和折合金额、用量统计的图标一套画法（粗圆的线，线宽是边长的 0.15，
 /// 不带底）；颜色和折合金额的一样（琥珀渐变到玫红，左上角先掺一点白）：它是折合金额按会话分开的明细，侧栏里紧挨着它
 struct SessionsMark: View {
     var size: CGFloat = 22
@@ -206,14 +268,17 @@ struct SessionsMark: View {
     }
 }
 
-/// 一个会话一行：左边是账号的头像（只用过一个账号表里的账号时；用过几个的是金额最多的那个，认不出的是一个问号），名字是用过的账号
-/// （同 cca cost sessions 的账号那一栏），下面一行小字是目录、请求数（是哪个工具看组的标题）；右边是最后使用的时间和金额。点了展开 / 收起细节
+/// 一个会话一行：左边是账号的头像（只用过一个账号表里的账号时；用过几个的是金额最多的那个，认不出的是一个问号），标题是内容简介，评审过的后面跟一个
+/// 小标记；下面一行小字是用过的账号（同 cca cost sessions 的账号那一栏）、目录、请求数（是哪个工具看组的标题）；右边是最后使用的时间和金额。
+/// 点了展开 / 收起细节
 private struct CostSessionRow: View {
     @Environment(AppModel.self) private var model
     let session: CostSession
     let currency: String
     let now: Double
     let open: Bool
+    /// 到评审导图里看这个（Claude Code 的会话 id）
+    let showReview: (String) -> Void
     let toggle: () -> Void
     /// 鼠标在不在这一行上
     private let hovering = State(initialValue: false)
@@ -225,14 +290,22 @@ private struct CostSessionRow: View {
 
     var body: some View {
         let s = session
-        let who = Texts.costSessionAccount(s, name: name)
+        let title = Texts.costSessionTitle(s, name: name)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 HStack(spacing: 10) {
                     avatar
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(who).font(.body.weight(.medium)).lineLimit(1)
-                        let line = Texts.costSessionLine(s, path: model.displayPath)
+                        HStack(spacing: 8) {
+                            Text(title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(title == Texts.sessionUntitled ? .secondary : .primary)
+                                .lineLimit(1)
+                            if let r = s.reviewed {
+                                Tag(text: Texts.reviewedMark(r), color: Palette.review(r.last)).fixedSize().help(Texts.reviewedHelp(r, now: now))
+                            }
+                        }
+                        let line = Texts.costSessionLine(s, name: name, path: model.displayPath)
                         if !line.isEmpty {
                             Text(line)
                                 .font(.caption)
@@ -266,11 +339,16 @@ private struct CostSessionRow: View {
             .buttonStyle(.plain)
             .onHover { hovering.wrappedValue = $0 }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(who)
-            .accessibilityValue(Texts.costSessionSummary(s, currency: currency, now: now, path: model.displayPath))
+            .accessibilityLabel(title)
+            .accessibilityValue(Texts.costSessionSummary(s, currency: currency, now: now, name: name, path: model.displayPath))
             .accessibilityHint(open ? "收起这个会话的细节" : "展开这个会话的细节")
             if open { details }
         }
+    }
+
+    /// 评审的账号显示的名字
+    private func reviewer(_ t: ReviewTalk) -> String {
+        t.account.flatMap { model.state?.account(AccountRef(tool: t.tool, key: $0))?.displayName } ?? t.name ?? "无法识别账号"
     }
 
     /// 用过的账号里在账号表里的第一个（cca 排好的：金额最多的在前）
@@ -300,11 +378,15 @@ private struct CostSessionRow: View {
     /// 展开以后：左边一栏说明、右边是 cca 给的数（可以选中复制），下面几句说明和两个操作
     private var details: some View {
         let s = session
+        // 评审过的会话在导图里的那一项；是评审自己的对话时，被评审的那个会话的
+        let review = (s.reviewed != nil ? s.sessionID : s.reviewOf?.session).flatMap { id in model.state?.reviews?.first { $0.session == id } }
         let rows: [(String, String)] = [
             ("时间", Texts.costSessionSpan(s, now: now)),
             ("token", Texts.costSessionTokens(s)),
             ("模型", Texts.costSessionModels(s, currency: currency)),
             ("账号", Texts.costSessionAccounts(s, currency: currency, name: name)),
+            ("评审", Texts.costSessionReviews(s, review: review, name: reviewer)),
+            ("评审的会话", s.reviewOf.map { $0.topic ?? Texts.sessionUntitled }),
         ].compactMap { k, v in v.map { (k, $0) } }
         return VStack(alignment: .leading, spacing: 10) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
@@ -325,6 +407,9 @@ private struct CostSessionRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
+                if let review {
+                    RowAction("看评审导图", systemImage: "arrow.triangle.branch") { showReview(review.session) }
+                }
                 RowAction("复制会话 ID", systemImage: "doc.on.doc") { model.copy(s.sessionID) }
                     .help("复制这个会话的 ID：" + s.sessionID)
                 if let d = s.cwd, FileManager.default.fileExists(atPath: d) {

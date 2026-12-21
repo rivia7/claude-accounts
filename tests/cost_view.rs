@@ -6,7 +6,7 @@
 //! 只能在进程内测的几处在辅助程序自己的单元测试里（cargo test），下面各留了一行说它在哪。
 
 use kit::check::assert_has;
-use kit::harness::{self, Ctx, Module};
+use kit::harness::{self, Ctx, Module, Need};
 use kit::json::{self, Obj, Style, Value};
 use kit::proc::{Cmd, Stdio};
 use kit::py::{splitlines, truthy};
@@ -73,6 +73,7 @@ pub const MODULE: Module = Module {
         case!(scan_state),
         case!(terminal_view),
         case!(sessions_index),
+        case!(session_topics).needs(&[Need::Bin("sqlite3")]),
         case!(detection_sessions_skipped),
         // Crypto：密文的格式、和别的设备同步
         case!(old_key_later),
@@ -2715,6 +2716,88 @@ fn sessions_index(t: &mut Ctx) {
     fx.scan();
     let s3 = &fx.j["si"]["claude:s3"];
     assert_eq!((requests(s3, "m"), s3["z"].i64(), s3["c"].str()), (3, t0 + 300, deep));
+}
+
+/// 会话的内容简介（cmd/topic.rs）：Claude Code 的是会话记录里它起的标题，改过名字的是改的，都没有时是最后一次说的话；Codex 的是会话库里的
+/// 名字，没有时是第一次说的话。记录删掉了的留着以前的。评审过的会话（~/.cca/review/log）带着评了几次、最后的结果，评审自己的对话说的是它评的
+/// 哪个会话。都只在本机
+fn session_topics(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    fx.two_accounts("alice(alice@example.com)", "bob(bob@example.com)", false);
+    let line = |kind: &str, key: &str, said: &str| obj! { "type" => kind, key => said, "sessionId" => "x" };
+    let (ai, prompt) = (|s: &str| line("ai-title", "aiTitle", s), |s: &str| line("last-prompt", "lastPrompt", s));
+    let sids: Vec<String> = (1..=4).map(|n| format!("0a0a0a0a-{n}")).collect();
+    let titles = [
+        vec![prompt("把登录修好"), ai("修复登录")],
+        vec![ai("整理日志"), line("custom-title", "customTitle", "日志那一个")],
+        vec![prompt("先看看\n为什么慢")],
+        vec![],
+    ];
+    for (n, (sid, titles)) in sids.iter().zip(titles).enumerate() {
+        let mut rows = vec![owner(U1, sid), reply(t0 + 100 * n as i64, &format!("tt{n}"), sid, OPUS, &[])];
+        rows.extend(titles);
+        fsx::write(fx.proj.join(format!("{sid}.jsonl")), jl(&rows));
+    }
+    let usage = obj! {
+        "input_tokens" => 100, "cached_input_tokens" => 0, "output_tokens" => 10, "reasoning_output_tokens" => 0, "total_tokens" => 110,
+    };
+    for (n, id) in ["th-named", "th-new", "th-review"].into_iter().enumerate() {
+        let at = t0 + 100 * n as i64;
+        let meta = obj! { "id" => id, "creator_user_id" => U3, "model_provider" => "openai", "cwd" => "/work" };
+        let settings = obj! { "model" => "gpt-6-astra", "model_provider_id" => "openai" };
+        let rows = [
+            fx.codex(at, "session_meta", meta),
+            fx.codex(at, "event_msg", obj! { "type" => "thread_settings_applied", "thread_settings" => settings }),
+            fx.tokens(at + 5 + n as i64, &usage, &usage),
+        ];
+        fsx::write(fx.rollouts.join(format!("rollout-{id}.jsonl")), jl(&rows));
+    }
+    let sql = "CREATE TABLE threads (id TEXT, name TEXT, first_user_message TEXT);
+        INSERT INTO threads VALUES ('th-named', '看一下构建', '为什么编不过'), ('th-new', NULL, '加一个\n开关'), ('th-review', '', '你是评审');";
+    let made = std::process::Command::new("sqlite3").arg(fx.dev().home.join(".codex/state_5.sqlite")).arg(sql).status();
+    assert!(made.is_ok_and(|s| s.success()), "建会话库");
+    let by = obj! {
+        "tool" => "codex", "id" => "dave@example.com", "name" => "dave", "thread" => "th-review", "model" => "gpt-6.3-astra", "effort" => "xhigh",
+        "fast" => true, "count" => 2, "found" => 1, "rounds" => list![list![t0, 61, "found", 1, 0], list![t0 + 300, 30, "ok", 0, 0]],
+    };
+    let log = obj! {
+        "v" => 1, "topic" => "修复登录", "cwd" => "/work", "account" => "alice@example.com", "name" => "alice", "at" => t0 + 300, "by" => list![by],
+    };
+    let logs = fx.dev().cca.join("review/log");
+    mkdirs(&logs);
+    write(logs.join(format!("{}.json", sids[0])), &log, None);
+    fx.scan();
+
+    let run = |fx: &Scan, tool: &'static str, args: &[&str]| -> String {
+        let argv: Vec<&str> = ["cost-sessions"].iter().chain(args).copied().collect();
+        let r = fx.dev().run(&argv, &[("CCA_RO", "1"), ("CCA_TOOL", tool), ("CCA_COST", "off")]);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "cost-sessions {args:?}：{}", r.out);
+        r.out
+    };
+    let rows = |fx: &Scan, tool: &'static str| loads(&run(fx, tool, &["json", "100", "20", "time"]))["sessions"].clone();
+    let claudes = rows(&fx, "claude");
+    assert_eq!(col(&claudes, "topic"), list![Value::Null, "先看看 为什么慢", "日志那一个", "修复登录"]);
+    let (reviewed, others) = claudes.list().split_last().expect("四个会话");
+    assert_eq!(reviewed["reviewed"], obj! { "count" => 2, "found" => 1, "last" => "ok", "at_epoch" => (t0 + 300) as f64 });
+    assert!(others.iter().all(|r| !r.obj().contains_key("reviewed") && !r.obj().contains_key("review_of")));
+    let codexes = rows(&fx, "codex");
+    assert_eq!(col(&codexes, "topic"), list![Value::Null, "加一个 开关", "看一下构建"], "评审自己的对话没有自己的标题");
+    assert_eq!(codexes.list()[0]["review_of"], obj! { "session" => sids[0].as_str(), "topic" => "修复登录" });
+
+    let table = run(&fx, "claude", &["table", "200", "20", "time"]);
+    let head: Vec<&str> = table.lines().nth(1).expect("表头").split("  ").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(&head[..4], ["最后使用", "账号", "内容", "金额"], "没写目录的没有目录那一列");
+    assert!(table.contains("  日志那一个  ") && table.contains("  先看看 为什么慢  "), "{table}");
+    assert!(run(&fx, "codex", &["table", "200", "20", "time"]).contains("  评审：修复登录  "));
+
+    // 会话记录删掉了：会话还列着，简介留着上次的。经 Team 同步的里没有这些字
+    std::fs::remove_file(fx.proj.join(format!("{}.jsonl", sids[2]))).unwrap();
+    append(&fx.proj.join(format!("{}.jsonl", sids[3])), &jl(&[ai("后来有了")]));
+    fx.scan();
+    assert_eq!(col(&rows(&fx, "claude"), "topic"), list!["后来有了", "先看看 为什么慢", "日志那一个", "修复登录"]);
+    let local = fsx::read_text(fx.dev().cca.join("cost/local.json"));
+    assert!(!["修复登录", "为什么慢", "看一下构建"].iter().any(|s| local.contains(s)), "{local}");
 }
 
 /// 辅助程序里的 CostView（_gui state 的 cost、cost_total 靠它），经只给测试用的 _cost-view 看：“现在”是给定的。

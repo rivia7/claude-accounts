@@ -111,6 +111,16 @@ enum Palette {
         }
     }
 
+    /// 一次评审的结果：没问题绿、有问题红、只有待核实的橙；没评成的灰（画成空心的）
+    static func review(_ r: ReviewResult) -> Color {
+        switch r {
+        case .ok: return .green
+        case .found: return .red
+        case .suspect: return .orange
+        default: return .gray
+        }
+    }
+
     static func leak(_ s: LeakState?) -> Color {
         switch s {
         case .some(.ok): return .green

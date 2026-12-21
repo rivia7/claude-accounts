@@ -513,18 +513,29 @@ fn query_for(db: &str, script: &str, secs: f64) -> Option<String> {
 
 /// 账号目录的摘要库（`conversation_summaries.db`）里某个会话的 `(title, preview)`；没有这一行、没装 sqlite3 或读不了是 None
 pub(crate) fn summary_row(db: &str, conv: &str) -> Option<(String, String)> {
-    let ok = !conv.is_empty() && conv.len() <= 128 && conv.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if !ok || !have_sqlite3() {
-        return None;
+    summary_rows(db, &[conv]).pop().map(|(_, title, preview)| (title, preview))
+}
+
+/// 同 `summary_row`，一次问几个会话：`(会话 id, title, preview)`（只取前面几百个字），没有的不列
+pub(crate) fn summary_rows(db: &str, convs: &[&str]) -> Vec<(String, String, String)> {
+    let ok = |c: &&&str| (1..=128).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let ids: Vec<String> = convs.iter().filter(ok).map(|c| format!("'{c}'")).collect();
+    if ids.is_empty() || !have_sqlite3() {
+        return Vec::new();
     }
+    let col = |name: &str| format!("hex(substr(coalesce({name}, ''), 1, 1000))");
     let script = format!(
-        ".timeout 1000\n.mode list\n\
-         select hex(coalesce(title, '')), hex(coalesce(preview, '')) from conversation_summaries where conversation_id = '{conv}' limit 1;\n"
+        ".timeout 1000\n.mode list\nselect conversation_id, {}, {} from conversation_summaries where conversation_id in ({});\n",
+        col("title"),
+        col("preview"),
+        ids.join(",")
     );
-    let out = query_for(db, &script, 2.0)?;
-    let line = out.lines().next()?;
-    let (t, p) = line.split_once('|')?;
-    Some((String::from_utf8(unhex(t)?).ok()?, String::from_utf8(unhex(p)?).ok()?))
+    let text = |h: &str| String::from_utf8(unhex(h)?).ok();
+    let row = |line: &str| {
+        let mut parts = line.splitn(3, '|');
+        Some((parts.next()?.to_string(), text(parts.next()?)?, text(parts.next()?)?))
+    };
+    query_for(db, &script, 2.0).unwrap_or_default().lines().filter_map(row).collect()
 }
 
 /// steps 里状态是「等着你」的那一步（CORTEX_STEP_STATUS_WAITING：agy 1.5.30 的枚举，问题、确认框弹在终端里等你的时候）

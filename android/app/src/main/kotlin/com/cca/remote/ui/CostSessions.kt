@@ -1,12 +1,15 @@
-// 会话用量（iPhone 的 CostSessionsView，照 Mac App 的 CostSessionsPage；折合金额页上那一行点进来）：各台电脑放上来的会话（cost.sessions：近 14 天、
-// 每台电脑每种工具最多 20 个）按工具分组（Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；
-// 「按金额」换成各台电脑按金额挑的 cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列 initial 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，
-// 免得当成「远程会话」。会话只记在那台电脑上，不经 Team 同步；数字都是电脑上的 cca 算好的，这里只排版。顶上的提示卡片在 A11
+// 「会话与评审」（iPhone 的 CostSessionsView，照 Mac App 的 CostSessionsPage；折合金额页上那一行点进来）：「用量」和「评审导图」，上面左边切换，记着
+// 选的（AppState.sessionsMode）；电脑上的 cca 都没有并行评审时只有用量，不给切换。用量：各台电脑放上来的会话（cost.sessions：近 14 天、每台电脑每种工具
+// 最多 20 个）按工具分组（Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的），标题是会话的内容简介；
+// 「按金额」换成各台电脑按金额挑的 cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列 initial 个，「显示全部」列出全部。点一行展开：
+// 起止时间、请求、token、模型、评审。评审导图在 ReviewMap.kt。只是记录，接不进会话：不叫「会话」，免得当成「远程会话」。会话只记在那台电脑上，
+// 不经 Team 同步；数字都是电脑上的 cca 算好的，这里只排版
 package com.cca.remote.ui
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +40,7 @@ import com.cca.remote.model.CostSessionGroup
 import com.cca.remote.model.CostSessionItem
 import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.Pages
+import com.cca.remote.model.SessionsMode
 import com.cca.remote.model.Tip
 import com.cca.remote.model.hostStatuses
 
@@ -46,36 +50,74 @@ fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
     val hostList = state.hostStatuses()
     // 电脑都没放上来按金额挑的那一份时照样按时间、不给选
     val offerUSD = Pages.costSessionsOfferUSD(hostList)
+    // 电脑上的 cca 都没有并行评审时只有用量；折合金额都没放上来（关着）时只有导图
+    val offerMap = Pages.reviewsOffered(hostList)
+    val hasCost = hostList.any { it.second.cost != null }
+    val map = offerMap && (state.sessionsMode == SessionsMode.Map || !hasCost)
     val found = Pages.costSessions(hostList, if (offerUSD) state.costSessionOrder else CostSessionOrder.Time)
     val machines = found.groups.flatMap { g -> g.items.map { it.peer.pid } }.toSet().size > 1
-    // 展开了的会话（CostSessionItem.id）、列出全部的组（工具）
+    // 展开了的会话（CostSessionItem.id）、列出全部的组（工具）；导图点开了的评审（ReviewMap.talkID）、列出全部
     var open by rememberSaveable { mutableStateOf(listOf<String>()) }
     var showAll by rememberSaveable { mutableStateOf(listOf<String>()) }
-    // 演示模式截图（TestDriver 的 cost-sessions）：展开一个（头一个按同系列估算的，没有就是头一个），看细节和说明排得下
+    var openReviews by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var allReviews by rememberSaveable { mutableStateOf(false) }
+    // 演示模式截图（TestDriver 的 cost-sessions、review-map）：展开一个（用量是头一个按同系列估算的，没有就是头一个；导图是头一个会话的第一个评审），
+    // 看细节和说明排得下
     LaunchedEffect(state.costSessionsOpenOne, found) {
         if (!state.costSessionsOpenOne) return@LaunchedEffect
         val all = found.groups.flatMap { it.items }
         val pick = all.firstOrNull { it.session.estimated } ?: all.firstOrNull() ?: return@LaunchedEffect
         model.setCostSessionsOpenOne(false)
         open = listOf(pick.id)
+        Pages.reviews(hostList).items.firstOrNull()?.let { openReviews = listOf(ReviewMap.talkID(it, 0)) }
     }
     val guide by model.guide.state.collectAsState()
     PushedPage(model, state, Texts.costSessionsTitle, back) {
         pageItem("subtitle", top = 8.dp) {
-            Text(Texts.costSessionsSubtitle(hostList.mapNotNull { it.second.cost }, now), style = Type.callout, color = palette.secondary)
+            Text(
+                if (map) Texts.reviewMapSubtitle else Texts.costSessionsSubtitle(hostList.mapNotNull { it.second.cost }, now),
+                style = Type.callout,
+                color = palette.secondary,
+            )
         }
-        // 「按时间」「按金额」：有电脑放了按金额挑的那一份才有，靠右，和 iPhone 一样另起一项（上下隔 22）
-        if (offerUSD) {
+        // 左边「用量」「评审导图」，右边「按时间」「按金额」（有电脑放了按金额挑的那一份才有）：和 iPhone 一样另起一项（上下隔 22）。
+        // 字放得很大、一行放不下时（iPhone 的分段按钮不跟着字变宽）上下两行
+        val modes = offerMap && hasCost
+        val orders = offerUSD && !map
+        if (modes || orders) {
             pageItem("order", top = 22.dp) {
-                Row(Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.weight(1f))
-                    CostSessionOrderPicker(state.costSessionOrder) { model.setCostSessionOrder(it) }
-                }
+                val mode: @Composable () -> Unit = { if (modes) SessionsModePicker(state.sessionsMode) { model.setSessionsMode(it) } }
+                val order: @Composable () -> Unit = { if (orders) CostSessionOrderPicker(state.costSessionOrder) { model.setCostSessionOrder(it) } }
+                FirstThatFits(
+                    Modifier.fillMaxWidth(),
+                    {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            mode()
+                            Spacer(Modifier.weight(1f))
+                            order()
+                        }
+                    },
+                    {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            mode()
+                            order()
+                        }
+                    },
+                )
             }
         }
-        tipItem(model, guide, Tip.CostSessions, Texts.costSessionsTip, top = 22.dp)
+        if (!map) tipItem(model, guide, Tip.CostSessions, Texts.costSessionsTip, top = 22.dp)
         if (state.fetchedAt == null && hostList.isEmpty()) {
             pageItem("querying", top = 22.dp) { Querying() }
+            return@PushedPage
+        }
+        if (map) {
+            reviewMapItems(
+                model, state, hostList, guide, now, allReviews, openReviews,
+                toggleAll = { allReviews = !allReviews },
+                toggle = { id -> openReviews = if (id in openReviews) openReviews - id else openReviews + id },
+            )
+            pageItem("uploaded", top = 22.dp) { UploadedLine(state, now) }
             return@PushedPage
         }
         if (found.leftOut.isNotEmpty()) pageItem("left-out", top = 22.dp) { InfoLabel(Texts.costSessionsLeftOut(found.leftOut.map { it.name })) }
@@ -111,7 +153,12 @@ fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
     }
 }
 
-/** 会话用量页的「按时间」「按金额」（Mac App 的 CostSessionOrderPicker；AppState.costSessionOrder）：样子同折合金额页的「周」「日」 */
+/** 「用量」「评审导图」（Mac App 的 SessionsViewPicker；AppState.sessionsMode） */
+@Composable
+private fun SessionsModePicker(mode: SessionsMode, onChange: (SessionsMode) -> Unit) =
+    SegmentedChoice(listOf(SessionsMode.Usage to Texts.sessionsViewUsage, SessionsMode.Map to Texts.sessionsViewMap), mode, "看哪一样", onChange)
+
+/** 会话用量的「按时间」「按金额」（Mac App 的 CostSessionOrderPicker；AppState.costSessionOrder）：样子同折合金额页的「周」「日」 */
 @Composable
 private fun CostSessionOrderPicker(order: CostSessionOrder, onChange: (CostSessionOrder) -> Unit) =
     SegmentedChoice(listOf(CostSessionOrder.Time to "按时间", CostSessionOrder.Usd to "按金额"), order, "会话的排序", onChange)
@@ -127,6 +174,8 @@ object CostSessions {
             "请求" to Texts.costSessionRequests(s),
             "token" to Texts.costSessionTokens(s),
             "模型" to Texts.costSessionModels(s),
+            "评审" to s.reviewed?.let { Texts.reviewedHelp(it) },
+            "评审的会话" to Texts.costSessionReviewOf(s),
         ).mapNotNull { (k, v) -> v?.let { k to it } }
 }
 
@@ -161,20 +210,20 @@ private fun CostSessionGroupView(
 }
 
 /**
- * 一个会话一行（Mac App 的 CostSessionRow）：左边是账号的头像（认不出是哪个账号的、没放上来的是一个问号），名字是用过的账号，下面一行
- * 小字是哪台电脑（几台电脑时）、目录（长的折成两行；是哪个工具看组的标题）；右边是金额，下面是最后使用的时间。点了展开 / 收起细节：
- * 时间、请求、token、模型和几句说明
+ * 一个会话一行（Mac App 的 CostSessionRow）：左边是账号的头像（认不出是哪个账号的、没放上来的是一个问号），标题是内容简介（长的折成两行；以前的
+ * cca 没有，写用过的账号），下面一行小字是哪台电脑（几台电脑时）、用过的账号、目录（是哪个工具看组的标题），评审过的再有一个小标记；右边是金额，
+ * 下面是最后使用的时间。点了展开 / 收起细节：时间、请求、token、模型、评审和几句说明
  */
 @Composable
 private fun CostSessionRow(item: CostSessionItem, machines: Boolean, now: Double, open: Boolean, toggle: () -> Unit) {
     val p = palette
     val s = item.session
-    val who = Texts.costSessionAccount(item)
+    val title = Texts.costSessionTitle(item)
     val lines = CostSessions.detailLines(s, now)
     // Codex 的自动审查用的模型（那台电脑的 cost_review 给的）
     val notes = Texts.costSessionNotes(s, item.review)
     val spoken = buildList {
-        add(Texts.costSessionSummary(s, now, if (machines) item.peer.name else null))
+        add(Texts.costSessionSummary(item, now, machines))
         if (open) {
             addAll(lines.map { (k, v) -> k + " " + v })
             addAll(notes)
@@ -184,7 +233,7 @@ private fun CostSessionRow(item: CostSessionItem, machines: Boolean, now: Double
         Modifier.fillMaxWidth()
             .clickable(onClickLabel = if (open) "收起这个会话的细节" else "展开这个会话的细节", role = Role.Button, onClick = toggle)
             .clearAndSetSemantics {
-                contentDescription = who
+                contentDescription = title
                 stateDescription = spoken
             }
             .animateContentSize()
@@ -195,9 +244,13 @@ private fun CostSessionRow(item: CostSessionItem, machines: Boolean, now: Double
             // 不画在用的绿点：说的是这个会话，不是账号现在在不在用
             item.account?.let { AccountAvatar(it, StatsColumns.avatar, dot = false) } ?: QuestionAvatar()
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(who, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    title, style = Type.body, fontWeight = FontWeight.Medium, color = if (title == Texts.sessionUntitled) p.secondary else p.primary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 val line = Texts.costSessionLine(item, machines)
                 if (line.isNotEmpty()) Text(line, style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                s.reviewed?.let { Box(Modifier.padding(top = 2.dp)) { Tag(Texts.reviewedMark(it), color = p.review(it.last)) } }
             }
             // 一周以前的只写日期（几点在展开以后的「时间」里）：右边这一列窄些，左边的目录才排得下
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {

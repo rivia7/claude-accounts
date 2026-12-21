@@ -1318,7 +1318,7 @@ fn file_stamp(p: &str) -> String {
     std::fs::metadata(p).ok().map_or_else(String::new, |m| format!("{}:{}:{}", m.size(), m.mtime(), m.mtime_nsec()))
 }
 
-fn pbtxt_file_title(p: &str) -> Option<String> {
+pub(crate) fn pbtxt_file_title(p: &str) -> Option<String> {
     let mut raw = Vec::new();
     std::fs::File::open(p).ok()?.take(64 << 10).read_to_end(&mut raw).ok()?;
     pbtxt_title(&raw).and_then(|t| clean_topic(&t))

@@ -2,6 +2,7 @@
 //! 移植出来的代码只经这一层做这些事，不直接用 Rust 标准库或别的库里“差不多”的东西：差一点，文件和摘要就对不上。
 
 pub mod base64;
+pub mod dirfd;
 pub mod fail;
 pub mod fs;
 pub mod gzip;

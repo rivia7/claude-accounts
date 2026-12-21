@@ -398,7 +398,8 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `session_limit`（4.0.22 起，`i`：项（`max`、`gap`、`acct`、`burst`、`global`），`x`：0 起的整数，0 是不限：官方账号的会话限制，`cca session-limits 项 数`，
     docs/dev/usage.md「命令行会话登记」；超出那一项能设的范围、不认识的项是 `bad`；手机只在「账号的状态」里有 `session_limits` 时给，旧版 cca 不认、回 `bad`）、
     `reviewer`（新加的，`on`：`true` 带 `a`（一个 ChatGPT、Gemini 账号）、`false` 不带：那台机器的 Claude Code 会话每做完一轮请哪个账号评审、不评审，`cca reviewer 工具:账号目录名|off`，docs/dev/review.md；
-    Claude 账号是 `unsupported`；手机只在「账号的状态」里有 `reviewer` 时给，旧版 cca 不认、回 `bad`）、
+    `true` 时还可以带 `m`（模型，最多 64 个字符，没有空白）、`e`（`low`、`medium`、`high`、`xhigh`、`max`）、`f`（快速模式：`true`、`false`），都可以是 `"default"`（改回默认的）：给哪几样就换哪几样，`cca reviewer 工具:账号目录名 --model m --effort e --fast on|off`，
+    样子不对是 `bad`；手机只在「账号的状态」的 `reviewer` 里有 `choices` 时给这三样；Claude 账号是 `unsupported`；手机只在「账号的状态」里有 `reviewer` 时给，旧版 cca 不认、回 `bad`）、
     `relay`、`relay_prefer`、`relay_speed`、`relay_ip`、`relay_test`（新加的，这个配对所在的 Team 的代理中转，docs/dev/relay.md；`w`：哪一边，`router` 是路由器上的、`local` 是内置代理的；`n`：哪个中转，「账号的状态」里 `relay` 那一边的一个 `id`，
     6 个小写十六进制字符）：`relay`（`n` 还可以是 `direct`：网络直连）换着用，`cca relay use`；`relay_prefer`（不带 `n`；「账号的状态」里
     `relay` 那一边有 `away` 时才有意义）几个 Team 都要经中转连的节点优先用这个配对的 Team 的中转，`cca relay prefer`；`relay_speed`（只有走 Cloudflare 的）在那台机器上测速、挑优选 IP，`cca relay speedtest`；`relay_ip`（只有走 Cloudflare 的，
@@ -413,7 +414,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、
     别的同意项）。恢复账号浏览器的资料（`browser_restore`）一样：`"item":"browser_restore"`，同意了带 `"g":"browser_restore"` 再发一次（范围是这个账号的目录名和那一份备份的编号）；换浏览器的配置（`browser_config`）也是：`"item":"browser_config"`、`"g":"browser_config"`（范围是目录名和换成哪一种，`set` 的是目录名、机型和系统）。删除 Team 不再分配的账号（`team_rm`）一样：`"item":"dropped_delete"`，同意了带 `"g":"dropped_delete"` 再发一次（范围是这个账号的目录名）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
     手机上同意了带着 `"s"` 再发一次；单子变了（账号刚改过）还是对不上，回 `changed`。做完了的那一份可能另有 `"text"`（cca 做完说的那句：一起恢复默认别名（3.8.6 起）是改了几个、本来就是的几个、
-    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；`reviewer` 是请谁评审、对话发给谁，或者关掉了；`browser_…` 的那几样是备份好了多大、换成了哪一份、之后怎样，`browser_backup_all` 是备份好了几个、几个在云端也有了；`relay`、`relay_prefer`、`relay_speed`、`relay_ip` 是之后怎么连，`relay_test` 是测出来的延迟；别的不给）。
+    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；`reviewer` 是请谁评审、用什么模型、对话发给谁，或者关掉了；`browser_…` 的那几样是备份好了多大、换成了哪一份、之后怎样，`browser_backup_all` 是备份好了几个、几个在云端也有了；`relay`、`relay_prefer`、`relay_speed`、`relay_ip` 是之后怎么连，`relay_test` 是测出来的延迟；别的不给）。
     `swarm_board` 做完的那一份另有 `"board":{"latest":最新的编号,"more":没给的条数,"entries":[…]}`（最新的最多 60 条，每条的字段同 macos/PROTOCOL.md 9.6 的 `swarm board --json`），
     带 `e` 的是 `"entry":{…,"full_text":全文}`；`swarm_route` 的另有 `"route":{…}`（同 9.6 的 `swarm route --show --json`）。`code`：`denied`（这台手机现在不能管理）、`rate`、`running`（那台机器上正在做另一样）、`no_account`（没有这个账号了；查用量时一个能查的都没有也是）、
     `changed`（排序时手机说的不是现在这几个：刷新再排；一起恢复默认别名时手机看到的过时了、同意的那张单子不是现在这张：刷新再选）、`unsupported`（这个账号做不了这一项：查不了用量、

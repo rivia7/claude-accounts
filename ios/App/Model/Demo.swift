@@ -147,10 +147,24 @@ final class DemoBackend: Backend {
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
             guard HostReviewer.tools.contains(x.tool) else { return .refused(code: "unsupported", text: "") }
-            let who = "\(Texts.toolName(x.tool))（\(x.name)）"
-            guard before != a else { return .done(text: "本来就是：" + who) }
+            let used = tweaks.reviewerUsed(peer.pid, x.tool)
+            let who = "\(Texts.toolName(x.tool))（\(x.name)）", what = "用 " + Texts.reviewerKnobs(model: used.model, effort: used.effort, fast: used.fast)
+            guard before != a else { return .done(text: "本来就是：\(who)，\(what)") }
             tweaks.reviewer[peer.pid] = a
-            return .done(text: "以后启动的 Claude Code 会话每做完一轮，请 \(who)评审：每一轮的对话会发给 \(x.tool == "agy" ? "Google" : "OpenAI")，用这个账号的额度")
+            return .done(text: (before == nil ? "以后启动的 Claude Code 会话每做完一轮" : "以后每做完一轮")
+                + "，请 \(who)评审，\(what)：每一轮的对话会发给 \(x.tool == "agy" ? "Google" : "OpenAI")，用这个账号的额度")
+        case .reviewerKnob(let a, let k):
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            guard let x = st?.accounts.first(where: { $0.id == a }), tweaks.reviewer[peer.pid] == a else { return .refused(code: "no_account", text: "") }
+            let usual = DemoTweaks.reviewerUsual(x.tool)
+            var used = tweaks.reviewerUsed(peer.pid, x.tool)
+            switch k {
+            case .model(let m): used.model = m ?? usual.model
+            case .effort(let e): used.effort = e ?? usual.effort
+            case .fast(let f): used.fast = f ?? usual.fast
+            }
+            tweaks.reviewerKnobs[peer.pid + "|" + x.tool] = used
+            return .done(text: "评审改用 " + Texts.reviewerKnobs(model: used.model, effort: used.effort, fast: used.fast) + "：开着的会话从下一次评审起用它")
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
             tweaks.names[a] = t.isEmpty ? nil : t
@@ -618,6 +632,7 @@ enum DemoAccounts {
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
             doc["reviewer"] = tweaks.reviewerDoc(pid, accounts: doc["accounts"] as? [[String: Any]] ?? [])
+            doc["reviews"] = reviews(now)
             doc["browser_macs"] = macsDoc()
             // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）
             doc["browser_all"] = true
@@ -1045,13 +1060,14 @@ enum DemoAccounts {
     }
 
     /// 那台电脑上的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
-    /// 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上五个（有一个按同系列估算的新模型、一个认不出是
-    /// 哪个账号的，最早的那个金额最多：按金额排在最前面），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
+    /// 模型, 内容简介, 评审]，最后使用的在前；「会话与评审」页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上六个（有一个按同系列估算的新模型、
+    /// 一个认不出是哪个账号的也没有标题，最早的那个金额最多：按金额排在最前面；三个评审过，Codex 的一个是评审自己的对话），MacBook Air 上三个
+    /// （Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
     private static func sessions(_ pid: String, now: Double) -> [[Any]] {
         func row(_ tool: String, _ account: Int?, _ dir: String?, _ first: Double, _ last: Double, _ cents: Int, _ requests: Int,
-                 _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]]) -> [Any] {
+                 _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]], topic: String? = nil, review: Any? = nil) -> [Any] {
             [tool, account.map { id($0) as Any } ?? NSNull(), dir ?? NSNull(), (now - first).rounded(), (now - last).rounded(), cents, requests,
-             tokens, mark, gap, unpriced, models]
+             tokens, mark, gap, unpriced, models, topic ?? NSNull(), review ?? NSNull()]
         }
         func model(_ name: String, _ cents: Int, _ requests: Int, unpriced: Int = 0, pricedAs: String? = nil) -> [Any] {
             [name, cents, requests, unpriced, pricedAs ?? NSNull()]
@@ -1059,22 +1075,49 @@ enum DemoAccounts {
         if pid.hasPrefix("a1") {
             return [
                 row("claude", 1, "~/srv/api", 2 * 3600 + 640, 90, 1243, 186, [41230, 98211, 8_233_190, 412_003],
-                    models: [model("claude-opus-5-5", 1190, 160), model("claude-haiku-4-5", 53, 26)]),
-                row("codex", 2, "~/notes", 25 * 60, 300, 186, 40, [30000, 12000, 50000, 0], models: [model("gpt-6-astra", 186, 40)]),
+                    models: [model("claude-opus-5-5", 1190, 160), model("claude-haiku-4-5", 53, 26)],
+                    topic: "给订单接口加幂等键", review: [6, 2, "o"] as [Any]),
+                row("codex", 2, "~/srv/api", 2 * 3600 + 600, 95, 412, 58, [96000, 21000, 1_140_000, 0], models: [model("gpt-6.3-astra", 412, 58)],
+                    review: "给订单接口加幂等键"),
+                row("codex", 2, "~/notes", 25 * 60, 300, 186, 40, [30000, 12000, 50000, 0], models: [model("gpt-6-astra", 186, 40)],
+                    topic: "整理上周的会议记录"),
                 row("claude", 3, "~/Projects/docs", 50 * 60, 1200, 320, 54, [120_000, 45000, 2_400_000, 160_000], mark: 1,
-                    models: [model("claude-sonnet-5-6", 300, 50, pricedAs: "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)]),
+                    models: [model("claude-sonnet-5-6", 300, 50, pricedAs: "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)],
+                    topic: "把安装说明改成三步，配上截图", review: [5, 1, "s"] as [Any]),
                 row("claude", nil, nil, 9 * 86400, 9 * 86400 - 300, 2, 3, [3000, 300, 0, 0], models: [model("claude-haiku-4-5", 2, 3)]),
                 row("claude", 1, "~/srv/migrate", 10 * 86400 + 5400, 10 * 86400, 4820, 412, [120_400, 301_822, 30_210_988, 1_288_410],
-                    models: [model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)]),
+                    models: [model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)],
+                    topic: "把用户表拆成两张，迁移数据", review: [14, 5, "x"] as [Any]),
             ]
         }
         return [
             row("agy", 5, nil, 6 * 3600, 5 * 3600, 640, 18, [210_000, 9000, 1_300_000, 0],
-                models: [model("gemini-3-pro", 590, 14), model("gemini-3-flash", 50, 4)]),
+                models: [model("gemini-3-pro", 590, 14), model("gemini-3-flash", 50, 4)], topic: "画登录流程的示意图"),
             row("claude", 4, "~/Projects/site", 86400 + 3600, 86400 - 1800, 905, 120, [88000, 61000, 5_100_000, 230_000], gap: 120,
-                models: [model("claude-opus-5-5", 905, 120)]),
+                models: [model("claude-opus-5-5", 905, 120)], topic: "首页改版：导航和页脚"),
             row("codex", 6, "~/scratch", 3 * 86400, 3 * 86400 - 2400, 0, 2, [2000, 400, 0, 0], mark: 2, unpriced: 2,
-                models: [model("gpt-new-9", 0, 2, unpriced: 2)]),
+                models: [model("gpt-new-9", 0, 2, unpriced: 2)], topic: "试试新模型"),
+        ]
+    }
+
+    /// 工作室的 Mac mini 上评审过的会话（宿主的 reviews_doc：[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型,
+    /// 思考强度, 快速模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…]]）：和上面评审过的三个会话对得上；中间那个先请的是已经不在
+    /// 列表里的 Antigravity 账号，后来换成了「个人」
+    private static func reviews(_ now: Double) -> [[Any]] {
+        func round(_ ago: Double, _ r: String, _ confirmed: Int = 0, _ suspects: Int = 0) -> [Any] { [(now - ago).rounded(), r, confirmed, suspects] }
+        func codex(_ count: Int, _ found: Int, _ rounds: [[Any]]) -> [Any] {
+            ["codex", id(2), NSNull(), "gpt-6.3-astra", "xhigh", 1, count, found, rounds]
+        }
+        return [
+            [id(1), NSNull(), "给订单接口加幂等键", "~/srv/api", (now - 95).rounded(),
+             [codex(6, 2, [round(7800, "o"), round(6100, "f", 2, 1), round(4300, "f", 1), round(2700, "s", 0, 1), round(1300, "o"), round(95, "o")])]],
+            [id(3), NSNull(), "把安装说明改成三步，配上截图", "~/Projects/docs", (now - 1240).rounded(),
+             [["agy", NSNull(), "旧的 Gemini", "gemini-4-carbon", "high", 0, 2, 1, [round(2900, "o"), round(2500, "f", 1)]],
+              codex(3, 0, [round(2100, "o"), round(1700, "o"), round(1240, "s", 0, 2)])]],
+            [id(1), NSNull(), "把用户表拆成两张，迁移数据", "~/srv/migrate", (now - 10 * 86400 - 120).rounded(),
+             [codex(14, 5, (0..<8).map { i in
+                 round(10 * 86400 + 120 + Double(7 - i) * 640, ["o", "f", "o", "o", "f", "s", "o", "x"][i], [0, 1, 0, 0, 3, 0, 0, 0][i], i == 5 ? 1 : 0)
+             })]],
         ]
     }
 
@@ -1200,8 +1243,10 @@ struct DemoTweaks {
     var fpThreshold: [String: Int] = [:]
     /// 会话限制（电脑|项 → 数；没改过的是 cca 默认的）
     var sessionLimits: [String: Int] = [:]
-    /// 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的）
-    var reviewer: [String: String] = [:]
+    /// 并行评审请哪个账号（电脑 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 请着「个人」（ChatGPT）
+    var reviewer: [String: String] = [String(repeating: "a1", count: 16): DemoAccounts.id(2)]
+    /// 评审用的模型、思考强度、快速模式（电脑|工具；没改过的照 reviewerUsual）
+    var reviewerKnobs: [String: ReviewerKnobs] = [:]
     /// 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的）
     var route: [String: [String: [String]]] = [:]
     /// 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份
@@ -1259,10 +1304,22 @@ struct DemoTweaks {
          "tools": Dictionary(uniqueKeysWithValues: AccountShelf.knownTools.map { ($0, fpThreshold[pid + "|" + $0] ?? 60) })]
     }
 
-    /// 那台电脑的并行评审请哪个账号（宿主的 reviewer，status.rs 的 reviewer_of）
+    /// 评审默认用的模型、思考强度、快速模式（和 cca 的 review.rs 一样）
+    static func reviewerUsual(_ tool: String) -> ReviewerKnobs {
+        tool == "agy" ? ReviewerKnobs(model: "gemini-4-carbon", effort: "high") : ReviewerKnobs(model: "gpt-6.3-astra", effort: "xhigh", fast: true)
+    }
+
+    func reviewerUsed(_ pid: String, _ tool: String) -> ReviewerKnobs { reviewerKnobs[pid + "|" + tool] ?? Self.reviewerUsual(tool) }
+
+    /// 那台电脑的并行评审请哪个账号、用什么模型、能换成哪些（宿主的 reviewer，status.rs 的 reviewer_of）
     func reviewerDoc(_ pid: String, accounts: [[String: Any]]) -> [String: Any] {
         guard let id = reviewer[pid], let a = accounts.first(where: { $0["id"] as? String == id }), let tool = a["tool"] as? String else { return ["on": false] }
-        return ["on": true, "tool": tool, "id": id]
+        func doc(_ k: ReviewerKnobs) -> [String: Any] { ["model": k.model ?? NSNull(), "effort": k.effort ?? NSNull(), "fast": k.fast] }
+        let models = tool == "agy" ? ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]
+            : ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol"]
+        let used = doc(reviewerUsed(pid, tool))
+        return used.merging(["on": true, "tool": tool, "id": id, "default": doc(Self.reviewerUsual(tool)),
+                             "choices": ["models": models, "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": tool != "agy"]]) { $1 }
     }
 
     /// 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样）

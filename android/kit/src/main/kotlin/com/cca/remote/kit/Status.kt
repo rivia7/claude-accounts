@@ -1089,6 +1089,15 @@ data class HostStatus(
     val sessionLimits: HostSessionLimits? = null,
     /** 那台电脑的并行评审请哪个账号（PROTOCOL 2.2 的 config.reviewer）：远程管理的菜单里换它；旧版的宿主不给是 null（不放这一项） */
     val reviewer: HostReviewer? = null,
+    /** 评审用的模型、思考强度、快速模式，能换成哪些（Review.kt）：评审账号这台手机看得到时才有；旧版的宿主不给是 null（菜单里只能换账号） */
+    val reviewerKnobs: HostReviewerKnobs? = null,
+    /**
+     * 那台电脑上并行评审评过的会话（宿主的 reviews_doc：最多 10 个，最后评审的在前）：「评审导图」。没评过、旧版的宿主没给、太长没放
+     * （reviewsLeftOut）时是空的；折合金额关着也有
+     */
+    val reviews: List<HostReview> = emptyList(),
+    /** 太长、放不下，没带评过的会话（宿主给的 `"reviews": false`） */
+    val reviewsLeftOut: Boolean = false,
     /** 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，cca 4.1.0 起）：有账号能指定时才有 */
     val macs: HostMacs? = null,
     /**
@@ -1132,6 +1141,7 @@ data class HostStatus(
         fun fromJson(j: Map<String, Any?>, age: Double, received: Double): HostStatus? {
             if (jsonInt(j["v"]) != 1L) return null
             val seen = HashSet<String>()
+            val reviewer = HostReviewer.fromJson(j["reviewer"])
             return HostStatus(
                 machine = clean(j["machine"], 48),
                 accounts = (jsonArray(j["accounts"]) ?: emptyList()).take(maxAccounts)
@@ -1155,7 +1165,10 @@ data class HostStatus(
                 costReview = HostCostReview.fromJson(j["cost_review"]),
                 fpThreshold = HostFpThreshold.fromJson(j["fp_threshold"]),
                 sessionLimits = HostSessionLimits.fromJson(j["session_limits"]),
-                reviewer = HostReviewer.fromJson(j["reviewer"]),
+                reviewer = reviewer,
+                reviewerKnobs = if (reviewer?.accountID == null) null else HostReviewerKnobs.fromJson(j["reviewer"]),
+                reviews = HostReview.list(j["reviews"]),
+                reviewsLeftOut = jsonBool(j["reviews"]) == false,
                 macs = HostMacs.fromJson(j["browser_macs"]),
                 browserAll = jsonBool(j["browser_all"]) == true,
                 relays = HostRelay.list(j["relay"]),

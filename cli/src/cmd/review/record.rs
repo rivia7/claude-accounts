@@ -254,6 +254,11 @@ impl Record {
         Some(Part { from, to, rows, asks, back, diff: String::new() })
     }
 
+    /// 到现在为止的记录（只留最后的）和到哪一行：用户问评审、它还什么都没看过时给它看的
+    pub fn so_far(&self) -> (String, usize) {
+        (last_entries(&self.text(self.gone, self.end()), BACK).to_string(), self.end())
+    }
+
     /// 评到了 to
     pub fn reviewed(&mut self, to: usize) {
         self.done = Some(to);

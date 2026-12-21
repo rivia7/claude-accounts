@@ -793,8 +793,8 @@ data class HostRemovedShare(
 
 /**
  * 那台电脑上最近的一个会话（宿主的 sessions_doc 给的一项：`[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写],
- * 记号, 其中补上的美分, 没算钱的请求数, [模型…]]`，取自 cca 的 cost_sessions，PROTOCOL 2.2）。不带会话的编号（手机上用不上：续接要在电脑上）。
- * 开始晚于最后的当作同一刻，金额、次数负的算 0，认不出的记号是 0
+ * 记号, 其中补上的美分, 没算钱的请求数, [模型…], 内容简介, 评审]`，取自 cca 的 cost_sessions，PROTOCOL 2.2；后面没有的几样不写）。不带会话的编号
+ * （手机上用不上：续接要在电脑上）。开始晚于最后的当作同一刻，金额、次数负的算 0，认不出的记号是 0
  */
 class HostSession(
     /** claude、codex、agy */
@@ -814,6 +814,12 @@ class HostSession(
     unpricedRequests: Long = 0,
     /** 金额最多的几个模型（cca 给的，最多 3 个，金额多的在前） */
     val models: List<HostSessionModel> = emptyList(),
+    /** 内容简介（会话的标题，没有标题的是说的头一句、最后一句）；没有的、以前的宿主没给的是 null */
+    val topic: String? = null,
+    /** 并行评审评过它（Claude Code 的会话）；没评过的是 null */
+    val reviewed: SessionReviewed? = null,
+    /** 这是评审自己的对话：评的那个会话的内容简介（说不出来的是 ""）；不是评审的对话是 null */
+    val reviewOf: String? = null,
     /** 在那台电脑给的列表（sessions 或者 sessions_by_usd）里第几个（宿主排好的先后） */
     val index: Long,
 ) {
@@ -848,15 +854,20 @@ class HostSession(
         other is HostSession && tool == other.tool && account == other.account && dir == other.dir && firstEpoch == other.firstEpoch &&
             lastEpoch == other.lastEpoch && cents == other.cents && requests == other.requests && tokens == other.tokens &&
             mark == other.mark && gapCents == other.gapCents && unpricedRequests == other.unpricedRequests && models == other.models &&
-            index == other.index
+            topic == other.topic && reviewed == other.reviewed && reviewOf == other.reviewOf && index == other.index
 
-    override fun hashCode(): Int = listOf(tool, account, dir, cents, requests, tokens, mark, gapCents, unpricedRequests, models, index).hashCode()
+    override fun hashCode(): Int =
+        listOf(tool, account, dir, cents, requests, tokens, mark, gapCents, unpricedRequests, models, topic, reviewed, reviewOf, index).hashCode()
 
     override fun toString(): String =
         "HostSession(tool=$tool, account=$account, dir=$dir, firstEpoch=$firstEpoch, lastEpoch=$lastEpoch, cents=$cents, requests=$requests, " +
-            "tokens=$tokens, mark=$mark, gapCents=$gapCents, unpricedRequests=$unpricedRequests, models=$models, index=$index)"
+            "tokens=$tokens, mark=$mark, gapCents=$gapCents, unpricedRequests=$unpricedRequests, models=$models, topic=$topic, " +
+            "reviewed=$reviewed, reviewOf=$reviewOf, index=$index)"
 
     companion object {
+        /** 内容简介最多认几个字（宿主的 TOPIC_PHONE 还有富余） */
+        const val topicMax = 80
+
         /** 宿主给的一项；不是数组、没有工具、没有最后的时间的不要；模型里不像样的不要。以后在后面加的几样不管 */
         fun fromJson(x: Any?, index: Long): HostSession? {
             val l = jsonArray(x) ?: return null
@@ -878,6 +889,9 @@ class HostSession(
                 gapCents = if (l.size > 9) costCents(l[9]) else 0L,
                 unpricedRequests = if (l.size > 10) costCount(l[10]) else 0L,
                 models = if (l.size > 11) (jsonArray(l[11]) ?: emptyList()).take(3).mapNotNull { HostSessionModel.fromJson(it) } else emptyList(),
+                topic = if (l.size > 12) Texts0.nonEmpty(clean(l[12], topicMax)) else null,
+                reviewed = if (l.size > 13) SessionReviewed.fromJson(l[13]) else null,
+                reviewOf = if (l.size > 13 && l[13] is String) clean(l[13], topicMax) else null,
                 index = index,
             )
         }

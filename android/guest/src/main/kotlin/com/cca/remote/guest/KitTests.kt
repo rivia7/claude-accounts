@@ -24,6 +24,7 @@ import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.SwarmBoard
@@ -652,6 +653,15 @@ fun kitTests(input: File, output: File): Int {
         mp(ManageOp.Reviewer(macc)) == """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677"}""" &&
             mp(ManageOp.Reviewer(null)) == """{"v":1,"op":"reviewer","on":false}""" && mp(ManageOp.Reviewer("")) == null && mp(ManageOp.Reviewer("x")) == null,
         "MANAGE：换并行评审的账号、关掉（编号不对的不发，不当成关掉）",
+    )
+    check(
+        mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Model("gpt-6.2-sol"))) == """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","m":"gpt-6.2-sol"}""" &&
+            mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Effort(null))) == """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","e":"default"}""" &&
+            mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Fast(false))) == """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","f":false}""" &&
+            mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Fast(null))) == """{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","f":"default"}""" &&
+            mp(ManageOp.ReviewerKnob("x", ReviewerKnob.Fast(true))) == null && mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Model("--json"))) == null &&
+            mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Model("a b"))) == null && mp(ManageOp.ReviewerKnob(macc, ReviewerKnob.Effort("HIGH"))) == null,
+        "MANAGE：换评审的模型、思考强度、快速模式（编号不对、名字发不了的不发）",
     )
     relayChecks()
     swarmChecks()

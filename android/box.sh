@@ -717,7 +717,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		# 再往上拖一下：Claude 那一组最后的「不在列表里的账号」（工作室的 Mac mini 放上来的 removed）
 		drag_up
 		shot "$d-cost-removed"
-		# 折合金额页点进去的那一页（滚到「折合金额」）、会话用量（展开一个）；按天看、只看一台设备（工作室的 Mac mini：演示数据的编号在
+		# 折合金额页点进去的那一页（滚到「折合金额」）、会话与评审（用量展开一个，评审导图点开一个评审、再往下滚）；按天看、只看一台设备（工作室的 Mac mini：演示数据的编号在
 		# DemoAccounts）；总览紧凑的样子、ChatGPT 的、Gemini 的；出口有问题的账号（MacBook Air 上的「副号」）、路由器选错了节点的那一个的那一页
 		page "$d" account-cost
 		shot "$d-account-cost"
@@ -725,6 +725,17 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-cost-sessions"
 		page "$d" cost-sessions-usd
 		shot "$d-cost-sessions-usd"
+		page "$d" review-map
+		shot "$d-review-map"
+		page "$d" review-map --es tips off
+		emu shell input swipe 540 1900 540 300 300
+		sleep 1
+		shot "$d-review-map-more"
+		# 导图顶上的「更换」：和「⋯」里的「并行评审」是同一个菜单
+		page "$d" review-map --es tips off
+		tap_on content-desc "更换" || die "${d}：评审导图上找不到「更换」"
+		sleep 1
+		shot "$d-review-map-change"
 		page "$d" cost --ez days true
 		shot "$d-cost-days"
 		page "$d" cost --es scope d:5e1f0a2b3c4d6e7f
@@ -765,10 +776,16 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on content-desc "管理「工作室的 Mac mini」" || die "${d}：会话列表里找不到「⋯」"
 		sleep 1
 		shot "$d-machine-menu"
-		# 「⋯」里的「并行评审」：一句说明、关闭、这台手机看得到的 ChatGPT、Gemini 账号（工作室的 Mac mini 上是「个人」）；再点最上面那一行回到菜单
+		# 「⋯」里的「并行评审」：一句说明、关闭、这台手机看得到的 ChatGPT、Gemini 账号（工作室的 Mac mini 上请着「个人」），下面是模型、思考强度、
+		# 快速模式，点「模型」看能选哪些；两次都点最上面那一行回到上一层
 		tap_on text "并行评审" || die "${d}：「⋯」里找不到「并行评审」"
 		sleep 1
 		shot "$d-machine-reviewer"
+		tap_on text "模型" || die "${d}：「并行评审」那一层找不到「模型」"
+		sleep 1
+		shot "$d-machine-reviewer-model"
+		tap_on text "模型" || die "${d}：「模型」那一层找不到返回的那一行"
+		sleep 1
 		tap_on text "并行评审" || die "${d}：「并行评审」那一层找不到返回的那一行"
 		sleep 1
 		# 「⋯」里的「模型检测的阈值」：这台手机看得到账号的那几种工具（工作室的 Mac mini 上是 Claude、ChatGPT）；再点 Claude 的：能选的百分比

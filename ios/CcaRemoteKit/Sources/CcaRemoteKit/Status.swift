@@ -1003,6 +1003,13 @@ public struct HostStatus: Sendable, Equatable {
     public let sessionLimits: HostSessionLimits?
     /// 那台电脑的并行评审请哪个账号（PROTOCOL 2.2 的 config.reviewer）：远程管理的菜单里换它；旧版的宿主不给是 nil（不放这一项）
     public let reviewer: HostReviewer?
+    /// 评审用的模型、思考强度、快速模式，能换成哪些（Review.swift）：评审账号这台手机看得到时才有；旧版的宿主不给是 nil（菜单里只能换账号）
+    public let reviewerKnobs: HostReviewerKnobs?
+    /// 那台电脑上并行评审评过的会话（宿主的 reviews_doc：最多 10 个，最后评审的在前）：「评审导图」。没评过、旧版的宿主没给、太长没放
+    /// （reviewsLeftOut）时是空的；折合金额关着也有
+    public let reviews: [HostReview]
+    /// 太长、放不下，没带评过的会话（宿主给的 `"reviews": false`）
+    public let reviewsLeftOut: Bool
     /// 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，cca 4.1.0 起）：有账号能指定时才有
     public let macs: HostMacs?
     /// 那台电脑能一次备份所有账号的浏览器、一起开关自动同步（宿主的 browser_all，cca 4.1.1 起：ManageOp.browserBackupAll、browserSync）：有账号带着 browser
@@ -1043,6 +1050,9 @@ public struct HostStatus: Sendable, Equatable {
         fpThreshold = HostFpThreshold(json: j["fp_threshold"])
         sessionLimits = HostSessionLimits(json: j["session_limits"])
         reviewer = HostReviewer(json: j["reviewer"])
+        reviewerKnobs = reviewer?.accountID == nil ? nil : HostReviewerKnobs(json: j["reviewer"])
+        reviews = HostReview.list(json: j["reviews"])
+        reviewsLeftOut = jsonBool(j["reviews"]) == false
         macs = HostMacs(json: j["browser_macs"])
         browserAll = jsonBool(j["browser_all"]) == true
         relays = HostRelay.list(json: j["relay"])

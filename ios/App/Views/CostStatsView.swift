@@ -60,7 +60,7 @@ struct CostStatsView: View {
                         + "Team 不再分配而移出的，别的设备上的第三方 API 账号）的用量也计入合计，列在各组最后；无法识别账号的用量单独列在最下面，不计入合计；"
                         + "不经 cca 登录的账号不计入。"
                         + "点击一行查看这个账号的柱状图。"
-                        + "每个会话各折合多少在下面的「会话用量」里。")
+                        + "每个会话在做什么、各折合多少在下面的「会话与评审」里。")
                     if model.fetchedAt == nil, all.isEmpty {
                         HStack(spacing: 8) { ProgressView(); Text("正在查询…").foregroundStyle(.secondary) }
                     } else if rows.isEmpty {
@@ -69,6 +69,8 @@ struct CostStatsView: View {
                              : "还没有 Claude、ChatGPT、Gemini 账号。")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        // 折合金额关着、没有能统计的账号时：并行评审开着、有评审过的会话的，照样去得了「会话与评审」（那一页就是评审导图）
+                        if Pages.reviewsInUse(hostList) { CostSessionsEntry() }
                     } else {
                         CostSessionsEntry()
                         VStack(alignment: .leading, spacing: 10) {

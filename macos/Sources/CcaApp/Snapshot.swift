@@ -180,15 +180,23 @@ enum Snapshot {
                 m.costGranularity = .week
                 m.selection = .costStats
             },
-            // 会话用量页（侧栏「折合金额」下面那一页，按工具分组）：展开第二个会话（两个账号、补上的、估算的都有）
+            // 「会话与评审」页的用量（侧栏「折合金额」下面那一页，按工具分组）：展开第一个评审过的会话和两个账号用过的那个（补上的、估算的都有）
             Scene(name: "cost-sessions") { m in
-                CostSessionsPage.openAtStart = Set(m.state?.costSessions?.dropFirst().prefix(1).map(\.id) ?? [])
+                let list = m.state?.costSessions ?? []
+                CostSessionsPage.openAtStart = Set([list.first { $0.reviewed != nil }, list.first { $0.accounts.count > 1 }].compactMap { $0?.id })
+                m.sessionsView = .usage
                 m.costSessionOrder = .time
                 m.selection = .costSessions
             },
             // 同一页按金额排（cca 给的 cost_sessions_by_usd：演示数据里最前面是 20 天以前的一个会话，按时间排在最后）
             Scene(name: "cost-sessions-usd") { m in
+                m.sessionsView = .usage
                 m.costSessionOrder = .usd
+                m.selection = .costSessions
+            },
+            // 同一页的评审导图：一个会话请过两个评审、一个的对话在账号列表里找不到账号了、一个没评成
+            Scene(name: "review-map") { m in
+                m.sessionsView = .map
                 m.selection = .costSessions
             },
             Scene(name: "account-cost") { m in
@@ -344,6 +352,7 @@ enum Snapshot {
             if scene.name == "routing-relay" { model.relayDraft = nil }
             if scene.name == "cost-sessions" { CostSessionsPage.openAtStart = [] }
             if scene.name == "cost-sessions-usd" { model.costSessionOrder = .time }
+            if scene.name == "review-map" { model.sessionsView = .usage }
             if scene.name == "office-compact" { model.officeLayout = .cards }
         }
         // 显示细节时的账号页、分流页

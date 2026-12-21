@@ -30,7 +30,8 @@
 | 内置代理控制接口的 socket | `core_sock` | `cache_leftovers` |
 | 界面 App 的缓存、内核日志、窗口状态、设置 | `~/Library/{Caches,HTTPStorages,Saved Application State,WebKit}/local.cca.app…`、`~/Library/Preferences/local.cca.app.plist` | `gui_leftovers`（`cca gui remove` 也调）：按 bundle id 认。设置先 `defaults delete`，它留下的空文件再删 |
 | shell 启动文件里把 `~/.local/bin` 加进 PATH 的那两行 | `path_hint` 写的：`~/.zshrc`、`~/.bash_profile`、`~/.bashrc`、`~/.profile` 之一 | `path_unhint`，见下 |
-| 并行评审收会话内容的 socket（只有 `~/.cca` 的路径太长、放不下时，review.md） | 系统给这个用户的临时目录（Linux 是 `XDG_RUNTIME_DIR`）的 `cca-review-<摘要>/` | 会话结束时接收进程自己删，卸载不用管 |
+| 并行评审给评审放的项目的副本和它的临时目录（review.md「项目的副本」） | macOS：系统给这个用户的临时目录；Linux：`${XDG_CACHE_HOME:-~/.cache}`；都是 `cca-review-<摘要>/` | 会话结束时接收进程自己删；没来得及删的（被强行结束）下一个会话清、卸载时 `cache_leftovers` 删整个目录 |
+| 并行评审收会话内容的 socket（只有 `~/.cca` 的路径太长、放不下时，review.md） | 系统给这个用户的临时目录（Linux 是 `XDG_RUNTIME_DIR`）的 `cca-review-<摘要>/` | 会话结束时接收进程自己删 |
 | 空了的 `~/.local/bin` | | `path_unhint`（`rmdir`：里面还有东西就删不掉） |
 | 远程启动的后台进程（launch.md） | macOS：`~/Library/LaunchAgents/local.cca.remote-launcher.plist`；Linux：用户 crontab 里带 `# cca-remote-launcher` 的两行 | 第 3 步、`py remote-forget` 之前的 `remote_launcher_remove`：`bootout`、删掉 / 删掉那两行，再停掉在跑的 |
 | Claude App 里的会话记下账号的 hook（3.6.9 起） | 共享的 `~/.claude/settings.json` 的 `hooks.SessionStart` 里命令带 ` _session-start --desktop` 的那一条 | 第 3 步的 `py cost-hook off`（只去掉这一条；第 2 步的清单里开着时才列）。文件是 cca 为它新建的，去掉以后留下 `{}` |

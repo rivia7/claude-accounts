@@ -105,6 +105,38 @@ pub(super) const RELAY_DIRECT: &str = "direct";
 /// 中转改好了、记下了，路由器要重载一次才照它连（重载只在电脑上同意）
 const RELAY_LATER: &str = "已记下，路由器下次同步以后生效：同步要重载路由器上的 Clash，请在电脑上操作";
 
+/// 并行评审请谁（MANAGE 的 `reviewer`，`on` 是 true 的）：账号的编号，另外设的模型（`m`）、思考强度（`e`）、快速模式（`f`）。后三样没带的不动
+/// （4.1.1 以前的手机不带），`default` 是改回默认的
+#[derive(Debug, Default, PartialEq)]
+struct Review {
+    account: String,
+    model: Option<String>,
+    effort: Option<String>,
+    /// Some(None) 是改回默认的
+    fast: Option<Option<bool>>,
+}
+
+impl Review {
+    /// `cca reviewer` 的参数；who：`工具:账号目录名`
+    fn args(&self, who: String) -> Vec<String> {
+        let mut out = vec!["reviewer".to_string(), who];
+        for (flag, v) in [("--model", &self.model), ("--effort", &self.effort)] {
+            if let Some(v) = v {
+                out.extend([flag.to_string(), v.clone()]);
+            }
+        }
+        if let Some(on) = self.fast {
+            out.extend(["--fast".to_string(), on.map_or("default", |on| if on { "on" } else { "off" }).to_string()]);
+        }
+        out
+    }
+
+    /// 只换账号
+    fn only_account(&self) -> bool {
+        self.model.is_none() && self.effort.is_none() && self.fast.is_none()
+    }
+}
+
 /// 手机要做的（MANAGE 的内容，server/README.md「启动器」）
 #[derive(Debug, PartialEq)]
 enum Op {
@@ -144,8 +176,8 @@ enum Op {
     FpThreshold { tool: String, pct: i64 },
     /// 官方账号的会话限制（`cca session-limits 项 数`，4.0.22 起）：哪一项（session/limit.rs 的 KNOBS）、设成多少（0～它的 max，0 是不限）
     SessionLimit { key: &'static str, value: i64 },
-    /// 并行评审请哪个账号（`cca reviewer 工具:账号|off`）：ChatGPT、Gemini 账号的编号；None 是关掉
-    Reviewer(Option<String>),
+    /// 并行评审请哪个账号、用什么模型（`cca reviewer 工具:账号 [--model …] [--effort …] [--fast …]|off`）：ChatGPT、Gemini 账号；None 是关掉
+    Reviewer(Option<Review>),
     /// 备份账号浏览器的资料（`cca [codex|agy] browser backup 账号`，4.0.27 起）：账号的编号。不交互、不用同意；这个账号的 Chrome 开着、
     /// 资料目录是空的这些由 cca 说（browser_open、browser_empty）
     BrowserBackup { account: String },
@@ -173,7 +205,7 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore"|"browser_config","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号|"team"|"own"|"set","os":macOS 的版本,"w":"router"|"local","ips":[IP…]}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名 | 中转的代号,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"e":思考强度,"f":true|false,"g":"reset_credit"|"dropped_delete"|"browser_restore"|"browser_config","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号|"team"|"own"|"set","os":macOS 的版本,"w":"router"|"local","ips":[IP…]}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -232,7 +264,20 @@ impl Op {
                 Op::SessionLimit { key: k.key, value: d.get("x")?.as_int().filter(|x| (0..=k.max).contains(x))? }
             }
             "reviewer" => match (d.get("on")?.as_bool()?, account()?) {
-                (true, Some(a)) => Op::Reviewer(Some(a)),
+                (true, Some(account)) => {
+                    let opt = |k: &str, ok: &dyn Fn(&str) -> bool| match val(k) {
+                        None => Some(None),
+                        Some(v) => v.as_str().filter(|s| *s == "default" || ok(s)).map(|s| Some(s.to_string())),
+                    };
+                    let fast = match val("f") {
+                        None => None,
+                        Some(v) if v.as_str() == Some("default") => Some(None),
+                        Some(v) => Some(Some(v.as_bool()?)),
+                    };
+                    let effort_ok = |e: &str| tools().iter().any(|t| t.efforts.contains(&e));
+                    let (model, effort) = (opt("m", &crate::cmd::review::model_ok)?, opt("e", &effort_ok)?);
+                    Op::Reviewer(Some(Review { account, model, effort, fast }))
+                }
                 (false, None) => Op::Reviewer(None),
                 _ => return None,
             },
@@ -374,7 +419,8 @@ impl Op {
             Op::Fingerprint { .. } => "模型检测",
             Op::FpThreshold { .. } => "改模型检测的阈值",
             Op::SessionLimit { .. } => "改会话限制",
-            Op::Reviewer(Some(_)) => "换并行评审的账号",
+            Op::Reviewer(Some(r)) if r.only_account() => "换并行评审的账号",
+            Op::Reviewer(Some(_)) => "换并行评审的模型",
             Op::Reviewer(None) => "关掉并行评审",
             Op::BrowserBackup { .. } => "备份浏览器资料",
             Op::BrowserRestore { .. } => "恢复浏览器资料",
@@ -562,13 +608,14 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
         Op::FpThreshold { tool, pct } => (vec![cca(tool, &["fingerprint", "threshold", &pct.to_string()])], None),
         Op::SessionLimit { key, value } => (vec![cca("claude", &["session-limits", key, &value.to_string()])], None),
         Op::Reviewer(None) => (vec![cca("claude", &["reviewer", "off"])], None),
-        Op::Reviewer(Some(a)) => {
-            let x = one(a)?;
+        Op::Reviewer(Some(r)) => {
+            let x = one(&r.account)?;
             // Claude Code 是被评审的
             if x.tool.name == "claude" {
                 return Err("unsupported");
             }
-            (vec![cca("claude", &["reviewer", &format!("{}:{}", x.tool.name, acct_id(&x.key, x.tool))])], None)
+            let args = r.args(format!("{}:{}", x.tool.name, acct_id(&x.key, x.tool)));
+            (vec![cca("claude", &args.iter().map(String::as_str).collect::<Vec<_>>())], None)
         }
         // 账号浏览器的资料：第三方 API 账号没有账号专属的浏览器（和 can.browser 一样）；不是 macOS、Chrome 开着这些由 cca 说（fail 事件，回给手机）
         Op::BrowserBackup { account } => {
@@ -1305,11 +1352,25 @@ mod tests {
         ] {
             assert_eq!(op(bad), None, "超出这一项的范围、不是整数，项不认得（不能调的不认）、没说：{bad}");
         }
-        // 并行评审：开着要说请哪个账号，关掉不带账号（少说一样的不当成关掉）
-        assert_eq!(op(&format!(r#"{{"v":1,"op":"reviewer","on":true,"a":"{a}"}}"#)), Some(Op::Reviewer(Some(a.into()))));
+        // 并行评审：开着要说请哪个账号，关掉不带账号（少说一样的不当成关掉）；模型、强度、快速模式没带的不动
+        let review = |more: &str| op(&format!(r#"{{"v":1,"op":"reviewer","on":true,"a":"{a}"{more}}}"#));
+        let only = || Review { account: a.into(), ..Review::default() };
+        assert_eq!(review(""), Some(Op::Reviewer(Some(only()))));
+        let all = Review { model: Some("gpt-6.2-sol".into()), effort: Some("default".into()), fast: Some(Some(false)), ..only() };
+        assert_eq!(
+            all.args("codex:x".into()),
+            ["reviewer", "codex:x", "--model", "gpt-6.2-sol", "--effort", "default", "--fast", "off"]
+        );
+        assert_eq!(only().args("agy:x".into()), ["reviewer", "agy:x"]);
+        assert_eq!(review(r#","f":"default""#), Some(Op::Reviewer(Some(Review { fast: Some(None), ..only() }))));
+        assert_eq!(Review { fast: Some(None), ..only() }.args("codex:x".into()), ["reviewer", "codex:x", "--fast", "default"]);
+        assert_eq!(review(r#","m":"gpt-6.2-sol","e":"default","f":false"#), Some(Op::Reviewer(Some(all))));
         assert_eq!(op(r#"{"v":1,"op":"reviewer","on":false}"#), Some(Op::Reviewer(None)));
         for bad in [r#"{"v":1,"op":"reviewer"}"#, r#"{"v":1,"op":"reviewer","on":true}"#, r#"{"v":1,"op":"reviewer","on":1}"#] {
             assert_eq!(op(bad), None, "{bad}");
+        }
+        for bad in [r#","m":"--help""#, r#","m":"a b""#, r#","m":1"#, r#","e":"ultra""#, r#","f":"on""#] {
+            assert_eq!(review(bad), None, "{bad}");
         }
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reviewer","on":false,"a":"{a}"}}"#)), None);
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));

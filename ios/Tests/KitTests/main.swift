@@ -337,6 +337,36 @@ if let st = v["status"] as? [String: Any] {
           && HostReviewer(json: ["on": true, "tool": "claude", "id": "0011223344556677"]) == nil && HostReviewer(json: ["on": true]) == nil
           && HostReviewer(json: [String: Any]()) == nil && HostReviewer(json: "x") == nil && HostReviewer(json: nil) == nil,
           "并行评审：关着、看不到的账号、不在了的账号各说各的，编号不像样的当看不到；说不出是哪种工具的、不是对象的不认（旧版的宿主不给：菜单里没有这一项）")
+    // 评审用的模型、思考强度、快速模式（reviewer 里的 choices）：发不了的名字、重复的、不是字符串的不要；旧版的宿主（没有 choices）、看不到的账号没有
+    let knobs = s?.reviewerKnobs
+    check(knobs == HostReviewerKnobs(now: ReviewerKnobs(model: "gpt-6.3-astra", effort: "high", fast: true),
+                                     usual: ReviewerKnobs(model: "gpt-6.3-astra", effort: "xhigh", fast: true),
+                                     models: ["gpt-6.3-astra", "gpt-6.2-sol"], efforts: ["low", "high", "xhigh"], hasFast: true),
+          "评审用的模型：\(String(describing: knobs))")
+    let reviewer = { (more: [String: Any]) in
+        HostStatus(json: ["v": 1, "reviewer": ["on": true, "tool": "codex", "id": "0011223344556677"].merging(more) { $1 }], age: 0, received: now)?.reviewerKnobs
+    }
+    check(reviewer([:]) == nil && reviewer(["hidden": true, "id": "x", "choices": [String: Any]()]) == nil
+          && reviewer(["model": "my-model", "choices": ["efforts": ["high"]]])
+            == HostReviewerKnobs(now: ReviewerKnobs(model: "my-model"), usual: ReviewerKnobs(), models: ["my-model"], efforts: ["high"], hasFast: false)
+          && reviewer(["model": NSNull(), "effort": NSNull(), "choices": ["models": [Any](), "efforts": ["high"]]])?.models == [],
+          "评审用的模型：旧版的宿主、看不到的账号没有；现在用的不在能选的里面时也列上；第三方 API 账号没另外设过的是 nil（照账号自己的设置）")
+    // 评过的会话（reviews_doc）
+    let wantReviews = [
+        HostReview(account: String(repeating: "a", count: 16), topic: "改登录", dir: "~/work/app", atEpoch: now - 60, by: [
+            HostReviewTalk(tool: "codex", account: String(repeating: "b", count: 16), model: "gpt-6.3-astra", effort: "xhigh", fast: true, count: 9, found: 2,
+                           rounds: [HostReviewRound(atEpoch: now - 900, result: .ok),
+                                    HostReviewRound(atEpoch: now - 60, result: .found, confirmed: 2, suspects: 1)]),
+            HostReviewTalk(tool: "agy", account: nil, name: "旧账号", count: 1, found: 1, rounds: [HostReviewRound(atEpoch: now - 3000, result: .failed)]),
+        ], index: 0),
+        HostReview(account: nil, name: "以前的", topic: nil, dir: nil, atEpoch: now - 7000,
+                   by: [HostReviewTalk(tool: "codex", account: nil, model: "m", effort: "high", count: 1, found: 0, rounds: [])], index: 1),
+    ]
+    check(s?.reviews == wantReviews && s?.reviewsLeftOut == false, "评过的会话：\(String(describing: s?.reviews))")
+    let noReviews = { (x: Any) in HostStatus(json: ["v": 1, "reviews": x], age: 0, received: now) }
+    check(noReviews(false)?.reviewsLeftOut == true && noReviews(false)?.reviews == [] && noReviews("x")?.reviews == [] && noReviews("x")?.reviewsLeftOut == false
+          && HostStatus(json: ["v": 1], age: 0, received: now)?.reviews == [],
+          "评过的会话：太长没放（false）的说一声；旧版的宿主不给、不是数组的是空的")
     let rl = s?.relays ?? []
     check(rl.map(\.id) == ["router", "local"] && rl.first?.use == "9e6c92" && rl.first?.current?.name == "SG-CF" && rl.first?.waiting == true
           && rl.first?.hops == [HostRelay.Hop(id: "2890d7", name: "HK-A"),
@@ -460,15 +490,16 @@ if let st = v["status"] as? [String: Any] {
     }
     // 这台电脑的会话用量（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
     // token 不是四个数的不要，没有记号、认不出的记号是 0；模型只看前 3 项、不像样的不要（"bad"、["x", 1]），名字清理过；补上的、没算钱的
-    // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）
+    // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）。内容简介清理过；评审过的带几次、几次有问题、最后一次的结果，
+    // 评审自己的对话带它评的那个会话的内容简介；不像样的不要
     let wantSessions = [
         HostSession(tool: "claude", account: String(repeating: "a", count: 16), dir: "~/work/app", firstEpoch: now - 7200, lastEpoch: now - 60,
                     cents: 1243, requests: 186, tokens: CostTokens(input: 41230, output: 98211, cacheRead: 8233190, cacheWrite: 412003), mark: 1,
                     gapCents: 41, unpricedRequests: 2,
                     models: [HostSessionModel(name: "claude-sonnet-5-6", cents: 900, requests: 20, pricedAs: "claude-sonnet-5-5")],
-                    index: 0),
+                    topic: "改登录", reviewed: SessionReviewed(count: 9, found: 2, last: .found), index: 0),
         HostSession(tool: "codex", account: nil, dir: nil, firstEpoch: now - 90000, lastEpoch: now - 86400, cents: 185, requests: 40,
-                    tokens: CostTokens(input: 30000, output: 12000, cacheRead: 50000, cacheWrite: 0), index: 1),
+                    tokens: CostTokens(input: 30000, output: 12000, cacheRead: 50000, cacheWrite: 0), reviewOf: "改登录", index: 1),
         HostSession(tool: "agy", account: nil, dir: nil, firstEpoch: now - 100, lastEpoch: now - 100, cents: 0, requests: 2, tokens: nil, mark: 2,
                     index: 5),
         HostSession(tool: "claude", account: nil, dir: "~/y", firstEpoch: now - 300, lastEpoch: now - 200, cents: 7, requests: 1,
@@ -898,6 +929,13 @@ check(mp(.sessionLimit(key: "max", value: 5)) == #"{"v":1,"op":"session_limit","
 check(mp(.reviewer(account: macc)) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677"}"#
       && mp(.reviewer(account: nil)) == #"{"v":1,"op":"reviewer","on":false}"# && mp(.reviewer(account: "")) == nil && mp(.reviewer(account: "x")) == nil,
       "MANAGE：换并行评审的账号、关掉（编号不对的不发，不当成关掉）")
+check(mp(.reviewerKnob(account: macc, .model("gpt-6.2-sol"))) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","m":"gpt-6.2-sol"}"#
+      && mp(.reviewerKnob(account: macc, .effort(nil))) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","e":"default"}"#
+      && mp(.reviewerKnob(account: macc, .fast(false))) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","f":false}"#
+      && mp(.reviewerKnob(account: macc, .fast(nil))) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677","f":"default"}"#
+      && mp(.reviewerKnob(account: "x", .fast(true))) == nil && mp(.reviewerKnob(account: macc, .model("--json"))) == nil
+      && mp(.reviewerKnob(account: macc, .model("a b"))) == nil && mp(.reviewerKnob(account: macc, .effort("HIGH"))) == nil,
+      "MANAGE：换评审的模型、思考强度、快速模式（编号不对、名字发不了的不发）")
 // 代理中转（Relay.swift；辅助程序 ops.rs 的 Op::Relay）
 check(mp(.relayUse(place: .router, relay: "9e6c92")) == #"{"v":1,"op":"relay","w":"router","n":"9e6c92"}"#
       && mp(.relayUse(place: .local, relay: HostRelay.direct)) == #"{"v":1,"op":"relay","w":"local","n":"direct"}"#

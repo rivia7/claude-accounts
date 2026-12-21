@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 562;
+pub const KIT_CHECKS: u32 = 567;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -511,19 +511,24 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             // 3.8.12 起：这台电脑的会话用量（sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分,
             // 没算钱的请求数, 模型]）。不是数组、没有工具、没有最后的时间的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，
             // 负的金额是 0，token 不是四个数的不要，没有记号、认不出的记号是 0；模型（[名字, 美分, 请求数, 没算钱的, 按谁的价格]）只看前 3 项，
-            // 不是数组、不到四样的不要，名字清理过
+            // 不是数组、不到四样的不要，名字清理过。后面两样：内容简介（清理过，不是字符串的不要）、评审（评审过的会话是 [评了几次, 几次有问题,
+            // 最后一次的结果]，一次都没评的不要；评审自己的对话是它评的那个会话的内容简介）
             "sessions" => list![
                 list![
                     "claude", "a".repeat(16), "~/work/app\u{202e}", now - 7200.0, now - 60.0, 1243, 186, list![41230, 98211, 8233190, 412003], 1,
                     41, 2,
-                    list![list!["claude-sonnet-5-6\u{202e}", 900, 20, 0, "claude-sonnet-5-5"], "bad", list!["x", 1], list!["claude-haiku-4-5", 5, 1, 0]]
+                    list![list!["claude-sonnet-5-6\u{202e}", 900, 20, 0, "claude-sonnet-5-5"], "bad", list!["x", 1], list!["claude-haiku-4-5", 5, 1, 0]],
+                    "改登录\u{202e}", list![9, 2, "f"]
                 ],
-                list!["codex", Value::Null, Value::Null, now - 90000.0, now - 86400.0, 185, 40, list![30000, 12000, 50000, 0]],
+                list![
+                    "codex", Value::Null, Value::Null, now - 90000.0, now - 86400.0, 185, 40, list![30000, 12000, 50000, 0], 0, 0, 0, list![],
+                    Value::Null, "改登录\u{202e}"
+                ],
                 obj! { "tool" => "claude" },
                 list!["", Value::Null, Value::Null, now, now, 1, 1, list![0, 0, 0, 0]],
                 list!["claude", "a".repeat(16), "~/x", now - 5.0, Value::Null, 1, 1, list![0, 0, 0, 0]],
                 list!["agy", "XYZ", "", now - 50.0, now - 100.0, -5, 2, list![1, 2], 2],
-                list!["claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list"]
+                list!["claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list", 7, list![0, 0, "o"]]
             ],
             // 按金额挑的那一份（sessions_by_usd，2026-12 起：同样的一项，金额多的在前、宿主排好的；「会话用量」的「按金额」）：坏的照样不要，
             // 编号是在这一份里第几个
@@ -565,8 +570,37 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "global" => "x",
             "later" => obj! { "value" => 1, "default" => 1 }
         },
-        // 并行评审请哪个账号（status.rs 的 reviewer_of，取自 config.reviewer）：看得到的账号给编号（关着、看不到、不在了的在 KitTests 里直接写）
-        "reviewer" => obj! { "on" => true, "tool" => "codex", "id" => "0011223344556677" },
+        // 并行评审请哪个账号（status.rs 的 reviewer_of，取自 config.reviewer）：看得到的账号给编号（关着、看不到、不在了的在 KitTests 里直接写）、
+        // 用的模型、思考强度、快速模式和能换成哪些（发不了的名字、重复的、不是字符串的不要）
+        "reviewer" => obj! {
+            "on" => true, "tool" => "codex", "id" => "0011223344556677", "model" => "gpt-6.3-astra", "effort" => "high", "fast" => true,
+            "default" => obj! { "model" => "gpt-6.3-astra", "effort" => "xhigh", "fast" => true },
+            "choices" => obj! {
+                "models" => list!["gpt-6.3-astra", "gpt-6.2-sol", "--bad", "a b", "gpt-6.2-sol", 7], "efforts" => list!["low", "high", "xhigh", "HIGH"],
+                "fast" => true
+            }
+        },
+        // 评过的会话（status.rs 的 reviews_doc：[Claude 账号编号, 名字, 内容简介, 目录, 最后评审的时间, [[工具, 账号编号, 名字, 模型, 思考强度, 快速
+        // 模式, 评了几次, 几次有问题, [[时间, 结果, 确凿几条, 待核实几条]…]]…]]）：不是数组、没有时间、一个评审都没有的不要；评审没有工具的、
+        // 一次评审的结果认不出的不要，账号编号不像的当作没有，有问题的次数不比评的次数多
+        "reviews" => list![
+            list![
+                "a".repeat(16), Value::Null, "改登录\u{202e}", "~/work/app\u{202e}", now - 60.0,
+                list![
+                    list![
+                        "codex", "b".repeat(16), Value::Null, "gpt-6.3-astra", "xhigh", 1, 9, 2,
+                        list![list![now - 900.0, "o", 0, 0], "bad", list![now - 500.0, "?", 1, 0], list![now - 60.0, "f", 2, 1]]
+                    ],
+                    list!["agy", Value::Null, "旧账号\u{202e}", Value::Null, Value::Null, 0, 1, 5, list![list![now - 3000.0, "x", 0, 0]]],
+                    list!["", Value::Null, Value::Null, Value::Null, Value::Null, 0, 1, 0, list![]],
+                    "bad"
+                ]
+            ],
+            list![Value::Null, "以前的", Value::Null, Value::Null, now - 7000.0, list![list!["codex", "XYZ", Value::Null, "m", "high", 0, 1, 0, list![]]]],
+            list![Value::Null, Value::Null, "没有评审的", Value::Null, now - 8000.0, list![]],
+            list![Value::Null, Value::Null, "没有时间的", Value::Null, Value::Null, list![list!["agy", Value::Null, Value::Null, "m", "high", 0, 1, 0, list![]]]],
+            "bad"
+        ],
         // 代理中转（status.rs 的 relay_of）：认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，名字清理过，
         // 不走 Cloudflare 的没有优选 IP；用的那个不在里面时当网络直连；经别的 Team 的中转连的节点另列（一共几个不比名字少，经谁的不是字的当没说）
         "relay" => list![
@@ -1653,11 +1687,24 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "reviewer", &bob]);
     assert_eq!(
         (r.code, r.out.trim()),
-        (0, "done 以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob）评审：每一轮的对话会发给 OpenAI，用这个账号的额度"),
+        (
+            0,
+            "done 以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob）评审，用 gpt-6.3-astra · xhigh · Fast：每一轮的对话会发给 OpenAI，用这个账号的额度"
+        ),
         "{}",
         r.err
     );
-    assert!(said().contains(&format!("reviewer codex:{} |grant= |", crate::sandbox::ident("bob@example.com"))), "{}", said());
+    let who = format!("reviewer codex:{}", crate::sandbox::ident("bob@example.com"));
+    assert!(said().contains(&format!("{who} |grant= |")), "{}", said());
+    relay::join_gap();
+    // 换评审用的思考强度：同一条命令后面带着那一项；改回默认的是 default
+    let r = g.run(&["manage", &pid, "reviewer", &bob, "--effort", "high"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 评审改用 gpt-6.3-astra · high · Fast：开着的会话从下一次评审起用它"), "{}", r.err);
+    assert!(said().contains(&format!("{who} --effort high |grant= |")), "{}", said());
+    relay::join_gap();
+    let r = g.run(&["manage", &pid, "reviewer", &bob, "--fast", "default"]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    assert!(said().contains(&format!("{who} --fast default |grant= |")), "{}", said());
     relay::join_gap();
     let r = g.run(&["manage", &pid, "reviewer", &alice]);
     assert_eq!((r.code, r.out.trim()), (1, "refused unsupported 这个账号做不了这一项"), "{}", r.err);
@@ -2134,8 +2181,13 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     let sl = &st["session_limits"];
     assert_eq!((sl["max"][0].f64(), sl["max"][1].f64(), sl["max"][4].clone()), (10.0, 10.0, Value::Null), "{st}");
     assert_eq!((sl["burst"][1].f64(), sl["burst"][4].f64(), sl["global"][2].f64()), (4.0, 10.0, 999.0), "{st}");
-    // 并行评审请哪个账号（config.json 里没写：关着；手机写回的是 [状态, 工具, 账号的编号]）
+    // 并行评审请哪个账号（config.json 里没写：关着；手机写回的是 [状态, 工具, 账号的编号]）；关着的没有模型可换，一个会话都没评过
     assert_eq!(st["reviewer"], list!["off", Value::Null, Value::Null], "{st}");
+    assert_eq!(
+        (st["reviewer_knobs"].clone(), st["reviews"].clone(), st["reviews_left_out"].clone()),
+        (Value::Null, list![], Value::Bool(false)),
+        "{st}"
+    );
     assert_eq!(acct["ss"], obj! {}, "没在用：没有哪个远程会话的金额 {acct}");
     assert_eq!(st["problems"], list![obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" }], "{st}");
     assert!(!head.compact().contains("可选节点"), "不给账号表校验的说明：{head}");

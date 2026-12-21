@@ -9,7 +9,6 @@ import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.AccountUsage
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostProblem
-import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.ModelWindow
 import com.cca.remote.kit.ResetCredits
@@ -484,26 +483,3 @@ fun Texts.sessionLimitsNow(l: HostSessionLimits): String {
     val m = l.items["max"] ?: return "官方账号启动会话的限制"
     return if (m.value == 0) "单账号同时运行的会话不限个数" else "单账号同时最多 " + m.value + " 个会话"
 }
-
-// ---- 并行评审（宿主的 reviewer，远程管理的菜单里换；Mac App 设置里的「并行评审」）
-
-/** 一个选项：哪种账号、叫什么；没登录的注明（选了也评不了）（Mac 的 Texts.reviewerChoice） */
-fun Texts.reviewerChoice(a: AccountStatus): String = toolName(a.tool) + " · " + a.name + (if (a.login == "logged_out") "（未登录）" else "")
-
-/** 选着的账号不在这台手机看得到的账号里：别的 Team 的、删掉了的（Mac 的 Texts.reviewerGone）；别的是 null */
-fun Texts.reviewerOther(r: HostReviewer): String? =
-    when (r) {
-        is HostReviewer.Hidden -> toolName(r.tool) + " 的账号（这台手机看不到）"
-        is HostReviewer.Gone -> toolName(r.tool) + " 的账号（已不在列表中）"
-        is HostReviewer.Off, is HostReviewer.Account -> null
-    }
-
-/** 菜单里「并行评审」下面那一行：现在请的是谁 */
-fun Texts.reviewerNow(r: HostReviewer, accounts: List<AccountStatus>): String {
-    val id = r.accountID ?: return reviewerOther(r) ?: "关闭"
-    return accounts.firstOrNull { it.id == id }?.let { reviewerChoice(it) } ?: "已打开"
-}
-
-/** 选之前先说清楚的那一句 */
-val Texts.reviewerNote: String
-    get() = "Claude Code 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"

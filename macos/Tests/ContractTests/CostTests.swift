@@ -1162,45 +1162,58 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
 
 func costSessionTests() {
     section("折合金额 · 每个会话的用量")
-    guard let s = loadFixture(StateDoc.self, "state.json"), let list = s.costSessions, list.count == 6 else {
-        check("state.json 有 6 个会话（cost_sessions）", false)
+    guard let s = loadFixture(StateDoc.self, "state.json"), let list = s.costSessions, list.count == 7 else {
+        check("state.json 有 7 个会话（cost_sessions）", false)
         return
     }
-    let (s1, s2, s3, s4, s5, s6) = (list[0], list[1], list[2], list[3], list[4], list[5])
-    check("最后一条回复新的在前（cca 排好的），工具、编号照给的", list.map(\.tool) == [.claude, .claude, .codex, .claude, .claude, .claude]
+    // own 是评审自己的对话（评的是 s1）
+    let (s1, own, s2, s3, s4, s5, s6) = (list[0], list[1], list[2], list[3], list[4], list[5], list[6])
+    check("最后一条回复新的在前（cca 排好的），工具、编号照给的", list.map(\.tool) == [.claude, .codex, .claude, .codex, .claude, .claude, .claude]
           && s1.sessionID == "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d" && s3.id == "codex:019a7c3e-1111-7000-8000-000000000003")
     let name = { (x: CostSession) in { (key: String) in s.account(AccountRef(tool: x.tool, key: key))?.displayName } }
     check("账号那一栏：别名、邮箱，用过两个的「等 2 个」，认不出的「无法识别账号」，不在账号表里的写邮箱（同 cca cost sessions）",
           list.map { Texts.costSessionAccount($0, name: name($0)) }
-              == ["工作", "carol@example.com 等 2 个", "frank@example.com", "无法识别账号", "heidi@example.com", "工作"])
+              == ["工作", "frank@example.com", "carol@example.com 等 2 个", "frank@example.com", "无法识别账号", "heidi@example.com", "工作"])
+    check("标题：内容简介，没有的照说；评审自己的对话写评的是哪个会话",
+          [s1, own, s3, s4].map { Texts.costSessionTitle($0, name: name($0)) }
+              == ["给登录页加上短信验证码", "评审：给登录页加上短信验证码", "给接口补上限流", "（没有标题）"])
     let tilde = { (p: String) in p.hasPrefix("/Users/demo/") ? "~" + p.dropFirst("/Users/demo".count) : p }
-    check("名字下面那一行：目录（主目录写成 ~）、请求数；没有目录的不写，不写工具（按工具分组了）",
-          [s1, s3, s4].map { Texts.costSessionLine($0, path: tilde) }
-              == ["~/work/app · 186 次请求", "~/work/api · 40 次请求", "3 次请求"])
+    check("标题下面那一行：账号、目录（主目录写成 ~）、请求数；没有目录的不写，不写工具（按工具分组了）",
+          [s1, s3, s4].map { Texts.costSessionLine($0, name: name($0), path: tilde) }
+              == ["工作 · ~/work/app · 186 次请求", "frank@example.com · ~/work/api · 40 次请求", "无法识别账号 · 3 次请求"])
+    let review = s.reviews?.first { $0.session == s1.sessionID }
+    let reviewer = { (t: ReviewTalk) in t.account ?? t.name ?? "" }
+    check("评审过的会话：几次、最后怎样；展开以后一个评审的对话一行（导图里没有它了时只说几次）",
+          s1.reviewed.map { Texts.reviewedMark($0) } == "评审 9 次" && s3.reviewed == nil && own.reviewed == nil
+              && s1.reviewed.map { Texts.reviewedHelp($0, now: generatedAt, calendar: shanghai) } == "并行评审评了 9 次，2 次有问题；最后一次 16:55 没问题"
+              && Texts.costSessionReviews(s1, review: review, name: reviewer)
+                  == "gina@example.com（Gemini · gemini-4-carbon · high）评了 3 次，最后一次没有确凿的问题，1 条待核实\n"
+                  + "frank@example.com（ChatGPT · gpt-6.3-astra · xhigh · Fast）评了 6 次，2 次有问题，最后一次没问题"
+              && Texts.costSessionReviews(s1, review: nil, name: reviewer) == "评了 9 次，2 次有问题" && Texts.costSessionReviews(s3, review: nil, name: reviewer) == nil)
     let groups = CostSessionGroup.make(list, tools: [.claude, .codex, .agy])
     check("会话用量页按工具分组：照给的工具的先后，组里照 cca 排好的先后，没有会话的工具不列",
           groups.map(\.tool) == [.claude, .codex] && groups.first?.sessions.map(\.id) == [s1, s2, s4, s5, s6].map(\.id)
-              && groups.last?.sessions.map(\.id) == [s3.id])
+              && groups.last?.sessions.map(\.id) == [own, s3].map(\.id))
     // 按金额（cost_sessions_by_usd）：cca 挑好、排好的，App 照它的先后分组，不重排
     let byUSD = s.costSessionsByUSD ?? []
     check("按金额的那一份：金额多的在前（cca 排好的；都不到 100 个，和最后使用的那一份是同样几个会话）",
-          byUSD.map(\.id) == [s6, s1, s2, s3, s4, s5].map(\.id) && s.costSessions(.usd)?.map(\.id) == byUSD.map(\.id)
+          byUSD.map(\.id) == [s6, s1, s2, s3, own, s4, s5].map(\.id) && s.costSessions(.usd)?.map(\.id) == byUSD.map(\.id)
               && s.costSessions(.time)?.map(\.id) == list.map(\.id), "\(byUSD.map(\.id))")
     let usdGroups = CostSessionGroup.make(byUSD, tools: [.claude, .codex, .agy])
     check("按金额分组：组里照 cca 排好的先后（20 天以前的那个在最前面）", usdGroups.map(\.tool) == [.claude, .codex]
-          && usdGroups.first?.sessions.map(\.id) == [s6, s1, s2, s4, s5].map(\.id) && usdGroups.last?.sessions.map(\.id) == [s3.id])
+          && usdGroups.first?.sessions.map(\.id) == [s6, s1, s2, s4, s5].map(\.id) && usdGroups.last?.sessions.map(\.id) == [s3, own].map(\.id))
     check("不在列着的工具里的会话不列（关掉了、没有折合金额的工具）",
           CostSessionGroup.make(list, tools: [.agy, .codex]).map(\.tool) == [.codex] && CostSessionGroup.make([], tools: [.claude]).isEmpty)
     check("页面下面那一句：只记在这台 Mac 上；正在统计时说一声", Texts.costSessionsSubtitle(CostScan(state: .scanning), scanning: true, now: generatedAt)
           .hasSuffix("不和别的设备同步。正在统计…") && Texts.costSessionsSubtitle(nil, scanning: false, now: generatedAt).hasPrefix("这台 Mac 上近 30 天每个会话"))
-    check("叫「会话用量」，提示里说接不进会话、接入在「远程会话」", Texts.costSessionsTitle == "会话用量"
+    check("叫「会话与评审」，提示里说接不进会话、接入在「远程会话」", Texts.costSessionsTitle == "会话与评审"
           && Texts.costSessionsTip.contains("不能接入会话") && Texts.costSessionsTip.contains("「远程会话」")
           && Texts.costSessionsTip.contains("「按金额」"))
     check("金额：估算的新模型前面加 ≈，都没有公开价格的照说", list.map { Texts.costSessionMoney($0, currency: "USD") }
-          == ["$12.43", "≈ $3.20", "$1.85", "$0.02", "没有公开价格", "$48.20"])
+          == ["$12.43", "$0.84", "≈ $3.20", "$1.85", "$0.02", "没有公开价格", "$48.20"])
     check("最后使用的时间：今天的写几点，昨天、一周以前的带上是哪天（一周以前的也写几点）",
           list.map { Texts.costSessionTime($0.lastEpoch, now: generatedAt, calendar: shanghai) }
-              == ["16:58", "12:00", "昨天 14:00", "10 月 29 日 17:00", "10 月 26 日 17:00", "10 月 18 日 16:30"])
+              == ["16:58", "16:55", "12:00", "昨天 14:00", "10 月 29 日 17:00", "10 月 26 日 17:00", "10 月 18 日 16:30"])
     check("展开以后的时间：开始和最后；同一分钟的只写一个", Texts.costSessionSpan(s1, now: generatedAt, calendar: shanghai) == "14:00 开始，最后使用 16:58"
           && Texts.costSessionSpan(s4, now: generatedAt, calendar: shanghai) == "10 月 29 日 17:00")
     check("展开以后的 token（和缓存命中率）", Texts.costSessionTokens(s1) == "输入 41.2K · 输出 98.2K · 缓存读 8.2M · 缓存写 412K · 缓存命中 94.7%"
@@ -1215,8 +1228,8 @@ func costSessionTests() {
         "其中 $0.41 是照 Claude Code 自己记的合计补上的（会话记录里没有的那部分）。",
         "检测到新模型 claude-sonnet-5-6：cca 的价格表中还没有它，暂按 claude-sonnet-5-5 的价格估算（≈）",
     ] && Texts.costSessionNotes(s5, currency: "USD").isEmpty && Texts.costSessionNotes(s1, currency: "USD").isEmpty)
-    check("读屏念的一行", Texts.costSessionSummary(s1, currency: "USD", now: generatedAt, path: tilde, calendar: shanghai)
-          == "Claude Code，~/work/app，$12.43，186 次请求，最后使用 16:58")
+    check("读屏念的一行（标题另外念）", Texts.costSessionSummary(s1, currency: "USD", now: generatedAt, name: name(s1), path: tilde, calendar: shanghai)
+          == "Claude Code，工作，~/work/app，$12.43，186 次请求，最后使用 16:58，并行评审评了 9 次，2 次有问题；最后一次 16:55 没问题")
     check("一个会话都没有：统计好了才说", Texts.costSessionsEmpty(CostScan(state: .ready)) == "近 30 天这台 Mac 上还没有会话。"
           && Texts.costSessionsEmpty(CostScan(state: .never)) == nil && Texts.costSessionsEmpty(CostScan(state: .scanning)) == nil
           && Texts.costSessionsEmpty(nil) == nil)
@@ -1236,6 +1249,9 @@ func costSessionTests() {
           o.map(\.sessionID) == ["s-1", "s-2"] && o.first?.firstEpoch == 20 && o.first?.usd == 0 && o.first?.accounts.first?.account == nil
               && o.first?.accounts.first?.email == "x@example.com" && o.first?.models.map(\.model) == [""]
               && o.last?.tool.rawValue == "future-tool", "\(o)")
+    check("旧版 cca 不给内容简介：标题还是用过的账号，下面那一行不重复写", o.first.map { !$0.hasTopic && $0.topic == nil } == true
+          && o.first.map { Texts.costSessionTitle($0, name: { _ in nil }) } == "x@example.com"
+          && o.first.map { Texts.costSessionLine($0, name: { _ in nil }, path: tilde) } == "")
     let none = try? DocumentDecoder.decode(StateDoc.self, from: Data(#"{"version": 1, "kind": "state", "tools": [], "cost_sessions": null}"#.utf8))
     let old = try? DocumentDecoder.decode(StateDoc.self, from: Data(#"{"version": 1, "kind": "state", "tools": []}"#.utf8))
     check("关掉了（null）、旧版 cca（没有这个字段）：nil", none != nil && none?.costSessions == nil && old != nil && old?.costSessions == nil
@@ -1244,4 +1260,102 @@ func costSessionTests() {
     check("没有按金额的那一份（旧版 cca）：按金额看的还是最后使用的那一份", noUSD?.costSessionsByUSD == nil
           && noUSD?.costSessions(.usd)?.map(\.sessionID) == ["s-1", "s-2"])
     check("没有名字的模型写「未记录模型名」", o.first.flatMap { Texts.costSessionModels($0, currency: "USD") } == "未记录模型名 $1.00（2 次）")
+}
+
+// MARK: - 评审导图（reviews）
+
+@MainActor
+func reviewMapTests() async {
+    section("会话与评审 · 评审导图")
+    guard let s = loadFixture(StateDoc.self, "state.json"), let all = s.reviews, all.count == 3, let first = all.first, first.by.count == 2 else {
+        check("state.json 有 3 个评审过的会话（reviews）", false)
+        return
+    }
+    let (gina, frank) = (first.by[0], first.by[1])
+    check("最后评的在前；评审的对话先请的在前，编号对得上会话用量里的那一行", all.map(\.session).first == s.costSessions?.first?.sessionID
+          && first.by.map(\.tool) == [.agy, .codex] && frank.sessionID == s.costSessions?.first { $0.reviewOf != nil }?.id)
+    check("账号不在账号表里了的：键是 nil，留着那时的名字；没开成对话的没有编号、模型", gina.account == nil && gina.name == "gina@example.com"
+          && all[2].account == nil && all[2].topic == nil && all[2].by.first?.session == nil && all[2].by.first?.model == nil && all[2].by.first?.sessionID == nil)
+    check("卡片上的字：模型那一行、评了几次（没有有问题的不说 0 次）", [gina, frank, all[2].by[0]].map(Texts.reviewTalkLine)
+          == ["Gemini · gemini-4-carbon · high", "ChatGPT · gpt-6.3-astra · xhigh · Fast", "ChatGPT"]
+          && Texts.reviewCount(gina.count, found: gina.found) == "评了 3 次" && Texts.reviewCount(frank.count, found: frank.found) == "评了 6 次，2 次有问题")
+    check("圆点的说明：时间、结果、几条、用了多久", frank.rounds.prefix(5).map { Texts.reviewRound($0, now: generatedAt, calendar: shanghai) }
+          == ["14:23 有问题（2 条，另有 1 条待核实），用时 2 分 12 秒", "14:47 没问题，用时 1 分 35 秒", "15:25 没有确凿的问题，1 条待核实，用时 1 分 11 秒",
+              "16:06 有问题（1 条），用时 1 分 58 秒", "16:30 没评成，用时 6 秒"],
+          "\(frank.rounds.map { Texts.reviewRound($0, now: generatedAt, calendar: shanghai) })")
+    check("读屏念的一张卡片", Texts.reviewTalkSummary(frank, name: "frank@example.com", now: generatedAt, calendar: shanghai)
+          == "frank@example.com，ChatGPT · gpt-6.3-astra · xhigh · Fast，评了 6 次，2 次有问题，最后一次 16:55 没问题，用时 1 分 12 秒")
+
+    // 宽容：坏掉的跳过，不认识的结果照样解码
+    let odd = #"""
+    {"version": 1, "kind": "state", "tools": [], "reviews": [
+      {"session": "a", "at_epoch": 1}, {"session": "", "at_epoch": 1, "by": [{"tool": "codex"}]},
+      {"session": "b", "at_epoch": 2, "by": [{"name": "没有工具"}, {"tool": "codex", "count": 0, "found": 9, "rounds": [{"at_epoch": 1, "result": "later"}, {"result": "ok"}]}]}
+    ]}
+    """#
+    let o = (try? DocumentDecoder.decode(StateDoc.self, from: Data(odd.utf8)))?.reviews
+    check("一个评审都没有的、没有编号的会话不要；次数不比留着的少，有问题的不比次数多；不认识的结果原样说",
+          o?.map(\.session) == ["b"] && o?.first?.by.count == 1 && o?.first?.by.first?.count == 1 && o?.first?.by.first?.found == 1
+              && o?.first?.by.first?.rounds.map { Texts.reviewOutcome($0) } == ["later"])
+
+    // 页面看哪一样
+    let t = fixtureTransport()
+    let m = makeModel(t)
+    await m.start()
+    check("有评审的记录：能切换，默认看用量", m.reviewsAvailable && m.sessionsViewSwitchable && m.sessionsViewShown == .usage
+          && m.listedSessions.count == 7 && m.listedSessions.contains("claude:" + first.session))
+    m.sessionsView = .map
+    check("切到评审导图", m.sessionsViewShown == .map)
+    m.shutdown()
+    func shown(_ extra: String) async -> (switchable: Bool, view: SessionsView) {
+        let state = #"{"version": 1, "kind": "state", "tools": [], \#(extra)}"#
+        let t = ScriptedTransport { request, _ in
+            switch request.arguments {
+            case ["_gui", "hello"]: return response(0, stdout: tinyHello)
+            case ["_gui", "state"]: return response(0, stdout: state)
+            default: return response(0, stdout: SampleDocs.clientUpdates)
+            }
+        }
+        let m = makeModel(t)
+        await m.start()
+        defer { m.shutdown() }
+        return (m.sessionsViewSwitchable, m.sessionsViewShown)
+    }
+    let talk = #"[{"session": "b", "at_epoch": 2, "by": [{"tool": "codex"}]}]"#
+    let old = await shown(#""config": {}"#)
+    check("旧版 cca 没有 reviews：只有用量，不给切换", old == (false, .usage))
+    let reviewed = await shown(#""reviews": \#(talk)"#)
+    let on = await shown(#""reviews": [], "config": {"reviewer": {"tool": "codex", "id": "x"}}"#)
+    let nothing = await shown(#""reviews": []"#)
+    check("折合金额用不了：评过的、评审开着的只有导图；都没有的照旧说折合金额用不了", reviewed == (false, .map) && on == (false, .map) && nothing == (true, .usage))
+
+    // 设置里换模型、思考强度、快速模式
+    guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }),
+          let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }) else { return check("夹具", false) }
+    let st = ScriptedTransport { request, _ in
+        switch request.arguments {
+        case ["_gui", "hello"]: return response(0, stdout: hello)
+        case ["_gui", "state"]: return response(0, stdout: state)
+        case let a where a.first == "reviewer":
+            return response(0, [.result(ResultEvent(code: .reviewer, message: "评审改用 gpt-6.2-sol · high · Fast：开着的会话从下一次评审起用它"))])
+        default: return response(0, stdout: SampleDocs.clientUpdates)
+        }
+    }
+    let s2 = makeModel(st)
+    await s2.start()
+    s2.setReviewerKnob(.model("gpt-6.3-astra"))
+    let same = s2.reviewerKnobPending == nil
+    s2.setReviewerKnob(.model("gpt-6.2-sol"))
+    let pending = s2.reviewerKnobs
+    s2.setReviewerKnob(.fast(false))
+    s2.setReviewer(.off)
+    _ = await waitUntil { s2.reviewerKnobPending == nil }
+    s2.setReviewerKnob(.effort(nil))
+    let usual = s2.reviewerKnobs?.effort
+    _ = await waitUntil { s2.reviewerKnobPending == nil }
+    check("换一项：选的就是现在的不跑；正在换时先照换成的显示、别的改动不收；选默认的那个写 default（以后默认的变了跟着变）",
+          same && pending == ReviewerKnobs(model: "gpt-6.2-sol", effort: "high", fast: true) && usual == "xhigh"
+              && st.requests.filter { $0.arguments.first == "reviewer" }.map(\.arguments)
+                  == [["reviewer", "--model", "gpt-6.2-sol"], ["reviewer", "--effort", "default"]], "\(st.requests.map(\.arguments))")
+    s2.shutdown()
 }

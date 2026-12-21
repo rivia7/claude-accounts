@@ -881,6 +881,7 @@ struct TipCard: View {
     enum ID: String, CaseIterable {
         case office = "office-page", account = "account-page", routing = "routing-map"
         case usageStats = "usage-stats-page", costStats = "cost-stats-page", costSessions = "cost-sessions-page"
+        case reviewMap = "review-map"
     }
 
     @Environment(Guide.self) private var guide

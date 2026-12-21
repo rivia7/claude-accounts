@@ -44,12 +44,15 @@ struct StateDoc: CcaDocument, Equatable {
     /// 同上，按金额挑、排的（`cost_sessions_by_usd`，2026-12-03 起：近 30 天每种工具金额最多的 100 个，金额多的在前；会话用量页的「按金额」）：
     /// 和 `costSessions` 有重的（同一个会话两边一样）。`cost_total` 是 null 时、旧版 cca 没有时为 nil（页面不给「按金额」）
     var costSessionsByUSD: [CostSession]?
+    /// 并行评审评过的会话、各自请过谁（PROTOCOL 2.2 的 `reviews`，最后评的在前，最多 50 个；「会话与评审」页的「评审导图」）：折合金额关着也有，
+    /// 没评过是空的；旧版 cca 没有时为 nil（页面不给「评审导图」）
+    var reviews: [ReviewedSession]?
 
     enum CodingKeys: String, CodingKey {
         case version, kind
         case generatedAt = "generated_at"
         case ccaVersion = "cca_version"
-        case errors, notices, config, routing, tools
+        case errors, notices, config, routing, tools, reviews
         case costTotal = "cost_total"
         case costSessions = "cost_sessions"
         case costSessionsByUSD = "cost_sessions_by_usd"
@@ -69,6 +72,7 @@ struct StateDoc: CcaDocument, Equatable {
         costTotal = c.lossy(CostTotal.self, .costTotal)
         costSessions = c.lossyArray(CostSession.self, .costSessions)
         costSessionsByUSD = c.lossyArray(CostSession.self, .costSessionsByUSD)
+        reviews = c.lossyArray(ReviewedSession.self, .reviews)
     }
 
     func tool(_ id: ToolID) -> ToolState? { tools.first { $0.id == id } }

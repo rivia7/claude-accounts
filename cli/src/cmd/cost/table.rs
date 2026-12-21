@@ -13,6 +13,7 @@ use super::sessions::{sessions_view, SessOrder, SESS_PUBLISH};
 use super::{cache_hit, cost_kick, cost_on};
 use crate::cmd::arity;
 use crate::cmd::gui::gui_snapshot;
+use crate::cmd::review::{logs, Links};
 use crate::cmd::settings::home_tilde;
 use crate::cmd::usage::{ago, cols_of};
 use crate::core::model::parse_key;
@@ -33,8 +34,9 @@ const EMAIL_MAX: usize = 32;
 const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
 /// cost sessions 默认列几个会话
 const SESS_LIST: usize = 20;
-/// 会话的账号那一格最多几格
+/// 会话的账号、内容简介那一格最多几格
 const SESS_ACCOUNT_MAX: usize = 24;
+const SESS_TOPIC_MAX: usize = 32;
 
 /// cca [codex|agy] cost [账号…] [--days] [--json]：`cost-show 方式 终端宽度 按周还是按天 [账号的键…]`（方式：table | json；按周还是按天：
 /// week | day）。账号是 bash 认好的键（py resolve），不认识的 bash 先挡住了（第三方 API 账号也有折合金额：4.0.25 起经第一个 Team 同步）
@@ -116,7 +118,7 @@ pub fn cmd_cost_sessions(args: &[String]) -> R<()> {
     let Some(order) = SessOrder::parse(&args[3]) else { return die(format!("不认识的排序: {}（time 或 usd）", args[3])) };
     let snap = gui_snapshot(false)?;
     let now = time();
-    let rows = sessions_view(&[t().name], SESS_PUBLISH, now, order);
+    let rows = sessions_view(&[t().name], SESS_PUBLISH, now, order, &Links::new(&logs()));
     sessions_show(&snap, &rows, now, &args[0], &args[1], &args[2], order, &args[4..])?;
     cost_kick();
     Ok(())
@@ -202,6 +204,22 @@ fn account_cell(r: &Dict) -> String {
     };
     if uni::width(&s) > SESS_ACCOUNT_MAX {
         fit(&s, SESS_ACCOUNT_MAX, false)
+    } else {
+        s
+    }
+}
+
+/// 会话的内容简介那一格：是并行评审自己的对话时写评的是哪个会话（Mac 的 Texts.costSessionTopic）；不知道是空的
+fn topic_cell(r: &Dict) -> String {
+    let s = match r.dict("review_of") {
+        Some(of) => match of.str("topic") {
+            Some(t) => format!("评审：{t}"),
+            None => "评审".into(),
+        },
+        None => r.str("topic").map(|t| t.to_string()).unwrap_or_default(),
+    };
+    if uni::width(&s) > SESS_TOPIC_MAX {
+        fit(&s, SESS_TOPIC_MAX, false)
     } else {
         s
     }
@@ -400,9 +418,8 @@ struct Grid {
     right: Vec<bool>,
     drop: Vec<u8>,
     rows: Vec<Vec<String>>,
-    /// 去掉了能去的列还放不下时截短哪一列（默认第一列：名字）；tail：截的时候留后面的（目录：「…/claude-accounts/cli」）
-    cut: usize,
-    tail: bool,
+    /// 去掉了能去的列还放不下时依次截短哪几列：(第几列, 截的时候留后面的（目录：「…/claude-accounts/cli」）, 最少留几格)。默认第一列：名字
+    cut: Vec<(usize, bool, usize)>,
 }
 
 impl Grid {
@@ -414,15 +431,20 @@ impl Grid {
         right.extend(cols.iter().map(|_| true));
         let mut drop = vec![0];
         drop.extend(cols.iter().map(|(_, d)| *d));
-        Grid { head, right, drop, rows: Vec::new(), cut: 0, tail: false }
+        Grid { head, right, drop, rows: Vec::new(), cut: vec![(0, false, 6)] }
     }
 
-    /// 会话用量（cost sessions）：最后使用、账号、目录（dirs 是 false 时没有这一列：Antigravity 的会话库里没有目录）、金额、请求、
-    /// 四种 token、命中率、模型；去掉的先后是缓存写、输入、模型、请求、输出、缓存读、命中率，再放不下截短目录（留后面的），没有目录时截短账号
-    fn sessions(dirs: bool) -> Grid {
+    /// 会话用量（cost sessions）：最后使用、账号、内容（topics 是 false 时没有：一个都不知道）、目录（dirs 是 false 时没有：Antigravity 的会话库里
+    /// 没有目录）、金额、请求、四种 token、命中率、模型；去掉的先后是缓存写、输入、模型、请求、输出、缓存读、命中率，再放不下依次截短目录
+    /// （留后面的）、内容、账号
+    fn sessions(topics: bool, dirs: bool) -> Grid {
         let mut cols: Vec<(&str, bool, u8)> = vec![("最后使用", false, 0), ("账号", false, 0)];
-        if dirs {
-            cols.push(("目录", false, 0));
+        let mut cut = vec![(1, false, 6)];
+        for (has, name, tail) in [(topics, "内容", false), (dirs, "目录", true)] {
+            if has {
+                cut.insert(0, (cols.len(), tail, 10));
+                cols.push((name, false, 0));
+            }
         }
         cols.extend([
             ("金额", true, 0),
@@ -439,8 +461,7 @@ impl Grid {
             right: cols.iter().map(|c| c.1).collect(),
             drop: cols.iter().map(|c| c.2).collect(),
             rows: Vec::new(),
-            cut: if dirs { 2 } else { 1 },
-            tail: dirs,
+            cut,
         }
     }
 
@@ -467,7 +488,7 @@ impl Grid {
         Grid::width_of(&self.widths(), &vec![true; self.head.len()]) <= room
     }
 
-    /// 排好的各行（表头在前）：放不下时照 drop 一列一列去掉，还放不下截短第一列（名字，最少留 6 格）
+    /// 排好的各行（表头在前）：放不下时照 drop 一列一列去掉，还放不下照 cut 依次截短
     fn lines(&self, room: usize) -> Vec<String> {
         let mut w = self.widths();
         let mut keep = vec![true; w.len()];
@@ -477,9 +498,11 @@ impl Grid {
                 None => break,
             }
         }
-        let over = Grid::width_of(&w, &keep).saturating_sub(room);
-        if over > 0 {
-            w[self.cut] = w[self.cut].saturating_sub(over).max(6);
+        let mut over = Grid::width_of(&w, &keep).saturating_sub(room);
+        for (i, _, least) in &self.cut {
+            let less = w[*i].saturating_sub(*least).min(over);
+            w[*i] -= less;
+            over -= less;
         }
         std::iter::once(&self.head).chain(self.rows.iter()).map(|r| self.line(r, &w, &keep)).collect()
     }
@@ -489,7 +512,7 @@ impl Grid {
         for i in (0..r.len()).filter(|i| keep[*i]) {
             let s = match uni::width(&r[i]) > w[i] {
                 false => r[i].clone(),
-                true if i == self.cut && self.tail => fit_tail(&r[i], w[i]),
+                true if self.cut.iter().any(|(c, tail, _)| *c == i && *tail) => fit_tail(&r[i], w[i]),
                 true => fit(&r[i], w[i], false),
             };
             let pad = " ".repeat(w[i].saturating_sub(uni::width(&s)));
@@ -796,7 +819,8 @@ impl View<'_> {
             return Ok(out);
         }
         let dirs = rows.iter().any(|r| r.str("cwd").is_some());
-        let mut g = Grid::sessions(dirs);
+        let topics = rows.iter().any(|r| !topic_cell(r).is_empty());
+        let mut g = Grid::sessions(topics, dirs);
         let (mut est, mut gap): (Vec<(String, String)>, bool) = (Vec::new(), false);
         for r in rows {
             let models = items(r, "models");
@@ -811,6 +835,9 @@ impl View<'_> {
             }
             let sum = Sum::of(r);
             let mut row = vec![past_time(num(r, "last_epoch"), self.now), account_cell(r)];
+            if topics {
+                row.push(topic_cell(r));
+            }
             if dirs {
                 row.push(r.str("cwd").map(|c| home_tilde(&c)).unwrap_or_default());
             }
@@ -1301,6 +1328,44 @@ mod tests {
         assert_eq!(dropped, order.len());
         let narrow = g.lines(24);
         assert!(narrow[1].starts_with("a-rat…") && narrow[1].contains("$1,234"), "{narrow:?}");
+    }
+
+    /// 会话那一张：能去的列都去掉了还放不下，依次截短目录（留后面的）、内容、账号；没有简介、没有目录的没有那一列
+    #[test]
+    fn sessions_shorten_in_order() {
+        let (who, what, dir) = ("a-long-account-alias", "修复登录以后回不到原来那一页", "~/Projects/claude-accounts/cli");
+        let mut g = Grid::sessions(true, true);
+        let rest = ["$12.30", "8,804", "1", "2", "3", "4", "97.3%", "claude-opus-5-5"];
+        g.rows.push(["昨天 18:00", who, what, dir].iter().chain(&rest).map(|s| s.to_string()).collect());
+        let full = uni::width(&g.lines(1000)[1]);
+        let mut seen = Vec::new();
+        for room in (50..=full).rev() {
+            let lines = g.lines(room);
+            assert!(lines.iter().all(|l| uni::width(l) <= room), "{room}: {lines:?}");
+            let whole = [dir, what, who].map(|s| lines[1].contains(s));
+            assert!(whole[0] <= whole[1] && whole[1] <= whole[2], "先后不对（{room}）：{}", lines[1]);
+            if seen.last() != Some(&whole) {
+                seen.push(whole);
+            }
+        }
+        assert_eq!(seen, [[true; 3], [false, true, true], [false, false, true], [false; 3]]);
+        let narrow = &g.lines(50)[1];
+        assert!(narrow.contains("…ccounts/cli") || narrow.contains("nts/cli"), "目录留后面的：{narrow}");
+        for (topics, dirs) in [(true, false), (false, true), (false, false)] {
+            let head = &Grid::sessions(topics, dirs).lines(200)[0];
+            assert_eq!((head.contains("内容"), head.contains("目录")), (topics, dirs), "{head}");
+        }
+    }
+
+    /// 内容简介那一格：评审自己的对话说的是评的哪个会话；太长的截短
+    #[test]
+    fn topic_cells() {
+        assert_eq!(topic_cell(&d(r#"{"topic": "修复登录"}"#)), "修复登录");
+        assert_eq!(topic_cell(&d(r#"{"topic": null}"#)), "");
+        assert_eq!(topic_cell(&d(r#"{"topic": null, "review_of": {"session": "s", "topic": "修复登录"}}"#)), "评审：修复登录");
+        assert_eq!(topic_cell(&d(r#"{"topic": null, "review_of": {"session": "s", "topic": null}}"#)), "评审");
+        let long = topic_cell(&d(&format!(r#"{{"topic": "{}"}}"#, "长".repeat(40))));
+        assert!(long.ends_with('…') && uni::width(&long) <= SESS_TOPIC_MAX, "{long}");
     }
 
     /// 说明文字按终端的宽度折行：每行放得下、内容一字不少；英文、金额不拆开，行首没有「，。）」

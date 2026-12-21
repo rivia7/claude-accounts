@@ -1,0 +1,135 @@
+// 并行评审的字（ios/App/ReviewTexts.swift）：远程管理菜单里的「并行评审」、「会话与评审」页的「评审导图」和会话那几行里的评审。说法照 iPhone 的同名几个
+// （iPhone 照 Mac App 的 ReviewTexts.swift），一字不差。写成 Texts 的扩展：用的时候是 Texts.xxx
+package com.cca.remote.ui
+
+import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.HostReview
+import com.cca.remote.kit.HostReviewRound
+import com.cca.remote.kit.HostReviewTalk
+import com.cca.remote.kit.HostReviewer
+import com.cca.remote.kit.HostReviewerKnobs
+import com.cca.remote.kit.ReviewResult
+import com.cca.remote.kit.SessionReviewed
+
+// ---- 请谁评审、用什么模型（宿主的 reviewer）
+
+/** 一个选项：哪种账号、叫什么；没登录的注明（选了也评不了）（Mac 的 Texts.reviewerChoice） */
+fun Texts.reviewerChoice(a: AccountStatus): String = toolName(a.tool) + " · " + a.name + (if (a.login == "logged_out") "（未登录）" else "")
+
+/** 选着的账号不在这台手机看得到的账号里：别的 Team 的、删掉了的（Mac 的 Texts.reviewerGone）；别的是 null */
+fun Texts.reviewerOther(r: HostReviewer): String? =
+    when (r) {
+        is HostReviewer.Hidden -> toolName(r.tool) + " 的账号（这台手机看不到）"
+        is HostReviewer.Gone -> toolName(r.tool) + " 的账号（已不在列表中）"
+        is HostReviewer.Off, is HostReviewer.Account -> null
+    }
+
+/** 菜单里「并行评审」下面那一行：现在请的是谁、用什么模型（旧版的 cca、看不到的账号没有模型） */
+fun Texts.reviewerNow(r: HostReviewer, accounts: List<AccountStatus>, knobs: HostReviewerKnobs? = null): String {
+    val id = r.accountID ?: return reviewerOther(r) ?: "关闭"
+    val used = knobs?.let { reviewerKnobs(it.now.model, it.now.effort, it.now.fast) } ?: ""
+    return listOf(accounts.firstOrNull { it.id == id }?.let { reviewerChoice(it) } ?: "已打开", used).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+/** 选之前先说清楚的那一句 */
+val Texts.reviewerNote: String
+    get() = "Claude Code 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"
+
+/** 「模型」「思考强度」的选项：默认的注明；null 是没另外设（第三方 API 账号） */
+fun Texts.reviewerOption(value: String?, usual: String?): String = (value ?: "照账号自己的设置") + (if (value == usual) "（默认）" else "")
+
+fun Texts.reviewerFast(on: Boolean, usual: Boolean): String = (if (on) "开" else "关") + (if (on == usual) "（默认）" else "")
+
+/** 「gpt-6.3-astra · xhigh · Fast」 */
+fun Texts.reviewerKnobs(model: String?, effort: String?, fast: Boolean): String = listOfNotNull(model, effort, if (fast) "Fast" else null).joinToString(" · ")
+
+/** 评审导图顶上一台电脑的那一行：现在请谁、用什么模型（Mac 的 Texts.reviewerNow） */
+fun Texts.reviewerLine(r: HostReviewer, accounts: List<AccountStatus>, knobs: HostReviewerKnobs?): String =
+    when (r) {
+        is HostReviewer.Off -> "并行评审关着：新启动的会话不会评审。"
+        is HostReviewer.Gone -> "现在请的是 " + toolName(r.tool) + " 的账号，已不在列表中：换一个，或者关掉。"
+        is HostReviewer.Hidden -> "现在请的是 " + toolName(r.tool) + " 的账号，这台手机看不到是哪个。"
+        is HostReviewer.Account -> {
+            val a = accounts.firstOrNull { it.id == r.id }
+            if (a == null) {
+                "现在请的是 " + toolName(r.tool) + " 的账号，这台手机看不到是哪个。"
+            } else {
+                val used = knobs?.let { reviewerKnobs(it.now.model ?: "账号自己的模型", it.now.effort, it.now.fast) }
+                "现在请 " + toolName(r.tool) + " · " + a.name + " 评审" + (used?.let { "，用 $it。" } ?: "。")
+            }
+        }
+    }
+
+// ---- 评审导图（宿主的 reviews）
+
+val Texts.sessionsViewUsage: String get() = "用量"
+val Texts.sessionsViewMap: String get() = "评审导图"
+
+val Texts.reviewMapSubtitle: String
+    get() = "各台电脑上最近评审过的 Claude Code 会话，最后评审的在前；记录只在那台电脑上，没有对话和意见的内容。"
+
+val Texts.reviewMapTip: String
+    get() = "上面是 Claude Code 的会话，下面连着的是请过的评审：每张卡片是评审的一个对话，换了账号、对话太长时会另起一个。" +
+        "圆点是最后几次的结果，点击卡片查看各是什么时候、有几条。"
+
+/** 一个评过的会话都没有时。手机分不出是没有还是电脑上的 cca 太旧，两样一起说 */
+fun Texts.reviewMapEmpty(on: Boolean): String =
+    (
+        if (on) "还没有评审过的会话：新启动的 Claude Code 会话每做完一轮，结果显示在这里。"
+        else "还没有评审过的会话。打开并行评审以后，新启动的 Claude Code 会话每做完一轮就请选定的 ChatGPT 或 Gemini 账号看一遍，结果显示在这里。"
+    ) + "电脑上的 cca 要比 4.1.0 新才会上传。"
+
+/** 太长、那几台电脑没放上来（同会话用量的 costSessionsLeftOut） */
+fun Texts.reviewMapLeftOut(names: List<String>): String = names.joinToString("、") + " 上的内容较多，评审的记录没有上传（请在电脑上的 cca App 中查看）。"
+
+/** 没有内容简介的会话 */
+val Texts.sessionUntitled: String get() = "（没有标题）"
+
+/** 圆点的图例、最后一次怎样 */
+fun Texts.reviewResult(r: ReviewResult): String =
+    when (r) {
+        ReviewResult.Ok -> "没问题"
+        ReviewResult.Found -> "有问题"
+        ReviewResult.Suspect -> "有待核实的"
+        ReviewResult.Failed -> "没评成"
+    }
+
+/** 一次的结果：「有问题（2 条，另有 1 条待核实）」 */
+fun Texts.reviewOutcome(r: HostReviewRound): String =
+    when (r.result) {
+        ReviewResult.Found -> "有问题（" + r.confirmed + " 条" + (if (r.suspects > 0) "，另有 " + r.suspects + " 条待核实" else "") + "）"
+        ReviewResult.Suspect -> "没有确凿的问题，" + r.suspects + " 条待核实"
+        ReviewResult.Ok, ReviewResult.Failed -> reviewResult(r.result)
+    }
+
+/** 展开以后的一次：「16:58 有问题（2 条）」 */
+fun Texts.reviewRound(r: HostReviewRound, now: Double): String = costSessionTime(r.atEpoch, now) + " " + reviewOutcome(r)
+
+/** 「评了 6 次，2 次有问题」 */
+fun Texts.reviewCount(count: Long, found: Long): String = "评了 " + count + " 次" + (if (found > 0) "，" + found + " 次有问题" else "")
+
+/** 评审卡片的第二行：「ChatGPT · gpt-6.3-astra · xhigh · Fast」 */
+fun Texts.reviewTalkLine(t: HostReviewTalk): String =
+    listOf(toolName(t.tool), reviewerKnobs(t.model, t.effort, t.fast)).filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** 评审的账号叫什么：看得到的照账号列表，已经不在列表里的是那时的名字，别的 Team 的看不到 */
+fun Texts.reviewTalkName(t: HostReviewTalk, accounts: List<AccountStatus>): String {
+    val id = t.account ?: return t.name ?: "这台手机看不到的账号"
+    return accounts.firstOrNull { it.id == id }?.let { nonEmpty(it.name) } ?: "其他账号"
+}
+
+/** 会话用的 Claude 账号叫什么（同 costSessionAccount） */
+fun Texts.reviewAccountName(r: HostReview, accounts: List<AccountStatus>): String {
+    val id = r.account ?: return r.name ?: "无法识别账号"
+    return accounts.firstOrNull { it.id == id }?.let { nonEmpty(it.name) } ?: "其他账号"
+}
+
+/** 读屏念的一张评审卡片 */
+fun Texts.reviewTalkSummary(t: HostReviewTalk, name: String, now: Double): String =
+    listOfNotNull(name, reviewTalkLine(t), reviewCount(t.count, t.found), t.rounds.lastOrNull()?.let { "最后一次 " + reviewRound(it, now) }).joinToString("，")
+
+/** 会话用量里评审过的会话的小标记：「评审 6 次」；圆点是最后一次的结果 */
+fun Texts.reviewedMark(r: SessionReviewed): String = "评审 " + r.count + " 次"
+
+/** 展开以后的「评审」、读屏念的：「评了 6 次，2 次有问题；最后一次没问题」 */
+fun Texts.reviewedHelp(r: SessionReviewed): String = reviewCount(r.count, r.found) + "；最后一次" + reviewResult(r.last)

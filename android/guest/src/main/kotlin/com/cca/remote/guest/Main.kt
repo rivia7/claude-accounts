@@ -23,7 +23,9 @@ import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostReview
 import com.cca.remote.kit.HostReviewer
+import com.cca.remote.kit.HostReviewerKnobs
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
@@ -42,6 +44,8 @@ import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteStore
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.ReviewerKnob
+import com.cca.remote.kit.ReviewerKnobs
 import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.SwarmReply
 import com.cca.remote.kit.SwarmRouteChange
@@ -157,6 +161,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
                 x.tool, x.account, x.dir, x.firstEpoch, x.lastEpoch, x.cents, x.requests,
                 x.tokens?.let { listOf(it.input, it.output, it.cacheRead, it.cacheWrite) }, x.mark, x.gapCents, x.unpricedRequests,
                 x.models.map { listOf(it.name, it.cents, it.requests, it.unpricedRequests, it.pricedAs) },
+                x.topic, x.reviewed?.let { listOf(it.count, it.found, it.last.raw) }, x.reviewOf,
             )
         }
     val cost = s.cost?.let { c ->
@@ -190,7 +195,8 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "inline" to s.inlineOn, "lan" to s.lanOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
-        "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "browser_macs" to macsJSON(s.macs),
+        "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "reviewer_knobs" to knobsJSON(s.reviewerKnobs),
+        "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
         "browser_all" to s.browserAll,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
     )
@@ -258,6 +264,25 @@ fun reviewerJSON(r: HostReviewer?): Any? =
         is HostReviewer.Hidden -> listOf("hidden", r.tool, null)
         is HostReviewer.Gone -> listOf("gone", r.tool, null)
     }
+
+/** 评审用的模型、思考强度、快速模式，默认的，能选的：解开、清理以后的样子（没有的是 null） */
+fun knobsJSON(k: HostReviewerKnobs?): Any? {
+    if (k == null) return null
+    fun one(x: ReviewerKnobs): List<Any?> = listOf(x.model, x.effort, x.fast)
+    return mapOf("now" to one(k.now), "default" to one(k.usual), "models" to k.models, "efforts" to k.efforts, "fast" to k.hasFast)
+}
+
+/** 评过的一个会话：解开、清理以后的样子（评审是 [工具, 账号编号, 名字, 模型, 思考强度, 快速模式, 几次, 几次有问题, [[时间, 结果, 确凿, 待核实]…]]） */
+fun reviewedJSON(r: HostReview): List<Any?> =
+    listOf(
+        r.account, r.name, r.topic, r.dir, r.atEpoch,
+        r.by.map { t ->
+            listOf(
+                t.tool, t.account, t.name, t.model, t.effort, t.fast, t.count, t.found,
+                t.rounds.map { listOf(it.atEpoch, it.result.raw, it.confirmed, it.suspects) },
+            )
+        },
+    )
 
 /** 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun reviewJSON(r: HostCostReview?): Any? =
@@ -638,7 +663,8 @@ fun main(argv: Array<String>) {
  * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 |
  *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
- *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off | team_rm 编号 [--granted] | team_keep 编号 |
+ *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 |
+ *   reviewer 编号|off [--model 模型|default | --effort 强度|default | --fast on|off|default] | team_rm 编号 [--granted] | team_keep 编号 |
  *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
  *   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all |
  *   relay router|local 代号|direct |
@@ -745,7 +771,12 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "fingerprint" -> rest.firstOrNull()?.let { ManageOp.Fingerprint(it) }
         "fp_threshold" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.FpThreshold(rest[0], it) } else null
         "session_limit" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.SessionLimit(rest[0], it) } else null
-        "reviewer" -> rest.firstOrNull()?.let { ManageOp.Reviewer(if (it == "off") null else it) }
+        "reviewer" -> {
+            fun usual(s: String): String? = if (s == "default") null else s
+            val knob: ReviewerKnob? = opt("--model")?.let { ReviewerKnob.Model(usual(it)) } ?: opt("--effort")?.let { ReviewerKnob.Effort(usual(it)) }
+                ?: opt("--fast")?.let { s -> ReviewerKnob.Fast(usual(s)?.let { it == "on" }) }
+            rest.firstOrNull()?.let { a -> if (knob != null) ManageOp.ReviewerKnob(a, knob) else ManageOp.Reviewer(if (a == "off") null else a) }
+        }
         "browser_backup" -> rest.firstOrNull()?.let { ManageOp.BrowserBackup(it) }
         "browser_restore" -> if (rest.size >= 2) ManageOp.BrowserRestore(rest[0], rest[1], "--granted" in rest) else null
         "browser_config" -> {

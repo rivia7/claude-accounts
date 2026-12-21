@@ -527,18 +527,18 @@ object GuideArt {
 /**
  * 页面顶上的提示卡片那一项（和 Page.kt 的 pageItem 一样宽；iPhone 的 TipCard 放在同一个位置）。这一项一直在：点过「知道了」的是空的、
  * 不占地方，后面各项是第几项不跟着变（AccountDetail.costIndex 照这样数）；点了「知道了」淡出、收起，下面的跟着挪上来（iPhone 的
- * withAnimation(.snappy)）。top、bottom：和上一项、下一项隔多远（收起来就没有了）
+ * withAnimation(.snappy)）。top、bottom：和上一项、下一项隔多远（收起来就没有了）；title：卡片上的标题（说的不是整页时换一句）
  */
-fun LazyListScope.tipItem(model: AppModel, guide: Guide.State, tip: Tip, message: String, top: Dp, bottom: Dp = 0.dp) =
+fun LazyListScope.tipItem(model: AppModel, guide: Guide.State, tip: Tip, message: String, top: Dp, bottom: Dp = 0.dp, title: String = "这一页怎么看") =
     pageItem("tip " + tip.key) {
         AnimatedVisibility(guide.shows(tip), enter = EnterTransition.None, exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)) {
-            TipCard(message, Modifier.padding(top = top, bottom = bottom)) { model.guide.dismiss(tip) }
+            TipCard(title, message, Modifier.padding(top = top, bottom = bottom)) { model.guide.dismiss(tip) }
         }
     }
 
 /** 提示卡片（iPhone、Mac App 的 TipCard）：给新手讲一句这一页怎么看；点「知道了」就不再显示（设置里的「重新显示提示卡片」让它们回来） */
 @Composable
-private fun TipCard(message: String, modifier: Modifier, dismiss: () -> Unit) {
+private fun TipCard(title: String, message: String, modifier: Modifier, dismiss: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     val accent = palette.accent
     Row(
@@ -549,7 +549,7 @@ private fun TipCard(message: String, modifier: Modifier, dismiss: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // 手机窄：「知道了」放在标题那一行的右边，说明占满整个宽度（Mac 上是最右边一栏）
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("这一页怎么看", style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, modifier = Modifier.weight(1f).semantics { heading() })
+                Text(title, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, modifier = Modifier.weight(1f).semantics { heading() })
                 SmallButton("知道了", onClick = dismiss, hint = "不再显示这张提示")
             }
             Text(message, style = Type.callout.copy(lineHeight = 23.sp), color = palette.secondary)

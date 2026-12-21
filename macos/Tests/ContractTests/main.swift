@@ -21,6 +21,7 @@ if fullMode {
     await weeklyUsageTests()
     costFixtureTests()
     costSessionTests()
+    await reviewMapTests()
     hubFixtureTests()
     teamFixtureTests()
     costUnitTests()

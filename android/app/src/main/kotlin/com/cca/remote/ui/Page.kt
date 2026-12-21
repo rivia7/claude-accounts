@@ -1,5 +1,5 @@
 // 账号的几页和会话列表共用的骨架（iPhone 的 PageToolbar、各页的 ScrollView）：底下五个位置的一页是大标题，左上角是这一页的图标（和 Mac App
-// 侧栏里的一样），右上角是这一页自己的按钮、配对、设置；推进去的一页（账号页、会话用量）左上角是返回。都能下拉刷新（再查一次）。内容是一列，
+// 侧栏里的一样），右上角是这一页自己的按钮、配对、设置；推进去的一页（账号页、会话与评审）左上角是返回。都能下拉刷新（再查一次）。内容是一列，
 // 宽屏时居中、最宽照版心（`PageColumn`：640，含两边的页边，iPhone 的 pageColumn）。还有几页共用的小东西：一台电脑的标题行、一块带图标的说明、两三种排法里挑放得下的那一种
 package com.cca.remote.ui
 
@@ -85,7 +85,7 @@ fun TabPage(
     ) { pad -> PageList(model, state, pad, list, content) }
 }
 
-/** 推进去的一页（账号页、会话用量）：左上角返回；large 是大标题（会话用量），不然是小标题（账号页：iPhone 的 inline） */
+/** 推进去的一页（账号页、会话与评审）：左上角返回；large 是大标题，不然是小标题（iPhone 的 inline） */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PushedPage(

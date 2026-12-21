@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// 侧栏选中的东西：办公室（首页，所有账号一眼看全）、某个账号、用量统计、折合金额、会话用量、节点分流、远程会话、客户端更新。
+/// 侧栏选中的东西：办公室（首页，所有账号一眼看全）、某个账号、用量统计、折合金额、会话与评审、节点分流、远程会话、客户端更新。
 enum SidebarItem: Hashable, Sendable {
     case office
     case account(AccountRef)
@@ -9,8 +9,8 @@ enum SidebarItem: Hashable, Sendable {
     case usageStats
     /// 折合金额：所有账号（官方账号、第三方 API 账号）用掉的 token 按官方 API 的价格折成美元，放在一起比（cca 有折合金额时才有这一项）
     case costStats
-    /// 会话用量：这台 Mac 上每个会话折合多少，按工具分组（折合金额下面那一页，同样是 cca 有折合金额时才有）。只是用量的记录，
-    /// 接不进会话（不叫「最近的会话」：免得当成远程会话）
+    /// 会话与评审：这台 Mac 上每个会话在做什么、折合多少，按工具分组；切到「评审导图」是并行评审评过哪些会话、各自请过谁（折合金额下面那一页，
+    /// 同样是 cca 有折合金额时才有）。只是记录，接不进会话（不叫「最近的会话」：免得当成远程会话）
     case costSessions
     case routing
     /// 远程会话：可以接入的会话（这台 Mac 上的、配对过的机器上的）、配对、内嵌的终端（cca 有远程会话时才有这一项）
@@ -303,7 +303,35 @@ final class AppModel {
         }
     }
 
-    /// 会话用量页按时间还是按金额排（默认按时间）。界面上用 costSessionOrderShown
+    /// 「会话与评审」页看用量还是评审导图（默认用量）。界面上用 sessionsViewShown
+    var sessionsView: SessionsView = .usage {
+        didSet {
+            guard sessionsView != oldValue else { return }
+            defaults.set(sessionsView.rawValue, forKey: Prefs.sessionsView)
+        }
+    }
+
+    /// cca 给了评审的记录（`reviews`；旧版没有）：这一页才有「评审导图」
+    var reviewsAvailable: Bool { state?.reviews != nil }
+    /// 折合金额用不了（关掉了、没有能统计的账号），并行评审开着或者有评过的会话：这一页只有导图，不用切换
+    private var onlyReviews: Bool {
+        guard let s = state, s.costTotal == nil, let reviews = s.reviews else { return false }
+        return !reviews.isEmpty || s.config?.reviewer.map { $0.choice != .off } == true
+    }
+    /// 「用量」里列得出来的会话（CostSession.id；按时间、按金额两份合起来）：导图里点了能过去
+    var listedSessions: Set<String> {
+        guard let s = state else { return [] }
+        return Set((s.costSessions ?? []).map(\.id) + (s.costSessionsByUSD ?? []).map(\.id))
+    }
+    /// 给不给「用量」「评审导图」的切换
+    var sessionsViewSwitchable: Bool { reviewsAvailable && !onlyReviews }
+    /// 实际显示的；设置里的不改
+    var sessionsViewShown: SessionsView {
+        if !reviewsAvailable { return .usage }
+        return onlyReviews ? .map : sessionsView
+    }
+
+    /// 会话用量按时间还是按金额排（默认按时间）。界面上用 costSessionOrderShown
     var costSessionOrder: CostSessionOrder = .time {
         didSet {
             guard costSessionOrder != oldValue else { return }
@@ -418,6 +446,8 @@ final class AppModel {
         static let costScope = "cost.scope"
         /// 会话用量页怎么排（CostSessionOrder：time、usd）
         static let costSessionOrder = "cost.sessions.order"
+        /// 「会话与评审」页看哪一样（SessionsView：usage、map）
+        static let sessionsView = "sessions.view"
         /// 按 Team 筛选账号（TeamFilter.stored）：侧栏、总览、菜单栏面板共用
         static let teamFilter = "team.filter"
         /// 总览怎么排（OfficeLayout：cards、compact）
@@ -465,6 +495,7 @@ final class AppModel {
         if let g = defaults.string(forKey: Prefs.costGranularity).flatMap(CostGranularity.init(rawValue:)) { costGranularity = g }
         if let v = defaults.string(forKey: Prefs.costScope).flatMap(CostScope.init(rawValue:)) { costScope = v }
         if let o = defaults.string(forKey: Prefs.costSessionOrder).flatMap(CostSessionOrder.init(rawValue:)) { costSessionOrder = o }
+        if let v = defaults.string(forKey: Prefs.sessionsView).flatMap(SessionsView.init(rawValue:)) { sessionsView = v }
         if let l = defaults.string(forKey: Prefs.officeLayout).flatMap(OfficeLayout.init(rawValue:)) { officeLayout = l }
         updateDismissed = defaults.string(forKey: Prefs.updateDismissed)
         self.scheduler.onUsageTick = { [weak self] in
@@ -1948,7 +1979,7 @@ final class AppModel {
 
     /// 换并行评审的账号、关掉（`cca reviewer 工具:账号|off`，PROTOCOL 2.2）：只改 config.json
     func setReviewer(_ c: ReviewerChoice) {
-        guard phase == .ready, let client, reviewer != nil, reviewerPending == nil, c != reviewerChoice else { return }
+        guard phase == .ready, let client, reviewer != nil, reviewerPending == nil, reviewerKnobPending == nil, c != reviewerChoice else { return }
         reviewerPending = c
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -1957,6 +1988,29 @@ final class AppModel {
             self.finish(res, failureTitle: "修改并行评审失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
             await self.loadState()
             self.reviewerPending = nil
+        }
+    }
+
+    /// 正在换的模型、思考强度、快速模式（换完、读回 state 以后照 cca 的）
+    private(set) var reviewerKnobPending: ReviewerKnob?
+    /// 评审现在用的（正在换的是换成的那个）
+    var reviewerKnobs: ReviewerKnobs? {
+        guard let r = reviewer else { return nil }
+        return reviewerKnobPending.map { r.knobs.with($0, usual: r.usual) } ?? r.knobs
+    }
+
+    /// 换评审用的模型、思考强度、快速模式（`cca reviewer --model …` 这些）：选的是默认的那个就改回默认，以后默认的变了跟着变
+    func setReviewerKnob(_ k: ReviewerKnob) {
+        guard phase == .ready, let client, let r = reviewer, r.choice != .off, r.choices != nil, reviewerPending == nil, reviewerKnobPending == nil,
+              let now = reviewerKnobs, r.knobs.with(k, usual: r.usual) != now else { return }
+        reviewerKnobPending = k
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.reviewerKnob(k), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改并行评审失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.reviewerKnobPending = nil
         }
     }
 
@@ -3480,7 +3534,7 @@ final class AppModel {
     /// 有能统计的账号：`cost_total` 不是 null（没关掉、有 Claude、Codex、Antigravity 的账号）。这时才显示金额、才跑 `cost sync`
     var costEnabled: Bool { costAvailable && state?.costTotal != nil }
 
-    /// 看得见金额：折合金额页、会话用量页，或者有「折合金额」一节的账号页（主窗口开着时）
+    /// 看得见金额：折合金额页、会话与评审页，或者有「折合金额」一节的账号页（主窗口开着时）
     var costVisible: Bool {
         guard mainVisible, costEnabled else { return false }
         switch selection {

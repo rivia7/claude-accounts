@@ -4,7 +4,9 @@
 //! - 按 `(dev, ino, offset)` 增量读完整的行，每次读到头；已经收过的行照 `Record` 的 `seen` 去重；
 //! - 主对话和子代理的行按时间排在一起：这一轮太长、只留得下最后一部分时，留下的不会只是某一个子代理的。
 
+use super::diff::Touched;
 use super::record::{cut_middle, summary_entry, Record, NOTE_HEAD, SUMMARY_HEAD};
+use crate::cmd::topic::Titles;
 use crate::core::base::CCA_HOME;
 use crate::py::obj::{Dict, V};
 use crate::py::{fs, json, path};
@@ -30,6 +32,10 @@ const SUB_RESULT_MAX: usize = 2_000;
 /// 接着以前的会话时，以前的只从最后多少字节读起（当背景用）：几百 MB 的从头读要好几秒
 const HISTORY: u64 = 24 << 20;
 
+/// 碰过的地方最多记这么多：几处文件夹、文件，命令一共多少字节
+const TOUCHED_PATHS: usize = 2_000;
+const TOUCHED_COMMANDS: usize = 400_000;
+
 /// `~/.cca` 下绝不允许当作会话记录去读的私有子目录
 const PRIVATE_DIRS: &[&str] = &["teams", "secrets", "review", "swarm", "core", "policy", "hub"];
 
@@ -53,17 +59,41 @@ struct Entry {
 struct Batch<'a> {
     at: String,
     out: &'a mut Vec<Entry>,
+    touched: &'a mut Touched,
 }
 
 impl<'a> Batch<'a> {
-    fn new(out: &'a mut Vec<Entry>) -> Batch<'a> {
-        Batch { at: String::new(), out }
+    fn new(out: &'a mut Vec<Entry>, touched: &'a mut Touched) -> Batch<'a> {
+        Batch { at: String::new(), out, touched }
     }
 
     /// 读到了这一行
     fn row(&mut self, d: &Dict) {
         if let Some(t) = d.str("timestamp").filter(|t| **t > *self.at) {
             self.at = t.to_string();
+        }
+        if let Some(cwd) = d.str("cwd") {
+            self.went(&cwd);
+        }
+    }
+
+    fn went(&mut self, p: &str) {
+        if p.starts_with('/') && self.touched.paths.len() < TOUCHED_PATHS && !self.touched.paths.contains(p) {
+            self.touched.paths.insert(p.to_string());
+        }
+    }
+
+    /// 用了一个工具：写的哪个文件、跑的什么命令
+    fn used(&mut self, u: &ToolUseItem) {
+        for (k, v) in &u.inputs {
+            match (u.name.as_str(), k.as_str()) {
+                ("Write" | "Edit" | "MultiEdit" | "NotebookEdit", "file_path" | "notebook_path") => self.went(v),
+                ("Bash", "command") if self.touched.commands.len() + v.len() < TOUCHED_COMMANDS => {
+                    self.touched.commands.push_str(v);
+                    self.touched.commands.push('\n');
+                }
+                _ => {}
+            }
         }
     }
 
@@ -81,13 +111,32 @@ pub struct Transcript {
     sub_tools: HashMap<String, (String, bool)>,
     /// 已经记过开场任务的子代理文件
     sub_prompted: HashSet<String>,
+    /// 上次拿走以后，会话碰过的地方（主对话和子代理的都算）
+    touched: Touched,
+    /// 会话的标题那几种行
+    titles: Titles,
 }
 
 impl Transcript {
+    /// 会话的 id（记录的文件名）；还不知道是空的
+    pub fn session(&self) -> &str {
+        path::basename(&self.main_path).strip_suffix(".jsonl").unwrap_or_default()
+    }
+
+    /// 会话的标题：用户自己起的，或者 Claude Code 起的
+    pub fn title(&self) -> &str {
+        self.titles.title()
+    }
+
     /// 换成读这个会话的：文件里已经有很多的，只从最后 `HISTORY` 读起
     fn open(p: &str) -> Transcript {
         let main_cur = if allowed_jsonl(p) { history_start(p) } else { None };
         Transcript { main_path: p.to_string(), main_cur, ..Transcript::default() }
+    }
+
+    /// 会话碰过的地方，拿走（下次从头记）
+    pub fn take_touched(&mut self) -> Touched {
+        std::mem::take(&mut self.touched)
     }
 
     /// 会话刚启动。文件里已经有的是以前的（接着以前的会话）：当背景用，以前的子代理不看；往后新写的都读
@@ -116,14 +165,22 @@ impl Transcript {
             return false;
         }
         let mut rows = Vec::new();
-        let mut main = Batch::new(&mut rows);
-        if !read_new_lines(&self.main_path, &mut self.main_cur, |off, line| ingest_main_line(line, off, record, &mut main)) {
+        let mut touched = std::mem::take(&mut self.touched);
+        let mut main = Batch::new(&mut rows, &mut touched);
+        let (from, mut cur) = (self.main_path.clone(), self.main_cur);
+        let read = read_new_lines(&from, &mut cur, |off, line| {
+            self.titles.line(line);
+            ingest_main_line(line, off, record, &mut main)
+        });
+        if !read {
+            self.touched = touched;
             return false;
         }
+        self.main_cur = cur;
         for (_, sub_path) in self.sub_files() {
             let mut cur = self.sub_curs.get(&sub_path).copied();
             let fallback_tag = subagent_tag_from_path(&sub_path);
-            let mut sub = Batch::new(&mut rows);
+            let mut sub = Batch::new(&mut rows, &mut touched);
             let read = read_new_lines(&sub_path, &mut cur, |off, line| {
                 self.ingest_sub_line(&sub_path, &fallback_tag, line, off, record, &mut sub)
             });
@@ -131,6 +188,7 @@ impl Transcript {
                 self.sub_curs.insert(sub_path, c);
             }
         }
+        self.touched = touched;
         rows.sort_by(|a, b| a.at.cmp(&b.at));
         for r in rows {
             record.push_entry(&r.text, r.ask);
@@ -184,6 +242,7 @@ impl Transcript {
         }
 
         for u in &parsed.uses {
+            out.used(u);
             let side = is_side_effect_tool(&u.name);
             if !u.id.is_empty() {
                 self.sub_tools.insert(u.id.clone(), (u.name.clone(), side));
@@ -429,6 +488,7 @@ fn ingest_main_line(line: &str, off: u64, record: &mut Record, out: &mut Batch) 
     }
 
     for u in &parsed.uses {
+        out.used(u);
         let max_in = if is_side_effect_tool(&u.name) { INPUT_SIDE_EFFECT_MAX } else { INPUT_READ_MAX };
         let mut text = format!("【Claude 用 {}】\n", u.name);
         for (k, v) in &u.inputs {
@@ -613,6 +673,56 @@ mod tests {
              【子代理 a1 的 工具 结果（出错）】\n失败了\n\n【Claude】\n都做完了\n\n"
         );
         assert!(rec.due().unwrap().turn(usize::MAX).0.starts_with("【用户】\n乙\n\n【压缩"), "一轮从用户那句话算起");
+    }
+
+    /// 会话去过哪：所在的文件夹（主对话、子代理的）、写过的文件、跑过的命令；只读的文件、工具的结果里写着的不算。拿走以后从头记
+    #[test]
+    fn notes_where_it_went() {
+        let tmp = Tmp::new("went");
+        let (main, sub) = (path::join(&tmp.0, "s1.jsonl"), path::join_all(&[&tmp.0, "s1", "subagents", "agent-a1.jsonl"]));
+        let used = |uuid: &str, cwd: &str, name: &str, input: &str| {
+            format!(
+                r#"{{"uuid":"{uuid}","type":"assistant","cwd":"{cwd}","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t{uuid}","name":"{name}","input":{input}}}]}}}}"#
+            ) + "\n"
+        };
+        append(&main, &used("u1", "/w", "Read", r#"{"file_path":"/elsewhere/a.rs"}"#));
+        append(&main, &used("u2", "/w", "Edit", r#"{"file_path":"/w/.wt/a/a.rs","new_string":"cd /not/a/place"}"#));
+        append(&main, &used("u3", "/w/.wt/b", "Bash", r#"{"command":"git -C /w/.wt/c log"}"#));
+        append(
+            &main,
+            r#"{"uuid":"u4","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu3","content":"/w/.wt/d"}]}}"#,
+        );
+        append(&main, "\n");
+        append(&sub, &used("s1", "/w/.wt/e", "Write", r#"{"file_path":"relative.rs"}"#));
+        let (mut tr, mut rec) = (Transcript::default(), Record::default());
+        assert!(tr.sync(Some(&main), &mut rec));
+        let t = tr.take_touched();
+        assert_eq!(t.paths.iter().map(String::as_str).collect::<Vec<_>>(), ["/w", "/w/.wt/a/a.rs", "/w/.wt/b", "/w/.wt/e"]);
+        assert_eq!(t.commands, "git -C /w/.wt/c log\n");
+        assert!(tr.sync(Some(&main), &mut rec) && tr.take_touched() == Touched::default());
+    }
+
+    /// 会话的标题：Claude Code 起的；用户自己改了名字的照用户的，名字清掉了又是它起的。标题不进记录
+    #[test]
+    fn title_of_the_session() {
+        let tmp = Tmp::new("title");
+        let main = path::join(&tmp.0, "0f0f0f0f-1111-4222-8333-444444444444.jsonl");
+        append(&main, &line("user", "u1", 1, "讲一下 \\\"ai-title\\\" 是什么"));
+        append(&main, "{\"type\":\"ai-title\",\"aiTitle\":\" 改登录 \",\"sessionId\":\"x\"}\n");
+        let (mut tr, mut rec) = (Transcript::default(), Record::default());
+        assert_eq!((tr.session(), tr.title()), ("", ""));
+        assert!(tr.sync(Some(&main), &mut rec));
+        assert_eq!((tr.session(), tr.title()), ("0f0f0f0f-1111-4222-8333-444444444444", "改登录"));
+        append(
+            &main,
+            "{\"type\":\"custom-title\",\"customTitle\":\"我的名字\"}\n{\"type\":\"ai-title\",\"aiTitle\":\"又起了一个\"}\n",
+        );
+        tr.sync(Some(&main), &mut rec);
+        assert_eq!(tr.title(), "我的名字");
+        append(&main, "{\"type\":\"custom-title\",\"customTitle\":\"\"}\n");
+        tr.sync(Some(&main), &mut rec);
+        assert_eq!(tr.title(), "又起了一个");
+        assert!(rec.end() == 1 && !all(&rec).contains("我的名字"), "{}", all(&rec));
     }
 
     #[test]

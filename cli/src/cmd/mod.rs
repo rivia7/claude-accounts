@@ -42,6 +42,7 @@ pub mod swarm;
 pub mod table;
 pub mod team;
 pub mod testflight;
+pub mod topic;
 pub mod usage;
 
 use crate::py::{Fail, R};

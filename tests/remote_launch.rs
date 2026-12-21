@@ -960,9 +960,14 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "gap", "x" => 61 })).0, "bad");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "smooth", "x" => 1 })).0, "bad");
     // 并行评审请哪个账号（cca reviewer 工具:账号目录名|off）：按账号的编号找回是哪个工具的哪个账号，做完把 cca 说的那句交给手机（邮箱去掉）；
-    // Claude 账号是被评审的：不能当评审；没说请谁的不收
+    // Claude 账号是被评审的：不能当评审；没说请谁的不收。换模型（m）、思考强度（e）、快速模式（f）：同一条命令后面带着，不像样的不收
     let got = ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => bob.as_str() });
     assert!(ok(&got) && got["text"].str().starts_with("以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob）评审"), "{got}");
+    let got = ask(
+        obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => bob.as_str(), "m" => "gpt-6.2-sol", "e" => "default", "f" => false },
+    );
+    assert!(ok(&got) && got["text"].str().starts_with("评审改用 "), "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => bob.as_str(), "m" => "--json" })).0, "bad");
     let got = ask(obj! { "v" => 1, "op" => "reviewer", "on" => false });
     assert!(ok(&got) && got["text"].str() == "并行评审关掉了：开着的会话也不再评审", "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => alice.as_str() })).0, "unsupported");
@@ -1017,6 +1022,10 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     }
     let bobs_dir = kit::sandbox::ident("bob@example.com");
     assert!(log.contains(&format!("\nreviewer codex:{bobs_dir} |grant= |")), "{log}");
+    assert!(
+        log.contains(&format!("\nreviewer codex:{bobs_dir} --model gpt-6.2-sol --effort default --fast off |grant= |")),
+        "{log}"
+    );
     assert!(!log.contains("reviewer claude:"), "{log}");
     for want in [
         "rename alice(alice@example.com) 主力 |",

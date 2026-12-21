@@ -489,6 +489,11 @@ mod tests {
         // 开关关了：端口关掉，说明里不再写
         assert!(lan.refresh(420.0, || false));
         assert!(lan.addrs().is_empty() && lan.fds().is_empty());
-        assert!(TcpStream::connect_timeout(&SocketAddr::V4(at), Duration::from_secs(2)).is_err());
+        // 正好有别的测试在起子进程时，关掉的端口还会多开一小会儿（tests/kit/fsx.rs 的 settle_port）：等它真的关上
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect_timeout(&SocketAddr::V4(at), Duration::from_secs(2)).is_ok() {
+            assert!(std::time::Instant::now() < until, "关掉的端口还连得上");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }

@@ -15,7 +15,7 @@ paths:
 # 会话的内容简介的成对修改
 
 远程会话的内容简介（会话的标题，PROTOCOL 9.1 的 `topic`，三种工具一样）：从哪来、怎么到别的机器和手机、终端上面那一行怎么写。怎么实现、怎么测见 docs/dev/remote.md「会话的内容简介」；
-Codex、agy 的通知在 `notify.md`，帧、配对别的成对修改在 `remote.md`；写着 CcaRemoteKit 的，`android/kit` 同名的一起改（`android.md`）。
+Codex、agy 的通知在 `notify.md`，帧、配对别的成对修改在 `remote.md`，「会话与评审」里每个会话的内容简介（`cli/src/cmd/topic.rs`）在 `review-map.md`；写着 CcaRemoteKit 的，`android/kit` 同名的一起改（`android.md`）。
 
 - 从哪来：Claude Code 的终端标题（`vt.rs` 的 `osc_title`、`hook.rs` 的 `claude_topic`：前面的记号、默认的「Claude Code」，Claude Code 换了写法跟着换）、Codex 的 notify（`codex_topic`：`title_reply`、
   `codex.rs` 的 `thread_row` 的 `name`，Codex 换了库的写法跟着换）、agy 的状态栏命令（`agy.rs` 的 `agy_turn` 的 `Noted.topic`：`conversation_title`，没有时 `resolve_topic` 按 `conversation_id` 查

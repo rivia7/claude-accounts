@@ -488,14 +488,14 @@ extension Texts {
         "Codex 的自动审查（\(r.model)）官方没有公开价格，折合金额按这里选的模型的 API 标价估算，金额前面带「≈」。换了以后这台 Mac 在后台从头重新统计一遍；别的设备上的会话照那台设备的设置算。"
     }
 
-    // MARK: 会话用量（cost_sessions）
+    // MARK: 会话与评审（cost_sessions；评审导图的字在 ReviewTexts）
 
-    /// 侧栏里「折合金额」下面那一页的名字，也是页面的标题。叫「会话用量」不叫「最近的会话」：这一页只是用量的记录，
-    /// 免得当成「远程会话」那样能接入（iPhone 上的同一页也叫这个）
-    static let costSessionsTitle = "会话用量"
+    /// 侧栏里「折合金额」下面那一页的名字，也是页面的标题。不叫「会话」「最近的会话」：这一页只是记录，
+    /// 免得当成「远程会话」那样能接入（iPhone、Android 上的同一页也叫这个）
+    static let costSessionsTitle = "会话与评审"
 
     /// 侧栏那一行的第二行
-    static let costSessionsSidebar = "每个会话折合多少钱"
+    static let costSessionsSidebar = "每个会话的内容、金额和评审"
 
     /// 页面标题下面那一句：数字是什么、只记在这台 Mac 上（带着工作目录，不和别的设备同步）、多久以前统计的
     /// （scanning：第一次统计还没做完，AppModel.costScanning）
@@ -507,9 +507,9 @@ extension Texts {
     }
 
     /// 「这一页怎么看」：怎么分的组、怎么排，以及这里接不进会话（接入在「远程会话」）
-    static let costSessionsTip = "按 Claude Code、Codex、Antigravity 分组，每组里默认最后使用的会话在前，选「按金额」改为近 30 天金额最多的在前；"
-        + "点击一个会话查看 token、模型和用过的账号。"
-        + "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
+    static let costSessionsTip = "按 Claude Code、Codex、Antigravity 分组，每个会话写着它的标题；默认最后使用的在前，选「按金额」改为近 30 天金额最多的在前。"
+        + "点击一个会话查看 token、模型和用过的账号。打开了并行评审的，切到「评审导图」看每个会话请谁评审过、结果怎样。"
+        + "这里只是记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
 
     /// 有折合金额、cca 却没给会话（`cost_sessions`，3.8.12 起才有）时
     static let costSessionsOld = "这一版 cca 还不能按会话统计：更新 cca 后再看。"
@@ -532,10 +532,17 @@ extension Texts {
         return names.count > 1 ? "\(first) 等 \(names.count) 个" : first
     }
 
-    /// 名字下面那一行小字：「~/work/app · 32 次请求」：工作目录（`path` 把主目录写成 ~；没有的不写）、请求数（只有补上的用量、
-    /// 没有请求时不写；都没有时是空的，那一行不画）。不写是哪个工具：会话用量页按工具分组，组的标题就是
-    static func costSessionLine(_ s: CostSession, path: (String) -> String) -> String {
-        var parts: [String] = []
+    /// 会话那一行的标题：内容简介（工具给会话起的标题），没有的写「（没有标题）」；评审自己的对话写评的是哪个会话。
+    /// 旧版 cca 不给简介：照旧写用过的账号
+    static func costSessionTitle(_ s: CostSession, name: (String) -> String?) -> String {
+        if let of = s.reviewOf { return of.topic.map { "评审：" + $0 } ?? "评审" }
+        return s.hasTopic ? s.topic ?? sessionUntitled : costSessionAccount(s, name: name)
+    }
+
+    /// 标题下面那一行小字：「工作 · ~/work/app · 32 次请求」：用过的账号（旧版 cca 的标题就是它，不再写）、工作目录（`path` 把主目录写成 ~；
+    /// 没有的不写）、请求数（只有补上的用量、没有请求时不写）。不写是哪个工具：这一页按工具分组，组的标题就是
+    static func costSessionLine(_ s: CostSession, name: (String) -> String?, path: (String) -> String) -> String {
+        var parts = s.hasTopic ? [costSessionAccount(s, name: name)] : []
         if let d = s.cwd { parts.append(path(d)) }
         if s.requests > 0 { parts.append(grouped(s.requests) + " 次请求") }
         return parts.joined(separator: " · ")
@@ -595,14 +602,15 @@ extension Texts {
         return out
     }
 
-    /// 读屏念的一行：「Claude Code，~/work/app，≈ $1.23，32 次请求，最后使用 14:05」
-    static func costSessionSummary(_ s: CostSession, currency: String, now: Double, path: (String) -> String,
+    /// 读屏念的一行：「Claude Code，工作，~/work/app，≈ $1.23，32 次请求，最后使用 14:05」
+    static func costSessionSummary(_ s: CostSession, currency: String, now: Double, name: (String) -> String?, path: (String) -> String,
                                    calendar: Calendar = .current) -> String {
-        var parts = [cliProduct(s.tool)]
+        var parts = [cliProduct(s.tool)] + (s.hasTopic ? [costSessionAccount(s, name: name)] : [])
         if let d = s.cwd { parts.append(path(d)) }
         parts.append(costSessionMoney(s, currency: currency))
         if s.requests > 0 { parts.append(grouped(s.requests) + " 次请求") }
         parts.append("最后使用 " + costSessionTime(s.lastEpoch, now: now, calendar: calendar))
+        if let r = s.reviewed { parts.append(reviewedHelp(r, now: now, calendar: calendar)) }
         return parts.joined(separator: "，")
     }
 

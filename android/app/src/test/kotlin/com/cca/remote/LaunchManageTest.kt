@@ -6,6 +6,7 @@ import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
+import com.cca.remote.kit.HostReviewerKnobs
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
@@ -13,6 +14,8 @@ import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.ReviewerKnob
+import com.cca.remote.kit.ReviewerKnobs
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AccountFlag
 import com.cca.remote.model.AccountMood
@@ -34,6 +37,8 @@ import com.cca.remote.model.sameAccount
 import com.cca.remote.ui.Browsers
 import com.cca.remote.ui.LaunchSheet
 import com.cca.remote.ui.MachineMenu
+import com.cca.remote.ui.ReviewerOptions
+import com.cca.remote.ui.ReviewerPage
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UsageSection
 import com.cca.remote.ui.aliasTeamOption
@@ -248,14 +253,16 @@ class LaunchManageTest {
         assertEquals("单账号同时运行的会话", Texts.sessionLimitLabel("max", max.window))
         assertEquals("所有官方账号一段时间内启动的会话", Texts.sessionLimitLabel("global", null))
         assertEquals("单账号同时运行的会话不限个数", Texts.sessionLimitsNow(lim.copy(items = lim.items + ("max" to max.copy(value = 0)))))
-        // 并行评审：能请的是这台手机看得到的 ChatGPT、Gemini 账号；关着、看不到的账号、不在了的账号各说各的，旧版的 cca 不给这一项
-        assertEquals(HostReviewer.Off, st.reviewer)
+        // 并行评审（演示里请着「个人」）：能请的是这台手机看得到的 ChatGPT、Gemini 账号；关着、看不到的账号、不在了的账号各说各的，旧版的 cca 不给这一项
+        assertEquals(HostReviewer.Account("codex", st.accounts.first { it.name == "个人" }.id), st.reviewer)
+        assertEquals("ChatGPT · 个人 · gpt-6.3-astra · xhigh · Fast", st.reviewer?.let { Texts.reviewerNow(it, st.accounts, st.reviewerKnobs) })
         assertEquals(listOf("ChatGPT · 个人"), MachineMenu.reviewerAccounts(st).map { Texts.reviewerChoice(it) })
         assertEquals(emptyList<String>(), MachineMenu.reviewerAccounts(null).map { it.id })
         assertTrue(MachineMenu.offersReviewer(st))
         assertFalse("旧版的 cca", MachineMenu.offersReviewer(st.copy(reviewer = null)))
         val only = st.copy(accounts = st.accounts.filter { it.tool == "claude" })
-        assertFalse("没有能请的账号", MachineMenu.offersReviewer(only))
+        assertTrue("关着、有账号可选", MachineMenu.offersReviewer(st.copy(reviewer = HostReviewer.Off)))
+        assertFalse("没有能请的账号", MachineMenu.offersReviewer(only.copy(reviewer = HostReviewer.Off)))
         assertTrue("开着的还能关掉", MachineMenu.offersReviewer(only.copy(reviewer = HostReviewer.Hidden("agy"))))
         val personal = MachineMenu.reviewerAccounts(st).first()
         assertEquals(
@@ -266,6 +273,41 @@ class LaunchManageTest {
             ).map { Texts.reviewerNow(it, st.accounts) },
         )
         assertEquals("ChatGPT · 个人（未登录）", Texts.reviewerChoice(personal.copy(login = "logged_out")))
+    }
+
+    /**
+     * 并行评审的菜单里模型、思考强度、快速模式那三行：默认的注明，选默认的那一项是改回默认（给电脑的是 null）；Antigravity 没有快速模式，第三方 API
+     * 账号没有能选的模型、没另外设的写「照账号自己的设置」，旧版的 cca 一行都没有
+     */
+    @Test
+    fun reviewerKnobMenu() {
+        val st = state.status(state.peers.first()) ?: throw AssertionError("头一台没有账号的状态")
+        val k = st.reviewerKnobs ?: throw AssertionError("没给评审的模型")
+        assertEquals(listOf(ReviewerPage.Model, ReviewerPage.Effort, ReviewerPage.Fast), ReviewerOptions.pages(k))
+        assertEquals(listOf("并行评审", "模型", "思考强度", "快速模式"), ReviewerPage.entries.map { ReviewerOptions.title(it) })
+        assertEquals(
+            listOf("gpt-6.3-astra（默认）", "xhigh（默认）", "开（默认）"),
+            listOf(ReviewerPage.Model, ReviewerPage.Effort, ReviewerPage.Fast).map { ReviewerOptions.now(it, k) },
+        )
+        val models = ReviewerOptions.choices(ReviewerPage.Model, k)
+        assertEquals(listOf("gpt-6.3-astra（默认）", "gpt-6.2-astra"), models.take(2).map { it.label })
+        assertEquals(listOf("gpt-6.3-astra（默认）"), models.filter { it.on }.map { it.label })
+        assertEquals(listOf(ReviewerKnob.Model(null), ReviewerKnob.Model("gpt-6.2-astra")), models.take(2).map { it.knob })
+        assertEquals(
+            listOf(Triple("low", false, ReviewerKnob.Effort("low")), Triple("xhigh（默认）", true, ReviewerKnob.Effort(null))),
+            ReviewerOptions.choices(ReviewerPage.Effort, k).filter { it.label.startsWith("low") || it.on }.map { Triple(it.label, it.on, it.knob) },
+        )
+        assertEquals(
+            listOf(Triple("开（默认）", true, ReviewerKnob.Fast(null)), Triple("关", false, ReviewerKnob.Fast(false))),
+            ReviewerOptions.choices(ReviewerPage.Fast, k).map { Triple(it.label, it.on, it.knob) },
+        )
+        val api = HostReviewerKnobs.of(ReviewerKnobs(), ReviewerKnobs(), emptyList(), listOf("low", "high"), hasFast = false)
+        assertEquals(listOf(ReviewerPage.Effort), ReviewerOptions.pages(api))
+        assertEquals("照账号自己的设置（默认）", ReviewerOptions.now(ReviewerPage.Effort, api))
+        assertEquals(
+            listOf(Triple("照账号自己的设置（默认）", true, ReviewerKnob.Effort(null)), Triple("low", false, ReviewerKnob.Effort("low"))),
+            ReviewerOptions.choices(ReviewerPage.Effort, api).take(2).map { Triple(it.label, it.on, it.knob) },
+        )
     }
 
     @Test
@@ -361,6 +403,11 @@ class LaunchManageTest {
         assertEquals("「" + m + "」：之后启动的 Claude Code 会话每做完一轮，请「个人」评审", Texts.manageDone(ManageOp.Reviewer("x"), m, "个人"))
         assertEquals("「" + m + "」：并行评审已关闭", Texts.manageDone(ManageOp.Reviewer(null), m, null))
         assertEquals("「" + m + "」：本来就是：关着", Texts.manageDone(ManageOp.Reviewer(null), m, null, text = "本来就是：关着"))
+        val knobs = listOf(ReviewerKnob.Model("gpt-6.2-astra"), ReviewerKnob.Effort(null), ReviewerKnob.Fast(false)).map { ManageOp.ReviewerKnob("x", it) }
+        assertEquals(listOf("更换评审的模型", "更换评审的思考强度", "更改评审的快速模式"), knobs.map { Texts.manageWhat(it) })
+        assertEquals("「" + m + "」：评审的设置已改好：开着的会话从下一次评审起用它", Texts.manageDone(knobs[0], m, "个人"))
+        assertEquals("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", Texts.manageFailure(knobs[1], "unsupported", ""))
+        assertEquals("电脑上已没有这个账号，列表已刷新", Texts.manageFailure(knobs[2], "no_account", ""))
         // 普通屏幕、局域网直连的开关：cca 说的那句；没说的照这里
         assertEquals("打开普通屏幕", Texts.manageWhat(ManageOp.Inline(true)))
         assertEquals("关闭局域网直连", Texts.manageWhat(ManageOp.Lan(false)))
@@ -693,7 +740,7 @@ class LaunchManageTest {
         }
     }
 
-    /** 并行评审：演示里和真的 cca 一样换（请谁、本来就是、关掉了各说一句），换了以后电脑放上来的账号的状态里就是新的；Claude 账号不能当评审 */
+    /** 并行评审：演示里和真的 cca 一样换（请谁、用什么模型、本来就是、关掉了各说一句），换了以后电脑放上来的账号的状态里就是新的；Claude 账号不能当评审 */
     @Test
     fun reviewerChanges() {
         withModel(Hosted()) { model, main ->
@@ -706,24 +753,33 @@ class LaunchManageTest {
             }
             fun now() = model.state.value.status(p)?.reviewer
             fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有账号「$name」")
-            assertEquals(HostReviewer.Off, now())
-            model.manage(ManageOp.Reviewer(null), p)
-            assertEquals("「" + p.name + "」：本来就是：关着", said(Toast.Style.Success, "本来就关着"))
-            model.manage(ManageOp.Reviewer(acct("个人").id), p)
-            assertEquals(
-                "「" + p.name + "」：以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（个人）评审：每一轮的对话会发给 OpenAI，用这个账号的额度",
-                said(Toast.Style.Success, "换好了"),
-            )
-            runBlocking(main) { model.fetch() }
+            fun knobs() = model.state.value.status(p)?.reviewerKnobs?.now
+            // 演示里本来请着「个人」，用默认的模型
             assertEquals(HostReviewer.Account("codex", acct("个人").id), now())
             model.manage(ManageOp.Reviewer(acct("个人").id), p)
-            assertEquals("「" + p.name + "」：本来就是：ChatGPT（个人）", said(Toast.Style.Success, "本来就是"))
+            assertEquals("「" + p.name + "」：本来就是：ChatGPT（个人），用 gpt-6.3-astra · xhigh · Fast", said(Toast.Style.Success, "本来就是"))
+            model.manage(ManageOp.ReviewerKnob(acct("个人").id, ReviewerKnob.Model("gpt-6.2-sol")), p)
+            assertEquals("「" + p.name + "」：评审改用 gpt-6.2-sol · xhigh · Fast：开着的会话从下一次评审起用它", said(Toast.Style.Success, "换了模型"))
+            model.manage(ManageOp.ReviewerKnob(acct("个人").id, ReviewerKnob.Fast(false)), p)
+            assertEquals("「" + p.name + "」：评审改用 gpt-6.2-sol · xhigh：开着的会话从下一次评审起用它", said(Toast.Style.Success, "关了快速模式"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(ReviewerKnobs("gpt-6.2-sol", "xhigh"), knobs())
+            model.manage(ManageOp.ReviewerKnob(acct("个人").id, ReviewerKnob.Model(null)), p)
+            assertEquals("「" + p.name + "」：评审改用 gpt-6.3-astra · xhigh：开着的会话从下一次评审起用它", said(Toast.Style.Success, "改回默认的模型"))
             model.manage(ManageOp.Reviewer(acct("工作").id), p)
             assertEquals("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", said(Toast.Style.Warning, "Claude 账号"))
             model.manage(ManageOp.Reviewer(null), p)
             assertEquals("「" + p.name + "」：并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "关掉了"))
             runBlocking(main) { model.fetch() }
             assertEquals(HostReviewer.Off, now())
+            assertNull("关着时没有模型可换", knobs())
+            model.manage(ManageOp.Reviewer(null), p)
+            assertEquals("「" + p.name + "」：本来就是：关着", said(Toast.Style.Success, "本来就关着"))
+            model.manage(ManageOp.Reviewer(acct("个人").id), p)
+            assertEquals(
+                "「" + p.name + "」：以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（个人）评审，用 gpt-6.3-astra · xhigh：每一轮的对话会发给 OpenAI，用这个账号的额度",
+                said(Toast.Style.Success, "换好了"),
+            )
         }
     }
 

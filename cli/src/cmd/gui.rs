@@ -907,12 +907,17 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     out.set("errors", errors);
     out.set("notices", NOTICES.with(|n| n.borrow().iter().cloned().map(V::Dict).collect::<Vec<V>>()));
     let total = cv.total(&enabled_ids);
+    // 并行评审评过的会话（PROTOCOL 2.2 的 reviews：App 的评审导图；review/log.rs），折合金额关着也有
+    let logged = super::review::logs();
+    out.set("reviews", super::review::map(&logged));
     // 这台设备上的会话各花了多少（PROTOCOL 2.2 的 cost_sessions：最后使用的在前，cost_sessions_by_usd：金额多的在前；App 的「会话用量」
     // 按时间、按金额，cost/sessions.rs；只在本机，不经 Team 同步；每种工具各最多 SESS_STATE 个）：折合金额用不了时和 cost_total 一样是 null
     let (sessions, by_usd) = if matches!(total, V::None) {
         (V::None, V::None)
     } else {
-        let mut two = sessions_views(&enabled_ids, SESS_STATE, now, &[SessOrder::Recent, SessOrder::Usd]).into_iter().map(V::from);
+        let links = super::review::Links::new(&logged);
+        let orders = [SessOrder::Recent, SessOrder::Usd];
+        let mut two = sessions_views(&enabled_ids, SESS_STATE, now, &orders, &links).into_iter().map(V::from);
         (two.next().unwrap_or(V::None), two.next().unwrap_or(V::None))
     };
     out.set("cost_total", total);

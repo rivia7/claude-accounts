@@ -80,6 +80,9 @@ enum class Glyph {
 
     // 所有账号的浏览器：自动同步到云端（icloud）
     Cloud,
+
+    // 评审导图：请谁评审那一行的「更换」（slider.horizontal.3）、并行评审关着（circle.dashed）
+    Sliders, CircleDashed,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -790,6 +793,18 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
                 ).apply { close() },
                 c, style = line,
             )
+        }
+        Glyph.Sliders -> {
+            // 三道横线，每道上一个圈（滑块）
+            for ((y, x) in listOf(6f to 15f, 12f to 8.5f, 18f to 15f)) {
+                drawPath(poly(3f, y, x - 2.4f, y), c, style = line)
+                drawPath(poly(x + 2.4f, y, 21f, y), c, style = line)
+                ring(x, y, 2.4f)
+            }
+        }
+        Glyph.CircleDashed -> {
+            // 虚线的圈：八小段弧
+            for (i in 0 until 8) drawArc(c, i * 45f + 11.5f, 22f, false, pt(2.8f, 2.8f), Size(18.4f * u, 18.4f * u), style = line)
         }
         Glyph.Brain -> {
             // 侧面的头（脸朝右：后脑、头顶、额头、鼻子、下巴、脖子），里面一个脑子（细一点的线：小图标上不糊成一团）

@@ -19,7 +19,11 @@ import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
+import com.cca.remote.kit.HostReview
+import com.cca.remote.kit.HostReviewRound
+import com.cca.remote.kit.HostReviewTalk
 import com.cca.remote.kit.HostReviewer
+import com.cca.remote.kit.HostReviewerKnobs
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
@@ -32,6 +36,9 @@ import com.cca.remote.kit.NoteCard
 import com.cca.remote.kit.NoteKey
 import com.cca.remote.kit.NoteSound
 import com.cca.remote.kit.QuotaSlot
+import com.cca.remote.kit.ReviewResult
+import com.cca.remote.kit.ReviewerKnobs
+import com.cca.remote.kit.SessionReviewed
 import com.cca.remote.kit.Shortcut
 import com.cca.remote.kit.Shortcuts
 import com.cca.remote.kit.TermKey
@@ -222,6 +229,50 @@ internal fun statusChecks(v: Map<String, Any?>) {
             HostReviewer.fromJson(mapOf("on" to true)) == null && HostReviewer.fromJson(emptyMap<String, Any?>()) == null &&
             HostReviewer.fromJson("x") == null && HostReviewer.fromJson(null) == null,
         "并行评审：关着、看不到的账号、不在了的账号各说各的，编号不像样的当看不到；说不出是哪种工具的、不是对象的不认（旧版的宿主不给：菜单里没有这一项）",
+    )
+    // 评审用的模型、思考强度、快速模式（reviewer 里的 choices）：发不了的名字、重复的、不是字符串的不要；旧版的宿主（没有 choices）、看不到的账号没有
+    val knobs = s?.reviewerKnobs
+    check(
+        knobs == HostReviewerKnobs(
+            now = ReviewerKnobs("gpt-6.3-astra", "high", true), usual = ReviewerKnobs("gpt-6.3-astra", "xhigh", true),
+            models = listOf("gpt-6.3-astra", "gpt-6.2-sol"), efforts = listOf("low", "high", "xhigh"), hasFast = true,
+        ),
+        "评审用的模型：${knobs}",
+    )
+    fun reviewer(vararg more: Pair<String, Any?>): HostReviewerKnobs? =
+        HostStatus.fromJson(mapOf("v" to 1L, "reviewer" to mapOf("on" to true, "tool" to "codex", "id" to "0011223344556677") + more), 0.0, now)?.reviewerKnobs
+    check(
+        reviewer() == null && reviewer("hidden" to true, "id" to "x", "choices" to emptyMap<String, Any?>()) == null &&
+            reviewer("model" to "my-model", "choices" to mapOf("efforts" to listOf("high"))) ==
+            HostReviewerKnobs(ReviewerKnobs("my-model"), ReviewerKnobs(), listOf("my-model"), listOf("high"), false) &&
+            reviewer("model" to null, "effort" to null, "choices" to mapOf("models" to emptyList<Any?>(), "efforts" to listOf("high")))?.models == emptyList<String>(),
+        "评审用的模型：旧版的宿主、看不到的账号没有；现在用的不在能选的里面时也列上；第三方 API 账号没另外设过的是 null（照账号自己的设置）",
+    )
+    // 评过的会话（reviews_doc）
+    val wantReviews = listOf(
+        HostReview(
+            account = "a".repeat(16), topic = "改登录", dir = "~/work/app", atEpoch = now - 60, index = 0,
+            by = listOf(
+                HostReviewTalk.of(
+                    tool = "codex", account = "b".repeat(16), model = "gpt-6.3-astra", effort = "xhigh", fast = true, count = 9, found = 2,
+                    rounds = listOf(HostReviewRound(now - 900, ReviewResult.Ok), HostReviewRound(now - 60, ReviewResult.Found, confirmed = 2, suspects = 1)),
+                ),
+                HostReviewTalk.of(
+                    tool = "agy", account = null, name = "旧账号", count = 1, found = 1, rounds = listOf(HostReviewRound(now - 3000, ReviewResult.Failed)),
+                ),
+            ),
+        ),
+        HostReview(
+            account = null, name = "以前的", topic = null, dir = null, atEpoch = now - 7000, index = 1,
+            by = listOf(HostReviewTalk.of(tool = "codex", account = null, model = "m", effort = "high", count = 1, found = 0, rounds = emptyList())),
+        ),
+    )
+    check(s?.reviews == wantReviews && s?.reviewsLeftOut == false, "评过的会话：${s?.reviews}")
+    fun noReviews(x: Any?): HostStatus? = HostStatus.fromJson(mapOf("v" to 1L, "reviews" to x), 0.0, now)
+    check(
+        noReviews(false)?.reviewsLeftOut == true && noReviews(false)?.reviews == emptyList<HostReview>() && noReviews("x")?.reviews == emptyList<HostReview>() &&
+            noReviews("x")?.reviewsLeftOut == false && HostStatus.fromJson(mapOf("v" to 1L), 0.0, now)?.reviews == emptyList<HostReview>(),
+        "评过的会话：太长没放（false）的说一声；旧版的宿主不给、不是数组的是空的",
     )
     val rl = s?.relays ?: emptyList()
     check(
@@ -433,11 +484,12 @@ internal fun statusChecks(v: Map<String, Any?>) {
         HostSession(
             tool = "claude", account = "a".repeat(16), dir = "~/work/app", firstEpoch = now - 7200, lastEpoch = now - 60, cents = 1243, requests = 186,
             tokens = CostTokens(input = 41230, output = 98211, cacheRead = 8233190, cacheWrite = 412003), mark = 1, gapCents = 41, unpricedRequests = 2,
-            models = listOf(HostSessionModel(name = "claude-sonnet-5-6", cents = 900, requests = 20, pricedAs = "claude-sonnet-5-5")), index = 0,
+            models = listOf(HostSessionModel(name = "claude-sonnet-5-6", cents = 900, requests = 20, pricedAs = "claude-sonnet-5-5")),
+            topic = "改登录", reviewed = SessionReviewed(count = 9, found = 2, last = ReviewResult.Found), index = 0,
         ),
         HostSession(
             tool = "codex", account = null, dir = null, firstEpoch = now - 90000, lastEpoch = now - 86400, cents = 185, requests = 40,
-            tokens = CostTokens(input = 30000, output = 12000, cacheRead = 50000, cacheWrite = 0), index = 1,
+            tokens = CostTokens(input = 30000, output = 12000, cacheRead = 50000, cacheWrite = 0), reviewOf = "改登录", index = 1,
         ),
         HostSession(
             tool = "agy", account = null, dir = null, firstEpoch = now - 100, lastEpoch = now - 100, cents = 0, requests = 2, tokens = null, mark = 2,
