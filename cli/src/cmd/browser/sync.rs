@@ -130,9 +130,12 @@ pub fn record(key: &str, d: &Done) -> R<()> {
     })
 }
 
-/// 恢复、导入换上的是这台自己定的新内容，文件上却是旧的时间：记下来，下次照样存上去
+/// 恢复、导入换上的是这台自己定的新内容，文件上却是旧的时间：记下来，下次照样存上去。换过了也就不是开着时存过的那一次打开了（`kept`）
 pub fn touched(key: &str) -> R<()> {
-    change(key, |_, s| s.set("touched", time()))
+    change(key, |_, s| {
+        s.set("touched", time());
+        s.pop("kept");
+    })
 }
 
 /// 它的浏览器退出以后要不要存
@@ -140,13 +143,22 @@ pub fn watches(key: &str) -> bool {
     on(record_of(&adir(key)).as_ref()) && savable(&parse_key(key).1).is_some()
 }
 
-/// 打开浏览器了（拿着 Lock 调，rec 由调用方存）：这是上次同步以后第一次打开就记下时间，返回改了没有
-pub fn opening(rec: &Dict, access: Option<&AccountBrowserAccess>) -> bool {
+/// 资料最后动过的时间，在这一次打开以前（[`opening`] 用：准备打开的时候 cca 自己就要写偏好，得在那以前看）
+pub fn last_change(key: &str) -> f64 {
+    let acc = adir(key);
+    last_use(&path::join(&acc, "chrome"), record_of(&acc).as_ref())
+}
+
+/// 打开浏览器了（拿着 Lock 调，rec 由调用方存）：这是上次同步以后第一次打开就记下时间，返回改了没有。used：[`last_change`]
+pub fn opening(key: &str, rec: &Dict, access: Option<&AccountBrowserAccess>, used: f64) -> bool {
     let Some(a) = access.filter(|a| cloud::of(a, true) == "save" && on(Some(rec))) else { return false };
     let s = sync_of(Some(rec));
     let synced = Base::of(Some(rec), &a.tid).map_or(0.0, |b| b.at);
-    // 开着的时候存过、后来的还没存上（`kept`）：还是那一次打开接着算
-    if num(&s, "opened").is_some_and(|o| o >= synced || num(&s, "kept") == Some(o)) {
+    // 开着的时候存过（`kept`）：那以后又用过、还没存上的（used：这一次打开以前最后动过），还是那一次打开接着算，还开着的也是。存过以后
+    // 再没动过的（存完就崩溃了、死机了），那一次已经完了：这是新的一次，不然几个小时以后的这一次也算成那时候开始的，和别的设备这中间
+    // 用的一段算成同时
+    let goes_on = |o: f64| num(&s, "kept") == Some(o) && (used > synced || in_use(&path::join(&adir(key), "chrome")));
+    if num(&s, "opened").is_some_and(|o| o >= synced || goes_on(o)) {
         return false;
     }
     s.set("opened", time());
@@ -467,6 +479,12 @@ fn store(key: &str, email: &str, by_hand: bool) -> R<Stored> {
     let (open, at) = (in_use(&live), time());
     let (from, to) = span(&live, rec.as_ref(), base.as_ref(), open.then_some(at));
     if base.as_ref().is_some_and(|b| to <= b.at) {
+        // 退出了、那以后没有要存的：开着时存过的那一次打开（`kept`）到这里就完了，崩溃了、被强制退出的也是。下次打开是新的一次
+        if !open && num(&sync_of(rec.as_ref()), "kept").is_some() {
+            change(key, |_, s| {
+                s.pop("kept");
+            })?;
+        }
         return Ok(Stored::Same);
     }
     let work = Work::new(&acc)?;

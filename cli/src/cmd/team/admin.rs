@@ -646,11 +646,14 @@ fn publish(t: &Team, a: &Dict, only: Option<&str>) -> R<Result<Published, String
     };
     default_aliases(a, &t.name); // 以前加进来、还没有别名的账号（3.5.3-beta.5 以前的 Team）也编上，以前默认的 team-N 换成「Team 的名字-N」
     let (master, sign) = (a.at("master").py_str(), signer(t)?);
+    let lead_was = super::commercial::lead_held(a);
     super::commercial::ensure_device_seats(t, a, &sign)?;
     super::browserconf::ensure(t, a);
     let devs = a.dict("devices").unwrap_or_default();
     let seq_of = |d: &Dict| d.get("seq").and_then(|s| s.as_int()).filter(|s| *s >= 0).unwrap_or(0);
     let mut out = Published::default();
+    // 有设备这一次没拿到它的那一份（只发给一台的也算）：管理员的设备的名单还算没发过，下一趟（后台的 team-activate lead、设备页）再发
+    let mut missed = only.is_some();
     let mut again: Vec<String> = Vec::new(); // 第二轮：服务器说序号不够大的那些
     for round in 0..2 {
         let mut todo: Vec<(String, Dict)> = Vec::new();
@@ -705,7 +708,10 @@ fn publish(t: &Team, a: &Dict, only: Option<&str>) -> R<Result<Published, String
                         d.set("seq", c);
                         again.push(dev.clone());
                     }
-                    None => out.problems.push(format!("{label}：服务器说它存着的配置的序号是 {}，对不上，没存上", cur.py_str())),
+                    None => {
+                        out.problems.push(format!("{label}：服务器说它存着的配置的序号是 {}，对不上，没存上", cur.py_str()));
+                        missed = true;
+                    }
                 }
             } else if put.unknown.contains(dev) {
                 if d.str("state").as_deref() == Some("joined") {
@@ -716,12 +722,17 @@ fn publish(t: &Team, a: &Dict, only: Option<&str>) -> R<Result<Published, String
                 }
             } else if put.silent.contains(dev) {
                 out.problems.push(format!("{label}：服务器没说这一份存上了没有"));
+                missed = true;
             }
         }
         if let Some((code, j)) = failed {
+            super::commercial::lead_back(a, lead_was);
             admin_save(&t.id, a)?;
             return Ok(Err(admin_fault(t, code, &j).1));
         }
+    }
+    if missed {
+        super::commercial::lead_back(a, lead_was);
     }
     admin_save(&t.id, a)?;
     Ok(Ok(out))
@@ -758,6 +769,7 @@ fn forward(old: &Team, t: &Team, a: &Dict, pending: &List) -> R<String> {
         }
     }
     let (master, sign) = (a.at("master").py_str(), signer(t)?);
+    let lead_was = super::commercial::lead_held(a);
     super::commercial::ensure_device_seats(t, a, &sign)?;
     super::browserconf::ensure(t, a);
     let mut envs: Vec<(String, Dict)> = Vec::new();
@@ -769,10 +781,13 @@ fn forward(old: &Team, t: &Team, a: &Dict, pending: &List) -> R<String> {
             envs.push((dev.to_string(), env));
         }
     }
-    Ok(match put_docs(&cfg, &envs)?.1 {
+    let said = match put_docs(&cfg, &envs)?.1 {
         Some((code, j)) => admin_fault(old, code, &j).1,
         None => String::new(),
-    })
+    };
+    // 存到原来那台上的不算发过：管理员的设备的名单照新服务器上的那一次发布算（publish）
+    super::commercial::lead_back(a, lead_was);
+    Ok(said)
 }
 
 // --- 和服务器对一遍 -----------------------------------------------------------------------------------------------------------
@@ -1086,8 +1101,13 @@ pub(crate) fn open_admin_for_team(sel: &str) -> R<(Team, Dict, std::fs::File)> {
 
 pub(crate) fn save_and_publish_if_attached(t: &Team, a: &Dict) -> R<usize> {
     let sign = signer(t)?;
+    let lead_was = super::commercial::lead_held(a);
     super::commercial::ensure_device_seats(t, a, &sign)?;
     super::browserconf::ensure(t, a);
+    if t.attached() {
+        // 管理员的设备的名单发到了每台设备才算数（下面的 publish 里写上）：这里先存下的只是各台的 seat
+        super::commercial::lead_back(a, lead_was);
+    }
     admin_save(&t.id, a)?;
     if !t.attached() {
         return Ok(0);
@@ -1752,16 +1772,25 @@ fn grants_text(g: &V) -> String {
 
 /// `py team-activate lead`（后台那一趟，bash 的 `team_bg_sync`）：浏览器服务的配置里管理员的设备的名单（`browser_service.lead`）没发过、
 /// 和现在的不一样的，管理员的设备补发一次。以前的 cca 建的 Team 升级以后都是这样：不补的话成员的设备认不出哪几台是管理员的，两台同时用了
-/// 一个账号的浏览器时两边各说各的（browser/sync.rs）。不是管理员的、没到时候的什么都不做；没发成的下一趟再来
+/// 一个账号的浏览器时两边各说各的（browser/sync.rs）。不是管理员的、没接上同步服务器的、没到时候的什么都不做；没发到每台设备的
+/// （publish 把名单放回去）下一趟再来
 pub fn publish_lead_due() -> R<()> {
     let due = |a: &Dict| a.dict("config").is_some_and(|c| c.dict("browser_service").is_some()) && super::commercial::lead_due(a);
     for t in crate::core::team::teams() {
-        if !(t.role == Role::Admin || t.coadmin()) || !admin_load(&t).is_ok_and(|a| due(&a)) {
+        if !(t.role == Role::Admin || t.coadmin()) || !t.attached() || !admin_load(&t).is_ok_and(|a| due(&a)) {
             continue;
         }
-        let (t, a, _lk) = admin_of(&t.id)?;
-        if due(&a) {
-            let _ = publish(&t, &a, None)?;
+        // 一个 Team 这一趟不行（锁着、读不了、服务器连不上）不耽误别的：下一趟再来。要停下的信号照样停
+        let once = || -> R<()> {
+            let (t, a, _lk) = admin_of(&t.id)?;
+            if due(&a) {
+                let _ = publish(&t, &a, None)?;
+            }
+            Ok(())
+        };
+        match once() {
+            Err(e) if e.is_exit() || e.is_os_or_value() => e.swallowed(),
+            got => got?,
         }
     }
     Ok(())

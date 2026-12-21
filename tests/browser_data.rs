@@ -44,10 +44,10 @@ const API: &str = "直连";
 const PASS: &str = "correct horse battery";
 
 /// 假的 curl：往授权网关送的，`~/misdirected`（还有几次、回什么状态码）里还有次数就照它回、减一次；别的、次数用完了都交给真的
-const MISDIRECTED: &str = r#"read -r n code < "$HOME/misdirected"
-case "$*" in *"$CCA_COMMERCIAL_ENDPOINT/"*) ;; *) n=0 ;; esac
+const MISDIRECTED: &str = r#"read -r n code at < "$HOME/misdirected"
+case "$*" in *"${at:-$CCA_COMMERCIAL_ENDPOINT/}"*) ;; *) n=0 ;; esac
 [ "$n" -gt 0 ] || exec /usr/bin/curl "$@"
-echo "$((n - 1)) $code" > "$HOME/misdirected"
+echo "$((n - 1)) $code $at" > "$HOME/misdirected"
 out=
 while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
 if [ -n "$out" ]; then echo 'not the gateway' > "$out"; printf '%s' "$code"; else printf 'not the gateway\n\n%s' "$code"; fi
@@ -152,6 +152,12 @@ impl Mac {
         let path = format!("{}:/usr/bin:/bin", self.sb.bin().display());
         self.sb.set_env("PATH", path);
         fsx::write(self.sb.home.join("misdirected"), format!("{n} {code}\n"));
+    }
+
+    /// 同 [`Mac::in_front`]，挡的是地址里有 at 的请求（Team 的同步服务器的 `/v1/team_put` 这种）
+    pub fn in_front_of(&mut self, n: usize, code: u16, at: &str) {
+        self.in_front(n, code);
+        fsx::write(self.sb.home.join("misdirected"), format!("{n} {code} {at}\n"));
     }
 
     /// 还有几次没碰上

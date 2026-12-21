@@ -24,8 +24,10 @@ pub const MODULE: Module = Module {
         case!(a_login_is_never_lost_to_it).needs(MAC),
         case!(an_open_browser_is_stored_too).needs(MAC),
         case!(an_open_browser_is_still_one_use),
+        case!(a_crashed_browser_is_not_still_open),
         case!(an_intel_mac_syncs_with_google_chrome),
         case!(an_old_team_learns_which_devices_are_the_admins),
+        case!(the_admin_list_is_sent_until_every_device_has_it),
         case!(nothing_keeps_the_browser_from_opening).needs(MAC),
         case!(by_hand_and_switched_off).needs(MAC),
     ],
@@ -163,6 +165,19 @@ fn edit(m: &Mac, f: impl FnOnce(&mut Value)) {
     let mut rec = record(m, BOB);
     f(&mut rec);
     fsx::write_mode(m.acc("claude", BOB).join("browser.json"), json::dumps(&rec, &Style::pretty()), 0o600);
+}
+
+/// 当作上次和云端同步是这么多秒以前的事
+fn synced_ago(m: &Mac, secs: f64) {
+    edit(m, |rec| {
+        let c = rec.as_obj_mut().and_then(|r| r.get_mut("cloud")).and_then(Value::as_obj_mut).expect("同步过");
+        c.insert("at", now() - secs);
+    });
+}
+
+/// 开着的时候存过的那一次打开（`kept`）
+fn kept(m: &Mac) -> Option<f64> {
+    record(m, BOB)["sync"].get("kept").and_then(Value::as_f64)
 }
 
 fn what_was_used_here_is_there_on_the_other_mac(t: &mut Ctx) {
@@ -436,10 +451,7 @@ fn an_open_browser_is_still_one_use(t: &mut Ctx) {
     p.both_have("base");
     // 同步到那一份是一天前的事。成员三个小时以前打开、一直开着：每小时存一次
     for m in [&p.admin, &p.member] {
-        edit(m, |rec| {
-            let c = rec.as_obj_mut().and_then(|r| r.get_mut("cloud")).and_then(Value::as_obj_mut).expect("同步过");
-            c.insert("at", now() - 86400.0);
-        });
+        synced_ago(m, 86400.0);
     }
     visit(&p.member, "member-1");
     used_ago(&p.member, 3 * 3600, 0);
@@ -464,6 +476,54 @@ fn an_open_browser_is_still_one_use(t: &mut Ctx) {
     assert_eq!(holds(&p.member), "admin-1");
 }
 
+/// 开着的时候存过以后浏览器崩溃了、Mac 死机了：那一次打开就完了。过几个小时再打开是新的一次，和别的设备这中间用的那一段不算同时；
+/// 从备份恢复了的也一样
+fn a_crashed_browser_is_not_still_open(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    for m in [&p.admin, &p.member] {
+        synced_ago(m, 86400.0);
+    }
+    // 成员十个小时以前打开，开着的时候每小时存一次。九个小时以前存过以后 Mac 死机了：那以后什么都没动，退出以后的那一趟也没有
+    visit(&p.member, "member-1");
+    used_ago(&p.member, 10 * 3600, 10 * 3600);
+    let running = Running::new(&p.member);
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(kept(&p.member).is_some(), "开着的时候存的");
+    synced_ago(&p.member, 9.0 * 3600.0);
+    drop(running);
+    // 现在重新打开、用了一会儿。管理员五个小时以前用过、四个小时以前退出（成员那时候没开着），现在才存上去
+    visit(&p.member, "member-2");
+    visit(&p.admin, "admin-1");
+    used_ago(&p.admin, 5 * 3600, 4 * 3600);
+    assert_eq!(store(&p.admin).0, "saved");
+    // 成员是后来用的：它的为准
+    let (code, why) = store(&p.member);
+    assert_eq!(code, "saved", "{why}");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "member-2");
+
+    // 开着的时候又存过一次，然后浏览器崩溃了：退出以后的那一趟没有要存的，那一次打开也到此为止
+    visit(&p.member, "member-3");
+    let running = Running::new(&p.member);
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(kept(&p.member).is_some());
+    drop(running);
+    assert_eq!(store(&p.member).0, "same");
+    assert_eq!(kept(&p.member), None, "崩溃了的那一次不再接着算");
+
+    // 开着存过以后 Mac 死机了，回来以后从备份恢复：换上的是这台定的新内容，也不再是那一次打开
+    let k = key(&p.member, BOB);
+    lines(&p.member.run(&["backup", &k], ""));
+    visit(&p.member, "member-4");
+    let running = Running::new(&p.member);
+    assert_eq!(store(&p.member).0, "saved");
+    drop(running);
+    assert!(kept(&p.member).is_some());
+    lines(&p.member.run(&["restore", &k, "latest"], ""));
+    assert_eq!(kept(&p.member), None, "恢复以后是新的一次");
+}
+
 fn an_intel_mac_syncs_with_google_chrome(t: &mut Ctx) {
     // Intel 的 Mac 上没有独立浏览器，给了名额的账号也用 Google Chrome：Cookie 是它存的，后台起一个无界面的它来读，一样同步
     let mut p = Pair::new(t);
@@ -485,16 +545,9 @@ fn an_old_team_learns_which_devices_are_the_admins(t: &mut Ctx) {
     let p = Pair::new(t);
     let file = p.admin.sb.cca.join("teams").join(&p.tid).join("admin.json");
     let member = record_dev(&p.member, &p.tid);
-    let lead = |v: &Value| {
-        v["browser_service"].get("lead").and_then(Value::as_list).map(|l| l.iter().map(|d| d.str().to_string()).collect::<Vec<_>>())
-    };
     let sent = lead(&fsx::read_json(&file)["config"]).expect("发布时写上了名单");
     assert!(sent.len() == 1 && sent[0] != member, "建 Team 的那一台：{sent:?}");
-    // 4.1.0 发的配置里还没有这个名单
-    let mut a = fsx::read_json(&file);
-    let bs = a.as_obj_mut().and_then(|o| o.get_mut("config")).and_then(Value::as_obj_mut);
-    bs.and_then(|c| c.get_mut("browser_service")).and_then(Value::as_obj_mut).expect("浏览器服务").remove("lead");
-    fsx::write_mode(&file, json::dumps(&a, &Style::pretty()), 0o600);
+    as_in_4_1_0(&file);
     // 成员的设备上什么都不做；管理员的设备升级以后，后台那一趟补发一次，成员同步以后认得出
     for m in [&p.member, &p.admin] {
         let r = helper(m, &["team-activate", "lead"], "");
@@ -509,6 +562,77 @@ fn an_old_team_learns_which_devices_are_the_admins(t: &mut Ctx) {
     let before = when();
     assert_eq!(helper(&p.admin, &["team-activate", "lead"], "").code, 0);
     assert_eq!(when(), before, "没再发");
+}
+
+/// 配置里管理员的设备的名单
+fn lead(config: &Value) -> Option<Vec<String>> {
+    let l = config["browser_service"].get("lead").and_then(Value::as_list)?;
+    Some(l.iter().map(|d| d.str().to_string()).collect())
+}
+
+/// 4.1.0 发的配置：里面还没有管理员的设备的名单，各台拿到的那一份也没有
+fn as_in_4_1_0(file: &Path) {
+    let mut a = fsx::read_json(file);
+    let o = a.as_obj_mut().expect("admin.json");
+    let bs = o.get_mut("config").and_then(Value::as_obj_mut).and_then(|c| c.get_mut("browser_service"));
+    bs.and_then(Value::as_obj_mut).expect("浏览器服务").remove("lead");
+    let devs = o.get_mut("devices").and_then(Value::as_obj_mut).expect("设备");
+    for id in devs.keys().map(String::from).collect::<Vec<_>>() {
+        devs.get_mut(&id).and_then(Value::as_obj_mut).expect("一台设备").insert("sha", "4.1.0");
+    }
+    fsx::write_mode(file, json::dumps(&a, &Style::pretty()), 0o600);
+}
+
+/// 名单发到了每台设备才算发过：服务器没收、没说存上了没有、别的修改顺带发布时没发到的，下一趟再发。这台上另一个 Team 出了错不耽误它
+fn the_admin_list_is_sent_until_every_device_has_it(t: &mut Ctx) {
+    let mut p = Pair::new(t);
+    let teams = p.admin.sb.cca.join("teams");
+    let file = teams.join(&p.tid).join("admin.json");
+    let sent = lead(&fsx::read_json(&file)["config"]).expect("发布时写上了名单");
+    as_in_4_1_0(&file);
+    let due = || lead(&fsx::read_json(&file)["config"]).is_none();
+    // 服务器没收（503）、回的不是它的回答（200，但没说存上了哪几台）
+    for code in [503, 200] {
+        p.admin.in_front_of(1, code, "/v1/team_put");
+        let r = helper(&p.admin, &["team-activate", "lead"], "");
+        assert!(r.code == 0 && r.out.is_empty(), "{r:?}");
+        assert_eq!(p.admin.misdirected(), "0", "{code}：发过");
+        assert!(due(), "{code}：没发到，还算没发过");
+    }
+    // 别的修改顺带发布（这里是换一个账号的浏览器密钥）时没发到的也一样
+    p.admin.in_front_of(5, 503, "/v1/team_put");
+    let r = helper(&p.admin, &["team-browser-profile", p.tid.as_str(), "rotate-key", BOB], "");
+    assert!(r.code != 0 && p.admin.misdirected() != "5", "{r:?}");
+    assert!(due(), "换密钥时没发到");
+    p.admin.in_front(0, 503);
+    // 只发给了一台（改它能用哪些账号）：别的设备还没拿到
+    let member = record_dev(&p.member, &p.tid);
+    let r = helper(&p.admin, &["team-grant", p.tid.as_str(), member.as_str(), "all"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_ne!(fsx::read_json(&file)["devices"][member.as_str()]["sha"].str(), "4.1.0", "成员的那一份存上了");
+    assert!(due(), "只发给了一台");
+    // 这台上排在前面的另一个 Team 锁不上：不耽误这一个
+    let other = "0".repeat(32);
+    let copy = teams.join(&other);
+    let cp = std::process::Command::new("cp").arg("-R").arg(teams.join(&p.tid)).arg(&copy).status().expect("cp");
+    assert!(cp.success());
+    let mut tj = fsx::read_json(copy.join("team.json"));
+    tj.as_obj_mut().expect("team.json").insert("id", other.as_str());
+    fsx::write_mode(copy.join("team.json"), json::dumps(&tj, &Style::pretty()), 0o600);
+    let _ = std::fs::remove_file(copy.join("lock"));
+    std::fs::create_dir(copy.join("lock")).expect("锁的位置换成一个目录");
+    let index = teams.join("index.json");
+    let mut order = fsx::read_json(&index);
+    let both = Value::List(vec![Value::from(other.as_str()), Value::from(p.tid.as_str())]);
+    order.as_obj_mut().expect("index.json").insert("order", both);
+    fsx::write_mode(&index, json::dumps(&order, &Style::pretty()), 0o600);
+    let r = helper(&p.admin, &["team-activate", "lead"], "");
+    assert!(r.code == 0 && r.out.is_empty(), "{r:?}");
+    assert!(lead(&fsx::read_json(copy.join("admin.json"))["config"]).is_none(), "那个 Team 没动");
+    assert_eq!(lead(&fsx::read_json(&file)["config"]).as_ref(), Some(&sent), "这一趟发到了");
+    sync(&p.member, &p.tid);
+    let doc = fsx::read_json(p.member.sb.cca.join("teams").join(&p.tid).join("doc.json"));
+    assert_eq!(lead(&doc["doc"]), Some(sent));
 }
 
 fn nothing_keeps_the_browser_from_opening(t: &mut Ctx) {

@@ -738,6 +738,23 @@ pub fn lead_due(a: &Dict) -> bool {
     bs.is_some_and(|b| !b.get(LEAD).is_some_and(|l| l.py_eq(&lead_of(a))))
 }
 
+/// 发布以前配置里的名单（还没写进去的是 None）：这一次没发到每台设备时由 [`lead_back`] 放回去，`lead_due` 下一趟还算没发过
+pub fn lead_held(a: &Dict) -> Option<V> {
+    a.dict("config").and_then(|c| c.dict("browser_service")).and_then(|b| b.get(LEAD))
+}
+
+/// 放回 [`lead_held`] 记下的那一份
+pub fn lead_back(a: &Dict, held: Option<V>) {
+    if let Some(bs) = a.dict("config").and_then(|c| c.dict("browser_service")) {
+        match held {
+            Some(v) => bs.set(LEAD, v),
+            None => {
+                bs.pop(LEAD);
+            }
+        }
+    }
+}
+
 /// 在管理员发布前为已登记公钥的设备补齐（或刷新）`seat` 缓存，使 `build_doc` 保持纯函数与摘要稳定；管理员的设备的名单也在这里写好
 pub fn ensure_device_seats(t: &Team, a: &Dict, signer: &Signer) -> R<()> {
     let Some(bs) = a.dict("config").and_then(|c| c.dict("browser_service")) else { return Ok(()) };

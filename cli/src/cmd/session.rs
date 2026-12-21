@@ -401,6 +401,8 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
         Ok(a) => a,
         Err((code, why)) => return refuse(code, &why),
     };
+    // 这一次打开以前资料最后动过的时间：下面准备的时候 cca 自己就要写偏好，得在那以前看（sync::opening）
+    let used = if access.is_some() { sync::last_change(key) } else { 0.0 };
     // 在 browser_profile 建记录、资料目录之前看：还没打开过的直接用 Team 定的配置，换了谁也看不出来
     let was_used = super::browser::config::used(&adir(key));
     browser_profile(key, true)?;
@@ -417,7 +419,7 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
         if access.is_some() {
             // Intel 上启用了的：用 Google Chrome，一样同步
             let rec = super::browser::ensure_record(key)?;
-            if sync::opening(&rec, access.as_ref()) {
+            if sync::opening(key, &rec, access.as_ref(), used) {
                 save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec), Some(0o600), false)?;
             }
         }
@@ -438,7 +440,7 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
         identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version),
         identity::settle_os_version(&fp),
         super::browser::hold::settle(&rec, &active),
-        sync::opening(&rec, access.as_ref()),
+        sync::opening(key, &rec, access.as_ref(), used),
     ];
     if changed.contains(&true) {
         rec.set("fingerprint", fp.clone());
