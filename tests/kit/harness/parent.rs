@@ -474,7 +474,11 @@ pub(super) fn run(opts: &Opts, modules: &[Module], args: &[String]) -> i32 {
         let mut out = std::io::stdout().lock();
         for (module, tests) in &picked {
             for test in tests {
-                let _ = writeln!(out, "{}::{}", module.name, test.name);
+                let needs: Vec<String> = test.needs.iter().map(super::Need::tag).collect();
+                let _ = match needs.is_empty() || !opts.needs {
+                    true => writeln!(out, "{}::{}", module.name, test.name),
+                    false => writeln!(out, "{}::{}\t{}", module.name, test.name, needs.join(" ")),
+                };
             }
         }
         return 0;

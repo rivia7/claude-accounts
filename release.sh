@@ -245,9 +245,10 @@ ut=$(bash macos/test.sh 2>&1) || {
 }
 echo "  $(printf '%s\n' "$ut" | tail -n 1)"
 
-# 回归用的就是要发布的那一份辅助程序（CCA_HELPER：不另编）
+# 回归用的就是要发布的那一份辅助程序（CCA_HELPER：不另编），总是全量、全在这台 Mac 上跑（suite 不交给测试机：那边编的不是这一份）。
+# 有没过的它的退出码是 1：照最后那一行说
 echo "• 跑回归测试…"
-res=$(CCA_HELPER="$PWD/cli/target/$host/release/cca-core" bash tests/regress.sh 2>&1 | tail -n 1)
+res=$(CCA_REGRESS_BOX=off CCA_HELPER="$PWD/cli/target/$host/release/cca-core" bash tests/regress.sh 2>&1 | tail -n 1) || true
 case "$res" in *", 0 failed") echo "  $res" ;; *) fail "回归测试没通过：${res}" ;; esac
 
 tmp="${TMPDIR:-/tmp}"; out=$(mktemp -d "${tmp%/}/cca-release.XXXXXX")

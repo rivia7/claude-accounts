@@ -4,7 +4,7 @@
 
 use crate::browser_data::{all_files_bytes, fill, lines, raw_commercial_post, refused, Mac, ALICE, BOB};
 use kit::fleet::{now, Server, ServerOpts, ServerProc, STARTUP};
-use kit::harness::{self, Ctx, Module};
+use kit::harness::{self, Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::sandbox::{ran, Ran, Sandbox};
 use kit::{case, chromefake, crypto, fsx, list, obj, spec};
@@ -24,16 +24,19 @@ pub const MODULE: Module = Module {
         case!(the_free_plan_asks_nothing_and_is_limited_per_network),
         case!(the_old_ledger_is_carried_over),
         case!(a_421_in_front_of_the_gateway_is_sent_again),
-        case!(setup_walks_through_the_steps),
-        case!(the_teams_config_follows_the_account),
+        case!(setup_walks_through_the_steps).needs(MAC),
+        case!(the_teams_config_follows_the_account).needs(MAC),
         case!(a_full_ultra_team_reaches_one_device),
-        case!(a_used_browser_is_never_switched_silently),
+        case!(a_used_browser_is_never_switched_silently).needs(MAC),
         case!(swapping_an_account_is_all_or_nothing),
         case!(the_kernel_opens_only_what_the_gateway_signed),
         case!(an_offline_team_gets_its_licences_once_online),
         case!(a_licence_is_for_the_teams_own_devices_and_accounts),
     ],
 };
+
+/// 账号浏览器装在这台 Mac 上的那一半（安装引导、`_gui state` 里账号的 browser）只在 macOS 上有：Linux 上这几个用例看到的是空的
+const MAC: &[Need] = &[Need::MacOs];
 
 const CAROL: &str = "carol@example.com";
 const DAVE: &str = "dave@example.com";

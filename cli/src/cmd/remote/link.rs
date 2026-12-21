@@ -53,6 +53,8 @@ const FORKS_PER_10S: usize = 8;
 /// 同一个局域网里有人拿着偷看到的配对编号一直连（握不了手），挤不掉经服务器的接入
 const DIRECT_PER_10S: usize = 4;
 const YOUNG_FOR: f64 = relay::HOST_WAIT + 3.0;
+/// 上面两样数的是最近多少秒里分出的（启动器在测试里改得短：launch.rs 的 join_gap）
+pub(super) const FORKS_SECS: f64 = 10.0;
 /// 一头还没写出去的超过这么多就先不读另一头
 const HIGH: usize = 1024 * 1024;
 /// 隔多久看一眼配对表变了没有
@@ -518,6 +520,8 @@ pub(super) struct Link {
     /// 最近 10 秒里分出子进程的时候（经服务器接入的；局域网里直接连上来的另记在 direct_forks）
     forks: VecDeque<f64>,
     direct_forks: VecDeque<f64>,
+    /// 那 10 秒（FORKS_SECS）
+    pub(super) forks_secs: f64,
     /// 子进程里另外要关掉的（局域网直连开着的端口、别的连接：调用方每一轮照现在的给）。留着的话这个进程关了它们，对面也看不出来
     pub(super) others: Vec<RawFd>,
     /// 控制连接什么时候再连、接连失败了几次
@@ -571,6 +575,7 @@ impl Link {
             kids: Vec::new(),
             forks: VecDeque::new(),
             direct_forks: VecDeque::new(),
+            forks_secs: FORKS_SECS,
             others: Vec::new(),
             next_try: 0.0,
             fails: 0,
@@ -738,14 +743,14 @@ impl Link {
     /// 经服务器还能再分出一个子进程：转接着的（局域网里直接连上来、分出不到 YOUNG_FOR 秒的不算）没到 MAX_KIDS 个、
     /// 10 秒里分出的没到 FORKS_PER_10S 个
     fn room(&mut self, now: f64) -> bool {
-        recent(&mut self.forks, now);
+        recent(&mut self.forks, now, self.forks_secs);
         let settled = self.kids.iter().filter(|k| !k.direct.is_some_and(|t| now - t < YOUNG_FOR)).count();
         settled < MAX_KIDS && self.forks.len() < FORKS_PER_10S
     }
 
     /// 局域网里直接连上来的还能再分出一个：转接着的（连同还在握手的）没到 MAX_KIDS 个、10 秒里为直接连上来的分出的没到 DIRECT_PER_10S 个
     fn room_direct(&mut self, now: f64) -> bool {
-        recent(&mut self.direct_forks, now);
+        recent(&mut self.direct_forks, now, self.forks_secs);
         self.kids.len() < MAX_KIDS && self.direct_forks.len() < DIRECT_PER_10S
     }
 
@@ -768,9 +773,9 @@ impl Link {
     }
 }
 
-/// 分出子进程的时候只留最近 10 秒的
-fn recent(forks: &mut VecDeque<f64>, now: f64) {
-    while forks.front().is_some_and(|t| now - t > 10.0) {
+/// 分出子进程的时候只留最近 secs 秒的
+fn recent(forks: &mut VecDeque<f64>, now: f64, secs: f64) {
+    while forks.front().is_some_and(|t| now - t > secs) {
         forks.pop_front();
     }
 }

@@ -3,7 +3,7 @@
 //! - 远程是本机的裸仓库（路径里带着 github.com/仓库.git：release.sh 核对远程的地址）。[`GIT`]、[`GH`] 是替身，照剧本（[`Lab::plan`]）断网：
 //!   git 的 push、fetch、ls-remote，别的原样交给真的；gh 在一个目录里记着那个 Release，照真的 gh 2.92 回答 release.sh 用的那几条
 //!   （view 的 --jq 用系统的 jq 真的算），用到别的就报错
-//! - 最后两个用例从头跑（[`Lab::whole`]）：编译、单元测试、回归、界面 App、Android 的安装包换成马上就好的替身（[`STUBS`]），接辅助程序、自检、
+//! - 最后三个用例从头跑（[`Lab::whole`]）：编译、单元测试、回归、界面 App、Android 的安装包换成马上就好的替身（[`STUBS`]），接辅助程序、自检、
 //!   签名是真的。别的用例直接跑 --resume，附件是几个小文件（[`Lab::files`]）
 
 use kit::harness::{self, Ctx, Module, Need};
@@ -31,6 +31,7 @@ pub const MODULE: Module = Module {
         case!(a_public_release_is_left_alone).needs(MAC),
         case!(betas_are_never_latest).needs(MAC),
         case!(private_releases_leave_no_tag_here).needs(MAC),
+        case!(a_failed_regression_stops_it).needs(MAC),
         case!(from_the_start_to_the_end).needs(MAC),
         case!(from_the_start_again).needs(MAC),
     ],
@@ -673,6 +674,16 @@ fn private_releases_leave_no_tag_here(t: &mut Ctx) {
     assert_eq!((lab.there("mine", "refs/heads/main"), lab.there("mine", &format!("{name}^{{}}"))), (rev.clone(), rev.clone()));
     assert_ne!(lab.there("origin", "refs/heads/main"), rev);
     assert_eq!(lab.there("origin", &name), "");
+}
+
+/// 回归有没过的（它的退出码是 1）：照它最后那一行说，停下，什么都没发
+fn a_failed_regression_stops_it(t: &mut Ctx) {
+    let lab = Lab::whole(t);
+    fsx::write(lab.repo.join("tests/regress.sh"), "echo '没过的 1 条'\necho '12 passed, 1 failed'\nexit 1\n");
+    lab.commit("要发的");
+    let r = lab.sh(&format!("./release.sh '{NOTES}'"));
+    assert_eq!((r.code, r.err.as_str()), (1, "✗ 回归测试没通过：12 passed, 1 failed\n"), "{}", r.out);
+    assert_eq!((lab.releases(), lab.tags().as_str()), (Vec::new(), ""));
 }
 
 /// 从头跑：七个附件都带上；最后一段没做完时留下的目录接得上，tag 上打的是头一次跑时的名字；发完了再跑说已经发布过

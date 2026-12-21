@@ -12,7 +12,7 @@
 
 use kit::case;
 use kit::fsx::{self, TempDir, Waited};
-use kit::harness::{self, Ctx, Module};
+use kit::harness::{self, Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::mailfake::{self, Ar, Eml, Proxy, Server, FOLDERS};
 use kit::proc::{Child, Cmd, Stdio};
@@ -33,28 +33,28 @@ pub const MODULE: Module = Module {
     default: true,
     tests: &[
         // 原来的 Wire
-        case!(read_only_session_through_socks_and_http),
-        case!(login_errors),
-        case!(tls_is_always_verified),
-        case!(proxy_errors_are_retryable),
-        case!(no_all_mail_falls_back_to_inbox_and_odd_fetch_order),
-        case!(new_mail_found_even_if_gmail_search_lags),
-        case!(dropped_connection_reconnects),
+        case!(read_only_session_through_socks_and_http).needs(MAC),
+        case!(login_errors).needs(MAC),
+        case!(tls_is_always_verified).needs(MAC),
+        case!(proxy_errors_are_retryable).needs(MAC),
+        case!(no_all_mail_falls_back_to_inbox_and_odd_fetch_order).needs(MAC),
+        case!(new_mail_found_even_if_gmail_search_lags).needs(MAC),
+        case!(dropped_connection_reconnects).needs(MAC),
         // 原来的 Commands
-        case!(setup_checks_then_saves),
-        case!(new_address_replaces_the_old_only_once_saved),
-        case!(setup_when_gmail_refuses_for_now),
-        case!(setup_keeps_auto_off),
-        case!(mail_test_lists_without_showing_links),
-        case!(open_hands_the_newest_link_over_stdin_once),
-        case!(open_reports_browser_failure),
-        case!(watch_opens_the_mail_that_arrives_during_login),
-        case!(watch_does_nothing_without_config_or_when_auto_is_off),
-        case!(forget_removes_everything),
+        case!(setup_checks_then_saves).needs(MAC),
+        case!(new_address_replaces_the_old_only_once_saved).needs(MAC),
+        case!(setup_when_gmail_refuses_for_now).needs(MAC),
+        case!(setup_keeps_auto_off).needs(MAC),
+        case!(mail_test_lists_without_showing_links).needs(MAC),
+        case!(open_hands_the_newest_link_over_stdin_once).needs(MAC),
+        case!(open_reports_browser_failure).needs(MAC),
+        case!(watch_opens_the_mail_that_arrives_during_login).needs(MAC),
+        case!(watch_does_nothing_without_config_or_when_auto_is_off).needs(MAC),
+        case!(forget_removes_everything).needs(MAC),
         // 后来加的
-        case!(quoted_header_b_from_gmail_passes),
+        case!(quoted_header_b_from_gmail_passes).needs(MAC),
         // 原来的 Keystore
-        case!(write_replaces_the_same_account_only_and_delete_can_pick_one),
+        case!(write_replaces_the_same_account_only_and_delete_can_pick_one).needs(MAC),
     ],
 };
 
@@ -63,6 +63,8 @@ const ALL: &str = "\"[Gmail]/All Mail\"";
 const SPAM: &str = "\"[Gmail]/Spam\"";
 /// 原来整个 Box 上的 skipUnless(MAC, …)
 const ONLY_MAC: &str = "邮箱助手只在 macOS 上有（别的系统的辅助程序不带 TLS、没有钥匙串）";
+/// 回归照它把这个模块留在 Mac 上跑（ONLY_MAC）
+const MAC: &[Need] = &[Need::MacOs];
 /// 等一件事的时限（原来 wait_for 的 30 秒）
 const WAIT: Duration = Duration::from_secs(30);
 

@@ -37,6 +37,7 @@ use crate::py::json;
 use crate::py::obj::{Dict, V};
 use crate::py::path;
 use crate::py::plist::{self, P};
+use crate::py::proc::getenv;
 use crate::py::rand::token_hex;
 use crate::py::time::{monotonic, sleep, strftime_local, time};
 use crate::py::{die, exit, R};
@@ -59,7 +60,7 @@ const ASK_MAX: usize = 4096;
 const LINE_MAX: usize = 500;
 /// 一分钟里最多起成几个会话
 const LAUNCHES_PER_MIN: usize = 4;
-/// 同一台手机两次接进来至少隔这么久（秒）
+/// 同一台手机两次接进来至少隔这么久（秒；CCA_JOIN_GAP 只给测试用：`join_gap`）
 const JOIN_GAP: f64 = 3.0;
 /// 这台机器走这台服务器的会话已经这么多：不再起。3.7.10 起的服务器（级别 3）给一台设备 101 个名额：100 个会话，加上启动器自己的一个
 const SESSIONS_MAX: usize = 100;
@@ -466,14 +467,25 @@ fn announce(sid: &str, allowed: &[Allowed], doc: Option<&LaunchDoc>) -> Vec<u8> 
     ctl_frame(relay::F_ANNOUNCE, json::dumps(&V::Dict(blobs), json::Fmt::new().utf8().compact()).as_bytes())
 }
 
+/// 同一台手机两次接进来至少隔多久：JOIN_GAP，CCA_JOIN_GAP（秒）只能改短。一个用例里同一台手机要接进来几十次，照真的 3 秒等要好几分钟；
+/// 隔不够要回 `rate` 的那个用例不带它
+fn join_gap(set: Option<String>) -> f64 {
+    set.and_then(|s| s.trim().parse::<f64>().ok()).filter(|g| (0.0..JOIN_GAP).contains(g)).unwrap_or(JOIN_GAP)
+}
+
 /// 限流：最近一分钟里起成了会话的时候、每台手机上一次接进来的时候（分出子进程的上限在 link.rs 的 `Link::join`）
-#[derive(Default)]
 struct Gate {
+    /// 同一台手机两次接进来至少隔多久（`join_gap`）
+    gap: f64,
     launched: VecDeque<f64>,
     joined: HashMap<String, f64>,
 }
 
 impl Gate {
+    fn new(gap: f64) -> Gate {
+        Gate { gap, launched: VecDeque::new(), joined: HashMap::new() }
+    }
+
     /// 一台手机接进来（分得出子进程的都接）：交出这一次是不是太勤了——同一台手机两次接进来隔得不够 JOIN_GAP 秒（soon），一分钟里
     /// 起成的会话已经有 LAUNCHES_PER_MIN 个（full：只管起会话，远程管理不算）——是的话接上以后回它 `rate`（不理它的话，手机等到服务器
     /// 说这边没来，说的原因就错了）。隔得够的记下这一次的时候
@@ -482,7 +494,7 @@ impl Gate {
         while self.launched.front().is_some_and(|t| now - t > 60.0) {
             self.launched.pop_front();
         }
-        let soon = self.joined.get(pid).is_some_and(|t| now - t < JOIN_GAP);
+        let soon = self.joined.get(pid).is_some_and(|t| now - t < self.gap);
         if !soon {
             self.joined.insert(pid.to_string(), now);
         }
@@ -507,7 +519,9 @@ pub fn cmd_launcher_link(args: &[String]) -> R<()> {
     let Ok(srv) = relay::server_of(hub)? else { return exit(link::EXIT_OFF) };
     let sid = args[1].as_str();
     let mut link = Link::new(srv, sid)?;
-    let mut gate = Gate::default();
+    // 两次接进来隔得短了，分子进程的上限（link.rs 的 FORKS_PER_10S）跟着照比例放宽
+    let mut gate = Gate::new(join_gap(getenv("CCA_JOIN_GAP")));
+    link.forks_secs *= gate.gap / JOIN_GAP;
     let mut unread: Vec<String> = Vec::new(); // 记过「读不出密钥」的手机：读出来以前不再记
     let (mut tstamp, mut built) = (None, f64::NEG_INFINITY);
     let (mut doc, mut doc_text): (Option<LaunchDoc>, String) = (None, String::new());
@@ -886,7 +900,7 @@ mod tests {
 
     #[test]
     fn rapid_joins_get_rate() {
-        let mut g = Gate::default();
+        let mut g = Gate::new(JOIN_GAP);
         let calm = Busy { soon: false, full: false };
         assert_eq!(g.admit("p1"), calm, "头一次");
         assert_eq!(g.admit("p1"), Busy { soon: true, full: false }, "同一台 3 秒内又来：接上以后回 rate");
@@ -900,6 +914,17 @@ mod tests {
         assert_eq!(g.admit("p3"), Busy { soon: false, full: true }, "一分钟里起成的已经够多了：只管起会话（远程管理照样做）");
         g.launched.iter_mut().for_each(|t| *t -= 61.0);
         assert!(g.admit("p4") == calm && g.launched.is_empty(), "一分钟以前的不算");
+    }
+
+    #[test]
+    fn tests_may_only_shorten_the_join_gap() {
+        let gap = |s: &str| join_gap(Some(s.to_string()));
+        assert_eq!((join_gap(None), gap("0.2"), gap("0")), (JOIN_GAP, 0.2, 0.0));
+        for bad in ["", "x", "-1", "3", "60", "nan", "inf"] {
+            assert_eq!(gap(bad), JOIN_GAP, "{bad}");
+        }
+        let mut g = Gate::new(0.0);
+        assert!(!g.admit("p1").soon && !g.admit("p1").soon, "改成 0：多勤都接");
     }
 
     #[test]

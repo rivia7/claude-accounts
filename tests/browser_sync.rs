@@ -5,7 +5,7 @@
 use crate::browser_data::{jar_values, lines, Mac, ALICE, BOB};
 use crate::browser_plans::{helper, join, key, new_team, plan, prepare, record, seen, serve, sync, Gateway};
 use kit::fleet::{now, Server};
-use kit::harness::{Ctx, Module};
+use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::sandbox::{ran, utime};
 use kit::{case, chromefake, fsx, obj};
@@ -17,19 +17,22 @@ pub const MODULE: Module = Module {
     src: include_str!("browser_sync.rs"),
     default: true,
     tests: &[
-        case!(what_was_used_here_is_there_on_the_other_mac),
-        case!(the_admins_device_wins_when_both_were_in_use),
+        case!(what_was_used_here_is_there_on_the_other_mac).needs(MAC),
+        case!(the_admins_device_wins_when_both_were_in_use).needs(MAC),
         case!(the_later_use_wins_when_they_were_not),
         case!(storing_at_the_same_moment_loses_nothing),
-        case!(a_login_is_never_lost_to_it),
-        case!(an_open_browser_is_stored_too),
+        case!(a_login_is_never_lost_to_it).needs(MAC),
+        case!(an_open_browser_is_stored_too).needs(MAC),
         case!(an_open_browser_is_still_one_use),
         case!(an_intel_mac_syncs_with_google_chrome),
         case!(an_old_team_learns_which_devices_are_the_admins),
-        case!(nothing_keeps_the_browser_from_opening),
-        case!(by_hand_and_switched_off),
+        case!(nothing_keeps_the_browser_from_opening).needs(MAC),
+        case!(by_hand_and_switched_off).needs(MAC),
     ],
 };
+
+/// 这几个读 `_gui state` 里账号的 browser（sync、backups）：账号浏览器只在 macOS 上有，Linux 上那里是 null
+const MAC: &[Need] = &[Need::MacOs];
 
 /// 一个付费的 Team：管理员的 Mac 和成员的 Mac，都拿到了 bob
 struct Pair {

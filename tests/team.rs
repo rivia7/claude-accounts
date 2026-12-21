@@ -10,7 +10,7 @@
 use kit::check::first_cols;
 use kit::fleet::{self, ident, CliSession, Device, Server, ServerOpts, SESSION_PID, T0, WAIT};
 use kit::fsx::{self, wait_for};
-use kit::harness::{Ctx, Module};
+use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Obj, Style, Value};
 use kit::py::{splitlines, truthy};
 use kit::{case, crypto, list, mailfake, obj, pki, spec};
@@ -47,7 +47,7 @@ pub const MODULE: Module = Module {
         case!(alias_shift),
         case!(alias_stale),
         case!(alias_priority),
-        case!(dropped_accounts),
+        case!(dropped_accounts).needs(PS),
         case!(team_order),
         case!(mail_forwarders),
         case!(account_forwarders),
@@ -61,7 +61,7 @@ pub const MODULE: Module = Module {
         case!(records_lost_and_move),
         case!(accounts_follow),
         case!(pipelines),
-        case!(agent),
+        case!(agent).needs(PS),
         case!(ca_mode),
         case!(delete_plan),
         case!(invite_for_a_key),
@@ -72,6 +72,9 @@ pub const MODULE: Module = Module {
         case!(co_admins),
     ],
 };
+
+/// 命令行会话摆在假的 ps 的进程表里（fleet::session）：辅助程序在 macOS 上问 ps，Linux 上读 /proc，看不到这几个用例摆的会话
+const PS: &[Need] = &[Need::MacOs];
 
 /// 一行都没有（空的 stdout 拆出来的）
 const NONE: [&str; 0] = [];

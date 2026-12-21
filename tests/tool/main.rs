@@ -15,6 +15,7 @@ mod hubbox;
 mod lint;
 mod linux;
 mod mail;
+mod regress;
 mod spec;
 mod stripe_fake;
 mod trap;
@@ -40,6 +41,7 @@ const TABLES: &[&[(&str, Run)]] = &[
     lint::CMDS,
     linux::CMDS,
     mail::CMDS,
+    regress::CMDS,
     spec::CMDS,
     stripe_fake::CMDS,
     util::CMDS,
@@ -53,7 +55,10 @@ fn main() {
         std::process::exit(2);
     };
     match TABLES.iter().flat_map(|t| t.iter()).find(|(n, _)| n == name) {
-        Some((_, run)) => std::process::exit(run(&args[1..])),
+        Some((_, run)) => {
+            regress::ran(name);
+            std::process::exit(run(&args[1..]))
+        }
         None => {
             eprintln!("cca-test：没有 {name} 这个子命令");
             std::process::exit(2);

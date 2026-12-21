@@ -3,7 +3,7 @@
 //! 内核升级清编译缓存与 `_gui state` 里的 `browser`。辅助程序当黑盒跑，HOME 是临时的，每个沙箱有独立的主密钥。
 
 use kit::chromefake::{self, cookie};
-use kit::harness::{self, Ctx, Module};
+use kit::harness::{self, Ctx, Module, Need};
 use kit::json::{self, Obj, Style, Value};
 use kit::sandbox::{ident, ran, Ran, Sandbox};
 use kit::{case, fsx, obj, spec};
@@ -31,9 +31,12 @@ pub const MODULE: Module = Module {
         case!(the_browser_follows_the_slot),
         case!(a_switch_that_fails_keeps_the_logins),
         case!(a_chrome_account_imports_what_a_dedicated_one_exported),
-        case!(team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel),
+        case!(team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel).needs(MAC),
     ],
 };
+
+/// 账号浏览器装在这台 Mac 上的那一半（安装引导、`_gui state` 里账号的 browser）只在 macOS 上有：Linux 上这几个用例看到的是空的
+const MAC: &[Need] = &[Need::MacOs];
 
 pub const ALICE: &str = "alice@example.com";
 pub const BOB: &str = "bob@example.com";

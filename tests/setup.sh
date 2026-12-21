@@ -577,7 +577,7 @@ S
 # 记下每次 env 的命令行参数（检查 key 从没出现在任何进程的命令行里），再交给真的 env
 cat > "$T/bin/env" <<'S'
 #!/bin/bash
-{ printf 'ENV'; printf ' [%s]' "$@"; echo; } >> "$CCA_T/env.log"
+printf -v line ' [%s]' "$@"; printf 'ENV%s\n' "$line" >> "$CCA_T/env.log"   # 一次写完：几个同时写的时候各行不会交错
 exec /usr/bin/env "$@"
 S
 # 假的 crontab：用户的 crontab 存在 $CCA_T/crontab（没有这个文件就是还没有），绝不碰这台 Mac 上真的。内置代理的内核由 cca 在后台
@@ -597,7 +597,7 @@ printf '#!/bin/bash\ncat > "$CCA_T/clipboard"\n[ -f "$CCA_T/pbcopy_linger" ] && 
 printf '#!/bin/bash\ncat "$CCA_T/clipboard" 2>/dev/null\n' > "$T/bin/pbpaste"
 cat > "$T/bin/open" <<'S'
 #!/bin/bash
-{ printf 'OPEN'; printf ' [%s]' "$@"; echo; } >> "$CCA_T/open.log"
+printf -v line ' [%s]' "$@"; printf 'OPEN%s\n' "$line" >> "$CCA_T/open.log"
 # 程序坞整理用的后台小 App（~/.cca/dock/cca-dock.app）：像 LaunchServices 那样在后台运行它，带上 --args 后面的参数
 case " $* " in *"/cca-dock.app "*)
 	app="" previous="" after=""; args=()
@@ -788,7 +788,8 @@ exit "$rc"
 S
 cat > "$T/bin/osascript" <<'S'
 #!/bin/bash
-{ printf 'OSA'; printf ' [%s]' "$@"; echo; [ "${1:-}" = - ] && cat; } >> "$CCA_T/osascript.log"
+printf -v line ' [%s]' "$@"; [ "${1:-}" != - ] || line="$line"$'\n'"$(cat)"   # 一次写完：两条通知同时弹时各行不会交错
+printf 'OSA%s\n' "$line" >> "$CCA_T/osascript.log"
 # 画启动器图标（osascript -l JavaScript badge.js 原图标 输出 标识 颜色）：有 fake_icons 时只写一行（见下面的 sips）
 [ "${1:-}" = -l ] && [ -f "$CCA_T/fake_icons" ] && [ "${3##*/}" = badge.js ] && { printf 'fake-png %s %s\n' "$6" "$7" > "$5"; exit 0; }
 # 打开浏览器、App 前问的那个框（cca 的 ask_dialog：osascript -l JavaScript -e 脚本 cca-ask 标题 说明 按钮…）：不弹真的，按 $CCA_T/dialog 里写的
@@ -892,8 +893,12 @@ esac
 exit 0
 S
 chmod 755 "$T/bin/launchctl"
-# 启动器图标的另外两步（sips 缩成各个尺寸、iconutil 打包）。真画一个启动器的图标要将近 1 秒，回归里加一批账号时很慢：
-# 检查图标的用例（regress.sh 3c）之后 touch $CCA_T/fake_icons，换成只把参数和输入拼起来的假的（标识、颜色变了图标照样变）
+# 启动器图标的另外两步（sips 缩成各个尺寸、iconutil 打包）。真画一个启动器的图标要将近 1 秒，各节都在建启动器，加一批账号时很慢：
+# 有 $CCA_T/fake_icons 时换成只把参数和输入拼起来的假的（标识、颜色变了图标照样变）。平时都有；检查图标的用例（regress.sh 3c）拿走它，真画
+touch "$T/fake_icons"
+# 假的 open 往 open.log 里记：先建一个空的。各节各在自己的一份沙箱里，前面不一定有人打开过什么；「没打开 X」的检查
+#（! grep -q X open.log）查的是一个在的文件，不报 No such file
+: > "$T/open.log"
 cat > "$T/bin/sips" <<'S'
 #!/bin/dash
 [ -f "$CCA_T/fake_icons" ] && [ "$1" = -z ] && [ "$5" = --out ] && { { printf '%s %s ' "$2" "$3"; cat "$4"; } > "$6"; exit 0; }

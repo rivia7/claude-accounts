@@ -26,17 +26,22 @@ if [ -n "$st" ]; then
 	[ "$n" -le 15 ] || echo "……还有 $((n - 15)) 处，看 git status"
 fi
 
-# 正在跑的回归、发布、Linux 测试：只报最外面那一层（子 shell 的命令行和它一样）；bash 把脚本开在 fd 255 上，照它认是不是这份检出里的
+# 正在跑的回归、发布、Linux 测试：只报最外面那一层（子 shell 的命令行和它一样）；bash 把脚本开在 fd 255 上，照它认是不是这份检出里的。
+# 回归是 tests/regress.sh 换成的 cca-test regress 脚本的路径（各节是它起的 bash regress.sh，不另报）
 runs=$(ps -axo pid=,ppid=,etime=,command= 2>/dev/null | awk '
 	{ s = ""
 	  if ($4 ~ /(^|\/)(release|regress|linux)\.sh$/) s = $4
+	  else if ($4 ~ /(^|\/)cca-test$/ && $5 == "regress") s = $6
 	  else if ($4 ~ /(^|\/)(bash|sh|dash|zsh)$/) { for (i = 5; i <= NF; i++) if ($i !~ /^-/) { s = $i; break } }
 	  if (s ~ /(^|\/)(release|regress|linux)\.sh$/) hit[$1] = $2 " " $3 " " s }
 	END { for (p in hit) { split(hit[p], v, " "); if (!(v[1] in hit)) print p, v[2], v[3] } }')
 if [ -n "$runs" ]; then
 	here=
 	while read -r p et nm; do
-		sp=$(lsof -a -p "$p" -d 255 -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+		case "$nm" in
+		/*) sp=$nm ;;
+		*) sp=$(lsof -a -p "$p" -d 255 -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1) ;;
+		esac
 		case "$sp" in
 		"$ROOT"/*) w="这份检出里的，"; here=1 ;;
 		'') w=; here=1 ;;

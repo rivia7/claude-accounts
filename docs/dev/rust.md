@@ -38,8 +38,10 @@ cargo build --release --locked        # cca（仓库里的）用的就是这一�
 cargo test --locked                   # 单元测试（回归的 unit 一节也跑）
 cargo fmt                             # 照 rustfmt.toml 排版（回归里有 cargo fmt --check；生成的数据表标着 #[rustfmt::skip]，不参与）
 cargo clippy --workspace --all-targets -- -D warnings   # 连 tests/ 的 cca-tests（不带 --workspace 只查辅助程序：测试代码的警告会积下来）
-. ./musl-env.sh                       # 交叉编译 Linux 的两个目标之前（ring 里有 C 代码：指定编译器和归档工具；在 Linux 上什么都不做）
-cargo clippy --workspace --all-targets --target x86_64-unknown-linux-musl -- -D warnings   # Linux 那一半的代码（连测试）也要干净
+bash ../tests/box.sh cargo clippy --workspace --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings
+                                      # Linux 那一半的代码（连测试）也要干净：在测试机上查（下面「测试机」），半分钟
+. ./musl-env.sh                       # 在这台 Mac 上交叉编译 Linux 的两个目标之前（ring 里有 C 代码：指定编译器和归档工具；在 Linux 上什么都不做）
+cargo clippy --workspace --all-targets --target x86_64-unknown-linux-musl -- -D warnings   # 测试机用不了时在这里查 Linux 那一半
 cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编译；四个目标先 rustup target add
 ```
 
@@ -69,6 +71,19 @@ cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编�
 - `tests/regress.sh`：整条 `cca` 命令的行为。开头先编辅助程序；10g 里测“怎么找到辅助程序”（没编出来、`CCA_HELPER`、第一次解出来、不再解、清旧的、文件不完整、校验值不对、缓存目录是链接、没有这种机器的、缺 `base64`、两个同时第一次运行）；`mkver` 做的假发布版像真的一样接着辅助程序
 - 移植时用过的对拍（原来的 Python 和 cca-core 在同一份沙箱上各跑一遍、逐字节比）和从原来的 Python 生成对照数据的脚本已经删了：以后的开发直接照 Rust 来，行为用 `cargo test`、`tests/*.rs`、回归测。`cli/tests/vectors/` 里从原来的 Python 取的那几份（`src_*.json`、`usage.json`、`corenet.json`、`clients.json`、`mail.json`）成了固定的数据，有意改了行为就直接改它们或者改测试；只照 CPython 标准库生成的表（`cli/src/py/uni_tables.rs`、`xml_tables.rs`、`zip_cp437.rs`、`cmd/mail/html5.rs`、`cmd/clients/casefold_table.rs`）和对照数据（`cli/tests/vectors/` 里其余的几份）也固定了：生成它们的脚本（`cli/tools/gen_*.py`）跟着仓库里别的 Python 一起删了，要看去 git 历史里翻。兼容层的行为以这些数据为准，不再跟着 CPython 的新版本走
 - Linux：`tests/linux.sh` 用 musl 的那一份（`--docker` 时在宿主机上先交叉编译；见 `docs/dev/linux.md`）
+
+## 测试机
+
+能在测试机上做的编译、测试默认都放过去，这台 Mac 只做非它不可的（维护者 2026-12-21 定的：迭代快是第一位）：回归里 suite 的那一半、clippy 的 Linux 那一半。经 `tests/box.sh`；测试机和 Android 的是同一台（android.md）。
+
+- 配置：环境变量或者主检出根目录 `.env` 里的 `CCA_BOX=用户@地址`（没写用 `CCA_ANDROID_BOX`）、`CCA_BOX_SSH_KEY`（没写用 `CCA_ANDROID_SSH_KEY`，再没有照 ssh 自己的配置）。`.env` 只取这几行的值，不当脚本执行；仓库里不写真的地址
+- 那头只动这几样：Docker 的镜像 `cca-regress:<摘要>`（`tests/box/Dockerfile`：Rust 照 `cli/rust-toolchain.toml`，加上 cca 在 Linux 上要的命令和用例要的 ruby、tzdata、lsof、en_US.UTF-8；两份改了哪个都重建，旧的删掉），目录 `/srv/cca-regress/<检出路径的摘要>/`（源码 `src`、结果 `out`），卷 `cca-regress-target-<摘要>`（编出来的，接着用）、`cca-regress-cargo`（下载的依赖，各份检出共用）。`bash tests/box.sh status` 看、`clean` 全删
+- 一次一个 ssh：`git ls-files -co --exclude-standard` 列的打成 tar 送过去（改动时间照原样，cargo 照它认哪些没变），同一份检出同时只跑一个（`flock`，最多等一刻钟）。容器里是普通用户（uid 1000：用例查权限）、最多 48 个核、64 GB，`/tmp` 是内存盘。`--profile kit` 不带调试信息（`CARGO_PROFILE_KIT_DEBUG=0`：带着时 Linux 的辅助程序 87 MB，hub_deploy 打进安装脚本以后超过 64 MiB，解不开）
+- 回归（`tests/tool/regress/mod.rs`）：suite 里 `--list --needs` 不带一栏的用例交给它，照 `regress.times` 排成几份（一份一行：名字、模块、用例），那头 `xargs -P 32`（`CCA_BOX_JOBS`）同时跑，一份的结果、记录照这台 Mac 上的样子拿回来，unit 一节照旧一个模块一行。它不占这台 Mac 的位置；它跑的时候同名的几份在这台 Mac 上候着：测试机没跑成（连不上、ssh 断了、那头出错）就改在这里跑（多等一会儿，不算没过）；Linux 上编不出来算一条没过（Linux 那一半的代码有问题），那几份也改在这里跑
+- 不交给它：`CCA_REGRESS_BOX=off`（`0`、`no`、`false` 一样）、指了 `CCA_HELPER`（release.sh：要测的是要发布的那一份辅助程序，测试机上编的不是它）、`--record`（记的是这台 Mac 上另编的那一份）、开头的 `box.sh check` 连不上（5 秒）或者那头没有 docker、rsync、flock
+- 只在 macOS 上对的用例写 `.needs(&[Need::MacOs])`：假的 `ps`（`kit::fleet`：Linux 上辅助程序读 /proc，不问 ps）、钥匙串、账号浏览器（`_gui state` 的 browser 只在 macOS 上有）、邮箱助手。新写的用例默认会到 Linux 上跑
+- `bash tests/box.sh cargo 参数…`：在容器里的 `cli/` 下运行 cargo，输出照原样、退出码是 cargo 的。Linux 那一半的 clippy 就这样查（`CC_x86_64_unknown_linux_musl`、`AR_…` 指到容器里的 gcc、ar：只查代码、不链接）；`cargo test --locked` 看单元测试在 Linux 上过不过也行
+- 量过的（2026-12-21，测试机 64 核）：头一次建镜像几分钟、从头编 64 秒；改一点以后整套 suite 的那一半 60～130 秒（最长的那一份定），挑几个模块约 10 秒；clippy 的 Linux 那一半从头 36 秒、改一点以后几秒
 
 ## 量过的
 

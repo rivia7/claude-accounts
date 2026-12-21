@@ -214,7 +214,7 @@ Don't download `cca-app.zip` with a browser: the app isn't notarized by Apple, s
 
 `cca` is a bash script followed by a helper program written in Rust (source in `cli/`, which also contains the Team sync server, in `cli/src/server/`); `macos/` holds the SwiftUI cca App, and `server/` the sync server's install script and wire-format docs. The developer docs are in Chinese.
 
-- Full regression run: `bash tests/regress.sh` (macOS only; fake router, claude and GitHub, no network, about 12 minutes)
+- Full regression run: `bash tests/regress.sh` (macOS only; fake router, claude and GitHub, no network, about 4 minutes); for small changes, `bash tests/regress.sh --changed` runs only what the change can reach
 - Tests on Linux: `bash tests/linux.sh` (needs network)
 - Helper program: `cd cli && cargo build --release --locked && cargo test --locked`
 - cca App: `bash macos/build.sh`, `bash macos/test.sh` (Apple's command line tools are enough; no Xcode needed)

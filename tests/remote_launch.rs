@@ -27,17 +27,15 @@ pub const MODULE: Module = Module {
     tests: &[
         case!(a_phone_launches_a_session),
         case!(what_the_launcher_refuses),
+        case!(joining_too_often),
         case!(what_changed_on_the_host),
         case!(an_agy_template_takes_the_line_as_an_option),
         case!(a_swarm_template_launches_a_lead),
         case!(a_machine_launches_a_session),
-        case!(a_phone_manages_the_host).timeout(420), // 六十来次请求，同一台手机两次之间要隔 3 秒（GAP）
+        case!(a_phone_manages_the_host),
         case!(session_limits_refuse_account_busy_and_rate),
     ],
 };
-
-/// 同一台手机两次接入启动器之间至少隔这么久（launch.rs 的 JOIN_GAP 是 3 秒：太勤的不理）
-const GAP: Duration = Duration::from_millis(3200);
 
 /// a 显示配对码、phone 照文档输入，配好以后 a 的配对表里把这一行标成手机（真的手机经 remote pair --web 配上就是这样）
 fn phone<'a>(fx: &'a Base, a: &Device, b: &'a Device) -> SpecPeer<'a> {
@@ -100,11 +98,12 @@ fn template_add(
     (id.to_string(), row["digest"].str().to_string())
 }
 
-/// a 上起启动器（前台的 serve）：它起的会话里的 cca 换成假客户端；环境里多一个不该带进会话的变量
+/// a 上起启动器（前台的 serve）：它起的会话里的 cca 换成假客户端；环境里多一个不该带进会话的变量。同一台手机两次接进来只要隔
+/// 一小会儿（[`relay::join_gap`]），照真的 3 秒测的是 [`joining_too_often`]
 fn launcher(a: &Device) -> Popen {
     let mut cmd = relay::helper_cmd(a, &["remote-launcher", "serve"]);
     cmd.env("CCA_SELF", relay::client(a)).env("CCA_TEST_CANARY", "do-not-pass");
-    Popen::spawn(&mut cmd)
+    Popen::spawn(relay::quick_joins(&mut cmd))
 }
 
 /// LAUNCH 的内容：200 列（假客户端报到的那一行比 100 列长：接入时它已经说完了的话，宿主回放的是画好的屏幕，100 列会折行）。
@@ -243,7 +242,7 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     assert!(r.kinds.contains(&EXIT));
     wait_for("会话从列表里没了", secs(30), || !a.ok(&["remote-list", "--local"]).contains(&sid[..8]));
     // 再起一个（最后在手机上结束它）
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let got = peer.launch(&lsid, &ask_as(&id, &digest, None, &alice));
     assert_eq!(got["ok"].as_bool(), Some(true), "{got}");
     let sid2 = got["sid"].str().to_string();
@@ -333,40 +332,70 @@ fn what_the_launcher_refuses(t: &mut Ctx) {
     assert_ne!(changed, digest);
     assert_eq!(refused(&peer.launch(&lsid, &ask(&id, &digest, None))), ("changed".to_string(), true));
     // 没有这个模板；请求不对（窗口太小、开场白是空白、有控制字符）
-    std::thread::sleep(GAP);
+    relay::join_gap();
     assert_eq!(refused(&peer.launch(&lsid, &ask("0badc0de", &digest, None))), ("no_template".to_string(), true));
-    // 同一台手机接得太勤（上一次接进来不到 3 秒）：照样接上、回它 rate（不理的话手机要等到服务器说启动器不在，说的原因就错了）
-    assert_eq!(refused(&peer.launch(&lsid, &ask(&id, &changed, None))), ("rate".to_string(), true));
     // LAUNCH 缺了一项：看不懂（bad），不能崩（崩了手机收不到回话）
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let mut short = ask(&id, &changed, None);
     short.as_obj_mut().expect("对象").remove("r");
     assert_eq!(refused(&peer.launch(&lsid, &short)).0, "bad");
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let mut small = ask(&id, &changed, None);
     small.as_obj_mut().expect("对象").insert("c", 10);
     assert_eq!(refused(&peer.launch(&lsid, &small)).0, "bad");
-    std::thread::sleep(GAP);
+    relay::join_gap();
     assert_eq!(refused(&peer.launch(&lsid, &ask(&id, &changed, Some("a\u{1b}[31m")))).0, "bad");
     // 账号的编号不是那个样子（不是 16 个小写的十六进制字符）：看不懂；样子对、这台机器上没有这个账号（删了、换了邮箱）：no_account
-    std::thread::sleep(GAP);
+    relay::join_gap();
     assert_eq!(refused(&peer.launch(&lsid, &ask_as(&id, &changed, None, "ABCDEF0123456789"))).0, "bad");
-    std::thread::sleep(GAP);
+    relay::join_gap();
     assert_eq!(refused(&peer.launch(&lsid, &ask_as(&id, &changed, None, "0123456789abcdef"))), ("no_account".to_string(), true));
     // 模板的文件夹没了
     std::fs::remove_dir(&gone).expect("删文件夹");
-    std::thread::sleep(GAP);
+    relay::join_gap();
     assert_eq!(refused(&peer.launch(&lsid, &ask(&gid, &gdigest, None))).0, "no_dir");
     // 说明里也不再有它（下一次发说明的时候：模板的文件变了就重发）
     a.ok(&["remote-template", "rm", "要删掉的文件夹"]);
     wait_for("说明里只剩一个模板", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 1));
     let log = log_of(&a);
-    for code in ["changed", "no_template", "rate", "bad", "no_account", "no_dir"] {
+    for code in ["changed", "no_template", "bad", "no_account", "no_dir"] {
         assert!(log.contains(&format!("没起（{code}）")), "{code}：{log}");
     }
     // 一个会话都没起
     assert!(peer.sessions().is_empty());
     assert_eq!(a.ok(&["remote-list", "--local"]), "");
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
+}
+
+/// 同一台手机接得太勤（上一次接进来不到 3 秒：launch.rs 的 JOIN_GAP，这里照真的来）：照样接上、回它 rate（不理的话手机要等到服务器说
+/// 启动器不在，说的原因就错了），远程管理、起会话都是，那一次什么都不做；隔够了照常做
+fn joining_too_often(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b) = (fx.device("box"), fx.device("phone"));
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    let (id, digest) = template(&a, "工作", relay::work(&a).to_str().expect("UTF-8"), &[]);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    a.ok(&["remote-allow", &peer.pid, "manage", "on"]);
+    let mut l = Popen::spawn(&mut relay::manager_cmd(&a));
+    let (lsid, _) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 1));
+    let cost = obj! { "v" => 1, "op" => "cost" };
+    let ran = || fsx::try_read_text(a.home.join("manage.log")).unwrap_or_default().matches("cost sync --now --json").count();
+    let got = peer.manage(&lsid, &cost);
+    assert_eq!((got["ok"].as_bool(), got.get("pending").is_none()), (Some(true), true), "{got}");
+    assert_eq!(refused(&peer.manage(&lsid, &cost)).0, "rate");
+    assert_eq!(refused(&peer.launch(&lsid, &ask(&id, &digest, None))), ("rate".to_string(), true));
+    assert_eq!(ran(), 1, "只有第一次运行了");
+    assert_eq!(a.ok(&["remote-list", "--local"]), "", "会话没起");
+    std::thread::sleep(Duration::from_millis(3200));
+    let got = peer.manage(&lsid, &cost);
+    assert_eq!((got["ok"].as_bool(), ran()), (Some(true), 2), "{got}");
+    let log = log_of(&a);
+    for want in ["远程管理：统计折合金额  没做（rate）", "没起（rate）", "远程管理：统计折合金额  做了"]
+    {
+        assert!(log.contains(want), "{want}：{log}");
+    }
     l.signal(libc::SIGTERM);
     assert_eq!(l.wait(secs(15)), 0);
 }
@@ -441,7 +470,7 @@ fn what_changed_on_the_host(t: &mut Ctx) {
     let (_, doc2) = wait_for("另一台手机的说明", secs(30), || peer2.launcher().filter(|(_, d)| d["t"].list().len() == 4));
     let (alice, dave, dave2) = (account_id(&doc, "alice"), account_id(&doc, "dave"), account_id(&doc2, "dave"));
     assert_ne!(dave, dave2, "编号按配对算的");
-    // 两台手机轮流来（同一台两次接进来要隔 3 秒）：参数里有话的模板带开场白；旧版的 App 不说挑哪个（能挑的有两个）；
+    // 两台手机轮流来（同一台两次接进来要隔一会儿）：参数里有话的模板带开场白；旧版的 App 不说挑哪个（能挑的有两个）；
     // 挑了另一台手机看到的编号（这台手机的配对算不出来：这台机器上没有这个账号）；没有这个模板
     let tries: [(&SpecPeer, Value, &str); 4] = [
         (&peer, ask_as(&lid, &ldigest, Some("再说一句"), &alice), "bad"),
@@ -451,7 +480,7 @@ fn what_changed_on_the_host(t: &mut Ctx) {
     ];
     for (i, (p, ask, code)) in tries.into_iter().enumerate() {
         if i >= 2 {
-            std::thread::sleep(GAP);
+            relay::join_gap();
         }
         assert_eq!(refused(&p.launch(&lsid, &ask)), (code.to_string(), true));
     }
@@ -462,7 +491,7 @@ fn what_changed_on_the_host(t: &mut Ctx) {
     assert_eq!(refused(&peer2.launch(&lsid, &ask_as(&wid, &wdigest, None, &dave2))), ("other_hub".to_string(), true));
     // 参数现在过不了启动前的检查（--settings 的那个文件后来写进了 apiKeyHelper）
     fsx::write(&extra, r#"{"apiKeyHelper": "echo test"}"#);
-    std::thread::sleep(GAP);
+    relay::join_gap();
     assert_eq!(refused(&peer.launch(&lsid, &ask_as(&sid, &sdigest, None, &alice))), ("bad_args".to_string(), true));
     // 这台机器走这台服务器的会话已经有 7 个：服务器是 3.7.10 以前的（同步配置时记下的级别不到 3；还没问过的也这么算）给一台设备 8 个，
     // 启动器自己占一个，不再起
@@ -471,12 +500,12 @@ fn what_changed_on_the_host(t: &mut Ctx) {
     let sync = a.cca.join("teams").join(&fx.team.id).join("sync.json");
     let level = |n: i64| fsx::write_json(&sync, &obj! { "v" => 1, "state" => "ok", "error" => "", "at" => 1, "level" => n });
     level(2);
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let alice2 = account_id(&doc2, "alice");
     assert_eq!(refused(&peer2.launch(&lsid, &ask_as(&wid, &wdigest, None, &alice2))), ("busy".to_string(), true));
     // 3.7.10 起的服务器（级别 3）给 101 个：照起（这台机器上一共 9 个，旧的服务器不收）
     level(3);
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let got = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &alice));
     assert_eq!((got["v"].i64(), got["ok"].as_bool()), (1, Some(true)), "{got}");
     let nsid = got["sid"].str().to_string();
@@ -531,7 +560,7 @@ fn an_agy_template_takes_the_line_as_an_option(t: &mut Ctx) {
     // 参数里已经有 -i 的带了开场白：不起
     let got = peer.launch(&lsid, &ask_as(&iid, &idigest, Some("再说一句"), &carol));
     assert_eq!(refused(&got), ("bad".to_string(), true), "{got}");
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let got = peer.launch(&lsid, &ask_as(&id, &digest, Some("-看看 README"), &carol));
     assert_eq!((got["v"].i64(), got["ok"].as_bool()), (1, Some(true)), "{got}");
     let sid = got["sid"].str().to_string();
@@ -637,11 +666,11 @@ fn a_swarm_template_launches_a_lead(t: &mut Ctx) {
     wait_for("会话从列表里没了", secs(30), || !a.ok(&["remote-list", "--local"]).contains(&sid[..8]));
 
     // 圈的账号只剩手机挑的领队的：不起
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let got = peer.launch(&lsid, &ask_as(&sid1, &sdigest, None, &alice));
     assert_eq!(refused(&got), ("swarm".to_string(), true), "{got}");
     // Codex 当领队：`cca codex swarm …`
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let got = peer.launch(&lsid, &ask_as(&cid, &cdigest, None, &bob));
     assert_eq!(got["ok"].as_bool(), Some(true), "{got}");
     let sid = got["sid"].str().to_string();
@@ -794,7 +823,7 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     assert_eq!(v.wait(), 5);
 
     // 终端里：起好了接进去（大小是这个终端的），会话结束时退出码是它的；能挑的只有一个账号时不用 --account
-    std::thread::sleep(GAP); // 同一台接进启动器要隔 3 秒
+    relay::join_gap();
     let mut v = relay::term(&b, &["remote-launch", "box", "修 bug"]);
     v.expect("正在「box」上用模板「修 bug」新建会话");
     v.expect("<ready 24 80 ");
@@ -805,7 +834,7 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     v.expect("会话已经结束（退出码 4）");
 
     // 那台机器不起（App 看到的模板后来改过了）：退出码 67，说原因；App 的另记一条 fail 事件
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let r = b.run_with(&["remote-launch", "box", &id, "--json", "--digest", "0000000000000000"], "", &[("CCA_EVENTS", ev)]);
     assert!(r.code == 67 && r.err.contains("没起成：模板在那台机器上改过了"), "{r:?}");
     assert_eq!(r.out, "");
@@ -881,7 +910,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let (alice, bob) = (account_id(&doc, "alice"), account_id(&doc, "bob"));
     let ask = |op: Value| {
         let got = peer.manage(&lsid, &op);
-        std::thread::sleep(GAP);
+        relay::join_gap();
         got
     };
     let ok = |got: &Value| got["v"].i64() == 1 && got["ok"].as_bool() == Some(true) && got.get("pending").is_none();
@@ -1129,20 +1158,17 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     ] {
         assert!(said().contains(want), "{want}：{}", said());
     }
-    // 不做的：Claude 账号重置不了；不是这几个账号（排序的不是现在看得到的那几个）；看不懂的；同一台手机太勤
+    // 不做的：Claude 账号重置不了；不是这几个账号（排序的不是现在看得到的那几个）；看不懂的（同一台手机太勤：joining_too_often）
     let before = said();
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => alice.as_str() })), ("unsupported".to_string(), true));
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => "0123456789abcdef" })).0, "no_account");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reorder", "k" => "claude", "o" => vec![bob.as_str()] })).0, "changed");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "login" })).0, "bad");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "-x" })).0, "bad");
-    peer.manage(&lsid, &obj! { "v" => 1, "op" => "cost" });
-    assert_eq!(refused(&peer.manage(&lsid, &obj! { "v" => 1, "op" => "cost" })).0, "rate");
-    std::thread::sleep(GAP);
     assert_eq!(
         said().lines().filter(|l| !l.starts_with("_remote-status")).count(),
-        before.lines().filter(|l| !l.starts_with("_remote-status")).count() + 1,
-        "只有那一次 cost 运行了：{}",
+        before.lines().filter(|l| !l.starts_with("_remote-status")).count(),
+        "一条都没运行：{}",
         said()
     );
     // 跑得久的：先回 pending，命令照样跑完；跑着的时候别的不做（running）
@@ -1152,7 +1178,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "remote", "on" => true })).0, "running");
     std::fs::remove_file(a.home.join("slow")).expect("删掉");
     wait_for("跑久的那一条做完了", secs(30), || {
-        (said().matches("cost sync --now --json").count() == 2
+        (said().matches("cost sync --now --json").count() == 1
             && !a
                 .cca
                 .join("remote")
@@ -1190,7 +1216,6 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         "远程管理：统计折合金额  开始做了",
         "远程管理：模型检测  开始做了",
         "远程管理：改模型检测的阈值  做了",
-        "没做（rate）",
         "没做（running）",
     ] {
         assert!(log.contains(want), "{want}：{log}");
@@ -1203,7 +1228,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         peer.launcher().filter(|(_, d)| d.get("launch").and_then(Value::as_bool) == Some(false))
     });
     assert_eq!(refused(&peer.launch(&lsid, &ask_as(&id, &digest, None, &alice))).0, "denied");
-    std::thread::sleep(GAP);
+    relay::join_gap();
     a.ok(&["remote-allow", &pid, "launch", "on"]);
     a.ok(&["remote-allow", &pid, "manage", "off"]);
     let (_, doc) = wait_for("不让远程管理的说明", secs(30), || {
@@ -1249,11 +1274,11 @@ fn session_limits_refuse_account_busy_and_rate(t: &mut Ctx) {
     let got1 = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &alice));
     assert_eq!(got1["ok"].as_bool(), Some(true), "{got1}");
     let sid_alice = got1["sid"].str().to_string();
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let bad_busy = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &alice));
     assert_eq!((bad_busy["ok"].as_bool(), bad_busy["code"].str()), (Some(false), "account_busy"), "{bad_busy}");
     assert!(bad_busy["text"].str().contains("上限"), "{bad_busy}");
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let got_bob = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &bob));
     assert_eq!(got_bob["ok"].as_bool(), Some(true), "{got_bob}");
     let sid_bob = got_bob["sid"].str().to_string();
@@ -1266,7 +1291,7 @@ fn session_limits_refuse_account_busy_and_rate(t: &mut Ctx) {
     wait_for("bob 的会话收场", secs(20), || {
         (parsed(&a.ok(&["remote-list", "--local", "--json"]))["sessions"].list().len() == 1).then_some(())
     });
-    std::thread::sleep(GAP);
+    relay::join_gap();
     let bad_rate = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &bob));
     assert_eq!((bad_rate["ok"].as_bool(), bad_rate["code"].str()), (Some(false), "rate"), "{bad_rate}");
 

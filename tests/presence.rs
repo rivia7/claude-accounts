@@ -12,7 +12,7 @@
 
 use kit::fleet::{self, CliSession, Device, Server, ServerOpts, ServerProc, SignedCalls, Team, DROPPED, SESSION_PID, WAIT};
 use kit::fsx::{self, wait_for, TempDir};
-use kit::harness::{Ctx, Module};
+use kit::harness::{Ctx, Module, Need};
 use kit::http::Request;
 use kit::json::{self, Obj, Style, Value};
 use kit::proc::Cmd;
@@ -50,13 +50,14 @@ pub const MODULE: Module = Module {
         case!(cli),
         case!(behind_proxy),
         case!(identity),
-        case!(scan_cli_idle_from_tty),
-        case!(post_and_devices),
-        case!(agent_backoff),
+        case!(scan_cli_idle_from_tty).needs(PS),
+        case!(post_and_devices).needs(PS),
+        case!(agent_backoff).needs(PS),
         case!(keyshare_crypto),
         case!(keyshare),
         case!(keyshare_before_presence),
-        case!(keyshare_bad_files),
+        // 删不掉的 key 在（假的）钥匙串里：钥匙串只在 macOS 上有
+        case!(keyshare_bad_files).needs(&[Need::MacOs]),
         case!(keyshare_force_waits),
         case!(fingerprint_shared),
         case!(fingerprint_one_device_at_a_time),
@@ -67,6 +68,9 @@ pub const MODULE: Module = Module {
         case!(agy_plan_sync),
     ],
 };
+
+/// 命令行会话摆在假的 ps 的进程表里（fleet::session）：辅助程序在 macOS 上问 ps，Linux 上读 /proc，看不到这几个用例摆的会话
+const PS: &[Need] = &[Need::MacOs];
 
 // 服务器（辅助程序的 team-server，cli/src/server/mod.rs 的同名常量）里的几个上限：测试照着它们发请求，两边要一起改
 /// MAX_CONN_IP：同一个 IP 同时几个连接

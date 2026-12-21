@@ -7,7 +7,7 @@ use crate::browser_plans::{
     brief, config, days, helper, identity, join, key, new_team, peek, plan, prepare, record, seen, serve, sync, Gateway, DAY,
 };
 use kit::fleet::now;
-use kit::harness::{Ctx, Module};
+use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::{case, chromefake, fsx, obj};
 use std::os::unix::process::CommandExt;
@@ -19,12 +19,15 @@ pub const MODULE: Module = Module {
     src: include_str!("browser_account.rs"),
     default: true,
     tests: &[
-        case!(the_cloud_is_for_paid_plans),
-        case!(an_account_gets_the_mac_it_is_told),
-        case!(an_account_can_stay_on_its_kernel),
+        case!(the_cloud_is_for_paid_plans).needs(MAC),
+        case!(an_account_gets_the_mac_it_is_told).needs(MAC),
+        case!(an_account_can_stay_on_its_kernel).needs(MAC),
         case!(an_open_window_keeps_the_kernel_it_was_started_with),
     ],
 };
+
+/// 账号浏览器装在这台 Mac 上的那一半（安装引导、`_gui state` 里账号的 browser）只在 macOS 上有：Linux 上这几个用例看到的是空的
+const MAC: &[Need] = &[Need::MacOs];
 
 const CAROL: &str = "carol@example.com";
 

@@ -1128,10 +1128,27 @@ exit 0
 
 /// a 上起启动器，它替手机运行的 cca 是 [`MANAGE_CCA`]；等命令跑完最多 3 秒（再久先回 pending）
 pub fn manager(a: &Device) -> Popen {
+    Popen::spawn(quick_joins(&mut manager_cmd(a)))
+}
+
+/// 同 [`manager`]，还没起：同一台手机两次接进来要隔真的 3 秒（测「接得太勤」的用例用）
+pub fn manager_cmd(a: &Device) -> Cmd {
     a.fake("manage-cca", MANAGE_CCA);
     let mut cmd = helper_cmd(a, &["remote-launcher", "serve"]);
     cmd.env("CCA_SELF", a.home.join("bin").join("manage-cca")).env("CCA_MANAGE_WAIT", "3");
-    Popen::spawn(&mut cmd)
+    cmd
+}
+
+/// 启动器（`remote-launcher serve`）的命令：同一台手机两次接进来要隔的 3 秒（launch.rs 的 JOIN_GAP）改成 0.2 秒——一个用例里
+/// 同一台手机要接进来几十次，照真的等要好几分钟。两次之间等 [`join_gap`]。「接得太勤」照真的 3 秒测：tests/remote_launch.rs 的
+/// joining_too_often
+pub fn quick_joins(cmd: &mut Cmd) -> &mut Cmd {
+    cmd.env("CCA_JOIN_GAP", "0.2")
+}
+
+/// 同一台手机再接进启动器（[`quick_joins`]）之前等这么久
+pub fn join_gap() {
+    std::thread::sleep(Duration::from_millis(250));
 }
 
 /// 在 dev 上跑辅助程序的一条命令（还没起）：经 [`helper`] 那个链接，环境是这一刻的 dev.env，当前目录是 [`work`]。
@@ -1211,6 +1228,22 @@ pub fn secret(dev: &Device, pid: &str) -> Option<String> {
     p.exists().then(|| fsx::read_json(&p)["key"].str().to_string())
 }
 
+/// 列会话隔开一点：服务器给一台设备的请求限了流（cli/src/server/limits.rs 的 FP_RATE：一下子 150 个，之后两秒一个），列一次用掉一个。
+/// 等东西出来的用例一直在列（[`crate::fsx::wait_for`] 隔 50 毫秒问一次），不隔开的话等几秒就用掉一小半
+#[derive(Default)]
+pub struct Pace(Mutex<Option<Instant>>);
+
+impl Pace {
+    /// 这一次可以列了：离上一次不到四分之一秒就先等一等
+    pub fn wait(&self) {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(left) = last.and_then(|at| Duration::from_millis(250).checked_sub(at.elapsed())) {
+            std::thread::sleep(left);
+        }
+        *last = Some(Instant::now());
+    }
+}
+
 // ---- 照文档自己说话的另一头 ----
 
 /// 照文档自己说话的一台设备（不经 cca；原来的 PyPeer）：配对、列会话、接入
@@ -1223,11 +1256,12 @@ pub struct SpecPeer<'a> {
     pub pid: String,
     /// 对面那台设备的指纹
     pub peer_fp: String,
+    listed: Pace,
 }
 
 impl<'a> SpecPeer<'a> {
     pub fn new(fx: &'a Base, dev: &'a Device) -> SpecPeer<'a> {
-        SpecPeer { fx, dev, p: [0; 32], pid: String::new(), peer_fp: String::new() }
+        SpecPeer { fx, dev, p: [0; 32], pid: String::new(), peer_fp: String::new(), listed: Pace::default() }
     }
 
     /// 输入配对码（对面是真的 cca，已经显示了配对码）：配好以后 p、pid、peer_fp 就有了
@@ -1264,6 +1298,7 @@ impl<'a> SpecPeer<'a> {
 
     /// 服务器上这个配对看得到的那几行（relay_list 的 sessions 里这个配对的）
     fn rows(&self) -> Vec<Value> {
+        self.listed.wait();
         let j = self.fx.good(self.dev, "relay_list", &obj! { "pids" => vec![self.pid.as_str()] });
         j["sessions"].get(&self.pid).map(|rows| rows.list().to_vec()).unwrap_or_default()
     }

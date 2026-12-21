@@ -19,6 +19,8 @@
 //!                                文件、第一行是 #!…python… 的文件都算。不进 .git 这类名字以 . 开头的目录、target、build、
 //!                                node_modules、__pycache__（编出来的、别人的、以前留下的缓存），不跟着链接进别的目录。没有：打出 ok；有：打出
 //!                                “：文件、文件…”（相对 仓库 的路径，排过序）
+//! sects regress.sh              各节用到的函数、变量都有定义（regress/names.rs）。都有：打出 ok；没有：打出
+//!                                “：第 N 行（节名）名字、…”
 //! ```
 //!
 //! 退出码（和 fx.rs 一样，收尾用的就是它的 dispatch）：0 是查完了（查出毛病也是 0，看打印的那一行）；1 是原来的 Python 也会出的
@@ -37,7 +39,8 @@ use kit::py::{self, repr_str};
 
 pub const CMDS: &[(&str, crate::Run)] = &[("lint", run)];
 
-const SUBS: &[(&str, Sub)] = &[("prompts", prompts), ("ifaces", ifaces), ("dollar", dollar), ("nopython", nopython)];
+const SUBS: &[(&str, Sub)] =
+    &[("prompts", prompts), ("ifaces", ifaces), ("dollar", dollar), ("nopython", nopython), ("sects", sects)];
 
 fn run(args: &[String]) -> i32 {
     dispatch("lint", SUBS, args)
@@ -403,6 +406,20 @@ fn nopython(a: &[String], out: &mut String) -> R<i32> {
         out.push_str("ok\n");
     } else {
         out.push_str(&format!("：{}\n", bad.join("、")));
+    }
+    Ok(0)
+}
+
+fn sects(a: &[String], out: &mut String) -> R<i32> {
+    let missing = match crate::regress::names::undefined(&read_text(arg(a, 0)?)?) {
+        Ok(missing) => missing,
+        Err(why) => return raise(why),
+    };
+    if missing.is_empty() {
+        out.push_str("ok\n");
+    } else {
+        let all: Vec<String> = missing.iter().map(|(sect, line, name)| format!("第 {line} 行（{sect}）{name}")).collect();
+        out.push_str(&format!("：{}\n", all.join("、")));
     }
     Ok(0)
 }

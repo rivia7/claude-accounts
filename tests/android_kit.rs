@@ -18,7 +18,7 @@
 //! - shared_cases：kit::phone 里和 iPhone 共用的用例，tests/ios_kit.rs、这里都登记了、都转给了它（只在一边加的话另一边不跑也不报）
 //! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、
-//!   a_phone_manages_the_host、pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
+//!   a_phone_manages_the_host、a_phone_manages_team_things、pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
@@ -70,6 +70,7 @@ pub const MODULE: Module = Module {
         case!(lan_direct_from_the_phone).needs(GUEST).timeout(600),
         case!(a_phone_launches_a_session).needs(GUEST).timeout(600),
         case!(a_phone_manages_the_host).needs(GUEST).timeout(600),
+        case!(a_phone_manages_team_things).needs(GUEST).timeout(600),
         case!(pushes_reach_the_phone).needs(GUEST).timeout(600),
         case!(accounts_reach_the_phone).needs(GUEST).timeout(600),
         case!(direct_pushes_reach_the_phone).needs(GUEST).timeout(600),
@@ -763,6 +764,10 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
 
 fn a_phone_manages_the_host(t: &mut Ctx) {
     phone::a_phone_manages_the_host(t, &guest());
+}
+
+fn a_phone_manages_team_things(t: &mut Ctx) {
+    phone::a_phone_manages_team_things(t, &guest());
 }
 
 fn pushes_reach_the_phone(t: &mut Ctx) {

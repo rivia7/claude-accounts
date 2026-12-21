@@ -4,7 +4,7 @@
 //!   Android 的 ccaguest kit-tests）逐项核对；它封的配对消息、发的记录、拼的 LAUNCH、签名再拿回这边核对（签名用 ssh-keygen -Y verify）
 //! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、
 //!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、
-//!   [`a_phone_manages_the_host`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]：整条路。box 上是真的 cca（辅助程序：
+//!   [`a_phone_manages_the_host`]、[`a_phone_manages_team_things`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]：整条路。box 上是真的 cca（辅助程序：
 //!   在宿主里运行的会话、remote-pair-show --web），手机那一头是 ccaguest（和 App 用的是同一份协议核心：钉住证书的 HTTPS、TCP 进数据端口）：
 //!   扫二维码（链接）配对、列会话、接入、敲键、只看、取消配对、远程启动、远程管理；登记推送，会话里的通知、额度的通知经服务器、推送网关
 //!   （kit::apnsfake 的假网关、假推送服务）送到，像通知扩展那样拿通知密钥解开；列会话时带回 box 上的账号
@@ -17,7 +17,7 @@ use crate::fsx::{self, wait_for};
 use crate::harness::Ctx;
 use crate::json::{self, Style, Value};
 use crate::proc::{Child, Cmd, Stdio};
-use crate::relay::{self, has, secs, Base, Popen};
+use crate::relay::{self, has, secs, Base, Pace, Popen};
 use crate::spec::{self, Channel};
 use crate::{crypto, list, obj, pki};
 use std::ffi::OsString;
@@ -903,6 +903,7 @@ pub struct Guest {
     env: &'static [&'static str],
     dir: PathBuf,
     name: String,
+    listed: Pace,
 }
 
 /// ccaguest 跑完的结果
@@ -916,7 +917,7 @@ impl Guest {
     pub fn new(fx: &Base, phone: &Phone, name: &str) -> Guest {
         let dir = fx.d.join(format!("guest-{}", crypto::token_hex(3)));
         std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
-        Guest { exe: phone.guest.clone(), env: phone.env, dir, name: name.to_string() }
+        Guest { exe: phone.guest.clone(), env: phone.env, dir, name: name.to_string(), listed: Pace::default() }
     }
 
     fn cmd(&self, args: &[&str]) -> Cmd {
@@ -945,6 +946,7 @@ impl Guest {
 
     /// 列出来的（一行一个 JSON）
     pub fn rows(&self) -> Vec<Value> {
+        self.listed.wait();
         self.ok(&["list"]).lines().map(relay::parsed).collect()
     }
 
@@ -1339,7 +1341,7 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     a.ok(&["remote-allow", &pid, "launch", "on"]);
     let mut cmd = relay::helper_cmd(&a, &["remote-launcher", "serve"]);
     cmd.env("CCA_SELF", relay::client(&a));
-    let mut l = Popen::spawn(&mut cmd);
+    let mut l = Popen::spawn(relay::quick_joins(&mut cmd));
     // 手机上：那台机器有启动器（不算会话），模板的编号、名字、工具、账号（能挑的只有 alice：给旧版的 App 看的就是它）、文件夹、参数、
     // 能带开场白；能挑的账号（编号按配对算的）
     let row = wait_for("手机看到启动器", secs(30), || g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some()));
@@ -1371,7 +1373,7 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     assert!(has(&p.err(), "closed ended"), "{}", String::from_utf8_lossy(&p.err()));
     // 再起一个，在手机上结束它：说明里说这台手机结束得了（远程启动的、能操作的配对）；接上就请宿主结束（END），
     // 里面的程序收到 SIGHUP（128 + 1），手机收到退出码，会话没了
-    std::thread::sleep(Duration::from_millis(3200)); // 同一台手机两次接进启动器要隔 3 秒（launch.rs 的 JOIN_GAP）
+    relay::join_gap();
     let r = g.run(&["launch", &pid, &tid, "--account", &acct]);
     assert_eq!(r.code, 0, "{} {}", r.out, r.err);
     let sid2 = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
@@ -1391,10 +1393,27 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     wait_for("手机上启动器没了", secs(30), || g.rows().iter().all(|r| r["launcher"].is_null()));
 }
 
-/// 远程管理（docs/dev/launch.md「远程管理」）：手机（ccaguest，和 App 同一份协议核心）看得懂只让远程管理的启动器（不能起会话、
-/// 能管理），进它的启动器让那台机器查用量、改别名（去掉首尾的空白）、重置额度（先回要同意，手机上同意了再来：启动器自己算同意的范围），
-/// cca 说的原因原样交给手机；关掉远程管理以后不做。启动器替手机运行的「cca」是 kit::relay 的 MANAGE_CCA（tests/remote_launch.rs 测得更全）
-pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
+/// 让一台手机远程管理 box（[`managed`]）
+struct Managed {
+    fx: Base,
+    a: Device,
+    /// box 在的另一个 Team「设计组」
+    t2: fleet::Team,
+    g: Guest,
+    /// 配对编号
+    pid: String,
+    /// 启动器
+    l: Popen,
+    /// 两个账号的编号（按这个配对算的）
+    alice: String,
+    bob: String,
+}
+
+/// 手机（ccaguest，和 App 同一份协议核心）配好了、让它远程管理 box 的场面：手机看得懂只让远程管理的启动器（不能起会话、能管理）和又打开
+/// 远程启动的。启动器替手机运行的「cca」是 kit::relay 的 MANAGE_CCA（tests/remote_launch.rs 测得更全），它把运行的命令记进 ~/manage.log。
+/// 远程管理的用例分成几个、各有各的服务器：服务器给一台手机的请求限了流（cli/src/server/limits.rs 的 FP_RATE：一下子 150 个，之后
+/// 两秒一个），做一样要两个（列一次、接进启动器）
+fn managed(t: &mut Ctx, phone: &Phone) -> Managed {
     let (fx, mut a) = guest_fx(t);
     // 恢复默认别名要的：box 在两个 Team 里，都给 alice 起了别名（先加入的「测试组」的服务器中转会话；「设计组」的服务器这里用不上）
     let t2 = fleet::Team::named(&fx.d, "设计组", "root2", &"11".repeat(16));
@@ -1406,12 +1425,8 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let (out, _) = pair(&a, &g);
     let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
     fsx::write(a.cca.join("codex.json"), r#"{"bob@example.com": "US-A"}"#);
-    let mlog = a.home.join("manage.log");
-    let said = || fsx::try_read_text(&mlog).unwrap_or_default();
-    // 同一台手机两次接进启动器要隔 3 秒（launch.rs 的 JOIN_GAP）
-    let gap = || std::thread::sleep(Duration::from_millis(3200));
     a.ok(&["remote-allow", &pid, "manage", "on"]);
-    let mut l = relay::manager(&a);
+    let l = relay::manager(&a);
     let row = wait_for("手机看到启动器", secs(30), || g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some()));
     let launcher = &row["launcher"];
     assert_eq!((launcher["launch"].as_bool(), launcher["m"].as_bool()), (Some(false), Some(true)), "{launcher}");
@@ -1432,6 +1447,16 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         found.unwrap_or_else(|| panic!("没有 {n}：{launcher}"))
     };
     let (alice, bob) = (id_of("alice"), id_of("bob"));
+    Managed { fx, a, t2, g, pid, l, alice, bob }
+}
+
+/// 远程管理（docs/dev/launch.md「远程管理」）：手机进 box 的启动器，让它查用量、改别名（去掉首尾的空白）、重置额度（先回要同意，手机上
+/// 同意了再来：启动器自己算同意的范围），动账号的浏览器（资料、配置、内核），改各样设置，检测模型；cca 说的原因原样交给手机；关掉远程
+/// 管理以后不做
+pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
+    let Managed { fx: _fx, a, t2: _t2, g, pid, mut l, alice, bob } = managed(t, phone);
+    let mlog = a.home.join("manage.log");
+    let said = || fsx::try_read_text(&mlog).unwrap_or_default();
     // 查用量：这台手机看得到的官方账号，一个工具一条
     let r = g.run(&["manage", &pid, "usage"]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
@@ -1441,11 +1466,11 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
             && log.contains("codex usage bob@example.com --json |grant= |"),
         "{log}"
     );
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "rename", &alice, " 主力 "]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("rename alice(alice@example.com) 主力 |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 重置额度：先问（那台机器上的 cca 问的几句，邮箱、地址去掉），手机上同意了再来：启动器自己带上这个账号的同意
     let r = g.run(&["manage", &pid, "reset", &bob]);
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
@@ -1454,18 +1479,18 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         "consent reset_credit\t重置 bob 的额度\t现在用掉一次重置机会吗？\t会用掉一次（现在还剩 2 次），经 … 查的"
     );
     assert!(!said().contains("|grant=reset_credit"), "没同意不带同意：{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "reset", &bob, "--granted"]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     let grant = format!("codex reset bob@example.com --json |grant=reset_credit:{} |", crate::sandbox::ident("bob@example.com"));
     assert!(said().contains(&grant), "{}", said());
-    gap();
+    relay::join_gap();
     // 账号浏览器的资料：备份不用同意，做完说 cca 说的那句；恢复先问（那台机器上的 cca 问的几句，邮箱去掉），手机上同意了再来：启动器自己带上
     // 这个账号和这一份备份的同意
     let r = g.run(&["manage", &pid, "browser_backup", &alice]);
     assert_eq!((r.code, r.out.trim()), (0, "done 备份好了 alice(alice) 的浏览器资料（554 B）"), "{}", r.err);
     assert!(said().contains("browser backup alice(alice@example.com) |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_restore", &alice, "20261216-121459"]);
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
     assert_eq!(
@@ -1473,7 +1498,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         "consent browser_restore\t恢复 alice(alice) 的浏览器资料\t用 2026-12-16 12:14 的这份手动备份（554 B）换掉 alice(alice) 现在的浏览器资料吗？\t\
          登录状态、Local Storage、书签、历史都换成那时候的；现在的先自动备份一份，换错了还能换回来。这个账号的 Chrome 要关着"
     );
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_restore", &alice, "20261216-121459", "--granted"]);
     assert_eq!((r.code, r.out.trim()), (0, "done alice(alice) 的浏览器资料换成了 2026-12-16 12:14 的备份"), "{}", r.err);
     let grant = format!(
@@ -1481,7 +1506,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         crate::sandbox::ident("alice@example.com")
     );
     assert!(said().contains(&grant), "{}", said());
-    gap();
+    relay::join_gap();
     // 浏览器改用 Team 定的配置：先问（从什么样的电脑换成什么样的），手机上同意了再来：启动器自己带上这个账号、换成哪一种的同意；没有能换回去的照 cca 说的回
     let r = g.run(&["manage", &pid, "browser_config", &alice, "team"]);
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
@@ -1490,7 +1515,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         "consent browser_config\t更换 alice(alice) 的浏览器配置\t让 alice(alice) 的浏览器改用「书房组」定的配置吗？\t\
          从 MacBook Pro 14\" · Apple M4 Pro 换成 MacBook Air 13\" · Apple M3。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动，以后能换回来"
     );
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_config", &alice, "team", "--granted"]);
     assert_eq!((r.code, r.out.trim()), (0, "done alice(alice) 的浏览器换成了「书房组」定的配置，下次打开时生效"), "{}", r.err);
     let grant = format!(
@@ -1498,7 +1523,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         crate::sandbox::ident("alice@example.com")
     );
     assert!(said().contains(&grant), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_config", &alice, "own"]);
     assert!(
         r.code == 1 && r.out.starts_with("refused browser_config_none 这台 Mac 没有 alice(alice) 自己原来的配置"),
@@ -1506,7 +1531,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.out,
         r.err
     );
-    gap();
+    relay::join_gap();
     // 给账号的浏览器指定机型和系统：先问（换成什么样的、哪几台跟着换），同意了再来：启动器自己带上这个账号、这一款、这一版的同意；装不上的照 cca 说的回
     let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m4-mbp14", "27.3.0"]);
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
@@ -1516,7 +1541,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
          现在是 MacBook Air 13.6\" · Apple M3 · 8 核 · macOS 15.6.1。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动。\
          改的是「书房组」给它定的那一份：拿到这个账号的每台 Mac 下次打开它时都换上"
     );
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m4-mbp14", "27.3.0", "--granted"]);
     assert_eq!(
         (r.code, r.out.trim()),
@@ -1529,7 +1554,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         crate::sandbox::ident("alice@example.com")
     );
     assert!(said().contains(&grant), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "apple-m6-mini", "26.4.1"]);
     assert_eq!(
         (r.code, r.out.trim()),
@@ -1537,7 +1562,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         "{}",
         r.err
     );
-    gap();
+    relay::join_gap();
     // 跟不跟着自动更新内核：不用同意，做完说 cca 说的那句；用 Google Chrome 的照 cca 说的回
     let r = g.run(&["manage", &pid, "browser_kernel", &alice, "off"]);
     assert_eq!(
@@ -1547,25 +1572,25 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains("browser kernel auto off alice(alice@example.com) |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_kernel", &bob, "on"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused browser_config_none bob 用的是 Google Chrome，它由 Google 更新"), "{}", r.err);
-    gap();
+    relay::join_gap();
     // 和云端自动同步（一个账号的，或者看得到的一起）、一键备份：不用同意，做完说 cca 说的那句；几个账号一起的，那台机器只做这台手机看得到的那几个
     let r = g.run(&["manage", &pid, "browser_sync", &alice, "off"]);
     assert!(r.code == 0 && r.out.starts_with("done alice(alice) 的浏览器在这台 Mac 上不自动同步："), "{} {}", r.out, r.err);
     assert!(said().contains("browser sync off alice(alice@example.com) |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_sync", "on"]);
     assert!(r.code == 1 && r.out.starts_with("refused browser_no_cloud 没有存得了云端的账号："), "{} {}", r.out, r.err);
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "browser_backup_all"]);
     assert_eq!((r.code, r.out.trim()), (0, "done 备份好了 2 个账号的浏览器，1 个在云端也有了"), "{}", r.err);
     assert!(said().contains("browser backup --all claude:alice(alice@example.com) codex:bob@example.com |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
-    gap();
+    relay::join_gap();
     // 状态栏里的本次金额：那台机器运行 cca cost line on，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "cost_line", "on"]);
     assert_eq!(
@@ -1575,16 +1600,16 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains("cost line on |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 普通屏幕、局域网直连：那台机器运行 cca remote inline on、cca remote lan off，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "inline", "on"]);
     assert_eq!((r.code, r.out.trim()), (0, "done 之后在终端里启动的会话也用普通屏幕"), "{}", r.err);
     assert!(said().contains("remote inline on |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "lan", "off"]);
     assert_eq!((r.code, r.out.trim()), (0, "done 已关闭局域网直连"), "{}", r.err);
     assert!(said().contains("remote lan off |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 自动审查的等效模型：那台机器运行 cca cost review 那个模型，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "cost_review", "gpt-6-astra"]);
     assert_eq!(
@@ -1594,21 +1619,21 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains("cost review gpt-6-astra |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 时区跟出口：那台机器运行 cca [codex] tz 账号 on|off（按账号的编号找回是哪个工具的哪个账号）
     let r = g.run(&["manage", &pid, "exit_tz", &alice, "off"]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("tz alice(alice@example.com) off |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "exit_tz", &bob, "on"]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("codex tz bob@example.com on |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 模型检测：那台机器运行 cca [codex] fingerprint 账号 --json（真的要几分钟，先回 pending；假的 cca 马上做完）
     let r = g.run(&["manage", &pid, "fingerprint", &alice]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("fingerprint alice(alice@example.com) --json |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 模型检测的阈值：那台机器运行 cca [codex|agy] fingerprint threshold 百分比，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "fp_threshold", "codex", "70"]);
     assert_eq!(
@@ -1618,12 +1643,12 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains("codex fingerprint threshold 70 |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 会话限制：那台机器运行 cca session-limits 项 数，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "session_limit", "max", "5"]);
     assert_eq!((r.code, r.out.trim()), (0, "done 已改好：单账号同时运行的会话最多 5 个"), "{}", r.err);
     assert!(said().contains("session-limits max 5 |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 并行评审请哪个账号：那台机器运行 cca reviewer 工具:账号目录名（按账号的编号找回），做完说 cca 说的那句（邮箱去掉）；Claude 账号是被评审的
     let r = g.run(&["manage", &pid, "reviewer", &bob]);
     assert_eq!(
@@ -1633,14 +1658,33 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains(&format!("reviewer codex:{} |grant= |", crate::sandbox::ident("bob@example.com"))), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "reviewer", &alice]);
     assert_eq!((r.code, r.out.trim()), (1, "refused unsupported 这个账号做不了这一项"), "{}", r.err);
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "reviewer", "off"]);
     assert_eq!((r.code, r.out.trim()), (0, "done 并行评审关掉了：开着的会话也不再评审"), "{}", r.err);
     assert!(said().contains("reviewer off |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
+    // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
+    a.ok(&["remote-allow", &pid, "manage", "off"]);
+    let _ = wait_for("说明里没有 m 了", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["m"].as_bool() == Some(false))
+    });
+    let r = g.run(&["manage", &pid, "cost"]);
+    assert!(r.code == 1 && r.out.starts_with("refused denied "), "{} {}", r.out, r.err);
+    assert!(!said().contains("cost sync"), "{}", said());
+    a.ok(&["remote-allow", &pid, "launch", "off"]);
+    assert_eq!(l.wait(secs(20)), 0);
+}
+
+/// 远程管理里 Team 的那几样（都从账号的状态里看，照它说的来改）：恢复 Team 给的默认别名（一个账号的、一起的），Team 不再分配的账号
+/// （移出、保留、删除先问），代理中转；多账号协作的看板、判别器的偏好表
+pub fn a_phone_manages_team_things(t: &mut Ctx, phone: &Phone) {
+    let Managed { fx, a, t2, g, pid, l: _l, alice, bob } = managed(t, phone);
+    let pins = [fx.pin.as_str()];
+    let mlog = a.home.join("manage.log");
+    let said = || fsx::try_read_text(&mlog).unwrap_or_default();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);
@@ -1684,15 +1728,15 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "team_alias", &alice, tas[1]["id"].str()]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains(&format!("rename alice(alice@example.com) --team {} |", t2.id)), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "team_alias", &alice, "0123456789abcdef"]);
     assert!(r.code == 1 && r.out.starts_with("refused alias_no_team "), "{} {}", r.out, r.err);
-    gap();
+    relay::join_gap();
     // 一起恢复默认别名（这台手机看得到的账号）：有账号在几个 Team 里时手机说优先哪个，那台机器运行 cca team reset-aliases 那个 Team
     // --hub 这台服务器；cca 列出的要改的那张单子手机照它问（consent alias_reset，带着单子的编号），同意了带着编号再来才改，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "team_alias_all"]);
     assert!(r.code == 1 && r.out.starts_with("refused changed "), "没说优先哪个：{} {}", r.out, r.err);
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "team_alias_all", "--team", tas[1]["id"].str()]);
     assert_eq!(
         (r.code, r.out.trim()),
@@ -1705,7 +1749,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     );
     let run = format!("team reset-aliases {} --hub {} |grant=", t2.id, fx.team.id);
     assert!(said().contains(&format!("{run} |")), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "team_alias_all", "--team", tas[1]["id"].str(), "--scope", "0123456789abcdef"]);
     assert_eq!(
         (r.code, r.out.trim()),
@@ -1714,7 +1758,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
-    gap();
+    relay::join_gap();
     // Team 不再给、那台机器本来就有、还没定删除还是保留的账号（快照里账号的 team_dropped；这里直接写进 Codex 的 bob 的状态，哪个 Team 都没给它）：
     // 账号的状态里带着 dropped（能远程管理的手机才有：Team 是按配对算的编号、名字，del 说这台机器能删除），手机说删除 / 保留 / 移出账号列表（3.9.17 以前
     // 的电脑只能这样），那台机器运行 cca team dropped delete|keep|park 工具:邮箱
@@ -1751,11 +1795,11 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "team_park", &bob]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("team dropped park codex:bob@example.com |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "team_keep", &bob]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("team dropped keep codex:bob@example.com |grant= |"), "{}", said());
-    gap();
+    relay::join_gap();
     // 删除：和重置额度一样先问（那台机器上的 cca 问的几句，邮箱去掉；默认不删），手机上同意了再来：启动器自己带上这个账号的同意，做完说删了哪个
     let r = g.run(&["manage", &pid, "team_rm", &bob]);
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
@@ -1764,12 +1808,12 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         "consent dropped_delete\t删除账号\t删除 ChatGPT 账号 bob？\t会退出登录，删除它的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录。"
     );
     assert!(!said().contains("|grant=dropped_delete"), "没同意不带同意：{}", said());
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "team_rm", &bob, "--granted"]);
     assert_eq!((r.code, r.out.trim()), (0, "done 已删除 ChatGPT 账号 bob"), "{}", r.err);
     let grant = format!("team dropped delete codex:bob@example.com |grant=dropped_delete:{bob_dir} |");
     assert!(said().contains(&grant), "{}", said());
-    gap();
+    relay::join_gap();
     // 代理中转（docs/dev/relay.md）：这个配对所在的 Team 定了的，账号的状态里每一边一项（这台机器走内置代理），说是哪个中转用它的代号；那台机器运行
     // cca relay，照 cca 说的回：换好了、没测成的原因、测出来的延迟；要重载路由器的只记下（到电脑上同步）；没有这个代号的是 relay_gone
     let hops = list![obj! { "name" => "HK-A", "kind" => "proxy" }, obj! { "name" => "SG-CF", "kind" => "cf" }];
@@ -1814,19 +1858,19 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
             format!("relay test{}", tail("local")),
         ),
     ] {
-        gap();
+        relay::join_gap();
         let argv: Vec<&str> = ["manage", &pid].into_iter().chain(args).collect();
         let r = g.run(&argv);
         assert_eq!((r.code, r.out.trim()), (0, want), "{argv:?}：{}", r.err);
         assert!(said().contains(&ran), "{ran}：{}", said());
     }
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "relay_speed", "local", &cf]);
     assert!(r.code == 1 && r.out.starts_with("refused relay_speed Cloudflare 的地址一个都连不上"), "{} {}", r.out, r.err);
-    gap();
+    relay::join_gap();
     let r = g.run(&["manage", &pid, "relay", "local", "000000"]);
     assert!(r.code == 1 && r.out.starts_with("refused relay_gone "), "{} {}", r.out, r.err);
-    gap();
+    relay::join_gap();
     // 多账号协作（docs/dev/swarm.md「共享看板和判别器」）：看板、判别器的偏好表启动器自己答，不起 cca。偏好表：回到默认的那一份（改代码先
     // Claude Code 的 Fable、Opus，纯文字先 Antigravity 的 Gemini 4 Carbon，别的不排先后）；改一类，回话是改完的那一份，写进那台机器的
     // ~/.cca/swarm-route.json
@@ -1854,7 +1898,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     };
     // 「只读代码」那一类：先 Codex 的头一个模型，再 Claude Code 的头一个
     let want = vec![first("codex"), first("claude")];
-    gap();
+    relay::join_gap();
     let t1 = reply(&g.run(&["swarm", &pid, "route", "--set", "review", &want.join(",")]), "route ");
     assert_eq!(
         (t1["custom"].as_bool(), models(&t1, "review"), models(&t1, "code")),
@@ -1869,14 +1913,14 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         assert_eq!((r.code, r.out.trim()), (1, "fail bad_ask"), "{bad:?}：{}", r.err);
     }
     assert_eq!(fsx::read_text(a.cca.join("swarm-route.json")), saved);
-    gap();
+    relay::join_gap();
     // 看板：只给这个配对看得到的领队的（领队的账号的会话走这台服务器；按账号的身份认：上面改过 alice 的别名，记录里的还是原来的键）。
     // 在那台机器上放两次协作的记录：alice 当领队的那一次有三条（第 2 条另存了全文），zed（不在账号表里）当领队的那一次手机看不到
-    let at = fleet::now() - 600.0;
+    let (at, dir) = (fleet::now() - 600.0, text(&relay::work(&a)));
     let put = |id: &str, lead: &str, lines: &[Value]| {
         let d = a.cca.join("swarm").join(id);
         let rec = obj! {
-            "v" => 1, "id" => id, "dir" => dir, "repo" => "", "base" => "", "allow" => list![], "max" => 3, "since" => at,
+            "v" => 1, "id" => id, "dir" => dir.as_str(), "repo" => "", "base" => "", "allow" => list![], "max" => 3, "since" => at,
             "lead" => obj! { "tool" => "claude", "key" => lead, "pid" => 0, "start" => 0 }
         };
         fsx::write_mode(d.join("swarm.json"), rec.compact(), 0o600);
@@ -1918,31 +1962,20 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let ns: Vec<f64> = b["entries"].list().iter().map(|e| e["n"].f64()).collect();
     assert_eq!(ns, [1.0, 2.0, 3.0], "{b}");
     assert!((b["entries"].list()[1]["at"].f64() - (at + 60.0)).abs() < 0.01, "{b}");
-    gap();
+    relay::join_gap();
     let e = reply(&g.run(&["swarm", &pid, "board", sw, "--entry", "2"]), "entry ");
     assert_eq!((e["n"].f64(), e["full_text"].str()), (2.0, full), "{e}");
-    gap();
+    relay::join_gap();
     // 只要 #2 以后的（MANAGE 的 f）；看板上没有的那一条
     let b = reply(&g.run(&["swarm", &pid, "board", sw, "--since", "2"]), "board ");
     let ns: Vec<f64> = b["entries"].list().iter().map(|e| e["n"].f64()).collect();
     assert_eq!((b["latest"].f64(), ns), (3.0, vec![3.0]), "{b}");
-    gap();
+    relay::join_gap();
     let r = g.run(&["swarm", &pid, "board", sw, "--entry", "9"]);
     assert!(r.code == 1 && r.out.starts_with("refused no_entry "), "{} {}", r.out, r.err);
-    gap();
+    relay::join_gap();
     let r = g.run(&["swarm", &pid, "board", other]);
     assert!(r.code == 1 && r.out.starts_with("refused no_swarm "), "{} {}", r.out, r.err);
-    gap();
-    // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
-    a.ok(&["remote-allow", &pid, "manage", "off"]);
-    let _ = wait_for("说明里没有 m 了", secs(30), || {
-        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["m"].as_bool() == Some(false))
-    });
-    let r = g.run(&["manage", &pid, "cost"]);
-    assert!(r.code == 1 && r.out.starts_with("refused denied "), "{} {}", r.out, r.err);
-    assert!(!said().contains("cost sync"), "{}", said());
-    a.ok(&["remote-allow", &pid, "launch", "off"]);
-    assert_eq!(l.wait(secs(20)), 0);
 }
 
 /// 推送：手机（ccaguest，和 App、通知扩展同一份协议核心）在服务器上登记推送令牌；box、mini 两台都和它配了对，mini 上的会话

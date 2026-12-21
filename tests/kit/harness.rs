@@ -20,8 +20,11 @@
 //! ```
 //!
 //! 怎么跑（都在 cli/ 里）：`cargo test --profile kit -p cca-tests --test suite -- [选哪些] [开关]`。
-//! - 选哪些：模块名（`team`：整个模块），或者 `模块::用例` 里的一截（`remote_host::closetty`）；`--module 名字` 只跑这个模块
+//! - 选哪些：模块名（`team`：整个模块），或者 `模块::用例` 里的一截（`remote_host::closetty`；结尾加 `$` 是到此为止，
+//!   `team::join$` 不连带 `team::join_twice`）；`--module 名字` 只跑这个模块
 //!   （可以写几次）；`--skip 一截` 去掉名字里带这一截的；`--all` 连平时不跑的模块（`default: false`）也跑；`--list` 只列出来
+//!   （加 `--needs`：要什么才跑得了的用例后面跟一个 TAB 和它要的，`macos`、`linux`、`bin:命令`、`env:变量`，空格隔开；回归照它
+//!   把什么都不要的交给测试机）
 //! - `--jobs N`（libtest 的 `--test-threads N` 也认）：同时跑几个模块，默认 `CCA_SUITE_JOBS` 或者 4
 //! - `--results 文件`：每个模块一行 `名字<TAB>pass|fail<TAB>通过<TAB>失败<TAB>跳过<TAB>秒`。pass 是没有失败的、选中的用例都报了结果；
 //!   跳过的不算失败，所以用例全跳过的模块也是 pass、通过数是 0。拿这个文件把关的（tests/regress.sh 的 `suite_ok`、tests/linux.sh 的
@@ -77,6 +80,16 @@ pub enum Need {
 }
 
 impl Need {
+    /// `--list --needs` 里的写法：`macos`、`linux`、`bin:命令`、`env:变量`
+    pub fn tag(&self) -> String {
+        match self {
+            Need::Bin(name) => format!("bin:{name}"),
+            Need::MacOs => "macos".to_string(),
+            Need::Linux => "linux".to_string(),
+            Need::Env(name) => format!("env:{name}"),
+        }
+    }
+
     /// 不满足的话，为什么
     fn unmet(&self) -> Option<String> {
         match self {
@@ -239,7 +252,8 @@ pub fn tool() -> PathBuf {
     crate::proc::tool().unwrap_or_else(|e| panic!("{e}"))
 }
 
-const USAGE: &str = "用法：suite [模块名 | 模块::用例名里的一截]… [--module 模块]… [--skip 一截]… [--all] [--list] [--jobs N] \
+const USAGE: &str =
+    "用法：suite [模块名 | 模块::用例名里的一截]… [--module 模块]… [--skip 一截]… [--all] [--list [--needs]] [--jobs N] \
 [--results 文件] [--logs 目录] [--setsid] [--nocapture] [-q]";
 
 /// 命令行
@@ -253,6 +267,8 @@ struct Opts {
     logs: Option<PathBuf>,
     setsid: bool,
     list: bool,
+    /// `--list` 带上各用例要什么
+    needs: bool,
     all: bool,
     nocapture: bool,
     quiet: bool,
@@ -302,6 +318,7 @@ impl Opts {
                 "--kit-grace" => opts.grace = Some(value("秒数")?.parse().map_err(|_| format!("{name} 要一个数"))?),
                 "--setsid" => opts.setsid = true,
                 "--list" => opts.list = true,
+                "--needs" => opts.needs = true,
                 "--all" => opts.all = true,
                 "--nocapture" | "--no-capture" => opts.nocapture = true,
                 "-q" | "--quiet" => opts.quiet = true,
@@ -331,7 +348,11 @@ impl Opts {
     /// 这个用例跑不跑
     fn wants(&self, module: &Module, test: &Test) -> bool {
         let full = format!("{}::{}", module.name, test.name);
-        let hit = |f: &String| if self.exact.contains(f) { f == module.name } else { full.contains(f.as_str()) };
+        let hit = |f: &String| match f.strip_suffix('$') {
+            Some(end) => full.ends_with(end),
+            None if self.exact.contains(f) => f == module.name,
+            None => full.contains(f.as_str()),
+        };
         self.wants_module(module)
             && (self.filters.is_empty() || self.filters.iter().any(hit))
             && !self.skips.iter().any(|s| full.contains(s.as_str()))
@@ -395,12 +416,13 @@ extern "C" fn on_signal(sig: libc::c_int) {
     SIGNAL.store(sig, std::sync::atomic::Ordering::SeqCst);
 }
 
-fn signalled() -> i32 {
+/// 收到过的信号（0：没有）；先要 [`catch_signals`]
+pub fn signalled() -> i32 {
     SIGNAL.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// INT、TERM、HUP 来了先收场再退出（本来就设成不理的照旧不理：后台起的任务不理 INT）
-fn catch_signals() {
+/// INT、TERM、HUP 来了先收场再退出（本来就设成不理的照旧不理：后台起的任务不理 INT）。cca-test regress 也用
+pub fn catch_signals() {
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: 两个 sigaction 清零后是有效的；处理函数只写一个原子变量，可以在信号里做
         unsafe {
@@ -462,6 +484,7 @@ mod tests {
             "--logs=logs",
             "--setsid",
             "--list",
+            "--needs",
             "--all",
             "--skip",
             "slow",
@@ -480,6 +503,7 @@ mod tests {
                 logs: Some("logs".into()),
                 setsid: true,
                 list: true,
+                needs: true,
                 all: true,
                 nocapture: true,
                 quiet: true,
@@ -529,6 +553,10 @@ mod tests {
         assert_eq!(picked(&["team::jo"]), ["team::join"]);
         assert_eq!(picked(&["relay::join", "team::leave"]), ["team::leave_team_relay", "team_relay::join"]);
         assert_eq!(picked(&["nothing-matches"]), Vec::<String>::new());
+        // 结尾的 $：到此为止
+        assert_eq!(picked(&["team::join$"]), ["team::join"]);
+        assert_eq!(picked(&["team::leave$"]), Vec::<String>::new());
+        assert_eq!(picked(&["--module", "team", "join$", "team::leave_team_relay$"]), ["team::join", "team::leave_team_relay"]);
         // --skip
         assert_eq!(picked(&["--skip", "relay"]), ["team::join"]);
         assert_eq!(picked(&["team", "--skip", "team::join"]), ["team::leave_team_relay"]);
@@ -579,5 +607,7 @@ mod tests {
         assert_eq!(Need::Linux.unmet().is_none(), cfg!(target_os = "linux"));
         assert_eq!(Need::Env("PATH").unmet(), None);
         assert_eq!(Need::Env("CCA_KIT_NO_SUCH_VAR").unmet().unwrap(), "没有 CCA_KIT_NO_SUCH_VAR");
+        let tags = [Need::Bin("node"), Need::MacOs, Need::Linux, Need::Env("CCA_X")].map(|n| n.tag());
+        assert_eq!(tags, ["bin:node", "macos", "linux", "env:CCA_X"]);
     }
 }

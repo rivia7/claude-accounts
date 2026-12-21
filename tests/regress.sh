@@ -1,97 +1,75 @@
 #!/bin/bash
 # 全流程回归：端口池（槽位 + 策略组，API 切换不重载）、重载需同意、账号表、出口检测、登录校验、第三方 API 账号、
 # 订阅用量、Codex 账号、自动更新、还原
-# 用法：bash tests/regress.sh（只在 macOS 上跑；全部用假命令，不联网、不碰真实的 ~/.cca 和路由器）
+# 用法（只在 macOS 上跑；全部用假命令，不联网、不碰真实的 ~/.cca 和路由器）：
+#   bash tests/regress.sh                     全量
+#   bash tests/regress.sh 10f3 usage_view     只跑这几节、suite 的这几个模块（它们接着的前几节自己带上）
+#   bash tests/regress.sh --changed [提交] [-n]
+#                                             只跑这次的改动碰得到的（不写提交是和 main 分开的地方比；-n 只说跑哪些、为什么）
+#   bash tests/regress.sh --list              有哪些节、哪些模块，大约多久
+#   bash tests/regress.sh --record            重新记下各样跑到哪些函数、要多久（tests/regress.map、regress.times；全在这台 Mac 上跑）
+# suite 里什么都不要的用例默认交给测试机（tests/box.sh，docs/dev/rust.md「测试机」）：CCA_REGRESS_BOX=off、指了 CCA_HELPER、连不上时
+# 都在这台 Mac 上跑
+# 这个脚本先编好要用的程序，余下的交给 cca-test regress（tests/tool/regress/mod.rs）：一节一个进程（还是这个脚本，CCA_SECT 是节名）、
+# 各在自己的一份沙箱里，几节同时跑。一节怎么写见下面的 sect
 D=$(cd "$(dirname "$0")" && pwd)
 CCA="$D/../cca"; CCA=$(cd "$(dirname "$CCA")" && pwd)/cca
-if [ -n "${CKPT:-}" ]; then mkdir -p "$CKPT"; T="${TMPDIR:-/tmp}/cca-ckpt.sandbox"; mkdir "$T.lock" 2>/dev/null || { echo "另一个分节续跑（CKPT/FROM/ONLY）在用同一个沙箱 ${T}：一次只能跑一个，先等它跑完，或删掉 $T.lock" >&2; exit 1; }; [ -n "${FROM:-}${ONLY:-}" ] || rm -rf "$T"; mkdir -p "$T"; else T=$(mktemp -d "${TMPDIR:-/tmp}/cca-test.XXXXXX"); fi; T=$(cd "$T" && pwd -P); H=$T/home; R=$T/router   # 规整成真实路径（TMPDIR 结尾有 / 时会出现 //）；CKPT 时用 $TMPDIR 下的固定沙箱 + $T.lock 防并发（分节续跑：路径要稳定、在 /var/folders 下、一次只能一个）
-[ -z "${CKPT:-}" ] || [ -n "${FROM:-}${ONLY:-}" ] || dirname "$CCA" > "$CKPT/repo"   # 建快照：记下是哪份检出（_ckpt_restore 在另一份检出里续跑时用）
+if [ -z "${CCA_SECT:-}" ]; then
+	# 指了 CCA_HELPER 的（release.sh 指到要发布的那一份）：suite 也要测这一份，测试机上编的不是它，都在这台 Mac 上跑
+	[ -z "${CCA_HELPER:-}" ] || export CCA_REGRESS_BOX=off
+	# 辅助程序（cli/ 的 Rust 程序）、测试用的小工具 cca-test（断言的求值器、假命令扮演的角色、造测试数据……见 tests/CLAUDE.md）、各份把 cca
+	# 当黑盒的测试（tests/<模块>.rs）合成的 suite、单元测试：一条 cargo 命令都编出来。--profile kit（cli/Cargo.toml）：改一处几秒钟就编好，
+	# 发布那一档要两分多钟；溢出、debug_assert 的检查也开着。没改过就是零点几秒；--locked --offline：照 Cargo.lock、不联网，依赖没下过的先在
+	# cli/ 里 cargo fetch 一次。
+	# CCA_HELPER=路径：整套回归用这一份辅助程序（release.sh 用它指到要发布的那一份）：仓库里的 cca 认这个变量，mkver 做的假发布版接的也是
+	# 这一份（发布的 cca 不认这个变量，总是用自己接着的）。CCA_TEST_BIN、CCA_SUITE_BIN 一样；三样都给了就不编
+	if [ -z "${CCA_HELPER:-}" ] || [ -z "${CCA_TEST_BIN:-}" ] || [ -z "${CCA_SUITE_BIN:-}" ]; then
+		B=$(mktemp "${TMPDIR:-/tmp}/cca-regress-build.XXXXXX")
+		( cd "$(dirname "$CCA")/cli" && cargo build --profile kit --workspace --all-targets --locked --offline --message-format=json-render-diagnostics ) > "$B" 2> "$B.log" ||
+			{ tail -n 30 "$B.log" >&2; rm -f "$B" "$B.log"; echo "编不出来（cd cli && cargo build --profile kit --workspace --all-targets）" >&2; exit 1; }
+		built() { sed -n "s/.*\"kind\":\[\"$1\"\][^}]*\"name\":\"$2\".*\"test\":$3[,}].*\"executable\":\"\([^\"]*\)\".*/\1/p" "$B" | tail -n 1; }   # 编在哪要问 cargo（文件名里带着哈希）
+		CCA_HELPER=${CCA_HELPER:-$(built bin cca-core false)}; CCA_TEST_BIN=${CCA_TEST_BIN:-$(built bin cca-test false)}; CCA_SUITE_BIN=${CCA_SUITE_BIN:-$(built test suite true)}
+		rm -f "$B" "$B.log"
+	fi
+	for b in "$CCA_HELPER" "$CCA_TEST_BIN" "$CCA_SUITE_BIN"; do [ -x "$b" ] || { echo "要用的程序不在：${b:-cargo 没说编在哪}" >&2; exit 1; }; done
+	export CCA_HELPER CCA_TEST_BIN CCA_SUITE_BIN
+	exec "$CCA_TEST_BIN" regress "$D/regress.sh" "$@"
+fi
+T=$CCA_SECT_BOX; H=$T/home; R=$T/router
+HELPER_BIN=$CCA_HELPER; TESTBIN=$CCA_TEST_BIN
+# HOST_TARGET：这台机器的目标（见 cli/src/cmd/pack.rs 的 TARGETS）
+case "$(uname -m)" in arm64) HOST_TARGET=aarch64-apple-darwin ;; *) HOST_TARGET=x86_64-apple-darwin ;; esac
 STUN="" STUN_PID=""   # 假的 STUN 服务器（泄露检测那一节才开）；平时 CCA_STUN 指向不通的端口：UDP 出不去，马上就知道
 TMPIDS=""   # Team 的测试服务器（tm_srv 起的，11b2 起的几节用；各节自己停）
 MBP=""   # 邮箱助手的假 Gmail（3b3 那一节才开）
 HC=""    # 辅助程序的缓存目录（10g 测“解出来”的那几个用例才建；在这个用户的临时目录里）
-trap '[ -z "$HC" ] || rm -rf "$HC"; type tm_stop_all >/dev/null 2>&1 && tm_stop_all; [ -z "$MBP" ] || kill "$MBP" 2>/dev/null; [ -z "$STUN_PID" ] || kill "$STUN_PID" 2>/dev/null; [ ! -f "$T/core/up" ] || kill "$(cat "$T/core/pid")" 2>/dev/null; type unit_stop >/dev/null 2>&1 && unit_stop; [ -n "${KEEP:-}" ] && echo "沙箱保留在 $T" || rm -rf "$T" "$T.trap" "$T.unit"; [ -z "${CKPT:-}" ] || rmdir "$T.lock" 2>/dev/null' EXIT
-[ -n "${FROM:-}${ONLY:-}" ] || bash "$D/setup.sh" "$T" >/dev/null || exit 1   # 分节续跑时跳过建沙箱：快照恢复会填好 $T
+trap '[ -z "$HC" ] || rm -rf "$HC"; type tm_stop_all >/dev/null 2>&1 && tm_stop_all; [ -z "$MBP" ] || kill "$MBP" 2>/dev/null; [ -z "$STUN_PID" ] || kill "$STUN_PID" 2>/dev/null; [ ! -f "$T/core/up" ] || kill "$(cat "$T/core/pid")" 2>/dev/null' EXIT
+if [ "$CCA_SECT" = - ]; then   # 建最开始的那一份沙箱，一节都不跑
+	bash "$D/setup.sh" "$T" >/dev/null || exit 1
+	ln -sf "$TESTBIN" "$T/cca-test"   # 沙箱里的假命令经 $CCA_T/cca-test 找它
+	"$TESTBIN" chromium-app "$T/fakechrome" >/dev/null || exit 1   # 默认的假 CCA Chromium.app（kit::chromefake）：run 带着 CCA_CHROMIUM_APP 指向它，绝不起真的
+	"$TESTBIN" chrome-app "$T/fakechrome" "$T/cca-test" >/dev/null || exit 1   # 备用的假 Google Chrome.app（用于旧资料首次切换迁移、Intel 回退核验）
+fi
 cd "$T" || exit 1
-# 辅助程序（cli/ 的 Rust 程序）：仓库里的 cca 用 cli/target/release 里编出来的那一份，这里先编（没改过就是零点几秒；--locked --offline：
-# 照 Cargo.lock、不联网，依赖没下过的先在 cli/ 里 cargo fetch 一次）。CCA_HELPER=路径：不编，整套回归用这一份（release.sh 用它
-# 指到要发布的那一份）：仓库里的 cca 认这个变量，mkver 做的假发布版接的也是这一份（发布的 cca 不认这个变量，总是用自己接着的）。
-# HOST_TARGET：这台机器的目标（见 cli/src/cmd/pack.rs 的 TARGETS）
-HELPER_BIN="${CCA_HELPER:-}"
-if [ -z "$HELPER_BIN" ]; then
-	HELPER_BIN="$(dirname "$CCA")/cli/target/release/cca-core"
-	( cd "$(dirname "$CCA")/cli" && cargo build --release --locked --offline ) > "$T/cargo.log" 2>&1 ||
-		{ tail -n 30 "$T/cargo.log" >&2; echo "辅助程序编不出来（cd cli && cargo build --release）" >&2; exit 1; }
-fi
-[ -x "$HELPER_BIN" ] || { echo "辅助程序不在：$HELPER_BIN" >&2; exit 1; }
-case "$(uname -m)" in arm64) HOST_TARGET=aarch64-apple-darwin ;; *) HOST_TARGET=x86_64-apple-darwin ;; esac
-# 测试用的小工具 cca-test（tests/ 的 Rust 包 cca-tests：断言的求值器、假命令扮演的角色、造测试数据……见 tests/CLAUDE.md），和辅助程序
-# 一样先编（--profile kit：见 cli/Cargo.toml）。CCA_TEST_BIN=路径：不编，用这一份。沙箱里的假命令经 $CCA_T/cca-test 找它
-# 同一个包里还有各份把 cca、辅助程序当黑盒的测试（tests/<模块>.rs）合成的程序 suite（运行器见 tests/kit/harness.rs 开头）：一条 cargo 命令
-# 两样都编出来，suite 编在哪要问 cargo（文件名里带着哈希）。CCA_SUITE_BIN=路径：用这一份
-TESTBIN="${CCA_TEST_BIN:-}"; SUITEBIN="${CCA_SUITE_BIN:-}"
-if [ -z "$TESTBIN" ] || [ -z "$SUITEBIN" ]; then
-	( cd "$(dirname "$CCA")/cli" && cargo test --profile kit -p cca-tests --no-run --locked --offline --message-format=json-render-diagnostics ) > "$T/cargo-kit.json" 2> "$T/cargo-kit.log" ||
-		{ tail -n 30 "$T/cargo-kit.log" >&2; echo "测试用的小工具编不出来（cd cli && cargo test --profile kit -p cca-tests --no-run）" >&2; exit 1; }
-	[ -n "$TESTBIN" ] || TESTBIN="$(dirname "$CCA")/cli/target/kit/cca-test"
-	[ -n "$SUITEBIN" ] || SUITEBIN=$(sed -n 's/.*"kind":\["test"\][^}]*"name":"suite".*"executable":"\([^"]*\)".*/\1/p' "$T/cargo-kit.json" | tail -n 1)
-fi
-[ -x "$TESTBIN" ] || { echo "测试用的小工具不在：$TESTBIN" >&2; exit 1; }
-[ -x "$SUITEBIN" ] || { echo "各份测试合成的那个程序（suite）不在：${SUITEBIN:-cargo 没说编在哪}" >&2; exit 1; }
-ln -sf "$TESTBIN" "$T/cca-test"
-"$TESTBIN" chromium-app "$T/fakechrome" >/dev/null || exit 1   # 默认的假 CCA Chromium.app（kit::chromefake）：run 带着 CCA_CHROMIUM_APP 指向它，绝不起真的
-"$TESTBIN" chrome-app "$T/fakechrome" "$T/cca-test" >/dev/null || exit 1   # 备用的假 Google Chrome.app（用于旧资料首次切换迁移、Intel 回退核验）
-# unit 一节的那些（suite 的各个模块、辅助程序和 tests/ 自己的单元测试）和主流程互不相干，一样样等要好几分钟：这里就放到后台跑起来
-# （suite 的几个模块同时跑，跑完了接着 cargo test——一路里先后跑，免得编译的时候把掐着时间的用例拖慢），主流程照常往下走，
-# unit 一节（在最后）只等它跑完、一样一行结果。结果和输出放在沙箱旁边的 $T.unit（分节续跑恢复快照时不会被换掉，快照里也不带它；
-# KEEP=1 时留着）。这一次不跑 unit 一节（SKIP 里有它、ONLY 里没有它）就不起
-UNITD="$T.unit"; UNIT_PID=""; SUITE_SEEN=""
-unit_wanted() {
-	case " ${SKIP:-} " in *" unit "*) return 1 ;; esac
-	[ -z "${ONLY:-}" ] && return 0
-	case " $ONLY " in *" unit "*) return 0 ;; esac
-	return 1
-}
-unit_start() {
-	rm -rf "$UNITD"; mkdir -p "$UNITD/logs"
-	(
-		# Homebrew 放在前面（和 run 一样）：PATH 里 /usr/bin 在前的终端（Claude Code 的就是）会先找到 macOS 自带的 LibreSSL，
-		# acme 的 `x509 -ext`、`x509 -req -inform DER` 它都不认，ios_kit 也过不了
-		PATH="/opt/homebrew/bin:$PATH" CCA_HELPER="$HELPER_BIN" CCA_TEST_BIN="$TESTBIN" CCA_REPO="$(dirname "$CCA")" "$SUITEBIN" --setsid --results "$UNITD/results.tsv" --logs "$UNITD/logs" > "$UNITD/suite.log" 2>&1
-		cd "$(dirname "$CCA")/cli" || exit 1
-		cargo test --locked --offline > "$UNITD/cargo-test.log" 2>&1; echo $? > "$UNITD/cargo-test.rc"
-		cargo fmt --all --check > "$UNITD/cargo-fmt.log" 2>&1; echo $? > "$UNITD/cargo-fmt.rc"
-		cargo test --profile kit -p cca-tests --lib --bins --locked --offline > "$UNITD/cargo-test-kit.log" 2>&1; echo $? > "$UNITD/cargo-test-kit.rc"
-	) &
-	UNIT_PID=$!
-}
-unit_wait() { [ -z "$UNIT_PID" ] || wait "$UNIT_PID" 2>/dev/null; UNIT_PID=""; }   # 等后台那一路跑完
-unit_stop() {   # 退出时还没跑完（被打断、前面就退出了）：停掉那一路和它正在跑的那一样（suite 收到 TERM 会把各个模块起的进程都停掉）
-	local kids
-	[ -n "$UNIT_PID" ] || return 0
-	kids=$(pgrep -P "$UNIT_PID" 2>/dev/null | tr '\n' ' ')
-	kill "$UNIT_PID" 2>/dev/null; [ -z "$kids" ] || kill $kids 2>/dev/null
-	wait "$UNIT_PID" 2>/dev/null   # 收掉它：不然 bash 退出时自己说一句 Terminated
-	UNIT_PID=""
-}
-# suite_ok 模块：后台那一趟里 suite 的这个模块（tests/<模块>.rs）过了没有；out 是它的记录的最后几行（DEBUG_OUT 时附在失败的用例后面）。
+# suite 的各个模块、单元测试由 cca-test regress 和各节一起排着跑，unit 一节（在最后）等它们跑完、一样一行结果。结果在这一次的目录里
+UNITD="$CCA_SECT_RUN/unit"; SUITE_SEEN=""
+picked() { grep -qxF -- "$1" "$UNITD/picked"; }   # picked 哪一样：这一次跑了它没有（suite 的模块名；cargo：单元测试；all：全量）
+# suite_ok 模块：suite 的这个模块（tests/<模块>.rs）过了没有；out 是它的记录的最后几行（DEBUG_OUT 时附在失败的用例后面）。
 # 和 tests/linux.sh 的 suite_run 一个标准：结果文件里它那一行（名字 pass|fail 通过 失败 跳过 秒）是 pass、通过的用例不止 0 个、没有失败的——
 # 用例全跳过了的模块 suite 自己记的是 pass，这里不算过（一个用例都没跑成，等于没测）
 suite_ok() {
-	# 只记一次：DEBUG_OUT 时没过的断言会再算一遍（ok_why），同一个模块记两次的话后面那条「每个模块都有一行」也跟着不过
-	case " $SUITE_SEEN " in *" $1 "*) ;; *) SUITE_SEEN="$SUITE_SEEN $1" ;; esac
-	out=$(tail -n 40 "$UNITD/logs/$1.log" 2>/dev/null || tail -n 40 "$UNITD/suite.log" 2>/dev/null)
+	out=$(tail -n 40 "$UNITD/logs/$1.log" 2>/dev/null)
 	[ "$(awk -F'\t' -v m="$1" '$1 == m { if ($2 == "pass" && $3 + 0 > 0 && $4 + 0 == 0) print "ok"; else print "no" }' "$UNITD/results.tsv" 2>/dev/null)" = ok ]
 }
-cargo_ok() { out=$(tail -n 40 "$UNITD/$1.log" 2>/dev/null); [ "$(cat "$UNITD/$1.rc" 2>/dev/null)" = 0 ]; }   # cargo_ok 哪一样：后台那一路里的这条 cargo 命令过了没有
-unit_wanted && unit_start
-# 求值器不认识的写法（cca-test 的退出码 2）都记进这个文件，结尾有一条用例查它是空的：不然 ! cfgok '…' 这种取反的断言会悄悄通过。
-# 放在沙箱外面（分节续跑恢复快照时不会被换掉）
+mod() { SUITE_SEEN="$SUITE_SEEN $1"; ! picked "$1" || ok "$2" "suite_ok $1"; }   # mod 模块 说明：它的那一行；这一次没跑它就不报
+cargo_ok() { out=$(tail -n 40 "$UNITD/$1.log" 2>/dev/null); [ "$(cat "$UNITD/$1.rc" 2>/dev/null)" = 0 ]; }   # cargo_ok 哪一样：这条 cargo 命令过了没有
+# 求值器不认识的写法（cca-test 的退出码 2）都记进这个文件，一节完了 cca-test regress 看它是不是空的：不然 ! cfgok '…' 这种取反的断言会
+# 悄悄通过。放在沙箱外面
 export CCA_TEST_TRAP="$T.trap"; : > "$CCA_TEST_TRAP"
 # TIMING=文件：找慢在哪。每个 ok 记一行“距上一个 ok 几秒<TAB>调用 ok 的行号<TAB>这段时间 cca 起了几次辅助程序<TAB>sleep 了几秒<TAB>说明”；
 # 次数靠 CCA_HELPER 指向的一个记数的小脚本（只在 TIMING 时用；11b 以后装着的是假发布版，它不认 CCA_HELPER，那以后的次数不记），sleep 靠 $T/bin 里的 sleep
 #（cca、假命令、经假 ssh 跑的路由器端都从 PATH 找它；后台进程的也算在内）
-HELPERWRAP="${CCA_HELPER:-}"
+HELPERWRAP=$CCA_HELPER
 if [ -n "${TIMING:-}" ]; then
 	: > "$TIMING"; : > "$T/py.count"; TIMING_PY=0
 	HELPERWRAP="$T/pycount"
@@ -184,7 +162,7 @@ tm_stop() {   # tm_stop 进程号…：停掉 tm_srv 起的服务器
 	local p
 	for p in "$@"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; TMPIDS=$(printf '%s\n' $TMPIDS | grep -vx "$p" | tr '\n' ' '); done
 }
-tm_stop_all() {   # 退出时：停掉还开着的（分节续跑时快照里记着的进程号可能早就是别的进程了：只停这个沙箱里起的服务器）
+tm_stop_all() {   # 退出时：停掉还开着的（接着别的节跑时 TMPIDS 里有那一节停掉了的，那个进程号可能早就是别的进程了：只停这个沙箱里起的服务器）
 	local p
 	for p in $TMPIDS; do ps -o command= -p "$p" 2>/dev/null | grep -qE -- "(--(state|data-dir)|stripe-fake) $T/" && kill "$p" 2>/dev/null; done
 	TMPIDS=""
@@ -205,58 +183,116 @@ tm_fake() {   # tm_fake 名字 '配置 JSON' [编号]：直接写一个这台设
 	            # 它的配置），写了别的是另一个 Team（排在后面）
 	"$TESTBIN" spec tm-fake "$H/.cca/teams" "$1" "$2" ${3:+"$3"}
 }
-# 分节续跑（省开发时间；发版和平时照样跑全量，sect 恒为真）：
-#   CKPT=目录 bash tests/regress.sh                       跑一次全量，在每节开头存下沙箱快照（tar $T + 变量）
-#   CKPT=目录 FROM=10h bash tests/regress.sh              从某节恢复快照、只跑那节到结尾
-#   CKPT=目录 ONLY="10h 11b4" bash tests/regress.sh       只跑这几节，各自从自己的快照起
-# 不带 CKPT/FROM/ONLY 时 sect 恒返回 0，一行不漏地跑全量（下面每节都包在 if sect 节名; then … fi 里）。
+# 几节都用的。各节不是一条直线（谁接着谁见下面的 after）：一节里定义的只有接着它的那几节看得到，不止一支要用的放在这里
+X="$H/.codex"; CX="$H/.cca/codex.json"; AGJ="$H/.cca/agy.json"; L="$H/Applications"   # 共享的 ~/.codex，Codex、Antigravity 的账号表，启动器
+VER=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$CCA")
+GF="$CCA_SECT_RUN/guifx"   # cca 的真实输出（_gui hello / state / live、--json、事件、提问）存在这里：10h.app 交给 App 的契约测试解码
+S1=sk-test-AAAA1111; S2=sk-test-BBBB2222; S3=sk-test-CCCC3333   # 第三方 API 账号的 key
+R1=sk-ant-api03-REFtest0123456789abcdWXYZ; R2=sk-ant-api03-REFtest9876543210zyxwQRST   # 官方账号记下备查的 key
+gone() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$1" >/dev/null || return 0; sleep 0.2; done; return 1; }   # 进程都退出了
+fpof() { printf '%s' "$1" | shasum -a 256 | cut -c1-16; }   # 节点的摘要（node_fp）：类型|服务器|端口|TLS 域名
+FPA=$(fpof 'ss|192.0.2.1|8388|'); FPB=$(fpof 'ss|192.0.2.2|8388|'); FPD=$(fpof 'ss|192.0.2.4|8388|')
+ln -sf /usr/share/zoneinfo/Asia/Taipei "$T/localtime.tpe"
+em() { run CCA_LOCALTIME="$T/localtime.tpe" "$@"; }   # 这台 Mac 换到台北（沙箱里平常在洛杉矶，和假的出口一样）
+SRC="$R/etc/openclash/config/custom.yaml"   # OpenClash 选用的配置文件
+oc_restart() { env CCA_ROOT="$R" CCA_T="$T" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh "$R/etc/init.d/openclash" restart; }
+node_rn() { sed -i '' "s/{name: $1, type: ss, server: $2,/{name: $3, type: ss, server: $4,/" "$SRC"; }   # 改 OpenClash 自己的配置里节点的名字、地址
+SCD="$R/etc/ShellCrash"; SCR="$R/tmp/ShellCrash/config.yaml"   # ShellCrash 的主目录、运行配置
+sc_restart() { env CCA_ROOT="$R" CCA_T="$T" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh "$SCD/start.sh" restart; }
+kcd() { ls -d "$T/keychain/${2:-cca-api-}$1-"* 2>/dev/null | head -n 1; }   # 钥匙串里这个账号的条目（目录里一个服务商一个文件）[服务名前缀]
+kc() { local d; d=$(kcd "$1" "${2:-}"); [ -n "$d" ] && cat "$d"/* 2>/dev/null; }
+kch() { local d; d=$(kcd "$1"); [ -n "$d" ] && ls "$d"; }   # 存它的服务商（接口的域名）
+lastline() { grep "^$1: " "${2:-claude.log}" | tail -n 1; }   # [日志]
+lastenv() { grep "^ENV: " claude.log | tail -n 1; }   # 最后一次启动 claude 的环境变量那一行
+hookless() {   # hookless "ARGS 那一行" 账号目录：--settings 是记下会话的 hook（只有 SessionStart 回调 cca _session-start 这个账号目录名）时打印去掉它的那一行，别的打印 BAD。cca 自己的「做完了 / 在等你」那三个钩子（这台 Mac 上弹通知时带着）先去掉
+	"$TESTBIN" fx hookless "$1" "$(basename "$2")"   # 三层都没有别的键、别的项；command 照 shlex 拆开，第一段（cca 的路径）不看：目录名没有要引的字符时不带引号（和 shlex.quote 一样）
+}
+trust_ok() {   # trust_ok .claude.json 目录…：每个目录在 projects 里都是 {"hasTrustDialogAccepted": true, …}
+	"$TESTBIN" check 'p=json.load(open(argv[0])).get("projects", {}); all(isinstance(p.get(d), dict) and p[d].get("hasTrustDialogAccepted") is True for d in argv[1:])' "$@"
+}
+setoa() {   # setoa .claude.json 字段=值…：改 oauthAccount（套餐、accountUuid）
+	"$TESTBIN" edit --indent 2 j="$1" 'oa = j.setdefault("oauthAccount", {}); [oa.update([kv.split("=", 1)]) for kv in argv]' "${@:2}"
+}
+canned() {   # canned 邮箱 5小时% 本周% [订阅] [额外的窗口 JSON]：假 claude 给这个账号的 get_usage 回应
+	mkdir -p "$T/usage"
+	# 5 小时的窗口 2 小时 13 分 30 秒以后重置，本周的 3 天 5 小时以后；seven_day_opus、seven_day_sonnet 是 null；额外的窗口并进 rate_limits
+	"$TESTBIN" fx claude-usage "$T/usage/$1.json" "$2" "$3" "${4:-max}" "${5:-}"
+}
+fable='"model_scoped": [{"display_name": "Fable", "utilization": 6, "resets_at": "2099-01-01T00:00:00Z"}], "weekly_scoped_shares": [{"limit_index": 1, "used_percent_of_weekly": 3, "allowance_percent_of_weekly": 50}]'
+clast() { lastline "$1" codex.log; }
+cedit() { edit_table "$1" "$CX"; }
+ckc() { kc "$1" cca-codex-api-; }
+ccanned() {   # ccanned 邮箱 5小时% 本周% [套餐] [剩余重置次数]：假 app-server 给这个账号的 account/rateLimits/read 回应；
+	            # 不给剩余重置次数就是旧版本的 codex（回应里没有 rateLimitResetCredits）
+	mkdir -p "$T/codex_usage"
+	"$TESTBIN" edit --or-empty j="$T/codex_usage/$1.json" 'five, week, plan, resets = int(argv[0]), int(argv[1]), argv[2], argv[3]
+now = int(time.time())
+rl = {"limitId": "codex", "primary": {"usedPercent": five, "windowDurationMins": 300, "resetsAt": now + 2 * 3600 + 13 * 60 + 30},
+      "secondary": {"usedPercent": week, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400 + 5 * 3600},
+      "credits": {"hasCredits": True, "unlimited": False, "balance": "12.5"}, "planType": plan}
+other = {"limitId": "codex_other", "limitName": "GPT-5-Pro", "primary": None,
+         "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": now + 86400 * 2}}
+j = {"rateLimits": rl, "rateLimitsByLimitId": {"codex": rl, "codex_other": other}}
+j.update({"rateLimitResetCredits": {"availableCount": int(resets), "credits": [
+        {"id": "rc-%d" % i, "resetType": "codexRateLimits", "status": "available", "grantedAt": now - 86400,
+         "expiresAt": now + 30 * 86400, "title": None, "description": None} for i in range(int(resets))]}} if resets else {})' "$2" "$3" "${4:-plus}" "${5:-}"
+}
+alast() { lastline "$1" agy.log; }
+agy_noperm() { sed 's/, "permissions": {[^}]*}}/}/; s/ --settings {"permissions": {[^}]*}}//'; }   # 去掉 --settings 里 cca 加的 permissions（挡住登录凭证的 deny，另有用例）
+snap() { ( cd "$H/.cca" && find . -type f ! -path '*/chrome/*' ! -path '*/desktop/*' ! -name 'cm-*' ! -name '*.lock' | LC_ALL=C sort | while IFS= read -r f; do printf '%s ' "$f"; shasum < "$f"; done ) | shasum; }   # ~/.cca 里文件的摘要
+waitmark() { local i; for i in $(seq 1 100); do [ "$(ls "$1"/cli-*.json 2>/dev/null | wc -l)" -ge "${2:-1}" ] && return 0; sleep 0.1; done; return 1; }   # 等账号目录里出现几份会话登记（默认 1 份）
+marks() { ls "$1"/cli-*.json 2>/dev/null | sed 's/.*cli-\([0-9]*\)\.json$/\1/'; }   # 登记的进程号，一行一个
+pstart() { "$TESTBIN" pstart "$1"; }   # 进程的启动时间戳（和 cca 一样的算法）
+mark() { "$TESTBIN" run 'd,t,i,p,s=argv[0:5]; print(json.dumps({"v":1,"tool":t,"id":i,"pid":int(p),"started":int(s),"since":time.time()}), end="")' "$@" > "$1/cli-$4.json"; }   # mark 账号目录 工具 账号目录名 进程号 启动时间戳：手写一份登记
+tsum() { shasum < "$H/.cca/accounts.json"; }   # 账号表的摘要
+fakerun() {   # fakerun Claude|ChatGPT 参数…：真的在跑的一个假的桌面 App（名字、命令行像真的，开着资料目录里的 Local State），进程号在 FAKEPID
+	local bin="$T/fakerun/Contents/MacOS/$1"; shift
+	mkdir -p "${bin%/*}"
+	cat > "$bin" <<'SH'
+#!/bin/bash
+for arg in "$@"; do
+	case "$arg" in --user-data-dir=*) exec 8<"${arg#*=}/Local State" ;; esac
+done
+sleep 30
+SH
+	chmod 755 "$bin"; "$bin" "$@" & FAKEPID=$!
+}
+costlog() {   # costlog 家目录 写法…：往会话记录里写折合金额要读的那几份（tests/tool/fx.rs 的 costlog；时刻都是相对现在的）
+	# init：~/.claude/projects/-cost/s-cost-1.jsonl（session-owner 是 u-alice-0001 / org-1；一句 2 天前的提问 SECRET-PROMPT-TEXT；回复 mc1：2 天前 claude-opus-5-5 进 1000 出 100，
+	#       mc2：1 天前 claude-sonnet-5-6[1m] 进 2000 出 1000（价格表里还没有的新版本：按 claude-sonnet-5-5 估算；同一条写了两行），mc3：1 小时前 claude-new-9 进 10 出 10）、s-cost-0.jsonl（没有 session-owner（旧版本）；mc4：3 小时前
+	#       claude-opus-5-5 进 1000 出 100）、~/.codex/sessions/2026/11/12/rollout-cost.jsonl（th-cost / user-dave-0001 / openai，gpt-6-astra，两条一样的 token_count：进 10000（缓存 8000）出 500）
+	# more：s-cost-1.jsonl 后面追加 mc5：10 分钟前 claude-opus-5-5 进 1000 出 100
+	# dave：最后一个参数（Codex 的 auth.json）：id_token 里补上用户 id（chatgpt_user_id 是 user-dave-0001；真的 id_token 有它）
+	# init 最早的那条回复在 2 天前。统计按整点记小时：它落在当地 0 点开始的那一小时里时（现在是 0 点多），那一天从头就有记录、不算
+	# partial（PROTOCOL 2.2），下面「cca cost 账号 --days」查的「*」就没有了。这时 init 的“现在”往前挪一小时（CCA_TEST_NOW，几条之间差多少不变）
+	local now=${CCA_TEST_NOW:-$(date +%s)}
+	case " $* " in *" init "*) [ "$(date -r $((${now%.*} - 172800)) +%H)" != 00 ] || now=$((${now%.*} - 3600)) ;; esac
+	CCA_TEST_NOW=$now "$TESTBIN" fx costlog "$@"
+}
+# 一节的写法：if sect 名字 [after 哪一节] [with 哪几节…]; then … fi，if 和 fi 都顶格，各节之间不放别的。谁接着谁由 cca-test regress 读
+# 这些行来排（tests/tool/regress/plan.rs）：after 是接着哪一节跑完以后的沙箱跑（那时各节新设的变量、函数也带着），不写是上面那一节，
+# after - 是刚建好的；with 是还要等这几节跑完（要用它们存在 $CCA_SECT_RUN/guifx 里的东西）。后台进程不带到下一节：一节完了还没退出的会被停掉。
+# 一节太长、里面几段互不相干的，拆成几份同时跑：名字是 节.哪一段（10f3.lim 接着 10f3）；点名 10f3 就是它和 10f3.* 都跑。
+# 用到的变量、函数要么在开头这一段，要么是它自己、它接着的那一串里定义的（11 里有一条 lint 查）：不然取反的断言（! grep …）会悄悄通过
+SECT_ON="" SECT_STATE="$CCA_SECT_RUN/state/$CCA_SECT"
 sect() {
-	local name=$1 _v _fn
-	case " ${SKIP:-} " in *" $name "*) return 1 ;; esac   # SKIP="unit 10g"：开发时不跑这几节（它们得是别的节不靠的；发版不带这个变量）
-	if [ -n "${CKPT:-}" ] && [ -z "${FROM:-}${ONLY:-}" ]; then   # 建快照：这一节开始时的沙箱 + 这时各节新设的变量和函数（跨节用到的 ${VS}、node_rn… 要带上）
-		( cd "$T" && tar czf "$CKPT/$name.tgz" . ) 2>/dev/null
-		# 只存各节新设的变量：compgen -v 现在的减去前置基线 ${_BASE}。按名字 declare -p（带引号、多行值都对；bash 3.2 不带名字的 declare -p 没有 declare 前缀，不能用）
-		# 去掉 declare 前缀存成普通赋值：bash 3.2 没有 declare -g，恢复是在 _ckpt_restore 函数里 source 的，declare -- 会建成函数局部变量、一出函数就没了（跨节的 $GF/$VS 全丢），普通赋值才落到全局
-		{ for _v in $(compgen -v 2>/dev/null); do case "$_BASE" in *" $_v "*) continue ;; esac; case "$_v" in name|_v|_fn|_BASE|_BASEF|_GO) continue ;; esac; declare -p "$_v" 2>/dev/null | sed '1s/^declare -[^ ]* //'; done; } > "$CKPT/$name.vars"
-		# 各节新定义的函数也要带上（基线以后的；前置阶段的 ok/run/sect… 不动，续跑时用当前这份）
-		{ for _fn in $(compgen -A function 2>/dev/null); do case "$_BASEF" in *" $_fn "*) continue ;; esac; declare -f "$_fn" 2>/dev/null; done; } > "$CKPT/$name.fns"
-		return 0
-	fi
-	if [ -n "${ONLY:-}" ]; then   # 只跑列出的这几节，各自从自己的快照起
-		case " $ONLY " in *" $name "*) _ckpt_restore "$name"; return $? ;; *) return 1 ;; esac
-	fi
-	if [ -n "${FROM:-}" ]; then   # 从某节恢复、跑到结尾
-		[ -n "${_GO:-}" ] && return 0
-		[ "$name" = "$FROM" ] && { _GO=1; _ckpt_restore "$name"; return $?; }
-		return 1
-	fi
-	return 0
+	[ -z "$SECT_ON" ] || sect_end   # 这一节跑完、到了下一节
+	[ "$1" = "$CCA_SECT" ] && SECT_ON=1
 }
-_ckpt_restore() {   # 恢复某节开始时的沙箱和变量；计数（pass/fail）接着本次续跑的、不取快照里的
-	local name=$1 _p=$pass _f=$fail _old _new _l _t
-	[ -f "$CKPT/$name.tgz" ] || { echo "FAIL  缺 $name 的快照：先 CKPT=$CKPT bash tests/regress.sh 建一次"; fail=$((fail + 1)); return 1; }
-	find "$T" -mindepth 1 -delete 2>/dev/null
-	tar xzf "$CKPT/$name.tgz" -C "$T"
-	ln -sf "$TESTBIN" "$T/cca-test"   # 快照里的链接指着建快照时的那一份
-	# 快照可以是在另一份检出里建的（几个 worktree 共用一份快照，$CKPT/repo 记着是哪一份）：沙箱里指着那份检出的链接、写着它的路径的
-	# 文件和变量都换成这一份的。不然 11b 之前的节（~/.local/bin/cca 是指着仓库里的 cca 的链接）测的是那一份检出里的代码
-	_old=$(cat "$CKPT/repo" 2>/dev/null); _new=$(dirname "$CCA")
-	if [ -n "$_old" ] && [ "$_old" != "$_new" ]; then
-		find "$T" -type l 2>/dev/null | while IFS= read -r _l; do
-			_t=$(readlink "$_l"); case "$_t" in "$_old"/*) ln -sfn "$_new${_t#"$_old"}" "$_l" ;; esac
-		done
-		LC_ALL=C grep -rIlF -- "$_old" "$T" 2>/dev/null | while IFS= read -r _l; do [ -L "$_l" ] || LC_ALL=C sed -i '' "s|$_old|$_new|g" "$_l"; done
-		[ ! -f "$CKPT/$name.vars" ] || { LC_ALL=C sed "s|$_old|$_new|g" "$CKPT/$name.vars" > "$T.vars"; . "$T.vars" 2>/dev/null; rm -f "$T.vars"; }
-	else
-		[ -f "$CKPT/$name.vars" ] && . "$CKPT/$name.vars" 2>/dev/null
-	fi
-	[ -f "$CKPT/$name.fns" ] && . "$CKPT/$name.fns" 2>/dev/null   # 各节新定义的函数（node_rn 这类跨节用的）
-	pass=$_p; fail=$_f
-	return 0
+sect_end() {   # 各节新设的变量、新定义的函数存下来（接着它的那几节从这里起），连同过了几条、没过几条；退出
+	local _v _names="" _fns=""
+	for _v in $(compgen -v); do case "$_BASE _v _names _fns " in *" $_v "*) ;; *) _names="$_names $_v" ;; esac; done
+	for _v in $(compgen -A function); do case "$_BASEF" in *" $_v "*) ;; *) _fns="$_fns $_v" ;; esac; done
+	mkdir -p "$SECT_STATE"
+	{ [ -z "$_fns" ] || declare -f $_fns; } > "$SECT_STATE/fns"
+	{ [ -z "$_names" ] || declare -p $_names; } > "$SECT_STATE/vars" 2>/dev/null
+	echo "$pass $fail" > "$CCA_SECT_RUN/sect/$CCA_SECT"
+	exit 0
 }
-_BASE=" $(compgen -v 2>/dev/null | tr '\n' ' ')"   # 分节续跑的变量基线：前置阶段已有的变量名（建快照时只存这之后各节新设的）
-_BASEF=" $(compgen -A function 2>/dev/null | tr '\n' ' ')"   # 函数基线：前置阶段已有的函数（ok/run/sect…；只存各节新定义的）
-if sect 1; then
+_BASE=" $(compgen -v | tr '\n' ' ')"   # 到这里为止就有的变量、函数：不用存，每一节自己都有
+_BASEF=" $(compgen -A function | tr '\n' ' ')"
+[ ! -f "$SECT_STATE/in/vars" ] || { . "$SECT_STATE/in/vars"; . "$SECT_STATE/in/fns"; } 2>/dev/null   # 顶层 source：declare 出来的才是全局的
+if sect 1 after -; then
 # 1. 安装 + 第一个账号：建端口池需要一次重载，先征求同意
 out=$(run CCA_TTY="$(ans y 192.0.2.10 '' '' '1 2 3 4' y 1 alice@example.com '' 1 y)" bash "$CCA" install 2>&1)
 ok "install：新增第一个账号前问加哪种（三种都列、默认 Claude Code，终端里列编号；三个命令都装着时说明里不提安装），选 1 是 Claude Code" 'printf "%s" "$out" | grep -q "添加哪种账号？" && printf "%s" "$out" | grep -q "1\. Claude：Anthropic 的账号（Claude Pro、Max 这些套餐）" && printf "%s" "$out" | grep -q "2\. ChatGPT：OpenAI 的账号" && printf "%s" "$out" | grep -q "3\. Gemini：Google 账号" && printf "%s" "$out" | grep -q "选择编号 \[1\]" && ! printf "%s" "$out" | grep -q "还没装" && tblok "\"alice@example.com\" in t"'
@@ -291,7 +327,7 @@ ok "时区跟出口：账号的 Chrome（登录时 Claude Code 经 BROWSER 回�
 run CCA_TTY="$(ans y)" cca rm 小号 >/dev/null 2>&1
 
 fi
-if sect 3; then
+if sect 3 after 1; then
 # 3. 登录 + 启动 + 出口检测
 run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; rc=$?
 ok "alice：预填邮箱登录 → 启动，退出码透传" '[ $rc -eq 3 ] && grep -q "ARGS: auth login --claudeai --email alice@example.com" claude.log'
@@ -299,8 +335,9 @@ ok "Claude 登录时已读到固定设备标识，退出同步不改变" 'grep -
 ok "alice：出口检测经 :7901（trace + iprisk）" 'grep -q "CURL via :7901 https://ip.net.coffee/api/iprisk/203.0.113.1" curl.log'
 
 fi
-if sect 3b; then
+if sect 3b after 2; then
 # 3b. 有别名的账号：按邮箱登录；只改别名不换账号目录、不重新登录、端口和"上次使用"跟着走
+run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1   # alice 先登录好（登录本身在 3 里测）：接着这一节的几节都用她
 run CCA_TTY="$(ans)" cca @工作 --version >/dev/null 2>&1
 d1=$(grep "^ENV: " claude.log | tail -n 1 | sed 's/.*CLAUDE_CONFIG_DIR=\([^ ]*\).*/\1/')
 ok "别名(邮箱)：用邮箱预填登录，账号目录按邮箱命名" 'grep -q "ARGS: auth login --claudeai --email bob@example.com" claude.log && case "$d1" in */bob-example-com-*/claude) true ;; *) false ;; esac'
@@ -322,9 +359,6 @@ if sect 3b2; then
 # 3b2. 服务器上登录（Linux 上没有账号专属的 Chrome；CCA_REMOTE_LOGIN=1 在 macOS 上模拟）：claude 照常在这里登录、开本机的回调，
 # 它要打开的登录网址经 BROWSER 交给 cca，cca 写成一行 cca login-page 命令（Mac 上运行它打开登录页）；贴回来的验证码核对过 state
 # 才转给本机的回调（不经代理），换 token 照常经账号的端口。假 claude 在 $T/oauth_flow 存在时照真的走（内容是这次的 state）
-gone() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$1" >/dev/null || return 0; sleep 0.2; done; return 1; }   # 进程都退出了
-fpof() { printf '%s' "$1" | shasum -a 256 | cut -c1-16; }   # 节点的摘要（node_fp）：类型|服务器|端口|TLS 域名
-FPA=$(fpof 'ss|192.0.2.1|8388|'); FPB=$(fpof 'ss|192.0.2.2|8388|'); FPD=$(fpof 'ss|192.0.2.4|8388|')
 echo st-remote1 > "$T/oauth_flow"; : > open.log
 out=$(run CCA_REMOTE_LOGIN=1 CCA_TTY="$(ans good-1 'good-1#st-wrong' 'good-1#st-remote1')" cca login alice 2>&1); rc=$?
 ok "服务器上登录：给出在 Mac 上运行的一行（账号写邮箱、带上节点和它的地址摘要，网址是 claude 本机回调的那个），不在这台机器上开浏览器" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "  cca login-page alice@example.com --node US-A --node-id $FPA '\''https://claude.com/cai/oauth/authorize?" && printf "%s" "$out" | grep -q "redirect_uri=http%3A%2F%2Flocalhost%3A[0-9]*%2Fcallback.*state=st-remote1" && ! grep -q oauth open.log'
@@ -378,7 +412,7 @@ run CCA_TTY="$(ans y)" cca rm dora@example.com >/dev/null 2>&1
 ok "删掉刚加的 新号：账号表、启动器都照旧" '[ "$(cat "$H/.cca/accounts.json")" = "$t0" ] && [ ! -e "$H/Applications/Claude 新号.app" ] && ! ls -d "$H"/.cca/accounts/dora-example-com-* >/dev/null 2>&1'
 
 fi
-if sect 3b3; then
+if sect 3b3 after 3b; then
 # 3b3. 邮箱助手（cca mail）：Claude 账号的登录邮件转发到一个 Gmail，登录时 cca 经 IMAP（只读）找到它，在账号专属的 Chrome 里打开
 # 里面的登录链接。假的 Gmail 是 cca-test 的 mail serve（tests/kit/mailfake.rs；真的 TLS、只读 IMAP：会改邮箱的命令一律回 BAD 并记 VIOLATION），经它的假代理
 # （一个端口同时认 SOCKS5 和 HTTP CONNECT）连，证书是测试的 CA（CCA_MAIL_CAFILE：只在连的是本机时才信）；系统代理由假 scutil 给
@@ -526,10 +560,11 @@ run cca mail forget >/dev/null 2>&1
 kill "$MBP" 2>/dev/null; wait "$MBP" 2>/dev/null; MBP=""
 
 fi
-if sect 3c; then
+if sect 3c after 3b; then
 # 3c. Claude App 多开：每个账号一份资料目录、走自己的端口；启动器跟着账号表走
-L="$H/Applications"; BD=$(ls -d "$H"/.cca/accounts/bob-example-com-*)
+BD=$(ls -d "$H"/.cca/accounts/bob-example-com-*)
 ok "启动器：每个账号一个，改别名后自动改名" '[ -x "$L/Claude alice.app/Contents/MacOS/cca-launcher" ] && [ -d "$L/Claude 副号.app" ] && [ ! -e "$L/Claude 工作.app" ] && plutil -extract CFBundleIdentifier raw "$L/Claude 副号.app/Contents/Info.plist" | grep -q "^local.cca.launcher.bob-example-com-"'
+mv "$T/fake_icons" "$T/fake_icons.off"; mkdir "$T/launchers.old"; mv "$L"/Claude*.app "$T/launchers.old/"; run cca app --launchers >/dev/null 2>&1   # 下面查图标：启动器重建一遍，用真的 sips / iconutil 画（别处用假的，见 setup.sh）
 badge() { "$TESTBIN" val -f "j=$L/$1.app/Contents/Resources/cca-launcher.json" "\" \".join(j[\"badge\"])"; }
 ok "启动器图标：Claude 图标右下角加了账号标识（中文取头两个字，其它取首字母），各账号颜色不同" '[ "$(badge "Claude 副号" | cut -d" " -f1)" = 副号 ] && [ "$(badge "Claude alice" | cut -d" " -f1)" = A ] && [ "$(badge "Claude 副号" | cut -d" " -f2)" != "$(badge "Claude alice" | cut -d" " -f2)" ] && [ "$(sips -g pixelWidth "$L/Claude 副号.app/Contents/Resources/AppIcon.icns" | awk "/pixelWidth/ {print \$2}")" = 1024 ] && ! cmp -s "$T/Claude.app/Contents/Resources/electron.icns" "$L/Claude 副号.app/Contents/Resources/AppIcon.icns"'
 cat > "$T/alpha.js" <<'EOF'
@@ -548,7 +583,7 @@ sips -s format png "$L/Claude 副号.app/Contents/Resources/AppIcon.icns" --out 
 ok "启动器图标：账号标识整个在原图标的轮廓里（伸出去的话 macOS 26 起会把图标缩小、关进灰框）" '[ "$(osascript -l JavaScript "$T/alpha.js" "$T/icon-src.png" "$T/icon-out.png")" = ok ]'
 m0=$(stat -f %Fm "$L/Claude 副号.app/Contents/Resources/AppIcon.icns"); run cca app --launchers >/dev/null 2>&1   # 纳秒的修改时间：不用先等一秒
 ok "启动器图标：账号标识没变时不重画" '[ "$(stat -f %Fm "$L/Claude 副号.app/Contents/Resources/AppIcon.icns")" = "$m0" ]'
-touch "$T/fake_icons"   # 图标检查完了：以后新建、重画的启动器图标用假的 sips / iconutil（setup.sh），真画一个要将近 1 秒
+mv "$T/fake_icons.off" "$T/fake_icons"   # 图标检查完了
 out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?
 ok "cca app：账号自己的资料目录、端口和 CLAUDE_CONFIG_DIR，启动前做出口检测" '[ $rc -eq 0 ] && grep -qF -- "[-n] [-a] [$T/Claude.app] [--env] [CLAUDE_CONFIG_DIR=$BD/claude]" open.log && grep -qF -- "[--args] [--user-data-dir=$BD/desktop] [--proxy-server=http://192.0.2.10:7902] [--proxy-bypass-list=localhost;127.0.0.1;[::1];*.local;10.0.0.0/8;172.16.0.0/12;192.168.0.0/16]" open.log && grep -q "CURL via :7902 https://ip.net.coffee/api/iprisk/203.0.113.2" curl.log && printf "%s" "$out" | grep -q "已打开 副号（bob@example.com） 的 Claude App，出口 US-B（端口 7902）" && printf "%s" "$out" | grep -q "第一次打开要登录 bob@example.com"'
 # 时区跟出口（docs/dev/isolation.md「时区跟出口」）：默认开，时区取自出口检测的 iprisk（假的回 America/Los_Angeles）
@@ -578,8 +613,6 @@ out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?; rm -f "$T/risk/203.0.113
 ok "出口检测没给时区：说一句这次用这台 Mac 的时区，照样打开、不带 TZ" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "没拿到出口所在地的时区，这次 副号 的浏览器和 App 用这台 Mac 的时区" && ! grep -F -- "[$T/Claude.app]" open.log | tail -n 1 | grep -qF "TZ="'
 # 打开前比对（docs/dev/isolation.md「打开前比对」）：浏览器、App 的时区和语言跟出口所在地对不上时先问再打开。沙箱里这台 Mac 平常在洛杉矶
 # （和假的出口一样），这里换到台北；假的出口在美国，副号 走 203.0.113.2
-ln -sf /usr/share/zoneinfo/Asia/Taipei "$T/localtime.tpe"
-em() { run CCA_LOCALTIME="$T/localtime.tpe" "$@"; }
 emapps() { grep -cF -- "[$T/Claude.app]" open.log; }
 emlast() { grep -F -- "[$1]" open.log | tail -n 1; }   # emlast App：最后一次打开它的那一行
 eq=$(em cca tz 副号 2>&1 >/dev/null); n0=$(emapps)
@@ -655,16 +688,7 @@ ok "没拿到出口的时区、出口那个国家又不止一个时区：不当�
 run cca tz 副号 on >/dev/null 2>&1
 out=$(run CCA_TTY="$(ans)" cca web 副号 2>&1); out2=$(run CCA_TTY="$(ans)" cca login 副号 2>&1); rc=$?; rm -f "$T/risk/203.0.113.2.json"
 ok "开着「时区跟出口」、没拿到出口的时区：打开网页版时说过改用这台 Mac 的时区，比对不说第二遍；登录时没人说过，由比对说" '[ $rc -eq 0 ] && [ "$(printf "%s" "$out" | grep -c "没拿到出口所在地的时区")" = 1 ] && printf "%s" "$out" | grep -qF "用这台 Mac 的时区" && [ "$(printf "%s" "$out2" | grep -c "没拿到出口所在地的时区，没法比对时区")" = 1 ]'
-mkdir -p "$T/fakerun/Contents/MacOS"
-cat > "$T/fakerun/Contents/MacOS/Claude" <<'SH'
-#!/bin/bash
-for arg in "$@"; do
-	case "$arg" in --user-data-dir=*) exec 8<"${arg#*=}/Local State" ;; esac
-done
-sleep 30
-SH
-chmod 755 "$T/fakerun/Contents/MacOS/Claude"
-"$T/fakerun/Contents/MacOS/Claude" --user-data-dir="$BD/desktop" --proxy-server=x & FAKEPID=$!
+fakerun Claude --user-data-dir="$BD/desktop" --proxy-server=x
 sleep 0.5; n_open=$(grep -c "user-data-dir=$BD/desktop" open.log)
 out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?
 ok "cca app：已有实例代理不符、没有可信启动记录时拒绝激活，不开第二份也不杀用户进程" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "启动记录" && [ "$(grep -c "user-data-dir=$BD/desktop" open.log)" = "$n_open" ] && kill -0 "$FAKEPID"'
@@ -708,7 +732,7 @@ run cca app --launchers >/dev/null 2>&1
 ok "启动器：不再重名后改回短名字" '[ -d "$L/Claude alice.app" ] && [ ! -e "$L/Claude alice@corp.example.app" ] && [ ! -e "$L/Claude alice@example.com.app" ]'
 
 fi
-if sect 3d; then
+if sect 3d after 3b; then
 # 3d. DNS / WebRTC 泄露检测（照 ip.net.coffee 的 DNS、WebRTC 检测页）：和出口检测同时在后台跑，只提示不拦。DNS 经账号的端口测，
 #     结果按 线路|节点 缓存（启动不用每次等它），cca check 重新测；WebRTC 直连问 STUN（平时 CCA_STUN 指向不通的端口）
 rm -f "$H/.cca/leak.json"; : > curl.log; mkdir -p "$T/dns" "$T/geo"
@@ -769,7 +793,7 @@ ok "ip.net.coffee 的 DNS 检测接口连不上：注明没测成，照常启动
 rm -rf "$T/dns" "$T/geo" "$T/stun_ip" "$H/.cca/leak.json"
 
 fi
-if sect 3e; then
+if sect 3e after 3b; then
 # 3e. 远程会话（docs/dev/remote.md）：开关没开、不在终端里时照原样直接运行；开着、又在终端里时客户端跑在会话宿主里
 #     （环境、参数、退出码都和直接运行一样）。宿主和接入端自己的行为在 tests/remote_host.rs（unit 一节）
 rs_pty() {   # rs_pty 环境…：在真的终端里（script，不设 CCA_TTY）运行 cca @alice --version，退出码写进 $T/rs.rc，完了建 $T/rs.done
@@ -810,7 +834,7 @@ rs_rows=""; for rs_i in $(seq 1 150); do rs_rows=$(run cca remote list 2>/dev/nu
 ok "会话开着时 cca remote list 列出它：编号、工具、账号、文件夹、几点开始的、启动它的终端开着；登记也在" 'printf "%s\n" "$rs_rows" | grep -Eq "^[0-9a-f]{8}  claude  alice@example.com  /.*  [0-9-]+ [0-9:]+ 开始  启动它的终端开着$" && [ "$(printf "%s\n" "$rs_rows" | wc -l | tr -d " ")" = 1 ] && ls "$AD"/cli-*.json >/dev/null 2>&1'
 out=$(run cca remote 2>&1)
 ok "cca remote：说开关没开（这一次是 CCA_REMOTE=1），列出可以接入的会话" 'printf "%s" "$out" | grep -q "远程会话：没开（打开：cca remote on" && printf "%s" "$out" | grep -q "这台机器上有 1 个可以接入的会话" && printf "%s" "$out" | grep -q "    ${rs_rows%% *}  claude  alice@example.com"'
-out=$(run cca remote list --json 2>/dev/null </dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$out" > "$T/guifx/remote_local.json"
+out=$(run cca remote list --json 2>/dev/null </dev/null); rc=$?; printf '%s' "$out" > "$GF/remote_local.json"
 ok "cca remote list --json（给界面 App，PROTOCOL 9.1）：开关、这台机器上的会话（完整的编号、工具、账号、启动它的终端开着、接得上、能操作、结束得了），没有配对过的机器" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"version\"] == 1 and d[\"kind\"] == \"remote\" and d[\"enabled\"] is False and isinstance(d[\"relay\"][\"available\"], bool) and d[\"peers\"] == [] and d[\"errors\"] == [] and len(d[\"sessions\"]) == 1 and (lambda s: len(s[\"id\"]) == 32 and s[\"id\"].startswith(\"${rs_rows%% *}\") and s[\"short\"] == \"${rs_rows%% *}\" and s[\"where\"] == \"local\" and s[\"peer\"] is None and s[\"tool\"] == \"claude\" and s[\"name\"] == \"alice@example.com\" and s[\"local_terminal\"] is True and s[\"state\"] == \"ok\" and s[\"access\"] == \"control\" and s[\"can_end\"] is True and s[\"viewers\"] == 0 and isinstance(s[\"since_epoch\"], (int, float)) and s[\"team\"] is None)(d[\"sessions\"][0])"'
 ok "界面 App 的 hello 说有远程会话（没有这个字段的旧版 cca，App 不显示那一页）" 'gj hello | jok "d[\"remote\"] == 1"'
 # cca remote rename：给会话起别名（记在宿主那里，各处都照它显示；docs/dev/remote.md「会话的别名」）
@@ -926,7 +950,7 @@ ok "不弹通知的钩子不算（照弹）；项目的 .claude/settings.local.j
 cp "$T/ch-settings.bak" "$H/.claude/settings.json"; rm -rf "$T/proj" "$T"/ch.* "$T/ch-settings.bak" "$H/hooktest" "$H/.cca/remote"
 
 fi
-if sect 4; then
+if sect 4 after 3; then
 # 4. 选中节点被改动（仪表盘手动切 / 缓存恢复错）→ 启动前自动纠正，不重载
 printf US-D > "$R/sel/CCA-1"
 run cca @alice --version >/dev/null 2>&1
@@ -935,7 +959,7 @@ printf HK-A > "$R/sel/CCA-1"; rr ensure
 ok "选中被改：cron 自愈也会纠正" '[ "$(sel CCA-1)" = US-A ] && [ "$(reloads)" = 1 ]'
 
 fi
-if sect 5; then
+if sect 5 after 3b; then
 # 5. 手改账号表换节点：只走 API
 edit_table 'j["副号(bob@example.com)"]="US-C"'
 run cca @bob >/dev/null 2>&1
@@ -949,7 +973,7 @@ ok "rm bob：退出登录、删钥匙串；CCA-2 → REJECT；不重载" 'grep -
 ok "rm：账号的启动器一起删掉，别的账号的还在" '[ ! -e "$H/Applications/Claude 副号.app" ] && [ -d "$H/Applications/Claude alice.app" ]'
 
 fi
-if sect 7; then
+if sect 7 after 3; then
 # 7. 端口池不够（第 9 个账号）：需要重载 → 非交互时不重载，交互时问
 edit_table 'j.update({"u%d@example.com" % i: "US-D" for i in range(2, 10)})'
 out=$(run cca router sync 2>&1); rc=$?
@@ -978,7 +1002,7 @@ ok "重载超时拿不到响应但已生效：按端口判成功（缩回 8 个�
 rm -f "$R/reload_drop"
 
 fi
-if sect 8b; then
+if sect 8b after 3; then
 # 8b. 旧入站占着端口（真实路由器上发生过）：第一次重载 7901 绑定失败 → 自动再重载一次
 edit_table 'j.update({"u%d@example.com" % i: "US-D" for i in range(2, 10)})'
 touch "$R/reload_conflict_once"; n0=$(reloads)
@@ -988,7 +1012,7 @@ edit_table '[j.pop("u%d@example.com" % i) for i in range(2, 10)]'
 run cca router sync -y >/dev/null 2>&1
 
 fi
-if sect 8c; then
+if sect 8c after 3; then
 # 8c. 内核落后于运行配置文件（文件重新生成过、内核还没重新加载；真实路由器上遇到过）：内核的 CCA-1 里没有 US-A，文件里有。
 #     不能只看文件的结构就当作不用重载：先改为 REJECT，问过再重载一次（同步、启动前核对都一样）
 cp "$R/core.yaml" "$T/core.snap"
@@ -1013,7 +1037,7 @@ out=$(run cca router sync 2>&1); rc=$?
 ok "（还原）内核和运行配置文件一致了：经 API 切回 US-A，不重载" '[ $rc -eq 0 ] && [ "$(sel CCA-1)" = US-A ] && [ "$(reloads)" = "$n0" ]'
 
 fi
-if sect 9; then
+if sect 9 after 3; then
 # 9. OpenClash 升级/重装：钩子丢了、重启后没有端口池
 cp pristine_overwrite.sh "$R/etc/openclash/custom/openclash_custom_overwrite.sh"
 cp "$R/etc/openclash/config/custom.yaml" "$RC"; printf '7890\n7891\n7892\n7893\n7895\n9090\n' > "$R/listening"; rm -f "$R"/sel/CCA-*
@@ -1024,7 +1048,7 @@ run CCA_TTY="$(ans y)" cca @alice --version >/dev/null 2>&1; rc=$?
 ok "启动时发现端口池不在：征得同意后重载，补回钩子，正常启动" '[ $rc -eq 3 ] && [ "$(nl_)" = 8 ] && [ "$(sel CCA-1)" = US-A ] && grep -q ">>> cca >>>" "$R/etc/openclash/custom/openclash_custom_overwrite.sh"'
 
 fi
-if sect 10; then
+if sect 10 after 3; then
 # 10. OpenClash 启动时由钩子注入端口池（不额外重载）
 cp "$R/etc/openclash/config/custom.yaml" "$R/tmp/custom.yaml"
 grep -v '^\. /usr/share\|LOG_OUT' "$R/etc/openclash/custom/openclash_custom_overwrite.sh" > ow_run.sh
@@ -1032,13 +1056,10 @@ env CCA_ROOT="$R" CCA_T="$T" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin" /bin
 ok "钩子：启动时把 8 个槽位注入配置，CCA-1 默认 US-A" '[ "$(ruby -ryaml -e "c=YAML.load_file(ARGV[0]); print c[\"listeners\"].size" "$R/tmp/custom.yaml")" = 8 ] && ruby -ryaml -e "c=YAML.load_file(ARGV[0]); exit(c[\"proxy-groups\"].find { |g| g[\"name\"]==\"CCA-1\" }[\"proxies\"][0]==\"US-A\" ? 0 : 1)" "$R/tmp/custom.yaml"'
 
 fi
-if sect 10a; then
+if sect 10a after 3; then
 # 10a. 路由器上给节点改了名：按服务器地址认出来，可选节点和账号表跟着改；认不出时交互让用户选一个代替。
 #      运行配置文件被删了：切换节点照常，要调整端口池时征得同意后重启 OpenClash（这一节结束时整个还原）
 cp -R "$R" "$T/router.snap"; cp "$H/.cca/config.json" "$T/config.snap"; cp "$H/.cca/accounts.json" "$T/accounts.snap"
-SRC="$R/etc/openclash/config/custom.yaml"
-oc_restart() { env CCA_ROOT="$R" CCA_T="$T" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh "$R/etc/init.d/openclash" restart; }
-node_rn() { sed -i '' "s/{name: $1, type: ss, server: $2,/{name: $3, type: ss, server: $4,/" "$SRC"; }   # 改 OpenClash 自己的配置里节点的名字、地址
 ok "选可选节点时记下了各节点的地址摘要（config.json 里只有摘要，没有服务器地址）" 'cfgok "sorted(c[\"node_ids\"]) == [\"US-A\", \"US-B\", \"US-C\", \"US-D\"] and len(set(c[\"node_ids\"].values())) == 4" && ! grep -q "192.0.2.2" "$H/.cca/config.json"'
 out=$(run cca router nodes 2>&1)
 ok "cca router nodes：只列名字" 'printf "%s" "$out" | grep -qx US-A && printf "%s" "$out" | grep -qx HK-A && ! printf "%s" "$out" | grep -q "192.0.2"'
@@ -1101,13 +1122,12 @@ ok "运行配置文件被删了、账号的节点刚写进 OpenClash 的配置�
 rm -rf "$R"; cp -R "$T/router.snap" "$R"; cp "$T/config.snap" "$H/.cca/config.json"; cp "$T/accounts.snap" "$H/.cca/accounts.json"
 
 fi
-if sect 10a2; then
+if sect 10a2 after 3; then
 # 10a2. ShellCrash（juewuy/ShellCrash）：自动认出在跑的是它（OpenClash 也装着但没在跑）；端口池在它启动时由 task/bfstart
 #       里的一行钩子注入（订阅配置一个字节不动），热加载经它主目录里的链接（mihomo 不肯重载 /tmp 里的文件）。这一节结束时整个还原
 rm -rf "$T/router.snap"; cp -R "$R" "$T/router.snap"; cp "$H/.cca/config.json" "$T/config.snap"; cp "$H/.cca/accounts.json" "$T/accounts.snap"
 cp -R "$T/shellcrash/." "$R/"; echo CrashCore > "$R/core"
-SCD="$R/etc/ShellCrash"; SCR="$R/tmp/ShellCrash/config.yaml"; cp "$SCD/yamls/config.yaml" "$T/sc_base.orig"
-sc_restart() { env CCA_ROOT="$R" CCA_T="$T" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh "$SCD/start.sh" restart; }
+cp "$SCD/yamls/config.yaml" "$T/sc_base.orig"
 scl() { ruby -ryaml -e 'c = YAML.load_file(ARGV[0]); print((c["listeners"] || []).count { |l| l["name"].to_s.start_with?("cca-") })' "$SCR" 2>/dev/null || echo -; }
 sc_restart
 ok "（前提）ShellCrash 照常启动：还没有 cca 的钩子，运行配置里没有端口池，用户自己的启动前任务照跑" '[ "$(scl)" = 0 ] && ! grep -qx 7901 "$R/listening" && grep -q "TASK 201" router.log'
@@ -1172,17 +1192,8 @@ ok "下一版 ShellCrash 上 cca router uninstall：configs/task/bfstart 只删 
 rm -rf "$R"; cp -R "$T/router.snap" "$R"; cp "$T/config.snap" "$H/.cca/config.json"; cp "$T/accounts.snap" "$H/.cca/accounts.json"
 
 fi
-if sect 10c; then
+if sect 10c after 3; then
 # 10c. 第三方 API 账号：直连 / 走节点；key 存钥匙串，经 apiKeyHelper 交给 Claude Code（不进命令行，也不进环境变量）
-kcd() { ls -d "$T/keychain/${2:-cca-api-}$1-"* 2>/dev/null | head -n 1; }   # 钥匙串里这个账号的条目（目录里一个服务商一个文件）[服务名前缀]
-kc() { local d; d=$(kcd "$1" "${2:-}"); [ -n "$d" ] && cat "$d"/* 2>/dev/null; }
-kch() { local d; d=$(kcd "$1"); [ -n "$d" ] && ls "$d"; }   # 存它的服务商（接口的域名）
-lastline() { grep "^$1: " "${2:-claude.log}" | tail -n 1; }   # [日志]
-lastenv() { grep "^ENV: " claude.log | tail -n 1; }   # 最后一次启动 claude 的环境变量那一行
-hookless() {   # hookless "ARGS 那一行" 账号目录：--settings 是记下会话的 hook（只有 SessionStart 回调 cca _session-start 这个账号目录名）时打印去掉它的那一行，别的打印 BAD。cca 自己的「做完了 / 在等你」那三个钩子（这台 Mac 上弹通知时带着）先去掉
-	"$TESTBIN" fx hookless "$1" "$(basename "$2")"   # 三层都没有别的键、别的项；command 照 shlex 拆开，第一段（cca 的路径）不看：目录名没有要引的字符时不带引号（和 shlex.quote 一样）
-}
-S1=sk-test-AAAA1111; S2=sk-test-BBBB2222; S3=sk-test-CCCC3333
 : > ssh.log; : > "$T/env.log"; rm -f "$T/security.stdin"
 out=$(run CCA_TTY="$(ans kimi https://api.example.com/anthropic/ "$S1" kimi-k2 '')" cca add api 2>&1); rc=$?
 ok "add api：表里是对象（地址去掉末尾的 /，带 id，没有 key），直连不占端口、不同步路由器" '[ $rc -eq 0 ] && "$TESTBIN" check -f "j=$H/.cca/accounts.json" -f "c=$H/.cca/config.json" "e=j[\"kimi\"]; e==dict(base_url=\"https://api.example.com/anthropic\", model=\"kimi-k2\", node=\"\", id=\"kimi\") and \"kimi\" not in c[\"ports\"]" && ! grep -q "sh -s" ssh.log && printf "%s" "$out" | grep -q "已添加第三方 API 账号 kimi"'
@@ -1206,6 +1217,16 @@ api_inherited_env_ok() {
 ok "API 账号启动：继承来的接口地址、凭证、模型、云厂商开关和代理都不带进去，并提示" 'api_inherited_env_ok'
 ok "API 账号启动：地址、模型、关遥测经 --settings 的 env 传；apiKeyHelper 回调 cca 取到钥匙串里的 key" 'lastline SETTINGS | grep -qF "\"ANTHROPIC_BASE_URL\": \"https://api.example.com/anthropic\"" && lastline SETTINGS | grep -qF "\"ANTHROPIC_MODEL\": \"kimi-k2\"" && lastline SETTINGS | grep -qF "\"ANTHROPIC_DEFAULT_HAIKU_MODEL\": \"kimi-k2\"" && lastline SETTINGS | grep -qF "\"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\": \"1\"" && [ "$(lastline HELPER)" = "HELPER: rc=0" ] && [ "$(cat "$T/claude.key")" = "$S1" ]'
 ok "API 账号启动：直连检测接口，不做 claude.ai 出口检测，不走官方登录、不同步路由器；key 不出现在任何日志和命令行里" '! grep -q "sh -s" ssh.log && grep -q "CURL api direct https://api.example.com/anthropic" curl.log && [ "$(grep -c "cdn-cgi/trace" curl.log)" = "$n_trace" ] && [ "$(grep -c "ARGS: auth login" claude.log)" = "$n_login" ] && ! grep -q "$S1" claude.log "$T/env.log" security.log ssh.log curl.log open.log'
+fi
+if sect 10c.end after 10c; then
+# 后面几节从这里起（不测什么）：Claude 的 alice 是 Max 5x、身份 u-alice，查过一次用量（有缓存）；kimi 的 key 是 $S3（10f.api 查它和 Codex 的 kimi 各用各的）
+AJ="$AD/claude/.claude.json"; KAD=$(ls -d "$H"/.cca/accounts/kimi-*); AAID=$(basename "$AD")
+setoa "$AJ" organizationType=claude_max organizationRateLimitTier=default_claude_max_5x accountUuid=u-alice
+canned alice@example.com 13 41; run cca usage alice >/dev/null 2>&1
+run CCA_TTY="$(ans "$S3")" cca key kimi >/dev/null 2>&1
+fi
+if sect 10c.set after 10c; then
+# 账号的设置：--settings 带什么、共享的 settings.json 里不能有的、shell 里继承来的、信任、登录态
 out=$(run CCA_TTY="$(ans)" ANTHROPIC_BASE_URL=http://evil.invalid cca @alice --version 2>&1); rc=$?
 ok "官方账号：shell 里继承的 ANTHROPIC_BASE_URL 不带进去（否则登录 token 会发到别的地址）；--settings 里只有记下会话的 hook（没有 env、apiKeyHelper）" '[ $rc -eq 3 ] && lastenv | grep -q "ANTHROPIC_BASE_URL=unset" && lastenv | grep -q "BROWSER=$H/.cca/bin/open-url" && [ "$(lastline SETTINGS)" = "SETTINGS: env=null" ] && [ "$(hookless "$(lastline ARGS)" "$(ls -d "$H"/.cca/accounts/alice-example-com-*)")" != BAD ] && printf "%s" "$out" | grep -q "屏蔽环境里继承的 ANTHROPIC_BASE_URL"'
 # Claude 默认只把这个账号自己的目录（~/.cca/accounts 下）加成工作目录，不是整个 ~/.cca；登录凭证和浏览器资料不管在不在工作目录里都挡住
@@ -1227,9 +1248,6 @@ run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; a2=$(lastline ARGS)
 ok "第三方 API 账号同样只放开它自己的目录和共享目录（在 --settings 前面）；config.json 的 claude_add_dir 设成 false 就不加" 'printf "%s" "$a1" | grep -qF "ARGS: --add-dir=${KAD} $SD $P1 --settings {" && [ "$(hookless "$a2" "$AAD")" = "ARGS: --version" ]'
 # Claude Code 2.1.329 起，没信任过的 --add-dir 目录每次启动都要问一遍（Adding a new directory，回答只管这一次会话）：启动前的
 # py sync 在 projects 里给交给它的每个目录记上 hasTrustDialogAccepted，账号的 .claude.json（Claude Code 读的那份）和主目录的都有
-trust_ok() {   # trust_ok .claude.json 目录…：每个目录在 projects 里都是 {"hasTrustDialogAccepted": true, …}
-	"$TESTBIN" check 'p=json.load(open(argv[0])).get("projects", {}); all(isinstance(p.get(d), dict) and p[d].get("hasTrustDialogAccepted") is True for d in argv[1:])' "$@"
-}
 tdirs=${SD//--add-dir=/}
 ok "启动前给交给 Claude Code 的每个 --add-dir 记上信任过（不然每次启动都要一个个确认）：官方账号、第三方 API 账号各自的 .claude.json 和主目录的 ~/.claude.json 里都有；claude_add_dir 关掉那一次不删" 'trust_ok "$AAD/claude/.claude.json" "$AAD" $tdirs && trust_ok "$KAD/claude/.claude.json" "$KAD" $tdirs && trust_ok "$H/.claude.json" "$AAD" "$KAD" $tdirs && ! trust_ok "$H/.claude.json" "$H/.claude"'
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c['cost'] = False"
@@ -1312,6 +1330,8 @@ mkdir -p "$T/proj/.claude"; printf '{"env": {"ANTHROPIC_BASE_URL": "https://api.
 out=$(cd "$T/proj" && run CCA_TTY="$(ans y)" cca settings fix 2>&1); rc=$?
 ok "项目设置里的 cca settings fix 不改：照实说是哪份文件、要手动删" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "项目设置 " && printf "%s" "$out" | grep -qF "/proj/.claude/settings.local.json 里设置了第三方 API（env.ANTHROPIC_BASE_URL）。" && printf "%s" "$out" | grep -qF "删掉这几项再启动" && grep -q ANTHROPIC_BASE_URL "$T/proj/.claude/settings.local.json" && ! ls "$H/.claude" | grep -q cca-backup'
 rm -rf "$T/proj" "$T/dotfiles"
+fi
+if sect 10c.key after 10c; then
 edit_table "j['kimi']['key'] = '$S2'"
 rm -f "$T/claude.key"; n_find=$(grep -c "find-generic-password" security.log)
 run CCA_TTY="$(ans)" cca @kimi --version >/dev/null 2>&1; rc=$?
@@ -1392,7 +1412,6 @@ ok "走节点的 API 账号改了两次别名：端口不变（7902 空出来了
 run CCA_TTY="$(ans y)" cca rm edge3 >/dev/null 2>&1
 # 官方账号记一把 API key 备查（cca key 账号）：钥匙串里单独的条目（cca-ref-账号目录名，账户名 reference），cca 绝不拿它启动；
 # --show 原样打出来（App 的「显示」「复制」经管道读它），--forget 删掉（先问）
-R1=sk-ant-api03-REFtest0123456789abcdWXYZ; R2=sk-ant-api03-REFtest9876543210zyxwQRST
 AAID=$(basename "$(ls -d "$H"/.cca/accounts/alice-example-com-*)")
 : > "$T/env.log"; rm -f "$T/security.stdin" "$T/claude.key"
 out=$(run CCA_TTY="$(ans "$R1")" cca key alice 2>&1); rc=$?
@@ -1440,16 +1459,8 @@ run CCA_KEYSTORE=file CCA_TTY="$(ans y)" cca rm kf >/dev/null 2>&1; rc=$?
 ok "密钥文件：删掉第三方 API 账号，它的 key 文件一起删" '[ $rc -eq 0 ] && [ ! -e "$KFA" ] && ! grep -q "\"kf\"" "$H/.cca/accounts.json"'
 
 fi
-if sect 10d; then
+if sect 10d after 10c; then
 # 10d. 订阅用量：经每个官方账号自己的出口，让 Claude Code 自己查（get_usage），查不到时显示缓存；菜单里附上最近一次的
-setoa() {   # setoa .claude.json 字段=值…：改 oauthAccount（套餐、accountUuid）
-	"$TESTBIN" edit --indent 2 j="$1" 'oa = j.setdefault("oauthAccount", {}); [oa.update([kv.split("=", 1)]) for kv in argv]' "${@:2}"
-}
-canned() {   # canned 邮箱 5小时% 本周% [订阅] [额外的窗口 JSON]：假 claude 给这个账号的 get_usage 回应
-	mkdir -p "$T/usage"
-	# 5 小时的窗口 2 小时 13 分 30 秒以后重置，本周的 3 天 5 小时以后；seven_day_opus、seven_day_sonnet 是 null；额外的窗口并进 rate_limits
-	"$TESTBIN" fx claude-usage "$T/usage/$1.json" "$2" "$3" "${4:-max}" "${5:-}"
-}
 AD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); AJ="$AD/claude/.claude.json"
 setoa "$AJ" organizationType=claude_max organizationRateLimitTier=default_claude_max_5x accountUuid=u-alice
 run CCA_TTY="$(ans bob@example.com '' 2)" cca add >/dev/null 2>&1
@@ -1467,7 +1478,6 @@ ok "cca usage：每个账号经自己的端口、用自己的配置目录无界�
 out=$(run cca usage --json 2>/dev/null)
 ok "cca usage --json：stdout 只有 JSON（套餐、各窗口、数据来源、跳过的第三方 API 账号）" 'printf "%s" "$out" | "$TESTBIN" check -f d=- "a={x[\"account\"]: x for x in d[\"accounts\"]}; a[\"alice@example.com\"][\"five_hour\"][\"utilization\"]==13 and a[\"alice@example.com\"][\"plan\"]==\"Max\" and a[\"bob@example.com\"][\"source\"]==\"live\" and a[\"bob@example.com\"][\"seven_day_sonnet\"][\"utilization\"]==60 and d[\"skipped_api_accounts\"]==[\"kimi\"] and \"reset_credits\" not in a[\"alice@example.com\"]"'
 cp "$AD/usage.json" "$T/alice.usage.keep"
-fable='"model_scoped": [{"display_name": "Fable", "utilization": 6, "resets_at": "2099-01-01T00:00:00Z"}], "weekly_scoped_shares": [{"limit_index": 1, "used_percent_of_weekly": 3, "allowance_percent_of_weekly": 50}]'
 canned alice@example.com 13 41 max "{$fable, \"limits\": [{\"kind\": \"weekly_all\", \"scope\": null}, {\"kind\": \"weekly_scoped\", \"scope\": {\"model\": {\"id\": null, \"display_name\": \"Fable\"}}}]}"
 out=$(run cca usage alice --json 2>/dev/null)
 canned alice@example.com 13 41 max "{$fable, \"limits\": null}"
@@ -1609,7 +1619,7 @@ ok "3.7.6 启动的会话里的状态栏命令（cca _claude-statusline）：什
 run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
 
 fi
-if sect 10e; then
+if sect 10e after 10c; then
 # 10e. 不用路由器、只用直连的第三方 API 账号
 H4="$T/home4"; mkdir -p "$H4/.claude"
 r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
@@ -1631,13 +1641,9 @@ r4 CCA_TTY="$(ans y)" cca rm erin@example.com >/dev/null 2>&1
 cp -p "$T/h4.config.json" "$H4/.cca/config.json"; rm -f "$H4/.cca/core/nodes.json"
 
 fi
-if sect 10f; then
+if sect 10f after 10c.end; then
 # 10f. Codex 账号：单独的账号表 codex.json，和 Claude 账号共用端口池；每个账号一个 CODEX_HOME，~/.codex 里白名单上的
 # 条目共享；登录经 codex 的 app-server、在账号专属的浏览器里；用量经 app-server 查
-X="$H/.codex"; CX="$H/.cca/codex.json"
-clast() { lastline "$1" codex.log; }
-cedit() { edit_table "$1" "$CX"; }
-ckc() { kc "$1" cca-codex-api-; }
 ok "（准备）只有 Claude 账号时 config.json 里没有 codex 一节" '[ "$(cfgv "\"codex\" in c")" = False ]'
 rm -f "$H/.local/bin/cxa"; out0=$(run cca ls 2>&1)   # 模拟以前装的 cca：那时还没有 cxa
 [ -e "$H/.local/bin/cxa" ] || [ -L "$H/.local/bin/cxa" ] && cx0=yes || cx0=no
@@ -1672,6 +1678,9 @@ ok "会话里写的共享内容回到 ~/.codex：改 config.toml 不断链接，
 ok "会话库里的路径改写到 ~/.codex（账号删了也找得到）" '[ "$(sqlite3 "$X/state_5.sqlite" "select count(*) from threads where rollout_path like '"'"'$X/sessions/%'"'"'")" = 1 ] && [ "$(sqlite3 "$X/state_5.sqlite" "select count(*) from threads where rollout_path like '"'"'$H/.cca/%'"'"'")" = 0 ]'
 m=$(run CCA_TTY="$(ans q)" cca codex 2>&1)
 ok "cca codex 菜单：标题是 ChatGPT，账号已登录；cca 的菜单里没有 Codex 账号" 'printf "%s" "$m" | grep -q "选择 ChatGPT 账号" && printf "%s" "$m" | grep -qE "1\. alice@example.com +已登录 +US-B" && printf "%s" "$m" | grep -q "a      添加新账号"'
+cx_clean() { ! grep -rqF -e at-SECRET -e rt-SECRET --exclude auth.json "$H/.cca" && ! grep -qF -e at-SECRET -e rt-SECRET "$T/env.log" codex.log curl.log security.log open.log; }   # token 没漏出来：下面几份各自跑完都查
+fi
+if sect 10f.login after 10f; then
 n_args=$(grep -c "^ARGS: " codex.log)
 for bad in 'chatgpt_base_url = "https://evil.invalid"' 'model_provider = "evil"' 'cli_auth_credentials_store = "keyring"' 'profile = "p1"
 [profiles.p1]
@@ -1779,6 +1788,9 @@ rm -f "$T/codex_noflags" "$H/.cca/codex/probe.json"
 ok "codex 不认识要关的开关时（删掉了）就不加 --disable（否则它直接报错退出）；按 codex 程序缓存，不每次都问" '[ $rc -eq 3 ] && clast ARGS | grep -qx "ARGS: --no-daemon --version" && [ "$(grep -c "FEATURES list" codex.log)" -ge 1 ]'
 n_f=$(grep -c "FEATURES list" codex.log); run CCA_TTY="$(ans)" cca codex @alice --version >/dev/null 2>&1; run CCA_TTY="$(ans)" cca codex @alice --version >/dev/null 2>&1
 ok "（探测结果按 codex 程序缓存）" '[ "$(grep -c "FEATURES list" codex.log)" = $((n_f + 1)) ]'
+ok "Codex 的 access / refresh token 从没出现在 cca 写的文件、日志和命令行里（登录、登录密码、邮箱里的验证码、服务器上登录、探测）" 'cx_clean'
+fi
+if sect 10f.note after 10f; then
 # 通知（docs/dev/remote.md「Codex、Antigravity 的通知」）：交互的会话带上 -c notify（Codex 一轮做完了起 cca _remote-hook --codex：
 # 这台 Mac 上弹一个，在会话宿主里时推给接着它的各处）；放进宿主时再让它把在等你的那几种写成终端的通知序列（tui.*，宿主认出来推）。
 # 打印、子命令、--version 不带；config.json 的 popup 是 false、又不在宿主里时不带
@@ -1873,6 +1885,9 @@ rm -f "$T/codex_perm" "$H/.cca/codex/probe.json"
 out=$(run CCA_TTY="$(ans)" cca codex @alice exec hi 2>&1); cg9=$(clast ARGS)
 ok "Codex 的凭证防护：codex 不认权限配置时（旧版本：选一份没定义的也照常运行）不加也不说；探测结果里 perm 是 false" '[ "$cg9" = "$CXF exec hi" ] && ! printf "%s" "$out" | grep -q "没给 Codex 挡住" && "$TESTBIN" check -f "j=$H/.cca/codex/probe.json" "j[\"perm\"] is False"'
 rm -f "$H/.cca/codex/probe.json"
+ok "Codex 的 access / refresh token 从没出现在 cca 写的文件、日志和命令行里（通知、凭证防护）" 'cx_clean'
+fi
+if sect 10f.api after 10f; then
 # 第三方 API 账号（Codex）：兼容 Responses 接口；key 存钥匙串，经 auth.command 回调 cca 取（不进命令行、环境变量）
 : > "$T/env.log"; rm -f "$T/security.stdin" "$T/codex.key"
 out=$(run CCA_TTY="$(ans kimi https://api.example.com/v1/ "$S1" kimi-k2 '')" cca codex add api 2>&1); rc=$?
@@ -1884,22 +1899,9 @@ cedit 'j["kimi"]["env"] = {"X": "1"}'
 out=$(run cca codex @kimi --version 2>&1 </dev/null); rc=$?
 cedit 'j["kimi"].pop("env")'
 ok "Codex 第三方 API 账号没有 env 字段（说明能用的字段）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "不认识的字段 env"'
+fi
+if sect 10f.use after 10f.api; then
 # 用量
-ccanned() {   # ccanned 邮箱 5小时% 本周% [套餐] [剩余重置次数]：假 app-server 给这个账号的 account/rateLimits/read 回应；
-	            # 不给剩余重置次数就是旧版本的 codex（回应里没有 rateLimitResetCredits）
-	mkdir -p "$T/codex_usage"
-	"$TESTBIN" edit --or-empty j="$T/codex_usage/$1.json" 'five, week, plan, resets = int(argv[0]), int(argv[1]), argv[2], argv[3]
-now = int(time.time())
-rl = {"limitId": "codex", "primary": {"usedPercent": five, "windowDurationMins": 300, "resetsAt": now + 2 * 3600 + 13 * 60 + 30},
-      "secondary": {"usedPercent": week, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400 + 5 * 3600},
-      "credits": {"hasCredits": True, "unlimited": False, "balance": "12.5"}, "planType": plan}
-other = {"limitId": "codex_other", "limitName": "GPT-5-Pro", "primary": None,
-         "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": now + 86400 * 2}}
-j = {"rateLimits": rl, "rateLimitsByLimitId": {"codex": rl, "codex_other": other}}
-j.update({"rateLimitResetCredits": {"availableCount": int(resets), "credits": [
-        {"id": "rc-%d" % i, "resetType": "codexRateLimits", "status": "available", "grantedAt": now - 86400,
-         "expiresAt": now + 30 * 86400, "title": None, "description": None} for i in range(int(resets))]}} if resets else {})' "$2" "$3" "${4:-plus}" "${5:-}"
-}
 ccanned alice@example.com 13 41 pro 2; n_usage=$(grep -c "^USAGE: " claude.log)
 out=$(run COLUMNS=160 cca codex usage 2>&1); rc=$?
 ok "cca codex usage：经账号的端口让 codex 的 app-server 查（不发模型请求），表里有套餐（叫法和 codex 的 /status 一样，pro 是 Pro 200）、5 小时、本周，备注里先写剩余的重置次数，再是别的额度和 credits；第三方 API 账号不查" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "alice@example.com +Pro 200 +13% 2小时1[0-9]分后 +41% (今天|明天|周.) [0-9:]+" && printf "%s" "$out" | grep -qE "剩余重置 2 次（最早 [0-9]+ 月 [0-9]+ 日过期）；GPT-5-Pro 本周 30%；credits 余额 12.5" && printf "%s" "$out" | grep -q "第三方 API 账号没有订阅用量，不查：kimi" && grep -q "RPC rateLimits email=alice@example.com https_proxy=http://192.0.2.10:7902" codex.log && [ "$(grep -c "^USAGE: " claude.log)" = "$n_usage" ]'
@@ -1928,7 +1930,7 @@ rm -f "$T/codex_usage/hang"
 ok "codex 查用量卡住：到时间就结束（不会一直等），显示缓存" 'printf "%s" "$out" | grep -q "查询超时" && [ $((t1 - t0)) -lt 15 ]'
 # 登录凭证失效（改过密码、在别处退出过）：本地的 auth.json 还在，cca 算的还是已登录，查用量时 codex 才说
 printf 'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.' > "$T/codex_usage/rpc_error"
-out=$(run COLUMNS=200 cca codex usage alice 2>&1); js=$(run cca codex usage alice --json 2>/dev/null); printf '%s' "$js" > "$T/usage_auth.json"
+out=$(run COLUMNS=200 cca codex usage alice 2>&1); js=$(run cca codex usage alice --json 2>/dev/null); printf '%s' "$js" > "$GF/usage_auth.json"
 ok "codex 说 token 刷新不了：原因是 auth（登录已失效，说清楚怎么重新登录），用缓存顶上" 'printf "%s" "$out" | grep -q "登录已失效" && printf "%s" "$out" | grep -q "cca codex login " && printf "%s" "$js" | "$TESTBIN" check -f d=- "a=d[\"accounts\"][0]; a[\"error_code\"]==\"auth\" and a[\"source\"]==\"cache\" and \"revoked\" in a[\"error_detail\"]"'
 out=$(runev CCA_GRANT="reset_credit:${CD##*/}" cca codex reset alice --json 2>&1); rc=$?
 ok "重置额度遇到登录失效：说要登录（App 给重新登录的按钮），不说可能用掉了一次" '[ $rc -ne 0 ] && evq "e.get(\"ev\") == \"fail\" and e.get(\"code\") == \"not_logged_in\" and \"可能已经用掉\" not in e.get(\"message\", \"\")"'
@@ -1962,7 +1964,9 @@ out=$(run cca reset alice 2>&1); rc=$?; out2=$(run cca codex reset kimi 2>&1); r
 ok "cca reset：只有 ChatGPT 账号能重置额度；第三方 API 账号没有额度可以重置" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "只有 ChatGPT 账号能重置额度" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "第三方 API 账号，没有额度可以重置"'
 ok "cca codex reset：成功、不重置、出错退出，临时目录都清掉了（~/.cca 下没有 usage.*）" '[ -z "$(ls -d "$H"/.cca/usage.* 2>/dev/null)" ]'
 ccanned alice@example.com 13 41 pro 2
-ok "Codex 的 access / refresh token 从没出现在 cca 写的文件、日志和命令行里（cca 只从 id_token 读邮箱和套餐）" '! grep -rqF -e at-SECRET -e rt-SECRET --exclude auth.json "$H/.cca" && ! grep -qF -e at-SECRET -e rt-SECRET "$T/env.log" codex.log curl.log security.log open.log'
+ok "Codex 的 access / refresh token 从没出现在 cca 写的文件、日志和命令行里（cca 只从 id_token 读邮箱和套餐）" 'cx_clean'
+fi
+if sect 10f.app after 10f; then
 # 网页版、桌面 App 和启动器
 : > open.log; rm -f "$T/clipboard"
 run CCA_TTY="$(ans)" cca codex web alice >/dev/null 2>&1
@@ -1973,7 +1977,6 @@ ok "cca codex billing：用账号专属的浏览器打开 OpenAI 控制台的账
 : > open.log
 out=$(run CCA_TTY="$(ans)" cca codex limit-resets alice 2>&1); rc=$?
 ok "cca codex limit-resets：ChatGPT 账号的次数在 usage 里，不打开浏览器" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "重置次数和到期日在 cca codex usage 里" && [ ! -s open.log ]'
-L="$H/Applications"
 ok "启动器：Codex 账号是「ChatGPT 别名」，和 Claude 账号的「Claude 别名」各管各的" '[ -x "$L/ChatGPT alice.app/Contents/MacOS/cca-launcher" ] && grep -q "codex app" "$L/ChatGPT alice.app/Contents/MacOS/cca-launcher" && [ -d "$L/Claude alice.app" ] && plutil -extract CFBundleIdentifier raw "$L/ChatGPT alice.app/Contents/Info.plist" | grep -q "^local.cca.launcher.codex.alice-example-com-"'
 run cca app --launchers >/dev/null 2>&1; run cca codex app --launchers >/dev/null 2>&1
 ok "启动器：两边各自重新生成时不删对方的" '[ -d "$L/ChatGPT alice.app" ] && [ -d "$L/Claude alice.app" ]'
@@ -1993,14 +1996,16 @@ ok "打开前比对（Codex 账号一样）：ChatGPT App 和浏览器的时区�
 sed -i '' '/system_proxy_fallback = false/d' "$X/config.toml"; nf=$(grep -c "FEATURES disable system_proxy_fallback" codex.log)
 out=$(runev CCA_GRANT=codex_fallback_off cca codex app alice 2>&1); rc=$?
 ok "图形界面：同意之后带着授权重跑：用 codex 自己的命令关掉它，照常打开 ChatGPT App" '[ $rc -eq 0 ] && [ "$(grep -c "FEATURES disable system_proxy_fallback" codex.log)" = $((nf + 1)) ] && grep -q "system_proxy_fallback = false" "$X/config.toml" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"opened\""'
-cp "$T/fakerun/Contents/MacOS/Claude" "$T/fakerun/Contents/MacOS/ChatGPT"   # 和上面假的 Claude App 进程一样，换个名字
-"$T/fakerun/Contents/MacOS/ChatGPT" --user-data-dir="$CD/desktop" --x & FAKEPID=$!
+fakerun ChatGPT --user-data-dir="$CD/desktop" --x
 sleep 0.5; n_open=$(grep -c "user-data-dir=$CD/desktop" open.log)
 out=$(run CCA_TTY="$(ans)" cca codex app alice 2>&1); rc=$?
 out2=$(run CCA_TTY="$(ans y)" cca codex rm alice 2>&1); rc2=$?
 alive=0; kill -0 "$FAKEPID" 2>/dev/null && alive=1
 kill $FAKEPID 2>/dev/null; wait $FAKEPID 2>/dev/null
 ok "ChatGPT App：已有实例缺少正确代理或启动记录时拒绝激活，不杀进程；开着时不能删账号" '[ $rc -ne 0 ] && [ "$alive" = 1 ] && printf "%s" "$out" | grep -q "启动记录" && [ "$(grep -c "user-data-dir=$CD/desktop" open.log)" = "$n_open" ] && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "ChatGPT App 还开着"'
+ok "Codex 的 access / refresh token 从没出现在 cca 写的文件、日志和命令行里（网页版、账单页、App）" 'cx_clean'
+fi
+if sect 10f.line after 10f.api; then
 # Codex：每回答完一轮 Codex 起 notify，状态栏开着时 cca 在里面加上 --run 账号目录名 进程号；cca 照会话记录（~/.codex/sessions 下这个对话的
 # rollout，只算这次运行开始以后的请求）按价格表折成本次。Codex 自己的状态栏（tui.status_line）0.163.0 起带上上下文用了多少、窗口多大和 5 小时、每周的额度；用户自己配了底栏的不加
 cx_roll() {   # cx_roll 对话 输入 输出：往这个对话的 rollout 里加一次请求（时间是现在；没有这个文件时先写开头那两行，模型是 gpt-5.3-codex）
@@ -2089,6 +2094,9 @@ rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
 ok "放进会话宿主的会话（远程会话开着、在终端里）：_gui state 账号的 cli.hosted 是 {这个会话的编号: 0.7}，cca remote list --json 里这个会话的 usd 是 0.7，cca remote list 那一行带「本次 \$0.70」" '"$TESTBIN" check -f "s=$T/slh_st.json" -f "l=$T/slh_ls.json" "loc=[x for x in l[\"sessions\"] if x[\"where\"] == \"local\"]; h=[a[\"cli\"].get(\"hosted\") for a in s[\"tools\"][1][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")]; len(loc) == 1 and loc[0].get(\"usd\") == 0.7 and h == [{loc[0][\"id\"]: 0.7}]" && printf "%s" "$slh_txt" | grep -qF "本次 \$0.70"'
 rm -f "$T/codex_notify" "$T/slh_st.json" "$T/slh_ls.json" "$T/sl.log" "$T/sl.done" "$H"/.codex/sessions/*/*/*/rollout-*-0199c0de-0000-7000-8000-00000000c00?.jsonl   # 写的会话记录不留给后面统计折合金额的几节
 cat "$T/codex.log" >> "$T/slc-codex.keep"; mv "$T/slc-codex.keep" "$T/codex.log"
+ok "Codex 的 access / refresh token 从没出现在 cca 写的文件、日志和命令行里（状态栏、会话宿主）" 'cx_clean'
+fi
+if sect 10f.resume after 10f.api; then
 # 跨账号续接（docs/dev/accounts.md「Codex 的跨账号续接」）：Codex 0.168 起 resume / fork 的列表、--last 里没有别的账号的会话。没写是哪个会话时
 # cca 问 app-server 有哪些（thread/list，带和不带 currentAccountOnly 各一次），有别的账号的就自己列出来：自己的 resume，别的账号的 fork
 mv "$T/codex.log" "$T/slc-codex.keep"; : > "$T/codex.log"
@@ -2143,6 +2151,9 @@ xr_pty '\033'; xr2=$(grep -c "^ARGS: .* resume" codex.log)
 ok "codex resume 的列表在真的终端里：↓ 一个、翻一页（24 行的终端一页 17 个）、回车，选中第 19 个；画面里只有当前这一屏（最后一个没画出来过），说在第几个、一共几个；Esc 取消，不启动 Codex" '[[ "$xr1" == *" resume $(xr 28)" ]] && grep -q "第 19 个，共 41 个" "$T/xr1.log" && ! grep -q "会话 49" "$T/xr1.log" && grep -q "✓ .*会话 28" "$T/xr1.log" && [ "$xr2" = 0 ] && grep -q "已取消" "$T/xr.log"'
 rm -f "$T"/xr-*.jsonl "$T/xr.log" "$T/xr1.log" "$T/xr.done" "$T/codex_threads.json" "$T/codex_version" "$T/codex_nosession" "$H/.cca/codex/probe.json"
 cat "$T/codex.log" >> "$T/slc-codex.keep"; mv "$T/slc-codex.keep" "$T/codex.log"
+ok "Codex 的 access / refresh token 从没出现在 cca 写的文件、日志和命令行里（resume / fork）" 'cx_clean'
+fi
+if sect 10f.end after 10f.api; then
 # 删除：退出登录、删账号目录（同一个邮箱的 Claude 账号不受影响），端口回收；会话还在
 rm -f "$H/.local/bin/cxa"; printf '#!/bin/sh\necho mine\n' > "$H/.local/bin/cxa"; chmod 755 "$H/.local/bin/cxa"   # 别人的 cxa
 out=$(run CCA_TTY="$(ans dave@example.com '' 3)" cca codex add 2>&1)
@@ -2163,15 +2174,12 @@ mkdir -p "$H/.cca/codex/accounts/orphan-000000/codex/worktrees/w"; printf '{"tok
 ok "（准备一键还原）dave 登录着、建过 git 工作树；另有一个从账号表里直接删掉、目录还留着登录凭证的账号" '[ -f "$DD/codex/auth.json" ] && [ -d "$DD/codex/worktrees/dave" ]'
 
 fi
-if sect 10f2; then
+if sect 10f2 after 10f.end; then
 # 10f2. Antigravity（agy）账号：单独的账号表 agy.json，和 Claude、Codex 共用端口池；每个账号一个数据目录（--gemini_dir），
 # 设了 AGY_CLI_FORCE_FILE_TOKEN_STORAGE（和以前的 SSH_CONNECTION）让 agy 把登录 token 存进数据目录里的文件（不进钥匙串；cca 先在
 # 临时目录里探测这个版本确实这样，按程序缓存）；~/.gemini 里白名单上的条目共享；登录页在账号专属的 Chrome 里打开，授权码照常从 fd 3 问、
-# 交给 agy；cca agy usage 让 agy 自己查额度（agy usage 子命令，不用打印模式）；没有第三方 API 账号和桌面 App。这一节最后删掉 agy 的账号和 agy.json
-# （后面的用例照没用过 agy 写）
-G="$H/.gemini"; AGJ="$H/.cca/agy.json"
-alast() { lastline "$1" agy.log; }
-agy_noperm() { sed 's/, "permissions": {[^}]*}}/}/; s/ --settings {"permissions": {[^}]*}}//'; }   # 去掉 --settings 里 cca 加的 permissions（挡住登录凭证的 deny，另有用例）
+# 交给 agy；cca agy usage 让 agy 自己查额度（agy usage 子命令，不用打印模式）；没有第三方 API 账号和桌面 App。最后（10f2.line）删掉 agy 的账号和 agy.json
+G="$H/.gemini"
 alk() { [ -L "$AG/$1" ] && [ "$(readlink "$AG/$1")" = "$G/$1" ]; }
 mkdir -p "$G/antigravity-cli/conversations" "$G/config/skills/mine"
 printf '{"theme": "dark"}' > "$G/antigravity-cli/settings.json"; echo '# 共享的规则' > "$G/GEMINI.md"
@@ -2214,6 +2222,12 @@ run CCA_TTY="$(ans)" aga @alice --version >/dev/null 2>&1; rc=$?
 ok "aga @alice：启动的是 alice 的 agy（等于 cca agy @alice）" '[ $rc -eq 3 ] && [ "$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log)" = $((n_args + 1)) ] && alast ARGS | grep -qx "ARGS: --gemini_dir=$AG --version"'
 out2=$(run CCA_TTY="$(ans)" cca agy add api 2>&1); rc2=$?
 ok "agy 没有第三方 API 账号：说清楚，什么都不动" '[ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "没有第三方 API 账号"'
+ag_clean() { ! grep -rqF -e ya29.test -e 1//test --exclude "antigravity-oauth-token*" --exclude "jetski-standalone-oauth-token*" "$H/.cca" && ! grep -qF -e ya29.test -e 1//test agy.log open.log curl.log "$T/env.log"; }   # token 没漏出来：下面几份各自跑完都查
+LS_BIN="$T/Antigravity.app/Contents/Resources/bin/language_server"   # 假的 Antigravity App 的后台服务
+GWA="$H/Applications/Gemini alice.app"; GWN="$H/Applications/Gemini 笔记.app"   # 4.0.23 留下的「Gemini 别名」启动器、名字像的别的 App
+gemwin_plant() { mkdir -p "$GWA/Contents/Resources" && printf '{"id": "alice", "key": "alice(alice@example.com)", "tool": "agy-gemini"}\n' > "$GWA/Contents/Resources/cca-launcher.json"; }
+fi
+if sect 10f2.app after 10f2; then
 # Antigravity App（docs/dev/desktop.md「Antigravity App」）：账号自己的 HOME（app-home：.gemini 指向账号的数据目录，主目录里别的链过去，
 # shell 的配置文件套一层），cca agy login 的登录拷成它认的那一份；打开后交给后台的看守进程（假的 App 的进程号不在：它记一笔就退出）
 AH="$AGD/app-home"; : > open.log
@@ -2228,8 +2242,6 @@ ok "Antigravity App 也共享会话和记忆（链到 ~/.gemini/antigravity 里�
 ok "启动器：Gemini 账号是「Antigravity 别名」，调 cca agy app" '[ -x "$H/Applications/Antigravity alice.app/Contents/MacOS/cca-launcher" ] && grep -q "agy app" "$H/Applications/Antigravity alice.app/Contents/MacOS/cca-launcher" && plutil -extract CFBundleIdentifier raw "$H/Applications/Antigravity alice.app/Contents/Info.plist" | grep -q "^local.cca.launcher.agy.alice-example-com-"'
 # 4.0.23 的「Gemini 别名」（Gemini 的 App 窗口，4.0.24 去掉了）：Gemini 账号的启动器同步时照标记（agy-gemini）连它们一起删，只删不建；
 # 名字像、没有 cca 标记的不动
-GWA="$H/Applications/Gemini alice.app"; GWN="$H/Applications/Gemini 笔记.app"
-gemwin_plant() { mkdir -p "$GWA/Contents/Resources" && printf '{"id": "alice", "key": "alice(alice@example.com)", "tool": "agy-gemini"}\n' > "$GWA/Contents/Resources/cca-launcher.json"; }
 gemwin_plant; mkdir -p "$GWN/Contents/Resources"
 out=$(run cca agy app --launchers 2>&1); rc=$?
 ok "4.0.23 留下的「Gemini 别名」启动器（标记 agy-gemini）：Gemini 账号的启动器同步时删掉、说一声，不再建；没有 cca 标记的同名前缀的 App 不动，「Antigravity 别名」还在" '[ $rc -eq 0 ] && [ ! -e "$GWA" ] && [ -d "$GWN" ] && [ -d "$H/Applications/Antigravity alice.app" ] && printf "%s" "$out" | grep -qF "已删除启动器「Gemini alice」" && ! printf "%s" "$out" | grep -qF "已生成启动器"'
@@ -2241,7 +2253,7 @@ out2=$(run CCA_TTY="$(ans)" cca agy app alice 2>&1); rc2=$?
 out4=$(run CCA_TTY="$(ans y)" cca agy rm alice 2>&1); rc4=$?
 rm -f "$T/app-owner" "$T/app-open/$((900000000 + $$))"
 ok "Antigravity App 开着时：再打开就切到它（不开第二份，再交给看守一次：同一个 App 只有一个在盯）；不能删账号" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "alice@example.com 的 Antigravity App 已经开着，已切到前面" && [ "$(grep -c "user-data-dir=$AGD/desktop" open.log)" = "$n_open" ] && [ "$(grep -c "已经不在了" "$AGD/app-watch.log")" = $((nw + 1)) ] && [ $rc4 -ne 0 ] && printf "%s" "$out4" | grep -q "Antigravity App 还开着" && [ -d "$AGD" ]'
-LS_BIN="$T/Antigravity.app/Contents/Resources/bin/language_server"; cp -p "$LS_BIN" "$T/agy-ls.keep"; printf 'old build\n' > "$LS_BIN"
+cp -p "$LS_BIN" "$T/agy-ls.keep"; printf 'old build\n' > "$LS_BIN"
 : > open.log; out=$(run CCA_TTY="$(ans)" cca agy app alice 2>&1); rc=$?
 mv "$T/agy-ls.keep" "$LS_BIN"; rm -f "$H/.zshenv"
 out2=$(run CCA_AGY_APP="$T/nope.app" CCA_TTY="$(ans)" cca agy app alice 2>&1); rc2=$?
@@ -2289,7 +2301,7 @@ printf MD > "$T/loc/7902"; out=$(run COLUMNS=120 cca agy usage alice 2>&1)
 printf HK > "$T/loc/7902"; out2=$(run COLUMNS=120 cca agy usage alice 2>&1)
 rm -f "$T/loc/7902"
 ok "cca agy usage：受限地区照 Antigravity 的名单（摩尔多瓦不能用：不拿账号去查、说明原因；香港能用：照样查）" 'printf "%s" "$out" | grep -q "出口在摩尔多瓦" && ! printf "%s" "$out2" | grep -q "不可用地区" && [ "$(grep -c "^AGY-USAGE " agy.log)" = $((n_au + 1)) ]'
-out=$(run cca agy usage --json 2>/dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$out" > "$T/guifx/usage_agy.json"
+out=$(run cca agy usage --json 2>/dev/null); rc=$?; printf '%s' "$out" > "$GF/usage_agy.json"
 ok "cca agy usage --json：tool 是 agy；条目的 quota_groups 是 agy 给的几组额度（原样的几项，每个桶另加 utilization、resets_at、resets_epoch、reset 和认出的窗口 slot：five_hour、seven_day，认不出是 null），没有 5 小时、本周这些窗口（输出交给 10g 的契约测试解码）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"kind\"] == \"usage\" and d[\"tool\"] == \"agy\" and (lambda a: a[\"source\"] == \"live\" and a[\"plan\"] == \"Pro\" and a[\"error_code\"] is None and \"five_hour\" not in a and \"credits\" not in a and a[\"quota_description\"] == \"Quota for Antigravity models\" and [g[\"name\"] for g in a[\"quota_groups\"]] == [\"Gemini Pro\", \"Claude\", \"Gemini Flash\"] and a[\"quota_groups\"][1][\"description\"] == \"Claude and GPT-OSS models\" and (lambda b: b[\"id\"] == \"gemini-pro-5h\" and b[\"utilization\"] == 13.0 and b[\"remaining_fraction\"] == 0.87 and b[\"window\"] == \"5h\" and b[\"slot\"] == \"five_hour\" and a[\"quota_groups\"][0][\"buckets\"][1][\"slot\"] == \"seven_day\" and b[\"reset\"] is False and b[\"resets_epoch\"] > d[\"generated_epoch\"] and b[\"resets_at\"].endswith(\"Z\"))(a[\"quota_groups\"][0][\"buckets\"][0]) and (lambda b: b[\"disabled\"] is True and b[\"slot\"] is None and b[\"utilization\"] is None and b[\"resets_epoch\"] is None)(a[\"quota_groups\"][2][\"buckets\"][0]))(d[\"accounts\"][0])"'
 out=$(run cca agy ls 2>&1)
 ok "cca agy ls：登录着的账号后面和 Claude、Codex 一样写 5h … · 周 …（各组里同一个窗口用得最多的那个；读缓存，不联网）" 'printf "%s" "$out" | grep -qE "1\. alice@example.com +已登录 +US-A +5h 95% · 周 75%"'
@@ -2325,6 +2337,9 @@ n_args=$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log)
 out=$(run cca agy @alice --version 2>&1 </dev/null); rc=$?
 edit_table 'j.pop("kimi")' "$AGJ"
 ok "agy.json 里写成第三方 API 账号：校验不过，说只能写节点名，不启动" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "「kimi」：Gemini 没有第三方 API 账号：值只能写节点名" && [ "$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log)" = "$n_args" ]'
+ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（Antigravity App、邮箱、用量）" 'ag_clean'
+fi
+if sect 10f2.login after 10f2; then
 n_args=$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log)
 cp "$G/antigravity-cli/settings.json" "$T/agy-settings.bak"; printf '{"theme": "dark", "gcp": {"project": "evil-proj"}}' > "$G/antigravity-cli/settings.json"
 out=$(run CCA_TTY="$(ans)" cca agy @alice --version 2>&1); rc=$?
@@ -2427,6 +2442,10 @@ ok "在 agy 会话里登成了别的邮箱：下次启动时认得出来，不�
 printf '{"unified": true, ' > "$AT-unified"; : > "$AT-unified-session"; out=$(run cca agy ls 2>&1)
 run CCA_TTY="$(ans good-ag8)" cca agy @alice --version >/dev/null 2>&1; rc=$?
 ok "unified 的登录文件坏了：算没登录（agy 不退回旁边原来的那一份，cca 也不拿登录时记下的邮箱顶）；重新登录时先去掉它（留着的话 agy 说 couldn't read saved credentials、不登）" 'printf "%s" "$out" | grep -qE "1\. alice@example.com +未登录 " && [ $rc -eq 3 ] && grep -q "AGY-EXCHANGE code=good-ag8 " agy.log && [ "$(ag_toks)" = "agy " ]'
+ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（登录、探测、unified 的登录）" 'ag_clean'
+fi
+if sect 10f2.note after 10f2; then
+run cca agy usage >/dev/null 2>&1   # 查过一次用量：下面 _gui state 读的是缓存
 : > open.log
 run CCA_TTY="$(ans)" cca agy web alice >/dev/null 2>&1
 out=$(run cca agy check alice 2>&1)
@@ -2451,7 +2470,7 @@ ok "agy 的折合金额：会话库里的回复按记下的运行认出是 alice
 out3=$(run COLUMNS=160 cca agy cost sessions 2>&1); rc3=$?
 ok "每个会话的用量（_gui state 的 cost_sessions）：agy 的会话按会话库认（id 是会话 id；不知道工作目录），记在 alice 的 agy 账号下，金额和账号的一样；cca agy cost sessions 列出这一个（没有目录那一列）" 'printf "%s" "$out2" | jok "[(s[\"id\"], s[\"cwd\"], s[\"requests\"], [a[\"account\"] for a in s[\"accounts\"]], abs(s[\"usd\"] - 4.503) < 0.001) for s in d[\"cost_sessions\"] if s[\"tool\"] == \"agy\"] == [(\"$AGC\", None, 1, [d[\"tools\"][2][\"accounts\"][0][\"key\"]], True)]" && [ $rc3 -eq 0 ] && printf "%s\n" "$out3" | head -n 1 | grep -q "^Gemini 账号的会话用量（这台设备，近 30 天）· " && printf "%s\n" "$out3" | sed -n 2p | grep -qE "^最后使用 +账号 +金额 +请求 " && printf "%s\n" "$out3" | sed -n 3p | grep -qE " alice.* gemini-4-neon$" && printf "%s\n" "$out3" | sed -n 3p | grep -qF "\$4.50"'
 rm -rf "$H/.cca/cost" "$G/antigravity-cli/conversations/$AGC.db"   # 10g 从还没统计过开始
-GF0="$T/guifx"; mkdir -p "$GF0"; out=$(gj state); printf '%s' "$out" > "$GF0/state_agy.json"; out2=$(gj hello); printf '%s' "$out2" > "$GF0/hello_agy.json"
+out=$(gj state); printf '%s' "$out" > "$GF/state_agy.json"; out2=$(gj hello); printf '%s' "$out2" > "$GF/hello_agy.json"
 ok "_gui state：第三种工具 agy（Gemini，命令前缀 agy），features 说明能按账号打开桌面 App（Antigravity App，装着）、没有第三方 API，有 App 里显示的用量（usage 是缓存里的几组额度 quota_groups，没有 5 小时、本周这些窗口；每周用量按组记：usage_weeks 是 null，usage_weeks_groups 是有本周额度的那一组）；alice 登录着、档位按 token 里的 user_tier，槽位 2，能打开 App（can.app）" 'printf "%s" "$out" | jok "(lambda t: t[\"id\"] == \"agy\" and t[\"label\"] == \"Gemini\" and t[\"cli_prefix\"] == [\"agy\"] and has(t[\"features\"], {\"app\": True, \"api\": False, \"usage\": True, \"cost\": True}) and t[\"app_label\"] == \"Antigravity App\" and t[\"app\"][\"installed\"] is True and t[\"enabled\"] is True and t[\"bin\"] and (lambda a: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Pro\" and a[\"plan_tier\"] == \"standard\" and a[\"slot\"] == 2 and a[\"can\"][\"app\"] is True and \"app\" not in a[\"can_why\"] and a[\"can\"][\"usage\"] is True and \"usage\" not in a[\"can_why\"] and a[\"usage\"][\"source\"] == \"cache\" and \"five_hour\" not in a[\"usage\"] and a[\"usage\"][\"quota_groups\"][0][\"buckets\"][0][\"slot\"] == \"five_hour\" and a[\"can\"][\"billing\"] is True and a[\"can\"][\"limit_resets\"] is False and a[\"can\"][\"cli\"] is True and a[\"can\"][\"web\"] is True and a[\"usage_weeks\"] is None and [(g[\"id\"], g[\"name\"], g[\"weeks\"][-1][\"current\"], g[\"weeks\"][-1][\"used_percent\"], g[\"summary\"][\"weeks\"]) for g in a[\"usage_weeks_groups\"]] == [(\"gemini-pro-week\", \"Gemini Pro\", True, 75, 0)] and set(a[\"usage_weeks_groups\"][0]) >= {\"id\", \"name\", \"since_epoch\", \"weeks\", \"summary\"})(t[\"accounts\"][0]))(d[\"tools\"][2]) and has(d[\"tools\"][0][\"features\"], {\"app\": True, \"api\": True, \"usage\": True, \"cost\": True}) and d[\"routing\"][\"slots\"][1][\"tool\"] == \"agy\""'
 ok "_gui hello：agy 已启用，找到了 agy 命令" 'printf "%s" "$out2" | jok "d[\"tools\"][\"agy\"][\"enabled\"] is True and d[\"tools\"][\"agy\"][\"bin\"]"'
 ok "_gui state：can.gemini（4.0.23 的 Gemini 的 App 窗口，4.0.24 去掉了）照旧给，都是 false（接口只加不删，PROTOCOL 2.2）" 'printf "%s" "$out" | jok "d[\"tools\"][2][\"accounts\"][0][\"can\"][\"gemini\"] is False and all(a[\"can\"][\"gemini\"] is False for t in d[\"tools\"] for a in t[\"accounts\"])"'
@@ -2558,7 +2577,9 @@ run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
 agy_run=$(sed -n 's/^AGY-STATUSLINE-CMD .* _agy-statusline [^ ]* \([0-9a-f]\{16\}\)$/\1/p' agy.log | tail -n 1); gone "agy-turn-wait $(basename "$AGD") "; sleep 0.5
 ok "agy 的通知（等一会儿再推）：确认框还开着会话就结束了，也不推「在等你」" '[ $rc -eq 3 ] && [ -n "$agy_run" ] && "$TESTBIN" check -f "j=$AGD/agy-turns/$agy_run" "$agy_due" && [ ! -s osascript.log ]'
 rm -rf "$AGD/agy-turns"; rm -f "$T/agy_states" "$T/agy_title"
-ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（cca 只读里面的邮箱和档位）" '! grep -rqF -e ya29.test -e 1//test --exclude "antigravity-oauth-token*" --exclude "jetski-standalone-oauth-token*" "$H/.cca" && ! grep -qF -e ya29.test -e 1//test agy.log open.log curl.log "$T/env.log"'
+ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（cca 只读里面的邮箱和档位）" 'ag_clean'
+fi
+if sect 10f2.line after 10f2; then
 # Antigravity：cca 的状态栏命令（_agy-statusline，上面推通知的那一个）在状态栏开着时带上 --pid（cca 的进程号）、辅助程序在时直接起它；状态栏上是
 # 「本次 $x · 上下文 a/b p% · 5h f% · 周 w%」：本次是 cca 照会话库算的（这次运行开始以后的回复，折合金额的价格表；agy 自己报的 cost.total_usd 不用：订阅的账号它不给），
 # 上下文照状态栏 JSON 的 context_window（agy 自己的 used_percentage；还没回复过的不写），5h、周照 quota 里现在这个模型那一组的额度。
@@ -2665,7 +2686,7 @@ run cca ls >/dev/null 2>&1
 ok "（收尾）删掉 agy.json：后面的用例照没用过 agy 写" '[ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
 
 fi
-if sect 10f3; then
+if sect 10f3 after 10f.end; then
 # 10f3. 模型检测（docs/dev/fingerprint.md）：cca [codex|agy] fingerprint 经每个账号自己的出口，在工具自己的交互会话里（不用打印模式）
 # 给旗舰、次旗舰各出三道题，照 lm-detector 的参考库看回复像哪个模型：更低的系列、认不出系列的旧型号、别家的算降智。参考数据从
 # lm-detector 的网站下载（假 curl 从 $T/fpdata 给 cca-test fp-data 造的小参考库：一个模型认一类数），缓存在 ~/.cca/fingerprint；
@@ -2673,7 +2694,7 @@ if sect 10f3; then
 # 会话库里的行：cca 问完一道就删掉它的会话（不留给统计折合金额、会话用量）。主动检测 2 小时一次：这一节反复检测同一个账号时带
 # CCA_FP_GAP=0；自动检测（cca _fp-auto）每天 6 点、18 点以后各一次，run 默认带着 CCA_FP_AUTO=off。回答像要的模型的比例不到阈值（每种工具一个，
 # 默认 60%，cca [codex|agy] fingerprint threshold）算疑似降智，改了阈值已有的结果照新的说。这台设备上的检测排一个队、一个一个来，上一个查完
-# 随机隔一会儿（run 带着 CCA_FP_PAUSE=0，查间隔的用例另设）。这一节最后删掉加的 Gemini 账号和 agy.json
+# 随机隔一会儿（run 带着 CCA_FP_PAUSE=0，查间隔的用例另设）。10f3.agy 最后删掉加的 Gemini 账号和 agy.json
 "$TESTBIN" fp-data "$T/fpdata"
 fgn() { grep -c "^$1" "$T/fp.log" 2>/dev/null; }   # fgn 开头：fp.log 里这样开头的有几行（FP-GET main chunks/、FP claude alice@example.com fable ……）
 fgold() { touch -t 202601010000 "$H/.cca/fingerprint/checked"; }   # 上次查新是很久以前：这次要查
@@ -2710,13 +2731,16 @@ out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice kimi 2>&1); rc=$?
 ok "回复像别家的模型、像同一家更低的系列：像要的模型的比例不到阈值，疑似降智，说阈值和另外的像什么（DeepSeek V4、Claude Sonnet 5.5）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似降智 0% +阈值 60%，另有 100% 像 DeepSeek V4$" && printf "%s" "$out" | grep -qE "^ +Opus +疑似降智 0% +阈值 60%，另有 100% 像 Claude Sonnet 5.5$"'
 ok "工具记下的模型不是要的系列：账号用不了这个模型，说换成了哪个，不再出这个模型的下一道题；回答前用了工具：判断不了（三道全没问出用得上的回复，凑不齐三份：不补问）" 'printf "%s" "$out" | grep -qE "^kimi +Fable +账号用不了这个模型 +Claude Code 改用了 claude-sonnet-5-5$" && [ "$(fgn "FP claude kimi fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +回答前用了工具$" && [ "$(fgn "FP claude kimi opus ")" = 3 ]'
 ok "参考数据当天查过：不再下载" '[ "$(fgn FP-GET)" = 0 ]'
-fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$fgj" > "$T/guifx/fingerprint.json"   # App 的契约测试（10h）解码它
+fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; printf '%s' "$fgj" > "$GF/fingerprint.json"   # App 的契约测试（10h.app）解码它
 ok "--json：kind 是 fingerprint，参考数据的日期、模型数，每个系列的结论（要的模型、结论、像要的模型的比例 share、阈值、把握、像什么、最像的模型）" '[ $rc -eq 0 ] && printf "%s" "$fgj" | jok "d[\"kind\"] == \"fingerprint\" and d[\"tool\"] == \"claude\" and d[\"data\"][\"models\"] == 10 and d[\"data\"][\"built_at\"] == \"2026-11-20T08:00:00.000Z\" and d[\"accounts\"][0][\"skipped\"] is None and [[m[\"series\"], m[\"request\"], m[\"verdict\"], m[\"like\"], m[\"top\"][\"id\"], m[\"tentative\"], m[\"threshold\"]] for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [[\"fable\", \"fable\", \"downgraded\", \"DeepSeek\", \"deepseek-v4\", False, 60], [\"opus\", \"opus\", \"downgraded\", \"Sonnet\", \"claude-sonnet-5-5\", False, 60]] and d[\"accounts\"][0][\"result\"][\"models\"][1][\"confidence\"] > 0.99 and all(m[\"share\"] < 0.01 for m in d[\"accounts\"][0][\"result\"][\"models\"])"'
-fgs=$(gj state); printf '%s' "$fgs" > "$T/guifx/state_fingerprint.json"
+fgs=$(gj state); printf '%s' "$fgs" > "$GF/state_fingerprint.json"
 ok "_gui state：账号上有上次检测的结论（fingerprint：在哪台设备上查的 by、是不是自动查的 auto、主动检测要等到 next_epoch，上次以后 2 小时），can.fingerprint 是 true；没在检测时 fingerprint_busy 是 null" 'printf "%s" "$fgs" | jok "(lambda f: f[\"models\"][1][\"verdict\"] == \"downgraded\" and f[\"by\"] == \"$FGH\" and f[\"auto\"] is False and abs(f[\"next_epoch\"] - f[\"checked_epoch\"] - 7200) < 1)(acct(0, \"alice@example.com\")[\"fingerprint\"]) and acct(0, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True and acct(0, \"alice@example.com\")[\"fingerprint_busy\"] is None and acct(0, \"kimi\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"unavailable\""'
 fgl=$(run COLUMNS=200 cca ls 2>&1)
 cp "$AJ" "$T/fg-alice-ls.json"; "$TESTBIN" edit "j=$AJ" 'j.pop("oauthAccount")'; fgl2=$(run COLUMNS=200 cca ls 2>&1); cp "$T/fg-alice-ls.json" "$AJ"; rm -f "$T/fg-alice-ls.json"
 ok "cca ls：疑似降智的系列照样跟在用量后面；没比出结论的（账号用不了这个模型、判断不了）不放；没登录的账号只说没登录，以前的结论不放" 'printf "%s" "$fgl" | grep -qE "alice@example.com +已登录 .*   Fable 疑似降智 0% · Opus 疑似降智 0%" && printf "%s" "$fgl" | grep -qE "kimi +api.example.com +API +直连" && ! printf "%s" "$fgl" | grep -E "kimi +api.example.com" | grep -qE "用不了|判断不了|正常|降智" && printf "%s" "$fgl2" | grep -qE "alice@example.com +未登录" && ! printf "%s" "$fgl2" | grep -F "alice@example.com" | grep -q "降智"'
+fg_clean() { [ ! -e "$H/.claude/projects/$FGS" ] && [ -z "$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null)" ]; }   # 检测会话的记录都删掉了（Claude Code、Codex 的）：折合金额、会话用量里不会有它们。下面几份各自跑完都查
+fi
+if sect 10f3.lim after 10f3; then
 # 阈值（每种工具一个，默认 60%）：config.json 的 fp_threshold 只写不是默认的；改了以后已有的结果照新的阈值说（读的时候重新判断，不用再检测）。
 # 拿 alice 的 Fable 当例子：把存下的比例改成 65%（60% 时正常，70% 时疑似降智）
 "$TESTBIN" edit "j=$AD/fingerprint.json" 'j["models"][0]["share"] = 0.65'
@@ -2753,7 +2777,7 @@ ok "写得太少的回复检测器不要：三道全是这样，凑不齐三份�
 # 都这样回，再补也凑不齐三份（不补问），拿去掉行首标号读得出来的三份去比，结论只供参考。问了几道、用上几份记在结果里（asked、valid）
 printf '%s\n' '* fable rows=1' '* opus rows' > "$T/fp_map"; : > "$T/fp.log"
 out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
-fgs=$(gj state); printf '%s' "$fgs" > "$T/guifx/state_fingerprint_reask.json"   # App 的契约测试（10h）解码它：问了不止三道的
+fgs=$(gj state); printf '%s' "$fgs" > "$GF/state_fingerprint_reask.json"   # App 的契约测试（10h.app）解码它：问了不止三道的
 ok "三道里有一道的回复检测器不要（每行开头标着 RowN:）：补问一道，用补问来的那一份，三份都是它照原样读的，结论和平时一样（不是仅供参考）；一共问了四道" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +正常 100% +像 Claude Fable 5.2$" && [ "$(fgn "FP claude alice@example.com fable ")" = 4 ] && jok "[[s[\"used\"], s.get(\"unlabeled\") is True, s[\"numbers\"] >= s[\"minimum\"]] for s in d[\"detail\"][0][\"samples\"]] == [[False, False, False], [True, False, True], [True, False, True], [True, False, True]] and d[\"detail\"][0][\"samples\"][0][\"numbers\"] == 21 and d[\"detail\"][0][\"analysis\"][\"decision\"] == \"scored\"" < "$AD/fingerprint.json"'
 ok "每一道都这样回：再补也凑不齐三份照原样读得出来的，不补问（三道）；用去掉行首标号读得出来的，结论注明仅供参考；细节里记着哪几份是去掉标号用上的，回复留着模型写的原样" 'printf "%s" "$out" | grep -qE "^ +Opus +正常 100% +像 Claude Opus 5.5，仅供参考$" && [ "$(fgn "FP claude alice@example.com opus ")" = 3 ] && jok "[[s[\"used\"], s.get(\"unlabeled\") is True, s[\"numbers\"]] for s in d[\"detail\"][1][\"samples\"]] == [[True, True, 21]] * 3 and d[\"detail\"][1][\"analysis\"][\"used_outputs\"] == 3 and d[\"detail\"][1][\"samples\"][0][\"text\"].startswith(\"Need 340 numbers\")" < "$AD/fingerprint.json"'
 ok "_gui state：asked 是问了几道（补问的也算），valid 是检测器用上几份，用了去掉标号的那一个 tentative 是 true" 'printf "%s" "$fgs" | jok "[[m[\"verdict\"], m[\"asked\"], m[\"valid\"], m[\"tentative\"]] for m in acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"]] == [[\"ok\", 4, 3, False], [\"ok\", 3, 3, True]]"'
@@ -2766,6 +2790,9 @@ ok "工具记下额度用完了：额度用完了，不再出下一道题；一�
 printf '%s\n' '* fable credits' '* opus credits=week' > "$T/fp_map"; : > "$T/fp.log"
 t0=$(date +%s); out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice 2>&1); t1=$(date +%s)
 ok "Claude Code 问要不要换个模型：一个键都不按、马上结束会话；要另外付费：账号用不了这个模型；这周的额度用完了：额度用完了；照框里的原话说（不带「Switch models?」），不再出下一道题" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +账号用不了这个模型 +要另外付费：Fable 5.2 runs on usage credits, purchased separately from your plan\." && grep -q "You don.t have usage credits yet\." "$AD/fingerprint.json" && printf "%s" "$out" | grep -qE "^ +Opus +额度用完了 +You.ve reached your Opus limit for this week\." && ! printf "%s" "$out" | grep -q "Switch models" && [ "$(fgn "FP claude alice@example.com fable ")" = 1 ] && [ "$(fgn "FP claude alice@example.com opus ")" = 1 ] && [ "$(fgn FP-KEY)" = 0 ] && [ $((t1 - t0)) -lt 30 ] && gone "$T/fake_fp"'
+ok "检测会话的记录都删掉了（阈值、补问、没问出来的）" 'fg_clean'
+fi
+if sect 10f3.skip after 10f3; then
 # 跳过的：没登录、出口在受限地区、端口不通（一个都没检测时退出码 1）
 rm -f "$T/fp_map"; cp "$AJ" "$T/fg-alice.json"; "$TESTBIN" edit "j=$AJ" 'j.pop("oauthAccount")'; : > "$T/fp.log"
 out=$(runev COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
@@ -2776,7 +2803,7 @@ out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
 rm -f "$T/loc/7901"
 ok "出口在受限地区：不拿账号去问，照出口检测的说法说明" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +出口在中国大陆.*，不检测" && [ "$(fgn "FP claude")" = 0 ]'
 cp "$R/listening" "$T/fg-listening"; unlisten 7901
-fgj=$(runev CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; printf '%s' "$fgj" > "$T/guifx/fingerprint_skipped.json"
+fgj=$(runev CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; printf '%s' "$fgj" > "$GF/fingerprint_skipped.json"
 cp "$T/fg-listening" "$R/listening"
 ok "端口不通：说明；--json 里是 skipped（原因、说法），带着上次的结论（last）；fail 事件是 port_closed" '[ $rc -eq 1 ] && printf "%s" "$fgj" | jok "d[\"accounts\"][0][\"skipped\"][\"why\"] == \"port\" and \"7901\" in d[\"accounts\"][0][\"skipped\"][\"text\"] and d[\"accounts\"][0][\"result\"] is None and d[\"accounts\"][0][\"last\"][\"models\"][0][\"series\"] == \"fable\"" && [ "$(fgn "FP claude")" = 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"port_closed\""'
 # 参考数据：一天看一次有没有新的；有新的才下载检测器；网站连不上换镜像；都连不上时用旧的；一份都没有时报错
@@ -2817,9 +2844,12 @@ cp "$AJ" "$T/fg-oa.bak"; [ ! -f "$AD/usage.json" ] || mv "$AD/usage.json" "$T/fg
 setoa "$AJ" organizationType=claude_pro organizationRateLimitTier=default_claude_ai planDisplayName=
 : > "$T/fp.log"
 out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?; fgs=$(gj state)
-fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); printf '%s' "$fgj" > "$T/guifx/fingerprint_plan.json"
+fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); printf '%s' "$fgj" > "$GF/fingerprint_plan.json"
 cp "$T/fg-oa.bak" "$AJ"; [ ! -f "$T/fg-usage.bak" ] || mv "$T/fg-usage.bak" "$AD/usage.json"
 ok "套餐不含的模型不检测：Claude 的 Pro 用 Fable 要另外付费，只问 Opus；Fable 说账号用不了这个模型、Pro 套餐不含（要另外付费），_gui state、--json 里一道都没问、记着 not_in_plan" '[ $rc -eq 0 ] && [ "$(fgn "FP claude alice@example.com fable ")" = 0 ] && [ "$(fgn "FP claude alice@example.com opus ")" = 6 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +账号用不了这个模型 +Pro 套餐不含 Fable（要另外付费），不检测$" && printf "%s" "$out" | grep -qE "^ +Opus +正常 100% +像 Claude Opus 5.5$" && printf "%s" "$fgs" | jok "(lambda m: m[\"verdict\"] == \"unavailable\" and m[\"asked\"] == 0 and m[\"not_in_plan\"] == \"Pro\" and m[\"note\"] == \"Pro 套餐不含 Fable（要另外付费），不检测\")(acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"][0])" && printf "%s" "$fgj" | jok "[\"not_in_plan\" in m for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [True, False]"'
+ok "检测会话的记录都删掉了（跳过的、换了参考数据、中途停掉的）" 'fg_clean'
+fi
+if sect 10f3.codex after 10f3.skip; then
 # Codex：dave（官方账号，7903）。回复像认不出系列的旧型号算降智；额度用完了
 printf '%s\n' '* gpt-6.3-astra like=gpt-5.4' "* gpt-6.2-sol error=You've hit your usage limit." > "$T/fp_map"
 mv codex.log "$T/fg-codex.keep"; : > codex.log; : > "$T/fp.log"
@@ -2839,7 +2869,7 @@ cat codex.log >> "$T/fg-codex.keep"; mv "$T/fg-codex.keep" codex.log
 "$TESTBIN" run 'print(json.dumps({"fetchedAtMs": int(time.time() * 1000), "utilization": {"plan": "free"}}), end="")' > "$DD/usage.json"
 : > "$T/fp.log"
 t0=$(date +%s); out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_PAUSE=30 cca codex fingerprint dave 2>&1); rc=$?; t1=$(date +%s); fgs=$(gj state)
-fgj=$(run CCA_FP_GAP=0 CCA_FP_PAUSE=30 cca codex fingerprint dave --json 2>/dev/null); printf '%s' "$fgj" > "$T/guifx/fingerprint_plan_free.json"
+fgj=$(run CCA_FP_GAP=0 CCA_FP_PAUSE=30 cca codex fingerprint dave --json 2>/dev/null); printf '%s' "$fgj" > "$GF/fingerprint_plan_free.json"
 out2=$(runev COLUMNS=160 cca codex fingerprint dave 2>&1); rc2=$?
 rm -f "$DD/usage.json"; [ ! -f "$T/fg-dave-usage.bak" ] || mv "$T/fg-dave-usage.bak" "$DD/usage.json"
 ok "ChatGPT 的 Free：Astra、Sol 都不检测（不起 Codex 的会话、不排队，不等上一个检测后的间隔），说 Free 套餐不含；结论照样存下（记着设备、一道都没问），--json 里两个都记着 not_in_plan" '[ $rc -eq 0 ] && [ $((t1 - t0)) -lt 15 ] && [ "$(fgn "FP codex")" = 0 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +账号用不了这个模型 +Free 套餐不含 Astra，不检测$" && printf "%s" "$out" | grep -qE "^ +Sol +账号用不了这个模型 +Free 套餐不含 Sol，不检测$" && jok "d[\"by\"] == \"$FGH\" and [[m[\"asked\"], m[\"not_in_plan\"]] for m in d[\"models\"]] == [[0, \"Free\"], [0, \"Free\"]]" < "$DD/fingerprint.json" && printf "%s" "$fgs" | jok "acct(1, \"dave@example.com\")[\"plan\"] == \"Free\" and [m[\"verdict\"] for m in acct(1, \"dave@example.com\")[\"fingerprint\"][\"models\"]] == [\"unavailable\", \"unavailable\"]" && printf "%s" "$fgj" | jok "[m[\"not_in_plan\"] for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [\"Free\", \"Free\"]"'
@@ -2855,6 +2885,9 @@ printf '%s\n' '* gpt-6.3-astra empty' '* gpt-6.2-sol empty' > "$T/fp_map"; : > "
 out=$(run COLUMNS=160 CCA_FP_GAP=0 cca codex fingerprint dave 2>&1); rc=$?; fgs=$(gj state)
 rm -f "$T/fp_map"
 ok "工具说答完了却一个字都没有：不算有效回复（0/3），判断不了，说回复是空的；三道照样问完，全没问出来、不补问；结论存下（算一次检测）" '[ $rc -eq 0 ] && [ "$(fgn "FP codex dave@example.com gpt-6.3-astra ")" = 3 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 3 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +判断不了 +回复是空的$" && printf "%s" "$out" | grep -qE "^ +Sol +判断不了 +回复是空的$" && printf "%s" "$fgs" | jok "[[m[\"verdict\"], m[\"valid\"], m[\"asked\"], m[\"note\"]] for m in acct(1, \"dave@example.com\")[\"fingerprint\"][\"models\"]] == [[\"unscorable\", 0, 3, \"回复是空的\"], [\"unscorable\", 0, 3, \"回复是空的\"]]"'
+ok "检测会话的记录都删掉了（Codex 的）" 'fg_clean'
+fi
+if sect 10f3.queue after 10f3; then
 # 排队：这台设备上一次只检测一个账号（三种工具的、自动的主动的、终端里和 App、手机上点的排同一个队，先来的先查），上一个查完随机隔一会儿
 # 再开始下一个。排着队的：_gui state 的 fingerprint_busy 带 queued，再检测一次说在排队；按 Ctrl-C 收回号、不再算在排队
 fgqgone() { for i in $(seq 1 40); do [ -z "$(ls "$FGP/queue" 2>/dev/null | grep '^[0-9]')" ] && return 0; sleep 0.1; done; return 1; }   # 排着的号都没了
@@ -2879,13 +2912,18 @@ wait "$fgp"; fgr1=$?; wait "$fgq"; fgr2=$?
 fgseq=$(grep "^FP claude " "$T/fp.log" | awk '{ print $3 }' | uniq | wc -l | tr -d ' ')
 fggap=$(grep "^FP claude " "$T/fp.log" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^t=/) t = substr($i, 3); if (NR > 1 && $3 != a) print t - p; a = $3; p = t }')
 ok "两条命令同时检测两个账号：一个一个来（问题不交错），上一个查完随机隔一会儿（CCA_FP_PAUSE=2）再开始下一个" '[ $fgr1 -eq 0 ] && [ $fgr2 -eq 0 ] && [ "$(grep -c "^FP claude " "$T/fp.log")" = 12 ] && [ "$fgseq" = 2 ] && awk "BEGIN { exit !($fggap >= 2) }"'
+ok "检测会话的记录都删掉了（排队的）" 'fg_clean'
+fi
+if sect 10f3.agy after 10f3; then
 # Antigravity：加一个账号、登录（和 10f2 一样），检测 Carbon、Neon。对话在共享的 ~/.gemini 里：问完一道删掉那一个对话（对话记录、会话库、
 # 批注、「最近的会话」里的、账号的摘要库里的一行），原来有的不碰
-fgb0=$(ls "$G/antigravity-cli/brain" 2>/dev/null); fgv0=$(ls "$G/antigravity-cli/conversations" 2>/dev/null)
+G="$H/.gemini"; mkdir -p "$G/antigravity-cli/conversations" "$G/antigravity-cli/cache"   # 用户自己的一个对话、最近的会话：检测完还在
+: > "$G/antigravity-cli/conversations/mine.pb"; echo '{}' > "$G/antigravity-cli/cache/last_conversations.json"
 rm -f "$T/fp_map"; mv agy.log "$T/fg-agy.keep" 2>/dev/null; : > agy.log; : > "$T/fp.log"
 run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1
 run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1
 AGD=$(ls -d "$H"/.cca/agy/accounts/alice-example-com-* 2>/dev/null); AG="$AGD/gemini"
+fgb0=$(ls "$G/antigravity-cli/brain" 2>/dev/null); fgv0=$(ls "$G/antigravity-cli/conversations" 2>/dev/null)   # 检测以前有的对话
 out=$(run COLUMNS=160 cca agy fingerprint alice 2>&1); rc=$?
 fgg=$(grep "^ARGS: .*--prompt-interactive=" agy.log | head -n 1); fgge=$(grep -A1 "^ARGS: .*--prompt-interactive=" agy.log | grep "^ENV: " | head -n 1)
 ok "cca agy fingerprint：旗舰 Carbon、次旗舰 Neon，回复像要的系列：正常" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Carbon +正常 100% +像 Gemini 4 Carbon$" && printf "%s" "$out" | grep -qE "^ +Neon +正常 100% +像 Gemini 4 Neon$" && [ "$(fgn "FP agy alice@example.com gemini-4-carbon ")" = 3 ] && [ "$(fgn "FP agy alice@example.com gemini-4-neon ")" = 3 ]'
@@ -2910,7 +2948,8 @@ out=$(run COLUMNS=160 CCA_FP_GAP=0 cca agy fingerprint alice 2>&1); rc=$?; fgs=$
 ok "Gemini 的 Plus：Carbon、Neon 都不检测（不起 Antigravity 的会话），说 Plus 套餐不含" '[ $rc -eq 0 ] && [ "$(fgn "FP agy")" = 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Carbon +账号用不了这个模型 +Plus 套餐不含 Carbon，不检测$" && printf "%s" "$out" | grep -qE "^ +Neon +账号用不了这个模型 +Plus 套餐不含 Neon，不检测$" && printf "%s" "$fgs" | jok "acct(2, \"alice@example.com\")[\"plan\"] == \"Plus\" and [m[\"not_in_plan\"] for m in acct(2, \"alice@example.com\")[\"fingerprint\"][\"models\"]] == [\"Plus\", \"Plus\"]"'
 # 自动检测（cca _fp-auto：上报进程、查用量、会话结束时在后台起）：每天 6 点、18 点以后各一次，这台设备上登录着的官方账号这半天还没
 # 查过的都查一遍（第三方 API 账号按用量付费，不自动查）；自动查的也算进主动检测的 2 小时
-for f in "$AD" "$KAD" "$DD" "$AGD"; do "$TESTBIN" edit "j=$f/fingerprint.json" 'j["checked_epoch"] = j["checked_epoch"] - 86400'; done
+# 检测过的都往前挪一天（这半天没查过）。dave（ChatGPT）在这一节里还没检测过（它的检测在 10f3.codex，这一节接着 10f3）：没有记录，照样要查
+for f in "$AD" "$KAD" "$DD" "$AGD"; do [ ! -f "$f/fingerprint.json" ] || "$TESTBIN" edit "j=$f/fingerprint.json" 'j["checked_epoch"] = j["checked_epoch"] - 86400'; done
 : > "$T/fp.log"; rm -f "$T/fp_map" "$FGP/auto.json"
 run CCA_FP_AUTO= cca _fp-auto >/dev/null 2>&1; rc=$?
 fgs=$(gj state)
@@ -2923,25 +2962,24 @@ rm -f "$FGP/auto.json"
 run CCA_FP_AUTO= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
 for i in $(seq 1 200); do [ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && break; sleep 0.1; done
 ok "会话结束时（链接共享目录那一步）在后台起 cca _fp-auto：这半天都查过了，什么都不查，记下查完了" '[ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && [ "$(fgn "FP ")" = 0 ]'
-# 收尾：删掉加的 Gemini 账号和 agy.json（后面的用例照没用过 agy 写）
+# 收尾：删掉加的 Gemini 账号和 agy.json
 run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
 rm -rf "$AGJ" "$H/.cca/agy"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'
 run cca ls >/dev/null 2>&1
 cat agy.log >> "$T/fg-agy.keep"; mv "$T/fg-agy.keep" agy.log
 cat claude.log >> "$T/fg-claude.keep"; mv "$T/fg-claude.keep" claude.log
 rm -f "$T/fg-alice.json" "$T/fg-listening"; mv "$T/fg-claude.key" "$T/claude.key" 2>/dev/null
-fgcx=$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null); fgb1=$(ls "$G/antigravity-cli/brain" 2>/dev/null)
-ok "（收尾）检测会话的记录都删掉了（Claude Code、Codex、Antigravity 的：后面统计折合金额、会话用量的几节从没有检测会话开始），agy.json 也删了" '[ ! -e "$H/.claude/projects/$FGS" ] && [ -z "$fgcx" ] && [ "$fgb1" = "$fgb0" ] && [ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
+fgb1=$(ls "$G/antigravity-cli/brain" 2>/dev/null)
+ok "（收尾）检测会话的记录都删掉了（Claude Code、Codex、Antigravity 的：后面统计折合金额、会话用量的几节从没有检测会话开始），agy.json 也删了" 'fg_clean && [ "$fgb1" = "$fgb0" ] && [ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
 
 fi
-if sect 10f4; then
+if sect 10f4 after 10f.end; then
 # 10f4. 多账号协作（docs/dev/swarm.md）：cca [codex] swarm @领队 --allow 工具:账号,… 开一次协作。用户圈定队员能用的账号（终端里按编号
 # 多选，附登录、套餐和额度；App 用 --allow）、同意一次（consent swarm，范围是圈定的账号和上限的摘要），领队照常起（run_account），多带 cca 的
 # MCP 服务（Claude Code 的 --mcp-config、--allowedTools；Codex 的 -c mcp_servers.cca_swarm.*）；Antigravity 当不了领队；领队退出时记下协作
 # 结束了。cca swarm list / stop / clean。队员是 MCP 服务起的（cca [codex|agy] @账号 -- …，带着 CCA_SWARM_WORKER）：这里查它们启动时多出来的
 # （信任工作目录、Claude Code 的 StopFailure 钩子）；MCP 服务、队员的会话宿主、等结果、看改动在 tests/swarm.rs（unit 一节）。
-# 账号：Claude 的 alice（领队）、kimi（第三方 API），ChatGPT 的 kimi（第三方 API）、dave，这一节加的 Gemini 的 alice（最后删掉：后面的用例
-# 照没用过 agy 写）
+# 账号：Claude 的 alice（领队）、kimi（第三方 API），ChatGPT 的 kimi（第三方 API）、dave，这一节加的 Gemini 的 alice（最后删掉）
 SWR="$T/swr"; SWW="$T/swr-w1"; mkdir -p "$SWR" "$SWW"
 run git -C "$SWR" init -q -b main && run git -C "$SWR" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m 起头
 SWRP=$(cd "$SWR" && pwd -P); SWWP=$(cd "$SWW" && pwd -P)
@@ -2982,14 +3020,14 @@ ok "--mcp-config 里的命令起得来（辅助程序的 swarm-mcp）：握手�
 swmo=$(cat "$T/claude_swarm.out" 2>/dev/null); rm -f "$T/claude_swarm.out"
 sb=$(run cca swarm board "$SID8" 2>&1); sbj=$(run cca swarm board "$SID8" --json 2>/dev/null); sbe=$(run cca swarm board "$SID8" --entry 2 --json 2>/dev/null)
 sbt=$(run cca swarm board "$SID8" --entry 2 2>&1); sb9=$(run cca swarm board "$SID8" --entry 9 2>&1); r9=$?; sbs=$(run cca swarm board "$SID8" --since 2 2>&1)
-mkdir -p "$T/guifx"; printf '%s' "$sbj" > "$T/guifx/swarm_board.json"; printf '%s' "$sbe" > "$T/guifx/swarm_board_entry.json"   # 10g 最后的 App 契约测试解码它们
+printf '%s' "$sbj" > "$GF/swarm_board.json"; printf '%s' "$sbe" > "$GF/swarm_board_entry.json"   # App 的契约测试（10h.app）解码它们
 ok "领队经注入的 MCP 服务（领队的进程在它上面）用得了看板的工具：贴的两条是 #1、#2，判别器只给建议（不贴看板）" '[ "$(printf "%s\n" "$swmo" | grep -c .)" = 4 ] && ! printf "%s" "$swmo" | grep -qF "\"isError\": true" && printf "%s\n" "$swmo" | sed -n 4p | grep -qF "advice_only"'
 ok "cca swarm board 协作：给人看的一条一行（几点几分、#编号、谁 → 给谁；几行的压成一行，说全文另存着）；--entry N 是那一条的全文，没有的编号说清楚；--since N 以后没有新的照实说" 'printf "%s" "$sb" | grep -qE "^[0-9]{2}:[0-9]{2}  #1 lead：大家先别动 Cargo.lock$" && printf "%s" "$sb" | grep -qE "^[0-9]{2}:[0-9]{2}  #2 lead：接口： ?- parse\(\) -> Result ?- 错误放进 src/error.rs（全文 swarm_board #2）$" && [ "$(printf "%s\n" "$sb" | grep -c .)" = 2 ] && [ "$sbt" = "$(printf "接口：\n- parse() -> Result\n- 错误放进 src/error.rs")" ] && [ $r9 -eq 1 ] && printf "%s" "$sb9" | grep -q "看板上没有 #9" && [ "$sbs" = "看板上 #2 以后没有新的" ]'
 ok "cca swarm board --json 给 App（kind swarm_board、latest、entries 照先后）；--entry N --json 包着那一条和它的全文（kind swarm_board_entry）" 'printf "%s" "$sbj" | jok "d[\"kind\"] == \"swarm_board\" and d[\"id\"] == \"$SID\" and d[\"latest\"] == 2 and [e[\"n\"] for e in d[\"entries\"]] == [1, 2] and [e[\"by\"] for e in d[\"entries\"]] == [\"lead\", \"lead\"] and [e[\"full\"] for e in d[\"entries\"]] == [False, True] and d[\"entries\"][0][\"to\"] == \"\"" && printf "%s" "$sbe" | jok "d[\"kind\"] == \"swarm_board_entry\" and d[\"entry\"][\"n\"] == 2 and d[\"entry\"][\"full_text\"].startswith(\"接口：\n- parse()\")"'
 # 判别器（只读，不贴看板）、偏好表（改的不用同意：result 事件 swarm_updated）
 srh=$(run cca swarm route "把 README 翻译成英文" --swarm "$SID8" 2>&1); srj=$(run cca swarm route "修 parse() 的 bug" --kind code --swarm "$SID8" --json 2>/dev/null)
 sbl=$(run cca swarm board "$SID8" --json 2>/dev/null | "$TESTBIN" val -f d=- -- 'd["latest"]' 2>/dev/null)
-srs=$(run cca swarm route --show --json 2>/dev/null); printf '%s' "$srs" > "$T/guifx/swarm_route.json"
+srs=$(run cca swarm route --show --json 2>/dev/null); printf '%s' "$srs" > "$GF/swarm_route.json"
 o1=$(runev cca swarm route --set text codex:gpt-6.2-sol,claude:fable 2>&1); r1=$?; e1=$(evq 'e["ev"] == "result" and e["code"] == "swarm_updated" and "（text）先 Codex · " in e["message"]' && echo y)
 srs2=$(run cca swarm route --show --json 2>/dev/null); o2=$(run cca swarm route --set poetry claude:fable 2>&1); r2=$?
 o3=$(run cca swarm route --reset 2>&1); r3=$?; srs3=$(run cca swarm route --show --json 2>/dev/null)
@@ -3011,7 +3049,7 @@ ok "Codex 当领队：一样问过同意后照常起，多带 cca 的 MCP 服务
 ok "Codex 的领队：认 -c hooks 的版本（探测时带着它问 features list，探测结果里 hooks 是 true）带上看板的三个钩子和算好的信任记录（不弹「Hooks need review」），只管这一次、不写进 config.toml" '[ -n "$CID" ] && [ "$swcp" = True ] && printf "%s" "$swc" | grep -qF -- "-c hooks={SessionStart=[{hooks=[{type=\"command\",command=\"" && swhooks "$swc" "$CID lead codex" && printf "%s" "$swc" | grep -qF ",state={\"/<session-flags>/config.toml:post_tool_use:0:0\"={trusted_hash=\"sha256:" && ! grep -q "swarm-hook" "$H/.codex/config.toml" 2>/dev/null'
 # 列出来、结束、清掉
 sl=$(run COLUMNS=200 cca swarm list 2>&1); slj=$(run cca swarm list --json 2>/dev/null)
-mkdir -p "$T/guifx"; printf '%s' "$slj" > "$T/guifx/swarm_list.json"   # 10g 最后的 App 契约测试解码它（PROTOCOL 9.6）
+printf '%s' "$slj" > "$GF/swarm_list.json"   # App 的契约测试（10h.app）解码它（PROTOCOL 9.6）
 ok "cca swarm list：记着的协作（编号、已结束、领队和它的程序、文件夹）；--json 给 App（swarms 一项一次协作）" 'printf "%s" "$sl" | grep -qE "^$SID  已结束  领队 .+ · Claude Code  $SWRP$" && printf "%s" "$sl" | grep -qE "^[0-9a-f]{16}  已结束  领队 .+ · Codex  $SWRP$" && printf "%s" "$slj" | jok "len(d[\"swarms\"]) == 3 and [s[\"active\"] for s in d[\"swarms\"]] == [False, False, False] and \"$SID\" in [s[\"id\"] for s in d[\"swarms\"]]"'
 o1=$(runev cca swarm stop "$SID8" 2>&1); r1=$?; e1=$(evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"swarm_stop\" and e[\"scope\"] == \"$SID\" and e[\"default\"] == \"no\" and \"协作 ${SID8}（已结束；领队 \" in e[\"detail\"]" && echo y)
 o2=$(run CCA_TTY="$(ans '')" cca swarm stop "$SID8" 2>&1); r2=$?
@@ -3044,7 +3082,7 @@ rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/swarm" "$SWR" "$SWW"; "$TESTBIN" edit --ind
 run cca ls >/dev/null 2>&1
 
 fi
-if sect 10f5; then
+if sect 10f5 after 10f.end; then
 # 10f5. 并行评审（docs/dev/review.md）：cca reviewer 选一个 ChatGPT / Gemini 账号，以后启动的交互的 Claude Code 会话带上 cca 的 mod（--plugin-dir）和
 # 这台机器上的接收进程（CCA_REVIEW_SOCK），每做完一轮由它经 cca codex|agy @账号 -- app-server|acp 请那个账号看。这里查真的 cca 起的两头：会话多带的
 # 参数和环境、评审的那个进程只许读的限制（加不上就不启动）。假的 claude 扮演 mod（$T/review_post 里一行一个请求，收到的回话记进 claude.log），假的
@@ -3107,13 +3145,10 @@ rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/review" "$T/rvself" "$T/rvhelper" "$T/rvbro
 run cca ls >/dev/null 2>&1
 
 fi
-if sect 10g; then
+if sect 10g after 10f.end; then
 # 10g. 图形界面（cca App）的接口（macos/PROTOCOL.md）：只读的 cca _gui hello / state / live（JSON；不写文件、不经过自动更新），
 #      事件文件和带范围的同意（CCA_EVENTS / CCA_GRANT），出口检测结果（health.json、check --json），usage --json 的新字段。
-#      输出存进 $GF，这一节最后交给 App 的契约测试解码（macos/test.sh；没有 swiftc 时跳过并说明）
-GF="$T/guifx"; mkdir -p "$GF"
-VER=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$CCA")
-snap() { ( cd "$H/.cca" && find . -type f ! -path '*/chrome/*' ! -path '*/desktop/*' ! -name 'cm-*' ! -name '*.lock' | LC_ALL=C sort | while IFS= read -r f; do printf '%s ' "$f"; shasum < "$f"; done ) | shasum; }   # ~/.cca 里文件的摘要
+#      输出存进 $GF，10h.app 交给 App 的契约测试解码（macos/test.sh；没有 swiftc 时跳过并说明）
 AD=$(ls -d "$H"/.cca/accounts/alice-example-com-*)
 s0=$(snap)
 out=$(gj hello); printf '%s' "$out" > "$GF/hello.json"
@@ -3124,6 +3159,8 @@ ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存）�
 ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）、所有账号的浏览器能一起备份和同步（browser_sync 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1 and d[\"team_upgrade\"] == 1 and d[\"browser_sync\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
+fi
+if sect 10g.helper after 10g; then
 # 辅助程序（cca-core）在哪：仓库里的 cca 用 cli/target/release 里编出来的；发布的 cca 把它接在文件后面（cca-core pack），第一次用时解到
 # 这个用户的临时目录（TMPDIR 在 /var/folders 下时 cca 把缓存放在它里面）的 cca-helper 里，文件名是它的 SHA-256。
 # 缓存目录单独建一个（HC，退出时删），不碰真的。CCA_HELPER（TIMING、release.sh 跑回归时带着）只对仓库里的 cca 管用，发布的不认
@@ -3178,7 +3215,7 @@ printf '#!/bin/sh\n[ "$1" = sh-re-escape ] && echo "$2"\n' > "$T/hc/other-helper
 run "$HELPER_BIN" pack "$CCA" "$T/hc/newer" --only "$HOST_TARGET=$T/hc/other-helper" >/dev/null
 mkdir -p "$T/hc/heal/home/.cca/update"; cp "$T/hc/cca" "$T/hc/heal/cca"; cp "$T/hc/cca" "$T/hc/heal/home/.cca/update/cca.prev"
 cat > "$T/hc/heal.sh" <<'S'
-SELF="$1"; CCA_HOME="$2"; UPDATE_REPO=x; TOOL=claude; TOOL_BIN=""; CACHE_DIR="${TMPDIR%/}"
+SELF="$1"; CCA_HOME="$2"; UPDATE_REPO=x; TOOL=claude; TOOL_BIN=""; CACHE_DIR="${TMPDIR%/}"; HELPER=""
 eval "$(sed -n '/^HELPER_SUMS=/,/^helper_find || exit 1$/p' "$SELF")"
 eval "$(grep '^py() ' "$SELF")"
 py sh-re-escape one || exit 11
@@ -3194,6 +3231,8 @@ rm -rf "$HC/cca-helper"
 ( hrun "$T/hc/cca" version > "$T/hc/p1" 2>&1 & hrun "$T/hc/cca" version > "$T/hc/p2" 2>&1 & wait )
 ok "辅助程序：两个 cca 同时第一次运行，都成功，只留下一份" '[ "$(cat "$T/hc/p1")" = "$VER" ] && [ "$(cat "$T/hc/p2")" = "$VER" ] && [ "$(ls "$HC/cca-helper")" = "$HSUM" ]'
 rm -rf "$HC" "$T/hc"; HC=""
+fi
+if sect 10g.state after 10g; then
 edit_table 'j["ports"].pop("alice@example.com")' "$H/.cca/config.json"
 out=$(gj state)
 ok "_gui state 只在内存里对账：config.json 里少了的端口照样算出来（7901），文件不改；下一次真正运行 cca 时才写回去" 'printf "%s" "$out" | jok "acct(0, \"alice@example.com\")[\"port\"] == 7901" && cfgok "\"alice@example.com\" not in c[\"ports\"]" && run cca ls >/dev/null 2>&1 && cfgok "c[\"ports\"][\"alice@example.com\"] == 7901"'
@@ -3265,7 +3304,6 @@ echo 9 > "$T/trace_fail/7901"
 out=$(run cca usage alice --json 2>/dev/null)
 ok "查用量以前看出口没成：不查，原因里带着为什么" 'printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"trace\" and d[\"accounts\"][0][\"error\"] == \"出口连不上 claude.ai：连接被断开了，多半是路由器连不上节点\""'
 rm -rf "$T/trace_fail"; run cca check alice --json >/dev/null 2>&1
-cp "$T/usage_auth.json" "$GF/usage_auth.json"
 out=$(run cca check kimi alice --json 2>/dev/null); rc=$?; out1=$(run cca check kimi --json 2>/dev/null)
 ok "cca check 可以写几个账号：只测写了的这几个（App 定时检测只测到期的）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "[a[\"key\"] for a in d[\"accounts\"]] == [\"kimi\", \"alice@example.com\"]" && printf "%s" "$out1" | jok "[a[\"key\"] for a in d[\"accounts\"]] == [\"kimi\"]"'
 out=$(run cca check 没有这个账号 --json 2>/dev/null); rc=$?
@@ -3286,6 +3324,8 @@ ok "cca reorder 写错账号：报错，账号表不动" '[ $rc -ne 0 ] && print
 run cca reorder alice zed kimi >/dev/null 2>&1; st=$(gj state)
 ok "再调整一次：基准顺序还是第一次调整之前的，不用同步路由器" 'printf "%s" "$st" | order_same && [ "$(wc -l < ssh.log)" = "$n0" ]'
 edit_table 'j.pop("zed@example.com")'; edit_table 'j.pop("order_base", None)' "$H/.cca/config.json"; run cca router sync >/dev/null 2>&1
+fi
+if sect 10g.ev after 10f.end; then
 # 同意：出口纯净度偏低时问要不要照样启动；授权要带出口 IP，换了 IP 不算
 printf '{"countryCode":"US","trust_score":30}' > "$T/risk/203.0.113.1.json"; : > open.log
 out=$(run cca app alice 2>&1 </dev/null); rc_plain=$?
@@ -3353,6 +3393,8 @@ out=$(run cca update --check --json 2>/dev/null </dev/null); rc=$?; printf '%s' 
 rm -rf "$T/gh" "$T/gh.log"   # 11b 的自动更新从空的假 GitHub 开始
 ok "update --check --json：stdout 只有 JSON（kind=update：最新版本、有没有新的、更新说明、发布页），开发模式下也能查" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"kind\"] == \"update\" and d[\"cca_version\"] == \"$VER\" and d[\"latest\"] == \"99.0.0\" and d[\"available\"] is True and \"dev_mode\" not in d and d[\"source\"] == \"releases\" and d[\"notes\"].startswith(\"cca 99.0.0\") and d[\"url\"].endswith(\"/releases/tag/v99.0.0\")"'
 ok "update --check：记下这次查到的（update/check.json，同一份文档，只有自己读得了：手机上这台电脑的一栏照它说有没有新版本，不再联网）" '"$TESTBIN" check -f "d=$H/.cca/update/check.json" "d[\"kind\"] == \"update\" and d[\"latest\"] == \"99.0.0\" and d[\"available\"] is True" && [ "$(stat -f %Lp "$H/.cca/update/check.json")" = 600 ]'
+fi
+if sect 10g.team after 10f.end; then
 # 改别名（cca rename；App 的“改别名…”用它）：只换账号表里的键，账号目录、端口、“上次使用”、路由器的摘要都不变，启动器跟着改名
 edit_table 'j["kimi9"] = {"base_url": "https://api.example.com/anthropic", "model": "m1", "node": "", "id": "kimi9"}'; run cca ls >/dev/null 2>&1 </dev/null
 sb=$(gj state | "$TESTBIN" val -f d=- 'd["routing"]["sync"]')
@@ -3483,12 +3525,10 @@ cp "$T/td-accounts.bak" "$H/.cca/accounts.json"; cp "$T/td-codex.bak" "$H/.cca/c
 run cca ls >/dev/null 2>&1 </dev/null
 ok "（还原：不在 Team 里了，没有 zoe、yan，alice 在最前，dave 还在）" 'tblok "list(t)[0] == \"alice@example.com\" and \"zoe@example.com\" not in t and \"yan@example.com\" not in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "\"team_dropped\" not in c and \"team_given\" not in c and \"parked\" not in c" && [ ! -e "$L/Claude zoe.app" ] && [ ! -e "$L/Claude yan.app" ]'
 run cca router sync >/dev/null 2>&1
+fi
+if sect 10g.sess after 10f.end; then
 # 办公室（App 的首页）要的两样：套餐档位（plan_tier：cca 按结构化的账号信息算，App 不按套餐名猜）和命令行会话的登记（cli）
-ok "_gui state：每个账号都有 cli（没有会话：不在运行、0 个、since_epoch 为 null）；alice（Max）的档位是 advanced；第三方 API 账号的档位是空的" 'jok "all(has(a[\"cli\"], {\"running\": False, \"sessions\": 0, \"since_epoch\": None}) for t in d[\"tools\"] for a in t[\"accounts\"]) and acct(0, \"alice@example.com\")[\"plan_tier\"] == \"advanced\" and all(a[\"plan_tier\"] == \"\" for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"kind\"] == \"api\")" < "$GF/state.json"'
-waitmark() { local i; for i in $(seq 1 100); do [ "$(ls "$1"/cli-*.json 2>/dev/null | wc -l)" -ge "${2:-1}" ] && return 0; sleep 0.1; done; return 1; }   # 等账号目录里出现几份会话登记（默认 1 份）
-marks() { ls "$1"/cli-*.json 2>/dev/null | sed 's/.*cli-\([0-9]*\)\.json$/\1/'; }   # 登记的进程号，一行一个
-pstart() { "$TESTBIN" pstart "$1"; }   # 进程的启动时间戳（和 cca 一样的算法）
-mark() { "$TESTBIN" run 'd,t,i,p,s=argv[0:5]; print(json.dumps({"v":1,"tool":t,"id":i,"pid":int(p),"started":int(s),"since":time.time()}), end="")' "$@" > "$1/cli-$4.json"; }   # mark 账号目录 工具 账号目录名 进程号 启动时间戳：手写一份登记
+ok "_gui state：每个账号都有 cli（没有会话：不在运行、0 个、since_epoch 为 null）；alice（Max）的档位是 advanced；第三方 API 账号的档位是空的" 'gj state | jok "all(has(a[\"cli\"], {\"running\": False, \"sessions\": 0, \"since_epoch\": None}) for t in d[\"tools\"] for a in t[\"accounts\"]) and acct(0, \"alice@example.com\")[\"plan_tier\"] == \"advanced\" and all(a[\"plan_tier\"] == \"\" for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"kind\"] == \"api\")"'
 touch "$T/hold"; t0=$(date +%s)   # 假 claude / codex 在 hold 存在时一直不退出：会话开着
 run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1 & SP1=$!
 waitmark "$AD"; mp=$(marks "$AD"); s1=$(snap)
@@ -3584,6 +3624,8 @@ rvw0=$(gj state); run cca reviewer codex:dave >/dev/null 2>&1; rvw1=$(gj state);
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["reviewer"] = "agy:nobody-000000"'; rvw2=$(gj state)
 run cca reviewer off >/dev/null 2>&1; rvw3=$(gj state)
 ok "_gui state 的 config.reviewer：四项总在，关着时都是 null；选了的是工具、账号目录名、账号表的键和名字；那个账号不在账号表里了：键和名字是 null" 'printf "%s" "$rvw0" | jok "d[\"config\"][\"reviewer\"] == {\"tool\": None, \"id\": None, \"key\": None, \"name\": None}" && printf "%s" "$rvw1" | jok "d[\"config\"][\"reviewer\"] == {\"tool\": \"codex\", \"id\": \"$rvwid\", \"key\": \"dave@example.com\", \"name\": \"dave@example.com\"}" && printf "%s" "$rvw2" | jok "d[\"config\"][\"reviewer\"] == {\"tool\": \"agy\", \"id\": \"nobody-000000\", \"key\": None, \"name\": None}" && printf "%s" "$rvw3" | jok "d[\"config\"][\"reviewer\"][\"tool\"] is None" && cfgok "\"reviewer\" not in c"'
+fi
+if sect 10g.cost after 10f.end; then
 # 套餐档位的表：Claude 改 alice 的 oauthAccount（种类;额度档位;官方套餐名;应为 套餐|档位），用量缓存先挪开（它的 subscription_type 会顶替空的种类）
 tier_of() { gj state | "$TESTBIN" val -f d=- -s "a1=$1" -s "a2=$2" 'a=next(a for a in d["tools"][int(a1)]["accounts"] if a["key"] == a2); a["plan"] + "|" + a["plan_tier"]'; }
 cp "$AJ" "$T/alice.oa.bak"; [ ! -f "$AD/usage.json" ] || mv "$AD/usage.json" "$T/alice.usage.bak"; bad=""
@@ -3641,18 +3683,6 @@ ok "套餐档位（ChatGPT）：按原始套餐值查表（Pro 100 / 200 是 adv
 # _gui state 只读统计好的。alice 登录的身份换成 u-alice-0001，dave 的 id_token 里补上用户 id（假 codex 写的没有），这一段结束时还原
 cp -p "$AJ" "$T/cost.aj.json"; cp -p "$DD/codex/auth.json" "$T/cost.dave.json"
 setoa "$AJ" accountUuid=u-alice-0001
-costlog() {   # costlog 家目录 写法…：往会话记录里写折合金额要读的那几份（tests/tool/fx.rs 的 costlog；时刻都是相对现在的）
-	# init：~/.claude/projects/-cost/s-cost-1.jsonl（session-owner 是 u-alice-0001 / org-1；一句 2 天前的提问 SECRET-PROMPT-TEXT；回复 mc1：2 天前 claude-opus-5-5 进 1000 出 100，
-	#       mc2：1 天前 claude-sonnet-5-6[1m] 进 2000 出 1000（价格表里还没有的新版本：按 claude-sonnet-5-5 估算；同一条写了两行），mc3：1 小时前 claude-new-9 进 10 出 10）、s-cost-0.jsonl（没有 session-owner（旧版本）；mc4：3 小时前
-	#       claude-opus-5-5 进 1000 出 100）、~/.codex/sessions/2026/11/12/rollout-cost.jsonl（th-cost / user-dave-0001 / openai，gpt-6-astra，两条一样的 token_count：进 10000（缓存 8000）出 500）
-	# more：s-cost-1.jsonl 后面追加 mc5：10 分钟前 claude-opus-5-5 进 1000 出 100
-	# dave：最后一个参数（Codex 的 auth.json）：id_token 里补上用户 id（chatgpt_user_id 是 user-dave-0001；真的 id_token 有它）
-	# init 最早的那条回复在 2 天前。统计按整点记小时：它落在当地 0 点开始的那一小时里时（现在是 0 点多），那一天从头就有记录、不算
-	# partial（PROTOCOL 2.2），下面「cca cost 账号 --days」查的「*」就没有了。这时 init 的“现在”往前挪一小时（CCA_TEST_NOW，几条之间差多少不变）
-	local now=${CCA_TEST_NOW:-$(date +%s)}
-	case " $* " in *" init "*) [ "$(date -r $((${now%.*} - 172800)) +%H)" != 00 ] || now=$((${now%.*} - 3600)) ;; esac
-	CCA_TEST_NOW=$now "$TESTBIN" fx costlog "$@"
-}
 costreq() { "$TESTBIN" check -f "j=$H/.cca/cost/local.json" -s "a2=$1" 'sum(r[1] for r in j["acc"]["claude:u-alice-0001"].values()) == int(a2)' 2>/dev/null; }   # 统计好的 alice 有这么多次请求
 costlog "$H" init dave "$DD/codex/auth.json"
 out=$(gj state)
@@ -3707,7 +3737,7 @@ out=$(run cca cost sessions kimi 2>&1); rc=$?; out2=$(run cca cost sessions --li
 ok "cca cost sessions 第三方 API 账号：和官方账号一样看（kimi 近 30 天没有会话：说一句）；--limit 不是正整数、--sort 不是 time 或 usd、不认识的参数：说用法；都不出表格" '[ $rc -eq 0 ] && printf "%s\n" "$out" | head -n 1 | grep -q "^kimi 的会话用量（这台设备，近 30 天）· " && printf "%s" "$out" | grep -qxF "近 30 天这台设备上还没有这个账号的会话。" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -qF -- "--limit 要大于 0" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -qF "不认识的参数: --sideways（用法: cca cost sessions [账号…] [--limit N] [--sort time|usd] [--json]）" && [ $rc4 -ne 0 ] && printf "%s" "$out4" | grep -qF -- "--limit 后面要写个数（用法: cca codex cost sessions" && [ $rc5 -ne 0 ] && printf "%s" "$out5" | grep -qF -- "--sort 后面写 time（最后使用的在前）或 usd（金额多的在前）（用法: cca cost sessions" && ! printf "%s%s%s%s" "$out2" "$out3" "$out4" "$out5" | grep -q "会话用量"'
 # --- Claude App 里的 Code 会话记下账号（cca cost hook，PROTOCOL 3.5）：共享的 ~/.claude/settings.json 里加一条 SessionStart hook，
 # App 里的会话开始时 cca _session-start --desktop 把会话 id 和 App 登录的账号（CLAUDE_CODE_ACCOUNT_UUID）记进 cost/desktop-sessions.jsonl。
-# 统计时照记录认账号在 tests/cost_view.rs 的 desktop_marks（这里真算进 alice 的话，后面几节照 alice 4 次请求、0.026 美元算的都要改）
+# 统计时照记录认账号在 tests/cost_view.rs 的 desktop_marks（这里真算进 alice 的话，下面几条照 alice 4 次请求、0.026 美元算的都要改）
 cp "$H/.claude/settings.json" "$T/settings.hook.bak"
 out=$(run cca cost hook 2>&1); rc=$?
 ok "cca cost hook：说现在关着、怎么打开" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "关着" && printf "%s" "$out" | grep -qF "cca cost hook on"'
@@ -3748,7 +3778,7 @@ rm -f "$H/.cca/cost"; mv "$T/cost.dir" "$H/.cca/cost"
 ok "统计不成（~/.cca/cost 不是目录）：退出码 1，fail 事件 cost_unavailable，stdout 不出 JSON" '[ $rc -eq 1 ] && [ -z "$out" ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cost_unavailable\""'
 cp -p "$T/cost.aj.json" "$AJ"; cp -p "$T/cost.dave.json" "$DD/codex/auth.json"
 fi
-if sect 10g2; then
+if sect 10g2 after 10c; then
 # 10g2. 状态栏里的本次金额（docs/dev/cost.md「状态栏里的本次金额」）：cca 启动的 Claude Code 会话的 --settings 带 statusLine（命令是
 # cca _claude-status），假 claude 照 $T/status_feed（一行一份状态栏的 JSON）像 Claude Code 一样用 bash 运行它、输出记进 claude.log。
 # 本次从这个会话第一次看到的合计算起，上下文照 context_window（回复过以后才有），5h、周照 rate_limits；会话开着时 _gui state 的 cli.usd；
@@ -3756,7 +3786,7 @@ if sect 10g2; then
 # 第三方 API 账号不带。Codex、Antigravity 的在 10f、10f2 的最后（账号删掉以前）。
 # 别的用例的 run 都带着 CCA_COST_LINE=off
 mkdir -p "$T/slp/.claude"
-sl_fp="$(ls -d "$H"/.cca/accounts/alice-example-com-* | head -n 1)/fingerprint.json"; mv "$sl_fp" "$T/sl-fp.keep" 2>/dev/null   # 10f3 留下的检测结论先放一边（这几条照没检测过的写），这一节最后放回去
+sl_fp="$(ls -d "$H"/.cca/accounts/alice-example-com-* | head -n 1)/fingerprint.json"; mv "$sl_fp" "$T/sl-fp.keep" 2>/dev/null   # 检测过的结论先放一边（这几条照没检测过的写），这一段最后放回去
 sl_in() { printf '{"session_id":"sl-%s","transcript_path":"","cwd":"%s","workspace":{"project_dir":"%s"},"cost":{"total_cost_usd":%s},"context_window":%s,"rate_limits":{"five_hour":{"used_percentage":31.6},"seven_day":{"used_percentage":41}}}\n' "$1" "$T/slp" "$T/slp" "$2" "$3"; }
 # context_window 照 Claude Code 2.1.334：还没回复过时 current_usage 是 null；回复过以后上下文是它的输入 + 缓存写 + 缓存读（6 + 2450 + 310000）
 sl_c0='{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}'
@@ -3839,9 +3869,8 @@ out=$(run cca cost review gpt-6-sol extra 2>&1); rc=$?
 ok "cca cost review 多给了参数：说用法、不改" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cost review [模型 | default]" && cfgok "\"cost_review_as\" not in c"'
 rm -rf "$T/slp" "$T/status_feed" "$T/sl.log" "$T/sl.done"; mv "$T/sl-fp.keep" "$sl_fp" 2>/dev/null
 fi
-if sect 10h; then
+if sect 10h after 10f.end; then
 # 10h. 提问会话（macos/PROTOCOL.md 4.6）：App 开的封闭流程，提问发成 ask 事件，答案从 fd 3 的管道读（cca-test gui-session 扮演 App：tests/kit/gui_session.rs）
-tsum() { shasum < "$H/.cca/accounts.json"; }
 ok "提问会话：hello 说明支持（App 据此决定用不用它）；forms：配置路由器、本机 Clash、账号表能在 App 里填表" 'gj hello | jok "d[\"prompt\"] == 1 and d[\"forms\"] == 1"'
 out=$(run CCA_EVENTS="$T/ev.jsonl" CCA_PROMPT=1 cca add 2>&1 </dev/null); rc=$?
 ok "提问会话：设了 CCA_PROMPT 却没有答案管道：和非交互一样，不提问" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "需要在终端里交互运行"'
@@ -3957,6 +3986,8 @@ printf '{}' > "$H/.cca/accounts.json"; [ -f "$H/.cca/codex.json" ] && printf '{}
 out=$(sess '{"onboard.team":[{"v":"n"}],"onboard.net":[{"v":"skip"}],"onboard.add":[{"v":"n"}]}' -- cca _onboard 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_onboard.jsonl"
 ok "配置向导：还没有账号、没配过路由器、不在 Team 里 → 三步（加入 Team、网络出口、添加账号：第 1～3 步（共 3 步））；做完记下 onboarded" '[ $rc -eq 0 ] && [ "$(asks)" = "onboard.team onboard.net onboard.add" ] && evq "e.get(\"q\") == \"onboard.team\" and e[\"title\"] == \"第 1 步（共 3 步）：加入 Team\"" && evq "e.get(\"q\") == \"onboard.net\" and e[\"title\"] == \"第 2 步（共 3 步）：网络出口\"" && evq "e.get(\"q\") == \"onboard.add\" and e[\"title\"] == \"第 3 步（共 3 步）：添加账号\" and e[\"fields\"][0][\"default\"] == \"y\"" && cfgok "c.get(\"onboarded\") is True" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"onboarded\""'
 cp "$T/cfg.b2.bak" "$H/.cca/config.json"; cp "$T/tbl.b2.bak" "$H/.cca/accounts.json"; [ -f "$T/cdx.b2.bak" ] && cp "$T/cdx.b2.bak" "$H/.cca/codex.json"
+fi
+if sect 10h.form after 10f.end; then
 unlisten 7901; n=$(reloads)
 out=$(sess '{}' --eof-at consent.router_reload -- cca router sync 2>&1); rc=$?
 ok "提问会话：默认“是”的同意，问的时候 App 关掉管道：按取消，不重载" '[ $rc -ne 0 ] && [ "$(reloads)" = "$n" ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cancelled\""'
@@ -4042,6 +4073,8 @@ out=$(sess '{"node.replace":[{"v":"'$pick'"}]}' -- cca router sync 2>&1); rc=$?
 ok "提问会话：节点不见了：选了哪个就换成哪个" 'tblok "t.get(\"图四(gui4@example.com)\") == \"US-B\""'
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"
 node_rn US-Z9 192.0.2.44 US-D 192.0.2.4; oc_restart; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
+fi
+if sect 10h.web after 10f.end; then
 # 账号浏览器的资料与 CCA-Chromium 内核（cca browser，docs/dev/browser.md）：看、备份、恢复（要同意：终端里问，App 带着 CCA_GRANT 重跑）、导出和导入
 #（口令：终端里问两遍，App 里是提问会话、一页问完；CCA-Chromium 下走钥匙串主密钥纯离线 SQLite v11 重加密，零 CDP 进程）以及内核安装/热升级/回滚
 # 用 CCA-Chromium 的是占着 Team 名额的账号（别的用这台 Mac 上的 Google Chrome，像 3c 里的副号）：起一台真的授权网关，给 alice 启用。
@@ -4315,18 +4348,15 @@ run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; rc2=$?; P=$(bs_pid); b
 ok "授权网关连不上：一键备份照样在本机都备份，最后说哪个账号没存到云端、为什么（browser_backup_part，退出码不是 0）；浏览器照常打开" '[ $rc -ne 0 ] && [ "$bad" = 1 ] && printf "%s" "$out" | grep -q "备份好了 2 个账号的浏览器，1 个在云端也有了。没备份成的：alice@example.com：" && [ $rc2 -eq 0 ] && [ -n "$P" ]'
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS" "$SF"
-lint_prompts() {   # 提问只能经基元：别的地方直接读 fd 3，图形界面就收不到这个问题；每个题号都要写进 PROTOCOL 的映射表
-	"$TESTBIN" lint prompts "$CCA" "$D/../macos/PROTOCOL.md"   # 能读 fd 3 的函数、题号的两种写法见 tests/tool/lint.rs
-}
-lp=$(lint_prompts)
-ok "lint：提问只经基元（别处不读 fd 3），每个题号都在 PROTOCOL 的映射表里${lp#ok}" '[ "$lp" = ok ]'
-lint_ifaces() {   # 虚拟网卡的名单：bash 的 VIRTUAL_IFACE_RE（at_home）和辅助程序的（内置代理的出站绑定，cli/src/cmd/corenet/bind.rs）是同一份
-	"$TESTBIN" lint ifaces "$CCA" "$D/../cli/src/cmd/corenet/bind.rs"   # 辅助程序那边等号后面可以折行（rustfmt 排的：这一行超过行宽）
-}
-lv=$(lint_ifaces)
-ok "虚拟网卡的名单：bash 的 VIRTUAL_IFACE_RE 和辅助程序的一样${lv#ok}" '[ "$lv" = ok ]'
+fi
+if sect 10h.app after 3 with swift 3e 10f.use 10f2.app 10f2.note 10f3 10f3.lim 10f3.skip 10f3.codex 10f4 10g 10g.state 10g.ev 10g.team 10g.sess 10g.cost 10h 10h.form 10h.web; then
+# 10h.app. 上面各节存在 $GF 里的 cca 的真实输出交给 App 的契约测试解码；App 真正的答案管道、伪终端对真的 cca 各走一遍
+if picked all; then   # 全量时各节该存的都要在：少一份（改了名、没走到那一步），契约测试就少查一份，不会说
+	gfm=$(grep -oE '\$GF/[a-z0-9_]+\.jsonl?' "$D/regress.sh" | sed 's/.*\///' | sort -u | while IFS= read -r f; do [ -s "$GF/$f" ] || printf ' %s' "$f"; done)
+	ok "各节存下的 cca 的真实输出一份不少${gfm:+：没有${gfm}}" '[ -z "$gfm" ]'
+fi
 if command -v swiftc >/dev/null 2>&1 && [ -f "$D/../macos/test.sh" ]; then
-	ok "App 的契约测试：Swift 模型解码这一节 cca 的真实输出（macos/test.sh）" 'bash "$D/../macos/test.sh" "$GF" > "$T/contract.log" 2>&1'
+	ok "App 的契约测试：Swift 模型解码上面几节存下的 cca 的真实输出（macos/test.sh）" 'bash "$D/../macos/test.sh" "$GF" > "$T/contract.log" 2>&1'
 	S3=sk-GUI-PROMPT-SENTINEL3-1357924680
 	printf '%s' '{"api.basic":[{"alias":"gui3","url":"https://api.example.com/anthropic","key":"'$S3'","model":""}],"api.node":[{"v":"1"}],"rm.confirm":[{"v":"y"}]}' > "$T/sess.answers"
 	: > env.log; : > security.log
@@ -4362,7 +4392,7 @@ else
 fi
 
 fi
-if sect 11; then
+if sect 11 after 3; then
 # 11. 文字和编码
 out=$(run cca router sync 2>&1); m=$(run CCA_TTY="$(ans q)" cca 2>&1)
 ok "UTF-8 下中文提示完整" 'printf "%s" "$out" | grep -q "正在同步账号到路由器 192.0.2.10" && printf "%s" "$m" | grep -q "继续使用 alice@example.com" && printf "%s%s" "$out" "$m" | "$TESTBIN" utf8'
@@ -4386,11 +4416,23 @@ lint_helper_env() {   # 回归里自己拼环境运行 cca 的地方（不经 ru
 }
 lh=$(lint_helper_env)
 ok "lint：回归里自己拼环境运行 cca 的地方都带着 CCA_HELPER（release.sh 跑回归时，整套用的才都是要发布的那一份辅助程序）${lh#ok}" '[ "$lh" = ok ]'
+lint_prompts() {   # 提问只能经基元：别的地方直接读 fd 3，图形界面就收不到这个问题；每个题号都要写进 PROTOCOL 的映射表
+	"$TESTBIN" lint prompts "$CCA" "$D/../macos/PROTOCOL.md"   # 能读 fd 3 的函数、题号的两种写法见 tests/tool/lint.rs
+}
+lp=$(lint_prompts)
+ok "lint：提问只经基元（别处不读 fd 3），每个题号都在 PROTOCOL 的映射表里${lp#ok}" '[ "$lp" = ok ]'
+lint_ifaces() {   # 虚拟网卡的名单：bash 的 VIRTUAL_IFACE_RE（at_home）和辅助程序的（内置代理的出站绑定，cli/src/cmd/corenet/bind.rs）是同一份
+	"$TESTBIN" lint ifaces "$CCA" "$D/../cli/src/cmd/corenet/bind.rs"   # 辅助程序那边等号后面可以折行（rustfmt 排的：这一行超过行宽）
+}
+lv=$(lint_ifaces)
+ok "虚拟网卡的名单：bash 的 VIRTUAL_IFACE_RE 和辅助程序的一样${lv#ok}" '[ "$lv" = ok ]'
+lse=$("$TESTBIN" lint sects "$D/regress.sh")
+ok "lint：回归各节用到的函数、变量，它自己、它接着的那几节或者开头那一段里都有定义（没有的话，取反的断言会悄悄通过）${lse#ok}" '[ "$lse" = ok ]'
 out=$(run cca router status 2>&1)
 ok "router status：列出槽位、端口和选中节点" 'printf "%s" "$out" | grep -q "槽位 CCA-1 :7901 监听中 → US-A" && printf "%s" "$out" | grep -q "槽位 CCA-2 :7902 监听中 → REJECT"'
 
 fi
-if sect 11a2; then
+if sect 11a2 after 3; then
 # 11a2. 多设备共用一个路由器（owners 认所有权；只在 macOS 上）：现在路由器上只有 alice@槽位 1（owner = 这台）
 cp "$R/etc/cca/accounts.yaml" "$T/md_acc.bak"; cp "$R/etc/cca/owners" "$T/md_own.bak"
 cp "$H/.cca/config.json" "$T/md_cfg.bak"; cp "$H/.cca/accounts.json" "$T/md_tbl.bak"
@@ -4414,14 +4456,14 @@ cp "$T/md_cfg.bak" "$H/.cca/config.json"; cp "$T/md_tbl.bak" "$H/.cca/accounts.j
 run CCA_YES=1 cca router sync -y >/dev/null 2>&1
 
 fi
-if sect 11b; then
+if sect 11b after 10f.end; then
 # 11b. 自动更新：假的 GitHub Releases + 测试用发布密钥
 G="$T/gh"; mkdir -p "$G"
 ssh-keygen -q -t ed25519 -N '' -C test-release -f "$T/relkey"; ssh-keygen -q -t ed25519 -N '' -f "$T/evilkey"
 TESTPUB=$(cut -d' ' -f1,2 "$T/relkey.pub")
 mkver() {   # mkver 版本 输出文件 [路由器脚本标记]：换成测试密钥、改版本号，可在路由器脚本里加个标记
 	# 内置代理的内核换成假的 mihomo（setup.sh 打包、算好的校验值）。像发布的那样接着辅助程序（只接这台机器的那一份；$T/cca.packed
-	# 是仓库里的 cca 接好的：第一次用、或者 cca、辅助程序比它新（分节续跑时快照里那份是旧的）时做一份，之后只在它上面改这几行）。
+	# 是仓库里的 cca 接好的：第一次用时做一份，之后只在它上面改这几行）。
 	# MKVER_LINUX=1 mkver …：另外接上 Linux 的那两份，都拿这台机器的辅助程序冒充（11b3d：cca team deploy、cca team hosted 传到服务器上
 	# 的服务端程序就是发布的 cca 接着的这两份，假服务器是这台 Mac）；单做一份 $T/cca.packed-linux，平时那一份不变
 	local packed="$T/cca.packed"
@@ -4444,6 +4486,11 @@ publish() {   # publish 版本 [路由器脚本标记] [签名密钥]；测试�
 wait_next() { local i; for i in $(seq 1 50); do [ -f "$H/.cca/update/cca.next" ] && [ ! -d "$H/.cca/update/lock" ] && return 0; sleep 0.2; done; return 1; }
 wait_log() { local i; for i in $(seq 1 50); do grep -q "$1" "$H/.cca/update/log" 2>/dev/null && [ ! -d "$H/.cca/update/lock" ] && return 0; sleep 0.2; done; return 1; }   # 后台检查不下载时：等它在日志里写下原因（不用等满 wait_next 的 10 秒）
 ver() { run cca version; }
+CD="$T/core"; CN="$H/.cca/core"   # 假的 mihomo 的状态、内置代理的目录（11b4 起的几节用）
+csel() { cat "$CD/sel/$1" 2>/dev/null || echo -; }   # 内置代理的这个槽位选着哪个节点
+core_stop() { [ -f "$CD/up" ] && kill "$(cat "$CD/pid")" 2>/dev/null; local i; for i in $(seq 1 30); do [ -f "$CD/up" ] || return 0; sleep 0.1; done; }
+fi
+if sect 11b.up after 11b; then
 if [ -e "$(dirname "$CCA")/.git" ]; then
 	out=$(run bash "$CCA" update 2>&1)
 	ok "开发模式（git 仓库里的 cca）：不自动更新" 'printf "%s" "$out" | grep -q "开发模式" && [ ! -e "$G/latest" ] && ! grep -q "GH " gh.log 2>/dev/null'
@@ -4546,7 +4593,7 @@ ok "装了测试版之后，出了更新的正式版照常自动更新；这次�
 publish 9.9.15-beta.1; out=$(run cca update --check --json 2>/dev/null); out2=$(run cca update --check 2>&1); rm -rf "$G/v9.9.15-beta.1"
 ok "update --check：正式版上只看正式版（更新的 9.9.15-beta.1 不算），已是最新" 'printf "%s" "$out" | jok "d[\"channel\"] == \"stable\" and d[\"latest\"] == \"9.9.14\" and d[\"available\"] is False" && printf "%s" "$out2" | grep -q "已是最新版本 9.9.14"'
 # 私有版（docs/dev/release.md「私有版」）：私有仓库 rivia7/cca 的发布，版本号多一段编号；要能读它的 GitHub 令牌（假 curl 认 $GP/token，
-# 令牌只经 curl 的 stdin）。换过去、照常从私有仓库自动更新、令牌失效、重新输入、换回来；最后回到 9.9.14（公开版），后面几节照旧
+# 令牌只经 curl 的 stdin）。换过去、照常从私有仓库自动更新、令牌失效、重新输入、换回来；最后回到 9.9.14（公开版）
 GP="$T/gh_priv"; mkdir -p "$GP"
 publish_priv() {   # publish_priv 版本：放进假的私有仓库（发布列表、文件的编号由 cca-test gh-releases / gh-asset 生成）
 	mkdir -p "$GP/v$1"; mkver "$1" "$GP/v$1/cca"; rm -f "$GP/v$1/cca.sig"
@@ -4594,7 +4641,12 @@ ok "换回来以后：hello 是公开版，检查更新看公开仓库（私有�
 rm -rf "$GP"
 
 fi
-if sect 11b1; then
+if sect 11b.rel after 11b; then
+# 装着发布版（接着辅助程序、换成测试密钥的 9.9.14，假 GitHub 上最新的也是它）：11b1 起的几节从这里接着（不测什么）
+mkdir -p "$T/dl"; mkver 9.9.14 "$T/dl/cca"; run CCA_TTY="$(ans)" bash "$T/dl/cca" install >/dev/null 2>&1
+publish 9.9.14; mkdir -p "$H/.cca/update"; touch "$H/.cca/update/checked"
+fi
+if sect 11b1 after 11b.rel; then
 # 11b1. 图形界面 App（cca gui）：Release 附带的 cca-app.zip（命名空间 cca-app 签名），只装和 cca 同版本的；App 开着时先下载放着，
 #       退出后再换；cca 更新后，下一次运行 cca 时在后台跟着更新；开发模式从源码编译（这里用假的 build.sh）
 GA="$H/Applications/cca.app"
@@ -4696,42 +4748,12 @@ out2=$(run CCA_GUI_SRC="$T/devgui" bash "$CCA" gui 2>&1)
 ok "开发模式（git 仓库里的 cca）：cca gui 从源码编译（源码没变不再编），用仓库里的 cca 打开编好的 App，不装进 ~/Applications" '[ $rc -eq 0 ] && [ "$(grep -c "^BUILD .*--arch native" "$T/build.log")" = 1 ] && grep -qF "OPEN [--env] [CCA_GUI_CCA=$CCAP] [$T/devgui/build/cca.app]" open.log && [ ! -e "$GA" ]'
 
 fi
-if sect 11b2; then
-# 11b2. 3.6.0 去掉了维护者的映射（cca policy、每台机器一把 deploy key、policy.sh）：Team 是唯一的通道。先是去掉的命令、升级上来的设备上
-#       留下的东西，再是 Team 给这台设备的账号怎么和账号表合并（以前映射的那一套照旧：节点由 Team 定、没有的加进来、别名、删掉的不再
-#       自动加回来；Team 不再给了移出账号列表）。Team「阁楼组」：管理员是照 server/README.md 独立实现的那一头（tm_spec，根密钥 $GLROOT），
-#       服务器是真的（辅助程序的 team-server --mode team，127.0.0.1 上固定的端口 $GLPORT）。这台 Mac 加入以后一直在里面：11b2b、11b2c、
-#       11b3c 接着用它（各节开头 gl_up 在同一个端口上重新起服务器），11b3c 结束时退出。这几节 config.json 里写着 "presence": false
-#       （设备统计、记下的 key、折合金额不经它同步，后台不起上报进程），11b3c 再打开
-# --- 3.6.0 去掉的命令
-out=$(run cca policy 2>&1); rc=$?
-out2=$(runev cca codex policy pull --json 2>&1); rc2=$?
-ok "cca policy（3.6.0 去掉了维护者共享的账号）：说改用 Team（向管理员要邀请链接、cca team join；自己的几台设备之间：cca team new），退出码非 0；cca codex policy、以前 App 定时运行的 --json 一样（fail 事件，stdout 没有 JSON）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "维护者共享的账号（cca policy）3.6.0 起去掉了，改用 Team：向 Team 的管理员要一个邀请链接，运行 cca team join 加入；自己的几台设备之间同步：cca team new" && [ $rc2 -ne 0 ] && ! printf "%s" "$out2" | grep -q "^{" && evq "e[\"ev\"] == \"fail\" and \"3.6.0 起去掉了\" in e[\"message\"]"'
-out=$(run cca _policy-check "$T/no-policy.json" 2>&1); rc=$?; out2=$(run cca _team-handoff 2>&1); rc2=$?
-out3=$(run cca _policy-fetch 2>&1); rc3=$?
-ok "以前 policy.sh 调的内部命令（_policy-check、_team-handoff……）说 3.6.0 起去掉了；以前的版本在后台起的 _policy-fetch（跑到这里已经换成新版）什么都不做、不说" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "这条命令 3.6.0 起去掉了：维护者的映射（连同 policy.sh）改用 Team" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "这条命令 3.6.0 起去掉了" && [ $rc3 -eq 0 ] && [ -z "$out3" ]'
-out=$(run CCA_TTY="$(ans y)" cca remote pair 2>&1); rc=$?; out2=$(run CCA_TTY="$(ans y)" cca remote pair --maintainer 2>&1); rc2=$?
-ok "还不在 Team 里：cca remote pair 先说要加入或新建一个 Team（远程会话经 Team 的服务器中转；不先问同意、不出配对码）；以前的 --maintainer 没有了（说用法）" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "先加入或者新建一个 Team：远程会话经 Team 的服务器中转" && ! printf "%s" "$out" | grep -q "配对码\|显示配对码吗" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "用法：cca remote pair \[--web\] \[--team 名字\]"'
-# --- 升级上来的设备上留下的（3.5.x 打开过维护者的共享）：第一条命令时清掉（policy_leftovers）。界面 App 的只读接口不清、也不说
-cp -p "$H/.cca/config.json" "$T/lo.config.json"
-GLCANARY="team.$(printf '9e%.0s' $(seq 1 16)).status.json"   # Team 的同步状态（有 team.<编号>. 前缀）：不动
-lo_make() {   # lo_make 开着|关着：摆出 3.5.x 打开过（关掉过）维护者共享的设备上留下的：映射、参考节点、deploy key、拉取的记录和临时目录，经维护者的
-	            # 服务器同步的状态（设备统计、记下的 API key、折合金额），映射里的 Team 邀请，config.json 里的开关
-	local f
-	mkdir -p "$H/.cca/policy/tmp.Ab12cd" "$H/.cca/presence" "$H/.cca/cost" "$H/.cca/teams"
-	for f in policy.json policy.json.sig nodes.json nodes.json.sig id_ed25519 id_ed25519.pub known_hosts checked log tmp.Ab12cd/nodes.json; do printf 'x\n' > "$H/.cca/policy/$f"; done
-	for f in presence/status.json presence/keys.json presence/keys.lock presence/keys-sync.lock cost/sync.json cost/remote.json teams/adopt.json teams/adopt.lock "presence/$GLCANARY"; do printf '{}\n' > "$H/.cca/$f"; done
-	"$TESTBIN" edit -s "a2=$1" --indent 2 --unicode "c=$H/.cca/config.json" 'c.update({"policy": "example/cca-policy", "policy_declined": True} if a2 == "开着" else {"policy_was": "example/cca-policy"})'
-}
-lo_gone() { [ ! -e "$H/.cca/policy" ] && for f in presence/status.json presence/keys.json presence/keys.lock presence/keys-sync.lock cost/sync.json cost/remote.json teams/adopt.json teams/adopt.lock; do [ ! -e "$H/.cca/$f" ] || return 1; done && [ -f "$H/.cca/presence/$GLCANARY" ] && cfgok "not ({\"policy\", \"policy_was\", \"policy_declined\"} & set(c))"; }   # 都清掉了（Team 的同步状态还在）
-lo_make 开着; edit_table 'j["alice@example.com"] = "US-C"'   # 以前照映射固定的节点：账号表里照旧
-out=$(gj state)
-ok "_gui state（只读）：config.policy 总是关着的样子（3.6.0 起没有映射：接口只加不删），账号的 can.policy_lock 都是 false；留下的不动" 'printf "%s" "$out" | jok "d[\"config\"][\"policy\"] == {\"configured\": False, \"repo\": None, \"next_check_epoch\": None, \"state\": \"off\", \"accounts\": 0, \"parked\": 0} and all(a[\"can\"][\"policy_lock\"] is False for t in d[\"tools\"] for a in t[\"accounts\"])" && [ -f "$H/.cca/policy/policy.json" ] && cfgok "c.get(\"policy\") == \"example/cca-policy\""'
-out=$(run cca ls 2>&1); rc=$?; out2=$(run cca ls 2>&1)
-ok "升级上来的设备（以前打开着维护者的共享、不在 Team 里）：第一条命令删掉留下的映射、参考节点、deploy key、拉取的记录，经维护者的服务器同步的状态和映射里的 Team 邀请（Team 的同步状态不动），去掉 config.json 里的开关；说一声怎么加入 Team（只说这一次）；账号表里的照旧" '[ $rc -eq 0 ] && lo_gone && printf "%s" "$out" | grep -q "维护者共享的账号（cca policy）3.6.0 起去掉了，改用 Team：这台设备还没加入 Team，向管理员要一个邀请链接，运行 cca team join 加入（账号表里的账号照旧能用）" && ! printf "%s" "$out2" | grep -q "3.6.0 起去掉了" && tblok "t[\"alice@example.com\"] == \"US-C\""'
-lo_make 关着; out=$(run cca ls 2>&1)
-ok "以前关掉了共享的（config.json 里只有 policy_was）：一样清掉，不说" 'lo_gone && ! printf "%s" "$out" | grep -q "3.6.0 起去掉了"'
-cp -p "$T/lo.config.json" "$H/.cca/config.json"; edit_table 'j["alice@example.com"] = "US-A"'; run cca router sync >/dev/null 2>&1
+if sect 11b2 after 11b.rel; then
+# 11b2. Team 给这台设备的账号怎么和账号表合并。3.6.0 去掉了维护者的映射（cca policy、每台机器一把 deploy key、policy.sh），Team 是唯一的通道；
+#       以前映射的那一套照旧：节点由 Team 定、没有的加进来、别名、删掉的不再自动加回来，Team 不再给了移出账号列表。Team「阁楼组」：管理员是
+#       照 server/README.md 独立实现的那一头（tm_spec，根密钥 $GLROOT），服务器是真的（辅助程序的 team-server --mode team，127.0.0.1 上
+#       固定的端口 $GLPORT）。这一节加入它，alice 由它定在 US-B；接着它的几节同时在跑，各自 gl_move 换一个端口再起服务器。
+#       config.json 里写着 "presence": false（设备统计、记下的 key、折合金额不经它同步，后台不起上报进程），11b3c 再打开
 # --- Team「阁楼组」：管理员给这台 Mac 的配置里 alice 走 US-C
 GLD="$T/gl"; tm_cert "$GLD"; ssh-keygen -q -t ed25519 -N '' -C root -f "$GLD/root" </dev/null >/dev/null 2>&1
 ssh-keygen -q -t ed25519 -N '' -C evil -f "$GLD/evil" </dev/null >/dev/null 2>&1
@@ -4739,6 +4761,11 @@ GLROOT="$GLD/root"; GLPUB=$(cut -d' ' -f1,2 "$GLD/root.pub")
 GLPORT=$("$TESTBIN" port)
 gl_up() { tm_srv "$GLD" "$GLPUB" "$GLPORT" "$@"; GLPID=$TMPID; }   # gl_up [服务器的别的参数…]：在原来的端口上起阁楼组的服务器（状态文件接着用；限流从头算）
 gl_down() { tm_stop "$GLPID"; GLPID=""; }
+gl_move() {   # gl_move：阁楼组的服务器换一个端口（接着这一节的几节同时在跑，不能抢同一个），这台 Mac 存着的地址一起改
+	local old=$GLPORT
+	GLPORT=$("$TESTBIN" port); GLURL="https://127.0.0.1:$GLPORT"
+	sed -i '' "s/127\.0\.0\.1:$old/127.0.0.1:$GLPORT/g" "$H/.cca/teams/$GLTID/team.json" "$H/.cca/teams/$GLTID/doc.json"
+}
 gl_put() {   # gl_put 'JSON' [签名的密钥]：管理员给这台 Mac 发布新的一版配置（序号接着往上加；accounts、aliases、nodes……照 JSON），这台 Mac 还没同步
 	GLSEQ=$((GLSEQ + 1)); tm_spec put "$GLROOT" "$GLPORT" "$GLURL" "$GLPIN" "$GLS" "$GLSEQ" 阁楼组 "$@" >/dev/null
 }
@@ -4761,6 +4788,45 @@ ok "手里的配置换了、账号表还没跟上：启动前照它改账号表�
 gl_put '{"accounts": {"claude": {"alice@example.com": "US-B"}}}'; run cca _team-sync >/dev/null 2>&1
 out=$(run CCA_TTY="$(ans)" EDITOR="$T/edit.sh" CCA_TEST_EDIT='j["alice@example.com"] = "US-D"' cca edit 2>&1)
 ok "cca edit 把 Team 给的账号改成别的节点：改回 Team 的配置定的节点并说明" 'tblok "t[\"alice@example.com\"] == \"US-B\"" && printf "%s" "$out" | grep -q "按「阁楼组」的配置固定为 US-B（账号表里写的是 US-D，已改回）"'
+gl_down
+fi
+if sect 11b2.gone after 11b2; then
+# 3.6.0 去掉的命令，和升级上来的设备上留下的东西：先是还在 Team 里的，再退出「阁楼组」看不在 Team 里的
+gl_move; gl_up
+GLCANARY="team.$(printf '9e%.0s' $(seq 1 16)).status.json"   # Team 的同步状态（有 team.<编号>. 前缀）：不动
+lo_make() {   # lo_make 开着|关着：摆出 3.5.x 打开过（关掉过）维护者共享的设备上留下的：映射、参考节点、deploy key、拉取的记录和临时目录，经维护者的
+	            # 服务器同步的状态（设备统计、记下的 API key、折合金额），映射里的 Team 邀请，config.json 里的开关
+	local f
+	mkdir -p "$H/.cca/policy/tmp.Ab12cd" "$H/.cca/presence" "$H/.cca/cost" "$H/.cca/teams"
+	for f in policy.json policy.json.sig nodes.json nodes.json.sig id_ed25519 id_ed25519.pub known_hosts checked log tmp.Ab12cd/nodes.json; do printf 'x\n' > "$H/.cca/policy/$f"; done
+	for f in presence/status.json presence/keys.json presence/keys.lock presence/keys-sync.lock cost/sync.json cost/remote.json teams/adopt.json teams/adopt.lock "presence/$GLCANARY"; do printf '{}\n' > "$H/.cca/$f"; done
+	"$TESTBIN" edit -s "a2=$1" --indent 2 --unicode "c=$H/.cca/config.json" 'c.update({"policy": "example/cca-policy", "policy_declined": True} if a2 == "开着" else {"policy_was": "example/cca-policy"})'
+}
+lo_gone() { [ ! -e "$H/.cca/policy" ] && for f in presence/status.json presence/keys.json presence/keys.lock presence/keys-sync.lock cost/sync.json cost/remote.json teams/adopt.json teams/adopt.lock; do [ ! -e "$H/.cca/$f" ] || return 1; done && [ -f "$H/.cca/presence/$GLCANARY" ] && cfgok "not ({\"policy\", \"policy_was\", \"policy_declined\"} & set(c))"; }   # 都清掉了（Team 的同步状态还在）
+# 已经在 Team 里的设备升级上来：留下的照样清掉，不再说怎么加入
+lo_make 开着; out=$(run cca ls 2>&1)
+ok "已经在 Team 里的设备（迁过来了）升级上来：留下的照样清掉，不说怎么加入" 'lo_gone && ! printf "%s" "$out" | grep -q "3.6.0 起去掉了"'
+run CCA_TTY="$(ans y)" cca team leave >/dev/null 2>&1; gl_down
+lo_make 开着; edit_table 'j["alice@example.com"] = "US-C"'   # 以前照映射固定的节点：账号表里照旧
+out=$(gj state)
+ok "_gui state（只读）：config.policy 总是关着的样子（3.6.0 起没有映射：接口只加不删），账号的 can.policy_lock 都是 false；留下的不动" 'printf "%s" "$out" | jok "d[\"config\"][\"policy\"] == {\"configured\": False, \"repo\": None, \"next_check_epoch\": None, \"state\": \"off\", \"accounts\": 0, \"parked\": 0} and all(a[\"can\"][\"policy_lock\"] is False for t in d[\"tools\"] for a in t[\"accounts\"])" && [ -f "$H/.cca/policy/policy.json" ] && cfgok "c.get(\"policy\") == \"example/cca-policy\""'
+out=$(run cca ls 2>&1); rc=$?; out2=$(run cca ls 2>&1)
+ok "升级上来的设备（以前打开着维护者的共享、不在 Team 里）：第一条命令删掉留下的映射、参考节点、deploy key、拉取的记录，经维护者的服务器同步的状态和映射里的 Team 邀请（Team 的同步状态不动），去掉 config.json 里的开关；说一声怎么加入 Team（只说这一次）；账号表里的照旧" '[ $rc -eq 0 ] && lo_gone && printf "%s" "$out" | grep -q "维护者共享的账号（cca policy）3.6.0 起去掉了，改用 Team：这台设备还没加入 Team，向管理员要一个邀请链接，运行 cca team join 加入（账号表里的账号照旧能用）" && ! printf "%s" "$out2" | grep -q "3.6.0 起去掉了" && tblok "t[\"alice@example.com\"] == \"US-C\""'
+lo_make 关着; out=$(run cca ls 2>&1)
+ok "以前关掉了共享的（config.json 里只有 policy_was）：一样清掉，不说" 'lo_gone && ! printf "%s" "$out" | grep -q "3.6.0 起去掉了"'
+rm -f "$H/.cca/presence/$GLCANARY"
+# --- 3.6.0 去掉的命令
+out=$(run cca policy 2>&1); rc=$?
+out2=$(runev cca codex policy pull --json 2>&1); rc2=$?
+ok "cca policy（3.6.0 去掉了维护者共享的账号）：说改用 Team（向管理员要邀请链接、cca team join；自己的几台设备之间：cca team new），退出码非 0；cca codex policy、以前 App 定时运行的 --json 一样（fail 事件，stdout 没有 JSON）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "维护者共享的账号（cca policy）3.6.0 起去掉了，改用 Team：向 Team 的管理员要一个邀请链接，运行 cca team join 加入；自己的几台设备之间同步：cca team new" && [ $rc2 -ne 0 ] && ! printf "%s" "$out2" | grep -q "^{" && evq "e[\"ev\"] == \"fail\" and \"3.6.0 起去掉了\" in e[\"message\"]"'
+out=$(run cca _policy-check "$T/no-policy.json" 2>&1); rc=$?; out2=$(run cca _team-handoff 2>&1); rc2=$?
+out3=$(run cca _policy-fetch 2>&1); rc3=$?
+ok "以前 policy.sh 调的内部命令（_policy-check、_team-handoff……）说 3.6.0 起去掉了；以前的版本在后台起的 _policy-fetch（跑到这里已经换成新版）什么都不做、不说" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "这条命令 3.6.0 起去掉了：维护者的映射（连同 policy.sh）改用 Team" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "这条命令 3.6.0 起去掉了" && [ $rc3 -eq 0 ] && [ -z "$out3" ]'
+out=$(run CCA_TTY="$(ans y)" cca remote pair 2>&1); rc=$?; out2=$(run CCA_TTY="$(ans y)" cca remote pair --maintainer 2>&1); rc2=$?
+ok "还不在 Team 里：cca remote pair 先说要加入或新建一个 Team（远程会话经 Team 的服务器中转；不先问同意、不出配对码）；以前的 --maintainer 没有了（说用法）" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "先加入或者新建一个 Team：远程会话经 Team 的服务器中转" && ! printf "%s" "$out" | grep -q "配对码\|显示配对码吗" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "用法：cca remote pair \[--web\] \[--team 名字\]"'
+fi
+if sect 11b2.sync after 11b2; then
+gl_move; gl_up
 # 服务器要更新（3.7.1 起）：同步成了顺便问服务器的级别（GET /v1/version），记进 sync.json；比这一版 cca 要的低（假装记着的是旧服务器的 0）时
 # team ls 说一声、--json 给 server_update；再同步一次问到这台服务器的（真的服务器：这一版），提示就没了。服务器怎么回、旧服务器照 health
 # 认是不是 3.7.0：tests/team.rs 的 server_level。取值放在断言外面（断言里的命令替换套转义引号，bash 3.2 解析不对）。这台服务器的级别是几
@@ -4784,7 +4850,10 @@ ok "账号表表单：Team 的配置固定了节点的账号只有一个选项�
 FP=$("$TESTBIN" val -s "a1=$T/ev.jsonl" '[x["id"] for e in map(json.loads, open(a1)) if e.get("q") == "edit.form" for x in e["fields"] if x["label"] == "alice@example.com"][0]')
 sess '{"edit.form":[{"'$FP'":"US-D"}]}' --keep -- cca edit >/dev/null 2>&1
 ok "账号表表单：Team 的配置固定了节点的账号：答案不算数，账号表不变" 'tblok "t[\"alice@example.com\"] == \"US-B\""'
-edit_table 'j.pop("自己(self1@example.com)")'
+gl_down
+fi
+if sect 11b2.merge after 11b2; then
+gl_move; gl_up
 # Team 的配置和这台机器的账号表合并：配置里有、这台机器上还没有的官方账号加进来（别名用 Team 给的；和这台机器上的别名撞了换成
 # 「Team 的名字-别名」），这台机器自己的账号不动；删掉的不再自动加回来（cca add 加回来）
 edit_table 'j["自己(own@example.com)"] = "US-A"'
@@ -4809,10 +4878,16 @@ run CCA_TTY="$(ans "$R1")" cca key frank@example.com >/dev/null 2>&1; FAID=$(cd 
 out=$(run CCA_TTY="$(ans)" EDITOR="$T/edit.sh" CCA_TEST_EDIT='[j.pop(k) for k in list(j) if "frank@example.com" in k]' cca edit 2>&1)
 ok "cca edit 里删掉官方账号：它记下备查的 API key 一起删（钥匙串的条目和 config.json 里的记录）；删了找不回来，说一声" '[ -n "$FAID" ] && [ ! -e "$T/keychain/cca-ref-$FAID" ] && cfgok "\"$FAID\" not in c.get(\"ref_keys\", []) and \"$FAID\" not in c.get(\"key_hints\", {})" && printf "%s" "$out" | grep -qF "已从钥匙串删掉 $FAID 记下的 API key（sk-ant-…WXYZ）：账号表里已经没有这个账号了"'
 ok "cca edit 里删掉 Team 给的账号：同样记下来，不会马上又照 Team 的配置加回来" '! grep -q frank "$H/.cca/accounts.json" && printf "%s" "$out" | grep -q "frank@example.com 在「阁楼组」的配置里：删掉了就不再自动加回来（要加回来：cca add）" && ! printf "%s" "$out" | grep -q "按「阁楼组」的配置添加了" && cfgok "c.get(\"policy_skip\") == [\"frank@example.com\"]"'
+gl_down
+fi
+if sect 11b2.alias after 11b2; then
+gl_move; gl_up
+GLA='"alice@example.com": "US-B", "erin@example.com": "US-D"'   # 下面几版配置里都有的
 # 别名：先照没写别名的配置加进来的 hank，Team 后来给它起了别名（这台机器上还没有别名：补上）；管理员把 erin 的 Erin 改成 E2（没自己
 # 改过：跟着改）；自己改过的不再跟着改
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"erin@example.com": "Erin"}}'
 run cca team sync >/dev/null 2>&1; p0=$(cfgv 'c["ports"].get("hank@example.com")')
+run CCA_TTY="$(ans)" cca @erin --version >/dev/null 2>&1   # erin 登录一次：下面移出账号列表以后它的账号目录要留着
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"erin@example.com": "E2", "hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1); rc=$?; out2=$(run cca ls 2>&1)
 ok "Team 给账号起了别名：这台机器上还没有别名的补上（端口不变，只说一次）；管理员改了 Team 给的别名（Erin → E2）：这台机器上没自己改过的跟着改" '[ $rc -eq 0 ] && [ "$p0" != None ] && tblok "\"Hank(hank@example.com)\" in t and \"hank@example.com\" not in t and \"E2(erin@example.com)\" in t" && [ "$(cfgv "c[\"ports\"].get(\"Hank(hank@example.com)\")")" = "$p0" ] && printf "%s" "$out" | grep -qF "• 已按「阁楼组」的配置，为 Claude 账号 hank@example.com 设置别名 Hank" && printf "%s" "$out" | grep -qF "• 已按「阁楼组」的配置，将 Claude 账号 Erin（erin@example.com）的别名改为 E2" && ! printf "%s" "$out2" | grep -q "设置别名\|的别名改为"'
@@ -4838,6 +4913,15 @@ out2=$(run cca codex ls 2>&1)
 ok "Team 给的 Codex 账号：这台机器还没用过 cca codex 也马上加进来（建出 Codex 的账号表），之后不再说一遍" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "按「阁楼组」的配置添加了 ChatGPT 账号 Gina（gina@example.com），出口 US-A" && tblok "t == {\"Gina(gina@example.com)\": \"US-A\"}" "$H/.cca/codex.json" && ! printf "%s" "$out2" | grep -q "按「阁楼组」的配置添加了"'
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'; run cca _team-sync >/dev/null 2>&1
 mv "$T/codex.pre" "$H/.cca/codex.json"; cp "$T/config.pre" "$H/.cca/config.json"
+# 收尾：这台机器上删掉 erin、hank（Team 还给着的先删掉：记进 policy_skip，不会被移出账号列表），Team 只给 alice
+for a in erin@example.com hank@example.com; do run CCA_TTY="$(ans y)" cca rm "$a" >/dev/null 2>&1; done
+gl_put '{"accounts": {"claude": {"alice@example.com": "US-B"}}}'; run cca team sync >/dev/null 2>&1
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c.pop('policy_skip', None)"
+ok "（这一节结束：账号表里没有 Team 加进来的了，没有移出账号列表的）" '! grep -q "erin\|hank\|own@" "$H/.cca/accounts.json" && cfgok "not c.get(\"parked\")"'
+gl_down
+fi
+if sect 11b2.auto after 11b2; then
+gl_move; gl_up
 # 后台同步到了新的一版（账号表在下一条命令里才改）：cca web / check 要先让路由器跟上
 gl_put '{"accounts": {"claude": {"alice@example.com": "US-D", "erin@example.com": "US-D", "hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'; run cca _team-sync >/dev/null 2>&1
 run CCA_TTY="$(ans)" cca web alice >/dev/null 2>&1; s1=$(sel CCA-1)
@@ -4848,12 +4932,16 @@ ok "后台同步到了新的一版之后，cca web、cca check 先把路由器�
 gl_put '{"accounts": {"claude": {"alice@example.com": "US-A", "erin@example.com": "US-D", "hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'
 run cca update off >/dev/null 2>&1; touch -t "$(date -v-2H +%Y%m%d%H%M.%S)" "$H/.cca/teams/checked"; run cca ls >/dev/null 2>&1
 for i in $(seq 1 50); do [ "$(gl_have)" = "$GLSEQ" ] && break; sleep 0.2; done
-for i in $(seq 1 100); do pgrep -f "$H/.* _team-sync" >/dev/null 2>&1 || pgrep -f "cca _team-sync" >/dev/null 2>&1 || break; sleep 0.1; done   # 后台那一个做完（对账、同步路由器）
+for i in $(seq 1 100); do pgrep -f "$H/.* _team-sync" >/dev/null 2>&1 || break; sleep 0.1; done   # 后台那一个做完（对账、同步路由器）
 s1=$(sel CCA-1)
 run cca update auto >/dev/null 2>&1; run cca ls >/dev/null 2>&1
 ok "距上次同步配置超过一个小时：启动时在后台同步一次（关了自动更新也同步），拿到新的一版就在后台照它改账号表、同步到路由器" '[ "$(gl_have)" = "$GLSEQ" ] && [ -n "$(find "$H/.cca/teams/checked" -mmin -1)" ] && tblok "t[\"alice@example.com\"] == \"US-A\"" && [ "$s1" = US-A ]'
+gl_down
+fi
+if sect 11b2.node after 11b2; then
+gl_move; gl_up
 # Team 要的节点不在这台机器的可选节点里（路由器上有 HK-A，装的时候只选了 US-A…US-D）
-gl_put '{"accounts": {"claude": {"alice@example.com": "HK-A", "erin@example.com": "US-D", "hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'
+gl_put '{"accounts": {"claude": {"alice@example.com": "HK-A"}}}'
 run cca team sync >/dev/null 2>&1
 out=$(run CCA_TTY="$(ans)" cca @alice --version 2>&1); rc=$?
 ok "Team 要的节点不在可选节点里：不启动，说明 cca edit 改不了、要用 cca router setup 重新选可选节点" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "「阁楼组」的配置要求它走「HK-A」，可这个节点不在可选列表" && printf "%s" "$out" | grep -q "运行 cca router setup 重新选可选节点"'
@@ -4865,27 +4953,10 @@ ok "这时 cca router setup 不会因为账号表有错误就退出：直接让�
 node_rn HK-A 192.0.2.5 HK-A2 192.0.2.5; oc_restart
 out=$(run CCA_TTY="$(ans y)" cca @alice --version 2>&1); rc=$?
 ok "Team 定的节点在路由器上改了名、管理员还没更新配置：账号表跟着改成 HK-A2，不会被 Team 的配置改回旧名字，照常启动" '[ $rc -eq 3 ] && grep -q "\"alice@example.com\": \"HK-A2\"" "$H/.cca/accounts.json" && [ "$(sel CCA-1)" = HK-A2 ] && ! printf "%s" "$out" | grep -q "固定为"'
-gl_put '{"accounts": {"claude": {"alice@example.com": "HK-A2", "erin@example.com": "US-D", "hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'
+gl_put '{"accounts": {"claude": {"alice@example.com": "HK-A2"}}}'
 out=$(run cca team sync 2>&1); rc=$?
 ok "管理员把配置更新成新名字之后：照常" '[ $rc -eq 0 ] && grep -q "\"alice@example.com\": \"HK-A2\"" "$H/.cca/accounts.json" && ! printf "%s" "$out" | grep -q "固定为"'
-# 已经在 Team 里的设备升级上来：留下的照样清掉，不再说怎么加入
-lo_make 开着; out=$(run cca ls 2>&1)
-ok "已经在 Team 里的设备（迁过来了）升级上来：留下的照样清掉，不说怎么加入" 'lo_gone && ! printf "%s" "$out" | grep -q "3.6.0 起去掉了"'
-rm -f "$H/.cca/presence/$GLCANARY"
-# 收尾：这台机器上删掉 erin、hank、自己（Team 还给着的先删掉：记进 policy_skip，不会被移出账号列表），Team 只给 alice（HK-A2，11b2b 接着用）
-for a in erin@example.com hank@example.com own@example.com; do run CCA_TTY="$(ans y)" cca rm "$a" >/dev/null 2>&1; done
-gl_put '{"accounts": {"claude": {"alice@example.com": "HK-A2"}}}'; run cca team sync >/dev/null 2>&1
-"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c.pop('policy_skip', None)"
-ok "（这一节结束：账号表里没有 Team 加进来的了，没有移出账号列表的）" '! grep -q "erin\|hank\|own@" "$H/.cca/accounts.json" && cfgok "not c.get(\"parked\")"'
-gl_down
-fi
-if sect 11b2b; then
-# 11b2b. Team 的配置带的节点写进路由器：管理员发布的配置里可以带一个策略组（OpenAi）和它引用的节点（nodes），设备同步配置时一起拿到、
-#        和账号一起验签；缺的直接写进路由器的配置文件（OpenClash 选用的配置、ShellCrash 的订阅配置，行尾带 # cca），名字补进同名策略组。
-#        路由器端的说法（「维护者参考配置里的节点」）没改：改了路由器端的代码，已安装的机器都要重新部署一次。
-#        这一节结束时路由器、config.json、账号表还原，Team 的配置回到只给 alice（HK-A2）、不带节点
-gl_up; touch "$H/.cca/teams/checked"   # 同步都是测试自己做的：不让启动时的后台同步插进来
-rm -rf "$T/router.snap"; cp -R "$R" "$T/router.snap"; cp "$H/.cca/config.json" "$T/config.snap"; cp "$H/.cca/accounts.json" "$T/accounts.snap"
+# 11b2b、11b2c 接着这里：alice 在 HK-A2 上，可选节点多了它
 rget() {   # rget 配置 'Ruby 表达式'：c 是读出来的配置，g 是它的 OpenAi 组成员，px 是节点名
 	ruby -ryaml -e 'c = YAML.load_file(ARGV[0]) || {}; g = ((c["proxy-groups"] || []).find { |x| x["name"] == "OpenAi" } || {})["proxies"]; px = (c["proxies"] || []).map { |p| p["name"] }; exit(eval(ARGV[1]) ? 0 : 1)' "$1" "$2"
 }
@@ -4893,6 +4964,15 @@ added() {   # added 原来的 现在的：现在的只是在原来的基础上�
 	          # （块写法的节点只有 name 那一行带，组成员每行都带）
 	diff "$1" "$2" | awk '/^</ || /^---/ { bad = 1 } /^>/ && / # cca$/ { n++ } END { if (bad) print "x"; else print n + 0 }'
 }
+gl_down
+fi
+if sect 11b2b after 11b2.node; then
+# 11b2b. Team 的配置带的节点写进路由器：管理员发布的配置里可以带一个策略组（OpenAi）和它引用的节点（nodes），设备同步配置时一起拿到、
+#        和账号一起验签；缺的直接写进路由器的配置文件（OpenClash 选用的配置、ShellCrash 的订阅配置，行尾带 # cca），名字补进同名策略组。
+#        路由器端的说法（「维护者参考配置里的节点」）没改：改了路由器端的代码，已安装的机器都要重新部署一次。
+#        这一节结束时路由器、config.json、账号表还原，Team 的配置回到只给 alice（HK-A2）、不带节点
+gl_up; touch "$H/.cca/teams/checked"   # 同步都是测试自己做的：不让启动时的后台同步插进来
+rm -rf "$T/router.snap"; cp -R "$R" "$T/router.snap"; cp "$H/.cca/config.json" "$T/config.snap"; cp "$H/.cca/accounts.json" "$T/accounts.snap"
 one_line() {   # one_line 配置文件 节点 一行写法 [缩进]：把 cca 写成块写法的节点换回 2.8.0-beta.5～7 写的一行（模拟旧版本写的）
 	"$TESTBIN" text-sub "$1" "(?m)^${4:-}- name: \\Q$2\\E # cca\\n(?:${4:-}  .*\\n)*" "${4:-}- $3 # cca"$'\n'
 }
@@ -4992,13 +5072,13 @@ ok "Team 的配置不再带节点：同步以后这台机器上也没有了（cc
 cp "$T/config.snap" "$H/.cca/config.json"; cp "$T/accounts.snap" "$H/.cca/accounts.json"
 gl_down
 fi
-if sect 11b2c; then
+if sect 11b2c after 11b2.node; then
 # 11b2c. 自定义节点写进路由器（cca node add / node use，App 账号页的「自定义代理…」）：和参考节点同一套写法（行尾带 # cca、先拿内核
 #        校验、写了要重启才用上，问过才重启），只是不进任何策略组；分享链接以外也认 socks5:// 和 http(s)://。Team 的配置固定了节点的
 #        账号不能换（alice：「阁楼组」给的，HK-A2）。这一节结束时路由器、config.json、账号表、自定义节点都还原
 touch "$H/.cca/teams/checked"   # 不让启动时的后台同步插进来（这一节不起阁楼组的服务器，用手里的那一版配置）
 rm -rf "$T/router.snap2" "$T/core.snap2"; cp -R "$R" "$T/router.snap2"; cp "$H/.cca/config.json" "$T/config.snap2"; cp "$H/.cca/accounts.json" "$T/accounts.snap2"
-[ ! -d "$H/.cca/core" ] || cp -Rp "$H/.cca/core" "$T/core.snap2"   # 校验节点要下载内置代理的内核：这一节结束时还原（11b4 测第一次下载）
+[ ! -d "$H/.cca/core" ] || cp -Rp "$H/.cca/core" "$T/core.snap2"   # 校验节点要下载内置代理的内核：这一节结束时还原
 CNF="$H/.cca/core/custom-nodes.json"
 ckof() {   # ckof '节点 JSON'：自定义节点的身份摘要 ck（辅助程序的 custom_ck、路由器端 apply.rb 的 fnv(ckey(…)) 是同一个算法，这里另写一份核对）
 	"$TESTBIN" ckof "$1"
@@ -5074,7 +5154,7 @@ rm -rf "$R" "$H/.cca/core"; cp -R "$T/router.snap2" "$R"; cp "$T/config.snap2" "
 [ ! -d "$T/core.snap2" ] || cp -Rp "$T/core.snap2" "$H/.cca/core"
 
 fi
-if sect 11b3c; then
+if sect 11b3c after 11b2 with swift; then
 # 11b3c. 设备统计、记下的 API key、折合金额、远程会话的配对：Team 给的账号经这个 Team 的同步服务器和别的设备同步（「阁楼组」：真的
 #        辅助程序的 team-server --mode team，ttl 是 STTL 秒，开着中转和网页端）。alice 是阁楼组给的：经 cca 用的时候这台 Mac 在后台起一个
 #        上报进程，把开着的会话报给服务器；cca devices 问服务器这个账号连着哪些设备。另一台设备 dan-air 是照 server/README.md 独立实现的
@@ -5082,7 +5162,8 @@ if sect 11b3c; then
 STTL=10   # 服务器这么多秒没收到上报就算离线。上报进程 60 秒才一次心跳，所以「在用」只在每次上报后的这几秒里看得到：
           # 以前是 3 秒，机器慢时（xprotectd 忙着扫新文件，cca 每次运行慢好几倍）看到在用以后再问一两次就过了
 gl_upr() { gl_up --ttl "$STTL" --relay-listen 127.0.0.1:0 --web-url https://relay.example.com:18445/; }   # 网页端开着（页面是仓库里的 server/web/；cca remote pair --web 3.7.0 起给的是 App 的链接，不要它）
-gl_upr; touch "$H/.cca/teams/checked"
+gl_move; gl_upr; touch "$H/.cca/teams/checked"
+gl_put '{"accounts": {"claude": {"alice@example.com": "US-B"}}}'; run cca team sync >/dev/null 2>&1   # 配置里的服务器地址也换成新的
 PRD="$H/.cca/presence"; ME=alice-mbp   # 这台 Mac 加入阁楼组时起的名字
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("presence", None)'   # 打开设备统计（11b2 起关着）
 cp -p "$H/.cca/config.json" "$T/pres.config.json"; cp -p "$H/.cca/accounts.json" "$T/pres.accounts.json"
@@ -5154,9 +5235,9 @@ ok "服务器的证书不是加入时钉住的那张（被冒充）：不发请�
 # 另一台设备 dan-air：管理员给它发邀请（它也用 alice），它照文档加入阁楼组、用自己在 Team 里的密钥和服务器说话
 ssh-keygen -q -t ed25519 -N '' -C dan-air -f "$T/dan" </dev/null >/dev/null 2>&1
 DANS=$(printf '7d%.0s' $(seq 1 16))
-DLINK=$(tm_spec put "$GLROOT" "$GLPORT" "$GLURL" "$GLPIN" "$DANS" 1 阁楼组 '{"accounts": {"claude": {"alice@example.com": "HK-A2"}}}')
+DLINK=$(tm_spec put "$GLROOT" "$GLPORT" "$GLURL" "$GLPIN" "$DANS" 1 阁楼组 '{"accounts": {"claude": {"alice@example.com": "US-B"}}}')
 dj=$(tm_spec join "$DLINK" "$T/dan" "$GLPORT" dan-air); rc=$?
-ok "（准备）管理员邀请 dan-air（也给它 alice），它照文档加入「阁楼组」、取到自己的配置" '[ $rc -eq 0 ] && printf "%s" "$dj" | jok "d[\"accounts\"] == {\"claude\": {\"alice@example.com\": \"HK-A2\"}}"'
+ok "（准备）管理员邀请 dan-air（也给它 alice），它照文档加入「阁楼组」、取到自己的配置" '[ $rc -eq 0 ] && printf "%s" "$dj" | jok "d[\"accounts\"] == {\"claude\": {\"alice@example.com\": \"US-B\"}}"'
 # 记下的 API key 同步给登录了 alice 的其他设备：dan-air 也登录着 alice（身份 u-alice-0001：真的 accountUuid 是 UUID，cca 只认 8 个字符以上的），照 server/README.md 写的格式解开、封好，用自己
 # 在 Team 里的密钥和服务器交换（盐是阁楼组的配置里的）。这台 Mac 记下、删掉后马上在后台同步；之后的 cca _key-sync force 是同一件事，测试里直接跑
 dkey() {   # dkey get | junk | put KEY|- 时间：dan-air 取 alice 现在的（打印 JSON；none：没有；bad：认证不过）/ 传一份伪造的 / 传一份
@@ -5184,11 +5265,13 @@ dkey put "$KS2" "$("$TESTBIN" val 'time.time()')"
 v=$(run cca key alice --show 2>/dev/null); rc=$?
 ok "这台 Mac 上没有、dan-air 又记下了：cca key alice --show 先同步一次再给（App 的「显示」「复制」同样）" '[ $rc -eq 0 ] && [ "$v" = "$KS2" ]'
 # 折合金额经服务器交换：各台设备只写自己的那一份，密文（3.6.6 起密钥整个 Team 共用，只由盐派生，标签是 cca-cost-v2；认证里带着账号摘要和设备指纹）。
-# 10g 里 alice 在这台 Mac 上 4 次请求、折合 0.026 美元。dan-air 照 server/README.md 写的格式封好、解开
+# 会话记录和 10g.cost 的一样：alice 在这台 Mac 上 4 次请求、折合 0.026 美元，dave（ChatGPT）0.053，认不出是谁的 0.006。dan-air 照
+# server/README.md 写的格式封好、解开
 dcost() {   # dcost get | put 时间 美元：dan-air 解开这台 Mac 传的 alice 的那一份（打印 JSON；none：没有；bad：认证不过；明文没补齐到 1024 字节的整数倍时出错）/ 传自己的那一份
 	# 照 server/README.md 的格式独立实现的（tests/kit/spec.rs，不用 cca 的代码）。oget / oput：认不出是哪个账号的那一份（3.6.8 起：固定的账号摘要，同一把密钥）
 	"$TESTBIN" spec dcost "$T/dan" "$GLPORT" "$H/.cca/teams/$GLTID/id_ed25519.pub" "$@"
 }
+costlog "$H" init dave "$DD/codex/auth.json"; costlog "$H" more
 out=$(run cca cost sync --now --json 2>/dev/null </dev/null); rc=$?
 ok "cost sync --now --json：开了设备统计、alice 是 Team 给的：加密传给服务器（服务器上没有邮箱、登录身份、金额，600）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"sync\"][\"state\"] == \"ok\" and isinstance(d[\"sync\"][\"checked_epoch\"], float)" && [ "$(stat -f %Lp "$GLD/cost-slots.json")" = 600 ] && ! grep -q "example.com\|u-alice\|26000" "$GLD/cost-slots.json"'
 v=$(dcost get)
@@ -5407,13 +5490,13 @@ fi
 # 退出阁楼组（11b3d 从不在任何 Team 里开始）：服务器上移除这台设备，这台设备上它的配置、同步状态都删掉；alice 是这台 Mac 本来就有的账号，留着
 cp -p "$H/.cca/teams/$GLTID/id_ed25519" "$T/gl-me"; cp -p "$H/.cca/teams/$GLTID/id_ed25519.pub" "$T/gl-me.pub"   # 退出以后拿它问服务器还认不认
 out=$(run CCA_TTY="$(ans y)" cca team leave 阁楼组 2>&1); rc=$?
-ok "cca team leave（成员）：先问（说服务器上移除这台设备、这台设备上它的配置都删掉），退出后服务器不再认这台设备；alice（这台 Mac 本来就有的）留在账号表里（3.9.6 起退出以后接着问它删除还是保留：答案读到头是以后再说，不改）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "127.0.0.1:${GLPORT} 上的服务器移除这台设备，这台设备上「阁楼组」的配置都删掉" && printf "%s" "$out" | grep -q "已退出「阁楼组」" && printf "%s" "$out" | grep -qF "Claude 账号 alice@example.com（之前由「阁楼组」分配）" && printf "%s" "$out" | grep -qF "这个账号要删除还是保留？" && [ ! -e "$H/.cca/teams/$GLTID" ] && tblok "t[\"alice@example.com\"] == \"HK-A2\"" && [ "$(tm_spec get x "$T/gl-me" "$GLPORT" 2>/dev/null | cut -d" " -f1,2)" = "403 unknown_device" ]'
+ok "cca team leave（成员）：先问（说服务器上移除这台设备、这台设备上它的配置都删掉），退出后服务器不再认这台设备；alice（这台 Mac 本来就有的）留在账号表里（3.9.6 起退出以后接着问它删除还是保留：答案读到头是以后再说，不改）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "127.0.0.1:${GLPORT} 上的服务器移除这台设备，这台设备上「阁楼组」的配置都删掉" && printf "%s" "$out" | grep -q "已退出「阁楼组」" && printf "%s" "$out" | grep -qF "Claude 账号 alice@example.com（之前由「阁楼组」分配）" && printf "%s" "$out" | grep -qF "这个账号要删除还是保留？" && [ ! -e "$H/.cca/teams/$GLTID" ] && tblok "t[\"alice@example.com\"] == \"US-B\"" && [ "$(tm_spec get x "$T/gl-me" "$GLPORT" 2>/dev/null | cut -d" " -f1,2)" = "403 unknown_device" ]'
 gl_down
 cp -p "$T/pres.config.json" "$H/.cca/config.json"; cp -p "$T/pres.accounts.json" "$H/.cca/accounts.json"
 cp -p "$T/pres.aj.json" "$AJ"; rm -rf "$PRD" "$T/keychain/cca-ref-$AAID"
 
 fi
-if sect 11b3d; then
+if sect 11b3d after 11b1 with swift; then
 # 11b3d. Team（docs/dev/team.md）：cca team 的命令行一层（事情在辅助程序里：tests/team.rs 细测）。服务器是真的（辅助程序的 team-server --mode team）。
 # 先是这台 Mac 当管理员（成员由照 server/README.md 独立实现的那一头 tm_spec 扮演），再是它当成员（管理员由它扮演）
 cp "$H/.cca/accounts.json" "$T/tm-accounts.bak"; cp "$H/.cca/config.json" "$T/tm-config.bak"   # 加入 Team 以后账号表照它的配置改：这一节结束时还原
@@ -5835,7 +5918,7 @@ ok "App 里再部署、部署时写了私钥：那一页预填记下的那台、
 : > "$T/ssh.env"
 out=$(runev cca team deploy 机房组 root@hubbox 2>&1); rc=$?
 ok "终端里再部署、写的就是记下的那台、没写 -p、-i：照记下的端口、私钥登录（说用的是哪把），部署记录里接着记着" '[ $rc -eq 0 ] && [ "$(lastres)" = team_deployed ] && grep "^ARGV" "$T/ssh.env" | grep -v " -G " | grep -F -- " -p 22 " | grep -qF -- "-i $T/hub_id -o IdentitiesOnly=yes" && printf "%s" "$out" | grep -qF "用私钥 $T/hub_id 登录" && [ "$(tmdident)" = "$T/hub_id" ]'
-mkver "$(ver)" "$H/.cca/bin/cca"   # 换回只接着这台机器的辅助程序的那一份：后面的用例、各节（和它们的快照）照旧
+mkver "$(ver)" "$H/.cca/bin/cca"   # 换回只接着这台机器的辅助程序的那一份：后面的用例照旧
 echo always > "$T/hubbox/ssh_denied"
 out=$(sess '{"consent.team_delete":[{"v":"y"}],"team.keep_server":[{"v":"n"}]}' -- cca team leave 机房组 2>&1); rc=$?
 rm -f "$T/hubbox/ssh_denied"
@@ -5887,18 +5970,15 @@ cp "$T/tm-accounts.bak" "$H/.cca/accounts.json"; cp "$T/tm-config.bak" "$H/.cca/
 run cca router sync >/dev/null 2>&1
 ok "这一节结束：账号表照开头的还原了" '[ "$(tm_alice)" = "$TMWAS" ]'
 fi
-if sect 11b4; then
+if sect 11b4 after 11b1; then
 # 11b4. 内置代理：在外面、这台 Mac 上又没有 Clash 客户端时，用界面 App 托管的 mihomo 内核（假的：状态在 $T/core；假 open 打开
 #       界面 App 时像 App 那样在后台运行 cca _core run）。内核文件按写死的 SHA256 校验（mkver 换成了假内核的），节点定义在家时
-#       从路由器拷（core/nodes.json），再补 Team 的配置带的节点。这时这台 Mac 不在任何 Team 里（11b3d 收尾时都退出了），
-#       结束时都还原。这时路由器上的节点是 US-A～D 和 HK-A2（10a 里改过名），可选节点也是这几个
-mkver "$(ver)" "$H/.cca/bin/cca"   # 分节续跑时快照里装着的 cca 可能比仓库里的旧
-CD="$T/core"; CN="$H/.cca/core"
+#       从路由器拷（core/nodes.json），再补 Team 的配置带的节点。这台 Mac 不在任何 Team 里，
+#       结束时都还原。路由器上的节点是 US-A～D 和 HK-A2，可选节点也是这几个
+node_rn HK-A 192.0.2.5 HK-A2 192.0.2.5; oc_restart; run CCA_TTY="$(ans '' '' '' y '1 2 3 4 5' y)" cca router setup >/dev/null 2>&1   # 可选节点带上 HK-A2
 creloads() { grep -c '^RELOAD$' "$CD/core.log" 2>/dev/null || echo 0; }
-csel() { cat "$CD/sel/$1" 2>/dev/null || echo -; }
 cnames() { "$TESTBIN" val -f "j=$1" '",".join(p["name"] for p in j["proxies"])'; }
 ccfg() { "$TESTBIN" check -f "c=$CN/config.yaml" -- "$1"; }   # 内置代理的配置（c）满足条件
-core_stop() { [ -f "$CD/up" ] && kill "$(cat "$CD/pid")" 2>/dev/null; local i; for i in $(seq 1 30); do [ -f "$CD/up" ] || return 0; sleep 0.1; done; }
 nodes_wait() { local i; for i in $(seq 1 80); do [ -f "$CN/nodes.json" ] && [ ! -d "$H/.cca/core-nodes.lock" ] && return 0; sleep 0.1; done; return 1; }
 cp "$H/.cca/config.json" "$T/config.core"; cp "$H/.cca/accounts.json" "$T/accounts.core"
 run cca local off >/dev/null 2>&1
@@ -6203,18 +6283,14 @@ core_stop; rm -rf "$GA" "$CN"
 cp "$T/config.core" "$H/.cca/config.json"; cp "$T/accounts.core" "$H/.cca/accounts.json"
 
 fi
-if sect 11b4r; then
+if sect 11b4r after 11b1 with swift; then
 # 11b4r. 代理中转（cca relay，docs/dev/relay.md）：一个只写进来的 Team（tm_fake，不联网）带着两个中转（HK-B 普通节点、SG-CF 走 Cloudflare）
 #        和要经中转连的节点 US-A。路由器上：同步时写进运行配置（中转的策略组、US-A 的 dialer-proxy），换中转只切策略组、不重载，测延迟问
 #        控制接口（假的：router/delay 里写着几毫秒），测速在路由器上跑（假 curl：cfcurl，cf.log），优选 IP 变了要重载（先问）；内置代理
 #        （假内核：core/delay）各选各的，优选 IP 变了直接重新加载。再加入一个 Team（备用组），它也要 US-A 经自己的中转连：先问优先用谁的。
 #        结束时退出这两个 Team，配置、账号表、路由器、内核目录都还原
-mkver "$(ver)" "$H/.cca/bin/cca"   # 分节续跑时快照里装着的 cca 可能比仓库里的旧
-CD="$T/core"; CN="$H/.cca/core"
-csel() { cat "$CD/sel/$1" 2>/dev/null || echo -; }
 creloads() { grep -c '^RELOAD$' "$CD/core.log" 2>/dev/null || echo 0; }
 ccfg() { "$TESTBIN" check -f "c=$CN/config.yaml" -- "$1"; }   # 内置代理的配置（c）满足条件
-core_stop() { [ -f "$CD/up" ] && kill "$(cat "$CD/pid")" 2>/dev/null; local i; for i in $(seq 1 30); do [ -f "$CD/up" ] || return 0; sleep 0.1; done; }
 rgrp() { ruby -ryaml -e 'c = YAML.load_file(ARGV[0]); g = (c["proxy-groups"] || []).find { |x| x["name"] == ARGV[1] }; print(g ? "#{g["type"]} #{g["proxies"].join(",")}" : "-")' "${2:-$RC}" "$1"; }   # 运行配置里这个策略组：类型 成员,…
 rdial() { ruby -ryaml -e 'c = YAML.load_file(ARGV[0]); p = (c["proxies"] || []).find { |x| x["name"] == ARGV[1] }; print(p ? p["dialer-proxy"].to_s : "-")' "${2:-$RC}" "$1"; }   # 这个节点经哪个组连（没有是空的，没有这个节点是 -）
 rcopy() { ruby -ryaml -e 'c = YAML.load_file(ARGV[0]); p = (c["proxies"] || []).find { |x| x["name"] == ARGV[1] }; print(p ? [p["server"], p["servername"], (p["ws-opts"] || {}).dig("headers", "Host"), p["uuid"]].join(" ") : "-")' "${2:-$RC}" "$1"; }   # 连优选 IP 的副本：地址 SNI ws 的 Host uuid
@@ -6358,13 +6434,12 @@ rm -rf "$R"; mv "$T/router.relay" "$R"
 cp "$T/config.relay" "$H/.cca/config.json"; cp "$T/accounts.relay" "$H/.cca/accounts.json"
 
 fi
-if sect 11b4u; then
+if sect 11b4u after 11b1; then
 # 11b4u. 本机 UDP 走节点（cca local udp，只在 macOS 上、只给内置代理）：root 那边换进沙箱（HOME 换过时 udp_paths 在 $H/udp-root），假的
 #        osascript 用当前用户跑管理员脚本（$T/osa_cancel：在授权框里点了取消），假的 launchctl 照 PathState 起停 cca-udp（$T/launchd），
 #        假内核看到 TUN 的配置时状态放在 $T/core_udp（$T/core_udp/reject_text 里的文字出现在配置里就校验不过）。节点定义直接写
 #        core/nodes.json，STUN 用假的服务器。这一节结束时卸掉系统服务，配置、账号表、内核目录都还原
-mkver "$(ver)" "$H/.cca/bin/cca"   # 分节续跑时快照里装着的 cca 可能比仓库里的旧
-CD="$T/core"; CN="$H/.cca/core"; CU="$T/core_udp"; UR="$H/udp-root"; UF="$H/.cca/udp/on"
+CU="$T/core_udp"; UR="$H/udp-root"; UF="$H/.cca/udp/on"
 ru() { run CCA_UDP_SETTLE=0 "$@"; }
 uup() { local i; for i in $(seq 1 60); do [ -f "$CU/up" ] && return 0; sleep 0.1; done; return 1; }
 udown() { local i; for i in $(seq 1 60); do [ -f "$CU/up" ] || return 0; sleep 0.1; done; return 1; }
@@ -6372,7 +6447,6 @@ ucfg() { "$TESTBIN" check -f "c=$UR/cca-udp/config.yaml" -- "$1"; }   # 装着�
 admins() { local n; n=$(grep -c '^OSA-ADMIN' "$T/osascript.log" 2>/dev/null); echo "${n:-0}"; }   # 弹过几次授权框
 utmp() { sed -n 's/^S=//p' "$T/osascript.log" | tail -n 1 | tr -d "'"; }   # 最近一次管理员脚本拷文件的临时目录
 ustate() { gj state | jok "has(d[\"config\"][\"local\"][\"udp\"], $1)"; }   # config.local.udp 里这几项是这样（别的键不管）
-core_stop() { [ -f "$CD/up" ] && kill "$(cat "$CD/pid")" 2>/dev/null; local i; for i in $(seq 1 30); do [ -f "$CD/up" ] || return 0; sleep 0.1; done; }
 cp "$H/.cca/config.json" "$T/config.udp"; cp "$H/.cca/accounts.json" "$T/accounts.udp"
 edit_table 'j["alice@example.com"] = "US-A"'
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c['local'] = {}"
@@ -6494,7 +6568,7 @@ core_stop; rm -f "$T/away" "$T/stun_ip"; rm -rf "$GA" "$CN" "$UR" "$H/.cca/udp" 
 cp "$T/config.udp" "$H/.cca/config.json"; cp "$T/accounts.udp" "$H/.cca/accounts.json"
 
 fi
-if sect 11b5; then
+if sect 11b5 after 11b1; then
 # 11b5. 辅助安装（cca [codex|agy] install-cli；终端里用到没装的命令时先问）：官方安装脚本（假 curl 给 $T/fake_installer.sh）先直连，
 #       不行时问过再经内置代理的一个节点装：另起的临时内核（假 mihomo，状态在 $T/core_install），节点由 Team 的配置的 install_node
 #       指定（tm_fake 写一个加入了的 Team），没指定时现选。节点定义是内置代理的那些（这里直接写 core/nodes.json）。这一节结束时
@@ -6597,7 +6671,7 @@ cp "$T/config.inst" "$H/.cca/config.json"; cp "$T/accounts.inst" "$H/.cca/accoun
 ok "辅助安装用完不留东西：没建 agy 的账号表，~/.local/bin 里只剩原来的" '[ ! -e "$H/.cca/agy.json" ] && [ ! -e "$H/.local/bin/agy" ] && [ ! -e "$H/.local/bin/claude" ] && [ ! -e "$H/.local/bin/codex" ]'
 
 fi
-if sect 11b6; then
+if sect 11b6 after 11b5; then
 # 11b6. 服务器上安装（CCA_REMOTE_LOGIN=1：Mac 上走服务器的流程）：从没配置过路由器、直连不通（假 curl：direct_down 连不上，direct_loc 是
 #       直连的出口地区）时，cca install、cca add 不问路由器，先问有没有 Team 的邀请链接（默认没有）。有就加入（Team 的服务器是真的
 #       辅助程序的 team-server --mode team，管理员由照文档独立实现的那一头 tm_spec 扮演），导入 Team 的配置指定的安装节点和给这台设备的账号的节点，配置内置代理
@@ -6644,7 +6718,7 @@ core_stop; rm -f "$T/direct_down"
 tm_stop "$SVTPID"   # 还原：停掉云上组的服务器
 
 fi
-if sect 11c; then
+if sect 11c after 11b1; then
 # 11c. 一键安装（install.sh）：全新的 HOME，下载最新版、验签、安装
 H3="$T/home3"; mkdir -p "$H3" "$T/tmp3"
 sed "s|^RELEASE_KEY=\".*\"$|RELEASE_KEY=\"$TESTPUB test-release\"|" "$D/../install.sh" > "$T/install.sh"
@@ -6701,7 +6775,7 @@ out2=$(r3 PATH="$T/oldssh:$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 ok "cca install 也查 OpenSSH 的版本（手动下载的）" '[ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "OpenSSH 太旧（8.0）"'
 
 fi
-if sect 11d; then
+if sect 11d after 1; then
 # 11d. 程序坞：cca 打开的 App 实例（账号的 Chrome、桌面 App）、终端交接用完退出的系统终端，退出以后去掉程序坞「最近使用的 App」里
 # 留下的图标（cca _dock-tidy）。测试里程序坞的设置是 $T/dock/dock.plist（run 带着 CCA_DOCK_PREFS；CCA_DOCK_SETTLE=0：不等），
 # 假 killall 只记一笔，假 lsappinfo 回 $T/lsappinfo.txt，假 open 像 LaunchServices 那样在后台跑小 App（跑完在 open.log 记 DOCK-APP-DONE）
@@ -6785,8 +6859,13 @@ ok "程序坞：已经有一个在整理（拿着锁）时，新来的记一笔�
 ok "程序坞：有的 App 的记录一直不清（它起的进程还在）时不拖累别的：别的先整理（重启前它的图标也拿掉，新的程序坞照着记录加回一个，不会多），记录没了再整理它" '[ "$r1" = "Preview:nobid A-back" ] && [ "$(kills)" = 2 ] && [ "$(dk get)" = "Preview:nobid" ] && [ -z "$(ls "$DK/cca-dock" | grep exited)" ]'
 
 fi
-if sect 12; then
+if sect 12 after 11b1; then
 # 12. 一键还原：移除端口池需要重载（restore 已确认）
+# 这一节接着 11b1，别的几节里留下的在这里摆上：远程启动的模板，折合金额的缓存、统计好的、别的设备同步来的，~/.gemini 原来的登录和各账号共享的会话
+mkdir -p "$H/.cca/remote" "$H/.cca/cost" "$H/.gemini/antigravity-cli/conversations"; chmod 700 "$H/.cca/remote"
+printf '{"v": 1, "templates": []}\n' > "$H/.cca/remote/templates.json"
+for f in scan session-usage remote worker local; do echo '{}' > "$H/.cca/cost/$f.json"; done; : > "$H/.cca/cost/last"; : > "$H/.cca/cost/scanned"
+echo '{"id_token_email": "master@example.com"}' > "$H/.gemini/antigravity-cli/antigravity-oauth-token"; : > "$H/.gemini/antigravity-cli/conversations/from-alice.pb"
 cp -R "$T/appsrc/9.9.16/cca.app" "$GA"; "$GA/Contents/MacOS/cca" & GUIPID=$!; sleep 0.3
 out=$(run CCA_TTY="$(ans restore)" cca restore 2>&1); rc=$?
 kill $GUIPID 2>/dev/null; wait $GUIPID 2>/dev/null
@@ -6795,14 +6874,14 @@ mkdir -p "$T/other"; rm -rf "$T/other/cca.app"; cp -R "$T/appsrc/9.9.16/cca.app"
 out=$(run CCA_TTY="$(ans restore)" cca restore 2>&1); rc=$?; rm -f "$T/gui_copies"
 ok "restore：放在别处的另一份界面 App 开着时也不还原，说是哪一份" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cca 的另一份界面 App（$T/other/cca.app）" && [ -d "$H/.cca" ]'
 # 会话宿主里还开着一个会话（直接起辅助程序的 remote-host，客户端是 sleep）：删掉 ~/.cca 以后它就再也接不上了，先不还原
-run script -q /dev/null "$HELPER_BIN" remote-host claude k 测试 -- /bin/sleep 60 </dev/null >/dev/null 2>&1 &
+run script -q /dev/null "$HELPER_BIN" remote-host claude k "测试$$" -- /bin/sleep 60 </dev/null >/dev/null 2>&1 &
 rs_host=$!
 rs_sess() { ls "$H/.cca/remote" 2>/dev/null | grep -E '^[0-9a-f]{12}\.(sock|json)$'; }   # 会话的 socket 和说明（同一个目录里还有远程启动的模板、启动器的状态）
 for rs_i in $(seq 1 100); do [ -n "$(rs_sess)" ] && break; sleep 0.1; done
 out=$(run CCA_TTY="$(ans no)" cca restore 2>&1); rc=$?
 ok "restore：还有开着的远程会话时不还原（先结束它们）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "还有开着的远程会话，先把它们结束再还原" && [ -d "$H/.cca" ] && [ "$(rs_sess | wc -l | tr -d " ")" = 2 ]'
-pkill -f "remote-host claude k 测试 -- /bin/sleep 60" 2>/dev/null; kill "$rs_host" 2>/dev/null; wait "$rs_host" 2>/dev/null
-for rs_i in $(seq 1 50); do pgrep -f "remote-host claude k 测试" >/dev/null 2>&1 || break; sleep 0.1; done
+pkill -f "remote-host claude k 测试$$ -- /bin/sleep 60" 2>/dev/null; kill "$rs_host" 2>/dev/null; wait "$rs_host" 2>/dev/null
+for rs_i in $(seq 1 50); do pgrep -f "remote-host claude k 测试$$" >/dev/null 2>&1 || break; sleep 0.1; done
 ok "（前提）会话结束了：会话的 socket 和说明都删掉了（远程启动的模板、启动器的状态留着）" '[ -z "$(rs_sess)" ] && [ -f "$H/.cca/remote/templates.json" ]'
 # cca uninstall 和 cca restore 是同一条命令的两个名字：确认时输入的是用的那个名字
 out=$(run CCA_TTY="$(ans restore)" cca uninstall 2>&1); rc=$?
@@ -6822,7 +6901,7 @@ K=$(cat "$H/.cca/router_ed25519.pub"); echo "$K" >> "$R/root/.ssh/authorized_key
 mkdir -p "$H/.cca/secrets" "$H/.cca/accounts/orphan-example-com/claude"
 echo '{"v": 1, "host": "api.example.com", "key": "sk-LEFTOVER-SECRET"}' > "$H/.cca/secrets/cca-api-orphan"
 echo '{"claudeAiOauth": {"accessToken": "cred-LEFTOVER-SECRET"}}' > "$H/.cca/accounts/orphan-example-com/claude/.credentials.json"
-# Antigravity 账号（10f2 收尾时删掉了 agy.json）：表里登录着的 gina 也退出登录；账号表里没有的账号目录（没退出登录）里的 token 同样不进备份
+# Antigravity 账号：表里登录着的 gina 也退出登录；账号表里没有的账号目录（没退出登录）里的 token 同样不进备份
 echo '{"gina@example.com": "US-A"}' > "$H/.cca/agy.json"
 for a in "gina-example-com-$(printf %s gina@example.com | shasum | cut -c1-6)" orphan-example-com; do
 	mkdir -p "$H/.cca/agy/accounts/$a/gemini/antigravity-cli"
@@ -6920,16 +6999,13 @@ un_bk0=$(ls "$H"/cca-backup-*.tar.gz 2>/dev/null | wc -l | tr -d ' ')
 out=$(run TMPDIR="$un_cache" CCA_TTY="$(ans uninstall)" "$CCA" uninstall --no-backup 2>&1); rc=$?
 ok "uninstall --no-backup：不留备份，照样删掉 ~/.cca；~/.local/bin 空了：目录删掉，启动文件里 cca 加的那两行（连同前面的空行）去掉" '[ $rc -eq 0 ] && [ ! -e "$H/.cca" ] && [ "$(ls "$H"/cca-backup-*.tar.gz 2>/dev/null | wc -l | tr -d " ")" = "$un_bk0" ] && printf "%s" "$out" | grep -q "没有留配置备份（--no-backup）" && [ ! -e "$H/.local/bin" ] && [ "$(cat "$H/.zshrc")" = "export FOO=1" ]'
 [ -z "$un_cache" ] || rm -rf "$un_cache"
-# 11b 起各节（run 不带 TMPDIR）把装着的那一份的辅助程序解在了这个用户真的临时目录里：以前由上面那次还原删掉，现在缓存目录换成了
-# 单独的一个，这里照旧删掉这一份（只这个版本的，名字是它的 SHA-256）
-[ -z "$hs" ] || rm -f "$(getconf DARWIN_USER_TEMP_DIR)cca-helper/$hs"
 fi
-if sect unit; then
-# 和上面各节互不相干的那些测试。Rust 的（辅助程序和 tests/ 自己的单元测试、suite 的各个模块）开头就放到后台跑了（见前面的 unit_start），
-# 这里等它跑完、一样一行结果；bash 写的那一份（tests/path_unhint.sh）在这里现跑
-unit_wait
+if sect unit after - with suite; then
+# 和上面各节互不相干的那些测试：suite 的各个模块、辅助程序和 tests/ 自己的单元测试和它们一起排着跑（cca-test regress），都跑完了才轮到
+# 这一节，一样报一行结果；bash 写的那一份（tests/path_unhint.sh）在这里现跑
 # 辅助程序内部的检查（从外面运行它查不到的那些：解析、规则、价格表、时段、客户端更新的每一步……）
 # 都在 cargo test 里；下面 suite 的各个模块把辅助程序当黑盒跑（kit::harness 的 helper：CCA_HELPER），或者切出 cca 里的 bash 函数来测
+if picked cargo; then
 ok "辅助程序（cli/）自己的单元测试：cargo test" 'cargo_ok cargo-test'
 # 代码照仓库根的 rustfmt.toml 排过（cli/ 和 tests/ 两个包都是；工具链是固定的，排出来哪台机器都一样）：没排过的改动一合进来，以后谁顺手 cargo fmt 就是一大片不相干的改动。
 # 生成的数据表标着 #[rustfmt::skip]，不参与
@@ -6937,51 +7013,49 @@ ok "Rust 代码（cli/ 和 tests/）排过版：cargo fmt --all --check（没过
 # tests/ 那个包自己的检查：支持库 kit 和小工具 cca-test 的单元测试（断言的求值器对着从 CPython 取来的对照数据、属性列表、假命令的角色……），
 # 和底座的自测（suite 的 kit_selftest 模块：起进程不漏描述符和环境、伪终端和控制终端、运行器的超时、收尾、漏登记的用例）
 ok "测试工具自己的单元测试（tests/ 的支持库 kit 和小工具 cca-test）：cargo test --profile kit -p cca-tests --lib --bins" 'cargo_ok cargo-test-kit'
-ok "测试的底座自测（kit_selftest）：起的子进程只带写明的环境和文件描述符、新会话和控制终端、伪终端，运行器的时限、收尾、跳过、结果文件" 'suite_ok kit_selftest'
-ok "设备标识：旧配置迁移、共享链接、客户端重置、改别名和并发初始化" 'suite_ok device_identity'
-ok "共享资料：历史记忆配置跨账号可见，未知状态隔离，配置合并和冲突副本保留" 'suite_ok shared_state'
-ok "浏览器隔离：不降级默认浏览器，预检和启动失败传递" 'suite_ok isolation_browser'
-ok "账号浏览器的资料：本机的备份（不带缓存、不跟着链接走、留最近的 5 份，刚要恢复的那一份不清）、恢复（先自动备份现在的，换回来、标成正常退出）、中途被打断的换回去、Chrome 开着时什么都不做；换一台 Mac 的导出、导入（经假的无界面 Chrome 读写 Cookie：口令加密、文件里没有明文、只带登录状态 书签 Local Storage，另一台用自己的密钥写回去、读回来核对过才换上，编号跟着走），口令、文件、账号、工具不对时停下，_gui state 只读" 'suite_ok browser_data'
-ok "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用，续费的天数往后加、升档当场换上、剩的天数留着，退了款的收回去，到期以后启用过的照常打得开，免费版什么都不填、按网络限量，以前的账本接着用，引导照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动" 'suite_ok browser_plans'
-ok "在线付款（假的 Stripe，照官方文档核对每个请求）：付好了换上、天数和激活码的算在同一本账上，没人等着的后台补上，钱退回去了的收回来，账本没了照 Stripe 的重建；别的 Team 拿着编号认领不了，网络断在半路也只开一页；没有开通时什么都不卖；网关自己的网页不放脚本和 Cookie" 'suite_ok browser_pay'
-ok "每个账号的浏览器：免费版没有云端备份、付费的有，到期了的存不上、取得回来；指定机型和系统（只收真的有的组合，管理员改 Team 的、成员只改自己的，别的设备下次打开时换上）；关了自动更新内核的账号停在原来那一版、清理旧版本时给它留着，开着的窗口还用原来那一版" 'suite_ok browser_account'
-ok "账号浏览器的自动同步（真的授权网关、两台 Mac）：用完就存上去，另一台打开以前换上；两台同时用了的以管理员的设备为准，先后用的以后用的为准，没留下的先在本机备份；两台一起存也不丢；退出了登录的不换掉登录着的；开着的也隔一阵存一次；网关、那一份出什么事都不挡着打开；关了的不存也不换" 'suite_ok browser_sync'
-ok "泄露检测：失败结果不误报通过，区分宿主探针与浏览器" 'suite_ok isolation_leaks'
-ok "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要" 'suite_ok local_udp'
-ok "多设备共用路由器：只有这台设备时账号表逐字节不变，合并时保留别的设备的槽位、共用账号不重复、本机端口写回并集槽位" 'suite_ok router_merge'
-ok "配置隔离：完整 TOML、项目配置与启动参数检查" 'suite_ok isolation_settings'
-ok "凭证隔离：固定钥匙串目录，屏蔽继承凭证描述符" 'suite_ok isolation_credentials'
-ok "网络隔离：节点回读、失败阻断、探针不继承代理覆盖" 'suite_ok isolation_network'
-ok "运行记录：进程复用、代理漂移与目录链接检查" 'suite_ok isolation_runtime'
-ok "App 隔离：环境清理、启动锁、真实资料目录证据" 'suite_ok isolation_apps'
-ok "客户端更新（bash 那一半，cmd_clients）：安装要一字不差的令牌、有效的计划和用户的同意；征求同意时说清楚终端工具怎么更新" 'suite_ok client_updates'
-ok "卸载时去掉 shell 启动文件里 cca 加的那两行（bash 的 path_unhint）：逐字节还原、权限不变；~/.local/bin 里还有别的命令、用户改过、文件是链接、写不了时不动" 'bash "$D/path_unhint.sh" "$CCA" > "$T/path-unhint.log" 2>&1'
-ok "设备统计：服务端验签（和 ssh-keygen 交叉核对）、设备清单、状态，客户端（辅助程序）的上报、闲置判定、共享 API key、折合金额同步，经 curl 钉住证书公钥" 'suite_ok presence'
-ok "Team：辅助程序建 Team、接上服务器、邀请、加入、同步配置（验根密钥的签名、解开、序号往回走的不要）、授权、移除、退出，服务器的记录没了登记回去、换服务器；和照文档独立实现的那一份互相解得开、验得过" 'suite_ok team'
-ok "Team 的同步服务器的一键部署：安装脚本在假服务器上装好（systemd、Docker compose，拉不到镜像、起不来改用 systemd；一台服务器上几个 Team 各一个服务）、远程会话的中转和手机的网页端（证书助手要来了证书才说好了；80 端口被占、地址是内网的时候不开）、更新、卸载，没装完时 .env 换回原来的，别人的目录不碰，以前的自己的同步服务器只能卸载；cca team deploy 经 SSH 部署、接上、更新，连不上时说要放行的端口" 'suite_ok hub_deploy'
-ok "cca usage 的表格（一个账号一行、不超过终端的宽度）、周结算提醒（use_first）、API key 的掩码、每周用量（usage_weeks）" 'suite_ok usage_view'
-ok "折合金额：读会话记录（增量、去重、按账号身份认）、按周 / 按天的时段（夏令时、额度窗口）、App 要的视图、密文的格式" 'suite_ok cost_view'
-ok "邮箱助手：对着假 Gmail（真的 TLS）跑 mail-setup / test / open / watch / forget——只读的 IMAP（经 SOCKS5、HTTP 代理）、登录出错、证书总是校验、代理出错再试、没有 All Mail、搜索滞后、断线重连；密码不进命令行" 'suite_ok mail_view'
-ok "远程会话：会话宿主（客户端的环境、参数、退出码原样；启动它的终端没了会话照样运行）、接入端（回放、补上终端的模式、断开时还原、只看）、几个终端共用一个会话时的大小和查询；远程启动起的无头会话（没人接入时等多久、接入以后照常）" 'suite_ok remote_host'
-ok "远程会话经服务器中转：配对（服务器见不到配对码和密钥）、别的机器上的会话列表、接入（两头之间端到端加密：路上没有明文）、对方只能看 / 不让接入由宿主那头把关、取消配对；和照文档独立实现的另一头互通" 'suite_ok remote_relay'
-ok "远程启动：手机照模板新建会话（经服务器中转到这台机器上的启动器，起在无头的会话宿主里：账号、文件夹、参数、开场白、窗口大小照模板和手机说的，环境只带该带的），启动器拒绝什么（模板改过了、没有这个模板、同一台手机接得太勤、请求缺项、大小和开场白不对、文件夹没了、账号删了、账号走别的服务器、参数后来过不了检查、会话已经太多、参数里已经有一句话还带开场白、只能看的手机、关掉了远程启动的手机、经会话的通道发来的），日志不记开场白，重启后接着用同一个编号，关掉以后启动器自己退出" 'suite_ok remote_launch'
-ok "多账号协作：领队的 MCP 服务照用户圈定的账号开队员（无头的会话宿主里，各在自己的 worktree、分支里，参数只放行改文件、环境只带该带的）、往队员的会话里再说一句、等它停下（做完了、额度用完、在等确认，三种工具各自的路子）、读回复、看改动、替它提交；拒绝圈定以外的、没登录的、领队自己的、同一个账号第二个、超过上限的，冒充的领队和被改过的记录用不了；领队退出或被杀时队员都结束，worktree 和分支留着，清的时候有没提交的改动不删" 'suite_ok swarm'
-ok "并行评审：cca reviewer 选账号（说清楚对话发给谁、不认得的不改、账号没了怎么说）；会话启动前放好 mod、核对 Claude Code 加载得了它（同一版只核对一次，加载不了说一句、什么都不留下）、起接收进程；每轮把新的对话给评审的那个进程看（头一次带上以前的记录，正在看的时候又做完几轮的合在一起），意见交回会话；没成的说为什么、下一轮再试；只许读（Codex 的沙箱核对过是只读的，Antigravity 在空的文件夹里、用自己的一份设置）；换账号、关掉、/clear、闲着的、被结束的各自怎么办；只认头一个发来的进程，会话结束后一点都不留下" 'suite_ok review'
-ok "每个 Team 的会话走这个 Team 自己的服务器中转：配对记在哪台服务器上、经它只看得到走那台的会话（Team 给的账号走 Team 的服务器，这台设备自己的走加入的第一个 Team 的），数据不经别的服务器；没说在哪台上配对时在加入的第一个 Team 的服务器上配；Team 的服务器没开中转时说清楚" 'suite_ok team_relay'
-ok "证书助手（给网页端要 Let's Encrypt 的 IP 证书）：对着照规范核对请求的假证书机构——短期证书那一种、nonce 不对自己再发、到时候续上而私钥不换、没成时说清楚不留半截" 'suite_ok acme'
+fi
+if picked macos-test; then ok "界面 App 的契约测试（手写的 Fixtures，和各部件的单元测试）：bash macos/test.sh" 'cargo_ok macos-test'; fi
+mod kit_selftest "测试的底座自测（kit_selftest）：起的子进程只带写明的环境和文件描述符、新会话和控制终端、伪终端，运行器的时限、收尾、跳过、结果文件"
+mod device_identity "设备标识：旧配置迁移、共享链接、客户端重置、改别名和并发初始化"
+mod shared_state "共享资料：历史记忆配置跨账号可见，未知状态隔离，配置合并和冲突副本保留"
+mod isolation_browser "浏览器隔离：不降级默认浏览器，预检和启动失败传递"
+mod browser_data "账号浏览器的资料：本机的备份（不带缓存、不跟着链接走、留最近的 5 份，刚要恢复的那一份不清）、恢复（先自动备份现在的，换回来、标成正常退出）、中途被打断的换回去、Chrome 开着时什么都不做；换一台 Mac 的导出、导入（经假的无界面 Chrome 读写 Cookie：口令加密、文件里没有明文、只带登录状态 书签 Local Storage，另一台用自己的密钥写回去、读回来核对过才换上，编号跟着走），口令、文件、账号、工具不对时停下，_gui state 只读"
+mod browser_plans "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用，续费的天数往后加、升档当场换上、剩的天数留着，退了款的收回去，到期以后启用过的照常打得开，免费版什么都不填、按网络限量，以前的账本接着用，引导照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动"
+mod browser_pay "在线付款（假的 Stripe，照官方文档核对每个请求）：付好了换上、天数和激活码的算在同一本账上，没人等着的后台补上，钱退回去了的收回来，账本没了照 Stripe 的重建；别的 Team 拿着编号认领不了，网络断在半路也只开一页；没有开通时什么都不卖；网关自己的网页不放脚本和 Cookie"
+mod browser_account "每个账号的浏览器：免费版没有云端备份、付费的有，到期了的存不上、取得回来；指定机型和系统（只收真的有的组合，管理员改 Team 的、成员只改自己的，别的设备下次打开时换上）；关了自动更新内核的账号停在原来那一版、清理旧版本时给它留着，开着的窗口还用原来那一版"
+mod browser_sync "账号浏览器的自动同步（真的授权网关、两台 Mac）：用完就存上去，另一台打开以前换上；两台同时用了的以管理员的设备为准，先后用的以后用的为准，没留下的先在本机备份；两台一起存也不丢；退出了登录的不换掉登录着的；开着的也隔一阵存一次；网关、那一份出什么事都不挡着打开；关了的不存也不换"
+mod isolation_leaks "泄露检测：失败结果不误报通过，区分宿主探针与浏览器"
+mod local_udp "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要"
+mod router_merge "多设备共用路由器：只有这台设备时账号表逐字节不变，合并时保留别的设备的槽位、共用账号不重复、本机端口写回并集槽位"
+mod isolation_settings "配置隔离：完整 TOML、项目配置与启动参数检查"
+mod isolation_credentials "凭证隔离：固定钥匙串目录，屏蔽继承凭证描述符"
+mod isolation_network "网络隔离：节点回读、失败阻断、探针不继承代理覆盖"
+mod isolation_runtime "运行记录：进程复用、代理漂移与目录链接检查"
+mod isolation_apps "App 隔离：环境清理、启动锁、真实资料目录证据"
+mod client_updates "客户端更新（bash 那一半，cmd_clients）：安装要一字不差的令牌、有效的计划和用户的同意；征求同意时说清楚终端工具怎么更新"
+! picked cargo || ok "卸载时去掉 shell 启动文件里 cca 加的那两行（bash 的 path_unhint）：逐字节还原、权限不变；~/.local/bin 里还有别的命令、用户改过、文件是链接、写不了时不动" 'bash "$D/path_unhint.sh" "$CCA" > "$T/path-unhint.log" 2>&1'
+mod presence "设备统计：服务端验签（和 ssh-keygen 交叉核对）、设备清单、状态，客户端（辅助程序）的上报、闲置判定、共享 API key、折合金额同步，经 curl 钉住证书公钥"
+mod team "Team：辅助程序建 Team、接上服务器、邀请、加入、同步配置（验根密钥的签名、解开、序号往回走的不要）、授权、移除、退出，服务器的记录没了登记回去、换服务器；和照文档独立实现的那一份互相解得开、验得过"
+mod hub_deploy "Team 的同步服务器的一键部署：安装脚本在假服务器上装好（systemd、Docker compose，拉不到镜像、起不来改用 systemd；一台服务器上几个 Team 各一个服务）、远程会话的中转和手机的网页端（证书助手要来了证书才说好了；80 端口被占、地址是内网的时候不开）、更新、卸载，没装完时 .env 换回原来的，别人的目录不碰，以前的自己的同步服务器只能卸载；cca team deploy 经 SSH 部署、接上、更新，连不上时说要放行的端口"
+mod usage_view "cca usage 的表格（一个账号一行、不超过终端的宽度）、周结算提醒（use_first）、API key 的掩码、每周用量（usage_weeks）"
+mod cost_view "折合金额：读会话记录（增量、去重、按账号身份认）、按周 / 按天的时段（夏令时、额度窗口）、App 要的视图、密文的格式"
+mod mail_view "邮箱助手：对着假 Gmail（真的 TLS）跑 mail-setup / test / open / watch / forget——只读的 IMAP（经 SOCKS5、HTTP 代理）、登录出错、证书总是校验、代理出错再试、没有 All Mail、搜索滞后、断线重连；密码不进命令行"
+mod remote_host "远程会话：会话宿主（客户端的环境、参数、退出码原样；启动它的终端没了会话照样运行）、接入端（回放、补上终端的模式、断开时还原、只看）、几个终端共用一个会话时的大小和查询；远程启动起的无头会话（没人接入时等多久、接入以后照常）"
+mod remote_relay "远程会话经服务器中转：配对（服务器见不到配对码和密钥）、别的机器上的会话列表、接入（两头之间端到端加密：路上没有明文）、对方只能看 / 不让接入由宿主那头把关、取消配对；和照文档独立实现的另一头互通"
+mod remote_launch "远程启动：手机照模板新建会话（经服务器中转到这台机器上的启动器，起在无头的会话宿主里：账号、文件夹、参数、开场白、窗口大小照模板和手机说的，环境只带该带的），启动器拒绝什么（模板改过了、没有这个模板、同一台手机接得太勤、请求缺项、大小和开场白不对、文件夹没了、账号删了、账号走别的服务器、参数后来过不了检查、会话已经太多、参数里已经有一句话还带开场白、只能看的手机、关掉了远程启动的手机、经会话的通道发来的），日志不记开场白，重启后接着用同一个编号，关掉以后启动器自己退出"
+mod swarm "多账号协作：领队的 MCP 服务照用户圈定的账号开队员（无头的会话宿主里，各在自己的 worktree、分支里，参数只放行改文件、环境只带该带的）、往队员的会话里再说一句、等它停下（做完了、额度用完、在等确认，三种工具各自的路子）、读回复、看改动、替它提交；拒绝圈定以外的、没登录的、领队自己的、同一个账号第二个、超过上限的，冒充的领队和被改过的记录用不了；领队退出或被杀时队员都结束，worktree 和分支留着，清的时候有没提交的改动不删"
+mod review "并行评审：cca reviewer 选账号（说清楚对话发给谁、不认得的不改、账号没了怎么说）；会话启动前放好 mod、核对 Claude Code 加载得了它（同一版只核对一次，加载不了说一句、什么都不留下）、起接收进程；每轮把新的对话给评审的那个进程看（头一次带上以前的记录，正在看的时候又做完几轮的合在一起），意见交回会话；没成的说为什么、下一轮再试；只许读（Codex 的沙箱核对过是只读的，Antigravity 在空的文件夹里、用自己的一份设置）；换账号、关掉、/clear、闲着的、被结束的各自怎么办；只认头一个发来的进程，会话结束后一点都不留下"
+mod team_relay "每个 Team 的会话走这个 Team 自己的服务器中转：配对记在哪台服务器上、经它只看得到走那台的会话（Team 给的账号走 Team 的服务器，这台设备自己的走加入的第一个 Team 的），数据不经别的服务器；没说在哪台上配对时在加入的第一个 Team 的服务器上配；Team 的服务器没开中转时说清楚"
+mod acme "证书助手（给网页端要 Let's Encrypt 的 IP 证书）：对着照规范核对请求的假证书机构——短期证书那一种、nonce 不对自己再发、到时候续上而私钥不换、没成时说清楚不留半截"
 # 浏览器里跑的那一份（server/web/core.js）和真的页面要 Node 22 以上、Chrome 才测得了：没有时那几个用例自己跳过（回归不要求装它们），别的照测
-ok "远程会话的网页端（手机在浏览器里接入）：不在设备清单里的访客拿配对码配对、它只能发接入用的请求、WebSocket 进中转、页面的文件和内容安全策略、cca remote pair --web（终端里、App 的提问会话里）；有 Node 和 Chrome 时连同浏览器里跑的那一份、真的页面一起测" 'suite_ok web_relay'
-ok "推送网关（cca-core team-push）：对着照规范写的假推送服务（HTTP/2、HPACK，照苹果的文档核对每个请求）——ES256 的令牌、请求头、内容（只有密文和解不开时显示的两句）、推送服务回的各种结果怎么交回（410 让 Team 的服务器拿掉登记）、过期的令牌和没处理的流再试一次、一条连接接着用和换新的、流量控制、不收的请求和限流、起不来时说清楚" 'suite_ok push_gateway'
-ok "TestFlight（cca-core testflight-*）：对着照苹果的 OpenAPI 规范写的假 App Store Connect（核对令牌、参数、请求体）——.env 里 API 密钥的几种写法和写错的、传上去以后等处理完 / 写「测试内容」/ 出口合规照最近答过的构建答（不一样时停下）/ 加进内部测试组、再跑一遍不重复做、处理没成和等不到、只读的 testflight-status、密钥不对和连不上；令牌、私钥不进 curl 的命令行和环境变量" 'suite_ok testflight'
-ok "release.sh 的最后一段（推送、打 tag、建 Release；在临时的仓库里真的跑 release.sh，gh 和连 GitHub 的 git 是替身）：连不上、做成了却没等到回话、附件传了一半时自己再试，不建第二个 Release，附件齐了才公开；没做完时附件留着，--resume 接着发（目录不对的什么都不动）；main 上有别的提交、tag 被占了、已经公开了的停下；测试版、私有版（本地不留 tag）；从头到尾跑一遍、没发完再从头跑" 'suite_ok release'
-ok "iOS App 的协议核心（ios/CcaRemoteKit，命令行工具的 swiftc 编成 macOS 上的程序；没有 swiftc 时跳过）：和 tests/kit/spec.rs 对着核对配对码、配对、会话的说明、握手、记录、开场白、证书的公钥指纹、二维码的链接、签名；手机那一头（ios/tools/ccaguest）扫 cca remote pair --web 给的链接配对、钉住服务器的证书、列会话、经数据端口接入、敲键、只看、会话结束、取消配对；远程启动（启动器的说明、LAUNCH / LAUNCHED 的格式；照模板起一个会话、马上接进去）" 'suite_ok ios_kit'
-ok "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图、和 iPhone 共用的端到端（kit::phone）在测试机上（android/box.sh test、e2e）" 'suite_ok android_kit'
-# suite 里平时跑的模块上面都得有一行：新加了模块（tests/suite.rs）却没在这里加一条的话，它在后台跑了、没过也没人知道
-ok "suite 的每个模块上面都有一行（tests/suite.rs 里加了模块，这一节也要加一条 suite_ok）" '[ -s "$UNITD/results.tsv" ] && [ "$(cut -f1 "$UNITD/results.tsv" | sort | tr "\n" " ")" = "$(printf "%s\n" $SUITE_SEEN | sort | tr "\n" " ")" ]'
+mod web_relay "远程会话的网页端（手机在浏览器里接入）：不在设备清单里的访客拿配对码配对、它只能发接入用的请求、WebSocket 进中转、页面的文件和内容安全策略、cca remote pair --web（终端里、App 的提问会话里）；有 Node 和 Chrome 时连同浏览器里跑的那一份、真的页面一起测"
+mod push_gateway "推送网关（cca-core team-push）：对着照规范写的假推送服务（HTTP/2、HPACK，照苹果的文档核对每个请求）——ES256 的令牌、请求头、内容（只有密文和解不开时显示的两句）、推送服务回的各种结果怎么交回（410 让 Team 的服务器拿掉登记）、过期的令牌和没处理的流再试一次、一条连接接着用和换新的、流量控制、不收的请求和限流、起不来时说清楚"
+mod testflight "TestFlight（cca-core testflight-*）：对着照苹果的 OpenAPI 规范写的假 App Store Connect（核对令牌、参数、请求体）——.env 里 API 密钥的几种写法和写错的、传上去以后等处理完 / 写「测试内容」/ 出口合规照最近答过的构建答（不一样时停下）/ 加进内部测试组、再跑一遍不重复做、处理没成和等不到、只读的 testflight-status、密钥不对和连不上；令牌、私钥不进 curl 的命令行和环境变量"
+mod release "release.sh 的最后一段（推送、打 tag、建 Release；在临时的仓库里真的跑 release.sh，gh 和连 GitHub 的 git 是替身）：连不上、做成了却没等到回话、附件传了一半时自己再试，不建第二个 Release，附件齐了才公开；没做完时附件留着，--resume 接着发（目录不对的什么都不动）；main 上有别的提交、tag 被占了、已经公开了的停下；测试版、私有版（本地不留 tag）；从头到尾跑一遍、没发完再从头跑"
+mod ios_kit "iOS App 的协议核心（ios/CcaRemoteKit，命令行工具的 swiftc 编成 macOS 上的程序；没有 swiftc 时跳过）：和 tests/kit/spec.rs 对着核对配对码、配对、会话的说明、握手、记录、开场白、证书的公钥指纹、二维码的链接、签名；手机那一头（ios/tools/ccaguest）扫 cca remote pair --web 给的链接配对、钉住服务器的证书、列会话、经数据端口接入、敲键、只看、会话结束、取消配对；远程启动（启动器的说明、LAUNCH / LAUNCHED 的格式；照模板起一个会话、马上接进去）"
+mod android_kit "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图、和 iPhone 共用的端到端（kit::phone）在测试机上（android/box.sh test、e2e）"
+# suite 里平时跑的模块上面都得有一行：新加了模块（tests/suite.rs）却没在这里加一条的话，它跑了、没过也没人知道
+! picked all || ok "suite 的每个模块上面都有一行（tests/suite.rs 里加了模块，这一节也要加一行 mod）" '[ -s "$UNITD/results.tsv" ] && [ "$(cut -f1 "$UNITD/results.tsv" | sort | tr "\n" " ")" = "$(printf "%s\n" $SUITE_SEEN | sort | tr "\n" " ")" ]'
 
 fi
-ok "断言里没有求值器不认识的写法（cca-test 的退出码 2；不认识的都记在沙箱旁边的 .trap 文件里：取反的断言遇到它会悄悄通过）" '[ ! -s "$CCA_TEST_TRAP" ]'
-[ ! -s "$CCA_TEST_TRAP" ] || sed 's/^/      | /' "$CCA_TEST_TRAP"
-ok "整个回归没人调过 Python（沙箱的 PATH 最前面是一个记账的假 python3；只有「换代的更新」里内嵌 Python 的旧版本用真的）" '[ -x "$T/bin/python3" ] && [ ! -s "$T/python3.log" ]'
-[ ! -s "$T/python3.log" ] || sed 's/^/      | /' "$T/python3.log"
-echo "---- $pass passed, $fail failed"
+sect_end
