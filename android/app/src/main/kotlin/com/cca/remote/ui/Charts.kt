@@ -665,17 +665,22 @@ fun CostScopePicker(options: List<CostScopeOption>, shown: CostScope, onPick: (C
 @Composable
 fun CostGranularityPicker(days: Boolean, onChange: (Boolean) -> Unit) = SegmentedChoice(listOf(false to "周", true to "日"), days, "按周还是按天", onChange)
 
-/** 一排分段按钮（「周」「日」，会话用量的「按时间」「按金额」）：options 是值和按钮上的字，spoken 是读屏说的这一排管什么 */
+/** 一排分段按钮（「周」「日」，会话用量的「按时间」「按金额」，「用量」「评审导图」）：options 是值和按钮上的字，spoken 是读屏说的这一排管什么。
+ *  各段一样宽、放得下最长的字：M3 照各段最窄能有多宽来分（中文最窄只有一个字，四个字的「评审导图」被裁掉），照字的固有宽度又多算了
+ *  给勾选图标留的 26dp（两排按钮在一行里放不下）；所以量出最长的字，加上按钮两边各 12dp 和 2dp 的余量 */
 @Composable
 fun <T> SegmentedChoice(options: List<Pair<T, String>>, selected: T, spoken: String, onChange: (T) -> Unit) {
+    val measurer = rememberTextMeasurer()
+    val widest = with(LocalDensity.current) { options.maxOf { measurer.measure(it.second, Type.footnote, maxLines = 1, softWrap = false).size.width }.toDp() }
     SingleChoiceSegmentedButtonRow(Modifier.height(32.dp).semantics { contentDescription = spoken }) {
         options.forEachIndexed { i, (v, t) ->
             SegmentedButton(
                 selected = selected == v,
                 onClick = { onChange(v) },
                 shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                modifier = Modifier.widthIn(min = widest + 26.dp),
                 icon = {},
-            ) { Text(t, style = Type.footnote) }
+            ) { Text(t, style = Type.footnote, maxLines = 1, softWrap = false) }
         }
     }
 }
