@@ -1,6 +1,7 @@
 //! `--changed`：和一个提交比，照改动挑要跑的。
 //!
-//! - 改了的函数（cca 的、cli/src 的）照 regress.map（map.rs）：哪些节、哪些用例跑到过它就跑哪些；常量、类型照用到它的函数算。注释不算改动
+//! - 改了的函数（cca 的、cli/src 的）照 regress.map（map.rs）：哪些节、哪些用例跑到过它就跑哪些；常量、类型照用到它的函数算。注释不算改动。
+//!   map 比它旧（记了以后才加的）照调用它的函数算，往上找不到 map 见过的（只写在子命令表里、照名字调的）不知道谁跑到它：全量
 //! - tests/ 里改了哪一节就跑那一节和接着它的；改了哪个用例、支持库的哪个函数，就跑用到它的用例（uses.rs）
 //! - 别的文件看谁的源码里写着它的名字
 //! - cca 最外层的代码、沙箱（setup.sh）、依赖这些谁都靠它的：全量
@@ -68,6 +69,8 @@ struct Found {
     names: Names,
     /// 改了、可是哪一样都没跑到的函数
     untested: Names,
+    /// 改了、regress.map 却比它旧，往上也找不到它见过的：不知道哪一样跑到它
+    lost: Names,
     full: Option<String>,
     cargo: bool,
     app: bool,
@@ -121,7 +124,12 @@ pub fn choose(repo: &Path, map: &Map, all: &All, changes: &[Change]) -> Chosen {
     let picker = Picker::new(repo, map, all);
     let mut idle = Names::new();
     for change in changes {
-        let found = picker.file(change);
+        let mut found = picker.file(change);
+        if found.full.is_none() && !found.lost.is_empty() {
+            let lost = some(&found.lost, 4);
+            found.full =
+                Some(format!("regress.map 比它旧：没有 {lost}，也找不到谁用它（bash tests/regress.sh --record 重新记一次）"));
+        }
         let mut runs = Vec::new();
         match &found.full {
             Some(why) => runs.push(format!("全量（{why}）")),
@@ -318,21 +326,32 @@ impl<'a> Picker<'a> {
         self.all.has(unit).then(|| unit.to_string())
     }
 
-    /// 跑到过这几个函数的各样，和记的时候哪一样都没跑到的函数。regress.map 没见过的（记了以后才加的）照用到它的函数算
-    fn runs(&self, file: &str, names: &Names) -> (Names, Names) {
-        let (mut units, mut untested, mut seen) = (Names::new(), Names::new(), BTreeSet::new());
-        let mut left: Vec<(String, String)> = names.iter().map(|n| (file.to_string(), n.clone())).collect();
-        while let Some((file, name)) = left.pop() {
-            if !seen.insert((file.clone(), name.clone())) {
-                continue;
+    /// 跑到过这几个函数的各样，和记的时候哪一样都没跑到的函数。regress.map 没见过的（记了以后才加的）照用到它的函数算；
+    /// 往上找到头也没有 map 见过的（只写在子命令表里的、照名字调的）放进 lost：不知道哪一样跑到它
+    fn runs(&self, file: &str, names: &Names) -> Reach {
+        let mut reach = Reach::default();
+        for root in names {
+            let (mut seen, mut known) = (BTreeSet::new(), false);
+            let mut left = vec![(file.to_string(), root.clone())];
+            while let Some((file, name)) = left.pop() {
+                if !seen.insert((file.clone(), name.clone())) {
+                    continue;
+                }
+                match self.map.runs(&file, &name) {
+                    Some(by) if by.is_empty() => drop(reach.untested.insert(name)),
+                    Some(by) => reach.units.extend(by.into_iter().filter_map(|u| self.known(u))),
+                    None => {
+                        left.extend(self.callers(&file, &name));
+                        continue;
+                    }
+                }
+                known = true;
             }
-            match self.map.runs(&file, &name) {
-                Some(by) if by.is_empty() => drop(untested.insert(name)),
-                Some(by) => units.extend(by.into_iter().filter_map(|u| self.known(u))),
-                None => left.extend(self.callers(&file, &name)),
+            if !known {
+                reach.lost.insert(root.clone());
             }
         }
-        (units, untested)
+        reach
     }
 
     /// 用到它的函数：（文件，函数）。Rust 的是同一个文件里的，和也提到它所在模块的别的文件里的
@@ -355,17 +374,18 @@ impl<'a> Picker<'a> {
         let [old, new] = change.pieces(source::bash);
         let Changed { functions, items, rest } = source::changed(&old, &new);
         let (was, now) = (named(&old, &[Kind::Function]), named(&new, &[Kind::Function]));
-        let (mut touched, mut narrowed, mut quiet) = (Names::new(), Names::new(), Names::new());
+        let (mut touched, mut narrowed, mut quiet, mut lost) = (Names::new(), Names::new(), Names::new(), Names::new());
         for name in functions.intersection(&was) {
             // 只改了 case 里写在一行的几条（分发命令的函数人人都跑）：跑到它、也跑到那几行里写着的函数的才算。那几行里没有函数、
             // 记的时候哪一样都没同时跑到两样的，照跑到它的算
             match arms(&old, &new, name) {
                 Some(words) => {
                     let callees: Names = was.union(&now).filter(|f| words.contains(*f) && *f != name).cloned().collect();
-                    let (mine, untested) = self.runs("cca", &Names::from([name.clone()]));
-                    let both = &mine & &self.runs("cca", &callees).0;
-                    narrowed.extend(if both.is_empty() { mine } else { both });
-                    quiet.extend(untested);
+                    let mine = self.runs("cca", &Names::from([name.clone()]));
+                    let both = &mine.units & &self.runs("cca", &callees).units;
+                    narrowed.extend(if both.is_empty() { mine.units } else { both });
+                    quiet.extend(mine.untested);
+                    lost.extend(mine.lost);
                 }
                 None => drop(touched.insert(name.clone())),
             }
@@ -373,10 +393,9 @@ impl<'a> Picker<'a> {
         let used = users(&new, &items, &[Kind::Item]);
         let variables = &(&used & &named(&new, &[Kind::Item])) | &items;
         touched.extend(used);
-        let (mut units, mut untested) = self.runs("cca", &(&touched & &was));
-        units.extend(narrowed);
-        untested.extend(quiet);
-        let mut found = Found { units, untested, names: &functions | &items, ..Found::default() };
+        let reach = self.runs("cca", &(&touched & &was));
+        let (units, untested, lost) = (&reach.units | &narrowed, &reach.untested | &quiet, &reach.lost | &lost);
+        let mut found = Found { units, untested, lost, names: &functions | &items, ..Found::default() };
         // 测试从 cca 里切出来单独跑的（kit::cca_src）、照着变量名改它的
         found.units.extend(self.cases(&self.tests.spread("cca_src", &(&functions | &variables))));
         found.units.extend(self.sections(|s| items.iter().any(|n| s.words.contains(n))));
@@ -423,20 +442,23 @@ impl<'a> Picker<'a> {
                 touched.extend(was.iter().filter(|f| words.contains(*f)).cloned());
                 for (at, pieces) in &self.helper {
                     let here: Names = named(pieces, &[Kind::Function]).into_iter().filter(|f| words.contains(f)).collect();
-                    let (units, untested) = self.runs(at, &here);
-                    found.units.extend(units);
-                    quiet.extend(untested);
+                    let reach = self.runs(at, &here);
+                    found.units.extend(reach.units);
+                    quiet.extend(reach.untested);
+                    found.lost.extend(reach.lost);
                 }
                 continue;
             }
             for (at, name) in self.callers(file, item) {
-                found.units.extend(self.runs(&at, &Names::from([name])).0);
+                let reach = self.runs(&at, &Names::from([name]));
+                found.units.extend(reach.units);
+                found.lost.extend(reach.lost);
             }
         }
-        let (units, mut untested) = self.runs(file, &touched);
-        found.units.extend(units);
-        untested.extend(quiet);
-        Found { untested, ..found }
+        let reach = self.runs(file, &touched);
+        found.units.extend(reach.units);
+        found.lost.extend(reach.lost);
+        Found { untested: &reach.untested | &quiet, ..found }
     }
 
     /// 这样的各节
@@ -591,7 +613,7 @@ impl<'a> Picker<'a> {
             name = tail(path);
         }
         let writes = |text: &str| writes(text, &name, &others);
-        let mut units = self.sections(|s| writes(&s.text));
+        let (mut units, mut lost) = (self.sections(|s| writes(&s.text)), Names::new());
         for (module, at) in &self.tests.modules {
             let names: Names = at.pieces.iter().filter(|p| writes(&p.code)).map(|p| p.name.clone()).collect();
             if !names.is_empty() {
@@ -603,11 +625,26 @@ impl<'a> Picker<'a> {
             for p in pieces.iter().filter(|p| p.code.contains("include_") && included(file, &p.code).iter().any(|f| f == path)) {
                 let used =
                     if p.kind == Kind::Function { vec![(file.clone(), p.name.clone())] } else { self.callers(file, &p.name) };
-                used.into_iter().for_each(|(at, name)| units.extend(self.runs(&at, &Names::from([name])).0));
+                for (at, name) in used {
+                    let reach = self.runs(&at, &Names::from([name]));
+                    units.extend(reach.units);
+                    lost.extend(reach.lost);
+                }
             }
         }
-        Found { units, cargo: writes(&self.raw), ..Found::default() }
+        Found { units, lost, cargo: writes(&self.raw), ..Found::default() }
     }
+}
+
+/// runs 找到的
+#[derive(Default)]
+struct Reach {
+    /// 跑到过它们的各样
+    units: Names,
+    /// 记的时候哪一样都没跑到的
+    untested: Names,
+    /// regress.map 比它们旧，往上也找不到它见过的
+    lost: Names,
 }
 
 /// 一段 Rust 代码编进去的文件（`include_str!("…")`、`include_bytes!("…")`）：照写它的文件 file 所在的目录解开成仓库里的路径
@@ -766,6 +803,16 @@ mod tests {
         fsx::write(dir.join("cli/src/cmd/hub/deploy.rs"), "pub fn cmd_hub_installer() {}\n");
         let c = pick(&[change("cli/src/cmd/hub.rs", HUB, &HUB.replace("\"hub-installer\"", "\"hub-install\""))]);
         assert_eq!((c.units, c.full, c.cargo), (names(&["11", "2"]), None, true));
+        // regress.map 比它旧（记了以后才加的）：照调用它的函数算；只写在子命令表里、照名字调的找不到谁跑到它，全量
+        let c = pick(&[change("cli/src/cmd/hub.rs", HUB, &HUB.replace("fn x() {}", "fn x() { y(); }"))]);
+        assert!(c.full.as_deref().is_some_and(|w| w.contains("regress.map 比它旧：没有 x")), "{:?}", c.full);
+        let deploy = "pub fn cmd_hub_installer() { step(); }\nfn step() {}\n";
+        fsx::write(dir.join("cli/src/cmd/hub/deploy.rs"), deploy);
+        let c = pick(&[change("cli/src/cmd/hub/deploy.rs", deploy, &deploy.replace("fn step() {}", "fn step() { more(); }"))]);
+        assert_eq!((c.units, c.full), (names(&["11", "2"]), None), "step 是 cmd_hub_installer 调的");
+        let late = format!("{CCA}later() {{ :; }}\n");
+        let c = pick(&[change("cca", &late, &late.replace("later() { :; }", "later() { true; }"))]);
+        assert!(c.full.as_deref().is_some_and(|w| w.contains("没有 later")), "{:?}", c.full);
         let (one, two) = ("const MODULES: &[&[Cmd]] = &[hub::CMDS];\n", "const MODULES: &[&[Cmd]] = &[hub::CMDS, x::CMDS];\n");
         fsx::write(dir.join("cli/src/cmd/mod.rs"), two);
         let c = pick(&[change("cli/src/cmd/mod.rs", one, two)]);

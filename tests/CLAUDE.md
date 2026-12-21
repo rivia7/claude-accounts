@@ -12,7 +12,7 @@
 ## 挑着跑、按改动跑
 - 每节写成 `if sect 名字 [after 哪一节|-] [with 哪几节|suite|swift]; then … fi`（tests/tool/regress/plan.rs）：一节一个进程，在自己的一份沙箱里跑——它接着的那一节（不写是上面那一节）跑完时的沙箱，连同那时的变量、函数复制过来；`with` 是还要等的（`suite`：suite 和单元测试，`swift`：App 的契约测试编好）。所以一节只看得到开头那一段、它自己和它接着的那一串：变量、函数有 `cca-test lint sects` 查（没定义的让 `! grep …` 空过），文件、后台进程自己备好（别的节的不在这一份里）。长的一节拆成带点的几份（`10f3.lim`），点名 `10f3` 是它和它的各份
 - `bash tests/regress.sh 10f3 usage_view team::join`：只跑这几节、suite 的这几个模块 / 用例，接着的那一串自己带上；`--list` 列出有哪些、接在谁后面、大约几秒
-- `bash tests/regress.sh --changed [提交] [-n]`：只跑这次的改动碰得到的（不写提交是和 main 分开的地方；`-n` 只说跑哪些、为什么）。改了的函数照 `tests/regress.map`（哪些节、用例跑到过它），tests/ 里的照名字，cca 最外层的代码、setup.sh 是全量；每次都带上查约定的那一节和还没记进 map 的。小改动跑它就够、不用全量；挑出来的过了不等于全量会过（存坏了的要后面哪一节读到才看得出来），改得多的、改了存下来的格式的跑全量，release.sh 总是全量
+- `bash tests/regress.sh --changed [提交] [-n]`：只跑这次的改动碰得到的（不写提交是和 main 分开的地方；`-n` 只说跑哪些、为什么）。改了的函数照 `tests/regress.map`（哪些节、用例跑到过它；map 比它旧、找不到谁跑到它的是全量），tests/ 里的照名字，cca 最外层的代码、setup.sh 是全量；每次都带上查约定的那一节和还没记进 map 的。小改动跑它就够、不用全量；挑出来的过了不等于全量会过（存坏了的要后面哪一节读到才看得出来），改得多的、改了存下来的格式的跑全量，release.sh 总是全量
 - `bash tests/regress.sh --record`：在一份拷贝里带着记录全量跑一遍（全在这台 Mac 上，约 5 分钟），重写 `tests/regress.map`，`tests/regress.times`（排先后、拆模块看的各样几秒）换成这一次的。加了、挪了不少节、模块、函数以后记一次，和改动一起提交
 - suite 里什么都不要的用例（`suite --list --needs` 后面没有一栏的）默认交给测试机（`tests/box.sh`：Linux 的 Docker 里编、跑；什么时候不交、没跑成怎样见 docs/dev/rust.md「测试机」），要什么的在这台 Mac 上跑。只在 macOS 上对的用例（假的 `ps`、钥匙串、账号浏览器……）写 `.needs(&[Need::MacOs])`，不然在测试机上没过
 
