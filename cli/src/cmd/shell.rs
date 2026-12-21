@@ -203,7 +203,8 @@ pub fn cmd_clients_text(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 等一个进程退出（已经没了就不等）：macOS 用 kqueue 盯着它；别的系统隔一会儿看一眼。最多等 secs 秒（None 一直等），没等到是 false
+/// 等一个进程退出（已经没了就不等）：macOS 用 kqueue 盯着它；别的系统隔一会儿看一眼。最多等 secs 秒（None 一直等），没等到是 false。
+/// 退出了、还没被父进程收走的（僵尸）算已经退出：kqueue 对它注册不上，Linux 上看 `running`
 fn wait_for_exit(pid: i64, secs: Option<f64>) -> bool {
     #[cfg(target_os = "macos")]
     // SAFETY: kq 是刚建的；kevent 的两个结构体都是有效的内存；出错（进程已经没了）就不等
@@ -237,8 +238,7 @@ fn wait_for_exit(pid: i64, secs: Option<f64>) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         let until = secs.map(|s| crate::py::time::time() + s);
-        // SAFETY: 发 0 号信号只是问进程在不在
-        while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        while running(pid) {
             if until.is_some_and(|u| crate::py::time::time() >= u) {
                 return false;
             }
@@ -246,6 +246,21 @@ fn wait_for_exit(pid: i64, secs: Option<f64>) -> bool {
         }
         true
     }
+}
+
+/// 进程还在跑：发 0 号信号问得到，而且不是僵尸（`/proc/进程号/stat` 的第 3 栏不是 Z、X）。僵尸照样问得到：等的是自己起的、
+/// 还没 wait 的子进程时，光看信号会一直等下去（2026-12-21 测试机上 `waits_until_the_process_exits` 就这样卡了两个钟头）
+#[cfg(not(target_os = "macos"))]
+fn running(pid: i64) -> bool {
+    // SAFETY: 发 0 号信号只是问进程在不在
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+        return false;
+    }
+    // 读不到（没挂 /proc）就照信号说的。第 2 栏是括号里的命令名（里面可能有空格、括号）：从最后一个右括号往后数
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    !matches!(stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()), Some("Z" | "X"))
 }
 
 /// cca _dock-wait、_browser-sync：等进程 pid 退出，再换成后面的命令（`cca _dock-tidy App`）。目录 d 里放一个 `进程号.wait` 当锁：同一个
@@ -299,18 +314,30 @@ pub fn cmd_dock_wait(args: &[String]) -> R<()> {
 mod tests {
     use super::*;
 
-    /// 真的等到进程退出才往下走；已经没了的不等
+    /// 真的等到进程退出才往下走；已经没了的、退出了还没 wait 的（僵尸）不等。等的都给个上限：坏了是这个用例没过，
+    /// 不是整个 cargo test 一直卡着
     #[test]
     fn waits_until_the_process_exits() {
         let mut child = std::process::Command::new("/bin/sleep").arg("0.4").spawn().unwrap();
         let t0 = std::time::Instant::now();
-        assert!(wait_for_exit(child.id() as i64, None));
+        assert!(wait_for_exit(child.id() as i64, Some(10.0)));
         let waited = t0.elapsed().as_secs_f64();
         assert!((0.3..5.0).contains(&waited), "等了 {waited} 秒");
         child.wait().unwrap();
         let t0 = std::time::Instant::now();
         assert!(wait_for_exit(child.id() as i64, None));
         assert!(t0.elapsed().as_secs_f64() < 0.3);
+        // 已经退出、还没 wait 的：马上算退出了。先等到它退出（WNOWAIT：只等，不收走它，它还是僵尸）
+        let mut child = std::process::Command::new("/bin/sleep").arg("0").spawn().unwrap();
+        // SAFETY: info 是够大的一块，waitid 只往里写
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: 等的是自己起的子进程；info 是上面那一块
+        let got = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, libc::WEXITED | libc::WNOWAIT) };
+        assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
+        let t0 = std::time::Instant::now();
+        assert!(wait_for_exit(child.id() as i64, Some(10.0)));
+        assert!(t0.elapsed().as_secs_f64() < 0.3);
+        child.wait().unwrap();
         // 最多等这么久：没等到说没退出
         let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
         assert!(!wait_for_exit(child.id() as i64, Some(0.1)));

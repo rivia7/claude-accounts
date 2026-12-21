@@ -82,6 +82,7 @@ cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编�
 - 回归（`tests/tool/regress/mod.rs`）：suite 里 `--list --needs` 不带一栏的用例交给它，照 `regress.times` 排成几份（一份一行：名字、模块、用例），那头 `xargs -P 32`（`CCA_BOX_JOBS`）同时跑，一份的结果、记录照这台 Mac 上的样子拿回来，unit 一节照旧一个模块一行。它不占这台 Mac 的位置；它跑的时候同名的几份在这台 Mac 上候着：测试机没跑成（连不上、ssh 断了、那头出错）就改在这里跑（多等一会儿，不算没过）；Linux 上编不出来算一条没过（Linux 那一半的代码有问题），那几份也改在这里跑
 - 不交给它：`CCA_REGRESS_BOX=off`（`0`、`no`、`false` 一样）、指了 `CCA_HELPER`（release.sh：要测的是要发布的那一份辅助程序，测试机上编的不是它）、`--record`（记的是这台 Mac 上另编的那一份）、开头的 `box.sh check` 连不上（5 秒）或者那头没有 docker、rsync、flock
 - 只在 macOS 上对的用例写 `.needs(&[Need::MacOs])`：假的 `ps`（`kit::fleet`：Linux 上辅助程序读 /proc，不问 ps）、钥匙串、账号浏览器（`_gui state` 的 browser 只在 macOS 上有）、邮箱助手。新写的用例默认会到 Linux 上跑
+- 时限：容器里的（suite、cargo 两样）最多跑 `CCA_BOX_TIMEOUT` 秒（默认 600，0 是不限；比等锁的一刻钟短，卡住的那一次停了，排着的还等得到），到了容器里的 `timeout` 给那一组进程先 TERM、30 秒后 KILL，退出码 124（KILL 的是 137），box.sh 说一句。这台 Mac 这一头没了（ssh 断了、box.sh 被停了，回归到了自己的时限也这样停它），那头看着 sshd 的会话的那个进程 5 秒内停掉容器（`guarded`）：以前这样留下的容器没人收结果，还一直占着这份检出的锁（2026-12-21 一个在 Linux 上永远等不到的用例占了两个钟头）。Rust 的测试本身没有时限，只说一句跑了 60 秒以上；等的东西给个上限，坏了是一个用例没过，不是整个 cargo test 卡住
 - `bash tests/box.sh cargo 参数…`：在容器里的 `cli/` 下运行 cargo，输出照原样、退出码是 cargo 的。Linux 那一半的 clippy 就这样查（`CC_x86_64_unknown_linux_musl`、`AR_…` 指到容器里的 gcc、ar：只查代码、不链接）；`cargo test --locked` 看单元测试在 Linux 上过不过也行
 - 量过的（2026-12-21，测试机 64 核）：头一次建镜像几分钟、从头编 64 秒；改一点以后整套 suite 的那一半 60～130 秒（最长的那一份定），挑几个模块约 10 秒；clippy 的 Linux 那一半从头 36 秒、改一点以后几秒
 

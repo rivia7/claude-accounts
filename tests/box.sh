@@ -18,11 +18,14 @@
 #   image                   照 tests/box/Dockerfile 和 cli/rust-toolchain.toml 建镜像（名字跟着两份的摘要变，有了就不建，以前的删掉）
 #   status                  测试机上属于这里的东西
 #   clean                   全删掉（下次重新建镜像、下载依赖、从头编）
+# 时限：容器里的（suite、cargo）最多跑 CCA_BOX_TIMEOUT 秒（默认 600，0 是不限），到了先 TERM、30 秒后 KILL，退出码 124（KILL 的是 137）。
+# 这台 Mac 这一头没了（ssh 断了、box.sh 被停了），那头 5 秒内停掉容器：没人收结果了，别一直占着这份检出的锁
 set -euo pipefail
 
 DIR=/srv/cca-regress        # 测试机上的目录
 CARGO_VOL=cca-regress-cargo # 下载的依赖（crates.io 的）
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+LIMIT=${CCA_BOX_TIMEOUT:-600} # 容器里的最多跑几秒（0 是不限）：比等锁的一刻钟短，卡住的那一次停了，排着等锁的还等得到
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
@@ -30,6 +33,7 @@ die() {
 	exit 4
 }
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}" >&2; }
+case "$LIMIT" in *[!0-9]*) die "CCA_BOX_TIMEOUT 要写秒数（整数，0 是不限），现在是 ${LIMIT}" ;; esac
 
 # ---- Mac 这一头 ----
 
@@ -73,7 +77,7 @@ synced() { # synced 那头接着运行的命令：一次 ssh，送源码过去�
 	sources | on_box "set -e; d=$DIR/$(key); mkdir -p \$d; exec 9>\$d/.lock; flock -w 900 9 || { echo '别的回归一刻钟还没用完测试机上的这一份' >&2; exit 4; }
 		rm -rf \$d/in; mkdir -p \$d/in \$d/src; tar -C \$d/in --no-same-owner -xf -; cat >/dev/null
 		[ -f \$d/in/tests/box.sh ] || { echo '送过来的源码不全（没有 tests/box.sh）：测试机上的那一份没动' >&2; exit 4; }
-		rsync -a --delete \$d/in/ \$d/src/; $1"
+		rsync -a --delete \$d/in/ \$d/src/; export CCA_BOX_TIMEOUT=$LIMIT; $1"
 }
 
 suite() { # suite 结果目录 几份
@@ -151,10 +155,28 @@ container() { # container 名字 挂成 /out 的目录 命令…：在这份检�
 	# CARGO_PROFILE_KIT_DEBUG=0：不带调试信息。Linux 上调试信息编在程序里，辅助程序有 87 MB，hub_deploy 把它当服务端程序打进安装脚本，
 	# 超过 64 MiB 的解不开；也编得快些。panic 说的文件和行照样有。suite、cargo 两样都带着（一样的设置才接着用编过的）。
 	# CC_、AR_…_musl：Linux 那一半的 clippy 照 CLAUDE.md 用 musl 的目标，ring 的 C 代码用这里的 gcc 编（容器里没有 musl-gcc；只查代码、不链接）
+	# timeout：到了时限给它那一组进程（cargo、测试程序和它们起的）先 TERM、30 秒后 KILL；0 是不限
 	docker run --rm --init --name "cca-regress-$key" --user 1000:1000 --cpus "$(cpus)" --memory 64g \
 		--tmpfs /tmp:rw,exec,size=64g -v "$DIR/$key/src":/src -v "$vol":/target -v "$CARGO_VOL":/cargo -v "$out":/out \
 		-e HOME=/tmp/home -e CCA_BOX_JOBS="${CCA_BOX_JOBS:-32}" -e CARGO_PROFILE_KIT_DEBUG=0 \
-		-e CC_x86_64_unknown_linux_musl=gcc -e AR_x86_64_unknown_linux_musl=ar -w /src/cli "$IMAGE" "$@" </dev/null
+		-e CC_x86_64_unknown_linux_musl=gcc -e AR_x86_64_unknown_linux_musl=ar -w /src/cli "$IMAGE" timeout -k 30 "$LIMIT" "$@" </dev/null
+}
+
+guarded() { # guarded 名字 挂成 /out 的目录 命令…：照 container 跑，另外看着两样。这台 Mac 那一头没了（ssh 断了、那头的 box.sh
+	# 被停了：本来的父进程，也就是 sshd 的会话没了），5 秒内停掉容器：没人收结果了，别一直占着这份检出的锁（卡住的用例会占到时限）。
+	# 看着的那个进程不拿锁、不拿 ssh 的输出（不然 ssh 一直等它），跑完了就停掉它：留着的话下一次同名的容器会被它停掉
+	local name=cca-regress-$1 parent=$PPID t0=$SECONDS rc=0 guard
+	(while kill -0 "$parent" 2>/dev/null; do sleep 5; done; docker rm -f "$name" >/dev/null 2>&1 || true) </dev/null >/dev/null 2>&1 9>&- &
+	guard=$!
+	container "$@" || rc=$?
+	kill "$guard" 2>/dev/null || true
+	case "$rc" in
+	124 | 137)
+		[ "$LIMIT" -eq 0 ] || [ $((SECONDS - t0)) -lt "$LIMIT" ] ||
+			say "box.sh：容器里跑了 ${LIMIT} 秒还没完，停掉了：多半是有用例卡住（cargo test 跑了 60 秒以上的会说出名字）。要更久设 CCA_BOX_TIMEOUT=秒数，0 是不限"
+		;;
+	esac
+	return "$rc"
 }
 
 on_box_suite() { # on_box_suite 名字 同时跑几份 几份（base64）
@@ -167,7 +189,7 @@ on_box_suite() { # on_box_suite 名字 同时跑几份 几份（base64）
 		tar -C "$out" -cf - .
 		return 0
 	}
-	CCA_BOX_JOBS=$2 container "$key" "$out" bash /src/tests/box.sh --in-container >>"$out/run.log" 2>&1 || rc=$?
+	CCA_BOX_JOBS=$2 guarded "$key" "$out" bash /src/tests/box.sh --in-container >>"$out/run.log" 2>&1 || rc=$?
 	echo "$rc" >"$out/rc"
 	tar -C "$out" -cf - .
 }
@@ -177,7 +199,7 @@ on_box_cargo() { # on_box_cargo 名字 参数（NUL 隔开再 base64）
 	image "$DIR/$key/src"
 	rm -rf "$out"
 	mkdir -p "$out"
-	container "$key" "$out" bash /src/tests/box.sh --in-container-cargo "$2"
+	guarded "$key" "$out" bash /src/tests/box.sh --in-container-cargo "$2"
 }
 
 status() {
