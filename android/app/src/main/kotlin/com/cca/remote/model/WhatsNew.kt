@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.2",
+            title = "「会话与评审」看评审导图，浏览器能全部同步",
+            points = listOf(
+                CardPoint(Glyph.CheckCircle, "折合金额页的「会话用量」改成「会话与评审」：每个会话写着内容简介，「评审导图」看各台电脑上最近哪个会话请谁评过、结果怎样。电脑名字右边「⋯」的「并行评审」里还能换评审用的模型和思考强度。"),
+                CardPoint(Glyph.Cloud, "「所有账号的浏览器」页顶上分成「全部备份」「全部同步」：Team 给的账号只由建 Team 的那台电脑在云端另存备份，别的电脑只同步。「机型和系统…」默认用最新的 macOS。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.2。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.1",
             title = "一页看电脑上所有账号的浏览器",
             points = listOf(

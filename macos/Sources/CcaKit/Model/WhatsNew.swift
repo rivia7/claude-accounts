@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.2", title: "评审能跑测试、能选模型，浏览器的备份和同步分开", points: [
+            .init(symbol: "checkmark.circle",
+                  text: "并行评审在项目的一份副本里编译、跑测试，能选模型和思考强度；意见在会话里只显示几句，你同意了才交给 Claude，输入 /reviewer 可以接着问它。"),
+            .init(symbol: "list.bullet.rectangle",
+                  text: "侧栏的「会话用量」改成「会话与评审」：每个会话写着内容简介，「评审导图」看哪个会话请谁评过、结果怎样。"),
+            .init(symbol: "icloud.and.arrow.up",
+                  text: "「浏览器」页分成「全部备份」「全部同步」：Team 给的账号只由建 Team 的设备在云端另存备份，两台同时用过也以它为准，别的设备只同步。"),
+            .init(symbol: "laptopcomputer",
+                  text: "账号的浏览器只配这一款 Mac 真卖过的内存和硬盘，默认用最新的 macOS。手机的 App、Team 里的设备都要更新，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.1", title: "账号的浏览器用完自动存到云端，一页看所有账号的浏览器", points: [
             .init(symbol: "icloud.and.arrow.up",
                   text: "有云端备份的账号，浏览器用完自动存到云端，一直开着的每小时存一次；在另一台 Mac 上打开前先换上最新的一份。两台同时用过的以管理员的设备为准，登录着的不会被没登录的换掉；只换 Cookie、站点存储和书签。"),
