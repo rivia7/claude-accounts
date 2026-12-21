@@ -2958,10 +2958,35 @@ final class AppModel {
     /// 定好了、列表还没查回来的（会话的 id → 定的那一份）：那一排先收起；查回来的不是这一份了（定好了、又有了新的）就不再记
     private var remoteReviewDecided: [String: RemoteReview] = [:]
 
-    /// 这个会话那一排显示什么：评审等着定的意见（9.1 的 `review`；cca 定得了、刚定好的不算）；没有是 nil
+    /// 这个会话那一排显示什么：评审等着定的意见（9.1 的 `review`，`n` 不是 0 的；cca 定得了、刚定好的不算）；没有是 nil
     func remoteReview(_ session: RemoteSession) -> RemoteReview? {
-        guard remoteReviewAvailable, let r = session.review, remoteReviewDecided[session.id] != r else { return nil }
+        guard remoteReviewAvailable, let r = session.review, r.pending, remoteReviewDecided[session.id] != r else { return nil }
         return r
+    }
+
+    /// 这个会话开着并行评审时谁在评（9.1 的 `review.by`，三种工具的会话都有）：右键菜单里给「评审从头开始」；没开、cca 没说、只让看的是 nil
+    func remoteReviewer(_ session: RemoteSession) -> String? {
+        guard remoteReviewAvailable, session.access != .view else { return nil }
+        return session.review?.by
+    }
+
+    /// 让一个会话的并行评审从头开始（`cca remote review <会话的 id> new`，PROTOCOL 9.2）：评审的那个对话不接着了，下一轮起一个新的（先给它看会话到
+    /// 现在的记录和它以前提过的几条）。正在评的那一轮不打断。做完显示 cca 说的那一句；评审已经关了（退出码 67）不算出错，提一句原因
+    func restartRemoteReview(_ session: RemoteSession) {
+        guard phase == .ready, let client, remoteReviewer(session) != nil, !remoteReviewPending.contains(session.id) else { return }
+        remoteReviewPending.insert(session.id)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.remoteReviewNew(session: session.id), prompter: prompter)
+            guard let self else { return }
+            self.remoteReviewPending.remove(session.id)
+            if case .failed(let f) = res.status, f.exitCode == 67 {
+                self.showToast(nonEmpty(f.message) ?? Texts.reviewAnewOff, .info)
+                self.refreshRemote(manual: true)
+            } else {
+                self.finish(res, failureTitle: "没能让评审从头开始", success: nonEmpty(res.resultEvent?.message) ?? Texts.reviewRestarted)
+            }
+        }
     }
 
     /// 定一个会话里评审等着的意见交不交给会话里的模型（`cca remote review <会话的 id> pass|decline <意见的编号…>`，PROTOCOL 9.2）：只定显示着的

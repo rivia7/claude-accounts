@@ -5,7 +5,7 @@
 //                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l}],
 //                           accounts: [能挑的账号 {i, k, n, aid}]（旧版的 cca 没有：null）}，没有是 null）、它上面的会话（有 sid；
 //                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片；lan：宿主在局域网里的地址；
-//                           review：并行评审等着定的意见，同 attach 说的那个 JSON，没有是 null）
+//                           review：并行评审等着定的意见、谁在评，同 attach 说的那个 JSON，没有是 null）
 //   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end] [--lan]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
 //                           字节；stderr：state open|retrying（接上时直接连着宿主的，后面一行 direct）、size 会话的列 行（宿主说的）、exit 退出码、
 //                           note 通知的 JSON、closed 原因。--lan：先列一遍所有配对的会话（像 App 那样；不带时接入只列这一台，RemoteClient.link）。
@@ -14,10 +14,11 @@
 //                           --fill：像全屏时一样叫会话照这块屏幕排（Attachment.fill，接上之前就说）
 //                           --image 文件：stdin 头一块送出去以后（测试先敲一行的开头），把这个文件当成图片贴过去（Attachment.pasteImage，
 //                           不看说明里说没说收图片），stderr 说 image sent|image not_sent 原因；宿主回了是 pasted 结果（ImagePaste 的名字）
-//                           宿主说的并行评审等着定的意见：stderr 一行 review 加 JSON（{"items":[{"id":编号,"text":头一行}…],"n":一共几条,"to":交给谁}，
-//                           没有了是 review null）。--review pass|decline：定交不交（Attachment.decideReview），头一次收到等着的意见时送出去，定的是
-//                           那几条；带 --ids 3,4 的接上就送，定的是这几条。stderr 说 reviewed 结果（ok|stale|off|offline：ReviewDecision 的名字；
-//                           没回话以前 stdin 读到头断开了的是 off）。--review 后面不是 pass、decline 的：stdout fail usage（退出码 1）
+//                           宿主说的并行评审：stderr 一行 review 加 JSON（{"items":[{"id":编号,"text":头一行}…],"n":一共几条,"to":交给谁}，开着评审的
+//                           还有 "by":谁在评；没有了是 review null）。--review pass|decline：定交不交（Attachment.decideReview），头一次收到等着的意见
+//                           （n 不是 0）时送出去，定的是那几条；带 --ids 3,4 的接上就送，定的是这几条。--review new：接上就请评审从头开始
+//                           （Attachment.restartReview）。stderr 说 reviewed 结果（ok|stale|off|offline：ReviewDecision 的名字；没回话以前 stdin
+//                           读到头断开了的是 off）。--review 后面不是 pass、decline、new 的：stdout fail usage（退出码 1）
 //   rename 配对编号 会话编号 别名   给会话起别名（RemoteClient.rename；空的是去掉）：stdout renamed 宿主回的别名，没成是 fail 原因（退出码 1）
 //   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号]   远程启动（大小默认 80x24）：先列一遍找那台机器的
 //                           启动器；--account 原样放进 LAUNCH（不查是不是能挑的）。stdout：launched 新会话的编号，没起是 refused 原因码
@@ -183,7 +184,9 @@ func reviewedJSON(_ r: HostReview) -> [Any] {
 /// 并行评审等着定交不交的意见（REVIEW 帧、会话的说明里的 review）：解开、清理以后的样子（没有是 null）
 func waitingJSON(_ r: Review?) -> Any {
     guard let r else { return NSNull() }
-    return ["to": r.to, "n": r.n, "items": r.items.map { ["id": $0.id, "text": $0.text] as [String: Any] }] as [String: Any]
+    var j: [String: Any] = ["to": r.to, "n": r.n, "items": r.items.map { ["id": $0.id, "text": $0.text] as [String: Any] }]
+    if let by = r.by { j["by"] = by }
+    return j
 }
 
 /// 那台电脑上一边的代理中转：解开、清理以后的样子（中转是 [代号, 名字, 走不走 Cloudflare, 几个优选 IP, 什么时候定的, 是不是测速挑的]）
@@ -408,8 +411,8 @@ case "attach":
         print("fail no_peer")
         finish(1)
     }
-    // --review 只认 pass、decline
-    if let i = args.firstIndex(of: "--review"), !(i + 1 < args.count && ["pass", "decline"].contains(args[i + 1])) {
+    // --review 只认 pass、decline、new
+    if let i = args.firstIndex(of: "--review"), !(i + 1 < args.count && ["pass", "decline", "new"].contains(args[i + 1])) {
         print("fail usage")
         finish(1)
     }
@@ -429,7 +432,7 @@ case "attach":
         if !n.id.isEmpty { j["id"] = n.id }
         say("note " + String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
     }
-    // --review pass|decline [--ids 3,4]：定交不交（带了 --ids 的接上就送，不然等头一次收到等着的意见）
+    // --review pass|decline [--ids 3,4]：定交不交（带了 --ids 的接上就送，不然等头一次收到等着的意见）；--review new：接上就请评审从头开始
     let decide = args.firstIndex(of: "--review").flatMap { i in i + 1 < args.count ? args[i + 1] : nil }
     let decideIDs = args.firstIndex(of: "--ids").flatMap { i in i + 1 < args.count ? args[i + 1] : nil }
         .map { $0.split(separator: ",").compactMap { Int($0) } }
@@ -437,12 +440,16 @@ case "attach":
     func decideReview(_ ids: [Int]) {
         guard let decide, !decided else { return }
         decided = true
-        att.decideReview(send: decide == "pass", ids: ids) { say("reviewed \($0.rawValue)") }
+        if decide == "new" {
+            att.restartReview { say("reviewed \($0.rawValue)") }
+        } else {
+            att.decideReview(send: decide == "pass", ids: ids) { say("reviewed \($0.rawValue)") }
+        }
     }
     att.onReview = { r in
         let j = waitingJSON(r)
         say("review " + (r == nil ? "null" : String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self)))
-        if let r, decideIDs == nil { decideReview(r.ids) }
+        if let r, r.pending, decideIDs == nil, decide != "new" { decideReview(r.ids) }
     }
     // --image：要贴的图片（stdin 头一块送出去以后贴）
     var image: Bytes? = args.firstIndex(of: "--image").flatMap { i in
@@ -457,7 +464,7 @@ case "attach":
             guard !reading else { return }
             reading = true
             if args.contains("--end") { say(att.end() ? "end sent" : "end not_sent") }
-            if let decideIDs { decideReview(decideIDs) }
+            if let decideIDs { decideReview(decideIDs) } else if decide == "new" { decideReview([]) }
             // 敲的键：stdin 读到什么送什么，读到头就断开
             Thread.detachNewThread {
                 while true {

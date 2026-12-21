@@ -21,6 +21,9 @@ const SKIP = '不交'
 const MARK = '+评审'
 // 中文输入法打出来的全角「＋」也认（review.rs 的 `marked` 一样认）；两种写法一样长
 const MARKS = [MARK, '＋评审']
+// 一句话开头写了它：评审从头开始，和 /reviewer --new 一样（review.rs 的 ANEW_MARK、`anew_marked`）。记号不带给 Claude，只写了它的不发
+const ANEW = '+重开评审'
+const ANEWS = [ANEW, '＋重开评审']
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'ToolSearch', 'TodoRead', 'TodoWrite', 'TaskList', 'TaskGet'])
 
@@ -518,8 +521,18 @@ export const register: Register = (on) => {
         void queue(() => hello($))
       }
       if (e.command !== undefined || e.isMeta === true) return next(e)
+      let said = typeof e.text === 'string' ? e.text.trimStart() : ''
+      // 开头写了 +重开评审：评审从头开始（接收进程照 /reviewer --new 做），说一声；后面的话照常发，后面没写别的这一句不发
+      if (ANEWS.some((m) => said.startsWith(m))) {
+        const a = (await within($, post($, { op: 'set', text: '--new' }), 2000)) as Next | undefined
+        if (a) tell($, a)
+        const text = a?.text || '没有改成：评审的接收进程不在了，重新打开这个会话就有了'
+        said = said.slice(ANEW.length).trimStart()
+        if (!said) return { drop: text }
+        $.ui.log(text)
+        e = { ...e, text: said }
+      }
       // 开头写了 +评审：等着的意见不问就交；记号不带给 Claude（只写了它的照原样发）
-      const said = typeof e.text === 'string' ? e.text.trimStart() : ''
       const isMarked = MARKS.some((m) => said.startsWith(m))
       const rest = isMarked ? said.slice(MARK.length).trimStart() : ''
       if (isMarked && rest) e = { ...e, text: rest }

@@ -1517,10 +1517,10 @@ final class TerminalSession: Identifiable, Hashable {
     private(set) var exitCode: Int32?
     /// 宿主说的内容简介（TOPIC：接上时说一次、变了再说）；还没说过（旧版的宿主、正在接）是 nil
     private(set) var hostTopic: String?
-    /// 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话，接上时有就说、变了再说；只看的也收得到）：没有、还没说是 nil。
-    /// 每次接上时先清掉（断着的时候别处定过了的话宿主不再说），宿主那时还有的接着就说
+    /// 并行评审（宿主说的 REVIEW，接上时有就说、变了再说；只看的也收得到）：等着定交不交的意见（Review.pending：Codex、Antigravity 的会话）、
+    /// 谁在评（Review.by：开着评审的会话）；没开、没有、还没说是 nil。每次接上时先清掉（断着的时候别处定过了的话宿主不再说），宿主那时还有的接着就说
     private(set) var review: Review?
-    /// 点了「交给 …」「不交」、等宿主回话（那两个按钮先灰着）
+    /// 点了「交给 …」「不交」「评审从头开始」、等宿主回话（那两个按钮先灰着）
     private(set) var reviewDeciding = false
     /// 定了以后宿主回的那一句（ReviewStrip 在那一排说，过 reviewSaidFor 秒收起）
     private(set) var reviewSaid: String?
@@ -1605,7 +1605,9 @@ final class TerminalSession: Identifiable, Hashable {
         if let refused { onPasted?(refused) }
     }
     /// 能定评审的意见交不交：能操作、接着，宿主列出了是哪几条（只看的只看得到那一句，没有按钮）
-    var canDecideReview: Bool { !readOnly && isOpen && !(review?.ids.isEmpty ?? true) }
+    var canDecideReview: Bool { !readOnly && isOpen && review?.pending == true && !(review?.ids.isEmpty ?? true) }
+    /// 能让评审从头开始（终端菜单里的「评审从头开始」）：能操作、接着，宿主说了谁在评（开着评审，三种工具的会话都有）
+    var canRestartReview: Bool { !readOnly && isOpen && review?.by != nil }
 
     /// 点了「交给 …」「不交」（send：交）：定的是显示着的那几条（Review.ids），交的随会话里的下一句话带去。等宿主回话时按钮灰着，回了在那一排说一句
     /// （Texts.reviewDecided），过几秒收起；定下了的宿主接着说没有了（REVIEW 是空的），那一排就没了
@@ -1619,13 +1621,32 @@ final class TerminalSession: Identifiable, Hashable {
             // 等着的时候断了（也算没有回应）：上面那一句说着断了，不再说评审
             if d == .off, !self.isOpen { return }
             guard let said = Texts.reviewDecided(d, send: send, to: r.to) else { return }
-            self.reviewSaid = said
-            self.reviewSaidTask?.cancel()
-            self.reviewSaidTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(Self.reviewSaidFor))
-                guard !Task.isCancelled else { return }
-                self?.reviewSaid = nil
-            }
+            self.sayReview(said)
+        }
+    }
+
+    /// 点了终端菜单里的「评审从头开始」：评审的那个对话不接着了，下一轮起一个新的。和定交不交一样等宿主回话，回了在终端上面那一排说一句（Texts.reviewRestarted）
+    func restartReview() {
+        guard canRestartReview, !reviewDeciding, let link else { return }
+        reviewDeciding = true
+        Task { [weak self] in
+            let d = await link.restartReview()
+            guard let self else { return }
+            self.reviewDeciding = false
+            if d == .off, !self.isOpen { return }
+            guard let said = Texts.reviewRestarted(d) else { return }
+            self.sayReview(said)
+        }
+    }
+
+    /// 宿主回的那一句：终端上面那一排说 reviewSaidFor 秒
+    private func sayReview(_ said: String) {
+        reviewSaid = said
+        reviewSaidTask?.cancel()
+        reviewSaidTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.reviewSaidFor))
+            guard !Task.isCancelled else { return }
+            self?.reviewSaid = nil
         }
     }
 

@@ -9,6 +9,7 @@ import com.cca.remote.kit.Review
 import com.cca.remote.kit.ReviewDecision
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.reviewDecided
+import com.cca.remote.ui.reviewRestarted
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,13 +65,16 @@ interface TerminalLink {
     val direct: Boolean
 
     /**
-     * 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话，接上时说一次、变了再说，Attachment.onReview）：null 是没有了。
-     * 演示的那个 Codex 会话一接上就有一份
+     * 并行评审（宿主说的 REVIEW，接上时说一次、变了再说，Attachment.onReview）：等着定交不交的意见（Codex、Antigravity 的会话）、谁在评（开着评审的
+     * 会话）；null 是没开、没有了。演示的那个 Codex 会话一接上就有一份
      */
     var onReview: (Review?) -> Unit
 
     /** 定显示着的那几条交不交（REVIEW_SET，Attachment.decideReview）：done 在主线程上回宿主回的结果；演示的过一会儿说定下了 */
     fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit)
+
+    /** 评审从头开始（REVIEW_SET 的 anew，Attachment.restartReview）：done 在主线程上回宿主回的结果；演示的过一会儿说好了 */
+    fun restartReview(done: (ReviewDecision) -> Unit)
 }
 
 /** kit 的 Attachment 当 TerminalLink 用（Swift 里是 extension Attachment: TerminalLink） */
@@ -148,6 +152,8 @@ class AttachmentLink(private val a: Attachment) : TerminalLink {
         }
 
     override fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) = a.decideReview(send, ids, done)
+
+    override fun restartReview(done: (ReviewDecision) -> Unit) = a.restartReview(done)
 }
 
 /** 终端那一页看的：接着的会话（列表里新查到的说明换上）、连接的状态、退出码、会话的内容简介 */
@@ -164,11 +170,11 @@ data class TermUi(
     /** 点了「结束会话」、送出去了：结束时不说退出码（是这台手机让它结束的） */
     val ending: Boolean = false,
     /**
-     * 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话，接上时有就说、变了再说；只看的也收得到）：没有、还没说是 null。
-     * 每次接上时先清掉（断着的时候别处定过了的话宿主不再说），宿主那时还有的接着就说
+     * 并行评审（宿主说的 REVIEW，接上时有就说、变了再说；只看的也收得到）：等着定交不交的意见（Review.pending：Codex、Antigravity 的会话）、
+     * 谁在评（Review.by：开着评审的会话）；没开、没有、还没说是 null。每次接上时先清掉（断着的时候别处定过了的话宿主不再说），宿主那时还有的接着就说
      */
     val review: Review? = null,
-    /** 点了「交给 …」「不交」、等宿主回话（那两个按钮先灰着） */
+    /** 点了「交给 …」「不交」「评审从头开始」、等宿主回话（那两个按钮先灰着） */
     val reviewDeciding: Boolean = false,
     /** 定了以后宿主回的那一句（ReviewStrip 在那一排说，过 REVIEW_SAID_MS 收起） */
     val reviewSaid: String? = null,
@@ -306,7 +312,10 @@ class TerminalSession(
     }
 
     /** 能定评审的意见交不交：能操作、接着，宿主列出了是哪几条（只看的只看得到那一句，没有按钮） */
-    val canDecideReview: Boolean get() = !readOnly && isOpen && !ui.value.review?.ids.isNullOrEmpty()
+    val canDecideReview: Boolean get() = !readOnly && isOpen && ui.value.review?.pending == true && !ui.value.review?.ids.isNullOrEmpty()
+
+    /** 能让评审从头开始（终端菜单里的「评审从头开始」）：能操作、接着，宿主说了谁在评（开着评审，三种工具的会话都有） */
+    val canRestartReview: Boolean get() = !readOnly && isOpen && ui.value.review?.by != null
 
     private var reviewSaidJob: Job? = null
 
@@ -324,12 +333,30 @@ class TerminalSession(
             // 等着的时候断了（也算没有回应）：上面那一句说着断了，不再说评审
             if (d == ReviewDecision.Off && !isOpen) return@answered
             val said = Texts.reviewDecided(d, send, r.to) ?: return@answered
-            mutable.update { it.copy(reviewSaid = said) }
-            reviewSaidJob?.cancel()
-            reviewSaidJob = scope.launch {
-                delay(REVIEW_SAID_MS)
-                mutable.update { it.copy(reviewSaid = null) }
-            }
+            sayReview(said)
+        }
+    }
+
+    /** 点了终端菜单里的「评审从头开始」：评审的那个对话不接着了，下一轮起一个新的。和定交不交一样等宿主回话，回了在终端上面那一排说一句（Texts.reviewRestarted） */
+    fun restartReview() {
+        val l = link ?: return
+        if (!canRestartReview || ui.value.reviewDeciding) return
+        mutable.update { it.copy(reviewDeciding = true) }
+        l.restartReview answered@{ d ->
+            mutable.update { it.copy(reviewDeciding = false) }
+            if (d == ReviewDecision.Off && !isOpen) return@answered
+            val said = Texts.reviewRestarted(d) ?: return@answered
+            sayReview(said)
+        }
+    }
+
+    /** 宿主回的那一句：终端上面那一排说 REVIEW_SAID_MS */
+    private fun sayReview(said: String) {
+        mutable.update { it.copy(reviewSaid = said) }
+        reviewSaidJob?.cancel()
+        reviewSaidJob = scope.launch {
+            delay(REVIEW_SAID_MS)
+            mutable.update { it.copy(reviewSaid = null) }
         }
     }
 

@@ -432,7 +432,10 @@ class Link(
         }
     }
 
-    /** 定并行评审等着的意见交不交（REVIEW_SET，内容是 ReviewDecision.payload）：只在接进了会话、能操作的连接上。宿主回 REVIEWED（events.reviewed） */
+    /**
+     * 定并行评审等着的意见交不交、让评审从头开始（REVIEW_SET，内容是 ReviewDecision.payload、ReviewDecision.anew）：只在接进了会话、能操作的连接上。
+     * 宿主回 REVIEWED（events.reviewed）
+     */
     fun reviewSet(payload: ByteArray) {
         queue.async {
             if (readOnly || first != null) return@async
@@ -561,15 +564,15 @@ class Attachment(
     var onPasted: (ImagePaste) -> Unit = {}
 
     /**
-     * 并行评审有等着定交不交给会话里的模型的意见（主线程上；null 是没有了）：新的宿主每次接上时有就说一次（在回放前面），变了再说；只看的也收得到
-     * （按钮只给能操作的）。只有 Codex、Antigravity 的会话有；旧的宿主不说
+     * 并行评审（主线程上；null 是没开、没有了）：有等着定交不交给会话里的模型的意见（Review.pending）、开着评审（Review.by）时，新的宿主每次接上时
+     * 说一次（在回放前面），变了再说；只看的也收得到（按钮只给能操作的）。等着定的只有 Codex、Antigravity 的会话有；旧的宿主只说等着定的
      */
     @Volatile
     var onReview: (Review?) -> Unit = {}
 
     /**
-     * 送出去还没回话的定交不交（decideReview）：App 一次只送一个（几个一起等着时宿主谁先定下先回谁，不保证先后），回话交给最早的那一个；
-     * 连接换了的、等了 ReviewDecision.wait 的算 Off。在 queue 上动
+     * 送出去还没回话的定交不交、评审从头开始（decideReview、restartReview）：App 一次只送一个（几个一起等着时宿主谁先定下先回谁，不保证先后），
+     * 回话交给最早的那一个；连接换了的、等了 ReviewDecision.wait 的算 Off。在 queue 上动
      */
     private val reviewAsks = ArrayList<Pair<Int, (ReviewDecision) -> Unit>>()
     private var reviewSeq = 0
@@ -831,7 +834,16 @@ class Attachment(
      * （宿主那头的转接进程只替能操作的配对转）。done 在主线程上回结果：宿主回的（定下了、那几条已经不在等了、评审没开着），等了 ReviewDecision.wait
      * 秒没回话、等着时断了的是 Off；断着、还没接上、只看的马上回 Offline（没送出去）
      */
-    fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) {
+    fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) = reviewAsk(ReviewDecision.payload(send, ids), done)
+
+    /**
+     * 让这个会话的评审从头开始（REVIEW_SET 的 ReviewDecision.anew，三种工具的会话都行）：评审的那个对话不接着了，下一轮起一个新的。
+     * 和 decideReview 一样只给能操作的、接着的，宿主回 Ok（交给接收进程了）、Off（没开评审、没有回应、旧版的宿主）
+     */
+    fun restartReview(done: (ReviewDecision) -> Unit) = reviewAsk(ReviewDecision.anew, done)
+
+    /** 送一个 REVIEW_SET，等宿主回 REVIEWED（decideReview、restartReview） */
+    private fun reviewAsk(payload: ByteArray, done: (ReviewDecision) -> Unit) {
         queue.async {
             val l = link
             if (readOnly || stateNow != State.Open || l == null) {
@@ -841,7 +853,7 @@ class Attachment(
             reviewSeq += 1
             val n = reviewSeq
             reviewAsks.add(n to done)
-            l.reviewSet(ReviewDecision.payload(send, ids))
+            l.reviewSet(payload)
             queue.after(ReviewDecision.wait) {
                 val i = reviewAsks.indexOfFirst { it.first == n }
                 if (i < 0) return@after

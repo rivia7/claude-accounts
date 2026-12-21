@@ -133,7 +133,8 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     var swarm: RemoteSwarmTag?
     /// 队员这一轮怎么样了（9.1 的 `turn`，只有队员有）；旧版 cca、领队、不在协作里的是 nil
     var turn: RemoteTurn?
-    /// 并行评审等着定交不交的意见（9.1 的 `review`，4.1.6 起：Codex、Antigravity 的会话，这台 Mac 能操作的才有）；没有等着的、旧版 cca 给的是 nil
+    /// 并行评审（9.1 的 `review`，4.1.6 起，这台 Mac 能操作的才有）：等着定交不交的意见（Codex、Antigravity 的会话）、谁在评（三种工具的会话）；
+    /// 没开评审、旧版 cca 给的是 nil
     var review: RemoteReview?
 
     enum CodingKeys: String, CodingKey {
@@ -189,18 +190,21 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     var attachable: Bool { state == .ok }
 }
 
-/// 并行评审等着定交不交的意见（9.1 的 `review`）：Codex、Antigravity 的会话每做完一轮评审看一遍，有意见时等用户定交不交给会话里的模型
-/// （`cca remote review`；在会话里是下一句话开头写 `+评审`）。交的随会话的下一句话带去
+/// 并行评审（9.1 的 `review`）：Codex、Antigravity 的会话每做完一轮评审看一遍，有意见时等用户定交不交给会话里的模型
+/// （`cca remote review … pass|decline`；在会话里是下一句话开头写 `+评审`），交的随会话的下一句话带去。开着评审的会话（三种工具的）还说谁在评，
+/// 可以让它从头开始（`cca remote review … new`）
 struct RemoteReview: Decodable, Sendable, Equatable {
     /// 交给谁：会话里的模型（Codex 的会话是 ChatGPT，Antigravity 的是 Gemini；cca 给的名字）
     var to: String
-    /// 一共几条等着定（不比 `items` 少）
+    /// 一共几条等着定（不比 `items` 少）；0 是没有等着的，只是开着评审（Claude Code 的会话总是 0：交不交在它自己的终端里定）
     var count: Int
     /// 头几条：编号是第几轮评审的（同一轮的几条一样），字是每条的头一行
     var items: [RemoteReviewItem]
+    /// 谁在评（ChatGPT、Gemini、Claude；cca 给的名字，最多 16 个字）：开着评审就有，给「评审从头开始」；没有的是 cca 没说
+    var by: String?
 
     enum CodingKeys: String, CodingKey {
-        case to, items
+        case to, items, by
         case count = "n"
     }
 
@@ -209,18 +213,23 @@ struct RemoteReview: Decodable, Sendable, Equatable {
     static let textMax = 100
     static let toMax = 16
 
-    /// 没说交给谁的、一条都不等的（`n` 是 0，列出来的也没有）：当没有等着的。`n` 比列出来的多时只列了头几条
+    /// 没说交给谁的、一条都不等（`n` 是 0，列出来的也没有）又没说谁在评的：当没开评审。`n` 比列出来的多时只列了头几条
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let items = Array((c.lossyArray(RemoteReviewItem.self, .items) ?? []).prefix(Self.itemsMax))
         let n = max(min(c.int(.count) ?? 0, 999), items.count)
-        guard let to = nonEmpty(c.string(.to).map { Texts.plainLine($0, max: Self.toMax) }), n > 0 else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "review without to/n"))
+        let by = nonEmpty(c.string(.by).map { Texts.plainLine($0, max: Self.toMax) })
+        guard let to = nonEmpty(c.string(.to).map { Texts.plainLine($0, max: Self.toMax) }), n > 0 || by != nil else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "review without to/n/by"))
         }
         self.to = to
         count = n
         self.items = items
+        self.by = by
     }
+
+    /// 有等着定交不交的意见（「交给 …」「不交」那一排）
+    var pending: Bool { count > 0 }
 
     /// `cca remote review` 后面写的意见编号：列出来的这几条的（同一轮的只写一次）。只定看到了的：定的时候评审又说了新的，新的接着等。
     /// 一条都没列出来的是空的（cca 照等着的全部定）

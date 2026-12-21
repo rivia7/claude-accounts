@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 581;
+pub const KIT_CHECKS: u32 = 583;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -1308,7 +1308,8 @@ pub fn a_phone_renames_and_pastes(t: &mut Ctx, phone: &Phone) {
 /// 远程会话里并行评审的按钮（docs/dev/review.md「远程会话里的按钮」）：box 上一个 Codex 的会话，它的接收进程（这里是假的 kit::reviewfake：
 /// 说明文件加一个 socket；启动会话的 cca 是宿主的上一层，也就是测试程序自己）写着等着定的意见。能操作的手机（ccaguest，和 App 同一份
 /// 协议核心）列出来的会话说明里有它（`review`），接进去宿主马上说（REVIEW）；按「交给 …」（REVIEW_SET）经宿主交给接收进程（`op` 是
-/// `button`），回 ok，说的那几条已经不在等了的回 stale；定完了（说明里没有了）接着的那一处收到空的、列表里也没了。改成只让看：说明里没有，
+/// `button`），回 ok，说的那几条已经不在等了的回 stale；定完了（说明里没有了）接着的那一处收到空的、列表里也没了。开着评审、没有等着定的
+/// （`n` 是 0，说了谁在评）：列表、宿主说的都有，按「评审从头开始」（REVIEW_SET 的 `anew`）交给接收进程，回 ok。改成只让看：说明里没有，
 /// 宿主说的照样看得到（看得到终端的都看得到），App 不送（offline），接收进程什么也没收到
 pub fn a_phone_decides_review_findings(t: &mut Ctx, phone: &Phone) {
     let (fx, a) = guest_fx(t);
@@ -1355,6 +1356,18 @@ pub fn a_phone_decides_review_findings(t: &mut Ctx, phone: &Phone) {
     assert_eq!(wait_for("接着的知道没有了", secs(20), || said(&p).filter(|r| *r == Value::Null)), Value::Null);
     assert_eq!(p.finish(), 0);
     wait_for("列表里也没了", secs(30), || one_session(&g)["review"] == Value::Null);
+
+    // 开着评审、没有等着定的：说谁在评；接进去按「评审从头开始」，交给接收进程的只有 anew
+    rx.answer(r#"{"done": 1}"#);
+    meta(r#", "review": {"to": "ChatGPT", "n": 0, "items": [], "by": "Gemini"}"#);
+    let on = obj! { "to" => "ChatGPT", "n" => 0, "items" => list![], "by" => "Gemini" };
+    wait_for("手机看到谁在评", secs(30), || Some(one_session(&g)).filter(|r| r["review"] == on));
+    let mut p = g.attach(&pid, &sid, &["--review", "new"]);
+    p.wait_open();
+    assert_eq!(wait_for("宿主说了谁在评", secs(20), || said(&p)), on);
+    wait_for("从头开始了", secs(20), || has(&p.err(), "reviewed ok"));
+    assert_eq!(heard(), [r#"{"v":1,"op":"button","anew":true}"#]);
+    assert_eq!(p.finish(), 0);
 
     // 又有了，改成只让看：同一份说明里只看、没有意见
     meta(raw);

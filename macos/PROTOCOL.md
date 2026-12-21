@@ -130,7 +130,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `remote_image`（3.9.5 起）：界面里的终端能贴图片（9.3「贴图片」：App 往伪终端里写 `ESC _ cca;image=路径 ESC \`）。没有这个字段（3.9.4 及更早）时
   App 不写这一句（那时的接入端会把它当成按键送给会话），⌘V、右键粘贴照旧只贴字。
 - `remote_review`（4.1.6 起）：Codex、Antigravity 的会话里评审等着定的意见能在远程会话里定交不交：`remote list --json` 的会话有 `review`（9.1），
-  有 `cca remote review <会话编号前缀> pass|decline [意见编号…]`（9.2）。没有这个字段时 App 不给终端上面、会话那一行底下的「交给 …」「不交」（会话里的 `review` 也不看）。
+  有 `cca remote review <会话编号前缀> pass|decline [意见编号…]`（9.2）；开着评审的会话（三种工具的）能让评审从头开始：`review` 里有 `by`，
+  有 `cca remote review <会话编号前缀> new`。没有这个字段时 App 不给终端上面、会话那一行底下的「交给 …」「不交」和右键的「评审从头开始」（会话里的 `review` 也不看）。
 - `reviewers`（4.1.6 起）：三种工具的会话各请谁评审：state 有 `config.reviewers`（2.2），有 `cca codex reviewer …`、`cca agy reviewer …`（和 `cca reviewer …`
   一样的参数，评的是 Codex、Antigravity 的会话）。没有这个字段时 App 只给 Claude Code 的会话那一份（`config.reviewer`、`cca reviewer …`）。
 - `swarm`（新加的）：有多账号协作（9.6）：`cca [codex] swarm @领队 --allow …`（开协作，App 交给终端）、`cca swarm list --json`、`cca swarm stop|clean`
@@ -1725,6 +1726,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `remote template list --json` | 「远程会话」页的「远程启动」一节（这一页打开时、「刷新」、改过东西以后；要 `hello.remote_launch`，9.4） | 无交互命令 |
 | `remote rename <会话的 id> <别名>` | 「远程会话」页会话那一行右键的「重命名…」（要 `hello.remote_rename` 和会话的 `can_rename`） | 无交互命令（9.2） |
 | `remote review <会话的 id> pass\|decline <意见编号…>` | 会话那一行底下、接着它的终端上面（全屏时浮在终端上面）的「交给 …」「不交」（要 `hello.remote_review` 和会话的 `review`） | 无交互命令（9.2）；成了、67 以后再查一次 `remote list --json` |
+| `remote review <会话的 id> new` | 会话那一行、它的终端那一格右键的「评审从头开始」（要 `hello.remote_review` 和会话的 `review.by`） | 无交互命令（9.2）；67 以后再查一次 `remote list --json` |
 | `remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on\|off] --args-line …`、`remote template rm <编号>` | 「远程启动」一节的「新建模板…」、每个模板的「修改…」「删除…」（要 `hello.remote_launch`；模型这几项要 `choices`） | 无交互命令（参数都给全，cca 不问；9.4） |
 | `remote allow <配对的 id> launch on\|off` | 「已配对的机器」里手机那一行的「允许远程启动」（要 `hello.remote_launch`；有 `hello.remote_launch_machines` 时电脑那一行也有） | 无交互命令，打开时先 `consent.remote_launch`（4.2、9.4） |
 | `remote allow <配对的 id> manage on\|off` | 「已配对的机器」里手机那一行的「允许远程管理」（要 `hello.remote_manage`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_manage`（4.2、9.2） |
@@ -2228,13 +2230,16 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
     `ask`（在等用户确认：用户接进去点，领队不能替用户点）| `failed`（出错停下了，`limit` 是 true 时是额度用完）| `ended`（里面的程序已经退出，`code` 是退出码；
     别的是 null）；`at_epoch` 是变成这样的时间。别的机器上的也有（那台机器的 cca 新时，说明里带着，变了几秒内就到；只有这几项，通知里的话不给）。
     App 把同一个 `swarm.id` 的队员挂在领队下面（领队不在列表里时照样按协作分在一起）、标出「协作」和状态；认不出的 `state` 当 `working`。
-  - `review`（4.1.6 起，要 `hello.remote_review`；旧版 cca 没有这一项、没有等着定的是 null 或者没有）：并行评审（docs/dev/review.md）在这个会话里找到的问题
-    还没定交不交给会话里的模型。只有 Codex、Antigravity 的会话有（Claude Code 的在它自己的输入框上面定），只有这台 Mac 能操作的（`access` 是 `control`）才有。
-    `{to, n, items}`——`to` 是交给谁（会话里的模型那一家：Codex 的会话是 `ChatGPT`，Antigravity 的是 `Gemini`；只是给人看的）；`n` 是一共有几条等着
+  - `review`（4.1.6 起，要 `hello.remote_review`；旧版 cca 没有这一项、没开评审的是 null 或者没有）：并行评审（docs/dev/review.md）在这个会话里找到的问题
+    还没定交不交给会话里的模型，和谁在评。只有这台 Mac 能操作的（`access` 是 `control`）才有。
+    `{to, n, items, by}`——`to` 是交给谁（会话里的模型那一家：Codex 的会话是 `ChatGPT`，Antigravity 的是 `Gemini`，Claude Code 的是 `Claude`；只是给人看的）；
+    `by` 是谁在评（`ChatGPT`、`Gemini`、`Claude`，一行、最多 16 个字；开着评审就有，三种工具的会话都有；以前的 cca 没有这一项，没有等着定的时候整个 `review` 都没有）。
+    `n` 是 0 的是没有等着定的、只是开着评审（Claude Code 的会话总是 0：交不交在它自己的输入框上面定）：App 不给那一排，只在右键菜单里给「评审从头开始」
+    （运行 `cca remote review <会话的 id> new`，9.2；鼠标指着写「{by} 的对话不接着了，下一轮起一个新的」）。`n` 是一共有几条等着
     （不少于 `items` 的条数）；`items` 是最多 4 条，`{id, text}`：`id` 是哪一轮评审给的（几条可以是同一个 `id`，`cca remote review` 的参数），`text` 是那一条的
     开头，一行、最多 100 个字（和 `topic` 一样清理过，App 当普通文字显示）。会话里的人照样能在下一句话开头写 `+评审` 交给它、不写就不交，别处（手机、
     别的电脑）定了以后这一项也跟着没了（别的机器上的和 `topic` 一样，最多晚十来秒）。App 在会话那一行底下、接着它的终端上面（全屏时浮在终端上面）给一排：「评审有 3 条意见等着定交不交给 ChatGPT」和第一条，
-    「交给 ChatGPT」「不交」（运行 `cca remote review`，9.2，意见编号是显示着的那几条的 `id`）；`to` 是空的、`n` 和 `items` 都说一条没有的当没有。
+    「交给 ChatGPT」「不交」（运行 `cca remote review`，9.2，意见编号是显示着的那几条的 `id`）；`to` 是空的，`n` 和 `items` 都说一条没有又没有 `by` 的当没有。
   - `state`：`ok`（接得上）| `busy`（宿主没有回应：这台 Mac 上的被挂起了、机器正忙；别的机器上的，3.8.0 起：那台机器连着服务器、
     却有一阵没说话了，被挂起了、睡着了，服务器的 `relay_list` 给的）| `offline`（那台机器暂时没连着服务器）。不是 `ok` 的 App 不给「接入」。
   - `access`：这台 Mac 接进去能做什么。`control`（看和操作）| `view`（那台机器只让看：App 只给「只看」，起 `attach` 时带 `-r`）。
@@ -2293,6 +2298,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 | `cca remote unpair <配对的 id>` | 取消配对：两边都不能再接入对方，正接着的断开。App 先自己问一句（cca 不发 `consent`） | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote end <会话的 id>` | 结束一个会话：这台 Mac 上的（`where` 是 `local` 的），或者别的机器上 `can_end` 是 true 的（经服务器请那台机器的宿主结束）：等于关掉它的终端，里面的程序收到通知后退出，约 5 秒还不退出就被强行结束。会话真的结束了命令才返回。要 `hello.remote_end` | 无交互命令：第一次运行发 `consent.remote_end`（范围是会话的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；`result` 的 `remote_updated` |
 | `cca remote review <会话编号的前缀> pass\|decline [意见编号…]` | 定评审等着的意见交不交给会话里的模型（4.1.6 起；要 `hello.remote_review` 和会话的 `review`，9.1）：`pass` 是交（随用户在会话里说的下一句话带去），`decline` 是不交（会话照常往下）。意见编号是 9.1 `review.items[].id`，不写是等着的都算。这台 Mac 上的、别的机器上能操作的都行（别的机器上的经服务器说给那边的宿主，不用接进会话） | 无交互命令，不用同意；`result` 的 `remote_updated`（`message` 是 stdout 那一行） |
+| `cca remote review <会话编号的前缀> new` | 让一个会话的并行评审从头开始（4.1.6 起；要 `hello.remote_review` 和会话的 `review.by`，9.1）：评审的那个对话不接着了，下一轮起一个新的对话（先给它看这个会话到现在的记录和它以前提过的最后几条，免得重复提）；正在评的那一轮不打断，评完再换。三种工具的会话都行，这台 Mac 上的、别的机器上能操作的都行 | 无交互命令，不用同意；`result` 的 `remote_updated`（`message` 是 stdout 那一行） |
 | `cca remote rename <会话的 id> <别名>` | 给会话起别名（要 `hello.remote_rename` 和会话的 `can_rename`）：这台 Mac 上的、别的机器上能操作的都行。别名记在会话的宿主那里，各处（这台 Mac、别的机器、手机、终端里的 `cca remote list`）都照它显示，会话结束就没了。空的别名是去掉；cca 去掉控制字符、换行，截到 40 个字 | 无交互命令，不用同意；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> launch on\|off` | 这台配对的设备能不能用这台 Mac 上的模板新建会话（远程启动，9.4；要 `hello.remote_launch`）：改 `peers[].launch`，打开时装上、起来启动器，一台都没有了卸掉。只给 `incoming` 是 `control` 的，不是的 `fail`；没有 `hello.remote_launch_machines` 的 cca 还只给手机（`web`） | 无交互命令：打开时第一次运行发 `consent.remote_launch`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> manage on\|off` | 这台手机能不能在手机上管理这台 Mac（远程管理；要 `hello.remote_manage`）：改 `peers[].manage`，打开时装上、起来启动器（和远程启动是同一个），一台都没有了卸掉。手机那头的「刷新用量」「统计折合金额」「开关远程会话」「状态栏里的本次金额」「自动审查的等效模型」「改别名」「排序」「重置额度」「删除、保留 Team 不再分配的账号」「代理中转」由启动器在这台 Mac 上运行同样的 cca 命令（不交互；要同意的重置额度、删除账号：cca 的问题交给手机问，手机上同意了再来），结果照常进 `_gui state` 和账号的状态。只给 `incoming` 是 `control` 的手机，不是的 `fail` | 无交互命令：打开时第一次运行发 `consent.remote_manage`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
@@ -2310,6 +2316,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   `result`（`done`）的 `remote_updated`，`message` 是同一句。不成都带 `fail` 事件（`code` 是 `error`，`message` 说原因），退出码：参数不对、id 对上了好几个 64，没有这个会话（或者它刚结束）65、
   中转、配对出了问题 66，没有等着定的（别处已经定了、评审换了一轮、评审关了、只让看）67，说了以后没有回话（cca 最多等 15 秒：宿主、评审没回应）1。App 照 `remote rename` 处理：
   命令跑着时那两个按钮点不了；成了显示那一句，67 只提一句原因（不算出错）、这一排先收起来，两种都再查一次 `remote list --json`（列表里还是同一份时不再显示它）；别的失败照常弹出原因，这一排留着可以再点。
+  `new`：成了 stdout 是一行 `评审从头开始：下一轮评审起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条`，事件同上；退出码同上，67 是这个会话没开评审
+  （`message` 是「这个会话没开并行评审」），带了意见编号是 64。App 命令跑着时那一项点不了；成了显示那一句，67 只提一句原因、再查一次 `remote list --json`，别的失败照常弹出原因。
 - `remote rename` 的退出码：没有这个会话 65、id 对上了好几个 64、别的机器上的会话没接上 66（都带 `fail` 事件）；只让看的、宿主是旧版的 67；
   说了以后没有回话（会话刚结束、那台机器没有回应）是 1。成了的话 stdout 是改好的别名（去掉的是空行）。
 

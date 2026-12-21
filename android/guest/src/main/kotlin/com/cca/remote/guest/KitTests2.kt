@@ -1076,6 +1076,13 @@ internal fun reviewWaitChecks() {
             Review.of("ChatGPT", 0, listOf(Review.Item(1, "a"), Review.Item(-2, "b")))?.items == listOf(Review.Item(1, "a")),
         "REVIEW：交给谁最多 16 个字、每条最多 100 个字：${rlong?.to}",
     )
+    val rby = rj("""{"to":"Claude","n":0,"items":[],"by":" Gemini\n"}""")
+    check(
+        rby == Review.of("Claude", 0, emptyList(), "Gemini") && rby?.pending == false && rby?.by == "Gemini" &&
+            rj("""{"to":"ChatGPT","n":2}""")?.by == null && rj("""{"to":"ChatGPT","n":2}""")?.pending == true &&
+            rj("""{"to":"ChatGPT","n":0,"by":" "}""") == null && rj("""{"to":"ChatGPT","n":0,"by":5}""") == null && rj("""{"n":0,"by":"Gemini"}""") == null,
+        "REVIEW：开着评审、没有等着定的（n 是 0）说谁在评（by，一行）；旧版的宿主不说 by；by 是空的、不是字的当没说：$rby",
+    )
     check(
         (0..3).map { ReviewDecision.reply(it) } == listOf(ReviewDecision.Ok, ReviewDecision.Stale, ReviewDecision.Off, ReviewDecision.Off) &&
             ReviewDecision.wait == 15.0,
@@ -1086,6 +1093,7 @@ internal fun reviewWaitChecks() {
             String(ReviewDecision.payload(false, emptyList()), Charsets.UTF_8) == """{"send":false,"ids":[]}""",
         "REVIEW_SET：交不交、定的是哪几条（负的、重复的不要；空的是现在等着的全部）",
     )
+    check(String(ReviewDecision.anew, Charsets.UTF_8) == """{"anew":true}""", "REVIEW_SET：评审从头开始只说 anew（不带 send）")
     // 会话的说明里的 review（far.rs 的 dir_doc：只给能操作的配对）
     val dirReview = mapOf<String, Any?>(
         "v" to 1L, "machine" to "m", "tool" to "codex", "name" to "个人", "cwd" to "~/notes", "since" to 1L,
@@ -1095,10 +1103,11 @@ internal fun reviewWaitChecks() {
         dirInfo(dirReview)?.review == Review.of("ChatGPT", 2, listOf(Review.Item(3, "改登录"))) &&
             dirInfo(dirReview + ("access" to "view"))?.review == null &&
             dirInfo(dirReview + ("review" to mapOf("to" to "ChatGPT", "n" to 0L)))?.review == null &&
+            dirInfo(dirReview + ("review" to mapOf("to" to "Claude", "n" to 0L, "by" to "ChatGPT")))?.review == Review.of("Claude", 0, emptyList(), "ChatGPT") &&
             dirInfo(dirReview + ("review" to "x"))?.review == null && dirInfo(mapOf("v" to 1L))?.review == null &&
             dirInfo(dirReview + ("v" to 2L)) == null &&
             SessionInfo("m", "codex", "n", "~", 0.0, true, review = Review.of("ChatGPT", 1, emptyList())).review == null,
-        "会话的说明里等着定的意见：只让看的写了也不算，没有等着的、样子不对的当没有",
+        "会话的说明里等着定的意见、谁在评：只让看的写了也不算，没有等着的又没说谁在评的、样子不对的当没有",
     )
 }
 

@@ -104,6 +104,10 @@ func remoteProtocolTests() {
           && CcaCommand.remoteReview(session: sid, send: false, ids: []).arguments == ["remote", "review", sid, "decline"]
           && rr.gate == "remote-review" && rr.gate != CcaCommand.remoteUnpair(peer: pid).gate && rr.timeout >= 30 && rr.timeout <= 60
           && rr.tool == nil && rr.key == nil && !rr.runsToCompletion && !rr.isBackground)
+    let rn = CcaCommand.remoteReviewNew(session: sid)
+    check("评审从头开始（cca remote review <会话的 id> new，4.1.6 起）：和定交不交同一个闸门、一样等，和工具无关",
+          rn.arguments == ["remote", "review", sid, "new"] && rn.gate == rr.gate && rn.timeout == rr.timeout
+          && rn.tool == nil && rn.key == nil && !rn.runsToCompletion && !rn.isBackground)
     check("hello 的 remote_review（远程会话里定评审的意见）、reviewers（三种工具的会话各请谁评审）：4.1.6 起，旧版 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_review":1,"reviewers":1}"#.utf8))).map { $0.remoteReview == 1 && $0.reviewers == 1 } == true
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8))).map { $0.remoteReview == nil && $0.reviewers == nil } == true)
@@ -165,11 +169,15 @@ func remoteProtocolTests() {
           && endable?.sessions.map(\.canEnd) == [false, false, false, true], String(describing: endable?.sessions.map(\.canEnd)))
     check("别的机器上的会话：名字以这台 Mac 为准，那台机器说的另给", far[0].name == "工作" && far[0].hostName == "主力"
           && doc.sessions.filter(\.isLocal).allSatisfy { $0.hostName == nil })
-    let waiting = doc.sessions.first { $0.review != nil }
-    check("评审等着定的意见（review，4.1.6 起）：这台 Mac 能操作的 Codex、Antigravity 的会话才有；交给谁、几条、列出来的几条（编号可能一样）；null、没有这一项的是 nil",
-          doc.sessions.filter { $0.review != nil }.map(\.short) == ["4b4b4b4b"] && waiting?.tool == .codex && waiting?.access == .control
-          && waiting?.review.map { $0.to == "ChatGPT" && $0.count == 3 && $0.items.map(\.id) == [4, 4] && $0.ids == [4]
+    let waiting = doc.sessions.first { $0.review?.pending == true }
+    check("评审等着定的意见（review，4.1.6 起）：这台 Mac 能操作的 Codex、Antigravity 的会话才有；交给谁、几条、列出来的几条（编号可能一样）、谁在评；null、没有这一项的是 nil",
+          doc.sessions.filter { $0.review?.pending == true }.map(\.short) == ["4b4b4b4b"] && waiting?.tool == .codex && waiting?.access == .control
+          && waiting?.review.map { $0.to == "ChatGPT" && $0.count == 3 && $0.items.map(\.id) == [4, 4] && $0.ids == [4] && $0.by == "Claude"
               && $0.firstText == "api/retry.rs:42 重试没有上限：接口一直超时时会一直重试下去" } == true)
+    let idle = doc.sessions.first { $0.short == "5c5c5c5c" }?.review
+    check("开着评审、没有等着定的（n 是 0，说了谁在评：三种工具的会话都可能有）：照读，没有那一排（pending 是 false）",
+          idle.map { $0.to == "Claude" && $0.count == 0 && $0.items.isEmpty && $0.ids.isEmpty && $0.by == "ChatGPT" && !$0.pending } == true
+          && doc.sessions.filter { $0.review != nil }.count == 2, String(describing: idle))
     check("那一排的字（和手机上的一字不差）：几条、交给谁，两个按钮；鼠标指着看列出来的几条，没列出来的说还有几条",
           waiting?.review.map { Texts.reviewWaiting($0.count, to: $0.to) } == "评审有 3 条意见等着定交不交给 ChatGPT"
           && Texts.reviewPass("Gemini") == "交给 Gemini" && Texts.reviewDecline == "不交"
@@ -183,17 +191,24 @@ func remoteProtocolTests() {
           {"id":"ee","access":"control","review":{"to":"ChatGPT","n":"几条","items":"x"}},
           {"id":"ff","access":"control","review":{"to":"ChatGPT","n":1}},
           {"id":"gg","access":"control","review":"x"},
-          {"id":"hh","access":"control","review":{"to":"ChatGPT","n":2000,"items":[{"id":1,"text":"\#(String(repeating: "长", count: 150))"}]}}
+          {"id":"hh","access":"control","review":{"to":"ChatGPT","n":2000,"items":[{"id":1,"text":"\#(String(repeating: "长", count: 150))"}]}},
+          {"id":"ii","access":"control","review":{"to":"Claude","n":0,"items":[],"by":"Gemini"}},
+          {"id":"jj","access":"control","review":{"to":"Claude","n":0,"items":[],"by":""}},
+          {"id":"kk","access":"control","review":{"to":"Claude","by":"\#(String(repeating: "评", count: 30))\t"}},
+          {"id":"ll","access":"control","review":{"to":"Claude","n":0,"by":7}}
         ],"peers":[]}
         """#.utf8))
     let rs = rv?.sessions.map(\.review) ?? [], aa = rs.first ?? nil
     check("review 宽容地读：编号不对的那一条不要，字不对的当空的，最多 4 条、每条最多 100 个字、去掉控制字符；只看的会话没有（定不了）；没说交给谁、一条都不等、不是对象的当没有；n 不比列出来的少、最多 999",
-          rs.map { $0?.count } == [7, nil, nil, nil, nil, 1, nil, 999] && aa?.items.map(\.id) == [2, 3, 4, 5]
+          rs.map { $0?.count } == [7, nil, nil, nil, nil, 1, nil, 999, 0, nil, 0, nil] && aa?.items.map(\.id) == [2, 3, 4, 5]
           && aa?.items.map(\.text) == ["ab", "", "4", "5"] && aa?.firstText == "ab" && aa?.ids == [2, 3, 4, 5]
           && rs[5]?.items.isEmpty == true && rs[5]?.ids == [] && rs[5]?.firstText == nil && rs[7]?.items.first?.text.count == 100,
           String(describing: rs.map { $0?.count }))
     check("鼠标指着的：字是空的那几条不列；一条字都没有时是空的（不显示）", aa.map(Texts.reviewWaitingHelp) == "ab\n4\n5\n还有 4 条"
           && rs[5].map(Texts.reviewWaitingHelp) == "")
+    check("谁在评（by）：一条都不等、说了谁在评的照读（没有 n 的当 0），空的、不是字的当没说；最多 16 个字、去掉控制字符",
+          rs[8]?.by == "Gemini" && rs[8]?.pending == false && rs[10].map { $0.by?.count == 16 && $0.by?.hasPrefix("评评") == true && $0.by?.contains("\t") == false } == true
+          && aa?.by == nil && aa?.pending == true, String(describing: rs.map { $0?.by }))
 
     let problem = #"{"version":1,"kind":"remote","generated_epoch":1,"enabled":false,"relay":{"available":false,"message":"先加入或者新建一个 Team：远程会话经 Team 的服务器中转"},"sessions":[{"id":"aa","where":"zz_new","state":"zz","access":"zz"},{"short":"没有 id"}],"peers":[{"id":"bb","incoming":"zz"}],"errors":[{"code":"relay_off","message":"先加入或者新建一个 Team：远程会话经 Team 的服务器中转"},{"code":"zz_new","message":"别的"}]}"#
     let pd = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(problem.utf8))
@@ -970,7 +985,7 @@ private final class ReviewScript: @unchecked Sendable {
     /// 列表里那个会话的 review 换成别的（夹具里它在一行里）
     func listWith(review: String) -> String {
         list.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { $0.contains(#""review": {"to""#) ? #"      "review": \#(review),"# : String($0) }.joined(separator: "\n")
+            .map { $0.contains(#""review": {"to": "ChatGPT""#) ? #"      "review": \#(review),"# : String($0) }.joined(separator: "\n")
     }
     let script = ReviewScript()
     script.list = list
@@ -980,6 +995,14 @@ private final class ReviewScript: @unchecked Sendable {
             case ["_gui", "hello"]: return response(0, stdout: hello)
             case ["_gui", "state"]: return response(0, stdout: state)
             case let a where a.prefix(2) == ["remote", "list"]: return response(0, stdout: script.list)
+            case let a where a.prefix(2) == ["remote", "review"] && a.dropFirst(3).first == "new":
+                switch script.code {
+                case 0:
+                    let line = "评审从头开始：下一轮评审起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条"
+                    return response(0, [.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: line))], stdout: line + "\n")
+                case 67: return response(67, [.fail(FailEvent(code: .error, message: "这个会话没开并行评审"))])
+                default: return response(script.code, [.fail(FailEvent(code: .error, message: "评审没有回应：这个会话的并行评审可能刚关掉了"))])
+                }
             case let a where a.prefix(2) == ["remote", "review"]:
                 let to = "ChatGPT", pass = a.dropFirst(3).first == "pass"
                 switch script.code {
@@ -1068,4 +1091,49 @@ private final class ReviewScript: @unchecked Sendable {
         check("别的错：弹框说 cca 给的原因，那一排留着（可以再按）", false, "\(String(describing: m.sheet))")
     }
     m.shutdown()
+
+    // 评审从头开始（review.by：三种工具的会话都有）：夹具里另一台机器上的 Claude Code 会话开着评审、没有等着定的（n 是 0）
+    do {
+        script.list = list
+        script.code = 0
+        let t = transport(hello)
+        let m = makeModel(t)
+        await m.start()
+        func asked() -> [[String]] { t.requests.map(\.arguments).filter { $0.first == "remote" && $0.dropFirst().first != "template" } }
+        m.refreshRemote(manual: true)
+        _ = await waitUntil { m.remote.doc != nil && !m.remoteLoading }
+        let cs = String(repeating: "5c", count: 16)
+        guard let c = m.remote.doc?.session(cs), let codex = m.remote.doc?.session(sid) else {
+            check("夹具里另一台机器上的 Claude Code 会话", false)
+            return
+        }
+        check("开着评审的会话（说了谁在评）：右键菜单里有「评审从头开始」；没有等着定的没有那一排，有等着定的两样都有",
+              m.remoteReview(c) == nil && m.remoteReviewer(c) == "ChatGPT" && m.remoteReview(codex) != nil && m.remoteReviewer(codex) == "Claude"
+              && Set((m.remote.doc?.sessions ?? []).filter { m.remoteReviewer($0) != nil }.map(\.id)) == [sid, cs]
+              && Texts.reviewAnew == "评审从头开始" && Texts.reviewAnewHint("ChatGPT") == "ChatGPT 的对话不接着了，下一轮起一个新的")
+        let n = asked().count
+        m.restartRemoteReview(c)
+        let busy = m.remoteReviewPending.contains(cs)
+        m.restartRemoteReview(c)
+        _ = await waitUntil { !m.remoteReviewPending.contains(cs) && m.toast != nil }
+        check("点「评审从头开始」：cca remote review <会话的 id> new；正在做时再点不跑；做完显示 cca 说的那一句",
+              busy && asked().dropFirst(n).filter { $0.prefix(2) == ["remote", "review"] } == [["remote", "review", cs, "new"]]
+                  && m.toast?.text == Texts.reviewRestarted && m.toast?.style == .success,
+              "\(asked().suffix(3)) \(String(describing: m.toast))")
+        script.code = 67
+        let k = asked().count
+        m.restartRemoteReview(c)
+        _ = await waitUntil { !m.remoteReviewPending.contains(cs) && asked().count >= k + 2 && !m.remoteLoading }
+        check("评审已经关了（67）：不弹框，提一句 cca 说的原因，再查一次列表", m.sheet == nil && m.toast?.style == .info && m.toast?.text == "这个会话没开并行评审"
+              && asked()[k] == ["remote", "review", cs, "new"] && asked().last == ["remote", "list", "--json"], "\(String(describing: m.toast))")
+        script.code = 1
+        m.restartRemoteReview(c)
+        _ = await waitUntil { m.sheet != nil && !m.remoteReviewPending.contains(cs) }
+        if case .failure(let info)? = m.sheet {
+            check("别的错：弹框说 cca 给的原因", info.title == "没能让评审从头开始" && info.failure.message == "评审没有回应：这个会话的并行评审可能刚关掉了")
+        } else {
+            check("别的错：弹框说 cca 给的原因", false, "\(String(describing: m.sheet))")
+        }
+        m.shutdown()
+    }
 }

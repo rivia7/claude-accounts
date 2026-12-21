@@ -191,6 +191,8 @@ pub enum Ask {
     Reset {
         fresh: Option<Receiver<WorkspaceTracker>>,
     },
+    /// 评审从头开始（serve.rs 的 `anew`）：开着的那个结束，原来的对话不接回来了，下一份从头起一个新的。正在评的评完了才轮到它
+    Anew,
 }
 
 pub struct Answer {
@@ -1745,6 +1747,7 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
                 }
             }
             Ok(Ask::Reset { fresh }) => w.reset(fresh.and_then(|f| f.recv().ok())),
+            Ok(Ask::Anew) => (w.live, w.past) = (None, None),
             Err(RecvTimeoutError::Timeout) => w.close(),
             Err(RecvTimeoutError::Disconnected) => return,
         }

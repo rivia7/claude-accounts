@@ -639,12 +639,9 @@ impl Host {
         }
     }
 
-    /// 并行评审（Codex、Antigravity 的会话）：按钮的回话交给按的那一处；到点看一眼接收进程的说明（找到它以前隔 REVIEWING_FIND 秒找一次），
-    /// 等着定的意见变了告诉各处（`set_review`）
+    /// 并行评审（三种工具的会话；Claude Code 的没有等着定的意见，只说谁在评，给「评审从头开始」）：按钮的回话交给按的那一处；到点看一眼
+    /// 接收进程的说明（找到它以前隔 REVIEWING_FIND 秒找一次），谁在评、等着定的意见变了告诉各处（`set_review`）
     fn review_tick(&mut self, now: f64) {
-        if !matches!(self.meta.tool.as_str(), "codex" | "agy") {
-            return;
-        }
         let mut answered = Vec::new();
         self.review.asks.retain(|(id, rx)| match rx.try_recv() {
             Ok(code) => {
@@ -712,8 +709,8 @@ impl Host {
         }
     }
 
-    /// 第 i 个接入方按了「交给 …」「不交」（`REVIEW_SET`）：在另一个线程里交给接收进程（serve.rs 的 `button`），回话到了 `review_tick`
-    /// 交给它；这个会话没开评审、说的看不懂的马上回 `REVIEW_OFF`
+    /// 第 i 个接入方按了「交给 …」「不交」「评审从头开始」（`REVIEW_SET`）：在另一个线程里交给接收进程（serve.rs 的 `button`），回话到了
+    /// `review_tick` 交给它；这个会话没开评审、说的看不懂的马上回 `REVIEW_OFF`
     fn review_set(&mut self, i: usize, payload: &[u8]) {
         let id = self.viewers[i].id;
         let set = local::ReviewSet::from_json(payload);
@@ -730,10 +727,13 @@ impl Host {
         for n in &set.ids {
             ids.push(*n);
         }
-        let body = crate::py::json::dumps(
-            &crate::py::obj::V::Dict(crate::dict! { "v" => 1, "op" => "button", "send" => set.send, "ids" => ids }),
-            crate::py::json::LINE,
-        );
+        // 「评审从头开始」只说 anew（接收进程照它认，send、ids 不算数）
+        let d = if set.anew {
+            crate::dict! { "v" => 1, "op" => "button", "anew" => true }
+        } else {
+            crate::dict! { "v" => 1, "op" => "button", "send" => set.send, "ids" => ids }
+        };
+        let body = crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let got = crate::cmd::mods::http::post(&sock, "/ev", body.as_bytes(), REVIEWING_WAIT);
@@ -1300,7 +1300,7 @@ impl Host {
                     push(&mut self.viewers[i].out, &welcome);
                     // 现在的内容简介（空的也说：接入方照它，不再用会话的说明里可能旧了的那一份）。欢迎帧转接那头不转，这一帧转
                     push(&mut self.viewers[i].out, &local::frame(local::TOPIC, self.topic.as_bytes()));
-                    // 并行评审有等着定的意见：也先说（远程会话里给按钮）
+                    // 开着并行评审：谁在评、等着定的意见也先说（远程会话里给按钮、「评审从头开始」）
                     if let Some(r) = &self.review.now {
                         push(&mut self.viewers[i].out, &local::frame(local::REVIEW, &r.to_json()));
                     }

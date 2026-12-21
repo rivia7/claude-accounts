@@ -471,12 +471,12 @@ final class DemoBackend: Backend {
         return true
     }
 
-    /// 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列
+    /// 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列（只剩谁在评）
     private func dressed(_ s: RemoteSession) -> RemoteSession {
         let i = s.info
         let info = SessionInfo(machine: i.machine, tool: i.tool, name: i.name, cwd: i.cwd, since: i.since, viewOnly: i.viewOnly, aid: i.aid,
                                canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true,
-                               swarm: i.swarm, turn: i.turn, review: reviewed.contains(s.sid) ? nil : i.review)
+                               swarm: i.swarm, turn: i.turn, review: reviewed.contains(s.sid) ? DemoReview.decided(i.review) : i.review)
         return RemoteSession(sid: s.sid, info: info, online: s.online, viewers: s.viewers, busy: s.busy)
     }
 
@@ -500,8 +500,8 @@ final class DemoBackend: Backend {
             if lead { self?.ended.formUnion(DemoSwarm.workers) }
         }
         l.decided = { [weak self] in _ = self?.reviewed.insert(sid) }
-        // 定过了的不再说（重新接入也一样）
-        if reviewed.contains(sid) { l.review = nil }
+        // 定过了的不再说等着的（重新接入也一样），还说谁在评
+        if reviewed.contains(sid) { l.review = DemoReview.decided(l.review) }
         return l
     }
 
@@ -516,13 +516,18 @@ final class DemoBackend: Backend {
 }
 
 /// 演示的那个 Codex 会话（工作室的 Mac mini 上的「个人」，请了 Claude 的「工作」评审）里评审等着定的意见：2 条，定交不交给 ChatGPT（会话里的模型）。
-/// 会话的说明里有（列表里那一行），接上以后终端上面那一排；定了以后就没有了（DemoBackend 的 reviewed）
+/// 会话的说明里有（列表里那一行），接上以后终端上面那一排；定了以后只剩谁在评（DemoBackend 的 reviewed：终端的菜单里照样有「评审从头开始」）
 enum DemoReview {
     static let sid = String(repeating: "9", count: 32)
     static let waiting = Review(to: "ChatGPT", n: 2, items: [
         Review.Item(id: 7, text: "按月切文件用的是服务器的时区：月底最后几个小时的账单会落进下个月的文件"),
         Review.Item(id: 8, text: "新加的 splitByMonth 没有测试；文件名改了格式，旧的导入脚本读不到"),
-    ])
+    ], by: "Claude")
+
+    /// 定了以后：没有等着定的，还开着评审（宿主说的就是这样）
+    static func decided(_ r: Review?) -> Review? {
+        r.flatMap { r in r.by.flatMap { Review(to: r.to, n: 0, items: [], by: $0) } }
+    }
 }
 
 /// 演示的多账号协作（工作室的 Mac mini 上的）：协作的编号、领队和两个队员（api、copy）的会话编号，看板上的几条，判别器的偏好表
@@ -1569,7 +1574,7 @@ final class DemoLink: TerminalLink {
     var onTopic: (String) -> Void = { _ in }
     var onPasted: (ImagePaste) -> Void = { _ in }
     var onReview: (Review?) -> Void = { _ in }
-    /// 评审等着定的意见（会话说明里的 review：DemoReview）：接上时说；定下了就没有了
+    /// 评审等着定的意见（会话说明里的 review：DemoReview）：接上时说；定下了只剩谁在评
     var review: Review?
     /// 定下了评审的意见交不交：演示的那一头不再列它等着的意见
     var decided: () -> Void = {}
@@ -1736,16 +1741,24 @@ final class DemoLink: TerminalLink {
         onState(.closed("detached"))
     }
 
-    /// 定评审的意见交不交：和真的一样过一会儿回话，定下了就没有了（宿主接着说没有了）；说的不是还等着的那几条（定过了）是 stale
+    /// 定评审的意见交不交：和真的一样过一会儿回话，定下了就没有等着的了（宿主接着说只剩谁在评）；说的不是还等着的那几条（定过了）是 stale
     func decideReview(send: Bool, ids: [Int]) async -> ReviewDecision {
         guard opened, !closed, !readOnly else { return .offline }
         try? await Task.sleep(for: .milliseconds(600))
         guard !closed else { return .off }
-        guard let r = review, !ids.isEmpty, Set(ids).isSubset(of: Set(r.ids)) else { return .stale }
-        review = nil
+        guard let r = review, r.pending, !ids.isEmpty, Set(ids).isSubset(of: Set(r.ids)) else { return .stale }
+        review = DemoReview.decided(r)
         decided()
-        onReview(nil)
+        onReview(review)
         return .ok
+    }
+
+    /// 评审从头开始：和真的一样过一会儿回话；没开评审的是 off
+    func restartReview() async -> ReviewDecision {
+        guard opened, !closed, !readOnly else { return .offline }
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !closed else { return .off }
+        return review?.by == nil ? .off : .ok
     }
 
     /// 结束会话：和真的一样，里面的程序收到 SIGHUP 退出（128 + 1），一会儿以后连接关上

@@ -1288,9 +1288,10 @@ func reviewMapTests() async {
               && Texts.reviewTalkLine(codex.by[0]) == "Claude · fable · high")
     check("导图的说明不只说 Claude Code（三种工具的会话都评）", !Texts.reviewMapSubtitle.contains("Claude Code") && Texts.reviewMapTip.contains("Codex")
           && !Texts.reviewMapEmpty(on: false).contains("ChatGPT 或 Gemini") && !Texts.reviewMapEmpty(on: true).contains("Claude Code"))
-    check("「并行评审怎么用」的几句（和 iPhone、Android 上的一字不差）", Texts.reviewGuideTitle == "并行评审怎么用" && Texts.reviewGuideSteps.count == 5
+    check("「并行评审怎么用」的几句（和 iPhone、Android 上的一字不差）", Texts.reviewGuideTitle == "并行评审怎么用" && Texts.reviewGuideSteps.count == 6
           && Texts.reviewGuideSteps.first == "开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审"
           && Texts.reviewGuideSteps[3] == "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」"
+          && Texts.reviewGuideSteps[4] == "要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」"
           && Texts.reviewGuideSteps.last == "每一轮的对话会发给评审的那一家，用那个账号的额度"
           && Texts.reviewGuideWhere == "在哪选：设置里的「并行评审」，或者终端里的 cca reviewer、cca codex reviewer、cca agy reviewer")
     let (gina, frank) = (first.by[0], first.by[1])

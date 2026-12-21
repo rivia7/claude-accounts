@@ -38,6 +38,7 @@ pub const MODULE: Module = Module {
         case!(a_smaller_limit_is_found_out),
         case!(a_full_conversation_starts_over),
         case!(a_big_window_keeps_one_conversation),
+        case!(the_user_starts_it_over),
         case!(a_small_window_gets_less),
         case!(agy_gets_its_own_settings),
         case!(model_effort_and_fast),
@@ -1169,6 +1170,47 @@ fn a_big_window_keeps_one_conversation(t: &mut Ctx) {
     }
 }
 
+/// 评审从头开始（`/reviewer --new`）：原来的对话不接着了，下一轮起一个新的，先给它看以前的记录和它提过的几条；只写 --new 时才算，
+/// 和别的一起写的不算
+fn the_user_starts_it_over(t: &mut Ctx) {
+    for tool in ["agy", "codex"] {
+        let fx = Fx::new(t);
+        fx.pick(tool);
+        let log = fx.sb.home.join("s1.jsonl");
+        let mut s = fx.session();
+        let turn = obj! { "v" => 1, "op" => "turn", "transcript" => log.display().to_string() }.compact();
+        let round = |m: &mut Mod, k: u32| {
+            append(&log, &long_turn(k * 100, &format!("改 SAY{{a.rs:{k}}}"), 3));
+            m.ev(&turn);
+            assert_eq!(finding(&m.next()), format!("a.rs:{k}"), "{tool}");
+        };
+        round(&mut s.m, 1);
+        round(&mut s.m, 2);
+        assert_eq!(fx.heard("start").len(), 1, "{tool}：两轮接着一个对话");
+        assert!(s.m.set("--new --model x")["text"].str().contains("要单独写"), "{tool}");
+        let said = s.m.set("--new");
+        assert!(said["text"].str().starts_with("评审从头开始：下一轮评审起一个新的对话"), "{tool} {said:?}");
+        round(&mut s.m, 3);
+        let turns = fx.heard("turn");
+        assert_eq!((fx.heard("start").len(), turns.len()), (2, 3), "{tool}");
+        let (old, new) = (&turns[1]["thread"], &turns[2]["thread"]);
+        assert_ne!(old, new, "{tool}：换了一个对话");
+        let text = turns[2]["text"].str();
+        let back = text.split("这一轮的记录：").next().unwrap();
+        let (record, told) = back.split_once("你以前提过的").expect("和它提过的");
+        assert!(record.contains("在这以前的记录") && record.contains("SAY{a.rs:1}"), "{tool}：先看以前的记录");
+        assert!(told.contains("a.rs:1") && told.contains("a.rs:2"), "{tool}：{told}");
+        assert_eq!(text.starts_with("你是评审。"), tool == "agy", "{tool}");
+        // 接着的一轮还在这个新的对话里
+        round(&mut s.m, 4);
+        let turns = fx.heard("turn");
+        assert_eq!((fx.heard("start").len(), &turns[3]["thread"]), (2, new), "{tool}");
+        s.m.close();
+        fx.gone(&s);
+        s.launcher.stop().unwrap();
+    }
+}
+
 /// 型号的窗口小：照它的窗口少给一些，用户要的是什么、最后做的都在，少了几段说清楚。agy 开好对话就报窗口多大，一次就成；Codex 评完才报，
 /// 报过的记着，还不知道时装不下的减半、换一个对话再送，以后不用再试
 fn a_small_window_gets_less(t: &mut Ctx) {
@@ -1346,7 +1388,7 @@ fn knobs_from_the_session(t: &mut Ctx) {
     assert!(
         hint.starts_with("现在：ChatGPT（乙），用 gpt-6.3-astra · xhigh · Fast\n模型（常用的）：gpt-6.3-astra")
             && hint.contains("\n思考强度：")
-            && hint.ends_with("写 default 改回默认的（gpt-6.3-astra · xhigh · Fast）"),
+            && hint.ends_with("写 default 改回默认的（gpt-6.3-astra · xhigh · Fast）\n评审从头开始（它的对话不接着了，下一轮起一个新的）：/reviewer --new"),
         "{hint}"
     );
     assert_eq!(s.m.set("--help")["text"].str(), hint);
@@ -1729,7 +1771,8 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     assert_eq!(h.hook(&done, &stop), "");
     let m = fx.rounds(&h.id, 1);
     assert_has(&m, obj! { "state" => "idle", "found" => 1, "offered" => 1 }, "等你定");
-    let waiting = obj! { "to" => "ChatGPT", "n" => 1, "items" => list![obj! { "id" => 1, "text" => "下标越界" }] };
+    let waiting =
+        obj! { "to" => "ChatGPT", "n" => 1, "items" => list![obj! { "id" => 1, "text" => "下标越界" }], "by" => "Gemini" };
     assert_eq!(m["review"], waiting, "远程会话里的按钮照它");
     assert_eq!(fx.heard("start")[0]["args"], list!["agy", format!("@{C}"), "--", "acp", "--sandbox"]);
     let rec = |said: &str, reply: &str| format!("这一轮的记录：\n<record>\n【用户】\n{said}\n\n【ChatGPT】\n{reply}\n\n</record>");
@@ -1773,7 +1816,9 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     );
     assert!(!model.contains("a.rs:3"), "{model}");
     let m = fx.meta_of(&h.id);
-    assert!(m["passed"].i64() == 1 && m["offered"].i64() == 0 && m["review"].is_null(), "{m:?}");
+    // 没有等着定的了：只剩谁在评（远程会话里照它给「评审从头开始」）
+    let idle = obj! { "to" => "ChatGPT", "n" => 0, "items" => list![], "by" => "Gemini" };
+    assert!(m["passed"].i64() == 1 && m["offered"].i64() == 0 && m["review"] == idle, "{m:?}");
     // 交了的下一次请它复核；记号、钩子交给模型的（rollout 里记成 developer 说的）不给评审看
     append(&log, &(codex_said(8, "user", t4) + &codex_said(9, "developer", model) + &codex_said(10, "assistant", "b.rs 改好了")));
     assert_eq!(h.hook(&done, &stop), "");
@@ -1793,10 +1838,30 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     let one = &doc["sessions"][0];
     assert_has(one, obj! { "session" => sid, "tool" => "codex", "account" => B, "name" => "乙" }, "被评审的会话");
     assert_has(&one["by"][0], obj! { "tool" => "agy", "name" => "丙", "count" => 4, "found" => 2 }, "评审");
-    // 启动它的 cca 退出了：评审的那个进程先结束，这个会话的文件都删掉
+    // 开头写 +重开评审：评审从头开始，跟你说一声，交给模型的只说记号是什么（后面还写了 +评审 的另外交等着的意见）；下一轮起一个新的对话，
+    // 先看以前的记录和它提过的，记录里没有记号
+    let starts = fx.heard("start").len();
+    let t5 = "+重开评审 接着做 d.rs";
+    let out = parse(&h.hook(&prompt, &ask(t5)));
+    assert!(out["systemMessage"].str().starts_with("评审从头开始：下一轮评审起一个新的对话"), "{out:?}");
+    let model = out["hookSpecificOutput"]["additionalContext"].str();
+    assert!(
+        model.starts_with("cca 的并行评审：用户这句话开头的 +重开评审 是 cca 的记号") && !model.contains("+评审 是"),
+        "{model}"
+    );
+    append(&log, &(codex_said(11, "user", t5) + &codex_said(12, "developer", model) + &codex_said(13, "assistant", "d.rs 做好了")));
+    assert_eq!(h.hook(&done, &stop), "");
+    fx.rounds(&h.id, 5);
+    assert_eq!(fx.heard("start").len(), starts + 1, "换了一个新的对话");
+    let shown = fx.shown(5);
+    let (back, this) = shown.split_once("这一轮的记录：").expect("这一轮的记录");
+    let (record, told) = back.split_once("你以前提过的").expect("和它提过的");
+    assert!(shown.starts_with("你是评审。") && record.contains("在这以前的记录") && told.contains("b.rs:7 漏了 return"), "{shown}");
+    assert!(this.contains("【用户】\n接着做 d.rs\n") && !shown.contains("重开评审"), "{shown}");
+    // 启动它的 cca 退出了：评审的那个进程先结束，这个会话的文件都删掉（从头开始时已经结束了原来的那一个）
     h.cca.quit();
     fx.gone_id(&h.id, &h.sock);
-    assert_eq!(fx.heard("exit").len(), 1);
+    assert_eq!(fx.heard("exit").len(), 2);
 }
 
 /// agy 的会话：经全局的插件（`<数据目录>/config/plugins/cca-review/`，review-open 写的）里的两个钩子。没开评审的会话钩子什么都不做；

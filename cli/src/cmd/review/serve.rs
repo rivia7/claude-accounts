@@ -24,7 +24,7 @@ use super::diff::WorkspaceTracker;
 use super::log::{self, Outcome, Round};
 use super::record::{Record, NOTE_HEAD};
 use super::transcript::{Format, Transcript};
-use super::{command, knobs_line, picked, Picked, AREA, MARK};
+use super::{command, knobs_line, picked, Picked, ANEW_FLAG, ANEW_MARK, AREA, MARK};
 use crate::cmd::arity;
 use crate::cmd::mods::http::{ok_json, peer_pid, refuse, take_request, Request, BODY_MAX};
 use crate::cmd::mods::{alive, id_ok};
@@ -248,6 +248,13 @@ fn marked_tip(gave: bool) -> String {
         (NOTE_HEAD, "把评审的意见交给你（这一次没有要交的）")
     };
     format!("{head}用户这句话开头的 {MARK} 是 cca 的记号，意思是{what}，不是要你另做一次评审；照这句话后面写的做。")
+}
+
+/// 一句话开头写了 `ANEW_MARK`（让评审从头开始）：和 `marked_tip` 一样，记号原样在用户的话里，说清楚它和模型无关。gave：这一次另外交了
+/// 意见（远程会话里按了「交给 …」的，接在那一段后面）
+fn anew_tip(gave: bool) -> String {
+    let head = if gave { "" } else { NOTE_HEAD };
+    format!("{head}用户这句话开头的 {ANEW_MARK} 是 cca 的记号，意思是让并行评审从头开始，和你无关；照这句话后面写的做，后面没写别的就简单回一句好的。")
 }
 
 /// 交给 Claude 时说评的是哪一轮：那一轮用户说的头一句最多占几格
@@ -562,16 +569,20 @@ impl Server {
     }
 
     /// 说明照现在的写一遍：Codex 的底栏、agy 的状态栏照它说评审的那一段（`bar`、`last`）、有几次的意见等着你定（`offered`）、定了随下一句话
-    /// 带去的（`deliver`）；Codex、agy 的会话还写等着定的那几条（`review`：会话的宿主照它告诉远程会话里的各处，`local::Review`，按钮按下是 `button`）
+    /// 带去的（`deliver`）；开着评审时写谁在评、Codex、agy 的会话还有等着定的那几条（`review`：会话的宿主照它告诉远程会话里的各处，
+    /// `local::Review`，按钮按下是 `button`）
     fn save_meta(&self) {
         let (bar, last) = self.bar();
         self.meta.set("bar", bar);
         self.meta.set("last", last);
         self.meta.set("offered", self.offered.len() as i64);
         self.meta.set("deliver", self.deliver.len() as i64);
-        let review = (self.tool.kind != Kind::Claude && !self.offered.is_empty()).then(|| {
-            let mut r = crate::cmd::remote::local::Review { to: self.tool.label.to_string(), n: 0, items: Vec::new() };
-            for o in &self.offered {
+        // 开着评审就写（`by`：远程会话里照它给「评审从头开始」，三种工具都有）；等着定的那几条只有 Codex、agy 的会话有（Claude Code 的在它
+        // 自己的按钮上定，`n` 总是 0）
+        let by = self.who.as_ref().filter(|p| p.key.is_some()).map(|p| p.tool.label.to_string());
+        let review = by.map(|by| {
+            let mut r = crate::cmd::remote::local::Review { to: self.tool.label.to_string(), by, ..Default::default() };
+            for o in self.offered.iter().filter(|_| self.tool.kind != Kind::Claude) {
                 r.n += o.heads.len().max(1) as i64;
                 let heads = if o.heads.is_empty() { vec!["评审说有问题".to_string()] } else { o.heads.clone() };
                 r.items.extend(heads.into_iter().map(|h| (o.no as i64, h)));
@@ -624,6 +635,7 @@ impl Server {
     fn reviewer(&mut self) -> Result<Picked, String> {
         let p = (self.look)(self.tool);
         let id = |p: &Option<Picked>| p.as_ref().map(|p| (p.tool.name, p.id.clone()));
+        let was = id(&self.who).zip(self.who.as_ref().map(|p| p.key.is_some()));
         if id(&p) != id(&self.who) {
             (self.actual, self.actual_of) = (Actual::default(), String::new());
         } else if p.as_ref().map(|p| &p.knobs) != self.who.as_ref().map(|p| &p.knobs) {
@@ -631,6 +643,10 @@ impl Server {
             self.actual = Actual { thread: std::mem::take(&mut self.actual.thread), ..Actual::default() };
         }
         self.who = p.clone();
+        if id(&self.who).zip(self.who.as_ref().map(|p| p.key.is_some())) != was {
+            // 换了人、开了、关了：说明里谁在评跟着变（远程会话里照它给不给「评审从头开始」）
+            self.save_meta();
+        }
         match p {
             None => Err(String::new()),
             Some(p) if p.key.is_none() => Err(format!("选的 {} 账号不在账号表里了", p.tool.label)),
@@ -702,6 +718,17 @@ impl Server {
     /// 远程会话里点的「交给 …」「不交」：说的那几次（没说是现在等着的全部）里还在等着的定下来（`pass`：交的随下一句话带去）。
     /// 回 `done`：定了几次（0 是说的那几次已经不在等了）
     fn button(&mut self, d: &Dict) -> Dict {
+        if d.truthy("anew") {
+            // 「评审从头开始」：会话里也说一声（Claude Code 的显示在输入框上面，Codex、agy 的下一句话时显示）
+            return match self.anew() {
+                Ok(said) => {
+                    self.items.push(V::Dict(dict! { "kind" => "say", "text" => said }));
+                    self.save_meta();
+                    dict! { "done" => 1_i64 }
+                }
+                Err(_) => dict! { "done" => -1_i64 },
+            };
+        }
         let asked = d.list("ids").map(|l| l.items()).unwrap_or_default();
         let asked: Vec<u64> = asked.iter().filter_map(|v| v.as_int()).filter_map(|n| u64::try_from(n).ok()).collect();
         let ids: Vec<u64> = self.offered.iter().map(|o| o.no).filter(|no| asked.is_empty() || asked.contains(no)).collect();
@@ -823,6 +850,14 @@ impl Server {
 
     /// `/reviewer --model …`：改这台电脑的设置（review.rs 的 set_knobs），回给用户的一句；改成了的，状态栏马上写新的
     fn set(&mut self, text: &str) -> String {
+        // /reviewer --new：评审从头开始（只能单独写）
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if words.contains(&ANEW_FLAG) {
+            if words.len() > 1 {
+                return format!("{ANEW_FLAG} 要单独写：/reviewer {ANEW_FLAG}");
+            }
+            return self.anew().unwrap_or_else(|why| why);
+        }
         match super::set_knobs(text) {
             Ok(said) => {
                 let _ = self.reviewer();
@@ -830,6 +865,20 @@ impl Server {
             }
             Err(why) => why,
         }
+    }
+
+    /// 评审从头开始（`/reviewer --new`、Codex 和 agy 的会话里一句话开头写 `ANEW_MARK`、远程会话里的「评审从头开始」）：它的那个对话不接着了，
+    /// 下一轮评审（或者用户问它一句）起一个新的，先给它看会话到现在的记录和它以前提过的最后几条（`told`）。正在评的那一轮不打断：那条线程
+    /// 评完了才收到 `Ask::Anew`。Ok：说给用户的一句；Err：没开评审、请不了
+    fn anew(&mut self) -> Result<String, String> {
+        if let Err(why) = self.reviewer() {
+            return Err(if why.is_empty() { "这个会话没开并行评审".into() } else { why });
+        }
+        let _ = self.asks.send(Ask::Anew);
+        let when = if self.busy.is_some() { "这一轮评完以后" } else { "下一轮评审" };
+        let said = format!("评审从头开始：{when}起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条");
+        self.chat.push("note", &said, false);
+        Ok(said)
     }
 
     /// 那条线程说的
@@ -1090,8 +1139,9 @@ impl Server {
     fn event(&mut self, body: &[u8], from: Option<i32>) -> Dict {
         let d = std::str::from_utf8(body).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()).unwrap_or_default();
         let op = d.str("op").unwrap_or_default();
-        // 远程会话里的按钮（会话的宿主替接入方说的：`local::REVIEW_SET`）：只认这个会话的宿主
-        if &*op == "button" && self.tool.kind != Kind::Claude {
+        // 远程会话里的按钮（会话的宿主替接入方说的：`local::REVIEW_SET`）：只认这个会话的宿主。「交给 …」「不交」只有 Codex、agy 的会话有，
+        // 「评审从头开始」三种都有
+        if &*op == "button" && (self.tool.kind != Kind::Claude || d.truthy("anew")) {
             if !from.is_some_and(|p| self.host_of_session(p)) {
                 return dict! { "done" => -1_i64 };
             }
@@ -1177,9 +1227,16 @@ impl Server {
         }
         match d.str("event").as_deref() {
             Some("prompt") => {
-                let marked = d.str("prompt").is_some_and(|p| super::marked(&p));
+                let said = d.str("prompt").unwrap_or_default();
+                // 开头写了 +重开评审：评审从头开始；后面还能接着写 +评审（和 Claude Code 的会话里一样）
+                let anew = super::anew_marked(&said);
+                let marked = super::marked(if anew { super::unmarked(&said) } else { &said });
                 if marked && self.busy.is_some() && self.offered.is_empty() && !d.truthy("last") {
+                    // 钩子过一会儿拿这一句再问：从头开始放到不用等了再做，只做一次
                     return dict! { "busy" => true, "wait" => true };
+                }
+                if anew {
+                    return self.on_anew(marked);
                 }
                 self.on_prompt(marked)
             }
@@ -1255,6 +1312,18 @@ impl Server {
         show.extend(said);
         self.save_meta();
         dict! { "busy" => self.busy.is_some(), "show" => show.join("\n\n"), "model" => model }
+    }
+
+    /// 一句话开头写了 `ANEW_MARK`：评审从头开始，这一句照它后面写没写 `+评审` 处理（marked：写了，等着的意见交），模型那头说清楚记号和它无关
+    fn on_anew(&mut self, marked: bool) -> Dict {
+        let said = self.anew().unwrap_or_else(|why| why);
+        let out = self.on_prompt(marked);
+        let model = out.str("model");
+        let tip = anew_tip(model.is_some());
+        out.set("model", model.map_or(tip.clone(), |t| format!("{t}\n\n{tip}")));
+        let show = out.str("show").unwrap_or_default();
+        out.set("show", if show.is_empty() { said } else { format!("{said}\n\n{show}") });
+        out
     }
 
     /// 还没给你看的（Codex、agy 的钩子显示得了的时候）：意见、待核实的、别的一句。等着你定的意见记成给你看过了
@@ -1731,7 +1800,9 @@ mod tests {
         // 再一句还没写：记成没交
         let d = s.on_prompt(false);
         assert!(d.str("show").is_some_and(|t| t.contains("没交给 Gemini")), "{d:?}");
-        assert!(s.offered.is_empty() && s.declined.len() == 1 && crate::cmd::review::waiting_of(&s.meta).is_none());
+        // 没有等着定的了：说明里只剩谁在评（远程会话里照它给「评审从头开始」）
+        let idle = |s: &Server| crate::cmd::review::waiting_of(&s.meta).is_some_and(|r| !r.pending() && r.by == "ChatGPT");
+        assert!(s.offered.is_empty() && s.declined.len() == 1 && idle(&s));
         // 下一次的：写了 +评审 就交，说清楚记号不是要它另做一次评审
         run(&mut s, 2);
         s.finish(answer(2, "- c.rs:3 错了"));
@@ -1754,7 +1825,7 @@ mod tests {
         assert_eq!(s.button(&set(true, "9")).get("done").and_then(|v| v.as_int()), Some(0), "不认得的编号");
         assert_eq!(s.button(&set(true, "3")).get("done").and_then(|v| v.as_int()), Some(1));
         assert_eq!(s.button(&set(false, "3")).get("done").and_then(|v| v.as_int()), Some(0), "定过了");
-        assert!(crate::cmd::review::waiting_of(&s.meta).is_none());
+        assert!(idle(&s));
         assert_eq!(s.meta.get("deliver").and_then(|v| v.as_int()), Some(1));
         let d = s.on_prompt(false);
         assert!(d.str("model").is_some_and(|t| t.contains("d.rs:4")), "{d:?}");
@@ -1764,6 +1835,82 @@ mod tests {
         s.finish(answer(4, "- e.rs:5 漏了"));
         assert_eq!(s.button(&set(false, "")).get("done").and_then(|v| v.as_int()), Some(1));
         assert!(s.offered.is_empty() && s.deliver.is_empty() && s.declined.iter().any(|(n, _)| *n == 4));
+    }
+
+    /// 评审从头开始：`/reviewer --new`（只能单独写）、远程会话里的按钮（只认会话的宿主，三种工具都有）、Codex 和 agy 的会话里开头写
+    /// `+重开评审`（这一句照没写 `+评审` 的处理，模型那头说清楚记号和它无关）都交给那条线程 `Ask::Anew`；没开评审的不交，说一句
+    #[test]
+    fn the_reviewer_starts_over() {
+        let (mut s, jobs, _out) = server();
+        let anew = |jobs: &Receiver<Ask>| std::iter::from_fn(|| jobs.try_recv().ok()).filter(|a| matches!(a, Ask::Anew)).count();
+        // 开着评审：说明里写着谁在评，Claude Code 的会话没有等着定的（交不交在它自己的按钮上）
+        assert!(s.meta.get("review").is_none());
+        assert!(s.reviewer().is_ok());
+        let r = crate::cmd::review::waiting_of(&s.meta).expect("定下了谁在评就写进说明");
+        assert_eq!((r.to.as_str(), r.by.as_str(), r.n), ("Claude", "ChatGPT", 0));
+        let said = s.set("--new");
+        assert!(said.starts_with("评审从头开始：下一轮评审起一个新的对话"), "{said}");
+        assert_eq!(anew(&jobs), 1);
+        assert!(s.chat.lines.last().is_some_and(|l| l.text == said), "/reviewer 的窗口里也有这一句");
+        assert!(s.set("--new --model x").contains("要单独写"));
+        assert_eq!(anew(&jobs), 0);
+        // 正在评的不打断：评完了才轮到它
+        run(&mut s, 1);
+        assert!(s.set(" --new ").starts_with("评审从头开始：这一轮评完以后"));
+        assert_eq!(anew(&jobs), 1);
+        s.finish(answer(1, "NO_FINDINGS"));
+        // 远程会话里的按钮：不是会话的宿主说的不认；宿主说的交给线程，会话里也说一声
+        let d = s.event(br#"{"v":1,"op":"button","anew":true}"#, None);
+        assert_eq!((d.get("done").and_then(|v| v.as_int()), anew(&jobs)), (Some(-1), 0));
+        let _ = kinds(&mut s);
+        let d = s.button(&json::loads(r#"{"anew":true}"#).unwrap().as_dict().unwrap());
+        assert_eq!((d.get("done").and_then(|v| v.as_int()), anew(&jobs), kinds(&mut s)), (Some(1), 1, vec!["say".to_string()]));
+        // 没开评审：不交，说一句（按钮回没开评审）
+        s.look = |_| None;
+        assert_eq!(s.set("--new"), "这个会话没开并行评审");
+        assert_eq!(
+            s.button(&json::loads(r#"{"anew":true}"#).unwrap().as_dict().unwrap()).get("done").and_then(|v| v.as_int()),
+            Some(-1)
+        );
+        assert_eq!(anew(&jobs), 0);
+        // Codex、agy 的会话：一句话开头写 +重开评审（钩子交来的）
+        let (mut s, jobs, _out) = server();
+        s.tool = crate::core::tool::agy();
+        let d = s.event("{\"v\":1,\"op\":\"hook\",\"event\":\"prompt\",\"prompt\":\"＋重开评审 接着改\"}".as_bytes(), None);
+        assert!(d.str("show").is_some_and(|t| t.starts_with("评审从头开始")), "{d:?}");
+        assert_eq!(d.str("model").as_deref(), Some(anew_tip(false).as_str()));
+        assert!(anew_tip(false).starts_with(NOTE_HEAD) && anew_tip(false).contains(ANEW_MARK));
+        assert_eq!(anew(&jobs), 1);
+        // 等着定的意见：这一句没写 +评审，照样给你看、不交
+        run(&mut s, 2);
+        s.finish(answer(2, "- a.rs:1 改错了"));
+        let d = s.on_anew(false);
+        assert!(d.str("show").is_some_and(|t| t.contains("下一句话开头写 +评审")), "{d:?}");
+        assert!(s.offered.len() == 1 && s.passed.is_empty());
+        // 按钮定了交的随这一句带去：记号的说明接在后面
+        assert_eq!(
+            s.button(&json::loads(r#"{"send":true}"#).unwrap().as_dict().unwrap()).get("done").and_then(|v| v.as_int()),
+            Some(1)
+        );
+        let model = s.on_anew(false).str("model").unwrap_or_default();
+        assert!(model.contains("a.rs:1") && model.ends_with(&anew_tip(true)) && model.matches(NOTE_HEAD).count() == 1, "{model}");
+        // 两个记号连着写（+重开评审 +评审）：从头开始，等着的意见也交
+        let both = |last: bool| {
+            let tail = if last { ",\"last\":true" } else { "" };
+            format!("{{\"v\":1,\"op\":\"hook\",\"event\":\"prompt\",\"prompt\":\"+重开评审 +评审 再改\"{tail}}}")
+        };
+        run(&mut s, 3);
+        s.finish(answer(3, "- b.rs:2 漏了"));
+        let _ = anew(&jobs);
+        let model = s.event(both(false).as_bytes(), None).str("model").unwrap_or_default();
+        assert!(model.contains("b.rs:2") && model.ends_with(&anew_tip(true)), "{model}");
+        assert!(s.offered.is_empty() && !s.passed.is_empty() && anew(&jobs) == 1);
+        // 还在评、没有等着的：钩子先等着、过一会儿拿这一句再问，等完了才从头开始（只一次）
+        run(&mut s, 4);
+        assert!(s.event(both(false).as_bytes(), None).truthy("wait") && anew(&jobs) == 0);
+        let d = s.event(both(true).as_bytes(), None);
+        assert!(!d.truthy("wait") && d.str("show").is_some_and(|t| t.starts_with("评审从头开始：这一轮评完以后")), "{d:?}");
+        assert_eq!(anew(&jobs), 1);
     }
 
     /// 确凿问题等用户定：交了的下一次请评审复核，没交的告诉它一声，都只给一次；评着的时候才定的下一次再给，没评成的下次照样给

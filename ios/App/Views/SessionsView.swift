@@ -246,7 +246,7 @@ struct SessionRow: View {
                     // 并行评审有意见等着定交不交（Codex、Antigravity 的会话，能操作的配对才有：会话的说明里的 review；Mac App 会话那一行底下的那一排）：
                     // 接进去在终端上面定
                     // （不用 Label：列表的行里它的图标占一整列，和字隔得很开）
-                    if let r = session.info.review {
+                    if let r = session.info.review, r.pending {
                         HStack(spacing: 5) {
                             Image(systemName: "text.bubble").imageScale(.small).accessibilityHidden(true)
                             Text(Texts.reviewWaiting(r.n, to: r.to)).lineLimit(1)

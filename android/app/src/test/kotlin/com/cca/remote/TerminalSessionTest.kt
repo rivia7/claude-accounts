@@ -95,6 +95,13 @@ internal class FakeLink(val cols: Int, val rows: Int, val readOnly: Boolean, val
     override fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) {
         reviewAsks += Triple(send, ids, done)
     }
+
+    /** 送出去了的「评审从头开始」（回话交给谁）：宿主的回话由测试调 */
+    val restartAsks = ArrayList<(ReviewDecision) -> Unit>()
+
+    override fun restartReview(done: (ReviewDecision) -> Unit) {
+        restartAsks += done
+    }
 }
 
 /** 只会接入的后端：接入的都是 FakeLink，记在 made 里 */
@@ -237,6 +244,48 @@ class TerminalSessionTest {
         assertFalse(v.canDecideReview)
         v.decideReview(true)
         assertTrue(lv.reviewAsks.isEmpty())
+    }
+
+    /**
+     * 评审从头开始（终端菜单里的那一项）：宿主说了谁在评（开着评审）才有，没有等着定的意见也有（那一排没有）；旧版的宿主不说谁在评，没有这一项；
+     * 能操作、接着的才送，等回话时不再送；回了在那一排说一句（和 cca remote review … new 一样）；只看的没有
+     */
+    @Test
+    fun reviewRestarts() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.onState(Attachment.State.Open)
+        assertFalse(t.canRestartReview)
+        l.onReview(Review.of("ChatGPT", 2, listOf(Review.Item(3, "改了登录"))))
+        assertTrue("旧版的宿主只说等着定的：只能定交不交", t.canDecideReview)
+        assertFalse(t.canRestartReview)
+        val idle = Review.of("Claude", 0, emptyList(), by = "ChatGPT")
+        l.onReview(idle)
+        assertEquals(idle, t.ui.value.review)
+        assertFalse("没有等着定的：那一排没有按钮", t.canDecideReview)
+        assertTrue(t.canRestartReview)
+        t.restartReview()
+        t.restartReview()
+        assertEquals("等回话时不再送", 1, l.restartAsks.size)
+        assertTrue(t.ui.value.reviewDeciding)
+        l.restartAsks[0](ReviewDecision.Ok)
+        assertFalse(t.ui.value.reviewDeciding)
+        assertEquals("评审从头开始：下一轮评审起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条", t.ui.value.reviewSaid)
+        t.restartReview()
+        l.restartAsks[1](ReviewDecision.Off)
+        assertEquals("评审没有回应：这个会话的并行评审可能刚关掉了", t.ui.value.reviewSaid)
+        assertTrue("没送过定交不交", l.reviewAsks.isEmpty())
+        // 只看的
+        val v = TerminalSession(b, peer, session(), true, scope)
+        v.sized(80, 24)
+        val lv = b.made.last()
+        lv.onState(Attachment.State.Open)
+        lv.onReview(idle)
+        assertFalse(v.canRestartReview)
+        v.restartReview()
+        assertTrue(lv.restartAsks.isEmpty())
     }
 
     /** 按键送不送得到会话里的程序（送不到时 Ctrl+C 是关掉终端）：能操作、接着的才送得到 */

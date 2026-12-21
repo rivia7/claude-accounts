@@ -137,6 +137,7 @@ val Texts.reviewGuideSteps: List<String>
         "每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果",
         "Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型",
         "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」",
+        "要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」",
         "每一轮的对话会发给评审的那一家，用那个账号的额度",
     )
 
@@ -171,6 +172,20 @@ fun Texts.reviewDecided(d: ReviewDecision, send: Boolean, to: String): String? =
         ReviewDecision.Ok -> if (send) "评审的意见定了交给 $to：随下一句话带去" else "评审的意见定了不交给 $to"
         ReviewDecision.Stale -> "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"
         ReviewDecision.Off -> "评审没有回应：这个会话的并行评审可能刚关掉了"
+        ReviewDecision.Offline -> null
+    }
+
+/** 终端菜单里的一项（Mac App 会话那一行、终端那一格的右键菜单里同一句）：评审的那个对话不接着了，下一轮起一个新的 */
+val Texts.reviewAnew: String get() = "评审从头开始"
+
+/** 那一项下面的小字（Mac App 鼠标指着看的）：谁在评 */
+fun Texts.reviewAnewHint(by: String): String = "$by 的对话不接着了，下一轮起一个新的"
+
+/** 点了「评审从头开始」以后宿主回的（REVIEWED，和 cca remote review … new 说的一样）；没送出去的（断着）不说 */
+fun Texts.reviewRestarted(d: ReviewDecision): String? =
+    when (d) {
+        ReviewDecision.Ok -> "评审从头开始：下一轮评审起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条"
+        ReviewDecision.Stale, ReviewDecision.Off -> "评审没有回应：这个会话的并行评审可能刚关掉了"
         ReviewDecision.Offline -> null
     }
 

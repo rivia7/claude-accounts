@@ -373,7 +373,8 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
             // swarm：在哪一次多账号协作里、是领队还是哪个队员；turn：协作的队员这一轮怎么样了（不是队员、旧版的宿主是 null）
             entry.set("swarm", swarm_v(s.meta.swarm.as_ref()));
             entry.set("turn", s.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc())));
-            // review：并行评审等着定交不交的意见（Codex、Antigravity 的会话；没有、宿主是旧版的是 null）：`cca remote review` 定
+            // review：并行评审（谁在评，Codex、Antigravity 的会话还有等着定交不交的意见；没开、宿主是旧版的是 null）：`cca remote review` 定交不交、
+            // 让它从头开始
             entry.set("review", review_v(s.review.as_ref()));
             sessions.push(entry);
         }
@@ -459,7 +460,7 @@ pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
     }
 }
 
-/// 并行评审等着定交不交的意见（PROTOCOL 9.1 的 `review`）：交给谁、一共几条、前几条（编号、头一行）；没有是 null
+/// 并行评审（PROTOCOL 9.1 的 `review`）：交给谁、等着定交不交的一共几条（0 是没有等着的）、前几条（编号、头一行）、谁在评；没开评审是 null
 fn review_v(r: Option<&local::Review>) -> V {
     r.map_or(V::None, |r| V::Dict(r.to_dict()))
 }

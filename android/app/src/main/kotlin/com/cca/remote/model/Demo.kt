@@ -202,14 +202,14 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     override fun fingerprint(server: ServerRef): String = "SHA256:demo"
 
     /**
-     * 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列。
+     * 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）；评审的意见在终端里定过了的不再列（只剩谁在评）。
      * 调用时已经锁着
      */
     private fun dressed(s: RemoteSession): RemoteSession {
         val i = s.info
         val info = SessionInfo(
             i.machine, i.tool, i.name, i.cwd, i.since, i.viewOnly, i.aid, canEnd = i.canEnd, topic = i.topic, alias = aliases[s.sid] ?: i.alias,
-            canRename = true, canImage = true, swarm = i.swarm, turn = i.turn, review = if (s.sid in reviewed) null else i.review,
+            canRename = true, canImage = true, swarm = i.swarm, turn = i.turn, review = if (s.sid in reviewed) DemoReview.decided(i.review) else i.review,
         )
         return RemoteSession(s.sid, info, online = s.online, viewers = s.viewers, busy = s.busy)
     }
@@ -236,8 +236,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                 }
             }
             l.decided = { synchronized(this) { reviewed += sid } }
-            // 定过了的不再说（重新接入也一样）
-            if (synchronized(this) { sid in reviewed }) l.review = null
+            // 定过了的不再说等着的（重新接入也一样），还说谁在评
+            if (synchronized(this) { sid in reviewed }) l.review = DemoReview.decided(l.review)
         }
     }
 
@@ -700,7 +700,7 @@ class DemoLink(
     override var onPasted: (ImagePaste) -> Unit = {}
     override var onReview: (Review?) -> Unit = {}
 
-    /** 评审等着定的意见（会话说明里的 review：DemoReview）：接上时说；定下了就没有了 */
+    /** 评审等着定的意见（会话说明里的 review：DemoReview）：接上时说；定下了只剩谁在评 */
     var review: Review? = session.info.review
 
     /** 定下了评审的意见交不交：演示的那一头不再列它等着的意见 */
@@ -794,7 +794,7 @@ class DemoLink(
         onState(Attachment.State.Closed("detached"))
     }
 
-    /** 定评审的意见交不交：和真的一样过一会儿回话，定下了就没有了（宿主接着说没有了）；说的不是还等着的那几条（定过了）是 Stale */
+    /** 定评审的意见交不交：和真的一样过一会儿回话，定下了就没有等着的了（宿主接着说只剩谁在评）；说的不是还等着的那几条（定过了）是 Stale */
     override fun decideReview(send: Boolean, ids: List<Long>, done: (ReviewDecision) -> Unit) {
         if (!opened || closed || readOnly) {
             done(ReviewDecision.Offline)
@@ -807,14 +807,26 @@ class DemoLink(
                 return@launch
             }
             val r = review
-            if (r == null || ids.isEmpty() || !r.ids.containsAll(ids)) {
+            if (r == null || !r.pending || ids.isEmpty() || !r.ids.containsAll(ids)) {
                 done(ReviewDecision.Stale)
                 return@launch
             }
-            review = null
+            review = DemoReview.decided(r)
             decided()
-            onReview(null)
+            onReview(review)
             done(ReviewDecision.Ok)
+        }
+    }
+
+    /** 评审从头开始：和真的一样过一会儿回话；没开评审的是 Off */
+    override fun restartReview(done: (ReviewDecision) -> Unit) {
+        if (!opened || closed || readOnly) {
+            done(ReviewDecision.Offline)
+            return
+        }
+        scope.launch {
+            delay(600)
+            done(if (closed || review?.by == null) ReviewDecision.Off else ReviewDecision.Ok)
         }
     }
 
@@ -921,7 +933,7 @@ class DemoLink(
 
 /**
  * 演示的那个 Codex 会话（工作室的 Mac mini 上的「个人」，请了 Claude 的「工作」评审；iPhone 的 DemoReview）里评审等着定的意见：2 条，定交不交给
- * ChatGPT（会话里的模型）。会话的说明里有（列表里那一行），接上以后终端上面那一排；定了以后就没有了（DemoBackend 的 reviewed）
+ * ChatGPT（会话里的模型）。会话的说明里有（列表里那一行），接上以后终端上面那一排；定了以后只剩谁在评（DemoBackend 的 reviewed：终端的菜单里照样有「评审从头开始」）
  */
 object DemoReview {
     val SID = "9".repeat(32)
@@ -931,7 +943,11 @@ object DemoReview {
             Review.Item(7, "按月切文件用的是服务器的时区：月底最后几个小时的账单会落进下个月的文件"),
             Review.Item(8, "新加的 splitByMonth 没有测试；文件名改了格式，旧的导入脚本读不到"),
         ),
+        by = "Claude",
     )
+
+    /** 定了以后：没有等着定的，还开着评审（宿主说的就是这样） */
+    fun decided(r: Review?): Review? = r?.by?.let { Review.of(r.to, 0, emptyList(), by = it) }
 }
 
 /**

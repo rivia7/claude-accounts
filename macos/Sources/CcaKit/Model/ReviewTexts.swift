@@ -1,7 +1,8 @@
 import Foundation
 
 // 并行评审的字：设置里的「并行评审」、「会话与评审」页的「评审导图」和「并行评审怎么用」、远程会话里等着定的意见。
-// 「并行评审怎么用」的几句（reviewGuideTitle、reviewGuideSteps）和远程会话里的那一排（reviewWaiting、reviewPass、reviewDecline）和 iPhone、Android 上同名的一字不差。
+// 「并行评审怎么用」的几句（reviewGuideTitle、reviewGuideSteps）、远程会话里的那一排（reviewWaiting、reviewPass、reviewDecline）和菜单里的「评审从头开始」（reviewAnew）
+// 和 iPhone、Android 上同名的一字不差。
 // 一次评审的几句和终端里的 `cca reviewer log` 一样的说法（cli/src/cmd/review/log.rs）。
 
 extension Texts {
@@ -99,6 +100,7 @@ extension Texts {
         "每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果",
         "Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型",
         "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」",
+        "要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」",
         "每一轮的对话会发给评审的那一家，用那个账号的额度",
     ]
     /// 只有 Mac 上有的最后一句
@@ -123,6 +125,17 @@ extension Texts {
     static func reviewDeclineHelp(_ to: String) -> String { "这几条意见不交给 \(to)，会话照常往下" }
     /// 定的时候已经不在等了（退出码 67），cca 没说原因时：和 cca、iPhone 上的那一句一样
     static let reviewGone = "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"
+
+    // MARK: 评审从头开始（会话那一行、终端那一格的右键菜单：remote list 的 review.by）
+
+    /// 菜单里的一项（iPhone、Android 终端的菜单里同一句）：评审的那个对话不接着了，下一轮起一个新的
+    static let reviewAnew = "评审从头开始"
+    /// 鼠标指着那一项（手机上那一项下面的小字）：谁在评
+    static func reviewAnewHint(_ by: String) -> String { "\(by) 的对话不接着了，下一轮起一个新的" }
+    /// 做好了、cca 没说什么时（和 cca remote review … new、手机上说的一样）
+    static let reviewRestarted = "评审从头开始：下一轮评审起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条"
+    /// 已经没开评审了（退出码 67），cca 没说原因时：和 cca 说的一样
+    static let reviewAnewOff = "这个会话没开并行评审"
 
     /// 没有内容简介的会话
     static let sessionUntitled = "（没有标题）"

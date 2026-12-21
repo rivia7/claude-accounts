@@ -318,7 +318,8 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
 /**
  * 终端的菜单（整页终端的右上角；平板分栏里每一格的右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；
  * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、一直显示按键条（AppState.keysPinned，开着时右边一个勾；
- * 按键条留在终端下面，收起键盘以后也在；显示着的几个终端一起换，记着）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
+ * 按键条留在终端下面，收起键盘以后也在；显示着的几个终端一起换，记着）、评审从头开始（开着并行评审的会话：宿主说了谁在评；
+ * TerminalSession.restartReview）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
  * 选择文字、粘贴（Android 才有的，长按终端弹的那一小条里也有：屏幕上的字放进一个能选的框里；能打字、剪贴板里有字时才有粘贴）、
  * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）、
  * 接着时怎么连着的（局域网直连 / 经服务器中转，不能点）。
@@ -358,7 +359,10 @@ internal fun TerminalMenu(
             onClick = show,
             modifier = Modifier.semantics {
                 contentDescription = "终端选项"
-                onClick(label = "快捷键、按键条、全屏显示、选择文字、粘贴、改成只看或可以操作、断开、拖动统计" + if (at >= 0) "、换位置" else "") {
+                onClick(
+                    label = "快捷键、按键条、" + (if (t.canRestartReview) Texts.reviewAnew + "、" else "") + "全屏显示、选择文字、粘贴、改成只看或可以操作、断开、拖动统计" +
+                        if (at >= 0) "、换位置" else "",
+                ) {
                     show()
                     true
                 }
@@ -410,6 +414,16 @@ private fun MainItems(
             close()
             model.setKeysPinned(!st.keysPinned)
         }
+    }
+    // 开着并行评审（宿主说了谁在评）：让它从头开始（iPhone 的同一项；Mac App 会话那一行、终端那一格的右键菜单里也有）
+    val by = ui.review?.by
+    if (by != null && t.canRestartReview) {
+        HorizontalDivider(thickness = 0.5.dp)
+        MenuRow(Texts.reviewAnew, Glyph.ResetArrow, sub = Texts.reviewAnewHint(by), enabled = !ui.reviewDeciding) {
+            close()
+            t.restartReview()
+        }
+        HorizontalDivider(thickness = 0.5.dp)
     }
     MenuRow(if (fullShown) "退出全屏" else "全屏显示", if (fullShown) Glyph.Contract else Glyph.Expand) {
         close()
@@ -565,9 +579,10 @@ private val PILL_TEXT = Type.footnote.copy(fontWeight = FontWeight.Medium)
 private val PILL_PAD = 12.dp
 
 /**
- * 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话；iPhone 的 ReviewStrip）：终端上面一排，说几条、等着定交不交给谁，接着第一条
- * （放不下的截掉）；能操作的右边「交给 ChatGPT」「不交」（定的是显示着的这几条，交的随会话的下一句话带去）。点了先灰着等宿主回话，回了在这一排说一句、
- * 过几秒收起；只看的只有那一句、没有按钮。接着时才有（断着的时候不知道还在不在等）。不画框、不上色：和断了时那一句（StatusBar）一个样子
+ * 并行评审等着定交不交的意见（宿主说的 REVIEW，n 不是 0 的：Codex、Antigravity 的会话；iPhone 的 ReviewStrip）：终端上面一排，说几条、等着定交不交给谁，
+ * 接着第一条（放不下的截掉）；能操作的右边「交给 ChatGPT」「不交」（定的是显示着的这几条，交的随会话的下一句话带去）。点了先灰着等宿主回话，回了在这一排
+ * 说一句、过几秒收起（终端菜单里的「评审从头开始」回的那一句也在这里说）；只看的只有那一句、没有按钮。接着时才有（断着的时候不知道还在不在等）。
+ * 不画框、不上色：和断了时那一句（StatusBar）一个样子
  */
 @Composable
 internal fun ReviewStrip(t: TerminalSession, ui: TermUi) {
@@ -581,7 +596,7 @@ internal fun ReviewStrip(t: TerminalSession, ui: TermUi) {
         }
         return
     }
-    val r = ui.review ?: return
+    val r = ui.review?.takeIf { it.pending } ?: return
     if (!ui.isOpen) return
     val head = Texts.reviewWaiting(r.n, r.to)
     val first = r.items.map { it.text }.firstOrNull { it.isNotEmpty() }

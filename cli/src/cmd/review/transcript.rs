@@ -623,10 +623,9 @@ fn ingest_main_line(line: &str, off: u64, record: &mut Record, out: &mut Batch, 
     }
 }
 
-/// 用户这一句的开头写着交评审的记号（review.rs 的 `MARK`）：记录里不留它，是给 cca 的
+/// 用户这一句的开头写着 cca 的记号（review.rs 的 `MARK`、`ANEW_MARK`）：记录里不留它，是给 cca 的
 fn unmark(said: &str) -> &str {
-    let s = said.trim();
-    s.strip_prefix(super::MARK).map_or(s, str::trim_start)
+    super::unmarked(said)
 }
 
 /// 用了一个工具：记下名字（结果那一行照编号对上）、碰过的地方，写成一段

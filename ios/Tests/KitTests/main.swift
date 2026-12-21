@@ -166,20 +166,27 @@ let rlong = rj("{\"to\":\"ChatGPT ChatGPT ChatGPT\",\"n\":1,\"items\":[{\"id\":1
 check(rlong?.to == "ChatGPT ChatGPT" && rlong?.items.first?.text.unicodeScalars.count == Review.textMax
       && Review(to: "ChatGPT", n: 0, items: [.init(id: 1, text: "a"), .init(id: -2, text: "b")])?.items == [.init(id: 1, text: "a")],
       "REVIEW：交给谁最多 16 个字、每条最多 100 个字：\(String(describing: rlong?.to))")
+let rby = rj(#"{"to":"Claude","n":0,"items":[],"by":" Gemini\n"}"#)
+check(rby == Review(to: "Claude", n: 0, items: [], by: "Gemini") && rby?.pending == false && rby?.by == "Gemini"
+      && rj(#"{"to":"ChatGPT","n":2}"#)?.by == nil && rj(#"{"to":"ChatGPT","n":2}"#)?.pending == true
+      && rj(#"{"to":"ChatGPT","n":0,"by":" "}"#) == nil && rj(#"{"to":"ChatGPT","n":0,"by":5}"#) == nil && rj(#"{"n":0,"by":"Gemini"}"#) == nil,
+      "REVIEW：开着评审、没有等着定的（n 是 0）说谁在评（by，一行）；旧版的宿主不说 by；by 是空的、不是字的当没说：\(String(describing: rby))")
 check((0...3).map { ReviewDecision.reply(UInt8($0)) } == [.ok, .stale, .off, .off] && ReviewDecision.wait == 15, "REVIEWED 的那个字节；最多等 15 秒")
 check(String(decoding: ReviewDecision.payload(send: true, ids: [3, 4, 3, -1]), as: UTF8.self) == #"{"send":true,"ids":[3,4]}"#
       && String(decoding: ReviewDecision.payload(send: false, ids: []), as: UTF8.self) == #"{"send":false,"ids":[]}"#,
       "REVIEW_SET：交不交、定的是哪几条（负的、重复的不要；空的是现在等着的全部）")
+check(String(decoding: ReviewDecision.anew, as: UTF8.self) == #"{"anew":true}"#, "REVIEW_SET：评审从头开始只说 anew（不带 send）")
 // 会话的说明里的 review（far.rs 的 dir_doc：只给能操作的配对）
 let dirReview: [String: Any] = ["v": 1, "machine": "m", "tool": "codex", "name": "个人", "cwd": "~/notes", "since": 1,
                                 "review": ["to": "ChatGPT", "n": 2, "items": [["id": 3, "text": "改登录"]]]]
 check(dirInfo(dirReview)?.review == Review(to: "ChatGPT", n: 2, items: [.init(id: 3, text: "改登录")])
       && dirInfo(dirReview.merging(["access": "view"]) { $1 })?.review == nil
       && dirInfo(dirReview.merging(["review": ["to": "ChatGPT", "n": 0]]) { $1 })?.review == nil
+      && dirInfo(dirReview.merging(["review": ["to": "Claude", "n": 0, "by": "ChatGPT"]]) { $1 })?.review == Review(to: "Claude", n: 0, items: [], by: "ChatGPT")
       && dirInfo(dirReview.merging(["review": "x"]) { $1 })?.review == nil && dirInfo(["v": 1])?.review == nil
       && dirInfo(dirReview.merging(["v": 2]) { $1 }) == nil
       && SessionInfo(machine: "m", tool: "codex", name: "n", cwd: "~", since: 0, viewOnly: true, review: Review(to: "ChatGPT", n: 1, items: [])).review == nil,
-      "会话的说明里等着定的意见：只让看的写了也不算，没有等着的、样子不对的当没有")
+      "会话的说明里等着定的意见、谁在评：只让看的写了也不算，没有等着的又没说谁在评的、样子不对的当没有")
 
 // 握手和记录：kit::spec 扮演宿主
 if let c = v["chan"] as? [String: Any], let ch = Channel(p: hx(c["p"]), pid: c["pid"] as? String ?? "", sid: c["sid"] as? String ?? "",

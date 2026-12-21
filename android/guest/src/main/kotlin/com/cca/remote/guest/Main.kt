@@ -296,7 +296,12 @@ fun reviewedJSON(r: HostReview): List<Any?> =
     )
 
 /** 并行评审等着定交不交的意见（REVIEW 帧、会话的说明里的 review）：解开、清理以后的样子（没有是 null） */
-fun waitingJSON(r: Review?): Any? = r?.let { mapOf("to" to it.to, "n" to it.n, "items" to it.items.map { x -> mapOf("id" to x.id, "text" to x.text) }) }
+fun waitingJSON(r: Review?): Any? =
+    r?.let {
+        val j = mutableMapOf<String, Any?>("to" to it.to, "n" to it.n, "items" to it.items.map { x -> mapOf("id" to x.id, "text" to x.text) })
+        it.by?.let { by -> j["by"] = by }
+        j
+    }
 
 /** 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun reviewJSON(r: HostCostReview?): Any? =
@@ -556,9 +561,9 @@ fun main(argv: Array<String>) {
                 finish(1)
             }
             val peer = peerOf(args[1])
-            // --review 只认 pass、decline
+            // --review 只认 pass、decline、new
             args.indexOf("--review").takeIf { it >= 0 }?.let { i ->
-                if (args.getOrNull(i + 1) !in listOf("pass", "decline")) {
+                if (args.getOrNull(i + 1) !in listOf("pass", "decline", "new")) {
                     put("fail usage")
                     finish(1)
                 }
@@ -579,18 +584,22 @@ fun main(argv: Array<String>) {
                 if (n.id.isNotEmpty()) j["id"] = n.id
                 say("note " + jsonLine(j))
             }
-            // --review pass|decline [--ids 3,4]：定交不交（带了 --ids 的接上就送，不然等头一次收到等着的意见）
+            // --review pass|decline [--ids 3,4]：定交不交（带了 --ids 的接上就送，不然等头一次收到等着的意见）；--review new：接上就请评审从头开始
             val decide = args.indexOf("--review").takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }
             val decideIDs = args.indexOf("--ids").takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }?.split(",")?.mapNotNull { it.toLongOrNull() }
             var decided = false
             fun decideReview(ids: List<Long>) {
                 if (decide == null || decided) return
                 decided = true
-                att.decideReview(decide == "pass", ids) { say("reviewed ${it.raw}") }
+                if (decide == "new") {
+                    att.restartReview { say("reviewed ${it.raw}") }
+                } else {
+                    att.decideReview(decide == "pass", ids) { say("reviewed ${it.raw}") }
+                }
             }
             att.onReview = { r ->
                 say("review " + (if (r == null) "null" else jsonLine(waitingJSON(r))))
-                if (r != null && decideIDs == null) decideReview(r.ids)
+                if (r != null && r.pending && decideIDs == null && decide != "new") decideReview(r.ids)
             }
             // --image：要贴的图片（stdin 头一块送出去以后贴）；读不出的当作空的（送不出去：不是图片）
             var image: ByteArray? = args.indexOf("--image").takeIf { it >= 0 }?.let { i ->
@@ -605,7 +614,7 @@ fun main(argv: Array<String>) {
                         if (!reading) {
                             reading = true
                             if ("--end" in args) say(if (att.end()) "end sent" else "end not_sent")
-                            if (decideIDs != null) decideReview(decideIDs)
+                            if (decideIDs != null) decideReview(decideIDs) else if (decide == "new") decideReview(emptyList())
                             // 敲的键：stdin 读到什么送什么，读到头就断开
                             thread(isDaemon = true, name = "ccaguest.stdin") {
                                 val input = FileInputStream(FileDescriptor.`in`)

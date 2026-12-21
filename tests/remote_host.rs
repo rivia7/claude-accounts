@@ -626,8 +626,9 @@ fn end_a_session(t: &mut Ctx) {
 
 /// 远程会话里并行评审的按钮（docs/dev/review.md「远程会话里的按钮」）：Codex、agy 的会话的接收进程在说明里写着等着定的意见（`review`），
 /// 宿主照它告诉各处（remote list 的 `review`）；`cca remote review 编号 pass|decline [编号…]` 经宿主交给接收进程（`op` 是 `button`），
-/// 回一句话。说的那几条已经不在等了、没有等着的是 67，接收进程不回话的说没有回应。接收进程是这里假的：说明文件加一个 socket，
-/// 启动会话的 cca 是宿主的上一层（这里就是测试程序自己）
+/// 回一句话。说的那几条已经不在等了、没有等着的是 67，接收进程不回话的说没有回应。开着评审就有谁在评（`by`，三种工具的会话都有，
+/// Claude Code 的没有等着定的）：`cca remote review 编号 new` 让评审从头开始（`anew`），没开评审的是 67。接收进程是这里假的：说明文件
+/// 加一个 socket，启动会话的 cca 是宿主的上一层（这里就是测试程序自己）
 fn review_buttons(t: &mut Ctx) {
     let fx = Fx::new(t, false);
     let mut h = fx.term(&["remote-host", "codex", "乙(b@example.com)", "乙", "--", fx.client.as_str()], 24, 80);
@@ -671,13 +672,32 @@ fn review_buttons(t: &mut Ctx) {
     let r = fx.run_helper(&["remote-review", short, "pass"]);
     assert_eq!((r.status.py(), r.out().as_str()), (67, ""));
     assert!(r.err().contains("没有等着定的评审意见"), "{}", r.err());
+    let r = fx.run_helper(&["remote-review", short, "new"]);
+    assert_eq!((r.status.py(), r.out().as_str()), (67, ""));
+    assert!(r.err().contains("这个会话没开并行评审"), "{}", r.err());
     assert!(rx.heard().is_empty());
+    // 开着评审、没有等着定的（n 是 0，说了谁在评）：列表里有（给「评审从头开始」），那一行不说「评审有 … 条」；定不了，能让它从头开始
+    fsx::write(dir.join("abcdef12.json"), meta(r#", "review": {"to": "ChatGPT", "n": 0, "items": [], "by": "Gemini"}"#));
+    let r = wait_for("宿主看到谁在评", Duration::from_secs(30), || Some(listed()).filter(|r| *r != Value::Null));
+    assert_eq!(r.compact(), r#"{"to":"ChatGPT","n":0,"items":[],"by":"Gemini"}"#);
+    assert!(!fx.run_helper(&["remote-list"]).out().contains("评审有"));
+    assert_eq!(fx.run_helper(&["remote-review", short, "decline"]).status.py(), 67);
+    rx.answer(r#"{"done": 1}"#);
+    let r = fx.run_helper(&["remote-review", short, "new"]);
+    assert_eq!(
+        (r.status.py(), r.out().as_str()),
+        (0, "评审从头开始：下一轮评审起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条\n"),
+        "{}",
+        r.err()
+    );
+    assert_eq!(rx.heard().iter().map(Value::compact).collect::<Vec<_>>(), [r#"{"v":1,"op":"button","anew":true}"#]);
     // 用法不对的 64，没有这个会话的 65
     for bad in [
         &["remote-review", short][..],
         &["remote-review", short, "maybe"],
         &["remote-review", "xyz", "pass"],
         &["remote-review", short, "pass", "-1"],
+        &["remote-review", short, "new", "3"],
     ] {
         assert_eq!(fx.run_helper(bad).status.py(), 64, "{bad:?}");
     }
@@ -685,6 +705,25 @@ fn review_buttons(t: &mut Ctx) {
     drop(rx);
     h.send("exit 0\n");
     assert_eq!(h.wait(), 0);
+
+    // Claude Code 的会话：宿主一样报谁在评（等着定的在它自己的按钮上，这里总是 0 条），「评审从头开始」一样交得到
+    let mut c = fx.term(&["remote-host", "claude", "甲(a@example.com)", "甲", "--", fx.client.as_str()], 24, 80);
+    c.expect("<ready");
+    let csid = only(fx.metas(c.pid()))["sid"].str().to_string();
+    let rx = reviewfake::Receiver::start(reviewfake::sock(t, &fx.cca, "abcdef13"));
+    let on = r#", "review": {"to": "Claude", "n": 0, "items": [], "by": "ChatGPT"}"#;
+    fsx::write(dir.join("abcdef13.json"), reviewfake::meta("abcdef13", std::process::id(), "claude", on));
+    let r = wait_for("Claude Code 的会话的宿主看到谁在评", Duration::from_secs(30), || {
+        Some(listed()).filter(|r| *r != Value::Null)
+    });
+    assert_eq!(r.compact(), r#"{"to":"Claude","n":0,"items":[],"by":"ChatGPT"}"#);
+    assert_eq!(fx.run_helper(&["remote-review", &csid[..8], "pass"]).status.py(), 67);
+    let r = fx.run_helper(&["remote-review", &csid[..8], "new"]);
+    assert_eq!(r.status.py(), 0, "{}", r.err());
+    assert_eq!(rx.heard().iter().map(Value::compact).collect::<Vec<_>>(), [r#"{"v":1,"op":"button","anew":true}"#]);
+    drop(rx);
+    c.send("exit 0\n");
+    assert_eq!(c.wait(), 0);
 }
 
 /// 无头的会话（远程启动起的，docs/dev/launch.md）：没有终端，会话编号、窗口大小是给的。客户端退出时还没人接入过：留着

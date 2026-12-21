@@ -93,7 +93,14 @@ private struct RemoteTabStrip: View {
                             .background { Color.clear.id(Reveal(id: t.id)).padding(.horizontal, -Self.fadeWidth) }
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.wrappedValue[t.id] = $0 }
                             .onDisappear { widths.wrappedValue[t.id] = nil }
-                            .contextMenu { leftRight(t) }
+                            .contextMenu {
+                                leftRight(t)
+                                // 开着并行评审的：让它从头开始（会话那一行的右键菜单里也有）
+                                if !t.hasEnded, let s = model.remote.doc?.session(t.session.id), model.remoteReviewer(s) != nil {
+                                    if model.remoteTerminals.count > 1 { Divider() }
+                                    RemoteReviewAnewItem(session: s)
+                                }
+                            }
                             .highPriorityGesture(moving(t))
                             .offset(x: shift(t.id))
                             .shadow(color: .black.opacity(held == t.id ? 0.2 : 0), radius: 4, y: 1)
@@ -721,8 +728,9 @@ private struct MovableSessionLine: View {
                 if model.remoteRenameAvailable, s.canRename {
                     Button("重命名…") { rename() }
                 }
+                RemoteReviewAnewItem(session: s)
                 if group.count > 1 {
-                    if model.remoteRenameAvailable, s.canRename { Divider() }
+                    if (model.remoteRenameAvailable && s.canRename) || model.remoteReviewer(s) != nil { Divider() }
                     Button("上移") { model.stepRemoteSession(s, by: -1, in: group) }.disabled(at == 0)
                     Button("下移") { model.stepRemoteSession(s, by: 1, in: group) }.disabled(at == group.count - 1)
                 }
@@ -765,6 +773,7 @@ private struct SwarmBlock: View {
                     RemoteSessionLine(session: w, now: now)
                         .contextMenu {
                             if model.remoteRenameAvailable, w.canRename { Button("重命名…") { rename(w) } }
+                            RemoteReviewAnewItem(session: w)
                         }
                 }
             }
@@ -772,6 +781,21 @@ private struct SwarmBlock: View {
             .overlay(alignment: .leading) {
                 Rectangle().fill(.quaternary).frame(width: 1).padding(.leading, 5).padding(.vertical, 4)
             }
+        }
+    }
+}
+
+/// 右键菜单里的「评审从头开始」（开着并行评审的会话：`remote list --json` 的 `review.by`，三种工具的会话都有；这台 Mac 只让看的没有）：
+/// 评审的那个对话不接着了，下一轮起一个新的（`cca remote review … new`）。会话那一行、终端那一格的右键菜单里各一项；鼠标指着说谁在评
+struct RemoteReviewAnewItem: View {
+    @Environment(AppModel.self) private var model
+    let session: RemoteSession
+
+    var body: some View {
+        if let by = model.remoteReviewer(session) {
+            Button(Texts.reviewAnew) { model.restartRemoteReview(session) }
+                .disabled(model.remoteReviewPending.contains(session.id))
+                .help(Texts.reviewAnewHint(by))
         }
     }
 }

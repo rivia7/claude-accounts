@@ -316,7 +316,8 @@ final class Link: @unchecked Sendable {
         }
     }
 
-    /// 定并行评审等着的意见交不交（REVIEW_SET，内容是 ReviewDecision.payload）：只在接进了会话、能操作的连接上。宿主回 REVIEWED（events.reviewed）
+    /// 定并行评审等着的意见交不交、让评审从头开始（REVIEW_SET，内容是 ReviewDecision.payload、ReviewDecision.anew）：只在接进了会话、能操作的连接上。
+    /// 宿主回 REVIEWED（events.reviewed）
     func reviewSet(_ payload: Bytes) {
         queue.async { [self] in
             guard !readOnly, first == nil else { return }
@@ -428,11 +429,11 @@ public final class Attachment: @unchecked Sendable {
     public var onTopic: (String) -> Void = { _ in }
     /// 宿主说贴来的图片贴上了没有（pasteImage 送出去的一张一个回话；旧版的宿主不回）
     public var onPasted: (ImagePaste) -> Void = { _ in }
-    /// 并行评审有等着定交不交给会话里的模型的意见（主线程上；nil 是没有了）：新的宿主每次接上时有就说一次（在回放前面），变了再说；只看的也收得到
-    /// （按钮只给能操作的）。只有 Codex、Antigravity 的会话有；旧的宿主不说
+    /// 并行评审（主线程上；nil 是没开、没有了）：有等着定交不交给会话里的模型的意见（Review.pending）、开着评审（Review.by）时，新的宿主每次接上时
+    /// 说一次（在回放前面），变了再说；只看的也收得到（按钮只给能操作的）。等着定的只有 Codex、Antigravity 的会话有；旧的宿主只说等着定的
     public var onReview: (Review?) -> Void = { _ in }
-    /// 送出去还没回话的定交不交（decideReview）：App 一次只送一个（几个一起等着时宿主谁先定下先回谁，不保证先后），回话交给最早的那一个；
-    /// 连接换了的、等了 ReviewDecision.wait 的算 off
+    /// 送出去还没回话的定交不交、评审从头开始（decideReview、restartReview）：App 一次只送一个（几个一起等着时宿主谁先定下先回谁，不保证先后），
+    /// 回话交给最早的那一个；连接换了的、等了 ReviewDecision.wait 的算 off
     private var reviewAsks: [(n: Int, done: (ReviewDecision) -> Void)] = []
     private var reviewSeq = 0
     /// 测试、查问题用（App 的 TestDriver，-test-watch）：断开的原因（`drop lost`：连接断了或者 60 秒没听到对面；`drop quiet`：
@@ -732,6 +733,31 @@ public final class Attachment: @unchecked Sendable {
     /// （宿主那头的转接进程只替能操作的配对转）。done 在主线程上回结果：宿主回的（定下了、那几条已经不在等了、评审没开着），等了 ReviewDecision.wait
     /// 秒没回话、等着时断了的是 off；断着、还没接上、只看的马上回 offline（没送出去）
     public func decideReview(send: Bool, ids: [Int], done: @escaping (ReviewDecision) -> Void) {
+        reviewAsk(ReviewDecision.payload(send: send, ids: ids), done: done)
+    }
+
+    /// 同上，等到结果再回
+    public func decideReview(send: Bool, ids: [Int]) async -> ReviewDecision {
+        await withCheckedContinuation { c in
+            decideReview(send: send, ids: ids) { c.resume(returning: $0) }
+        }
+    }
+
+    /// 让这个会话的评审从头开始（REVIEW_SET 的 ReviewDecision.anew，三种工具的会话都行）：评审的那个对话不接着了，下一轮起一个新的。
+    /// 和 decideReview 一样只给能操作的、接着的，宿主回 ok（交给接收进程了）、off（没开评审、没有回应、旧版的宿主）
+    public func restartReview(done: @escaping (ReviewDecision) -> Void) {
+        reviewAsk(ReviewDecision.anew, done: done)
+    }
+
+    /// 同上，等到结果再回
+    public func restartReview() async -> ReviewDecision {
+        await withCheckedContinuation { c in
+            restartReview { c.resume(returning: $0) }
+        }
+    }
+
+    /// 送一个 REVIEW_SET，等宿主回 REVIEWED（decideReview、restartReview）
+    private func reviewAsk(_ payload: Bytes, done: @escaping (ReviewDecision) -> Void) {
         queue.async {
             guard !self.readOnly, self.stateNow == .open, let link = self.link else {
                 DispatchQueue.main.async { done(.offline) }
@@ -740,20 +766,13 @@ public final class Attachment: @unchecked Sendable {
             self.reviewSeq += 1
             let n = self.reviewSeq
             self.reviewAsks.append((n, done))
-            link.reviewSet(ReviewDecision.payload(send: send, ids: ids))
+            link.reviewSet(payload)
             // 等着回话的这一阵留着这个对象（最多 wait 秒）
             self.queue.asyncAfter(deadline: .now() + ReviewDecision.wait) { [self] in
                 guard let i = self.reviewAsks.firstIndex(where: { $0.n == n }) else { return }
                 let ask = self.reviewAsks.remove(at: i)
                 DispatchQueue.main.async { ask.done(.off) }
             }
-        }
-    }
-
-    /// 同上，等到结果再回
-    public func decideReview(send: Bool, ids: [Int]) async -> ReviewDecision {
-        await withCheckedContinuation { c in
-            decideReview(send: send, ids: ids) { c.resume(returning: $0) }
         }
     }
 

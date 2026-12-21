@@ -273,6 +273,9 @@ pub struct Review {
     pub to: String,
     pub n: i64,
     pub items: Vec<(i64, String)>,
+    /// 谁在评（`ChatGPT`、`Gemini`、`Claude`，一行、最多 16 个字）：这个会话开着并行评审就有（接入方照它给「评审从头开始」），
+    /// 没有等着定的意见时 `n` 是 0。空的：没开评审的说明里没有这一项
+    pub by: String,
 }
 
 impl Review {
@@ -281,16 +284,26 @@ impl Review {
         for (id, text) in self.items.iter().take(REVIEW_ITEMS) {
             items.push(dict! { "id" => *id, "text" => one_line(text, REVIEW_TEXT_MAX) });
         }
-        dict! { "to" => one_line(&self.to, 16), "n" => self.n.max(self.items.len() as i64), "items" => items }
+        let d = dict! { "to" => one_line(&self.to, 16), "n" => self.n.max(self.items.len() as i64), "items" => items };
+        if !self.by.is_empty() {
+            d.set("by", one_line(&self.by, 16));
+        }
+        d
+    }
+
+    /// 有等着定交不交的意见（`n` 是 0 的只是说这个会话开着评审）
+    pub fn pending(&self) -> bool {
+        self.n > 0
     }
 
     pub fn to_json(&self) -> Vec<u8> {
         json::dumps(&V::Dict(self.to_dict()), json::LINE).into_bytes()
     }
 
-    /// 认不出的、一条都没有的是 None（没有等着的）
+    /// 认不出的是 None；一条都没有的、又没说谁在评的也是 None（没有等着的、没开评审）
     pub fn from_dict(d: &Dict) -> Option<Review> {
         let to = one_line(&d.str("to")?, 16);
+        let by = d.str("by").map(|s| one_line(&s, 16)).unwrap_or_default();
         let mut items = Vec::new();
         for it in d.list("items").map(|l| l.items()).unwrap_or_default().iter().take(REVIEW_ITEMS) {
             let Some(it) = it.as_dict() else { continue };
@@ -300,7 +313,7 @@ impl Review {
             items.push((id, one_line(&text, REVIEW_TEXT_MAX)));
         }
         let n = d.get("n").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 999).max(items.len() as i64);
-        (n > 0 && !to.is_empty()).then_some(Review { to, n, items })
+        ((n > 0 || !by.is_empty()) && !to.is_empty()).then_some(Review { to, n, items, by })
     }
 
     pub fn from_json(b: &[u8]) -> Option<Review> {
@@ -313,10 +326,16 @@ impl Review {
 pub struct ReviewSet {
     pub send: bool,
     pub ids: Vec<i64>,
+    /// 评审从头开始（`{"anew": true}`，不带 `send`：不认它的宿主读不出来，回 `REVIEW_OFF`，不会当成「不交」）：它的那个对话不接着了，
+    /// 下一轮起一个新的。这时 `send`、`ids` 不算数
+    pub anew: bool,
 }
 
 impl ReviewSet {
     pub fn to_json(&self) -> Vec<u8> {
+        if self.anew {
+            return json::dumps(&V::Dict(dict! { "anew" => true }), json::LINE).into_bytes();
+        }
         let ids = crate::py::obj::List::new();
         for i in &self.ids {
             ids.push(*i);
@@ -326,10 +345,13 @@ impl ReviewSet {
 
     pub fn from_json(b: &[u8]) -> Option<ReviewSet> {
         let d = json::loads(std::str::from_utf8(b).ok()?).ok()?.as_dict()?;
+        if d.get("anew").and_then(|v| v.as_bool()) == Some(true) {
+            return Some(ReviewSet { send: false, ids: Vec::new(), anew: true });
+        }
         let send = d.get("send")?.as_bool()?;
         let ids = d.list("ids").map(|l| l.items()).unwrap_or_default();
         let ids: Vec<i64> = ids.iter().filter_map(|v| v.as_int()).filter(|i| *i >= 0).take(64).collect();
-        Some(ReviewSet { send, ids })
+        Some(ReviewSet { send, ids, anew: false })
     }
 }
 
@@ -1315,7 +1337,7 @@ mod tests {
     #[test]
     fn review_docs() {
         let many: Vec<(i64, String)> = (0..9).map(|i| (i, format!("第 {i} 条\n第二行\u{202e}"))).collect();
-        let r = Review { to: " ChatGPT\n".into(), n: 0, items: many };
+        let r = Review { to: " ChatGPT\n".into(), n: 0, items: many, ..Default::default() };
         let d = r.to_dict();
         assert_eq!(d.str("to").as_deref(), Some("ChatGPT"));
         assert_eq!(d.at("n").as_int(), Some(9), "一共几条不比给的少");
@@ -1324,18 +1346,40 @@ mod tests {
         assert_eq!(items.at(0).as_dict().unwrap().str("text").as_deref(), Some("第 0 条 第二行"));
         let back = Review::from_json(&r.to_json()).unwrap();
         assert_eq!((back.n, back.items.len(), back.items[1].clone()), (9, REVIEW_ITEMS, (1, "第 1 条 第二行".to_string())));
-        let long = Review { to: "Gemini".into(), n: 1, items: vec![(1, "长".repeat(300))] };
+        let long = Review { to: "Gemini".into(), n: 1, items: vec![(1, "长".repeat(300))], ..Default::default() };
         assert_eq!(Review::from_json(&long.to_json()).unwrap().items[0].1.chars().count(), REVIEW_TEXT_MAX);
-        for bad in [r#"{"to":"","n":2}"#, r#"{"to":"ChatGPT","n":0,"items":[]}"#, r#"{"n":1}"#, "[]", "", "x"] {
+        for bad in [
+            r#"{"to":"","n":2}"#,
+            r#"{"to":"ChatGPT","n":0,"items":[]}"#,
+            r#"{"to":"ChatGPT","n":0,"by":""}"#,
+            r#"{"n":1}"#,
+            "[]",
+            "",
+            "x",
+        ] {
             assert_eq!(Review::from_json(bad.as_bytes()), None, "{bad}");
         }
         // 只有几条、没有内容的也认（会话的说明太长时去掉了内容）
-        assert_eq!(Review::from_json(br#"{"to":"Gemini","n":2}"#), Some(Review { to: "Gemini".into(), n: 2, items: Vec::new() }));
-        let set = ReviewSet { send: true, ids: vec![3, 5] };
+        let two = Review { to: "Gemini".into(), n: 2, ..Default::default() };
+        assert_eq!(Review::from_json(br#"{"to":"Gemini","n":2}"#), Some(two.clone()));
+        assert!(two.pending() && two.to_dict().get("by").is_none(), "没说谁在评的不写 by");
+        // 开着评审、没有等着定的：n 是 0，说谁在评（给「评审从头开始」）；by 照样清理
+        let on = Review::from_json(br#"{"to":"Claude","n":0,"items":[],"by":" Gemini\n"}"#).unwrap();
+        assert_eq!((on.n, on.by.as_str(), on.pending()), (0, "Gemini", false));
+        assert_eq!(Review::from_json(&on.to_json()), Some(on.clone()));
+        let set = ReviewSet { send: true, ids: vec![3, 5], anew: false };
         assert_eq!(ReviewSet::from_json(&set.to_json()), Some(set));
-        assert_eq!(ReviewSet::from_json(br#"{"send":false}"#), Some(ReviewSet { send: false, ids: Vec::new() }));
-        assert_eq!(ReviewSet::from_json(br#"{"send":true,"ids":[1,"x",-2,7]}"#), Some(ReviewSet { send: true, ids: vec![1, 7] }));
-        for bad in [r#"{"ids":[1]}"#, r#"{"send":1}"#, "{", ""] {
+        assert_eq!(ReviewSet::from_json(br#"{"send":false}"#), Some(ReviewSet { send: false, ids: Vec::new(), anew: false }));
+        assert_eq!(
+            ReviewSet::from_json(br#"{"send":true,"ids":[1,"x",-2,7]}"#),
+            Some(ReviewSet { send: true, ids: vec![1, 7], anew: false })
+        );
+        // 评审从头开始：只写 anew，send、ids 不算数
+        let anew = ReviewSet { send: true, ids: vec![1], anew: true };
+        assert_eq!(anew.to_json(), br#"{"anew": true}"#.to_vec());
+        assert_eq!(ReviewSet::from_json(&anew.to_json()), Some(ReviewSet { send: false, ids: Vec::new(), anew: true }));
+        assert_eq!(ReviewSet::from_json(br#"{"anew":false,"send":true}"#).map(|r| r.anew), Some(false));
+        for bad in [r#"{"ids":[1]}"#, r#"{"send":1}"#, r#"{"anew":1}"#, "{", ""] {
             assert_eq!(ReviewSet::from_json(bad.as_bytes()), None, "{bad}");
         }
     }
@@ -1374,7 +1418,10 @@ mod tests {
         assert_eq!(Status::from_json(&raw).map(|s| s.alias), Some("前端 重构".into()));
         // 并行评审等着定的意见：有才写，读的时候照样清理
         assert!(!st.to_json().contains("review"));
-        let r = Review { to: "ChatGPT".into(), n: 3, items: vec![(4, "a.rs 改错了".into()), (4, "漏了".into())] };
+        let r =
+            Review {
+                to: "ChatGPT".into(), n: 3, items: vec![(4, "a.rs 改错了".into()), (4, "漏了".into())], by: "Claude".into()
+            };
         let w = Status { review: Some(r.clone()), ..st.clone() };
         assert_eq!(Status::from_json(&w.to_json()), Some(w.clone()));
         // 无头的（远程启动的）记一笔，STATUS 里也有；不是的不写这一项（和以前的说明一样）

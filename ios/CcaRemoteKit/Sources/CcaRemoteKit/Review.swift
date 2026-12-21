@@ -5,9 +5,10 @@ import Foundation
 // 请的是哪个账号在 Status.swift 的 HostReviewer、HostToolReviewer。
 // 会话里等着定交不交的意见（REVIEW、REVIEW_SET、REVIEWED 帧，会话的说明里的 `review`）：Review、ReviewDecision
 
-/// 并行评审等着定交不交给会话里的模型的意见（宿主的 REVIEW 帧、会话的说明里的 `review`；辅助程序 local.rs 的 `Review`）：交给谁（会话里的模型：
-/// ChatGPT、Gemini）、一共几条、前几条（编号、头一行）。JSON `{"to":"ChatGPT","n":2,"items":[{"id":3,"text":"…"}]}`。只有 Codex、Antigravity 的会话有
-/// （Claude Code 的在它的终端里问）
+/// 并行评审（宿主的 REVIEW 帧、会话的说明里的 `review`；辅助程序 local.rs 的 `Review`）：等着定交不交给会话里的模型的意见——交给谁（会话里的模型：
+/// ChatGPT、Gemini）、一共几条、前几条（编号、头一行），和谁在评（`by`：开着评审就有，给「评审从头开始」）。
+/// JSON `{"to":"ChatGPT","n":2,"items":[{"id":3,"text":"…"}],"by":"Claude"}`。等着定的意见只有 Codex、Antigravity 的会话有（Claude Code 的在它的终端里问，
+/// `n` 总是 0）；旧版的宿主不说 `by`，没有等着定的时候什么都不说
 public struct Review: Sendable, Equatable {
     public struct Item: Sendable, Equatable, Identifiable {
         /// 意见的编号（定交不交时说的是哪几条：ReviewDecision.payload）
@@ -27,6 +28,8 @@ public struct Review: Sendable, Equatable {
     public let n: Int
     /// 前几条（最多 itemsMax 条）
     public let items: [Item]
+    /// 谁在评（ChatGPT、Gemini、Claude；一行、最多 toMax 个字）：开着评审的会话才有；nil 是旧版的宿主没说（只说等着定的）
+    public let by: String?
 
     /// 最多几条、每条最多几个字（辅助程序的 REVIEW_ITEMS、REVIEW_TEXT_MAX）；交给谁最多几个字、一共几条最多写多少
     public static let itemsMax = 4
@@ -35,16 +38,21 @@ public struct Review: Sendable, Equatable {
     static let nMax = 999
 
     /// 照宿主的规矩清理（和 local.rs 的 Review::from_dict 一样）：编号是负的不要，只要前 itemsMax 条，每条一行最多 textMax 个字，一共几条
-    /// 不比给的少；交给谁是空的、一条都没有的是 nil（没有等着的）
-    public init?(to: String, n: Int, items: [Item]) {
+    /// 不比给的少，谁在评一行最多 toMax 个字；交给谁是空的、一条都没有又没说谁在评的是 nil（没有等着的、没开评审）
+    public init?(to: String, n: Int, items: [Item], by: String? = nil) {
         let to = Self.line(to, Self.toMax)
         let items = items.prefix(Self.itemsMax).filter { $0.id >= 0 }.map { Item(id: $0.id, text: Self.line($0.text, Self.textMax)) }
         let n = max(min(max(n, 0), Self.nMax), items.count)
-        guard n > 0, !to.isEmpty else { return nil }
+        let by = by.map { Self.line($0, Self.toMax) }.flatMap { $0.isEmpty ? nil : $0 }
+        guard n > 0 || by != nil, !to.isEmpty else { return nil }
         self.to = to
         self.n = n
         self.items = items
+        self.by = by
     }
+
+    /// 有等着定交不交的意见（「交给 …」「不交」那一排）；n 是 0 的只是说开着评审（给「评审从头开始」）
+    public var pending: Bool { n > 0 }
 
     /// 说明里的、帧里的那个对象：不是对象、没有 to 的是 nil；items 里不是对象的、编号不是整数或是负的、没有 text 的那一条不要（只看前 itemsMax 项）
     init?(json: Any?) {
@@ -53,7 +61,7 @@ public struct Review: Sendable, Equatable {
             guard let it = x as? [String: Any], let id = jsonInt(it["id"]), id >= 0, let text = it["text"] as? String else { return nil }
             return Item(id: id, text: text)
         }
-        self.init(to: to, n: jsonInt(d["n"]) ?? 0, items: items)
+        self.init(to: to, n: jsonInt(d["n"]) ?? 0, items: items, by: d["by"] as? String)
     }
 
     /// REVIEW 帧的内容（JSON）；空的、解不开的是 nil（没有等着的了）
@@ -71,9 +79,9 @@ public struct Review: Sendable, Equatable {
     }
 }
 
-/// 定交不交的结果（宿主回的 REVIEWED，Attachment.decideReview）
+/// 定交不交的结果（宿主回的 REVIEWED，Attachment.decideReview；评审从头开始也照它回：Attachment.restartReview）
 public enum ReviewDecision: String, Sendable, Equatable {
-    /// 定下了
+    /// 定下了（评审从头开始：交给接收进程了，下一轮起一个新的对话）
     case ok
     /// 说的那几条已经不在等了（别处定过了，或者评审换了一轮）
     case stale
@@ -100,6 +108,9 @@ public enum ReviewDecision: String, Sendable, Equatable {
         let ids = ids.filter { $0 >= 0 && seen.insert($0).inserted }.prefix(64)
         return Bytes(utf8: "{\"send\":\(send),\"ids\":[" + ids.map(String.init).joined(separator: ",") + "]}")
     }
+
+    /// REVIEW_SET 的内容：评审从头开始（不带 send：不认它的宿主读不出来，回 off，不会当成「不交」）
+    static let anew = Bytes(utf8: "{\"anew\":true}")
 }
 
 /// 一次评审的结果（宿主的 outcome_of 给的一个字母；Mac App 的 ReviewResult）

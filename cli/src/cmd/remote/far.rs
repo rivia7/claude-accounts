@@ -333,7 +333,7 @@ pub fn row(f: &Far) -> String {
 
 /// 列表里一行的后面：并行评审有几条意见等着定交不交（`cca remote review 编号 pass|decline`）；没有是空的
 pub fn review_tail(r: Option<&Review>) -> String {
-    r.map(|r| format!("  评审有 {} 条意见等着定交不交给 {}", r.n, r.to)).unwrap_or_default()
+    r.filter(|r| r.pending()).map(|r| format!("  评审有 {} 条意见等着定交不交给 {}", r.n, r.to)).unwrap_or_default()
 }
 
 /// 列表里一行的编号后面：用户给会话起的别名（有才有）
@@ -775,7 +775,7 @@ mod tests {
         assert!(d.get("alias").is_none() && d.get("rename").is_none() && d.get("image").is_none(), "旧版的宿主：都不写");
         assert!(d.get("lan").is_none(), "局域网里没开端口：不写");
         // 并行评审等着定的意见：只给能操作的配对（按钮只给它们）；读的这头只看的不认
-        let waiting = Review { to: "ChatGPT".into(), n: 2, items: vec![(7, "a.rs 改错了".into())] };
+        let waiting = Review { to: "ChatGPT".into(), n: 2, items: vec![(7, "a.rs 改错了".into())], by: "Claude".into() };
         let r = Said { review: Some(waiting.clone()), ..Said::default() };
         let d = dir_doc(&meta, &r, Incoming::Control, None);
         assert_eq!(d.dict("review").and_then(|r| Review::from_dict(&r)), Some(waiting.clone()));
@@ -783,6 +783,11 @@ mod tests {
         assert!(dir_doc(&meta, &Said::default(), Incoming::Control, None).get("review").is_none(), "没有等着的：不写");
         assert_eq!(review_tail(Some(&waiting)), "  评审有 2 条意见等着定交不交给 ChatGPT");
         assert_eq!(review_tail(None), "");
+        // 开着评审、没有等着定的（n 是 0）：说明里照样有（给「评审从头开始」），列表那一行不说
+        let on = Review { n: 0, items: Vec::new(), ..waiting.clone() };
+        let d = dir_doc(&meta, &Said { review: Some(on.clone()), ..Said::default() }, Incoming::Control, None);
+        assert_eq!(d.dict("review").and_then(|r| Review::from_dict(&r)), Some(on.clone()));
+        assert_eq!(review_tail(Some(&on)), "");
         // 局域网里开着的地址：只看的也给；读的这头只认 IP:端口（最多 lan::MAX_ADDRS 个）
         let lan = Said { lan: vec!["192.168.1.20:52011".into(), "10.0.0.5:52012".into()], ..Said::default() };
         let d = dir_doc(&meta, &lan, Incoming::View, None);

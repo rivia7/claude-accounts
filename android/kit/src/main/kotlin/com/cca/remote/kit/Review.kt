@@ -5,9 +5,10 @@
 package com.cca.remote.kit
 
 /**
- * 并行评审等着定交不交给会话里的模型的意见（宿主的 REVIEW 帧、会话的说明里的 `review`；辅助程序 local.rs 的 `Review`）：交给谁（会话里的模型：
- * ChatGPT、Gemini）、一共几条、前几条（编号、头一行）。JSON `{"to":"ChatGPT","n":2,"items":[{"id":3,"text":"…"}]}`。只有 Codex、Antigravity 的会话有
- * （Claude Code 的在它的终端里问）。照着认的做出来用 of（Swift 的 init?(to:n:items:)）
+ * 并行评审（宿主的 REVIEW 帧、会话的说明里的 `review`；辅助程序 local.rs 的 `Review`）：等着定交不交给会话里的模型的意见——交给谁（会话里的模型：
+ * ChatGPT、Gemini）、一共几条、前几条（编号、头一行），和谁在评（`by`：开着评审就有，给「评审从头开始」）。
+ * JSON `{"to":"ChatGPT","n":2,"items":[{"id":3,"text":"…"}],"by":"Claude"}`。等着定的意见只有 Codex、Antigravity 的会话有（Claude Code 的在它的终端里问，
+ * `n` 总是 0）；旧版的宿主不说 `by`，没有等着定的时候什么都不说。照着认的做出来用 of（Swift 的 init?(to:n:items:by:)）
  */
 data class Review(
     /** 交给谁：会话里的模型（ChatGPT、Gemini；一行、最多 toMax 个字） */
@@ -16,6 +17,8 @@ data class Review(
     val n: Long,
     /** 前几条（最多 itemsMax 条） */
     val items: List<Item>,
+    /** 谁在评（ChatGPT、Gemini、Claude；一行、最多 toMax 个字）：开着评审的会话才有；null 是旧版的宿主没说（只说等着定的） */
+    val by: String? = null,
 ) {
     data class Item(
         /** 意见的编号（定交不交时说的是哪几条：ReviewDecision.payload） */
@@ -27,6 +30,9 @@ data class Review(
     /** 显示着的那几条的编号（定交不交时说的就是它们） */
     val ids: List<Long> get() = items.map { it.id }
 
+    /** 有等着定交不交的意见（「交给 …」「不交」那一排）；n 是 0 的只是说开着评审（给「评审从头开始」） */
+    val pending: Boolean get() = n > 0
+
     companion object {
         /** 最多几条、每条最多几个字（辅助程序的 REVIEW_ITEMS、REVIEW_TEXT_MAX）；交给谁最多几个字、一共几条最多写多少 */
         const val itemsMax = 4
@@ -36,14 +42,15 @@ data class Review(
 
         /**
          * 照宿主的规矩清理（和 local.rs 的 Review::from_dict 一样）：编号是负的不要，只要前 itemsMax 条，每条一行最多 textMax 个字，一共几条
-         * 不比给的少；交给谁是空的、一条都没有的是 null（没有等着的）
+         * 不比给的少，谁在评一行最多 toMax 个字；交给谁是空的、一条都没有又没说谁在评的是 null（没有等着的、没开评审）
          */
-        fun of(to: String, n: Long, items: List<Item>): Review? {
+        fun of(to: String, n: Long, items: List<Item>, by: String? = null): Review? {
             val who = line(to, toMax)
             val kept = items.take(itemsMax).filter { it.id >= 0 }.map { Item(it.id, line(it.text, textMax)) }
             val count = maxOf(minOf(maxOf(n, 0L), nMax), kept.size.toLong())
-            if (count <= 0 || who.isEmpty()) return null
-            return Review(who, count, kept)
+            val reviewer = by?.let { line(it, toMax) }?.takeIf { it.isNotEmpty() }
+            if ((count <= 0 && reviewer == null) || who.isEmpty()) return null
+            return Review(who, count, kept, reviewer)
         }
 
         /** 说明里的、帧里的那个对象：不是对象、没有 to 的是 null；items 里不是对象的、编号不是整数或是负的、没有 text 的那一条不要（只看前 itemsMax 项） */
@@ -56,7 +63,7 @@ data class Review(
                 val text = o["text"] as? String ?: return@mapNotNull null
                 Item(id, text)
             }
-            return of(to, jsonInt(d["n"]) ?: 0, items)
+            return of(to, jsonInt(d["n"]) ?: 0, items, d["by"] as? String)
         }
 
         /** REVIEW 帧的内容（JSON）；空的、解不开的是 null（没有等着的了） */
@@ -67,9 +74,9 @@ data class Review(
     }
 }
 
-/** 定交不交的结果（宿主回的 REVIEWED，Attachment.decideReview） */
+/** 定交不交的结果（宿主回的 REVIEWED，Attachment.decideReview；评审从头开始也照它回：Attachment.restartReview） */
 enum class ReviewDecision(val raw: String) {
-    /** 定下了 */
+    /** 定下了（评审从头开始：交给接收进程了，下一轮起一个新的对话） */
     Ok("ok"),
 
     /** 说的那几条已经不在等了（别处定过了，或者评审换了一轮） */
@@ -97,6 +104,9 @@ enum class ReviewDecision(val raw: String) {
         /** REVIEW_SET 的内容：`{"send":交不交,"ids":[编号…]}`（编号去掉负的、重复的，最多 64 个；空的是现在等着的全部） */
         fun payload(send: Boolean, ids: List<Long>): ByteArray =
             utf8("{\"send\":$send,\"ids\":[" + ids.filter { it >= 0 }.distinct().take(64).joinToString(",") + "]}")
+
+        /** REVIEW_SET 的内容：评审从头开始（不带 send：不认它的宿主读不出来，回 Off，不会当成「不交」） */
+        val anew: ByteArray get() = utf8("{\"anew\":true}")
     }
 }
 

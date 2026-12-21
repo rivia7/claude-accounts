@@ -118,6 +118,15 @@ struct TerminalMenu: View {
                     Label("一直显示按键条", systemImage: "rectangle.bottomthird.inset.filled")
                 }
             }
+            // 开着并行评审（宿主说了谁在评）：让它从头开始（Mac App 会话那一行、终端那一格的右键菜单里的同一项）
+            if session.canRestartReview, let by = session.review?.by {
+                Section {
+                    Button { session.restartReview() } label: {
+                        Label { Text(Texts.reviewAnew); Text(Texts.reviewAnewHint(by)) } icon: { Image(systemName: "arrow.counterclockwise") }
+                    }
+                    .disabled(session.reviewDeciding)
+                }
+            }
             Section {
                 Button { model.toggleTerminalFullScreen() } label: {
                     if model.terminalFullScreenShown {
@@ -159,7 +168,8 @@ struct TerminalMenu: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint(inDeck && model.terminals.count > 1 ? "快捷键、按键条、全屏显示、改成只看或可以操作、断开、拖动统计、换位置" : "快捷键、按键条、全屏显示、改成只看或可以操作、断开、拖动统计")
+        .accessibilityHint("快捷键、按键条、" + (session.canRestartReview ? Texts.reviewAnew + "、" : "") + "全屏显示、改成只看或可以操作、断开、拖动统计"
+                           + (inDeck && model.terminals.count > 1 ? "、换位置" : ""))
     }
 
     /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）
@@ -308,9 +318,10 @@ struct FullScreenControls: View {
     }
 }
 
-/// 并行评审等着定交不交的意见（宿主说的 REVIEW：Codex、Antigravity 的会话；Mac App 的 RemoteReviewStrip）：终端上面一排，说几条、等着定交不交给谁，
+/// 并行评审等着定交不交的意见（宿主说的 REVIEW，n 不是 0 的：Codex、Antigravity 的会话；Mac App 的 RemoteReviewStrip）：终端上面一排，说几条、等着定交不交给谁，
 /// 接着第一条（放不下的截掉）；能操作的右边「交给 ChatGPT」「不交」（定的是显示着的这几条，交的随会话的下一句话带去）。点了先灰着等宿主回话，回了在
-/// 这一排说一句、过几秒收起；只看的只有那一句、没有按钮。接着时才有（断着的时候不知道还在不在等）。不画框、不上色：和断了时那一句一个样子
+/// 这一排说一句、过几秒收起（终端菜单里的「评审从头开始」回的那一句也在这里说）；只看的只有那一句、没有按钮。接着时才有（断着的时候不知道还在不在等）。
+/// 不画框、不上色：和断了时那一句一个样子
 struct ReviewStrip: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let session: TerminalSession
@@ -324,7 +335,7 @@ struct ReviewStrip: View {
             }
             .modifier(StripLook(contrast: contrast))
             .accessibilityElement(children: .combine)
-        } else if let r = session.review, session.isOpen {
+        } else if let r = session.review, r.pending, session.isOpen {
             waiting(r)
                 .modifier(StripLook(contrast: contrast))
                 .accessibilityElement(children: .contain)

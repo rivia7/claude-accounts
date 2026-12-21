@@ -720,14 +720,16 @@ pub fn cmd_remote_rename(args: &[String]) -> R<()> {
     }
 }
 
-/// `remote-review 会话编号的前几位 pass|decline [意见的编号…]`：定一个 Codex、Antigravity 会话里并行评审等着的意见交不交给会话里的模型
-/// （远程会话里的按钮：Mac App 照 `remote list --json` 的 `review` 显示，按了跑它；手机上的在终端里直接发 `REVIEW_SET`）。这台机器上的经
-/// 宿主的 socket；别的机器上的经服务器（这台机器要能操作它：说明里有 `review` 才给），不用接进会话。编号是 `review.items[].id`
-/// （没写是现在等着的全部）。交的随会话的下一句话带去。stdout 一句话；退出码照 `remote-rename` 的，67 是没有等着定的意见（别处定过了、
-/// 这个会话没开评审、只让看），1 说了以后没回话、评审没有回应
+/// `remote-review 会话编号的前几位 pass|decline [意见的编号…] | new`：定一个 Codex、Antigravity 会话里并行评审等着的意见交不交给会话里的
+/// 模型，或者让一个会话（三种工具都行）的评审从头开始（`new`：它的对话不接着了，下一轮起一个新的）。远程会话里的按钮：Mac App 照
+/// `remote list --json` 的 `review` 显示（`n` 是等着定的几条，`by` 是谁在评），按了跑它；手机上的在终端里直接发 `REVIEW_SET`。这台机器上的
+/// 经宿主的 socket；别的机器上的经服务器（这台机器要能操作它：说明里有 `review` 才给），不用接进会话。编号是 `review.items[].id`
+/// （没写是现在等着的全部）。交的随会话的下一句话带去。stdout 一句话；退出码照 `remote-rename` 的，67 是没有等着定的意见、没开评审
+/// （别处定过了、只让看），1 说了以后没回话、评审没有回应
 pub fn cmd_remote_review(args: &[String]) -> R<()> {
     const USAGE: &str =
-        "用法：cca remote review 会话编号的前几位 pass|decline [意见的编号…]（pass 交给会话里的模型，decline 不交）";
+        "用法：cca remote review 会话编号的前几位 pass|decline [意见的编号…] | new（pass 交给会话里的模型，decline 不交，\
+                         new 让评审从头开始）";
     let usage = || {
         crate::err!("{USAGE}");
         exit(EXIT_USAGE)
@@ -736,26 +738,33 @@ pub fn cmd_remote_review(args: &[String]) -> R<()> {
     if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return usage();
     }
-    let send = match verb.as_str() {
-        "pass" => true,
-        "decline" => false,
+    let (send, anew) = match verb.as_str() {
+        "pass" => (true, false),
+        "decline" => (false, false),
+        "new" if ids.is_empty() => (false, true),
         _ => return usage(),
     };
     let Some(ids) = ids.iter().map(|s| s.parse::<i64>().ok().filter(|n| *n >= 0)).collect::<Option<Vec<i64>>>() else {
         return usage();
     };
     let all = peers::load();
-    let (target, srv) = match pick_for(Some(prefix), &all, "定", "cca remote review 编号 pass|decline")? {
+    let (target, srv) = match pick_for(Some(prefix), &all, "定", "cca remote review 编号 pass|decline|new")? {
         Ok(t) => t,
         Err(code) => return exit(code),
     };
     let none = || {
-        crate::err!("这个会话没有等着定的评审意见（定过了，或者没开并行评审）");
+        if anew {
+            crate::err!("这个会话没开并行评审");
+        } else {
+            crate::err!("这个会话没有等着定的评审意见（定过了，或者没开并行评审）");
+        }
         exit(EXIT_CANT)
     };
+    // 「评审从头开始」要开着评审（说了谁在评）；「交给 …」「不交」要有等着定的
+    let fits = |r: &&local::Review| if anew { !r.by.is_empty() } else { r.pending() };
     let (mut wire, to) = match &target {
         Target::Near(s) => {
-            let Some(r) = &s.review else { return none() };
+            let Some(r) = s.review.as_ref().filter(fits) else { return none() };
             let conn = local::connect(&local::dir(), &format!("{}.sock", local::short(&s.meta.sid))).and_then(Conn::new);
             let Ok(conn) = conn else {
                 crate::err!("连不上这个会话（它可能刚结束）");
@@ -768,7 +777,7 @@ pub fn cmd_remote_review(args: &[String]) -> R<()> {
                 crate::err!("「{}」只让这台机器看这个会话，定不了评审的意见", f.peer);
                 return exit(EXIT_CANT);
             }
-            let Some(r) = &f.review else { return none() };
+            let Some(r) = f.review.as_ref().filter(fits) else { return none() };
             let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
             let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
                 crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
@@ -783,10 +792,14 @@ pub fn cmd_remote_review(args: &[String]) -> R<()> {
             }
         }
     };
-    wire.send(&local::frame(local::REVIEW_SET, &local::ReviewSet { send, ids }.to_json()));
+    wire.send(&local::frame(local::REVIEW_SET, &local::ReviewSet { send, ids, anew }.to_json()));
     let got = wait_for(&mut wire, local::REVIEWED, 15.0);
     wire.close();
     match got.and_then(|b| b.first().copied()) {
+        Some(local::REVIEW_OK) if anew => {
+            crate::out!("评审从头开始：下一轮评审起一个新的对话，先给它看这个会话到现在的记录和它以前提过的几条");
+            Ok(())
+        }
         Some(local::REVIEW_OK) if send => {
             crate::out!("评审的意见定了交给 {to}：随下一句话带去");
             Ok(())

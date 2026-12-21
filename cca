@@ -7636,14 +7636,15 @@ cmd_remote() {
 			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }   # 和 die 一样说，退出码照辅助程序的
 			if [ -n "$out" ]; then okay "会话 ${2:0:8} 的别名改成了「${out}」"; gui_done remote_updated "已改名"
 			else okay "会话 ${2:0:8} 的别名去掉了"; gui_done remote_updated "已去掉别名"; fi ;;
-		review)   # 定 Codex、Antigravity 会话里并行评审等着的意见交不交给会话里的模型（远程会话里的按钮；docs/dev/review.md「远程会话里的按钮」）。
-			        # 找会话、交给宿主都在辅助程序（remote-review：退出码照 remote-rename 的，67 是没有等着定的）；stdout 是那一句
-			[ $# -ge 3 ] || die "用法：cca remote review 会话编号 pass|decline [意见的编号…]（pass 交给会话里的模型，decline 不交）"
+		review)   # 定 Codex、Antigravity 会话里并行评审等着的意见交不交给会话里的模型，或者让一个会话的评审从头开始（new，三种工具的都行；
+			        # 远程会话里的按钮、菜单；docs/dev/review.md「远程会话里的按钮」）。找会话、交给宿主都在辅助程序（remote-review：退出码照
+			        # remote-rename 的，67 是没有等着定的、没开评审）；stdout 是那一句
+			[ $# -ge 3 ] || die "用法：cca remote review 会话编号 pass|decline [意见的编号…] | new（pass 交给会话里的模型，decline 不交，new 让评审从头开始）"
 			shift
 			out=$(py remote-review "$@" 2>&1); rc=$?   # 成了只有 stdout 那一行，没成只有 stderr 的原因
 			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }
 			okay "$out"; gui_done remote_updated "$out" ;;
-		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|review 会话编号 pass|decline|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|review 会话编号 pass|decline|new|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
 	esac
 }
 
@@ -12206,9 +12207,11 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              不了你的项目，命令不联网），有问题的在会话里显示出来。Claude Code 的会话里输入框上面按 1 交给 Claude、
                              按 2 不交（都没按的你发下一句话时问一句；开头写 +评审 的不问就交），在会话里输入 /reviewer 接着问它、
                              /reviewer --model 模型 换它用的模型；Codex、agy 的会话里下一句话开头写 +评审 才交给 ChatGPT、Gemini
-                             （cca App、手机上接着会话时点按钮），不写就不交。状态栏里有它用的模型、账号和上一轮的结果。每一轮的对话会
-                             发给评审的那一家，用那个账号的额度。默认用 opus high、gpt-6.3-astra xhigh Fast、gemini-4-carbon high
-                             （只换模型这几样时不用写账号，写 default 是改回默认的）。不写是看现在的；以后启动的会话才有
+                             （cca App、手机上接着会话时点按钮），不写就不交。要它从头开始（它的对话不接着了，下一轮起一个新的）：
+                             Claude Code 的会话里输入 /reviewer --new，Codex、agy 的会话里一句话开头写 +重开评审（cca App、手机上
+                             接着会话时在菜单里）。状态栏里有它用的模型、账号和上一轮的结果。每一轮的对话会发给评审的那一家，用那个
+                             账号的额度。默认用 opus high、gpt-6.3-astra xhigh Fast、gemini-4-carbon high（只换模型这几样时不用写
+                             账号，写 default 是改回默认的）。不写是看现在的；以后启动的会话才有
   cca [codex|agy] reviewer off
                              关掉这种工具的会话的并行评审：开着的会话也不再评审
   cca reviewer log [--json]  评审过的会话（三种工具的，30 天）：各自请过谁、每一轮有没有问题
@@ -12471,9 +12474,10 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              给会话起个别名（这台机器上的、配对过的机器上能操作的都行；各处的列表、cca App、手机上都照它
                              显示，会话结束就没了）。别名写 "" 是去掉。接着别的机器上的会话时，Ctrl+V 贴的是这台机器剪贴板
                              里的图片，拖进终端的图片文件也贴过去
-  cca remote review 编号 pass|decline
+  cca remote review 编号 pass|decline|new
                              Codex、Antigravity 的会话里并行评审有等着定的意见时：pass 交给会话里的模型（随下一句话带去），
-                             decline 不交（cca App、手机上接着会话时点按钮也一样）。cca remote list 里写着哪个会话有
+                             decline 不交（cca App、手机上接着会话时点按钮也一样）。cca remote list 里写着哪个会话有。new 让
+                             一个会话（三种工具的都行）的评审从头开始：它的对话不接着了，下一轮起一个新的
   cca remote pair | join    两台机器配对：要被接入的那台 pair（显示配对码），另一台 join（输入）。之后 join 的那台能经
                              Team 的服务器接入 pair 的那台上的会话（两头之间加密，服务器看不到内容）。每个 Team 的账号的
                              会话走这个 Team 自己的服务器中转，别的账号（自己的、第三方 API 的）走加入的第一个 Team 的。

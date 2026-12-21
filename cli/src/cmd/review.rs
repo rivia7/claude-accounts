@@ -448,6 +448,25 @@ pub fn marked(said: &str) -> bool {
     s.starts_with(MARK) || s.starts_with("＋评审")
 }
 
+/// 让评审从头开始的记号：Codex、agy 的会话里一句话开头写它（Claude Code 的会话是 `/reviewer --new`，`ANEW_FLAG`）。它的那个对话不接着了，
+/// 下一轮起一个新的（serve.rs 的 `anew`）
+pub const ANEW_MARK: &str = "+重开评审";
+
+/// `/reviewer --new`：Claude Code 的会话里让评审从头开始
+pub const ANEW_FLAG: &str = "--new";
+
+/// 这句话开头（前面的空白不算）写了让评审从头开始的记号没有：全角的「＋」也认
+pub fn anew_marked(said: &str) -> bool {
+    let s = said.trim_start();
+    s.starts_with(ANEW_MARK) || s.starts_with("＋重开评审")
+}
+
+/// 去掉开头的记号（交评审的、让评审从头开始的，全角的「＋」也认）：记录里不留它们，是给 cca 的
+pub fn unmarked(said: &str) -> &str {
+    let s = said.trim();
+    [MARK, "＋评审", ANEW_MARK, "＋重开评审"].iter().find_map(|m| s.strip_prefix(m)).map_or(s, str::trim_start)
+}
+
 /// 并行评审关着时说的（`/reviewer` 问它、换模型）
 const OFF: &str = "并行评审关着：先用 cca reviewer 选一个账号";
 /// 接收进程里等 `sync.lock` 最多几秒：别的命令拿着它的时候，别让整个接收进程卡住
@@ -496,6 +515,7 @@ fn knobs_hint(p: &Picked) -> String {
     let fast = if p.tool.has_fast { " --fast on|off" } else { "" };
     let usual = Knobs::usual(p.tool, p.api.is_some()).text(&p.own);
     out.push(format!("换：/reviewer --model 模型 --effort 强度{fast}，写 default 改回默认的（{usual}）"));
+    out.push(format!("评审从头开始（它的对话不接着了，下一轮起一个新的）：/reviewer {ANEW_FLAG}"));
     out.join("\n")
 }
 
@@ -861,6 +881,18 @@ mod tests {
         }
         for s in ["评审", "看看 +评审", "+ 评审", "", "+评"] {
             assert!(!marked(s), "{s:?}");
+        }
+        // 让评审从头开始的记号：一样要在开头；和交评审的那个互不相认
+        for s in ["+重开评审", "  ＋重开评审 接着改"] {
+            assert!(anew_marked(s) && !marked(s), "{s:?}");
+        }
+        for s in ["+评审", "重开评审", "再 +重开评审", "+重开"] {
+            assert!(!anew_marked(s), "{s:?}");
+        }
+        // 记录里去掉开头的记号（两种、全角半角）
+        for (s, want) in [("+评审 看看", "看看"), ("＋重开评审\n改一下", "改一下"), ("＋评审", ""), ("看看 +评审", "看看 +评审")]
+        {
+            assert_eq!(unmarked(s), want, "{s:?}");
         }
     }
 

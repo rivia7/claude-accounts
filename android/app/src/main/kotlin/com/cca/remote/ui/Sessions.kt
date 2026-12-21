@@ -624,7 +624,7 @@ internal fun SessionRow(
                 }
                 // 并行评审有意见等着定交不交（Codex、Antigravity 的会话，能操作的配对才有：会话的说明里的 review；Mac App 会话那一行底下的那一排）：
                 // 接进去在终端上面定
-                s.info.review?.let { r ->
+                s.info.review?.takeIf { it.pending }?.let { r ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         GlyphIcon(Glyph.Bubble, tint = palette.secondary, size = 14.dp)
                         Text(Texts.reviewWaiting(r.n, r.to), style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
