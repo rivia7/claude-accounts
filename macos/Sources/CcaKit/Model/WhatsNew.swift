@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.1", title: "账号的浏览器用完自动存到云端，一页看所有账号的浏览器", points: [
+            .init(symbol: "icloud.and.arrow.up",
+                  text: "有云端备份的账号，浏览器用完自动存到云端，一直开着的每小时存一次；在另一台 Mac 上打开前先换上最新的一份。两台同时用过的以管理员的设备为准，登录着的不会被没登录的换掉；只换 Cookie、站点存储和书签。"),
+            .init(symbol: "list.bullet.rectangle",
+                  text: "侧栏新加「浏览器」一页：每个账号的浏览器是什么样的电脑、上次备份，行上直接改机型和系统、开关自动同步，「全部备份并同步」一次备份所有账号。网站看到的电脑也写着 macOS 的版本，不想同步的账号在「更多」里关掉。"),
+            .init(symbol: "person.3",
+                  text: "手机经远程管理也能改，手机的 App 要更新。Team 里管理员的设备都要更新，更新以后成员的设备才认得出哪几台是管理员的。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0", title: "账号能用独立浏览器，Claude Code 每做完一轮能请别的账号评审", points: [
             .init(symbol: "globe",
                   text: "账号能换成独立浏览器 CCA-Chromium，网站看到的始终是同一台电脑：在账号页「浏览器」的「更多」里换，免费版给 3 个账号用，不用注册。没换的照旧用 Google Chrome。"),

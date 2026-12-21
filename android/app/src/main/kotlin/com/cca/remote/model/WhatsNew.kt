@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.1",
+            title = "一页看电脑上所有账号的浏览器",
+            points = listOf(
+                CardPoint(Glyph.Board, "电脑名字右边的「⋯」、账号页「浏览器」一节的「更多」里新加「所有账号的浏览器」：每个账号的浏览器是什么样的电脑、上次备份，行上直接改机型和系统、开关自动同步，「全部备份并同步」一次备份所有账号。改的、备份的要电脑允许这台手机远程管理。"),
+                CardPoint(Glyph.Cloud, "账号页「浏览器」一节写着网站看到的电脑是哪一版 macOS；有云端备份的，上次备份下面写着自动同步开着没有、上次为什么没存上。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.1：从这一版起，有云端备份的账号，浏览器用完自动存到云端，另一台 Mac 打开前先换上最新的一份，两台同时用过的以管理员的设备为准。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.0",
             title = "在手机上换评审的账号，指定浏览器的机型和系统",
             points = listOf(
