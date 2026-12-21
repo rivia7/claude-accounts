@@ -24,6 +24,8 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var cloud: BrowserCloud?
     /// 用哪一版 CCA-Chromium、跟不跟着自动更新；用 Google Chrome 的、还打不开的、旧版 cca 没有这一项：nil
     var kernel: BrowserKernel?
+    /// 用完自动和 Team 的云端同步（cca 4.1.1 起）：云端存得上的（`cloud` 是 `save`）才有；别的、旧版 cca 没有这一项：nil
+    var sync: BrowserSync?
     /// 打得开了没有、还差哪一步（安装引导）；旧版 cca 没有这一项：nil（照 `can_why.web` 提示）
     var setup: BrowserSetup?
     /// 用着这台 Mac 上的 Google Chrome、能换成独立浏览器：差哪一步、怎么换（同 `setup` 的样子）；别的是 nil
@@ -38,7 +40,7 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var backups: [BrowserBackup]
 
     enum CodingKeys: String, CodingKey {
-        case id, chip, device, from, used, keep, backups, setup, config, kind, offer, cloud, kernel
+        case id, chip, device, from, used, keep, backups, setup, config, kind, offer, cloud, kernel, sync
         case createdEpoch = "created_epoch"
         case cloudSyncedEpoch = "cloud_synced_epoch"
         case teamProfile = "team_profile"
@@ -56,6 +58,7 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
         // 4.1.0 的几个测试版没有这一项：启用了的都能存
         cloud = c.contains(.cloud) ? c.string(.cloud).flatMap(BrowserCloud.init) : teamProfile ? .save : nil
         kernel = c.lossy(BrowserKernel.self, .kernel)
+        sync = c.lossy(BrowserSync.self, .sync)
         kind = c.lossy(BrowserKind.self, .kind)
         setup = c.lossy(BrowserSetup.self, .setup)
         offer = c.lossy(BrowserSetup.self, .offer)
@@ -97,6 +100,49 @@ struct BrowserKernel: Decodable, Sendable, Equatable {
         version = c.string(.version) ?? ""
         auto = c.bool(.auto) ?? true
         newer = c.string(.newer).flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
+/// 账号的浏览器和 Team 的云端自动同步（`browser.sync`，cca 4.1.1 起；docs/dev/browser.md「自动同步」）：退出浏览器后存上去，打开前换上别的设备存的新一份
+struct BrowserSync: Decodable, Sendable, Equatable {
+    /// 在这台 Mac 上开着（默认）。关了的只在用户自己按「存到云端」「从云端恢复…」时才动（`cca [codex|agy] browser sync on|off KEY`）
+    var auto: Bool
+    /// 用过、还没存上去
+    var pending: Bool
+    /// 上一次为什么没存；存上了、关着的、还没存过的是 nil
+    var note: BrowserSyncNote?
+
+    enum CodingKeys: String, CodingKey { case auto, pending, note }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        auto = c.bool(.auto) ?? true
+        pending = c.bool(.pending) ?? false
+        note = c.lossy(BrowserSyncNote.self, .note)
+    }
+}
+
+/// 自动同步上一次为什么没存（`browser.sync.note`）
+struct BrowserSyncNote: Decodable, Sendable, Equatable {
+    /// `newer`（浏览器开着时云端有了新的一份）、`behind`（别的设备存的为准）、`logged_out`（这里退出了登录）、4.1 的 `browser_*`（没网、太大这些）
+    var code: String
+    /// 给人看的一句话（cca 写好的，原样显示）
+    var why: String
+    var atEpoch: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case code, why
+        case atEpoch = "at_epoch"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let why = c.string(.why), !why.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "note without why"))
+        }
+        self.why = why
+        code = c.string(.code) ?? ""
+        atEpoch = c.double(.atEpoch)
     }
 }
 

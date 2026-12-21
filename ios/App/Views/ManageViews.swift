@@ -2,7 +2,7 @@ import CcaRemoteKit
 import SwiftUI
 
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（电脑上的 cca App「远程会话」页的「允许远程管理」），手机上
-// 请电脑马上刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度。都在电脑上运行 cca 的同一条命令（Mac App 里点的那几样），
+// 请电脑马上刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、备份和同步账号的浏览器……都在电脑上运行 cca 的同一条命令（Mac App 里点的那几样），
 // 要先同意的（重置额度）照电脑上的 cca 问的那几句在手机上问；结果在底下的提示里说（AppModel.manage）
 
 /// 一节标题右边的一个操作（Mac App 的 SectionAction：刷新用量、刷新折合金额；一行信息右边的「重置额度…」也是它）：电脑正在做这一样时
@@ -41,11 +41,12 @@ struct ManageAction: View {
 /// 一台电脑的标题右边的「⋯」（那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到的账号）、
 /// 统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
 /// 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的
-/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）、判别器（多账号协作的偏好表：那台电脑上的 cca 能开协作时）、模型检测的阈值（设置里「模型检测」那几项：每种工具一个子菜单）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）、判别器（多账号协作的偏好表：那台电脑上的 cca 能开协作时）、模型检测的阈值（设置里「模型检测」那几项：每种工具一个子菜单）、会话限制、并行评审；总览上最下面是「所有账号的浏览器」（Mac App 侧栏的「浏览器」：
+/// 推进去一页，BrowsersView）。现在请不了时各项灰着（打开一页的那一项除外），最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
 struct MachineMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
-    /// 调整哪个工具的账号的顺序（总览上正在看的那个）；nil 是不放这一项
+    /// 调整哪个工具的账号的顺序（总览上正在看的那个）；nil 是不在总览上：不放这一项和「所有账号的浏览器」
     var reorderTool: String?
 
     var body: some View {
@@ -181,6 +182,14 @@ struct MachineMenu: View {
                 }
             }
             .disabled(blocked != nil)
+            if reorderTool != nil, model.canOpenBrowsers(peer) {
+                // 只是打开一页：电脑暂时请不了时也看得到
+                Section {
+                    Button { model.openBrowsers(on: peer) } label: {
+                        Label { Text(Texts.browsersTitle); Text("机型、系统和云端同步") } icon: { Image(systemName: "list.bullet.rectangle") }
+                    }
+                }
+            }
         } label: {
             Group {
                 if running != nil {

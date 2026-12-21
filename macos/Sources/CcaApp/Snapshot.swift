@@ -135,6 +135,10 @@ enum Snapshot {
                 m.officeLayout = .compact
                 m.selection = .office
             },
+            // 所有账号的浏览器：网站看到的是什么样的电脑、上次备份和自动同步
+            Scene(name: "browsers") { m in
+                m.selection = .browsers
+            },
             Scene(name: "client-updates") { m in
                 m.selection = .clientUpdates
             },

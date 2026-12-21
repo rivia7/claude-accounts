@@ -1059,6 +1059,15 @@ case "$*" in
 	"codex browser kernel auto on bob@example.com")
 		ev '{"v":1,"ev":"fail","code":"browser_config_none","message":"bob@example.com 用的是 Google Chrome，它由 Google 更新"}'
 		exit 1 ;;
+	"browser sync off alice(alice@example.com)")
+		ev '{"v":1,"ev":"result","code":"browser_sync","tool":"claude","key":"alice(alice@example.com)","message":"alice(alice@example.com) 的浏览器在这台 Mac 上不自动同步：要存、要取回时自己来（cca browser push / pull）"}'
+		exit 0 ;;
+	"browser sync on --all claude:alice(alice@example.com) codex:bob@example.com")
+		ev '{"v":1,"ev":"fail","code":"browser_no_cloud","message":"没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才有自动同步"}'
+		exit 1 ;;
+	"browser backup --all claude:alice(alice@example.com) codex:bob@example.com")
+		ev '{"v":1,"ev":"result","code":"browser_backup_all","tool":"claude","key":null,"message":"备份好了 2 个账号的浏览器，1 个在云端也有了"}'
+		exit 0 ;;
 	"browser config own alice(alice@example.com)")
 		ev '{"v":1,"ev":"fail","code":"browser_config_none","message":"这台 Mac 没有 alice(alice@example.com) 自己原来的配置：它一直用的就是现在这一份"}'
 		exit 1 ;;

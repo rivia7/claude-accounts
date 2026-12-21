@@ -8,11 +8,12 @@
 //!
 //! `CCA-Chromium` 下 Cookie 由钥匙串托管的 256-bit 主密钥（`cookies.rs`）加密成 `v11`/`v10` SQLite 行：跨 Mac 导出与导入全程纯离线
 //! 重加密（零 CDP 进程），一并带上书签、Local Storage、IndexedDB、Session Storage 与固定指纹；用本机 Google Chrome 的账号走无界面的 Chrome
-//! （`cdp.rs`）。两种浏览器之间换的时候搬登录状态在 `switch.rs`。
+//! （`cdp.rs`）。两种浏览器之间换的时候搬登录状态在 `switch.rs`，Team 的云端备份在 `cloud.rs`，用完自动存、打开前换上新的在 `sync.rs`。
 //!
 //! 没做成时 stdout 是一行 `原因码\t原因`、退出码 1（bash 的 `browser_fail` 把原因码当 `FAIL_CODE`）。
 
 pub mod cdp;
+pub mod cloud;
 pub mod config;
 pub mod cookies;
 pub mod hold;
@@ -22,9 +23,10 @@ pub mod license;
 pub mod pack;
 pub mod setup;
 pub mod switch;
+pub mod sync;
 
-use super::team::commercial::{resolve_in, AccountBrowserAccess};
-use super::team::plans::{label_of, Paint};
+use super::team::commercial::resolve_in;
+use super::team::plans::Paint;
 use super::{arity, Cmd};
 use crate::core::base::{Lock, RO};
 use crate::core::model::{acct_id, adir, parse_key};
@@ -41,6 +43,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("browser-data", cmd_browser_data),
     Cmd::all("browser-kernel", kernel::cmd_browser_kernel),
     Cmd::all("browser-setup", setup::cmd_browser_setup),
+    Cmd::all("browser-sync", sync::cmd_browser_sync),
 ];
 
 /// 资料的记录（账号目录里）
@@ -58,10 +61,36 @@ const FILE_MAX: u64 = 512 << 20;
 /// 导出时 Local Storage 一共最多多大
 const FILES_MAX: u64 = 256 << 20;
 
-/// 没做成：stdout 一行 `原因码\t原因`，退出码 1
+/// 没做成的：（原因码，给人看的原因）
+pub type Why = (String, String);
+
+thread_local! {
+    /// 在 `caught` 里面时（外面一层的 Some）没做成的原因记在这里
+    static CAUGHT: std::cell::RefCell<Option<Option<Why>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 没做成：stdout 一行 `原因码\t原因`，退出码 1；在 `caught` 里面的交给它，不打出来
 fn refuse<T>(code: &str, msg: impl AsRef<str>) -> R<T> {
-    out!("{code}\t{}", msg.as_ref().replace(['\t', '\n'], " "));
+    let msg = msg.as_ref().replace(['\t', '\n'], " ");
+    let kept = CAUGHT.with(|c| c.borrow_mut().as_mut().map(|slot| *slot = Some((code.to_string(), msg.clone()))).is_some());
+    if !kept {
+        out!("{code}\t{msg}");
+    }
     exit(1)
+}
+
+/// 跑一段会 `refuse` 的，没做成的把原因拿回来、接着往下走（自动同步：哪一步没做成都不能挡着打开浏览器）。读写文件出的错也算没做成；
+/// 被信号打断的照旧往上传
+fn caught<T>(f: impl FnOnce() -> R<T>) -> R<Result<T, Why>> {
+    let outer = CAUGHT.with(|c| c.replace(Some(None)));
+    let got = f();
+    let why = CAUGHT.with(|c| c.replace(outer)).flatten();
+    match (got, why) {
+        (Ok(x), _) => Ok(Ok(x)),
+        (Err(Fail::Exit(_)), Some(why)) => Ok(Err(why)),
+        (Err(e @ Fail::Exit(_)), None) => Err(e),
+        (Err(e), _) => Ok(Err(("browser_failed".into(), e.to_string().replace(['\t', '\n'], " ")))),
+    }
 }
 
 fn id_ok(s: &str) -> bool {
@@ -494,9 +523,9 @@ pub fn fresh_prefs(data: &Dict) {
 
 // ---- 导出、导入与旧 Chrome Cookie 自动迁移 ----
 
-/// 导出带上的文件：书签、Local Storage、Session Storage、IndexedDB（跳过锁和日志）。浏览历史、二进制缓存、保存的密码不带
-fn export_files(live: &str) -> R<Vec<(String, Vec<u8>)>> {
-    let mut out = Vec::new();
+/// 导出、云端同步带上的文件，一个个交给 `take`（写进导出文件的路径、磁盘上的路径、多大）：书签、Local Storage、Session Storage、IndexedDB
+/// （跳过锁和日志）。浏览历史、二进制缓存、保存的密码不带
+fn each_file(live: &str, mut take: impl FnMut(String, &str, u64) -> R<()>) -> R<()> {
     let mut total = 0u64;
     let mut take = |rel: String, p: &str| -> R<()> {
         let m = std::fs::symlink_metadata(p)?;
@@ -507,8 +536,7 @@ fn export_files(live: &str) -> R<Vec<(String, Vec<u8>)>> {
         if total > FILES_MAX {
             return refuse("browser_big", format!("这个账号浏览器里的站点存储太大了（超过 {}），没导出", size_text(FILES_MAX)));
         }
-        out.push((rel, std::fs::read(p)?));
-        Ok(())
+        take(rel, p, m.len())
     };
     let bm = path::join_all(&[live, "Default", "Bookmarks"]);
     if path::lexists(&bm) {
@@ -551,7 +579,7 @@ fn export_files(live: &str) -> R<Vec<(String, Vec<u8>)>> {
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// LevelDB / 存储文件名：数据、清单、CURRENT 这些；锁（LOCK）和日志（LOG、LOG.old）不要
@@ -653,26 +681,39 @@ fn read_cookies(chrome: &str, udd: &str, log: &str) -> R<(String, Vec<Dict>)> {
 }
 
 /// 收集这个账号要导出/同步到云端的浏览器资料明文载荷：离线明文 Cookie（含 CHIPS）、书签、Local Storage、IndexedDB、
-/// Session Storage 与固定硬件指纹。调用前先核对浏览器已关闭
+/// Session Storage 与固定硬件指纹。先核对浏览器已关闭
 fn collect_export_payload(key: &str) -> R<(Dict, usize, usize)> {
+    let live = path::join(&adir(key), "chrome");
+    if cookies::resolve_cookies_db_path(&live, false)?.is_some() {
+        need_closed(&live)?;
+    }
+    collect_from(key, &live, true)
+}
+
+/// 同上，从 src 里读：现在的资料目录（浏览器关着），或者刚拷出来的那一份（`sync.rs` 的 `snapshot`，浏览器又开了也不碍事）。
+/// ask：登录状态还是 Google Chrome 存的、这个账号下次打开时才搬到独立浏览器的（Apple 芯片的 Mac 上给了名额、还没用它打开过）时，能不能起一个
+/// 无界面的 Google Chrome 来读；后台自动存的不起。Intel 的 Mac 上用的就是 Google Chrome，照常请它读
+fn collect_from(key: &str, src: &str, ask: bool) -> R<(Dict, usize, usize)> {
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
-    let Some(jar) = cookies::resolve_cookies_db_path(&live, false)? else {
+    let Some(jar) = cookies::resolve_cookies_db_path(src, false)? else {
         return refuse("browser_empty", format!("{} 的浏览器里还没有登录状态（没有 Cookie），没什么可导出的", name_now()));
     };
-    need_closed(&live)?;
-
     let (_, active) = browser_now(key)?;
     // 独立浏览器存的离线读得出来（钥匙串里是 cca 自己的主密钥），Google Chrome 存的要请它自己读
-    let (offline, opaque) = if cookies::is_sqlite_file(&jar) { cookies::extract_cookies(&live)? } else { (Vec::new(), 1) };
-    let (version, got) = if !offline.is_empty() || opaque == 0 {
+    let (offline, opaque) = if cookies::is_sqlite_file(&jar) { cookies::extract_cookies(src)? } else { (Vec::new(), 1) };
+    let ours = last_kernel(&live) == kernel::KernelKind::CcaChromium.id();
+    let moving = !ours && active.as_ref().map_or(kernel::host_arch() != "x86_64", |b| b.kind == kernel::KernelKind::CcaChromium);
+    let (version, got) = if opaque == 0 || (ours && !offline.is_empty()) {
         (active.map_or_else(|| "CCA-Chromium".to_string(), |b| format!("{}/{}", b.kind.label(), b.version)), offline)
+    } else if moving && !ask {
+        return refuse("no_chrome", "登录状态还是 Google Chrome 存的，用独立浏览器打开一次就搬过来、接着同步");
     } else if let Some(sys) = kernel::detect_system_chrome() {
         let work = Work::new(&acc)?;
         let udd = work.at("udd");
         copy_cookie_db_to_work(&jar, &udd)?;
         read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?
-    } else if last_kernel(&live) != kernel::KernelKind::CcaChromium.id() {
+    } else if !ours {
         return refuse("no_chrome", "登录状态是 Google Chrome 存的，要装着它才读得出来：装上再来一次");
     } else {
         (String::new(), Vec::new())
@@ -683,7 +724,11 @@ fn collect_export_payload(key: &str) -> R<(Dict, usize, usize)> {
         return refuse("browser_empty", format!("没读出 {} 的 Cookie（还没登录过，或者这台 Mac 的钥匙串打不开）", name_now()));
     }
     let rec = ensure_record(key)?;
-    let files = export_files(&live)?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    each_file(src, |rel, p, _| {
+        files.push((rel, std::fs::read(p)?));
+        Ok(())
+    })?;
     let (alias, email) = parse_key(key);
     let n_cookies = cookies.len();
     let n_files = files.len();
@@ -810,21 +855,45 @@ fn read_payload(file: &str, pass: &[u8]) -> R<Dict> {
     open_payload_bytes(&data, pass, file)
 }
 
-/// 导入：
+/// 怎么换上一份
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    /// 整份换掉（导入的文件、自己点的从云端恢复）：编号、硬件配置跟着那一份走。带着现在的为什么要备份
+    Whole(&'static str),
+    /// 只换登录状态、站点存储和书签，历史、设置、扩展、缓存和硬件配置还是这台的（自动同步）。现在的要先备份的带着为什么
+    Over(Option<&'static str>),
+}
+
+/// 备份时跳过的那几样（缓存、能再下载的组件）从 src 挪进 dst：换上以后不用重新下载。在 swap_in 前面做，断了也只是少了缓存
+fn keep_skipped(src: &str, dst: &str) -> R<()> {
+    for name in fs::listdir_sorted(src)? {
+        let (s, d) = (path::join(src, &name), path::join(dst, &name));
+        if !std::fs::symlink_metadata(&s).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        if !skip_dir(&name) {
+            if path::isdir(&d) {
+                keep_skipped(&s, &d)?;
+            }
+        } else if !path::lexists(&d) {
+            std::fs::rename(&s, &d)?;
+        }
+    }
+    Ok(())
+}
+
+/// 导入（`Fit`：整份换掉，还是只换跟着同步的那几样）：
 /// - 启用了独立浏览器的：在临时目录纯离线把 Cookie 用这台 Mac 钥匙串主密钥加密写进 SQLite `Default/Cookies`（`v11`），离线读回核对；
 /// - 用本机 Google Chrome 的：经无界面 Chrome 写进去，再起一遍核对；
 ///
-/// 然后放进书签、Local Storage、IndexedDB、Session Storage，恢复固定的资料编号与硬件指纹身份，现在的资料先自动备份一份再换上。
+/// 然后放进书签、Local Storage、IndexedDB、Session Storage，该备份的先备份现在的，再换上。整份换的恢复固定的资料编号与硬件指纹身份。
 /// 返回 `(写进去的 Cookie 数, 过期没写的, 没收下的, 自动备份)`
-fn import(key: &str, d: &Dict) -> R<(usize, usize, usize, Option<Backup>)> {
-    import_with_auto(key, d, "import")
-}
-
-fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, usize, usize, Option<Backup>)> {
+fn put_in(key: &str, d: &Dict, how: Fit) -> R<(usize, usize, usize, Option<Backup>)> {
     let (dedicated, active) = browser_now(key)?;
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
     need_closed(&live)?;
+    let had = has_content(&live);
 
     // 用独立浏览器的离线写，装没装都行；用 Google Chrome 的（Intel 的 Mac 上启用了独立浏览器的也是）要它自己写
     let chrome = match &active {
@@ -904,11 +973,28 @@ fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, us
         }
     }
 
-    // 3. 新的资料目录：Cookie、书签、Local Storage、IndexedDB、Session Storage
+    // 3. 新的资料目录：Cookie、书签、Local Storage、IndexedDB、Session Storage。只换这几样的先把现在的拷过来、去掉它们
     let jar = path::join_all(&[&udd, "Default", "Cookies"]);
     let new = work.at("new");
     makedirs_mode(&path::join(&new, "Default"), 0o700)?;
     fs::chmod(&new, 0o700)?;
+    let over = had && matches!(how, Fit::Over(_));
+    if over {
+        clone_tree(&live, &new, true)?;
+        for rel in ["Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm", "Bookmarks", "Bookmarks.bak"] {
+            for p in [path::join_all(&[&new, "Default", rel]), path::join_all(&[&new, "Default", "Network", rel])] {
+                if path::lexists(&p) {
+                    std::fs::remove_file(&p)?;
+                }
+            }
+        }
+        for rel in ["Local Storage", "Session Storage", "IndexedDB"] {
+            let p = path::join_all(&[&new, "Default", rel]);
+            if path::lexists(&p) {
+                fs::rmtree(&p)?;
+            }
+        }
+    }
     if set > 0 {
         std::fs::rename(&jar, path::join_all(&[&new, "Default", "Cookies"]))?;
         for suf in ["-journal", "-wal"] {
@@ -925,15 +1011,25 @@ fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, us
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?.write_all(bytes)?;
     }
-    // 4. 现在的先备份一份，换上
+    // 4. 现在的先备份一份（要的话），换上
     let _lock = Lock::acquire()?;
-    let auto = make_backup(key, Some(auto_tag), None)?.map(|(b, _)| b);
+    let auto = match how {
+        Fit::Whole(why) | Fit::Over(Some(why)) => make_backup(key, Some(why), None)?.map(|(b, _)| b),
+        Fit::Over(None) => None,
+    };
+    if over {
+        keep_skipped(&live, &new)?;
+    }
     swap_in(&acc, &new)?;
     after_swap(key)?;
     if let Some(b) = &active {
         let _ = identity::reconcile_profile_dir_on_kernel_change(&live, b.kind.id(), &b.version, &b.chromium_version);
     }
-    // 5. 记录：编号与固定的硬件指纹跟着这份资料走，记下从哪来的
+    // 5. 记录：编号与固定的硬件指纹跟着这份资料走，记下从哪来的。只换那几样的还是这台的；这台还没用过的换上的就是整份，
+    //    已经跟着 Team 定的配置的不换配置
+    if over {
+        return Ok((set, expired, refused, auto));
+    }
     let rec = ensure_record(key)?;
     if let Some(p) = d.dict("profile") {
         if let Some(id) = p.str("id").filter(|i| id_ok(i)) {
@@ -944,7 +1040,8 @@ fn import_with_auto(key: &str, d: &Dict, auto_tag: &'static str) -> R<(usize, us
                 }
             }
         }
-        if let Some(fp) = p.dict("fingerprint").and_then(|fp| identity::valid_fingerprint(&fp)) {
+        let theirs = p.dict("fingerprint").and_then(|fp| identity::valid_fingerprint(&fp));
+        if let Some(fp) = theirs.filter(|_| matches!(how, Fit::Whole(_)) || !config::follows_team(&rec)) {
             if let Some(b) = &active {
                 identity::reconcile_fingerprint_for_kernel_version(&fp, &b.chromium_version);
             }
@@ -973,197 +1070,6 @@ fn auto_text(a: Option<&str>) -> &'static str {
     }
 }
 
-/// 能不能存到云端：付费的套餐才有云端备份，到期了的存不上新的。取回、看有哪几份不看这个：以前存的是用户自己的
-fn need_cloud_plan(a: &AccountBrowserAccess) -> R<()> {
-    let Some(g) = a.grant.as_ref().filter(|g| !g.saves_cloud_at(time() as i64)) else { return Ok(()) };
-    let (why, how) = if g.has_cloud() {
-        (format!("「{}」的 {} 套餐到期了，云端存不上新的（以前存的还取得回来）", a.team_name, label_of(&g.plan)), "续上")
-    } else {
-        (format!("「{}」是免费版，没有云端备份（这台 Mac 上的备份照常能用）", a.team_name), "换成付费的套餐")
-    };
-    let next = if a.admin {
-        format!("{how}就能存：cca team upgrade {}", &a.tid[..8])
-    } else {
-        format!("要存的话，请它的管理员{how}")
-    };
-    refuse("browser_no_cloud", format!("{why}：{next}"))
-}
-
-fn require_cloud_access(email: &str) -> R<(AccountBrowserAccess, Dict)> {
-    let access = match resolve_in(&super::team::commercial::all_team_browser_views(), t(), email) {
-        Ok(Some(a)) => a,
-        Ok(None) => {
-            return refuse(
-                "browser_no_cloud",
-                format!("{} 还用不了云端：云端备份只给启用了独立浏览器的账号（cca browser setup）", name_now()),
-            )
-        }
-        Err((_, why)) => return refuse("browser_quota", why),
-    };
-    if access.endpoint.is_empty() {
-        return refuse("browser_no_cloud", format!("「{}」是离线激活的，没有云端：联网再激活一次就有", access.team_name));
-    }
-    let (Some(grant), Some(roster), Some(seat)) = (&access.grant, &access.roster, &access.seat) else {
-        return refuse(
-            "browser_no_cloud",
-            format!("这台设备在「{}」里的凭证不完整：先运行 cca team sync 同步一次", access.team_name),
-        );
-    };
-    let meta = dict! {
-        "tid" => access.tid.as_str(),
-        "pid" => access.pid.as_str(),
-        "grant" => grant.to_dict(),
-        "roster" => roster.to_dict(),
-        "seat" => seat.to_dict(),
-    };
-    if let Some(adm) = load_quiet(&crate::core::team::team_path(&access.tid, "admins.json")).and_then(|v| v.as_dict()) {
-        meta.set("admins", adm);
-    }
-    Ok((access, meta))
-}
-
-fn record_cloud_sync(key: &str, rev: &str, cookies_n: usize, bytes_n: u64, dir: &str) -> R<()> {
-    let rec = ensure_record(key)?;
-    rec.set(
-        "cloud",
-        dict! {
-            "at" => time().floor(),
-            "rev" => rev,
-            "cookies" => cookies_n as i64,
-            "size" => bytes_n as i64,
-            "dir" => dir,
-        },
-    );
-    save_json(&path::join(&adir(key), RECORD), &V::Dict(rec), Some(0o600), false)
-}
-
-fn cloud_push(key: &str, email: &str) -> R<()> {
-    let (access, meta) = require_cloud_access(email)?;
-    need_cloud_plan(&access)?;
-    let Some(k_bytes) = crate::py::hash::from_hex(&access.key_hex).filter(|b| b.len() == 32) else {
-        return refuse("browser_team_key", "这台设备拿到的密钥不对：先运行 cca team sync 同步一次");
-    };
-    let mut k32 = [0u8; 32];
-    k32.copy_from_slice(&k_bytes);
-    let (payload, n_cookies, n_files) = collect_export_payload(key)?;
-    let sealed =
-        pack::seal_team(&access.tid, &access.pid, access.key_epoch, &k32, json::dumps(&V::Dict(payload), json::LINE).as_bytes())?;
-    if let Some(g) = &access.grant {
-        if (sealed.len() as i64) > g.vault_max_bytes {
-            return refuse(
-                "browser_big",
-                format!(
-                    "这份资料加密以后有 {}，比套餐里云端一份的上限（{}）大：删掉一些站点数据，或者升级套餐",
-                    size_text(sealed.len() as u64),
-                    size_text(g.vault_max_bytes as u64)
-                ),
-            );
-        }
-    }
-    let rel = format!("v1/vault/{}/{}/put", access.tid, access.pid);
-    let (code, body) = super::team::commercial::commercial_raw(
-        "POST",
-        &access.endpoint,
-        &access.pins,
-        &rel,
-        &access.id_key_path,
-        &meta,
-        Some(&sealed),
-        45,
-    )?;
-    let reply = std::str::from_utf8(&body).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()).unwrap_or_default();
-    if code != 200 {
-        let msg = reply.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("云端同步失败（HTTP {code}）"));
-        let err_code = match code {
-            402 if reply.str("error").as_deref() == Some("no_cloud") => "browser_no_cloud",
-            402 => "browser_quota",
-            413 => "browser_big",
-            _ => "browser_cloud",
-        };
-        return refuse(err_code, msg);
-    }
-    let rev = reply.str("version").map(|s| s.to_string()).unwrap_or_else(|| "latest".into());
-    record_cloud_sync(key, &rev, n_cookies, sealed.len() as u64, "push")?;
-    out!("{}\n{rev}\n{n_cookies}\n{n_files}\n{}", access.team_name, size_text(sealed.len() as u64));
-    Ok(())
-}
-
-fn cloud_pull(key: &str, email: &str, version_sel: &str) -> R<()> {
-    let (access, meta) = require_cloud_access(email)?;
-    let live = path::join(&adir(key), "chrome");
-    need_closed(&live)?;
-    if !version_sel.is_empty() && version_sel != "latest" {
-        meta.set("version", version_sel);
-    }
-    let rel = format!("v1/vault/{}/{}/get", access.tid, access.pid);
-    let (code, body) = super::team::commercial::commercial_raw(
-        "POST",
-        &access.endpoint,
-        &access.pins,
-        &rel,
-        &access.id_key_path,
-        &meta,
-        Some(&[]),
-        45,
-    )?;
-    if code != 200 {
-        let reply = std::str::from_utf8(&body).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()).unwrap_or_default();
-        let msg = reply.str("message").map(|s| s.to_string()).unwrap_or_else(|| {
-            if code == 404 {
-                format!(
-                    "{} 在 Team「{}」云端还没有上传过浏览器备份（先在已登录的设备上运行 cca browser push）",
-                    name_now(),
-                    access.team_name
-                )
-            } else {
-                format!("云端拉取失败（HTTP {code}）")
-            }
-        });
-        let err_code = match code {
-            404 => "browser_none",
-            402 => "browser_quota",
-            _ => "browser_cloud",
-        };
-        return refuse(err_code, msg);
-    }
-    let d = open_payload_bytes(&body, b"", "云端加密备份")?;
-    let tool = d.str("tool").unwrap_or_default();
-    if &*tool != t().name {
-        return refuse("browser_mismatch", format!("云端的这一份是 {tool} 账号的，不是 {} 账号的", t().label));
-    }
-    let theirs = d.str("email").unwrap_or_default().to_lowercase();
-    if email.is_empty() || theirs != email.to_lowercase() {
-        return refuse("browser_mismatch", format!("云端的这一份是 {theirs} 的，不是 {} 的", name_now()));
-    }
-    let from_dev = d.str("device").map(|s| s.to_string()).unwrap_or_default();
-    let made = d.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
-    let (set, expired, refused, auto) = import_with_auto(key, &d, "pull")?;
-    record_cloud_sync(key, if version_sel.is_empty() { "latest" } else { version_sel }, set, body.len() as u64, "pull")?;
-    out!("{}\n{from_dev}\n{made}\n{set}\n{expired}\n{refused}\n{}", access.team_name, auto.map_or(String::new(), |a| a.id));
-    Ok(())
-}
-
-fn cloud_versions(email: &str) -> R<()> {
-    let (access, meta) = require_cloud_access(email)?;
-    let rel = format!("v1/vault/{}/{}/versions", access.tid, access.pid);
-    let (code, j) =
-        super::team::commercial::commercial_post(&access.endpoint, &access.pins, &rel, Some(&access.id_key_path), &meta, 20)?;
-    if code != 200 {
-        let msg = j.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("查询云端备份版本失败（HTTP {code}）"));
-        return refuse(if code == 402 { "browser_quota" } else { "browser_cloud" }, msg);
-    }
-    out!("{}\n{}", access.team_name, access.pid);
-    for item in j.list("versions").unwrap_or_default().items() {
-        let Some(v) = item.as_dict() else { continue };
-        let vid = v.str("version").map(|s| s.to_string()).unwrap_or_default();
-        let at = v.get("at").and_then(|x| x.as_num()).map(when).unwrap_or_default();
-        let size = size_text(v.get("size").and_then(|x| x.as_int()).unwrap_or(0).max(0) as u64);
-        let dev = v.str("dev").map(|s| s.to_string()).unwrap_or_else(|| "-".into());
-        out!("{vid}\t{at}\t{size}\t{dev}");
-    }
-    Ok(())
-}
-
 /// `cca [codex|agy] browser [账号]`：能不能用（还差哪一步）、这份资料的记录、硬件配置和备份
 fn status(key: &str, paint: Paint) -> R<()> {
     let acc = adir(key);
@@ -1175,6 +1081,7 @@ fn status(key: &str, paint: Paint) -> R<()> {
     let opens = env.opens(tool, &email);
     let chrome = opens.is_some_and(|b| b.kind == kernel::KernelKind::SystemChrome);
     let rec = record_of(&acc);
+    let access = resolve_in(&env.views, tool, &email).ok().flatten();
     let shown = crate::py::text::sh_quote(&name_now());
     // 用本机的 Google Chrome 的没有固定的配置
     let cfg = if chrome {
@@ -1210,6 +1117,9 @@ fn status(key: &str, paint: Paint) -> R<()> {
                 let dir = if c.str("dir").as_deref() == Some("pull") { "拉取" } else { "上传" };
                 let rev = c.str("rev").map(|s| s.to_string()).unwrap_or_else(|| "latest".into());
                 out!("  云端同步  {at} 最近一次{dir}（版本 {rev}）");
+            }
+            if let Some(line) = sync::line(&acc, rec.as_ref(), access.as_ref(), &format!("{} browser sync", tool.cmd), &shown) {
+                out!("  自动同步  {line}");
             }
         }
         None => {
@@ -1258,17 +1168,6 @@ fn status(key: &str, paint: Paint) -> R<()> {
     Ok(())
 }
 
-/// Team 的云端备份，这个账号现在用得了哪些：`save` 存得上、也取得回来；`load` 只能取回以前存的（套餐到期了；免费版没有云端，
-/// 换成它以前存过的也算）；没有的是空的
-fn cloud_of(a: &AccountBrowserAccess, synced: bool) -> &'static str {
-    match &a.grant {
-        Some(g) if a.endpoint.is_empty() || !(g.has_cloud() || synced) => "",
-        Some(g) if g.saves_cloud_at(time() as i64) => "save",
-        Some(_) => "load",
-        None => "",
-    }
-}
-
 /// `_gui state` 账号的 `browser`（PROTOCOL 2.2）：只读，不建记录。env 是几个账号共用的一份（Team、内核、机型的名字）
 pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
     let acc = dir_of(tool, key);
@@ -1294,7 +1193,7 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
         .map_or(V::None, |x| V::Int(x.floor() as i64));
     let (_, email) = parse_key(key);
     let access = resolve_in(&env.views, tool, &email).ok().flatten();
-    let cloud = access.as_ref().map_or("", |a| cloud_of(a, !matches!(cloud_epoch, V::None)));
+    let cloud = access.as_ref().map_or("", |a| cloud::of(a, !matches!(cloud_epoch, V::None)));
     let opens = env.opens(tool, &email);
     let ours = opens.filter(|b| b.kind == kernel::KernelKind::CcaChromium);
     let switch = setup::of(env, Some(tool), &email);
@@ -1314,6 +1213,8 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
         "cloud_synced_epoch" => cloud_epoch,
         "team_profile" => access.is_some(),
         "cloud" => if cloud.is_empty() { V::None } else { V::from(cloud) },
+        // 用完自动存到云端、打开前换上新的：存得了云端的才有
+        "sync" => if cloud == "save" { sync::state_view(&acc, rec.as_ref()) } else { V::None },
         // 还打不开时差哪一步（装内核、给账号启用……）；打得开的是 ready
         "setup" => if opens.is_some() { setup::ready_doc(&switch) } else { switch.doc() },
         // 用着本机的 Google Chrome、能换成独立浏览器：同 setup 的样子
@@ -1486,6 +1387,8 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
             clone_tree(&path::join_all(&[&backups_dir(&acc), &b.id, "profile"]), &new, true)?;
             swap_in(&acc, &new)?;
             after_swap(key)?;
+            drop(_lock);
+            sync::touched(key)?;
             out!("{}\n{}\n{}", b.id, when(b.at), auto.map_or(String::new(), |(a, _)| a.id));
             Ok(())
         }
@@ -1514,9 +1417,9 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
             out!("{}\n{cookies}\n{files}\n{}\n{team_name}", path::abspath(file), size_text(size));
             Ok(())
         }
-        "push" => cloud_push(key, &email),
-        "pull" => cloud_pull(key, &email, super::arg(args, 2, "latest")),
-        "cloud" => cloud_versions(&email),
+        "push" => cloud::push(key, &email),
+        "pull" => cloud::pull(key, &email, super::arg(args, 2, "latest")),
+        "cloud" => cloud::list(&email),
         "export" => {
             let file = super::arg(args, 2, "");
             let force = match super::arg(args, 3, "") {
@@ -1548,7 +1451,8 @@ pub fn cmd_browser_data(args: &[String]) -> R<()> {
             if email.is_empty() || theirs != email.to_lowercase() {
                 return refuse("browser_mismatch", format!("这份是 {theirs} 的浏览器资料，不是 {} 的", name_now()));
             }
-            let (set, expired, refused, auto) = import(key, &d)?;
+            let (set, expired, refused, auto) = put_in(key, &d, Fit::Whole("import"))?;
+            sync::touched(key)?;
             out!("{set}\n{expired}\n{refused}\n{}", auto.map_or(String::new(), |a| a.id));
             Ok(())
         }

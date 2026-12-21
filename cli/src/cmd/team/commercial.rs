@@ -718,11 +718,30 @@ pub fn doc_browser_problems(doc: &Dict) -> Vec<String> {
     out
 }
 
-/// 在管理员发布前为已登记公钥的设备补齐（或刷新）`seat` 缓存，使 `build_doc` 保持纯函数与摘要稳定
+/// `browser_service` 里管理员的设备的名单（在 Team 里的编号）：跟着配置发给每台设备
+const LEAD: &str = "lead";
+
+/// 管理员的设备：建 Team 的那台（n 是 0）和给了管理员身份的
+fn lead_of(a: &Dict) -> V {
+    let admins = a.dict("admins").unwrap_or_default();
+    let devs = a.dict("devices").unwrap_or_default();
+    let first = |d: &V| d.as_dict().and_then(|d| d.get("n")).and_then(|n| n.as_int()) == Some(0);
+    let mut out: Vec<String> =
+        devs.items().iter().filter(|(dev, d)| first(d) || admins.has(dev)).map(|(dev, _)| dev.to_string()).collect();
+    out.sort();
+    V::List(str_list(&out))
+}
+
+/// 名单还没写进配置、管理员换过了：要发布一次
+pub fn lead_due(a: &Dict) -> bool {
+    let bs = a.dict("config").and_then(|c| c.dict("browser_service"));
+    bs.is_some_and(|b| !b.get(LEAD).is_some_and(|l| l.py_eq(&lead_of(a))))
+}
+
+/// 在管理员发布前为已登记公钥的设备补齐（或刷新）`seat` 缓存，使 `build_doc` 保持纯函数与摘要稳定；管理员的设备的名单也在这里写好
 pub fn ensure_device_seats(t: &Team, a: &Dict, signer: &Signer) -> R<()> {
-    if a.dict("config").and_then(|c| c.dict("browser_service")).is_none() {
-        return Ok(());
-    }
+    let Some(bs) = a.dict("config").and_then(|c| c.dict("browser_service")) else { return Ok(()) };
+    bs.set(LEAD, lead_of(a));
     let epoch = a.get("admins_epoch").and_then(|e| e.as_int()).unwrap_or(0);
     let devs = a.dict("devices").unwrap_or_default();
     for (dev_id, row) in devs.items() {
@@ -1062,6 +1081,15 @@ pub struct AccountBrowserAccess {
     pub seat: Option<MemberSeat>,
     /// 这台设备管得了这个 Team
     pub admin: bool,
+    /// 管理员的设备（在 Team 里的编号）：两台设备同时用了这个账号的浏览器时以它们的为准（browser/sync.rs）
+    pub lead: Vec<String>,
+}
+
+impl AccountBrowserAccess {
+    /// 这台设备是不是管理员的。管理员的 cca 还没发布过名单的（旧的）只知道自己是不是
+    pub fn leads(&self, dev: &str) -> bool {
+        self.lead.iter().any(|d| d == dev) || (self.admin && self.seat.as_ref().is_some_and(|s| s.dev == dev))
+    }
 }
 
 /// 查找某个 `(tool, email)` 归属的 Team 浏览器视图（优先按 `policy_sources` 匹配已同步 Team，再匹配单机未挂载本地 Team）。
@@ -1240,6 +1268,12 @@ pub fn resolve_in(views: &[TeamBrowserView], tool: &Tool, email: &str) -> Result
         roster: view.roster.clone(),
         seat: view.seat.clone(),
         admin,
+        lead: view
+            .doc
+            .dict("browser_service")
+            .and_then(|b| b.list(LEAD))
+            .map(|l| l.items().iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default(),
     }))
 }
 
@@ -1918,6 +1952,7 @@ fn redeemed_line(kind: &str, g: &PlanGrant, later: &[(String, i64)]) -> String {
 /// - `redeem <Team>`：兑换激活码（从 stdin 读）
 /// - `owner <Team> [--plan pro|max|ultra] [--owner-key <私钥>]`：维护者直签
 /// - `bundle <Team>`：离线激活，stdin 是 `commercial-issue bundle` 的 JSON
+/// - `lead`：后台那一趟：管理员的设备的名单还没发过的补发（`admin::publish_lead_due`），stdout 不说什么
 /// - `refresh [Team]`：开过付款页、还没等到结果的问一问（`pay::settle`）；付费的和授权网关对一遍（续费、换档、退款记在它那头）。变了就换上、发布，
 ///   stdout 一行一个变了的 Team 的编号。写了 Team 的现在就问；没写的是后台那一趟，套餐各个 Team 到时候（`check_due`）才问，不说哪里没成
 ///
@@ -1932,6 +1967,9 @@ pub fn cmd_team_activate(args: &[String]) -> R<()> {
     };
     if mode == "refresh" && rest.is_empty() {
         return refresh_due();
+    }
+    if mode == "lead" && rest.is_empty() {
+        return admin::publish_lead_due();
     }
     if matches!(mode.as_str(), "show" | "status" | "refresh") {
         let t = match find_team(rest.first().map(String::as_str)) {

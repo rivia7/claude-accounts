@@ -779,6 +779,9 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
             check("\(n) 云端、内核、指定机型和系统只有启用了独立浏览器的才有；停在旧版的才说这台 Mac 上更新的是哪一版",
                   !b.usesChrome || (b.cloud == nil && b.kernel == nil) , "\(b.cloud?.rawValue ?? "-")")
             check("\(n) browser 的 cloud、kernel、config.pick 都认得", isNull(rb["cloud"]) || b.cloud != nil || rb["cloud"] as? String == "zz_future_value")
+            if rb["sync"] != nil {
+                check("\(n) 自动同步只有云端存得上的才有；关着的不说上次为什么没存", (b.sync != nil) == (b.cloud == .save) && (b.sync?.auto != false || b.sync?.note == nil))
+            }
             if let k = b.kernel {
                 check("\(n) browser.kernel 有版本；跟着自动更新的没有「更新的一版」", !k.version.isEmpty && (!k.auto || k.newer == nil) && k.newer != k.version, "\(k)")
             }

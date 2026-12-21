@@ -375,6 +375,21 @@ pub fn used(acc: &str) -> bool {
         && last_kernel(&live) != KernelKind::SystemChrome.id()
 }
 
+/// 网站看到的是什么样的电脑：正在用的那一份；还没打开过的是第一次打开会用的（Team 定的）。都没有的是 None
+pub fn computer(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, models: &Dict) -> Option<Hardware> {
+    let first = state_of(rec, used(acc), team) == State::First;
+    let fp = match team.filter(|_| first) {
+        Some(c) => Some(c.fp.clone()),
+        None => rec.and_then(|r| r.dict("fingerprint")).filter(|fp| seed_of(fp).is_some()),
+    };
+    fp.map(|fp| Hardware::of(&fp, models))
+}
+
+/// 用的就是 Team 定的那一份（`take` 写的记号）
+pub fn follows_team(rec: &Dict) -> bool {
+    rec.dict("cfg").is_some_and(|m| m.str("src").as_deref() == Some("team"))
+}
+
 /// 把 Team 的那一份写进记录。keep：把这台自己原来的留着（能换回来）
 fn take(rec: &Dict, team: &TeamConfig, keep: bool) {
     if keep {

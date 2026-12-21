@@ -1750,6 +1750,23 @@ fn grants_text(g: &V) -> String {
     }
 }
 
+/// `py team-activate lead`（后台那一趟，bash 的 `team_bg_sync`）：浏览器服务的配置里管理员的设备的名单（`browser_service.lead`）没发过、
+/// 和现在的不一样的，管理员的设备补发一次。以前的 cca 建的 Team 升级以后都是这样：不补的话成员的设备认不出哪几台是管理员的，两台同时用了
+/// 一个账号的浏览器时两边各说各的（browser/sync.rs）。不是管理员的、没到时候的什么都不做；没发成的下一趟再来
+pub fn publish_lead_due() -> R<()> {
+    let due = |a: &Dict| a.dict("config").is_some_and(|c| c.dict("browser_service").is_some()) && super::commercial::lead_due(a);
+    for t in crate::core::team::teams() {
+        if !(t.role == Role::Admin || t.coadmin()) || !admin_load(&t).is_ok_and(|a| due(&a)) {
+            continue;
+        }
+        let (t, a, _lk) = admin_of(&t.id)?;
+        if due(&a) {
+            let _ = publish(&t, &a, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// py team-devices Team [--json]：这个 Team 的设备（先和服务器对一遍，见 reconcile）。--json：{"version": 1, "kind": "team_devices",
 /// "team": 编号, "alias_lock": 别名锁定着没有, "mail_forwarders": 给每个账号信任的转发中转（没有是 []）, "account_forwarders":
 /// {邮箱: [域名…]}（单独给某几个账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个账号设了
@@ -1769,9 +1786,10 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
         Ok(r) => r,
         Err(why) => return fail("server", &why),
     };
-    // 浏览器服务：有的设备还没有席位、有的账号还没定浏览器配置（升级到这一版以后第一次打开）：补上、发一次
+    // 浏览器服务：有的设备还没有席位、有的账号还没定浏览器配置、还没说哪几台是管理员的设备（升级到这一版以后第一次打开）：补上、发一次
     if a.dict("config").is_some_and(|c| c.dict("browser_service").is_some())
         && (a.dict("config").is_some_and(|c| super::browserconf::missing(&c))
+            || super::commercial::lead_due(&a)
             || a.dict("devices").unwrap_or_default().items().into_iter().any(|(_, v)| {
                 v.as_dict().is_some_and(|d| {
                     d.str("state").as_deref() == Some("joined") && d.str("pub").is_some() && d.dict("seat").is_none()

@@ -1115,6 +1115,20 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(said().contains("\nbrowser kernel auto off alice(alice@example.com) |grant= |"), "{}", said());
     let got = ask(obj! { "v" => 1, "op" => "browser_kernel", "a" => bob.as_str(), "on" => true });
     assert_eq!(refused(&got), ("browser_config_none".to_string(), true), "{got}");
+    // 和云端自动同步（cca browser sync on|off 账号 | --all 看得到的那几个）、一键备份（cca browser backup --all 看得到的那几个）：不用同意，
+    // 做完把 cca 说的那句交给手机
+    let got = ask(obj! { "v" => 1, "op" => "browser_sync", "a" => alice.as_str(), "on" => false });
+    assert!(ok(&got) && got["text"].str().starts_with("alice(alice) 的浏览器在这台 Mac 上不自动同步"), "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "browser_sync", "on" => true })), ("browser_no_cloud".to_string(), true));
+    let got = ask(obj! { "v" => 1, "op" => "browser_backup_all" });
+    assert!(ok(&got) && got["text"].str() == "备份好了 2 个账号的浏览器，1 个在云端也有了", "{got}");
+    for want in [
+        "\nbrowser sync off alice(alice@example.com) |grant= |",
+        "\nbrowser sync on --all claude:alice(alice@example.com) codex:bob@example.com |grant= |",
+        "\nbrowser backup --all claude:alice(alice@example.com) codex:bob@example.com |grant= |",
+    ] {
+        assert!(said().contains(want), "{want}：{}", said());
+    }
     // 不做的：Claude 账号重置不了；不是这几个账号（排序的不是现在看得到的那几个）；看不懂的；同一台手机太勤
     let before = said();
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => alice.as_str() })), ("unsupported".to_string(), true));

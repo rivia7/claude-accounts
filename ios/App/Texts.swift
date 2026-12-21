@@ -699,6 +699,8 @@ enum Texts {
         case .browserConfig: return "换浏览器的配置"
         case .browserPick: return "指定浏览器的机型和系统"
         case .browserKernel(_, let on): return on ? "打开自动更新内核" : "关掉自动更新内核"
+        case .browserSync(_, let on): return on ? "打开浏览器的自动同步" : "关掉浏览器的自动同步"
+        case .browserBackupAll: return "备份所有账号的浏览器"
         case .relayUse: return "换中转"
         case .relayPrefer: return "换成优先用这个 Team 的中转"
         case .relaySpeed: return "测速"
@@ -778,6 +780,12 @@ enum Texts {
         case .browserKernel(_, let on):
             // cca 说的那句（停在哪一版、下次打开用哪一版）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? (on ? "\(who)的浏览器跟着自动更新内核" : "\(who)的浏览器停在现在这一版内核"))
+        case .browserSync(let a, let on):
+            // cca 说的那句（谁的、以后怎么同步，一起的是几个账号）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? (a == nil ? "账号的浏览器" : "\(who)的浏览器") + (on ? "和云端自动同步" : "不自动同步了"))
+        case .browserBackupAll:
+            // cca 说的那句（备份好了几个、几个在云端也有了、几个开着的先跳过了）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "用过的浏览器都备份好了")
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs:
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -816,6 +824,7 @@ enum Texts {
             if case .browserConfig = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserPick = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserKernel = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
+            if case .browserSync = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .reviewer = op { return "这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）" }
             return "这个账号不能\(what)"
         case "alias_no_team":
@@ -841,6 +850,9 @@ enum Texts {
             if case .browserKernel = op { return nonEmpty(text) ?? "这个账号用的是电脑上的 Google Chrome，列表已刷新" }
             return "电脑上已没有能换的配置，列表已刷新"
         case "browser_config_bad": return nonEmpty(text) ?? "电脑上不能换成这个机型和系统，列表已刷新"
+        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份时有的账号没备份成（别的备份好了）：cca 说的那句
+        case "browser_no_cloud": return nonEmpty(text) ?? "存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步"
+        case "browser_backup_part": return nonEmpty(text) ?? "有的账号没备份成，请在电脑上查看"
         case "relay_gone": return "Team 已没有这个中转，列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
@@ -905,6 +917,7 @@ enum Texts {
     static let browserBackingUp = "正在备份…"
     static let browserRestoring = "正在恢复…"
     static let browserSwitching = "正在换配置…"
+    static let browserSavingAll = "正在备份并同步…"
 
     /// 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep；service 只有 cca 4.1.0 的几个测试版有）；怎么做在下面那一句
     static func browserNeed(_ step: String) -> String {
@@ -918,7 +931,7 @@ enum Texts {
 
     static let browserNeedNote = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
 
-    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3」（Mac 的 browserComputer）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，
+    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3 · macOS 15.6.1」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，
     /// 还没打开过的说什么时候定
     static func browserComputer(_ b: AccountBrowser) -> String { b.hardware ?? b.chip ?? "第一次打开时定下来" }
 
@@ -959,6 +972,44 @@ enum Texts {
     static func browserBackedUp(_ b: AccountBrowser, now: Double) -> String? {
         guard let at = [b.backups.first?.atEpoch, b.cloudEpoch].compactMap({ $0 }).max() else { return nil }
         return "上次备份：" + pastTime(at, now: now) + (at == b.cloudEpoch ? "，在云端" : "，在电脑上")
+    }
+
+    /// 和云端自动同步（账号的 browser 的 sync）的开关、它的说明，菜单里那一项下面的一行
+    static let browserSyncTitle = "自动同步到云端"
+    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以 Team 管理员的设备为准。"
+    static let browserSyncShort = "退出后存上去，打开前换上别的设备存的"
+
+    /// 「上次备份」下面那句：自动同步现在怎么样（Mac 的 browserSyncNote；为什么没存上是电脑上的 cca 写好的，原样显示）；存不了云端的（没有 sync）是 nil
+    static func browserSyncNote(_ b: AccountBrowser) -> String? {
+        guard let s = b.sync else { return nil }
+        guard s.on else { return "自动同步关着" }
+        return s.why.map { "上次没存：" + $0 } ?? "自动同步开着"
+    }
+
+    /// 一台电脑上所有账号的浏览器那一页（Mac App 侧栏的「浏览器」）：菜单里打开它的那一项
+    static let browsersTitle = "所有账号的浏览器"
+
+    /// 那一页一行里的小字（Mac 的 browsersNote）：上次备份；自动同步有话要说的接在后面（开着、关着看旁边的开关）
+    static func browsersNote(_ b: AccountBrowser, now: Double) -> String {
+        let last = browserBackedUp(b, now: now)
+        guard b.used || last != nil else { return "还没用过" }
+        let note = b.sync?.on == true && b.sync?.why != nil ? browserSyncNote(b) : nil
+        return [last ?? "还没备份过", note].compactMap { $0 }.joined(separator: "。")
+    }
+
+    /// 那一页标题下面的一句、「自动同步」那张卡片的说明（有几个单独关着的、一个能存到云端的都没有的另说；Mac 的 browsersSummary、browsersSyncAbout）
+    static func browsersSummary(_ accounts: Int, machine: String) -> String {
+        "「\(machine)」上 \(accounts) 个账号的浏览器：网站看到的是什么样的电脑、上次备份和同步。"
+    }
+    static func browsersSyncAbout(on: Int, of all: Int) -> String {
+        if all == 0 { return "还没有能存到云端的账号：启用了独立浏览器、套餐里带云端备份的才有。别的账号只在电脑上备份。" }
+        return browserSyncHelp + (on > 0 && on < all ? "现在 \(all) 个账号里有 \(all - on) 个关着。" : "")
+    }
+
+    /// 主按钮：一个能存到云端的都没有时只是备份（Mac 的 browsersSave）；读屏说它做什么
+    static func browsersSave(_ cloud: Bool) -> String { cloud ? "全部备份并同步" : "全部备份" }
+    static func browsersSaveHint(_ cloud: Bool) -> String {
+        "用过浏览器的账号都在电脑上备份一份" + (cloud ? "，开着自动同步的再和云端同步" : "") + "。浏览器开着的先跳过"
     }
 
     /// 为什么备份的（和 cca 的说法一样：电脑上的 cca 恢复前问的那一句里也是它）

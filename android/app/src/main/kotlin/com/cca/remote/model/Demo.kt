@@ -419,7 +419,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     val m = macs.models.firstOrNull { it.id == op.model } ?: return ManageResult.Refused("browser_config_bad", "没有「" + op.model + "」这个机型")
                     if (op.os !in macs.systems(op.model)) return ManageResult.Refused("browser_config_bad", m.name + " 装不了 macOS " + op.os + "：它最早的是 macOS " + macs.systems(op.model).lastOrNull())
                     val name = { id: String?, os: String? ->
-                        (macs.models.firstOrNull { it.id == id }?.name ?: b.hardware ?: "") + (os?.let { " · macOS " + it } ?: "")
+                        macs.models.firstOrNull { it.id == id }?.let { it.name + (os?.let { v -> " · macOS " + v } ?: "") } ?: b.hardware ?: ""
                     }
                     val dst = name(op.model, op.os)
                     if (pick.model == op.model && pick.os == op.os) return ManageResult.Done(x.name + " 的浏览器本来就是这样：" + dst)
@@ -445,6 +445,42 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     tweaks.browserKernels[op.account] = op.on
                     return ManageResult.Done(
                         x.name + (if (op.on) " 的浏览器跟着自动更新内核" else " 的浏览器停在 CCA-Chromium " + k.version + "，不跟着自动更新"),
+                    )
+                }
+                is ManageOp.BrowserSync -> {
+                    // 和真的 cca 一样：存得了云端的账号才有自动同步（别的回 browser_no_cloud）；没说哪个账号的，存得了的一起开、关
+                    val all = statusOf(peer)?.accounts.orEmpty()
+                    val id = op.account
+                    if (id != null) {
+                        val x = all.firstOrNull { it.id == id } ?: return ManageResult.Refused("no_account", "")
+                        val b = x.browser ?: return ManageResult.Refused("unsupported", "")
+                        if (b.sync == null) {
+                            return ManageResult.Refused("browser_no_cloud", x.name + " 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步")
+                        }
+                        tweaks.browserSyncs[id] = op.on
+                        return ManageResult.Done(
+                            x.name + " 的浏览器" + (if (op.on) "和云端自动同步：用完就存上去，打开前换上别的设备存的新一份" else "在这台 Mac 上不自动同步：要存、要取回时自己来"),
+                        )
+                    }
+                    val can = all.filter { it.browser?.sync != null }
+                    if (can.isEmpty()) return ManageResult.Refused("browser_no_cloud", "没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才有自动同步")
+                    for (x in can) tweaks.browserSyncs[x.id] = op.on
+                    return ManageResult.Done(
+                        can.size.toString() + " 个账号的浏览器" + (if (op.on) "和云端自动同步：用完就存上去，打开前换上别的设备存的新一份" else "在这台 Mac 上不自动同步了"),
+                    )
+                }
+                ManageOp.BrowserBackupAll -> {
+                    // 和真的 cca 一样：用过浏览器的账号各备份一份，开着自动同步的在云端也有了
+                    val now = nowEpoch()
+                    val used = statusOf(peer)?.accounts.orEmpty().filter { it.browser?.used == true }
+                    if (used.isEmpty()) return ManageResult.Done("这台 Mac 上的账号都还没用过浏览器，没什么要备份的")
+                    for (x in used) {
+                        tweaks.browserBackups.getOrPut(x.id) { mutableListOf() } += DemoBrowserBackup(now, (x.browser?.backups?.firstOrNull()?.size ?: 1_000_000L) + 12_288)
+                    }
+                    val cloud = used.filter { it.browser?.sync?.on == true }
+                    for (x in cloud) tweaks.browserClouds[x.id] = now
+                    return ManageResult.Done(
+                        "备份好了 " + used.size + " 个账号的浏览器" + (if (cloud.isEmpty()) "" else "，" + cloud.size + " 个在云端也有了"),
                     )
                 }
                 // 看板、偏好表回的是数据，经 swarm

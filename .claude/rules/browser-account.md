@@ -3,17 +3,23 @@ paths:
   - "cli/src/cmd/browser/config.rs"
   - "cli/src/cmd/browser/identity.rs"
   - "cli/src/cmd/browser/hold.rs"
+  - "cli/src/cmd/browser/sync.rs"
+  - "cli/src/cmd/browser/cloud.rs"
   - "cli/src/cmd/browser/kernel.rs"
   - "cli/src/cmd/browser/fingerprint_catalog.json"
   - "cli/src/cmd/clients/kernel.rs"
   - "cli/src/cmd/team/browserconf.rs"
   - "macos/Sources/CcaApp/BrowserSection.swift"
+  - "macos/Sources/CcaApp/BrowsersPage.swift"
+  - "ios/App/Views/BrowsersView.swift"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/Browsers.kt"
   - "tests/browser_account.rs"
+  - "tests/browser_sync.rs"
 ---
 
-# 每个账号自己的几样：指定机型和系统、自动更新内核、云端备份谁有
+# 每个账号自己的几样：指定机型和系统、自动更新内核、云端备份谁有、自动同步、一键备份
 
-怎么定的、怎么算见 docs/dev/browser.md（「指定机型和系统」「内核的自动更新」「套餐」）。别的（用哪个浏览器、安装引导、配置的同步、备份）在 `browser.md`。
+怎么定的、怎么算见 docs/dev/browser.md（「指定机型和系统」「内核的自动更新」「套餐」「自动同步」「一键备份、所有账号的浏览器」）。别的（用哪个浏览器、安装引导、配置的同步、备份）在 `browser.md`。
 
 - 指定机型和系统：`config.rs` 的 `pick`、`Target`（改 Team 的那一份还是只改这台）、`Refused` 的原因码 ↔ bash 的 `browser_config_set`（`py browser-data config 账号 target|set`、`models all|编号|show`，`py team-browser-config Team pick`）↔ PROTOCOL 2.2 的 `config.pick`、4.4b、4.6 的 `browser.config_model`、`browser.config_os` ↔
   Swift 的 `BrowserConfig.pick`、`Handoff` 的 `browserConfigSet` ↔ 夹具 `flow_browser_config_set.flow` ↔ 回归 10h、`tests/browser_account.rs`
@@ -23,7 +29,13 @@ paths:
 - 同意项 `browser_config` 的范围 `账号目录名:set:机型|-:版本|-`：bash 的 `consent` ↔ `ops.rs` 算的 `CCA_GRANT` ↔ PROTOCOL 4.2
 - 自动更新内核：`hold.rs` 的 `held`（`browser.json` 的 `kernel`；导出、云端、Team 的配置都不带）↔ `kernel.rs` 的 `path 账号`、`running`、`gc_unused_versions` ↔ bash 的 `cmd_browser_kernel` 的 `auto)`、`open_chrome`、`kernel_hook` ↔ `_gui state` 的 `browser.kernel`（PROTOCOL 2.2）↔
   Swift 的 `BrowserProfile.kernel`；查到就装：`clients.rs` 的 `cu_kernel_auto` ↔ 状态文档的 `kernel_auto`（PROTOCOL 8）↔ Mac App 让后台检查跑完
-- 云端备份谁有：`plans.rs` 的 `Plan::cloud`（`versions`）↔ `commercial.rs` 的 `saves_cloud_at` ↔ 网关的 `Standing::cloud`、`vault_auth`（402 `no_cloud`；取回不看套餐）↔ `browser.rs` 的 `need_cloud_plan`、`cloud_of`（`browser.cloud`：`save` | `load` | null）↔ PROTOCOL 2.2 ↔ Swift 的 `BrowserProfile.cloud` ↔ 网页 `home.*.html` ↔ 两份 README
+- 云端备份谁有：`plans.rs` 的 `Plan::cloud`（`versions`）↔ `commercial.rs` 的 `saves_cloud_at` ↔ 网关的 `Standing::cloud`、`vault_auth`（402 `no_cloud`；取回不看套餐）↔ `cloud.rs` 的 `need_plan`、`of`（`browser.cloud`：`save` | `load` | null）↔ PROTOCOL 2.2 ↔ Swift 的 `BrowserProfile.cloud` ↔ 网页 `home.*.html` ↔ 两份 README
+- 自动同步：`py browser-sync open|store|wait|due|used|able|list|auto`（参数、stdout、退出码）↔ bash 的 `chrome_start`（`open`、`wait`）、`browser_sync_watch`、`cmd_browser_bg`（`_browser-sync`：`main` 里后台任务的那一串也有它）、`browser_sync_set|all`、`browser_backup_one|all`、`team_bg_sync`；
+  `session.rs` 的 `B_SYNC`、`sync::opening`；`sh-dock-wait --every`。`browser.json` 的 `sync`、`cloud`（`tid`、`rev`、`sum`、`login`）和存上去的那一份里的 `used`：旧的没有，照没有算
+- 网关的 `auto`、`expect`、409 `moved`（`server/commercial.rs` 的 `replaces`、`vault_turn`）↔ `cloud.rs` 的 `Put`、`Version`：没更新的网关不认，也要能用；管理员的设备 `browser_service.lead`：`team/commercial.rs` 的 `lead_of`、`lead_due` ↔ `admin.rs` 的 `cmd_team_devices` ↔ docs/dev/team.md「设备拿到的配置」
+- 给 App 的：hello 的 `browser_sync`、账号的 `browser.sync`（`auto`、`pending`、`note`）、`result.code` 的 `browser_sync`、`browser_backup_all`、`fail` 的 `browser_backup_part` ↔ PROTOCOL 2.1、2.2、4.1、4.4b ↔ Swift 的 `BrowserSync`、`HelloDoc.browserSync`、`CcaCommand.browserSync|browserSyncAll|browserBackupAll` ↔ 夹具 ↔ 回归 10g、10h
+- 手机的这两样：账号的状态的 `browser.sync`（`on`、`why`）、外层的 `browser_all`、`hw` 里的 macOS ↔ docs/dev/remote.md ↔ `AccountBrowser.Sync`、`HostStatus.browserAll`；MANAGE 的 `browser_sync`、`browser_backup_all`（`WAIT_TEST` ↔ `ManageWait`）↔ server/README.md「启动器」↔ 两份 ccaguest、KitTests、`tests/kit/phone.rs`、`kit/relay.rs`
+- 所有账号的那一页：Mac `BrowsersPage.swift` ↔ iPhone `BrowsersView.swift`（`BrowsersRef`）↔ Android `ui/Browsers.kt`（`PageRoute.Browsers`），`-screen browsers` ↔ `--es screen browsers` ↔ Mac 截图的 `browsers`；`Texts.browsers*`、`browserSync*` 一字不差；每行的「更多」就是账号页的那一份（`BrowserMenu`）
 - 手机：账号的状态里 `browser` 的 `pick`、`ker`，外层的 `browser_macs`（`status.rs`；机型的 `from` 照系统的先后数，系统认到头一个样子不对的为止）↔ docs/dev/remote.md ↔ CcaRemoteKit、`android/kit` 的 `AccountBrowser.Pick`、`.Kernel`、`HostMacs` ↔ 两份 ccaguest ↔
   KitTests、`KitTests2.kt` ↔ `tests/kit/phone.rs`；MANAGE 的 `browser_config` 的 `set`（`m`、`os`）、`browser_kernel`（`on`）：`ops.rs` ↔ server/README.md「启动器」↔ `ManageOp.browserPick`、`browserKernel` ↔ 两份 ccaguest 的 `manage` ↔ `kit/relay.rs` 的 `MANAGE_CCA`
 - 界面：iPhone 的 `BrowserPickSheet`、`BrowserPickTarget` ↔ Android 的 `BrowserPickScreen`、`model/Launch.kt` 的 `BrowserPickTarget`（`-screen browser-pick` ↔ `--es screen browser-pick`）；`Texts.browserPick*`、`browserKernel*` 一字不差（只有说怎么点的那半句不同）；演示里问的几句照 bash 的 `browser_config_set`

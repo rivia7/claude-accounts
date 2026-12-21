@@ -146,6 +146,11 @@ impl Acct {
     fn can_pick(&self) -> bool {
         self.browser.as_ref().is_some_and(|b| b.has("pick"))
     }
+
+    /// 有自己的浏览器（browser_of 给了的）
+    fn has_browser(&self) -> bool {
+        self.browser.is_some()
+    }
 }
 
 /// 一个账号按配对算的编号（ident：`acct_id`，账号目录名）。远程启动的说明里能挑的账号也用它（template.rs 的 `Pick::tag`）：
@@ -1797,12 +1802,12 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
 
 /// 快照里账号的 browser（PROTOCOL 2.2：账号浏览器的资料）给手机的那一份（docs/dev/remote.md「手机上的账号」）：
 /// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}], need?, hw?, cfg?, rev?, hwt?, own?, chrome?}`，键短、
-/// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片）、`cfg`：和 Team 定的
+/// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片 · macOS 的版本）、`cfg`：和 Team 定的
 /// 对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是什么样子（和正在用的不一样时才写）、
 /// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）、`chrome`：没启用独立浏览器，用的是电脑上的
 /// Google Chrome（`hw` 写它的名字：不认 `chrome` 的手机照样说得出来）、`pick`：能指定机型和系统，现在的是 `{m?, os?, team?}`（机型的编号、macOS 的
 /// 版本；`team`：改了全组的设备都换；能选的在外面那一层的 `browser_macs`）、`ker`：浏览器内核 `{v, auto, new?}`（版本、跟不跟着自动更新；停在旧版时
-/// 这台电脑上更新的那一版）；
+/// 这台电脑上更新的那一版）、`sync`：和云端自动同步 `{on, why?}`（存得了云端的才有；`why`：上次为什么没存上）；
 /// 账号不能备份（can.browser 不是 true：第三方 API 账号、Linux 上）、旧版 cca 的快照里没有这一项是 None。编号、备份的编号照 cca 的样子认
 /// （不是那个样子的不带：手机拿备份的编号请电脑恢复），备份最新的在前、最多 BROWSER_BACKUPS 份
 fn browser_of(a: &Dict) -> Option<Dict> {
@@ -1855,7 +1860,11 @@ fn browser_of(a: &Dict) -> Option<Dict> {
         let state = text(&c, "state", 16);
         let hardware = |k: &str| {
             let h = c.dict(k)?;
-            let parts: Vec<String> = ["model", "chip"].iter().map(|p| text(&h, p, 48)).filter(|s| !s.is_empty()).collect();
+            let mut parts: Vec<String> = ["model", "chip"].iter().map(|p| text(&h, p, 48)).filter(|s| !s.is_empty()).collect();
+            let os = text(&h, "os", 16);
+            if !os.is_empty() {
+                parts.push(format!("macOS {os}"));
+            }
             Some(parts.join(" · ")).filter(|s| !s.is_empty())
         };
         // 还没打开过的：第一次打开时是 Team 定的那个样子
@@ -1895,6 +1904,14 @@ fn browser_of(a: &Dict) -> Option<Dict> {
             e.set("new", newer);
         }
         out.set("ker", e);
+    }
+    if let Some(s) = b.dict("sync") {
+        let e = dict! { "on" => flag(&s, "auto") };
+        let why = s.dict("note").map(|n| super::ops::tidy(&text(&n, "why", 200), 200)).unwrap_or_default();
+        if !why.is_empty() {
+            e.set("why", why);
+        }
+        out.set("sync", e);
     }
     out.set("keep", number(&b, "keep").map_or(5, |k| k.clamp(1.0, 99.0) as i64));
     let mut list: Vec<(f64, Dict)> = Vec::new();
@@ -2133,6 +2150,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 有账号能指定机型、系统（browser.pick）的才带：一份约一千字节，不在少放的先后里
         if let Some(m) = cx.macs.filter(|_| accts.iter().any(|a| a.can_pick())) {
             d.set("browser_macs", m);
+        }
+        // 能一键备份、一起开关自动同步（ops.rs 的 BrowserBackupAll、BrowserSync，4.1.1 起）：手机照它给「所有账号的浏览器」那一页
+        if accts.iter().any(|a| a.has_browser()) {
+            d.set("browser_all", true);
         }
     }
     if fit.n < accts.len() {
@@ -2926,11 +2947,15 @@ mod tests {
             "setup" => dict! { "ready" => true, "step" => "ready", "action" => V::None, "team_name" => "示例 Team", "why" => V::None },
             "config" => dict! {
                 "state" => "differs", "team" => "示例 Team", "rev" => 2, "own_kept" => false,
-                "now" => dict! { "model" => "MacBook Air", "chip" => "Apple M3", "cores" => 8 },
-                "theirs" => dict! { "model" => "MacBook Pro 14\"", "chip" => "Apple M3 Pro", "cores" => 12 },
+                "now" => dict! { "model" => "MacBook Air", "chip" => "Apple M3", "cores" => 8, "os" => "26.3.0" },
+                "theirs" => dict! { "model" => "MacBook Pro 14\"", "chip" => "Apple M3 Pro", "cores" => 12, "os" => "27.0.0" },
                 "pick" => dict! { "model" => "apple-m3-air13", "os" => "26.3.0", "team" => false },
             },
             "kernel" => dict! { "version" => "159.0.8154.108-cca.2", "auto" => false, "newer" => "160.0.8200.10-cca.1" },
+            "sync" => dict! {
+                "auto" => true, "pending" => true,
+                "note" => dict! { "code" => "browser_cloud", "why" => "连不上 https://cca.example.com（alice@example.com）", "at_epoch" => 1 },
+            },
             "backups" => V::List(List::from_vec(backups)),
         };
         let able = acct(V::None, V::None);
@@ -2950,6 +2975,7 @@ mod tests {
                 "pick" => dict! { "model" => "apple-m4-mini", "os" => "27.0.0", "team" => true },
             },
             "kernel" => dict! { "version" => "160.0.8200.10-cca.1", "auto" => true, "newer" => V::None },
+            "sync" => dict! { "auto" => false, "pending" => false, "note" => V::None },
         });
         // 没启用独立浏览器的：用电脑上的 Google Chrome，没有网站看到的是什么样的电脑；能换成独立浏览器的那几句不给（在电脑上做）
         let chrome = acct(V::None, V::None);
@@ -3003,7 +3029,12 @@ mod tests {
         let some = |s: &str| Some(s.to_string());
         assert_eq!(
             cfg(&text),
-            [None, some("MacBook Air · Apple M3"), some("differs"), some("MacBook Pro 14\" · Apple M3 Pro")],
+            [
+                None,
+                some("MacBook Air · Apple M3 · macOS 26.3.0"),
+                some("differs"),
+                some("MacBook Pro 14\" · Apple M3 Pro · macOS 27.0.0")
+            ],
             "能打开的不写还差哪一步"
         );
         assert_eq!(text.get("rev").and_then(|v| v.as_int()), Some(2));
@@ -3027,6 +3058,10 @@ mod tests {
         assert_eq!(json(&text, "ker").as_deref(), Some(r#"{"v":"159.0.8154.108-cca.2","auto":false,"new":"160.0.8200.10-cca.1"}"#));
         assert_eq!(json(&empty, "ker").as_deref(), Some(r#"{"v":"160.0.8200.10-cca.1","auto":true}"#));
         assert!(!plain.has("pick") && !plain.has("ker"), "Google Chrome 指定不了、由 Google 更新");
+        // 自动同步：开着没有、上次为什么没存上（不带邮箱、服务器地址）
+        let utf8 = |d: &Dict, k: &str| d.get(k).map(|v| json::dumps(&v, json::Fmt::new().compact().utf8()));
+        assert_eq!(utf8(&text, "sync").as_deref(), Some(r#"{"on":true,"why":"连不上 …（alice）"}"#));
+        assert_eq!((utf8(&empty, "sync").as_deref(), plain.has("sync")), (Some(r#"{"on":false}"#), false));
         // 能选的机型和系统：整机一份，只给能管理的手机，有账号能指定时才带
         let macs = crate::cmd::browser::config::catalog_doc();
         let seen = |manage: bool, accts: &[&Acct]| {
@@ -3041,6 +3076,11 @@ mod tests {
         }
         let size = json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact()).len();
         assert!(size < 2500, "整机一份，不在少放的先后里：别长得太多（{size}）");
+        // 一键备份、一起开关自动同步：能管理的手机，有账号带着浏览器的才说
+        let all = |manage: bool, accts: &[&Acct]| {
+            doc_for(&P, accts, &Ctx { manage, ..cx(None) }, full(4)).get("browser_all").and_then(|v| v.as_bool())
+        };
+        assert_eq!((all(true, &refs), all(true, &refs[1..2]), all(false, &refs)), (Some(true), None, None));
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {

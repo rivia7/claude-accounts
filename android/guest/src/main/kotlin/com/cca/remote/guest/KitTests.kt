@@ -617,6 +617,13 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.BrowserKernel("x", false)) == null,
         "MANAGE：浏览器跟不跟着自动更新内核（编号不对的不发）",
     )
+    check(
+        mp(ManageOp.BrowserSync(macc, false)) == """{"v":1,"op":"browser_sync","a":"0011223344556677","on":false}""" &&
+            mp(ManageOp.BrowserSync(null, true)) == """{"v":1,"op":"browser_sync","on":true}""" &&
+            mp(ManageOp.BrowserSync("x", true)) == null && mp(ManageOp.BrowserSync("", true)) == null &&
+            mp(ManageOp.BrowserBackupAll) == """{"v":1,"op":"browser_backup_all"}""",
+        "MANAGE：浏览器和云端自动同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份",
+    )
     browserChecks(macc)
     teamPlanChecks()
     // 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）

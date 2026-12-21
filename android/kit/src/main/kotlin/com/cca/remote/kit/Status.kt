@@ -683,7 +683,7 @@ data class AccountBrowser(
     val need: String? = null,
     /** 没启用独立浏览器，用的是那台电脑上的 Google Chrome（chrome，cca 4.1.0 起）：没有固定的机型，hw 是它的名字 */
     val chrome: Boolean = false,
-    /** 网站看到的是什么样的电脑（hw：机型 · 芯片，cca 4.1.0 起）；还没打开过、Team 定了的是 Team 定的那一份 */
+    /** 网站看到的是什么样的电脑（hw：机型 · 芯片 · macOS 的版本，cca 4.1.0 起，版本 4.1.1 起）；还没打开过、Team 定了的是 Team 定的那一份 */
     val hardware: String? = null,
     /**
      * 和 Team 给这个账号定的配置对得怎样（cfg）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
@@ -699,6 +699,8 @@ data class AccountBrowser(
     val pick: Pick? = null,
     /** 用哪一版 CCA-Chromium、跟不跟着自动更新（ker，cca 4.1.0 起：ManageOp.BrowserKernel）；用 Google Chrome 的、旧版的宿主是 null */
     val kernel: Kernel? = null,
+    /** 和云端自动同步（sync，cca 4.1.1 起：ManageOp.BrowserSync）；存不了云端的（用 Google Chrome、套餐里没有云端备份）、旧版的宿主是 null */
+    val sync: Sync? = null,
     /** 建的时候（Unix 秒）、在哪台设备上建的 */
     val createdEpoch: Double? = null,
     val cloudEpoch: Double? = null,
@@ -719,6 +721,12 @@ data class AccountBrowser(
 
     /** 用哪一版内核（ker）：下次打开用的版本；auto：跟着自动更新，关了的停在 version；newer：停在旧版的，那台电脑上更新的是哪一版，别的是 null */
     data class Kernel(val version: String, val auto: Boolean, val newer: String? = null)
+
+    /**
+     * 和 Team 的云端自动同步（sync）：用完以后存上去，打开前换上别的设备存的新一份；why：上次为什么没存上（那台电脑上的 cca 写好的，清理过），
+     * 存上了、还没存过的是 null
+     */
+    data class Sync(val on: Boolean, val why: String? = null)
 
     /** 从别的 Mac 导入的那一份（from）：导出它的设备、什么时候导出的、什么时候导入的 */
     data class Origin(val device: String? = null, val madeEpoch: Double? = null, val atEpoch: Double? = null)
@@ -761,6 +769,7 @@ data class AccountBrowser(
             val kernel = jsonObject(j["ker"])?.let { k ->
                 Texts0.nonEmpty(clean(k["v"], 48))?.let { Kernel(it, jsonBool(k["auto"]) ?: true, Texts0.nonEmpty(clean(k["new"], 48))) }
             }
+            val sync = jsonObject(j["sync"])?.let { s -> jsonBool(s["on"])?.let { Sync(it, Texts0.nonEmpty(clean(s["why"], 200))) } }
             return AccountBrowser(
                 id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) },
                 chip = Texts0.nonEmpty(clean(j["chip"], 48)),
@@ -773,6 +782,7 @@ data class AccountBrowser(
                 ownKept = jsonBool(j["own"]) ?: false,
                 pick = pick,
                 kernel = kernel,
+                sync = sync,
                 createdEpoch = finiteNumber(j["made"]),
                 cloudEpoch = finiteNumber(j["cloud"]),
                 device = Texts0.nonEmpty(clean(j["dev"], 64)),
@@ -1082,6 +1092,11 @@ data class HostStatus(
     /** 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，cca 4.1.0 起）：有账号能指定时才有 */
     val macs: HostMacs? = null,
     /**
+     * 那台电脑能一次备份所有账号的浏览器、一起开关自动同步（宿主的 browser_all，cca 4.1.1 起：ManageOp.BrowserBackupAll、BrowserSync）：有账号带着
+     * browser 时才有，App 照它给「所有账号的浏览器」那一页；旧版的宿主不给是 false
+     */
+    val browserAll: Boolean = false,
+    /**
      * 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.kt）；Team 没定中转、
      * 旧版的宿主不给是空的
      */
@@ -1142,6 +1157,7 @@ data class HostStatus(
                 sessionLimits = HostSessionLimits.fromJson(j["session_limits"]),
                 reviewer = HostReviewer.fromJson(j["reviewer"]),
                 macs = HostMacs.fromJson(j["browser_macs"]),
+                browserAll = jsonBool(j["browser_all"]) == true,
                 relays = HostRelay.list(j["relay"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },

@@ -1047,6 +1047,25 @@ pub fn extract_cookies_with_pw(profile_dir: &str, os_crypt_pw: Option<&str>) -> 
     Ok((out, opaque_count))
 }
 
+/// 库里有没有还没过期的、合 `want`（网站、名字）的 Cookie：只看名字，不解密、不碰钥匙串
+pub fn any_alive(profile_dir: &str, want: impl Fn(&str, &str) -> bool) -> R<bool> {
+    let Some(db_path) = resolve_cookies_db_path(profile_dir, false)?.filter(|p| is_sqlite_file(p)) else { return Ok(false) };
+    let unfinished = ["-journal", "-wal"].iter().any(|s| std::fs::metadata(format!("{db_path}{s}")).is_ok_and(|m| m.len() > 0));
+    let db = sqlite::Db::open(&db_path, unfinished)?;
+    if !["host_key", "name", "expires_utc", "has_expires"].iter().all(|c| table_columns(&db).iter().any(|x| x == c)) {
+        return Ok(false);
+    }
+    let stmt = db.prepare("SELECT host_key, name, expires_utc, has_expires FROM cookies")?;
+    let now = time();
+    while stmt.step()? {
+        let due = (stmt.col_i64(3) != 0).then(|| webkit_us_to_unix(stmt.col_i64(2))).flatten();
+        if due.is_none_or(|t| t > now) && want(&stmt.col_str(0), &stmt.col_str(1)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn extract_cookies(profile_dir: &str) -> R<(Vec<Dict>, usize)> {
     let pw = try_get_master_key()?.map(|mk| derive_os_crypt_password(&mk));
     extract_cookies_with_pw(profile_dir, pw.as_deref())

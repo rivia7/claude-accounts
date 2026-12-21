@@ -149,7 +149,7 @@ struct CcaApp: App {
             let all = model.peers.flatMap { p in (model.status(p)?.accounts ?? []).map { AccountRef(pid: p.pid, id: $0.id) } }
             let n = args.firstIndex(of: "-account").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 0
             if all.indices.contains(n) {
-                if screen == "account-cost" { model.costPath = NavigationPath([all[n]]) } else { model.accountPath = [all[n]] }
+                if screen == "account-cost" { model.costPath = NavigationPath([all[n]]) } else { model.accountPath = NavigationPath([all[n]]) }
                 model.accountScrollToFingerprint = screen == "account-fp"
             }
         case "cost-sessions":
@@ -192,15 +192,18 @@ struct CcaApp: App {
         case "browser-pick":
             // 远程管理：给头一台能管理的电脑上头一个能指定的账号的浏览器选机型和系统
             if let p = model.peers.first(where: { model.manageable($0) }), let a = model.status(p)?.accounts.first(where: { $0.browser?.pick != nil }) {
-                model.accountPath = [AccountRef(pid: p.pid, id: a.id)]
+                model.accountPath = NavigationPath([AccountRef(pid: p.pid, id: a.id)])
                 model.browserPickFor = BrowserPickTarget(peer: p, account: a.id)
             }
+        case "browsers":
+            // 远程管理：头一台能管理的电脑上所有账号的浏览器（总览那台电脑的「⋯」推进来的那一页）
+            if let p = model.peers.first(where: { model.canOpenBrowsers($0) }) { model.openBrowsers(on: p) }
         case "manage-ask":
             // 远程管理：重置额度前电脑上的 cca 问的那几句（头一台能管理的电脑上还能重置的 ChatGPT 账号，在它的账号页上问）
             if let p = model.peers.first(where: { model.manageable($0) }),
                let a = model.status(p)?.accounts.first(where: { $0.tool == "codex" && ($0.usage?.resetCredits?.availableCount ?? 0) > 0 }) {
                 model.tab = .overview
-                model.accountPath = [AccountRef(pid: p.pid, id: a.id)]
+                model.accountPath = NavigationPath([AccountRef(pid: p.pid, id: a.id)])
                 model.manage(.reset(account: a.id, granted: false), on: p)
             }
         case "alias-teams":
@@ -273,7 +276,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account", "account-fp", "browser-pick", "manage-ask", "alias-teams", "alias-ask": return .overview
+        case "accounts", "account", "account-fp", "browser-pick", "browsers", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
         case "cost", "cost-sessions", "cost-sessions-usd", "account-cost": return .cost
         case "sharing": return .sharing

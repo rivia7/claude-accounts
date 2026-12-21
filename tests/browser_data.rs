@@ -83,6 +83,13 @@ impl Mac {
         Mac { sb, master_key, legacy_key, legacy_app, bob }
     }
 
+    /// 当作一台 Intel 的 Mac：没有独立浏览器的安装包，装着本机的 Google Chrome
+    pub fn intel(&mut self) -> &mut Mac {
+        let app = self.legacy_app.clone();
+        self.sb.set_env("CCA_BROWSER_ARCH", "x86_64").set_env("CCA_CHROMIUM_APP", "").set_env("CCA_SYSTEM_CHROME_APP", app);
+        self
+    }
+
     /// 这台上装着本机的 Google Chrome
     pub fn with_chrome(mut self) -> Mac {
         let app = self.legacy_app.clone();
@@ -150,7 +157,7 @@ impl Mac {
     }
 
     /// 这台的 fake-chrome.log：每次起来一行
-    fn launches(&self) -> Vec<Value> {
+    pub fn launches(&self) -> Vec<Value> {
         let p = self.sb.home.join("fake-chrome.log");
         fsx::try_read_text(&p).unwrap_or_default().lines().map(|l| json::parse(l).expect("fake-chrome.log 的一行")).collect()
     }
@@ -690,8 +697,7 @@ fn import_stops_when_chrome_does_not_keep_the_cookies(t: &mut Ctx) {
     let mut a = Mac::new(t, "a", "工作");
     let mut b = Mac::new(t, "b", "工作");
     for m in [&mut a, &mut b] {
-        let legacy = m.legacy_app.clone();
-        m.sb.set_env("CCA_BROWSER_ARCH", "x86_64").set_env("CCA_CHROMIUM_APP", "").set_env("CCA_SYSTEM_CHROME_APP", &legacy);
+        m.intel();
     }
     let live_a = a.live("bob@example.com");
     fill(&live_a, "a");

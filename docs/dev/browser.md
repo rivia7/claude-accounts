@@ -70,8 +70,37 @@
 - 用 Google Chrome 打开的账号（没启用独立浏览器的、Intel 的 Mac，或者导出还没搬过来的外部 Chrome Cookie）走 `cdp.rs` 的无界面 `--headless=new --remote-debugging-pipe` 临时目录管道（不开调试端口，代理黑洞 `http://127.0.0.1:9`，`cloexec_inherited` 不传启动锁 fd 9）。
 - 核对的是哪个账号：文件里的工具不是这一种（`browser_mismatch`）、邮箱不是这个账号的（`browser_mismatch`）、没写账号时照邮箱找这台的账号（没有是 `browser_no_account`）。读不出 Cookie（钥匙串打不开或密钥不匹配）报 `browser_empty`，不导出一份空的。
 
+## 自动同步（`browser/sync.rs`、`browser/cloud.rs`）
+维护者 2026-12-20 要的：用完浏览器自动存到云端，两台设备同时用了的以管理员的设备为准。有云端备份的账号（`browser.cloud` 是 `save`）默认开着，每个账号在这台 Mac 上各自关得掉：`cca [codex|agy] browser sync on|off [账号 | --all]`
+（`browser.json` 的 `sync: {"auto": false}`，只管这台）。关了的只是不再自动存、自动换，自己点的「存到云端」「从云端恢复…」照旧。下面的做法是 Claude 定的，维护者还没看过。
+
+- **用完了存**：打开时在后台起一个 `_browser-sync` 等浏览器退出（`browser_sync_watch`；同一个实例只留一个在等，不占启动锁），退出了就存；一直没退出的每小时存一次（窗口关了、程序还开着的也是用完了）：开着就算一直在用、用到现在（开着时写的不一定马上落到文件上，看的是摘要），中间存过几次都还是那一次打开（`kept`），别的设备那时候用过的照样算同时。
+  没存上的隔 30 秒、2 分钟、10 分钟再试；还没赶上的（没有网、关机了）由 `_team-sync` 每小时补（`py browser-sync due`）。太大、没有名额这些再试也一样的过一天再试，又用过了的重新算。内容没变的不重存：跟着同步的那几样算一个摘要（`sum_of`，不解密、不碰钥匙串）。
+  给了名额、还没用独立浏览器打开过的，登录状态还是 Google Chrome 存的，要起一个无界面的它才读得出来：后台不悄悄做，说一句打开一次就好（`no_chrome`）；自己点的「全部备份并同步」才请它读。Intel 的 Mac 上没有独立浏览器，用的就是 Google Chrome：后台照常请它读。
+- **打开以前换**（`before_open`）：云端有别的设备存的新一份就先换上（问云端最多 6 秒、下载最多 40 秒；没问到的 5 分钟里不再问）。**怎么都不挡着打开**：没换成的说一句为什么，用这台 Mac 上的。刚退出、还在存就又打开的不问：云端没有比它新的。
+- **只换登录状态、站点存储和书签**（`Fit::Over`）：历史、设置、扩展、是什么样的电脑、资料的编号都还是这台的。自己点的「从云端恢复…」（`Fit::Whole`）照旧整份换上。
+- **谁的为准**（`ours`）：每台设备记着上次同步到哪一份（`browser.json` 的 `cloud`：`tid`、`rev`、那时候的摘要 `sum`、有没有登录状态 `login`）。云端有这台没见过的、这台又用过的才要比：两台用的时间重叠（同时在用）的以管理员的设备为准，一先一后的以后用的为准——
+  不分先后都听管理员的话，管理员上星期没赶上存的一份会盖掉成员今天的登录。用的是哪一段（上次同步以后第一次打开到最后动过）写在存上去的那一份里（`used: {from, to}`）；没见过的每一份都赢过才留这台的（一台设备只看它最新的那一份：后存的是接着前面的）。
+  存的那一刻照云端的为准：网关看到最新的已经换了一份就不收（409 `moved`），重新比过再存。哪几台是管理员的设备：管理员的 cca 写在配置的 `browser_service.lead`（建 Team 的那台和给了管理员身份的，team.md「设备拿到的配置」）。以前的 cca 建的 Team 没有它：管理员的设备升级以后，后台那一趟（`_team-sync` 里的 `py team-activate lead`）补发一次，在那以前各台只知道自己是不是。
+- **不会因为它掉登录**（`keeps`）：一边登录着、一边没登录的，登录着的为准，不管哪台是管理员的、哪台后用的（取下那一份才知道，用到才取）；两边一样才照上面那条。在这个浏览器里退出了登录的不自动存（`logged_out`）；新的一台打开时没连上网关、没登录就用了一会儿的也不存（`behind`，下次打开换上）。
+  这台的没留下时先在本机备份一份（`auto: pull`）。认的是三个网站各自的会话 Cookie（`login_cookie`）：网站改了名字就当作不知道，照常同步。
+- **浏览器开着的时候存**：拷的前后那几个文件一个都没动过才算数（`snapshot`），动过的重拷。云端有别的设备存的新一份时先不动（`newer`），等它退出了再比。
+- **云端的份数**：自动存的同一台设备一天（UTC）只留最后一份（`auto`），别的份数留给以前的和自己点的。没更新的网关不认 `auto`、`expect`：照存，每次多一份，所以浏览器开着的时候先不存。
+- **没存上的说在哪**（`note`：存上了、后来又用过的不再说）：`cca browser [账号]` 的「自动同步」一行、`cca browser list`、App 和手机的账号页上次备份那一行下面。
+- 同一个账号的同步一次只做一个（账号目录的 `browser-sync.lock`）；自己点的等它最多一分钟，等不到是 `browser_busy`。`CCA_SYNC_PAUSE` 是测试里用的：没存上的隔几秒再试。
+- 挡不住的：有的登录绑着设备（Google 的），换上了也可能要重新登录；两台 Mac 来回用、每次都要重新登录的，给这个账号关掉自动同步，各台登各台的。用 Google Chrome 的账号没有云端，也就没有自动同步；免费版没有云端备份，一样。
+
+## 一键备份、所有账号的浏览器
+维护者 2026-12-20 要的：一个地方看到这台 Mac 上每个账号的浏览器是什么样的电脑、各自改，一次都备份好。
+
+- `cca browser backup --all [工具:账号…]`（bash 的 `browser_backup_all`；写了账号的只做这几个：手机请的只有它看得到的）：三种工具里用过浏览器的账号一个个来——云端有别的设备存的新一份、该换的先换上，在本机备份一份，再存到云端（有云端备份、没关自动同步的）。
+  开着的不在本机备份（开着时磁盘上的不完整），云端照样存；一个不行的接着做别的，最后一起说清楚是哪几个（`browser_backup_part`）。关了自动同步的只在本机备份：它在这台 Mac 上是单独的一份，要存自己点「存到云端」。
+- `cca browser list`：每个账号一行是什么样的电脑、一行自动同步和上次备份。
+- Mac App 侧栏的「浏览器」一页（`BrowsersPage`，要 `hello.browser_sync`）；手机上一台电脑一页「所有账号的浏览器」（iPhone `BrowsersView`、Android `Browsers.kt`，从那台电脑的「⋯」、账号页的「更多」进，要电脑放上来 `browser_all`）。都一样：上面是「全部备份并同步」（一个都存不了云端时是「全部备份」）和自动同步的总开关，
+  下面按工具列出每个账号：是什么样的电脑、上次备份，行上直接改机型和系统、开关自动同步，别的在它的「更多」里（和账号页的是同一份菜单）。用 Google Chrome 的也列着，照实写没有固定的电脑。
+
 ## 套餐（`cli/src/cmd/team/plans.rs`）
-**按独立浏览器的个数卖，设备都不限**（维护者 2026-12-19 定的：以前还按设备数卖，多一样要比的、却没有多给什么）。功能只差一样：**云端备份付费的才有**（2026-12-20 定的：以前免费版也留 2 份）。
+**按独立浏览器的个数卖，设备都不限**（维护者 2026-12-19 定的：以前还按设备数卖，多一样要比的、却没有多给什么）。功能只差一样：**云端备份付费的才有**（2026-12-20 定的：以前免费版也留 2 份），自动同步靠它，也跟着它。
 别的（CCA-Chromium、按账号固定的配置和它的同步、指定机型和系统、本机的备份、导出导入）各档都有。
 一张表 `PLANS`，cca（显示、激活、升级的提示）和授权网关（激活码没写数时给多少）同用：
 
@@ -174,15 +203,15 @@
 - 手机上只说差哪一步、去电脑上做（用着 Google Chrome 的照实写，不提换）：安装、启用、升级和续费不放到远程管理里（装的是这台电脑上的程序；付款见 ios.md「做不了、不做的」，都是在电脑前做一次的事）。
 
 ## 账号页的「浏览器」一节
-维护者 2026-12-19：以前那一节（编号、建的时候、每份备份一行、一大段说明、五六个按钮）太复杂，要简化。现在三个 App 一样：平时只有两行——网站看到的是什么样的电脑（下面一句说和 Team 定的一样不一样；用 Google Chrome 的就写「Google Chrome」）、上次备份；
-操作都在标题右边的「更多」里（Mac 上能换成独立浏览器的在最上面；备份、恢复到哪一份、云端、换一台 Mac 的导出导入、机型和系统、换回自己原来的配置、自动更新内核的开关）；只在要用户做点什么时多一个按钮（安装引导的下一步、「改用 Team 的…」）。
+维护者 2026-12-19：以前那一节（编号、建的时候、每份备份一行、一大段说明、五六个按钮）太复杂，要简化。现在三个 App 一样：平时只有两行——网站看到的是什么样的电脑（机型、芯片、macOS 的版本；下面一句说和 Team 定的一样不一样；用 Google Chrome 的就写「Google Chrome」）、上次备份（有云端备份的下面一句说自动同步开着没有、上次为什么没存上）；
+操作都在标题右边的「更多」里（Mac 上能换成独立浏览器的在最上面；备份、恢复到哪一份、云端和自动同步的开关、换一台 Mac 的导出导入、机型和系统、换回自己原来的配置、自动更新内核的开关、所有账号的浏览器）；只在要用户做点什么时多一个按钮（安装引导的下一步、「改用 Team 的…」）。
 说明放在真要做那一样时的确认框里（cca 问的那几句），编号、芯片这些细节在鼠标停住时的提示里。**以后加东西先放进「更多」，不加行、不加按钮。**
 
 ## 四端、三种工具与内核更新
-- 命令行：`cca [codex|agy] browser [账号]`（看，含硬件指纹档位）、`setup [账号]`、`config [team|own] [账号]`、`config set [账号] …`、`config models`、`backup [账号]`、`restore [账号] [编号]`、`export <账号> <文件> [--force]`、`import [账号] <文件>`；
-  以及内核管理 `cca [codex|agy] browser kernel [status|install|update|rollback|auto]`（`py browser-kernel`）。同时接入 `cca clients`（`id = "cca-chromium"`）：未安装时报 `missing` 不打扰，安装后支持在 Mac App「客户端更新」页统一经 Cloudflare R2 预签名直链检查、暂存与零停机自动热升级。
-- Mac App：账号页「浏览器」一节（上面）、Team 卡片的「浏览器服务」；`CcaWatcher` 监听 `kernels/cca-chromium/current.json` 刷新状态；「客户端更新」页支持 `CCA-Chromium` 热升级。
-- 手机（iPhone、Android）：账号页同样的一节，经远程管理请电脑备份、恢复、换配置、指定机型和系统、开关自动更新内核（`browser_backup`、`browser_restore`、`browser_config`、`browser_kernel`）；安装、启用、升级和续费，导出、导入，云端在电脑上做。
+- 命令行：`cca [codex|agy] browser [账号]`（看，含硬件指纹档位）、`setup [账号]`、`config [team|own] [账号]`、`config set [账号] …`、`config models`、`backup [账号]`、`restore [账号] [编号]`、`export <账号> <文件> [--force]`、`import [账号] <文件>`、
+  `push`、`pull`、`cloud`、`sync [on|off] [账号 | --all]`、`list`、`backup --all`；以及内核管理 `cca [codex|agy] browser kernel [status|install|update|rollback|auto]`（`py browser-kernel`）。同时接入 `cca clients`（`id = "cca-chromium"`）：未安装时报 `missing` 不打扰，安装后支持在 Mac App「客户端更新」页统一经 Cloudflare R2 预签名直链检查、暂存与零停机自动热升级。
+- Mac App：账号页「浏览器」一节（上面）、侧栏的「浏览器」一页（「一键备份、所有账号的浏览器」）、Team 卡片的「浏览器服务」；`CcaWatcher` 监听 `kernels/cca-chromium/current.json` 刷新状态；「客户端更新」页支持 `CCA-Chromium` 热升级。
+- 手机（iPhone、Android）：账号页同样的一节，另有一台电脑一页「所有账号的浏览器」，经远程管理请电脑备份（一个、一起）、恢复、换配置、指定机型和系统、开关自动更新内核和自动同步（`browser_backup`、`browser_backup_all`、`browser_restore`、`browser_config`、`browser_kernel`、`browser_sync`）；安装、启用、升级和续费，导出、导入，自己存、取云端的某一份在电脑上做。
 - 三种工具一样：Claude、Codex、agy 的账号目录各有自己的 `chrome`、`browser-backups`、`browser.json`；`cca restore` 备份跳过 `*/browser-backups` 和 `kernels`，卸载时一并清除钥匙串的 `cca-browser-safe-storage` 主密钥。
 
 ## 内核的自动更新（`browser/hold.rs`、`clients/kernel.rs`，bash 的 `kernel_hook`）
@@ -198,6 +227,8 @@
   只管这台 Mac：导出的文件、云端的备份、Team 的配置都不带——别的 Mac 上装着的不是同几版。停着的以后没有新的安全修复：终端里说一句，App 那一行写着停在哪一版、已经有哪一版。
 
 ## 测试
+- `tests/browser_sync.rs`（unit 一节）：自动同步，真的授权网关、真的 Team 服务器、管理员和成员两台「Mac」：这台用过的那台打开就是它；同时用了的以管理员的为准、一先一后的以后用的为准；两台同一刻存都不丢；退出了登录的、没连上网关就用了的都不盖掉登录着的；开着的也存；网关怎么坏都不挡着打开；自己点的、关掉了的。
+  谁的为准另有随机试的单元测试（`sync.rs` 的 `every_order_of_use_settles_on_one_copy`：三台设备按各种先后打开、存、断网，最后都停在同一份上）。网关的 `auto`、`expect` 在 `server/commercial.rs` 的单元测试里。
 - `tests/browser_data.rs`（unit 一节）：`the_browser_follows_the_slot` 走一遍用哪个浏览器（都没装、用 Google Chrome、启用以后换成 CCA-Chromium、名额拿走再换回来，Cookie 跟着搬、先备份）；`a_switch_that_fails_keeps_the_logins` 是没搬成的（Chrome 起不来、写不进去、没装、cca 的密钥没了、搬好了没记下：先不打开、什么都没动，好了接着搬，一直不成才照样打开，换回备份又能搬）；别的默认装假的 `CCA Chromium.app`（`kit::chromefake::install_cca_chromium`），从黑盒另一头独立实现钥匙串主密钥与 SQLite `v11`（`pepper` + AES-128-CBC + `SHA256(host_key)`）读写交叉核验：备份和恢复、打开时拒绝、中途打断恢复、跨 Mac 纯离线导出导入（验证零 CDP 进程启动、CHIPS 分区 Cookie、IndexedDB + Session Storage + 书签 + Local Storage + 固定 `fingerprint` 迁移）、不合规 Cookie 计数、旧 `Google Chrome` 资料首次启动自动留 `migrate` 备份并迁入 SQLite `v11`、内核跨大版本升级清理编译缓存与 `follow_kernel` 对齐、用 Google Chrome 的账号走无界面 Chrome 管道与写盘失败保护、`_gui state` 只读、Codex 与 agy 独立资料。
 - 假的 Google Chrome（`kit::chromefake`）照真的来：和 CCA-Chromium 一样的 SQLite 库、自己的钥匙，读不懂的、没有到期日的起来时就没有了。以前它留着没有到期日的，把「换一次浏览器登录全丢」盖住了：**动换浏览器、导入导出这几段，拿真的两种浏览器也试一遍**
   （真的 Chrome 经临时目录里套一层的 App 带上 `--use-mock-keychain` 跑，不碰钥匙串和自己的资料）。
@@ -229,8 +260,9 @@
 - **浏览器的授权**（`POST /v1/browser/license`，上面「内核自己验授权」）：Team 的设备（`MemberSeat` + 设备自己的签名）带着 `pid`、配置的摘要来要；账号在账本的名册里就签（套餐到期、换小以后也是），不在回 402 `profile_limit`。
   签过的记在名册的 `configs`（只有摘要），随时再给；新的 30 天里有个数，多了回 402 `config_limit`：一个账号 10 份（`CONFIGS_PER_ACCOUNT`），整个 Team 一个名额 5 份（`CONFIGS_PER_SLOT`；启用着的账号比现在的名额多时照启用着的算：到期以后名额是免费版的 3 个，大的 Team 也要每个账号都拿得到第一份）。授权不过期，不数的话占一个名额就能要来无数份。请求里不带名册：大套餐的一个请求放不下。
 - **安装包**（`POST /v1/kernel/resolve`）：Team 的设备（`MemberSeat` + 设备自己的签名）来要时，读桶里的 `latest/release-manifest.json`（兼容 `kernels/release.json`，内存里放 60 秒：发新内核只要往桶里传文件），给一个 5 分钟有效的直链；客户端下载后核对 SHA-256 和 `codesign`。到期了的也给（装的是同一个，开不开得了看名额）。
-- **云端备份**（`/v1/vault/<tid>/<pid>/{put,get,versions}`）：端到端加密的 `CCAB`，密钥 `K_acct` 从 Team 的主密钥派生，只随 `doc.json` 发给拿到这个账号的设备（`browser_keys`），网关解不开。**免费版、到期了的存不了**（`vault_auth` 照账本算，回 402 `no_cloud`；cca 自己先看一眼，不用白打一次包：`need_cloud_plan`，`browser_no_cloud`）。
+- **云端备份**（`/v1/vault/<tid>/<pid>/{put,get,versions}`）：端到端加密的 `CCAB`，密钥 `K_acct` 从 Team 的主密钥派生，只随 `doc.json` 发给拿到这个账号的设备（`browser_keys`），网关解不开。**免费版、到期了的存不了**（`vault_auth` 照账本算，回 402 `no_cloud`；cca 自己先看一眼，不用白打一次包：`cloud.rs` 的 `need_plan`，`browser_no_cloud`）。
   存的时候看名额、大小和份数（换小了也不删到比原来少，下一次存再慢慢减），**取回、列版本不看是哪一档、到没到期**：东西是用户自己的。各端照 `_gui state` 的 `browser.cloud`（`save` | `load` | null）给「存到云端」「从云端恢复…」；以前给免费版存过的，2026-12-20 以后也只能取回。
+  自动同步用的两样（4.1.1 起，签名的请求里带着）：`"auto": true` 的同一台设备一天（UTC）只留最后一份；`"expect": 编号` 说它看到的最新一份是哪个（空的是还没有），已经不是了就不存，回 409 `moved`。同一个账号的目录一次只改一个（`vault_turn`）。`versions` 另给每份的 `auto`。
 - **对象存储**：Cloudflare R2，纯 Rust 的 `rustls` + SigV4，不用 SDK。安装包在 `--r2-bucket`，云端备份在 `--vault-bucket`：**两个桶要分开**，后一个不开公开访问（没写、写成同一个时启动会说一句）；安装包的桶开着公开地址的话，直链的期限和名额就都没有意义。
 - **两级凭证**：`PlanGrant`（`cca-commercial-grant-v1`）、`ProfileRoster`（`cca-commercial-roster-v1`）由网关的 `--signing-key` 签，`MemberSeat`（`cca-team-seat-v1`）由 Team 的根密钥或者管理员的签；签名的原文在各自的 `signing_bytes` / `payload_without_ns`，都能离线验。
   浏览器的授权（`cca-identity-license-v1`）也是网关的 `--signing-key` 签的。内核里钉着它的公钥：**换了这把钥匙，新的公钥要先进内核、再换网关**。

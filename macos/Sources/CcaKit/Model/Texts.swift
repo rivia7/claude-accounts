@@ -1099,6 +1099,7 @@ enum Texts {
     static let browserPushing = "正在存到云端…"
     static let browserPulling = "正在从云端恢复…"
     static let browserSwitching = "正在换配置…"
+    static let browserSavingAll = "正在备份并同步…"
 
     /// 还没准备好时那一行的标题：下一步是什么（下面那句为什么、怎么办是 cca 写的 `browser.setup.why`，原样显示）。
     /// 激活、续上（`service`、`renew`）是 4.1.0 的几个测试版单独的一步，现在下载时顺带做了
@@ -1133,9 +1134,10 @@ enum Texts {
         }
     }
 
-    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3」；机型、芯片都认不出时是 nil
+    /// 网站看到的是什么样的电脑：「MacBook Air 13" · Apple M3 · macOS 15.6.1」；机型、芯片都认不出时是 nil
     static func browserHardware(_ h: BrowserHardware?) -> String? {
-        nonEmpty([h?.model, h?.chip].compactMap { $0 }.joined(separator: " · "))
+        guard let h, h.model != nil || h.chip != nil else { return nil }
+        return [h.model, h.chip, h.os.map { "macOS \($0)" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 账号页那一行的标题：网站看到的电脑；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
@@ -1209,6 +1211,38 @@ enum Texts {
         guard let at = [here, cloud].compactMap({ $0 }).max() else { return nil }
         return "上次备份：" + pastTime(at, now: now, calendar: calendar) + (at == cloud ? "，在云端" : "，在这台 Mac 上")
     }
+
+    /// 自动同步（`browser.sync`）的开关和它的说明
+    static let browserSyncTitle = "自动同步到云端"
+    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以 Team 管理员的设备为准。"
+
+    /// 「上次备份」下面那句：自动同步现在怎么样（为什么没存是 cca 写好的，原样显示）；没有自动同步的（没有 `sync`）是 nil
+    static func browserSyncNote(_ b: BrowserProfile?) -> String? {
+        guard let s = b?.sync else { return nil }
+        guard s.auto else { return "自动同步关着" }
+        if let why = s.note?.why { return "上次没存：" + why }
+        return s.pending ? "退出浏览器后自动存到云端" : "自动同步开着"
+    }
+
+    /// 「浏览器」那一页一行里的小字：上次备份；自动同步有话要说的接在后面（开着、关着看旁边的开关）
+    static func browsersNote(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
+        let last = browserBackedUp(b, now: now, calendar: calendar)
+        guard let b, b.used || last != nil else { return "还没用过" }
+        let note = b.sync.flatMap { $0.auto && ($0.pending || $0.note != nil) ? browserSyncNote(b) : nil }
+        return [last ?? "还没备份过", note].compactMap { $0 }.joined(separator: "。")
+    }
+
+    /// 「浏览器」那一页：标题下面的一句、「自动同步」那张卡片的说明（有几个单独关着的、一个能存到云端的都没有的另说）
+    static func browsersSummary(_ accounts: Int) -> String {
+        accounts == 0 ? "还没有能用专属浏览器的账号：登录 Claude、ChatGPT、Gemini 账号后显示在这里。"
+            : "这台 Mac 上 \(accounts) 个账号的浏览器：网站看到的是什么样的电脑、上次备份和同步。"
+    }
+    static func browsersSyncAbout(on: Int, of all: Int) -> String {
+        if all == 0 { return "还没有能存到云端的账号：启用了独立浏览器、套餐里带云端备份的才有。别的账号只在这台 Mac 上备份。" }
+        return browserSyncHelp + (on > 0 && on < all ? "现在 \(all) 个账号里有 \(all - on) 个关着。" : "")
+    }
+    /// 页头的主按钮：一个能存到云端的都没有时只是备份
+    static func browsersSave(_ cloud: Bool) -> String { cloud ? "全部备份并同步" : "全部备份" }
 
     /// 菜单「恢复到」里的一份：什么时候的 · 为什么备份的 · 多大（「昨天 18:40 · 手动备份 · 991 KB」；和 cca 的说法一样）
     static func browserBackupItem(_ b: BrowserBackup, now: Double, calendar: Calendar = .current) -> String {

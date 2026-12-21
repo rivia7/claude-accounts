@@ -3121,7 +3121,7 @@ ok "_gui hello：接口版本 1、cca 的版本、开发模式、装好了、Cod
 out=$(gj state); rc=$?; printf '%s' "$out" > "$GF/state.json"
 ok "_gui state：Claude、Codex 的账号和账号表一样（顺序也一样），端口和 config.json 一样，账号目录名是 cca 算的" '[ $rc -eq 0 ] && jok "[a[\"key\"] for a in d[\"tools\"][0][\"accounts\"]] == list(tab(\"accounts.json\")) and [a[\"key\"] for a in d[\"tools\"][1][\"accounts\"]] == list(tab(\"codex.json\")) and all(a[\"port\"] == cfg[\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][0][\"accounts\"]) and all(a[\"port\"] == cfg[\"codex\"][\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][1][\"accounts\"]) and acct(0, \"alice@example.com\")[\"id\"] == \"${AD##*/}\"" < "$GF/state.json"'
 ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存），槽位 1；Codex 的 dave 在槽位 3；路由器已同步" 'jok "(lambda a, x: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Max\" and a[\"slot\"] == 1 and a[\"group\"] == \"CCA-1\" and a[\"usage\"][\"source\"] == \"cache\" and a[\"usage\"][\"five_hour\"][\"utilization\"] >= 0 and isinstance(a[\"usage\"][\"five_hour\"][\"resets_epoch\"], float) and a[\"badge\"][\"label\"] == \"A\" and has(a[\"app\"], {\"running\": False, \"pid\": None}) and x[\"login\"] == \"logged_in\" and x[\"slot\"] == 3)(acct(0, \"alice@example.com\"), acct(1, \"dave@example.com\")) and d[\"routing\"][\"sync\"] == \"ok\" and d[\"routing\"][\"slots\"][2][\"tool\"] == \"codex\" and d[\"routing\"][\"pool_size\"] % 8 == 0" < "$GF/state.json"'
-ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1 and d[\"team_upgrade\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
+ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）、所有账号的浏览器能一起备份和同步（browser_sync 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1 and d[\"team_upgrade\"] == 1 and d[\"browser_sync\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
 # 辅助程序（cca-core）在哪：仓库里的 cca 用 cli/target/release 里编出来的；发布的 cca 把它接在文件后面（cca-core pack），第一次用时解到
@@ -4242,7 +4242,7 @@ run "${CSE[@]}" cca _team-sync >/dev/null 2>&1; ls_t=$(run "${CSE[@]}" cca team 
 ok "激活码退了款：后台同步 Team 时顺带和授权网关对一遍，换回免费版" 'printf "%s" "$ls_t" | grep -q "^○ Free  个人组（"'
 out=$(runev "${CSE[@]}" cca browser push erin@example.com 2>&1); rc=$?   # 名额里的一个：alice 排在三个名额后面，先碰到的是名额
 run "${CSE[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
-ok "免费版没有云端备份：cca browser push 说要付费的套餐（browser_no_cloud），App 里也没有存、取的（browser.cloud 是 null）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_no_cloud\" and \"没有云端备份\" in e[\"message\"]" && jok "acct(0, \"erin@example.com\")[\"browser\"][\"cloud\"] is None" < "$T/st.cfg"'
+ok "免费版没有云端备份：cca browser push 说要付费的套餐（browser_no_cloud），App 里也没有存、取的（browser.cloud 是 null）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_no_cloud\" and \"没有云端备份\" in e[\"message\"]" && jok "(lambda b: b[\"cloud\"] is None and b[\"sync\"] is None)(acct(0, \"erin@example.com\")[\"browser\"])" < "$T/st.cfg"'
 # 在线付款（cca team upgrade，docs/dev/browser.md「在线付款」）：授权网关在原来的端口上、接着假的 Stripe 重新起来。付款的人：$SF/pay_after 里的数是
 # cca 问过几次以后算付好了（0 是早就付好了），没有这个文件就是一直没付
 SF="$T/stripe"; mkdir -p "$SF"
@@ -4269,10 +4269,51 @@ ok "再来升级时上一笔已经付好了：换上就行，不再问买什么�
 out=$(run "${CSE[@]}" CCA_TTY="$(ans 1)" cca team upgrade 个人组 --currency cny 2>&1); rc=$?
 out2=$(run "${CSE[@]}" CCA_TTY="$(ans 99)" cca team upgrade 2>&1); rc2=$?
 ok "cca team upgrade（终端里）：先说现在怎样、怎么收钱，正在用的那一档排在最前面；付款链接单独一行好复制；选「先不买」什么都不动" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「个人组」现在是 ✦ Ultra.*一次付清，到期不会自动扣款" && printf "%s" "$out" | grep -q " 1\. 续 Ultra 30 天  ¥" && printf "%s" "$out" | grep -q "^https://checkout.stripe.com/c/pay/cs_test_[0-9a-zA-Z]*$" && printf "%s" "$out" | grep -q "天数加上了" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "没有改动" && [ ! -e "$CSO" ]'
+# 自动同步、一键备份（docs/dev/browser.md「自动同步」「一键备份」）：打开 → 用完 → 在后台存到云端 → 资料没了（换了一台、重装过）的打开就换上。这几条的
+# 浏览器是真的进程（假的 open 照 $T/app_real 起它）：cca 等的是它退出。两台设备谁的为准、登录状态不丢、网关出什么事都不挡着打开，在 suite 的 browser_sync
+cat > "$T/app_real" <<'SH'
+#!/bin/bash
+# 开着的浏览器：开着资料目录里的文件，SingletonLock 指着自己；收到 TERM（⌘Q）像真的那样再写一遍资料才走。没人收拾时两分钟后自己走
+for a in "$@"; do case "$a" in --user-data-dir=*) d="${a#*=}" ;; esac; done
+exec 8<"$d/Local State"
+ln -sfn "$(hostname)-$$" "$d/SingletonLock"
+trap 'touch "$d/Local State"; rm -f "$d/SingletonLock"; exit 0' TERM
+for i in $(seq 1 1200); do [ -d "$CCA_T" ] || break; sleep 0.1; done
+SH
+chmod 755 "$T/app_real"; rm -f "$T/app-open/$((900000000 + $$))"
+CSE+=(CCA_SYNC_PAUSE=0)   # 没存上的马上再试，不隔几十秒
+bs_pid() { /usr/bin/pgrep -f -- "Contents/MacOS/Chromium .*--user-data-dir=[^ ]*${AD##*/}/chrome( |\$)" | head -n 1; }
+bs_rev() { "$TESTBIN" val -f "j=$AD/browser.json" 'j.get("cloud", {}).get("rev", "")' 2>/dev/null; }   # 和云端的哪一份同步过
+bs_jar() { run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"sessionKey","value":"'"$1"'","domain":".claude.ai","path":"/","expires":-1,"httpOnly":true,"secure":true}]'; }
+bs_quit() {   # bs_quit 进程号：退出浏览器，等在后台存的那个也走完
+	[ -z "$1" ] || kill -TERM "$1" 2>/dev/null
+	local i; for i in $(seq 1 150); do kill -0 "$1" 2>/dev/null || /usr/bin/pgrep -f "_browser-sync claude alice@example.com|browser-sync store alice@example.com" >/dev/null || return 0; sleep 0.1; done
+}
+r0=$(bs_rev); run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; P=$(bs_pid)
+run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; sleep 0.5; n_w=$(/usr/bin/pgrep -f "sh-dock-wait --every 3600 $P " | wc -l | tr -d ' ')
+bs_jar sk-SYNC-REGRESS-1; bs_quit "$P"; r1=$(bs_rev); cl_t=$(run "${CSE[@]}" cca browser cloud alice 2>&1)
+run "${CSE[@]}" cca _gui state > "$GF/state_browser_sync.json" 2>/dev/null </dev/null
+ok "自动同步：cca 打开的浏览器退出以后在后台存到云端（加密了再存；开着时又打开一次，等它退出的还是一个）；_gui state 里说自动同步开着、没有没存的" '[ -n "$P" ] && [ "$n_w" = 1 ] && [ -n "$r1" ] && [ "$r1" != "$r0" ] && printf "%s" "$cl_t" | grep -qF "${r1#*-}" && ! grep -rqaF "sk-SYNC-REGRESS-1" "$CS/data" && jok "(lambda b: b[\"cloud\"] == \"save\" and has(b[\"sync\"], {\"auto\": True, \"pending\": False, \"note\": None}) and b[\"cloud_synced_epoch\"] > 0)(acct(0, \"alice@example.com\")[\"browser\"])" < "$GF/state_browser_sync.json"'
+rm -rf "$AD/chrome" "$AD/browser.json"
+out=$(run "${CSE[@]}" cca web alice 2>&1 </dev/null); rc=$?; P=$(bs_pid); jar=$(run "$T/cca-test" chrome-jar get "$AD/chrome" | "$TESTBIN" val -f d=- '",".join(c["name"] + "=" + c["value"] for c in d)')
+ok "资料没了（换了一台、重装过）再打开：先换上云端的那一份，登录状态回来了，说是哪台设备什么时候存的" '[ $rc -eq 0 ] && [ -n "$P" ] && printf "%s" "$out" | grep -q "alice@example.com 的浏览器换上了云端的新一份：.* 上 .* 存的" && [ "$jar" = sessionKey=sk-SYNC-REGRESS-1 ]'
+run "$T/cca-test" chrome-jar put "$DD/chrome" '[{"name":"__Secure-next-auth.session-token","value":"dave-REGRESS","domain":".chatgpt.com","path":"/","expires":-1,"httpOnly":true,"secure":true}]'
+out=$(runev "${CSE[@]}" cca browser backup --all 2>&1); rc=$?; rv=$(lastres); n_b=$(ls "$AD/browser-backups" | wc -l)
+bs_quit "$P"; bs_jar sk-SYNC-REGRESS-2; r1=$(bs_rev)
+out2=$(runev "${CSE[@]}" cca browser backup --all 2>&1); rc2=$?
+ok "cca browser backup --all：三种工具用过浏览器的都备份，有云端备份的也存上去；开着的先跳过、说一声；result 事件 browser_backup_all" '[ $rc -eq 0 ] && [ "$rv" = browser_backup_all ] && printf "%s" "$out" | grep -q "备份好了 1 个账号的浏览器，2 个在云端也有了；1 个的浏览器开着，退出以后再备份" && printf "%s" "$out" | grep -q "ChatGPT 账号「dave@example.com」：备份好了" && [ $rc2 -eq 0 ] && [ "$(ls "$AD/browser-backups" | wc -l)" -ge "$n_b" ] && printf "%s" "$out2" | grep -q "Claude 账号「alice@example.com」：备份好了（.*），云端也有了" && ! printf "%s" "$out2" | grep -q "开着" && [ "$(bs_rev)" != "$r1" ]'
+out=$(runev "${CSE[@]}" cca browser sync off alice 2>&1); rc=$?; rv=$(lastres); evq "e[\"ev\"] == \"result\" and e[\"tool\"] == \"claude\" and e[\"key\"] == \"alice@example.com\"" && rv="$rv alice"
+bs_jar sk-SYNC-REGRESS-3; r1=$(bs_rev); run "${CSE[@]}" cca _team-sync >/dev/null 2>&1 </dev/null; r2=$(bs_rev)
+ls_b=$(run "${CSE[@]}" cca browser list 2>&1); out2=$(runev "${CSE[@]}" cca browser sync on --all 2>&1); rc2=$?; rv2=$(lastres)
+run "${CSE[@]}" cca _team-sync >/dev/null 2>&1 </dev/null; r3=$(bs_rev)
+ok "cca browser sync off 账号：这个账号用过了也不存；on --all 一起打开，没赶上存的在后台同步 Team 时补上；result 事件 browser_sync" '[ $rc -eq 0 ] && [ "$rv" = "browser_sync alice" ] && printf "%s" "$out" | grep -q "在这台 Mac 上不自动同步" && [ "$r2" = "$r1" ] && [ $rc2 -eq 0 ] && [ "$rv2" = browser_sync ] && printf "%s" "$out2" | grep -q "[1-9][0-9]* 个账号的浏览器和云端自动同步" && [ "$r3" != "$r1" ]'
+ok "cca browser list：每个账号的浏览器是什么样的电脑（机型、芯片、macOS 的版本）、自动同步开没开、上次备份，按工具分开列" 'printf "%s" "$ls_b" | grep -q "^  alice@example.com  Mac.* · Apple M.* · macOS [0-9][0-9.]*$" && printf "%s" "$ls_b" | grep -q "^    自动同步关着；.* 和云端同步过；这台 Mac 上 .* 备份过$" && printf "%s" "$ls_b" | grep -A2 "^ChatGPT$" | grep -q "^  dave@example.com  Mac.* · macOS [0-9][0-9.]*$" && printf "%s" "$ls_b" | grep -q "^    自动同步开着；云端还没有；这台 Mac 上没有备份$"'
 ok "授权网关发给 Stripe 的请求都照它的文档写" '[ ! -e "$SF/complaints" ]'
-tm_stop "$SF_PID"
+tm_stop "$SF_PID" "$CS_PID"
+bs_jar sk-SYNC-REGRESS-4; out=$(runev "${CSE[@]}" cca browser backup --all 2>&1); rc=$?; bad=$(evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_backup_part\" and \"没备份成的：alice@example.com：\" in e[\"message\"]" && echo 1)
+run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; rc2=$?; P=$(bs_pid); bs_quit "$P"; rm -f "$T/app_real"
+ok "授权网关连不上：一键备份照样在本机都备份，最后说哪个账号没存到云端、为什么（browser_backup_part，退出码不是 0）；浏览器照常打开" '[ $rc -ne 0 ] && [ "$bad" = 1 ] && printf "%s" "$out" | grep -q "备份好了 2 个账号的浏览器，1 个在云端也有了。没备份成的：alice@example.com：" && [ $rc2 -eq 0 ] && [ -n "$P" ]'
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
-tm_stop "$CS_PID"
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS" "$SF"
 lint_prompts() {   # 提问只能经基元：别的地方直接读 fd 3，图形界面就收不到这个问题；每个题号都要写进 PROTOCOL 的映射表
 	"$TESTBIN" lint prompts "$CCA" "$D/../macos/PROTOCOL.md"   # 能读 fd 3 的函数、题号的两种写法见 tests/tool/lint.rs
@@ -6904,6 +6945,7 @@ ok "账号浏览器的资料：本机的备份（不带缓存、不跟着链接�
 ok "浏览器服务的档位、安装引导、配置的同步：各档（Free、Pro、Max、Ultra）给多少、终端里和界面里说的是同一档，激活码只给一个 Team 用，续费的天数往后加、升档当场换上、剩的天数留着，退了款的收回去，到期以后启用过的照常打得开，免费版什么都不填、按网络限量，以前的账本接着用，引导照顺序走，给账号定的配置跟着账号发到每台 Mac、已经在用自己那一份的不悄悄换，换名额要么换成要么不动" 'suite_ok browser_plans'
 ok "在线付款（假的 Stripe，照官方文档核对每个请求）：付好了换上、天数和激活码的算在同一本账上，没人等着的后台补上，钱退回去了的收回来，账本没了照 Stripe 的重建；别的 Team 拿着编号认领不了，网络断在半路也只开一页；没有开通时什么都不卖；网关自己的网页不放脚本和 Cookie" 'suite_ok browser_pay'
 ok "每个账号的浏览器：免费版没有云端备份、付费的有，到期了的存不上、取得回来；指定机型和系统（只收真的有的组合，管理员改 Team 的、成员只改自己的，别的设备下次打开时换上）；关了自动更新内核的账号停在原来那一版、清理旧版本时给它留着，开着的窗口还用原来那一版" 'suite_ok browser_account'
+ok "账号浏览器的自动同步（真的授权网关、两台 Mac）：用完就存上去，另一台打开以前换上；两台同时用了的以管理员的设备为准，先后用的以后用的为准，没留下的先在本机备份；两台一起存也不丢；退出了登录的不换掉登录着的；开着的也隔一阵存一次；网关、那一份出什么事都不挡着打开；关了的不存也不换" 'suite_ok browser_sync'
 ok "泄露检测：失败结果不误报通过，区分宿主探针与浏览器" 'suite_ok isolation_leaks'
 ok "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要" 'suite_ok local_udp'
 ok "多设备共用路由器：只有这台设备时账号表逐字节不变，合并时保留别的设备的槽位、共用账号不重复、本机端口写回并集槽位" 'suite_ok router_merge'

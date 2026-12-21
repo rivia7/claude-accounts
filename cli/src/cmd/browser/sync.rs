@@ -1,0 +1,1080 @@
+//! 用完浏览器自动存到云端、打开以前换上别的设备存的新一份（docs/dev/browser.md「自动同步」）。有云端备份的账号（`browser.cloud` 是 `save`）默认开着，
+//! 每个账号在这台 Mac 上各自关得掉（browser.json 的 `sync: {"auto": false}`）。
+//!
+//! - 退出以后（`store`）：变了就在这台 Mac 上加密好、存上去。bash 的 `_browser-sync` 等浏览器退出了叫它，一直开着的每小时叫一次（关了窗口、程序
+//!   还在的也是用完了）；没赶上的（没有网、关机）每小时补一次
+//! - 打开以前（`before_open`）：云端有别的设备存的新一份就换上再打开。只换登录状态、站点存储和书签，历史、设置、扩展和硬件配置还是这台的
+//! - 两台设备都用过、谁都没看见对方的（`ours`）：用的时间重叠的（同时在用）以管理员的设备为准，先后用的以后用的为准。这台的没留下时先在本机备份一份。
+//!   一直开着的算用到现在，中间存过几次还是那一次打开（`kept`）；别的设备存的几份只看每台最新的那一份
+//! - 登录状态不会因为它丢掉（`keeps`）：退出了登录的不自动存，一边登录着、一边没登录的总是登录着的为准
+//!
+//! 怎么做只看现在的样子——云端有哪几份、这台上次同步到哪一份、资料目录什么时候动过——哪一步断了，下一次照样接得上。
+
+use super::cloud::{self, Put, Vault, Version};
+use super::kernel::KernelKind;
+use super::{
+    adir, caught, collect_from, config, cookies, copy_cookie_db_to_work, dir_of, each_file, ensure_record, has_content, hold,
+    in_use, makedirs_mode, name_now, path, put_in, record_of, refuse, save_json, setup, t, when, Fit, Why, Work, NAME, RECORD,
+};
+use crate::cmd::team::commercial::{all_team_browser_views, resolve_in, AccountBrowserAccess};
+use crate::cmd::team::plans::Paint;
+use crate::core::base::Lock;
+use crate::core::model::{name_of, parse_key};
+use crate::core::tool::{tools, Tool};
+use crate::py::fail::{Fail, R};
+use crate::py::fs::load_quiet;
+use crate::py::hash::sha256_hex;
+use crate::py::obj::{Dict, V};
+use crate::py::proc::getenv;
+use crate::py::shutil::getmtime;
+use crate::py::signal;
+use crate::py::time::{sleep, time};
+use crate::{dict, out};
+
+/// 这个账号正在同步时，自己点的存、取回最多等几秒
+pub const TURN_WAIT: f64 = 60.0;
+/// 打开以前问云端最多等几秒，换上新的一份下载最多等几秒
+const ASK_WAIT: i64 = 6;
+const GET_WAIT: i64 = 40;
+/// 打开以前没问到的，过多久再问：没有网时不用每次打开都等
+const ASK_AGAIN: f64 = 300.0;
+/// 退出以后没存上的（没有网、电脑睡了），隔多久再试；都没成的留给每小时补的那一次
+const RETRY: [f64; 3] = [30.0, 120.0, 600.0];
+/// 内容没再变时过一天再试的原因：再试也是一样
+const STUCK: &[&str] = &["browser_big", "browser_quota", "browser_no_cloud", "browser_team_key", "browser_empty", "no_chrome"];
+const STUCK_FOR: f64 = 86400.0;
+/// 浏览器开着、云端有别的设备存的新一份（`last.code`）：浏览器没退出就一直这样说
+const NEWER: &str = "newer";
+/// 打不开的那一份（更新的 cca 存的、没有它的密钥……）：等别的设备存了新的再看，不每次打开都下载一遍
+const UNREADABLE: &[&str] = &["browser_team_key", "browser_newer", "browser_foreign", "browser_mismatch"];
+
+// ---- 记在 browser.json 里的 ----
+
+fn num(d: &Dict, k: &str) -> Option<f64> {
+    d.get(k).and_then(|v| v.as_num())
+}
+
+fn sync_of(rec: Option<&Dict>) -> Dict {
+    rec.and_then(|r| r.dict("sync")).unwrap_or_default()
+}
+
+/// 自动同步开着没有：默认开着，只认写明了的关
+pub fn on(rec: Option<&Dict>) -> bool {
+    sync_of(rec).get("auto").and_then(|v| v.as_bool()) != Some(false)
+}
+
+/// 拿着锁改 browser.json 的 `sync`：f 改它，空了就去掉
+fn change(key: &str, f: impl FnOnce(&Dict, &Dict)) -> R<()> {
+    let _lock = Lock::acquire()?;
+    let rec = ensure_record(key)?;
+    let s = sync_of(Some(&rec));
+    f(&rec, &s);
+    if s.is_empty() {
+        rec.pop("sync");
+    } else {
+        rec.set("sync", s);
+    }
+    save_json(&path::join(&adir(key), RECORD), &V::Dict(rec), Some(0o600), false)
+}
+
+/// 上次和云端同步到哪一份（`cloud`）
+struct Base {
+    rev: String,
+    /// 这个时间以后动过的是还没存的
+    at: f64,
+    /// 那时候的摘要（`sum_of`）；以前的 cca 记的、换的是以前那一份的没有
+    sum: String,
+    /// 那一份里有登录状态
+    login: bool,
+}
+
+impl Base {
+    /// 没同步过、是另一个 Team 的云端的（账号换过 Team）是 None
+    fn of(rec: Option<&Dict>, tid: &str) -> Option<Base> {
+        let c = rec?.dict("cloud")?;
+        let text = |k: &str| c.str(k).map(|s| s.to_string()).unwrap_or_default();
+        if !text("tid").is_empty() && text("tid") != tid {
+            return None;
+        }
+        let login = c.get("login").and_then(|v| v.as_bool()) == Some(true);
+        Some(Base { rev: text("rev"), at: num(&c, "at")?, sum: text("sum"), login })
+    }
+}
+
+/// 同步好了一次
+pub struct Done<'a> {
+    pub tid: &'a str,
+    pub rev: &'a str,
+    pub at: f64,
+    pub cookies: usize,
+    pub size: u64,
+    /// 存上去的；false 是取回来的
+    pub pushed: bool,
+    pub sum: &'a str,
+    pub login: bool,
+}
+
+/// 记下同步到了哪一份；以前没同步成的不用再说了
+pub fn record(key: &str, d: &Done) -> R<()> {
+    change(key, |rec, s| {
+        rec.set(
+            "cloud",
+            dict! {
+                "at" => d.at, "rev" => d.rev, "cookies" => d.cookies as i64, "size" => d.size as i64,
+                "dir" => if d.pushed { "push" } else { "pull" }, "tid" => d.tid, "sum" => d.sum, "login" => d.login,
+            },
+        );
+        for k in ["last", "wait", "bad", "kept"] {
+            s.pop(k);
+        }
+    })
+}
+
+/// 恢复、导入换上的是这台自己定的新内容，文件上却是旧的时间：记下来，下次照样存上去
+pub fn touched(key: &str) -> R<()> {
+    change(key, |_, s| s.set("touched", time()))
+}
+
+/// 它的浏览器退出以后要不要存
+pub fn watches(key: &str) -> bool {
+    on(record_of(&adir(key)).as_ref()) && savable(&parse_key(key).1).is_some()
+}
+
+/// 打开浏览器了（拿着 Lock 调，rec 由调用方存）：这是上次同步以后第一次打开就记下时间，返回改了没有
+pub fn opening(rec: &Dict, access: Option<&AccountBrowserAccess>) -> bool {
+    let Some(a) = access.filter(|a| cloud::of(a, true) == "save" && on(Some(rec))) else { return false };
+    let s = sync_of(Some(rec));
+    let synced = Base::of(Some(rec), &a.tid).map_or(0.0, |b| b.at);
+    // 开着的时候存过、后来的还没存上（`kept`）：还是那一次打开接着算
+    if num(&s, "opened").is_some_and(|o| o >= synced || num(&s, "kept") == Some(o)) {
+        return false;
+    }
+    s.set("opened", time());
+    s.pop("kept");
+    rec.set("sync", s);
+    true
+}
+
+/// 资料最后动过的时间：浏览器开一次就要重写这几个文件。Cookie 的库还没写回去的日志（没正常退出的）、书签也看：只动了它们的也是用过
+fn last_use(live: &str, rec: Option<&Dict>) -> f64 {
+    const FILES: [&str; 9] = [
+        "Local State",
+        "Default/Preferences",
+        "Default/Bookmarks",
+        "Default/Cookies",
+        "Default/Cookies-wal",
+        "Default/Cookies-journal",
+        "Default/Network/Cookies",
+        "Default/Network/Cookies-wal",
+        "Default/Network/Cookies-journal",
+    ];
+    let touched = num(&sync_of(rec), "touched").unwrap_or(0.0);
+    FILES.iter().filter_map(|f| getmtime(&path::join(live, f)).ok()).fold(touched, f64::max)
+}
+
+/// 上次同步以后用的那一段：第一次打开到最后动过。没记着什么时候打开的（以前的 cca 打开的）只有最后那一刻。open：浏览器开着（现在的时间）：
+/// 开着就是在用，用到了现在（开着时写的不一定马上落到文件上）。开着的时候存过的（`kept`）还是那一次打开：中间存过几次都是同一段，
+/// 别的设备那时候用过的照样算同时
+fn span(live: &str, rec: Option<&Dict>, base: Option<&Base>, open: Option<f64>) -> (f64, f64) {
+    let s = sync_of(rec);
+    let to = open.map_or_else(|| last_use(live, rec), |now| last_use(live, rec).max(now));
+    let kept = num(&s, "kept");
+    let opened = num(&s, "opened").filter(|o| *o <= to && (base.is_none_or(|b| *o >= b.at) || kept == Some(*o)));
+    (opened.unwrap_or(to), to)
+}
+
+/// 存上去的那一份里写的：这台用的那一段
+pub fn used_doc(key: &str) -> V {
+    let acc = adir(key);
+    let rec = record_of(&acc);
+    let tid = rec.as_ref().and_then(|r| r.dict("cloud")).and_then(|c| c.str("tid")).map(|s| s.to_string()).unwrap_or_default();
+    let (from, to) = span(&path::join(&acc, "chrome"), rec.as_ref(), Base::of(rec.as_ref(), &tid).as_ref(), None);
+    V::Dict(dict! { "from" => from, "to" => to })
+}
+
+/// 跟着同步的那几样（Cookie 的库、书签、站点存储）现在的摘要：没开过浏览器时一个字节都不变。不解密、不碰钥匙串
+pub fn sum_of(dir: &str) -> R<String> {
+    let mut lines = String::new();
+    let mut add = |name: &str, p: &str| -> R<()> {
+        lines.push_str(&format!("{name}\0{}\n", sha256_hex(&std::fs::read(p)?)));
+        Ok(())
+    };
+    if let Some(jar) = cookies::resolve_cookies_db_path(dir, false)? {
+        for suf in ["", "-journal", "-wal"] {
+            let p = format!("{jar}{suf}");
+            if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                add(&format!("Cookies{suf}"), &p)?;
+            }
+        }
+    }
+    each_file(dir, |rel, p, _| add(&rel, p))?;
+    Ok(sha256_hex(lines.as_bytes())[..32].to_string())
+}
+
+/// 登录着的记号：这几个网站的这几个 Cookie。网站改了名字就认不出（当作不知道，照常同步）
+fn login_cookie(tool: &str, host: &str, name: &str) -> bool {
+    let at = |site: &str| host.trim_start_matches('.') == site || host.ends_with(&format!(".{site}"));
+    match tool {
+        "claude" => at("claude.ai") && name == "sessionKey",
+        "codex" => at("chatgpt.com") && name.starts_with("__Secure-next-auth.session-token"),
+        "agy" => at("google.com") && matches!(name, "SID" | "__Secure-1PSID" | "__Secure-3PSID"),
+        _ => false,
+    }
+}
+
+/// 导出、云端的这一份里有没有登录状态（过期了的不算）
+pub fn logged_in(tool: &str, payload: &Dict) -> bool {
+    let now = time();
+    payload.list("cookies").unwrap_or_default().items().iter().filter_map(|c| c.as_dict()).any(|c| {
+        let text = |k: &str| c.str(k).map(|s| s.to_string()).unwrap_or_default();
+        login_cookie(tool, &text("domain"), &text("name")) && num(&c, "expires").is_none_or(|e| e > now)
+    })
+}
+
+// ---- 一次一个 ----
+
+/// 给 file 上锁，最多等 wait 秒；拿不到是 None。锁跟着返回的文件走
+fn flock(file: &str, wait: f64) -> R<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new().append(true).create(true).open(file)?;
+    let until = time() + wait;
+    loop {
+        // SAFETY: f 开着，fd 有效
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(f));
+        }
+        if time() >= until {
+            return Ok(None);
+        }
+        signal::check()?;
+        sleep(0.1);
+    }
+}
+
+fn try_turn(acc: &str, wait: f64) -> R<Option<std::fs::File>> {
+    makedirs_mode(acc, 0o700)?;
+    flock(&path::join(acc, "browser-sync.lock"), wait)
+}
+
+/// 同一个账号的同步一次只做一个。自己点的存、取回用这个：等不到就说清楚
+pub fn turn(acc: &str, wait: f64) -> R<std::fs::File> {
+    match try_turn(acc, wait)? {
+        Some(f) => Ok(f),
+        None => refuse("browser_busy", format!("{} 的浏览器正在和云端同步：过一会儿再试", name_now())),
+    }
+}
+
+// ---- 谁的为准 ----
+
+/// 一台设备用的一段
+#[derive(Clone, Copy, Debug)]
+struct Use {
+    /// 管理员的设备
+    lead: bool,
+    from: f64,
+    to: f64,
+}
+
+/// 两台设备都用过、谁都没看见对方的，留不留这台的：时间重叠的（同时在用）以管理员的设备为准，别的以后用的为准。没见过的每一份都赢过才留
+fn ours(mine: Use, theirs: &[Use]) -> bool {
+    theirs.iter().all(|v| {
+        let together = v.from <= mine.to && mine.from <= v.to;
+        if together && v.lead != mine.lead {
+            mine.lead
+        } else {
+            mine.to >= v.to
+        }
+    })
+}
+
+/// 版本的编号里的时间（`秒-八位`）
+fn secs(rev: &str) -> Option<i64> {
+    rev.split_once('-').and_then(|(s, _)| s.parse().ok())
+}
+
+/// 上次同步以后别的设备存的，新的在前。这台自己存的算见过：存上了、没等到回话就断了的也是它。那一份已经不在了的（只留最近的几份）照编号里的时间比
+fn unseen<'a>(list: &'a [Version], base: Option<&Base>, me: &str) -> &'a [Version] {
+    let Some(b) = base else { return list };
+    let since = secs(&b.rev).unwrap_or(b.at as i64);
+    let n = list.iter().position(|v| v.id == b.rev || v.dev == me || v.at < since).unwrap_or(list.len());
+    &list[..n]
+}
+
+/// 没见过的那几份里最新的一份：用到才取下来，只取一次（没取下来的也不再等一遍）
+struct Head<'a> {
+    vault: &'a Vault,
+    email: &'a str,
+    id: &'a str,
+    got: Option<Result<(Dict, u64), Why>>,
+}
+
+impl<'a> Head<'a> {
+    fn new(vault: &'a Vault, email: &'a str, v: &'a Version) -> Head<'a> {
+        Head { vault, email, id: &v.id, got: None }
+    }
+
+    fn doc(&mut self) -> R<(Dict, u64)> {
+        let got = match self.got.take() {
+            Some(got) => got,
+            None => caught(|| self.vault.get(self.email, self.id, GET_WAIT))?,
+        };
+        let said = match &got {
+            Ok((d, size)) => Ok((d.clone(), *size)),
+            Err((code, why)) => refuse(code, why),
+        };
+        self.got = Some(got);
+        said
+    }
+}
+
+/// 没见过的那几份里每台设备最新的一份（新的在前，头一个总在）：同一台后存的是接着前面的（开着时每小时存的、退出时存的），比它就够了。
+/// 不知道是哪台存的（以前的网关）每一份都算
+fn newest_of_each(fresh: &[Version]) -> Vec<usize> {
+    let mut seen: Vec<&str> = Vec::new();
+    (0..fresh.len())
+        .filter(|&i| {
+            let dev = fresh[i].dev.as_str();
+            let first = dev.is_empty() || !seen.contains(&dev);
+            seen.push(dev);
+            first
+        })
+        .collect()
+}
+
+/// 没见过的那几份用的时间（每台设备最新的一份）。最新的一份和这台身份不同时（一边是管理员的设备）取下来，看它用的是哪一段；别的、取不下来的照存的时间算
+fn uses(head: &mut Head, mine: Use, fresh: &[Version]) -> R<Vec<Use>> {
+    let mut all: Vec<Use> = newest_of_each(fresh)
+        .into_iter()
+        .map(|i| &fresh[i])
+        .map(|v| Use { lead: head.vault.access.leads(&v.dev), from: v.at as f64, to: v.at as f64 })
+        .collect();
+    if all.first().is_some_and(|v| v.lead != mine.lead) {
+        let used = caught(|| head.doc())?.ok().and_then(|(d, _)| d.dict("used"));
+        if let Some((from, to)) = used.and_then(|u| Some((num(&u, "from")?, num(&u, "to")?))) {
+            (all[0].from, all[0].to) = (from.min(to), to);
+        }
+    }
+    Ok(all)
+}
+
+/// 谁的为准（win：这台的）和登录状态一起看，留不留这台的：登录着的不让没登录的换掉，两边一样才照谁的为准。here：这台登录着；
+/// signed：那边登录着没有，取下来才知道，用到才问
+fn keeps(win: bool, here: bool, signed: impl FnOnce() -> R<bool>) -> R<bool> {
+    Ok(if win == here { win } else { !signed()? })
+}
+
+/// 别的设备存了新的（fresh，新的在前）、这台上次同步以后也用过：留不留这台的
+fn settle(head: &mut Head, mine: Use, here: bool, fresh: &[Version]) -> R<bool> {
+    let win = ours(mine, &uses(head, mine, fresh)?);
+    keeps(win, here, || Ok(logged_in(t().name, &head.doc()?.0)))
+}
+
+/// 存得了云端的账号：它的 Team 给的凭证
+fn savable(email: &str) -> Option<AccountBrowserAccess> {
+    resolve_in(&all_team_browser_views(), t(), email).ok().flatten().filter(|a| cloud::of(a, true) == "save")
+}
+
+// ---- 用完以后：存上去 ----
+
+/// 存没存、为什么没存
+enum Stored {
+    /// 没有云端备份，或者关了自动同步
+    Off,
+    /// 浏览器开着、这会儿拷不出完整的一份：退出以后再存
+    Open,
+    /// 还没用过，或者云端的就是现在这一份
+    Same,
+    Saved {
+        cookies: usize,
+        size: u64,
+    },
+    /// 浏览器开着，云端有别的设备存的新一份：退出以后再看谁的为准
+    Newer,
+    /// 以别的设备那一份为准：下次打开时换上
+    Behind,
+    /// 退出了登录：不拿它换掉云端登录着的
+    LoggedOut,
+}
+
+/// 跟着同步的那几样现在的样子（名字、大小、改过的时间）
+fn marks(live: &str) -> R<Vec<(String, u64, f64)>> {
+    let mut all = Vec::new();
+    if let Some(jar) = cookies::resolve_cookies_db_path(live, false)? {
+        for suf in ["", "-journal", "-wal"] {
+            let p = format!("{jar}{suf}");
+            if let Ok(m) = std::fs::metadata(&p) {
+                all.push((p.clone(), m.len(), getmtime(&p)?));
+            }
+        }
+    }
+    each_file(live, |rel, p, len| {
+        all.push((rel, len, getmtime(p)?));
+        Ok(())
+    })?;
+    Ok(all)
+}
+
+/// 跟着同步的那几样拷一份到 dst（APFS 上是克隆，几十毫秒）
+fn copy_synced(live: &str, dst: &str) -> R<()> {
+    makedirs_mode(&path::join(dst, "Default"), 0o700)?;
+    if let Some(jar) = cookies::resolve_cookies_db_path(live, false)? {
+        copy_cookie_db_to_work(&jar, dst)?;
+    }
+    each_file(live, |rel, p, _| {
+        let to = path::join(dst, &rel);
+        makedirs_mode(&path::dirname(&to), 0o700)?;
+        std::fs::copy(p, &to)?;
+        Ok(())
+    })
+}
+
+/// 拷出同一刻的一份，给出它在哪。浏览器开着也拷得出来：拷的前后那些文件一个都没动过才算，动过的重来；老是拷不成的是 None
+fn snapshot(live: &str, work: &Work) -> R<Option<String>> {
+    for n in 0..5 {
+        if n > 0 {
+            sleep(0.5);
+        }
+        let dst = work.at(&format!("snap{n}"));
+        let round = || -> R<bool> {
+            let before = marks(live)?;
+            copy_synced(live, &dst)?;
+            Ok(marks(live)? == before)
+        };
+        match round() {
+            Ok(true) => return Ok(Some(dst)),
+            Err(e @ Fail::Exit(_)) => return Err(e), // 太大了这些：再拷也是一样
+            _ => {}                                  // 拷到一半文件没了、变了
+        }
+    }
+    Ok(None)
+}
+
+/// 现在的这一份存上去。by_hand：一键备份时存的，不算自动的（一天里的几份不互相替换）。浏览器开着也存：关了窗口、没退出程序的也是用完了，
+/// 只是云端有别的设备存的新一份时先不动，等它退出了再看谁的为准。关了自动同步的不存：它在这台 Mac 上是单独的一份（要存自己点「存到云端」）
+fn store(key: &str, email: &str, by_hand: bool) -> R<Stored> {
+    let acc = adir(key);
+    let live = path::join(&acc, "chrome");
+    if !on(record_of(&acc).as_ref()) {
+        return Ok(Stored::Off);
+    }
+    let Some(access) = savable(email) else { return Ok(Stored::Off) };
+    if !has_content(&live) {
+        return Ok(Stored::Same);
+    }
+    let _turn = turn(&acc, if by_hand { TURN_WAIT } else { 10.0 })?;
+    let rec = record_of(&acc);
+    let base = Base::of(rec.as_ref(), &access.tid);
+    let (open, at) = (in_use(&live), time());
+    let (from, to) = span(&live, rec.as_ref(), base.as_ref(), open.then_some(at));
+    if base.as_ref().is_some_and(|b| to <= b.at) {
+        return Ok(Stored::Same);
+    }
+    let work = Work::new(&acc)?;
+    let Some(snap) = snapshot(&live, &work)? else { return Ok(Stored::Open) };
+    let sum = sum_of(&snap)?;
+    // 还开着的：存过了也还是这一次打开（`span`）
+    let goes_on = |s: &Dict| {
+        if open {
+            s.set("opened", from);
+            s.set("kept", from);
+        }
+    };
+    if base.as_ref().is_some_and(|b| b.sum == sum) {
+        // 开过、内容没变：云端的还是现在这一份
+        change(key, |rec, s| {
+            if let Some(c) = rec.dict("cloud") {
+                c.set("at", at);
+                rec.set("cloud", c);
+            }
+            s.pop("last");
+            s.pop("kept");
+            goes_on(s);
+        })?;
+        return Ok(Stored::Same);
+    }
+    let (payload, n_cookies, _) = collect_from(key, &snap, by_hand)?;
+    let login = logged_in(t().name, &payload);
+    if !login && base.as_ref().is_some_and(|b| b.login) {
+        return Ok(Stored::LoggedOut);
+    }
+    payload.set("used", dict! { "from" => from, "to" => to });
+    let vault = Vault::of(access)?;
+    let sealed = vault.seal(payload)?;
+    let mine = Use { lead: vault.access.admin, from, to };
+    for _ in 0..3 {
+        let list = vault.versions(20)?;
+        let fresh = unseen(&list, base.as_ref(), vault.me());
+        if !fresh.is_empty() {
+            if open {
+                return Ok(Stored::Newer);
+            }
+            if !settle(&mut Head::new(&vault, email, &fresh[0]), mine, login, fresh)? {
+                return Ok(Stored::Behind);
+            }
+        }
+        if open && !by_hand && list.iter().any(|v| v.auto.is_none()) {
+            return Ok(Stored::Open); // 以前的网关每存一次就多一份：开着的时候不一遍遍存，免得把以前的都挤掉
+        }
+        let head = list.first().map_or("", |v| v.id.as_str());
+        if let Some(rev) = vault.put(&sealed, Put { expect: Some(head), auto: !by_hand })? {
+            let size = sealed.len() as u64;
+            record(key, &Done { tid: &vault.access.tid, rev: &rev, at, cookies: n_cookies, size, pushed: true, sum: &sum, login })?;
+            if open {
+                change(key, |_, s| goes_on(s))?;
+            } else if in_use(&live) {
+                change(key, |_, s| s.set("opened", at))?; // 存的时候又打开了：从这时候算，不等下次打开
+            }
+            return Ok(Stored::Saved { cookies: n_cookies, size });
+        }
+    }
+    refuse("browser_cloud", "别的设备也在存，这次没存上：过一会儿再试")
+}
+
+/// 存一次，没存的记下为什么（界面上说、每小时补的时候看要不要再试）。返回（做成了什么的代号，给人看的）
+fn store_noted(key: &str, email: &str, by_hand: bool) -> R<(String, String)> {
+    let name = name_now();
+    let (code, why) = match caught(|| store(key, email, by_hand))? {
+        Ok(Stored::Saved { cookies, size }) => {
+            return Ok(("saved".into(), format!("{name} 的存到云端了（{cookies} 条 Cookie，{}）", super::size_text(size))))
+        }
+        Ok(Stored::Same) => return Ok(("same".into(), format!("{name} 的云端已经是最新的"))),
+        Ok(Stored::Off) => return Ok(("off".into(), format!("{name} 没有云端备份"))),
+        Ok(Stored::Open) => return Ok(("open".into(), format!("{name} 的浏览器开着：退出以后再存"))),
+        Ok(Stored::Newer) => (NEWER.to_string(), "云端有别的设备存的新一份：退出它的浏览器、再打开才换上".to_string()),
+        Ok(Stored::Behind) => ("behind".into(), "别的设备存的那一份为准：下次打开时换上，这台的先在本机备份一份".into()),
+        Ok(Stored::LoggedOut) => ("logged_out".into(), "这个浏览器里退出了登录：没有拿它换掉云端登录着的那一份".into()),
+        Err(why) => why,
+    };
+    let live = path::join(&adir(key), "chrome");
+    change(key, |rec, s| {
+        s.set("last", dict! { "code" => code.as_str(), "why" => why.as_str(), "at" => time(), "to" => last_use(&live, Some(rec)) });
+        if code == "behind" || code == NEWER {
+            s.pop("wait"); // 问到了：下次打开就换，不等那五分钟
+        }
+    })?;
+    Ok((code, why))
+}
+
+/// 没网、网关一时不行的：过一会儿再试就行
+fn passing(code: &str) -> bool {
+    matches!(code, "browser_cloud" | "browser_busy" | "browser_failed")
+}
+
+/// 浏览器退出以后在后台存：没存上的隔一会儿再试几次。测试里 `CCA_SYNC_PAUSE` 是隔几秒
+fn store_after(key: &str, email: &str) -> R<(String, String)> {
+    let pause = getenv("CCA_SYNC_PAUSE").and_then(|s| s.parse::<f64>().ok());
+    let mut got = store_noted(key, email, false)?;
+    for gap in RETRY {
+        if !passing(&got.0) {
+            break;
+        }
+        sleep(pause.unwrap_or(gap));
+        signal::check()?;
+        got = store_noted(key, email, false)?;
+    }
+    Ok(got)
+}
+
+/// 上次没存上的（`last`）现在还要不要再试。to：资料最后动过的时间
+fn again(last: &Dict, to: f64, now: f64) -> bool {
+    let code = last.str("code").map(|s| s.to_string()).unwrap_or_default();
+    if num(last, "to") != Some(to) {
+        return true; // 后来又用过了
+    }
+    match code.as_str() {
+        "behind" | "logged_out" => false,
+        c if STUCK.contains(&c) || UNREADABLE.contains(&c) => num(last, "at").is_none_or(|at| now - at >= STUCK_FOR || now < at),
+        _ => true,
+    }
+}
+
+/// 用过、还没存上去（不看内容变没变：那要把文件都读一遍）
+fn pending(live: &str, rec: Option<&Dict>) -> bool {
+    let at = rec.and_then(|r| r.dict("cloud")).and_then(|c| num(&c, "at"));
+    has_content(live) && at.is_none_or(|at| last_use(live, rec) > at)
+}
+
+/// 没赶上的：三种工具里用过、还没存上去、浏览器已经退出了的账号
+fn due() -> Vec<(&'static Tool, String)> {
+    let views = all_team_browser_views();
+    hold::dedicated()
+        .into_iter()
+        .filter(|(tool, key, rec)| {
+            let live = path::join(&dir_of(tool, key), "chrome");
+            on(rec.as_ref())
+                && pending(&live, rec.as_ref())
+                && sync_of(rec.as_ref()).dict("last").is_none_or(|l| again(&l, last_use(&live, rec.as_ref()), time()))
+                && matches!(resolve_in(&views, tool, &parse_key(key).1), Ok(Some(a)) if cloud::of(&a, true) == "save")
+                && !in_use(&live)
+        })
+        .map(|(tool, key, _)| (tool, key))
+        .collect()
+}
+
+// ---- 打开以前：换上新的 ----
+
+/// 云端有别的设备存的新一份就换上（拿着启动锁调，浏览器没开着）。给人看的话一句句说；没换成的都不挡着打开。by_hand：一键备份时的，刚才没问到的也再问
+fn before_open(key: &str, email: &str, by_hand: bool) -> R<()> {
+    let acc = adir(key);
+    let live = path::join(&acc, "chrome");
+    let rec = record_of(&acc);
+    let s = sync_of(rec.as_ref());
+    let waiting = num(&s, "wait").is_some_and(|w| w > time() && w <= time() + ASK_AGAIN);
+    if !on(rec.as_ref()) || (waiting && !by_hand) {
+        return Ok(());
+    }
+    let Some(access) = savable(email) else { return Ok(()) };
+    // 正在存这台的（刚退出又打开）：云端没有比它新的
+    let Some(_turn) = try_turn(&acc, 0.0)? else { return Ok(()) };
+    let wait = |_why| change(key, |_, s| s.set("wait", time() + ASK_AGAIN));
+    let vault = match caught(|| Vault::of(access))? {
+        Ok(v) => v,
+        Err(why) => return wait(why),
+    };
+    let list = match caught(|| vault.versions(ASK_WAIT))? {
+        Ok(l) => l,
+        Err(why) => return wait(why),
+    };
+    let base = Base::of(rec.as_ref(), &vault.access.tid);
+    let fresh = unseen(&list, base.as_ref(), vault.me());
+    let Some(head) = fresh.first().filter(|v| s.str("bad").as_deref() != Some(v.id.as_str())) else { return Ok(()) };
+
+    // 这台上次同步以后也用过：先看谁的为准
+    let had = has_content(&live);
+    let (from, to) = span(&live, rec.as_ref(), base.as_ref(), None);
+    let same = |b: &Base| to <= b.at || (!b.sum.is_empty() && sum_of(&live).is_ok_and(|s| s == b.sum));
+    let changed = had && !base.as_ref().is_some_and(same);
+    let here = had && cookies::any_alive(&live, |host, name| login_cookie(t().name, host, name)).unwrap_or(false);
+    let mine = Use { lead: vault.access.admin, from, to };
+    let mut theirs = Head::new(&vault, email, head);
+    let got = caught(|| {
+        if changed && settle(&mut theirs, mine, here, fresh)? {
+            return Ok(None);
+        }
+        out!("云端有别的设备存的新一份，正在换上……");
+        crate::py::io::flush_out();
+        theirs.doc().map(Some)
+    })?;
+    let (d, size) = match got {
+        Ok(Some(x)) => x,
+        Ok(None) => return Ok(()), // 这台的为准：退出以后存上去
+        Err((code, why)) => {
+            if UNREADABLE.contains(&code.as_str()) {
+                change(key, |_, s| s.set("bad", head.id.as_str()))?;
+            }
+            out!("没换上（{why}）：先用这台 Mac 上的");
+            return Ok(());
+        }
+    };
+    let login = logged_in(t().name, &d);
+    if here && !login {
+        // 那一份里没有登录状态：换上它就掉登录了。留着这台的，下次存上去就是最新的
+        out!("云端的那一份里没有登录状态：还用这台 Mac 上的");
+        let tid = vault.access.tid.as_str();
+        record(key, &Done { tid, rev: &head.id, at: time(), cookies: 0, size, pushed: false, sum: "", login })?;
+        return touched(key);
+    }
+    if !had {
+        // 这台还没用过：先照 Team 定的硬件配置来，再放进登录状态
+        let _lock = Lock::acquire()?;
+        config::before_launch(key, false)?;
+    }
+    let (set, _, _, kept) = match caught(|| put_in(key, &d, Fit::Over(changed.then_some("pull"))))? {
+        Ok(x) => x,
+        Err((_, why)) => {
+            out!("没换上（{why}）：先用这台 Mac 上的");
+            return Ok(());
+        }
+    };
+    let done =
+        Done { tid: &vault.access.tid, rev: &head.id, at: time(), cookies: set, size, pushed: false, sum: &sum_of(&live)?, login };
+    record(key, &done)?;
+    let dev = d.str("device").map(|s| s.to_string()).unwrap_or_default();
+    let made = d.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
+    let kept = kept.map_or(String::new(), |b| format!("。这台 Mac 上原来的存成了备份 {}", b.id));
+    out!("{} 的浏览器换上了云端的新一份：{dev} 上 {made} 存的{kept}", name_now());
+    Ok(())
+}
+
+// ---- 给人看、给界面的 ----
+
+/// `cca browser` 里的一行；没有云端备份的没有
+pub fn line(acc: &str, rec: Option<&Dict>, access: Option<&AccountBrowserAccess>, cmd: &str, shown: &str) -> Option<String> {
+    access.filter(|a| cloud::of(a, true) == "save")?;
+    if !on(rec) {
+        return Some(format!("关着（打开：{cmd} on {shown}）"));
+    }
+    let live = path::join(acc, "chrome");
+    let why = note(&live, rec).map(|(_, why, _)| format!("。上次没存：{why}")).unwrap_or_default();
+    Some(format!("开着：退出浏览器就存到云端，打开前换上别的设备存的新一份{why}（关掉：{cmd} off {shown}）"))
+}
+
+/// 上次为什么没存上：存上了、后来又用过的、关了自动同步的不说
+fn note(live: &str, rec: Option<&Dict>) -> Option<(String, String, f64)> {
+    let l = sync_of(rec).dict("last").filter(|_| on(rec))?;
+    let text = |k: &str| l.str(k).map(|s| s.to_string()).unwrap_or_default();
+    let code = text("code");
+    let fits = pending(live, rec) && (num(&l, "to") == Some(last_use(live, rec)) || (code == NEWER && in_use(live)));
+    fits.then(|| (code, text("why"), num(&l, "at").unwrap_or(0.0)))
+}
+
+/// 三种工具的官方账号：（工具、账号表的键）。only：只要这几个（`工具:账号表的键`，手机请的只有它看得到的）；空的是都要
+fn chosen(only: &[String]) -> Vec<(&'static Tool, String)> {
+    accounts()
+        .into_iter()
+        .filter(|(tool, key)| only.is_empty() || only.iter().any(|o| *o == format!("{}:{key}", tool.name)))
+        .collect()
+}
+
+fn accounts() -> Vec<(&'static Tool, String)> {
+    let keys = |tool: &Tool| load_quiet(&tool.table).and_then(|v| v.as_dict()).map(|d| d.keys()).unwrap_or_default();
+    let all = tools().iter().flat_map(|tool| keys(tool).into_iter().map(move |k| (tool, k.to_string())));
+    all.filter(|(_, key)| !parse_key(key).1.is_empty()).collect()
+}
+
+/// `cca browser list`：这台 Mac 上每个账号的浏览器，网站看到的是什么样的电脑、自动同步、上次备份
+fn list(paint: Paint) {
+    let env = setup::Env::load();
+    let mut last = "";
+    for (tool, key) in accounts() {
+        if last != tool.name {
+            out!("{}{}", if last.is_empty() { "" } else { "\n" }, paint.bold(tool.label));
+            last = tool.name;
+        }
+        let (acc, email) = (dir_of(tool, &key), parse_key(&key).1);
+        let rec = record_of(&acc);
+        let access = resolve_in(&env.views, tool, &email).ok().flatten();
+        let team = config::team_config(&env.views, tool, &email);
+        let computer = match env.opens(tool, &email) {
+            Some(b) if b.kind == KernelKind::SystemChrome => "Google Chrome：没有固定的电脑，也没有云端备份".to_string(),
+            Some(_) => config::computer(&acc, rec.as_ref(), team.as_ref(), &env.models)
+                .map_or_else(|| "还没打开过，第一次打开时定下是什么样的电脑".to_string(), |h| h.line()),
+            None if env.dedicated(tool, &email) => "独立浏览器还没装好".to_string(),
+            None => "还打不开：这台 Mac 上没有装 Google Chrome".to_string(),
+        };
+        out!("  {}  {computer}", name_of(&key));
+        let mut said = Vec::new();
+        if access.as_ref().is_some_and(|a| cloud::of(a, true) == "save") {
+            said.push(if on(rec.as_ref()) { "自动同步开着" } else { "自动同步关着" }.to_string());
+            let at = rec.as_ref().and_then(|r| r.dict("cloud")).and_then(|c| num(&c, "at"));
+            said.push(at.map_or("云端还没有".to_string(), |at| format!("{} 和云端同步过", when(at))));
+            said.extend(note(&path::join(&acc, "chrome"), rec.as_ref()).map(|(_, why, _)| why));
+        }
+        said.push(match super::backups(&acc).first() {
+            Some(b) => format!("这台 Mac 上 {} 备份过", when(b.at)),
+            None => "这台 Mac 上没有备份".to_string(),
+        });
+        out!("    {}", paint.dim(&said.join("；")));
+    }
+}
+
+/// `_gui state` 账号的 `browser.sync`（PROTOCOL 2.2）
+pub fn state_view(acc: &str, rec: Option<&Dict>) -> V {
+    let live = path::join(acc, "chrome");
+    V::Dict(dict! {
+        "auto" => on(rec),
+        "pending" => pending(&live, rec),
+        "note" => note(&live, rec).map_or(V::None, |(code, why, at)| {
+            V::Dict(dict! { "code" => code.as_str(), "why" => why.as_str(), "at_epoch" => at.floor() as i64 })
+        }),
+    })
+}
+
+/// `py browser-sync …`（bash 的 `_browser-sync`、`browser_sync_*`、`browser_backup_*`、`chrome_start`、`_team-sync`）：
+/// - `open 账号 [hand]`：打开以前换上云端的新一份；要说的话一行一句，总是 0
+/// - `store 账号 [after|hand]`：存上去。`after` 是退出以后在后台存（没存上的隔一会儿再试），`hand` 是一键备份时的；stdout 一行「做成了什么\t给人看的」
+/// - `wait 账号`：它的浏览器退出以后要不要存（退出码 0 是要）
+/// - `due`：没赶上的，一行一个「工具\t账号表的键」；`used [工具:键…]`：用过浏览器的官方账号、`able [工具:键…]`：存得了云端的，同样的样子（写了的话只看这几个）
+/// - `list [--color]`：每个账号的浏览器是什么样的电脑、同步和备份，给人看的
+/// - `auto 账号 [on|off]`：开关；stdout 是 `on`、`off`，没有云端备份的是 `none`
+pub fn cmd_browser_sync(args: &[String]) -> R<()> {
+    if args.is_empty() {
+        return refuse("browser_usage", "用法：browser-sync open|store|wait|due|used|able|list|auto …");
+    }
+    let rows = match args[0].as_str() {
+        "due" => Some(due()),
+        "used" => Some(chosen(&args[1..]).into_iter().filter(|(t, k)| has_content(&path::join(&dir_of(t, k), "chrome"))).collect()),
+        "able" => {
+            let views = all_team_browser_views();
+            let able = |(t, k): &(&'static Tool, String)| matches!(resolve_in(&views, t, &parse_key(k).1), Ok(Some(a)) if cloud::of(&a, true) == "save");
+            Some(chosen(&args[1..]).into_iter().filter(able).collect())
+        }
+        _ => None,
+    };
+    if let Some(rows) = rows {
+        for (tool, key) in rows {
+            out!("{}\t{key}", tool.name);
+        }
+        return Ok(());
+    }
+    if args[0] == "list" {
+        list(Paint::of(args.iter().any(|a| a == "--color")));
+        return Ok(());
+    }
+    let key = crate::cmd::arg(args, 1, "");
+    let email = parse_key(key).1;
+    NAME.with(|n| *n.borrow_mut() = name_of(key));
+    match args[0].as_str() {
+        "open" => match caught(|| before_open(key, &email, crate::cmd::arg(args, 2, "") == "hand"))? {
+            Ok(()) => Ok(()),
+            Err((_, why)) => {
+                out!("没有和云端同步（{why}）：先用这台 Mac 上的");
+                Ok(())
+            }
+        },
+        "store" => {
+            let (code, why) = match crate::cmd::arg(args, 2, "") {
+                "after" => store_after(key, &email)?,
+                x => store_noted(key, &email, x == "hand")?,
+            };
+            out!("{code}\t{why}");
+            Ok(())
+        }
+        "wait" if watches(key) => Ok(()),
+        "wait" => crate::py::exit(1),
+        "auto" => {
+            if savable(&email).is_none() {
+                out!("none");
+                return Ok(());
+            }
+            match crate::cmd::arg(args, 2, "") {
+                "" => {}
+                "on" => change(key, |_, s| {
+                    s.pop("auto");
+                })?,
+                "off" => change(key, |_, s| s.set("auto", false))?,
+                x => return refuse("browser_usage", format!("只有 on 和 off，不认识 {x}")),
+            }
+            out!("{}", if on(record_of(&adir(key)).as_ref()) { "on" } else { "off" });
+            Ok(())
+        }
+        x => refuse("browser_usage", format!("不认识的操作：{x}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(lead: bool, from: f64, to: f64) -> Use {
+        Use { lead, from, to }
+    }
+
+    fn v(id: &str, at: i64, dev: &str) -> Version {
+        Version { id: id.into(), at, size: 1, dev: dev.into(), auto: Some(true) }
+    }
+
+    fn base(rev: &str, at: f64) -> Base {
+        Base { rev: rev.into(), at, sum: String::new(), login: true }
+    }
+
+    #[test]
+    fn admins_win_only_when_both_were_in_use() {
+        let (admin, member) = (true, false);
+        assert!(ours(at(member, 9.0, 10.0), &[]), "没有没见过的：存自己的");
+        // 同时在用：管理员的设备为准，谁后关的不管
+        assert!(ours(at(admin, 9.0, 10.0), &[at(member, 9.5, 11.0)]));
+        assert!(!ours(at(member, 9.5, 11.0), &[at(admin, 9.0, 10.0)]));
+        // 先后用的：以后用的为准，管理员上星期没存上的不会盖掉成员今天的
+        assert!(!ours(at(admin, 1.0, 2.0), &[at(member, 9.0, 10.0)]));
+        assert!(ours(at(member, 9.0, 10.0), &[at(admin, 1.0, 2.0)]));
+        // 身份一样的：以后用的为准
+        assert!(ours(at(member, 9.0, 11.0), &[at(member, 9.5, 10.0)]) && !ours(at(admin, 9.0, 10.0), &[at(admin, 9.5, 11.0)]));
+        // 没见过的有好几份：每一份都赢过才留。管理员那一份后面接着成员的，成员这台和管理员的重叠过也让
+        assert!(!ours(at(member, 9.0, 12.0), &[at(member, 11.0, 11.5), at(admin, 10.0, 10.0)]));
+        assert!(!ours(at(admin, 9.0, 10.0), &[at(admin, 11.0, 12.0), at(member, 9.5, 9.8)]));
+        assert!(ours(at(admin, 9.0, 10.0), &[at(member, 9.5, 11.0), at(admin, 7.0, 8.0)]));
+    }
+
+    #[test]
+    fn what_this_device_has_not_seen() {
+        let list = [v("50-aa", 50, "b"), v("40-aa", 40, "c"), v("30-aa", 30, "a"), v("20-aa", 20, "b")];
+        let ids = |b: Option<&Base>, me: &str| unseen(&list, b, me).iter().map(|v| v.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(None, "a"), ["50-aa", "40-aa", "30-aa", "20-aa"], "没同步过：都没见过");
+        assert_eq!(ids(Some(&base("40-aa", 41.0)), "x"), ["50-aa"]);
+        assert_eq!(ids(Some(&base("50-aa", 51.0)), "x"), Vec::<String>::new());
+        assert_eq!(ids(Some(&base("20-aa", 21.0)), "a"), ["50-aa", "40-aa"], "自己存上了、没等到回话的算见过");
+        assert_eq!(ids(Some(&base("35-gone", 36.0)), "x"), ["50-aa", "40-aa"], "那一份不在了：照编号里的时间比");
+        assert_eq!(ids(Some(&base("latest", 45.0)), "x"), ["50-aa"], "以前的 cca 没记编号：照同步的时间比");
+        assert!(unseen(&[], Some(&base("50-aa", 51.0)), "x").is_empty());
+    }
+
+    #[test]
+    fn only_the_session_cookie_counts_as_a_login() {
+        assert!(login_cookie("claude", ".claude.ai", "sessionKey") && login_cookie("claude", "claude.ai", "sessionKey"));
+        assert!(!login_cookie("claude", "evilclaude.ai", "sessionKey") && !login_cookie("claude", ".claude.ai", "__cf_bm"));
+        assert!(login_cookie("codex", "chatgpt.com", "__Secure-next-auth.session-token.0"));
+        assert!(login_cookie("agy", ".google.com", "SID") && !login_cookie("codex", ".google.com", "SID"));
+        let doc = |expires: f64| {
+            let c = dict! { "name" => "sessionKey", "domain" => ".claude.ai", "expires" => expires };
+            dict! { "cookies" => V::List(crate::py::obj::List::from_vec(vec![V::Dict(c)])) }
+        };
+        assert!(logged_in("claude", &doc(time() + 60.0)) && !logged_in("claude", &doc(time() - 60.0)), "过期了的不算");
+        assert!(!logged_in("claude", &Dict::new()));
+    }
+
+    #[test]
+    fn what_is_worth_trying_again() {
+        let last = |code: &str, at: f64| dict! { "code" => code, "at" => at, "to" => 100.0 };
+        for code in ["behind", "logged_out"] {
+            assert!(!again(&last(code, 100.0), 100.0, 9e9) && again(&last(code, 100.0), 200.0, 200.0), "{code}：再用过才看");
+        }
+        assert!(
+            !again(&last("browser_big", 1000.0), 100.0, 2000.0) && again(&last("browser_big", 1000.0), 100.0, 1000.0 + STUCK_FOR)
+        );
+        assert!(again(&last("browser_big", 1000.0), 101.0, 1001.0), "又用过了：也许清掉了一些");
+        assert!(again(&last("browser_cloud", 1000.0), 100.0, 1001.0), "没网的下一趟就试");
+    }
+
+    #[test]
+    fn a_login_outweighs_who_wins() {
+        let asked = std::cell::Cell::new(0);
+        let keep = |win, here, signed| {
+            let said = keeps(win, here, || {
+                asked.set(asked.get() + 1);
+                Ok(signed)
+            });
+            matches!(said, Ok(true))
+        };
+        assert!(keep(true, true, true) && !keep(false, false, false) && asked.get() == 0, "用不着看那一份的就不取");
+        assert!(!keep(true, false, true), "这台没登录、那边登录着：后用的也让");
+        assert!(keep(false, true, false), "这台登录着、那边没登录：那边后用的也不换");
+        assert!(keep(true, false, false) && !keep(false, true, true), "两边一样：照谁的为准");
+    }
+
+    /// 一台设备：和程序里一样只看「云端有哪几份、上次同步到哪一份、改没改、登录着没有」
+    struct Dev {
+        id: &'static str,
+        lead: bool,
+        data: u32,
+        login: bool,
+        dirty: bool,
+        span: (f64, f64),
+        base: Option<Base>,
+    }
+
+    /// 云端的一份：版本、内容、登录着没有、用的那一段
+    type Stored = (Version, u32, bool, (f64, f64));
+
+    struct World {
+        /// 新的在前
+        cloud: Vec<Stored>,
+        leads: Vec<&'static str>,
+        clock: i64,
+    }
+
+    impl World {
+        fn fresh(&self, d: &Dev) -> usize {
+            let list: Vec<Version> = self.cloud.iter().map(|c| c.0.clone()).collect();
+            unseen(&list, d.base.as_ref(), d.id).len()
+        }
+
+        /// 和 `settle` 一样：每台设备最新的那一份
+        fn keeps(&self, d: &Dev, fresh: usize) -> bool {
+            let used = |(v, _, _, (from, to)): &Stored| at(self.leads.contains(&v.dev.as_str()), *from, *to);
+            let list: Vec<Version> = self.cloud[..fresh].iter().map(|c| c.0.clone()).collect();
+            let theirs: Vec<Use> = newest_of_each(&list).into_iter().map(|i| used(&self.cloud[i])).collect();
+            matches!(keeps(ours(at(d.lead, d.span.0, d.span.1), &theirs), d.login, || Ok(self.cloud[0].2)), Ok(true))
+        }
+
+        fn synced(&self, d: &mut Dev, rev: &str, login: bool) {
+            (d.base, d.dirty) = (Some(Base { login, ..base(rev, self.clock as f64) }), false);
+        }
+
+        /// 存上去。只留最近的几份：见过的那一份可能已经不在了
+        fn put(&mut self, d: &mut Dev) {
+            self.clock += 1;
+            let id = format!("{}-{:08x}", self.clock, d.data);
+            self.cloud.insert(0, (v(&id, self.clock, d.id), d.data, d.login, d.span));
+            self.cloud.truncate(4);
+            self.synced(d, &id, d.login);
+        }
+
+        /// 退出以后：没输的存上去
+        fn store(&mut self, d: &mut Dev) {
+            if !d.dirty || (!d.login && d.base.as_ref().is_some_and(|b| b.login)) {
+                return;
+            }
+            let fresh = self.fresh(d);
+            if fresh == 0 || self.keeps(d, fresh) {
+                assert!(d.login || !self.cloud.first().is_some_and(|c| c.2), "没登录的压在了登录着的上面");
+                self.put(d);
+            }
+        }
+
+        /// 打开以前：云端有新的、没输的换上
+        fn open(&mut self, d: &mut Dev) {
+            self.clock += 1;
+            let fresh = self.fresh(d);
+            if fresh == 0 || (d.dirty && self.keeps(d, fresh)) {
+                return;
+            }
+            let (rev, data, login, _) = self.cloud[0].clone();
+            self.synced(d, &rev.id, login);
+            if d.login && !login {
+                // 留着这台的，下次存上去
+                (d.dirty, d.span) = (true, (self.clock as f64, self.clock as f64));
+            } else {
+                (d.data, d.login) = (data, login);
+            }
+        }
+    }
+
+    #[test]
+    fn every_order_of_use_settles_on_one_copy() {
+        use crate::cmd::browser::identity::splitmix64;
+        for seed in 0..2000u64 {
+            let mut n = 0u64;
+            let mut roll = |max: u64| {
+                n += 1;
+                splitmix64(seed, n) % max
+            };
+            let mut devs = [("a", true), ("b", false), ("c", roll(2) == 0)].map(|(id, lead)| Dev {
+                id,
+                lead,
+                data: 0,
+                login: false,
+                dirty: false,
+                span: (0.0, 0.0),
+                base: None,
+            });
+            let mut w = World { cloud: Vec::new(), leads: devs.iter().filter(|d| d.lead).map(|d| d.id).collect(), clock: 1000 };
+            let mut made = 0u32;
+            for _ in 0..40 {
+                w.clock += 1 + roll(50) as i64;
+                let d = &mut devs[roll(3) as usize];
+                let online = roll(4) > 0;
+                match roll(7) {
+                    // 打开，再用一会儿：有时候登录、退出登录
+                    0..=2 => {
+                        if online {
+                            w.open(d);
+                        }
+                        let from = w.clock as f64;
+                        w.clock += 1 + roll(100) as i64;
+                        made += 1;
+                        d.span = (if d.dirty { d.span.0 } else { from }, w.clock as f64);
+                        (d.data, d.dirty, d.login) = (made, true, d.login != (roll(4) == 0));
+                    }
+                    // 自己点着存的：不管谁的为准、登录着没有
+                    3 if online && d.data > 0 && roll(3) == 0 => w.put(d),
+                    _ if online => w.store(d),
+                    _ => {}
+                }
+            }
+            // 都连上网、都不再用：每台先存（能存的），再打开看一眼，几轮以后都是同一份
+            let any_login = devs.iter().any(|d| d.login);
+            for d in (0..4).flat_map(|_| 0..3) {
+                w.store(&mut devs[d]);
+                w.open(&mut devs[d]);
+            }
+            let head = w.cloud.first();
+            assert!(!any_login || head.is_some_and(|c| c.2), "第 {seed} 种：有登录着的，最后却没有了");
+            for d in &devs {
+                // 自己退出了登录、别的设备也没有新的：就这么留着
+                let left = d.dirty && !d.login && d.base.as_ref().is_some_and(|b| b.login);
+                assert!(left || (!d.dirty && head.is_none_or(|c| c.1 == d.data)), "第 {seed} 种：{} 停在 {}", d.id, d.data);
+            }
+        }
+    }
+}

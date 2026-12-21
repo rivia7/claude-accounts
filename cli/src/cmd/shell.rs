@@ -10,7 +10,7 @@
 //! | `sh-ps-tree 进程号` | `app_process_tree`：stdin 是 `ps -axo pid=,ppid=`，输出这个进程和它的子孙 |
 //! | `sh-lsof-under 目录` | `app_profile_in_use`：stdin 是 `lsof -Fn`，有没有打开着这个目录里的文件 |
 //! | `sh-clients-text` | `cmd_clients`：客户端更新状态的 JSON → 给人看的几行 |
-//! | `sh-dock-wait 进程号 目录 命令…` | `cmd_dock_wait`（`DOCK_WAIT`）：等那个进程退出，再换成后面的命令 |
+//! | `sh-dock-wait [--every 秒] 进程号 目录 命令…` | `cmd_dock_wait`（`DOCK_WAIT`）：等那个进程退出，再换成后面的命令（还没退出的每隔几秒先跑一次） |
 
 use super::{arity, Cmd};
 use crate::py::fs;
@@ -197,38 +197,58 @@ pub fn cmd_clients_text(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 等一个进程退出（已经没了就不等）：macOS 用 kqueue 盯着它；别的系统隔一会儿看一眼
-fn wait_for_exit(pid: i64) {
+/// 等一个进程退出（已经没了就不等）：macOS 用 kqueue 盯着它；别的系统隔一会儿看一眼。最多等 secs 秒（None 一直等），没等到是 false
+fn wait_for_exit(pid: i64, secs: Option<f64>) -> bool {
     #[cfg(target_os = "macos")]
     // SAFETY: kq 是刚建的；kevent 的两个结构体都是有效的内存；出错（进程已经没了）就不等
     unsafe {
         let kq = libc::kqueue();
         if kq < 0 {
-            return;
+            return true;
         }
         let mut change: libc::kevent = std::mem::zeroed();
         change.ident = pid as usize;
         change.filter = libc::EVFILT_PROC;
         change.flags = libc::EV_ADD | libc::EV_ONESHOT;
         change.fflags = libc::NOTE_EXIT;
+        let mut gone = true;
         if libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) == 0 {
             let mut event: libc::kevent = std::mem::zeroed();
-            while libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, std::ptr::null()) < 0
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {}
+            let most = secs.map(|s| libc::timespec { tv_sec: s as libc::time_t, tv_nsec: (s.fract() * 1e9) as libc::c_long });
+            let until = most.as_ref().map_or(std::ptr::null(), |t| t as *const libc::timespec);
+            loop {
+                let n = libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, until);
+                if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                gone = n != 0;
+                break;
+            }
         }
         libc::close(kq);
+        gone
     }
     #[cfg(not(target_os = "macos"))]
-    // SAFETY: 发 0 号信号只是问进程在不在
-    while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        crate::py::time::sleep(0.5);
+    {
+        let until = secs.map(|s| crate::py::time::time() + s);
+        // SAFETY: 发 0 号信号只是问进程在不在
+        while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+            if until.is_some_and(|u| crate::py::time::time() >= u) {
+                return false;
+            }
+            crate::py::time::sleep(0.5);
+        }
+        true
     }
 }
 
-/// cca _dock-wait：等进程 pid 退出，再换成后面的命令（`cca _dock-tidy App`）。目录 d 里放一个 `进程号.wait` 当锁：同一个
-/// 进程已经有人在等就走；等完把它删掉。原来是 bash 里的 DOCK_WAIT
+/// cca _dock-wait、_browser-sync：等进程 pid 退出，再换成后面的命令（`cca _dock-tidy App`）。目录 d 里放一个 `进程号.wait` 当锁：同一个
+/// 进程已经有人在等就走；等完把它删掉。--every 秒：一直没退出的每隔这么久先把后面的命令跑一次。原来是 bash 里的 DOCK_WAIT
 pub fn cmd_dock_wait(args: &[String]) -> R<()> {
+    let (every, args) = match args {
+        [flag, secs, rest @ ..] if flag == "--every" => (secs.parse::<f64>().ok().filter(|s| *s > 0.0), rest),
+        _ => (None, args),
+    };
     if args.len() < 3 {
         return Err(Fail::Other("IndexError", vec!["list index out of range".into()]));
     }
@@ -250,7 +270,10 @@ pub fn cmd_dock_wait(args: &[String]) -> R<()> {
             }
         }
     }
-    wait_for_exit(pid);
+    while !wait_for_exit(pid, every) {
+        let null = || std::process::Stdio::null();
+        let _ = std::process::Command::new(&argv[0]).args(&argv[1..]).stdin(null()).stdout(null()).stderr(null()).status();
+    }
     if let Some((_, name)) = &lock {
         let _ = std::fs::remove_file(name);
     }
@@ -275,13 +298,19 @@ mod tests {
     fn waits_until_the_process_exits() {
         let mut child = std::process::Command::new("/bin/sleep").arg("0.4").spawn().unwrap();
         let t0 = std::time::Instant::now();
-        wait_for_exit(child.id() as i64);
+        assert!(wait_for_exit(child.id() as i64, None));
         let waited = t0.elapsed().as_secs_f64();
         assert!((0.3..5.0).contains(&waited), "等了 {waited} 秒");
         child.wait().unwrap();
         let t0 = std::time::Instant::now();
-        wait_for_exit(child.id() as i64);
+        assert!(wait_for_exit(child.id() as i64, None));
         assert!(t0.elapsed().as_secs_f64() < 0.3);
+        // 最多等这么久：没等到说没退出
+        let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        assert!(!wait_for_exit(child.id() as i64, Some(0.1)));
+        child.kill().unwrap();
+        assert!(wait_for_exit(child.id() as i64, Some(4.0)));
+        child.wait().unwrap();
     }
 
     #[test]

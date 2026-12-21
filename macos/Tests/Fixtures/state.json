@@ -4499,6 +4499,7 @@
             "cloud_synced_epoch": 1793990000,
             "team_profile": true,
             "cloud": "save",
+            "sync": {"auto": true, "pending": true, "note": null},
             "kernel": {"version": "159.0.8154.108-cca.3", "auto": true, "newer": null},
             "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null,
                       "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
@@ -6224,7 +6225,7 @@
         },
         {
           "key": "carol@example.com",
-          "browser": {"kind": "system-chrome", "id": null, "chip": null, "created_epoch": null, "device": null, "from": null, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "kernel": null,
+          "browser": {"kind": "system-chrome", "id": null, "chip": null, "created_epoch": null, "device": null, "from": null, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "sync": null, "kernel": null,
                       "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
                       "offer": {"ready": false, "step": "slot", "action": "enable", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": "「书房组」的 Pro 套餐还有 18 个名额（已用 2/20）", "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": false}]},
                       "config": null,
@@ -7254,7 +7255,7 @@
         },
         {
           "key": "测试(dave@example.com)",
-          "browser": {"kind": "system-chrome", "id": "3c7e90aa51d2f604", "chip": null, "created_epoch": 1790000000, "device": "mac-air", "from": {"device": "mac-air", "made_epoch": 1793900000, "at_epoch": 1793990000}, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "kernel": null,
+          "browser": {"kind": "system-chrome", "id": "3c7e90aa51d2f604", "chip": null, "created_epoch": 1790000000, "device": "mac-air", "from": {"device": "mac-air", "made_epoch": 1793900000, "at_epoch": 1793990000}, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "sync": null, "kernel": null,
                       "setup": {"ready": true, "step": "ready", "action": null, "team": null, "team_name": null, "admin": false, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
                       "offer": {"ready": false, "step": "slot", "action": "enroll", "team": null, "team_name": null, "admin": false, "why": "先在这台 Mac 上建一个「个人组」：免费版不用注册，最多 3 个账号用独立浏览器", "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": false}]},
                       "config": null,
@@ -8503,7 +8504,7 @@
         },
         {
           "key": "grace@example.com",
-          "browser": {"kind": "cca-chromium", "id": "5b1d7e2c9a04f3e8", "chip": "Apple M3 Pro", "created_epoch": 1793000000, "device": "mini", "from": null, "cloud_synced_epoch": null, "team_profile": true, "cloud": "save",
+          "browser": {"kind": "cca-chromium", "id": "5b1d7e2c9a04f3e8", "chip": "Apple M3 Pro", "created_epoch": 1793000000, "device": "mini", "from": null, "cloud_synced_epoch": null, "team_profile": true, "cloud": "save", "sync": {"auto": false, "pending": true, "note": null},
                       "kernel": {"version": "159.0.8154.108-cca.2", "auto": false, "newer": "159.0.8154.108-cca.3"},
                       "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
                       "offer": null,

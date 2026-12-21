@@ -138,7 +138,8 @@ fun ManageAction(
  * 那台电脑的 cca 不给这两个开关的没有）、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
  * Codex 自动审查的等效模型（同上，点开换成能选的那几个）、模型检测的阈值（设置里「模型检测」那几项：点开是这台手机看得到账号的那几种工具，
  * 再点开是能选的百分比；iPhone 是子菜单里每种工具一个 Picker）、会话限制（设置里「会话限制」那几项：点开是每一项，再点开是能选的几档；
- * iPhone 是子菜单里每一项一个 Picker）、并行评审请哪个账号（设置里「并行评审」那一项，点开是这台手机看得到的 ChatGPT、Gemini 账号）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+ * iPhone 是子菜单里每一项一个 Picker）、并行评审请哪个账号（设置里「并行评审」那一项，点开是这台手机看得到的 ChatGPT、Gemini 账号）；
+ * 总览上最下面是「所有账号的浏览器」（Mac App 侧栏的「浏览器」：推进去一页，BrowsersPage）。现在请不了时各项灰着（打开一页的那一项除外），最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
  */
 @Composable
 fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: String? = null) {
@@ -354,6 +355,13 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 // 并行评审请哪个账号（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca reviewer）
                 if (rv != null && MachineMenu.offersReviewer(st)) {
                     MenuRow("并行评审", Glyph.CheckCircle, sub = Texts.reviewerNow(rv, st.accounts), more = true, enabled = ok) { reviewerPage = true }
+                }
+                // 只是打开一页：电脑暂时请不了时也看得到
+                if (reorderTool != null && state.canOpenBrowsers(peer)) {
+                    MenuRow(Texts.browsersTitle, Glyph.Board, sub = "机型、系统和云端同步") {
+                        open = false
+                        model.openBrowsers(peer)
+                    }
                 }
             }
         }

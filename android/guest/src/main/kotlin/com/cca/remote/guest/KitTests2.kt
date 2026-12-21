@@ -666,6 +666,13 @@ internal fun browserChecks(macc: String) {
             AccountBrowser(pick = AccountBrowser.Pick()) && row(mapOf("pick" to true, "ker" to "1.0"))?.browser == AccountBrowser(),
         "账号的 browser：能指定机型和系统的现在是哪一个、改的是不是 Team 定的，用哪一版内核、跟不跟着自动更新（没写跟不跟着的算跟着；样子不对的当没有）",
     )
+    fun sync(x: Any?): AccountBrowser? = row(mapOf("sync" to x))?.browser
+    check(
+        sync(mapOf("on" to true, "why" to " 连不上…\b")) == AccountBrowser(sync = AccountBrowser.Sync(true, "连不上…")) &&
+            sync(mapOf("on" to false, "why" to "")) == AccountBrowser(sync = AccountBrowser.Sync(false)) &&
+            sync(mapOf("on" to 1L)) == AccountBrowser() && sync(mapOf("why" to "x")) == AccountBrowser() && sync(true) == AccountBrowser(),
+        "账号的 browser：和云端自动同步开没开、上次为什么没存上（清理过；没说开没开的、样子不对的当没有）",
+    )
     macsChecks()
 }
 
@@ -700,6 +707,15 @@ private fun macsChecks() {
             m.systems("x").isEmpty() && m.systems(null).isEmpty() && m.system("apple-m4-mbp14", "26.4.1") == "26.4.1" &&
             m.system("apple-m6-mini", "26.4.1") == "27.0.0" && m.system("apple-m4-mbp14", null) == "15.2.0" && m.system("x", "26.4.1") == null,
         "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款最早的那一版",
+    )
+    fun all(x: Any?): Boolean? {
+        val j = hashMapOf<String, Any?>("v" to 1L, "machine" to "m", "accounts" to emptyList<Any?>(), "at" to 1L)
+        if (x != null) j["browser_all"] = x
+        return HostStatus.fromJson(j, 0.0, 1.0)?.browserAll
+    }
+    check(
+        all(true) == true && all(false) == false && all(1L) == false && all(null) == false,
+        "那台电脑能一键备份、一起开关自动同步（browser_all）：旧版的宿主不给是 false",
     )
 }
 

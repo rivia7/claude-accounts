@@ -622,6 +622,18 @@ public struct AccountBrowser: Sendable, Equatable {
         }
     }
 
+    /// 和 Team 的云端自动同步（`sync`）：用完以后存上去，打开前换上别的设备存的新一份
+    public struct Sync: Sendable, Equatable {
+        public let on: Bool
+        /// 上次为什么没存上（那台电脑上的 cca 写好的，清理过）；存上了、还没存过的是 nil
+        public let why: String?
+
+        public init(on: Bool, why: String? = nil) {
+            self.on = on
+            self.why = why
+        }
+    }
+
     /// 这份资料的编号（16 个十六进制字符）：还没经 cca 打开过这个账号的浏览器是 nil
     public let id: String?
     /// 按账号固定的硬件档位摘要（如 `"Apple M4"`）
@@ -631,7 +643,7 @@ public struct AccountBrowser: Sendable, Equatable {
     public let need: String?
     /// 没启用独立浏览器，用的是那台电脑上的 Google Chrome（`chrome`，cca 4.1.0 起）：没有固定的机型，`hw` 是它的名字
     public let chrome: Bool
-    /// 网站看到的是什么样的电脑（`hw`：机型 · 芯片，cca 4.1.0 起）；还没打开过、Team 定了的是 Team 定的那一份
+    /// 网站看到的是什么样的电脑（`hw`：机型 · 芯片 · macOS 的版本，cca 4.1.0 起，版本 4.1.1 起）；还没打开过、Team 定了的是 Team 定的那一份
     public let hardware: String?
     /// 和 Team 给这个账号定的配置对得怎样（`cfg`）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
     /// 换上）、differs（用着自己的，能改用 Team 的：ManageOp.browserConfig）；Team 没定、旧版的宿主是 nil
@@ -645,6 +657,8 @@ public struct AccountBrowser: Sendable, Equatable {
     public let pick: Pick?
     /// 用哪一版 CCA-Chromium、跟不跟着自动更新（`ker`，cca 4.1.0 起：ManageOp.browserKernel）；用 Google Chrome 的、旧版的宿主是 nil
     public let kernel: Kernel?
+    /// 和云端自动同步（`sync`，cca 4.1.1 起：ManageOp.browserSync）；存不了云端的（用 Google Chrome、套餐里没有云端备份）、旧版的宿主是 nil
+    public let sync: Sync?
     /// 建的时候（Unix 秒）、在哪台设备上建的
     public let createdEpoch: Double?
     public let cloudEpoch: Double?
@@ -661,7 +675,7 @@ public struct AccountBrowser: Sendable, Equatable {
     static let backupsMax = 8
 
     public init(id: String? = nil, chip: String? = nil, need: String? = nil, chrome: Bool = false, hardware: String? = nil, config: String? = nil, revision: Int? = nil,
-                teamHardware: String? = nil, ownKept: Bool = false, pick: Pick? = nil, kernel: Kernel? = nil, createdEpoch: Double? = nil,
+                teamHardware: String? = nil, ownKept: Bool = false, pick: Pick? = nil, kernel: Kernel? = nil, sync: Sync? = nil, createdEpoch: Double? = nil,
                 cloudEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5, backups: [Backup] = []) {
         self.id = id
         self.chip = chip
@@ -674,6 +688,7 @@ public struct AccountBrowser: Sendable, Equatable {
         self.ownKept = ownKept
         self.pick = pick
         self.kernel = kernel
+        self.sync = sync
         self.createdEpoch = createdEpoch
         self.cloudEpoch = cloudEpoch
         self.device = device
@@ -711,10 +726,11 @@ public struct AccountBrowser: Sendable, Equatable {
         let kernel = (j["ker"] as? [String: Any]).flatMap { k in
             Texts0.nonEmpty(clean(k["v"], 48)).map { Kernel(version: $0, auto: jsonBool(k["auto"]) ?? true, newer: Texts0.nonEmpty(clean(k["new"], 48))) }
         }
+        let sync = (j["sync"] as? [String: Any]).flatMap { s in jsonBool(s["on"]).map { Sync(on: $0, why: Texts0.nonEmpty(clean(s["why"], 200))) } }
         self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), need: Texts0.nonEmpty(clean(j["need"], 16)), chrome: jsonBool(j["chrome"]) ?? false,
                   hardware: Texts0.nonEmpty(clean(j["hw"], 100)), config: Texts0.nonEmpty(clean(j["cfg"], 16)),
                   revision: roundedInt(j["rev"]).flatMap { $0 > 0 ? $0 : nil }, teamHardware: Texts0.nonEmpty(clean(j["hwt"], 100)),
-                  ownKept: jsonBool(j["own"]) ?? false, pick: pick, kernel: kernel, createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
+                  ownKept: jsonBool(j["own"]) ?? false, pick: pick, kernel: kernel, sync: sync, createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
                   device: Texts0.nonEmpty(clean(j["dev"], 64)), from: from,
                   used: jsonBool(j["used"]) ?? false, keep: min(max(roundedInt(j["keep"]) ?? 5, 1), 99),
                   backups: Array(backups.sorted { $0.atEpoch > $1.atEpoch }.prefix(Self.backupsMax)))
@@ -989,6 +1005,9 @@ public struct HostStatus: Sendable, Equatable {
     public let reviewer: HostReviewer?
     /// 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，cca 4.1.0 起）：有账号能指定时才有
     public let macs: HostMacs?
+    /// 那台电脑能一次备份所有账号的浏览器、一起开关自动同步（宿主的 browser_all，cca 4.1.1 起：ManageOp.browserBackupAll、browserSync）：有账号带着 browser
+    /// 时才有，App 照它给「所有账号的浏览器」那一页；旧版的宿主不给是 false
+    public let browserAll: Bool
     /// 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.swift）；Team 没定中转、
     /// 旧版的宿主不给是空的
     public let relays: [HostRelay]
@@ -1025,6 +1044,7 @@ public struct HostStatus: Sendable, Equatable {
         sessionLimits = HostSessionLimits(json: j["session_limits"])
         reviewer = HostReviewer(json: j["reviewer"])
         macs = HostMacs(json: j["browser_macs"])
+        browserAll = jsonBool(j["browser_all"]) == true
         relays = HostRelay.list(json: j["relay"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }

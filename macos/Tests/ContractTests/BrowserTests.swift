@@ -33,12 +33,21 @@ func browserProtocolTests() {
           setup.arguments == ["agy", "browser", "setup", "k"] && setup.inApp && setup.needsForms
           && web.arguments == ["web", "k"] && web.inApp && web.needsForms
           && pick.arguments == ["codex", "browser", "config", "set", "k"] && pick.inApp && pick.needsForms && pick.title == "指定 工作 的机型和系统")
+    let sync = CcaCommand.browserSync(.codex, key: "k", on: false), every = CcaCommand.browserBackupAll
+    check("命令：[codex|agy] browser sync on|off KEY（这个账号自动和云端同步没有）：只改一个文件，不用等它跑完；和打开网页版同一个闸门",
+          sync.arguments == ["codex", "browser", "sync", "off", "k"] && CcaCommand.browserSync(.claude, key: "k", on: true).arguments == ["browser", "sync", "on", "k"]
+          && !sync.runsToCompletion && sync.gate == "launch:codex:k" && sync.key == "k" && sync.tool == .codex && !sync.isBackground)
+    check("命令：所有账号一起的没有工具的前缀：browser sync on|off --all、browser backup --all（备份跑完为止），一次只跑一个",
+          CcaCommand.browserSyncAll(on: true).arguments == ["browser", "sync", "on", "--all"]
+          && CcaCommand.browserSyncAll(on: false).arguments == ["browser", "sync", "off", "--all"] && !CcaCommand.browserSyncAll(on: true).runsToCompletion
+          && every.arguments == ["browser", "backup", "--all"] && every.runsToCompletion && every.tool == nil && every.key == nil && !every.isBackground
+          && every.gate == CcaCommand.browserSyncAll(on: true).gate && every.gate != nil)
     check("结果码、失败码、同意项都认得",
-          [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport, .browserKernel, .browserSetup, .browserConfig]
+          [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport, .browserKernel, .browserSetup, .browserConfig, .browserBackupAll, .browserSync]
               .allSatisfy(ResultCode.allKnown.contains)
           && [FailCode.browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort, .browserPass, .browserForeign,
               .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome, .browserSetup, .browserServiceOff, .browserDownload,
-              .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserLicense].allSatisfy(FailCode.allKnown.contains)
+              .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserBackupPart, .browserLicense].allSatisfy(FailCode.allKnown.contains)
           && [ConsentItem.browserRestore, .browserConfig].allSatisfy(ConsentItem.allKnown.contains)
           && TerminalCode.allKnown.contains(.browserSetup))
     let old = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
@@ -67,6 +76,14 @@ func browserProtocolTests() {
           && browser(["cloud": NSNull(), "team_profile": true])?.cloud == nil && browser(["cloud": "zz_new", "team_profile": true])?.cloud == nil
           && browser(["team_profile": true])?.cloud == .save && browser(["team_profile": false])?.cloud == nil
           && Texts.browserCloudCopies(10) == "每个账号 10 份" && Texts.browserCloudCopies(0) == "没有")
+    let off = browser(["cloud": "save", "sync": ["auto": false, "pending": true]]), bare = browser(["cloud": "save", "sync": [:]])
+    let stuck = browser(["cloud": "save", "used": true, "sync": ["auto": true, "pending": true, "note": ["code": "zz_new", "why": "以后的 cca 才有的原因", "at_epoch": 1793500000]]])
+    let blank = browser(["cloud": "save", "sync": ["auto": true, "pending": false, "note": ["code": "newer", "why": ""]]])
+    check("自动同步：默认开着；没存上的照 cca 说的原样显示（不认识的原因也一样），没写原因的当没有；关着的只说关着；云端存不了的、旧版 cca 没有这一项",
+          bare?.sync?.auto == true && bare?.sync?.pending == false && Texts.browserSyncNote(bare) == "自动同步开着"
+          && Texts.browserSyncNote(off) == "自动同步关着" && stuck?.sync?.note?.atEpoch == 1793500000
+          && Texts.browserSyncNote(stuck) == "上次没存：以后的 cca 才有的原因" && blank?.sync?.note == nil && Texts.browserSyncNote(blank) == "自动同步开着"
+          && browser(["cloud": "load", "sync": NSNull()])?.sync == nil && browser(["cloud": "save"])?.sync == nil && Texts.browserSyncNote(nil) == nil)
     let kept = browser(["id": "0123456789abcdef", "kernel": ["version": "1.0-cca.1", "auto": false, "newer": "1.0-cca.2"]])?.kernel
     check("自动更新内核：默认跟着；关了的说停在哪一版、这台 Mac 上已经有哪一版；用 Google Chrome 的、旧版 cca 没有这一项",
           kept?.auto == false && kept?.newer == "1.0-cca.2" && browser(["kernel": ["version": "1.0-cca.2", "newer": ""]])?.kernel?.auto == true
@@ -125,8 +142,8 @@ func browserProtocolTests() {
               let s = setupDoc(step, act)
               return s.map(Texts.browserStep) == title && s?.action.map(Texts.browserStepAction) == button && s?.canContinue == true
           } && setupDoc("slot", "ask").map(Texts.browserStep) == "请 Team 的管理员启用" && setupDoc("slot", "ask")?.canContinue == false)
-    check("网站看到的是什么样的电脑：机型 · 芯片；用 Google Chrome 的就写它；还没打开过的说什么时候定；旧版 cca 只有芯片",
-          Texts.browserComputer(bob) == "MacBook Air 13\" · Apple M3" && Texts.browserComputer(grace) == "MacBook Pro 14\" · Apple M3 Pro"
+    check("网站看到的是什么样的电脑：机型 · 芯片 · macOS 的版本；用 Google Chrome 的就写它；还没打开过的说什么时候定；旧版 cca 只有芯片",
+          Texts.browserComputer(bob) == "MacBook Air 13\" · Apple M3 · macOS 15.6.1" && Texts.browserComputer(grace) == "MacBook Pro 14\" · Apple M3 Pro · macOS 15.6.1"
           && Texts.browserComputer(carol?.browser) == "Google Chrome" && Texts.browserComputerNote(carol?.browser) == "用这个账号自己的资料和出口打开"
           && Texts.browserComputer(nil) == "第一次打开时定下来" && Texts.browserHardware(nil) == nil)
     func note(_ state: String, theirs: Bool = true) -> String {
@@ -137,7 +154,7 @@ func browserProtocolTests() {
     }
     check("和 Team 定的一样不一样：一句话说清楚；不一样的说 Team 定的是什么",
           Texts.browserComputerNote(bob) == "网站看到的电脑，和「书房组」定的一致"
-          && Texts.browserComputerNote(grace) == "网站看到的电脑，和「书房组」定的不一样（MacBook Air 13\" · Apple M2）"
+          && Texts.browserComputerNote(grace) == "网站看到的电脑，和「书房组」定的不一样（MacBook Air 13\" · Apple M2 · macOS 15.5）"
           && note("pending") == "「书房组」换了新的一版（MacBook Air 13\" · Apple M2），下次打开时换上"
           && note("first") == "用「书房组」定的：MacBook Air 13\" · Apple M2" && note("first", theirs: false) == "用「书房组」定的那一份"
           && note("none") == "网站看到的电脑：定下来以后一直是这一台" && Texts.browserComputerNote(nil) == "网站看到的电脑：定下来以后一直是这一台")
@@ -152,6 +169,17 @@ func browserProtocolTests() {
           && Texts.browserBackedUp(dave, now: now, calendar: utc) == "上次备份：昨天 18:33，在这台 Mac 上"
           && Texts.browserBackedUp(cloudOnly, now: now, calendar: utc) == "上次备份：昨天 18:33，在云端"
           && Texts.browserBackedUp(carol?.browser, now: now, calendar: utc) == nil && Texts.browserBackedUp(nil, now: now, calendar: utc) == nil)
+    check("上次备份下面说自动同步怎么样：用过、还没存的说退出后存；关着的照说；用 Google Chrome 的没有这一句",
+          bob?.sync?.auto == true && bob?.sync?.pending == true && Texts.browserSyncNote(bob) == "退出浏览器后自动存到云端"
+          && grace?.sync?.auto == false && Texts.browserSyncNote(grace) == "自动同步关着" && carol?.browser?.sync == nil && Texts.browserSyncNote(dave) == nil)
+    check("「浏览器」那一页一行里的小字：上次备份，自动同步有话要说的接在后面；没用过、没备份过的照说",
+          Texts.browsersNote(bob, now: now, calendar: utc) == "上次备份：08:34，在这台 Mac 上。退出浏览器后自动存到云端"
+          && Texts.browsersNote(grace, now: now, calendar: utc) == "还没备份过" && Texts.browsersNote(carol?.browser, now: now, calendar: utc) == "还没用过"
+          && Texts.browsersNote(dave, now: now, calendar: utc) == "上次备份：昨天 18:33，在这台 Mac 上" && Texts.browsersNote(nil, now: now, calendar: utc) == "还没用过")
+    check("「自动同步」那张卡片：都开着、都关着只说它做什么，有几个单独关着的数出来，一个能存的都没有时说为什么；页头的按钮照有没有要同步的写",
+          Texts.browsersSyncAbout(on: 2, of: 2) == Texts.browserSyncHelp && Texts.browsersSyncAbout(on: 0, of: 2) == Texts.browserSyncHelp
+          && Texts.browsersSyncAbout(on: 1, of: 3) == Texts.browserSyncHelp + "现在 3 个账号里有 2 个关着。" && Texts.browsersSyncAbout(on: 0, of: 0).hasPrefix("还没有能存到云端的账号")
+          && Texts.browsersSave(true) == "全部备份并同步" && Texts.browsersSave(false) == "全部备份")
     check("「恢复到」里的一份：什么时候、为什么、多大（和 cca 的 size_text 一样 1000 进位）",
           bob.map { Texts.browserBackupItem($0.backups[0], now: now, calendar: utc) } == "08:34 · 手动备份 · 1.0 MB"
           && bob.map { Texts.browserBackupItem($0.backups[1], now: now, calendar: utc) } == "昨天 07:41 · 恢复前自动备份 · 988 KB"
@@ -332,6 +360,71 @@ func browserProtocolTests() {
           await waitUntil { m4.browserKernelPending[bobRef] == nil } && shown && kernelRuns() == [["browser", "kernel", "auto", "off", bobKey]]
           && m4.toast?.text == "工作 停在 1.0 这一版内核", "\(kernelRuns()) \(m4.toast?.text ?? "")")
     m4.shutdown()
+
+    // 「浏览器」那一页：所有账号放在一起，各自开关自动同步、一起开关、一起备份
+    func pageTransport(_ hello: String, part: Bool = false) -> ScriptedTransport {
+        ScriptedTransport { r, _ in
+            let a = r.arguments
+            if a == ["_gui", "hello"] { return response(0, stdout: hello) }
+            if a == ["_gui", "state"] { return response(0, stdout: state) }
+            if a == ["browser", "backup", "--all"] {
+                return part ? response(1, [.fail(FailEvent(code: .browserBackupPart, message: "备份好了 1 个账号的浏览器。没备份成的：grace@example.com（空间不够）"))])
+                    : response(0, [.result(ResultEvent(code: .browserBackupAll, message: "备份好了 3 个账号的浏览器，1 个在云端也有了"))])
+            }
+            if a.contains("sync") {
+                return response(0, [.result(ResultEvent(code: .browserSync, message: a.last == "--all" ? "2 个账号一起改了" : "改了一个账号", tool: a.last == "--all" ? nil : .claude))])
+            }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+    }
+    let t7 = pageTransport(hello)
+    let m7 = makeModel(t7)
+    await m7.start()
+    check("这一页列用得了专属浏览器的账号，照侧栏里工具和账号的先后；cca 会自动同步时才有",
+          m7.browsersAvailable && m7.browserAccounts.allSatisfy(\.can.browser) && Set(m7.browserAccounts.map(\.ref)).isSuperset(of: [bobRef, carolRef, graceRef])
+          && m7.browserAccounts.map(\.ref) == m7.listedTools.flatMap { m7.accounts($0) }.filter(\.can.browser).map(\.ref))
+    if let b7 = m7.account(bobRef), let g7 = m7.account(graceRef), let c7 = m7.account(carolRef) {
+        check("自动同步照 cca 的：bob 开着，grace 关着，用 Google Chrome 的没有", m7.browserSyncAuto(b7) && !m7.browserSyncAuto(g7) && !m7.browserSyncAuto(c7))
+        m7.setBrowserSync(bobRef, on: true)
+        m7.setBrowserSync(carolRef, on: true)
+        m7.setBrowserSync(bobRef, on: false)
+        let flipped = !m7.browserSyncAuto(b7) && m7.browserSyncPending[bobRef] == false
+        check("关掉一个账号的：cca browser sync off KEY，进行中先显示成关着，提示 cca 的那句话；本来就是这样的、没有这一项的不发命令",
+              await waitUntil { m7.browserSyncPending[bobRef] == nil } && flipped && runs(t7) == [["browser", "sync", "off", bobKey]] && m7.toast?.text == "改了一个账号",
+              "\(runs(t7)) \(m7.toast?.text ?? "")")
+        m7.setBrowserSyncAll(on: true)
+        m7.setBrowserSyncAll(on: false)
+        m7.setBrowserSync(graceRef, on: true)
+        let all = m7.browserSyncAuto(g7) && m7.browserSyncAllPending == true
+        check("总开关：cca browser sync on --all，进行中每一行都先显示成开着，这中间别的开关不再发命令",
+              await waitUntil { m7.browserSyncAllPending == nil } && all && runs(t7).suffix(1) == [["browser", "sync", "on", "--all"]] && runs(t7).count == 2
+              && m7.toast?.text == "2 个账号一起改了", "\(runs(t7))")
+        m7.browserBackupAll()
+        m7.browserBackupAll()
+        let saving = m7.browserSavingAll && m7.browserBusy(b7)
+        check("「全部备份并同步」：cca browser backup --all 只发一次，做的时候各个账号的浏览器先别动，提示 cca 的那句话",
+              await waitUntil { !m7.browserSavingAll } && saving && runs(t7).filter { $0 == ["browser", "backup", "--all"] }.count == 1
+              && m7.toast?.text == "备份好了 3 个账号的浏览器，1 个在云端也有了" && !m7.browserBusy(b7), "\(runs(t7)) \(m7.toast?.text ?? "")")
+    } else { check("演示数据里有 bob、carol、grace", false) }
+    m7.shutdown()
+    let t8 = pageTransport(hello, part: true)
+    let m8 = makeModel(t8)
+    await m8.start()
+    m8.browserBackupAll()
+    _ = await waitUntil { !m8.browserSavingAll && m8.sheet != nil }
+    if case .failure(let info)? = m8.sheet {
+        check("有的账号没备份成：弹框说 cca 给的是哪几个、为什么", info.failure.code == .browserBackupPart && info.failure.message.contains("grace@example.com") && info.title == "有的账号没备份成")
+    } else { check("有的账号没备份成：弹框说 cca 给的是哪几个、为什么", false) }
+    m8.shutdown()
+    let t9 = pageTransport(hello.replacingOccurrences(of: #" "browser_sync": 1,"#, with: ""))
+    let m9 = makeModel(t9)
+    await m9.start()
+    m9.selection = .browsers
+    m9.browserBackupAll()
+    m9.setBrowserSyncAll(on: true)
+    await m9.loadState()
+    check("旧版 cca（hello 没有 browser_sync）：没有这一页，选着它的回到总览，不发命令", !m9.browsersAvailable && m9.selection == .office && runs(t9).isEmpty, "\(runs(t9))")
+    m9.shutdown()
 
     // 没启用独立浏览器的账号（carol 用着 Google Chrome）：「网页版」直接打开；「更多」里的「换成独立浏览器…」是同一条安装引导
     let t6 = setupTransport(hello, state)

@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、并行评审请哪个账号、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置、指定机型和系统、跟不跟着自动更新内核（4.1.0 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、并行评审请哪个账号、备份和恢复账号浏览器的资料（4.0.27 起）、换它的配置、指定机型和系统、跟不跟着自动更新内核（4.1.0 起）、一键备份、和云端自动同步（4.1.1 起）、代理中转（换、测速、填优选 IP、测延迟）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
@@ -14,7 +14,7 @@
 //!   说要在电脑上同步路由器（家里的网会断一下，出了岔子人不在旁边：docs/dev/ios.md「做不了、不做的」）
 //! - 回给手机的字（cca 说的原因、问的那句话）里的邮箱只留 @ 前面那一截（和手机上的账号名字一样）
 //! - 跑得久的（查用量、统计折合金额、模型检测）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）。
-//!   中转的测速、测延迟多等一会儿（WAIT_TEST）：没测成的原因、测出来的延迟只在回话里
+//!   中转的测速、测延迟、一键备份浏览器多等一会儿（WAIT_TEST）：没做成的原因、测出来的延迟只在回话里
 
 use super::far::clean;
 use super::launch::{log_line, KEEP_ENV};
@@ -56,7 +56,7 @@ const ROUTE_MODELS_MAX: usize = 8;
 /// 等 cca 的命令跑完最多等这么久（秒）：再久先回 `pending`（手机等 MANAGED 的时候比它长：CcaRemoteKit 的 `ManageWait`）。
 /// 测试里用 CCA_MANAGE_WAIT 改短（1～60）
 const WAIT: f64 = 15.0;
-/// 代理中转的测速（试几百个地址、测下载，约半分钟）、测延迟等这么久
+/// 代理中转的测速（试几百个地址、测下载，约半分钟）、测延迟，一键备份所有账号的浏览器（每个几秒）等这么久
 const WAIT_TEST: f64 = 75.0;
 /// `remote-manage-run`：已经有一样在做（manage.lock 拿不到）
 const EXIT_BUSY: i32 = 75;
@@ -157,6 +157,11 @@ enum Op {
     BrowserConfig { account: String, to: ConfigTo, granted: bool },
     /// 账号的浏览器跟不跟着自动更新内核（`cca [codex|agy] browser kernel auto on|off 账号`，4.1.0 起）：只记在这台电脑上，不用同意
     BrowserKernel { account: String, on: bool },
+    /// 账号的浏览器和云端自动同步（`cca [codex|agy] browser sync on|off 账号`，4.1.1 起）：只记在这台电脑上，不用同意。None 是这台手机看得到的
+    /// 一起开、关
+    BrowserSync { account: Option<String>, on: bool },
+    /// 一键备份（`cca browser backup --all 工具:账号…`，4.1.1 起）：这台手机看得到的账号，用过浏览器的都备份，有云端备份的也存到云端。不用同意
+    BrowserBackupAll,
     /// 代理中转（`cca relay use|prefer|speedtest|ip|test … --team 这个配对的 Team`）：路由器上的还是内置代理的、做什么
     Relay { place: Place, how: Relay },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
@@ -281,6 +286,8 @@ impl Op {
                 Op::BrowserConfig { account: account()??, to, granted }
             }
             "browser_kernel" => Op::BrowserKernel { account: account()??, on: d.get("on")?.as_bool()? },
+            "browser_sync" => Op::BrowserSync { account: account()?, on: d.get("on")?.as_bool()? },
+            "browser_backup_all" => Op::BrowserBackupAll,
             how @ ("relay" | "relay_prefer" | "relay_speed" | "relay_ip" | "relay_test") => {
                 let place = Place::of(val("w")?.as_str()?)?;
                 // 是不是这个 Team 的中转照现在的配置看（plan）
@@ -375,6 +382,9 @@ impl Op {
             Op::BrowserConfig { .. } => "换浏览器的配置",
             Op::BrowserKernel { on: true, .. } => "打开自动更新内核",
             Op::BrowserKernel { on: false, .. } => "关掉自动更新内核",
+            Op::BrowserSync { on: true, .. } => "浏览器和云端自动同步：打开",
+            Op::BrowserSync { on: false, .. } => "浏览器和云端自动同步：关掉",
+            Op::BrowserBackupAll => "备份所有账号的浏览器",
             Op::Relay { how: Relay::Use(_), .. } => "换代理中转",
             Op::Relay { how: Relay::Prefer, .. } => "换优先用哪个 Team 的中转",
             Op::Relay { how: Relay::Speed(_), .. } => "给代理中转测速",
@@ -389,7 +399,7 @@ impl Op {
     /// 等它跑完最多几秒
     fn wait(&self) -> f64 {
         match self {
-            Op::Relay { how: Relay::Speed(_) | Relay::Test, .. } => WAIT_TEST,
+            Op::Relay { how: Relay::Speed(_) | Relay::Test, .. } | Op::BrowserBackupAll => WAIT_TEST,
             _ => WAIT,
         }
     }
@@ -599,6 +609,24 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             }
             (vec![cca(x.tool.name, &["browser", "kernel", "auto", if *on { "on" } else { "off" }, &x.key])], None)
         }
+        Op::BrowserSync { account: Some(a), on } => {
+            let x = one(a)?;
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            (vec![cca(x.tool.name, &["browser", "sync", if *on { "on" } else { "off" }, &x.key])], None)
+        }
+        // 几个账号一起的：只说这台手机看得到的那几个
+        Op::BrowserSync { account: None, on } => (
+            vec![cca(
+                "claude",
+                &[&["browser", "sync", if *on { "on" } else { "off" }, "--all"], strs(&seen(hub)?).as_slice()].concat(),
+            )],
+            None,
+        ),
+        Op::BrowserBackupAll => {
+            (vec![cca("claude", &[&["browser", "backup", "--all"], strs(&seen(hub)?).as_slice()].concat())], None)
+        }
         Op::Relay { place, how } => {
             let tid = hub.team();
             let set = relay::sets().into_iter().find(|s| *s.tid == *tid).ok_or("relay_gone")?;
@@ -607,6 +635,23 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
         // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
         Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),
     })
+}
+
+/// 这个配对看得到的官方账号，`工具:账号表的键`（`cca browser … --all` 认的样子）；一个都没有是 `no_account`
+fn seen(hub: HubKind) -> Result<Vec<String>, &'static str> {
+    let all: Vec<String> = visible(hub, None)
+        .into_iter()
+        .filter(|x| !api_keys(x.tool).contains(&x.key))
+        .map(|x| format!("{}:{}", x.tool.name, x.key))
+        .collect();
+    if all.is_empty() {
+        return Err("no_account");
+    }
+    Ok(all)
+}
+
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
 }
 
 /// 代理中转：要运行的 cca 命令。set：这个配对所在的 Team 的；没有手机说的这个中转（Team 换过了，手机上看到的过时了）是 `relay_gone`
@@ -957,6 +1002,8 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::BrowserRestore { .. }
             | Op::BrowserConfig { .. }
             | Op::BrowserKernel { .. }
+            | Op::BrowserSync { .. }
+            | Op::BrowserBackupAll
             | Op::Relay { .. },
             Some(msg),
         ) = (op, &said.done)
@@ -1300,8 +1347,19 @@ mod tests {
             op(&format!(r#"{{"v":1,"op":"browser_kernel","a":"{a}","on":false}}"#)),
             Some(Op::BrowserKernel { account: a.into(), on: false })
         );
+        // 和云端自动同步：一个账号的，或者看得到的一起；一键备份不带别的
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_sync","a":"{a}","on":false}}"#)),
+            Some(Op::BrowserSync { account: Some(a.into()), on: false })
+        );
+        assert_eq!(op(r#"{"v":1,"op":"browser_sync","on":true}"#), Some(Op::BrowserSync { account: None, on: true }));
+        assert_eq!(op(r#"{"v":1,"op":"browser_backup_all"}"#), Some(Op::BrowserBackupAll));
+        assert!(Op::BrowserBackupAll.wait() > Op::BrowserBackup { account: a.into() }.wait(), "账号多：多等一会儿");
         // 看不懂的：回 bad
         for bad in [
+            r#"{"v":1,"op":"browser_sync"}"#.to_string(),
+            r#"{"v":1,"op":"browser_sync","a":"0123","on":true}"#.into(),
+            format!(r#"{{"v":1,"op":"browser_sync","a":"{a}","on":1}}"#),
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}"}}"#),
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"latest"}}"#),
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"team","g":"browser_restore"}}"#),
@@ -1434,6 +1492,18 @@ mod tests {
             (d.str("code").as_deref(), d.str("text").as_deref()),
             (Some("browser_open"), Some("alice 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份"))
         );
+        // 一键备份：做完说备份好了几个；有没备份成的，说清楚是哪几个
+        let mut all = said(Some(("browser_backup_part", "备份好了 2 个账号的浏览器。没备份成的：bob@example.com：存不上")), None);
+        let d = answer(&Op::BrowserBackupAll, Some(1), &all);
+        assert_eq!(
+            (d.str("code").as_deref(), d.str("text").as_deref()),
+            (Some("browser_backup_part"), Some("备份好了 2 个账号的浏览器。没备份成的：bob：存不上"))
+        );
+        all = said(None, None);
+        all.done = Some("备份好了 3 个账号的浏览器，3 个在云端也有了".into());
+        let text = |op: &Op| answer(op, Some(0), &all).str("text").map(|s| s.to_string());
+        assert_eq!(text(&Op::BrowserBackupAll).as_deref(), Some("备份好了 3 个账号的浏览器，3 个在云端也有了"));
+        assert!(text(&Op::BrowserSync { account: None, on: true }).is_some());
         // 代理中转：要重载路由器的不交给手机（已经记下了，说在电脑上同步）；别的同意项替不了；换好了、没测成照 cca 说的
         let relay = |how| Op::Relay { place: Place::Router, how };
         for (how, item) in [

@@ -470,9 +470,10 @@ private struct DroppedSection: View {
 }
 
 /// 浏览器（Mac App 账号页的「浏览器」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）。平时只有一两行：网站看到的是
-/// 什么样的电脑、上次备份的时间；备份、恢复、指定机型和系统、换回电脑自己原来的配置、跟不跟着自动更新内核收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team
-/// 给这个账号定的配置不一样时多一个「改用 Team 的…」；还没准备好的（差安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
-private struct BrowserSection: View {
+/// 什么样的电脑（机型、芯片、macOS 的版本）、上次备份的时间和自动同步现在怎么样；备份、恢复、自动同步、指定机型和系统、换回电脑自己原来的配置、跟不跟着自动更新内核、
+/// 所有账号放在一起的那一页收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team 给这个账号定的配置不一样时多一个「改用 Team 的…」；
+/// 还没准备好的（差安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
+struct BrowserSection: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let account: AccountStatus
@@ -506,8 +507,9 @@ private struct BrowserSection: View {
                         }
                     }
                 }
-                if let last = Texts.browserBackedUp(b, now: now) {
-                    BrowserLine(title: last, systemImage: "externaldrive") {}.foregroundStyle(.secondary)
+                let last = Texts.browserBackedUp(b, now: now)
+                if last != nil || (b.used && b.sync != nil) {
+                    BrowserLine(title: last ?? "还没备份过", note: Texts.browserSyncNote(b), systemImage: "externaldrive") {}
                 }
             }
             .font(.callout)
@@ -550,9 +552,9 @@ private struct BrowserLine<Action: View>: View {
     }
 }
 
-/// 「更多」：备份、恢复到哪一份；指定机型和系统（另开一页选）、换回电脑自己原来的配置；跟不跟着自动更新内核（Mac App 的 BrowserMenu；导出、导入和云端在
-/// 电脑上做）。请不了时各项灰着，最上面一行说为什么
-private struct BrowserMenu: View {
+/// 「更多」：备份、恢复到哪一份；和云端自动同步；指定机型和系统（另开一页选）、换回电脑自己原来的配置；跟不跟着自动更新内核；所有账号放在一起的那一页
+/// （Mac App 的 BrowserMenu；导出、导入，自己挑云端的哪一份在电脑上做）。请不了时各项灰着，最上面一行说为什么
+struct BrowserMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let account: AccountStatus
@@ -560,6 +562,8 @@ private struct BrowserMenu: View {
     let now: Double
     let blocked: String?
     let working: String?
+    /// 在所有账号的那一页（BrowsersView）的一行里：自动同步的开关、「机型和系统…」已经放在行里了
+    var inPage = false
 
     var body: some View {
         let a = account, b = browser
@@ -581,10 +585,25 @@ private struct BrowserMenu: View {
                 }
             }
             .disabled(blocked != nil)
+            if !inPage, let on = model.browserSyncOn(peer, a) {
+                // 拨一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
+                Section {
+                    Toggle(isOn: Binding(get: { on }, set: { model.manage(.browserSync(account: a.id, on: $0), on: peer) })) {
+                        Text(Texts.browserSyncTitle)
+                        Text(Texts.browserSyncShort)
+                    }
+                }
+                .disabled(blocked != nil)
+            }
             Section {
-                if b.pick != nil, model.status(peer)?.macs != nil {
+                if !inPage, b.pick != nil, model.status(peer)?.macs != nil {
                     Button { model.browserPickFor = BrowserPickTarget(peer: peer, account: a.id) } label: {
                         Label(Texts.browserPick, systemImage: "laptopcomputer")
+                    }
+                }
+                if inPage, b.config == "differs" {
+                    Button { model.manage(.browserConfig(account: a.id, team: true, granted: false), on: peer) } label: {
+                        Label("改用 Team 的…", systemImage: "arrow.triangle.2.circlepath")
                     }
                 }
                 if b.ownKept {
@@ -604,6 +623,12 @@ private struct BrowserMenu: View {
                 }
                 .disabled(blocked != nil)
             }
+            if !inPage, model.canOpenBrowsers(peer) {
+                // 只是打开一页：电脑暂时请不了时也看得到
+                Section {
+                    Button { model.openBrowsers(on: peer) } label: { Label(Texts.browsersTitle, systemImage: "list.bullet.rectangle") }
+                }
+            }
         } label: {
             HStack(spacing: 4) {
                 if working != nil {
@@ -619,7 +644,7 @@ private struct BrowserMenu: View {
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .disabled(working != nil)
-        .accessibilityHint("备份、恢复这个账号的浏览器，指定机型和系统")
+        .accessibilityHint(inPage ? "备份、恢复这个账号的浏览器" : "备份、恢复这个账号的浏览器，自动同步，指定机型和系统")
     }
 }
 

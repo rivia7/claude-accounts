@@ -17,6 +17,9 @@ enum SidebarItem: Hashable, Sendable {
     case remoteSessions
     /// 共享与同步：这台设备在哪些 Team 里、加入和新建 Team、管理员的设备和账号（cca 有 Team 时才有这一项）
     case sharing
+    /// 浏览器：这台 Mac 上每个账号的浏览器放在一起看（网站看到的是什么样的电脑、备份和云端同步），各自能改、能一起备份、一起开关自动同步
+    /// （cca 有自动同步、有账号能用专属浏览器时才有这一项）
+    case browsers
     case clientUpdates
 
     var account: AccountRef? { if case .account(let r) = self { return r }; return nil }
@@ -1703,6 +1706,72 @@ final class AppModel {
                         success: nonEmpty(r.resultEvent?.message) ?? (on ? "已打开自动更新内核" : "已关掉自动更新内核"))
             await self.loadState()
             self.browserKernelPending[ref] = nil
+        }
+    }
+
+    /// 用得了专属浏览器的账号（`can.browser`），照侧栏里工具和账号的先后：「浏览器」那一页列的就是它们
+    var browserAccounts: [Account] { listedTools.flatMap { accounts($0) }.filter(\.can.browser) }
+
+    /// 有没有「浏览器」那一页：cca 能一起备份、一起开关自动同步（`hello.browser_sync`），也有这样的账号
+    var browsersAvailable: Bool { hello?.browserSync == 1 && !browserAccounts.isEmpty }
+
+    /// 正在开关自动同步的账号和改成的样子（改完、读回 state 以后照 cca 的）
+    private(set) var browserSyncPending: [AccountRef: Bool] = [:]
+    /// 正在一起开关所有账号的自动同步：改成的样子
+    private(set) var browserSyncAllPending: Bool?
+
+    /// 这个账号的浏览器在这台 Mac 上自动和云端同步没有（`browser.sync`；没有这一项的不给开关）
+    func browserSyncAuto(_ a: Account) -> Bool { browserSyncAllPending ?? browserSyncPending[a.ref] ?? a.browser?.sync?.auto ?? false }
+
+    /// 开关一个账号的自动同步（`cca [codex|agy] browser sync on|off KEY`）：只改这台 Mac 上这个账号的记录、不用同意；别的设备照旧各管各的
+    func setBrowserSync(_ ref: AccountRef, on: Bool) {
+        guard phase == .ready, let client, let s = account(ref)?.browser?.sync, browserSyncPending[ref] == nil, browserSyncAllPending == nil, on != s.auto else { return }
+        browserSyncPending[ref] = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserSync(ref.tool, key: ref.key, on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: on ? "打开自动同步失败" : "关掉自动同步失败",
+                        success: nonEmpty(r.resultEvent?.message) ?? (on ? "已打开自动同步" : "已关掉自动同步"))
+            await self.loadState()
+            self.browserSyncPending[ref] = nil
+        }
+    }
+
+    /// 「浏览器」那一页的总开关（`cca browser sync on|off --all`）：三种工具云端存得上的账号一起开、一起关
+    func setBrowserSyncAll(on: Bool) {
+        guard phase == .ready, browsersAvailable, let client, browserSyncAllPending == nil, browserSyncPending.isEmpty,
+              browserAccounts.contains(where: { $0.browser?.sync.map { $0.auto != on } ?? false }) else { return }
+        browserSyncAllPending = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserSyncAll(on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: on ? "打开自动同步失败" : "关掉自动同步失败",
+                        success: nonEmpty(r.resultEvent?.message) ?? (on ? "已打开自动同步" : "已关掉自动同步"))
+            await self.loadState()
+            self.browserSyncAllPending = nil
+        }
+    }
+
+    /// 正在「全部备份并同步」
+    private(set) var browserSavingAll = false
+
+    /// 这个账号的浏览器现在先别动（「浏览器」一节、那一页的行照它灰掉按钮）：正在备份、恢复、换配置、一起备份，或者这个账号正在打开、登录，开着提问会话
+    func browserBusy(_ a: Account) -> Bool { browserWorking[a.ref] != nil || browserSavingAll || activity(a.ref) != nil || flow != nil }
+
+    /// 「全部备份并同步」（`cca browser backup --all`）：用过浏览器的账号一个个换上云端更新的、在这台 Mac 上备份、存到云端，浏览器开着的跳过；不用同意，
+    /// 做完提示 cca 说的（有没备份成的弹窗说是哪几个、为什么）
+    func browserBackupAll() {
+        guard phase == .ready, browsersAvailable, let client, !browserSavingAll, browserWorking.isEmpty else { return }
+        browserSavingAll = true
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserBackupAll, prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "有的账号没备份成", success: nonEmpty(r.resultEvent?.message) ?? "都备份好了")
+            await self.loadState()
+            self.browserSavingAll = false
         }
     }
 
@@ -4181,6 +4250,8 @@ final class AppModel {
         case .sharing?:
             // 侧栏只在 cca 有 Team 时列这一页
             if !teamAvailable { selection = .office }
+        case .browsers?:
+            if !browsersAvailable { selection = .office }
         case .account(let r)?:
             if r.tool == tool, account(r) != nil { return }
             // 正在改名：旧键没了是改名的结果，改名完成后会换成新键（rename）

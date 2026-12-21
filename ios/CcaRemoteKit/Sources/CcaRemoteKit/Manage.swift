@@ -2,7 +2,7 @@
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
 // （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、换并行评审的账号、
-// 备份和恢复账号浏览器的资料、换账号浏览器的配置、给它指定机型和系统、跟不跟着自动更新内核、代理中转（换、测速、填优选 IP、测延迟：Relay.swift）；
+// 备份和恢复账号浏览器的资料（一个账号的、所有账号一次）、和云端自动同步、换账号浏览器的配置、给它指定机型和系统、跟不跟着自动更新内核、代理中转（换、测速、填优选 IP、测延迟：Relay.swift）；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
@@ -67,6 +67,12 @@ public enum ManageOp: Equatable, Sendable {
     /// 账号的浏览器跟不跟着自动更新内核（cca browser kernel auto on|off 账号，cca 4.1.0 起）：账号的状态里 browser 有 kernel 时才有，不用同意。关了的停在
     /// 现在这一版
     case browserKernel(account: String, on: Bool)
+    /// 账号的浏览器和 Team 的云端自动同步（cca browser sync on|off 账号，cca 4.1.1 起）：只管那台电脑上的，不用同意。账号的状态里 browser 有 sync 时才有。
+    /// account 是 nil：这台手机看得到的账号里存得了云端的一起开、关（HostStatus.browserAll 时才有）
+    case browserSync(account: String?, on: Bool)
+    /// 一键备份（cca browser backup --all，cca 4.1.1 起）：这台手机看得到的账号，用过浏览器的都在那台电脑上备份一份，开着自动同步的再存到云端；浏览器开着
+    /// 的先跳过。不用同意。HostStatus.browserAll 时才有
+    case browserBackupAll
     /// 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
     /// 这几样只管这个配对所在的 Team 的；那台电脑的账号的状态里有 relay 时才有（旧版的宿主不给）。要重载路由器才生效的，那台电脑只记下，回话里说
     case relayUse(place: HostRelay.Place, relay: String)
@@ -221,6 +227,15 @@ public enum ManageOp: Equatable, Sendable {
         case .browserKernel(let account, let on):
             guard lowerHex(account, 16) else { return nil }
             s += "\"browser_kernel\",\"a\":\"\(account)\",\"on\":\(on)"
+        case .browserSync(let account, let on):
+            s += "\"browser_sync\""
+            if let account {
+                guard lowerHex(account, 16) else { return nil }
+                s += ",\"a\":\"\(account)\""
+            }
+            s += ",\"on\":\(on)"
+        case .browserBackupAll:
+            s += "\"browser_backup_all\""
         case .relayUse(let place, let relay):
             guard relay == HostRelay.direct || HostRelay.idOK(relay) else { return nil }
             s += "\"relay\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\""
@@ -312,11 +327,11 @@ public enum ManageResult: Equatable, Sendable {
 extension ManageResult: LauncherReply {}
 
 enum ManageWait {
-    /// 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟那台电脑
-    /// 等 75 秒（WAIT_TEST：没测成的原因、测出来的延迟只在回话里）
+    /// 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份浏览器
+    /// 那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟只在回话里）
     static func timeout(_ op: ManageOp) -> Double {
         switch op {
-        case .relaySpeed, .relayTest: return 90.0
+        case .relaySpeed, .relayTest, .browserBackupAll: return 90.0
         default: return 30.0
         }
     }

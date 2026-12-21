@@ -1,0 +1,611 @@
+//! 账号浏览器的自动同步（docs/dev/browser.md「自动同步」）：用完就存到云端、打开以前换上别的设备存的新一份、两台同时用了的以管理员的设备为准、
+//! 登录状态不因为它丢、网关出什么事都不挡着打开。真的授权网关、真的 Team 服务器、两台「Mac」，辅助程序当黑盒跑。怎么判断的随机试在
+//! `cmd/browser/sync.rs` 的单元测试里，命令和打开浏览器的那一路在回归的 10h。
+
+use crate::browser_data::{jar_values, lines, Mac, ALICE, BOB};
+use crate::browser_plans::{helper, join, key, new_team, plan, prepare, record, seen, serve, sync, Gateway};
+use kit::fleet::{now, Server};
+use kit::harness::{Ctx, Module};
+use kit::json::{self, Style, Value};
+use kit::sandbox::{ran, utime};
+use kit::{case, chromefake, fsx, obj};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const MODULE: Module = Module {
+    name: "browser_sync",
+    src: include_str!("browser_sync.rs"),
+    default: true,
+    tests: &[
+        case!(what_was_used_here_is_there_on_the_other_mac),
+        case!(the_admins_device_wins_when_both_were_in_use),
+        case!(the_later_use_wins_when_they_were_not),
+        case!(storing_at_the_same_moment_loses_nothing),
+        case!(a_login_is_never_lost_to_it),
+        case!(an_open_browser_is_stored_too),
+        case!(an_open_browser_is_still_one_use),
+        case!(an_intel_mac_syncs_with_google_chrome),
+        case!(an_old_team_learns_which_devices_are_the_admins),
+        case!(nothing_keeps_the_browser_from_opening),
+        case!(by_hand_and_switched_off),
+    ],
+};
+
+/// 一个付费的 Team：管理员的 Mac 和成员的 Mac，都拿到了 bob
+struct Pair {
+    gw: Gateway,
+    admin: Mac,
+    member: Mac,
+    tid: String,
+    _srv: Server,
+}
+
+impl Pair {
+    fn new(t: &mut Ctx) -> Pair {
+        let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
+        let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
+        let team = new_team(&admin, "示例组", &[ALICE, BOB]);
+        let srv = serve(t, &admin, &team);
+        gw.redeem(&admin, &team.0, "PRO-1");
+        join(&admin, &member, &team.0, &[BOB]);
+        Pair { gw, admin, member, tid: team.0, _srv: srv }
+    }
+
+    /// 网关上这个账号的目录：新的在前
+    fn index(&self) -> Vec<Value> {
+        let dirs = fsx::read_json(self.vault().join("index.json"));
+        dirs["versions"].list().to_vec()
+    }
+
+    fn vault(&self) -> PathBuf {
+        let root = self.gw.dir.join("data/vault").join(&self.tid);
+        std::fs::read_dir(&root).expect("存过").next().expect("有一个账号").expect("目录项").path()
+    }
+
+    /// 两台都和云端一样，里面是 tag
+    fn both_have(&self, tag: &str) {
+        visit(&self.admin, tag);
+        assert_eq!(store(&self.admin).0, "saved");
+        assert!(open(&self.member).contains("换上了云端的新一份"));
+        assert_eq!(holds(&self.member), tag);
+    }
+}
+
+fn sync_cmd(m: &Mac, what: &str, more: &[&str]) -> String {
+    let k = key(m, BOB);
+    let args = [&["browser-sync", what, &k], more].concat();
+    let r = ran(m.sb.helper(&args).env("CCA_SYNC_PAUSE", "0.1").input("").timeout(Duration::from_secs(60)));
+    assert_eq!(r.code, 0, "{r:?}");
+    r.out
+}
+
+/// 浏览器退出以后在后台存：做成了什么、给人看的
+fn store(m: &Mac) -> (String, String) {
+    stored(&sync_cmd(m, "store", &["after"]))
+}
+
+fn stored(out: &str) -> (String, String) {
+    let (code, why) = out.trim_end().split_once('\t').unwrap_or_else(|| panic!("不是「代号\\t说法」：{out}"));
+    (code.to_string(), why.to_string())
+}
+
+/// 打开以前的那一步：说了什么
+fn open(m: &Mac) -> String {
+    sync_cmd(m, "open", &[])
+}
+
+/// 登录着的 Cookie，内容是 tag
+fn login(tag: &str) -> Vec<json::Obj> {
+    vec![chromefake::cookie("sessionKey", tag, ".claude.ai", now() + 86400.0)]
+}
+
+/// 浏览器里干了点什么：Cookie 换成这几条，它退出时要重写的那几个文件跟着动
+fn wrote(m: &Mac, jar: &[json::Obj]) {
+    let live = m.live(BOB);
+    chromefake::write_sqlite_jar(&live, &m.master_key, jar);
+    fsx::write(live.join("Local State"), format!("{{\"n\": {}}}", now()));
+    fsx::write(live.join("Default/Preferences"), r#"{"profile": {"exit_type": "Normal"}}"#);
+}
+
+/// 冷启动、登录成 tag、退出（还没存）
+fn visit(m: &Mac, tag: &str) {
+    let r = prepare(m, BOB);
+    assert!(r.code == 0 && r.out.contains("B_SYNC=1"), "退出以后要存：{r:?}");
+    wrote(m, &login(tag));
+}
+
+/// 现在登录的是哪一份
+fn holds(m: &Mac) -> String {
+    let jar = jar_values(m, &m.live(BOB));
+    jar.iter().find(|(k, _)| k == "sessionKey").map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
+/// App 看到的 `browser.sync`
+fn shown(m: &Mac) -> Value {
+    seen(m, BOB)["browser"]["sync"].clone()
+}
+
+fn note(m: &Mac) -> String {
+    shown(m)["note"].get("code").map_or("-".to_string(), |c| c.str().to_string())
+}
+
+/// 这台上的备份为什么做的，新的在前
+fn autos(m: &Mac) -> Vec<String> {
+    seen(m, BOB)["browser"]["backups"].list().iter().map(|b| b["auto"].as_str().unwrap_or("-").to_string()).collect()
+}
+
+/// 当作这台是这么多秒以前用的：那几个文件的时间、第一次打开的时间往前挪
+fn used_ago(m: &Mac, from: i64, to: i64) {
+    let live = m.live(BOB);
+    for f in [
+        "Local State",
+        "Default/Preferences",
+        "Default/Bookmarks",
+        "Default/Cookies",
+        "Default/Cookies-wal",
+        "Default/Cookies-journal",
+    ] {
+        let p = live.join(f);
+        if p.exists() {
+            utime(&p, now() as i64 - to, true);
+        }
+    }
+    edit(m, |rec| {
+        let s = rec.as_obj_mut().and_then(|r| r.get_mut("sync")).and_then(Value::as_obj_mut).expect("记着什么时候打开的");
+        s.insert("opened", now() - from as f64);
+    });
+}
+
+fn edit(m: &Mac, f: impl FnOnce(&mut Value)) {
+    let mut rec = record(m, BOB);
+    f(&mut rec);
+    fsx::write_mode(m.acc("claude", BOB).join("browser.json"), json::dumps(&rec, &Style::pretty()), 0o600);
+}
+
+fn what_was_used_here_is_there_on_the_other_mac(t: &mut Ctx) {
+    let p = Pair::new(t);
+    assert!(open(&p.admin).is_empty() && shown(&p.admin)["auto"].bool(), "付费的套餐默认开着，云端还没有：什么都不说");
+    visit(&p.admin, "one");
+    assert!(shown(&p.admin)["pending"].bool(), "用过了，还没存");
+    let (code, said) = store(&p.admin);
+    assert!(code == "saved" && said.contains("存到云端了"), "{said}");
+    assert!(!shown(&p.admin)["pending"].bool() && note(&p.admin) == "-");
+    let first = p.index();
+    assert!(first.len() == 1 && first[0]["auto"].bool(), "{first:?}");
+    assert_eq!(store(&p.admin).0, "same", "没再用过");
+
+    // 开过、什么都没变：不再存一份
+    let live = p.admin.live(BOB);
+    fsx::write(live.join("Local State"), "{}");
+    assert!(shown(&p.admin)["pending"].bool());
+    assert_eq!(store(&p.admin).0, "same");
+    assert!(p.index() == first && !shown(&p.admin)["pending"].bool());
+
+    // 另一台从没用过它：打开以前换上，硬件配置还是照 Team 定的来
+    let said = open(&p.member);
+    assert!(said.contains("换上了云端的新一份") && !said.contains("备份"), "{said}");
+    assert_eq!(holds(&p.member), "one");
+    assert_eq!(prepare(&p.member, BOB).code, 0);
+    let seed = |m: &Mac| record(m, BOB)["fingerprint"]["seed"].i64();
+    assert_eq!(seed(&p.admin), seed(&p.member), "两台是同一台电脑");
+    assert_eq!(store(&p.member).0, "same", "刚换上的不用存回去");
+
+    // 那一台接着用：历史、设置、缓存是每台自己的，换上时不动
+    fsx::write(live.join("Default/History"), "admin-history");
+    fsx::write(live.join("Default/Preferences"), r#"{"mine": "admin"}"#);
+    fsx::write(live.join("Default/Cache/Cache_Data/data_0"), "admin-cache");
+    visit(&p.member, "two");
+    fsx::write(p.member.live(BOB).join("Default/Local Storage/leveldb/000003.log"), "ls-two");
+    fsx::write(p.member.live(BOB).join("Default/Bookmarks"), r#"{"roots": {"tag": "two"}}"#);
+    assert_eq!(store(&p.member).0, "saved");
+    assert_eq!(p.index().len(), 2, "两台各留一份");
+    assert_eq!(store(&p.admin).0, "same", "写了历史、偏好，同步的那几样没变");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "two");
+    for (f, want) in [
+        ("Default/Local Storage/leveldb/000003.log", "ls-two"),
+        ("Default/Bookmarks", r#"{"roots": {"tag": "two"}}"#),
+        ("Default/History", "admin-history"),
+        ("Default/Cache/Cache_Data/data_0", "admin-cache"),
+    ] {
+        assert_eq!(fsx::read_text(live.join(f)), want, "{f}");
+    }
+    assert_eq!(fsx::read_json(live.join("Default/Preferences"))["mine"].str(), "admin");
+    assert!(autos(&p.admin).is_empty(), "这台的早就存上去了，换上时不用再备份");
+    assert!(open(&p.admin).is_empty(), "换过了");
+
+    // 一台设备一天里自动存的只留最后一份：不挤掉以前的
+    visit(&p.admin, "three");
+    assert_eq!(store(&p.admin).0, "saved");
+    let devs: Vec<String> = p.index().iter().map(|v| v["dev"].str().to_string()).collect();
+    assert!(devs.len() == 2 && devs[0] != devs[1], "{devs:?}");
+}
+
+fn the_admins_device_wins_when_both_were_in_use(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    // 同时开着，成员先退出：管理员的后存，照样以它为准
+    visit(&p.member, "member-1");
+    visit(&p.admin, "admin-1");
+    wrote(&p.member, &login("member-1"));
+    assert_eq!(store(&p.member).0, "saved");
+    assert_eq!(store(&p.admin).0, "saved");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!((holds(&p.member).as_str(), autos(&p.member).len()), ("admin-1", 0), "成员那一份存上去过，不用另外备份");
+
+    // 管理员先退出，成员退出得晚：还是管理员的。成员的先在本机留一份再换
+    visit(&p.member, "member-2");
+    visit(&p.admin, "admin-2");
+    assert_eq!(store(&p.admin).0, "saved");
+    wrote(&p.member, &login("member-2"));
+    let (code, why) = store(&p.member);
+    assert!(code == "behind" && why.contains("别的设备"), "{code}：{why}");
+    assert_eq!((note(&p.member).as_str(), holds(&p.member).as_str()), ("behind", "member-2"), "没打开以前不动它");
+    let said = open(&p.member);
+    assert!(said.contains("换上了云端的新一份") && said.contains("存成了备份"), "{said}");
+    assert_eq!((holds(&p.member).as_str(), autos(&p.member)), ("admin-2", vec!["pull".to_string()]));
+    let id = seen(&p.member, BOB)["browser"]["backups"][0]["id"].str().to_string();
+    let kept = p.member.acc("claude", BOB).join("browser-backups").join(id).join("profile");
+    assert_eq!(jar_values(&p.member, &kept)[0].1, "member-2", "换下来的找得回来");
+    assert_eq!(note(&p.member), "-");
+
+    // 没等退出以后存（没赶上），直接又打开：一样让给管理员的
+    visit(&p.member, "member-3");
+    visit(&p.admin, "admin-3");
+    assert_eq!(store(&p.admin).0, "saved");
+    wrote(&p.member, &login("member-3"));
+    assert!(open(&p.member).contains("存成了备份"));
+    assert_eq!(holds(&p.member), "admin-3");
+
+    // 管理员的设备不止一台：给了管理员身份的也算。名单跟着配置发下来
+    let devs = || lines(&helper(&p.admin, &["team-devices", &p.tid], ""));
+    let member = record_dev(&p.member, &p.tid);
+    lines(&helper(&p.admin, &["team-admin", "add", &p.tid, &member], ""));
+    devs();
+    sync(&p.member, &p.tid);
+    sync(&p.admin, &p.tid);
+    visit(&p.member, "member-4");
+    visit(&p.admin, "admin-4");
+    assert_eq!(store(&p.admin).0, "saved");
+    wrote(&p.member, &login("member-4"));
+    assert_eq!(store(&p.member).0, "saved", "都是管理员的设备：后用完的为准");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "member-4");
+}
+
+/// 这台设备在 Team 里的编号
+fn record_dev(m: &Mac, tid: &str) -> String {
+    let doc = fsx::read_json(m.sb.cca.join("teams").join(tid).join("doc.json"));
+    doc["doc"]["browser_service"]["seat"]["dev"].str().to_string()
+}
+
+fn the_later_use_wins_when_they_were_not(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    // 同步到那一份是一天前的事；管理员的 Mac 一小时前用过、没存上，成员刚刚用过：成员的为准
+    for m in [&p.admin, &p.member] {
+        edit(m, |rec| {
+            let c = rec.as_obj_mut().and_then(|r| r.get_mut("cloud")).and_then(Value::as_obj_mut).expect("同步过");
+            c.insert("at", now() - 86400.0);
+        });
+    }
+    visit(&p.admin, "admin-old");
+    used_ago(&p.admin, 3700, 3600);
+    visit(&p.member, "member-new");
+    assert_eq!(store(&p.member).0, "saved");
+    assert_eq!(store(&p.admin).0, "behind", "管理员的设备没在用的时候不占着");
+    assert!(open(&p.admin).contains("存成了备份"));
+    assert_eq!(holds(&p.admin), "member-new");
+    // 反过来：成员的是早先的，管理员的是刚刚的
+    visit(&p.member, "member-old");
+    visit(&p.admin, "admin-new");
+    assert_eq!(store(&p.admin).0, "saved");
+    used_ago(&p.member, 0, 0);
+    edit(&p.member, |rec| {
+        let r = rec.as_obj_mut().expect("记录");
+        r.get_mut("cloud").and_then(Value::as_obj_mut).expect("同步过").insert("at", now() - 86400.0);
+    });
+    used_ago(&p.member, 3700, 3600);
+    assert_eq!(store(&p.member).0, "behind");
+}
+
+fn storing_at_the_same_moment_loses_nothing(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    for round in 0..4 {
+        let tags = (format!("admin-{round}"), format!("member-{round}"));
+        visit(&p.admin, &tags.0);
+        visit(&p.member, &tags.1);
+        wrote(&p.admin, &login(&tags.0));
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(|| store(&p.admin).0);
+            let b = s.spawn(|| store(&p.member).0);
+            (a.join().expect("管理员的"), b.join().expect("成员的"))
+        });
+        assert!(a == "saved" && (b == "saved" || b == "behind"), "第 {round} 轮：{a} {b}");
+        open(&p.member);
+        open(&p.admin);
+        assert_eq!((holds(&p.admin), holds(&p.member)), (tags.0.clone(), tags.0), "两台都是管理员的那一份");
+    }
+}
+
+fn a_login_is_never_lost_to_it(t: &mut Ctx) {
+    let mut p = Pair::new(t);
+    let out = vec![chromefake::cookie("lang", "zh", ".claude.ai", now() + 86400.0)];
+    // 管理员那台没登录、先存了一份；成员这台早先登录过，后来才第一次存：登录着的为准，管理员那台也跟着登录了
+    visit(&p.member, "base");
+    used_ago(&p.member, 3700, 3600);
+    prepare(&p.admin, BOB);
+    wrote(&p.admin, &out);
+    assert_eq!(store(&p.admin).0, "saved", "云端还没有：没登录的也存");
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "base");
+
+    // 新的一台（重装过的也是）第一次打开时正好连不上网关，没登录、用了一会儿就退出：不拿它压住云端登录着的，再打开就换上
+    fsx::remove_tree(&p.member.live(BOB));
+    std::fs::remove_file(p.member.acc("claude", BOB).join("browser.json")).expect("记录");
+    p.member.in_front(50, 502);
+    assert!(open(&p.member).is_empty());
+    p.member.in_front(0, 502);
+    prepare(&p.member, BOB);
+    wrote(&p.member, &out);
+    let before = p.index();
+    assert_eq!(store(&p.member).0, "behind");
+    assert!(p.index() == before && open(&p.member).contains("换上了云端的新一份"), "刚才没问到的不再等那五分钟");
+    assert_eq!(holds(&p.member), "base");
+
+    // 在这个浏览器里退出了登录：不拿它换掉云端登录着的
+    prepare(&p.member, BOB);
+    wrote(&p.member, &out);
+    let before = p.index();
+    let (code, why) = store(&p.member);
+    assert!(code == "logged_out" && why.contains("退出了登录"), "{code}：{why}");
+    assert!(p.index() == before && note(&p.member) == "logged_out");
+    // 别的设备登录着的新一份照样换上
+    visit(&p.admin, "fresh");
+    assert_eq!(store(&p.admin).0, "saved");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "fresh");
+
+    // 有人自己点着把没登录的存了上去：登录着的那台不换，下次存上去又是登录着的
+    prepare(&p.admin, BOB);
+    wrote(&p.admin, &out);
+    lines(&p.admin.run(&["push", &key(&p.admin, BOB)], ""));
+    let said = open(&p.member);
+    assert!(said.contains("没有登录状态") && holds(&p.member) == "fresh", "{said}");
+    assert!(open(&p.member).is_empty(), "说过了");
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "fresh");
+}
+
+/// 一个命令行里带着资料目录的进程（扮演开着这份资料的浏览器）
+struct Running(std::process::Child);
+
+impl Running {
+    fn new(m: &Mac) -> Running {
+        let live = m.live(BOB);
+        let child = std::process::Command::new("/bin/sh").args(["-c", "sleep 60; :"]).arg(&live).spawn().expect("起 sh");
+        let _ = std::fs::remove_file(live.join("SingletonLock"));
+        std::os::unix::fs::symlink(format!("{}-{}", hostname(), child.id()), live.join("SingletonLock")).expect("SingletonLock");
+        Running(child)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: buf 够长，最后一个字节留着是 0
+    unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) };
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+fn an_open_browser_is_stored_too(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    visit(&p.member, "open-1");
+    let running = Running::new(&p.member);
+    assert_eq!(store(&p.member).0, "saved", "窗口关了、程序还开着的也是用完了");
+    // 别的设备存了新的一份：开着的时候换不了，也不盖掉它；说清楚要退出
+    visit(&p.admin, "admin-1");
+    assert_eq!(store(&p.admin).0, "saved");
+    wrote(&p.member, &login("open-2"));
+    let (code, why) = store(&p.member);
+    assert!(code == "newer" && why.contains("退出"), "{code}：{why}");
+    assert_eq!(note(&p.member), "newer");
+    wrote(&p.member, &login("open-3"));
+    assert_eq!(note(&p.member), "newer", "还开着就一直这样说");
+    drop(running);
+    assert_eq!(note(&p.member), "-", "退出了：接着就会再看一遍");
+    assert_eq!(store(&p.member).0, "behind", "同时开着的，以管理员的为准");
+}
+
+fn an_open_browser_is_still_one_use(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    // 同步到那一份是一天前的事。成员三个小时以前打开、一直开着：每小时存一次
+    for m in [&p.admin, &p.member] {
+        edit(m, |rec| {
+            let c = rec.as_obj_mut().and_then(|r| r.get_mut("cloud")).and_then(Value::as_obj_mut).expect("同步过");
+            c.insert("at", now() - 86400.0);
+        });
+    }
+    visit(&p.member, "member-1");
+    used_ago(&p.member, 3 * 3600, 0);
+    let running = Running::new(&p.member);
+    // 先自己点着存一次（一键备份），后面是每小时自动存的：网关两份都留着
+    assert_eq!(stored(&sync_cmd(&p.member, "store", &["hand"])).0, "saved");
+    // 开着的时候只动了站点存储，看时间的那几个文件都没动：开着就是在用，下一趟照样存上去
+    let ls = p.member.live(BOB).join("Default/Local Storage/leveldb");
+    std::fs::create_dir_all(&ls).expect("建 Local Storage");
+    fsx::write(ls.join("000003.log"), "member-2");
+    assert_eq!(store(&p.member).0, "saved", "开着的时候动了的照样存");
+    // 管理员一个半小时以前用过（成员一直开着），现在才存上去：是同时用的。成员开着时存的两份是同一次打开，比最新的那一份
+    visit(&p.admin, "admin-1");
+    used_ago(&p.admin, 2 * 3600, 3600 + 1800);
+    assert_eq!(store(&p.admin).0, "saved", "管理员的为准");
+    // 成员接着用、退出：中间存过两次，还是三个小时以前那一次打开，和管理员的同时，不盖掉它
+    wrote(&p.member, &login("member-3"));
+    drop(running);
+    let (code, why) = store(&p.member);
+    assert_eq!(code, "behind", "{why}");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "admin-1");
+}
+
+fn an_intel_mac_syncs_with_google_chrome(t: &mut Ctx) {
+    // Intel 的 Mac 上没有独立浏览器，给了名额的账号也用 Google Chrome：Cookie 是它存的，后台起一个无界面的它来读，一样同步
+    let mut p = Pair::new(t);
+    p.member.intel();
+    let r = prepare(&p.member, BOB);
+    assert!(r.code == 0 && r.out.contains("B_SYNC=1"), "退出以后要存：{r:?}");
+    let live = p.member.live(BOB);
+    chromefake::write_jar(&live, &p.member.legacy_key, &login("intel-1"));
+    let before = p.member.launches().len();
+    let (code, why) = store(&p.member);
+    assert_eq!(code, "saved", "{why}");
+    let read = p.member.launches();
+    assert!(read[before..].iter().any(|l| l["argv"].list().iter().any(|a| a.str() == "--headless=new")), "{read:?}");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "intel-1");
+}
+
+fn an_old_team_learns_which_devices_are_the_admins(t: &mut Ctx) {
+    let p = Pair::new(t);
+    let file = p.admin.sb.cca.join("teams").join(&p.tid).join("admin.json");
+    let member = record_dev(&p.member, &p.tid);
+    let lead = |v: &Value| {
+        v["browser_service"].get("lead").and_then(Value::as_list).map(|l| l.iter().map(|d| d.str().to_string()).collect::<Vec<_>>())
+    };
+    let sent = lead(&fsx::read_json(&file)["config"]).expect("发布时写上了名单");
+    assert!(sent.len() == 1 && sent[0] != member, "建 Team 的那一台：{sent:?}");
+    // 4.1.0 发的配置里还没有这个名单
+    let mut a = fsx::read_json(&file);
+    let bs = a.as_obj_mut().and_then(|o| o.get_mut("config")).and_then(Value::as_obj_mut);
+    bs.and_then(|c| c.get_mut("browser_service")).and_then(Value::as_obj_mut).expect("浏览器服务").remove("lead");
+    fsx::write_mode(&file, json::dumps(&a, &Style::pretty()), 0o600);
+    // 成员的设备上什么都不做；管理员的设备升级以后，后台那一趟补发一次，成员同步以后认得出
+    for m in [&p.member, &p.admin] {
+        let r = helper(m, &["team-activate", "lead"], "");
+        assert!(r.code == 0 && r.out.is_empty(), "{r:?}");
+    }
+    assert_eq!(lead(&fsx::read_json(&file)["config"]).as_ref(), Some(&sent), "补发了");
+    sync(&p.member, &p.tid);
+    let doc = fsx::read_json(p.member.sb.cca.join("teams").join(&p.tid).join("doc.json"));
+    assert_eq!(lead(&doc["doc"]), Some(sent));
+    // 发过了的不再发
+    let when = || std::fs::metadata(&file).and_then(|m| m.modified()).expect("admin.json 的时间");
+    let before = when();
+    assert_eq!(helper(&p.admin, &["team-activate", "lead"], "").code, 0);
+    assert_eq!(when(), before, "没再发");
+}
+
+fn nothing_keeps_the_browser_from_opening(t: &mut Ctx) {
+    let mut p = Pair::new(t);
+    p.both_have("base");
+    visit(&p.admin, "new");
+    assert_eq!(store(&p.admin).0, "saved");
+    // 网关那边坏了：照样打开，过一会儿再问；存不上的记着，以后补
+    p.member.in_front(50, 502);
+    assert!(open(&p.member).is_empty() && holds(&p.member) == "base");
+    let asked = p.member.misdirected();
+    assert!(asked.parse::<i64>().is_ok_and(|n| n < 50), "问过一次：{asked}");
+    open(&p.member);
+    assert_eq!(p.member.misdirected(), asked, "五分钟里不再问，不用每次打开都等");
+    sync_cmd(&p.member, "open", &["hand"]);
+    assert_ne!(p.member.misdirected(), asked, "自己点的照样问");
+    visit(&p.member, "offline");
+    let (code, why) = store(&p.member);
+    assert!(code == "browser_cloud" && note(&p.member) == "browser_cloud", "{code}：{why}");
+    let due = |m: &Mac| lines(&helper(m, &["browser-sync", "due"], ""));
+    assert_eq!(due(&p.member), [format!("claude\t{}", key(&p.member, BOB))]);
+    p.member.in_front(0, 502);
+    assert_eq!(store(&p.member).0, "saved", "成员是后来用的");
+    assert!(due(&p.member).is_empty());
+
+    // 云端最新的那一份坏了、解不开：说一句，用这台的；同一份不再下载一遍。别的设备存了新的就接着换
+    let head = p.index()[0]["version"].str().to_string();
+    let file = ccab(&p.vault(), &head);
+    fsx::write(&file, "not a backup");
+    let said = open(&p.admin);
+    assert!(said.contains("没换上") && holds(&p.admin) == "new", "{said}");
+    assert!(open(&p.admin).is_empty(), "记着它打不开");
+    visit(&p.member, "good");
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "good");
+}
+
+fn ccab(dir: &Path, version: &str) -> PathBuf {
+    let all = std::fs::read_dir(dir).expect("有").map(|e| e.expect("目录项").path());
+    all.into_iter().find(|f| f.to_string_lossy().contains(version) && f.extension().is_some_and(|x| x == "ccab")).expect("那一份")
+}
+
+fn by_hand_and_switched_off(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    let auto = |m: &Mac, to: &[&str]| sync_cmd(m, "auto", to).trim_end().to_string();
+    assert_eq!((auto(&p.member, &[]).as_str(), auto(&p.member, &["off"]).as_str()), ("on", "off"));
+    assert!(!shown(&p.member)["auto"].bool());
+    // 关了的：用完不存，打开也不换；自己点的照样存
+    let r = prepare(&p.member, BOB);
+    assert!(r.code == 0 && !r.out.contains("B_SYNC"), "{r:?}");
+    wrote(&p.member, &login("alone"));
+    assert_eq!(store(&p.member).0, "off");
+    visit(&p.admin, "admin-1");
+    assert_eq!(store(&p.admin).0, "saved");
+    assert!(open(&p.member).is_empty() && holds(&p.member) == "alone");
+    let rows = |m: &Mac, what: &[&str]| lines(&helper(m, &[&["browser-sync"], what].concat(), ""));
+    let bob = key(&p.member, BOB);
+    assert_eq!(sync_cmd(&p.member, "store", &["hand"]).split('\t').next(), Some("off"), "一键备份也不碰它的云端");
+    assert!(rows(&p.member, &["able"]) == [format!("claude\t{bob}")] && rows(&p.member, &["used"]) == [format!("claude\t{bob}")]);
+    assert_eq!(rows(&p.admin, &["able"]).len(), 2, "alice 没用过，也能开关");
+    let only = format!("claude:{}", key(&p.admin, ALICE));
+    assert_eq!(rows(&p.admin, &["able", &only, "codex:x"]), [only.replacen(':', "\t", 1)], "只看写了的这几个");
+    assert!(rows(&p.admin, &["used", &only]).is_empty());
+    lines(&p.member.run(&["push", &key(&p.member, BOB)], ""));
+    assert!(!p.index()[0]["auto"].bool(), "自己存的那一份不算自动的：以后自动存的不替换它");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "alone");
+    assert_eq!(auto(&p.member, &["on"]), "on");
+
+    // 自己取回以前的一份：这台从此以它为准，用完存上去，别的设备跟着
+    let old = p.index().into_iter().find(|v| v["auto"].bool()).expect("管理员自动存的那一份")["version"].str().to_string();
+    lines(&p.member.run(&["pull", &key(&p.member, BOB), &old], ""));
+    assert_eq!(holds(&p.member), "admin-1");
+    assert!(shown(&p.member)["pending"].bool());
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "admin-1");
+
+    // 没有云端备份的账号：什么都不做，开关也没有
+    let k = key(&p.admin, ALICE);
+    let one = |what: &[&str]| lines(&helper(&p.admin, &[&["browser-sync"], what].concat(), "")).join("\n");
+    assert_eq!(one(&["auto", &k]), "on", "alice 也启用了");
+    // 给了名额、还没用独立浏览器打开过的：登录状态还是 Google Chrome 存的。后台不去起它来读，说清楚打开一次就好，也不一遍遍试
+    let alice = p.admin.live(ALICE);
+    fsx::write(alice.join("Default/Cookies"), "Google Chrome 存的");
+    fsx::write(alice.join("Local State"), "{}");
+    let due = || rows(&p.admin, &["due"]);
+    assert_eq!(due(), [format!("claude\t{k}")]);
+    let said = one(&["store", &k, "after"]);
+    assert!(said.starts_with("no_chrome\t") && said.contains("用独立浏览器打开一次"), "{said}");
+    assert!(seen(&p.admin, ALICE)["browser"]["sync"]["note"]["code"].str() == "no_chrome" && due().is_empty());
+    assert_eq!(prepare(&p.admin, ALICE).code, 0, "打开一次：照旧搬、搬不了的说清楚");
+    let carol = key(&p.admin, "carol@example.com");
+    assert_eq!((one(&["auto", &carol]).as_str(), one(&["open", &carol]).as_str()), ("none", ""));
+    assert!(one(&["store", &carol]).starts_with("off\t"));
+    assert!(seen(&p.admin, "carol@example.com")["browser"]["sync"].is_null());
+    let list = one(&["list"]);
+    for want in ["Claude", "macOS", "自动同步开着", "没有装 Google Chrome", "这台 Mac 上没有备份"] {
+        assert!(list.contains(want), "{want}：{list}");
+    }
+}

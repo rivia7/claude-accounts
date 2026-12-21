@@ -797,6 +797,11 @@ check(mp(.browserKernel(account: macc, on: true)) == #"{"v":1,"op":"browser_kern
       && mp(.browserKernel(account: macc, on: false)) == #"{"v":1,"op":"browser_kernel","a":"0011223344556677","on":false}"#
       && mp(.browserKernel(account: "x", on: false)) == nil,
       "MANAGE：浏览器跟不跟着自动更新内核（编号不对的不发）")
+check(mp(.browserSync(account: macc, on: false)) == #"{"v":1,"op":"browser_sync","a":"0011223344556677","on":false}"#
+      && mp(.browserSync(account: nil, on: true)) == #"{"v":1,"op":"browser_sync","on":true}"#
+      && mp(.browserSync(account: "x", on: true)) == nil && mp(.browserSync(account: "", on: true)) == nil
+      && mp(.browserBackupAll) == #"{"v":1,"op":"browser_backup_all"}"#,
+      "MANAGE：浏览器和云端自动同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份")
 do {
     let row = { (b: Any?) -> AccountStatus? in
         var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
@@ -830,6 +835,10 @@ do {
           && row(["pick": ["m": "Apple M3", "os": "Sonoma", "team": 1], "ker": ["auto": false]])?.browser == AccountBrowser(pick: .init())
           && row(["pick": true, "ker": "1.0"])?.browser == AccountBrowser(),
           "账号的 browser：能指定机型和系统的现在是哪一个、改的是不是 Team 定的，用哪一版内核、跟不跟着自动更新（没写跟不跟着的算跟着；样子不对的当没有）")
+    check(row(["sync": ["on": true, "why": " 连不上…\u{7}"]])?.browser == AccountBrowser(sync: .init(on: true, why: "连不上…"))
+          && row(["sync": ["on": false, "why": ""]])?.browser == AccountBrowser(sync: .init(on: false))
+          && row(["sync": ["on": 1]])?.browser == AccountBrowser() && row(["sync": ["why": "x"]])?.browser == AccountBrowser() && row(["sync": true])?.browser == AccountBrowser(),
+          "账号的 browser：和云端自动同步开没开、上次为什么没存上（清理过；没说开没开的、样子不对的当没有）")
 }
 do {
     let status = { (m: Any?) -> HostStatus? in
@@ -845,6 +854,12 @@ do {
                         systems: ["15.2.0", "26.4.1", "27.0.0"])
           && status(nil)?.macs == nil && status(["models": [Any](), "systems": ["15.2.0"]])?.macs == nil && status(["models": [["id": "a", "name": "a", "from": 0]]])?.macs == nil,
           "能指定的机型和系统（browser_macs）：样子不对的、重复的、一个系统都装不上的机型不要，系统认到头一个样子不对的为止；一款都没有、旧版的宿主是 nil")
+    let all = { (x: Any?) -> Bool? in
+        var j: [String: Any] = ["v": 1, "machine": "m", "accounts": [Any](), "at": 1]
+        if let x { j["browser_all"] = x }
+        return HostStatus(json: j, age: 0, received: 1)?.browserAll
+    }
+    check(all(true) == true && all(false) == false && all(1) == false && all(nil) == false, "那台电脑能一键备份、一起开关自动同步（browser_all）：旧版的宿主不给是 false")
     check(m?.systems(for: "apple-m4-mbp14") == ["27.0.0", "26.4.1", "15.2.0"] && m?.systems(for: "apple-m6-mini") == ["27.0.0"] && m?.systems(for: "x") == []
           && m?.systems(for: nil) == [] && m?.system(for: "apple-m4-mbp14", now: "26.4.1") == "26.4.1" && m?.system(for: "apple-m6-mini", now: "26.4.1") == "27.0.0"
           && m?.system(for: "apple-m4-mbp14", now: nil) == "15.2.0" && m?.system(for: "x", now: "26.4.1") == nil,

@@ -45,12 +45,12 @@ use ring::signature::Ed25519KeyPair;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ServerConfig};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -311,6 +311,26 @@ struct VaultVersionMeta {
     at: i64,
     size: u64,
     dev: String,
+    /// 用完浏览器自动存的
+    auto: bool,
+}
+
+/// 正在改一个账号的云端备份（目录读了再写）：离开作用域时让给下一个
+struct VaultTurn<'a> {
+    srv: &'a Server,
+    slot: String,
+}
+
+impl Drop for VaultTurn<'_> {
+    fn drop(&mut self) {
+        self.srv.vault_busy.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.slot);
+        self.srv.vault_free.notify_all();
+    }
+}
+
+/// 自动存的同一台设备一天里（UTC）只留最后一份，别的份数留给以前的和手动存的：新的这一份换掉那一份吗
+fn replaces(old: &VaultVersionMeta, dev: &str, auto: bool, now_s: i64) -> bool {
+    auto && old.auto && old.dev == dev && old.at.div_euclid(86400) == now_s.div_euclid(86400)
 }
 
 /// 激活码的名单（`--codes-file`）：`{码: {"plan", "ttl"?, "max_profiles"?, "vault_versions"?, "vault_max_bytes"?, "revoked"?}}`。每次用到时现读，
@@ -738,6 +758,9 @@ struct Server {
     /// 放云端备份的桶
     vault_r2: Option<R2Config>,
     r2_manifest_cache: Mutex<Option<(i64, String)>>,
+    /// 正在改的那几个账号的云端备份（`tid/pid`）：两台设备同时存时一个一个来
+    vault_busy: Mutex<HashSet<String>>,
+    vault_free: Condvar,
     codes_file: Option<String>,
     /// 在线付款（没开通是 None）
     stripe: Option<pay::Stripe>,
@@ -1625,7 +1648,8 @@ impl Server {
             let at = d.get("at").and_then(|x| x.as_int()).unwrap_or(0);
             let size = u64::try_from(d.get("size").and_then(|x| x.as_int()).unwrap_or(0).max(0)).unwrap_or(0);
             let dev = d.str("dev").filter(|s| dev_id_ok(s)).map_or_else(|| "-".into(), |s| s.to_string());
-            out.push(VaultVersionMeta { version: ver, at, size, dev });
+            let auto = d.get("auto").and_then(|v| v.as_bool()) == Some(true);
+            out.push(VaultVersionMeta { version: ver, at, size, dev, auto });
         }
         out
     }
@@ -1638,10 +1662,22 @@ impl Server {
                 "at" => v.at,
                 "size" => i64::try_from(v.size).unwrap_or(0),
                 "dev" => v.dev.as_str(),
+                "auto" => v.auto,
             }));
         }
         let doc = crate::dict! { "v" => 1, "versions" => V::List(List::from_vec(arr)) };
         json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact())
+    }
+
+    /// 轮到这个账号的云端备份：别的请求正在改它时等着
+    fn vault_turn(&self, tid: &str, pid: &str) -> VaultTurn<'_> {
+        let slot = format!("{tid}/{pid}");
+        let mut busy = self.vault_busy.lock().unwrap_or_else(PoisonError::into_inner);
+        while busy.contains(&slot) {
+            busy = self.vault_free.wait(busy).unwrap_or_else(PoisonError::into_inner);
+        }
+        busy.insert(slot.clone());
+        VaultTurn { srv: self, slot }
     }
 
     fn vault_load_index(&self, tid: &str, pid: &str, now_s: i64) -> Result<Vec<VaultVersionMeta>, String> {
@@ -1728,7 +1764,7 @@ impl Server {
             return err_out(400, "bad_body", "密文长度不完整");
         }
         let target_path = format!("/v1/vault/{tid}/{pid}/put");
-        let (quota, seat, _) = match self.vault_auth(req, &target_path, tid, pid, &body_bytes, true, now_s) {
+        let (quota, seat, meta) = match self.vault_auth(req, &target_path, tid, pid, &body_bytes, true, now_s) {
             Ok(x) => x,
             Err((c, e, m)) => return err_out(c, e, &m),
         };
@@ -1742,24 +1778,34 @@ impl Server {
             _ => return err_out(400, "bad_pack", "上传的不是这个账号的加密备份"),
         }
 
+        let _turn = self.vault_turn(tid, pid);
+        let index = match self.vault_load_index(tid, pid, now_s) {
+            Ok(idx) => idx,
+            Err(_) => return err_out(502, "storage", "云端的目录读不出来：过会儿再试"),
+        };
+        // 它看到的最新一份已经不是最新的了（别的设备刚存了一份）：不存，让它重新定谁的为准
+        if meta.str("expect").is_some_and(|e| *e != *index.first().map_or("", |v| v.version.as_str())) {
+            return err_out(409, "moved", "别的设备刚存了一份：再试一次");
+        }
         let ver_id = format!("{now_s}-{}", token_hex(4));
         if self.vault_put_blob(tid, pid, &ver_id, &body_bytes, now_s).is_err() {
             return err_out(502, "storage", "云端没存上：过会儿再试");
         }
-        let mut index = match self.vault_load_index(tid, pid, now_s) {
-            Ok(idx) => idx,
-            Err(_) => return err_out(502, "storage", "云端的目录读不出来：过会儿再试"),
-        };
         // 到期、换小以后以前存的比这一档留的多：存一份只挤掉最旧的一份，不一下子都删了（续上就又都留得住）
         let keep = usize::try_from(quota.versions).unwrap_or(1).max(index.len()).max(1);
-        index.insert(0, VaultVersionMeta { version: ver_id.clone(), at: now_s, size: body_bytes.len() as u64, dev: seat.dev });
+        let auto = meta.get("auto").and_then(|v| v.as_bool()) == Some(true);
+        let (mut gone, mut index): (Vec<_>, Vec<_>) = index.into_iter().partition(|v| replaces(v, &seat.dev, auto, now_s));
+        let size = body_bytes.len() as u64;
+        index.insert(0, VaultVersionMeta { version: ver_id.clone(), at: now_s, size, dev: seat.dev, auto });
         while index.len() > keep {
-            if let Some(old) = index.pop() {
-                self.vault_delete_blob(tid, pid, &old.version, now_s);
-            }
+            gone.extend(index.pop());
         }
         if self.vault_save_index(tid, pid, &index, now_s).is_err() {
+            self.vault_delete_blob(tid, pid, &ver_id, now_s);
             return err_out(502, "storage", "云端的目录没更新成：过会儿再试");
+        }
+        for old in gone {
+            self.vault_delete_blob(tid, pid, &old.version, now_s);
         }
         json_out(200, crate::dict! { "v" => 1, "version" => ver_id, "size" => body_bytes.len() as i64 })
     }
@@ -1867,6 +1913,7 @@ impl Server {
                 "at" => v.at,
                 "size" => i64::try_from(v.size).unwrap_or(0),
                 "dev" => v.dev,
+                "auto" => v.auto,
             }));
         }
         json_out(200, crate::dict! { "v" => 1, "versions" => V::List(List::from_vec(arr)) })
@@ -2062,6 +2109,8 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         r2,
         vault_r2,
         r2_manifest_cache: Mutex::new(None),
+        vault_busy: Mutex::new(HashSet::new()),
+        vault_free: Condvar::new(),
         codes_file: a.codes_file,
         stripe,
         site,

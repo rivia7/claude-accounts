@@ -112,6 +112,13 @@ enum CcaCommand: Sendable, Hashable {
     /// 账号的浏览器跟不跟着自动更新内核（`cca [codex|agy] browser kernel auto on|off KEY`，cca 4.1.0 起）：只改账号目录里的记录，不用同意，
     /// emit `browser_kernel`。要账号的 `browser.kernel`
     case browserKernelAuto(ToolID, key: String, on: Bool)
+    /// 账号的浏览器在这台 Mac 上自动和云端同步没有（`cca [codex|agy] browser sync on|off KEY`，cca 4.1.1 起）：只改账号目录里的记录，不用同意，emit `browser_sync`。
+    /// 要账号的 `browser.sync`；browserSyncAll 是三种工具云端存得上的账号一起改（`--all`，没有工具的前缀，要 `hello.browser_sync`）
+    case browserSync(ToolID, key: String, on: Bool)
+    case browserSyncAll(on: Bool)
+    /// 「全部备份并同步」（`cca browser backup --all`，要 `hello.browser_sync`）：三种工具用过浏览器的账号一个个备份、和云端同步一遍，浏览器开着的跳过。没有工具的前缀，
+    /// 不用同意，emit `browser_backup_all`；有的没备份成是 fail `browser_backup_part`（别的照样做完）
+    case browserBackupAll
     /// 官方账号的会话限制（`cca session-limits 项 数`，cca 4.0.22 起）：单账号同时运行几个、新建的频率，0 是不限；只改 config.json，
     /// emit `session_limits`。要 state 的 `config.session_limits`。和工具无关，没有前缀
     case sessionLimit(key: String, value: Int)
@@ -242,8 +249,8 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _): return t
-        case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _), .browserSync(let t, _, _): return t
+        case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall, .browserSyncAll, .browserBackupAll,
              .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
@@ -255,9 +262,9 @@ enum CcaCommand: Sendable, Hashable {
     var key: String? {
         switch self {
         case .usage(_, let k), .check(_, let k): return k
-        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _), .browserKernelAuto(_, let k, _): return k
+        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _), .browserKernelAuto(_, let k, _), .browserSync(_, let k, _): return k
         case .mailForget(_, let k, _): return k
-        case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
+        case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .browserSyncAll, .browserBackupAll, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
@@ -337,6 +344,9 @@ enum CcaCommand: Sendable, Hashable {
         case .browserPull(_, let k): return prefix + ["browser", "pull", k]
         case .browserConfig(_, let k, let team): return prefix + ["browser", "config", team ? "team" : "own", k]
         case .browserKernelAuto(_, let k, let on): return prefix + ["browser", "kernel", "auto", on ? "on" : "off", k]
+        case .browserSync(_, let k, let on): return prefix + ["browser", "sync", on ? "on" : "off", k]
+        case .browserSyncAll(let on): return ["browser", "sync", on ? "on" : "off", "--all"]
+        case .browserBackupAll: return ["browser", "backup", "--all"]
         case .remoteList(let local, _): return ["remote", "list"] + (local ? ["--local"] : []) + ["--json"]
         case .remoteSwitch(let on): return ["remote", on ? "on" : "off"]
         case .remoteSetting(let s, let on): return ["remote", s.rawValue, on ? "on" : "off"]
@@ -403,7 +413,8 @@ enum CcaCommand: Sendable, Hashable {
         case .fingerprint: return 21600
         case .fpThreshold: return 30   // 只改 config.json
         case .browserBackup, .browserRestore, .browserPush, .browserPull: return 600   // 复制整个资料目录（APFS 上是克隆，一般几秒；资料大、不是 APFS 的盘要久一些）
-        case .browserConfig, .browserKernelAuto: return 60   // 只改账号目录里的记录，改之前等 ~/.cca/sync.lock
+        case .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll: return 60   // 只改账号目录里的记录，改之前等 ~/.cca/sync.lock
+        case .browserBackupAll: return 3600   // 一个个来：各复制一遍资料目录、存一次云端
         case .routerSync: return 180
         case .guiUpdate, .update, .updatePublic: return 300
         case .rename, .renameTeam, .reorder: return 60
@@ -443,10 +454,10 @@ enum CcaCommand: Sendable, Hashable {
     var runsToCompletion: Bool {
         switch self {
         case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall, .browserBackup, .browserRestore, .browserPush, .browserPull,
-             .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return true   // 代理中转的这几条可能重载路由器上的 Clash
+             .browserBackupAll, .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return true   // 代理中转的这几条可能重载路由器上的 Clash
         case .clientCheck(_, let install): return install   // 允许自动更新、有账号跟着更新内核时检查完可能马上装上：半路杀掉要等下次检查才回滚、接着下
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
-             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .relayTest, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto,
+             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .relayTest, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
              .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
              .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false
@@ -459,7 +470,8 @@ enum CcaCommand: Sendable, Hashable {
     /// router sync 全局一个；更新 cca、gui update 全局一个（一个接着一个）。
     var gate: String? {
         switch self {
-        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _), .browserPush(let t, let k), .browserPull(let t, let k), .browserConfig(let t, let k, _), .browserKernelAuto(let t, let k, _): return "launch:\(t.rawValue):\(k)"
+        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _), .browserPush(let t, let k), .browserPull(let t, let k), .browserConfig(let t, let k, _), .browserKernelAuto(let t, let k, _), .browserSync(let t, let k, _): return "launch:\(t.rawValue):\(k)"
+        case .browserBackupAll, .browserSyncAll: return "browser-all"
         case .mailForget, .mailTrustForwarderOff, .exitTz: return nil   // 快速改 config.json：不占闸门
         case .usage(let t, _), .usagePoll(let t, _): return "usage:\(t.rawValue)"
         case .reorder(let t, _): return "reorder:\(t.rawValue)"   // 连着拖几次：一个接一个，最后拖的那次写在最后

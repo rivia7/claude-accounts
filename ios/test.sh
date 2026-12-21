@@ -204,6 +204,8 @@ for mode in light dark; do
 	shot account-fp-view -screen account-fp -account 4 -tips off
 	# 给账号的浏览器选机型和系统的那一页（「浏览器」一节的「更多」里）
 	shot browser-pick -screen browser-pick -tips off
+	# 所有账号的浏览器那一页（总览那台电脑的「⋯」、账号页的「更多」里）
+	shot browsers -screen browsers -tips off
 	shot manage-ask -screen manage-ask -tips off
 	shot alias-teams -screen alias-teams -tips off
 	shot alias-ask -screen alias-ask -tips off

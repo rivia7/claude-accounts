@@ -19,26 +19,36 @@ import com.cca.remote.model.AccountMood
 import com.cca.remote.model.AliasResetTeam
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
+import com.cca.remote.model.AppTab
 import com.cca.remote.model.Backend
 import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.LaunchTarget
+import com.cca.remote.model.PageRoute
 import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.Toast
 import com.cca.remote.model.lineLength
 import com.cca.remote.model.openingLine
 import com.cca.remote.model.sameAccount
+import com.cca.remote.ui.Browsers
 import com.cca.remote.ui.LaunchSheet
 import com.cca.remote.ui.MachineMenu
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UsageSection
 import com.cca.remote.ui.aliasTeamOption
 import com.cca.remote.ui.aliasTeamsMessage
+import com.cca.remote.ui.browserBackedUp
 import com.cca.remote.ui.browserComputerNote
 import com.cca.remote.ui.browserKernelNow
 import com.cca.remote.ui.browserPickNote
 import com.cca.remote.ui.browserSize
+import com.cca.remote.ui.browserSyncHelp
+import com.cca.remote.ui.browserSyncNote
+import com.cca.remote.ui.browsersNote
+import com.cca.remote.ui.browsersSave
+import com.cca.remote.ui.browsersSummary
+import com.cca.remote.ui.browsersSyncAbout
 import com.cca.remote.ui.launchFailure
 import com.cca.remote.ui.launchUnreached
 import com.cca.remote.ui.manageDone
@@ -825,8 +835,8 @@ class LaunchManageTest {
             fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
             fun browser() = acct("个人").browser ?: throw AssertionError("「个人」没有浏览器资料")
             val id = acct("个人").id
-            val own = "MacBook Pro 14\" · Apple M4 Pro"
-            val team = "MacBook Air 13.6\" · Apple M2"
+            val own = "MacBook Pro 14\" · Apple M4 Pro · macOS 26.3.1"
+            val team = "MacBook Air 13.6\" · Apple M2 · macOS 15.5.0"
             assertEquals(listOf("differs", own, team), listOf(browser().config, browser().hardware, browser().teamHardware))
             assertEquals("网站看到的电脑，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
             model.manage(ManageOp.BrowserConfig(id, team = true, granted = false), p)
@@ -890,7 +900,7 @@ class LaunchManageTest {
             assertEquals("「" + p.name + "」：工作 的浏览器定成了 " + mac + " · macOS 27.3.0，下次打开时换上", done.text)
             runBlocking(main) { model.fetch() }
             assertEquals(AccountBrowser.Pick("apple-m4-mbp14", "27.3.0", team = true), browser("工作").pick)
-            assertEquals(listOf("synced", "MacBook Pro 14\" · Apple M4", 3), listOf(browser("工作").config, browser("工作").hardware, browser("工作").revision))
+            assertEquals(listOf("synced", "MacBook Pro 14\" · Apple M4 · macOS 27.3.0", 3), listOf(browser("工作").config, browser("工作").hardware, browser("工作").revision))
             // 只改这台电脑的：只换系统
             val own = acct("个人").id
             model.manage(ManageOp.BrowserPick(own, "apple-m4-pro-mbp14", "27.0.0", granted = false), p)
@@ -931,6 +941,88 @@ class LaunchManageTest {
             model.manage(ManageOp.BrowserKernel(acct("备用").id, on = false), p)
             val none = waitFor("用的是 Google Chrome") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
             assertEquals("备用 用的是 Google Chrome，它由 Google 更新", none.text)
+        }
+    }
+
+    /**
+     * 浏览器和云端自动同步：一个账号的开关、一起开、一起关，做完说电脑上的 cca 说的那句；等电脑回话时开关是要改成的样子，之后照下一轮账号的状态。存不了云端的
+     * （「备用」用的是 Google Chrome）没有开关，硬请的电脑回 browser_no_cloud。一键备份：用过的各备份一份，开着自动同步的在云端也有了
+     */
+    @Test
+    fun browsersSyncAndBackUpTogether() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
+            fun browser(name: String) = acct(name).browser ?: throw AssertionError("「$name」没有浏览器资料")
+            fun on(name: String) = model.state.value.browserSyncOn(p, acct(name))
+            var said = ""
+            fun done(what: String): String {
+                said = waitFor(what) { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != said } }.text
+                runBlocking(main) { model.fetch() }
+                return said
+            }
+            assertTrue(model.state.value.canOpenBrowsers(p))
+            assertEquals(listOf(true, false, null), listOf(on("工作"), on("个人"), on("备用")))
+            assertEquals(listOf("自动同步开着", "自动同步关着", null), listOf("工作", "个人", "备用").map { Texts.browserSyncNote(browser(it)) })
+            assertEquals("还没用过", Texts.browsersNote(browser("备用"), nowEpoch()))
+            assertTrue(Texts.browsersNote(browser("工作"), nowEpoch()).endsWith("，在云端"))
+            // 等电脑回话时就是要改成的样子（这一个、一起的；别的账号照账号的状态）
+            fun waiting(op: ManageOp) = model.state.value.copy(managingOps = mapOf(p.pid to op)).let { s -> listOf("工作", "个人", "备用").map { s.browserSyncOn(p, acct(it)) } }
+            assertEquals(listOf(true, true, null), waiting(ManageOp.BrowserSync(acct("个人").id, on = true)))
+            assertEquals(listOf(false, false, null), waiting(ManageOp.BrowserSync(null, on = false)))
+            assertEquals(listOf(true, false, null), waiting(ManageOp.BrowserBackupAll))
+            // 一个账号的
+            model.manage(ManageOp.BrowserSync(acct("个人").id, on = true), p)
+            assertEquals("「" + p.name + "」：个人 的浏览器和云端自动同步：用完就存上去，打开前换上别的设备存的新一份", done("打开了"))
+            assertNull("不用同意", model.state.value.manageAsk)
+            assertEquals(true, browser("个人").sync?.on)
+            // 一起关、存不了云端的不动
+            model.manage(ManageOp.BrowserSync(null, on = false), p)
+            assertEquals("「" + p.name + "」：2 个账号的浏览器在这台 Mac 上不自动同步了", done("都关掉了"))
+            assertEquals(listOf(false, false), listOf(browser("工作").sync?.on, browser("个人").sync?.on))
+            model.manage(ManageOp.BrowserSync(acct("备用").id, on = true), p)
+            val none = waitFor("存不了云端") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
+            assertEquals("备用 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步", none.text)
+            // 都关着时一键备份只在电脑上；打开一个以后它在云端也有了
+            model.manage(ManageOp.BrowserBackupAll, p)
+            assertEquals("「" + p.name + "」：备份好了 2 个账号的浏览器", done("备份好了"))
+            assertEquals(listOf(3, 3), listOf(browser("工作").backups.size, browser("个人").backups.size))
+            model.manage(ManageOp.BrowserSync(acct("工作").id, on = true), p)
+            done("打开一个")
+            model.manage(ManageOp.BrowserBackupAll, p)
+            assertEquals("「" + p.name + "」：备份好了 2 个账号的浏览器，1 个在云端也有了", done("又备份好了"))
+            assertTrue(Texts.browserBackedUp(browser("工作"), nowEpoch())!!.endsWith("，在云端"))
+            assertTrue(Texts.browserBackedUp(browser("个人"), nowEpoch())!!.endsWith("，在电脑上"))
+        }
+    }
+
+    /** 「所有账号的浏览器」那一页：按工具分组、没有自己的浏览器的不列；说有几个关着、一个能存到云端的都没有时为什么；推进当时看着的那一页 */
+    @Test
+    fun browsersPage() {
+        withModel(Hosted()) { model, _ ->
+            val p = model.state.value.peers.first()
+            val all = model.state.value.status(p)!!.accounts
+            val groups = Browsers.groups(Browsers.accounts(all))
+            assertEquals(listOf("claude", "codex"), groups.map { it.first })
+            assertEquals(listOf(listOf("工作", "备用"), listOf("个人")), groups.map { g -> g.second.map { it.name } })
+            assertEquals("「" + p.name + "」上 3 个账号的浏览器：网站看到的是什么样的电脑、上次备份和同步。", Texts.browsersSummary(3, p.name))
+            assertEquals(Texts.browserSyncHelp + "现在 2 个账号里有 1 个关着。", Texts.browsersSyncAbout(1, 2))
+            assertEquals(listOf(Texts.browserSyncHelp, Texts.browserSyncHelp), listOf(Texts.browsersSyncAbout(2, 2), Texts.browsersSyncAbout(0, 2)))
+            assertTrue(Texts.browsersSyncAbout(0, 0).startsWith("还没有能存到云端的账号"))
+            assertEquals(listOf("全部备份并同步", "全部备份"), listOf(Texts.browsersSave(true), Texts.browsersSave(false)))
+            // 总览上打开的推进总览；在折合金额里点的推进折合金额，返回时回到那里
+            model.setTab(AppTab.Overview)
+            model.openBrowsers(p)
+            assertEquals(listOf<PageRoute>(PageRoute.Browsers(p.pid)), model.state.value.path(AppTab.Overview))
+            model.setTab(AppTab.Cost)
+            model.openBrowsers(p)
+            assertEquals(listOf<PageRoute>(PageRoute.Browsers(p.pid)), model.state.value.path(AppTab.Cost))
+            // 只能看的电脑没有这一页
+            val other = model.state.value.peers.first { !model.state.value.manageable(it) }
+            model.setTab(AppTab.Overview)
+            model.popToRoot(AppTab.Overview)
+            model.openBrowsers(other)
+            assertTrue(model.state.value.path(AppTab.Overview).isEmpty())
         }
     }
 

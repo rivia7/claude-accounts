@@ -240,6 +240,9 @@ func watcherTests() async {
         ("/Users/me/.cca/codex/accounts/frank-1/fingerprint.lock", .state), ("/Users/me/.cca/agy/accounts/gina-1/fingerprint.json", .state),
         ("/Users/me/.cca/accounts/bob-1/fingerprint.json.cca-9.tmp", nil), ("/Users/me/.cca/fingerprint/queue.lock", nil),
         ("/Users/me/.cca/fingerprint/queue/00000001794041900000-123", nil), ("/Users/me/.cca/fingerprint/work/x.json", nil),
+        // 账号浏览器的记录：后台的自动同步存了、没存成；资料目录里的、别处的同名文件不看
+        ("/Users/me/.cca/accounts/bob-1/browser.json", .state), ("/Users/me/.cca/codex/accounts/frank-1/browser.json", .state),
+        ("/Users/me/.cca/accounts/bob-1/browser.json.cca-9.tmp", nil), ("/Users/me/.cca/accounts/bob-1/chrome/browser.json", nil), ("/Users/me/.cca/browser.json", nil),
         // CCA-Chromium 内核指针：热升级或回滚切换 current.json / version.json 时重读 state；版本目录里的文件不看
         ("/Users/me/.cca/kernels/cca-chromium/current.json", .state), ("/Users/me/.cca/kernels/cca-chromium/version.json", .state),
         ("/Users/me/.cca/kernels/cca-chromium/current.json.123.tmp", nil), ("/Users/me/.cca/kernels/cca-chromium/versions/159.0/current.json", nil),

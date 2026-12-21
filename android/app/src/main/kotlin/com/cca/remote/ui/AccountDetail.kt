@@ -58,7 +58,6 @@ import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.DroppedChoice
-import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.QuotaSlot
@@ -438,8 +437,9 @@ private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: 
 
 /**
  * 浏览器（Mac App 账号页的「浏览器」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）。平时只有一两行：网站看到的是
- * 什么样的电脑、上次备份的时间；备份、恢复、换回电脑自己原来的配置收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team
- * 给这个账号定的配置不一样时多一个「改用 Team 的…」；还没准备好的（差安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
+ * 什么样的电脑（机型、芯片、macOS 的版本）、上次备份的时间和自动同步现在怎么样；备份、恢复、自动同步、指定机型和系统、换回电脑自己原来的配置、跟不跟着自动更新
+ * 内核、所有账号放在一起的那一页收在标题右边的「更多」里，要同意的由电脑上的 cca 说清楚、在这里问。只在和 Team 给这个账号定的配置不一样时多一个
+ * 「改用 Team 的…」；还没准备好的（差安装、启用哪一步）只说差什么：那几步和换一台 Mac 的导出、导入在电脑上做
  */
 @Composable
 private fun BrowserSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, b: AccountBrowser, now: Double) {
@@ -449,7 +449,7 @@ private fun BrowserSection(model: AppModel, state: AppState, peer: Peer, a: Acco
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(Texts.browserTitle, Modifier.weight(1f))
-            BrowserMenu(model, peer, a, b, state.status(peer)?.macs, now, blocked, working)
+            BrowserMenu(model, state, peer, a, b, now, blocked, working)
         }
         Column(Modifier.fillMaxWidth().tile(p.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             b.need?.let { BrowserLine(Texts.browserNeed(it), Texts.browserNeedNote, if (it == "kernel") Glyph.Download else Glyph.Key) }
@@ -466,21 +466,22 @@ private fun BrowserSection(model: AppModel, state: AppState, peer: Peer, a: Acco
                     }
                 }
             }
-            Texts.browserBackedUp(b, now)?.let { InfoLabel(it, Glyph.Server, style = Type.callout) }
+            val last = Texts.browserBackedUp(b, now)
+            if (last != null || (b.used && b.sync != null)) BrowserLine(last ?: "还没备份过", Texts.browserSyncNote(b), Glyph.Server)
         }
     }
 }
 
 /** 一行：图标、主要的那句、下面一句灰的说明，再下面最多一个按钮（读屏把两句念成一句，按钮另外一项） */
 @Composable
-private fun BrowserLine(title: String, note: String, glyph: Glyph, action: @Composable () -> Unit = {}) {
+private fun BrowserLine(title: String, note: String?, glyph: Glyph, action: @Composable () -> Unit = {}) {
     val p = palette
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         GlyphIcon(glyph, tint = p.secondary, size = 14.dp, modifier = Modifier.padding(top = 2.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = Type.callout, color = p.primary)
-                Text(note, style = Type.caption, color = p.secondary)
+                if (note != null) Text(note, style = Type.caption, color = p.secondary)
             }
             action()
         }
@@ -488,19 +489,21 @@ private fun BrowserLine(title: String, note: String, glyph: Glyph, action: @Comp
 }
 
 /**
- * 「更多」：备份、恢复到哪一份（点了换成那几份的一层）；指定机型和系统（另开一页选：BrowserPickScreen）、换回电脑自己原来的配置；跟不跟着自动更新
- * 内核（开着时右边一个勾）（Mac App 的 BrowserMenu；导出、导入和云端在电脑上做）。请不了时各项灰着，最上面一行说为什么；电脑正在给这个账号的
- * 浏览器做一样时写「正在备份…」这些、转圈
+ * 「更多」：备份、恢复到哪一份（点了换成那几份的一层）；和云端自动同步、跟不跟着自动更新内核（开着时右边一个勾）；指定机型和系统（另开一页选：
+ * BrowserPickScreen）、换回电脑自己原来的配置；所有账号放在一起的那一页（Mac App 的 BrowserMenu；导出、导入，自己挑云端的哪一份在电脑上做）。请不了时
+ * 各项灰着（打开一页的那一项除外），最上面一行说为什么；电脑正在给这个账号的浏览器做一样时写「正在备份…」这些、转圈。inPage：在所有账号的那一页
+ * （BrowsersPage）的一行里，自动同步的开关、「机型和系统…」已经放在行里了
  */
 @Composable
-private fun BrowserMenu(
-    model: AppModel, peer: Peer, a: AccountStatus, b: AccountBrowser, macs: HostMacs?, now: Double, blocked: String?, working: String?,
+internal fun BrowserMenu(
+    model: AppModel, state: AppState, peer: Peer, a: AccountStatus, b: AccountBrowser, now: Double, blocked: String?, working: String?, inPage: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     val ok = blocked == null
+    val hint = if (inPage) "备份、恢复这个账号的浏览器" else "备份、恢复这个账号的浏览器，自动同步，指定机型和系统"
     Box {
-        ManageAction("更多", working ?: "更多", Glyph.Ellipsis, busy = working != null, blocked = null, hint = "备份、恢复这个账号的浏览器，指定机型和系统") {
+        ManageAction("更多", working ?: "更多", Glyph.Ellipsis, busy = working != null, blocked = null, hint = hint) {
             picking = false
             open = true
         }
@@ -527,19 +530,33 @@ private fun BrowserMenu(
             } else {
                 MenuRow("备份", Glyph.Server, enabled = ok && b.used) { act(ManageOp.BrowserBackup(a.id)) }
                 if (b.backups.isNotEmpty()) MenuRow("恢复到", Glyph.Clock, more = true, enabled = ok) { picking = true }
-                if (b.pick != null && macs != null) {
+                // 点一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
+                val sync = if (inPage) null else state.browserSyncOn(peer, a)
+                if (sync != null) {
+                    MenuRow(Texts.browserSyncTitle, Glyph.Cloud, sub = Texts.browserSyncShort, enabled = ok, checked = sync) { act(ManageOp.BrowserSync(a.id, !sync)) }
+                }
+                if (!inPage && b.pick != null && state.status(peer)?.macs != null) {
                     MenuRow(Texts.browserPick, Glyph.Computer, enabled = ok) {
                         open = false
                         model.openBrowserPick(BrowserPickTarget(peer, a.id))
                     }
                 }
+                if (inPage && b.config == "differs") {
+                    MenuRow("改用 Team 的…", Glyph.Swap, enabled = ok) { act(ManageOp.BrowserConfig(a.id, team = true, granted = false)) }
+                }
                 if (b.ownKept) {
                     MenuRow("换回电脑自己原来的配置…", Glyph.Undo, enabled = ok) { act(ManageOp.BrowserConfig(a.id, team = false, granted = false)) }
                 }
-                // 点一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
                 b.kernel?.let { k ->
                     MenuRow(Texts.browserKernelAuto, Glyph.Refresh, sub = Texts.browserKernelNow(k), enabled = ok, checked = k.auto) {
                         act(ManageOp.BrowserKernel(a.id, !k.auto))
+                    }
+                }
+                // 只是打开一页：电脑暂时请不了时也看得到
+                if (!inPage && state.canOpenBrowsers(peer)) {
+                    MenuRow(Texts.browsersTitle, Glyph.Board) {
+                        open = false
+                        model.openBrowsers(peer)
                     }
                 }
             }

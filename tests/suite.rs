@@ -7,6 +7,7 @@ mod browser_account;
 mod browser_data;
 mod browser_pay;
 mod browser_plans;
+mod browser_sync;
 mod client_updates;
 mod cost_view;
 mod device_identity;
@@ -50,6 +51,7 @@ fn main() {
             browser_data::MODULE,
             browser_plans::MODULE,
             browser_account::MODULE,
+            browser_sync::MODULE,
             browser_pay::MODULE,
             isolation_leaks::MODULE,
             local_udp::MODULE,

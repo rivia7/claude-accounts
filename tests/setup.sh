@@ -636,6 +636,14 @@ case "$app" in
 	*/Google\ Chrome.app|Google\ Chrome) name='Google Chrome' ;;
 	*) exit 0 ;;
 esac
+# 用例放了 $CCA_T/app_real 时起一个真的进程（名字、参数和真的一样，做什么由它定）：cca 在后台等浏览器退出的那些要真的进程号。已经开着的不再起一份，
+# 和真的一样只是把网址交给它
+if [ -n "$profile" ] && [ -x "$CCA_T/app_real" ]; then
+	/usr/bin/pgrep -f -- "/Contents/MacOS/$name .*--user-data-dir=$profile( |\$)" >/dev/null && exit 0
+	while [ $# -gt 0 ] && [ "$1" != --args ]; do shift; done
+	( shift; exec -a "$app/Contents/MacOS/$name" /bin/bash "$CCA_T/app_real" "$@" </dev/null >/dev/null 2>&1 ) &
+	exit 0
+fi
 if [ -n "$profile" ] && [ ! -f "$CCA_T/open_noprofile" ]; then
 	profile=$(cd "$profile" && pwd -P)
 	mkdir -p "$CCA_T/app-open"

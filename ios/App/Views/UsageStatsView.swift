@@ -128,9 +128,11 @@ struct StatsHeaderLayers<Lower: View>: View {
 struct UploadedLine: View {
     @Environment(AppModel.self) private var model
     let now: Double
+    /// 只说这一台电脑的（配对编号：只讲一台电脑的那一页）；nil 是各台都说
+    var only: String?
 
     var body: some View {
-        let hosts = model.peers.compactMap { p in model.status(p).flatMap { $0.off ? nil : (p, $0) } }
+        let hosts = model.peers.filter { only == nil || $0.pid == only }.compactMap { p in model.status(p).flatMap { $0.off ? nil : (p, $0) } }
         if !hosts.isEmpty {
             Label(Self.text(hosts, now: now), systemImage: "clock")
                 .font(.caption)

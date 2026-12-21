@@ -83,7 +83,7 @@ fn follow_of(accounts: impl IntoIterator<Item = Option<Dict>>) -> Follow {
 }
 
 /// 这台 Mac 上启用了独立浏览器的账号：（工具、账号表的键、它的记录）
-fn dedicated() -> Vec<(&'static Tool, String, Option<Dict>)> {
+pub(super) fn dedicated() -> Vec<(&'static Tool, String, Option<Dict>)> {
     let views = all_team_browser_views();
     let mut out = Vec::new();
     for tool in tools().iter().filter(|_| !views.is_empty()) {

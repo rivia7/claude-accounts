@@ -87,13 +87,16 @@ enum class AppTab(val raw: String, val title: String) {
     }
 }
 
-/** 总览、用量统计、折合金额那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath 里的）：一个账号，或者会话用量页 */
+/** 总览、用量统计、折合金额那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath 里的）：一个账号、一台电脑上所有账号的浏览器，或者会话用量页 */
 sealed interface PageRoute {
     /** 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块）；fingerprint：截图用的（调试版 TestDriver 的 account-fp：滚到模型检测那一节） */
     data class Account(val ref: AccountRef, val cost: Boolean = false, val fingerprint: Boolean = false) : PageRoute
 
     /** 会话用量页（折合金额页上那一行点进来的） */
     data object CostSessions : PageRoute
+
+    /** 一台电脑上所有账号的浏览器（iPhone 的 BrowsersRef；总览那台电脑的「⋯」、账号页「浏览器」一节的「更多」点进来的）：那台电脑的配对编号 */
+    data class Browsers(val pid: String) : PageRoute
 }
 
 /** 配对的那一页现在到哪了（iPhone 的 PairPhase） */
@@ -264,6 +267,19 @@ data class AppState(
      * manage（启动器暂时不在线时也知道），或者启动器的说明里的 m。没让的电脑上不放这几样操作（设置里说怎么打开）
      */
     fun manageable(p: Peer): Boolean = status(p)?.manage == true || listings[p.pid]?.launcher?.info?.canManage == true
+
+    /**
+     * 那台电脑有没有「所有账号的浏览器」那一页（iPhone 的 AppModel.canOpenBrowsers；ui/Browsers.kt）：它让这台手机管理，能一次备份所有账号的浏览器、
+     * 一起开关自动同步（账号的状态里的 browser_all，cca 4.1.1 起，有账号能备份时才有）
+     */
+    fun canOpenBrowsers(p: Peer): Boolean = manageable(p) && status(p)?.browserAll == true
+
+    /** 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 null（没有开关） */
+    fun browserSyncOn(p: Peer, a: AccountStatus): Boolean? {
+        val s = a.browser?.sync ?: return null
+        val op = managingOps[p.pid] as? ManageOp.BrowserSync
+        return if (op != null && (op.account == null || op.account == a.id)) op.on else s.on
+    }
 
     /** 能看这次协作的看板（iPhone 的 AppModel.canOpenBoard）：领队的会话（说明里的 swarm）、电脑让这台手机管理它（看板经远程管理要，启动器自己答） */
     fun canOpenBoard(s: RemoteSession, p: Peer): Boolean = s.info.swarm?.worker == false && manageable(p)
@@ -1234,6 +1250,8 @@ class AppModel(
                 is ManageResult.Refused -> {
                     // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
                     if (r.code in MANAGE_STALE) refresh()
+                    // 一键备份有没备份成的：别的账号备份好了，等电脑放上来
+                    if (r.code == "browser_backup_part") followUp(2_000, 8_000)
                     showToast(Texts.manageFailure(op, r.code, r.text), Toast.Style.Warning)
                 }
                 is ManageResult.Failed -> {
@@ -1316,6 +1334,7 @@ class AppModel(
             is ManageOp.BrowserConfig -> op.account
             is ManageOp.BrowserPick -> op.account
             is ManageOp.BrowserKernel -> op.account
+            is ManageOp.BrowserSync -> op.account
             is ManageOp.Reviewer -> op.account
             else -> null
         } ?: return null
@@ -1573,6 +1592,15 @@ class AppModel(
     /** 在一页里推进去一页（点了一个账号、会话用量那一行）；最上面已经是它时不再推一份（转场的那一下又点了一次，不然要返回两次） */
     fun push(t: AppTab, r: PageRoute) = mutable.update { s -> if (s.path(t).lastOrNull() == r) s else s.copy(paths = s.paths + (t to (s.path(t) + r))) }
 
+    /** 打开一台电脑上所有账号的浏览器（iPhone 的 openBrowsers）：推进当时看着的那一页里，返回时回到点它的地方 */
+    fun openBrowsers(p: Peer) {
+        val s = state.value
+        if (!s.canOpenBrowsers(p)) return
+        val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
+        if (s.tab != t) setTab(t)
+        push(t, PageRoute.Browsers(p.pid))
+    }
+
     /** 返回一页（左上角的返回、系统的返回手势） */
     fun pop(t: AppTab) = mutable.update { s -> if (s.path(t).isEmpty()) s else s.copy(paths = s.paths + (t to s.path(t).dropLast(1))) }
 
@@ -1779,8 +1807,10 @@ class AppModel(
         /** 请了检测模型这么久以后电脑封的状态里还没在检测（秒；电脑上可能先要下参考数据才开始） */
         const val FINGERPRINT_START_IN = 300.0
 
-        /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了、要恢复的那份备份没了 */
-        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "browser_config_bad", "relay_gone")
+        /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了、要恢复的那份备份没了、云端存不了了 */
+        val MANAGE_STALE = setOf(
+            "changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "browser_config_bad", "browser_no_cloud", "relay_gone",
+        )
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"

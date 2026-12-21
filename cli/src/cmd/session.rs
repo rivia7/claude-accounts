@@ -391,7 +391,7 @@ pub enum Prepared {
 /// `<chrome>/cca-identity.json`（连同内核自己验的授权，license.rs）和一次性的 OSCrypt 密钥文件；没启用的和以前一样用本机的 Google Chrome。
 /// 换了一种浏览器的，登录状态也搬过来（switch.rs）：别的都备齐了才搬，搬完就打开
 pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
-    use super::browser::{identity, kernel, license, setup, switch};
+    use super::browser::{identity, kernel, license, setup, switch, sync};
     let (_, email) = parse_key(key);
     let refuse = |code: &str, why: &str| {
         out!("{code}\t{why}");
@@ -414,6 +414,13 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
         }
         let _ =
             identity::reconcile_profile_dir_on_kernel_change(&root, active.kind.id(), &active.version, &active.chromium_version);
+        if access.is_some() {
+            // Intel 上启用了的：用 Google Chrome，一样同步
+            let rec = super::browser::ensure_record(key)?;
+            if sync::opening(&rec, access.as_ref()) {
+                save_json(&path::join(&adir(key), "browser.json"), &V::Dict(rec), Some(0o600), false)?;
+            }
+        }
         return Ok(Prepared::Chrome);
     }
 
@@ -431,6 +438,7 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str) -> R<Prepared> {
         identity::reconcile_fingerprint_for_kernel_version(&fp, &active.chromium_version),
         identity::settle_os_version(&fp),
         super::browser::hold::settle(&rec, &active),
+        sync::opening(&rec, access.as_ref()),
     ];
     if changed.contains(&true) {
         rec.set("fingerprint", fp.clone());
@@ -487,6 +495,10 @@ pub fn cmd_browser_profile(args: &[String]) -> R<()> {
                     return crate::py::exit(1);
                 }
                 got = ready()?;
+            }
+            // 退出以后要存到云端的：bash 起一个等着它退出的（browser_sync_watch）
+            if !matches!(got, Prepared::License(_)) && super::browser::sync::watches(&args[1]) {
+                out!("B_SYNC=1");
             }
             match got {
                 Prepared::Chrome => Ok(()),

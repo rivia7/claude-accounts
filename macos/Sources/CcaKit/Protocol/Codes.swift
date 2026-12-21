@@ -448,6 +448,10 @@ struct ResultCode: KnownValues {
     /// 安装引导走完了，专属的浏览器打得开了（`cca [codex|agy] browser setup KEY`）；换好了浏览器的配置（`browser config team|own|set KEY`）
     static let browserSetup = ResultCode(rawValue: "browser_setup")
     static let browserConfig = ResultCode(rawValue: "browser_config")
+    /// 所有账号一起的（cca 4.1.1 起）：用过浏览器的都备份、和云端同步了一遍（`cca browser backup --all`）；开了、关了自动同步（`cca [codex|agy] browser sync on|off KEY`，
+    /// `cca browser sync on|off --all`）
+    static let browserBackupAll = ResultCode(rawValue: "browser_backup_all")
+    static let browserSync = ResultCode(rawValue: "browser_sync")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
@@ -455,7 +459,7 @@ struct ResultCode: KnownValues {
                                          .aliasReset, .teamDropped, .costHook, .costLine,
                                          .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,
-                                         .browserSetup, .browserConfig]
+                                         .browserSetup, .browserConfig, .browserBackupAll, .browserSync]
 }
 
 struct FailCode: KnownValues {
@@ -566,6 +570,8 @@ struct FailCode: KnownValues {
     static let browserConfigNone = FailCode(rawValue: "browser_config_none")
     /// 指定的机型、系统不行（没有这一个，或者这个机型装不上这一版系统；`browser config set`）；message 是原因
     static let browserConfigBad = FailCode(rawValue: "browser_config_bad")
+    /// 「全部备份并同步」里有的账号没备份成（别的照样做完了）：message 说做好了几个、哪几个没成、为什么
+    static let browserBackupPart = FailCode(rawValue: "browser_backup_part")
     /// 代理中转的测速没测成（`cca relay speedtest`，PROTOCOL 2.5）：连接被转到别处（路由器在做透明代理、开着 TUN）、连不上 Cloudflare……；message 是原因，
     /// 优选 IP 照旧
     static let relaySpeed = FailCode(rawValue: "relay_speed")
@@ -579,7 +585,7 @@ struct FailCode: KnownValues {
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
                                        .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserLicense, .browserSetup, .browserServiceOff, .browserDownload,
-                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .relaySpeed]
+                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserBackupPart, .relaySpeed]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。

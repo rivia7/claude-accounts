@@ -77,6 +77,9 @@ enum class Glyph {
 
     // 共享与同步：Team 的浏览器服务（globe）
     Globe,
+
+    // 所有账号的浏览器：自动同步到云端（icloud）
+    Cloud,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -777,6 +780,16 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             drawOval(c, pt(8f, 3f), Size(8f * u, 18f * u), style = line)
             drawPath(poly(3f, 12f, 21f, 12f), c, style = line)
             for (y in listOf(7.2f, 16.8f)) drawPath(poly(4.4f, y, 19.6f, y), c, style = line)
+        }
+        Glyph.Cloud -> {
+            // 一朵云：左边一团小的、上面一团大的、右边一团小的，底下是平的
+            drawPath(
+                curve(
+                    7f, 18.5f, 4.5f, 18.5f, 2.5f, 16.6f, 2.5f, 14.2f, 2.5f, 12f, 4.2f, 10.2f, 6.4f, 9.9f, 7.2f, 7.3f, 9.5f, 5.5f, 12.2f, 5.5f,
+                    15.4f, 5.5f, 18f, 7.9f, 18.3f, 11f, 20.1f, 11.3f, 21.5f, 12.8f, 21.5f, 14.7f, 21.5f, 16.8f, 19.8f, 18.5f, 17.7f, 18.5f,
+                ).apply { close() },
+                c, style = line,
+            )
         }
         Glyph.Brain -> {
             // 侧面的头（脸朝右：后脑、头顶、额头、鼻子、下巴、脖子），里面一个脑子（细一点的线：小图标上不糊成一团）

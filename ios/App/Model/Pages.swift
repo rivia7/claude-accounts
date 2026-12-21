@@ -121,6 +121,11 @@ enum CostPage: Hashable {
     case sessions
 }
 
+/// 推进去的一台电脑上所有账号的浏览器（Mac App 侧栏的「浏览器」；AppModel.openBrowsers）：那台电脑的配对编号
+struct BrowsersRef: Hashable {
+    let pid: String
+}
+
 /// 会话用量页怎么排（Mac App 的 CostSessionOrder；AppModel.costSessionOrder 记着，默认按时间）：按时间是各台电脑的 cost.sessions
 /// （最后使用的在前），按金额是 cost.sessions_by_usd（近 14 天的会话里金额最多的在前，不只是最后使用的那些）
 enum CostSessionOrder: String {

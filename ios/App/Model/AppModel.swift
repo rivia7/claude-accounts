@@ -275,9 +275,9 @@ final class AppModel {
             syncFill()
         }
     }
-    /// 「总览」「用量统计」「折合金额」各自推进去的账号；折合金额那一页还推得进会话用量页（CostPage.sessions），所以是 NavigationPath
-    var accountPath: [AccountRef] = []
-    var statsPath: [AccountRef] = []
+    /// 「总览」「用量统计」「折合金额」各自推进去的：账号（AccountRef）、一台电脑上所有账号的浏览器（BrowsersRef）、折合金额那一页的会话用量（CostPage.sessions）
+    var accountPath = NavigationPath()
+    var statsPath = NavigationPath()
     var costPath = NavigationPath()
     /// 折合金额按天看（不然按周）：账号页的「折合金额」、折合金额页共用（Mac App 的 costGranularity），记着
     var costDays: Bool {
@@ -405,8 +405,8 @@ final class AppModel {
         listings = [:]
         sessionOrder = b.isDemo ? SessionOrder() : Self.storedOrder()
         sortingSessions = false
-        accountPath = []
-        statsPath = []
+        accountPath = NavigationPath()
+        statsPath = NavigationPath()
         costPath = NavigationPath()
         fetchedAt = nil
         loading = false   // 前一个那头还没查完的，回来时看到换了就不管了（fetch 里的 b === backend）
@@ -597,7 +597,7 @@ final class AppModel {
         leaveTerminal()
         tab = .overview
         let ref = AccountRef(pid: pid, id: id)
-        accountPath = [ref]
+        accountPath = NavigationPath([ref])
         // 返回时列表里要有它：换到它的工具，筛着的套餐不是它的就不筛了（还没查到它的照上次的选择）
         if let a = account(ref)?.account {
             accountTool = a.tool
@@ -618,7 +618,7 @@ final class AppModel {
         asked += 1
         leaveTerminal()
         tab = .overview
-        accountPath = []
+        accountPath = NavigationPath()
         if let tool, AccountShelf.knownTools.contains(tool) { accountTool = tool }
         refresh()
     }
@@ -785,6 +785,30 @@ final class AppModel {
         status(p)?.manage == true || listings[p.pid]?.launcher?.info.canManage == true
     }
 
+    /// 那台电脑有没有「所有账号的浏览器」那一页（BrowsersView）：它让这台手机管理，能一次备份所有账号的浏览器、一起开关自动同步（账号的状态里的
+    /// browser_all，cca 4.1.1 起，有账号能备份时才有）
+    func canOpenBrowsers(_ p: Peer) -> Bool { manageable(p) && status(p)?.browserAll == true }
+
+    /// 打开那一页：推进当时看着的那一页的导航里（总览上那台电脑的「⋯」、账号页「浏览器」一节的「更多」），返回时回到点它的地方
+    func openBrowsers(on p: Peer) {
+        guard canOpenBrowsers(p) else { return }
+        let ref = BrowsersRef(pid: p.pid)
+        switch tab {
+        case .stats: statsPath.append(ref)
+        case .cost: costPath.append(ref)
+        default:
+            tab = .overview
+            accountPath.append(ref)
+        }
+    }
+
+    /// 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 nil（没有开关）
+    func browserSyncOn(_ p: Peer, _ a: AccountStatus) -> Bool? {
+        guard let s = a.browser?.sync else { return nil }
+        if case .browserSync(let id, let on)? = managingOps[p.pid], id == nil || id == a.id { return on }
+        return s.on
+    }
+
     /// 现在请不了的原因（按钮灰着，旁边、读屏说这一句）：启动器不在线、没回应，正在等它做上一样；nil 是请得了
     func manageBlocked(_ p: Peer) -> String? {
         guard let l = listings[p.pid]?.launcher, l.info.canManage else { return Texts.manageUnreached("no_session") }
@@ -878,7 +902,10 @@ final class AppModel {
                 }
             case .refused(let code, let text):
                 // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
-                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "browser_config_bad", "relay_gone"].contains(code) { refresh() }
+                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "browser_config_bad", "browser_no_cloud",
+                    "relay_gone"].contains(code) { refresh() }
+                // 一键备份有没备份成的：别的账号备份好了，等电脑放上来
+                if code == "browser_backup_part" { followUp(after: [2, 8]) }
                 showToast(Texts.manageFailure(op, code: code, text: text), .warning)
             case .failed(let f):
                 if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -924,9 +951,9 @@ final class AppModel {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
              .browserRestore(let a, _, _), .browserConfig(let a, _, _), .browserPick(let a, _, _, _), .browserKernel(let a, _): id = a
-        case .reviewer(let a): id = a
-        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed,
-             .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
+        case .reviewer(let a), .browserSync(let a, _): id = a
+        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse, .relayPrefer,
+             .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }

@@ -264,7 +264,7 @@ final class DemoBackend: Backend {
             guard let p = b.pick, let macs = st?.macs else { return .refused(code: "browser_config_none", text: "") }
             guard let m = macs.models.first(where: { $0.id == mac }) else { return .refused(code: "browser_config_bad", text: "没有「\(mac)」这个机型") }
             guard macs.systems(for: mac).contains(system) else { return .refused(code: "browser_config_bad", text: "\(m.name) 装不了 macOS \(system)：它最早的是 macOS \(macs.systems(for: mac).last ?? "")") }
-            let name = { (id: String?, os: String?) in (macs.models.first { $0.id == id }?.name ?? b.hardware ?? "") + (os.map { " · macOS \($0)" } ?? "") }
+            let name = { (id: String?, os: String?) in macs.models.first { $0.id == id }.map { $0.name + (os.map { " · macOS \($0)" } ?? "") } ?? b.hardware ?? "" }
             let dst = name(mac, system)
             if p.model == mac, p.os == system { return .done(text: "\(x.name) 的浏览器本来就是这样：\(dst)") }
             guard granted else {
@@ -283,6 +283,32 @@ final class DemoBackend: Backend {
             guard let k = b.kernel else { return .refused(code: "browser_config_none", text: "\(x.name) 用的是 Google Chrome，它由 Google 更新") }
             tweaks.browserKernels[a] = on
             return .done(text: on ? "\(x.name) 的浏览器跟着自动更新内核" : "\(x.name) 的浏览器停在 CCA-Chromium \(k.version)，不跟着自动更新")
+        case .browserSync(let a, let on):
+            // 和真的 cca 一样：存得了云端的账号才有自动同步（别的回 browser_no_cloud）；没说哪个账号的，存得了的一起开、关
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            if let a {
+                guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
+                guard let b = x.browser else { return .refused(code: "unsupported", text: "") }
+                guard b.sync != nil else { return .refused(code: "browser_no_cloud", text: "\(x.name) 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步") }
+                tweaks.browserSyncs[a] = on
+                return .done(text: "\(x.name) 的浏览器" + (on ? "和云端自动同步：用完就存上去，打开前换上别的设备存的新一份" : "在这台 Mac 上不自动同步：要存、要取回时自己来"))
+            }
+            let all = (st?.accounts ?? []).filter { $0.browser?.sync != nil }
+            guard !all.isEmpty else { return .refused(code: "browser_no_cloud", text: "没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才有自动同步") }
+            for x in all { tweaks.browserSyncs[x.id] = on }
+            return .done(text: "\(all.count) 个账号的浏览器" + (on ? "和云端自动同步：用完就存上去，打开前换上别的设备存的新一份" : "在这台 Mac 上不自动同步了"))
+        case .browserBackupAll:
+            // 和真的 cca 一样：用过浏览器的账号各备份一份，开着自动同步的在云端也有了
+            let now = Date().timeIntervalSince1970
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: now, tweaks: tweaks)
+            let used = (st?.accounts ?? []).filter { $0.browser?.used == true }
+            guard !used.isEmpty else { return .done(text: "这台 Mac 上的账号都还没用过浏览器，没什么要备份的") }
+            for x in used {
+                tweaks.browserBackups[x.id, default: []].append(DemoBrowserBackup(at: now, size: (x.browser?.backups.first?.size ?? 1_000_000) + 12_288, auto: nil))
+            }
+            let cloud = used.filter { $0.browser?.sync?.on == true }
+            for x in cloud { tweaks.browserClouds[x.id] = now }
+            return .done(text: "备份好了 \(used.count) 个账号的浏览器" + (cloud.isEmpty ? "" : "，\(cloud.count) 个在云端也有了"))
         }
         return .done(text: "")
     }
@@ -593,6 +619,8 @@ enum DemoAccounts {
             doc["session_limits"] = tweaks.limitsDoc(pid)
             doc["reviewer"] = tweaks.reviewerDoc(pid, accounts: doc["accounts"] as? [[String: Any]] ?? [])
             doc["browser_macs"] = macsDoc()
+            // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）
+            doc["browser_all"] = true
             doc["relay"] = tweaks.relayDoc(pid, now: now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
@@ -669,7 +697,7 @@ enum DemoAccounts {
     }
 
     /// 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）
-    static let ownHardware = "MacBook Pro 14\" · Apple M4 Pro"
+    static let ownHardware = "MacBook Pro 14\" · Apple M4 Pro · macOS 26.3.1"
 
     /// 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样
     static func switched(_ b: [String: Any], team: Bool) -> [String: Any] {
@@ -684,8 +712,11 @@ enum DemoAccounts {
             b["cfg"] = "differs"
             b["own"] = nil
         }
-        if var p = b["pick"] as? [String: Any], let hw = b["hw"] as? String, let m = macs.first(where: { $0.1.hasPrefix(hw + " · ") }) {
-            p["m"] = m.0
+        // 「机型和系统…」从换成的那一款、那一版改起
+        if var p = b["pick"] as? [String: Any], let hw = b["hw"] as? String {
+            let parts = hw.components(separatedBy: " · ")
+            if let m = macs.first(where: { $0.1.hasPrefix(parts.prefix(2).joined(separator: " · ") + " · ") }) { p["m"] = m.0 }
+            if let v = parts.last, v.hasPrefix("macOS ") { p["os"] = String(v.dropFirst("macOS ".count)) }
             b["pick"] = p
         }
         return b
@@ -696,7 +727,7 @@ enum DemoAccounts {
         var b = b
         var p = b["pick"] as? [String: Any] ?? [:]
         let name = macs.first { $0.0 == model }?.1 ?? ""
-        b["hw"] = name.components(separatedBy: " · ").prefix(2).joined(separator: " · ")
+        b["hw"] = (name.components(separatedBy: " · ").prefix(2) + ["macOS \(system)"]).joined(separator: " · ")
         if p["team"] as? Bool == true { b["rev"] = (b["rev"] as? Int ?? 0) + 1 }
         p["m"] = model
         p["os"] = system
@@ -746,7 +777,7 @@ enum DemoAccounts {
 
     /// 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
     /// （导出它的设备、导出的时候、导入的时候），几份备份（时间、大小、为什么备份的：nil 是手动的）；extra：还差哪一步（need）、网站看到的是什么样的
-    /// 电脑和 Team 定的对得怎样（hw、cfg、rev、hwt、own）
+    /// 电脑和 Team 定的对得怎样（hw、cfg、rev、hwt、own），和云端自动同步（cloud：云端最近的一份是什么时候的，sync：开没开）
     static func browser(id: String?, made: Double?, dev: String?, from: (dev: String, made: Double, at: Double)? = nil,
                         backups: [(at: Double, size: Int, auto: String?)], extra: [String: Any] = [:]) -> [String: Any] {
         var b: [String: Any] = ["keep": 5, "backups": backups.map { browserBackup(at: $0.at, size: $0.size, auto: $0.auto) }].merging(extra) { $1 }
@@ -804,8 +835,10 @@ enum DemoAccounts {
                 "browser": browser(id: "9f2c41d07ab35e68", made: browserSince - 41 * 86400, dev: "studio-mac",
                                    backups: [(browserSince - 26 * 3600, 1_014_784, nil), (browserSince - 9 * 86400 - 5400, 986_112, "restore")],
                                    // 这台电脑管得了示例 Team：指定机型和系统改的是 Team 定的那一份；内核跟着自动更新
-                                   extra: ["hw": "MacBook Air 13.6\" · Apple M3", "cfg": "synced", "rev": 2, "own": true,
-                                           "pick": ["m": "apple-m3-air13", "os": "15.6.1", "team": true], "ker": ["v": "159.0.8154.108-cca.3", "auto": true]]),
+                                   // 和云端自动同步：两小时前用完存了一份
+                                   extra: ["hw": "MacBook Air 13.6\" · Apple M3 · macOS 15.6.1", "cfg": "synced", "rev": 2, "own": true,
+                                           "pick": ["m": "apple-m3-air13", "os": "15.6.1", "team": true], "ker": ["v": "159.0.8154.108-cca.3", "auto": true],
+                                           "cloud": (browserSince - 2 * 3600).rounded(), "sync": ["on": true]]),
                 // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
                 "fp_can": true,
                 "fp": fp([("fable", "Fable", "ok", "Fable", 0.98, "Claude Fable 5.2"), ("opus", "Opus", "downgraded", "Sonnet", 0.86, "Claude Sonnet 5.5")],
@@ -829,12 +862,12 @@ enum DemoAccounts {
                 // 时区跟出口关着，和出口对不上（打开它就对得上了：DemoTweaks.apply）
                 "tz": false, "tz_diff": ["t": "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上，打开浏览器和 App 前会先问"],
                 // 浏览器：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份；Team 后来定了一份
-                // 别的配置，还用着自己的（能改用 Team 的；指定机型和系统只改这台电脑的）；内核停在旧的一版，不跟着自动更新
+                // 别的配置，还用着自己的（能改用 Team 的；指定机型和系统只改这台电脑的）；内核停在旧的一版，不跟着自动更新；自动同步关着
                 "browser": browser(id: "3b7e90c2d14f6a85", made: browserSince - 30 * 86400, dev: "macbook-air",
                                    from: ("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
                                    backups: [(browserSince - 2 * 86400, 1_286_144, nil), (browserSince - 5 * 86400 - 60, 402_653, "import")],
-                                   extra: ["hw": ownHardware, "cfg": "differs", "rev": 1, "hwt": "MacBook Air 13.6\" · Apple M2",
-                                           "pick": ["m": "apple-m4-pro-mbp14", "os": "26.3.1"],
+                                   extra: ["hw": ownHardware, "cfg": "differs", "rev": 1, "hwt": "MacBook Air 13.6\" · Apple M2 · macOS 15.5.0",
+                                           "pick": ["m": "apple-m4-pro-mbp14", "os": "26.3.1"], "sync": ["on": false],
                                            "ker": ["v": "159.0.8154.108-cca.2", "auto": false, "new": "159.0.8154.108-cca.3"]]),
                 // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
                 "fp_can": true,
@@ -1147,7 +1180,7 @@ struct DemoBrowserBackup {
 
 /// 演示里远程管理改过的：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 → 编号的先后）、重置过额度的
 /// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、普通屏幕、局域网直连、状态栏里的本次金额的开关（电脑 → 开没开）、自动审查的等效模型（电脑 → 模型名）、
-/// 时区跟出口（账号的编号 → 开没开）、请电脑检测模型的时候、请电脑备份的浏览器资料、换过的浏览器配置、指定过的机型和系统、开关过的自动更新内核
+/// 时区跟出口（账号的编号 → 开没开）、请电脑检测模型的时候、请电脑备份的浏览器资料、换过的浏览器配置、指定过的机型和系统、开关过的自动更新内核和自动同步
 struct DemoTweaks {
     var names: [String: String] = [:]
     var order: [String: [String]] = [:]
@@ -1178,6 +1211,9 @@ struct DemoTweaks {
     /// 账号 → 给它的浏览器指定的机型、系统；跟不跟着自动更新内核（改过的）
     var browserPicks: [String: (model: String, system: String)] = [:]
     var browserKernels: [String: Bool] = [:]
+    /// 账号 → 和云端自动同步没有（改过的）、一键备份时存到云端的那一份是什么时候的
+    var browserSyncs: [String: Bool] = [:]
+    var browserClouds: [String: Double] = [:]
     /// 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、优先用示例 Team 的中转的（电脑|哪一边）、改过的优选 IP（电脑|哪一边|中转的代号 →
     /// 几个、什么时候、是不是测速挑的）、路由器上有没写进去的（电脑）
     var relayUse: [String: String] = [:]
@@ -1309,6 +1345,14 @@ struct DemoTweaks {
             if let team = browserConfigs[id], let b = a["browser"] as? [String: Any] { a["browser"] = DemoAccounts.switched(b, team: team) }
             if let p = browserPicks[id], let b = a["browser"] as? [String: Any] { a["browser"] = DemoAccounts.picked(b, model: p.model, system: p.system) }
             if let on = browserKernels[id], let b = a["browser"] as? [String: Any] { a["browser"] = DemoAccounts.followed(b, on: on) }
+            if let on = browserSyncs[id], var b = a["browser"] as? [String: Any], b["sync"] != nil {
+                b["sync"] = ["on": on]
+                a["browser"] = b
+            }
+            if let at = browserClouds[id], var b = a["browser"] as? [String: Any] {
+                b["cloud"] = at.rounded()
+                a["browser"] = b
+            }
             if let more = browserBackups[id], var b = a["browser"] as? [String: Any] {
                 // 新备份的几份和原来的合起来，最新的在前，留最新的 keep 份（和 cca 一样手动的、自动的一起算）
                 let all = more.map { DemoAccounts.browserBackup(at: $0.at, size: Int($0.size), auto: $0.auto) } + (b["backups"] as? [[String: Any]] ?? [])

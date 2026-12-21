@@ -75,6 +75,8 @@ object DemoAccounts {
             doc["session_limits"] = tweaks.limitsDoc(pid)
             doc["reviewer"] = tweaks.reviewerDoc(pid, accounts)
             doc["browser_macs"] = macsDoc()
+            // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）
+            doc["browser_all"] = true
             doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
@@ -174,7 +176,7 @@ object DemoAccounts {
         mapOf("id" to "pro", "label" to "Pro", "tier" to "standard", "used" to 2, "max" to 20, "exp" to roundAway(now + 323 * 86400))
 
     /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑） */
-    const val OWN_HARDWARE = "MacBook Pro 14\" · Apple M4 Pro"
+    const val OWN_HARDWARE = "MacBook Pro 14\" · Apple M4 Pro · macOS 26.3.1"
 
     /** 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样 */
     fun switched(old: Map<String, Any?>, team: Boolean): Map<String, Any?> {
@@ -189,10 +191,14 @@ object DemoAccounts {
             b["cfg"] = "differs"
             b.remove("own")
         }
-        // 指定机型和系统时从现在的这一款改起
+        // 「机型和系统…」从换成的那一款、那一版改起
         val p = jsonObject(b["pick"])
-        val m = macs.firstOrNull { it.second.startsWith(b["hw"].toString() + " · ") }
-        if (p != null && m != null) b["pick"] = p + ("m" to m.first)
+        if (p != null) {
+            val parts = b["hw"].toString().split(" · ")
+            val m = macs.firstOrNull { it.second.startsWith(parts.take(2).joinToString(" · ") + " · ") }?.first
+            val v = parts.last().takeIf { it.startsWith("macOS ") }?.removePrefix("macOS ")
+            b["pick"] = p + listOfNotNull(m?.let { "m" to it }, v?.let { "os" to it })
+        }
         return b
     }
 
@@ -201,7 +207,7 @@ object DemoAccounts {
         val b = LinkedHashMap(old)
         val p = jsonObject(b["pick"]) ?: emptyMap()
         val name = macs.firstOrNull { it.first == model }?.second ?: ""
-        b["hw"] = name.split(" · ").take(2).joinToString(" · ")
+        b["hw"] = (name.split(" · ").take(2) + ("macOS " + system)).joinToString(" · ")
         if (p["team"] == true) b["rev"] = ((b["rev"] as? Number)?.toInt() ?: 0) + 1
         b["pick"] = p + mapOf("m" to model, "os" to system)
         return b
@@ -247,7 +253,7 @@ object DemoAccounts {
     /**
      * 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
      * （导出它的设备、导出的时候、导入的时候），几份备份；extra：还差哪一步（need）、网站看到的是什么样的电脑和 Team 定的对得怎样
-     * （hw、cfg、rev、hwt、own）、能指定机型和系统的现在是哪一个（pick）、用哪一版内核（ker）
+     * （hw、cfg、rev、hwt、own）、能指定机型和系统的现在是哪一个（pick）、用哪一版内核（ker）、和云端自动同步（cloud：云端最近的一份是什么时候的，sync：开没开）
      */
     fun browser(
         id: String?, made: Double?, dev: String?, from: Triple<String, Double, Double>? = null, backups: List<DemoBrowserBackup>,
@@ -320,10 +326,11 @@ object DemoAccounts {
             "browser" to browser(
                 "9f2c41d07ab35e68", browserSince - 41 * 86400, "studio-mac",
                 backups = listOf(DemoBrowserBackup(browserSince - 26 * 3600, 1_014_784), DemoBrowserBackup(browserSince - 9 * 86400 - 5400, 986_112, "restore")),
-                // 这台电脑管得了示例 Team：指定机型和系统改的是 Team 定的那一份；内核跟着自动更新
+                // 这台电脑管得了示例 Team：指定机型和系统改的是 Team 定的那一份；内核跟着自动更新；和云端自动同步：两小时前用完存了一份
                 extra = mapOf(
-                    "hw" to "MacBook Air 13.6\" · Apple M3", "cfg" to "synced", "rev" to 2, "own" to true,
+                    "hw" to "MacBook Air 13.6\" · Apple M3 · macOS 15.6.1", "cfg" to "synced", "rev" to 2, "own" to true,
                     "pick" to mapOf("m" to "apple-m3-air13", "os" to "15.6.1", "team" to true), "ker" to mapOf("v" to "159.0.8154.108-cca.3", "auto" to true),
+                    "cloud" to roundAway(browserSince - 2 * 3600), "sync" to mapOf("on" to true),
                 ),
             ),
             // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
@@ -364,13 +371,13 @@ object DemoAccounts {
             // 时区跟出口关着，和出口对不上（打开它就对得上了：DemoTweaks.apply）
             "tz" to false, "tz_diff" to mapOf("t" to "时区 Asia/Taipei 和出口 US（America/Los_Angeles）对不上，打开浏览器和 App 前会先问"),
             // 浏览器：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份；Team 后来定了一份
-            // 别的配置，还用着自己的（能改用 Team 的；指定机型和系统只改这台电脑的）；内核停在旧的一版，不跟着自动更新
+            // 别的配置，还用着自己的（能改用 Team 的；指定机型和系统只改这台电脑的）；内核停在旧的一版，不跟着自动更新；自动同步关着
             "browser" to browser(
                 "3b7e90c2d14f6a85", browserSince - 30 * 86400, "macbook-air", Triple("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
                 listOf(DemoBrowserBackup(browserSince - 2 * 86400, 1_286_144), DemoBrowserBackup(browserSince - 5 * 86400 - 60, 402_653, "import")),
                 extra = mapOf(
-                    "hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air 13.6\" · Apple M2",
-                    "pick" to mapOf("m" to "apple-m4-pro-mbp14", "os" to "26.3.1"),
+                    "hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air 13.6\" · Apple M2 · macOS 15.5.0",
+                    "pick" to mapOf("m" to "apple-m4-pro-mbp14", "os" to "26.3.1"), "sync" to mapOf("on" to false),
                     "ker" to mapOf("v" to "159.0.8154.108-cca.2", "auto" to false, "new" to "159.0.8154.108-cca.3"),
                 ),
             ),
@@ -822,6 +829,10 @@ class DemoTweaks {
     val browserPicks = HashMap<String, Pair<String, String>>()
     val browserKernels = HashMap<String, Boolean>()
 
+    /** 账号的编号 → 和云端自动同步没有（改过的）、一键备份时存到云端的那一份是什么时候的 */
+    val browserSyncs = HashMap<String, Boolean>()
+    val browserClouds = HashMap<String, Double>()
+
     /**
      * 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、优先用示例 Team 的中转的（电脑|哪一边）、改过的优选 IP（电脑|哪一边|中转的代号 →
      * 几个、什么时候、是不是测速挑的）、路由器上有没写进去的（电脑）
@@ -935,6 +946,8 @@ class DemoTweaks {
             }
             browserPicks[id]?.let { (mac, system) -> jsonObject(a["browser"])?.let { a["browser"] = DemoAccounts.picked(it, mac, system) } }
             browserKernels[id]?.let { on -> jsonObject(a["browser"])?.let { a["browser"] = DemoAccounts.followed(it, on) } }
+            browserSyncs[id]?.let { on -> jsonObject(a["browser"])?.let { if (it["sync"] != null) a["browser"] = it + ("sync" to mapOf("on" to on)) } }
+            browserClouds[id]?.let { at -> jsonObject(a["browser"])?.let { a["browser"] = it + ("cloud" to roundAway(at)) } }
             val more = browserBackups[id]
             val b0 = a["browser"] as? Map<*, *>
             if (more != null && b0 != null) {
