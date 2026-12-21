@@ -1089,6 +1089,7 @@ enum Texts {
     static let browserPulling = "正在从云端恢复…"
     static let browserSwitching = "正在换配置…"
     static let browserSavingAll = "正在备份并同步…"
+    static let browserSyncingAll = "正在同步…"
 
     /// 还没准备好时那一行的标题：下一步是什么（下面那句为什么、怎么办是 cca 写的 `browser.setup.why`，原样显示）。
     /// 激活、续上（`service`、`renew`）是 4.1.0 的几个测试版单独的一步，现在下载时顺带做了
@@ -1208,7 +1209,7 @@ enum Texts {
 
     /// 自动同步（`browser.sync`）的开关和它的说明
     static let browserSyncTitle = "自动同步到云端"
-    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以 Team 管理员的设备为准。"
+    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以建 Team 的设备为准。"
 
     /// 「上次备份」下面那句：自动同步现在怎么样（为什么没存是 cca 写好的，原样显示）；没有自动同步的（没有 `sync`）是 nil
     static func browserSyncNote(_ b: BrowserProfile?) -> String? {
@@ -1235,8 +1236,14 @@ enum Texts {
         if all == 0 { return "还没有能存到云端的账号：启用了独立浏览器、套餐里带云端备份的才有。别的账号只在这台 Mac 上备份。" }
         return browserSyncHelp + (on > 0 && on < all ? "现在 \(all) 个账号里有 \(all - on) 个关着。" : "")
     }
-    /// 页头的主按钮：一个能存到云端的都没有时只是备份
+    /// 页头的主按钮（旧版 cca）：一个能存到云端的都没有时只是备份
     static func browsersSave(_ cloud: Bool) -> String { cloud ? "全部备份并同步" : "全部备份" }
+    /// 页头的两个按钮（cca 4.1.2 起）：「全部同步」每台设备都有；「全部备份」只备份这台 Mac 管的账号，Team 给的由建 Team 的设备备份
+    static let browsersSyncNow = "全部同步"
+    static let browsersSyncNowHelp = "存得了云端的账号现在就和云端同步一遍：先换上别的设备存的新一份，再把这台的存上去。浏览器开着的退出以后自动存上去"
+    static func browsersBackupHelp(_ cloud: Bool) -> String {
+        "这台 Mac 管的账号都在这台 Mac 上备份一份" + (cloud ? "，有云端备份的也在云端单独留一份" : "") + "。Team 给的账号由建 Team 的设备备份，别的设备只同步。浏览器开着的先跳过"
+    }
 
     /// 菜单「恢复到」里的一份：什么时候的 · 为什么备份的 · 多大（「昨天 18:40 · 手动备份 · 991 KB」；和 cca 的说法一样）
     static func browserBackupItem(_ b: BrowserBackup, now: Double, calendar: Calendar = .current) -> String {

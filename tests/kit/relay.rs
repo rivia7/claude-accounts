@@ -1068,6 +1068,9 @@ case "$*" in
 	"browser backup --all claude:alice(alice@example.com) codex:bob@example.com")
 		ev '{"v":1,"ev":"result","code":"browser_backup_all","tool":"claude","key":null,"message":"备份好了 2 个账号的浏览器，1 个在云端也有了"}'
 		exit 0 ;;
+	"browser sync now --all claude:alice(alice@example.com) codex:bob@example.com")
+		ev '{"v":1,"ev":"result","code":"browser_sync_now","tool":"claude","key":null,"message":"2 个账号的浏览器和云端同步好了"}'
+		exit 0 ;;
 	"browser config own alice(alice@example.com)")
 		ev '{"v":1,"ev":"fail","code":"browser_config_none","message":"这台 Mac 没有 alice(alice@example.com) 自己原来的配置：它一直用的就是现在这一份"}'
 		exit 1 ;;

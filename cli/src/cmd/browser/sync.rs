@@ -4,7 +4,7 @@
 //! - 退出以后（`store`）：变了就在这台 Mac 上加密好、存上去。bash 的 `_browser-sync` 等浏览器退出了叫它，一直开着的每小时叫一次（关了窗口、程序
 //!   还在的也是用完了）；没赶上的（没有网、关机）每小时补一次
 //! - 打开以前（`before_open`）：云端有别的设备存的新一份就换上再打开。只换登录状态、站点存储和书签，历史、设置、扩展和硬件配置还是这台的
-//! - 两台设备都用过、谁都没看见对方的（`ours`）：用的时间重叠的（同时在用）以管理员的设备为准，先后用的以后用的为准。这台的没留下时先在本机备份一份。
+//! - 两台设备都用过、谁都没看见对方的（`ours`）：用的时间重叠的（同时在用）以建 Team 的设备为准，先后用的以后用的为准。这台的没留下时先在本机备份一份。
 //!   一直开着的算用到现在，中间存过几次还是那一次打开（`kept`）；别的设备存的几份只看每台最新的那一份
 //! - 登录状态不会因为它丢掉（`keeps`）：退出了登录的不自动存，一边登录着、一边没登录的总是登录着的为准
 //!
@@ -16,7 +16,7 @@ use super::{
     adir, caught, collect_from, config, cookies, copy_cookie_db_to_work, dir_of, each_file, ensure_record, has_content, hold,
     in_use, makedirs_mode, name_now, path, put_in, record_of, refuse, save_json, setup, t, when, Fit, Why, Work, NAME, RECORD,
 };
-use crate::cmd::team::commercial::{all_team_browser_views, resolve_in, AccountBrowserAccess};
+use crate::cmd::team::commercial::{all_team_browser_views, owns, resolve_in, AccountBrowserAccess};
 use crate::cmd::team::plans::Paint;
 use crate::core::base::Lock;
 use crate::core::model::{name_of, parse_key};
@@ -406,6 +406,19 @@ enum Stored {
     Behind,
     /// 退出了登录：不拿它换掉云端登录着的
     LoggedOut,
+    /// 要单独留一份（备份）、这台不是建 Team 的设备：云端的备份由建 Team 的设备存，这台只同步
+    Member,
+}
+
+/// 存的是哪一种。自动的那一份同一台设备一天（UTC）只留最后一份（网关的 `auto`），单独留着的一份是备份
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// 退出以后、每小时补的：自动的那一份
+    After,
+    /// 自己点的同步（「全部同步」，4.1.2 起）：也是自动的那一份，等得久一点、浏览器开着也存
+    Now,
+    /// 自己点的备份（「全部备份」）：单独留一份，只有建 Team 的设备存
+    Keep,
 }
 
 /// 跟着同步的那几样现在的样子（名字、大小、改过的时间）
@@ -463,13 +476,17 @@ fn snapshot(live: &str, work: &Work) -> R<Option<String>> {
 
 /// 现在的这一份存上去。by_hand：一键备份时存的，不算自动的（一天里的几份不互相替换）。浏览器开着也存：关了窗口、没退出程序的也是用完了，
 /// 只是云端有别的设备存的新一份时先不动，等它退出了再看谁的为准。关了自动同步的不存：它在这台 Mac 上是单独的一份（要存自己点「存到云端」）
-fn store(key: &str, email: &str, by_hand: bool) -> R<Stored> {
+fn store(key: &str, email: &str, how: How) -> R<Stored> {
+    let by_hand = how != How::After;
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
     if !on(record_of(&acc).as_ref()) {
         return Ok(Stored::Off);
     }
     let Some(access) = savable(email) else { return Ok(Stored::Off) };
+    if how == How::Keep && !access.creator {
+        return Ok(Stored::Member);
+    }
     if !has_content(&live) {
         return Ok(Stored::Same);
     }
@@ -518,7 +535,7 @@ fn store(key: &str, email: &str, by_hand: bool) -> R<Stored> {
     payload.set("used", dict! { "from" => from, "to" => to });
     let vault = Vault::of(access)?;
     let sealed = vault.seal(payload)?;
-    let mine = Use { lead: vault.access.admin, from, to };
+    let mine = Use { lead: vault.access.leads(vault.me()), from, to };
     for _ in 0..3 {
         let list = vault.versions(20)?;
         let fresh = unseen(&list, base.as_ref(), vault.me());
@@ -534,7 +551,7 @@ fn store(key: &str, email: &str, by_hand: bool) -> R<Stored> {
             return Ok(Stored::Open); // 以前的网关每存一次就多一份：开着的时候不一遍遍存，免得把以前的都挤掉
         }
         let head = list.first().map_or("", |v| v.id.as_str());
-        if let Some(rev) = vault.put(&sealed, Put { expect: Some(head), auto: !by_hand })? {
+        if let Some(rev) = vault.put(&sealed, Put { expect: Some(head), auto: how != How::Keep })? {
             let size = sealed.len() as u64;
             record(key, &Done { tid: &vault.access.tid, rev: &rev, at, cookies: n_cookies, size, pushed: true, sum: &sum, login })?;
             if open {
@@ -549,15 +566,16 @@ fn store(key: &str, email: &str, by_hand: bool) -> R<Stored> {
 }
 
 /// 存一次，没存的记下为什么（界面上说、每小时补的时候看要不要再试）。返回（做成了什么的代号，给人看的）
-fn store_noted(key: &str, email: &str, by_hand: bool) -> R<(String, String)> {
+fn store_noted(key: &str, email: &str, how: How) -> R<(String, String)> {
     let name = name_now();
-    let (code, why) = match caught(|| store(key, email, by_hand))? {
+    let (code, why) = match caught(|| store(key, email, how))? {
         Ok(Stored::Saved { cookies, size }) => {
             return Ok(("saved".into(), format!("{name} 的存到云端了（{cookies} 条 Cookie，{}）", super::size_text(size))))
         }
         Ok(Stored::Same) => return Ok(("same".into(), format!("{name} 的云端已经是最新的"))),
         Ok(Stored::Off) => return Ok(("off".into(), format!("{name} 没有云端备份"))),
         Ok(Stored::Open) => return Ok(("open".into(), format!("{name} 的浏览器开着：退出以后再存"))),
+        Ok(Stored::Member) => return Ok(("member".into(), format!("{name} 的云端备份由建 Team 的设备存：这台 Mac 只同步"))),
         Ok(Stored::Newer) => (NEWER.to_string(), "云端有别的设备存的新一份：退出它的浏览器、再打开才换上".to_string()),
         Ok(Stored::Behind) => ("behind".into(), "别的设备存的那一份为准：下次打开时换上，这台的先在本机备份一份".into()),
         Ok(Stored::LoggedOut) => ("logged_out".into(), "这个浏览器里退出了登录：没有拿它换掉云端登录着的那一份".into()),
@@ -581,14 +599,14 @@ fn passing(code: &str) -> bool {
 /// 浏览器退出以后在后台存：没存上的隔一会儿再试几次。测试里 `CCA_SYNC_PAUSE` 是隔几秒
 fn store_after(key: &str, email: &str) -> R<(String, String)> {
     let pause = getenv("CCA_SYNC_PAUSE").and_then(|s| s.parse::<f64>().ok());
-    let mut got = store_noted(key, email, false)?;
+    let mut got = store_noted(key, email, How::After)?;
     for gap in RETRY {
         if !passing(&got.0) {
             break;
         }
         sleep(pause.unwrap_or(gap));
         signal::check()?;
-        got = store_noted(key, email, false)?;
+        got = store_noted(key, email, How::After)?;
     }
     Ok(got)
 }
@@ -663,7 +681,7 @@ fn before_open(key: &str, email: &str, by_hand: bool) -> R<()> {
     let same = |b: &Base| to <= b.at || (!b.sum.is_empty() && sum_of(&live).is_ok_and(|s| s == b.sum));
     let changed = had && !base.as_ref().is_some_and(same);
     let here = had && cookies::any_alive(&live, |host, name| login_cookie(t().name, host, name)).unwrap_or(false);
-    let mine = Use { lead: vault.access.admin, from, to };
+    let mine = Use { lead: vault.access.leads(vault.me()), from, to };
     let mut theirs = Head::new(&vault, email, head);
     let got = caught(|| {
         if changed && settle(&mut theirs, mine, here, fresh)? {
@@ -800,18 +818,26 @@ pub fn state_view(acc: &str, rec: Option<&Dict>) -> V {
 
 /// `py browser-sync …`（bash 的 `_browser-sync`、`browser_sync_*`、`browser_backup_*`、`chrome_start`、`_team-sync`）：
 /// - `open 账号 [hand]`：打开以前换上云端的新一份；要说的话一行一句，总是 0
-/// - `store 账号 [after|hand]`：存上去。`after` 是退出以后在后台存（没存上的隔一会儿再试），`hand` 是一键备份时的；stdout 一行「做成了什么\t给人看的」
+/// - `store 账号 [after|now|hand]`：存上去。`after` 是退出以后在后台存（没存上的隔一会儿再试），`now` 是「全部同步」时的（自动的那一份），`hand` 是
+///   「全部备份」时的（单独留一份：不是建 Team 的设备是 `member`，不存）；stdout 一行「做成了什么\t给人看的」
 /// - `wait 账号`：它的浏览器退出以后要不要存（退出码 0 是要）
-/// - `due`：没赶上的，一行一个「工具\t账号表的键」；`used [工具:键…]`：用过浏览器的官方账号、`able [工具:键…]`：存得了云端的，同样的样子（写了的话只看这几个）
+/// - `due`：没赶上的，一行一个「工具\t账号表的键」；`used [工具:键…]`：用过浏览器的官方账号、`owned [工具:键…]`：其中这台备份的（`owns`：不是 Team 给的、
+///   给它的 Team 是这台建的）、`able [工具:键…]`：存得了云端的，同样的样子（写了的话只看这几个）
 /// - `list [--color]`：每个账号的浏览器是什么样的电脑、同步和备份，给人看的
 /// - `auto 账号 [on|off]`：开关；stdout 是 `on`、`off`，没有云端备份的是 `none`
 pub fn cmd_browser_sync(args: &[String]) -> R<()> {
     if args.is_empty() {
-        return refuse("browser_usage", "用法：browser-sync open|store|wait|due|used|able|list|auto …");
+        return refuse("browser_usage", "用法：browser-sync open|store|wait|due|used|owned|able|list|auto …");
     }
     let rows = match args[0].as_str() {
         "due" => Some(due()),
         "used" => Some(chosen(&args[1..]).into_iter().filter(|(t, k)| has_content(&path::join(&dir_of(t, k), "chrome"))).collect()),
+        "owned" => Some(
+            chosen(&args[1..])
+                .into_iter()
+                .filter(|(t, k)| has_content(&path::join(&dir_of(t, k), "chrome")) && owns(t, &parse_key(k).1))
+                .collect(),
+        ),
         "able" => {
             let views = all_team_browser_views();
             let able = |(t, k): &(&'static Tool, String)| matches!(resolve_in(&views, t, &parse_key(k).1), Ok(Some(a)) if cloud::of(&a, true) == "save");
@@ -843,7 +869,9 @@ pub fn cmd_browser_sync(args: &[String]) -> R<()> {
         "store" => {
             let (code, why) = match crate::cmd::arg(args, 2, "") {
                 "after" => store_after(key, &email)?,
-                x => store_noted(key, &email, x == "hand")?,
+                "hand" => store_noted(key, &email, How::Keep)?,
+                "now" => store_noted(key, &email, How::Now)?,
+                _ => store_noted(key, &email, How::After)?,
             };
             out!("{code}\t{why}");
             Ok(())

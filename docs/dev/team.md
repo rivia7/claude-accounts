@@ -180,7 +180,7 @@
  "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
  "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起：这台设备拿到的哪几个 ChatGPT、Gemini 账号的登录密码，登录时在账号专属的 Chrome 里自动填；只带这台设备拿到了、又设了的账号）,
  "relay": {"nodes": [{"name": 节点, "kind": "proxy" | "cf"}…], "via": [节点…]}（新加的：代理中转，relay.md；这台设备的账号用着要经中转的节点时才有）,
- "browser_service": {…}, "browser_profiles": {工具: [邮箱…]}, "browser_keys": {…}, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起：激活过浏览器服务才有，下面「浏览器服务」；"browser_service" 里的 "lead": [设备的编号…]（4.1.1 起）是管理员的设备，两台设备同时用了一个账号的浏览器时以它们的为准，browser.md「自动同步」；后两样只带这台设备拿到的账号的。账号多得一份装不下时后三样压在一起带，是 "browser_packed"，收到后先拆开再查、再存：browser.md「配置的同步」）,
+ "browser_service": {…}, "browser_profiles": {工具: [邮箱…]}, "browser_keys": {…}, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起：激活过浏览器服务才有，下面「浏览器服务」；"browser_service" 里的 "lead": [设备的编号…]（4.1.1 起）是管理员的设备、"owner": 设备的编号（4.1.2 起）是建 Team 的那台：两台设备同时用了一个账号的浏览器时以它的为准（没有 "owner" 的旧配置、旧版的 cca 照 "lead"），在云端单独留一份也只有它做，browser.md「自动同步」；后两样只带这台设备拿到的账号的。账号多得一份装不下时后三样压在一起带，是 "browser_packed"，收到后先拆开再查、再存：browser.md「配置的同步」）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
 ```
 
@@ -1370,7 +1370,7 @@ ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟�
 
 ## 浏览器服务：套餐、名额、各账号的配置和云备份（`cca team activate`、`browser-profile`、`browser-config`、`plans`）
 
-- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` Cloudflare R2 预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、`later`、每设备 `seat`，4.1.1 起另有管理员的设备的名单 `lead`：发布前照现在的写好；以前的 cca 建的 Team 升级以后由管理员的设备在后台补发一次（`py team-activate lead`，打开设备页时也看 `lead_due`），管理员换过了的跟着那一次发布；没发到每台设备的不算发过：`publish` 把 admin.json 里的放回原来的，下一趟再发）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）、`browser_configs`（给这些账号定的 CCA-Chromium 配置，`{工具: {邮箱: {rev, at, by, fp}}}`，只发给拿到这个账号的设备：browser.md「配置的同步」）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
+- Team 配置（`admin.json` 的 `config` → 每设备 `doc.json`）统一承载 `CCA-Chromium` Cloudflare R2 预签名拉取与浏览器 Cookie/硬件指纹备份鉴权：`browser_service`（`endpoint`、`pins`、`grant`、`roster`、`later`、每设备 `seat`，4.1.1 起另有管理员的设备的名单 `lead`、4.1.2 起另有建 Team 的设备 `owner`：发布前照现在的写好；以前的 cca 建的 Team 升级以后由管理员的设备在后台补发一次（`py team-activate lead`，打开设备页时也看 `lead_due`），管理员换过了的跟着那一次发布；没发到每台设备的不算发过：`publish` 把 admin.json 里的放回原来的，下一趟再发）、`browser_profiles`（启用独立浏览器的 `{工具: [邮箱…]}`，与纯终端 CLI 账号解耦）、`browser_configs`（给这些账号定的 CCA-Chromium 配置，`{工具: {邮箱: {rev, at, by, fp}}}`，只发给拿到这个账号的设备：browser.md「配置的同步」）及按设备 `grants` 最小权限过滤下发的 `browser_keys`（由 `admin.master` + `epoch` 派生）。未接 `team-server` 的单机本地 Team（`url == ""`）同样直接可用。
 - 哪一档、给多少由授权网关（`cca-core commercial-server`，线上大家共用的一台，不是这个 Team 的同步服务器）的账本定：免费版不用注册（每个 Team 3 个独立浏览器，没有云端备份，一台设备上最多 2 个免费的 Team，移出的名额 72 小时后才空出来），付费的（另有云端备份）在线付款（`cca team upgrade`，browser.md「在线付款」）或者用激活码（`--code`）：Pro、Max、Ultra，续费往后加、升档当场换上、剩的天数留着，
   维护者自己用 `--owner [--plan 档位] [--owner-key 私钥]` 直签。只数浏览器，**设备不限**。后台同步 Team 时（`cca _team-sync`）付费的顺带和网关对一遍（`refresh_plan`：续费、换档、退款都记在它那头）；对出来变了的由管理员的设备发布，成员的跟着配置拿到。各档给多少、徽标怎么画、安装引导、配置怎么同步、网关的规矩和部署见 `docs/dev/browser.md`。
 - 命令：`cca team activate [Team]`（没激活的当场开免费版，到期了的问买哪一种，别的说是哪一档、用到哪天）、`cca team upgrade [Team]`（升级、续费）、`cca team plans [--json]`（各档对照）、`cca team browser-profile Team [list | add | rm | swap | sync | rotate-key]`（名额给哪些账号；`swap` 一次换，要么都成要么都不动）、

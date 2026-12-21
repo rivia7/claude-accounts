@@ -2,8 +2,8 @@ import CcaRemoteKit
 import SwiftUI
 
 /// 一台电脑上所有账号的浏览器（Mac App 侧栏的「浏览器」那一页；从总览上那台电脑的「⋯」、账号页「浏览器」一节的「更多」推进来）：每个账号的浏览器在网站
-/// 看来是什么样的电脑（机型、芯片、macOS 的版本）、上次备份和自动同步，各自能改；「全部备份并同步」请电脑一次做完（浏览器开着的它跳过、说一声），
-/// 「自动同步到云端」一起开、一起关。列的是这台手机看得到、那台电脑能备份的账号（账号的状态里有 browser）。那台电脑能一起做（browser_all，cca 4.1.1 起）
+/// 看来是什么样的电脑（机型、芯片、macOS 的版本）、上次备份和自动同步，各自能改；「全部备份」「全部同步」（旧版的电脑是一个「全部备份并同步」）请电脑
+/// 一次做完（浏览器开着的它跳过、说一声），「自动同步到云端」一起开、一起关。列的是这台手机看得到、那台电脑能备份的账号（账号的状态里有 browser）。那台电脑能一起做（browser_all，cca 4.1.1 起）
 /// 才有这一页（AppModel.canOpenBrowsers）；要同意的由电脑上的 cca 说清楚、在这里问，和账号页一样
 struct BrowsersView: View {
     @Environment(AppModel.self) private var model
@@ -35,7 +35,11 @@ struct BrowsersView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    BrowsersSaveButton(peer: peer, accounts: accounts)
+                    if host.browserNow {
+                        BrowsersActions(peer: peer, accounts: accounts)
+                    } else {
+                        BrowsersSaveButton(peer: peer, accounts: accounts)
+                    }
                 }
                 BrowsersSyncCard(peer: peer, accounts: accounts.filter { $0.browser?.sync != nil })
                 ForEach(tools, id: \.self) { t in
@@ -58,7 +62,7 @@ struct BrowsersView: View {
     }
 }
 
-/// 「全部备份并同步」（cca browser backup --all）：用过浏览器的账号都在电脑上备份一份，开着自动同步的再存到云端。电脑请不了时灰着，下面一句说为什么
+/// 「全部备份并同步」（旧版的电脑，cca browser backup --all）：用过浏览器的账号都在电脑上备份一份，开着自动同步的再存到云端。电脑请不了时灰着，下面一句说为什么
 private struct BrowsersSaveButton: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -82,6 +86,54 @@ private struct BrowsersSaveButton: View {
             if running == nil, let blocked {
                 Text(blocked).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// 备份、同步分开的两个按钮（电脑是 cca 4.1.2 起：HostStatus.browserNow；Mac 的 BrowsersPage.actions）：「全部备份」只备份电脑管的账号（AccountBrowser.backsUp：
+/// Team 给的由建 Team 的设备备份，cca browser backup --all），「全部同步」让存得了云端、开着自动同步的现在就和云端同步一遍（cca browser sync now --all），
+/// 都关着自动同步时灰着。电脑请不了时都灰着，下面一句说为什么
+private struct BrowsersActions: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let accounts: [AccountStatus]
+
+    var body: some View {
+        let blocked = model.manageBlocked(peer)
+        let running = model.managingOp(on: peer)
+        let mine = accounts.filter { $0.browser?.backsUp == true }
+        let synced = accounts.filter { $0.browser?.sync != nil }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                if !mine.isEmpty {
+                    let saving = running == .browserBackupAll
+                    Button { model.manage(.browserBackupAll, on: peer) } label: {
+                        label(saving ? Texts.browserBackingUp : Texts.browsersSave(false), icon: "externaldrive.badge.checkmark", busy: saving)
+                    }
+                    .glassButton(prominent: synced.isEmpty)
+                    .disabled(blocked != nil || !mine.contains { $0.browser?.used == true })
+                    .accessibilityHint(blocked ?? Texts.browsersBackupHint(mine.contains { $0.browser?.sync?.on == true }))
+                }
+                if !synced.isEmpty {
+                    let syncing = running == .browserSyncNow
+                    Button { model.manage(.browserSyncNow, on: peer) } label: {
+                        label(syncing ? Texts.browserSyncingAll : Texts.browsersSyncNow, icon: "arrow.triangle.2.circlepath.icloud", busy: syncing)
+                    }
+                    .glassButton(prominent: true)
+                    .disabled(blocked != nil || !synced.contains { model.browserSyncOn(peer, $0) == true })
+                    .accessibilityHint(blocked ?? Texts.browsersSyncNowHint)
+                }
+            }
+            if running == nil, let blocked {
+                Text(blocked).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func label(_ title: String, icon: String, busy: Bool) -> some View {
+        HStack(spacing: 8) {
+            if busy { ProgressView().controlSize(.small) } else { Image(systemName: icon) }
+            Text(title)
         }
     }
 }

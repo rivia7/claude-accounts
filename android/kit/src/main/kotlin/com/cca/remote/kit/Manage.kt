@@ -129,9 +129,15 @@ sealed class ManageOp {
 
     /**
      * 一键备份（cca browser backup --all，cca 4.1.1 起）：这台手机看得到的账号，用过浏览器的都在那台电脑上备份一份，开着自动同步的再存到云端；浏览器
-     * 开着的先跳过。不用同意。HostStatus.browserAll 时才有
+     * 开着的先跳过。不用同意。HostStatus.browserAll 时才有。HostStatus.browserNow 的电脑只备份它管的账号（AccountBrowser.backsUp），在云端也单独留一份
      */
     data object BrowserBackupAll : ManageOp()
+
+    /**
+     * 全部同步（cca browser sync now --all，cca 4.1.2 起）：这台手机看得到的账号里存得了云端、开着自动同步的，现在就和云端同步一遍。不用同意。
+     * HostStatus.browserNow 时才有
+     */
+    data object BrowserSyncNow : ManageOp()
 
     /**
      * 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
@@ -296,6 +302,7 @@ sealed class ManageOp {
                     s.append(",\"on\":$on")
                 }
                 is BrowserBackupAll -> s.append("\"browser_backup_all\"")
+                is BrowserSyncNow -> s.append("\"browser_sync_now\"")
                 is RelayUse -> {
                     if (relay != HostRelay.direct && !HostRelay.idOK(relay)) return null
                     s.append("\"relay\",\"w\":\"${place.raw}\",\"n\":\"$relay\"")
@@ -463,12 +470,12 @@ sealed class ManageResult {
 
 object ManageWait {
     /**
-     * 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份浏览器
-     * 那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟只在回话里）
+     * 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份、全部同步
+     * 浏览器那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟只在回话里）
      */
     fun timeout(op: ManageOp): Double =
         when (op) {
-            is ManageOp.RelaySpeed, is ManageOp.RelayTest, is ManageOp.BrowserBackupAll -> 90.0
+            is ManageOp.RelaySpeed, is ManageOp.RelayTest, is ManageOp.BrowserBackupAll, is ManageOp.BrowserSyncNow -> 90.0
             else -> 30.0
         }
 }

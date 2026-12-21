@@ -45,7 +45,7 @@
     手机经远程管理，请过以后写着「正在检测」（手机自己记着请的时间，等到账号的状态里来了新的结论，最多 30 分钟；请了 5 分钟电脑那头还没在检测、也没排着队的不再等）；不能请的手机写上在电脑上点什么、运行什么命令
   - 浏览器（4.0.27 起，4.1.0 简化，browser.md「账号页的「浏览器」一节」）：两边一样，平时两行（网站看到的是什么样的电脑、和 Team 定的一样不一样，上次备份），操作在标题右边的「更多」里；
     和 Team 定的不一样时多一个「改用 Team 的…」。手机上的备份、恢复、换配置、指定机型和系统、开关自动更新内核经远程管理请电脑做（电脑允许远程管理时才有这一节：账号的状态里的 `browser` 只给能远程管理的手机），恢复、换配置、指定机型照电脑上的 cca 问的那几句在手机上问。
-    自动同步（4.1.1 起，browser.md「自动同步」）：上次备份那一行下面说开着没有、上次为什么没存上，「更多」里开关它；Mac 侧栏的「浏览器」一页（所有账号一起看、各自改、「全部备份并同步」）手机上是一台电脑一页「所有账号的浏览器」
+    自动同步（4.1.1 起，browser.md「自动同步」）：上次备份那一行下面说开着没有、上次为什么没存上，「更多」里开关它；Mac 侧栏的「浏览器」一页（所有账号一起看、各自改、「全部备份」「全部同步」，4.1.1 的电脑是「全部备份并同步」）手机上是一台电脑一页「所有账号的浏览器」
     还没装好时 Mac 是「下一步」的按钮，手机上说差哪一步、去电脑上做。不算差的：激活、安装、启用，自己存取云端的某一份，「导出…」「导入…」手机上没有（下面「做不了、不做的」）
   - 〔操作〕登录、打开 App / 网页版、置顶、删除、在 claude.ai / 控制台查看、检测出口、同步路由器、邮箱助手：现在都只在电脑上做
   - 定下来不给的：邮箱、用量出错时的说明（只给原因码：说明里有端口号）、出口检测的出口 IP、运营商和说明（只给结果、为什么没成、受限的地区、纯净度、DNS / WebRTC 的结论）
@@ -122,7 +122,7 @@
   换人、重新生成配置和别的改 Team 的事一样在管理员的电脑上做
 - 导出、导入账号浏览器的资料（换一台 Mac 用，browser.md）：导出的文件写在电脑上、导入读的是电脑上的文件，口令要在电脑上输（口令经手机传过去、文件又在电脑上，
   手机上做不了什么、只多一处经手口令）；手机上只备份、恢复（经远程管理）
-- 自己点的「存到云端」「从云端恢复…」（挑云端的哪一份）：要先退出电脑上那个账号的浏览器，换的是整份资料；手机上给的是自动同步的开关和「全部备份并同步」（浏览器开着也行）
+- 自己点的「存到云端」「从云端恢复…」（挑云端的哪一份）：要先退出电脑上那个账号的浏览器，换的是整份资料；手机上给的是自动同步的开关和「全部备份」「全部同步」（4.1.1 的电脑是「全部备份并同步」；浏览器开着也行）。在云端单独留一份只有建 Team 的设备做（browser.md「备份和同步分开」）：Mac 上别的设备也没有「存到云端」
 - 「会话与评审」里的「复制会话 ID」「在访达中显示」、从评审导图跳到那个会话的用量：会话的 id 不放上来（拿它续接要在电脑上的终端里），手机上也没有那台电脑的文件；用过几个账号的会话只写这个配对看得到的
   头一个、不列各账号是多少（别的 Team 的账号经别的配对给，同「无法识别账号」只给那台电脑自己的）
 ## 二维码里的链接
@@ -562,7 +562,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
 ## 远程管理
 
 那台电脑让这台手机远程管理以后（Mac App「远程会话」的「已配对的机器」里的「允许远程管理」，终端里是 `cca remote allow 手机的名字 manage on`：只给能操作的手机），手机上请它做 Mac 上的 cca App 做的那几样：
-马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.2 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度、备份和恢复账号浏览器的资料（4.0.27 起，browser.md）、一键备份所有账号的、开关和云端的自动同步（4.1.1 起，browser.md）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md）、看多账号协作的看板、看和改判别器的偏好表（2026-12-10，上面「多账号协作」）。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
+马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.2 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度、备份和恢复账号浏览器的资料（4.0.27 起，browser.md）、一键备份所有账号的、开关和云端的自动同步（4.1.1 起，browser.md）、全部同步（4.1.2 起，browser.md「备份和同步分开」）、换代理中转、换优先用哪个 Team 的中转、给走 Cloudflare 的中转测速和改优选 IP、测延迟（新加的，relay.md）、看多账号协作的看板、看和改判别器的偏好表（2026-12-10，上面「多账号协作」）。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
 线上的格式见 launch.md「远程管理」、server/README.md「启动器」。2026-11-29 做的，做法是 Claude 提的，维护者还没看过；恢复默认别名是 2026-11-30 和 Mac App、命令行同一次做的（维护者要的）。
 - 协议核心（`Manage.swift`）：`ManageOp` 出 MANAGE（0x0a）的 JSON（键的先后固定、紧凑、非 ASCII 原样，和辅助程序 `ops.rs` 的 `Op::parse` 认的一样）：工具只认 claude、codex、agy，账号是 16 个小写十六进制的编号
   （账号的状态里的，按配对算），别名去掉两头的空白、最多 64 个字、没有控制字符、不以 `-` 开头（空的是去掉别名），排序 1～64 个、不重复，恢复默认别名的 Team（`teamAlias` 的、`teamAliasAll` 优先的那个）和同意了的那张单子（`teamAliasAll` 的 `s`）也是 16 个小写十六进制的编号，整个最多 4096 字节，不合的不发（`bad_ask`）；
@@ -605,8 +605,8 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   - 「机型和系统…」（`BrowserPickSheet`，`ManageViews.swift`；browser.md「指定机型和系统」）：一页两行，机型、系统各点进去选。能选的照那台电脑放上来的（`HostStatus.macs`：机型连同它最早装得上的系统、系统旧的在前）：换了机型，现在的系统装得上就不动，
     装不上的换成它装得上的最新一版，系统那一行只列装得上的、新的在前。下面写着网站会看到什么、哪几台电脑跟着换。点 ✓ 请电脑做，电脑先问一遍（`browser_config`，「更换」）。有了更新的机型、系统，手机不用更新
   - 自动同步（4.1.1 起）：账号的状态里的 `sync`（`AccountBrowser.Sync`）：上次备份那一行下面写开着、上次为什么没存上（`Texts.browserSyncNote`），「更多」里一个开关（`ManageOp.browserSync`；拨了还没回话时显示要改成的样子）。存不了云端的（用 Google Chrome、免费版）没有
-  - 「所有账号的浏览器」（`Views/BrowsersView.swift`，Mac 侧栏的「浏览器」一页；`AppModel.canOpenBrowsers`：那台电脑放上来 `browser_all`）：一台电脑一页，从总览那台电脑的「⋯」、账号页的「更多」进（`BrowsersRef`，推进当前那一栏）。上面「全部备份并同步」（`ManageOp.browserBackupAll`：手机等 90 秒、电脑等 75 秒）
-    和「自动同步到云端」的总开关（不带账号的 `browserSync`；有开有关时说几个关着），下面按工具一个账号一行：是什么样的电脑、上次备份，行上改机型和系统、开关自动同步，别的在它的「更多」里（同一个 `BrowserMenu`）。有没备份成的照电脑说的那句说（`browser_backup_part`）
+  - 「所有账号的浏览器」（`Views/BrowsersView.swift`，Mac 侧栏的「浏览器」一页；`AppModel.canOpenBrowsers`：那台电脑放上来 `browser_all`）：一台电脑一页，从总览那台电脑的「⋯」、账号页的「更多」进（`BrowsersRef`，推进当前那一栏）。上面「全部备份」（`ManageOp.browserBackupAll`：只算电脑管的账号，`AccountBrowser.backsUp`）、「全部同步」（`ManageOp.browserSyncNow`；电脑放上来 `browser_now` 时，`BrowsersActions`；4.1.1 的电脑是一个「全部备份并同步」，`BrowsersSaveButton`；手机等 90 秒、电脑等 75 秒）
+    和「自动同步到云端」的总开关（不带账号的 `browserSync`；有开有关时说几个关着），下面按工具一个账号一行：是什么样的电脑、上次备份，行上改机型和系统、开关自动同步，别的在它的「更多」里（同一个 `BrowserMenu`）。有没备份成、同步成的照电脑说的那句说（`browser_backup_part`、`browser_sync_part`）
 - 代理中转（新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节「代理中转」（`Views/RelaySection.swift`，照 Mac「节点分流」页的同一节；账号的状态里有 `relay` 的电脑：
   这个 Team 定了中转、那台电脑的账号用着要经中转的节点，`HostRelay`；这个 Team 里头一台有它的电脑上面说一句是做什么的）。路由器、内置代理各一块：哪几个节点经中转（`relayLabel`）、
   用哪个中转——让这台手机远程管理的电脑是选单（各个中转和「网络直连」，`ManageOp.relayUse`），没让的只写着、说去电脑上换；标题右边「测延迟」（`relayTest`：
@@ -624,7 +624,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改；
   「备用」是书房组不再给了的（`dropped`，能删除）：删除照真的 cca 先问再从列表里拿掉，保留去掉那一块
 - 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz`、`tz_diff` 和 `ManageOp.exitTz`、账号的 `dropped`（`del`）和 `ManageOp.teamDropped`（删除、同意了带 `g`、保留、移出）、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要；在哪台设备上、自动的、几点以后能再检测；比例、阈值，不在范围里的不要）、`fpb`（`queued`）、`fp_can` 和 `ManageOp.fingerprint`、那台电脑的 `fp_threshold`（不在 1～99 的档、不认识的工具丢掉，没有的照默认）和 `ManageOp.fpThreshold`（不认识的工具、不在 1～99 的不发）、那台电脑的 `session_limits`（不认识的项、坏掉的项丢掉，超出范围的照范围收）和 `ManageOp.sessionLimit`（不认识的项、不在 0～999 的不发）、那台电脑的 `reviewer`（`HostReviewer`：关着、看不到、不在了各是一样，说不出是哪种工具的不认；`reviewerKnobs`：现在的、默认的、能换成哪些，没有 `choices` 的是以前的 cca）和 `ManageOp.reviewer`、`reviewerKnob`（编号、模型的名字不对的不发，不当成关掉；改回默认的是 `"default"`）、那台电脑的 `reviews`（坏的会话、评审、一次不要，不认识的结果当没评成，太长没放的 `false`）、那台电脑的 `relay`（`HostRelay`：认不出是哪一边的、重复的一边不要，代号不像样的、重复的中转不要，用的那个不在里面时当网络直连；`away` 几项：名字、一共几个、经哪个 Team 的）和 `ManageOp.relayUse` / `relayPrefer` / `relaySpeed` / `relayIPs` / `relayTest`（`HostRelay.ips` 拆、去重，不像 IP 的整个不要；测速、测延迟等 90 秒））；
-  `ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|reviewer|browser_backup|browser_restore|browser_config|browser_kernel|browser_sync|browser_backup_all|relay|relay_prefer|relay_speed|relay_ip|relay_test …`；
+  `ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|reviewer|browser_backup|browser_restore|browser_config|browser_kernel|browser_sync|browser_backup_all|browser_sync_now|relay|relay_prefer|relay_speed|relay_ip|relay_test …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
   重置额度先问再带同意、Team 不再给的账号（`dropped` 带着 `del`；移出、保留，删除先问再带同意、做完说的那句）、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
   检测模型（那台机器运行 `cca fingerprint 账号 --json`）、改模型检测的阈值（`cca codex fingerprint threshold 70`）、改会话限制（`cca session-limits max 5`）、换并行评审的账号和模型（`cca reviewer codex:账号目录名`、`… --model m --effort e --fast on`、`off`，Claude 账号 `unsupported`）、代理中转（`cca relay use|prefer|ip|speedtest|test … --team 编号 --local|--router`：要重载路由器的只记下、没测成照 cca 说的原因、没有这个代号的 `relay_gone`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`browser-pick`、`browsers`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。

@@ -371,7 +371,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     换一个账号当领队，或者到那台机器上改模板）、`bad`（请求不对，缺了哪一项也是）
   - 起来的是一个普通的会话：手机接着 `relay_attach` 新的编号（刚起的可能还没登记上：头 45 秒里服务器说 `no_session` 时隔 1.5 秒再问）
 - **远程管理**（3.8.0 起，docs/dev/launch.md「远程管理」）：允许远程管理的手机收到的说明里多一项 `"m":true`；只让远程管理、没让远程启动的，那一份的
-  `t`、`accounts` 是空的，多一项 `"launch":false`（不认它的旧手机看到的是一个没有模板的启动器）。手机照「起一个」那样接进来，头一帧发 MANAGE（不发 LAUNCH），等 MANAGED（30 秒；`relay_speed`、`relay_test`、`browser_backup_all` 是 90 秒），
+  `t`、`accounts` 是空的，多一项 `"launch":false`（不认它的旧手机看到的是一个没有模板的启动器）。手机照「起一个」那样接进来，头一帧发 MANAGE（不发 LAUNCH），等 MANAGED（30 秒；`relay_speed`、`relay_test`、`browser_backup_all`、`browser_sync_now` 是 90 秒），
   启动器回完就断开；同一台手机两次接进来不到 3 秒照样是 `rate`，一分钟起成几个会话不管它：
   - MANAGE `0x0a`（手机 → 启动器）：`{"v":1,"op":…}`，最长 4096 字节，各样只带它要的：`usage`（马上查一次用量；`k` 工具、`a` 账号都可以没有：没有时查这台手机看得到的
     官方账号）、`cost`（马上统计折合金额）、`remote`（`on`：打开、关掉远程会话）、`inline`、`lan`（4.0.2 起，`on`：终端里启动的会话也用普通屏幕、局域网直连的开关，`cca remote inline|lan on|off`；旧版 cca 回 `bad`）、`cost_line`（`on`：打开、关掉 cca 启动的会话显示的本次金额、上下文和额度，`cca cost line on|off`；
@@ -386,7 +386,8 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     都要同意：`g`：`"browser_config"`，手机上同意了；没有能换的是 `browser_config_none`，没有这个机型、这一款装不了这一版系统是 `browser_config_bad`）、`browser_kernel`（4.1.0 起，`a`、`on`：这个账号的浏览器跟不跟着自动更新内核，`cca [codex|agy] browser kernel auto on|off 账号`，不用同意；
     用那台电脑上的 Google Chrome 的是 `browser_config_none`）、`browser_sync`（4.1.1 起，`on`，`a` 可以没有：这个账号的浏览器在那台电脑上和云端自动同步没有，`cca [codex|agy] browser sync on|off 账号`；没有 `a` 是这台手机看得到的账号一起，`cca browser sync on|off --all 工具:账号…`；
     不用同意；存不了云端的是 `browser_no_cloud`）、`browser_backup_all`（4.1.1 起，不带别的：一键备份，这台手机看得到的账号里用过浏览器的都在那台电脑上备份、有云端备份的也和云端同步，`cca browser backup --all 工具:账号…`，不用同意；有没备份成的是 `browser_backup_part`，
-    `text` 说是哪几个；手机只在「账号的状态」里有 `browser_all` 时给）；「账号的状态」里这个账号有 `browser` 的才认（`set` 要有 `browser.pick`，`browser_kernel` 要有 `browser.ker`，`browser_sync` 要有 `browser.sync`），第三方 API 账号是 `unsupported`，这个账号的 Chrome 开着是 cca 说的 `browser_open`，那一份没了是 `browser_none`；
+    `text` 说是哪几个；手机只在「账号的状态」里有 `browser_all` 时给；4.1.2 起那台电脑只备份它管的账号，账号的 `browser.owner` 是 false 的它只同步）、`browser_sync_now`（4.1.2 起，不带别的：全部同步，
+    这台手机看得到的账号里存得了云端、开着自动同步的现在就和云端同步一遍，`cca browser sync now --all 工具:账号…`，不用同意；有没同步成的是 `browser_sync_part`；手机只在「账号的状态」里有 `browser_now` 时给）；「账号的状态」里这个账号有 `browser` 的才认（`set` 要有 `browser.pick`，`browser_kernel` 要有 `browser.ker`，`browser_sync` 要有 `browser.sync`），第三方 API 账号是 `unsupported`，这个账号的 Chrome 开着是 cca 说的 `browser_open`，那一份没了是 `browser_none`；
     旧版 cca 回 `bad`）、`team_alias`（3.8.6 起，恢复默认别名：`a`、`t`：「账号的状态」里这个账号的 `team_aliases` 里一项的 `id`，按配对算的 Team 的编号；
     改回那个 Team 给的别名，以后跟着它改）、`team_alias_all`（3.8.6 起，这台手机看得到的账号一起恢复默认别名：`t` 优先用哪个 Team 给的（同上的 `id`；有账号在几个 Team 里
     都有别名时要有，没有是 `changed`）、`s`：手机上同意了的那张单子的编号，见下）、`team_rm` / `team_keep` / `team_park`（3.9.6 起，`team_rm` 3.9.18 起，`a`：Team 不再给、那台机器本来就有的账号删除、保留、移出账号列表，
@@ -409,12 +410,12 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `e`：只要这一条的全文（可以没有）；领队的账号要是这个配对看得到的，不然 `no_swarm`；启动器自己答、不起 cca）、`swarm_route`（新加的：判别器的偏好表，`cca swarm route --show|--set|--reset`；
     什么都不带是看，`c`：一类（`code`、`review`、`text`、`research`、`vision`、`reason`）加 `ms`：这一类先后列的 `工具:模型`（0～8 个，空的是不排先后）是改，`r`：`true` 是回到 cca 默认的；
     启动器自己答，回改完的那一份）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
-  - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完，`relay_speed`、`relay_test`、`browser_backup_all` 是 75 秒：
+  - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完，`relay_speed`、`relay_test`、`browser_backup_all`、`browser_sync_now` 是 75 秒：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、
     别的同意项）。恢复账号浏览器的资料（`browser_restore`）一样：`"item":"browser_restore"`，同意了带 `"g":"browser_restore"` 再发一次（范围是这个账号的目录名和那一份备份的编号）；换浏览器的配置（`browser_config`）也是：`"item":"browser_config"`、`"g":"browser_config"`（范围是目录名和换成哪一种，`set` 的是目录名、机型和系统）。删除 Team 不再分配的账号（`team_rm`）一样：`"item":"dropped_delete"`，同意了带 `"g":"dropped_delete"` 再发一次（范围是这个账号的目录名）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
     手机上同意了带着 `"s"` 再发一次；单子变了（账号刚改过）还是对不上，回 `changed`。做完了的那一份可能另有 `"text"`（cca 做完说的那句：一起恢复默认别名（3.8.6 起）是改了几个、本来就是的几个、
-    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；`reviewer` 是请谁评审、用什么模型、对话发给谁，或者关掉了；`browser_…` 的那几样是备份好了多大、换成了哪一份、之后怎样，`browser_backup_all` 是备份好了几个、几个在云端也有了；`relay`、`relay_prefer`、`relay_speed`、`relay_ip` 是之后怎么连，`relay_test` 是测出来的延迟；别的不给）。
+    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；`reviewer` 是请谁评审、用什么模型、对话发给谁，或者关掉了；`browser_…` 的那几样是备份好了多大、换成了哪一份、之后怎样，`browser_backup_all` 是备份好了几个、几个在云端也有了，`browser_sync_now` 是同步好了几个、几个开着、几个关着；`relay`、`relay_prefer`、`relay_speed`、`relay_ip` 是之后怎么连，`relay_test` 是测出来的延迟；别的不给）。
     `swarm_board` 做完的那一份另有 `"board":{"latest":最新的编号,"more":没给的条数,"entries":[…]}`（最新的最多 60 条，每条的字段同 macos/PROTOCOL.md 9.6 的 `swarm board --json`），
     带 `e` 的是 `"entry":{…,"full_text":全文}`；`swarm_route` 的另有 `"route":{…}`（同 9.6 的 `swarm route --show --json`）。`code`：`denied`（这台手机现在不能管理）、`rate`、`running`（那台机器上正在做另一样）、`no_account`（没有这个账号了；查用量时一个能查的都没有也是）、
     `changed`（排序时手机说的不是现在这几个：刷新再排；一起恢复默认别名时手机看到的过时了、同意的那张单子不是现在这张：刷新再选）、`unsupported`（这个账号做不了这一项：查不了用量、

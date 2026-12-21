@@ -78,8 +78,8 @@ enum class Glyph {
     // 共享与同步：Team 的浏览器服务（globe）
     Globe,
 
-    // 所有账号的浏览器：自动同步到云端（icloud）
-    Cloud,
+    // 所有账号的浏览器：自动同步到云端（icloud）、「全部同步」（arrow.triangle.2.circlepath.icloud）
+    Cloud, CloudSync,
 
     // 评审导图：请谁评审那一行的「更换」（slider.horizontal.3）、并行评审关着（circle.dashed）
     Sliders, CircleDashed,
@@ -784,7 +784,7 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             drawPath(poly(3f, 12f, 21f, 12f), c, style = line)
             for (y in listOf(7.2f, 16.8f)) drawPath(poly(4.4f, y, 19.6f, y), c, style = line)
         }
-        Glyph.Cloud -> {
+        Glyph.Cloud, Glyph.CloudSync -> {
             // 一朵云：左边一团小的、上面一团大的、右边一团小的，底下是平的
             drawPath(
                 curve(
@@ -793,6 +793,14 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
                 ).apply { close() },
                 c, style = line,
             )
+            if (g == Glyph.CloudSync) {
+                // 云里两条绕圈的箭头（Sync 的那两条缩小，没有叹号；细一点的线：小图标上不糊成一团）
+                val thin = Stroke(width = 1.4f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawArc(c, 200f, 130f, false, pt(8.6f, 10f), Size(6.8f * u, 6.8f * u), style = thin)
+                drawArc(c, 20f, 130f, false, pt(8.6f, 10f), Size(6.8f * u, 6.8f * u), style = thin)
+                drawPath(poly(15.3f, 10.5f, 15f, 11.7f, 13.8f, 11.4f), c, style = thin)
+                drawPath(poly(8.7f, 16.3f, 9f, 15.1f, 10.2f, 15.4f), c, style = thin)
+            }
         }
         Glyph.Sliders -> {
             // 三道横线，每道上一个圈（滑块）

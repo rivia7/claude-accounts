@@ -328,7 +328,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   同意了带着同意再请一次；安装、启用、升级和续费，导出、导入手机上没有（ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：「工作」和 Team 一致、「个人」不一样、「备用」还没启用；和真的 cca 说的一样）。
   「机型和系统…」是一整页（`BrowserPickScreen`，`ui/ManageViews.kt` ↔ iPhone 的 `BrowserPickSheet`）：机型、系统两行，点一行换到选那一样的一层，返回键先回两行那一层；能选的、换了机型系统怎么跟着变和 iPhone 一样（`HostMacs`）。
   自动同步（4.1.1 起，browser.md「自动同步」；`AccountBrowser.Sync`）：上次备份那一行下面一句、「更多」里的开关（`ManageOp.BrowserSync`）；「所有账号的浏览器」（`ui/Browsers.kt` ↔ iPhone 的 `BrowsersView.swift`，`PageRoute.Browsers`）从总览那台电脑的「⋯」、账号页的「更多」进：
-  「全部备份并同步」（`ManageOp.BrowserBackupAll`，等 90 秒）、自动同步的总开关、按工具一个账号一行（行上的开关和「机型和系统…」，别的是同一个 `BrowserMenu`）
+  「全部备份」「全部同步」（`ManageOp.BrowserBackupAll`、`BrowserSyncNow`，等 90 秒；电脑放上来 `browser_now` 时，`Actions`，「全部同步」的图标是新画的 `Glyph.CloudSync`；4.1.1 的电脑是一个「全部备份并同步」）、自动同步的总开关、按工具一个账号一行（行上的开关和「机型和系统…」，别的是同一个 `BrowserMenu`）
 - Team 的身份牌（照 iPhone，browser.md「套餐」的「身份牌」）：「共享与同步」里 Team 的卡片顶上一排（`TeamIdentity`：牌子、名字、「Pro · 你创建的」、服务器；`TeamGroup.plan`，几台电脑都在时照管理员的那台的），下面一行 `Texts.teamBrowser`；
   各页电脑的标题行（`MachineTitle` 的 `tier`）、账号页名字下面是 `TeamTag`，总览按 Team 筛着时按钮前面是它的牌子（`FilterMenu` 的 `seal`）。颜色只在牌子上，那一排的底和字都是中性的。画法在 `ui/Marks.kt`（`TierStyle`、`TierSeal`），哪一档照 `AppState.teamTier`
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
@@ -609,7 +609,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   会话用量展开的几行、按时间 / 按金额排、评审导图（列哪几个会话、几台电脑放在一起的先后、账号和会话的说法、什么时候有入口、顶上列哪几台电脑）、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
-  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），给它指定机型和系统（`browserPicksAMac`：先问换成什么样的、哪几台跟着换，装不上的），开关自动更新内核（`browserKernelFollowsOrStays`），开关自动同步和一键备份（`browsersSyncAndBackUpTogether`：一个账号的、一起的，等回话时显示要改成的样子，存不了云端的）、「所有账号的浏览器」那一页（`browsersPage`：列哪些、说几个关着、推进哪一栏、只能看的电脑没有），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），
+  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），给它指定机型和系统（`browserPicksAMac`：先问换成什么样的、哪几台跟着换，装不上的），开关自动更新内核（`browserKernelFollowsOrStays`），开关自动同步、一键备份和全部同步（`browsersSyncAndBackUpTogether`：一个账号的、一起的，等回话时显示要改成的样子，存不了云端的，关着自动同步的不动）、「所有账号的浏览器」那一页（`browsersPage`：列哪些、说几个关着、推进哪一栏、只能看的电脑没有），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），
   `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、给会话起别名（清理过的、做完了那一句、再查的列表里是新的别名、去掉别名、只看的不请）、终端交给 AppModel 的两样（贴图片的结果：贴上了不说、没贴上说为什么；键送不到时的 Ctrl+C 关掉它）、会话用量的排法、「会话与评审」上次看的是哪一半记进设置、「一直显示按键条」默认开着、关了记进设置、
   新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
   底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）、

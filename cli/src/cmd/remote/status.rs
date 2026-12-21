@@ -2009,6 +2009,10 @@ fn browser_of(a: &Dict) -> Option<Dict> {
     if flag(&b, "used") {
         out.set("used", true);
     }
+    // 这台电脑不给它备份、只同步（Team 给的、这台不是建 Team 的那台，4.1.2 起）：手机上没有「全部备份」
+    if b.get("owner").and_then(|v| v.as_bool()) == Some(false) {
+        out.set("owner", false);
+    }
     if let Some(step) = b.dict("setup").filter(|s| !flag(s, "ready")).map(|s| text(&s, "step", 16)).filter(|s| !s.is_empty()) {
         out.set("need", step);
     }
@@ -2329,6 +2333,8 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 能一键备份、一起开关自动同步（ops.rs 的 BrowserBackupAll、BrowserSync，4.1.1 起）：手机照它给「所有账号的浏览器」那一页
         if accts.iter().any(|a| a.has_browser()) {
             d.set("browser_all", true);
+            // 「全部同步」和「全部备份」分开（ops.rs 的 BrowserSyncNow，4.1.2 起）：没有它的旧电脑只有「全部备份并同步」
+            d.set("browser_now", true);
         }
     }
     if fit.n < accts.len() {

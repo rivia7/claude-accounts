@@ -198,7 +198,8 @@ struct FixtureTransport: Transport {
         case ("browser", "backup") where args.last == "--all", ("browser", "sync"):
             await pause(2)
             let one = args.last == "--all" ? nil : args.last
-            let e = CcaEvent.result(ResultEvent(code: sub == "sync" ? .browserSync : .browserBackupAll, route: nil, node: nil, port: nil, message: "演示数据：没有真的改",
+            let code: ResultCode = sub != "sync" ? .browserBackupAll : args.dropFirst(2).first == "now" ? .browserSyncNow : .browserSync
+            let e = CcaEvent.result(ResultEvent(code: code, route: nil, node: nil, port: nil, message: "演示数据：没有真的改",
                                                 tool: one == nil ? nil : tool, key: one))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("browser", "backup"):

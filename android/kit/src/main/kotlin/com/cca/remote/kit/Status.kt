@@ -701,6 +701,8 @@ data class AccountBrowser(
     val kernel: Kernel? = null,
     /** 和云端自动同步（sync，cca 4.1.1 起：ManageOp.BrowserSync）；存不了云端的（用 Google Chrome、套餐里没有云端备份）、旧版的宿主是 null */
     val sync: Sync? = null,
+    /** 那台电脑给它备份（「全部备份」，cca 4.1.2 起）：Team 给的、那台电脑不是建 Team 的设备的是 false（owner），它只同步；旧版的宿主不给是 true */
+    val backsUp: Boolean = true,
     /** 建的时候（Unix 秒）、在哪台设备上建的 */
     val createdEpoch: Double? = null,
     val cloudEpoch: Double? = null,
@@ -783,6 +785,7 @@ data class AccountBrowser(
                 pick = pick,
                 kernel = kernel,
                 sync = sync,
+                backsUp = jsonBool(j["owner"]) ?: true,
                 createdEpoch = finiteNumber(j["made"]),
                 cloudEpoch = finiteNumber(j["cloud"]),
                 device = Texts0.nonEmpty(clean(j["dev"], 64)),
@@ -1106,6 +1109,11 @@ data class HostStatus(
      */
     val browserAll: Boolean = false,
     /**
+     * 那台电脑能「全部同步」（宿主的 browser_now，cca 4.1.2 起：ManageOp.BrowserSyncNow），「全部备份」只备份它管的账号（AccountBrowser.backsUp）；
+     * 旧版的宿主不给是 false：只有「全部备份并同步」
+     */
+    val browserNow: Boolean = false,
+    /**
      * 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.kt）；Team 没定中转、
      * 旧版的宿主不给是空的
      */
@@ -1171,6 +1179,7 @@ data class HostStatus(
                 reviewsLeftOut = jsonBool(j["reviews"]) == false,
                 macs = HostMacs.fromJson(j["browser_macs"]),
                 browserAll = jsonBool(j["browser_all"]) == true,
+                browserNow = jsonBool(j["browser_now"]) == true,
                 relays = HostRelay.list(j["relay"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },

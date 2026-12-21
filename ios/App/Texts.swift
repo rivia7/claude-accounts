@@ -707,6 +707,7 @@ enum Texts {
         case .browserKernel(_, let on): return on ? "打开自动更新内核" : "关掉自动更新内核"
         case .browserSync(_, let on): return on ? "打开浏览器的自动同步" : "关掉浏览器的自动同步"
         case .browserBackupAll: return "备份所有账号的浏览器"
+        case .browserSyncNow: return "同步所有账号的浏览器"
         case .relayUse: return "换中转"
         case .relayPrefer: return "换成优先用这个 Team 的中转"
         case .relaySpeed: return "测速"
@@ -795,6 +796,9 @@ enum Texts {
         case .browserBackupAll:
             // cca 说的那句（备份好了几个、几个在云端也有了、几个开着的先跳过了）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "用过的浏览器都备份好了")
+        case .browserSyncNow:
+            // cca 说的那句（同步好了几个、几个开着的退出以后存、几个关了自动同步）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "能同步的浏览器都和云端同步好了")
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs:
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -860,9 +864,10 @@ enum Texts {
             if case .browserKernel = op { return nonEmpty(text) ?? "这个账号用的是电脑上的 Google Chrome，列表已刷新" }
             return "电脑上已没有能换的配置，列表已刷新"
         case "browser_config_bad": return nonEmpty(text) ?? "电脑上不能换成这个机型和系统，列表已刷新"
-        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份时有的账号没备份成（别的备份好了）：cca 说的那句
+        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份、全部同步时有的账号没做成（别的做好了）：cca 说的那句
         case "browser_no_cloud": return nonEmpty(text) ?? "存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步"
         case "browser_backup_part": return nonEmpty(text) ?? "有的账号没备份成，请在电脑上查看"
+        case "browser_sync_part": return nonEmpty(text) ?? "有的账号没同步成，请在电脑上查看"
         case "relay_gone": return "Team 已没有这个中转，列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
@@ -928,6 +933,7 @@ enum Texts {
     static let browserRestoring = "正在恢复…"
     static let browserSwitching = "正在换配置…"
     static let browserSavingAll = "正在备份并同步…"
+    static let browserSyncingAll = "正在同步…"
 
     /// 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep；service 只有 cca 4.1.0 的几个测试版有）；怎么做在下面那一句
     static func browserNeed(_ step: String) -> String {
@@ -986,7 +992,7 @@ enum Texts {
 
     /// 和云端自动同步（账号的 browser 的 sync）的开关、它的说明，菜单里那一项下面的一行
     static let browserSyncTitle = "自动同步到云端"
-    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以 Team 管理员的设备为准。"
+    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以建 Team 的设备为准。"
     static let browserSyncShort = "退出后存上去，打开前换上别的设备存的"
 
     /// 「上次备份」下面那句：自动同步现在怎么样（Mac 的 browserSyncNote；为什么没存上是电脑上的 cca 写好的，原样显示）；存不了云端的（没有 sync）是 nil
@@ -1016,10 +1022,16 @@ enum Texts {
         return browserSyncHelp + (on > 0 && on < all ? "现在 \(all) 个账号里有 \(all - on) 个关着。" : "")
     }
 
-    /// 主按钮：一个能存到云端的都没有时只是备份（Mac 的 browsersSave）；读屏说它做什么
+    /// 主按钮（旧版的电脑）：一个能存到云端的都没有时只是备份（Mac 的 browsersSave）；读屏说它做什么
     static func browsersSave(_ cloud: Bool) -> String { cloud ? "全部备份并同步" : "全部备份" }
     static func browsersSaveHint(_ cloud: Bool) -> String {
         "用过浏览器的账号都在电脑上备份一份" + (cloud ? "，开着自动同步的再和云端同步" : "") + "。浏览器开着的先跳过"
+    }
+    /// 两个按钮（电脑是 cca 4.1.2 起，Mac 的 browsersSyncNow、browsersBackupHelp）：「全部同步」每台设备都有；「全部备份」只备份电脑管的账号，Team 给的由建 Team 的设备备份
+    static let browsersSyncNow = "全部同步"
+    static let browsersSyncNowHint = "存得了云端的账号现在就和云端同步一遍：先换上别的设备存的新一份，再把电脑上的存上去。浏览器开着的退出以后自动存上去"
+    static func browsersBackupHint(_ cloud: Bool) -> String {
+        "电脑管的账号都在电脑上备份一份" + (cloud ? "，有云端备份的也在云端单独留一份" : "") + "。Team 给的账号由建 Team 的设备备份，别的设备只同步。浏览器开着的先跳过"
     }
 
     /// 为什么备份的（和 cca 的说法一样：电脑上的 cca 恢复前问的那一句里也是它）

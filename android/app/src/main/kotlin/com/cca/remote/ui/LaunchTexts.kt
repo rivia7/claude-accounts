@@ -138,6 +138,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.BrowserKernel -> if (op.on) "打开自动更新内核" else "关掉自动更新内核"
         is ManageOp.BrowserSync -> if (op.on) "打开浏览器的自动同步" else "关掉浏览器的自动同步"
         ManageOp.BrowserBackupAll -> "备份所有账号的浏览器"
+        ManageOp.BrowserSyncNow -> "同步所有账号的浏览器"
         is ManageOp.RelayUse -> "换中转"
         is ManageOp.RelayPrefer -> "换成优先用这个 Team 的中转"
         is ManageOp.RelaySpeed -> "测速"
@@ -223,6 +224,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
             host + "：" + (nonEmpty(text) ?: ((if (op.account == null) "账号的浏览器" else who + "的浏览器") + (if (op.on) "和云端自动同步" else "不自动同步了")))
         // cca 说的那句（备份好了几个、几个在云端也有了、几个开着的先跳过了）；没说的照这里
         ManageOp.BrowserBackupAll -> host + "：" + (nonEmpty(text) ?: "用过的浏览器都备份好了")
+        // cca 说的那句（同步好了几个、几个开着的退出以后存、几个关了自动同步）；没说的照这里
+        ManageOp.BrowserSyncNow -> host + "：" + (nonEmpty(text) ?: "能同步的浏览器都和云端同步好了")
         // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
         is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RelayTest -> host + "的中转测好了延迟"
@@ -273,9 +276,10 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "browser_config_none" ->
             if (op is ManageOp.BrowserKernel) nonEmpty(text) ?: "这个账号用的是电脑上的 Google Chrome，列表已刷新" else "电脑上已没有能换的配置，列表已刷新"
         "browser_config_bad" -> nonEmpty(text) ?: "电脑上不能换成这个机型和系统，列表已刷新"
-        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份时有的账号没备份成（别的备份好了）：cca 说的那句
+        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份、全部同步时有的账号没做成（别的做好了）：cca 说的那句
         "browser_no_cloud" -> nonEmpty(text) ?: "存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步"
         "browser_backup_part" -> nonEmpty(text) ?: "有的账号没备份成，请在电脑上查看"
+        "browser_sync_part" -> nonEmpty(text) ?: "有的账号没同步成，请在电脑上查看"
         "relay_gone" -> "Team 已没有这个中转，列表已刷新"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
@@ -316,6 +320,7 @@ val Texts.browserBackingUp: String get() = "正在备份…"
 val Texts.browserRestoring: String get() = "正在恢复…"
 val Texts.browserSwitching: String get() = "正在换配置…"
 val Texts.browserSavingAll: String get() = "正在备份并同步…"
+val Texts.browserSyncingAll: String get() = "正在同步…"
 
 /** 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep；service 只有 cca 4.1.0 的几个测试版有）；怎么做在下面那一句 */
 fun Texts.browserNeed(step: String): String =
@@ -375,7 +380,7 @@ fun Texts.browserBackedUp(b: AccountBrowser, now: Double): String? {
 
 /** 和云端自动同步（账号的 browser 的 sync）的开关、它的说明，菜单里那一项下面的一行 */
 val Texts.browserSyncTitle: String get() = "自动同步到云端"
-val Texts.browserSyncHelp: String get() = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以 Team 管理员的设备为准。"
+val Texts.browserSyncHelp: String get() = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以建 Team 的设备为准。"
 val Texts.browserSyncShort: String get() = "退出后存上去，打开前换上别的设备存的"
 
 /** 「上次备份」下面那句：自动同步现在怎么样（Mac 的 browserSyncNote；为什么没存上是电脑上的 cca 写好的，原样显示）；存不了云端的（没有 sync）是 null */
@@ -403,10 +408,18 @@ fun Texts.browsersSyncAbout(on: Int, all: Int): String =
     if (all == 0) "还没有能存到云端的账号：启用了独立浏览器、套餐里带云端备份的才有。别的账号只在电脑上备份。"
     else browserSyncHelp + (if (on in 1 until all) "现在 " + all + " 个账号里有 " + (all - on) + " 个关着。" else "")
 
-/** 主按钮：一个能存到云端的都没有时只是备份（Mac 的 browsersSave）；读屏说它做什么 */
+/** 主按钮（旧版的电脑）：一个能存到云端的都没有时只是备份（Mac 的 browsersSave）；读屏说它做什么 */
 fun Texts.browsersSave(cloud: Boolean): String = if (cloud) "全部备份并同步" else "全部备份"
 fun Texts.browsersSaveHint(cloud: Boolean): String =
     "用过浏览器的账号都在电脑上备份一份" + (if (cloud) "，开着自动同步的再和云端同步" else "") + "。浏览器开着的先跳过"
+
+/** 两个按钮（电脑是 cca 4.1.2 起，Mac 的 browsersSyncNow、browsersBackupHelp）：「全部同步」每台设备都有；「全部备份」只备份电脑管的账号，Team 给的由建 Team 的设备备份 */
+val Texts.browsersSyncNow: String get() = "全部同步"
+val Texts.browsersSyncNowHint: String
+    get() = "存得了云端的账号现在就和云端同步一遍：先换上别的设备存的新一份，再把电脑上的存上去。浏览器开着的退出以后自动存上去"
+
+fun Texts.browsersBackupHint(cloud: Boolean): String =
+    "电脑管的账号都在电脑上备份一份" + (if (cloud) "，有云端备份的也在云端单独留一份" else "") + "。Team 给的账号由建 Team 的设备备份，别的设备只同步。浏览器开着的先跳过"
 
 /** 为什么备份的（和 cca 的说法一样：电脑上的 cca 恢复前问的那一句里也是它） */
 fun Texts.browserBackupWhy(auto: String?): String =

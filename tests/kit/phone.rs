@@ -1610,7 +1610,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "browser_kernel", &bob, "on"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused browser_config_none bob 用的是 Google Chrome，它由 Google 更新"), "{}", r.err);
     relay::join_gap();
-    // 和云端自动同步（一个账号的，或者看得到的一起）、一键备份：不用同意，做完说 cca 说的那句；几个账号一起的，那台机器只做这台手机看得到的那几个
+    // 和云端自动同步（一个账号的，或者看得到的一起）、一键备份、全部同步：不用同意，做完说 cca 说的那句；几个账号一起的，那台机器只做这台手机看得到的那几个
     let r = g.run(&["manage", &pid, "browser_sync", &alice, "off"]);
     assert!(r.code == 0 && r.out.starts_with("done alice(alice) 的浏览器在这台 Mac 上不自动同步："), "{} {}", r.out, r.err);
     assert!(said().contains("browser sync off alice(alice@example.com) |grant= |"), "{}", said());
@@ -1621,6 +1621,14 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "browser_backup_all"]);
     assert_eq!((r.code, r.out.trim()), (0, "done 备份好了 2 个账号的浏览器，1 个在云端也有了"), "{}", r.err);
     assert!(said().contains("browser backup --all claude:alice(alice@example.com) codex:bob@example.com |grant= |"), "{}", said());
+    relay::join_gap();
+    let r = g.run(&["manage", &pid, "browser_sync_now"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 2 个账号的浏览器和云端同步好了"), "{}", r.err);
+    assert!(
+        said().contains("browser sync now --all claude:alice(alice@example.com) codex:bob@example.com |grant= |"),
+        "{}",
+        said()
+    );
     relay::join_gap();
     let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
@@ -1758,10 +1766,15 @@ pub fn a_phone_manages_team_things(t: &mut Ctx, phone: &Phone) {
         assert!(b["hw"].is_null() && b["cfg"].is_null() && b["rev"].is_null() && b["own"].as_bool() == Some(false), "{acct}");
         // 没启用独立浏览器：没有能指定的机型和系统、没有内核；没有账号能指定，能选的那一份也不给
         assert!(b["pick"].is_null() && b["ker"].is_null() && st["browser_macs"].is_null(), "{acct}");
-        // 存不了云端：没有自动同步；那台电脑能一键备份（browser_all：手机照它给「所有账号的浏览器」那一页）
-        assert!(b["sync"].is_null() && st["browser_all"].as_bool() == Some(true), "{st}");
+        // 存不了云端：没有自动同步；那台电脑能一键备份（browser_all：手机照它给「所有账号的浏览器」那一页），备份、同步分开（browser_now）
+        assert!(
+            b["sync"].is_null() && st["browser_all"].as_bool() == Some(true) && st["browser_now"].as_bool() == Some(true),
+            "{st}"
+        );
+        // Team 给的、这台电脑是加入的（不是建 Team 的设备）：「全部备份」不备份它，只同步（owner 是 false）
+        assert_eq!(b["owner"].as_bool(), Some(false), "{acct}");
     } else {
-        assert!(b.is_null() && st["browser_all"].as_bool() == Some(false), "{st}");
+        assert!(b.is_null() && st["browser_all"].as_bool() == Some(false) && st["browser_now"].as_bool() == Some(false), "{st}");
     }
     // 这个 Team 没激活过浏览器服务：没有档位
     assert!(st["team"].as_obj().is_some() && st["team"]["plan"].is_null(), "{st}");

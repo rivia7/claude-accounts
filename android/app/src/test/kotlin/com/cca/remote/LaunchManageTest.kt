@@ -50,10 +50,12 @@ import com.cca.remote.ui.browserPickNote
 import com.cca.remote.ui.browserSize
 import com.cca.remote.ui.browserSyncHelp
 import com.cca.remote.ui.browserSyncNote
+import com.cca.remote.ui.browserSyncingAll
 import com.cca.remote.ui.browsersNote
 import com.cca.remote.ui.browsersSave
 import com.cca.remote.ui.browsersSummary
 import com.cca.remote.ui.browsersSyncAbout
+import com.cca.remote.ui.browsersSyncNow
 import com.cca.remote.ui.launchFailure
 import com.cca.remote.ui.launchUnreached
 import com.cca.remote.ui.manageDone
@@ -1049,6 +1051,11 @@ class LaunchManageTest {
             assertEquals("「" + p.name + "」：备份好了 2 个账号的浏览器，1 个在云端也有了", done("又备份好了"))
             assertTrue(Texts.browserBackedUp(browser("工作"), nowEpoch())!!.endsWith("，在云端"))
             assertTrue(Texts.browserBackedUp(browser("个人"), nowEpoch())!!.endsWith("，在电脑上"))
+            // 全部同步：开着自动同步的现在就和云端同步一遍，关着的不动；不用同意
+            assertTrue(model.state.value.status(p)!!.browserNow)
+            model.manage(ManageOp.BrowserSyncNow, p)
+            assertEquals("「" + p.name + "」：1 个账号的浏览器和云端同步好了；1 个在这台 Mac 上关了自动同步，没动", done("同步好了"))
+            assertNull("不用同意", model.state.value.manageAsk)
         }
     }
 
@@ -1066,6 +1073,7 @@ class LaunchManageTest {
             assertEquals(listOf(Texts.browserSyncHelp, Texts.browserSyncHelp), listOf(Texts.browsersSyncAbout(2, 2), Texts.browsersSyncAbout(0, 2)))
             assertTrue(Texts.browsersSyncAbout(0, 0).startsWith("还没有能存到云端的账号"))
             assertEquals(listOf("全部备份并同步", "全部备份"), listOf(Texts.browsersSave(true), Texts.browsersSave(false)))
+            assertEquals(listOf("全部同步", "正在同步…"), listOf(Texts.browsersSyncNow, Texts.browserSyncingAll))
             // 总览上打开的推进总览；在折合金额里点的推进折合金额，返回时回到那里
             model.setTab(AppTab.Overview)
             model.openBrowsers(p)

@@ -1212,6 +1212,8 @@ pub fn state_view(tool: &Tool, key: &str, env: &setup::Env) -> V {
         "from" => from,
         "cloud_synced_epoch" => cloud_epoch,
         "team_profile" => access.is_some(),
+        // 这台设备给它「全部备份」、往云端存自己点的备份（4.1.2 起）：不是 Team 给的、给它的 Team 是这台建的；成员、给了管理员身份的设备只同步
+        "owner" => access.as_ref().map_or_else(|| super::team::commercial::owns(tool, &email), |a| a.creator),
         "cloud" => if cloud.is_empty() { V::None } else { V::from(cloud) },
         // 用完自动存到云端、打开前换上新的：存得了云端的才有
         "sync" => if cloud == "save" { sync::state_view(&acc, rec.as_ref()) } else { V::None },

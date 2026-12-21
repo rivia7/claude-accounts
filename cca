@@ -4795,7 +4795,8 @@ browser_free() {   # browser_free 要做的事：拿着这个账号浏览器的�
 }
 browser_closed() { browser_free "$1" || FAIL_CODE="$BF_CODE" die "$BF_WHY"; }   # browser_closed 要做的事：同 browser_free，不行就停下
 
-browser_backup_one() {   # browser_backup_one 工具 账号的键（在子 shell 里跑）：先换上云端别的设备存的新一份，在本机备份，再存到云端（有云端备份、没关自动同步的）。
+browser_backup_one() {   # browser_backup_one 工具 账号的键（在子 shell 里跑）：先换上云端别的设备存的新一份，在本机备份，再在云端单独留一份（有云端备份、没关自动同步、
+	# 这台是建 Team 的设备的：别的设备只同步，py browser-sync store 说 member）。
 	# 给人看的写 stderr；stdout 一行：做成了的几样（local、cloud）和没做成的（open 是开着，bad 是别的），再是为什么
 	local out size="" got="" why="" said=""
 	use_tool "$1"
@@ -4815,17 +4816,19 @@ browser_backup_one() {   # browser_backup_one 工具 账号的键（在子 shell
 	out=$(py browser-sync store "$ACC_KEY" hand) || out="bad"$'\t'"没存到云端"
 	case "${out%%$'\t'*}" in
 		saved|same) got="$got cloud" said="${said:+${said}，}云端也有了" ;;
-		off|open) ;;
+		off|open|member) ;;
 		behind|logged_out|newer) said="${said:+${said}；}${out#*$'\t'}" ;;
 		*) got="$got bad" why="${why:+${why}；}${out#*$'\t'}" ;;
 	esac
 	if [ -n "$why" ]; then warn "${TOOL_LABEL} 账号「${ACC_NAME}」：${said:+${said}；}${why}"; else okay "${TOOL_LABEL} 账号「${ACC_NAME}」：${said}"; fi
 	printf '%s\t%s\n' "$got" "${ACC_NAME}${why:+：${why}}"
 }
-browser_backup_all() {   # cca browser backup --all [工具:账号表的键…]：这台 Mac 上三种工具用过浏览器的账号都备份、和云端同步一遍（docs/dev/browser.md「一键备份」；写了
-	# 账号的只做这几个：手机请的只有它看得到的）。一个不行的接着做别的，最后一起说
-	local tool key out got n=0 up=0 open=0 bad="" msg=""
+browser_backup_all() {   # cca browser backup --all [工具:账号表的键…]：这台 Mac 备份的账号（不是 Team 给的，或者给它的 Team 是这台建的：py browser-sync owned）
+	# 用过浏览器的都备份，有云端备份的也在云端单独留一份（docs/dev/browser.md「一键备份」；写了账号的只做这几个：手机请的只有它看得到的）。Team 给的、这台不是
+	# 建 Team 的设备的只同步（browser_sync_now）。一个不行的接着做别的，最后一起说
+	local tool key out got n=0 up=0 open=0 bad="" msg="" rows
 	mac_only "账号浏览器的资料（备份、恢复、导出、导入）"
+	rows=$(py browser-sync owned "$@")
 	while IFS=$'\t' read -r tool key; do
 		[ -n "$key" ] || continue
 		out=$( browser_backup_one "$tool" "$key" </dev/null )
@@ -4834,11 +4837,14 @@ browser_backup_all() {   # cca browser backup --all [工具:账号表的键…]�
 		[ "$got" = "${got/ cloud /}" ] || up=$((up + 1))
 		[ "$got" = "${got/ open /}" ] || open=$((open + 1))
 		[ "$got" = "${got/ bad /}" ] || bad="${bad:+${bad}；}${out#*$'\t'}"
-	done <<< "$(py browser-sync used "$@")"
+	done <<< "$rows"
 	[ "$n" -eq 0 ] || msg="备份好了 ${n} 个账号的浏览器"
 	[ "$up" -eq 0 ] || msg="${msg:+${msg}，}${up} 个在云端也有了"
 	[ "$open" -eq 0 ] || msg="${msg:+${msg}；}${open} 个的浏览器开着，退出以后再备份"
-	[ -n "$msg$bad" ] || msg="这台 Mac 上的账号都还没用过浏览器，没什么要备份的"
+	if [ -z "$msg$bad" ]; then
+		if [ -z "$rows" ] && [ -n "$(py browser-sync used "$@")" ]; then msg="用过浏览器的都是 Team 给的账号：它们由建 Team 的设备备份，这台 Mac 只和云端同步"
+		else msg="这台 Mac 上的账号都还没用过浏览器，没什么要备份的"; fi
+	fi
 	if [ -n "$bad" ]; then
 		fail_warn browser_backup_part "${msg:+${msg}。}没备份成的：${bad}"
 		return 1
@@ -4847,12 +4853,14 @@ browser_backup_all() {   # cca browser backup --all [工具:账号表的键…]�
 	gui_done browser_backup_all "$msg"
 }
 
-browser_sync_set() {   # cca browser sync [on|off] [账号] | on|off --all [工具:账号表的键…]：账号的浏览器在这台 Mac 上自动和云端同步没有（docs/dev/browser.md「自动同步」）
+browser_sync_set() {   # cca browser sync [on|off] [账号] | on|off --all [工具:账号表的键…] | now [账号 | --all [工具:账号表的键…]]：账号的浏览器在这台 Mac 上自动
+	# 和云端同步没有、现在就同步一遍（docs/dev/browser.md「自动同步」）
 	local to="" out msg
 	mac_only "账号专属的浏览器"
+	if [ "${1:-}" = now ]; then shift; browser_sync_now "$@"; return; fi
 	case "${1:-}" in on|off) to=$1; shift ;; esac
 	if [ -n "$to" ] && [ "${1:-}" = --all ]; then shift; browser_sync_all "$to" "$@"; return; fi
-	[ $# -le 1 ] || die "用法: ${CMD} browser sync [on|off] [账号 | --all]"
+	[ $# -le 1 ] || die "用法: ${CMD} browser sync [on|off] [账号 | --all] | now [账号 | --all]"
 	browser_account "${1:-}" || return 0
 	out=$(py browser-sync auto "$ACC_KEY" ${to:+"$to"}) || browser_fail "$out" "没改成"
 	case "$out" in
@@ -4862,6 +4870,63 @@ browser_sync_set() {   # cca browser sync [on|off] [账号] | on|off --all [工�
 	esac
 	if [ -n "$to" ]; then okay "$msg"; else info "$msg"; fi
 	gui_done browser_sync "$msg" "$ACC_KEY"
+}
+
+browser_sync_one() {   # browser_sync_one 工具 账号的键（在子 shell 里跑）：现在就和云端同步一遍：浏览器关着的先换上云端别的设备存的新一份，再把这台的存上去
+	# （自动的那一份，不单独留：py browser-sync store now）。给人看的写 stderr；stdout 一行：py 说的代号（saved、same、off、open、newer、behind、logged_out；
+	# 没做成的是 bad），再是「账号：为什么」
+	local out code
+	use_tool "$1"
+	eval "$(py env "$2")"
+	if browser_free "同步"; then
+		py browser-sync open "$ACC_KEY" hand | while IFS= read -r out; do info "$out"; done
+	fi
+	exec 9>&-   # 存上去不用占着它
+	out=$(py browser-sync store "$ACC_KEY" now) || out="bad"$'\t'"没同步成"
+	code=${out%%$'\t'*}
+	case "$code" in
+		saved|same|off|open|newer|behind|logged_out) ;;
+		*) code=bad ;;
+	esac
+	if [ "$code" = bad ]; then warn "${TOOL_LABEL} 账号「${ACC_NAME}」：${out#*$'\t'}"; else info "${TOOL_LABEL} 账号「${ACC_NAME}」：${out#*$'\t'}"; fi
+	printf '%s\t%s\n' "$code" "${ACC_NAME}：${out#*$'\t'}"
+}
+
+browser_sync_now() {   # cca browser sync now [账号 | --all [工具:账号表的键…]]：存得了云端的账号现在就和云端同步一遍（「全部同步」：每台设备都有，Team 给的也同步；
+	# 在云端单独留一份是「全部备份」：browser_backup_all）。在这台 Mac 上关了自动同步的不动。一个不行的接着做别的，最后一起说
+	local tool key out code rows n=0 open=0 later=0 off=0 bad="" msg=""
+	if [ "${1:-}" = --all ]; then
+		shift
+		rows=$(py browser-sync able "$@")
+	else
+		[ $# -le 1 ] || die "用法: ${CMD} browser sync now [账号 | --all]"
+		browser_account "${1:-}" || return 0
+		rows=$(py browser-sync able "${TOOL}:${ACC_KEY}")
+		[ -n "$rows" ] || FAIL_CODE=browser_no_cloud die "${ACC_NAME} 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才和云端同步"
+	fi
+	[ -n "$rows" ] || FAIL_CODE=browser_no_cloud die "没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才和云端同步"
+	while IFS=$'\t' read -r tool key; do
+		[ -n "$key" ] || continue
+		out=$( browser_sync_one "$tool" "$key" </dev/null )
+		code=${out%%$'\t'*}
+		case "$code" in
+			saved|same) n=$((n + 1)) ;;
+			open) open=$((open + 1)) ;;
+			newer|behind|logged_out) later=$((later + 1)) ;;
+			off) off=$((off + 1)) ;;
+			*) bad="${bad:+${bad}；}${out#*$'\t'}" ;;
+		esac
+	done <<< "$rows"
+	[ "$n" -eq 0 ] || msg="${n} 个账号的浏览器和云端同步好了"
+	[ "$open" -eq 0 ] || msg="${msg:+${msg}；}${open} 个的浏览器开着，退出以后自动存上去"
+	[ "$later" -eq 0 ] || msg="${msg:+${msg}；}${later} 个以别的设备存的那一份为准，下次打开时换上"
+	[ "$off" -eq 0 ] || msg="${msg:+${msg}；}${off} 个在这台 Mac 上关了自动同步，没动"
+	if [ -n "$bad" ]; then
+		fail_warn browser_sync_part "${msg:+${msg}。}没同步成的：${bad}"
+		return 1
+	fi
+	okay "$msg"
+	gui_done browser_sync_now "$msg"
 }
 
 browser_sync_all() {   # browser_sync_all on|off [工具:账号表的键…]：三种工具存得了云端的账号一起开、关
@@ -4884,7 +4949,7 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | setup [账号] | con
 	# 拿着启动锁确认它的 Chrome 关着、问口令和同意。backup 不交互；restore 要同意（browser_restore：图形界面、远程管理带着 CCA_GRANT 重跑）；
 	# export、import 要口令（图形界面里是提问会话）。名字不叫 cmd_browser：那是给工具当 BROWSER 的 _browser
 	local sub="${1:-}" color="" out id at size why n pruned auto file force="" use_pass="" b_mode="" b_team="" b_ver="" b_line="" ftool email alias made dev cookies expired refused want="" usage msg
-	usage="用法: ${CMD} browser [账号] | setup [账号] | config [账号] | config set [账号] [--model 机型] [--macos 版本] | config models | config team|own [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] [--passphrase] | import [账号] <文件> | push [账号] | pull [账号] [版本] | cloud [账号] | sync [on|off] [账号 | --all] | list | backup --all | kernel [status|install|update|rollback|auto]"
+	usage="用法: ${CMD} browser [账号] | setup [账号] | config [账号] | config set [账号] [--model 机型] [--macos 版本] | config models | config team|own [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] [--passphrase] | import [账号] <文件> | push [账号] | pull [账号] [版本] | cloud [账号] | sync [on|off] [账号 | --all] | sync now [账号 | --all] | list | backup --all | kernel [status|install|update|rollback|auto]"
 	case "$sub" in
 		kernel) shift; cmd_browser_kernel "$@"; return ;;
 		setup) shift; [ $# -le 1 ] || die "用法: ${CMD} browser setup [账号]"; cmd_browser_setup "$@"; return ;;
@@ -8916,7 +8981,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -12165,9 +12230,12 @@ EOF
                              经激活了浏览器服务的 Team 把资料加密存到云端 / 从云端换回来（只有拿到这个账号的设备解得开）
   cca browser sync [on|off] [账号 | --all]
                              和云端自动同步（有云端备份的默认开）：用完就存上去，打开前换上别的设备存的新一份；两台设备同时
-                             用了的，以管理员的设备为准。off 只关这台 Mac 上的这个账号（--all 是所有账号）
+                             用了的，以建 Team 的设备为准。off 只关这台 Mac 上的这个账号（--all 是所有账号）
+  cca browser sync now [账号 | --all]
+                             现在就和云端同步一遍（每台设备都能做）
   cca browser list | backup --all
-                             每个账号的浏览器是什么样的电脑、有没有备份和同步 / 一次都备份好，有云端备份的也和云端同步
+                             每个账号的浏览器是什么样的电脑、有没有备份和同步 / 这台备份的账号一次都备份好，有云端备份的也在云端
+                             留一份（Team 给的账号由建 Team 的设备备份，别的设备只同步）
   cca billing [账号]     用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
   cca cost hook [on|off]     Claude App 里的 Code 会话开始时记下它登录的账号（不开时折合金额认不出这些会话是谁的）：
                              在共享的 ~/.claude/settings.json 里加一条 SessionStart hook（会先问你）；off 去掉

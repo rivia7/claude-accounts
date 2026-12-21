@@ -490,7 +490,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                 ManageOp.BrowserBackupAll -> {
                     // 和真的 cca 一样：用过浏览器的账号各备份一份，开着自动同步的在云端也有了
                     val now = nowEpoch()
-                    val used = statusOf(peer)?.accounts.orEmpty().filter { it.browser?.used == true }
+                    val used = statusOf(peer)?.accounts.orEmpty().filter { it.browser?.used == true && it.browser?.backsUp == true }
                     if (used.isEmpty()) return ManageResult.Done("这台 Mac 上的账号都还没用过浏览器，没什么要备份的")
                     for (x in used) {
                         tweaks.browserBackups.getOrPut(x.id) { mutableListOf() } += DemoBrowserBackup(now, (x.browser?.backups?.firstOrNull()?.size ?: 1_000_000L) + 12_288)
@@ -499,6 +499,20 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     for (x in cloud) tweaks.browserClouds[x.id] = now
                     return ManageResult.Done(
                         "备份好了 " + used.size + " 个账号的浏览器" + (if (cloud.isEmpty()) "" else "，" + cloud.size + " 个在云端也有了"),
+                    )
+                }
+                ManageOp.BrowserSyncNow -> {
+                    // 和真的 cca 一样：存得了云端、开着自动同步的现在就和云端同步一遍，关着的不动；一个存得了的都没有回 browser_no_cloud
+                    val now = nowEpoch()
+                    val able = statusOf(peer)?.accounts.orEmpty().filter { it.browser?.sync != null }
+                    if (able.isEmpty()) return ManageResult.Refused("browser_no_cloud", "没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才和云端同步")
+                    val on = able.filter { it.browser?.sync?.on == true }
+                    for (x in on) tweaks.browserClouds[x.id] = now
+                    return ManageResult.Done(
+                        listOfNotNull(
+                            if (on.isEmpty()) null else on.size.toString() + " 个账号的浏览器和云端同步好了",
+                            if (on.size == able.size) null else (able.size - on.size).toString() + " 个在这台 Mac 上关了自动同步，没动",
+                        ).joinToString("；"),
                     )
                 }
                 // 看板、偏好表回的是数据，经 swarm

@@ -452,6 +452,8 @@ struct ResultCode: KnownValues {
     /// `cca browser sync on|off --all`）
     static let browserBackupAll = ResultCode(rawValue: "browser_backup_all")
     static let browserSync = ResultCode(rawValue: "browser_sync")
+    /// 「全部同步」：存得了云端的账号现在就和云端同步了一遍（`cca browser sync now --all`，cca 4.1.2 起）
+    static let browserSyncNow = ResultCode(rawValue: "browser_sync_now")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
@@ -459,7 +461,7 @@ struct ResultCode: KnownValues {
                                          .aliasReset, .teamDropped, .costHook, .costLine,
                                          .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,
-                                         .browserSetup, .browserConfig, .browserBackupAll, .browserSync]
+                                         .browserSetup, .browserConfig, .browserBackupAll, .browserSync, .browserSyncNow]
 }
 
 struct FailCode: KnownValues {
@@ -572,6 +574,8 @@ struct FailCode: KnownValues {
     static let browserConfigBad = FailCode(rawValue: "browser_config_bad")
     /// 「全部备份并同步」里有的账号没备份成（别的照样做完了）：message 说做好了几个、哪几个没成、为什么
     static let browserBackupPart = FailCode(rawValue: "browser_backup_part")
+    /// 「全部同步」里有的账号没同步成（别的照样做完了，cca 4.1.2 起）：message 说同步好了几个、哪几个没成、为什么
+    static let browserSyncPart = FailCode(rawValue: "browser_sync_part")
     /// 代理中转的测速没测成（`cca relay speedtest`，PROTOCOL 2.5）：连接被转到别处（路由器在做透明代理、开着 TUN）、连不上 Cloudflare……；message 是原因，
     /// 优选 IP 照旧
     static let relaySpeed = FailCode(rawValue: "relay_speed")
@@ -585,7 +589,7 @@ struct FailCode: KnownValues {
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
                                        .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserLicense, .browserSetup, .browserServiceOff, .browserDownload,
-                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserBackupPart, .relaySpeed]
+                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserBackupPart, .browserSyncPart, .relaySpeed]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。

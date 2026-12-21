@@ -1,5 +1,5 @@
-//! 账号浏览器的自动同步（docs/dev/browser.md「自动同步」）：用完就存到云端、打开以前换上别的设备存的新一份、两台同时用了的以管理员的设备为准、
-//! 登录状态不因为它丢、网关出什么事都不挡着打开。真的授权网关、真的 Team 服务器、两台「Mac」，辅助程序当黑盒跑。怎么判断的随机试在
+//! 账号浏览器的自动同步（docs/dev/browser.md「自动同步」）：用完就存到云端、打开以前换上别的设备存的新一份、两台同时用了的以建 Team 的设备为准、
+//! 登录状态不因为它丢、网关出什么事都不挡着打开；在云端单独留一份（备份）只有建 Team 的设备做，别的设备只同步。真的授权网关、真的 Team 服务器、两台「Mac」，辅助程序当黑盒跑。怎么判断的随机试在
 //! `cmd/browser/sync.rs` 的单元测试里，命令和打开浏览器的那一路在回归的 10h。
 
 use crate::browser_data::{jar_values, lines, Mac, ALICE, BOB};
@@ -30,6 +30,7 @@ pub const MODULE: Module = Module {
         case!(the_admin_list_is_sent_until_every_device_has_it),
         case!(nothing_keeps_the_browser_from_opening).needs(MAC),
         case!(by_hand_and_switched_off).needs(MAC),
+        case!(only_the_creators_device_backs_up).needs(MAC),
     ],
 };
 
@@ -275,20 +276,24 @@ fn the_admins_device_wins_when_both_were_in_use(t: &mut Ctx) {
     assert!(open(&p.member).contains("存成了备份"));
     assert_eq!(holds(&p.member), "admin-3");
 
-    // 管理员的设备不止一台：给了管理员身份的也算。名单跟着配置发下来
+    // 给了管理员身份的设备和成员一样：只以建 Team 的那台为准（配置里的 owner，4.1.2 起）。管理员的名单照样发，给以前的 cca 看
     let devs = || lines(&helper(&p.admin, &["team-devices", &p.tid], ""));
     let member = record_dev(&p.member, &p.tid);
     lines(&helper(&p.admin, &["team-admin", "add", &p.tid, &member], ""));
     devs();
     sync(&p.member, &p.tid);
     sync(&p.admin, &p.tid);
+    let doc = fsx::read_json(p.member.sb.cca.join("teams").join(&p.tid).join("doc.json"));
+    assert_eq!(owner(&doc["doc"]), Some(record_dev(&p.admin, &p.tid)), "建 Team 的那台");
+    assert!(lead(&doc["doc"]).is_some_and(|l| l.contains(&member)), "以前的 cca 照名单");
     visit(&p.member, "member-4");
     visit(&p.admin, "admin-4");
     assert_eq!(store(&p.admin).0, "saved");
     wrote(&p.member, &login("member-4"));
-    assert_eq!(store(&p.member).0, "saved", "都是管理员的设备：后用完的为准");
-    assert!(open(&p.admin).contains("换上了云端的新一份"));
-    assert_eq!(holds(&p.admin), "member-4");
+    assert_eq!(store(&p.member).0, "behind", "给了管理员身份的也让给建 Team 的那台");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "admin-4");
+    assert!(open(&p.admin).is_empty() && holds(&p.admin) == "admin-4");
 }
 
 /// 这台设备在 Team 里的编号
@@ -456,8 +461,8 @@ fn an_open_browser_is_still_one_use(t: &mut Ctx) {
     visit(&p.member, "member-1");
     used_ago(&p.member, 3 * 3600, 0);
     let running = Running::new(&p.member);
-    // 先自己点着存一次（一键备份），后面是每小时自动存的：网关两份都留着
-    assert_eq!(stored(&sync_cmd(&p.member, "store", &["hand"])).0, "saved");
+    // 先自己点着同步一次（「全部同步」），后面是每小时自动存的
+    assert_eq!(stored(&sync_cmd(&p.member, "store", &["now"])).0, "saved");
     // 开着的时候只动了站点存储，看时间的那几个文件都没动：开着就是在用，下一趟照样存上去
     let ls = p.member.live(BOB).join("Default/Local Storage/leveldb");
     std::fs::create_dir_all(&ls).expect("建 Local Storage");
@@ -547,7 +552,8 @@ fn an_old_team_learns_which_devices_are_the_admins(t: &mut Ctx) {
     let member = record_dev(&p.member, &p.tid);
     let sent = lead(&fsx::read_json(&file)["config"]).expect("发布时写上了名单");
     assert!(sent.len() == 1 && sent[0] != member, "建 Team 的那一台：{sent:?}");
-    as_in_4_1_0(&file);
+    assert_eq!(owner(&fsx::read_json(&file)["config"]).as_ref(), Some(&sent[0]), "也写上了建 Team 的那台");
+    as_before(&file, &["lead", "owner"], "4.1.0");
     // 成员的设备上什么都不做；管理员的设备升级以后，后台那一趟补发一次，成员同步以后认得出
     for m in [&p.member, &p.admin] {
         let r = helper(m, &["team-activate", "lead"], "");
@@ -556,7 +562,16 @@ fn an_old_team_learns_which_devices_are_the_admins(t: &mut Ctx) {
     assert_eq!(lead(&fsx::read_json(&file)["config"]).as_ref(), Some(&sent), "补发了");
     sync(&p.member, &p.tid);
     let doc = fsx::read_json(p.member.sb.cca.join("teams").join(&p.tid).join("doc.json"));
-    assert_eq!(lead(&doc["doc"]), Some(sent));
+    assert_eq!(lead(&doc["doc"]).as_ref(), Some(&sent));
+    assert_eq!(owner(&doc["doc"]).as_ref(), Some(&sent[0]));
+    // 4.1.1 发的：有名单，没有建 Team 的那台。一样补发一次
+    as_before(&file, &["owner"], "4.1.1");
+    let r = helper(&p.admin, &["team-activate", "lead"], "");
+    assert!(r.code == 0 && r.out.is_empty(), "{r:?}");
+    assert_eq!(owner(&fsx::read_json(&file)["config"]).as_ref(), Some(&sent[0]), "补发了");
+    sync(&p.member, &p.tid);
+    let doc = fsx::read_json(p.member.sb.cca.join("teams").join(&p.tid).join("doc.json"));
+    assert_eq!(owner(&doc["doc"]).as_ref(), Some(&sent[0]));
     // 发过了的不再发
     let when = || std::fs::metadata(&file).and_then(|m| m.modified()).expect("admin.json 的时间");
     let before = when();
@@ -570,15 +585,23 @@ fn lead(config: &Value) -> Option<Vec<String>> {
     Some(l.iter().map(|d| d.str().to_string()).collect())
 }
 
-/// 4.1.0 发的配置：里面还没有管理员的设备的名单，各台拿到的那一份也没有
-fn as_in_4_1_0(file: &Path) {
+/// 配置里建 Team 的那台（4.1.2 起）
+fn owner(config: &Value) -> Option<String> {
+    config["browser_service"].get("owner").and_then(Value::as_str).map(String::from)
+}
+
+/// 以前的 cca 发的配置：4.1.0 的里面还没有管理员的设备的名单（`lead`），4.1.1 的还没有建 Team 的那台（`owner`），各台拿到的那一份也没有
+fn as_before(file: &Path, keys: &[&str], sha: &str) {
     let mut a = fsx::read_json(file);
     let o = a.as_obj_mut().expect("admin.json");
     let bs = o.get_mut("config").and_then(Value::as_obj_mut).and_then(|c| c.get_mut("browser_service"));
-    bs.and_then(Value::as_obj_mut).expect("浏览器服务").remove("lead");
+    let bs = bs.and_then(Value::as_obj_mut).expect("浏览器服务");
+    for k in keys {
+        bs.remove(k);
+    }
     let devs = o.get_mut("devices").and_then(Value::as_obj_mut).expect("设备");
     for id in devs.keys().map(String::from).collect::<Vec<_>>() {
-        devs.get_mut(&id).and_then(Value::as_obj_mut).expect("一台设备").insert("sha", "4.1.0");
+        devs.get_mut(&id).and_then(Value::as_obj_mut).expect("一台设备").insert("sha", sha);
     }
     fsx::write_mode(file, json::dumps(&a, &Style::pretty()), 0o600);
 }
@@ -589,8 +612,8 @@ fn the_admin_list_is_sent_until_every_device_has_it(t: &mut Ctx) {
     let teams = p.admin.sb.cca.join("teams");
     let file = teams.join(&p.tid).join("admin.json");
     let sent = lead(&fsx::read_json(&file)["config"]).expect("发布时写上了名单");
-    as_in_4_1_0(&file);
-    let due = || lead(&fsx::read_json(&file)["config"]).is_none();
+    as_before(&file, &["lead", "owner"], "4.1.0");
+    let due = || lead(&fsx::read_json(&file)["config"]).is_none() || owner(&fsx::read_json(&file)["config"]).is_none();
     // 服务器没收（503）、回的不是它的回答（200，但没说存上了哪几台）
     for code in [503, 200] {
         p.admin.in_front_of(1, code, "/v1/team_put");
@@ -680,38 +703,39 @@ fn by_hand_and_switched_off(t: &mut Ctx) {
     let p = Pair::new(t);
     p.both_have("base");
     let auto = |m: &Mac, to: &[&str]| sync_cmd(m, "auto", to).trim_end().to_string();
-    assert_eq!((auto(&p.member, &[]).as_str(), auto(&p.member, &["off"]).as_str()), ("on", "off"));
-    assert!(!shown(&p.member)["auto"].bool());
-    // 关了的：用完不存，打开也不换；自己点的照样存
-    let r = prepare(&p.member, BOB);
+    assert_eq!((auto(&p.admin, &[]).as_str(), auto(&p.admin, &["off"]).as_str()), ("on", "off"));
+    assert!(!shown(&p.admin)["auto"].bool());
+    // 关了的：用完不存，打开也不换；自己点的照样存（在云端单独留一份是建 Team 的设备的事：only_the_creators_device_backs_up）
+    let r = prepare(&p.admin, BOB);
     assert!(r.code == 0 && !r.out.contains("B_SYNC"), "{r:?}");
-    wrote(&p.member, &login("alone"));
-    assert_eq!(store(&p.member).0, "off");
-    visit(&p.admin, "admin-1");
-    assert_eq!(store(&p.admin).0, "saved");
-    assert!(open(&p.member).is_empty() && holds(&p.member) == "alone");
+    wrote(&p.admin, &login("alone"));
+    assert_eq!(store(&p.admin).0, "off");
+    visit(&p.member, "member-1");
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(open(&p.admin).is_empty() && holds(&p.admin) == "alone");
     let rows = |m: &Mac, what: &[&str]| lines(&helper(m, &[&["browser-sync"], what].concat(), ""));
     let bob = key(&p.member, BOB);
-    assert_eq!(sync_cmd(&p.member, "store", &["hand"]).split('\t').next(), Some("off"), "一键备份也不碰它的云端");
+    assert_eq!(sync_cmd(&p.admin, "store", &["hand"]).split('\t').next(), Some("off"), "一键备份也不碰它的云端");
+    assert_eq!(sync_cmd(&p.admin, "store", &["now"]).split('\t').next(), Some("off"), "一键同步也是");
     assert!(rows(&p.member, &["able"]) == [format!("claude\t{bob}")] && rows(&p.member, &["used"]) == [format!("claude\t{bob}")]);
     assert_eq!(rows(&p.admin, &["able"]).len(), 2, "alice 没用过，也能开关");
     let only = format!("claude:{}", key(&p.admin, ALICE));
     assert_eq!(rows(&p.admin, &["able", &only, "codex:x"]), [only.replacen(':', "\t", 1)], "只看写了的这几个");
     assert!(rows(&p.admin, &["used", &only]).is_empty());
-    lines(&p.member.run(&["push", &key(&p.member, BOB)], ""));
+    lines(&p.admin.run(&["push", &key(&p.admin, BOB)], ""));
     assert!(!p.index()[0]["auto"].bool(), "自己存的那一份不算自动的：以后自动存的不替换它");
-    assert!(open(&p.admin).contains("换上了云端的新一份"));
-    assert_eq!(holds(&p.admin), "alone");
-    assert_eq!(auto(&p.member, &["on"]), "on");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "alone");
+    assert_eq!(auto(&p.admin, &["on"]), "on");
 
     // 自己取回以前的一份：这台从此以它为准，用完存上去，别的设备跟着
-    let old = p.index().into_iter().find(|v| v["auto"].bool()).expect("管理员自动存的那一份")["version"].str().to_string();
-    lines(&p.member.run(&["pull", &key(&p.member, BOB), &old], ""));
-    assert_eq!(holds(&p.member), "admin-1");
-    assert!(shown(&p.member)["pending"].bool());
-    assert_eq!(store(&p.member).0, "saved");
-    assert!(open(&p.admin).contains("换上了云端的新一份"));
-    assert_eq!(holds(&p.admin), "admin-1");
+    let old = p.index().into_iter().find(|v| v["auto"].bool()).expect("成员自动存的那一份")["version"].str().to_string();
+    lines(&p.admin.run(&["pull", &key(&p.admin, BOB), &old], ""));
+    assert_eq!(holds(&p.admin), "member-1");
+    assert!(shown(&p.admin)["pending"].bool());
+    assert_eq!(store(&p.admin).0, "saved");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "member-1");
 
     // 没有云端备份的账号：什么都不做，开关也没有
     let k = key(&p.admin, ALICE);
@@ -735,4 +759,44 @@ fn by_hand_and_switched_off(t: &mut Ctx) {
     for want in ["Claude", "macOS", "自动同步开着", "没有装 Google Chrome", "这台 Mac 上没有备份"] {
         assert!(list.contains(want), "{want}：{list}");
     }
+}
+
+/// 备份和同步分开（4.1.2 起，维护者 2026-12-21 定的）：在云端单独留一份（「存到云端」「全部备份」）只有建 Team 的设备做，成员、给了管理员身份的
+/// 设备只同步（「全部同步」存的是自动的那一份）；本机的备份、从云端恢复每台都有
+fn only_the_creators_device_backs_up(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    let bob = key(&p.member, BOB);
+    let rows = |m: &Mac, what: &str| lines(&helper(m, &["browser-sync", what], ""));
+    let owns = |m: &Mac| seen(m, BOB)["browser"]["owner"].bool();
+    assert!(owns(&p.admin) && !owns(&p.member), "App 看到的：成员的设备上 bob 不由这台备份");
+    assert!(rows(&p.member, "owned").is_empty(), "Team 给的：由建 Team 的设备备份");
+    assert_eq!(rows(&p.member, "used"), [format!("claude\t{bob}")]);
+    assert_eq!(rows(&p.admin, "owned"), [format!("claude\t{}", key(&p.admin, BOB))]);
+
+    // 成员的：「全部备份」不往云端存，自己点的存到云端不让存；「全部同步」存的是自动的那一份
+    visit(&p.member, "member-1");
+    let n = p.index().len();
+    assert_eq!(stored(&sync_cmd(&p.member, "store", &["hand"])).0, "member");
+    let r = p.member.run(&["push", &bob], "");
+    assert!(r.code != 0 && r.out.starts_with("team_owner\t"), "{r:?}");
+    assert_eq!(p.index().len(), n, "云端没多出一份");
+    assert_eq!(stored(&sync_cmd(&p.member, "store", &["now"])).0, "saved");
+    assert!(p.index().len() == n + 1 && p.index()[0]["auto"].bool(), "自动的那一份");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "member-1");
+
+    // 给了管理员身份的也一样
+    let member = record_dev(&p.member, &p.tid);
+    lines(&helper(&p.admin, &["team-admin", "add", &p.tid, &member], ""));
+    lines(&helper(&p.admin, &["team-devices", &p.tid], ""));
+    sync(&p.member, &p.tid);
+    assert!(!owns(&p.member) && rows(&p.member, "owned").is_empty());
+    visit(&p.member, "member-2");
+    assert_eq!(stored(&sync_cmd(&p.member, "store", &["hand"])).0, "member");
+
+    // 建 Team 的：单独留一份，以后自动存的不替换它
+    visit(&p.admin, "admin-1");
+    assert_eq!(stored(&sync_cmd(&p.admin, "store", &["hand"])).0, "saved");
+    assert!(!p.index()[0]["auto"].bool(), "单独留着的");
 }

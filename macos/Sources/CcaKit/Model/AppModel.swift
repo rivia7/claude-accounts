@@ -1785,16 +1785,22 @@ final class AppModel {
         }
     }
 
-    /// 正在「全部备份并同步」
+    /// 正在「全部备份」（旧版 cca 的「全部备份并同步」）、「全部同步」
     private(set) var browserSavingAll = false
+    private(set) var browserSyncingAll = false
 
-    /// 这个账号的浏览器现在先别动（「浏览器」一节、那一页的行照它灰掉按钮）：正在备份、恢复、换配置、一起备份，或者这个账号正在打开、登录，开着提问会话
-    func browserBusy(_ a: Account) -> Bool { browserWorking[a.ref] != nil || browserSavingAll || activity(a.ref) != nil || flow != nil }
+    /// cca 把「全部同步」和「全部备份」分开（`hello.browser_sync_now`，4.1.2 起）：「全部备份」只做这台 Mac 管的账号（`browser.owner`）
+    var browserSyncNowAvailable: Bool { hello?.browserSyncNow == 1 }
 
-    /// 「全部备份并同步」（`cca browser backup --all`）：用过浏览器的账号一个个换上云端更新的、在这台 Mac 上备份、存到云端，浏览器开着的跳过；不用同意，
-    /// 做完提示 cca 说的（有没备份成的弹窗说是哪几个、为什么）
+    /// 这个账号的浏览器现在先别动（「浏览器」一节、那一页的行照它灰掉按钮）：正在备份、恢复、换配置、一起备份、一起同步，或者这个账号正在打开、登录，开着提问会话
+    func browserBusy(_ a: Account) -> Bool {
+        browserWorking[a.ref] != nil || browserSavingAll || browserSyncingAll || activity(a.ref) != nil || flow != nil
+    }
+
+    /// 「全部备份」（`cca browser backup --all`）：用过浏览器的账号（新的 cca 只做这台 Mac 管的）一个个换上云端更新的、在这台 Mac 上备份、在云端也存一份，
+    /// 浏览器开着的跳过；不用同意，做完提示 cca 说的（有没备份成的弹窗说是哪几个、为什么）
     func browserBackupAll() {
-        guard phase == .ready, browsersAvailable, let client, !browserSavingAll, browserWorking.isEmpty else { return }
+        guard phase == .ready, browsersAvailable, let client, !browserSavingAll, !browserSyncingAll, browserWorking.isEmpty else { return }
         browserSavingAll = true
         let prompter = hooks.prompter
         Task { [weak self] in
@@ -1803,6 +1809,21 @@ final class AppModel {
             self.finish(r, failureTitle: "有的账号没备份成", success: nonEmpty(r.resultEvent?.message) ?? "都备份好了")
             await self.loadState()
             self.browserSavingAll = false
+        }
+    }
+
+    /// 「全部同步」（`cca browser sync now --all`，要 `hello.browser_sync_now`）：存得了云端的账号现在就和云端同步一遍，每台设备都有（在云端单独留一份是
+    /// 「全部备份」，只有建 Team 的设备做）；不用同意，做完提示 cca 说的（有没同步成的弹窗说是哪几个、为什么）
+    func browserSyncNow() {
+        guard phase == .ready, browsersAvailable, browserSyncNowAvailable, let client, !browserSavingAll, !browserSyncingAll, browserWorking.isEmpty else { return }
+        browserSyncingAll = true
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserSyncNow, prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "有的账号没同步成", success: nonEmpty(r.resultEvent?.message) ?? "都同步好了")
+            await self.loadState()
+            self.browserSyncingAll = false
         }
     }
 

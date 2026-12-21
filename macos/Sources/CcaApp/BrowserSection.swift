@@ -119,7 +119,8 @@ struct BrowserMenu: View {
             }
             if let cloud = b?.cloud {
                 Divider()
-                if cloud == .save {
+                // 在云端单独留一份：只有这台 Mac 管的账号（Team 给的由建 Team 的设备存，别的设备只同步）
+                if cloud == .save, b?.backsUp != false {
                     Button("存到云端", systemImage: "icloud.and.arrow.up") { model.browserPush(a.ref) }
                         .disabled(!used)
                 }

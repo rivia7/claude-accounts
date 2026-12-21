@@ -1252,8 +1252,8 @@ class AppModel(
                 is ManageResult.Refused -> {
                     // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
                     if (r.code in MANAGE_STALE) refresh()
-                    // 一键备份有没备份成的：别的账号备份好了，等电脑放上来
-                    if (r.code == "browser_backup_part") followUp(2_000, 8_000)
+                    // 一键备份、全部同步有没做成的：别的账号做好了，等电脑放上来
+                    if (r.code == "browser_backup_part" || r.code == "browser_sync_part") followUp(2_000, 8_000)
                     showToast(Texts.manageFailure(op, r.code, r.text), Toast.Style.Warning)
                 }
                 is ManageResult.Failed -> {

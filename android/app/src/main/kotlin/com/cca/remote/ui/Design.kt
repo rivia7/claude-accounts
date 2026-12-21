@@ -312,17 +312,28 @@ fun Tile(title: String, glyph: Glyph, content: @Composable () -> Unit) {
     }
 }
 
-/** 页面上的主按钮（iOS 的 glassButton(prominent: true)、controlSize(.large)）：整行宽的胶囊。enabled 是 false 时灰着；busy：前面转圈，点不了 */
+/**
+ * 页面上的主按钮（iOS 的 glassButton(prominent: true)、controlSize(.large)）：整行宽的胶囊。enabled 是 false 时灰着；busy：前面转圈，点不了；
+ * prominent 是 false 时是旁边那个次要的（iOS 的 glassButton(prominent: false)：浅色底、强调色的字）
+ */
 @Composable
-fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, glyph: Glyph? = null, enabled: Boolean = true, busy: Boolean = false) {
+fun BigButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    glyph: Glyph? = null,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    prominent: Boolean = true,
+) {
     Button(
         onClick = onClick,
         enabled = enabled && !busy,
         modifier = modifier.fillMaxWidth().height(50.dp),
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
-            containerColor = palette.accent,
-            contentColor = Color.White,
+            containerColor = if (prominent) palette.accent else palette.accent.copy(alpha = 0.13f),
+            contentColor = if (prominent) Color.White else palette.accent,
             disabledContainerColor = palette.chip,
             disabledContentColor = palette.tertiary,
         ),

@@ -722,8 +722,10 @@ internal fun browserChecks(macc: String) {
     check(
         sync(mapOf("on" to true, "why" to " 连不上…\b")) == AccountBrowser(sync = AccountBrowser.Sync(true, "连不上…")) &&
             sync(mapOf("on" to false, "why" to "")) == AccountBrowser(sync = AccountBrowser.Sync(false)) &&
-            sync(mapOf("on" to 1L)) == AccountBrowser() && sync(mapOf("why" to "x")) == AccountBrowser() && sync(true) == AccountBrowser(),
-        "账号的 browser：和云端自动同步开没开、上次为什么没存上（清理过；没说开没开的、样子不对的当没有）",
+            sync(mapOf("on" to 1L)) == AccountBrowser() && sync(mapOf("why" to "x")) == AccountBrowser() && sync(true) == AccountBrowser() &&
+            row(mapOf("owner" to false))?.browser == AccountBrowser(backsUp = false) && row(mapOf("owner" to true))?.browser == AccountBrowser() &&
+            row(mapOf("owner" to 0L))?.browser == AccountBrowser(),
+        "账号的 browser：和云端自动同步开没开、上次为什么没存上（清理过；没说开没开的、样子不对的当没有），电脑给不给它备份（owner：没说、样子不对的算给）",
     )
     macsChecks()
 }
@@ -766,9 +768,15 @@ private fun macsChecks() {
         if (x != null) j["browser_all"] = x
         return HostStatus.fromJson(j, 0.0, 1.0)?.browserAll
     }
+    fun syncNow(x: Any?): Boolean? {
+        val j = hashMapOf<String, Any?>("v" to 1L, "machine" to "m", "accounts" to emptyList<Any?>(), "at" to 1L)
+        if (x != null) j["browser_now"] = x
+        return HostStatus.fromJson(j, 0.0, 1.0)?.browserNow
+    }
     check(
-        all(true) == true && all(false) == false && all(1L) == false && all(null) == false,
-        "那台电脑能一键备份、一起开关自动同步（browser_all）：旧版的宿主不给是 false",
+        all(true) == true && all(false) == false && all(1L) == false && all(null) == false &&
+            syncNow(true) == true && syncNow(false) == false && syncNow(1L) == false && syncNow(null) == false,
+        "那台电脑能一键备份、一起开关自动同步（browser_all），备份、同步分开（browser_now）：旧版的宿主不给是 false",
     )
 }
 

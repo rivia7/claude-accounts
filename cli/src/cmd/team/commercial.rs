@@ -718,8 +718,12 @@ pub fn doc_browser_problems(doc: &Dict) -> Vec<String> {
     out
 }
 
-/// `browser_service` 里管理员的设备的名单（在 Team 里的编号）：跟着配置发给每台设备
+/// `browser_service` 里管理员的设备的名单（在 Team 里的编号）：跟着配置发给每台设备。4.1.2 起的 cca 先看 [`OWNER`]，以前的只认它
 const LEAD: &str = "lead";
+
+/// `browser_service` 里建 Team 的那台设备（在 Team 里的编号，4.1.2 起）：两台设备同时用了一个账号的浏览器时只有它的为准，给了管理员身份的
+/// 和成员一样（维护者 2026-12-21 定的）。以前的 cca 不认它，发布时原样留着
+const OWNER: &str = "owner";
 
 /// 管理员的设备：建 Team 的那台（n 是 0）和给了管理员身份的
 fn lead_of(a: &Dict) -> V {
@@ -732,24 +736,35 @@ fn lead_of(a: &Dict) -> V {
     V::List(str_list(&out))
 }
 
-/// 名单还没写进配置、管理员换过了：要发布一次
-pub fn lead_due(a: &Dict) -> bool {
-    let bs = a.dict("config").and_then(|c| c.dict("browser_service"));
-    bs.is_some_and(|b| !b.get(LEAD).is_some_and(|l| l.py_eq(&lead_of(a))))
+/// 建 Team 的那台（n 是 0）；还没登记好的是 None
+fn owner_of(a: &Dict) -> Option<V> {
+    let devs = a.dict("devices").unwrap_or_default();
+    let first = |d: &V| d.as_dict().and_then(|d| d.get("n")).and_then(|n| n.as_int()) == Some(0);
+    devs.items().iter().find(|(_, d)| first(d)).map(|(dev, _)| V::from(dev.to_string().as_str()))
 }
 
-/// 发布以前配置里的名单（还没写进去的是 None）：这一次没发到每台设备时由 [`lead_back`] 放回去，`lead_due` 下一趟还算没发过
-pub fn lead_held(a: &Dict) -> Option<V> {
-    a.dict("config").and_then(|c| c.dict("browser_service")).and_then(|b| b.get(LEAD))
+/// 名单、建 Team 的那台还没写进配置，或者换过了：要发布一次
+pub fn lead_due(a: &Dict) -> bool {
+    let bs = a.dict("config").and_then(|c| c.dict("browser_service"));
+    let same = |b: &Dict, k: &str, v: &V| b.get(k).is_some_and(|x| x.py_eq(v));
+    bs.is_some_and(|b| !same(&b, LEAD, &lead_of(a)) || owner_of(a).is_some_and(|o| !same(&b, OWNER, &o)))
+}
+
+/// 发布以前配置里的名单和建 Team 的那台（还没写进去的是 None）：这一次没发到每台设备时由 [`lead_back`] 放回去，`lead_due` 下一趟还算没发过
+pub fn lead_held(a: &Dict) -> [Option<V>; 2] {
+    let bs = a.dict("config").and_then(|c| c.dict("browser_service"));
+    [LEAD, OWNER].map(|k| bs.as_ref().and_then(|b| b.get(k)))
 }
 
 /// 放回 [`lead_held`] 记下的那一份
-pub fn lead_back(a: &Dict, held: Option<V>) {
+pub fn lead_back(a: &Dict, held: [Option<V>; 2]) {
     if let Some(bs) = a.dict("config").and_then(|c| c.dict("browser_service")) {
-        match held {
-            Some(v) => bs.set(LEAD, v),
-            None => {
-                bs.pop(LEAD);
+        for (k, v) in [LEAD, OWNER].into_iter().zip(held) {
+            match v {
+                Some(v) => bs.set(k, v),
+                None => {
+                    bs.pop(k);
+                }
             }
         }
     }
@@ -759,6 +774,9 @@ pub fn lead_back(a: &Dict, held: Option<V>) {
 pub fn ensure_device_seats(t: &Team, a: &Dict, signer: &Signer) -> R<()> {
     let Some(bs) = a.dict("config").and_then(|c| c.dict("browser_service")) else { return Ok(()) };
     bs.set(LEAD, lead_of(a));
+    if let Some(o) = owner_of(a) {
+        bs.set(OWNER, o);
+    }
     let epoch = a.get("admins_epoch").and_then(|e| e.as_int()).unwrap_or(0);
     let devs = a.dict("devices").unwrap_or_default();
     for (dev_id, row) in devs.items() {
@@ -1098,14 +1116,22 @@ pub struct AccountBrowserAccess {
     pub seat: Option<MemberSeat>,
     /// 这台设备管得了这个 Team
     pub admin: bool,
-    /// 管理员的设备（在 Team 里的编号）：两台设备同时用了这个账号的浏览器时以它们的为准（browser/sync.rs）
+    /// 这台设备是建 Team 的那台：只有它往云端存自己点的备份、「全部备份」（4.1.2 起）
+    pub creator: bool,
+    /// 以前的管理员发的名单（在 Team 里的编号）：配置里还没有 [`Self::owner`] 时照它（browser/sync.rs）
     pub lead: Vec<String>,
+    /// 建 Team 的那台（在 Team 里的编号，4.1.2 起的管理员发的）：两台设备同时用了这个账号的浏览器时只有它的为准
+    pub owner: Option<String>,
 }
 
 impl AccountBrowserAccess {
-    /// 这台设备是不是管理员的。管理员的 cca 还没发布过名单的（旧的）只知道自己是不是
+    /// 两台设备同时用了这个账号的浏览器时以这台（在 Team 里的编号）的为准：建 Team 的那台（`browser_service.owner`，4.1.2 起）。
+    /// 4.1.2 以前的管理员发的配置里没有它：照以前，名单里的管理员的设备都算；名单也没发过的只知道自己是不是
     pub fn leads(&self, dev: &str) -> bool {
-        self.lead.iter().any(|d| d == dev) || (self.admin && self.seat.as_ref().is_some_and(|s| s.dev == dev))
+        match &self.owner {
+            Some(o) => o == dev,
+            None => self.lead.iter().any(|d| d == dev) || (self.admin && self.seat.as_ref().is_some_and(|s| s.dev == dev)),
+        }
     }
 }
 
@@ -1122,6 +1148,15 @@ pub fn find_in<'a>(views: &'a [TeamBrowserView], tool: &Tool, email: &str) -> Op
     views
         .iter()
         .find(|v| !v.team.attached() && v.doc.dict("accounts").and_then(|a| a.dict(tool.name)).is_some_and(|m| m.has(&norm)))
+}
+
+/// 这台设备给这个账号「全部备份」、往云端存自己点的备份（4.1.2 起，维护者 2026-12-21 定的）：不是 Team 给的，或者给它的 Team 是这台建的。
+/// 成员、给了管理员身份的设备只同步。给它的 Team 读不出来的（刚退出）照不是 Team 给的
+pub fn owns(tool: &Tool, email: &str) -> bool {
+    match policy_sources(tool).str(&email.trim().to_lowercase()) {
+        Some(tid) => load_team(&tid).is_none_or(|t| t.role == Role::Admin),
+        None => true,
+    }
 }
 
 /// 激活了浏览器服务的 Team，照加入的先后
@@ -1285,12 +1320,14 @@ pub fn resolve_in(views: &[TeamBrowserView], tool: &Tool, email: &str) -> Result
         roster: view.roster.clone(),
         seat: view.seat.clone(),
         admin,
+        creator: view.team.role == Role::Admin,
         lead: view
             .doc
             .dict("browser_service")
             .and_then(|b| b.list(LEAD))
             .map(|l| l.items().iter().filter_map(|x| x.as_str().map(String::from)).collect())
             .unwrap_or_default(),
+        owner: view.doc.dict("browser_service").and_then(|b| b.str(OWNER)).map(|s| s.to_string()),
     }))
 }
 

@@ -2,7 +2,8 @@ import SwiftUI
 
 /// 「浏览器」（侧栏；cca 会自动同步、有账号能用专属浏览器时才有这一页）：这台 Mac 上每个账号的浏览器放在一起看：网站看到的是什么样的电脑（机型、芯片、macOS 版本）、
 /// 上次备份和自动同步。Claude、ChatGPT、Gemini 各一组，一个账号一行；机型和系统、自动同步各改各的，别的操作和账号页「浏览器」一节是同一个「更多」（BrowserMenu）。
-/// 页头「全部备份并同步」把用过浏览器的账号一次备份完（浏览器开着的 cca 跳过、说一声）；「自动同步」那张卡片一起开、一起关。
+/// 页头「全部同步」请 cca 把存得了云端的账号现在就同步一遍（每台设备都有），「全部备份」把这台 Mac 管的账号一次备份完（Team 给的由建 Team 的设备备份，浏览器开着的
+/// cca 跳过、说一声；旧版 cca 是一个「全部备份并同步」）；「自动同步」那张卡片一起开、一起关。
 struct BrowsersPage: View {
     @Environment(AppModel.self) private var model
 
@@ -12,8 +13,8 @@ struct BrowsersPage: View {
                 let accounts = model.browserAccounts
                 VStack(alignment: .leading, spacing: 22) {
                     ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .center) { heading(accounts); Spacer(minLength: 20); saveButton(accounts) }
-                        VStack(alignment: .leading, spacing: 14) { heading(accounts); saveButton(accounts) }
+                        HStack(alignment: .center) { heading(accounts); Spacer(minLength: 20); actions(accounts) }
+                        VStack(alignment: .leading, spacing: 14) { heading(accounts); actions(accounts) }
                     }
                     if !accounts.isEmpty {
                         BrowsersSyncCard(accounts: accounts.filter { $0.browser?.sync != nil })
@@ -37,13 +38,48 @@ struct BrowsersPage: View {
         }
     }
 
+    /// 页头的按钮：「全部备份」（这台 Mac 管的账号有的时候）、「全部同步」（有存得了云端的账号的时候）；旧版 cca 只有「全部备份并同步」
+    @ViewBuilder private func actions(_ accounts: [Account]) -> some View {
+        if model.browserSyncNowAvailable {
+            let mine = accounts.filter { $0.browser?.backsUp == true }
+            let synced = accounts.filter { $0.browser?.sync != nil }
+            HStack(spacing: 10) {
+                if !mine.isEmpty { backupButton(mine, prominent: synced.isEmpty) }
+                if !synced.isEmpty { syncButton(synced) }
+            }
+        } else {
+            saveButton(accounts)
+        }
+    }
+
+    private var idle: Bool { model.phase == .ready && !model.browserSavingAll && !model.browserSyncingAll && model.browserWorking.isEmpty }
+
     private func saveButton(_ accounts: [Account]) -> some View {
         let cloud = accounts.contains { $0.browser?.sync?.auto == true }
         return SectionAction(model.browserSavingAll ? Texts.browserSavingAll : Texts.browsersSave(cloud), systemImage: "externaldrive.badge.checkmark", prominent: true) {
             model.browserBackupAll()
         }
-        .disabled(model.phase != .ready || model.browserSavingAll || !model.browserWorking.isEmpty || !accounts.contains { $0.browser?.used == true })
+        .disabled(!idle || !accounts.contains { $0.browser?.used == true })
         .help("用过浏览器的账号都在这台 Mac 上备份一份" + (cloud ? "，开着自动同步的再和云端同步" : "") + "。浏览器开着的先跳过")
+    }
+
+    /// 「全部备份」：这台 Mac 管的账号（mine）
+    private func backupButton(_ mine: [Account], prominent: Bool) -> some View {
+        let cloud = mine.contains { $0.browser?.sync?.auto == true }
+        return SectionAction(model.browserSavingAll ? Texts.browserBackingUp : Texts.browsersSave(false), systemImage: "externaldrive.badge.checkmark", prominent: prominent) {
+            model.browserBackupAll()
+        }
+        .disabled(!idle || !mine.contains { $0.browser?.used == true })
+        .help(Texts.browsersBackupHelp(cloud))
+    }
+
+    /// 「全部同步」：存得了云端的账号（synced）；都关了自动同步的灰着
+    private func syncButton(_ synced: [Account]) -> some View {
+        SectionAction(model.browserSyncingAll ? Texts.browserSyncingAll : Texts.browsersSyncNow, systemImage: "arrow.triangle.2.circlepath.icloud", prominent: true) {
+            model.browserSyncNow()
+        }
+        .disabled(!idle || model.browserSyncAllPending != nil || !synced.contains { model.browserSyncAuto($0) })
+        .help(Texts.browsersSyncNowHelp)
     }
 }
 

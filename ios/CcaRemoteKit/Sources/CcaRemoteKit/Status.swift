@@ -659,6 +659,8 @@ public struct AccountBrowser: Sendable, Equatable {
     public let kernel: Kernel?
     /// 和云端自动同步（`sync`，cca 4.1.1 起：ManageOp.browserSync）；存不了云端的（用 Google Chrome、套餐里没有云端备份）、旧版的宿主是 nil
     public let sync: Sync?
+    /// 那台电脑给它备份（「全部备份」，cca 4.1.2 起）：Team 给的、那台电脑不是建 Team 的设备的是 false（`owner`），它只同步；旧版的宿主不给是 true
+    public let backsUp: Bool
     /// 建的时候（Unix 秒）、在哪台设备上建的
     public let createdEpoch: Double?
     public let cloudEpoch: Double?
@@ -675,8 +677,9 @@ public struct AccountBrowser: Sendable, Equatable {
     static let backupsMax = 8
 
     public init(id: String? = nil, chip: String? = nil, need: String? = nil, chrome: Bool = false, hardware: String? = nil, config: String? = nil, revision: Int? = nil,
-                teamHardware: String? = nil, ownKept: Bool = false, pick: Pick? = nil, kernel: Kernel? = nil, sync: Sync? = nil, createdEpoch: Double? = nil,
-                cloudEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5, backups: [Backup] = []) {
+                teamHardware: String? = nil, ownKept: Bool = false, pick: Pick? = nil, kernel: Kernel? = nil, sync: Sync? = nil, backsUp: Bool = true,
+                createdEpoch: Double? = nil, cloudEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5,
+                backups: [Backup] = []) {
         self.id = id
         self.chip = chip
         self.need = need
@@ -689,6 +692,7 @@ public struct AccountBrowser: Sendable, Equatable {
         self.pick = pick
         self.kernel = kernel
         self.sync = sync
+        self.backsUp = backsUp
         self.createdEpoch = createdEpoch
         self.cloudEpoch = cloudEpoch
         self.device = device
@@ -730,7 +734,8 @@ public struct AccountBrowser: Sendable, Equatable {
         self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), need: Texts0.nonEmpty(clean(j["need"], 16)), chrome: jsonBool(j["chrome"]) ?? false,
                   hardware: Texts0.nonEmpty(clean(j["hw"], 100)), config: Texts0.nonEmpty(clean(j["cfg"], 16)),
                   revision: roundedInt(j["rev"]).flatMap { $0 > 0 ? $0 : nil }, teamHardware: Texts0.nonEmpty(clean(j["hwt"], 100)),
-                  ownKept: jsonBool(j["own"]) ?? false, pick: pick, kernel: kernel, sync: sync, createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
+                  ownKept: jsonBool(j["own"]) ?? false, pick: pick, kernel: kernel, sync: sync, backsUp: jsonBool(j["owner"]) ?? true,
+                  createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
                   device: Texts0.nonEmpty(clean(j["dev"], 64)), from: from,
                   used: jsonBool(j["used"]) ?? false, keep: min(max(roundedInt(j["keep"]) ?? 5, 1), 99),
                   backups: Array(backups.sorted { $0.atEpoch > $1.atEpoch }.prefix(Self.backupsMax)))
@@ -1015,6 +1020,9 @@ public struct HostStatus: Sendable, Equatable {
     /// 那台电脑能一次备份所有账号的浏览器、一起开关自动同步（宿主的 browser_all，cca 4.1.1 起：ManageOp.browserBackupAll、browserSync）：有账号带着 browser
     /// 时才有，App 照它给「所有账号的浏览器」那一页；旧版的宿主不给是 false
     public let browserAll: Bool
+    /// 那台电脑能「全部同步」（宿主的 browser_now，cca 4.1.2 起：ManageOp.browserSyncNow），「全部备份」只备份它管的账号（AccountBrowser.backsUp）；
+    /// 旧版的宿主不给是 false：只有「全部备份并同步」
+    public let browserNow: Bool
     /// 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.swift）；Team 没定中转、
     /// 旧版的宿主不给是空的
     public let relays: [HostRelay]
@@ -1055,6 +1063,7 @@ public struct HostStatus: Sendable, Equatable {
         reviewsLeftOut = jsonBool(j["reviews"]) == false
         macs = HostMacs(json: j["browser_macs"])
         browserAll = jsonBool(j["browser_all"]) == true
+        browserNow = jsonBool(j["browser_now"]) == true
         relays = HostRelay.list(json: j["relay"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }

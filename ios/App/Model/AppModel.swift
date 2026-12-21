@@ -909,8 +909,8 @@ final class AppModel {
                 // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
                 if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none", "browser_config_none", "browser_config_bad", "browser_no_cloud",
                     "relay_gone"].contains(code) { refresh() }
-                // 一键备份有没备份成的：别的账号备份好了，等电脑放上来
-                if code == "browser_backup_part" { followUp(after: [2, 8]) }
+                // 一键备份、全部同步有没做成的：别的账号做好了，等电脑放上来
+                if code == "browser_backup_part" || code == "browser_sync_part" { followUp(after: [2, 8]) }
                 showToast(Texts.manageFailure(op, code: code, text: text), .warning)
             case .failed(let f):
                 if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -958,8 +958,8 @@ final class AppModel {
              .browserRestore(let a, _, _), .browserConfig(let a, _, _), .browserPick(let a, _, _, _), .browserKernel(let a, _): id = a
         case .reviewer(let a), .browserSync(let a, _): id = a
         case .reviewerKnob(let a, _): id = a
-        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse, .relayPrefer,
-             .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
+        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .browserSyncNow, .relayUse,
+             .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }

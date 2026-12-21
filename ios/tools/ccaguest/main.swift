@@ -137,6 +137,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold),
             "session_limits": limitsJSON(s.sessionLimits), "reviewer": reviewerJSON(s.reviewer), "reviewer_knobs": knobsJSON(s.reviewerKnobs),
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
+            "browser_now": s.browserNow,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm]
 }
 
@@ -190,14 +191,14 @@ func busyJSON(_ b: AccountFingerprintBusy?) -> Any {
 }
 
 /// 账号浏览器的资料：解开、清理以后的样子（不给是 null；pick 是 [机型, 系统, 是不是 Team 定的那一份]，ker 是 [版本, 跟不跟着自动更新, 更新的一版]，sync 是
-/// [自动同步开没开, 上次为什么没存上]，备份是 [编号, 时间, 大小, 为什么]，最新的在前）
+/// [自动同步开没开, 上次为什么没存上]，owner 是电脑给不给它备份，备份是 [编号, 时间, 大小, 为什么]，最新的在前）
 func browserJSON(_ b: AccountBrowser?) -> Any {
     b.map { b -> [String: Any] in
         ["id": b.id ?? NSNull(), "need": b.need ?? NSNull(), "chrome": b.chrome, "hw": b.hardware ?? NSNull(), "cfg": b.config ?? NSNull(), "rev": b.revision ?? NSNull(),
          "hwt": b.teamHardware ?? NSNull(), "own": b.ownKept,
          "pick": b.pick.map { [$0.model ?? NSNull(), $0.os ?? NSNull(), $0.team] as [Any] } ?? NSNull(),
          "ker": b.kernel.map { [$0.version, $0.auto, $0.newer ?? NSNull()] as [Any] } ?? NSNull(),
-         "sync": b.sync.map { [$0.on, $0.why ?? NSNull()] as [Any] } ?? NSNull(), "made": b.createdEpoch ?? NSNull(), "dev": b.device ?? NSNull(),
+         "sync": b.sync.map { [$0.on, $0.why ?? NSNull()] as [Any] } ?? NSNull(), "owner": b.backsUp, "made": b.createdEpoch ?? NSNull(), "dev": b.device ?? NSNull(),
          "from": b.from.map { ["dev": $0.device ?? NSNull(), "made": $0.madeEpoch ?? NSNull(), "at": $0.atEpoch ?? NSNull()] as [String: Any] } ?? NSNull(),
          "used": b.used, "keep": b.keep, "backups": b.backups.map { [$0.id, $0.atEpoch, $0.size, $0.auto ?? NSNull()] as [Any] }]
     } ?? NSNull()
@@ -497,7 +498,7 @@ case "manage":
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
     //   fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off [--model 模型|default | --effort 强度|default | --fast on|off|default] | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
     //   browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
-    //   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all |
+    //   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now |
     //   relay router|local 代号|direct | relay_prefer router|local | relay_speed router|local 代号 |
     //   relay_ip router|local 代号 [IP…] | relay_test router|local
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
@@ -546,6 +547,7 @@ case "manage":
     case "browser_kernel": op = rest.count >= 2 && ["on", "off"].contains(rest[1]) ? .browserKernel(account: rest[0], on: rest[1] == "on") : nil
     case "browser_sync": op = rest.last.flatMap { ["on", "off"].contains($0) ? $0 : nil }.map { .browserSync(account: rest.count >= 2 ? rest[0] : nil, on: $0 == "on") }
     case "browser_backup_all": op = .browserBackupAll
+    case "browser_sync_now": op = .browserSyncNow
     case "relay": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relayUse(place: $0, relay: rest[1]) } : nil
     case "relay_prefer": op = rest.first.flatMap { HostRelay.Place(rawValue: $0) }.map { .relayPrefer(place: $0) }
     case "relay_speed": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relaySpeed(place: $0, relay: rest[1]) } : nil
@@ -554,7 +556,7 @@ case "manage":
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|reviewer|browser_backup|browser_restore|browser_config|browser_kernel|browser_sync|browser_backup_all|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|reviewer|browser_backup|browser_restore|browser_config|browser_kernel|browser_sync|browser_backup_all|browser_sync_now|relay|relay_prefer|relay_speed|relay_ip|relay_test …")
         exit(64)
     }
     Task {

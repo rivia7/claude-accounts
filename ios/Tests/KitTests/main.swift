@@ -831,8 +831,8 @@ check(mp(.browserKernel(account: macc, on: true)) == #"{"v":1,"op":"browser_kern
 check(mp(.browserSync(account: macc, on: false)) == #"{"v":1,"op":"browser_sync","a":"0011223344556677","on":false}"#
       && mp(.browserSync(account: nil, on: true)) == #"{"v":1,"op":"browser_sync","on":true}"#
       && mp(.browserSync(account: "x", on: true)) == nil && mp(.browserSync(account: "", on: true)) == nil
-      && mp(.browserBackupAll) == #"{"v":1,"op":"browser_backup_all"}"#,
-      "MANAGE：浏览器和云端自动同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份")
+      && mp(.browserBackupAll) == #"{"v":1,"op":"browser_backup_all"}"# && mp(.browserSyncNow) == #"{"v":1,"op":"browser_sync_now"}"#,
+      "MANAGE：浏览器和云端自动同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份、全部同步")
 do {
     let row = { (b: Any?) -> AccountStatus? in
         var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
@@ -868,8 +868,9 @@ do {
           "账号的 browser：能指定机型和系统的现在是哪一个、改的是不是 Team 定的，用哪一版内核、跟不跟着自动更新（没写跟不跟着的算跟着；样子不对的当没有）")
     check(row(["sync": ["on": true, "why": " 连不上…\u{7}"]])?.browser == AccountBrowser(sync: .init(on: true, why: "连不上…"))
           && row(["sync": ["on": false, "why": ""]])?.browser == AccountBrowser(sync: .init(on: false))
-          && row(["sync": ["on": 1]])?.browser == AccountBrowser() && row(["sync": ["why": "x"]])?.browser == AccountBrowser() && row(["sync": true])?.browser == AccountBrowser(),
-          "账号的 browser：和云端自动同步开没开、上次为什么没存上（清理过；没说开没开的、样子不对的当没有）")
+          && row(["sync": ["on": 1]])?.browser == AccountBrowser() && row(["sync": ["why": "x"]])?.browser == AccountBrowser() && row(["sync": true])?.browser == AccountBrowser()
+          && row(["owner": false])?.browser == AccountBrowser(backsUp: false) && row(["owner": true])?.browser == AccountBrowser() && row(["owner": 0])?.browser == AccountBrowser(),
+          "账号的 browser：和云端自动同步开没开、上次为什么没存上（清理过；没说开没开的、样子不对的当没有），电脑给不给它备份（owner：没说、样子不对的算给）")
 }
 do {
     let status = { (m: Any?) -> HostStatus? in
@@ -890,7 +891,14 @@ do {
         if let x { j["browser_all"] = x }
         return HostStatus(json: j, age: 0, received: 1)?.browserAll
     }
-    check(all(true) == true && all(false) == false && all(1) == false && all(nil) == false, "那台电脑能一键备份、一起开关自动同步（browser_all）：旧版的宿主不给是 false")
+    let syncNow = { (x: Any?) -> Bool? in
+        var j: [String: Any] = ["v": 1, "machine": "m", "accounts": [Any](), "at": 1]
+        if let x { j["browser_now"] = x }
+        return HostStatus(json: j, age: 0, received: 1)?.browserNow
+    }
+    check(all(true) == true && all(false) == false && all(1) == false && all(nil) == false
+          && syncNow(true) == true && syncNow(false) == false && syncNow(1) == false && syncNow(nil) == false,
+          "那台电脑能一键备份、一起开关自动同步（browser_all），备份、同步分开（browser_now）：旧版的宿主不给是 false")
     check(m?.systems(for: "apple-m4-mbp14") == ["27.0.0", "26.4.1", "15.2.0"] && m?.systems(for: "apple-m6-mini") == ["27.0.0"] && m?.systems(for: "x") == []
           && m?.systems(for: nil) == [] && m?.system(for: "apple-m4-mbp14", now: "26.4.1") == "26.4.1" && m?.system(for: "apple-m6-mini", now: "26.4.1") == "27.0.0"
           && m?.system(for: "apple-m4-mbp14", now: nil) == "27.0.0" && m?.system(for: "apple-m4-mbp14", now: "14.0.0") == "27.0.0"

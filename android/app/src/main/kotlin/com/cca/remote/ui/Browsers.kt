@@ -1,6 +1,6 @@
 // 一台电脑上所有账号的浏览器（iPhone 的 BrowsersView，Mac App 侧栏的「浏览器」那一页；从总览上那台电脑的「⋯」、账号页「浏览器」一节的「更多」推进来）：
-// 每个账号的浏览器在网站看来是什么样的电脑（机型、芯片、macOS 的版本）、上次备份和自动同步，各自能改；「全部备份并同步」请电脑一次做完（浏览器开着的它跳过、
-// 说一声），「自动同步到云端」一起开、一起关。列的是这台手机看得到、那台电脑能备份的账号（账号的状态里有 browser）。那台电脑能一起做（browser_all，
+// 每个账号的浏览器在网站看来是什么样的电脑（机型、芯片、macOS 的版本）、上次备份和自动同步，各自能改；「全部备份」「全部同步」（旧版的电脑是一个「全部备份
+// 并同步」）请电脑一次做完（浏览器开着的它跳过、说一声），「自动同步到云端」一起开、一起关。列的是这台手机看得到、那台电脑能备份的账号（账号的状态里有 browser）。那台电脑能一起做（browser_all，
 // cca 4.1.1 起）才有这一页（AppState.canOpenBrowsers）；要同意的由电脑上的 cca 说清楚、在这里问，和账号页一样
 package com.cca.remote.ui
 
@@ -58,7 +58,7 @@ fun BrowsersPage(model: AppModel, state: AppState, pid: String, tab: AppTab, bac
         pageItem("summary", top = 8.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(Texts.browsersSummary(accounts.size, peer.name), style = Type.callout, color = palette.secondary)
-                SaveButton(model, state, peer, accounts)
+                if (host.browserNow) Actions(model, state, peer, accounts) else SaveButton(model, state, peer, accounts)
             }
         }
         pageItem("sync", top = 22.dp) { SyncCard(model, state, peer, accounts.filter { it.browser?.sync != null }) }
@@ -96,7 +96,7 @@ object Browsers {
     }
 }
 
-/** 「全部备份并同步」（cca browser backup --all）：用过浏览器的账号都在电脑上备份一份，开着自动同步的再存到云端。电脑请不了时灰着，下面一句说为什么 */
+/** 「全部备份并同步」（旧版的电脑，cca browser backup --all）：用过浏览器的账号都在电脑上备份一份，开着自动同步的再存到云端。电脑请不了时灰着，下面一句说为什么 */
 @Composable
 private fun SaveButton(model: AppModel, state: AppState, peer: Peer, accounts: List<AccountStatus>) {
     val blocked = state.manageBlocked(peer)
@@ -112,6 +112,48 @@ private fun SaveButton(model: AppModel, state: AppState, peer: Peer, accounts: L
             enabled = blocked == null && accounts.any { it.browser?.used == true },
             busy = saving,
         )
+        if (running == null && blocked != null) Text(blocked, style = Type.caption, color = palette.secondary)
+    }
+}
+
+/**
+ * 备份、同步分开的两个按钮（电脑是 cca 4.1.2 起：HostStatus.browserNow；iPhone 的 BrowsersActions）：「全部备份」只备份电脑管的账号（AccountBrowser.backsUp：
+ * Team 给的由建 Team 的设备备份，cca browser backup --all），「全部同步」让存得了云端、开着自动同步的现在就和云端同步一遍（cca browser sync now --all），
+ * 都关着自动同步时灰着。电脑请不了时都灰着，下面一句说为什么
+ */
+@Composable
+private fun Actions(model: AppModel, state: AppState, peer: Peer, accounts: List<AccountStatus>) {
+    val blocked = state.manageBlocked(peer)
+    val running = state.managingOp(peer)
+    val mine = accounts.filter { it.browser?.backsUp == true }
+    val synced = accounts.filter { it.browser?.sync != null }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (mine.isNotEmpty()) {
+                val saving = running is ManageOp.BrowserBackupAll
+                val cloud = mine.any { it.browser?.sync?.on == true }
+                BigButton(
+                    if (saving) Texts.browserBackingUp else Texts.browsersSave(false),
+                    onClick = { model.manage(ManageOp.BrowserBackupAll, peer) },
+                    modifier = Modifier.weight(1f).semantics { stateDescription = blocked ?: Texts.browsersBackupHint(cloud) },
+                    glyph = Glyph.Server,
+                    enabled = blocked == null && mine.any { it.browser?.used == true },
+                    busy = saving,
+                    prominent = synced.isEmpty(),
+                )
+            }
+            if (synced.isNotEmpty()) {
+                val syncing = running is ManageOp.BrowserSyncNow
+                BigButton(
+                    if (syncing) Texts.browserSyncingAll else Texts.browsersSyncNow,
+                    onClick = { model.manage(ManageOp.BrowserSyncNow, peer) },
+                    modifier = Modifier.weight(1f).semantics { stateDescription = blocked ?: Texts.browsersSyncNowHint },
+                    glyph = Glyph.CloudSync,
+                    enabled = blocked == null && synced.any { state.browserSyncOn(peer, it) == true },
+                    busy = syncing,
+                )
+            }
+        }
         if (running == null && blocked != null) Text(blocked, style = Type.caption, color = palette.secondary)
     }
 }

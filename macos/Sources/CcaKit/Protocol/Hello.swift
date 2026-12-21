@@ -71,6 +71,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 账号的浏览器会自动和云端同步，能一起备份、一起开关（`cca browser backup --all`、`cca browser sync on|off --all`，cca 4.1.1 起，PROTOCOL 4.4b）；
     /// 旧版 cca 没有这个字段，App 不给「浏览器」那一页
     var browserSync: Int?
+    /// 「全部同步」和「全部备份」分开（`cca browser sync now --all`，cca 4.1.2 起，PROTOCOL 4.4b）：备份只做这台 Mac 管的账号（账号的 `browser.owner`），
+    /// 每台设备都能同步；旧版 cca 没有这个字段，App 只给「全部备份并同步」
+    var browserSyncNow: Int?
     /// 这一版 cca 是公开版还是私有版（`public` | `private`，cca 3.8.13 起，PROTOCOL 2.1：私有版是私有仓库的发布，版本号多一段编号，
     /// 从私有仓库更新，要能读它的 GitHub 令牌）；旧版 cca 没有这个字段：当作公开版
     var edition: String?
@@ -103,6 +106,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case teamConfig = "team_config"
         case teamUpgrade = "team_upgrade"
         case browserSync = "browser_sync"
+        case browserSyncNow = "browser_sync_now"
         case edition
         case editionSwitch = "edition_switch"
         case ccaVersion = "cca_version"
@@ -140,6 +144,7 @@ struct HelloDoc: CcaDocument, Equatable {
         teamConfig = c.int(.teamConfig)
         teamUpgrade = c.int(.teamUpgrade)
         browserSync = c.int(.browserSync)
+        browserSyncNow = c.int(.browserSyncNow)
         edition = c.string(.edition)
         editionSwitch = c.int(.editionSwitch)
         ccaVersion = c.string(.ccaVersion)

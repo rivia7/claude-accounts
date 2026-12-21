@@ -26,6 +26,9 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var kernel: BrowserKernel?
     /// 用完自动和 Team 的云端同步（cca 4.1.1 起）：云端存得上的（`cloud` 是 `save`）才有；别的、旧版 cca 没有这一项：nil
     var sync: BrowserSync?
+    /// 这台 Mac 给它备份（「全部备份」、「存到云端」，cca 4.1.2 起）：不是 Team 给的、给它的 Team 是这台建的；Team 给的、这台不是建 Team 的设备的是 false
+    /// （只同步）。旧版 cca 没有这一项：nil，当作是（`backsUp`）
+    var owner: Bool?
     /// 打得开了没有、还差哪一步（安装引导）；旧版 cca 没有这一项：nil（照 `can_why.web` 提示）
     var setup: BrowserSetup?
     /// 用着这台 Mac 上的 Google Chrome、能换成独立浏览器：差哪一步、怎么换（同 `setup` 的样子）；别的是 nil
@@ -40,7 +43,7 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var backups: [BrowserBackup]
 
     enum CodingKeys: String, CodingKey {
-        case id, chip, device, from, used, keep, backups, setup, config, kind, offer, cloud, kernel, sync
+        case id, chip, device, from, used, keep, backups, setup, config, kind, offer, cloud, kernel, sync, owner
         case createdEpoch = "created_epoch"
         case cloudSyncedEpoch = "cloud_synced_epoch"
         case teamProfile = "team_profile"
@@ -59,6 +62,7 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
         cloud = c.contains(.cloud) ? c.string(.cloud).flatMap(BrowserCloud.init) : teamProfile ? .save : nil
         kernel = c.lossy(BrowserKernel.self, .kernel)
         sync = c.lossy(BrowserSync.self, .sync)
+        owner = c.bool(.owner)
         kind = c.lossy(BrowserKind.self, .kind)
         setup = c.lossy(BrowserSetup.self, .setup)
         offer = c.lossy(BrowserSetup.self, .offer)
@@ -74,6 +78,8 @@ struct BrowserProfile: Decodable, Sendable, Equatable {
     var usesChrome: Bool { kind == .systemChrome }
     /// 能在这台 Mac 上换成独立浏览器（「更多」里的「换成独立浏览器…」）
     var canSwitch: Bool { offer?.canContinue == true }
+    /// 这台 Mac 给它备份：「全部备份」算上它、「更多」里有「存到云端」
+    var backsUp: Bool { owner != false }
 }
 
 /// Team 的云端备份用得了哪些（`browser.cloud`）

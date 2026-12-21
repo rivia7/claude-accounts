@@ -245,6 +245,13 @@ fn http(code: i64) -> String {
 pub fn push(key: &str, email: &str) -> R<()> {
     let vault = Vault::open(email)?;
     need_plan(&vault.access)?;
+    // 自己点的这一份单独留着（备份）：只有建 Team 的设备存，成员、给了管理员身份的设备只同步（4.1.2 起，维护者 2026-12-21 定的）
+    if !vault.access.creator {
+        return refuse(
+            "team_owner",
+            format!("「{}」给的账号由建 Team 的设备往云端存备份：这台 Mac 只和云端同步", vault.access.team_name),
+        );
+    }
     let _turn = sync::turn(&adir(key), sync::TURN_WAIT)?;
     let (at, live) = (time(), path::join(&adir(key), "chrome"));
     let (payload, n_cookies, n_files) = collect_export_payload(key)?;

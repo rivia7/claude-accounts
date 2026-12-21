@@ -74,8 +74,11 @@ public enum ManageOp: Equatable, Sendable {
     /// account 是 nil：这台手机看得到的账号里存得了云端的一起开、关（HostStatus.browserAll 时才有）
     case browserSync(account: String?, on: Bool)
     /// 一键备份（cca browser backup --all，cca 4.1.1 起）：这台手机看得到的账号，用过浏览器的都在那台电脑上备份一份，开着自动同步的再存到云端；浏览器开着
-    /// 的先跳过。不用同意。HostStatus.browserAll 时才有
+    /// 的先跳过。不用同意。HostStatus.browserAll 时才有。HostStatus.browserNow 的电脑只备份它管的账号（AccountBrowser.backsUp），在云端也单独留一份
     case browserBackupAll
+    /// 全部同步（cca browser sync now --all，cca 4.1.2 起）：这台手机看得到的账号里存得了云端、开着自动同步的，现在就和云端同步一遍。不用同意。
+    /// HostStatus.browserNow 时才有
+    case browserSyncNow
     /// 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
     /// 这几样只管这个配对所在的 Team 的；那台电脑的账号的状态里有 relay 时才有（旧版的宿主不给）。要重载路由器才生效的，那台电脑只记下，回话里说
     case relayUse(place: HostRelay.Place, relay: String)
@@ -242,6 +245,8 @@ public enum ManageOp: Equatable, Sendable {
             s += ",\"on\":\(on)"
         case .browserBackupAll:
             s += "\"browser_backup_all\""
+        case .browserSyncNow:
+            s += "\"browser_sync_now\""
         case .relayUse(let place, let relay):
             guard relay == HostRelay.direct || HostRelay.idOK(relay) else { return nil }
             s += "\"relay\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\""
@@ -333,11 +338,11 @@ public enum ManageResult: Equatable, Sendable {
 extension ManageResult: LauncherReply {}
 
 enum ManageWait {
-    /// 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份浏览器
-    /// 那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟只在回话里）
+    /// 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到。代理中转的测速、测延迟，一键备份、全部同步
+    /// 浏览器那台电脑等 75 秒（WAIT_TEST：没做成的原因、测出来的延迟只在回话里）
     static func timeout(_ op: ManageOp) -> Double {
         switch op {
-        case .relaySpeed, .relayTest, .browserBackupAll: return 90.0
+        case .relaySpeed, .relayTest, .browserBackupAll, .browserSyncNow: return 90.0
         default: return 30.0
         }
     }
