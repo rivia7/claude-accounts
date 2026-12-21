@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 61, date: "12 月 22 日", title: "「所有账号的浏览器」页写出还没换上的新一版", points: [
+            .init(symbol: "list.bullet.rectangle", text: "「所有账号的浏览器」页里，Team 换了新的一版、电脑上还没换上的账号，那一行先写一句「换了新的一版（…），下次打开时换上」，和账号页的一样。"),
+            .init(symbol: "laptopcomputer", text: "经远程管理改了「机型和系统…」以后，电脑上这个账号的浏览器没开着的当场换上，页上马上就是新的那一台；开着的、别的电脑下次打开时换上。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.5。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 60, date: "12 月 21 日", title: "「会话与评审」看评审导图，浏览器能全部同步", points: [
             .init(symbol: "checkmark.circle", text: "折合金额页的「会话用量」改成「会话与评审」：每个会话写着内容简介，「评审导图」看各台电脑上最近哪个会话请谁评过、结果怎样。电脑名字右边「⋯」的「并行评审」里还能换评审用的模型和思考强度。"),
             .init(symbol: "icloud", text: "「所有账号的浏览器」页顶上分成「全部备份」「全部同步」：Team 给的账号只由建 Team 的那台电脑在云端另存备份，别的电脑只同步。「机型和系统…」默认用最新的 macOS。"),

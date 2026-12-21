@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.5", title: "管理员改了浏览器的机型和系统，这台 Mac 当场换上", points: [
+            .init(symbol: "laptopcomputer",
+                  text: "在这台 Mac 上给 Team 的账号改了「机型和系统…」或者重新定了一份，这个账号的浏览器没开着的当场换上，「浏览器」页马上写着新的那一台电脑；开着的、别的 Mac 还是下次打开时换上。"),
+            .init(symbol: "list.bullet.rectangle",
+                  text: "「浏览器」页里，Team 换了新的一版、这台还没换上的账号，那一行先写一句「换了新的一版（…），下次打开时换上」，和账号页的一样。手机上的那一页也写，要更新手机的 App。"),
+            .init(symbol: "checkmark.bubble",
+                  text: "并行评审：没改代码的简单一轮（回答问题、查看文件、照你说的跑几条命令），评审不再查证，直接说没有问题。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.4", title: "评审的意见在输入框上面选交不交给 Claude", points: [
             .init(symbol: "hand.tap",
                   text: "并行评审说有问题时，Claude Code 的输入框上面一行「1: 交给 Claude　2: 不交」，点它或者在空着的输入框里按 1、2。交给的马上写进对话：Claude 正在做的时候这一轮里就看到，闲着时随你的下一句话带去。"),

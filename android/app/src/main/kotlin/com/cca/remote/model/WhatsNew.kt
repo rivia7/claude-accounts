@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.5",
+            title = "「所有账号的浏览器」页写出还没换上的新一版",
+            points = listOf(
+                CardPoint(Glyph.Board, "「所有账号的浏览器」页里，Team 换了新的一版、电脑上还没换上的账号，那一行先写一句「换了新的一版（…），下次打开时换上」，和账号页的一样。"),
+                CardPoint(Glyph.Globe, "经远程管理改了「机型和系统…」以后，电脑上这个账号的浏览器没开着的当场换上，页上马上就是新的那一台；开着的、别的电脑下次打开时换上。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.5。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.3",
             title = "浏览器能选的 Mac 换成跑分前 50 款",
             points = listOf(
