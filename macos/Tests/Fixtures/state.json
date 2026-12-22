@@ -73,7 +73,7 @@
           "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
       "codex": {"tool": "claude", "id": "bob-example-com-1a2b3c", "key": "工作(bob@example.com)", "name": "工作",
         "model": "fable", "effort": "high", "fast": false,
-        "default": {"model": "opus", "effort": "high", "fast": false},
+        "default": {"model": "opus", "effort": "xhigh", "fast": false},
         "choices": {"models": ["fable", "opus", "sonnet", "haiku"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
       "agy": {"tool": null, "id": null, "key": null, "name": null, "model": null, "effort": null, "fast": null, "default": null, "choices": null}
     },

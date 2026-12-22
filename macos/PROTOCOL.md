@@ -192,7 +192,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
                  "choices": {"models": ["gpt-6.3-astra", "gpt-6.2-astra", …], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
     "reviewers": {"claude": {…同 reviewer…},
                   "codex": {"tool": "claude", "id": "alice-example-com-3c4d5e", "key": "工作(alice@example.com)", "name": "工作",
-                            "model": null, "effort": null, "fast": false, "default": {"model": "opus", "effort": "high", "fast": false},
+                            "model": null, "effort": null, "fast": false, "default": {"model": "opus", "effort": "xhigh", "fast": false},
                             "choices": {"models": ["fable", "opus", "sonnet", "haiku"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true}},
                   "agy": {"tool": null, "id": null, "key": null, "name": null, "model": null, "effort": null, "fast": null, "default": null, "choices": null}},
     "relay": {"router": [{"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "SG-CF",
@@ -652,7 +652,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   旧版 cca 没有这个字段：App 不显示这一节。4.1.6 起它就是 `reviewers.claude`（留着给旧版 App）。
 - `reviewers`（4.1.6 起，hello 有 `reviewers`）：三种工具的会话各请谁评审：`{"claude": …, "codex": …, "agy": …}`，照 `TOOLS` 的先后三项都在（没启用的工具也有），
   每一项和 `reviewer` 一模一样的样子，评的是那种工具的会话：`claude` 的请 ChatGPT 或 Gemini 账号（`tool` 是 `codex`、`agy`），`codex` 的请 Claude 或 Gemini（`claude`、`agy`），
-  `agy` 的请 Claude 或 ChatGPT（`claude`、`codex`）：同一种工具自己评自己不行。Claude 账号的默认是 `opus`、`high`、不开快速模式。改的命令前面带那种工具的前缀：
+  `agy` 的请 Claude 或 ChatGPT（`claude`、`codex`）：同一种工具自己评自己不行。Claude 账号的默认是 `opus`、`xhigh`、不开快速模式。改的命令前面带那种工具的前缀：
   `cca reviewer …`（Claude Code 的会话）、`cca codex reviewer …`、`cca agy reviewer …`，参数和 `reviewer` 的一样。Codex、Antigravity 的会话里评审有问题时显示在会话里，
   下一句话开头写 `+评审` 才交给会话里的模型（不写就不交）；远程会话里点按钮定（9.1 的 `review`、9.2 的 `cca remote review`）。
   App 在设置里给「并行评审」一节里一种工具的会话一块（启用了的工具，照 `TOOLS` 的先后）：「Claude Code 的会话」「Codex 的会话」「Antigravity 的会话」各一个下拉（不评审、另外两种启用了的工具的账号）和那几个模型的选项。

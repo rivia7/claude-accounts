@@ -1416,8 +1416,8 @@ struct DemoTweaks {
     /// 评审默认用的模型、思考强度、快速模式（和 cca 的 review.rs 一样）
     static func reviewerUsual(_ tool: String) -> ReviewerKnobs {
         switch tool {
-        case "agy": return ReviewerKnobs(model: "gemini-4-carbon", effort: "high")
-        case "claude": return ReviewerKnobs(model: "opus", effort: "high")
+        case "agy": return ReviewerKnobs(model: "gemini-4-neon", effort: "xhigh")
+        case "claude": return ReviewerKnobs(model: "opus", effort: "xhigh")
         default: return ReviewerKnobs(model: "gpt-6.3-astra", effort: "xhigh", fast: true)
         }
     }

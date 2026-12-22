@@ -281,7 +281,7 @@ class LaunchManageTest {
         assertEquals(ReviewerAt("claude"), ReviewerOptions.start(old))
         val codexBlock = ReviewerOptions.block(st, "codex") ?: throw AssertionError("没有 Codex 的会话那一份")
         assertEquals(HostReviewer.Account("claude", st.accounts.first { it.name == "工作" && it.tool == "claude" }.id), codexBlock.reviewer)
-        assertEquals("Claude · 工作 · opus · high", Texts.reviewerNow(codexBlock.reviewer, st.accounts, codexBlock.knobs))
+        assertEquals("Claude · 工作 · opus · xhigh", Texts.reviewerNow(codexBlock.reviewer, st.accounts, codexBlock.knobs))
         assertEquals(HostReviewer.Off, ReviewerOptions.block(st, "agy")?.reviewer)
         assertNull("旧版的 cca 没有 Codex 的会话那一份", ReviewerOptions.block(old, "codex"))
         assertEquals(st.reviewerKnobs, ReviewerOptions.block(old, "claude")?.knobs)
@@ -819,19 +819,19 @@ class LaunchManageTest {
             fun block(tool: String) = model.state.value.status(p)?.reviewers?.firstOrNull { it.tool == tool }
             val work = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "工作" && it.tool == "claude" } ?: throw AssertionError("没有 Claude 的「工作」")
             model.manage(ManageOp.Reviewer(work.id, "codex"), p)
-            assertEquals("「" + p.name + "」：本来就是：Claude（工作），用 opus · high", said(Toast.Style.Success, "Codex 的会话本来就是"))
+            assertEquals("「" + p.name + "」：本来就是：Claude（工作），用 opus · xhigh", said(Toast.Style.Success, "Codex 的会话本来就是"))
             model.manage(ManageOp.Reviewer(acct("个人").id, "codex"), p)
             assertEquals("这个账号不能当评审（只有 Claude、Gemini 账号可以）", said(Toast.Style.Warning, "同一种工具的账号"))
             model.manage(ManageOp.ReviewerKnob(work.id, ReviewerKnob.Model("sonnet"), "codex"), p)
-            assertEquals("「" + p.name + "」：评审改用 sonnet · high：开着的会话从下一次评审起用它", said(Toast.Style.Success, "Codex 的会话换了模型"))
+            assertEquals("「" + p.name + "」：评审改用 sonnet · xhigh：开着的会话从下一次评审起用它", said(Toast.Style.Success, "Codex 的会话换了模型"))
             runBlocking(main) { model.fetch() }
-            assertEquals(ReviewerKnobs("sonnet", "high"), block("codex")?.knobs?.now)
+            assertEquals(ReviewerKnobs("sonnet", "xhigh"), block("codex")?.knobs?.now)
             assertEquals("Claude Code 的那一份不跟着变", ReviewerKnobs("gpt-6.3-astra", "xhigh"), knobs())
             model.manage(ManageOp.Reviewer(null, "codex"), p)
             assertEquals("「" + p.name + "」：Codex 会话的并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "Codex 的会话关掉了"))
             model.manage(ManageOp.Reviewer(work.id, "agy"), p)
             assertEquals(
-                "「" + p.name + "」：以后启动的 Antigravity 会话每做完一轮，请 Claude（工作）评审，用 opus · high：每一轮的对话会发给 Anthropic，用这个账号的额度",
+                "「" + p.name + "」：以后启动的 Antigravity 会话每做完一轮，请 Claude（工作）评审，用 opus · xhigh：每一轮的对话会发给 Anthropic，用这个账号的额度",
                 said(Toast.Style.Success, "Antigravity 的会话换好了"),
             )
             runBlocking(main) { model.fetch() }

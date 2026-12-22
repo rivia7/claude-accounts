@@ -590,7 +590,7 @@ class AccountPagesTest {
         assertEquals(
             listOf(
                 "工作室的 Mac mini" to listOf(
-                    "Claude Code 的会话请 ChatGPT · 个人 评审，用 gpt-6.3-astra · xhigh · Fast。", "Codex 的会话请 Claude · 工作 评审，用 opus · high。",
+                    "Claude Code 的会话请 ChatGPT · 个人 评审，用 gpt-6.3-astra · xhigh · Fast。", "Codex 的会话请 Claude · 工作 评审，用 opus · xhigh。",
                     "Antigravity 的会话不评审。",
                 ),
             ),

@@ -172,7 +172,7 @@ func flowProtocolTests() async {
               per.map { Set($0.keys) == Set(ToolID.allKnown) } == true && per?[.claude]?.choice == picked?.choice && per?[.claude]?.knobs == picked?.knobs
               && per?[.codex]?.choice == .account(.claude, id: "bob-example-com-1a2b3c") && per?[.codex]?.name == "工作"
               && per?[.codex]?.knobs == ReviewerKnobs(model: "fable", effort: "high", fast: false)
-              && per?[.codex]?.usual == ReviewerKnobs(model: "opus", effort: "high", fast: false)
+              && per?[.codex]?.usual == ReviewerKnobs(model: "opus", effort: "xhigh", fast: false)
               && per?[.codex]?.models == ["fable", "opus", "sonnet", "haiku"] && per?[.agy]?.choice == .off)
         check("一份的说法：哪种工具的会话、请谁、用什么；不评审的照说；没有能请的账号时说要添加哪两种",
               per?[.codex].map { Texts.reviewerNow(for: .codex, $0, knobs: $0.knobs) } == "Codex 的会话请 Claude · 工作 评审，用 fable · high。"

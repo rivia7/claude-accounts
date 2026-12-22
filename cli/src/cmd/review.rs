@@ -88,12 +88,12 @@ pub fn knobs_line(model: &str, effort: &str, fast: bool) -> String {
 }
 
 impl Knobs {
-    /// 默认的（ChatGPT、Gemini 的是 2026-12-20 用户定的；Claude 的是 2026-12-21 做的时候定的）
+    /// 默认的，都是用户定的（ChatGPT 的 2026-12-20，Gemini、Claude 的 2026-12-22）
     fn usual(tool: &Tool, api: bool) -> Knobs {
         let (model, effort, fast) = match tool.kind {
             _ if api => ("", "", false),
-            Kind::Agy => ("gemini-4-carbon", "high", false),
-            Kind::Claude => ("opus", "high", false),
+            Kind::Agy => ("gemini-4-neon", "xhigh", false),
+            Kind::Claude => ("opus", "xhigh", false),
             Kind::Codex => ("gpt-6.3-astra", "xhigh", true),
         };
         Knobs { model: model.into(), effort: effort.into(), fast, chosen: false }
@@ -920,11 +920,11 @@ mod tests {
         // 不在账号表里了的：还说得出用什么模型
         let d = doc(&c("agy:gone"), claude());
         assert!(d.get("key").is_some_and(|v| v.is_none()));
-        assert_eq!((d.str("model").as_deref(), d.str("effort").as_deref()), (Some("gemini-4-carbon"), Some("high")));
+        assert_eq!((d.str("model").as_deref(), d.str("effort").as_deref()), (Some("gemini-4-neon"), Some("xhigh")));
         assert_eq!(d.dict("choices").unwrap().get("fast").and_then(|v| v.as_bool()), Some(false));
-        // Claude 当评审：默认的 opus · high，有快速模式
+        // Claude 当评审：默认的 opus · xhigh，有快速模式
         let d = doc(&dict! { "reviewer_agy" => "claude:gone" }, agy());
-        assert_eq!((d.str("model").as_deref(), d.str("effort").as_deref()), (Some("opus"), Some("high")));
+        assert_eq!((d.str("model").as_deref(), d.str("effort").as_deref()), (Some("opus"), Some("xhigh")));
         assert_eq!(d.dict("choices").unwrap().get("fast").and_then(|v| v.as_bool()), Some(claude().has_fast));
         // 三种工具的会话各记在哪一项
         assert_eq!([claude(), codex(), agy()].map(cfg_key), ["reviewer", "reviewer_codex", "reviewer_agy"]);
@@ -937,7 +937,7 @@ mod tests {
         let agy = reviewer_tool("agy", claude()).unwrap();
         assert!(reviewer_tool("claude", claude()).is_none() && reviewer_tool("claude", agy).is_some());
         let c = json::loads(
-            r#"{"reviewer_knobs": {"codex": {"effort": "high", "fast": false}, "agy": {"model": "gemini-4-neon", "effort": "ultra", "fast": true},
+            r#"{"reviewer_knobs": {"codex": {"effort": "high", "fast": false}, "agy": {"model": "gemini-4-carbon", "effort": "ultra", "fast": true},
                 "codex:api-1": {"model": "glm-5"}, "codex:api-2": {"model": "-x"}}}"#,
         );
         let c = c.unwrap().as_dict().unwrap();
@@ -945,14 +945,15 @@ mod tests {
         assert_eq!(Knobs::usual(codex, false).text(""), "gpt-6.3-astra · xhigh · Fast");
         assert_eq!(text(codex, "a", false), "gpt-6.3-astra · high");
         assert!(!knobs_of(&c, codex, "a", false).chosen && knobs_of(&c, agy, "a", false).chosen);
-        assert_eq!(text(agy, "a", false), "gemini-4-neon · high");
+        assert_eq!(Knobs::usual(agy, false).text(""), "gemini-4-neon · xhigh");
+        assert_eq!(text(agy, "a", false), "gemini-4-carbon · xhigh");
         assert_eq!(text(codex, "api-1", true), "glm-5");
         assert_eq!(text(codex, "api-2", true), "账号自己的模型");
         // 账号表里写着模型的说是哪个，另外设过的还是设的那个
         assert_eq!(knobs_of(&c, codex, "api-2", true).text("kimi-k2"), "kimi-k2");
         assert_eq!(knobs_of(&c, codex, "api-1", true).text("kimi-k2"), "glm-5");
         // Claude 当评审：照评审的账号记，它评哪种工具的会话都一样
-        assert_eq!(knobs_of(&c, claude(), "a", false).text(""), "opus · high");
+        assert_eq!(knobs_of(&c, claude(), "a", false).text(""), "opus · xhigh");
     }
 
     #[test]

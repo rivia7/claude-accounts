@@ -1343,12 +1343,12 @@ fn model_effort_and_fast(t: &mut Ctx) {
     // agy 的模型编号连着强度；换工具不动 Codex 那一份
     set(&["agy"]);
     s.m.turn(&round(4, "丁"));
-    assert_eq!(bar(&s.m.next()).0, "评审 gemini-4-carbon high · 丙");
-    assert_eq!(set(&["--model", "gemini-4-neon-xhigh"]), "评审改用 gemini-4-neon · xhigh：开着的会话从下一次评审起用它\n");
-    s.m.turn(&round(5, "戊"));
     assert_eq!(bar(&s.m.next()).0, "评审 gemini-4-neon xhigh · 丙");
+    assert_eq!(set(&["--model", "gemini-4-carbon-high"]), "评审改用 gemini-4-carbon · high：开着的会话从下一次评审起用它\n");
+    s.m.turn(&round(5, "戊"));
+    assert_eq!(bar(&s.m.next()).0, "评审 gemini-4-carbon high · 丙");
     let ids: Vec<String> = fx.heard("model").iter().map(|v| v["id"].str().to_string()).collect();
-    assert_eq!(ids, ["gemini-4-carbon-high", "gemini-4-neon-xhigh"]);
+    assert_eq!(ids, ["gemini-4-neon-xhigh", "gemini-4-carbon-high"]);
     // 指定的模型这个账号没有：说出来，不悄悄换成别的
     set(&["--model", "gemini-9"]);
     s.m.turn(&round(6, "己"));
@@ -1420,7 +1420,7 @@ fn knobs_from_the_session(t: &mut Ctx) {
     // Antigravity 没有快速模式
     fx.pick("agy");
     let said = s.m.set("--fast on")["text"].str().to_string();
-    assert!(said.starts_with("Antigravity 没有快速模式\n现在：Gemini（丙），用 gemini-4-carbon · high\n"), "{said}");
+    assert!(said.starts_with("Antigravity 没有快速模式\n现在：Gemini（丙），用 gemini-4-neon · xhigh\n"), "{said}");
     assert!(!said.contains("--fast on|off") && saved().is_none(), "{said}");
     s.m.close();
     fx.gone(&s);
@@ -1525,7 +1525,7 @@ fn who_reviewed_whom(t: &mut Ctx) {
     assert_has(&by[0], model, "头一个评审");
     assert_has(
         &by[1],
-        obj! { "tool" => "agy", "name" => "丙", "model" => "gemini-4-carbon", "count" => 1, "found" => 0 },
+        obj! { "tool" => "agy", "name" => "丙", "model" => "gemini-4-neon", "effort" => "xhigh", "count" => 1, "found" => 0 },
         "换了一个",
     );
     let rounds = |b: &Value| {

@@ -1151,8 +1151,8 @@ class DemoTweaks {
         /** 评审默认用的模型、思考强度、快速模式（和 cca 的 review.rs 一样） */
         fun reviewerUsual(tool: String): ReviewerKnobs =
             when (tool) {
-                "agy" -> ReviewerKnobs("gemini-4-carbon", "high")
-                "claude" -> ReviewerKnobs("opus", "high")
+                "agy" -> ReviewerKnobs("gemini-4-neon", "xhigh")
+                "claude" -> ReviewerKnobs("opus", "xhigh")
                 else -> ReviewerKnobs("gpt-6.3-astra", "xhigh", fast = true)
             }
 

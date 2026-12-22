@@ -17,7 +17,7 @@ Codex、agy 的会话怎么接上、Claude Code 当评审、远程会话里的�
 
 - 选的账号、模型：config.json 的 `reviewer`、`reviewer_codex`、`reviewer_agy`（`review.rs` 的 `cfg_key`：被评的工具各一项，Claude Code 的是原来那一项）、`reviewer_knobs`（照当评审的工具记：`claude`、`codex`、`agy`）（`KNOBS_KEY`；旧版的 cca 不认，别并进前一项）↔ `py env` 的 `CFG_REVIEWER` ↔ bash 的 `review_prepare` ↔ `cca help` 里 config.json 的那一行；
   给界面的 `doc`（没选时都是 null）、`docs`（三种各一份）↔ PROTOCOL 2.2 的 `config.reviewer`、`config.reviewers`、hello 的 `reviewers` ↔ Swift 的 `ReviewerSetting`、`ReviewerKnobs` ↔ `macos/Tests/Fixtures/state.json`、`FlowTests`、`Generic.swift` 的 `reviewerInvariants`、`reviewersInvariants`、回归 10g；
-  默认的（维护者定的：`Knobs::usual`）↔ docs/dev/review.md「用什么模型」↔ 两份 README ↔ 两份 Demo 的 `reviewerUsual`
+  默认的（维护者定的：`Knobs::usual`）↔ `cca help` ↔ PROTOCOL 2.2 ↔ docs/dev/review.md「用什么模型」↔ 两份 README ↔ 两份 Demo 的 `reviewerUsual`（Android 的 `AccountPagesTest`、`LaunchManageTest` 照它写）
 - 命令：bash 的 `cmd_reviewer` ↔ 辅助程序 `reviewer`（`--json`、`off`、`log [--json]`、`工具[:账号]`、`--model` / `--effort` / `--fast`；stdout 一句话，退出码 3 是不认的工具、还没有账号、关着时换模型）↔ PROTOCOL 的命令表、`result.code` 的 `reviewer` ↔
   Swift 的 `CcaCommand.reviewer`、`reviewerKnob`、`ResultCode.reviewer` ↔ 回归 10f5
 - 能当评审的工具：`reviewer_tool`（同一种的不行）↔ `HostReviewer.tools`（两份）↔ Mac 的 `AppModel.reviewerAccounts(for:)` ↔ `Generic.swift` 的 `reviewerTools(for:)`

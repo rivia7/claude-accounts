@@ -5,7 +5,7 @@
 cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定的 ChatGPT 或 Gemini 账号看一遍；它在项目的一份副本里读代码、跑测试，觉得有问题的马上显示在会话里；交不交给 Claude 由用户定：输入框上面两个按钮（「1: 交给 Claude」「2: 不交」），按了交给的马上写进对话，Claude 正在做一轮的时候它在这一轮里接着就看到，闲着的时候随用户的下一句话带去；没按的在用户提交下一句话时问一句（维护者 2026-12-21 要的：白天做的是提交时问，晚上加了按钮、给 Claude 的那一段说清楚评的是哪一轮；以前是自动带去）。和会话同时进行：不拦 Claude，不让用户等，不替用户开新的一轮，没评成也不影响会话。
 
 2026-12-20 维护者又要了六样（2026-12-21 做的）：放宽权限（它原来只许读、不能跑命令）、选模型和思考强度、状态栏里看得到、在 `/btw` 那样的窗口里接着问它、一页评审导图、干活挪进 worktree 时也看得到变更。其中他定的：
-- 默认的模型：ChatGPT 是 `gpt-6.3-astra` · xhigh · Fast（先写的是 ultrafast，这个模型只有 Fast），Gemini 是 `gemini-4-carbon` · high
+- 默认的模型：ChatGPT 是 `gpt-6.3-astra` · xhigh · Fast（先写的是 ultrafast，这个模型只有 Fast），Gemini 是 `gemini-4-neon` · xhigh（2026-12-22 他改的，原来是 `gemini-4-carbon` · high）
 - 权限：「命令不联网，网页能看」：跑命令、跑测试、看网页都放开，命令都在项目的副本里、断了网的沙箱里跑，用户的项目文件它改不了
 
 2026-12-21 维护者又问「并行评审能否支持在 agy 中使用 Claude Code 进行评审?」，当天定了做成三种工具互相评审（Claude Code、Codex、Antigravity 的会话都能被评，Claude、ChatGPT、Gemini 的账号都能当评审，同一种的不行）。他定的五样：
@@ -40,7 +40,7 @@ cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定
 
 ## 用什么模型
 - `--model`、`--effort`（low、medium、high、xhigh、max）、`--fast on|off`（快速模式，ChatGPT、Claude 有）：可以和账号写在一起，单写是换现在选着的那种工具的（并行评审关着时不收）；写 `default` 是改回默认的。记在 config.json 的 `reviewer_knobs`：`{"claude": {"model", "effort", "fast"}, "codex": {…}, "agy": {…}}`，照当评审的那种工具记（给几种会话评审的是同一份），只写改过的几项；第三方 API 账号各记各的（`codex:账号目录名`：它的接口有什么模型和官方的不是一回事）。不并进 `reviewer`：旧版的 cca 会把整串当成账号。
-- 默认的（`Knobs::usual`）见开头；Claude 的是 `opus` · high（不开快速模式）；第三方 API 账号没有默认的，照它自己的配置。
+- 默认的（`Knobs::usual`）见开头；Claude 的是 `opus` · xhigh（不开快速模式；2026-12-22 维护者定的，原来是 high）；第三方 API 账号没有默认的，照它自己的配置。
 - 用户指定的模型账号用不了：「评审没成：原因」，不悄悄换成别的。默认的用不了（套餐里没有）：用这个工具自己默认的，状态栏照实写它用的是哪个。强度没有要的那一档时用低一些里最高的。
 - 换了对开着的会话也管用，从下一次评审起：同一个对话接着说，不从头来。Codex 的模型、强度、`serviceTier`（`priority` 是快速模式）开对话时给、换了的跟着 `turn/start` 给，先用 `model/list` 看账号用得了哪些；agy 用 `session/set_model`，编号连着强度（`gemini-4-carbon-high`），每次接回对话都要重新设。
 
