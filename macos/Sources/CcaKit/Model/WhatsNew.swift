@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.7", title: "支持 Claude Opus 5.6 和 Sonnet 5.6", points: [
+            .init(symbol: "dollarsign.circle",
+                  text: "折合金额收录了 Claude Opus 5.6、Sonnet 5.6 的标价（和 5.5 一样），金额前面不再写「≈」；也补上了 Gemini Helium 的。更新以后，各台设备会从头重算一遍。"),
+            .init(symbol: "gauge.with.dots.needle.33percent",
+                  text: "远程启动的模板、并行评审里开着快速模式、模型选 opus 的，改用 Opus 5.5：opus 现在指 Opus 5.6，订阅里它还没有快速模式，以前会悄悄按标准速度跑。"),
+            .init(symbol: "checkmark.shield",
+                  text: "模型检测：参考数据里还没有的新版本，先下载新的参考数据，还是没有就不下结论，不再说成「和要的不一样」。Antigravity 能选的模型加上 Gemini Helium。手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.6", title: "三种工具互相评审，浏览器默认用这台 Mac 的真实硬件", points: [
             .init(symbol: "checkmark.bubble",
                   text: "并行评审三种工具都能用：Codex、Antigravity 的会话也请评审，Claude Code 也能当评审，设置里给三种会话各选一个。Codex、Antigravity 的会话里，下一句话开头写 +评审 才把意见交给模型，远程会话里点「交给 …」「不交」。"),
