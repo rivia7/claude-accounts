@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.8", title: "能在自己的 iPhone 上登录账号，并行评审换了默认模型", points: [
+            .init(symbol: "iphone.and.arrow.forward",
+                  text: "账号页多了「iOS 登录」一节：绑定一台用 Swipt 管理的 iPhone，登录就在那台手机的 Safari 或 Chrome 里完成，授权码自动传到这台 Mac。没绑定的账号照旧。"),
+            .init(symbol: "hand.raised",
+                  text: "登录时手机上要做人机验证、两步验证的，cca 不代做，停在那一页等你：在手机上做完，再到 cca 里点继续。"),
+            .init(symbol: "checkmark.bubble",
+                  text: "并行评审的默认模型：Gemini 账号换成 Gemini 4 Neon（xhigh），Claude 账号的思考强度改成 xhigh，自己选过的不变。Codex、Antigravity 的会话请 Claude 账号评审，4.1.6 起每一轮都评不成，也修好了。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.7", title: "支持 Claude Opus 5.6 和 Sonnet 5.6", points: [
             .init(symbol: "dollarsign.circle",
                   text: "折合金额收录了 Claude Opus 5.6、Sonnet 5.6 的标价（和 5.5 一样），金额前面不再写「≈」；也补上了 Gemini Helium 的。更新以后，各台设备会从头重算一遍。"),

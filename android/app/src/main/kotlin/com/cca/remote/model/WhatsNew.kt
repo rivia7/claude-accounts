@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.8",
+            title = "并行评审的默认模型换了",
+            points = listOf(
+                CardPoint(Glyph.CheckCircle, "并行评审里没有自己选过模型的：Gemini 账号默认换成 Gemini 4 Neon（xhigh），Claude 账号的思考强度默认改成 xhigh。在电脑名字右边「⋯」的「并行评审」里能换。"),
+                CardPoint(Glyph.Computer, "这要电脑上的 cca 更新到 4.1.8。手机的 App 只跟着改了演示模式里的默认模型，别的和上一版一样。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.1.6",
             title = "在手机上定评审的意见交不交，浏览器默认过验证",
             points = listOf(
