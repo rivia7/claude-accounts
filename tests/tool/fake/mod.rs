@@ -71,7 +71,8 @@ pub const CMDS: &[(&str, crate::Run)] = &[
     ("fp-claude", role!(fp::claude)), // 配置目录 参数…：一道题的会话记录，等 Ctrl+C
     ("fp-codex", role!(fp::codex)),   // CODEX_HOME 参数…：同上
     // 并行评审（cca reviewer）：请来评审的那一头、Claude Code 里的 mod（reviewer.rs）
-    ("fake-reviewer", role!(reviewer::run)), // 程序 [工具] @账号 -- app-server|acp：顶替 cca 和工具两样
+    ("fake-reviewer", role!(reviewer::run)), // 程序 [工具] @账号 -- app-server|acp|…：顶替 cca 和工具两样
+    ("fake-review-claude", role!(reviewer::review_claude)), // 参数…：上面那个起的 Claude Code
     ("review-mod", role!(reviewer::review_mod)), // socket：stdin 一行一个请求
     // 别的
     ("stun", role!(stun::run)),           // 沙箱目录：假的 STUN 服务器

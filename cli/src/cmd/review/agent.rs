@@ -1512,6 +1512,8 @@ struct Worker {
     most: Fit,
     /// 上一次从头送时最多送的
     sent: Fit,
+    /// 请过的 Claude 账号（账号表的键）：它们的 .claude.json 里记着副本，收场时去掉（serve.rs 的 `forget_desk`）
+    claudes: Vec<String>,
     out: Sender<Said>,
 }
 
@@ -1551,8 +1553,11 @@ impl Worker {
     }
 
     /// 起一个。past：把原来的对话接回来
-    fn open(&self, who: &Who, past: Option<&Past>, stop: &AtomicBool) -> Result<Agent, String> {
+    fn open(&mut self, who: &Who, past: Option<&Past>, stop: &AtomicBool) -> Result<Agent, String> {
         let (desk, _) = self.desk.as_ref().ok_or(STOPPED)?;
+        if who.tool.kind == Kind::Claude && !self.claudes.contains(&who.key) {
+            self.claudes.push(who.key.clone());
+        }
         let w = Wait::new(secs("CCA_REVIEW_WAIT", START_WAIT), Some(stop));
         let agent = Agent::start(who, desk, &self.files, past, &w)?;
         let _ = self.out.send(Said::Actual { of: who.id(), actual: agent.actual.clone() });
@@ -1699,8 +1704,9 @@ impl Worker {
     }
 }
 
-/// 接收进程起的那条线程：一次做一件（评一份、回答一句），没成的把那个进程换掉
-pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) {
+/// 接收进程起的那条线程：一次做一件（评一份、回答一句），没成的把那个进程换掉。那一头不要了（`asks` 关了）就结束评审的那个进程，回请过的
+/// Claude 账号
+pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) -> Vec<String> {
     let idle = Duration::from_secs_f64(secs("CCA_REVIEW_IDLE", IDLE));
     let mut w = Worker {
         tracker: WorkspaceTracker::new(&cwd),
@@ -1714,6 +1720,7 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
         id: String::new(),
         most: Fit::ALL,
         sent: Fit::ALL,
+        claudes: Vec::new(),
         out,
     };
     let _ = w.out.send(Said::Ready);
@@ -1733,7 +1740,7 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
                 };
                 let a = Answer { no: job.no, to: job.part.to, said, cut, secs: monotonic() - since };
                 if w.out.send(Said::Review(a)).is_err() {
-                    return;
+                    break;
                 }
             }
             Ok(Ask::Talk(t)) => {
@@ -1743,15 +1750,16 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
                     w.live = None;
                 }
                 if w.out.send(Said::Reply { no: t.no, said }).is_err() {
-                    return;
+                    break;
                 }
             }
             Ok(Ask::Reset { fresh }) => w.reset(fresh.and_then(|f| f.recv().ok())),
             Ok(Ask::Anew) => (w.live, w.past) = (None, None),
             Err(RecvTimeoutError::Timeout) => w.close(),
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    w.claudes
 }
 
 #[cfg(test)]
@@ -2009,6 +2017,7 @@ mod tests {
             id: String::new(),
             most: Fit::ALL,
             sent: Fit::ALL,
+            claudes: Vec::new(),
             out,
         };
         assert_eq!(w.place(false), place_text(false, "/p", "/p", &desk(), &Ok(Vec::new())));

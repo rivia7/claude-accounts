@@ -30,9 +30,10 @@ use crate::cmd::mods::http::{ok_json, peer_pid, refuse, take_request, Request, B
 use crate::cmd::mods::{alive, id_ok};
 use crate::cmd::remote::local::{self, Conn};
 use crate::core::base::CFG;
-use crate::core::model::name_of;
+use crate::core::model::{acct_id, name_of};
 use crate::core::tool::{claude, tools, Kind, Tool};
 use crate::py::obj::{Dict, List, V};
+use crate::py::proc::{env_set, environ, Cmd, In, Out};
 use crate::py::re::Re;
 use crate::py::time::{monotonic, time};
 use crate::py::{exit, fs, json, path, signal, uni, R};
@@ -63,6 +64,8 @@ const ASK_MAX: usize = 20_000;
 /// 一轮停下时（Codex、agy 的 Stop 钩子），记录可能还没写完：最多等这么久（秒）；这么久没再变就算写完了
 const SETTLE: f64 = 1.5;
 const QUIET: f64 = 0.06;
+/// 收场时最多等这么久（秒）把给副本记的信任去掉（别的命令可能正占着锁）
+const FORGET_WAIT: f64 = 20.0;
 /// 下一句话开头写了 `+评审`、上一轮还在评审：钩子最多等这么久（秒）它出结果再交（同 Claude Code 的 mod 的 `GATE_WAIT_MS`）
 pub(super) const GATE: f64 = 15.0;
 
@@ -1577,9 +1580,25 @@ pub fn cmd_review_serve(args: &[String]) -> R<()> {
     // 评审的那个进程先结束，再删这个会话的文件
     srv.reset(false);
     drop(srv);
-    let _ = worker.join();
+    let claudes = worker.join().unwrap_or_default();
+    AREA.remove_tmp(id);
+    claudes.iter().for_each(|key| forget_desk(key));
     AREA.remove(id);
     Ok(())
+}
+
+/// 副本删掉了：同步一次请过的那个 Claude 账号的 .claude.json，起它时给副本记的信任跟着去掉（link/shared.rs 的 `drop_desks`；主目录的那一份
+/// 也是，别的账号的下次同步时去掉）。另起一个进程：这里的 `t()` 是被评的那种工具。没做成的（别的命令一直占着锁、接收进程被强行结束了）
+/// 下次启动 Claude Code 时去掉
+fn forget_desk(key: &str) {
+    let tool = claude();
+    // 账号删掉了、cca 卸载了的：不同步，免得又建出来
+    let conf = path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), tool.sub, ".claude.json"]);
+    let Some(exe) = std::env::current_exe().ok().filter(|_| path::exists(&conf)) else { return };
+    let mut env = environ();
+    env_set(&mut env, "CCA_TOOL", tool.name);
+    let sync = Cmd::new([&exe.to_string_lossy(), "sync", key]).env(env).timeout(FORGET_WAIT);
+    let _ = sync.stdin(In::Null).stdout(Out::Null).stderr(Out::Null).run();
 }
 
 impl Server {

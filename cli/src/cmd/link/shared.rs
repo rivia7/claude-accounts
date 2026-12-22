@@ -57,7 +57,7 @@ pub fn claude_sync(key: &str) -> R<()> {
         let (mut v, collided) = merge_config_json(b.get(k), a.get(k), m.get(k));
         conflict |= collided;
         if *k == "projects" {
-            v = trust_dirs(v, &trusted_dirs(key));
+            v = trust_dirs(drop_desks(v, &crate::cmd::review::desks_dir()), &trusted_dirs(key));
         }
         let Some(v) = v else {
             ch_a |= a.pop(k).is_some();
@@ -101,7 +101,7 @@ fn trusted_dirs(key: &str) -> Vec<String> {
             dirs.push(cwd.to_string_lossy().into_owned());
         }
     }
-    // 并行评审的 Claude Code（也是无头的）：放各个会话的副本的那一层（review.rs 的 `reviewer_trust_dir`）
+    // 并行评审的 Claude Code（也是无头的）：它干活的副本（review.rs 的 `reviewer_trust_dir`）
     dirs.extend(crate::cmd::review::reviewer_trust_dir());
     for d in dirs {
         let real = path::realpath(&d);
@@ -112,6 +112,23 @@ fn trusted_dirs(key: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// projects（合并好的）里去掉并行评审用完了的副本：dir（放各个会话的副本的那一层）下面已经不在了的（会话结束时删掉），和 dir 自己那一条
+/// （4.1.6、4.1.7 记的，没有用）。返回新的对象，不改 v（同 `trust_dirs`）；没有要去掉的、projects 不是对象时原样
+fn drop_desks(v: Option<V>, dir: &str) -> Option<V> {
+    let Some(V::Dict(projects)) = &v else { return v };
+    let under = |p: &str| p.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
+    let over = |p: &str| p == dir || (under(p) && !path::lexists(p));
+    let gone: Vec<_> = projects.keys().into_iter().filter(|p| over(p)).collect();
+    if gone.is_empty() {
+        return v;
+    }
+    let left = projects.copy();
+    for p in &gone {
+        left.pop(p);
+    }
+    Some(V::Dict(left))
 }
 
 /// projects（合并好的）里给 dirs 的每一个记上 hasTrustDialogAccepted。Claude Code（2.1.329 起）对没信任过的 --add-dir 目录每次
@@ -572,6 +589,28 @@ mod tests {
         assert_eq!(dump(&again), dump(&after));
         // projects 不是对象（坏了）：原样不动
         assert_eq!(dump(&trust_dirs(j("[1]"), &dirs)), "[1]");
+    }
+
+    #[test]
+    fn drop_desks_forgets_the_copies_that_are_gone() {
+        let dump = |v: &Option<V>| v.as_ref().map_or("MISSING".to_string(), |v| json::dumps(v, json::LINE));
+        let d = tmpdir("desks");
+        let dir = format!("{d}/cca-review-0a1b2c3d");
+        std::fs::create_dir_all(format!("{dir}/11111111.tmp/work")).unwrap();
+        let t = r#"{"hasTrustDialogAccepted": true}"#;
+        // 去掉的：已经不在了的副本（Claude Code 自己往那一条里加了别的也一样）、放副本的那一层自己。留着的：还在的副本，用户自己的
+        //（不在了的文件夹、上面的一层、名字的开头一样的）
+        let kept = format!(r#""/gone": {t}, "{d}": {t}, "{dir}/11111111.tmp/work": {t}, "{dir}-mine": {t}"#);
+        let gone = format!(r#""{dir}": {t}, "{dir}/22222222.tmp/work": {{"allowedTools": [], "hasTrustDialogAccepted": true}}"#);
+        let before = j(&format!("{{{kept}, {gone}}}"));
+        let shown = dump(&before);
+        assert_eq!(dump(&drop_desks(before.clone(), &dir)), format!("{{{kept}}}"));
+        assert_eq!(dump(&before), shown, "传进来的对象没被改（同 trust_dirs）");
+        // 没有要去掉的、没有 projects、projects 坏了：原样
+        for same in [j(&format!("{{{kept}}}")), j("{}"), j("[1]"), None] {
+            assert_eq!(dump(&drop_desks(same.clone(), &dir)), dump(&same));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

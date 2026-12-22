@@ -729,14 +729,19 @@ pub fn is_reviewer() -> bool {
     getenv("CCA_REVIEWER").is_some_and(|v| !v.is_empty())
 }
 
-/// 当评审的 Claude Code 在副本里干活，没人答「信任这个文件夹吗」：预先记上信任的（link/shared.rs 的 `trusted_dirs`）是放各个会话的副本的
-/// 那一层（`<编号>.tmp/work` 的上两层）。Claude Code 照上一层的信任算，一直是同一条，不会每个会话在 .claude.json 里多一条
+/// 当评审的 Claude Code 在副本里干活，没人答「信任这个文件夹吗」：预先记上信任的（link/shared.rs 的 `trusted_dirs`）是副本自己。不能记上面
+/// 哪一层：副本里总有 `.git`，这时 Claude Code 只认它自己那一条（4.1.6、4.1.7 记的是上两层，每次都停在那一句上）。会话结束、副本删掉
+/// 以后这一条跟着去掉（`drop_desks`，接收进程收场时同步一次：serve.rs 的 `forget_desk`）
 pub fn reviewer_trust_dir() -> Option<String> {
     if !is_reviewer() || t().kind != Kind::Claude {
         return None;
     }
-    let desk = Desk::existing(&getenv("CCA_REVIEWER")?)?;
-    Some(path::dirname(&path::dirname(&desk.work)))
+    Desk::existing(&getenv("CCA_REVIEWER")?).map(|d| d.work)
+}
+
+/// 放各个会话的副本的那一层，照 .claude.json 里记的写法（解开链接以后的）
+pub fn desks_dir() -> String {
+    path::realpath(&AREA.tmp_root_dir())
 }
 
 /// 评审的进程只这一次加在参数前面的（`py launch-args`）：只写得了副本，命令不联网，用不着的都关掉；和它的 TMPDIR（副本旁边的 t，它的

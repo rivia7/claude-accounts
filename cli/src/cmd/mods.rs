@@ -78,7 +78,7 @@ impl Area {
     }
 
     /// `~/.cca` 之外、只有当前用户能进（0700）的临时根目录（给评审沙箱放可写的目录用，避免落在 `CCA_DIR_PRIVATE` 里）
-    fn tmp_root_dir(&self) -> String {
+    pub fn tmp_root_dir(&self) -> String {
         match tmp_base() {
             Some(base) => path::join(&base, &self.runtime_tag()),
             // SAFETY: geteuid 没有参数、不会失败
@@ -173,9 +173,14 @@ impl Area {
 
     /// 删掉一个会话留下的（socket、mod、临时目录、接收进程写的别的 `<编号>.…`）。说明最后删：它不在了就是都收拾完了
     pub fn remove(&self, id: &str) {
+        self.remove_tmp(id);
+        self.remove_files(id);
+    }
+
+    /// 只删它的临时目录
+    pub fn remove_tmp(&self, id: &str) {
         drop_tmp(&path::join(&self.tmp_root_dir(), &format!("{id}.tmp")));
         self.drop_tmp_root();
-        self.remove_files(id);
     }
 
     /// 同上，留着临时目录（里面可能是一整份项目，删起来慢：`sweep_tmp` 删）

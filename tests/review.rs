@@ -50,6 +50,7 @@ pub const MODULE: Module = Module {
         case!(who_may_write_and_who_it_follows),
         case!(codex_sessions_by_their_hooks),
         case!(agy_sessions_by_their_plugin),
+        case!(claude_reviews_in_a_copy_it_trusts),
     ],
 };
 
@@ -69,8 +70,8 @@ struct Fx {
     claude: PathBuf,
 }
 
-/// 假的 claude：只认 plugin validate，记下每次的参数、HOME、有没有 ANTHROPIC_API_KEY；旁边的 claude-mode 里写 fail、partial 换成没通过、
-/// 少了钩子的回答。pad 不一样，程序文件的大小就不一样（cca 按它认是不是换了版本）
+/// 假的 claude：只认 plugin validate（会话的 mod、当评审时它自己的 mod `<编号>.rmod` 挂的钩子不一样），记下每次的参数、HOME、有没有
+/// ANTHROPIC_API_KEY；旁边的 claude-mode 里写 fail、partial 换成没通过、少了钩子的回答。pad 不一样，程序文件的大小就不一样（cca 按它认是不是换了版本）
 fn fake_claude(fx: &Fx, pad: &str) {
     let home = fx.sb.home.display();
     fsx::write_script(
@@ -84,6 +85,7 @@ case "$(cat '{home}/claude-mode' 2>/dev/null)" in
 fail) echo 'boom'; exit 1 ;;
 partial) echo '  ❯ ./register.tsx hooks: session.start, prompt.submit'; exit 0 ;;
 esac
+case "$3" in *.rmod) echo '  ❯ ./register.tsx hooks: session.start, tool.call{{tool=WebFetch}}, tool.call, turn.complete'; exit 0 ;; esac
 printf 'Validating hooks: %s/hooks/hooks.json\n\n  ❯ ./register.tsx hooks: session.start, command.run{{command=reviewer}}, prompt.submit, session.compact,\n      turn.complete, session.end, ui.render{{component=AbovePrompt}}\n' "$3"
 "#
         ),
@@ -1981,4 +1983,67 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     fx.gone_id(&h.id, &h.sock);
     assert_eq!(fx.heard("archive")[0]["thread"], fx.heard("turn")[0]["thread"]);
     assert_eq!(fx.heard("exit").len(), 1);
+}
+
+/// Claude Code 来评审（docs/dev/review.md「Claude Code 当评审」）：它在项目的副本里跑，没人答它「信任这个文件夹吗」，cca 起它以前就记好。副本里
+/// 总有 `.git`，这时它只认副本自己那一条；会话结束了就去掉，用户自己信任的不动。它还是问了的话这一轮没评成、说得出为什么，下一轮一起再评
+fn claude_reviews_in_a_copy_it_trusts(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let said = fx.ok_as("codex", &["reviewer", "claude"]);
+    assert!(said.starts_with("以后启动的 Codex 会话每做完一轮，请 Claude（甲）评审"), "{said}");
+    let mut h = fx.hooked("codex");
+    let sid = "0a1b2c3d-0000-4000-8000-000000000003";
+    let log = fx.sb.home.join(".codex/sessions/2026/12/21").join(format!("rollout-2026-12-21T10-00-00-{sid}.jsonl"));
+    let (tr, work) = (log.display().to_string(), fx.work.display().to_string());
+    fsx::write(&log, rollout(0, "session_meta", obj! { "id" => sid, "cwd" => work.as_str(), "cli_version" => "0.179.0" }));
+    // 一轮：说了这一句、做完了。回交进这句话时给用户看的
+    let mut n = 0;
+    let mut turn = |h: &mut Hooked, said: &str| {
+        let input = |event: &str| {
+            obj! {
+                "session_id" => sid, "transcript_path" => tr.as_str(), "cwd" => work.as_str(), "hook_event_name" => event,
+                "model" => "gpt-6.3-astra", "prompt" => said
+            }
+        };
+        let shown = h.hook(&codex_hook("UserPromptSubmit"), &input("UserPromptSubmit"));
+        append(&log, &(codex_said(n + 1, "user", said) + &codex_said(n + 2, "assistant", "做好了")));
+        n += 2;
+        assert_eq!(h.hook(&codex_hook("Stop"), &input("Stop")), "");
+        shown
+    };
+    let id = h.id.clone();
+    let over = || fsx::wait_for("这一轮评过了", T, || Some(fx.meta_of(&id)).filter(|m| m["state"].str() != "busy"));
+    let untrusted = fx.flag("review_untrusted", "");
+    assert_eq!(turn(&mut h, "看看 a.rs"), "");
+    let why = "Claude Code 问信不信任副本所在的文件夹（cca 事先记下的信任没生效）";
+    assert_has(&over(), obj! { "state" => "failed", "why" => why, "rounds" => 0 }, "它问了");
+    assert!(fx.ok_as("codex", &["reviewer"]).contains(&format!("上一次没成：{why}")));
+    std::fs::remove_file(untrusted).unwrap();
+    // 用户自己信任的，和 4.1.6、4.1.7 记的：放各个会话的副本的那一层（Claude Code 不认）
+    let copy = fx.desk().0;
+    let copies = copy.parent().unwrap().parent().unwrap().display().to_string();
+    let (copy, yes) = (copy.display().to_string(), obj! { "hasTrustDialogAccepted" => true });
+    let master = fx.sb.home.join(".claude.json");
+    let mut v = fsx::read_json(&master);
+    let projects = v.as_obj_mut().and_then(|v| v.get_mut("projects")).and_then(|p| p.as_obj_mut()).unwrap();
+    projects.insert("/用户的", yes.clone());
+    projects.insert(copies.as_str(), yes.clone());
+    fsx::write_json(&master, &v);
+    assert_eq!(turn(&mut h, "再看看 b.rs SAY{b.rs:7 漏了 return}"), "");
+    assert_has(&over(), obj! { "why" => "", "state" => "idle", "rounds" => 1, "found" => 1 }, "评成了");
+    // 账号的、主目录的：和副本有关的只有它自己那一条
+    let mine = fx.home.join("accounts").join(ident("a@example.com")).join("claude/.claude.json");
+    let kept = |f: &Path| -> Vec<String> {
+        let v = fsx::read_json(f);
+        assert_eq!(v["projects"]["/用户的"], yes, "{}", f.display());
+        v["projects"].obj().keys().filter(|k| k.starts_with(&copies)).map(String::from).collect()
+    };
+    for f in [&mine, &master] {
+        assert_eq!(kept(f), [copy.as_str()], "{}", f.display());
+    }
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+    for f in [&mine, &master] {
+        assert_eq!(kept(f), Vec::<String>::new(), "{}", f.display());
+    }
 }
