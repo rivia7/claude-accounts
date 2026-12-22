@@ -164,6 +164,8 @@ struct StateConfig: Decodable, Sendable, Equatable {
     var teams: [TeamEntry]
     /// 浏览器服务有哪几档（`cca team plans`，PROTOCOL 2.2 的 `config.browser_plans`），从低到高；旧版 cca 没有这个字段，是空的：不给「各档对照」
     var browserPlans: [BrowserPlan]
+    /// iOS 远程设备登录的全局默认设置（`cca ios`，PROTOCOL 2.2 的 `config.ios_login`）；旧版 cca 没有这个字段，是 nil
+    var iosLogin: IOSLoginDefaults?
     /// 这台机器走过配置向导、或者已经有账号/路由器/本机客户端（老版 cca 没有这个字段 → 当作已配置，不弹向导）。
     var onboarded: Bool?
 
@@ -178,6 +180,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case sessionLimits = "session_limits"
         case privateToken = "private_token"
         case browserPlans = "browser_plans"
+        case iosLogin = "ios_login"
         case reviewer, reviewers, relay, update, hubs, teams, onboarded
     }
 
@@ -203,6 +206,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         hubs = (c.lossyArray(HubEntry.self, .hubs) ?? []).filter { $0.kind.isKnown }
         teams = (c.lossyArray(TeamEntry.self, .teams) ?? []).filter { !$0.id.isEmpty }
         browserPlans = c.lossyArray(BrowserPlan.self, .browserPlans) ?? []
+        iosLogin = c.lossy(IOSLoginDefaults.self, .iosLogin)
         onboarded = c.bool(.onboarded)
     }
 
@@ -640,6 +644,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var canWhy: [String: CanWhy]
     /// 邮箱助手状态（账号页的「邮箱」一节，PROTOCOL 2.2、4.11）：只给 `can.mail` 或 `can.mail_code`（cca 3.8.1 起）为真的账号，其余（含旧版 cca）是 nil
     var mail: MailConfig?
+    /// iOS 远程设备登录状态（账号页的「iOS 登录」一节，PROTOCOL 2.2、4.15）：只给 `can.ios_login` 为真的官方账号，其余是 nil
+    var iosLogin: IOSLoginConfig?
     /// 存没存 API key、掩码（PROTOCOL 2.2；旧版 cca 没有，是 nil）
     var apiKey: APIKeyInfo?
     var usage: UsageEntry?
@@ -677,6 +683,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case isLast = "is_last"
         case hub, team
         case api, badge, app, cli, can, mail
+        case iosLogin = "ios_login"
         case canWhy = "can_why"
         case apiKey = "api_key"
         case usage
@@ -726,6 +733,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
         canWhy = c.lossyDictionary(CanWhy.self, .canWhy) ?? [:]
         mail = c.lossy(MailConfig.self, .mail)
+        iosLogin = c.lossy(IOSLoginConfig.self, .iosLogin)
         apiKey = c.lossy(APIKeyInfo.self, .apiKey)
         usage = c.lossy(UsageEntry.self, .usage)
         usageWeeks = c.lossy(UsageWeeks.self, .usageWeeks)
@@ -938,11 +946,14 @@ struct Can: Decodable, Sendable, Equatable {
     /// 账号页有没有「浏览器」一节（安装引导、配置、备份、恢复、导出、导入，`cca [codex|agy] browser …`，PROTOCOL 4.4b；macOS 上的官方账号，cca 4.0.27 起）。
     /// 旧版 cca 没有这一项，当作没有
     var browser: Bool = false
+    /// 账号页有没有「iOS 登录」一节（`cca [codex|agy] ios …`，PROTOCOL 4.15；官方账号）。旧版 cca 没有这一项，当作没有
+    var iosLogin: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case app, web, billing, usage, check, cli, devices, cost, mail
         case limitResets = "limit_resets"
         case mailCode = "mail_code"
+        case iosLogin = "ios_login"
         case apiKey = "api_key"
         case customProxy = "custom_proxy"
         case exitTz = "exit_tz"
@@ -969,6 +980,7 @@ struct Can: Decodable, Sendable, Equatable {
         exitTz = c.bool(.exitTz) ?? false
         fingerprint = c.bool(.fingerprint) ?? false
         browser = c.bool(.browser) ?? false
+        iosLogin = c.bool(.iosLogin) ?? false
     }
 
     /// 账号页有没有「邮箱」一节（交出去的是链接、验证码的都算）
@@ -1077,4 +1089,63 @@ struct TeamGmail: Decodable, Sendable, Equatable {
 func nonEmpty(_ s: String?) -> String? {
     guard let s, !s.isEmpty else { return nil }
     return s
+}
+
+/// iOS 远程设备登录的全局默认设置（`config.ios_login`，PROTOCOL 2.2、4.15）。
+struct IOSLoginDefaults: Decodable, Sendable, Equatable {
+    var configured: Bool
+    var auto: Bool
+    var ssh: String?
+    var sshKey: String?
+    var configHome: String?
+    var resolver: String?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, auto, ssh, resolver
+        case sshKey = "ssh_key"
+        case configHome = "config_home"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = c.bool(.configured) ?? false
+        auto = c.bool(.auto) ?? true
+        ssh = nonEmpty(c.string(.ssh))
+        sshKey = nonEmpty(c.string(.sshKey))
+        configHome = nonEmpty(c.string(.configHome))
+        resolver = nonEmpty(c.string(.resolver))
+    }
+}
+
+/// 账号的 iOS 远程设备登录配置（`account.ios_login`，PROTOCOL 2.2、4.15）。
+struct IOSLoginConfig: Decodable, Sendable, Equatable {
+    var ready: Bool
+    /// `account`（单独绑定了设备）| `resolver`（由全局解析器按账号匹配）| `none`
+    var source: String
+    var device: String?
+    /// `safari` | `chrome`
+    var browser: String
+    /// `auto` | `safari` | `chrome`
+    var browserMode: String
+    var auto: Bool
+    var ssh: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ready, source, device, browser, auto, ssh
+        case browserMode = "browser_mode"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ready = c.bool(.ready) ?? false
+        source = c.string(.source) ?? "none"
+        device = nonEmpty(c.string(.device))
+        browser = c.string(.browser) ?? "chrome"
+        browserMode = c.string(.browserMode) ?? "auto"
+        auto = c.bool(.auto) ?? true
+        ssh = nonEmpty(c.string(.ssh))
+    }
+
+    var isAccountSpecific: Bool { source == "account" }
+    var browserLabel: String { browser == "safari" ? "Safari" : "Chrome" }
 }

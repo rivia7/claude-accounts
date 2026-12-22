@@ -1299,5 +1299,50 @@ mkdir -p "$HOME/.local/bin" && ln -sf "$T/$n.off" "$HOME/.local/bin/$n" || exit 
 echo "INSTALL-DONE $n via=$via" >> "$T/install.log"
 echo "Installation complete (fake $n)"
 S
+# 假的 swipt（iOS 远程设备登录）：swipt repl run -d <设备> -，从 stdin 读头一行的 const CFG = {...};，核实 OAuth URL / state / 密码不进命令行参数或环境变量
+cat > "$T/bin/swipt" <<'S'
+#!/bin/bash
+LOG="$CCA_T/swipt.log"
+echo "SWIPT-ARGS: $* XDG=${XDG_CONFIG_HOME:-}" >> "$LOG"
+exec /usr/bin/ruby -rjson -ruri -rcgi -e '
+  t = ENV["CCA_T"]
+  src = STDIN.read
+  m = src.lines.first.to_s.match(/^const CFG = (\{.*\});$/)
+  abort("missing CFG on stdin") unless m
+  cfg = JSON.parse(m[1])
+  idx = ARGV.index("-d")
+  dev = idx ? ARGV[idx + 1].to_s : ""
+  File.open("#{t}/swipt.log", "a") do |f|
+    f.puts("SWIPT-CFG: dev=#{dev} phase=#{cfg["phase"]} tool=#{cfg["tool"]} browser=#{cfg["browser"]} email=#{cfg["email"]} has_pw=#{!cfg["password"].to_s.empty?} has_url=#{!cfg["url"].to_s.empty?}")
+  end
+  if File.exist?("#{t}/swipt_fail")
+    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "error", "error" => File.read("#{t}/swipt_fail").strip})
+    exit 0
+  end
+  case cfg["phase"]
+  when "probe"
+    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "ok", "device" => dev, "model" => "iPhone14,6", "os" => "27.2", "locked" => true})
+  when "lock"
+    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "ok", "device" => dev, "locked" => true, "display" => "off"})
+  when "start", "collect"
+    if cfg["phase"] == "start" && File.exist?("#{t}/swipt_need_human")
+      File.delete("#{t}/swipt_need_human")
+      puts "CCA_IOS_RESULT " + JSON.generate({"status" => "need_human", "reason" => "captcha", "detail" => "登录页出现了人机验证，已保持手机亮屏"})
+      exit 0
+    end
+    u = URI.parse(cfg["url"].to_s)
+    q = CGI.parse(u.query.to_s)
+    st = (q["state"] || [cfg["state"].to_s]).first
+    code_val = File.exist?("#{t}/swipt_code") ? File.read("#{t}/swipt_code").strip : "good-ios-#{cfg["tool"]}"
+    if cfg["tool"] == "agy"
+      cb = "https://antigravity.google/oauth-callback?code=#{code_val}&state=#{st}"
+    else
+      redir = (q["redirect_uri"] || ["http://localhost:1455/callback"]).first
+      cb = "#{redir}?code=#{code_val}&state=#{st}"
+    end
+    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "ok", "device" => dev, "code" => cb})
+  end
+' -- "$@"
+S
 chmod +x "$T"/bin/* "$T"/rbin/* "$T/edit.sh" "$T/cfcurl"
 echo "sandbox ready: $T"

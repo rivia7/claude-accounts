@@ -381,6 +381,11 @@ struct ResultCode: KnownValues {
     static let mailReady = ResultCode(rawValue: "mail_ready")
     /// 移除了邮箱助手的设置（`cca mail forget`）。
     static let mailForgotten = ResultCode(rawValue: "mail_forgotten")
+    /// iOS 远程设备登录配置、测试、移除与登录完成（`cca [codex|agy] ios …`、`login --ios`，PROTOCOL 4.15）。
+    static let iosReady = ResultCode(rawValue: "ios_ready")
+    static let iosForgotten = ResultCode(rawValue: "ios_forgotten")
+    static let iosTested = ResultCode(rawValue: "ios_tested")
+    static let iosLoggedIn = ResultCode(rawValue: "ios_logged_in")
     /// 本机 UDP 走节点：打开、换节点、关掉、删掉系统服务（`cca local udp …`，PROTOCOL 7.1）。
     static let localUDP = ResultCode(rawValue: "local_udp")
     /// 配置向导走完了（`cca _onboard`，PROTOCOL 4.6）：中途的 `added`、`router_ready` 等被它盖掉。
@@ -455,7 +460,7 @@ struct ResultCode: KnownValues {
     /// 「全部同步」：存得了云端的账号现在就和云端同步了一遍（`cca browser sync now --all`，cca 4.1.2 起）
     static let browserSyncNow = ResultCode(rawValue: "browser_sync_now")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
-                                         .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
+                                         .mailReady, .mailForgotten, .iosReady, .iosForgotten, .iosTested, .iosLoggedIn, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .teamActivated, .teamBrowserProfile, .teamBrowserConfig,
                                          .aliasReset, .teamDropped, .costHook, .costLine,

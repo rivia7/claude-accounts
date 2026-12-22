@@ -70,6 +70,7 @@ const MODULES: &[&[Cmd]] = &[
     link::CMDS,
     secrets::CMDS,
     login::CMDS,
+    login::ios::CMDS,
     mail::CMDS,
     corenet::CMDS,
     relay::CMDS,

@@ -231,6 +231,15 @@ struct AccountManageItems: View {
         } else {
             Button(a.login == .loggedOut ? "登录…" : "重新登录…") { model.relogin(a) }
                 .disabled(busy)
+            if model.iosLoginSupported, a.iosLogin?.ready == true {
+                if a.iosLogin?.auto == true {
+                    Button(a.login == .loggedOut ? "在终端里用本机浏览器登录…" : "在终端里用本机浏览器重新登录…") { model.reloginLocal(a) }
+                        .disabled(busy)
+                } else {
+                    Button(a.login == .loggedOut ? "在 iOS 设备上登录…" : "在 iOS 设备上重新登录…") { model.reloginOnIOS(a) }
+                        .disabled(busy)
+                }
+            }
         }
         if a.can.apiKey {
             let saved = a.apiKey?.saved == true

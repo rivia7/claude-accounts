@@ -602,6 +602,7 @@ fn gui_account(
     let gives_code = super::mail::gives_of(tool) == super::mail::Gives::Code;
     can.set("mail", with_mail && !gives_code);
     can.set("mail_code", with_mail && gives_code);
+    can.set("ios_login", !api);
     can.set("cost", can_cost);
     // 自定义代理（cca [codex|agy] node use，PROTOCOL 4.6 的 node.custom）：Team 的配置固定了节点的官方账号不能换
     can.set("custom_proxy", super::accounts::node_free(k, v, pm));
@@ -644,6 +645,7 @@ fn gui_account(
         "app" => dict! { "running" => pid.is_some(), "pid" => pid }, "cli" => cli,
         "can" => can, "can_why" => why,
         "mail" => if with_mail { V::Dict(super::mail::mail_view(c, k, src.str(&lower).as_deref(), tool)) } else { V::None },
+        "ios_login" => if !api { V::Dict(super::login::ios::account_view(c, k, tool)) } else { V::None },
         "api_key" => gui_api_key(c, k, v, share, &share_err)?,
         "usage" => usage, "usage_weeks" => weeks, "usage_weeks_groups" => group_weeks.map_or(V::None, V::from),
         "cost" => cost,
@@ -803,6 +805,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             "private_token" => super::edition::token_view(),
             "policy" => &policy,
             "onboarded" => onboarded(&c),
+            // iOS 远程设备登录的全局默认设置（login/ios.rs；cca [codex|agy] ios）
+            "ios_login" => super::login::ios::defaults_view(&c),
             // 浏览器服务有哪几档（team/plans.rs；cca team plans）：App 照它画对照表，不写死配额
             "browser_plans" => super::team::plans::plans_doc(),
         },

@@ -952,6 +952,14 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
     if a.kind == .api {
         check("\(n) API 账号没有邮箱助手", a.mail == nil && isNull(ra["mail"]) && !a.can.mail && !a.can.mailCode)
     }
+    if let can = ra["can"] as? [String: Any], can["ios_login"] != nil {
+        check("\(n) can.ios_login 是布尔且只给官方账号", isBool(can["ios_login"]) && a.can.iosLogin == !a.isAPI)
+    }
+    if let raw = ra["ios_login"], !isNull(raw) {
+        check("\(n) 有 ios_login 的是官方账号且 can.ios_login 为真", !a.isAPI && a.can.iosLogin)
+        check("\(n) ios_login.source 是 account / resolver / none", ["account", "resolver", "none"].contains(a.iosLogin?.source ?? ""))
+        check("\(n) ios_login.browser 是 safari / chrome", ["safari", "chrome"].contains(a.iosLogin?.browser ?? ""))
+    }
     if let raw = ra["mail"], !isNull(raw) {
         check("\(n) 有 mail 的账号 can.mail 或 can.mail_code 为真", a.can.mailSection)
         check("\(n) mail.gives 是 link（Claude）/ code（ChatGPT、Antigravity）/ 缺省", a.mail?.gives == nil || a.mail?.gives == (a.can.mailCode ? "code" : "link"))

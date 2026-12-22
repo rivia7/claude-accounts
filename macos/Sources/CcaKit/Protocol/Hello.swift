@@ -30,6 +30,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// ChatGPT、Antigravity 的账号也有邮箱助手（cca 3.8.1 起，PROTOCOL 2.1：登录时发来的验证码复制到剪贴板）：账号的 `can.mail_code`、
     /// `_gui mail-list --tool`，Team 的「信任的转发中转」「收登录邮件的 Gmail」也认这两种工具的账号；旧版 cca 没有这个字段，只有 Claude 的
     var mailCode: Int?
+    /// 有通过 Swipt 操控远程 iOS 设备完成登录的入口（账号页的「iOS 登录」一节，PROTOCOL 2.1、4.15：`ios setup|bind|test|auto|forget`、`login --ios`）；
+    /// 旧版 cca 没有这个字段，App 不显示这一节、不调这些命令
+    var iosLogin: Int?
     /// 有远程会话的 App 入口（「远程会话」一页，PROTOCOL 9：`remote list --json`、配对、`remote attach`）；旧版 cca 没有这个字段，
     /// App 不显示这一页、不调这些命令（旧版 cca 会把 `remote` 当成给 claude 的参数）
     var remote: Int?
@@ -100,6 +103,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case installCLI = "install_cli"
         case costLine = "cost_line"
         case mailCode = "mail_code"
+        case iosLogin = "ios_login"
         case remoteEnd = "remote_end"
         case remoteWeb = "remote_web"
         case remoteLaunch = "remote_launch"
@@ -138,6 +142,7 @@ struct HelloDoc: CcaDocument, Equatable {
         costLine = c.int(.costLine)
         mail = c.int(.mail)
         mailCode = c.int(.mailCode)
+        iosLogin = c.int(.iosLogin)
         remote = c.int(.remote)
         remoteEnd = c.int(.remoteEnd)
         remoteWeb = c.int(.remoteWeb)

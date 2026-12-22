@@ -2686,6 +2686,49 @@ run cca ls >/dev/null 2>&1
 ok "（收尾）删掉 agy.json：后面的用例照没用过 agy 写" '[ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
 
 fi
+if sect 10f2.ios after 10f2; then
+# 10f2.ios. 通过 Swipt 操控远程 iOS 设备完成登录（Claude Code、Codex、Antigravity 共用）：
+# @icloud.com / @me.com / @mac.com 默认走 Safari，其余邮箱走 Chrome；绑定按邮箱记（三种工具共用）；登录网址、state 只走 swipt 的 stdin
+run CCA_TTY="$(ans alice@example.com '' 2)" cca codex add >/dev/null 2>&1
+run CCA_TTY="$(ans icloud1@icloud.com 苹号 1)" cca add >/dev/null 2>&1
+out_bad=$(run cca ios bind alice "http://tok-secret@192.0.2.10:8080" 2>&1); rc_bad=$?
+out_b1=$(run cca ios bind 苹号 "iPhone-SE3-1" 2>&1); rc_b1=$?
+out_b2=$(run cca ios bind alice "iPhone-SE3-2" --swipt-config "$T/swipt-cfg" 2>&1); rc_b2=$?
+out_t=$(run cca ios test 苹号 2>&1); rc_t=$?
+st_ios=$(gj state)
+ok "cca ios bind / test：拒绝带访问令牌的设备 URL；@icloud.com 默认走 Safari，普通邮箱默认走 Chrome；同一个邮箱在 Claude / Codex / Antigravity 三种工具下共用同一份绑定" '[ $rc_bad -ne 0 ] && printf "%s" "$out_bad" | grep -q "不能直接带访问令牌" && [ $rc_b1 -eq 0 ] && [ $rc_b2 -eq 0 ] && [ $rc_t -eq 0 ] && printf "%s" "$out_t" | grep -qF "已连上 iOS 设备 iPhone-SE3-1（iPhone14,6，iOS 27.2，已锁屏）· 登录默认使用 Safari" && printf "%s" "$st_ios" | jok "d[\"config\"][\"ios_login\"][\"configured\"] is True and all((lambda a: a[\"can\"][\"ios_login\"] is True and a[\"ios_login\"][\"ready\"] is True and a[\"ios_login\"][\"device\"] == \"iPhone-SE3-2\" and a[\"ios_login\"][\"browser\"] == \"chrome\")([x for x in t[\"accounts\"] if x[\"email\"] == \"alice@example.com\"][0]) for t in d[\"tools\"])"'
+
+# 1) Claude Code（@icloud.com → Safari，含人机验证暂停 q=ios.verify 后继续取回授权码）：不开本机浏览器，OAuth URL 不进 swipt 参数
+: > "$T/swipt.log"; : > open.log; echo st-ios-claude > "$T/oauth_flow"; touch "$T/swipt_need_human"
+out_c=$(run CCA_TTY="$(ans '')" cca login 苹号 2>&1); rc_c=$?
+rm -f "$T/oauth_flow" "$T/swipt_need_human"
+ok "Claude iOS 远程登录：@icloud.com 自动用 Safari；遇人机验证暂停保持手机亮屏，用户回车确认后继续取回授权码并转交本机回调完成登录；不开本机 Chrome，登录网址不出现在 swipt 参数里" '[ $rc_c -eq 0 ] && printf "%s" "$out_c" | grep -q "人机验证" && printf "%s" "$out_c" | grep -q "苹号（icloud1@icloud.com） 已重新登录" && [ ! -s open.log ] && grep -q "SWIPT-CFG: dev=iPhone-SE3-1 phase=start tool=claude browser=safari email=icloud1@icloud.com " "$T/swipt.log" && grep -q "SWIPT-CFG: dev=iPhone-SE3-1 phase=collect tool=claude browser=safari email=icloud1@icloud.com " "$T/swipt.log" && ! grep -q "oauth/authorize" "$T/swipt.log" && ! grep -q "st-ios-claude" "$T/swipt.log"'
+
+# 2) Codex（alice@example.com → Chrome，共用刚才在 Claude 下绑定的 iPhone-SE3-2 与 --swipt-config）
+: > "$T/swipt.log"; : > open.log; echo st-ios-codex > "$T/oauth_flow"
+out=$(run cca codex login alice 2>&1); rc_x=$?; out_x=$out
+rm -f "$T/oauth_flow"
+ok "Codex iOS 远程登录：共用同一个邮箱绑定的 iPhone-SE3-2（Chrome + XDG_CONFIG_HOME），经 app-server 本机回调完成登录，不开本机 Chrome" '[ $rc_x -eq 0 ] && printf "%s" "$out_x" | grep -q "alice@example.com 已重新登录" && [ ! -s open.log ] && grep -q "SWIPT-ARGS: repl run -d iPhone-SE3-2 - XDG=$T/swipt-cfg" "$T/swipt.log" && grep -q "SWIPT-CFG: dev=iPhone-SE3-2 phase=start tool=codex browser=chrome email=alice@example.com " "$T/swipt.log"'
+
+# 3) Antigravity（外部 --resolver 解析设备 + 收尾回调 cleanup）：agy 的 fd 3 保持关闭，授权码写进 stdin 完成登录
+cat > "$T/fake_resolver.sh" <<'RS'
+#!/bin/bash
+req=$(cat)
+echo "RESOLVER: $req" >> "$CCA_T/resolver.log"
+case "$req" in
+	*'"op": "cleanup"'*|*'"op":"cleanup"'*) printf '{"ok":true}\n' ;;
+	*) printf '{"ok":true,"device":"iPhone-Resolved-7","label":"SE3-7","browser":"chrome","cleanup":true,"cleanup_state":{"restored":1}}\n' ;;
+esac
+RS
+chmod +x "$T/fake_resolver.sh"
+run cca ios forget --account alice >/dev/null 2>&1
+run cca ios setup --resolver "$T/fake_resolver.sh" >/dev/null 2>&1
+: > "$T/swipt.log"; : > "$T/resolver.log"; : > open.log; echo st-ios-agy > "$T/agy_state"
+out=$(run cca agy login alice 2>&1); rc_a=$?; out_a=$out
+rm -f "$T/agy_state"
+ok "Antigravity iOS 远程登录（外部 --resolver）：经 stdin JSON 解析设备、用手机 Chrome 取回授权码写入 agy 的 stdin（agy 自身 fd3=closed），结束后回调解析器 cleanup" '[ $rc_a -eq 0 ] && printf "%s" "$out_a" | grep -q "alice@example.com 已重新登录" && [ ! -s open.log ] && grep -q "AGY-EXCHANGE code=good-ios-agy " agy.log && alast ENV | grep -q "fd3=closed" && grep -q "SWIPT-CFG: dev=iPhone-Resolved-7 phase=start tool=agy browser=chrome email=alice@example.com " "$T/swipt.log" && grep -Eq "\"op\": ?\"resolve\"" "$T/resolver.log" && grep -Eq "\"op\": ?\"cleanup\"" "$T/resolver.log"'
+
+fi
 if sect 10f3 after 10f.end; then
 # 10f3. 模型检测（docs/dev/fingerprint.md）：cca [codex|agy] fingerprint 经每个账号自己的出口，在工具自己的交互会话里（不用打印模式）
 # 给旗舰、次旗舰各出三道题，照 lm-detector 的参考库看回复像哪个模型：更低的系列、认不出系列的旧型号、别家的算降智。参考数据从

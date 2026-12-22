@@ -57,6 +57,8 @@ struct AccountDetail: View {
                         if a.can.devices { DevicesSection(account: a) }
                         // 邮箱助手：收登录邮件的 Gmail、最近的登录邮件、在浏览器里打开 / 复制验证码（整行）
                         if model.mailSupported, a.can.mailSection { MailSection(account: a) }
+                        // iOS 登录：通过 Swipt 在绑定或解析出的远程 iPhone 上完成 OAuth 登录（整行；官方账号）
+                        if model.iosLoginSupported, a.can.iosLogin { IOSLoginSection(account: a) }
                         // 浏览器：这个账号专属的浏览器准备好了没有、网站看到的是什么样的电脑、上次备份（整行；macOS 上的官方账号）
                         if a.can.browser { BrowserSection(account: a) }
                     }
@@ -196,7 +198,9 @@ struct DetailHeader: View {
                     Label(a.login == .loggedOut ? "登录…" : "重新登录…", systemImage: "person.badge.key")
                 }
                 .buttonStyle(.glassProminent)
-                .help("在终端里运行 \(model.loginHandoff(a).display)")
+                .help(model.iosLoginSupported && a.iosLogin?.ready == true && a.iosLogin?.auto == true
+                      ? "通过 Swipt 在远程 iOS 设备上完成登录（\(model.loginHandoff(a).display)）"
+                      : "在终端里运行 \(model.loginHandoff(a).display)")
             }
             if !a.isAPI {
                 if hasApp {

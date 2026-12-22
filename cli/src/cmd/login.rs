@@ -19,6 +19,7 @@ mod agy;
 mod catch;
 pub mod fill;
 mod forward;
+pub mod ios;
 pub(super) mod sys;
 
 pub use agy::{cmd_agy_login, cmd_agy_probe};

@@ -519,7 +519,7 @@ pub fn cmd_check(args: &[String]) -> R<()> {
     let field = args[0].as_str();
     let mut value = text::strip(&args[1]).to_string();
     match field {
-        "email" | "gmail" => value = value.to_lowercase(),
+        "email" | "gmail" | "ios_browser" => value = value.to_lowercase(),
         "url" => value = value.trim_end_matches('/').to_string(),
         _ => {}
     }
@@ -545,6 +545,7 @@ pub fn cmd_check(args: &[String]) -> R<()> {
             "controller" => {
                 problem(CONTROLLER_RE.matches(&value), "写成 127.0.0.1:9090、http://地址:端口，Unix socket 写 unix:/路径")
             }
+            "ios_device" | "ios_ssh" | "ios_path" | "ios_browser" => super::login::ios::check_field(field, &value),
             "email" => email_problem(&table_load(t())?, &value),
             _ => alias_problem(&table_load(t())?, &value),
         }

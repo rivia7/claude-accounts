@@ -29,8 +29,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::sync::LazyLock;
 
-static AGY_LOGIN_URL: LazyLock<Re> = LazyLock::new(|| Re::new(r"https://accounts\.google\.com/[\x21-\x7e]+"));
-static AGY_LOGGED_IN: LazyLock<Re> = LazyLock::new(|| Re::new(r"Logged in as (\S+?)\.?\s*$"));
+pub(super) static AGY_LOGIN_URL: LazyLock<Re> = LazyLock::new(|| Re::new(r"https://accounts\.google\.com/[\x21-\x7e]+"));
+pub(super) static AGY_LOGGED_IN: LazyLock<Re> = LazyLock::new(|| Re::new(r"Logged in as (\S+?)\.?\s*$"));
 /// 原来是 `paste the authorization code` 加 re.I。Python 不分大小写时 i 还认 İ（U+0130）和 ı（U+0131），这里的正则库不认，
 /// 写明了才一样（s 认 ſ 两边都有）
 static AGY_CODE_PROMPT: LazyLock<Re> = LazyLock::new(|| Re::with_flags(r"paste the author[iİı]zat[iİı]on code", re::I));

@@ -26,7 +26,7 @@ enum SidebarItem: Hashable, Sendable {
 }
 
 enum ActivityKind: Sendable, Equatable {
-    case app, web, billing, limitResets, check, sync, rename, reset, mail
+    case app, web, billing, limitResets, check, sync, rename, reset, mail, ios
 }
 
 /// 一个账号正在做的事（按钮旁边显示进度）。
@@ -1617,6 +1617,8 @@ final class AppModel {
     var mailSupported: Bool { hello?.mail == 1 }
     /// ChatGPT、Antigravity 的账号也有邮箱助手（`hello.mail_code`，cca 3.8.1 起）：Team 的转发中转、收登录邮件的 Gmail 也列它们的账号
     var mailCodeSupported: Bool { hello?.mailCode == 1 }
+    /// 通过 Swipt 操控远程 iOS 设备完成登录（`hello.ios_login`，PROTOCOL 4.15）
+    var iosLoginSupported: Bool { hello?.iosLogin == 1 }
 
     /// 账号页「邮箱」一节：问一次这个账号的登录邮件（实时连 Gmail，慢几秒）。拉不成时上次拉到的照样显示，旁边说原因。
     func refreshMail(_ ref: AccountRef) {
@@ -1685,6 +1687,59 @@ final class AppModel {
             self.activities[ref] = nil
             self.mailLists[ref] = nil
             self.finish(r, failureTitle: "关闭信任转发中转失败", success: r.resultEvent?.message ?? "已关闭")
+            await self.afterAction()
+        }
+    }
+
+    // MARK: iOS 远程设备登录（PROTOCOL 4.15）
+
+    func iosSetup(tool: ToolID = .claude) {
+        guard iosLoginSupported else { return }
+        run(.iosSetup(tool: tool))
+    }
+
+    func iosBind(_ a: Account) {
+        guard iosLoginSupported else { return }
+        run(.iosBind(account: a.ref, name: a.displayName))
+    }
+
+    func iosTest(_ ref: AccountRef) {
+        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        activities[ref] = Activity(kind: .ios)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.iosTest(ref.tool, key: ref.key), prompter: prompter)
+            guard let self else { return }
+            self.activities[ref] = nil
+            self.finish(r, failureTitle: "连接 iOS 设备失败", success: r.resultEvent?.message ?? "已连上 iOS 设备")
+            await self.afterAction()
+        }
+    }
+
+    func iosAuto(_ ref: AccountRef, on: Bool) {
+        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        activities[ref] = Activity(kind: .ios)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.iosAuto(ref.tool, key: ref.key, on: on), prompter: prompter)
+            guard let self else { return }
+            self.activities[ref] = nil
+            self.finish(r, failureTitle: on ? "开启默认 iOS 登录失败" : "关闭默认 iOS 登录失败",
+                        success: r.resultEvent?.message ?? (on ? "已开启默认 iOS 登录" : "已关闭默认 iOS 登录"))
+            await self.afterAction()
+        }
+    }
+
+    func iosForget(_ ref: AccountRef, scope: IOSForgetScope) {
+        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        activities[ref] = Activity(kind: .ios)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.iosForget(ref.tool, key: scope == .account ? ref.key : nil, scope: scope),
+                                         prompter: prompter)
+            guard let self else { return }
+            self.activities[ref] = nil
+            self.finish(r, failureTitle: "移除 iOS 登录设置失败", success: r.resultEvent?.message ?? "已移除")
             await self.afterAction()
         }
     }
@@ -2205,14 +2260,39 @@ final class AppModel {
     }
 
     func loginHandoff(_ a: Account) -> Handoff {
-        a.login == .loggedOut ? .login(prefix: prefix(a.tool), key: a.key, name: a.displayName)
+        if iosLoginSupported, a.iosLogin?.ready == true, a.iosLogin?.auto == true {
+            return .iosLogin(prefix: prefix(a.tool), key: a.key, name: a.displayName, relogin: a.login != .loggedOut)
+        }
+        return a.login == .loggedOut ? .login(prefix: prefix(a.tool), key: a.key, name: a.displayName)
             : .relogin(prefix: prefix(a.tool), key: a.key, name: a.displayName)
     }
 
-    /// 登录、重新登录（在终端里）。`cca login` 会先退出现在的登录：登录还好好的账号先弹窗说清楚，点错了可以取消。
+    /// 登录、重新登录。默认开启了 iOS 设备登录的账号直接在 App 提问会话里经 Swipt 完成；其余在终端里打开账号专属的浏览器。
     func relogin(_ a: Account) {
         reloginStarted[a.ref] = Date().timeIntervalSince1970
+        if iosLoginSupported, a.iosLogin?.ready == true, a.iosLogin?.auto == true {
+            reloginOnIOS(a)
+            return
+        }
         let h = loginHandoff(a)
+        if a.login == .loggedIn, !loginExpired(a) {
+            present(.handoff(h))
+        } else {
+            runInTerminal(h)
+        }
+    }
+
+    /// 通过配好的远程 iOS 设备完成登录（在 App 提问会话里运行 `cca [codex|agy] login KEY --ios`）。
+    func reloginOnIOS(_ a: Account) {
+        guard iosLoginSupported else { return }
+        reloginStarted[a.ref] = Date().timeIntervalSince1970
+        run(.iosLogin(prefix: prefix(a.tool), key: a.key, name: a.displayName, relogin: a.login != .loggedOut))
+    }
+
+    /// 强制在终端里用这台 Mac 上的浏览器登录（`cca [codex|agy] login KEY --local`）。
+    func reloginLocal(_ a: Account) {
+        reloginStarted[a.ref] = Date().timeIntervalSince1970
+        let h = Handoff.localLogin(prefix: prefix(a.tool), key: a.key, name: a.displayName, relogin: a.login != .loggedOut)
         if a.login == .loggedIn, !loginExpired(a) {
             present(.handoff(h))
         } else {

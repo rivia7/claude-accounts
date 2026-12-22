@@ -3254,14 +3254,14 @@ ensure_login() {
 		e=$(auth_email)
 		LOGIN_EMAIL=$e   # 启动时的横幅接着用，不再问一次
 		if [ -z "$e" ]; then
-			if ! interactive; then
+			if ! interactive && ! { [ -n "${LOGIN_EXPLICIT:-}" ] && login_use_ios; }; then
 				fail_warn not_logged_in "${ACC_NAME} 还没登录，需要在终端里运行 ${CMD} @${ACC_NAME} 完成登录"
 				gui_terminal login "${ACC_NAME} 还没登录：在终端里完成一次登录" login "$ACC_KEY"
 				return 1
 			fi
 			[ $tries -lt 2 ] || return 1
 			tries=$((tries + 1))
-			[ $tries -gt 1 ] || [ -z "${LEAK_WEBRTC:-}" ] || login_remote || warn "$LEAK_WEBRTC"   # 登录页在账号的浏览器里打开（服务器上登录时在 Mac 上打开：那边的 login-page 自己测）
+			[ $tries -gt 1 ] || [ -z "${LEAK_WEBRTC:-}" ] || login_remote || login_use_ios || warn "$LEAK_WEBRTC"   # 登录页在账号的浏览器里打开（服务器上、iOS 设备上登录时不在这台机器的浏览器里打开）
 			tool login || { warn "登录没有完成"; return 1; }
 			continue
 		fi
@@ -3281,6 +3281,12 @@ claude_login() {
 	local -a em=()
 	local rc
 	[ -n "$ACC_EMAIL" ] && em=(--email "$ACC_EMAIL")
+	if login_use_ios; then
+		py login-plan-forget "$ACC_KEY" || :
+		child_env
+		ios_remote_login env "${UNSETS[@]}" "${SETS[@]}" "$CLAUDE_BIN" auth login --claudeai "${em[@]}"
+		return
+	fi
 	if ! login_remote; then
 		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开登录页${ACC_EMAIL:+（已预填 ${ACC_EMAIL}）}，登录完成后会自动继续"
@@ -3313,6 +3319,12 @@ agy_guard() {   # 这个版本的 agy 确实把登录存进账号目录的文件
 agy_login() {
 	local mode=local rc
 	agy_guard
+	if login_use_ios; then
+		rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token-unified"*
+		child_env
+		ios_agy_login
+		return
+	fi
 	if login_remote; then mode=remote
 	else
 		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
@@ -3330,6 +3342,13 @@ agy_login() {
 # codex 自己把凭证写进这个账号的 auth.json。
 codex_login() {   # 前台运行（Ctrl-C 能取消登录，不会留下占着 1455 端口的登录服务）；登录页由它回调 cca _browser 打开
 	local rc
+	if login_use_ios; then
+		child_env
+		ios_remote_login env "${UNSETS[@]}" "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" "$HELPER" login-flow "$CODEX_BIN"; rc=$?
+		[ $rc -eq 3 ] || return $rc
+		fail_warn login_unsupported "这个版本的 codex 不支持由 cca 打开独立登录页，已停止登录。请升级 codex 后重试，避免登录页走系统默认浏览器"
+		return 1
+	fi
 	if ! login_remote; then
 		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 ChatGPT 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录完成后会自动继续"
@@ -3411,27 +3430,37 @@ remote_login() {   # remote_login 登录命令…（先 child_env；要直接是
 )
 }
 
-cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--node 节点 [--node-id 摘要]] <登录网址>（在 Mac 上）：服务器上登录时
-	# 它给出这一行。用这个账号专属的 Chrome、经同一个节点打开登录页，接住登录后跳回 localhost 的验证码（code#state），放进剪贴板、
+cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--node 节点 [--node-id 摘要]] [--ios [设备]] <登录网址>（在 Mac 上）：服务器上登录时
+	# 它给出这一行。用这个账号专属的 Chrome、经同一个节点打开登录页（或加 --ios 在配好的 iOS 设备上打开），接住登录后跳回来的验证码（code#state），放进剪贴板、
 	# 打到 stdout。节点按摘要认（两边叫法可以不同）；这台 Mac 上还没有这个账号时问要不要用同一个节点加上它。
-	# agy 的登录页登录后跳到 antigravity.google 的页面上显示授权码（不回 localhost）：只打开登录页，用户自己把授权码抄回服务器
-	local who="" node="" nid="" alias="" url="" key code rc plan LP_KEY LP_NODE LP_ALIAS watching
-	local use="用法: ${CMD} login-page <账号> [--alias 别名] [--node 节点 [--node-id 摘要]] <登录网址>"
+	# agy 的登录页登录后跳到 antigravity.google 的页面上显示授权码（不回 localhost）：桌面浏览器里只打开登录页，--ios 则自动从手机取回授权码
+	local who="" node="" nid="" alias="" url="" key code rc plan LP_KEY LP_NODE LP_ALIAS watching use_ios="" ios_dev="" ios_next=""
+	local use="用法: ${CMD} login-page <账号> [--alias 别名] [--node 节点 [--node-id 摘要]] [--ios [设备]] <登录网址>"
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--node|--node-id|--alias) [ $# -ge 2 ] || die "$1 后面要写值"
-				case "$1" in --node) node=$2 ;; --node-id) nid=$2 ;; *) alias=$2 ;; esac; shift 2 ;;
+			--node|--node-id|--alias|--device) [ $# -ge 2 ] || die "$1 后面要写值"
+				case "$1" in --node) node=$2 ;; --node-id) nid=$2 ;; --alias) alias=$2 ;; *) use_ios=1; ios_dev=$2 ;; esac; shift 2 ;;
 			--node=*) node=${1#--node=}; shift ;;
-			http://*|https://*) url=$1; shift ;;
-			*) [ -z "$who" ] || die "$use"; who=$1; shift ;;
+			--ios=*) use_ios=1; ios_dev=${1#--ios=}; shift ;;
+			--ios) use_ios=1; ios_next=1; shift ;;
+			http://*|https://*) ios_next=""; url=$1; shift ;;
+			*)
+				if [ -n "$ios_next" ] && [ -z "$ios_dev" ] && { [ -n "$who" ] || { [ $# -ge 2 ] && case "${2:-}" in http://*|https://*) false ;; -*) false ;; *) true ;; esac; }; }; then
+					ios_dev=$1; ios_next=""
+				else
+					ios_next=""; [ -z "$who" ] || die "$use"; who=$1
+				fi
+				shift ;;
 		esac
 	done
 	[ -n "$who" ] && [ -n "$url" ] || die "${use}（服务器上的 cca 登录时会给出这一整行）"
-	login_remote && die "这台机器上没有账号专属的浏览器：在 Mac 上运行这一行"
+	[ -n "$use_ios" ] || { login_remote && die "这台机器上没有账号专属的浏览器：在 Mac 上运行这一行（或加上 --ios 用远程 iOS 设备完成）"; }
 	py login-check "$url" || exit 1
 	plan=$(py login-page-acct "$who" "$node" "$nid" "$alias") || exit 1
 	eval "$plan"
-	ensure_browser "登录页要在账号专属的浏览器里打开" "$LP_KEY" || exit 1
+	if [ -z "$use_ios" ]; then
+		ensure_browser "登录页要在账号专属的浏览器里打开" "$LP_KEY" || exit 1
+	fi
 	key=$LP_KEY
 	if [ -z "$key" ]; then   # 这台 Mac 上还没有这个账号：用服务器上的那个节点（这边的叫法）加上它
 		need_tty
@@ -3444,6 +3473,10 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
+	if [ -n "$use_ios" ]; then
+		ios_login_page_run "$url" "$ios_dev"
+		return
+	fi
 	exit_match browser || exit $?
 	if [ "$TOOL" = agy ]; then
 		info "正在 ${ACC_NAME} 专属的浏览器里打开 Google 的登录页（经 ${ACC_PROXY:-直连} → ${ACC_NODE}）${ACC_EMAIL:+，请用 ${ACC_EMAIL} 登录}"
@@ -3487,19 +3520,327 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	printf '%s\n' "$code"
 }
 
-cmd_login() {   # cca [codex] login <账号>：退出这个账号现在的登录，重新登录
-	local key
-	key=$(py resolve "${1:-}") || die "用法: ${CMD} login <账号>"
-	need_tty
-	need_bin
+cmd_login() {   # cca [codex|agy] login <账号> [--ios [设备] | --local]：退出这个账号现在的登录，重新登录
+	local key who="" mode="" dev="" ios_next=""
+	local use="用法: ${CMD} login <账号> [--ios [设备] | --local]"
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--ios) mode=ios; ios_next=1; shift ;;
+			--ios=*) mode=ios; dev=${1#--ios=}; ios_next=""; shift ;;
+			--device) [ $# -ge 2 ] || die "--device 后面要写设备名"; mode=ios; dev=$2; ios_next=""; shift 2 ;;
+			--device=*) mode=ios; dev=${1#--device=}; ios_next=""; shift ;;
+			--local|--browser) mode=local; ios_next=""; shift ;;
+			-*) die "$use" ;;
+			*)
+				if [ -n "$ios_next" ] && [ -z "$dev" ] && { [ -n "$who" ] || { [ $# -ge 2 ] && case "${2:-}" in -*) false ;; *) true ;; esac; }; }; then
+					dev=$1; ios_next=""
+				else
+					ios_next=""; [ -z "$who" ] || die "$use"; who=$1
+				fi
+				shift ;;
+		esac
+	done
+	[ -n "$who" ] || die "$use"
+	key=$(py resolve "$who") || die "没有账号 ${who}"
+	local LOGIN_MODE="$mode" LOGIN_IOS_DEVICE="$dev" LOGIN_EXPLICIT=1
 	eval "$(py env "$key")"
-	[ "$ACC_KIND" = api ] && die "${ACC_NAME} 是第三方 API 账号，不用登录（换 key 用 ${CMD} key ${ACC_NAME}）"
+	[ "$ACC_KIND" = api ] && FAIL_CODE=api_account die "${ACC_NAME} 是第三方 API 账号，不用登录（换 key 用 ${CMD} key ${ACC_NAME}）"
+	login_use_ios || need_tty
+	need_bin
 	sync_if_changed
 	preflight || exit 1
 	prepare_account "$key" || die "初始化账号目录失败"
 	[ -n "$(auth_email)" ] && tool wipe
 	ensure_login || exit 1
+	if login_use_ios; then
+		gui_done ios_logged_in "${ACC_LABEL} 已在 iOS 设备上重新登录" "$ACC_KEY"
+	fi
 	okay "${ACC_LABEL} 已重新登录"
+}
+
+# ---------------------------------------------------------------------------
+# iOS 远程设备登录（cca [codex|agy] ios）：通过 Swipt 在绑定的 iPhone 上用 Safari（@icloud.com / @me.com / @mac.com）或 Chrome（其余邮箱）
+# 打开登录页完成授权，自动取回回调网址 / Paste code 交回本机正在等待的登录，完成后自动清剪贴板并锁屏。按邮箱记，三种工具共用
+# ---------------------------------------------------------------------------
+login_use_ios() {
+	[ "${LOGIN_MODE:-}" = local ] && return 1
+	[ "${LOGIN_MODE:-}" = ios ] && return 0
+	py ios-ready "$ACC_KEY" 2>/dev/null
+}
+ios_collect_code() {   # ios_collect_code <临时目录> <设备描述>：结果放进 IOS_CODE。遇人机验证 / 两步验证（退出码 20）时保持手机亮屏，问用户完成后继续
+	local dir="$1" desc="$2" rc ans
+	IOS_CODE=""
+	IOS_CODE=$(py ios-run "$ACC_KEY" "$dir/url" "$dir/ios.json" start); rc=$?
+	while [ $rc -eq 20 ]; do
+		interactive || { warn "iOS 设备（${desc}）上的登录页需要人工完成验证：请在终端或 cca App 里交互运行"; return 1; }
+		ans=$(ask "已在手机上完成验证后直接回车继续（也可直接粘贴授权码，输 q 取消）： " "" q=ios.verify "title=在 iOS 设备上完成验证" "message=${ACC_NAME} 的登录页在 iOS 设备（${desc}）上需要人工完成验证，手机已保持亮屏停在该页面。在手机上完成后直接点继续，cca 会自动取回授权码并锁屏；如果已复制了授权码，也可以直接贴在下面。" "label=授权码（留空则自动从手机取回）" optional=1)
+		if [ "$ans" = q ] || [ "$ans" = Q ]; then
+			warn "已取消登录"
+			return 1
+		fi
+		if [ -n "$ans" ]; then
+			py ios-run "$ACC_KEY" "$dir/url" "$dir/ios.json" lock >/dev/null 2>&1 || :
+			IOS_CODE=$ans
+			return 0
+		fi
+		IOS_CODE=$(py ios-run "$ACC_KEY" "$dir/url" "$dir/ios.json" collect); rc=$?
+	done
+	return $rc
+}
+ios_remote_login() {   # ios_remote_login 登录命令…（Claude / Codex，先 child_env）：后台等本机 localhost 回调，Swipt 在 iPhone 上完成授权后回传
+(
+	local dir pid="" rc i desc IOS_CODE=""
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-ios-login.XXXXXX") || { warn "建不了临时目录，没法登录"; exit 1; }
+	trap 'py ios-cleanup "$dir/ios.json" >/dev/null 2>&1 || :; [ -z "$pid" ] || stop_jobs "$pid"; rm -rf "$dir"' EXIT
+	trap 'exit 130' INT TERM HUP
+	desc=$(py ios-resolve "$ACC_KEY" "$dir/ios.json" "${LOGIN_IOS_DEVICE:-}") || exit 1
+	info "${ACC_NAME} 还没登录：正在 iOS 设备（${desc}）上打开登录页${ACC_EMAIL:+（账号 ${ACC_EMAIL}）}，完成后会自动继续"
+	CCA_LOGIN_URL_FILE="$dir/url" "$@" </dev/null >"$dir/log" 2>&1 3<&- &
+	pid=$!
+	for i in $(seq 1 120); do
+		[ -s "$dir/url" ] && break
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 0.25
+	done
+	if [ ! -s "$dir/url" ]; then
+		if ! kill -0 "$pid" 2>/dev/null; then
+			wait "$pid"; rc=$?; pid=""
+			[ $rc -eq 3 ] && exit 3
+		fi
+		warn "没拿到登录网址${pid:+（等了 30 秒）}：$(login_log_tail "$dir/log")"
+		exit 1
+	fi
+	ios_collect_code "$dir" "$desc" || exit 1
+	while :; do
+		kill -0 "$pid" 2>/dev/null || { warn "登录已经退出了：$(login_log_tail "$dir/log")"; exit 1; }
+		printf '%s' "$IOS_CODE" | py login-forward "$dir/url"; rc=$?
+		[ $rc -eq 0 ] && break
+		[ $rc -eq 2 ] || exit 1
+		IOS_CODE=$(ask "验证码不对，请重新粘贴（直接回车取消）： " "" q=ios.code "title=粘贴授权码" "message=刚才的授权码格式或 state 对不上，请贴本次在 iOS 设备（${desc}）上登录后显示的授权码或回调网址。")
+		[ -n "$IOS_CODE" ] || { warn "已取消登录"; exit 1; }
+	done
+	IOS_CODE=""
+	wait "$pid"; rc=$?; pid=""
+	[ $rc -eq 0 ] || warn "登录没有成功：$(login_log_tail "$dir/log")"
+	exit $rc
+)
+}
+ios_agy_login() {   # Antigravity 的 iOS 设备登录：后台起 agy acp --login（stdin 接命名管道），Swipt 从手机 Chrome 取回授权码后写入
+(
+	local dir pid="" rc i desc IOS_CODE=""
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-ios-agy.XXXXXX") || { warn "建不了临时目录，没法登录"; exit 1; }
+	trap 'exec 4>&- 2>/dev/null || :; py ios-cleanup "$dir/ios.json" >/dev/null 2>&1 || :; [ -z "$pid" ] || stop_jobs "$pid"; rm -rf "$dir"' EXIT
+	trap 'exit 130' INT TERM HUP
+	desc=$(py ios-resolve "$ACC_KEY" "$dir/ios.json" "${LOGIN_IOS_DEVICE:-}") || exit 1
+	info "${ACC_NAME} 还没登录：正在 iOS 设备（${desc}）上打开 Google 的登录页${ACC_EMAIL:+（账号 ${ACC_EMAIL}）}，完成后会自动继续"
+	mkfifo "$dir/in" || { warn "建不了管道，没法登录"; exit 1; }
+	env "${UNSETS[@]}" "${SETS[@]}" "$AGY_BIN" "--gemini_dir=$ACC_HOME" acp --login <"$dir/in" >"$dir/log" 2>&1 3<&- &
+	pid=$!
+	exec 4>"$dir/in"
+	for i in $(seq 1 120); do
+		py agy-ios-url "$ACC_KEY" "$dir/log" "$dir/url" 4>&- && [ -s "$dir/url" ] && break
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 0.25
+	done
+	if [ ! -s "$dir/url" ]; then
+		warn "没拿到 Google 的登录网址${pid:+（等了 30 秒）}：$(login_log_tail "$dir/log")"
+		exit 1
+	fi
+	ios_collect_code "$dir" "$desc" 4>&- || exit 1
+	while :; do
+		kill -0 "$pid" 2>/dev/null || { warn "登录已经退出了：$(login_log_tail "$dir/log")"; exit 1; }
+		printf '%s' "$IOS_CODE" | py agy-ios-check "$dir/url" 4>&-; rc=$?
+		[ $rc -eq 0 ] && break
+		[ $rc -eq 2 ] || exit 1
+		IOS_CODE=$(ask "授权码不对，请重新粘贴（直接回车取消）： " "" q=ios.code "title=粘贴授权码" "message=刚才的授权码格式或 state 对不上，请贴本次在 iOS 设备（${desc}）上登录后显示的授权码或回调网址。")
+		[ -n "$IOS_CODE" ] || { warn "已取消登录"; exit 1; }
+	done
+	printf '%s\n' "$IOS_CODE" >&4
+	exec 4>&-
+	IOS_CODE=""
+	wait "$pid"; rc=$?; pid=""
+	py agy-ios-logged "$ACC_KEY" "$dir/log"
+	[ $rc -eq 0 ] || warn "登录没有成功：$(login_log_tail "$dir/log")"
+	exit $rc
+)
+}
+ios_login_page_run() {   # cca [codex|agy] login-page --ios [设备] <账号> <登录网址>：在 iOS 设备上完成另一台服务器发起的登录
+(
+	local url="$1" dev="$2" dir desc IOS_CODE="" copied=""
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-ios-page.XXXXXX") || { warn "建不了临时目录"; exit 1; }
+	trap 'py ios-cleanup "$dir/ios.json" >/dev/null 2>&1 || :; rm -rf "$dir"' EXIT
+	trap 'exit 130' INT TERM HUP
+	desc=$(py ios-resolve "$ACC_KEY" "$dir/ios.json" "$dev") || exit 1
+	umask 077
+	printf '%s\n' "$url" > "$dir/url"
+	info "正在 iOS 设备（${desc}）上打开 ${ACC_NAME} 的登录页${ACC_EMAIL:+（账号 ${ACC_EMAIL}）}"
+	ios_collect_code "$dir" "$desc" || exit 1
+	if command -v pbcopy >/dev/null 2>&1 && printf '%s' "$IOS_CODE" | pbcopy 2>/dev/null; then
+		copied=1
+	fi
+	if [ -n "$copied" ]; then
+		okay "已从 iOS 设备（${desc}）拿到授权码并复制到剪贴板：回到服务器的终端粘贴、回车"
+	else
+		okay "已从 iOS 设备（${desc}）拿到授权码：复制下面这一行，回到服务器的终端粘贴、回车"
+	fi
+	printf '%s\n' "$IOS_CODE"
+)
+}
+
+cmd_ios() {   # cca [codex|agy] ios [status | setup … | bind <账号> [<设备>] … | test [<账号>] [--device <设备>] | auto <on|off> [--account <账号>] | forget [--account <账号> | --default]]
+	local use="用法: ${CMD} ios [status | setup [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--auto on|off] | bind <账号> [<设备名>] [--browser auto|safari|chrome] [--ssh [用户@]主机[:端口]] [--swipt-config 目录] | test [<账号>] [--device <设备名>] | auto <on|off> [--account <账号>] | forget [--account <账号> | --default]]"
+	case "${1:-status}" in
+		status) py ios-status ;;
+		setup) shift; ios_setup_cmd "$@" ;;
+		bind) shift; ios_bind_cmd "$@" ;;
+		test) shift; ios_test_cmd "$@" ;;
+		auto) shift; ios_auto_cmd "$@" ;;
+		forget) shift; ios_forget_cmd "$@" ;;
+		help|-h|--help) say "$use" ;;
+		*) die "$use" ;;
+	esac
+}
+ios_setup_cmd() {
+	local ssh="" key="" cfg="" res="" auto="" has_flag=""
+	local -a kv=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--ssh) [ $# -ge 2 ] || die "--ssh 后面要写 [用户@]主机[:端口]（空字符串清除）"; ssh=$2; kv+=("ssh=$2"); has_flag=1; shift 2 ;;
+			--ssh=*) ssh=${1#--ssh=}; kv+=("ssh=$ssh"); has_flag=1; shift ;;
+			--ssh-key) [ $# -ge 2 ] || die "--ssh-key 后面要写密钥路径"; key=$2; kv+=("ssh_key=$2"); has_flag=1; shift 2 ;;
+			--ssh-key=*) key=${1#--ssh-key=}; kv+=("ssh_key=$key"); has_flag=1; shift ;;
+			--swipt-config) [ $# -ge 2 ] || die "--swipt-config 后面要写目录"; cfg=$2; kv+=("config_home=$2"); has_flag=1; shift 2 ;;
+			--swipt-config=*) cfg=${1#--swipt-config=}; kv+=("config_home=$cfg"); has_flag=1; shift ;;
+			--resolver) [ $# -ge 2 ] || die "--resolver 后面要写可执行文件路径"; res=$2; kv+=("resolver=$2"); has_flag=1; shift 2 ;;
+			--resolver=*) res=${1#--resolver=}; kv+=("resolver=$res"); has_flag=1; shift ;;
+			--auto) [ $# -ge 2 ] || die "--auto 后面写 on 或 off"; auto=$2; kv+=("auto=$2"); has_flag=1; shift 2 ;;
+			--auto=*) auto=${1#--auto=}; kv+=("auto=$auto"); has_flag=1; shift ;;
+			*) die "用法: ${CMD} ios setup [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--auto on|off]" ;;
+		esac
+	done
+	if [ -z "$has_flag" ]; then
+		need_tty
+		local F_ssh="" F_ssh_key="" F_config_home="" F_resolver=""
+		ask_fields ios.setup "配置 iOS 远程设备登录（Swipt）" \
+			"配置怎么调用 Swipt 操控远程 iPhone（Claude、ChatGPT、Gemini 的账号共用）。就在这台机器上跑 swipt 时，SSH 留空即可；需要按账号自动查找设备和切换代理时，填设备解析程序的路径。" \
+			"ssh|text?|ios_ssh|控机 SSH 地址（本机直连留空，如 ops@192.0.2.10:22）: |控机 SSH 地址|在这台机器上直接运行 swipt 时留空；连另一台控机 Mac 时写 [用户@]主机[:端口]|" \
+			"ssh_key|text?|ios_path|SSH 私钥路径（默认密钥留空）: |SSH 私钥路径|可选，留空用系统默认的 SSH 密钥|" \
+			"config_home|text?|ios_path|Swipt 配置目录（默认留空）: |Swipt 配置目录|可选，指定含 swipt/devices.json 的 XDG_CONFIG_HOME 目录|" \
+			"resolver|text?|ios_path|设备解析程序路径（可选，按邮箱自动解析设备）: |设备解析程序|可选：登录时经 stdin 传入账号 JSON、输出目标 Swipt 设备名的可执行文件|" || return 1
+		kv=("ssh=$F_ssh" "ssh_key=$F_ssh_key" "config_home=$F_config_home" "resolver=$F_resolver")
+	fi
+	py ios-setup "${kv[@]}" || return 1
+	gui_done ios_ready "已保存 iOS 远程设备登录设置"
+	okay "已保存 iOS 远程设备登录设置（Claude、ChatGPT、Gemini 账号共用）"
+}
+ios_bind_cmd() {
+	local who="" dev="" browser="" ssh="" key="" cfg="" acct
+	local -a kv=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--browser) [ $# -ge 2 ] || die "--browser 后面写 auto、safari 或 chrome"; browser=$2; kv+=("browser=$2"); shift 2 ;;
+			--browser=*) browser=${1#--browser=}; kv+=("browser=$browser"); shift ;;
+			--ssh) [ $# -ge 2 ] || die "--ssh 后面写 [用户@]主机[:端口]"; ssh=$2; kv+=("ssh=$2"); shift 2 ;;
+			--ssh=*) ssh=${1#--ssh=}; kv+=("ssh=$ssh"); shift ;;
+			--ssh-key) [ $# -ge 2 ] || die "--ssh-key 后面写路径"; key=$2; kv+=("ssh_key=$2"); shift 2 ;;
+			--ssh-key=*) key=${1#--ssh-key=}; kv+=("ssh_key=$key"); shift ;;
+			--swipt-config) [ $# -ge 2 ] || die "--swipt-config 后面写目录"; cfg=$2; kv+=("config_home=$2"); shift 2 ;;
+			--swipt-config=*) cfg=${1#--swipt-config=}; kv+=("config_home=$cfg"); shift ;;
+			-*) die "用法: ${CMD} ios bind <账号> [<设备名>] [--browser auto|safari|chrome] [--ssh [用户@]主机[:端口]] [--swipt-config 目录]" ;;
+			*)
+				if [ -z "$who" ]; then who=$1
+				elif [ -z "$dev" ]; then dev=$1
+				else die "用法: ${CMD} ios bind <账号> [<设备名>] [--browser auto|safari|chrome] [--ssh [用户@]主机[:端口]] [--swipt-config 目录]"
+				fi
+				shift ;;
+		esac
+	done
+	[ -n "$who" ] || die "用法: ${CMD} ios bind <账号> [<设备名>]"
+	acct=$(py resolve "$who") || die "没有账号 ${who}"
+	eval "$(py env "$acct")"
+	[ "$ACC_KIND" = api ] && FAIL_CODE=api_account die "${ACC_NAME} 是第三方 API 账号，不用登录"
+	if [ -z "$dev" ]; then
+		need_tty
+		local F_device="" F_browser="" F_ssh="" F_config_home=""
+		ask_fields ios.bind "给 ${ACC_NAME} 绑定 iOS 登录设备" \
+			"登录这个账号时，由 Swipt 操控这台 iPhone 打开登录页并自动回传授权码（@icloud.com / @me.com / @mac.com 默认用 Safari，其余邮箱默认用 Chrome；同一个邮箱的 Claude、ChatGPT、Gemini 账号共用）。" \
+			"device|text|ios_device|Swipt 设备名（如 iPhone SE3-1）: |Swipt 设备名|在 swipt 里登记的设备名称或标识（不要直接写带令牌的 URL）|" \
+			"browser|text?|ios_browser|浏览器（auto / safari / chrome，留空默认 auto）: |手机浏览器|auto：Apple 邮箱用 Safari、其余用 Chrome；也可固定写 safari 或 chrome|auto" \
+			"ssh|text?|ios_ssh|单独的控机 SSH 地址（留空照全局设置）: |控机 SSH 地址|可选，留空沿用全局设置|" \
+			"config_home|text?|ios_path|单独的 Swipt 配置目录（留空照全局设置）: |Swipt 配置目录|可选，留空沿用全局设置|" || return 1
+		dev=$F_device
+		kv=("browser=${F_browser:-auto}" "ssh=$F_ssh" "config_home=$F_config_home")
+	fi
+	py ios-bind "$acct" "$dev" "${kv[@]}" || return 1
+	gui_done ios_ready "已将 ${ACC_NAME} 绑定到 iOS 设备 ${dev}" "$acct"
+	okay "已将 ${ACC_NAME} 绑定到 iOS 设备 ${dev}（同一个邮箱的 Claude、ChatGPT、Gemini 账号共用）"
+}
+ios_test_cmd() {
+	local who="" dev="" acct=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--device) [ $# -ge 2 ] || die "--device 后面要写设备名"; dev=$2; shift 2 ;;
+			--device=*) dev=${1#--device=}; shift ;;
+			-*) die "用法: ${CMD} ios test [<账号>] [--device <设备名>]" ;;
+			*) [ -z "$who" ] || die "用法: ${CMD} ios test [<账号>] [--device <设备名>]"; who=$1; shift ;;
+		esac
+	done
+	if [ -n "$who" ]; then
+		acct=$(py resolve "$who") || die "没有账号 ${who}"
+	fi
+	local -a args=()
+	[ -n "$acct" ] && args+=("$acct")
+	[ -n "$dev" ] && args+=(--device "$dev")
+	py ios-test "${args[@]}" || return 1
+	gui_done ios_tested "已连上 iOS 设备" "$acct"
+}
+ios_auto_cmd() {
+	local on="" who="" acct=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			on|off) [ -z "$on" ] || die "用法: ${CMD} ios auto <on|off> [--account <账号>]"; on=$1; shift ;;
+			--account) [ $# -ge 2 ] || die "--account 后面要写账号"; who=$2; shift 2 ;;
+			--account=*) who=${1#--account=}; shift ;;
+			*) die "用法: ${CMD} ios auto <on|off> [--account <账号>]" ;;
+		esac
+	done
+	[ -n "$on" ] || die "用法: ${CMD} ios auto <on|off> [--account <账号>]"
+	if [ -n "$who" ]; then
+		acct=$(py resolve "$who") || die "没有账号 ${who}"
+		eval "$(py env "$acct")"
+		py ios-auto "$on" "$acct" || return 1
+		local m="已$([ "$on" = on ] && echo 开启 || echo 关闭) ${ACC_NAME} 登录时默认使用 iOS 设备"
+		gui_done ios_ready "$m" "$acct"
+		okay "$m"
+	else
+		py ios-auto "$on" || return 1
+		local m="已$([ "$on" = on ] && echo 开启 || echo 关闭)登录时默认使用已配置的 iOS 设备"
+		gui_done ios_ready "$m"
+		okay "$m"
+	fi
+}
+ios_forget_cmd() {
+	local who="" acct="" mode="" m
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--account) [ $# -ge 2 ] || die "--account 后面要写账号"; who=$2; shift 2 ;;
+			--account=*) who=${1#--account=}; shift ;;
+			--default) mode=default; shift ;;
+			*) die "用法: ${CMD} ios forget [--account <账号> | --default]" ;;
+		esac
+	done
+	if [ -n "$who" ]; then
+		acct=$(py resolve "$who") || die "没有账号 ${who}"
+		eval "$(py env "$acct")"
+		m="已移除 ${ACC_NAME} 的 iOS 设备绑定"
+		py ios-forget account "$acct" && { gui_done ios_forgotten "$m" "$acct"; okay "$m"; }
+	elif [ "$mode" = default ]; then
+		m="已移除全局 iOS 设备连接与解析器设置（各账号单独绑定的设备保留）"
+		py ios-forget default && { gui_done ios_forgotten "$m"; okay "$m"; }
+	else
+		m="已清空全部 iOS 远程设备登录设置"
+		py ios-forget && { gui_done ios_forgotten "$m"; okay "$m"; }
+	fi
 }
 
 # ---------------------------------------------------------------------------
@@ -9013,7 +9354,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -12053,6 +12394,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	done
 	use_tool claude
 	py mail-forget 2>/dev/null   # 邮箱助手：钥匙串里的应用专用密码（没配置过也照样跑：什么都不删）
+	py ios-forget 2>/dev/null   # iOS 远程设备登录设置（没配置过也照样跑）
 	remote_launcher_remove 2>/dev/null   # 远程启动的后台进程：LaunchAgent / crontab 的那两行去掉、停掉（cca 删掉以后 launchd 还会一直试着起它）
 	py remote-forget 2>/dev/null   # 远程会话：和别的机器的配对都取消（告诉服务器），配对的密钥从钥匙串里删掉
 	py private-token forget 2>/dev/null   # 私有版：钥匙串里私有仓库的 GitHub 令牌（没存过也照样跑：什么都不删）
@@ -12299,8 +12641,10 @@ EOF
   cca check [账号…] [--json]  检测各账号出口 IP、地区、纯净度和 ${leaks}，提示共用出口；第三方 API 账号只检测接口连不连得上
 EOF
 	if [ -n "$mac" ]; then cat >&2 <<EOF
-  cca login <账号>           退出这个账号现在的登录，在它专属的浏览器窗口里重新登录。在 Linux 服务器上：给出一行
-                             cca login-page 命令，在 Mac 上运行它打开登录页，再把 Mac 上拿到的验证码贴回服务器
+  cca login <账号> [--ios [设备] | --local]
+                             退出这个账号现在的登录，重新登录（配置了 iOS 设备或带 --ios 时由 Swipt 在手机 Safari/Chrome 完成并回传授权码；--local 强制用本机浏览器）。在 Linux 服务器上未配 iOS 设备时给出一行 cca login-page 命令
+  cca ios [status|setup|bind|test|auto|forget]
+                             配置通过 Swipt 远程操控 iOS 设备完成登录（@icloud.com 默认用 Safari，其余邮箱默认用 Chrome，三种工具共用）
   cca login-page <账号> [--node 节点] <登录网址>
                              （在 Mac 上）服务器上登录时用：用这个账号专属的 Chrome、经同一个节点打开登录页，
                              接住登录后跳回来的验证码，复制到剪贴板。节点按地址认（两边叫法可以不同）；
@@ -12314,8 +12658,10 @@ EOF
                              和 cca 同版本的 App 装进 ~/Applications（要 macOS 26 或更新）。cca gui update | remove
 EOF
 	else cat >&2 <<EOF
-  cca login <账号>           退出这个账号现在的登录，重新登录：这台机器上没有账号专属的浏览器，给出一行在 Mac 上运行的
-                             cca login-page 命令（用账号专属的 Chrome、经同一个节点打开登录页），再把拿到的验证码贴回这里
+  cca login <账号> [--ios [设备] | --local]
+                             退出这个账号现在的登录，重新登录：配置了 iOS 设备或带 --ios 时经 Swipt 在远程 iPhone 上完成登录并自动回传授权码；未配时给出一行在 Mac 上运行的 cca login-page 命令
+  cca ios [status|setup|bind|test|auto|forget]
+                             配置通过 Swipt 远程操控 iOS 设备完成登录（可经 --ssh 连控机 Mac，三种工具共用）
   网页版、桌面 App、图形界面、邮箱助手、浏览器资料的备份（web、billing、limit-resets、app、gui、mail、browser）要用账号专属的 Chrome 或 App，只在 macOS 上
 EOF
 	fi
@@ -12653,6 +12999,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		billing) shift; cmd_billing "$@" ;;
 		limit-resets) shift; cmd_limit_resets "$@" ;;
 		mail) shift; cmd_mail "$@" ;;
+		ios) shift; cmd_ios "$@" ;;
 		app) shift; cmd_app "$@" ;;
 		gemini) shift; cmd_gemini "$@" ;;   # 4.0.23 的 Gemini 的 App 窗口，4.0.24 去掉了：改开网页版
 		check) shift; cmd_check "$@" ;;

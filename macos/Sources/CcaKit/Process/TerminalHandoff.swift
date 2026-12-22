@@ -363,6 +363,37 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 message: "填中转服务的域名（比如 relay.example.com）。登记后，发件人是这个域名、收件人是本账号的登录邮件也会被当成真的——只有在你清楚这个中转可信时才开。",
                 inApp: true, needsForms: true)
     }
+
+    /// 配置全局 Swipt iOS 远程设备连接与解析器（`cca [codex|agy] ios setup`，PROTOCOL 4.15）。
+    static func iosSetup(tool: ToolID = .claude) -> Handoff {
+        Handoff(arguments: tool.defaultPrefix + ["ios", "setup"],
+                title: "配置 iOS 远程设备连接",
+                message: "设置 Swipt 控机 SSH、配置目录或自动按账号匹配设备的外部解析程序（Claude、ChatGPT、Gemini 的账号共用）。",
+                inApp: true, needsForms: true)
+    }
+
+    /// 给一个账号绑定 Swipt iOS 登录设备（`cca [codex|agy] ios bind KEY`，PROTOCOL 4.15）。
+    static func iosBind(account: AccountRef, name: String) -> Handoff {
+        Handoff(arguments: account.tool.defaultPrefix + ["ios", "bind", account.key],
+                title: "给 \(name) 绑定 iOS 设备",
+                message: "填写 Swipt 里登记的 iPhone 设备名与浏览器（Apple 邮箱默认 Safari，其余默认 Chrome；同一个邮箱的三种工具共用）。",
+                inApp: true, needsForms: true)
+    }
+
+    /// 通过配好的远程 iOS 设备完成登录（`cca [codex|agy] login KEY --ios`，PROTOCOL 4.15）：全程在 App 提问会话里执行，遇手机验证码时暂停等用户点继续。
+    static func iosLogin(prefix: [String], key: String, name: String, relogin: Bool) -> Handoff {
+        Handoff(arguments: prefix + ["login", key, "--ios"],
+                title: relogin ? "在 iOS 设备上重新登录 \(name)" : "在 iOS 设备上登录 \(name)",
+                message: "通过 Swipt 在对应的 iPhone 上打开登录页并自动回传授权码，完成后回到 cca。",
+                inApp: true)
+    }
+
+    /// 强制在终端里用本机浏览器登录（`cca [codex|agy] login KEY --local`，账号默认开了 iOS 登录时仍可手动选它）。
+    static func localLogin(prefix: [String], key: String, name: String, relogin: Bool) -> Handoff {
+        Handoff(arguments: prefix + ["login", key, "--local"],
+                title: relogin ? "重新登录 \(name)" : "登录 \(name)",
+                message: "会先退出这个账号现在的登录，再在它专属的浏览器窗口里重新登录，完成后回到 cca。")
+    }
 }
 
 enum TerminalHandoff {
