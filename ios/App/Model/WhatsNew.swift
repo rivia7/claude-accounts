@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 62, date: "12 月 22 日", title: "在手机上定评审的意见交不交，浏览器默认过验证", points: [
+            .init(symbol: "hand.tap", text: "接着 Codex、Antigravity 的会话时，评审有意见等着定的，终端上面一排「交给 …」「不交」（Claude Code 的会话照旧按 1、2）。三种工具的会话，终端的「⋯」里都有「评审从头开始」。"),
+            .init(symbol: "checkmark.circle", text: "电脑名字右边「⋯」的「并行评审」里，Claude Code、Codex、Antigravity 的会话各选一个评审；「会话与评审」的评审导图顶上写着并行评审怎么用。"),
+            .init(symbol: "laptopcomputer", text: "账号页「浏览器」的「机型和系统…」第一项是「真实硬件（过验证）」，现在默认就是它：网站看到的是那台电脑真实的硬件和系统，和它上面的 Chrome 一样。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.6：已经在用的账号，浏览器下次在电脑上打开时也换成真实硬件，网站可能要重新验证登录。Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 61, date: "12 月 22 日", title: "「所有账号的浏览器」页写出还没换上的新一版", points: [
             .init(symbol: "list.bullet.rectangle", text: "「所有账号的浏览器」页里，Team 换了新的一版、电脑上还没换上的账号，那一行先写一句「换了新的一版（…），下次打开时换上」，和账号页的一样。"),
             .init(symbol: "laptopcomputer", text: "经远程管理改了「机型和系统…」以后，电脑上这个账号的浏览器没开着的当场换上，页上马上就是新的那一台；开着的、别的电脑下次打开时换上。"),

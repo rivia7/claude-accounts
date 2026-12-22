@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.6", title: "三种工具互相评审，浏览器默认用这台 Mac 的真实硬件", points: [
+            .init(symbol: "checkmark.bubble",
+                  text: "并行评审三种工具都能用：Codex、Antigravity 的会话也请评审，Claude Code 也能当评审，设置里给三种会话各选一个。Codex、Antigravity 的会话里，下一句话开头写 +评审 才把意见交给模型，远程会话里点「交给 …」「不交」。"),
+            .init(symbol: "arrow.counterclockwise",
+                  text: "评审能从头开始：Claude Code 的会话里输入 /reviewer --new，Codex、Antigravity 的会话里一句话开头写 +重开评审，远程会话的右键菜单里选「评审从头开始」。"),
+            .init(symbol: "laptopcomputer",
+                  text: "账号的浏览器默认过验证：网站看到的是这台 Mac 真实的芯片、核数、内存、硬盘和系统；在用的账号下次打开时也换上，网站可能要重新验证登录。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.5", title: "管理员改了浏览器的机型和系统，这台 Mac 当场换上", points: [
             .init(symbol: "laptopcomputer",
                   text: "在这台 Mac 上给 Team 的账号改了「机型和系统…」或者重新定了一份，这个账号的浏览器没开着的当场换上，「浏览器」页马上写着新的那一台电脑；开着的、别的 Mac 还是下次打开时换上。"),

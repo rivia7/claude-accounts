@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.6",
+            title = "在手机上定评审的意见交不交，浏览器默认过验证",
+            points = listOf(
+                CardPoint(Glyph.HandTap, "接着 Codex、Antigravity 的会话时，评审有意见等着定的，终端上面一排「交给 …」「不交」（Claude Code 的会话照旧按 1、2）。三种工具的会话，终端的「⋯」里都有「评审从头开始」。"),
+                CardPoint(Glyph.CheckCircle, "电脑名字右边「⋯」的「并行评审」里，Claude Code、Codex、Antigravity 的会话各选一个评审；「会话与评审」的评审导图顶上写着并行评审怎么用。"),
+                CardPoint(Glyph.Globe, "账号页「浏览器」的「机型和系统…」第一项是「真实硬件（过验证）」，现在默认就是它：网站看到的是那台电脑真实的硬件和系统，和它上面的 Chrome 一样。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.6：已经在用的账号，浏览器下次在电脑上打开时也换成真实硬件，网站可能要重新验证登录。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.1.5",
             title = "「所有账号的浏览器」页写出还没换上的新一版",
             points = listOf(
