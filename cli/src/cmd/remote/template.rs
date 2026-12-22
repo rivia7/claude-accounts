@@ -22,9 +22,9 @@ use crate::cmd::codex::codex_interactive;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::settings::{home_tilde, launch_settings_problems_in, CLAUDE_VALUES, CODEX_VALUES};
 use crate::core::base::Lock;
-use crate::core::model::{acct_id, name_of};
+use crate::core::model::{acct_id, is_api, name_of};
 use crate::core::team::{index_path, team_path, teams, tid_ok};
-use crate::core::tool::{tools, Tool, Using};
+use crate::core::tool::{fast_model, tools, Tool, Using};
 use crate::dict;
 use crate::py::fs;
 use crate::py::hash::sha256_hex;
@@ -36,6 +36,7 @@ use crate::py::text::{sh_quote, sh_split};
 use crate::py::time::time;
 use crate::py::{die, R};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// 最多存这么多个（给手机的说明里也最多放这么多）
 pub const MAX: usize = 16;
@@ -293,12 +294,14 @@ impl Template {
     /// 另外设的模型、思考强度、快速模式照这个工具的写法变成参数，起会话时放在模板的参数前面（docs/dev/launch.md「模型、思考强度、
     /// 快速模式」）：Claude Code 是 `--model 模型`、`--effort 档`、`--fast-mode on|off`（2.1.335）；Codex 是 `-m 模型`、
     /// `-c model_reasoning_effort="档"`、`-c service_tier="priority"|"default"`（0.173：快速模式就是 priority 这一档，关是明说用
-    /// 默认的那一档）；Antigravity 是 `--model 模型`、`--effort 档`（1.5.22，没有快速模式）
-    pub fn knob_args(&self) -> Vec<String> {
+    /// 默认的那一档）；Antigravity 是 `--model 模型`、`--effort 档`（1.5.22，没有快速模式）。Claude Code 开着快速模式时别名换成有
+    /// 快速模式的那一代（tool.rs 的 [`fast_model`]）；api：用的是第三方 API 账号，它的别名指的是它自己的模型，不换
+    pub fn knob_args(&self, api: bool) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let codex = self.tool == "codex";
         if let Some(m) = &self.model {
-            out.extend([if codex { "-m" } else { "--model" }.into(), m.clone()]);
+            let m = if self.tool == "claude" && self.fast == Some(true) && !api { fast_model(m) } else { m.clone() };
+            out.extend([if codex { "-m" } else { "--model" }.into(), m]);
         }
         if let Some(e) = &self.effort {
             out.extend(match codex {
@@ -390,6 +393,8 @@ pub struct Pick {
     pub name: String,
     /// 它的会话走哪台服务器中转（relay.rs 的 `session_hub`；没有中转是 None，远程起不了）
     pub hub: Option<HubKind>,
+    /// 第三方 API 账号（[`Template::knob_args`] 不换它的别名）
+    pub api: bool,
 }
 
 impl Pick {
@@ -402,15 +407,22 @@ impl Pick {
 
 /// 这个工具的账号表里的账号，照账号表的先后，各自的会话走哪台服务器现查
 pub fn picks(tool: &'static Tool) -> Vec<Pick> {
-    table_keys(tool)
-        .into_iter()
-        .map(|key| Pick { tool, name: name_of(&key), hub: relay::session_hub(tool.name, &key), key })
-        .collect()
+    let Some(table) = table_of(tool) else { return Vec::new() };
+    let pick = |(key, v): (Rc<str>, V)| {
+        let key = key.to_string();
+        Pick { tool, name: name_of(&key), hub: relay::session_hub(tool.name, &key), api: is_api(&v), key }
+    };
+    table.items().into_iter().map(pick).collect()
+}
+
+/// 这个工具的账号表（没有、读不了是 None）
+fn table_of(tool: &'static Tool) -> Option<Dict> {
+    fs::load_quiet(&tool.table).and_then(|v| v.as_dict())
 }
 
 /// 这个工具的账号表的键，照账号表的先后（没有账号表是空的）
 fn table_keys(tool: &'static Tool) -> Vec<String> {
-    let Some(table) = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()) else { return Vec::new() };
+    let Some(table) = table_of(tool) else { return Vec::new() };
     table.keys().into_iter().map(|k| k.to_string()).collect()
 }
 
@@ -1018,21 +1030,27 @@ mod tests {
         let mut only = plain.clone();
         only.fast = Some(false);
         assert_eq!(only.digest(), sha256_hex(r#"["claude","/srv/项目",["--verbose"],{"fast":false}]"#)[..16], "只放设了的");
-        assert_eq!(t.knob_args(), ["--model", "opus", "--effort", "high", "--fast-mode", "on"]);
-        assert_eq!(only.knob_args(), ["--fast-mode", "off"]);
-        assert!(plain.knob_args().is_empty() && plain.knobs_text().is_empty());
+        // 快速模式开着：别名换成有快速模式的那一代（存的、摘要、给人看的还是写的那个）；关着、没设、第三方 API 账号的不换
+        assert_eq!(t.knob_args(false), ["--model", &fast_model("opus"), "--effort", "high", "--fast-mode", "on"]);
+        assert_eq!(t.knob_args(true), ["--model", "opus", "--effort", "high", "--fast-mode", "on"]);
+        for fast in [Some(false), None] {
+            let slow = Template { fast, ..t.clone() };
+            assert_eq!(slow.knob_args(false)[..2], ["--model", "opus"]);
+        }
+        assert_eq!(only.knob_args(false), ["--fast-mode", "off"]);
+        assert!(plain.knob_args(false).is_empty() && plain.knobs_text().is_empty());
         assert_eq!(t.knobs_text(), "模型 opus · 思考强度 high · 快速模式 开");
         let mut c = tpl("codex", &[]);
         (c.model, c.effort, c.fast) = (Some("gpt-6.2-sol".into()), Some("xhigh".into()), Some(true));
         assert_eq!(
-            c.knob_args(),
+            c.knob_args(false),
             ["-m", "gpt-6.2-sol", "-c", r#"model_reasoning_effort="xhigh""#, "-c", r#"service_tier="priority""#]
         );
         c.fast = Some(false);
-        assert_eq!(c.knob_args()[4..], ["-c", r#"service_tier="default""#]);
+        assert_eq!(c.knob_args(false)[4..], ["-c", r#"service_tier="default""#]);
         let mut a = tpl("agy", &[]);
         (a.model, a.effort) = (Some("gemini-4-neon".into()), Some("low".into()));
-        assert_eq!(a.knob_args(), ["--model", "gemini-4-neon", "--effort", "low"]);
+        assert_eq!(a.knob_args(false), ["--model", "gemini-4-neon", "--effort", "low"]);
         // 存了再读是原样；写坏了的那一项整个不认（照它起的和手机上看到的会不一样）
         let saved = |t: &Template| {
             let d = dict! { "id" => t.id.as_str(), "name" => t.name.as_str(), "tool" => t.tool.as_str(), "dir" => t.dir.as_str(),
@@ -1122,7 +1140,7 @@ mod tests {
         let mut fewer = t.clone();
         fewer.swarm.as_mut().unwrap().allow.pop();
         assert_ne!(fewer.digest(), t.digest(), "圈的账号算进摘要");
-        assert!(t.knob_args().is_empty(), "协作不是工具的参数：起的时候另外拼（launch.rs 的 spawn_session）");
+        assert!(t.knob_args(false).is_empty(), "协作不是工具的参数：起的时候另外拼（launch.rs 的 spawn_session）");
         // 存了再读是原样；写坏了的整个模板不认
         let saved = |t: &Template| {
             let d = dict! { "id" => t.id.as_str(), "name" => t.name.as_str(), "tool" => t.tool.as_str(), "dir" => t.dir.as_str(),
@@ -1271,7 +1289,7 @@ mod tests {
         }
         // 用得了用不了只看账号：有会话经中转的账号（哪个 Team 的服务器都行）就行；不再有 no_team
         let claude = tool_named("claude").unwrap();
-        let pick = |hub| Pick { tool: claude, key: "a@example.com".into(), name: "a".into(), hub };
+        let pick = |hub| Pick { tool: claude, key: "a@example.com".into(), name: "a".into(), hub, api: false };
         assert_eq!(plain.problem(&[]).unwrap(), Some("no_account"));
         assert_eq!(plain.problem(&[pick(None)]).unwrap(), Some("no_relay"));
         assert_eq!(plain.problem(&[pick(None), pick(Some(hub))]).unwrap(), None);
@@ -1280,7 +1298,7 @@ mod tests {
     #[test]
     fn accounts_in_the_launcher_doc() {
         let claude = tool_named("claude").unwrap();
-        let pick = |key: &str, name: &str| Pick { tool: claude, key: key.into(), name: name.into(), hub: None };
+        let pick = |key: &str, name: &str| Pick { tool: claude, key: key.into(), name: name.into(), hub: None, api: false };
         let doc = LaunchDoc {
             machine: "box".into(),
             rows: Vec::new(),

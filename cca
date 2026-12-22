@@ -3151,7 +3151,7 @@ cmd_reorder() {   # cca [codex] reorder <账号>…：按这个顺序排账号�
 }
 
 # 继承来的、会盖掉账号自己的登录/接口/模型，或者把请求转去别的服务商的变量（和辅助程序里的 CRED_ENV 对应）
-INHERITED_RE='^(ANTHROPIC_.*|CLAUDE_(CONFIG_DIR|SECURESTORAGE_CONFIG_DIR)|CLAUDE_CODE_(OAUTH_TOKEN|[A-Z_]*_FILE_DESCRIPTOR)|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|GATEWAY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD)|CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)$'
+INHERITED_RE='^(ANTHROPIC_.*|CLAUDE_(CONFIG_DIR|SECURESTORAGE_CONFIG_DIR)|CLAUDE_CODE_(OAUTH_TOKEN|[A-Z_]*_FILE_DESCRIPTOR)|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|GATEWAY|GATEWAY_AUTH|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD)|CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)$'
 CLAUDE_INHERITED_RE="$INHERITED_RE"
 # Codex：CODEX_ACCESS_TOKEN / CODEX_API_KEY 会直接顶替账号的登录，*_URL_OVERRIDE 会把 token 发到别处，OPENAI_* 会带上
 # 别的组织、key；CODEX_HOME 等由 cca 设。只留 CODEX_CA_CERTIFICATE（公司网络的根证书，和账号无关）
@@ -8388,28 +8388,28 @@ cmd_reset() {   # cca codex reset 账号 [--json]
 # ---------------------------------------------------------------------------
 FP_SOURCES="https://lm.ikale.io/data/ https://cdn.jsdmirror.com/npm/lmfpd-data@latest/"   # 参考数据：lm-detector 的网站、它在国内的镜像（依次试）
 
-fp_data() {   # fp_data [json]：参考数据（lm-detector 的参考库和检测器）缓存在 ~/.cca/fingerprint/data.bin，一天看一次有没有新的；
-	# 下载不了时接着用旧的，一份都没有时返回 1
-	local dir="$CCA_HOME/fingerprint" src tmp parts p ok=""
+fp_data() {   # fp_data [json] [多少分钟]：参考数据（lm-detector 的参考库和检测器）缓存在 ~/.cca/fingerprint/data.bin，一天（1440 分钟）看一次有没有
+	# 新的；下载不了时接着用旧的，一份都没有时返回 1。临时目录是 dl：检测完再看一次时按了 Ctrl-C，cmd_fingerprint 的 trap 连它一起删
+	local dir="$CCA_HOME/fingerprint" src dl parts p ok=""
 	local f="$dir/data.bin"
 	mkdir -p "$dir" || return 1
-	[ -f "$f" ] && [ -n "$(find "$dir/checked" -mmin -1440 2>/dev/null)" ] && return 0
-	tmp=$(mktemp -d "$dir/dl.XXXXXX") || return 1
+	[ -f "$f" ] && [ -n "$(find "$dir/checked" -mmin "-${2:-1440}" 2>/dev/null)" ] && return 0
+	dl=$(mktemp -d "$dir/dl.XXXXXX") || return 1
 	for src in $FP_SOURCES; do
 		ok=""
-		retry3 curl -fsSL -m 20 "${src}bundle.json" -o "$tmp/bundle.json" 2>/dev/null || continue
-		parts=$(py fp-parts "$tmp/bundle.json" "$f" 2>/dev/null) || continue
+		retry3 curl -fsSL -m 20 "${src}bundle.json" -o "$dl/bundle.json" 2>/dev/null || continue
+		parts=$(py fp-parts "$dl/bundle.json" "$f" 2>/dev/null) || continue
 		if [ "$parts" = same ]; then ok=1; break; fi
 		[ -n "${1:-}" ] || info "正在下载模型检测的参考数据（lm-detector 的参考库，几 MB）…"
 		ok=1
 		for p in $parts; do
-			retry3 curl -fsSL -m 180 "${src}chunks/$p" -o "$tmp/$p" 2>/dev/null || { ok=""; break; }
+			retry3 curl -fsSL -m 180 "${src}chunks/$p" -o "$dl/$p" 2>/dev/null || { ok=""; break; }
 		done
 		# shellcheck disable=SC2086 # 分块的名字辅助程序核对过（字母数字和 ._-），照先后一个个传
-		[ -n "$ok" ] && py fp-pack "$tmp" "$f" $parts 2>/dev/null && break
+		[ -n "$ok" ] && py fp-pack "$dl" "$f" $parts 2>/dev/null && break
 		ok=""
 	done
-	rm -rf "$tmp"
+	rm -rf "$dl"
 	[ -z "$ok" ] || touch "$dir/checked"
 	[ -f "$f" ]
 }
@@ -8471,7 +8471,7 @@ fp_threshold() {   # cca [codex|agy] fingerprint threshold [百分比 | default]
 
 cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几个账号一个一个检测（这台设备上的检测排一个队、账号之间随机隔一会儿：
 	# 辅助程序的 fingerprint/queue.rs）；cca [codex|agy] fingerprint threshold [百分比 | default]：阈值（fp_threshold）
-	local json="" q key i tmp rc bad gate go=0 ahead fleet="" color=""
+	local json="" q key i tmp rc bad gate go=0 ahead fleet="" color="" dl=""   # dl：fp_data 的临时目录（trap 要删的；先置空，不认环境里同名的变量）
 	local use="用法: ${CMD} fingerprint [账号…] [--json] | ${CMD} fingerprint threshold [百分比 | default]"
 	local -a keys=() pids=() wanted=() gates=()
 	if [ "${1:-}" = threshold ]; then shift; fp_threshold "$@"; return; fi
@@ -8510,7 +8510,7 @@ cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几�
 	tmp=$(mktemp -d "$CCA_HOME/fingerprint/run.XXXXXX") || die "建临时目录失败"
 	# Ctrl-C、关掉终端：后台的检测忽略 SIGINT，要自己停掉它们（fp-sample 收到 SIGTERM 会结束它起的会话、再写下结果），等都退出了
 	# 再删临时目录（stop_jobs，同 cmd_usage）
-	trap 'stop_jobs "${pids[@]}"; rm -rf "$tmp"; exit 130' INT TERM HUP
+	trap 'stop_jobs "${pids[@]}"; rm -rf "$tmp" ${dl:+"$dl"}; exit 130' INT TERM HUP
 	if [ -z "$json" ] && [ "$go" -gt 0 ]; then
 		if [ "$go" -gt 1 ]; then info "正在检测模型：${go} 个账号一个一个来，每个要几分钟，中间随机隔一会儿…"
 		else info "正在检测模型（要几分钟）…"; fi
@@ -8530,6 +8530,8 @@ cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几�
 		wait "${pids[0]}"
 	done
 	pids=()
+	# 账号用着参考数据里还没有的新版本：再看一次有没有新的（一小时最多一次，不等满一天）；还是没有的，fp-render 不下结论
+	[ "$go" -eq 0 ] || [ -z "$(py fp-unlisted "$tmp" "${#keys[@]}" 2>/dev/null)" ] || fp_data "$json" 60
 	trap - INT TERM HUP
 	[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
 	py fp-render "$tmp" "${json:-table}" "$(term_cols)" "$color" "${keys[@]}"; rc=$?

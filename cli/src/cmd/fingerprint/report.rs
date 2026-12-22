@@ -9,7 +9,7 @@ use super::limit;
 use super::reply;
 use super::sample::Sample;
 use super::threshold::threshold;
-use super::verdict::{code_for, judge, judge_ranked, percent, targets, Side, Verdict};
+use super::verdict::{code_for, judge, judge_ranked, listed, percent, targets, Side, Verdict};
 use crate::cmd::arity;
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, adir, label_of};
@@ -96,18 +96,31 @@ fn relaxed(detail: &Dict) -> bool {
     detail.list("samples").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).any(|s| s.truthy("unlabeled"))
 }
 
+/// 采样的结果（fp-sample 写的那一份）里一个系列的几道题
+fn samples_of(entry: &Dict) -> Vec<Sample> {
+    entry.list("samples").map(|l| l.items()).unwrap_or_default().iter().filter_map(Sample::from_v).collect()
+}
+
+/// 工具给一个系列的几道题记下的模型：答出来的头一道的，都没答出来时是头一个记了的
+fn served_of(samples: &[Sample]) -> Option<String> {
+    let answered = samples.iter().find(|s| s.usable());
+    answered.or_else(|| samples.iter().find(|s| !s.served.is_empty())).map(|s| s.served.clone())
+}
+
+/// 不像要的系列（code：疑似降智、和要的不一样），可是账号用的那一版参考数据里还没有：给那一版的名字，这样的不下结论。像要的系列的
+/// 照样是正常；认不出是哪一版的（verdict.rs 的 `listed`）照平常的判断
+fn unseen<'a>(tool: &Tool, series: &str, served: Option<&'a str>, code: &str, models: &[data::Model]) -> Option<&'a str> {
+    served.filter(|s| compared(code) && code != "ok" && listed(tool.kind, series, s, models) == Some(false))
+}
+
 /// 一个系列的结果：(给人看、给界面的那一份，连着打分细节和回复的那一份)；threshold 是这种工具现在的阈值
 fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict, Dict) {
     let series = entry.str("series").map(|s| s.to_string()).unwrap_or_default();
     let label = entry.str("label").map(|s| s.to_string()).unwrap_or_default();
     let request = entry.get("request").unwrap_or(V::None);
-    let samples: Vec<Sample> =
-        entry.list("samples").map(|l| l.items()).unwrap_or_default().iter().filter_map(Sample::from_v).collect();
+    let samples = samples_of(entry);
     let usable: Vec<&Sample> = samples.iter().filter(|s| s.usable()).collect();
-    let served = usable
-        .first()
-        .map(|s| s.served.clone())
-        .or_else(|| samples.iter().find(|s| !s.served.is_empty()).map(|s| s.served.clone()));
+    let served = served_of(&samples);
     // valid 数的是检测器用上的回复，不是答出来的（4.0.9 及以前数的是答出来的：检测器不要的回复也算了进去）
     let picks = picks_of(&samples);
     let summary = dict! {
@@ -148,14 +161,21 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict
     };
     detail.set("analysis", analysis.to_v());
     summary.set("valid", analysis.used_outputs as i64);
-    let v = judge(tool.kind, &series, &analysis, threshold, data.calibration.as_ref().map(|c| c.tau));
+    let mut v = judge(tool.kind, &series, &analysis, threshold, data.calibration.as_ref().map(|c| c.tau));
+    // 新版本刚出来：没有它的样子可比，不说疑似降智、和要的不一样（打分以前 bash 已经又看过一次有没有新的参考数据：cmd_fp_unlisted）。
+    // 比出来的留在打分细节里备查
+    let new = unseen(tool, &series, served.as_deref(), v.code, &data.models);
+    if new.is_some() {
+        v = Verdict::bare("unscorable");
+    }
     summary.set("verdict", v.code);
     // 用上了去掉行首标号才读得出来的回复（检测器照原样要的不够三份：补问以后还不够，或者再补也凑不齐、没补）：比出来的结论只供参考
     summary.set("tentative", v.tentative || (compared(v.code) && relaxed(&detail)));
     scores(&summary, &v, threshold);
-    match v.code {
-        "unscorable" => note("有效的回答不够"),
-        "not_model" => note("回答不像模型直接写的"),
+    match (v.code, new) {
+        (_, Some(name)) => note(&format!("参考数据里还没有 {}", short(name))),
+        ("unscorable", _) => note("有效的回答不够"),
+        ("not_model", _) => note("回答不像模型直接写的"),
         _ => {}
     }
     (summary, detail)
@@ -180,12 +200,12 @@ fn side_dict(s: &Side) -> Dict {
 }
 
 /// 一个系列的结论里存的比例（share）、两边最像的那一组（own：要的系列；alt：别的组里最像的）和下结论用的阈值（读的时候照现在的
-/// 阈值重新判断要用：rejudge），连着结论说的那一组（show）
+/// 阈值重新判断要用：rejudge；没比出来的没有阈值），连着结论说的那一组（show）
 fn scores(m: &Dict, v: &Verdict, threshold: i64) {
     m.set("share", v.share.map_or(V::None, V::Float));
     m.set("own", v.own.as_ref().map_or(V::None, |s| V::Dict(side_dict(s))));
     m.set("alt", v.alt.as_ref().map_or(V::None, |s| V::Dict(side_dict(s))));
-    m.set("threshold", threshold);
+    m.set("threshold", if compared(v.code) { V::from(threshold) } else { V::None });
     show(m, v.side().map(side_dict));
 }
 
@@ -729,6 +749,26 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
     exit(if rows.iter().any(|r| r.skipped.is_none()) { 0 } else { 1 })
 }
 
+/// `py fp-unlisted 临时目录 账号个数`：检测完、打分以前，账号用的模型里参考数据还没有的那几版（临时目录里第 i 个账号的 i.json 里工具
+/// 记下的），一行一个；都有、还没有参考数据时什么都不输出。bash 的 cmd_fingerprint 照它再看一次有没有新的参考数据
+pub fn cmd_fp_unlisted(args: &[String]) -> R<()> {
+    arity("cmd_fp_unlisted", args, 2, 2)?;
+    let count = args[1].parse::<usize>().unwrap_or(0);
+    let Some((data, _)) = std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b)) else { return Ok(()) };
+    let mut names = std::collections::BTreeSet::new();
+    for i in 0..count {
+        let sampled = load_quiet(&path::join(&args[0], &format!("{i}.json"))).and_then(|v| v.as_dict());
+        for e in sampled.and_then(|d| d.list("models")).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+            let series = e.str("series").map(|s| s.to_string()).unwrap_or_default();
+            names.extend(served_of(&samples_of(&e)).filter(|s| listed(t().kind, &series, s, &data.models) == Some(false)));
+        }
+    }
+    for n in names {
+        out!("{n}");
+    }
+    Ok(())
+}
+
 /// `py fp-parts bundle.json [缓存文件]`：检测器分成哪几块下载（一行一个文件名）；缓存文件好好的、里面的检测器就是 bundle.json
 /// 说的那一个时只输出 same（不用再下载）。bundle.json 读不了、格式这一版 cca 不认识：退出码 1，stderr 说原因
 pub fn cmd_fp_parts(args: &[String]) -> R<()> {
@@ -980,6 +1020,41 @@ mod tests {
         let bare =
             dict! { "models" => V::List(List::from_vec(vec![V::Dict(fable.copy()), V::from("x"), V::Int(3), V::Dict(dict! {})])) };
         assert_eq!(said(&bare, 60).0, "Fable 正常 92%");
+    }
+
+    #[test]
+    fn versions_the_library_lacks_are_not_judged() {
+        let tool = crate::core::tool::claude();
+        let bank = [data::Model {
+            id: "claude-opus-5.5".into(),
+            display_name: "claude-opus-5.5".into(),
+            family: "claude".into(),
+            family_name: "Claude".into(),
+        }];
+        let new = |served, code| unseen(tool, "opus", served, code, &bank);
+        for code in ["downgraded", "mismatch"] {
+            assert_eq!(new(Some("claude-opus-5-6"), code), Some("claude-opus-5-6"), "{code}");
+            assert_eq!(new(Some("claude-opus-5-5"), code), None, "库里有：照平常的说");
+            assert_eq!(new(Some("opus-turbo"), code), None, "认不出是哪一版");
+            assert_eq!(new(None, code), None);
+        }
+        for code in ["ok", "unscorable", "not_model"] {
+            assert_eq!(new(Some("claude-opus-5-6"), code), None, "{code}：像要的系列就是正常，没比出来的说它自己的原因");
+        }
+        // 工具记下的模型：答出来的头一道的；都没答出来时是头一个记了的
+        let sample = |served: &str, text: Option<&str>| Sample {
+            expected: 300,
+            prompt: String::new(),
+            text: text.map(String::from),
+            served: served.into(),
+            fail: text.is_none().then_some("error"),
+            detail: String::new(),
+            secs: 1.0,
+        };
+        let asked = [sample("claude-opus-5-5", None), sample("claude-opus-5-6", Some("1, 2"))];
+        assert_eq!(served_of(&asked).as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(served_of(&[sample("", None), sample("claude-opus-5-5", None)]).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(served_of(&[]), None);
     }
 
     #[test]

@@ -4,6 +4,7 @@ paths:
   - "cli/src/cmd/fingerprint/sample.rs"
   - "cli/src/cmd/fingerprint/report.rs"
   - "cli/src/cmd/fingerprint/analysis.rs"
+  - "cli/src/cmd/fingerprint/verdict.rs"
   - "tests/tool/fake/fp.rs"
 ---
 
@@ -11,6 +12,8 @@ paths:
 
 没问出检测器用得上的回复的题补问，哪几份回复交给检测器（2026-12-07 的反馈：每行开头标着「RowN:」的回复检测器读不出来，三份只用上两份）。怎么实现、怎么测见 `docs/dev/fingerprint.md`「出题」的「补问」、「结论」的「哪几份回复拿去比」；模型检测别的成对修改在 `fingerprint.md`。
 
+- 参考库里还没有的新版本（2026-12-22，文档「没打成分的」）：`verdict.rs` 的 `version_of`（三家的写法：工具记下的 `claude-opus-5-6`、`gpt-6.3-astra`、`gemini-4-carbon` 和参考库的 `claude-opus-5.6`）、`listed` ↔ `report.rs` 的 `unseen`、`model_result`（`unscorable`，说法「参考数据里还没有 …」）、`cmd_fp_unlisted`（有就打出来）↔ bash `cmd_fingerprint` 里打分以前的 `fp_data "$json" 60`（一小时查一次）↔ PROTOCOL 3.6 的 `data`、`unscorable` ↔ 回归 10f3.skip、存下的 `guifx/fingerprint_unlisted.json`
+- 检测时问哪个模型：`Tool.models` 里每个系列排在最前面的（`verdict.rs` 的 `request_model`）↔ 假的参考库收着的 `fake/fp.rs` 的 `MODELS` ↔ 回归 10f3 那几节里写着的型号（假回复 `fp_map`、数了几道、核对的 `-m`）；Claude Code 给的是别名，出了新版本不用改
 - 检测器要不要一份回复只有一个口径：`reply.rs` 的 `accepted`（用的是 `features.rs` 的 `parse_numbers`、`minimum_numbers`）↔ `analysis.rs` 的 `analyze_outputs` 把不够数的当成空的那一处（移植的，照 lm-detector）。采样（`sample.rs` 补不补问）、打分（`report.rs` 的 `picks_of`）都用 `reply.rs` 的，别处不自己数
 - 移植的那几个文件不为放宽读法改（`fingerprint.md` 第一条：要和 lm-detector 的一致性数据逐项对）。放宽的写在 `reply::unlabeled`；检测器照原样要的回复一个字不改地交给它，用上了放宽读出来的，`report.rs` 把结论标成只供参考
 - `analyze_outputs` 一次最多收三份：`reply::ROUND` ↔ `pick` 取几份 ↔ `sample.rs` 的 `asks()` 的上限。问了不止三道以后，`report.rs` 不能把答出来的全交给它

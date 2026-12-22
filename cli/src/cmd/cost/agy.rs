@@ -67,10 +67,12 @@ const AGY_CONVS_MAX: usize = 256;
 static CONV_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
 
 /// Google 的 Gemini API 标价（美元 / 百万 token；Standard 档）：输入、输出（含思考）、缓存读。Gemini 4 只有隐式缓存（不收缓存写、
-/// 存储），没有长上下文的分档。ai.google.dev/gemini-api/docs/pricing（现在跳到 aistudio.google.com/docs/pricing），2026-12-16 核对。
+/// 存储），没有长上下文的分档。ai.google.dev/gemini-api/docs/pricing（现在跳到 aistudio.google.com/docs/pricing），2026-12-22 核对
+/// （表里已经没有 Argon：以前的请求照旧按它算）。
 /// 官方写着 2027-01-12 起 Gemini 4 的缓存写按输入价的 1.25 倍收：agy 不说缓存写了多少（cost_agy），到时这一部分照输入算、会算少
 pub(super) const GEMINI_PRICES: &[(&str, [f64; 3])] = &[
     ("gemini-4-neon", [3.0, 15.0, 0.15]),
+    ("gemini-helium", [1.50, 7.50, 0.075]),
     ("gemini-4-hydrogen", [1.50, 7.50, 0.075]),
     ("gemini-4-carbon", [2.0, 10.0, 0.10]),
     ("gemini-4-argon", [2.0, 10.0, 0.10]),
@@ -859,6 +861,7 @@ mod tests {
         let usd = |model: &str, ts: f64| (cost_agy(model, ts, m, m, m).0.unwrap() / 1e3).round() / 1000.0;
         assert_eq!(usd("gemini-4-neon", 0.0), 18.15);
         assert_eq!(usd("gemini-4-hydrogen", 0.0), 9.075);
+        assert_eq!(usd(&agy_model("gemini-helium-xhigh"), 0.0), 9.075); // 名字里没有版本号的
         assert_eq!((usd("gemini-4-carbon", 1796111999.0), usd("gemini-4-carbon", 1796112000.0)), (12.1, 24.2));
         assert_eq!((usd("gemini-4-argon", 1796111999.0), usd("gemini-4-argon", 1796112000.0)), (12.1, 24.2));
         // Claude 的模型按 Anthropic 的标价：opus 5.5 输入 4、输出 20、缓存读 0.20

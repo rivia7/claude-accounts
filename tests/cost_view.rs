@@ -92,7 +92,7 @@ const U5: &str = "aaaaaaaa-0000-4000-8000-000000000005";
 const M: i64 = 1_000_000;
 const WEEK: i64 = 7 * 86400;
 // cli/src/cmd/cost.rs 的同名常量
-const COST_PRICES_DATE: &str = "2026-12-16";
+const COST_PRICES_DATE: &str = "2026-12-22";
 /// 传给别的设备的留这么久
 const COST_PUBLISH: i64 = 14 * WEEK;
 // 服务器（cli/src/server/mod.rs）的同名常量（服务器的上限；辅助程序里的 COST_BLOB_MAX、COST_BATCH 要和它们一样：seal_open 里核对）
@@ -727,15 +727,15 @@ impl Scan {
     }
 }
 
-/// 价格表里还没有的新版本（claude-opus-5-6）：按同系列最新的（claude-opus-5-5）估算，算进金额、不记成没有标价的（um）；
-/// 认不出系列的（claude-new-9）照旧只计请求数
+/// 价格表里没有的版本（claude-opus-5-4：没出过的，收录了新模型也不用跟着改）：按同系列里不比它新、最新的（claude-opus-5）估算，算进金额、
+/// 不记成没有标价的（um）；认不出系列的（claude-new-9）照旧只计请求数
 fn new_model_versions(t: &mut Ctx) {
     let mut fx = Scan::new(t);
     let t0 = fx.t0;
     write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
     let s9 = [
         owner(U1, "s9"),
-        reply(t0, "n1", "s9", "claude-opus-5-6", &[]),
+        reply(t0, "n1", "s9", "claude-opus-5-4", &[]),
         reply(t0 + 60, "n2", "s9", OPUS, &[]),
         reply(t0 + 120, "n3", "s9", "claude-new-9", &[]),
     ];
@@ -743,15 +743,15 @@ fn new_model_versions(t: &mut Ctx) {
     fx.scan();
     assert_eq!(
         fx.total(Some(&claude(U1))),
-        [12000, 3, 3000, 300, 0, 0, 1],
-        "新版本和 opus 5.5 一样各 6000；认不出系列的只计请求数"
+        [13500, 3, 3000, 300, 0, 0, 1],
+        "按 opus 5 估算的 7500、opus 5.5 的 6000；认不出系列的只计请求数"
     );
     assert_eq!(iter_of(&fx.j["um"][claude(U1).as_str()]), [Value::from("claude-new-9")], "估算的不算没有标价");
     let model = |m: &str| -> Vec<i64> {
         let hm = &fx.j["hm"][claude(U1).as_str()];
         (0..7).map(|i| hm.obj().values().filter_map(|ms| ms.get(m)).map(|r| r[i].i64()).sum()).collect()
     };
-    assert_eq!(model("claude-opus-5-6"), [6000, 1, 1000, 100, 0, 0, 0], "按模型分的：新版本那一项有金额、不算没有标价");
+    assert_eq!(model("claude-opus-5-4"), [7500, 1, 1000, 100, 0, 0, 0], "按模型分的：估算的那一项有金额、不算没有标价");
     assert_eq!(model("claude-new-9"), [0, 1, 1000, 100, 0, 0, 1]);
 }
 
@@ -2353,8 +2353,9 @@ fn terminal_view(t: &mut Ctx) {
     assert_eq!(doc["cost_total"], state["cost_total"]);
 
     // 不带账号：各账号一行、合计、按模型的
-    let foot = "按 Anthropic 官方 API 的价格折算（价格表 2026 年 12 月 16 日），不是实际花费：订阅并不按此收费。".to_string();
-    assert_eq!(COST_PRICES_DATE, "2026-12-16");
+    let ymd: Vec<u32> = COST_PRICES_DATE.split('-').map(|n| n.parse().unwrap()).collect();
+    let date = format!("{} 年 {} 月 {} 日", ymd[0], ymd[1], ymd[2]);
+    let foot = format!("按 Anthropic 官方 API 的价格折算（价格表 {date}），不是实际花费：订阅并不按此收费。");
     let sum = show("claude", &["table", "120", "week"]);
     assert!(sum[0].starts_with("Claude 账号的折合金额（按周）· ") && sum[0].ends_with("统计"), "{sum:#?}");
     let line = |lines: &[String], head: &str| -> String {
@@ -2444,7 +2445,7 @@ fn terminal_view(t: &mut Ctx) {
         ag[1..],
         [
             "还没有记录：用 Antigravity 工作后会显示在这里。",
-            "按 Google 官方 API 的价格折算（价格表 2026 年 12 月 16 日），不是实际花费：订阅并不按此收费。"
+            &format!("按 Google 官方 API 的价格折算（价格表 {date}），不是实际花费：订阅并不按此收费。")
         ]
     );
 

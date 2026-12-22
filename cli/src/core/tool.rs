@@ -104,6 +104,23 @@ pub struct Tool {
 /// 三种工具都认的思考强度（Claude Code 2.1.335 的 `--effort`、Codex 0.173 的 `model_reasoning_effort`、Antigravity 1.5.22 的 `--effort`）
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
+/// 开着快速模式时 Claude Code 的别名换成哪个（[`fast_model`]）：别名指向最新的那一代，最新的那一代不一定有快速模式。2026-12-22
+/// （Claude Code 2.1.354）`opus` 是 Opus 5.6，它的快速模式在 Anthropic 自己的接口（含订阅）上还没开放，只有 Google Cloud 上有
+/// （code.claude.com 的 docs/en/fast-mode）。设置里选的是 `opus` 时 Claude Code 自己留在 Opus 5.5；命令行上给的 `--model opus`
+/// 它照用 5.6、按标准速度跑，只在屏幕底下有一行小字。最新的 Opus 有了快速模式就去掉这一行（怎么试：.claude/skills/new-model 的 claude-lab.sh）
+pub const FAST_PIN: &[(&str, &str)] = &[("opus", "claude-opus-5-5")];
+
+/// 开着快速模式起 Claude Code 时 `--model` 给什么：别名照 [`FAST_PIN`] 换（`[1m]` 留着），写全了的名字、别的别名原样。第三方 API
+/// 账号的别不经这里：它的别名指的是它自己的模型（accounts.rs 的 `ANTHROPIC_DEFAULT_OPUS_MODEL`）
+pub fn fast_model(model: &str) -> String {
+    let low = model.to_ascii_lowercase();
+    let (name, tail) = low.strip_suffix("[1m]").map_or((low.as_str(), ""), |n| (n, "[1m]"));
+    match FAST_PIN.iter().find(|(alias, _)| *alias == name) {
+        Some((_, full)) => format!("{full}{tail}"),
+        None => model.to_string(),
+    }
+}
+
 pub const CLAUDE_SHARED: &[&str] = &[
     "projects",
     "skills",
@@ -350,7 +367,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: true,
             has_usage: true,
             has_cost: true,
-            // 别名（指向最新的那一代），也可以写完整的名字（claude-opus-5-5 这样）
+            // 别名（指向最新的那一代：出了新版本不用改这里，快速模式的例外在 FAST_PIN），也可以写完整的名字（claude-opus-5-6 这样）
             models: &["fable", "opus", "sonnet", "haiku"],
             efforts: EFFORTS,
             has_fast: true,
@@ -456,9 +473,11 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: false,
             has_usage: true,
             has_cost: true,
-            // 1.5.22 里有的几个（登录的方式不同，能用的也不同：agy models 看全部）
+            // 1.5.22 里有的几个，加上官方文档的模型表里后来多出来的（Gemini Helium，2026-12-22，名字照那一页 --model 的例子）。登录的
+            // 方式不同，能用的也不同：agy models 看全部
             models: &[
                 "gemini-4-neon",
+                "gemini-helium",
                 "gemini-4-hydrogen",
                 "gemini-4-carbon",
                 "gemini-4-argon",
@@ -696,6 +715,21 @@ mod tests {
         assert!(!has(c, "MD") && !has(x, "MD") && has(g, "MD"));
         assert!(has(c, "YE") && !has(x, "YE") && !has(g, "YE"));
         assert!(has(c, "XK") && has(x, "XK") && !has(g, "XK"));
+    }
+
+    /// 开着快速模式时别名换成有快速模式的那一代，`[1m]` 留着；写全了的、别的别名不动
+    #[test]
+    fn fast_mode_keeps_an_opus_that_has_it() {
+        let Some((_, opus)) = FAST_PIN.iter().find(|(a, _)| *a == "opus") else { return };
+        assert_eq!(fast_model("opus"), *opus);
+        assert_eq!(fast_model("opus[1m]"), format!("{opus}[1m]"));
+        assert_eq!(fast_model("Opus[1M]"), format!("{opus}[1m]"));
+        for same in ["fable", "sonnet", "haiku", "opusplan", "claude-opus-5-6", "claude-opus-5-6[1m]", "kimi-k3", ""] {
+            assert_eq!(fast_model(same), same);
+        }
+        for (alias, full) in FAST_PIN {
+            assert!(claude().models.contains(alias) && full.starts_with(&format!("claude-{alias}-")), "{alias} → {full}");
+        }
     }
 
     #[test]

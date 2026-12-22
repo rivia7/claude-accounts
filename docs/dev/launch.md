@@ -76,6 +76,11 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 几档思考强度三种工具都是 `low`、`medium`、`high`、`xhigh`、`max`（`EFFORTS`；Claude Code 2.1.335 的 `--effort`、Codex 0.173 的 `model_reasoning_effort`、
   Antigravity 1.5.22 的 `--effort`）。工具的差异在 `Tool` 的 `models`（弹层里给的建议，照各工具 `/model` 列的先后，静态的：模型名换得勤，填别的也行）、
   `efforts`、`has_fast`；`list --json` 的 `choices` 原样给 App（PROTOCOL 9.4）
+- Claude Code 开着快速模式、模型写的是别名时，起的时候换成有快速模式的那一代（`core/tool.rs` 的 `FAST_PIN`、`fast_model`，2026-12-22）：`opus` → `claude-opus-5-5`，`[1m]` 留着。
+  别名跟着最新的那一代走：Claude Code 2.1.354 起 `opus` 是 Opus 5.6，它的快速模式在 Anthropic 自己的接口（含订阅）上还没开放，只有 Google Cloud 上有（[Fast mode](https://code.claude.com/docs/en/fast-mode)）。离线实测（2.1.354）：`--model opus --fast-mode on` 用的是 5.6、标准速度，
+  只在屏幕底下有一行小字（「Opus 5.6 runs at standard speed · /fast switches to Opus 5.5」）；设置文件里写着 `opus` 再加 `--fast-mode on` 的，Claude Code 自己留在 5.5、是快的；`--model claude-opus-5-5 --fast-mode on`（带 `[1m]` 的也是）是快的。
+  存的、摘要、给人看的那一句还是写的那个。不换的：写全了的名字（要的就是它）、第三方 API 账号（`opus` 指的是它自己的模型）、写在模板参数里的 `--model opus`（参数一个字不改地给工具）、
+  没设快速模式的。并行评审的 Claude Code 用的是同一个 `fast_model`。最新的 Opus 有了快速模式就去掉那一行
 - 存之前查（`knobs_of`）：模型 1～64 个字、前后没有空白、不以 `-` 开头（不然会被当成选项）、不带控制字符和看不见的排版字符（`model_ok`）；思考强度是那几档之一；
   快速模式只给有它的工具、值是 `on` / `off`；参数里已经写了同一样（`args_knobs`：Claude Code、Antigravity 的 `--model`、`--effort`、`--fast-mode`，
   单横线、`=值` 也算；Codex 的 `-m`、`--model`，`-c` / `--config` 后面的 `model`、`model_reasoning_effort`、`service_tier`）说「参数里已经设了…」：
@@ -312,7 +317,8 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   `remote_list_launch.json`）、打开要同意（终端、App；配对过的电脑也问，同意的范围是它的配对编号）、LaunchAgent 的内容和装卸（假的 launchctl 的用户域：照 `ProgramArguments` 真的起后台进程，`bootout` 停掉）、
   改别的配对时不重写 LaunchAgent（keep）、打开时内容变了才换、改成只看 / 取消配对时卸掉；12：`cca restore` 卸掉 LaunchAgent（确认清单里说一句）。
   `-- 开场白` 里提到 `--settings` 不算（3 节第三方 API 账号那几条）。Linux 的 crontab 那一支只在代码里（`tests/linux.sh` 没测）
-- 模型、思考强度、快速模式：单元 `template.rs` 的 `knobs_go_into_the_digest_and_the_args`（没设的摘要不变、三种工具的参数）、`knobs_in_add`（不对的、和参数重复的、Antigravity 的快速模式），
+- 模型、思考强度、快速模式：单元 `template.rs` 的 `knobs_go_into_the_digest_and_the_args`（没设的摘要不变、三种工具的参数、开着快速模式时别名换成哪个）、`knobs_in_add`（不对的、和参数重复的、Antigravity 的快速模式），
+  `tool.rs` 的 `fast_mode_keeps_an_opus_that_has_it`；`tests/remote_launch.rs` 的 `a_fast_template_names_an_opus_that_has_it`（官方账号换、第三方 API 账号不换、说明里照写的）；
   `far.rs` 的 `launcher_docs_from_the_other_side`（`mo`、`ef`、`fa` 清理）；`tests/remote_launch.rs` 的 `an_agy_template_takes_the_line_as_an_option`（说明里的 `ef`、没设的不放，
   客户端收到的 `--effort` 在模板的参数前面）；`tests/ios_kit.rs` 的 `against_the_spec`（`mo` 里的控制字符、太长）、`a_phone_launches_a_session`（`--effort high --fast on`：
   ccaguest 列出来的 `mo`、`ef`、`fa`，客户端收到 `--effort high --fast-mode on --model opus`）；回归 11b3c（`--replace` 带 `--effort --fast`、终端里那一行的最后、

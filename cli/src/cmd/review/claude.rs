@@ -14,7 +14,7 @@ use super::{Desk, AREA};
 use crate::cmd::fingerprint::sample::{self, Term};
 use crate::cmd::mods::{http, Area};
 use crate::cmd::remote::pty;
-use crate::core::tool::claude;
+use crate::core::tool::{claude, fast_model};
 use crate::dict;
 use crate::py::obj::{Dict, List, V};
 use crate::py::proc::getenv;
@@ -152,11 +152,13 @@ fn claude_tmp_dirs() -> Vec<String> {
     out
 }
 
-/// 模型、思考强度、快速模式（起的时候定，换的时候带着新的接着这个对话重新起：agent.rs 的 `adopt`）
+/// 模型、思考强度、快速模式（起的时候定，换的时候带着新的接着这个对话重新起：agent.rs 的 `adopt`）。快速模式开着时别名换成有快速模式的
+/// 那一代（tool.rs 的 [`fast_model`]，和远程启动的模板一样）；api：第三方 API 账号没有快速模式，别名指的是它自己的模型，不换
 pub(super) fn knob_args(want: &super::Knobs, api: bool) -> Vec<String> {
     let mut out = Vec::new();
     if !want.model.is_empty() {
-        out.extend(["--model".to_string(), want.model.clone()]);
+        let model = if want.fast && !api { fast_model(&want.model) } else { want.model.clone() };
+        out.extend(["--model".to_string(), model]);
     }
     if !want.effort.is_empty() {
         out.extend(["--effort".to_string(), want.effort.clone()]);
@@ -449,7 +451,10 @@ mod tests {
     #[test]
     fn knobs_into_flags() {
         let k = Knobs { model: "opus".into(), effort: "high".into(), fast: true, chosen: false };
-        assert_eq!(knob_args(&k, false), ["--model", "opus", "--effort", "high", "--fast-mode", "on"]);
+        assert_eq!(knob_args(&k, false), ["--model", &fast_model("opus"), "--effort", "high", "--fast-mode", "on"]);
+        assert_eq!(knob_args(&k, true), ["--model", "opus", "--effort", "high"]);
+        let slow = Knobs { fast: false, ..k };
+        assert_eq!(knob_args(&slow, false), ["--model", "opus", "--effort", "high", "--fast-mode", "off"]);
         assert_eq!(knob_args(&Knobs::default(), true), Vec::<String>::new());
         assert_eq!(knob_args(&Knobs::default(), false), ["--fast-mode", "off"]);
     }

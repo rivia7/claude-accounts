@@ -45,7 +45,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 3. 一块块下载。`py fp-pack` 核对 sha256、解压，写成 `~/.cca/fingerprint/data.bin`：u32 小端的 bundle.json 长度、bundle.json、解压好的 `shared_detector.bin`（和 lm-detector 自己的缓存是同一种布局）。
 
 - 来源 `FP_SOURCES`：它的网站 `lm.ikale.io/data/`；连不上时换国内的镜像（jsdmirror 上的 npm 包 `lmfpd-data`）。
-- `checked` 的修改时间是上次查新的时间：一天以内不再查。
+- `checked` 的修改时间是上次查新的时间：一天以内不再查。只有一种例外（2026-12-22）：几个账号都问完了、打分以前，发现有账号用的是参考库里还没有的新版本（`py fp-unlisted`，见「没打成分的」），一小时没查过的马上再查一次，下载得到就照新的打分。
 - 都下载不了时接着用旧的。一份都没有时是 `fp_data`，不起会话。
 - `cca restore` 的备份不带 `data.bin`、工作目录和临时目录；各账号的 `fingerprint.json` 照样打包。
 
@@ -110,14 +110,14 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 `plans.rs`。最高一档的套餐（`plan_tier` 是 `premium`：Claude 的 Ultra、ChatGPT 的 Pro 500、Gemini 的 Ultra）照常检测。别的套餐，官方文档说不含、或者要另外付费的那个模型不检测：问了只会是「要另外付费」「用不了这个模型」，白占排队的时间，要另外付费的还可能真的扣钱（Claude Code 在 Pro 上要 Fable 会弹「Fable now runs on usage credits」的框）。
 
-2026-12-06 照官方文档查的（✓ 含在套餐的额度里，付费：要另外付费，✗ 没有；ChatGPT 那一张 2026-12-16 又对过一遍：GPT-6.3 Astra 和以前的 GPT-6.2 Astra 是同几种套餐）：
+2026-12-06 照官方文档查的（✓ 含在套餐的额度里，付费：要另外付费，✗ 没有；ChatGPT 那一张 2026-12-16 又对过一遍：GPT-6.3 Astra 和以前的 GPT-6.2 Astra 是同几种套餐；Claude 的 Opus 那一栏 2026-12-22 照 Claude Code 的文档又对过一遍：Opus 5.6 和以前的 Opus 5.5 是同几种套餐，Fable 那一栏同一天照「Claude Fable models on your plan」也对过，没变；Gemini 那一张 2026-12-22 也对过：多了 Gemini Helium，各种套餐都有）：
 
-| Claude | Fable 5.2 | Opus 5.5 |
+| Claude | Fable 5.2 | Opus 5.6 |
 |---|---|---|
 | Free | ✗ | ✗（Free 用不了 Claude Code） |
 | Pro、Team 的标准席位 | 付费（usage credits） | ✓ |
 | Max、Team Premium | ✓（最多每周额度的一半） | ✓ |
-| Ultra | ✓ | ✓ |
+| Ultra | ✓（最多每周额度的一半） | ✓ |
 | Enterprise、Edu | 看席位、看管理员开没开：照常检测 | 照常检测 |
 
 | ChatGPT | GPT-6.3 Astra | GPT-6.2 Sol |
@@ -128,7 +128,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 | Gemini | Gemini 4 Carbon | Gemini 4 Neon |
 |---|---|---|
-| Free、Plus | ✗（只有 Hydrogen） | ✗ |
+| Free、Plus | ✗（只有 Helium、Hydrogen） | ✗ |
 | Pro（付费的）、Ultra | ✓ | ✓ |
 | Pro 的普通试用 | ✗，可是认不出是不是试用：照常检测 | 同左 |
 | Legacy、Standard（Gemini Code Assist 的档位） | 文档没说：照常检测 | 同左 |
@@ -255,7 +255,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 各家系列的先后：
   - Claude：fable > opus > sonnet > haiku
   - GPT：astra > sol > terra > luna
-  - Gemini：carbon > neon > argon > hydrogen（只知道 Carbon 在 Neon 上面，别的都当作更低）
+  - Gemini：carbon > neon > argon > helium > hydrogen（只知道 Carbon 在 Neon 上面，别的都当作更低）
 - 下面几种情况结论只供参考（`tentative`：说明里接「，仅供参考」，颜色照结论）：
   - 有效回复不到三份（比例是照温度从这几份换算的）
   - 没有概率：这时只看第一名
@@ -264,6 +264,11 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 **没打成分的**：
 - 有效回复不够是 `unscorable`；数像程序生成的是 `not_model`（这两个是 lm-detector 判的）。
+- 账号用的是参考库里还没有的新版本、照同系列的旧版本比又不正常时，也是 `unscorable`，`note` 写「参考数据里还没有 claude-opus-5-6」（2026-12-22）：新版本写出来的数和旧版本不一样，分不出是新版本，还是被换成了差的模型。比出来正常的照样是 `ok`。
+  - 哪个版本照工具记下的模型名（`served`）认，和参考库收录的同系列的比版本号（`verdict.rs` 的 `version_of`、`listed`）；没记下名字、名字里读不出版本的（第三方 API 账号自己的模型名）照旧比。打分细节照样留在 `detail`。
+  - 参考库收录新版本通常比模型出来晚不了几天，可是缓存一天才查一次新：这时马上再查一次（「参考数据」）。
+  - 和别的 `unscorable` 一样算一次检测，不进总览、状态栏的提醒；存着的旧结论不重判，下一次检测换掉它。
+  - 起因：2026-12-21 的 Claude Code 2.1.354 把 `opus` 换成了 Opus 5.6，缓存的参考数据是 12-18 的，12-22 早上自动检测的四个 Claude 账号的 Opus 全成了「和要的不一样」（比例 0.2%～43%），Fable 都正常。
 - 一份有效回复都没有时，照最要紧的失败原因（`report.rs` 的 `FAIL_ORDER`）：
   - 没登录：`login`
   - 工具报错用不了、换成了别的模型：`unavailable`（`note` 写「Codex 改用了 …」）。订阅用不了也算这一种：Claude Code 记下的「can't use your Claude subscription, usually because a payment is past due」（会话记录里 `error` 是 `oauth_org_not_allowed`）。套餐不含、没有问的也是这一种（见「套餐和模型」）
@@ -400,7 +405,8 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 2026-12-04 对 64d42271（2026-12-01）那一版：14 个用例都对上了。
 
 **回归 10f3**：
-- 假的参考数据（`cca-test fp-data`）：照 lm-detector 的格式造的小参考库，第 i 个模型认除以模型个数余 i 的那一类数。
+- 假的参考数据（`cca-test fp-data`）：照 lm-detector 的格式造的小参考库，第 i 个模型认除以模型个数余 i 的那一类数。收着 Codex 检测要的那两个（`Tool.models` 里 Astra、Sol 排在最前面的）；`旧=新`（`claude-opus-5-5=claude-opus-5-6`）是换成收了新版本的那一份。
+- 参考库里还没有的新版本（10f3.skip）：Claude Code 记着用的是 `claude-opus-5-6`、回复像 Sonnet。参考库没有它：打分以前再查一次有没有新的，还是没有就是判断不了、说参考数据里还没有它，Fable 照常，`cca ls` 里不放它；一小时以内再检测不再查（`--json` 存成 `guifx/fingerprint_unlisted.json` 交给契约测试）；参考库收了它：同一次检测里下载、照新的打分，正常。
 - 假的 claude / codex / agy 的检测会话（`tests/tool/fake/fp.rs`）：照 `$CCA_T/fp_map` 回答，`fp.log` 记下每道题的参数。
 - 测的有：下载、镜像、缓存，三种工具的参数和环境，各种结论，跳过的原因和事件，Ctrl-C，`_gui state`。
 - 总览（`cca ls`）：两个系列都正常时官方账号、第三方 API 账号那一行用量后面有结论，窄的终端（`COLUMNS=60`）里不说；疑似降智的照样跟在后面，没比出结论的不放，把账号改成没登录以后只说未登录；`cca codex ls`（只有比出了结论的 Astra）、`cca agy ls` 各一条。
@@ -442,6 +448,6 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 ## 没核实的
 - 真账号上结论准不准。参考库是直接调接口收的，工具的会话多带了它们自己的东西：Claude Code 加了 `--safe-mode` 以后还剩下的、Codex 关不掉的那几段、agy 的整段系统提示。会不会让回复偏开，还没量过。真账号上 Codex、agy 的四个系列都判成了正常（agy 的把握 47%–71%，比 Codex 低）。
 - 套餐表照的是官方文档（「套餐和模型」），跳过的那一步还没在真账号上跑过。12-05 的结果和表对得上：三个 Pro 的 Claude 账号要 Fable 都是「要另外付费」，Max 账号的 Fable 正常（98%，不欠费的 Max 含 Fable；那个欠费的 Max 账号弹的是「要另外付费」）；Free 的 ChatGPT 账号要 Astra、Sol 拿到的是空回复（那时空的也算有效回复，结果是「有效的回答不够」；现在 Free 照套餐表不检测，别的账号遇到空回复说「回复是空的」）。
-- 参考库里有没有工具现在给的那几个版本：没有的话，只能比到同系列的旧版本（版本不细分，照样算正常），也可能认错。
+- 参考库里还没有的新版本（「没打成分的」）只在假的参考数据、假工具上测过。认它靠工具记下的模型名：没记下名字的、名字里读不出版本的认不出来，照旧和同系列的旧版本比，可能认错。
 - Codex 的 Astra 改查 `gpt-6.3-astra`（2026-12-16）以后还没在真账号上跑过。参考库（12-15 下的那一份）里有它；这台 Mac 上三个 ChatGPT 账号的 Codex 模型表里都有它。官方说它还在逐步放开：还没轮到的账号要它，照 `classify` 会记成「账号用不了这个模型」，这样的账号还没见过。
 - 补问、去掉行首标号（2026-12-07）还没在真账号上跑过。反馈里的那一份回复不在这台设备上，测试里是照它说的样子造的（单元测试、假工具的 `rows`）。补问来的回复多半读得出来是照反馈推的（它说是模型一时的写法，不是账号的事）；模型每一道都带标号时不补问，走的是去掉标号的那一路。

@@ -1,10 +1,11 @@
 //! 模型检测（`cca fingerprint`，docs/dev/fingerprint.md）用的假东西。
 //!
-//! - `fp-data 目录 [built_at]`：照 lm-detector 的格式（它的 web/scripts/sync-data.ts）造一份小参考数据：`bundle.json` 和
+//! - `fp-data 目录 [built_at] [旧=新…]`：照 lm-detector 的格式（它的 web/scripts/sync-data.ts）造一份小参考数据：`bundle.json` 和
 //!   `chunks/` 下的两块（zstd 的原样块，不压缩：解压那一步照样走），假 curl 从这里给。参考库里是 [`MODELS`] 这几个模型；检测器里
 //!   只有 LDA 那一项起作用：第 i 个模型认除以模型个数余 i 的那一类数（权重平均地落在这一类数的格子上），别的几项（kNN、基线、
 //!   位置那一头）对每个模型都一样，z 分数是 0。回复里全是哪一类的数，排第一的就是哪个模型，校准后的概率在 99.9% 以上。
-//!   换一个 built_at 就是一份新的参考数据（检测器的 sha256 跟着变）
+//!   换一个 built_at 就是一份新的参考数据（检测器的 sha256 跟着变）。`旧=新`（claude-opus-5-5=claude-opus-5-6）：这一份里收的是这个
+//!   新版本（id、显示名都是新的），fp_map 里 `like=` 照旧写 [`MODELS`] 里的名字
 //! - 假 claude / codex / agy 的检测会话（一道题一个交互会话）：`fp-claude 配置目录 参数…`、`fp-codex CODEX_HOME 参数…`，agy 的在
 //!   fake-agy 里认出 `--prompt-interactive=` 再交给 [`agy`]。像真的工具一样把题目和回复写进各自的会话记录，然后像交互的会话一样
 //!   开着，等 cca 按 Ctrl+C（60 秒没人按也退出）。回什么看 `$CCA_T/fp_map`，一行一条：`账号 要的模型 怎么回`（账号是 CCA_ACCOUNT，
@@ -27,12 +28,14 @@ use kit::crypto::sha256_hex;
 /// 参考库的生成时间（bundle.json 的 built_at）
 pub const BUILT_AT: &str = "2026-11-20T08:00:00.000Z";
 
-/// 参考库里的模型：(id, 显示名, 家, 家的显示名)。第 i 个认除以 MODELS.len() 余 i 的数。gpt-5.4 认不出系列（旧型号）
-pub const MODELS: &[(&str, &str, &str, &str)] = &[
+/// 参考库里的一个模型：(id, 显示名, 家, 家的显示名)
+type Listed<'a> = (&'a str, &'a str, &'a str, &'a str);
+/// 参考库里的模型：第 i 个认除以 MODELS.len() 余 i 的数。gpt-5.4 认不出系列（旧型号）
+pub const MODELS: &[Listed] = &[
     ("claude-fable-5-2", "Claude Fable 5.2", "claude", "Claude"),
     ("claude-opus-5-5", "Claude Opus 5.5", "claude", "Claude"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5", "claude", "Claude"),
-    ("gpt-6.2-astra", "GPT-6.2 Astra", "gpt", "GPT"),
+    ("gpt-6.3-astra", "GPT-6.3 Astra", "gpt", "GPT"),
     ("gpt-6.2-sol", "GPT-6.2 Sol", "gpt", "GPT"),
     ("gpt-5.4", "GPT-5.4", "gpt", "GPT"),
     ("gemini-4-carbon", "Gemini 4 Carbon", "gemini", "Gemini"),
@@ -75,9 +78,9 @@ fn class_values(i: usize, m: usize) -> Vec<u32> {
 }
 
 /// 检测器（shared_detector.bin）：u32 小端的头长度、JSON 头、补到 4 字节、按字节位置分成四段的 float
-fn detector(built_at: &str) -> Vec<u8> {
-    let m = MODELS.len();
-    let ids: Vec<Value> = MODELS.iter().map(|x| Value::from(x.0)).collect();
+fn detector(built_at: &str, models: &[Listed]) -> Vec<u8> {
+    let m = models.len();
+    let ids: Vec<Value> = models.iter().map(|x| Value::from(x.0)).collect();
     let mut f = Floats(Vec::new());
     // LDA：第 i 行平均地落在第 i 类数的格子上（Hellinger 的第 v - 1 格是 v），有序块那 74 维是 0
     let lda: Vec<Vec<f64>> = (0..m)
@@ -124,7 +127,7 @@ fn detector(built_at: &str) -> Vec<u8> {
         "schema" => "shared-detector-v2",
         "bank_built_at" => built_at,
         "model_ids" => Value::List(ids.clone()),
-        "response_counts" => Value::List(MODELS.iter().map(|_| Value::from(30)).collect()),
+        "response_counts" => Value::List(models.iter().map(|_| Value::from(30)).collect()),
         "base_sha256" => base.as_str(),
         "source_reference_sha256" => reference.as_str(),
         "calibration_sha256" => sha256_hex(format!("calibration {built_at}").as_bytes()),
@@ -163,11 +166,17 @@ fn zstd_raw(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// fp-data 目录 [built_at]：bundle.json 和 chunks/ 下的分块
+/// fp-data 目录 [built_at] [旧=新…]：bundle.json 和 chunks/ 下的分块；旧=新 把参考库里的一个模型换成它的新版本
 pub fn data(a: &[String]) -> R<i32> {
     let dir = super::claude::arg(a, 0)?;
     let built_at = a.get(1).map_or(BUILT_AT, String::as_str);
-    let det = detector(built_at);
+    let mut models: Vec<Listed> = MODELS.to_vec();
+    for pair in a.iter().skip(2) {
+        let (old, new) = pair.split_once('=').ok_or_else(|| Fail(format!("fp-data：要写成 旧=新：{pair}")))?;
+        let m = models.iter_mut().find(|m| m.0 == old).ok_or_else(|| Fail(format!("fp-data：参考库里没有 {old}")))?;
+        (m.0, m.1) = (new, new);
+    }
+    let det = detector(built_at, &models);
     let compressed = zstd_raw(&det);
     let digest = &sha256_hex(&compressed)[..16];
     makedirs(&join(&[dir, "chunks"]))?;
@@ -178,7 +187,7 @@ pub fn data(a: &[String]) -> R<i32> {
         std::fs::write(join(&[dir, "chunks", &name]), piece)?;
         parts.push(Value::from(name));
     }
-    let models = MODELS
+    let models = models
         .iter()
         .map(|(id, name, family, family_name)| {
             obj! { "id" => *id, "display_name" => *name, "family" => *family, "family_name" => *family_name, "response_count" => 30 }
@@ -721,7 +730,7 @@ mod tests {
     fn requested_models_find_their_own() {
         assert_eq!(model_like("fable").map(|i| MODELS[i].0), Some("claude-fable-5-2"));
         assert_eq!(model_like("gpt-6.2-sol").map(|i| MODELS[i].0), Some("gpt-6.2-sol"));
-        assert_eq!(model_like("gpt-6.3-astra").map(|i| MODELS[i].0), Some("gpt-6.2-astra"));
+        assert_eq!(model_like("gpt-6.4-astra").map(|i| MODELS[i].0), Some("gpt-6.3-astra"), "没有这一版：同系列的");
         assert_eq!(model_like("gemini-4-neon").map(|i| MODELS[i].0), Some("gemini-4-neon"));
     }
 }

@@ -24,8 +24,9 @@ use Access::{Credits, Included, No};
 /// (工具, 套餐, 旗舰, 次旗舰)：旗舰、次旗舰是 verdict.rs 的 targets 的先后。套餐是 `of` 认出的名字：Claude 照种类和额度档位，
 /// ChatGPT、Gemini 照 cca 显示的叫法（小写）。只列官方文档说了的
 const PLANS: &[(Kind, &str, Access, Access)] = &[
-    // Claude Fable 5.2、Opus 5.5（support.claude.com「Claude Fable models on your plan」、claude.com/pricing）：Free 用不了 Claude Code；
-    // Pro 和 Team 的标准席位用 Fable 要另外付费（usage credits），Max、Team 的 Premium 席位含 Fable（最多每周额度的一半），Ultra 含 Fable
+    // Claude Fable 5.2、Opus 5.6（support.claude.com「Claude Fable models on your plan」、claude.com/pricing；2026-12-22 又对过：Fable
+    // 没变，Opus 照 code.claude.com 的 docs/en/model-config，和 5.5 一样）：Free 用不了 Claude Code；Pro 和 Team 的标准席位用 Fable
+    // 要另外付费（usage credits），Max、Ultra、Team 的 Premium 席位含 Fable（最多每周额度的一半）
     (Kind::Claude, "free", No, No),
     (Kind::Claude, "pro", Credits, Included),
     (Kind::Claude, "team", Credits, Included),
@@ -43,7 +44,7 @@ const PLANS: &[(Kind, &str, Access, Access)] = &[
     (Kind::Codex, "business", Included, Included),
     (Kind::Codex, "business premium", Included, Included),
     // Gemini 4 Carbon、Neon（antigravity.google 的 docs/models、docs/plans）：付费的 Google AI Pro、Ultra、Gemini Enterprise 有，
-    // Free、Google AI Plus 只有 Hydrogen（Pro 的普通试用也没有，但认不出是不是试用：照常检测）
+    // Free、Google AI Plus 只有 Helium、Hydrogen（Pro 的普通试用也没有，但认不出是不是试用：照常检测）
     (Kind::Agy, "free", No, No),
     (Kind::Agy, "plus", No, No),
     (Kind::Agy, "pro", Included, Included),

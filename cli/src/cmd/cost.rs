@@ -78,7 +78,7 @@ pub const CMDS: &[Cmd] = &[
 pub static COST_DIR: LazyLock<String> = LazyLock::new(|| path::join(&CCA_HOME, "cost"));
 /// 价格表核实的日期（platform.claude.com/docs/en/about-claude/pricing、developers.openai.com/api/docs/pricing、
 /// ai.google.dev/gemini-api/docs/pricing）
-pub const COST_PRICES_DATE: &str = "2026-12-16";
+pub const COST_PRICES_DATE: &str = "2026-12-22";
 /// 价格表、读会话记录的规则变了要改：scan.json 的 build 对不上就从头重算（COST_PRICES_DATE + "/第几版"；2026-11-13/2：按会话开始的
 /// 记录认账号、记下诊断；2026-11-24/1：补上 GPT-6.2 的标价，以前记成没有标价的请求按新价重算；2026-11-24/2：会话开始的记录比
 /// session-owner 新时按记录认（换了账号续接），认 Claude App 的记录；2026-11-24/3：价格表里还没有的新版本按同系列的标价估算
@@ -89,9 +89,10 @@ pub const COST_PRICES_DATE: &str = "2026-12-16";
 /// 2026-11-25/6：Antigravity 的会话也照状态栏记下的、日志里更多的几句认账号（agy.rs 的 AGY_RUN_V），以前认不出账号的重新认；
 /// 2026-11-25/7：第三方 API 账号的用量也算（身份 claude:api.<账号目录名>、codex:api.<账号目录名>，API_WHO），以前没算的补上；
 /// 2026-12-16/1：补上 GPT-6.3 Astra 的标价（以前按 GPT-6.2 Astra 估算），GPT-5.6 Sol 的促销价 2026-11-30 结束、以后的请求按新价
-/// （OPENAI_FROM）。
+/// （OPENAI_FROM）；2026-12-22/1：补上 Claude Opus 5.6、Sonnet 5.6 的标价（以前按 5.5 估算，两个都和 5.5 同价）和
+/// Gemini Helium 的（以前记成没有标价）。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则、认 Antigravity 账号的规则变了它就不过
-pub const COST_BUILD: &str = "2026-12-16/1";
+pub const COST_BUILD: &str = "2026-12-22/1";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -166,6 +167,7 @@ const CLAUDE_PRICES: &[(&str, [f64; 5])] = &[
     ("claude-mythos-5-1", [10.0, 12.5, 20.0, 0.25, 50.0]),
     ("claude-fable-5", [10.0, 12.5, 20.0, 1.0, 50.0]),
     ("claude-mythos-5", [10.0, 12.5, 20.0, 1.0, 50.0]),
+    ("claude-opus-5-6", [4.0, 5.0, 8.0, 0.20, 20.0]),
     ("claude-opus-5-5", [4.0, 5.0, 8.0, 0.20, 20.0]),
     ("claude-opus-5", [5.0, 6.25, 10.0, 0.50, 25.0]),
     ("claude-opus-4-8", [5.0, 6.25, 10.0, 0.50, 25.0]),
@@ -174,6 +176,7 @@ const CLAUDE_PRICES: &[(&str, [f64; 5])] = &[
     ("claude-opus-4-5", [5.0, 6.25, 10.0, 0.50, 25.0]),
     ("claude-opus-4-1", [15.0, 18.75, 30.0, 1.50, 75.0]),
     ("claude-opus-4", [15.0, 18.75, 30.0, 1.50, 75.0]),
+    ("claude-sonnet-5-6", [2.0, 2.5, 4.0, 0.10, 10.0]),
     ("claude-sonnet-5-5", [2.0, 2.5, 4.0, 0.10, 10.0]),
     ("claude-sonnet-5", [2.0, 2.5, 4.0, 0.20, 10.0]),
     ("claude-sonnet-4-6", [3.0, 3.75, 6.0, 0.30, 15.0]),
@@ -185,10 +188,12 @@ const CLAUDE_PRICES: &[(&str, [f64; 5])] = &[
 /// 一次请求的输入（含缓存）超过这么多 token 时的标价
 const CLAUDE_LONG: &[(&str, i64, [f64; 5])] = &[("claude-haiku-5-5", 100000, [0.50, 0.625, 1.0, 0.05, 2.50])];
 /// 快速模式（usage.speed 是 fast）的输入、输出；缓存跟着输入翻倍。官方的表 2026-12-16 已经不列 Opus 4.8 的快速模式：
-/// 以前的请求照旧按它算
+/// 以前的请求照旧按它算。Opus 5.6 的 2026-12-22 官方写着只有 Google Cloud 上有：Claude Code 里要它的快速模式会照平常的速度回
+/// （tool.rs 的 FAST_PIN）
 const CLAUDE_FAST: &[(&str, f64, f64)] = &[
     ("claude-fable-5-2", 16.0, 80.0),
     ("claude-mythos-5-2", 16.0, 80.0),
+    ("claude-opus-5-6", 8.0, 40.0),
     ("claude-opus-5-5", 8.0, 40.0),
     ("claude-opus-5", 10.0, 50.0),
     ("claude-opus-4-8", 10.0, 50.0),
@@ -5016,14 +5021,8 @@ mod tests {
         // 价格表里还没有的新版本：按同系列里不比它新、最新的那个估算；认不出系列的、比同系列的都旧的照旧没有公开价格
         for (m, want) in [
             ("claude-opus-5-5", Some(("claude-opus-5-5", false))),
-            ("claude-opus-5-6", Some(("claude-opus-5-5", true))),
-            ("claude-opus-6", Some(("claude-opus-5-5", true))),
-            ("claude-opus-5-2", Some(("claude-opus-5", true))),
+            ("claude-opus-5-4", Some(("claude-opus-5", true))),
             ("claude-opus-5-05", Some(("claude-opus-5-5", true))),
-            ("claude-sonnet-6-1", Some(("claude-sonnet-5-5", true))),
-            ("claude-haiku-6", Some(("claude-haiku-5-5", true))),
-            ("claude-fable-5-3", Some(("claude-fable-5-2", true))),
-            ("claude-mythos-6", Some(("claude-mythos-5-2", true))),
             ("claude-opus-3", None),
             ("claude-new-9", None),
             ("claude-unknown-1", None),
@@ -5035,14 +5034,8 @@ mod tests {
         }
         for (m, want) in [
             ("gpt-6.2-sol", Some(("gpt-6.2-sol", false))),
-            ("gpt-6.3-sol", Some(("gpt-6.2-sol", true))),
-            ("gpt-6.3-astra", Some(("gpt-6.3-astra", false))),
-            ("gpt-6.4-astra", Some(("gpt-6.3-astra", true))),
-            ("gpt-7-astra", Some(("gpt-6.3-astra", true))),
+            ("gpt-6.1-astra", Some(("gpt-6-astra", true))),
             ("gpt-5.7-sol", Some(("gpt-5.6-sol", true))),
-            ("gpt-6.2-luna", Some(("gpt-6-luna", true))),
-            ("gpt-6.2-terra", Some(("gpt-6.1-terra", true))),
-            ("gpt-5.4-codex", Some(("gpt-5.3-codex", true))),
             ("gpt-5-codex", None),
             ("codex-auto-review", Some(("gpt-6-luna", true))),
             ("gpt-6.2-nova", None),
@@ -5051,19 +5044,32 @@ mod tests {
         ] {
             assert_eq!(openai_priced_by(m), want, "{m}");
         }
-        assert_eq!(priced_as("claude-opus-5-6"), Some("claude-opus-5-5"));
-        assert_eq!(priced_as("gpt-6.3-sol"), Some("gpt-6.2-sol"));
+        // 比表里的都新：按这个系列最新的，也就是表里写在最前面的那个（从表里取：收录了新模型，这里不用跟着改）
+        for fam in CLAUDE_FAMILIES {
+            let newest = CLAUDE_PRICES.iter().map(|(n, _)| *n).find(|n| n.starts_with(&format!("claude-{fam}-")));
+            for m in [format!("claude-{fam}-99"), format!("claude-{fam}-99-1")] {
+                assert_eq!(claude_priced_by(&m), newest.map(|n| (n, true)), "{m}");
+            }
+        }
+        for fam in OPENAI_FAMILIES {
+            let newest = OPENAI_PRICES.iter().map(|(n, _, _)| *n).find(|n| n.ends_with(&format!("-{fam}")));
+            for m in [format!("gpt-99-{fam}"), format!("gpt-99.1-{fam}")] {
+                assert_eq!(openai_priced_by(&m), newest.map(|n| (n, true)), "{m}");
+            }
+        }
+        assert_eq!(priced_as("claude-opus-5-4"), Some("claude-opus-5"));
+        assert_eq!(priced_as("gpt-6.1-astra"), Some("gpt-6-astra"));
         assert_eq!(priced_as("claude-opus-5-5"), None, "有自己的标价：不是估算的");
         assert_eq!(priced_as("codex-auto-review"), Some("gpt-6-luna"), "自动审查：按设置里的模型估算（单元测试里是默认的）");
         assert_eq!(priced_as(""), None);
         // 估算的照那个模型的一套算：快速模式、只在美国推理、长上下文、Ultrafast
         let u = d(r#"{"input_tokens": 1000, "output_tokens": 100, "speed": "fast", "inference_geo": "us"}"#);
-        assert_eq!(cost_claude("claude-opus-5-6", &u), cost_claude("claude-opus-5-5", &u));
+        assert_eq!(cost_claude("claude-opus-5-4", &u), cost_claude("claude-opus-5", &u));
         let long = d(r#"{"input_tokens": 120000, "output_tokens": 100}"#);
-        assert_eq!(cost_claude("claude-haiku-5-6", &long), cost_claude("claude-haiku-5-5", &long));
+        assert_eq!(cost_claude("claude-haiku-5-05", &long), cost_claude("claude-haiku-5-5", &long));
         let cu = d(r#"{"input_tokens": 300000, "cached_input_tokens": 1000, "output_tokens": 100}"#);
         for tier in [None, Some("ultrafast"), Some("flex")] {
-            assert_eq!(cost_codex("gpt-6.3-sol", tier, 0.0, &cu), cost_codex("gpt-6.2-sol", tier, 0.0, &cu), "{tier:?}");
+            assert_eq!(cost_codex("gpt-6.1-astra", tier, 0.0, &cu), cost_codex("gpt-6-astra", tier, 0.0, &cu), "{tier:?}");
         }
         assert_eq!(cost_codex("codex-auto-review", None, 0.0, &cu), cost_codex("gpt-6-luna", None, 0.0, &cu));
     }
@@ -5085,7 +5091,7 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-12-16/1", "5f2e68050cd4330a"),
+            ("2026-12-22/1", "679ee1aeced324f3"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }
@@ -5241,7 +5247,7 @@ mod tests {
             "输入（含缓存）超过 10 万 token：长上下文的标价",
         );
         assert_eq!(f("claude-unknown-9", &u), (None, [1000, 100, 10000, 2500]), "没有公开价格的：只数 token");
-        assert_eq!(f("claude-opus-5-6", &u), f("claude-opus-5-5", &u), "价格表里还没有的新版本：按同系列最新的估算");
+        assert_eq!(f("claude-opus-5-4", &u), f("claude-opus-5", &u), "价格表里还没有的版本：按同系列里不比它新、最新的估算");
         for junk in ["true", "-5", "1.5", r#""100""#, "10000000000000", "null"] {
             assert_eq!(
                 f("claude-opus-5-5", &format!(r#"{{"input_tokens": {junk}, "output_tokens": 1}}"#)).1,

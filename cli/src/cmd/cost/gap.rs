@@ -504,7 +504,7 @@ mod tests {
         // opus 5.5：输入 4、输出 20、缓存读 0.2、5 分钟 5、1 小时 8 美元 / 百万；网页搜索一次 0.01 美元
         assert_eq!(flat_micro("claude-opus-5-5", &[1000, 100, 1000, 100, 100, 0]), 4000 + 2000 + 200 + 500 + 800);
         assert_eq!(flat_micro("claude-opus-5-5", &[0, 0, 0, 0, 0, 3]), 30000);
-        assert_eq!(flat_micro("claude-opus-5-6", &[1000, 0, 0, 0, 0, 0]), 4000, "新版本按同系列的估");
+        assert_eq!(flat_micro("claude-opus-5-4", &[1000, 0, 0, 0, 0, 0]), 5000, "价格表里没有的版本按同系列的估（opus 5）");
         assert_eq!(flat_micro("claude-new-9", &[1000, 0, 0, 0, 0, 1]), 0, "没有公开价格");
     }
 

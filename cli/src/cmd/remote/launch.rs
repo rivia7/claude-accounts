@@ -651,7 +651,7 @@ fn launch(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mut String
     if here >= sessions_max(hub) {
         return Err("busy");
     }
-    spawn_session(&t, &pick.key, &pick.name, ask)
+    spawn_session(&t, &pick, ask)
 }
 
 /// 用哪个账号起（picks：模板的工具的账号）：手机说了的（a：说明里那个账号的编号，按这个配对算的）要还在、会话还走这台服务器；
@@ -760,9 +760,10 @@ impl Ask {
 /// 圈给队员的账号除了手机挑的领队都不在了）、`spawn`（没起来）。带着协作的（template.rs 的 `TplSwarm`）起的是 `cca [工具] swarm @账号
 /// --allow … --max N --id 编号 -- 参数…`：编号先定好（宿主带 `--swarm 编号:lead`，列表里认得出领队），同意照模板给（`CCA_GRANT`：模板是主人
 /// 在这台机器上存的；swarm.rs 的 `template_lead`）
-fn spawn_session(t: &Template, key: &str, name: &str, ask: &Ask) -> Result<String, &'static str> {
+fn spawn_session(t: &Template, pick: &Pick, ask: &Ask) -> Result<String, &'static str> {
+    let (key, name) = (pick.key.as_str(), pick.name.as_str());
     // 另外设的模型、思考强度、快速模式在模板的参数前面（Codex 的子命令、agy 的选项都要在前面；template.rs 的 knob_args）
-    let mut args = t.knob_args();
+    let mut args = t.knob_args(pick.api);
     args.extend(t.args.iter().cloned());
     if let Some(l) = &ask.line {
         args.extend(t.line_args(l));
@@ -952,7 +953,7 @@ mod tests {
         let claude = crate::core::tool::tools().iter().find(|t| t.name == "claude").unwrap();
         let hub = |b: &str| HubKind::Team(TeamTag::new(&b.repeat(16)).unwrap());
         let (h1, h2) = (hub("a1"), hub("b2"));
-        let pick = |key: &str, hub: Option<HubKind>| Pick { tool: claude, key: key.into(), name: key.into(), hub };
+        let pick = |key: &str, hub: Option<HubKind>| Pick { tool: claude, key: key.into(), name: key.into(), hub, api: false };
         let all = [pick("alice@example.com", Some(h1)), pick("bob@example.com", Some(h2)), pick("carol@example.com", None)];
         let p = [7u8; 32];
         let tag = |i: usize| all[i].tag(&p);

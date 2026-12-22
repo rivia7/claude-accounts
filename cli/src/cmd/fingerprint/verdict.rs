@@ -11,8 +11,9 @@
 //! 不细分（要 Fable、回复像 Fable 5.1 也算正常：维护者说的是系列）。
 
 use super::analysis::{Analysis, Decision, Ranked};
+use super::data;
 use super::ranker::calibrate;
-use crate::core::tool::{Kind, Tool};
+use crate::core::tool::{Kind, Tool, EFFORTS};
 
 /// 查的一个系列：参考库里模型名带着的那个词、给人看的写法
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +37,7 @@ fn family(kind: Kind) -> (&'static str, &'static [&'static str]) {
     match kind {
         Kind::Claude => ("claude", &["fable", "opus", "sonnet", "haiku"]),
         Kind::Codex => ("gpt", &["astra", "sol", "terra", "luna"]),
-        Kind::Agy => ("gemini", &["carbon", "neon", "argon", "hydrogen"]),
+        Kind::Agy => ("gemini", &["carbon", "neon", "argon", "helium", "hydrogen"]),
     }
 }
 
@@ -49,6 +50,47 @@ pub fn request_model(tool: &Tool, series: &str) -> Option<String> {
 /// 工具记下的模型是不是这个系列的（工具没记、记的是别的系列：换了模型）
 pub fn served_matches(served: &str, series: &str) -> bool {
     served.is_empty() || served.to_ascii_lowercase().contains(series)
+}
+
+/// 模型名说的是 series 的哪一版：(主版本, 小版本)。工具记下的（claude-opus-5-6、claude-opus-5-5[1m]、gpt-6.3-astra、gemini-4-carbon-low）
+/// 和参考库里的（claude-opus-5.6）写法不一样，都照这个认：Claude 的版本在系列后面，GPT、Gemini 的在系列前面；最后面只认日期、思考的
+/// 档这些。只写了系列的（opus）、第三方接口自己起的名字（claude-opus-5-6-thinking）认不出，是 None
+fn version_of(kind: Kind, series: &str, name: &str) -> Option<(u32, u32)> {
+    if name.chars().any(char::is_control) {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let at = words.iter().position(|w| *w == series)?;
+    // 版本号的一段最多三位（再长的是日期）
+    let number = |w: &&str| w.parse::<u32>().ok().filter(|_| w.len() <= 3);
+    let after = &words[at + 1..];
+    let (version, rest) = if kind == Kind::Claude {
+        let v: Vec<u32> = after.iter().map_while(number).take(2).collect();
+        let rest = &after[v.len()..];
+        (v, rest)
+    } else {
+        let mut v: Vec<u32> = words[..at].iter().rev().map_while(number).take(2).collect();
+        v.reverse();
+        (v, after)
+    };
+    let known = |w: &&str| w.bytes().all(|b| b.is_ascii_digit()) || EFFORTS.contains(w) || ["minimal", "preview", "1m"].contains(w);
+    if !rest.iter().all(known) {
+        return None;
+    }
+    Some((*version.first()?, version.get(1).copied().unwrap_or(0)))
+}
+
+/// 参考库里有没有工具记下的这一版（served）：Some(false) 是还没有——新版本刚出来，库里没有它的样子，回复像谁都说明不了是不是它
+/// （2026-12-22：Opus 5.6 出来的那天，四个真账号都说成了「和要的不一样」）。认不出是哪一版的（没记模型、第三方接口自己起的名字）是 None
+pub fn listed(kind: Kind, series: &str, served: &str, models: &[data::Model]) -> Option<bool> {
+    let want = version_of(kind, series, served)?;
+    let (fam, _) = family(kind);
+    // 合在一起收的，显示名写着两个（gpt-6-astra/6.1-sol）：一个个认
+    let has = |m: &data::Model| {
+        std::iter::once(m.id.as_str()).chain(m.display_name.split('/')).any(|n| version_of(kind, series, n) == Some(want))
+    };
+    Some(models.iter().any(|m| m.family == fam && has(m)))
 }
 
 /// 参考库里一个模型属于这一家的哪几个系列：名字（和显示名，gpt-6-astra 和 gpt-6.1-sol 合在一起收的，显示名两个都写着）里带着的
@@ -95,6 +137,11 @@ pub struct Verdict {
 }
 
 impl Verdict {
+    /// 没比出来的（没有比例、像什么）
+    pub fn bare(code: &'static str) -> Verdict {
+        Verdict { code, tentative: false, share: None, own: None, alt: None }
+    }
+
     /// 结论说的是哪一组：正常的是要的系列，别的是 alt
     pub fn side(&self) -> Option<&Side> {
         if self.code == "ok" {
@@ -144,10 +191,9 @@ pub fn judge(kind: Kind, series: &str, a: &Analysis, threshold: i64, tau: Option
 
 /// 同 judge，照排好的结果（results 按排序分从高到低；存着的打分细节里读回来的也行）
 pub fn judge_ranked(kind: Kind, series: &str, decision: Decision, results: &[Ranked], threshold: i64, tau: Option<f64>) -> Verdict {
-    let none = |code| Verdict { code, tentative: false, share: None, own: None, alt: None };
     match decision {
-        Decision::Unscorable => return none("unscorable"),
-        Decision::NotModel => return none("not_model"),
+        Decision::Unscorable => return Verdict::bare("unscorable"),
+        Decision::NotModel => return Verdict::bare("not_model"),
         Decision::Scored | Decision::Partial => {}
     }
     let (fam, ranks) = family(kind);
@@ -189,7 +235,7 @@ pub fn judge_ranked(kind: Kind, series: &str, decision: Decision, results: &[Ran
             None => groups.push((g, p, i)),
         }
     }
-    let Some(first) = groups.first() else { return none("unscorable") };
+    let Some(first) = groups.first() else { return Verdict::bare("unscorable") };
     let calibrated = probs.is_some();
     let side = |(g, p, i): &(Group, f64, usize)| {
         let r = &results[*i];
@@ -333,6 +379,18 @@ mod tests {
         let v = judge(Kind::Agy, "neon", &d, 60, None);
         assert_eq!((v.code, v.side().map(|s| s.like.as_str())), ("downgraded", Some("Hydrogen")));
         assert_eq!(judge(Kind::Agy, "neon", &d, 45, None).code, "ok", "Gemini 的阈值设低了：正常");
+        // 名字里没有版本号的系列（Gemini Helium）也认得：不和认不出系列的旧型号混在一起算
+        let e = analysis(
+            Decision::Scored,
+            vec![
+                ranked("gemini-helium", "gemini", Some(0.5)),
+                ranked("gemini-4-neon", "gemini", Some(0.3)),
+                ranked("gemini-3.8-flash", "gemini", Some(0.2)),
+            ],
+        );
+        let v = judge(Kind::Agy, "neon", &e, 60, None);
+        let alt = v.side().unwrap();
+        assert_eq!((v.code, alt.like.as_str(), alt.dir, alt.p), ("downgraded", "Helium", "lower", Some(0.5)));
     }
 
     #[test]
@@ -428,5 +486,70 @@ mod tests {
         assert!(served_matches("gemini-4-carbon-low", "carbon"));
         assert!(served_matches("", "astra"));
         assert!(!served_matches("claude-opus-5-5", "fable"));
+    }
+
+    #[test]
+    fn versions_read_the_same_in_every_spelling() {
+        use Kind::{Agy, Claude, Codex};
+        for (kind, series, name, want) in [
+            (Claude, "opus", "claude-opus-5-6", Some((5, 6))),
+            (Claude, "opus", "claude-opus-5.6", Some((5, 6))),
+            (Claude, "opus", "Claude Opus 5.6", Some((5, 6))),
+            (Claude, "opus", "claude-opus-5-6[1m]", Some((5, 6))),
+            (Claude, "opus", "claude-opus-5", Some((5, 0))),
+            (Claude, "opus", "claude-opus-5-0", Some((5, 0))),
+            (Claude, "opus", "claude-opus-4-1-20250805", Some((4, 1))),
+            (Claude, "opus", "claude-opus-5-20261222", Some((5, 0))),
+            (Claude, "opus", "claude-opus-5-2026-12-22", Some((5, 0))),
+            (Claude, "opus", "anthropic/claude-opus-5.6", Some((5, 6))),
+            (Codex, "astra", "gpt-6.3-astra", Some((6, 3))),
+            (Codex, "astra", "gpt-6-astra", Some((6, 0))),
+            (Codex, "sol", "6.1-sol", Some((6, 1))),
+            (Agy, "carbon", "gemini-4-carbon-low", Some((4, 0))),
+            (Agy, "carbon", "gemini-4.5-carbon-preview", Some((4, 5))),
+            // 认不出是哪一版的：别的系列、只写了系列、别家自己起的名字、混着控制字符的
+            (Claude, "opus", "claude-sonnet-5-6", None),
+            (Claude, "opus", "opus", None),
+            (Claude, "opus", "claude-3-opus-20240229", None),
+            (Claude, "opus", "claude-opus-5-6-thinking", None),
+            (Claude, "opus", "claude-opusplus-5-6", None),
+            (Claude, "opus", "claude-opus-5-6\u{1b}[31m", None),
+            (Codex, "astra", "gpt-astra", None),
+            (Codex, "astra", "", None),
+        ] {
+            assert_eq!(version_of(kind, series, name), want, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_library_may_not_have_the_version_yet() {
+        let m = |id: &str, name: &str, family: &str| data::Model {
+            id: id.into(),
+            display_name: name.into(),
+            family: family.into(),
+            family_name: String::new(),
+        };
+        // lm-detector 2026-12-18 的那一份里的写法
+        let bank = [
+            m("claude-opus-5", "claude-opus-5", "claude"),
+            m("claude-opus-5.5", "claude-opus-5.5", "claude"),
+            m("claude-sonnet-5.6", "claude-sonnet-5.6", "claude"),
+            m("gpt-6-astra", "gpt-6-astra/6.1-sol", "gpt"),
+            m("gpt-6.3-astra", "gpt-6.3-astra", "gpt"),
+            m("gemini-4-carbon", "gemini-4-carbon", "gemini"),
+            m("claude-opus-9", "claude-opus-9", "other"),
+        ];
+        let has = |kind, series, served| listed(kind, series, served, &bank);
+        assert_eq!(has(Kind::Claude, "opus", "claude-opus-5-5"), Some(true));
+        assert_eq!(has(Kind::Claude, "opus", "claude-opus-5-6"), Some(false), "只有 Sonnet 是 5.6");
+        assert_eq!(has(Kind::Claude, "opus", "claude-opus-9"), Some(false), "别家的不算");
+        assert_eq!(has(Kind::Codex, "astra", "gpt-6.3-astra"), Some(true));
+        assert_eq!(has(Kind::Codex, "astra", "gpt-6-astra"), Some(true));
+        assert_eq!(has(Kind::Codex, "sol", "gpt-6.1-sol"), Some(true), "和 GPT-6 Astra 合在一起收的");
+        assert_eq!(has(Kind::Codex, "sol", "gpt-6.2-sol"), Some(false));
+        assert_eq!(has(Kind::Agy, "carbon", "gemini-4-carbon-low"), Some(true));
+        assert_eq!(has(Kind::Agy, "neon", "gemini-4-neon"), Some(false), "库里没有这个系列");
+        assert_eq!(has(Kind::Claude, "opus", ""), None, "工具没记模型");
+        assert_eq!(has(Kind::Claude, "opus", "my-opus"), None, "第三方接口自己起的名字：照平常的判断");
     }
 }

@@ -30,6 +30,7 @@ pub const MODULE: Module = Module {
         case!(joining_too_often),
         case!(what_changed_on_the_host),
         case!(an_agy_template_takes_the_line_as_an_option),
+        case!(a_fast_template_names_an_opus_that_has_it),
         case!(a_swarm_template_launches_a_lead),
         case!(a_machine_launches_a_session),
         case!(a_phone_manages_the_host),
@@ -575,6 +576,41 @@ fn an_agy_template_takes_the_line_as_an_option(t: &mut Ctx) {
     r.send(&frame(INPUT, b"exit 0\n"));
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
     wait_for("会话从列表里没了", secs(30), || !a.ok(&["remote-list", "--local"]).contains(&sid[..8]));
+}
+
+/// 开着快速模式、模型写的是别名的 Claude Code 模板：官方账号起的时候换成有快速模式的那一代（`cli/src/core/tool.rs` 的 `FAST_PIN`，
+/// docs/dev/launch.md「模型、思考强度、快速模式」），第三方 API 账号的别名指的是它自己的模型、不换。说明里照写的那个
+fn a_fast_template_names_an_opus_that_has_it(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b) = (fx.device("box"), fx.device("phone"));
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    // 这台机器自己的第三方 API 账号 kimi（会话走加入的第一个 Team 的服务器，就是这一台）
+    let mut table = fsx::read_json(a.cca.join("accounts.json"));
+    let kimi = obj! { "base_url" => "https://api.example.com/anthropic", "model" => "kimi-k3", "id" => "kimi" };
+    table.as_obj_mut().expect("账号表").insert("kimi", kimi);
+    fsx::write_json(a.cca.join("accounts.json"), &table);
+    let work = relay::work(&a);
+    let knobs = ["--model", "opus", "--fast", "on"];
+    let (id, digest) = template_knobs(&a, "claude", "快的", work.to_str().expect("UTF-8"), &knobs, &["--verbose"]);
+    let _l = launcher(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| account_ids(d).len() == 2));
+    assert_eq!(cols(&doc["t"].list()[0], &["n", "mo", "fa"]), list!["快的", "opus", true], "{doc}");
+    for (name, key, model) in [("alice", Device::KEY, "claude-opus-5-5"), ("kimi", "kimi", "opus")] {
+        relay::join_gap();
+        let got = peer.launch(&lsid, &ask_as(&id, &digest, None, &account_id(&doc, name)));
+        assert_eq!((got["v"].i64(), got["ok"].as_bool()), (1, Some(true)), "{name}：{got}");
+        let sid = got["sid"].str().to_string();
+        wait_for("新会话", secs(30), || peer.sessions().into_iter().find(|s| s["sid"].str() == sid));
+        let (s, ch) = peer.attach(&sid);
+        let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
+        r.send(&frame(HELLO, &[1, 0, 0, 200, 0, 30]));
+        let want = format!("args=['@{key}', '--', '--model', '{model}', '--fast-mode', 'on', '--verbose']>");
+        r.until(|out| has(out, &want));
+        r.send(&frame(INPUT, b"exit 0\n"));
+        assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
+    }
 }
 
 /// 带着「协作」的模板（docs/dev/swarm.md「从模板开」）：起的会话是 `cca [工具] swarm @账号 --allow … --max N --id 编号 -- 参数…`，

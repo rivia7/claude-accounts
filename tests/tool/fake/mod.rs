@@ -67,7 +67,7 @@ pub const CMDS: &[(&str, crate::Run)] = &[
     // 假 agy（$T/bin/agy）
     ("fake-agy", role!(agy::run)), // agy 的参数…
     // 模型检测（cca fingerprint）：参考数据、三种工具的检测会话（fp.rs）
-    ("fp-data", role!(fp::data)),     // 目录 [built_at]：照 lm-detector 的格式造的小参考数据
+    ("fp-data", role!(fp::data)),     // 目录 [built_at] [旧=新…]：照 lm-detector 的格式造的小参考数据
     ("fp-claude", role!(fp::claude)), // 配置目录 参数…：一道题的会话记录，等 Ctrl+C
     ("fp-codex", role!(fp::codex)),   // CODEX_HOME 参数…：同上
     // 并行评审（cca reviewer）：请来评审的那一头、Claude Code 里的 mod（reviewer.rs）
