@@ -8,7 +8,8 @@
 //! - 限制（`launch_args`：评审的那个 cca 里 `py launch-args` 加的，加不上 bash 不起它）：只许 Bash、读文件、搜文件、改副本、查网页
 //!   （官方账号还能用网页搜索）；不问（`dontAsk`：没许的一律不许）；用户、项目的设置都不读（`--setting-sources=`：它们的钩子、
 //!   MCP 服务不跑），只有这里给的 `--settings`；命令在沙箱里跑：只写得了副本和它的 TMPDIR（副本的 `.git` 写不了），不联网，登录凭证
-//!   读不了。打开网页只许几个文档网站上不带参数的地址（mod 核对，`WEB_HOSTS`）。规矩经 `--append-system-prompt` 给
+//!   读不了。命令怎么写都许，只靠沙箱挡，所以每条跑以前先看一眼自己是不是真的在沙箱里（`before_each`）；沙箱起不来的机器（`sandbox_works`）
+//!   只许 Claude Code 自己放行的。打开网页只许几个文档网站上不带参数的地址（mod 核对，`WEB_HOSTS`）。规矩经 `--append-system-prompt` 给
 
 use super::{Desk, AREA};
 use crate::cmd::fingerprint::sample::{self, Term};
@@ -17,7 +18,8 @@ use crate::cmd::remote::pty;
 use crate::core::tool::{claude, fast_model};
 use crate::dict;
 use crate::py::obj::{Dict, List, V};
-use crate::py::proc::getenv;
+use crate::py::proc::{self, getenv, In, Out};
+use crate::py::text::sh_quote;
 use crate::py::{fs, json, path};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -44,10 +46,21 @@ pub(super) const REVIEWER: Area = Area {
 /// 它能用的工具（`--tools`）：官方账号再加网页搜索（Anthropic 那边搜，结果里没有项目的东西）
 const TOOLS: &[&str] = &["Bash", "Read", "Glob", "Grep", "Edit", "Write", "WebFetch"];
 const SEARCH: &str = "WebSearch";
+/// 一个对话长到多少 token 它才自己压缩（`autoCompactWindow`；窗口没这么大的型号照窗口）：Claude Code 2.1.334 起 100 万窗口的型号默认到
+/// 40 万就压缩，mod 报上来的窗口也是 40 万——一个对话用到它的七成（agent.rs 的 `TALK`）是 28 万，就换一个新的了
+const COMPACT_AT: i64 = 1_000_000;
+/// 每条命令以前先跑的几句（[`before_each`]）：放在评审的 mod 的文件夹里，跟着它删；评审读不到、写不了
+const BEFORE: &str = "before.sh";
+/// 没在沙箱里的命令不跑，对它说的
+const UNBOXED: &str =
+    "这条命令没跑：它不在沙箱里，评审的命令只许在沙箱里跑。多半是这台机器上公司统一配的设置让这种命令跑在沙箱外面：\
+前面加上「cd . && 」再跑一次，还是不行就换个别的命令，或者用 Read、Grep、Glob";
 /// `/job` 最多压着多久（秒，比 mod 的 `POLL_MS` 短）
 const HOLD: f64 = 300.0;
 /// 读一个请求最多等这么久（秒）
 const READ_WAIT: f64 = 5.0;
+/// 试沙箱起不起得来最多等这么久（秒）
+const PROBE_WAIT: f64 = 5.0;
 
 /// 领话的 socket 在哪（`<编号>.job`，和接收进程的 socket 在同一个目录）
 pub(super) fn job_path(id: &str) -> String {
@@ -55,19 +68,24 @@ pub(super) fn job_path(id: &str) -> String {
 }
 
 /// 评审的那个 Claude Code 的参数（`py launch-args`，CCA_REVIEWER 是这一份的编号）：评审的 mod、只许它做的那几样、沙箱。
-/// 第三方 API 账号的地址、模型、apiKeyHelper 并进同一个 `--settings`（再给一个会把前一个整个顶掉）
+/// 第三方 API 账号的地址、模型、apiKeyHelper 并进同一个 `--settings`（再给一个会把前一个整个顶掉；两边都有的 `env` 并成一份）
 pub fn launch_args(key: &str, desk: &Desk) -> Result<Vec<String>, String> {
     let id = getenv("CCA_REVIEWER").unwrap_or_default();
     let bin = getenv("CCA_BIN").unwrap_or_default();
     let m = path::join(&AREA.dir(), &format!("{id}.rmod"));
     REVIEWER.place(&m, &bin)?;
+    let (before, boxed) = (path::join(&path::realpath(&m), BEFORE), sandbox_works());
+    fs::put(&before, before_each(&desk.tmp, &before, boxed).as_bytes(), 0o600)
+        .map_err(|e| format!("写不了 {before}：{}", crate::py::fail::os_error_text(&e)))?;
     let table = fs::load_quiet(&claude().table).and_then(|v| v.as_dict()).unwrap_or_default();
     let api = table.get(key).and_then(|v| v.as_dict());
-    let s = settings(desk, api.is_some())?;
+    let s = settings(desk, api.is_some(), &before, boxed)?;
     if let Some(d) = &api {
-        for (k, v) in crate::cmd::accounts::api_base_settings(key, d).items() {
-            s.set(k, v);
-        }
+        let base = crate::cmd::accounts::api_base_settings(key, d);
+        let env = base.dict("env").unwrap_or_default();
+        env.update(&s.dict("env").unwrap_or_default());
+        base.set("env", env);
+        s.update(&base);
     }
     let mut tools = TOOLS.to_vec();
     if api.is_none() {
@@ -84,9 +102,42 @@ pub fn launch_args(key: &str, desk: &Desk) -> Result<Vec<String>, String> {
     ])
 }
 
+/// 每条命令以前先跑的几句（`CLAUDE_ENV_FILE`：Claude Code 自己读了，放在这条命令前面，同一个 shell 里跑，沙箱里的也一样）。me 是它自己在哪。
+/// - `$TMPDIR` 换成评审自己的那一个：Claude Code 的沙箱里它总是各个会话共用的 `/tmp/claude-<uid>`，不管起的时候给的是什么
+/// - boxed（命令的许可放开了，只靠沙箱挡）：这个文件在沙箱里写不了，写得了就是没在沙箱里，这条不跑。公司统一配的设置里 `excludedCommands`
+///   的命令就跑在沙箱外面（几处的名单合在一起，这里去不掉；几条连着写的不算它那一种，所以前面加一句就在沙箱里了），沙箱临时起不来的也是。
+///   只是打开，什么都不写进去
+fn before_each(tmp: &str, me: &str, boxed: bool) -> String {
+    let mut out = format!("export TMPDIR={}\n", sh_quote(tmp));
+    if boxed {
+        let (me, say) = (sh_quote(me), sh_quote(UNBOXED));
+        out.push_str(&format!("if {{ true >> {me}; }} 2>/dev/null; then\n  echo {say} >&2\n  exit 126\nfi\n"));
+    }
+    out
+}
+
+/// Claude Code 的沙箱在这台机器上起得来。起不来时它照样跑命令，只是没有沙箱：这时命令的许可不能放开。macOS 自己带着；Linux 上要有
+/// bubblewrap 和 socat，还要真起得来（容器里、Ubuntu 上 AppArmor 不许的，装了也不行）：照它的样子起一次
+fn sandbox_works() -> bool {
+    cfg!(target_os = "macos") || bwrap_works(&proc::environ())
+}
+
+fn bwrap_works(env: &[(String, String)]) -> bool {
+    let runs = |argv: &[&str]| {
+        let c = proc::Cmd::new(argv).env(env.to_vec()).stdin(In::Null).stdout(Out::Null).stderr(Out::Null).timeout(PROBE_WAIT);
+        c.run().is_ok_and(|d| d.rc == 0)
+    };
+    let bwrap = "bwrap --new-session --die-with-parent --unshare-net --unshare-pid --ro-bind / / --dev /dev --proc /proc -- true";
+    runs(&["socat", "-V"]) && runs(&bwrap.split(' ').collect::<Vec<_>>())
+}
+
 /// 权限和沙箱。写得了的只有副本、它的 TMPDIR；副本的 `.git`、Claude Code 自己的临时目录（`/tmp/claude-<uid>`：沙箱总许写它，挡住整个
-/// 它每条命令都报错）里已经有的、别的会话的东西写不了；登录凭证、`~/.cca` 里不给读的读不了
-fn settings(desk: &Desk, api: bool) -> Result<Dict, String> {
+/// 它每条命令都报错）里已经有的、别的会话的东西写不了；登录凭证、`~/.cca` 里不给读的读不了。
+///
+/// boxed（沙箱起得来）：Bash 整个许了，只靠沙箱挡，沙箱起不来就不启动。只靠它在沙箱里自动放行的话，前面带着变量的（`X=1 cargo test`）、
+/// 循环、`source` 这些它照样要问，这里没人答，就都不许了（2026-12-22 一个会话的评审里 54 条不许了 11 条）。对话到 [`COMPACT_AT`] 以前不自己
+/// 压缩，不趁闲着压缩、不先写好摘要：换新的对话归 agent.rs 管
+fn settings(desk: &Desk, api: bool, before: &str, boxed: bool) -> Result<Dict, String> {
     let root = path::realpath(&crate::core::base::CCA_HOME);
     let home = crate::py::proc::env_or_empty("HOME");
     let bad = |p: &str| p.contains(['(', ')', '*', '?', '[', ']', '{', '}', ',', '"', '\\']) || !p.starts_with('/');
@@ -100,7 +151,7 @@ fn settings(desk: &Desk, api: bool) -> Result<Dict, String> {
         return Err(format!("放登录凭证的地方的路径里有规则写不准的字符（{p}）"));
     }
     let git = desk.git();
-    let mut write_off = vec![git.clone()];
+    let mut write_off = vec![git.clone(), before.to_string()];
     write_off.extend(claude_tmp_dirs());
     let allow = List::from_vec(
         ["Read", "Glob", "Grep", "WebFetch"]
@@ -109,6 +160,9 @@ fn settings(desk: &Desk, api: bool) -> Result<Dict, String> {
             .chain(write.iter().flat_map(|w| ["Edit", "Write"].map(|t| V::from(format!("{t}(/{w}/**)")))))
             .collect(),
     );
+    if boxed {
+        allow.push("Bash");
+    }
     if !api {
         allow.push(SEARCH);
     }
@@ -126,8 +180,10 @@ fn settings(desk: &Desk, api: bool) -> Result<Dict, String> {
     let strs = |l: &[String]| List::from_vec(l.iter().map(|s| V::from(s.as_str())).collect());
     Ok(dict! {
         "permissions" => dict! { "allow" => allow, "deny" => deny, "defaultMode" => "dontAsk" },
+        "env" => dict! { "CLAUDE_ENV_FILE" => before },
+        "autoCompactWindow" => COMPACT_AT, "idleCompaction" => false, "precomputeCompactionEnabled" => false,
         "sandbox" => dict! {
-            "enabled" => true, "autoAllowBashIfSandboxed" => true, "allowUnsandboxedCommands" => false,
+            "enabled" => true, "failIfUnavailable" => boxed, "autoAllowBashIfSandboxed" => true, "allowUnsandboxedCommands" => false,
             "network" => dict! { "allowedDomains" => List::new() },
             "filesystem" => dict! {
                 "allowWrite" => List::from_vec(write.iter().map(|w| V::from(*w)).collect()),
@@ -457,6 +513,31 @@ mod tests {
         assert_eq!(knob_args(&slow, false), ["--model", "opus", "--effort", "high", "--fast-mode", "off"]);
         assert_eq!(knob_args(&Knobs::default(), true), Vec::<String>::new());
         assert_eq!(knob_args(&Knobs::default(), false), ["--fast-mode", "off"]);
+    }
+
+    /// 每条命令以前先跑的几句：`$TMPDIR` 是评审自己的；只靠沙箱挡的时候，写得了它自己（没在沙箱里）的那条不跑、说清楚。沙箱里写不了它的
+    /// 照样跑。Claude Code 用用户的 shell 跑命令：几种都试
+    #[test]
+    fn commands_run_only_in_the_sandbox() {
+        let d = std::env::temp_dir().join(format!("cca-review-before-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let here = |name: &str| d.join(name).to_string_lossy().into_owned();
+        let (tmp, me, off) = (here("it's 临时"), here("it's me.sh"), here("没有/me.sh"));
+        std::fs::write(&me, "x").unwrap();
+        let shells = ["/bin/sh", "/bin/bash", "/bin/zsh"].into_iter().filter(|s| std::path::Path::new(s).exists());
+        for sh in shells {
+            let run = |me: &str, boxed: bool| {
+                let text = before_each(&tmp, me, boxed) + "printf %s \"$TMPDIR\"";
+                let o = std::process::Command::new(sh).args(["-c", &text]).output().unwrap();
+                let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                (o.status.code(), s(&o.stdout), s(&o.stderr))
+            };
+            assert_eq!(run(&me, true), (Some(126), String::new(), format!("{UNBOXED}\n")), "{sh}：没在沙箱里");
+            assert_eq!(run(&off, true), (Some(0), tmp.clone(), String::new()), "{sh}：在沙箱里");
+            assert_eq!(run(&me, false), (Some(0), tmp.clone(), String::new()), "{sh}：没有沙箱的机器");
+        }
+        assert_eq!(std::fs::read_to_string(&me).unwrap(), "x", "只是打开，没写进去");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// 用了多少照最后一条 assistant 的用量

@@ -45,14 +45,15 @@ const AGY_MESSAGE: usize = 180_000;
 const CODEX_MESSAGE: usize = 1_000_000;
 /// Claude Code 一条不设上限，可它要把整句话画在终端里：一条不太长
 const CLAUDE_MESSAGE: usize = 120_000;
-/// Claude 的模型的窗口（token）：评审的 mod 每一轮说完报它的会话实际的（`$.session.usage()`，1M 的型号是 100 万），报上来以前、
-/// 报不出来（旧版的 Claude Code）当这么大
+/// Claude 的模型的窗口（token）：评审的 mod 每一轮说完报它的会话实际的（`$.session.usage()`，1M 的型号是 100 万），一次都没报过、
+/// 报不出来（旧版的 Claude Code）当这么大；报过的记着，换了新的对话照它（`Worker` 的 `window`）
 const CLAUDE_WINDOW: usize = 200_000;
 /// 一条消息剩下的地方不到这么多，就不在里面起头了（字节）
 const PIECE_MIN: usize = 4_000;
 /// 一个对话最多用到多少 token（它自己报的，加上这一次要送的）：再多就换一个新的，从头给它看。照型号的窗口：窗口的七成（agy 先减去它回答
 /// 用的），最多 100 万（维护者 2026-12-22 定的，以前是 18 万）；还不知道窗口多大时（Codex 开好新对话、头一次说完以前不报）照以前的 18 万。
-/// 对话长了三种工具都自己压缩（Codex 到窗口的九成、24 万多，agy 照型号从 12 万多到 80 多万，Claude Code 快满时），agy 就在一轮中间压缩：
+/// 对话长了三种工具都自己压缩（Codex 到窗口的九成、24 万多，agy 照型号从 12 万多到 80 多万，Claude Code 给评审的设成快满时：claude.rs 的
+/// `COMPACT_AT`），agy 就在一轮中间压缩：
 /// 给它的记录只剩开头几行，规矩后来也没了（2026-12-20 量的，见 docs/dev/review.md）；七成离它们都还远
 const TALK: usize = 1_000_000;
 const TALK_UNKNOWN: usize = 180_000;
@@ -115,6 +116,10 @@ const CLEAN: &str = "NO_FINDINGS";
 /// 一条消息没收全时它回的，和这时没评成的原因
 const CUT: &str = "INPUT_CUT";
 const CUT_WHY: &str = "送给它的内容没有收全";
+/// 接回一个长的对话时，Claude Code 可能先问要不要接着、要不要从摘要接（隔了很久、换了更新的型号：整个对话重新读一遍很费额度）。照它程序里的
+/// 说明，评审的设置（claude.rs 的 `settings`：不趁闲着压缩、不先写好摘要）下应该不问；真问了没人答，就换一个新的对话，从头给它看
+const RESUME_WORDS: &[&str] = &["resume this conversation?", "resume from summary"];
+const RESUME_WHY: &str = "Claude Code 问要不要接着原来的对话";
 /// 它一个字的结论都没说（比如查完文件就结束了）时没评成的原因：没说结论不是没问题
 const SILENT_WHY: &str = "它没有说结论";
 /// 不要了
@@ -246,6 +251,7 @@ impl Fit {
             Kind::Claude => (CLAUDE_MESSAGE, 0),
             Kind::Agy => (AGY_MESSAGE, AGY_REPLY),
         };
+        let window = if window == 0 && kind == Kind::Claude { CLAUDE_WINDOW } else { window };
         let talk = match window {
             0 => TALK_UNKNOWN,
             w => (w.saturating_sub(reply) / 10 * 7).clamp(TALK_MIN, TALK),
@@ -323,10 +329,11 @@ struct Agent {
     late: bool,
     /// 这一次（评审、回答一句）许它打开了几个网页
     pages: usize,
-    /// Claude Code：伪终端和领话的 socket，它的会话记录在哪；换模型时带着新的重新起要用的
+    /// Claude Code：伪终端和领话的 socket，它的会话记录在哪；换模型时带着新的重新起要用的；接回了原来的对话，还没见它开始干活
     pty: Option<Pty>,
     transcript: String,
     again: Option<(Who, Desk)>,
+    resumed: bool,
 }
 
 /// 这一次说到哪了
@@ -671,6 +678,7 @@ impl Agent {
             pty: None,
             transcript: String::new(),
             again: None,
+            resumed: false,
         };
         if codex {
             a.open_codex(who, desk, past, w)?;
@@ -774,12 +782,13 @@ impl Agent {
             files: files.to_string(),
             used: past.map_or(0, |p| p.used),
             // 接回原来的对话：窗口照上次 mod 报的（不然 100 万窗口的、用到了 20 万以上的对话一接回来就当装不下了）
-            window: past.map(|p| p.window).filter(|&w| w > 0).unwrap_or(CLAUDE_WINDOW),
+            window: past.map_or(0, |p| p.window),
             late: true,
             pages: 0,
             pty: Some(pty),
             transcript: String::new(),
             again: Some((who.clone(), desk.clone())),
+            resumed: past.is_some(),
         };
         let mut t = Turn::default();
         while a.actual.thread.is_empty() {
@@ -820,10 +829,12 @@ impl Agent {
                 }
             }
             Some("doing") if mine() => {
+                self.resumed = false;
                 t.doing = one_line(&[s("tool"), s("what")].join(" "));
                 t.fresh = true;
             }
             Some("done") if mine() => {
+                self.resumed = false;
                 t.said = s("text");
                 t.fresh = true;
                 if let Some(model) = p.dict("usage").and_then(|u| u.str("model")).filter(|m| !m.is_empty()) {
@@ -845,7 +856,7 @@ impl Agent {
         }
     }
 
-    /// Claude Code 的屏幕上停在了它自己过不去的地方（要另外付费、额度用完了、问信不信任副本）：为什么
+    /// Claude Code 的屏幕上停在了它自己过不去的地方（要另外付费、额度用完了、问信不信任副本、问要不要接着原来的对话）：为什么
     fn claude_stuck(&self) -> Option<String> {
         let p = self.pty.as_ref()?;
         if p.says(super::super::fingerprint::sample::SWITCH_WORDS) {
@@ -853,6 +864,9 @@ impl Agent {
         }
         if p.says(super::super::fingerprint::sample::TRUST_WORDS) {
             return Some("Claude Code 问信不信任副本所在的文件夹（cca 事先记下的信任没生效）".into());
+        }
+        if self.resumed && p.says(RESUME_WORDS) {
+            return Some(RESUME_WHY.into());
         }
         None
     }
@@ -1493,6 +1507,11 @@ fn too_big(why: &str) -> bool {
             .found(why)
 }
 
+/// 原来的对话说不下去了：换一个新的，从头给它看
+fn start_over(why: &str) -> bool {
+    why == RESUME_WHY || too_big(why)
+}
+
 /// 接收进程起的那条线程
 struct Worker {
     /// 会话的文件夹
@@ -1507,9 +1526,10 @@ struct Worker {
     copied: Result<Vec<String>, String>,
     live: Option<Live>,
     past: Option<Past>,
-    /// 请的谁；知道了最多送它多少（窗口多大、装不下减过的）：记着，下一轮不用再试
+    /// 请的谁；知道了最多送它多少（窗口多大、装不下减过的）：记着，下一轮不用再试；它报过的窗口（0 是还没有）：换了新的对话，它再报以前照这个
     id: String,
     most: Fit,
+    window: usize,
     /// 上一次从头送时最多送的
     sent: Fit,
     /// 请过的 Claude 账号（账号表的键）：它们的 .claude.json 里记着副本，收场时去掉（serve.rs 的 `forget_desk`）
@@ -1603,7 +1623,10 @@ impl Worker {
         if stop.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
-        let agent = self.open(who, None, stop)?;
+        let mut agent = self.open(who, None, stop)?;
+        if agent.window == 0 {
+            agent.window = self.window;
+        }
         Ok(self.live.insert(Live { agent, id: who.id(), seen, place: String::new() }))
     }
 
@@ -1622,7 +1645,7 @@ impl Worker {
                         (l.seen, l.place) = (job.part.to, place);
                         return Ok((said, cut));
                     }
-                    Err(why) if !too_big(&why) && !l.agent.over() => return Err(why),
+                    Err(why) if !start_over(&why) && !l.agent.over() => return Err(why),
                     Err(_) => {}
                 }
             }
@@ -1642,7 +1665,14 @@ impl Worker {
     fn asked(&mut self, who: &Who) {
         let id = format!("{} {}", who.id(), who.want.model);
         if id != self.id {
-            (self.id, self.most) = (id, Fit::ALL);
+            (self.id, self.most, self.window) = (id, Fit::ALL, 0);
+        }
+    }
+
+    /// 它报过的窗口记下：以后送多少照它，换了新的对话、它再报以前也照它。还没报过的不记：那是猜的，记下了以后就一直只送那么多
+    fn learn(&mut self) {
+        if let Some(l) = self.live.as_ref().filter(|l| l.agent.window > 0) {
+            (self.window, self.most) = (l.agent.window, l.agent.fit(self.most));
         }
     }
 
@@ -1655,9 +1685,8 @@ impl Worker {
         let _ = self.out.send(Said::Progress { no: job.no, doing: String::new(), text: None });
         loop {
             let said = self.one(job);
-            let Some(fit) = self.live.as_ref().map(|l| l.agent.fit(self.most)) else { return said };
-            self.most = fit;
-            if !said.as_ref().is_err_and(|why| too_big(why)) {
+            self.learn();
+            if self.live.is_none() || !said.as_ref().is_err_and(|why| too_big(why)) {
                 return said;
             }
             // 新的对话里也装不下（模型的窗口小、这一版 agy 一条收得比量过的少）：照它刚报的窗口，没报小的就减半，再换一个从头送
@@ -1693,7 +1722,7 @@ impl Worker {
             if l.agent.holds(&all, fit) {
                 match l.agent.say(&all, &wait()) {
                     Ok(said) => return clean_said(&said, REPLY_MAX),
-                    Err(why) if !too_big(&why) && !l.agent.over() => return Err(why),
+                    Err(why) if !start_over(&why) && !l.agent.over() => return Err(why),
                     Err(_) => {}
                 }
             }
@@ -1719,6 +1748,7 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
         past: None,
         id: String::new(),
         most: Fit::ALL,
+        window: 0,
         sent: Fit::ALL,
         claudes: Vec::new(),
         out,
@@ -1745,6 +1775,7 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
             }
             Ok(Ask::Talk(t)) => {
                 let said = w.talk(&t);
+                w.learn();
                 // 没答成的：进程不在了、卡住了，下次从头来
                 if said.is_err() {
                     w.live = None;
@@ -2016,6 +2047,7 @@ mod tests {
             past: None,
             id: String::new(),
             most: Fit::ALL,
+            window: 0,
             sent: Fit::ALL,
             claudes: Vec::new(),
             out,
@@ -2175,6 +2207,7 @@ mod tests {
         assert_eq!([kb(false, 0), kb(true, 0), kb(false, 1_048_576), kb(true, 258_400)], [540, 540, 2064, 542]);
         assert_eq!([kb(false, 200_000), kb(false, 131_072), kb(false, 32_000), kb(true, 121_600)], [282, 137, 45, 255]);
         assert_eq!([claude(CLAUDE_WINDOW), claude(1_000_000), claude(2_000_000), kb(false, 2_000_000)], [420, 2100, 3000, 3000]);
+        assert_eq!(claude(0), claude(CLAUDE_WINDOW), "还没报过");
         let early = Fit::of_kind(Kind::Agy, 1_048_576, Fit::ALL).early();
         assert_eq!((early.message, early.talk), (AGY_MESSAGE, 540_000));
         assert_eq!(Fit::of_kind(Kind::Agy, 200_000, Fit::ALL).early().talk / 1000, 282, "窗口小的照窗口");

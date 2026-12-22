@@ -51,6 +51,8 @@ pub const MODULE: Module = Module {
         case!(codex_sessions_by_their_hooks),
         case!(agy_sessions_by_their_plugin),
         case!(claude_reviews_in_a_copy_it_trusts),
+        case!(claude_conversations_follow_its_window),
+        case!(claude_gets_its_own_settings),
     ],
 };
 
@@ -1985,36 +1987,56 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     assert_eq!(fx.heard("exit").len(), 1);
 }
 
+/// 一个 Codex 的会话（经它的两个钩子），请 Claude（甲）评审
+struct CodexTalk {
+    h: Hooked,
+    /// 它的 rollout，写到第几行了
+    log: PathBuf,
+    n: i64,
+    work: String,
+}
+
+impl CodexTalk {
+    const ID: &'static str = "0a1b2c3d-0000-4000-8000-000000000003";
+
+    fn new(fx: &Fx) -> CodexTalk {
+        let said = fx.ok_as("codex", &["reviewer", "claude"]);
+        assert!(said.starts_with("以后启动的 Codex 会话每做完一轮，请 Claude（甲）评审"), "{said}");
+        let log = format!(".codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-{}.jsonl", CodexTalk::ID);
+        let (log, work) = (fx.sb.home.join(log), fx.work.display().to_string());
+        let meta = obj! { "id" => CodexTalk::ID, "cwd" => work.as_str(), "cli_version" => "0.179.0" };
+        fsx::write(&log, rollout(0, "session_meta", meta));
+        CodexTalk { h: fx.hooked("codex"), log, n: 0, work }
+    }
+
+    /// 一轮：说了这一句，做了 steps 步（一步约 3 KB：「第 n 步。」，从这一轮的第几行起数）、做完了。回交进这句话时给用户看的
+    fn turn(&mut self, said: &str, steps: i64) -> String {
+        let input = |event: &str| {
+            obj! {
+                "session_id" => CodexTalk::ID, "transcript_path" => self.log.display().to_string(), "cwd" => self.work.as_str(),
+                "hook_event_name" => event, "model" => "gpt-6.3-astra", "prompt" => said
+            }
+        };
+        let shown = self.h.hook(&codex_hook("UserPromptSubmit"), &input("UserPromptSubmit"));
+        let step = |n: i64| codex_said(n, "assistant", &format!("第 {n} 步。{}", "x".repeat(3_000)));
+        let (first, last) = (self.n + 1, self.n + steps + 2);
+        let steps: String = (first + 1..last).map(step).collect();
+        append(&self.log, &(codex_said(first, "user", said) + &steps + &codex_said(last, "assistant", "做好了")));
+        assert_eq!(self.h.hook(&codex_hook("Stop"), &input("Stop")), "");
+        self.n = last;
+        shown
+    }
+}
+
 /// Claude Code 来评审（docs/dev/review.md「Claude Code 当评审」）：它在项目的副本里跑，没人答它「信任这个文件夹吗」，cca 起它以前就记好。副本里
 /// 总有 `.git`，这时它只认副本自己那一条；会话结束了就去掉，用户自己信任的不动。它还是问了的话这一轮没评成、说得出为什么，下一轮一起再评
 fn claude_reviews_in_a_copy_it_trusts(t: &mut Ctx) {
     let fx = Fx::new(t);
-    let said = fx.ok_as("codex", &["reviewer", "claude"]);
-    assert!(said.starts_with("以后启动的 Codex 会话每做完一轮，请 Claude（甲）评审"), "{said}");
-    let mut h = fx.hooked("codex");
-    let sid = "0a1b2c3d-0000-4000-8000-000000000003";
-    let log = fx.sb.home.join(".codex/sessions/2026/12/21").join(format!("rollout-2026-12-21T10-00-00-{sid}.jsonl"));
-    let (tr, work) = (log.display().to_string(), fx.work.display().to_string());
-    fsx::write(&log, rollout(0, "session_meta", obj! { "id" => sid, "cwd" => work.as_str(), "cli_version" => "0.179.0" }));
-    // 一轮：说了这一句、做完了。回交进这句话时给用户看的
-    let mut n = 0;
-    let mut turn = |h: &mut Hooked, said: &str| {
-        let input = |event: &str| {
-            obj! {
-                "session_id" => sid, "transcript_path" => tr.as_str(), "cwd" => work.as_str(), "hook_event_name" => event,
-                "model" => "gpt-6.3-astra", "prompt" => said
-            }
-        };
-        let shown = h.hook(&codex_hook("UserPromptSubmit"), &input("UserPromptSubmit"));
-        append(&log, &(codex_said(n + 1, "user", said) + &codex_said(n + 2, "assistant", "做好了")));
-        n += 2;
-        assert_eq!(h.hook(&codex_hook("Stop"), &input("Stop")), "");
-        shown
-    };
-    let id = h.id.clone();
+    let mut c = CodexTalk::new(&fx);
+    let id = c.h.id.clone();
     let over = || fsx::wait_for("这一轮评过了", T, || Some(fx.meta_of(&id)).filter(|m| m["state"].str() != "busy"));
     let untrusted = fx.flag("review_untrusted", "");
-    assert_eq!(turn(&mut h, "看看 a.rs"), "");
+    assert_eq!(c.turn("看看 a.rs", 0), "");
     let why = "Claude Code 问信不信任副本所在的文件夹（cca 事先记下的信任没生效）";
     assert_has(&over(), obj! { "state" => "failed", "why" => why, "rounds" => 0 }, "它问了");
     assert!(fx.ok_as("codex", &["reviewer"]).contains(&format!("上一次没成：{why}")));
@@ -2029,7 +2051,7 @@ fn claude_reviews_in_a_copy_it_trusts(t: &mut Ctx) {
     projects.insert("/用户的", yes.clone());
     projects.insert(copies.as_str(), yes.clone());
     fsx::write_json(&master, &v);
-    assert_eq!(turn(&mut h, "再看看 b.rs SAY{b.rs:7 漏了 return}"), "");
+    assert_eq!(c.turn("再看看 b.rs SAY{b.rs:7 漏了 return}", 0), "");
     assert_has(&over(), obj! { "why" => "", "state" => "idle", "rounds" => 1, "found" => 1 }, "评成了");
     // 账号的、主目录的：和副本有关的只有它自己那一条
     let mine = fx.home.join("accounts").join(ident("a@example.com")).join("claude/.claude.json");
@@ -2041,9 +2063,132 @@ fn claude_reviews_in_a_copy_it_trusts(t: &mut Ctx) {
     for f in [&mine, &master] {
         assert_eq!(kept(f), [copy.as_str()], "{}", f.display());
     }
-    h.cca.quit();
-    fx.gone_id(&h.id, &h.sock);
+    c.h.cca.quit();
+    fx.gone_id(&c.h.id, &c.h.sock);
     for f in [&mine, &master] {
         assert_eq!(kept(f), Vec::<String>::new(), "{}", f.display());
     }
+}
+
+/// Claude Code 来评审时的对话：它报过的窗口记着，换了新的对话照它给（没报过的照 20 万 token，一个对话最多 42 万字节：这一轮的过程要少给一截）。
+/// 闲久了结束的接回来；接回来时它先问要不要接着（真的 Claude Code 隔了很久接一个长的对话时问），没人答：当场换一个新的，这一轮照样评
+fn claude_conversations_follow_its_window(t: &mut Ctx) {
+    let mut fx = Fx::new(t);
+    fx.sb.set_env("CCA_REVIEW_IDLE", "0.3");
+    fx.flag("review_window", "1000000");
+    let mut c = CodexTalk::new(&fx);
+    let id = c.h.id.clone();
+    c.turn("甲", 0);
+    fx.rounds(&id, 1);
+    // 过程约 38 万字节（第 4 到 128 步），改动约 7 万
+    for i in 1..=8 {
+        fsx::write(fx.work.join(format!("{i}.txt")), "y".repeat(9_000) + "\n");
+    }
+    let said = c.turn("+重开评审 乙", 125);
+    assert!(said.contains("评审从头开始"), "{said}");
+    fx.rounds(&id, 2);
+    // 第 n 轮评完以后，正在说的那个对话和它收到过的
+    let talk = || {
+        let turns = fx.heard("turn");
+        let thread = turns[turns.len() - 1]["thread"].str().to_string();
+        let texts = turns.iter().filter(|v| v["thread"].str() == thread).map(|v| v["text"].str());
+        let text = texts.collect::<String>();
+        (thread, text)
+    };
+    let (second, text) = talk();
+    assert_eq!((fx.heard("open").len(), fx.heard("resume").len()), (2, 0), "从头开始的是新的对话");
+    let missing = (4..=128).filter(|n| !text.contains(&format!("第 {n} 步。"))).count();
+    let files = (1..=8).filter(|i| text.contains(&format!("+++ 本轮新建文件: {i}.txt"))).count();
+    assert!(text.len() > 440_000 && (missing, files) == (0, 8), "{} 字节，少了 {missing} 步，改动 {files} 个", text.len());
+    // 闲着的结束了，下一轮接回来
+    let ended = |n: usize| fsx::wait_for("闲着的结束掉", T, || fx.heard("exit").len() == n);
+    ended(2);
+    c.turn("丙", 0);
+    fx.rounds(&id, 3);
+    assert_eq!((talk().0, fx.heard("resume").len()), (second.clone(), 1));
+    // 接回来时先问要不要接着：不等，换一个新的，先给它看以前的记录
+    fx.flag("review_resume_asks", "");
+    ended(3);
+    c.turn("丁 SAY{d.rs:1 写反了}", 0);
+    assert_has(&fx.rounds(&id, 4), obj! { "why" => "", "found" => 1 }, "照样评了");
+    let (third, text) = talk();
+    assert_eq!((fx.heard("asks_resume").len(), fx.heard("open").len()), (1, 3));
+    assert!(third != second && text.contains("在这以前的记录") && text.contains("第 128 步。"), "{}", text.len());
+    c.h.cca.quit();
+    fx.gone_id(&id, &c.h.sock);
+}
+
+/// 给当评审的 Claude Code 的设置（docs/dev/review.md「限制」）：沙箱起得来的机器上命令怎么写都许，只靠沙箱挡，沙箱起不来就不启动；起不来的照旧只许它
+/// 自己放行的。每条命令以前先跑 before.sh：TMPDIR 换成评审自己的，不在沙箱里的不跑。对话到 100 万 token 才自己压缩。第三方 API 账号的地址、模型
+/// 并在同一份里
+fn claude_gets_its_own_settings(t: &mut Ctx) {
+    const D: &str = "丁(d@example.com)";
+    let fx = Fx::new(t);
+    let api = obj! { "base_url" => "https://example.com/v1", "model" => "m-1", "env" => obj! { "CLAUDE_ENV_FILE" => "/x", "X_1" => "y" } };
+    fsx::write_json(fx.home.join("accounts.json"), &obj! { A => "US-A", D => api });
+    let mut c = CodexTalk::new(&fx);
+    c.turn("甲", 0);
+    fx.rounds(&c.h.id, 1);
+    let (copy, tmp) = fx.desk();
+    let settings = |key: &str| {
+        let mut cmd = fx.sb.helper(["launch-args", key, "--"]);
+        cmd.env("CCA_TOOL", "claude").env("CCA_REVIEWER", &c.h.id).env("CCA_BIN", &fx.claude);
+        let r = ran(cmd.cwd(&fx.work).timeout(T));
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{r:?}");
+        let words = sandbox::shell_split(&r.out);
+        let at = words.iter().position(|w| w == "--settings").expect("--settings");
+        parse(words[at + 1].strip_suffix(')').expect("最后一个参数"))
+    };
+    let before = fx.dir().canonicalize().unwrap().join(format!("{}.rmod/before.sh", c.h.id));
+    // macOS 的沙箱一直在，不看这两样；Linux 的要 bubblewrap 真的起得来，还要有 socat
+    let mac = cfg!(target_os = "macos");
+    let tries: &[_] = if mac { &[(1, 1)] } else { &[(0, 0), (1, 0), (0, 1)] };
+    for &(bwrap, socat) in tries {
+        let works = mac || (bwrap, socat) == (0, 0);
+        for (name, rc) in [("bwrap", bwrap), ("socat", socat)] {
+            fsx::write_script(fx.sb.bin().join(name), &format!("#!/bin/sh\nexit {rc}\n"));
+        }
+        let s = settings(A);
+        let has = |list: &Value, want: &str| list.list().iter().any(|v| v.str() == want);
+        let allow = &s["permissions"]["allow"];
+        assert_eq!((has(allow, "Bash"), s["sandbox"]["failIfUnavailable"].bool()), (works, works), "{s:?}");
+        assert!(s["sandbox"]["enabled"].bool() && !s["sandbox"]["allowUnsandboxedCommands"].bool());
+        assert_eq!(s["permissions"]["defaultMode"].str(), "dontAsk");
+        // 写得了的只有副本和它的 TMPDIR，命令不联网；副本的 .git、before.sh 写不了，~/.cca 里的读不了
+        let files = &s["sandbox"]["filesystem"];
+        let own = |p: &Path| Value::from(p.display().to_string());
+        assert_eq!((&files["allowWrite"], &s["sandbox"]["network"]["allowedDomains"]), (&list![own(&copy), own(&tmp)], &list![]));
+        for p in [copy.join(".git"), before.clone()] {
+            assert!(has(&files["denyWrite"], &p.display().to_string()), "{}：{files:?}", p.display());
+        }
+        assert!(has(&files["denyRead"], &fx.home.canonicalize().unwrap().join("secrets").display().to_string()), "{files:?}");
+        // 对话长到 100 万才自己压缩，不趁闲着压缩
+        assert_has(
+            &s,
+            obj! { "autoCompactWindow" => 1_000_000, "idleCompaction" => false, "precomputeCompactionEnabled" => false },
+            "压缩",
+        );
+        assert_eq!(s["env"], obj! { "CLAUDE_ENV_FILE" => before.display().to_string() });
+        // 这里不在沙箱里：只靠沙箱挡的时候一条都不跑
+        let run = format!("{}\necho \"ran $TMPDIR\"", fsx::read_text(&before));
+        let r = ran(Cmd::new("/bin/sh").args(["-c", &run]).timeout(T));
+        if works {
+            assert!((r.code, r.out.as_str()) == (126, "") && r.err.starts_with("这条命令没跑：它不在沙箱里"), "{r:?}");
+        } else {
+            assert_eq!((r.code, r.out, r.err.as_str()), (0, format!("ran {}\n", tmp.display()), ""));
+        }
+        // 第三方 API 账号：它的地址、模型和这里要的都在 env 里，写重了的照这里的；不给网页搜索
+        let s = settings(D);
+        assert!(s["apiKeyHelper"].str().contains("_api-key") && !has(&s["permissions"]["allow"], "WebSearch"), "{s:?}");
+        assert_has(
+            &s["env"],
+            obj! {
+                "ANTHROPIC_BASE_URL" => "https://example.com/v1", "ANTHROPIC_MODEL" => "m-1", "X_1" => "y",
+                "CLAUDE_ENV_FILE" => before.display().to_string()
+            },
+            "env",
+        );
+    }
+    c.h.cca.quit();
+    fx.gone_id(&c.h.id, &c.h.sock);
 }

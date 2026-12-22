@@ -14,9 +14,10 @@
 //! HALF{半截话}（先说到这里，只有 Codex）、ASK（先要写文件，只有 agy）、WEB{网址}（先要打开它，只有 agy；不许的话像真的一样当场停下，cca 叫它换个办法
 //! 才接着说）、HOLD（等同一个目录里的 review_hold 没了再说）、HANG（不回话）、QUIT（马上退出）；都没有是 NO_FINDINGS。有 review_writable 时 Codex 的沙箱
 //! 放行了联网，有 review_lost 时以前的对话接不回来，有 review_refuse 时像 cca 没让它启动（原因是里面的字），有 review_untrusted 时 Claude Code
-//! 不认事先记下的信任。
-//! 两种工具都报这个对话用了多少 token（有 review_used 时照里面写的；对话里收到过的记在 review_talks/ 下，接回来时接着算）、模型的窗口多大
-//! （review_window；agy 开好对话先报一次，Codex 评完才报），装不下时记一行 full，说的和真的一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，
+//! 不认事先记下的信任，有 review_resume_asks 时 Claude Code 接回对话以后停在问要不要接着的框上（记一行 asks_resume）。
+//! Codex、agy 都报这个对话用了多少 token（有 review_used 时照里面写的；对话里收到过的记在 review_talks/ 下，接回来时接着算）、模型的窗口多大
+//! （review_window；agy 开好对话先报一次，Codex 评完才报；Claude Code 评完报，没有 review_window 时像旧版那样不报），装不下时记一行 full，说的和真的
+//! 一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，
 //! initialize 报版本（review_agy_version，没有是 1.6.1），对话长了也自己压缩（`agy_holds`：认压缩设置的版本照 cca 设的窗口的八成，旧的照
 //! AGY_HOLDS；记一行 compact；有 review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面还有的只回 OK
 
@@ -511,9 +512,19 @@ fn take_jobs(session: &str) -> R<()> {
         let text = job["text"].as_str().unwrap_or_default().to_string();
         note(obj! { "op" => "turn", "thread" => session, "text" => text.as_str() })?;
         let done = |reason: &str, text: String, error: String| {
-            let usage = obj! { "model" => "claude-opus-5-6" };
-            post("/done", obj! { "n" => job["n"].clone(), "reason" => reason, "text" => text, "error" => error, "usage" => usage })
+            let (usage, window) = (obj! { "model" => "claude-opus-5-6" }, flag("review_window").map(|n| n as i64));
+            post(
+                "/done",
+                obj! {
+                    "n" => job["n"].clone(), "reason" => reason, "text" => text, "error" => error, "usage" => usage,
+                    "window" => window.map_or(Value::Null, Value::from)
+                },
+            )
         };
+        if text.lines().last().is_some_and(|l| l.contains("后面还有")) {
+            done("answer", "OK".into(), String::new());
+            continue;
+        }
         match answer(&text) {
             None => continue,
             Some(Say::Fail(why)) => done("error", String::new(), why),
@@ -549,6 +560,15 @@ pub fn review_claude(a: &[String]) -> R<i32> {
     write_text(&conf, &dumps_indent2(&j))?;
     let resumed = a.iter().position(|x| x == "--resume").and_then(|i| a.get(i + 1)).cloned();
     let session = resumed.clone().unwrap_or_else(uuid4);
+    if resumed.is_some() && is_set("review_resume_asks") {
+        note(obj! { "op" => "asks_resume", "thread" => session.as_str() })?;
+        // mod 已经领到了话，框还开着：这一句一直没说完
+        let hello = obj! { "session" => session.as_str(), "transcript" => "", "busy" => false };
+        ask(&env_or("CCA_REVIEW_JOB", ""), "POST", "/job", &dumps(&hello));
+        print_flush("\x1b[2J\x1b[H Resume this conversation?\r\n\r\n \u{276f} 1. Resume\r\n   2. Start a new conversation");
+        until_ctrl_c(1);
+        return Ok(1);
+    }
     note(obj! { "op" => if resumed.is_some() { "resume" } else { "open" }, "thread" => session.as_str() })?;
     std::thread::spawn(move || {
         if let Err(e) = take_jobs(&session) {
