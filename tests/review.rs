@@ -49,7 +49,11 @@ pub const MODULE: Module = Module {
         case!(idle_and_lost_reviewers_start_over),
         case!(who_may_write_and_who_it_follows),
         case!(codex_sessions_by_their_hooks),
+        case!(codex_threads_beside_the_session),
         case!(agy_sessions_by_their_plugin),
+        case!(agy_going_on_by_itself),
+        case!(what_agy_users_say_again_counts),
+        case!(conversations_beside_the_agy_session),
         case!(claude_reviews_in_a_copy_it_trusts),
         case!(claude_conversations_follow_its_window),
         case!(claude_gets_its_own_settings),
@@ -1717,22 +1721,119 @@ fn codex_said(n: i64, role: &str, text: &str) -> String {
     rollout(n, "response_item", payload)
 }
 
-/// agy 的 transcript_full.jsonl 一步（1.6.1）
-fn agy_step(n: i64, ty: &str, content: &str) -> String {
-    let step = match ty {
-        "PLANNER_RESPONSE" => {
-            obj! { "step_index" => n, "type" => ty, "status" => "DONE", "content" => content, "model" => AGY_MODEL }
-        }
-        _ => obj! { "step_index" => n, "type" => ty, "status" => "DONE", "content" => content },
-    };
+/// agy 的 transcript_full.jsonl 一步（1.6.1）：第几步、第几秒写的
+fn agy_step_at(n: i64, at: i64, model: &str, ty: &str, content: &str) -> String {
+    let at = format!("2026-12-21T02:{:02}:{:02}Z", at / 60, at % 60);
+    let mut step = obj! { "step_index" => n, "type" => ty, "status" => "DONE", "created_at" => at, "content" => content };
+    if ty == "PLANNER_RESPONSE" {
+        step.as_obj_mut().unwrap().insert("model", model);
+    }
     step.compact() + "\n"
 }
 
-/// 用户说的一句：agy 包在 `<USER_REQUEST>` 里，后面接着它自己加的
-fn agy_asked(n: i64, said: &str) -> String {
-    let extra = "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-21T10:00:00+08:00.\n</ADDITIONAL_METADATA>";
-    agy_step(n, "USER_INPUT", &format!("<USER_REQUEST>\n{said}\n</USER_REQUEST>\n{extra}"))
+fn agy_step(n: i64, ty: &str, content: &str) -> String {
+    agy_step_at(n, n, AGY_MODEL, ty, content)
 }
+
+/// 用户说的一句写在记录里的样子：agy 包在 `<USER_REQUEST>` 里，后面接着它自己加的
+fn agy_request(said: &str) -> String {
+    let extra = "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-21T10:00:00+08:00.\n</ADDITIONAL_METADATA>";
+    format!("<USER_REQUEST>\n{said}\n</USER_REQUEST>\n{extra}")
+}
+
+fn agy_asked(n: i64, said: &str) -> String {
+    agy_step(n, "USER_INPUT", &agy_request(said))
+}
+
+/// agy 的一个对话，先后照真的来（1.6.2）：用户说的先写成一步 `USER_INPUT`，才起钩子；它自己接着干的时候没有这一步，钩子里的 `lastUserInput`
+/// 还是用户上一句
+struct Conv {
+    id: &'static str,
+    /// 钩子里的 `rootConversationId`：子代理的是派它的那个对话
+    root: &'static str,
+    log: PathBuf,
+    /// 下一步的编号、第几秒写的
+    n: i64,
+    at: i64,
+    last: String,
+    /// 插件里 PreInvocation、Stop 的命令
+    cmds: [String; 2],
+}
+
+impl Conv {
+    /// opened：在界面里打开过（agy 给它放一个 `presence/<对话>.lock`；`/btw` 的旁支、子代理的没有）
+    fn new(fx: &Fx, id: &'static str, opened: bool) -> Conv {
+        let agy = fx.sb.home.join(".gemini/antigravity-cli");
+        let log = agy.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl");
+        fsx::write(&log, "");
+        if opened {
+            fsx::write(agy.join("presence").join(format!("{id}.lock")), "");
+        }
+        let hooks = fsx::read_json(fx.sb.home.join(".gemini/config/plugins/cca-review/hooks.json"));
+        let cmds = ["PreInvocation", "Stop"].map(|e| {
+            let cmd = hooks["cca-review"][e][0]["command"].str();
+            format!("export ANTIGRAVITY_CONVERSATION_ID={id}; {cmd}")
+        });
+        Conv { id, root: id, log, n: 0, at: 0, last: String::new(), cmds }
+    }
+
+    /// outer 那个对话里跑的命令另起的 agy 的（`agy -p …`）：继承着那条命令的环境
+    fn started_in(mut self, outer: &str) -> Conv {
+        self.cmds = self.cmds.map(|c| format!("export ANTIGRAVITY_AGENT=1 ANTIGRAVITY_ROOT_CONVERSATION_ID={outer}; {c}"));
+        self
+    }
+
+    fn step(&mut self, ty: &str, text: &str) {
+        append(&self.log, &agy_step_at(self.n, self.at, "gemini-4-neon", ty, text));
+        (self.n, self.at) = (self.n + 1, self.at + 1);
+    }
+
+    fn says(&mut self, text: &str) {
+        self.step("USER_INPUT", &agy_request(text));
+        self.last = text.to_string();
+    }
+
+    /// 后台的命令做完了，叫醒它
+    fn woken(&mut self) {
+        self.step("SYSTEM_MESSAGE", "后台的命令做完了");
+    }
+
+    /// 要调模型了（n：这一次接着干的第几次，0 是开头）：钩子回的（交给模型的，给你看的）
+    fn calls(&self, h: &mut Hooked, n: i64) -> (String, String) {
+        let input = obj! {
+            "conversationId" => self.id, "rootConversationId" => self.root, "transcriptPath" => self.log.display().to_string(),
+            "invocationNum" => n, "lastUserInput" => self.last.as_str(), "modelName" => "gemini-4-neon"
+        };
+        let out = h.hook(&self.cmds[0], &input);
+        let steps = if out.is_empty() { list![] } else { parse(&out)["injectSteps"].clone() };
+        let of = |kind: &str, text: &str| {
+            steps.list().iter().find_map(|s| s.get(kind)).map(|s| s[text].str().to_string()).unwrap_or_default()
+        };
+        (of("systemMessage", "systemMessage"), of("errorMessage", "userMessage"))
+    }
+
+    /// 停下了（why：agy 说的原因）：钩子什么都不显示
+    fn stops(&self, h: &mut Hooked, why: &str) {
+        let input = obj! {
+            "conversationId" => self.id, "rootConversationId" => self.root, "transcriptPath" => self.log.display().to_string(),
+            "terminationReason" => why, "modelName" => "gemini-4-neon"
+        };
+        assert_eq!(h.hook(&self.cmds[1], &input), "");
+    }
+
+    /// 答了一句，做完了
+    fn done(&mut self, h: &mut Hooked, reply: &str) {
+        self.step("PLANNER_RESPONSE", reply);
+        self.stops(h, "NO_TOOL_CALL");
+    }
+}
+
+/// agy 的会话里（评审是 ChatGPT）钩子说的：有一条意见、没发现问题、看过了没写记号
+fn agy_found(what: &str) -> String {
+    format!("评审（ChatGPT · 乙）说有问题：\n- {what}\n要交给 Gemini 的话，下一句话开头写 +评审；不写就不交")
+}
+const AGY_FINE: &str = "评审（ChatGPT · 乙）：没发现问题";
+const AGY_NOT: &str = "评审的意见没交给 Gemini（这句话开头没写 +评审）";
 
 /// Codex 的会话（docs/dev/review.md「Codex、agy 的会话」）：经它的两个钩子，一轮做完（Stop）请评审看；意见在下一句话的钩子里给你看
 /// （systemMessage），不交给模型；下一句话开头写了 +评审 的才交（additionalContext，末尾说清楚记号是什么），看过了还没写的记成没交、下一次
@@ -1868,6 +1969,234 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     assert_eq!(fx.heard("exit").len(), 2);
 }
 
+/// Codex 的旁支（`/review` 另起的线程、`/side` 和 `/btw`、不留记录的）也起会话的钩子：什么都不动，等着的意见还在，也不请评审看。`/new` 的是换了
+/// 对话：以前的不算数
+fn codex_threads_beside_the_session(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.ok_as("codex", &["reviewer", "agy"]);
+    let mut h = fx.hooked("codex");
+    let (id, work) = (h.id.clone(), fx.work.display().to_string());
+    // 一个线程的 rollout：头一行写着它是哪来的（0.179）
+    let thread = |n: i64, source: Value, from: &str| {
+        let sid = format!("0a1b2c3d-0000-4000-8000-{n:012}");
+        let log = fx.sb.home.join(".codex/sessions/2026/12/21").join(format!("rollout-2026-12-21T10-00-00-{sid}.jsonl"));
+        let meta =
+            obj! { "id" => sid, "cwd" => work.as_str(), "source" => source, "thread_source" => from, "cli_version" => "0.179.0" };
+        fsx::write(&log, rollout(0, "session_meta", meta));
+        log
+    };
+    // 说一句、答一句、做完了；回交进这句话时钩子说的
+    let mut n = 0;
+    let mut turn = |h: &mut Hooked, log: Option<&PathBuf>, text: &str| {
+        let input = |event: &str| {
+            let tr = log.map_or(Value::Null, |p| p.display().to_string().into());
+            obj! {
+                "session_id" => "x", "transcript_path" => tr, "cwd" => work.as_str(), "hook_event_name" => event,
+                "model" => "gpt-6.3-astra", "prompt" => text
+            }
+        };
+        let out = h.hook(&codex_hook("UserPromptSubmit"), &input("UserPromptSubmit"));
+        if let Some(p) = log {
+            append(p, &(codex_said(n + 1, "user", text) + &codex_said(n + 2, "assistant", "好了")));
+            n += 2;
+        }
+        assert_eq!(h.hook(&codex_hook("Stop"), &input("Stop")), "");
+        out
+    };
+    let main = thread(1, "cli".into(), "user");
+    assert_eq!(turn(&mut h, Some(&main), "改 a.rs SAY{a.rs:3 下标越界}"), "");
+    fx.rounds(&id, 1);
+    assert!(turn(&mut h, Some(&main), "接着看 b.rs").contains("下标越界"));
+    fx.rounds(&id, 2);
+    let beside = [
+        ("/review", Some(thread(2, obj! { "subagent" => "review" }, "subagent"))),
+        ("/side", Some(thread(3, "cli".into(), "tui_side_chat"))),
+        ("不留记录的", None),
+    ];
+    for (what, log) in &beside {
+        assert_eq!(turn(&mut h, log.as_ref(), "+评审 顺便看看 SAY{旁支的}"), "", "{what}");
+        assert_has(&fx.meta_of(&id), obj! { "offered" => 1, "rounds" => 2, "state" => "idle" }, what);
+    }
+    let out = parse(&turn(&mut h, Some(&main), "+评审 照它说的改 SAY{b.rs:7 漏了 return}"));
+    assert!(out["hookSpecificOutput"]["additionalContext"].str().contains("\na.rs:3 下标越界\n"), "{out:?}");
+    assert_eq!(fx.rounds(&id, 3)["offered"].i64(), 1);
+    // /new：换过去，等着的不要了
+    let new = thread(4, "cli".into(), "user");
+    assert_eq!(turn(&mut h, Some(&new), "新的对话"), "");
+    assert_eq!(fx.rounds(&id, 4)["offered"].i64(), 0);
+    assert_eq!(fx.heard("turn").len(), 4, "旁支的一次都没评");
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+}
+
+/// agy 自己接着干（后台的命令、定时、子代理做完了叫醒它）：钩子说的和用户说了一句一样，记录里没有新的 `USER_INPUT`。看过的意见接着等，不记成
+/// 没交；上一句开头的记号不再算一次。技能的斜杠命令不算「不交」，`/compact` 的什么都不动；插进正在做的一轮里的一句只认开头的记号
+fn agy_going_on_by_itself(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.ok_as("agy", &["reviewer", "codex"]);
+    let mut h = fx.hooked("agy");
+    let id = h.id.clone();
+    let only = |shown: &str| (String::new(), shown.to_string());
+    let mut c = Conv::new(&fx, "c0ffee00-0000-4000-8000-000000000004", true);
+    c.says("+评审 改 a.rs SAY{a.rs:3 下标越界}");
+    assert_eq!(c.calls(&mut h, 0).1, "没有等着交的评审意见");
+    c.done(&mut h, "改好了，测试在后台跑");
+    fx.rounds(&id, 1);
+    // 后台的命令做完了，叫醒它几次：头一次给你看，以后只说新的；没有交，也没有记成没交
+    for n in 2..5 {
+        c.woken();
+        let shown = if n == 2 { agy_found("下标越界") } else { AGY_FINE.into() };
+        assert_eq!(c.calls(&mut h, 0), only(&shown), "第 {n} 轮");
+        c.done(&mut h, "看过结果了");
+        assert_eq!(fx.rounds(&id, n)["offered"].i64(), 1, "接着等");
+    }
+    // 技能的斜杠命令：照样做一轮、照样评
+    c.says("/lint a.rs");
+    assert_eq!(c.calls(&mut h, 0), only(AGY_FINE));
+    c.done(&mut h, "查过了");
+    fx.rounds(&id, 5);
+    // /compact 只压缩：没说的放到下一次
+    c.says("/compact");
+    assert_eq!(c.calls(&mut h, 0), only(""));
+    c.stops(&mut h, "TERMINAL_CUSTOM_HOOK");
+    c.step("CHECKPOINT", "前面的摘要");
+    c.woken();
+    assert_eq!(c.calls(&mut h, 0), only(AGY_FINE));
+    // 插进这一轮的两句（钩子看得到时 Gemini 已经接着说了）：没写记号的不算「不交」，写了的交
+    c.step("PLANNER_RESPONSE", "跑一遍测试");
+    c.says("顺便看看 b.rs");
+    c.step("PLANNER_RESPONSE", "好");
+    assert_eq!(c.calls(&mut h, 1), only(""));
+    assert_eq!(fx.meta_of(&id)["offered"].i64(), 1);
+    c.says("+评审 也改");
+    c.step("PLANNER_RESPONSE", "好");
+    let (model, shown) = c.calls(&mut h, 2);
+    assert!(model.contains("\na.rs:3 下标越界\n") && model.ends_with(MARKED_TIP), "{model}");
+    assert_eq!(shown, "评审的意见随这句话交给了 Gemini");
+    c.done(&mut h, "都改好了");
+    assert_has(&fx.rounds(&id, 6), obj! { "offered" => 0, "passed" => 1 }, "交了");
+    // 又叫醒它：那一句的 +评审 用过了
+    c.woken();
+    assert_eq!(c.calls(&mut h, 0), only(AGY_FINE));
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+}
+
+/// agy 的会话里什么算用户新说的一句：同样的话又说一遍、退回去（/rewind：步号从头数，接在记录后面写）以后说的都算，退回去以后做的照样评；
+/// `+重开评审` 只算一次。记录里一句用户说的都认不出来（agy 换了写法）时照钩子说的
+fn what_agy_users_say_again_counts(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.ok_as("agy", &["reviewer", "codex"]);
+    let mut h = fx.hooked("agy");
+    let id = h.id.clone();
+    let both = format!("{}\n\n{AGY_NOT}", agy_found("条件写反了"));
+    let mut c = Conv::new(&fx, "c0ffee00-0000-4000-8000-000000000005", true);
+    // 头一次说的时候还没有意见；第二次给你看；第三次（看过了，没写记号）是不交
+    for (n, shown) in ["", &agy_found("条件写反了"), &both].into_iter().enumerate() {
+        c.says("接着做 SAY{c.rs:5 条件写反了}");
+        assert_eq!(c.calls(&mut h, 0), (String::new(), shown.to_string()), "第 {} 次说", n + 1);
+        c.done(&mut h, "做好了");
+        fx.rounds(&id, n as i64 + 1);
+    }
+    c.n = 0;
+    c.says("换个做法");
+    assert_eq!(c.calls(&mut h, 0), (String::new(), both.clone()));
+    c.done(&mut h, "重新做了");
+    fx.rounds(&id, 4);
+    assert!(fx.shown(4).contains("<record>\n【用户】\n换个做法\n\n【Gemini】\n重新做了\n\n</record>"), "{}", fx.shown(4));
+    // 评审从头开始：那以后它自己接着干，不再从头开始一次
+    c.says("+重开评审 再做");
+    let (model, shown) = c.calls(&mut h, 0);
+    assert!(shown.starts_with("评审从头开始") && model.contains("+重开评审"), "{shown}\n{model}");
+    c.done(&mut h, "做好了");
+    fx.rounds(&id, 5);
+    let starts = fx.heard("start").len();
+    c.woken();
+    assert_eq!(c.calls(&mut h, 0), (String::new(), AGY_FINE.to_string()));
+    c.done(&mut h, "看过了");
+    fx.rounds(&id, 6);
+    assert_eq!(fx.heard("start").len(), starts);
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+    // 认不出用户说的话的记录
+    let mut h = fx.hooked("agy");
+    let mut c = Conv::new(&fx, "c0ffee00-0000-4000-8000-000000000006", true);
+    c.last = "改 c.rs".into();
+    for (n, shown) in ["", &agy_found("条件写反了"), &both].into_iter().enumerate() {
+        c.step("SAID_BY_USER", "改 c.rs");
+        assert_eq!(c.calls(&mut h, 0), (String::new(), shown.to_string()), "认不出，第 {} 次", n + 1);
+        c.done(&mut h, "改好了 SAY{c.rs:5 条件写反了}");
+        fx.rounds(&h.id, n as i64 + 1);
+    }
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+}
+
+/// agy 的会话里别的对话也起这个会话的钩子：子代理的、`/btw` 的旁支、会话里的命令另起的 agy 的什么都不动；`/new` 以后在那里说了一句才
+/// 换过去（以前的都不算数）；原来那个对话的后台命令做完了、它自己接着干，不动现在这个的；`/resume` 回去说了一句又换回去
+fn conversations_beside_the_agy_session(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    fx.ok_as("agy", &["reviewer", "codex"]);
+    let mut h = fx.hooked("agy");
+    let id = h.id.clone();
+    let now = |offered: i64, rounds: i64, why: &str| {
+        assert_has(&fx.meta_of(&id), obj! { "offered" => offered, "rounds" => rounds, "state" => "idle" }, why)
+    };
+    let none = || (String::new(), String::new());
+    let mut a = Conv::new(&fx, "c0ffee00-0000-4000-8000-000000000007", true);
+    a.says("改 a.rs SAY{a.rs:3 下标越界}");
+    assert_eq!(a.calls(&mut h, 0), none());
+    a.done(&mut h, "改好了");
+    fx.rounds(&id, 1);
+    a.woken();
+    assert_eq!(a.calls(&mut h, 0).1, agy_found("下标越界"));
+    a.done(&mut h, "看过结果了");
+    fx.rounds(&id, 2);
+    let mut sub = Conv::new(&fx, "c0ffee00-0000-4000-8000-000000000008", false);
+    sub.root = a.id;
+    sub.step("SYSTEM_MESSAGE", "派来的活");
+    let mut btw = Conv::new(&fx, "c0ffee00-0000-4000-8000-000000000009", false);
+    btw.says("+评审 顺便问一句 SAY{旁支的}");
+    let mut inner = Conv::new(&fx, "c0ffee00-0000-4000-8000-00000000000b", true).started_in(a.id);
+    inner.at = 600;
+    inner.says("+评审 命令里起的 SAY{里面的}");
+    for (c, why) in [(&mut sub, "子代理的"), (&mut btw, "/btw 的"), (&mut inner, "命令里另起的 agy 的")] {
+        assert_eq!(c.calls(&mut h, 0), none(), "{why}");
+        c.done(&mut h, "好");
+        now(1, 2, why);
+    }
+    // /new：在新的对话里说了一句
+    let mut b = Conv::new(&fx, "c0ffee00-0000-4000-8000-00000000000a", true);
+    b.says("新的对话 SAY{n.rs:1 写错了}");
+    assert_eq!(b.calls(&mut h, 0), none());
+    now(0, 2, "以前的不算数");
+    b.done(&mut h, "做好了");
+    fx.rounds(&id, 3);
+    b.woken();
+    assert_eq!(b.calls(&mut h, 0).1, agy_found("写错了"));
+    b.done(&mut h, "看过结果了");
+    fx.rounds(&id, 4);
+    a.woken();
+    assert_eq!(a.calls(&mut h, 0), none());
+    a.done(&mut h, "原来那个对话的后台命令做完了");
+    now(1, 4, "原来那个对话自己接着干的");
+    b.says("+评审 照它说的改");
+    assert!(b.calls(&mut h, 0).0.contains("\nn.rs:1 写错了\n"));
+    b.done(&mut h, "改好了");
+    fx.rounds(&id, 5);
+    // /resume 回到原来那个：以前的当背景
+    a.says("回来了");
+    assert_eq!(a.calls(&mut h, 0), none());
+    a.done(&mut h, "接着做");
+    fx.rounds(&id, 6);
+    let shown = fx.shown(6);
+    assert!(shown.contains("在这以前的记录") && shown.contains("【用户】\n改 a.rs"), "{shown}");
+    assert!(shown.contains("<record>\n【用户】\n回来了\n\n【Gemini】\n接着做\n\n</record>") && !shown.contains("n.rs"), "{shown}");
+    assert_eq!(fx.heard("turn").len(), 6, "别的一次都没评");
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+}
+
 /// agy 的会话：经全局的插件（`<数据目录>/config/plugins/cca-review/`，review-open 写的）里的两个钩子。没开评审的会话钩子什么都不做；
 /// 只读 agy 放会话记录的地方；被打断的一轮接着下一轮一起评；还没看到就写了 +评审 的照样交，上一轮还在评时写的等它出结果再交；意见、
 /// 提醒显示成「⚠ …」（errorMessage），交的进模型（systemMessage）；会话的模型和评审是同一家的提醒一句
@@ -1927,13 +2256,15 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     assert!(fx.heard("start").is_empty());
     // 一轮：一句话的开头（invocationNum 是 0）、当中又调模型、停下（NO_TOOL_CALL 是做完了）；agy 的 Stop 什么都不显示
     let t1 = "改 b.rs SAY{b.rs:2 漏了判空}";
+    append(&tr, &agy_asked(0, t1));
     assert_eq!(h.hook(&pre, &ask(0, t1)), "");
-    append(&tr, &(agy_asked(0, t1) + &agy_step(1, "PLANNER_RESPONSE", "改好了")));
+    append(&tr, &agy_step(1, "PLANNER_RESPONSE", "改好了"));
     assert_eq!(h.hook(&pre, &ask(1, t1)), "");
     assert_eq!(h.hook(&end, &stopped("NO_TOOL_CALL")), "");
     assert_has(&fx.rounds(&h.id, 1), obj! { "found" => 1, "offered" => 1 }, "");
     // 还没看到意见（状态栏里写着上一轮有问题）就写了 +评审：等着的都交（进模型），给你看的显示成「⚠ …」，提醒在前面（只说一次）
     let t2 = "+评审 看看 c.rs";
+    append(&tr, &agy_asked(2, t2));
     let out = parse(&h.hook(&pre, &ask(0, t2)));
     let steps = out["injectSteps"].list();
     assert!(steps.len() == 2 && out["terminationBehavior"].str().is_empty(), "{out:?}");
@@ -1948,13 +2279,14 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     assert_eq!(steps[1]["errorMessage"]["userMessage"].str(), shown);
     // agy 记下钩子插进去的那两步（不给评审看），这一轮被打断：先不评
     let injected = agy_step(3, "SYSTEM_MESSAGE", model) + &agy_step(4, "ERROR_MESSAGE", &shown);
-    append(&tr, &(agy_asked(2, t2) + &injected + &agy_step(5, "PLANNER_RESPONSE", "我先看看")));
+    append(&tr, &(injected + &agy_step(5, "PLANNER_RESPONSE", "我先看看")));
     assert_eq!(h.hook(&end, &stopped("USER_CANCELED")), "");
     assert_has(&fx.meta_of(&h.id), obj! { "state" => "idle", "rounds" => 1 }, "没评");
     // 接着做完了：和被打断的那一轮一起评，请它复核交了的那一条
     let t3 = "接着看 c.rs SAY{c.rs:5 条件写反了} HOLD";
+    append(&tr, &agy_asked(6, t3));
     assert_eq!(h.hook(&pre, &ask(0, t3)), "", "该说的都说过了");
-    append(&tr, &(agy_asked(6, t3) + &agy_step(7, "PLANNER_RESPONSE", "c.rs 第 5 行写反了，改好了")));
+    append(&tr, &agy_step(7, "PLANNER_RESPONSE", "c.rs 第 5 行写反了，改好了"));
     let hold = fx.flag("review_hold", "");
     assert_eq!(h.hook(&end, &stopped("NO_TOOL_CALL")), "");
     let shown = fx.shown(2);
@@ -1965,6 +2297,7 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
         format!("这一轮的记录：\n<record>\n{}{}</record>", rec("看看 c.rs", "我先看看"), rec(t3, "c.rs 第 5 行写反了，改好了"));
     assert!(shown.starts_with(verify) && shown.contains(&both) && !shown.contains("cca 的并行评审"), "{shown}");
     // 还在评的时候写了 +评审：钩子等它出结果（每 300 毫秒问一次），出来了随这句话交
+    append(&tr, &agy_asked(8, "+评审 照它说的改"));
     let d = h.cca.send(&pre, Some(&h.sock), &ask(0, "+评审 照它说的改"));
     std::thread::sleep(Duration::from_millis(900));
     assert!(!d.join("rc").exists(), "还在等评审");

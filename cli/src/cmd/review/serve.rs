@@ -2,9 +2,10 @@
 //! 什么都不说；工具是被评的那一种，没写是 claude）。`~/.cca/review/<编号>.sock` 上收：
 //!
 //! Codex、agy 的会话：钩子（hook.rs）发来的 `POST /ev {"op": "hook", "event": …}`，只收启动它的那个 cca 的子孙进程发来的（钩子每次都是一个
-//! 新进程）。`prompt`（一句话的开头）：写了 `+评审` 的把等着的意见都交、远程会话里点了交的照交、给你看过还没定的记成没交；`stop`（一轮停下）：
-//! 等记录写完，请评审看；`call`（agy 一轮当中又要调模型）。都回 `{busy, show, model}`：给你看的、交给会话的模型的；写了 `+评审`、上一轮还在
-//! 评审的回 `wait`，钩子过一会儿再问（最多 `GATE` 秒，最后一次带 `last`）。
+//! 新进程）。`prompt`（一句话的开头）：写了 `+评审` 的把等着的意见都交、远程会话里点了交的照交、给你看过还没定的记成没交（agy 自己接着干时
+//! 钩子说的也是开头：用户说没说话照会话的记录认，`invoked`）；`stop`（一轮停下）：等记录写完，请评审看；`call`（agy 一轮当中又要调模型）。
+//! 都回 `{busy, show, model}`：给你看的、交给会话的模型的；写了 `+评审`、上一轮还在评审的回 `wait`，钩子过一会儿再问（最多 `GATE` 秒，最后
+//! 一次带 `last`）。旁支（`/btw`、`/side`、`/review`）的、别的对话自己接着干的不理：等着的意见不动。
 //!
 //! Claude Code 的会话：mod 的请求（HTTP/1.1，只认头一个发来的进程：Claude Code 自己，mod 在会话开始时就说一声，那时它还没起过任何工具；
 //! 别的进程发来的回 403）：
@@ -23,7 +24,7 @@ use super::agent::{self, Actual, Answer, Ask, Job, Said, Talk, Who};
 use super::diff::WorkspaceTracker;
 use super::log::{self, Outcome, Round};
 use super::record::{Record, NOTE_HEAD};
-use super::transcript::{Format, Transcript};
+use super::transcript::{Format, Transcript, Typed};
 use super::{command, knobs_line, picked, Picked, ANEW_FLAG, ANEW_MARK, AREA, MARK};
 use crate::cmd::arity;
 use crate::cmd::mods::http::{ok_json, peer_pid, refuse, take_request, Request, BODY_MAX};
@@ -105,6 +106,17 @@ struct Offer {
     rounds: u64,
     ask: String,
     heads: Vec<String>,
+}
+
+/// Codex、agy 的会话又要调模型了：给你看过、等你定的意见，这一次怎么定
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Word {
+    /// 说了一句，开头写了 `+评审`：等着的都交
+    Give,
+    /// 说了一句，没写：看过的就是不交
+    Not,
+    /// 没说（agy 自己接着干、斜杠命令、插进正在做的一轮里又没写记号的一句）：接着等
+    Open,
 }
 
 /// 还没答完的一句：它的回答写在对话的哪一行
@@ -504,6 +516,12 @@ fn transcript_ok(tool: &Tool, p: &str) -> bool {
     }
     let real = path::realpath(p);
     roots.iter().map(|r| path::realpath(r)).any(|r| real.strip_prefix(&r).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// agy 里用户打的是一条斜杠命令的话，它的名字（`/compact`、技能 `/名字 …`）；`/Users/…` 这样的路径不是
+fn slash(said: &str) -> Option<&str> {
+    let name = said.split_whitespace().next()?.strip_prefix('/')?;
+    (name.starts_with(|c: char| c.is_ascii_alphabetic()) && !name.contains('/')).then_some(name)
 }
 
 /// 评审说的（给人看、交给 Claude）：终端的控制序列、控制字符、改显示方向的字符不要，换行和制表符留着
@@ -1213,9 +1231,15 @@ impl Server {
     /// `+评审`、上一轮还在评审，过一会儿再问
     fn hook(&mut self, d: &Dict) -> Dict {
         let tr = d.str("transcript").map(|s| s.trim().to_string()).filter(|p| transcript_ok(self.tool, p));
+        let followed = self.transcript.path().to_string();
+        if !followed.is_empty() && !tr.as_deref().is_some_and(|p| p == followed || self.transcript.moved_to(p)) {
+            // 旁支（没说记录在哪的也是：Codex 不留记录的 /side，会话里的命令另起的别的工具）、别的对话自己接着干：现在这个对话等着的意见、
+            // 没显示的都不动
+            return self.untouched();
+        }
         if let Some(p) = tr.filter(|p| p != self.transcript.path()) {
             if !self.transcript.path().is_empty() {
-                // 换了对话（Codex 的 /new、/resume，agy 换了一个对话）
+                // 换了对话（Codex、agy 的 /new、/fork、/resume）
                 self.clear();
             }
             self.wait_ready();
@@ -1229,20 +1253,6 @@ impl Server {
             self.model = m;
         }
         match d.str("event").as_deref() {
-            Some("prompt") => {
-                let said = d.str("prompt").unwrap_or_default();
-                // 开头写了 +重开评审：评审从头开始；后面还能接着写 +评审（和 Claude Code 的会话里一样）
-                let anew = super::anew_marked(&said);
-                let marked = super::marked(if anew { super::unmarked(&said) } else { &said });
-                if marked && self.busy.is_some() && self.offered.is_empty() && !d.truthy("last") {
-                    // 钩子过一会儿拿这一句再问：从头开始放到不用等了再做，只做一次
-                    return dict! { "busy" => true, "wait" => true };
-                }
-                if anew {
-                    return self.on_anew(marked);
-                }
-                self.on_prompt(marked)
-            }
             Some("stop") => {
                 if d.truthy("done") {
                     if self.transcript.path().is_empty() {
@@ -1264,35 +1274,86 @@ impl Server {
                 self.save_meta();
                 dict! { "busy" => self.busy.is_some(), "show" => show.join("\n\n") }
             }
-            _ => {
-                let show = self.shown_items();
-                dict! { "busy" => self.busy.is_some(), "show" => show.join("\n\n") }
-            }
+            ev => self.invoked(d, ev == Some("prompt")),
         }
     }
 
-    /// 一句话的开头：写了 `+评审` 的，等着的意见都交；没写的，已经给你看过的记成没交（没看过的这一次给你看，下一句话再定）；远程会话里
-    /// 点了交的照交。交的整段作为 `model` 交给会话的模型
-    fn on_prompt(&mut self, marked: bool) -> Dict {
+    /// 什么都不动、什么都不说的回话
+    fn untouched(&self) -> Dict {
+        dict! { "busy" => self.busy.is_some(), "show" => "" }
+    }
+
+    /// 又要调会话的模型了（Codex 的 UserPromptSubmit、agy 的 PreInvocation）。first：钩子说是一句话的开头。agy 的钩子说的不算数（后台的命令、
+    /// 定时、子代理做完了它自己接着干，说的也是开头，带着的还是用户上一句）：用户这一次说没说话照会话的记录认（`Transcript::typed`），认不出
+    /// 才照钩子说的
+    fn invoked(&mut self, d: &Dict, first: bool) -> Dict {
+        let typed = match self.transcript.typed() {
+            Some(t) => t.to_vec(),
+            None if first => vec![Typed { text: d.str("prompt").map(|s| s.to_string()).unwrap_or_default(), answered: false }],
+            None => Vec::new(),
+        };
+        // 开头写了 +重开评审：评审从头开始；后面还能接着写 +评审（和 Claude Code 的会话里一样）。插进正在做的一轮里的一句写了也算
+        let marks = |t: &Typed| {
+            let anew = super::anew_marked(&t.text);
+            (anew, super::marked(if anew { super::unmarked(&t.text) } else { &t.text }))
+        };
+        let (anew, marked) = typed.iter().map(marks).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1));
+        if marked && self.busy.is_some() && self.offered.is_empty() && !d.truthy("last") {
+            // 钩子过一会儿拿这一句再问：从头开始放到不用等了再做，只做一次
+            return dict! { "busy" => true, "wait" => true };
+        }
+        self.transcript.typed_done();
+        // agy 的斜杠命令前面写不了记号：不算「不交」（和 Claude Code 的会话里一样）。/compact 只压缩：这时交的会跟着压掉，放到下一次
+        let agy = self.tool.kind == Kind::Agy;
+        if first && agy && typed.last().is_some_and(|t| slash(&t.text) == Some("compact")) {
+            return self.untouched();
+        }
+        if !first && typed.is_empty() {
+            let show = self.shown_items();
+            return dict! { "busy" => self.busy.is_some(), "show" => show.join("\n\n") };
+        }
+        let spoke = first && typed.iter().any(|t| !t.answered && !(agy && slash(&t.text).is_some()));
+        let word = if marked {
+            Word::Give
+        } else if spoke {
+            Word::Not
+        } else {
+            Word::Open
+        };
+        if anew {
+            return self.on_anew(word);
+        }
+        self.on_prompt(word)
+    }
+
+    /// 照用户说的（word）处理等着的意见：`Give` 都交；`Not` 已经给你看过的记成没交（没看过的这一次给你看，下一句话再定）；`Open` 接着等。
+    /// 远程会话里点了交的都照交。交的整段作为 `model` 交给会话的模型
+    fn on_prompt(&mut self, word: Word) -> Dict {
         let label = self.tool.label;
+        let marked = word == Word::Give;
         let mut said = Vec::new();
         let mut give = std::mem::take(&mut self.deliver);
-        if marked {
-            let ids: Vec<u64> = self.offered.iter().map(|o| o.no).collect();
-            give.extend(self.take_offered(&ids));
-        } else {
-            let seen: Vec<u64> = self.offered.iter().map(|o| o.no).filter(|n| self.shown.contains(n)).collect();
-            let no = self.take_offered(&seen);
-            if !no.is_empty() {
-                said.push(format!("评审的意见没交给 {label}（这句话开头没写 {MARK}）"));
-                self.decided(no, false);
+        match word {
+            Word::Give => {
+                let ids: Vec<u64> = self.offered.iter().map(|o| o.no).collect();
+                give.extend(self.take_offered(&ids));
             }
+            Word::Not => {
+                let seen: Vec<u64> = self.offered.iter().map(|o| o.no).filter(|n| self.shown.contains(n)).collect();
+                let no = self.take_offered(&seen);
+                if !no.is_empty() {
+                    said.push(format!("评审的意见没交给 {label}（这句话开头没写 {MARK}）"));
+                    self.decided(no, false);
+                }
+            }
+            Word::Open => {}
         }
         // 照评的先后（按钮定了交的、这一句写了 +评审 交的合在一起）
         give.sort_by_key(|o| o.no);
         let mut model = (!give.is_empty()).then(|| {
             let text = for_model(&give.iter().collect::<Vec<_>>(), Some(self.turns));
-            said.push(format!("评审的意见随这句话交给了 {label}"));
+            let with = if word == Word::Open { "" } else { "随这句话" };
+            said.push(format!("评审的意见{with}交给了 {label}"));
             self.decided(give, true);
             text
         });
@@ -1317,10 +1378,10 @@ impl Server {
         dict! { "busy" => self.busy.is_some(), "show" => show.join("\n\n"), "model" => model }
     }
 
-    /// 一句话开头写了 `ANEW_MARK`：评审从头开始，这一句照它后面写没写 `+评审` 处理（marked：写了，等着的意见交），模型那头说清楚记号和它无关
-    fn on_anew(&mut self, marked: bool) -> Dict {
+    /// 一句话开头写了 `ANEW_MARK`：评审从头开始，这一句照它后面写没写 `+评审` 处理（word），模型那头说清楚记号和它无关
+    fn on_anew(&mut self, word: Word) -> Dict {
         let said = self.anew().unwrap_or_else(|why| why);
-        let out = self.on_prompt(marked);
+        let out = self.on_prompt(word);
         let model = out.str("model");
         let tip = anew_tip(model.is_some());
         out.set("model", model.map_or(tip.clone(), |t| format!("{t}\n\n{tip}")));
@@ -1812,12 +1873,12 @@ mod tests {
         assert_eq!(d.get("done").and_then(|v| v.as_int()), Some(-1));
         assert_eq!(s.offered.len(), 1);
         // 头一句没写 +评审：给你看，不交
-        let d = s.on_prompt(false);
+        let d = s.on_prompt(Word::Not);
         assert!(d.str("show").is_some_and(|t| t.contains("下一句话开头写 +评审")), "{d:?}");
         assert!(matches!(d.get("model"), Some(V::None) | None));
         assert_eq!(s.offered.len(), 1);
         // 再一句还没写：记成没交
-        let d = s.on_prompt(false);
+        let d = s.on_prompt(Word::Not);
         assert!(d.str("show").is_some_and(|t| t.contains("没交给 Gemini")), "{d:?}");
         // 没有等着定的了：说明里只剩谁在评（远程会话里照它给「评审从头开始」）
         let idle = |s: &Server| crate::cmd::review::waiting_of(&s.meta).is_some_and(|r| !r.pending() && r.by == "ChatGPT");
@@ -1825,12 +1886,12 @@ mod tests {
         // 下一次的：写了 +评审 就交，说清楚记号不是要它另做一次评审
         run(&mut s, 2);
         s.finish(answer(2, "- c.rs:3 错了"));
-        let d = s.on_prompt(true);
+        let d = s.on_prompt(Word::Give);
         let model = d.str("model").unwrap_or_default();
         assert!(model.starts_with(NOTE_HEAD) && model.contains("c.rs:3"), "{d:?}");
         assert!(model.ends_with(&marked_tip(true)) && model.matches(NOTE_HEAD).count() == 1, "{model}");
         // 写了 +评审、没有等着的：只说记号（单独一段，记录里认得出是 cca 的话）
-        let d = s.on_prompt(true);
+        let d = s.on_prompt(Word::Give);
         assert_eq!(d.str("model").as_deref(), Some(marked_tip(false).as_str()));
         assert!(
             marked_tip(false).starts_with(NOTE_HEAD) && d.str("show").is_some_and(|t| t.contains("没有等着交的评审意见")),
@@ -1846,7 +1907,7 @@ mod tests {
         assert_eq!(s.button(&set(false, "3")).get("done").and_then(|v| v.as_int()), Some(0), "定过了");
         assert!(idle(&s));
         assert_eq!(s.meta.get("deliver").and_then(|v| v.as_int()), Some(1));
-        let d = s.on_prompt(false);
+        let d = s.on_prompt(Word::Not);
         assert!(d.str("model").is_some_and(|t| t.contains("d.rs:4")), "{d:?}");
         assert!(s.deliver.is_empty());
         // 按「不交」：记成没交；没说编号的是等着的全部
@@ -1854,6 +1915,29 @@ mod tests {
         s.finish(answer(4, "- e.rs:5 漏了"));
         assert_eq!(s.button(&set(false, "")).get("done").and_then(|v| v.as_int()), Some(1));
         assert!(s.offered.is_empty() && s.deliver.is_empty() && s.declined.iter().any(|(n, _)| *n == 4));
+    }
+
+    /// agy 自己接着干时（`Word::Open`：用户没说话）：意见给你看一次，几次都接着等，不记成没交；按钮定了交的照样交，不说「随这句话」。斜杠命令
+    /// 的名字照头一个词认，路径不是
+    #[test]
+    fn nothing_is_decided_while_the_user_says_nothing() {
+        let (mut s, _jobs, _out) = server();
+        s.tool = crate::core::tool::agy();
+        run(&mut s, 1);
+        s.finish(answer(1, "- a.rs:1 改错了"));
+        assert!(s.on_prompt(Word::Open).str("show").is_some_and(|t| t.contains("下一句话开头写 +评审")));
+        for _ in 0..3 {
+            let d = s.on_prompt(Word::Open);
+            assert!(d.str("show").as_deref() == Some("") && matches!(d.get("model"), Some(V::None) | None), "{d:?}");
+        }
+        assert!(s.offered.len() == 1 && s.declined.is_empty() && s.passed.is_empty());
+        let send = json::loads(r#"{"send":true}"#).unwrap().as_dict().unwrap();
+        assert_eq!(s.button(&send).get("done").and_then(|v| v.as_int()), Some(1));
+        let d = s.on_prompt(Word::Open);
+        assert_eq!(d.str("show").as_deref(), Some("评审的意见交给了 Gemini"));
+        assert!(d.str("model").is_some_and(|t| t.contains("a.rs:1") && !t.contains(MARK)), "{d:?}");
+        assert_eq!([slash("/compact"), slash(" /google-setup 装一下")], [Some("compact"), Some("google-setup")]);
+        assert_eq!([slash("/Users/a/b.rs 看看"), slash("看 /compact"), slash("/"), slash("/ 空"), slash("")], [None; 5]);
     }
 
     /// 评审从头开始：`/reviewer --new`（只能单独写）、远程会话里的按钮（只认会话的宿主，三种工具都有）、Codex 和 agy 的会话里开头写
@@ -1903,7 +1987,7 @@ mod tests {
         // 等着定的意见：这一句没写 +评审，照样给你看、不交
         run(&mut s, 2);
         s.finish(answer(2, "- a.rs:1 改错了"));
-        let d = s.on_anew(false);
+        let d = s.on_anew(Word::Not);
         assert!(d.str("show").is_some_and(|t| t.contains("下一句话开头写 +评审")), "{d:?}");
         assert!(s.offered.len() == 1 && s.passed.is_empty());
         // 按钮定了交的随这一句带去：记号的说明接在后面
@@ -1911,7 +1995,7 @@ mod tests {
             s.button(&json::loads(r#"{"send":true}"#).unwrap().as_dict().unwrap()).get("done").and_then(|v| v.as_int()),
             Some(1)
         );
-        let model = s.on_anew(false).str("model").unwrap_or_default();
+        let model = s.on_anew(Word::Not).str("model").unwrap_or_default();
         assert!(model.contains("a.rs:1") && model.ends_with(&anew_tip(true)) && model.matches(NOTE_HEAD).count() == 1, "{model}");
         // 两个记号连着写（+重开评审 +评审）：从头开始，等着的意见也交
         let both = |last: bool| {

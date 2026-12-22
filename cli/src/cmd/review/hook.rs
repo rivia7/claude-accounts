@@ -2,8 +2,8 @@
 //! - Codex：`py launch-args` 加的 `-c hooks=`（swarm/inject.rs 的 `codex_hooks_arg`：和协作的看板并成一个，带着信任记录）里的
 //!   UserPromptSubmit（交进一句话时）、Stop（一轮做完了）
 //! - agy：全局的插件 `<数据目录>/config/plugins/cca-review/`（`agy_plugin`：review-open 每次照这一版的辅助程序重新写；`config/plugins` 在
-//!   `AGY_SHARED` 里，所有账号、不经 cca 起的 agy 也都加载它）里的 PreInvocation（每次调模型以前，`invocationNum` 是 0 的是一句话的开头）、
-//!   Stop（一轮停下）
+//!   `AGY_SHARED` 里，所有账号、不经 cca 起的 agy 也都加载它）里的 PreInvocation（每次调模型以前；`invocationNum` 是 0 的是一轮的开头：用户说了
+//!   一句，或者后台的命令、定时、子代理做完了它自己接着干，是哪一种由 serve.rs 的 `invoked` 照会话的记录认）、Stop（一轮停下）
 //!
 //! 钩子的命令（`review-hook 工具 事件`）照环境里的 `CCA_REVIEW_SOCK` 找这个会话的接收进程：没有（没开评审的会话、不经 cca 起的 agy）就
 //! 什么都不做，连辅助程序都不起。交给接收进程（serve.rs 的 `hook`）的是钩子收到的那份 JSON 里要的几样；回来的是给你看的一段（`show`）和
@@ -24,6 +24,9 @@ use std::io::{Read, Write};
 pub const CODEX_EVENTS: [(&str, &str); 2] = [("UserPromptSubmit", "user_prompt_submit"), ("Stop", "stop")];
 /// agy 的两个
 pub const AGY_EVENTS: [&str; 2] = ["PreInvocation", "Stop"];
+/// agy 给它跑的命令的环境里，是哪个对话跑的（1.6.2 实测；它自己的钩子没有这一个，cca 起的 agy 不带继承来的 `ANTIGRAVITY_*`）：钩子里有、又不是
+/// 它自己的对话，这个 agy 就是会话里的命令另起的
+const AGY_OUTER: &str = "ANTIGRAVITY_ROOT_CONVERSATION_ID";
 /// agy 的全局插件叫什么（目录名、hooks.json 里的键）
 pub const AGY_PLUGIN: &str = "cca-review";
 /// 等接收进程回话最多这么久（秒）：它马上回（一轮做完时等记录写完的那一下在它那边，最多 `serve.rs` 的 `SETTLE`）
@@ -130,7 +133,8 @@ pub fn cmd_review_hook(args: &[String]) -> R<()> {
     let [tool, event] = args else { return Ok(()) };
     let Some(sock) = getenv("CCA_REVIEW_SOCK").filter(|s| s.starts_with('/')) else { return Ok(()) };
     let d = json::loads(String::from_utf8_lossy(&input).trim()).ok().and_then(|v| v.as_dict()).unwrap_or_default();
-    let Some(ask) = ask_of(tool, event, &d) else { return Ok(()) };
+    let outer = getenv(AGY_OUTER).unwrap_or_default();
+    let Some(ask) = ask_of(tool, event, &d, &outer) else { return Ok(()) };
     // 写了 `+评审`、上一轮还在评审：它回 `wait`，过一会儿再问，最多等 `GATE` 秒（最后一次带 `last`，它就不再让等了）
     let until = monotonic() + super::serve::GATE;
     let reply = loop {
@@ -153,10 +157,16 @@ pub fn cmd_review_hook(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 交给接收进程的（`op: hook`）：`event` 是 `prompt`（一句话的开头：带着用户这一句 `prompt`）、`call`（agy 这一轮当中又要调模型）、`stop`
-/// （一轮停下：`done` 是不是好好做完的，`shows` 这一下给不给得了你看）；都带着会话记录在哪（`transcript`）、这一轮用的模型（`model`）
-fn ask_of(tool: &str, event: &str, d: &Dict) -> Option<Dict> {
+/// 交给接收进程的（`op: hook`）：`event` 是 `prompt`（一轮的开头：带着用户说的 `prompt`；agy 自己接着干的，带着的是用户上一句）、`call`（agy
+/// 这一轮当中又要调模型）、`stop`（一轮停下：`done` 是不是好好做完的，`shows` 这一下给不给得了你看）；都带着会话记录在哪（`transcript`）、
+/// 这一轮用的模型（`model`）。agy 的子代理的（`rootConversationId` 是派它的那个对话）、会话里的命令另起的 agy 的（它继承着
+/// `CCA_REVIEW_SOCK`；outer 是 `AGY_OUTER` 的值）是 None：不是用户的会话
+fn ask_of(tool: &str, event: &str, d: &Dict, outer: &str) -> Option<Dict> {
     let s = |k: &str| d.str(k).map(|s| s.to_string()).unwrap_or_default();
+    let mine = |conv: &str| conv.is_empty() || conv == s("conversationId");
+    if tool == "agy" && !(mine(&s("rootConversationId")) && mine(outer)) {
+        return None;
+    }
     let (ev, prompt, transcript, model) = match (tool, event) {
         ("codex", "UserPromptSubmit") => ("prompt", s("prompt"), s("transcript_path"), s("model")),
         ("codex", "Stop") => ("stop", String::new(), s("transcript_path"), s("model")),
@@ -275,10 +285,10 @@ mod tests {
             r#"{"session_id":"s","transcript_path":"/c/rollout-x.jsonl","cwd":"/w","hook_event_name":"UserPromptSubmit","model":"gpt-6.3-astra","prompt":"+评审 接着改"}"#,
         );
         assert_eq!(
-            line(ask_of("codex", "UserPromptSubmit", &codex)),
+            line(ask_of("codex", "UserPromptSubmit", &codex, "")),
             r#"{"v": 1, "op": "hook", "tool": "codex", "event": "prompt", "transcript": "/c/rollout-x.jsonl", "model": "gpt-6.3-astra", "prompt": "+评审 接着改"}"#
         );
-        let stop = line(ask_of("codex", "Stop", &d(r#"{"transcript_path":"/c/r.jsonl","last_assistant_message":"好了"}"#)));
+        let stop = line(ask_of("codex", "Stop", &d(r#"{"transcript_path":"/c/r.jsonl","last_assistant_message":"好了"}"#), ""));
         assert!(
             stop.ends_with(r#""event": "stop", "transcript": "/c/r.jsonl", "model": "", "done": true, "shows": true}"#),
             "{stop}"
@@ -288,18 +298,28 @@ mod tests {
                 r#"{{"conversationId":"c","transcriptPath":"/g/brain/c/.system_generated/logs/transcript_full.jsonl","invocationNum":{n},"lastUserInput":"{input}","modelName":"gemini-4-carbon"}}"#
             ))
         };
-        let first = line(ask_of("agy", "PreInvocation", &agy(0, "+评审 再看看")));
+        let first = line(ask_of("agy", "PreInvocation", &agy(0, "+评审 再看看"), ""));
         assert!(first.contains(r#""event": "prompt""#) && first.ends_with(r#""prompt": "+评审 再看看"}"#), "{first}");
-        let later = line(ask_of("agy", "PreInvocation", &agy(3, "+评审 再看看")));
+        let later = line(ask_of("agy", "PreInvocation", &agy(3, "+评审 再看看"), ""));
         assert!(later.contains(r#""event": "call""#) && !later.contains("prompt"), "{later}");
         for (reason, done) in [("NO_TOOL_CALL", true), ("USER_CANCELED", false), ("ERROR", false)] {
-            let q = ask_of("agy", "Stop", &d(&format!(r#"{{"terminationReason":"{reason}","transcriptPath":"/t"}}"#))).unwrap();
+            let q = ask_of("agy", "Stop", &d(&format!(r#"{{"terminationReason":"{reason}","transcriptPath":"/t"}}"#)), "").unwrap();
             assert_eq!(
                 (q.get("done").and_then(|v| v.as_bool()), q.get("shows").and_then(|v| v.as_bool())),
                 (Some(done), Some(false))
             );
         }
-        assert!(ask_of("claude", "Stop", &codex).is_none() && ask_of("agy", "SessionStart", &codex).is_none());
+        assert!(ask_of("claude", "Stop", &codex, "").is_none() && ask_of("agy", "SessionStart", &codex, "").is_none());
+        // agy 的子代理、会话里的命令另起的 agy 也起钩子：不报；自己就是头的（用户开的对话、`/btw` 的）照报
+        for (root, outer, told) in
+            [("c", "", true), ("", "", true), ("c", "c", true), ("p", "", false), ("c", "p", false), ("", "p", false)]
+        {
+            let q = agy(0, "改");
+            q.set("rootConversationId", root);
+            let asked = AGY_EVENTS.map(|e| ask_of("agy", e, &q, outer).is_some());
+            assert_eq!(asked, [told; 2], "{root} {outer}");
+        }
+        assert!(ask_of("codex", "Stop", &codex, "p").is_some(), "agy 的会话里起的 Codex：照它自己的会话");
     }
 
     /// 回来的照工具写：Codex 的 systemMessage、additionalContext（只在 UserPromptSubmit），agy 的 errorMessage、systemMessage

@@ -1,6 +1,7 @@
 ---
 paths:
   - "cli/src/cmd/review/hook.rs"
+  - "cli/src/cmd/review/transcript.rs"
   - "cli/src/cmd/review/claude.rs"
   - "cli/src/cmd/review/reviewer/**"
   - "cli/src/cmd/remote/host.rs"
@@ -18,6 +19,7 @@ paths:
 
 - Codex 的会话：`hook.rs` 的 `codex_hooks`（`UserPromptSubmit`、`Stop`；经 `swarm/inject.rs` 的 `codex_hooks_arg` 和协作的并成一个 `-c hooks=`）↔ 命令 `review-hook 工具 事件`（开着的会话的参数里写着它：改名的话旧名字也要一直认）↔ `serve.rs` 的 `hook`、`GATE` ↔ `tests/review.rs` 的 `codex_sessions_by_their_hooks`；Codex 改了钩子的字段（`transcript_path`、`prompt`、`model`）或者回的 `systemMessage`、`additionalContext` 的用处：先照 docs/dev/review.md 写的在离线的实验里试
 - Antigravity 的会话：全局的插件 `~/.gemini/config/plugins/cca-review`（`hook.rs` 的 `agy_plugin`，`review-open` 写，内容没变不重写）↔ 卸载：bash `cmd_uninstall` 清单里那一句、`py review-forget`（连同 agy 在 `config.json` 里记下的那一项；用户自己的插件、别的设置不动）↔ 回归 12 ↔ `tests/review.rs` 的 `agy_sessions_by_their_plugin`；钩子回的 `systemMessage` 给模型、`errorMessage` 给人看
+- 用户说没说话、换没换对话（agy 自己接着干时，钩子说的和用户又说了一句一样）：`transcript.rs` 的 `typed`（agy 记录里的 `USER_INPUT`、`PLANNER_RESPONSE`、`created_at`）、`moved_to`（agy 的 `presence/<对话>.lock`，Codex 的 rollout 头一行：`codex_aside`）↔ `serve.rs` 的 `hook`、`invoked`、`Word` ↔ `hook.rs` 的 `ask_of`（`rootConversationId`、`AGY_OUTER`）↔ `tests/review.rs` 的 `Conv`、`agy_going_on_by_itself`、`what_agy_users_say_again_counts`、`conversations_beside_the_agy_session`、`codex_threads_beside_the_session`；agy、Codex 换了版本，先照 docs/dev/review.md「agy 的会话，从头到尾」看这几样还在不在
 - 交不交：记号 `+评审`（`review.rs` 的 `MARK`、`marked`，全角的「＋」也认）↔ register.tsx 的 `MARKS` ↔ `serve.rs` 的 `marked_tip`；Codex、agy 的会话列出全部意见（`brief(…, all)`：它们没有 `/reviewer`）；说法：三端的 `reviewGuideTitle`、`reviewGuideSteps`（一字不差，docs/dev/review.md 里也是这几句）、`reviewGuideWhere`（各端说各自在哪选）↔ `cca help` 里 `cca reviewer` 那一条
 - 远程会话里的按钮：`REVIEW_SET` 0x10（接入方 → 宿主，只放行能操作的，HELLO 以前也放）、`REVIEW` 0x22（给所有接入方，只看的也给）、`REVIEWED` 0x23（OK、STALE、OFF）：server/README.md「两头之间的通道」↔ `local.rs` 的帧和 `REVIEW_ITEMS`、`REVIEW_TEXT_MAX` ↔ `link.rs` 的 `bridge` ↔ `host.rs` 的 `review_tick`（三种工具的会话：说明里的 `by`）、`review_set`（接收进程 `/ev` 的 `op: button`）↔ `far.rs` `dir_doc` 的 `review`（只给能操作的）↔ CcaRemoteKit 的 `Frame`、`Attachment.decideReview`、`ReviewDecision`、`Review.swift` 的 `itemsMax`、`textMax`、`toMax` ↔ `android/kit` 同名的 ↔ 两份 ccaguest 的 `attach --review`、`list` 的 `review` ↔ `tests/kit/phone.rs` 的 `a_phone_decides_review_findings`、`tests/remote_host.rs` 的 `review_buttons`（假的接收进程是 `tests/kit/reviewfake.rs`）；Mac App：`cca remote review`（PROTOCOL 9.2）↔ `CcaCommand.remoteReview` ↔ `AppModel.decideRemoteReview`；
   终端上面那一排（`reviewWaiting`、`reviewPass`、`reviewDecline` 三端一样，定了以后手机上说的 `reviewDecided` 两个手机一样）：Mac `RemoteSessionsPage.swift` 的 `RemoteReviewStrip` ↔ iOS `Views/TerminalScreen.swift`、Android `ui/TerminalScreen.kt` 的 `ReviewStrip`（平板分栏的每一格也有；Android 的是自己写的 `Layout`，别换成 `SubcomposeLayout`、`BoxWithConstraints`：分栏要量 intrinsics）↔ 两边 `TerminalSession` 的 `review`、`reviewDeciding`、`canDecideReview`、`decideReview`（一次一个）↔ `-screen terminal-review` ↔ `--es screen terminal-review`

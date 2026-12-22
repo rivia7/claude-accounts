@@ -4,6 +4,8 @@
 //! - 把子代理（Task / Agent / workflow）收到的任务、调用的副作用工具和出错结果一并收入记录，堵死“派子代理暗改文件”的盲区；
 //! - 按 `(dev, ino, offset)` 增量读完整的行，每次读到头；已经收过的行照 `Record` 的 `seen` 去重；
 //! - 主对话和子代理的行按时间排在一起：这一轮太长、只留得下最后一部分时，留下的不会只是某一个子代理的。
+//!
+//! Codex、agy 的钩子说不清的两件事也照记录认：用户这一次说没说话（agy：`typed`）、钩子说的另一份记录是用户换过去的对话还是旁支（`moved_to`）。
 
 use super::diff::Touched;
 use super::record::{cut_middle, summary_entry, Record, NOTE_HEAD, SUMMARY_HEAD};
@@ -32,6 +34,10 @@ const SUB_INPUT_MAX: usize = 16_000;
 const SUB_RESULT_MAX: usize = 2_000;
 /// 接着以前的会话时，以前的只从最后多少字节读起（当背景用）：几百 MB 的从头读要好几秒
 const HISTORY: u64 = 24 << 20;
+/// agy：头一次看用户打了什么，只看最后这么多字节（要的是最后那一句）
+const TYPED_BACK: u64 = 4 << 20;
+/// Codex 的 rollout 头一行（`session_meta`，带着系统提示）最多读这么多
+const META_MAX: u64 = 4 << 20;
 
 /// 碰过的地方最多记这么多：几处文件夹、文件，命令一共多少字节
 const TOUCHED_PATHS: usize = 2_000;
@@ -45,6 +51,22 @@ struct Cursor {
     dev: u64,
     ino: u64,
     offset: u64,
+}
+
+impl Cursor {
+    /// 还是这个文件，没有变短：接着往下读得了
+    fn fits(&self, p: &str) -> bool {
+        std::fs::metadata(p).is_ok_and(|m| m.dev() == self.dev && m.ino() == self.ino && self.offset <= m.len())
+    }
+}
+
+/// agy 的会话里用户打的一句（`Transcript::typed`）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typed {
+    /// 原话：开头的记号（`+评审`）还在
+    pub text: String,
+    /// 这一句以后 Gemini 已经说过话了：插进正在做的一轮里的，下一次调模型以前才看得到，那时已经答过一次
+    pub answered: bool,
 }
 
 /// 读到的一段，还没放进 `Record`
@@ -167,6 +189,11 @@ pub struct Transcript {
     model: String,
     /// agy：调了还没看到结果的工具（结果那一步只写在后面，没有名字）
     calls: std::collections::VecDeque<String>,
+    /// agy：用户打的字看到哪了（和 `main_cur` 各读各的：一轮还在做的时候只看这个，正文等它停下再收进 `Record`，不然正在做的一轮会拆开评）、
+    /// 看到了还没用掉的几句、最后一句是什么时候打的（一句都没认出来过是 None）
+    typed_cur: Option<Cursor>,
+    typed_new: Vec<Typed>,
+    typed_at: Option<String>,
 }
 
 impl Transcript {
@@ -209,13 +236,71 @@ impl Transcript {
 
     /// 换成读这个会话的：文件里已经有很多的，只从最后 `HISTORY` 读起
     fn open(&self, p: &str) -> Transcript {
-        let main_cur = if allowed_jsonl(p) { history_start(p) } else { None };
+        let main_cur = if allowed_jsonl(p) { history_start(p, HISTORY) } else { None };
         Transcript { format: self.format, main_path: p.to_string(), main_cur, ..Transcript::default() }
     }
 
     /// 会话碰过的地方，拿走（下次从头记）
     pub fn take_touched(&mut self) -> Touched {
         std::mem::take(&mut self.touched)
+    }
+
+    /// agy：用户新打的几句（上次 `typed_done` 以后写进记录的），照先后。钩子分不清用户说了一句和 agy 自己接着干（后台的命令、定时、子代理做完了：
+    /// `invocationNum` 一样从 0 数，`lastUserInput` 还是用户上一句），记录分得清：用户说的先写成一步 `USER_INPUT` 才起钩子（1.6.2 实测）。
+    /// 头一次看的（刚跟上这个对话、文件换了一份）只认最后那一句，Gemini 答过的不算：那是以前的。
+    /// None：看不出来（不是 agy 的、文件读不了、一句用户打的都没认出来过），照钩子说的
+    pub fn typed(&mut self) -> Option<&[Typed]> {
+        if self.format != Format::Agy || !allowed_jsonl(&self.main_path) {
+            return None;
+        }
+        let fresh = !self.typed_cur.is_some_and(|c| c.fits(&self.main_path));
+        if fresh {
+            self.typed_new.clear();
+            self.typed_cur = history_start(&self.main_path, TYPED_BACK);
+        }
+        let (new, last) = (&mut self.typed_new, &mut self.typed_at);
+        let mut each = |line: &str| {
+            if let Some(at) = agy_typed(line, new) {
+                *last = Some(at);
+            }
+        };
+        if !read_new_lines(&self.main_path, &mut self.typed_cur, |_, line| each(line)) {
+            return None;
+        }
+        if fresh {
+            let last = self.typed_new.pop().filter(|t| !t.answered);
+            self.typed_new = last.into_iter().collect();
+        }
+        self.typed_at.is_some().then_some(&*self.typed_new)
+    }
+
+    /// `typed` 说的几句照着办过了：下次只说以后新打的
+    pub fn typed_done(&mut self) {
+        self.typed_new.clear();
+    }
+
+    /// 跟着一个对话的时候，钩子说的是另一份记录 p：用户换到那个对话去了（true），还是旁支、别的对话自己在干活（false：接着跟现在这个）。
+    /// - Codex：旁支的 rollout 自己写着（`codex_aside`）
+    /// - agy：钩子里没有一项分得开（1.6.2 实测），看用户最后一句是在哪边说的：`/new` 以后，原来那个对话的后台命令做完了，它自己接着干，钩子
+    ///   照来。`/btw` 的也是用户刚说的，不过它没有「在界面里打开过」的记号（`agy_opened`）
+    pub fn moved_to(&mut self, p: &str) -> bool {
+        match self.format {
+            Format::Claude => true,
+            Format::Codex => !codex_aside(p),
+            Format::Agy => {
+                let _ = self.typed(); // 现在这个对话里最后一句是什么时候说的，先看到最新的
+                let mut there = self.open(p);
+                let new = there.typed().map(|t| !t.is_empty());
+                let said_there = match (new, &self.typed_at, &there.typed_at) {
+                    // 现在这个认得出、那里认不出：没有用户说的话（子代理的）。两边都认不出（agy 换了写法）：照钩子说的换过去
+                    (None, here, _) => here.is_none(),
+                    (Some(_), Some(here), Some(there)) if !here.is_empty() && !there.is_empty() && here != there => there > here,
+                    // 没写时间的：刚说了一句、还没答的才算
+                    (Some(new), ..) => new,
+                };
+                said_there && (agy_opened(p) || !agy_opened(&self.main_path))
+            }
+        }
     }
 
     /// 会话刚启动。文件里已经有的是以前的（接着以前的会话）：当背景用，以前的子代理不看；往后新写的都读
@@ -428,11 +513,11 @@ fn read_new_lines(p: &str, cur: &mut Option<Cursor>, mut each: impl FnMut(u64, &
     true
 }
 
-/// 以前的会话从哪里读起：最后 `HISTORY` 里的第一个整行
-fn history_start(p: &str) -> Option<Cursor> {
+/// 以前的会话从哪里读起：最后 back 个字节里的第一个整行
+fn history_start(p: &str, back: u64) -> Option<Cursor> {
     let mut f = File::open(p).ok()?;
     let st = f.metadata().ok()?;
-    let mut offset = st.len().saturating_sub(HISTORY);
+    let mut offset = st.len().saturating_sub(back);
     if offset > 0 {
         f.seek(SeekFrom::Start(offset)).ok()?;
         offset += BufReader::new(f).skip_until(b'\n').ok()? as u64;
@@ -683,6 +768,53 @@ fn codex_output(v: Option<V>) -> (String, bool) {
     }
 }
 
+/// Codex 的这份 rollout 是不是一个对话的旁支：头一行（`session_meta`）写着它是哪来的——`/review` 另起的评审线程 `source` 是
+/// `{"subagent": "review"}`，`/side`、`/btw` 的 `thread_source` 是 `tui_side_chat`（0.179 实测）。`codex resume` 分叉出来的、`/new` 的都不是
+fn codex_aside(p: &str) -> bool {
+    let Ok(f) = File::open(p) else { return false };
+    let mut head = Vec::new();
+    let _ = BufReader::new(f.take(META_MAX)).read_until(b'\n', &mut head);
+    let meta = json::loads(&String::from_utf8_lossy(&head)).ok().and_then(|v| v.as_dict()).and_then(|d| d.dict("payload"));
+    meta.is_some_and(|m| {
+        m.dict("source").is_some_and(|s| s.has("subagent")) || m.str("thread_source").as_deref() == Some("tui_side_chat")
+    })
+}
+
+/// agy 的这份记录（`<agy 的目录>/brain/<对话>/.system_generated/…`）的对话在界面里打开过没有：打开过的（`/new`、`/fork`、`/resume` 的也是）在调模型
+/// 以前就有 `<agy 的目录>/presence/<对话>.lock`，`/btw` 的旁支、子代理的没有（1.6.2 实测；agy 退出了也不删）
+fn agy_opened(p: &str) -> bool {
+    let conv = p.split_once("/.system_generated/").map_or("", |(c, _)| c);
+    let home = path::dirname(&path::dirname(conv));
+    !conv.is_empty() && path::lexists(&path::join_all(&[&home, "presence", &format!("{}.lock", path::basename(conv))]))
+}
+
+/// agy 的 `USER_INPUT` 一步里用户打的：`<USER_REQUEST>` 里的，没有这个标签的是整段
+fn agy_said(content: &str) -> &str {
+    let inner = content.split_once("<USER_REQUEST>").and_then(|(_, r)| r.split_once("</USER_REQUEST>")).map(|(s, _)| s);
+    inner.unwrap_or(content).trim()
+}
+
+/// agy 的记录一行：用户打的一句记下来（返回什么时候打的，没写是空的；前一句没等到回话的是取消了又说的，不算了），Gemini 说了话就把前面的都
+/// 记成答过了。别的行不解析（一步可以很长）
+fn agy_typed(line: &str, typed: &mut Vec<Typed>) -> Option<String> {
+    let waiting = typed.last().is_some_and(|t| !t.answered);
+    if !line.contains("USER_INPUT") && !(waiting && line.contains("PLANNER_RESPONSE")) {
+        return None;
+    }
+    let d = json::loads(line).ok().and_then(|v| v.as_dict())?;
+    match d.str("type").as_deref() {
+        Some("USER_INPUT") => {
+            let content = d.str("content").map(|s| s.to_string()).unwrap_or_default();
+            typed.retain(|t| t.answered);
+            typed.push(Typed { text: agy_said(&content).to_string(), answered: false });
+            return Some(d.str("created_at").map(|s| s.to_string()).unwrap_or_default());
+        }
+        Some("PLANNER_RESPONSE") => typed.iter_mut().for_each(|t| t.answered = true),
+        _ => {}
+    }
+    None
+}
+
 /// Codex 的 rollout 一行（0.179 实测：`{"timestamp", "ordinal", "type", "payload"}`）：
 /// - `response_item` 的 `message`：role 是 user 的是用户说的（`content_item_kinds` 里有 `user.` 开头的；旧版没有这一项，整段包在
 ///   `<environment_context>` 这样的标签里的不算），assistant 的是 ChatGPT 说的，developer 的（系统提示、钩子交的 additionalContext：评审的
@@ -793,7 +925,8 @@ fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out:
 /// agy 的 transcript_full.jsonl，一步一行（1.6.1 实测）：`USER_INPUT`（用户说的在 `<USER_REQUEST>` 里）、`PLANNER_RESPONSE`（`content` 是
 /// Gemini 说的，`tool_calls` 是用的工具，`model`）、工具的结果（`GENERIC` 这样的一步，接着前面调的先后：结果里没有名字，`exit_code`）、
 /// `CHECKPOINT`（压缩以后的摘要）；`SYSTEM_MESSAGE`（钩子交的：评审的意见也是）、`ERROR_MESSAGE`（钩子给你看的）不要。还在跑的一步
-/// （`RUNNING`）不收，等它写完的那一行。编号用对话和 `step_index`：同一步写了两次的只收一次
+/// （`RUNNING`）不收，等它写完的那一行。编号用对话、`step_index` 和写它的时间：`/rewind` 以后从退回去的那一步重新数，接在文件后面写，同一个
+/// `step_index` 就是另外一步了（1.6.2 实测）
 fn ingest_agy_line(
     file: &str,
     line: &str,
@@ -808,7 +941,7 @@ fn ingest_agy_line(
         return;
     }
     let uid = match d.get("step_index").and_then(|v| v.as_int()) {
-        Some(n) => format!("agy:{file}#{n}"),
+        Some(n) => format!("agy:{file}#{n}@{}", d.str("created_at").unwrap_or_default()),
         None => format!("agy:{file}@{off}"),
     };
     if !record.mark_seen(&uid) {
@@ -819,8 +952,7 @@ fn ingest_agy_line(
     let content = d.str("content").map(|s| s.to_string()).unwrap_or_default();
     match d.str("type").as_deref() {
         Some("USER_INPUT") => {
-            let inner = content.split_once("<USER_REQUEST>").and_then(|(_, r)| r.split_once("</USER_REQUEST>")).map(|(s, _)| s);
-            let said = unmark(inner.unwrap_or(&content));
+            let said = unmark(agy_said(&content));
             if !said.is_empty() {
                 out.push(format!("【用户】\n{}\n\n", cut_middle(said, SAID_MAX)), true);
             }
@@ -1067,6 +1199,176 @@ mod tests {
         tr.sync(Some(&main), &mut rec);
         assert_eq!(tr.title(), "又起了一个");
         assert!(rec.end() == 1 && !all(&rec).contains("我的名字"), "{}", all(&rec));
+    }
+
+    /// agy 的记录一步（1.6.2 的样子）；at 是秒
+    fn step(n: u32, at: u32, ty: &str, text: &str) -> String {
+        let content = match ty {
+            "USER_INPUT" => {
+                format!("<USER_REQUEST>\\n{text}\\n</USER_REQUEST>\\n<ADDITIONAL_METADATA>\\n现在几点\\n</ADDITIONAL_METADATA>")
+            }
+            _ => text.to_string(),
+        };
+        format!(
+            r#"{{"step_index":{n},"source":"x","type":"{ty}","status":"DONE","created_at":"2026-01-01T00:00:{at:02}Z","content":"{content}"}}"#
+        ) + "\n"
+    }
+
+    fn typed(tr: &mut Transcript) -> Option<Vec<(String, bool)>> {
+        tr.typed().map(|t| t.iter().map(|t| (t.text.clone(), t.answered)).collect())
+    }
+
+    /// agy 的会话里用户新打了什么照记录认：自己接着干的时候一句也没有；同样的话又说一遍也是新的；办过才算用掉；插进一轮里的知道那一轮已经答过话；
+    /// 取消了又说的只算后一句；头一次看的只认最后那句没答过的。认不出来的（没有用户说的话、文件没了、不是 agy 的）说不知道
+    #[test]
+    fn what_the_user_typed_in_agy() {
+        let tmp = Tmp::new("typed");
+        let main = path::join(&tmp.0, "t.jsonl");
+        let open = || Transcript { main_path: main.clone(), ..Transcript::new(Format::Agy) };
+        let one = |text: &str, answered: bool| Some(vec![(text.to_string(), answered)]);
+        let mut tr = open();
+        assert_eq!(typed(&mut tr), None, "还没有这个文件");
+        append(&main, &(step(0, 1, "SYSTEM_MESSAGE", "派来的活，里面写着 USER_INPUT") + &step(1, 2, "PLANNER_RESPONSE", "好")));
+        assert_eq!(typed(&mut tr), None, "没有一句是用户说的");
+        append(
+            &main,
+            &(step(2, 3, "USER_INPUT", "头一句") + &step(3, 4, "PLANNER_RESPONSE", "好") + &step(4, 5, "USER_INPUT", "+评审 改")),
+        );
+        assert_eq!(typed(&mut open()), one("+评审 改", false), "刚跟上的：以前答过的不算");
+        // 一直跟着的：插话那时已经答过话
+        assert_eq!(typed(&mut tr), Some(vec![("头一句".into(), true), ("+评审 改".into(), false)]));
+        assert_eq!(typed(&mut tr).unwrap().len(), 2, "没说办过：下次还在");
+        tr.typed_done();
+        assert_eq!(typed(&mut tr), Some(vec![]));
+        // 做完了，后台的命令叫醒它：没有新打的
+        append(&main, &(step(5, 6, "PLANNER_RESPONSE", "改好了") + &step(6, 7, "SYSTEM_MESSAGE", "后台的命令做完了")));
+        assert_eq!(typed(&mut tr), Some(vec![]));
+        assert_eq!(typed(&mut open()), Some(vec![]), "最后一句答过了：刚跟上的也不算新的");
+        // 同样的话又说一遍；写了一半的行等它写完
+        let again = step(7, 8, "USER_INPUT", "+评审 改");
+        append(&main, &again[..40]);
+        assert_eq!(typed(&mut tr), Some(vec![]));
+        append(&main, &again[40..]);
+        assert_eq!(typed(&mut tr), one("+评审 改", false));
+        // 没等到回话就取消、又说了一句：只算后一句
+        append(&main, &step(8, 20, "USER_INPUT", "先别改"));
+        assert_eq!(typed(&mut tr), one("先别改", false));
+        tr.typed_done();
+        // 退回去（/rewind）接着说：步号从头数，还是接在后面写
+        append(&main, &(step(9, 21, "PLANNER_RESPONSE", "好") + &step(2, 30, "USER_INPUT", "头一句")));
+        assert_eq!(typed(&mut tr), one("头一句", false));
+        // 文件换了一份：当成刚跟上的
+        std::fs::rename(&main, path::join(&tmp.0, "old.jsonl")).unwrap();
+        append(
+            &main,
+            &(step(0, 31, "USER_INPUT", "甲")
+                + &step(1, 32, "PLANNER_RESPONSE", "好")
+                + &step(2, 33, "USER_INPUT", "/Users 没有标签的也认")),
+        );
+        assert_eq!(typed(&mut tr), one("/Users 没有标签的也认", false));
+        // 别的工具的
+        assert_eq!(typed(&mut Transcript { main_path: main.clone(), ..Transcript::new(Format::Codex) }), None);
+        assert_eq!(agy_said("  没有标签 "), "没有标签");
+    }
+
+    /// 很长的旧对话：头一次只看最后一段
+    #[test]
+    fn only_the_end_is_read_for_what_was_typed() {
+        let tmp = Tmp::new("typedback");
+        let main = path::join(&tmp.0, "t.jsonl");
+        let pad = step(1, 2, "GENERIC", &"x".repeat(TYPED_BACK as usize));
+        let mut tr = Transcript { main_path: main.clone(), ..Transcript::new(Format::Agy) };
+        append(&main, &(step(0, 1, "USER_INPUT", "很早以前") + &pad));
+        assert_eq!(typed(&mut tr), None, "最后一段里没有用户说的话");
+        append(&main, &(step(2, 3, "USER_INPUT", "这一句")));
+        assert_eq!(typed(&mut tr), Some(vec![("这一句".into(), false)]));
+    }
+
+    /// 钩子说的是另一份记录：用户最后一句是在那里说的、那个对话在界面里打开过的才算换了对话。旧对话自己接着干、/btw、子代理的都不算；换过去的那一次
+    /// 钩子没送到，后面的照样认得出。没有「打开过」的记号、认不出用户的话（agy 换了写法）时照钩子说的
+    #[test]
+    fn which_agy_conversation_the_user_moved_to() {
+        let tmp = Tmp::new("moved");
+        let file =
+            |conv: &str| path::join_all(&[&tmp.0, "agy", "brain", conv, ".system_generated", "logs", "transcript_full.jsonl"]);
+        let opened = |conv: &str| append(&path::join_all(&[&tmp.0, "agy", "presence", &format!("{conv}.lock")]), "");
+        let follow = |p: &str| Transcript { main_path: p.to_string(), ..Transcript::new(Format::Agy) };
+        let (a, b, side, sub) = (file("a"), file("b"), file("side"), file("sub"));
+        append(&a, &(step(0, 1, "USER_INPUT", "头一句") + &step(1, 2, "PLANNER_RESPONSE", "好")));
+        append(&b, &step(0, 10, "USER_INPUT", "新的对话"));
+        append(&side, &step(0, 20, "USER_INPUT", "顺便问一句"));
+        append(&sub, &(step(0, 21, "SYSTEM_MESSAGE", "派来的活") + &step(1, 22, "PLANNER_RESPONSE", "好")));
+        // 一个「打开过」的记号都没有：照用户最后在哪里说的话
+        let mut tr = follow(&a);
+        assert!(tr.moved_to(&b) && tr.moved_to(&side) && !tr.moved_to(&sub) && !tr.moved_to(&file("gone")));
+        opened("a");
+        opened("b");
+        assert!(tr.moved_to(&b) && !tr.moved_to(&side), "/new 的换过去，/btw 的不换");
+        // 在那里说的那一句的钩子没送到：答过了也认得出
+        append(&b, &step(1, 11, "PLANNER_RESPONSE", "好"));
+        assert!(tr.moved_to(&b));
+        // 原来那个的后台命令做完了，它自己接着干（离开以前还有一句没等到回话就取消了的）：不换回去。/resume 回来说了一句才换
+        let mut tr = follow(&b);
+        append(&a, &(step(2, 3, "USER_INPUT", "取消了的") + &step(3, 30, "SYSTEM_MESSAGE", "后台的命令做完了")));
+        assert!(!tr.moved_to(&a));
+        append(&a, &step(4, 40, "USER_INPUT", "回来了"));
+        assert!(tr.moved_to(&a));
+        // 现在这个里又说了一句（钩子也没送到）：在这里
+        append(&b, &step(2, 50, "USER_INPUT", "还在这里"));
+        assert!(!tr.moved_to(&a) && follow(&a).moved_to(&b));
+        // 没写时间的：刚说了一句、还没答的才算
+        let untimed = |conv: &str, last: &str| {
+            let text = step(0, 0, "USER_INPUT", "改") + &if last.is_empty() { String::new() } else { step(1, 0, last, "好") };
+            append(&file(conv), &text.replace(r#""created_at":"2026-01-01T00:00:00Z","#, ""));
+            opened(conv);
+            file(conv)
+        };
+        assert!(tr.moved_to(&untimed("c", "")) && !tr.moved_to(&untimed("d", "PLANNER_RESPONSE")));
+        // 两边都认不出用户说的话：照钩子说的
+        append(&file("x"), &step(0, 1, "SAID", "改"));
+        assert!(follow(&file("x")).moved_to(&sub) && !follow(&a).moved_to(&file("x")));
+        // Claude Code 的会话照它的 mod 说的
+        assert!(Transcript::default().moved_to(&a));
+    }
+
+    /// Codex 的旁支（/review 另起的线程、/side 和 /btw）照 rollout 的头一行认；别的都是换了对话
+    #[test]
+    fn which_codex_thread_the_user_moved_to() {
+        let tmp = Tmp::new("aside");
+        let rollout = |name: &str, meta: &str| {
+            let p = path::join(&tmp.0, name);
+            append(
+                &p,
+                &format!("{{\"timestamp\":\"t\",\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{{\"id\":\"x\",{meta}}}}}\n"),
+            );
+            append(&p, "{\"timestamp\":\"t\",\"ordinal\":1,\"type\":\"response_item\",\"payload\":{\"thread_source\":\"tui_side_chat\"}}\n");
+            p
+        };
+        let mut tr = Transcript {
+            main_path: rollout("a.jsonl", r#""source":"cli","thread_source":"user""#),
+            ..Transcript::new(Format::Codex)
+        };
+        assert!(tr.moved_to(&rollout("new.jsonl", r#""source":"cli","thread_source":"user""#)));
+        assert!(tr.moved_to(&rollout("fork.jsonl", r#""source":"cli","thread_source":"user","forked_from_id":"a""#)));
+        assert!(!tr.moved_to(&rollout("review.jsonl", r#""source":{"subagent":"review"},"thread_source":"subagent""#)));
+        assert!(!tr.moved_to(&rollout("side.jsonl", r#""source":"cli","thread_source":"tui_side_chat","forked_from_id":"a""#)));
+        // 读不了、旧版没写的：照钩子说的
+        assert!(tr.moved_to(&path::join(&tmp.0, "gone.jsonl")) && tr.moved_to(&rollout("old.jsonl", r#""source":"cli""#)));
+    }
+
+    /// agy 退回去（/rewind）以后步号从头数：那是另外几步，照样进记录；同一步写了两次的只收一次
+    #[test]
+    fn steps_after_a_rewind_are_new_ones() {
+        let tmp = Tmp::new("rewind");
+        let main = path::join(&tmp.0, "t.jsonl");
+        let first = step(0, 1, "USER_INPUT", "头一句") + &step(1, 2, "PLANNER_RESPONSE", "好");
+        append(&main, &(first.clone() + &first));
+        let (mut tr, mut rec) = (Transcript::new(Format::Agy), Record::default());
+        assert!(tr.sync(Some(&main), &mut rec));
+        assert_eq!(all(&rec), "【用户】\n头一句\n\n【Gemini】\n好\n\n");
+        append(&main, &(step(0, 9, "USER_INPUT", "换个说法") + &step(1, 10, "PLANNER_RESPONSE", "重新做了")));
+        assert!(tr.sync(None, &mut rec));
+        assert!(all(&rec).ends_with("【用户】\n换个说法\n\n【Gemini】\n重新做了\n\n"), "{}", all(&rec));
     }
 
     #[test]
