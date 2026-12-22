@@ -189,7 +189,16 @@ VER=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$CCA")
 GF="$CCA_SECT_RUN/guifx"   # cca 的真实输出（_gui hello / state / live、--json、事件、提问）存在这里：10h.app 交给 App 的契约测试解码
 S1=sk-test-AAAA1111; S2=sk-test-BBBB2222; S3=sk-test-CCCC3333   # 第三方 API 账号的 key
 R1=sk-ant-api03-REFtest0123456789abcdWXYZ; R2=sk-ant-api03-REFtest9876543210zyxwQRST   # 官方账号记下备查的 key
-gone() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$1" >/dev/null || return 0; sleep 0.2; done; return 1; }   # 进程都退出了
+ours() {   # ours 模式：命令行对得上、是这一份沙箱的进程号。各节、suite 同时跑，别的沙箱里也有命令行一模一样的（mail-watch alice@example.com）：
+	# 环境变量里的 HOME 在别处、命令行里写着别的沙箱的不算。系统自带的程序（/bin/sh）看不到环境变量：两样都没有的照旧算，宁可多等也不让检查空过
+	local p e
+	for p in $(pgrep -f -- "$1"); do
+		e=$(ps -Eww -o command= -p "$p" 2>/dev/null)
+		case "$e" in "") continue ;; *"$T/"*) ;; *" HOME="*|*/cca-test.*|*/cca-suite.*) continue ;; esac
+		echo "$p"
+	done
+}
+gone() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(ours "$1")" ] || return 0; sleep 0.2; done; return 1; }   # 进程都退出了（只看这一份沙箱的）
 fpof() { printf '%s' "$1" | shasum -a 256 | cut -c1-16; }   # 节点的摘要（node_fp）：类型|服务器|端口|TLS 域名
 FPA=$(fpof 'ss|192.0.2.1|8388|'); FPB=$(fpof 'ss|192.0.2.2|8388|'); FPD=$(fpof 'ss|192.0.2.4|8388|')
 ln -sf /usr/share/zoneinfo/Asia/Taipei "$T/localtime.tpe"
@@ -2546,7 +2555,7 @@ printf 'working\nidle\nworking\nidle task\nidle sub\nidle queued\ntool_use ask\n
 ( run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
 sl_bg=$!; sl_wait "[Antigravity 做完了]" osascript.log; agy_w1=$(grep -c "^AGY-STATUSLINE rc=0 out=$" agy.log)
 rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; rc=$?; gone "agy-turn-wait $(basename "$AGD") "
-ok "agy 的通知（等一会儿再推）：停下以后又干活了、停下时后台还有任务 / 子代理 / 排着的消息、确认框很快没了都不推，最后停下的那一次到点时会话还开着，推「做完了」；状态栏的命令不等那个进程" '[ $rc -eq 3 ] && [ "$agy_w1" = 9 ] && grep -qxF -- "$agy_done" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ] && ! pgrep -f "agy-turn-wait $(basename "$AGD") " >/dev/null'
+ok "agy 的通知（等一会儿再推）：停下以后又干活了、停下时后台还有任务 / 子代理 / 排着的消息、确认框很快没了都不推，最后停下的那一次到点时会话还开着，推「做完了」；状态栏的命令不等那个进程" '[ $rc -eq 3 ] && [ "$agy_w1" = 9 ] && grep -qxF -- "$agy_done" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ] && gone "agy-turn-wait $(basename "$AGD") "'
 printf 'working\ntool_use ask\n' > "$T/agy_states"; : > osascript.log; touch "$T/hold_after"
 ( run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
 sl_bg=$!; sl_wait "[Antigravity 在等你]" osascript.log; rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; rc=$?; gone "agy-turn-wait $(basename "$AGD") "
@@ -2571,7 +2580,7 @@ printf 'working\nidle\n' > "$T/agy_states"; : > osascript.log; : > agy.log
 run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
 agy_due="j[\"due\"] == \"done\" and j[\"mark\"] == 1"
 agy_run=$(sed -n 's/^AGY-STATUSLINE-CMD .* _agy-statusline [^ ]* \([0-9a-f]\{16\}\)$/\1/p' agy.log | tail -n 1); gone "agy-turn-wait $(basename "$AGD") "; sleep 0.5
-ok "agy 的通知（等一会儿再推）：到点时会话已经结束了（agy 做完就退出了，这次会话的登记删了）不推「做完了」" '[ $rc -eq 3 ] && [ -n "$agy_run" ] && "$TESTBIN" check -f "j=$AGD/agy-turns/$agy_run" "$agy_due" && [ ! -s osascript.log ] && ! ls "$AGD"/cli-*.json >/dev/null 2>&1 && ! pgrep -f "agy-turn-wait $(basename "$AGD") " >/dev/null'
+ok "agy 的通知（等一会儿再推）：到点时会话已经结束了（agy 做完就退出了，这次会话的登记删了）不推「做完了」" '[ $rc -eq 3 ] && [ -n "$agy_run" ] && "$TESTBIN" check -f "j=$AGD/agy-turns/$agy_run" "$agy_due" && [ ! -s osascript.log ] && ! ls "$AGD"/cli-*.json >/dev/null 2>&1 && gone "agy-turn-wait $(basename "$AGD") "'
 printf 'working\ntool_use ask\n' > "$T/agy_states"; : > osascript.log; : > agy.log; agy_due="j[\"due\"] == \"ask\" and j[\"mark\"] == 1"
 run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
 agy_run=$(sed -n 's/^AGY-STATUSLINE-CMD .* _agy-statusline [^ ]* \([0-9a-f]\{16\}\)$/\1/p' agy.log | tail -n 1); gone "agy-turn-wait $(basename "$AGD") "; sleep 0.5
@@ -4408,7 +4417,7 @@ bs_rev() { "$TESTBIN" val -f "j=$AD/browser.json" 'j.get("cloud", {}).get("rev",
 bs_jar() { run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"sessionKey","value":"'"$1"'","domain":".claude.ai","path":"/","expires":-1,"httpOnly":true,"secure":true}]'; }
 bs_quit() {   # bs_quit 进程号：退出浏览器，等在后台存的那个也走完
 	[ -z "$1" ] || kill -TERM "$1" 2>/dev/null
-	local i; for i in $(seq 1 150); do kill -0 "$1" 2>/dev/null || /usr/bin/pgrep -f "_browser-sync claude alice@example.com|browser-sync store alice@example.com" >/dev/null || return 0; sleep 0.1; done
+	local i; for i in $(seq 1 150); do kill -0 "$1" 2>/dev/null || [ -n "$(ours "_browser-sync claude alice@example.com|browser-sync store alice@example.com")" ] || return 0; sleep 0.1; done
 }
 r0=$(bs_rev); run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; P=$(bs_pid)
 run "${CSE[@]}" cca web alice >/dev/null 2>&1 </dev/null; sleep 0.5; n_w=$(/usr/bin/pgrep -f "sh-dock-wait --every 3600 $P " | wc -l | tr -d ' ')
