@@ -289,17 +289,18 @@ pub fn record(m: &Mac, email: &str) -> Value {
 }
 
 /// 4.1.0 的测试版里，没进 Team 的账号也用独立浏览器：这台早就拿它打开过这个账号
-fn opened_before(m: &Mac, email: &str, tag: &str) {
+pub fn opened_before(m: &Mac, email: &str, tag: &str) {
     assert_eq!(prepare(m, email).code, 0);
     fill(&m.live(email), tag);
     fsx::write(m.live(email).join("cca-kernel-state.json"), r#"{"kernel_id": "cca-chromium"}"#);
 }
 
-/// 把这台的记录换成 4.1.0-beta.3 及以前的样子：没有策略的版本、带着默认噪声（打开浏览器时才就地升级）
-fn legacy(m: &Mac, email: &str) {
+/// 把这台的记录换成 4.1.0-beta.3 及以前的样子：没有策略的版本、带着默认噪声，用的是一款机型（打开浏览器时才就地升级）
+pub fn legacy(m: &Mac, email: &str) {
     let mut rec = record(m, email);
     let fp = rec.as_obj_mut().and_then(|r| r.get_mut("fingerprint")).and_then(Value::as_obj_mut).expect("有指纹");
     fp.remove("fp_v");
+    fp.remove("hardware_mode");
     for k in NOISE {
         fp.insert(k, true);
     }
@@ -709,8 +710,8 @@ fn the_teams_config_follows_the_account(t: &mut Ctx) {
     assert!(mine["canvas_noise"].bool(), "{mine}");
     for m in [&admin, &member] {
         let fp = record(m, ALICE)["fingerprint"].clone();
-        let clean = fp["fp_v"].i64() == 2 && fp["anti_tamper_mode"].bool() && !NOISE.iter().any(|k| fp[*k].bool());
-        assert!(clean, "旧的默认噪声不跟着配置走：{fp}");
+        let clean = fp["fp_v"].i64() == 3 && fp["anti_tamper_mode"].bool() && !NOISE.iter().any(|k| fp[*k].bool());
+        assert!(clean && fp["hardware_mode"].str() == "host", "旧的默认噪声不跟着配置走，改用每台的真实硬件：{fp}");
     }
     let again = prepare(&admin, ALICE);
     assert!(again.code == 0 && !again.err.contains("已换上"), "管理员自己的还是那一台电脑，没什么要说的：{again:?}");
@@ -936,11 +937,12 @@ fn the_kernel_opens_only_what_the_gateway_signed(t: &mut Ctx) {
     assert!(why.contains("这个账号"), "只换这台的也一样：{why}");
     assert_eq!((peek(&m, ALICE)[0].as_str(), record(&m, ALICE)["fingerprint"] == used["fingerprint"]), ("synced", true));
     assert_eq!(prepare(&m, ALICE).code, 0);
-    // 只换系统不用另外要：授权管的是机型那些
+    // 只换系统不用另外要：授权管的是机型那些（这台读不出自己的硬件，网站看到的是留着的那一款：指定成它、换个系统；真实硬件的系统是每台自己的）
     let now = used["fingerprint"]["os_version"].str().to_string();
-    let fits = lines(&m.run(&["models", used["fingerprint"]["hardware_tier_id"].str()], ""));
+    let tier = used["fingerprint"]["hardware_tier_id"].str();
+    let fits = lines(&m.run(&["models", tier], ""));
     let to = fits.iter().find(|v| **v != now).expect("另一个装得上的系统");
-    assert_eq!(lines(&helper(&m, &["team-browser-config", &tid, "pick", alice, "-", to], ""))[3], "3");
+    assert_eq!(lines(&helper(&m, &["team-browser-config", &tid, "pick", alice, tier, to], ""))[3], "3");
     assert!(prepare(&m, ALICE).code == 0 && spec::identity_open(&identity(&m, ALICE), &gw.pubkey).is_ok());
     assert_eq!(identity(&m, ALICE)["platform_version"].str(), to);
 

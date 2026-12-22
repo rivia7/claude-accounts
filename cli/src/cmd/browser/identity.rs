@@ -1,9 +1,9 @@
 //! `CCA-Chromium` 指纹身份与目录引擎（对齐 `cca-browser` 的 `catalog.py`、`consistency.py`、`launcher.py`、`backup_transfer.py`）：
 //! - 按需读取内置的 `fingerprint_catalog.json`（M1~M6 Apple Silicon 硬件档位、macOS 15/26/27 系统版本池、主流 Chrome 四段版本权重池），
 //!   并无损合并 `~/.cca/kernels/cca-chromium/fingerprint_catalog.json` 热更新目录（不在启动路径上加载）。
-//! - 新建账号资料（或旧资料首次升级）时在 `browser.json` 固定 `fingerprint`（`seed` + Apple Silicon 硬件档位；默认不注入破坏标准
-//!   Web API 确定性行为的 Canvas / Audio / DOMRect / 字体噪声，启用干净隔离的 `anti_tamper_mode`），改别名、换节点、本机备份恢复
-//!   和跨 Mac 导出导入都跟着这份资料走。
+//! - 新建账号资料（或旧资料首次升级）时在 `browser.json` 固定 `fingerprint`（`seed` + 用这台 Mac 的真实硬件（`hardware_mode` 是
+//!   [`HOST`]，过验证）或者指定的一款 Apple Silicon 机型；默认不注入破坏标准 Web API 确定性行为的 Canvas / Audio / DOMRect / 字体噪声，
+//!   启用干净隔离的 `anti_tamper_mode`），改别名、换节点、本机备份恢复和跨 Mac 导出导入都跟着这份资料走。
 //! - 每次冷启动 `CCA-Chromium` 前写 `<chrome>/cca-identity.json`（`0600`）：0ms C++ 单例读取，自动对齐账号出口的公网 IP（WebRTC）、
 //!   确定性城市级经纬度偏移与原生标题栏账号标识；仅在开启「时区跟出口」且拿到有效出口时区时才一并对齐时区与出口国家语言，关闭时不强行
 //!   改写浏览器语言。
@@ -24,8 +24,23 @@ use std::os::unix::fs::MetadataExt;
 
 const BUILTIN_CATALOG_JSON: &str = include_str!("fingerprint_catalog.json");
 
-/// 默认指纹策略版本：`2` 起采用不破坏标准 Web API 行为的干净隔离配置（默认开启 `anti_tamper_mode`，关闭 Canvas / Audio / DOMRect / 字体噪声）
-pub const FINGERPRINT_POLICY_VERSION: i64 = 2;
+/// 默认指纹策略版本：`2` 起采用不破坏标准 Web API 行为的干净隔离配置（默认开启 `anti_tamper_mode`，关闭 Canvas / Audio / DOMRect / 字体噪声）；
+/// `3` 起默认用这台 Mac 的真实硬件（[`HOST`]，过验证：维护者 2026-12-22 定的，已经在用的也换，[`upgrade_policy`]）
+pub const FINGERPRINT_POLICY_VERSION: i64 = 3;
+
+/// 配置的 `hardware_mode` 是它的：网站看到的是这台 Mac 的真实硬件和系统（过验证，和这台 Mac 上的 Chrome 一样），机型那几项留着给旧版
+/// cca 用、读不出这台的硬件时也照它们。别的（`tier`、没写的）是配置里写着的那一款机型
+pub const HOST: &str = "host";
+
+/// 这份配置说的是不是用真实硬件（[`HOST`]）
+pub fn is_host(fp: &Dict) -> bool {
+    fp.str("hardware_mode").as_deref() == Some(HOST)
+}
+
+/// 用真实硬件的配置在这台 Mac 上是什么样：这台的硬件。不用的、读不出来的是 None（照配置里写着的那一款机型）
+pub fn host_of(fp: &Dict) -> Option<super::host::Host> {
+    is_host(fp).then(super::host::host).flatten()
+}
 
 /// 内核升级/切换时清理的二进制编译缓存目录（保留所有登录态和站点存储）
 const KERNEL_UPGRADE_SCRUB_CACHE_DIRS: &[&str] =
@@ -313,7 +328,8 @@ pub fn settle_hardware(fp: &Dict) -> bool {
     fit_hardware(fp, &tier)
 }
 
-/// 按权重随机抽取一个 macOS Apple Silicon 硬件档位，生成账号固定的 `fingerprint` 配置（写进 `browser.json`）
+/// 新的一份账号固定的 `fingerprint` 配置（写进 `browser.json`）：用这台 Mac 的真实硬件（[`HOST`]）。机型照旧按权重抽一款写着：
+/// 旧版的 cca、读不出这台的硬件时照它，指定机型时在它上面换
 pub fn sample_apple_silicon_fingerprint() -> Dict {
     let cat = load_effective_catalog();
     // 只在能选的那几款（Geekbench 单核排行前 50）里抽
@@ -401,6 +417,7 @@ pub fn sample_apple_silicon_fingerprint() -> Dict {
         "webgl_spoof" => true,
         "anti_tamper_mode" => true,
         "version_policy" => "follow_kernel",
+        "hardware_mode" => HOST,
     };
     if let Some(m) = ram {
         fp.set("memory_gb", m);
@@ -437,26 +454,47 @@ pub fn apply_tier(fp: &Dict, tier: &Dict) {
     fit_hardware(fp, tier);
 }
 
-/// 旧版（`fp_v < 2`，没写的算 1）的默认噪声配置就地升级为干净隔离策略；种子、机型不动。配置的同步打包、比较以前也照它规整（config.rs）
-pub fn upgrade_policy(fp: &Dict) {
-    if fp.get("fp_v").and_then(|v| v.as_int()).unwrap_or(1) >= FINGERPRINT_POLICY_VERSION {
+fn policy_version(fp: &Dict) -> i64 {
+    fp.get("fp_v").and_then(|v| v.as_int()).unwrap_or(1)
+}
+
+/// 旧版的配置就地升级成现在的策略（种子、机型不动），返回改了没有。配置的同步打包、比较以前也照它规整（config.rs）：
+/// - `fp_v < 2`（没写的算 1）：默认噪声关掉，开干净隔离的 `anti_tamper_mode`（[`upgrade_noise`]）
+/// - `fp_v < 3`：改用这台 Mac 的真实硬件（[`HOST`]）。原来那一款机型留着：旧版的 cca 照它，读不出这台的硬件时也照它
+///
+/// 网站看到的变了，验授权的内核要另一份授权：打开浏览器时经 session.rs 的 `Prepared::Refit`，要到了才换，没要到的照原来的打开
+pub fn upgrade_policy(fp: &Dict) -> bool {
+    if policy_version(fp) >= FINGERPRINT_POLICY_VERSION {
+        return false;
+    }
+    upgrade_noise(fp);
+    fp.set("hardware_mode", HOST);
+    fp.set("fp_v", FINGERPRINT_POLICY_VERSION);
+    true
+}
+
+/// 第 2 版的那一步：旧版（`fp_v < 2`）的默认噪声配置就地升级为干净隔离策略（读记录、导入时就换：那么旧的还没有授权）
+pub fn upgrade_noise(fp: &Dict) {
+    if policy_version(fp) >= 2 {
         return;
     }
-    fp.set("fp_v", FINGERPRINT_POLICY_VERSION);
+    fp.set("fp_v", 2);
     for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
         fp.set(k, false);
     }
     fp.set("anti_tamper_mode", true);
 }
 
-/// 校验导入或磁盘上已有的 `fingerprint` 字典：有效就保留（补齐缺省值，并将旧版 `fp_v < 2` 的默认噪声配置升级为干净隔离策略），无效返回 None
+/// 校验导入或磁盘上已有的 `fingerprint` 字典：有效就保留（补齐缺省值，并将旧版 `fp_v < 2` 的默认噪声配置升级为干净隔离策略），无效返回 None。
+/// 换成真实硬件（第 3 版）不在这里：打开时经 `Prepared::Refit`，先要到授权
 pub fn valid_fingerprint(d: &Dict) -> Option<Dict> {
     let seed = d.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0)?;
     let d = d.copy();
-    upgrade_policy(&d);
+    upgrade_noise(&d);
     let out = sample_apple_silicon_fingerprint();
     out.set("os_version", ""); // 原来没写定的还是没写定：补上的是新抽的那一份的，和这份配置没关系
     out.pop("memory_gb"); // 内存也是：以前的没写（照机型补，settle_hardware）
+    out.pop("hardware_mode"); // 没写的是 4.1.5 及以前的：照写着的那一款机型，换成真实硬件经 upgrade_policy
     for (k, v) in d.items() {
         out.set(k, v);
     }
@@ -466,9 +504,13 @@ pub fn valid_fingerprint(d: &Dict) -> Option<Dict> {
     Some(out)
 }
 
-/// 从记录里给给人看的硬件摘要（如 `"Apple M4"`）
+/// 从记录里给给人看的硬件摘要（如 `"Apple M4"`）：照打开时网站会看到的（第 3 版以前的会换成真实硬件，[`upgrade_policy`]）
 pub fn chip_of(rec: &Dict) -> Option<String> {
-    let fp = rec.dict("fingerprint")?;
+    let fp = rec.dict("fingerprint")?.copy();
+    upgrade_policy(&fp);
+    if let Some(h) = host_of(&fp) {
+        return Some(h.chip);
+    }
     if let Some(c) = fp.str("chip").filter(|s| !s.trim().is_empty()) {
         return Some(c.trim().to_string());
     }
@@ -760,6 +802,7 @@ pub fn derive_profile_coordinates(base_lat: f64, base_lon: f64, seed: u64) -> (f
 /// 冷启动要交给 bash 的参数（由 `cca-identity.json` 写出）
 pub struct LaunchIdentity {
     pub identity_file: String,
+    /// `宽,高`；用真实硬件的是空的（不指定：Chrome 照这台 Mac 的屏幕、上次的窗口自己定）
     pub window_size: String,
     pub primary_lang: String,
     pub accept_lang: String,
@@ -777,13 +820,15 @@ fn account_exit_geo(key: &str) -> (String, String) {
 
 /// 配置里网站看得到、每次打开都一样的那些：授权管的就是它们（license.rs 的 `fixed_text` 照这里的先后、写法算摘要）。
 /// **先后、键名、取值的写法定了就不改**：改了，每个账号都要再向网关要一次授权。系统和 Chrome 的小版本、时区、语言、出口 IP、经纬度会跟着时间和
-/// 出口变，不在里面
+/// 出口变，不在里面。用真实硬件的是另一种样子（[`host_fixed`]）
 pub fn fixed_part(fp: &Dict) -> Dict {
+    if let Some(h) = host_of(fp) {
+        return host_fixed(fp, &h);
+    }
     let int = |k: &str, d: i64| fp.get(k).and_then(|v| v.as_int()).unwrap_or(d);
     let os_plat = fp.str("os").map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "macos".into());
     let mac = os_plat == "macos";
-    let brand =
-        fp.str("brand").filter(|s| !s.is_empty() && &**s != "Firefox").map(|s| s.to_string()).unwrap_or_else(|| "Chrome".into());
+    let brand = brand_of(fp);
     let (screen_w, screen_h) = (int("screen_width", 1512).max(900), int("screen_height", 982).max(640));
     let anti_tamper = fp.get("anti_tamper_mode").is_none_or(|v| v.truthy());
     let webgl_spoof = fp.get("webgl_spoof").is_none_or(|v| v.truthy());
@@ -825,6 +870,36 @@ pub fn fixed_part(fp: &Dict) -> Dict {
     out
 }
 
+fn brand_of(fp: &Dict) -> String {
+    fp.str("brand").filter(|s| !s.is_empty() && &**s != "Firefox").map(|s| s.to_string()).unwrap_or_else(|| "Chrome".into())
+}
+
+/// 用真实硬件（[`HOST`]）的那一段原文：核数、网页读到的内存、硬盘照这台 Mac 的写；屏幕、像素比、色深、显卡不写、也不伪装显卡（内核照这台
+/// Mac 自己的报），系统的版本每次打开时照这台的写（不在授权里：升级系统不用重新要）。所以一份配置在每台 Mac 上各是一段原文、各要一份授权。
+/// 和 [`fixed_part`] 一样，**先后、键名、取值的写法定了就不改**
+pub fn host_fixed(fp: &Dict, h: &super::host::Host) -> Dict {
+    let anti_tamper = fp.get("anti_tamper_mode").is_none_or(|v| v.truthy());
+    dict! {
+        "seed" => fp.get("seed").and_then(|v| v.as_int()).filter(|s| *s > 0).unwrap_or(123_456_789),
+        "platform" => "macos",
+        "brand" => brand_of(fp).as_str(),
+        "hardware_concurrency" => h.cores.clamp(2, 64),
+        "device_memory" => device_memory_for(h.memory_gb),
+        "storage_quota_gb" => h.disk_gb.max(64),
+        "canvas_noise" => !anti_tamper && fp.truthy("canvas_noise"),
+        "audio_noise" => !anti_tamper && fp.truthy("audio_noise"),
+        "client_rects_noise" => !anti_tamper && fp.truthy("client_rects_noise"),
+        "fonts_noise" => !anti_tamper && fp.truthy("fonts_noise"),
+        "webgl_spoof" => false,
+        "anti_tamper_mode" => anti_tamper,
+    }
+}
+
+/// 网站看到的 macOS 版本：用真实硬件的是这台 Mac 的，别的照配置（[`os_version_of`]）
+pub fn os_shown(fp: &Dict) -> String {
+    host_of(fp).map_or_else(|| os_version_of(fp), |h| h.os)
+}
+
 /// 组装并落盘 `<profile_dir>/cca-identity.json`（`0600`），返回冷启动参数。
 /// `follow_exit_tz` 为真（即「时区跟出口」开启且拿到有效出口时区）且已知出口国家时才同步对齐浏览器语言；关闭时不强制改写浏览器语言。
 /// license：授权管的那段原文和授权（license.rs）。平铺着的那几项照旧写：不验授权的旧内核读它们，验授权的只认原文里的
@@ -852,7 +927,8 @@ pub fn write_launch_identity(
         select_deterministic_browser_version(kernel_cr_ver, seed)
     };
 
-    let effective_os_ver = os_version_of(fp);
+    let host = host_of(fp);
+    let effective_os_ver = os_shown(fp);
     let (exit_ip, exit_cc) = account_exit_geo(key);
     let (langs, primary_lang, accept_lang) = if follow_exit_tz && !exit_cc.is_empty() {
         let l = languages_for_country(&exit_cc);
@@ -896,14 +972,19 @@ pub fn write_launch_identity(
         identity.set("license", lic);
     }
 
-    let avail_h = screen_h - if os_plat == "macos" { 92 } else { 48 };
-    let win_w = 900.max(screen_w.min(1600) - (splitmix64(seed, 0x501) % 48) as i64);
-    let win_h = 620.max(avail_h.clamp(640, 980) - (splitmix64(seed, 0x502) % 36) as i64);
+    let window_size = if host.is_some() {
+        String::new()
+    } else {
+        let avail_h = screen_h - if os_plat == "macos" { 92 } else { 48 };
+        let win_w = 900.max(screen_w.min(1600) - (splitmix64(seed, 0x501) % 48) as i64);
+        let win_h = 620.max(avail_h.clamp(640, 980) - (splitmix64(seed, 0x502) % 36) as i64);
+        format!("{win_w},{win_h}")
+    };
 
     let identity_file = path::join(profile_dir, "cca-identity.json");
     save_json(&identity_file, &V::Dict(identity), Some(0o600), false)?;
 
-    Ok(LaunchIdentity { identity_file, window_size: format!("{win_w},{win_h}"), primary_lang, accept_lang })
+    Ok(LaunchIdentity { identity_file, window_size, primary_lang, accept_lang })
 }
 
 #[cfg(test)]
@@ -943,7 +1024,8 @@ mod tests {
         let upgraded = valid_fingerprint(&legacy_fp).expect("合法旧指纹");
         assert_eq!(upgraded.get("seed").and_then(|v| v.as_int()), Some(987_654_321));
         assert_eq!(upgraded.str("chip").as_deref(), Some("Apple M3 Max"));
-        assert_eq!(upgraded.get("fp_v").and_then(|v| v.as_int()), Some(FINGERPRINT_POLICY_VERSION));
+        // 噪声当场关掉；换成真实硬件（第 3 版）要另一份授权，打开时经 Refit 才换
+        assert_eq!((upgraded.get("fp_v").and_then(|v| v.as_int()), is_host(&upgraded)), (Some(2), false));
         assert_eq!(upgraded.get("anti_tamper_mode").and_then(|v| v.as_bool()), Some(true));
         for k in ["canvas_noise", "audio_noise", "client_rects_noise", "fonts_noise"] {
             assert_eq!(upgraded.get(k).and_then(|v| v.as_bool()), Some(false), "旧记录 {k} 自动关闭");
@@ -968,6 +1050,83 @@ mod tests {
             .filter_map(|v| v.as_dict())
             .filter(|d| d.str("os").as_deref() == Some("macos"))
             .collect()
+    }
+
+    use crate::cmd::browser::host::tests::{mini, with_host};
+    use crate::cmd::browser::host::Host;
+
+    #[test]
+    fn new_configs_use_this_macs_own_hardware() {
+        let fp = sample_apple_silicon_fingerprint();
+        assert!(is_host(&fp) && int(&fp, "fp_v") == 3, "{}", V::Dict(fp.clone()).py_repr());
+        let fixed = with_host(Some(mini()), || fixed_part(&fp));
+        // 授权管的那一段：核数、网页读到的内存、硬盘照这台 Mac 的；屏幕、显卡不写（内核报这台自己的），不伪装显卡
+        let keys: Vec<String> = fixed.keys().iter().map(|k| k.to_string()).collect();
+        assert_eq!(
+            keys,
+            [
+                "seed",
+                "platform",
+                "brand",
+                "hardware_concurrency",
+                "device_memory",
+                "storage_quota_gb",
+                "canvas_noise",
+                "audio_noise",
+                "client_rects_noise",
+                "fonts_noise",
+                "webgl_spoof",
+                "anti_tamper_mode"
+            ]
+        );
+        let at = |k: &str| fixed.at(k).py_repr();
+        assert_eq!(
+            ["hardware_concurrency", "device_memory", "storage_quota_gb", "webgl_spoof", "anti_tamper_mode", "platform"].map(at),
+            ["14", "16", "994", "False", "True", "'macos'"]
+        );
+        assert_eq!(with_host(Some(mini()), || os_shown(&fp)), "26.7.4", "网站看到的系统是这台的");
+        assert_eq!(with_host(Some(mini()), || chip_of(&dict! { "fingerprint" => fp.clone() })), Some("Apple M4 Pro".into()));
+        // 换了一台 Mac：原文跟着变（每台 Mac 各要一份授权）；系统的版本不在里面
+        let other = Host { chip: "Apple M3".into(), cores: 8, memory_gb: 8, disk_gb: 245, os: "26.6.2".into() };
+        let there = with_host(Some(other.clone()), || fixed_part(&fp));
+        assert_eq!(["hardware_concurrency", "device_memory", "storage_quota_gb"].map(|k| there.at(k).py_repr()), ["8", "8", "245"]);
+        let newer = Host { os: "27.4.0".into(), ..mini() };
+        assert!(V::Dict(with_host(Some(newer), || fixed_part(&fp))).py_eq(&V::Dict(fixed.clone())), "只升级了系统：授权不变");
+        // 读不出这台的硬件：照留着的那一款机型（和 4.1.5 及以前一样的样子）
+        let tier = fp.copy();
+        tier.set("hardware_mode", "tier");
+        let fallback = with_host(None, || fixed_part(&fp));
+        assert!(fallback.has("screen_width") && V::Dict(fallback).py_eq(&V::Dict(with_host(Some(other), || fixed_part(&tier)))));
+    }
+
+    #[test]
+    fn configs_from_before_move_to_the_real_hardware() {
+        let fp = sample_apple_silicon_fingerprint();
+        fp.pop("hardware_mode");
+        fp.set("fp_v", 2);
+        let tier_fixed = with_host(Some(mini()), || fixed_part(&fp));
+        assert!(tier_fixed.has("screen_width") && tier_fixed.truthy("webgl_spoof"), "4.1.5 及以前的：一款机型的样子");
+        // 读记录时不换（换了要另一份授权：打开时经 Refit 先要到）；升级策略时换成真实硬件，机型那几项留着
+        let read = valid_fingerprint(&fp).expect("有种子");
+        assert!(!is_host(&read) && int(&read, "fp_v") == 2);
+        let up = fp.copy();
+        assert!(upgrade_policy(&up) && is_host(&up) && int(&up, "fp_v") == 3);
+        for k in ["hardware_tier_id", "chip", "screen_width", "webgl_renderer", "os_version", "memory_gb"] {
+            assert!(up.at(k).py_eq(&fp.at(k)), "{k} 留着");
+        }
+        assert!(!upgrade_policy(&up), "升级过的不再升级");
+        let fixed = with_host(Some(mini()), || fixed_part(&up));
+        assert!(!fixed.has("screen_width") && !V::Dict(fixed).py_eq(&V::Dict(tier_fixed)), "网站看到的变了：要另一份授权");
+        // 自己选了一款机型的（第 3 版的 tier）不再换
+        let picked = up.copy();
+        picked.set("hardware_mode", "tier");
+        assert!(!upgrade_policy(&picked) && !is_host(&picked));
+        // 4.1.0-beta.3 以前的：噪声关掉，也换成真实硬件
+        let v1 = fp.copy();
+        v1.pop("fp_v");
+        v1.set("canvas_noise", true);
+        v1.set("anti_tamper_mode", false);
+        assert!(upgrade_policy(&v1) && is_host(&v1) && !v1.truthy("canvas_noise") && v1.truthy("anti_tamper_mode"));
     }
 
     #[test]

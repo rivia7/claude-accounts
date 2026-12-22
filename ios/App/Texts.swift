@@ -963,7 +963,7 @@ enum Texts {
         case "pending": return "\(who)换了新的一版\(theirs)，下次打开时换上"
         case "differs": return "网站看到的电脑，和\(who)定的不一样\(theirs)"
         case "first": return "\(who)定的，第一次打开时用这一份"
-        default: return "网站看到的电脑：定下来以后一直是这一台"
+        default: return b.real ? "过验证：网站看到的是电脑自己的真实硬件，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
         }
     }
 
@@ -972,10 +972,14 @@ enum Texts {
     static let browserPickTitle = "机型和系统"
     static let browserPickModel = "机型"
     static let browserPickSystem = "系统"
+    /// 「机型」的第一项：用电脑自己的真实硬件（HostMacs.hostID，过验证；系统就是那台的，不另外选）
+    static let browserPickHost = "真实硬件（过验证）"
 
-    /// 那一页下面的说明：换了会怎样（和电脑上的 cca 问的时候说的一样）、改的是哪几台的；team：这个账号是哪个 Team 给的
-    static func browserPickNote(_ p: AccountBrowser.Pick, machine: String, team: String?) -> String {
-        "网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。\n"
+    /// 那一页下面的说明：换了会怎样（和电脑上的 cca 问的时候说的一样）、改的是哪几台的；team：这个账号是哪个 Team 给的；host：那台电脑的真实硬件
+    /// （HostMacs.host：能选它时先说它）
+    static func browserPickNote(_ p: AccountBrowser.Pick, machine: String, team: String?, host: String? = nil) -> String {
+        (host.map { "默认用每台电脑自己的真实硬件（过验证：网站看到的和那台电脑上的 Chrome 一样，最少被要求做人机验证；「\(machine)」的是 \($0)）；也能指定一款 Mac，" } ?? "")
+            + "网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。\n"
             + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")给它定的：拿到这个账号的电脑下次打开它的浏览器时都换上。" : "只换「\(machine)」上的。")
             + "点右上角的 ✓ 后电脑先问一遍。"
     }

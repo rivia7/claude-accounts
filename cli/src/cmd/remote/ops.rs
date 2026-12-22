@@ -96,7 +96,8 @@ enum ConfigTo {
     Team,
     /// 这台电脑自己原来的
     Own,
-    /// 指定机型、系统：能选的在账号的状态外面那一层的 browser_macs 里（config.rs 的 catalog_doc），不对的由 cca 说
+    /// 指定机型、系统：能选的在账号的状态外面那一层的 browser_macs 里（config.rs 的 catalog_doc），不对的由 cca 说。
+    /// 机型是 `host` 的是用那台 Mac 的真实硬件（过验证）：不带系统（os 是空的），系统就是那台自己的
     Set { model: String, os: String },
 }
 
@@ -333,10 +334,15 @@ impl Op {
                 let to = match val("b")?.as_str()? {
                     "team" => ConfigTo::Team,
                     "own" => ConfigTo::Own,
-                    "set" => ConfigTo::Set {
-                        model: d.str("m").filter(|m| crate::re!(r"[a-z0-9][a-z0-9-]{0,63}").fullmatch(m).is_some())?.to_string(),
-                        os: d.str("os").filter(|v| crate::re!(r"[0-9][0-9.]{0,15}").fullmatch(v).is_some())?.to_string(),
-                    },
+                    "set" => {
+                        let model =
+                            d.str("m").filter(|m| crate::re!(r"[a-z0-9][a-z0-9-]{0,63}").fullmatch(m).is_some())?.to_string();
+                        let os = match d.str("os") {
+                            None if model == crate::cmd::browser::identity::HOST => String::new(),
+                            os => os.filter(|v| crate::re!(r"[0-9][0-9.]{0,15}").fullmatch(v).is_some())?.to_string(),
+                        };
+                        ConfigTo::Set { model, os }
+                    }
                     _ => return None,
                 };
                 Op::BrowserConfig { account: account()??, to, granted }
@@ -656,7 +662,11 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
                 ConfigTo::Team => ("team".to_string(), vec!["team", &x.key]),
                 ConfigTo::Own => ("own".to_string(), vec!["own", &x.key]),
                 ConfigTo::Set { model, os } => {
-                    (format!("set:{model}:{os}"), vec!["set", &x.key, "--model", model.as_str(), "--macos", os.as_str()])
+                    let mut args = vec!["set", &x.key, "--model", model.as_str()];
+                    if !os.is_empty() {
+                        args.extend(["--macos", os.as_str()]);
+                    }
+                    (format!("set:{model}:{}", if os.is_empty() { "-" } else { os.as_str() }), args)
                 }
             };
             let grant = granted.then(|| format!("browser_config:{}:{scope}", acct_id(&x.key, x.tool).replace(',', "_")));
@@ -1427,6 +1437,16 @@ mod tests {
                 granted: false
             })
         );
+        // 真实硬件不带系统；别的机型要带
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set","m":"host","g":"browser_config"}}"#)),
+            Some(Op::BrowserConfig {
+                account: a.into(),
+                to: ConfigTo::Set { model: "host".into(), os: String::new() },
+                granted: true
+            })
+        );
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"set","m":"apple-m4-mbp14"}}"#)), None);
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"browser_kernel","a":"{a}","on":false}}"#)),
             Some(Op::BrowserKernel { account: a.into(), on: false })

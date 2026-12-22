@@ -838,7 +838,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `{default, choices, tools}`；给所有手机：账号页「模型检测」照它说阈值，能远程管理的在「⋯」里改它，fingerprint.md「阈值」；旧版的 cca 不给）、`session_limits`（4.0.22 起，官方账号的会话限制，PROTOCOL 2.2 的
   `config.session_limits` 原样：每一项 `{value, default, max, choices, window?}`；能远程管理的在「⋯」里改它，usage.md「命令行会话登记」；旧版的 cca 不给）、`reviewer`（新加的，并行评审请哪个账号，review.md：`{on: false}`，
   或者 `{on: true, tool}` 加上 `id`（这个配对看得到的账号：「一个账号」里的编号）、`hidden: true`（别的 Team 的、看不到的账号：只说有）、`gone: true`（不在账号表里了），看得到的账号另有 `model`、`effort`、`fast`、`default`、`choices`（PROTOCOL 2.2 的同名几项原样；4.1.0 及以前的 cca 没有这几项：手机只给换账号）；能远程管理的在「⋯」里换它；旧版的 cca 不给）、`reviewers`（新加的，三种工具的会话各请谁：`{"claude": …, "codex": …, "agy": …}`，每一份的样子和 `reviewer` 一样（`reviewer` 还是 Claude Code 的会话的那一份，给旧版的手机）；能远程管理的在「⋯」里分开换，MANAGE 的 `reviewer` 带 `t`；旧版的 cca 不给：手机只换得了 Claude Code 的）、`browser_macs`（4.1.0 起，账号的浏览器指定得了的机型和系统，browser.md「指定机型和系统」：
-  `{models: [{id, name, from}], systems: [旧的在前]}`，`from` 是这一款最早装得上 `systems` 里的第几个；只给能远程管理、又有账号带着 `browser.pick` 的手机：账号页的「机型和系统…」照它列；旧版的 cca 不给）、`browser_all`（4.1.1 起，只在是 `true` 时有：能一键备份、一起开关自动同步，browser.md「一键备份」；只给能远程管理、又有账号带着 `browser` 的手机：「所有账号的浏览器」那一页照它给）、`browser_now`（4.1.2 起，和 `browser_all` 一起有：备份、同步分开，那一页给「全部备份」「全部同步」两个按钮，MANAGE 的 `browser_sync_now`；没有的是一个「全部备份并同步」）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
+  `{models: [{id, name, from}], systems: [旧的在前], host?}`，`from` 是这一款最早装得上 `systems` 里的第几个，`host`（4.1.6 起）是那台电脑的真实硬件那一行（`Apple M4 Pro · 14 核 · macOS 26.7.4`，读不出时没有，browser.md「真实硬件」）：有它的第一项是「真实硬件（过验证）」，MANAGE 的 `m` 是 `host`、不带 `os`；只给能远程管理、又有账号带着 `browser.pick` 的手机：账号页的「机型和系统…」照它列；旧版的 cca 不给）、`browser_all`（4.1.1 起，只在是 `true` 时有：能一键备份、一起开关自动同步，browser.md「一键备份」；只给能远程管理、又有账号带着 `browser` 的手机：「所有账号的浏览器」那一页照它给）、`browser_now`（4.1.2 起，和 `browser_all` 一起有：备份、同步分开，那一页给「全部备份」「全部同步」两个按钮，MANAGE 的 `browser_sync_now`；没有的是一个「全部备份并同步」）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号
@@ -866,14 +866,14 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - `tz_diff`（4.1.0 起；和 `tz` 一起给，只在对不上时带：PROTOCOL 2.2 账号的 `exit_match` 是 `mismatch`）：`{t, muted?}`：`t` 是那句话（浏览器、App 的时区或者语言哪里和出口对不上，打开以前会不会问，isolation.md「打开前比对」），
     `muted`（只在是 true 时有）是在那台电脑上选过以后不再问。手机写在「时区跟出口」的开关下面（CcaRemoteKit 的 `AccountExitDiff`），开关拨了还没回话时不写
   - `browser`（4.0.27 起，`browser_of`；只给能远程管理的手机，只在这个账号能备份浏览器的资料时带：PROTOCOL 2.2 的 `can.browser`，macOS 上的官方账号）：
-    账号浏览器的资料（PROTOCOL 2.2 账号的 `browser`，browser.md），`{id?, made?, dev?, from?, used?, keep, backups: […], cloud?, chip?, need?, chrome?, hw?, cfg?, rev?, hwt?, own?, pick?, ker?, sync?}`：`id` 是资料的编号（16 个小写十六进制字符），`made`、`dev`
+    账号浏览器的资料（PROTOCOL 2.2 账号的 `browser`，browser.md），`{id?, made?, dev?, from?, used?, keep, backups: […], cloud?, chip?, need?, chrome?, hw?, real?, cfg?, rev?, hwt?, own?, pick?, ker?, sync?}`：`id` 是资料的编号（16 个小写十六进制字符），`made`、`dev`
     是建的时间和在哪台设备上建的（最多 64 个字），`from`（`{dev?, made?, at?}`）是从哪台 Mac 导入的、那边导出的时间、导入的时间，`used`（只在是 true 时有）是资料目录里有东西
     （手机照它灰掉「备份」），`keep` 是每个账号留几份；`backups` 最新的在前（最多 `BROWSER_BACKUPS`，8 个），每份 `{id, at, size, auto?}`：`id` 是备份的编号（`20261216-101500`，
     同一秒里再来是 `-2`……），`at` 是时间、`size` 是字节数，`auto` 是自动备份的原因（`restore`、`import`、`pull`、`migrate`）；`cloud` 是上次存到 Team 云端的时间、`chip` 是固定的芯片。
     新加的（4.1.0）：`need`（还差哪一步才打得开：`kernel`、`slot`，都好了不写；4.1.0-beta.4 的电脑还有 `service`；browser.md「安装引导」）、`chrome`（只在是 true 时有：没启用独立浏览器，用的是那台电脑上的 Google Chrome，`hw` 是「Google Chrome」，没有 `cfg` 那几项；browser.md「用哪个浏览器」）、
-    `hw`（网站看到的是什么样的电脑：「机型 · 芯片 · macOS 的版本」，4.1.0 的电脑不写版本；`cfg` 是 `first` 时就是 Team 定的那一份）、
+    `hw`（网站看到的是什么样的电脑：「机型 · 芯片 · macOS 的版本」，4.1.0 的电脑不写版本；`cfg` 是 `first` 时就是 Team 定的那一份）、`real`（4.1.6 起，只在是 true 时有：`hw` 说的是那台电脑自己的真实硬件，过验证；browser.md「真实硬件」）、
     `cfg`（和 Team 定的对得怎样：`synced`、`first`、`pending`、`differs`，Team 没定不写；browser.md「配置的同步」）、`rev`（Team 定到第几版）、`hwt`（Team 定的是什么样的，`first` 时不写）、`own`（只在是 true 时有：
-    电脑自己原来的还留着，能换回来）、`pick`（`{m?, os?, team?}`：能给它指定机型和系统，现在是哪一款、哪一版；`team` 只在是 true 时有：改的是 Team 给它定的那一份；能选什么在外层的 `browser_macs`；browser.md「指定机型和系统」）、
+    电脑自己原来的还留着，能换回来）、`pick`（`{m?, os?, team?}`：能给它指定机型和系统，现在是哪一款（用真实硬件的是 `host`）、哪一版；`team` 只在是 true 时有：改的是 Team 给它定的那一份；能选什么在外层的 `browser_macs`；browser.md「指定机型和系统」）、
     `ker`（`{v, auto, new?}`：下次打开用哪一版 CCA-Chromium、跟不跟着自动更新，`new` 是停在旧版的、电脑上已经有的更新的那一版；browser.md「内核的自动更新」）、
     `sync`（4.1.1 起，`{on, why?}`：在这台电脑上和云端自动同步没有，存得了云端的才有；`why` 是上次为什么没存上，去掉了邮箱、地址；browser.md「自动同步」）、`owner`（4.1.2 起，只在是 false 时有：别人建的 Team 给的，那台电脑只和云端同步，「全部备份」不算它；browser.md「备份和同步分开」）。`pick`、`ker`、`sync` 用 Google Chrome 的没有。
     手机的账号页照它画「浏览器」一节、「所有账号的浏览器」那一页，发远程管理的 `browser_backup`、`browser_restore`、`browser_config`、`browser_kernel`、`browser_sync`、`browser_backup_all`、`browser_sync_now`（launch.md「远程管理」）。没有邮箱、路径，不在少放的先后里（一个账号几百字节）

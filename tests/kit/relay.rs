@@ -1050,6 +1050,15 @@ case "$*" in
 	"browser config set alice(alice@example.com) --model apple-m6-mini-12c --macos 26.7.4")
 		ev '{"v":1,"ev":"fail","code":"browser_config_bad","message":"Mac mini (2026) · Apple M6 装不了 macOS 26.7.4：它最早的是 macOS 27.0.0"}'
 		exit 1 ;;
+	"browser config set alice(alice@example.com) --model host")
+		# 用那台 Mac 的真实硬件（过验证）：不带系统，范围是账号目录名:set:host:-
+		if [ -n "${CCA_GRANT:-}" ]; then
+			ev '{"v":1,"ev":"result","code":"browser_config","tool":"claude","key":"alice(alice@example.com)","message":"alice(alice@example.com) 的浏览器定成了 真实硬件 · Apple M4 · 10 核 · macOS 26.7.4，下次打开时换上"}'
+			exit 0
+		fi
+		ev '{"v":1,"ev":"consent","item":"browser_config","scope":"s","grant":"g","title":"指定 alice(alice@example.com) 的浏览器","question":"把 alice(alice@example.com) 的浏览器换成 真实硬件 · Apple M4 · 10 核 · macOS 26.7.4 吗？","detail":"现在是 MacBook Air (13-inch, 2025) · Apple M4 · 10 核 · 8 核 GPU · macOS 15.8.4。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动。改的是「书房组」给它定的那一份：拿到这个账号的每台 Mac 下次打开它时都换上","severity":"warn","default":"yes"}'
+		ev '{"v":1,"ev":"fail","code":"error","message":"要先同意：在终端里运行 cca browser config set alice（会先问你）"}'
+		exit 1 ;;
 	"browser config set alice(alice@example.com) --model "*)
 		# 给它指定机型和系统：同上，范围是账号目录名:set:机型:版本
 		if [ -n "${CCA_GRANT:-}" ]; then

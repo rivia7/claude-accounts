@@ -64,7 +64,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.HostToolReviewer
@@ -495,8 +497,9 @@ private fun ReorderRow(a: AccountStatus, handle: Modifier, actions: List<CustomA
 
 /**
  * 「机型和系统」（账号页「浏览器」一节的「更多」里；iPhone 的 BrowserPickSheet，Mac App 的同一项由 cca 分两页问，cca browser config set）：给这个账号的
- * 浏览器选一款 Mac、一版 macOS，网站看到的就是它。换了机型，现在的系统这一款装不上的换成它装得上的最新一版。点「完成」请电脑换：电脑上的 cca 先问一遍
- * （换成什么样、哪几台跟着换），在这里同意了才换。两行各点开一层选单（iPhone 的两个 Picker 推进去的那一页），返回键先回到两行的那一层
+ * 浏览器选一款 Mac、一版 macOS，网站看到的就是它；第一项是电脑自己的真实硬件（过验证，电脑读得出时才有），选它不选系统。换了机型，现在的系统这一款装不上的
+ * 换成它装得上的最新一版。点「完成」请电脑换：电脑上的 cca 先问一遍（换成什么样、哪几台跟着换），在这里同意了才换。两行各点开一层选单（iPhone 的两个 Picker
+ * 推进去的那一页），返回键先回到两行的那一层
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -506,7 +509,9 @@ fun BrowserPickScreen(model: AppModel, state: AppState, target: BrowserPickTarge
     val macs = st?.macs
     val pick = account?.browser?.pick
     // 从现在的那一个改起（打开时的那一份：之后列表刷新了不动选的）；现在的不在能选的里面（旧的、还没定下来）时先不选
-    var mac by remember(target) { mutableStateOf(pick?.model?.takeIf { m -> macs?.models?.any { it.id == m } == true }) }
+    var mac by remember(target) {
+        mutableStateOf(pick?.model?.takeIf { m -> (m == HostMacs.HOST_ID && macs?.host != null) || macs?.models?.any { it.id == m } == true })
+    }
     var system by remember(target) { mutableStateOf(macs?.system(mac, pick?.os)) }
     // 点开的是哪一行的选单：机型、系统（null 是两行的那一层）
     var choosing by remember(target) { mutableStateOf<String?>(null) }
@@ -524,11 +529,12 @@ fun BrowserPickScreen(model: AppModel, state: AppState, target: BrowserPickTarge
                         TextButton(
                             onClick = {
                                 val m = mac
-                                val v = system
+                                // 真实硬件不带系统
+                                val v = if (m == HostMacs.HOST_ID) "" else system
                                 if (m != null && v != null) model.manage(ManageOp.BrowserPick(target.account, m, v, granted = false), target.peer)
                                 close()
                             },
-                            enabled = blocked == null && pick != null && mac != null && system != null && (mac != pick.model || system != pick.os),
+                            enabled = blocked == null && changed(pick, mac, system),
                         ) { Text("完成", style = Type.body.copy(fontWeight = FontWeight.SemiBold)) }
                     }
                 },
@@ -551,7 +557,7 @@ fun BrowserPickScreen(model: AppModel, state: AppState, target: BrowserPickTarge
                         }
                         choosing == Texts.browserPickModel -> {
                             Spacer(Modifier.height(8.dp))
-                            PickGroup(macs.models.map { it.id to it.name }, mac) { m ->
+                            PickGroup(listOfNotNull(macs.host?.let { HostMacs.HOST_ID to Texts.browserPickHost }) + macs.models.map { it.id to it.name }, mac) { m ->
                                 mac = m
                                 system = macs.system(m, system ?: pick.os)
                                 choosing = null
@@ -567,17 +573,28 @@ fun BrowserPickScreen(model: AppModel, state: AppState, target: BrowserPickTarge
                         else -> {
                             GroupHeader("「" + (Texts.nonEmpty(account.name) ?: "账号") + "」的浏览器")
                             Group {
-                                PickValueRow(Texts.browserPickModel, macs.models.firstOrNull { it.id == mac }?.name ?: "选一款") { choosing = Texts.browserPickModel }
-                                RowDivider()
-                                PickValueRow(Texts.browserPickSystem, system?.let { "macOS " + it } ?: "", enabled = mac != null) { choosing = Texts.browserPickSystem }
+                                val name = if (mac == HostMacs.HOST_ID) Texts.browserPickHost else macs.models.firstOrNull { it.id == mac }?.name
+                                PickValueRow(Texts.browserPickModel, name ?: "选一款") { choosing = Texts.browserPickModel }
+                                // 真实硬件的系统就是电脑自己的：不选
+                                if (mac != HostMacs.HOST_ID) {
+                                    RowDivider()
+                                    PickValueRow(Texts.browserPickSystem, system?.let { "macOS " + it } ?: "", enabled = mac != null) { choosing = Texts.browserPickSystem }
+                                }
                             }
-                            GroupFooter(Texts.browserPickNote(pick, target.peer.name, account.team) + (blocked?.let { "\n" + it } ?: ""))
+                            GroupFooter(Texts.browserPickNote(pick, target.peer.name, account.team, macs.host) + (blocked?.let { "\n" + it } ?: ""))
                         }
                     }
                 }
             }
         }
     }
+}
+
+/** 选好了、和现在的不一样（真实硬件不带系统：机型一样就是一样；iPhone 的 BrowserPickSheet.changed） */
+private fun changed(pick: AccountBrowser.Pick?, mac: String?, system: String?): Boolean {
+    if (pick == null || mac == null) return false
+    if (mac == HostMacs.HOST_ID) return mac != pick.model
+    return system != null && (mac != pick.model || system != pick.os)
 }
 
 /** 一行：左边叫什么、右边现在选的（长的折行）和一个箭头，点了换成它的选单 */

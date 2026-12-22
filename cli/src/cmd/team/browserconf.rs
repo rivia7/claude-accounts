@@ -260,8 +260,12 @@ pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
     let (t, a, _lk) = admin::open_admin_for_team(sel)?;
     let config = a.dict("config").unwrap_or_default();
     let models = conf::models();
+    // 用真实硬件的（过验证）每台 Mac 是它自己的：不说这台的
     let line = |entry: &Dict| {
-        entry.dict("fp").and_then(|p| conf::unpack(&p)).map_or("-".to_string(), |fp| Hardware::of(&fp, &models).line())
+        entry.dict("fp").and_then(|p| conf::unpack(&p)).map_or("-".to_string(), |fp| match Hardware::of(&fp, &models) {
+            h if h.host => format!("{}（过验证：每台 Mac 用自己的）", conf::HOST_MODEL),
+            h => h.line(),
+        })
     };
     if verb == "list" {
         let id = &t.id[..8];
@@ -287,7 +291,7 @@ pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
             };
             out!("  {label:<8} {email}{pad}  {what}");
         }
-        out!("拿到账号的每台 Mac 都用同一份，网站看到的始终是同一台电脑。");
+        out!("拿到账号的每台 Mac 都用同一份：用真实硬件的，网站在每台 Mac 上看到的是那一台自己的硬件；指定了机型的，看到的始终是同一台电脑。");
         out!("  换成这台 Mac 正在用的：cca team browser-config {id} set 账号");
         out!("  重新生成一份：cca team browser-config {id} new 账号");
         return Ok(());

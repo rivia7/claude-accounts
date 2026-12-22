@@ -1970,9 +1970,9 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
 /// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}], need?, hw?, cfg?, rev?, hwt?, own?, chrome?}`，键短、
 /// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片 · macOS 的版本）、`cfg`：和 Team 定的
 /// 对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是什么样子（和正在用的不一样时才写）、
-/// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）、`chrome`：没启用独立浏览器，用的是电脑上的
+/// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）、`real`：`hw` 是这台电脑自己的真实硬件（过验证，4.1.6 起）、`chrome`：没启用独立浏览器，用的是电脑上的
 /// Google Chrome（`hw` 写它的名字：不认 `chrome` 的手机照样说得出来）、`pick`：能指定机型和系统，现在的是 `{m?, os?, team?}`（机型的编号、macOS 的
-/// 版本；`team`：改了全组的设备都换；能选的在外面那一层的 `browser_macs`）、`ker`：浏览器内核 `{v, auto, new?}`（版本、跟不跟着自动更新；停在旧版时
+/// 版本；用这台 Mac 的真实硬件的 `m` 是 `host`、`os` 是这台的；`team`：改了全组的设备都换；能选的在外面那一层的 `browser_macs`）、`ker`：浏览器内核 `{v, auto, new?}`（版本、跟不跟着自动更新；停在旧版时
 /// 这台电脑上更新的那一版）、`sync`：和云端自动同步 `{on, why?}`（存得了云端的才有；`why`：上次为什么没存上）；
 /// 账号不能备份（can.browser 不是 true：第三方 API 账号、Linux 上）、旧版 cca 的快照里没有这一项是 None。编号、备份的编号照 cca 的样子认
 /// （不是那个样子的不带：手机拿备份的编号请电脑恢复），备份最新的在前、最多 BROWSER_BACKUPS 份
@@ -2038,8 +2038,13 @@ fn browser_of(a: &Dict) -> Option<Dict> {
             Some(parts.join(" · ")).filter(|s| !s.is_empty())
         };
         // 还没打开过的：第一次打开时是 Team 定的那个样子
-        if let Some(hw) = if state == "first" { hardware("theirs") } else { hardware("now") } {
+        let shown = if state == "first" { "theirs" } else { "now" };
+        if let Some(hw) = hardware(shown) {
             out.set("hw", hw);
+        }
+        // 网站看到的是这台电脑自己的真实硬件（过验证，4.1.6 起）
+        if c.dict(shown).is_some_and(|h| flag(&h, "host")) {
+            out.set("real", true);
         }
         if !state.is_empty() && state != "none" {
             if let Some(rev) = number(&c, "rev") {
@@ -3186,7 +3191,7 @@ mod tests {
             "setup" => dict! { "ready" => false, "step" => "slot", "action" => "enable", "team_name" => "示例 Team", "why" => "「示例 Team」还有名额" },
             "config" => dict! {
                 "state" => "first", "team" => "示例 Team", "rev" => 1, "now" => V::None, "own_kept" => false,
-                "theirs" => dict! { "model" => "Mac mini", "chip" => "Apple M4", "cores" => 10 },
+                "theirs" => dict! { "model" => "Mac mini", "chip" => "Apple M4", "cores" => 10, "host" => true },
                 "pick" => dict! { "model" => "apple-m4-mini", "os" => "27.0.0", "team" => true },
             },
             "kernel" => dict! { "version" => "160.0.8200.10-cca.1", "auto" => true, "newer" => V::None },
@@ -3263,6 +3268,7 @@ mod tests {
             "第一次打开时是 Team 定的那个样子"
         );
         assert_eq!((empty.get("keep").and_then(|v| v.as_int()), empty.list("backups").map(|l| l.len())), (Some(5), Some(0)));
+        assert!(empty.at("real").truthy() && text.get("real").is_none(), "网站看到的是电脑自己的真实硬件的才写 real");
         assert!(text.get("chrome").is_none() && empty.get("chrome").is_none());
         let plain = managed.get(3).unwrap().as_dict().unwrap().dict("browser").unwrap();
         assert_eq!((plain.at("chrome").as_bool(), cfg(&plain)), (Some(true), [None, some("Google Chrome"), None, None]));
@@ -3289,6 +3295,11 @@ mod tests {
             let from = m.get("from").and_then(|n| n.as_int()).unwrap();
             assert!((from as usize) < systems.len() && m.str("name").is_some_and(|s| !s.is_empty()), "{}", V::Dict(m).py_repr());
         }
+        assert!(!got.has("host"), "读不出这台的硬件：不给选真实硬件");
+        let host = crate::cmd::browser::host::tests::with_host(Some(crate::cmd::browser::host::tests::mini()), || {
+            crate::cmd::browser::config::catalog_doc().str("host").map(|s| s.to_string())
+        });
+        assert_eq!(host.as_deref(), Some("Apple M4 Pro · 14 核 · macOS 26.7.4"));
         let text = json::dumps(&V::Dict(got), json::Fmt::new().utf8().compact());
         let packed = crate::py::zlib::compress(text.as_bytes(), 9).len();
         assert!(

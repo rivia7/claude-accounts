@@ -2,9 +2,10 @@
 //! macOS 的版本，管理员给全组换、成员只换自己这台的；跟不跟着自动更新内核。真的授权网关、真的 Team 服务器，辅助程序当黑盒跑；命令怎么问、
 //! 后台多久查一次在回归的 10h，查到新内核怎么下、怎么装在 `cmd/clients/tests.rs`。
 
-use crate::browser_data::{exported_profile, jar_values, lines, refused, Holder, Mac, ALICE, BOB};
+use crate::browser_data::{exported_profile, fill, jar_values, lines, refused, Holder, Mac, ALICE, BOB};
 use crate::browser_plans::{
-    brief, config, days, helper, identity, join, key, new_team, peek, plan, prepare, record, seen, serve, sync, Gateway, DAY,
+    brief, config, days, helper, identity, join, key, legacy, new_team, peek, plan, prepare, record, seen, serve, sync, Gateway,
+    DAY,
 };
 use kit::fleet::now;
 use kit::harness::{Ctx, Module, Need};
@@ -21,6 +22,7 @@ pub const MODULE: Module = Module {
     tests: &[
         case!(the_cloud_is_for_paid_plans).needs(MAC),
         case!(an_account_gets_the_mac_it_is_told).needs(MAC),
+        case!(each_mac_uses_its_own_hardware).needs(MAC),
         case!(an_account_can_stay_on_its_kernel).needs(MAC),
         case!(an_open_window_keeps_the_kernel_it_was_started_with),
     ],
@@ -72,6 +74,81 @@ fn the_cloud_is_for_paid_plans(t: &mut Ctx) {
     assert!(why.contains("到期") && why.contains("续上"), "{why}");
     assert_eq!(pull(&m)[3], jar.to_string());
     assert_eq!(jar_values(&m, &m.live(BOB)).len(), jar);
+}
+
+/// 默认用每台 Mac 自己的真实硬件（过验证，docs/dev/browser.md「真实硬件」）：Team 定的一份在每台 Mac 上看到的是那一台的芯片、核数、系统，
+/// 授权管的那一段照它写（屏幕、显卡是那一台自己的，不伪装）；4.1.5 及以前一直用着一款机型的，下次打开时换成它、说一句；指定一款机型的两台一样，
+/// 能换回来；真实硬件不能另外指定系统，读不出这台的硬件时不给选
+fn each_mac_uses_its_own_hardware(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
+    let (mut admin, mut member) = (gw.mac(t, "admin").with_chrome(), gw.mac(t, "member"));
+    admin.sb.set_env("CCA_HOST_MAC", "Apple M4 Pro|14|24|994|26.7.4");
+    member.sb.set_env("CCA_HOST_MAC", "Apple M3|8|8|245|26.6.2");
+    let team = new_team(&admin, "示例组", &[ALICE, BOB]);
+    let tid = team.0.as_str();
+    let _srv = serve(t, &admin, &team);
+    gw.redeem(&admin, tid, "PRO-1");
+    join(&admin, &member, tid, &[ALICE]);
+    // 管理员这台早就用着它（4.1.5 及以前定的一款机型）：下次打开时换成这台的真实硬件，说从什么换成什么
+    assert_eq!(prepare(&admin, ALICE).code, 0);
+    fill(&admin.live(ALICE), "admin");
+    legacy(&admin, ALICE);
+    let was = record(&admin, ALICE)["fingerprint"].clone();
+    let r = prepare(&admin, ALICE);
+    let told = "这个账号的浏览器改用这台 Mac 的真实硬件（过验证）：真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4，原来是 ";
+    assert!(r.code == 0 && r.err.contains(told), "{r:?}");
+    assert_eq!(prepare(&member, ALICE).code, 0);
+    for (m, chip, cores, os) in [(&admin, "Apple M4 Pro", 14, "26.7.4"), (&member, "Apple M3", 8, "26.6.2")] {
+        let g = seen(m, ALICE)["browser"]["config"].clone();
+        let now = &g["now"];
+        assert!(
+            now.get("host").and_then(Value::as_bool) == Some(true) && now["chip"].str() == chip && now["os"].str() == os,
+            "网站看到的是这台（{chip}）自己的：{g}"
+        );
+        assert_eq!((g["state"].str(), g["pick"]["model"].str(), g["pick"]["os"].str()), ("synced", "host", os), "{g}");
+        let id = identity(m, ALICE);
+        assert_eq!((id["hardware_concurrency"].i64(), id["platform_version"].str()), (cores, os), "{id}");
+        assert!(id.get("screen_width").is_none() && id["webgl_spoof"].as_bool() == Some(false), "屏幕、显卡是这台自己的：{id}");
+        let fp = record(m, ALICE)["fingerprint"].clone();
+        assert_eq!((&fp["seed"], fp["hardware_mode"].str(), fp["fp_v"].i64()), (&was["seed"], "host", 3), "还是那一份：{fp}");
+    }
+
+    // 能选的第一行是这台的真实硬件；管理员给它定一款机型：两台看到的是同一台电脑；再换回真实硬件：又是各自的
+    let models: Vec<Vec<String>> = lines(&admin.run(&["models", "all"], "")).iter().map(|l| cols(l)).collect();
+    assert_eq!(models[0], ["host", "Apple M4 Pro · 14 核 · macOS 26.7.4", ""], "{models:?}");
+    let tier = models[1][0].clone();
+    let alice = "claude:alice@example.com";
+    let give = |to: [&str; 2]| helper(&admin, &["team-browser-config", tid, "pick", alice, to[0], to[1]], "");
+    lines(&give([&tier, "-"]));
+    sync(&member, tid);
+    let mut looks = Vec::new();
+    for m in [&admin, &member] {
+        assert_eq!(prepare(m, ALICE).code, 0);
+        assert_eq!(seen(m, ALICE)["browser"]["config"]["pick"]["model"].str(), tier);
+        let id = identity(m, ALICE);
+        assert!(id.get("screen_width").is_some(), "一款机型有它的屏幕：{id}");
+        looks.push(["hardware_concurrency", "screen_width", "platform_version"].map(|k| id[k].clone()));
+    }
+    assert_eq!(looks[0], looks[1], "两台是同一台电脑");
+    lines(&give(["host", "-"]));
+    sync(&member, tid);
+    for (m, cores) in [(&admin, 14), (&member, 8)] {
+        assert_eq!(prepare(m, ALICE).code, 0);
+        assert_eq!(identity(m, ALICE)["hardware_concurrency"].i64(), cores);
+    }
+    // 真实硬件的系统就是每台自己的：不能另外指定；本来就是它的说本来就是这样
+    refused(&give(["host", "26.6.2"]), "bad_model");
+    refused(&member.run(&["config", &key(&member, ALICE), "set", "host", "26.6.2"], ""), "browser_config_bad");
+    let same = cols(&lines(&member.run(&["config", &key(&member, ALICE), "target", "host", "-"], ""))[0]);
+    assert_eq!((same[3].as_str(), same[6].as_str()), ("host", "-"), "{same:?}");
+
+    // 读不出这台的硬件：不给选，也不收；网站看到的、现在是哪一款照留着的那一款说
+    member.sb.set_env("CCA_HOST_MAC", "none");
+    let listed = lines(&member.run(&["models", "all"], ""));
+    assert!(listed.iter().all(|l| !l.starts_with("host\t")), "{listed:?}");
+    refused(&member.run(&["config", &key(&member, ALICE), "set", "host", "-"], ""), "browser_config_bad");
+    let g = seen(&member, ALICE)["browser"]["config"].clone();
+    assert!(g["now"].get("host").is_none() && g["pick"]["model"].str() == tier, "{g}");
 }
 
 /// 网关存着的加密备份（不算目录）

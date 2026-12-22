@@ -39,7 +39,7 @@
 
 ## 定下来的
 - **Cloudflare R2 统一预签名分发（`browser/kernel.rs`）**：去掉 GitHub Releases 内核分发方案，统一经已激活 Team 的商业授权网关（`POST /v1/kernel/resolve`）获取 **Cloudflare R2 5 分钟有效 AWS4-HMAC-SHA256 预签名 HTTPS 直链**拉取 `.dmg`（及可选热更新 `fingerprint_catalog.json`），校验 SHA-256、Ad-hoc 代码签名与处理器架构，装入 `~/.cca/kernels/cca-chromium/versions/<ver>/CCA Chromium.app`，通过 `current.json`（及兼容的 `version.json`）原子切换并保留 `previous_version` 供 `cca browser kernel rollback` 一键回滚（运行中的旧窗口不中断）。启用了独立浏览器的账号在 Apple Silicon（`arm64`）的 Mac 上没装它时走「安装引导」（打开网页版这些顺带走到的先问 `q=browser.kernel_install`）；Intel（`x86_64`）的用 `/Applications/Google Chrome.app`。
-- **按账号固定的 Apple Silicon 硬件指纹身份与干净 Web API 隔离（`browser/identity.rs`）**：每个账号在 `browser.json` 里一次定下 `fingerprint`（`fp_v: 2`、`seed` + M1~M6 硬件档位 `chip` / `webgl_renderer` / CPU 核数 / 内存 / Retina 屏幕尺寸，默认启用 `anti_tamper_mode: true` 并关闭破坏标准 Web API 确定性行为的 `canvas_noise` / `audio_noise` / `client_rects_noise` / `fonts_noise`；旧 `v1` 默认噪声记录自动就地升级并保留 `seed` 与 `chip`，备份恢复和跨 Mac `.ccab` 导出导入都跟着这份资料走）。每次冷启动在资料目录写出 `0600` 的 `cca-identity.json`（`--cca-identity-file=<profile>/cca-identity.json`），自动对齐该账号出口节点的公网 IP（`webrtc_public_ip`）、确定性经纬度偏移以及原生标题栏账号标识 `window_label`；仅在开启「时区跟出口」且拿到有效出口时区时才一并对齐时区（`TZ`）与出口国家语言（`--lang` / `--accept-lang` 及 `cca-identity.json` 的 `languages`），关闭「时区跟出口」时不强制改写浏览器语言（和出口对不上时打开以前先问：isolation.md「打开前比对」）。内核跨版本升级时自动清理编译好的着色器/V8 字节码缓存，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
+- **按账号固定的 Apple Silicon 硬件指纹身份与干净 Web API 隔离（`browser/identity.rs`）**：每个账号在 `browser.json` 里一次定下 `fingerprint`（`fp_v: 3`、`seed`；网站看到的硬件默认是这台 Mac 的真实硬件（`hardware_mode: host`，下面「真实硬件」），指定了机型的是 M1~M6 硬件档位 `chip` / `webgl_renderer` / CPU 核数 / 内存 / Retina 屏幕尺寸，默认启用 `anti_tamper_mode: true` 并关闭破坏标准 Web API 确定性行为的 `canvas_noise` / `audio_noise` / `client_rects_noise` / `fonts_noise`；旧版的记录（`v1` 带默认噪声、`v2` 抽的机型）打开时自动就地升级成第 3 版（真实硬件）并保留 `seed`，备份恢复和跨 Mac `.ccab` 导出导入都跟着这份资料走）。每次冷启动在资料目录写出 `0600` 的 `cca-identity.json`（`--cca-identity-file=<profile>/cca-identity.json`），自动对齐该账号出口节点的公网 IP（`webrtc_public_ip`）、确定性经纬度偏移以及原生标题栏账号标识 `window_label`；仅在开启「时区跟出口」且拿到有效出口时区时才一并对齐时区（`TZ`）与出口国家语言（`--lang` / `--accept-lang` 及 `cca-identity.json` 的 `languages`），关闭「时区跟出口」时不强制改写浏览器语言（和出口对不上时打开以前先问：isolation.md「打开前比对」）。内核跨版本升级时自动清理编译好的着色器/V8 字节码缓存，并按 `follow_kernel` 对齐跨大版本的 `brand_version`。
 - **钥匙串托管主密钥与纯离线 SQLite Cookie 重加密（`browser/cookies.rs`）**：钥匙串存一把 256-bit 浏览器安全主密钥（服务名 `cca-browser-safe-storage`，账户名 `master-key-v1`，`security -i` stdin 写入），派生 `OSCrypt` 口令并在冷启动前于 `<账号目录>/chrome/.oscrypt-<随机>.key`（`0600`、`CCA_DIR_PRIVATE` 保护，备份时自动跳过）写一次性密钥文件，经 `open --env CCA_OS_CRYPT_PASSWORD_FILE=...` 注入并在冷启动后立即删除（彻底消除 Ad-hoc 签名内核每周热升级的钥匙串授权弹窗）。`CCA-Chromium` 下跨 Mac 导出、导入全部通过延迟 `dlopen("/usr/lib/libsqlite3.dylib")` **纯离线解密与重加密 SQLite `Default/Cookies`（`v11` `pepper` / `v10` `saltysalt` + `SHA256(host_key)` 前缀）**，零 CDP 进程。
 - 没加密的、用以前那把固定口令 `"peanuts"` 加密的 Cookie：用 `CCA-Chromium` 打开以前就地换成现在的主密钥（`rekey_cookies_db_with_pw`）。Google Chrome 存的怎么搬见上面「用哪个浏览器」。
 - 本机的备份不另套口令：是资料目录的一份克隆（APFS 上 `std::fs::copy` 是克隆）；恢复要同意（`browser_restore`，默认同意：现在的先自动备份），导出、导入要口令（手机上只做备份和恢复，不做导出导入）。
@@ -146,7 +146,8 @@
 
 - **Team 里**：`config.browser_configs = {工具: {邮箱: {"rev", "at", "by", "fp"}}}`。`fp` 只写和默认值不一样的（`pack`，一份约 200 字节），带着定下来的 macOS 版本（照种子现算的话，各台的指纹目录更新有早有晚，
   会不一样），不带 Chrome 的小版本（跟着各台装的内核走）。省掉的项照 `FIELDS` 的默认值补（`fp_v` 第 2 版策略的，定了就不改）；旧版策略（没有 `fp_v`、带默认噪声）的先规整再打包、比较
-  （`identity.rs` 的 `upgrade_policy`，和打开时就地升级是同一条）：升级以前、以后算同一份，旧的噪声也不会发给别的设备。以后换策略：改 `FINGERPRINT_POLICY_VERSION`、`upgrade_policy`。管理员的 cca 发布前给在名额里、还没有的各定一份（`ensure`）：这台 Mac 已经在用的就发它的（管理员自己的不变，别的跟着它），没用过的新抽一份；
+  （`identity.rs` 的 `upgrade_policy`，和打开时就地升级是同一条）：升级以前、以后算同一份，旧的噪声也不会发给别的设备。第 3 版（4.1.6）在 `FIELDS` 最后加了 `hardware_mode`（默认 `tier`：以前的都是一款机型；`host` 是每台 Mac 用自己的真实硬件），
+  第 2 版以前的升级成 `host`（下面「真实硬件」）；4.1.5 及以前的 cca 不认 `hardware_mode`，照留着的那一款机型打开。以后换策略：改 `FINGERPRINT_POLICY_VERSION`、`upgrade_policy`。管理员的 cca 发布前给在名额里、还没有的各定一份（`ensure`）：这台 Mac 已经在用的就发它的（管理员自己的不变，别的跟着它），没用过的新抽一份；
   存进 `admin.json` 以后不再变。以前激活的 Team：管理员的 App 看 Team 那一节时补发一次（`missing`）。
 - **发下去**：随每台设备的 `doc.json`（拿它的密钥加密，网关、同步服务器都看不到），只带这台拿到的、在名额里的账号的（`inject`）。一台设备的配置有上限（`DOC_PLAIN_MAX`，94 KB，照同步服务器收的 128 KB 算的）：
   原样装得下的照原样带；装不下时（约 150 个账号的浏览器都在一台设备上）把 `browser_profiles`、`browser_keys`、`browser_configs` 压在一起带（`browser_packed`，`fit`），设备收到后先拆开再存（`unpack`），别处读的都是原来的样子。
@@ -169,8 +170,29 @@
   `new`、`pick`（下一节）以后，这台跟着这个 Team、浏览器又没开着的当场换上（`config.rs` 的 `adopt`）：界面上马上就是新的那一台电脑，打开时不用再说；开着的（`in_use`：开着的窗口用的还是原来那一份）、别的设备照旧下次打开时换上（`pending`）。
   维护者 2026-12-21 要的：以前这台也要等下次打开，「浏览器」那一页的那一行一直写着原来那一台，看着像没换成。
 
+## 真实硬件（过验证，`browser/host.rs`、`identity.rs` 的 `HOST`、`host_fixed`）
+维护者 2026-12-22 要的：默认的方案换成 cca-browser 那边的「过验证」（verify）：网站看到的是这台 Mac 自己的芯片、核数、内存、硬盘、系统，不加噪声，和这台 Mac 上的 Chrome 一样，
+最少被要求做人机验证。已经在用的账号也换（维护者选的「已有的也换」，手动指定过机型的也换）：下次打开时换上，网站会当成换了一台电脑，可能要重新验证登录。
+代价：同一台 Mac 上各账号的硬件一样；一个账号在几台 Mac 上用，每台报自己的、各要一份授权（网关一个名额 30 天里最多给 5 份新配置）。
+
+- **读什么**（`host.rs`：一个进程只读一次，不起外部命令）：芯片 `machdep.cpu.brand_string`、核数 `hw.logicalcpu`（Chrome 报的 `hardwareConcurrency`）、内存 `hw.memsize`、
+  系统所在那块盘 `statfs("/")`（GB，1000³ 字节：512 GB 的约 494，给人看的照卖的那一档 `disk_sold`）、`kern.osproductversion`（补齐三段）。读不出、读到的不像话（`sane`）的当没有：
+  照配置里留着的那一款机型打开，不给选「真实硬件」（`browser_config_bad`「读不出这台电脑的硬件…」），`models all` 没有 `host` 那一行。
+- **授权管的那一段**（`host_fixed`，**键的先后、写法定了就不改**）：种子、`platform`、`brand`、真的核数、内存那一档（`device_memory_for`）、硬盘（`storage_quota_gb`）、四样噪声都关、
+  `webgl_spoof: false`（报真的显卡）、`anti_tamper_mode`；不写屏幕、显卡的名字：内核照这台的（不认得的键内核不看，所以内核不用改）。每台 Mac 写出来的不一样，各要一份授权；网关只看到摘要。
+- **配置里**：`fingerprint.hardware_mode` 是 `host` 的用真实硬件，目录里那一款的几项留着（读不出硬件时、旧版 cca 照它）。第 2 版以前的打开、比较、打包时换成 `host`（`upgrade_policy`）；
+  浏览器开过的先要到授权再换（`session.rs` 的 `Prepared::Refit`），说一句「这个账号的浏览器改用这台 Mac 的真实硬件（过验证）：…，原来是 …」。Team 的配置一样：新定的默认是 `host`
+  （`team browser-config new` 不写机型、`team.browser_model` 的默认），拿到的每台 Mac 用自己的；`any` 是随机抽一款（以前的默认）。
+- **给人看的**：`Hardware::host`，机型写「真实硬件」：`真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4`；`_gui state` 的 `config.now.host`、`pick.model` 是 `host`（`pick.os` 是这台的系统）；
+  手机的 `browser.real`、`browser_macs.host`（remote.md「手机上的账号」）；三端的 `Texts.browserComputerNote` 说「过验证：…」。
+- **选**：`browser config models` 的第一行是 `host\t那一行\t`；`browser config set --model host` 不带 `--macos`（系统就是每台自己的，写了不收），同意的范围 `账号目录名:set:host:-`；
+  问的时候第一项「真实硬件（过验证）」，`message` 先说默认用它，选了它不问系统；手机的 MANAGE `browser_config` 是 `m: "host"`、不带 `os`。
+- **测试**：沙箱里（`dock::home_swapped`）不读这台电脑的，照 `CCA_HOST_MAC`：`芯片|核数|内存|硬盘|系统`（`Apple M4|10|16|494|26.7.4`）是假的一台，`none` 是读不出来。
+  `tests/kit/sandbox.rs` 的 `NO_HOST_MAC`、`fleet.rs`、回归的 `run`、`sl_pty` 默认 `none`（各处原来的期望不变），要的用例自己给：`browser_account.rs` 的 `each_mac_uses_its_own_hardware`、回归 10h；
+  单元测试里是 `host::tests::with_host`（测试机是 Linux，这台 Mac 读到的又各不一样）。
+
 ## 指定机型和系统（`browser/config.rs` 的 `pick`、`Target`，`identity.rs` 的 `os_versions_for`）
-维护者 2026-12-20 要的：每个账号能自己定是哪一款 Mac、哪一版 macOS。`cca [codex|agy] browser config set [账号] [--model 机型的编号] [--macos 版本]`，能选的在 `browser config models`；三个 App 在账号页「更多」的「机型和系统…」。
+维护者 2026-12-20 要的：每个账号能自己定是哪一款 Mac、哪一版 macOS（4.1.6 起默认是上一节的真实硬件，选一款机型是另指定的）。`cca [codex|agy] browser config set [账号] [--model 机型的编号] [--macos 版本]`，能选的在 `browser config models`；三个 App 在账号页「更多」的「机型和系统…」。
 
 - **只让选真的有的组合**：机型是指纹目录的那些（`hardware_tiers`，一款一个编号：芯片、核数、内存、显卡、屏幕一起换，不拆开选），系统是目录的 `os_versions` 里这一款装得上的（`min_os`：出厂的系统比它还旧的装不上，像 M6 没有 macOS 15）。
   目录能热更新，所以 App、手机都不写死：手机的照电脑放上来的那一份（账号的状态的 `browser_macs`：50 款的 JSON 约 6 KB，账号的状态是压过再封的，压过的不到 1 KB）。热更新来的目录没写 `min_os` 的留着内置的那个；内置的也没有的按芯片是第几代推（M3 及以前的都装得上，M4 是 15，M5 是 26，往后一年一代，认不出的当作都装得上）；一版都装不上的（目录比机型旧）给最新的那一版。
@@ -260,12 +282,13 @@
 - `cmd::browser::*` 与 `cmd::clients::tests::cca_chromium_check_stage_hot_upgrade_and_auto_install`（`cargo test`）：`SplitMix64` 指纹采样、语言时区坐标派生、跨大版本对齐、NIST FIPS-197 AES-128 向量、SQLite `v11`/`v10`/`peanuts` 重加密与离线提取注入、内核版本排序与 Cloudflare R2 SigV4 预签名 URL 规则、`cca clients` 热升级与 `auto-install`。
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
   免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl；别的状态码用 `Mac::in_front`）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人；内核自己验的授权（`the_kernel_opens_only_what_the_gateway_signed`、`a_licence_is_for_the_teams_own_devices_and_accounts`：假的内核用 `kit::chromefake::want_license` 写上要第几版，按 `kit::spec` 验 cca 写出来的那一份；没有网的时候、换了配置、到期以后、别人来要的、时间不准的；离线激活的是 `an_offline_team_gets_its_licences_once_online`）。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
-- `tests/browser_account.rs`（unit 一节）：每个账号自己的几样，真的网关、辅助程序当黑盒跑：免费版存不上云端（cca 自己先拦，绕过它网关也拦），付费的存得上，到期以后存不了、取得回来；指定机型和系统改的是哪一份、没有的组合不收、管理员这台的浏览器没开着的当场换上（开着的、第二台设备下次打开换上）、成员只改自己那台；
+- `tests/browser_account.rs`（unit 一节）：每个账号自己的几样，真的网关、辅助程序当黑盒跑：免费版存不上云端（cca 自己先拦，绕过它网关也拦），付费的存得上，到期以后存不了、取得回来；指定机型和系统改的是哪一份、没有的组合不收、管理员这台的浏览器没开着的当场换上（开着的、第二台设备下次打开换上）、成员只改自己那台；每台 Mac 用自己的真实硬件（`each_mac_uses_its_own_hardware`：
+  两台假的 Mac 各报自己的、旧的配置就地换过来、换成一款再换回来、读不出时不给选）；
   一个账号停在一版上（别的账号换新的、清理时留着它、那一版没了怎么办、重新跟着）；开着的窗口一直用启动时的那一版。自动更新自己怎么查、怎么装在 `clients/tests.rs`（`cca_chromium_check_stage_hot_upgrade_and_auto_install` 的后几步，`cargo test`）。
 - `tests/browser_pay.rs`（unit 一节）：在线付款，收款那头是假的 Stripe（`kit::stripefake`：照它的官方文档独立写的，每个请求逐项核对，不合规矩的记在 `complaints()`，用例最后查它是空的）：付好了当场换上、天数接着算；没人等着的由 `refresh` 和网关的后台补上；退款、拒付收回去，打赢了的又算回来；账本丢了照 Stripe 重建；别的 Team 拿着编号认领不了、乱编的编号不拿去问 Stripe；没登记过的 Team 开付款页有限额；没等到结果时不说成没付、以后付好了照样换上；网络断在半路只开一页；没开通时什么都不卖、密钥的种类不对不起来；网关自己的网页没有脚本、Cookie。
   `ledger.rs`、`pay.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。
 - 回归 10h / 11b3d（`tests/regress.sh`）：安装引导的几条路（终端里问、App 的提问会话、问不了时说差哪一步；免费版一句都不问、名额满了升级（没开通在线付款的网关：直接问激活码）、退款以后后台同步换回免费版），`cca team upgrade` 的几条（App 里、终端里、关掉付款那一页以后在后台换上，收款那头是 `cca-test stripe-fake 目录`，付不付看 `目录/pay_after`），验证 `CCA-Chromium` 冷启动写出 `0600` `cca-identity.json`、一次性 `.oscrypt-*.key` 即用即删、纯离线导出导入（零 `fake-chrome.log`、主密钥不进命令行）、首次打开未装内核时交互询问 `browser.kernel_install` 一键安装，以及经 `commercial-server` + `--owner` 激活 Team 后的 `cca browser kernel install|update|rollback|status`；
-  指定机型和系统（App 里问着选、带着参数来的先要同意、改 Team 给它定的那一份）；内核的自动更新（`_kernel-update`：那一版的安装包是真的 DMG（`mk_cr_rel … real`），后台查到就装好，关了自动更新的账号停在原来那一版）；免费版没有云端备份。启动时几小时查一次（`kernel_hook`）在 11b。
+  指定机型和系统（App 里问着选、带着参数来的先要同意、改 Team 给它定的那一份；真实硬件：带着 `--model host` 的先要同意、问的时候是第一项、不问系统，写了系统、读不出硬件的不收）；内核的自动更新（`_kernel-update`：那一版的安装包是真的 DMG（`mk_cr_rel … real`），后台查到就装好，关了自动更新的账号停在原来那一版）；免费版没有云端备份。启动时几小时查一次（`kernel_hook`）在 11b。
 
 ## 授权网关（`cca-core commercial-server`：`server/commercial.rs`、`server/commercial/ledger.rs`）
 线上一台，大家共用，不是各个 Team 自己的同步服务器。它管五样：一个 Team 现在是哪一档、启用了哪些账号（匿名的编号）、给启用了的账号的浏览器配置签授权、给安装包的下载地址、转存云端备份的密文。不知道谁是谁：没有邮箱、没有账号名、没有密钥。

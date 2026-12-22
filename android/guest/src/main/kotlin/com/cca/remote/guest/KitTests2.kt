@@ -711,9 +711,11 @@ internal fun browserChecks(macc: String) {
         row(cfg)?.browser == AccountBrowser(
             need = "slot", hardware = "MacBook Air 13\" · Apple M3", config = "differs", revision = 2, teamHardware = "MacBook Pro 14\" · Apple M4 Pro",
             ownKept = true,
-        ) && row(mapOf("rev" to 0L, "own" to "yes", "need" to 3L, "hw" to "", "chrome" to 1L))?.browser == AccountBrowser() &&
-            row(mapOf("chrome" to true, "hw" to "Google Chrome"))?.browser == AccountBrowser(chrome = true, hardware = "Google Chrome"),
-        "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）",
+        ) && row(mapOf("rev" to 0L, "own" to "yes", "need" to 3L, "hw" to "", "chrome" to 1L, "real" to 1L))?.browser == AccountBrowser() &&
+            row(mapOf("chrome" to true, "hw" to "Google Chrome"))?.browser == AccountBrowser(chrome = true, hardware = "Google Chrome") &&
+            row(mapOf("hw" to "真实硬件 · Apple M4 · 10 核 · macOS 26.7.4", "real" to true))?.browser ==
+            AccountBrowser(hardware = "真实硬件 · Apple M4 · 10 核 · macOS 26.7.4", real = true),
+        "账号的 browser：还差哪一步、网站看到的是什么样的电脑（是不是那台电脑的真实硬件）、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）",
     )
     val stays = mapOf(
         "pick" to mapOf("m" to "apple-m3-air13", "os" to "15.6.1", "team" to true),
@@ -755,23 +757,26 @@ private fun macsChecks() {
                 mapOf("id" to "Apple M9", "name" to "编号不对", "from" to 0L), mapOf("id" to "x", "name" to "", "from" to 0L),
                 mapOf("id" to "y", "name" to "装不上", "from" to 3L), mapOf("id" to "z", "name" to "没说从哪个起"),
             ),
-            "systems" to listOf("15.2.0", "26.4.1", "27.0.0", "Tahoe", "28.0.0"),
+            "systems" to listOf("15.2.0", "26.4.1", "27.0.0", "Tahoe", "28.0.0"), "host" to " Apple M4 · 10 核 · macOS 26.7.4\u0007 ",
         ),
     )
     check(
         m == HostMacs(
             listOf(HostMacs.Model("apple-m4-mbp14", "MacBook Pro 14\" · Apple M4", 0), HostMacs.Model("apple-m6-mini", "Mac mini · Apple M6", 2)),
-            listOf("15.2.0", "26.4.1", "27.0.0"),
+            listOf("15.2.0", "26.4.1", "27.0.0"), "Apple M4 · 10 核 · macOS 26.7.4",
         ) && macs(null) == null && macs(mapOf("models" to emptyList<Any?>(), "systems" to listOf("15.2.0"))) == null &&
-            macs(mapOf("models" to listOf(mapOf("id" to "a", "name" to "a", "from" to 0L)))) == null,
-        "能指定的机型和系统（browser_macs）：样子不对的、重复的、一个系统都装不上的机型不要，系统认到头一个样子不对的为止；一款都没有、旧版的宿主是 nil",
+            macs(mapOf("models" to listOf(mapOf("id" to "a", "name" to "a", "from" to 0L)))) == null &&
+            macs(mapOf("models" to listOf(mapOf("id" to "a", "name" to "a", "from" to 0L)), "systems" to listOf("15.2.0"), "host" to ""))?.host == null,
+        "能指定的机型和系统（browser_macs）：样子不对的、重复的、一个系统都装不上的机型不要，系统认到头一个样子不对的为止；一款都没有、旧版的宿主是 nil；" +
+            "能选那台电脑的真实硬件的带着它给人看的那一行（清理过，空的、旧版的宿主是 nil）",
     )
     check(
         m != null && m.systems("apple-m4-mbp14") == listOf("27.0.0", "26.4.1", "15.2.0") && m.systems("apple-m6-mini") == listOf("27.0.0") &&
             m.systems("x").isEmpty() && m.systems(null).isEmpty() && m.system("apple-m4-mbp14", "26.4.1") == "26.4.1" &&
             m.system("apple-m6-mini", "26.4.1") == "27.0.0" && m.system("apple-m4-mbp14", null) == "27.0.0" &&
-            m.system("apple-m4-mbp14", "14.0.0") == "27.0.0" && m.system("x", "26.4.1") == null,
-        "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款装得上的最新一版",
+            m.system("apple-m4-mbp14", "14.0.0") == "27.0.0" && m.system("x", "26.4.1") == null && m.systems(HostMacs.HOST_ID).isEmpty() &&
+            m.system(HostMacs.HOST_ID, "26.4.1") == null,
+        "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款装得上的最新一版；真实硬件不选系统",
     )
     fun all(x: Any?): Boolean? {
         val j = hashMapOf<String, Any?>("v" to 1L, "machine" to "m", "accounts" to emptyList<Any?>(), "at" to 1L)

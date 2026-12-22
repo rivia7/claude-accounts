@@ -240,7 +240,7 @@ fun busyJSON(b: AccountFingerprintBusy?): Any? =
 fun browserJSON(b: AccountBrowser?): Any? =
     b?.let {
         mapOf(
-            "id" to it.id, "need" to it.need, "chrome" to it.chrome, "hw" to it.hardware, "cfg" to it.config, "rev" to it.revision,
+            "id" to it.id, "need" to it.need, "chrome" to it.chrome, "hw" to it.hardware, "real" to it.real, "cfg" to it.config, "rev" to it.revision,
             "hwt" to it.teamHardware, "own" to it.ownKept,
             "pick" to it.pick?.let { p -> listOf(p.model, p.os, p.team) }, "ker" to it.kernel?.let { k -> listOf(k.version, k.auto, k.newer) },
             "sync" to it.sync?.let { s -> listOf(s.on, s.why) }, "owner" to it.backsUp, "made" to it.createdEpoch, "dev" to it.device,
@@ -249,8 +249,12 @@ fun browserJSON(b: AccountBrowser?): Any? =
         )
     }
 
-/** 能给账号的浏览器指定的机型和系统：解开、清理以后的样子（机型是 [编号, 名字, 从第几个系统起]；没有账号能指定、旧版的宿主不给是 null） */
-fun macsJSON(m: HostMacs?): Any? = m?.let { mapOf("models" to it.models.map { x -> listOf(x.id, x.name, x.from) }, "systems" to it.systems) }
+/**
+ * 能给账号的浏览器指定的机型和系统：解开、清理以后的样子（机型是 [编号, 名字, 从第几个系统起]，host 是那台电脑的真实硬件，读不出、旧版的宿主是 null；
+ * 没有账号能指定、旧版的宿主不给是 null）
+ */
+fun macsJSON(m: HostMacs?): Any? =
+    m?.let { mapOf("models" to it.models.map { x -> listOf(x.id, x.name, x.from) }, "systems" to it.systems, "host" to it.host) }
 
 /** 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.defaultValue, "choices" to it.choices, "tools" to it.tools) }
@@ -829,6 +833,9 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "browser_config" -> {
             val ok = "--granted" in rest
             when {
+                // 用那台电脑的真实硬件：不带系统（写了的照样交给协议核心，它不发）
+                rest.size >= 3 && rest[1] == "set" && rest[2] == HostMacs.HOST_ID ->
+                    ManageOp.BrowserPick(rest[0], rest[2], if (rest.size >= 4 && rest[3] != "--granted") rest[3] else "", ok)
                 rest.size >= 4 && rest[1] == "set" -> ManageOp.BrowserPick(rest[0], rest[2], rest[3], ok)
                 rest.size >= 2 && rest[1] in listOf("team", "own") -> ManageOp.BrowserConfig(rest[0], rest[1] == "team", ok)
                 else -> null

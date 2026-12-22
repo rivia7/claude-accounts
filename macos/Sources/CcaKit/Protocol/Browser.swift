@@ -276,9 +276,11 @@ struct BrowserHardware: Decodable, Sendable, Equatable {
     var screen: String?
     var os: String?
     var storageGB: Int?
+    /// 用的是这台 Mac 的真实硬件（过验证；机型写的是「真实硬件」，没有屏幕、GPU 的核数）：旧版 cca 不给，是 false
+    var host: Bool
 
     enum CodingKeys: String, CodingKey {
-        case model, chip, cores, screen, os
+        case model, chip, cores, screen, os, host
         case gpuCores = "gpu_cores"
         case memoryGB = "memory_gb"
         case storageGB = "storage_gb"
@@ -294,6 +296,7 @@ struct BrowserHardware: Decodable, Sendable, Equatable {
         screen = c.string(.screen).flatMap { $0.isEmpty ? nil : $0 }
         os = c.string(.os).flatMap { $0.isEmpty ? nil : $0 }
         storageGB = c.int(.storageGB)
+        host = c.bool(.host) ?? false
     }
 }
 

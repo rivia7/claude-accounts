@@ -8867,7 +8867,7 @@
                       "kernel": {"version": "159.0.8154.108-cca.2", "auto": false, "newer": "159.0.8154.108-cca.3"},
                       "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
                       "offer": null,
-                      "config": {"state": "differs", "team": "书房组", "rev": 1, "at_epoch": 1793700000, "by": "studio-mac", "now": {"model": "MacBook Pro (14-inch, 2024)", "chip": "Apple M4 Pro", "cores": 12, "gpu_cores": 16, "memory_gb": 24, "screen": "1512×982", "os": "15.8.4", "storage_gb": 512}, "theirs": {"model": "MacBook Air (13-inch, 2025)", "chip": "Apple M4", "cores": 10, "gpu_cores": 8, "memory_gb": 16, "screen": "1470×956", "os": "15.8.3", "storage_gb": 256}, "own_kept": false, "pick": {"model": "apple-m4-pro-mbp14-12c", "os": "15.8.4", "team": false}},
+                      "config": {"state": "differs", "team": "书房组", "rev": 1, "at_epoch": 1793700000, "by": "studio-mac", "now": {"model": "真实硬件", "chip": "Apple M4 Pro", "cores": 14, "gpu_cores": null, "memory_gb": 24, "screen": null, "os": "26.7.4", "storage_gb": 1024, "host": true}, "theirs": {"model": "MacBook Air (13-inch, 2025)", "chip": "Apple M4", "cores": 10, "gpu_cores": 8, "memory_gb": 16, "screen": "1470×956", "os": "15.8.3", "storage_gb": 256}, "own_kept": false, "pick": {"model": "host", "os": "26.7.4", "team": false}},
                       "used": true, "keep": 5, "backups": []},
           "id": "grace-example-com-0d1e2f",
           "alias": "",

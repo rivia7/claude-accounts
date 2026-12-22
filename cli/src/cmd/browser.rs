@@ -17,6 +17,7 @@ pub mod cloud;
 pub mod config;
 pub mod cookies;
 pub mod hold;
+pub mod host;
 pub mod identity;
 pub mod kernel;
 pub mod license;

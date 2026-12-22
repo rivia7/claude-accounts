@@ -866,8 +866,11 @@ check(mp(.browserPick(account: macc, model: "apple-m4-mbp14", os: "27.3.0", gran
       && mp(.browserPick(account: macc, model: "Apple M4", os: "27.3.0", granted: false)) == nil && mp(.browserPick(account: macc, model: "-m4", os: "27.3.0", granted: false)) == nil
       && mp(.browserPick(account: macc, model: "", os: "27.3.0", granted: false)) == nil && mp(.browserPick(account: macc, model: "apple-m4-mbp14", os: "最新的", granted: false)) == nil
       && mp(.browserPick(account: macc, model: "apple-m4-mbp14", os: "", granted: false)) == nil
-      && mp(.browserPick(account: macc, model: "apple-m4-mbp14", os: "26.123456789.1234", granted: false)) == nil,
-      "MANAGE：给浏览器指定机型和系统（同意了带 g；编号、机型、系统的样子不对的不发）")
+      && mp(.browserPick(account: macc, model: "apple-m4-mbp14", os: "26.123456789.1234", granted: false)) == nil
+      && mp(.browserPick(account: macc, model: "host", os: "", granted: false)) == #"{"v":1,"op":"browser_config","a":"0011223344556677","b":"set","m":"host"}"#
+      && mp(.browserPick(account: macc, model: "host", os: "", granted: true)) == #"{"v":1,"op":"browser_config","a":"0011223344556677","b":"set","m":"host","g":"browser_config"}"#
+      && mp(.browserPick(account: macc, model: "host", os: "27.3.0", granted: false)) == nil,
+      "MANAGE：给浏览器指定机型和系统（同意了带 g；编号、机型、系统的样子不对的不发；用那台电脑的真实硬件 host 的不带系统）")
 check(mp(.browserKernel(account: macc, on: true)) == #"{"v":1,"op":"browser_kernel","a":"0011223344556677","on":true}"#
       && mp(.browserKernel(account: macc, on: false)) == #"{"v":1,"op":"browser_kernel","a":"0011223344556677","on":false}"#
       && mp(.browserKernel(account: "x", on: false)) == nil,
@@ -900,9 +903,10 @@ do {
                               "hwt": "MacBook Pro 14\" · Apple M4 Pro", "own": true]
     check(row(cfg)?.browser == AccountBrowser(need: "slot", hardware: "MacBook Air 13\" · Apple M3", config: "differs", revision: 2,
                                               teamHardware: "MacBook Pro 14\" · Apple M4 Pro", ownKept: true)
-          && row(["rev": 0, "own": "yes", "need": 3, "hw": "", "chrome": 1])?.browser == AccountBrowser()
-          && row(["chrome": true, "hw": "Google Chrome"])?.browser == AccountBrowser(chrome: true, hardware: "Google Chrome"),
-          "账号的 browser：还差哪一步、网站看到的是什么样的电脑、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）")
+          && row(["rev": 0, "own": "yes", "need": 3, "hw": "", "chrome": 1, "real": 1])?.browser == AccountBrowser()
+          && row(["chrome": true, "hw": "Google Chrome"])?.browser == AccountBrowser(chrome: true, hardware: "Google Chrome")
+          && row(["hw": "真实硬件 · Apple M4 · 10 核 · macOS 26.7.4", "real": true])?.browser == AccountBrowser(hardware: "真实硬件 · Apple M4 · 10 核 · macOS 26.7.4", real: true),
+          "账号的 browser：还差哪一步、网站看到的是什么样的电脑（是不是那台电脑的真实硬件）、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）")
     check(row(["pick": ["m": "apple-m3-air13", "os": "15.6.1", "team": true], "ker": ["v": " 159.0.8154.108-cca.2\u{7}", "auto": false, "new": "159.0.8154.108-cca.3"]])?.browser
             == AccountBrowser(pick: .init(model: "apple-m3-air13", os: "15.6.1", team: true),
                               kernel: .init(version: "159.0.8154.108-cca.2", auto: false, newer: "159.0.8154.108-cca.3"))
@@ -925,11 +929,13 @@ do {
     let m = status(["models": [["id": "apple-m4-mbp14", "name": " MacBook Pro 14\" · Apple M4\u{7} ", "from": 0], ["id": "apple-m6-mini", "name": "Mac mini · Apple M6", "from": 2],
                                ["id": "apple-m6-mini", "name": "重复的", "from": 0], ["id": "Apple M9", "name": "编号不对", "from": 0], ["id": "x", "name": "", "from": 0],
                                ["id": "y", "name": "装不上", "from": 3], ["id": "z", "name": "没说从哪个起"]],
-                    "systems": ["15.2.0", "26.4.1", "27.0.0", "Tahoe", "28.0.0"]])?.macs
+                    "systems": ["15.2.0", "26.4.1", "27.0.0", "Tahoe", "28.0.0"], "host": " Apple M4 · 10 核 · macOS 26.7.4\u{7} "])?.macs
     check(m == HostMacs(models: [.init(id: "apple-m4-mbp14", name: "MacBook Pro 14\" · Apple M4", from: 0), .init(id: "apple-m6-mini", name: "Mac mini · Apple M6", from: 2)],
-                        systems: ["15.2.0", "26.4.1", "27.0.0"])
-          && status(nil)?.macs == nil && status(["models": [Any](), "systems": ["15.2.0"]])?.macs == nil && status(["models": [["id": "a", "name": "a", "from": 0]]])?.macs == nil,
-          "能指定的机型和系统（browser_macs）：样子不对的、重复的、一个系统都装不上的机型不要，系统认到头一个样子不对的为止；一款都没有、旧版的宿主是 nil")
+                        systems: ["15.2.0", "26.4.1", "27.0.0"], host: "Apple M4 · 10 核 · macOS 26.7.4")
+          && status(nil)?.macs == nil && status(["models": [Any](), "systems": ["15.2.0"]])?.macs == nil && status(["models": [["id": "a", "name": "a", "from": 0]]])?.macs == nil
+          && status(["models": [["id": "a", "name": "a", "from": 0]], "systems": ["15.2.0"], "host": ""])?.macs?.host == nil,
+          "能指定的机型和系统（browser_macs）：样子不对的、重复的、一个系统都装不上的机型不要，系统认到头一个样子不对的为止；一款都没有、旧版的宿主是 nil；"
+            + "能选那台电脑的真实硬件的带着它给人看的那一行（清理过，空的、旧版的宿主是 nil）")
     let all = { (x: Any?) -> Bool? in
         var j: [String: Any] = ["v": 1, "machine": "m", "accounts": [Any](), "at": 1]
         if let x { j["browser_all"] = x }
@@ -946,8 +952,8 @@ do {
     check(m?.systems(for: "apple-m4-mbp14") == ["27.0.0", "26.4.1", "15.2.0"] && m?.systems(for: "apple-m6-mini") == ["27.0.0"] && m?.systems(for: "x") == []
           && m?.systems(for: nil) == [] && m?.system(for: "apple-m4-mbp14", now: "26.4.1") == "26.4.1" && m?.system(for: "apple-m6-mini", now: "26.4.1") == "27.0.0"
           && m?.system(for: "apple-m4-mbp14", now: nil) == "27.0.0" && m?.system(for: "apple-m4-mbp14", now: "14.0.0") == "27.0.0"
-          && m?.system(for: "x", now: "26.4.1") == nil,
-          "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款装得上的最新一版")
+          && m?.system(for: "x", now: "26.4.1") == nil && m?.systems(for: HostMacs.hostID) == [] && m?.system(for: HostMacs.hostID, now: "26.4.1") == nil,
+          "一款装得上的系统新的在前；换机型时现在的系统装得上就还是它，不然是这一款装得上的最新一版；真实硬件不选系统")
 }
 do {
     let team = { (p: Any?) -> HostTeam? in

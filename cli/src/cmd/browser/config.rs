@@ -9,6 +9,8 @@
 //! - 设备上：`browser.json` 的 `fingerprint` 是正在用的；`cfg` 记它从哪来：`{"src": "team", "team", "rev", "sha", "at"}`，或者
 //!   `{"src": "own", "at"}`（明说过用这台自己的）；`own` 是换成 Team 的之前这台自己用的那一份，能换回来。没有 `cfg` 的是以前的 cca 建的、
 //!   导入的、从云端拉下来的。
+//! - 默认（第 3 版起）用每台 Mac 自己的真实硬件（`hardware_mode` 是 host，过验证：identity.rs 的 `HOST`）：同一份配置在每台 Mac 上网站看到的
+//!   硬件不一样（各是各的那台），种子、噪声这些还是同一份。机型那几项照旧带着：旧版的 cca 照它们
 
 use super::identity::{self, sample_apple_silicon_fingerprint, valid_fingerprint};
 use super::kernel::{self, KernelKind};
@@ -74,6 +76,9 @@ const FIELDS: &[(&str, Kind)] = &[
     ("accuracy", Geo(100_000.0)),
     // 这台「电脑」的内存（GB，这一款真卖过的那几种之一）：4.1.1 及以前的没有，是 0：照机型、种子补（identity::settle_hardware）
     ("memory_gb", MEMORY),
+    // 用不用每台 Mac 自己的真实硬件（identity::HOST，过验证）：是的话上面机型那几项是留给旧版 cca 的。4.1.5 及以前的没有，是 tier：
+    // 第 3 版的策略换成 host（identity::upgrade_policy）；旧版的 cca 不认它，照机型那几项
+    ("hardware_mode", Text("tier", 8)),
 ];
 
 /// 一份配置（打包的）最大多少字节：一项都不省也才约 700
@@ -224,7 +229,12 @@ pub struct Hardware {
     pub screen: String,
     pub os: String,
     pub storage_gb: i64,
+    /// 这台 Mac 的真实硬件（identity::HOST）：机型写的是 [`HOST_MODEL`]
+    pub host: bool,
 }
+
+/// 用真实硬件时机型那一栏写的
+pub const HOST_MODEL: &str = "真实硬件";
 
 /// 硬盘给人看：`512 GB`、`1 TB`
 pub fn disk_text(gb: i64) -> String {
@@ -236,16 +246,32 @@ pub fn disk_text(gb: i64) -> String {
 }
 
 impl Hardware {
-    /// 照打开时网站会看到的说：机型不再给选了、内存硬盘不是这一款卖过的，照打开以前会换成的那样说（identity::settle_hardware），
-    /// 和系统的版本一样
+    /// 照打开时网站会看到的说：第 3 版以前的换成真实硬件（identity::upgrade_policy），机型不再给选了、内存硬盘不是这一款卖过的，照打开以前
+    /// 会换成的那样说（identity::settle_hardware），和系统的版本一样
     pub fn of(fp: &Dict, models: &Dict) -> Hardware {
-        let fp = &fp.copy();
-        identity::settle_hardware(fp);
-        Hardware::as_is(fp, models)
+        Hardware::as_is(&settled(fp), models)
+    }
+
+    /// 这台 Mac 的真实硬件
+    pub fn host(h: &super::host::Host) -> Hardware {
+        Hardware {
+            model: HOST_MODEL.into(),
+            chip: h.chip.clone(),
+            cores: h.cores,
+            gpu: 0,
+            memory_gb: h.memory_gb,
+            screen: String::new(),
+            os: h.os.clone(),
+            storage_gb: disk_sold(h.disk_gb),
+            host: true,
+        }
     }
 
     /// 照这份配置现在写着的说，不规整（换以前是什么样）
     pub fn as_is(fp: &Dict, models: &Dict) -> Hardware {
+        if let Some(h) = identity::host_of(fp) {
+            return Hardware::host(&h);
+        }
         let int = |k: &str, d: i64| fp.get(k).and_then(|v| v.as_int()).unwrap_or(d);
         let rec = dict! { "fingerprint" => fp.clone() };
         let said = fp.str("os_version").is_some_and(|s| !s.trim().is_empty());
@@ -262,6 +288,7 @@ impl Hardware {
             },
             os: if said || seed_of(fp).is_some() { identity::os_version_of(fp) } else { String::new() },
             storage_gb: int("storage_quota_gb", 0),
+            host: false,
         }
     }
 
@@ -283,12 +310,22 @@ impl Hardware {
     fn doc(&self) -> V {
         let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
         let num = |n: i64| if n > 0 { V::Int(n) } else { V::None };
-        V::Dict(dict! {
+        let d = dict! {
             "model" => text(&self.model), "chip" => text(&self.chip), "cores" => num(self.cores), "gpu_cores" => num(self.gpu),
             "memory_gb" => num(self.memory_gb),
             "screen" => text(&self.screen), "os" => text(&self.os), "storage_gb" => num(self.storage_gb),
-        })
+        };
+        // 4.1.6 起：用的是这台 Mac 的真实硬件（过验证）
+        if self.host {
+            d.set("host", true);
+        }
+        V::Dict(d)
     }
+}
+
+/// 系统读到的硬盘多大（GB，1000³ 字节）换成卖的时候说的那一档：512 GB 的读到约 494，1 TB 的约 994
+fn disk_sold(gb: i64) -> i64 {
+    [128, 256, 512, 1024, 2048, 4096, 8192, 16384].into_iter().find(|s| *s >= gb).unwrap_or(gb)
 }
 
 /// 指纹目录里各档的机型（不再给选的也有：说换以前是什么）：`{档位的编号: MacBook Pro (14-inch, 2024)}`。目录里写着 `model` 的照它，
@@ -543,13 +580,12 @@ pub fn state_view(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, of: 
         "theirs" => theirs.map_or(V::None, |h| h.doc()),
         // 这台自己原来的还留着，能换回去（cca browser config own）
         "own_kept" => rec.is_some_and(|r| r.dict("own").is_some_and(|fp| seed_of(&fp).is_some())),
-        // 能给它指定机型、系统（cca browser config set）：下次打开时是哪个机型、哪个系统；team：改了全组的设备都换
+        // 能给它指定机型、系统（cca browser config set）：下次打开时是哪个机型（用真实硬件的是 host）、哪个系统；team：改了全组的设备都换
         "pick" => of.map_or(V::None, |t| {
             let x = target_of(rec, was_used, team, Some(t));
             let fp = x.base.map(|fp| settled(&fp)).unwrap_or_default();
-            let model = fp.str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default();
-            let os = if fp.is_empty() { String::new() } else { identity::os_version_of(&fp) };
-            V::Dict(dict! { "model" => text(&model), "os" => text(&os), "team" => x.team.is_some() })
+            let os = if fp.is_empty() { String::new() } else { identity::os_shown(&fp) };
+            V::Dict(dict! { "model" => text(&model_of(&fp)), "os" => text(&os), "team" => x.team.is_some() })
         }),
     })
 }
@@ -583,6 +619,9 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
                 let parts: Vec<String> = parts.into_iter().flatten().collect();
                 if !parts.is_empty() {
                     out.push(format!("            {}", parts.join("，")));
+                }
+                if h.host {
+                    out.push("            过验证：网站看到的和这台 Mac 上的 Chrome 一样；在别的 Mac 上是那一台自己的".into());
                 }
             }
         }
@@ -694,16 +733,34 @@ pub fn entry(prev: Option<&Dict>, fp: &Dict, by: &str) -> Option<Dict> {
     Some(dict! { "rev" => (rev + 1).min(1_000_000_000), "at" => time().floor() as i64, "by" => by.trim(), "fp" => pack(fp)? })
 }
 
-/// 一份新的随机配置；tier、os：指定机型（目录里那一档的编号）、系统（同 [`pick`]）
+/// 抽一款机型（`cca team browser-config Team new 账号 any`）：不用真实硬件，常见的机型里按权重抽一款
+pub const ANY: &str = "any";
+
+/// 一份新的配置：种子新抽，默认用真实硬件。tier、os：指定机型（目录里那一档的编号；[`ANY`] 是随便抽一款，`host` 和不写一样）、系统（同 [`pick`]）
 pub fn fresh(tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
     let fp = sample_apple_silicon_fingerprint();
-    if let Some(id) = tier {
-        let d = tier_named(id)?;
-        identity::apply_tier(&fp, &d);
-        // 没指定系统的：这个机型装得上的最新一版
-        fp.set("os_version", identity::latest_os_version(&d));
+    match tier {
+        None | Some(identity::HOST) => {}
+        Some(ANY) => fp.set("hardware_mode", "tier"),
+        Some(id) => {
+            let d = tier_named(id)?;
+            identity::apply_tier(&fp, &d);
+            fp.set("hardware_mode", "tier");
+            // 没指定系统的：这个机型装得上的最新一版
+            fp.set("os_version", identity::latest_os_version(&d));
+        }
     }
     pick(&fp, None, os)
+}
+
+/// 现在是哪个机型：目录里那一档的编号，用真实硬件的是 `host`（state_view 的 `pick.model`、`target` 那一行）。读不出这台 Mac 的硬件时和
+/// 网站看到的一样，是留着的那一款
+fn model_of(fp: &Dict) -> String {
+    if identity::host_of(fp).is_some() {
+        identity::HOST.to_string()
+    } else {
+        fp.str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default()
+    }
 }
 
 // ---- 给账号指定机型、系统（cca browser config set，docs/dev/browser.md「指定机型和系统」）----
@@ -737,18 +794,46 @@ fn tier_line(d: &Dict, models: &Dict) -> String {
         screen: String::new(),
         os: String::new(),
         storage_gb: 0,
+        host: false,
     }
     .line()
 }
 
-/// 在一份配置上换机型、换系统（None 的不换）：种子、存储这些别的不动。只换机型时，现在的系统装得上就不变，装不上的用它装得上的最新一版；
-/// 指定的系统要在目录里、这个机型装得上
+/// 这台 Mac 的真实硬件给人看的一行，不带机型那一栏：`Apple M4 Pro · 14 核 · macOS 26.7.4`。读不出来的是 None（不给选）
+pub fn host_line() -> Option<String> {
+    super::host::host().map(|h| Hardware { model: String::new(), ..Hardware::host(&h) }.line())
+}
+
+/// 在一份配置上换机型、换系统（None 的不换）：种子、存储这些别的不动。tier 是 `host` 的换成真实硬件（系统就是每台 Mac 自己的：不能另外指定）；
+/// 只换机型时，现在的系统装得上就不变，装不上的用它装得上的最新一版；指定的系统要在目录里、这个机型装得上
 pub fn pick(fp: &Dict, tier: Option<&str>, os: Option<&str>) -> Result<Dict, Refused> {
     let out = fp.copy();
+    identity::upgrade_policy(&out); // 第 3 版以前的先换成真实硬件（打开时也会这样换）：没指定机型的就是它
     identity::settle_os_version(&out); // 没写定的先照原来的机型定下：换了机型再照种子挑的话，没说要换的系统也会变
     identity::settle_hardware(&out); // 不再给选的机型先换成接替它的那一款（打开时也会这样换）：只换系统的也照它要授权、比较
-    if let Some(id) = tier {
-        identity::apply_tier(&out, &tier_named(id)?);
+    match tier {
+        // 读不出这台 Mac 的硬件（不给选这一项）：网站看到的还会是留着的那一款，不收
+        Some(identity::HOST) if super::host::host().is_none() => {
+            return Err(("browser_config_bad", "读不出这台电脑的硬件，用不了真实硬件：选一款机型".to_string()));
+        }
+        Some(identity::HOST) => out.set("hardware_mode", identity::HOST),
+        Some(id) => {
+            identity::apply_tier(&out, &tier_named(id)?);
+            out.set("hardware_mode", "tier");
+        }
+        None => {}
+    }
+    if identity::is_host(&out) {
+        return match os {
+            None => Ok(out),
+            Some(want) => Err((
+                "browser_config_bad",
+                format!(
+                    "用真实硬件时系统就是每台 Mac 自己的，不能指定 macOS {}：要指定系统，先选一款机型",
+                    want.chars().filter(|c| !c.is_control()).take(20).collect::<String>()
+                ),
+            )),
+        };
     }
     let ver = match os {
         None => {
@@ -817,9 +902,11 @@ fn target(key: &str) -> Target {
     target_of(record_of(&acc).as_ref(), used(&acc), team.as_ref(), view.map(|v| &v.team))
 }
 
-/// 打开时会是的样子（不再给选的机型换成接替它的那一款、内存硬盘这一款卖过的，identity::settle_hardware）：现在是哪一款照它说
+/// 打开时会是的样子（第 3 版以前的换成真实硬件，identity::upgrade_policy；不再给选的机型换成接替它的那一款、内存硬盘这一款卖过的，
+/// identity::settle_hardware）：现在是哪一款照它说
 fn settled(fp: &Dict) -> Dict {
     let out = fp.copy();
+    identity::upgrade_policy(&out);
     identity::settle_hardware(&out);
     out
 }
@@ -846,9 +933,7 @@ pub fn target_line(key: &str, tier: Option<&str>, os: Option<&str>) -> R<()> {
     let (tid, name) = x.team.clone().unwrap_or_else(|| ("-".into(), x.leaves.clone().unwrap_or_else(|| "-".into())));
     let dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
     let (id, hw) = match &x.base {
-        Some(fp) => {
-            (settled(fp).str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default(), Some(Hardware::of(fp, &models)))
-        }
+        Some(fp) => (model_of(&settled(fp)), Some(Hardware::of(fp, &models))),
         None => (String::new(), None),
     };
     out!(
@@ -905,11 +990,15 @@ pub fn license_first(key: &str, fp: &Dict) -> R<Result<(), Refused>> {
 }
 
 /// `py browser-data models all|show|机型的编号`：能指定的机型和系统。all 是给 bash 的（编号、名字、最早的系统），show 给人看，写一个编号是它装得上的
-/// 系统（新的在前，一行一个）
+/// 系统（新的在前，一行一个）。读得出这台 Mac 的硬件时，最前面是用它的真实硬件（过验证，默认的）：编号 `host`，最早的系统那一栏空着
+/// （系统就是每台 Mac 自己的，`models host` 是这台的那一个）
 pub fn cmd_models(which: &str) -> R<()> {
-    let (tiers, models) = (tiers(), models());
+    let (tiers, models, host) = (tiers(), models(), host_line());
     match which {
         "all" => {
+            if let Some(line) = &host {
+                out!("{}	{line}	", identity::HOST);
+            }
             for d in &tiers {
                 let first = identity::os_versions_for(d).first().cloned().unwrap_or_default();
                 out!("{}\t{}\t{first}", d.at("id").py_str(), tier_line(d, &models));
@@ -924,7 +1013,11 @@ pub fn cmd_models(which: &str) -> R<()> {
                 })
                 .collect();
             let wide = |f: &dyn Fn(&(String, String, String)) -> usize| rows.iter().map(f).max().unwrap_or(0);
-            let (a, b) = (wide(&|r| width(&r.0)), wide(&|r| width(&r.1)));
+            let (a, b) = (wide(&|r| width(&r.0)).max(width(identity::HOST)), wide(&|r| width(&r.1)));
+            if let Some(line) = &host {
+                out!("默认用这台 Mac 的真实硬件（过验证：和这台 Mac 上的 Chrome 一样，最少被要求做人机验证；每台 Mac 用自己的）：");
+                out!("  {}{}  {line}", identity::HOST, " ".repeat(a - width(identity::HOST)));
+            }
             out!("能指定的机型（网站看到的就是这样一台电脑）：");
             for (id, line, first) in &rows {
                 out!("  {id}{}  {line}{}  macOS {first} 起", " ".repeat(a - width(id)), " ".repeat(b - width(line)));
@@ -932,6 +1025,11 @@ pub fn cmd_models(which: &str) -> R<()> {
             out!("能指定的 macOS：");
             for part in identity::os_pool("macos").chunks(8) {
                 out!("  {}", part.join("  "));
+            }
+        }
+        identity::HOST => {
+            if let Some(h) = super::host::host() {
+                out!("{}", h.os);
             }
         }
         id => match tier_named(id) {
@@ -946,7 +1044,8 @@ pub fn cmd_models(which: &str) -> R<()> {
     Ok(())
 }
 
-/// 能指定的机型和系统，给手机的（status.rs）：`{"models": [{id, name, from}], "systems": [旧的在前]}`，`from` 是它装得上的从 systems 的第几个开始
+/// 能指定的机型和系统，给手机的（status.rs）：`{"models": [{id, name, from}], "systems": [旧的在前], "host"?: 这台的真实硬件}`，`from` 是它装得上的从
+/// systems 的第几个开始；`host`（4.1.6 起，读得出这台的硬件时）：能选用这台 Mac 的真实硬件（机型 `host`，不带系统），是它给人看的一行
 pub fn catalog_doc() -> Dict {
     let (pool, models) = (identity::os_pool("macos"), models());
     let list = crate::py::obj::List::new();
@@ -954,7 +1053,11 @@ pub fn catalog_doc() -> Dict {
         let from = pool.len().saturating_sub(identity::os_versions_for(&d).len());
         list.push(dict! { "id" => d.at("id"), "name" => tier_line(&d, &models), "from" => from as i64 });
     }
-    dict! { "models" => list, "systems" => crate::py::obj::str_list(&pool) }
+    let out = dict! { "models" => list, "systems" => crate::py::obj::str_list(&pool) };
+    if let Some(line) = host_line() {
+        out.set("host", line);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1079,8 +1182,63 @@ mod tests {
         assert_eq!(state_of(Some(&rec), true, Some(&cfg)), State::Synced, "升级以后还是同一份");
         assert!(old.truthy("canvas_noise"), "比较、打包不改记录");
         // 以后的 cca 换了策略：照它写的收下，不按这一版的改
-        let newer = unpack(&dict! { "seed" => 7, "fp_v" => 3, "canvas_noise" => true }).expect("认得的项都合规矩");
-        assert_eq!((newer.get("fp_v").and_then(|v| v.as_int()), newer.truthy("canvas_noise")), (Some(3), true));
+        let later = identity::FINGERPRINT_POLICY_VERSION + 1;
+        let newer = unpack(&dict! { "seed" => 7, "fp_v" => later, "canvas_noise" => true }).expect("认得的项都合规矩");
+        assert_eq!((newer.get("fp_v").and_then(|v| v.as_int()), newer.truthy("canvas_noise")), (Some(later), true));
+        assert!(!identity::is_host(&newer), "也不替它换成真实硬件");
+    }
+
+    #[test]
+    fn the_real_hardware_by_default() {
+        use crate::cmd::browser::host::tests::{mini, with_host};
+        with_host(Some(mini()), || {
+            // 新的一份、Team 新定的：用真实硬件；指定 any 的是随便一款机型
+            let fp = fresh(None, None).expect("抽得出");
+            assert!(identity::is_host(&fp) && !identity::is_host(&fresh(Some(ANY), None).expect("抽得出")));
+            let h = Hardware::of(&fp, &models());
+            assert_eq!(h.line(), "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4");
+            assert_eq!((h.memory_gb, h.storage_gb, h.host, h.screen.as_str()), (24, 1024, true, ""), "硬盘照卖的那一档说");
+            // 打包带着它和留着的那一款机型（旧版的 cca 照机型那几项），拆开还是它
+            let packed = pack(&fp).expect("有种子");
+            assert_eq!(
+                (packed.str("hardware_mode").as_deref(), packed.get("fp_v").and_then(|v| v.as_int())),
+                (Some("host"), Some(3))
+            );
+            let back = unpack(&packed).expect("样子对");
+            assert!(same(&fp, &back) && identity::is_host(&back));
+            for k in ["hardware_tier_id", "chip", "screen_width", "webgl_renderer", "memory_gb"] {
+                assert!(back.at(k).py_eq(&fp.at(k)), "{k}");
+            }
+            // 4.1.5 及以前定的（第 2 版、没写 hardware_mode）：收到的时候就换成真实硬件，和这台还没换的记录算同一份
+            let old = fp.copy();
+            old.set("fp_v", 2);
+            old.pop("hardware_mode");
+            let packed_old = pack(&old).expect("有种子");
+            assert!(identity::is_host(&unpack(&packed_old).expect("样子对")), "打包时就升级");
+            let cfg = team(&old, 1);
+            assert!(identity::is_host(&cfg.fp));
+            assert_eq!(state_of(Some(&dict! { "fingerprint" => old.clone() }), true, Some(&cfg)), State::Synced);
+            // 指定：换成一款机型、再换回真实硬件；真实硬件不能另外指定系统
+            let tier = pick(&fp, Some("apple-m4-pro-mbp14-12c"), None).expect("认得的机型");
+            assert!(!identity::is_host(&tier) && !same(&fp, &tier));
+            assert_eq!(Hardware::of(&tier, &models()).model, "MacBook Pro (14-inch, 2024)");
+            let again = pick(&tier, Some(identity::HOST), None).expect("换回真实硬件");
+            assert!(
+                identity::is_host(&again) && again.str("hardware_tier_id").as_deref() == Some("apple-m4-pro-mbp14-12c"),
+                "机型那几项留着"
+            );
+            assert_eq!(pick(&fp, None, Some("26.6")).expect_err("系统是每台自己的").0, "browser_config_bad");
+            assert_eq!(pick(&tier, Some(identity::HOST), Some("26.6")).expect_err("同上").0, "browser_config_bad");
+            assert!(!identity::is_host(&pick(&tier, None, Some("26.6")).expect("机型的照旧能换系统")));
+        });
+        // 读不出这台的硬件（Linux 上）：照留着的那一款机型说
+        let fp = with_host(Some(mini()), || fresh(None, None).expect("抽得出"));
+        assert!(!with_host(None, || Hardware::of(&fp, &models())).host);
+        // 读不出来时不给换成真实硬件；现在是哪一款照网站看到的那一款说
+        let tier = with_host(Some(mini()), || pick(&fp, Some("apple-m4-pro-mbp14-12c"), None).expect("认得的机型"));
+        assert_eq!(with_host(None, || pick(&tier, Some(identity::HOST), None)).expect_err("读不出来").0, "browser_config_bad");
+        assert_eq!(with_host(None, || model_of(&fp)), fp.str("hardware_tier_id").map(|s| s.to_string()).unwrap_or_default());
+        assert_eq!(with_host(Some(mini()), || model_of(&fp)), identity::HOST);
     }
 
     #[test]

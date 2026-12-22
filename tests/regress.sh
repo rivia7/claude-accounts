@@ -80,7 +80,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_COMMERCIAL_PUBKEY="${CS_KEY:-}" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_COMMERCIAL_PUBKEY="${CS_KEY:-}" CCA_HOST_MAC=none PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -90,7 +90,7 @@ sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_HOST_MAC=none CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 }
 pass=0; fail=0
@@ -4275,6 +4275,19 @@ ok "同意以后换上：只改了机型、系统那几样，种子不动，cca 
 out=$(sess '{"browser.config_model":[{"v":"apple-m4-air15"}],"browser.config_os":[{"v":"26.7.3"}]}' -- /usr/bin/env "${CSE[@]}" cca browser config set erin@example.com 2>&1); rc=$?
 run "${CSE[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
 ok "用着 Team 那一份、这台又管得了这个 Team 的：改的是 Team 给它定的，版本加一，说拿到它的每台 Mac 下次打开时换上" '[ $rc -eq 0 ] && [ "$(lastres)" = browser_config ] && evq "e.get(\"q\") == \"browser.config_model\" and \"「个人组」给它定的那一份\" in e[\"message\"]" && printf "%s" "$out" | grep -q "「个人组」给它定的第 2 版" && jok "(lambda c: c[\"rev\"] == 2 and c[\"pick\"] == {\"model\": \"apple-m4-air15\", \"os\": \"26.7.3\", \"team\": True})(acct(0, \"erin@example.com\")[\"browser\"][\"config\"])" < "$T/st.cfg"'
+# 用这台 Mac 的真实硬件（过验证，默认的；读得出硬件时是第一项，docs/dev/browser.md「真实硬件」）：CCA_HOST_MAC 是假的一台（沙箱里才认，别处是 none）
+HM=(CCA_HOST_MAC='Apple M4|10|16|494|26.7.4')
+cp "$AD/browser.json" "$T/bj.before"
+out=$(runev "${CSE[@]}" "${HM[@]}" cca browser config set alice --model host 2>&1); rc=$?
+ok "带着 host 来的也先要同意（范围是账号目录名:set:host:-，不带系统），说换成这台 Mac 的真实硬件；没同意什么都不动" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"browser_config\" and e[\"scope\"] == \"$bid_a:set:host:-\" and \"真实硬件 · Apple M4 · 10 核 · macOS 26.7.4\" in e[\"question\"] and \"换了一台电脑\" in e[\"detail\"]" && cmp -s "$AD/browser.json" "$T/bj.before"'
+out=$(sess '{"browser.config_model":[{"v":"host"}]}' -- /usr/bin/env "${CSE[@]}" "${HM[@]}" cca browser config set alice 2>&1); rc=$?
+run "${CSE[@]}" "${HM[@]}" cca _gui state > "$T/st.cfg" 2>/dev/null </dev/null
+ok "读得出这台 Mac 的硬件：第一项是它的真实硬件（说默认用它），选了它不问系统、不另外要同意；_gui state 说用的就是它（config.now.host，pick 的机型是 host、系统是这台的）" '[ $rc -eq 0 ] && [ "$(asks)" = browser.config_model ] && [ "$(evn consent)" = 0 ] && [ "$(lastres)" = browser_config ] && evq "e.get(\"q\") == \"browser.config_model\" and e[\"fields\"][0][\"options\"][0][\"value\"] == \"host\" and \"默认用这台 Mac 的真实硬件\" in e[\"message\"]" && jok "(lambda c: has(c[\"now\"], {\"host\": True, \"chip\": \"Apple M4\", \"os\": \"26.7.4\"}) and c[\"pick\"] == {\"model\": \"host\", \"os\": \"26.7.4\", \"team\": False})(acct(0, \"alice@example.com\")[\"browser\"][\"config\"])" < "$T/st.cfg"'
+runev "${CSE[@]}" "${HM[@]}" cca browser config set alice --model host --macos 26.6.2 >/dev/null 2>&1; rc=$?
+bad=$(evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_config_bad\"" && echo 1)
+runev "${CSE[@]}" cca browser config set alice --model host >/dev/null 2>&1; rc2=$?
+ok "真实硬件的系统就是这台的：写了系统的不收；读不出这台的硬件时不给选它（都是 browser_config_bad）" '[ $rc -ne 0 ] && [ "$bad" = 1 ] && [ $rc2 -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_config_bad\" and \"读不出\" in e[\"message\"]"'
+runev "${CSE[@]}" CCA_GRANT="browser_config:$bid_a:set:apple-m6-mini-12c:27.0" cca browser config set alice --model apple-m6-mini-12c --macos 27.0 >/dev/null 2>&1   # 换回上面那一款，下面接着用
 # 内核的自动更新（docs/dev/browser.md「内核的自动更新」）：_kernel-update 是启动时 kernel_hook 在后台起的那一个（开发模式不起，11b 里测）
 rm -f "$T/app-open/$((900000000 + $$))"
 out=$(runev "${CSE[@]}" cca browser kernel auto off alice 2>&1); rc=$?; rv=$(lastres)

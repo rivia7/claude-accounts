@@ -66,7 +66,8 @@ public enum ManageOp: Equatable, Sendable {
     /// 下次打开这个账号的浏览器时生效
     case browserConfig(account: String, team: Bool, granted: Bool)
     /// 给账号的浏览器指定机型和系统（cca browser config set 账号 --model 机型 --macos 版本，cca 4.1.0 起）：账号的状态里 browser 有 pick 时才有，model、os
-    /// 是 HostStatus.macs 里的。和 browserConfig 一样先要同意（browser_config）、下次打开这个账号的浏览器时生效
+    /// 是 HostStatus.macs 里的；model 是 HostMacs.hostID 的是用那台电脑的真实硬件（过验证，cca 4.1.6 起），os 是空的。和 browserConfig 一样先要同意
+    /// （browser_config）、下次打开这个账号的浏览器时生效
     case browserPick(account: String, model: String, os: String, granted: Bool)
     /// 账号的浏览器跟不跟着自动更新内核（cca browser kernel auto on|off 账号，cca 4.1.0 起）：账号的状态里 browser 有 kernel 时才有，不用同意。关了的停在
     /// 现在这一版
@@ -238,8 +239,10 @@ public enum ManageOp: Equatable, Sendable {
             s += "\"browser_config\",\"a\":\"\(account)\",\"b\":\"\(team ? "team" : "own")\""
             if granted { s += ",\"g\":\"browser_config\"" }
         case .browserPick(let account, let model, let os, let granted):
-            guard lowerHex(account, 16), HostMacs.modelOK(model), HostMacs.systemOK(os) else { return nil }
-            s += "\"browser_config\",\"a\":\"\(account)\",\"b\":\"set\",\"m\":\"\(model)\",\"os\":\"\(os)\""
+            // 真实硬件（HostMacs.hostID）不带系统：系统就是那台电脑自己的
+            let host = model == HostMacs.hostID
+            guard lowerHex(account, 16), HostMacs.modelOK(model), host ? os.isEmpty : HostMacs.systemOK(os) else { return nil }
+            s += "\"browser_config\",\"a\":\"\(account)\",\"b\":\"set\",\"m\":\"\(model)\"" + (host ? "" : ",\"os\":\"\(os)\"")
             if granted { s += ",\"g\":\"browser_config\"" }
         case .browserKernel(let account, let on):
             guard lowerHex(account, 16) else { return nil }

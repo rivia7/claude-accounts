@@ -593,7 +593,7 @@ public struct AccountBrowser: Sendable, Equatable {
 
     /// 指定机型和系统时从哪儿改起（`pick`）
     public struct Pick: Sendable, Equatable {
-        /// 现在的机型（HostMacs.Model.id）、macOS 的版本；还没定下来、认不出的是 nil
+        /// 现在的机型（HostMacs.Model.id；用那台电脑的真实硬件的是 HostMacs.hostID）、macOS 的版本；还没定下来、认不出的是 nil
         public let model: String?
         public let os: String?
         /// 改的是 Team 给它定的那一份：拿到这个账号的每台 Mac 下次打开时都换上；否则只改那台电脑的
@@ -645,6 +645,8 @@ public struct AccountBrowser: Sendable, Equatable {
     public let chrome: Bool
     /// 网站看到的是什么样的电脑（`hw`：机型 · 芯片 · macOS 的版本，cca 4.1.0 起，版本 4.1.1 起）；还没打开过、Team 定了的是 Team 定的那一份
     public let hardware: String?
+    /// hardware 是那台电脑自己的真实硬件（`real`，cca 4.1.6 起：过验证，网站看到的和那台电脑上的 Chrome 一样）；指定了机型的、旧版的宿主是 false
+    public let real: Bool
     /// 和 Team 给这个账号定的配置对得怎样（`cfg`）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
     /// 换上）、differs（用着自己的，能改用 Team 的：ManageOp.browserConfig）；Team 没定、旧版的宿主是 nil
     public let config: String?
@@ -676,7 +678,7 @@ public struct AccountBrowser: Sendable, Equatable {
     /// 最多认几份备份（status.rs 的 BROWSER_BACKUPS）
     static let backupsMax = 8
 
-    public init(id: String? = nil, chip: String? = nil, need: String? = nil, chrome: Bool = false, hardware: String? = nil, config: String? = nil, revision: Int? = nil,
+    public init(id: String? = nil, chip: String? = nil, need: String? = nil, chrome: Bool = false, hardware: String? = nil, real: Bool = false, config: String? = nil, revision: Int? = nil,
                 teamHardware: String? = nil, ownKept: Bool = false, pick: Pick? = nil, kernel: Kernel? = nil, sync: Sync? = nil, backsUp: Bool = true,
                 createdEpoch: Double? = nil, cloudEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5,
                 backups: [Backup] = []) {
@@ -685,6 +687,7 @@ public struct AccountBrowser: Sendable, Equatable {
         self.need = need
         self.chrome = chrome
         self.hardware = hardware
+        self.real = real
         self.config = config
         self.revision = revision
         self.teamHardware = teamHardware
@@ -732,7 +735,7 @@ public struct AccountBrowser: Sendable, Equatable {
         }
         let sync = (j["sync"] as? [String: Any]).flatMap { s in jsonBool(s["on"]).map { Sync(on: $0, why: Texts0.nonEmpty(clean(s["why"], 200))) } }
         self.init(id: id, chip: Texts0.nonEmpty(clean(j["chip"], 48)), need: Texts0.nonEmpty(clean(j["need"], 16)), chrome: jsonBool(j["chrome"]) ?? false,
-                  hardware: Texts0.nonEmpty(clean(j["hw"], 100)), config: Texts0.nonEmpty(clean(j["cfg"], 16)),
+                  hardware: Texts0.nonEmpty(clean(j["hw"], 100)), real: jsonBool(j["real"]) ?? false, config: Texts0.nonEmpty(clean(j["cfg"], 16)),
                   revision: roundedInt(j["rev"]).flatMap { $0 > 0 ? $0 : nil }, teamHardware: Texts0.nonEmpty(clean(j["hwt"], 100)),
                   ownKept: jsonBool(j["own"]) ?? false, pick: pick, kernel: kernel, sync: sync, backsUp: jsonBool(j["owner"]) ?? true,
                   createdEpoch: finiteNumber(j["made"]), cloudEpoch: finiteNumber(j["cloud"]),
@@ -764,13 +767,20 @@ public struct HostMacs: Sendable, Equatable {
     public let models: [Model]
     /// macOS 的版本，旧的在前
     public let systems: [String]
+    /// 能选用那台电脑的真实硬件（过验证，`host`，cca 4.1.6 起）：它给人看的那一行（`Apple M4 · 10 核 · macOS 26.7.4`）；读不出那台的硬件、旧版的宿主是 nil。
+    /// 选它的机型是 hostID，不带系统（系统就是每台电脑自己的）
+    public let host: String?
+
+    /// 用真实硬件的机型的编号（ManageOp.browserPick、AccountBrowser.Pick.model）
+    public static let hostID = "host"
 
     /// 最多认几款、几个版本
     static let modelsMax = 64, systemsMax = 96
 
-    public init(models: [Model], systems: [String]) {
+    public init(models: [Model], systems: [String], host: String? = nil) {
         self.models = models
         self.systems = systems
+        self.host = host
     }
 
     /// 机型的编号是不是 cca 的样子：小写字母或数字开头，只有小写字母、数字、「-」，最多 64 个字符
@@ -799,10 +809,10 @@ public struct HostMacs: Sendable, Equatable {
             return Model(id: id, name: name, from: from)
         }
         guard !models.isEmpty else { return nil }
-        self.init(models: models, systems: systems)
+        self.init(models: models, systems: systems, host: Texts0.nonEmpty(clean(j["host"], 100)))
     }
 
-    /// 这一款装得上的系统，新的在前（没有这一款是空的）
+    /// 这一款装得上的系统，新的在前（没有这一款、真实硬件是空的）
     public func systems(for model: String?) -> [String] {
         models.first { $0.id == model }.map { m in Array(systems[m.from...].reversed()) } ?? []
     }

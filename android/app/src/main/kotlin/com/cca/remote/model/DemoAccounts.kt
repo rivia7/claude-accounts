@@ -1,5 +1,6 @@
 package com.cca.remote.model
 
+import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
@@ -181,8 +182,12 @@ object DemoAccounts {
     private fun plan(now: Double): Map<String, Any?> =
         mapOf("id" to "pro", "label" to "Pro", "tier" to "standard", "used" to 2, "max" to 20, "exp" to roundAway(now + 323 * 86400))
 
-    /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑） */
-    const val OWN_HARDWARE = "MacBook Pro (14-inch, 2024) · Apple M4 Pro · macOS 26.7.4"
+    /** 电脑自己的真实硬件（过验证：status.rs 放上来的 browser_macs 的 host，和它的 macOS）；自己原来的那一份用的就是它 */
+    const val HOST_LINE = "Apple M4 Pro · 14 核 · macOS 26.7.4"
+    const val HOST_OS = "26.7.4"
+
+    /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）：真实硬件 */
+    const val OWN_HARDWARE = "真实硬件 · " + HOST_LINE
 
     /** 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样 */
     fun switched(old: Map<String, Any?>, team: Boolean): Map<String, Any?> {
@@ -197,14 +202,19 @@ object DemoAccounts {
             b["cfg"] = "differs"
             b.remove("own")
         }
-        // 「机型和系统…」从换成的那一款、那一版改起
+        // 「机型和系统…」从换成的那一款、那一版改起（真实硬件的是 host）
         val p = jsonObject(b["pick"])
         if (p != null) {
             val parts = b["hw"].toString().split(" · ")
-            val m = macs.firstOrNull { it.second.startsWith(parts.take(2).joinToString(" · ") + " · ") }?.first
+            val m = if (b["hw"] == OWN_HARDWARE) {
+                HostMacs.HOST_ID
+            } else {
+                macs.firstOrNull { it.second.startsWith(parts.take(2).joinToString(" · ") + " · ") }?.first
+            }
             val v = parts.last().takeIf { it.startsWith("macOS ") }?.removePrefix("macOS ")
             b["pick"] = p + listOfNotNull(m?.let { "m" to it }, v?.let { "os" to it })
         }
+        if (b["hw"] == OWN_HARDWARE) b["real"] = true else b.remove("real")
         return b
     }
 
@@ -212,10 +222,18 @@ object DemoAccounts {
     fun picked(old: Map<String, Any?>, model: String, system: String): Map<String, Any?> {
         val b = LinkedHashMap(old)
         val p = jsonObject(b["pick"]) ?: emptyMap()
-        val name = macs.firstOrNull { it.first == model }?.second ?: ""
-        b["hw"] = (name.split(" · ").take(2) + ("macOS " + system)).joinToString(" · ")
         if (p["team"] == true) b["rev"] = ((b["rev"] as? Number)?.toInt() ?: 0) + 1
-        b["pick"] = p + mapOf("m" to model, "os" to system)
+        if (model == HostMacs.HOST_ID) {
+            // 真实硬件：网站看到的是电脑自己的，系统也是
+            b["hw"] = OWN_HARDWARE
+            b["real"] = true
+            b["pick"] = p + mapOf("m" to model, "os" to HOST_OS)
+        } else {
+            val name = macs.firstOrNull { it.first == model }?.second ?: ""
+            b["hw"] = (name.split(" · ").take(2) + ("macOS " + system)).joinToString(" · ")
+            b.remove("real")
+            b["pick"] = p + mapOf("m" to model, "os" to system)
+        }
         return b
     }
 
@@ -286,7 +304,7 @@ object DemoAccounts {
     )
 
     private fun macsDoc(): Map<String, Any?> =
-        mapOf("models" to macs.map { (id, name, from) -> mapOf("id" to id, "name" to name, "from" to from) }, "systems" to macSystems)
+        mapOf("models" to macs.map { (id, name, from) -> mapOf("id" to id, "name" to name, "from" to from) }, "systems" to macSystems, "host" to HOST_LINE)
 
     /**
      * 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
@@ -414,8 +432,8 @@ object DemoAccounts {
                 "3b7e90c2d14f6a85", browserSince - 30 * 86400, "macbook-air", Triple("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
                 listOf(DemoBrowserBackup(browserSince - 2 * 86400, 1_286_144), DemoBrowserBackup(browserSince - 5 * 86400 - 60, 402_653, "import")),
                 extra = mapOf(
-                    "hw" to OWN_HARDWARE, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3",
-                    "pick" to mapOf("m" to "apple-m4-pro-mbp14", "os" to "26.7.4"), "sync" to mapOf("on" to false),
+                    "hw" to OWN_HARDWARE, "real" to true, "cfg" to "differs", "rev" to 1, "hwt" to "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3",
+                    "pick" to mapOf("m" to HostMacs.HOST_ID, "os" to HOST_OS), "sync" to mapOf("on" to false),
                     "ker" to mapOf("v" to "159.0.8154.108-cca.2", "auto" to false, "new" to "159.0.8154.108-cca.3"),
                 ),
             ),

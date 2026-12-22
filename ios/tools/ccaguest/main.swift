@@ -216,7 +216,7 @@ func busyJSON(_ b: AccountFingerprintBusy?) -> Any {
 /// [自动同步开没开, 上次为什么没存上]，owner 是电脑给不给它备份，备份是 [编号, 时间, 大小, 为什么]，最新的在前）
 func browserJSON(_ b: AccountBrowser?) -> Any {
     b.map { b -> [String: Any] in
-        ["id": b.id ?? NSNull(), "need": b.need ?? NSNull(), "chrome": b.chrome, "hw": b.hardware ?? NSNull(), "cfg": b.config ?? NSNull(), "rev": b.revision ?? NSNull(),
+        ["id": b.id ?? NSNull(), "need": b.need ?? NSNull(), "chrome": b.chrome, "hw": b.hardware ?? NSNull(), "real": b.real, "cfg": b.config ?? NSNull(), "rev": b.revision ?? NSNull(),
          "hwt": b.teamHardware ?? NSNull(), "own": b.ownKept,
          "pick": b.pick.map { [$0.model ?? NSNull(), $0.os ?? NSNull(), $0.team] as [Any] } ?? NSNull(),
          "ker": b.kernel.map { [$0.version, $0.auto, $0.newer ?? NSNull()] as [Any] } ?? NSNull(),
@@ -226,9 +226,10 @@ func browserJSON(_ b: AccountBrowser?) -> Any {
     } ?? NSNull()
 }
 
-/// 能给账号的浏览器指定的机型和系统：解开、清理以后的样子（机型是 [编号, 名字, 从第几个系统起]；没有账号能指定、旧版的宿主不给是 null）
+/// 能给账号的浏览器指定的机型和系统：解开、清理以后的样子（机型是 [编号, 名字, 从第几个系统起]，host 是那台电脑的真实硬件，读不出、旧版的宿主是 null；
+/// 没有账号能指定、旧版的宿主不给是 null）
 func macsJSON(_ m: HostMacs?) -> Any {
-    m.map { ["models": $0.models.map { [$0.id, $0.name, $0.from] as [Any] }, "systems": $0.systems] as [String: Any] } ?? NSNull()
+    m.map { ["models": $0.models.map { [$0.id, $0.name, $0.from] as [Any] }, "systems": $0.systems, "host": $0.host ?? NSNull()] as [String: Any] } ?? NSNull()
 }
 
 /// 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null）
@@ -590,7 +591,10 @@ case "manage":
     case "browser_restore": op = rest.count >= 2 ? .browserRestore(account: rest[0], backup: rest[1], granted: rest.contains("--granted")) : nil
     case "browser_config":
         let ok = rest.contains("--granted")
-        if rest.count >= 4, rest[1] == "set" {
+        if rest.count >= 3, rest[1] == "set", rest[2] == HostMacs.hostID {
+            // 用那台电脑的真实硬件：不带系统（写了的照样交给 CcaRemoteKit，它不发）
+            op = .browserPick(account: rest[0], model: rest[2], os: rest.count >= 4 && rest[3] != "--granted" ? rest[3] : "", granted: ok)
+        } else if rest.count >= 4, rest[1] == "set" {
             op = .browserPick(account: rest[0], model: rest[2], os: rest[3], granted: ok)
         } else {
             op = rest.count >= 2 && ["team", "own"].contains(rest[1]) ? .browserConfig(account: rest[0], team: rest[1] == "team", granted: ok) : nil

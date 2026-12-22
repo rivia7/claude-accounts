@@ -452,19 +452,30 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str, refit: bool) -> R<Prep
     ]
     .contains(&true);
     let level = kernel::license_level(&active.app_path);
-    // 机型不再给选了的（掉出 Geekbench 单核排行前 50）换成接替它的那一款，内存、硬盘不是这一款 Mac 卖过的（4.1.1 及以前抽的）换成它卖过的：
-    // 网站看到的跟着变，验授权的内核要另一份授权。手里只有原来那份的授权时先去要（Refit），没要到的照原来的打开、下次再要；
-    // 本来就要去要授权的直接要换了以后的
+    // 第 3 版以前的（4.1.5 及以前）改用这台 Mac 的真实硬件（过验证，identity::upgrade_policy），机型不再给选了的（掉出 Geekbench 单核排行
+    // 前 50）换成接替它的那一款，内存、硬盘不是这一款 Mac 卖过的（4.1.1 及以前抽的）换成它卖过的：网站看到的跟着变，验授权的内核要另一份授权。
+    // 手里只有原来那份的授权时先去要（Refit），没要到的照原来的打开、下次再要；本来就要去要授权的直接要换了以后的
     let fitted = fp.copy();
     let mut ask = None;
-    if identity::settle_hardware(&fitted) {
+    let upgraded = identity::upgrade_policy(&fitted);
+    if identity::settle_hardware(&fitted) || upgraded {
         let want_of = |x: &Dict| access.as_ref().and_then(|a| license::Want::of(a, x));
         let held_for = |x: &Dict| want_of(x).is_some_and(|w| w.held(&rec).is_some());
         if level == 0 || held_for(&fitted) || !held_for(&fp) {
-            // 网站见过原来那样的（浏览器开过）、看到的变了才说：换了一款 Mac（原来的不在能选的里了），或者只是内存、硬盘
+            // 网站见过原来那样的（浏览器开过）、看到的变了才说：改用了真实硬件，换了一款 Mac（原来的不在能选的里了），或者只是内存、硬盘
             let model = |x: &Dict| x.str("hardware_tier_id").map(|s| s.to_string());
             let seen = |x: &Dict| ["device_memory", "storage_quota_gb"].map(|k| x.get(k).and_then(|v| v.as_int()));
-            if was_used && model(&fp) != model(&fitted) {
+            if let Some(h) = identity::host_of(&fitted) {
+                // 用着真实硬件的：留着的那一款机型换了网站也看不到
+                if was_used && !identity::is_host(&fp) {
+                    use super::browser::config::{models, Hardware};
+                    err!(
+                        "这个账号的浏览器改用这台 Mac 的真实硬件（过验证）：{}，原来是 {}",
+                        Hardware::host(&h).line(),
+                        Hardware::as_is(&fp, &models()).line()
+                    );
+                }
+            } else if was_used && model(&fp) != model(&fitted) {
                 use super::browser::config::{models, Hardware};
                 let models = models();
                 err!(

@@ -1147,7 +1147,7 @@ enum Texts {
         case .pending?: return "\(team)换了新的一版\(theirs.map { "（\($0)）" } ?? "")，下次打开时换上"
         case .differs?: return "网站看到的电脑，和\(team)定的不一样\(theirs.map { "（\($0)）" } ?? "")"
         case .first?: return theirs.map { "用\(team)定的：\($0)" } ?? "用\(team)定的那一份"
-        default: return "网站看到的电脑：定下来以后一直是这一台"
+        default: return c?.now?.host == true ? "过验证：网站看到的是这台 Mac 的真实硬件，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
         }
     }
 
@@ -1177,10 +1177,10 @@ enum Texts {
         return lines.joined(separator: "\n")
     }
 
-    /// 「更多」里指定机型和系统的那一项：改的是哪几台 Mac 的
+    /// 「更多」里指定机型和系统的那一项：默认的是什么、改的是哪几台 Mac 的
     static let browserPickTitle = "机型和系统…"
     static func browserPickHelp(_ p: BrowserPick, team: String?) -> String {
-        "选网站看到的是哪种 Mac、哪一版 macOS。" + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")定的，拿到这个账号的 Mac 都会换" : "只换这台 Mac 上的")
+        "默认用这台 Mac 的真实硬件（过验证），也能选网站看到的是哪种 Mac、哪一版 macOS。" + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")定的，拿到这个账号的 Mac 都会换" : "只换这台 Mac 上的")
     }
 
     /// 「更多」里的「自动更新内核」和它的说明

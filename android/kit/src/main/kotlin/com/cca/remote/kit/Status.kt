@@ -685,6 +685,8 @@ data class AccountBrowser(
     val chrome: Boolean = false,
     /** 网站看到的是什么样的电脑（hw：机型 · 芯片 · macOS 的版本，cca 4.1.0 起，版本 4.1.1 起）；还没打开过、Team 定了的是 Team 定的那一份 */
     val hardware: String? = null,
+    /** hardware 是那台电脑自己的真实硬件（real，cca 4.1.6 起：过验证，网站看到的和那台电脑上的 Chrome 一样）；指定了机型的、旧版的宿主是 false */
+    val real: Boolean = false,
     /**
      * 和 Team 给这个账号定的配置对得怎样（cfg）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
      * 换上）、differs（用着自己的，能改用 Team 的：ManageOp.BrowserConfig）；Team 没定、旧版的宿主是 null
@@ -716,7 +718,7 @@ data class AccountBrowser(
     val backups: List<Backup> = emptyList(),
 ) {
     /**
-     * 指定机型和系统时从哪儿改起（pick）：现在的机型（HostMacs.Model.id）、macOS 的版本，还没定下来、认不出的是 null；team：改的是 Team 给它定的
+     * 指定机型和系统时从哪儿改起（pick）：现在的机型（HostMacs.Model.id；用那台电脑的真实硬件的是 HostMacs.HOST_ID）、macOS 的版本，还没定下来、认不出的是 null；team：改的是 Team 给它定的
      * 那一份，拿到这个账号的每台 Mac 下次打开时都换上，否则只改那台电脑的
      */
     data class Pick(val model: String? = null, val os: String? = null, val team: Boolean = false)
@@ -778,6 +780,7 @@ data class AccountBrowser(
                 need = Texts0.nonEmpty(clean(j["need"], 16)),
                 chrome = jsonBool(j["chrome"]) ?: false,
                 hardware = Texts0.nonEmpty(clean(j["hw"], 100)),
+                real = jsonBool(j["real"]) ?: false,
                 config = Texts0.nonEmpty(clean(j["cfg"], 16)),
                 revision = roundedInt(j["rev"])?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),
                 teamHardware = Texts0.nonEmpty(clean(j["hwt"], 100)),
@@ -800,16 +803,17 @@ data class AccountBrowser(
 
 /**
  * 能给账号的浏览器指定的机型和系统（宿主的 browser_macs，辅助程序 browser/config.rs 的 catalog_doc；cca 4.1.0 起）：这个配对里有账号的 browser
- * 带着 pick 时才给，哪个账号都是这一份。systems 是 macOS 的版本，旧的在前
+ * 带着 pick 时才给，哪个账号都是这一份。systems 是 macOS 的版本，旧的在前；host：能选用那台电脑的真实硬件（过验证，cca 4.1.6 起），是它给人看的那一行
+ * （Apple M4 · 10 核 · macOS 26.7.4），读不出那台的硬件、旧版的宿主是 null。选它的机型是 HOST_ID，不带系统（系统就是每台电脑自己的）
  */
-data class HostMacs(val models: List<Model>, val systems: List<String>) {
+data class HostMacs(val models: List<Model>, val systems: List<String>, val host: String? = null) {
     /**
      * 一款 Mac：cca 的编号（apple-m4-mbp14：请那台电脑换时交给它，ManageOp.BrowserPick）、「MacBook Pro (14-inch, 2024) · Apple M4 · 10 核 · 10 核 GPU」、最早装得上
      * systems 的第几个（从 0 数）
      */
     data class Model(val id: String, val name: String, val from: Int)
 
-    /** 这一款装得上的系统，新的在前（没有这一款是空的） */
+    /** 这一款装得上的系统，新的在前（没有这一款、真实硬件是空的） */
     fun systems(model: String?): List<String> = models.firstOrNull { it.id == model }?.let { systems.drop(it.from).reversed() } ?: emptyList()
 
     /** 换成这一款时选哪个系统：现在的装得上就还是它，不然是这一款装得上的最新一版（和电脑上的 cca 一样） */
@@ -822,6 +826,9 @@ data class HostMacs(val models: List<Model>, val systems: List<String>) {
         /** 最多认几款、几个版本 */
         const val modelsMax = 64
         const val systemsMax = 96
+
+        /** 用真实硬件的机型的编号（ManageOp.BrowserPick、AccountBrowser.Pick.model） */
+        const val HOST_ID = "host"
 
         /** 机型的编号是不是 cca 的样子：小写字母或数字开头，只有小写字母、数字、「-」，最多 64 个字符 */
         fun modelOK(s: String): Boolean {
@@ -844,7 +851,7 @@ data class HostMacs(val models: List<Model>, val systems: List<String>) {
                 val from = jsonInt(m["from"])?.takeIf { it in systems.indices } ?: return@mapNotNull null
                 if (seen.add(id)) Model(id, name, from.toInt()) else null
             }
-            return if (models.isEmpty()) null else HostMacs(models, systems)
+            return if (models.isEmpty()) null else HostMacs(models, systems, Texts0.nonEmpty(clean(j["host"], 100)))
         }
     }
 }

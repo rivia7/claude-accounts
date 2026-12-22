@@ -978,7 +978,8 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
     }
     fsx::write_mode(&rec_path, json::dumps(&legacy_rec, &Style::pretty()), 0o600);
 
-    // 关闭「时区跟出口」（wanted_tz 为空）：不输出非空 B_LANG / B_ACCEPT_LANG，cca-identity.json 不写 languages，且旧记录原地升为 fp_v=2
+    // 关闭「时区跟出口」（wanted_tz 为空）：不输出非空 B_LANG / B_ACCEPT_LANG，cca-identity.json 不写 languages，且旧记录原地升为 fp_v=3（改用这台的真实硬件：
+    // 这里读不出来，网站看到的照留着的那一款）
     let r_tz_off = ran(m.sb.helper(["browser-profile", "prepare", &m.bob]).timeout(Duration::from_secs(60)));
     assert_eq!(r_tz_off.code, 0, "{r_tz_off:?}");
     assert!(
@@ -997,8 +998,9 @@ fn legacy_chrome_cookies_migrate_automatically_and_kernel_upgrade_reconciles_pro
             upgraded_rec["fingerprint"]["audio_noise"].bool(),
             upgraded_rec["fingerprint"]["client_rects_noise"].bool(),
             upgraded_rec["fingerprint"]["fonts_noise"].bool(),
+            upgraded_rec["fingerprint"]["hardware_mode"].str(),
         ),
-        (2, 424_242_424, "Apple M3 Pro", true, false, false, false, false),
+        (3, 424_242_424, "Apple M3 Pro", true, false, false, false, false, "host"),
         "旧版 v1 噪声记录自动升级为干净配置并保留固定硬件身份：{upgraded_rec}"
     );
     let id_tz_off = fsx::read_json(&id_path);

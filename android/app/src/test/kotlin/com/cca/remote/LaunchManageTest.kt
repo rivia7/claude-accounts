@@ -4,6 +4,7 @@ import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostReviewerKnobs
@@ -947,9 +948,10 @@ class LaunchManageTest {
             fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
             fun browser() = acct("个人").browser ?: throw AssertionError("「个人」没有浏览器资料")
             val id = acct("个人").id
-            val own = "MacBook Pro (14-inch, 2024) · Apple M4 Pro · macOS 26.7.4"
+            // 自己原来的那一份用的是那台电脑的真实硬件（过验证，cca 4.1.6 起的默认）
+            val own = "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4"
             val team = "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3"
-            assertEquals(listOf("differs", own, team), listOf(browser().config, browser().hardware, browser().teamHardware))
+            assertEquals(listOf("differs", own, team, true), listOf(browser().config, browser().hardware, browser().teamHardware, browser().real))
             assertEquals("网站看到的电脑，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
             model.manage(ManageOp.BrowserConfig(id, team = true, granted = false), p)
             val ask = waitFor("电脑问的那一句") { model.state.value.manageAsk }
@@ -963,7 +965,7 @@ class LaunchManageTest {
             val done = waitFor("换好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
             assertEquals("「" + p.name + "」：个人 的浏览器换成了「示例 Team」定的配置，下次打开时生效", done.text)
             runBlocking(main) { model.fetch() }
-            assertEquals(listOf("synced", team), listOf(browser().config, browser().hardware))
+            assertEquals(listOf("synced", team, false), listOf(browser().config, browser().hardware, browser().real))
             assertTrue("自己原来的还留着", browser().ownKept)
             // 换回自己的
             model.manage(ManageOp.BrowserConfig(id, team = false, granted = false), p)
@@ -972,7 +974,7 @@ class LaunchManageTest {
             model.answer(back, yes = true)
             waitFor("换回来了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != done.text } }
             runBlocking(main) { model.fetch() }
-            assertEquals(listOf("differs", own), listOf(browser().config, browser().hardware))
+            assertEquals(listOf("differs", own, true, HostMacs.HOST_ID), listOf(browser().config, browser().hardware, browser().real, browser().pick?.model))
             // Team 没给它定过
             model.manage(ManageOp.BrowserConfig(acct("备用").id, team = true, granted = false), p)
             val none = waitFor("没有能换的") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
@@ -1013,15 +1015,51 @@ class LaunchManageTest {
             runBlocking(main) { model.fetch() }
             assertEquals(AccountBrowser.Pick("apple-m4-mbp14", "27.3.0", team = true), browser("工作").pick)
             assertEquals(listOf("synced", "MacBook Pro (14-inch, 2024) · Apple M4 · macOS 27.3.0", 3), listOf(browser("工作").config, browser("工作").hardware, browser("工作").revision))
-            // 只改这台电脑的：只换系统
+            // 只改这台电脑的：「个人」用的是那台电脑的真实硬件（过验证），换成一款机型网站会当成换了一台电脑
             val own = acct("个人").id
+            val real = "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4"
+            assertEquals(
+                listOf(HostMacs.HOST_ID, "26.7.4", true, real),
+                listOf(browser("个人").pick?.model, browser("个人").pick?.os, browser("个人").real, browser("个人").hardware),
+            )
+            assertEquals("Apple M4 Pro · 14 核 · macOS 26.7.4", macs.host)
+            assertTrue(
+                Texts.browserPickNote(browser("个人").pick!!, p.name, acct("个人").team, macs.host).startsWith(
+                    "默认用每台电脑自己的真实硬件（过验证：网站看到的和那台电脑上的 Chrome 一样，最少被要求做人机验证；「" + p.name +
+                        "」的是 Apple M4 Pro · 14 核 · macOS 26.7.4）；也能指定一款 Mac，",
+                ),
+            )
+            val pro = "MacBook Pro (14-inch, 2024) · Apple M4 Pro · 14 核 · 20 核 GPU"
             model.manage(ManageOp.BrowserPick(own, "apple-m4-pro-mbp14", "27.0.0", granted = false), p)
             val mine = waitFor("再问一次") { model.state.value.manageAsk?.takeIf { it.question != ask.question } }
-            assertTrue(mine.detail, mine.detail.contains("网站看着像是这台电脑换了系统的版本") && mine.detail.endsWith("只改这台 Mac"))
+            assertEquals("把 个人 的浏览器换成 " + pro + " · macOS 27.0.0 吗？", mine.question)
+            assertTrue(mine.detail, mine.detail.startsWith("现在是 " + real + "。网站会当成换了一台电脑") && mine.detail.endsWith("只改这台 Mac"))
             model.answer(mine, yes = true)
-            waitFor("也换好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != done.text } }
+            val moved = waitFor("也换好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != done.text } }
             runBlocking(main) { model.fetch() }
-            assertEquals(listOf("differs", "apple-m4-pro-mbp14", "27.0.0"), listOf(browser("个人").config, browser("个人").pick?.model, browser("个人").pick?.os))
+            assertEquals(
+                listOf("differs", "apple-m4-pro-mbp14", "27.0.0", false),
+                listOf(browser("个人").config, browser("个人").pick?.model, browser("个人").pick?.os, browser("个人").real),
+            )
+            // 只换系统：网站看着像是这台电脑换了系统的版本
+            model.manage(ManageOp.BrowserPick(own, "apple-m4-pro-mbp14", "26.7.4", granted = false), p)
+            val osOnly = waitFor("只换系统也问") { model.state.value.manageAsk?.takeIf { it.question != mine.question } }
+            assertTrue(osOnly.detail, osOnly.detail.contains("网站看着像是这台电脑换了系统的版本") && osOnly.detail.endsWith("只改这台 Mac"))
+            model.answer(osOnly, yes = true)
+            val osDone = waitFor("系统也换好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != moved.text } }
+            runBlocking(main) { model.fetch() }
+            assertEquals(listOf("apple-m4-pro-mbp14", "26.7.4"), listOf(browser("个人").pick?.model, browser("个人").pick?.os))
+            // 换回真实硬件：不带系统（系统就是那台电脑自己的）
+            model.manage(ManageOp.BrowserPick(own, HostMacs.HOST_ID, "", granted = false), p)
+            val back = waitFor("换回去也先问") { model.state.value.manageAsk?.takeIf { it.question != osOnly.question } }
+            assertEquals("把 个人 的浏览器换成 " + real + " 吗？", back.question)
+            model.answer(back, yes = true)
+            waitFor("换回来了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != osDone.text } }
+            runBlocking(main) { model.fetch() }
+            assertEquals(
+                listOf(HostMacs.HOST_ID, "26.7.4", true, real),
+                listOf(browser("个人").pick?.model, browser("个人").pick?.os, browser("个人").real, browser("个人").hardware),
+            )
             // 这一款出厂的系统更新：装不上
             model.manage(ManageOp.BrowserPick(own, "apple-m6-mini-12c", "26.7.4", granted = false), p)
             val bad = waitFor("装不上") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }

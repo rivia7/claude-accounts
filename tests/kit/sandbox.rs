@@ -6,7 +6,8 @@
 //! 一个没解过链接的写法：辅助程序照 HOME 的写法说路径、记“原写法和真实路径”两份，这些断言在解过链接的 HOME 下分不出来。
 //! 所以这里不用 [`Ctx::tmp`] 给的（解过链接的）路径直接当 HOME。
 //!
-//! 被测的程序看到的环境只有 [`Sandbox::set_env`] 设过的那几个，不带开发者 shell 里的任何东西。一开始有 HOME 和 [`NO_GATEWAY`]。
+//! 被测的程序看到的环境只有 [`Sandbox::set_env`] 设过的那几个，不带开发者 shell 里的任何东西。一开始有 HOME、[`NO_GATEWAY`] 和
+//! [`NO_HOST_MAC`]。
 
 use crate::harness::{self, Ctx};
 use crate::proc::Cmd;
@@ -23,6 +24,10 @@ pub const ACCOUNTS: [&str; 2] = ["alice@example.com", "bob@example.com"];
 /// 浏览器服务的授权网关（`CCA_COMMERCIAL_ENDPOINT`）换成连不上的：辅助程序自己记着官方的地址，测试绝不连它。要用网关的自己起一个，把它换掉
 pub const NO_GATEWAY: &str = "https://127.0.0.1:1";
 
+/// 账号的浏览器用的「这台 Mac 的真实硬件」（`CCA_HOST_MAC`，browser/host.rs）先当作读不出来：不然在哪台电脑上跑、看到的都不一样（测试机上
+/// 本来就读不出来）。要它的用例自己给一台：`芯片|核数|内存|硬盘|系统`
+pub const NO_HOST_MAC: &str = "none";
+
 /// 只会报错的替身的脚本体（前面接 `#!/bin/sh`）：调到了就在 ~/unexpected-commands.log 里记一行（"$0 $*"）、退出码 127
 pub const GUARD: &str = "printf '%s\\n' \"$0 $*\" >> \"$HOME/unexpected-commands.log\"\nexit 127\n";
 
@@ -36,7 +41,7 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// 在这个用例的临时目录（前缀 prefix）里建一个 HOME；环境里先只有它和 [`NO_GATEWAY`]
+    /// 在这个用例的临时目录（前缀 prefix）里建一个 HOME；环境里先只有它、[`NO_GATEWAY`] 和 [`NO_HOST_MAC`]
     pub fn new(t: &mut Ctx, prefix: &str) -> Sandbox {
         let base = t.tmp(prefix);
         let real = base.join("private").join("home");
@@ -49,7 +54,7 @@ impl Sandbox {
         std::os::unix::fs::symlink("private", &link).unwrap_or_else(|e| panic!("建不了链接 {}：{e}", link.display()));
         let home = link.join("home");
         let mut sandbox = Sandbox { cca: home.join(".cca"), home: home.clone(), env: Vec::new() };
-        sandbox.set_env("HOME", &home).set_env("CCA_COMMERCIAL_ENDPOINT", NO_GATEWAY);
+        sandbox.set_env("HOME", &home).set_env("CCA_COMMERCIAL_ENDPOINT", NO_GATEWAY).set_env("CCA_HOST_MAC", NO_HOST_MAC);
         sandbox
     }
 

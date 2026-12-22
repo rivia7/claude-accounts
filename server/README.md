@@ -388,7 +388,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     第三方 API 账号是 `unsupported`）、`browser_backup`（4.0.27 起，`a`：备份这个账号浏览器的资料，`cca [codex|agy] browser backup 账号`；`browser_restore`（4.0.27 起，`a`、
     `b`：备份的编号，「账号的状态」里这个账号的 `browser.backups` 里一份的 `id`：用它换掉现在的资料，`cca [codex|agy] browser restore 账号 编号`；要同意：`g`：`"browser_restore"`，
     手机上同意了）、`browser_config`（4.1.0 起，`a`、`b`：`team` 改用 Team 给这个账号定的浏览器配置、`own` 换回那台电脑自己原来的，`cca [codex|agy] browser config team|own 账号`；`set` 给它指定机型和 macOS 的版本，
-    另带 `m`（机型的编号，「账号的状态」里 `browser_macs.models` 的一个 `id`：小写字母、数字开头，只有小写字母、数字、`-`，最多 64 个字符）、`os`（系统的版本，`browser_macs.systems` 里这一款装得上的：数字开头，只有数字和 `.`，最多 16 个字符），两样都要有，`cca [codex|agy] browser config set 账号 --model m --macos os`；
+    另带 `m`（机型的编号，「账号的状态」里 `browser_macs.models` 的一个 `id`：小写字母、数字开头，只有小写字母、数字、`-`，最多 64 个字符；4.1.6 起也可以是 `host`：用那台电脑的真实硬件，`browser_macs` 有 `host` 时才给）、`os`（系统的版本，`browser_macs.systems` 里这一款装得上的：数字开头，只有数字和 `.`，最多 16 个字符），两样都要有（`m` 是 `host` 的不带 `os`：带了照 cca 回 `browser_config_bad`），`cca [codex|agy] browser config set 账号 --model m --macos os`（`host` 的不带 `--macos`）；
     都要同意：`g`：`"browser_config"`，手机上同意了；没有能换的是 `browser_config_none`，没有这个机型、这一款装不了这一版系统是 `browser_config_bad`）、`browser_kernel`（4.1.0 起，`a`、`on`：这个账号的浏览器跟不跟着自动更新内核，`cca [codex|agy] browser kernel auto on|off 账号`，不用同意；
     用那台电脑上的 Google Chrome 的是 `browser_config_none`）、`browser_sync`（4.1.1 起，`on`，`a` 可以没有：这个账号的浏览器在那台电脑上和云端自动同步没有，`cca [codex|agy] browser sync on|off 账号`；没有 `a` 是这台手机看得到的账号一起，`cca browser sync on|off --all 工具:账号…`；
     不用同意；存不了云端的是 `browser_no_cloud`）、`browser_backup_all`（4.1.1 起，不带别的：一键备份，这台手机看得到的账号里用过浏览器的都在那台电脑上备份、有云端备份的也和云端同步，`cca browser backup --all 工具:账号…`，不用同意；有没备份成的是 `browser_backup_part`，

@@ -763,6 +763,8 @@ impl Device {
             ("CCA_REMOTE_LAN", String::new()),
             // 这台机器的时区（打开浏览器、App 前和出口比）：在哪里跑都是洛杉矶，和假的出口一样
             ("CCA_LOCALTIME", text(&home.join("localtime"))),
+            // 账号的浏览器用的这台 Mac 的真实硬件：先当作读不出来（sandbox::NO_HOST_MAC）
+            ("CCA_HOST_MAC", crate::sandbox::NO_HOST_MAC.to_string()),
         ] {
             env.insert(k.to_string(), v);
         }

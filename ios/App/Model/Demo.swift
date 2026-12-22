@@ -288,11 +288,23 @@ final class DemoBackend: Backend {
             guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
             guard let b = x.browser else { return .refused(code: "unsupported", text: "") }
             guard let p = b.pick, let macs = st?.macs else { return .refused(code: "browser_config_none", text: "") }
-            guard let m = macs.models.first(where: { $0.id == mac }) else { return .refused(code: "browser_config_bad", text: "没有「\(mac)」这个机型") }
-            guard macs.systems(for: mac).contains(system) else { return .refused(code: "browser_config_bad", text: "\(m.name) 装不了 macOS \(system)：它最早的是 macOS \(macs.systems(for: mac).last ?? "")") }
-            let name = { (id: String?, os: String?) in macs.models.first { $0.id == id }.map { $0.name + (os.map { " · macOS \($0)" } ?? "") } ?? b.hardware ?? "" }
+            // 真实硬件（HostMacs.hostID）不带系统：系统就是电脑自己的
+            let host = mac == HostMacs.hostID
+            if host {
+                guard macs.host != nil else { return .refused(code: "browser_config_bad", text: "读不出这台电脑的硬件，用不了真实硬件：选一款机型") }
+                guard system.isEmpty else {
+                    return .refused(code: "browser_config_bad", text: "用真实硬件时系统就是每台 Mac 自己的，不能指定 macOS \(system)：要指定系统，先选一款机型")
+                }
+            } else {
+                guard let m = macs.models.first(where: { $0.id == mac }) else { return .refused(code: "browser_config_bad", text: "没有「\(mac)」这个机型") }
+                guard macs.systems(for: mac).contains(system) else { return .refused(code: "browser_config_bad", text: "\(m.name) 装不了 macOS \(system)：它最早的是 macOS \(macs.systems(for: mac).last ?? "")") }
+            }
+            func name(_ id: String?, _ os: String?) -> String {
+                if id == HostMacs.hostID { return macs.host.map { "真实硬件 · " + $0 } ?? b.hardware ?? "" }
+                return macs.models.first { $0.id == id }.map { $0.name + (os.map { " · macOS \($0)" } ?? "") } ?? b.hardware ?? ""
+            }
             let dst = name(mac, system)
-            if p.model == mac, p.os == system { return .done(text: "\(x.name) 的浏览器本来就是这样：\(dst)") }
+            if p.model == mac, host || p.os == system { return .done(text: "\(x.name) 的浏览器本来就是这样：\(dst)") }
             guard granted else {
                 return .consent(item: "browser_config", title: "指定 \(x.name) 的浏览器", question: "把 \(x.name) 的浏览器换成 \(dst) 吗？",
                                 detail: "现在是 \(name(p.model, p.os))。" + (p.model == mac ? "网站看着像是这台电脑换了系统的版本" : "网站会当成换了一台电脑，可能要重新验证登录")
@@ -757,7 +769,9 @@ enum DemoAccounts {
     }
 
     /// 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）
-    static let ownHardware = "MacBook Pro (14-inch, 2024) · Apple M4 Pro · macOS 26.7.4"
+    /// 电脑自己的真实硬件（过验证：status.rs 放上来的 browser_macs 的 host，和它的 macOS）；自己原来的那一份用的就是它
+    static let hostLine = "Apple M4 Pro · 14 核 · macOS 26.7.4", hostOS = "26.7.4"
+    static let ownHardware = "真实硬件 · " + hostLine
 
     /// 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样
     static func switched(_ b: [String: Any], team: Bool) -> [String: Any] {
@@ -772,13 +786,18 @@ enum DemoAccounts {
             b["cfg"] = "differs"
             b["own"] = nil
         }
-        // 「机型和系统…」从换成的那一款、那一版改起
+        // 「机型和系统…」从换成的那一款、那一版改起（真实硬件的是 host）
         if var p = b["pick"] as? [String: Any], let hw = b["hw"] as? String {
             let parts = hw.components(separatedBy: " · ")
-            if let m = macs.first(where: { $0.1.hasPrefix(parts.prefix(2).joined(separator: " · ") + " · ") }) { p["m"] = m.0 }
+            if hw == ownHardware {
+                p["m"] = HostMacs.hostID
+            } else if let m = macs.first(where: { $0.1.hasPrefix(parts.prefix(2).joined(separator: " · ") + " · ") }) {
+                p["m"] = m.0
+            }
             if let v = parts.last, v.hasPrefix("macOS ") { p["os"] = String(v.dropFirst("macOS ".count)) }
             b["pick"] = p
         }
+        if b["hw"] as? String == ownHardware { b["real"] = true } else { b.removeValue(forKey: "real") }
         return b
     }
 
@@ -786,11 +805,19 @@ enum DemoAccounts {
     static func picked(_ b: [String: Any], model: String, system: String) -> [String: Any] {
         var b = b
         var p = b["pick"] as? [String: Any] ?? [:]
-        let name = macs.first { $0.0 == model }?.1 ?? ""
-        b["hw"] = (name.components(separatedBy: " · ").prefix(2) + ["macOS \(system)"]).joined(separator: " · ")
         if p["team"] as? Bool == true { b["rev"] = (b["rev"] as? Int ?? 0) + 1 }
         p["m"] = model
-        p["os"] = system
+        if model == HostMacs.hostID {
+            // 真实硬件：网站看到的是电脑自己的，系统也是
+            b["hw"] = ownHardware
+            b["real"] = true
+            p["os"] = hostOS
+        } else {
+            let name = macs.first { $0.0 == model }?.1 ?? ""
+            b["hw"] = (name.components(separatedBy: " · ").prefix(2) + ["macOS \(system)"]).joined(separator: " · ")
+            b.removeValue(forKey: "real")
+            p["os"] = system
+        }
         b["pick"] = p
         return b
     }
@@ -864,7 +891,7 @@ enum DemoAccounts {
     ]
 
     private static func macsDoc() -> [String: Any] {
-        ["models": macs.map { ["id": $0.0, "name": $0.1, "from": $0.2] as [String: Any] }, "systems": macSystems]
+        ["models": macs.map { ["id": $0.0, "name": $0.1, "from": $0.2] as [String: Any] }, "systems": macSystems, "host": hostLine]
     }
 
     /// 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
@@ -958,8 +985,8 @@ enum DemoAccounts {
                 "browser": browser(id: "3b7e90c2d14f6a85", made: browserSince - 30 * 86400, dev: "macbook-air",
                                    from: ("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
                                    backups: [(browserSince - 2 * 86400, 1_286_144, nil), (browserSince - 5 * 86400 - 60, 402_653, "import")],
-                                   extra: ["hw": ownHardware, "cfg": "differs", "rev": 1, "hwt": "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3",
-                                           "pick": ["m": "apple-m4-pro-mbp14", "os": "26.7.4"], "sync": ["on": false],
+                                   extra: ["hw": ownHardware, "real": true, "cfg": "differs", "rev": 1, "hwt": "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3",
+                                           "pick": ["m": HostMacs.hostID, "os": hostOS], "sync": ["on": false],
                                            "ker": ["v": "159.0.8154.108-cca.2", "auto": false, "new": "159.0.8154.108-cca.3"]]),
                 // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
                 "fp_can": true,

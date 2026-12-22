@@ -359,7 +359,7 @@ fun Texts.browserComputerNote(b: AccountBrowser, team: String?): String {
         "pending" -> who + "换了新的一版" + theirs + "，下次打开时换上"
         "differs" -> "网站看到的电脑，和" + who + "定的不一样" + theirs
         "first" -> who + "定的，第一次打开时用这一份"
-        else -> "网站看到的电脑：定下来以后一直是这一台"
+        else -> if (b.real) "过验证：网站看到的是电脑自己的真实硬件，和它上面的 Chrome 一样" else "网站看到的电脑：定下来以后一直是这一台"
     }
 }
 
@@ -369,9 +369,16 @@ val Texts.browserPickTitle: String get() = "机型和系统"
 val Texts.browserPickModel: String get() = "机型"
 val Texts.browserPickSystem: String get() = "系统"
 
-/** 那一页下面的说明：换了会怎样（和电脑上的 cca 问的时候说的一样）、改的是哪几台的；team：这个账号是哪个 Team 给的 */
-fun Texts.browserPickNote(p: AccountBrowser.Pick, machine: String, team: String?): String =
-    "网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。\n" +
+/** 「机型」的第一项：用电脑自己的真实硬件（HostMacs.HOST_ID，过验证；系统就是那台的，不另外选） */
+val Texts.browserPickHost: String get() = "真实硬件（过验证）"
+
+/**
+ * 那一页下面的说明：换了会怎样（和电脑上的 cca 问的时候说的一样）、改的是哪几台的；team：这个账号是哪个 Team 给的；host：那台电脑的真实硬件
+ * （HostMacs.host：能选它时先说它）
+ */
+fun Texts.browserPickNote(p: AccountBrowser.Pick, machine: String, team: String?, host: String? = null): String =
+    (host?.let { "默认用每台电脑自己的真实硬件（过验证：网站看到的和那台电脑上的 Chrome 一样，最少被要求做人机验证；「" + machine + "」的是 " + it + "）；也能指定一款 Mac，" } ?: "") +
+        "网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。\n" +
         (if (p.team) "这是" + (team?.let { "「" + it + "」" } ?: "Team ") + "给它定的：拿到这个账号的电脑下次打开它的浏览器时都换上。" else "只换「" + machine + "」上的。") +
         "点「完成」后电脑先问一遍。"
 

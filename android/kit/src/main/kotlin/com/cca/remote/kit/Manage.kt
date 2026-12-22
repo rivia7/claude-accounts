@@ -112,7 +112,8 @@ sealed class ManageOp {
 
     /**
      * 给账号的浏览器指定机型和系统（cca browser config set 账号 --model 机型 --macos 版本，cca 4.1.0 起）：账号的状态里 browser 有 pick 时才有，model、os
-     * 是 HostStatus.macs 里的。和 BrowserConfig 一样先要同意（browser_config）、下次打开这个账号的浏览器时生效
+     * 是 HostStatus.macs 里的；model 是 HostMacs.HOST_ID 的是用那台电脑的真实硬件（过验证，cca 4.1.6 起），os 是空的。和 BrowserConfig 一样先要同意
+     * （browser_config）、下次打开这个账号的浏览器时生效
      */
     data class BrowserPick(val account: String, val model: String, val os: String, val granted: Boolean) : ManageOp()
 
@@ -288,8 +289,11 @@ sealed class ManageOp {
                     if (granted) s.append(",\"g\":\"browser_config\"")
                 }
                 is BrowserPick -> {
-                    if (!lowerHex(account, 16) || !HostMacs.modelOK(model) || !HostMacs.systemOK(os)) return null
-                    s.append("\"browser_config\",\"a\":\"$account\",\"b\":\"set\",\"m\":\"$model\",\"os\":\"$os\"")
+                    // 真实硬件（HostMacs.HOST_ID）不带系统：系统就是那台电脑自己的
+                    val host = model == HostMacs.HOST_ID
+                    if (!lowerHex(account, 16) || !HostMacs.modelOK(model) || !(if (host) os.isEmpty() else HostMacs.systemOK(os))) return null
+                    s.append("\"browser_config\",\"a\":\"$account\",\"b\":\"set\",\"m\":\"$model\"")
+                    if (!host) s.append(",\"os\":\"$os\"")
                     if (granted) s.append(",\"g\":\"browser_config\"")
                 }
                 is BrowserKernel -> {

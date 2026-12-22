@@ -4,6 +4,7 @@ import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostStatus
@@ -463,13 +464,26 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     val macs = st.macs
                     val pick = b.pick
                     if (pick == null || macs == null) return ManageResult.Refused("browser_config_none", "")
-                    val m = macs.models.firstOrNull { it.id == op.model } ?: return ManageResult.Refused("browser_config_bad", "没有「" + op.model + "」这个机型")
-                    if (op.os !in macs.systems(op.model)) return ManageResult.Refused("browser_config_bad", m.name + " 装不了 macOS " + op.os + "：它最早的是 macOS " + macs.systems(op.model).lastOrNull())
+                    // 真实硬件（HostMacs.HOST_ID）不带系统：系统就是电脑自己的
+                    val host = op.model == HostMacs.HOST_ID
+                    if (host) {
+                        if (macs.host == null) return ManageResult.Refused("browser_config_bad", "读不出这台电脑的硬件，用不了真实硬件：选一款机型")
+                        if (op.os.isNotEmpty()) {
+                            return ManageResult.Refused("browser_config_bad", "用真实硬件时系统就是每台 Mac 自己的，不能指定 macOS " + op.os + "：要指定系统，先选一款机型")
+                        }
+                    } else {
+                        val m = macs.models.firstOrNull { it.id == op.model } ?: return ManageResult.Refused("browser_config_bad", "没有「" + op.model + "」这个机型")
+                        if (op.os !in macs.systems(op.model)) return ManageResult.Refused("browser_config_bad", m.name + " 装不了 macOS " + op.os + "：它最早的是 macOS " + macs.systems(op.model).lastOrNull())
+                    }
                     val name = { id: String?, os: String? ->
-                        macs.models.firstOrNull { it.id == id }?.let { it.name + (os?.let { v -> " · macOS " + v } ?: "") } ?: b.hardware ?: ""
+                        if (id == HostMacs.HOST_ID) {
+                            macs.host?.let { "真实硬件 · " + it } ?: b.hardware ?: ""
+                        } else {
+                            macs.models.firstOrNull { it.id == id }?.let { it.name + (os?.let { v -> " · macOS " + v } ?: "") } ?: b.hardware ?: ""
+                        }
                     }
                     val dst = name(op.model, op.os)
-                    if (pick.model == op.model && pick.os == op.os) return ManageResult.Done(x.name + " 的浏览器本来就是这样：" + dst)
+                    if (pick.model == op.model && (host || pick.os == op.os)) return ManageResult.Done(x.name + " 的浏览器本来就是这样：" + dst)
                     if (!op.granted) {
                         return ManageResult.Consent(
                             "browser_config", "指定 " + x.name + " 的浏览器", "把 " + x.name + " 的浏览器换成 " + dst + " 吗？",

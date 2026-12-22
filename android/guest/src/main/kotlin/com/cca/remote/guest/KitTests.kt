@@ -610,8 +610,12 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.BrowserPick(macc, "Apple M4", "27.3.0", false)) == null && mp(ManageOp.BrowserPick(macc, "-m4", "27.3.0", false)) == null &&
             mp(ManageOp.BrowserPick(macc, "", "27.3.0", false)) == null && mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "最新的", false)) == null &&
             mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "", false)) == null &&
-            mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "26.123456789.1234", false)) == null,
-        "MANAGE：给浏览器指定机型和系统（同意了带 g；编号、机型、系统的样子不对的不发）",
+            mp(ManageOp.BrowserPick(macc, "apple-m4-mbp14", "26.123456789.1234", false)) == null &&
+            mp(ManageOp.BrowserPick(macc, "host", "", false)) == """{"v":1,"op":"browser_config","a":"0011223344556677","b":"set","m":"host"}""" &&
+            mp(ManageOp.BrowserPick(macc, "host", "", true)) ==
+            """{"v":1,"op":"browser_config","a":"0011223344556677","b":"set","m":"host","g":"browser_config"}""" &&
+            mp(ManageOp.BrowserPick(macc, "host", "27.3.0", false)) == null,
+        "MANAGE：给浏览器指定机型和系统（同意了带 g；编号、机型、系统的样子不对的不发；用那台电脑的真实硬件 host 的不带系统）",
     )
     check(
         mp(ManageOp.BrowserKernel(macc, true)) == """{"v":1,"op":"browser_kernel","a":"0011223344556677","on":true}""" &&
