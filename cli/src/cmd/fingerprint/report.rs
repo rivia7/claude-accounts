@@ -10,7 +10,7 @@ use super::reply;
 use super::sample::Sample;
 use super::threshold::threshold;
 use super::verdict::{code_for, judge, judge_ranked, listed, percent, targets, Side, Verdict};
-use crate::cmd::arity;
+use crate::cmd::{arity, fail_event};
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, adir, label_of};
 use crate::core::tool::{t, Tool};
@@ -491,16 +491,6 @@ fn skip_code(why: &str) -> &'static str {
         "admin" => "fp_admin",
         "offline" => "fp_offline",
         _ => "error",
-    }
-}
-
-/// 给界面 App 跑的（设了 CCA_EVENTS）记一条 fail 事件（PROTOCOL 4.1）；写不了不影响命令本身
-fn fail_event(code: &str, message: &str) {
-    let Some(events) = crate::py::proc::getenv("CCA_EVENTS").filter(|s| !s.is_empty()) else { return };
-    let ev = dict! { "v" => 1, "ev" => "fail", "code" => code, "message" => message };
-    let line = json::dumps(&V::Dict(ev), json::Fmt::new().utf8().compact()) + "\n";
-    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(events) {
-        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
     }
 }
 

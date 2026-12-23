@@ -2719,6 +2719,65 @@ out=$(run cca codex login alice 2>&1); rc_x=$?; out_x=$out
 rm -f "$T/oauth_flow"
 ok "Codex iOS 远程登录：共用同一个邮箱绑定的 iPhone-SE3-2（Chrome + XDG_CONFIG_HOME），经 app-server 本机回调完成登录，不开本机 Chrome" '[ $rc_x -eq 0 ] && printf "%s" "$out_x" | grep -q "alice@example.com 已重新登录" && [ ! -s open.log ] && grep -q "SWIPT-ARGS: repl run -d iPhone-SE3-2 - XDG=$T/swipt-cfg" "$T/swipt.log" && grep -q "SWIPT-CFG: dev=iPhone-SE3-2 phase=start tool=codex browser=chrome email=alice@example.com " "$T/swipt.log"'
 
+# 2b) 经 SSH 让控机跑 swipt（假 ssh 的 swiptmac 和 sshd 一样把命令交给登录 shell）：控机地址、密钥、每台手机自己的配置目录由解析程序给，或者写在设置里。
+#     设备名、目录里带中文和空格；登录网址、state 只走 stdin，不进 ssh 的命令行
+cat > "$T/ssh_resolver.sh" <<'RS'
+#!/bin/bash
+case "$(cat)" in
+	*cleanup*) printf '{"ok":true}\n' ;;
+	*) printf '{"ok":true,"device":"小明的 iPhone","label":"SE3-9","ssh":"ops@swiptmac:2222","ssh_key":"%s","config_home":"/Users/ops/swipt se3/UDID-9","cleanup":true}\n' "$CCA_T/swipt key" ;;
+esac
+RS
+chmod +x "$T/ssh_resolver.sh"
+run cca ios forget --account alice >/dev/null 2>&1
+run cca ios setup --resolver "$T/ssh_resolver.sh" >/dev/null 2>&1
+: > "$T/swipt.log"; : > "$T/ssh.log"; : > "$T/ssh.env"; : > open.log; echo st-ios-ssh > "$T/oauth_flow"
+out_st=$(run cca ios test alice 2>&1); rc_st=$?
+out=$(run cca codex login alice 2>&1); rc_sl=$?; out_sl=$out
+rm -f "$T/oauth_flow"
+ok "iOS 远程登录经 SSH 连控机：照解析程序给的地址、端口、密钥连，配置目录和设备名原样到控机的 swipt 手里（测试连接、完成登录都是），等解析程序之前先说一声可能要几分钟，登录网址和 state 不进 ssh 的命令行" '[ $rc_st -eq 0 ] && printf "%s" "$out_st" | grep -qF "已连上 iOS 设备 小明的 iPhone（" && [ $rc_sl -eq 0 ] && printf "%s" "$out_sl" | grep -q "alice@example.com 已重新登录" && [ ! -s open.log ] && [ "$(grep -cxF "SWIPT-MAC: HOME=$T/swiptmac" "$T/swipt.log")" = 2 ] && [ "$(grep -cxF "SWIPT-ARGS: repl run -d 小明的 iPhone - XDG=/Users/ops/swipt se3/UDID-9" "$T/swipt.log")" = 2 ] && [ "$(printf "%s\n%s\n" "$out_st" "$out_sl" | grep -c "正在找 alice@example.com 的 iOS 设备：.*可能要几分钟")" = 2 ] && [ "$(grep -cF "[-p] [2222] [-i] [$T/swipt key] [--] [ops@swiptmac] " "$T/ssh.env")" = 2 ] && ! grep -qE "oauth/authorize|st-ios-ssh" "$T/ssh.env" "$T/ssh.log" "$T/swipt.log"'
+run cca ios setup --resolver "" --ssh ops@swiptmac --swipt-config "~/.config/swipt x" >/dev/null 2>&1
+run cca ios bind alice iPhone-SE3-9 >/dev/null 2>&1
+: > "$T/swipt.log"
+out=$(run cca ios test alice 2>&1); rc_s1=$?
+run cca ios setup --ssh "" >/dev/null 2>&1
+out=$out$(run cca ios test alice 2>&1); rc_s2=$?
+run cca ios setup --swipt-config "" >/dev/null 2>&1; run cca ios forget --account alice >/dev/null 2>&1
+ok "Swipt 配置目录写成 ~/…：经 SSH 时是控机上的主目录，本机跑 swipt 时是自己的；单独绑定了设备的不问解析程序，也不说要等" '[ $rc_s1 -eq 0 ] && [ $rc_s2 -eq 0 ] && [ "$(grep -xF -A1 "SWIPT-MAC: HOME=$T/swiptmac" "$T/swipt.log" | tail -n 1)" = "SWIPT-ARGS: repl run -d iPhone-SE3-9 - XDG=$T/swiptmac/.config/swipt x" ] && grep -qxF "SWIPT-ARGS: repl run -d iPhone-SE3-9 - XDG=$H/.config/swipt x" "$T/swipt.log" && ! printf "%s" "$out" | grep -q "正在找"'
+
+# 2c) 登录着的账号重新登录：先找到手机、再退出原来的登录。解析程序没找到时三种工具的账号都还登录着；找到了才退出，换成新的登录
+#    （这个解析程序找到时在假 claude、codex 的日志里各记一行 RESOLVED，和它们自己记的 LOGOUT 比先后）
+cat > "$T/relogin_resolver.sh" <<'RS'
+#!/bin/bash
+case "$(cat)" in *cleanup*) printf '{"ok":true}\n'; exit 0 ;; esac
+[ -f "$CCA_T/phone_ready" ] || { printf '{"ok":false,"error":"SE3-7 的定位没有对齐"}\n'; exit 1; }
+echo RESOLVED >> "$CCA_T/claude.log"; echo RESOLVED >> "$CCA_T/codex.log"
+printf '{"ok":true,"device":"iPhone-Resolved-7","label":"SE3-7","browser":"chrome","cleanup":true}\n'
+RS
+chmod +x "$T/relogin_resolver.sh"
+run cca ios forget --account 苹号 >/dev/null 2>&1
+run cca ios setup --resolver "$T/relogin_resolver.sh" >/dev/null 2>&1
+icu=$(ls -d "$H"/.cca/accounts/icloud1-icloud-com-*)/usage.json; printf '{"login_plan": "pro"}' > "$icu"   # 查用量时记下的“登录时的套餐”：登录换掉了才作废
+rm -f "$T/phone_ready"; : > claude.log; : > codex.log; : > "$T/swipt.log"
+ev_k() { evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"error\" and e[\"message\"] == \"设备解析失败：SE3-7 的定位没有对齐\""; }   # App 照它说原因
+out=$(runev cca login 苹号 --ios 2>&1); rc_k=$?; ev_k; rc_k=$rc_k$?
+out=$out$(runev cca codex login alice --ios 2>&1); rc_k=$rc_k$?; ev_k; rc_k=$rc_k$?
+out=$out$(runev cca agy login alice --ios 2>&1); rc_k=$rc_k$?; ev_k; rc_k=$rc_k$?
+runev cca ios test alice >/dev/null 2>&1; rc_kt=$?; ev_k; rc_kt=$rc_kt$?
+st_k=$(gj state); n_k=$(cat claude.log codex.log "$T/swipt.log" | grep -cE "LOGOUT|SWIPT"); pl_k=$(grep -c login_plan "$icu")
+ok "登录着的账号在 iOS 设备上重新登录，解析程序没找到手机：三种工具的账号都没退出，说了原因和原来的登录还在（App 收到的 fail 事件也是这个原因，测试连接时一样）" '[ "$rc_k" = 101010 ] && [ "$rc_kt" = 10 ] && [ "$(printf "%s" "$out" | grep -o "设备解析失败：SE3-7 的定位没有对齐" | grep -c .)" = 3 ] && [ "$(printf "%s" "$out" | grep -o "原来的登录还在，没有退出" | grep -c .)" = 3 ] && [ "$n_k" = 0 ] && [ "$pl_k" = 1 ] && printf "%s" "$st_k" | jok "[x[\"login\"] for x in d[\"tools\"][0][\"accounts\"] if x[\"email\"] == \"icloud1@icloud.com\"] == [\"logged_in\"] and [x[\"login\"] for x in d[\"tools\"][1][\"accounts\"] if x[\"email\"] == \"alice@example.com\"] == [\"logged_in\"] and [x[\"login\"] for x in d[\"tools\"][2][\"accounts\"] if x[\"email\"] == \"alice@example.com\"] == [\"logged_in\"]"'
+touch "$T/phone_ready"; echo st-ios-again > "$T/oauth_flow"
+out=$(run cca login 苹号 --ios 2>&1); rc_k=$?
+echo st-ios-again > "$T/oauth_flow"
+out=$out$(run cca codex login alice --ios 2>&1); rc_k=$rc_k$?
+rm -f "$T/oauth_flow"; echo st-ios-agy > "$T/agy_state"; : > agy.log
+out=$out$(run cca agy login alice --ios 2>&1); rc_k=$rc_k$?
+rm -f "$T/agy_state"
+ok "找到手机以后才退出原来的登录，换成新的（三种工具都是）" '[ "$rc_k" = 000 ] && [ "$(printf "%s" "$out" | grep -o "已重新登录" | grep -c .)" = 3 ] && ! grep -q login_plan "$icu" && grep -q "AGY-EXCHANGE code=good-ios-agy " agy.log && [ "$(grep -oE "^(RESOLVED|LOGOUT)" claude.log | tr "\n" " ")" = "RESOLVED LOGOUT RESOLVED RESOLVED " ] && [ "$(grep -oE "^(RESOLVED|LOGOUT)" codex.log | tr "\n" " ")" = "RESOLVED RESOLVED LOGOUT RESOLVED " ]'
+runev cca login 苹号 --ios >/dev/null 2>&1; rc_ku=$?   # 这一次假 claude 不给登录网址
+rm -f "$T/phone_ready"; run cca ios bind 苹号 "iPhone-SE3-1" >/dev/null 2>&1   # 绑定放回去
+ok "在 iOS 设备上登录半路没成（登录命令没给登录网址）：fail 事件里是原因，不只是退出码" '[ $rc_ku -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"error\" and e[\"message\"].startswith(\"没拿到登录网址\")"'
+
 # 3) Antigravity（外部 --resolver 解析设备 + 收尾回调 cleanup）：agy 的 fd 3 保持关闭，授权码写进 stdin 完成登录
 cat > "$T/fake_resolver.sh" <<'RS'
 #!/bin/bash

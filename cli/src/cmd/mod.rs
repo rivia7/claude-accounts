@@ -45,6 +45,8 @@ pub mod testflight;
 pub mod topic;
 pub mod usage;
 
+use crate::py::json;
+use crate::py::obj::V;
 use crate::py::{Fail, R};
 
 pub type Run = fn(&[String]) -> R<()>;
@@ -127,6 +129,16 @@ pub fn arity(name: &str, args: &[String], min: usize, max: usize) -> R<()> {
 /// 第 i 个参数，没给就是默认值
 pub fn arg<'a>(args: &'a [String], i: usize, default: &'a str) -> &'a str {
     args.get(i).map_or(default, |s| s.as_str())
+}
+
+/// 给界面 App 跑的（设了 CCA_EVENTS）记一条 `fail` 事件（PROTOCOL 4.1）：App 照最后一条说为什么没成。写不了不影响命令本身
+pub fn fail_event(code: &str, message: &str) {
+    let Some(events) = crate::py::proc::getenv("CCA_EVENTS").filter(|s| !s.is_empty()) else { return };
+    let ev = crate::dict! { "v" => 1, "ev" => "fail", "code" => code, "message" => message };
+    let line = json::dumps(&V::Dict(ev), json::Fmt::new().utf8().compact()) + "\n";
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(events) {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
 }
 
 /// 原来的 `CMDS` 里的名字，先后照它（session-start 是切换以后接进来的）：测试拿它核对原来的一个不少，以后新加的子命令不进这里

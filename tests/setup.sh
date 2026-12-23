@@ -281,6 +281,11 @@ case "$dest" in
 			esac
 		fi
 		exec "$CCA_T/hubbox/enter" "$cmd" ;;
+	# 挂着 iPhone 的控机（10f2.ios）：和真的 sshd 一样把命令交给登录 shell（macOS 是 zsh）的 -c，环境只有非交互 SSH 的那几个；swipt 只在它自己的
+	# PATH 里（$CCA_T/swiptmac/bin）。每次的命令行记在 ssh.env
+	swiptmac|*@swiptmac)
+		{ printf 'ARGV'; printf ' [%s]' "${args[@]}"; printf '\n'; } >> "$CCA_T/ssh.env"
+		exec env -i HOME="$CCA_T/swiptmac" LANG=en_US.UTF-8 PATH="$CCA_T/swiptmac/bin:/usr/bin:/bin:/usr/sbin:/sbin" CCA_T="$CCA_T" /bin/zsh -c "$cmd" ;;
 	nohub|*@nohub)
 		case " ${args[*]} " in *" -G "*) printf 'user root\nhostname nohub\nport 22\n'; exit 0 ;; esac
 		echo "ssh: Could not resolve hostname nohub: nodename nor servname provided, or not known" >&2; exit 255 ;;
@@ -1344,5 +1349,12 @@ exec /usr/bin/ruby -rjson -ruri -rcgi -e '
   end
 ' -- "$@"
 S
-chmod +x "$T"/bin/* "$T"/rbin/* "$T/edit.sh" "$T/cfcurl"
+# 控机（假 ssh 的 swiptmac）上的 swipt：还是上面那个假的，另记一行它是在控机上跑的
+mkdir -p "$T/swiptmac/bin"
+cat > "$T/swiptmac/bin/swipt" <<'S'
+#!/bin/bash
+echo "SWIPT-MAC: HOME=$HOME" >> "$CCA_T/swipt.log"
+exec "$CCA_T/bin/swipt" "$@"
+S
+chmod +x "$T"/bin/* "$T"/rbin/* "$T"/swiptmac/bin/* "$T/edit.sh" "$T/cfcurl"
 echo "sandbox ready: $T"

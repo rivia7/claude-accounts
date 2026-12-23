@@ -27,6 +27,8 @@ enum SidebarItem: Hashable, Sendable {
 
 enum ActivityKind: Sendable, Equatable {
     case app, web, billing, limitResets, check, sync, rename, reset, mail, ios
+    /// 测试 iOS 设备连接，用哪台手机由设备解析程序定：它先给手机准备代理和定位，可能要几分钟
+    case iosPrepare
 }
 
 /// 一个账号正在做的事（按钮旁边显示进度）。
@@ -1705,7 +1707,7 @@ final class AppModel {
 
     func iosTest(_ ref: AccountRef) {
         guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
-        activities[ref] = Activity(kind: .ios)
+        activities[ref] = Activity(kind: account(ref)?.iosLogin?.source == "resolver" ? .iosPrepare : .ios)
         let prompter = hooks.prompter
         Task { [weak self] in
             let r = await client.execute(.iosTest(ref.tool, key: ref.key), prompter: prompter)

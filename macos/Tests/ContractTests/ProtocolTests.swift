@@ -145,6 +145,10 @@ func rerunProtocolTests() async {
     }
     // 其它命令的参数
     check("web 的参数", CcaCommand.web(.claude, key: "k").arguments == ["web", "k"] && CcaCommand.web(.claude, key: "k").runsToCompletion)
+    let iosTest = CcaCommand.iosTest(.codex, key: "k")
+    check("测试 iOS 设备连接：参数，跑完为止（解析程序准备手机要几分钟、锁屏在最后，半路停掉手机就停在没锁屏的样子），和这个账号的 app / web 一个闸门",
+          iosTest.arguments == ["codex", "ios", "test", "k"] && iosTest.runsToCompletion && iosTest.gate == CcaCommand.web(.codex, key: "k").gate
+          && !CcaCommand.iosAuto(.codex, key: "k", on: true).runsToCompletion)
     check("账单页的参数", CcaCommand.billing(.claude, key: "k").arguments == ["billing", "k"] && CcaCommand.billing(.codex, key: "k").arguments == ["codex", "billing", "k"]
           && CcaCommand.billing(.claude, key: "k").runsToCompletion && CcaCommand.billing(.claude, key: "k").timeout == CcaCommand.web(.claude, key: "k").timeout)
     check("用量页的参数", CcaCommand.limitResets(.claude, key: "k").arguments == ["limit-resets", "k"]

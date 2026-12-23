@@ -388,7 +388,7 @@ extension FingerprintModel {
     do {
         let (s, f, _) = make()
         f.stop()
-        check("等太久可以停掉", s.stopped == 1)
+        check("等太久可以停掉，停的时候写着正在停止", s.stopped == 1 && f.stopping)
     }
     do {
         // cca 边等边干活的一页（等别处做好一件事，状态变了带着新的说明再发；3.6.0 起 cca 没有这样的页了，以前是配置向导等维护者加公钥）：
@@ -624,6 +624,7 @@ func flowProcessTests() async {
         IFS= read -r line <&3 && exit 8
         exit 7 ;;
       quick) exit 5 ;;
+      login) ask 1; trap 'sleep 3.5; exit 9' TERM; sleep 30 & wait ;;
       hang) ask 1; trap 'exit 9' TERM; sleep 30 & wait ;;
     esac
     """#
@@ -685,6 +686,12 @@ func flowProcessTests() async {
         check("进程退出后再写答案不会把 App 杀掉（SIGPIPE）", true)
     } else {
         check("开提问会话（quick）", false)
+    }
+    if let ios = try? t.startSession(["login", "k", "--ios"]) {
+        let r = await drive(ios) { _ in ios.stop() }
+        check("在 iOS 设备上登录时停掉：等 cca 收完尾（给手机锁屏要十几秒），不是 3 秒就强杀", r.response?.exitCode == 9, "\(String(describing: r.response?.exitCode))")
+    } else {
+        check("开提问会话（login --ios）", false)
     }
     if let s4 = try? t.startSession(["hang"]) {
         let r4 = await drive(s4) { _ in s4.stop() }

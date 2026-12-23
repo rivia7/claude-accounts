@@ -169,7 +169,10 @@ struct ProcessTransport: Transport {
             throw ProcessError.spawnFailed(path: runsDirectory.path, errno: EACCES)
         }
         let env = CcaEnvironment.make(base: baseEnvironment, home: home, eventsPath: events.path, prompt: true)
-        let spec = ProcessSpec(executable: ccaPath, arguments: arguments, environment: env, timeout: nil)
+        var spec = ProcessSpec(executable: ccaPath, arguments: arguments, environment: env, timeout: nil)
+        // 在 iOS 设备上登录的：按「停止」以后 cca 还要清手机的剪贴板、锁屏、让解析程序收尾（一般约 20 秒，每一步它自己都有上限）。
+        // 照平常 3 秒就强杀的话，手机停在没锁屏的登录页上
+        if arguments.contains("--ios") { spec.killGrace = 660 }
         return try ProcessSession(spec: spec, events: events, stdout: out, stderr: err)
     }
 

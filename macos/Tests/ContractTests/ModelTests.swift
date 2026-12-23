@@ -134,6 +134,30 @@ import Foundation
           && no.asked.first?.defaultYes == false)
     m3.shutdown()
 
+    // 测试 iOS 设备连接（PROTOCOL 4.15）：用哪台手机由解析程序定的先要准备几分钟，按钮旁边说清楚；单独绑定了设备的直接连
+    let helloText = String(decoding: fixture("hello.json") ?? Data(), as: UTF8.self)
+    for (source, kind, text) in [("resolver", ActivityKind.iosPrepare, "准备 iOS 设备，可能要几分钟…"), ("account", .ios, "连接 iOS 设备…")] {
+        let stateText = String(decoding: fixture("state.json") ?? Data(), as: UTF8.self)
+            .replacingOccurrences(of: #""key": "工作(bob@example.com)""#, with: #""ios_login": {"ready": true, "source": "\#(source)"}, "key": "工作(bob@example.com)""#)
+        let t = ScriptedTransport { req, _ in
+            switch req.arguments {
+            case ["_gui", "hello"]: return response(0, stdout: helloText)
+            case ["_gui", "state"]: return response(0, stdout: stateText)
+            case ["ios", "test", "工作(bob@example.com)"]: return response(0, [.result(ResultEvent(code: .iosTested, message: "已连上 iOS 设备"))])
+            default: return response(2, stderr: "unexpected")
+            }
+        }
+        let mi = makeModel(t)
+        await mi.start()
+        mi.iosTest(bobRef)
+        check("测试 iOS 设备连接（\(source)）：等的时候写着「\(text)」", mi.activity(bobRef)?.kind == kind && Texts.activity(Activity(kind: kind), appLabel: "Claude App") == text,
+              "\(String(describing: mi.activity(bobRef)))")
+        _ = await waitUntil { mi.activity(bobRef) == nil }
+        check("测试 iOS 设备连接（\(source)）：跑完为止，结果用 cca 给的话",
+              t.requests.first { $0.arguments.first == "ios" }?.runsToCompletion == true && mi.toast?.text == "已连上 iOS 设备", mi.toast?.text ?? "nil")
+        mi.shutdown()
+    }
+
     // 没安装
     let m4 = makeModel(fixtureTransport(["CCA_GUI_FIXTURE_HELLO": "hello_nocodex_notinstalled.json"]))
     await m4.start()

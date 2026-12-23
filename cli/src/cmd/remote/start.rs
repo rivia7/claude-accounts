@@ -29,7 +29,6 @@ use crate::py::json;
 use crate::py::obj::V;
 use crate::py::time::{monotonic, sleep};
 use crate::py::{exit, R};
-use std::io::Write;
 
 /// 那台机器不起（LAUNCHED 说了 `ok: false`）
 pub const EXIT_REFUSED: i32 = 67;
@@ -57,13 +56,7 @@ fn usage() -> R<()> {
 /// 没成：原因写到 stderr；给界面 App 跑的（设了 CCA_EVENTS）另记一条 fail 事件（PROTOCOL 4.1）。返回退出码
 fn fail(code: i32, why: &str) -> R<()> {
     crate::err!("{why}");
-    if let Some(events) = crate::py::proc::getenv("CCA_EVENTS").filter(|s| !s.is_empty()) {
-        let ev = dict! { "v" => 1, "ev" => "fail", "code" => "error", "message" => why };
-        let line = json::dumps(&V::Dict(ev), json::Fmt::new().utf8().compact()) + "\n";
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(events) {
-            let _ = f.write_all(line.as_bytes());
-        }
-    }
+    crate::cmd::fail_event("error", why);
     exit(code)
 }
 

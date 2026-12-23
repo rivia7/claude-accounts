@@ -436,13 +436,13 @@ private struct FlowWorking: View {
             FlowHeader(title: flow.handoff.title, message: "")
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text(nonEmpty(flow.output) ?? "正在处理…")
+                Text(flow.stopping ? "正在停止…" : nonEmpty(flow.output) ?? "正在处理…")
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             TimelineView(.periodic(from: .now, by: 5)) { ctx in
-                if ctx.date.timeIntervalSince(flow.workingSince) > 30 {
+                if !flow.stopping, ctx.date.timeIntervalSince(flow.workingSince) > 30 {
                     HStack {
                         Text("这一步比平时久。").font(.callout).foregroundStyle(.secondary)
                         Spacer()

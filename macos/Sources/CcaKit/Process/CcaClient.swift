@@ -449,9 +449,8 @@ enum CcaCommand: Sendable, Hashable {
         case .usage, .usagePoll: return 150
         case .check: return 180
         case .checkPoll: return 300
-        case .app, .web, .billing, .limitResets, .mailOpen: return 120
+        case .app, .web, .billing, .limitResets, .mailOpen, .iosTest: return 120
         case .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .exitTz: return 60
-        case .iosTest: return 120
         // 两个系列各 3 道题，一道最多等 4 分钟（加上起会话、下载参考数据）；这台电脑上一次只检测一个账号，前面有在检测、排着队的要等它们
         // （每个之间还随机隔 1～3 分钟）
         case .fingerprint: return 21600
@@ -500,9 +499,10 @@ enum CcaCommand: Sendable, Hashable {
         switch self {
         case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall, .browserBackup, .browserRestore, .browserPush, .browserPull,
              .browserBackupAll, .browserSyncNow, .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return true   // 代理中转的这几条可能重载路由器上的 Clash
+        case .iosTest: return true   // 设备解析程序给手机换代理、改定位要几分钟，锁屏在最后：半路停掉，手机就停在没锁屏的样子
         case .clientCheck(_, let install): return install   // 允许自动更新、有账号跟着更新内核时检查完可能马上装上：半路杀掉要等下次检查才回滚、接着下
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
-             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosTest, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
+             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
              .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
              .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false

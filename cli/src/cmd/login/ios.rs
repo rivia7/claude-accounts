@@ -8,7 +8,7 @@ use super::agy::{agy_code_problem, AGY_LOGGED_IN, AGY_LOGIN_URL};
 use super::{agy_login_target, ascii_only, login_code_re, login_hint_url, login_target, q_get};
 use crate::cmd::table::need;
 use crate::cmd::team::team_password;
-use crate::cmd::{arg, arity, Cmd};
+use crate::cmd::{arg, arity, fail_event, Cmd};
 use crate::core::base::{EMAIL_RE, HOST_RE, RO, SSH_USER_RE};
 use crate::core::ctx::{cfg_save, ctx};
 use crate::core::model::{acct_id, adir, cfg_load, is_api, label_of, name_of, node_of, parse_key, table_load};
@@ -22,7 +22,7 @@ use crate::py::proc::{self, Cmd as Proc, Out, ProcError};
 use crate::py::text::{self, sh_quote};
 use crate::py::time::time;
 use crate::py::url::{parse_qsl, urlsplit};
-use crate::py::{die, exit, R};
+use crate::py::{die, exit, Fail, R};
 use crate::{dict, err, out, re};
 
 const SWIPT_SCRIPT: &str = include_str!("ios_script.js");
@@ -680,6 +680,9 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
             "alias" => alias.as_str(),
             "node" => node.as_str(),
         };
+        // 它可能要给手机换代理、改定位，几分钟里没有别的动静：先说一声（App 的流程页显示 stderr 的最后一行）
+        let whose = key.map_or_else(String::new, |k| format!("{} 的 ", name_of(k)));
+        err!("• 正在找 {whose}iOS 设备：由设备解析程序准备代理和定位，可能要几分钟…");
         let resp = invoke_resolver(&resolver, &req)?;
         if matches!(resp.get("ok"), Some(V::Bool(false))) {
             let msg = str_field(&resp, "error");
@@ -755,10 +758,14 @@ fn proc_err_text(e: ProcError) -> String {
     }
 }
 
+/// 设备解析程序一次最多跑多久（秒），找手机和收尾都按它。找手机时它要换代理、改定位，再在手机上测一遍出口；收尾时可能要把地区换回去，
+/// 锁屏在最后。这些步骤自己的上限加起来就有七八分钟，而到点是直接杀掉它：手机会停在没锁屏的样子，所以要比它们都宽
+const RESOLVER_WAIT: f64 = 600.0;
+
 fn invoke_resolver(resolver: &str, req: &Dict) -> R<Dict> {
     let payload = json::dumps(&V::Dict(req.clone()), json::LINE);
-    let done = match Proc::new([resolver]).input(payload.as_bytes()).stdout(Out::Capture).stderr(Out::Capture).timeout(300.0).run()
-    {
+    let proc = Proc::new([resolver]).input(payload.as_bytes()).stdout(Out::Capture).stderr(Out::Capture).timeout(RESOLVER_WAIT);
+    let done = match proc.run() {
         Ok(d) => d,
         Err(e) => return die(format!("运行设备解析器 {resolver} 失败：{}", proc_err_text(e))),
     };
@@ -795,12 +802,34 @@ fn parse_last_json_dict(raw: &str) -> Option<Dict> {
     None
 }
 
+/// 经 SSH 让控机跑 swipt 的整条命令。sshd 把它交给登录 shell 的 `-c`（macOS 上是 zsh，也可能是 tcsh、fish），所以外面只有一个 `sh -c '…'`，
+/// 里面的由 POSIX sh 解释：
+/// - 非交互的 SSH 没有 Homebrew 的路径，补在 `PATH` 最后；
+/// - 配置目录先 `export` 再运行：写成 `exec 变量=值 命令` 的话，shell 把「变量=值」当成要运行的程序（4.1.9 和以前带配置目录就连不上控机）。
+///   `~/…` 说的是控机上的主目录，在那边展开；
+/// - 脚本整份读齐了再给 swipt：swipt 启动时碰过 `process.stdin`，Node 就把管道设成非阻塞，`readFileSync(0)` 时后面的还在网络上就报 EAGAIN。
+///   只放在 sh 的变量里、用它自带的 `printf` 写进管道：不落盘，不进命令行（`CFG` 里有 Team 给的登录密码）
+fn remote_swipt_command(device: &str, config_home: &str) -> String {
+    let dir = match config_home.strip_prefix("~/") {
+        Some(rest) => format!("\"$HOME\"/{}", sh_quote(rest)),
+        None if config_home == "~" => "\"$HOME\"".into(),
+        None => sh_quote(config_home),
+    };
+    let set_dir = if config_home.is_empty() { String::new() } else { format!("XDG_CONFIG_HOME={dir}; export XDG_CONFIG_HOME; ") };
+    let script = format!(
+        "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"; export PATH; {set_dir}\
+         s=$(cat); printf '%s\\n' \"$s\" | swipt repl run -d {} -",
+        sh_quote(device)
+    );
+    format!("exec sh -c {}", sh_quote(&script))
+}
+
 fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict> {
     let stdin_js = format!("const CFG = {};\n{SWIPT_SCRIPT}", json::dumps(&V::Dict(cfg_doc.clone()), json::LINE));
     let done = if target.ssh.is_empty() {
         let mut env = proc::environ();
         if !target.config_home.is_empty() {
-            proc::env_set(&mut env, "XDG_CONFIG_HOME", &target.config_home);
+            proc::env_set(&mut env, "XDG_CONFIG_HOME", &path::expanduser(&target.config_home));
         }
         match Proc::new(["swipt", "repl", "run", "-d", target.device.as_str(), "-"])
             .input(stdin_js.as_bytes())
@@ -818,23 +847,6 @@ fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict>
             Ok(x) => x,
             Err(m) => return die(m),
         };
-        let swipt_call = if target.config_home.is_empty() {
-            format!("swipt repl run -d {} -", sh_quote(&target.device))
-        } else {
-            format!("XDG_CONFIG_HOME={} swipt repl run -d {} -", sh_quote(&target.config_home), sh_quote(&target.device))
-        };
-        // macOS 的 sshd 会给子进程的 stdin 管道设 O_NONBLOCK（Node 的 readFileSync(0) 遇大脚本会报 EAGAIN），且非交互 SSH 默认不含 Homebrew 路径：
-        // 先补上常见路径，再用 perl 清掉 stdin 的 O_NONBLOCK 后 exec swipt（没有 perl 的精简 Linux 直接 exec）
-        let remote_cmd = format!(
-            "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"; export PATH; \
-             if command -v perl >/dev/null 2>&1; then \
-               exec perl -MFcntl -e 'fcntl(STDIN,F_SETFL,fcntl(STDIN,F_GETFL,0)&~O_NONBLOCK);exec @ARGV' sh -c {}; \
-             else \
-               exec sh -c {}; \
-             fi",
-            sh_quote(&format!("exec {swipt_call}")),
-            sh_quote(&format!("exec {swipt_call}"))
-        );
         let mut argv: Vec<String> =
             vec!["ssh".into(), "-o".into(), "BatchMode=yes".into(), "-o".into(), "ConnectTimeout=10".into()];
         if let Some(p) = port {
@@ -847,7 +859,7 @@ fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict>
         }
         argv.push("--".into());
         argv.push(user_host);
-        argv.push(remote_cmd);
+        argv.push(remote_swipt_command(&target.device, &target.config_home));
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         match Proc::new(refs).input(stdin_js.as_bytes()).stdout(Out::Capture).stderr(Out::Capture).timeout(timeout_secs).run() {
             Ok(d) => d,
@@ -874,8 +886,20 @@ fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict>
     die(format!("连接 iOS 设备 {} 失败：{msg}", target.label))
 }
 
+/// 没成的原因也记一条 `fail` 事件：App 的提示、失败页照它说，不然只写得出「cca 没有完成（退出码 1）」（bash 那边直接退出，不另外说）
+fn tell_app(r: R<()>) -> R<()> {
+    if let Err(Fail::Die(why)) = &r {
+        fail_event("error", why);
+    }
+    r
+}
+
 /// `ios-test [<账号键>] [--device <设备>]`
 pub fn cmd_ios_test(args: &[String]) -> R<()> {
+    tell_app(ios_test(args))
+}
+
+fn ios_test(args: &[String]) -> R<()> {
     let mut acct = "";
     let mut dev = "";
     let mut i = 0;
@@ -940,6 +964,10 @@ pub fn cmd_ios_test(args: &[String]) -> R<()> {
 
 /// `ios-resolve <账号键> <会话文件> [<临时设备覆盖>]`：打印「设备名 · 浏览器」，会话配置写进 0600 文件
 pub fn cmd_ios_resolve(args: &[String]) -> R<()> {
+    tell_app(ios_resolve(args))
+}
+
+fn ios_resolve(args: &[String]) -> R<()> {
     arity("ios-resolve", args, 2, 3)?;
     let (key, session_file, dev_override) = (args[0].as_str(), args[1].as_str(), arg(args, 2, ""));
     let (c, table, _) = ctx()?;
@@ -1005,6 +1033,10 @@ fn normalize_callback_result(oauth_url: &str, state: &str, raw_code: &str) -> Re
 
 /// `ios-run <账号键> <url_file> <session_file> <start|collect|lock>`
 pub fn cmd_ios_run(args: &[String]) -> R<()> {
+    tell_app(ios_run(args))
+}
+
+fn ios_run(args: &[String]) -> R<()> {
     arity("ios-run", args, 4, 4)?;
     let (key, url_file, session_file, phase) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str());
     if !matches!(phase, "start" | "collect" | "lock") {
@@ -1271,5 +1303,76 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    /// 一台假的控机：`bin/swipt` 是这一段 sh。返回（临时目录，PATH，主目录）
+    fn control_mac(swipt: &str) -> (fs::TempDir, String, String) {
+        let d = fs::TempDir::new().unwrap();
+        let (bin, home) = (path::join(&d.path, "bin"), path::join(&d.path, "home"));
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        fs::put(&path::join(&bin, "swipt"), format!("#!/bin/sh\n{swipt}\n").as_bytes(), 0o700).unwrap();
+        (d, format!("{bin}:/usr/bin:/bin"), home)
+    }
+
+    /// 控机的 sshd 把命令交给登录 shell 的 `-c`：这台机器上有的每种 shell 都真的跑一遍，设备名、配置目录、脚本要原样到 swipt 手里
+    #[test]
+    fn remote_command_reaches_swipt_through_every_login_shell() {
+        let (_d, path_env, home) = control_mac(r#"printf '%s|' "$#" "$@" "${XDG_CONFIG_HOME-unset}"; exec cat"#);
+        let odd = "/Users/ops/a b/c'd\"e $HOME `id` *!";
+        let in_home = path::join(&home, ".config/swipt se3");
+        let cases = [
+            ("iPhone-SE3-1", "", "unset"),
+            ("iPhone-SE3-1", "/Users/ops/.config/swipt-se3/cli/UDID", "/Users/ops/.config/swipt-se3/cli/UDID"),
+            ("小明's iPhone (2)", odd, odd),
+            ("iPhone-SE3-1", "~/.config/swipt se3", in_home.as_str()),
+            ("iPhone-SE3-1", "~", home.as_str()),
+        ];
+        let js = "const CFG = {\"password\": \"p'w$HOME`id`%s%%\\\\n中文\"};\n\n  print(CFG);\n";
+        let shells = ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ksh", "/bin/tcsh"];
+        for shell in shells.into_iter().filter(|s| path::isfile(s)) {
+            for (device, dir, want) in cases {
+                let env = vec![("HOME".to_string(), home.clone()), ("PATH".to_string(), path_env.clone())];
+                let cmd = remote_swipt_command(device, dir);
+                let done = Proc::new([shell, "-c", cmd.as_str()]).env(env).input(js).capture().run().unwrap();
+                assert_eq!((done.rc, done.out()), (0, format!("5|repl|run|-d|{device}|-|{want}|{js}")), "{shell}: {}", done.err());
+            }
+        }
+    }
+
+    /// 脚本隔着网络一段一段到，swipt 的 Node 又把 stdin 设成了非阻塞（假的照着来：有数据了才开始读，读的时候没有就报 EAGAIN）：要等齐了再给它
+    #[test]
+    fn remote_command_gives_swipt_the_script_only_once_it_is_complete() {
+        use std::io::Write;
+        if !path::isfile("/usr/bin/perl") {
+            return; // 假的 swipt 要用它设 O_NONBLOCK
+        }
+        let (_d, path_env, home) = control_mac(
+            r#"exec perl -MFcntl -e 'fcntl(STDIN, F_SETFL, fcntl(STDIN, F_GETFL, 0) | O_NONBLOCK);
+            my $in = ""; vec($in, 0, 1) = 1; select($in, undef, undef, 60); select(undef, undef, undef, 0.6);
+            while (1) { defined(my $n = sysread(STDIN, my $b, 65536)) or die "EAGAIN\n"; $n or exit 0; syswrite(STDOUT, $b) }'"#,
+        );
+        let js = format!("const CFG = {{}};\n{SWIPT_SCRIPT}");
+        // 写的那一头要能一次放完：macOS、Linux 的管道最多 64 KB，再大就得换个办法（分几次读，中间又会没有数据）
+        assert!(js.len() < 60_000, "ios_script.js 太大了，一个管道放不下：{}", js.len());
+        let over_a_slow_network = |cmd: &str, gives_up: bool| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", cmd]).env("HOME", &home).env("PATH", &path_env);
+            let pipe = std::process::Stdio::piped;
+            let mut kid = c.stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().unwrap();
+            let mut to = kid.stdin.take().unwrap();
+            to.write_all(&js.as_bytes()[..14_000]).unwrap();
+            if gives_up {
+                kid.wait().unwrap(); // 余下的还没到，它自己先退出：不靠掐时间，机器再忙也是这样
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            let _ = to.write_all(&js.as_bytes()[14_000..]);
+            drop(to);
+            let out = kid.wait_with_output().unwrap();
+            (String::from_utf8_lossy(&out.stderr).into_owned(), out.stdout == js.as_bytes())
+        };
+        assert_eq!(over_a_slow_network("exec swipt", true), ("EAGAIN\n".into(), false)); // 直接给它就是这样
+        assert_eq!(over_a_slow_network(&remote_swipt_command("iPhone-SE3-1", "/cfg"), false), (String::new(), true));
     }
 }

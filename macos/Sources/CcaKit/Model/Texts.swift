@@ -787,6 +787,7 @@ enum Texts {
         case .reset: return "重置额度…"
         case .mail: return "打开登录邮件…"
         case .ios: return "连接 iOS 设备…"
+        case .iosPrepare: return "准备 iOS 设备，可能要几分钟…"
         }
     }
 

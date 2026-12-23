@@ -3252,6 +3252,7 @@ ensure_login() {
 	while :; do
 		py device "$ACC_KEY" || return 1   # logout 可能清掉客户端配置，登录前恢复该账号的固定设备标识
 		e=$(auth_email)
+		[ -z "${LOGIN_KEPT:-}" ] || e=""   # 要换掉的登录还留着（cmd_login）：当成没登录的往下走
 		LOGIN_EMAIL=$e   # 启动时的横幅接着用，不再问一次
 		if [ -z "$e" ]; then
 			if ! interactive && ! { [ -n "${LOGIN_EXPLICIT:-}" ] && login_use_ios; }; then
@@ -3263,6 +3264,7 @@ ensure_login() {
 			tries=$((tries + 1))
 			[ $tries -gt 1 ] || [ -z "${LEAK_WEBRTC:-}" ] || login_remote || login_use_ios || warn "$LEAK_WEBRTC"   # 登录页在账号的浏览器里打开（服务器上、iOS 设备上登录时不在这台机器的浏览器里打开）
 			tool login || { warn "登录没有完成"; return 1; }
+			LOGIN_KEPT=""
 			continue
 		fi
 		[ -z "$ACC_EMAIL" ] && return 0
@@ -3282,7 +3284,7 @@ claude_login() {
 	local rc
 	[ -n "$ACC_EMAIL" ] && em=(--email "$ACC_EMAIL")
 	if login_use_ios; then
-		py login-plan-forget "$ACC_KEY" || :
+		[ -n "${LOGIN_KEPT:-}" ] || py login-plan-forget "$ACC_KEY" || :   # 留着登录的，真的退出时才作废（claude_wipe）
 		child_env
 		ios_remote_login env "${UNSETS[@]}" "${SETS[@]}" "$CLAUDE_BIN" auth login --claudeai "${em[@]}"
 		return
@@ -3303,9 +3305,10 @@ claude_login() {
 	mail_watch_stop
 	return $rc
 }
-claude_wipe() {   # 退出登错的账号（Claude Code 自己记着的 oauthAccount 也去掉，免得还当它登录着）
+claude_wipe() {   # 退出登错的账号（Claude Code 自己记着的 oauthAccount 也去掉，免得还当它登录着；查用量时记下的“登录时的套餐”跟着作废）
 	claude_logout
 	"$HELPER" sh-oauth-drop "$ACC_HOME/.claude.json" 2>/dev/null
+	py login-plan-forget "$ACC_KEY" || :
 }
 codex_wipe() { codex_logout; }
 agy_wipe() { agy_logout; }
@@ -3320,7 +3323,7 @@ agy_login() {
 	local mode=local rc
 	agy_guard
 	if login_use_ios; then
-		rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token-unified"*
+		[ -n "${LOGIN_KEPT:-}" ] || rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token-unified"*   # 留着的那份登录可能就是它：找到手机才删
 		child_env
 		ios_agy_login
 		return
@@ -3550,8 +3553,14 @@ cmd_login() {   # cca [codex|agy] login <账号> [--ios [设备] | --local]：�
 	sync_if_changed
 	preflight || exit 1
 	prepare_account "$key" || die "初始化账号目录失败"
-	[ -n "$(auth_email)" ] && tool wipe
-	ensure_login || exit 1
+	local LOGIN_KEPT=""   # iOS 设备上重新登录：现在的登录先留着，找到、准备好手机才退出（login_drop_kept）。找不到手机时账号还登录着
+	if [ -n "$(auth_email)" ]; then
+		if login_use_ios; then LOGIN_KEPT=1; else tool wipe; fi
+	fi
+	if ! ensure_login; then
+		[ -z "$LOGIN_KEPT" ] || [ -z "$(auth_email)" ] || info "${ACC_NAME} 原来的登录还在，没有退出"
+		exit 1
+	fi
 	if login_use_ios; then
 		gui_done ios_logged_in "${ACC_LABEL} 已在 iOS 设备上重新登录" "$ACC_KEY"
 	fi
@@ -3562,6 +3571,11 @@ cmd_login() {   # cca [codex|agy] login <账号> [--ios [设备] | --local]：�
 # iOS 远程设备登录（cca [codex|agy] ios）：通过 Swipt 在绑定的 iPhone 上用 Safari（@icloud.com / @me.com / @mac.com）或 Chrome（其余邮箱）
 # 打开登录页完成授权，自动取回回调网址 / Paste code 交回本机正在等待的登录，完成后自动清剪贴板并锁屏。按邮箱记，三种工具共用
 # ---------------------------------------------------------------------------
+login_drop_kept() {   # iOS 设备上重新登录：手机找好了，退出留着的那份登录（cmd_login 的 LOGIN_KEPT），再放回固定的设备标识（退出时可能清掉）
+	[ -n "${LOGIN_KEPT:-}" ] || return 0
+	tool wipe
+	py device "$ACC_KEY"
+}
 login_use_ios() {
 	[ "${LOGIN_MODE:-}" = local ] && return 1
 	[ "${LOGIN_MODE:-}" = ios ] && return 0
@@ -3594,6 +3608,7 @@ ios_remote_login() {   # ios_remote_login 登录命令…（Claude / Codex，先
 	trap 'py ios-cleanup "$dir/ios.json" >/dev/null 2>&1 || :; [ -z "$pid" ] || stop_jobs "$pid"; rm -rf "$dir"' EXIT
 	trap 'exit 130' INT TERM HUP
 	desc=$(py ios-resolve "$ACC_KEY" "$dir/ios.json" "${LOGIN_IOS_DEVICE:-}") || exit 1
+	login_drop_kept || exit 1
 	info "${ACC_NAME} 还没登录：正在 iOS 设备（${desc}）上打开登录页${ACC_EMAIL:+（账号 ${ACC_EMAIL}）}，完成后会自动继续"
 	CCA_LOGIN_URL_FILE="$dir/url" "$@" </dev/null >"$dir/log" 2>&1 3<&- &
 	pid=$!
@@ -3607,12 +3622,12 @@ ios_remote_login() {   # ios_remote_login 登录命令…（Claude / Codex，先
 			wait "$pid"; rc=$?; pid=""
 			[ $rc -eq 3 ] && exit 3
 		fi
-		warn "没拿到登录网址${pid:+（等了 30 秒）}：$(login_log_tail "$dir/log")"
+		fail_warn error "没拿到登录网址${pid:+（等了 30 秒）}：$(login_log_tail "$dir/log")"
 		exit 1
 	fi
 	ios_collect_code "$dir" "$desc" || exit 1
 	while :; do
-		kill -0 "$pid" 2>/dev/null || { warn "登录已经退出了：$(login_log_tail "$dir/log")"; exit 1; }
+		kill -0 "$pid" 2>/dev/null || { fail_warn error "登录已经退出了：$(login_log_tail "$dir/log")"; exit 1; }
 		printf '%s' "$IOS_CODE" | py login-forward "$dir/url"; rc=$?
 		[ $rc -eq 0 ] && break
 		[ $rc -eq 2 ] || exit 1
@@ -3621,7 +3636,7 @@ ios_remote_login() {   # ios_remote_login 登录命令…（Claude / Codex，先
 	done
 	IOS_CODE=""
 	wait "$pid"; rc=$?; pid=""
-	[ $rc -eq 0 ] || warn "登录没有成功：$(login_log_tail "$dir/log")"
+	[ $rc -eq 0 ] || fail_warn error "登录没有成功：$(login_log_tail "$dir/log")"
 	exit $rc
 )
 }
@@ -3632,6 +3647,7 @@ ios_agy_login() {   # Antigravity 的 iOS 设备登录：后台起 agy acp --log
 	trap 'exec 4>&- 2>/dev/null || :; py ios-cleanup "$dir/ios.json" >/dev/null 2>&1 || :; [ -z "$pid" ] || stop_jobs "$pid"; rm -rf "$dir"' EXIT
 	trap 'exit 130' INT TERM HUP
 	desc=$(py ios-resolve "$ACC_KEY" "$dir/ios.json" "${LOGIN_IOS_DEVICE:-}") || exit 1
+	login_drop_kept || exit 1
 	info "${ACC_NAME} 还没登录：正在 iOS 设备（${desc}）上打开 Google 的登录页${ACC_EMAIL:+（账号 ${ACC_EMAIL}）}，完成后会自动继续"
 	mkfifo "$dir/in" || { warn "建不了管道，没法登录"; exit 1; }
 	env "${UNSETS[@]}" "${SETS[@]}" "$AGY_BIN" "--gemini_dir=$ACC_HOME" acp --login <"$dir/in" >"$dir/log" 2>&1 3<&- &
@@ -3643,12 +3659,12 @@ ios_agy_login() {   # Antigravity 的 iOS 设备登录：后台起 agy acp --log
 		sleep 0.25
 	done
 	if [ ! -s "$dir/url" ]; then
-		warn "没拿到 Google 的登录网址${pid:+（等了 30 秒）}：$(login_log_tail "$dir/log")"
+		fail_warn error "没拿到 Google 的登录网址${pid:+（等了 30 秒）}：$(login_log_tail "$dir/log")"
 		exit 1
 	fi
 	ios_collect_code "$dir" "$desc" 4>&- || exit 1
 	while :; do
-		kill -0 "$pid" 2>/dev/null || { warn "登录已经退出了：$(login_log_tail "$dir/log")"; exit 1; }
+		kill -0 "$pid" 2>/dev/null || { fail_warn error "登录已经退出了：$(login_log_tail "$dir/log")"; exit 1; }
 		printf '%s' "$IOS_CODE" | py agy-ios-check "$dir/url" 4>&-; rc=$?
 		[ $rc -eq 0 ] && break
 		[ $rc -eq 2 ] || exit 1
@@ -3660,7 +3676,7 @@ ios_agy_login() {   # Antigravity 的 iOS 设备登录：后台起 agy acp --log
 	IOS_CODE=""
 	wait "$pid"; rc=$?; pid=""
 	py agy-ios-logged "$ACC_KEY" "$dir/log"
-	[ $rc -eq 0 ] || warn "登录没有成功：$(login_log_tail "$dir/log")"
+	[ $rc -eq 0 ] || fail_warn error "登录没有成功：$(login_log_tail "$dir/log")"
 	exit $rc
 )
 }

@@ -28,7 +28,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   （`tools[].features`，2.2）：`limit-resets`、`reset`、`add api` 这些它都没有，App 不调（调了 cca 也只回 `fail` 的 `unsupported`）；
   它的 `billing` 打开 Google Builders Hub 的福利页（原来叫 Google 开发者计划的权益页；3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
-- 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
+- 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` / `ios test` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个，`relay use|prefer|ip|speedtest`（2.5）和它排同一个队；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
   随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename`、`remote template add|rm`、
   `swarm stop|clean` 全局一次一个（都改配对表、开关、模板和会话）；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
@@ -49,8 +49,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `fingerprint threshold <百分比>` 30 秒（只改 config.json）。`session-limits <项> <数>`、`[codex|agy] reviewer <工具:账号>|off`、`[codex|agy] reviewer --model|--effort|--fast …` 30 秒（只改 config.json），
   一次一个（三种工具的会话的那几份也是一个接一个）。
   `relay use|prefer|ip|speedtest` 300 秒（可能同步路由器；测速约半分钟），`relay test --json` 120 秒（一项最多等 6 秒，一次测 10 个），App 自己保证一次一个。
-- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`relay use|prefer|ip|speedtest`、`browser backup|restore|push|pull`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
-  可能 App 没打开、路由器同步了却没记下；重置额度用掉了一次却没记下重置后的用量）。所以这几条命令的 stdout / stderr 接到文件，跑完再读，不限时；
+- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`relay use|prefer|ip|speedtest`、`browser backup|restore|push|pull`、`reset`、`ios test` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
+  可能 App 没打开、路由器同步了却没记下；重置额度用掉了一次却没记下重置后的用量；手机停在没锁屏的样子，4.15「等多久」）。所以这几条命令的 stdout / stderr 接到文件，跑完再读，不限时；
   进度和结果看事件文件。
 - `clients install TOKEN` 同样运行至完成，退出 App 不终止安装事务；`clients mode`、`clients auto-install` 可取消，`clients check` 平时也可取消，
   但允许了自动更新（文档的 `auto_install` 为 true，见 8）时检查完可能马上安装，要和 `install` 一样运行至完成。检查建议超时 900 秒，
@@ -1598,7 +1598,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
   只是换了说明再发的同一题（题号、字段、选项都不变），换页前发出的答案 cca 照样认；别的旧答案序号对不上，cca 丢掉。
 - 取消：App 关掉答案管道。cca 读到 EOF 就发 `fail cancelled` 然后退出（SIGTERM），**绝不当成回车取默认值**（默认“是”的确认不能因为 App 退出就被同意了）。App 崩溃、退出时同样。
 - 显示不了的一页（字段类型不认识、选择题没有选项）：App 关掉管道，失败页上有“改在终端里完成”，不能漏掉问题。
-- 等待（cca 在干活，没在问）：App 显示 stderr 最新的一行，原样显示，不解析。超过 30 秒没结束时给“停止”按钮（给进程组发 SIGTERM）。
+- 等待（cca 在干活，没在问）：App 显示 stderr 最新的一行，原样显示，不解析。超过 30 秒没结束时给“停止”按钮（给进程组发 SIGTERM，3 秒后还在就 SIGKILL；在 iOS 设备上登录的，参数里有 `--ios`，要等 cca 给手机锁屏、收尾，11 分钟后才 SIGKILL）。
 - 结束：退出码 0：做完了（有 `result` 事件时显示它的 `message`，带 `key` 时选中这个账号；没有 `result` 表示用户选了不做）；退出码 0 但有 `fail` 事件：做完了，要提醒（比如路由器没同步成）。
   退出码非 0：有 `terminal` 事件就走终端交接，否则显示最后一条 `fail`。
 - 密钥（`secret` 字段）只经答案管道：不进命令行、环境变量、事件文件、输出文件。cca 读进没有 export 的变量，校验和存储都经管道给辅助程序；错误文案是固定的，不回显输入。
@@ -1973,6 +1973,8 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 - **连通测试**（`cca [codex|agy] ios test [<账号>]`）：无交互命令，经 Swipt 读取设备名、系统版本与锁屏状态；成功发 `result` 的 `ios_tested`。
 - **在 iOS 设备上登录**（`cca [codex|agy] login <账号> --ios`）：提问会话。平时无需任何回答直接完成并锁屏，发 `result` 的 `ios_logged_in`；若手机登录页遇到人机验证或两步验证，cca 不点击验证码，保持手机亮屏并发出 `ask` 的 `ios.verify`，用户在手机上完成后点继续即可自动取回授权码并锁屏。账号的 `ios_login.ready && ios_login.auto` 为真时，点账号页的「登录…」也直接走这条提问会话；菜单里另留「在终端里用本机浏览器登录…」（`--local`）。
 - **开关默认与移除**（`cca [codex|agy] ios auto on|off [--account <账号>]`、`ios forget [--account <账号> | --default]`）：无交互命令，发 `result` 的 `ios_ready` / `ios_forgotten`。
+- **等多久**：没有单独绑定设备的（`ios_login.source` 是 `resolver`），测试和登录都先由外部设备解析程序准备手机（换代理、改定位），可能要几分钟；开始前 cca 往 stderr 说一声（流程页显示它的最后一行）。cca 一次最多等它 10 分钟，找手机和收尾（锁屏在最后）各算各的。App 不另设上限：`ios test` 跑完为止（见 1），登录是提问会话，本来就不限时。重新登录时先找到手机，再退出账号现在的登录：没找到时原来的登录还在。
+- **没成时**：测试、登录的最后一条 `fail`（`error`）说的是原因（设备解析程序的原话、连不上控机、swipt 报的错、登录命令最后说的那句）。4.1.9 和以前的 cca 不发，App 只写得出退出码，原因在「详情」里。
 
 ## 5. `cca gui`
 

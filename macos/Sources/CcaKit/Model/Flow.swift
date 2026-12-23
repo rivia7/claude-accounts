@@ -210,8 +210,12 @@ final class FlowModel: Identifiable {
         onEnd(self, .cancelled)
     }
 
+    /// 按了「停止」，在等 cca 收尾：在 iOS 设备上登录的要先给手机锁屏（ProcessTransport.startSession）
+    private(set) var stopping = false
+
     /// 步骤卡住了：停掉进程（结果按失败显示）。
     func stop() {
+        stopping = true
         session.stop()
     }
 }
