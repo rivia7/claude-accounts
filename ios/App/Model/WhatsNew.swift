@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 63, date: "12 月 24 日", title: "在手机上只同步一个账号的浏览器", points: [
+            .init(symbol: "arrow.triangle.2.circlepath.icloud", text: "账号页「浏览器」的「更多」里新加「立即同步」：请电脑现在就把这一个账号的浏览器和云端同步一遍。「所有账号的浏览器」页里，每个账号的「更多」里也有。"),
+            .init(symbol: "externaldrive.badge.plus", text: "「更多」里的「备份」改叫「在电脑上备份」：这一份只存在电脑上，云端没有。"),
+            .init(symbol: "desktopcomputer", text: "「立即同步」要电脑上的 cca 更新到 4.1.12，还要允许这台手机远程管理。从这一版起，Team 改过哪些账号用独立浏览器以后，电脑也照样能存到云端、从云端取回。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 62, date: "12 月 22 日", title: "在手机上定评审的意见交不交，浏览器默认过验证", points: [
             .init(symbol: "hand.tap", text: "接着 Codex、Antigravity 的会话时，评审有意见等着定的，终端上面一排「交给 …」「不交」（Claude Code 的会话照旧按 1、2）。三种工具的会话，终端的「⋯」里都有「评审从头开始」。"),
             .init(symbol: "checkmark.circle", text: "电脑名字右边「⋯」的「并行评审」里，Claude Code、Codex、Antigravity 的会话各选一个评审；「会话与评审」的评审导图顶上写着并行评审怎么用。"),

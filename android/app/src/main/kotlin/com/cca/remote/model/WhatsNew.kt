@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.12",
+            title = "在手机上只同步一个账号的浏览器",
+            points = listOf(
+                CardPoint(Glyph.CloudSync, "账号页「浏览器」的「更多」里新加「立即同步」：请电脑现在就把这一个账号的浏览器和云端同步一遍。「所有账号的浏览器」页里，每个账号的「更多」里也有。"),
+                CardPoint(Glyph.Server, "「更多」里的「备份」改叫「在电脑上备份」：这一份只存在电脑上，云端没有。"),
+                CardPoint(Glyph.Computer, "「立即同步」要电脑上的 cca 更新到 4.1.12，还要允许这台手机远程管理。从这一版起，Team 改过哪些账号用独立浏览器以后，电脑也照样能存到云端、从云端取回。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.8",
             title = "并行评审的默认模型换了",
             points = listOf(

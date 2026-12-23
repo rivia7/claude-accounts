@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.12", title: "修好浏览器存不上云端的问题，每个账号都能「立即同步」", points: [
+            .init(symbol: "icloud.and.arrow.up",
+                  text: "Team 改过哪些账号用独立浏览器以后，别的设备以前会有一阵存不上、也取不回云端的备份，没存上的过一天才再试。现在自己拿到最新的名单，马上接着存、取。"),
+            .init(symbol: "arrow.triangle.2.circlepath.icloud",
+                  text: "账号页「浏览器」的「更多」里新加「立即同步」：只把这一个账号和云端同步一遍，每台设备都能用。「备份」改叫「在这台 Mac 上备份」，它不传到云端。"),
+            .init(symbol: "exclamationmark.bubble",
+                  text: "打开浏览器以前没问到云端、没换上更新的一份，都会说明原因。没在这台 Mac 上用过的账号，同步时照实说还没用过，不再说成「已经是最新的」。"),
+            .init(symbol: "iphone",
+                  text: "iPhone、Android 上也能「立即同步」，手机的 App 和电脑上的 cca 都要更新到这一版。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.11", title: "在 iPhone 上登录账号：用 Safari 的能登录完了，还看得到手机的画面", points: [
             .init(symbol: "safari",
                   text: "用 Safari 登录的（iCloud 邮箱的账号），4.1.8 到 4.1.10 走到最后取不到结果，都登录不成；现在能走完。Claude 账号在真的 iPhone 上试过，约 2 分钟。"),
