@@ -186,9 +186,33 @@ pub struct Roster {
     pub cooling: BTreeMap<String, i64>,
     /// 签过授权的配置，先签的在前
     pub configs: Vec<Config>,
+    /// 换下来的名单：（版本，什么时候换下来的），先换的在前（[`Roster::takes`]）
+    pub replaced: Vec<(i64, i64)>,
 }
 
+/// 换下来的名单最多记多少版：换得再勤，账本也不会一直长。没记着的当成旧得太久了
+const REPLACED_KEPT: usize = 200;
+
 impl Roster {
+    /// 启用的换成这些：版本加一，原来那一版记下什么时候换下来的。grace：换下来的还认多少秒，过了的不用再记
+    pub fn replace(&mut self, pids: Vec<String>, now: i64, grace: i64) {
+        self.replaced.retain(|(_, at)| now.saturating_sub(*at) < grace);
+        if self.rev > 0 && grace > 0 {
+            self.replaced.push((self.rev, now));
+        }
+        if self.replaced.len() > REPLACED_KEPT {
+            self.replaced.remove(0);
+        }
+        self.rev = self.rev.saturating_add(1).max(1);
+        self.pids = pids;
+    }
+
+    /// 设备手里的第 rev 版名单认不认。最新的认；换下来不到 grace 秒的也认：设备一个小时才和 Team 同步一次，别的管理员刚启用、移出了哪个账号，
+    /// 它手里的就是旧的。再旧的不认：移出 Team 的设备拿不到新的那一份，它的凭证又没有到期的日子，靠这个把它挡在外面
+    pub fn takes(&self, rev: i64, now: i64, grace: i64) -> bool {
+        rev >= self.rev || self.replaced.iter().any(|(r, at)| *r == rev && now.saturating_sub(*at) < grace)
+    }
+
     /// 这个账号启用着、这份配置能签授权吗。启用着的都行（套餐到期、换小以后排在名额后面的也是：启用过的照常能用）；签过的随时再给，
     /// 新的 30 天里有个数：一个账号 [`CONFIGS_PER_ACCOUNT`] 份，整个 Team 一个名额 [`CONFIGS_PER_SLOT`] 份（启用着的比现在的名额多时照启用着的算，
     /// 每一个都轮得到）。能签的告诉是不是新的：新的记上了，要存账本
@@ -350,11 +374,13 @@ impl Ledger {
                 cooling.set(p.as_str(), *until);
             }
             let configs = r.configs.iter().map(|c| V::List(crate::list![c.pid.as_str(), c.cfg.as_str(), c.at]));
+            let replaced = r.replaced.iter().map(|(rev, at)| V::List(crate::list![*rev, *at]));
             rosters.set(
                 tid.as_str(),
                 crate::dict! {
                     "rev" => r.rev, "pids" => str_list(&r.pids), "cooldown_until" => cooling,
                     "configs" => V::List(List::from_vec(configs.collect())),
+                    "replaced" => V::List(List::from_vec(replaced.collect())),
                 },
             );
         }
@@ -382,6 +408,11 @@ fn config_of(v: &V) -> Option<Config> {
     Some(Config { pid: text(0)?, cfg: text(1)?, at: row.get(2)?.as_int()? })
 }
 
+fn replaced_of(v: &V) -> Option<(i64, i64)> {
+    let row = v.as_list()?.items();
+    Some((row.first()?.as_int()?, row.get(1)?.as_int()?))
+}
+
 fn rosters_of(d: &Dict) -> BTreeMap<String, Roster> {
     let mut out = BTreeMap::new();
     for (tid, row) in d.dict("rosters").unwrap_or_default().items() {
@@ -395,6 +426,7 @@ fn rosters_of(d: &Dict) -> BTreeMap<String, Roster> {
                 pids: pids.iter().filter_map(|x| x.as_str().filter(|s| hex32(s)).map(String::from)).collect(),
                 cooling: cooling.iter().filter(|(p, _)| hex32(p)).filter_map(|(p, t)| Some((p.to_string(), t.as_int()?))).collect(),
                 configs: r.list("configs").unwrap_or_default().items().iter().filter_map(config_of).collect(),
+                replaced: r.list("replaced").unwrap_or_default().items().iter().filter_map(replaced_of).collect(),
             },
         );
     }
@@ -598,8 +630,13 @@ mod tests {
         led.settle(A, buy("cs_1", "max", 6, YEAR), &|_| false);
         led.settle(A, Purchase { void: true, ..buy("cs_1", "max", 6, YEAR) }, &|_| false);
         let cfg = Config { pid: B.into(), cfg: A.into(), at: 7 };
-        *led.roster_mut(A) =
-            Roster { rev: 3, pids: vec![B.into()], cooling: BTreeMap::from([(A.to_string(), 99)]), configs: vec![cfg] };
+        *led.roster_mut(A) = Roster {
+            rev: 3,
+            pids: vec![B.into()],
+            cooling: BTreeMap::from([(A.to_string(), 99)]),
+            configs: vec![cfg],
+            replaced: vec![(1, 5), (2, 8)],
+        };
         led.save(&file).unwrap();
         let back = Ledger::load(&file, 0).unwrap();
         assert_eq!((&back.bought, &back.rosters), (&led.bought, &led.rosters));
@@ -608,6 +645,37 @@ mod tests {
             std::fs::write(&file, bad).unwrap();
             assert!(Ledger::load(&file, 0).is_err(), "{bad}");
         }
+    }
+
+    /// 名单换过以后，手里还是旧的那一份的设备过几天才不认
+    #[test]
+    fn a_replaced_list_is_taken_for_a_while() {
+        const WEEK: i64 = 7 * DAY;
+        let mut r = Roster::default();
+        r.replace(vec![A.into()], 0, WEEK);
+        assert_eq!((r.rev, r.replaced.len()), (1, 0), "第一份：没有换下来的");
+        r.replace(vec![A.into(), B.into()], DAY, WEEK);
+        r.replace(vec![B.into()], 3 * DAY, WEEK);
+        assert_eq!((r.rev, r.pids.clone(), r.replaced.clone()), (3, vec![B.to_string()], vec![(1, DAY), (2, 3 * DAY)]));
+        let takes = |r: &Roster, now: i64| [1, 2, 3, 4].map(|rev| r.takes(rev, now, WEEK));
+        // 从换下来的那时候算起，不管它签了多久；比账本新的（账本是从备份恢复的）照样认
+        assert_eq!(takes(&r, 3 * DAY), [true; 4]);
+        assert_eq!(takes(&r, 8 * DAY - 1), [true; 4]);
+        assert_eq!(takes(&r, 8 * DAY), [false, true, true, true]);
+        assert_eq!(takes(&r, 10 * DAY), [false, false, true, true]);
+        assert_eq!(takes(&r, 400 * DAY), [false, false, true, true], "最新的一直认");
+        assert_eq!([1, 2, 3].map(|rev| r.takes(rev, 3 * DAY, 0)), [false, false, true], "0 是换了就不认");
+        // 记着的不会一直长：过了的、太多的去掉早的
+        r.replace(vec![], 20 * DAY, WEEK);
+        assert_eq!(r.replaced, [(3, 20 * DAY)]);
+        for _ in 0..REPLACED_KEPT + 5 {
+            r.replace(vec![], 20 * DAY, WEEK);
+        }
+        assert_eq!(r.replaced.len(), REPLACED_KEPT);
+        assert!(!r.takes(3, 20 * DAY, WEEK) && r.takes(r.rev - 1, 20 * DAY, WEEK));
+        // 以前的账本没记着什么时候换的：和以前一样，只认最新的
+        let old = Roster { rev: 5, ..Roster::default() };
+        assert_eq!([4, 5].map(|rev| old.takes(rev, DAY, WEEK)), [false, true]);
     }
 
     #[test]

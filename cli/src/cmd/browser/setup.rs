@@ -493,6 +493,7 @@ mod tests {
         TeamBrowserView {
             team: team(role),
             salt: SALT.into(),
+            seq: 1,
             doc,
             roster: grant.as_ref().and_then(|_| ProfileRoster::sign(&kp, TID, 1, &pids, now)),
             seat: grant.as_ref().map(|_| MemberSeat {

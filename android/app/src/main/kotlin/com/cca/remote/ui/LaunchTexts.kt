@@ -138,7 +138,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.BrowserKernel -> if (op.on) "打开自动更新内核" else "关掉自动更新内核"
         is ManageOp.BrowserSync -> if (op.on) "打开浏览器的自动同步" else "关掉浏览器的自动同步"
         ManageOp.BrowserBackupAll -> "备份所有账号的浏览器"
-        ManageOp.BrowserSyncNow -> "同步所有账号的浏览器"
+        is ManageOp.BrowserSyncNow -> if (op.account == null) "同步所有账号的浏览器" else "同步浏览器"
         is ManageOp.RelayUse -> "换中转"
         is ManageOp.RelayPrefer -> "换成优先用这个 Team 的中转"
         is ManageOp.RelaySpeed -> "测速"
@@ -216,7 +216,7 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（改成用什么、本来就是）；没说的照这里
         is ManageOp.ReviewerKnob -> host + "：" + (nonEmpty(text) ?: "评审的设置已改好：开着的会话从下一次评审起用它")
         // cca 说的那句（备份好了谁的、多大）；没说的照这里
-        is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("备份好了" + who + "的浏览器资料"))
+        is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("在电脑上备份好了" + who + "的浏览器资料"))
         // cca 说的那句（换成了哪一天的备份）；没说的照这里
         is ManageOp.BrowserRestore -> host + "：" + (nonEmpty(text) ?: (who + "的浏览器资料换成了那一份备份，原来的先自动备份了一份"))
         // cca 说的那句（换成了谁定的）；没说的照这里
@@ -232,8 +232,9 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
             host + "：" + (nonEmpty(text) ?: ((if (op.account == null) "账号的浏览器" else who + "的浏览器") + (if (op.on) "和云端自动同步" else "不自动同步了")))
         // cca 说的那句（备份好了几个、几个在云端也有了、几个开着的先跳过了）；没说的照这里
         ManageOp.BrowserBackupAll -> host + "：" + (nonEmpty(text) ?: "用过的浏览器都备份好了")
-        // cca 说的那句（同步好了几个、几个开着的退出以后存、几个关了自动同步）；没说的照这里
-        ManageOp.BrowserSyncNow -> host + "：" + (nonEmpty(text) ?: "能同步的浏览器都和云端同步好了")
+        // cca 说的那句（一个账号的是存上去了、换上了哪台设备的还是云端已经是最新的；一起的是同步好了几个、几个开着的退出以后存、几个关了自动同步）；没说的照这里
+        is ManageOp.BrowserSyncNow ->
+            host + "：" + (nonEmpty(text) ?: (if (op.account == null) "能同步的浏览器都和云端同步好了" else who + "的浏览器和云端同步好了"))
         // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
         is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RelayTest -> host + "的中转测好了延迟"
@@ -261,7 +262,8 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
             when (op) {
                 is ManageOp.Reset -> "这个账号不能重置额度（只有 ChatGPT 账号可以）"
                 is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
-                is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig, is ManageOp.BrowserPick, is ManageOp.BrowserKernel, is ManageOp.BrowserSync ->
+                is ManageOp.BrowserBackup, is ManageOp.BrowserRestore, is ManageOp.BrowserConfig, is ManageOp.BrowserPick, is ManageOp.BrowserKernel, is ManageOp.BrowserSync,
+                is ManageOp.BrowserSyncNow ->
                     "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
                 is ManageOp.Reviewer -> reviewerUnsupported(op.tool)
                 is ManageOp.ReviewerKnob -> reviewerUnsupported(op.tool)
@@ -285,10 +287,11 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "browser_config_none" ->
             if (op is ManageOp.BrowserKernel) nonEmpty(text) ?: "这个账号用的是电脑上的 Google Chrome，列表已刷新" else "电脑上已没有能换的配置，列表已刷新"
         "browser_config_bad" -> nonEmpty(text) ?: "电脑上不能换成这个机型和系统，列表已刷新"
-        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份、全部同步时有的账号没做成（别的做好了）：cca 说的那句
+        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份、全部同步时有的账号没做成（别的做好了），一个账号的没同步成：cca 说的那句
         "browser_no_cloud" -> nonEmpty(text) ?: "存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步"
         "browser_backup_part" -> nonEmpty(text) ?: "有的账号没备份成，请在电脑上查看"
-        "browser_sync_part" -> nonEmpty(text) ?: "有的账号没同步成，请在电脑上查看"
+        "browser_sync_part" ->
+            nonEmpty(text) ?: if (op is ManageOp.BrowserSyncNow && op.account != null) "没和云端同步成，请在电脑上查看" else "有的账号没同步成，请在电脑上查看"
         "relay_gone" -> "Team 已没有这个中转，列表已刷新"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
@@ -330,6 +333,12 @@ val Texts.browserRestoring: String get() = "正在恢复…"
 val Texts.browserSwitching: String get() = "正在换配置…"
 val Texts.browserSavingAll: String get() = "正在备份并同步…"
 val Texts.browserSyncingAll: String get() = "正在同步…"
+val Texts.browserSyncing: String get() = "正在和云端同步…"
+
+/** 「更多」里的「备份」只存在电脑上，和云端来回的是「立即同步」（每台电脑都有；Mac 的 browserBackupTitle、browserBackupHelp、browserSyncOneTitle） */
+val Texts.browserBackupTitle: String get() = "在电脑上备份"
+val Texts.browserBackupNote: String get() = "只存在电脑上，云端没有这一份"
+val Texts.browserSyncOneTitle: String get() = "立即同步"
 
 /** 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep；service 只有 cca 4.1.0 的几个测试版有）；怎么做在下面那一句 */
 fun Texts.browserNeed(step: String): String =

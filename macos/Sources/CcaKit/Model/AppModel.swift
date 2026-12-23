@@ -1926,6 +1926,21 @@ final class AppModel {
         }
     }
 
+    /// 「立即同步」（`cca [codex|agy] browser sync now KEY`，要 `hello.browser_sync_now`）：这个账号现在就和云端同步一遍，每台设备都有，不用同意。在这台 Mac 上
+    /// 关了自动同步的 cca 不动：不发。做完提示 cca 说的（存上去了、换上了哪台设备的，还是云端已经是最新的），没同步成的弹窗说为什么
+    func browserSyncOne(_ ref: AccountRef) {
+        guard phase == .ready, browserSyncNowAvailable, let client, let a = account(ref), a.browser?.sync?.auto == true, browserWorking[ref] == nil else { return }
+        browserWorking[ref] = Texts.browserSyncing
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserSyncOne(ref.tool, key: ref.key), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "和云端同步失败", success: nonEmpty(r.resultEvent?.message) ?? "已和云端同步")
+            await self.loadState()
+            self.browserWorking[ref] = nil
+        }
+    }
+
     /// 备份账号浏览器的资料（`cca [codex|agy] browser backup KEY`）：不用同意；它的 Chrome 开着时 cca 说先退出（`browser_open`），App 照它的话提示
     func browserBackup(_ ref: AccountRef) {
         guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }

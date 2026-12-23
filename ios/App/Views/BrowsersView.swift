@@ -115,8 +115,8 @@ private struct BrowsersActions: View {
                     .accessibilityHint(blocked ?? Texts.browsersBackupHint(mine.contains { $0.browser?.sync?.on == true }))
                 }
                 if !synced.isEmpty {
-                    let syncing = running == .browserSyncNow
-                    Button { model.manage(.browserSyncNow, on: peer) } label: {
+                    let syncing = running == .browserSyncNow(account: nil)
+                    Button { model.manage(.browserSyncNow(account: nil), on: peer) } label: {
                         label(syncing ? Texts.browserSyncingAll : Texts.browsersSyncNow, icon: "arrow.triangle.2.circlepath.icloud", busy: syncing)
                     }
                     .glassButton(prominent: true)

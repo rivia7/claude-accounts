@@ -160,6 +160,7 @@ object AccountDetail {
             op is ManageOp.BrowserRestore && op.account == id -> Texts.browserRestoring
             op is ManageOp.BrowserConfig && op.account == id -> Texts.browserSwitching
             op is ManageOp.BrowserPick && op.account == id -> Texts.browserSwitching
+            op is ManageOp.BrowserSyncNow && op.account == id -> Texts.browserSyncing
             else -> null
         }
 
@@ -489,7 +490,7 @@ private fun BrowserLine(title: String, note: String?, glyph: Glyph, action: @Com
 }
 
 /**
- * 「更多」：备份、恢复到哪一份（点了换成那几份的一层）；和云端自动同步、跟不跟着自动更新内核（开着时右边一个勾）；指定机型和系统（另开一页选：
+ * 「更多」：在电脑上备份、恢复到哪一份（点了换成那几份的一层）；立即和云端同步；自动同步、跟不跟着自动更新内核（开着时右边一个勾）；指定机型和系统（另开一页选：
  * BrowserPickScreen）、换回电脑自己原来的配置；所有账号放在一起的那一页（Mac App 的 BrowserMenu；导出、导入，自己挑云端的哪一份在电脑上做）。请不了时
  * 各项灰着（打开一页的那一项除外），最上面一行说为什么；电脑正在给这个账号的浏览器做一样时写「正在备份…」这些、转圈。inPage：在所有账号的那一页
  * （BrowsersPage）的一行里，自动同步的开关、「机型和系统…」已经放在行里了
@@ -501,7 +502,7 @@ internal fun BrowserMenu(
     var open by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     val ok = blocked == null
-    val hint = if (inPage) "备份、恢复这个账号的浏览器" else "备份、恢复这个账号的浏览器，自动同步，指定机型和系统"
+    val hint = if (inPage) "备份、恢复、同步这个账号的浏览器" else "备份、恢复、同步这个账号的浏览器，指定机型和系统"
     Box {
         ManageAction("更多", working ?: "更多", Glyph.Ellipsis, busy = working != null, blocked = null, hint = hint) {
             picking = false
@@ -528,11 +529,15 @@ internal fun BrowserMenu(
                     }
                 }
             } else {
-                MenuRow("备份", Glyph.Server, enabled = ok && b.used) { act(ManageOp.BrowserBackup(a.id)) }
+                MenuRow(Texts.browserBackupTitle, Glyph.Server, sub = Texts.browserBackupNote, enabled = ok && b.used) { act(ManageOp.BrowserBackup(a.id)) }
                 if (b.backups.isNotEmpty()) MenuRow("恢复到", Glyph.Clock, more = true, enabled = ok) { picking = true }
+                val sync = state.browserSyncOn(peer, a)
+                // 每台电脑都有；那台电脑上还没用过的也能按：换上云端的那一份
+                if (sync != null && state.status(peer)?.browserNowOne == true) {
+                    MenuRow(Texts.browserSyncOneTitle, Glyph.CloudSync, enabled = ok && sync) { act(ManageOp.BrowserSyncNow(a.id)) }
+                }
                 // 点一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
-                val sync = if (inPage) null else state.browserSyncOn(peer, a)
-                if (sync != null) {
+                if (sync != null && !inPage) {
                     MenuRow(Texts.browserSyncTitle, Glyph.Cloud, sub = Texts.browserSyncShort, enabled = ok, checked = sync) { act(ManageOp.BrowserSync(a.id, !sync)) }
                 }
                 if (!inPage && b.pick != null && state.status(peer)?.macs != null) {

@@ -143,10 +143,10 @@ private fun Actions(model: AppModel, state: AppState, peer: Peer, accounts: List
                 )
             }
             if (synced.isNotEmpty()) {
-                val syncing = running is ManageOp.BrowserSyncNow
+                val syncing = running == ManageOp.BrowserSyncNow(null)
                 BigButton(
                     if (syncing) Texts.browserSyncingAll else Texts.browsersSyncNow,
-                    onClick = { model.manage(ManageOp.BrowserSyncNow, peer) },
+                    onClick = { model.manage(ManageOp.BrowserSyncNow(null), peer) },
                     modifier = Modifier.weight(1f).semantics { stateDescription = blocked ?: Texts.browsersSyncNowHint },
                     glyph = Glyph.CloudSync,
                     enabled = blocked == null && synced.any { state.browserSyncOn(peer, it) == true },

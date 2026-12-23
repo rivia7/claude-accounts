@@ -94,6 +94,19 @@ fn caught<T>(f: impl FnOnce() -> R<T>) -> R<Result<T, Why>> {
     }
 }
 
+/// 同 `caught`，只接住这几样原因码的，别的照旧往上传
+fn caught_these<T>(codes: &[&str], f: impl FnOnce() -> R<T>) -> R<Result<T, Why>> {
+    let outer = CAUGHT.with(|c| c.replace(Some(None)));
+    let got = f();
+    let why = CAUGHT.with(|c| c.replace(outer)).flatten();
+    match (got, why) {
+        (Ok(x), _) => Ok(Ok(x)),
+        (Err(Fail::Exit(_)), Some(why)) if codes.contains(&why.0.as_str()) => Ok(Err(why)),
+        (Err(Fail::Exit(_)), Some((code, why))) => refuse(&code, why),
+        (Err(e), _) => Err(e),
+    }
+}
+
 fn id_ok(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }

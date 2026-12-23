@@ -144,7 +144,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "session_limits": limitsJSON(s.sessionLimits), "reviewer": reviewerJSON(s.reviewer), "reviewer_knobs": knobsJSON(s.reviewerKnobs),
             "reviewers": reviewersJSON(s.reviewers),
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
-            "browser_now": s.browserNow,
+            "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm]
 }
 
@@ -548,7 +548,7 @@ case "manage":
     //   fp_threshold 工具 百分比 | session_limit 项 数 | reviewer 编号|off [--tool codex|agy] [--model 模型|default | --effort 强度|default | --fast on|off|default] |
     //   team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
     //   browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
-    //   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now |
+    //   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now [编号] |
     //   relay router|local 代号|direct | relay_prefer router|local | relay_speed router|local 代号 |
     //   relay_ip router|local 代号 [IP…] | relay_test router|local
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
@@ -602,7 +602,7 @@ case "manage":
     case "browser_kernel": op = rest.count >= 2 && ["on", "off"].contains(rest[1]) ? .browserKernel(account: rest[0], on: rest[1] == "on") : nil
     case "browser_sync": op = rest.last.flatMap { ["on", "off"].contains($0) ? $0 : nil }.map { .browserSync(account: rest.count >= 2 ? rest[0] : nil, on: $0 == "on") }
     case "browser_backup_all": op = .browserBackupAll
-    case "browser_sync_now": op = .browserSyncNow
+    case "browser_sync_now": op = .browserSyncNow(account: rest.first)
     case "relay": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relayUse(place: $0, relay: rest[1]) } : nil
     case "relay_prefer": op = rest.first.flatMap { HostRelay.Place(rawValue: $0) }.map { .relayPrefer(place: $0) }
     case "relay_speed": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relaySpeed(place: $0, relay: rest[1]) } : nil

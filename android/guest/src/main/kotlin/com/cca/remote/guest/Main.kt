@@ -200,7 +200,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "reviewer_knobs" to knobsJSON(s.reviewerKnobs),
         "reviewers" to reviewersJSON(s.reviewers),
         "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
-        "browser_all" to s.browserAll, "browser_now" to s.browserNow,
+        "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
     )
 }
@@ -715,7 +715,7 @@ fun main(argv: Array<String>) {
  *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 |
  *   reviewer 编号|off [--model 模型|default | --effort 强度|default | --fast on|off|default] | team_rm 编号 [--granted] | team_keep 编号 |
  *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
- *   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now |
+ *   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now [编号] |
  *   relay router|local 代号|direct |
  *   relay_prefer router|local | relay_speed router|local 代号 | relay_ip router|local 代号 [IP…] | relay_test router|local
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
@@ -844,7 +844,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "browser_kernel" -> if (rest.size >= 2 && rest[1] in listOf("on", "off")) ManageOp.BrowserKernel(rest[0], rest[1] == "on") else null
         "browser_sync" -> rest.lastOrNull()?.takeIf { it == "on" || it == "off" }?.let { ManageOp.BrowserSync(if (rest.size >= 2) rest[0] else null, it == "on") }
         "browser_backup_all" -> ManageOp.BrowserBackupAll
-        "browser_sync_now" -> ManageOp.BrowserSyncNow
+        "browser_sync_now" -> ManageOp.BrowserSyncNow(rest.firstOrNull())
         "relay" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelayUse(it, rest[1]) } else null
         "relay_prefer" -> HostRelay.Place.of(rest.firstOrNull())?.let { ManageOp.RelayPrefer(it) }
         "relay_speed" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelaySpeed(it, rest[1]) } else null

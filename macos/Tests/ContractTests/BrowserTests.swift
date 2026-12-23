@@ -46,6 +46,10 @@ func browserProtocolTests() {
     check("命令：「全部同步」browser sync now --all：没有工具的前缀，跑完为止，和一起备份同一个闸门",
           syncNow.arguments == ["browser", "sync", "now", "--all"] && syncNow.runsToCompletion && syncNow.tool == nil && syncNow.key == nil && !syncNow.isBackground
           && syncNow.gate == every.gate)
+    let syncOne = CcaCommand.browserSyncOne(.codex, key: "k")
+    check("命令：「立即同步」[codex|agy] browser sync now KEY：跑完为止，和打开网页版同一个闸门",
+          syncOne.arguments == ["codex", "browser", "sync", "now", "k"] && CcaCommand.browserSyncOne(.claude, key: "k").arguments == ["browser", "sync", "now", "k"]
+          && syncOne.runsToCompletion && syncOne.gate == "launch:codex:k" && syncOne.key == "k" && syncOne.tool == .codex && !syncOne.isBackground)
     check("结果码、失败码、同意项都认得",
           [ResultCode.browserBackup, .browserRestore, .browserExport, .browserImport, .browserKernel, .browserSetup, .browserConfig, .browserBackupAll, .browserSync, .browserSyncNow]
               .allSatisfy(ResultCode.allKnown.contains)
@@ -242,7 +246,7 @@ func browserProtocolTests() {
             if a == ["_gui", "hello"] { return response(0, stdout: hello) }
             if a == ["_gui", "state"] { return response(0, stdout: state) }
             if a == ["browser", "backup", bobKey] {
-                return response(0, [.result(ResultEvent(code: .browserBackup, message: "备份好了 工作 的浏览器资料（1.0 MB）", tool: .claude, key: bobKey))])
+                return response(0, [.result(ResultEvent(code: .browserBackup, message: "在这台 Mac 上备份好了 工作 的浏览器资料（1.0 MB）", tool: .claude, key: bobKey))])
             }
             if a == ["browser", "backup", "carol@example.com"] {
                 return response(1, [.fail(FailEvent(code: .browserOpen, message: "carol@example.com 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份"))])
@@ -274,7 +278,7 @@ func browserProtocolTests() {
     check("备份：进行中时这一节说「正在备份…」", m.browserWorking[bobRef] == Texts.browserBackingUp)
     check("备份：cca browser backup KEY，提示 cca 的那句话，再读一次 state",
           await waitUntil { m.browserWorking[bobRef] == nil } && runs(t) == [["browser", "backup", bobKey]]
-          && m.toast?.text == "备份好了 工作 的浏览器资料（1.0 MB）" && t.requests.filter { $0.arguments == ["_gui", "state"] }.count > states,
+          && m.toast?.text == "在这台 Mac 上备份好了 工作 的浏览器资料（1.0 MB）" && t.requests.filter { $0.arguments == ["_gui", "state"] }.count > states,
           "\(runs(t)) \(m.toast?.text ?? "")")
     m.browserBackup(carolRef)
     _ = await waitUntil { m.browserWorking[carolRef] == nil && m.sheet != nil }
@@ -405,6 +409,10 @@ func browserProtocolTests() {
             if a == ["browser", "sync", "now", "--all"] {
                 return response(0, [.result(ResultEvent(code: .browserSyncNow, message: "2 个账号的浏览器和云端同步好了"))])
             }
+            if a.prefix(3) == ["browser", "sync", "now"] {
+                return part ? response(1, [.fail(FailEvent(code: .browserSyncPart, message: "没同步成。工作：云端连不上"))])
+                    : response(0, [.result(ResultEvent(code: .browserSyncNow, message: "工作：存到云端了", tool: .claude, key: a.last))])
+            }
             if a.contains("sync") {
                 return response(0, [.result(ResultEvent(code: .browserSync, message: a.last == "--all" ? "2 个账号一起改了" : "改了一个账号", tool: a.last == "--all" ? nil : .claude))])
             }
@@ -447,6 +455,15 @@ func browserProtocolTests() {
               await waitUntil { !m7.browserSyncingAll } && syncing && runs(t7).filter { $0 == ["browser", "sync", "now", "--all"] }.count == 1
               && runs(t7).filter { $0 == ["browser", "backup", "--all"] }.count == 1 && m7.toast?.text == "2 个账号的浏览器和云端同步好了" && !m7.browserBusy(b7),
               "\(runs(t7)) \(m7.toast?.text ?? "")")
+        m7.browserSyncOne(bobRef)
+        m7.browserSyncOne(bobRef)
+        m7.browserSyncOne(graceRef)
+        m7.browserSyncOne(carolRef)
+        let one = m7.browserWorking == [bobRef: Texts.browserSyncing]
+        check("「立即同步」：cca browser sync now KEY 只发一次，进行中说「正在和云端同步…」，提示 cca 的那句话；关了自动同步的、存不了云端的不发",
+              await waitUntil { m7.browserWorking.isEmpty } && one && runs(t7).suffix(1) == [["browser", "sync", "now", bobKey]]
+              && runs(t7).filter { $0.prefix(3) == ["browser", "sync", "now"] }.count == 2 && m7.toast?.text == "工作：存到云端了",
+              "\(runs(t7)) \(m7.toast?.text ?? "")")
     } else { check("演示数据里有 bob、carol、grace", false) }
     m7.shutdown()
     let t8 = pageTransport(hello, part: true)
@@ -457,6 +474,12 @@ func browserProtocolTests() {
     if case .failure(let info)? = m8.sheet {
         check("有的账号没备份成：弹框说 cca 给的是哪几个、为什么", info.failure.code == .browserBackupPart && info.failure.message.contains("grace@example.com") && info.title == "有的账号没备份成")
     } else { check("有的账号没备份成：弹框说 cca 给的是哪几个、为什么", false) }
+    m8.dismissSheet()
+    m8.browserSyncOne(bobRef)
+    _ = await waitUntil { m8.browserWorking.isEmpty && m8.sheet != nil }
+    if case .failure(let info)? = m8.sheet {
+        check("「立即同步」没同步成：弹框说 cca 给的原因", info.failure.code == .browserSyncPart && info.failure.message.contains("云端连不上") && info.title == "和云端同步失败")
+    } else { check("「立即同步」没同步成：弹框说 cca 给的原因", false) }
     m8.shutdown()
     let t9 = pageTransport(hello.replacingOccurrences(of: #" "browser_sync": 1,"#, with: ""))
     let m9 = makeModel(t9)
@@ -471,9 +494,10 @@ func browserProtocolTests() {
     let m10 = makeModel(t10)
     await m10.start()
     m10.browserSyncNow()
+    m10.browserSyncOne(bobRef)
     await m10.loadState()
-    check("4.1.1 的 cca（hello 没有 browser_sync_now）：只有「全部备份并同步」，不发 browser sync now",
-          m10.browsersAvailable && !m10.browserSyncNowAvailable && !runs(t10).contains(["browser", "sync", "now", "--all"]), "\(runs(t10))")
+    check("4.1.1 的 cca（hello 没有 browser_sync_now）：只有「全部备份并同步」，不发 browser sync now（一起的、一个账号的）",
+          m10.browsersAvailable && !m10.browserSyncNowAvailable && !runs(t10).contains { $0.prefix(3) == ["browser", "sync", "now"] }, "\(runs(t10))")
     m10.shutdown()
 
     // 没启用独立浏览器的账号（carol 用着 Google Chrome）：「网页版」直接打开；「更多」里的「换成独立浏览器…」是同一条安装引导

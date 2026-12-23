@@ -856,6 +856,8 @@ pub fn inject_device_browser_fields(t: &Team, a: &Dict, dev: &Dict, granted_acco
 pub struct TeamBrowserView {
     pub team: Team,
     pub salt: String,
+    /// 手里的配置是第几版（没接上同步服务器的是 0）：和 Team 同步过、换上了新的就变
+    pub seq: i64,
     pub doc: Dict,
     pub grant: Option<PlanGrant>,
     pub roster: Option<ProfileRoster>,
@@ -905,7 +907,7 @@ pub fn verify_admins_pure(root: &str, tid: &str, v: &Dict) -> Option<AdminList> 
     Some(AdminList { list, sig, epoch, admins })
 }
 
-fn view_from_doc(t: Team, doc: Dict) -> TeamBrowserView {
+fn view_from_doc(t: Team, seq: i64, doc: Dict) -> TeamBrowserView {
     let salt = doc.str("salt").map(|s| s.to_string()).unwrap_or_default();
     let comm_pub = commercial_pubkey();
     let bs = doc.dict("browser_service");
@@ -947,23 +949,26 @@ fn view_from_doc(t: Team, doc: Dict) -> TeamBrowserView {
         .and_then(|b| b.dict("seat"))
         .and_then(|s| MemberSeat::from_dict(&s))
         .filter(|s| s.tid == t.id && s.verify(&t.root, admins.as_ref()));
-    TeamBrowserView { team: t, salt, doc, grant, roster, seat, endpoint, pins }
+    TeamBrowserView { team: t, salt, seq, doc, grant, roster, seat, endpoint, pins }
 }
 
 /// 读取某个 Team 的浏览器鉴权视图（`CCA_RO=1` 安全：只读不写）
 pub fn load_team_browser_view(t: &Team) -> Option<TeamBrowserView> {
     let gs = grants();
     if let Some(g) = gs.iter().find(|g| g.id == t.id) {
-        // 已接服务器的管理员在本机刚激活、还没跑 sync 时，若 admin.json 里已有更新的 browser_service 也合并可见
+        // 建 Team 的设备改了、还没发布到（或者还没同步回来）的，照自己的 admin.json。同步到的比自己上次发布的还新，是别的管理员改过、发布了的
+        //（刚启用、移出了一个账号）：自己这一份要等下次在这台上管 Team 时才取新的，照同步到的
         let doc = g.doc.copy();
         if t.role == Role::Admin {
             if let Some(a) = load_quiet(&t.path("admin.json")).and_then(|v| v.as_dict()) {
                 let dev = a.dict("devices").and_then(|ds| ds.dict(&t.dev)).unwrap_or_default();
-                let accts = doc.dict("accounts").unwrap_or_default();
-                inject_device_browser_fields(t, &a, &dev, &accts, &doc);
+                if dev.get("seq").and_then(|n| n.as_int()).unwrap_or(0) >= g.seq {
+                    let accts = doc.dict("accounts").unwrap_or_default();
+                    inject_device_browser_fields(t, &a, &dev, &accts, &doc);
+                }
             }
         }
-        return Some(view_from_doc(t.clone(), doc));
+        return Some(view_from_doc(t.clone(), g.seq, doc));
     }
     // 未接同步服务器的单机本地 Team（`url == ""` 且是管理员）：直接从 admin.json 合成视图，免 VPS 开箱即用
     if !t.attached() && t.role == Role::Admin {
@@ -978,7 +983,7 @@ pub fn load_team_browser_view(t: &Team) -> Option<TeamBrowserView> {
             "accounts" => accts.copy(),
         };
         inject_device_browser_fields(t, &a, &dev, &accts, &doc);
-        return Some(view_from_doc(t.clone(), doc));
+        return Some(view_from_doc(t.clone(), 0, doc));
     }
     None
 }
@@ -1103,6 +1108,8 @@ fn grant_of(t: &Team, config: &Dict) -> Option<PlanGrant> {
 pub struct AccountBrowserAccess {
     pub tid: String,
     pub team_name: String,
+    /// 照的是 Team 的第几版配置（[`TeamBrowserView::seq`]）
+    pub seq: i64,
     /// Team 的随机数（授权的盐从它派生，网关没有）
     pub salt: String,
     pub id_key_path: String,
@@ -1309,6 +1316,7 @@ pub fn resolve_in(views: &[TeamBrowserView], tool: &Tool, email: &str) -> Result
     Ok(Some(AccountBrowserAccess {
         tid: view.team.id.clone(),
         team_name: view.team.name.clone(),
+        seq: view.seq,
         salt: view.salt.clone(),
         id_key_path: view.team.path("id_ed25519"),
         pid,
@@ -2560,6 +2568,7 @@ pub fn allow_joining_team_doc(new_tid: &str, new_root: &str, doc: &Dict) -> Resu
             device: String::new(),
             raw: Dict::new(),
         },
+        0, // 刚取回来的，还没记下是第几版：这里只看套餐
         doc.copy(),
     );
     // 已付费商业版 Team 或未启用浏览器服务的普通 CLI Team 永远放行
@@ -2797,6 +2806,7 @@ mod tests {
                     raw: Dict::new(),
                 },
                 salt: SAMPLE_SALT.into(),
+                seq: 1,
                 doc: dict! {
                     "accounts" => dict! { "claude" => dict! { "alice@example.com" => "US-A" } },
                     "browser_profiles" => dict! { "claude" => str_list(["alice@example.com"]) },

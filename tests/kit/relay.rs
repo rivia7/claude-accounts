@@ -1021,7 +1021,7 @@ case "$*" in
 		ev '{"v":1,"ev":"fail","code":"consent","message":"要先同意"}'
 		exit 1 ;;
 	"browser backup alice(alice@example.com)")
-		ev '{"v":1,"ev":"result","code":"browser_backup","tool":"claude","key":"alice(alice@example.com)","message":"备份好了 alice(alice@example.com) 的浏览器资料（554 B）"}'
+		ev '{"v":1,"ev":"result","code":"browser_backup","tool":"claude","key":"alice(alice@example.com)","message":"在这台 Mac 上备份好了 alice(alice@example.com) 的浏览器资料（554 B）"}'
 		exit 0 ;;
 	"codex browser backup bob@example.com")
 		ev '{"v":1,"ev":"fail","code":"browser_open","message":"bob@example.com 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份"}'
@@ -1083,6 +1083,12 @@ case "$*" in
 	"browser backup --all claude:alice(alice@example.com) codex:bob@example.com")
 		ev '{"v":1,"ev":"result","code":"browser_backup_all","tool":"claude","key":null,"message":"备份好了 2 个账号的浏览器，1 个在云端也有了"}'
 		exit 0 ;;
+	"browser sync now alice(alice@example.com)")
+		ev '{"v":1,"ev":"result","code":"browser_sync_now","tool":"claude","key":"alice(alice@example.com)","message":"alice(alice@example.com)：存到云端了（3 条 Cookie，1.2 KB）"}'
+		exit 0 ;;
+	"codex browser sync now bob@example.com")
+		ev '{"v":1,"ev":"fail","code":"browser_sync_part","message":"没同步成。bob@example.com：没问到云端有没有新的一份（连不上）：先用这台 Mac 上的"}'
+		exit 1 ;;
 	"browser sync now --all claude:alice(alice@example.com) codex:bob@example.com")
 		ev '{"v":1,"ev":"result","code":"browser_sync_now","tool":"claude","key":null,"message":"2 个账号的浏览器和云端同步好了"}'
 		exit 0 ;;

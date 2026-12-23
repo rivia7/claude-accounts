@@ -36,6 +36,7 @@ import com.cca.remote.model.Toast
 import com.cca.remote.model.lineLength
 import com.cca.remote.model.openingLine
 import com.cca.remote.model.sameAccount
+import com.cca.remote.ui.AccountDetail
 import com.cca.remote.ui.Browsers
 import com.cca.remote.ui.LaunchSheet
 import com.cca.remote.ui.MachineMenu
@@ -908,7 +909,7 @@ class LaunchManageTest {
             assertEquals(2, before.backups.size)
             model.manage(ManageOp.BrowserBackup(work.id), p)
             val done = waitFor("备份好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
-            assertEquals("「" + p.name + "」：备份好了 工作 的浏览器资料（" + Texts.browserSize(before.backups.first().size + 12_288) + "）", done.text)
+            assertEquals("「" + p.name + "」：在这台 Mac 上备份好了 工作 的浏览器资料（" + Texts.browserSize(before.backups.first().size + 12_288) + "）", done.text)
             runBlocking(main) { model.fetch() }
             assertEquals("新的一份排在最前", 3, browser().backups.size)
             assertNull("手动备份的", browser().backups.first().auto)
@@ -1096,7 +1097,8 @@ class LaunchManageTest {
 
     /**
      * 浏览器和云端自动同步：一个账号的开关、一起开、一起关，做完说电脑上的 cca 说的那句；等电脑回话时开关是要改成的样子，之后照下一轮账号的状态。存不了云端的
-     * （「备用」用的是 Google Chrome）没有开关，硬请的电脑回 browser_no_cloud。一键备份：用过的各备份一份，开着自动同步的在云端也有了
+     * （「备用」用的是 Google Chrome）没有开关，硬请的电脑回 browser_no_cloud。一键备份：用过的各备份一份，开着自动同步的在云端也有了。全部同步，和一个账号的
+     * 「立即同步」：只有后一种在那个账号的「更多」上转圈
      */
     @Test
     fun browsersSyncAndBackUpTogether() {
@@ -1152,9 +1154,27 @@ class LaunchManageTest {
             assertTrue(Texts.browserBackedUp(browser("个人"), nowEpoch())!!.endsWith("，在电脑上"))
             // 全部同步：开着自动同步的现在就和云端同步一遍，关着的不动；不用同意
             assertTrue(model.state.value.status(p)!!.browserNow)
-            model.manage(ManageOp.BrowserSyncNow, p)
+            model.manage(ManageOp.BrowserSyncNow(null), p)
             assertEquals("「" + p.name + "」：1 个账号的浏览器和云端同步好了；1 个在这台 Mac 上关了自动同步，没动", done("同步好了"))
             assertNull("不用同意", model.state.value.manageAsk)
+            // 立即同步：一个账号的
+            assertTrue(model.state.value.status(p)!!.browserNowOne)
+            val work = acct("工作").id
+            assertEquals(
+                listOf("正在和云端同步…", null, null),
+                listOf(work to work, work to acct("个人").id, null to work).map { (asked, shown) -> AccountDetail.browserWorking(ManageOp.BrowserSyncNow(asked), shown) },
+            )
+            model.manage(ManageOp.BrowserSyncNow(work), p)
+            assertTrue(done("同步好了一个"), said.startsWith("「" + p.name + "」：工作：存到云端了（12 条 Cookie，"))
+            assertNull("不用同意", model.state.value.manageAsk)
+            model.manage(ManageOp.BrowserSyncNow(acct("个人").id), p)
+            assertEquals("「" + p.name + "」：个人：在这台 Mac 上关了自动同步，没动它", done("关着的不动"))
+            model.manage(ManageOp.BrowserSyncNow(acct("备用").id), p)
+            val cannot = waitFor("存不了云端的") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning && it.id != none.id } }
+            assertEquals("备用 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才和云端同步", cannot.text)
+            assertEquals("「书房」：「工作」的浏览器和云端同步好了", Texts.manageDone(ManageOp.BrowserSyncNow(work), "书房", "工作", null, ""))
+            assertEquals("没和云端同步成，请在电脑上查看", Texts.manageFailure(ManageOp.BrowserSyncNow(work), "browser_sync_part", ""))
+            assertEquals("有的账号没同步成，请在电脑上查看", Texts.manageFailure(ManageOp.BrowserSyncNow(null), "browser_sync_part", ""))
         }
     }
 

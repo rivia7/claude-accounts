@@ -5111,6 +5111,17 @@ chrome_open_url() {   # 时区与冷启动一次性 OSCrypt 密钥文件经 open
 		--proxy-server="$ACC_PROXY" --webrtc-ip-handling-policy=disable_non_proxied_udp ${ex[@]+"${ex[@]}"} "$2" 9>&-
 }
 
+browser_swap_in() {   # browser_swap_in [hand]：云端有别的设备存的新一份就换上（拿着启动锁、浏览器关着时调；hand 是自己点的同步、备份：刚才没问到的也再问一遍）。
+	# 说的给人看；换上了的那一句放进 BN_NEW，没问到、没换上的那一句放进 BN_KEPT（用的还是这台 Mac 上的：打开、同步的结果里都要说）
+	local kind text
+	BN_NEW="" BN_KEPT=""
+	while IFS=$'\t' read -r kind text; do
+		[ -n "$text" ] || continue
+		info "$text"
+		case "$kind" in new) BN_NEW=$text ;; kept) BN_KEPT=$text ;; esac
+	done < <(py browser-sync open "$ACC_KEY" ${1:+"$1"})
+}
+
 open_chrome() {   # open_chrome 网址：账号的浏览器都从这里打开。先比对时区、语言和出口（exit_match；没打开时返回它的退出码）
 	exit_match browser || return
 	chrome_start "$1"
@@ -5145,8 +5156,9 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 		dock_watch "$pid" "$app"   # 以前的版本打开的也等（已经有一个在等就不再起）
 		py browser-sync wait "$ACC_KEY" && browser_sync_watch "$pid"
 	else
-		# 云端有别的设备存的新一份：先换上再打开。没换成的照样打开，为什么说一句
-		py browser-sync open "$ACC_KEY" | while IFS= read -r i; do info "$i"; done
+		# 云端有别的设备存的新一份：先换上再打开。没问到、没换成的照样打开，为什么说一句（WEB_KEPT：cmd_web 拿去放进给 App 的结果里）
+		browser_swap_in
+		[ -z "$BN_KEPT" ] || [ -z "${WEB_KEPT:-}" ] || printf '%s' "$BN_KEPT" > "$WEB_KEPT"
 		if ! prep=$(py browser-profile prepare "$ACC_KEY" "${EXIT_TZ:-}"); then
 			case "$prep" in
 				*$'\t'*) fail_warn "${prep%%$'\t'*}" "${prep#*$'\t'}" ;;
@@ -5177,7 +5189,7 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页版：claude.ai，Codex 账号是 chatgpt.com（和出口检测是同一个网站），
 	# Antigravity 账号是 gemini.google.com（WEB_URL）。
 	# mail 时打开后把账号的邮箱放进剪贴板：控制台这些登录页不认网址里的邮箱参数（实测），要登录时粘贴，免得在这个账号的浏览器里登错号
-	local key site="${WEB_URL#https://}" what="${3:-}" note=""
+	local key site="${WEB_URL#https://}" what="${3:-}" note="" kept="" rc WEB_KEPT=""
 	site="${site%%/*}"
 	mac_only "${what:-网页版}要在账号专属的 Chrome 里打开，"
 	key=$(pick_account "${1:-}") || return 0
@@ -5196,13 +5208,17 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	fi
 	exit_match browser || exit $?
 	gui_step open
-	open_chrome "${2:-https://${site}/}" || { fail_warn open_failed "打开账号的独立浏览器失败"; return 1; }
+	# App 只看得到结果里的那一句：没问到、没换上云端新的一份时也写进去（终端里已经说过了）
+	[ -z "${CCA_EVENTS:-}" ] || WEB_KEPT=$(mktemp "${TMPDIR:-/tmp}/cca-web.XXXXXX" 2>/dev/null) || WEB_KEPT=""
+	open_chrome "${2:-https://${site}/}"; rc=$?
+	[ -z "$WEB_KEPT" ] || { kept=$(cat "$WEB_KEPT" 2>/dev/null); rm -f "$WEB_KEPT"; }
+	[ "$rc" -eq 0 ] || { fail_warn open_failed "打开账号的独立浏览器失败"; return 1; }
 	if [ "${4:-}" = mail ] && [ -n "$ACC_EMAIL" ] && printf '%s' "$ACC_EMAIL" | pbcopy 2>/dev/null; then
 		note="；要登录的话，邮箱 ${ACC_EMAIL} 已经复制好，粘贴即可"
 	fi
 	what="${what:-${2:-$site}}"
 	info "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）${note}"
-	gui_result opened "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）${note}"
+	gui_result opened "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）${note}${kept:+。${kept}}"
 }
 
 browser_fail() {   # browser_fail 辅助程序的输出 默认的说法：py browser-data 没做成时 stdout 是一行 "原因码\t原因"（原因码就是给图形界面的 FAIL_CODE）
@@ -5248,7 +5264,7 @@ browser_backup_one() {   # browser_backup_one 工具 账号的键（在子 shell
 	if ! browser_free "备份"; then
 		[ "$BF_CODE" = browser_open ] && got=open said="浏览器开着，本机的没备份" || got=bad why=$BF_WHY
 	else
-		py browser-sync open "$ACC_KEY" hand | while IFS= read -r out; do info "$out"; done
+		browser_swap_in hand
 		if out=$(py browser-data backup "$ACC_KEY"); then
 			{ IFS= read -r size; IFS= read -r size; } <<< "$out"
 			got="local" said="备份好了（${size}）"
@@ -5260,7 +5276,7 @@ browser_backup_one() {   # browser_backup_one 工具 账号的键（在子 shell
 	out=$(py browser-sync store "$ACC_KEY" hand) || out="bad"$'\t'"没存到云端"
 	case "${out%%$'\t'*}" in
 		saved|same) got="$got cloud" said="${said:+${said}，}云端也有了" ;;
-		off|open|member) ;;
+		off|open|member|unused) ;;
 		behind|logged_out|newer) said="${said:+${said}；}${out#*$'\t'}" ;;
 		*) got="$got bad" why="${why:+${why}；}${out#*$'\t'}" ;;
 	esac
@@ -5309,36 +5325,45 @@ browser_sync_set() {   # cca browser sync [on|off] [账号] | on|off --all [工�
 	out=$(py browser-sync auto "$ACC_KEY" ${to:+"$to"}) || browser_fail "$out" "没改成"
 	case "$out" in
 		on) msg="${ACC_NAME} 的浏览器和云端自动同步：用完就存上去，打开前换上别的设备存的新一份" ;;
-		off) msg="${ACC_NAME} 的浏览器在这台 Mac 上不自动同步：要存、要取回时自己来（${CMD} browser push / pull）" ;;
+		off)
+			msg="${ACC_NAME} 的浏览器在这台 Mac 上不自动同步："
+			# 往云端单独存的只有建 Team 的设备（browser push 不给别的设备用）
+			if [ -n "$(py browser-sync owned "${TOOL}:${ACC_KEY}")" ]; then msg="${msg}要存、要取回时自己来（${CMD} browser push / pull）"
+			else msg="${msg}要取回云端的那一份时自己来（${CMD} browser pull）"; fi ;;
 		*) FAIL_CODE=browser_no_cloud die "${ACC_NAME} 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步" ;;
 	esac
 	if [ -n "$to" ]; then okay "$msg"; else info "$msg"; fi
 	gui_done browser_sync "$msg" "$ACC_KEY"
 }
 
-browser_sync_one() {   # browser_sync_one 工具 账号的键（在子 shell 里跑）：现在就和云端同步一遍：浏览器关着的先换上云端别的设备存的新一份，再把这台的存上去
-	# （自动的那一份，不单独留：py browser-sync store now）。给人看的写 stderr；stdout 一行：py 说的代号（saved、same、off、open、newer、behind、logged_out；
-	# 没做成的是 bad），再是「账号：为什么」
+browser_sync_one() {   # browser_sync_one 工具 账号的键 [one]（在子 shell 里跑）：现在就和云端同步一遍：浏览器关着的先换上云端别的设备存的新一份，再把这台的存上去
+	# （自动的那一份，不单独留：py browser-sync store now）。给人看的写 stderr（one：只同步这一个，做成了什么由调用方说）；stdout 一行：代号（换上了新的
+	# 一份是 new，别的是 py 说的：saved、same、unused、off、open、newer、behind、logged_out；没做成的是 bad），再是给人看的一句（带着账号）
 	local out code
 	use_tool "$1"
 	eval "$(py env "$2")"
-	if browser_free "同步"; then
-		py browser-sync open "$ACC_KEY" hand | while IFS= read -r out; do info "$out"; done
-	fi
+	BN_NEW="" BN_KEPT=""
+	if browser_free "同步"; then browser_swap_in hand; fi
 	exec 9>&-   # 存上去不用占着它
 	out=$(py browser-sync store "$ACC_KEY" now) || out="bad"$'\t'"没同步成"
-	code=${out%%$'\t'*}
+	code=${out%%$'\t'*} out=${out#*$'\t'}
 	case "$code" in
-		saved|same|off|open|newer|behind|logged_out) ;;
+		saved|off|open) ;;
+		same|unused|newer|behind|logged_out)
+			# 云端的新一份没问到、没换上的不算同步好了，哪怕这台没有要存的
+			if [ -n "$BN_KEPT" ]; then code=bad out=$BN_KEPT
+			elif [ "$code" = same ] && [ -n "$BN_NEW" ]; then code=new; fi ;;
 		*) code=bad ;;
 	esac
-	if [ "$code" = bad ]; then warn "${TOOL_LABEL} 账号「${ACC_NAME}」：${out#*$'\t'}"; else info "${TOOL_LABEL} 账号「${ACC_NAME}」：${out#*$'\t'}"; fi
-	printf '%s\t%s\n' "$code" "${ACC_NAME}：${out#*$'\t'}"
+	if [ "$code" = bad ]; then warn "${TOOL_LABEL} 账号「${ACC_NAME}」：${out}"
+	elif [ "$code" != new ] && [ -z "${3:-}" ]; then info "${TOOL_LABEL} 账号「${ACC_NAME}」：${out}"; fi
+	if [ "$code" = new ]; then out=$BN_NEW; else out="${ACC_NAME}：${out}"; fi
+	printf '%s\t%s\n' "$code" "$out"
 }
 
-browser_sync_now() {   # cca browser sync now [账号 | --all [工具:账号表的键…]]：存得了云端的账号现在就和云端同步一遍（「全部同步」：每台设备都有，Team 给的也同步；
-	# 在云端单独留一份是「全部备份」：browser_backup_all）。在这台 Mac 上关了自动同步的不动。一个不行的接着做别的，最后一起说
-	local tool key out code rows n=0 open=0 later=0 off=0 bad="" msg=""
+browser_sync_now() {   # cca browser sync now [账号 | --all [工具:账号表的键…]]：存得了云端的账号现在就和云端同步一遍（「立即同步」「全部同步」：每台设备都有，Team 给的也
+	# 同步；在云端单独留一份是「全部备份」：browser_backup_all）。在这台 Mac 上关了自动同步的不动。一个不行的接着做别的，最后一起说；只同步一个的说它做成了什么
+	local tool key out code rows one="" n=0 unused=0 open=0 later=0 off=0 bad="" msg=""
 	if [ "${1:-}" = --all ]; then
 		shift
 		rows=$(py browser-sync able "$@")
@@ -5347,21 +5372,30 @@ browser_sync_now() {   # cca browser sync now [账号 | --all [工具:账号表�
 		browser_account "${1:-}" || return 0
 		rows=$(py browser-sync able "${TOOL}:${ACC_KEY}")
 		[ -n "$rows" ] || FAIL_CODE=browser_no_cloud die "${ACC_NAME} 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才和云端同步"
+		one=1
 	fi
 	[ -n "$rows" ] || FAIL_CODE=browser_no_cloud die "没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才和云端同步"
 	while IFS=$'\t' read -r tool key; do
 		[ -n "$key" ] || continue
-		out=$( browser_sync_one "$tool" "$key" </dev/null )
-		code=${out%%$'\t'*}
+		out=$( browser_sync_one "$tool" "$key" "$one" </dev/null )
+		code=${out%%$'\t'*} out=${out#*$'\t'}
 		case "$code" in
-			saved|same) n=$((n + 1)) ;;
+			saved|same|new) n=$((n + 1)) ;;
+			unused) unused=$((unused + 1)) ;;
 			open) open=$((open + 1)) ;;
 			newer|behind|logged_out) later=$((later + 1)) ;;
 			off) off=$((off + 1)) ;;
-			*) bad="${bad:+${bad}；}${out#*$'\t'}" ;;
+			*) bad="${bad:+${bad}；}${out}" ;;
 		esac
 	done <<< "$rows"
+	if [ -n "$one" ]; then
+		if [ -n "$bad" ]; then gui_fail browser_sync_part "没同步成。${bad}"; return 1; fi
+		if [ "$n" -gt 0 ]; then okay "$out"; else info "$out"; fi
+		gui_done browser_sync_now "$out" "$ACC_KEY"
+		return 0
+	fi
 	[ "$n" -eq 0 ] || msg="${n} 个账号的浏览器和云端同步好了"
+	[ "$unused" -eq 0 ] || msg="${msg:+${msg}；}${unused} 个还没在这台 Mac 上用过，没有要存的"
 	[ "$open" -eq 0 ] || msg="${msg:+${msg}；}${open} 个的浏览器开着，退出以后自动存上去"
 	[ "$later" -eq 0 ] || msg="${msg:+${msg}；}${later} 个以别的设备存的那一份为准，下次打开时换上"
 	[ "$off" -eq 0 ] || msg="${msg:+${msg}；}${off} 个在这台 Mac 上关了自动同步，没动"
@@ -5422,10 +5456,12 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | setup [账号] | con
 			browser_closed "备份"
 			out=$(py browser-data backup "$ACC_KEY") || browser_fail "$out" "没备份成"
 			{ IFS= read -r id; IFS= read -r size; IFS= read -r n; IFS= read -r pruned; } <<< "$out"
-			okay "备份好了 ${ACC_NAME} 的浏览器资料：${id}（${size}，${n} 个文件，缓存不算）"
+			okay "在这台 Mac 上备份好了 ${ACC_NAME} 的浏览器资料：${id}（${size}，${n} 个文件，缓存不算）"
 			[ "${pruned:-0}" = 0 ] || info "每个账号最多留 5 份备份：删掉了最旧的 ${pruned} 份"
 			say "  要换回这一份：${CMD} browser restore $(shq "$ACC_NAME") ${id}"
-			gui_done browser_backup "备份好了 ${ACC_NAME} 的浏览器资料（${size}）" "$ACC_KEY" ;;
+			# 有云端的：这一份不会传上去，别的设备用的是自动同步存的那一份
+			[ -z "$(py browser-sync able "${TOOL}:${ACC_KEY}")" ] || say "  这一份只在这台 Mac 上。现在就和云端同步：${CMD} browser sync now $(shq "$ACC_NAME")"
+			gui_done browser_backup "在这台 Mac 上备份好了 ${ACC_NAME} 的浏览器资料（${size}）" "$ACC_KEY" ;;
 		restore)
 			[ $# -le 2 ] || die "$usage"
 			browser_account "${1:-}" || return 0
@@ -5561,7 +5597,7 @@ cmd_browser_data() {   # cca [codex|agy] browser [账号] | setup [账号] | con
 			{ IFS= read -r b_team; IFS= read -r id; out=$(cat); } <<< "$out"
 			say "${TOOL_LABEL} 账号「${ACC_NAME}」存在「${b_team}」云端的备份："
 			if [ -z "$out" ]; then
-				say "  还没有存过（${CMD} browser push $(shq "$ACC_NAME")）"
+				say "  还没有存过：在用过它的那台 Mac 上退出它的浏览器，就会自动存上去；现在就存的话，在那台上运行 ${CMD} browser sync now $(shq "$ACC_NAME")"
 			else
 				while IFS=$'\t' read -r b_ver at size dev; do
 					[ -n "$b_ver" ] || continue
@@ -9660,11 +9696,12 @@ cmd_gui_fetch() {   # 后台任务：下载校验好和 cca 同版本的 App；A
 }
 
 # ---------------------------------------------------------------------------
-team_hook() {   # 启动时：这台设备在 Team 里、距上次同步配置超过一个小时（有一笔付款在等结果的是两分钟），就在后台同步一次（team_bg_sync：拿到新的一版就马上照它改账号表、同步路由器、
+team_hook() {   # 启动时：这台设备在 Team 里、距上次同步配置超过一个小时（有一笔付款在等结果的、team_unsettled 的是两分钟），就在后台同步一次（team_bg_sync：拿到新的一版就马上照它改账号表、同步路由器、
                 # 让内置代理跟上）。后台的那一个不带这条命令的提问会话、授权、只读（App 起的命令也会走到这里）
 	local every=60 f
 	[ -f "$CCA_HOME/teams/index.json" ] || return 0
 	for f in "$CCA_HOME"/teams/*/order.json; do [ ! -e "$f" ] || every=2; done   # 开过付款页、还没等到付好（team_pay）：两分钟看一次
+	! team_unsettled || every=2
 	[ -z "$(find "$CCA_HOME/teams/checked" -mmin "-$every" 2>/dev/null)" ] || return 0
 	touch "$CCA_HOME/teams/checked"
 	( unset CCA_EVENTS CCA_GRANT CCA_RO CCA_TTY; perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" _team-sync </dev/null >/dev/null 2>&1 3<&- & )
@@ -9695,9 +9732,15 @@ team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team
 	before=$(py team-list 2>/dev/null | cut -f1,5,6)
 	py team-sync >/dev/null 2>&1 || return 0
 	after=$(py team-list 2>/dev/null | cut -f1,5,6)
-	[ "$after" != "$before" ] || return 0
+	[ "$after" != "$before" ] || team_unsettled || return 0
 	team_settle
 	return 0
+}
+
+team_unsettled() {   # 往云端存、从云端取账号的浏览器时发现手里的 Team 配置旧了，当场同步过（cloud.rs 的 catch_up）：账号表、路由器还没照新的一版改
+	local f
+	for f in "$CCA_HOME"/teams/*/unsettled; do [ ! -e "$f" ] || return 0; done
+	return 1
 }
 
 cmd_cost() {   # cca cost sync [--now] [--json]：统计折合金额（读新增的会话记录、和别的设备同步），三种工具一起；--json 给 App（PROTOCOL 3.5）。
@@ -10176,6 +10219,7 @@ team_config_validate() {   # team_config_validate 文件：文件里全部的节
 team_settle() {   # Team 的配置变了以后（加入、同步到新的一版、退出、管理员发布）：账号表下一条命令就照它改，这里马上做完——没配置过路由器的
                   # 把配置带的节点导入可选节点，对一遍账号表（加了、收起了哪些账号辅助程序会说），同步到路由器，改启动器
 	local added n list=""
+	rm -f "$CCA_HOME"/teams/*/unsettled   # 先删：做的时候又换上了更新的一版的，会再写上
 	load_router
 	if [ -z "$ROUTER_HOST" ]; then
 		added=$(py nodes-import 2>/dev/null) || added=""
@@ -11021,7 +11065,7 @@ team_browser_profile() {   # cca team browser-profile Team [list | add 账号 | 
 			out=$(py team-browser-profile "$team" rotate-key "$who") || team_fail "$out" "没换成"
 			{ IFS= read -r name; IFS= read -r x; IFS= read -r e; IFS= read -r epoch; IFS= read -r stored; } <<< "$out"
 			okay "「${name}」里 ${e} 的云端备份换了新的密钥（第 ${epoch} 代）；$(team_stored "$stored")"
-			say "  在拿到这个账号的设备上再运行一次 cca browser push，用新的密钥重新上传"
+			say "  以前存的那一份别的设备打不开了。现在就用新的密钥重新存一份：在建 Team 的那台 Mac 上运行 cca browser push；不存也行，用完这个账号的浏览器会自动存"
 			gui_done team_browser_profile "${e} 的云端备份换了新的密钥（第 ${epoch} 代）"
 			team_settle ;;
 		*) die "$TEAM_BP_USAGE" ;;
@@ -12797,7 +12841,7 @@ EOF
                              改的是每台 Mac 的，别人只改这台的；换机型网站会当成换了电脑，可能要重新验证登录
   cca browser backup [账号] | restore [账号] [编号]
                              备份 / 恢复这个账号浏览器的资料（登录状态、Local Storage、IndexedDB、书签……，缓存不算；每个账号
-                             留最近 5 份，恢复前先自动备份现在的）。只在这台 Mac 上恢复得了；要先退出这个账号的浏览器窗口
+                             留最近 5 份，恢复前先自动备份现在的）。只存在这台 Mac 上，不传到云端；要先退出这个账号的浏览器窗口
   cca browser export <账号> <文件> | import [账号] <文件>
                              换一台 Mac：纯离线把登录状态（Cookie）、Local Storage、IndexedDB、书签与固定硬件指纹导出成用口令
                              加密的文件，在另一台 Mac 上导入同一个账号（先自动备份那边现在的）
@@ -12806,12 +12850,13 @@ EOF
   cca browser kernel auto [on|off] [账号]
                              有新版会在后台自动装好，账号下次打开时换上；off 是这个账号停在现在这一版，不跟着更新（默认 on）
   cca browser push [账号] | pull [账号] [版本] | cloud [账号]
-                             经激活了浏览器服务的 Team 把资料加密存到云端 / 从云端换回来（只有拿到这个账号的设备解得开）
+                             经激活了浏览器服务的 Team 在云端单独留一份备份（建 Team 的设备才能留，别的设备用 sync now）/ 从云端
+                             换回来 / 看云端有哪几份。加密好才传，只有拿到这个账号的设备解得开
   cca browser sync [on|off] [账号 | --all]
                              和云端自动同步（有云端备份的默认开）：用完就存上去，打开前换上别的设备存的新一份；两台设备同时
                              用了的，以建 Team 的设备为准。off 只关这台 Mac 上的这个账号（--all 是所有账号）
   cca browser sync now [账号 | --all]
-                             现在就和云端同步一遍（每台设备都能做）
+                             现在就和云端同步一遍（每台设备都能做，Team 给的账号也是）
   cca browser list | backup --all
                              每个账号的浏览器是什么样的电脑、有没有备份和同步 / 这台备份的账号一次都备份好，有云端备份的也在云端
                              留一份（Team 给的账号由建 Team 的设备备份，别的设备只同步）

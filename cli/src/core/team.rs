@@ -154,6 +154,8 @@ pub fn team_doc(tid: &str) -> Option<(i64, Dict)> {
 pub struct Grant {
     pub id: String,
     pub name: String,
+    /// doc 是第几版（服务器上每发布一次加一）
+    pub seq: i64,
     pub doc: Dict,
     /// 这台设备是建这个 Team 的那台（转发中转的说法不说给它听：policy::team_forwarders_say；3.9.5 及以前它给的别名这台不记，没有记录、照位置编的
     /// 样子的认作它给的：policy::team_names、name_stale，ctx.rs 的 given_before）
@@ -172,8 +174,8 @@ pub fn grants() -> Rc<Vec<Grant>> {
     }
     let mut out = Vec::new();
     for t in teams() {
-        if let Some((_, doc)) = team_doc(&t.id).filter(|_| !removed(&t.id)) {
-            out.push(Grant { id: t.id, name: t.name, doc, admin: t.role == Role::Admin });
+        if let Some((seq, doc)) = team_doc(&t.id).filter(|_| !removed(&t.id)) {
+            out.push(Grant { id: t.id, name: t.name, seq, doc, admin: t.role == Role::Admin });
         }
     }
     let out = Rc::new(out);

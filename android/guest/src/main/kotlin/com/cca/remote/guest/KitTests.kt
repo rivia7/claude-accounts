@@ -628,8 +628,10 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.BrowserSync(null, true)) == """{"v":1,"op":"browser_sync","on":true}""" &&
             mp(ManageOp.BrowserSync("x", true)) == null && mp(ManageOp.BrowserSync("", true)) == null &&
             mp(ManageOp.BrowserBackupAll) == """{"v":1,"op":"browser_backup_all"}""" &&
-            mp(ManageOp.BrowserSyncNow) == """{"v":1,"op":"browser_sync_now"}""",
-        "MANAGE：浏览器和云端自动同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份、全部同步",
+            mp(ManageOp.BrowserSyncNow(null)) == """{"v":1,"op":"browser_sync_now"}""" &&
+            mp(ManageOp.BrowserSyncNow(macc)) == """{"v":1,"op":"browser_sync_now","a":"0011223344556677"}""" &&
+            mp(ManageOp.BrowserSyncNow("x")) == null && mp(ManageOp.BrowserSyncNow("")) == null,
+        "MANAGE：浏览器和云端自动同步、现在就同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份",
     )
     browserChecks(macc)
     teamPlanChecks()

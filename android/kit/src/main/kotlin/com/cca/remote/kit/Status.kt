@@ -1125,6 +1125,8 @@ data class HostStatus(
      * 旧版的宿主不给是 false：只有「全部备份并同步」
      */
     val browserNow: Boolean = false,
+    /** 那台电脑能只同步一个账号的浏览器（宿主的 browser_now_one，cca 4.1.12 起：带着账号的 ManageOp.BrowserSyncNow）：有它才给「立即同步」 */
+    val browserNowOne: Boolean = false,
     /**
      * 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.kt）；Team 没定中转、
      * 旧版的宿主不给是空的
@@ -1193,6 +1195,7 @@ data class HostStatus(
                 macs = HostMacs.fromJson(j["browser_macs"]),
                 browserAll = jsonBool(j["browser_all"]) == true,
                 browserNow = jsonBool(j["browser_now"]) == true,
+                browserNowOne = jsonBool(j["browser_now_one"]) == true,
                 relays = HostRelay.list(j["relay"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },

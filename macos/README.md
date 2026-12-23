@@ -303,7 +303,7 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   3.6.0 以前这里还有维护者共享的账号的开关（`cca policy on|off`，看 `config.policy`）：3.6.0 去掉了，`config.policy` 总是关着的那一份，App 不读
   （PROTOCOL 4.12）。做法在 docs/dev/team.md。
 - **浏览器**（`BrowsersPage`，PROTOCOL 4.4b；hello 有 `browser_sync`、有账号能用专属浏览器（`can.browser`）时侧栏才有这一页）：这台 Mac 上每个账号的浏览器是什么样的电脑、上次备份、自动同步，按工具分组、一个账号一行。行上改机型和系统、开关自动同步，
-  别的在「更多」里（和账号页「浏览器」一节的是同一个 `BrowserMenu`）；页头「全部备份」（这台管的账号：`browser.owner` 不是 false 的）、「全部同步」（4.1.2 起，`hello.browser_sync_now`；以前的 cca 是一个「全部备份并同步」），「自动同步到云端」那张卡片一起开、一起关。怎么同步、谁的为准、备份和同步怎么分开见 docs/dev/browser.md「自动同步」。
+  别的在「更多」里（和账号页「浏览器」一节的是同一个 `BrowserMenu`：「在这台 Mac 上备份」只存在本机，和云端来回的是「立即同步」，在云端单独留一份的「存到云端」只有建 Team 的设备有）；页头「全部备份」（这台管的账号：`browser.owner` 不是 false 的）、「全部同步」（4.1.2 起，`hello.browser_sync_now`；以前的 cca 是一个「全部备份并同步」），「自动同步到云端」那张卡片一起开、一起关。怎么同步、谁的为准、备份和同步怎么分开见 docs/dev/browser.md「自动同步」。
 - **按 Team 筛选**（`TeamFilterMenu`，PROTOCOL 4.14）：加入了 Team 时侧栏、总览、菜单栏面板各有一个筛选（全部 / 某个 Team / 不在 Team 里的），
   改的是同一个选择（`AppModel.teamFilter`）；只管显示，账号表、启动器、排序都不跟着变。
 - **API key**（PROTOCOL 4.10）：官方账号在“用量”一节、第三方 API 账号在自己的「API key」一节；「…」和右键菜单里有记录 / 更换、复制、删除记下的 API key。

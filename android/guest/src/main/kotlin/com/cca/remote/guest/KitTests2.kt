@@ -788,10 +788,16 @@ private fun macsChecks() {
         if (x != null) j["browser_now"] = x
         return HostStatus.fromJson(j, 0.0, 1.0)?.browserNow
     }
+    fun syncOne(x: Any?): Boolean? {
+        val j = hashMapOf<String, Any?>("v" to 1L, "machine" to "m", "accounts" to emptyList<Any?>(), "at" to 1L, "browser_now" to true)
+        if (x != null) j["browser_now_one"] = x
+        return HostStatus.fromJson(j, 0.0, 1.0)?.browserNowOne
+    }
     check(
         all(true) == true && all(false) == false && all(1L) == false && all(null) == false &&
-            syncNow(true) == true && syncNow(false) == false && syncNow(1L) == false && syncNow(null) == false,
-        "那台电脑能一键备份、一起开关自动同步（browser_all），备份、同步分开（browser_now）：旧版的宿主不给是 false",
+            syncNow(true) == true && syncNow(false) == false && syncNow(1L) == false && syncNow(null) == false &&
+            syncOne(true) == true && syncOne(false) == false && syncOne(1L) == false && syncOne(null) == false,
+        "那台电脑能一键备份、一起开关自动同步（browser_all），备份、同步分开（browser_now），能只同步一个账号（browser_now_one）：旧版的宿主不给是 false",
     )
 }
 

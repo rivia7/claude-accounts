@@ -878,8 +878,10 @@ check(mp(.browserKernel(account: macc, on: true)) == #"{"v":1,"op":"browser_kern
 check(mp(.browserSync(account: macc, on: false)) == #"{"v":1,"op":"browser_sync","a":"0011223344556677","on":false}"#
       && mp(.browserSync(account: nil, on: true)) == #"{"v":1,"op":"browser_sync","on":true}"#
       && mp(.browserSync(account: "x", on: true)) == nil && mp(.browserSync(account: "", on: true)) == nil
-      && mp(.browserBackupAll) == #"{"v":1,"op":"browser_backup_all"}"# && mp(.browserSyncNow) == #"{"v":1,"op":"browser_sync_now"}"#,
-      "MANAGE：浏览器和云端自动同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份、全部同步")
+      && mp(.browserBackupAll) == #"{"v":1,"op":"browser_backup_all"}"# && mp(.browserSyncNow(account: nil)) == #"{"v":1,"op":"browser_sync_now"}"#
+      && mp(.browserSyncNow(account: macc)) == #"{"v":1,"op":"browser_sync_now","a":"0011223344556677"}"#
+      && mp(.browserSyncNow(account: "x")) == nil && mp(.browserSyncNow(account: "")) == nil,
+      "MANAGE：浏览器和云端自动同步、现在就同步（一个账号的，或者看得到的一起；编号不对的不发）、一键备份")
 do {
     let row = { (b: Any?) -> AccountStatus? in
         var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
@@ -946,9 +948,15 @@ do {
         if let x { j["browser_now"] = x }
         return HostStatus(json: j, age: 0, received: 1)?.browserNow
     }
+    let syncOne = { (x: Any?) -> Bool? in
+        var j: [String: Any] = ["v": 1, "machine": "m", "accounts": [Any](), "at": 1, "browser_now": true]
+        if let x { j["browser_now_one"] = x }
+        return HostStatus(json: j, age: 0, received: 1)?.browserNowOne
+    }
     check(all(true) == true && all(false) == false && all(1) == false && all(nil) == false
-          && syncNow(true) == true && syncNow(false) == false && syncNow(1) == false && syncNow(nil) == false,
-          "那台电脑能一键备份、一起开关自动同步（browser_all），备份、同步分开（browser_now）：旧版的宿主不给是 false")
+          && syncNow(true) == true && syncNow(false) == false && syncNow(1) == false && syncNow(nil) == false
+          && syncOne(true) == true && syncOne(false) == false && syncOne(1) == false && syncOne(nil) == false,
+          "那台电脑能一键备份、一起开关自动同步（browser_all），备份、同步分开（browser_now），能只同步一个账号（browser_now_one）：旧版的宿主不给是 false")
     check(m?.systems(for: "apple-m4-mbp14") == ["27.0.0", "26.4.1", "15.2.0"] && m?.systems(for: "apple-m6-mini") == ["27.0.0"] && m?.systems(for: "x") == []
           && m?.systems(for: nil) == [] && m?.system(for: "apple-m4-mbp14", now: "26.4.1") == "26.4.1" && m?.system(for: "apple-m6-mini", now: "26.4.1") == "27.0.0"
           && m?.system(for: "apple-m4-mbp14", now: nil) == "27.0.0" && m?.system(for: "apple-m4-mbp14", now: "14.0.0") == "27.0.0"

@@ -2,17 +2,26 @@
 //! 存和取回在这里；用完自动存、打开前换上别的设备存的新一份在 `sync.rs`。
 
 use super::{
-    adir, collect_export_payload, name_now, need_closed, open_payload_bytes, pack, path, put_in, refuse, size_text, sync, t, when,
-    Fit,
+    adir, caught_these, collect_export_payload, name_now, need_closed, open_payload_bytes, pack, path, put_in, refuse, size_text,
+    sync, t, when, Fit,
 };
-use crate::cmd::team::commercial::{all_team_browser_views, commercial_post, commercial_raw, resolve_in, AccountBrowserAccess};
+use crate::cmd::team::commercial::{
+    all_team_browser_views, commercial_post, commercial_raw, gateway_fault, resolve_in, AccountBrowserAccess,
+};
 use crate::cmd::team::plans::label_of;
+use crate::cmd::team::sync_one;
+use crate::core::team::{forget_grants, load_team, team_path};
 use crate::py::fail::R;
 use crate::py::fs::load_quiet;
 use crate::py::json;
 use crate::py::obj::{Dict, V};
 use crate::py::time::time;
 use crate::{dict, out};
+
+/// 网关的原因码：这台设备手里的名单（启用了哪些账号）比账本里的旧，旧得它不认了
+const STALE: &str = "stale_roster";
+/// Team 的目录里：这里换上了新的一版配置，账号表、路由器还没照它改。后台的那一趟（bash 的 `team_bg_sync`）看到它就做，做的时候删掉
+const UNSETTLED: &str = "unsettled";
 
 /// 这个账号现在用得了云端的哪些：`save` 存得上、也取得回来；`load` 只能取回以前存的（套餐到期了；免费版没有云端，
 /// 换成它以前存过的也算）；没有的是空的
@@ -65,44 +74,65 @@ pub struct Put<'a> {
 
 /// 一个账号在云端的那一处
 pub struct Vault {
+    email: String,
     pub access: AccountBrowserAccess,
+    /// 每个请求带着的凭证（照 `access`）
     meta: Dict,
+    /// 这一次已经和 Team 同步过了（[`Vault::catch_up`]）；没同步成的带着为什么
+    synced: Option<Result<(), String>>,
+}
+
+/// 这个账号现在用得了的那份凭证；用不了的说清楚为什么
+fn access_of(email: &str) -> R<AccountBrowserAccess> {
+    match resolve_in(&all_team_browser_views(), t(), email) {
+        Ok(Some(a)) => Ok(a),
+        Ok(None) => refuse(
+            "browser_no_cloud",
+            format!("{} 还用不了云端：云端备份只给启用了独立浏览器的账号（cca browser setup）", name_now()),
+        ),
+        Err((_, why)) => refuse("browser_quota", why),
+    }
+}
+
+/// 带给网关看的凭证；这台设备的还没发下来是 None
+fn credentials(a: &AccountBrowserAccess) -> Option<Dict> {
+    let meta = dict! {
+        "tid" => a.tid.as_str(),
+        "pid" => a.pid.as_str(),
+        "grant" => a.grant.as_ref()?.to_dict(),
+        "roster" => a.roster.as_ref()?.to_dict(),
+        "seat" => a.seat.as_ref()?.to_dict(),
+    };
+    if let Some(adm) = load_quiet(&team_path(&a.tid, "admins.json")).and_then(|v| v.as_dict()) {
+        meta.set("admins", adm);
+    }
+    Some(meta)
 }
 
 impl Vault {
     /// 这个账号在云端的那一处；用不了的说清楚为什么
     pub fn open(email: &str) -> R<Vault> {
-        match resolve_in(&all_team_browser_views(), t(), email) {
-            Ok(Some(a)) => Vault::of(a),
-            Ok(None) => refuse(
-                "browser_no_cloud",
-                format!("{} 还用不了云端：云端备份只给启用了独立浏览器的账号（cca browser setup）", name_now()),
-            ),
-            Err((_, why)) => refuse("browser_quota", why),
-        }
+        Vault::of(email, access_of(email)?)
     }
 
-    pub fn of(access: AccountBrowserAccess) -> R<Vault> {
+    pub fn of(email: &str, access: AccountBrowserAccess) -> R<Vault> {
         if access.endpoint.is_empty() {
             return refuse("browser_no_cloud", format!("「{}」是离线激活的，没有云端：联网再激活一次就有", access.team_name));
         }
-        let (Some(grant), Some(roster), Some(seat)) = (&access.grant, &access.roster, &access.seat) else {
+        let mut v = Vault { email: email.into(), meta: credentials(&access).unwrap_or_default(), access, synced: None };
+        if v.meta.is_empty() {
+            v.catch_up()?; // 刚加入的：管理员的设备也许已经给它发了
+        }
+        if v.meta.is_empty() {
             return refuse(
                 "browser_no_cloud",
-                format!("这台设备在「{}」里的凭证不完整：先运行 cca team sync 同步一次", access.team_name),
+                format!(
+                    "这台设备在「{}」里的凭证还没发下来：请它的管理员运行一次 cca team devices（或者在 cca App 的「共享与同步」里展开「设备和账号」）",
+                    v.access.team_name
+                ),
             );
-        };
-        let meta = dict! {
-            "tid" => access.tid.as_str(),
-            "pid" => access.pid.as_str(),
-            "grant" => grant.to_dict(),
-            "roster" => roster.to_dict(),
-            "seat" => seat.to_dict(),
-        };
-        if let Some(adm) = load_quiet(&crate::core::team::team_path(&access.tid, "admins.json")).and_then(|v| v.as_dict()) {
-            meta.set("admins", adm);
         }
-        Ok(Vault { access, meta })
+        Ok(v)
     }
 
     /// 这台设备在 Team 里的编号
@@ -114,13 +144,70 @@ impl Vault {
         format!("v1/vault/{}/{}/{what}", self.access.tid, self.access.pid)
     }
 
+    /// 手里的 Team 配置旧了：别的管理员刚启用、移出了一个账号（网关说名单旧了），给这个账号换了密钥（解不开），这台要等每小时的那次同步才知道。
+    /// 现在就和 Team 同步，换上新的凭证。换上了是 true，没有新的是 false；一次里只同步一回。没同步成的算没网：过一会儿再试
+    fn catch_up(&mut self) -> R<bool> {
+        match &self.synced {
+            Some(Err(why)) => return refuse("browser_cloud", why),
+            Some(Ok(())) => return Ok(false),
+            None => {}
+        }
+        let Some(team) = load_team(&self.access.tid).filter(|t| t.attached()) else { return Ok(false) };
+        let got = sync_one(&team)?;
+        let changed = got.state != "ok" || got.seq != self.access.seq;
+        if got.state != "error" && changed {
+            let _ = std::fs::write(team.path(UNSETTLED), "");
+        }
+        self.synced = Some(match got.state {
+            "ok" => Ok(()),
+            "error" => Err(format!("要先和「{}」同步，没同步成：{}", team.name, got.why)),
+            _ => Err(got.why), // 被移除了、服务器的记录没了
+        });
+        if let Some(Err(why)) = &self.synced {
+            return refuse("browser_cloud", why);
+        }
+        if !changed {
+            return Ok(false);
+        }
+        forget_grants(); // 也许是别的进程刚同步的：这里记着的还是旧的
+        self.access = access_of(&self.email)?;
+        self.meta = credentials(&self.access).unwrap_or_default();
+        Ok(true)
+    }
+
+    /// 送一次。with：这个请求另外带的
+    fn once(&self, what: &str, with: &Dict, body: &[u8], timeout: i64) -> R<(i64, Vec<u8>)> {
+        let (a, meta) = (&self.access, self.meta.copy());
+        for (k, v) in with.items() {
+            meta.set(&*k, v);
+        }
+        commercial_raw("POST", &a.endpoint, &a.pins, &self.rel(what), &a.id_key_path, &meta, Some(body), timeout)
+    }
+
+    /// 网关没答应的：原因码和给人看的原因
+    fn failed<T>(&self, code: i64, body: &[u8]) -> R<T> {
+        let reply = reply_of(body);
+        let kind = reply.str("error").map(|s| s.to_string()).unwrap_or_default();
+        if code == 402 && kind == STALE {
+            // 刚和 Team 同步过：新的名单还没发布到 Team 的服务器上。和没网一样，过一会儿就好
+            let team = &self.access.team_name;
+            return refuse("browser_cloud", format!("「{team}」启用的账号刚改过，新的名单还没发到这台设备：过一会儿再试"));
+        }
+        let why = match code {
+            402 if kind == "no_cloud" => "browser_no_cloud",
+            402 => "browser_quota",
+            413 => "browser_big",
+            _ => "browser_cloud",
+        };
+        refuse(why, said(code, &reply))
+    }
+
     /// 有哪几份，新的在前
     pub fn versions(&self, timeout: i64) -> R<Vec<Version>> {
         let a = &self.access;
         let (code, j) = commercial_post(&a.endpoint, &a.pins, &self.rel("versions"), Some(&a.id_key_path), &self.meta, timeout)?;
         if code != 200 {
-            let msg = j.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("查询云端备份版本失败（{}）", http(code)));
-            return refuse(if code == 402 { "browser_quota" } else { "browser_cloud" }, msg);
+            return refuse(if code == 402 { "browser_quota" } else { "browser_cloud" }, said(code, &j));
         }
         let list = j.list("versions").unwrap_or_default();
         Ok(list
@@ -140,51 +227,54 @@ impl Vault {
     }
 
     /// 取一份、解开，核对是不是这个账号的：（内容，密文多大）。version 空着是最新的
-    pub fn get(&self, email: &str, version: &str, timeout: i64) -> R<(Dict, u64)> {
-        let a = &self.access;
-        let meta = self.meta.copy();
+    pub fn get(&mut self, version: &str, timeout: i64) -> R<(Dict, u64)> {
+        let with = Dict::new();
         if !version.is_empty() {
-            meta.set("version", version);
+            with.set("version", version);
         }
-        let (code, body) =
-            commercial_raw("POST", &a.endpoint, &a.pins, &self.rel("get"), &a.id_key_path, &meta, Some(&[]), timeout)?;
+        let mut got = self.once("get", &with, &[], timeout)?;
+        if stale(&got) && self.catch_up()? {
+            got = self.once("get", &with, &[], timeout)?;
+        }
+        let (code, body) = got;
+        if code == 404 {
+            return refuse(
+                "browser_none",
+                format!("{} 的浏览器在云端还没有存过：在用过它的那台 Mac 上退出它的浏览器，就会自动存上去", name_now()),
+            );
+        }
         if code != 200 {
-            let msg = reply_of(&body).str("message").map(|s| s.to_string()).unwrap_or_else(|| match code {
-                404 => format!(
-                    "{} 在 Team「{}」云端还没有上传过浏览器备份（先在已登录的设备上运行 cca browser push）",
-                    name_now(),
-                    a.team_name
-                ),
-                _ => format!("云端拉取失败（{}）", http(code)),
-            });
-            let err_code = match code {
-                404 => "browser_none",
-                402 => "browser_quota",
-                _ => "browser_cloud",
-            };
-            return refuse(err_code, msg);
+            return self.failed(code, &body);
         }
-        let d = open_payload_bytes(&body, b"", "云端加密备份")?;
+        let open = || open_payload_bytes(&body, b"", "云端加密备份");
+        let d = match caught_these(&["browser_team_key"], open)? {
+            Ok(d) => d,
+            Err(_) if self.catch_up()? => open()?,
+            Err((code, _)) => {
+                return refuse(&code, "管理员给这个账号换过云端的密钥，这一份是用另一把加密的，打不开");
+            }
+        };
         let tool = d.str("tool").unwrap_or_default();
         if &*tool != t().name {
             return refuse("browser_mismatch", format!("云端的这一份是 {tool} 账号的，不是 {} 账号的", t().label));
         }
         let theirs = d.str("email").unwrap_or_default().to_lowercase();
-        if email.is_empty() || theirs != email.to_lowercase() {
+        if self.email.is_empty() || theirs != self.email.to_lowercase() {
             return refuse("browser_mismatch", format!("云端的这一份是 {theirs} 的，不是 {} 的", name_now()));
         }
         Ok((d, body.len() as u64))
     }
 
     /// 加密
-    pub fn seal(&self, payload: Dict) -> R<Vec<u8>> {
+    fn seal(&self, payload: &Dict) -> R<Vec<u8>> {
         let a = &self.access;
         let Some(k_bytes) = crate::py::hash::from_hex(&a.key_hex).filter(|b| b.len() == 32) else {
             return refuse("browser_team_key", "这台设备拿到的密钥不对：先运行 cca team sync 同步一次");
         };
         let mut k32 = [0u8; 32];
         k32.copy_from_slice(&k_bytes);
-        let sealed = pack::seal_team(&a.tid, &a.pid, a.key_epoch, &k32, json::dumps(&V::Dict(payload), json::LINE).as_bytes())?;
+        let plain = json::dumps(&V::Dict(payload.clone()), json::LINE);
+        let sealed = pack::seal_team(&a.tid, &a.pid, a.key_epoch, &k32, plain.as_bytes())?;
         if let Some(g) = a.grant.as_ref().filter(|g| (sealed.len() as i64) > g.vault_max_bytes) {
             return refuse(
                 "browser_big",
@@ -198,32 +288,30 @@ impl Vault {
         Ok(sealed)
     }
 
-    /// 存上去，返回它的编号；别的设备抢先存了一份的（`Put::expect`）是 None
-    pub fn put(&self, sealed: &[u8], how: Put) -> R<Option<String>> {
-        let a = &self.access;
-        let meta = self.meta.copy();
+    /// 加密好存上去：（它的编号，加密以后多大）；别的设备抢先存了一份的（`Put::expect`）是 None
+    pub fn put(&mut self, payload: &Dict, how: Put) -> R<Option<(String, u64)>> {
+        let with = Dict::new();
         if let Some(head) = how.expect {
-            meta.set("expect", head);
+            with.set("expect", head);
         }
         if how.auto {
-            meta.set("auto", true);
+            with.set("auto", true);
         }
-        let (code, body) = commercial_raw("POST", &a.endpoint, &a.pins, &self.rel("put"), &a.id_key_path, &meta, Some(sealed), 45)?;
+        let mut sealed = self.seal(payload)?;
+        let mut got = self.once("put", &with, &sealed, 45)?;
+        if stale(&got) && self.catch_up()? {
+            sealed = self.seal(payload)?; // 同步到的里面也许连密钥都是新的
+            got = self.once("put", &with, &sealed, 45)?;
+        }
+        let (code, body) = got;
         let reply = reply_of(&body);
-        let said = reply.str("error").map(|s| s.to_string()).unwrap_or_default();
         match code {
-            200 => Ok(Some(reply.str("version").map(|s| s.to_string()).unwrap_or_else(|| "latest".into()))),
-            409 if said == "moved" => Ok(None),
-            _ => {
-                let msg = reply.str("message").map(|s| s.to_string()).unwrap_or_else(|| format!("云端同步失败（{}）", http(code)));
-                let err_code = match code {
-                    402 if said == "no_cloud" => "browser_no_cloud",
-                    402 => "browser_quota",
-                    413 => "browser_big",
-                    _ => "browser_cloud",
-                };
-                refuse(err_code, msg)
+            200 => {
+                let rev = reply.str("version").map_or_else(|| "latest".to_string(), |s| s.to_string());
+                Ok(Some((rev, sealed.len() as u64)))
             }
+            409 if reply.str("error").as_deref() == Some("moved") => Ok(None),
+            _ => self.failed(code, &body),
         }
     }
 }
@@ -232,18 +320,24 @@ fn reply_of(body: &[u8]) -> Dict {
     std::str::from_utf8(body).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()).unwrap_or_default()
 }
 
-/// 没有原因的失败怎么说：0 是没连上
-fn http(code: i64) -> String {
-    if code == 0 {
-        "连不上".into()
-    } else {
-        format!("HTTP {code}")
+/// 网关说这台设备手里的名单（启用了哪些账号）旧了
+fn stale((code, body): &(i64, Vec<u8>)) -> bool {
+    *code == 402 && reply_of(body).str("error").as_deref() == Some(STALE)
+}
+
+/// 没成的给人看的原因：网关说了的照它说的，没说的照状态码（0 是没连上）
+fn said(code: i64, reply: &Dict) -> String {
+    match (reply.str("message"), reply.str("error").as_deref()) {
+        (Some(m), _) if !m.is_empty() => m.to_string(),
+        (_, Some("pin" | "cert" | "sign")) if code == 0 => gateway_fault(code, reply).1,
+        _ if code == 0 => "连不上云端".into(),
+        _ => format!("云端出错了（HTTP {code}）"),
     }
 }
 
 /// `cca browser push`：自己点的，不管云端有没有别的设备存的新的，存上去就是最新的一份
 pub fn push(key: &str, email: &str) -> R<()> {
-    let vault = Vault::open(email)?;
+    let mut vault = Vault::open(email)?;
     need_plan(&vault.access)?;
     // 自己点的这一份单独留着（备份）：只有建 Team 的设备存，成员、给了管理员身份的设备只同步（4.1.2 起，维护者 2026-12-21 定的）
     if !vault.access.creator {
@@ -258,9 +352,9 @@ pub fn push(key: &str, email: &str) -> R<()> {
     let sum = sync::sum_of(&live)?;
     let login = sync::logged_in(t().name, &payload);
     payload.set("used", sync::used_doc(key));
-    let sealed = vault.seal(payload)?;
-    let rev = vault.put(&sealed, Put::default())?.unwrap_or_else(|| "latest".into());
-    let size = sealed.len() as u64;
+    let Some((rev, size)) = vault.put(&payload, Put::default())? else {
+        return refuse("browser_cloud", "别的设备也在存，这次没存上：过一会儿再试");
+    };
     sync::record(
         key,
         &sync::Done { tid: &vault.access.tid, rev: &rev, at, cookies: n_cookies, size, pushed: true, sum: &sum, login },
@@ -271,7 +365,7 @@ pub fn push(key: &str, email: &str) -> R<()> {
 
 /// `cca browser pull`：自己点的，整份换上（硬件配置也跟着那一份）。换的是以前的一份时，这台从此以它为准：下次存上去就是最新的
 pub fn pull(key: &str, email: &str, version_sel: &str) -> R<()> {
-    let vault = Vault::open(email)?;
+    let mut vault = Vault::open(email)?;
     let _turn = sync::turn(&adir(key), sync::TURN_WAIT)?;
     let live = path::join(&adir(key), "chrome");
     need_closed(&live)?;
@@ -281,7 +375,7 @@ pub fn pull(key: &str, email: &str, version_sel: &str) -> R<()> {
         Ok(list) => list.first().map(|v| v.id.clone()).unwrap_or_default(),
         Err(_) => String::new(),
     };
-    let (d, size) = vault.get(email, if want.is_empty() { &head } else { want }, 45)?;
+    let (d, size) = vault.get(if want.is_empty() { &head } else { want }, 45)?;
     let from_dev = d.str("device").map(|s| s.to_string()).unwrap_or_default();
     let made = d.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
     let (set, expired, refused, auto) = put_in(key, &d, Fit::Whole("pull"))?;

@@ -419,7 +419,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     if (!b.used) return ManageResult.Refused("browser_empty", x.name + " 的浏览器还没打开过，没有要备份的")
                     val size = (b.backups.firstOrNull()?.size ?: 1_000_000L) + 12_288
                     tweaks.browserBackups.getOrPut(op.account) { mutableListOf() } += DemoBrowserBackup(nowEpoch(), size)
-                    return ManageResult.Done("备份好了 " + x.name + " 的浏览器资料（" + Texts.browserSize(size) + "）")
+                    return ManageResult.Done("在这台 Mac 上备份好了 " + x.name + " 的浏览器资料（" + Texts.browserSize(size) + "）")
                 }
                 is ManageOp.BrowserRestore -> {
                     // 和真的 cca 一样先问（用哪一天的哪一份换掉现在的，默认恢复），同意了才换：现在的先自动备份一份（恢复前自动备份）
@@ -544,9 +544,19 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         "备份好了 " + used.size + " 个账号的浏览器" + (if (cloud.isEmpty()) "" else "，" + cloud.size + " 个在云端也有了"),
                     )
                 }
-                ManageOp.BrowserSyncNow -> {
-                    // 和真的 cca 一样：存得了云端、开着自动同步的现在就和云端同步一遍，关着的不动；一个存得了的都没有回 browser_no_cloud
+                is ManageOp.BrowserSyncNow -> {
+                    // 和真的 cca 一样：存得了云端、开着自动同步的现在就和云端同步一遍，关着的不动；一个存得了的都没有回 browser_no_cloud。一个账号的说它做成了什么
                     val now = nowEpoch()
+                    val id = op.account
+                    if (id != null) {
+                        val x = statusOf(peer)?.accounts?.firstOrNull { it.id == id } ?: return ManageResult.Refused("no_account", "")
+                        val b = x.browser ?: return ManageResult.Refused("unsupported", "")
+                        val s = b.sync
+                            ?: return ManageResult.Refused("browser_no_cloud", x.name + " 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才和云端同步")
+                        if (!s.on) return ManageResult.Done(x.name + "：在这台 Mac 上关了自动同步，没动它")
+                        tweaks.browserClouds[id] = now
+                        return ManageResult.Done(x.name + "：存到云端了（12 条 Cookie，" + Texts.browserSize(b.backups.firstOrNull()?.size ?: 1_000_000L) + "）")
+                    }
                     val able = statusOf(peer)?.accounts.orEmpty().filter { it.browser?.sync != null }
                     if (able.isEmpty()) return ManageResult.Refused("browser_no_cloud", "没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才和云端同步")
                     val on = able.filter { it.browser?.sync?.on == true }

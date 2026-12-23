@@ -1036,6 +1036,8 @@ public struct HostStatus: Sendable, Equatable {
     /// 那台电脑能「全部同步」（宿主的 browser_now，cca 4.1.2 起：ManageOp.browserSyncNow），「全部备份」只备份它管的账号（AccountBrowser.backsUp）；
     /// 旧版的宿主不给是 false：只有「全部备份并同步」
     public let browserNow: Bool
+    /// 那台电脑能只同步一个账号的浏览器（宿主的 browser_now_one，cca 4.1.12 起：带着账号的 ManageOp.browserSyncNow）：有它才给「立即同步」
+    public let browserNowOne: Bool
     /// 这个配对所在的 Team 的代理中转（宿主的 relay，同 PROTOCOL 2.2 的 config.relay）：那台电脑用得着的每一边一项（Relay.swift）；Team 没定中转、
     /// 旧版的宿主不给是空的
     public let relays: [HostRelay]
@@ -1078,6 +1080,7 @@ public struct HostStatus: Sendable, Equatable {
         macs = HostMacs(json: j["browser_macs"])
         browserAll = jsonBool(j["browser_all"]) == true
         browserNow = jsonBool(j["browser_now"]) == true
+        browserNowOne = jsonBool(j["browser_now_one"]) == true
         relays = HostRelay.list(json: j["relay"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }

@@ -527,6 +527,7 @@ struct BrowserSection: View {
         case .browserRestore(let a, _, _)? where a == id: return Texts.browserRestoring
         case .browserConfig(let a, _, _)? where a == id: return Texts.browserSwitching
         case .browserPick(let a, _, _, _)? where a == id: return Texts.browserSwitching
+        case .browserSyncNow(let a)? where a == id: return Texts.browserSyncing
         default: return nil
         }
     }
@@ -552,7 +553,7 @@ private struct BrowserLine<Action: View>: View {
     }
 }
 
-/// 「更多」：备份、恢复到哪一份；和云端自动同步；指定机型和系统（另开一页选）、换回电脑自己原来的配置；跟不跟着自动更新内核；所有账号放在一起的那一页
+/// 「更多」：在电脑上备份、恢复到哪一份；立即和云端同步、自动同步；指定机型和系统（另开一页选）、换回电脑自己原来的配置；跟不跟着自动更新内核；所有账号放在一起的那一页
 /// （Mac App 的 BrowserMenu；导出、导入，自己挑云端的哪一份在电脑上做）。请不了时各项灰着，最上面一行说为什么
 struct BrowserMenu: View {
     @Environment(AppModel.self) private var model
@@ -570,8 +571,10 @@ struct BrowserMenu: View {
         Menu {
             if let blocked { Text(blocked) }
             Section {
-                Button { model.manage(.browserBackup(account: a.id), on: peer) } label: { Label("备份", systemImage: "externaldrive.badge.plus") }
-                    .disabled(!b.used)
+                Button { model.manage(.browserBackup(account: a.id), on: peer) } label: {
+                    Label { Text(Texts.browserBackupTitle); Text(Texts.browserBackupNote) } icon: { Image(systemName: "externaldrive.badge.plus") }
+                }
+                .disabled(!b.used)
                 if !b.backups.isEmpty {
                     Menu {
                         ForEach(b.backups) { bk in
@@ -585,12 +588,21 @@ struct BrowserMenu: View {
                 }
             }
             .disabled(blocked != nil)
-            if !inPage, let on = model.browserSyncOn(peer, a) {
-                // 拨一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
+            if let on = model.browserSyncOn(peer, a) {
                 Section {
-                    Toggle(isOn: Binding(get: { on }, set: { model.manage(.browserSync(account: a.id, on: $0), on: peer) })) {
-                        Text(Texts.browserSyncTitle)
-                        Text(Texts.browserSyncShort)
+                    // 每台电脑都有；那台电脑上还没用过的也能按：换上云端的那一份
+                    if model.status(peer)?.browserNowOne == true {
+                        Button { model.manage(.browserSyncNow(account: a.id), on: peer) } label: {
+                            Label(Texts.browserSyncOneTitle, systemImage: "arrow.triangle.2.circlepath.icloud")
+                        }
+                        .disabled(!on)
+                    }
+                    if !inPage {
+                        // 拨一下请电脑改（结果在底下的提示里说）；之后照下一轮账号的状态
+                        Toggle(isOn: Binding(get: { on }, set: { model.manage(.browserSync(account: a.id, on: $0), on: peer) })) {
+                            Text(Texts.browserSyncTitle)
+                            Text(Texts.browserSyncShort)
+                        }
                     }
                 }
                 .disabled(blocked != nil)
@@ -644,7 +656,7 @@ struct BrowserMenu: View {
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .disabled(working != nil)
-        .accessibilityHint(inPage ? "备份、恢复这个账号的浏览器" : "备份、恢复这个账号的浏览器，自动同步，指定机型和系统")
+        .accessibilityHint(inPage ? "备份、恢复、同步这个账号的浏览器" : "备份、恢复、同步这个账号的浏览器，指定机型和系统")
     }
 }
 

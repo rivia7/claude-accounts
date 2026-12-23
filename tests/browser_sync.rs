@@ -1,6 +1,6 @@
 //! 账号浏览器的自动同步（docs/dev/browser.md「自动同步」）：用完就存到云端、打开以前换上别的设备存的新一份、两台同时用了的以建 Team 的设备为准、
-//! 登录状态不因为它丢、网关出什么事都不挡着打开；在云端单独留一份（备份）只有建 Team 的设备做，别的设备只同步。真的授权网关、真的 Team 服务器、两台「Mac」，辅助程序当黑盒跑。怎么判断的随机试在
-//! `cmd/browser/sync.rs` 的单元测试里，命令和打开浏览器的那一路在回归的 10h。
+//! 登录状态不因为它丢、网关出什么事都不挡着打开；在云端单独留一份（备份）只有建 Team 的设备做，别的设备只同步；手里的 Team 配置旧了不耽误。真的授权
+//! 网关、真的 Team 服务器、两台「Mac」，辅助程序当黑盒跑。怎么判断的随机试在 `cmd/browser/sync.rs` 的单元测试里，命令和打开浏览器的那一路在回归的 10h。
 
 use crate::browser_data::{jar_values, lines, Mac, ALICE, BOB};
 use crate::browser_plans::{helper, join, key, new_team, plan, prepare, record, seen, serve, sync, Gateway};
@@ -31,11 +31,19 @@ pub const MODULE: Module = Module {
         case!(nothing_keeps_the_browser_from_opening).needs(MAC),
         case!(by_hand_and_switched_off).needs(MAC),
         case!(only_the_creators_device_backs_up).needs(MAC),
+        case!(an_old_list_does_not_stop_it),
+        case!(it_catches_up_with_the_team_by_itself),
+        case!(the_creators_mac_follows_another_admin).needs(MAC),
+        case!(a_new_key_is_picked_up_by_itself),
+        case!(a_new_device_waits_for_its_credentials),
     ],
 };
 
 /// 这几个读 `_gui state` 里账号的 browser（sync、backups）：账号浏览器只在 macOS 上有，Linux 上那里是 null
 const MAC: &[Need] = &[Need::MacOs];
+
+/// 设备手里的名单（启用了哪些账号）换过了就不认的网关：4.1.11 以前的都是这样（现在的再认一个星期）
+const STRICT: &[&str] = &["--roster-grace", "0"];
 
 /// 一个付费的 Team：管理员的 Mac 和成员的 Mac，都拿到了 bob
 struct Pair {
@@ -48,7 +56,12 @@ struct Pair {
 
 impl Pair {
     fn new(t: &mut Ctx) -> Pair {
-        let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
+        Pair::with(t, &[])
+    }
+
+    /// more：网关另外的参数
+    fn with(t: &mut Ctx, more: &[&str]) -> Pair {
+        let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, more);
         let (admin, member) = (gw.mac(t, "admin"), gw.mac(t, "member"));
         let team = new_team(&admin, "示例组", &[ALICE, BOB]);
         let srv = serve(t, &admin, &team);
@@ -66,6 +79,34 @@ impl Pair {
     fn vault(&self) -> PathBuf {
         let root = self.gw.dir.join("data/vault").join(&self.tid);
         std::fs::read_dir(&root).expect("存过").next().expect("有一个账号").expect("目录项").path()
+    }
+
+    /// by 这台（管理员的）给账号启用（add）、移出（rm）、换云端的密钥（rotate-key），发布到 Team 的服务器。别的设备还没同步
+    fn change(&self, by: &Mac, verb: &str, email: &str) {
+        lines(&helper(by, &["team-browser-profile", &self.tid, verb, &format!("claude:{email}")], ""));
+    }
+
+    /// 成员也成了管理员，两台都知道了
+    fn promote(&self) {
+        let member = record_dev(&self.member, &self.tid);
+        lines(&helper(&self.admin, &["team-admin", "add", &self.tid, &member], ""));
+        lines(&helper(&self.admin, &["team-devices", &self.tid], ""));
+        sync(&self.member, &self.tid);
+        sync(&self.admin, &self.tid);
+    }
+
+    fn team_dir(&self, m: &Mac) -> PathBuf {
+        m.sb.cca.join("teams").join(&self.tid)
+    }
+
+    /// 这台手里的是第几版配置
+    fn seq(&self, m: &Mac) -> i64 {
+        fsx::read_json(self.team_dir(m).join("doc.json"))["seq"].i64()
+    }
+
+    /// 存、取的时候自己同步过，账号表、路由器还没照新的一版改（bash 的 `team_bg_sync` 看它）
+    fn unsettled(&self, m: &Mac) -> bool {
+        self.team_dir(m).join("unsettled").exists()
     }
 
     /// 两台都和云端一样，里面是 tag
@@ -98,6 +139,17 @@ fn stored(out: &str) -> (String, String) {
 /// 打开以前的那一步：说了什么
 fn open(m: &Mac) -> String {
     sync_cmd(m, "open", &[])
+}
+
+/// 没赶上存的（每小时补的那一趟做的）里有没有 bob
+fn due(m: &Mac) -> bool {
+    lines(&helper(m, &["browser-sync", "due"], "")).contains(&format!("claude\t{}", key(m, BOB)))
+}
+
+/// 打开以前的那一步没换上：每次都说为什么，说的是用着这台上的
+fn left_alone(said: &str, why: &str) {
+    let line = said.lines().last().unwrap_or_default();
+    assert!(line.starts_with("kept\t") && line.contains(why) && line.contains("先用这台 Mac 上的"), "{why}：{said}");
 }
 
 /// 登录着的 Cookie，内容是 tag
@@ -369,7 +421,8 @@ fn a_login_is_never_lost_to_it(t: &mut Ctx) {
     fsx::remove_tree(&p.member.live(BOB));
     std::fs::remove_file(p.member.acc("claude", BOB).join("browser.json")).expect("记录");
     p.member.in_front(50, 502);
-    assert!(open(&p.member).is_empty());
+    let said = open(&p.member);
+    assert!(said.starts_with("kept\t没问到") && said.contains("打开是没登录的"), "{said}");
     p.member.in_front(0, 502);
     prepare(&p.member, BOB);
     wrote(&p.member, &out);
@@ -665,29 +718,32 @@ fn nothing_keeps_the_browser_from_opening(t: &mut Ctx) {
     assert_eq!(store(&p.admin).0, "saved");
     // 网关那边坏了：照样打开，过一会儿再问；存不上的记着，以后补
     p.member.in_front(50, 502);
-    assert!(open(&p.member).is_empty() && holds(&p.member) == "base");
+    left_alone(&open(&p.member), "没问到云端有没有新的一份（");
+    assert_eq!(holds(&p.member), "base");
     let asked = p.member.misdirected();
     assert!(asked.parse::<i64>().is_ok_and(|n| n < 50), "问过一次：{asked}");
-    open(&p.member);
+    left_alone(&open(&p.member), "刚才没问到");
     assert_eq!(p.member.misdirected(), asked, "五分钟里不再问，不用每次打开都等");
     sync_cmd(&p.member, "open", &["hand"]);
     assert_ne!(p.member.misdirected(), asked, "自己点的照样问");
     visit(&p.member, "offline");
     let (code, why) = store(&p.member);
     assert!(code == "browser_cloud" && note(&p.member) == "browser_cloud", "{code}：{why}");
-    let due = |m: &Mac| lines(&helper(m, &["browser-sync", "due"], ""));
-    assert_eq!(due(&p.member), [format!("claude\t{}", key(&p.member, BOB))]);
+    assert!(due(&p.member));
     p.member.in_front(0, 502);
     assert_eq!(store(&p.member).0, "saved", "成员是后来用的");
-    assert!(due(&p.member).is_empty());
+    assert!(!due(&p.member));
 
-    // 云端最新的那一份坏了、解不开：说一句，用这台的；同一份不再下载一遍。别的设备存了新的就接着换
+    // 云端最新的那一份坏了、解不开：说一句，用这台的；同一份不再下载一遍，还是每次都说。别的设备存了新的就接着换
     let head = p.index()[0]["version"].str().to_string();
     let file = ccab(&p.vault(), &head);
     fsx::write(&file, "not a backup");
-    let said = open(&p.admin);
-    assert!(said.contains("没换上") && holds(&p.admin) == "new", "{said}");
-    assert!(open(&p.admin).is_empty(), "记着它打不开");
+    left_alone(&open(&p.admin), "云端有新的一份，没换上（");
+    assert_eq!(holds(&p.admin), "new");
+    p.admin.in_front_of(50, 502, "/get");
+    left_alone(&open(&p.admin), "没换上（云端加密备份 不是");
+    assert_eq!(p.admin.misdirected(), "50", "记着它打不开");
+    p.admin.in_front(0, 502);
     visit(&p.member, "good");
     assert_eq!(store(&p.member).0, "saved");
     assert!(open(&p.admin).contains("换上了云端的新一份"));
@@ -716,7 +772,8 @@ fn by_hand_and_switched_off(t: &mut Ctx) {
     let rows = |m: &Mac, what: &[&str]| lines(&helper(m, &[&["browser-sync"], what].concat(), ""));
     let bob = key(&p.member, BOB);
     assert_eq!(sync_cmd(&p.admin, "store", &["hand"]).split('\t').next(), Some("off"), "一键备份也不碰它的云端");
-    assert_eq!(sync_cmd(&p.admin, "store", &["now"]).split('\t').next(), Some("off"), "一键同步也是");
+    let (code, why) = stored(&sync_cmd(&p.admin, "store", &["now"]));
+    assert!(code == "off" && why.contains("关了自动同步"), "一键同步也是：{code}：{why}");
     assert!(rows(&p.member, &["able"]) == [format!("claude\t{bob}")] && rows(&p.member, &["used"]) == [format!("claude\t{bob}")]);
     assert_eq!(rows(&p.admin, &["able"]).len(), 2, "alice 没用过，也能开关");
     let only = format!("claude:{}", key(&p.admin, ALICE));
@@ -741,6 +798,8 @@ fn by_hand_and_switched_off(t: &mut Ctx) {
     let k = key(&p.admin, ALICE);
     let one = |what: &[&str]| lines(&helper(&p.admin, &[&["browser-sync"], what].concat(), "")).join("\n");
     assert_eq!(one(&["auto", &k]), "on", "alice 也启用了");
+    let said = one(&["store", &k, "now"]);
+    assert!(said.starts_with("unused\t") && said.contains("还没用过"), "没用过的不说「已经是最新的」：{said}");
     // 给了名额、还没用独立浏览器打开过的：登录状态还是 Google Chrome 存的。后台不去起它来读，说清楚打开一次就好，也不一遍遍试
     let alice = p.admin.live(ALICE);
     fsx::write(alice.join("Default/Cookies"), "Google Chrome 存的");
@@ -753,7 +812,7 @@ fn by_hand_and_switched_off(t: &mut Ctx) {
     assert_eq!(prepare(&p.admin, ALICE).code, 0, "打开一次：照旧搬、搬不了的说清楚");
     let carol = key(&p.admin, "carol@example.com");
     assert_eq!((one(&["auto", &carol]).as_str(), one(&["open", &carol]).as_str()), ("none", ""));
-    assert!(one(&["store", &carol]).starts_with("off\t"));
+    assert_eq!(one(&["store", &carol]), "off\t没有云端备份");
     assert!(seen(&p.admin, "carol@example.com")["browser"]["sync"].is_null());
     let list = one(&["list"]);
     for want in ["Claude", "macOS", "自动同步开着", "没有装 Google Chrome", "这台 Mac 上没有备份"] {
@@ -799,4 +858,176 @@ fn only_the_creators_device_backs_up(t: &mut Ctx) {
     visit(&p.admin, "admin-1");
     assert_eq!(stored(&sync_cmd(&p.admin, "store", &["hand"])).0, "saved");
     assert!(!p.index()[0]["auto"].bool(), "单独留着的");
+}
+
+/// 别的管理员刚启用、移出了哪个账号，没和 Team 同步过的设备手里的名单就是旧的：网关照自己记着的看，不因为它旧就不收（4.1.12 起。以前要等这台同步过，
+/// 存不上的还要再等一天才试）
+fn an_old_list_does_not_stop_it(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    let had = p.seq(&p.member);
+    p.change(&p.admin, "rm", ALICE);
+    visit(&p.member, "member-1");
+    assert_eq!(store(&p.member).0, "saved");
+    visit(&p.admin, "admin-1");
+    assert_eq!(store(&p.admin).0, "saved");
+    p.change(&p.admin, "add", ALICE);
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!((holds(&p.member).as_str(), p.seq(&p.member), p.unsettled(&p.member)), ("admin-1", had, false), "不用为它同步");
+
+    // 这台的账号刚被移出去：它还不知道，照网关记着的，存不上新的。名额的事，Team 的配置没变以前不一遍遍试
+    p.change(&p.admin, "rm", BOB);
+    visit(&p.member, "member-2");
+    let (code, why) = store(&p.member);
+    assert!(code == "browser_quota" && why.contains("还没有给这个账号启用"), "{code}：{why}");
+    assert!(!due(&p.member));
+    // 又启用了：同步到新的一版，补的那一趟就再存，不等一天
+    p.change(&p.admin, "add", BOB);
+    assert!(!due(&p.member), "还没同步");
+    sync(&p.member, &p.tid);
+    assert!(due(&p.member));
+    assert_eq!(store(&p.member).0, "saved");
+    // 移出去了，以前存的还取得回来
+    p.change(&p.admin, "rm", BOB);
+    lines(&p.member.run(&["pull", &key(&p.member, BOB), "latest"], ""));
+    assert_eq!(holds(&p.member), "member-2");
+}
+
+/// 还不认旧名单的网关（线上的更新以前、手里的旧了一个多星期）：自己和 Team 同步一次再送，不用谁去运行什么
+fn it_catches_up_with_the_team_by_itself(t: &mut Ctx) {
+    let mut p = Pair::with(t, STRICT);
+    p.both_have("base");
+    let mut had = p.seq(&p.member);
+    let mut newer = |p: &Pair| {
+        let seq = p.seq(&p.member);
+        std::mem::replace(&mut had, seq) < seq
+    };
+    // 存、打开以前换上、自己点着取回
+    p.change(&p.admin, "rm", ALICE);
+    visit(&p.member, "member-1");
+    assert!(!newer(&p) && !p.unsettled(&p.member));
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(newer(&p) && p.unsettled(&p.member), "同步过了；账号表、路由器留给后台的那一趟照它改");
+    visit(&p.admin, "admin-1");
+    assert_eq!(store(&p.admin).0, "saved");
+    p.change(&p.admin, "add", ALICE);
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert!(newer(&p) && holds(&p.member) == "admin-1");
+    p.change(&p.admin, "rm", ALICE);
+    lines(&p.member.run(&["pull", &key(&p.member, BOB), "latest"], ""));
+    assert!(newer(&p));
+
+    // Team 的服务器连不上，同步不了：说清楚，等会儿再试（不当成名额不够，等一天）
+    visit(&p.admin, "admin-2");
+    assert_eq!(store(&p.admin).0, "saved");
+    p.change(&p.admin, "add", ALICE);
+    p.member.in_front_of(50, 502, "/v1/team_get");
+    left_alone(&open(&p.member), "没换上（要先和「示例组」同步，没同步成");
+    visit(&p.member, "member-2");
+    let (code, why) = store(&p.member);
+    assert!(code == "browser_cloud" && why.contains("没同步成"), "{code}：{why}");
+    assert!(due(&p.member) && !newer(&p));
+    p.member.in_front(0, 502);
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(newer(&p) && !due(&p.member));
+
+    // 网关那边换了，没发到 Team 的服务器（管理员那台发布时断了）：同步也没有新的，一样等会儿再试
+    p.admin.in_front_of(5, 503, "/v1/team_put");
+    let r = helper(&p.admin, &["team-browser-profile", &p.tid, "rm", &format!("claude:{ALICE}")], "");
+    assert!(r.code != 0 && p.admin.misdirected() != "5", "{r:?}");
+    p.admin.in_front(0, 503);
+    visit(&p.member, "member-3");
+    let (code, why) = store(&p.member);
+    assert!(code == "browser_cloud" && why.contains("还没发到这台设备"), "{code}：{why}");
+    assert!(due(&p.member) && !newer(&p));
+    lines(&helper(&p.admin, &["team-browser-profile", &p.tid, "sync"], ""));
+    assert_eq!(store(&p.member).0, "saved");
+
+    // 这台的账号被移出去了、这台被移出 Team 了：说的是这个，以后也不再试
+    p.change(&p.admin, "rm", BOB);
+    visit(&p.member, "member-4");
+    let (code, why) = store(&p.member);
+    assert!(code == "browser_quota" && why.contains("还没有给"), "{code}：{why}");
+    assert!(!due(&p.member));
+    p.change(&p.admin, "add", BOB);
+    sync(&p.member, &p.tid);
+    let member = record_dev(&p.member, &p.tid);
+    lines(&helper(&p.admin, &["team-revoke", "apply", &p.tid, &member], ""));
+    p.change(&p.admin, "add", ALICE);
+    let (code, why) = stored(&sync_cmd(&p.member, "store", &["now"]));
+    assert!(code == "browser_cloud" && why.contains("被「示例组」的管理员移除了"), "{code}：{why}");
+    assert_eq!(store(&p.member), ("off".to_string(), "没有云端备份".to_string()));
+}
+
+/// 别的管理员改了名单：建 Team 的那台同步以后照新的来，不拿自己记着的旧的（`admin.json`）盖掉它。它自己改的照旧马上算数
+fn the_creators_mac_follows_another_admin(t: &mut Ctx) {
+    let p = Pair::with(t, STRICT);
+    p.both_have("base");
+    p.promote();
+    let alice = || seen(&p.admin, ALICE)["browser"]["cloud"].as_str().unwrap_or("-").to_string();
+    assert_eq!(alice(), "save");
+    p.change(&p.member, "rm", ALICE);
+    assert_eq!(alice(), "save", "还没同步");
+    visit(&p.admin, "admin-1");
+    assert_eq!(store(&p.admin).0, "saved", "存的时候自己同步");
+    assert_eq!(alice(), "-", "照另一位管理员改的");
+    p.change(&p.member, "add", ALICE);
+    lines(&p.admin.run(&["push", &key(&p.admin, BOB)], ""));
+    assert_eq!(alice(), "save");
+    p.change(&p.member, "rm", ALICE);
+    sync(&p.admin, &p.tid);
+    assert_eq!(alice(), "-");
+    p.change(&p.admin, "add", ALICE);
+    assert_eq!(alice(), "save", "自己改的");
+}
+
+/// 给账号换了云端的密钥，没同步过的设备取下来解不开：自己和 Team 同步，换上新的密钥再解。真打不开的（用旧密钥存的）每次都说，不一遍遍下载
+fn a_new_key_is_picked_up_by_itself(t: &mut Ctx) {
+    let mut p = Pair::new(t);
+    p.both_have("base");
+    p.change(&p.admin, "rotate-key", BOB);
+    visit(&p.admin, "key-2");
+    assert_eq!(store(&p.admin).0, "saved");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert!(holds(&p.member) == "key-2" && p.unsettled(&p.member));
+
+    // 同步不了：没换上，下次打开再试
+    p.change(&p.admin, "rotate-key", BOB);
+    visit(&p.admin, "key-3");
+    assert_eq!(store(&p.admin).0, "saved");
+    p.member.in_front_of(50, 502, "/v1/team_get");
+    left_alone(&open(&p.member), "没同步成");
+    p.member.in_front(0, 502);
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "key-3");
+
+    // 又换了，成员还没同步就用旧的密钥存了一份：管理员那台打不开，说清楚为什么；用新的存了就换得上
+    p.change(&p.admin, "rotate-key", BOB);
+    visit(&p.member, "old-key");
+    assert_eq!(store(&p.member).0, "saved");
+    left_alone(&open(&p.admin), "没换上（管理员给这个账号换过云端的密钥");
+    p.admin.in_front_of(50, 502, "/get");
+    left_alone(&open(&p.admin), "没换上（管理员给这个账号换过云端的密钥");
+    assert_eq!((p.admin.misdirected().as_str(), holds(&p.admin).as_str()), ("50", "key-3"), "不再下载一遍");
+    p.admin.in_front(0, 502);
+    sync(&p.member, &p.tid);
+    visit(&p.member, "new-key");
+    assert_eq!(store(&p.member).0, "saved");
+    assert!(open(&p.admin).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.admin), "new-key");
+}
+
+/// 刚加入的设备还没有凭证（管理员的设备对一遍设备时才发）：说清楚要谁做什么。发了以后不用在这台上同步，用到的时候自己去取
+fn a_new_device_waits_for_its_credentials(t: &mut Ctx) {
+    let p = Pair::new(t);
+    visit(&p.admin, "base");
+    assert_eq!(store(&p.admin).0, "saved");
+    let third = p.gw.mac(t, "third");
+    let invite = lines(&helper(&p.admin, &["team-invite", &p.tid, "third-mac", "--accounts", &format!("claude:{BOB}")], ""));
+    lines(&helper(&third, &["team-join", "--name", "third-mac"], &format!("{}\n", invite[0])));
+    let said = open(&third);
+    assert!(said.starts_with("kept\t没问到") && said.contains("凭证还没发下来") && said.contains("cca team devices"), "{said}");
+    lines(&helper(&p.admin, &["team-devices", &p.tid], ""));
+    assert!(sync_cmd(&third, "open", &["hand"]).contains("换上了云端的新一份"));
+    assert!(holds(&third) == "base" && p.unsettled(&third));
 }

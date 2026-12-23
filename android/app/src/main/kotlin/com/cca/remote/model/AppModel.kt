@@ -1340,6 +1340,7 @@ class AppModel(
             is ManageOp.BrowserPick -> op.account
             is ManageOp.BrowserKernel -> op.account
             is ManageOp.BrowserSync -> op.account
+            is ManageOp.BrowserSyncNow -> op.account
             is ManageOp.Reviewer -> op.account
             is ManageOp.ReviewerKnob -> op.account
             else -> null

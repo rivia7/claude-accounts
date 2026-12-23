@@ -2357,6 +2357,8 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             d.set("browser_all", true);
             // 「全部同步」和「全部备份」分开（ops.rs 的 BrowserSyncNow，4.1.2 起）：没有它的旧电脑只有「全部备份并同步」
             d.set("browser_now", true);
+            // 一个账号的「立即同步」（带着账号的 BrowserSyncNow，4.1.12 起）：以前的电脑不看带没带账号，一律一起同步，没有它的手机不给这一项
+            d.set("browser_now_one", true);
         }
     }
     if fit.n < accts.len() {
@@ -3307,11 +3309,13 @@ mod tests {
             "整机一份，不在少放的先后里：别长得太多（{} 字节，压过的 {packed}）",
             text.len()
         );
-        // 一键备份、一起开关自动同步：能管理的手机，有账号带着浏览器的才说
-        let all = |manage: bool, accts: &[&Acct]| {
-            doc_for(&P, accts, &Ctx { manage, ..cx(None) }, full(4)).get("browser_all").and_then(|v| v.as_bool())
-        };
-        assert_eq!((all(true, &refs), all(true, &refs[1..2]), all(false, &refs)), (Some(true), None, None));
+        // 一键备份、一起开关自动同步、现在就同步（一起的、一个账号的）：能管理的手机，有账号带着浏览器的才说
+        for flag in ["browser_all", "browser_now", "browser_now_one"] {
+            let said = |manage: bool, accts: &[&Acct]| {
+                doc_for(&P, accts, &Ctx { manage, ..cx(None) }, full(4)).get(flag).and_then(|v| v.as_bool())
+            };
+            assert_eq!((said(true, &refs), said(true, &refs[1..2]), said(false, &refs)), (Some(true), None, None), "{flag}");
+        }
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {

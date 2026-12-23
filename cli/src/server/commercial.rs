@@ -4,6 +4,7 @@
 //! - 免费版不用注册：`POST /v1/team/activate` 用 Team 的密钥登记，一个 IP 一天只给开这么多个新的（`--free-per-ip`）。付费的用激活码
 //!   （`--codes-file`，`/v1/billing/redeem`），或者维护者直签（`--owner-pubkey`，`/v1/billing/owner-*`：60 秒有效、用一次就销毁的随机挑战，两层签名）。
 //! - 启用了哪些账号记成匿名的 pid（名册）：个数照套餐；免费版移出的名额过 `--swap-cooldown` 秒才空出来。设备都不限。
+//!   云端备份存得上谁的照账本里最新的那一份；设备手里的是换下来的，`--roster-grace` 秒里都认。
 //! - 没有邮箱、没有账号名、没有密钥；云端备份是端到端加密的 `CCAB` 密文，网关解不开。
 //! - 浏览器的授权（`POST /v1/browser/license`）：给启用着的账号的一份配置签一小份，CCA-Chromium 打开以前自己验，以后不用联网。一个名额 30 天里
 //!   最多给 5 份新的配置。安装包的清单里写着 `"license": 1` 的要 cca 写得出这一版授权，写不出的回 426。
@@ -74,14 +75,16 @@ const GRANT_FREE_TTL: i64 = 365 * 86400;
 const CODE_TTL: i64 = 365 * 86400;
 /// 一个 IP 一天最多开几个新的免费 Team
 const FREE_PER_IP: u32 = 50;
+/// 换下来的名册，设备手里还有的再认多久（[`ledger::Roster::takes`]）：关了几天的电脑，打开就取得回来、存得上
+const ROSTER_GRACE: i64 = 7 * 86400;
 const DEFAULT_LISTEN: &str = "0.0.0.0:18470";
 
 const USAGE: &str = "usage: cca-core commercial-server [-h] [--cert CERT] [--key KEY] [--behind-proxy] [--print-pin] \
 [--signing-key FILE] [--print-pubkey] [--owner-pubkey PUBKEY_OR_FILE] [--data-dir DIR] [--listen ADDR:PORT] \
 [--public-url URL] [--kernel-dir DIR] [--r2-endpoint HOST[:PORT]] [--r2-bucket BUCKET] [--vault-bucket BUCKET] \
 [--r2-access-key-file FILE] [--r2-secret-key-file FILE] [--r2-ca-cert FILE] [--codes-file FILE] [--free-per-ip N] \
-[--swap-cooldown SECS] [--stripe-key-file FILE] [--stripe-test] [--stripe-endpoint URL] [--stripe-ca-cert FILE] \
-[--pay-every SECS] [--site-file FILE] [--port-file FILE]";
+[--swap-cooldown SECS] [--roster-grace SECS] [--stripe-key-file FILE] [--stripe-test] [--stripe-endpoint URL] \
+[--stripe-ca-cert FILE] [--pay-every SECS] [--site-file FILE] [--port-file FILE]";
 
 #[derive(Clone, Debug)]
 struct Args {
@@ -106,6 +109,8 @@ struct Args {
     codes_file: Option<String>,
     free_per_ip: u32,
     swap_cooldown: i64,
+    /// 换下来的名册再认多少秒；0 是换了就不认
+    roster_grace: i64,
     /// Stripe 的密钥在哪个文件里（没给就没有在线付款）
     stripe_key_file: Option<String>,
     stripe_test: bool,
@@ -141,6 +146,7 @@ impl Default for Args {
             codes_file: None,
             free_per_ip: FREE_PER_IP,
             swap_cooldown: FREE_SWAP_COOLDOWN_SECS,
+            roster_grace: ROSTER_GRACE,
             stripe_key_file: None,
             stripe_test: false,
             stripe_endpoint: pay::STRIPE.into(),
@@ -189,6 +195,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
             | "--otp-log"
             | "--free-per-ip"
             | "--swap-cooldown"
+            | "--roster-grace"
             | "--stripe-key-file"
             | "--stripe-endpoint"
             | "--stripe-ca-cert"
@@ -221,12 +228,17 @@ fn parse_args(argv: &[String]) -> Result<Args, Stop> {
                         a.free_per_ip =
                             val.parse::<u32>().map_err(|_| Stop::Usage(format!("--free-per-ip 要是不小于 0 的整数：{val}")))?;
                     }
-                    "--swap-cooldown" => {
-                        a.swap_cooldown = val
+                    "--swap-cooldown" | "--roster-grace" => {
+                        let secs = val
                             .parse::<i64>()
                             .ok()
                             .filter(|&n| (0..=365 * 86400).contains(&n))
-                            .ok_or_else(|| Stop::Usage(format!("--swap-cooldown 要是非负秒数：{val}")))?;
+                            .ok_or_else(|| Stop::Usage(format!("{name} 要是非负秒数：{val}")))?;
+                        if name == "--roster-grace" {
+                            a.roster_grace = secs;
+                        } else {
+                            a.swap_cooldown = secs;
+                        }
                     }
                     "--stripe-key-file" => a.stripe_key_file = Some(val).filter(|s| !s.is_empty()),
                     "--stripe-endpoint" => a.stripe_endpoint = val,
@@ -767,6 +779,7 @@ struct Server {
     site: Option<site::Site>,
     free_per_ip: u32,
     swap_cooldown: i64,
+    roster_grace: i64,
     state: Mutex<CommercialState>,
     ip_buckets: Mutex<HashMap<String, (f64, f64)>>,
     active: AtomicUsize,
@@ -1259,8 +1272,7 @@ impl Server {
             rec.cooling = cooling;
         }
 
-        rec.rev = rec.rev.saturating_add(1).max(1);
-        rec.pids = wanted.clone();
+        rec.replace(wanted.clone(), now_s, self.roster_grace);
         let next_rev = rec.rev;
         // 签的不比手里那份凭证给的多（到期、换小以前启用的）：不然客户端验不过
         let listed = wanted.get(..grant.effective_max_profiles()).unwrap_or(&wanted);
@@ -1544,7 +1556,8 @@ impl Server {
     }
 
     /// 云端备份的上传（write）、取回：认 Team、认设备、认这一次的签名。套餐（付费的才有云端）、名额只管上传——换成免费版、到期、移出去以后，
-    /// 以前存的还取得回来；名册要是最新的（移出 Team 的设备拿不到新的那一份）。给现在这一档的配额
+    /// 以前存的还取得回来。存得上谁的照账本里最新的名册，不照设备手里的那一份：别的管理员刚启用、移出一个账号，它要等下次和 Team 同步才换。
+    /// 它手里的旧得太久了还是不认（`--roster-grace`）。给现在这一档的配额
     fn vault_auth(
         &self,
         req: &Request,
@@ -1582,9 +1595,6 @@ impl Server {
         else {
             return Err((403, "bad_roster", "启用的名单不是这里签的".into()));
         };
-        if write && !roster.contains(pid) {
-            return Err((402, "profile_limit", "还没有给这个账号启用独立浏览器：启用了才能存到云端".into()));
-        }
         let admins = meta.dict("admins").and_then(|a| verify_admins_pure(&grant.root, tid, &a));
         let Some(seat) = meta
             .dict("seat")
@@ -1613,18 +1623,24 @@ impl Server {
         }
         // 账本比手里的旧（从备份恢复的）、没有记着的：照手里签过名的那一份
         let pids = match st.ledger.roster(tid) {
-            Some(rec) if rec.rev > roster.rev => {
+            Some(rec) if !rec.takes(roster.rev, now_s, self.roster_grace) => {
                 return Err((402, "stale_roster", "这台设备手里的名单是旧的：先运行 cca team sync 同步一次".into()));
             }
-            Some(rec) if rec.rev == roster.rev => &rec.pids,
+            Some(rec) if rec.rev >= roster.rev => &rec.pids,
             _ => &roster.pids,
         };
-        if write && pids.iter().position(|x| x == pid).is_none_or(|i| i >= at.profiles()) {
-            let why =
-                format!("{} 只给最先启用的 {} 个账号存到云端（以前存的还取得回来）：续上、升级以后再存", at.label(), at.profiles());
-            return Err((402, "profile_limit", why));
+        match pids.iter().position(|x| x == pid) {
+            None if write => Err((402, "profile_limit", "还没有给这个账号启用独立浏览器：启用了才能存到云端".into())),
+            Some(i) if write && i >= at.profiles() => {
+                let (plan, n) = (at.label(), at.profiles());
+                Err((
+                    402,
+                    "profile_limit",
+                    format!("{plan} 只给最先启用的 {n} 个账号存到云端（以前存的还取得回来）：续上、升级以后再存"),
+                ))
+            }
+            _ => Ok((at.quota(), seat, meta)),
         }
-        Ok((at.quota(), seat, meta))
     }
 
     fn vault_slot_dir(&self, tid: &str, pid: &str) -> String {
@@ -2116,6 +2132,7 @@ pub fn cmd_commercial_server(argv: &[String]) -> R<()> {
         site,
         free_per_ip: a.free_per_ip,
         swap_cooldown: a.swap_cooldown,
+        roster_grace: a.roster_grace,
         state: Mutex::new(CommercialState { ledger, ..CommercialState::default() }),
         ip_buckets: Mutex::new(HashMap::new()),
         active: AtomicUsize::new(0),

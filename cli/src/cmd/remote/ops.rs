@@ -197,8 +197,9 @@ enum Op {
     /// 一键备份（`cca browser backup --all 工具:账号…`，4.1.1 起）：这台手机看得到的账号里这台电脑备份的（不是 Team 给的、给它的 Team 是这台建的，
     /// 4.1.2 起），用过浏览器的都备份，有云端备份的也存一份到云端。不用同意
     BrowserBackupAll,
-    /// 现在就和云端同步一遍（`cca browser sync now --all 工具:账号…`，4.1.2 起）：这台手机看得到的账号，存得了云端、开着自动同步的。不用同意
-    BrowserSyncNow,
+    /// 现在就和云端同步一遍（`cca [codex|agy] browser sync now 账号`、`cca browser sync now --all 工具:账号…`，4.1.2 起）：存得了云端、开着自动同步的，不用
+    /// 同意。None 是这台手机看得到的一起；只同步一个的 4.1.12 起才认（以前的不看带没带账号，一律一起同步：手机照账号的状态的 `browser_now_one` 发）
+    BrowserSyncNow { account: Option<String> },
     /// 代理中转（`cca relay use|prefer|speedtest|ip|test … --team 这个配对的 Team`）：路由器上的还是内置代理的、做什么
     Relay { place: Place, how: Relay },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
@@ -350,7 +351,7 @@ impl Op {
             "browser_kernel" => Op::BrowserKernel { account: account()??, on: d.get("on")?.as_bool()? },
             "browser_sync" => Op::BrowserSync { account: account()?, on: d.get("on")?.as_bool()? },
             "browser_backup_all" => Op::BrowserBackupAll,
-            "browser_sync_now" => Op::BrowserSyncNow,
+            "browser_sync_now" => Op::BrowserSyncNow { account: account()? },
             how @ ("relay" | "relay_prefer" | "relay_speed" | "relay_ip" | "relay_test") => {
                 let place = Place::of(val("w")?.as_str()?)?;
                 // 是不是这个 Team 的中转照现在的配置看（plan）
@@ -449,7 +450,8 @@ impl Op {
             Op::BrowserSync { on: true, .. } => "浏览器和云端自动同步：打开",
             Op::BrowserSync { on: false, .. } => "浏览器和云端自动同步：关掉",
             Op::BrowserBackupAll => "备份所有账号的浏览器",
-            Op::BrowserSyncNow => "所有账号的浏览器和云端同步",
+            Op::BrowserSyncNow { account: Some(_) } => "浏览器和云端同步",
+            Op::BrowserSyncNow { account: None } => "所有账号的浏览器和云端同步",
             Op::Relay { how: Relay::Use(_), .. } => "换代理中转",
             Op::Relay { how: Relay::Prefer, .. } => "换优先用哪个 Team 的中转",
             Op::Relay { how: Relay::Speed(_), .. } => "给代理中转测速",
@@ -464,7 +466,7 @@ impl Op {
     /// 等它跑完最多几秒
     fn wait(&self) -> f64 {
         match self {
-            Op::Relay { how: Relay::Speed(_) | Relay::Test, .. } | Op::BrowserBackupAll | Op::BrowserSyncNow => WAIT_TEST,
+            Op::Relay { how: Relay::Speed(_) | Relay::Test, .. } | Op::BrowserBackupAll | Op::BrowserSyncNow { .. } => WAIT_TEST,
             _ => WAIT,
         }
     }
@@ -697,7 +699,14 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
         Op::BrowserBackupAll => {
             (vec![cca("claude", &[&["browser", "backup", "--all"], strs(&seen(hub)?).as_slice()].concat())], None)
         }
-        Op::BrowserSyncNow => {
+        Op::BrowserSyncNow { account: Some(a) } => {
+            let x = one(a)?;
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            (vec![cca(x.tool.name, &["browser", "sync", "now", &x.key])], None)
+        }
+        Op::BrowserSyncNow { account: None } => {
             (vec![cca("claude", &[&["browser", "sync", "now", "--all"], strs(&seen(hub)?).as_slice()].concat())], None)
         }
         Op::Relay { place, how } => {
@@ -1077,7 +1086,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::BrowserKernel { .. }
             | Op::BrowserSync { .. }
             | Op::BrowserBackupAll
-            | Op::BrowserSyncNow
+            | Op::BrowserSyncNow { .. }
             | Op::Relay { .. },
             Some(msg),
         ) = (op, &said.done)
@@ -1451,20 +1460,25 @@ mod tests {
             op(&format!(r#"{{"v":1,"op":"browser_kernel","a":"{a}","on":false}}"#)),
             Some(Op::BrowserKernel { account: a.into(), on: false })
         );
-        // 和云端自动同步：一个账号的，或者看得到的一起；一键备份不带别的
+        // 和云端自动同步、现在就同步：一个账号的，或者看得到的一起；一键备份不带别的
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"browser_sync","a":"{a}","on":false}}"#)),
             Some(Op::BrowserSync { account: Some(a.into()), on: false })
         );
         assert_eq!(op(r#"{"v":1,"op":"browser_sync","on":true}"#), Some(Op::BrowserSync { account: None, on: true }));
         assert_eq!(op(r#"{"v":1,"op":"browser_backup_all"}"#), Some(Op::BrowserBackupAll));
-        assert_eq!(op(r#"{"v":1,"op":"browser_sync_now"}"#), Some(Op::BrowserSyncNow));
-        assert!(Op::BrowserSyncNow.wait() > Op::BrowserBackup { account: a.into() }.wait(), "账号多：多等一会儿");
+        let now = |account: Option<&str>| Op::BrowserSyncNow { account: account.map(str::to_string) };
+        assert_eq!(op(r#"{"v":1,"op":"browser_sync_now"}"#), Some(now(None)));
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"browser_sync_now","a":"{a}"}}"#)), Some(now(Some(a))));
+        for who in [None, Some(a)] {
+            assert!(now(who).wait() > Op::BrowserBackup { account: a.into() }.wait(), "传到云端：多等一会儿");
+        }
         assert!(Op::BrowserBackupAll.wait() > Op::BrowserBackup { account: a.into() }.wait(), "账号多：多等一会儿");
         // 看不懂的：回 bad
         for bad in [
             r#"{"v":1,"op":"browser_sync"}"#.to_string(),
             r#"{"v":1,"op":"browser_sync","a":"0123","on":true}"#.into(),
+            r#"{"v":1,"op":"browser_sync_now","a":"0123"}"#.into(),
             format!(r#"{{"v":1,"op":"browser_sync","a":"{a}","on":1}}"#),
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}"}}"#),
             format!(r#"{{"v":1,"op":"browser_config","a":"{a}","b":"latest"}}"#),

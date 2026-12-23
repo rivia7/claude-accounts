@@ -81,9 +81,11 @@ object DemoAccounts {
             doc["reviewers"] = HostReviewer.reviewed.associateWith { tweaks.reviewerDoc(pid, it, accounts) }
             doc["reviews"] = reviews(now)
             doc["browser_macs"] = macsDoc()
-            // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份）
+            // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份），
+            // 能只同步一个账号（「更多」里的「立即同步」）
             doc["browser_all"] = true
             doc["browser_now"] = true
+            doc["browser_now_one"] = true
             doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1

@@ -249,7 +249,7 @@ final class DemoBackend: Backend {
             guard b.used else { return .refused(code: "browser_empty", text: "\(x.name) 的浏览器还没打开过，没有要备份的") }
             let size = (b.backups.first?.size ?? 1_000_000) + 12_288
             tweaks.browserBackups[a, default: []].append(DemoBrowserBackup(at: now, size: size, auto: nil))
-            return .done(text: "备份好了 \(x.name) 的浏览器资料（\(Texts.browserSize(size))）")
+            return .done(text: "在这台 Mac 上备份好了 \(x.name) 的浏览器资料（\(Texts.browserSize(size))）")
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest:
             return await relay(peer: peer, op: op)
         case .browserRestore(let a, let bk, let granted):
@@ -347,10 +347,18 @@ final class DemoBackend: Backend {
             let cloud = used.filter { $0.browser?.sync?.on == true }
             for x in cloud { tweaks.browserClouds[x.id] = now }
             return .done(text: "备份好了 \(used.count) 个账号的浏览器" + (cloud.isEmpty ? "" : "，\(cloud.count) 个在云端也有了"))
-        case .browserSyncNow:
-            // 和真的 cca 一样：存得了云端、开着自动同步的现在就和云端同步一遍，关着的不动；一个存得了的都没有回 browser_no_cloud
+        case .browserSyncNow(let a):
+            // 和真的 cca 一样：存得了云端、开着自动同步的现在就和云端同步一遍，关着的不动；一个存得了的都没有回 browser_no_cloud。一个账号的说它做成了什么
             let now = Date().timeIntervalSince1970
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: now, tweaks: tweaks)
+            if let a {
+                guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
+                guard let b = x.browser else { return .refused(code: "unsupported", text: "") }
+                guard let s = b.sync else { return .refused(code: "browser_no_cloud", text: "\(x.name) 存不了云端：启用了独立浏览器、套餐里带云端备份的账号才和云端同步") }
+                guard s.on else { return .done(text: "\(x.name)：在这台 Mac 上关了自动同步，没动它") }
+                tweaks.browserClouds[a] = now
+                return .done(text: "\(x.name)：存到云端了（12 条 Cookie，\(Texts.browserSize(b.backups.first?.size ?? 1_000_000))）")
+            }
             let able = (st?.accounts ?? []).filter { $0.browser?.sync != nil }
             guard !able.isEmpty else { return .refused(code: "browser_no_cloud", text: "没有存得了云端的账号：启用了独立浏览器、套餐里带云端备份的账号才和云端同步") }
             let on = able.filter { $0.browser?.sync?.on == true }
@@ -690,9 +698,11 @@ enum DemoAccounts {
             doc["reviewers"] = Dictionary(uniqueKeysWithValues: HostReviewer.reviewed.map { ($0, tweaks.reviewerDoc(pid, reviewed: $0, accounts: listed)) })
             doc["reviews"] = reviews(now)
             doc["browser_macs"] = macsDoc()
-            // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份）
+            // 能一键备份、一起开关自动同步（「⋯」里有「所有账号的浏览器」）；备份、同步分开（「全部备份」「全部同步」：这台是建 Team 的设备，账号都由它备份），
+            // 能只同步一个账号（「更多」里的「立即同步」）
             doc["browser_all"] = true
             doc["browser_now"] = true
+            doc["browser_now_one"] = true
             doc["relay"] = tweaks.relayDoc(pid, now: now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1

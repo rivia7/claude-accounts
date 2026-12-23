@@ -138,6 +138,8 @@ enum CcaCommand: Sendable, Hashable {
     /// 「全部同步」（`cca browser sync now --all`，要 `hello.browser_sync_now`）：存得了云端的账号现在就和云端同步一遍（自动的那一份），在这台 Mac 上关了自动同步的不动。
     /// 没有工具的前缀，不用同意，emit `browser_sync_now`；有的没同步成是 fail `browser_sync_part`（别的照样做完）
     case browserSyncNow
+    /// 「立即同步」：只同步一个账号的（`cca [codex|agy] browser sync now KEY`，也要 `hello.browser_sync_now`）。emit、fail 和「全部同步」一样，带着账号
+    case browserSyncOne(ToolID, key: String)
     /// 官方账号的会话限制（`cca session-limits 项 数`，cca 4.0.22 起）：单账号同时运行几个、新建的频率，0 是不限；只改 config.json，
     /// emit `session_limits`。要 state 的 `config.session_limits`。和工具无关，没有前缀
     case sessionLimit(key: String, value: Int)
@@ -283,7 +285,7 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .iosAuto(let t, _, _), .iosForget(let t, _, _), .iosScreen(let t, _), .iosTest(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _), .browserSync(let t, _, _): return t
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .iosAuto(let t, _, _), .iosForget(let t, _, _), .iosScreen(let t, _), .iosTest(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _), .browserSync(let t, _, _), .browserSyncOne(let t, _): return t
         // Claude Code 的会话的评审没有前缀（`cca reviewer`）；Codex、Antigravity 的是 `cca codex|agy reviewer`，那种工具没启用时不跑
         case .reviewer(let t, _), .reviewerKnob(let t, _): return t == .claude ? nil : t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall, .browserSyncAll, .browserBackupAll, .browserSyncNow,
@@ -298,7 +300,7 @@ enum CcaCommand: Sendable, Hashable {
     var key: String? {
         switch self {
         case .usage(_, let k), .check(_, let k): return k
-        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _), .browserKernelAuto(_, let k, _), .browserSync(_, let k, _): return k
+        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _), .browserKernelAuto(_, let k, _), .browserSync(_, let k, _), .browserSyncOne(_, let k): return k
         case .mailForget(_, let k, _), .iosAuto(_, let k, _), .iosForget(_, let k, _): return k
         case .iosTest(_, let k): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .iosScreen, .fpThreshold, .browserSyncAll, .browserBackupAll, .browserSyncNow, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
@@ -395,6 +397,7 @@ enum CcaCommand: Sendable, Hashable {
         case .browserSyncAll(let on): return ["browser", "sync", on ? "on" : "off", "--all"]
         case .browserBackupAll: return ["browser", "backup", "--all"]
         case .browserSyncNow: return ["browser", "sync", "now", "--all"]
+        case .browserSyncOne(_, let k): return prefix + ["browser", "sync", "now", k]
         case .remoteList(let local, _): return ["remote", "list"] + (local ? ["--local"] : []) + ["--json"]
         case .remoteSwitch(let on): return ["remote", on ? "on" : "off"]
         case .remoteSetting(let s, let on): return ["remote", s.rawValue, on ? "on" : "off"]
@@ -463,7 +466,7 @@ enum CcaCommand: Sendable, Hashable {
         // （每个之间还随机隔 1～3 分钟）
         case .fingerprint: return 21600
         case .fpThreshold: return 30   // 只改 config.json
-        case .browserBackup, .browserRestore, .browserPush, .browserPull: return 600   // 复制整个资料目录（APFS 上是克隆，一般几秒；资料大、不是 APFS 的盘要久一些）
+        case .browserBackup, .browserRestore, .browserPush, .browserPull, .browserSyncOne: return 600   // 复制整个资料目录（APFS 上是克隆，一般几秒；资料大、不是 APFS 的盘要久一些）
         case .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll: return 60   // 只改账号目录里的记录，改之前等 ~/.cca/sync.lock
         case .browserBackupAll, .browserSyncNow: return 3600   // 一个个来：各复制一遍资料目录、存一次云端
         case .routerSync: return 180
@@ -506,7 +509,7 @@ enum CcaCommand: Sendable, Hashable {
     var runsToCompletion: Bool {
         switch self {
         case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall, .browserBackup, .browserRestore, .browserPush, .browserPull,
-             .browserBackupAll, .browserSyncNow, .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return true   // 代理中转的这几条可能重载路由器上的 Clash
+             .browserBackupAll, .browserSyncNow, .browserSyncOne, .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return true   // 代理中转的这几条可能重载路由器上的 Clash
         case .iosTest: return true   // 设备解析程序给手机换代理、改定位要几分钟，锁屏在最后：半路停掉，手机就停在没锁屏的样子
         case .clientCheck(_, let install): return install   // 允许自动更新、有账号跟着更新内核时检查完可能马上装上：半路杀掉要等下次检查才回滚、接着下
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
@@ -523,7 +526,7 @@ enum CcaCommand: Sendable, Hashable {
     /// router sync 全局一个；更新 cca、gui update 全局一个（一个接着一个）。
     var gate: String? {
         switch self {
-        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _), .browserPush(let t, let k), .browserPull(let t, let k), .browserConfig(let t, let k, _), .browserKernelAuto(let t, let k, _), .browserSync(let t, let k, _): return "launch:\(t.rawValue):\(k)"
+        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _), .browserPush(let t, let k), .browserPull(let t, let k), .browserConfig(let t, let k, _), .browserKernelAuto(let t, let k, _), .browserSync(let t, let k, _), .browserSyncOne(let t, let k): return "launch:\(t.rawValue):\(k)"
         case .browserBackupAll, .browserSyncAll, .browserSyncNow: return "browser-all"
         case .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .exitTz: return nil   // 快速改 config.json：不占闸门
         case .iosTest(let t, let k): return "launch:\(t.rawValue):\(k)"

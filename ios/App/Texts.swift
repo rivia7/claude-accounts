@@ -707,7 +707,7 @@ enum Texts {
         case .browserKernel(_, let on): return on ? "打开自动更新内核" : "关掉自动更新内核"
         case .browserSync(_, let on): return on ? "打开浏览器的自动同步" : "关掉浏览器的自动同步"
         case .browserBackupAll: return "备份所有账号的浏览器"
-        case .browserSyncNow: return "同步所有账号的浏览器"
+        case .browserSyncNow(let a): return a == nil ? "同步所有账号的浏览器" : "同步浏览器"
         case .relayUse: return "换中转"
         case .relayPrefer: return "换成优先用这个 Team 的中转"
         case .relaySpeed: return "测速"
@@ -779,7 +779,7 @@ enum Texts {
             return "「\(machine)」：" + (nonEmpty(text) ?? "评审的设置已改好：开着的会话从下一次评审起用它")
         case .browserBackup:
             // cca 说的那句（备份好了谁的、多大）；没说的照这里
-            return "「\(machine)」：" + (nonEmpty(text) ?? "备份好了\(who)的浏览器资料")
+            return "「\(machine)」：" + (nonEmpty(text) ?? "在电脑上备份好了\(who)的浏览器资料")
         case .browserRestore:
             // cca 说的那句（换成了哪一天的备份）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器资料换成了那一份备份，原来的先自动备份了一份")
@@ -798,9 +798,9 @@ enum Texts {
         case .browserBackupAll:
             // cca 说的那句（备份好了几个、几个在云端也有了、几个开着的先跳过了）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "用过的浏览器都备份好了")
-        case .browserSyncNow:
-            // cca 说的那句（同步好了几个、几个开着的退出以后存、几个关了自动同步）；没说的照这里
-            return "「\(machine)」：" + (nonEmpty(text) ?? "能同步的浏览器都和云端同步好了")
+        case .browserSyncNow(let a):
+            // cca 说的那句（一个账号的是存上去了、换上了哪台设备的还是云端已经是最新的；一起的是同步好了几个、几个开着的退出以后存、几个关了自动同步）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? (a == nil ? "能同步的浏览器都和云端同步好了" : "\(who)的浏览器和云端同步好了"))
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs:
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -840,6 +840,7 @@ enum Texts {
             if case .browserPick = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserKernel = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .browserSync = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
+            if case .browserSyncNow = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             if case .reviewer(_, let tool) = op { return reviewerUnsupported(tool) }
             if case .reviewerKnob(_, _, let tool) = op { return reviewerUnsupported(tool) }
             return "这个账号不能\(what)"
@@ -866,10 +867,12 @@ enum Texts {
             if case .browserKernel = op { return nonEmpty(text) ?? "这个账号用的是电脑上的 Google Chrome，列表已刷新" }
             return "电脑上已没有能换的配置，列表已刷新"
         case "browser_config_bad": return nonEmpty(text) ?? "电脑上不能换成这个机型和系统，列表已刷新"
-        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份、全部同步时有的账号没做成（别的做好了）：cca 说的那句
+        // 存不了云端（没启用独立浏览器、套餐里没有云端备份）；一键备份、全部同步时有的账号没做成（别的做好了），一个账号的没同步成：cca 说的那句
         case "browser_no_cloud": return nonEmpty(text) ?? "存不了云端：启用了独立浏览器、套餐里带云端备份的账号才有自动同步"
         case "browser_backup_part": return nonEmpty(text) ?? "有的账号没备份成，请在电脑上查看"
-        case "browser_sync_part": return nonEmpty(text) ?? "有的账号没同步成，请在电脑上查看"
+        case "browser_sync_part":
+            if case .browserSyncNow(_?) = op { return nonEmpty(text) ?? "没和云端同步成，请在电脑上查看" }
+            return nonEmpty(text) ?? "有的账号没同步成，请在电脑上查看"
         case "relay_gone": return "Team 已没有这个中转，列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
@@ -936,6 +939,12 @@ enum Texts {
     static let browserSwitching = "正在换配置…"
     static let browserSavingAll = "正在备份并同步…"
     static let browserSyncingAll = "正在同步…"
+    static let browserSyncing = "正在和云端同步…"
+
+    /// 「更多」里的「备份」只存在电脑上，和云端来回的是「立即同步」（每台电脑都有；Mac 的 browserBackupTitle、browserBackupHelp、browserSyncOneTitle）
+    static let browserBackupTitle = "在电脑上备份"
+    static let browserBackupNote = "只存在电脑上，云端没有这一份"
+    static let browserSyncOneTitle = "立即同步"
 
     /// 还没准备好时那一行的标题：差哪一步（账号的 browser 的 need；Mac 的 browserStep；service 只有 cca 4.1.0 的几个测试版有）；怎么做在下面那一句
     static func browserNeed(_ step: String) -> String {

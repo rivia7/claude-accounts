@@ -16,7 +16,7 @@ use super::{
     adir, caught, collect_from, config, cookies, copy_cookie_db_to_work, dir_of, each_file, ensure_record, has_content, hold,
     in_use, makedirs_mode, name_now, path, put_in, record_of, refuse, save_json, setup, t, when, Fit, Why, Work, NAME, RECORD,
 };
-use crate::cmd::team::commercial::{all_team_browser_views, owns, resolve_in, AccountBrowserAccess};
+use crate::cmd::team::commercial::{all_team_browser_views, find_in, owns, resolve_in, AccountBrowserAccess};
 use crate::cmd::team::plans::Paint;
 use crate::core::base::Lock;
 use crate::core::model::{name_of, parse_key};
@@ -40,12 +40,12 @@ const GET_WAIT: i64 = 40;
 const ASK_AGAIN: f64 = 300.0;
 /// 退出以后没存上的（没有网、电脑睡了），隔多久再试；都没成的留给每小时补的那一次
 const RETRY: [f64; 3] = [30.0, 120.0, 600.0];
-/// 内容没再变时过一天再试的原因：再试也是一样
+/// 内容、Team 的配置都没再变时过一天再试的原因：再试也是一样
 const STUCK: &[&str] = &["browser_big", "browser_quota", "browser_no_cloud", "browser_team_key", "browser_empty", "no_chrome"];
 const STUCK_FOR: f64 = 86400.0;
 /// 浏览器开着、云端有别的设备存的新一份（`last.code`）：浏览器没退出就一直这样说
 const NEWER: &str = "newer";
-/// 打不开的那一份（更新的 cca 存的、没有它的密钥……）：等别的设备存了新的再看，不每次打开都下载一遍
+/// 打不开的那一份（更新的 cca 存的、没有它的密钥……）：不每次打开都下载一遍（[`unreadable`]）
 const UNREADABLE: &[&str] = &["browser_team_key", "browser_newer", "browser_foreign", "browser_mismatch"];
 
 // ---- 记在 browser.json 里的 ----
@@ -314,21 +314,20 @@ fn unseen<'a>(list: &'a [Version], base: Option<&Base>, me: &str) -> &'a [Versio
 
 /// 没见过的那几份里最新的一份：用到才取下来，只取一次（没取下来的也不再等一遍）
 struct Head<'a> {
-    vault: &'a Vault,
-    email: &'a str,
+    vault: &'a mut Vault,
     id: &'a str,
     got: Option<Result<(Dict, u64), Why>>,
 }
 
 impl<'a> Head<'a> {
-    fn new(vault: &'a Vault, email: &'a str, v: &'a Version) -> Head<'a> {
-        Head { vault, email, id: &v.id, got: None }
+    fn new(vault: &'a mut Vault, v: &'a Version) -> Head<'a> {
+        Head { vault, id: &v.id, got: None }
     }
 
     fn doc(&mut self) -> R<(Dict, u64)> {
         let got = match self.got.take() {
             Some(got) => got,
-            None => caught(|| self.vault.get(self.email, self.id, GET_WAIT))?,
+            None => caught(|| self.vault.get(self.id, GET_WAIT))?,
         };
         let said = match &got {
             Ok((d, size)) => Ok((d.clone(), *size)),
@@ -394,7 +393,9 @@ enum Stored {
     Off,
     /// 浏览器开着、这会儿拷不出完整的一份：退出以后再存
     Open,
-    /// 还没用过，或者云端的就是现在这一份
+    /// 这台上还没用过它
+    Unused,
+    /// 云端的就是现在这一份
     Same,
     Saved {
         cookies: usize,
@@ -415,7 +416,7 @@ enum Stored {
 enum How {
     /// 退出以后、每小时补的：自动的那一份
     After,
-    /// 自己点的同步（「全部同步」，4.1.2 起）：也是自动的那一份，等得久一点、浏览器开着也存
+    /// 自己点的同步（「立即同步」「全部同步」，4.1.2 起）：也是自动的那一份，等得久一点、浏览器开着也存
     Now,
     /// 自己点的备份（「全部备份」）：单独留一份，只有建 Team 的设备存
     Keep,
@@ -488,7 +489,7 @@ fn store(key: &str, email: &str, how: How) -> R<Stored> {
         return Ok(Stored::Member);
     }
     if !has_content(&live) {
-        return Ok(Stored::Same);
+        return Ok(Stored::Unused);
     }
     let _turn = turn(&acc, if by_hand { TURN_WAIT } else { 10.0 })?;
     let rec = record_of(&acc);
@@ -533,8 +534,7 @@ fn store(key: &str, email: &str, how: How) -> R<Stored> {
         return Ok(Stored::LoggedOut);
     }
     payload.set("used", dict! { "from" => from, "to" => to });
-    let vault = Vault::of(access)?;
-    let sealed = vault.seal(payload)?;
+    let mut vault = Vault::of(email, access)?;
     let mine = Use { lead: vault.access.leads(vault.me()), from, to };
     for _ in 0..3 {
         let list = vault.versions(20)?;
@@ -543,7 +543,7 @@ fn store(key: &str, email: &str, how: How) -> R<Stored> {
             if open {
                 return Ok(Stored::Newer);
             }
-            if !settle(&mut Head::new(&vault, email, &fresh[0]), mine, login, fresh)? {
+            if !settle(&mut Head::new(&mut vault, &fresh[0]), mine, login, fresh)? {
                 return Ok(Stored::Behind);
             }
         }
@@ -551,8 +551,7 @@ fn store(key: &str, email: &str, how: How) -> R<Stored> {
             return Ok(Stored::Open); // 以前的网关每存一次就多一份：开着的时候不一遍遍存，免得把以前的都挤掉
         }
         let head = list.first().map_or("", |v| v.id.as_str());
-        if let Some(rev) = vault.put(&sealed, Put { expect: Some(head), auto: how != How::Keep })? {
-            let size = sealed.len() as u64;
+        if let Some((rev, size)) = vault.put(&payload, Put { expect: Some(head), auto: how != How::Keep })? {
             record(key, &Done { tid: &vault.access.tid, rev: &rev, at, cookies: n_cookies, size, pushed: true, sum: &sum, login })?;
             if open {
                 change(key, |_, s| goes_on(s))?;
@@ -565,25 +564,29 @@ fn store(key: &str, email: &str, how: How) -> R<Stored> {
     refuse("browser_cloud", "别的设备也在存，这次没存上：过一会儿再试")
 }
 
-/// 存一次，没存的记下为什么（界面上说、每小时补的时候看要不要再试）。返回（做成了什么的代号，给人看的）
+/// 存一次，没存的记下为什么（界面上说、每小时补的时候看要不要再试）。返回（做成了什么的代号，给人看的：不带账号的名字）
 fn store_noted(key: &str, email: &str, how: How) -> R<(String, String)> {
-    let name = name_now();
+    let done = |code: &str, why: &str| Ok((code.to_string(), why.to_string()));
     let (code, why) = match caught(|| store(key, email, how))? {
         Ok(Stored::Saved { cookies, size }) => {
-            return Ok(("saved".into(), format!("{name} 的存到云端了（{cookies} 条 Cookie，{}）", super::size_text(size))))
+            return done("saved", &format!("存到云端了（{cookies} 条 Cookie，{}）", super::size_text(size)))
         }
-        Ok(Stored::Same) => return Ok(("same".into(), format!("{name} 的云端已经是最新的"))),
-        Ok(Stored::Off) => return Ok(("off".into(), format!("{name} 没有云端备份"))),
-        Ok(Stored::Open) => return Ok(("open".into(), format!("{name} 的浏览器开着：退出以后再存"))),
-        Ok(Stored::Member) => return Ok(("member".into(), format!("{name} 的云端备份由建 Team 的设备存：这台 Mac 只同步"))),
+        Ok(Stored::Same) => return done("same", "云端已经是最新的"),
+        Ok(Stored::Unused) => return done("unused", "这台 Mac 上还没用过它的浏览器，没有要存的"),
+        Ok(Stored::Off) if on(record_of(&adir(key)).as_ref()) => return done("off", "没有云端备份"),
+        Ok(Stored::Off) => return done("off", "在这台 Mac 上关了自动同步，没动它"),
+        Ok(Stored::Open) => return done("open", "浏览器开着，这会儿拷不出完整的一份：退出以后自动存上去"),
+        Ok(Stored::Member) => return done("member", "云端的备份由建 Team 的设备存：这台 Mac 只同步"),
         Ok(Stored::Newer) => (NEWER.to_string(), "云端有别的设备存的新一份：退出它的浏览器、再打开才换上".to_string()),
         Ok(Stored::Behind) => ("behind".into(), "别的设备存的那一份为准：下次打开时换上，这台的先在本机备份一份".into()),
         Ok(Stored::LoggedOut) => ("logged_out".into(), "这个浏览器里退出了登录：没有拿它换掉云端登录着的那一份".into()),
         Err(why) => why,
     };
     let live = path::join(&adir(key), "chrome");
+    let seq = find_in(&all_team_browser_views(), t(), email).map_or(0, |v| v.seq);
     change(key, |rec, s| {
-        s.set("last", dict! { "code" => code.as_str(), "why" => why.as_str(), "at" => time(), "to" => last_use(&live, Some(rec)) });
+        let to = last_use(&live, Some(rec));
+        s.set("last", dict! { "code" => code.as_str(), "why" => why.as_str(), "at" => time(), "to" => to, "team" => seq });
         if code == "behind" || code == NEWER {
             s.pop("wait"); // 问到了：下次打开就换，不等那五分钟
         }
@@ -611,15 +614,18 @@ fn store_after(key: &str, email: &str) -> R<(String, String)> {
     Ok(got)
 }
 
-/// 上次没存上的（`last`）现在还要不要再试。to：资料最后动过的时间
-fn again(last: &Dict, to: f64, now: f64) -> bool {
+/// 上次没存上的（`last`）现在还要不要再试。to：资料最后动过的时间；seq：手里是 Team 的第几版配置——换过了的再试一次，名额、套餐、密钥都在里面
+fn again(last: &Dict, to: f64, now: f64, seq: i64) -> bool {
     let code = last.str("code").map(|s| s.to_string()).unwrap_or_default();
     if num(last, "to") != Some(to) {
         return true; // 后来又用过了
     }
     match code.as_str() {
         "behind" | "logged_out" => false,
-        c if STUCK.contains(&c) || UNREADABLE.contains(&c) => num(last, "at").is_none_or(|at| now - at >= STUCK_FOR || now < at),
+        c if STUCK.contains(&c) || UNREADABLE.contains(&c) => {
+            let same = last.get("team").and_then(|n| n.as_int()) == Some(seq);
+            !same || num(last, "at").is_none_or(|at| now - at >= STUCK_FOR || now < at)
+        }
         _ => true,
     }
 }
@@ -637,10 +643,12 @@ fn due() -> Vec<(&'static Tool, String)> {
         .into_iter()
         .filter(|(tool, key, rec)| {
             let live = path::join(&dir_of(tool, key), "chrome");
-            on(rec.as_ref())
-                && pending(&live, rec.as_ref())
-                && sync_of(rec.as_ref()).dict("last").is_none_or(|l| again(&l, last_use(&live, rec.as_ref()), time()))
-                && matches!(resolve_in(&views, tool, &parse_key(key).1), Ok(Some(a)) if cloud::of(&a, true) == "save")
+            if !on(rec.as_ref()) || !pending(&live, rec.as_ref()) {
+                return false;
+            }
+            let Ok(Some(a)) = resolve_in(&views, tool, &parse_key(key).1) else { return false };
+            cloud::of(&a, true) == "save"
+                && sync_of(rec.as_ref()).dict("last").is_none_or(|l| again(&l, last_use(&live, rec.as_ref()), time(), a.seq))
                 && !in_use(&live)
         })
         .map(|(tool, key, _)| (tool, key))
@@ -649,63 +657,113 @@ fn due() -> Vec<(&'static Tool, String)> {
 
 // ---- 打开以前：换上新的 ----
 
-/// 云端有别的设备存的新一份就换上（拿着启动锁调，浏览器没开着）。给人看的话一句句说；没换成的都不挡着打开。by_hand：一键备份时的，刚才没问到的也再问
+/// 说一句：stdout 一行「哪一种\t给人看的」（`cmd_browser_sync` 的 `open`）
+fn say(kind: &str, text: &str) {
+    out!("{kind}\t{text}");
+    crate::py::io::flush_out();
+}
+
+/// 云端的没换上（没问到、没取下来、打不开），用的还是这台 Mac 上的：每次都说，不然看着像是已经换上了。had：这台上有它的资料
+fn stays(had: bool, why: &str) {
+    let now = if had { "先用这台 Mac 上的" } else { "这台 Mac 上还没有它的资料，打开是没登录的" };
+    say("kept", &format!("{why}：{now}"));
+}
+
+fn cca_version() -> String {
+    getenv("CCA_VERSION").unwrap_or_default()
+}
+
+/// 云端的这一份上次打不开（`bad`），再取一遍也还是一样：为什么。那以后 Team 的配置换过了（里面也许有它的密钥）、cca 更新过了（也许认得它了）的
+/// 是 None，再试一次
+fn unreadable(s: &Dict, rev: &str, seq: i64) -> Option<String> {
+    let b = s.dict("bad")?;
+    let same = b.str("rev").as_deref() == Some(rev)
+        && b.get("team").and_then(|n| n.as_int()) == Some(seq)
+        && b.str("cca").as_deref() == Some(cca_version().as_str());
+    same.then(|| b.str("why").map(|w| w.to_string()).unwrap_or_default())
+}
+
+/// 云端有别的设备存的新一份就换上（拿着启动锁调，浏览器没开着）。没问到、没换上的都不挡着打开，说清楚为什么（[`stays`]）。
+/// by_hand：自己点的同步、备份，刚才没问到的也再问
 fn before_open(key: &str, email: &str, by_hand: bool) -> R<()> {
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
     let rec = record_of(&acc);
-    let s = sync_of(rec.as_ref());
-    let waiting = num(&s, "wait").is_some_and(|w| w > time() && w <= time() + ASK_AGAIN);
-    if !on(rec.as_ref()) || (waiting && !by_hand) {
+    if !on(rec.as_ref()) {
         return Ok(());
     }
     let Some(access) = savable(email) else { return Ok(()) };
+    let (s, had) = (sync_of(rec.as_ref()), has_content(&live));
+    if !by_hand && num(&s, "wait").is_some_and(|w| w > time() && w <= time() + ASK_AGAIN) {
+        stays(had, "刚才没问到云端有没有新的一份，过几分钟再问");
+        return Ok(());
+    }
     // 正在存这台的（刚退出又打开）：云端没有比它新的
     let Some(_turn) = try_turn(&acc, 0.0)? else { return Ok(()) };
-    let wait = |_why| change(key, |_, s| s.set("wait", time() + ASK_AGAIN));
-    let vault = match caught(|| Vault::of(access))? {
+    let unasked = |why: &str| -> R<()> {
+        change(key, |_, s| s.set("wait", time() + ASK_AGAIN))?;
+        stays(had, &format!("没问到云端有没有新的一份（{why}）"));
+        Ok(())
+    };
+    let mut vault = match caught(|| Vault::of(email, access))? {
         Ok(v) => v,
-        Err(why) => return wait(why),
+        Err((_, why)) => return unasked(&why),
     };
     let list = match caught(|| vault.versions(ASK_WAIT))? {
         Ok(l) => l,
-        Err(why) => return wait(why),
+        Err((_, why)) => return unasked(&why),
     };
+    if s.has("wait") {
+        change(key, |_, s| {
+            s.pop("wait");
+        })?;
+    }
     let base = Base::of(rec.as_ref(), &vault.access.tid);
     let fresh = unseen(&list, base.as_ref(), vault.me());
-    let Some(head) = fresh.first().filter(|v| s.str("bad").as_deref() != Some(v.id.as_str())) else { return Ok(()) };
+    let Some(head) = fresh.first() else { return Ok(()) };
+    if let Some(why) = unreadable(&s, &head.id, vault.access.seq) {
+        stays(had, &format!("云端有新的一份，没换上（{why}）"));
+        return Ok(());
+    }
 
     // 这台上次同步以后也用过：先看谁的为准
-    let had = has_content(&live);
     let (from, to) = span(&live, rec.as_ref(), base.as_ref(), None);
     let same = |b: &Base| to <= b.at || (!b.sum.is_empty() && sum_of(&live).is_ok_and(|s| s == b.sum));
     let changed = had && !base.as_ref().is_some_and(same);
     let here = had && cookies::any_alive(&live, |host, name| login_cookie(t().name, host, name)).unwrap_or(false);
     let mine = Use { lead: vault.access.leads(vault.me()), from, to };
-    let mut theirs = Head::new(&vault, email, head);
+    let mut theirs = Head::new(&mut vault, head);
     let got = caught(|| {
         if changed && settle(&mut theirs, mine, here, fresh)? {
             return Ok(None);
         }
-        out!("云端有别的设备存的新一份，正在换上……");
-        crate::py::io::flush_out();
+        say("say", "云端有别的设备存的新一份，正在换上……");
         theirs.doc().map(Some)
     })?;
-    let (d, size) = match got {
-        Ok(Some(x)) => x,
-        Ok(None) => return Ok(()), // 这台的为准：退出以后存上去
-        Err((code, why)) => {
-            if UNREADABLE.contains(&code.as_str()) {
-                change(key, |_, s| s.set("bad", head.id.as_str()))?;
+    // 没取下来、打不开的：为什么
+    let missed = theirs.got.take().and_then(Result::err);
+    if let Some((_, why)) = missed.as_ref().filter(|(code, _)| UNREADABLE.contains(&code.as_str())) {
+        let (rev, seq, cca) = (head.id.as_str(), vault.access.seq, cca_version());
+        change(key, |_, s| s.set("bad", dict! { "rev" => rev, "why" => why.as_str(), "team" => seq, "cca" => cca }))?;
+    }
+    let (d, size) = match (got, missed) {
+        (Ok(Some(x)), _) => x,
+        // 这台的为准：退出以后存上去。那一份没取下来看、照存的时间定的，也说一声
+        (Ok(None), missed) => {
+            if let Some((_, why)) = missed {
+                stays(had, &format!("云端有别的设备存的新一份，没取下来（{why}）"));
             }
-            out!("没换上（{why}）：先用这台 Mac 上的");
+            return Ok(());
+        }
+        (Err((_, why)), _) => {
+            stays(had, &format!("云端有新的一份，没换上（{why}）"));
             return Ok(());
         }
     };
     let login = logged_in(t().name, &d);
     if here && !login {
         // 那一份里没有登录状态：换上它就掉登录了。留着这台的，下次存上去就是最新的
-        out!("云端的那一份里没有登录状态：还用这台 Mac 上的");
+        say("say", "云端的那一份里没有登录状态：还用这台 Mac 上的");
         let tid = vault.access.tid.as_str();
         record(key, &Done { tid, rev: &head.id, at: time(), cookies: 0, size, pushed: false, sum: "", login })?;
         return touched(key);
@@ -718,7 +776,7 @@ fn before_open(key: &str, email: &str, by_hand: bool) -> R<()> {
     let (set, _, _, kept) = match caught(|| put_in(key, &d, Fit::Over(changed.then_some("pull"))))? {
         Ok(x) => x,
         Err((_, why)) => {
-            out!("没换上（{why}）：先用这台 Mac 上的");
+            stays(had, &format!("云端有新的一份，没换上（{why}）"));
             return Ok(());
         }
     };
@@ -728,7 +786,7 @@ fn before_open(key: &str, email: &str, by_hand: bool) -> R<()> {
     let dev = d.str("device").map(|s| s.to_string()).unwrap_or_default();
     let made = d.get("made").and_then(|x| x.as_num()).map(when).unwrap_or_default();
     let kept = kept.map_or(String::new(), |b| format!("。这台 Mac 上原来的存成了备份 {}", b.id));
-    out!("{} 的浏览器换上了云端的新一份：{dev} 上 {made} 存的{kept}", name_now());
+    say("new", &format!("{} 的浏览器换上了云端的新一份：{dev} 上 {made} 存的{kept}", name_now()));
     Ok(())
 }
 
@@ -817,9 +875,11 @@ pub fn state_view(acc: &str, rec: Option<&Dict>) -> V {
 }
 
 /// `py browser-sync …`（bash 的 `_browser-sync`、`browser_sync_*`、`browser_backup_*`、`chrome_start`、`_team-sync`）：
-/// - `open 账号 [hand]`：打开以前换上云端的新一份；要说的话一行一句，总是 0
-/// - `store 账号 [after|now|hand]`：存上去。`after` 是退出以后在后台存（没存上的隔一会儿再试），`now` 是「全部同步」时的（自动的那一份），`hand` 是
-///   「全部备份」时的（单独留一份：不是建 Team 的设备是 `member`，不存）；stdout 一行「做成了什么\t给人看的」
+/// - `open 账号 [hand]`：打开以前换上云端的新一份；要说的话一行一句「哪一种\t给人看的」：`say` 做到哪了，`new` 换上了，`kept` 没问到、没换上
+///   （用的还是这台 Mac 上的：打开的结果里、同步的结果里都要说）；总是 0
+/// - `store 账号 [after|now|hand]`：存上去。`after` 是退出以后在后台存（没存上的隔一会儿再试），`now` 是「立即同步」「全部同步」时的（自动的那一份），
+///   `hand` 是「全部备份」时的（单独留一份：不是建 Team 的设备是 `member`，不存）；stdout 一行「做成了什么\t给人看的（不带账号的名字）」：`saved`、
+///   `same`、`unused`（这台上还没用过）、`off`、`open`、`member`，没存上的是 `last.code` 的那几种
 /// - `wait 账号`：它的浏览器退出以后要不要存（退出码 0 是要）
 /// - `due`：没赶上的，一行一个「工具\t账号表的键」；`used [工具:键…]`：用过浏览器的官方账号、`owned [工具:键…]`：其中这台备份的（`owns`：不是 Team 给的、
 ///   给它的 Team 是这台建的）、`able [工具:键…]`：存得了云端的，同样的样子（写了的话只看这几个）
@@ -862,7 +922,7 @@ pub fn cmd_browser_sync(args: &[String]) -> R<()> {
         "open" => match caught(|| before_open(key, &email, crate::cmd::arg(args, 2, "") == "hand"))? {
             Ok(()) => Ok(()),
             Err((_, why)) => {
-                out!("没有和云端同步（{why}）：先用这台 Mac 上的");
+                stays(has_content(&path::join(&adir(key), "chrome")), &format!("没有和云端同步（{why}）"));
                 Ok(())
             }
         },
@@ -961,7 +1021,9 @@ mod tests {
 
     #[test]
     fn what_is_worth_trying_again() {
-        let last = |code: &str, at: f64| dict! { "code" => code, "at" => at, "to" => 100.0 };
+        const TEAM: i64 = 7;
+        let last = |code: &str, at: f64| dict! { "code" => code, "at" => at, "to" => 100.0, "team" => TEAM };
+        let again = |last: &Dict, to: f64, now: f64| again(last, to, now, TEAM);
         for code in ["behind", "logged_out"] {
             assert!(!again(&last(code, 100.0), 100.0, 9e9) && again(&last(code, 100.0), 200.0, 200.0), "{code}：再用过才看");
         }
@@ -970,6 +1032,24 @@ mod tests {
         );
         assert!(again(&last("browser_big", 1000.0), 101.0, 1001.0), "又用过了：也许清掉了一些");
         assert!(again(&last("browser_cloud", 1000.0), 100.0, 1001.0), "没网的下一趟就试");
+        // 名额不够、没有密钥这些：Team 的配置换过了就再试，不等一天。以前的 cca 没记那时候是第几版的也是
+        let quota = last("browser_quota", 1000.0);
+        assert!(!again(&quota, 100.0, 1001.0) && super::again(&quota, 100.0, 1001.0, TEAM + 1));
+        quota.pop("team");
+        assert!(again(&quota, 100.0, 1001.0));
+        assert!(!super::again(&last("behind", 1000.0), 100.0, 1001.0, TEAM + 1), "以别的设备为准的不看配置");
+    }
+
+    #[test]
+    fn a_copy_that_would_not_open_is_tried_again_when_something_changed() {
+        let s = dict! { "bad" => dict! { "rev" => "50-aa", "why" => "没有它的密钥", "team" => 7, "cca" => cca_version() } };
+        assert_eq!(unreadable(&s, "50-aa", 7).as_deref(), Some("没有它的密钥"), "还是那一份：不再取一遍，照样说为什么");
+        assert_eq!(unreadable(&s, "60-aa", 7), None, "别的设备存了新的");
+        assert_eq!(unreadable(&s, "50-aa", 8), None, "Team 的配置换过了");
+        s.dict("bad").expect("记着").set("cca", "0.0.1");
+        assert_eq!(unreadable(&s, "50-aa", 7), None, "cca 更新过了");
+        s.set("bad", "50-aa");
+        assert_eq!(unreadable(&s, "50-aa", 7), None, "以前的 cca 记的只有编号");
     }
 
     #[test]

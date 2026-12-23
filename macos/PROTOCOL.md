@@ -49,7 +49,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `fingerprint threshold <百分比>` 30 秒（只改 config.json）。`session-limits <项> <数>`、`[codex|agy] reviewer <工具:账号>|off`、`[codex|agy] reviewer --model|--effort|--fast …` 30 秒（只改 config.json），
   一次一个（三种工具的会话的那几份也是一个接一个）。
   `relay use|prefer|ip|speedtest` 300 秒（可能同步路由器；测速约半分钟），`relay test --json` 120 秒（一项最多等 6 秒，一次测 10 个），App 自己保证一次一个。
-- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`relay use|prefer|ip|speedtest`、`browser backup|restore|push|pull`、`reset`、`ios test` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
+- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`relay use|prefer|ip|speedtest`、`browser backup|restore|push|pull`、`browser sync now`、`reset`、`ios test` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
   可能 App 没打开、路由器同步了却没记下；重置额度用掉了一次却没记下重置后的用量；手机停在没锁屏的样子，4.15「等多久」）。所以这几条命令的 stdout / stderr 接到文件，跑完再读，不限时；
   进度和结果看事件文件。
 - `clients install TOKEN` 同样运行至完成，退出 App 不终止安装事务；`clients mode`、`clients auto-install` 可取消，`clients check` 平时也可取消，
@@ -150,7 +150,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   App 的「升级、续费…」还是以前的「输入激活码…」（`cca team activate <Team> --code`）。
 - `browser_sync`（4.1.1 起）：账号的浏览器用完自动和云端同步（2.2 的 `browser.sync`），能把所有账号一起备份、一起开关（`cca browser backup --all`、`cca browser sync on|off --all`，4.4b）。
   现在是 1。没有这个字段（旧版 cca）时 App 没有「浏览器」那一页。
-- `browser_sync_now`（4.1.2 起）：备份和同步分开：有 `cca browser sync now [KEY | --all]`（「全部同步」，4.4b），`browser backup --all` 只备份这台管的账号（2.2 的 `browser.owner`），
+- `browser_sync_now`（4.1.2 起）：备份和同步分开：有 `cca browser sync now [KEY | --all]`（账号的「立即同步」、「全部同步」，4.4b），`browser backup --all` 只备份这台管的账号（2.2 的 `browser.owner`），
   Team 给的账号只有建 Team 的设备 `browser push`。现在是 1。没有这个字段（4.1.1）时 App 的那一页还是一个「全部备份并同步」。
 - `edition`（3.8.13 起）：这一版 cca 是 `public`（公开版，从公开仓库更新）还是 `private`（私有版：私有仓库的发布，版本号多一段编号，像 `3.8.13.1`；
   从私有仓库更新，要能读它的 GitHub 令牌，见 2.2 的 `config.private_token`、docs/dev/release.md「私有版」）。没有这个字段（旧版 cca）当作 `public`。
@@ -582,7 +582,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     （同一份资料搬到哪都是这个编号）。还没打开过是 null（`created_epoch`、`device` 也是）。`created_epoch` 是定下的时间（整秒），`device` 是在哪台设备上定下的（主机名）。
   - `chip`：网站看到的芯片（`Apple M3` 这样），没定下的、用 Google Chrome 的（没有固定的）是 null；有 `config` 时照它的 `now`（机型、屏幕也有）。
   - `from`：这份资料是从别的 Mac 导入的时候是 `{"device": 导出的设备, "made_epoch": 导出的时间, "at_epoch": 导入的时间}`，没导入过是 null。
-  - `used`：资料目录里有没有东西（打开过、导入过）：没有时「备份」灰着（cca 也会说 `browser_empty`）。
+  - `used`：资料目录里有没有东西（打开过、导入过）：没有时「在这台 Mac 上备份」灰着（cca 也会说 `browser_empty`）。
   - `keep`：每个账号留几份备份（多了删最旧的；恢复用的那一份不删）。
   - `backups[]`：这台 Mac 上的备份，最新的在前：`id` 是备份的编号（`YYYYmmdd-HHMMSS`，同一秒的第二份加 `-2`），`at_epoch` 是备份的时间，`size`（字节）、`files`
     （文件数，缓存不算），`auto`：`null`（手动备份）| `restore`（恢复以前自动备份的那一份现在的）| `import`（导入以前自动备份的）| `pull`（从云端恢复以前的）| `migrate`（换浏览器内核以前的），别的值当作自动备份。
@@ -1369,7 +1369,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   `fp_offline`（4.0.25 起，`fingerprint`：连不上这台设备在的哪个 Team 的同步服务器，不知道别的设备是不是正在检测，不检测，3.6）|
   `relay_speed`（新加的，`relay speedtest`：没测出能用的优选 IP，`message` 说为什么；原来的不变，2.5）|
   `browser_open`、`browser_busy`、`browser_empty`、`browser_none`、`browser_exists`、`browser_short`、`browser_pass`、`browser_foreign`、`browser_newer`、`browser_mismatch`、`browser_no_account`、`browser_chrome`、`browser_quota`、`browser_team_key`、`browser_no_cloud`、`browser_cloud`（4.0.27 起，账号浏览器的资料与 Team 零知识云备份配额：见 4.4b）|
-  `browser_setup`（安装引导没走完）、`browser_service_off`（这台设备上还没有激活过浏览器服务的 Team，单独下载内核时）、`browser_download`（没下载成：断了的下次接着下）、`browser_kernel_busy`（别处正在下载安装）、`browser_kernel_bad`（下载的、装着的不对）、`browser_config_none`（没有能换的配置；账号用的是 Google Chrome，没有能指定的机型、cca 管不了它的更新）、`browser_config_bad`（指定的机型、系统不行：没有这个机型、这一款装不了这一版系统；`message` 说为什么）、`browser_backup_part`（4.1.1 起，`browser backup --all`：有的账号没备份成，别的照样做完了；`message` 说做好了几个、哪几个没成、为什么）、`browser_sync_part`（4.1.2 起，`browser sync now --all`：有的账号没同步成，别的照样做完了；`message` 同上）、`browser_license`（独立浏览器打开以前要的授权没拿到：第一次打开、换了配置以后要连一次授权网关；`message` 说为什么）（新加的，4.4b）|
+  `browser_setup`（安装引导没走完）、`browser_service_off`（这台设备上还没有激活过浏览器服务的 Team，单独下载内核时）、`browser_download`（没下载成：断了的下次接着下）、`browser_kernel_busy`（别处正在下载安装）、`browser_kernel_bad`（下载的、装着的不对）、`browser_config_none`（没有能换的配置；账号用的是 Google Chrome，没有能指定的机型、cca 管不了它的更新）、`browser_config_bad`（指定的机型、系统不行：没有这个机型、这一款装不了这一版系统；`message` 说为什么）、`browser_backup_part`（4.1.1 起，`browser backup --all`：有的账号没备份成，别的照样做完了；`message` 说做好了几个、哪几个没成、为什么）、`browser_sync_part`（4.1.2 起，`browser sync now`：有的账号没同步成，别的照样做完了，`message` 同上；只同步一个的没成也是它，`message` 说为什么）、`browser_license`（独立浏览器打开以前要的授权没拿到：第一次打开、换了配置以后要连一次授权网关；`message` 说为什么）（新加的，4.4b）|
   `update_token`（3.8.13 起，私有版：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；App 的补救是「重新输入令牌…」）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；
@@ -1480,7 +1480,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
   不行的：`browser_config_bad`（没有这个机型、装不了这一版系统）、`browser_config_none`（用的是 Google Chrome）、`browser_quota`（这个月给这个账号换机型的次数用完了）、`team_…`（改 Team 的那一份时）。有哪些机型、系统：`browser config models`（给人看，App 不用）。
 - `browser kernel auto on|off KEY`（新加的，2.2 的 `kernel` 不是 null 才给）：这个账号的浏览器跟不跟着自动更新内核。`off` 停在它上次打开时用的那一版，不再换；`on` 下次打开时用这台 Mac 上最新的那一版。只管这台 Mac，不交互、不联网、不用同意；做完 `result` 的 `browser_kernel`（带 `tool`、`key`）。
   用 Google Chrome 的：`browser_config_none`。新内核在后台怎么查、怎么装见 8 的「账号浏览器的内核」。
-- `browser backup KEY`：把资料目录（缓存不算）复制一份进账号目录的 `browser-backups/`，每个账号留 `keep` 份。不交互、不联网、不用同意。做完 `result` 的 `browser_backup`（带 `tool`、`key`），
+- `browser backup KEY`：把资料目录（缓存不算）复制一份进账号目录的 `browser-backups/`，每个账号留 `keep` 份。只存在这台 Mac 上，云端没有（往云端存的是 `browser sync now`、`browser push`）。不交互、不联网、不用同意。做完 `result` 的 `browser_backup`（带 `tool`、`key`），
   `message` 是给人看的那句话，App 原样显示、再读一次 `state`。资料目录是空的（还没打开过）：`fail` 的 `browser_empty`。
 - `browser restore KEY [编号]`：用一份备份（`backups[].id`；不写是最新的那份）换掉现在的资料，现在的先自动备份一份。要同意（4.2 的 `browser_restore`，范围是账号和那一份备份）：
   App 弹窗问，同意了带着 `CCA_GRANT` 重跑。做完 `result` 的 `browser_restore`。没有这份备份：`fail` 的 `browser_none`。
@@ -1496,12 +1496,13 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
   `cancelled`；`message` 是给人看的那句话，App 原样显示。
 - `browser push [KEY]` / `browser pull [KEY] [版本]`（2.2 的 `cloud`：`save` 两样都给，`load` 只给 `pull`）：已加入启用了 `browser_service` 的 Team 且在 `browser_profiles` 配额槽位内的账号，用 Team 按账号授权隔离下发的 256-bit `browser_keys` 做端到端 `AES-256-GCM` 零知识加密同步/恢复（同 Team 内导出 `.ccab` 也默认免口令，加 `--passphrase` 才问口令）。`pull` 先问同意（4.2 的 `browser_pull`），现在的资料先留一份 `auto` 为 `pull` 的本机备份；做完 `result` 的 `browser_push`、`browser_pull`。超出免费版配额（`≤ 2 个免费 Team × ≤ 3 个独立 Profile`）：`browser_quota`；本机未获授该账号的 Team 密钥：`browser_team_key`；未激活云服务、免费版（没有云端备份）、套餐到期了还要存新的：`browser_no_cloud`（`message` 说怎么办）。以前存过的，换回免费版、到期以后照样取得回来。4.1.2 起 Team 给的账号只有建 Team 的设备 `push`（在云端单独留一份）：别的设备是 `team_owner`（它们只同步，2.2 的 `browser.owner` 是 false）。
 - `browser sync on|off KEY`（4.1.1 起，2.2 的 `sync` 不是 null 才给）：这个账号的浏览器在这台 Mac 上自动和云端同步没有。只改这台 Mac 上的记录，不交互、不联网、不用同意；做完 `result` 的 `browser_sync`（带 `tool`、`key`），存不了云端的是 `browser_no_cloud`。
-  `cca browser sync on|off --all`（没有工具的前缀，要 `hello.browser_sync`）：三种工具存得了云端的账号一起开、一起关，`result` 的 `browser_sync` 不带 `tool`、`key`。同步本身在后台做（`web`、`login` 这些打开浏览器以前换上新的一份，退出以后存上去），没有事件，看 2.2 的 `sync`。
+  `cca browser sync on|off --all`（没有工具的前缀，要 `hello.browser_sync`）：三种工具存得了云端的账号一起开、一起关，`result` 的 `browser_sync` 不带 `tool`、`key`。同步本身在后台做（`web`、`login` 这些打开浏览器以前换上新的一份，退出以后存上去），没有事件，看 2.2 的 `sync`。打开以前没问到云端、有新的一份却没换上时照样打开（用的还是这台 Mac 上的），`web` 的 `result` 的 `message` 最后说一句为什么（4.1.12 起，App 原样显示）。
 - `cca browser backup --all`（4.1.1 起，没有工具的前缀，要 `hello.browser_sync`）：三种工具这台管的（4.1.2 起：`browser.owner` 不是 false 的）、用过浏览器的账号一个个来：开着自动同步的先换上云端的新一份（和打开以前一样），再在这台 Mac 上备份一份、在云端单独留一份；关着自动同步的、用 Google Chrome 的只在这台 Mac 上备份；浏览器开着的跳过。
   不用同意，要跑完（见 1）。做完 `result` 的 `browser_backup_all`，`message` 说备份了几个、几个在云端也有了、几个开着；有的没备份成是 `fail` 的 `browser_backup_part`（别的照样做完了）。做完再读一次 `state`。
-- `cca [codex|agy] browser sync now [KEY]`、`cca browser sync now --all`（4.1.2 起，要 `hello.browser_sync_now`）：「全部同步」，每台设备都能做：存得了云端、开着自动同步的账号现在就和云端同步一遍——先换上别的设备存的新一份（和打开以前一样），
-  再把这台的存上去（自动存的那一份）；浏览器开着的只存不换，关着自动同步的不动。不用同意，要跑完（见 1）。做完 `result` 的 `browser_sync_now`，`message` 说同步好了几个、几个开着、几个以别的设备存的为准、几个关着；
+- `cca [codex|agy] browser sync now [KEY]`、`cca browser sync now --all`（4.1.2 起，要 `hello.browser_sync_now`）：账号的「立即同步」、「全部同步」，每台设备都能做：存得了云端、开着自动同步的账号现在就和云端同步一遍——先换上别的设备存的新一份（和打开以前一样），
+  再把这台的存上去（自动存的那一份）；浏览器开着的只存不换，关着自动同步的不动。不用同意，要跑完（见 1）。做完 `result` 的 `browser_sync_now`，`message` 说同步好了几个、几个还没在这台 Mac 上用过（4.1.12 起单独数，以前算在同步好了的里面）、几个开着、几个以别的设备存的为准、几个关着；
   有的没同步成是 `fail` 的 `browser_sync_part`（别的照样做完了）；一个存得了云端的都没有是 `browser_no_cloud`。做完再读一次 `state`。
+  写了 KEY 的 `result` 带 `tool`、`key`，`message` 说这个账号做成了什么（存到云端了、换上了哪台设备的、云端已经是最新的、这台 Mac 上还没用过它没有要存的、关了自动同步没动它……，4.1.12 起；以前也是数几个、不带 `tool`、`key`），App 原样显示；云端新的一份没问到、没换上的也算没同步成。
 - 不带子命令的 `cca browser [KEY]` 在终端里说用的是哪个浏览器、是什么样的电脑、有哪些备份，`cca browser list` 一个账号一行说所有账号的（给人看，App 不用）。
 
 ### 4.7 账号表的顺序：`cca [codex] reorder 账号…`
@@ -1705,8 +1706,9 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] browser config set 账号` | 账号页「浏览器」一节的「更多」里的「机型和系统…」（要 `browser.config.pick`） | 提问会话（`browser.config_model`、`browser.config_os`，4.4b）；`result` 的 `browser_config` |
 | `[codex\|agy] browser kernel auto on\|off 账号` | 同上，「更多」里的「自动更新内核」（要 `browser.kernel`） | 无交互命令（4.4b）；`result` 的 `browser_kernel` |
 | `[codex\|agy] browser sync on\|off 账号` | 同上，「更多」里的「自动同步到云端」，和侧栏「浏览器」那一页每个账号的开关（要 `browser.sync`） | 无交互命令（4.4b）；`result` 的 `browser_sync` |
+| `[codex\|agy] browser sync now 账号` | 同上，「更多」里的「立即同步」（要 `hello.browser_sync_now`、账号的 `browser.sync`；关着自动同步时灰着） | 无交互命令（4.4b）；`result` 的 `browser_sync_now`（带 `tool`、`key`） |
 | `browser sync on\|off --all`、`browser backup --all`、`browser sync now --all` | 侧栏「浏览器」那一页的总开关、「全部备份并同步」（要 `hello.browser_sync`）；4.1.2 起分成「全部备份」「全部同步」（要 `hello.browser_sync_now`） | 无交互命令（4.4b）；`result` 的 `browser_sync`、`browser_backup_all`、`browser_sync_now` |
-| `[codex\|agy] browser backup 账号`、`browser restore 账号 编号`、`browser push 账号`、`browser pull 账号` | 账号页「浏览器」一节的「更多」：「备份」「恢复到…」「存到云端」「从云端恢复…」（要 `can.browser`；云端的照 `cloud`，「存到云端」还要 `owner` 不是 false） | 无交互命令（4.4b）；恢复要同意（`browser_restore`、`browser_pull`）；`result` 的 `browser_backup`、`browser_restore`、`browser_push`、`browser_pull` |
+| `[codex\|agy] browser backup 账号`、`browser restore 账号 编号`、`browser push 账号`、`browser pull 账号` | 账号页「浏览器」一节的「更多」：「在这台 Mac 上备份」「恢复到…」「存到云端」「从云端恢复…」（要 `can.browser`；云端的照 `cloud`，「存到云端」还要 `owner` 不是 false） | 无交互命令（4.4b）；恢复要同意（`browser_restore`、`browser_pull`）；`result` 的 `browser_backup`、`browser_restore`、`browser_push`、`browser_pull` |
 | `[codex\|agy] browser export 账号 文件 --force`、`browser import 账号 文件` | 账号页「浏览器」一节的「更多」：「导出…」「导入…」（要 `can.browser`；先用保存 / 打开面板选文件） | 提问会话（`browser.export`；`browser.pass`、`browser.import`）；`result` 的 `browser_export`、`browser_import` |
 | `team activate <Team>`、`team upgrade <Team>`、`team browser-profile <Team> add\|rm\|swap …`、`team browser-config <Team> set\|new …` | 「共享与同步」里 Team 卡片的「浏览器服务」、「更多」里的「升级、续费…」（要 `hello.team_upgrade`；4.14；激活、升级要管理员的设备） | 激活是提问会话（免费版不问），升级、续费也是（`team.upgrade`、`team.pay`、`team.activate_code`）；别的无交互命令，`new` 是提问会话（`team.browser_model`）；`result` 的 `team_activated`、`team_browser_profile`、`team_browser_config` |
 | `[codex\|agy] fingerprint 账号 --json` | 账号页「模型检测」一节的「检测模型」（要 `can.fingerprint`） | 无交互命令（3.6），几分钟（这台设备上别的账号在检测时排着队等，3.6「排队」）；做完再读一次 `state` |

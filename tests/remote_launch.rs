@@ -1128,7 +1128,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     // 手机上同意了再来：启动器自己算出同意的范围（这个账号的目录名:这一份备份），手机说不了别的；Chrome 开着、那一份没了照 cca 说的回；
     // 备份的编号不是 cca 的样子的不收
     let got = ask(obj! { "v" => 1, "op" => "browser_backup", "a" => alice.as_str() });
-    assert!(ok(&got) && got["text"].str() == "备份好了 alice(alice) 的浏览器资料（554 B）", "{got}");
+    assert!(ok(&got) && got["text"].str() == "在这台 Mac 上备份好了 alice(alice) 的浏览器资料（554 B）", "{got}");
     let got = ask(obj! { "v" => 1, "op" => "browser_restore", "a" => alice.as_str(), "b" => "20261216-121459" });
     assert_eq!(refused(&got).0, "consent", "{got}");
     assert_eq!((got["item"].str(), got["title"].str()), ("browser_restore", "恢复 alice(alice) 的浏览器资料"));
@@ -1192,8 +1192,8 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(said().contains("\nbrowser kernel auto off alice(alice@example.com) |grant= |"), "{}", said());
     let got = ask(obj! { "v" => 1, "op" => "browser_kernel", "a" => bob.as_str(), "on" => true });
     assert_eq!(refused(&got), ("browser_config_none".to_string(), true), "{got}");
-    // 和云端自动同步（cca browser sync on|off 账号 | --all 看得到的那几个）、一键备份（cca browser backup --all 看得到的那几个）、全部同步
-    // （cca browser sync now --all 看得到的那几个）：不用同意，做完把 cca 说的那句交给手机
+    // 和云端自动同步（cca browser sync on|off 账号 | --all 看得到的那几个）、一键备份（cca browser backup --all 看得到的那几个）、立即同步（cca
+    // [codex|agy] browser sync now 账号）、全部同步（--all 看得到的那几个）：不用同意，做完把 cca 说的那句交给手机，没同步成的也是
     let got = ask(obj! { "v" => 1, "op" => "browser_sync", "a" => alice.as_str(), "on" => false });
     assert!(ok(&got) && got["text"].str().starts_with("alice(alice) 的浏览器在这台 Mac 上不自动同步"), "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "browser_sync", "on" => true })), ("browser_no_cloud".to_string(), true));
@@ -1201,11 +1201,19 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(ok(&got) && got["text"].str() == "备份好了 2 个账号的浏览器，1 个在云端也有了", "{got}");
     let got = ask(obj! { "v" => 1, "op" => "browser_sync_now" });
     assert!(ok(&got) && got["text"].str() == "2 个账号的浏览器和云端同步好了", "{got}");
+    let got = ask(obj! { "v" => 1, "op" => "browser_sync_now", "a" => alice.as_str() });
+    assert!(ok(&got) && got["text"].str() == "alice(alice)：存到云端了（3 条 Cookie，1.2 KB）", "{got}");
+    let got = ask(obj! { "v" => 1, "op" => "browser_sync_now", "a" => bob.as_str() });
+    assert_eq!(refused(&got), ("browser_sync_part".to_string(), true));
+    assert!(got["text"].str().starts_with("没同步成。bob："), "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "browser_sync_now", "a" => "0123456789abcdef" })).0, "no_account");
     for want in [
         "\nbrowser sync off alice(alice@example.com) |grant= |",
         "\nbrowser sync on --all claude:alice(alice@example.com) codex:bob@example.com |grant= |",
         "\nbrowser backup --all claude:alice(alice@example.com) codex:bob@example.com |grant= |",
         "\nbrowser sync now --all claude:alice(alice@example.com) codex:bob@example.com |grant= |",
+        "\nbrowser sync now alice(alice@example.com) |grant= |",
+        "\ncodex browser sync now bob@example.com |grant= |",
     ] {
         assert!(said().contains(want), "{want}：{}", said());
     }

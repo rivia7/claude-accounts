@@ -1101,6 +1101,7 @@ enum Texts {
     static let browserRestoring = "正在恢复…"
     static let browserPushing = "正在存到云端…"
     static let browserPulling = "正在从云端恢复…"
+    static let browserSyncing = "正在和云端同步…"
     static let browserSwitching = "正在换配置…"
     static let browserSavingAll = "正在备份并同步…"
     static let browserSyncingAll = "正在同步…"
@@ -1224,6 +1225,13 @@ enum Texts {
     /// 自动同步（`browser.sync`）的开关和它的说明
     static let browserSyncTitle = "自动同步到云端"
     static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以建 Team 的设备为准。"
+
+    /// 「更多」里的「备份」只存在这台 Mac 上，和云端来回的是「立即同步」（cca 4.1.2 起，每台设备都有）；「存到云端」（建 Team 的设备）是在云端单独留一份
+    static let browserBackupTitle = "在这台 Mac 上备份"
+    static let browserBackupHelp = "只存在这台 Mac 上：云端和别的设备上没有这一份"
+    static let browserSyncOneTitle = "立即同步"
+    static let browserSyncOneHelp = "先换上别的设备存到云端的新一份，再把这台 Mac 上的存上去。浏览器开着时只存、不换"
+    static let browserPushHelp = "在云端单独留一份，不和自动同步存的合成一份。份数满了先删最旧的"
 
     /// 「上次备份」下面那句：自动同步现在怎么样（为什么没存是 cca 写好的，原样显示）；没有自动同步的（没有 `sync`）是 nil
     static func browserSyncNote(_ b: BrowserProfile?) -> String? {

@@ -89,7 +89,7 @@ struct BrowserLine<Action: View>: View {
     }
 }
 
-/// 「更多」：换成独立浏览器；备份、恢复到哪一份；Team 的云端（付费的套餐才有；到期了的只能取回以前存的）和自动同步；换一台 Mac 的导出、导入；指定机型和系统、换回这台
+/// 「更多」：换成独立浏览器；在这台 Mac 上备份、恢复到哪一份；Team 的云端（付费的套餐才有；到期了的只能取回以前存的）、立即同步和自动同步；换一台 Mac 的导出、导入；指定机型和系统、换回这台
 /// Mac 自己原来的配置；跟不跟着自动更新内核；所有账号放在一起的那一页。要先退出这个账号的浏览器的，开着时 cca 说
 struct BrowserMenu: View {
     @Environment(AppModel.self) private var model
@@ -108,8 +108,9 @@ struct BrowserMenu: View {
                     .help(b.offer?.why ?? "")
                 Divider()
             }
-            Button("备份", systemImage: "externaldrive.badge.plus") { model.browserBackup(a.ref) }
+            Button(Texts.browserBackupTitle, systemImage: "externaldrive.badge.plus") { model.browserBackup(a.ref) }
                 .disabled(!used)
+                .help(Texts.browserBackupHelp)
             if let backups = b?.backups, !backups.isEmpty {
                 Menu("恢复到", systemImage: "clock.arrow.circlepath") {
                     ForEach(backups) { bk in
@@ -119,10 +120,17 @@ struct BrowserMenu: View {
             }
             if let cloud = b?.cloud {
                 Divider()
+                // 每台设备都有；这台 Mac 上还没用过的也能按：换上云端的那一份
+                if b?.sync != nil, model.browserSyncNowAvailable {
+                    Button(Texts.browserSyncOneTitle, systemImage: "arrow.triangle.2.circlepath.icloud") { model.browserSyncOne(a.ref) }
+                        .disabled(!model.browserSyncAuto(a))
+                        .help(Texts.browserSyncOneHelp)
+                }
                 // 在云端单独留一份：只有这台 Mac 管的账号（Team 给的由建 Team 的设备存，别的设备只同步）
                 if cloud == .save, b?.backsUp != false {
                     Button("存到云端", systemImage: "icloud.and.arrow.up") { model.browserPush(a.ref) }
                         .disabled(!used)
+                        .help(Texts.browserPushHelp)
                 }
                 Button("从云端恢复…", systemImage: "icloud.and.arrow.down") { model.browserPull(a.ref) }
                 if b?.sync != nil, !inPage {
@@ -162,6 +170,6 @@ struct BrowserMenu: View {
             Label("更多", systemImage: "ellipsis.circle")
         }
         .glassMenu()
-        .help("备份、恢复，搬到另一台 Mac，指定机型和系统")
+        .help("备份、恢复，和云端同步，搬到另一台 Mac，指定机型和系统")
     }
 }
