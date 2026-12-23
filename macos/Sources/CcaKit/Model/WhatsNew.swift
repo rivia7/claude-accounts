@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.11", title: "在 iPhone 上登录账号：用 Safari 的能登录完了，还看得到手机的画面", points: [
+            .init(symbol: "safari",
+                  text: "用 Safari 登录的（iCloud 邮箱的账号），4.1.8 到 4.1.10 走到最后取不到结果，都登录不成；现在能走完。Claude 账号在真的 iPhone 上试过，约 2 分钟。"),
+            .init(symbol: "iphone.badge.play",
+                  text: "登录时看得到手机的实时画面，停下来要人机验证、两步验证时，直接在画面里点按、输入。手机接着的那台 Mac 上要在跑 swipt-server hub，没有的话登录照常。"),
+            .init(symbol: "person.3",
+                  text: "Team 的管理员能指定账号在哪台 iPhone 上登录（「共享与同步」里的「登录用的 iPhone」），拿到账号的设备不用再配。有几位管理员的 Team 要一起更新。"),
+            .init(symbol: "exclamationmark.bubble",
+                  text: "账号没有能用 Claude Code 的套餐、在审核，或者手机上登录的是别的账号，当场停下说明原因。没用手机登录的，这一版没有变化；手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.10", title: "在 iPhone 上登录账号：手机接在另一台 Mac 上也连得上了", points: [
             .init(symbol: "cable.connector",
                   text: "手机接在另一台 Mac 上、cca 经 SSH 连过去的，以前「测试 iOS 设备连接」和登录都会报错，连不上手机。两处原因都修好了。"),
