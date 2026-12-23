@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.10", title: "在 iPhone 上登录账号：手机接在另一台 Mac 上也连得上了", points: [
+            .init(symbol: "cable.connector",
+                  text: "手机接在另一台 Mac 上、cca 经 SSH 连过去的，以前「测试 iOS 设备连接」和登录都会报错，连不上手机。两处原因都修好了。"),
+            .init(symbol: "person.crop.circle.badge.checkmark",
+                  text: "重新登录时，先找到手机、准备好，再退出原来的登录。以前是先退出：没找到手机，账号就成了未登录。"),
+            .init(symbol: "lock.iphone",
+                  text: "按「停止」时，等手机锁好屏再结束，以前 3 秒就强行结束。找手机、改代理和定位最多等 10 分钟（以前 5 分钟），测试连接也不会半路停掉。"),
+            .init(symbol: "exclamationmark.bubble",
+                  text: "没成时直接写原因，不再只说「cca 没有完成（退出码 1）」。没用手机登录的，这一版没有变化；手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.9", title: "Claude 账号当评审时能跑测试，意见会等你来定", points: [
             .init(symbol: "terminal",
                   text: "并行评审请 Claude 账号时，它跑的命令以前有些会被拒绝（像 cargo test），现在不会了。命令只在沙箱里跑：改不了你的项目，也不联网。"),
