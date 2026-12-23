@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.9", title: "Claude 账号当评审时能跑测试，意见会等你来定", points: [
+            .init(symbol: "terminal",
+                  text: "并行评审请 Claude 账号时，它跑的命令以前有些会被拒绝（像 cargo test），现在不会了。命令只在沙箱里跑：改不了你的项目，也不联网。"),
+            .init(symbol: "text.bubble",
+                  text: "窗口有 100 万 token 的型号，一个评审对话能用到约 70 万，以前到 28 万就换新的、从头再看一遍。临时文件也放在评审自己的文件夹里。"),
+            .init(symbol: "checkmark.bubble",
+                  text: "Antigravity 的会话：后台的命令做完、它自己接着干时，不再当成你又说了一句，评审的意见会等你来定。以前会当成你不交，或者没问你就交了。"),
+            .init(symbol: "arrow.triangle.branch",
+                  text: "在 Antigravity 里问 /btw，在 Codex 里用 /review、/side，也不再清掉等着的意见。更新以后新开的会话才生效；手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.8", title: "能在自己的 iPhone 上登录账号，并行评审换了默认模型", points: [
             .init(symbol: "iphone.and.arrow.forward",
                   text: "账号页多了「iOS 登录」一节：绑定一台用 Swipt 管理的 iPhone，登录就在那台手机的 Safari 或 Chrome 里完成，授权码自动传到这台 Mac。没绑定的账号照旧。"),
