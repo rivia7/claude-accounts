@@ -2766,6 +2766,22 @@ out=$out$(runev cca agy login alice --ios 2>&1); rc_k=$rc_k$?; ev_k; rc_k=$rc_k$
 runev cca ios test alice >/dev/null 2>&1; rc_kt=$?; ev_k; rc_kt=$rc_kt$?
 st_k=$(gj state); n_k=$(cat claude.log codex.log "$T/swipt.log" | grep -cE "LOGOUT|SWIPT"); pl_k=$(grep -c login_plan "$icu")
 ok "登录着的账号在 iOS 设备上重新登录，解析程序没找到手机：三种工具的账号都没退出，说了原因和原来的登录还在（App 收到的 fail 事件也是这个原因，测试连接时一样）" '[ "$rc_k" = 101010 ] && [ "$rc_kt" = 10 ] && [ "$(printf "%s" "$out" | grep -o "设备解析失败：SE3-7 的定位没有对齐" | grep -c .)" = 3 ] && [ "$(printf "%s" "$out" | grep -o "原来的登录还在，没有退出" | grep -c .)" = 3 ] && [ "$n_k" = 0 ] && [ "$pl_k" = 1 ] && printf "%s" "$st_k" | jok "[x[\"login\"] for x in d[\"tools\"][0][\"accounts\"] if x[\"email\"] == \"icloud1@icloud.com\"] == [\"logged_in\"] and [x[\"login\"] for x in d[\"tools\"][1][\"accounts\"] if x[\"email\"] == \"alice@example.com\"] == [\"logged_in\"] and [x[\"login\"] for x in d[\"tools\"][2][\"accounts\"] if x[\"email\"] == \"alice@example.com\"] == [\"logged_in\"]"'
+# 说得很长的缩成一句：Python 的 subprocess 把整条 ssh 命令写在异常里，只留程序名；没说原因就崩了的，用 stderr 的最后一行；退出码 0 但说不行的一样
+cat > "$T/wordy_resolver.sh" <<'RS'
+#!/bin/bash
+cat >/dev/null
+long="Command '['ssh', '-i', '/Users/x/.ssh/example', 'ops@192.0.2.10', 'python3 -c \"$(printf 'import os; %.0s' $(seq 300))\"']' returned non-zero exit status 1."
+case "$(cat "$CCA_T/wordy")" in
+	json) printf '{"ok":false,"error":"%s"}\n' "SE3-7 准备没有成功：${long//\"/\\\"}"; exit 1 ;;
+	zero) printf '{"ok":false,"error":"%s"}\n' "SE3-7 准备没有成功：${long//\"/\\\"}" ;;
+	*) printf 'Traceback (most recent call last):\n  File "x.py", line 3\nValueError: 登记表打不开\n' >&2; exit 1 ;;
+esac
+RS
+chmod +x "$T/wordy_resolver.sh"
+run cca ios setup --resolver "$T/wordy_resolver.sh" >/dev/null 2>&1
+out=""; for k in json zero crash; do echo "$k" > "$T/wordy"; out=$out$(run cca ios test alice 2>&1 | grep -v "正在找")$'\n'; done
+run cca ios setup --resolver "$T/relogin_resolver.sh" >/dev/null 2>&1
+ok "设备解析程序说了一大段的，只说一句原因：整条 ssh 命令只留程序名（地址、密钥路径不出来），崩了的是最后一行" '[ "$(printf "%s" "$out" | grep -c "SE3-7 准备没有成功：ssh 没有成功（退出码 1）$")" = 2 ] && printf "%s" "$out" | grep -q "设备解析失败：ValueError: 登记表打不开$" && ! printf "%s" "$out" | grep -qE "192\.0\.2\.10|import os|Traceback|\.ssh"'
 touch "$T/phone_ready"; echo st-ios-again > "$T/oauth_flow"
 out=$(run cca login 苹号 --ios 2>&1); rc_k=$?
 echo st-ios-again > "$T/oauth_flow"

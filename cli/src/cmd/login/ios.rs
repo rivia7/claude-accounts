@@ -922,7 +922,7 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         err!("• 正在找 {whose}iOS 设备：由设备解析程序准备代理和定位，可能要几分钟…");
         let resp = invoke_resolver(&resolver, &req)?;
         if matches!(resp.get("ok"), Some(V::Bool(false))) {
-            let msg = str_field(&resp, "error");
+            let msg = one_reason(&str_field(&resp, "error"));
             return die(if msg.is_empty() { "外部设备解析器返回失败".into() } else { msg });
         }
         let dev = str_field(&resp, "device");
@@ -1023,9 +1023,36 @@ fn proc_err_text(e: ProcError) -> String {
     }
 }
 
+/// 外面的程序（设备解析程序、swipt、ssh）说的原因，缩成给人看的一句。Python 的 `subprocess` 把跑的整条命令写在异常里（ssh 的地址、密钥路径、
+/// 远端的脚本，几千个字）：只留程序名；别的太长的去掉中间：开头说的是哪一步，结尾是最里面那层的原因
+fn one_reason(said: &str) -> String {
+    const MAX: usize = 300;
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = re!(r"Command '(.*?)' (?:returned non-zero exit status (\d+)|timed out after ([\d.]+) seconds|died with (?:<[^>]*>|unknown signal \d+))\.?").sub_with(&flat, |m| {
+        let cmd = m.g(1).trim_start_matches(['[', '\'', '"']);
+        let prog = path::basename(cmd.split(['\'', '"', ' ']).next().unwrap_or(""));
+        match (m.group(2), m.group(3)) {
+            (Some(rc), _) => format!("{prog} 没有成功（退出码 {rc}）"),
+            (_, Some(secs)) => format!("{prog} 过了 {secs} 秒还没完成"),
+            _ => format!("{prog} 中途被结束了"),
+        }
+    });
+    let chars: Vec<char> = flat.chars().collect();
+    if chars.len() <= MAX {
+        return flat;
+    }
+    let head = MAX * 2 / 3;
+    let tail = chars.len() - (MAX - head - 1);
+    chars[..head].iter().chain(&['…']).chain(&chars[tail..]).collect()
+}
+
 /// 设备解析程序一次最多跑多久（秒），找手机和收尾都按它。找手机时它要换代理、改定位，再在手机上测一遍出口；收尾时可能要把地区换回去，
 /// 锁屏在最后。这些步骤自己的上限加起来就有七八分钟，而到点是直接杀掉它：手机会停在没锁屏的样子，所以要比它们都宽
 const RESOLVER_WAIT: f64 = 600.0;
+
+/// 在手机上登录一次最多走多久（秒），从打开登录页算起；到点停下来问人，按回车接着走。真手机上经邮件登录 Claude 走完要 117 秒，
+/// 打开 App 之前的等待还要再加几秒。`CCA_IOS_LOGIN_WAIT` 可以改（5～900）
+const LOGIN_WAIT: f64 = 180.0;
 
 fn invoke_resolver(resolver: &str, req: &Dict) -> R<Dict> {
     let payload = json::dumps(&V::Dict(req.clone()), json::LINE);
@@ -1034,18 +1061,21 @@ fn invoke_resolver(resolver: &str, req: &Dict) -> R<Dict> {
         Ok(d) => d,
         Err(e) => return die(format!("运行设备解析器 {resolver} 失败：{}", proc_err_text(e))),
     };
-    let stderr = text::strip(&done.err()).to_string();
     if done.rc != 0 {
-        let why = parse_last_json_dict(&done.out())
-            .and_then(|d| d.str("error").map(|s| s.to_string()))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| if stderr.is_empty() { format!("退出码 {}", done.rc) } else { stderr });
-        return die(format!("设备解析失败：{why}"));
+        // 没说原因就退出的（多半是它自己崩了）：stderr 的最后一行，前面是调用栈
+        let said = parse_last_json_dict(&done.out()).map_or_else(String::new, |d| one_reason(&str_field(&d, "error")));
+        let why = if said.is_empty() { one_reason(last_line(&done.err())) } else { said };
+        return die(format!("设备解析失败：{}", if why.is_empty() { format!("退出码 {}", done.rc) } else { why }));
     }
     let Some(doc) = parse_last_json_dict(&done.out()) else {
         return die(format!("设备解析器 {resolver} 没有输出有效的 JSON 对象"));
     };
     Ok(doc)
+}
+
+/// 最后一行有字的
+fn last_line(s: &str) -> &str {
+    text::strip(s).lines().last().unwrap_or("")
 }
 
 fn parse_last_json_dict(raw: &str) -> Option<Dict> {
@@ -1127,7 +1157,7 @@ fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict>
             }
         }
     }
-    let tail = text::strip(&done.err()).lines().last().unwrap_or("").to_string();
+    let tail = one_reason(last_line(&done.err()));
     let msg = if !tail.is_empty() {
         tail
     } else if done.rc != 0 {
@@ -1185,7 +1215,7 @@ fn ios_test(args: &[String]) -> R<()> {
     target.restore();
     let doc = res?;
     if doc.str("status").as_deref() != Some("ok") {
-        let e = str_field(&doc, "error");
+        let e = one_reason(&str_field(&doc, "error"));
         return die(format!("检测 iOS 设备 {} 失败：{}", target.label, if e.is_empty() { "未知错误" } else { &e }));
     }
     let name = doc.str("device").unwrap_or_else(|| target.label.clone().into());
@@ -1314,8 +1344,10 @@ fn ios_run(args: &[String]) -> R<()> {
     let raw_url = fs::read_text(url_file).map_err(|e| Fail_to_die("读不到本次登录网址", e))?;
     let (url, state) = validate_oauth_url(key, &raw_url)?;
 
-    let wait_secs: f64 =
-        proc::getenv("CCA_IOS_LOGIN_WAIT").and_then(|s| text::to_float(&s)).filter(|v| *v >= 5.0 && *v <= 900.0).unwrap_or(120.0);
+    let wait_secs: f64 = proc::getenv("CCA_IOS_LOGIN_WAIT")
+        .and_then(|s| text::to_float(&s))
+        .filter(|v| *v >= 5.0 && *v <= 900.0)
+        .unwrap_or(LOGIN_WAIT);
 
     let pw = if !target.email.is_empty() && !t().pw_host.is_empty() {
         team_password(t(), &target.email.to_lowercase()).map(|tp| tp.password)
@@ -1364,7 +1396,7 @@ fn ios_run(args: &[String]) -> R<()> {
             exit(RC_NEED_HUMAN)
         }
         _ => {
-            let e = str_field(&doc, "error");
+            let e = one_reason(&str_field(&doc, "error"));
             die(format!(
                 "在 {}（{}）上完成登录失败：{}",
                 target.label,
@@ -1564,6 +1596,36 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         fs::put(&path::join(&bin, "swipt"), format!("#!/bin/sh\n{swipt}\n").as_bytes(), 0o700).unwrap();
         (d, format!("{bin}:/usr/bin:/bin"), home)
+    }
+
+    /// 4.1.10 把设备解析程序说的原样给人看：它带出来的整条 ssh 命令有两千多个字，真正的原因在最后
+    #[test]
+    fn outside_reasons_become_one_sentence() {
+        let script = "import os\\nprint(1)\\n".repeat(120);
+        let ssh = format!("['/usr/bin/ssh', '-i', '/Users/x/.ssh/example', 'ops@192.0.2.10', \"python3 -c '{script}'\"]");
+        let said = |end: &str| one_reason(&format!("SE3-7 准备没有成功：Command '{ssh}' {end}"));
+        assert_eq!(said("returned non-zero exit status 1."), "SE3-7 准备没有成功：ssh 没有成功（退出码 1）");
+        assert_eq!(said("timed out after 75 seconds"), "SE3-7 准备没有成功：ssh 过了 75 秒还没完成");
+        assert_eq!(said("died with <Signals.SIGKILL: 9>."), "SE3-7 准备没有成功：ssh 中途被结束了");
+        assert_eq!(
+            one_reason("Command 'ssh -p 22 ops@192.0.2.10 true' returned non-zero exit status 255."),
+            "ssh 没有成功（退出码 255）"
+        );
+        // 本来就是一句话的原样
+        for s in ["SE3-7 的定位没有对齐", "unlock: the device was not unlocked: context deadline exceeded", ""] {
+            assert_eq!(one_reason(s), s);
+        }
+        assert_eq!(one_reason("  第一行\n\t第二行  \n"), "第一行 第二行");
+        let long = one_reason(&format!("地区没有对齐：{}最后的原因", "很长的话".repeat(200)));
+        assert_eq!(long.chars().count(), 300);
+        assert!(long.starts_with("地区没有对齐：很长") && long.ends_with("最后的原因") && long.contains('…'), "{long}");
+        assert_eq!(
+            last_line(
+                "Traceback (most recent call last):\n  File \"x.py\", line 3\nModuleNotFoundError: No module named 'google'\n\n"
+            ),
+            "ModuleNotFoundError: No module named 'google'"
+        );
+        assert_eq!(last_line(" \n"), "");
     }
 
     /// 控机的 sshd 把命令交给登录 shell 的 `-c`：这台机器上有的每种 shell 都真的跑一遍，设备名、配置目录、脚本要原样到 swipt 手里

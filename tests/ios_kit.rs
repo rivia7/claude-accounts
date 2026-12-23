@@ -187,9 +187,14 @@ fn accounts_reach_the_phone(t: &mut Ctx) {
 
 /// 各种情形写在 tests/ios_script.mjs 的 cases 里，页面照真的手机写。4.1.10 和以前的走不完：
 /// - 手机一时没答复，遇上一次就失败。打开 App：swipt 只等 3.5 秒，iOS 27 上偶尔 App 已经到了前台、答复才来，照前台是不是它往下走，
-///   不是才再开，最多 3 次。读屏幕：没读到就再读，20 秒里都读不到才算了。再试也没用的（没装、断开了）马上说
+///   不是才再开，最多 3 次，太早再开也没用；从「邮件」回 Safari 头一次请求总是没用，先按 Home 键、点它的图标，不成才请求。读屏幕：没读到就再读，20 秒里都读不到才算了。再试也没用的（没装、断开了）马上说
 /// - 登录页上点了「Continue with Google」；认不出信里的链接，停在上一封信里时退不回列表，旧的信也当成刚到的；键盘开着时找不到标签页的
-///   按钮；看到账号在审核的那一页，一直等到超时。要验证码的三种登录从头走到尾，哪一次打开、哪一次读没成都登录得了
+///   按钮；授权以后认不出地址栏里的网址（Safari 平时只写 localhost，点开才是整个的，也不带 http://）；看到账号在审核、没有套餐的那一页，
+///   一直等到超时。要验证码的三种登录从头走到尾，哪一次打开、哪一次读没成都登录得了
+/// - 网页上要点的点不到：问 cookie 的那一条盖在上面；Safari 在最上面加了一条，把按钮推到工具栏下面，点了没反应也不再点；填验证码的那一格、
+///   授权的按钮在屏幕外；要点的在键盘底下；网页滑过以后工具栏缩起来，找不到标签页的按钮。授权的按钮、没有套餐的那一页都要看清了登录的是谁
+/// - 上一次没登录成，Safari 还停在那时的页面上：新的一页没来，就照旧的说登录不了；键盘开着，找不到地址栏
+/// - 读完屏幕马上锁屏、按 Home 键、打开 App，手机下一次可能解不开
 fn login_script(t: &mut Ctx) {
     let node = crate::web_relay::node_bin().unwrap_or_else(|| t.skip("没有 Node 22 以上：在 iPhone 上登录账号的脚本这次没测"));
     let repo = harness::repo();
@@ -197,7 +202,7 @@ fn login_script(t: &mut Ctx) {
     let text = fsx::read_text(&js);
     for (call, times, inside) in [
         ("device.launchApplication(", 1, "launchApp"),
-        ("accessibility.snapshot(", 2, "readScreen、dismissPasteAlertIfPresent"),
+        ("accessibility.snapshot(", 3, "readScreen、tapSafariIcon、dismissPasteAlertIfPresent"),
         ("screen.screenshot(", 1, "readText"),
     ] {
         assert_eq!(text.matches(call).count(), times, "ios_script.js 里只有 {inside} 直接调 {call})，别处都经它");
@@ -208,36 +213,44 @@ fn login_script(t: &mut Ctx) {
     let r = cmd.output().unwrap_or_else(|e| panic!("起不了 Node：{e}"));
     let Ok(j) = json::parse(&r.out()) else { panic!("Node 那一头没给结果：{} {}", r.out(), r.err()) };
 
-    // 登录成了：拿到回调网址，手机锁了屏，没超过 cca 给的 120 秒；打开了几次 App（开了只是答复没来的、已经在前台的不再开一次）
+    // 登录成了：拿到回调网址，手机锁了屏，cca 还在等（登录自己的时限，这里是 120 秒，再加 45 秒：ios.rs 的 ios_run）；请求打开了几次 App（开了只是答复没来的、
+    // 已经在前台的不再请求一次；回 Safari 是点图标，不算在里面）
     let claude = "http://localhost:54545/callback?code=good&state=st";
     let codex = "http://localhost:1455/auth/callback?code=good&state=st";
+    let agy = "https://antigravity.google/oauth-callback?code=good&state=st";
     for (case, code, opened) in [
         ("in_time", claude, 1),
         ("late_answer", claude, 1),
         ("slow_start", claude, 1),
         ("collect", claude, 1),
-        ("collect_mail", claude, 3),
-        ("other_words", claude, 3),
-        ("slow_phone", claude, 6),
+        ("collect_mail", claude, 2),
+        ("old_plan", claude, 1),
+        ("old_code", claude, 1),
+        ("loopback", "http://127.0.0.1:54545/callback?code=good&state=st", 1),
+        ("other_words", claude, 2),
+        ("deaf", claude, 2),
+        ("agy", agy, 1),
+        ("agy_typed", agy, 1),
+        ("slow_phone", claude, 3),
         ("lost_once", claude, 2),
         ("fell_asleep", claude, 2),
         ("still_starting", claude, 1),
         ("restarted", claude, 1),
         ("silent", claude, 1),
-        ("claude_mail", claude, 3),
-        ("codex_mail", codex, 3),
-        ("codex_gmail", codex, 3),
+        ("claude_mail", claude, 2),
+        ("codex_mail", codex, 2),
+        ("codex_gmail", codex, 2),
     ] {
         let r = &j[case];
         assert_eq!(r["status"].str(), "ok", "{case}：{r}");
         assert_eq!(relay::cols(r, &["code", "locked", "opened"]), list![code, true, opened], "{case}：{r}");
-        assert!(r["secs"].f64() < 120.0, "{case}：{r}");
+        assert!(r["secs"].f64() < 165.0, "{case}：{r}");
     }
     for case in ["claude_mail", "codex_mail", "codex_gmail"] {
         assert!(j[case]["reads"].i64() > 10, "{case}：{}", j[case]);
         assert_eq!(j[case]["stuck"], list![], "{case}：这几次没成一次，登录就没成");
     }
-    // 一直不行：试够了才算，手机的原话照说。加起来要在 45 秒以内：cca 在登录自己的时限以外只多等这么久（ios.rs 的 ios_run）
+    // 一直不行：试够了才算，手机的原话照说。加起来要在 45 秒以内：cca 在登录自己的时限以外只多等这么久
     for (case, opened, says, words) in [
         ("never", 3, "打开 App 试了 3 次都没成：", "context deadline exceeded"),
         ("unreadable", 1, "手机屏幕上的内容读了 ", "the device answered nothing: snapshot the application"),
@@ -262,18 +275,20 @@ fn login_script(t: &mut Ctx) {
     // 登录不了的，看出来就停，照那一页的原话说；认不出的页面等到超时，说停在哪一页
     for (case, status, says, within) in [
         ("held", "error", "「We got your request. We’ll email you after we review your account.", 100.0),
+        ("no_plan", "error", "没有能用 Claude Code 的套餐，买了套餐再登录。手机上写着：「Choose a plan to use", 100.0),
         ("other_account", "error", "手机浏览器当前登录的是 bob@example.com，不是 alice@icloud.com", 45.0),
+        ("other_no_plan", "error", "手机浏览器当前登录的是 bob@example.com，不是 alice@icloud.com", 45.0),
         ("no_link", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 120.0),
-        ("half_written", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 45.0),
+        ("half_written", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 60.0),
         ("strange_page", "need_human", "停在「Choose an account」这一页", 140.0),
     ] {
         let r = &j[case];
         let said = r.get("error").or(r.get("detail")).map_or("", |v| v.str());
         assert!(r["status"].str() == status && said.contains(says) && r["secs"].f64() < within, "{case}：{r}");
     }
-    // 成没成都一样：没有点在空的、不该点的地方，剪贴板里不留登录网址、信里的链接
+    // 成没成都一样：没有点在空的、不该点的地方，没有多要一封信、刚读完屏幕就锁屏、按 Home 键或者打开 App，剪贴板里不留登录网址、信里的链接，地址栏、菜单都关上了
     for (case, r) in j.obj().iter() {
-        assert_eq!(relay::cols(r, &["missed", "clipboard"]), list![0, ""], "{case}：{r}");
+        assert_eq!(relay::cols(r, &["missed", "clipboard", "menu"]), list![0, "", ""], "{case}：{r}");
     }
 }
 

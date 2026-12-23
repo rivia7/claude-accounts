@@ -1995,7 +1995,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   不想看：`ios setup --screen off`（无交互命令，`result` 的 `ios_ready`；`config.ios_login.screen`），停下来要人验证时照样给画面（答完了就收走）：那时是用来操作的。
 - **开关默认与移除**（`cca [codex|agy] ios auto on|off [--account <账号>]`、`ios forget [--account <账号> | --default]`）：无交互命令，发 `result` 的 `ios_ready` / `ios_forgotten`。
 - **等多久**：由外部设备解析程序准备手机的（`ios_login.source` 是 `resolver`；是 `team` 而 `config.ios_login.resolver` 不是 null 时也是），测试和登录都先等它准备好（换代理、改定位），可能要几分钟；开始前 cca 往 stderr 说一声（流程页显示它的最后一行）。cca 一次最多等它 10 分钟，找手机和收尾（锁屏在最后）各算各的。App 不另设上限：`ios test` 跑完为止（见 1），登录是提问会话，本来就不限时。重新登录时先找到手机，再退出账号现在的登录：没找到时原来的登录还在。
-- **没成时**：测试、登录的最后一条 `fail`（`error`）说的是原因（设备解析程序的原话、连不上控机、swipt 报的错、登录命令最后说的那句）。4.1.9 和以前的 cca 不发，App 只写得出退出码，原因在「详情」里。
+- **没成时**：测试、登录的最后一条 `fail`（`error`）说的是原因（设备解析程序说的那一句、连不上控机、swipt 报的错、登录命令最后说的那句）。外面的程序说的缩成一句：带出来的整条命令（ssh 的地址、密钥路径、脚本）只留程序名，太长的去掉中间；没说原因就退出的，用它 stderr 的最后一行。4.1.9 和以前的 cca 不发，App 只写得出退出码，原因在「详情」里。
 
 ## 5. `cca gui`
 
