@@ -14,7 +14,10 @@
 //!   也听得到宿主闲着时每 20 秒说的那一声）；离开 110 秒（挂起了、连接被系统收走了），回来马上重新接上；在后台被关掉以后再打开，接上
 //!   原来看着的那个会话。CCA_IOS_SIM_UDID、CCA_IOS_SIM_DD 换一台模拟器、换一个派生数据目录
 //!   （同一份检出里别的会话也在用 ios/test.sh 的那一台时）
-//! - 这两个用例自己开 ios/test.sh 建的那台模拟器，整个模块跑完关掉（开着要占几 GB 内存）；CCA_IOS_SIM_KEEP=1 时留着
+//! - login_script：和 App 无关，cca 经 swipt 操控 iPhone 登录账号的脚本（cli/src/cmd/login/ios_script.js）在 Node 里对着假手机跑
+//!   （tests/ios_script.mjs）：从登录页走到拿回授权码，中间去「邮件」取验证码；App 开得慢、没打开，屏幕一时读不到，照样登录得了。
+//!   只要 Node，没有时跳过
+//! - 模拟器里的两个用例自己开 ios/test.sh 建的那台模拟器，整个模块跑完关掉（开着要占几 GB 内存）；CCA_IOS_SIM_KEEP=1 时留着
 //!   （接着再跑省得再开）；CCA_IOS_SIM_UDID 指的那台要自己开着，用完也不关
 //!
 //! 没有 swiftc（不是 macOS）时跳过。编出来的程序放在 ios/build/test/（源码没变时用上次的）。夹具（Base、服务器）在 kit::relay 里。
@@ -59,6 +62,7 @@ pub const MODULE: Module = Module {
         case!(accounts_reach_the_phone).needs(SWIFT).timeout(600),
         case!(in_the_simulator).needs(&[Need::MacOs]).timeout(600),
         case!(back_from_the_background).needs(&[Need::MacOs]).timeout(600),
+        case!(login_script).needs(&[Need::Bin("node")]),
     ],
 };
 
@@ -177,6 +181,100 @@ fn pushes_reach_the_phone(t: &mut Ctx) {
 
 fn accounts_reach_the_phone(t: &mut Ctx) {
     phone::accounts_reach_the_phone(t, &guest());
+}
+
+// ---- 在 iPhone 上登录账号的脚本 ----
+
+/// 各种情形写在 tests/ios_script.mjs 的 cases 里，页面照真的手机写。4.1.10 和以前的走不完：
+/// - 手机一时没答复，遇上一次就失败。打开 App：swipt 只等 3.5 秒，iOS 27 上偶尔 App 已经到了前台、答复才来，照前台是不是它往下走，
+///   不是才再开，最多 3 次。读屏幕：没读到就再读，20 秒里都读不到才算了。再试也没用的（没装、断开了）马上说
+/// - 登录页上点了「Continue with Google」；认不出信里的链接，停在上一封信里时退不回列表，旧的信也当成刚到的；键盘开着时找不到标签页的
+///   按钮；看到账号在审核的那一页，一直等到超时。要验证码的三种登录从头走到尾，哪一次打开、哪一次读没成都登录得了
+fn login_script(t: &mut Ctx) {
+    let node = crate::web_relay::node_bin().unwrap_or_else(|| t.skip("没有 Node 22 以上：在 iPhone 上登录账号的脚本这次没测"));
+    let repo = harness::repo();
+    let js = repo.join("cli/src/cmd/login/ios_script.js");
+    let text = fsx::read_text(&js);
+    for (call, times, inside) in [
+        ("device.launchApplication(", 1, "launchApp"),
+        ("accessibility.snapshot(", 2, "readScreen、dismissPasteAlertIfPresent"),
+        ("screen.screenshot(", 1, "readText"),
+    ] {
+        assert_eq!(text.matches(call).count(), times, "ios_script.js 里只有 {inside} 直接调 {call})，别处都经它");
+    }
+
+    let mut cmd = Cmd::new(&node);
+    cmd.arg(repo.join("tests/ios_script.mjs")).arg(&js).pass_env(&["PATH"]).timeout(secs(60));
+    let r = cmd.output().unwrap_or_else(|e| panic!("起不了 Node：{e}"));
+    let Ok(j) = json::parse(&r.out()) else { panic!("Node 那一头没给结果：{} {}", r.out(), r.err()) };
+
+    // 登录成了：拿到回调网址，手机锁了屏，没超过 cca 给的 120 秒；打开了几次 App（开了只是答复没来的、已经在前台的不再开一次）
+    let claude = "http://localhost:54545/callback?code=good&state=st";
+    let codex = "http://localhost:1455/auth/callback?code=good&state=st";
+    for (case, code, opened) in [
+        ("in_time", claude, 1),
+        ("late_answer", claude, 1),
+        ("slow_start", claude, 1),
+        ("collect", claude, 1),
+        ("collect_mail", claude, 3),
+        ("other_words", claude, 3),
+        ("slow_phone", claude, 6),
+        ("lost_once", claude, 2),
+        ("fell_asleep", claude, 2),
+        ("still_starting", claude, 1),
+        ("restarted", claude, 1),
+        ("silent", claude, 1),
+        ("claude_mail", claude, 3),
+        ("codex_mail", codex, 3),
+        ("codex_gmail", codex, 3),
+    ] {
+        let r = &j[case];
+        assert_eq!(r["status"].str(), "ok", "{case}：{r}");
+        assert_eq!(relay::cols(r, &["code", "locked", "opened"]), list![code, true, opened], "{case}：{r}");
+        assert!(r["secs"].f64() < 120.0, "{case}：{r}");
+    }
+    for case in ["claude_mail", "codex_mail", "codex_gmail"] {
+        assert!(j[case]["reads"].i64() > 10, "{case}：{}", j[case]);
+        assert_eq!(j[case]["stuck"], list![], "{case}：这几次没成一次，登录就没成");
+    }
+    // 一直不行：试够了才算，手机的原话照说。加起来要在 45 秒以内：cca 在登录自己的时限以外只多等这么久（ios.rs 的 ios_run）
+    for (case, opened, says, words) in [
+        ("never", 3, "打开 App 试了 3 次都没成：", "context deadline exceeded"),
+        ("unreadable", 1, "手机屏幕上的内容读了 ", "the device answered nothing: snapshot the application"),
+    ] {
+        let r = &j[case];
+        assert_eq!(relay::cols(r, &["status", "opened"]), list!["error", opened], "{case}：{r}");
+        let said = r["error"].str();
+        assert!(said.starts_with(says) && said.ends_with(words), "{case}：{said}");
+        assert!(r["secs"].f64() < 45.0, "{case}：{r}");
+    }
+    // 再试也没用的：一次就说，照原话
+    for (case, reads, says) in [
+        ("missing", 0, "no app with the bundle ID"),
+        ("gone", 0, "the device is not connected"),
+        ("unplugged", 1, "the device is not connected"),
+        ("old_swipt", 1, "scope must be"),
+    ] {
+        let r = &j[case];
+        assert_eq!(relay::cols(r, &["status", "opened", "reads"]), list!["error", 1, reads], "{case}：{r}");
+        assert!(r["error"].str().starts_with(says), "{case}：{r}");
+    }
+    // 登录不了的，看出来就停，照那一页的原话说；认不出的页面等到超时，说停在哪一页
+    for (case, status, says, within) in [
+        ("held", "error", "「We got your request. We’ll email you after we review your account.", 100.0),
+        ("other_account", "error", "手机浏览器当前登录的是 bob@example.com，不是 alice@icloud.com", 45.0),
+        ("no_link", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 120.0),
+        ("half_written", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 45.0),
+        ("strange_page", "need_human", "停在「Choose an account」这一页", 140.0),
+    ] {
+        let r = &j[case];
+        let said = r.get("error").or(r.get("detail")).map_or("", |v| v.str());
+        assert!(r["status"].str() == status && said.contains(says) && r["secs"].f64() < within, "{case}：{r}");
+    }
+    // 成没成都一样：没有点在空的、不该点的地方，剪贴板里不留登录网址、信里的链接
+    for (case, r) in j.obj().iter() {
+        assert_eq!(relay::cols(r, &["missed", "clipboard"]), list![0, ""], "{case}：{r}");
+    }
 }
 
 // ---- 模拟器里真的 App ----

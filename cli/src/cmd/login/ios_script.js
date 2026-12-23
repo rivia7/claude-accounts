@@ -1,5 +1,8 @@
 // Swipt REPL script for cca iOS remote OAuth login.
 // Expects `const CFG = {...};` prepended on stdin by `cca-core` (no secrets in argv/env/files).
+// tests/ios_script.mjs runs this file against a fake phone (login_script in tests/ios_kit.rs).
+// What Claude's pages, Mail and Safari's menus look like was read off an iPhone SE with iOS 27 (2026-12-23), up
+// to the page after the mail code; the consent page and "Sign in again" are as Swipt's cca-login skill has them.
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -39,6 +42,36 @@ function textOf(el) {
     .join(" ");
 }
 
+// A button by all the words on it: "Continue" is also in "Continue with Google".
+function isButton(el, words) {
+  return (
+    (el.role === "button" || el.traits?.includes("button")) &&
+    !el.disabled &&
+    words.test((el.label || "").trim())
+  );
+}
+
+function findButton(snap, words) {
+  return allElements(snap).find((e) => visible(e) && isButton(e, words));
+}
+
+// The same on a page longer than the screen: scroll until it shows, along the right edge, where there is nothing
+// to tap.
+async function scrollToButton(snap, words, screenInfo) {
+  for (let i = 0; i < 3; i++) {
+    const below = allElements(snap).some((e) => e.offScreen && isButton(e, words));
+    if (!below || findButton(snap, words)) break;
+    await input.swipe(
+      [screenInfo.width * 0.92, screenInfo.height * 0.72],
+      [screenInfo.width * 0.92, screenInfo.height * 0.3],
+      { durationMs: 420 },
+    );
+    await pause(900);
+    snap = await readScreen();
+  }
+  return findButton(snap, words);
+}
+
 async function tapPoint(pt, settleMs = 700) {
   await input.tap(pt);
   if (settleMs > 0) await pause(settleMs);
@@ -70,6 +103,79 @@ async function ensureUnlocked() {
       throw new Error("iOS 设备屏幕没有点亮");
     }
   }
+}
+
+// Every app launch goes through here. swipt gives the phone 3.5 s; on iOS 27 the answer now and then
+// comes later although the app did open ("context deadline exceeded"), and a cold start can take longer
+// than that too ("... is still in front after 3.5s"). So after a timeout go by the app that is in front,
+// and launch again only if it is another one. An app that is in front already is not launched at all: such
+// a phone takes the whole 3.5 s for that as well.
+async function launchApp(bundleId) {
+  const inFront = async () => {
+    try {
+      return (await device.foregroundApplication.get()) === bundleId;
+    } catch (_) {
+      return false;
+    }
+  };
+  if (await inFront()) return;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await device.launchApplication(bundleId);
+      return;
+    } catch (err) {
+      const msg = String(err?.message || err);
+      // Not installed, locked, disconnected: launching again would not help.
+      if (
+        /no app with the bundle ID/i.test(msg) ||
+        !/context deadline exceeded|still in front/i.test(msg)
+      ) {
+        throw err;
+      }
+      const until = Date.now() + 5000;
+      while (Date.now() < until) {
+        if (await inFront()) return;
+        await pause(500);
+      }
+      if (attempt === 3) throw new Error(`打开 App 试了 3 次都没成：${msg}`);
+      await ensureUnlocked();
+    }
+  }
+}
+
+// Every read of the screen goes through here, except the one in dismissPasteAlertIfPresent. Now and then a
+// phone that is fine does not answer one: the app has only just opened, or the accessibility service was busy
+// or has just been restarted, and swipt leaves it to the caller to read again. Keep at it for 20 s: swipt
+// restarts that service only once an app has answered nothing for 10 s. No use when the phone is gone (swipt
+// has already reconnected and read again) or swipt does not know the call (TypeError).
+async function readAgain(read) {
+  let until = 0;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read();
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (
+        err?.name === "TypeError" ||
+        /the device is (not connected|unavailable)/i.test(msg)
+      ) {
+        throw err;
+      }
+      if (attempt === 1) until = Date.now() + 20000;
+      if (Date.now() >= until) {
+        throw new Error(`手机屏幕上的内容读了 ${attempt} 次都没读到：${msg}`);
+      }
+      await pause(2000);
+    }
+  }
+}
+
+function readScreen(scope = "screen") {
+  return readAgain(() => accessibility.snapshot({ scope }));
+}
+
+function readText() {
+  return readAgain(async () => (await screen.screenshot()).recognizeText());
 }
 
 async function lockDevice() {
@@ -104,6 +210,7 @@ async function lockDevice() {
 
 async function dismissPasteAlertIfPresent() {
   try {
+    // Read once only: this alert can be the very reason why the read fails, and the text search below finds it too.
     const snap = await accessibility.snapshot({ scope: "screen" });
     const allowBtn = allElements(snap).find(
       (e) =>
@@ -173,12 +280,12 @@ function findChromeAddressBar(snap) {
 
 async function openUrlInBrowser(bundleId, url, screenInfo) {
   const isSafari = bundleId === "com.apple.mobilesafari";
-  await device.launchApplication(bundleId);
+  await launchApp(bundleId);
   await pause(1400);
 
   try {
     await device.setPasteboard(url);
-    let snap = await accessibility.snapshot({ scope: "screen" });
+    let snap = await readScreen();
     if (!isSafari) {
       // Dismiss Chrome first-run or sign-in promo only if omnibox isn't visible yet.
       const bar0 = findChromeAddressBar(snap);
@@ -191,7 +298,7 @@ async function openUrlInBrowser(bundleId, url, screenInfo) {
         );
         if (skip) {
           await tapPoint(skip.point, 900);
-          snap = await accessibility.snapshot({ scope: "screen" });
+          snap = await readScreen();
         }
       }
     }
@@ -199,7 +306,7 @@ async function openUrlInBrowser(bundleId, url, screenInfo) {
     let bar = isSafari ? findAddressBar(snap, true) : findChromeAddressBar(snap);
     if (bar?.collapsed) {
       await tapPoint(bar.el.point, 600);
-      snap = await accessibility.snapshot({ scope: "screen" });
+      snap = await readScreen();
       bar = isSafari ? findAddressBar(snap, true) : findChromeAddressBar(snap);
     }
 
@@ -211,7 +318,7 @@ async function openUrlInBrowser(bundleId, url, screenInfo) {
 
     await longPressPoint(barPoint, 900, 650);
     await dismissPasteAlertIfPresent();
-    snap = await accessibility.snapshot({ scope: "screen" });
+    snap = await readScreen();
     const pasteAndGo = allElements(snap).find(
       (e) =>
         visible(e) &&
@@ -225,7 +332,7 @@ async function openUrlInBrowser(bundleId, url, screenInfo) {
 
     // Fallback: focus address textField, paste URL, and press return.
     await tapPoint(barPoint, 550);
-    snap = await accessibility.snapshot({ scope: "screen" });
+    snap = await readScreen();
     if (!isSafari) {
       const copiedRow = allElements(snap).find(
         (e) =>
@@ -289,7 +396,7 @@ async function readFocusedAddressUrl(bundleId, snap, screenInfo) {
   if (!bar?.el?.point) return null;
   await tapPoint(bar.el.point, 550);
   try {
-    const focused = await accessibility.snapshot({ scope: "screen" });
+    const focused = await readScreen();
     for (const el of allElements(focused)) {
       for (const candidate of [el.value, el.url, el.label]) {
         const hit = matchCallbackString(candidate);
@@ -319,7 +426,7 @@ async function readFocusedAddressUrl(bundleId, snap, screenInfo) {
     }
   } catch (_) {}
   // Tap safe top/cancel area if address bar opened overlay.
-  const after = await accessibility.snapshot({ scope: "screen" });
+  const after = await readScreen();
   const cancelBtn = allElements(after).find(
     (e) =>
       visible(e) &&
@@ -421,7 +528,7 @@ function isIcloudEmail(email) {
 
 async function scrollMailInboxToTop(screenInfo) {
   for (let i = 0; i < 6; i++) {
-    const snap = await accessibility.snapshot({ scope: "frontApp" });
+    const snap = await readScreen("frontApp");
     const bar = allElements(snap).find((e) =>
       /Vertical scroll bar/i.test(`${e.label || ""} ${e.identifier || ""}`),
     );
@@ -435,36 +542,115 @@ async function scrollMailInboxToTop(screenInfo) {
   }
 }
 
-async function snapshotTopMailLabels() {
-  const snap = await accessibility.snapshot({ scope: "frontApp" });
-  return allElements(snap)
-    .filter((e) => e.role === "cell" && typeof e.label === "string")
-    .slice(0, 3)
-    .map((e) => e.label);
+// Mail opens wherever it was left: in a message (that page has a cell too, one without words) or at the mailboxes.
+// Go to the list of messages; null when there is no getting there (a half-written mail, say).
+async function openMailList() {
+  for (let i = 0; i < 8; i++) {
+    const snap = await readScreen();
+    // While one app takes the place of another, swipt can take either for the one in front. Safari's back button
+    // has the same identifier, and where it is Mail has "Delete".
+    if (snap.app === "com.apple.mobilemail") {
+      const els = allElements(snap).filter(visible);
+      const mailboxes = els.some((e) => /^Mail\.mailboxList/.test(e.identifier || ""));
+      if (
+        !mailboxes &&
+        els.some((e) => e.identifier === "Mail.messageList" || (e.role === "cell" && e.label))
+      ) {
+        return snap;
+      }
+      const next = els.find((e) =>
+        mailboxes
+          ? e.role === "cell" &&
+            /^(All Inboxes|Inbox|所有收件箱|收件箱|所有收件匣|收件匣)/i.test((e.label || "").trim())
+          : e.role === "button" && e.identifier === "BackButton",
+      );
+      if (next) await tapPoint(next.point, 0);
+    }
+    await pause(900);
+  }
+  return null;
 }
 
-async function fetchVerificationFromAppleMail(vendorPattern, wantLink, baselineCells, screenInfo) {
-  await device.launchApplication("com.apple.mobilemail");
+// The first of these texts that is a time and nothing else ("23:15", "11:15 PM"), as minutes of a 12-hour day:
+// the clock in the status bar never says AM or PM.
+function timeIn(texts) {
+  for (const text of texts) {
+    const m = (text || "").trim().match(/^\D{0,6}(\d{1,2}):(\d\d)\D{0,6}$/);
+    if (m) return (Number(m[1]) % 12) * 60 + Number(m[2]);
+  }
+  return null;
+}
+
+// Did this mail come in after the login asked for it? The one of an earlier attempt is at the top until the new one
+// arrives, and its link or code is no good any more. Go by the time in the row and the phone's own clock, which may
+// be a little behind. askedAt is 0 when a person had the phone in between: then take what is still valid.
+function justArrived(row, snap, askedAt) {
+  const clock = timeIn(walkElements(snap.system).map((e) => e.label));
+  if (clock === null) return true;
+  const came = timeIn(row.label.split(/[,，]/));
+  if (came === null) return false; // "Yesterday", "Monday", a date
+  const age = ((clock - came + 721) % 720) - 1;
+  return age <= (askedAt ? Math.ceil((Date.now() - askedAt) / 60000) : 10);
+}
+
+// What an opened message has for us. The button in Claude's mail says no more than "Sign in": the address is in the
+// element's url, and on a small phone the button is below the edge of the screen.
+async function readMessage(wantLink) {
+  for (let i = 0; i < 4; i++) {
+    const els = allElements(await readScreen());
+    if (els.some((e) => e.identifier === "Mail.messageList")) return null; // did not open
+    for (const el of els) {
+      const m = wantLink
+        ? `${el.url || ""} ${textOf(el)}`.match(/https:\/\/claude\.ai\/magic-link#[^\s"'<>]+/i)
+        : textOf(el).match(/\b\d{6}\b/);
+      if (m) return wantLink ? { magicLink: m[0] } : { code: m[0] };
+    }
+    await pause(1200); // the text can come a little later
+  }
+  if (!wantLink) {
+    // Also try OCR, in case the code is rendered inside a web view.
+    try {
+      const m = (await readText()).map((l) => l.text).join("\n").match(/\b\d{6}\b/);
+      if (m) return { code: m[0] };
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function fetchVerificationFromAppleMail(vendorPattern, wantLink, askedAt, deadline, screenInfo) {
+  await launchApp("com.apple.mobilemail");
   await pause(1600);
 
-  // Back out to Inbox list if currently inside a message detail view.
-  for (let i = 0; i < 2; i++) {
-    const snap = await accessibility.snapshot({ scope: "frontApp" });
-    const hasCells = allElements(snap).some((e) => e.role === "cell");
-    if (hasCells) break;
-    const back = allElements(snap).find(
+  // Not every mail from them is the one with the link: open the new ones in turn. When none of them had it, refresh and
+  // begin again (the text of one can be slow to load).
+  const until = Math.min(Date.now() + 60000, deadline);
+  const nameOf = (row) => row.label.slice(row.label.search(vendorPattern)); // "Unread" in front goes once it was opened
+  const opened = new Set();
+  let atTop = false;
+  while (Date.now() < until) {
+    const snap = await openMailList();
+    if (!snap) return null;
+    if (!atTop) {
+      await scrollMailInboxToTop(screenInfo);
+      atTop = true;
+      continue;
+    }
+    const row = allElements(snap).find(
       (e) =>
         visible(e) &&
-        e.role === "button" &&
-        /Inbox|收件箱|All Inboxes|所有收件箱|Back|返回|iCloud/i.test(e.label || ""),
+        e.role === "cell" &&
+        vendorPattern.test(e.label || "") &&
+        !opened.has(nameOf(e)) &&
+        justArrived(e, snap, askedAt),
     );
-    if (back) await tapPoint(back.point, 800);
-  }
-
-  await scrollMailInboxToTop(screenInfo);
-
-  const deadline = Date.now() + 55000;
-  while (Date.now() < deadline) {
+    if (row) {
+      opened.add(nameOf(row));
+      await tapPoint(row.point, 1400);
+      const found = await readMessage(wantLink);
+      if (found) return found;
+      continue;
+    }
+    opened.clear();
     // Pull to refresh inbox.
     await input.swipe(
       [screenInfo.width * 0.5, screenInfo.height * 0.3],
@@ -472,74 +658,13 @@ async function fetchVerificationFromAppleMail(vendorPattern, wantLink, baselineC
       { durationMs: 380 },
     );
     await pause(2200);
-
-    const snap = await accessibility.snapshot({ scope: "frontApp" });
-    const cells = allElements(snap).filter(
-      (e) => visible(e) && e.role === "cell" && typeof e.label === "string",
-    );
-    const hit = cells.find(
-      (c) =>
-        vendorPattern.test(c.label) &&
-        (!baselineCells || !baselineCells.includes(c.label)),
-    );
-    if (hit) {
-      await tapPoint(hit.point, 1400);
-      const detail = await accessibility.snapshot({ scope: "frontApp" });
-      const els = allElements(detail);
-      for (const el of els) {
-        const txt = textOf(el);
-        if (wantLink) {
-          const m = txt.match(/https:\/\/claude\.ai\/magic-link#[^\s"'<>]+/i);
-          if (m) return { magicLink: m[0] };
-        }
-        const codeMatch = txt.match(/\b(\d{6})\b/);
-        if (codeMatch && !wantLink) return { code: codeMatch[1] };
-      }
-      if (wantLink) {
-        const linkEl = els.find(
-          (e) =>
-            visible(e) &&
-            (e.role === "link" || e.traits?.includes("link")) &&
-            /Sign in to Claude|Log in to Claude|登录 Claude/i.test(textOf(e)),
-        );
-        if (linkEl) {
-          try {
-            await clearPasteboard();
-            await longPressPoint(linkEl.point, 900, 700);
-            const menu = await accessibility.snapshot({ scope: "screen" });
-            const copyLink = allElements(menu).find(
-              (e) =>
-                visible(e) &&
-                /^(Copy Link|拷贝链接|复制链接|Copy)$/i.test((e.label || "").trim()),
-            );
-            if (copyLink) {
-              await tapPoint(copyLink.point, 500);
-              const pb = ((await device.pasteboard()) || "").trim();
-              if (/^https:\/\/claude\.ai\/magic-link#/i.test(pb)) {
-                return { magicLink: pb };
-              }
-            }
-          } finally {
-            await clearPasteboard();
-          }
-        }
-      }
-      // Also inspect OCR on the open email in case code/text is rendered inside web view.
-      try {
-        const lines = await (await screen.screenshot()).recognizeText();
-        const full = lines.map((l) => l.text).join("\n");
-        const mCode = full.match(/\b(\d{6})\b/);
-        if (mCode && !wantLink) return { code: mCode[1] };
-      } catch (_) {}
-    }
-    await pause(2500);
   }
   return null;
 }
 
 async function fetchCodeFromGmailOcr(vendorWords, screenInfo) {
   // Note: Gmail on iOS 27 can crash AX snapshot with -Inf frame, so use OCR only.
-  await device.launchApplication("com.google.Gmail");
+  await launchApp("com.google.Gmail");
   await pause(2200);
   const deadline = Date.now() + 50000;
   while (Date.now() < deadline) {
@@ -549,14 +674,13 @@ async function fetchCodeFromGmailOcr(vendorWords, screenInfo) {
       { durationMs: 380 },
     );
     await pause(2400);
-    const img = await screen.screenshot();
-    const lines = await img.recognizeText();
+    const lines = await readText();
     const row = lines.find(
       (l) => vendorWords.test(l.text || "") && l.center && l.center[1] > 110,
     );
     if (row) {
       await tapPoint(row.center, 1600);
-      const detailLines = await (await screen.screenshot()).recognizeText();
+      const detailLines = await readText();
       for (const l of detailLines) {
         const m = (l.text || "").match(/\b(\d{6})\b/);
         if (m) return { code: m[1] };
@@ -567,64 +691,56 @@ async function fetchCodeFromGmailOcr(vendorWords, screenInfo) {
   return null;
 }
 
+// Pick an item of the menu under the browser's Tabs button (a long press). The page that asks for the code has the
+// keyboard open, and that hides the whole bar: put it away first. "Close This Tab" is right under "Close All 38 Tabs".
+async function pickFromTabsMenu(words) {
+  const tabsWords = /^(Tabs|标签页|分頁|Switch tabs|\d+\s+tabs?)/i;
+  for (let i = 0; i < 3; i++) {
+    let snap = await readScreen();
+    const done = findButton(snap, /^(Done|完成)$/i);
+    if (done && !findButton(snap, tabsWords)) {
+      await tapPoint(done.point, 900);
+      snap = await readScreen();
+    }
+    const tabs = findButton(snap, tabsWords);
+    if (tabs) {
+      await longPressPoint(tabs.point, 900, 900);
+      const item = allElements(await readScreen()).find(
+        (e) => visible(e) && words.test((e.label || "").trim()),
+      );
+      if (item) {
+        await tapPoint(item.point, 1200);
+        return true;
+      }
+    }
+    await pause(800);
+  }
+  return false;
+}
+
+// The link in Claude's mail shows six digits, to be typed where the login started. So open it in a second tab and
+// close that one again. "Sign in here instead" on that page is not for us: it signs in the browser only, and the
+// login then asks to sign in again.
 async function extractClaudeSixDigitViaSecondTab(bundleId, magicLink, screenInfo) {
-  const isSafari = bundleId === "com.apple.mobilesafari";
-  await device.launchApplication(bundleId);
+  await launchApp(bundleId);
   await pause(1000);
-
-  let snap = await accessibility.snapshot({ scope: "screen" });
-  const tabsBtn = allElements(snap).find(
-    (e) =>
-      visible(e) &&
-      e.role === "button" &&
-      /^(Tabs|标签页|分頁|Switch tabs|\d+\s+tabs?)/i.test((e.label || "").trim()),
-  );
-  if (!tabsBtn) return null;
-  await tapPoint(tabsBtn.point, 900);
-
-  snap = await accessibility.snapshot({ scope: "screen" });
-  const newTabBtn = allElements(snap).find(
-    (e) =>
-      visible(e) &&
-      e.role === "button" &&
-      /^(New Tab|新建标签页|新增分頁)$/i.test((e.label || "").trim()),
-  );
-  if (!newTabBtn) return null;
-  await tapPoint(newTabBtn.point, 900);
+  if (!(await pickFromTabsMenu(/^(New Tab|新建标签页|新增分頁)$/i))) return null;
 
   await openUrlInBrowser(bundleId, magicLink, screenInfo);
   let sixDigit = null;
   const deadline = Date.now() + 20000;
-  while (Date.now() < deadline) {
+  while (!sixDigit && Date.now() < deadline) {
     await pause(1200);
-    snap = await accessibility.snapshot({ scope: "screen" });
+    const snap = await readScreen();
     const challenge = detectHumanChallenge(snap);
     if (challenge) return { challenge };
     for (const el of allElements(snap)) {
       const m = (el.label || el.value || "").trim().match(/^(\d{6})$/);
-      if (m) {
-        sixDigit = m[1];
-        break;
-      }
+      if (m) sixDigit = m[1];
     }
-    if (sixDigit) break;
   }
 
-  // Close temporary Tab 2 and return to Tab 1.
-  if (isSafari) {
-    snap = await accessibility.snapshot({ scope: "screen" });
-    const bar = findAddressBar(snap, true);
-    if (bar?.el?.point) {
-      await longPressPoint(bar.el.point, 900, 650);
-      const menu = await accessibility.snapshot({ scope: "screen" });
-      const closeThis = allElements(menu).find(
-        (e) =>
-          visible(e) &&
-          /^(Close This Tab|关闭此标签页|關閉此分頁)$/i.test((e.label || "").trim()),
-      );
-      if (closeThis) await tapPoint(closeThis.point, 900);
-    }
-  }
+  await pickFromTabsMenu(/^(Close This Tab|Close Tab|关闭此标签页|關閉此分頁)$/i);
   return sixDigit ? { code: sixDigit } : null;
 }
 
@@ -648,6 +764,12 @@ async function fillTextField(el, text) {
   }
 }
 
+// What the page calls itself, for the person who reads why it stopped here.
+function pageTitle(snap) {
+  const heading = allElements(snap).find((e) => visible(e) && e.role === "heading" && e.label);
+  return heading ? heading.label.trim().slice(0, 60) : "";
+}
+
 async function runOAuthFlow(screenInfo) {
   const bundleId =
     CFG.browser === "safari" ? "com.apple.mobilesafari" : "com.google.chrome.ios";
@@ -655,7 +777,7 @@ async function runOAuthFlow(screenInfo) {
   if (CFG.phase === "start") {
     await openUrlInBrowser(bundleId, CFG.url, screenInfo);
   } else {
-    await device.launchApplication(bundleId);
+    await launchApp(bundleId);
     await pause(1000);
   }
 
@@ -665,10 +787,12 @@ async function runOAuthFlow(screenInfo) {
   let authorizeTappedAt = 0;
   let reloadedAfterStuckAuthorize = false;
   let handledEmailOtp = false;
+  let askedAt = 0; // when this run made them send a mail
+  let snap;
 
   while (Date.now() < deadline) {
     await dismissPasteAlertIfPresent();
-    const snap = await accessibility.snapshot({ scope: "screen" });
+    snap = await readScreen();
 
     // 1. Check if callback URL or authorization code is already ready.
     const callback = await extractCallback(bundleId, snap, screenInfo);
@@ -693,9 +817,27 @@ async function runOAuthFlow(screenInfo) {
 
     // 3. Provider-specific login & consent progression.
     if (CFG.tool === "claude") {
-      // Check if signed in as a different email on Claude consent screen.
+      // On hold or under review: nobody can log this account in now, so stop and pass on what the page says.
+      const held = allElements(snap).find((e) =>
+        /\bwe(['’]re| are)? review(ing)? your account|\byour account (is|was|has been) (put )?(on hold|disabled|suspended|banned)/i.test(
+          e.label || "",
+        ),
+      );
+      if (held) {
+        const says = [...new Set([pageTitle(snap), held.label.trim()])].filter(Boolean).join(". ");
+        return {
+          status: "error",
+          error: `这个 Claude 账号在审核，或者被停用了，现在登录不了。手机上写着：「${says.slice(0, 300)}」`,
+        };
+      }
+
+      // Check if signed in as a different email on Claude consent screen. On a small phone that line is below the
+      // edge of the screen, like the button.
       if (CFG.email) {
-        const signedInMatch = joined.match(/Signed in as\s+([^\s\n]+@[^\s\n]+)/i);
+        const signedInMatch = allElements(snap)
+          .map(textOf)
+          .join("\n")
+          .match(/Signed in as\W*([\w.%+-]+@[\w.-]+\.[a-z]{2,})/i);
         if (
           signedInMatch &&
           signedInMatch[1].toLowerCase() !== CFG.email.toLowerCase()
@@ -708,11 +850,14 @@ async function runOAuthFlow(screenInfo) {
         }
       }
 
-      const authorizeBtn = els.find(
-        (e) =>
-          (e.role === "button" || e.traits?.includes("button")) &&
-          /^(Authorize|Allow|授权|允许)$/i.test((e.label || "").trim()),
-      );
+      // "Sign in again to continue": the browser is signed in, but it was too long ago.
+      const againBtn = findButton(snap, /^Sign in again$/i);
+      if (againBtn) {
+        await tapPoint(againBtn.point, 1800);
+        continue;
+      }
+
+      const authorizeBtn = await scrollToButton(snap, /^(Authorize|Allow|授权|允许)$/i, screenInfo);
       if (authorizeBtn) {
         if (!authorizeTappedAt) {
           authorizeTappedAt = Date.now();
@@ -751,7 +896,8 @@ async function runOAuthFlow(screenInfo) {
           mailRes = await fetchVerificationFromAppleMail(
             /Anthropic|Claude|Sign in to Claude/i,
             true,
-            null,
+            askedAt,
+            deadline,
             screenInfo,
           );
         } else {
@@ -773,10 +919,10 @@ async function runOAuthFlow(screenInfo) {
           }
           if (tab2?.code) mailRes = { code: tab2.code };
         }
-        await device.launchApplication(bundleId);
+        await launchApp(bundleId);
         await pause(1000);
         if (mailRes?.code) {
-          const afterMail = await accessibility.snapshot({ scope: "screen" });
+          const afterMail = await readScreen();
           const codeField = allElements(afterMail).find(
             (e) =>
               visible(e) &&
@@ -785,16 +931,17 @@ async function runOAuthFlow(screenInfo) {
           );
           if (codeField) {
             await fillTextField(codeField, mailRes.code);
-            const afterFill = await accessibility.snapshot({ scope: "screen" });
-            const verifyBtn = allElements(afterFill).find(
-              (e) =>
-                visible(e) &&
-                e.role === "button" &&
-                /Verify email address|Verify|Continue|验证|继续/i.test(
-                  e.label || "",
-                ),
+            const afterFill = await readScreen();
+            const verifyBtn = findButton(
+              afterFill,
+              /^(Verify email address|Verify|Continue|验证|继续)$/i,
             );
-            if (verifyBtn) await tapPoint(verifyBtn.point, 1800);
+            if (verifyBtn) {
+              await tapPoint(verifyBtn.point, 1800);
+            } else {
+              await input.pressKey("return");
+              await pause(1800);
+            }
             continue;
           }
         }
@@ -816,18 +963,21 @@ async function runOAuthFlow(screenInfo) {
             ),
         );
         if (emailField) {
-          await fillTextField(emailField, CFG.email);
+          // As a rule it is there already: the address of the page brings it along.
+          if ((emailField.value || "").trim().toLowerCase() !== CFG.email.toLowerCase()) {
+            await fillTextField(emailField, CFG.email);
+          }
           filledEmail = true;
-          const afterFill = await accessibility.snapshot({ scope: "screen" });
-          const contBtn = allElements(afterFill).find(
-            (e) =>
-              visible(e) &&
-              e.role === "button" &&
-              /Continue with email|Continue|继续/i.test(e.label || ""),
+          const contBtn = await scrollToButton(
+            await readScreen(),
+            /^(Continue with email|Continue|继续)$/i,
+            screenInfo,
           );
+          askedAt = Date.now();
           if (contBtn) {
             await tapPoint(contBtn.point, 1800);
           } else {
+            await tapPoint(emailField.point, 500);
             await input.pressKey("return");
             await pause(1800);
           }
@@ -860,14 +1010,15 @@ async function runOAuthFlow(screenInfo) {
           ? await fetchVerificationFromAppleMail(
               /OpenAI|ChatGPT/i,
               false,
-              null,
+              askedAt,
+              deadline,
               screenInfo,
             )
           : await fetchCodeFromGmailOcr(/OpenAI|ChatGPT/i, screenInfo);
-        await device.launchApplication(bundleId);
+        await launchApp(bundleId);
         await pause(1000);
         if (mailRes?.code) {
-          const afterMail = await accessibility.snapshot({ scope: "screen" });
+          const afterMail = await readScreen();
           const codeField = allElements(afterMail).find(
             (e) =>
               visible(e) &&
@@ -918,6 +1069,7 @@ async function runOAuthFlow(screenInfo) {
         if (emailField) {
           await fillTextField(emailField, CFG.email);
           filledEmail = true;
+          askedAt = Date.now();
           await input.pressKey("return");
           await pause(1800);
           continue;
@@ -1038,10 +1190,11 @@ async function runOAuthFlow(screenInfo) {
     await pause(1500);
   }
 
+  const title = pageTitle(snap);
   return {
     status: "need_human",
     reason: "timeout",
-    detail: "等待手机浏览器完成登录超时，已保持手机亮屏以便手动确认",
+    detail: `等待手机浏览器完成登录超时${title && `，停在「${title}」这一页`}，已保持手机亮屏以便手动确认`,
   };
 }
 
