@@ -136,9 +136,13 @@ import Foundation
 
     // 测试 iOS 设备连接（PROTOCOL 4.15）：用哪台手机由解析程序定的先要准备几分钟，按钮旁边说清楚；单独绑定了设备的直接连
     let helloText = String(decoding: fixture("hello.json") ?? Data(), as: UTF8.self)
-    for (source, kind, text) in [("resolver", ActivityKind.iosPrepare, "准备 iOS 设备，可能要几分钟…"), ("account", .ios, "连接 iOS 设备…")] {
+    // Team 指定的：这台 Mac 上配了解析程序的也经它准备，没配的直接连
+    let prepares = "准备 iOS 设备，可能要几分钟…", connects = "连接 iOS 设备…"
+    for (source, resolver, kind, text) in [("resolver", true, ActivityKind.iosPrepare, prepares), ("account", true, .ios, connects),
+                                           ("team", true, .iosPrepare, prepares), ("team", false, .ios, connects)] {
         let stateText = String(decoding: fixture("state.json") ?? Data(), as: UTF8.self)
             .replacingOccurrences(of: #""key": "工作(bob@example.com)""#, with: #""ios_login": {"ready": true, "source": "\#(source)"}, "key": "工作(bob@example.com)""#)
+            .replacingOccurrences(of: #""resolver": null"#, with: resolver ? #""resolver": "/opt/find-phone""# : #""resolver": null"#)
         let t = ScriptedTransport { req, _ in
             switch req.arguments {
             case ["_gui", "hello"]: return response(0, stdout: helloText)

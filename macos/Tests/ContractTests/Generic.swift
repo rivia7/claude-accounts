@@ -957,8 +957,11 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
     }
     if let raw = ra["ios_login"], !isNull(raw) {
         check("\(n) 有 ios_login 的是官方账号且 can.ios_login 为真", !a.isAPI && a.can.iosLogin)
-        check("\(n) ios_login.source 是 account / resolver / none", ["account", "resolver", "none"].contains(a.iosLogin?.source ?? ""))
+        check("\(n) ios_login.source 是 account / team / resolver / none", ["account", "team", "resolver", "none"].contains(a.iosLogin?.source ?? ""))
         check("\(n) ios_login.browser 是 safari / chrome", ["safari", "chrome"].contains(a.iosLogin?.browser ?? ""))
+        // Team 指定的手机（4.1.11 起）：source 是 team 时用的就是它；单独绑定了的也告诉 App 盖住了哪一台
+        if let t = a.iosLogin?.team { check("\(n) ios_login.team 有名字、设备名", !t.name.isEmpty && !t.device.isEmpty && ["account", "team"].contains(a.iosLogin?.source)) }
+        if a.iosLogin?.source == "team" { check("\(n) source 是 team 时照 Team 指定的那一台", a.iosLogin?.device == a.iosLogin?.team?.device && a.iosLogin?.ready == true) }
     }
     if let raw = ra["mail"], !isNull(raw) {
         check("\(n) 有 mail 的账号 can.mail 或 can.mail_code 为真", a.can.mailSection)
@@ -1748,6 +1751,8 @@ func genericEvents(_ name: String, _ d: Data) -> [CcaEvent] {
             check("\(ln) ask 的字段 App 都能显示", q.isDisplayable)
             check("\(ln) 同一页的字段 id 不重复", Set(q.fields.map(\.id)).count == q.fields.count)
             check("\(ln) 密文字段不带默认值和旧值", q.fields.allSatisfy { $0.kind != .secret || ($0.defaultValue.isEmpty && $0.value.isEmpty) })
+        case .screen(let s):
+            check("\(ln) screen 的画面只在本机，看不了时没有地址", s.why == nil ? [s.ws, s.web].allSatisfy { $0?.contains("://127.0.0.1:") != false } : s.ws == nil && s.web == nil)
         case .other:
             break
         }
@@ -1762,7 +1767,8 @@ func genericEvents(_ name: String, _ d: Data) -> [CcaEvent] {
 /// 给每个对象加不认识的字段（can_why、hello 的 tools 是字典：键就是数据，不往里加）。
 /// 键是数据（邮箱、工具名）的那几个对象：往里塞一个键就成了一条数据，不塞（连它里面的也不塞）。只认值是对象的：别处同名的数组照塞
 private let dataKeyedObjects: Set<String> = ["accounts", "aliases", "tool_aliases", "grants", "account_gmail", "choices",
-                                             "browser_profiles", "browser_configs", "idle_profiles"]
+                                             "browser_profiles", "browser_configs", "idle_profiles",
+                                             "devices"]   // team devices 的 ios_login.devices：邮箱 → 设备名
 
 func injectUnknown(_ x: Any, parentKey: String? = nil, inData: Bool = false) -> Any {
     if var d = x as? [String: Any] {
@@ -2100,6 +2106,10 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
                           (raw as? [String: Any])?.values.allSatisfy { ($0 as? [Any])?.allSatisfy { $0 is String } == true } == true
                           && doc.loginPasswords?.allSatisfy { tool, es in es.allSatisfy { known.contains("\(tool):\($0)") } } == true)
                 }
+                if let raw = (jsonObject(d) as? [String: Any])?["ios_login"] as? [String: Any] {
+                    check("\(f) ios_login 只有设备名、地址、目录（不带密钥、令牌）；指定了的账号都在配置里", Set(raw.keys) == ["devices", "ssh", "config_home"]
+                          && doc.iosLogin?.devices.keys.allSatisfy { e in doc.accountList.contains { $0.email == e } } == true)
+                }
             }
             tolerance(TeamDevicesDoc.self, f, d) { [$0.devices.count, $0.accountList.count] }
         case "team_list":
@@ -2372,7 +2382,7 @@ func auditEvents(_ evs: [CcaEvent]) -> [String] {
                 a.add(p + ".\(f.id).kind", f.kind)
                 a.add(p + ".\(f.id).severity", f.severity)
             }
-        case .other: break
+        case .screen, .other: break
         }
     }
     return a.unknown

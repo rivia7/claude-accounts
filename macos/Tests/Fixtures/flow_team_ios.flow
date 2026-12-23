@@ -1,0 +1,2 @@
+{"v":1,"ev":"ask","seq":1,"q":"team.ios_device","title":"登录用的 iPhone","message":"「书房组」给的账号 grace@example.com 在哪台 iPhone 上登录：拿到这个账号的设备登录它时，都由 cca 经 Swipt 操控这一台（同一个邮箱的 Claude、ChatGPT、Gemini 账号共用；设备上自己绑定了的照自己的）","fields":[{"id":"device","kind":"text","label":"Swipt 里的设备名","default":"","value":"iPhone-SE3-2","error":"","hint":"像 iPhone-SE3-1；只写后面一截（SE3-1）也认得","optional":false}]}
+{"v":1,"ev":"result","code":"team_ios","message":"「书房组」给的账号 grace@example.com 现在在 iPhone-SE3-2 上登录"}

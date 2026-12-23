@@ -128,6 +128,7 @@ struct FailureContent: View {
     let title: String
     let failure: Failure
     var terminal: Handoff?
+    var terminalTitle = "改在终端里完成"
     let done: () -> Void
 
     var body: some View {
@@ -159,7 +160,7 @@ struct FailureContent: View {
             // 左边一个、右边一组：一排玻璃从头到尾（中间隔得远，不会连在一起）
             SheetButtons {
                 if let terminal {
-                    Button("改在终端里完成") {
+                    Button(terminalTitle) {
                         done()
                         model.runInTerminal(terminal)
                     }

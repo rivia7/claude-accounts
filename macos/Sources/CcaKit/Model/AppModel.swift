@@ -1362,7 +1362,8 @@ final class AppModel {
         if result?.code == .remotePaired { refreshRemote(manual: true) }   // 配好了：马上列出那台机器和它上面的会话
         if result?.code == .teamActivated, let t = activatingTeam { teamBrowserOpen.insert(t) }   // 激活好了：接着给账号启用
         activatingTeam = nil
-        if result?.code == .teamMail || result?.code == .teamPassword {   // 给一个账号设好了收登录邮件的 Gmail、登录密码：展开着的 Team 再问一次（那一块照它列）
+        // 给一个账号设好了收登录邮件的 Gmail、登录密码、登录用的 iPhone：展开着的 Team 再问一次（那一块照它列）
+        if result?.code == .teamMail || result?.code == .teamPassword || result?.code == .teamIOS {
             for t in teams where t.isAdmin && teamExpanded.contains(t.id) { refreshTeamDevices(t, manual: true) }
         }
         Task { [weak self] in
@@ -1707,7 +1708,10 @@ final class AppModel {
 
     func iosTest(_ ref: AccountRef) {
         guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
-        activities[ref] = Activity(kind: account(ref)?.iosLogin?.source == "resolver" ? .iosPrepare : .ios)
+        // 照外部设备解析程序找手机的（Team 指定了哪一台的也经它准备）要几分钟
+        let ios = account(ref)?.iosLogin
+        let prepares = ios?.source == "resolver" || (ios?.isTeamPhone == true && state?.config?.iosLogin?.resolver != nil)
+        activities[ref] = Activity(kind: prepares ? .iosPrepare : .ios)
         let prompter = hooks.prompter
         Task { [weak self] in
             let r = await client.execute(.iosTest(ref.tool, key: ref.key), prompter: prompter)
@@ -1728,6 +1732,20 @@ final class AppModel {
             self.activities[ref] = nil
             self.finish(r, failureTitle: on ? "开启默认 iOS 登录失败" : "关闭默认 iOS 登录失败",
                         success: r.resultEvent?.message ?? (on ? "已开启默认 iOS 登录" : "已关闭默认 iOS 登录"))
+            await self.afterAction()
+        }
+    }
+
+    /// 在 iOS 设备上登录时显不显示手机的实时画面：这台 Mac 上的账号都照它（ref 只是从哪个账号的页面点的）
+    func iosScreen(_ ref: AccountRef, on: Bool) {
+        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        activities[ref] = Activity(kind: .ios)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.iosScreen(ref.tool, on: on), prompter: prompter)
+            guard let self else { return }
+            self.activities[ref] = nil
+            self.finish(r, failureTitle: "没改成", success: on ? "以后在 iOS 设备上登录时显示手机的实时画面" : "以后只在要你验证时显示手机的画面")
             await self.afterAction()
         }
     }
@@ -2756,6 +2774,20 @@ final class AppModel {
         guard t.isAdmin else { return }
         runTeam(.teamPasswordOff(team: t.id, tool: a.tool, email: a.email), failureTitle: "修改 \(a.email) 的登录密码失败",
                 success: "已不再给 \(a.email) 设登录密码", refresh: t)
+    }
+
+    /// 「登录用的 iPhone」的「给一个账号指定…」「修改…」：提问会话（`cca team ios <Team> <账号>`，`team.ios_device`：Swipt 里的设备名）；
+    /// account 是 nil：手机接在哪台 Mac 上（`--host`，`team.ios_host`）。做完了（`result` 的 `team_ios`）展开着的 Team 再问一次设备和配置（`finishFlow`）
+    func setTeamIOS(_ t: TeamEntry, account: String?) {
+        guard phase == .ready, teamAvailable, t.isAdmin, t.state != .local, !teamBusy else { return }
+        run(account.map { .teamIOS(team: t.id, account: $0) } ?? .teamIOSHost(team: t.id))
+    }
+
+    /// 「不再指定」：拿到这个账号的设备改回照自己配的（`cca team ios <Team> <账号> off`，不用同意）
+    func clearTeamIOS(_ t: TeamEntry, account: String) {
+        guard t.isAdmin else { return }
+        runTeam(.teamIOSOff(team: t.id, account: account), failureTitle: "修改 \(account) 登录用的 iPhone 失败",
+                success: "已不再给 \(account) 指定登录用的 iPhone", refresh: t)
     }
 
     // MARK: Team 的浏览器服务（PROTOCOL 4.14）

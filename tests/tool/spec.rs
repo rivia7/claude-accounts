@@ -291,8 +291,10 @@ fn doc(a: &[String]) -> R<()> {
         let g = g.iter().map(|(e, v)| (e.to_string(), list![v["user"].clone(), v["password"].clone()])).collect();
         o.insert("gmail", Value::Obj(json::Obj::from_pairs(g)));
     }
-    if let (Value::Obj(o), Some(p)) = (&mut shown, doc.obj().get("login_passwords")) {
-        o.insert("login_passwords", p.clone());
+    for k in ["login_passwords", "ios_login"] {
+        if let (Value::Obj(o), Some(p)) = (&mut shown, doc.obj().get(k)) {
+            o.insert(k, p.clone());
+        }
     }
     say(&json::dumps(&shown, &Style::default().sorted()))
 }

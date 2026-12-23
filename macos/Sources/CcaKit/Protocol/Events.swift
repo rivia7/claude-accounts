@@ -9,6 +9,8 @@ enum CcaEvent: Sendable, Equatable {
     case result(ResultEvent)
     /// 提问会话（PROTOCOL 4.6）：cca 在等这一页的答案。
     case ask(AskEvent)
+    /// 在 iOS 设备上登录时手机的实时画面（PROTOCOL 4.15）：开好了、这次看不了、结束了
+    case screen(ScreenEvent)
     case other(String)
 
     var type: EventType {
@@ -19,6 +21,7 @@ enum CcaEvent: Sendable, Equatable {
         case .fail: return .fail
         case .result: return .result
         case .ask: return .ask
+        case .screen: return .screen
         case .other(let t): return EventType(rawValue: t)
         }
     }
@@ -29,6 +32,7 @@ enum CcaEvent: Sendable, Equatable {
     var result: ResultEvent? { if case .result(let e) = self { return e }; return nil }
     var step: StepEvent? { if case .step(let e) = self { return e }; return nil }
     var ask: AskEvent? { if case .ask(let e) = self { return e }; return nil }
+    var screen: ScreenEvent? { if case .screen(let e) = self { return e }; return nil }
 }
 
 struct StepEvent: Sendable, Equatable {
@@ -72,6 +76,18 @@ struct FailEvent: Sendable, Equatable {
     var message: String
 }
 
+/// 在 iOS 设备上登录时手机的实时画面（`screen` 事件，cca 4.1.11 起）：有 `ws` 是开着，有 `why` 是这次看不了（登录照样），都没有是结束了。
+struct ScreenEvent: Sendable, Equatable {
+    /// 手机的名字。
+    var label: String
+    /// 本机一次性的 `swipt-remote.1` WebSocket 地址；同一个画面的网页。
+    var ws: String? = nil
+    var web: String? = nil
+    var why: String? = nil
+    /// 轮到人操作（cca 停下来等人验证）：能在画面里点按、输入。不是的时候只能看。
+    var hands: Bool = false
+}
+
 struct ResultEvent: Sendable, Equatable {
     var code: ResultCode
     var route: Route?
@@ -107,6 +123,11 @@ private struct RawEvent: Decodable {
     var q: String?
     var fields: [PromptField]?
     var submit: String?
+    var label: String?
+    var ws: String?
+    var web: String?
+    var why: String?
+    var hands: Bool?
     var tool: ToolID?
     var key: String?
 
@@ -114,7 +135,9 @@ private struct RawEvent: Decodable {
         case v, ev, code, item, scope, grant, title, question, detail, severity
         case defaultValue = "default"
         case choices, refuse
-        case argv, display, message, route, node, port, seq, q, fields, submit, tool, key
+        case argv, display, message, route, node, port, seq, q, fields, submit
+        case label, ws, web, why, hands
+        case tool, key
     }
 
     init(from decoder: Decoder) throws {
@@ -142,6 +165,11 @@ private struct RawEvent: Decodable {
         q = c.string(.q)
         fields = c.lossyArray(PromptField.self, .fields)
         submit = c.string(.submit)
+        label = c.string(.label)
+        ws = nonEmpty(c.string(.ws))
+        web = nonEmpty(c.string(.web))
+        why = nonEmpty(c.string(.why))
+        hands = c.bool(.hands)
         tool = c.lossy(ToolID.self, .tool)
         key = c.string(.key)
     }
@@ -179,7 +207,10 @@ enum EventLog {
                                        port: raw.port, message: raw.message, tool: raw.tool, key: raw.key))
         case .ask:
             guard let seq = raw.seq else { return .other(ev) }
-            return .ask(AskEvent(seq: seq, q: raw.q ?? "", title: raw.title ?? "", message: raw.message ?? "", fields: raw.fields ?? [], submit: raw.submit ?? ""))
+            return .ask(AskEvent(seq: seq, q: raw.q ?? "", title: raw.title ?? "", message: raw.message ?? "", fields: raw.fields ?? [],
+                                 submit: raw.submit ?? ""))
+        case .screen:
+            return .screen(ScreenEvent(label: raw.label ?? "", ws: raw.ws, web: raw.web, why: raw.why, hands: raw.hands ?? false))
         default:
             return .other(ev)
         }

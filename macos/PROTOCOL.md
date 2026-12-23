@@ -383,10 +383,11 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   （没有是 null）。不是 Team 给的、没给 Gmail 的是 null。
   旧版 cca 没有 `mail` 这一项：当作 null（不显示「邮箱」一节）。应用专用密码存不存在、能不能连上，要调 `cca _gui mail-list`（2.4）才知道。
 - `ios_login`（新加的）：这个账号通过 Swipt 操控远程 iOS 设备登录的配置（账号页的「iOS 登录」一节，4.15；只在 `can.ios_login` 为 true 的官方账号上有，第三方 API 账号为 null）。
-  `{"ready": true, "source": "account" | "resolver" | "none", "device": "iPhone-1" | null, "browser": "safari" | "chrome", "browser_mode": "auto" | "safari" | "chrome", "auto": true, "ssh": "ops@192.0.2.10:22" | null}`。
-  `ready`：登录时能不能用 iOS 设备（绑定了设备名，或者全局配了 `resolver`）；`source`：`account`（单独绑定了设备，按邮箱记，三种工具共用）| `resolver`（由全局解析器按账号匹配）| `none`（未配置）；
+  `{"ready": true, "source": "account" | "team" | "resolver" | "none", "device": "iPhone-1" | null, "browser": "safari" | "chrome", "browser_mode": "auto" | "safari" | "chrome", "auto": true, "ssh": "ops@192.0.2.10:22" | null, "hub_port": 8923 | null, "team": {"name": "书房组", "device": "iPhone-1"} | null}`。
+  `ready`：登录时能不能用 iOS 设备（绑定了设备名、Team 指定了，或者全局配了 `resolver`）；`source`：`account`（这台设备上单独绑定了设备，按邮箱记，三种工具共用）| `team`（4.1.11 起：给这个账号的 Team 指定的，4.14「登录用的 iPhone」；`device` 是管理员写的那个名字，`ssh` 这台设备自己没配时是 Team 说的）| `resolver`（由全局解析器按账号匹配）| `none`（未配置）；
+  `team`（4.1.11 起；没有、旧版 cca 是 null）：Team 指定的是哪台，单独绑定了别的设备（`source` 是 `account`）时也有：绑定盖住了它，App 说得出来；
   `browser`：实际打开登录页的手机浏览器（`@icloud.com`、`@me.com`、`@mac.com` 默认 `safari`，其余默认 `chrome`）；`browser_mode`：配置里写的是 `auto` 还是固定某一种；
-  `auto`：点「登录…」或首次启动没登录时是否默认走 iOS 设备。`config.ios_login` 给全局默认设置：`{"configured": bool, "auto": bool, "ssh": string | null, "ssh_key": string | null, "config_home": string | null, "resolver": string | null}`。旧版 cca 没有这两项：当作 null。
+  `auto`：点「登录…」或首次启动没登录时是否默认走 iOS 设备；`hub_port`：验证时连控机 `swipt-server hub` 的覆盖端口（未单独设置时为 null，按默认 8923）。`config.ios_login` 给全局默认设置：`{"configured": bool, "auto": bool, "ssh": string | null, "ssh_key": string | null, "config_home": string | null, "resolver": string | null, "hub_port": int | null, "hub_token_file": string | null, "screen": bool}`（`screen`，4.1.11 起：登录时显示手机的实时画面，4.15；旧版 cca 没有这一项，App 不给这个开关）。旧版 cca 没有这两项：当作 null。
 - `usage`：最近一次的用量（缓存，不联网）。只给 `login == logged_in` 的官方账号；没有缓存为 null。
 - `usage_weeks`：每周用量（账号页的「每周用量」、侧栏的「用量统计」）：最近 12 周每周用到这一周额度的百分之几，和这几周的统计。
   Claude、OpenAI 都不给以前的用量，这是 cca 每次查到用量时（`cca usage`、重置额度）记在账号目录里的，从开始记的那一周起一周一周长出来；
@@ -1337,6 +1338,9 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
+- `screen`（4.1.11 起，只在提问会话的 `login <账号> --ios` 里，4.15）：手机的实时画面。`label` 是哪台手机；带 `ws`（`ws://127.0.0.1:<端口>/ws/<一次性凭证>`，`swipt-remote.1`）和 `web`（同一个画面的本机网页）是开着了，
+  另带 `hands`（true）是轮到人操作（停在 `ios.verify` 那一问上），没有它只能看；带 `why`（一句话）是这次看不了（登录照样进行）；都没有是现在没有画面：结束了（cca 接着就给手机锁屏），或者前面没看成、到 `ios.verify` 又去看一次（开没开好接着再发一条）。开始找手机时就可能发，什么时候开好什么时候发（可能在 `ios.verify` 问出来以后），轮到谁变了再发一次（地址不变）：
+  App 只照最后一条，不从别处推断。画面自己断了 App 重新连（控机换了、手机换网络），连到 cca 说结束为止。
 - `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）| `ios_ready` / `ios_forgotten` / `ios_tested` / `ios_logged_in`（4.15：iOS 远程设备登录配置好、移除、连通测试通过、在 iOS 设备上完成登录，单账号操作带 `tool`、`key`）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4；4.1.6 起评审的意见定了交不交（`remote review`，9.2）也是它），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6）、`session_limits`（4.0.22 起，`session-limits` 改好了，本来就是这样也是它，2.2）、`reviewer`（新加的，`[codex|agy] reviewer 工具:账号|off`、`[codex|agy] reviewer --model|--effort|--fast …` 改好了，本来就是这样也是它，2.2）、`relay`（新加的，`relay use|ip|speedtest` 做好了，2.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`browser_backup` / `browser_restore` / `browser_export` / `browser_import`（4.0.27 起，`[codex|agy] browser backup|restore|export|import` 做完了，带 `tool`、`key`，4.4b）/ `browser_push` / `browser_pull`（`[codex|agy] browser push|pull` 云端零知识同步/恢复做完了，带 `tool`、`key`）/ `browser_kernel`（`[codex|agy] browser kernel install|update|rollback` 做完了；`browser kernel auto on|off` 改好了的另带 `tool`、`key`）/ `browser_setup`（新加的，`[codex|agy] browser setup` 走完了：专属的浏览器打得开了，带 `tool`、`key`）/ `browser_config`（新加的，`[codex|agy] browser config team|own|set` 换好了，本来就是这样也是它，带 `tool`、`key`）/ `browser_sync`（4.1.1 起，`[codex|agy] browser sync on|off` 改好了，带 `tool`、`key`；`--all` 的不带）/ `browser_backup_all`（4.1.1 起，`browser backup --all` 都做完了）/ `browser_sync_now`（4.1.2 起，`browser sync now` 都做完了）/ `team_activated` / `team_browser_profile` / `team_browser_config`（`cca team activate` / `cca team browser-profile` / `cca team browser-config`（新加的）做好了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
@@ -1598,7 +1602,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
   只是换了说明再发的同一题（题号、字段、选项都不变），换页前发出的答案 cca 照样认；别的旧答案序号对不上，cca 丢掉。
 - 取消：App 关掉答案管道。cca 读到 EOF 就发 `fail cancelled` 然后退出（SIGTERM），**绝不当成回车取默认值**（默认“是”的确认不能因为 App 退出就被同意了）。App 崩溃、退出时同样。
 - 显示不了的一页（字段类型不认识、选择题没有选项）：App 关掉管道，失败页上有“改在终端里完成”，不能漏掉问题。
-- 等待（cca 在干活，没在问）：App 显示 stderr 最新的一行，原样显示，不解析。超过 30 秒没结束时给“停止”按钮（给进程组发 SIGTERM，3 秒后还在就 SIGKILL；在 iOS 设备上登录的，参数里有 `--ios`，要等 cca 给手机锁屏、收尾，11 分钟后才 SIGKILL）。
+- 等待（cca 在干活，没在问）：App 显示 stderr 最新的一行，原样显示，不解析。超过 30 秒没结束时给“停止”按钮（给进程组发 SIGTERM，3 秒后还在就 SIGKILL；在 iOS 设备上登录的，参数里有 `--ios`，“停止”一直都在，要等 cca 给手机锁屏、收尾，11 分钟后才 SIGKILL）。
 - 结束：退出码 0：做完了（有 `result` 事件时显示它的 `message`，带 `key` 时选中这个账号；没有 `result` 表示用户选了不做）；退出码 0 但有 `fail` 事件：做完了，要提醒（比如路由器没同步成）。
   退出码非 0：有 `terminal` 事件就走终端交接，否则显示最后一条 `fail`。
 - 密钥（`secret` 字段）只经答案管道：不进命令行、环境变量、事件文件、输出文件。cca 读进没有 export 的变量，校验和存储都经管道给辅助程序；错误文案是固定的，不回显输入。
@@ -1621,6 +1625,8 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `team.mail_address` | `team mail`（终端） | `text` | 终端流程：收登录邮件的 Gmail 地址（预填现在的；地址不对时重问）。App 里用 `team.mail` 一页问完 |
 | `team.mail_password` | `team mail`（终端） | `secret` | 终端流程：这个 Gmail 的应用专用密码（cca 登录一次核对过才存；Gmail 不认时重问）。只经答案管道 |
 | `team.password` | `team password <Team> <工具:邮箱>`（App 里） | `secret`、`secret` | 管理员给 Team 的 ChatGPT、Gemini 账号设登录密码（3.8.9 起，一页问完，4.14「登录密码」）：登录密码（`pw`）、再输一遍（`pw2`），都校验 `any`。两遍不一样、密码的样子不对（空的、有换行这些控制字符、超过 256 个字节）时带着原因重问；cca 不登录核对，存上、发布 |
+| `team.ios_device` | `team ios <Team> <账号>`（不写设备名） | `text` | 管理员给 Team 的账号指定在哪台 iPhone 上登录（4.1.11 起，4.14「登录用的 iPhone」）：Swipt 里的设备名（`device`，校验 `ios_device`，预填现在的）。样子不对（空的、有控制字符、用 `-` 开头、带着令牌的网址）时带着原因重问 |
+| `team.ios_host` | `team ios <Team> --host` | `text` ×2（都可选） | 那些 iPhone 接在哪台 Mac 上（4.14「登录用的 iPhone」）：SSH 地址（`ssh`，校验 `ios_ssh`）、那台 Mac 上的 Swipt 配置目录（`dir`，校验 `ios_dir`，能写 `*`）；都预填现在的，留空是不写 |
 | `team.password_new` | `team password`（终端） | `secret` | 终端流程：登录密码（输入时不显示；空的是取消）。只经答案管道 |
 | `team.password_again` | `team password`（终端） | `secret` | 终端流程：再输一遍（两遍不一样时从 `team.password_new` 重问）。只经答案管道 |
 | `team.upgrade` | `team upgrade`、`team activate`（到期了）、`browser setup`（选了升级、到期了） | `choice` | 买哪一种（新加的，4.14「升级、续费」）：选项的值是 `档位:天数`，`label` 带着价钱（「续 Pro 30 天  $9」「换成 Max 一年  ¥1149」），`note` 是给几个独立浏览器；正在用的那一档排在最前（默认是第一项），更小的不列。最后两项是换另一种钱标价（`usd` / `cny`，选了再问一次这一题）、`code`（有激活码：接着问 `team.activate_code`）。`message` 说现在是哪一档、怎么收钱。授权网关没有开通在线付款时没有这一题，直接是 `team.activate_code`；上一次开的付款页后来付好了的，一题都不问，直接换上 |
@@ -1655,9 +1661,9 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `mail.address` | `mail setup`（终端） | `text` | 邮箱助手的终端流程：收登录邮件的 Gmail 地址（预填上次的；地址不对、要换地址时重问）。App 里用 `mail.setup` 一页问完 |
 | `mail.password` | `mail setup`（终端） | `secret` | 邮箱助手的终端流程：这个 Gmail 的应用专用密码（cca 登录一次核对过才存进钥匙串；不对时重问）。只经答案管道 |
 | `mail.forwarder` | `[codex\|agy] mail trust-forwarder` | `text` | 「信任转发中转」要信任的中转域名（像 relay.example.com）。问之前 / 之后都有不安全的警告（页面 `message` + 随后的 `consent.mail_trust_forwarder`，4.11）。Claude 的账号，3.8.1 起也有 ChatGPT、Gemini 的；Team 给的账号不问（`fail` 的 `mail_team`，3.7.11 起） |
-| `ios.setup` | `[codex\|agy] ios setup`（不带参数） | `text` ×4 | 配置全局 Swipt 远程连接（4.15）：控机 SSH 地址（可选，校验 `ios_ssh`）、SSH 私钥路径（可选，校验 `ios_path`）、Swipt 配置目录（可选，校验 `ios_path`）、外部设备解析程序（可选，校验 `ios_path`） |
+| `ios.setup` | `[codex\|agy] ios setup`（不带参数） | `text` ×6 | 配置全局 Swipt 远程连接（4.15）：控机 SSH 地址（可选，校验 `ios_ssh`）、SSH 私钥路径（可选，校验 `ios_path`）、Swipt 配置目录（可选，校验 `ios_path`）、外部设备解析程序（可选，校验 `ios_path`）、Device Hub 端口（可选，默认 8923，校验 `ios_hub_port`）、Device Hub 令牌文件路径（可选，默认控机 `~/.config/swipt/hub-token`，校验 `ios_path`） |
 | `ios.bind` | `[codex\|agy] ios bind <账号>`（不写设备名） | `text` ×4 | 给这个账号绑定 Swipt iOS 设备（4.15）：设备名（必填，校验 `ios_device`）、浏览器（可选，`auto`/`safari`/`chrome`，校验 `ios_browser`）、单独的 SSH 地址与 Swipt 配置目录（可选） |
-| `ios.verify` | `[codex\|agy] login --ios`、`login-page --ios` | `text`（可选） | 手机登录页遇到人机验证、两步验证或密码输入（退出码 20）：手机保持亮屏停在该页面，用户在手机上完成后直接点继续（留空，cca 自动取回授权码并锁屏），或直接粘贴已复制的授权码 |
+| `ios.verify` | `[codex\|agy] login --ios`、`login-page --ios` | `text`（可选） | 手机登录页遇到人机验证、两步验证或密码输入（退出码 20）：手机保持亮屏停在该页面，轮到人操作。看得到手机的画面时（控机的 `swipt-server hub` 连得上）App 弹层里那个画面从只能看变成能点按、输入（`screen` 事件的 `hands`，4.1）；问的时候画面还没开好的，开好了马上就能操作；用户完成后点继续（留空，cca 接着操作、取回授权码），也可直接粘贴授权码。交了答案画面还开着、又变回只能看，拿到授权码以后 cca 先结束它、再锁屏 |
 | `ios.code` | `[codex\|agy] login --ios` | `text` | 手动贴入的授权码格式或 `state` 对不上时重问；留空取消 |
 | `remote.pair` | `remote pair` | `code` | 显示配对码的那一页（字段 id 是 `code`，`value` 是配对码 `XXXX-XXXX-XXXX-XXXX`，10 分钟内有效、只能用一次）。**没有要回答的**：另一台机器输入了，cca 自己发 `result` 的 `remote_paired` 退出；过期、服务器那边没成是 `fail`。App 取消（关掉答案管道）时 cca 把后台的配对停掉、告诉服务器作废这个配对码。前面先问 `consent.remote_pair`（4.2） |
 | `remote.pair_web` | `remote pair --web` | `qr`、`code` | 和手机配对的那一页：字段 `url`（`qr`：给 iPhone 上的 cca App 的链接 `cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹…&c=配对码&n=机器名[&t=Team 的名字]`，格式见 docs/dev/ios.md「二维码里的链接」；3.5.3 的 cca 给的是网页端的地址 `https://主机[:端口]/`。App 只管画，不解析）、`code`（配对码，和 `remote.pair` 的一样）。**没有要回答的**，收场、取消和 `remote.pair` 一样。前面先问 `consent.remote_pair`（范围是 `web`） |
@@ -1722,6 +1728,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `team forwarder <Team> [<账号>] <域名…>`、`team forwarder <Team> [<账号>] off` | 管理员的「信任的转发中转（不安全）」一块：给每个账号的那一行「修改…」「不再信任」（`team devices --json` 有 `mail_forwarders` 时才有，3.7.11 起）；标题上的「单独给一个账号…」、单独设了的账号各一行「修改…」「不再信任」（有 `account_forwarders` 时才有，3.8.0 起） | 无交互命令 + 同意重跑（`consent.team_forwarders`，名单变宽时才问）；跑完为止（4.14） |
 | `team mail <Team> <账号>`、`team mail <Team> <账号> off` | 管理员的「收登录邮件的 Gmail」一块：「给一个账号设…」、设了的账号各一行「修改…」「不再给」（`team devices --json` 有 `account_gmail` 时才有，3.8.0 起） | 提问会话（`team.mail`），做完 `result` 的 `team_mail`；`off` 是无交互命令（`result` 的 `team_mail`）；都跑完为止（4.14） |
 | `team password <Team> <工具:邮箱>`、`team password <Team> <工具:邮箱> off` | 管理员的「登录密码」一块：「给一个账号设…」、设了的账号各一行「修改…」「不再给」（`team devices --json` 有 `login_passwords` 时才有，3.8.9 起；只列 `login_passwords` 里列着的工具的账号） | 提问会话（`team.password`），做完 `result` 的 `team_password`；`off` 是无交互命令（`result` 的 `team_password`）；都跑完为止（4.14） |
+| `team ios <Team> <邮箱>`、`team ios <Team> --host`、`team ios <Team> <邮箱> off` | 管理员的「登录用的 iPhone」一块：「给一个账号指定…」、指定了的账号各一行「修改…」「不再指定」、「手机接在哪台 Mac 上」那一行的「修改…」（`team devices --json` 有 `ios_login` 时才有，4.1.11 起） | 提问会话（`team.ios_device`、`team.ios_host`），做完 `result` 的 `team_ios`；`off` 是无交互命令（`result` 的 `team_ios`）；都跑完为止（4.14） |
 | `[codex] edit` | 工具栏「＋」、账号表校验不过的提示 | 提问会话（表单）；表单改不了时走终端 |
 | `router setup`、`local setup` | 工具栏「＋」、分流页（含端口池旧了时的「现在更新」）、失败页的补救按钮、`terminal` 事件 | 提问会话（要 `hello.forms`；旧版 cca 走终端） |
 | `[codex] usage`、`check`、`app`、`web`、`billing`、`limit-resets`、`codex reset`、`router sync`、`update`、`clients`、`gui update` | 各自的按钮 | 无交互命令 + 同意重跑 |
@@ -1753,7 +1760,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `local udp on`、`pick`、`off`、`uninstall` | 节点分流页的「本机 UDP」一行（内置代理时才有）、账号页 WebRTC 泄露旁边的按钮 | 提问会话（`local.udp`；装、删系统服务时系统自己弹授权框，不经 App，7.1） |
 | `router uninstall`、`local off`、`local udp`（查看） | 没有入口 | 终端里自己运行 |
 | `[codex\|agy] mail`（`setup`、`open`、`forget`） | 账号页的「邮箱」一节（4.11；要 `hello.mail`，旧版 cca 没有入口） | 提问会话（`setup`）/ 无交互命令 |
-| `[codex\|agy] ios`（`setup`、`bind`、`test`、`auto`、`forget`）、`[codex\|agy] login <账号> --ios` | 账号页的「iOS 登录」一节、账号菜单的「在 iOS 设备上登录…」（4.15；要 `hello.ios_login`） | `setup`、`bind`、`login --ios` 是提问会话；`test`、`auto`、`forget` 是无交互命令 |
+| `[codex\|agy] ios`（`setup`、`bind`、`test`、`auto`、`forget`）、`[codex\|agy] login <账号> --ios` | 账号页的「iOS 登录」一节、账号菜单的「在 iOS 设备上登录…」（4.15；要 `hello.ios_login`） | `setup`、`bind`、`login --ios` 是提问会话；`test`、`auto`、`forget`、`setup --screen on\|off`（要 `config.ios_login.screen`）是无交互命令 |
 | `mail`（`status`、`test`） | 没有入口 | 终端里自己运行（诊断用） |
 | `@账号`、`router ssh` | 账号页「终端」 / 没有入口 | 终端（本身就是终端程序） |
 | `uninstall`（`restore` 是同一条命令） | 没有入口 | 终端（要求 cca App 先退出） |
@@ -1829,6 +1836,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   state: "local"（管理员还没接上服务器）| "pending"（还没同步过配置）| "ok" | "removed"（被管理员移除了）| "lost"（服务器的记录没了，等管理员登记回去）| "error",
   error, seq, accounts, joined_epoch, server_level, server_update}]}`，只看本机记着的、不联网。`server_level`（3.7.1 起，以前的 cca 没有）：上次同步配置时问到的服务端级别（服务器的 `GET /v1/version`；没有这个地址的旧服务器照 `/v1/health`：认手机的 3.7.0 是 1，更早的是 0），没问到过是 null；`server_update`（3.7.1 起）：这个级别比这一版 cca 要的低时是 `{level, need, why}`（`why` 是 cca 给的一句话：旧服务器少了什么），不用更新、不知道是 null。App 在「共享与同步」的 Team 下面提示：建 Team 的设备给「更新服务器…」（同「更新服务器、搬到别的服务器…」），别的设备只说请管理员更新；更新后 cca 同步一次就没了。管理员的 `cca team devices <Team> --json` → `{"version": 1, "kind": "team_devices",
   "team", "name", "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名}, "tool_aliases": {工具: {邮箱: 别名}}, "alias_lock": 别名锁定着没有, "mail_forwarders": [域名…], "account_forwarders": {邮箱: [域名…]}, "account_gmail": {邮箱: Gmail 地址}, "login_passwords": {工具: [邮箱…]},
+  "ios_login": {"devices": {邮箱: Swipt 里的设备名}, "ssh": 手机接着的那台 Mac | null, "config_home": 那台 Mac 上的 Swipt 配置目录 | null},
   "nodes": [配置里带着定义的节点的名字…],
   "devices": [{dev, label, name, state: "local" | "invited" | "joined" | "expired" | "left" | "revoked"（`left`、`revoked` 3.6.6 起不再有：
   退出了的、移除了的不再记，3.6.5 及以前的 cca 还给，App 不列它们）, me, grants: "all" | {工具: [邮箱…]},
@@ -1836,7 +1844,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   没有是 null；`name`、`accounts`、`aliases`、`nodes` 是这个 Team 的配置，管理页一次要到的就是这一份，旧一点的 cca 没有这四项）。
   别名按工具记（`tool_aliases`，3.5.3-beta.6 起：各工具各编各的号，同一个邮箱在 Claude、Codex 里可以叫得不一样），有它时照它；
   `aliases` 是按邮箱的那一份（每个邮箱用它最前面那个工具里的），3.5.3-beta.5 只有它。`alias_lock`（3.5.3-beta.7 起；没有这一项时 App 不给锁定的开关）
-  见下面「锁定别名」；`mail_forwarders`（3.7.11 起；没有这一项时 App 不给这一行）、`account_forwarders`（3.8.0 起：单独给哪几个账号的，按邮箱，3.8.1 起三种工具的账号都可能有；`{}` 是没有；没有这一项时 App 不给「单独给一个账号…」）见下面「信任的转发中转」；`account_gmail`（3.8.0 起：给哪几个账号（按邮箱；3.8.1 起三种工具的）设了收登录邮件的 Gmail，只有地址、不带应用专用密码，`{}` 是没有；没有这一项时 App 不给这一块）见下面「收登录邮件的 Gmail」；`login_passwords`（3.8.9 起：给哪几个账号设了登录密码，按工具，只有邮箱、不带密码；登录用密码的工具（`codex`、`agy`）都列上，没设的是 `[]`，App 只给列着的工具的账号这一块；没有这一项时 App 不给这一块）见下面「登录密码」。设备只有一个名字：`label`（管理员起的，界面上只用它）；`name` 是它在服务器上的名字，3.5.3-beta.7 起和服务器对一遍时照
+  见下面「锁定别名」；`mail_forwarders`（3.7.11 起；没有这一项时 App 不给这一行）、`account_forwarders`（3.8.0 起：单独给哪几个账号的，按邮箱，3.8.1 起三种工具的账号都可能有；`{}` 是没有；没有这一项时 App 不给「单独给一个账号…」）见下面「信任的转发中转」；`account_gmail`（3.8.0 起：给哪几个账号（按邮箱；3.8.1 起三种工具的）设了收登录邮件的 Gmail，只有地址、不带应用专用密码，`{}` 是没有；没有这一项时 App 不给这一块）见下面「收登录邮件的 Gmail」；`login_passwords`（3.8.9 起：给哪几个账号设了登录密码，按工具，只有邮箱、不带密码；登录用密码的工具（`codex`、`agy`）都列上，没设的是 `[]`，App 只给列着的工具的账号这一块；没有这一项时 App 不给这一块）见下面「登录密码」；`ios_login`（4.1.11 起：给哪几个账号指定了登录用的 iPhone，按邮箱，没指定的 `devices` 是 `{}`；没有这一项时 App 不给这一块）见下面「登录用的 iPhone」。设备只有一个名字：`label`（管理员起的，界面上只用它）；`name` 是它在服务器上的名字，3.5.3-beta.7 起和服务器对一遍时照
   `label` 改成一样的（以前的设备加入时报的是主机名），App 不显示。`seq`、`have` 只用来比新旧：App 只说「配置是最新的」「还没同步到最新的配置」，不说第几版。
 - **新建**（`cca team new [名字] [--accounts all|none|工具:邮箱,…]`）：App 里不写名字，提问会话里问（`team.new`），再问这台设备上哪些账号放进去
   （`team.accounts`，3.5.5 起）；成了 `result` 的 `team_created`（这时 `config.teams` 里它的
@@ -1936,6 +1944,12 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   不用同意。这个 Team 里没有这个账号是 `team_no_account`，写的是 Claude 账号是 `team_unsupported`，只写了邮箱、两种账号都有是 `team_ambiguous`，密码的样子不对（空的、有换行这些控制字符、超过 256 个字节）是 `team_bad_password`。
   导入、导出的文件里是账号那一行的 `password`（version 3）。拿到这个账号的设备的用户读得到这个密码：只把这个账号给信得过的设备；移除了设备收不回它已经拿到的密码，要在 OpenAI、Google 那边改密码再设。
   以前的 cca 不认得这一项（那里照旧自己输）；以前的 cca 当管理员发布配置时会把它丢掉，几位管理员要一起更新。
+- **登录用的 iPhone**（`cca team ios <Team> [<账号> [<设备名> | off]]`、`cca team ios <Team> --host`，4.1.11 起；管理员）：这个 Team 给的账号在哪台 iPhone 上登录（Swipt 里的设备名；按邮箱记，同一个邮箱的几种账号共用），
+  和那些 iPhone 接在哪台 Mac 上（SSH 地址、那台 Mac 上的 Swipt 配置目录：各台设备都用这一份，也可以不写、各自配）。跟着配置加密发给拿到这个账号的设备：那里什么都不用配，登录时就照它（4.15），自己绑定了设备的照自己的。
+  设备名只写后面一截（`SE3-1`）也认得，cca 登录时到那台 Mac 上找完整的名字。SSH 私钥、Swipt 的令牌不在里面：各台设备用自己的密钥连那台 Mac，令牌留在那台 Mac 上。不写账号是看现在的（只说话；App 读 `team devices --json` 的 `ios_login`）；
+  写了账号不写设备名是问（`team.ios_device`），`--host` 问那台 Mac（`team.ios_host`；命令行里也能写 `--ssh`、`--swipt-config`）；存上、发布，`result` 的 `team_ios`；`off` 是不再指定（无交互命令，同样是 `team_ios`）。
+  不用同意。这个 Team 里没有这个账号是 `team_no_account`，设备名、那台 Mac 写得不对是 `team_ios_device`、`team_ios_host`。导入、导出的文件里是账号那一行的 `ios_device` 和最外层的 `ios_login`（version 5）。
+  以前的 cca 不认得这一项（那里照自己配的）；以前的 cca 当管理员发布配置时会把它丢掉，几位管理员要一起更新。
 - **浏览器服务**（4.1.0 起；docs/dev/browser.md「套餐」「配置的同步」）：一个 Team 激活以后，它的设备能下载账号专属的浏览器（CCA-Chromium）、给几个账号启用独立浏览器，付费的还能把资料加密存到云端。分几档（2.2 的 `config.browser_plans`），
   只差给多少。`config.teams[].browser_plan`（`team ls --json`、`team devices --json` 的也是）：没激活过、也没给账号启用过是 null（旧版 cca 没有这个字段），不然是
   `{"activated": true, "plan": "max", "label": "Max", "tier": "advanced", "next": {"id": "ultra", "label": "Ultra", "tier": "premium"} | null, "paid": true, "max_profiles": 60, "used_profiles": 3, "max_seats": 10000, "vault_versions": 20,
@@ -1955,7 +1969,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 - 失败的原因（`fail` 事件的 `code`）是 `team_` 加上辅助程序的原因码：`team_link`、`team_name`、`team_joined`（已经在这个 Team 里）、`team_denied`、
   `team_expired`、`team_used`、`team_taken`、`team_full`、`team_pin`、`team_cert`、`team_unreachable`、`team_old`（不是 Team 的服务器）、`team_clock`、
   `team_busy`、`team_sign`、`team_key`（根密钥不见了）、`team_server`、`team_no_team`、`team_not_admin`、`team_not_attached`、`team_no_device`、`team_self`、
-  `team_alias`、`team_no_account`、`team_unsupported`、`team_ambiguous`、`team_bad_password`（3.8.9 起，`cca team password`：见上面「登录密码」）、`team_domain`、`team_consent`（3.7.11 起：信任的转发中转写的不是域名、是公共邮箱的域名或者公共的后缀；带着的同意不是这一份名单的）、`team_accounts`（`cca team new --accounts` 写的账号这台设备上没有、不能放：什么都没建）、几位管理员（3.6.15 起）的 `team_owner`（只有建 Team 的设备能做；4.1.2 起 Team 给的账号的 `browser push` 也是，4.4b）、`team_already`（已经是管理员）、`team_not_admin_dev`（收回时：它本来就不是管理员）、`team_state`（还没加入、公钥没核对过的设备不能当管理员）、`team_admin_dev`（移除时：它还是管理员，先收回）、节点（`cca team node`，3.5.3-beta.8 起，只在命令行里）的 `team_no_node`、`team_node`（节点的定义不合格）、`team_node_used`（还有账号、
+  `team_alias`、`team_no_account`、`team_unsupported`、`team_ambiguous`、`team_bad_password`（3.8.9 起，`cca team password`：见上面「登录密码」）、`team_ios_device`、`team_ios_host`（4.1.11 起，`cca team ios`：见上面「登录用的 iPhone」）、`team_domain`、`team_consent`（3.7.11 起：信任的转发中转写的不是域名、是公共邮箱的域名或者公共的后缀；带着的同意不是这一份名单的）、`team_accounts`（`cca team new --accounts` 写的账号这台设备上没有、不能放：什么都没建）、几位管理员（3.6.15 起）的 `team_owner`（只有建 Team 的设备能做；4.1.2 起 Team 给的账号的 `browser push` 也是，4.4b）、`team_already`（已经是管理员）、`team_not_admin_dev`（收回时：它本来就不是管理员）、`team_state`（还没加入、公钥没核对过的设备不能当管理员）、`team_admin_dev`（移除时：它还是管理员，先收回）、节点（`cca team node`，3.5.3-beta.8 起，只在命令行里）的 `team_no_node`、`team_node`（节点的定义不合格）、`team_node_used`（还有账号、
   别的节点、安装客户端用着它，或者它是中转）、代理中转（`cca team relay`，新加的，只在命令行里）的 `team_relay`（这个节点不能当中转、还不是中转、不能再经中转连）、
   浏览器服务（4.1.0 起，见上面）的 `team_bad_code`、`team_denied`（激活码用在别的 Team 上了、天数用完了、退款作废了，`message` 说是哪一种）、`team_auth`、`team_quota`、`team_busy`（也是这个网络今天开的免费版太多了）、`team_free_team_limit`（一台设备上最多 2 个免费版的 Team）、`team_profile_limit`、`team_swap_cooldown`、`team_not_found`（授权网关还没有更新）、在线付款的 `team_pay_closed`（付款页过期了，没有扣钱）、`team_pay_refunded`（这一笔的钱退回去了）、`team_pay_pending`（没等到结果，付过的以后自己换上）、`team_pay_missing`（授权网关那里没有这一笔）、`team_pay_off`（没有开通在线付款）、`team_bad_offer`（不卖这一种了）、`team_no_slot`、`team_no_local`、`team_bad_model`、`team_bad_plan`，
   `team_usage`、`team_url`、`team_file`（导入、导出的文件不对、写不了，3.6.14 起也是导入的节点定义内核认不出）、`team_publish`（配置没存上：原因在说明里，连不上、被限流也是它），部署（`cca team deploy`）、删除 Team 时卸载
@@ -1966,14 +1980,21 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 
 ### 4.15 iOS 远程设备登录：账号页的「iOS 登录」一节
 
-要 `hello.ios_login` 且账号的 `can.ios_login` 为真（三种工具的官方账号）。通过 Swipt 在绑定或解析出的远程 iPhone 上打开 OAuth 登录页（`@icloud.com`、`@me.com`、`@mac.com` 默认用 Safari，其余邮箱默认用 Chrome），完成授权后自动提取回调网址或授权码回传给本机的 `claude` / `codex` / `agy`，最后清空手机剪贴板并锁屏。账号绑定按邮箱记：同一个邮箱的 Claude、ChatGPT、Gemini 账号共用同一份配置。登录网址、state、Team 登录密码只经 `swipt repl run` 的内存 stdin 传入，绝不出现在命令行参数、环境变量或事件文件里。
+要 `hello.ios_login` 且账号的 `can.ios_login` 为真（三种工具的官方账号）。通过 Swipt 在绑定、Team 指定或解析出的远程 iPhone 上打开 OAuth 登录页（`@icloud.com`、`@me.com`、`@mac.com` 默认用 Safari，其余邮箱默认用 Chrome），完成授权后自动提取回调网址或授权码回传给本机的 `claude` / `codex` / `agy`，最后清空手机剪贴板并锁屏。账号绑定按邮箱记：同一个邮箱的 Claude、ChatGPT、Gemini 账号共用同一份配置。登录网址、state、Team 登录密码只经 `swipt repl run` 的内存 stdin 传入，绝不出现在命令行参数、环境变量或事件文件里。
 
+- **用哪台手机**：命令行写明的（`--ios <设备名>`）→ 这台设备上单独绑定的 → Team 指定的（4.1.11 起，4.14「登录用的 iPhone」：这台设备上什么都不用配）→ 设备解析程序找的。解析程序和 Team 指定的都有时，由解析程序准备 Team 指定的那台（请求里带着 `device`），
+  给的是别的手机就停下（`fail` 说两边对不上）。Team 指定的手机现在用不了（连不上那台 Mac、没登记这台手机）：写明了 `--ios` 的（App 的「在 iOS 设备上登录」）是 `fail`，原因在 `message`，失败页上给「改在这台 Mac 上登录」（`login <账号> --local`，走终端交接）；
+  终端里没写 `--ios` 的说一声、照平常的方式登录。这台设备上不想用它：`ios auto off --account <账号>`，或者自己绑定别的。
 - **绑定设备**（`cca [codex|agy] ios bind <账号>`）：提问会话（`ios.bind`），填 Swipt 设备名、手机浏览器（`auto` / `safari` / `chrome`）及可选的单独 SSH / 配置目录；成功发 `result` 的 `ios_ready`。
-- **全局设置**（`cca [codex|agy] ios setup`）：提问会话（`ios.setup`），填控机 SSH 地址、SSH 私钥路径、Swipt 配置目录、外部设备解析程序路径；成功发 `result` 的 `ios_ready`。
+- **全局设置**（`cca [codex|agy] ios setup`）：提问会话（`ios.setup`），填控机 SSH 地址、SSH 私钥路径、Swipt 配置目录、外部设备解析程序路径及可选的 Device Hub 端口与令牌路径；成功发 `result` 的 `ios_ready`。
 - **连通测试**（`cca [codex|agy] ios test [<账号>]`）：无交互命令，经 Swipt 读取设备名、系统版本与锁屏状态；成功发 `result` 的 `ios_tested`。
-- **在 iOS 设备上登录**（`cca [codex|agy] login <账号> --ios`）：提问会话。平时无需任何回答直接完成并锁屏，发 `result` 的 `ios_logged_in`；若手机登录页遇到人机验证或两步验证，cca 不点击验证码，保持手机亮屏并发出 `ask` 的 `ios.verify`，用户在手机上完成后点继续即可自动取回授权码并锁屏。账号的 `ios_login.ready && ios_login.auto` 为真时，点账号页的「登录…」也直接走这条提问会话；菜单里另留「在终端里用本机浏览器登录…」（`--local`）。
+- **在 iOS 设备上登录**（`cca [codex|agy] login <账号> --ios`）：提问会话。平时无需任何回答直接完成并锁屏，发 `result` 的 `ios_logged_in`；若手机登录页遇到人机验证或两步验证，cca 不点击验证码，保持手机亮屏并发出 `ask` 的 `ios.verify`，用户完成验证后点继续，cca 接着操作、取回授权码并锁屏。账号的 `ios_login.ready && ios_login.auto` 为真时，点账号页的「登录…」也直接走这条提问会话；菜单里另留「在终端里用本机浏览器登录…」（`--local`）。
+- **手机的实时画面**（4.1.11 起）：控机上在跑 `swipt-server hub` 时，登录从找手机到锁屏前都看得到手机。cca 在本机 `127.0.0.1` 开一个只活这一次的桥（控机侧读取 `hub-token` 注入握手，令牌绝不进 `~/.cca`、参数、环境或事件文件），
+  地址、现在能不能操作都经 `screen` 事件（4.1）给 App，App 放在弹层左边，换页时不断开。cca 操作的时候只能看：点按、按键、文字由那个桥拦下，不靠 App 自己守着（App 也不发）；停下来要人验证的那一段才放行（鼠标、键盘、⌘V、主屏幕 / 电源 / 解锁）。
+  拿到授权码后 cca 先结束画面、再锁屏（画面断开的那条系统通知就不会挡着下一次登录）。看不了时（控机上没有在跑 Hub、连不上）发带 `why` 的 `screen`，登录照样；设备解析程序还在准备手机时看不了的先不说，等它准备好了再看一次。原因在等 cca 的那一页、`ios.verify` 那一页上都显示：那一页的说明可能刚写着画面还在连。终端里登录的在浏览器里打开同一个画面的本机网页（经 SSH 连过来的不开）；浏览器要能解 HEVC（Safari、Chrome）。
+  不想看：`ios setup --screen off`（无交互命令，`result` 的 `ios_ready`；`config.ios_login.screen`），停下来要人验证时照样给画面（答完了就收走）：那时是用来操作的。
 - **开关默认与移除**（`cca [codex|agy] ios auto on|off [--account <账号>]`、`ios forget [--account <账号> | --default]`）：无交互命令，发 `result` 的 `ios_ready` / `ios_forgotten`。
-- **等多久**：没有单独绑定设备的（`ios_login.source` 是 `resolver`），测试和登录都先由外部设备解析程序准备手机（换代理、改定位），可能要几分钟；开始前 cca 往 stderr 说一声（流程页显示它的最后一行）。cca 一次最多等它 10 分钟，找手机和收尾（锁屏在最后）各算各的。App 不另设上限：`ios test` 跑完为止（见 1），登录是提问会话，本来就不限时。重新登录时先找到手机，再退出账号现在的登录：没找到时原来的登录还在。
+- **等多久**：由外部设备解析程序准备手机的（`ios_login.source` 是 `resolver`；是 `team` 而 `config.ios_login.resolver` 不是 null 时也是），测试和登录都先等它准备好（换代理、改定位），可能要几分钟；开始前 cca 往 stderr 说一声（流程页显示它的最后一行）。cca 一次最多等它 10 分钟，找手机和收尾（锁屏在最后）各算各的。App 不另设上限：`ios test` 跑完为止（见 1），登录是提问会话，本来就不限时。重新登录时先找到手机，再退出账号现在的登录：没找到时原来的登录还在。
 - **没成时**：测试、登录的最后一条 `fail`（`error`）说的是原因（设备解析程序的原话、连不上控机、swipt 报的错、登录命令最后说的那句）。4.1.9 和以前的 cca 不发，App 只写得出退出码，原因在「详情」里。
 
 ## 5. `cca gui`

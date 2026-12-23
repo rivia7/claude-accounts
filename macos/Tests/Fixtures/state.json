@@ -41,6 +41,7 @@
     "leak_check": true,
     "update": "auto",
     "cost_line": true,
+    "ios_login": {"configured": false, "auto": true, "screen": true, "ssh": null, "ssh_key": null, "config_home": null, "resolver": null, "hub_port": null, "hub_token_file": null},
     "fingerprint_threshold": {
       "default": 60,
       "min": 1,
@@ -8916,7 +8917,10 @@
             "sessions": 0,
             "since_epoch": null
           },
+          "ios_login": {"ready": true, "source": "team", "device": "iPhone-SE3-2", "browser": "chrome", "browser_mode": "auto", "auto": true,
+                        "ssh": "ops@192.0.2.22", "hub_port": null, "team": {"name": "书房组", "device": "iPhone-SE3-2"}},
           "can": {
+            "ios_login": true,
             "app": true,
             "web": true,
             "billing": true,

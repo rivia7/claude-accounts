@@ -46,7 +46,7 @@ pub mod topic;
 pub mod usage;
 
 use crate::py::json;
-use crate::py::obj::V;
+use crate::py::obj::{Dict, V};
 use crate::py::{Fail, R};
 
 pub type Run = fn(&[String]) -> R<()>;
@@ -131,11 +131,15 @@ pub fn arg<'a>(args: &'a [String], i: usize, default: &'a str) -> &'a str {
     args.get(i).map_or(default, |s| s.as_str())
 }
 
-/// 给界面 App 跑的（设了 CCA_EVENTS）记一条 `fail` 事件（PROTOCOL 4.1）：App 照最后一条说为什么没成。写不了不影响命令本身
+/// 给界面 App 跑的（设了 CCA_EVENTS）记一条 `fail` 事件（PROTOCOL 4.1）：App 照最后一条说为什么没成
 pub fn fail_event(code: &str, message: &str) {
+    event(&crate::dict! { "v" => 1, "ev" => "fail", "code" => code, "message" => message });
+}
+
+/// 给界面 App 跑的（设了 CCA_EVENTS）记一条事件（PROTOCOL 4.1），一行一条。写不了不影响命令本身
+pub fn event(ev: &Dict) {
     let Some(events) = crate::py::proc::getenv("CCA_EVENTS").filter(|s| !s.is_empty()) else { return };
-    let ev = crate::dict! { "v" => 1, "ev" => "fail", "code" => code, "message" => message };
-    let line = json::dumps(&V::Dict(ev), json::Fmt::new().utf8().compact()) + "\n";
+    let line = json::dumps(&V::Dict(ev.clone()), json::Fmt::new().utf8().compact()) + "\n";
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(events) {
         let _ = std::io::Write::write_all(&mut f, line.as_bytes());
     }

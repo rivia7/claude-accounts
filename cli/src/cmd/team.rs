@@ -32,6 +32,7 @@ pub mod browserconf;
 pub mod commercial;
 pub mod doc;
 pub mod plans;
+pub use admin::ios::{team_phone, TeamPhone};
 pub use admin::password::team_password;
 
 /// 这个模块的子命令
@@ -69,6 +70,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-forwarder", admin::cmd_team_forwarder),
     Cmd::all("team-mail", admin::cmd_team_mail),
     Cmd::all("team-password", admin::password::cmd_team_password),
+    Cmd::all("team-ios", admin::ios::cmd_team_ios),
     Cmd::all("team-name", admin::cmd_team_name),
     Cmd::all("team-publish", admin::cmd_team_publish),
     Cmd::all("team-admin", admin::cmd_team_admin),

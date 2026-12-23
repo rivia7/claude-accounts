@@ -41,6 +41,8 @@ final class FlowModel: Identifiable {
     private(set) var phase: Phase = .working
     /// cca 最新的一行输出（等待时显示）。
     private(set) var output = ""
+    /// 在 iOS 设备上登录时手机的实时画面（`screen` 事件）：开着的，或者这次看不了的（带原因）；没有、结束了是 nil。
+    private(set) var screen: ScreenEvent?
     /// 开始等 cca 的时间（等太久时给“停止”按钮）。
     private(set) var workingSince = Date()
     /// 当前这一页的草稿（字段 id → 值），密文不在这里。
@@ -55,6 +57,16 @@ final class FlowModel: Identifiable {
     @ObservationIgnored private var fails: [FailEvent] = []
     @ObservationIgnored private var terminal: TerminalEvent?
     @ObservationIgnored private var cancelled = false
+
+    /// 现在给人看的手机画面。
+    var picture: ScreenEvent? { screen?.ws == nil ? nil : screen }
+
+    /// 轮到人在画面里点按、输入（cca 停下来等人验证）；别的时候只能看：cca 那边也拦着（PROTOCOL 4.15）。照 cca 说的（`screen` 事件的 `hands`）：
+    /// 画面可能在问的时候才开好。交了答案马上就不是了，不等 cca 再说一声。
+    var handsOn: Bool {
+        guard case .asking = phase, let p = picture else { return false }
+        return p.hands
+    }
 
     init(handoff: Handoff, session: CcaSession, onEnd: @escaping @MainActor (FlowModel, End) -> Void) {
         self.handoff = handoff
@@ -80,6 +92,7 @@ final class FlowModel: Identifiable {
         case .event(.result(let r)): result = r
         case .event(.fail(let f)): fails.append(f)
         case .event(.terminal(let t)): terminal = t
+        case .event(.screen(let s)): screen = s.ws == nil && s.why == nil ? nil : s
         case .event: break
         case .output(let line): output = line
         case .finished(let resp): finished(resp)
@@ -108,6 +121,7 @@ final class FlowModel: Identifiable {
     }
 
     private func finished(_ resp: CcaResponse) {
+        screen = nil
         if cancelled { return }
         if resp.exitCode == 0 {
             if fails.isEmpty {

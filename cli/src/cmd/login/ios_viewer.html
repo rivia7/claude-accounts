@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>{{DEVICE_LABEL}} · 登录时的手机画面</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0c10;
+    --panel: rgba(28, 30, 38, 0.82);
+    --border: rgba(255, 255, 255, 0.12);
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --accent: #3b82f6;
+    --warn: #f59e0b;
+    --ok: #22c55e;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    overflow: hidden; user-select: none; -webkit-user-select: none;
+  }
+  .layout {
+    display: flex; flex-direction: column; height: 100%; max-width: 760px; margin: 0 auto; padding: 10px 14px 12px; gap: 10px;
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    backdrop-filter: blur(16px);
+  }
+  .title-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+  .dot.live { background: var(--ok); }
+  .dot.ended { background: #ef4444; }
+  .dev-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .turn { flex: none; }
+  .turn.yours { color: #fde68a; font-weight: 600; }
+  .stage {
+    position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    background: #000; border: 1px solid var(--border); border-radius: 20px; overflow: hidden;
+  }
+  canvas {
+    display: block; max-width: 100%; max-height: 100%; background: #000; touch-action: none; cursor: default; outline: none;
+  }
+  .yours canvas { cursor: pointer; }
+  .overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; padding: 24px; text-align: center; background: rgba(0, 0, 0, 0.58);
+  }
+  .overlay.hidden { display: none; }
+  .notice {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+    padding: 7px 14px; border-radius: 999px; background: rgba(20, 22, 28, 0.9);
+    border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; font-size: 12px; pointer-events: none;
+  }
+  .notice.hidden { display: none; }
+  .controls {
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .row {
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px;
+  }
+  .cluster {
+    display: inline-flex; align-items: center; gap: 4px; padding: 4px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 999px;
+  }
+  button {
+    appearance: none; border: 0; background: transparent; color: var(--text);
+    padding: 7px 12px; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 500;
+    cursor: pointer; transition: background 0.12s ease;
+  }
+  button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
+  button:active:not(:disabled), button.active { background: var(--accent); color: #fff; }
+  button:disabled { opacity: 0.38; cursor: default; }
+  button.primary { background: var(--accent); color: #fff; padding: 8px 18px; }
+  .typing { display: flex; gap: 8px; width: 100%; }
+  .typing.hidden { display: none; }
+  .typing input {
+    flex: 1; min-width: 0; padding: 9px 14px; border-radius: 999px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--text); font: inherit; outline: none; user-select: text; -webkit-user-select: text;
+  }
+  .typing input:focus { border-color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="layout">
+  <div class="topbar">
+    <div class="title-wrap">
+      <span id="dot" class="dot"></span>
+      <span id="devName" class="dev-name">{{DEVICE_LABEL}}</span>
+      <span id="stateText" class="hint">正在连接…</span>
+    </div>
+    <span id="turnText" class="hint turn">cca 正在操作，只能看</span>
+  </div>
+
+  <div id="stage" class="stage">
+    <canvas id="screen" tabindex="0" width="750" height="1334" aria-label="iOS 设备屏幕"></canvas>
+    <div id="notice" class="notice hidden"></div>
+    <div id="overlay" class="overlay">
+      <div id="overlayMsg">正在连接 {{DEVICE_LABEL}} 实时画面…</div>
+      <button id="reconnectBtn" class="primary hidden" type="button">重新连接</button>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div id="typingRow" class="typing hidden">
+      <input id="textInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入密码、验证码或文字，按回车发送到手机">
+      <div class="cluster">
+        <button id="sendTextBtn" type="button">发送</button>
+        <button id="bsBtn" type="button" title="退格">退格</button>
+        <button id="retBtn" type="button" title="回车">回车</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="cluster">
+        <button data-hold="volumeDown" type="button">音量-</button>
+        <button data-hold="volumeUp" type="button">音量+</button>
+        <button data-hold="home" type="button">主屏幕</button>
+        <button data-hold="power" type="button">电源</button>
+      </div>
+      <div class="cluster">
+        <button id="unlockBtn" type="button">解锁</button>
+        <button id="refreshBtn" type="button">刷新画面</button>
+        <button id="kbdBtn" type="button">键盘输入</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const token = location.hash.replace(/^#/, "").trim();
+  const canvas = document.getElementById("screen");
+  const ctx = canvas.getContext("2d");
+  const stage = document.getElementById("stage");
+  const dot = document.getElementById("dot");
+  const devNameEl = document.getElementById("devName");
+  const stateText = document.getElementById("stateText");
+  const overlay = document.getElementById("overlay");
+  const overlayMsg = document.getElementById("overlayMsg");
+  const reconnectBtn = document.getElementById("reconnectBtn");
+  const noticeEl = document.getElementById("notice");
+  const typingRow = document.getElementById("typingRow");
+  const textInput = document.getElementById("textInput");
+  const kbdBtn = document.getElementById("kbdBtn");
+  const turnText = document.getElementById("turnText");
+  const refreshBtn = document.getElementById("refreshBtn");
+
+  let ws = null;
+  let live = false;
+  let hands = false;   // 现在由人来操作（cca 停下来等人验证）：不是的时候只能看，本机的桥也会拦下点按、输入
+  let over = false;    // 登录完了，cca 关了画面
+  let retry = null;
+  let showing = false;
+  let videoW = 750;
+  let videoH = 1334;
+  let turns = 0;
+  let noticeTimer = null;
+
+  function showNotice(msg) {
+    noticeEl.textContent = msg;
+    noticeEl.classList.remove("hidden");
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => noticeEl.classList.add("hidden"), 4000);
+  }
+
+  function layoutCanvas() {
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || videoW <= 0 || videoH <= 0) return;
+    const upW = (turns % 2 === 0) ? videoW : videoH;
+    const upH = (turns % 2 === 0) ? videoH : videoW;
+    const scale = Math.min(rect.width / upW, rect.height / upH);
+    canvas.style.width = Math.max(1, Math.floor(upW * scale)) + "px";
+    canvas.style.height = Math.max(1, Math.floor(upH * scale)) + "px";
+    if (canvas.width !== upW || canvas.height !== upH) {
+      canvas.width = upW;
+      canvas.height = upH;
+    }
+  }
+  window.addEventListener("resize", layoutCanvas);
+
+  function updateControls() {
+    for (const btn of document.querySelectorAll("[data-hold], #unlockBtn, #kbdBtn, #sendTextBtn, #bsBtn, #retBtn")) {
+      btn.disabled = !(live && hands);
+    }
+    refreshBtn.disabled = !live;
+    stage.classList.toggle("yours", live && hands);
+    turnText.classList.toggle("yours", hands && !over);
+    turnText.textContent = over ? "登录已经结束" : hands ? "要你来验证：做完回 cca 继续" : "cca 正在操作，只能看";
+  }
+
+  function setHands(on) {
+    if (hands === on) return;
+    hands = on;
+    if (on) {
+      showNotice("轮到你了：直接在画面里点按、输入");
+    } else {
+      pointers.clear();
+      typingRow.classList.add("hidden");
+      kbdBtn.classList.remove("active");
+    }
+    updateControls();
+  }
+
+  // 现在能不能操作：问本机的桥。问不到就是 cca 关了画面（登录完了、取消了）
+  let missed = 0;
+  async function askState() {
+    try {
+      const r = await fetch(`/state/${encodeURIComponent(token)}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(String(r.status));
+      setHands((await r.json()).hands === true);
+      missed = 0;
+    } catch (_) {
+      if (++missed >= 3) return finish();
+    }
+    setTimeout(askState, 1000);
+  }
+
+  function finish() {
+    over = true;
+    live = false;
+    clearTimeout(retry);
+    updateControls();
+    dot.className = "dot ended";
+    stateText.textContent = "";
+    overlay.classList.remove("hidden");
+    reconnectBtn.classList.add("hidden");
+    overlayMsg.textContent = "登录已经结束，画面关了。可以关掉这一页。";
+  }
+
+  function sendInput(obj) {
+    if (ws && ws.readyState === WebSocket.OPEN && live && (hands || obj.type === "keyframe")) {
+      ws.send(JSON.stringify(obj));
+    }
+  }
+
+  // --- RFC 7798 HEVC RTP Depacketizer (matches Swipt DeviceHub/HEVCDepacketizer.swift) ---
+  class HEVCDepacketizer {
+    constructor() { this.reset(); }
+    reset() {
+      this.current = null;
+      this.fragment = null;
+      this.lastSeq = null;
+    }
+    static nalType(nal) { return (nal[0] >> 1) & 0x3f; }
+    static isKeyframe(unit) {
+      return unit.nals.some((n) => { const t = HEVCDepacketizer.nalType(n); return t >= 16 && t <= 23; });
+    }
+    static turnsOf(profile) {
+      if ((profile & 0xf000) !== 0x9000) return 0;
+      return [0, 2, 3, 1][(profile >> 8) & 3];
+    }
+    push(pkt, out) {
+      const len = pkt.length;
+      if (len < 12 || (pkt[0] >> 6) !== 2) return;
+      const marker = (pkt[1] & 0x80) !== 0;
+      const seq = (pkt[2] << 8) | pkt[3];
+      const ts = ((pkt[4] << 24) | (pkt[5] << 16) | (pkt[6] << 8) | pkt[7]) >>> 0;
+      let off = 12 + 4 * (pkt[0] & 0x0f);
+      let profile = 0;
+      if ((pkt[0] & 0x10) !== 0) {
+        if (len < off + 4) return;
+        profile = (pkt[off] << 8) | pkt[off + 1];
+        const words = (pkt[off + 2] << 8) | pkt[off + 3];
+        off += 4 + 4 * words;
+      }
+      let end = len;
+      if ((pkt[0] & 0x20) !== 0) {
+        end -= pkt[end - 1];
+      }
+      if (off + 2 > end) return;
+      const gap = this.lastSeq !== null && seq !== ((this.lastSeq + 1) & 0xffff);
+      this.lastSeq = seq;
+      if (this.current && this.current.ts !== ts) {
+        if (this.fragment !== null) {
+          this.current.damaged = true;
+          this.fragment = null;
+        }
+        out.push(this.current);
+        this.current = null;
+      }
+      const unit = this.current || { nals: [], ts, profile, damaged: false };
+      if (gap) {
+        unit.damaged = true;
+        this.fragment = null;
+      }
+      const payload = pkt.subarray(off, end);
+      const pType = (payload[0] >> 1) & 0x3f;
+      if (pType === 48) {
+        let at = 2;
+        while (at + 2 <= payload.length) {
+          const sz = (payload[at] << 8) | payload[at + 1];
+          at += 2;
+          if (sz <= 0 || at + sz > payload.length) { unit.damaged = true; break; }
+          unit.nals.push(payload.slice(at, at + sz));
+          at += sz;
+        }
+      } else if (pType === 49) {
+        if (payload.length <= 3) {
+          unit.damaged = true;
+        } else {
+          const hdr = payload[2];
+          const rest = payload.subarray(3);
+          if ((hdr & 0x80) !== 0) {
+            const start = new Uint8Array(2 + rest.length);
+            start[0] = (payload[0] & 0x81) | ((hdr & 0x3f) << 1);
+            start[1] = payload[1];
+            start.set(rest, 2);
+            this.fragment = [start];
+          } else if (this.fragment !== null) {
+            this.fragment.push(rest.slice());
+          } else {
+            unit.damaged = true;
+          }
+          if ((hdr & 0x40) !== 0 && this.fragment !== null) {
+            const total = this.fragment.reduce((a, b) => a + b.length, 0);
+            const merged = new Uint8Array(total);
+            let p = 0;
+            for (const chunk of this.fragment) { merged.set(chunk, p); p += chunk.length; }
+            unit.nals.push(merged);
+            this.fragment = null;
+          }
+        }
+      } else {
+        unit.nals.push(payload.slice());
+      }
+      if (marker) {
+        out.push(unit);
+        this.current = null;
+        this.fragment = null;
+      } else {
+        this.current = unit;
+      }
+    }
+  }
+
+  function unescapeRBSP(nal, maxOut) {
+    const out = [];
+    let zeros = 0;
+    for (let i = 2; i < nal.length && out.length < maxOut; i++) {
+      const b = nal[i];
+      if (zeros === 2 && b === 3) { zeros = 0; continue; }
+      out.push(b);
+      zeros = (b === 0) ? zeros + 1 : 0;
+    }
+    return new Uint8Array(out);
+  }
+
+  function reverseBits32(u) {
+    let r = 0;
+    for (let i = 0; i < 32; i++) {
+      r = (r << 1) | (u & 1);
+      u >>>= 1;
+    }
+    return r >>> 0;
+  }
+
+  function codecStringsFromSPS(sps) {
+    const rbsp = unescapeRBSP(sps, 24);
+    if (rbsp.length < 13) return { ptl: null, codecs: ["hvc1.1.6.L123.B0", "hev1.1.6.L123.B0"] };
+    const ptl = rbsp.slice(1, 13);
+    const space = ["", "A", "B", "C"][(ptl[0] >> 6) & 3];
+    const tier = (ptl[0] & 0x20) ? "H" : "L";
+    const idc = ptl[0] & 0x1f;
+    const compatBE = ((ptl[1] << 24) | (ptl[2] << 16) | (ptl[3] << 8) | ptl[4]) >>> 0;
+    const compatRev = reverseBits32(compatBE);
+    const level = ptl[11];
+    let cEnd = 6;
+    while (cEnd > 1 && ptl[4 + cEnd] === 0) cEnd--;
+    const constraints = Array.from(ptl.slice(5, 5 + cEnd)).map((b) => b.toString(16).toUpperCase()).join(".");
+    const list = [];
+    for (const c of [compatRev.toString(16).toUpperCase(), compatBE.toString(16).toUpperCase(), "6"]) {
+      list.push(`hvc1.${space}${idc}.${c}.${tier}${level}.${constraints}`);
+      list.push(`hev1.${space}${idc}.${c}.${tier}${level}.${constraints}`);
+    }
+    list.push("hvc1.1.6.L123.B0", "hev1.1.6.L123.B0");
+    return { ptl, codecs: [...new Set(list)] };
+  }
+
+  function buildHvcC(vps, sps, pps, ptl) {
+    const arrays = [[32, vps], [33, sps], [34, pps]];
+    const bodyLen = arrays.reduce((acc, [, n]) => acc + 5 + n.length, 0);
+    const buf = new Uint8Array(23 + bodyLen);
+    buf[0] = 1;
+    if (ptl && ptl.length === 12) buf.set(ptl, 1);
+    else { buf[1] = 1; buf[2] = 0x60; buf[6] = 0xb0; buf[12] = 120; }
+    buf[13] = 0xf0; buf[14] = 0x00;
+    buf[15] = 0xfc;
+    buf[16] = 0xfd;
+    buf[17] = 0xf8;
+    buf[18] = 0xf8;
+    buf[19] = 0x00; buf[20] = 0x00;
+    buf[21] = 0x0f;
+    buf[22] = 3;
+    let at = 23;
+    for (const [type, nal] of arrays) {
+      buf[at++] = 0x80 | (type & 0x3f);
+      buf[at++] = 0; buf[at++] = 1;
+      buf[at++] = (nal.length >> 8) & 0xff;
+      buf[at++] = nal.length & 0xff;
+      buf.set(nal, at);
+      at += nal.length;
+    }
+    return buf;
+  }
+
+  function bytesEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  const depack = new HEVCDepacketizer();
+  let decoder = null;
+  let annexB = false;
+  let vps = null, sps = null, pps = null;
+  let waitingKey = true;
+  let configuring = false;
+  let pendingUnits = [];
+  let frameIndex = 0;
+  let lastKeyReq = 0;
+  let keyTimer = null;
+  let decoderUnsupported = false;
+
+  // 要一帧完整的画面，一秒最多一次；这一秒里又要的到时候再要：手机的屏幕不动时没有新的一帧，丢掉这一次就一直停在那里
+  function requestKeyframe() {
+    if (keyTimer) return;
+    const wait = lastKeyReq + 1000 - Date.now();
+    if (wait > 0) {
+      keyTimer = setTimeout(() => { keyTimer = null; if (waitingKey) requestKeyframe(); }, wait);
+      return;
+    }
+    lastKeyReq = Date.now();
+    sendInput({ type: "keyframe" });
+  }
+
+  // 解码器出过错就关上了、不能再用（显卡进程重启、画面的数据坏了）。连同参数集一起丢掉：下一帧完整的画面带着的多半和原来一样，留着就不会重新建
+  function dropDecoder() {
+    const old = decoder;
+    decoder = null;
+    vps = sps = pps = null;
+    waitingKey = true;
+    if (old && old.state !== "closed") { try { old.close(); } catch (_) {} }
+  }
+
+  function restorePicture() {
+    dropDecoder();
+    if (!live || decoderUnsupported) return;
+    showing = false;
+    overlay.classList.remove("hidden");
+    overlayMsg.textContent = "画面出错了，正在恢复…";
+    requestKeyframe();
+  }
+  // 显卡进程重启时画布上的那一帧也没了。屏幕不动时（多半正停着等人验证）没有新的一帧来，解码器也不报错
+  canvas.addEventListener("contextrestored", restorePicture);
+
+  function cannotDecode() {
+    decoderUnsupported = true;
+    overlay.classList.remove("hidden");
+    overlayMsg.textContent = "当前浏览器不支持 HEVC (H.265) 硬件解码，请改用 Safari 或 Chrome，或在 cca Mac App 里登录。";
+  }
+
+  function renderVideoFrame(frame) {
+    try {
+      const fw = frame.displayWidth || videoW;
+      const fh = frame.displayHeight || videoH;
+      if (fw > 0 && fh > 0 && (fw !== videoW || fh !== videoH)) {
+        videoW = fw;
+        videoH = fh;
+      }
+      layoutCanvas();
+      const cw = canvas.width, ch = canvas.height;
+      ctx.save();
+      ctx.translate(cw / 2, ch / 2);
+      ctx.rotate((turns * Math.PI) / 2);
+      if (turns % 2 === 0) ctx.drawImage(frame, -cw / 2, -ch / 2, cw, ch);
+      else ctx.drawImage(frame, -ch / 2, -cw / 2, ch, cw);
+      ctx.restore();
+      if (!showing) {
+        showing = true;
+        overlay.classList.add("hidden");
+      }
+    } finally {
+      frame.close();
+    }
+  }
+
+  async function configureDecoder(newVps, newSps, newPps) {
+    configuring = true;
+    try {
+      const { ptl, codecs } = codecStringsFromSPS(newSps);
+      const hvcc = buildHvcC(newVps, newSps, newPps, ptl);
+      let chosen = null;
+      let useAnnexB = false;
+      for (const accel of ["prefer-hardware", "no-preference"]) {
+        for (const codec of codecs) {
+          const isHvc1 = codec.startsWith("hvc1.");
+          const cfg = {
+            codec,
+            optimizeForLatency: true,
+            hardwareAcceleration: accel,
+          };
+          if (isHvc1) cfg.description = hvcc;
+          try {
+            const sup = await VideoDecoder.isConfigSupported(cfg);
+            if (sup && sup.supported) {
+              chosen = sup.config || cfg;
+              useAnnexB = !isHvc1;
+              break;
+            }
+          } catch (_) {}
+        }
+        if (chosen) break;
+      }
+      if (!chosen) return cannotDecode();
+      if (!decoder || decoder.state === "closed") {
+        const made = new VideoDecoder({
+          output: renderVideoFrame,
+          error: () => { if (decoder === made) restorePicture(); },
+        });
+        decoder = made;
+      }
+      decoder.configure(chosen);
+      vps = newVps; sps = newSps; pps = newPps;
+      annexB = useAnnexB;
+      waitingKey = true;
+    } finally {
+      configuring = false;
+      const queued = pendingUnits;
+      pendingUnits = [];
+      for (const u of queued) feedAccessUnit(u);
+    }
+  }
+
+  function feedAccessUnit(unit) {
+    if (decoderUnsupported) return;
+    if (typeof VideoDecoder === "undefined") return cannotDecode();
+    if (configuring) {
+      pendingUnits.push(unit);
+      return;
+    }
+    if (unit.damaged) {
+      waitingKey = true;
+      requestKeyframe();
+      return;
+    }
+    const uVps = unit.nals.find((n) => HEVCDepacketizer.nalType(n) === 32);
+    const uSps = unit.nals.find((n) => HEVCDepacketizer.nalType(n) === 33);
+    const uPps = unit.nals.find((n) => HEVCDepacketizer.nalType(n) === 34);
+    if (uVps && uSps && uPps && (!bytesEqual(uVps, vps) || !bytesEqual(uSps, sps) || !bytesEqual(uPps, pps))) {
+      pendingUnits.push(unit);
+      configureDecoder(uVps, uSps, uPps);
+      return;
+    }
+    if (!decoder || decoder.state !== "configured") {
+      requestKeyframe();
+      return;
+    }
+    const isKey = HEVCDepacketizer.isKeyframe(unit);
+    if (waitingKey && !isKey) {
+      requestKeyframe();
+      return;
+    }
+    const slices = unit.nals.filter((n) => {
+      const t = HEVCDepacketizer.nalType(n);
+      return t < 32 || t > 34;
+    });
+    if (slices.length === 0) return;
+
+    const unitTurns = HEVCDepacketizer.turnsOf(unit.profile);
+    if (unitTurns !== turns) {
+      turns = unitTurns;
+      layoutCanvas();
+    }
+
+    let data;
+    if (annexB) {
+      const parts = isKey && vps && sps && pps ? [vps, sps, pps, ...slices] : slices;
+      const total = parts.reduce((acc, n) => acc + 4 + n.length, 0);
+      data = new Uint8Array(total);
+      let at = 0;
+      for (const nal of parts) {
+        data[at] = 0; data[at + 1] = 0; data[at + 2] = 0; data[at + 3] = 1;
+        data.set(nal, at + 4);
+        at += 4 + nal.length;
+      }
+    } else {
+      const total = slices.reduce((acc, n) => acc + 4 + n.length, 0);
+      data = new Uint8Array(total);
+      let at = 0;
+      for (const nal of slices) {
+        const l = nal.length;
+        data[at] = (l >>> 24) & 0xff;
+        data[at + 1] = (l >>> 16) & 0xff;
+        data[at + 2] = (l >>> 8) & 0xff;
+        data[at + 3] = l & 0xff;
+        data.set(nal, at + 4);
+        at += 4 + l;
+      }
+    }
+
+    try {
+      decoder.decode(new EncodedVideoChunk({
+        type: isKey ? "key" : "delta",
+        timestamp: frameIndex * 16667,
+        data,
+      }));
+      frameIndex++;
+      waitingKey = false;
+    } catch (_) {
+      waitingKey = true;
+      requestKeyframe();
+    }
+  }
+
+  function onBinaryPacket(buf) {
+    const raw = new Uint8Array(buf);
+    const units = [];
+    let off = 0;
+    while (off + 13 <= raw.length) {
+      const len = ((raw[off + 9] << 24) | (raw[off + 10] << 16) | (raw[off + 11] << 8) | raw[off + 12]) >>> 0;
+      const start = off + 13;
+      if (start + len > raw.length) break;
+      if (raw[off + 8] === 0) {
+        depack.push(raw.subarray(start, start + len), units);
+      }
+      off = start + len;
+    }
+    for (const u of units) feedAccessUnit(u);
+  }
+
+  function connect() {
+    if (!token) {
+      overlayMsg.textContent = "缺少本地会话凭证，请从终端打印的完整链接（含 # 后缀）打开。";
+      dot.className = "dot ended";
+      return;
+    }
+    if (over) return;
+    clearTimeout(retry);
+    if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+    // 重新连接就是从头来：解码器也重新建、浏览器行不行重新问
+    depack.reset();
+    pendingUnits = [];
+    dropDecoder();
+    decoderUnsupported = false;
+    live = false;
+    showing = false;
+    updateControls();
+    dot.className = "dot";
+    stateText.textContent = "正在连接…";
+    overlay.classList.remove("hidden");
+    overlayMsg.textContent = "正在连接 iOS 设备实时画面…";
+    reconnectBtn.classList.add("hidden");
+
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const sock = new WebSocket(`${proto}//${location.host}/ws/${encodeURIComponent(token)}`, "swipt-remote.1");
+    sock.binaryType = "arraybuffer";
+    ws = sock;
+
+    sock.onmessage = (ev) => {
+      if (ws !== sock) return;
+      if (typeof ev.data === "string") {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        if (msg.type === "hello") {
+          live = true;
+          if (msg.name) devNameEl.textContent = msg.name;
+          if (msg.video && msg.video.width > 0 && msg.video.height > 0) {
+            videoW = msg.video.width;
+            videoH = msg.video.height;
+            layoutCanvas();
+          }
+          dot.className = "dot live";
+          stateText.textContent = "实时画面";
+          if (!showing) overlayMsg.textContent = "已经连上，等手机的画面…";
+          updateControls();
+        } else if (msg.type === "error") {
+          const f = msg.failure || {};
+          showNotice(`操作失败：${f.message || f.error || "设备未执行"}`);
+        }
+      } else if (ev.data instanceof ArrayBuffer) {
+        onBinaryPacket(ev.data);
+      }
+    };
+
+    // 断开了自己重新连（手机换网络、锁屏时画面会断；换了控机的地址时桥也会断开它），登录完了才不连
+    sock.onclose = (ev) => {
+      if (ws !== sock || over) return;
+      live = false;
+      updateControls();
+      dot.className = "dot ended";
+      stateText.textContent = "画面断开了";
+      overlay.classList.remove("hidden");
+      overlayMsg.textContent = (ev.reason ? `画面断开了：${ev.reason}。` : "画面断开了，") + "正在重新连接…";
+      reconnectBtn.classList.remove("hidden");
+      retry = setTimeout(connect, 2000);
+    };
+  }
+
+  reconnectBtn.addEventListener("click", connect);
+
+  // --- Pointer / Touch handling (normalized upright coordinates, up to 2 fingers) ---
+  const pointers = new Map();
+  let moveRaf = 0;
+
+  function pointOf(e) {
+    const r = canvas.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    return { x, y };
+  }
+
+  function flushTouches() {
+    if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+    sendInput({ type: "touch", points: Array.from(pointers.values()) });
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!live || !hands || pointers.size >= 2) return;
+    const pt = pointOf(e);
+    if (!pt) return;
+    e.preventDefault();
+    canvas.focus();
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    pointers.set(e.pointerId, pt);
+    flushTouches();
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const pt = pointOf(e);
+    if (!pt) return;
+    e.preventDefault();
+    pointers.set(e.pointerId, pt);
+    if (!moveRaf) {
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = 0;
+        sendInput({ type: "touch", points: Array.from(pointers.values()) });
+      });
+    }
+  });
+
+  function liftPointer(e) {
+    if (!pointers.has(e.pointerId)) return;
+    const pt = pointOf(e);
+    if (pt) pointers.set(e.pointerId, pt);
+    flushTouches();
+    pointers.delete(e.pointerId);
+    flushTouches();
+  }
+  canvas.addEventListener("pointerup", liftPointer);
+  canvas.addEventListener("pointercancel", liftPointer);
+
+  // Direct keyboard input when canvas is focused
+  canvas.addEventListener("keydown", (e) => {
+    if (!live || !hands) return;
+    if (e.key === "Backspace") { e.preventDefault(); sendInput({ type: "key", combo: "backspace" }); }
+    else if (e.key === "Enter") { e.preventDefault(); sendInput({ type: "key", combo: "return" }); }
+    else if (e.key === "Escape") { e.preventDefault(); sendInput({ type: "key", combo: "escape" }); }
+    else if (e.key === "Tab") { e.preventDefault(); sendInput({ type: "key", combo: "tab" }); }
+    else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      sendInput({ type: "text", text: e.key });
+    }
+  });
+
+  window.addEventListener("paste", (e) => {
+    if (!live || !hands || document.activeElement === textInput) return;
+    const txt = e.clipboardData?.getData("text");
+    if (txt) {
+      e.preventDefault();
+      sendInput({ type: "text", text: txt });
+    }
+  });
+
+  // Hardware hold buttons
+  for (const btn of document.querySelectorAll("[data-hold]")) {
+    const name = btn.getAttribute("data-hold");
+    let down = false;
+    const release = () => {
+      if (!down) return;
+      down = false;
+      btn.classList.remove("active");
+      sendInput({ type: "button", name, down: false });
+    };
+    btn.addEventListener("pointerdown", (e) => {
+      if (!live || btn.disabled) return;
+      e.preventDefault();
+      try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+      down = true;
+      btn.classList.add("active");
+      sendInput({ type: "button", name, down: true });
+    });
+    btn.addEventListener("pointerup", release);
+    btn.addEventListener("pointercancel", release);
+    btn.addEventListener("lostpointercapture", release);
+  }
+
+  document.getElementById("unlockBtn").addEventListener("click", () => sendInput({ type: "unlock" }));
+  refreshBtn.addEventListener("click", () => sendInput({ type: "keyframe" }));
+  document.getElementById("bsBtn").addEventListener("click", () => sendInput({ type: "key", combo: "backspace" }));
+  document.getElementById("retBtn").addEventListener("click", () => sendInput({ type: "key", combo: "return" }));
+
+  kbdBtn.addEventListener("click", () => {
+    const hidden = typingRow.classList.toggle("hidden");
+    kbdBtn.classList.toggle("active", !hidden);
+    if (!hidden) textInput.focus();
+  });
+
+  function sendDraft() {
+    if (!live || !hands) return;
+    const v = textInput.value;
+    if (!v) {
+      sendInput({ type: "key", combo: "return" });
+    } else {
+      sendInput({ type: "text", text: v });
+      textInput.value = "";
+    }
+    textInput.focus();
+  }
+  document.getElementById("sendTextBtn").addEventListener("click", sendDraft);
+  textInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); sendDraft(); }
+  });
+
+  layoutCanvas();
+  updateControls();
+  connect();
+  if (token) askState();
+})();
+</script>
+</body>
+</html>

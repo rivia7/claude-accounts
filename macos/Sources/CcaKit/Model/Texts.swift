@@ -366,6 +366,18 @@ enum Texts {
         return "\(product(a.tool)) 账号 \(who)：登录时自动填密码"
     }
 
+    /// 管理员的「登录用的 iPhone」里一个账号那一行（cca 4.1.11 起，`team devices --json` 的 `ios_login`）
+    static func teamAccountIOS(_ a: TeamAccount, _ device: String) -> String {
+        let who = nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? "\(a.email) "
+        return "\(who)在 \(device) 上登录"
+    }
+
+    /// 管理员的「登录用的 iPhone」里那些手机接在哪台 Mac 上那一行
+    static func teamIOSHost(_ ios: TeamIOSLogin) -> String {
+        let dir = ios.configHome.map { "（Swipt 配置目录 \($0)）" } ?? ""
+        return ios.ssh.map { "这些 iPhone 接在 \($0) 上\(dir)" } ?? "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的\(dir)"
+    }
+
     /// 管理员的「收登录邮件的 Gmail」里一个账号那一行（cca 3.8.0 起，`team devices --json` 的 `account_gmail`）
     static func teamAccountGmail(_ a: TeamAccount, _ gmail: String) -> String {
         let who = nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? "\(a.email) "

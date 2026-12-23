@@ -9,9 +9,11 @@
 //!             给旧版本用：每个邮箱用它最前面那个工具里的）, "alias_lock": true（锁定了别名；没锁定时没有）, "install_node": 节点,
 //!             "mail_forwarders": [域名…]（给每个账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
 //!             某几个账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
-//!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "nodes": {"group", "proxies"} | null,
+//!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "ios_login": {"devices": {邮箱: Swipt 里的
+//!             设备名}, "ssh"?, "config_home"?}（4.1.11 起，某几个账号在哪台 iPhone 上登录、手机接在哪台 Mac 上，见 admin/ios.rs；没设时
+//!             没有这一项）, "nodes": {"group", "proxies"} | null,
 //!             "relay": {"nodes": [{"name", "kind"}], "via"?}（代理中转，见 admin/relay.rs；没设时没有这一项）}。
-//!             这三项按邮箱记，3.8.0 只管 Claude 账号，3.8.1 起同一个邮箱的 Claude、ChatGPT、Antigravity 账号都照它,
+//!             转发中转、Gmail 这三项按邮箱记，3.8.0 只管 Claude 账号，3.8.1 起同一个邮箱的 Claude、ChatGPT、Antigravity 账号都照它,
 //!  "devices": {设备编号: {"n": 序数, "label": 管理员起的名字（设备的名字以它为准：align_names）, "state": local | invited | joined |
 //!              expired（3.6.6 起移除了的、自己退出了的不记：以前记着的 revoked、left 下次和服务器对一遍时删掉）, "pub": 它的公钥, "name": 它在服务器上的名字, "grants": "all" | {工具: [邮箱…]}, "seq": 发布到第几版,
 //!              "sha": 那一版内容的摘要, "exp": 邀请什么时候过期}},
@@ -22,6 +24,7 @@
 //! 就够了（管理员的本机状态丢了，各台设备的密钥还算得出来）。
 
 pub mod config;
+pub mod ios;
 pub mod nodes;
 pub mod password;
 pub mod relay;
@@ -52,6 +55,7 @@ use crate::py::obj::{str_list, Dict, List, V};
 use crate::py::rand::token_hex;
 use crate::py::{json, path, text, uni, Fail, R};
 use crate::{dict, out};
+use ios::{doc_ios, ios_view, put_ios};
 use password::{doc_login_passwords, put_passwords, pw_dict, pw_names};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -552,6 +556,12 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     }
     if let Some(p) = pws {
         doc.set("login_passwords", p);
+    }
+    // 在哪台 iPhone 上登录（cca team ios，4.1.11 起）：只带这台设备拿到的那几个账号的，连同手机接在哪台 Mac 上；它的账号一个都没指定时
+    // 没有这一项。以前的 cca 不认得它：那里照自己的设置（cca ios）
+    let phones = doc_ios(&config).to_dict(|e| mine.iter().any(|x| x == e));
+    if phones.has("devices") {
+        doc.set("ios_login", phones);
     }
     if let Some(r) = via {
         doc.set("relay", r);
@@ -1071,15 +1081,16 @@ fn admin_of(sel: &str) -> R<(Team, Dict, std::fs::File)> {
     }
 }
 
-/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）、登录密码（login_passwords）只留这个 Team 现在还有的
-/// 账号的：3.8.0 以前的 cca 当管理员去掉账号时不清它们，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），不然以后再加回这个
-/// 账号，它会不声不响地又信任那些中转、用回那个 Gmail、那个密码
+/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）、登录密码（login_passwords）、指定的 iPhone（ios_login）
+/// 只留这个 Team 现在还有的账号的：不认得它们的旧版本当管理员去掉账号时不清，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），
+/// 不然以后再加回这个账号，它会不声不响地又信任那些中转、用回那个 Gmail、那个密码、那台手机
 fn drop_stale(a: &Dict) {
     let stale = |c: &Dict| {
         [
             "account_forwarders",
             "account_gmail",
             "login_passwords",
+            "ios_login",
             "browser_profiles",
             "browser_key_epochs",
             super::browserconf::KEY,
@@ -1091,6 +1102,7 @@ fn drop_stale(a: &Dict) {
     put_forwarders(&config, &FwdSet::of(&config));
     put_gmail(&config, &doc_acct_gmail(&config));
     put_passwords(&config, &doc_login_passwords(&config));
+    put_ios(&config, &doc_ios(&config));
     super::commercial::prune_stale_browser_config(&config);
     a.set("config", config);
 }
@@ -1800,7 +1812,8 @@ pub fn publish_lead_due() -> R<()> {
 /// "team": 编号, "alias_lock": 别名锁定着没有, "mail_forwarders": 给每个账号信任的转发中转（没有是 []）, "account_forwarders":
 /// {邮箱: [域名…]}（单独给某几个账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个账号设了
 /// 收登录邮件的 Gmail：不带应用专用密码；没有是 {}）, "login_passwords": {工具: [邮箱…]}（3.8.9 起，给哪几个账号设了登录密码：不带密码；
-/// 登录用密码的工具都列上，没设的是 []）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
+/// 登录用密码的工具都列上，没设的是 []）, "ios_login": {"devices": {邮箱: Swipt 里的设备名}, "ssh": 手机接着的那台 Mac | null, "config_home":
+/// 它上面的 Swipt 配置目录 | null}（4.1.11 起，在哪台 iPhone 上登录）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
 /// seen_age, expires_epoch: 邀请什么时候过期, problem: 对一遍时发现的、要告诉管理员的（没有是 null）, role: owner（建 Team 的那台）|
 /// admin（别的管理员，3.6.15 起）| member}]}；不带时第一行是别名锁定着没有（1 | 0），后面一台一行：设备编号\t名字\t状态\t授权\t
 /// 发布到第几版\t它手里第几版\t要告诉管理员的\t角色（没有的写 -）
@@ -1871,7 +1884,8 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
             "accounts" => config.get("accounts").filter(|x| x.is_dict()).unwrap_or_else(|| V::Dict(Dict::new())),
             "aliases" => plan.flat, "tool_aliases" => plan.by_tool, "alias_lock" => alias_locked(&a), "nodes" => nodes,
             "mail_forwarders" => str_list(&fw.team), "account_forwarders" => own, "account_gmail" => gm,
-            "login_passwords" => pw_names(&config), "browser_plan" => super::commercial::team_plan_summary(&t),
+            "login_passwords" => pw_names(&config), "ios_login" => ios_view(&config),
+            "browser_plan" => super::commercial::team_plan_summary(&t),
             "devices" => list,
         };
         out!("{}", json::dumps(&V::Dict(doc), json::Fmt::new().utf8().indent(2)));
@@ -2134,10 +2148,11 @@ pub fn cmd_team_map(args: &[String]) -> R<()> {
     let config = a.dict("config").unwrap_or_default();
     config.set("accounts", accounts);
     if node == "-" {
-        // 单独给它的转发中转、收登录邮件的 Gmail 跟着去掉（同一个邮箱别的工具里还有账号时留着：按邮箱记、几种账号共用）：以后再加回来的
-        // 同一个账号不会悄悄又信任它们、用回那个 Gmail
+        // 单独给它的转发中转、收登录邮件的 Gmail、指定的 iPhone 跟着去掉（同一个邮箱别的工具里还有账号时留着：按邮箱记、几种账号共用）：
+        // 以后再加回来的同一个账号不会悄悄又信任它们、用回那个 Gmail、那台手机
         put_forwarders(&config, &FwdSet::of(&config));
         put_gmail(&config, &doc_acct_gmail(&config));
+        put_ios(&config, &doc_ios(&config));
     }
     a.set("config", config);
     default_aliases(&a, &t.name); // 新加的账号编成「Team 的名字-N」；去掉的账号（别的工具里也没有了）的别名去掉

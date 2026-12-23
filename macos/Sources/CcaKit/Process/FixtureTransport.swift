@@ -318,6 +318,10 @@ struct FixtureTransport: Transport {
         if args.first == "browser", args.dropFirst().first == "setup" { args = ["browser", "setup"] }   // 哪个账号都用同一个演示流程
         if args.starts(with: ["browser", "config", "set"]) { args = ["browser", "config", "set"] }   // 指定机型和系统：同上
         if args.first == "team", let verb = args.dropFirst().first, ["activate", "upgrade"].contains(verb) { args = ["team", verb] }   // 输激活码、付款：哪个 Team 都用同一个演示流程
+        if args.starts(with: ["team", "ios"]) { args = args.contains("--host") ? ["team", "ios", "--host"] : ["team", "ios"] }   // 登录用的 iPhone：同上
+        if args.first == "login", args.last == "--ios" {   // 在 iOS 设备上登录：哪个账号都用同一个演示流程（demo- 开头的是截图用的另外几种）
+            args = args[1].hasPrefix("demo-") ? [args[1]] : ["login", "--ios"]
+        }
         let name = "flow_" + args.joined(separator: "_") + ".flow"
         guard let d = read(name) else { throw SessionUnsupported() }
         return DemoSession(data: d)

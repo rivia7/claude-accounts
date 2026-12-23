@@ -2796,6 +2796,230 @@ out=$(run cca agy login alice 2>&1); rc_a=$?; out_a=$out
 rm -f "$T/agy_state"
 ok "Antigravity iOS 远程登录（外部 --resolver）：经 stdin JSON 解析设备、用手机 Chrome 取回授权码写入 agy 的 stdin（agy 自身 fd3=closed），结束后回调解析器 cleanup" '[ $rc_a -eq 0 ] && printf "%s" "$out_a" | grep -q "alice@example.com 已重新登录" && [ ! -s open.log ] && grep -q "AGY-EXCHANGE code=good-ios-agy " agy.log && alast ENV | grep -q "fd3=closed" && grep -q "SWIPT-CFG: dev=iPhone-Resolved-7 phase=start tool=agy browser=chrome email=alice@example.com " "$T/swipt.log" && grep -Eq "\"op\": ?\"resolve\"" "$T/resolver.log" && grep -Eq "\"op\": ?\"cleanup\"" "$T/resolver.log"'
 
+# 4) 手机的实时画面（控机的 Device Hub，swipt-remote.1；docs/dev/ios-login.md「实时画面」、PROTOCOL 4.15）：登录的整个过程里都看得到。cca 起的辅助程序在本机
+#    开一个只活这一次的桥，令牌由它带上（不进事件、网页、命令行）；cca 操作的时候只能看，停下来要人验证的那一段才能点按、输入；拿到授权码先断开
+#    画面、再锁屏。假的 Hub（ios_hub.rb）把握手和收到的每一条记在 hub.log，画面断开时在 swipt.log 里记一行 HUB-CLOSED（和锁屏比先后）；看画面的
+#    （ios_view.rb）扮演 App：swipt_hold 在时假的 swipt 停在“正在操作”
+cat > "$T/ios_hub.rb" <<'RB'
+require "socket"; require "digest/sha1"; require "base64"
+t = ARGV[0]
+log = ->(l) { File.open("#{t}/hub.log", "a") { |f| f.puts(l) } }
+srv = TCPServer.new("127.0.0.1", 0)
+File.write("#{t}/hub.port", srv.addr[1].to_s)
+while (c = srv.accept)
+  Thread.new(c) do |s|
+    req = ""
+    req << s.readpartial(2048) until req.include?("\r\n\r\n")
+    log.(req.lines.map(&:strip).join(" | "))
+    m = req.match(/^Sec-WebSocket-Key:\s*(\S+)/i)
+    unless m   # 开画面前先问一句认不认得这台手机（不升级）
+      s.write("HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      next s.close
+    end
+    acc = Base64.strict_encode64(Digest::SHA1.digest("#{m[1]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+    s.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: #{acc}\r\nSec-WebSocket-Protocol: swipt-remote.1\r\n\r\n")
+    hello = "{\"type\":\"hello\",\"name\":\"iPhone SE3-1\",\"model\":\"iPhone14,6\",\"os\":\"27.2\",\"build\":\"24C\",\"screen\":{\"width\":375,\"height\":667,\"scale\":2,\"orientation\":\"portrait\"},\"video\":{\"width\":750,\"height\":1334,\"scale\":2}}"
+    s.write([0x81, 126, hello.bytesize].pack("CCn") + hello)
+    begin
+      while (h = s.read(2)) && (h.bytes[0] & 0x0f) != 8
+        n = h.bytes[1] & 0x7f
+        n = s.read(2).unpack("n")[0] if n == 126
+        mask = s.read(4).bytes
+        log.("HUB-IN: " + s.read(n).to_s.bytes.each_with_index.map { |b, i| (b ^ mask[i % 4]).chr }.join)
+      end
+    rescue SystemCallError, NoMethodError
+    end
+    File.open("#{t}/swipt.log", "a") { |f| f.puts("HUB-CLOSED") }
+    s.close
+  end
+end
+RB
+cat > "$T/ios_view.rb" <<'RB'
+require "json"; require "socket"; require "uri"
+t = ARGV[0]
+till = lambda do |what, &ok|   # 最多等 15 秒
+  300.times { r = ok.call; return r if r; sleep 0.05 }
+  puts "没等到：#{what}"; exit 1
+end
+screen = lambda do |what, &ok|   # 等 cca 发来这样的 screen 事件
+  till.(what) { File.readlines("#{t}/ios_ev.jsonl").map { |l| JSON.parse(l) rescue {} }.find { |x| x["ev"] == "screen" && x["ws"] && ok.call(x) } }
+end
+ev = screen.("画面的 screen 事件") { true }
+puts "SCREEN #{ev["label"]}"
+ws, web = URI.parse(ev["ws"]), URI.parse(ev["web"])
+get = lambda do |path|
+  s = TCPSocket.new(web.host, web.port)
+  s.write("GET #{path} HTTP/1.1\r\nHost: #{web.host}:#{web.port}\r\n\r\n")
+  r = s.read; s.close; r
+end
+page = get.("/")
+puts "PAGE" if page.include?("200 OK") && page.include?("VideoDecoder") && !page.include?("hub-secret-tok-777") && !page.include?(web.fragment)
+s = TCPSocket.new(ws.host, ws.port)
+s.write("GET #{ws.path} HTTP/1.1\r\nHost: #{ws.host}:#{ws.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: swipt-remote.1\r\n\r\n")
+up = ""
+up << s.readpartial(2048) until up.include?("iPhone SE3-1")
+puts "LIVE" if up.include?("101 Switching Protocols")
+say = lambda do |text|
+  mask = [0x11, 0x22, 0x33, 0x44]
+  s.write([0x81, 0x80 | text.bytesize, *mask].pack("C6") + text.bytes.each_with_index.map { |b, i| (b ^ mask[i % 4]).chr }.join)
+end
+hub = ->(text) { File.read("#{t}/hub.log").include?("HUB-IN: " + text) }
+say.('{"type":"unlock"}')       # cca 还在操作：到不了手机
+say.('{"type":"keyframe"}')     # 要一帧完整的画面：什么时候都行（它到了，前面那条也已经判过了）
+till.("keyframe 到 Hub") { hub.('{"type":"keyframe"}') }
+puts get.("/state/#{web.fragment}")[/\{.*\}/]
+File.delete("#{t}/swipt_hold")
+screen.("轮到人的 screen 事件") { |x| x["hands"] == true && x["ws"] == ev["ws"] && x["web"] == ev["web"] }
+puts get.("/state/#{web.fragment}")[/\{.*\}/]
+say.('{"type":"button","name":"home","down":true}')   # 按着不松：轮到 cca 接着操作时由桥替它松开
+till.("按键到 Hub") { hub.('{"type":"button","name":"home","down":true}') }
+puts "HANDS"; STDOUT.flush
+File.write("#{t}/view_done", "")
+begin
+  loop { s.readpartial(4096) }
+rescue EOFError, SystemCallError
+  puts "ENDED"
+end
+RB
+printf 'hub-secret-tok-777\n' > "$T/hub-token"
+chmod 600 "$T/hub-token"; rm -f "$T/hub.port"
+/usr/bin/ruby "$T/ios_hub.rb" "$T" >/dev/null 2>&1 &
+hub_pid=$!
+for _ in $(seq 1 100); do [ -s "$T/hub.port" ] && break; sleep 0.05; done
+run cca ios setup --resolver "" --hub-port "$(cat "$T/hub.port")" --hub-token-file "$T/hub-token" >/dev/null 2>&1
+: > "$T/hub.log"; : > "$T/swipt.log"; : > "$T/ios_ev.jsonl"; : > open.log; : > osascript.log; echo st-ios-hub > "$T/oauth_flow"; touch "$T/swipt_need_human" "$T/swipt_hold"
+rm -f "$T/ios_ans.fifo" "$T/view_done"; mkfifo "$T/ios_ans.fifo"
+/usr/bin/ruby "$T/ios_view.rb" "$T" > "$T/ios_view.out" 2>&1 & view_pid=$!
+(
+	exec 9<>"$T/ios_ans.fifo"
+	run CCA_PROMPT=1 CCA_EVENTS="$T/ios_ev.jsonl" cca login 苹号 </dev/null >"$T/ios_gui.out" 2>&1 3<&9
+) &
+login_pid=$!
+exec 8>"$T/ios_ans.fifo"
+for _ in $(seq 1 600); do   # 看画面的点过了再答
+	[ -e "$T/view_done" ] && break
+	kill -0 "$login_pid" 2>/dev/null && kill -0 "$view_pid" 2>/dev/null || break
+	sleep 0.05
+done
+rm -f "$T/swipt_hold"
+printf '1 v \n' >&8
+exec 8>&-
+wait "$login_pid"; rc_hub=$?
+wait "$view_pid"
+rm -f "$T/oauth_flow" "$T/swipt_need_human" "$T/ios_ans.fifo" "$T/view_done"
+ios_seq() {   # 登录时 App 收到的事件（ios_ev.jsonl），按先后：问、画面（带着哪几项）、结果
+	"$TESTBIN" val -s "a1=$T/ios_ev.jsonl" '" ".join([e["ev"] + "".join(["+" + k for k in ["ws", "web", "hands", "why"] if k in e]) for e in map(json.loads, open(a1)) if e["ev"] in ["ask", "screen", "result", "fail"]])'
+}
+view=$(tr '\n' ' ' < "$T/ios_view.out"); hub_in=$(sed -n 's/^HUB-IN: //p' "$T/hub.log" | tr '\n' '|')
+hub_seq=$(grep -oE "phase=(start|collect|lock)|HUB-CLOSED" "$T/swipt.log" | tr "\n" " ")
+ok "在 iOS 设备上登录，App 里从头到尾看得到手机的画面：开始找手机时就发 screen 事件（本机的一次性地址，cca 操作时只能看），停下来要人验证时还是那个地址、带着 hands（轮到人操作），锁屏前说画面结束了；令牌只由本机的桥带给 Hub，不在事件、网页里" '[ $rc_hub -eq 0 ] && [ "${view%%\{*}" = "SCREEN iPhone-SE3-1 PAGE LIVE " ] && ios_seq | grep -qxE "screen\+ws\+web (ask screen\+ws\+web\+hands|screen\+ws\+web\+hands ask) (screen\+ws\+web )?screen result" && "$TESTBIN" val -s "a1=$T/ios_ev.jsonl" "(lambda es: [e[\"q\"] for e in es if e[\"ev\"] == \"ask\"] == [\"ios.verify\"] and len(set([e[\"ws\"] + e[\"web\"] for e in es if \"ws\" in e])) == 1 and [e[\"code\"] for e in es if e[\"ev\"] == \"result\"] == [\"ios_logged_in\"])(list(map(json.loads, open(a1))))" | grep -qx True && ! grep -q "hub-secret-tok-777" "$T/ios_ev.jsonl" && [ "$(grep -c "Authorization: Bearer hub-secret-tok-777" "$T/hub.log")" = 2 ] && [ ! -s open.log ] && [ ! -s osascript.log ]'
+ok "cca 操作手机时画面只能看（点按、按键拦在本机，到不了手机），停下来要人验证的那一段才放行，人按着没松的由 cca 松开；拿到授权码先断开画面、再锁屏" '[ "${view#*LIVE }" = "{\"hands\": false} {\"hands\": true} HANDS ENDED " ] && [ "$hub_in" = "{\"type\":\"keyframe\"}|{\"type\":\"button\",\"name\":\"home\",\"down\":true}|{\"type\": \"button\", \"name\": \"home\", \"down\": false}|" ] && [ "$hub_seq" = "phase=start phase=collect HUB-CLOSED phase=lock " ]'
+
+# 5) 终端里：打出本机网页的链接、在浏览器里打开（地址里有一次性凭证，经 stdin 交给 osascript，不进命令行）；经 SSH 连过来的不开；
+#    cca ios setup --screen off 关掉（停下来要人验证时照样给链接，那时画面是用来操作的）
+scr_run() {   # scr_run [环境…]：在终端里登录一次（中途停下来要人验证），输出在 scr_out，打开的网页在 osascript.log
+	: > osascript.log; : > "$T/swipt.log"; echo st-ios-scr > "$T/oauth_flow"; touch "$T/swipt_need_human"
+	scr_out=$(run "$@" CCA_TTY="$(ans '')" cca login 苹号 2>&1); scr_rc=$?
+	rm -f "$T/oauth_flow" "$T/swipt_need_human"
+	scr_n=$(printf '%s\n' "$scr_out" | grep -c '实时画面（cca 操作的时候只能看）：http://127\.0\.0\.1:[0-9]*/#[0-9a-f]\{32\}$')
+	scr_ask=$(printf '%s\n' "$scr_out" | grep -c '的实时画面里就能点按、输入，完成验证：http://127\.0\.0\.1:')
+}
+scr_run; scr1="$scr_rc $scr_n $scr_ask $(grep -c '^open location "http://127\.0\.0\.1:[0-9]*/#[0-9a-f]\{32\}"$' osascript.log) $(grep -c '^OSA \[-\]$' osascript.log)"
+scr_lock=$(grep -c "phase=lock" "$T/swipt.log")
+scr_run SSH_CONNECTION="192.0.2.9 1 192.0.2.8 22"; scr2="$scr_rc $scr_n $scr_ask $(grep -c "open location" osascript.log)"
+out=$(runev cca ios setup --screen off 2>&1); rc=$?; st_scr=$(gj state)
+scr_run; scr3="$scr_rc $scr_n $scr_ask $(grep -c "open location" osascript.log)"
+run cca ios setup --screen on >/dev/null 2>&1; st_scr2=$(gj state)
+run cca ios setup --hub-port "" --hub-token-file "" >/dev/null 2>&1
+ok "终端里登录：打出手机画面的链接、在浏览器里打开（经 stdin 给 osascript）；经 SSH 连过来的不打开、不提；--screen off 以后也不开（state 的 config.ios_login.screen），要人验证时照样给得出链接" '[ "$scr1" = "0 1 1 1 1" ] && [ "$scr_lock" = 1 ] && [ "$scr2" = "0 0 1 0" ] && [ $rc -eq 0 ] && printf "%s" "$st_scr" | jok "d[\"config\"][\"ios_login\"][\"screen\"] is False" && [ "$scr3" = "0 0 1 0" ] && printf "%s" "$st_scr2" | jok "d[\"config\"][\"ios_login\"][\"screen\"] is True"'
+scr_run; ok "这次看不了画面（没有在跑的 Device Hub）：说一声原因，登录照样" '[ "$scr_rc $scr_n $scr_ask" = "0 0 0" ] && printf "%s" "$scr_out" | grep -q "这次没有手机画面：.*Device Hub" && printf "%s" "$scr_out" | grep -q "已重新登录"'
+
+# 6) 手机是 Team 指定的（cca team ios，docs/dev/team.md「iOS 登录」；管理员那一半在 11b3d，两种账号共用、导出导入在 tests/team.rs 的 phones）：这台 Mac 上
+#    什么都没配，登录时也照它：经 SSH 问控机上登记了哪些手机，找到设备名和它的配置目录
+run cca ios forget --account alice >/dev/null 2>&1; run cca ios forget --default >/dev/null 2>&1
+mkdir -p "$T/swiptmac/.config/swipt-t/cli/UDID-A/swipt" "$T/swiptmac/.config/swipt-t/cli/UDID-B/swipt"
+printf '{"iPhone-SE3-21": "http://phone-secret-21@192.0.2.61:62078"}\n' > "$T/swiptmac/.config/swipt-t/cli/UDID-A/swipt/devices.json"
+printf '{"iPhone-SE3-2": "http://phone-secret-2@192.0.2.62:62078"}\n' > "$T/swiptmac/.config/swipt-t/cli/UDID-B/swipt/devices.json"
+cp "$CX" "$T/ph-codex.bak"; cp "$H/.cca/config.json" "$T/ph-config.bak"
+ph_team() {   # ph_team 控机 [手机]：这台设备在 Team「手机组」里，它给 alice 的 ChatGPT 账号指定在这台手机（SE3-2）上登录
+	tm_fake 手机组 '{"accounts": {"codex": {"alice@example.com": "US-B"}}, "ios_login": {"devices": {"alice@example.com": "'"${2:-SE3-2}"'"}, "ssh": "'"$1"'", "config_home": "~/.config/swipt-t/cli/*"}}' >/dev/null
+}
+ph_login() {   # ph_login [参数…]：登录 alice 的 ChatGPT 账号
+	: > "$T/swipt.log"; : > "$T/ssh.env"; : > open.log; echo st-ios-team > "$T/oauth_flow"
+	ph_out=$(run CCA_TTY="$(ans)" cca codex login alice "$@" 2>&1); ph_rc=$?
+	rm -f "$T/oauth_flow"
+}
+ph_team ops@swiptmac:2222
+ph_st=$(gj state); ph_login
+ok "Team 指定了在哪台 iPhone 上登录：这台 Mac 上什么都没配，登录也照它——经 SSH 在控机上找到这台手机（只写了后面一截也认得，不会认成 SE3-21）和它的配置目录，不开本机的浏览器；state 说是 Team 指定的" 'printf "%s" "$ph_st" | jok "[(a[\"ios_login\"][\"source\"], a[\"ios_login\"][\"device\"], a[\"ios_login\"][\"ssh\"], a[\"ios_login\"][\"team\"][\"name\"], a[\"can\"][\"ios_login\"]) for a in d[\"tools\"][1][\"accounts\"] if a[\"email\"] == \"alice@example.com\"] == [(\"team\", \"SE3-2\", \"ops@swiptmac:2222\", \"手机组\", True)]" && [ $ph_rc -eq 0 ] && printf "%s" "$ph_out" | grep -q "alice@example.com 已重新登录" && [ ! -s open.log ] && grep -qxF "SWIPT-MAC: HOME=$T/swiptmac" "$T/swipt.log" && grep -qxF "SWIPT-ARGS: repl run -d iPhone-SE3-2 - XDG=$T/swiptmac/.config/swipt-t/cli/UDID-B" "$T/swipt.log" && ! grep -q "UDID-A" "$T/swipt.log"'
+ok "控机上手机的令牌不出那台 Mac：不在 cca 说的话、ssh 的命令行、state 里" '! printf "%s%s" "$ph_out" "$ph_st" | grep -q "phone-secret" && [ -s "$T/ssh.env" ] && ! grep -qE "phone-secret|st-ios-team" "$T/ssh.env" "$T/env.log"'
+run cca codex ios bind alice iPhone-SE3-1 >/dev/null 2>&1; ph_st=$(gj state)
+run cca codex ios forget --account alice >/dev/null 2>&1; ph_st2=$(gj state)
+ok "这台 Mac 上自己绑定了的照自己的（state 里还说得出 Team 指定的是哪台），移除绑定就回到 Team 指定的" 'ph_src="[(a[\"ios_login\"][\"source\"], a[\"ios_login\"][\"device\"], a[\"ios_login\"][\"team\"][\"device\"]) for a in d[\"tools\"][1][\"accounts\"] if a[\"email\"] == \"alice@example.com\"]"; printf "%s" "$ph_st" | jok "$ph_src == [(\"account\", \"iPhone-SE3-1\", \"SE3-2\")]" && printf "%s" "$ph_st2" | jok "$ph_src == [(\"team\", \"SE3-2\", \"SE3-2\")]"'
+ph_team ops@nohub
+out=$(runev cca codex login alice --ios 2>&1); rc=$?; ph_kept=$(gj state)
+ok "连不上 Team 说的那台 Mac，写明了 --ios：停下来说原因，原来的登录还在" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and \"nohub\" in e[\"message\"]" && printf "%s" "$out" | grep -q "原来的登录还在，没有退出" && printf "%s" "$ph_kept" | jok "[a[\"login\"] for a in d[\"tools\"][1][\"accounts\"] if a[\"email\"] == \"alice@example.com\"] == [\"logged_in\"]"'
+rm -f "$T/oauth_flow"; : > "$T/swipt.log"
+ph_out=$(run CCA_TTY="$(ans)" cca codex login alice 2>&1); ph_rc=$?
+ok "没写 --ios 时说一声用不了、为什么，照平常的方式登录（用不了手机的人也登录得了）" '[ $ph_rc -eq 0 ] && printf "%s" "$ph_out" | grep -q "「手机组」指定在 SE3-2 上登录：.*nohub.*这次照平常的方式登录" && printf "%s" "$ph_out" | grep -q "alice@example.com 已重新登录" && [ ! -s "$T/swipt.log" ]'
+
+# 6b) 画面开得慢的（控机应得慢，假 ssh 的 hub_hold）：停下来要人验证的那一问先出来，画面后来才开好——告诉人画面在哪、轮到人了，马上能操作
+late_run() {   # late_run app|tty 命令…：在 App 里 / 终端里登录一次，中途停下来要人验证；问出来以后控机才应，画面开没开好有了下文再答。输出在
+	            # late.out，那时画面里轮没轮到人在 late_hands。swipt_hold 在时先等到头一次说看不了，手机才走到要人验证的那一页，控机也从这时起应得慢
+	local how="$1" web lp i; shift
+	: > "$T/ios_ev.jsonl"; : > "$T/hub.log"; : > "$T/swipt.log"; : > "$T/ssh.env"; : > osascript.log; : > open.log
+	echo st-ios-late > "$T/oauth_flow"; touch "$T/swipt_need_human"
+	rm -f "$T/late.fifo"; mkfifo "$T/late.fifo"; exec 8<>"$T/late.fifo"
+	if [ "$how" = app ]; then
+		run CCA_SCREEN_WAIT=1 CCA_PROMPT=1 CCA_EVENTS="$T/ios_ev.jsonl" "$@" </dev/null >"$T/late.out" 2>&1 3<&8 8>&- & lp=$!
+		[ ! -f "$T/swipt_hold" ] || { sl_wait '"why"' "$T/ios_ev.jsonl"; touch "$T/hub_hold"; rm -f "$T/swipt_hold"; }
+		sl_wait ios.verify "$T/ios_ev.jsonl"; rm -f "$T/hub_hold"
+		for i in $(seq 1 200); do ios_seq | grep -q 'screen+[a-z+]*$' && break; sleep 0.1; done
+		web=$("$TESTBIN" val -s "a1=$T/ios_ev.jsonl" '([e["web"] for e in map(json.loads, open(a1)) if "web" in e] or [""])[-1]')
+	else
+		run CCA_SCREEN_WAIT=1 CCA_TTY="$T/late.fifo" "$@" >"$T/late.out" 2>&1 8>&- & lp=$!
+		sl_wait "已在手机上完成验证后直接回车继续" "$T/late.out"; rm -f "$T/hub_hold"
+		sl_wait "http://127.0.0.1:" "$T/late.out"
+		web=$(grep -o 'http://127\.0\.0\.1:[0-9]*/#[0-9a-f]\{32\}' "$T/late.out" | tail -n 1)
+	fi
+	late_hands=$(/usr/bin/curl -q -s --noproxy '*' --max-time 5 "${web%%#*}state/${web#*#}")
+	if [ "$how" = app ]; then printf '1 v \n' >&8; else printf '\n' >&8; fi
+	wait "$lp"; late_rc=$?
+	exec 8>&-; rm -f "$T/late.fifo" "$T/oauth_flow" "$T/swipt_need_human" "$T/hub_hold"
+}
+# 控机上的 Hub 要由解析程序跑起来：它先等 cca 照 Team 说的那台看过一次（那时没有 Hub），再给出 Hub 在哪。手机的名字、配置目录里有中文
+mkdir -p "$T/swiptmac/.config/swipt-t/cli/小明 1/swipt"
+printf '{"小明的手机": "http://phone-secret-1@192.0.2.63:62078"}\n' > "$T/swiptmac/.config/swipt-t/cli/小明 1/swipt/devices.json"
+cat > "$T/hub_resolver.sh" <<'RS'
+#!/bin/bash
+case "$(cat)" in *cleanup*) printf '{"ok":true}\n'; exit 0 ;; esac
+for i in $(seq 1 200); do grep -q "use IO::Socket::INET;" "$CCA_T/ssh.env" && break; sleep 0.05; done
+touch "$CCA_T/hub_hold"
+printf '{"ok":true,"device":"小明的手机","label":"小明的手机","ssh":"ops@swiptmac:2222","config_home":"~/.config/swipt-t/cli/小明 1","hub_port":%s,"hub_token_file":"%s","cleanup":true}\n' "$(cat "$CCA_T/hub.port")" "$CCA_T/hub-token"
+RS
+chmod +x "$T/hub_resolver.sh"
+ph_team ops@swiptmac:2222 小明的手机
+run cca ios setup --resolver "$T/hub_resolver.sh" >/dev/null 2>&1
+late_run app cca codex login alice --ios
+ok "解析程序还在准备手机时看不了画面（控机上的 Hub 还没跑起来）不算完，也不说：等它给出 Hub 在哪，再看一次就有了" '[ $late_rc -eq 0 ] && [ "$(grep -c "use IO::Socket::INET;" "$T/ssh.env")" = 2 ] && ! grep -q "\"why\"" "$T/ios_ev.jsonl" && grep -q "\"ws\"" "$T/ios_ev.jsonl"'
+ok "手机的名字、控机上的目录是中文、带空格的，画面一样连得上：写进网址的名字转成 %XX" '[ "$(grep -c "^GET /devices/%E5%B0%8F%E6%98%8E%E7%9A%84%E6%89%8B%E6%9C%BA/remote HTTP/1.1 | .*Authorization: Bearer hub-secret-tok-777" "$T/hub.log")" = 1 ] && grep -qF "XDG=$T/swiptmac/.config/swipt-t/cli/小明 1" "$T/swipt.log"'
+ok "停下来要人验证时画面还没开好：照样问（说画面还在连），开好了再发 screen 事件，带着 hands——那一问还没答，马上就能操作" 'ios_seq | grep -qxE "ask screen\+ws\+web\+hands (screen\+ws\+web )?screen result" && grep "\"ask\"" "$T/ios_ev.jsonl" | grep -q "手机的实时画面还在连" && [ "$late_hands" = "{\"hands\": true}" ]'
+# 设置里关了画面：到要人验证的那一问才开
+run cca ios setup --resolver "" --hub-port "$(cat "$T/hub.port")" --hub-token-file "$T/hub-token" --screen off >/dev/null 2>&1
+touch "$T/hub_hold"; late_run app cca codex login alice --ios
+ok "设置里关了画面，到要人验证时才开、又开得慢：App 照样等得到（那一问出来以后发 screen 事件，带着 hands），答完了就收走，不接着看" '[ $late_rc -eq 0 ] && ios_seq | grep -qxE "(screen ask|ask screen) screen\+ws\+web\+hands screen result" && [ "$late_hands" = "{\"hands\": true}" ]'
+run cca ios setup --screen on --hub-token-file "$T/no-such-token" >/dev/null 2>&1; touch "$T/swipt_hold"; late_run app cca codex login alice --ios
+ok "一开始就看不了（控机上没有 Hub 的令牌），到要人验证时又去看、又连得慢：App 里先收掉前一次的原因（那一问说画面还在连），还是没连上的再说一次，不让人一直等；登录照样" '[ $late_rc -eq 0 ] && ios_seq | grep -qxE "screen\+why (screen ask|ask screen) screen\+why result" && grep "\"ask\"" "$T/ios_ev.jsonl" | grep -q "手机的实时画面还在连"'
+run cca ios setup --screen off --hub-token-file "$T/hub-token" >/dev/null 2>&1; touch "$T/hub_hold"; late_run tty cca codex login alice
+ok "终端里也是：先说画面还在连，那一问照样出来，开好了在后面补一行网页的链接，不替人打开浏览器" '[ $late_rc -eq 0 ] && [ "$(grep -oE "还在连|直接回车继续|画面开好了" "$T/late.out" | tr "\n" " ")" = "还在连 直接回车继续 画面开好了 " ] && [ "$(grep -c "http://127.0.0.1:" "$T/late.out")" = 1 ] && grep -q "小明的手机 的实时画面开好了：.*完成后回到这里按回车。http://127.0.0.1:" "$T/late.out" && [ "$late_hands" = "{\"hands\": true}" ] && ! grep -q "open location" osascript.log && grep -q "alice@example.com 已重新登录" "$T/late.out"'
+kill "$hub_pid" 2>/dev/null || :; wait "$hub_pid" 2>/dev/null || :
+rm -rf "$H/.cca/teams" "$T/swiptmac/.config"; mv "$T/ph-codex.bak" "$CX"; mv "$T/ph-config.bak" "$H/.cca/config.json"
+
+# 7) 服务器上发起的登录（cca login-page --ios，写明了哪台设备）：在手机上走完，授权码打到 stdout、放进剪贴板
+rm -f "$T/clipboard"; : > "$T/swipt.log"; : > open.log
+out=$(run cca codex login-page alice@example.com --node US-B --ios iPhone-SE3-2 "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&code_challenge=CC&code_challenge_method=S256&state=st-ios-page" 2>"$T/lp.err"); rc=$?
+ok "cca login-page --ios：在写明的 iOS 设备上走完另一台机器发起的登录，授权码（和用浏览器时一样带着 state）打到 stdout、放进剪贴板；不开本机的浏览器，登录网址不进命令行" '[ $rc -eq 0 ] && [ "$out" = "good-ios-codex#st-ios-page" ] && [ "$(cat "$T/clipboard")" = "$out" ] && [ ! -s open.log ] && grep -q "SWIPT-CFG: dev=iPhone-SE3-2 phase=start tool=codex browser=chrome email=alice@example.com " "$T/swipt.log" && ! grep -q "st-ios-page" "$T/swipt.log"'
+
 fi
 if sect 10f3 after 10f.end; then
 # 10f3. 模型检测（docs/dev/fingerprint.md）：cca [codex|agy] fingerprint 经每个账号自己的出口，在工具自己的交互会话里（不用打印模式）
@@ -5875,6 +6099,26 @@ ok "cca team password：Team 里没有的账号不行（fail 事件 team_no_acco
 out=$(run cca team password 书房组 2>&1)
 out2=$(runev cca team password 书房组 codex:carol@example.com off 2>&1); rc2=$?
 ok "cca team password Team：列出设了的（不显示密码）；off（App 里直接跑）：不再给、发布（结果事件 team_password），那一头的配置里没有了" 'printf "%s" "$out" | grep -q "ChatGPT carol@example.com" && ! printf "%s" "$out" | grep -q "App pw" && [ $rc2 -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_password\"" && printf "%s" "$out2" | grep -q "「书房组」不再给 ChatGPT 账号 carol@example.com 设登录密码；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"login_passwords\"] == {\"codex\": [], \"agy\": []}" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"login_passwords\" not in d"'
+# cca team ios（4.1.11 起：配置的 ios_login）：Team 给的账号在哪台 iPhone（Swipt 里的设备名）上登录、那些 iPhone 接在哪台 Mac 上，跟着配置发给拿到账号的设备
+# （carol 的 ChatGPT 账号还给着 dan-air）。设备上照它登录的那一半在 10f2.ios 的 6)；几种账号共用、导出导入、去掉账号的细测在 tests/team.rs 的 phones
+out=$(run cca team ios 书房组 2>&1); rc=$?
+ok "cca team ios Team：没指定时说各台设备照自己配的；team devices --json 的 ios_login 是空的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」没给哪个账号指定登录用的 iPhone" && run cca team devices 书房组 --json | jok "d[\"ios_login\"] == {\"devices\": {}, \"ssh\": None, \"config_home\": None}"'
+out=$(run cca team ios 书房组 carol@example.com iPhone-SE3-1 2>&1); rc=$?
+ok "cca team ios Team 账号 设备名：存上、发布给拿到 carol 的 dan-air（那一头验签、解开：带着设备名）；提醒还没说这些 iPhone 接在哪台 Mac 上" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的账号 carol@example.com 现在在 iPhone-SE3-1 上登录；1 台设备的配置发布了新的一版" && printf "%s" "$out" | grep -q "还没说这些 iPhone 接在哪台 Mac 上" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"ios_login\"] == {\"devices\": {\"carol@example.com\": \"iPhone-SE3-1\"}}"'
+out=$(sess '{"team.ios_host":[{"ssh":"http://192.0.2.22","dir":""},{"ssh":"ops@192.0.2.22","dir":"~/.config/swipt/cli/*"}]}' -- cca team ios 书房组 --host 2>&1); rc=$?; ph_asks=$(asks); ph_res=$(lastres)
+evq "e.get(\"q\") == \"team.ios_host\" and e.get(\"seq\") == 2 and e[\"fields\"][0][\"error\"] and e[\"fields\"][0][\"value\"] == \"http://192.0.2.22\""; ph_ev=$?
+out2=$(sess '{"team.ios_device":[{"device":"http://token-x@192.0.2.22:62078"},{"device":" SE3-2 "}]}' -- cca team ios 书房组 codex:Carol@Example.com 2>&1); rc2=$?
+ok "App 里（提问会话 team.ios_host、team.ios_device）：样子不对的带着原因重问（地址带回去，带令牌的网址不收）；预填现在的；存上、发布（结果事件 team_ios）" '[ "$rc$rc2" = 00 ] && [ "$ph_asks" = "team.ios_host team.ios_host" ] && [ $ph_ev -eq 0 ] && [ "$ph_res" = team_ios ] && [ "$(asks)" = "team.ios_device team.ios_device" ] && evq "e.get(\"q\") == \"team.ios_device\" and e.get(\"seq\") == 1 and e[\"fields\"][0][\"value\"] == \"iPhone-SE3-1\"" && evq "e.get(\"seq\") == 2 and e[\"fields\"][0][\"error\"]" && [ "$(lastres)" = team_ios ] && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"ios_login\"] == {\"devices\": {\"carol@example.com\": \"SE3-2\"}, \"ssh\": \"ops@192.0.2.22\", \"config_home\": \"~/.config/swipt/cli/*\"}"'
+mkdir -p "$T/guifx4"; run cca team devices 书房组 --json > "$T/guifx4/team_devices_ios.json" 2>/dev/null   # 指定着手机的真实输出：后面 App 的契约测试解码它
+rc=""; for a in "nobody@example.com SE3-1" "carol@example.com --ssh ops@192.0.2.22" "--ssh ops@192.0.2.22:0"; do runev cca team ios 书房组 $a >/dev/null 2>&1; rc=$rc$?; done   # 不加引号：按空格分成几个参数
+evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_ios_host\""; rc=$rc$?
+runev cca team ios 书房组 carol@example.com "http://token-x@192.0.2.22:62078" >/dev/null 2>&1; rc=$rc$?
+evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_ios_device\""; rc=$rc$?
+ok "cca team ios：没有的账号、两样一起写的、不像 SSH 地址的、带令牌的设备名都不存（fail 事件 team_ios_host、team_ios_device），现在的不变" '[ "$rc" = 111010 ] && run cca team devices 书房组 --json | jok "d[\"ios_login\"] == {\"devices\": {\"carol@example.com\": \"SE3-2\"}, \"ssh\": \"ops@192.0.2.22\", \"config_home\": \"~/.config/swipt/cli/*\"}"'
+out=$(run cca team ios 书房组 2>&1)
+out2=$(runev cca team ios 书房组 carol@example.com off 2>&1); rc2=$?; ph_res=$(lastres)
+run cca team ios 书房组 --ssh "" --swipt-config "" >/dev/null 2>&1
+ok "cca team ios Team：列出指定了的、手机接在哪；off（App 里直接跑）：不再指定、发布，那一头的配置里没有了" 'printf "%s" "$out" | grep -q "carol@example.com（ChatGPT）→ SE3-2" && printf "%s" "$out" | grep -qF "接在 ops@192.0.2.22 上（Swipt 配置目录 ~/.config/swipt/cli/*）" && [ $rc2 -eq 0 ] && [ "$ph_res" = team_ios ] && printf "%s" "$out2" | grep -q "「书房组」不再给 carol@example.com 指定登录用的 iPhone（原来是 SE3-2）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"ios_login\"] == {\"devices\": {}, \"ssh\": None, \"config_home\": None}" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"ios_login\" not in d"'
 run cca team grant 书房组 dan-air -codex:carol@example.com >/dev/null 2>&1
 # cca team admin（3.6.15 起）：建 Team 的设备给一台加入了的设备管理员身份、收回；先问同意（范围是设备编号）
 out=$(runev cca team admin 书房组 add dan-air 2>&1); rc=$?
@@ -7216,6 +7460,7 @@ mod push_gateway "推送网关（cca-core team-push）：对着照规范写的�
 mod testflight "TestFlight（cca-core testflight-*）：对着照苹果的 OpenAPI 规范写的假 App Store Connect（核对令牌、参数、请求体）——.env 里 API 密钥的几种写法和写错的、传上去以后等处理完 / 写「测试内容」/ 出口合规照最近答过的构建答（不一样时停下）/ 加进内部测试组、再跑一遍不重复做、处理没成和等不到、只读的 testflight-status、密钥不对和连不上；令牌、私钥不进 curl 的命令行和环境变量"
 mod release "release.sh 的最后一段（推送、打 tag、建 Release；在临时的仓库里真的跑 release.sh，gh 和连 GitHub 的 git 是替身）：连不上、做成了却没等到回话、附件传了一半时自己再试，不建第二个 Release，附件齐了才公开；没做完时附件留着，--resume 接着发（目录不对的什么都不动）；main 上有别的提交、tag 被占了、已经公开了的停下；测试版、私有版（本地不留 tag）；从头到尾跑一遍、没发完再从头跑"
 mod ios_kit "iOS App 的协议核心（ios/CcaRemoteKit，命令行工具的 swiftc 编成 macOS 上的程序；没有 swiftc 时跳过）：和 tests/kit/spec.rs 对着核对配对码、配对、会话的说明、握手、记录、开场白、证书的公钥指纹、二维码的链接、签名；手机那一头（ios/tools/ccaguest）扫 cca remote pair --web 给的链接配对、钉住服务器的证书、列会话、经数据端口接入、敲键、只看、会话结束、取消配对；远程启动（启动器的说明、LAUNCH / LAUNCHED 的格式；照模板起一个会话、马上接进去）"
+mod ios_view "在 iPhone 上登录时手机画面的本机网页（ios_viewer.html）：解码器坏了、画布空了（显卡进程重启）、重新连接以后画面自己回得来，浏览器解不了时照实说（网页的脚本在 Node 里对着假的浏览器跑，没有 Node 时跳过）；网页不从别处载入东西"
 mod android_kit "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图、和 iPhone 共用的端到端（kit::phone）在测试机上（android/box.sh test、e2e）"
 # suite 里平时跑的模块上面都得有一行：新加了模块（tests/suite.rs）却没在这里加一条的话，它跑了、没过也没人知道
 ! picked all || ok "suite 的每个模块上面都有一行（tests/suite.rs 里加了模块，这一节也要加一行 mod）" '[ -s "$UNITD/results.tsv" ] && [ "$(cut -f1 "$UNITD/results.tsv" | sort | tr "\n" " ")" = "$(printf "%s\n" $SUITE_SEEN | sort | tr "\n" " ")" ]'

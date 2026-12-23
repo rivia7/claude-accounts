@@ -51,7 +51,7 @@
 | 桌面 App 多开、启动器、程序坞整理 | ✓（Claude App） | ✓（ChatGPT App） | ✓（Antigravity App：它不认换登录的参数，cca 给每个账号一个自己的 HOME、把 `cca agy login` 的登录拷给它，后台的看守核对它的后台服务、它另开的浏览器走账号的出口；desktop.md「Antigravity App」。Google 的 Gemini App 还不能，见「做不了的」） |
 | Team 给的登录密码，登录时在账号的 Chrome 里自动填（`cca team password`，3.8.9 起，team.md「登录密码」） | —（登录不用密码：登录邮件里的链接） | ✓（`auth.openai.com`） | ✓（`accounts.google.com`；登录完的授权码也接住，不用贴） |
 | 邮箱助手（登录邮件转发到一个 Gmail，登录时 cca 认出来交出去） | ✓（登录链接：在账号的 Chrome 里打开） | ✓（验证码：复制到剪贴板，3.8.1 起；格式还没拿真实的邮件核对过） | ✓（同左，Google 发的） |
-| 经 Swipt 在远程 iOS 设备上登录（`cca [codex\|agy] ios`、`login --ios`，Apple 邮箱用 Safari、其余用 Chrome，自动回传授权码并锁屏） | ✓（回调网址 / `code#state` 转交本机回调） | ✓（同左，经 app-server 的本机回调，支持 Team 登录密码） | ✓（从手机 Chrome 取回授权码写给 `agy` 的 stdin，支持 Team 登录密码） |
+| 经 Swipt 在远程 iOS 设备上登录（`cca [codex\|agy] ios`、`login --ios`，Apple 邮箱用 Safari、其余用 Chrome，自动回传授权码并锁屏；登录时看得到手机的实时画面；哪台手机可以由 Team 指定，`cca team ios`，按邮箱、三种账号共用：ios-login.md） | ✓（回调网址 / `code#state` 转交本机回调） | ✓（同左，经 app-server 的本机回调，支持 Team 登录密码） | ✓（从手机 Chrome 取回授权码写给 `agy` 的 stdin，支持 Team 登录密码） |
 | 远程会话（会话宿主、接入、手机） | ✓ | ✓ | ✓ |
 | 普通屏幕（不进全屏，输出留在终端的回滚里、手机上拖着看不卡：远程启动的总是，终端里启动的照 `cca remote inline`，4.0.2 起：remote.md「普通屏幕」） | ✓（`--settings` 里 `"tui": "default"`） | ✓（`--no-alt-screen`：帮助里有它的版本；旧的照旧全屏） | ✓（本来就不进；共享的设置里 `altScreenMode` 是 `always` 时改回 `default`） |
 | 做完了 / 在等你推给接着它的地方 | ✓（cca 带的钩子） | ✓（notify；在等你只在宿主里） | ✓（状态栏的命令） |

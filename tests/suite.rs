@@ -13,6 +13,7 @@ mod cost_view;
 mod device_identity;
 mod hub_deploy;
 mod ios_kit;
+mod ios_view;
 mod isolation_apps;
 mod isolation_browser;
 mod isolation_chrome_native;
@@ -80,6 +81,7 @@ fn main() {
             release::MODULE,
             testflight::MODULE,
             ios_kit::MODULE,
+            ios_view::MODULE,
             android_kit::MODULE,
             isolation_chrome_native::MODULE,
         ],

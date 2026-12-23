@@ -96,6 +96,11 @@ enum Snapshot {
                 m.tool = .claude
                 m.selection = first(.claude) { $0.browser?.config?.state == .differs }.map { .account($0) }
             },
+            // 账号页的「iOS 登录」：手机是 Team 指定的（看滚到底的那张）
+            Scene(name: "account-ios") { m in
+                m.tool = .claude
+                m.selection = first(.claude) { $0.iosLogin?.isTeamPhone == true }.map { .account($0) }
+            },
             Scene(name: "claude-api") { m in
                 m.tool = .claude
                 m.selection = first(.claude) { $0.isAPI && $0.health != nil }.map { .account($0) }
@@ -356,8 +361,8 @@ enum Snapshot {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
-                // 代理中转在分流页最下面、「浏览器」在账号页最下面，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（…-more），截完滚回顶上
-                if scene.name == "routing-relay" || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
+                // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（…-more），截完滚回顶上
+                if scene.name == "routing-relay" || scene.name.hasPrefix("account-browser") || scene.name == "account-ios", let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
                     let far = doc.frame.height - scroll.contentView.bounds.height
                     doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? far : 0))
                     try? await Task.sleep(nanoseconds: 600_000_000)
@@ -519,6 +524,7 @@ enum Snapshot {
         // 在 App 里问完的流程（提问会话）：每一页截一张弹层（CCA_GUI_FIXTURES 里的 flow_*.flow）。写 flow 是全部，也能只写其中几个的名字
         if only.isEmpty || only.contains(where: { $0.hasPrefix("flow") }) {
             func demo(_ name: String, _ title: String) -> Handoff { Handoff(arguments: [name], title: title, inApp: true) }
+            func ios(_ key: String) -> Handoff { .iosLogin(prefix: [], key: key, name: "grace@example.com", relogin: true) }
             let add = Handoff.addAccount(prefix: [], product: "Claude")
             let flows: [(String, Handoff, Int)] = [
                 ("flow-add", add, 0), ("flow-add-error", add, 1), ("flow-add-node", add, 2),
@@ -541,6 +547,11 @@ enum Snapshot {
                 ("flow-team-activate", .teamActivate(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", code: true), 0),
                 ("flow-team-upgrade", .teamUpgrade(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 0),
                 ("flow-team-pay", .teamUpgrade(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 1),
+                ("flow-team-ios", .teamIOS(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", account: "grace@example.com"), 0),
+                ("flow-team-ios-host", .teamIOSHost(team: "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"), 0),
+                // 在 iOS 设备上登录：停下来要人验证（画面里能操作）、cca 在操作（只能看）、这次没有画面、没登录成
+                ("flow-ios-verify", ios("grace@example.com"), 0), ("flow-ios", ios("grace@example.com"), 1),
+                ("flow-ios-nopicture", ios("demo-ios-nopicture"), 0), ("flow-ios-failed", ios("demo-ios-failed"), 0),
                 ("flow-working", demo("demo-working", "添加 Claude 账号"), 0),
                 ("flow-warned", demo("demo-warned", "添加 Claude 账号"), 0),
                 ("flow-failed", demo("demo-failed", "添加第三方 API 账号"), 0),

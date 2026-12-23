@@ -36,7 +36,8 @@ struct IOSLoginSection: View {
     @ViewBuilder
     private func configMenu(ios: IOSLoginConfig?, defaults: IOSLoginDefaults?, busy: Bool) -> some View {
         Menu {
-            Button(ios?.isAccountSpecific == true ? "更换这个账号绑定的 iOS 设备…" : "给这个账号绑定 iOS 设备…") {
+            Button(ios?.isAccountSpecific == true ? "更换这个账号绑定的 iOS 设备…"
+                   : ios?.isTeamPhone == true ? "在这台 Mac 上改用别的 iOS 设备…" : "给这个账号绑定 iOS 设备…") {
                 model.iosBind(account)
             }
             Button("配置全局 Swipt 连接与解析器…") {
@@ -50,10 +51,15 @@ struct IOSLoginSection: View {
                 Button(ios?.auto == true ? "关闭登录时默认走 iOS 设备" : "开启登录时默认走 iOS 设备") {
                     model.iosAuto(account.ref, on: !(ios?.auto == true))
                 }
+                if let screen = defaults?.screen {
+                    Button(screen ? "登录时不显示手机画面（所有账号）" : "登录时显示手机的实时画面（所有账号）") {
+                        model.iosScreen(account.ref, on: !screen)
+                    }
+                }
             }
             if ios?.isAccountSpecific == true {
                 Divider()
-                Button("移除这个账号的设备绑定", role: .destructive) {
+                Button(ios?.team.map { "移除绑定，改回 Team 指定的 \($0.device)" } ?? "移除这个账号的设备绑定", role: .destructive) {
                     model.iosForget(account.ref, scope: .account)
                 }
             }
@@ -77,7 +83,7 @@ struct IOSLoginSection: View {
         InfoRow(Text(statusText(ios)), systemImage: ready ? "iphone" : "iphone.slash") {
             if let ios, ios.ready {
                 Tag(text: ios.browserLabel)
-                Tag(text: ios.isAccountSpecific ? "单独绑定" : "自动解析")
+                Tag(text: ios.isAccountSpecific ? "单独绑定" : ios.isTeamPhone ? "Team 指定" : "自动解析")
                 if !ios.auto {
                     Tag(text: "仅手动")
                 }
@@ -93,7 +99,9 @@ struct IOSLoginSection: View {
         }
         let target: String
         if ios.isAccountSpecific, let dev = nonEmpty(ios.device) {
-            target = "使用 iOS 设备 \(dev) 上的 \(ios.browserLabel) 完成登录"
+            target = "使用 iOS 设备 \(dev) 上的 \(ios.browserLabel) 完成登录" + (ios.team.map { "（Team「\($0.name)」指定的是 \($0.device)）" } ?? "")
+        } else if let t = ios.team, ios.isTeamPhone {
+            target = "使用 Team「\(t.name)」指定的 iOS 设备 \(t.device) 上的 \(ios.browserLabel) 完成登录"
         } else {
             target = "登录时由外部解析程序匹配对应的 iOS 设备（默认用 \(ios.browserLabel)）"
         }

@@ -277,6 +277,34 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// 这个 Team 的账号在哪台 iPhone 上登录（`team devices --json` 的 `ios_login`，cca 4.1.11 起，PROTOCOL 4.14）
+struct TeamIOSLogin: Decodable, Equatable, Sendable {
+    /// 邮箱 → Swipt 里的设备名（同一个邮箱的几种账号共用一台）
+    var devices: [String: String]
+    /// 这些手机接在哪台 Mac 上（[用户@]主机[:端口]）；nil 是没写，各台设备照自己配的
+    var ssh: String?
+    /// 那台 Mac 上的 Swipt 配置目录；nil 是默认的
+    var configHome: String?
+
+    enum CodingKeys: String, CodingKey {
+        case devices, ssh
+        case configHome = "config_home"
+    }
+
+    init(devices: [String: String] = [:], ssh: String? = nil, configHome: String? = nil) {
+        self.devices = devices
+        self.ssh = ssh
+        self.configHome = configHome
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        devices = (c.lossyDictionary(String.self, .devices) ?? [:]).filter { !$0.value.isEmpty }
+        ssh = nonEmpty(c.string(.ssh))
+        configHome = nonEmpty(c.string(.configHome))
+    }
+}
+
 /// `cca team devices <Team> --json`（PROTOCOL 4.14；只有管理员的设备问得到）：这个 Team 的设备、配置里的账号 → 节点
 struct TeamDevicesDoc: CcaDocument, Equatable {
     static let expectedKind: String? = "team_devices"
@@ -305,6 +333,8 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
     /// 给哪几个账号设了登录密码：工具 → 邮箱（不带密码；登录用密码的工具都列上，没设的是空的：App 照它知道哪几种账号能设；cca 3.8.9 起，
     /// 以前的 cca 没有这一项：nil，App 不给「登录密码」这一块）
     var loginPasswords: [String: [String]]?
+    /// 哪些账号在哪台 iPhone 上登录、那些 iPhone 接在哪台 Mac 上（cca 4.1.11 起，以前的 cca 没有这一项：nil，App 不给「登录用的 iPhone」这一块）
+    var iosLogin: TeamIOSLogin?
     /// 浏览器服务（同 `config.teams[].browser_plan`）：给哪些账号启用了、定了什么样的配置
     var browserPlan: TeamBrowserPlan?
     /// 配置里带着定义的节点的名字
@@ -319,6 +349,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         case accountForwarders = "account_forwarders"
         case accountGmail = "account_gmail"
         case loginPasswords = "login_passwords"
+        case iosLogin = "ios_login"
         case browserPlan = "browser_plan"
     }
 
@@ -336,6 +367,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         accountForwarders = c.lossyDictionary([String].self, .accountForwarders)
         accountGmail = c.lossyDictionary(String.self, .accountGmail)
         loginPasswords = c.lossyDictionary([String].self, .loginPasswords)
+        iosLogin = c.lossy(TeamIOSLogin.self, .iosLogin)
         browserPlan = try? c.decodeIfPresent(TeamBrowserPlan.self, forKey: .browserPlan)
         nodes = c.lossyArray(String.self, .nodes) ?? []
         devices = c.lossyArray(TeamDevice.self, .devices) ?? []

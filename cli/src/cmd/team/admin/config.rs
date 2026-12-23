@@ -12,21 +12,26 @@
 //!   （工具照 claude、codex、agy 的先后），导入时写在哪一行都行，写了几处要写得一样。version 1 的文件（3.8.0、3.8.1 导出的）里账号写的是
 //!   "gmail": 地址、"gmail_password": 应用专用密码，照样认）；ChatGPT（codex）、Antigravity（agy）的账号还可以写 "password": 登录密码
 //!   （3.8.9 起，version 3：登录时在账号专属的 Chrome 里自动填，见 team/admin/password.rs；按工具记，同一个邮箱的两种账号各写各的；
-//!   Claude 的登录不用密码，Claude 账号不写）,
+//!   Claude 的登录不用密码，Claude 账号不写）；"ios_device": 在哪台 iPhone 上登录（4.1.11 起，version 5：Swipt 里的设备名，见
+//!   team/admin/ios.rs；和 mail_forwarders 一样按邮箱记、写一处，"" 是没指定）,
 //!  "verify_inboxes": {收验证邮件的邮箱: 应用专用密码}（3.8.2 起：一个邮箱一个密码，几个账号共用一个邮箱也只写一次；只列有账号用的）,
 //!  "alias_lock": true | false, "install_node": 节点（没指定是 ""）,
 //!  "mail_forwarders": [域名…]（Team 给的每个账号都信任的转发中转，不安全：没设时没有这一项；导入时没写就是不信任）,
 //!  "nodes": {"group": 策略组, "proxies": [节点定义…]} | null,
 //!  "relay": {"nodes": [{"name": 节点, "kind": "proxy" | "cf"}…], "via": [要经中转的节点…]}（代理中转，version 4，见 team/admin/relay.rs：没有
-//!   中转时没有这一项，导入时没写就是不用中转；没写 via 是除了中转都要）}
+//!   中转时没有这一项，导入时没写就是不用中转；没写 via 是除了中转都要）,
+//!  "ios_login": {"ssh": 手机接着的那台 Mac（[用户@]主机[:端口]）, "config_home": 它上面的 Swipt 配置目录（能写 *）}（version 5：都没设时没有
+//!   这一项，导入时没写就是没指定）}
 //! ```
 //! 节点的定义带着密钥（密码、uuid），verify_inboxes 带着应用专用密码，password 是账号的登录密码：文件只给自己读写（600），和根密钥一样当密码保管。
-//! 导出时用得着哪一版就写哪一版（有代理中转是 4，有登录密码是 3，有收验证邮件的邮箱是 2，都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、每台设备能用哪些账号不在里面（它们是这个
+//! 导出时用得着哪一版就写哪一版（指定了 iPhone 是 5，有代理中转是 4，有登录密码是 3，有收验证邮件的邮箱是 2，都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、每台设备能用哪些账号不在里面（它们是这个
 //! Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），免得改动悄悄丢了
 
+use super::ios::{doc_ios, put_ios, TeamIos};
 use super::password::{doc_login_passwords, put_passwords, pw_ok, sort_pws, LoginPw, PW_MAX};
 use super::relay::{relay_in_file, TeamRelay};
 use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, put_gmail, settle};
+use crate::cmd::login::ios::{device_problem, dir_problem, ssh_problem};
 use crate::cmd::mail::{doc_acct_gmail, fwd_norm, gmail_pw_ok, team_fwd_check, FwdSet, Gmail, FWD_MAX, MAIL_ADDR_RE};
 use crate::core::model::cfg_load;
 use crate::core::policy::{alias_ok, fill_problems, in_nodes, team_default_alias};
@@ -40,9 +45,9 @@ use crate::{dict, out};
 
 /// 导出的文件开头的 kind
 const KIND: &str = "cca-team-config";
-/// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起），3 是账号里能写 password 的（3.8.9 起），4 是有 relay（代理中转）的。导出时写
-/// 用得着的最低的那一版
-const VERSION: i64 = 4;
+/// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起），3 是账号里能写 password 的（3.8.9 起），4 是有 relay（代理中转）的，5 是能指定
+/// iPhone（ios_login、账号里的 ios_device）的（4.1.11 起）。导出时写用得着的最低的那一版
+const VERSION: i64 = 5;
 /// cca team edit 改的那一份：Team 的目录里（只给自己读写，cca 启动的 Claude Code 读不到，cca restore 的备份不带它），改完就删
 const EDIT_FILE: &str = "edit.json";
 /// 列改动时一种最多列几个（多了说「等 N 个」）
@@ -73,6 +78,8 @@ struct Parsed {
     nodes: V,
     /// 代理中转（没写是空的）
     relay: TeamRelay,
+    /// 在哪台 iPhone 上登录（没写是空的；账号照邮箱排好）
+    ios: TeamIos,
 }
 
 /// py team-config export Team 文件 [--force] | export Team --edit | check Team 文件 [--base 摘要] | testconfig 文件 | apply Team 文件 [--sha 校验和] [--fwd 摘要]。
@@ -219,10 +226,13 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
     let (accounts, inboxes) = export_accounts(&config, &alias_plan(a, &t.name).by_tool, &t.name);
     let fw = FwdSet::of(&config);
     let relay = TeamRelay::of(&config);
-    // 写用得着的最低的那一版（有代理中转才写 4，有登录密码才写 3，有收验证邮件的邮箱才写 2）：没用新写法的 Team 导出的文件，旧版本的 cca
-    // 照样能导入
-    let version: i64 = if !relay.nodes.is_empty() {
+    let ios = doc_ios(&config);
+    // 写用得着的最低的那一版（指定了 iPhone 才写 5，有代理中转才写 4，有登录密码才写 3，有收验证邮件的邮箱才写 2）：没用新写法的 Team
+    // 导出的文件，旧版本的 cca 照样能导入
+    let version: i64 = if !ios.is_empty() {
         VERSION
+    } else if !relay.nodes.is_empty() {
+        4
     } else if !doc_login_passwords(&config).is_empty() {
         3
     } else if !inboxes.is_empty() {
@@ -242,6 +252,11 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
     }
     doc.set("nodes", config.get("nodes").filter(|n| n.as_dict().is_some()).unwrap_or(V::None));
     relay.put(&doc);
+    if ios.has_host() {
+        let host = Dict::new();
+        ios.put_host(&host);
+        doc.set("ios_login", host);
+    }
     doc
 }
 
@@ -253,7 +268,7 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
 /// 一个收件邮箱只写一个应用专用密码：照账号的先后取先用它的那个账号的（以前的版本里几个账号可能各存了一个不一样的：导入回去就都是这一个）
 fn export_accounts(config: &Dict, names: &Dict, team: &str) -> (Dict, Dict) {
     let all = config.dict("accounts").unwrap_or_default();
-    let (fw, gm, pws) = (FwdSet::of(config), doc_acct_gmail(config), doc_login_passwords(config));
+    let (fw, gm, pws, ios) = (FwdSet::of(config), doc_acct_gmail(config), doc_login_passwords(config), doc_ios(config));
     let inbox_of = |e: &str| gm.iter().find(|(x, _)| x == e).map(|(_, g)| g);
     let inboxes = Dict::new();
     for tool in tools().iter() {
@@ -285,6 +300,10 @@ fn export_accounts(config: &Dict, names: &Dict, team: &str) -> (Dict, Dict) {
                     Some(_) => {}
                     None if inboxes.has(&e) => row.set("verify_inbox", false),
                     None => {}
+                }
+                // 在哪台 iPhone 上登录（cca team ios）：指定了才写
+                if let Some(d) = ios.device(&e) {
+                    row.set("ios_device", d);
                 }
             }
             // 登录密码按工具记：每一行写自己的
@@ -329,13 +348,13 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
         return Err(vec![format!("不是 cca team export 导出的 Team 配置（开头要有 \"kind\": \"{KIND}\"）")]);
     }
     // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password。3 起账号里还能写 password，
-    // 4 起还能写 relay
-    let (v2, v3, v4) = match d.get("version") {
-        Some(V::Int(n)) if (1..=VERSION).contains(&n) => (n >= 2, n >= 3, n >= 4),
+    // 4 起还能写 relay，5 起还能写 ios_login 和账号里的 ios_device
+    let (v2, v3, v4, v5) = match d.get("version") {
+        Some(V::Int(n)) if (1..=VERSION).contains(&n) => (n >= 2, n >= 3, n >= 4, n >= 5),
         Some(V::Int(n)) if n > VERSION => {
             return Err(vec![format!("这份配置是新版本的 cca 导出的（version {n}）：先更新 cca（cca update）")])
         }
-        _ => return Err(vec!["version 应该是 1、2、3 或者 4".into()]),
+        _ => return Err(vec![format!("version 应该是 1 到 {VERSION} 的整数")]),
     };
     let mut errs: Vec<String> = Vec::new();
     const TOP: &[&str] = &[
@@ -349,11 +368,12 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
         "mail_forwarders",
         "nodes",
         "relay",
+        "ios_login",
     ];
     for k in d.keys() {
         if !TOP.contains(&&*k) {
             errs.push(format!(
-                "不认得「{k}」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes、relay）"
+                "不认得「{k}」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes、relay、ios_login）"
             ));
         }
     }
@@ -366,6 +386,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     let mut fwd_at: Vec<(String, &str, Vec<String>)> = Vec::new();
     let mut gm_at: Vec<(String, &str, Gmail)> = Vec::new();
     let mut inbox_at: Vec<(String, &str, Option<String>)> = Vec::new();
+    let mut phone_at: Vec<(String, &str, String)> = Vec::new();
     let differs = |place: &str, what: &str, at: &str| {
         format!("{place}：{what}和 {at} 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）")
     };
@@ -393,8 +414,8 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                         errs.push(format!("{place}：写了两次"));
                         continue;
                     }
-                    let (node, alias, fwd, gm, inbox, pw) = match &x {
-                        V::Str(s) => (s.trim().to_string(), None, None, (None, None), None, None),
+                    let (node, alias, fwd, gm, inbox, phone, pw) = match &x {
+                        V::Str(s) => (s.trim().to_string(), None, None, (None, None), None, None, None),
                         V::Dict(o) => {
                             // 单独给这个账号信任的转发中转、收验证邮件的邮箱：三种工具都有登录邮件；按邮箱记，同一个邮箱写了几处要写得一样。
                             // 登录密码（version 3）只有登录用密码的工具（Tool::pw_host）有，按工具记
@@ -403,6 +424,9 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                             } else {
                                 vec!["node", "alias", "mail_forwarders", "gmail", "gmail_password"]
                             };
+                            if v5 {
+                                row.push("ios_device");
+                            }
                             let pw_here = v3 && !t.pw_host.is_empty();
                             if pw_here {
                                 row.push("password");
@@ -419,6 +443,9 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                                         format!("{place}：{} 账号的登录不用密码（登录邮件里的链接），不写 password", t.label)
                                     }
                                     "password" => format!("{place}：password 是 version 3 的写法（3.8.9 起）：version 写 3"),
+                                    "ios_device" => {
+                                        format!("{place}：ios_device 是 version 5 的写法（4.1.11 起）：version 写 5")
+                                    }
                                     _ => format!("{place}：不认得「{k}」（能写的是 {}）", row.join("、")),
                                 });
                             }
@@ -426,7 +453,8 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                             let gm = if v2 { (None, None) } else { (some("gmail"), some("gmail_password")) };
                             let node = o.str("node").map_or(String::new(), |n| n.trim().to_string());
                             let pw = some("password").filter(|_| pw_here);
-                            (node, some("alias"), some("mail_forwarders"), gm, some("verify_inbox").filter(|_| v2), pw)
+                            let (inbox, phone) = (some("verify_inbox").filter(|_| v2), some("ios_device").filter(|_| v5));
+                            (node, some("alias"), some("mail_forwarders"), gm, inbox, phone, pw)
                         }
                         _ => {
                             errs.push(format!("{place}：应该写节点的名字，或者 {{\"node\": 节点, \"alias\": 别名}}"));
@@ -527,6 +555,28 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                                 continue;
                             }
                             None => inbox_at.push((email.clone(), t.label, w)),
+                        }
+                    }
+                    // 在哪台 iPhone 上登录：写成 "" 是没指定（照着模板填、还没填的）
+                    if let Some(x) = phone {
+                        let Some(d) = x.as_str().map(|s| text::strip(s).to_string()) else {
+                            errs.push(format!("{place}：ios_device 应该是 Swipt 里的设备名（像 \"iPhone-SE3-1\"；不指定就不写）"));
+                            continue;
+                        };
+                        let why = if d.is_empty() { String::new() } else { device_problem(&d) };
+                        if !why.is_empty() {
+                            errs.push(format!("{place}：ios_device 不对：{why}"));
+                            continue;
+                        }
+                        let prev = phone_at.iter().find(|(e, _, _)| *e == email).map(|(_, at, p)| (*at, p.clone()));
+                        match prev {
+                            _ if d.is_empty() => {}
+                            Some((_, p)) if p == d => {}
+                            Some((at, _)) => {
+                                errs.push(differs(&place, "ios_device ", at));
+                                continue;
+                            }
+                            None => phone_at.push((email.clone(), t.label, d)),
                         }
                     }
                     if let Some(p) = pw {
@@ -643,6 +693,16 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
         }
         Some(r) => relay_in_file(&r, &nodes, &mut errs),
     };
+    let mut ios = match d.get("ios_login") {
+        None | Some(V::None) => TeamIos::default(),
+        Some(_) if !v5 => {
+            errs.push("ios_login（在 iPhone 上登录）是 version 5 的写法（4.1.11 起）：version 写 5".into());
+            TeamIos::default()
+        }
+        Some(r) => ios_host_in_file(&r, &mut errs),
+    };
+    ios.devices = phone_at.into_iter().map(|(e, _, d)| (e, d)).collect();
+    ios.devices.sort();
     let mail_forwarders = match d.get("mail_forwarders") {
         None => Vec::new(),
         Some(v) => fwd_list(&v).unwrap_or_else(|es| {
@@ -665,10 +725,45 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
             login_passwords,
             nodes,
             relay,
+            ios,
         })
     } else {
         Err(errs)
     }
+}
+
+/// 最外层的 ios_login（version 5）：{"ssh": 手机接着的那台 Mac, "config_home": 它上面的 Swipt 配置目录}（没写、写成 "" 的是没指定；哪个账号
+/// 用哪台手机写在账号里）；不对的地方一处一句
+fn ios_host_in_file(v: &V, errs: &mut Vec<String>) -> TeamIos {
+    let Some(m) = v.as_dict() else {
+        errs.push("ios_login 应该是 {\"ssh\": 手机接着的那台 Mac, \"config_home\": 它上面的 Swipt 配置目录}".into());
+        return TeamIos::default();
+    };
+    for k in m.keys().iter().filter(|k| !["ssh", "config_home"].contains(&&***k)) {
+        errs.push(match &**k {
+            // 哪台手机写在账号里（和收验证邮件的邮箱一样）：写在这里的话说清楚写到哪
+            "devices" => "ios_login 里不写 devices：哪个账号用哪台手机，在那个账号里写 \"ios_device\"".into(),
+            _ => format!("ios_login 里不认得「{k}」（能写的是 ssh、config_home；私钥、令牌各台设备自己配，不写在这里）"),
+        });
+    }
+    let mut one = |k: &str, check: fn(&str) -> String| match m.get(k) {
+        None | Some(V::None) => String::new(),
+        Some(V::Str(s)) => {
+            let s = text::strip(&s).to_string();
+            let why = if s.is_empty() { String::new() } else { check(&s) };
+            if why.is_empty() {
+                return s;
+            }
+            errs.push(format!("ios_login 的 {k}：{why}"));
+            String::new()
+        }
+        Some(x) => {
+            errs.push(format!("ios_login 的 {k} 应该是一行字，不是 {}", x.py_repr()));
+            String::new()
+        }
+    };
+    let ssh = one("ssh", |s| ssh_problem(s).err().unwrap_or_default());
+    TeamIos { ssh, config_home: one("config_home", dir_problem), devices: Vec::new() }
 }
 
 /// 最外层的 verify_inboxes（version 2）：{收验证邮件的邮箱: 应用专用密码} → [(地址小写, 密码去掉空白)]，连同写了却不合格的地址
@@ -793,6 +888,7 @@ fn candidate(a: &Dict, p: &Parsed, team: &str) -> Dict {
     put_forwarders(&config, &FwdSet { team: p.mail_forwarders.clone(), accts: p.account_forwarders.clone() });
     put_gmail(&config, &p.account_gmail);
     put_passwords(&config, &p.login_passwords);
+    put_ios(&config, &p.ios);
     config.set("nodes", p.nodes.clone());
     p.relay.put(&config);
     b.set("config", config);
@@ -986,6 +1082,21 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
             pw_unchecked |= n.is_some();
         }
     }
+    // 在哪台 iPhone 上登录：一个账号一行、算一项（去掉了的账号上面说过了，不再说它的）；手机接在哪台 Mac 上另算一项
+    let (o_ios, n_ios) = (doc_ios(&oc), doc_ios(&nc));
+    let mut re_ios = 0;
+    let mut on_phone: Vec<&String> = o_ios.devices.iter().chain(&n_ios.devices).map(|(e, _)| e).filter(|e| kept(e)).collect();
+    on_phone.sort();
+    on_phone.dedup();
+    for e in on_phone.into_iter().filter(|e| o_ios.device(e) != n_ios.device(e)) {
+        let say = |d: Option<&str>| d.unwrap_or("没指定").to_string();
+        lines.push(format!("账号 {e} 在哪台 iPhone 上登录：{} → {}", say(o_ios.device(e)), say(n_ios.device(e))));
+        re_ios += 1;
+    }
+    let rehost = (&o_ios.ssh, &o_ios.config_home) != (&n_ios.ssh, &n_ios.config_home);
+    if rehost {
+        lines.push(format!("登录用的 iPhone 接在哪台 Mac 上：{} → {}", o_ios.say_host(), n_ios.say_host()));
+    }
     let count =
         [added.len(), removed.len(), moved.len(), renamed.len(), n_add.len(), n_mod.len(), n_rm.len()].iter().sum::<usize>()
             + usize::from(regroup)
@@ -995,7 +1106,9 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
             + usize::from(refwd)
             + reown
             + regm
-            + re_pw;
+            + re_pw
+            + re_ios
+            + usize::from(rehost);
     if unchecked {
         lines.push(
             "! 文件里给的应用专用密码这里不登录 Gmail 核对：写错了的话，各台设备上登录时才会说（cca team mail 改的会先核对）"
@@ -1004,6 +1117,11 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
     }
     if pw_unchecked {
         lines.push("! 登录密码这里不核对：写错了的话，登录时自动填进去对方不认（登录的那台设备上会说，改成自己输）".into());
+    }
+    if (re_ios > 0 || rehost) && !n_ios.devices.is_empty() && n_ios.ssh.is_empty() {
+        lines.push(
+            "! 没写登录用的 iPhone 接在哪台 Mac 上（ios_login 的 ssh）：各台设备要自己配（cca ios setup），或者手机就接在那台设备上".into(),
+        );
     }
     if here.is_some() {
         let mut said: Vec<&str> = Vec::new();
@@ -1063,7 +1181,8 @@ mod tests {
             errs(&format!(r#"{{"kind": "cca-team-config", "version": {newer}, "accounts": {{}}}}"#)),
             [format!("这份配置是新版本的 cca 导出的（version {newer}）：先更新 cca（cca update）")]
         );
-        assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), ["version 应该是 1、2、3 或者 4"]);
+        let not_a_version = [format!("version 应该是 1 到 {VERSION} 的整数")];
+        assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), not_a_version);
         assert!(
             parsed(r#"{"kind": "cca-team-config", "version": 2, "accounts": {}}"#).account_gmail.is_empty(),
             "2 不写 verify_inboxes 也行"
@@ -1078,7 +1197,7 @@ mod tests {
         assert_eq!(
             e,
             [
-                "不认得「nodez」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes、relay）",
+                "不认得「nodez」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes、relay、ios_login）",
                 "accounts 里的「gemini」不是工具（能写的是 claude、codex、agy）",
                 "Claude 的 nope：不是邮箱",
                 "Claude 的 a@x.com：不认得「alais」（能写的是 node、alias、mail_forwarders、gmail、gmail_password）",
@@ -1576,6 +1695,108 @@ mod tests {
             changes(&b, &b2, &None, "Lab").lines,
             ["去掉 2 个账号：Gemini f@x.com、Gemini e@x.com（各台设备上移出账号列表，登录信息保留）"]
         );
+    }
+
+    #[test]
+    fn phones_in_the_file() {
+        // version 5（4.1.11 起）：账号写 ios_device（Swipt 里的设备名，按邮箱记），最外层的 ios_login 说手机接在哪台 Mac 上
+        let file = |version: i64, accounts: &str, more: &str| {
+            format!(r#"{{"kind": "cca-team-config", "version": {version}, "accounts": {accounts}{more}}}"#)
+        };
+        // 以前的写法里没有它：说 version 要写 5（不悄悄丢掉）
+        assert_eq!(
+            errs(&file(
+                4,
+                r#"{"claude": {"a@x.com": {"node": "US-A", "ios_device": "SE3-1"}}}"#,
+                r#", "ios_login": {"ssh": "ops@192.0.2.10"}"#
+            )),
+            [
+                "Claude 的 a@x.com：ios_device 是 version 5 的写法（4.1.11 起）：version 写 5",
+                "ios_login（在 iPhone 上登录）是 version 5 的写法（4.1.11 起）：version 写 5",
+            ]
+        );
+        // 写错的一处一句；带令牌的网址不照抄出来
+        let e = errs(&file(
+            5,
+            r#"{"claude": {"a@x.com": {"node": "US-A", "ios_device": "http://tok-1@192.0.2.10:62078"}, "b@x.com": {"node": "US-A", "ios_device": 1},
+                "c@x.com": {"node": "US-A", "ios_device": "SE3-3"}, "d@x.com": {"node": "US-A", "ios_devices": "SE3-4"}},
+                "codex": {"c@x.com": {"node": "US-A", "ios_device": "SE3-4"}}}"#,
+            r#", "ios_login": {"ssh": "ops at mac", "config_home": "swipt", "ssh_key": "~/.ssh/x", "devices": {}}"#,
+        ));
+        assert_eq!(
+            e,
+            [
+                "Claude 的 a@x.com：ios_device 不对：设备标识里不能直接带访问令牌（先在 swipt 里配好设备别名，或用 --swipt-config 指定配置目录）",
+                "Claude 的 b@x.com：ios_device 应该是 Swipt 里的设备名（像 \"iPhone-SE3-1\"；不指定就不写）",
+                "Claude 的 d@x.com：不认得「ios_devices」（能写的是 node、alias、mail_forwarders、verify_inbox、ios_device）",
+                "ChatGPT 的 c@x.com：ios_device 和 Claude 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）",
+                "ios_login 里不认得「ssh_key」（能写的是 ssh、config_home；私钥、令牌各台设备自己配，不写在这里）",
+                "ios_login 里不写 devices：哪个账号用哪台手机，在那个账号里写 \"ios_device\"",
+                "ios_login 的 ssh：SSH 地址写成 [用户@]主机[:端口]，不能有空格",
+                "ios_login 的 config_home：Swipt 配置目录要写手机接着的那台 Mac 上的完整路径（/… 或者 ~/…）",
+            ]
+        );
+        assert!(!e.iter().any(|l| l.contains("tok-1")), "不说令牌");
+        // 合格的：首尾空格去掉，"" 是没指定，几处写一样的算一处
+        let p = parsed(&file(
+            5,
+            r#"{"claude": {"b@x.com": {"node": "US-A", "ios_device": " SE3-2 "}, "a@x.com": {"node": "US-A", "ios_device": ""}},
+                "codex": {"b@x.com": {"node": "US-A", "ios_device": "SE3-2"}, "a@x.com": {"node": "US-A", "ios_device": "iPhone SE3-1"}},
+                "agy": {"c@x.com": {"node": "US-A", "ios_device": null}}}"#,
+            r#", "ios_login": {"ssh": "ops@192.0.2.10:22", "config_home": "~/.config/swipt x/*"}"#,
+        ));
+        let dev = |e: &str, d: &str| (e.to_string(), d.to_string());
+        assert_eq!(p.ios.devices, [dev("a@x.com", "iPhone SE3-1"), dev("b@x.com", "SE3-2")]);
+        // 换上：b 原来是另一台，c 原来有、现在没写；手机接在哪也换了
+        let a = d(r#"{"config": {"accounts": {"claude": {"b@x.com": "US-A", "a@x.com": "US-A"}, "codex": {"b@x.com": "US-A", "a@x.com": "US-A"},
+            "agy": {"c@x.com": "US-A"}}, "tool_aliases": {}, "aliases": {}, "nodes": null,
+            "ios_login": {"devices": {"b@x.com": "SE3-9", "c@x.com": "SE3-3", "gone@x.com": "SE3-8"}}}}"#)
+        .as_dict()
+        .expect("对象");
+        default_aliases(&a, "Lab");
+        let b = candidate(&a, &p, "Lab");
+        let ch = changes(&a, &b, &None, "Lab");
+        assert_eq!(
+            ch.lines,
+            [
+                "账号 a@x.com 在哪台 iPhone 上登录：没指定 → iPhone SE3-1",
+                "账号 b@x.com 在哪台 iPhone 上登录：SE3-9 → SE3-2",
+                "账号 c@x.com 在哪台 iPhone 上登录：SE3-3 → 没指定",
+                "登录用的 iPhone 接在哪台 Mac 上：各台设备自己配 → ops@192.0.2.10:22（Swipt 配置目录 ~/.config/swipt x/*）",
+            ]
+        );
+        assert_eq!(ch.count, 4);
+        assert_eq!(changes(&b, &candidate(&b, &p, "Lab"), &None, "Lab").count, 0, "一样的：不算改动");
+        // 导出：写在这个邮箱排在最前面的那一行，version 5；原样导回去没有改动。没写手机接在哪台 Mac 上的提醒一句
+        let cfg = b.dict("config").expect("有");
+        let (accounts, _) = export_accounts(&cfg, &Dict::new(), "Lab");
+        assert_eq!(
+            js(&V::Dict(accounts.clone())),
+            concat!(
+                r#"{"claude": {"b@x.com": {"node": "US-A", "ios_device": "SE3-2"}, "a@x.com": {"node": "US-A", "ios_device": "iPhone SE3-1"}}, "#,
+                r#""codex": {"b@x.com": {"node": "US-A"}, "a@x.com": {"node": "US-A"}}, "agy": {"c@x.com": {"node": "US-A"}}}"#
+            )
+        );
+        let back = dict! { "kind" => KIND, "version" => 5, "accounts" => accounts };
+        let ch = changes(&b, &candidate(&b, &parse(&V::Dict(back)).expect("能导回去"), "Lab"), &None, "Lab");
+        assert_eq!(ch.count, 1);
+        assert_eq!(
+            ch.lines[0],
+            "登录用的 iPhone 接在哪台 Mac 上：ops@192.0.2.10:22（Swipt 配置目录 ~/.config/swipt x/*） → 各台设备自己配"
+        );
+        assert!(ch.lines[1].starts_with("! 没写登录用的 iPhone 接在哪台 Mac 上"), "{:?}", ch.lines);
+        // 去掉了的账号：跟着去掉，只说去掉了这个账号
+        let p2 = parsed(&file(
+            5,
+            r#"{"claude": {"b@x.com": {"node": "US-A", "ios_device": "SE3-2"}}}"#,
+            r#", "ios_login": {"ssh": "ops@192.0.2.10:22", "config_home": "~/.config/swipt x/*"}"#,
+        ));
+        let b2 = candidate(&b, &p2, "Lab");
+        assert_eq!(
+            js(&b2.dict("config").expect("有").at("ios_login")),
+            r#"{"devices": {"b@x.com": "SE3-2"}, "ssh": "ops@192.0.2.10:22", "config_home": "~/.config/swipt x/*"}"#
+        );
+        assert!(!changes(&b, &b2, &None, "Lab").lines.iter().any(|l| l.contains("iPhone")));
     }
 
     #[test]

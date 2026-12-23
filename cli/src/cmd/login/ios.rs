@@ -2,12 +2,14 @@
 //! - 配置存在 config.json 的 `ios` 一节，账号绑定按 `acct_id`（有邮箱时按小写邮箱，三种工具共用同一台 iPhone）；
 //! - `@icloud.com` / `@me.com` / `@mac.com` 默认用 Safari，其余邮箱默认用 Chrome（可按账号覆盖）；
 //! - 支持直接绑定 Swipt 设备名（本机 `swipt` 或经 `--ssh` 连控机 Mac），也支持配置外部解析器命令（`--resolver`，经 stdin/stdout JSON 解析设备与收尾还原，仓库内零私有清单）；
+//! - 给账号的 Team 可以指定它在哪台手机上登录、手机接在哪台 Mac 上（`cca team ios`，team/admin/ios.rs）：这台机器上单独绑定了的照绑定的，不然照 Team 的（`resolve_target`）；
 //! - 登录网址、state、Team 登录密码只经 `swipt repl run` 的内存 stdin 管道传入，绝不进命令行参数、环境变量、日志或临时明文参数。
 
 use super::agy::{agy_code_problem, AGY_LOGGED_IN, AGY_LOGIN_URL};
+use super::ios_find::{locate, same_phone, ssh_argv, Ask};
 use super::{agy_login_target, ascii_only, login_code_re, login_hint_url, login_target, q_get};
 use crate::cmd::table::need;
-use crate::cmd::team::team_password;
+use crate::cmd::team::{team_password, team_phone};
 use crate::cmd::{arg, arity, fail_event, Cmd};
 use crate::core::base::{EMAIL_RE, HOST_RE, RO, SSH_USER_RE};
 use crate::core::ctx::{cfg_save, ctx};
@@ -30,6 +32,9 @@ const SWIPT_SCRIPT: &str = include_str!("ios_script.js");
 /// 手机屏幕停在人机验证、两步验证或密码输入页，保持亮屏等用户确认后继续
 pub const RC_NEED_HUMAN: i32 = 20;
 
+/// `swipt-server hub` 默认监听端口（与 Swipt `hub.DefaultPort` 一致）
+pub const DEFAULT_HUB_PORT: u16 = 8923;
+
 pub const CMDS: &[Cmd] = &[
     Cmd::all("ios-setup", cmd_ios_setup),
     Cmd::all("ios-bind", cmd_ios_bind),
@@ -40,11 +45,48 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("ios-test", cmd_ios_test),
     Cmd::all("ios-resolve", cmd_ios_resolve),
     Cmd::all("ios-run", cmd_ios_run),
+    Cmd::all("ios-remote", super::ios_remote::cmd_ios_remote),
     Cmd::all("ios-cleanup", cmd_ios_cleanup),
     Cmd::all("agy-ios-url", cmd_agy_ios_url),
     Cmd::all("agy-ios-check", cmd_agy_ios_check),
     Cmd::all("agy-ios-logged", cmd_agy_ios_logged),
 ];
+
+/// 把设备显示名转成 Swipt CLI / `swipt-server hub` 共用的路径标识（如 `iPhone SE3-2` → `iPhone-SE3-2`）
+pub fn hub_slug(name: &str) -> String {
+    let cleaned = name.replace(['\'', '\u{2019}'], "");
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    for ch in cleaned.chars() {
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            parts.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    if parts.is_empty() {
+        name.to_string()
+    } else {
+        parts.join("-")
+    }
+}
+
+pub fn hub_port_problem(v: &str) -> Result<Option<u16>, String> {
+    let s = text::strip(v);
+    if s.is_empty() || s.eq_ignore_ascii_case("default") || s == "0" {
+        return Ok(None);
+    }
+    if !re!(r"^[0-9]{1,5}$").matches(s) {
+        return Err("Hub 端口是 1–65535 之间的数字（留空用默认 8923）".into());
+    }
+    let Some(n) = text::to_int(s).filter(|n| (1..=65535).contains(n)) else {
+        return Err("Hub 端口是 1–65535 之间的数字（留空用默认 8923）".into());
+    };
+    Ok(Some(n as u16))
+}
 
 /// 按邮箱域名定默认浏览器：Apple 邮箱走 Safari，其余走 Chrome
 pub fn default_browser_for(email: &str) -> &'static str {
@@ -78,6 +120,8 @@ pub fn check_field(field: &str, value: &str) -> String {
         "ios_device" => device_problem(value),
         "ios_ssh" => ssh_problem(value).err().unwrap_or_default(),
         "ios_path" => path_problem(value, "路径"),
+        "ios_dir" => dir_problem(value),
+        "ios_hub_port" => hub_port_problem(value).err().unwrap_or_default(),
         "ios_browser" => {
             if matches!(value.to_ascii_lowercase().as_str(), "auto" | "safari" | "chrome") {
                 String::new()
@@ -97,19 +141,35 @@ pub fn device_problem(v: &str) -> String {
     if text::len(s) > 128 || !text::isprintable(s) || s.contains('\n') || s.contains('\r') || s.contains('\t') {
         return "设备名不超过 128 个可见字符，不能有换行或控制字符".into();
     }
+    if s.starts_with('-') {
+        return "设备名不能用 - 开头".into(); // 它是 swipt 命令行上的一个参数，会被当成选项
+    }
     if re!(r"://[^/\s]*@").found(s) {
         return "设备标识里不能直接带访问令牌（先在 swipt 里配好设备别名，或用 --swipt-config 指定配置目录）".into();
     }
     String::new()
 }
 
-fn path_problem(v: &str, what: &str) -> String {
+pub fn path_problem(v: &str, what: &str) -> String {
     let s = text::strip(v);
     if s.is_empty() {
         return String::new();
     }
     if text::len(s) > 512 || !text::isprintable(s) || s.contains('\n') || s.contains('\r') || s.contains('\t') {
         return format!("{what}格式不对（不能有控制字符或换行）");
+    }
+    String::new()
+}
+
+/// Team 里写的 Swipt 配置目录：手机接着的那台 Mac 上的完整路径，一台手机一个目录时能写 `*`；空的是不写
+pub fn dir_problem(v: &str) -> String {
+    let s = text::strip(v);
+    let p = path_problem(s, "Swipt 配置目录");
+    if !p.is_empty() {
+        return p;
+    }
+    if !(s.is_empty() || s == "~" || s.starts_with('/') || s.starts_with("~/")) {
+        return "Swipt 配置目录要写手机接着的那台 Mac 上的完整路径（/… 或者 ~/…）".into();
     }
     String::new()
 }
@@ -171,6 +231,23 @@ fn non_empty_v(s: &str) -> V {
     }
 }
 
+fn port_field(d: &Dict, k: &str) -> Option<u16> {
+    match d.get(k) {
+        Some(V::Int(n)) if (1..=65535).contains(&n) => Some(n as u16),
+        Some(V::Str(s)) => hub_port_problem(&s).ok().flatten(),
+        _ => None,
+    }
+}
+
+fn port_v(p: Option<u16>) -> V {
+    p.map_or(V::None, |n| V::Int(n as i64))
+}
+
+/// 登录时把手机的画面给人看（4.1.11 起，默认开；`cca ios setup --screen off` 关）。停下来要人验证时不管它，照样给看、给操作
+pub fn screen_on(c: &Dict) -> bool {
+    !matches!(ios_section(c).get("screen"), Some(V::Bool(false)))
+}
+
 /// `_gui state` 的 `config.ios_login`
 pub fn defaults_view(c: &Dict) -> Dict {
     let sec = ios_section(c);
@@ -178,16 +255,26 @@ pub fn defaults_view(c: &Dict) -> Dict {
     let ssh_key = str_field(&sec, "ssh_key");
     let config_home = str_field(&sec, "config_home");
     let resolver = str_field(&sec, "resolver");
+    let hub_port = port_field(&sec, "hub_port");
+    let hub_token_file = str_field(&sec, "hub_token_file");
     let auto = !matches!(sec.get("auto"), Some(V::Bool(false)));
     let accts = sec.dict("accounts").map_or(0, |a| a.len());
-    let configured = !ssh.is_empty() || !config_home.is_empty() || !resolver.is_empty() || accts > 0;
+    let configured = !ssh.is_empty()
+        || !config_home.is_empty()
+        || !resolver.is_empty()
+        || hub_port.is_some()
+        || !hub_token_file.is_empty()
+        || accts > 0;
     dict! {
         "configured" => configured,
         "auto" => auto,
+        "screen" => screen_on(c),
         "ssh" => non_empty_v(&ssh),
         "ssh_key" => non_empty_v(&ssh_key),
         "config_home" => non_empty_v(&config_home),
         "resolver" => non_empty_v(&resolver),
+        "hub_port" => port_v(hub_port),
+        "hub_token_file" => non_empty_v(&hub_token_file),
     }
 }
 
@@ -196,6 +283,7 @@ pub fn account_view(c: &Dict, key: &str, tool: &Tool) -> Dict {
     let sec = ios_section(c);
     let default_auto = !matches!(sec.get("auto"), Some(V::Bool(false)));
     let default_ssh = str_field(&sec, "ssh");
+    let default_hub_port = port_field(&sec, "hub_port");
     let resolver = str_field(&sec, "resolver");
     let aid = acct_id(key, tool);
     let entry = sec.dict("accounts").and_then(|a| a.dict(&aid)).unwrap_or_default();
@@ -210,25 +298,34 @@ pub fn account_view(c: &Dict, key: &str, tool: &Tool) -> Dict {
     };
     let acct_ssh = str_field(&entry, "ssh");
     let ssh = if !acct_ssh.is_empty() { acct_ssh } else { default_ssh };
+    let hub_port = port_field(&entry, "hub_port").or(default_hub_port);
+    // 给这个账号的 Team 指定的手机（cca team ios）：这台机器上单独绑定了的照绑定的，两边都告诉 App（绑定盖住了 Team 指定的，要看得出来）
+    let team = team_phone(tool, &email).filter(|x| !x.device.is_empty());
     let (ready, source) = if !device.is_empty() {
         (true, "account")
+    } else if team.is_some() {
+        (true, "team")
     } else if !resolver.is_empty() {
         (true, "resolver")
     } else {
         (false, "none")
     };
+    let used = if source == "team" { team.as_ref().map(|x| x.device.clone()).unwrap_or_default() } else { device };
+    let ssh = if source == "team" && ssh.is_empty() { team.as_ref().map(|x| x.ssh.clone()).unwrap_or_default() } else { ssh };
     dict! {
         "ready" => ready,
         "source" => source,
-        "device" => non_empty_v(&device),
+        "device" => non_empty_v(&used),
         "browser" => browser,
         "browser_mode" => browser_mode,
         "auto" => auto,
         "ssh" => non_empty_v(&ssh),
+        "hub_port" => port_v(hub_port),
+        "team" => team.map_or(V::None, |x| V::Dict(dict! { "name" => x.team.as_str(), "device" => x.device.as_str() })),
     }
 }
 
-/// 账号登录时是否默认直接走 iOS 远程设备（`auto` 开着且绑定了设备或配了解析器）
+/// 账号登录时是否默认直接走 iOS 远程设备（`auto` 开着，而且绑定了设备、Team 指定了设备或者配了解析器）
 pub fn is_auto_ready(c: &Dict, key: &str, tool: &Tool) -> bool {
     let v = account_view(c, key, tool);
     v.truthy("ready") && v.truthy("auto")
@@ -236,14 +333,19 @@ pub fn is_auto_ready(c: &Dict, key: &str, tool: &Tool) -> bool {
 
 fn clean_ios_section(sec: &Dict) -> Option<Dict> {
     let out = Dict::new();
-    if matches!(sec.get("auto"), Some(V::Bool(false))) {
-        out.set("auto", false);
+    for k in ["auto", "screen"] {
+        if matches!(sec.get(k), Some(V::Bool(false))) {
+            out.set(k, false);
+        }
     }
-    for k in ["ssh", "ssh_key", "config_home", "resolver"] {
+    for k in ["ssh", "ssh_key", "config_home", "resolver", "hub_token_file"] {
         let v = str_field(sec, k);
         if !v.is_empty() {
             out.set(k, v);
         }
+    }
+    if let Some(p) = port_field(sec, "hub_port") {
+        out.set("hub_port", p as i64);
     }
     if let Some(accts) = sec.dict("accounts") {
         let kept = Dict::new();
@@ -258,11 +360,14 @@ fn clean_ios_section(sec: &Dict) -> Option<Dict> {
             if matches!(b.as_str(), "safari" | "chrome") {
                 e.set("browser", b);
             }
-            for k in ["ssh", "ssh_key", "config_home"] {
+            for k in ["ssh", "ssh_key", "config_home", "hub_token_file"] {
                 let v = str_field(&d, k);
                 if !v.is_empty() {
                     e.set(k, v);
                 }
+            }
+            if let Some(p) = port_field(&d, "hub_port") {
+                e.set("hub_port", p as i64);
             }
             if let Some(V::Bool(b)) = d.get("auto") {
                 e.set("auto", b);
@@ -288,7 +393,7 @@ fn save_ios_section(c: &Dict, sec: &Dict) -> R<()> {
     cfg_save(c)
 }
 
-/// `ios-setup [ssh=…] [ssh_key=…] [config_home=…] [resolver=…] [auto=on|off]`
+/// `ios-setup [ssh=…] [ssh_key=…] [config_home=…] [resolver=…] [auto=on|off] [screen=on|off]`
 pub fn cmd_ios_setup(args: &[String]) -> R<()> {
     let c = cfg_load()?;
     let sec = ios_section(&c);
@@ -328,10 +433,24 @@ pub fn cmd_ios_setup(args: &[String]) -> R<()> {
                 }
                 sec.set("resolver", val);
             }
-            "auto" => match val {
-                "on" | "true" | "1" => sec.set("auto", true),
-                "off" | "false" | "0" => sec.set("auto", false),
-                _ => return die("auto 只能是 on 或 off"),
+            "hub_port" => match hub_port_problem(val) {
+                Ok(Some(p)) => sec.set("hub_port", p as i64),
+                Ok(None) => {
+                    sec.pop("hub_port");
+                }
+                Err(m) => return die(m),
+            },
+            "hub_token_file" => {
+                let p = path_problem(val, "Hub 令牌文件路径");
+                if !p.is_empty() {
+                    return die(p);
+                }
+                sec.set("hub_token_file", val);
+            }
+            "auto" | "screen" => match val {
+                "on" | "true" | "1" => sec.set(k, true),
+                "off" | "false" | "0" => sec.set(k, false),
+                _ => return die(format!("{k} 只能是 on 或 off")),
             },
             _ => return die(format!("ios-setup: 不认识的项：{k}")),
         }
@@ -399,6 +518,20 @@ pub fn cmd_ios_bind(args: &[String]) -> R<()> {
                     return die(p);
                 }
                 entry.set("config_home", val);
+            }
+            "hub_port" => match hub_port_problem(val) {
+                Ok(Some(p)) => entry.set("hub_port", p as i64),
+                Ok(None) => {
+                    entry.pop("hub_port");
+                }
+                Err(m) => return die(m),
+            },
+            "hub_token_file" => {
+                let p = path_problem(val, "Hub 令牌文件路径");
+                if !p.is_empty() {
+                    return die(p);
+                }
+                entry.set("hub_token_file", val);
             }
             "auto" => match val {
                 "on" | "true" | "1" => entry.set("auto", true),
@@ -480,15 +613,30 @@ pub fn cmd_ios_forget(args: &[String]) -> R<()> {
     }
 }
 
-/// `ios-ready <账号键>`：登录时是否默认直接走 iOS 远程设备
+/// 没写 `--ios` 时，照 Team 指定的手机登录以前先看它在不在：连它接着的那台 Mac 最多等这几秒
+const PROBE_WAIT: u32 = 3;
+
+/// `ios-ready <账号键>`：登录时是否默认直接走 iOS 远程设备：退出码 0 走，1 不走，3 本来该走、现在用不了（stdout 是原因）。
+/// 手机是 Team 指定的、这台机器上没配设备解析程序时，先看一眼它接着的 Mac 连得上、登记着它：Team 的配置发给每一台设备，有的在别的地方、
+/// 有的没有那台 Mac 的密钥，不能让它们就此登录不了（改用平常的方式，说一声）。这台机器上自己绑定的、用解析程序的不看，和以前一样
 pub fn cmd_ios_ready(args: &[String]) -> R<()> {
     arity("ios-ready", args, 1, 1)?;
     let (c, table, _) = ctx()?;
     let key = args[0].as_str();
-    if !table.has(key) || is_api(&table.at(key)) {
+    if !table.has(key) || is_api(&table.at(key)) || !is_auto_ready(&c, key, t()) {
         return exit(1);
     }
-    exit(if is_auto_ready(&c, key, t()) { 0 } else { 1 })
+    if account_view(&c, key, t()).str("source").as_deref() == Some("team") && str_field(&ios_section(&c), "resolver").is_empty() {
+        match resolve_target(&c, &table, Some(key), "", Resolve::Look(PROBE_WAIT)) {
+            Ok(_) => {}
+            Err(Fail::Die(why)) => {
+                out!("{why}");
+                return exit(3);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    exit(0)
 }
 
 /// `ios-status`：显示全局 Swipt 设置与当前工具各官方账号的绑定情况
@@ -501,9 +649,17 @@ pub fn cmd_ios_status(args: &[String]) -> R<()> {
     out!(
         "  默认启用：{}",
         if def.truthy("auto") {
-            "开启（已绑定设备或配置解析器的账号登录时走 iOS 设备）"
+            "开启（绑定了设备、Team 指定了设备或配置了解析器的账号登录时走 iOS 设备）"
         } else {
             "关闭（仅带 --ios 时使用）"
+        }
+    );
+    out!(
+        "  登录时的手机画面：{}",
+        if def.truthy("screen") {
+            "开启（App 里直接看，终端里在浏览器打开；cca 操作时只能看）"
+        } else {
+            "关闭（停下来要人验证时照样给看、给操作）"
         }
     );
     match def.str("ssh") {
@@ -516,6 +672,11 @@ pub fn cmd_ios_status(args: &[String]) -> R<()> {
     if let Some(res) = def.str("resolver") {
         out!("  设备解析器：{res}");
     }
+    if def.get("hub_port").is_some_and(|v| v.truthy()) || def.str("hub_token_file").is_some() {
+        let p = def.get("hub_port").and_then(|v| v.as_int()).unwrap_or(DEFAULT_HUB_PORT as i64);
+        let tf = def.str("hub_token_file").unwrap_or_else(|| "~/.config/swipt/hub-token".into());
+        out!("  Device Hub：端口 {p}（令牌 {tf}）");
+    }
     let mut rows = Vec::new();
     for k in table.keys() {
         if is_api(&table.at(&k)) {
@@ -527,16 +688,22 @@ pub fn cmd_ios_status(args: &[String]) -> R<()> {
             continue;
         }
         let b = browser_label(&v.str("browser").unwrap_or_default());
-        let where_ = if &*src == "account" {
-            format!("绑定设备 {}", v.str("device").unwrap_or_default())
-        } else {
-            "由外部解析器按账号匹配".to_string()
+        let dev = v.str("device").unwrap_or_default();
+        let team = v.dict("team").map(|x| (x.str("name").unwrap_or_default(), x.str("device").unwrap_or_default()));
+        let where_ = match (&*src, team) {
+            ("account", Some((name, d))) if d != dev => format!("绑定设备 {dev}（「{name}」指定的是 {d}）"),
+            ("account", _) => format!("绑定设备 {dev}"),
+            ("team", Some((name, _))) => {
+                let host = v.str("ssh").filter(|_| def.str("resolver").is_none()).map_or(String::new(), |s| format!("，接在 {s}"));
+                format!("「{name}」指定的 {dev}{host}")
+            }
+            _ => "由外部解析器按账号匹配".to_string(),
         };
         let auto_note = if v.truthy("auto") { "" } else { "（仅手动 --ios）" };
         rows.push(format!("  - {}：{where_} · {b}{auto_note}", label_of(&k)));
     }
     if rows.is_empty() {
-        out!("  {}账号：还没有配置 iOS 设备的账号（用 `{} ios bind <账号> <设备名>` 绑定，或用 `{} ios setup --resolver <程序>` 配置自动解析）", t().label, t().cmd, t().cmd);
+        out!("  {}账号：还没有配置 iOS 设备的账号（用 `{} ios bind <账号> <设备名>` 绑定，或用 `{} ios setup --resolver <程序>` 配置自动解析；Team 给的账号由管理员指定：`cca team ios`）", t().label, t().cmd, t().cmd);
     } else {
         out!("  {}账号：", t().label);
         for r in rows {
@@ -559,24 +726,27 @@ fn which_in_path(bin: &str) -> Option<String> {
 
 /// 解析好的单次 iOS 设备连接会话（写进 0700 临时目录下的 0600 `ios.json`）
 #[derive(Clone)]
-struct Target {
-    device: String,
-    label: String,
-    expected_name: String,
-    browser: String,
-    ssh: String,
-    ssh_key: String,
-    config_home: String,
-    resolver: String,
-    cleanup: bool,
-    cleanup_state: V,
-    email: String,
-    tool_name: String,
-    unlocked: bool,
+pub struct Target {
+    pub device: String,
+    pub label: String,
+    pub expected_name: String,
+    pub browser: String,
+    pub ssh: String,
+    pub ssh_key: String,
+    pub config_home: String,
+    pub hub_port: u16,
+    pub hub_token_file: String,
+    pub hub_device: String,
+    pub resolver: String,
+    pub cleanup: bool,
+    pub cleanup_state: V,
+    pub email: String,
+    pub tool_name: String,
+    pub unlocked: bool,
 }
 
 impl Target {
-    fn to_dict(&self) -> Dict {
+    pub fn to_dict(&self) -> Dict {
         dict! {
             "device" => self.device.as_str(),
             "label" => self.label.as_str(),
@@ -585,6 +755,9 @@ impl Target {
             "ssh" => self.ssh.as_str(),
             "ssh_key" => self.ssh_key.as_str(),
             "config_home" => self.config_home.as_str(),
+            "hub_port" => if self.hub_port > 0 { V::Int(self.hub_port as i64) } else { V::None },
+            "hub_token_file" => self.hub_token_file.as_str(),
+            "hub_device" => self.hub_device.as_str(),
             "resolver" => self.resolver.as_str(),
             "cleanup" => self.cleanup,
             "cleanup_state" => self.cleanup_state.clone(),
@@ -594,7 +767,7 @@ impl Target {
         }
     }
 
-    fn from_dict(d: &Dict) -> Target {
+    pub fn from_dict(d: &Dict) -> Target {
         Target {
             device: str_field(d, "device"),
             label: str_field(d, "label"),
@@ -610,6 +783,9 @@ impl Target {
             ssh: str_field(d, "ssh"),
             ssh_key: str_field(d, "ssh_key"),
             config_home: str_field(d, "config_home"),
+            hub_port: port_field(d, "hub_port").unwrap_or(0),
+            hub_token_file: str_field(d, "hub_token_file"),
+            hub_device: str_field(d, "hub_device"),
             resolver: str_field(d, "resolver"),
             cleanup: d.truthy("cleanup"),
             cleanup_state: d.get("cleanup_state").unwrap_or(V::None),
@@ -618,13 +794,46 @@ impl Target {
             unlocked: d.truthy("unlocked"),
         }
     }
+
+    /// 设备解析程序准备过这台手机的话（它说了 `cleanup`），用完了告诉它还原
+    fn restore(&self) {
+        if !self.cleanup || self.resolver.is_empty() {
+            return;
+        }
+        let _ = invoke_resolver(
+            &self.resolver,
+            &dict! {
+                "version" => 1,
+                "op" => "cleanup",
+                "tool" => self.tool_name.as_str(),
+                "email" => self.email.as_str(),
+                "device" => self.device.as_str(),
+                "cleanup_state" => self.cleanup_state.clone(),
+            },
+        );
+    }
 }
 
-fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &str) -> R<Target> {
+/// 解析到哪一步
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolve {
+    /// 登录、测试连接：要经设备解析程序的照样经它
+    Full,
+    /// 只看手机在哪（连控机最多等几秒）：不经设备解析程序（它要给手机换代理、改定位，几分钟）。手机只有它知道时没有结果
+    Look(u32),
+}
+
+/// 这次用哪台手机、怎么连。先后：`--ios <设备>` 写的 → 这台机器上单独绑定的 → 给账号的 Team 指定的 → 设备解析程序按账号找。
+/// - 写的、绑定的不经解析程序（和以前一样）；Team 指定的经它：这台机器上配了它，就是要它先给手机对好代理和定位。请求里带着 Team 指定的
+///   设备（`device`），它给的不是这一台就停下，不能在别的手机上登录；它没成也停下，不绕过它直接连；
+/// - 怎么连：照这台机器上配的（`cca ios setup`、绑定时单独写的），没配时照 Team 说的那台 Mac（ios_find.rs 的 `locate`）。私钥总是这台机器自己的
+fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &str, how: Resolve) -> R<Target> {
     let sec = ios_section(c);
     let default_ssh = str_field(&sec, "ssh");
     let default_key = str_field(&sec, "ssh_key");
     let default_cfg = str_field(&sec, "config_home");
+    let default_hub_port = port_field(&sec, "hub_port").unwrap_or(0);
+    let default_hub_tf = str_field(&sec, "hub_token_file");
     let resolver = str_field(&sec, "resolver");
 
     let (alias, email, node) = match key {
@@ -645,11 +854,16 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
     let acct_ssh = str_field(&entry, "ssh");
     let acct_key = str_field(&entry, "ssh_key");
     let acct_cfg = str_field(&entry, "config_home");
+    let acct_hub_port = port_field(&entry, "hub_port");
+    let acct_hub_tf = str_field(&entry, "hub_token_file");
     let mode = str_field(&entry, "browser").to_ascii_lowercase();
 
     let mut ssh = if !acct_ssh.is_empty() { acct_ssh } else { default_ssh };
     let mut ssh_key = if !acct_key.is_empty() { acct_key } else { default_key };
     let mut config_home = if !acct_cfg.is_empty() { acct_cfg } else { default_cfg };
+    let mut hub_port = acct_hub_port.unwrap_or(default_hub_port);
+    let mut hub_token_file = if !acct_hub_tf.is_empty() { acct_hub_tf } else { default_hub_tf };
+    let mut hub_device = String::new();
     let mut browser = effective_browser(&mode, &email).to_string();
     let mut expected_name = String::new();
     let mut cleanup = false;
@@ -657,20 +871,40 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
 
     let explicit_dev = text::strip(device_override);
     let bound_dev = str_field(&entry, "device");
+    let named = if explicit_dev.is_empty() { bound_dev } else { explicit_dev.to_string() };
+    let team = key.and_then(|_| team_phone(t(), &email));
+    let team_dev = team.as_ref().map(|x| x.device.clone()).unwrap_or_default();
+    let ask_resolver = named.is_empty() && !resolver.is_empty();
 
-    let (device, label) = if !explicit_dev.is_empty() {
-        let p = device_problem(explicit_dev);
+    let (device, label) = if !named.is_empty() || !team_dev.is_empty() && (!ask_resolver || how != Resolve::Full) {
+        let by_team = named.is_empty();
+        let wanted = if by_team { team_dev.as_str() } else { named.as_str() };
+        let p = device_problem(wanted);
         if !p.is_empty() {
             return die(p);
         }
-        (explicit_dev.to_string(), explicit_dev.to_string())
-    } else if !bound_dev.is_empty() {
-        let p = device_problem(&bound_dev);
-        if !p.is_empty() {
-            return die(p);
-        }
-        (bound_dev.clone(), bound_dev)
-    } else if !resolver.is_empty() {
+        let place = locate(&Ask {
+            wanted,
+            by_team,
+            ssh: &ssh,
+            ssh_key: &ssh_key,
+            config_home: &config_home,
+            team: team.as_ref(),
+            swipt_here: which_in_path("swipt").is_some(),
+            wait: if let Resolve::Look(s) = how { s } else { 10 },
+        });
+        let place = match place {
+            Ok(x) => x,
+            Err(why) if by_team => {
+                let who = team.as_ref().map(|x| x.team.clone()).unwrap_or_default();
+                return die(format!("「{who}」指定在 {wanted} 上登录：{why}"));
+            }
+            Err(why) => return die(why),
+        };
+        ssh = place.ssh;
+        config_home = place.config_home;
+        (place.device.clone(), place.device)
+    } else if ask_resolver && how == Resolve::Full {
         let req = dict! {
             "version" => 1,
             "op" => "resolve",
@@ -680,6 +914,9 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
             "alias" => alias.as_str(),
             "node" => node.as_str(),
         };
+        if !team_dev.is_empty() {
+            req.set("device", team_dev.as_str());
+        }
         // 它可能要给手机换代理、改定位，几分钟里没有别的动静：先说一声（App 的流程页显示 stderr 的最后一行）
         let whose = key.map_or_else(String::new, |k| format!("{} 的 ", name_of(k)));
         err!("• 正在找 {whose}iOS 设备：由设备解析程序准备代理和定位，可能要几分钟…");
@@ -721,6 +958,31 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         if !r_cfg.is_empty() {
             config_home = r_cfg;
         }
+        if let Some(rp) = port_field(&resp, "hub_port") {
+            hub_port = rp;
+        }
+        let r_htf = str_field(&resp, "hub_token_file");
+        if !r_htf.is_empty() {
+            hub_token_file = r_htf;
+        }
+        let r_hdev = str_field(&resp, "hub_device");
+        if !team_dev.is_empty() && ![&dev, &lbl, &expected_name, &r_hdev].iter().any(|x| same_phone(x, &team_dev)) {
+            // 手机已经照它说的准备好了：让它还原，再停下
+            Target::from_dict(&dict! {
+                "device" => dev.as_str(), "resolver" => resolver.as_str(), "email" => email.as_str(), "tool" => t().name,
+                "cleanup" => resp.truthy("cleanup"), "cleanup_state" => resp.get("cleanup_state").unwrap_or(V::None),
+            })
+            .restore();
+            let who = team.as_ref().map(|x| x.team.clone()).unwrap_or_default();
+            return die(format!("「{who}」指定在 {team_dev} 上登录，设备解析程序给的却是 {lbl}：两边对不上，先改成一样的"));
+        }
+        if !r_hdev.is_empty() {
+            let p = device_problem(&r_hdev);
+            if !p.is_empty() {
+                return die(format!("外部设备解析器返回的 hub_device 无效：{p}"));
+            }
+            hub_device = hub_slug(&r_hdev);
+        }
         cleanup = resp.truthy("cleanup");
         cleanup_state = resp.get("cleanup_state").unwrap_or(V::None);
         (dev, lbl)
@@ -741,6 +1003,9 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         ssh,
         ssh_key,
         config_home,
+        hub_port,
+        hub_token_file,
+        hub_device,
         resolver,
         cleanup,
         cleanup_state,
@@ -843,23 +1108,10 @@ fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict>
             Err(e) => return die(format!("调用本机 swipt 操控 {} 失败：{}", target.label, proc_err_text(e))),
         }
     } else {
-        let (user_host, port) = match ssh_problem(&target.ssh) {
+        let argv = match ssh_argv(&target.ssh, &target.ssh_key, 10, remote_swipt_command(&target.device, &target.config_home)) {
             Ok(x) => x,
             Err(m) => return die(m),
         };
-        let mut argv: Vec<String> =
-            vec!["ssh".into(), "-o".into(), "BatchMode=yes".into(), "-o".into(), "ConnectTimeout=10".into()];
-        if let Some(p) = port {
-            argv.push("-p".into());
-            argv.push(p.to_string());
-        }
-        if !target.ssh_key.is_empty() {
-            argv.push("-i".into());
-            argv.push(target.ssh_key.clone());
-        }
-        argv.push("--".into());
-        argv.push(user_host);
-        argv.push(remote_swipt_command(&target.device, &target.config_home));
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         match Proc::new(refs).input(stdin_js.as_bytes()).stdout(Out::Capture).stderr(Out::Capture).timeout(timeout_secs).run() {
             Ok(d) => d,
@@ -924,25 +1176,13 @@ fn ios_test(args: &[String]) -> R<()> {
         }
     }
     let (c, table, _) = ctx()?;
-    let target = resolve_target(&c, &table, (!acct.is_empty()).then_some(acct), dev)?;
+    let target = resolve_target(&c, &table, (!acct.is_empty()).then_some(acct), dev, Resolve::Full)?;
     let cfg = dict! {
         "phase" => "probe",
         "expectedName" => if target.expected_name.is_empty() { V::None } else { V::from(target.expected_name.as_str()) },
     };
     let res = run_swipt_repl(&target, &cfg, 45.0);
-    if target.cleanup && !target.resolver.is_empty() {
-        let _ = invoke_resolver(
-            &target.resolver,
-            &dict! {
-                "version" => 1,
-                "op" => "cleanup",
-                "tool" => target.tool_name.as_str(),
-                "email" => target.email.as_str(),
-                "device" => target.device.as_str(),
-                "cleanup_state" => target.cleanup_state.clone(),
-            },
-        );
-    }
+    target.restore();
     let doc = res?;
     if doc.str("status").as_deref() != Some("ok") {
         let e = str_field(&doc, "error");
@@ -971,10 +1211,21 @@ fn ios_resolve(args: &[String]) -> R<()> {
     arity("ios-resolve", args, 2, 3)?;
     let (key, session_file, dev_override) = (args[0].as_str(), args[1].as_str(), arg(args, 2, ""));
     let (c, table, _) = ctx()?;
-    let target = resolve_target(&c, &table, Some(key), dev_override)?;
+    let target = resolve_target(&c, &table, Some(key), dev_override, Resolve::Full)?;
     save_json(session_file, &V::Dict(target.to_dict()), Some(0o600), true)?;
     out!("{} · {}", target.label, browser_label(&target.browser));
     Ok(())
+}
+
+/// 要先经设备解析程序（给手机换代理、改定位，几分钟）、手机是哪台却已经知道的（Team 指定的）：是哪台、怎么连，画面先照它开着，人就能看着它准备。
+/// None 是用不着（不经解析程序的马上就找好了）、不知道、现在连不上：等 `ios-resolve` 的（它会说为什么）
+pub fn peek(key: &str) -> Option<Target> {
+    let (c, table, _) = ctx().ok()?;
+    let by_team = account_view(&c, key, t()).str("source").as_deref() == Some("team");
+    if !by_team || str_field(&ios_section(&c), "resolver").is_empty() {
+        return None;
+    }
+    resolve_target(&c, &table, Some(key), "", Resolve::Look(5)).ok()
 }
 
 fn validate_oauth_url(key: &str, raw_url: &str) -> R<(String, String)> {
@@ -1031,14 +1282,16 @@ fn normalize_callback_result(oauth_url: &str, state: &str, raw_code: &str) -> Re
     Ok(format!("{c}#{g}"))
 }
 
-/// `ios-run <账号键> <url_file> <session_file> <start|collect|lock>`
+/// `ios-run <账号键> <url_file> <session_file> <start|collect|lock> [keep]`。keep：拿到授权码不马上锁屏（正开着手机画面：先把画面结束了，再
+/// `ios-run … lock`，不然录屏的那条通知留到下一次解锁时弹出来，挡着那时的操作）
 pub fn cmd_ios_run(args: &[String]) -> R<()> {
     tell_app(ios_run(args))
 }
 
 fn ios_run(args: &[String]) -> R<()> {
-    arity("ios-run", args, 4, 4)?;
+    arity("ios-run", args, 4, 5)?;
     let (key, url_file, session_file, phase) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str());
+    let keep = arg(args, 4, "") == "keep";
     if !matches!(phase, "start" | "collect" | "lock") {
         return die(format!("ios-run: 不认识的阶段：{phase}"));
     }
@@ -1080,7 +1333,7 @@ fn ios_run(args: &[String]) -> R<()> {
         "expectedName" => if target.expected_name.is_empty() { V::None } else { V::from(target.expected_name.as_str()) },
         "password" => pw.as_deref().map_or(V::None, V::from),
         "timeoutMs" => (wait_secs * 1000.0) as i64,
-        "lockOnDone" => true,
+        "lockOnDone" => !keep,
     };
 
     target.unlocked = true;
@@ -1089,7 +1342,7 @@ fn ios_run(args: &[String]) -> R<()> {
     let doc = run_swipt_repl(&target, &cfg, wait_secs + 45.0)?;
     match doc.str("status").as_deref() {
         Some("ok") => {
-            target.unlocked = false;
+            target.unlocked = keep;
             let _ = save_json(session_file, &V::Dict(target.to_dict()), Some(0o600), true);
             let raw_code = str_field(&doc, "code");
             match normalize_callback_result(&url, &state, &raw_code) {
@@ -1142,19 +1395,7 @@ pub fn cmd_ios_cleanup(args: &[String]) -> R<()> {
         };
         let _ = run_swipt_repl(&target, &cfg, 30.0);
     }
-    if target.cleanup && !target.resolver.is_empty() {
-        let _ = invoke_resolver(
-            &target.resolver,
-            &dict! {
-                "version" => 1,
-                "op" => "cleanup",
-                "tool" => target.tool_name.as_str(),
-                "email" => target.email.as_str(),
-                "device" => target.device.as_str(),
-                "cleanup_state" => target.cleanup_state,
-            },
-        );
-    }
+    target.restore();
     let _ = std::fs::remove_file(session_file);
     Ok(())
 }
@@ -1236,6 +1477,7 @@ mod tests {
         assert!(!device_problem("").is_empty());
         assert!(!device_problem("http://secret-token@192.0.2.10:8080").is_empty());
         assert!(!device_problem("bad\ndevice").is_empty());
+        assert!(!device_problem("-o").is_empty(), "它是 swipt 命令行上的一个参数");
 
         assert_eq!(ssh_problem("ops@192.0.2.10").unwrap(), ("ops@192.0.2.10".into(), None));
         assert_eq!(ssh_problem("ops@mac.example.com:2222").unwrap(), ("ops@mac.example.com".into(), Some(2222)));
@@ -1243,6 +1485,15 @@ mod tests {
         assert!(ssh_problem("http://192.0.2.10").is_err());
         assert!(ssh_problem("ops@192.0.2.10:99999").is_err());
         assert!(ssh_problem("bad user@192.0.2.10").is_err());
+
+        assert_eq!(hub_slug("iPhone SE3-2"), "iPhone-SE3-2");
+        assert_eq!(hub_slug("Alice’s iPhone"), "Alices-iPhone");
+        assert_eq!(hub_slug("iPhone-SE3-11"), "iPhone-SE3-11");
+        assert_eq!(hub_port_problem("").unwrap(), None);
+        assert_eq!(hub_port_problem("default").unwrap(), None);
+        assert_eq!(hub_port_problem("8923").unwrap(), Some(8923));
+        assert!(hub_port_problem("70000").is_err());
+        assert!(hub_port_problem("abc").is_err());
     }
 
     #[test]

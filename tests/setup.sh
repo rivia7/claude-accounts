@@ -282,8 +282,10 @@ case "$dest" in
 		fi
 		exec "$CCA_T/hubbox/enter" "$cmd" ;;
 	# 挂着 iPhone 的控机（10f2.ios）：和真的 sshd 一样把命令交给登录 shell（macOS 是 zsh）的 -c，环境只有非交互 SSH 的那几个；swipt 只在它自己的
-	# PATH 里（$CCA_T/swiptmac/bin）。每次的命令行记在 ssh.env
+	# PATH 里（$CCA_T/swiptmac/bin）。每次的命令行记在 ssh.env。$CCA_T/hub_hold 在时，看手机画面的那一段（ios_remote.rs 的 REMOTE_PERL_BRIDGE）
+	# 连不过去、等着：控机应得慢
 	swiptmac|*@swiptmac)
+		case "$cmd" in *"use IO::Socket::INET;"*) while [ -f "$CCA_T/hub_hold" ]; do sleep 0.05; done ;; esac
 		{ printf 'ARGV'; printf ' [%s]' "${args[@]}"; printf '\n'; } >> "$CCA_T/ssh.env"
 		exec env -i HOME="$CCA_T/swiptmac" LANG=en_US.UTF-8 PATH="$CCA_T/swiptmac/bin:/usr/bin:/bin:/usr/sbin:/sbin" CCA_T="$CCA_T" /bin/zsh -c "$cmd" ;;
 	nohub|*@nohub)
@@ -1324,6 +1326,7 @@ exec /usr/bin/ruby -rjson -ruri -rcgi -e '
     puts "CCA_IOS_RESULT " + JSON.generate({"status" => "error", "error" => File.read("#{t}/swipt_fail").strip})
     exit 0
   end
+  sleep 0.05 while cfg["phase"] == "start" && File.exist?("#{t}/swipt_hold")   # 手机正操作着（测试要在这时候看画面、点画面）
   case cfg["phase"]
   when "probe"
     puts "CCA_IOS_RESULT " + JSON.generate({"status" => "ok", "device" => dev, "model" => "iPhone14,6", "os" => "27.2", "locked" => true})

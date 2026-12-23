@@ -421,6 +421,11 @@ private struct TeamAdminSection: View {
                             TeamPasswordBlock(team: team, set: pws, accounts: pwAccts)
                         }
                     }
+                    // 登录用的 iPhone（cca 4.1.11 起才给 ios_login）：三种工具的账号都能在手机上登录，同一个邮箱共用一台
+                    if let ios = doc.iosLogin, !accounts.isEmpty {
+                        Divider()
+                        TeamIOSBlock(team: team, ios: ios, accounts: oncePerEmail(accounts))
+                    }
                 } else if !loading, snap?.error == nil {
                     Text("尚未查询服务器").font(.callout).foregroundStyle(.secondary)
                 }
@@ -619,8 +624,13 @@ private struct TeamAccountLine: View {
 /// Team 的「信任的转发中转」「收登录邮件的 Gmail」列哪些账号：有邮箱助手的（cca 3.8.1 起三种工具的都有：allTools 是 `hello.mail_code`；
 /// 以前只有 Claude 的）。这两样都按邮箱记，同一个邮箱只留最前面那个（照 Claude、ChatGPT、Antigravity 的先后）
 fileprivate func teamMailAccounts(_ accounts: [TeamAccount], allTools: Bool) -> [TeamAccount] {
+    oncePerEmail(accounts.filter { $0.tool == .claude || allTools })
+}
+
+/// 同一个邮箱只留最前面那个账号（按邮箱记的设置列账号时）
+fileprivate func oncePerEmail(_ accounts: [TeamAccount]) -> [TeamAccount] {
     var seen = Set<String>()
-    return accounts.filter { ($0.tool == .claude || allTools) && seen.insert($0.email.lowercased()).inserted }
+    return accounts.filter { seen.insert($0.email.lowercased()).inserted }
 }
 
 /// 这个 Team 给的账号（cca 3.8.1 起三种工具的，按邮箱记）在各台设备上用哪个 Gmail 收登录邮件（`cca team mail`，cca 3.8.0 起）：设了的账号一个一行（「修改…」「不再给」），
@@ -729,6 +739,63 @@ private struct TeamPasswordBlock: View {
             Text("密码跟着配置加密发给拿到这个账号的设备，那台设备的用户读得到它：只把这个账号给信得过的设备。登录时只填在 OpenAI、Google 的登录页上、"
                  + "页面上是这个账号时；那台 Mac 要在「系统设置 › 隐私与安全性 › 辅助功能」里允许运行 cca 的终端（App 里点「登录」用的是「终端」）。"
                  + "这里不核对密码：输错了，登录时对方不认，那台设备上会说、改成自己输。还没更新的旧版本 cca 不认得（那里照旧自己输）。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// 这个 Team 给的账号在哪台 iPhone 上登录（`cca team ios`，cca 4.1.11 起，按邮箱记）：第一行是这些手机接在哪台 Mac 上，指定了的账号一个一行
+/// （「修改…」「不再指定」），标题上的「给一个账号指定…」列出还没指定的。指定、改是提问会话
+private struct TeamIOSBlock: View {
+    @Environment(AppModel.self) private var model
+    let team: TeamEntry
+    let ios: TeamIOSLogin
+    /// 这个 Team 里的账号（排好的，同一个邮箱只有一个）
+    let accounts: [TeamAccount]
+
+    var body: some View {
+        let unset = accounts.filter { ios.devices[$0.email] == nil }
+        let rows = accounts.compactMap { a in ios.devices[a.email].map { (account: a, device: $0) } }
+        let busy = model.teamBusy || model.flow != nil
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("登录用的 iPhone").font(.headline)
+                Spacer(minLength: 8)
+                if !unset.isEmpty {
+                    Menu {
+                        ForEach(unset) { a in
+                            Button(nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email) { model.setTeamIOS(team, account: a.email) }
+                        }
+                    } label: {
+                        Label("给一个账号指定…", systemImage: "iphone")
+                    }
+                    .glassMenu()
+                    .disabled(busy)
+                    .help("这个 Team 的一个账号在哪台 iPhone 上登录：写 Swipt 里的设备名（同一个邮箱的几种账号共用一台）")
+                }
+            }
+            if rows.isEmpty {
+                InfoRow(Text("没给哪个账号指定：各台设备照自己配的"), systemImage: "iphone.slash") { EmptyView() }
+            }
+            if !rows.isEmpty || ios.ssh != nil || ios.configHome != nil {
+                InfoRow(Text(Texts.teamIOSHost(ios)), systemImage: "macmini", tint: ios.ssh == nil ? .orange : nil) {
+                    RowAction(ios.ssh == nil ? "填写…" : "修改…", systemImage: "pencil") { model.setTeamIOS(team, account: nil) }
+                        .help("那台 Mac 的 SSH 地址和它的 Swipt 配置目录")
+                }
+                .disabled(busy)
+            }
+            ForEach(rows, id: \.account.id) { row in
+                InfoRow(Text(Texts.teamAccountIOS(row.account, row.device)), systemImage: "iphone") {
+                    RowAction("修改…", systemImage: "pencil") { model.setTeamIOS(team, account: row.account.email) }
+                        .help("换一台 iPhone")
+                    RowAction("不再指定", systemImage: "xmark.circle") { model.clearTeamIOS(team, account: row.account.email) }
+                        .help("拿到这个账号的设备改回照自己配的")
+                }
+                .disabled(busy)
+            }
+            Text("拿到账号的设备登录它时，cca 经 Swipt 操控指定的这一台，登录时看得到手机的实时画面；设备上自己绑定了的照自己的。各台设备用自己的 SSH 密钥连那台 Mac"
+                 + "（密钥、Swipt 的令牌不在这里），连不上的改用自己的浏览器登录。还没更新的旧版本 cca 不认得这一项。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

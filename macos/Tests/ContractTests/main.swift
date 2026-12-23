@@ -88,6 +88,7 @@ if fullMode {
     await flowProtocolTests()
     await flowModelTests()
     await flowProcessTests()
+    await iosRemoteTests()
 }
 try? FileManager.default.removeItem(at: tmpRoot)
 print("\n通过 \(H.passed)，失败 \(H.failed)")

@@ -82,7 +82,7 @@
   - `phone-accounts.md` — 手机上账号、用量、折合金额那几页，额度用完 / 恢复的通知
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
-  - `login.md` — Team 给的登录密码、登录时自动填：`cmd_login_page`、`team_password`
+  - `login.md` — 登录密码自动填、在 iPhone 上登录：`cmd_login_page`、`team_password`、`ios_*`、`team_ios`
   - `rename-paste.md` — 远程会话的别名、贴图片：`cmd_remote` 的 `rename)`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`
@@ -108,7 +108,8 @@
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量
 - `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论
 - `presence.md` — 设备统计、共享记下的 API key
-- `team.md` — Team：命令、邀请、节点、服务器和部署（`cca team deploy`、`cca team hosted`）、本机的状态、3.6.0 的迁移、登录密码、阶段表
+- `team.md` — Team：命令、邀请、节点、服务器和部署、本机的状态、迁移、登录密码、阶段表
+- `ios-login.md` — 在 iPhone 上登录（Swipt）、实时画面
 - `fill.md` — 参考节点：Team 的配置带的节点写进路由器
 - `router.md` — 路由器端：OpenClash / ShellCrash、几台设备共用、节点改名
 - `local-proxy.md` — 内置代理：mihomo 内核、拷节点、`cca node`、本机 UDP 走节点；代理中转在 `relay.md`
@@ -121,7 +122,7 @@
 - `launch.md` — 远程启动（`cca remote launch` / `template`）、后台的启动器、无头的宿主、远程管理
 - `swarm.md` — 多账号协作（`cca swarm`）：定下来的、领队和队员、MCP 工具、实测
 - `review.md` — 并行评审（`cca reviewer`）：mod 和接收进程、评审的 Codex / agy
-- `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ios/CcaRemoteKit`、`ios/test.sh`、`ccaguest`、TestFlight
+- `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ccaguest`、TestFlight
 - `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号、测试
 - `push.md` — 推送（APNs）：宿主封给手机、Team 的服务器转、推送网关 `cca-core team-push`、部署
 - `desktop.md` — 程序坞整理、三个桌面 App 多开、启动器图标

@@ -110,6 +110,15 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         self.init(arguments: event.argv, display: event.display, title: "需要在终端里完成", message: event.message)
     }
 
+    /// 在 iOS 设备上登录一个账号的那条（`login KEY --ios`）：几分钟，看得到手机的画面。
+    var onPhone: Bool { arguments.contains("login") && arguments.last == "--ios" }
+
+    /// 没做成时改在终端里做的那一条：在 iOS 设备上登录的换成用这台 Mac 上的浏览器（手机连不上的，在终端里再来一次还是一样），别的就是它自己。
+    var afterFailure: Handoff {
+        guard onPhone else { return self }
+        return Handoff(arguments: arguments.dropLast() + ["--local"], title: title, message: "在这个账号专属的浏览器窗口里登录，完成后回到 cca。")
+    }
+
     static func login(prefix: [String], key: String, name: String) -> Handoff {
         Handoff(arguments: prefix + ["login", key], title: "登录 \(name)", message: "在终端里登录这个账号，完成后回到 cca。")
     }
@@ -293,6 +302,19 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         Handoff(arguments: ["team", "password", team, "\(tool.rawValue):\(email)"], title: "登录密码",
                 message: "在终端中输入 \(email) 的登录密码（输入不显示，要输两遍）；加密发给拿到这个账号的设备，登录时在它专属的 Chrome 里自动填。",
                 inApp: true, needsForms: true)
+    }
+
+    /// 给 Team 的一个账号指定登录用的 iPhone（管理员：`cca team ios <Team> <账号>`，cca 4.1.11 起，PROTOCOL 4.14）：一页问 Swipt 里的设备名
+    /// （`team.ios_device`，预填现在的），存上、发布；做完是 `result` 的 `team_ios`
+    static func teamIOS(team: String, account: String) -> Handoff {
+        Handoff(arguments: ["team", "ios", team, account], title: "登录用的 iPhone",
+                message: "在终端中填写 \(account) 在哪台 iPhone 上登录（Swipt 里的设备名）；发给拿到这个账号的设备。", inApp: true, needsForms: true)
+    }
+
+    /// 那些 iPhone 接在哪台 Mac 上（`cca team ios <Team> --host`）：一页问 SSH 地址和那台 Mac 上的 Swipt 配置目录（`team.ios_host`），都能不写
+    static func teamIOSHost(team: String) -> Handoff {
+        Handoff(arguments: ["team", "ios", team, "--host"], title: "登录用的 iPhone 接在哪台 Mac 上",
+                message: "在终端中填写那台 Mac 的 SSH 地址和它的 Swipt 配置目录；各台设备用自己的 SSH 密钥连它。", inApp: true, needsForms: true)
     }
 
     /// 激活一个 Team 的浏览器服务（`cca team activate <Team>`，PROTOCOL 4.14）：还没激活的开免费版，什么都不问；到期了的先和授权网关对一遍，

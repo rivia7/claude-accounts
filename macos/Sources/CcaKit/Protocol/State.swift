@@ -1095,32 +1095,47 @@ func nonEmpty(_ s: String?) -> String? {
 struct IOSLoginDefaults: Decodable, Sendable, Equatable {
     var configured: Bool
     var auto: Bool
+    /// 登录时把手机的实时画面给人看（cca 4.1.11 起；nil：cca 太旧，没有这个开关）。关着时只在要人验证的那一页上看得到
+    var screen: Bool?
     var ssh: String?
     var sshKey: String?
     var configHome: String?
     var resolver: String?
+    var hubPort: Int?
+    var hubTokenFile: String?
 
     enum CodingKeys: String, CodingKey {
-        case configured, auto, ssh, resolver
+        case configured, auto, screen, ssh, resolver
         case sshKey = "ssh_key"
         case configHome = "config_home"
+        case hubPort = "hub_port"
+        case hubTokenFile = "hub_token_file"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         configured = c.bool(.configured) ?? false
         auto = c.bool(.auto) ?? true
+        screen = c.bool(.screen)
         ssh = nonEmpty(c.string(.ssh))
         sshKey = nonEmpty(c.string(.sshKey))
         configHome = nonEmpty(c.string(.configHome))
         resolver = nonEmpty(c.string(.resolver))
+        hubPort = c.int(.hubPort)
+        hubTokenFile = nonEmpty(c.string(.hubTokenFile))
     }
 }
 
 /// 账号的 iOS 远程设备登录配置（`account.ios_login`，PROTOCOL 2.2、4.15）。
 struct IOSLoginConfig: Decodable, Sendable, Equatable {
+    /// 给这个账号的 Team 指定的手机（`cca team ios`，cca 4.1.11 起）
+    struct TeamPhone: Decodable, Sendable, Equatable {
+        var name: String
+        var device: String
+    }
+
     var ready: Bool
-    /// `account`（单独绑定了设备）| `resolver`（由全局解析器按账号匹配）| `none`
+    /// `account`（单独绑定了设备）| `team`（Team 指定的）| `resolver`（由全局解析器按账号匹配）| `none`
     var source: String
     var device: String?
     /// `safari` | `chrome`
@@ -1129,10 +1144,14 @@ struct IOSLoginConfig: Decodable, Sendable, Equatable {
     var browserMode: String
     var auto: Bool
     var ssh: String?
+    var hubPort: Int?
+    /// Team 指定的那一台：单独绑定了设备的账号上也给（绑定的盖住了它）；没有是 nil
+    var team: TeamPhone?
 
     enum CodingKeys: String, CodingKey {
-        case ready, source, device, browser, auto, ssh
+        case ready, source, device, browser, auto, ssh, team
         case browserMode = "browser_mode"
+        case hubPort = "hub_port"
     }
 
     init(from decoder: Decoder) throws {
@@ -1144,8 +1163,11 @@ struct IOSLoginConfig: Decodable, Sendable, Equatable {
         browserMode = c.string(.browserMode) ?? "auto"
         auto = c.bool(.auto) ?? true
         ssh = nonEmpty(c.string(.ssh))
+        hubPort = c.int(.hubPort)
+        team = c.lossy(TeamPhone.self, .team)
     }
 
     var isAccountSpecific: Bool { source == "account" }
+    var isTeamPhone: Bool { source == "team" }
     var browserLabel: String { browser == "safari" ? "Safari" : "Chrome" }
 }

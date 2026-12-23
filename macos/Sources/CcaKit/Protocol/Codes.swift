@@ -349,7 +349,8 @@ struct EventType: KnownValues {
     static let fail = EventType(rawValue: "fail")
     static let result = EventType(rawValue: "result")
     static let ask = EventType(rawValue: "ask")
-    static let allKnown: [EventType] = [.step, .consent, .terminal, .fail, .result, .ask]
+    static let screen = EventType(rawValue: "screen")
+    static let allKnown: [EventType] = [.step, .consent, .terminal, .fail, .result, .ask, .screen]
 }
 
 struct StepCode: KnownValues {
@@ -411,6 +412,7 @@ struct ResultCode: KnownValues {
     static let teamMail = ResultCode(rawValue: "team_mail")
     /// 给 Team 的一个 ChatGPT、Antigravity 账号设好了、不再给登录密码（`cca team password <Team> <工具:邮箱> [off]`，cca 3.8.9 起，PROTOCOL 4.14）
     static let teamPassword = ResultCode(rawValue: "team_password")
+    static let teamIOS = ResultCode(rawValue: "team_ios")
     /// Team 的浏览器服务（PROTOCOL 4.14）：激活了、换了一档（`cca team activate`）；启用、移出、换了账号（`cca team browser-profile`）；
     /// 给一个账号定好了浏览器配置（`cca team browser-config`）
     static let teamActivated = ResultCode(rawValue: "team_activated")
@@ -462,7 +464,7 @@ struct ResultCode: KnownValues {
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .iosReady, .iosForgotten, .iosTested, .iosLoggedIn, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .teamPassword, .teamActivated, .teamBrowserProfile, .teamBrowserConfig,
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .teamIOS, .teamActivated, .teamBrowserProfile, .teamBrowserConfig,
                                          .aliasReset, .teamDropped, .costHook, .costLine,
                                          .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,

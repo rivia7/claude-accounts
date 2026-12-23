@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 // 提问会话（PROTOCOL 4.6）：ask 事件、答案的格式、流程的状态机、真进程的答案管道。
@@ -699,4 +700,187 @@ func flowProcessTests() async {
     } else {
         check("开提问会话（hang）", false)
     }
+}
+
+@MainActor
+func iosRemoteTests() async {
+    section("iOS 登录验证：远程画面协议与 HEVC 解包")
+    let rawState = #"{"version":1,"kind":"state","generated_at":1,"cca_version":"4.1.8","config":{"ios_login":{"configured":true,"auto":true,"ssh":"ops@192.0.2.10","hub_port":18923,"hub_token_file":"/etc/swipt/hub-token"}},"tools":[]}"#
+    let stateDoc = try? DocumentDecoder.decode(StateDoc.self, from: Data(rawState.utf8))
+    check("config.ios_login 解码可选的 hub_port 与 hub_token_file",
+          stateDoc?.config?.iosLogin?.hubPort == 18923
+          && stateDoc?.config?.iosLogin?.hubTokenFile == "/etc/swipt/hub-token")
+
+    // screen 事件（4.1.11 起）：开着（有 ws；轮到人操作时带 hands）、这次看不了（有 why）、结束了（都没有）
+    func screen(_ json: String) -> ScreenEvent? { EventLog.parseLine(Data(json.utf8))?.screen }
+    let on = screen(#"{"v":1,"ev":"screen","label":"iPhone-SE3-1","ws":"ws://127.0.0.1:51234/ws/abc123","web":"http://127.0.0.1:51234/#abc123"}"#)
+    let mine = screen(#"{"v":1,"ev":"screen","label":"iPhone-SE3-1","ws":"ws://127.0.0.1:51234/ws/abc123","web":"http://127.0.0.1:51234/#abc123","hands":true}"#)
+    let off = screen(#"{"v":1,"ev":"screen","label":"iPhone-SE3-1","why":"这台 Mac 上没有在跑 Device Hub（swipt-server hub）"}"#)
+    let end = screen(#"{"v":1,"ev":"screen","label":"iPhone-SE3-1"}"#)
+    check("screen 事件：手机的名字、本机的画面地址，轮没轮到人操作；看不了时带原因；都没有是结束了",
+          on == ScreenEvent(label: "iPhone-SE3-1", ws: "ws://127.0.0.1:51234/ws/abc123", web: "http://127.0.0.1:51234/#abc123")
+          && mine == ScreenEvent(label: "iPhone-SE3-1", ws: on?.ws, web: on?.web, hands: true)
+          && off == ScreenEvent(label: "iPhone-SE3-1", why: "这台 Mac 上没有在跑 Device Hub（swipt-server hub）") && end == ScreenEvent(label: "iPhone-SE3-1"))
+
+    // 流程里的画面：从开始一直到登录完，换页时还是那一条（地址不变就不重新连）；能不能操作照 cca 说的（hands），只在停下来等人验证的那一页
+    let verify = AskEvent(seq: 1, q: "ios.verify", title: "验证", message: "", fields: [PromptField(id: "v", kind: .text, label: "授权码", optional: true)])
+    func phoneFlow() -> (FlowModel, ScriptedSession) {
+        let s = ScriptedSession()
+        return (FlowModel(handoff: .iosLogin(prefix: [], key: "k", name: "工作", relogin: false), session: s) { _, _ in }, s)
+    }
+    let (flow, scripted) = phoneFlow()
+    check("开始时没有画面、不能操作", flow.picture == nil && flow.screen == nil && !flow.handsOn)
+    if let on { scripted.feed(.screen(on)) }
+    check("画面开好了：cca 操作的时候只能看", await waitUntil { flow.picture == on } && !flow.handsOn && flow.phase == .working)
+    scripted.feed(.ask(verify))
+    if let mine { scripted.feed(.screen(mine)) }
+    check("停下来等人验证：还是同一个画面，轮到人操作", await waitUntil { flow.handsOn } && flow.picture?.ws == on?.ws)
+    flow.submit()
+    check("交了答案：画面不断，马上又变回只能看（不等 cca 再说一声）", flow.picture?.ws == on?.ws && !flow.handsOn && scripted.answers == [["1 v "]])
+    if let on { scripted.feed(.screen(on)) }
+    check("cca 接着操作：还是那个画面，只能看", await waitUntil { flow.picture == on } && !flow.handsOn)
+    if let end { scripted.feed(.screen(end)) }
+    check("锁屏前 cca 先收掉画面", await waitUntil { flow.picture == nil && flow.screen == nil })
+    if let off { scripted.feed(.screen(off)) }
+    check("这次看不了：没有画面，留着原因", await waitUntil { flow.screen?.why != nil } && flow.picture == nil)
+    scripted.finish(1)
+    check("结束了：什么都不留", await waitUntil { flow.screen == nil })
+
+    // 问的时候画面还没开好（控机连得慢；设置里关了画面，到要人验证时才开）：那一页先没有画面，开好了就在旁边出来，马上能操作
+    let (late, lateSession) = phoneFlow()
+    if let off { lateSession.feed(.screen(off)) }
+    if let end { lateSession.feed(.screen(end)) }
+    lateSession.feed(.ask(verify))
+    check("问的时候还没有画面：照样问得出来；前面那一次为什么没看成，又去看了就不留着", await waitUntil { late.phase == .asking(verify) } && late.screen == nil && !late.handsOn)
+    if let off { lateSession.feed(.screen(off)) }
+    check("没连上的：那一页留着原因，还能接着答", await waitUntil { late.screen?.why != nil } && late.picture == nil && late.phase == .asking(verify))
+    if let mine { lateSession.feed(.screen(mine)) }
+    check("画面后来才开好：在那一页上出来，马上能操作", await waitUntil { late.handsOn } && late.picture == mine && late.phase == .asking(verify))
+    late.submit()
+    check("交了答案：马上又变回只能看", !late.handsOn && late.picture == mine)
+    if let end { lateSession.feed(.screen(end)) }
+    check("设置里关了画面的：交了答案 cca 就收走", await waitUntil { late.picture == nil })
+    lateSession.finish(0)
+
+    // 没做成时：在 iOS 设备上登录的改用这台 Mac 上的浏览器（同一条命令，--ios 换成 --local），别的流程还是它自己
+    let phoneLogin = Handoff.iosLogin(prefix: ["codex"], key: "frank@example.com", name: "frank", relogin: true)
+    check("失败页：手机上没登录成，改在这台 Mac 上登录",
+          phoneLogin.onPhone && phoneLogin.afterFailure.arguments == ["codex", "login", "frank@example.com", "--local"] && !phoneLogin.afterFailure.onPhone
+          && Handoff.addAPI().afterFailure == Handoff.addAPI() && !Handoff.localLogin(prefix: [], key: "k", name: "k", relogin: false).onPhone)
+
+    // IOSRemoteInput 序列化
+    let touchJSON = (try? JSONSerialization.jsonObject(with: Data(IOSRemoteInput.touch([IOSRemotePoint(x: 0.25, y: 0.75)]).message.utf8))) as? [String: Any]
+    let pts = touchJSON?["points"] as? [[String: Double]]
+    check("IOSRemoteInput 归一化触控与解锁消息格式",
+          touchJSON?["type"] as? String == "touch" && pts?.first?["x"] == 0.25 && pts?.first?["y"] == 0.75
+          && IOSRemoteInput.unlock.message.contains(#""type":"unlock""#))
+
+    // IOSHEVCDepacketizer：13 字节记录流 + AP(48) 参数集 + FU(49) 分片关键帧 + 0x9000 旋转方向 + 丢包标记
+    func makeRecord(rtcp: Bool = false, rtp: [UInt8]) -> Data {
+        var d = Data(repeating: 0, count: 8)   // arrival_ns
+        d.append(rtcp ? 1 : 0)
+        var len = UInt32(rtp.count).bigEndian
+        withUnsafeBytes(of: &len) { d.append(contentsOf: $0) }
+        d.append(contentsOf: rtp)
+        return d
+    }
+    func makeRTP(seq: UInt16, ts: UInt32, marker: Bool, profile: UInt16? = nil, payload: [UInt8]) -> [UInt8] {
+        var p: [UInt8] = [
+            profile != nil ? 0x90 : 0x80,
+            marker ? 0xE0 : 0x60,
+            UInt8(seq >> 8), UInt8(seq & 0xff),
+            UInt8((ts >> 24) & 0xff), UInt8((ts >> 16) & 0xff), UInt8((ts >> 8) & 0xff), UInt8(ts & 0xff),
+            0, 0, 0, 1,
+        ]
+        if let prof = profile {
+            p.append(contentsOf: [UInt8(prof >> 8), UInt8(prof & 0xff), 0, 0])
+        }
+        p.append(contentsOf: payload)
+        return p
+    }
+
+    // AP (type 48 -> byte0 = 48 << 1 = 0x60) 聚合 VPS(32=0x40)/SPS(33=0x42)/PPS(34=0x44)
+    let vps: [UInt8] = [0x40, 0x01, 0xaa]
+    let sps: [UInt8] = [0x42, 0x01, 0xbb]
+    let pps: [UInt8] = [0x44, 0x01, 0xcc]
+    var apPayload: [UInt8] = [0x60, 0x01]
+    for nal in [vps, sps, pps] {
+        apPayload.append(contentsOf: [UInt8(nal.count >> 8), UInt8(nal.count & 0xff)])
+        apPayload.append(contentsOf: nal)
+    }
+    // FU (type 49 -> byte0 = 49 << 1 = 0x62) 分两片传 IDR_W_RADL (type 19): start(0x80|19=0x93) + end(0x40|19=0x53)
+    let fu1: [UInt8] = [0x62, 0x01, 0x93, 0x11, 0x22]
+    let fu2: [UInt8] = [0x62, 0x01, 0x53, 0x33, 0x44]
+
+    var batch = Data()
+    // 0x9200 -> (0x9200 >> 8) & 3 == 2 -> [0, 2, 3, 1][2] == 3 (顺时针 270°)
+    batch.append(makeRecord(rtcp: true, rtp: [0x80, 0xc8, 0, 1, 0, 0, 0, 1]))   // RTCP 应被忽略
+    batch.append(makeRecord(rtp: makeRTP(seq: 10, ts: 9000, marker: false, profile: 0x9200, payload: apPayload)))
+    batch.append(makeRecord(rtp: makeRTP(seq: 11, ts: 9000, marker: false, profile: 0x9200, payload: fu1)))
+    batch.append(makeRecord(rtp: makeRTP(seq: 12, ts: 9000, marker: true, profile: 0x9200, payload: fu2)))
+
+    var depack = IOSHEVCDepacketizer()
+    var units: [IOSAccessUnit] = []
+    depack.extractRecords(batch, into: &units)
+    check("HEVC 解包：忽略 RTCP，重组 AP 参数集与 FU 关键帧，解析旋转方向",
+          units.count == 1
+          && !units[0].damaged
+          && units[0].isKeyframe
+          && units[0].turns == 3
+          && units[0].nals.count == 4
+          && units[0].nals[3] == Data([19 << 1, 0x01, 0x11, 0x22, 0x33, 0x44]))
+
+    // 序号跳变（从 12 跳到 14）标记 damaged
+    var gapUnits: [IOSAccessUnit] = []
+    depack.extractRecords(makeRecord(rtp: makeRTP(seq: 14, ts: 12000, marker: true, payload: [0x02, 0x01, 0x99])), into: &gapUnits)
+    check("HEVC 解包：RTP 丢包序号跳变标记 damaged 以请求关键帧", gapUnits.count == 1 && gapUnits[0].damaged)
+
+    // 真的解码器（不用窗口）：128 × 128 的一帧完整的（参数集 + 画面）和照着它变的一帧。解不了的那一帧只有一条通知，渲染器的 status 还是正常的
+    let sets = ["QAEMAf//AWAAAAMAsAAAAwAAAwA8FwJA", "QgEBAWAAAAMAsAAAAwAAAwA8oBQgIHCPiBe5FkUv/Ln8T+iA", "RAHAcvRTZA=="]
+    let whole = "KAGvMQ0pA0DqaxN32XYv9s0P+zGsioj/+wyJu1Z07C7cM1l/hxg4xlM85I2CgJEJFZyc4da/QAI/MkNHGiEDhlSiQEHA"
+    let change = "AgHQAaxoRELo5oDmgMOvE3zk46Smypl7IOFNnTeCjGacyg+5PiadL5AgrNVSOCJO+JbMP0Ap+h+hZBA="
+    let nal: (String) -> [UInt8] = { [UInt8](Data(base64Encoded: $0) ?? Data()) }
+    let spoil: ([UInt8]) -> [UInt8] = { b in b.indices.map { $0 < 2 ? b[$0] : UInt8(truncatingIfNeeded: $0 &* 73 &+ 41) } }
+    final class Heard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var shown = false, asks = 0
+        func hear(_ e: IOSVideoPipeline.Event) {
+            lock.withLock {
+                switch e {
+                case .firstFrame: shown = true
+                case .needKeyframe: asks += 1
+                case .turns: break
+                }
+            }
+        }
+        var now: (shown: Bool, asks: Int) { lock.withLock { (shown, asks) } }
+    }
+    let heard = Heard(), screenLayer = AVSampleBufferDisplayLayer()
+    let pipe = IOSVideoPipeline(renderer: screenLayer.sampleBufferRenderer) { heard.hear($0) }
+    var seq: UInt16 = 100, ts: UInt32 = 0
+    func show(_ nals: [[UInt8]]) {
+        ts += 3000
+        var out = Data()
+        for (i, n) in nals.enumerated() {
+            out.append(makeRecord(rtp: makeRTP(seq: seq, ts: ts, marker: i == nals.count - 1, payload: n)))
+            seq &+= 1
+        }
+        pipe.feed(out)
+    }
+    show(sets.map(nal) + [nal(whole)])
+    show([nal(change)])
+    let fine = await waitUntil { heard.now.shown }
+    try? await Task.sleep(for: .milliseconds(200))
+    check("手机画面的解码：好好的时候不向手机要完整的画面", fine && heard.now.asks == 0)
+    show([spoil(nal(change))])
+    check("有一帧解不了：马上要一帧完整的，不等下一帧（屏幕不动时没有下一帧）", await waitUntil { heard.now.asks == 1 })
+    show(sets.map(nal) + [spoil(nal(whole))])
+    try? await Task.sleep(for: .milliseconds(200))
+    let soon = heard.now.asks
+    check("要来的也坏了：一秒最多要一次，到时候再要", await waitUntil { heard.now.asks == 2 } && soon == 1)
+    show(sets.map(nal) + [nal(whole)])
+    show([nal(change)])
+    try? await Task.sleep(for: .milliseconds(1200))
+    check("画面好了就不再要", heard.now.asks == 2)
+    pipe.stop()
 }
