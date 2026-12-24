@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.15", title: "在 iPhone 上登录账号：Gemini 的能登录完了", points: [
+            .init(symbol: "checkmark.circle",
+                  text: "Gemini 账号以前停在 Google 的最后一页，一直等到超时。现在能自己点完、取到授权码：在真的 iPhone 上试过一次，约一分钟，没有人碰过手机。"),
+            .init(symbol: "person.badge.key",
+                  text: "用 Apple 注册的 ChatGPT 账号要人确认：手机停在 Apple 的那一页，cca 写明点哪里、几点前做完（Codex 只等 10 分钟）。确认以后的几步还没在真的 iPhone 上试过。"),
+            .init(symbol: "exclamationmark.bubble",
+                  text: "登录已经过期的，当场说清楚、锁上手机，不再叫你去验证。"),
+            .init(symbol: "hand.raised",
+                  text: "点同意以前先看清是给哪个账号的，写着别人邮箱的就停下来。没用手机登录的，这一版没有变化；手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.14", title: "修好独立浏览器的登录存不上云端、要重新登录的问题", points: [
             .init(symbol: "key",
                   text: "cca 打开独立浏览器时给它一把密钥来保存登录。以前它常常没拿到，就用了自己的：备份、同步时说「没读出 Cookie」，有的账号还要重新登录。现在等它拿到再打开网页。"),
