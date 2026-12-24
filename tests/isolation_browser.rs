@@ -44,6 +44,9 @@ on_linux() { return 1; }
 interactive() { return 1; }
 exit_match() { return 0; }
 login_remote() { return 1; }
+login_use_ios() { return 1; }
+browser_swap_in() { BN_NEW="" BN_KEPT="" BN_STOP=""; }
+browser_before_login() { touch asked-cloud; }
 lsof() { :; }
 shq() { printf '%s' "$1"; }
 gui_terminal() { printf 'TERMINAL:%s\n' "$*" >&2; }
@@ -79,7 +82,7 @@ impl Fx {
             script += &(cca_src::functions(&["chrome_open_url", "chrome_key_taken", "chrome_start"]) + "\n");
         }
         if functions.iter().any(|f| matches!(*f, "codex_login" | "claude_login" | "cmd_web")) {
-            script += &(cca_src::function("ensure_browser") + "\n");
+            script += &(cca_src::functions(&["ensure_browser", "login_browser"]) + "\n");
         }
         script += &format!("{}\n{code}", cca_src::functions(functions));
         let root = self.root.display().to_string();
@@ -210,6 +213,7 @@ open_chrome https://example.com
 "#,
     );
     assert_eq!(r.status.py(), 7);
+    assert!(r.err().contains("FAIL:open_failed:"), "为什么没打开在这里说清楚：{}", r.err());
 }
 
 fn browser_address_cannot_override_launch_flags(t: &mut Ctx) {
@@ -242,6 +246,7 @@ codex_login
     );
     assert_ne!(r.status.py(), 0);
     assert!(r.err().contains("login_unsupported"), "{}", r.err());
+    assert!(fx.exists("asked-cloud"), "打开登录页以前先取云端的资料：{}", r.err());
     assert!(!fx.exists("unexpected-cli-login"));
 }
 
@@ -260,6 +265,7 @@ child_env() { touch unexpected-auth; }
             );
             assert_ne!(r.status.py(), 0);
             assert!(!fx.exists("unexpected-auth"));
+            assert!(!fx.exists("asked-cloud"), "没有浏览器：不去取云端的资料");
             // 问不了的时候：说清楚差哪一步、去哪接着做；App 收到能接着装的 terminal 事件
             let err = r.err();
             assert!(err.contains("FAIL:no_chrome:") && err.contains("还没装 CCA-Chromium"), "{err}");

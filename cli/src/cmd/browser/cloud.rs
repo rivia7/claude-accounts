@@ -228,6 +228,12 @@ impl Vault {
 
     /// 取一份、解开，核对是不是这个账号的：（内容，密文多大）。version 空着是最新的
     pub fn get(&mut self, version: &str, timeout: i64) -> R<(Dict, u64)> {
+        let body = self.fetch(version, timeout)?;
+        Ok((self.unseal(&body)?, body.len() as u64))
+    }
+
+    /// 取一份：密文，原样
+    pub fn fetch(&mut self, version: &str, timeout: i64) -> R<Vec<u8>> {
         let with = Dict::new();
         if !version.is_empty() {
             with.set("version", version);
@@ -246,7 +252,12 @@ impl Vault {
         if code != 200 {
             return self.failed(code, &body);
         }
-        let open = || open_payload_bytes(&body, b"", "云端加密备份");
+        Ok(body)
+    }
+
+    /// 解开取回来的一份，核对是不是这个账号的
+    pub fn unseal(&mut self, body: &[u8]) -> R<Dict> {
+        let open = || open_payload_bytes(body, b"", "云端加密备份");
         let d = match caught_these(&["browser_team_key"], open)? {
             Ok(d) => d,
             Err(_) if self.catch_up()? => open()?,
@@ -262,7 +273,7 @@ impl Vault {
         if self.email.is_empty() || theirs != self.email.to_lowercase() {
             return refuse("browser_mismatch", format!("云端的这一份是 {theirs} 的，不是 {} 的", name_now()));
         }
-        Ok((d, body.len() as u64))
+        Ok(d)
     }
 
     /// 加密

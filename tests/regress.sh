@@ -671,9 +671,8 @@ echo st-em > "$T/oauth_flow"   # 假 claude 照真的走：经 BROWSER 打开登
   [ -z "$p" ] || /usr/bin/curl -q -s --noproxy '*' -o /dev/null "http://localhost:$p/callback?code=good-em&state=st-em" ) &
 out=$(em CCA_TTY="$(ans 2)" cca login 副号 2>&1); rc=$?; wait $!; rm -f "$T/oauth_flow"
 ok "登录前也比：先在终端里问，答应了，Claude Code 登录时经 cca _browser 打开登录页不再问第二遍（CCA_EXIT_MATCH），也不弹对话框" '[ $rc -eq 0 ] && [ "$(printf "%s" "$out" | grep -c "仍然打开吗")" = 1 ] && grep -q "ARGS: auth login" claude.log && grep -q "oauth/authorize" open.log && ! grep -q "cca-ask" osascript.log'
-n1=$(grep -c "ARGS: auth login" claude.log); out=$(em CCA_TTY="$(ans '')" cca login 副号 2>&1); rc=$?
-ok "登录前比对，选了不打开：不起登录" '[ $rc -ne 0 ] && [ "$(grep -c "ARGS: auth login" claude.log)" = "$n1" ] && printf "%s" "$out" | grep -q "登录没有完成"'
-run CCA_TTY="$(ans)" cca login 副号 >/dev/null 2>&1   # 重新登上（这台 Mac 换回洛杉矶，不问）
+n1=$(grep -c "ARGS: auth login" claude.log); n2=$(grep -c "ARGS: auth logout" claude.log); out=$(em CCA_TTY="$(ans '')" cca login 副号 2>&1); rc=$?
+ok "登录前比对，选了不打开：不起登录，原来的登录也还在（先比，答应了才退出）" '[ $rc -ne 0 ] && [ "$(grep -c "ARGS: auth login" claude.log)" = "$n1" ] && [ "$n2" -gt 0 ] && [ "$(grep -c "ARGS: auth logout" claude.log)" = "$n2" ] && printf "%s" "$out" | grep -qF "副号 原来的登录还在，没有退出"'
 embr() { em CCA_ACCOUNT="副号(bob@example.com)" cca _browser "$1" </dev/null; }
 : > osascript.log; echo 0 > "$T/dialog"; out=$(embr https://example.com/cca-em-no 2>&1); rc=$?
 echo 2 > "$T/dialog"; embr https://example.com/cca-em-once >/dev/null 2>&1; rc2=$?
@@ -4916,7 +4915,7 @@ bs_jar sk-SYNC-REGRESS-3; r1=$(bs_rev); run "${CSE[@]}" cca _team-sync >/dev/nul
 ls_b=$(run "${CSE[@]}" cca browser list 2>&1); out2=$(runev "${CSE[@]}" cca browser sync on --all 2>&1); rc2=$?; rv2=$(lastres)
 run "${CSE[@]}" cca _team-sync >/dev/null 2>&1 </dev/null; r3=$(bs_rev)
 ok "cca browser sync off 账号：这个账号用过了也不存；on --all 一起打开，没赶上存的在后台同步 Team 时补上；result 事件 browser_sync" '[ $rc -eq 0 ] && [ "$rv" = "browser_sync alice" ] && printf "%s" "$out" | grep -q "在这台 Mac 上不自动同步：要存、要取回时自己来（cca browser push / pull）" && [ "$r2" = "$r1" ] && [ $rc2 -eq 0 ] && [ "$rv2" = browser_sync ] && printf "%s" "$out2" | grep -q "[1-9][0-9]* 个账号的浏览器和云端自动同步" && [ "$r3" != "$r1" ]'
-ok "cca browser list：每个账号的浏览器是什么样的电脑（机型、芯片、macOS 的版本）、自动同步开没开、上次备份，按工具分开列" 'printf "%s" "$ls_b" | grep -q "^  alice@example.com  [i]*Mac.* · Apple [AM][0-9].* · macOS [0-9][0-9.]*$" && printf "%s" "$ls_b" | grep -q "^    自动同步关着；.* 和云端同步过；这台 Mac 上 .* 备份过$" && printf "%s" "$ls_b" | grep -A2 "^ChatGPT$" | grep -q "^  dave@example.com  [i]*Mac.* · macOS [0-9][0-9.]*$" && printf "%s" "$ls_b" | grep -q "^    自动同步开着；云端还没有；这台 Mac 上没有备份$"'
+ok "cca browser list：每个账号的浏览器是什么样的电脑（机型、芯片、macOS 的版本）、自动同步开没开、上次备份，按工具分开列" 'printf "%s" "$ls_b" | grep -q "^  alice@example.com  [i]*Mac.* · Apple [AM][0-9].* · macOS [0-9][0-9.]*$" && printf "%s" "$ls_b" | grep -q "^    自动同步关着；.* 和云端同步过；这台 Mac 上 .* 备份过$" && printf "%s" "$ls_b" | grep -A2 "^ChatGPT$" | grep -q "^  dave@example.com  [i]*Mac.* · macOS [0-9][0-9.]*$" && printf "%s" "$ls_b" | grep -q "^    自动同步开着；这台 Mac 上还没和云端同步过；这台 Mac 上没有备份$"'
 bs_jar sk-SYNC-REGRESS-5; r1=$(bs_rev); out=$(runev "${CSE[@]}" cca browser sync now --all 2>&1); rc=$?; rv=$(lastres)
 ok "cca browser sync now --all（「全部同步」）：存得了云端、开着自动同步的现在就和云端同步一遍，用过的存上去，没用过的另外说；result 事件 browser_sync_now" '[ $rc -eq 0 ] && [ "$rv" = browser_sync_now ] && printf "%s" "$out" | grep -q "[1-9][0-9]* 个账号的浏览器和云端同步好了；[1-9][0-9]* 个还没在这台 Mac 上用过，没有要存的$" && [ "$(bs_rev)" != "$r1" ]'
 bs_one() { runev "${CSE[@]}" cca browser sync now "$1" > "$T/bs.out" 2>&1 && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_sync_now\" and e[\"tool\"] == \"claude\" and e[\"key\"] == \"$1\" and \"$2\" in e[\"message\"]" && ! grep -q "个账号" "$T/bs.out"; }   # 只同步这一个，结果里说的是这一句
@@ -4925,6 +4924,16 @@ bs_one alice@example.com "alice@example.com：云端已经是最新的"; rc2=$?
 bs_one erin@example.com "erin@example.com：这台 Mac 上还没用过它的浏览器，没有要存的"; rc3=$?
 rm -rf "$AD/chrome" "$AD/browser.json"; bs_one alice@example.com "alice@example.com 的浏览器换上了云端的新一份："; rc4=$?; out=$(cat "$T/bs.out")
 ok "cca browser sync now 账号（账号页的「立即同步」）：只同步这一个，说它做成了什么——存上去了、已经是最新的、还没用过（不说成已经是最新的）、换上了云端的新一份；result 事件带着账号" '[ "$rc$rc2$rc3$rc4" = 0000 ] && [ "$(bs_login)" = sessionKey=sk-SYNC-REGRESS-6 ]'
+rm -rf "$AD/chrome" "$AD/browser.json"; out=$(run "${CSE[@]}" cca _browser-sync fetch 2>&1 </dev/null); rc=$?; jar=$(bs_login)
+rm -rf "$AD/chrome" "$AD/browser.json"; run "${CSE[@]}" cca _team-sync >/dev/null 2>&1 </dev/null; jar2=$(bs_login)
+ok "还没在这台 Mac 上用过的账号，浏览器的资料一开始就用云端的：后台先取下来（_browser-sync fetch，Team 刚给了账号时起的；每小时的 _team-sync 也取），什么都不说" '[ $rc -eq 0 ] && [ -z "$out" ] && [ "$jar" = sessionKey=sk-SYNC-REGRESS-6 ] && [ "$jar2" = "$jar" ]'
+rm -rf "$AD/chrome" "$AD/browser.json"; run "${CSE[@]}" cca _browser-sync fetch >/dev/null 2>&1 </dev/null & fe=$!
+out=$(run "${CSE[@]}" cca web alice 2>&1 </dev/null); rc=$?; P=$(bs_pid); wait "$fe"; jar=$(bs_login); bs_quit "$P"
+ok "后台正在取的时候就打开它：不管谁先谁后，打开的都是登录着的" '[ $rc -eq 0 ] && [ -n "$P" ] && [ "$jar" = sessionKey=sk-SYNC-REGRESS-6 ]'
+rm -f "$T/bl.held"; ( exec 9>"$AD/browser-launch.lock"; "$HELPER_BIN" sh-flock 9 && : > "$T/bl.held"; sleep 2; rm -f "$T/bl.held" ) & fe=$!
+for i in $(seq 1 100); do [ ! -e "$T/bl.held" ] || break; sleep 0.05; done; n_h=$(ls "$T/bl.held" 2>/dev/null)
+out=$(run "${CSE[@]}" cca web alice 2>&1 </dev/null); rc=$?; P=$(bs_pid); wait "$fe"; bs_quit "$P"
+ok "别处正拿着这个账号的启动锁（后台正把云端的资料放进去、另一条命令正在打开它）：等它几秒再打开，不是马上说正在启动" '[ -n "$n_h" ] && [ $rc -eq 0 ] && [ -n "$P" ] && ! printf "%s" "$out" | grep -q "正在启动"'
 out=$(run "${CSE[@]}" cca browser backup alice 2>&1); rc=$?; out2=$(run "${CSE[@]}" cca browser cloud erin@example.com 2>&1); rc2=$?
 ok "有云端的账号在本机备份：说这一份只在这台 Mac 上、怎么和云端同步；云端还没有的说怎么才会有（不叫人去运行 push：建 Team 的设备才能用它）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "这一份只在这台 Mac 上。现在就和云端同步：cca browser sync now alice@example.com" && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "还没有存过：.*退出它的浏览器，就会自动存上去.*cca browser sync now erin@example.com" && ! printf "%s" "$out2" | grep -q push'
 UNS="$H/.cca/teams/$CST/unsettled"; ago() { touch -t "$(date -v"-$1M" +%Y%m%d%H%M.%S)" "$H/.cca/teams/checked"; }
@@ -4937,9 +4946,24 @@ tm_stop "$SF_PID" "$CS_PID"
 bs_jar sk-SYNC-REGRESS-4; out=$(runev "${CSE[@]}" cca browser backup --all 2>&1); rc=$?; bad=$(evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_backup_part\" and \"没备份成的：alice@example.com：\" in e[\"message\"]" && echo 1)
 runev "${CSE[@]}" cca browser sync now alice >/dev/null 2>&1; rc3=$?; bad2=$(evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_sync_part\" and e[\"message\"].startswith(\"没同步成。alice@example.com：\")" && echo 1)
 mkdir -p "$T/webtmp"; out2=$(runev "${CSE[@]}" TMPDIR="$T/webtmp" cca web alice 2>&1); rc2=$?; P=$(bs_pid)
-w_n=$(evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"opened\" and \"没问到云端有没有新的一份\" in e[\"message\"] and \"先用这台 Mac 上的\" in e[\"message\"]" && echo 1); bs_quit "$P"; rm -f "$T/app_real"
+w_n=$(evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"opened\" and \"没问到云端有没有新的一份\" in e[\"message\"] and \"先用这台 Mac 上的\" in e[\"message\"]" && echo 1); bs_quit "$P"
 ok "授权网关连不上：一键备份照样在本机都备份，最后说哪个账号没存到云端、为什么（browser_backup_part，退出码不是 0）；浏览器照常打开" '[ $rc -ne 0 ] && [ "$bad" = 1 ] && printf "%s" "$out" | grep -q "备份好了 2 个账号的浏览器，1 个在云端也有了。没备份成的：alice@example.com：" && [ $rc2 -eq 0 ] && [ -n "$P" ]'
 ok "授权网关连不上时打开的：终端里和给 App 的结果里都说没问到云端有没有新的一份、用的是这台 Mac 上的，不留临时文件；「立即同步」没同步成的说为什么（browser_sync_part）" '[ "$w_n" = 1 ] && printf "%s" "$out2" | grep -q "没问到云端有没有新的一份.*先用这台 Mac 上的" && ! ls "$T/webtmp" | grep -q "^cca-web" && [ $rc3 -ne 0 ] && [ "$bad2" = 1 ]'
+# 还没在这台 Mac 上登录过、又没取到云端的：打开就是没登录的，先停一次（App 只看最后一条 fail：要是这一条，不是笼统的一句）；再来一次照样打开
+lastfail() { "$TESTBIN" val -s "a1=$T/ev.jsonl" '([e["code"] + " " + e["message"] for e in map(json.loads, open(a1)) if e.get("ev") == "fail"] or [""])[-1]'; }
+rm -rf "$AD/chrome" "$AD/browser.json"; runev "${CSE[@]}" cca web alice >/dev/null 2>&1; rc=$?; P=$(bs_pid); bad=$(lastfail)
+out2=$(runev "${CSE[@]}" cca web alice 2>&1); rc2=$?; P2=$(bs_pid); w_n=$(evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"opened\" and \"打开是没登录的\" in e[\"message\"]" && echo 1); bs_quit "$P2"
+ok "没登录过它的 Mac 上没取到云端的资料：第一次先不打开，说清楚为什么、再试一次会怎样（fail 是 browser_cloud）；第二次照样打开，结果里说打开是没登录的" '[ $rc -ne 0 ] && [ -z "$P" ] && case "$bad" in "browser_cloud 没问到云端有没有它的备份（"*"alice@example.com 在这台 Mac 上还没登录过，先没有打开"*"再试一次会重新取"*) true ;; *) false ;; esac && [ $rc2 -eq 0 ] && [ -n "$P2" ] && [ "$w_n" = 1 ]'
+rm -rf "$AD/chrome" "$AD/browser.json"; : > open.log; : > claude.log
+out=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca login alice 2>&1); rc=$?; op_n=$(grep -c "^OPEN" open.log); lo_n=$(grep -c "^LOGOUT\|^LOGIN" claude.log)
+out2=$(run "${CSE[@]}" CCA_TTY="$(ans)" cca login alice 2>&1); rc2=$?
+ok "登录以前也一样：先停在退出现在的登录以前（原来的登录还在），再登录一次照样往下走" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "先没有打开" && printf "%s" "$out" | grep -q "原来的登录还在，没有退出" && [ "$op_n $lo_n" = "0 0" ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "打开是没登录的" && printf "%s" "$out2" | grep -q "已重新登录" && grep -q "^LOGIN alice@example.com" claude.log'
+bs_quit "$(bs_pid)"; rm -rf "$AD/chrome" "$AD/browser.json"; : > open.log
+out=$(printf '%s\n' "https://claude.ai/magic-link#tok-anyway" | run "${CSE[@]}" cca _mail-open alice@example.com 2>&1); rc=$?; P=$(bs_pid); bs_quit "$P"
+rm -rf "$AD/chrome" "$AD/browser.json"
+out2=$(run "${CSE[@]}" CCA_ACCOUNT=alice@example.com cca _browser "https://claude.ai/oauth/authorize?response_type=code&code_challenge=x&state=anyway&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback" 2>&1 </dev/null); rc2=$?; P2=$(bs_pid)
+ok "正登录着、等不得的不停：登录邮件里的链接、登录命令打开的登录页，没取到云端的那一份也照样打开，说为什么" '[ "$rc $rc2" = "0 0" ] && [ -n "$P" ] && [ -n "$P2" ] && grep -q "magic-link#tok-anyway" open.log && grep -q "state=anyway" open.log && for x in "$out" "$out2"; do printf "%s" "$x" | grep -q "没问到云端有没有它的备份（.*打开是没登录的" && ! printf "%s" "$x" | grep -q "先没有打开" || exit 1; done'
+bs_quit "$P2"; rm -f "$T/app_real"
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"; rm -rf "$H/.cca/teams"; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
 rm -rf "$H/.cca/kernels" "$H/.cca/teams" "$CS" "$SF"
 fi

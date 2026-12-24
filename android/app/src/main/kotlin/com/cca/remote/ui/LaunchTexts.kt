@@ -406,7 +406,7 @@ fun Texts.browserBackedUp(b: AccountBrowser, now: Double): String? {
 
 /** 和云端自动同步（账号的 browser 的 sync）的开关、它的说明，菜单里那一项下面的一行 */
 val Texts.browserSyncTitle: String get() = "自动同步到云端"
-val Texts.browserSyncHelp: String get() = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以建 Team 的设备为准。"
+val Texts.browserSyncHelp: String get() = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份；还没登录过的账号，一开始就用云端的。两台设备同时用过时，以建 Team 的设备为准。"
 val Texts.browserSyncShort: String get() = "退出后存上去，打开前换上别的设备存的"
 
 /** 「上次备份」下面那句：自动同步现在怎么样（Mac 的 browserSyncNote；为什么没存上是电脑上的 cca 写好的，原样显示）；存不了云端的（没有 sync）是 null */

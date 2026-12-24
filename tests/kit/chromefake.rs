@@ -762,6 +762,17 @@ mod sqlite_test {
 
 /// 把明文 Cookie 数组用 `master_key` 按 Chromium M159+ `v11`（`pepper` + `SHA256(host_key)` 前缀）写入 SQLite `Default/Cookies`
 pub fn write_sqlite_jar(udd: &Path, master_key: &str, cookies: &[Obj]) {
+    write_rows(udd, master_key, &cookies.iter().map(|c| (c, 1)).collect::<Vec<_>>());
+}
+
+/// 4.1.16 及以前离线写进去的（`old`：没有分区的 `has_cross_site_ancestor` 写成了 0），网站后来又写过的（`new`：浏览器写的是 1）：
+/// 浏览器当成两条，同一条 Cookie 在库里有两行（2026-12-24 拿真的 Chrome 159 核对过）
+pub fn write_doubled_jar(udd: &Path, master_key: &str, old: &[Obj], new: &[Obj]) {
+    write_rows(udd, master_key, &old.iter().map(|c| (c, 0)).chain(new.iter().map(|c| (c, 1))).collect::<Vec<_>>());
+}
+
+/// 每条后面的数是没有分区的 `has_cross_site_ancestor` 写几
+fn write_rows(udd: &Path, master_key: &str, cookies: &[(&Obj, i64)]) {
     let default_dir = udd.join("Default");
     std::fs::create_dir_all(&default_dir).expect("建 Default");
     let db_path = default_dir.join("Cookies");
@@ -799,7 +810,7 @@ pub fn write_sqlite_jar(udd: &Path, master_key: &str, cookies: &[Obj]) {
          );",
     );
     let now_cr = ((now() + CHROMIUM_EPOCH_DELTA_SECS) * 1_000_000.0).round() as i64;
-    for (idx, c) in cookies.iter().enumerate() {
+    for (idx, (c, whole)) in cookies.iter().enumerate() {
         let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
         let name = s("name");
         let domain = s("domain");
@@ -848,7 +859,7 @@ pub fn write_sqlite_jar(udd: &Path, master_key: &str, cookies: &[Obj]) {
                 pk.get("topLevelSite").and_then(Value::as_str).unwrap_or("").trim_end_matches('/').to_string(),
                 i64::from(pk.get("hasCrossSiteAncestor").and_then(Value::as_bool).unwrap_or(false)),
             ),
-            None => (String::new(), 0i64),
+            None => (String::new(), *whole), // 真的浏览器给没有分区的写的是 1
         };
         let enc = encrypt_v11_cookie(master_key, domain, value);
         let st = conn.prepare(

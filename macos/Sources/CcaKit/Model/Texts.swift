@@ -1278,7 +1278,7 @@ enum Texts {
 
     /// 自动同步（`browser.sync`）的开关和它的说明
     static let browserSyncTitle = "自动同步到云端"
-    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份。两台设备同时用过时，以建 Team 的设备为准。"
+    static let browserSyncHelp = "退出浏览器后自动存到云端，打开前换上别的设备存的新一份；还没登录过的账号，一开始就用云端的。两台设备同时用过时，以建 Team 的设备为准。"
 
     /// 「更多」里的「备份」只存在这台 Mac 上，和云端来回的是「立即同步」（cca 4.1.2 起，每台设备都有）；「存到云端」（建 Team 的设备）是在云端单独留一份
     static let browserBackupTitle = "在这台 Mac 上备份"

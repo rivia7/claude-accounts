@@ -586,7 +586,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     "backups": [{"id": "20261216-121459", "at_epoch": 1794100499, "size": 1014784, "files": 122, "auto": null}]}`
   - `kind`（新加的）：现在拿哪个浏览器打开它：`cca-chromium`（启用了独立浏览器的账号）| `system-chrome`（没启用的：这台 Mac 上的 Google Chrome，个数不限）；现在打不开（差哪一步看 `setup`）是 null。不认识的当 `cca-chromium`；旧版 cca 没有这一项。
   - `id`：这份资料的编号（16 个十六进制字符）：第一次经 cca 打开这个账号的浏览器时定下，改别名、恢复备份都不变，导入别的 Mac 导出的那一份时换成那一份的
-    （同一份资料搬到哪都是这个编号）。还没打开过是 null（`created_epoch`、`device` 也是）。`created_epoch` 是定下的时间（整秒），`device` 是在哪台设备上定下的（主机名）。
+    （同一份资料搬到哪都是这个编号）。还没打开过、也没从云端取下来过（4.4b）是 null（`created_epoch`、`device` 也是）。`created_epoch` 是定下的时间（整秒），`device` 是在哪台设备上定下的（主机名）。
   - `chip`：网站看到的芯片（`Apple M3` 这样），没定下的、用 Google Chrome 的（没有固定的）是 null；有 `config` 时照它的 `now`（机型、屏幕也有）。
   - `from`：这份资料是从别的 Mac 导入的时候是 `{"device": 导出的设备, "made_epoch": 导出的时间, "at_epoch": 导入的时间}`，没导入过是 null。
   - `used`：资料目录里有没有东西（打开过、导入过）：没有时「在这台 Mac 上备份」灰着（cca 也会说 `browser_empty`）。
@@ -598,7 +598,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   - `cloud`（新加的）：这个账号现在用得了云端备份的哪几样：`save`（存、取回都能：付费的套餐）| `load`（存不了新的，以前存的还取得回来：套餐到期了，或者换回免费版以前存过）| null（没有：免费版没有云端备份，或者没启用）。
     App 照它给「存到云端」「从云端恢复…」，null 时两样都不给。旧版 cca 没有这一项：照 `team_profile`，是 true 就当 `save`。
   - `sync`（4.1.1 起；`cloud` 不是 `save` 的是 null）：在这台 Mac 上用完自动和云端同步（docs/dev/browser.md「自动同步」）：`{"auto": true, "pending": true, "note": {"code": "newer", "why": "云端有别的设备存的新一份：…", "at_epoch": 1794041000}}`。
-    `auto`：开着没有（默认开着；退出浏览器后存到云端，打开前换上别的设备存的新一份），App 给一个开关，运行 `browser sync on|off`（4.4b）；`pending`：用过、还没存上去（浏览器开着，或者上次没存成）；`note`：上一次为什么没存，存上了、关着的、又用过了的是 null。
+    `auto`：开着没有（默认开着；退出浏览器后存到云端，打开前换上别的设备存的新一份，这台 Mac 上还没登录过的一开始就用云端的），App 给一个开关，运行 `browser sync on|off`（4.4b）；`pending`：用过、还没存上去（浏览器开着，或者上次没存成）；`note`：上一次为什么没存，存上了、关着的、又用过了的是 null。
     `code`：`newer`（浏览器开着的时候云端有了别的设备存的新一份，退出再打开就换上）| `behind`（别的设备存的为准：两台同时用过、那边是后用的，或者这里没登录、那边登录着；下次打开时换上）| `logged_out`（这里退出了登录，没有拿它换掉云端登录着的那一份）| `no_chrome`（登录状态还是 Google Chrome 存的：用独立浏览器打开一次就接着同步）| 4.1 的 `browser_*`（没连上、太大这些），
     `why` 是给人看的一句话，原样显示（不认识的 `code` 也一样）。后台存了、没存成都写进账号目录的 `browser.json`：App 看着它，变了就再读一次 `state`。
   - `owner`（4.1.2 起）：这台 Mac 给它在云端单独留一份、一键备份它（不是 Team 给的，或者给它的 Team 是这台建的）；`false` 的是别人建的 Team 给的（这台是成员，给了管理员身份的也是）：
@@ -1491,7 +1491,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 - `browser kernel auto on|off KEY`（新加的，2.2 的 `kernel` 不是 null 才给）：这个账号的浏览器跟不跟着自动更新内核。`off` 停在它上次打开时用的那一版，不再换；`on` 下次打开时用这台 Mac 上最新的那一版。只管这台 Mac，不交互、不联网、不用同意；做完 `result` 的 `browser_kernel`（带 `tool`、`key`）。
   用 Google Chrome 的：`browser_config_none`。新内核在后台怎么查、怎么装见 8 的「账号浏览器的内核」。
 - `browser backup KEY`：把资料目录（缓存不算）复制一份进账号目录的 `browser-backups/`，每个账号留 `keep` 份。只存在这台 Mac 上，云端没有（往云端存的是 `browser sync now`、`browser push`）。不交互、不联网、不用同意。做完 `result` 的 `browser_backup`（带 `tool`、`key`），
-  `message` 是给人看的那句话，App 原样显示、再读一次 `state`。资料目录是空的（还没打开过）：`fail` 的 `browser_empty`。
+  `message` 是给人看的那句话，App 原样显示、再读一次 `state`。资料目录是空的（还没打开过、也没从云端取下来过）：`fail` 的 `browser_empty`。
 - `browser restore KEY [编号]`：用一份备份（`backups[].id`；不写是最新的那份）换掉现在的资料，现在的先自动备份一份。要同意（4.2 的 `browser_restore`，范围是账号和那一份备份）：
   App 弹窗问，同意了带着 `CCA_GRANT` 重跑。做完 `result` 的 `browser_restore`。没有这份备份：`fail` 的 `browser_none`。
 - `browser export KEY 文件 [--force]`：把登录状态（Cookie）、Local Storage 和书签导出成用口令加密的文件（PBKDF2 + AES-256-GCM），
@@ -1507,6 +1507,8 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 - `browser push [KEY]` / `browser pull [KEY] [版本]`（2.2 的 `cloud`：`save` 两样都给，`load` 只给 `pull`）：已加入启用了 `browser_service` 的 Team 且在 `browser_profiles` 配额槽位内的账号，用 Team 按账号授权隔离下发的 256-bit `browser_keys` 做端到端 `AES-256-GCM` 零知识加密同步/恢复（同 Team 内导出 `.ccab` 也默认免口令，加 `--passphrase` 才问口令）。`pull` 先问同意（4.2 的 `browser_pull`），现在的资料先留一份 `auto` 为 `pull` 的本机备份；做完 `result` 的 `browser_push`、`browser_pull`。超出免费版配额（`≤ 2 个免费 Team × ≤ 3 个独立 Profile`）：`browser_quota`；本机未获授该账号的 Team 密钥：`browser_team_key`；未激活云服务、免费版（没有云端备份）、套餐到期了还要存新的：`browser_no_cloud`（`message` 说怎么办）。以前存过的，换回免费版、到期以后照样取得回来。4.1.2 起 Team 给的账号只有建 Team 的设备 `push`（在云端单独留一份）：别的设备是 `team_owner`（它们只同步，2.2 的 `browser.owner` 是 false）。
 - `browser sync on|off KEY`（4.1.1 起，2.2 的 `sync` 不是 null 才给）：这个账号的浏览器在这台 Mac 上自动和云端同步没有。只改这台 Mac 上的记录，不交互、不联网、不用同意；做完 `result` 的 `browser_sync`（带 `tool`、`key`），存不了云端的是 `browser_no_cloud`。
   `cca browser sync on|off --all`（没有工具的前缀，要 `hello.browser_sync`）：三种工具存得了云端的账号一起开、一起关，`result` 的 `browser_sync` 不带 `tool`、`key`。同步本身在后台做（`web`、`login` 这些打开浏览器以前换上新的一份，退出以后存上去），没有事件，看 2.2 的 `sync`。打开以前没问到云端、有新的一份却没换上时照样打开（用的还是这台 Mac 上的），`web` 的 `result` 的 `message` 最后说一句为什么（4.1.12 起，App 原样显示）。
+  这台 Mac 上还没登录过的账号，浏览器的资料一开始就用云端的（4.1.17 起）：后台先取下来（没有事件，2.2 的 `browser` 跟着变），`web`、`login` 打开以前还没有的当场取。没取到的第一次不打开：退出码非 0，`fail` 是 `browser_cloud`，`message` 说为什么、再试一次会怎样；再来一次还是不行就照样打开，`result` 的 `message` 最后说打开是没登录的。
+  `web` 没打开时最后一条 `fail` 总是具体的原因（4.1.17 起；以前后面还跟着一条笼统的 `open_failed`，App 显示的就是它）。
 - `cca browser backup --all`（4.1.1 起，没有工具的前缀，要 `hello.browser_sync`）：三种工具这台管的（4.1.2 起：`browser.owner` 不是 false 的）、用过浏览器的账号一个个来：开着自动同步的先换上云端的新一份（和打开以前一样），再在这台 Mac 上备份一份、在云端单独留一份；关着自动同步的、用 Google Chrome 的只在这台 Mac 上备份；浏览器开着的跳过。
   不用同意，要跑完（见 1）。做完 `result` 的 `browser_backup_all`，`message` 说备份了几个、几个在云端也有了、几个开着；有的没备份成是 `fail` 的 `browser_backup_part`（别的照样做完了）。做完再读一次 `state`。
 - `cca [codex|agy] browser sync now [KEY]`、`cca browser sync now --all`（4.1.2 起，要 `hello.browser_sync_now`）：账号的「立即同步」、「全部同步」，每台设备都能做：存得了云端、开着自动同步的账号现在就和云端同步一遍——先换上别的设备存的新一份（和打开以前一样），

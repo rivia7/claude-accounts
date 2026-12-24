@@ -9,7 +9,7 @@
 
 use super::super::dock::home_swapped;
 use super::super::secrets::{keyfile_del, keyfile_read, keyfile_store, keyfile_write, ks_del, ks_read, ks_write};
-use crate::core::base::RO;
+use crate::core::base::{Lock, RO};
 use crate::dict;
 use crate::py::fail::{die, R};
 use crate::py::fs::{self, makedirs_mode};
@@ -19,6 +19,7 @@ use crate::py::time::time;
 use crate::py::url::urlsplit;
 use crate::py::{base64, path, rand};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::num::NonZeroU32;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -31,11 +32,18 @@ const WEBKIT_EPOCH_DELTA_SECONDS: f64 = 11_644_473_600.0;
 const CHROME_AES_IV: [u8; 16] = [b' '; 16];
 const HOST_HASH_LEN: usize = 32;
 
+/// 没有分区的 Cookie，浏览器在 `has_cross_site_ancestor` 里写的是 1（2026-12-24 拿真的 Chrome、CCA-Chromium 159 试的）。它换掉、删掉一条时连这
+/// 一列一起比，写成 0 的那一行它动不了：网站换了新的，旧的还在，再打开一次它清理重复的，删掉的反而是新的那一行，从此又是旧的；网站删掉的
+/// （退出了登录）下次又回来。4.1.16 及以前离线写的都是 0：打开以前就地改对（[`rekey_cookies_db_with_pw`]）
+const NO_PARTITION: i64 = 1;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RekeyStats {
     pub kept: usize,
     pub rekeyed: usize,
     pub opaque: usize,
+    /// 以前离线写错了 [`NO_PARTITION`] 的几行：改对了，或者浏览器后来又写过同一条、去掉了旧的
+    pub mended: usize,
 }
 
 // ============================================================================
@@ -373,8 +381,18 @@ pub fn derive_os_crypt_password(master_key: &str) -> String {
     base64::urlsafe_b64encode(tag.as_ref()).trim_end_matches('=').to_string()
 }
 
+/// 拿着 `Lock` 调：主密钥没有就建一把
 pub fn active_os_crypt_password() -> R<String> {
     Ok(derive_os_crypt_password(&get_or_create_master_key()?))
+}
+
+/// 同上，没拿着 `Lock` 的地方用：要建的时候自己拿。两条命令同时各建一把，后写进去的换掉前面的，前一条命令用它加密的 Cookie 就再也读不出来
+pub fn os_crypt_password() -> R<String> {
+    if let Some(master) = try_get_master_key()? {
+        return Ok(derive_os_crypt_password(&master));
+    }
+    let _lock = Lock::acquire()?;
+    active_os_crypt_password()
 }
 
 /// 在 `<acc_dir>/chrome/`（受 `CCA_DIR_PRIVATE` 保护，且不会提前建出空的 `browser-backups` 目录）下写一次性 `0600` 的 `.oscrypt-<rand>.key`：
@@ -962,7 +980,7 @@ pub fn extract_cookies_with_pw(profile_dir: &str, os_crypt_pw: Option<&str>) -> 
 
     let sql = format!(
         "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, has_expires, \
-         {sel_ss}, {sel_pri}, {sel_sch}, {sel_prt}, {sel_top}, {sel_anc} FROM cookies"
+         {sel_ss}, {sel_pri}, {sel_sch}, {sel_prt}, {sel_top}, {sel_anc} FROM cookies ORDER BY rowid"
     );
     let stmt = db.prepare(&sql)?;
     let now_ts = time();
@@ -1044,7 +1062,35 @@ pub fn extract_cookies_with_pw(profile_dir: &str, os_crypt_pw: Option<&str>) -> 
         }
         out.push(item);
     }
-    Ok((out, opaque_count))
+    Ok((newest(out), opaque_count))
+}
+
+/// 在哪个分区：（上层的网站，`hasCrossSiteAncestor`）；没有分区的网站是空的，写得不对的是 None。以前的 Chrome 给的 `partitionKey` 只是那个网站，不是字典
+fn partition(c: &Dict) -> Option<(String, bool)> {
+    let Some(p) = c.get("partitionKey").filter(|v| !v.is_none()) else { return Some((String::new(), false)) };
+    let (site, cross) = match p.as_dict() {
+        Some(d) => (d.str("topLevelSite")?.to_string(), d.truthy("hasCrossSiteAncestor")),
+        None => (p.as_str()?.to_string(), false),
+    };
+    let site = site.trim().trim_end_matches('/').to_string();
+    (!site.is_empty()).then_some((site, cross))
+}
+
+/// 放在哪：域名、名字、路径、分区。浏览器里同一处只有一条
+pub fn spot(c: &Dict) -> (String, String, String, String, bool) {
+    let s = |k: &str| c.str(k).map(|v| v.trim().to_string()).unwrap_or_default();
+    let at = s("path");
+    let (top, cross) = partition(c).unwrap_or_default();
+    (s("domain"), s("name"), if at.is_empty() { "/".into() } else { at }, top, cross)
+}
+
+/// 同一处的只留最后一份。4.1.16 及以前离线写过的库（[`NO_PARTITION`]）、照它存的备份里，网站换过的 Cookie 有旧的、新的两份，后写的在后面
+pub fn newest(mut all: Vec<Dict>) -> Vec<Dict> {
+    let mut seen = HashSet::new();
+    all.reverse();
+    all.retain(|c| seen.insert(spot(c)));
+    all.reverse();
+    all
 }
 
 /// 库里有没有还没过期的、合 `want`（网站、名字）的 Cookie：只看名字，不解密、不碰钥匙串
@@ -1071,7 +1117,8 @@ pub fn extract_cookies(profile_dir: &str) -> R<(Vec<Dict>, usize)> {
     extract_cookies_with_pw(profile_dir, pw.as_deref())
 }
 
-/// 原地把没加密的、用旧的 `"peanuts"` 加密的 Cookie 换成当前钥匙串主密钥派生的 `v11` 密文；别的钥匙加密的（opaque）不动
+/// 原地把没加密的、用旧的 `"peanuts"` 加密的 Cookie 换成当前钥匙串主密钥派生的 `v11` 密文；别的钥匙加密的（opaque）不动。以前离线写错了
+/// [`NO_PARTITION`] 的一起改对：浏览器后来又写过同一条的，留后写的那一行
 pub fn rekey_cookies_db_with_pw(profile_dir: &str, os_crypt_pw: &str) -> R<RekeyStats> {
     let mut stats = RekeyStats::default();
     let Some(db_path) = resolve_cookies_db_path(profile_dir, false)? else {
@@ -1087,31 +1134,44 @@ pub fn rekey_cookies_db_with_pw(profile_dir: &str, os_crypt_pw: &str) -> R<Rekey
     }
     let use_host_hash = read_meta_version(&db) >= 24;
     let mut updates: Vec<(i64, Vec<u8>)> = Vec::new();
+    // 没有分区、读得出来的：放在哪 → 那几行（行号，是不是写错了的），照写的先后
+    let mut loose: HashMap<(String, String, String), Vec<(i64, bool)>> = HashMap::new();
     {
-        let stmt = db.prepare("SELECT rowid, host_key, value, encrypted_value FROM cookies")?;
+        let split = ["name", "path", "top_frame_site_key", "has_cross_site_ancestor"].iter().all(|c| cols.iter().any(|x| x == *c));
+        let more = if split { "name, path, top_frame_site_key, has_cross_site_ancestor" } else { "'', '', '-', 1" };
+        let stmt = db.prepare(&format!("SELECT rowid, host_key, value, encrypted_value, {more} FROM cookies ORDER BY rowid"))?;
         while stmt.step()? {
             let (rid, host_key, plain, enc) = (stmt.col_i64(0), stmt.col_str(1), stmt.col_str(2), stmt.col_blob(3));
-            if host_key.is_empty() || (enc.is_empty() && plain.is_empty()) {
+            if host_key.is_empty() {
                 continue;
             }
-            let pt = if enc.is_empty() {
-                Some(plain)
+            if enc.is_empty() && plain.is_empty() {
+                // 空的值没加密过：没有要换的
             } else if enc.starts_with(b"v11") && decrypt_cookie_value(&enc, &host_key, Some(os_crypt_pw), false).is_some() {
                 stats.kept += 1;
-                continue;
             } else {
-                decrypt_cookie_value(&enc, &host_key, Some(os_crypt_pw), true)
-            };
-            match pt {
-                Some(pt) => {
-                    updates.push((rid, encrypt_cookie_value(&pt, &host_key, use_host_hash, os_crypt_pw, b"v11")));
-                    stats.rekeyed += 1;
-                }
-                None => stats.opaque += 1,
+                let pt = if enc.is_empty() { Some(plain) } else { decrypt_cookie_value(&enc, &host_key, Some(os_crypt_pw), true) };
+                let Some(pt) = pt else {
+                    stats.opaque += 1;
+                    continue;
+                };
+                updates.push((rid, encrypt_cookie_value(&pt, &host_key, use_host_hash, os_crypt_pw, b"v11")));
+                stats.rekeyed += 1;
+            }
+            if stmt.col_str(6).is_empty() {
+                let at = (host_key, stmt.col_str(4), stmt.col_str(5));
+                loose.entry(at).or_default().push((rid, stmt.col_i64(7) != NO_PARTITION));
             }
         }
     }
-    if updates.is_empty() {
+    let (mut wrong, mut old) = (Vec::new(), Vec::new());
+    for rows in loose.values().filter(|r| r.iter().any(|(_, bad)| *bad)) {
+        let (last, before) = rows.split_last().expect("有写错了的那一行");
+        old.extend(before.iter().map(|r| r.0));
+        wrong.extend(last.1.then_some(last.0));
+    }
+    stats.mended = wrong.len() + old.len();
+    if updates.is_empty() && stats.mended == 0 {
         return Ok(stats);
     }
     db.exec("BEGIN IMMEDIATE TRANSACTION")?;
@@ -1121,6 +1181,18 @@ pub fn rekey_cookies_db_with_pw(profile_dir: &str, os_crypt_pw: &str) -> R<Rekey
             upd.bind_bytes(1, blob)?;
             upd.bind_i64(2, *rid)?;
             upd.step()?;
+        }
+        for rid in &old {
+            let del = db.prepare("DELETE FROM cookies WHERE rowid = ?1")?;
+            del.bind_i64(1, *rid)?;
+            del.step()?;
+        }
+        for rid in &wrong {
+            // 撞上一行读不懂的：先这样，读不懂的那一行另外处理（`switch.rs`），下次再改
+            let fix = db.prepare("UPDATE OR IGNORE cookies SET has_cross_site_ancestor = ?1 WHERE rowid = ?2")?;
+            fix.bind_i64(1, NO_PARTITION)?;
+            fix.bind_i64(2, *rid)?;
+            fix.step()?;
         }
         Ok(())
     })();
@@ -1189,24 +1261,8 @@ fn validate_cookie_for_inject(c: &Dict) -> Option<ValidatedCookie> {
         return None;
     }
 
-    let mut top_frame_site_key = String::new();
-    let mut has_cross_site_ancestor = 0i64;
-    if let Some(pk) = c.get("partitionKey").filter(|v| !v.is_none()) {
-        if let Some(pk_d) = pk.as_dict() {
-            let site = pk_d.str("topLevelSite")?.trim().trim_end_matches('/').to_string();
-            if site.is_empty() {
-                return None;
-            }
-            top_frame_site_key = site;
-            has_cross_site_ancestor = i64::from(pk_d.truthy("hasCrossSiteAncestor"));
-        } else {
-            let site = pk.as_str()?.trim().trim_end_matches('/').to_string();
-            if site.is_empty() {
-                return None;
-            }
-            top_frame_site_key = site;
-        }
-    }
+    let (top_frame_site_key, cross) = partition(c)?;
+    let has_cross_site_ancestor = if top_frame_site_key.is_empty() { NO_PARTITION } else { i64::from(cross) };
 
     let is_httponly = c.truthy("httpOnly") || c.truthy("httponly");
     let session = c.truthy("session");
@@ -1233,7 +1289,7 @@ fn validate_cookie_for_inject(c: &Dict) -> Option<ValidatedCookie> {
 }
 
 /// 离线把 Cookie 列表用当前钥匙串主密钥（`v11` + 32 字节 `SHA256(host_key)`）写进 `<profile_dir>/Default/Cookies`：
-/// 返回 `(成功写入条数, 被拒绝的不合规条数)`
+/// 返回 `(写进去几条, 被拒绝的不合规条数)`；同一处的有几份，只写最后一份、算一条
 pub fn inject_cookies_with_pw(profile_dir: &str, cookies: &[Dict], os_crypt_pw: &str) -> R<(usize, usize)> {
     let mut valid = Vec::with_capacity(cookies.len());
     let mut refused = 0usize;
@@ -1255,7 +1311,7 @@ pub fn inject_cookies_with_pw(profile_dir: &str, cookies: &[Dict], os_crypt_pw: 
     let use_host_hash = read_meta_version(&db) >= 24;
     let now_ts = time();
     let now_us = unix_to_webkit_us(now_ts);
-    let mut written = 0usize;
+    let mut written = HashSet::new();
 
     db.exec("BEGIN IMMEDIATE TRANSACTION")?;
     let tx_res = (|| -> R<()> {
@@ -1268,7 +1324,7 @@ pub fn inject_cookies_with_pw(profile_dir: &str, cookies: &[Dict], os_crypt_pw: 
             {
                 let del = db.prepare(
                     "DELETE FROM cookies WHERE host_key = ?1 AND top_frame_site_key = ?2 \
-                     AND has_cross_site_ancestor = ?3 AND name = ?4 AND path = ?5",
+                     AND (top_frame_site_key = '' OR has_cross_site_ancestor = ?3) AND name = ?4 AND path = ?5",
                 )?;
                 del.bind_str(1, &vc.host_key)?;
                 del.bind_str(2, &vc.top_frame_site_key)?;
@@ -1302,7 +1358,7 @@ pub fn inject_cookies_with_pw(profile_dir: &str, cookies: &[Dict], os_crypt_pw: 
             ins.bind_i64(15, now_us)?;
             ins.bind_i64(16, vc.has_cross_site_ancestor)?;
             ins.step()?;
-            written += 1;
+            written.insert((&vc.host_key, &vc.top_frame_site_key, vc.has_cross_site_ancestor, &vc.name, &vc.path));
         }
         Ok(())
     })();
@@ -1314,12 +1370,7 @@ pub fn inject_cookies_with_pw(profile_dir: &str, cookies: &[Dict], os_crypt_pw: 
         }
     }
     let _ = fs::chmod(&db_path, 0o600);
-    Ok((written, refused))
-}
-
-pub fn inject_cookies(profile_dir: &str, cookies: &[Dict]) -> R<(usize, usize)> {
-    let pw = active_os_crypt_password()?;
-    inject_cookies_with_pw(profile_dir, cookies, &pw)
+    Ok((written.len(), refused))
 }
 
 #[cfg(test)]
@@ -1442,6 +1493,129 @@ mod tests {
         assert_eq!(rekey_cookies_db_with_pw(&prof2, &pw_b).unwrap().opaque, 1, "别的钥匙加密的只数，不动");
         assert_eq!(extract_cookies_with_pw(&prof2, Some(&pw_a)).unwrap().0.len(), 1);
 
+        let _ = tmp.cleanup();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn jar_at(prof: &str) -> sqlite::Db {
+        sqlite::Db::open(&resolve_cookies_db_path(prof, false).unwrap().unwrap(), true).unwrap()
+    }
+
+    /// 真的浏览器怎么动库里的一条（2026-12-24 拿 Chrome、CCA-Chromium 159 试的）：照唯一索引的那七列删掉原来的，再写一行新的。value 是 None 就是
+    /// 网站删掉了它
+    #[cfg(target_os = "macos")]
+    fn browser_sets(prof: &str, name: &str, value: Option<&str>, pw: &str) {
+        let db = jar_at(prof);
+        db.exec(&format!(
+            "DELETE FROM cookies WHERE host_key='.example.com' AND top_frame_site_key='' AND has_cross_site_ancestor=1 \
+             AND name='{name}' AND path='/' AND source_scheme=2 AND source_port=443"
+        ))
+        .unwrap();
+        let Some(value) = value else { return };
+        let ins = db
+            .prepare(&format!(
+                "INSERT INTO cookies SELECT creation_utc + 9, '.example.com', '', '{name}', '', ?1, '/', expires_utc, 1, 1, \
+                 last_access_utc, 1, 1, 1, 1, 2, 443, last_update_utc, 0, 1 FROM cookies LIMIT 1"
+            ))
+            .unwrap();
+        ins.bind_bytes(1, &encrypt_cookie_value(value, ".example.com", true, pw, b"v11")).unwrap();
+        ins.step().unwrap();
+    }
+
+    /// 库里的几行：名字、`has_cross_site_ancestor`，照写的先后
+    #[cfg(target_os = "macos")]
+    fn rows(prof: &str) -> Vec<String> {
+        let db = jar_at(prof);
+        let st = db.prepare("SELECT name || has_cross_site_ancestor FROM cookies ORDER BY rowid").unwrap();
+        let mut out = Vec::new();
+        while st.step().unwrap() {
+            out.push(st.col_str(0));
+        }
+        out
+    }
+
+    /// 读出来的：名字=值，照名字排
+    #[cfg(target_os = "macos")]
+    fn held(prof: &str, pw: &str) -> Vec<String> {
+        let (got, opaque) = extract_cookies_with_pw(prof, Some(pw)).unwrap();
+        assert_eq!(opaque, 0);
+        let mut all: Vec<String> = got.iter().map(|c| format!("{}={}", c.at("name").py_str(), c.at("value").py_str())).collect();
+        all.sort();
+        all
+    }
+
+    #[cfg(target_os = "macos")]
+    fn three(pw: &str, prof: &str) {
+        let c = |name: &str| {
+            dict! {
+                "name" => name, "value" => "old", "domain" => ".example.com", "path" => "/", "expires" => time() + 86400.0,
+                "secure" => true, "httpOnly" => true, "sameSite" => "Lax", "sourceScheme" => "Secure", "sourcePort" => 443,
+            }
+        };
+        let part = c("part");
+        part.set("partitionKey", dict! { "topLevelSite" => "https://top.example.com", "hasCrossSiteAncestor" => false });
+        assert_eq!(inject_cookies_with_pw(prof, &[c("kept"), c("changed"), c("gone"), part], pw).unwrap(), (4, 0));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_browser_can_replace_and_delete_what_was_written() {
+        let tmp = TemporaryDirectory::new("cca-cookies-own-", &crate::py::fs::gettempdir()).unwrap();
+        let (prof, pw) = (path::join(&tmp.name, "p"), derive_os_crypt_password("k"));
+        three(&pw, &prof);
+        assert_eq!(rows(&prof), ["kept1", "changed1", "gone1", "part0"], "没有分区的写 1，分区的照它自己的");
+        browser_sets(&prof, "changed", Some("new"), &pw);
+        browser_sets(&prof, "gone", None, &pw);
+        assert_eq!(rows(&prof), ["kept1", "part0", "changed1"], "旧的没有留下");
+        assert_eq!(held(&prof, &pw), ["changed=new", "kept=old", "part=old"]);
+        let _ = tmp.cleanup();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn what_older_versions_wrote_is_put_right() {
+        let tmp = TemporaryDirectory::new("cca-cookies-old-", &crate::py::fs::gettempdir()).unwrap();
+        let (prof, pw) = (path::join(&tmp.name, "p"), derive_os_crypt_password("k"));
+        three(&pw, &prof);
+        jar_at(&prof).exec("UPDATE cookies SET has_cross_site_ancestor = 0").unwrap(); // 4.1.16 及以前写的样子
+        browser_sets(&prof, "changed", Some("new"), &pw);
+        assert_eq!(rows(&prof), ["kept0", "changed0", "gone0", "part0", "changed1"], "它换不掉旧的，两行都在");
+        assert_eq!(held(&prof, &pw), ["changed=new", "gone=old", "kept=old", "part=old"], "只读出新的那一条");
+
+        let st = rekey_cookies_db_with_pw(&prof, &pw).unwrap();
+        assert_eq!((st.kept, st.rekeyed, st.opaque, st.mended), (5, 0, 0, 3), "旧的 changed 去掉，kept、gone 改对");
+        assert_eq!(rows(&prof), ["kept1", "gone1", "part0", "changed1"]);
+        assert_eq!(rekey_cookies_db_with_pw(&prof, &pw).unwrap().mended, 0, "改过一次就好了");
+        browser_sets(&prof, "gone", None, &pw);
+        assert_eq!(held(&prof, &pw), ["changed=new", "kept=old", "part=old"], "从此网站删得掉");
+
+        // 新的那一行是别的钥匙加密的：读得懂的先留着，不拿它换掉、也不删
+        let other = path::join(&tmp.name, "other");
+        three(&pw, &other);
+        jar_at(&other).exec("UPDATE cookies SET has_cross_site_ancestor = 0").unwrap();
+        browser_sets(&other, "changed", Some("theirs"), &derive_os_crypt_password("another"));
+        let st = rekey_cookies_db_with_pw(&other, &pw).unwrap();
+        assert_eq!((st.opaque, rows(&other)), (1, ["kept1", "changed0", "gone1", "part0", "changed1"].map(String::from).to_vec()));
+        let _ = tmp.cleanup();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_cookie_listed_twice_is_written_once() {
+        let tmp = TemporaryDirectory::new("cca-cookies-twice-", &crate::py::fs::gettempdir()).unwrap();
+        let (prof, pw) = (path::join(&tmp.name, "p"), derive_os_crypt_password("k"));
+        // 4.1.16 及以前存的备份：网站换过的旧的、新的都在，新的在后面；来源、端口不一样的也是同一条
+        let c = |value: &str, port: i64| {
+            dict! {
+                "name" => "sid", "value" => value, "domain" => ".example.com", "path" => "/", "expires" => time() + 86400.0,
+                "secure" => true, "sourcePort" => port,
+            }
+        };
+        let twice = vec![c("old", 443), c("newer", 8443), c("newest", 443)];
+        assert_eq!(inject_cookies_with_pw(&prof, &twice, &pw).unwrap(), (1, 0), "写进去的就是一条");
+        assert_eq!(held(&prof, &pw), ["sid=newest"]);
+        let left = newest(twice);
+        assert_eq!(left.iter().map(|c| c.at("value").py_str()).collect::<Vec<_>>(), ["newest"]);
         let _ = tmp.cleanup();
     }
 

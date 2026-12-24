@@ -748,9 +748,11 @@ fn import_stops_when_chrome_does_not_keep_the_cookies(t: &mut Ctx) {
     fill(&live_b, "b");
     chromefake::write_jar(&live_b, &b.legacy_key, &[cookie("old", "old-b", ".example.com", -1.0)]);
     let before = fsx::read(live_b.join("Default/Cookies"));
-    for (mode, said) in
-        [("nowrite", "没把 Cookie 写进磁盘"), ("lose-one", "只读回 3 条 Cookie（写进去的是 4 条）"), ("crash", "不是正常退出的")]
-    {
+    for (mode, said) in [
+        ("nowrite", "没把 Cookie 写进磁盘"),
+        ("lose-one", "写进去 4 条 Cookie，核对时 Chrome 只读回 3 条：没换上"),
+        ("crash", "不是正常退出的"),
+    ] {
         fsx::write(b.sb.home.join("fake-chrome-mode"), format!("{mode}\n"));
         let r = b.run(&["import", &b.bob, &f], PASS);
         assert!(refused(&r, "browser_chrome").contains(said), "{mode}：{r:?}");

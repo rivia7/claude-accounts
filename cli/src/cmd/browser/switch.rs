@@ -8,6 +8,7 @@
 //! 现在的，最后一步改名换上。断在哪里都还有完整的一份，再打开一次会接着搬。没搬成的第一次先不打开、说清楚为什么；再来一次还不行才照样打开
 //! （要重新登录，原来的在备份里）。
 
+use super::cookies::spot;
 use super::kernel::{self, ActiveBrowser, KernelKind};
 use super::{
     cdp, cookies, copy_cookie_db_to_work, last_kernel, last_kernel_version, make_backup, read_cookies, tidy, Work, KERNEL_STATE,
@@ -117,11 +118,7 @@ fn enter(key: &str, live: &str, pw: &str) -> R<Moved> {
     }
     let all = both(mine.into_iter().filter(lasting).collect(), theirs);
     let udd = work.at("new");
-    let (n, odd) = cookies::inject_cookies_with_pw(&udd, &all, pw)?;
-    let gone = lost(&all, &cookies::extract_cookies_with_pw(&udd, Some(pw))?.0);
-    if gone > odd {
-        return die(format!("核对时少了 {} 条 Cookie（写进去的是 {n} 条）", gone - odd));
-    }
+    let (n, odd) = bake_offline(&udd, &all, pw)?;
     place(key, &udd, &jar)?;
     Ok(Some(Carried { n, odd, own }))
 }
@@ -163,6 +160,17 @@ fn leave(key: &str, live: &str, chrome: &ActiveBrowser) -> R<Moved> {
     Ok(Some(Carried { n, odd, own: false }))
 }
 
+/// 离线把 Cookie 写进 udd 的 `Default/Cookies`（CCA-Chromium 用的，拿 pw 加密），再读一遍核对。返回（写进去几条，不合规矩没收的几条）；
+/// 少了哪一条、哪一条读不出来都算没写成，是 `Fail::Die(为什么)`，这里不往 stdout 说
+pub(super) fn bake_offline(udd: &str, jar: &[Dict], pw: &str) -> R<(usize, usize)> {
+    let (n, odd) = cookies::inject_cookies_with_pw(udd, jar, pw)?;
+    let gone = lost(jar, &cookies::extract_cookies_with_pw(udd, Some(pw))?.0);
+    if gone > odd {
+        return die(format!("写进去 {n} 条 Cookie，核对时少了 {} 条", gone - odd));
+    }
+    Ok((n, odd))
+}
+
 /// 用本机的 Chrome 把 Cookie 写进 udd 的 `Default/Cookies`（它用自己的钥匙串加密），再起一遍读回来核对。返回（写进去几条，它不收的几条）：
 /// 没有到期日的也交给它，可它重开一次就丢掉，所以不算数。没写成是 `Fail::Die(为什么)`，这里不往 stdout 说
 pub(super) fn bake(chrome: &str, work: &Work, udd: &str, jar: &[Dict]) -> R<(usize, usize)> {
@@ -190,7 +198,7 @@ pub(super) fn bake(chrome: &str, work: &Work, udd: &str, jar: &[Dict]) -> R<(usi
         let gone = lost(&held, &read_cookies(chrome, &check, &log)?.1);
         if gone > 0 {
             let (n, set) = (held.len() - gone, held.len());
-            return die(format!("核对时 Chrome 只读回 {n} 条 Cookie（写进去的是 {set} 条）：没换上"));
+            return die(format!("写进去 {set} 条 Cookie，核对时 Chrome 只读回 {n} 条"));
         }
     }
     Ok((held.len(), refused))
@@ -239,15 +247,6 @@ fn work_for(key: &str) -> R<Work> {
 /// 有到期日的：没有的浏览器重开一次就丢掉
 fn lasting(c: &Dict) -> bool {
     c.get("expires").and_then(|e| e.as_num()).is_some_and(|e| e > 0.0)
-}
-
-/// 放在哪：域名、名字、路径、分区。同一处只有一条
-fn spot(c: &Dict) -> (String, String, String, String, bool) {
-    let s = |d: &Dict, k: &str| d.str(k).map(|v| v.to_string()).unwrap_or_default();
-    let part = c.dict("partitionKey").unwrap_or_default();
-    let at = s(c, "path");
-    let at = if at.is_empty() { "/".to_string() } else { at };
-    (s(c, "domain"), s(c, "name"), at, s(&part, "topLevelSite"), part.truthy("hasCrossSiteAncestor"))
 }
 
 /// 两边读出来的合在一起，同一处的照前一份
@@ -307,6 +306,40 @@ mod tests {
         assert_eq!(lost(&want[..1], &[c("a", "1", now + 9.0)]), 0, "浏览器把到期日改短了的还是它");
         let bare = dict! { "name" => "a", "value" => "1", "domain" => ".example.com", "expires" => now + 60.0 };
         assert_eq!(lost(&[bare], &want), 0, "没写路径的是 /");
+        // 以前的 Chrome 给的分区只是上层的网站
+        let old = c("a", "1", now + 60.0);
+        old.set("partitionKey", "https://top.example.com/");
+        assert_eq!(lost(std::slice::from_ref(&old), &want), 1, "上层网站一样，中间隔着别的网站的是另一条");
+        want[4].set("partitionKey", dict! { "topLevelSite" => "https://top.example.com", "hasCrossSiteAncestor" => false });
+        assert_eq!(lost(&[old], &want), 0);
+    }
+
+    /// 数目照 2026-12-24 报上来的那一次（63 条，核对时读回 60 条）：3 条是网站换过的，旧的也在
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_backup_with_old_duplicates_goes_in() {
+        use crate::py::shutil::TemporaryDirectory;
+        let tmp = TemporaryDirectory::new("cca-bake-", &crate::py::fs::gettempdir()).unwrap();
+        let pw = cookies::derive_os_crypt_password("k");
+        let day = time() + 86400.0;
+        let mut jar: Vec<Dict> = (0..60).map(|i| c(&format!("c{i}"), "v", day)).collect();
+        jar.extend((0..3).map(|i| c(&format!("c{i}"), "renewed", day)));
+        let udd = path::join(&tmp.name, "a");
+        assert_eq!(bake_offline(&udd, &cookies::newest(jar), &pw).unwrap(), (60, 0));
+        let (got, _) = cookies::extract_cookies_with_pw(&udd, Some(&pw)).unwrap();
+        assert_eq!(got.iter().filter(|c| c.at("value").py_str() == "renewed").count(), 3, "留的是网站换过的那几条");
+
+        // 分区写成一个网站的（以前的 Chrome 导出的）：写进去、读回来对得上
+        let split = c("split", "1", day);
+        split.set("partitionKey", "https://top.example.com");
+        let split = [split, c("split", "2", day)];
+        assert_eq!(bake_offline(&path::join(&tmp.name, "c"), &split, &pw).unwrap(), (2, 0));
+
+        // 不合规矩的只数，不算少了；真少了的才停下
+        let odd = c("odd", "v", day);
+        odd.set("sameSite", "None");
+        assert_eq!(bake_offline(&path::join(&tmp.name, "b"), &[c("a", "1", day), odd], &pw).unwrap(), (1, 1));
+        let _ = tmp.cleanup();
     }
 
     #[test]

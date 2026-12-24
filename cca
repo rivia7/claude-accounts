@@ -3277,8 +3277,15 @@ ensure_login() {
 			return 1
 		fi
 		confirm "退出 ${e}，改用 ${ACC_EMAIL} 登录？" y || return 1
+		login_use_ios || login_remote || login_browser || return 1
 		tool wipe
 	done
+}
+login_browser() {   # 在这台 Mac 上登录以前要备好的：账号专属的浏览器装好了、它的时区和语言对得上出口、这台上还没登录过它的先取云端的那一份。没备好返回 1
+	# （为什么说过了）。要退出现在的登录的（cca login、登错了账号）先调它：备不好就停在退出以前，原来的登录还在
+	[ "${LOGIN_BROWSER:-}" != "$TOOL:$ACC_KEY" ] || return 0   # 刚备好过
+	ensure_browser "登录要用账号专属的浏览器" && exit_match browser && browser_before_login || return 1
+	LOGIN_BROWSER="$TOOL:$ACC_KEY"
 }
 claude_login() {
 	local -a em=()
@@ -3291,7 +3298,7 @@ claude_login() {
 		return
 	fi
 	if ! login_remote; then
-		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
+		login_browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开登录页${ACC_EMAIL:+（已预填 ${ACC_EMAIL}）}，登录完成后会自动继续"
 	fi
 	py login-plan-forget "$ACC_KEY" || :   # 上次查用量时记下的“Claude Code 登录时的套餐”作废：登录后它按现在的套餐重新记
@@ -3331,7 +3338,7 @@ agy_login() {
 	fi
 	if login_remote; then mode=remote
 	else
-		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
+		login_browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 Google 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录后把页面上的授权码粘贴到这里"
 	fi
 	# 走到这里是 cca 读不出现在登录的是谁。有 unified 的登录（辅助程序的 agy_token）时 agy acp --login 不登、读不了时也报错，先去掉它
@@ -3354,7 +3361,7 @@ codex_login() {   # 前台运行（Ctrl-C 能取消登录，不会留下占着 1
 		return 1
 	fi
 	if ! login_remote; then
-		ensure_browser "登录要用账号专属的浏览器" && exit_match browser || return 1
+		login_browser || return 1
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 ChatGPT 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录完成后会自动继续"
 	fi
 	child_env
@@ -3438,7 +3445,7 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	# 它给出这一行。用这个账号专属的 Chrome、经同一个节点打开登录页（或加 --ios 在配好的 iOS 设备上打开），接住登录后跳回来的验证码（code#state），放进剪贴板、
 	# 打到 stdout。节点按摘要认（两边叫法可以不同）；这台 Mac 上还没有这个账号时问要不要用同一个节点加上它。
 	# agy 的登录页登录后跳到 antigravity.google 的页面上显示授权码（不回 localhost）：桌面浏览器里只打开登录页，--ios 则自动从手机取回授权码
-	local who="" node="" nid="" alias="" url="" key code rc plan LP_KEY LP_NODE LP_ALIAS watching use_ios="" ios_dev="" ios_next=""
+	local who="" node="" nid="" alias="" url="" key code rc plan LP_KEY LP_NODE LP_ALIAS watching use_ios="" ios_dev="" ios_next="" BROWSER_ANYWAY=""
 	local use="用法: ${CMD} login-page <账号> [--alias 别名] [--node 节点 [--node-id 摘要]] [--ios [设备]] <登录网址>"
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -3482,6 +3489,8 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 		return
 	fi
 	exit_match browser || exit $?
+	browser_before_login || exit 1
+	BROWSER_ANYWAY=1   # 要停的已经停过了
 	if [ "$TOOL" = agy ]; then
 		info "正在 ${ACC_NAME} 专属的浏览器里打开 Google 的登录页（经 ${ACC_PROXY:-直连} → ${ACC_NODE}）${ACC_EMAIL:+，请用 ${ACC_EMAIL} 登录}"
 		url=$(py login-url "$ACC_KEY" "$url" || printf '%s' "$url")   # 补上 login_hint（服务器上一般已经补过）
@@ -3556,7 +3565,11 @@ cmd_login() {   # cca [codex|agy] login <账号> [--ios [设备] | --local]：�
 	prepare_account "$key" || die "初始化账号目录失败"
 	local LOGIN_KEPT=""   # iOS 设备上重新登录：现在的登录先留着，找到、准备好手机才退出（login_drop_kept）。找不到手机时账号还登录着
 	if [ -n "$(auth_email)" ]; then
-		if login_use_ios; then LOGIN_KEPT=1; else tool wipe; fi
+		if login_use_ios; then LOGIN_KEPT=1
+		else
+			login_remote || login_browser || { info "${ACC_NAME} 原来的登录还在，没有退出"; exit 1; }
+			tool wipe
+		fi
 	fi
 	if ! ensure_login; then
 		[ -z "$LOGIN_KEPT" ] || [ -z "$(auth_email)" ] || info "${ACC_NAME} 原来的登录还在，没有退出"
@@ -4109,7 +4122,7 @@ mail_watch_stop() {   # 登录结束（成功、失败都一样）：停掉它
 }
 cmd_mail_open_link() {   # cca _mail-open <账号>：邮箱助手找到的登录链接从 stdin 读（不进命令行、环境变量和文件），核对过再在账号专属的
 	# Chrome 里打开。退出码：0 打开了；2 链接不对；3 没能打开浏览器（原因 open_chrome 说了）
-	local key="${1:-}" url="" envs
+	local key="${1:-}" url="" envs BROWSER_ANYWAY=1   # 正登录着，链接过一会儿就失效：没取到云端的那一份也照样打开，不停下来等人再试
 	IFS= read -r url || [ -n "$url" ] || return 2
 	url=${url%$'\r'}
 	printf '%s' "$url" | py mail-link-check || return 2
@@ -4994,13 +5007,25 @@ browser_sync_watch() {   # browser_sync_watch 进程号：cca 打开、用到的
 	( unset CCA_EVENTS CCA_GRANT CCA_RO CCA_TTY CCA_PROMPT; perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" _browser-sync "$TOOL" "$ACC_KEY" "$1" </dev/null >/dev/null 2>&1 3<&- 9>&- & )
 }
 cmd_browser_bg() {   # cca _browser-sync 工具 账号表的键 [进程号]：后台，把账号的浏览器存到云端。带进程号的等那个实例退出了再存（同一个只留一个在等）；
-	# 一直没退出的每小时存一次：窗口关了、程序还开着的也是用完了
-	case "${1:-}" in claude|codex|agy) use_tool "$1" ;; *) return 0 ;; esac
+	# 一直没退出的每小时存一次：窗口关了、程序还开着的也是用完了。cca _browser-sync fetch：还没用过的从云端取下来
+	case "${1:-}" in claude|codex|agy) use_tool "$1" ;; fetch) browser_fetch_all; return 0 ;; *) return 0 ;; esac
 	case "${3:-}" in
 		'') py browser-sync store "$2" after >/dev/null 2>&1 || : ;;
 		*[!0-9]*) ;;
 		*) exec "$HELPER" sh-dock-wait --every 3600 "$3" "${DOCK_DIR:+$DOCK_DIR/sync}" "$SELF" _browser-sync "$1" "$2" ;;
 	esac
+}
+browser_fetch_all() {   # 还没在这台 Mac 上用过的账号浏览器，云端有的先取下来（不说结果：没取成的打开时再取，那时候说）
+	local tool key
+	on_linux && return 0
+	while IFS=$'\t' read -r tool key; do
+		[ -z "$key" ] || ( use_tool "$tool"; py browser-sync fetch "$key" ) </dev/null >/dev/null 2>&1
+	done <<< "$(py browser-sync missing 2>/dev/null)"
+}
+browser_fetch_bg() {   # 同上，在后台：Team 刚给了账号（team_settle）
+	on_linux && return 0
+	[ -n "$(py browser-sync missing 2>/dev/null)" ] || return 0
+	( unset CCA_EVENTS CCA_GRANT CCA_RO CCA_TTY CCA_PROMPT; perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" _browser-sync fetch </dev/null >/dev/null 2>&1 3<&- 9>&- & )
 }
 cmd_dock_tidy() {   # cca _dock-tidy App [进程号]：带进程号时交给后台小 App 等它退出（终端交接的脚本退出系统终端以后也这样调，PROTOCOL 6）
 	case "${2:-}" in
@@ -5238,9 +5263,11 @@ mac_only() {   # mac_only 说明：要账号专属的浏览器、桌面 App 或�
 
 chrome_pid() { app_pid '(Chromium|CCA Chromium|Google Chrome)' "$ACC_CHROME_DIR"; }
 
-chrome_launch_lock() {
+chrome_launch_lock() {   # 别处正拿着的等它几秒：后台把云端的那一份放进去（browser_fetch_bg）、另一条命令正在打开它，都一会儿就好。最后还是拿不到的返回 1
+	local i
 	exec 9>"$ACC_DIR/browser-launch.lock" || return 1
-	"$HELPER" sh-flock 9
+	for i in $(seq 1 40); do "$HELPER" sh-flock 9 && return 0; sleep 0.25; done
+	return 1
 }
 
 chrome_open_url() {   # 时区与冷启动一次性 OSCrypt 密钥文件经 open --env 交给新起的实例；已经开着时 open 只是把网址交给它
@@ -5262,15 +5289,23 @@ chrome_open_url() {   # 时区与冷启动一次性 OSCrypt 密钥文件经 open
 		--proxy-server="$ACC_PROXY" --webrtc-ip-handling-policy=disable_non_proxied_udp ${ex[@]+"${ex[@]}"} "$2" 9>&-
 }
 
-browser_swap_in() {   # browser_swap_in [hand]：云端有别的设备存的新一份就换上（拿着启动锁、浏览器关着时调；hand 是自己点的同步、备份：刚才没问到的也再问一遍）。
-	# 说的给人看；换上了的那一句放进 BN_NEW，没问到、没换上的那一句放进 BN_KEPT（用的还是这台 Mac 上的：打开、同步的结果里都要说）
+browser_swap_in() {   # browser_swap_in [hand|login|anyway]：云端有别的设备存的新一份就换上（拿着启动锁、浏览器关着时调；hand 是自己点的同步、备份：刚才没问到的也再问
+	# 一遍；login 是打开登录页以前：只管这台 Mac 上还没登录过的）。说的给人看；换上了的那一句放进 BN_NEW，没问到、没换上的那一句放进 BN_KEPT（用的还是这台
+	# Mac 上的：打开、同步的结果里都要说）。这台 Mac 上还没登录过、又没取到的放进 BN_STOP：这一次先别打开，由调用方说（anyway 不停，只说）
 	local kind text
-	BN_NEW="" BN_KEPT=""
+	BN_NEW="" BN_KEPT="" BN_STOP=""
 	while IFS=$'\t' read -r kind text; do
 		[ -n "$text" ] || continue
+		case "$kind" in stop) BN_STOP=$text; continue ;; new) BN_NEW=$text ;; kept) BN_KEPT=$text ;; esac
 		info "$text"
-		case "$kind" in new) BN_NEW=$text ;; kept) BN_KEPT=$text ;; esac
 	done < <(py browser-sync open "$ACC_KEY" ${1:+"$1"})
+}
+
+browser_before_login() {   # 打开登录页以前：这台 Mac 上还没登录过它的浏览器，先把云端的那一份取下来（常常就是登录着的，点一下同意就行）。没问到、没取下来的
+	# 第一次先停下（返回 1）：等登录命令起来、已经在等登录页跳回来了再说就晚了。浏览器开着、正在打开的不动
+	( browser_free "取云端的资料" || exit 0
+	  browser_swap_in login
+	  [ -z "$BN_STOP" ] || { fail_warn browser_cloud "$BN_STOP"; exit 1; } )
 }
 
 chrome_key_taken() {   # 等 CCA-Chromium 读走一次性的 OSCrypt 密钥文件：它读完自己删，cca 不能抢在前面删。资料目录已经在用的时候它常常还没读到，
@@ -5291,9 +5326,9 @@ open_chrome() {   # open_chrome 网址：账号的浏览器都从这里打开。
 	exit_match browser || return
 	chrome_start "$1"
 }
-chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。
+chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。没打开的都在这里说清楚为什么（App 只显示最后一条 fail：调用方别再补一句笼统的）
 (
-	local url="$1" app own pid i rc ready="" prep="" B_KIND="" B_IDENTITY="" B_OSCRYPT="" B_WIN_SIZE="" B_LANG="" B_ACCEPT_LANG="" B_SYNC=""
+	local url="$1" app own pid i rc ready="" prep="" cant="打开账号的独立浏览器失败" B_KIND="" B_IDENTITY="" B_OSCRYPT="" B_WIN_SIZE="" B_LANG="" B_ACCEPT_LANG="" B_SYNC=""
 	case "$url" in
 		http://*|https://*) ;;
 		*) fail_warn invalid_url "浏览器地址必须以 http:// 或 https:// 开头"; return 1 ;;
@@ -5302,7 +5337,7 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 		fail_warn no_chrome "这台 Mac 上没有装 Google Chrome，没有打开：系统默认的浏览器用不了这个账号的资料和出口。装上它，或者运行 ${CMD} browser setup 换成独立浏览器"
 		return 1
 	fi
-	ACC_CHROME_DIR=$(py private-profile "$ACC_KEY" browser) || return 1
+	ACC_CHROME_DIR=$(py private-profile "$ACC_KEY" browser) || { fail_warn open_failed "${ACC_NAME} 的浏览器资料目录不对，没有打开"; return 1; }
 	command -v lsof >/dev/null 2>&1 || { fail_warn open_failed "找不到 lsof，无法核验账号浏览器的资料目录"; return 1; }
 	chrome_launch_lock || { fail_warn open_failed "账号浏览器正在启动，请稍后再试"; return 1; }
 	pid=$(chrome_pid); rc=$?
@@ -5321,8 +5356,10 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 		dock_watch "$pid" "$app"   # 以前的版本打开的也等（已经有一个在等就不再起）
 		py browser-sync wait "$ACC_KEY" && browser_sync_watch "$pid"
 	else
-		# 云端有别的设备存的新一份：先换上再打开。没问到、没换成的照样打开，为什么说一句（WEB_KEPT：cmd_web 拿去放进给 App 的结果里）
-		browser_swap_in
+		# 云端有别的设备存的新一份：先换上再打开。没问到、没换成的照样打开，为什么说一句（WEB_KEPT：cmd_web 拿去放进给 App 的结果里）；
+		# 这台 Mac 上还没登录过它的第一次先不打开（打开是没登录的；BROWSER_ANYWAY：正登录着、等不得的照样打开）
+		browser_swap_in ${BROWSER_ANYWAY:+anyway}
+		[ -z "$BN_STOP" ] || { fail_warn browser_cloud "$BN_STOP"; return 1; }
 		[ -z "$BN_KEPT" ] || [ -z "${WEB_KEPT:-}" ] || printf '%s' "$BN_KEPT" > "$WEB_KEPT"
 		if ! prep=$(py browser-profile prepare "$ACC_KEY" "${EXIT_TZ:-}"); then
 			case "$prep" in
@@ -5333,7 +5370,7 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 		fi
 		[ -z "$prep" ] || eval "$prep"
 		# 先启动空白页，核验后才主动交付目标网址；一次性的 OSCrypt 密钥文件等它读走了再往下走，交付网址时不再带它
-		chrome_open_url "$app" about:blank || { rc=$?; [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; return "$rc"; }
+		chrome_open_url "$app" about:blank || { rc=$?; [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; fail_warn open_failed "$cant"; return "$rc"; }
 		for i in $(seq 1 40); do
 			pid=$(chrome_pid); rc=$?
 			[ "$rc" -le 1 ] || { [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; fail_warn open_failed "无法查询本次 Chrome 进程，未打开目标网址；请退出空白窗口后重试"; return 1; }
@@ -5342,12 +5379,12 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 		done
 		[ -n "$ready" ] || { [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; fail_warn open_failed "无法核验 Chrome 使用账号自己的资料目录，未打开目标网址；请退出空白窗口后重试"; return 1; }
 		chrome_key_taken || { fail_warn open_failed "浏览器没有拿到保存登录状态用的密钥，未打开目标网址；请退出空白窗口后重试"; return 1; }
-		py runtime-record write "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}" || return 1
+		py runtime-record write "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}" || { fail_warn open_failed "$cant"; return 1; }
 		dock_watch "$pid" "$app"   # 退出以后程序坞不留它的图标
 		[ -z "$B_SYNC" ] || browser_sync_watch "$pid"
 	fi
 	B_KIND="" B_OSCRYPT=""
-	chrome_open_url "$app" "$url"
+	chrome_open_url "$app" "$url" || { rc=$?; fail_warn open_failed "$cant"; return "$rc"; }
 )
 }
 
@@ -5377,7 +5414,7 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	[ -z "${CCA_EVENTS:-}" ] || WEB_KEPT=$(mktemp "${TMPDIR:-/tmp}/cca-web.XXXXXX" 2>/dev/null) || WEB_KEPT=""
 	open_chrome "${2:-https://${site}/}"; rc=$?
 	[ -z "$WEB_KEPT" ] || { kept=$(cat "$WEB_KEPT" 2>/dev/null); rm -f "$WEB_KEPT"; }
-	[ "$rc" -eq 0 ] || { fail_warn open_failed "打开账号的独立浏览器失败"; return 1; }
+	[ "$rc" -eq 0 ] || return 1   # 为什么没打开，它说过了
 	if [ "${4:-}" = mail ] && [ -n "$ACC_EMAIL" ] && printf '%s' "$ACC_EMAIL" | pbcopy 2>/dev/null; then
 		note="；要登录的话，邮箱 ${ACC_EMAIL} 已经复制好，粘贴即可"
 	fi
@@ -6027,7 +6064,7 @@ browser_tell() {   # browser_tell 文件：cca _browser 没打开时，把它说
 }
 
 browser_open() {   # cmd_browser 的正文：登录地址没带邮箱时补上，在当前账号的浏览器实例里打开
-	local key="${CCA_ACCOUNT:-$(py get last)}" url CCA_DIALOG=1   # 终端是工具的：要问的弹对话框（exit_match）
+	local key="${CCA_ACCOUNT:-$(py get last)}" url CCA_DIALOG=1 BROWSER_ANYWAY=""   # 终端是工具的：要问的弹对话框（exit_match）
 	eval "$(py env "$key")" || exit 1
 	[ -n "${CCA_PROXY:-}" ] && ACC_PROXY="$CCA_PROXY"   # 启动它的 cca 选好的出口（在外面时是本机 Clash 的端口）
 	exit_tz_env
@@ -6040,6 +6077,8 @@ browser_open() {   # cmd_browser 的正文：登录地址没带邮箱时补上�
 		warn "这台机器上没有 ${ACC_NAME} 专属的浏览器，没有打开：要登录的话退出后运行 ${CMD} login ${ACC_NAME}（登录页在 Mac 上打开）"
 		exit 1
 	fi
+	# 登录页：登录命令已经在等它跳回来，没取到云端的那一份也照样打开（该停的 browser_before_login 先停过了）
+	! py login-check "$url" 2>/dev/null || BROWSER_ANYWAY=1
 	open_chrome "$url"
 }
 
@@ -9893,7 +9932,7 @@ kernel_hook() {   # 启动时：这台 Mac 上装着 CCA-Chromium、6 小时没�
 team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team 同步一次配置。手里的那一份变了（新的一版、被移除、记录没了）就马上 team_settle：
 	                 # 账号表照它改、同步路由器（在家时；要重载 OpenClash 的不问、不重载，等下次启动问）、内置代理的端口池跟上、改启动器。
 	                 # 以前只换本机存的那一份，路由器和内置代理的分流要等下次启动账号才跟上（App 的「节点分流」页一直是旧的）
-	local tool key
+	local tool key TEAM_BG=1
 	# 用过、没赶上存的账号浏览器（那会儿没有网、关机了）补上
 	while IFS=$'\t' read -r tool key; do
 		[ -z "$key" ] || ( use_tool "$tool"; py browser-sync store "$key" ) </dev/null >/dev/null 2>&1
@@ -9902,6 +9941,7 @@ team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team
 	py team-activate lead >/dev/null 2>&1 || :   # 管理员的设备：以前的 cca 发的配置里没有管理员的设备的名单（两台同时用一个账号的浏览器时以它们为准），补发一次
 	[ -f "$CFG" ] || { py team-sync >/dev/null 2>&1; return 0; }
 	team_fresh
+	browser_fetch_all   # 刚给的账号也在里面了
 	return 0
 }
 
@@ -10417,6 +10457,7 @@ team_settle() {   # Team 的配置变了以后（加入、同步到新的一版�
 
 team_alias_lock() {   # cca team alias Team --lock|--unlock：锁定（解开）这个 Team 里账号的别名，再发布
 	local on=on out name stored
+	[ -n "${TEAM_BG:-}" ] || browser_fetch_bg   # 刚给的账号还没用过的，浏览器的资料先从云端取下来（后台那一趟最后自己取）
 	[ "$2" = --lock ] || on=off
 	out=$(py team-alias-lock "$1" "$on") || team_fail "$out" "没改成"
 	{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
@@ -13047,8 +13088,9 @@ EOF
                              经激活了浏览器服务的 Team 在云端单独留一份备份（建 Team 的设备才能留，别的设备用 sync now）/ 从云端
                              换回来 / 看云端有哪几份。加密好才传，只有拿到这个账号的设备解得开
   cca browser sync [on|off] [账号 | --all]
-                             和云端自动同步（有云端备份的默认开）：用完就存上去，打开前换上别的设备存的新一份；两台设备同时
-                             用了的，以建 Team 的设备为准。off 只关这台 Mac 上的这个账号（--all 是所有账号）
+                             和云端自动同步（有云端备份的默认开）：用完就存上去，打开前换上别的设备存的新一份；这台 Mac 上还没
+                             登录过的账号，一开始就用云端的。两台设备同时用了的，以建 Team 的设备为准。off 只关这台 Mac 上的
+                             这个账号（--all 是所有账号）
   cca browser sync now [账号 | --all]
                              现在就和云端同步一遍（每台设备都能做，Team 给的账号也是）
   cca browser list | backup --all

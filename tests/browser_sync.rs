@@ -37,6 +37,11 @@ pub const MODULE: Module = Module {
         case!(the_creators_mac_follows_another_admin).needs(MAC),
         case!(a_new_key_is_picked_up_by_itself),
         case!(a_new_device_waits_for_its_credentials),
+        case!(a_new_mac_starts_from_the_cloud),
+        case!(nothing_is_fetched_that_should_not_be),
+        case!(a_new_mac_stops_once_when_the_cloud_is_out_of_reach),
+        case!(a_codex_login_leaves_nothing_on_chatgpt_com),
+        case!(a_changed_cookie_stays_changed),
     ],
 };
 
@@ -151,6 +156,33 @@ fn due(m: &Mac) -> bool {
 fn left_alone(said: &str, why: &str) {
     let line = said.lines().last().unwrap_or_default();
     assert!(line.starts_with("kept\t") && line.contains(why) && line.contains("先用这台 Mac 上的"), "{why}：{said}");
+}
+
+/// 这台上还没登录过它、又没取到云端的：这一次先别打开
+fn stopped(said: &str, why: &str) {
+    let line = said.lines().last().unwrap_or_default();
+    assert!(line.starts_with("stop\t") && line.contains(why) && line.contains("再试一次会重新取"), "{why}：{said}");
+}
+
+/// 同上，停过一次了：照样打开，说清楚是没登录的
+fn not_yet(said: &str, why: &str) {
+    let line = said.lines().last().unwrap_or_default();
+    assert!(line.starts_with("kept\t") && line.contains(why) && line.contains("打开是没登录的"), "{why}：{said}");
+}
+
+/// 还没在这台上用过、云端取得回来的（`missing`）里有没有这个账号
+fn wants(m: &Mac, email: &str) -> bool {
+    lines(&helper(m, &["browser-sync", "missing"], "")).contains(&format!("claude\t{}", key(m, email)))
+}
+
+/// 后台先从云端取下来的那一趟
+fn fetch(m: &Mac) {
+    sync_cmd(m, "fetch", &[]);
+}
+
+/// 账号目录里浏览器的那几样都没有
+fn untouched(m: &Mac) -> bool {
+    !m.live(BOB).exists() && !m.acc("claude", BOB).join("browser.json").exists()
 }
 
 /// 登录着的 Cookie，内容是 tag
@@ -426,8 +458,8 @@ fn a_login_is_never_lost_to_it(t: &mut Ctx) {
     fsx::remove_tree(&p.member.live(BOB));
     std::fs::remove_file(p.member.acc("claude", BOB).join("browser.json")).expect("记录");
     p.member.in_front(50, 502);
-    let said = open(&p.member);
-    assert!(said.starts_with("kept\t没问到") && said.contains("打开是没登录的"), "{said}");
+    stopped(&open(&p.member), "没问到云端有没有它的备份");
+    not_yet(&open(&p.member), "没问到云端有没有它的备份");
     p.member.in_front(0, 502);
     prepare(&p.member, BOB);
     wrote(&p.member, &out);
@@ -1057,8 +1089,307 @@ fn a_new_device_waits_for_its_credentials(t: &mut Ctx) {
     let invite = lines(&helper(&p.admin, &["team-invite", &p.tid, "third-mac", "--accounts", &format!("claude:{BOB}")], ""));
     lines(&helper(&third, &["team-join", "--name", "third-mac"], &format!("{}\n", invite[0])));
     let said = open(&third);
-    assert!(said.starts_with("kept\t没问到") && said.contains("凭证还没发下来") && said.contains("cca team devices"), "{said}");
+    stopped(&said, "凭证还没发下来");
+    assert!(said.contains("cca team devices"), "{said}");
+    not_yet(&open(&third), "凭证还没发下来");
     lines(&helper(&p.admin, &["team-devices", &p.tid], ""));
     assert!(sync_cmd(&third, "open", &["hand"]).contains("换上了云端的新一份"));
     assert!(holds(&third) == "base" && p.unsettled(&third));
+}
+
+/// 还没在这台 Mac 上登录过的账号，一开始就用云端的（4.1.17 起）：后台先取下来，打开时已经是登录着的；还没取下来就要登录、打开的当场取
+fn a_new_mac_starts_from_the_cloud(t: &mut Ctx) {
+    let mut p = Pair::new(t);
+    p.member.sb.set_env("CCA_BROWSER_ARCH", "arm64");
+    // 云端还没有备份：什么都不留下，打开、登录照旧从头来
+    assert!(wants(&p.member, BOB) && !wants(&p.admin, "carol@example.com"), "没有云端备份的不算");
+    fetch(&p.member);
+    assert!(untouched(&p.member) && open(&p.member).is_empty() && sync_cmd(&p.member, "open", &["login"]).is_empty());
+    assert!(untouched(&p.member), "问过了也不留下什么");
+
+    // 有了：后台取下来。硬件配置照 Team 定的来，内容是这台的密钥存的；刚换上的不用存回去、不再问要不要取
+    visit(&p.admin, "one");
+    fsx::write(p.admin.live(BOB).join("Default/Bookmarks"), r#"{"roots": {"tag": "one"}}"#);
+    assert_eq!(store(&p.admin).0, "saved");
+    fetch(&p.member);
+    assert_eq!(holds(&p.member), "one");
+    assert_eq!(fsx::read_text(p.member.live(BOB).join("Default/Bookmarks")), r#"{"roots": {"tag": "one"}}"#);
+    assert!(!wants(&p.member, BOB) && open(&p.member).is_empty() && store(&p.member).0 == "same");
+    assert_eq!(prepare(&p.member, BOB).code, 0);
+    let seed = |m: &Mac| record(m, BOB)["fingerprint"]["seed"].i64();
+    assert_eq!(seed(&p.admin), seed(&p.member), "两台是同一台电脑");
+
+    // 用过了的不归它管：别的设备存了新的，留到打开以前换
+    visit(&p.admin, "two");
+    assert_eq!(store(&p.admin).0, "saved");
+    fetch(&p.member);
+    assert!(sync_cmd(&p.member, "open", &["login"]).is_empty() && holds(&p.member) == "one", "登录过的，打开登录页以前也不管");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "two");
+
+    // 资料没了（重装过、删掉了账号的目录又回来）：云端的那一份是这台自己存的也一样取
+    visit(&p.member, "three");
+    assert_eq!(store(&p.member).0, "saved");
+    fsx::remove_tree(&p.member.live(BOB));
+    assert!(wants(&p.member, BOB));
+    fetch(&p.member);
+    assert_eq!(holds(&p.member), "three");
+
+    // 还没取下来就要登录：打开登录页以前当场取。在这台上打开过、没登录就退出了的也算没登录过
+    let out = vec![chromefake::cookie("lang", "zh", ".claude.ai", now() + 86400.0)];
+    fsx::remove_tree(&p.member.live(BOB));
+    std::fs::remove_file(p.member.acc("claude", BOB).join("browser.json")).expect("记录");
+    prepare(&p.member, BOB);
+    wrote(&p.member, &out);
+    assert!(!wants(&p.member, BOB), "用过了：后台不动它");
+    let said = sync_cmd(&p.member, "open", &["login"]);
+    assert!(said.contains("换上了云端的新一份"), "{said}");
+    assert_eq!(holds(&p.member), "three");
+}
+
+/// 后台先取下来的那一趟不该动的：关了自动同步的、正在打开的、浏览器开着的、已经有内容的；放不进去的不每小时下载一遍；Intel 的 Mac 上不起浏览器；
+/// 套餐到期了的，以前存的照样取得下来
+fn nothing_is_fetched_that_should_not_be(t: &mut Ctx) {
+    let mut p = Pair::new(t);
+    p.member.sb.set_env("CCA_BROWSER_ARCH", "arm64");
+    visit(&p.admin, "one");
+    assert_eq!(store(&p.admin).0, "saved");
+    let acc = p.member.acc("claude", BOB);
+    let clear = |m: &Mac| {
+        for f in ["chrome", "browser.json"] {
+            let f = m.acc("claude", BOB).join(f);
+            if f.is_dir() {
+                fsx::remove_tree(&f);
+            } else {
+                let _ = std::fs::remove_file(&f);
+            }
+        }
+    };
+
+    // 关了自动同步：不取，打开时也不停
+    assert_eq!(sync_cmd(&p.member, "auto", &["off"]).trim_end(), "off");
+    assert!(!wants(&p.member, BOB));
+    fetch(&p.member);
+    assert!(!p.member.live(BOB).exists() && open(&p.member).is_empty());
+    clear(&p.member);
+
+    // 正在打开它（拿着启动锁）：不动它，取好的留给打开的那一边，它不用再下载一遍；云端又有了新的一份的，留下的不算数
+    std::fs::create_dir_all(&acc).expect("账号目录");
+    let lock = std::fs::File::create(acc.join("browser-launch.lock")).expect("启动锁");
+    lock.try_lock().expect("锁上");
+    let left = acc.join("browser-backups/.cloud");
+    fetch(&p.member);
+    assert!(!p.member.live(BOB).join("Default").exists(), "没换上");
+    assert_eq!(fsx::mode(&left), 0o600, "留着");
+    p.member.in_front_of(50, 502, "/get");
+    assert!(open(&p.member).contains("换上了云端的新一份"), "拿着锁打开的那一边");
+    assert!(p.member.misdirected() == "50" && holds(&p.member) == "one" && !left.exists(), "没有再下载，用过就删");
+    p.member.in_front(0, 502);
+    clear(&p.member);
+    fetch(&p.member);
+    visit(&p.admin, "two");
+    assert!(left.exists() && store(&p.admin).0 == "saved");
+    assert!(open(&p.member).contains("换上了云端的新一份") && holds(&p.member) == "two" && !left.exists());
+    drop(lock);
+    clear(&p.member);
+
+    // 打开以前正好后台在取：等它取完
+    let turn = std::fs::File::create(acc.join("browser-sync.lock")).expect("轮到谁");
+    turn.try_lock().expect("锁上");
+    let said = std::thread::scope(|s| {
+        let waiting = s.spawn(|| open(&p.member));
+        std::thread::sleep(Duration::from_millis(1500));
+        turn.unlock().expect("取完了");
+        waiting.join().expect("打开的那一边")
+    });
+    assert!(said.contains("后台正在从云端取") && said.contains("换上了云端的新一份"), "{said}");
+    clear(&p.member);
+
+    // 放不进去的（这里是读不出钥匙串里 cca 的那把密钥）：后台一天里不再为它下载，打开时照样再试
+    let (master, aside) = (p.member.sb.cca.join("secrets/cca-browser-safe-storage"), p.member.sb.home.join("master-key"));
+    std::fs::rename(&master, &aside).expect("拿走密钥");
+    std::fs::create_dir_all(master.join("in-the-way")).expect("占着它的位置");
+    fetch(&p.member);
+    assert!(!p.member.live(BOB).join("Default").exists() && wants(&p.member, BOB));
+    p.member.in_front_of(50, 502, "/get");
+    fetch(&p.member);
+    assert_eq!(p.member.misdirected(), "50", "记着它放不进去");
+    p.member.in_front(0, 502);
+    stopped(&open(&p.member), "云端有它的备份，没换上（");
+    fsx::remove_tree(&master);
+    std::fs::rename(&aside, &master).expect("放回去");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert!(
+        record(&p.member, BOB).get("sync").is_none_or(|s| s.get("tried").is_none() && s.get("held").is_none()),
+        "换上了就不记着"
+    );
+    clear(&p.member);
+
+    p.member.sb.set_env("CCA_BROWSER_ARCH", "x86_64");
+    assert!(!wants(&p.member, BOB), "Intel 的 Mac 上要请 Google Chrome 写：打开的时候再取");
+    p.member.sb.set_env("CCA_BROWSER_ARCH", "arm64");
+
+    // 套餐到期了：存不了新的，以前存的后台照样取下来
+    p.gw.travel_both(&p.admin, &p.tid, 31 * 86400);
+    fetch(&p.member);
+    assert_eq!(holds(&p.member), "two");
+}
+
+/// 没登录过、又取不到云端的：先停一次，说清楚为什么；再来一次照样打开，不一遍遍等。一天里只停这一次
+fn a_new_mac_stops_once_when_the_cloud_is_out_of_reach(t: &mut Ctx) {
+    let mut p = Pair::new(t);
+    let login_page = |m: &Mac| sync_cmd(m, "open", &["login"]);
+    let held = |m: &Mac| record(m, BOB).path(&["sync", "held"]).as_f64();
+    // 问到了、云端没有备份的不停
+    p.member.in_front(50, 502);
+    stopped(&open(&p.member), "没问到云端有没有它的备份");
+    p.member.in_front(0, 502);
+    assert!(held(&p.member).is_some() && open(&p.member).is_empty() && held(&p.member).is_none(), "从头登录就行，也不记着停过");
+
+    visit(&p.admin, "one");
+    assert_eq!(store(&p.admin).0, "saved");
+    p.member.in_front(50, 502);
+    fetch(&p.member);
+    assert!(
+        p.member.misdirected() != "50" && !p.member.live(BOB).exists() && held(&p.member).is_none(),
+        "后台没取成：不说，也不算停过"
+    );
+    // 正登录着、等不得的：不停，照样说清楚为什么；不算停过，下次打开还是先停
+    let forget = |m: &Mac| {
+        edit(m, |rec| {
+            rec.as_obj_mut().expect("记录").remove("sync");
+        })
+    };
+    not_yet(&sync_cmd(&p.member, "open", &["anyway"]), "没问到云端有没有它的备份");
+    assert!(held(&p.member).is_none());
+    forget(&p.member);
+    // 登录以前停一次；再登录一次照样往下走，登录命令接着打开它的时候不再等一遍
+    stopped(&login_page(&p.member), "没问到云端有没有它的备份");
+    not_yet(&login_page(&p.member), "没问到云端有没有它的备份");
+    let asked = p.member.misdirected();
+    not_yet(&open(&p.member), "刚才没取到云端的那一份");
+    not_yet(&login_page(&p.member), "刚才没取到云端的那一份");
+    assert_eq!(p.member.misdirected(), asked, "一分钟里不再问");
+    not_yet(&sync_cmd(&p.member, "open", &["hand"]), "没问到云端有没有它的备份");
+    assert_ne!(p.member.misdirected(), asked, "自己点的照样问");
+    // 过了一天的再停一次
+    edit(&p.member, |rec| {
+        let s = rec.as_obj_mut().and_then(|r| r.get_mut("sync")).and_then(Value::as_obj_mut).expect("记着停过");
+        s.insert("held", now() - 86400.0 - 1.0);
+        s.remove("wait");
+    });
+    stopped(&open(&p.member), "没问到云端有没有它的备份");
+
+    // 问到了、没取下来的一样
+    p.member.in_front(0, 502);
+    forget(&p.member);
+    p.member.in_front_of(50, 502, "/get");
+    stopped(&open(&p.member), "云端有它的备份，没换上（");
+    not_yet(&open(&p.member), "云端有它的备份，没换上（");
+    // 网好了：换上，以前的都不记着
+    p.member.in_front(0, 502);
+    not_yet(&login_page(&p.member), "刚才没取到云端的那一份");
+    edit(&p.member, |rec| {
+        rec.as_obj_mut().and_then(|r| r.get_mut("sync")).and_then(Value::as_obj_mut).expect("记着").remove("wait");
+    });
+    assert!(login_page(&p.member).contains("换上了云端的新一份"));
+    assert!(holds(&p.member) == "one" && held(&p.member).is_none() && open(&p.member).is_empty());
+}
+
+/// `cca codex login` 在 auth.openai.com 上就登录完了，浏览器里没有 chatgpt.com 的登录状态：Codex 登录着、浏览器里有那个网站的 Cookie 的算登录过，
+/// 没取到云端的照样打开，不说「还没登录过」
+fn a_codex_login_leaves_nothing_on_chatgpt_com(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
+    let mut m = gw.mac(t, "mac");
+    let team = lines(&helper(&m, &["team-new", "示例组", "--device", "mac", "--accounts", &format!("codex:{BOB}")], ""));
+    let team = (team[0].clone(), team[1].clone());
+    let _srv = serve(t, &m, &team);
+    gw.redeem(&m, &team.0, "PRO-1");
+    m.in_front(500, 502);
+    let acc = m.acc("codex", BOB);
+    let open = |sites: &[&str]| {
+        let jar: Vec<json::Obj> = sites.iter().map(|s| chromefake::cookie("id", "1", s, now() + 86400.0)).collect();
+        fsx::remove_tree(&acc.join("chrome"));
+        chromefake::write_sqlite_jar(&acc.join("chrome"), &m.master_key, &jar);
+        let _ = std::fs::remove_file(acc.join("browser.json"));
+        let r = ran(m.sb.helper(["browser-sync", "open", &m.bob]).env("CCA_TOOL", "codex").timeout(Duration::from_secs(60)));
+        assert_eq!(r.code, 0, "{r:?}");
+        r.out
+    };
+    stopped(&open(&["auth.openai.com"]), "没问到云端有没有它的备份");
+    let claims = json::dumps(&obj! { "email" => BOB }, &Style::compact());
+    let token = format!("e30.{}.sig", kit::crypto::b64url_nopad(claims.as_bytes()));
+    std::fs::create_dir_all(acc.join("codex")).expect("Codex 的目录");
+    fsx::write_json(acc.join("codex/auth.json"), &obj! { "tokens" => obj! { "id_token" => token } });
+    left_alone(&open(&["auth.openai.com"]), "没问到云端有没有新的一份");
+    stopped(&open(&[".chatgpt.com"]), "没问到云端有没有它的备份");
+}
+
+/// 云端的那一份（`.ccab`，格式照 docs/dev/browser.md「导出和导入」另写的一份）：解开、改一改，照原来的头重新封好
+fn reseal(p: &Pair, version: &str, edit: impl FnOnce(&mut Value)) {
+    use kit::crypto::{b64_decode, hmac_sha256, unhex};
+    let file = ccab(&p.vault(), version);
+    let bytes = fsx::read(&file);
+    let hlen = u32::from_be_bytes(bytes[5..9].try_into().expect("头的长度")) as usize;
+    let (top, body) = bytes.split_at(9 + hlen);
+    let head = json::parse(std::str::from_utf8(&top[9..]).expect("头")).expect("头是 JSON");
+    let doc = fsx::read_json(p.team_dir(&p.member).join("doc.json"));
+    let secret = unhex(doc["doc"]["browser_keys"]["claude"][BOB]["key"].str()).expect("它的密钥");
+    let key = hmac_sha256(&secret, &b64_decode(head["salt"].str()).expect("盐"));
+    let key = ring::aead::LessSafeKey::new(ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key).expect("256 位"));
+    let nonce: [u8; 12] = b64_decode(head["nonce"].str()).expect("nonce").try_into().expect("12 个字节");
+    let nonce = || ring::aead::Nonce::assume_unique_for_key(nonce);
+    let mut body = body.to_vec();
+    let plain = key.open_in_place(nonce(), ring::aead::Aad::from(top), &mut body).expect("解得开");
+    let plain = miniz_oxide::inflate::decompress_to_vec_zlib(plain).expect("zlib");
+    let mut doc = json::parse(std::str::from_utf8(&plain).expect("明文")).expect("明文是 JSON");
+    edit(&mut doc);
+    let mut body = miniz_oxide::deflate::compress_to_vec_zlib(doc.compact().as_bytes(), 6);
+    key.seal_in_place_append_tag(nonce(), ring::aead::Aad::from(top), &mut body).expect("封得上");
+    fsx::write(&file, [top, &body].concat());
+}
+
+/// 离线写进去的 Cookie，网站后来改了的要留得住（4.1.0–4.1.16 写错了一栏，浏览器当成另一条：库里留着旧的、新的两行，下次打开又变回旧的，存到云端的
+/// 也有两份，别的设备「写进去 63 条，读回 60 条」换不上）
+fn a_changed_cookie_stays_changed(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    // 以前写坏了的库：存上去的是改过的那一条，不是两条
+    let jar = |tag: &str| {
+        let kept = chromefake::cookie("theme", "dark", ".claude.ai", now() + 86400.0);
+        [login(tag), vec![kept]].concat()
+    };
+    let doubled = |m: &Mac, old: &str, new: &str| {
+        chromefake::write_doubled_jar(&m.live(BOB), &m.master_key, &jar(old), &login(new));
+        touched(m);
+    };
+    let has = |m: &Mac, tag: &str| {
+        let want = [("sessionKey", tag), ("theme", "dark")].map(|(k, v)| (k.to_string(), v.to_string()));
+        assert_eq!(jar_values(m, &m.live(BOB)), want);
+    };
+    assert_eq!(prepare(&p.admin, BOB).code, 0);
+    doubled(&p.admin, "stale", "fresh");
+    assert_eq!(jar_values(&p.admin, &p.admin.live(BOB)).len(), 3, "旧的、新的都在库里");
+    let (code, said) = store(&p.admin);
+    assert!(code == "saved" && said.contains("2 条 Cookie"), "{said}");
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    has(&p.member, "fresh");
+
+    // 这台自己的库：下次打开以前改对，只留改过的那一条
+    assert_eq!(prepare(&p.admin, BOB).code, 0);
+    has(&p.admin, "fresh");
+
+    // 以前的 cca 存到云端的那一份里有两条：照样换得上，用后写的
+    visit(&p.admin, "newer");
+    assert_eq!(store(&p.admin).0, "saved");
+    let head = p.index()[0]["version"].str().to_string();
+    reseal(&p, &head, |doc| {
+        let Some(Value::List(all)) = doc.as_obj_mut().and_then(|d| d.get_mut("cookies")) else { panic!("没有 cookies") };
+        let mut old = all[0].clone();
+        old.as_obj_mut().expect("一条 Cookie").insert("value", "stale");
+        all.insert(0, old);
+    });
+    let said = open(&p.member);
+    assert!(said.contains("换上了云端的新一份"), "{said}");
+    assert_eq!((holds(&p.member).as_str(), jar_values(&p.member, &p.member.live(BOB)).len()), ("newer", 1));
 }

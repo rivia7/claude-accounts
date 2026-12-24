@@ -949,8 +949,13 @@ fn put_in(key: &str, d: &Dict, how: Fit) -> R<(usize, usize, usize, Option<Backu
             expired += 1;
             continue;
         }
+        // 没有到期日的给一个：浏览器重开一次就丢掉它们
+        if !p.has("expires") {
+            p.set("expires", now + cookies::SESSION_KEEP);
+        }
         raw_candidates.push(p);
     }
+    let raw_candidates = cookies::newest(raw_candidates); // 4.1.16 及以前存的里面，同一条 Cookie 可能有旧的、新的两份
     let mut files = Vec::new();
     for f in d.list("files").unwrap_or_default().items() {
         let Some(f) = f.as_dict() else { continue };
@@ -965,38 +970,22 @@ fn put_in(key: &str, d: &Dict, how: Fit) -> R<(usize, usize, usize, Option<Backu
     let work = Work::new(&acc)?;
     let udd = work.at("udd");
     makedirs_mode(&udd, 0o700)?;
-    let set: usize;
-
-    if let Some(chrome) = &chrome {
-        // 没有到期日的给一个，和离线写进去的一样：Chrome 重开一次就丢掉它们了
-        for c in raw_candidates.iter().filter(|c| !c.has("expires")) {
-            c.set("expires", now + cookies::SESSION_KEEP);
+    // 用 Google Chrome 的请它写；默认 CCA-Chromium：纯离线 SQLite + 钥匙串主密钥加密写入（零 CDP 进程）。两边都再读一遍核对过
+    let baked = match &chrome {
+        Some(chrome) => switch::bake(chrome, &work, &udd, &raw_candidates),
+        None => {
+            let pw = cookies::os_crypt_password()?; // 钥匙串锁着这些：不是没写成
+            switch::bake_offline(&udd, &raw_candidates, &pw)
         }
-        let (written, not_taken) = match switch::bake(chrome, &work, &udd, &raw_candidates) {
-            Err(Fail::Die(why)) => return refuse("browser_chrome", why),
-            got => got?,
-        };
-        set = written;
-        refused += not_taken;
-    } else {
-        // 默认 CCA-Chromium：纯离线 SQLite + 钥匙串主密钥加密写入并离线读回核验（零 CDP 进程）
-        let (written, inj_refused) = cookies::inject_cookies(&udd, &raw_candidates)?;
-        refused += inj_refused;
-        set = written;
-        let jar = path::join_all(&[&udd, "Default", "Cookies"]);
-        if set > 0 {
-            if !path::isfile(&jar) {
-                return refuse("browser_chrome", "未能将 Cookie 数据库写入磁盘");
-            }
-            let (back, opaque) = cookies::extract_cookies(&udd)?;
-            if opaque > 0 || back.len() < set {
-                return refuse(
-                    "browser_chrome",
-                    format!("离线核对时只读回 {} 条 Cookie（写进去的是 {set} 条）：没换上", back.len()),
-                );
-            }
+    };
+    let (set, not_taken) = match baked {
+        Err(Fail::Die(why)) => {
+            let why = if matches!(how, Fit::Whole(_)) { format!("{why}：没换上") } else { why }; // 同步的那边自己说没换上
+            return refuse("browser_chrome", why);
         }
-    }
+        got => got?,
+    };
+    refused += not_taken;
 
     // 3. 新的资料目录：Cookie、书签、Local Storage、IndexedDB、Session Storage。只换这几样的先把现在的拷过来、去掉它们
     let jar = path::join_all(&[&udd, "Default", "Cookies"]);
