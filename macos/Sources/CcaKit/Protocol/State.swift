@@ -1091,38 +1091,135 @@ func nonEmpty(_ s: String?) -> String? {
     return s
 }
 
-/// iOS 远程设备登录的全局默认设置（`config.ios_login`，PROTOCOL 2.2、4.15）。
-struct IOSLoginDefaults: Decodable, Sendable, Equatable {
-    var configured: Bool
-    var auto: Bool
-    /// 登录时把手机的实时画面给人看（cca 4.1.11 起；nil：cca 太旧，没有这个开关）。关着时只在要人验证的那一页上看得到
-    var screen: Bool?
+/// 怎么连登录用的 iPhone：这台 Mac 上自己配的（`config.ios_login`）、Team 写的（`config.ios_login.teams` 的每一项、`team devices --json` 的
+/// `ios_login`）都是这六项，和别的字段写在同一层。没写的是 nil
+struct IOSHost: Decodable, Sendable, Equatable {
+    /// 手机接着的那台 Mac（控机）：[用户@]主机[:端口]
     var ssh: String?
     var sshKey: String?
+    /// 控机上的 Swipt 配置目录
     var configHome: String?
+    /// 设备解析程序：运行 cca 的机器上的路径
     var resolver: String?
     var hubPort: Int?
     var hubTokenFile: String?
 
+    var isEmpty: Bool { self == IOSHost() }
+
     enum CodingKeys: String, CodingKey {
-        case configured, auto, screen, ssh, resolver
+        case ssh, resolver
         case sshKey = "ssh_key"
         case configHome = "config_home"
         case hubPort = "hub_port"
         case hubTokenFile = "hub_token_file"
     }
 
+    init(ssh: String? = nil, sshKey: String? = nil, configHome: String? = nil, resolver: String? = nil, hubPort: Int? = nil, hubTokenFile: String? = nil) {
+        self.ssh = ssh
+        self.sshKey = sshKey
+        self.configHome = configHome
+        self.resolver = resolver
+        self.hubPort = hubPort
+        self.hubTokenFile = hubTokenFile
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        configured = c.bool(.configured) ?? false
-        auto = c.bool(.auto) ?? true
-        screen = c.bool(.screen)
         ssh = nonEmpty(c.string(.ssh))
         sshKey = nonEmpty(c.string(.sshKey))
         configHome = nonEmpty(c.string(.configHome))
         resolver = nonEmpty(c.string(.resolver))
         hubPort = c.int(.hubPort)
         hubTokenFile = nonEmpty(c.string(.hubTokenFile))
+    }
+}
+
+/// iOS 远程设备登录的全局默认设置（`config.ios_login`，PROTOCOL 2.2、4.15）。
+struct IOSLoginDefaults: Decodable, Sendable, Equatable {
+    var configured: Bool
+    var auto: Bool
+    /// 登录时把手机的实时画面给人看（cca 4.1.11 起；nil：cca 太旧，没有这个开关）。关着时只在要人验证的那一页上看得到
+    var screen: Bool?
+    /// 这台 Mac 上自己配的
+    var host: IOSHost
+    /// 登录的脚本没走完时请谁看着屏幕接着做（cca 4.1.13 起；nil：cca 太旧，没有这个选择）
+    var helper: IOSHelper?
+    /// 哪几个 Team 写了怎么连手机（管理员 `cca team ios`，cca 4.1.13 起；nil：cca 太旧，没有「用 Team 的」）
+    var teams: [IOSTeamHost]?
+
+    enum CodingKeys: String, CodingKey { case configured, auto, screen, helper, teams }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = c.bool(.configured) ?? false
+        auto = c.bool(.auto) ?? true
+        screen = c.bool(.screen)
+        helper = c.lossy(IOSHelper.self, .helper)
+        host = try IOSHost(from: decoder)
+        teams = c.lossyArray(IOSTeamHost.self, .teams)
+    }
+}
+
+/// 在 iOS 设备上登录、脚本没走完时请谁看着屏幕接着做（`config.ios_login.helper`，PROTOCOL 2.2、4.15）：每次问、不请、一个 Gemini 账号。不认得的当每次问
+enum IOSHelper: Decodable, Hashable, Sendable {
+    case ask, off
+    /// 账号的键（`Account.key`）
+    case account(String)
+
+    /// `cca ios setup --helper` 后面写的
+    var argument: String {
+        switch self {
+        case .ask: "ask"
+        case .off: "off"
+        case .account(let key): key
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case mode, key }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch (c.string(.mode), nonEmpty(c.string(.key))) {
+        case ("off", _): self = .off
+        case ("account", let key?): self = .account(key)
+        default: self = .ask
+        }
+    }
+}
+
+/// 一个 Team 写的怎么连手机，在这台 Mac 上用得怎么样（`config.ios_login.teams` 的一项，PROTOCOL 2.2）：登录它给的账号时直接照它的，
+/// 只有设备解析程序要先在这台 Mac 上同意过（`cca ios import`）。没有编号的不要
+struct IOSTeamHost: Decodable, Sendable, Equatable {
+    /// 照它的用着 | 它的设备解析程序还没在这台 Mac 上同意过（换了路径的也是）| 那个程序这台 Mac 上没有 | 这台 Mac 上自己配的盖过了它；不认得的当照着用
+    enum State: String, Sendable { case used, ask, missing, own }
+
+    var id: String
+    var name: String
+    var host: IOSHost
+    /// 点「登录…」时默认走手机
+    var auto: Bool
+    var state: State
+
+    enum CodingKeys: String, CodingKey { case id, name, auto, state }
+
+    init(id: String, name: String, host: IOSHost, auto: Bool = true, state: State) {
+        self.id = id
+        self.name = name
+        self.host = host
+        self.auto = auto
+        self.state = state
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = nonEmpty(c.string(.id)) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "ios_login team without id"))
+        }
+        self.id = id
+        name = nonEmpty(c.string(.name)) ?? String(id.prefix(8))
+        host = try IOSHost(from: decoder)
+        auto = c.bool(.auto) ?? true
+        state = c.string(.state).flatMap(State.init) ?? .used
     }
 }
 
@@ -1147,9 +1244,13 @@ struct IOSLoginConfig: Decodable, Sendable, Equatable {
     var hubPort: Int?
     /// Team 指定的那一台：单独绑定了设备的账号上也给（绑定的盖住了它）；没有是 nil
     var team: TeamPhone?
+    /// 登录、测试以前先由设备解析程序准备手机（换代理、改定位，可能要几分钟；cca 4.1.13 起，以前的 cca 没有这一项：nil）
+    var prepares: Bool?
+    /// 要先经 Team 的设备解析程序、它现在用不了：还没在这台 Mac 上同意过（`ask`：登录、测试时先问）| 这台 Mac 上没有它（`missing`）；不是这样的是 nil
+    var held: IOSTeamHost.State?
 
     enum CodingKeys: String, CodingKey {
-        case ready, source, device, browser, auto, ssh, team
+        case ready, source, device, browser, auto, ssh, team, prepares, held
         case browserMode = "browser_mode"
         case hubPort = "hub_port"
     }
@@ -1165,7 +1266,12 @@ struct IOSLoginConfig: Decodable, Sendable, Equatable {
         ssh = nonEmpty(c.string(.ssh))
         hubPort = c.int(.hubPort)
         team = c.lossy(TeamPhone.self, .team)
+        prepares = c.bool(.prepares)
+        held = c.string(.held).flatMap(IOSTeamHost.State.init)
     }
+
+    /// 登录、测试时要等设备解析程序准备手机：还没同意过它的，同意了接着就是它
+    var takesMinutes: Bool { (prepares ?? (source == "resolver")) || held == .ask }
 
     var isAccountSpecific: Bool { source == "account" }
     var isTeamPhone: Bool { source == "team" }

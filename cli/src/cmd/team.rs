@@ -32,7 +32,7 @@ pub mod browserconf;
 pub mod commercial;
 pub mod doc;
 pub mod plans;
-pub use admin::ios::{team_phone, TeamPhone};
+pub use admin::ios::{team_hosts, team_phone, TeamPhone};
 pub use admin::password::team_password;
 
 /// 这个模块的子命令
@@ -772,6 +772,7 @@ pub fn cmd_team_leave(args: &[String]) -> R<()> {
         }
     }
     forget(&t.id)?;
+    crate::cmd::login::ios_import::left_team(&t.id)?;
     out!("{}\n{host}\n{note}", t.name);
     Ok(())
 }

@@ -66,15 +66,20 @@ func teamFixtureTests() {
           flatOnly?.loginPasswords == nil && noFwd?.loginPasswords == nil
           && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.loginPasswords == ["codex": ["frank@example.com"], "agy": []]
           && ResultCode.allKnown.contains(.teamPassword))
-    check("team devices：登录用的 iPhone（4.1.11 起 ios_login）：邮箱 → 设备名、那些手机接在哪；旧版 cca 没有这一项是 nil（App 不给这一块）；结果码 team_ios 是认得的",
+    let phoneHostSet = IOSHost(ssh: "ops@192.0.2.22", configHome: "~/.config/swipt/cli/*", resolver: "~/bin/find-phone")
+    check("team devices：登录用的 iPhone（4.1.11 起 ios_login）：邮箱 → 设备名、怎么连那些手机；旧版 cca 没有这一项是 nil（App 不给这一块）；结果码 team_ios 是认得的",
           flatOnly?.iosLogin == nil && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.iosLogin
-            == TeamIOSLogin(devices: ["grace@example.com": "iPhone-SE3-2", "frank@example.com": "iPhone-SE3-1"], ssh: "ops@192.0.2.22", configHome: "~/.config/swipt/cli/*")
+            == TeamIOSLogin(devices: ["grace@example.com": "iPhone-SE3-2", "frank@example.com": "iPhone-SE3-1"], host: phoneHostSet, auto: true)
           && ResultCode.allKnown.contains(.teamIOS))
+    let older = #"{"devices":{"grace@example.com":"iPhone-SE3-2"},"ssh":null,"config_home":"~/x"}"#
+    check("4.1.11、4.1.12 的 cca 只有地址和目录：默认走不走手机是 nil（App 不给「照这台 Mac 上的写」和那个开关）",
+          (try? JSONDecoder().decode(TeamIOSLogin.self, from: Data(older.utf8))) == TeamIOSLogin(devices: ["grace@example.com": "iPhone-SE3-2"], host: IOSHost(configHome: "~/x")))
     let grace = TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: "team-1")
-    check("登录用的 iPhone 那几行：账号在哪台上登录；那些手机接在哪，没写地址的说清楚各台设备照自己配的",
+    check("登录用的 iPhone 那几行：账号在哪台上登录；那些手机怎么连，没写地址的说清楚各台设备照自己配的",
           Texts.teamAccountIOS(grace, "iPhone-SE3-2") == "team-1（grace@example.com）在 iPhone-SE3-2 上登录"
-          && Texts.teamIOSHost(TeamIOSLogin(ssh: "ops@192.0.2.22", configHome: "~/.config/swipt/cli/*")) == "这些 iPhone 接在 ops@192.0.2.22 上（Swipt 配置目录 ~/.config/swipt/cli/*）"
-          && Texts.teamIOSHost(TeamIOSLogin()) == "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的")
+          && Texts.teamIOSHost(phoneHostSet) == "这些 iPhone 接在 ops@192.0.2.22 上（Swipt 配置目录 ~/.config/swipt/cli/*、设备解析程序 ~/bin/find-phone）"
+          && Texts.teamIOSHost(IOSHost(hubPort: 9000)) == "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的（Device Hub 端口 9000）"
+          && Texts.teamIOSHost(IOSHost()) == "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的")
     check("team devices：别名按工具（同一个邮箱在 Claude、Codex 里叫得不一样）；旧版 cca 没有 tool_aliases 时用按邮箱的",
           perTool?.accountList.map(\.alias) == ["team-3", "team-1"] && flatOnly?.accountList.map(\.alias) == ["team-3", "team-3"])
     let mixed = #"{"team":"ab","accounts":{"codex":{"z@example.com":"US-A"},"claude":{"a@example.com":"US-A","b@example.com":"US-B","c@example.com":"US-A","d@example.com":"US-A","e@example.com":"US-A"}},"aliases":{},"tool_aliases":{"claude":{"a@example.com":"team-10","b@example.com":"team-2","d@example.com":"Work","e@example.com":"team-1"},"codex":{"z@example.com":"team-1"}}}"#
@@ -171,11 +176,13 @@ func teamFixtureTests() {
           pwOff.arguments == ["team", "password", teamA, "codex:frank@example.com", "off"] && pwOff.runsToCompletion && pwOff.gate == CcaCommand.routerSync.gate
           && pwOff.tool == nil && pwOff.key == nil && pwOff.timeout == 180
           && pwSet.arguments == ["team", "password", teamA, "agy:frank@example.com"] && pwSet.inApp && pwSet.needsForms)
-    let phoneOff = CcaCommand.teamIOSOff(team: teamA, account: "grace@example.com")
+    let phoneOff = CcaCommand.teamIOS(team: teamA, .off(account: "grace@example.com"))
     let phoneSet = Handoff.teamIOS(team: teamA, account: "grace@example.com"), phoneHost = Handoff.teamIOSHost(team: teamA)
-    check("命令：team ios … 邮箱 off（不再给一个账号指定登录用的 iPhone）跑完为止、和同步路由器排队；指定、改和「接在哪台 Mac 上」是提问会话（App 里各一页表单）",
+    check("命令：team ios … 邮箱 off（不再给一个账号指定登录用的 iPhone）、--from-here、--auto 跑完为止、和同步路由器排队；指定、改和自己填怎么连是提问会话（App 里各一页表单）",
           phoneOff.arguments == ["team", "ios", teamA, "grace@example.com", "off"] && phoneOff.runsToCompletion && phoneOff.gate == CcaCommand.routerSync.gate
           && phoneOff.tool == nil && phoneOff.key == nil && phoneOff.timeout == 180
+          && CcaCommand.teamIOS(team: teamA, .fromHere).arguments == ["team", "ios", teamA, "--from-here"]
+          && CcaCommand.teamIOS(team: teamA, .auto(false)).arguments == ["team", "ios", teamA, "--auto", "off"]
           && phoneSet.arguments == ["team", "ios", teamA, "grace@example.com"] && phoneSet.inApp && phoneSet.needsForms
           && phoneHost.arguments == ["team", "ios", teamA, "--host"] && phoneHost.inApp && phoneHost.needsForms)
     check("命令：邀请的输出只经内存里的管道（不是跑完为止的那种）；改账号表的几条跑完为止、和同步路由器排队",
@@ -490,13 +497,19 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
     } else {
         check("夹具里有 Codex 的 frank@example.com", false)
     }
-    // 登录用的 iPhone（cca 4.1.11 起 ios_login）：「不再指定」是 邮箱 off（不用同意）；不是管理员的 Team 不发
+    // 登录用的 iPhone（cca 4.1.11 起 ios_login）：「不再指定」「照这台 Mac 上的写」「默认走 iPhone」都是一条命令（不用同意）；不是管理员的 Team 不发
     m.clearTeamIOS(m.teams[1], account: "grace@example.com")
+    m.setTeamIOSFromHere(m.teams[1])
+    m.setTeamIOSAuto(m.teams[1], on: false)
     try? await Task.sleep(nanoseconds: 60_000_000)
     check("不是管理员的 Team：不发 team ios", !teamRuns(t).contains { $0.prefix(2) == ["team", "ios"] })
     m.clearTeamIOS(a, account: "grace@example.com")
     check("「不再指定」：cca team ios … grace@example.com off",
           await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "ios", teamA, "grace@example.com", "off"]) })
+    m.setTeamIOSFromHere(a)
+    check("「照这台 Mac 上的写」：cca team ios … --from-here", await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "ios", teamA, "--from-here"]) })
+    m.setTeamIOSAuto(a, on: false)
+    check("「默认走 iPhone」关掉：cca team ios … --auto off", await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "ios", teamA, "--auto", "off"]) })
     // 导出、导入（hello.team_config）：先弹面板，取消了不发命令；不是管理员的 Team 都不做
     check("cca 有 team_config", m.teamConfigAvailable)
     m.exportTeamConfig(a)
@@ -589,7 +602,7 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
               await waitUntil { m2.flow == nil && devicesRuns() > before } && m2.toast?.text == said, "\(teamRuns(t2)) \(m2.toast?.text ?? "")")
         m2.shutdown()
     }
-    // 登录用的 iPhone：「给一个账号指定…」「修改…」开提问会话 cca team ios Team 账号，手机接在哪台 Mac 上是 --host（成员的 Team 不开）；
+    // 登录用的 iPhone：「给一个账号指定…」「修改…」开提问会话 cca team ios Team 账号，自己填怎么连是 --host（成员的 Team 不开）；
     // 做完了（team_ios）提示 cca 的原话，展开着的 Team 再问一次设备和配置
     do {
         let s = ScriptedSession(), s2 = ScriptedSession()
@@ -614,7 +627,7 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
         check("做完了：提示 cca 的原话，展开着的 Team 再问一次设备和配置",
               await waitUntil { m2.flow == nil && devicesRuns() > before } && m2.toast?.text == said, "\(teamRuns(t2)) \(m2.toast?.text ?? "")")
         m2.setTeamIOS(m2.teams[0], account: nil)
-        check("手机接在哪台 Mac 上：开提问会话 cca team ios Team --host",
+        check("自己填怎么连：开提问会话 cca team ios Team --host",
               await waitUntil { t2.started.count == 2 } && t2.started.last == ["team", "ios", teamA, "--host"], "\(t2.started)")
         s2.finish(0)
         m2.shutdown()

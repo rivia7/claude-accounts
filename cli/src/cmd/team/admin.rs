@@ -10,8 +10,8 @@
 //!             "mail_forwarders": [域名…]（给每个账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
 //!             某几个账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
 //!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "ios_login": {"devices": {邮箱: Swipt 里的
-//!             设备名}, "ssh"?, "config_home"?}（4.1.11 起，某几个账号在哪台 iPhone 上登录、手机接在哪台 Mac 上，见 admin/ios.rs；没设时
-//!             没有这一项）, "nodes": {"group", "proxies"} | null,
+//!             设备名}, "ssh"?, "config_home"?……}（4.1.11 起，某几个账号在哪台 iPhone 上登录、怎么连那些手机，见 admin/ios.rs；没设时没有
+//!             这一项）, "nodes": {"group", "proxies"} | null,
 //!             "relay": {"nodes": [{"name", "kind"}], "via"?}（代理中转，见 admin/relay.rs；没设时没有这一项）}。
 //!             转发中转、Gmail 这三项按邮箱记，3.8.0 只管 Claude 账号，3.8.1 起同一个邮箱的 Claude、ChatGPT、Antigravity 账号都照它,
 //!  "devices": {设备编号: {"n": 序数, "label": 管理员起的名字（设备的名字以它为准：align_names）, "state": local | invited | joined |
@@ -557,10 +557,10 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     if let Some(p) = pws {
         doc.set("login_passwords", p);
     }
-    // 在哪台 iPhone 上登录（cca team ios，4.1.11 起）：只带这台设备拿到的那几个账号的，连同手机接在哪台 Mac 上；它的账号一个都没指定时
-    // 没有这一项。以前的 cca 不认得它：那里照自己的设置（cca ios）
+    // 在哪台 iPhone 上登录、怎么连那些手机（cca team ios，4.1.11 起）：设备名只带这台设备拿到的那几个账号的；怎么连的几项拿到了账号的设备都带
+    // （没指定手机的账号由设备解析程序找；4.1.12 及以前只给账号指定了手机的设备）。都没有时没有这一项。以前的 cca 不认得它：那里照自己的设置（cca ios）
     let phones = doc_ios(&config).to_dict(|e| mine.iter().any(|x| x == e));
-    if phones.has("devices") {
+    if !mine.is_empty() && !phones.is_empty() {
         doc.set("ios_login", phones);
     }
     if let Some(r) = via {
@@ -1813,7 +1813,7 @@ pub fn publish_lead_due() -> R<()> {
 /// {邮箱: [域名…]}（单独给某几个账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个账号设了
 /// 收登录邮件的 Gmail：不带应用专用密码；没有是 {}）, "login_passwords": {工具: [邮箱…]}（3.8.9 起，给哪几个账号设了登录密码：不带密码；
 /// 登录用密码的工具都列上，没设的是 []）, "ios_login": {"devices": {邮箱: Swipt 里的设备名}, "ssh": 手机接着的那台 Mac | null, "config_home":
-/// 它上面的 Swipt 配置目录 | null}（4.1.11 起，在哪台 iPhone 上登录）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
+/// 它上面的 Swipt 配置目录 | null, …}（4.1.11 起，在哪台 iPhone 上登录、怎么连：ios.rs 的 ios_view）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
 /// seen_age, expires_epoch: 邀请什么时候过期, problem: 对一遍时发现的、要告诉管理员的（没有是 null）, role: owner（建 Team 的那台）|
 /// admin（别的管理员，3.6.15 起）| member}]}；不带时第一行是别名锁定着没有（1 | 0），后面一台一行：设备编号\t名字\t状态\t授权\t
 /// 发布到第几版\t它手里第几版\t要告诉管理员的\t角色（没有的写 -）

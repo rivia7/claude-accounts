@@ -1150,7 +1150,8 @@ S
 # plan_tier 取 $CCA_T/agy_plan_tier；$CCA_T/agy_states 一行画一次，可以带 conv=会话 id、usd=花费、reply（先往会话库里加一次回复）、ctx=、quota=、model=：
 # 见 tests/tool/fake/agy.rs 的 statusline），agy.log 里记 AGY-STATUSLINE-CMD 和
 # AGY-STATUSLINE rc=… out=…；画完以后 $CCA_T/hold_after 在时会话一直开着；退出码 3。--prompt-interactive=题目是模型检测（cca agy fingerprint）的
-# 一道题：交给 fp.rs（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）。$CCA_T/agy_acp 在时 acp 真的说 ACP（并行评审的那一头，fake/reviewer.rs）
+# 一道题：交给 fp.rs（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）。$CCA_T/agy_acp 在时 acp 真的说 ACP（并行评审的那一头，fake/reviewer.rs）；
+# $CCA_T/ios_helper 在时是在 iPhone 上接着做登录的那一头，照里面写的一步一步做（fake/ios.rs）
 cat > "$T/bin/agy" <<'S'
 #!/bin/bash
 LOG="$CCA_T/agy.log"
@@ -1306,51 +1307,11 @@ mkdir -p "$HOME/.local/bin" && ln -sf "$T/$n.off" "$HOME/.local/bin/$n" || exit 
 echo "INSTALL-DONE $n via=$via" >> "$T/install.log"
 echo "Installation complete (fake $n)"
 S
-# 假的 swipt（iOS 远程设备登录）：swipt repl run -d <设备> -，从 stdin 读头一行的 const CFG = {...};，核实 OAuth URL / state / 密码不进命令行参数或环境变量
+# 假的 swipt（iOS 远程设备登录；tests/tool/fake/ios.rs）：swipt repl run -d <设备> -，从 stdin 读头一行的 const CFG = {...};，每次的参数、步骤记在 swipt.log
+# （密码、登录网址只记有没有）。开关：swipt_fail、swipt_hold、swipt_need_human、swipt_code、swipt_stuck（脚本没走完）、swipt_steps（一步一步做时每一步的结果）
 cat > "$T/bin/swipt" <<'S'
 #!/bin/bash
-LOG="$CCA_T/swipt.log"
-echo "SWIPT-ARGS: $* XDG=${XDG_CONFIG_HOME:-}" >> "$LOG"
-exec /usr/bin/ruby -rjson -ruri -rcgi -e '
-  t = ENV["CCA_T"]
-  src = STDIN.read
-  m = src.lines.first.to_s.match(/^const CFG = (\{.*\});$/)
-  abort("missing CFG on stdin") unless m
-  cfg = JSON.parse(m[1])
-  idx = ARGV.index("-d")
-  dev = idx ? ARGV[idx + 1].to_s : ""
-  File.open("#{t}/swipt.log", "a") do |f|
-    f.puts("SWIPT-CFG: dev=#{dev} phase=#{cfg["phase"]} tool=#{cfg["tool"]} browser=#{cfg["browser"]} email=#{cfg["email"]} has_pw=#{!cfg["password"].to_s.empty?} has_url=#{!cfg["url"].to_s.empty?}")
-  end
-  if File.exist?("#{t}/swipt_fail")
-    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "error", "error" => File.read("#{t}/swipt_fail").strip})
-    exit 0
-  end
-  sleep 0.05 while cfg["phase"] == "start" && File.exist?("#{t}/swipt_hold")   # 手机正操作着（测试要在这时候看画面、点画面）
-  case cfg["phase"]
-  when "probe"
-    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "ok", "device" => dev, "model" => "iPhone14,6", "os" => "27.2", "locked" => true})
-  when "lock"
-    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "ok", "device" => dev, "locked" => true, "display" => "off"})
-  when "start", "collect"
-    if cfg["phase"] == "start" && File.exist?("#{t}/swipt_need_human")
-      File.delete("#{t}/swipt_need_human")
-      puts "CCA_IOS_RESULT " + JSON.generate({"status" => "need_human", "reason" => "captcha", "detail" => "登录页出现了人机验证，已保持手机亮屏"})
-      exit 0
-    end
-    u = URI.parse(cfg["url"].to_s)
-    q = CGI.parse(u.query.to_s)
-    st = (q["state"] || [cfg["state"].to_s]).first
-    code_val = File.exist?("#{t}/swipt_code") ? File.read("#{t}/swipt_code").strip : "good-ios-#{cfg["tool"]}"
-    if cfg["tool"] == "agy"
-      cb = "https://antigravity.google/oauth-callback?code=#{code_val}&state=#{st}"
-    else
-      redir = (q["redirect_uri"] || ["http://localhost:1455/callback"]).first
-      cb = "#{redir}?code=#{code_val}&state=#{st}"
-    end
-    puts "CCA_IOS_RESULT " + JSON.generate({"status" => "ok", "device" => dev, "code" => cb})
-  end
-' -- "$@"
+exec "$CCA_T/cca-test" fake-swipt "$@"
 S
 # 控机（假 ssh 的 swiptmac）上的 swipt：还是上面那个假的，另记一行它是在控机上跑的
 mkdir -p "$T/swiptmac/bin"

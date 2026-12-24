@@ -708,8 +708,8 @@ func iosRemoteTests() async {
     let rawState = #"{"version":1,"kind":"state","generated_at":1,"cca_version":"4.1.8","config":{"ios_login":{"configured":true,"auto":true,"ssh":"ops@192.0.2.10","hub_port":18923,"hub_token_file":"/etc/swipt/hub-token"}},"tools":[]}"#
     let stateDoc = try? DocumentDecoder.decode(StateDoc.self, from: Data(rawState.utf8))
     check("config.ios_login 解码可选的 hub_port 与 hub_token_file",
-          stateDoc?.config?.iosLogin?.hubPort == 18923
-          && stateDoc?.config?.iosLogin?.hubTokenFile == "/etc/swipt/hub-token")
+          stateDoc?.config?.iosLogin?.host == IOSHost(ssh: "ops@192.0.2.10", hubPort: 18923, hubTokenFile: "/etc/swipt/hub-token")
+          && stateDoc?.config?.iosLogin?.teams == nil)
 
     // screen 事件（4.1.11 起）：开着（有 ws；轮到人操作时带 hands）、这次看不了（有 why）、结束了（都没有）
     func screen(_ json: String) -> ScreenEvent? { EventLog.parseLine(Data(json.utf8))?.screen }

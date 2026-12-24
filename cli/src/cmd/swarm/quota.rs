@@ -63,7 +63,7 @@ pub fn row(tool: &Tool, key: &str) -> R<Dict> {
 }
 
 /// 用了百分之几（过了重置时间的算 0）
-fn used(d: &Dict) -> Option<i64> {
+pub fn used(d: &Dict) -> Option<i64> {
     if d.truthy("reset") {
         return Some(0);
     }
@@ -104,16 +104,14 @@ pub fn brief(r: &Dict) -> String {
             }
         }
     }
-    if u.truthy("stale") {
-        if let Some(age) = u.get("age_seconds").and_then(|a| a.as_int()).filter(|a| *a > 0) {
-            parts.push(if age >= 86400 {
-                format!("{} 天前查的", age / 86400)
-            } else {
-                format!("{} 小时前查的", (age / 3600).max(1))
-            });
-        }
-    }
+    parts.extend(asked_ago(&u));
     parts.join(" · ")
+}
+
+/// 缓存旧了：多久以前查的
+pub fn asked_ago(u: &Dict) -> Option<String> {
+    let age = u.get("age_seconds").and_then(|a| a.as_int()).filter(|a| u.truthy("stale") && *a > 0)?;
+    Some(if age >= 86400 { format!("{} 天前查的", age / 86400) } else { format!("{} 小时前查的", (age / 3600).max(1)) })
 }
 
 /// 这个工具的账号表（没有、读不了是空的）

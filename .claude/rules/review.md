@@ -34,7 +34,7 @@ Codex、agy 的会话怎么接上、Claude Code 当评审、远程会话里的�
 - 评审的限制（`agent.rs` 起的 cca，带 `CCA_REVIEWER`）：`launch_args` ↔ `guard.rs` 的 `codex_reviewer`（↔ `agent.rs` 的 `codex_sandbox_ok`）、`agy_reviewer`（`read_url` 绝不进 `allow`）、`credential_paths` ↔ bash `run_account` 里加不上就停下的那一句 ↔ 回归 10f5、`tests/review.rs`；
   写得了的只有 `Desk` 的副本（`copy.rs`）和 `TMPDIR`，它们在哪：`mods.rs` 的 `tmp_root_dir` ↔ bash 的 `cache_leftovers` ↔ docs/dev/uninstall.md；
   `Desk::prepare` 把 `<编号>.tmp` 设成 0500 ↔ `mods.rs` 的 `existing_tmp`（认 0700、0500）、`drop_tmp`（`py/dirfd.rs`，删不掉的改回 0700）↔ `cache_leftovers` 的 `chmod -R u+rwX`；
-  它的 `TMPDIR`：`launch_args` 回的 ↔ `accounts.rs` 打印的 `LAUNCH_TMPDIR` ↔ bash `run_account` 最后才设的 `TMPDIR`（`agent.rs` 不给）↔ 假评审的 `launch_tmpdir`；agy 打开网页：`agent.rs` 的 `WEB_HOSTS`、`WEB_MAX` ↔ docs/dev/review.md「限制」；Codex 新加了会碰到外面的功能：`CODEX_OFF` 和模型检测关的那一份（`fingerprint/sample.rs`）都看一下；
-  agy 换了登录文件的名字、数据目录的排法：`overlay` 跟着改；`CCA_REVIEWER`、`CCA_REVIEW_SOCK` ↔ `child_env` 的 `UNSETS`（不带给工具，`review_prepare` 再加上自己的）
+  它的 `TMPDIR`：`launch_args` 回的 ↔ `accounts.rs` 打印的 `LAUNCH_TMPDIR` ↔ bash `run_account` 最后才设的 `TMPDIR`（`kid.rs` 不给）↔ 假评审的 `launch_tmpdir`；agy 打开网页：`agent.rs` 的 `WEB_HOSTS`、`WEB_MAX` ↔ docs/dev/review.md「限制」；Codex 新加了会碰到外面的功能：`CODEX_OFF` 和模型检测关的那一份（`fingerprint/sample.rs`）都看一下；
+  agy 换了登录文件的名字、数据目录的排法：`kid.rs` 的 `agy_dir` 跟着改；`CCA_REVIEWER`、`CCA_REVIEW_SOCK` ↔ `child_env` 的 `UNSETS`（不带给工具，`review_prepare` 再加上自己的）
 - 放登录凭证的地方：`guard.rs` 的 `credential_paths`、`credentials_in`、`in_credentials` ↔ `copy.rs` 的 `fit`、`Source::open` ↔ `diff.rs` 的 `measurable`、`pathspec_off`；在用户的仓库里跑的 git 都经 `diff.rs` 的 `git`（关掉会运行程序的配置），别的仓库先过 `safe_config`
 - `~/.cca/review`：`CCA_DIR_PRIVATE` 的 `review/**` ↔ 回归核对那几条规则的 `P1=` ↔ docs/dev/isolation.md；`cca restore` 不打包的 `review/????????.agy`（编号是 `mods.rs` 的 `id_ok`）

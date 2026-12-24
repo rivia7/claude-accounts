@@ -3169,7 +3169,7 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_DIALOG -u CCA_SESSION_LIMIT)   # 图形界面和测试给 cca 的变量不带给工具
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
-	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK -u CCA_REVIEW_JOB)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上
+	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK -u CCA_REVIEW_JOB -u CCA_IOS_HELPER)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上；在 iPhone 上接着做登录的也不带
 	tool env
 	# 当评审的 Claude Code（辅助程序起的，CCA_REVIEWER）：它的 mod 领要评的内容的 socket 只给它（辅助程序的 review/claude.rs）
 	[ -z "${CCA_REVIEWER:-}" ] || [ "$TOOL" != claude ] || [ -z "${CCA_REVIEW_JOB:-}" ] || SETS+=("CCA_REVIEW_JOB=${CCA_REVIEW_JOB}")
@@ -3203,8 +3203,8 @@ agy_env() {   # 数据目录经参数（--gemini_dir，见 AgyTool.run_args）�
 	SETS=(SSH_CONNECTION="127.0.0.1 22 127.0.0.1 22" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 CCA_ACCOUNT="$ACC_KEY" CCA_PROXY="$ACC_PROXY")
 	[ -n "$ACC_PROXY" ] || SETS+=(no_proxy='*' NO_PROXY='*')
 	# 并行评审的那个进程（CCA_REVIEWER）：对话用到模型窗口的八成才自己压缩（有的型号默认不到 13 万 token 就压缩，而且在一轮中间，
-	# 给它看的记录就没了，见 docs/dev/review.md）
-	[ -z "${CCA_REVIEWER:-}" ] || SETS+=(AGY_CLI_AUTO_COMPACT_OVERRIDE=80%)
+	# 给它看的记录就没了，见 docs/dev/review.md）；在 iPhone 上接着做登录的（CCA_IOS_HELPER）也是，一步一张截图
+	[ -z "${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}" ] || SETS+=(AGY_CLI_AUTO_COMPACT_OVERRIDE=80%)
 }
 pyenv() { [ -x "$HELPER" ] || helper_find || return 127; env "${UNSETS[@]}" "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" "$HELPER" "$@"; }   # 在账号的环境里跑 py（先 child_env）
 
@@ -3584,6 +3584,8 @@ login_use_ios() {   # 这次登录在不在 iOS 设备上：--ios / --local 说�
 	if [ "${LOGIN_IOS_ASKED:-}" != "$who" ]; then
 		why=$(py ios-ready "$ACC_KEY" 2>/dev/null); LOGIN_IOS_USE=$?
 		LOGIN_IOS_ASKED=$who
+		# 只差同意运行 Team 的设备解析程序：现在就问，同意了再看一次
+		if [ "$LOGIN_IOS_USE" -eq 3 ] && ios_agree && [ -n "$IOS_AGREED" ]; then why=$(py ios-ready "$ACC_KEY" 2>/dev/null); LOGIN_IOS_USE=$?; fi
 		[ "$LOGIN_IOS_USE" -ne 3 ] || warn "${why}。这次照平常的方式登录（以后都不用这台 iPhone：${CMD} ios auto off --account ${ACC_NAME}）"
 	fi
 	[ "$LOGIN_IOS_USE" -eq 0 ]
@@ -3632,13 +3634,57 @@ ios_finish() {   # ios_finish <临时目录>：手机用完了（各个登录的
 	py ios-cleanup "$1/ios.json" >/dev/null 2>&1
 	return 0
 }
+ios_helper_pick() {   # who=$(ios_helper_pick <会话文件> <设备描述>)：在手机上登录的脚本没走完，请哪个 Gemini 账号看着屏幕接着做：打印它的编号，不请的
+	            # 是 -。选过的照选过的（cca ios setup --helper，config.json 的 ios.helper）；没选过的问一次，选了账号、选了以后都不用的记下来。
+	            # 选过的这一次请不了（额度用完了、正要登录的就是它）：这一次另选一个，不记。没法问的不请，说一声怎么先选好
+	local out picked="" why="" not="" line id name note first="" about ans tab=$'\t'
+	local -a opts=()
+	out=$(py ios-helpers "$ACC_KEY" "$1") || { echo -; return; }
+	{
+		IFS= read -r picked; IFS= read -r why; IFS= read -r not
+		while IFS= read -r line; do
+			IFS="$tab" read -r id name note <<<"$line"
+			[ -n "$id" ] || continue
+			first=${first:-$id}
+			opts+=("opt=${id}${tab}请 ${name} 接着做${tab}${note}")
+		done
+	} <<<"$out"
+	[ -n "$first" ] || { echo -; return; }
+	case "$picked" in ask|once) ;; *) printf '%s\n' "$picked"; return ;; esac
+	if ! interactive; then
+		info "可以请 Gemini 看着手机屏幕接着做，先选好用哪个账号：${CMD} ios setup --helper <Gemini 账号>${not:+（${not}）}"
+		echo -; return
+	fi
+	about="可以请 Gemini 接着做：cca 用选中的账号启动一个 Gemini Helium（medium），它看着手机的截图一步一步操作，用的是这个账号的额度。登录页、信箱里看得到的内容会发给 Google，密码和授权码不会。它只能操作这台手机，遇到人机验证、两步验证会停下来请你做。"
+	if [ "$picked" = once ]; then about="${about}${not}：这一次另选一个，平时请谁不变。"
+	else
+		if [ -n "$PROMPT_GUI" ]; then about="${about}选好以后会记住，在账号页能改。"
+		else about="${about}选好以后会记住（${CMD} ios setup --helper 能改）。"; fi
+		[ -z "$not" ] || about="${about}${not}，这次不能选。"
+	fi
+	[ "$TOOL" != codex ] || about="${about}Codex 的登录从头到尾只等 10 分钟。"
+	[ -n "$PROMPT_GUI" ] || info "$about"
+	ans=$(ask_choice "请 Gemini 看着手机屏幕接着登录吗？" "$first" q=ios.helper "title=请 Gemini 接着登录" \
+		"message=${ACC_NAME} 在 iOS 设备（${2}）上的登录停住了：${why}。${about}" \
+		"${opts[@]}" "opt=skip${tab}这次不用" "opt=off${tab}以后都不用") || ans=skip
+	case "$ans" in
+		skip|"") echo - ;;
+		off) py ios-setup helper=off; echo - ;;
+		*) [ "$picked" = once ] || py ios-setup "helper=$ans"; printf '%s\n' "$ans" ;;
+	esac
+}
 ios_collect_code() {   # ios_collect_code <临时目录> <设备描述>：在手机上走完登录，授权码放进 IOS_CODE。画面开着时只能看；遇到人机验证、两步验证（退出码 20）
 	            # 手机停在那一页亮着，轮到人：画面里能点按、输入（会话文件旁边的 .hands 在这段时间里有），答完了收回来、接着走
-	local dir="$1" desc="$2" rc ans phase=start keep rweb late msg
+	local dir="$1" desc="$2" rc ans phase=start keep rweb late msg who
 	IOS_CODE=""
 	while :; do
 		keep=""; ! ios_screen_on "$dir" || keep=keep   # 开着画面：拿到授权码先结束画面、再锁屏（下面）
 		IOS_CODE=$(py ios-run "$ACC_KEY" "$dir/url" "$dir/ios.json" "$phase" $keep); rc=$?
+		while [ $rc -eq 21 ]; do   # 脚本没走完：请选的 Gemini 账号看着屏幕接着做（辅助程序的 login/ios_agent.rs），不请的照脚本说的收场。它的额度用完了、
+			            # 还有别的账号可以请的又是 21：再问一次
+			who=$(ios_helper_pick "$dir/ios.json" "$desc")
+			IOS_CODE=$(py ios-assist "$ACC_KEY" "$dir/url" "$dir/ios.json" "${who:--}" $keep); rc=$?
+		done
 		[ $rc -eq 20 ] || break
 		interactive || { warn "iOS 设备（${desc}）上的登录页需要人工完成验证：请在终端或 cca App 里交互运行"; return 1; }
 		ios_screen_start "$dir" ask
@@ -3672,6 +3718,7 @@ ios_collect_code() {   # ios_collect_code <临时目录> <设备描述>：在手
 ios_remote_login() {   # ios_remote_login 登录命令…（Claude / Codex，先 child_env）：后台等本机 localhost 回调，Swipt 在 iPhone 上完成授权后回传
 (
 	local dir pid="" rc i desc IOS_CODE=""
+	ios_agree "${LOGIN_IOS_DEVICE:-}" || { warn "没有登录"; exit 1; }
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-ios-login.XXXXXX") || { warn "建不了临时目录，没法登录"; exit 1; }
 	trap 'ios_finish "$dir"; [ -z "$pid" ] || stop_jobs "$pid"; rm -rf "$dir"' EXIT
 	trap 'exit 130' INT TERM HUP
@@ -3712,6 +3759,7 @@ ios_remote_login() {   # ios_remote_login 登录命令…（Claude / Codex，先
 ios_agy_login() {   # Antigravity 的 iOS 设备登录：后台起 agy acp --login（stdin 接命名管道），Swipt 从手机 Chrome 取回授权码后写入
 (
 	local dir pid="" rc i desc IOS_CODE=""
+	ios_agree "${LOGIN_IOS_DEVICE:-}" || { warn "没有登录"; exit 1; }
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-ios-agy.XXXXXX") || { warn "建不了临时目录，没法登录"; exit 1; }
 	trap 'exec 4>&- 2>/dev/null || :; ios_finish "$dir"; [ -z "$pid" ] || stop_jobs "$pid"; rm -rf "$dir"' EXIT
 	trap 'exit 130' INT TERM HUP
@@ -3753,6 +3801,7 @@ ios_agy_login() {   # Antigravity 的 iOS 设备登录：后台起 agy acp --log
 ios_login_page_run() {   # cca [codex|agy] login-page --ios [设备] <账号> <登录网址>：在 iOS 设备上完成另一台服务器发起的登录
 (
 	local url="$1" dev="$2" dir desc IOS_CODE="" copied=""
+	ios_agree "$dev" || { warn "没有登录"; exit 1; }
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-ios-page.XXXXXX") || { warn "建不了临时目录"; exit 1; }
 	trap 'ios_finish "$dir"; rm -rf "$dir"' EXIT
 	trap 'exit 130' INT TERM HUP
@@ -3774,11 +3823,12 @@ ios_login_page_run() {   # cca [codex|agy] login-page --ios [设备] <账号> <�
 )
 }
 
-cmd_ios() {   # cca [codex|agy] ios [status | setup … | bind <账号> [<设备>] … | test [<账号>] [--device <设备>] | auto <on|off> [--account <账号>] | forget [--account <账号> | --default]]
-	local use="用法: ${CMD} ios [status | setup [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off] [--screen on|off] | bind <账号> [<设备名>] [--browser auto|safari|chrome] [--ssh [用户@]主机[:端口]] [--swipt-config 目录] [--hub-port 端口] [--hub-token-file 路径] | test [<账号>] [--device <设备名>] | auto <on|off> [--account <账号>] | forget [--account <账号> | --default]]"
+cmd_ios() {   # cca [codex|agy] ios [status | setup … | import [Team] | bind <账号> [<设备>] … | test [<账号>] [--device <设备>] | auto <on|off> [--account <账号>] | forget [--account <账号> | --default | --team <Team>]]
+	local use="用法: ${CMD} ios [status | setup [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off] [--screen on|off] [--helper <Gemini 账号>|ask|off] | import [Team] | bind <账号> [<设备名>] [--browser auto|safari|chrome] [--ssh [用户@]主机[:端口]] [--swipt-config 目录] [--hub-port 端口] [--hub-token-file 路径] | test [<账号>] [--device <设备名>] | auto <on|off> [--account <账号>] | forget [--account <账号> | --default | --team <Team>]]"
 	case "${1:-status}" in
 		status) py ios-status ;;
 		setup) shift; ios_setup_cmd "$@" ;;
+		import) shift; ios_import_cmd "$@" ;;
 		bind) shift; ios_bind_cmd "$@" ;;
 		test) shift; ios_test_cmd "$@" ;;
 		auto) shift; ios_auto_cmd "$@" ;;
@@ -3786,6 +3836,26 @@ cmd_ios() {   # cca [codex|agy] ios [status | setup … | bind <账号> [<设备
 		help|-h|--help) say "$use" ;;
 		*) die "$use" ;;
 	esac
+}
+ios_tip() {   # ios_tip 名字 现在的值 没写时怎么填：终端里的提示。已经写了的直接回车是不改（要去掉用命令行的参数写空的）
+	if [ -n "$2" ]; then printf '%s（现在是 %s，直接回车不改）: ' "$1" "$2"; else printf '%s（%s）: ' "$1" "$3"; fi
+}
+ios_host_ask() {   # ios_host_ask 题号 标题 说明 [team]：怎么连登录用的 iPhone 的六项，一页问完，cca ios setup 和 cca team ios --host（带 team：在各台设备上用，
+	            # 路径要写全）共用。调用的先把现在的值放进 O_…，填的在 F_… 里：App 里预填着现在的，清空是去掉；终端里直接回车是不改
+	local own="${4:-}" path=ios_path dir=ios_path prog=ios_path tok=ios_path at="这台机器上" near="手机就接在这台机器上的留空" k v
+	[ -z "$own" ] || { path=ios_key dir=ios_dir prog=ios_program tok=ios_token_file at="各台设备上" near="不写的话各台设备自己配"; }
+	ask_fields "$1" "$2" "$3" \
+		"ssh|text?|ios_ssh|$(ios_tip "控机 SSH 地址" "$O_ssh" "${near}，像 ops@192.0.2.10:22")|控机 SSH 地址|手机接着的那台 Mac（装着 Swipt）：[用户@]主机[:端口]；${near}|${O_ssh}" \
+		"ssh_key|text?|$path|$(ios_tip "SSH 私钥路径" "$O_ssh_key" "用默认的密钥就留空")|SSH 私钥路径|${at}的路径，像 ~/.ssh/id_ed25519；留空用系统默认的 SSH 密钥|${O_ssh_key}" \
+		"config_home|text?|$dir|$(ios_tip "控机上的 Swipt 配置目录" "$O_config_home" "用默认的就留空；一台手机一个目录时写到上一层加 *")|Swipt 配置目录|控机上含 swipt/devices.json 的目录，留空用默认的；一台手机一个目录时写到上一层加 *，像 ~/.config/swipt/cli/*|${O_config_home}" \
+		"resolver|text?|$prog|$(ios_tip "设备解析程序路径" "$O_resolver" "可选，按账号找手机、准备代理和定位")|设备解析程序|可选：${at}的一个可执行文件，登录前由它按账号找到手机、准备好代理和定位|${O_resolver}" \
+		"hub_port|text?|ios_hub_port|$(ios_tip "Device Hub 端口" "$O_hub_port" "默认 8923 就留空")|Device Hub 端口|可选：登录时经控机的 swipt-server hub 看手机画面，默认 8923 留空即可|${O_hub_port}" \
+		"hub_token_file|text?|$tok|$(ios_tip "Device Hub 令牌文件路径" "$O_hub_token_file" "用默认的就留空")|Device Hub 令牌文件|可选：控机上的路径（写路径，不是令牌本身），留空用 ~/.config/swipt/hub-token|${O_hub_token_file}" || return 1
+	[ -z "$PROMPT_GUI" ] || return 0
+	for k in ssh ssh_key config_home resolver hub_port hub_token_file; do
+		v="F_${k}"
+		[ -n "${!v}" ] || { v="O_${k}"; printf -v "F_${k}" '%s' "${!v}"; }
+	done
 }
 ios_setup_cmd() {
 	local ssh="" key="" cfg="" res="" hp="" htf="" auto="" has_flag=""
@@ -3808,25 +3878,84 @@ ios_setup_cmd() {
 			--auto=*) auto=${1#--auto=}; kv+=("auto=$auto"); has_flag=1; shift ;;
 			--screen) [ $# -ge 2 ] || die "--screen 后面写 on 或 off"; kv+=("screen=$2"); has_flag=1; shift 2 ;;   # 登录时把手机画面给人看
 			--screen=*) kv+=("screen=${1#--screen=}"); has_flag=1; shift ;;
-			*) die "用法: ${CMD} ios setup [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off] [--screen on|off]" ;;
+			--helper) [ $# -ge 2 ] || die "--helper 后面写 Gemini 账号（别名或者邮箱）、ask 或 off"; kv+=("helper=$2"); has_flag=1; shift 2 ;;   # 脚本没走完时请谁接着做（ios_helper_pick）
+			--helper=*) kv+=("helper=${1#--helper=}"); has_flag=1; shift ;;
+			*) die "用法: ${CMD} ios setup [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off] [--screen on|off] [--helper <Gemini 账号>|ask|off]" ;;
 		esac
 	done
 	if [ -z "$has_flag" ]; then
 		need_tty
-		local F_ssh="" F_ssh_key="" F_config_home="" F_resolver="" F_hub_port="" F_hub_token_file=""
-		ask_fields ios.setup "配置 iOS 远程设备登录（Swipt）" \
-			"配置怎么调用 Swipt 操控远程 iPhone（Claude、ChatGPT、Gemini 的账号共用）。就在这台机器上跑 swipt 时，SSH 留空即可；需要按账号自动查找设备和切换代理时，填设备解析程序的路径。" \
-			"ssh|text?|ios_ssh|控机 SSH 地址（本机直连留空，如 ops@192.0.2.10:22）: |控机 SSH 地址|在这台机器上直接运行 swipt 时留空；连另一台控机 Mac 时写 [用户@]主机[:端口]|" \
-			"ssh_key|text?|ios_path|SSH 私钥路径（默认密钥留空）: |SSH 私钥路径|可选，留空用系统默认的 SSH 密钥|" \
-			"config_home|text?|ios_path|Swipt 配置目录（默认留空）: |Swipt 配置目录|可选，指定含 swipt/devices.json 的 XDG_CONFIG_HOME 目录|" \
-			"resolver|text?|ios_path|设备解析程序路径（可选，按邮箱自动解析设备）: |设备解析程序|可选：登录时经 stdin 传入账号 JSON、输出目标 Swipt 设备名的可执行文件|" \
-			"hub_port|text?|ios_hub_port|Device Hub 端口（默认 8923 留空）: |Device Hub 端口|可选：遇到人工验证时经控机 swipt-server hub 回传实时画面，默认 8923 留空即可|" \
-			"hub_token_file|text?|ios_path|Device Hub 令牌文件路径（默认留空）: |Device Hub 令牌路径|可选：留空默认读取控机 ~/.config/swipt/hub-token|" || return 1
+		local O_ssh="" O_ssh_key="" O_config_home="" O_resolver="" O_hub_port="" O_hub_token_file="" F_ssh="" F_ssh_key="" F_config_home="" F_resolver="" F_hub_port="" F_hub_token_file="" teams="" msg
+		{ IFS= read -r O_ssh; IFS= read -r O_ssh_key; IFS= read -r O_config_home; IFS= read -r O_resolver; IFS= read -r O_hub_port; IFS= read -r O_hub_token_file; IFS= read -r teams; } <<< "$(py ios-setup show)"
+		msg="配置怎么调用 Swipt 操控远程 iPhone（Claude、ChatGPT、Gemini 的账号共用）。就在这台机器上跑 swipt 时，SSH 留空即可；需要按账号自动查找设备和切换代理时，填设备解析程序的路径。"
+		[ -z "$teams" ] || msg="${msg}Team ${teams}已经写好了这些设置，登录它给的账号不用在这里填；在这里填了的，这台机器上照这里的。"
+		ios_host_ask ios.setup "配置 iOS 远程设备登录（Swipt）" "$msg" || return 1
 		kv=("ssh=$F_ssh" "ssh_key=$F_ssh_key" "config_home=$F_config_home" "resolver=$F_resolver" "hub_port=$F_hub_port" "hub_token_file=$F_hub_token_file")
 	fi
 	py ios-setup "${kv[@]}" || return 1
 	gui_done ios_ready "已保存 iOS 远程设备登录设置"
 	okay "已保存 iOS 远程设备登录设置（Claude、ChatGPT、Gemini 账号共用）"
+}
+ios_import_cmd() {   # cca ios import [Team]：这台机器照 Team 写的 iOS 登录设置（cca team ios）来。先和 Team 同步一次（管理员也许刚改过），一个 Team 问一次。
+	            # 登录 Team 给的账号本来就直接照它的，要问的是两样：它的设备解析程序（在这台机器上运行的程序，同意了才用）、这台机器上自己配过的（盖过了
+	            # Team 的，同意了就去掉）。登录时直接写了 --ios、还没同意的，在那时候问（ios_agree）
+	[ $# -le 1 ] || die "用法: ${CMD} ios import [Team]"
+	team_fresh "$@"
+	local out n=0 bad=0 said=""
+	out=$(py ios-import "$@") || return 1
+	[ -n "$out" ] || FAIL_CODE=ios_no_team die "$([ $# -eq 0 ] && echo "没有哪个 Team 写了" || echo "这个 Team 没有写")怎么连登录用的 iPhone：管理员在 cca App 的「共享与同步」里写，或者运行 cca team ios（--from-here 是照那台机器上的设置）"
+	ios_import_each "$out"
+	[ $n -gt 0 ] || return 1
+	gui_done ios_ready "$said"
+	return $bad
+}
+ios_import_each() {   # ios_import_each "py ios-import 的输出"（一个 Team 八行）：先都读进来再一个个问（在读着它的循环里问的话，终端里的也被当成没法问的）。
+	            # n、bad、said 是调用的那个函数的
+	local i m=0 q detail def id name state prog path how mine scope
+	local -a ids names states progs paths hows mines scopes
+	while IFS= read -r id; do
+		IFS= read -r name; IFS= read -r state; IFS= read -r prog; IFS= read -r path; IFS= read -r how; IFS= read -r mine; IFS= read -r scope
+		ids[m]=$id names[m]=$name states[m]=$state progs[m]=$prog paths[m]=$path hows[m]=$how mines[m]=$mine scopes[m]=$scope m=$((m + 1))
+	done <<< "$1"
+	for ((i = 0; i < m; i++)); do
+		name=${names[i]} how=${hows[i]}
+		if [ "${progs[i]}" = missing ]; then
+			fail_warn ios_program "「${name}」的设备解析程序这台机器上没有，或者运行不了：${paths[i]}。装好以后再导入；这台机器上放在别的地方的：${CMD} ios setup --resolver 路径"
+			bad=1; continue
+		fi
+		if [ "${states[i]}" = used ]; then
+			said="这台机器登录「${name}」给的账号时已经在照它的设置：${how}"
+			okay "$said"; n=$((n + 1)); continue
+		fi
+		detail="「${name}」写的是：${how}。" def=y q="去掉这台机器上自己配的，改用「${name}」的 iOS 登录设置吗？"
+		if [ "${progs[i]}" = ask ]; then
+			def=n q="登录「${name}」给的账号以前，让 cca 在这台机器上运行 ${paths[i]} 吗？"
+			detail="${detail}它是这台机器上的一个程序，由它给登录用的 iPhone 准备好代理和定位；路径是「${name}」的管理员写的，先看清楚认不认识它。管理员换了路径会再问一次。"
+		fi
+		[ -z "${mines[i]}" ] || detail="${detail}这台机器上自己配的会去掉：${mines[i]}（各个账号单独绑定的手机不变）。"
+		[ -n "$PROMPT_GUI" ] || say "$detail"
+		consent ios_import "${ids[i]}:${scopes[i]}" "用「${name}」的 iOS 登录设置" "$q" "$detail" "$def"
+		case $? in
+			0) ;;
+			1) say "  没有改"; bad=1; continue ;;
+			*) die "要先同意：在终端里运行 ${CMD} ios import（会先问你）" ;;
+		esac
+		how=$(py ios-import apply "${ids[i]}" "${scopes[i]}") || { bad=1; continue; }
+		said="这台机器登录「${name}」给的账号时照它的设置：${how}"
+		okay "$said"; n=$((n + 1))
+	done
+}
+ios_agree() {   # ios_agree [写明了的设备]：登录、测试以前：要先经 Team 的设备解析程序、这台机器上还没同意运行它的，现在就问（ios_import_each），不同意就
+	            # 不往下走。没法问的（不是交互的，也不是 App 里点的「测试」：那里弹框问完带着同意重跑）不问：ios-resolve 会说怎么办。写明了设备的不经它。
+	            # 这次问了、同意了的 IOS_AGREED 有字
+	local id n=0 bad=0 said="" out
+	IOS_AGREED=""
+	[ -z "${1:-}" ] && { interactive || [ -n "${CCA_EVENTS:-}" ]; } || return 0
+	id=$(py ios-import held "$ACC_KEY" 2>/dev/null)
+	[ -n "$id" ] || return 0
+	out=$(py ios-import "$id") || return 1
+	ios_import_each "$out"
+	[ $n -gt 0 ] && IOS_AGREED=1
 }
 ios_bind_cmd() {
 	local who="" dev="" browser="" ssh="" key="" cfg="" hp="" htf="" acct
@@ -3886,6 +4015,8 @@ ios_test_cmd() {
 	done
 	if [ -n "$who" ]; then
 		acct=$(py resolve "$who") || die "没有账号 ${who}"
+		eval "$(py env "$acct")"
+		ios_agree "$dev" || return 1
 	fi
 	local -a args=()
 	[ -n "$acct" ] && args+=("$acct")
@@ -3919,13 +4050,15 @@ ios_auto_cmd() {
 	fi
 }
 ios_forget_cmd() {
-	local who="" acct="" mode="" m
+	local who="" acct="" mode="" team="" m
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--account) [ $# -ge 2 ] || die "--account 后面要写账号"; who=$2; shift 2 ;;
 			--account=*) who=${1#--account=}; shift ;;
+			--team) [ $# -ge 2 ] && [ -n "$2" ] || die "--team 后面要写哪个 Team"; mode=team team=$2; shift 2 ;;   # 不再运行它的设备解析程序（cca ios import 同意过的）
+			--team=?*) mode=team team=${1#--team=}; shift ;;
 			--default) mode=default; shift ;;
-			*) die "用法: ${CMD} ios forget [--account <账号> | --default]" ;;
+			*) die "用法: ${CMD} ios forget [--account <账号> | --default | --team <Team>]" ;;
 		esac
 	done
 	if [ -n "$who" ]; then
@@ -3933,6 +4066,10 @@ ios_forget_cmd() {
 		eval "$(py env "$acct")"
 		m="已移除 ${ACC_NAME} 的 iOS 设备绑定"
 		py ios-forget account "$acct" && { gui_done ios_forgotten "$m" "$acct"; okay "$m"; }
+	elif [ "$mode" = team ]; then
+		team=$(py ios-forget team "$team") || return 1
+		m="这台机器上不再运行「${team}」的设备解析程序（再要用时：${CMD} ios import）"
+		gui_done ios_forgotten "$m"; okay "$m"
 	elif [ "$mode" = default ]; then
 		m="已移除全局 iOS 设备连接与解析器设置（各账号单独绑定的设备保留）"
 		py ios-forget default && { gui_done ios_forgotten "$m"; okay "$m"; }
@@ -8347,9 +8484,9 @@ codex_resume() {   # codex_resume 账号键 用户参数…（先 child_env）
 
 review_prepare() {   # 并行评审（cca [codex|agy] reviewer 给这种工具的会话选了账号时）：准备好这个会话的接收进程（辅助程序的 review-open，docs/dev/review.md），
 	# 经 CCA_REVIEW_SOCK 交给会话；Claude Code 的再带上 mod（--plugin-dir），Codex 的钩子 py launch-args 已经加上了，agy 的是全局的插件。开不了的
-	# 说一句，会话照常启动。协作的队员、评审自己的会话没有
+	# 说一句，会话照常启动。协作的队员、评审自己的会话、在 iPhone 上接着做登录的没有
 	local REVIEW_MOD="" REVIEW_SOCK="" REVIEW_NOTE=""
-	[ -n "${CFG_REVIEWER:-}" ] && [ -z "${CCA_SWARM_WORKER:-}${CCA_REVIEWER:-}" ] || return 0
+	[ -n "${CFG_REVIEWER:-}" ] && [ -z "${CCA_SWARM_WORKER:-}${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}" ] || return 0
 	eval "$(py review-open "$TOOL_BIN" "$$" "$ACC_KEY" "$ACC_NAME" -- "$@")"
 	[ -z "$REVIEW_MOD" ] || LAUNCH_ARGS+=("--plugin-dir=${REVIEW_MOD}")
 	[ -z "$REVIEW_SOCK" ] || SETS+=("CCA_REVIEW_SOCK=${REVIEW_SOCK}")
@@ -8419,13 +8556,17 @@ run_account() {
 	# 这次用普通屏幕（py env 的 ACC_INLINE：远程启动的会话一直用，在终端里开的照 cca remote inline）：Codex 加 --no-alt-screen，agy 的渲染模式
 	# 是整个全屏的这一次改回默认的；Claude Code 的已经在 ACC_ARGS 的 --settings 里（tui）
 	# 多账号协作的领队（cmd_swarm 设的 SWARM_ID、SWARM_SEAL）：Claude Code 也要经它加上协作的 MCP 服务（辅助程序的 swarm/mcp.rs 的 lead_args）
-	# 并行评审的那个 Claude Code（CCA_REVIEWER）也要：它的限制在这里加
+	# cca 自己起来替它干活的也要：并行评审的那个进程（CCA_REVIEWER，Claude Code 的也是）、在 iPhone 上接着做登录的（CCA_IOS_HELPER），限制在这里加
 	LAUNCH_ARGS=(); LAUNCH_NOTE=""; LAUNCH_TMPDIR=""
-	if [ "$TOOL" != claude ] || [ -n "${SWARM_ID:-}" ] || [ -n "${CCA_REVIEWER:-}" ]; then
+	if [ "$TOOL" != claude ] || [ -n "${SWARM_ID:-}${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}" ]; then
 		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} ${SWARM_ID:+--swarm "${SWARM_ID}:${SWARM_SEAL}"} -- "$@")"
-		# 并行评审的那个进程（辅助程序起的，CCA_REVIEWER）：限制（只写得了项目的副本、命令不联网）加不上就不启动；一样都没打印出来（辅助程序自己没跑成）也算没加上
+		# 那两种（辅助程序起的）的限制——评审只写得了项目的副本、命令不联网；接着做登录的只用得了手机的那几个工具——加不上就不启动；一样都没打印
+		# 出来（辅助程序自己没跑成）也算没加上
 		if [ -n "${CCA_REVIEWER:-}" ] && { [ -n "$LAUNCH_NOTE" ] || [ ${#LAUNCH_ARGS[@]} -eq 0 ] || [ -z "$LAUNCH_TMPDIR" ]; }; then
 			FAIL_CODE=unsupported die "${LAUNCH_NOTE:-没能加上评审的限制}"
+		fi
+		if [ -n "${CCA_IOS_HELPER:-}" ] && { [ -n "$LAUNCH_NOTE" ] || [ ${#LAUNCH_ARGS[@]} -eq 0 ]; }; then
+			FAIL_CODE=unsupported die "${LAUNCH_NOTE:-没能加上接着做登录的限制}"
 		fi
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
@@ -9721,7 +9862,7 @@ kernel_hook() {   # 启动时：这台 Mac 上装着 CCA-Chromium、6 小时没�
 team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team 同步一次配置。手里的那一份变了（新的一版、被移除、记录没了）就马上 team_settle：
 	                 # 账号表照它改、同步路由器（在家时；要重载 OpenClash 的不问、不重载，等下次启动问）、内置代理的端口池跟上、改启动器。
 	                 # 以前只换本机存的那一份，路由器和内置代理的分流要等下次启动账号才跟上（App 的「节点分流」页一直是旧的）
-	local before after tool key
+	local tool key
 	# 用过、没赶上存的账号浏览器（那会儿没有网、关机了）补上
 	while IFS=$'\t' read -r tool key; do
 		[ -z "$key" ] || ( use_tool "$tool"; py browser-sync store "$key" ) </dev/null >/dev/null 2>&1
@@ -9729,12 +9870,18 @@ team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team
 	py team-activate refresh >/dev/null 2>&1 || :   # 等着付的那一笔付好了没有；付费的浏览器服务隔几天和授权网关对一遍：续费、换档、退款都记在它那头
 	py team-activate lead >/dev/null 2>&1 || :   # 管理员的设备：以前的 cca 发的配置里没有管理员的设备的名单（两台同时用一个账号的浏览器时以它们为准），补发一次
 	[ -f "$CFG" ] || { py team-sync >/dev/null 2>&1; return 0; }
+	team_fresh
+	return 0
+}
+
+team_fresh() {   # team_fresh [Team]：现在就同步一次配置（不说结果），手里的那一份变了就照它改（team_settle）。没同步成的照手里的来
+	local before after
+	[ -f "$CCA_HOME/teams/index.json" ] || return 0
 	before=$(py team-list 2>/dev/null | cut -f1,5,6)
-	py team-sync >/dev/null 2>&1 || return 0
+	py team-sync "$@" >/dev/null 2>&1 || return 0
 	after=$(py team-list 2>/dev/null | cut -f1,5,6)
 	[ "$after" != "$before" ] || team_unsettled || return 0
 	team_settle
-	return 0
 }
 
 team_unsettled() {   # 往云端存、从云端取账号的浏览器时发现手里的 Team 配置旧了，当场同步过（cloud.rs 的 catch_up）：账号表、路由器还没照新的一版改
@@ -9986,9 +10133,11 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
       cca team ios Team [账号 [设备名 | off]]       Team 给的账号在哪台 iPhone 上登录（Swipt 里的设备名；同一个邮箱的几种账号共用
                                                    一台）：拿到这个账号的设备登录它时就用这一台，不用各自绑定。不写账号是看
                                                    现在的，off 是不再指定
-      cca team ios Team --ssh [用户@]主机[:端口] [--swipt-config 目录]
-                                                   这些 iPhone 接在哪台 Mac 上（各台设备用自己的 SSH 密钥连它；一台手机一个
-                                                   配置目录时，目录里能写 *）。写空的是去掉；--host 是问这两项
+      cca team ios Team --from-here | --host | --ssh [用户@]主机[:端口] …
+                                                   怎么连这些 iPhone，和 cca ios setup 的几项一样（控机、私钥路径、Swipt 配置目录、
+                                                   设备解析程序、Device Hub、--auto）：--from-here 是照这台机器上配的，--host 是一项项
+                                                   问，写参数只改写了的（空的是去掉）。各台设备登录 Team 给的账号时直接照它，自己
+                                                   不用配；设备解析程序要每台设备同意一次（cca ios import）
       cca team plans [--json]                      浏览器服务有哪几档（Free、Pro、Max、Ultra）、各给多少，你的 Team 是哪一档
       cca team upgrade [Team] [--currency usd|cny] [--code]
                                                    升级、续费：选一种，在浏览器里付款，付好了自动换上。有激活码的也在这里输（--code 直接输）
@@ -10400,22 +10549,23 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 	team_settle
 }
 
-TEAM_IOS_USAGE="用法: cca team ios Team [账号 [设备名 | off]] | cca team ios Team --ssh [用户@]主机[:端口] [--swipt-config 目录] | cca team ios Team --host"
+TEAM_IOS_USAGE="用法: cca team ios Team [账号 [设备名 | off]] | cca team ios Team --from-here | cca team ios Team --host | cca team ios Team [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off]"
 
-team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上登录、那些 iPhone 接在哪台 Mac 上（4.1.11 起；docs/dev/team.md「iOS 登录」）。
+team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上登录、怎么连那些 iPhone（4.1.11 起；docs/dev/team.md「iOS 登录」）。
 	            # 不写账号是列出来；写了账号（邮箱或者 工具:邮箱；按邮箱记，同一个邮箱的几种账号共用一台）是给它指定：Swipt 里的设备名写在后面，
-	            # 不写就问（App 里是一页表单），off 是不再指定。--ssh、--swipt-config 说手机接在哪（空的是去掉，只改写了的那一项），--host 是问这两项。
-	            # 跟着配置发给拿到账号的设备；SSH 的私钥、Swipt 的令牌不在里面（各台设备用自己的密钥，令牌留在那台 Mac 上）
-	local team="$1" who="" dev="" host="" out tid name ssh dir e cur kinds stored any="" msg
+	            # 不写就问（App 里是一页表单），off 是不再指定。怎么连和 cca ios setup 的几项一样（4.1.13 起；4.1.11、4.1.12 只有 --ssh、--swipt-config）：
+	            # --from-here 整份照这台机器上配的，--host 是一页问完，写参数只改写了的那几项（空的是去掉）；--auto off 是没写 --ios 时不走手机。
+	            # 跟着配置发给拿到账号的设备；都是地址、路径，SSH 的私钥、Swipt 的令牌本身不在里面。设备解析程序各台设备上同意过才运行（cca ios import）
+	local team="$1" who="" dev="" host="" out tid name how auto e cur kinds stored any="" msg
+	local O_ssh="" O_ssh_key="" O_config_home="" O_resolver="" O_hub_port="" O_hub_token_file=""
 	local -a kv=()
 	shift
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--host) host=1; shift ;;
-			--ssh) [ $# -ge 2 ] || die "$TEAM_IOS_USAGE"; host=1; kv+=("ssh=$2"); shift 2 ;;
-			--ssh=*) host=1; kv+=("ssh=${1#--ssh=}"); shift ;;
-			--swipt-config) [ $# -ge 2 ] || die "$TEAM_IOS_USAGE"; host=1; kv+=("config_home=$2"); shift 2 ;;
-			--swipt-config=*) host=1; kv+=("config_home=${1#--swipt-config=}"); shift ;;
+			--from-here) host=here; shift ;;
+			--ssh|--ssh-key|--swipt-config|--resolver|--hub-port|--hub-token-file|--auto) [ $# -ge 2 ] || die "$TEAM_IOS_USAGE"; host=1; kv+=("$(team_ios_key "$1")=$2"); shift 2 ;;
+			--ssh=*|--ssh-key=*|--swipt-config=*|--resolver=*|--hub-port=*|--hub-token-file=*|--auto=*) host=1; kv+=("$(team_ios_key "${1%%=*}")=${1#*=}"); shift ;;
 			-*) die "$TEAM_IOS_USAGE" ;;
 			*)
 				if [ -z "$who" ]; then who=$1
@@ -10426,36 +10576,39 @@ team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上�
 		esac
 	done
 	[ -z "$who" ] || [ -z "$host" ] || die "$TEAM_IOS_USAGE"   # 一次改一样
+	[ "$host" != here ] || [ ${#kv[@]} -eq 0 ] || die "$TEAM_IOS_USAGE"
 	out=$(py team-ios "$team" ${who:+"$who"}) || team_fail "$out" "没读出来"
-	{ IFS= read -r tid; IFS= read -r name; IFS= read -r ssh; IFS= read -r dir; IFS=$'\t' read -r e cur kinds; } <<< "$out"
+	{ IFS= read -r tid; IFS= read -r name; IFS= read -r how; IFS= read -r O_ssh; IFS= read -r O_ssh_key; IFS= read -r O_config_home; IFS= read -r O_resolver; IFS= read -r O_hub_port; IFS= read -r O_hub_token_file; IFS= read -r auto; IFS=$'\t' read -r e kinds cur; } <<< "$out"
 	if [ -z "$who$host" ]; then
-		while IFS=$'\t' read -r e cur kinds; do
+		while IFS=$'\t' read -r e kinds cur; do
 			[ -n "$e" ] || continue
 			[ -n "$any" ] || say "「${name}」指定了在哪台 iPhone 上登录的账号（各台设备登录它们时照它，设备上自己绑定了的照自己的）："
 			any=1
 			say "  ${e}（${kinds}）→ ${cur}"
-		done <<< "$(printf '%s\n' "$out" | sed 1,4d)"
-		[ -n "$any" ] || say "「${name}」没给哪个账号指定登录用的 iPhone（各台设备照自己配的：cca ios）"
-		if [ -n "$ssh" ]; then say "  这些 iPhone 接在 ${ssh} 上${dir:+（Swipt 配置目录 ${dir}）}：各台设备用自己的 SSH 密钥连它"
-		elif [ -n "$any" ]; then say "  没说这些 iPhone 接在哪台 Mac 上：各台设备照自己配的（cca ios setup --ssh）；要一起定就写上：cca team ios ${tid:0:8} --ssh [用户@]主机"
+		done <<< "$(printf '%s\n' "$out" | sed 1,10d)"
+		[ -n "$any" ] || say "「${name}」没给哪个账号指定登录用的 iPhone$([ -n "$O_resolver" ] && echo "（由设备解析程序按账号找）" || echo "（各台设备照自己配的：cca ios）")"
+		if [ -n "${O_ssh}${O_ssh_key}${O_config_home}${O_resolver}${O_hub_port}${O_hub_token_file}" ] || [ "$auto" = off ]; then
+			say "  怎么连这些 iPhone：${how}（各台设备用自己的 SSH 私钥）"
+			[ -z "$O_resolver" ] || say "  设备解析程序在各台设备上运行：每台设备上同意过才用（cca ios import）"
 		fi
+		[ -n "$O_ssh" ] || [ -z "$any$O_resolver" ] || team_ios_no_host "$tid"
 		return 0
 	fi
 	if [ -n "$host" ]; then
-		if [ ${#kv[@]} -eq 0 ]; then
+		if [ "$host" = here ]; then kv=(here)
+		elif [ ${#kv[@]} -eq 0 ]; then
 			need_tty
-			local F_ssh="" F_dir=""
-			ask_fields team.ios_host "登录用的 iPhone 接在哪台 Mac 上" \
-				"「${name}」指定的 iPhone 都接在哪台 Mac 上（那台上装着 Swipt）：各台设备登录时用自己的 SSH 密钥连它。私钥、Swipt 的令牌不写在这里，也不会发给别的设备" \
-				"ssh|text?|ios_ssh|SSH 地址，[用户@]主机[:端口]${ssh:+（现在是 ${ssh}）}（直接回车是不写，各台设备自己配）: |SSH 地址|[用户@]主机[:端口]；不写的话各台设备自己配|${ssh}" \
-				"dir|text?|ios_dir|那台 Mac 上的 Swipt 配置目录${dir:+（现在是 ${dir}）}（直接回车用默认的；一台手机一个目录时能写 *）: |Swipt 配置目录|不写用那台 Mac 默认的；一台手机一个目录时写到上一层加 *，像 ~/.config/swipt/cli/*|${dir}" || return 1
-			kv=("ssh=$F_ssh" "config_home=$F_dir")
+			local F_ssh="" F_ssh_key="" F_config_home="" F_resolver="" F_hub_port="" F_hub_token_file=""
+			ios_host_ask team.ios_host "怎么连登录用的 iPhone" \
+				"「${name}」给的账号在 iPhone 上登录时，各台设备照这里连（那台设备上自己配过的照自己的）。都是地址和路径：SSH 的私钥、Swipt 的令牌本身不写在这里，也不会发给别的设备。设备解析程序在各台设备上运行，每台设备上同意过才用。" team || return 1
+			kv=(host "ssh=$F_ssh" "ssh_key=$F_ssh_key" "config_home=$F_config_home" "resolver=$F_resolver" "hub_port=$F_hub_port" "hub_token_file=$F_hub_token_file")
+		else kv=(host "${kv[@]}")
 		fi
-		out=$(py team-ios "$team" host "${kv[@]}") || team_fail "$out" "没改成"
+		out=$(py team-ios "$team" "${kv[@]}") || team_fail "$out" "没改成"
 		{ IFS= read -r name; IFS= read -r cur; IFS= read -r stored; } <<< "$out"
-		msg="「${name}」登录用的 iPhone 接在哪台 Mac 上：${cur}"
+		msg="「${name}」怎么连登录用的 iPhone：${cur}"
 	elif [ "$dev" = off ]; then
-		[ -n "$cur" ] || { okay "「${name}」本来就没给 ${e} 指定登录用的 iPhone"; return 0; }
+		[ -n "$cur" ] || { okay "「${name}」本来就没给 ${e} 指定登录用的 iPhone"; gui_done team_ios "「${name}」本来就没给 ${e} 指定登录用的 iPhone"; return 0; }
 		out=$(py team-ios "$team" "$e" off) || team_fail "$out" "没改成"
 		{ IFS= read -r name; IFS= read -r e; IFS= read -r stored; } <<< "$out"
 		msg="「${name}」不再给 ${e} 指定登录用的 iPhone（原来是 ${cur}）"
@@ -10474,10 +10627,20 @@ team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上�
 	fi
 	gui_done team_ios "$msg"
 	okay "${msg}；$(team_stored "$stored")"
-	say "  拿到账号的设备下次同步配置时照它（那里自己绑定了的照自己的）；还没更新的旧版本 cca 不认得这一项"
-	[ -n "$host" ] || [ "$dev" = off ] || [ -n "$ssh" ] || say "  还没说这些 iPhone 接在哪台 Mac 上：各台设备照自己配的（cca ios setup --ssh）；要一起定就写上：cca team ios ${tid:0:8} --ssh [用户@]主机"
+	say "  拿到账号的设备下次同步配置时照它（那里自己配的、自己绑定的照自己的）；还没更新的旧版本 cca 不认得它，4.1.11、4.1.12 只认 SSH 地址和配置目录"
+	if [ -z "$host" ]; then [ "$dev" = off ] || [ -n "$O_ssh" ] || team_ios_no_host "$tid"
+	elif [ -n "$(py team-ios "$team" 2>/dev/null | sed -n 7p)" ]; then say "  设备解析程序在各台设备上运行：每台设备上同意过才用（cca ios import，或者登录时问）"
+	fi
 	py team-sync "$tid" >/dev/null 2>&1 || true
 	team_settle
+}
+
+team_ios_key() {   # 命令行的参数 → py team-ios host 的项
+	case "$1" in --swipt-config) echo config_home ;; *) printf '%s\n' "${1#--}" | tr - _ ;; esac
+}
+
+team_ios_no_host() {   # team_ios_no_host Team 的编号
+	say "  还没说这些 iPhone 接在哪台 Mac 上：各台设备照自己配的（cca ios setup）；要一起定，照这台机器上的设置就是 cca team ios ${1:0:8} --from-here，一项项写是 --host"
 }
 
 TEAM_PASSWORD_USAGE="用法: cca team password Team [账号 [off]]"
@@ -12670,7 +12833,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
 	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
-	# （各账号的结论 fingerprint.json 照样打包）；并行评审用的 Antigravity 数据目录（review/<编号>.agy，每次启动重写）也不打包
+	# （各账号的结论 fingerprint.json 照样打包）；并行评审、在 iPhone 上请 Gemini 接着登录用的 Antigravity 数据目录（review/<编号>.agy、ios/<编号>.agy，每次启动重写）也不打包
 	# 账号专属的 Chrome、桌面 App 的资料目录（chrome、desktop）和浏览器资料的本机备份（browser-backups，docs/dev/browser.md）也不打包：登录状态在里面，
 	# Cookie 只有这台 Mac 钥匙串里的密钥解得开；浏览器的要带到另一台 Mac 用 cca browser export
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
@@ -12682,7 +12845,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token*' --exclude 'jetski-standalone-oauth-token*' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
-		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' --exclude 'review/????????.agy' . 2>/dev/null )
+		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' --exclude 'review/????????.agy' --exclude 'ios/????????.agy' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -12874,8 +13037,10 @@ EOF
 	if [ -n "$mac" ]; then cat >&2 <<EOF
   cca login <账号> [--ios [设备] | --local]
                              退出这个账号现在的登录，重新登录（配置了 iOS 设备或带 --ios 时由 Swipt 在手机 Safari/Chrome 完成并回传授权码；--local 强制用本机浏览器）。在 Linux 服务器上未配 iOS 设备时给出一行 cca login-page 命令
-  cca ios [status|setup|bind|test|auto|forget]
-                             配置通过 Swipt 远程操控 iOS 设备完成登录（@icloud.com 默认用 Safari，其余邮箱默认用 Chrome，三种工具共用）
+  cca ios [status|setup|import|bind|test|auto|forget]
+                             配置通过 Swipt 远程操控 iOS 设备完成登录（@icloud.com 默认用 Safari，其余邮箱默认用 Chrome，三种工具共用）；
+                             import 是照 Team 的管理员写好的设置来（cca team ios）；setup --helper <Gemini 账号>|ask|off 是
+                             脚本没走完时请谁看着手机屏幕接着做
   cca login-page <账号> [--node 节点] <登录网址>
                              （在 Mac 上）服务器上登录时用：用这个账号专属的 Chrome、经同一个节点打开登录页，
                              接住登录后跳回来的验证码，复制到剪贴板。节点按地址认（两边叫法可以不同）；
@@ -12891,8 +13056,9 @@ EOF
 	else cat >&2 <<EOF
   cca login <账号> [--ios [设备] | --local]
                              退出这个账号现在的登录，重新登录：配置了 iOS 设备或带 --ios 时经 Swipt 在远程 iPhone 上完成登录并自动回传授权码；未配时给出一行在 Mac 上运行的 cca login-page 命令
-  cca ios [status|setup|bind|test|auto|forget]
-                             配置通过 Swipt 远程操控 iOS 设备完成登录（可经 --ssh 连控机 Mac，三种工具共用）
+  cca ios [status|setup|import|bind|test|auto|forget]
+                             配置通过 Swipt 远程操控 iOS 设备完成登录（可经 --ssh 连控机 Mac，三种工具共用）；import 是照 Team 写好的设置来；
+                             setup --helper <Gemini 账号>|ask|off 是脚本没走完时请谁看着手机屏幕接着做
   网页版、桌面 App、图形界面、邮箱助手、浏览器资料的备份（web、billing、limit-resets、app、gui、mail、browser）要用账号专属的 Chrome 或 App，只在 macOS 上
 EOF
 	fi

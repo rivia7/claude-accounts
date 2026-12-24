@@ -7,7 +7,7 @@
 //! “不是 Team 的同步服务器的 HTTPS 服务”在这里是这个进程里的一条线（NotTeam）。服务器的状态文件（state.json、team-docs.json、
 //! keys.json、cost-slots.json）照原来那样直接读、直接改：两份服务器写的是同一个样子。
 
-use kit::check::first_cols;
+use kit::check::{assert_has, first_cols};
 use kit::fleet::{self, ident, CliSession, Device, Server, ServerOpts, SESSION_PID, T0, WAIT};
 use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module, Need};
@@ -54,6 +54,7 @@ pub const MODULE: Module = Module {
         case!(account_gmail),
         case!(login_passwords),
         case!(phones),
+        case!(phone_settings),
         case!(nodes),
         case!(nodes_prune),
         case!(nodes_gone),
@@ -357,6 +358,27 @@ impl Fx {
         Device::new(&self.d.join(name), name, &obj! {})
     }
 
+    /// 手机接着的那台 Mac：这台设备上假的 ssh 就是它，在它自己的 HOME 里跑收到的命令（和 sshd 一样交给 sh），`~/.config/swipt x/` 下面一台手机一个
+    /// 配置目录（iPhone-SE3-1、iPhone-SE3-11）。返回 ssh 的记录
+    fn phone_mac(&self, dev: &Device) -> PathBuf {
+        let mac = self.d.join("phone-mac");
+        for (i, name) in ["iPhone-SE3-1", "iPhone-SE3-11"].iter().enumerate() {
+            let at = mac.join(format!(".config/swipt x/{i}/swipt"));
+            fs::create_dir_all(&at).expect("建得了");
+            fsx::write(at.join("devices.json"), format!(r#"{{"{name}": "http://PHONE-TOKEN-{i}@192.0.2.9{i}:8080"}}"#));
+        }
+        let log = self.d.join("ssh.log");
+        dev.fake(
+            "ssh",
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\nfor last; do :; done\nHOME='{}'; export HOME; unset XDG_CONFIG_HOME\nexec /bin/sh -c \"$last\"\n",
+                log.display(),
+                mac.display()
+            ),
+        );
+        log
+    }
+
     /// 起一台 Team 的服务器（自己的目录 name、自己的证书）：(服务器, 地址, 证书公钥的指纹)。离开作用域时停掉
     fn server(&self, root: &str, name: &str) -> (Server, String, String) {
         self.server_on(root, 0, name)
@@ -406,6 +428,9 @@ fn split_lines(out: &str) -> Vec<String> {
 /// team-config check 开头固定的几行（Team 的编号、名字、改了几项、去掉几个账号、文件的 SHA-256、新加和改了的节点定义有几个、
 /// 信任的转发中转变宽时的摘要和问同意时说的那句），再往下一行一种改动。辅助程序在开头加了行（bash 的 `team_config_apply` 也照着读），改这一个数
 const CHECK_HEAD: usize = 8;
+
+/// team-ios 开头固定的几行（编号、名字、怎么连、那几项一行一项、没写 --ios 时走不走手机），再往下一个账号一行（bash 的 `team_ios` 也照着读）
+const IOS_HEAD: usize = 10;
 
 /// 一条该成的命令的 stdout，一行一项
 fn lines(dev: &Device, argv: &[&str]) -> Vec<String> {
@@ -518,6 +543,11 @@ fn with_nodes(dev: &Device) {
 /// 这台设备的 Claude 账号表（accounts.json）
 fn table(dev: &Device) -> Value {
     fsx::read_json(dev.cca.join("accounts.json"))
+}
+
+/// 问那台 Mac 上登记了哪些手机的那一段（ios_find.rs）用 perl：没有它的机器上不测
+fn has_perl() -> bool {
+    std::process::Command::new("perl").args(["-MJSON::PP", "-e", "1"]).status().is_ok_and(|s| s.success())
 }
 
 // ---- 用例 ----
@@ -2856,9 +2886,10 @@ fn login_passwords(t: &mut Ctx) {
     assert_eq!(saved, obj! { "codex" => obj! { "carol@example.com" => "OpenAI pw 1" } }, "存盘时一起去掉了");
 }
 
-/// 给账号指定登录用的 iPhone（cca team ios，4.1.11 起是配置里的 ios_login）：按邮箱记（同一个邮箱的几种账号共用一台），手机接在哪台 Mac 上另写；
-/// 样子不对的不存；只发给拿到账号的设备，只带它拿到的账号的；导出的文件里设备名写在账号那一行（version 5）；Team 里去掉这个账号时跟着去掉。
-/// 设备上：照它找手机（经 SSH 问那台 Mac 上登记了哪些，只写后面一截也认得），设备上自己绑定了的照自己的，连不上时说清楚、不登录不了
+/// 给账号指定登录用的 iPhone（cca team ios，4.1.11 起是配置里的 ios_login）：按邮箱记（同一个邮箱的几种账号共用一台），怎么连那些手机另写；
+/// 样子不对的不存；设备名只发给拿到那个账号的设备，怎么连发给拿到这个 Team 的账号的每一台；导出的文件里设备名写在账号那一行（version 5）；Team 里
+/// 去掉这个账号时跟着去掉。设备上：照它找手机（经 SSH 问那台 Mac 上登记了哪些，只写后面一截也认得），设备上自己绑定了的照自己的，连不上时说清楚、
+/// 不登录不了
 fn phones(t: &mut Ctx) {
     let fx = fx(t);
     let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
@@ -2881,11 +2912,15 @@ fn phones(t: &mut Ctx) {
     team_apply(&n);
     let n_seq = doc(&n, tid).0;
     // 看：都没指定；写了账号的多一行（它是哪几种账号）；只有管理员能看、能改
-    assert_eq!(lines(&admin, &["team-ios", tid]), [tid, "测试组", "", ""]);
-    let view = |devices: Value, ssh: Value, dir: Value| obj! { "devices" => devices, "ssh" => ssh, "config_home" => dir };
+    assert_eq!(lines(&admin, &["team-ios", tid]), [tid, "测试组", "各台设备自己配", "", "", "", "", "", "", "on"]);
+    let null = || Value::Null;
+    let view = |devices: Value, ssh: Value, dir: Value| {
+        obj! { "devices" => devices, "ssh" => ssh, "ssh_key" => null(), "config_home" => dir, "resolver" => null(), "hub_port" => null(),
+        "hub_token_file" => null(), "auto" => true }
+    };
     let nothing = view(obj! {}, Value::Null, Value::Null);
     assert_eq!(devices(&admin, tid)["ios_login"], nothing);
-    assert_eq!(lines(&admin, &["team-ios", tid, "codex:Carol@Example.com"])[4], "carol@example.com\t\tChatGPT、Gemini");
+    assert_eq!(lines(&admin, &["team-ios", tid, "codex:Carol@Example.com"])[IOS_HEAD], "carol@example.com\tChatGPT、Gemini\t");
     assert_eq!(code(&admin, &["team-ios", tid, "nobody@example.com"]), "no_account");
     assert_eq!(code(&admin, &["team-ios", tid, "claude:carol@example.com"]), "no_account", "carol 没有 Claude 的");
     assert_eq!(code(&m, &["team-ios", tid]), "not_admin");
@@ -2896,15 +2931,23 @@ fn phones(t: &mut Ctx) {
     for bad in ["ssh=http://192.0.2.22", "ssh=-oProxyCommand=x", "config_home=.config/swipt", "ssh=ops@192.0.2.22:0"] {
         assert_eq!(code(&admin, &["team-ios", tid, "host", bad]), "ios_host", "{bad}");
     }
-    assert_eq!(code(&admin, &["team-ios", tid, "host", "token=x"]), "usage", "令牌、密钥不能写在这里");
+    for bad in ["token=x", "auto=maybe"] {
+        assert_eq!(code(&admin, &["team-ios", tid, "host", bad]), "usage", "{bad}：令牌、密钥不能写在这里");
+    }
     assert_eq!(devices(&admin, tid)["ios_login"], nothing, "没存");
-    // 指定、说手机接在哪：发给拿到 carol 的两台（建 Team 的这台和 m）；没拿到的那台配置不变
+    // 指定：发给拿到 carol 的两台（建 Team 的这台和 m）；没拿到的那台配置不变
     assert_eq!(lines(&admin, &["team-ios", tid, "agy:carol@example.com", "set", " SE3-1 "]), ["测试组", "carol@example.com", "2"]);
     let (ssh, dir) = ("ops@192.0.2.22:2222", "~/.config/swipt x/*");
-    let host = ["team-ios", tid, "host", &format!("ssh={ssh}"), &format!("config_home={dir}")].map(str::to_string);
-    let host: Vec<&str> = host.iter().map(String::as_str).collect();
-    assert_eq!(lines(&admin, &host)[1], format!("{ssh}（Swipt 配置目录 {dir}）"));
-    assert_eq!(lines(&admin, &["team-ios", tid]), [tid, "测试组", ssh, dir, "carol@example.com\tSE3-1\tChatGPT、Gemini"]);
+    n.ok(&["team-sync"]);
+    assert_eq!(doc(&n, tid).0, n_seq, "没拿到这个账号的设备：配置不变");
+    // 说手机怎么连：拿到这个 Team 的账号的设备都有（没指定手机的账号由设备解析程序找）；不带别的账号的设备名
+    let said = format!("{ssh}（Swipt 配置目录 {dir}）");
+    let (kv_ssh, kv_dir) = (format!("ssh={ssh}"), format!("config_home={dir}"));
+    assert_eq!(lines(&admin, &["team-ios", tid, "host", &kv_ssh, &kv_dir]), ["测试组", &said, "3"]);
+    assert_eq!(
+        lines(&admin, &["team-ios", tid]),
+        [tid, "测试组", &said, ssh, "", dir, "", "", "", "on", "carol@example.com\tChatGPT、Gemini\tSE3-1"]
+    );
     assert_eq!(
         devices(&admin, tid)["ios_login"],
         view(obj! { "carol@example.com" => "SE3-1" }, Value::from(ssh), Value::from(dir))
@@ -2913,31 +2956,15 @@ fn phones(t: &mut Ctx) {
     n.ok(&["team-sync"]);
     let given = obj! { "devices" => obj! { "carol@example.com" => "SE3-1" }, "ssh" => ssh, "config_home" => dir };
     assert_eq!(doc(&m, tid).1["ios_login"], given);
-    assert_eq!(doc(&n, tid).0, n_seq, "没拿到这个账号的设备：配置不变");
-    assert!(!doc(&n, tid).1.obj().contains_key("ios_login"));
-    // 设备上：两种工具的 carol 都照它。先看一眼手机在不在（ios-ready：0 用它，3 本来该用、现在用不了，说原因）；假的 ssh 就是那台 Mac：
-    // 在它自己的 HOME 里跑收到的命令（和 sshd 一样交给 sh），上面一台手机一个配置目录
-    let mac = fx.d.join("phone-mac");
-    for (i, name) in ["iPhone-SE3-1", "iPhone-SE3-11"].iter().enumerate() {
-        let at = mac.join(format!(".config/swipt x/{i}/swipt"));
-        fs::create_dir_all(&at).expect("建得了");
-        fsx::write(at.join("devices.json"), format!(r#"{{"{name}": "http://PHONE-TOKEN-{i}@192.0.2.9{i}:8080"}}"#));
-    }
-    let log = fx.d.join("ssh.log");
-    m.fake(
-        "ssh",
-        &format!(
-            "printf '%s\\n' \"$*\" >> '{}'\nfor last; do :; done\nHOME='{}'; export HOME; unset XDG_CONFIG_HOME\nexec /bin/sh -c \"$last\"\n",
-            log.display(),
-            mac.display()
-        ),
-    );
+    let how = obj! { "ssh" => ssh, "config_home" => dir };
+    assert_eq!(doc(&n, tid).1["ios_login"], how, "没拿到 carol 的设备不知道她的手机是哪台");
+    // 设备上：两种工具的 carol 都照它。先看一眼手机在不在（ios-ready：0 用它，3 本来该用、现在用不了，说原因）
+    let log = fx.phone_mac(&m);
     let key_in = |file: &str| {
         let j = fsx::read_json(m.cca.join(file));
         key_list(&j).into_iter().find(|k| k.contains("carol@example.com")).expect("carol 加进来了").to_string()
     };
-    let has_perl = std::process::Command::new("perl").args(["-MJSON::PP", "-e", "1"]).status().is_ok_and(|s| s.success());
-    if has_perl {
+    if has_perl() {
         for (tool, file) in [("agy", "agy.json"), ("codex", "codex.json")] {
             let r = m.run_with(&["ios-ready", &key_in(file)], "", &[("CCA_TOOL", tool)]);
             assert_eq!((r.code, r.out.as_str()), (0, ""), "{tool}：{}", r.err);
@@ -2982,9 +3009,12 @@ fn phones(t: &mut Ctx) {
     assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]).len(), 1);
     m.ok(&["team-sync"]);
     assert_eq!(doc(&m, tid).1["ios_login"]["devices"]["carol@example.com"].str(), "iPhone-SE3-11");
-    // 不再指定：手机接在哪还留着，没有拿到指定了的账号的设备整项都不带
+    // 不再指定：怎么连还留着，设备名没有了；怎么连也去掉，整项都没有了
     assert_eq!(lines(&admin, &["team-ios", tid, "carol@example.com", "off"]), ["测试组", "carol@example.com", "2"]);
     assert_eq!(devices(&admin, tid)["ios_login"], view(obj! {}, Value::from(ssh), Value::from(dir)));
+    m.ok(&["team-sync"]);
+    assert_eq!(doc(&m, tid).1["ios_login"], how);
+    assert_eq!(lines(&admin, &["team-ios", tid, "host", "ssh=", "config_home="]), ["测试组", "各台设备自己配", "3"]);
     m.ok(&["team-sync"]);
     assert!(!doc(&m, tid).1.obj().contains_key("ios_login"));
     // Team 里去掉 carol（两种账号都去掉）：给它指定的跟着去掉，加回来不会悄悄又带着；只去掉一种时还在
@@ -2995,6 +3025,188 @@ fn phones(t: &mut Ctx) {
     assert_eq!(devices(&admin, tid)["ios_login"]["devices"], obj! {});
     lines(&admin, &["team-map", tid, "codex", "carol@example.com", "US-A"]);
     assert_eq!(devices(&admin, tid)["ios_login"]["devices"], obj! {});
+}
+
+/// 整份 iOS 登录的设置放进 Team（4.1.13 起：私钥在哪、设备解析程序、Device Hub、没写 --ios 时走不走手机），成员的设备上直接照它。
+/// 设备解析程序是在成员的机器上运行的程序，只有它要那台机器上的人同意：没同意过、换了路径的，不走手机（不绕过它直接连）；自己配的盖过 Team 的，
+/// 导入时一起换掉
+fn phone_settings(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    let m = fx.device("m");
+    with_nodes(&m);
+    lines_in(&m, &["team-join"], &invite(&admin, tid, "m-mini", &["--accounts", "codex:carol@example.com"]).0);
+    team_apply_as(&m, Some("codex"));
+    let key = {
+        let j = fsx::read_json(m.cca.join("codex.json"));
+        key_list(&j).into_iter().find(|k| k.contains("carol@example.com")).expect("carol 加进来了").to_string()
+    };
+    // 照这台机器上配的那一份来：还没配过的说清楚；主目录下的写成 ~/…（各台机器的用户名不一样），只说地址和路径
+    assert_eq!(code(&admin, &["team-ios", tid, "here"]), "ios_host");
+    let home = admin.home.display().to_string();
+    admin.ok(&[
+        "ios-setup",
+        "ssh=ops@192.0.2.22",
+        &format!("ssh_key={home}/.ssh/phones"),
+        &format!("resolver={home}/bin/find phone"),
+        "auto=off",
+    ]);
+    let said = "ops@192.0.2.22（SSH 私钥 ~/.ssh/phones、设备解析程序 ~/bin/find phone）；没写 --ios 时不走手机";
+    assert_eq!(lines(&admin, &["team-ios", tid, "here"]), ["测试组", said, "2"]);
+    let head = lines(&admin, &["team-ios", tid]);
+    assert_eq!(head[2..IOS_HEAD], [said, "ops@192.0.2.22", "~/.ssh/phones", "", "~/bin/find phone", "", "", "off"]);
+    // 写参数只改写了的那几项；shell、系统自带的程序不能当设备解析程序，令牌的内容不能当路径写
+    for bad in [
+        "resolver=/bin/sh",
+        "resolver=find-phone",
+        "resolver=~/bin/../x",
+        "hub_token_file=tok-secret-1",
+        "hub_port=70000",
+        "ssh_key=id_ed25519",
+    ] {
+        let r = admin.run(&["team-ios", tid, "host", bad]);
+        assert_eq!((r.code, r.out.split('\t').next()), (1, Some("ios_host")), "{bad}：{}", r.out);
+        assert_not_in("tok-secret-1", &r.out);
+    }
+    let dir = "~/.config/swipt x/*";
+    lines(&admin, &["team-ios", tid, "host", "hub_port=9000", &format!("config_home={dir}"), "auto=on"]);
+    m.ok(&["team-sync"]);
+    let given = obj! { "ssh" => "ops@192.0.2.22", "ssh_key" => "~/.ssh/phones", "config_home" => dir, "resolver" => "~/bin/find phone", "hub_port" => 9000 };
+    assert_eq!(doc(&m, tid).1["ios_login"], given);
+
+    // 成员的机器上：没有这个程序——要先用它的不走手机，说缺什么；state 里看得到 Team 写的是什么、用得怎么样
+    let cx = [("CCA_TOOL", "codex")];
+    let state = |dev: &Device| {
+        json::parse(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")])).expect("是 JSON")["config"]["ios_login"].clone()
+    };
+    let one = |dev: &Device| state(dev)["teams"].list().first().cloned().expect("说了怎么连的 Team 在里面");
+    assert_has(&one(&m), with(&with(&given, "state", "missing"), "auto", true), "给 App 的");
+    assert_eq!(state(&m)["configured"], Value::from(false), "这台机器上自己什么都没配");
+    let ready = |dev: &Device| dev.run_with(&["ios-ready", &key], "", &cx);
+    let r = ready(&m);
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert_in("「测试组」要先用设备解析程序给手机准备代理和定位，这台机器上没有它（或者运行不了）：~/bin/find phone", &r.out);
+    assert_eq!(m.ok_with(&["ios-import", "held", &key], "", &cx), "\n", "没有的程序不用问同不同意");
+
+    // 有了：还没同意，也不走手机，一次都没运行过；同意的是这个 Team 的这个路径，管理员换了路径、换了别的设置都要照新的范围再问
+    let prog = m.home.join("bin/find phone");
+    let (ran, answer) = (fx.d.join("resolver.log"), fx.d.join("answer.json"));
+    fs::create_dir_all(prog.parent().expect("有上一层")).expect("建得了");
+    fsx::write(&prog, format!("#!/bin/sh\ncat >> '{}'\nexec cat '{}'\n", ran.display(), answer.display()));
+    fsx::write(&answer, r#"{"ok": true, "device": "iPhone-SE3-1", "ssh": "ops@192.0.2.22", "config_home": "/ops/1"}"#);
+    fs::set_permissions(&prog, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("改得了权限");
+    assert_eq!(one(&m)["state"].str(), "ask");
+    let r = ready(&m);
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert_in("这台机器上还没同意运行它（~/bin/find phone）：先运行 cca codex ios import", &r.out);
+    assert_eq!(m.ok_with(&["ios-import", "held", &key], "", &cx), format!("{tid}\n"));
+    let session = m.home.join("ios.json").display().to_string();
+    let resolve = |dev: &Device| dev.run_with(&["ios-resolve", &key, &session], "", &cx);
+    assert_ne!(resolve(&m).code, 0, "写明了 --ios 的也要先同意");
+    assert!(!ran.exists(), "没同意的一次都不运行");
+    let ask = lines(&m, &["ios-import"]);
+    let say = format!(
+        "ops@192.0.2.22（Swipt 配置目录 {dir}、SSH 私钥 ~/.ssh/phones、设备解析程序 ~/bin/find phone、Device Hub 端口 9000）"
+    );
+    assert_eq!(ask[..7], [tid, "测试组", "ask", "ask", "~/bin/find phone", &say, ""]);
+    assert_eq!(m.run(&["ios-import", "apply", tid, "0123456789abcdef"]).code, 1, "范围对不上的不算同意");
+    assert_eq!(lines(&m, &["ios-import", "apply", tid, &ask[7]]), [&*say]);
+    assert_eq!(
+        m.config()["ios"],
+        obj! { "teams" => obj! { tid => obj! { "resolver" => "~/bin/find phone" } } },
+        "只记下同意的，别的都照 Team 现在的"
+    );
+    assert_eq!((one(&m)["state"].str(), ready(&m).code), ("used", 0));
+    let r = resolve(&m);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_has(
+        &fsx::read_json(&session),
+        obj! { "device" => "iPhone-SE3-1", "ssh" => "ops@192.0.2.22", "ssh_key" => "~/.ssh/phones", "config_home" => "/ops/1", "hub_port" => 9000,
+        "resolver" => "~/bin/find phone" },
+        "手机和配置目录是设备解析程序给的，别的照 Team 的",
+    );
+    assert_in("carol@example.com", &fsx::read_text(&ran));
+    // 它只说了是哪台手机：在 Team 说的那台 Mac 上找到它和它的配置目录；那里没有这一台的，让它还原，停下
+    if has_perl() {
+        let log = fx.phone_mac(&m);
+        fsx::write(&answer, r#"{"ok": true, "device": "SE3-11"}"#);
+        let r = resolve(&m);
+        assert_eq!(r.code, 0, "{}", r.err);
+        let got = fsx::read_json(&session);
+        assert_has(&got, obj! { "device" => "iPhone-SE3-11", "ssh" => "ops@192.0.2.22", "hub_port" => 9000 }, "");
+        assert!(got["config_home"].str().ends_with("/swipt x/1"), "{}", got["config_home"].str());
+        assert_in(".ssh/phones", &fsx::read_text(&log));
+        assert_not_in("cleanup", &fsx::read_text(&ran));
+        fsx::write(&answer, r#"{"ok": true, "device": "SE3-9", "cleanup": true, "cleanup_state": {"was": "US"}}"#);
+        let r = resolve(&m);
+        assert_ne!(r.code, 0);
+        assert_in("设备解析程序给的是 SE3-9：", &r.err);
+        assert_in(r#""was": "US""#, &fsx::read_text(&ran));
+    }
+
+    // 自己配的盖过 Team 的；导入就是去掉自己的，私钥留着（Team 说的那把这台机器上没有）、单独绑定的手机留着
+    m.ok_with(&["ios-bind", &key, "iPhone-SE3-5"], "", &cx);
+    m.ok(&["ios-setup", "ssh=me@192.0.2.99", "ssh_key=~/.ssh/mine", "hub_port=9100"]);
+    assert_eq!(one(&m)["state"].str(), "own");
+    let ask = lines(&m, &["ios-import", "测试组"]);
+    assert_eq!(ask[2..4], ["own", "ok"]);
+    assert_eq!(ask[6], "me@192.0.2.99（Device Hub 端口 9100）");
+    lines(&m, &["ios-import", "apply", tid, &ask[7]]);
+    let left = m.config()["ios"].clone();
+    assert_has(
+        &left,
+        obj! { "ssh_key" => "~/.ssh/mine", "teams" => obj! { tid => obj! { "resolver" => "~/bin/find phone" } } },
+        "",
+    );
+    assert!(!left.obj().contains_key("ssh") && !left.obj().contains_key("hub_port"));
+    assert!(left["accounts"].obj().keys().count() == 1, "绑定的还在");
+    m.ok_with(&["ios-forget", "account", &key], "", &cx);
+
+    // 管理员换了路径：要再同意一次；这台机器上不要了的，去掉以后同样要再同意。没写设备解析程序的 Team 什么都不用同意
+    lines(&admin, &["team-ios", tid, "host", "resolver=~/bin/other"]);
+    m.ok(&["team-sync"]);
+    fs::copy(&prog, m.home.join("bin/other")).expect("拷得了");
+    assert_eq!((one(&m)["state"].str(), ready(&m).code), ("ask", 3));
+    lines(&admin, &["team-ios", tid, "host", "resolver=~/bin/find phone"]);
+    m.ok(&["team-sync"]);
+    assert_eq!(ready(&m).code, 0);
+    assert_eq!(m.ok(&["ios-forget", "team", "测试组"]), "测试组\n");
+    assert_eq!((one(&m)["state"].str(), ready(&m).code), ("ask", 3));
+    assert_eq!(m.run(&["ios-forget", "team", "测试组"]).code, 1, "本来就没有");
+    lines(&admin, &["team-ios", tid, "host", "resolver=", "auto=off"]);
+    m.ok(&["team-sync"]);
+    assert_eq!((one(&m)["state"].str(), ready(&m).code), ("used", 1), "没有手机可用的不走手机");
+
+    // 导出：用了新的几项写成 version 6，照文件改回来；旧的 version 里不收新的几项
+    let f = fx.d.join("team.json");
+    let fs_ = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, fs_]);
+    let mut j = fsx::read_json(&f);
+    let host =
+        obj! { "ssh" => "ops@192.0.2.22", "ssh_key" => "~/.ssh/phones", "config_home" => dir, "hub_port" => 9000, "auto" => false };
+    assert_eq!((j["version"].i64(), &j["ios_login"]), (6, &host));
+    sub(&mut j, &["ios_login"]).insert("hub_port", Value::from(9001));
+    put(&f, &j);
+    let ck = lines(&admin, &["team-config", "check", tid, fs_]);
+    assert_in("登录用的 iPhone 怎么连：", &ck[CHECK_HEAD..].join("\n"));
+    assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]).len(), 1);
+    assert_eq!(devices(&admin, tid)["ios_login"]["hub_port"].i64(), 9001);
+    sub(&mut j, &[]).insert("version", Value::from(5));
+    put(&f, &j);
+    let r = admin.run(&["team-config", "check", tid, fs_]);
+    assert_ne!(r.code, 0);
+    assert_in("version 写 6", &r.out);
+
+    // 退出了这个 Team：同意过的也不算了
+    lines(&admin, &["team-ios", tid, "host", "resolver=~/bin/find phone"]);
+    m.ok(&["team-sync"]);
+    let ask = lines(&m, &["ios-import"]);
+    lines(&m, &["ios-import", "apply", tid, &ask[7]]);
+    assert_has(&m.config()["ios"]["teams"], obj! { tid => obj! { "resolver" => "~/bin/find phone" } }, "");
+    lines(&m, &["team-leave", "apply", tid]);
+    assert_eq!(m.config()["ios"], obj! { "ssh_key" => "~/.ssh/mine" });
 }
 
 /// Team 的节点（cca team node）：列出来不带密钥；加、复制（整份复制，密钥不出这台设备）、去掉；还有账号、别的节点、安装客户端

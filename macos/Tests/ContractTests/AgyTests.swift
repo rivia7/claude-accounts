@@ -176,6 +176,35 @@ func agyGateTests() async {
     check("Claude 的照常查", t.requests.contains { $0.arguments == ["usage", "--json"] })
     m.shutdown()
 
+    // 在 iOS 设备上登录、脚本没走完时请哪个 Gemini 账号接着做（cca 4.1.13 起）：列登录着的那几个；换一个就跑 cca ios setup --helper，选着的不再跑；旧版 cca 没有这一项
+    let alice = AccountRef(tool: .claude, key: "alice@example.com"), gina = IOSHelper.account("工作(gina@example.com)")
+    @Sendable func phoneState(_ helper: String) -> String {
+        state.replacingOccurrences(of: #""route_pref": "router","#, with: #""route_pref": "router", "ios_login": {"configured": true, "auto": true\#(helper)},"#)
+    }
+    func helperOf(_ json: String) -> IOSHelper? { (try? JSONDecoder().decode(StateDoc.self, from: Data(phoneState(json).utf8)))?.config?.iosLogin?.helper }
+    check("脚本没走完时请谁：每次问、不请、一个 Gemini 账号；不认得的当每次问，旧版 cca 没有这一项是 nil",
+          helperOf(#", "helper": {"mode": "ask", "key": null, "name": null}"#) == .ask && helperOf(#", "helper": {"mode": "off", "key": null, "name": null}"#) == .off
+          && helperOf(#", "helper": {"mode": "account", "key": "工作(gina@example.com)", "name": "工作"}"#) == gina
+          && helperOf(#", "helper": {"mode": "later"}"#) == .ask && helperOf(#", "helper": {"mode": "account", "key": null}"#) == .ask && helperOf("") == IOSHelper?.none)
+    for (picked, toast) in [(gina, "以后在 iOS 设备上登录、脚本没走完时请 Gemini 账号「工作」接着做"), (.off, "以后在 iOS 设备上登录、脚本没走完时不请 Gemini")] {
+        let t2 = ScriptedTransport { request, _ in
+            if request.arguments == ["_gui", "hello"] { return response(0, stdout: hello.replacingOccurrences(of: #""prompt": 1,"#, with: #""prompt": 1, "ios_login": 1,"#)) }
+            if request.arguments == ["_gui", "state"] { return response(0, stdout: phoneState(#", "helper": {"mode": "ask", "key": null, "name": null}"#)) }
+            if request.arguments.first == "ios" { return response(0, [.result(ResultEvent(code: .iosReady, message: "已保存 iOS 远程设备登录设置"))]) }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+        let m2 = makeModel(t2, prefs: MemoryPrefs())
+        await m2.start()
+        check("能请的是登录着的 Gemini 账号（退出登录了的不算）", m2.iosLoginSupported && m2.iosHelpers.map(\.key) == ["工作(gina@example.com)"])
+        m2.setIOSHelper(alice, .ask)
+        check("选的就是现在的：不跑", m2.activity(alice) == nil)
+        m2.setIOSHelper(alice, picked)
+        _ = await waitUntil { m2.activity(alice) == nil && m2.toast != nil }
+        check("脚本没走完时请谁：换成「\(Texts.iosHelper(picked, name: "工作"))」", t2.requests.filter { $0.arguments.first == "ios" }.map(\.arguments) == [["ios", "setup", "--helper", picked.argument]]
+              && m2.toast?.text == toast, "\(t2.requests.map(\.arguments)) \(m2.toast?.text ?? "nil")")
+        m2.shutdown()
+    }
+
     // 3.6.10 及以前的 cca（state_agy_old.json：agy 的 features.usage 是 false，can_why.usage 是 unsupported）：
     // 点了“登录”、等着登录好的那段时间（UsagePolling.reloginWatch），后台不跑 cca agy usage（旧版 cca 只会失败，留下一条“后台刷新 Antigravity 的用量没有成功”；新版的额度 App 也不显示），按同样的间隔只重读 state，登录好了界面照样会变
     let unsupported = EventLog.parseLine(Data(#"{"v":1,"ev":"fail","code":"unsupported","message":"Antigravity 没有能在 agy 外面查的用量接口：在 agy 里用 /usage 看"}"#.utf8))!

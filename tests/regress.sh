@@ -1239,7 +1239,7 @@ if sect 10c.set after 10c; then
 out=$(run CCA_TTY="$(ans)" ANTHROPIC_BASE_URL=http://evil.invalid cca @alice --version 2>&1); rc=$?
 ok "官方账号：shell 里继承的 ANTHROPIC_BASE_URL 不带进去（否则登录 token 会发到别的地址）；--settings 里只有记下会话的 hook（没有 env、apiKeyHelper）" '[ $rc -eq 3 ] && lastenv | grep -q "ANTHROPIC_BASE_URL=unset" && lastenv | grep -q "BROWSER=$H/.cca/bin/open-url" && [ "$(lastline SETTINGS)" = "SETTINGS: env=null" ] && [ "$(hookless "$(lastline ARGS)" "$(ls -d "$H"/.cca/accounts/alice-example-com-*)")" != BAD ] && printf "%s" "$out" | grep -q "屏蔽环境里继承的 ANTHROPIC_BASE_URL"'
 # Claude 默认只把这个账号自己的目录（~/.cca/accounts 下）加成工作目录，不是整个 ~/.cca；登录凭证和浏览器资料不管在不在工作目录里都挡住
-P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/review/**),Edit(/$H/.cca/review/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/browser-backups/**),Edit(/$H/.cca/accounts/*/browser-backups/**),Read(/$H/.cca/codex/accounts/*/browser-backups/**),Edit(/$H/.cca/codex/accounts/*/browser-backups/**),Read(/$H/.cca/agy/accounts/*/browser-backups/**),Edit(/$H/.cca/agy/accounts/*/browser-backups/**)"
+P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/review/**),Edit(/$H/.cca/review/**),Read(/$H/.cca/ios/**),Edit(/$H/.cca/ios/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token-unified),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/browser-backups/**),Edit(/$H/.cca/accounts/*/browser-backups/**),Read(/$H/.cca/codex/accounts/*/browser-backups/**),Edit(/$H/.cca/codex/accounts/*/browser-backups/**),Read(/$H/.cca/agy/accounts/*/browser-backups/**),Edit(/$H/.cca/agy/accounts/*/browser-backups/**)"
 AAD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); KAD=$(ls -d "$H"/.cca/accounts/kimi-*)
 # 账号目录里链到 ~/.claude 的共享目录（这时主目录里有的：预建的九个，和假 claude 上次会话里写的 output-styles）也加上，写真实路径
 # （Claude Code 判断权限时先解析链接）；照 CLAUDE_SHARED 的顺序，ide 不加
@@ -2957,8 +2957,8 @@ mkdir -p "$T/swiptmac/.config/swipt-t/cli/UDID-A/swipt" "$T/swiptmac/.config/swi
 printf '{"iPhone-SE3-21": "http://phone-secret-21@192.0.2.61:62078"}\n' > "$T/swiptmac/.config/swipt-t/cli/UDID-A/swipt/devices.json"
 printf '{"iPhone-SE3-2": "http://phone-secret-2@192.0.2.62:62078"}\n' > "$T/swiptmac/.config/swipt-t/cli/UDID-B/swipt/devices.json"
 cp "$CX" "$T/ph-codex.bak"; cp "$H/.cca/config.json" "$T/ph-config.bak"
-ph_team() {   # ph_team 控机 [手机]：这台设备在 Team「手机组」里，它给 alice 的 ChatGPT 账号指定在这台手机（SE3-2）上登录
-	tm_fake 手机组 '{"accounts": {"codex": {"alice@example.com": "US-B"}}, "ios_login": {"devices": {"alice@example.com": "'"${2:-SE3-2}"'"}, "ssh": "'"$1"'", "config_home": "~/.config/swipt-t/cli/*"}}' >/dev/null
+ph_team() {   # ph_team 控机 [手机 [别的几项]]：这台设备在 Team「手机组」里，它给 alice 的 ChatGPT 账号指定在这台手机（SE3-2）上登录；别的几项是接在后面的 JSON
+	tm_fake 手机组 '{"accounts": {"codex": {"alice@example.com": "US-B"}}, "ios_login": {"devices": {"alice@example.com": "'"${2:-SE3-2}"'"}, "ssh": "'"$1"'", "config_home": "~/.config/swipt-t/cli/*"'"${3:+, $3}"'}}' >/dev/null
 }
 ph_login() {   # ph_login [参数…]：登录 alice 的 ChatGPT 账号
 	: > "$T/swipt.log"; : > "$T/ssh.env"; : > open.log; echo st-ios-team > "$T/oauth_flow"
@@ -2978,6 +2978,56 @@ ok "连不上 Team 说的那台 Mac，写明了 --ios：停下来说原因，原
 rm -f "$T/oauth_flow"; : > "$T/swipt.log"
 ph_out=$(run CCA_TTY="$(ans)" cca codex login alice 2>&1); ph_rc=$?
 ok "没写 --ios 时说一声用不了、为什么，照平常的方式登录（用不了手机的人也登录得了）" '[ $ph_rc -eq 0 ] && printf "%s" "$ph_out" | grep -q "「手机组」指定在 SE3-2 上登录：.*nohub.*这次照平常的方式登录" && printf "%s" "$ph_out" | grep -q "alice@example.com 已重新登录" && [ ! -s "$T/swipt.log" ]'
+
+# 6a) Team 写的设备解析程序（4.1.13 起，cca team ios --resolver、--from-here）是在这台机器上运行的程序：这里同意过才运行。登录时遇到了当场问，不同意的照平常的方式
+#     登录；App 里先发同意事件；换了路径要再问。范围、自己配的怎么换掉这些细的在 tests/team.rs 的 phone_settings
+mkdir -p "$H/phone tools"
+for a in find other; do
+	printf '#!/bin/bash\n{ echo "PROG %s"; cat; echo; } >> "$CCA_T/ph-prog.log"\nprintf '"'"'{"ok":true,"device":"SE3-2"}\\n'"'"'\n' "$a" > "$H/phone tools/$a"; chmod +x "$H/phone tools/$a"
+done
+ph_state() { printf "%s" "$1" | jok "(lambda a, t: (a[\"held\"], a[\"prepares\"], t[\"state\"], t[\"resolver\"]) == ($2))([a[\"ios_login\"] for a in d[\"tools\"][1][\"accounts\"] if a[\"email\"] == \"alice@example.com\"][0], d[\"config\"][\"ios_login\"][\"teams\"][0])"; }   # ph_state 快照 'held, prepares, Team 的 state, 它的路径'
+ph_own='{k: v for k, v in c["ios"].items() if k != "accounts"}'   # 这台机器上存着的 iOS 登录设置，去掉各个账号绑定的
+ph_team ops@swiptmac:2222 SE3-2 '"resolver": "~/phone tools/find"'; rm -f "$T/ph-prog.log"; : > "$T/swipt.log"; : > "$T/ssh.env"
+out=$(run CCA_TTY="$(ans)" cca codex login alice 2>&1); rc=$?; ph_st=$(gj state)
+ok "Team 写了设备解析程序、这台机器上还没同意过：登录时先问（说是哪个程序、路径是谁写的），直接回车是不同意——一次都不运行它，也不绕过它直接连手机，照平常的方式登录" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "让 cca 在这台机器上运行 ~/phone tools/find 吗" && printf "%s" "$out" | grep -q "路径是「手机组」的管理员写的" && printf "%s" "$out" | grep -q "还没同意运行它.*这次照平常的方式登录" && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && [ ! -e "$T/ph-prog.log" ] && [ ! -s "$T/swipt.log" ] && [ ! -s "$T/ssh.env" ] && ph_state "$ph_st" "\"ask\", False, \"ask\", \"~/phone tools/find\""'
+: > open.log; echo st-ios-team > "$T/oauth_flow"
+out=$(run CCA_TTY="$(ans y)" cca codex login alice 2>&1); rc=$?; ph_st=$(gj state); rm -f "$T/oauth_flow"
+ok "同意了就经它登录：把 Team 指定的手机告诉它，它只说了是哪台，配置目录照 Team 说的那台 Mac 找；这台机器上只记下同意的是哪个 Team 的哪个路径" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && [ ! -s open.log ] && [ "$(grep -c "^PROG find$" "$T/ph-prog.log")" = 1 ] && grep -q "\"device\": \"SE3-2\"" "$T/ph-prog.log" && grep -qxF "SWIPT-ARGS: repl run -d iPhone-SE3-2 - XDG=$T/swiptmac/.config/swipt-t/cli/UDID-B" "$T/swipt.log" && cfgok "[list(x.values()) for x in $ph_own.values()] == [[{\"resolver\": \"~/phone tools/find\"}]]" && ph_state "$ph_st" "None, True, \"used\", \"~/phone tools/find\""'
+ph_team ops@swiptmac:2222 SE3-2 '"resolver": "~/phone tools/other"'; rm -f "$T/ph-prog.log"
+out=$(runev cca ios import 2>&1); rc=$?; ph_st=$(gj state)
+ph_grant=$("$TESTBIN" val -s "a1=$T/ev.jsonl" 'next(e["grant"] for e in map(json.loads, open(a1)) if e.get("ev") == "consent")' 2>/dev/null)
+ok "管理员换了路径要再同意一次；App 里 cca ios import 先发同意事件（ios_import，默认不同意，说清楚是哪个程序），什么都不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"ios_import\" and e[\"default\"] == \"no\" and \"~/phone tools/other\" in e[\"question\"] and \"手机组\" in e[\"detail\"]" && ph_state "$ph_st" "\"ask\", False, \"ask\", \"~/phone tools/other\""'
+runev CCA_GRANT="${ph_grant%??}00" cca ios import >/dev/null 2>&1; rc=$?
+out=$(runev CCA_GRANT="$ph_grant" cca ios import 手机组 2>&1); rc2=$?; ph_res=$(lastres); ph_st=$(gj state)
+out2=$(runev cca ios import 2>&1); rc3=$?
+ok "带着同意重新运行才记下（结果事件 ios_ready），范围对不上的不算；再导入一次说已经在照它的设置，不问" '[ $rc -ne 0 ] && [ $rc2 -eq 0 ] && [ "$ph_res" = ios_ready ] && ph_state "$ph_st" "None, True, \"used\", \"~/phone tools/other\"" && [ $rc3 -eq 0 ] && printf "%s" "$out2" | grep -q "登录「手机组」给的账号时已经在照它的设置" && [ "$(evn consent)" = 0 ] && [ ! -e "$T/ph-prog.log" ]'
+out=$(run cca codex ios forget --team 手机组 2>&1); rc=$?; echo st-ios-team > "$T/oauth_flow"
+out2=$(sess '{"consent.ios_import":[{"v":"n"}]}' -- cca codex login alice --ios 2>&1); rc2=$?; ph_asks=$(asks); ph_kept=$(gj state)
+out3=$(sess '{"consent.ios_import":[{"v":"y"}]}' -- cca codex login alice --ios 2>&1); rc3=$?; rm -f "$T/oauth_flow"
+ok "cca ios forget --team：不再运行它，下次要重新同意；App 里写明了在 iOS 设备上登录的也当场问：不同意就停下（原来的登录还在），同意了接着登录" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "这台机器上不再运行「手机组」的设备解析程序" && [ $rc2 -ne 0 ] && [ "$ph_asks" = consent.ios_import ] && printf "%s" "$out2" | grep -q "原来的登录还在，没有退出" && printf "%s" "$ph_kept" | jok "[a[\"login\"] for a in d[\"tools\"][1][\"accounts\"] if a[\"email\"] == \"alice@example.com\"] == [\"logged_in\"]" && [ $rc3 -eq 0 ] && [ "$(asks)" = consent.ios_import ] && [ "$(lastres)" = ios_logged_in ] && [ "$(grep -c "^PROG other$" "$T/ph-prog.log")" = 1 ]'
+run cca ios forget --team 手机组 >/dev/null 2>&1; rm -f "$T/ph-prog.log"
+out=$(runev cca codex ios test alice 2>&1); rc=$?; ph_ev=$(evn consent); ph_ran=$(cat "$T/ph-prog.log" 2>/dev/null)
+ph_grant=$("$TESTBIN" val -s "a1=$T/ev.jsonl" 'next(e["grant"] for e in map(json.loads, open(a1)) if e.get("ev") == "consent" and e["item"] == "ios_import")' 2>/dev/null)
+out2=$(runev CCA_GRANT="$ph_grant" cca codex ios test alice 2>&1); rc2=$?
+ok "App 里的「测试 iOS 设备连接」不是提问会话：Team 的设备解析程序还没同意过的，先发同意事件、不去连；带着同意重跑，由它准备好手机再连" '[ $rc -ne 0 ] && [ "$ph_ev" = 1 ] && [ -z "$ph_ran" ] && [ $rc2 -eq 0 ] && [ "$(lastres)" = ios_tested ] && [ "$(grep -c "^PROG other$" "$T/ph-prog.log")" = 1 ]'
+run cca ios setup --hub-port 9100 >/dev/null 2>&1; ph_st=$(gj state)
+out=$(run CCA_TTY="$(ans '')" cca ios import 2>&1); rc=$?
+ok "这台机器上自己配了、和 Team 的不一样：照自己的；cca ios import 问要不要去掉自己配的，直接回车是去掉" 'ph_state "$ph_st" "None, True, \"own\", \"~/phone tools/other\"" && [ $rc -eq 0 ] && printf "%s" "$out" | grep -q "这台机器上自己配的会去掉：.*Device Hub 端口 9100" && cfgok "list($ph_own) == [\"teams\"]"'
+ph_team ops@swiptmac:2222 SE3-2 '"resolver": "~/phone tools/gone"'; : > "$T/swipt.log"
+out=$(runev cca ios import 2>&1); rc=$?; evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"ios_program\""; ph_ev=$?
+out2=$(run CCA_TTY="$(ans)" cca codex login alice 2>&1); rc2=$?; ph_st=$(gj state)
+ok "Team 写的设备解析程序这台机器上没有：导入说缺哪个、放在别处的怎么写（fail 事件 ios_program），不问；登录说一声，照平常的方式" '[ $rc -ne 0 ] && [ $ph_ev -eq 0 ] && [ "$(evn consent)" = 0 ] && printf "%s" "$out" | grep -qF "~/phone tools/gone" && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "这台机器上没有它.*这次照平常的方式登录" && [ ! -s "$T/swipt.log" ] && ph_state "$ph_st" "\"missing\", False, \"missing\", \"~/phone tools/gone\""'
+tm_fake 手机组 '{"accounts": {"codex": {"alice@example.com": "US-B"}}}' >/dev/null
+out=$(runev cca ios import 2>&1); rc=$?
+ok "没有哪个 Team 写了怎么连手机：说清楚谁来写、怎么写（fail 事件 ios_no_team）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"ios_no_team\"" && printf "%s" "$out" | grep -q "cca team ios"'
+run cca ios forget --team 手机组 >/dev/null 2>&1; rm -rf "$H/phone tools"
+# cca ios setup 的表单：现在的值在里面。终端里直接回车是不改；App 里预填着，清空是去掉
+run cca ios setup --ssh ops@swiptmac:2222 --hub-port 9100 >/dev/null 2>&1
+out=$(run CCA_TTY="$(ans '' '~/.ssh/phones' '' '' '' '')" cca ios setup 2>&1); rc=$?
+cfgok "$ph_own == {\"ssh\": \"ops@swiptmac:2222\", \"ssh_key\": \"~/.ssh/phones\", \"hub_port\": 9100}"; rc=$rc$?
+out2=$(sess '{"ios.setup":[{"ssh":"","config_home":"a|b"},{"ssh":"","config_home":"~/.config/x"}]}' --keep -- cca ios setup 2>&1); rc2=$?
+ok "cca ios setup：终端里提示着现在的值，直接回车不改；App 里预填着，清空是去掉，不对的带着原因重问" '[ "$rc" = 00 ] && printf "%s" "$out" | grep -qF "现在是 ops@swiptmac:2222，直接回车不改" && [ $rc2 -eq 0 ] && [ "$(asks)" = "ios.setup ios.setup" ] && evq "e.get(\"seq\") == 1 and [f[\"value\"] for f in e[\"fields\"]] == [\"ops@swiptmac:2222\", \"~/.ssh/phones\", \"\", \"\", \"9100\", \"\"]" && evq "e.get(\"seq\") == 2 and e[\"fields\"][2][\"error\"]" && cfgok "$ph_own == {\"ssh_key\": \"~/.ssh/phones\", \"config_home\": \"~/.config/x\", \"hub_port\": 9100}"'
+run cca ios forget --default >/dev/null 2>&1
 
 # 6b) 画面开得慢的（控机应得慢，假 ssh 的 hub_hold）：停下来要人验证的那一问先出来，画面后来才开好——告诉人画面在哪、轮到人了，马上能操作
 late_run() {   # late_run app|tty 命令…：在 App 里 / 终端里登录一次，中途停下来要人验证；问出来以后控机才应，画面开没开好有了下文再答。输出在
@@ -3035,6 +3085,77 @@ rm -rf "$H/.cca/teams" "$T/swiptmac/.config"; mv "$T/ph-codex.bak" "$CX"; mv "$T
 rm -f "$T/clipboard"; : > "$T/swipt.log"; : > open.log
 out=$(run cca codex login-page alice@example.com --node US-B --ios iPhone-SE3-2 "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&code_challenge=CC&code_challenge_method=S256&state=st-ios-page" 2>"$T/lp.err"); rc=$?
 ok "cca login-page --ios：在写明的 iOS 设备上走完另一台机器发起的登录，授权码（和用浏览器时一样带着 state）打到 stdout、放进剪贴板；不开本机的浏览器，登录网址不进命令行" '[ $rc -eq 0 ] && [ "$out" = "good-ios-codex#st-ios-page" ] && [ "$(cat "$T/clipboard")" = "$out" ] && [ ! -s open.log ] && grep -q "SWIPT-CFG: dev=iPhone-SE3-2 phase=start tool=codex browser=chrome email=alice@example.com " "$T/swipt.log" && ! grep -q "st-ios-page" "$T/swipt.log"'
+
+fi
+if sect 10f2.gem after 10f2; then
+# 10f2.gem. 在 iPhone 上登录、脚本没走完：请选的 Gemini 账号看着屏幕接着做（docs/dev/ios-login.md「脚本没走完时」）。手机是假的（fake-swipt：swipt_stuck 是脚本停下的原因，swipt_steps
+# 是一步一步做时屏幕上的样子），模型也是（假 agy 的 acp 照 ios_helper 里写的几步用工具，看到什么记在 helper.log）；bash 怎么问、怎么记、怎么起 agy、限制加没加上是真的。
+# 一步一步怎么做、做不成时怎样由 suite 的 ios_helper 查。
+# 起 agy 的那个 cca 只带白名单里的环境（没有沙箱的 CCA_T 这些）：和 10f5 一样，ios-assist 的 CCA_SELF 换成 $T/gemself，它补上 run 的那一份再运行 cca；$T/gem_broken 在时
+# 它的辅助程序换成 $T/gembroken：算启动参数（限制在里面）那一步没跑成
+{ echo '#!/bin/bash'; run /bin/bash -c 'export -p' | grep -Ev ' (OLDPWD|PWD|SHLVL|_)(=|$)'; echo '[ ! -f "$CCA_T/gem_broken" ] || export CCA_HELPER="$CCA_T/gembroken"'; echo 'exec cca "$@"'; } > "$T/gemself"
+printf '#!/bin/bash\n[ "$1" != ios-assist ] || export CCA_SELF="%s"\nexec "%s" "$@"\n' "$T/gemself" "${HELPERWRAP:-$HELPER_BIN}" > "$T/gemhelper"
+printf '#!/bin/bash\n[ "$1" != launch-args ] || exit 134\nexec "%s" "$@"\n' "${HELPERWRAP:-$HELPER_BIN}" > "$T/gembroken"
+chmod 755 "$T/gemself" "$T/gemhelper" "$T/gembroken"
+gem() { run CCA_HELPER="$T/gemhelper" "$@"; }
+run CCA_TTY="$(ans alice@example.com '' 2)" cca codex add >/dev/null 2>&1
+run CCA_TTY="$(ans icloud1@icloud.com 苹号 1)" cca add >/dev/null 2>&1
+run CCA_TTY="$(ans gem@example.com 小宝石 1)" cca agy add >/dev/null 2>&1
+run CCA_TTY="$(ans good-gem)" cca agy login 小宝石 >/dev/null 2>&1
+run cca ios bind 苹号 iPhone-SE3-1 >/dev/null 2>&1; run cca ios bind alice iPhone-SE3-2 >/dev/null 2>&1; run cca agy ios bind 小宝石 iPhone-SE3-3 >/dev/null 2>&1
+gem_id=$(basename "$(ls -d "$H"/.cca/agy/accounts/gem-example-com-*)")
+gem_set() { "$TESTBIN" val -f "c=$H/.cca/config.json" 'c["ios"].get("helper", "")'; }   # 选好的那个（config.json 的 ios.helper）
+gem_ready() {   # gem_ready [那一头做的…]：脚本这一次停在找不到按钮；没写做什么的，Gemini 点一下「Continue」登录就完了
+	: > "$T/swipt.log"; : > "$T/helper.log"; : > agy.log; : > open.log; echo st-ios-gem | tee "$T/agy_state" > "$T/oauth_flow"
+	echo '找不到「Continue」按钮' > "$T/swipt_stuck"
+	[ $# -gt 0 ] || set -- '{"use": "look"}' '{"use": "tap", "on": "Continue"}'
+	printf '%s\n' "$@" > "$T/ios_helper"
+	printf '%s\n' '{"status": "seen", "app": "browser", "host": "claude.ai", "size": [375, 667], "image": [], "items": [{"role": "button", "label": "Continue", "at": [187, 360]}]}' '{"done": true}' > "$T/swipt_steps"
+}
+gem_n() { grep -c "\"op\":\"$1\"" "$T/helper.log"; }   # 那一头做过几次：start 是起过，used 是用过工具
+gem_ready
+out=$(gem CCA_TTY="$(ans 2)" ANTHROPIC_BASE_URL=https://gw.example.com GEMINI_API_KEY=evil-1 cca login 苹号 --ios 2>&1); rc=$?; gem_kept=$(gem_set)
+ok "脚本没走完：问要不要请 Gemini 接着做、用哪个账号（登录着的都列出来，先说清楚看得到的内容会发给 Google、用哪个账号的额度）；选了就由它做完，登录照样完成，选的记下来" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "脚本没走完：找不到「Continue」按钮" && printf "%s" "$out" | grep -q "用的是这个账号的额度。登录页、信箱里看得到的内容会发给 Google" && printf "%s" "$out" | grep -q "1\. 请 alice@example.com 接着做" && printf "%s" "$out" | grep -q "2\. 请 小宝石 接着做" && printf "%s" "$out" | grep -q "Gemini 第 2 步：点「Continue」" && printf "%s" "$out" | grep -q "苹号（icloud1@icloud.com） 已重新登录" && [ "$gem_kept" = "$gem_id" ] && [ ! -s open.log ]'
+ok "接着做的那个 agy 经 cca 起：选的账号自己的登录、自己的端口，继承来的 key 不带；另一份数据目录里的设置只许用手机的那几个工具（命令、读写文件、打开网页都不许）；做完了它的文件都删掉，登录网址、授权码不给它看" 'alast ARGS | grep -qE "^ARGS: --gemini_dir=$H/\.cca/agy/accounts/$gem_id/gemini --gemini_dir=$H/\.cca/ios/[0-9a-f]{8}\.agy acp --sandbox$" && alast ENV | grep -qE "https_proxy=http://192\.0\.2\.10:790[0-9] " && alast ENV | grep -q "GEMINI_API_KEY=unset" && grep "\"op\":\"overlay\"" "$T/helper.log" | jok "d[\"settings\"][\"permissions\"] == {\"allow\": [\"mcp(cca_phone/*)\"], \"deny\": [\"command(*)\", \"read_file(*)\", \"write_file(*)\", \"read_url(*)\", \"execute_url(*)\"]}" && [ -z "$(ls -A "$H/.cca/ios")" ] && ! grep -qE "oauth/authorize|st-ios-gem|good-ios" "$T/helper.log" agy.log'
+gem_ready
+out=$(gem CCA_TTY="$(ans)" cca codex login alice --ios 2>&1); rc=$?
+ok "选过的下次直接用，不再问：ChatGPT 的账号也是它接着做" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "接着登录吗" && printf "%s" "$out" | grep -q "正在启动 Gemini（账号 小宝石）" && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && [ "$(gem_n open)" = 1 ]'
+gem_ready
+out=$(gem CCA_TTY="$(ans 1)" cca agy login 小宝石 --ios 2>&1); rc=$?
+ok "正要登录的就是平时请的那个 Gemini 账号：不请它自己，这一次另选一个，选好的不改" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "平时请的就是正要登录的这个账号" && printf "%s" "$out" | grep -q "1\. 请 alice@example.com 接着做" && ! printf "%s" "$out" | grep -q "请 小宝石 接着做" && printf "%s" "$out" | grep -q "小宝石（gem@example.com） 已重新登录" && grep -q "AGY-EXCHANGE code=good-ios-agy " agy.log && [ "$(gem_set)" = "$gem_id" ]'
+# 请了才知道它的额度用完了：再问一次，另选的那个接着做
+gem_ready '{"broke": "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 11h53m9s."}' '{"use": "look"}' '{"use": "tap", "on": "Continue"}'
+out=$(gem CCA_TTY="$(ans 1)" cca login 苹号 --ios 2>&1); rc=$?
+ok "请的账号额度用完了：说什么时候恢复，再问一次请谁（它不在里面），另选的接着做完；平时请谁不变" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "小宝石 的 Gemini 额度用完了，11 小时 5[23] 分后恢复：这一次另选一个，平时请谁不变" && printf "%s" "$out" | grep -q "1\. 请 alice@example.com 接着做" && ! printf "%s" "$out" | grep -q "请 小宝石 接着做" && printf "%s" "$out" | grep -q "正在启动 Gemini（账号 alice@example.com）" && printf "%s" "$out" | grep -q "苹号（icloud1@icloud.com） 已重新登录" && [ "$(gem_n open)" = 2 ] && [ "$(gem_set)" = "$gem_id" ]'
+# 那一头说要人来（人机验证）：照旧停下来请人，做完接着由脚本取回授权码
+run cca ios setup --helper ask >/dev/null 2>&1
+gem_sess() {   # 同 sess，辅助程序是上面包了一层的
+	: > "$T/ev.jsonl"; printf '%s' "$1" > "$T/sess.answers"; shift
+	gem CCA_EVENTS="$T/ev.jsonl" CCA_PROMPT=1 "$TESTBIN" gui-session "$T/ev.jsonl" "$T/sess.answers" -- "$@" </dev/null
+}
+gem_ready '{"use": "give_up", "with": {"reason": "登录页要证明是真人", "human": true}}'
+out=$(gem_sess "{\"ios.helper\":[{\"v\":\"$gem_id\"}],\"ios.verify\":[{\"v\":\"\"}]}" cca login 苹号 --ios 2>&1); rc=$?
+ok "App 里：问的是一个选择题（ios.helper：每个 Gemini 账号一项，带着套餐，默认头一个；这次不用、以后都不用）；它说要人来的，照旧问一次（ios.verify）、人在手机上做完接着登录" '[ $rc -eq 0 ] && [ "$(asks)" = "ios.helper ios.verify" ] && evq "e[\"ev\"] == \"ask\" and e[\"q\"] == \"ios.helper\" and \"停住了：找不到「Continue」按钮\" in e[\"message\"] and \"会发给 Google\" in e[\"message\"] and [o[\"value\"] for o in e[\"fields\"][0][\"options\"]][1:] == [\"$gem_id\", \"skip\", \"off\"] and e[\"fields\"][0][\"default\"] == e[\"fields\"][0][\"options\"][0][\"value\"] and \"Pro\" in e[\"fields\"][0][\"options\"][1][\"note\"]" && printf "%s" "$out" | grep -q "Gemini 停在这里：登录页要证明是真人" && grep -q "SWIPT-CFG: dev=iPhone-SE3-1 phase=collect " "$T/swipt.log" && [ "$(lastres)" = ios_logged_in ] && [ "$(gem_set)" = "$gem_id" ]'
+# 限制加不上（辅助程序没跑成）、那一头没做成：说清楚两边各是为什么
+gem_ready; touch "$T/gem_broken"
+out=$(gem CCA_TTY="$(ans)" cca login 苹号 --ios 2>&1); rc=$?; rm -f "$T/gem_broken"
+out2=$(run CCA_IOS_HELPER=00000000 CCA_TTY="$(ans)" cca agy @alice -- acp --sandbox 2>&1); rc2=$?
+gem_none=$(grep -c "acp --sandbox" agy.log)
+gem_ready '{"use": "give_up", "with": {"reason": "账号被停用了"}}'
+out3=$(gem CCA_TTY="$(ans)" cca login 苹号 --ios 2>&1); rc3=$?
+ok "限制加不上：不启动它，登录没成，说得出是哪一边、为什么；它自己说做不下去的也是" '[ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ "$gem_none" = 0 ] && printf "%s" "$out" | grep -q "完成登录失败：找不到「Continue」按钮；请 Gemini 接着做也没成：没能加上接着做登录的限制" && printf "%s" "$out2" | grep -q "没有要它接着做的登录" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -q "请 Gemini 接着做也没成：账号被停用了"'
+# 没法问的、不请的
+run cca ios setup --helper ask >/dev/null 2>&1; gem_ready
+out=$(gem CCA_EVENTS="$T/ev.jsonl" cca login 苹号 --ios </dev/null 2>&1); rc=$?
+gem_ready; out2=$(gem CCA_TTY="$(ans 3)" cca login 苹号 --ios 2>&1); rc2=$?; gem_kept=$(gem_set)
+gem_ready; out3=$(gem CCA_TTY="$(ans 4)" cca login 苹号 --ios 2>&1); rc3=$?; gem_kept=$gem_kept/$(gem_set)
+gem_ready; out4=$(gem CCA_TTY="$(ans 2)" cca login 苹号 --ios 2>&1); rc4=$?; st_gem=$(gj state)
+ok "没法问的（没有终端、不是提问会话）不请，说一声怎么先选好；这次不用的不记；以后都不用的记下来，下次不再问。都照脚本说的收场，没起过 agy" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "先选好用哪个账号：cca ios setup --helper <Gemini 账号>" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "完成登录失败：找不到「Continue」按钮$" && [ $rc3 -ne 0 ] && [ "$gem_kept" = /off ] && [ $rc4 -ne 0 ] && ! printf "%s" "$out4" | grep -q "接着登录吗" && printf "%s" "$out4" | grep -q "完成登录失败：找不到「Continue」按钮$" && [ "$(gem_n open)" = 0 ] && ! grep -q "acp --sandbox" agy.log && printf "%s" "$st_gem" | jok "d[\"config\"][\"ios_login\"][\"helper\"] == {\"mode\": \"off\", \"key\": None, \"name\": None}"'
+rm -f "$T/swipt_stuck"; : > "$T/swipt.log"; echo st-ios-gem > "$T/oauth_flow"
+out=$(run CCA_TTY="$(ans)" cca login 苹号 --ios 2>&1); rc=$?
+out2=$(run cca ios setup --helper 小宝石 2>&1; run cca ios 2>&1); out3=$(run cca ios setup --helper 没有的 2>&1); rc3=$?
+ok "脚本自己走完的和以前一样，不提 Gemini；cca ios setup --helper 选好、改（cca ios 说现在请谁），没有的账号不改、说为什么" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "Gemini" && printf "%s" "$out2" | grep -q "脚本没走完时：请 Gemini 账号 小宝石 看着屏幕接着做" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -q "没有 没有的 这个 Gemini 账号" && [ "$(gem_set)" = "$gem_id" ]'
+rm -f "$T/oauth_flow" "$T/agy_state" "$T/ios_helper" "$T/swipt_steps"
 
 fi
 if sect 10f3 after 10f.end; then
@@ -6132,13 +6253,14 @@ ok "cca team password：Team 里没有的账号不行（fail 事件 team_no_acco
 out=$(run cca team password 书房组 2>&1)
 out2=$(runev cca team password 书房组 codex:carol@example.com off 2>&1); rc2=$?
 ok "cca team password Team：列出设了的（不显示密码）；off（App 里直接跑）：不再给、发布（结果事件 team_password），那一头的配置里没有了" 'printf "%s" "$out" | grep -q "ChatGPT carol@example.com" && ! printf "%s" "$out" | grep -q "App pw" && [ $rc2 -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_password\"" && printf "%s" "$out2" | grep -q "「书房组」不再给 ChatGPT 账号 carol@example.com 设登录密码；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"login_passwords\"] == {\"codex\": [], \"agy\": []}" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"login_passwords\" not in d"'
-# cca team ios（4.1.11 起：配置的 ios_login）：Team 给的账号在哪台 iPhone（Swipt 里的设备名）上登录、那些 iPhone 接在哪台 Mac 上，跟着配置发给拿到账号的设备
-# （carol 的 ChatGPT 账号还给着 dan-air）。设备上照它登录的那一半在 10f2.ios 的 6)；几种账号共用、导出导入、去掉账号的细测在 tests/team.rs 的 phones
+# cca team ios（4.1.11 起：配置的 ios_login）：Team 给的账号在哪台 iPhone（Swipt 里的设备名）上登录、怎么连那些 iPhone（4.1.13 起和 cca ios setup 的几项一样），跟着
+# 配置发给拿到账号的设备（carol 的 ChatGPT 账号还给着 dan-air）。设备上照它登录的那一半在 10f2.ios 的 6)；几种账号共用、导出导入、去掉账号的细测在 tests/team.rs 的
+# phones、phone_settings
 out=$(run cca team ios 书房组 2>&1); rc=$?
-ok "cca team ios Team：没指定时说各台设备照自己配的；team devices --json 的 ios_login 是空的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」没给哪个账号指定登录用的 iPhone" && run cca team devices 书房组 --json | jok "d[\"ios_login\"] == {\"devices\": {}, \"ssh\": None, \"config_home\": None}"'
+ok "cca team ios Team：没指定时说各台设备照自己配的；team devices --json 的 ios_login 是空的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」没给哪个账号指定登录用的 iPhone" && run cca team devices 书房组 --json | jok "has(d[\"ios_login\"], {\"devices\": {}, \"ssh\": None, \"config_home\": None, \"resolver\": None, \"auto\": True})"'
 out=$(run cca team ios 书房组 carol@example.com iPhone-SE3-1 2>&1); rc=$?
 ok "cca team ios Team 账号 设备名：存上、发布给拿到 carol 的 dan-air（那一头验签、解开：带着设备名）；提醒还没说这些 iPhone 接在哪台 Mac 上" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的账号 carol@example.com 现在在 iPhone-SE3-1 上登录；1 台设备的配置发布了新的一版" && printf "%s" "$out" | grep -q "还没说这些 iPhone 接在哪台 Mac 上" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"ios_login\"] == {\"devices\": {\"carol@example.com\": \"iPhone-SE3-1\"}}"'
-out=$(sess '{"team.ios_host":[{"ssh":"http://192.0.2.22","dir":""},{"ssh":"ops@192.0.2.22","dir":"~/.config/swipt/cli/*"}]}' -- cca team ios 书房组 --host 2>&1); rc=$?; ph_asks=$(asks); ph_res=$(lastres)
+out=$(sess '{"team.ios_host":[{"ssh":"http://192.0.2.22"},{"ssh":"ops@192.0.2.22","config_home":"~/.config/swipt/cli/*"}]}' -- cca team ios 书房组 --host 2>&1); rc=$?; ph_asks=$(asks); ph_res=$(lastres)
 evq "e.get(\"q\") == \"team.ios_host\" and e.get(\"seq\") == 2 and e[\"fields\"][0][\"error\"] and e[\"fields\"][0][\"value\"] == \"http://192.0.2.22\""; ph_ev=$?
 out2=$(sess '{"team.ios_device":[{"device":"http://token-x@192.0.2.22:62078"},{"device":" SE3-2 "}]}' -- cca team ios 书房组 codex:Carol@Example.com 2>&1); rc2=$?
 ok "App 里（提问会话 team.ios_host、team.ios_device）：样子不对的带着原因重问（地址带回去，带令牌的网址不收）；预填现在的；存上、发布（结果事件 team_ios）" '[ "$rc$rc2" = 00 ] && [ "$ph_asks" = "team.ios_host team.ios_host" ] && [ $ph_ev -eq 0 ] && [ "$ph_res" = team_ios ] && [ "$(asks)" = "team.ios_device team.ios_device" ] && evq "e.get(\"q\") == \"team.ios_device\" and e.get(\"seq\") == 1 and e[\"fields\"][0][\"value\"] == \"iPhone-SE3-1\"" && evq "e.get(\"seq\") == 2 and e[\"fields\"][0][\"error\"]" && [ "$(lastres)" = team_ios ] && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"ios_login\"] == {\"devices\": {\"carol@example.com\": \"SE3-2\"}, \"ssh\": \"ops@192.0.2.22\", \"config_home\": \"~/.config/swipt/cli/*\"}"'
@@ -6147,11 +6269,25 @@ rc=""; for a in "nobody@example.com SE3-1" "carol@example.com --ssh ops@192.0.2.
 evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_ios_host\""; rc=$rc$?
 runev cca team ios 书房组 carol@example.com "http://token-x@192.0.2.22:62078" >/dev/null 2>&1; rc=$rc$?
 evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_ios_device\""; rc=$rc$?
-ok "cca team ios：没有的账号、两样一起写的、不像 SSH 地址的、带令牌的设备名都不存（fail 事件 team_ios_host、team_ios_device），现在的不变" '[ "$rc" = 111010 ] && run cca team devices 书房组 --json | jok "d[\"ios_login\"] == {\"devices\": {\"carol@example.com\": \"SE3-2\"}, \"ssh\": \"ops@192.0.2.22\", \"config_home\": \"~/.config/swipt/cli/*\"}"'
+ok "cca team ios：没有的账号、两样一起写的、不像 SSH 地址的、带令牌的设备名都不存（fail 事件 team_ios_host、team_ios_device），现在的不变" '[ "$rc" = 111010 ] && run cca team devices 书房组 --json | jok "has(d[\"ios_login\"], {\"devices\": {\"carol@example.com\": \"SE3-2\"}, \"ssh\": \"ops@192.0.2.22\", \"config_home\": \"~/.config/swipt/cli/*\", \"resolver\": None})"'
 out=$(run cca team ios 书房组 2>&1)
 out2=$(runev cca team ios 书房组 carol@example.com off 2>&1); rc2=$?; ph_res=$(lastres)
 run cca team ios 书房组 --ssh "" --swipt-config "" >/dev/null 2>&1
-ok "cca team ios Team：列出指定了的、手机接在哪；off（App 里直接跑）：不再指定、发布，那一头的配置里没有了" 'printf "%s" "$out" | grep -q "carol@example.com（ChatGPT）→ SE3-2" && printf "%s" "$out" | grep -qF "接在 ops@192.0.2.22 上（Swipt 配置目录 ~/.config/swipt/cli/*）" && [ $rc2 -eq 0 ] && [ "$ph_res" = team_ios ] && printf "%s" "$out2" | grep -q "「书房组」不再给 carol@example.com 指定登录用的 iPhone（原来是 SE3-2）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"ios_login\"] == {\"devices\": {}, \"ssh\": None, \"config_home\": None}" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"ios_login\" not in d"'
+ok "cca team ios Team：列出指定了的、怎么连；off（App 里直接跑）：不再指定、发布，那一头的配置里没有了" 'printf "%s" "$out" | grep -q "carol@example.com（ChatGPT）→ SE3-2" && printf "%s" "$out" | grep -qF "怎么连这些 iPhone：ops@192.0.2.22（Swipt 配置目录 ~/.config/swipt/cli/*）" && [ $rc2 -eq 0 ] && [ "$ph_res" = team_ios ] && printf "%s" "$out2" | grep -q "「书房组」不再给 carol@example.com 指定登录用的 iPhone（原来是 SE3-2）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "has(d[\"ios_login\"], {\"devices\": {}, \"ssh\": None, \"config_home\": None, \"resolver\": None, \"auto\": True})" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"ios_login\" not in d"'
+# 4.1.13 起：整份设置放进 Team——照这台机器上配的（--from-here）、一页问完（--host，现在的值在里面）、写参数只改写了的
+ph_doc() { tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"ios_login\"] == $1"; }
+cp "$H/.cca/config.json" "$T/ph-config.bak"; run cca ios forget >/dev/null 2>&1
+runev cca team ios 书房组 --from-here >/dev/null 2>&1; rc=$?; evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_ios_host\""; rc=$rc$?
+run cca ios setup --ssh ops@192.0.2.22 --ssh-key "$H/.ssh/phones" --swipt-config '~/.config/swipt/cli/*' --resolver "$H/bin/find phone" --hub-port 9000 --auto off >/dev/null 2>&1
+out=$(runev cca team ios 书房组 --from-here 2>&1); rc=$rc$?; ph_res=$(lastres)
+mv "$T/ph-config.bak" "$H/.cca/config.json"
+ok "cca team ios Team --from-here：把这台机器上 cca ios setup 的整份放进 Team（主目录下的路径写成 ~/…），发布给拿到账号的设备；说清楚设备解析程序每台设备要同意过才运行。这台机器上没配过的说一声，不改" '[ "$rc" = 100 ] && [ "$ph_res" = team_ios ] && printf "%s" "$out" | grep -qF "「书房组」怎么连登录用的 iPhone：ops@192.0.2.22（Swipt 配置目录 ~/.config/swipt/cli/*、SSH 私钥 ~/.ssh/phones、设备解析程序 ~/bin/find phone、Device Hub 端口 9000）；没写 --ios 时不走手机" && printf "%s" "$out" | grep -q "每台设备上同意过才用（cca ios import" && ph_doc "{\"ssh\": \"ops@192.0.2.22\", \"ssh_key\": \"~/.ssh/phones\", \"config_home\": \"~/.config/swipt/cli/*\", \"resolver\": \"~/bin/find phone\", \"hub_port\": 9000, \"auto\": False}"'
+out=$(run CCA_TTY="$(ans '' '' '' '~/bin/other' '' '')" cca team ios 书房组 --host 2>&1); rc=$?
+ph_doc '{"ssh": "ops@192.0.2.22", "ssh_key": "~/.ssh/phones", "config_home": "~/.config/swipt/cli/*", "resolver": "~/bin/other", "hub_port": 9000, "auto": False}'; rc=$rc$?
+out2=$(sess '{"team.ios_host":[{"ssh_key":"","resolver":"/bin/sh"},{"ssh_key":"","resolver":"","hub_port":""}]}' --keep -- cca team ios 书房组 --host 2>&1); rc2=$?
+run cca team ios 书房组 --auto on >/dev/null 2>&1; rc2=$rc2$?
+ok "cca team ios Team --host：终端里提示着现在的值，直接回车不改；App 里预填着，清空是去掉，拿 shell 当设备解析程序的不收；--auto on 只改这一项" '[ "$rc$rc2" = 0000 ] && printf "%s" "$out" | grep -qF "现在是 ~/bin/find phone，直接回车不改" && [ "$(asks)" = "team.ios_host team.ios_host" ] && evq "e.get(\"seq\") == 1 and [f[\"value\"] for f in e[\"fields\"]] == [\"ops@192.0.2.22\", \"~/.ssh/phones\", \"~/.config/swipt/cli/*\", \"~/bin/other\", \"9000\", \"\"]" && evq "e.get(\"seq\") == 2 and \"shell\" in e[\"fields\"][3][\"error\"]" && ph_doc "{\"ssh\": \"ops@192.0.2.22\", \"config_home\": \"~/.config/swipt/cli/*\"}"'
+run cca team ios 书房组 --ssh "" --swipt-config "" >/dev/null 2>&1
 run cca team grant 书房组 dan-air -codex:carol@example.com >/dev/null 2>&1
 # cca team admin（3.6.15 起）：建 Team 的设备给一台加入了的设备管理员身份、收回；先问同意（范围是设备编号）
 out=$(runev cca team admin 书房组 add dan-air 2>&1); rc=$?
@@ -7492,6 +7628,7 @@ mod web_relay "远程会话的网页端（手机在浏览器里接入）：不�
 mod push_gateway "推送网关（cca-core team-push）：对着照规范写的假推送服务（HTTP/2、HPACK，照苹果的文档核对每个请求）——ES256 的令牌、请求头、内容（只有密文和解不开时显示的两句）、推送服务回的各种结果怎么交回（410 让 Team 的服务器拿掉登记）、过期的令牌和没处理的流再试一次、一条连接接着用和换新的、流量控制、不收的请求和限流、起不来时说清楚"
 mod testflight "TestFlight（cca-core testflight-*）：对着照苹果的 OpenAPI 规范写的假 App Store Connect（核对令牌、参数、请求体）——.env 里 API 密钥的几种写法和写错的、传上去以后等处理完 / 写「测试内容」/ 出口合规照最近答过的构建答（不一样时停下）/ 加进内部测试组、再跑一遍不重复做、处理没成和等不到、只读的 testflight-status、密钥不对和连不上；令牌、私钥不进 curl 的命令行和环境变量"
 mod release "release.sh 的最后一段（推送、打 tag、建 Release；在临时的仓库里真的跑 release.sh，gh 和连 GitHub 的 git 是替身）：连不上、做成了却没等到回话、附件传了一半时自己再试，不建第二个 Release，附件齐了才公开；没做完时附件留着，--resume 接着发（目录不对的什么都不动）；main 上有别的提交、tag 被占了、已经公开了的停下；测试版、私有版（本地不留 tag）；从头到尾跑一遍、没发完再从头跑"
+mod ios_helper "在 iPhone 上登录、脚本没走完时请 Gemini 接着做：能请谁、用哪个账号的设置；经 cca 另起的 Antigravity 只用得了手机的那几个工具，照看到的屏幕一步一步做完（三种工具的登录），登录网址、密码、信里的数字不给它看；没做成、做不下去、要人来、走太多步、到时间了、它自己退出了、用户按了停止各自怎么收场，都不留下东西"
 mod ios_kit "iOS App 的协议核心（ios/CcaRemoteKit，命令行工具的 swiftc 编成 macOS 上的程序；没有 swiftc 时跳过）：和 tests/kit/spec.rs 对着核对配对码、配对、会话的说明、握手、记录、开场白、证书的公钥指纹、二维码的链接、签名；手机那一头（ios/tools/ccaguest）扫 cca remote pair --web 给的链接配对、钉住服务器的证书、列会话、经数据端口接入、敲键、只看、会话结束、取消配对；远程启动（启动器的说明、LAUNCH / LAUNCHED 的格式；照模板起一个会话、马上接进去）"
 mod ios_view "在 iPhone 上登录时手机画面的本机网页（ios_viewer.html）：解码器坏了、画布空了（显卡进程重启）、重新连接以后画面自己回得来，浏览器解不了时照实说（网页的脚本在 Node 里对着假的浏览器跑，没有 Node 时跳过）；网页不从别处载入东西"
 mod android_kit "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图、和 iPhone 共用的端到端（kit::phone）在测试机上（android/box.sh test、e2e）"

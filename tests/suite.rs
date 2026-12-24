@@ -12,6 +12,7 @@ mod client_updates;
 mod cost_view;
 mod device_identity;
 mod hub_deploy;
+mod ios_helper;
 mod ios_kit;
 mod ios_view;
 mod isolation_apps;
@@ -80,6 +81,7 @@ fn main() {
             push_gateway::MODULE,
             release::MODULE,
             testflight::MODULE,
+            ios_helper::MODULE,
             ios_kit::MODULE,
             ios_view::MODULE,
             android_kit::MODULE,

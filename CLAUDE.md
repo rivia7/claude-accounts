@@ -82,7 +82,7 @@
   - `phone-accounts.md` — 手机上账号、用量、折合金额那几页，额度用完 / 恢复的通知
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
-  - `login.md` — 登录密码自动填、在 iPhone 上登录：`cmd_login_page`、`team_password`、`ios_*`、`team_ios`
+  - `login*.md` — 登录密码自动填、在 iPhone 上登录：`cmd_login_page`、`team_password`、`ios_*`、`team_ios`
   - `rename-paste.md` — 远程会话的别名、贴图片：`cmd_remote` 的 `rename)`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 总览里上次模型检测的结论：`cmd_list`、`menu` 的 `py rows`

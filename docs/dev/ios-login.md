@@ -7,23 +7,39 @@
 
 ## 设置（config.json 的 `ios`，各台机器自己的）
 
-`{"auto", "screen", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "accounts": {账号: {"device", "browser", "auto", "ssh", …}}}`：`cca ios setup|bind|auto|forget` 改它。
-账号的键是 `acct_id`（按邮箱：同一个邮箱的三种账号共用一台）。`auto` 默认开：知道用哪台手机就默认在手机上登录；`cca login 账号 --ios [设备]`、`--local` 说这一次的。
-里面没有密钥：`ssh_key` 是私钥的路径，`hub_token_file` 是**控机上**令牌文件的路径。
+`{"auto", "screen", "helper", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "accounts": {账号: {"device", "browser", "auto", "ssh", …}}, "teams": {Team 的编号: {"resolver": 同意过的路径}}}`：`cca ios setup|bind|auto|import|forget` 改它。
+账号的键是 `acct_id`（按邮箱：同一个邮箱的三种账号共用一台）。`auto` 默认开：知道用哪台手机就默认在手机上登录（账号单独说的 → 这台机器说的 → Team 说的，`auto_of`）；`cca login 账号 --ios [设备]`、`--local` 说这一次的。
+`helper`（4.1.13 起）是脚本没走完时请哪个 Gemini 账号接着做（`acct_id`）；没有这一项是每次问，`"off"` 是不请（下面「脚本没走完时」）。
+里面没有密钥：`ssh_key` 是私钥的路径，`hub_token_file` 是**控机上**令牌文件的路径。「怎么连」的六项（`ssh`……`hub_token_file`）读成一个 `Host`（`ios_host.rs`），和 Team 写的键一样。
 
 ## 用哪台手机（`ios.rs` 的 `resolve_target`）
 
-先后：`--ios <设备>` 写明的 → 这台机器上绑定的（`cca ios bind`）→ 给账号的 Team 指定的（4.1.11 起，`team_phone`）→ 设备解析程序按账号找的（`resolver`）。
+先后：`--ios <设备>` 写明的 → 这台机器上绑定的（`cca ios bind`）→ 给账号的 Team 指定的（4.1.11 起，`team_phone`）→ 设备解析程序按账号找的（`resolver`：这台机器上配的，没配时是给账号的 Team 写的，4.1.13 起）。
 
-- 写明的、绑定的不经设备解析程序。Team 指定的**经它**：这台机器上配了它，就是要它先给手机对好代理和定位；请求里带着 `device`，它给的不是这一台（`same_phone`）就让它还原、停下，
+- 写明的、绑定的不经设备解析程序。Team 指定的**经它**：配了它，就是要它先给手机对好代理和定位；请求里带着 `device`，它给的不是这一台（`same_phone`）就让它还原、停下，
   它没成也停下，不绕过它直接连。
 - 设备解析程序：stdin 一个 JSON `{"version": 1, "op": "resolve", "tool", "key", "email", "alias", "node", "device"（4.1.11 起，Team 指定了才有）}`，stdout 最后一个 JSON 是
   `{"ok", "error", "device", "label", "expected_name", "browser", "ssh", "ssh_key", "config_home", "hub_port", "hub_token_file", "hub_device", "cleanup", "cleanup_state"}`（除了 `device` 都可以没有）；
   `cleanup` 是 true 时用完再叫它一次（`"op": "cleanup"`，带着 `cleanup_state`）。一次最多等 `RESOLVER_WAIT`（10 分钟）。
-- 怎么连：照这台机器上配的；没配控机、本机也没有登记着这台手机的 swipt 时，照 Team 说的那台 Mac。私钥总是这台机器自己的（`ssh_key`，没写就照 `~/.ssh/config`）；
+- 怎么连：照绑定时单独写的、这台机器上配的；没配控机、本机也没有登记着这台手机的 swipt 时，照 Team 说的那台 Mac。私钥总是这台机器自己的（`ssh_key` 是路径：自己没写时照 Team 写的，都没写就照 `~/.ssh/config`）；
   `BatchMode`：不问密码、不问指纹；不转发 SSH agent、X11（`ssh_argv`：控机的地址可能是 Team 给的）。
 - 不默认在手机上登录、说不清用哪台的照平常登录。`login_use_ios`（bash）问 `py ios-ready`：0 用手机、1 不用、3 是 Team 指定的手机现在用不了（stdout 说为什么）：没写 `--ios` 的说一声、照平常的方式登录
   （拿到账号的人不一定连得上那台 Mac），写明了 `--ios` 的（App 的「在 iOS 设备上登录」）停下来说原因。一次登录只问一次、前后都照它。
+
+### 用 Team 的设置（`ios_import.rs`，4.1.13 起）
+
+管理员在 Team 里写好怎么连（`cca team ios Team --from-here`、`--host`，team.md「iOS 登录」），拿到账号的机器就不用各自 `cca ios setup`。现用现读：登录时直接照手里那份 Team 的配置，不抄进这台机器的 `config.json`，
+管理员改了下次同步就是新的。这台机器上自己配过的一项项盖过它（`Host::or`）；自己配的控机不是 Team 说的那一台时，Team 的私钥、配置目录、Device Hub 说的都是另一台 Mac 的，整份不用，只剩设备解析程序（`Host::at`）。
+
+设备解析程序不能就这么用：它在这台机器上运行，路径是管理员写的，它从 stdin 收到的又有管理员写的字（别名、设备名）。所以：
+
+- 这台机器上的人同意过**这个 Team 的这个路径**才运行（`prep`；记在 `ios.teams`），换了路径再问；自己配了设备解析程序的用自己的，不问。系统自带的程序、shell、脚本解释器、带 `..` 的路径 Team 里写不进去（`team_problem`）。
+- 没同意（`held` 是 `ask`）、这台机器上没有它（`missing`）时都停下，不当 Team 没写它：手机的代理、定位是它对的，不经它登录，出口会不对。没写 `--ios` 的照平常的方式登录（`ios-ready` 的 3），写明了的停下，原来的登录还在。
+  同意过、后来不见了的照样去叫它，由它报「没有这个文件」。
+- 什么时候问：`cca ios import [Team]`；登录、`cca ios test` 要用到它时（`ios_agree`，写明了设备的不经它、不问）。问的是同意项 `ios_import`（`编号:摘要`，摘要是 Team 现在写的几项和会换掉的自己的几项：哪边变了都要再问），默认「不」；
+  能当场问的是终端、提问会话，App 的「测试 iOS 设备连接」不是提问会话：发 `consent`、弹框、带着授权重跑。后台的、管道里的不问，照没同意的办。
+- `cca ios import` 还把这台机器上自己配的、盖过了 Team 的几项去掉（一起说清楚、一次问完；绑定的手机不动；Team 写的那把私钥这台机器上没有时，自己的 `ssh_key` 留着）。`cca ios forget --team Team` 是不再运行它的设备解析程序，退出那个 Team 时也去掉。
+- 给 App 的：账号的 `prepares`、`held`，`config.ios_login.teams` 的 `state`（`used` | `ask` | `missing` | `own`，`state_of`），PROTOCOL 2.2、4.15「用 Team 的设置」。
 
 ### 照名字找手机（`ios_find.rs`，4.1.11 起）
 
@@ -39,14 +55,18 @@ bash 的 `ios_remote_login`（Claude、Codex）、`ios_agy_login`、`ios_login_p
 1. `ios_screen_start`：在后台开手机画面（下面）；
 2. `py ios-resolve`：定下手机，写会话文件 `ios.json`（600；没有令牌、登录网址）；成了才退出账号现在的登录（`login_drop_kept`：没找到手机时原来的登录还在）；
 3. 起工具的登录命令，拿到登录网址（写在 `url`，不进命令行）；
-4. `ios_collect_code`：`py ios-run … start` 让手机打开登录页、一路点到底（`ios_script.js` 经 `swipt repl run -` 的 stdin 跑，头一行是 `const CFG = {…}`），从打开登录页算起最多 180 秒
-   （`ios.rs` 的 `LOGIN_WAIT`）。退出码 0 是拿到了，`RC_NEED_HUMAN`（20）是停在人机验证、两步验证、要密码的地方，或者到点了还没走完：手机亮着，问 `ios.verify`，答完了 `py ios-run … collect` 接着走。这个账号登录不了的（在审核、被停用，没有能用 Claude Code 的套餐，浏览器里登录的是别的账号），
+4. `ios_collect_code`：`py ios-run … start` 让手机打开登录页、一路点到底（脚本经 `swipt repl run -` 的 stdin 跑，头一行是 `const CFG = {…}`；`swipt_script` 照阶段拼：几个阶段都用的在 `ios_script.js`，
+   从头走到尾的在 `ios_flow.js`，一次一步的在 `ios_step.js`），从打开登录页算起最多 180 秒（`ios.rs` 的 `LOGIN_WAIT`）。退出码 0 是拿到了，`RC_HELPER`（21）是脚本没走完、可以请 Gemini 接着做（下面「脚本没走完时」），`RC_NEED_HUMAN`（20）是停在人机验证、两步验证、要密码的地方，或者到点了还没走完：手机亮着，问 `ios.verify`，答完了 `py ios-run … collect` 接着走。这个账号登录不了的（在审核、被停用，没有能用 Claude Code 的套餐，浏览器里登录的是别的账号），
    看到那一页就停（退出码 1），照手机上的原话说；
 5. 先结束画面、等它断开，再锁屏（`ios-run … lock`，后台做，退出以前等它）。开着画面时 `ios-run` 带 `keep`：拿到授权码自己不锁屏。没开画面时照旧在同一次里锁；
 6. `ios_finish`（各个登录的 EXIT）：画面、锁屏都收尾，`py ios-cleanup` 给没锁上的锁上、让设备解析程序还原。取消、Ctrl-C、App 的「停止」都走这里。
 
-手机没事、swipt 却报超时的有两处，脚本（`ios_script.js`）自己再试，别处不直接调：打开 App 一律经 `launchApp`（swipt 只等 3.5 秒，iOS 27 上有时 App 已经打开了才答：照前台是哪个 App 认，看了 5.5 秒还不是它才再打开，最多 3 次），
+手机没事、swipt 却报超时的有两处，脚本自己再试，别处不直接调：打开 App 一律经 `launchApp`（swipt 只等 3.5 秒，iOS 27 上有时 App 已经打开了才答：照前台是哪个 App 认，看了 5.5 秒还不是它才再打开，最多 3 次），
 读屏幕一律经 `readAgain`（`readScreen`、`readText`）。没装、锁着、断开了这些再试也没用的当场报错。
+
+swipt 有时认不出前台是哪个 App：Chrome 打开了、就在屏幕上，它还说前台是主屏幕（2026-12 在两台 iPhone SE 上；重开手机上的 Swipt 也一样，它列出来的 App 里又有 Chrome，为什么还不知道，判断在 Swipt 仓库的 `internal/device/foreground.go`。4.1.12 以前信了它，试 3 次就算没成）。
+所以不是苹果自己的 App、或者头一次没成的，再看一眼屏幕上是哪个（`appOnScreen`，只读最上面一层），记在 `unseen`。系统自己的一句提问（通知、电量、定位……）盖在上面时，屏幕上的也是主屏幕：替人点「不允许」「以后」、
+只有一个按钮的那一个（`refuseQuestion`）；别的留给人点，把那一句写进错误里。
 
 网页上要点的一律先滑到点得到的地方（`scrollTo`）。2026-12-23 在四台 iPhone SE、模拟器里的 iOS 27.2 上看到的：
 
@@ -64,12 +84,61 @@ bash 的 `ios_remote_login`（Claude、Codex）、`ios_agy_login`、`ios_login_p
 上一次没登录成的话，浏览器还停在那时的页面上（没有套餐、在审核、填验证码……），而新的一页过 3～7 秒才来，这以前屏幕上一直是旧的。所以打开登录网址以前先记下
 页面上的字：字换了，或者过了 10 秒（Safari 还在加载就再等，最多 30 秒），才照屏幕上的下结论、去点（`oldPageStays`）。旧的页面上键盘开着、看不到地址栏，先收起来。
 
-锁屏、按 Home 键、打开 App 以前先等 1.8 秒（`waitAxIdle`）：swipt 读完屏幕、解锁以后，那条连接过 1 秒才断；没断就锁屏、按 Home 键、打开 App，手机可能从此读不出屏幕、也解不开（锁屏、按 Home 键的 2026-12-23 在真的手机上碰到过，打开 App 的照 Swipt 仓库里的说明）。
-等几分钟不会好（隔 8 小时再看，大多又解得开了）。有的重连 swipt 就好了；按 Home 键的那次（`no answer to deviceAPIVersion within 7s`）重连没用，还要重启手机上的 `axauditd`。
+不是 iCloud 的邮箱用 Chrome 登录、到 Gmail 里收信（没装 Gmail 的到「邮件」里找）。和 Safari 不一样的：
+
+- 标签页的列表一直在读到的内容里，藏在网页后面，每一页叫什么都有（「localhost」「Check your email」）：`appElements` 把它们去掉，不然别的标签页会被当成这一页写的。
+- 地址栏平时是个按钮，点开才是能写的那一格（`textView`，不是 `textField`）；新的标签页上是中间那一条「Search Google or type URL」，网页滑过以后缩成一小条（`findChromeAddressBar`）。
+- 登录网址先让 Chrome 带着它打开（`startChromeWith`：`launchApplication` 的 `url`，`https` 写成 `googlechromes`）：不点「New tab」、不碰地址栏，也没有能不能粘贴的那一问，6 秒左右。它在标签页列表的最后新开一页；停在新标签页的话用的是那一页，它不一定在最后，
+  所以还有别的页时先点一下「New tab」（`closeTab` 照先后回登录的那一页）。「All tabs」上的数多了、看着的不是新标签页，才算打开了。旧版 swipt 不认 `url` 的、没打开的，照下面的办法粘贴。
+- 别的网址只能粘贴进去（`openTyped`、`pasteOver`；从 Gmail 里复制的链接读不出来，也只能这样）：Chrome 的建议盖在地址栏上，`accessibility.setText` 点不到那一格（等 2 秒，报 `OmniboxPopupTableViewAccessibilityIdentifier`）。粘贴时 iOS 先问「“Chrome” would like to paste from …」，
+  过最多 0.7 秒才出来：点「Allow Paste」，看到网址真的在那一格里了才按回车。空着按回车就回到新标签页；停在那里的再打开一次，最多两次。粘贴不进去的停下来说。网页里的格子照旧用 `setText`。
+- 登录另开一个标签页（只有一个新标签页的就用它），看信里链接的再开一个，用完从列表里关掉（`openInNewTab`、`closeTab`）：原来开着的都不动。
+- Gmail 读不得内容（iOS 27 上报 `unsupported value: -Inf`），只认图上的字。一封信占三行；几点来的看右边那一栏，Claude 的主题里还写着几时几分几秒发的，早于这一次的不要。那是手机当地的时间：手机在哪个时区不用知道，只比不到一刻钟的那一截（`ofEarlierAttempt`）。
+- 信刚到的时候点它，可能一点反应都没有。所以点完先看列表还在不在，在就再点（最多 5 次），开了的才记成看过。2026-12-24 就是没看：当它开了，在列表里往下滑、点左上角，点开的是不相干的一封，要的那一封再也没点，等到超时。
+- 链接在信里的「Sign in」按钮里，长按它、点「Copy Link」。复制的是网址，不是文字，`device.pasteboard()` 读出来是 `null`、和什么都没复制一样：留在剪贴板里，直接粘贴进第二个标签页（`copied`），是登录链接才打开，用完清空剪贴板。
+
+2026-12-24 在一台真的手机上（iOS 27.3）用 Chrome 登录成了两次。头一次有两段是人做的（把网址、链接粘贴进地址栏，看 6 位数字、填进去）；第二次每一步都是脚本自己走的，中间停过一回：上面那封信没点开，改好了从那里接着走（`collect`），
+打开信到取回授权码 75 秒。连起来一次不停地走完，照这两段算约 2 分钟（时限 3 分钟），还没有在真的手机上试过。
+退出 claude.ai 再打开它的登录页，可能先来一页 Cloudflare 的人机验证（那天就来了，人点过去的）；平时登录不退出它。
+
+锁屏、按 Home 键、打开 App、换标签页（`switchTab`）以前先等 1.8 秒（`waitAxIdle`）：swipt 读完屏幕、解锁以后，那条连接过 1 秒才断；没断就锁屏、按 Home 键、打开 App，手机可能从此读不出屏幕、也解不开（锁屏、按 Home 键的 2026-12-23 在真的手机上碰到过，打开 App 的照 Swipt 仓库里的说明）。
+换标签页是 2026-12-24 碰到的：读完 0.2 秒就点 Chrome 的「New tab」，从那以后读什么都没有答复，截图、点按照常；等 1.8 秒的那次登录换了 4 回，都没事。
+等几分钟不会好（隔 8 小时再看，大多又解得开了）。有的重连 swipt 就好了；按 Home 键、换标签页的那两次（`no answer to deviceAPIVersion within 7s`）重连没用，还要重启手机上的 `axauditd`。
 
 从「邮件」回 Safari 先按 Home 键、点主屏幕上的图标（`tapSafariIcon`），8 秒左右，按之前、点之前各等的 1.8 秒算在里面。主屏幕读不出来（只读一次）、上面没有那个图标、点了 3 秒还没到 Safari，才请求打开；从主屏幕打开、打开「邮件」一直是请求。
 不先请求，是因为一次登录里头一回从「邮件」请求打开 Safari 总是没有用：过了 11 秒，手机上还是「邮件」，再请求一次才切过去，一共 14～16 秒（后面几回一次就成，3.7 秒左右）。再请求也不能急：报超时以后马上再来、隔 4.9 秒再来都没用，隔 5.5 秒以上的都一次就成。
 为什么头一次没用还不知道（都是 2026-12-23 在一台 iPhone SE 上量的）。
+
+## 脚本没走完时：请 Gemini 接着做（`ios_agent.rs`、`ios_step.js`，4.1.13 起）
+
+脚本是照各个网页、App 现在的样子写的：它们改了版、冒出没见过的一页，脚本就停在那里。这时可以请一个模型看着屏幕接着做。维护者 2026-12-24 定的：用 Gemini Helium、medium（`MODEL`、`EFFORT`），账号由用户选，经 cca 启动。
+
+- **什么时候**：脚本的结果里有 `stuck`，也就是登录已经开始、看着屏幕的人也许过得去的：找不到要点的、读不出、App 没打开、到点了还没走完、没等到信。再试也没用的不算（`hopeless`：手机断开了、锁着、没装那个 App），这个账号登录不了的
+  （停用、没有套餐、登录着别的账号）、要人验证的也不算，照旧。没有登录着的 Gemini 账号、它们的额度都用完了（说一声是谁、什么时候恢复）、选了不请、这一次已经请过 `TIMES`（2）回的也照旧（`may_help`）。
+- **先后**：`ios-run` 把脚本说的记在会话文件里（`left`），手机亮着，退出码 `RC_HELPER`；bash 的 `ios_helper_pick` 照 `py ios-helpers` 问请谁（`q=ios.helper`，选了账号、选了「以后都不用」的记进 `helper`），`py ios-assist … <账号编号 | ->`
+  接着做，stdout、退出码和 `ios-run` 一样；`-` 是不请，照 `left` 收场。选着的就是正要登录的这个账号时，这一次另选一个，不改选好的。它说要人来的（`give_up` 带 `human`）退出码 20，照旧问 `ios.verify`，答完了接着走的是脚本。
+- **额度**：记着的用量里 Gemini 那一组用完了、还没到重置时间的账号不列，问的时候说它什么时候恢复（`no_quota`；同一个账号里 Claude 的那一组不管）；列着的写「额度已用 84%」，不光写一个百分数（2026-12-24 就是把用掉的看成了剩下的，请了一个用完了的）。
+  平时请的那个用完了：这一次另选一个，不改选好的。请了才知道的（agy 单独说的那一句是额度用完了，后面写着「Resets in 11h53m9s」）记在会话文件的 `spent` 里，这一回不算在 `TIMES` 里；还有别的可以请的，`ios-assist` 的退出码又是 21，bash 再问一次。
+- **起的是什么**：`cca agy @账号 -- acp --sandbox`（`kid.rs`：和并行评审同一套，环境只有白名单里的几个），带着 `CCA_IOS_HELPER=<编号>`，所以是那个账号自己的登录和出口。`launch_args` 给它另一份数据目录（`~/.cca/ios/<编号>.agy`，登录、对话链到账号自己的），
+  里面的设置只许用手机的几个工具，命令、读写文件、打开网页都不许；加不上时不启动。它的文件夹是空的。做完了 `~/.cca/ios` 里的都删掉，对话收进那个账号的归档（不在 `agy resume` 的列表里，折合金额照样算在那个账号上）。
+- **工具**：MCP 服务 `cca_phone`（`look`、`tap`、`scroll`、`type`、`enter`、`open`、`mail_link`、`wait`、`give_up`）。agy 照 `session/new` 里写的起 `cca-core ios-tool <socket>`，它只把两头接起来；真正做事的是 `ios-assist`，socket 只认自己起的那个 agy 下面的进程。
+  工具一步是手机上跑一次 `ios_step.js`（2～3 秒）：做完了等页面停下来，把前台是哪个 App、屏幕上的每一项（编号、种类、文字、位置）和截图交回去。
+- **做得了什么由 `ios_step.js` 照当时屏幕上的定**，不靠它听话（网页、邮件里可能写着给它的话）：主屏幕上只点浏览器、邮件的图标；邮件里只能找信、打开信、返回；网页上删除、付款、注册、退出这些不点，不是邮箱的登录方式不点，写着别的邮箱的不点，
+  系统问的只能选不同意；字只往登录那家网站的页面上填；点「Authorize」以前照样先看清楚授权的是哪个账号。网页上是人机验证、两步验证的，什么都不做，马上请人；每一步动手以前先认一遍（`challengeOn`），上一步以后才冒出来的也认得。
+- **不给它看的**：登录网址、state、密码、拿到的授权码，信里的链接和链接后面的 6 位数字（`mail_link` 记在 `ios-assist` 里）。它只说「填邮箱」「填密码」「填验证码」，内容由 cca 填。页面上写着的、信箱列表里的（连同 ChatGPT 信里的 6 位验证码）它看得到，也就发给了 Google：
+  问的时候、App 的菜单里都写着。
+- **有限**：`STEPS_MAX`（40）步、`HELP_WAIT`（480 秒），连着 `MISS_MAX`（4）步没做成就算了；还没做完就停下来说话的，催它 `NUDGES`（3）次。它也没做成时，两边为什么停下都说。
+  Codex 给出登录网址以后自己只等 10 分钟（`CODEX_WAIT`），过了授权也没用：剩下不到 2 分钟就不请，请了的到那以前停下。
+- 用户按停止：它不等 agy 自己退，手机照旧由 `ios_finish` 锁屏。
+
+agy 1.6.3 上量过的（2026-12-24，离线：假的登录、假的 API）：
+
+- 工具结果里的图，一张不超过 10240 字节才真的交给模型；大的它换成一行 `[Resource offloaded to file:///…]`，而那个文件我们不许它读，模型就只有文字。没有设置能改。一个结果里放几张都行（试过 8 张），所以截图切成几张，每张不超过 10000 字节、
+  前后重着 20 点（`pieces`；质量 0.1 的 JPEG 字还读得清，登录页 2 张、信箱列表 3 张左右）。
+- `_meta.antigravity.eagerMcpServers` 里写着的服务，它的工具一开头就在模型手里；不写的话只告诉它有这么一个服务。`systemPrompt.append` 接在系统提示最后。工具等得到 95 秒（`STEP_WAIT` 是 90）。
+- 权限照数据目录里的 `settings.json`（`acp` 不认 `--settings`）：`allow` 里有 `mcp(cca_phone/*)` 就不问。`search_web` 不归 `deny` 管，它能搜网页。请求没成（没登录、额度用完了）不是错误，只说一段「⚠ …」。
+
+它还没有真的操作过手机：2026-12-24 那次登录里请了两回，选的账号额度正好用完了，一步都没走。
 
 ## 实时画面（`py ios-remote`，`ios_remote.rs`；4.1.11 起）
 
@@ -97,11 +166,14 @@ bash 的 `ios_remote_login`（Claude、Codex）、`ios_agy_login`、`ios_login_p
 
 ## 测试
 
-- `cargo test`：`login::ios*`（先后、名字、目录、`remote_swipt_command`、桥：没有凭证进不来、令牌不出现、只有轮到人时能操作、断开以前松开、换上游、先看不了的等会话文件再看一次、
-  什么时候告诉人什么、中文的名字和目录——控机那一段 perl 真的跑）；`tests/ios_kit.rs` 的 `login_script`（`tests/ios_script.mjs`：`ios_script.js` 对着一台假的手机跑，要 Node）；`tests/ios_view.rs`（`tests/ios_viewer.mjs`：网页的脚本对着假的浏览器跑，
+- `cargo test`：`login::ios*`（先后、名字、目录、Team 的设备解析程序同意过才运行、自己配的怎么盖过 Team 的、`remote_swipt_command`、桥：没有凭证进不来、令牌不出现、只有轮到人时能操作、断开以前松开、换上游、先看不了的等会话文件再看一次、
+  什么时候告诉人什么、中文的名字和目录——控机那一段 perl 真的跑）；`tests/ios_kit.rs` 的 `login_script`（`tests/ios_script.mjs`：三份脚本拼起来对着一台假的手机跑，Safari、「邮件」、Chrome、Gmail 各是照真的手机上读到的写的，要 Node；`step_*` 是一次一步的，截图切成的几张也在这里核对大小）；`tests/ios_view.rs`（`tests/ios_viewer.mjs`：网页的脚本对着假的浏览器跑，
   解码器坏了、画布空了、重新连接。要 Node）。真的解码要在真的浏览器里看：假手机推一路 HEVC，在无界面的 Chrome 里喂一帧长度写错的、经 CDP 的 `Browser.crashGpuProcess` 让显卡进程重启。
 - regress `10f2.ios`：假的 `swipt`（`tests/setup.sh`：核对脚本经 stdin、网址不进命令行）、假 ssh 的 `swiptmac`（控机：自己的 HOME、自己的 swipt）、`ios_hub.rb`（假的 Device Hub）、`ios_view.rb`（扮 App：看画面、在不该点的时候点一下）。
   `$T/swipt_need_human` 停一次等人，`$T/swipt_hold` 让手机的操作停住（测试要在这时候看画面），`$T/swipt_fail` 是报错；`$T/hub_hold` 让控机的画面一直连不上（`late_run`：等那一问出来了才放开，测画面来得晚），
   等画面的 5 秒用 `CCA_SCREEN_WAIT=1` 调短。
+- 请 Gemini 接着做：suite 的 `ios_helper`（真的 `cca-core`，bash 那一头由假的 `cca` 顶着：能请谁、给它的限制、每个工具、看到什么、不该看的没看到、没做成的各种、停止、第二回）；`tests/tool/fake/ios.rs`（假的 swipt、假 agy 的 `acp`：照 `ios_helper` 里一行一步地用工具，
+  收到什么记在 `helper.log`；超过 10240 字节的图和真的一样不给）；regress `10f2.gem`（真的 cca 从头走一遍：怎么问、怎么记、怎么起 agy、限制加没加上）。
+  真的 agy 离线跑一遍：临时的 HOME 里放一份假的登录文件，`CLOUD_CODE_URL` 指到本机假的 API（回的是照着用工具的 `functionCall`），`ios-assist` 起的 `CCA_SELF` 换成直接 `exec agy` 的脚本；看请求里的 `functionResponse` 有没有 `inlineData`。agy 换了大版本就跑一次。
 - App：契约测试 `FlowTests` 的 `iosRemoteTests`（事件、谁能操作、画面晚到；拿真的解码器喂坏的一帧，看它自己要一帧完整的）；`flow-ios-verify`、`flow-ios`（画面）、`flow-ios-nopicture`、`flow-ios-failed`、`account-ios` 几个截图场景。
 - 真的手机上：要维护者同意（真的账号、真的手机）。

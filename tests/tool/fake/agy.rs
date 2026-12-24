@@ -17,7 +17,7 @@
 //! $CCA_T/agy_version 比 1.5.22 旧时像没有这个子命令的版本（unexpected argument）；$CCA_T/agy_usage_url 像要人登录的旧做法（stderr 上
 //! 打出登录网址、等 60 秒）；$CCA_T/agy_usage_hang 一直不回。
 //! --prompt-interactive=题目是模型检测（cca agy fingerprint）的一道题：交给 fp.rs 的 `agy`（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）。
-//! $CCA_T/agy_acp 在时 acp 真的说 ACP（并行评审的那一头，reviewer.rs），不当作一次会话。
+//! $CCA_T/agy_acp 在时 acp 真的说 ACP（并行评审的那一头，reviewer.rs），不当作一次会话；$CCA_T/ios_helper 在时是在 iPhone 上接着做登录的那一头（ios.rs）。
 //! 其余（包括 cca 带着 --gemini_dir 传进来的 --version）当作一次会话：装机标识不是正好 36 个字符就重新生成（像真的），写共享的会话、历史、技能，
 //! 设置用临时文件 + 改名保存；交互的会话（不是 --version、打印模式、子命令）像 agy 画状态栏（`statusline`：--settings 或者 settings.json
 //! 里的 statusLine.command 用 sh -c 跑，stdin 是状态栏的 JSON，plan_tier 取 $CCA_T/agy_plan_tier；状态取 $CCA_T/agy_states，一行画一次；
@@ -115,6 +115,9 @@ pub fn run(a: &[String]) -> R<i32> {
     }
     if args.len() >= 2 && args[0] == "acp" && args[1] == "--login" {
         return login(&t, &g, &cli, &log);
+    }
+    if args.first().is_some_and(|x| x == "acp") && exists(&join(&[&t, "ios_helper"])) {
+        return super::ios::acp(&g);
     }
     if args.first().is_some_and(|x| x == "acp") && exists(&join(&[&t, "agy_acp"])) {
         return super::reviewer::acp();

@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 账号页的「iOS 登录」一节（PROTOCOL 4.15）：通过 Swipt 在绑定或解析出的远程 iPhone 上打开登录页（Apple 邮箱默认 Safari，
-/// 其余邮箱默认 Chrome），完成授权后自动回传授权码并锁屏。同一个邮箱的 Claude、ChatGPT、Gemini 账号共用同一份配置。
+/// 账号页的「iOS 登录」一节（PROTOCOL 4.15）：通过 Swipt 在绑定、Team 指定或解析出的远程 iPhone 上打开登录页（Apple 邮箱默认 Safari，
+/// 其余邮箱默认 Chrome），完成授权后自动回传授权码并锁屏。同一个邮箱的 Claude、ChatGPT、Gemini 账号共用同一份配置。Team 写好了怎么连手机的，
+/// 登录它给的账号时直接照它的；还要人做点什么的（同意运行它的设备解析程序、改掉这台 Mac 上自己配的）另有一行说清楚。
 struct IOSLoginSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -10,6 +11,7 @@ struct IOSLoginSection: View {
     var body: some View {
         let ios = account.iosLogin
         let defaults = model.state?.config?.iosLogin
+        let team = model.iosTeamHost(account)
         let busy = model.activity(account.ref) != nil
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader("iOS 登录") {
@@ -20,21 +22,23 @@ struct IOSLoginSection: View {
                     .disabled(busy)
                     .help("通过 Swipt 在对应的 iPhone 上打开登录页并自动回传授权码")
                 }
-                configMenu(ios: ios, defaults: defaults, busy: busy)
+                configMenu(ios: ios, defaults: defaults, team: team, busy: busy)
             }
-            statusRow(ios: ios, busy: busy)
+            statusRow(ios: ios, team: team)
+            if let team { teamRow(team, bound: ios?.isAccountSpecific == true, busy: busy) }
         }
         .confirmationDialog("移除全局 iOS 连接设置？", isPresented: Binding(get: { confirmRemoveDefault.wrappedValue },
                                                                     set: { confirmRemoveDefault.wrappedValue = $0 }), titleVisibility: .visible) {
             Button("移除全局设置", role: .destructive) { model.iosForget(account.ref, scope: .default) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("控机 SSH、配置目录和外部设备解析程序会被清除（单独绑定过设备名的账号保留）。")
+            Text("控机 SSH、配置目录和外部设备解析程序会被清除（单独绑定过设备名的账号保留）。"
+                 + (defaults?.teams?.isEmpty == false ? "Team 给的账号之后照 Team 写好的连。" : ""))
         }
     }
 
     @ViewBuilder
-    private func configMenu(ios: IOSLoginConfig?, defaults: IOSLoginDefaults?, busy: Bool) -> some View {
+    private func configMenu(ios: IOSLoginConfig?, defaults: IOSLoginDefaults?, team: IOSTeamHost?, busy: Bool) -> some View {
         Menu {
             Button(ios?.isAccountSpecific == true ? "更换这个账号绑定的 iOS 设备…"
                    : ios?.isTeamPhone == true ? "在这台 Mac 上改用别的 iOS 设备…" : "给这个账号绑定 iOS 设备…") {
@@ -56,6 +60,7 @@ struct IOSLoginSection: View {
                         model.iosScreen(account.ref, on: !screen)
                     }
                 }
+                if let helper = defaults?.helper { helperMenu(helper) }
             }
             if ios?.isAccountSpecific == true {
                 Divider()
@@ -63,24 +68,76 @@ struct IOSLoginSection: View {
                     model.iosForget(account.ref, scope: .account)
                 }
             }
-            if defaults?.configured == true, (defaults?.ssh != nil || defaults?.configHome != nil || defaults?.resolver != nil) {
+            if defaults?.host.isEmpty == false {
                 Divider()
                 Button("移除全局 Swipt 连接设置…", role: .destructive) {
                     confirmRemoveDefault.wrappedValue = true
                 }
             }
+            // 同意过的：自己配的就是同一个程序时不靠这份同意
+            if let team, team.state == .used, team.host.resolver != nil, defaults?.host.resolver == nil {
+                Divider()
+                Button("不再运行「\(team.name)」的设备解析程序", role: .destructive) {
+                    model.iosForget(account.ref, scope: .team(team.id))
+                }
+            }
         } label: {
-            Label(ios?.ready == true ? "配置" : "绑定设备…", systemImage: "gearshape")
+            Label((ios?.source ?? "none") == "none" ? "绑定设备…" : "配置", systemImage: "gearshape")
         }
         .glassMenu()
         .disabled(busy)
         .help("配置通过 Swipt 远程操控 iPhone 完成 OAuth 登录（三种工具共用）")
     }
 
+    /// 登录的脚本没走完时请谁看着屏幕接着做。没有登录着的 Gemini 账号、也没选过时没有可选的，不给；选着的那个退出登录了照样列着（到时候 cca 会问）
     @ViewBuilder
-    private func statusRow(ios: IOSLoginConfig?, busy: Bool) -> some View {
+    private func helperMenu(_ now: IOSHelper) -> some View {
+        let accounts = model.iosHelpers
+        if !accounts.isEmpty || now != .ask {
+            Menu(Texts.iosHelperMenu) {
+                // 它的标题是菜单里那几项上面的一行说明
+                Picker(Texts.iosHelperNote, selection: Binding(get: { now }, set: { model.setIOSHelper(account.ref, $0) })) {
+                    Text(Texts.iosHelper(.ask)).tag(IOSHelper.ask)
+                    ForEach(accounts) { a in
+                        Text(Texts.iosHelper(.account(a.key), name: a.displayName)).tag(IOSHelper.account(a.key))
+                    }
+                    if case .account(let key) = now, !accounts.contains(where: { $0.key == key }) {
+                        Text(Texts.iosHelper(now, name: model.account(AccountRef(tool: .agy, key: key))?.displayName) + "（现在没登录）").tag(now)
+                    }
+                    Text(Texts.iosHelper(.off)).tag(IOSHelper.off)
+                }
+                .pickerStyle(.inline)
+            }
+        }
+    }
+
+    /// Team 写的怎么连手机，还要人做点什么才照它来。单独绑定了设备的账号不经它的设备解析程序，只说自己配的盖住了它
+    @ViewBuilder
+    private func teamRow(_ team: IOSTeamHost, bound: Bool, busy: Bool) -> some View {
+        if let say = Texts.iosTeamHost(team), !bound || team.state == .own {
+            InfoRow(Text(say), systemImage: team.state == .own ? "person.2" : "hand.raised", tint: team.state == .own ? nil : .orange) {
+                switch team.state {
+                case .ask:
+                    RowAction("同意运行…", systemImage: "checkmark.shield") { model.iosImport(account.ref, team) }
+                        .help("先看清楚是哪个程序；「\(team.name)」的管理员换了路径会再问一次")
+                case .missing:
+                    RowAction("填它的路径…", systemImage: "pencil") { model.iosSetup(tool: account.tool) }
+                        .help("这台 Mac 上的设备解析程序放在别的地方时填")
+                case .own:
+                    RowAction("改用 Team 的…", systemImage: "square.and.arrow.down") { model.iosImport(account.ref, team) }
+                        .help("去掉这台 Mac 上自己配的，照「\(team.name)」写好的连（各个账号单独绑定的设备不变）")
+                case .used:
+                    EmptyView()
+                }
+            }
+            .disabled(busy)
+        }
+    }
+
+    @ViewBuilder
+    private func statusRow(ios: IOSLoginConfig?, team: IOSTeamHost?) -> some View {
         let ready = ios?.ready == true
-        InfoRow(Text(statusText(ios)), systemImage: ready ? "iphone" : "iphone.slash") {
+        InfoRow(Text(Self.statusText(ios, team)), systemImage: ready ? "iphone" : "iphone.slash") {
             if let ios, ios.ready {
                 Tag(text: ios.browserLabel)
                 Tag(text: ios.isAccountSpecific ? "单独绑定" : ios.isTeamPhone ? "Team 指定" : "自动解析")
@@ -93,8 +150,9 @@ struct IOSLoginSection: View {
         }
     }
 
-    private func statusText(_ ios: IOSLoginConfig?) -> String {
-        guard let ios, ios.ready else {
+    private static func statusText(_ ios: IOSLoginConfig?, _ team: IOSTeamHost?) -> String {
+        guard let ios, ios.source != "none" else {
+            if let team { return "「\(team.name)」写好了怎么连手机，还没给这个账号指定是哪台：请管理员指定，或者自己绑定一台" }
             return "未配置：绑定 Swipt 管理的 iPhone 后，登录时可在手机 Safari（@icloud.com）或 Chrome（其他邮箱）完成授权并自动回传授权码"
         }
         let target: String

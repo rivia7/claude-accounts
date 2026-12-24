@@ -179,7 +179,7 @@
  "account_forwarders": {邮箱: [域名…]}（3.8.0 起：单独给哪几个账号（按邮箱）另外信任的转发中转；只带这台设备拿到了、又单独设了的账号）,
  "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
  "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起：这台设备拿到的哪几个 ChatGPT、Gemini 账号的登录密码，登录时在账号专属的 Chrome 里自动填；只带这台设备拿到了、又设了的账号）,
- "ios_login": {"devices": {邮箱: Swipt 里的设备名}, "ssh": 手机接着的那台 Mac, "config_home": 它上面的 Swipt 配置目录}（4.1.11 起：在哪台 iPhone 上登录；"devices" 只带这台设备拿到了、又指定了的账号，后两样没写时没有，给这台设备的账号一个都没指定时整项没有）,
+ "ios_login": {"devices": {邮箱: Swipt 里的设备名}, "ssh": 手机接着的那台 Mac, "config_home": 它上面的 Swipt 配置目录, "ssh_key": 各台设备上的私钥路径, "resolver": 各台设备上的设备解析程序, "hub_port", "hub_token_file": 那台 Mac 上的 Device Hub, "auto": false}（4.1.11 起：在哪台 iPhone 上登录、怎么连，"ssh_key" 起的几项 4.1.13 起；"devices" 只带这台设备拿到了、又指定了的账号，别的几项没写时没有。一样都没写、没给这台设备账号时整项没有；4.1.12 及以前给这台设备的账号一个都没指定手机时也没有）,
  "relay": {"nodes": [{"name": 节点, "kind": "proxy" | "cf"}…], "via": [节点…]}（新加的：代理中转，relay.md；这台设备的账号用着要经中转的节点时才有）,
  "browser_service": {…}, "browser_profiles": {工具: [邮箱…]}, "browser_keys": {…}, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起：激活过浏览器服务才有，下面「浏览器服务」；"browser_service" 里的 "lead": [设备的编号…]（4.1.1 起）是管理员的设备、"owner": 设备的编号（4.1.2 起）是建 Team 的那台：两台设备同时用了一个账号的浏览器时以它的为准（没有 "owner" 的旧配置、旧版的 cca 照 "lead"），在云端单独留一份也只有它做，browser.md「自动同步」；后两样只带这台设备拿到的账号的。账号多得一份装不下时后三样压在一起带，是 "browser_packed"，收到后先拆开再查、再存：browser.md「配置的同步」）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
@@ -199,8 +199,8 @@ Claude 账号的那一项设备上不算；3.8.0 以前的版本不认它（单�
 合不合格设备上读的时候再查（`Gmail::of`：不合格的那一项当作没给，照这台设备自己配的），不是这份配置里的 Claude 账号的不算；以前的版本不认它（照它自己配的）。
 `login_passwords` 见「登录密码」：`doc_problems` 只查样子（{工具: {小写的邮箱: 不超过 `PW_MAX` 字节的字符串}}，不认得的工具也一样），内容设备上读的
 时候一项项过（`doc_login_passwords`：登录不用密码的工具的、这份配置里没有的账号的、不合格的跳过）；以前的版本不认它（登录时照旧自己输）。
-`ios_login` 见「iOS 登录」：`doc_problems` 只查样子（对象，`devices` 是 {小写的邮箱: 不超过 `IOS_LEN` 字节的字符串}），设备名、地址、目录合不合格设备上读的时候一项项过
-（`doc_ios`）；以前的版本不认它（照自己配的）。
+`ios_login` 见「iOS 登录」：`doc_problems` 只查样子（对象，`devices` 是 {小写的邮箱: 不超过 `IOS_LEN` 字节的字符串}，怎么连的几项是这样的字符串，`hub_port` 是整数），设备名、地址、路径合不合格设备上读的时候一项项过
+（`doc_ios`：不合格的那一项当作没写）；以前的版本不认它（照自己配的），4.1.11、4.1.12 只认 `devices`、`ssh`、`config_home`。
 `relay` 见 relay.md「谁定什么」：只带这台设备用得着的（`device_relay`：`via` 只留它的账号用着的节点，中转的节点的定义算进它要的节点里）；`doc_problems` 只查是不是对象，
 里面的设备上读的时候一项项过（`doc_relay`：不认得的跳过）；以前的版本不认它（直接连 `via` 里的节点）。一台设备在几个 Team 里、几份 `via` 里有同一个节点时，
 每台设备自己选优先用哪个 Team 的中转（`cca relay prefer`）。
@@ -721,7 +721,7 @@ push.md「直推」）：只给手机用、cca 自己不靠它，所以 `SERVER_
   3.5.3-beta.7 起还有 `alias_lock`（App 有它才放「锁定别名」的开关），3.7.11 起还有 `mail_forwarders`（App 有它才放「信任的转发中转」那一块），
   3.8.0 起还有 `account_forwarders`（{邮箱: [域名…]}，没有单独设的是 {}；App 有它才放「单独给一个账号…」）、`account_gmail`（{邮箱: Gmail 地址}，不带应用专用密码，
   没设的是 {}；App 有它才放「收登录邮件的 Gmail」那一块），3.8.9 起还有 `login_passwords`（{工具: [邮箱…]}，不带密码；登录用密码的工具都列上，没设的是 []；
-  App 有它才放「登录密码」那一块），4.1.11 起还有 `ios_login`（`ios_view`：{"devices": {邮箱: 设备名}, "ssh", "config_home"}，没写的是 null；App 有它才放「登录用的 iPhone」那一块）。
+  App 有它才放「登录密码」那一块），4.1.11 起还有 `ios_login`（`ios_view`：{"devices": {邮箱: 设备名}, "ssh", "config_home"}，4.1.13 起另有 "ssh_key"、"resolver"、"hub_port"、"hub_token_file"、"auto"，没写的是 null；App 有它才放「登录用的 iPhone」那一块）。
 - `_gui state` 的账号的 `alias_locked`（3.5.3-beta.7 起）：别名被 Team 锁定了，App 里账号页的名字不能点、侧栏菜单的「改别名…」灰着。几个 Team 都给了
   别名时看的是这台设备照的那个。3.8.6 起还有 `team_aliases`（`gui.rs` 的 `team_aliases_view`：「恢复默认别名」能改回的那几个 Team 给的，
   [{team, name, alias}]，照 `alias_choices`）。
@@ -760,9 +760,10 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   「修改…」「不再给」），标题右边「给一个账号设…」（菜单里是还没设的账号）；设、改是提问会话（`Handoff.teamPassword` → `cca team password Team 工具:邮箱`，
   `team.password` 一页两个 `secret`；做完了是 `team_password`，展开着的 Team 再问一次：`finishFlow`），「不再给」是 `… 工具:邮箱 off`（`CcaCommand.teamPasswordOff`）；
   下面一段小字说密码到了哪些设备上、只填在哪里、那台 Mac 要允许辅助功能。
-  再下面是「登录用的 iPhone」（`TeamIOSBlock`：有 `ios_login`、这个 Team 有账号时才放）：指定了的账号各一行（`Texts.teamAccountIOS`，「修改…」「不再指定」），
-  标题右边「给一个账号指定…」（菜单里是还没指定的账号，同一个邮箱只列一次），指定了的时候还有一行这些手机接在哪台 Mac 上（`Texts.teamIOSHost`，「修改…」，没写的是「填写…」）；指定、改是提问会话
-  （`Handoff.teamIOS` → `cca team ios Team 邮箱`、`Handoff.teamIOSHost` → `… --host`；做完了是 `team_ios`，展开着的 Team 再问一次），「不再指定」是 `… 邮箱 off`（`CcaCommand.teamIOSOff`）。
+  再下面是「登录用的 iPhone」（`TeamIOSBlock`：有 `ios_login`、这个 Team 有账号时才放）：第一行是怎么连这些手机（`Texts.teamIOSHost`，「修改…」，没写的是「填写…」；这台 Mac 上自己配过、Team 里还没写或者写的不一样时
+  另有「照这台 Mac 上的写」：`--from-here`），指定了的账号各一行（`Texts.teamAccountIOS`，「修改…」「不再指定」），标题右边是「默认走 iPhone」的开关（`--auto`）和「给一个账号指定…」（菜单里是还没指定的账号，同一个邮箱只列一次）；
+  指定、自己填怎么连是提问会话（`Handoff.teamIOS` → `cca team ios Team 邮箱`、`Handoff.teamIOSHost` → `… --host`；做完了是 `team_ios`，展开着的 Team 再问一次），别的几样是一条命令（`CcaCommand.teamIOS`）。
+  `ios_login` 里没有 `auto` 的 cca（4.1.11、4.1.12）没有「照这台 Mac 上的写」和那个开关。
   加账号、导入还在终端里（`cca team map`、`import --mine`）。
 - 改账号表的几条命令（`sync`、`leave`、`grant`、`map`、`alias`，连同锁定别名、`forwarder`、`mail … off`）跑完为止、和同步路由器排一个闸门（`router-sync`）；`invite`、`revoke`、`rename` 排 `team`。
 - `HubKind` 认得 `team` 了；`config.hubs`、`devices --json` 的 `hubs[]` 里 Team 的服务器照 `team`（编号）分，账号问的是哪一台照
@@ -954,11 +955,11 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
 管理员把一个 Team 的配置整份写成 JSON 文件、照这样一个文件整份换掉（备份、搬到另一个 Team、一次改很多项）。辅助程序在 `cmd/team/admin/config.rs`
 （`py team-config`），bash 是 `team_export`、`team_import`、`team_edit`、`team_config_apply`：
 
-- 文件：`{"kind": "cca-team-config", "version": 1 | 2 | 3 | 4 | 5, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders", "verify_inbox", "password", "ios_device"}}}, "ios_login": {"ssh", "config_home"}（4.1.11 起，没写不写）, "verify_inboxes": {邮箱: 应用专用密码}（3.8.2 起，没设不写）, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
+- 文件：`{"kind": "cca-team-config", "version": 1 | 2 | 3 | 4 | 5 | 6, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders", "verify_inbox", "password", "ios_device"}}}, "ios_login": {"ssh", "config_home"}（4.1.11 起，没写不写；4.1.13 起另有 "ssh_key"、"resolver"、"hub_port"、"hub_token_file"、"auto"）, "verify_inboxes": {邮箱: 应用专用密码}（3.8.2 起，没设不写）, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
   最外层的 `mail_forwarders` 是给每个账号的，账号里的（3.8.0 起，没设不写）是单独给它的。收登录、验证邮件的 Gmail（见「收登录邮件的 Gmail」）3.8.2 起分两处写：
   最外层的 `verify_inboxes` 是收件邮箱 → 它的应用专用密码（明文；一个邮箱只写一次：几个账号共用一个 Gmail 时密码不重复），账号里的 `verify_inbox` 是它用哪个
   （不一定是它注册用的邮箱）；不写时它自己的邮箱在 `verify_inboxes` 里就用它自己的（注册邮箱就是收件邮箱的什么都不用写），写 `false` 是不用（导出时只在
-  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。有 `verify_inboxes` 时 `version` 是 2，有登录密码（ChatGPT、Gemini 账号那一行的 `password`，3.8.9 起，见「登录密码」）时是 3，有代理中转（最外层的 `relay`，新加的，和 `config.relay` 一个样子，relay.md）时是 4，指定了登录用的 iPhone（账号里的 `ios_device`、最外层的 `ios_login`，4.1.11 起，见「iOS 登录」）时是 5，都没有时导出的还是 1（写用得着的最低的那一版：没用新写法的，旧版本的 cca 照样能导入）。
+  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。有 `verify_inboxes` 时 `version` 是 2，有登录密码（ChatGPT、Gemini 账号那一行的 `password`，3.8.9 起，见「登录密码」）时是 3，有代理中转（最外层的 `relay`，新加的，和 `config.relay` 一个样子，relay.md）时是 4，指定了登录用的 iPhone（账号里的 `ios_device`、最外层的 `ios_login`，4.1.11 起，见「iOS 登录」）时是 5，`ios_login` 里用到了 `ssh`、`config_home` 以外的几项（4.1.13 起）时是 6，都没有时导出的还是 1（写用得着的最低的那一版：没用新写法的，旧版本的 cca 照样能导入）。
   3.8.0、3.8.1 导出的 version 1 写在账号里（`gmail`、`gmail_password` 两个一起写），照样认。单独给账号的这几项按邮箱记：同一个邮箱的几种账号共用一份，
   导出时写在这个邮箱最前面的那一行（工具照 claude、codex、agy 的先后），导入时写在哪一行都行，写了几处要写得一样。
   `team` 只给人看（导入时不管：名字用 `cca team name` 改）；设备、每台设备能用哪些账号不在里面（它们是这个 Team 自己的），导入时照旧。
@@ -970,13 +971,13 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   接着编（用过的号不再用），插在中间的新账号拿到的是最后一个号。只是先后变了、别名都写了的不算改动（各台设备的配置不会白白重新发布）。
 - 节点的定义带着密钥：导出的文件 600（`save_json(…, 600, follow_symlinks=false)`：放在那里的链接换成普通文件，不写到它指的地方），文件已经有了
   不覆盖（`--force` 才覆盖：App 的保存面板问过）；bash 说一句和密码一样保管。
-- 查得严：`kind` 不对、`version` 比 5 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；version 1 的文件里写了 `verify_inboxes`、`verify_inbox`，
+- 查得严：`kind` 不对、`version` 比 6 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；version 1 的文件里写了 `verify_inboxes`、`verify_inbox`，
   version 2 的账号里写了 `gmail`、`gmail_password` 也算，说该怎么写）、不是邮箱、同一个工具里一个邮箱写两次（大小写、首尾空格规整以后）、没写节点、
   节点写 `-`、别名不合规（`alias_ok`）或者同一个工具里重名（3.9.5 及以前还有没写别名的照位置编的别名是同一个工具里别的账号写了的：`default_clashes`；
   3.9.6 起写成「Team 的名字-数字」样子的照位置重编，撞不上）、单独给账号的那几项同一个邮箱几处写得不一样、`verify_inbox` 不在 `verify_inboxes` 里、
   `verify_inboxes` 里有没有账号用的（多半是漏写了 `verify_inbox`）、一个收件邮箱写了两个应用专用密码（version 1 里几个账号用同一个 Gmail 时）、
   `install_node` 不是这份配置里定义的节点、节点的定义过不了 `fill_problems`、`relay` 写得不对（version 不到 4、中转不是这份配置里定义的节点或者写了两次、`kind` 不是 proxy / cf，`relay_in_file`）、
-  `ios_device`、`ios_login` 写得不对（version 不到 5、设备名是带着令牌的网址、`ios_login` 里写了 `devices` 或者密钥这些不认得的，`ios_host_in_file`），都不导（原因码 `file`，一处处说，最多 8 处）：免得改动悄悄丢了。
+  `ios_device`、`ios_login` 写得不对（version 不到 5、用了新的几项而不到 6、设备名是带着令牌的网址、`ios_login` 里写了 `devices` 或者不认得的，`ios_host_in_file`），都不导（原因码 `file`，一处处说，最多 8 处）：免得改动悄悄丢了。
 - `check`：照文件换会改什么（不改）：加、去掉、换节点、改别名的账号，节点的定义加 / 改 / 去掉，策略组、锁定别名、安装客户端用的节点、信任的转发中转（给每个账号的一行，单独给账号的一个账号一行）、收登录邮件的 Gmail（换了用哪个的一个账号一行；只换了应用专用密码的一个收件邮箱一行，带着用它的账号）；一种一行，多了说
   「等 N 个」。`! ` 开头的是提醒、不算改动：新加或者换了节点的账号走的节点这份配置里没有定义、这台设备（config.json 的 `nodes`）上也没有
   （这台设备没有可选节点时不说：说不准）；新定义的节点和这台设备上已有的节点同名（有同名节点的设备照它自己的那个走，`policy_fill` 同名的不换）；
@@ -1158,23 +1159,29 @@ ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟�
 
 ## iOS 登录（`cca team ios`，4.1.11 起）
 
-管理员说这个 Team 里的哪个账号在哪台 iPhone 上登录、那些 iPhone 接在哪台 Mac 上；拿到账号的设备什么都不用配，登录它时就在那台手机上走（ios-login.md）。以前要在每台
-Mac 上各自 `cca ios setup`、`cca ios bind`。admin.json 的 `config.ios_login`：`{"devices": {邮箱: Swipt 里的设备名}, "ssh"?, "config_home"?}`，按邮箱记：同一个邮箱的三种账号共用一台，和
-`cca ios bind` 一样。辅助程序在 `team/admin/ios.rs`，bash 是 `team_ios`。
+管理员说这个 Team 里的哪个账号在哪台 iPhone 上登录、那些 iPhone 怎么连；拿到账号的设备什么都不用配，登录它时就在那台手机上走（ios-login.md）。以前要在每台
+Mac 上各自 `cca ios setup`、`cca ios bind`。admin.json 的 `config.ios_login`：`{"devices": {邮箱: Swipt 里的设备名}}`，按邮箱记：同一个邮箱的三种账号共用一台，和
+`cca ios bind` 一样；另有怎么连的几项，就是 `cca ios setup` 的那六项（4.1.13 起；4.1.11、4.1.12 只有 `ssh`、`config_home`）加 `"auto": false`（没写 `--ios` 时不走手机，没写是走）。辅助程序在
+`team/admin/ios.rs`，六项的读写、检查在 `login/ios_host.rs`（`Host`：`cca ios setup`、绑定、Team、导出的文件共用），设备上怎么用 Team 的在 `login/ios_import.rs`；bash 是 `team_ios`、`ios_import_cmd`。
 
-- 不在里面的：SSH 的私钥（各台设备用自己的）、Swipt 的令牌（留在那台 Mac 上：Device Hub 的令牌管得着每一台手机）、设备解析程序的路径（给了就等于让 Team 在成员的机器上运行别的程序）。
-  设备名写成带着令牌的网址不收（`device_problem`）。
-- 命令：`cca team ios Team` 列出来；`cca team ios Team 账号 [设备名 | off]`（账号写邮箱或者 `工具:邮箱`；不写设备名就问 `team.ios_device`）；`cca team ios Team --ssh [用户@]主机[:端口] [--swipt-config 目录]`
-  （空的是去掉，只改写了的那一项），`--host` 是问这两项（`team.ios_host`）。`py team-ios` 的参数、stdout、原因码（`ios_device`、`ios_host`……）见它的说明。不问同意：它不放宽 cca 认哪些网站、邮件，
-  手机也是管理员自己的。结果都是 `team_ios`。
-- 配置：`build_doc` 只带这台设备拿到了、又指定了的账号的，一个都没有时没有这一项（不用它的 Team 的配置和以前逐字节一样）；`cca team map … -` 去掉账号时一起去掉（`doc_ios` 只认配置里还有的账号）。
-- 设备上：`team_phone(工具, 邮箱)` 照 `policy_sources` 找给这个账号的 Team。先后、怎么连、照名字找手机见 ios-login.md「用哪台手机」：这台机器上自己绑定的、配了控机的照自己的。
+- 都是地址和路径。`ssh_key`、`resolver` 是**各台设备上**的路径，`config_home`、`hub_token_file` 是控机上的：Team 里的都要写全（`~/…` 或者 `/…`，`team_problem`；`--from-here` 把家目录里的写成 `~/…`，各台设备照自己的家目录）。
+  不在里面的：SSH 的私钥本身（各台设备用自己的）、Swipt 的令牌本身（留在控机上：Device Hub 的令牌管得着每一台手机）。设备名写成带着令牌的网址不收（`device_problem`）。
+- 设备解析程序是在成员的机器上运行的程序，路径由管理员定，所以 Team 说了不算：每台设备上的人同意过**这个路径**才运行（`cca ios import`，或者登录、测试时当场问：同意项 `ios_import`），记在那台设备的
+  `config.json` 的 `ios.teams`：`{Team 的编号: {"resolver": 路径}}`。换了路径、换了 Team 都再问一次；拿 shell、解释器当它（`/bin/sh`、`env`……）不收。没同意、那台设备上没有它时，不能当 Team 没写它：它是来给手机对好代理和定位的，
+  不经它就登录出口会不对，所以照平常的方式登录（ios-login.md「用 Team 的设置」）。不再运行：`cca ios forget --team Team`；退出 Team 时也去掉（`left_team`）。
+- 命令：`cca team ios Team` 列出来；`cca team ios Team 账号 [设备名 | off]`（账号写邮箱或者 `工具:邮箱`；不写设备名就问 `team.ios_device`）；怎么连：`--from-here` 整份照这台机器上配的（`cca ios setup` 的，连同 `auto`；没配过的不收），
+  `--host` 一页问完（`team.ios_host`，和 `cca ios setup` 同一个表单，`ios_host_ask`），`--ssh`、`--ssh-key`、`--swipt-config`、`--resolver`、`--hub-port`、`--hub-token-file`、`--auto on|off` 只改写了的那几项（空的是去掉）。
+  `py team-ios` 的参数、stdout、原因码（`ios_device`、`ios_host`……）见它的说明。管理员这边不问同意：它不放宽 cca 认哪些网站、邮件，手机也是管理员自己的。结果都是 `team_ios`。
+- 配置：`build_doc` 的设备名只带这台设备拿到了、又指定了的账号的；怎么连的几项，拿到了账号的设备都带（没指定手机的账号由设备解析程序找）。一样都没写时没有这一项（不用它的 Team 的配置和以前逐字节一样）；
+  `cca team map … -` 去掉账号时设备名一起去掉（`doc_ios` 只认配置里还有的账号）。
+- 设备上：`team_phone(工具, 邮箱)` 照 `policy_sources` 找给这个账号的 Team。先后、怎么连、照名字找手机见 ios-login.md「用哪台手机」「用 Team 的设置」：这台机器上自己绑定的、`cca ios setup` 配过的照自己的。
   连不上那台 Mac 的（Linux 上的成员、在外面）照平常的方式登录，说一声为什么；不想用的 `cca ios auto off --account 账号`。
-- 每台设备要自己备好一次：连得上那台 Mac 的 SSH 密钥（`cca ios setup --ssh-key`，或者写进 `~/.ssh/config`），并且自己连过一次、收下那台 Mac 的指纹（cca 用 `BatchMode`，不会替人答应）。
-- 导出的文件（有它时是 version 5）：账号那一行的 `ios_device`（按邮箱记，和 `mail_forwarders` 一样写一处），最外层的 `ios_login`（`ssh`、`config_home`）。`check` 一个账号一行，换了那台 Mac 另有一行；
-  指定了手机、没写接在哪的带一行 `! ` 提醒。没用它的 Team 导出的还是以前的 version。
-- 旧版本：以前的 cca 不认得 `ios_login`（那里照自己配的）；以前的 cca 当管理员发布配置时会丢掉这一项，几位管理员要一起更新。
-- 没经设备解析程序时，手机的代理、定位照它现在的样子，也不知道别的任务是不是正用着这台手机：要对好出口的，在登录的那台 Mac 上配 `cca ios setup --resolver`。
+- 每台设备要自己备好一次：连得上那台 Mac 的 SSH 密钥（Team 写了路径的放在那里；不写就用系统默认的，或者写进 `~/.ssh/config`），并且自己连过一次、收下那台 Mac 的指纹（cca 用 `BatchMode`，不会替人答应）；Team 写了设备解析程序的，还要把它放在那个路径。
+- 导出的文件：账号那一行的 `ios_device`（按邮箱记，和 `mail_forwarders` 一样写一处），最外层的 `ios_login`（怎么连的几项）；只用到 `ssh`、`config_home` 的是 version 5，用到别的几项的是 6（旧版本的 cca 导不进去，不会悄悄丢着几项导）。
+  `check` 一个账号一行，怎么连变了另有一行；指定了手机、没写接在哪的带一行 `! ` 提醒，写了、换了设备解析程序的也带一行（各台设备上同意过才用）。没用它的 Team 导出的还是以前的 version。
+- 旧版本：以前的 cca 不认得 `ios_login`（那里照自己配的），4.1.11、4.1.12 只认设备名、`ssh`、`config_home`：没指定手机、靠设备解析程序找的账号在那里照平常的方式登录，指定了手机的不经设备解析程序直接连
+  （代理、定位照手机现在的样子）。以前的 cca 当管理员发布配置时会丢掉不认得的几项，几位管理员要一起更新。
+- 没经设备解析程序时，手机的代理、定位照它现在的样子，也不知道别的任务是不是正用着这台手机：要对好出口的，写上设备解析程序（Team 里写，或者在登录的那台 Mac 上配 `cca ios setup --resolver`）。
 
 ## 测试
 
@@ -1268,9 +1275,10 @@ Mac 上各自 `cca ios setup`、`cca ios bind`。admin.json 的 `config.ios_logi
   不一样重问、存上只发给 dan-air、密码不进命令行和环境变量、App 里的 `team.password` 一页（带着原因重问）、Claude 账号是 `team_unsupported`、没有这个账号是
   `team_no_account`、列出、`off`；设着时的 `team devices --json` 进 `$T/guifx4`）；App 的契约测试（`TeamTests`：解码、命令、「不再给」、提问会话做完了再问一次；
   `Generic`：`login_passwords` 只有邮箱）。
-- iOS 登录（4.1.11 起）：`tests/team.rs` 的 `phones`（列出、指定、`off`、`host` 的两项、每种原因码、只发给拿到账号的设备、同一个邮箱的几种账号共用、导出导入（version 5、`check` 的几行）、
-  `team map … -` 一起去掉、设备上的 `ios-ready`：照 Team 说的那台 Mac 找到手机、写错了名字、连不上、`auto off`）；`cargo test`：`team/admin/ios.rs`、`config.rs`（version 5 的写法、写错的每一种）、`doc_shape`；
-  regress 11b3d（`cca team ios`：终端里和 App 里的提问、原因码、真实的 `team devices --json` 进 `$T/guifx4`）、10f2.ios 的 6)（什么都没配的设备照 Team 说的登录、`_gui state` 的 `source`、自己绑定了的盖住它、连不上时写没写 `--ios` 的两种，ios-login.md「测试」）；
+- iOS 登录（4.1.11 起）：`tests/team.rs` 的 `phones`（列出、指定、`off`、`host` 的几项、每种原因码、只发给拿到账号的设备、同一个邮箱的几种账号共用、导出导入（version 5、`check` 的几行）、
+  `team map … -` 一起去掉、设备上的 `ios-ready`：照 Team 说的那台 Mac 找到手机、写错了名字、连不上、`auto off`）、`phone_settings`（`here`、设备解析程序同意以前不运行、`ios-import` 的几行和范围、换了路径再问、自己配的盖过它、不见了、`auto`）；
+  `cargo test`：`team/admin/ios.rs`、`login/ios_host.rs`、`login/ios_import.rs`、`config.rs`（version 5、6 的写法、写错的每一种）、`doc_shape`；
+  regress 11b3d（`cca team ios`：终端里和 App 里的提问、原因码、真实的 `team devices --json` 进 `$T/guifx4`）、10f2.ios 的 6)、6a)（什么都没配的设备照 Team 说的登录、`_gui state` 的 `source`、自己绑定了的盖住它、连不上时写没写 `--ios` 的两种；`cca ios import`、登录和测试时当场问要不要运行 Team 的设备解析程序，ios-login.md「测试」）；
   App 的契约测试（`TeamTests`：解码、命令、「不再指定」、提问会话做完了再问一次）。
 - 账号表照配置改（`tests/team.rs` 的 `accounts_follow`）：加入以后 alice 的节点照 Team 的（说「按「测试组」的配置固定」）、补上别名，本来就有的
   账号只改节点、不记成 Team 加的（记进 `team_given`）；管理员多给一个账号加进来（记进 `team_added`），不再给了收起来（`parked`），再给回来照原来的键；

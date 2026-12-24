@@ -145,7 +145,7 @@ aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 - **做完了、在等你的通知**：cca 启动的 Claude Code、Codex、Antigravity 会话做完一轮、要你确认时，这台 Mac 上弹一个通知（不要的话在 `~/.cca/config.json` 里写 `"popup": false`；你自己在 Claude Code 的钩子里已经弹了的那一种，cca 不再弹）。会话放在远程会话里时，这些也推给接着它的另一台机器和手机。
 - **Linux 服务器**：用同一行命令安装（x86_64 或 arm64，要 OpenSSH 8.1 以上，缺别的会告诉你怎么装），用命令行。直连不通的服务器用 cca 自带的代理。登录时 `cca login 工作` 会给出一行命令，在 Mac 上运行它打开登录页，再把验证码贴回服务器。
 - **邮箱助手**（只在 Mac 上）：把各个账号的邮箱转发到同一个 Gmail，运行 `cca mail setup`（要 Gmail 的应用专用密码，只读不改）。登录时登录邮件一到，cca 就照它做：Claude 账号的，在这个账号的 Chrome 里打开里面的链接；ChatGPT、Gemini 账号的，把 OpenAI、Google 发来的验证码复制到剪贴板，在登录页上粘贴就行（`cca codex mail …`、`cca agy mail …`）。Team 的管理员也可以给 Team 的账号各定一个 Gmail（`cca team mail`），拿到这个账号的设备照它收，不用各自配置。
-- **在 iOS 设备上远程登录**（Swipt）：账号绑定了经 [Swipt](https://github.com/swipt-automation/swipt) 托管的 iPhone 后（`cca ios bind 工作 "iPhone 1"`，或者配置控机 SSH / 外部设备解析程序 `cca ios setup`；同一个邮箱的 Claude、ChatGPT、Gemini 账号共用），运行 `cca login 工作`（或带 `--ios`，App 账号页的「iOS 登录」里也能点）就会自动唤醒并解锁对应的 iPhone，`@icloud.com` / `@me.com` / `@mac.com` 账号在 Safari 打开登录页，其余邮箱在 Chrome 打开登录页，完成授权后自动取回授权码交给本机的 `claude` / `codex` / `agy`，最后清空手机剪贴板并锁屏。登录时从头到尾看得到手机的实时画面（Mac App 里就在登录的窗口里，命令行下在本机的浏览器里打开；要控机上在跑 `swipt-server hub`，不想看用 `cca ios setup --screen off` 关掉）：cca 操作的时候只能看；遇到人机验证或两步验证时 cca 不碰验证码，停下来让你直接在画面里点按、输入，做完再接着走。Linux 服务器上配好控机 SSH 后也一样能直接登录。用哪台手机也可以由 Team 指定（见「Team」）。
+- **在 iOS 设备上远程登录**（Swipt）：账号绑定了经 [Swipt](https://github.com/swipt-automation/swipt) 托管的 iPhone 后（`cca ios bind 工作 "iPhone 1"`，或者配置控机 SSH / 外部设备解析程序 `cca ios setup`；同一个邮箱的 Claude、ChatGPT、Gemini 账号共用），运行 `cca login 工作`（或带 `--ios`，App 账号页的「iOS 登录」里也能点）就会自动唤醒并解锁对应的 iPhone，`@icloud.com` / `@me.com` / `@mac.com` 账号在 Safari 打开登录页，其余邮箱在 Chrome 打开登录页，完成授权后自动取回授权码交给本机的 `claude` / `codex` / `agy`，最后清空手机剪贴板并锁屏。登录时从头到尾看得到手机的实时画面（Mac App 里就在登录的窗口里，命令行下在本机的浏览器里打开；要控机上在跑 `swipt-server hub`，不想看用 `cca ios setup --screen off` 关掉）：cca 操作的时候只能看；遇到人机验证或两步验证时 cca 不碰验证码，停下来让你直接在画面里点按、输入，做完再接着走。脚本停在没见过的一页时，可以请你的一个 Gemini 账号看着手机屏幕接着做（会问用哪个；它看得到的登录页、信箱会发给 Google，`cca ios setup --helper off` 是不用）。Linux 服务器上配好控机 SSH 后也一样能直接登录。用哪台手机也可以由 Team 指定（见「Team」）。
 - **客户端更新**：App 的「客户端更新」页检查 Claude、ChatGPT、Gemini 桌面 App 和 Claude Code、Codex、Antigravity（`agy`）的新版本，验过签名、你确认以后再装。
 
 ## Team
@@ -160,7 +160,7 @@ Team 是一组设备加一份配置：用哪些账号、每个账号走哪个节
   2. 把它的同步服务器部署到一台 Linux 云服务器上：`cca team deploy 名字 root@服务器`，再在云服务商的安全组里放行它最后列出的端口。没有服务器的话，`cca team hosted 名字` 带你部署到托管平台 Railway（这种不给远程会话做中转）；
   3. 给每台设备发邀请：`cca team invite 名字 设备名`。邀请链接就是那台设备的密钥，像密码一样私下发，别贴到群里。
 - **登录密码**（在 Mac 上自动填）：管理员可以给 Team 的 ChatGPT、Gemini 账号设登录密码（`cca team password 名字 工具:邮箱`，App 里是 Team 的「登录密码」那一块）。拿到这个账号的 Mac 登录它时，cca 在它专属的 Chrome 里把密码填好、提交（Gemini 登录完的授权码也自己接住，不用贴）；运行 cca 的终端要在「系统设置 › 隐私与安全性 › 辅助功能」里允许。密码会到每台拿到这个账号的设备上：只把账号给信得过的设备。
-- **登录用的 iPhone**（要 Swipt）：管理员可以指定 Team 的账号在哪台 iPhone 上登录、那些 iPhone 接在哪台 Mac 上（`cca team ios 名字 邮箱 设备名`、`cca team ios 名字 --ssh 用户@主机`；App 里是 Team 的「登录用的 iPhone」那一块）。拿到账号的设备不用再配，登录时就用那一台。各台设备用自己的 SSH 密钥连那台 Mac（密钥、Swipt 的令牌不在 Team 的配置里），连不上的照平常在浏览器里登录。
+- **登录用的 iPhone**（要 Swipt）：管理员可以指定 Team 的账号在哪台 iPhone 上登录（`cca team ios 名字 邮箱 设备名`），把怎么连那些 iPhone 也写进 Team（`cca team ios 名字 --from-here` 照这台机器上 `cca ios setup` 配好的，`--host` 一项项填；App 里是 Team 的「登录用的 iPhone」那一块）。拿到账号的设备不用再配，登录时就照它。里面只有地址和路径：各台设备用自己的 SSH 密钥连那台 Mac（密钥、Swipt 的令牌不在 Team 的配置里），连不上的照平常在浏览器里登录。Team 写了外部设备解析程序的，它在各台设备上运行，每台设备上同意过才用（登录时会问，也可以先 `cca ios import`）。
 - 服务器上存的是密文，看不到邮箱、登录、key 和配置的内容；它只看得到设备名、公网 IP、开着几个会话这类信息。
 - 全部用法：`cca team help`。
 

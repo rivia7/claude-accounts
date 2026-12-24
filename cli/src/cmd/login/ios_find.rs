@@ -280,8 +280,8 @@ fn unknown(wanted: &str, whose: &str, listed: &[Listed], dirs: &[&str]) -> Strin
 pub struct Ask<'a> {
     /// 要找的名字
     pub wanted: &'a str,
-    /// 名字是 Team 给账号指定的（不是这台机器上绑定的、命令行写的）
-    pub by_team: bool,
+    /// 名字不是这台机器上的人和连接一起写的（Team 给账号指定的、设备解析程序给的）：先看它登记在哪
+    pub look: bool,
     /// 这台机器上配的控机（`cca ios setup --ssh`、绑定时单独写的）：空的是没配
     pub ssh: &'a str,
     pub ssh_key: &'a str,
@@ -293,13 +293,17 @@ pub struct Ask<'a> {
     pub wait: u32,
 }
 
-/// 手机在哪。先照这台机器上自己配的；没配控机时，本机的 swipt 登记着它就在本机，不然去 Team 说的那台 Mac 上找。这台机器上自己写了名字和
-/// 连接的（配置目录里没有 `*`）照原样交给 swipt，不先看一遍——和没有 Team 时一样
+/// 手机在哪。先照这台机器上自己配的；没配控机时，本机的 swipt 登记着它就在本机，不然去 Team 说的那台 Mac 上找（没自己写私钥时用 Team 说的
+/// 那一把）。这台机器上自己写了名字和连接的（配置目录里没有 `*`）照原样交给 swipt，不先看一遍——和没有 Team 时一样
 pub fn locate(q: &Ask) -> Result<Place, String> {
+    let (t_ssh, t_dir) = q.team.map_or(("", ""), |t| (t.host.ssh.as_str(), t.host.config_home.as_str()));
+    let key_for = |ssh: &str| match q.team {
+        Some(t) if q.ssh_key.is_empty() => t.host.at(ssh).ssh_key,
+        _ => q.ssh_key.to_string(),
+    };
     let place = |ssh: &str, device: &str, dir: &str| Place { ssh: ssh.into(), device: device.into(), config_home: dir.into() };
-    let (t_ssh, t_dir) = q.team.map_or(("", ""), |t| (t.ssh.as_str(), t.config_home.as_str()));
     let mine = !q.ssh.is_empty() || q.swipt_here; // 照这台机器自己的就能跑 swipt
-    if !q.by_team && !q.config_home.contains('*') && (mine || t_ssh.is_empty()) {
+    if !q.look && !q.config_home.contains('*') && (mine || t_ssh.is_empty()) {
         return Ok(place(q.ssh, q.wanted, q.config_home));
     }
     if re!(r"[:/]").found(q.wanted) {
@@ -316,7 +320,7 @@ pub fn locate(q: &Ask) -> Result<Place, String> {
         let (listed, whose) = if q.ssh.is_empty() {
             (list_here(&dirs), "这台 Mac ".to_string())
         } else {
-            (list_over_ssh(q.ssh, q.ssh_key, &dirs, q.wait)?, format!("手机接着的 {} ", q.ssh))
+            (list_over_ssh(q.ssh, &key_for(q.ssh), &dirs, q.wait)?, format!("手机接着的 {} ", q.ssh))
         };
         if let Some((name, dir)) = pick(q.wanted, &listed)? {
             return Ok(place(q.ssh, &name, &dir));
@@ -324,7 +328,7 @@ pub fn locate(q: &Ask) -> Result<Place, String> {
         not_here = Some(unknown(q.wanted, &whose, &listed, &dirs));
     }
     if q.ssh.is_empty() && !t_ssh.is_empty() {
-        let listed = list_over_ssh(t_ssh, q.ssh_key, &[t_dir], q.wait)?;
+        let listed = list_over_ssh(t_ssh, &key_for(t_ssh), &[t_dir], q.wait)?;
         return match pick(q.wanted, &listed)? {
             Some((name, dir)) => Ok(place(t_ssh, &name, &dir)),
             None => Err(unknown(q.wanted, &format!("手机接着的 {t_ssh} "), &listed, &[t_dir])),
@@ -338,6 +342,7 @@ pub fn locate(q: &Ask) -> Result<Place, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::login::ios_host::Host;
     use crate::py::fs as pyfs;
 
     fn l(dir: &str, names: &[&str]) -> Listed {
@@ -450,10 +455,11 @@ mod tests {
     fn where_the_phone_is() {
         let (_d, home) = phones();
         let all = format!("{home}/.config/swipt x/cli/*");
-        let team = TeamPhone { team: "测试组".into(), device: "SE3-2".into(), ssh: String::new(), config_home: all.clone() };
+        let host = |ssh: &str, dir: &str| Host { ssh: ssh.into(), config_home: dir.into(), ..Host::default() };
+        let team = TeamPhone { team: "测试组".into(), device: "SE3-2".into(), host: host("", &all), ..TeamPhone::default() };
         let ask = |wanted: &'static str| Ask {
             wanted,
-            by_team: true,
+            look: true,
             ssh: "",
             ssh_key: "",
             config_home: "",
@@ -468,14 +474,14 @@ mod tests {
         // 没登记的说有哪些；一台都没登记的说看了哪里
         let why = locate(&ask("SE3-7")).unwrap_err();
         assert!(why.starts_with("这台 Mac 的 swipt 里没有登记「SE3-7」（登记了 iPhone-SE3-1、iPhone-SE3-2"), "{why}");
-        let empty = TeamPhone { config_home: "/nope/*".into(), ..team.clone() };
+        let empty = TeamPhone { host: host("", "/nope/*"), ..team.clone() };
         let why = locate(&Ask { team: Some(&empty), config_home: "/nope", ..ask("SE3-7") }).unwrap_err();
         assert_eq!(why, "这台 Mac 的 swipt 里一台手机都没登记（看的是 /nope、/nope/*）");
         // 这台机器上自己写的名字照原样用，不先看；目录里有 `*` 的才找
-        let own = |dir: &'static str| Ask { by_team: false, team: None, config_home: dir, ..ask("随便写的") };
+        let own = |dir: &'static str| Ask { look: false, team: None, config_home: dir, ..ask("随便写的") };
         assert_eq!(locate(&own("")), Ok(at("", "随便写的")));
         assert_eq!(locate(&Ask { ssh: "ops@192.0.2.10", ..own("/cfg") }).unwrap().config_home, "/cfg");
-        assert_eq!(locate(&Ask { by_team: false, team: None, config_home: &all, ..ask("se3-1") }).unwrap().device, "iPhone-SE3-1");
+        assert_eq!(locate(&Ask { look: false, team: None, config_home: &all, ..ask("se3-1") }).unwrap().device, "iPhone-SE3-1");
         // 地址：不查登记
         assert_eq!(locate(&ask("192.0.2.30:62078")), Ok(at("", "192.0.2.30:62078")));
         // 本机没有 swipt、哪儿都没说手机接在哪

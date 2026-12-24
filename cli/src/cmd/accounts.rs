@@ -83,9 +83,17 @@ pub fn cmd_launch_args(args: &[String]) -> R<()> {
         at += 1;
     }
     let user = &args[at + 1..];
-    // 并行评审的那个进程（review.rs）：只许读的限制和它的 TMPDIR（LAUNCH_TMPDIR）；加不上时 LAUNCH_NOTE 是原因，bash 不启动它
-    if super::review::is_reviewer() {
-        let ((out, tmp), note) = match super::review::launch_args(t(), &args[0]) {
+    // cca 自己起来替它干活的：并行评审的那个进程（review.rs：只写得了副本，和它的 TMPDIR，LAUNCH_TMPDIR）、在 iPhone 上接着做登录的（login/
+    // ios_agent.rs：只用得了手机的那几个工具）。限制加不上时 LAUNCH_NOTE 是原因，bash 不启动它
+    let limits = if super::review::is_reviewer() {
+        Some(super::review::launch_args(t(), &args[0]))
+    } else if super::login::ios_agent::is_helper() {
+        Some(super::login::ios_agent::launch_args(t(), &args[0]).map(|a| (a, String::new())))
+    } else {
+        None
+    };
+    if let Some(got) = limits {
+        let ((out, tmp), note) = match got {
             Ok(got) => (got, String::new()),
             Err(why) => ((Vec::new(), String::new()), why),
         };
@@ -292,6 +300,8 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "swarm/**",
     // 并行评审（review.rs）：收会话内容的 socket，给评审用的 Antigravity 数据目录（里面链着账号的登录）
     "review/**",
+    // 在 iPhone 上登录、脚本没走完时请 Gemini 接着做（login/ios_agent.rs）：点手机用的 socket，给它的 Antigravity 数据目录（同上）
+    "ios/**",
     // agy 的登录和拷给 Antigravity App 的那一份；unified 的另是一份（tool.rs 的 `agy_token`）
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token",
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token-unified",
@@ -545,9 +555,8 @@ pub fn cmd_check(args: &[String]) -> R<()> {
             "controller" => {
                 problem(CONTROLLER_RE.matches(&value), "写成 127.0.0.1:9090、http://地址:端口，Unix socket 写 unix:/路径")
             }
-            "ios_device" | "ios_ssh" | "ios_path" | "ios_dir" | "ios_browser" | "ios_hub_port" => {
-                super::login::ios::check_field(field, &value)
-            }
+            "ios_device" | "ios_ssh" | "ios_path" | "ios_dir" | "ios_key" | "ios_program" | "ios_token_file" | "ios_browser"
+            | "ios_hub_port" => super::login::ios::check_field(field, &value),
             "email" => email_problem(&table_load(t())?, &value),
             _ => alias_problem(&table_load(t())?, &value),
         }
@@ -848,12 +857,12 @@ fn menu_lines(rows: &[MenuRow], last: Option<&str>, width: usize) -> Vec<String>
 
 /// `py set-last 账号 [--color]`：记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里的两行，启动时本来就要起这个辅助程序，不为它们再起一个：
 /// 第一行是套餐那一句，Claude Code 记的套餐过时了才有（login_plan_note）；第二行是它的 Team 是哪一档（牌子和名字，激活了浏览器服务才有）。没有的是空行。多账号协作的队员（MCP 服务起的，带着 CCA_SWARM_WORKER）不记：账号是领队点的，
-/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）；并行评审的那个进程（CCA_REVIEWER）也不记
+/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）；并行评审的那个进程（CCA_REVIEWER）、在 iPhone 上接着做登录的（CCA_IOS_HELPER）也不记
 pub fn cmd_set_last(args: &[String]) -> R<()> {
     arity("cmd_set_last", args, 1, 2)?;
     let key = &args[0];
     let worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
-    if !worker && !super::review::is_reviewer() {
+    if !worker && !super::review::is_reviewer() && !super::login::ios_agent::is_helper() {
         let c = cfg_load()?;
         t().state(&c, true).set("last", key.as_str());
         cfg_save(&c)?;

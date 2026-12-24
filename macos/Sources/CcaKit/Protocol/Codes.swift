@@ -412,6 +412,7 @@ struct ResultCode: KnownValues {
     static let teamMail = ResultCode(rawValue: "team_mail")
     /// 给 Team 的一个 ChatGPT、Antigravity 账号设好了、不再给登录密码（`cca team password <Team> <工具:邮箱> [off]`，cca 3.8.9 起，PROTOCOL 4.14）
     static let teamPassword = ResultCode(rawValue: "team_password")
+    /// Team 的「登录用的 iPhone」改好了：给一个账号指定、不再指定，怎么连那些手机，默认走不走手机（`cca team ios <Team> …`，cca 4.1.11 起，PROTOCOL 4.14）
     static let teamIOS = ResultCode(rawValue: "team_ios")
     /// Team 的浏览器服务（PROTOCOL 4.14）：激活了、换了一档（`cca team activate`）；启用、移出、换了账号（`cca team browser-profile`）；
     /// 给一个账号定好了浏览器配置（`cca team browser-config`）
@@ -586,6 +587,9 @@ struct FailCode: KnownValues {
     /// 代理中转的测速没测成（`cca relay speedtest`，PROTOCOL 2.5）：连接被转到别处（路由器在做透明代理、开着 TUN）、连不上 Cloudflare……；message 是原因，
     /// 优选 IP 照旧
     static let relaySpeed = FailCode(rawValue: "relay_speed")
+    /// `cca ios import`（cca 4.1.13 起）：没有哪个 Team 写了怎么连登录用的 iPhone / Team 的设备解析程序这台 Mac 上没有、运行不了；message 是原因
+    static let iosNoTeam = FailCode(rawValue: "ios_no_team")
+    static let iosProgram = FailCode(rawValue: "ios_program")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed, .exitMismatch,
@@ -596,7 +600,8 @@ struct FailCode: KnownValues {
                                        .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
                                        .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserLicense, .browserSetup, .browserServiceOff, .browserDownload,
-                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserBackupPart, .browserSyncPart, .relaySpeed]
+                                       .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserBackupPart, .browserSyncPart, .relaySpeed,
+                                       .iosNoTeam, .iosProgram]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。
@@ -667,6 +672,9 @@ struct ConsentItem: KnownValues {
     /// `cca team forwarder` / `import`（cca 3.7.11 起）：这个 Team 给的 Claude 账号在各台设备上信任这些转发中转（不安全，各台设备上关不掉；
     /// 范围是 Team 的编号和新名单的摘要，默认不同意；只在名单变宽时问，import 先问 team_config）。
     static let teamForwarders = ConsentItem(rawValue: "team_forwarders")
+    /// `cca ios import`、在 iOS 设备上登录和测试以前（cca 4.1.13 起）：照 Team 写的怎么连手机来。它的设备解析程序是在这台 Mac 上运行的程序，路径是管理员写的，
+    /// 默认不同意；只是去掉这台 Mac 上自己配的那几项时默认同意。范围是 Team 的编号和它现在写的、会去掉的那几项的摘要：哪边变了都重新问
+    static let iosImport = ConsentItem(rawValue: "ios_import")
     /// `cca cost hook on`：在共享的 ~/.claude/settings.json 里加一条 SessionStart hook，Claude App 里的 Code 会话开始时记下 App 登录的账号
     /// （范围为空，默认同意；PROTOCOL 4.2）。
     static let costHook = ConsentItem(rawValue: "cost_hook")
@@ -685,7 +693,7 @@ struct ConsentItem: KnownValues {
     static let browserConfig = ConsentItem(rawValue: "browser_config")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
-                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook,
+                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .costHook,
                                           .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig]
 }
 

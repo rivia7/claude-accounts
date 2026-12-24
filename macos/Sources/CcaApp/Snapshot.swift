@@ -361,8 +361,9 @@ enum Snapshot {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
-                // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，窗口又高不过屏幕（再高系统会压回来）：再截一张滚到底的（…-more），截完滚回顶上
-                if scene.name == "routing-relay" || scene.name.hasPrefix("account-browser") || scene.name == "account-ios", let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
+                // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，管理员的「登录用的 iPhone」在共享页的下半页，窗口又高不过屏幕（再高系统会
+                // 压回来）：再截一张滚到底的（…-more），截完滚回顶上
+                if ["routing-relay", "account-ios", "teams"].contains(scene.name) || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
                     let far = doc.frame.height - scroll.contentView.bounds.height
                     doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? far : 0))
                     try? await Task.sleep(nanoseconds: 600_000_000)

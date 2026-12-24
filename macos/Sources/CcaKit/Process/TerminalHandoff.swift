@@ -311,10 +311,10 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 message: "在终端中填写 \(account) 在哪台 iPhone 上登录（Swipt 里的设备名）；发给拿到这个账号的设备。", inApp: true, needsForms: true)
     }
 
-    /// 那些 iPhone 接在哪台 Mac 上（`cca team ios <Team> --host`）：一页问 SSH 地址和那台 Mac 上的 Swipt 配置目录（`team.ios_host`），都能不写
+    /// 各台设备怎么连那些 iPhone（`cca team ios <Team> --host`）：一页问手机接在哪台 Mac 上和怎么连它（`team.ios_host`，和 `ios setup` 一样的几项），都能不写
     static func teamIOSHost(team: String) -> Handoff {
-        Handoff(arguments: ["team", "ios", team, "--host"], title: "登录用的 iPhone 接在哪台 Mac 上",
-                message: "在终端中填写那台 Mac 的 SSH 地址和它的 Swipt 配置目录；各台设备用自己的 SSH 密钥连它。", inApp: true, needsForms: true)
+        Handoff(arguments: ["team", "ios", team, "--host"], title: "怎么连登录用的 iPhone",
+                message: "在终端中填写手机接着的那台 Mac 的 SSH 地址、Swipt 配置目录和设备解析程序；各台设备用自己的 SSH 密钥连它。", inApp: true, needsForms: true)
     }
 
     /// 激活一个 Team 的浏览器服务（`cca team activate <Team>`，PROTOCOL 4.14）：还没激活的开免费版，什么都不问；到期了的先和授权网关对一遍，

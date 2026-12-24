@@ -12,6 +12,7 @@ use super::copy::Copy;
 use super::diff::{Touched, WorkspaceTracker};
 use super::record::{last_entries, tame, Part, PART};
 use super::{Desk, Knobs};
+use crate::cmd::kid::{self, brief, one_line};
 use crate::cmd::remote::spawn::keep_env;
 use crate::core::base::SELF_PATH;
 use crate::core::tool::{Kind, Tool, EFFORTS};
@@ -20,9 +21,8 @@ use crate::py::proc::{self, getenv};
 use crate::py::time::monotonic;
 use crate::py::{fs, json, path};
 use crate::{dict, list, re};
-use std::io::{BufRead, Write};
-use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::Write;
+use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -435,29 +435,10 @@ fn number(d: &Dict, k: &str) -> Option<usize> {
     d.get(k).and_then(|v| v.as_int()).and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0)
 }
 
-/// 给人看的一行：去掉控制字符，最多 80 个字
-fn one_line(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    match s.char_indices().nth(80) {
-        Some((at, _)) => format!("{}…", &s[..at]),
-        None => s,
-    }
-}
-
 /// 跑的命令写成一行：Codex 写成 `/bin/zsh -lc '命令'` 的只留里面的
 fn plain_command(s: &str) -> String {
     let inner = re!(r#"(?s)\S*/(?:ba|z|da|k)?sh -l?c ['"](.*)['"]"#).fullmatch(s).map(|c| c.g(1).to_string());
     one_line(&inner.unwrap_or_else(|| s.to_string()))
-}
-
-/// 出错的一句话：太长的截掉
-fn brief(m: &str) -> String {
-    let m = m.split_whitespace().collect::<Vec<_>>().join(" ");
-    if m.is_empty() {
-        return "没说原因".into();
-    }
-    m.chars().take(300).collect()
 }
 
 fn message(e: &Dict) -> String {
@@ -527,7 +508,7 @@ fn codex_pick(list: &[Dict], want: &Knobs) -> Dict {
 }
 
 /// agy 用哪个模型：它的编号连着强度（`gemini-4-carbon-high`）。默认的没有就照它自己的（None）；用户指定的没有是 Err
-fn agy_pick(have: &[String], want: &Knobs) -> Result<Option<String>, String> {
+pub fn agy_pick(have: &[String], want: &Knobs) -> Result<Option<String>, String> {
     if want.model.is_empty() || have.is_empty() {
         return Ok(None);
     }
@@ -607,62 +588,26 @@ impl Agent {
             return Agent::start_claude(who, desk, files, past, w);
         }
         let codex = who.tool.kind == Kind::Codex;
-        let (ev, err, empty) = (format!("{files}.ev"), format!("{files}.err"), format!("{files}.cwd"));
-        let no_files = |e: std::io::Error| format!("写不了 {err}：{}", crate::py::fail::os_error_text(&e));
-        for f in [&ev, &err] {
-            let _ = std::fs::remove_file(f);
-            fs::put(f, b"", 0o600).map_err(no_files)?;
-        }
+        let empty = format!("{files}.cwd");
+        kid::fresh_files(files)?;
         // Codex 在副本里（当它是不信任的：项目自己的 .codex 配置不读）。agy 会照进程、对话的工作目录里的 .agents 起 MCP 服务、跑钩子，不问：
         // 给它一个空的、它自己也写不了的，副本在设置里放行（review.rs 的 overlay），命令先 cd 过去
         let cwd = if codex {
             desk.work.as_str()
         } else {
-            fs::makedirs_mode(&empty, 0o700).map_err(no_files)?;
+            let made = fs::makedirs_mode(&empty, 0o700);
+            made.map_err(|e| format!("建不了 {empty}：{}", crate::py::fail::os_error_text(&e)))?;
             empty.as_str()
         };
-        let stderr = std::fs::OpenOptions::new().append(true).open(&err).map_err(no_files)?;
-        let mut c = Command::new(SELF_PATH.as_str());
-        c.args([who.tool.name, &format!("@{}", who.key), "--"]);
-        c.args(if codex { &["app-server"][..] } else { &["acp", "--sandbox"] });
-        // 环境只给白名单里的：会话里的凭证、模型这些不带给它，SSH_AUTH_SOCK 也不带（它用不着登录别的机器）。TMPDIR 照旧：起它的这一路
-        // （cca、辅助程序、探测）不用它写得了的那一份，bash 到最后才换上（py launch-args 的 LAUNCH_TMPDIR）。Linux 上它干活的文件夹在
-        // XDG_CACHE_HOME 里（mods.rs 的 tmp_base），py launch-args 照它找
-        let env = keep_env().into_iter().filter(|(k, _)| k != "SSH_AUTH_SOCK");
-        c.env_clear().envs(env).env("CCA_REVIEWER", path::basename(files)).env("CCA_EVENTS", &ev);
-        if let Some(x) = getenv("XDG_CACHE_HOME") {
-            c.env("XDG_CACHE_HOME", x);
-        }
-        c.current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(stderr));
-        // SAFETY: 子进程里只调 setsid（自己一个进程组：结束时连它起的一起结束，终端里按的 Ctrl+C 也到不了它）和 setpriority（它编译、
-        // 跑测试时让着你正在用的）
-        unsafe {
-            c.pre_exec(|| {
-                libc::setsid();
-                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                Ok(())
-            });
-        }
-        proc::cloexec_inherited();
-        let mut child = c.spawn().map_err(|e| format!("起不来：{}", crate::py::fail::os_error_text(&e)))?;
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().expect("stdout 接的是管道");
+        let args = if codex { &["app-server"][..] } else { &["acp", "--sandbox"] };
+        let (child, stdin, stdout) = kid::start(who.tool, &who.key, args, cwd, files, &[("CCA_REVIEWER", path::basename(files))])?;
         let (tx, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut r = std::io::BufReader::new(stdout);
-            loop {
-                let mut line = Vec::new();
-                if r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && tx.send(line).is_ok() {
-                    continue;
-                }
-                return;
-            }
-        });
+        kid::read_lines(stdout, move |l| l.is_some_and(|l| tx.send(l).is_ok()));
         let mut a = Agent {
             kind: who.tool.kind,
             codex,
             child,
-            stdin,
+            stdin: Some(stdin),
             lines,
             id: 0,
             want: who.want.clone(),
@@ -733,12 +678,7 @@ impl Agent {
     /// 这个账号用得了的里面挑一个（问不出来就照要的给）
     /// Claude Code：在伪终端里起 `cca @账号 -- …`（工作目录是副本，规矩经 --append-system-prompt），等它的 mod 来领话（报上会话 id）
     fn start_claude(who: &Who, desk: &Desk, files: &str, past: Option<&Past>, w: &Wait) -> Result<Agent, String> {
-        let (ev, err) = (format!("{files}.ev"), format!("{files}.err"));
-        let no_files = |e: std::io::Error| format!("写不了 {err}：{}", crate::py::fail::os_error_text(&e));
-        for f in [&ev, &err] {
-            let _ = std::fs::remove_file(f);
-            fs::put(f, b"", 0o600).map_err(no_files)?;
-        }
+        kid::fresh_files(files)?;
         let id = path::basename(files);
         let sock = cc::job_path(id);
         let mut argv = vec![SELF_PATH.to_string(), format!("@{}", who.key), "--".to_string()];
@@ -754,7 +694,7 @@ impl Agent {
         }
         env.extend([
             ("CCA_REVIEWER".to_string(), id.to_string()),
-            ("CCA_EVENTS".to_string(), ev),
+            ("CCA_EVENTS".to_string(), format!("{files}.ev")),
             ("CCA_REVIEW_JOB".to_string(), sock.clone()),
         ]);
         if let Some(x) = getenv("XDG_CACHE_HOME") {
@@ -879,21 +819,8 @@ impl Agent {
             p.keys(b"\x03");
             std::thread::sleep(Duration::from_millis(400));
         }
-        self.end_group();
+        kid::end(&mut self.child, 5.0);
         self.pty = None;
-    }
-
-    /// 等它退出，没退的连同它起的一起结束
-    fn end_group(&mut self) {
-        if !self.exits(5.0) {
-            for sig in [libc::SIGTERM, libc::SIGKILL] {
-                // SAFETY: 它是自己起的进程组（setsid），还没收尸，编号不会给别人
-                unsafe { libc::kill(-(self.child.id() as i32), sig) };
-                if self.exits(5.0) {
-                    break;
-                }
-            }
-        }
     }
 
     fn codex_pick(&mut self, w: &Wait) -> Dict {
@@ -922,7 +849,7 @@ impl Agent {
             None => self.call("session/new", p, w, &mut t)?,
         };
         let id = r.str("sessionId").map(|s| s.to_string()).or(past.map(|p| p.thread.clone())).unwrap_or_default();
-        super::agy_archive(&who.key, &id);
+        kid::agy_archive(&who.key, &id);
         let m = r.dict("models").unwrap_or_default();
         let have = m.list("availableModels").unwrap_or_default().items();
         self.models = have.iter().filter_map(|m| Some(m.as_dict()?.str("modelId")?.to_string())).collect();
@@ -1007,18 +934,15 @@ impl Agent {
 
     /// 它退出了：为什么（cca 说的；没有就是它自己最后说的一句：Claude Code 的是屏幕上最后的字）
     fn gone(&mut self) -> String {
-        let read = |ext: &str| std::fs::read(format!("{}.{ext}", self.files)).map(|b| String::from_utf8_lossy(&b).into_owned());
-        let events = read("ev").unwrap_or_default();
-        let fail = events.lines().rev().filter_map(|l| json::loads(l).ok().and_then(|v| v.as_dict()));
-        let fail = fail.filter(|d| d.str("ev").as_deref() == Some("fail")).find_map(|d| d.str("message"));
-        if let Some(m) = fail.filter(|m| !m.is_empty()) {
-            return m.to_string();
-        }
-        if let Some(p) = self.pty.as_ref() {
+        let Some(p) = self.pty.as_ref() else { return kid::why_over(&self.files) };
+        kid::failed_with(&self.files).unwrap_or_else(|| {
             let screen = cc_screen_words(&p.tail());
-            return if screen.is_empty() { "它退出了".into() } else { format!("它退出了：{screen}") };
-        }
-        last_words(&read("err").unwrap_or_default())
+            if screen.is_empty() {
+                "它退出了".into()
+            } else {
+                format!("它退出了：{screen}")
+            }
+        })
     }
 
     fn recv(&mut self, w: &Wait, t: &mut Turn) -> Result<Dict, String> {
@@ -1190,17 +1114,6 @@ impl Agent {
     fn holds(&self, messages: &[String], fit: Fit) -> bool {
         self.used * TOKEN + size(messages) <= fit.talk
     }
-
-    fn exits(&mut self, secs: f64) -> bool {
-        let until = monotonic() + secs;
-        loop {
-            match self.child.try_wait() {
-                Ok(None) if monotonic() < until => std::thread::sleep(Duration::from_millis(50)),
-                Ok(None) => return false,
-                _ => return true,
-            }
-        }
-    }
 }
 
 fn client() -> Dict {
@@ -1228,26 +1141,7 @@ impl Drop for Agent {
             let _ = self.call("thread/archive", dict! { "threadId" => self.actual.thread.as_str() }, &w, &mut Turn::default());
         }
         self.stdin = None;
-        if !self.exits(5.0) {
-            for sig in [libc::SIGTERM, libc::SIGKILL] {
-                // SAFETY: 它是自己起的进程组（setsid），还没收尸，编号不会给别人
-                unsafe { libc::kill(-(self.child.id() as i32), sig) };
-                if self.exits(5.0) {
-                    break;
-                }
-            }
-        }
-    }
-}
-
-/// 它退出以前 stderr 里最后的一句：不要 cca 启动时的横幅（前面空两格的）、bash 说的「… line N: … Killed」
-fn last_words(err: &str) -> String {
-    let plain = re!(r"\x1b\[[0-9;]*[A-Za-z]").sub("", err);
-    let bash = format!("{}: line ", SELF_PATH.as_str());
-    let last = plain.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("  ") && !l.starts_with(&bash));
-    match last {
-        Some(l) => format!("它退出了：{}", l.trim().chars().take(300).collect::<String>()),
-        None => "它退出了".into(),
+        kid::end(&mut self.child, 5.0);
     }
 }
 
@@ -2271,17 +2165,5 @@ mod tests {
         assert_eq!(break_at("头一行\n第二行\n第三行", 24), "头一行\n第二行\n".len());
         assert_eq!(break_at("一个字都断不开", 10), 9, "不从一个字的中间断");
         assert!(has_line("看到后面没有了\n\n`INPUT_CUT`", CUT) && !has_line("不是 INPUT_CUT 的意思", CUT));
-    }
-
-    #[test]
-    fn why_it_left() {
-        let banner = "\n  \x1b[1ma\x1b[0m   第三方 API\n  出口  直连\n\n";
-        assert_eq!(last_words(banner), "它退出了");
-        let killed = format!("{banner}{}: line 7227: 123 Killed: 9   env x\n", SELF_PATH.as_str());
-        assert_eq!(last_words(&killed), "它退出了");
-        assert_eq!(
-            last_words(&format!("{banner}\x1b[31mError:\x1b[0m 认证失败\n{}: line 9: x\n", SELF_PATH.as_str())),
-            "它退出了：Error: 认证失败"
-        );
     }
 }

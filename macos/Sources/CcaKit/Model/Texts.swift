@@ -372,10 +372,48 @@ enum Texts {
         return "\(who)在 \(device) 上登录"
     }
 
-    /// 管理员的「登录用的 iPhone」里那些手机接在哪台 Mac 上那一行
-    static func teamIOSHost(_ ios: TeamIOSLogin) -> String {
-        let dir = ios.configHome.map { "（Swipt 配置目录 \($0)）" } ?? ""
-        return ios.ssh.map { "这些 iPhone 接在 \($0) 上\(dir)" } ?? "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的\(dir)"
+    /// 管理员的「登录用的 iPhone」里怎么连那些手机那一行
+    static func teamIOSHost(_ h: IOSHost) -> String {
+        let more = iosHostDetail(h)
+        return (h.ssh.map { "这些 iPhone 接在 \($0) 上" } ?? "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的") + (more.isEmpty ? "" : "（\(more)）")
+    }
+
+    /// 地址以外的几项，一项一截：「Swipt 配置目录 …、设备解析程序 …」；都没写是空的
+    private static func iosHostDetail(_ h: IOSHost) -> String {
+        [("Swipt 配置目录", h.configHome), ("SSH 私钥", h.sshKey), ("设备解析程序", h.resolver),
+         ("Device Hub 端口", h.hubPort.map(String.init)), ("Device Hub 令牌文件", h.hubTokenFile)]
+            .compactMap { label, v in v.map { "\(label) \($0)" } }.joined(separator: "、")
+    }
+
+    /// 账号页「iOS 登录」里 Team 写的怎么连手机那一行：还要人做点什么才照它来（cca 4.1.13 起，`config.ios_login.teams`）；照它的用着是 nil
+    static func iosTeamHost(_ t: IOSTeamHost) -> String? {
+        let program = t.host.resolver ?? ""
+        switch t.state {
+        case .used: return nil
+        case .ask: return "登录前要先由「\(t.name)」的设备解析程序准备手机：它是这台 Mac 上的 \(program)，你同意了 cca 才运行它"
+        case .missing: return "登录前要先由「\(t.name)」的设备解析程序准备手机，这台 Mac 上没有它，或者运行不了：\(program)。装好了再试；放在别的地方的填它的路径"
+        case .own:
+            let more = iosHostDetail(t.host)
+            return "这台 Mac 上自己配了怎么连手机，没用「\(t.name)」写好的：\(t.host.ssh ?? "没写接在哪台 Mac 上")" + (more.isEmpty ? "" : "（\(more)）")
+        }
+    }
+
+    /// 账号页「iOS 登录」的菜单里：登录的脚本没走完时请谁看着屏幕接着做（cca 4.1.13 起，`config.ios_login.helper`）
+    static let iosHelperMenu = "脚本没走完时请 Gemini 接着做（所有账号）"
+    static let iosHelperNote = "它看着手机的截图一步一步操作：登录页、信箱里看得到的内容会发给 Google"
+    static func iosHelper(_ who: IOSHelper, name: String? = nil) -> String {
+        switch who {
+        case .ask: "每次问我"
+        case .off: "不请"
+        case .account(let key): "请 \(name ?? key) 接着做"
+        }
+    }
+    static func iosHelperSaved(_ who: IOSHelper, name: String?) -> String {
+        switch who {
+        case .ask: "以后在 iOS 设备上登录、脚本没走完时会问你"
+        case .off: "以后在 iOS 设备上登录、脚本没走完时不请 Gemini"
+        case .account(let key): "以后在 iOS 设备上登录、脚本没走完时请 Gemini 账号「\(name ?? key)」接着做"
+        }
     }
 
     /// 管理员的「收登录邮件的 Gmail」里一个账号那一行（cca 3.8.0 起，`team devices --json` 的 `account_gmail`）
@@ -800,6 +838,7 @@ enum Texts {
         case .mail: return "打开登录邮件…"
         case .ios: return "连接 iOS 设备…"
         case .iosPrepare: return "准备 iOS 设备，可能要几分钟…"
+        case .iosImport: return "和 Team 同步设置…"
         }
     }
 

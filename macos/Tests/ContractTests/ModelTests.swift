@@ -134,15 +134,15 @@ import Foundation
           && no.asked.first?.defaultYes == false)
     m3.shutdown()
 
-    // 测试 iOS 设备连接（PROTOCOL 4.15）：用哪台手机由解析程序定的先要准备几分钟，按钮旁边说清楚；单独绑定了设备的直接连
+    // 测试 iOS 设备连接（PROTOCOL 4.15）：先由设备解析程序准备手机的要几分钟，按钮旁边说清楚；单独绑定了设备、直接用 Team 指定的那台的直接连
     let helloText = String(decoding: fixture("hello.json") ?? Data(), as: UTF8.self)
-    // Team 指定的：这台 Mac 上配了解析程序的也经它准备，没配的直接连
     let prepares = "准备 iOS 设备，可能要几分钟…", connects = "连接 iOS 设备…"
-    for (source, resolver, kind, text) in [("resolver", true, ActivityKind.iosPrepare, prepares), ("account", true, .ios, connects),
-                                           ("team", true, .iosPrepare, prepares), ("team", false, .ios, connects)] {
+    for (source, kind, text) in [(#""resolver", "prepares": true, "held": null"#, ActivityKind.iosPrepare, prepares), (#""account", "prepares": false, "held": null"#, .ios, connects),
+                                 (#""team", "prepares": true, "held": null"#, .iosPrepare, prepares), (#""team", "prepares": false, "held": null"#, .ios, connects),
+                                 (#""team", "prepares": false, "held": "ask""#, .iosPrepare, prepares),   // cca 先问同意，同意了接着就是它
+                                 (#""resolver""#, .iosPrepare, prepares), (#""account""#, .ios, connects)] {   // 4.1.12 和以前的 cca 没有后两项
         let stateText = String(decoding: fixture("state.json") ?? Data(), as: UTF8.self)
-            .replacingOccurrences(of: #""key": "工作(bob@example.com)""#, with: #""ios_login": {"ready": true, "source": "\#(source)"}, "key": "工作(bob@example.com)""#)
-            .replacingOccurrences(of: #""resolver": null"#, with: resolver ? #""resolver": "/opt/find-phone""# : #""resolver": null"#)
+            .replacingOccurrences(of: #""key": "工作(bob@example.com)""#, with: #""ios_login": {"ready": true, "source": \#(source)}, "key": "工作(bob@example.com)""#)
         let t = ScriptedTransport { req, _ in
             switch req.arguments {
             case ["_gui", "hello"]: return response(0, stdout: helloText)
@@ -161,6 +161,52 @@ import Foundation
               t.requests.first { $0.arguments.first == "ios" }?.runsToCompletion == true && mi.toast?.text == "已连上 iOS 设备", mi.toast?.text ?? "nil")
         mi.shutdown()
     }
+
+    // Team 写的怎么连手机（cca 4.1.13 起，PROTOCOL 4.15）：账号页照它在这台 Mac 上用得怎么样说一句；「同意运行…」是 cca ios import，cca 先问，同意了带着授权
+    // 重跑，不同意什么都没做；「不再运行…」是 ios forget --team
+    let studio = "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", scope = "\(studio):0123456789abcdef", graceRef = AccountRef(tool: .claude, key: "grace@example.com")
+    for agree in [true, false] {
+        let asks = ScriptedPrompter([agree])
+        let t = ScriptedTransport { req, _ in
+            switch req.arguments {
+            case ["_gui", "hello"]: return response(0, stdout: helloText)
+            case ["_gui", "state"]: return response(0, stdout: String(decoding: fixture("state.json") ?? Data(), as: UTF8.self))
+            case ["ios", "import", studio] where req.grants == ["ios_import:\(scope)"]:
+                return response(0, [.result(ResultEvent(code: .iosReady, message: "这台机器登录「书房组」给的账号时照它的设置"))])
+            case ["ios", "import", studio]: return response(1, [consentEvent("ios_import", scope)], stderr: "要先同意")
+            case ["ios", "forget", "--team", studio]: return response(0, [.result(ResultEvent(code: .iosForgotten, message: "不再运行"))])
+            default: return response(2, stderr: "unexpected")
+            }
+        }
+        let mi = makeModel(t, prompter: asks)
+        await mi.start()
+        let team = mi.account(graceRef).flatMap(mi.iosTeamHost)
+        check("Team 写的怎么连手机：是给这个账号的那个 Team 的；不是 Team 给的账号没有", team?.name == "书房组" && team?.state == .ask && team?.host.resolver == "~/bin/find-phone"
+              && mi.account(AccountRef(tool: .claude, key: "测试(dave@example.com)")).map { mi.iosTeamHost($0) == nil } == true)
+        guard let team else { mi.shutdown(); continue }
+        mi.iosImport(graceRef, team)
+        check("改用 Team 的：等的时候写着在同步", mi.activity(graceRef)?.kind == .iosImport && Texts.activity(Activity(kind: .iosImport), appLabel: "Claude App") == "和 Team 同步设置…")
+        _ = await waitUntil { mi.activity(graceRef) == nil && mi.toast != nil }
+        let imports = t.requests.filter { $0.arguments.first == "ios" }
+        check(agree ? "「同意运行…」：cca 问过，同意了带着授权重跑，提示用 cca 给的话" : "「同意运行…」：没同意，什么都没做",
+              asks.asked.map(\.item) == [.iosImport] && imports.count == (agree ? 2 : 1) && imports.allSatisfy(\.runsToCompletion)
+              && mi.toast?.text == (agree ? "这台机器登录「书房组」给的账号时照它的设置" : "没有同意，没有做任何改动"), "\(imports.map(\.arguments)) \(mi.toast?.text ?? "nil")")
+        mi.iosForget(graceRef, scope: .team(studio))
+        check("「不再运行…的设备解析程序」：cca ios forget --team", await waitUntil { mi.activity(graceRef) == nil && t.requests.contains { $0.arguments == ["ios", "forget", "--team", studio] } })
+        mi.shutdown()
+    }
+    let said = { (s: IOSTeamHost.State) in
+        Texts.iosTeamHost(IOSTeamHost(id: studio, name: "书房组", host: IOSHost(ssh: "ops@192.0.2.22", configHome: "~/x", resolver: "~/bin/find-phone"), state: s))
+    }
+    check("Team 写的怎么连手机，账号页那一行：照着用的不说；要同意、这台 Mac 上没有的带着程序在哪；自己配了的说 Team 写的是什么",
+          said(.used) == nil && said(.ask)?.contains("你同意了 cca 才运行它") == true && said(.ask)?.contains("~/bin/find-phone") == true
+          && said(.missing)?.contains("这台 Mac 上没有它") == true && said(.missing)?.contains("~/bin/find-phone") == true
+          && said(.own) == "这台 Mac 上自己配了怎么连手机，没用「书房组」写好的：ops@192.0.2.22（Swipt 配置目录 ~/x、设备解析程序 ~/bin/find-phone）")
+    let importRun = CcaCommand.iosImport(.codex, team: studio)
+    check("命令：ios import 先和 Team 同步，跑完为止、和同步路由器排队；同意项、失败原因是认得的",
+          importRun.arguments == ["codex", "ios", "import", studio] && importRun.runsToCompletion && importRun.gate == CcaCommand.routerSync.gate && importRun.tool == .codex
+          && importRun.key == nil && importRun.timeout == 180 && ConsentItem.allKnown.contains(.iosImport)
+          && [FailCode.iosNoTeam, .iosProgram].allSatisfy(FailCode.allKnown.contains))
 
     // 没安装
     let m4 = makeModel(fixtureTransport(["CCA_GUI_FIXTURE_HELLO": "hello_nocodex_notinstalled.json"]))

@@ -93,6 +93,16 @@ pub fn ignore(sig: libc::c_int) {
     unsafe { libc::signal(sig, libc::SIG_IGN) };
 }
 
+/// 只管读、管收的线程开头调：信号都留给主线程。发给整个进程的信号随便落在哪条线程上，落在这里的话，正停在 poll、子进程上的主线程叫不醒
+pub fn leave_to_main() {
+    // SAFETY: all 清零后填好再交给 pthread_sigmask，只改这条线程的
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+    }
+}
+
 /// 来过、还没人接（不清掉）
 pub fn pending() -> bool {
     #[cfg(test)]

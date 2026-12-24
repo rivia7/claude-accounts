@@ -277,31 +277,28 @@ struct TeamEntry: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// 这个 Team 的账号在哪台 iPhone 上登录（`team devices --json` 的 `ios_login`，cca 4.1.11 起，PROTOCOL 4.14）
+/// 这个 Team 的账号在哪台 iPhone 上登录、怎么连（`team devices --json` 的 `ios_login`，cca 4.1.11 起，PROTOCOL 4.14）
 struct TeamIOSLogin: Decodable, Equatable, Sendable {
     /// 邮箱 → Swipt 里的设备名（同一个邮箱的几种账号共用一台）
     var devices: [String: String]
-    /// 这些手机接在哪台 Mac 上（[用户@]主机[:端口]）；nil 是没写，各台设备照自己配的
-    var ssh: String?
-    /// 那台 Mac 上的 Swipt 配置目录；nil 是默认的
-    var configHome: String?
+    /// 怎么连这些手机（cca 4.1.11、4.1.12 只有地址和 Swipt 配置目录）；空的是没写，各台设备照自己配的
+    var host: IOSHost
+    /// 各台设备点「登录…」时默认走手机（cca 4.1.13 起；nil：cca 太旧，不能照这台 Mac 上的设置写、也没有这个开关）
+    var auto: Bool?
 
-    enum CodingKeys: String, CodingKey {
-        case devices, ssh
-        case configHome = "config_home"
-    }
+    enum CodingKeys: String, CodingKey { case devices, auto }
 
-    init(devices: [String: String] = [:], ssh: String? = nil, configHome: String? = nil) {
+    init(devices: [String: String] = [:], host: IOSHost = IOSHost(), auto: Bool? = nil) {
         self.devices = devices
-        self.ssh = ssh
-        self.configHome = configHome
+        self.host = host
+        self.auto = auto
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         devices = (c.lossyDictionary(String.self, .devices) ?? [:]).filter { !$0.value.isEmpty }
-        ssh = nonEmpty(c.string(.ssh))
-        configHome = nonEmpty(c.string(.configHome))
+        host = try IOSHost(from: decoder)
+        auto = c.bool(.auto)
     }
 }
 

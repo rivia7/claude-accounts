@@ -20,8 +20,10 @@ mod record;
 mod serve;
 mod transcript;
 
+pub use agent::{agy_pick, agy_split};
 pub use log::{logs, map, Links};
 
+use super::kid;
 use super::mods::Area;
 use super::Cmd;
 use crate::core::base::{sh, Lock, CFG};
@@ -806,40 +808,11 @@ fn codex_args(key: &str, desk: &Desk) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Antigravity：acp 不认 --settings，权限只能写在数据目录的 settings.json 里，所以给评审另一个数据目录（`~/.cca/review/<编号>.agy`，会话
-/// 结束时一起删）：登录、会话记录、日志链到账号自己的（折合金额照旧认得出是哪个账号的），设置是自己的一份（guard.rs 的 `agy_reviewer`）：
-/// 命令在 agy 的沙箱里跑，不用问，只写得了副本和 TMPDIR；要出沙箱、写别处的它来问，agent.rs 一律不许。每次启动都重新放一份
+/// Antigravity：另一个数据目录（kid.rs 的 `agy_dir`），里面的设置是评审自己的一份（guard.rs 的 `agy_reviewer`）：命令在 agy 的沙箱里跑，不用
+/// 问，只写得了副本和 TMPDIR；要出沙箱、写别处的它来问，agent.rs 一律不许
 fn overlay(key: &str, id: &str, desk: &Desk) -> Result<String, String> {
-    let tool = crate::core::tool::agy();
     let project = AREA.meta(id).and_then(|m| m.str("cwd")).filter(|d| !d.is_empty()).ok_or("没有这个会话的评审")?;
-    let from = path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), "gemini"]);
-    let bad = |e: io::Error| format!("放不了评审用的 Antigravity 设置：{}", crate::py::fail::os_error_text(&e));
-    let root = AREA.ensure_dir().map_err(bad)?;
-    let to = path::join(&root, &format!("{id}.agy"));
-    if path::lexists(&to) {
-        fs::rmtree(&to).map_err(bad)?;
-    }
-    super::mods::ensure_private(&to).map_err(bad)?;
-    // 登录的几份：有的才链（unified 的、App 的只在登录过以后才有）
-    let tokens: Vec<String> = ["", "antigravity-cli"]
-        .iter()
-        .flat_map(|d| fs::listdir_sorted(&path::join(&from, d)).unwrap_or_default().into_iter().map(|n| path::join(d, &n)))
-        .filter(|p| path::basename(p).contains("oauth-token"))
-        .collect();
-    // 账号目录里还没有的先建好：不然它在这里建自己的一份，折合金额就看不到了
-    for n in ["conversations", "log"] {
-        fs::makedirs_mode(&path::join_all(&[&from, "antigravity-cli", n]), 0o700).map_err(bad)?;
-    }
-    let rest = ["installation_id", "conversations", "log", "cache/onboarding.json"].map(|n| path::join("antigravity-cli", n));
-    for rel in tokens.iter().chain(&rest) {
-        let (src, dst) = (path::join(&from, rel), path::join(&to, rel));
-        fs::makedirs_mode(&path::dirname(&dst), 0o700).map_err(bad)?;
-        if path::exists(&src) {
-            std::os::unix::fs::symlink(&src, &dst).map_err(bad)?;
-        }
-    }
-    let mine = fs::load_quiet(&path::join_all(&[&tool.master, "antigravity-cli", "settings.json"]));
-    let mine = mine.and_then(|v| v.as_dict()).unwrap_or_default();
+    let mine = kid::agy_settings();
     // 会话的文件夹本来就写不了（没放行的它来问，agent.rs 不许，那一轮也就停了）：明说不许，它当场知道，接着做别的
     let project = path::realpath(&project);
     let around = desk.work.starts_with(&format!("{}/", project.trim_end_matches('/'))) || project.contains(['(', ')']);
@@ -855,22 +828,8 @@ fn overlay(key: &str, id: &str, desk: &Desk) -> Result<String, String> {
     if let Some(m) = mine.get("model").filter(|m| m.truthy()) {
         settings.set("model", m);
     }
-    fs::save_json(&path::join_all(&[&to, "antigravity-cli", "settings.json"]), &V::Dict(settings), Some(0o600), false)
-        .map_err(|e| format!("放不了评审用的 Antigravity 设置：{e}"))?;
-    Ok(to)
-}
-
-/// 评审的对话标成归档的（agy 认 annotations 里的 `<对话>.pbtxt`）：不出现在 agy 的 /resume 列表里，会话库留着（折合金额要读）
-fn agy_archive(key: &str, conv: &str) {
-    if !super::fingerprint::clean::uuid_like(conv) {
-        return;
-    }
-    let tool = crate::core::tool::agy();
-    let notes = path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), "gemini", "antigravity-cli", "annotations"]);
-    let file = path::join(&notes, &format!("{conv}.pbtxt"));
-    if fs::makedirs(&notes).is_ok() && !path::lexists(&file) {
-        let _ = fs::put(&file, b"archived:true\n", 0o600);
-    }
+    let bad = |e| format!("放不了评审用的 Antigravity 设置：{}", crate::py::fail::os_error_text(&e));
+    kid::agy_dir(&AREA, key, id, &settings).map_err(bad)
 }
 
 #[cfg(test)]

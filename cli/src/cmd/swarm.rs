@@ -12,7 +12,7 @@ mod board;
 mod git;
 pub mod inject;
 mod mcp;
-mod quota;
+pub mod quota;
 mod reply;
 mod result;
 mod route;

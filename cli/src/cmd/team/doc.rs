@@ -6,6 +6,7 @@ use super::admin::ios::IOS_LEN;
 use super::admin::password::PW_MAX;
 use crate::cmd::hub::{hex32, link_sum};
 use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, Keys};
+use crate::cmd::login::ios_host::KEYS as HOST_KEYS;
 use crate::cmd::mail::{FWD_LEN, FWD_MAX, GMAIL_LEN};
 use crate::cmd::presence::{url_ok, PRESENCE_PIN_RE, PRESENCE_SALT_RE};
 use crate::core::policy::{alias_ok, fill_problems};
@@ -437,8 +438,8 @@ pub fn astate_open(keys: &Keys, tid: &str, rev: i64, ct: &V) -> Option<Dict> {
 /// 拿到的某几个账号用哪个 Gmail 收登录邮件：设备上照它，那台设备自己给它配的不算；没有时没有这一项，以前的版本不认它）,
 /// "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起，这台设备拿到的某几个 ChatGPT、Antigravity 账号的登录密码：登录时在账号专属的
 /// Chrome 里自动填；按工具记，没有时没有这一项，以前的版本不认它）, "ios_login": {"devices": {邮箱: Swipt 里的设备名}, "ssh"?: 手机接着的
-/// 那台 Mac, "config_home"?: 它上面的 Swipt 配置目录}（4.1.11 起，这台设备拿到的某几个账号在哪台 iPhone 上登录，见 admin/ios.rs；一个都没有时
-/// 没有这一项，以前的版本不认它）, "relay": {"nodes": [{"name", "kind": "proxy" | "cf"}…], "via": [节点…]}
+/// 那台 Mac, "config_home"?: 它上面的 Swipt 配置目录}（4.1.11 起，这台设备拿到的某几个账号在哪台 iPhone 上登录、怎么连，见 admin/ios.rs；4.1.13 起
+/// 还有 "ssh_key"?、"resolver"?、"hub_port"?、"hub_token_file"?、"auto"?: false。一样都没有时没有这一项，以前的版本不认它）, "relay": {"nodes": [{"name", "kind": "proxy" | "cf"}…], "via": [节点…]}
 /// （代理中转，见 core/relay.rs：via 里的节点要经 nodes 里的一个连，定义都在 nodes.proxies 里；这台设备用不着中转时没有这一项，以前的版本
 /// 不认它：那里直接连 via 里的节点）, "browser_configs": {工具: {邮箱: {"rev", "at", "by", "fp"}}}（4.1.0 起，这台设备拿到的、启用了独立浏览器的
 /// 账号用哪份浏览器配置，见 browser/config.rs；没有时没有这一项，以前的版本不认它：各台设备各用各的）}。一份装不下时 browser_profiles、
@@ -535,12 +536,12 @@ pub fn doc_problems(doc: &Dict) -> Vec<String> {
     if doc.get("login_passwords").is_some_and(|m| !pws_ok(&m)) {
         out.push("login_passwords 不对".into());
     }
-    // 在哪台 iPhone 上登录：{"devices": {邮箱: 设备名}, "ssh"?, "config_home"?}，只查样子（不超过 IOS_LEN 字节的字符串）；内容设备上读的
-    // 时候一项项过（ios::doc_ios：不合格的跳过）
+    // 在哪台 iPhone 上登录、怎么连：{"devices": {邮箱: 设备名}, "ssh"?, "config_home"?……}，只查样子（不超过 IOS_LEN 字节的字符串）；内容设备上
+    // 读的时候一项项过（ios::doc_ios：不合格的跳过）
     let ios_ok = |m: &V| {
         let short = |v: &V| v.as_str().is_some_and(|s| s.len() <= IOS_LEN);
         m.as_dict().is_some_and(|m| {
-            ["ssh", "config_home"].iter().all(|k| m.get(k).is_none_or(|v| short(&v)))
+            HOST_KEYS.iter().all(|k| m.get(k).is_none_or(|v| short(&v) || *k == "hub_port" && v.as_int().is_some()))
                 && m.get("devices")
                     .is_none_or(|d| d.as_dict().is_some_and(|d| d.items().iter().all(|(e, v)| email_ok(e) && short(v))))
         })
@@ -763,6 +764,9 @@ mod tests {
         assert_eq!(with("ios_login", phone("alice@example.com", V::Int(1))), 1);
         assert_eq!(with("ios_login", phone("alice@example.com", V::from("a".repeat(IOS_LEN + 1)))), 1);
         assert_eq!(with("ios_login", V::Dict(dict! { "ssh" => 22 })), 1);
+        let more = |k: &str, v: V| with("ios_login", V::Dict(dict! { k => v }));
+        assert_eq!((more("resolver", V::from("/bin/sh")), more("hub_port", V::Int(0)), more("auto", V::Int(1))), (0, 0, 0), "一样");
+        assert_eq!((more("resolver", V::Int(1)), more("ssh_key", V::from("a".repeat(IOS_LEN + 1)))), (1, 1));
         assert_eq!((with("ios_login", V::Dict(dict! { "devices" => "x" })), with("ios_login", V::from("x"))), (1, 1));
         assert_eq!(with("later", V::from("旧版本不认得的项不管")), 0);
         let d = good_doc();

@@ -961,7 +961,13 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
         check("\(n) ios_login.browser 是 safari / chrome", ["safari", "chrome"].contains(a.iosLogin?.browser ?? ""))
         // Team 指定的手机（4.1.11 起）：source 是 team 时用的就是它；单独绑定了的也告诉 App 盖住了哪一台
         if let t = a.iosLogin?.team { check("\(n) ios_login.team 有名字、设备名", !t.name.isEmpty && !t.device.isEmpty && ["account", "team"].contains(a.iosLogin?.source)) }
-        if a.iosLogin?.source == "team" { check("\(n) source 是 team 时照 Team 指定的那一台", a.iosLogin?.device == a.iosLogin?.team?.device && a.iosLogin?.ready == true) }
+        if a.iosLogin?.source == "team" { check("\(n) source 是 team 时照 Team 指定的那一台", a.iosLogin?.device == a.iosLogin?.team?.device && a.iosLogin?.ready == (a.iosLogin?.held != .missing)) }
+        // 设备解析程序（4.1.13 起）：现在就由它准备（prepares）、还用不了（held）不会都是；单独绑定了设备的账号不经它。held 是 cca 现在给的那两种
+        if let r = raw as? [String: Any], r["prepares"] != nil {
+            check("\(n) ios_login.prepares 是布尔，held 是 ask / missing / null", isBool(r["prepares"]) && (isNull(r["held"]) || a.iosLogin?.held == .ask || a.iosLogin?.held == .missing))
+            check("\(n) ios_login：要等设备解析程序、它还用不了不会都是，单独绑定了设备的都不是", !(a.iosLogin?.prepares == true && a.iosLogin?.held != nil)
+                  && (a.iosLogin?.source != "account" || a.iosLogin?.prepares == false && a.iosLogin?.held == nil))
+        }
     }
     if let raw = ra["mail"], !isNull(raw) {
         check("\(n) 有 mail 的账号 can.mail 或 can.mail_code 为真", a.can.mailSection)
@@ -1137,6 +1143,29 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
         let rawTeams = (rt as? [[String: Any]] ?? []).filter { ($0["id"] as? String)?.isEmpty == false }
         check("\(name) config.teams 是对象数组，有编号的都解码了，编号不重复", rt is [Any] && rawTeams.count == teams.count
               && Set(teams.map(\.id)).count == teams.count)
+    }
+    // config.ios_login.helper（4.1.13 起）：登录的脚本没走完时请谁接着做。选着账号的带着它的键和名字，在这台设备上
+    if let ios = rawTeamConfig["ios_login"] as? [String: Any], let raw = ios["helper"] {
+        let h = raw as? [String: Any] ?? [:], key = h["key"] as? String, who = h["name"] as? String, got = doc.config?.iosLogin?.helper
+        let ok = switch h["mode"] as? String {
+        case "ask": got == .ask && key == nil && who == nil
+        case "off": got == .off && key == nil && who == nil
+        case "account": key.map { k in got == .account(k) && doc.tools.first { $0.id == .agy }?.accounts.contains { $0.key == k } == true } == true && who?.isEmpty == false
+        default: false
+        }
+        check("\(name) config.ios_login.helper：ask / off 时没有账号；account 时是在的 Gemini 账号，带着名字", ok && Set(h.keys) == ["mode", "key", "name"], "\(raw)")
+    }
+    // config.ios_login.teams（4.1.13 起）：哪几个 Team 写了怎么连手机，在这台设备上用得怎么样。都是地址、端口和路径
+    if let ios = rawTeamConfig["ios_login"] as? [String: Any], let rows = ios["teams"] {
+        let raws = rows as? [[String: Any]] ?? [], keys: Set<String> = ["id", "name", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "auto", "state"]
+        let got = doc.config?.iosLogin?.teams ?? []
+        check("\(name) config.ios_login.teams：每一项都是在的 Team，带着怎么连的几项、auto 和 state",
+              rows is [Any] && raws.count == got.count && raws.allSatisfy { keys.isSubset(of: $0.keys) && isBool($0["auto"]) && ["used", "ask", "missing", "own"].contains($0["state"] as? String) }
+              && got.allSatisfy { row in !row.host.isEmpty && teams.contains { $0.id == row.id && $0.name == row.name } }, "\(raws)")
+        check("\(name) 账号还用不了 Team 的设备解析程序：那个 Team 写了它，说的是一样的", doc.tools.flatMap(\.accounts).allSatisfy { a in
+            guard let held = a.iosLogin?.held else { return true }
+            return got.first { $0.id == a.team }?.host.resolver != nil && got.first { $0.id == a.team }.map { $0.state == held || $0.state == .own } == true
+        })
     }
     for t in doc.tools {
         for a in t.accounts where a.team != nil {
@@ -2107,7 +2136,8 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
                           && doc.loginPasswords?.allSatisfy { tool, es in es.allSatisfy { known.contains("\(tool):\($0)") } } == true)
                 }
                 if let raw = (jsonObject(d) as? [String: Any])?["ios_login"] as? [String: Any] {
-                    check("\(f) ios_login 只有设备名、地址、目录（不带密钥、令牌）；指定了的账号都在配置里", Set(raw.keys) == ["devices", "ssh", "config_home"]
+                    check("\(f) ios_login 只有设备名、地址、端口和路径（不带密钥、令牌本身）；指定了的账号都在配置里",
+                          Set(raw.keys) == ["devices", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "auto"] && isBool(raw["auto"])
                           && doc.iosLogin?.devices.keys.allSatisfy { e in doc.accountList.contains { $0.email == e } } == true)
                 }
             }

@@ -20,7 +20,10 @@ mod catch;
 pub mod fill;
 mod forward;
 pub mod ios;
+pub mod ios_agent;
 mod ios_find;
+pub mod ios_host;
+pub mod ios_import;
 pub mod ios_remote;
 pub(super) mod sys;
 

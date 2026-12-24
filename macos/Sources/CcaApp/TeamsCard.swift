@@ -745,8 +745,8 @@ private struct TeamPasswordBlock: View {
     }
 }
 
-/// 这个 Team 给的账号在哪台 iPhone 上登录（`cca team ios`，cca 4.1.11 起，按邮箱记）：第一行是这些手机接在哪台 Mac 上，指定了的账号一个一行
-/// （「修改…」「不再指定」），标题上的「给一个账号指定…」列出还没指定的。指定、改是提问会话
+/// 这个 Team 给的账号在哪台 iPhone 上登录、怎么连那些手机（`cca team ios`，cca 4.1.11 起，按邮箱记）：第一行是怎么连（「照这台 Mac 上的写」「修改…」），
+/// 指定了的账号一个一行（「修改…」「不再指定」），标题上的「给一个账号指定…」列出还没指定的。指定、自己填怎么连是提问会话
 private struct TeamIOSBlock: View {
     @Environment(AppModel.self) private var model
     let team: TeamEntry
@@ -754,14 +754,28 @@ private struct TeamIOSBlock: View {
     /// 这个 Team 里的账号（排好的，同一个邮箱只有一个）
     let accounts: [TeamAccount]
 
+    /// 这台 Mac 上配了怎么连手机，Team 里还没写、写的和它不一样（cca 4.1.13 起）
+    private var canCopy: Bool {
+        guard ios.auto != nil, let mine = model.state?.config?.iosLogin, !mine.host.isEmpty else { return false }
+        let state = mine.teams?.first { $0.id == team.id }?.state
+        return state == nil || state == .own
+    }
+
     var body: some View {
         let unset = accounts.filter { ios.devices[$0.email] == nil }
         let rows = accounts.compactMap { a in ios.devices[a.email].map { (account: a, device: $0) } }
         let busy = model.teamBusy || model.flow != nil
+        let host = ios.host
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Text("登录用的 iPhone").font(.headline)
                 Spacer(minLength: 8)
+                if let auto = ios.auto, !rows.isEmpty || !host.isEmpty {
+                    Toggle("默认走 iPhone", isOn: Binding(get: { auto }, set: { model.setTeamIOSAuto(team, on: $0) }))
+                        .neutralSwitch().controlSize(.small)
+                        .disabled(busy)
+                        .help("各台设备点「登录…」时默认在 iPhone 上登录；关掉以后，选「在 iOS 设备上登录…」才走。设备上自己说过的照自己的")
+                }
                 if !unset.isEmpty {
                     Menu {
                         ForEach(unset) { a in
@@ -775,15 +789,21 @@ private struct TeamIOSBlock: View {
                     .help("这个 Team 的一个账号在哪台 iPhone 上登录：写 Swipt 里的设备名（同一个邮箱的几种账号共用一台）")
                 }
             }
-            if rows.isEmpty {
-                InfoRow(Text("没给哪个账号指定：各台设备照自己配的"), systemImage: "iphone.slash") { EmptyView() }
-            }
-            if !rows.isEmpty || ios.ssh != nil || ios.configHome != nil {
-                InfoRow(Text(Texts.teamIOSHost(ios)), systemImage: "macmini", tint: ios.ssh == nil ? .orange : nil) {
-                    RowAction(ios.ssh == nil ? "填写…" : "修改…", systemImage: "pencil") { model.setTeamIOS(team, account: nil) }
-                        .help("那台 Mac 的 SSH 地址和它的 Swipt 配置目录")
+            // 4.1.11、4.1.12 的 cca：指定了手机以后才说接在哪
+            if !rows.isEmpty || !host.isEmpty || ios.auto != nil {
+                InfoRow(Text(Texts.teamIOSHost(host)), systemImage: "macmini", tint: host.ssh == nil && !rows.isEmpty ? .orange : nil) {
+                    if canCopy {
+                        RowAction("照这台 Mac 上的写", systemImage: "square.and.arrow.up") { model.setTeamIOSFromHere(team) }
+                            .help("把这台 Mac 上「iOS 登录」里配的整份写进来（SSH 地址、私钥和程序的路径，不带密钥、令牌）：别的设备就不用各自填了")
+                    }
+                    RowAction(host.isEmpty ? "填写…" : "修改…", systemImage: "pencil") { model.setTeamIOS(team, account: nil) }
+                        .help("手机接着的那台 Mac 的 SSH 地址、它的 Swipt 配置目录、各台设备上的设备解析程序")
                 }
                 .disabled(busy)
+            }
+            if rows.isEmpty {
+                InfoRow(Text(host.resolver == nil ? "没给哪个账号指定：各台设备照自己配的" : "没给哪个账号指定：由设备解析程序按账号找手机"),
+                        systemImage: host.resolver == nil ? "iphone.slash" : "iphone") { EmptyView() }
             }
             ForEach(rows, id: \.account.id) { row in
                 InfoRow(Text(Texts.teamAccountIOS(row.account, row.device)), systemImage: "iphone") {
@@ -795,7 +815,8 @@ private struct TeamIOSBlock: View {
                 .disabled(busy)
             }
             Text("拿到账号的设备登录它时，cca 经 Swipt 操控指定的这一台，登录时看得到手机的实时画面；设备上自己绑定了的照自己的。各台设备用自己的 SSH 密钥连那台 Mac"
-                 + "（密钥、Swipt 的令牌不在这里），连不上的改用自己的浏览器登录。还没更新的旧版本 cca 不认得这一项。")
+                 + "（密钥、Swipt 的令牌不在这里），连不上的改用自己的浏览器登录。" + (ios.auto == nil ? "" : "设备解析程序在各台设备上运行，那里的人同意过才用。")
+                 + "还没更新的旧版本 cca 不认得这一项。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -41,7 +41,10 @@
     "leak_check": true,
     "update": "auto",
     "cost_line": true,
-    "ios_login": {"configured": false, "auto": true, "screen": true, "ssh": null, "ssh_key": null, "config_home": null, "resolver": null, "hub_port": null, "hub_token_file": null},
+    "ios_login": {"configured": false, "auto": true, "screen": true, "ssh": null, "ssh_key": null, "config_home": null, "resolver": null, "hub_port": null, "hub_token_file": null,
+                  "helper": {"mode": "ask", "key": null, "name": null},
+                  "teams": [{"id": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "ssh": "ops@192.0.2.22", "ssh_key": null, "config_home": "~/.config/swipt/cli/*",
+                             "resolver": "~/bin/find-phone", "hub_port": null, "hub_token_file": null, "auto": true, "state": "ask"}]},
     "fingerprint_threshold": {
       "default": 60,
       "min": 1,
@@ -8918,7 +8921,7 @@
             "since_epoch": null
           },
           "ios_login": {"ready": true, "source": "team", "device": "iPhone-SE3-2", "browser": "chrome", "browser_mode": "auto", "auto": true,
-                        "ssh": "ops@192.0.2.22", "hub_port": null, "team": {"name": "书房组", "device": "iPhone-SE3-2"}},
+                        "ssh": "ops@192.0.2.22", "hub_port": null, "team": {"name": "书房组", "device": "iPhone-SE3-2"}, "prepares": false, "held": "ask"},
           "can": {
             "ios_login": true,
             "app": true,

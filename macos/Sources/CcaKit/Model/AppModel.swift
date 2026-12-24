@@ -29,6 +29,8 @@ enum ActivityKind: Sendable, Equatable {
     case app, web, billing, limitResets, check, sync, rename, reset, mail, ios
     /// 测试 iOS 设备连接，用哪台手机由设备解析程序定：它先给手机准备代理和定位，可能要几分钟
     case iosPrepare
+    /// 改用 Team 写的怎么连手机：先和 Team 同步一次
+    case iosImport
 }
 
 /// 一个账号正在做的事（按钮旁边显示进度）。
@@ -1708,10 +1710,7 @@ final class AppModel {
 
     func iosTest(_ ref: AccountRef) {
         guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
-        // 照外部设备解析程序找手机的（Team 指定了哪一台的也经它准备）要几分钟
-        let ios = account(ref)?.iosLogin
-        let prepares = ios?.source == "resolver" || (ios?.isTeamPhone == true && state?.config?.iosLogin?.resolver != nil)
-        activities[ref] = Activity(kind: prepares ? .iosPrepare : .ios)
+        activities[ref] = Activity(kind: account(ref)?.iosLogin?.takesMinutes == true ? .iosPrepare : .ios)
         let prompter = hooks.prompter
         Task { [weak self] in
             let r = await client.execute(.iosTest(ref.tool, key: ref.key), prompter: prompter)
@@ -1746,6 +1745,43 @@ final class AppModel {
             guard let self else { return }
             self.activities[ref] = nil
             self.finish(r, failureTitle: "没改成", success: on ? "以后在 iOS 设备上登录时显示手机的实时画面" : "以后只在要你验证时显示手机的画面")
+            await self.afterAction()
+        }
+    }
+
+    /// 能请来接着登录的：这台 Mac 上登录着的 Gemini 账号（cca 也这样挑；正要登录的就是它自己时 cca 另外问）
+    var iosHelpers: [Account] { accounts(.agy).filter { $0.login == .loggedIn && !$0.isAPI } }
+
+    /// 登录的脚本没走完时请谁接着做：这台 Mac 上的账号都照它（ref 只是从哪个账号的页面点的）
+    func setIOSHelper(_ ref: AccountRef, _ who: IOSHelper) {
+        guard phase == .ready, let client, let now = state?.config?.iosLogin?.helper, now != who, iosLoginSupported, activities[ref] == nil else { return }
+        activities[ref] = Activity(kind: .ios)
+        let prompter = hooks.prompter, name = iosHelpers.first { .account($0.key) == who }?.displayName
+        Task { [weak self] in
+            let r = await client.execute(.iosHelper(ref.tool, who), prompter: prompter)
+            guard let self else { return }
+            self.activities[ref] = nil
+            self.finish(r, failureTitle: "没改成", success: Texts.iosHelperSaved(who, name: name))
+            await self.afterAction()
+        }
+    }
+
+    /// 给这个账号的 Team 写的怎么连手机，在这台 Mac 上用得怎么样；没写、不是 Team 给的、旧版 cca 是 nil
+    func iosTeamHost(_ a: Account) -> IOSTeamHost? {
+        guard iosLoginSupported, let team = a.team else { return nil }
+        return state?.config?.iosLogin?.teams?.first { $0.id == team }
+    }
+
+    /// 照 Team 写的怎么连手机来（`cca ios import <Team>`）：要在这台 Mac 上运行它的设备解析程序、要去掉这台 Mac 上自己配的时 cca 先问（`consent.ios_import`）
+    func iosImport(_ ref: AccountRef, _ team: IOSTeamHost) {
+        guard phase == .ready, let client, iosLoginSupported, activities[ref] == nil else { return }
+        activities[ref] = Activity(kind: .iosImport)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.iosImport(ref.tool, team: team.id), prompter: prompter)
+            guard let self else { return }
+            self.activities[ref] = nil
+            self.finish(r, failureTitle: "没用上「\(team.name)」的设置", success: r.resultEvent?.message ?? "已改用「\(team.name)」的设置")
             await self.afterAction()
         }
     }
@@ -2792,7 +2828,7 @@ final class AppModel {
     }
 
     /// 「登录用的 iPhone」的「给一个账号指定…」「修改…」：提问会话（`cca team ios <Team> <账号>`，`team.ios_device`：Swipt 里的设备名）；
-    /// account 是 nil：手机接在哪台 Mac 上（`--host`，`team.ios_host`）。做完了（`result` 的 `team_ios`）展开着的 Team 再问一次设备和配置（`finishFlow`）
+    /// account 是 nil：各台设备怎么连那些手机（`--host`，`team.ios_host`）。做完了（`result` 的 `team_ios`）展开着的 Team 再问一次设备和配置（`finishFlow`）
     func setTeamIOS(_ t: TeamEntry, account: String?) {
         guard phase == .ready, teamAvailable, t.isAdmin, t.state != .local, !teamBusy else { return }
         run(account.map { .teamIOS(team: t.id, account: $0) } ?? .teamIOSHost(team: t.id))
@@ -2801,8 +2837,20 @@ final class AppModel {
     /// 「不再指定」：拿到这个账号的设备改回照自己配的（`cca team ios <Team> <账号> off`，不用同意）
     func clearTeamIOS(_ t: TeamEntry, account: String) {
         guard t.isAdmin else { return }
-        runTeam(.teamIOSOff(team: t.id, account: account), failureTitle: "修改 \(account) 登录用的 iPhone 失败",
+        runTeam(.teamIOS(team: t.id, .off(account: account)), failureTitle: "修改 \(account) 登录用的 iPhone 失败",
                 success: "已不再给 \(account) 指定登录用的 iPhone", refresh: t)
+    }
+
+    /// 「照这台 Mac 上的写」：怎么连那些手机整份换成这台 Mac 上配的（`cca team ios <Team> --from-here`），别的设备就不用各自填了
+    func setTeamIOSFromHere(_ t: TeamEntry) {
+        guard t.isAdmin else { return }
+        runTeam(.teamIOS(team: t.id, .fromHere), failureTitle: "没能照这台 Mac 上的写", success: "已照这台 Mac 上的写好", refresh: t)
+    }
+
+    /// 各台设备点「登录…」时默认走不走手机（`cca team ios <Team> --auto on|off`）
+    func setTeamIOSAuto(_ t: TeamEntry, on: Bool) {
+        guard t.isAdmin else { return }
+        runTeam(.teamIOS(team: t.id, .auto(on)), failureTitle: "没改成", success: on ? "点「登录」时默认走 iPhone 了" : "点「登录」时默认不走 iPhone 了", refresh: t)
     }
 
     // MARK: Team 的浏览器服务（PROTOCOL 4.14）

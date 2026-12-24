@@ -952,6 +952,7 @@ mod tests {
             "secrets/**",
             "swarm/**",
             "review/**",
+            "ios/**",
             "agy/**",
             "codex/accounts/*/browser-backups/**",
         ]);

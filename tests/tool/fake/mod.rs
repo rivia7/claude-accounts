@@ -21,6 +21,7 @@ mod core_load;
 mod dock;
 mod fp;
 mod gh;
+mod ios;
 mod launchd;
 mod linux_claude;
 mod linux_codex;
@@ -74,6 +75,9 @@ pub const CMDS: &[(&str, crate::Run)] = &[
     ("fake-reviewer", role!(reviewer::run)), // 程序 [工具] @账号 -- app-server|acp|…：顶替 cca 和工具两样
     ("fake-review-claude", role!(reviewer::review_claude)), // 参数…：上面那个起的 Claude Code
     ("review-mod", role!(reviewer::review_mod)), // socket：stdin 一行一个请求
+    // 在 iPhone 上登录账号（ios.rs）：手机那边的 swipt、脚本没走完时接着做的那个 agy
+    ("fake-swipt", role!(ios::swipt)),       // repl run -d 设备 -（$T/bin/swipt）
+    ("fake-ios-helper", role!(ios::helper)), // 程序 agy @账号 -- acp --sandbox：顶替 cca 和 agy 两样
     // 别的
     ("stun", role!(stun::run)),           // 沙箱目录：假的 STUN 服务器
     ("core-load", role!(core_load::run)), // 配置文件：假内核读配置（原来的 $T/core_load）

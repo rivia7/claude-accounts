@@ -1218,7 +1218,13 @@ fn login_steps(bin_: &str, limit: f64, end: f64, slot: &mut Option<Rpc>, login: 
     };
     *ok = p.truthy("success");
     if !*ok {
-        return die(p.get("error").filter(|e| e.truthy()).map_or_else(|| "登录没有成功".to_string(), |e| e.py_str()));
+        let why = p.get("error").filter(|e| e.truthy()).map_or_else(|| "登录没有成功".to_string(), |e| e.py_str());
+        // app-server 自己的时限（LOGIN_CHATGPT_TIMEOUT，10 分钟）比这里的短
+        return die(if why == "Login timed out" {
+            "Codex 等了 10 分钟还没登录完，这一次作废了：重新登录一次".into()
+        } else {
+            why
+        });
     }
     Ok(())
 }

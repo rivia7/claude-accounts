@@ -153,6 +153,11 @@ func rerunProtocolTests() async {
     check("命令：登录时显不显示手机画面是 ios setup --screen on|off（只改 config.json：不占闸门、不用跑完为止）",
           iosScreen.arguments == ["agy", "ios", "setup", "--screen", "off"] && CcaCommand.iosScreen(.claude, on: true).arguments == ["ios", "setup", "--screen", "on"]
           && iosScreen.gate == nil && !iosScreen.runsToCompletion && iosScreen.key == nil)
+    let iosHelper = CcaCommand.iosHelper(.codex, .account("工作(gina@example.com)"))
+    check("命令：脚本没走完时请谁接着做是 ios setup --helper 账号|ask|off（同上，只改 config.json）",
+          iosHelper.arguments == ["codex", "ios", "setup", "--helper", "工作(gina@example.com)"] && CcaCommand.iosHelper(.claude, .off).arguments == ["ios", "setup", "--helper", "off"]
+          && CcaCommand.iosHelper(.claude, .ask).arguments == ["ios", "setup", "--helper", "ask"] && iosHelper.gate == nil && !iosHelper.runsToCompletion && iosHelper.key == nil
+          && iosHelper.tool == .codex)
     check("账单页的参数", CcaCommand.billing(.claude, key: "k").arguments == ["billing", "k"] && CcaCommand.billing(.codex, key: "k").arguments == ["codex", "billing", "k"]
           && CcaCommand.billing(.claude, key: "k").runsToCompletion && CcaCommand.billing(.claude, key: "k").timeout == CcaCommand.web(.claude, key: "k").timeout)
     check("用量页的参数", CcaCommand.limitResets(.claude, key: "k").arguments == ["limit-resets", "k"]

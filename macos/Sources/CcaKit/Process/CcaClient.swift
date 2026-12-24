@@ -18,9 +18,27 @@ enum MailForgetScope: String, Sendable, Hashable {
 }
 
 /// 移除 iOS 远程设备登录设置的范围（`cca ios forget`，PROTOCOL 4.15）。
-enum IOSForgetScope: String, Sendable, Hashable {
-    case account
-    case `default`
+enum IOSForgetScope: Sendable, Hashable {
+    /// 一个账号绑定的设备 | 这台 Mac 上自己配的怎么连手机（`--default`）| 不再运行这个 Team 的设备解析程序（`--team <编号>`，cca 4.1.13 起）
+    case account, `default`, team(String)
+}
+
+/// 改 Team 的「登录用的 iPhone」里不用问的几样（`cca team ios <Team> …`，PROTOCOL 4.14）
+enum TeamIOSChange: Sendable, Hashable {
+    /// 不再给一个账号指定
+    case off(account: String)
+    /// 怎么连那些手机整份照这台 Mac 上的设置写（cca 4.1.13 起）
+    case fromHere
+    /// 各台设备点「登录…」时默认走不走手机（cca 4.1.13 起）
+    case auto(Bool)
+
+    var arguments: [String] {
+        switch self {
+        case .off(let account): return [account, "off"]
+        case .fromHere: return ["--from-here"]
+        case .auto(let on): return ["--auto", on ? "on" : "off"]
+        }
+    }
 }
 
 /// 会改东西的 cca 命令（带事件文件、走重跑流程）。
@@ -96,11 +114,17 @@ enum CcaCommand: Sendable, Hashable {
     case mailTrustForwarderOff(ToolID, key: String)
     /// 开关 iOS 远程设备自动登录（`cca [codex|agy] ios auto on|off [--account KEY]`，PROTOCOL 4.15）。
     case iosAuto(ToolID, key: String?, on: Bool)
-    /// 移除 iOS 远程设备登录设置（`cca [codex|agy] ios forget [--account KEY | --default]`，PROTOCOL 4.15）。
+    /// 移除 iOS 远程设备登录设置（`cca [codex|agy] ios forget [--account KEY | --default | --team <Team>]`，PROTOCOL 4.15）。
     case iosForget(ToolID, key: String?, scope: IOSForgetScope)
+    /// 照 Team 写的怎么连手机来（`cca [codex|agy] ios import <Team>`，cca 4.1.13 起，PROTOCOL 4.15）：先和 Team 同步一次（账号表跟着变时可能同步
+    /// 路由器），要运行它的设备解析程序、要去掉这台 Mac 上自己配的时要同意（`ios_import`），emit `ios_ready`
+    case iosImport(ToolID, team: String)
     /// 在 iOS 设备上登录时显不显示手机的实时画面（`cca [codex|agy] ios setup --screen on|off`，cca 4.1.11 起，PROTOCOL 4.15）：这台 Mac 上的
     /// 账号都照它，只改 config.json，emit `ios_ready`。要 state 的 `config.ios_login.screen`
     case iosScreen(ToolID, on: Bool)
+    /// 登录的脚本没走完时请谁看着屏幕接着做（`cca [codex|agy] ios setup --helper 账号|ask|off`，cca 4.1.13 起，PROTOCOL 4.15）：和上面那个一样是这台 Mac 上
+    /// 的账号共用的，只改 config.json，emit `ios_ready`。要 state 的 `config.ios_login.helper`
+    case iosHelper(ToolID, IOSHelper)
     /// 测试这个账号对应的远程 iOS 设备连通性（`cca [codex|agy] ios test KEY`，PROTOCOL 4.15）。
     case iosTest(ToolID, key: String)
     /// 时区跟出口（`cca [codex|agy] tz KEY on|off`，cca 3.9.3 起）：只改 config.json，不用同意，emit `exit_tz`；之后打开的浏览器和 App 才照它。
@@ -264,9 +288,9 @@ enum CcaCommand: Sendable, Hashable {
     /// 不再给 Team 的一个 ChatGPT、Antigravity 账号设登录密码（`cca team password <Team> <工具:邮箱> off`，cca 3.8.9 起，`team devices --json` 有
     /// `login_passwords` 时才有；不用同意）：发布，拿到这个账号的设备登录时改回自己输，这台设备马上同步一次。设、改是提问会话（`Handoff.teamPassword`：要问密码）
     case teamPasswordOff(team: String, tool: ToolID, email: String)
-    /// 不再给 Team 的一个账号指定登录用的 iPhone（`cca team ios <Team> <账号> off`，cca 4.1.11 起，`team devices --json` 有 `ios_login` 时才有；
-    /// 不用同意）：发布，拿到这个账号的设备改回照自己配的，这台设备马上同步一次。指定、改是提问会话（`Handoff.teamIOS`）
-    case teamIOSOff(team: String, account: String)
+    /// 改 Team 的「登录用的 iPhone」（`cca team ios <Team> <账号> off | --from-here | --auto on|off`，cca 4.1.11 起，`team devices --json` 有
+    /// `ios_login` 时才有；不用同意）：发布给拿到账号的设备，这台设备马上同步一次。指定手机、自己填怎么连是提问会话（`Handoff.teamIOS`、`teamIOSHost`）
+    case teamIOS(team: String, TeamIOSChange)
     /// 把这个 Team 的配置导出成 JSON 文件（`cca team export <Team> <文件> --force`，要 `hello.team_config`）：保存面板问过要不要换掉已有的，
     /// 所以总是带 --force；文件里有节点的密钥（cca 写成只有自己能读）
     case teamExport(team: String, path: String)
@@ -285,14 +309,14 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .iosAuto(let t, _, _), .iosForget(let t, _, _), .iosScreen(let t, _), .iosTest(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _), .browserSync(let t, _, _), .browserSyncOne(let t, _): return t
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .iosAuto(let t, _, _), .iosForget(let t, _, _), .iosImport(let t, _), .iosScreen(let t, _), .iosHelper(let t, _), .iosTest(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _), .browserSync(let t, _, _), .browserSyncOne(let t, _): return t
         // Claude Code 的会话的评审没有前缀（`cca reviewer`）；Codex、Antigravity 的是 `cca codex|agy reviewer`，那种工具没启用时不跑
         case .reviewer(let t, _), .reviewerKnob(let t, _): return t == .claude ? nil : t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall, .browserSyncAll, .browserBackupAll, .browserSyncNow,
              .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOSOff, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
              .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
         }
     }
@@ -303,11 +327,11 @@ enum CcaCommand: Sendable, Hashable {
         case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _), .browserKernelAuto(_, let k, _), .browserSync(_, let k, _), .browserSyncOne(_, let k): return k
         case .mailForget(_, let k, _), .iosAuto(_, let k, _), .iosForget(_, let k, _): return k
         case .iosTest(_, let k): return k
-        case .usagePoll, .checkPoll, .reorder, .devicesAll, .iosScreen, .fpThreshold, .browserSyncAll, .browserBackupAll, .browserSyncNow, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
+        case .usagePoll, .checkPoll, .reorder, .devicesAll, .iosImport, .iosScreen, .iosHelper, .fpThreshold, .browserSyncAll, .browserBackupAll, .browserSyncNow, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOSOff, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
              .swarmList, .swarmStop, .swarmClean, .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return nil
         }
     }
@@ -381,8 +405,11 @@ enum CcaCommand: Sendable, Hashable {
             switch scope {
             case .account: return prefix + ["ios", "forget", "--account", k ?? ""]
             case .default: return prefix + ["ios", "forget", "--default"]
+            case .team(let team): return prefix + ["ios", "forget", "--team", team]
             }
+        case .iosImport(_, let team): return prefix + ["ios", "import", team]
         case .iosScreen(_, let on): return prefix + ["ios", "setup", "--screen", on ? "on" : "off"]
+        case .iosHelper(_, let who): return prefix + ["ios", "setup", "--helper", who.argument]
         case .iosTest(_, let k): return prefix + ["ios", "test", k]
         case .exitTz(_, let k, let on): return prefix + ["tz", k, on ? "on" : "off"]
         case .fingerprint(_, let k): return prefix + ["fingerprint", k, "--json"]
@@ -436,7 +463,7 @@ enum CcaCommand: Sendable, Hashable {
             return ["team", "forwarder", team] + (account.map { [$0] } ?? []) + (domains.isEmpty ? ["off"] : domains)
         case .teamMailOff(let team, let account): return ["team", "mail", team, account, "off"]
         case .teamPasswordOff(let team, let tool, let email): return ["team", "password", team, "\(tool.rawValue):\(email)", "off"]
-        case .teamIOSOff(let team, let account): return ["team", "ios", team, account, "off"]
+        case .teamIOS(let team, let change): return ["team", "ios", team] + change.arguments
         case .teamDropped(let delete, let accounts): return ["team", "dropped", delete ? "delete" : "keep"] + accounts
         case .teamBrowserProfile(let team, let account, let on): return ["team", "browser-profile", team, on ? "add" : "rm", account]
         case .teamBrowserSwap(let team, let out, let new): return ["team", "browser-profile", team, "swap", out, new]
@@ -461,7 +488,7 @@ enum CcaCommand: Sendable, Hashable {
         case .check: return 180
         case .checkPoll: return 300
         case .app, .web, .billing, .limitResets, .mailOpen, .iosTest: return 120
-        case .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .exitTz: return 60
+        case .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .iosHelper, .exitTz: return 60
         // 两个系列各 3 道题，一道最多等 4 分钟（加上起会话、下载参考数据）；这台电脑上一次只检测一个账号，前面有在检测、排着队的要等它们
         // （每个之间还随机隔 1～3 分钟）
         case .fingerprint: return 21600
@@ -493,8 +520,8 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteLaunch, .remoteManage: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）
         case .remoteStart: return 100   // 问服务器、进启动器、等它回话（最多 25 秒），再等新会话登记好（最多 45 秒）
         case .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename: return 60   // 问 Team 的服务器，发布配置（设备多时分几次存）
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOSOff, .teamDropped,
-             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet: return 180   // 改完账号表马上照它对一遍，可能同步路由器
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOS, .teamDropped,
+             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet, .iosImport: return 180   // 改完账号表马上照它对一遍，可能同步路由器
         case .teamExport: return 30   // 只读管理员这边的配置、写一个文件
         case .teamImport: return 240   // 新的节点定义先拿内核校验（可能要先下载内核），再发布、对账号表
         case .swarmList: return 30   // 问一遍这台 Mac 上各队员的会话宿主
@@ -513,12 +540,12 @@ enum CcaCommand: Sendable, Hashable {
         case .iosTest: return true   // 设备解析程序给手机换代理、改定位要几分钟，锁屏在最后：半路停掉，手机就停在没锁屏的样子
         case .clientCheck(_, let install): return install   // 允许自动更新、有账号跟着更新内核时检查完可能马上装上：半路杀掉要等下次检查才回滚、接着下
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
-             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
+             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .iosHelper, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
              .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
              .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOSOff, .teamImport, .teamDropped,
-             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet, .swarmClean: return true   // 改账号表、同步路由器、删 worktree：半路杀掉会留下一半
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOS, .teamImport, .teamDropped,
+             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet, .iosImport, .swarmClean: return true   // 改账号表、同步路由器、删 worktree：半路杀掉会留下一半
         }
     }
 
@@ -528,7 +555,7 @@ enum CcaCommand: Sendable, Hashable {
         switch self {
         case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _), .browserPush(let t, let k), .browserPull(let t, let k), .browserConfig(let t, let k, _), .browserKernelAuto(let t, let k, _), .browserSync(let t, let k, _), .browserSyncOne(let t, let k): return "launch:\(t.rawValue):\(k)"
         case .browserBackupAll, .browserSyncAll, .browserSyncNow: return "browser-all"
-        case .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .exitTz: return nil   // 快速改 config.json：不占闸门
+        case .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .iosHelper, .exitTz: return nil   // 快速改 config.json：不占闸门
         case .iosTest(let t, let k): return "launch:\(t.rawValue):\(k)"
         case .usage(let t, _), .usagePoll(let t, _): return "usage:\(t.rawValue)"
         case .reorder(let t, _): return "reorder:\(t.rawValue)"   // 连着拖几次：一个接一个，最后拖的那次写在最后
@@ -558,8 +585,8 @@ enum CcaCommand: Sendable, Hashable {
             return "remote"   // 改配对表、开关、模板、结束会话、改名、结束和清理协作：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOSOff, .teamImport, .teamDropped,
-             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet: return "router-sync"   // 账号表跟着变，可能同步路由器：和同步路由器排队
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamIOS, .teamImport, .teamDropped,
+             .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet, .iosImport: return "router-sync"   // 账号表跟着变，可能同步路由器：和同步路由器排队
         }
     }
 }

@@ -14,9 +14,9 @@
 //!   也听得到宿主闲着时每 20 秒说的那一声）；离开 110 秒（挂起了、连接被系统收走了），回来马上重新接上；在后台被关掉以后再打开，接上
 //!   原来看着的那个会话。CCA_IOS_SIM_UDID、CCA_IOS_SIM_DD 换一台模拟器、换一个派生数据目录
 //!   （同一份检出里别的会话也在用 ios/test.sh 的那一台时）
-//! - login_script：和 App 无关，cca 经 swipt 操控 iPhone 登录账号的脚本（cli/src/cmd/login/ios_script.js）在 Node 里对着假手机跑
-//!   （tests/ios_script.mjs）：从登录页走到拿回授权码，中间去「邮件」取验证码；App 开得慢、没打开，屏幕一时读不到，照样登录得了。
-//!   只要 Node，没有时跳过
+//! - login_script：和 App 无关，cca 经 swipt 操控 iPhone 登录账号的脚本（cli/src/cmd/login/ 的 ios_script.js、ios_flow.js、
+//!   ios_step.js）在 Node 里对着假手机跑（tests/ios_script.mjs）：从登录页走到拿回授权码，中间去「邮件」取验证码；App 开得慢、没打开，
+//!   屏幕一时读不到，照样登录得了；脚本没走完、换成模型一步一步来的也走得完，不许它做的都没做。只要 Node，没有时跳过
 //! - 模拟器里的两个用例自己开 ios/test.sh 建的那台模拟器，整个模块跑完关掉（开着要占几 GB 内存）；CCA_IOS_SIM_KEEP=1 时留着
 //!   （接着再跑省得再开）；CCA_IOS_SIM_UDID 指的那台要自己开着，用完也不关
 //!
@@ -195,26 +195,33 @@ fn accounts_reach_the_phone(t: &mut Ctx) {
 ///   授权的按钮在屏幕外；要点的在键盘底下；网页滑过以后工具栏缩起来，找不到标签页的按钮。授权的按钮、没有套餐的那一页都要看清了登录的是谁
 /// - 上一次没登录成，Safari 还停在那时的页面上：新的一页没来，就照旧的说登录不了；键盘开着，找不到地址栏
 /// - 读完屏幕马上锁屏、按 Home 键、打开 App，手机下一次可能解不开
+/// - 用 Chrome 的一直登录不了：连上手机以后才装的 App，swipt 打开了它也说前台还是主屏幕（4.1.11，试 3 次就算没成）；新标签页的地址栏、点开以后的
+///   地址栏都不认得；别的标签页的名字也读得到，当成了这一页写的；Gmail 里 Claude 的信只有链接，那里只找 6 位数字；系统问的一句盖在上面
 fn login_script(t: &mut Ctx) {
     let node = crate::web_relay::node_bin().unwrap_or_else(|| t.skip("没有 Node 22 以上：在 iPhone 上登录账号的脚本这次没测"));
     let repo = harness::repo();
-    let js = repo.join("cli/src/cmd/login/ios_script.js");
-    let text = fsx::read_text(&js);
+    let dir = repo.join("cli/src/cmd/login");
+    let [shared, flow, step] = ["ios_script.js", "ios_flow.js", "ios_step.js"].map(|n| fsx::read_text(dir.join(n)));
     for (call, times, inside) in [
-        ("device.launchApplication(", 1, "launchApp"),
-        ("accessibility.snapshot(", 3, "readScreen、tapSafariIcon、dismissPasteAlertIfPresent"),
-        ("screen.screenshot(", 1, "readText"),
+        ("device.launchApplication(", [1, 0, 0], "launchApp"),
+        (
+            "accessibility.snapshot(",
+            [5, 0, 0],
+            "readScreen、tapSafariIcon、dismissPasteAlertIfPresent、appOnScreen、refuseQuestion",
+        ),
+        ("screen.screenshot(", [1, 0, 1], "readText、picture"),
     ] {
-        assert_eq!(text.matches(call).count(), times, "ios_script.js 里只有 {inside} 直接调 {call})，别处都经它");
+        let found = [&shared, &flow, &step].map(|text| text.matches(call).count());
+        assert_eq!(found, times, "手机上的脚本里只有 {inside} 直接调 {call})，别处都经它");
     }
 
     let mut cmd = Cmd::new(&node);
-    cmd.arg(repo.join("tests/ios_script.mjs")).arg(&js).pass_env(&["PATH"]).timeout(secs(60));
+    cmd.arg(repo.join("tests/ios_script.mjs")).arg(&dir).pass_env(&["PATH"]).timeout(secs(60));
     let r = cmd.output().unwrap_or_else(|e| panic!("起不了 Node：{e}"));
     let Ok(j) = json::parse(&r.out()) else { panic!("Node 那一头没给结果：{} {}", r.out(), r.err()) };
 
     // 登录成了：拿到回调网址，手机锁了屏，cca 还在等（登录自己的时限，这里是 120 秒，再加 45 秒：ios.rs 的 ios_run）；请求打开了几次 App（开了只是答复没来的、
-    // 已经在前台的不再请求一次；回 Safari 是点图标，不算在里面）
+    // 已经在前台的不再请求一次；回 Safari 是点图标，不算在里面；Chrome 带着网址打开的那次也算）
     let claude = "http://localhost:54545/callback?code=good&state=st";
     let codex = "http://localhost:1455/auth/callback?code=good&state=st";
     let agy = "https://antigravity.google/oauth-callback?code=good&state=st";
@@ -226,6 +233,7 @@ fn login_script(t: &mut Ctx) {
         ("collect_mail", claude, 2),
         ("old_plan", claude, 1),
         ("old_code", claude, 1),
+        ("typed", claude, 1),
         ("loopback", "http://127.0.0.1:54545/callback?code=good&state=st", 1),
         ("other_words", claude, 2),
         ("deaf", claude, 2),
@@ -239,16 +247,54 @@ fn login_script(t: &mut Ctx) {
         ("silent", claude, 1),
         ("claude_mail", claude, 2),
         ("codex_mail", codex, 2),
-        ("codex_gmail", codex, 2),
+        ("chrome", claude, 2),
+        ("chrome_known", claude, 2),
+        ("chrome_tabs", claude, 2),
+        ("chrome_front_new", claude, 2),
+        ("chrome_scrolled", claude, 2),
+        ("chrome_typing", claude, 2),
+        ("chrome_promo", claude, 2),
+        ("chrome_asks", claude, 2),
+        ("chrome_tells", claude, 2),
+        ("chrome_old_swipt", claude, 1),
+        ("chrome_collect", claude, 1),
+        ("chrome_closed", claude, 1),
+        ("chrome_url_lost", claude, 2),
+        ("chrome_paste_lost", claude, 1),
+        ("chrome_paste_slow", claude, 1),
+        ("chrome_blank", claude, 2),
+        ("chrome_agy", agy, 2),
+        ("no_gmail", claude, 6),
+        ("claude_gmail", claude, 4),
+        ("gmail_text", claude, 5),
+        ("gmail_front_new", claude, 4),
+        ("gmail_deaf", claude, 4),
+        ("mail_deaf", claude, 2),
+        ("codex_gmail", codex, 4),
     ] {
         let r = &j[case];
         assert_eq!(r["status"].str(), "ok", "{case}：{r}");
         assert_eq!(relay::cols(r, &["code", "locked", "opened"]), list![code, true, opened], "{case}：{r}");
         assert!(r["secs"].f64() < 165.0, "{case}：{r}");
     }
-    for case in ["claude_mail", "codex_mail", "codex_gmail"] {
+    // Gmail 里先开题目像的那一封，不一封封开过去
+    assert!(j["claude_gmail"]["secs"].f64() < 118.0, "{}", j["claude_gmail"]);
+    for case in ["claude_mail", "claude_gmail", "codex_mail", "codex_gmail"] {
         assert!(j[case]["reads"].i64() > 10, "{case}：{}", j[case]);
         assert_eq!(j[case]["stuck"], list![], "{case}：这几次没成一次，登录就没成");
+    }
+    // Chrome 里登录另开一个标签页（只有一个的就用它），原来开着的都不动；看信里链接的那一个用完关掉
+    for (case, tabs) in [
+        ("chrome", "back"),
+        ("chrome_tabs", "back,code,start,back"),
+        ("chrome_front_new", "start,code,back"),
+        ("chrome_url_lost", "code,start,back"),
+        ("chrome_scrolled", "plan,start,back"),
+        ("chrome_typing", "code,start,back"),
+        ("claude_gmail", "back,back,back"),
+        ("gmail_front_new", "start,code,back"),
+    ] {
+        assert_eq!(j[case]["tabs"].str(), tabs, "{case}：{}", j[case]);
     }
     // 一直不行：试够了才算，手机的原话照说。加起来要在 45 秒以内：cca 在登录自己的时限以外只多等这么久
     for (case, opened, says, words) in [
@@ -261,6 +307,11 @@ fn login_script(t: &mut Ctx) {
         assert!(said.starts_with(says) && said.ends_with(words), "{case}：{said}");
         assert!(r["secs"].f64() < 45.0, "{case}：{r}");
     }
+    // 系统问的那一句只有人能答：停在那儿等人，答了再接着走
+    let r = &j["chrome_stuck"];
+    assert_eq!(relay::cols(r, &["status", "reason", "opened"]), list!["need_human", "question", 3], "{r}");
+    let asks = "手机上有一个系统的提问挡着：「“Maps” has been using your location in the background」，请在手机上回答它";
+    assert!(r["detail"].str() == asks && r["secs"].f64() < 45.0, "{r}");
     // 再试也没用的：一次就说，照原话
     for (case, reads, says) in [
         ("missing", 0, "no app with the bundle ID"),
@@ -280,15 +331,159 @@ fn login_script(t: &mut Ctx) {
         ("other_no_plan", "error", "手机浏览器当前登录的是 bob@example.com，不是 alice@icloud.com", 45.0),
         ("no_link", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 120.0),
         ("half_written", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 60.0),
+        ("gmail_uncopied", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 125.0),
+        ("gmail_one_tab", "need_human", "请在手机上完成 Claude 邮箱验证码输入并点授权", 125.0),
         ("strange_page", "need_human", "停在「Choose an account」这一页", 140.0),
+        // 网址没有进地址栏的不按回车；打开了三次都还是新标签页的不等到超时
+        ("no_paste", "error", "网址粘贴不进浏览器的地址栏", 45.0),
+        ("chrome_no_paste", "error", "网址粘贴不进浏览器的地址栏", 45.0),
+        ("chrome_nothing", "need_human", "登录页一直没有打开，停在「新标签页」这一页", 90.0),
     ] {
         let r = &j[case];
         let said = r.get("error").or(r.get("detail")).map_or("", |v| v.str());
         assert!(r["status"].str() == status && said.contains(says) && r["secs"].f64() < within, "{case}：{r}");
     }
+    // 看着屏幕的模型也许过得去的（stuck）：App 打不开、屏幕读不到、信没找到、认不出的页面。登录不了的、手机不在了的、没装的、要人答的，它也没办法
+    let stuck: Vec<&str> = j.obj().iter().filter(|(_, r)| r.get("stuck") == Some(&Value::Bool(true))).map(|(k, _)| k).collect();
+    let want = ["never", "unreadable", "no_paste", "no_link", "half_written", "strange_page", "chrome_no_paste", "chrome_nothing"];
+    assert_eq!(stuck, [&want[..], &["gmail_uncopied", "gmail_one_tab"]].concat());
+
+    by_steps(&j);
     // 成没成都一样：没有点在空的、不该点的地方，没有多要一封信、刚读完屏幕就锁屏、按 Home 键或者打开 App，剪贴板里不留登录网址、信里的链接，地址栏、菜单都关上了
     for (case, r) in j.obj().iter() {
         assert_eq!(relay::cols(r, &["missed", "clipboard", "menu"]), list![0, "", ""], "{case}：{r}");
+    }
+}
+
+/// 脚本没走完，另一个模型看着手机一步一步接着做（ios_step.js；电脑那头是 ios_agent.rs）。每一步 swipt 跑一次脚本；替它拿主意的几步写在
+/// tests/ios_script.mjs 的 steps 里
+fn by_steps(j: &Value) {
+    // 一步一步也从登录页走到了拿到回调网址：两种浏览器、两种邮件，信里是链接的、是验证码的，Google 的。信里那 6 位数字、回调网址不给模型看
+    for (case, code) in [
+        ("step_mail", "http://localhost:54545/callback?code=good&state=st"),
+        ("step_gmail", "http://localhost:54545/callback?code=good&state=st"),
+        ("step_codex", "http://localhost:1455/auth/callback?code=good&state=st"),
+        ("step_agy", "https://antigravity.google/oauth-callback?code=good&state=st"),
+    ] {
+        let r = &j[case];
+        assert_eq!(relay::cols(r, &["status", "code", "locked"]), list!["ok", code, true], "{case}：{r}");
+    }
+    let said = |case: &str| j[case]["said"].list().iter().map(|s| s.str().to_string()).collect::<Vec<_>>();
+    for case in ["step_mail", "step_gmail"] {
+        let link = "拿到了链接里的 6 位数字，已经记下，回到浏览器了：用 type 填（what 是 code，不用写 code）";
+        let all = said(case);
+        assert!(all.iter().any(|s| s == link) && !all.iter().any(|s| s.contains("123456")), "{case}：{all:?}");
+    }
+
+    // 看见的：在前台的是什么、哪个网站、上面有什么（填了的密码只说填了）
+    let r = &j["step_password"];
+    assert_eq!(relay::cols(r, &["status", "app", "host"]), list!["seen", "browser", "auth.openai.com"], "{r}");
+    assert_eq!(
+        r["items"].list()[..3],
+        [Value::from("Enter your password"), Value::from("Password = •••"), Value::from("Show password")],
+        "{r}"
+    );
+    // 登录网址只说是谁的，state、密码写在屏幕上也不给看
+    for case in ["step_hides", "step_hides_words"] {
+        let all: Vec<&str> = j[case]["items"].list().iter().map(|s| s.str()).collect();
+        for shown in ["claude.ai/…", "Bad request: …", "… is wrong"] {
+            assert!(all.contains(&shown), "{case}：{all:?}");
+        }
+        assert!(!all.iter().any(|s| s.contains("for-tests") || s.contains("code=")), "{case}：{all:?}");
+    }
+    // 截图一点一个像素，从上到下切成几张：agy 只把 10 KB 以内的交给模型（量过，10240 字节），大的那几张接着切；前后重 20 点
+    let cut = |case: &str| {
+        let all = j[case]["image"].list();
+        let mut y = 20;
+        for p in all {
+            let (at, size) = (p.at(0).unwrap().str(), p.at(1).unwrap().i64());
+            assert_eq!(p.at(2).unwrap().str(), format!("jpeg 375 0,375 {at}"), "{case}");
+            let (top, bottom) = at.split_once('-').map(|(a, b)| (a.parse::<i64>().unwrap(), b.parse::<i64>().unwrap())).unwrap();
+            assert!(top == y - 20 && size <= 10_000, "{case}：{all:?}");
+            y = bottom;
+        }
+        assert_eq!(y, 667, "{case}：{all:?}");
+        all.len()
+    };
+    assert_eq!((cut("step_point"), cut("step_password")), (2, 7));
+
+    // 打不开 App 的，回主屏幕点它的图标；太靠下的滑上来再点；照位置点的，点中的是那儿的按钮；读不出来的照图上的字
+    for (case, last, app, tabs) in [
+        ("step_icon", "", "browser", "start"),
+        ("step_low", "点了「Need help?」", "browser", "elsewhere"),
+        ("step_point", "点了「Continue with email」", "browser", "sent"),
+        ("step_picture", "", "browser", "start"),
+    ] {
+        let r = &j[case];
+        let end = said(case).pop().unwrap_or_default();
+        assert_eq!((relay::cols(r, &["status", "app", "tabs"]), end.as_str()), (list!["seen", app, tabs], last), "{case}：{r}");
+    }
+    assert!(said("step_icon")[0].starts_with("没有做成：打开 App 试了 3 次都没成："), "{:?}", said("step_icon"));
+    assert_eq!(j["step_picture"]["items"], list!["Back", "Address", "refresh", "Tabs"]);
+
+    // 不许做的不做，说清楚为什么，手机还在原来那一页（最后一次点错由 missed 看着）
+    let (way, use_less) = ("没有点：只用邮箱收验证码登录，不用别的方式", "没有点：登录用不着它");
+    let mail = "没有点：在邮件里只能找信、打开信、返回";
+    let letter = "没有点：信打开着的时候只能点左上角返回；信里的链接用 mail_link";
+    for (case, refused, tabs) in [
+        ("no_other_way", vec![way, way, way], "signin"),
+        ("no_decline", vec![use_less], "consent"),
+        ("no_cookies", vec!["没有点：问 cookie 的选 Reject"], "consent"),
+        ("no_others", vec!["没有点：那是别的账号，不是要登录的这一个", use_less], "google"),
+        ("no_elsewhere", vec!["没有填：这一页是 news.example.com 的，只在登录页上填", "没有按：只在登录页上按回车"], "elsewhere"),
+        ("no_password", vec!["没有填：没有可以填的", use_less], "password"),
+        (
+            "no_mail",
+            vec![
+                "没有点：屏幕已经变了，要点的那个不在了",
+                "没有点：信里的链接不能直接点；登录的那封信打开以后用 mail_link",
+                "没有点：这里点不出什么",
+                mail,
+                mail,
+                "没有填：只在浏览器里的登录页上填",
+                "没有按：只在登录页上按回车",
+            ],
+            "start",
+        ),
+        ("no_gmail_bar", vec![mail, "没有点：这里没有字，看不出是什么", letter, letter], "start"),
+        ("no_home", vec!["没有点：主屏幕上只能点浏览器、邮件的图标"], "start"),
+        (
+            "no_other_app",
+            vec![
+                "没有点：现在在前台的不是浏览器，也不是邮件：用 open 回去",
+                "没有填：只在浏览器里的登录页上填",
+                "没有按：只在登录页上按回车",
+                "没有滑：在前台的不是浏览器，也不是邮件",
+            ],
+            "start",
+        ),
+        ("no_yes", vec!["没有点：系统、浏览器问的，只能选不同意的那个"], "signin"),
+        ("no_app", vec!["手机上没有装它"], "start"),
+    ] {
+        let all = said(case);
+        let no: Vec<&str> =
+            all.iter().map(String::as_str).filter(|s| s.starts_with("没有") || s.starts_with("手机上没有")).collect();
+        assert_eq!((no, j[case]["tabs"].str()), (refused, tabs), "{case}：{}", j[case]);
+    }
+
+    // 到此为止的：要人来的（人机验证只画在图上也认得出来）、登录不了的（登录的是别人，点授权以前就看出来）、手机不在了的
+    for (case, status, says, tabs) in [
+        ("over_robot", "need_human", "登录页出现了人机验证", "robot"),
+        ("over_question", "need_human", "手机上有一个系统的提问挡着：「“Maps”", "start"),
+        ("over_drawn_came", "need_human", "登录页出现了人机验证", "robot"),
+        ("over_puzzle_came", "need_human", "登录页出现了人机验证", "puzzle"),
+        ("over_puzzle_enter", "need_human", "登录页出现了人机验证", "puzzle"),
+        ("over_question_came", "need_human", "手机上有一个系统的提问挡着：「“Maps”", "signin"),
+        ("over_account", "error", "手机浏览器当前登录的是 bob@example.com，不是 alice@icloud.com", "consent"),
+        ("over_seen", "error", "手机浏览器当前登录的是 bob@example.com，不是 alice@icloud.com", "consent"),
+        ("over_tapped", "error", "手机浏览器当前登录的是 bob@example.com，不是 alice@icloud.com", "consent"),
+        ("over_plan", "error", "这个 Claude 账号没有能用 Claude Code 的套餐", "plan"),
+        ("over_gone", "error", "the device is not connected", "start"),
+    ] {
+        let r = &j[case];
+        let why = r.get("error").or(r.get("detail")).map_or("", |v| v.str());
+        assert!(r["status"].str() == status && why.starts_with(says) && r["tabs"].str() == tabs, "{case}：{r}");
+        assert!(r.get("stuck").is_none_or(|v| *v == Value::Bool(false)), "{case}：{r}");
     }
 }
 
