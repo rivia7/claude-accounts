@@ -26,6 +26,7 @@ use super::spawn::{keep_env, new_sid, spawn_headless, Spec};
 use super::template::{self, LaunchDoc, Pick, Template};
 use super::{crypto, ops, sig};
 use crate::cmd::arity;
+use crate::cmd::fingerprint;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::flock;
 use crate::cmd::session::proc_starts;
@@ -264,7 +265,7 @@ fn serve(if_down: bool) -> R<()> {
     let self_was = peers::stamp_of(&SELF_PATH);
     let mut links: Vec<HubLink> = Vec::new();
     let mut retired: Vec<Child> = Vec::new();
-    let (mut checked, mut stamp, mut self_checked) = (f64::NEG_INFINITY, None, monotonic());
+    let (mut checked, mut stamp, mut self_checked, mut fp_due) = (f64::NEG_INFINITY, None, monotonic(), monotonic());
     // cca 换了版本、辅助程序的文件没了：收场以后经 cca 重新执行自己（进程号不变，launchd 照旧管着）
     let mut again = false;
     loop {
@@ -319,6 +320,10 @@ fn serve(if_down: bool) -> R<()> {
                 again = true;
                 break;
             }
+        }
+        if now >= fp_due {
+            fp_due = now + fingerprint::sync::EVERY_IDLE;
+            fingerprint::sync::sync_kick(); // 模型检测：没开着 App、没有会话的电脑上，手机看到的也跟着别的设备检测的换（在后台）
         }
         let mut fds = [libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 }];
         // SAFETY: fds 是有效的数组；被信号打断就是要它马上回来

@@ -57,7 +57,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   安装的下载/事务超时由后端控制，`clients status` 30 秒（要现跑 `claude --version`、`codex --version`，刚更新完第一次启动较慢），`clients mode`、`clients auto-install` 30 秒。
 - App 侧的刷新提示（不读内容，只当作“该重新跑一次 `_gui state`”的信号）：cca 保证这些文件的位置不变——`~/.cca` 下的 `accounts.json`、
   `codex.json`、`agy.json`、`config.json`、各账号目录里的 `usage.json`、`health.json`、`fingerprint.json`（模型检测的结论，2.2 的 `fingerprint`）、`fingerprint.lock`（这台设备上正在检测、排着队：
-  2.2 的 `fingerprint_busy`，开始排队、轮到了、结束时改写）、`cli-<数字>.json`（命令行会话的登记，见 2.2 的
+  2.2 的 `fingerprint_busy`，开始排队、轮到了、结束时改写）、`fingerprint/claims.json`（别的设备正在检测哪些账号，也是 `fingerprint_busy`：cca 在后台和它们对，变了才改写；
+  `fingerprint/` 里别的文件不算）、`cli-<数字>.json`（命令行会话的登记，见 2.2 的
   `cli`：出现、消失都要重新读 `state`；只认这个文件名，`*.tmp` 不算），`live/cli-<数字>.json`（cca 启动的 Claude Code 会话这次花了多少，见 2.2 的
   `cli.usd`：会话里金额每变一分改写一次，App 因为它重新读 `state` 最少隔 20 秒、最后一次变了以后照样读一次；同样只认这个文件名），`core/config.yaml`（内置代理的配置，见 7：
   App 看不见时也要马上重新读 `state`），`cost/local.json`、`cost/session-usage.json`（这台设备上每个会话各花了多少，App 的「会话与评审」，见 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）、`review/log/<会话的 id>.json`（并行评审评完一次就改写，见 2.2 的 `reviews`；只认这个位置，`review/` 里别的文件不算）和各个 Team 的
@@ -1257,7 +1258,9 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 
 频率（docs/dev/fingerprint.md「频率」）：同一个账号主动检测 2 小时内最多一次；cca 每天 6 点、18 点以后各自动检测一次（`--auto`：辅助程序在后台起，
 用登录着的设备里先轮到的那一台；第三方 API 账号不自动检测），App 不用定时跑。登录了这个账号的设备经 Team 共用一份记录（哪台设备检测的、自动的还是主动的都算），
-没有 Team 的只看这台设备。没到时候的、正在检测的不检测（`skipped.why` 是 `recent`、`done`、`busy`）。
+没有 Team 的只看这台设备。没到时候的、正在检测的不检测（`skipped.why` 是 `recent`、`done`、`busy`）。别的设备检测完的结论、正在检测的，cca 隔几分钟在后台
+和它们对一遍（同一份的「同步」：App 开着时跟着 3.4 的 `cca devices` 来，最多 45 秒一次），变了就改写 `fingerprint.json`、`fingerprint/claims.json`（1）：App 照平时那样
+重新读 `state` 就是新的，不用自己来问。
 
 谁来检测、一次只有一台设备（4.0.25 起，docs/dev/fingerprint.md 那两节）：Team 给的账号只在那个 Team 的管理员设备上检测，成员设备上 `skipped.why` 是 `admin`
 （2.2 的 `can_why.fingerprint` 是 `team_admin`）；同一个 Team 里同一时间只有一台设备在检测（哪个账号、哪种工具都算），排到了这台设备的接着排队等别的设备检测完

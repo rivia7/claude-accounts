@@ -3,7 +3,8 @@ import Foundation
 
 /// 看着 `hello.home`（~/.cca）的变化，只当作“该重新跑一次 `_gui state` / `_gui hello`”的信号：从不读那些文件。
 /// 收：accounts.json、codex.json、agy.json、config.json、*/usage.json、*/health.json、accounts/*/cli-<数字>.json（命令行会话的登记）、
-/// accounts/*/fingerprint.json、fingerprint.lock（模型检测的结论、这台设备上正在检测 / 排着队）、accounts/*/browser.json（账号的浏览器：自动同步在后台存了、没存成）、
+/// accounts/*/fingerprint.json、fingerprint.lock（模型检测的结论、这台设备上正在检测 / 排着队）、fingerprint/claims.json（别的设备正在检测哪些账号）、
+/// accounts/*/browser.json（账号的浏览器：自动同步在后台存了、没存成）、
 /// cost/ 里的 local.json、session-usage.json（会话用量：每个会话各花了多少）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
 /// （折合金额，cost/ 里别的文件不算）、
 /// presence/team.<编号>.status.json（设备统计报没报上去）、review/log/<会话>.json（并行评审评完一次）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
@@ -38,6 +39,8 @@ final class CcaWatcher: @unchecked Sendable {
 
     private static let statePaths: Set<String> = [
         "accounts.json", "codex.json", "agy.json", "config.json",
+        // 模型检测：别的设备正在检测哪些账号（PROTOCOL 2.2 的 fingerprint_busy）；~/.cca/fingerprint 下别的（参考数据、排的队）不算
+        "fingerprint/claims.json",
         "kernels/cca-chromium/current.json", "kernels/cca-chromium/version.json",
     ]
     /// `cost/` 下面的：这台设备的统计（别的设备经各个 Team 的服务器同步来的、同步的状态见 `teamFile`）

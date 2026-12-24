@@ -809,6 +809,7 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
     for line in menu_lines(&rows, last.as_ref().and_then(|l| l.as_str()), width) {
         out!("{line}");
     }
+    super::fingerprint::sync::sync_kick(); // 模型检测的结果和别的设备对一遍（后台）：下次看到的是新的
     Ok(())
 }
 

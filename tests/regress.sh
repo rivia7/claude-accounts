@@ -3417,6 +3417,13 @@ wait "$fgp"; fgr1=$?; wait "$fgq"; fgr2=$?
 fgseq=$(grep "^FP claude " "$T/fp.log" | awk '{ print $3 }' | uniq | wc -l | tr -d ' ')
 fggap=$(grep "^FP claude " "$T/fp.log" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^t=/) t = substr($i, 3); if (NR > 1 && $3 != a) print t - p; a = $3; p = t }')
 ok "两条命令同时检测两个账号：一个一个来（问题不交错），上一个查完随机隔一会儿（CCA_FP_PAUSE=2）再开始下一个" '[ $fgr1 -eq 0 ] && [ $fgr2 -eq 0 ] && [ "$(grep -c "^FP claude " "$T/fp.log")" = 12 ] && [ "$fgseq" = 2 ] && awk "BEGIN { exit !($fggap >= 2) }"'
+# 几个账号一起检测：检测完一个就打分、存下（fp-store），不等后面的都检测完。以前最后才一起存：后面的卡住、被停掉了，检测完的也没留下
+rm -f "$AD/fingerprint.json" "$KAD/fingerprint.json"; printf '%s\n' 'kimi fable hang' > "$T/fp_map"; : > "$T/fp.log"
+run CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice kimi >/dev/null 2>&1 & fgp=$!
+for i in $(seq 1 300); do [ "$(fgn "FP claude kimi")" -gt 0 ] && break; sleep 0.1; done
+fgst=$(gj state); fgkill "$fgp"; rc=$?; pkill -f "$T/fake_fp"; rm -f "$T/fp_map"
+ok "几个账号一起检测：检测完一个就存下，后面的还在检测时已经看得到它的结论；这时按 Ctrl-C（退出码 130），检测完的留着，没检测完的没有结论，临时目录删干净" '[ "$rc" = 130 ] && [ "$(fgn "FP claude alice")" = 6 ] && printf "%s" "$fgst" | jok "acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"ok\" and acct(0, \"alice@example.com\")[\"fingerprint_busy\"] is None and acct(0, \"kimi\")[\"fingerprint\"] is None and acct(0, \"kimi\")[\"fingerprint_busy\"][\"here\"] is True" && [ -f "$AD/fingerprint.json" ] && [ ! -e "$KAD/fingerprint.json" ] && [ -z "$(ls -d "$FGP"/run.* 2>/dev/null)" ]'
+run CCA_FP_GAP=0 cca fingerprint kimi >/dev/null 2>&1   # 停掉时没问完的那一道留下的会话：下一次检测完了补删
 ok "检测会话的记录都删掉了（排队的）" 'fg_clean'
 fi
 if sect 10f3.agy after 10f3; then
@@ -3467,6 +3474,9 @@ rm -f "$FGP/auto.json"
 run CCA_FP_AUTO= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
 for i in $(seq 1 200); do [ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && break; sleep 0.1; done
 ok "会话结束时（链接共享目录那一步）在后台起 cca _fp-auto：这半天都查过了，什么都不查，记下查完了" '[ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && [ "$(fgn "FP ")" = 0 ]'
+# 和别的设备对一遍检测结果（cca _fp-sync，后台起的；真的对法在 tests/presence.rs 的 fingerprint_synced）：这台设备不在哪个 Team 里，没什么要问的
+rm -f "$FGP/sync.json"; fgj=$(cat "$AD/fingerprint.json"); out=$(run CCA_FP_AUTO= cca _fp-sync 2>&1); rc=$?
+ok "cca _fp-sync：没有 Team 时什么都不问、不说话，记下对过了（sync.json），存着的结论不动" '[ $rc -eq 0 ] && [ -z "$out" ] && jok "d[\"synced\"] > 0 and \"failed\" not in d" < "$FGP/sync.json" && [ "$(cat "$AD/fingerprint.json")" = "$fgj" ]'
 # 收尾：删掉加的 Gemini 账号和 agy.json
 run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
 rm -rf "$AGJ" "$H/.cca/agy"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'

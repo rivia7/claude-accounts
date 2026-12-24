@@ -61,6 +61,9 @@ pub const MODULE: Module = Module {
         case!(keyshare_force_waits),
         case!(fingerprint_shared),
         case!(fingerprint_one_device_at_a_time),
+        case!(fingerprint_synced),
+        case!(fingerprint_stored_at_once),
+        case!(fingerprint_interrupted),
         case!(cost_many_accounts),
         case!(cost_sync),
         case!(cost_sync_former),
@@ -1886,6 +1889,297 @@ fn fingerprint_one_device_at_a_time(t: &mut Ctx) {
     );
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert_eq!(fsx::read_json(&out)["skipped"]["why"].str(), "offline");
+}
+
+/// 经 Team 共用的 alice 的模型检测的记录，照 server/README.md「模型检测的记录」独立封、解
+struct FpRecord<'a> {
+    cl: &'a Client,
+    aid: String,
+    keys: spec::Keys,
+}
+
+impl<'a> FpRecord<'a> {
+    /// 从空的开始（服务器存的密文几个用例接着用：前面的用例留下的由 d 盖掉）
+    fn new(cl: &'a Client, d: &Device) -> FpRecord<'a> {
+        let r = FpRecord {
+            cl,
+            aid: spec::aid_of(cl.salt(), "cca-fp-v1:claude", "alice@example.com"),
+            keys: spec::team_keys(cl.salt(), "cca-fp-v1"),
+        };
+        r.write(d, &obj! { "v" => 1, "at" => 0, "by" => "", "kind" => "", "result" => Value::Null, "claim" => Value::Null });
+        r
+    }
+
+    fn write(&self, d: &Device, rec: &Value) {
+        let blob = spec::seal("cca-fp-v1", &self.keys, &[self.aid.as_str()], &spec::keyshare_plain(rec));
+        assert_eq!(d.post(self.cl.port(), "keys", &obj! { "put" => obj! { self.aid.as_str() => blob } }).0, 200);
+    }
+
+    /// 服务器上现在的那一份
+    fn read(&self) -> Value {
+        let pt =
+            spec::unseal("cca-fp-v1", &self.keys, &[self.aid.as_str()], &self.cl.server_blob(&self.aid)).expect("照文档解得开");
+        json::parse(String::from_utf8(pt).expect("明文是 UTF-8").trim_end()).expect("明文是 JSON")
+    }
+
+    /// d 往服务器上放：at 时候在 by 上检测过，结论是 verdict；claim：正在检测（Null：没有）
+    fn put(&self, d: &Device, at: f64, by: &str, verdict: &str, claim: Value) {
+        let result =
+            obj! { "checked_epoch" => at, "data_built_at" => "2026-11-20T00:00:00Z", "models" => list![fp_model(verdict)] };
+        self.write(d, &obj! { "v" => 1, "at" => at, "by" => by, "kind" => "manual", "result" => result, "claim" => claim });
+    }
+}
+
+fn fp_model(verdict: &str) -> Value {
+    obj! { "series" => "fable", "label" => "Fable", "verdict" => verdict, "asked" => 3, "valid" => 3, "like" => "Fable", "tentative" => false }
+}
+
+/// d 上存着的 alice 的结论：什么时候、在哪台设备上检测的、怎么说
+fn fp_stored(d: &Device) -> (f64, String, String) {
+    let j = fsx::read_json(d.acct(Device::KEY).join("fingerprint.json"));
+    (j["checked_epoch"].f64(), j["by"].str().to_string(), j["models"].list()[0]["verdict"].str().to_string())
+}
+
+/// 像 d 自己检测完存下的：at 时候、结论是 verdict（没传上去）
+fn fp_store(d: &Device, at: f64, verdict: &str) {
+    let doc = obj! {
+        "version" => 1, "tool" => "claude", "checked_epoch" => at, "by" => d.name.as_str(), "kind" => "manual",
+        "data" => obj! { "built_at" => "2026-11-20T00:00:00Z" }, "models" => list![fp_model(verdict)]
+    };
+    fsx::write(d.acct(Device::KEY).join("fingerprint.json"), dumps(&doc));
+}
+
+/// d 是 Team 的管理员设备（协管）：Team 给的账号只在它们上面检测
+fn coadmin(cl: &Client, d: &Device) {
+    d.team_json(cl.team(), |t| {
+        t.insert("coadmin", true);
+    });
+}
+
+/// 平时和别的设备对一遍检测结果（docs/dev/fingerprint.md「同步」，后台的 fp-sync）：这台设备自己不检测，别的设备检测完的结论、正在检测的
+/// 也拿得过来；检测完没传成的补传，成员设备只拿不传；占着、没在检测的放开；解不开的不去盖掉；放上去的时候刚好有更新的结论，不拿旧的
+/// 盖掉它；刚对过的不再对；连不上的下次再来
+fn fingerprint_synced(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    let b = cl.device("bob-mini", Some("u-alice-0001"));
+    let c = cl.device("carol-air", Some("u-alice-0001"));
+    cl.machines(&[a, &b, &c]);
+    a.login(Some("u-alice-0001"));
+    coadmin(&cl, a);
+    coadmin(&cl, &b); // carol-air 是成员设备
+    let rec = FpRecord::new(&cl, a);
+    let now = fleet::now().floor();
+    let sync = |d: &Device| assert_eq!(d.ok_with(&["fp-sync"], "", &[("CCA_FP_SYNC", "0")]), "", "{} 上不说话", d.name);
+    let is = |at: f64, by: &str, verdict: &str| (at, by.to_string(), verdict.to_string());
+    let on_server = || {
+        let r = rec.read();
+        (is(r["at"].f64(), r["by"].str(), r["result"]["models"].list()[0]["verdict"].str()), r["claim"].is_null())
+    };
+    let puts = |d: &Device| d.sent(Some("keys")).iter().filter(|r| r.get("put").is_some()).count();
+    let state = |d: &Device| fsx::read_json(d.cca.join("fingerprint").join("sync.json"));
+    let claim = |by: &str| obj! { "by" => by, "at" => now - 60.0, "until" => now + 1200.0, "kind" => "manual" };
+    // 成员设备上存着的（以前的 cca 检测的）：不传
+    fp_store(&c, now - 80_000.0, "ok");
+    sync(&c);
+    assert_eq!((puts(&c), rec.read()["at"].f64()), (0, 0.0));
+    // bob-mini 检测的结论没传成（那时连不上）：下一轮补传；别的设备都拿得到，成员设备也一样
+    fp_store(&b, now - 72_000.0, "downgraded");
+    for d in [&b, a, &c] {
+        sync(d);
+        assert_eq!(fp_stored(d), is(now - 72_000.0, "bob-mini", "downgraded"), "{}", d.name);
+    }
+    assert_eq!(on_server(), (is(now - 72_000.0, "bob-mini", "downgraded"), true));
+    // alice-mbp 正在检测：别的设备看得到是哪台，它检测完不再算；结论换成新的（以前要等 bob-mini 自己下一次检测才拿得到）
+    rec.put(a, now - 72_000.0, "bob-mini", "downgraded", claim("alice-mbp"));
+    sync(&b);
+    let busy = gui_account(&b, Device::KEY)["fingerprint_busy"].clone();
+    assert_eq!((busy["by"].str(), &busy["here"]), ("alice-mbp", &Value::from(false)), "{busy}");
+    rec.put(a, now - 9_000.0, "alice-mbp", "ok", Value::Null);
+    sync(&b);
+    let shown = gui_account(&b, Device::KEY);
+    assert!(shown["fingerprint_busy"].is_null(), "{}", shown["fingerprint_busy"]);
+    assert_eq!((shown["fingerprint"]["by"].str(), shown["fingerprint"]["checked_epoch"].f64()), ("alice-mbp", now - 9_000.0));
+    assert_eq!(fp_stored(&b), is(now - 9_000.0, "alice-mbp", "ok"));
+    assert_eq!(puts(&b), 1, "bob-mini 只补传过那一次");
+    // alice-mbp 占着、可是没在检测（检测到一半关机了）：它自己放开，结论照旧。别的设备占着的不替它放
+    sync(a);
+    rec.put(a, now - 9_000.0, "alice-mbp", "ok", claim("alice-mbp"));
+    sync(&b);
+    assert!(!on_server().1, "bob-mini 不替它放开");
+    sync(a);
+    assert_eq!(on_server(), (is(now - 9_000.0, "alice-mbp", "ok"), true));
+    // 服务器上的解不开（伪造的、更新的 cca 写的）：不认，也不去盖掉它
+    let blob = cl.server_blob(&rec.aid);
+    let forged = obj! { "n" => &blob["n"], "c" => crypto::b64(&crypto::random(256)), "t" => &blob["t"] };
+    assert_eq!(c.post(cl.port(), "keys", &obj! { "put" => obj! { rec.aid.as_str() => &forged } }).0, 200);
+    fp_store(a, now - 6_000.0, "downgraded");
+    sync(a);
+    sync(&b);
+    assert_eq!((cl.server_blob(&rec.aid), fp_stored(&b)), (forged, is(now - 9_000.0, "alice-mbp", "ok")));
+    // 补传的那一下，这台设备上刚好又检测完一次（先存下、再放上去，放的被补传的旧的盖掉了）：再放一次，服务器上留下的是新的
+    rec.put(a, now - 9_000.0, "alice-mbp", "ok", Value::Null);
+    fp_store(&b, now - 3_000.0, "downgraded");
+    let mine = b.acct(Device::KEY).join("fingerprint.json");
+    let (before, late) = (fsx::read_text(&mine), b.home.join("late.json"));
+    fp_store(&b, now - 2_000.0, "ok");
+    std::fs::rename(&mine, &late).expect("挪开");
+    fsx::write(&mine, before);
+    b.fake("curl.real", fleet::CURL);
+    b.fake(
+        "curl",
+        &format!(
+            r#"body=$(cat)
+case "$body" in *'"put"'*) [ ! -f "$HOME/late.json" ] || mv "$HOME/late.json" "{}" ;; esac
+printf '%s' "$body" | "$HOME/bin/curl.real" "$@"
+"#,
+            mine.display()
+        ),
+    );
+    sync(&b);
+    b.fake("curl", fleet::CURL);
+    assert!(!late.exists(), "放的时候换上了更新的结论");
+    assert_eq!((on_server(), puts(&b)), ((is(now - 2_000.0, "bob-mini", "ok"), true), 3));
+    // 刚对过：几处差不多同时起的不再问；App 问设备（cca devices）时到时候了才在后台起一次
+    let asked = b.sent(Some("keys")).len();
+    b.ok(&["fp-sync"]);
+    assert_eq!(b.sent(Some("keys")).len(), asked, "刚对过");
+    for soon in ["45", "0"] {
+        b.ok_with(&["presence-view", "--json", Device::KEY], "", &[("CCA_FP_AUTO", ""), ("CCA_FP_SYNC", soon)]);
+    }
+    let kicks = wait_for("后台起同步", WAIT, || Some(b.kicks()).filter(|k| k.iter().any(|k| k.starts_with("_fp-"))));
+    assert_eq!(kicks.iter().filter(|k| k.starts_with("_fp-")).collect::<Vec<_>>(), ["_fp-sync"], "没到时候的那一次没起");
+    // 连不上服务器：记下是哪个 Team，存着的不动；检测完没传成的在后台隔一会儿试一次，连得上了就传上去
+    sync(a);
+    let url = cl.srv().url();
+    let at_url = |url: &str| {
+        a.team_json(cl.team(), |t| {
+            t.insert("url", url);
+        })
+    };
+    at_url("https://127.0.0.1:9");
+    fp_store(a, now - 1_000.0, "downgraded");
+    sync(a);
+    let was = state(a);
+    assert_eq!(
+        (was["failed"].list(), fp_stored(a)),
+        (&["测试组".into()][..], is(now - 1_000.0, "alice-mbp", "downgraded")),
+        "{was}"
+    );
+    let mut cmd = a.cmd(&["fp-sync", "retry"]);
+    cmd.env("CCA_FP_SYNC", "1");
+    let mut child = cmd.spawn().expect("起 fp-sync retry");
+    wait_for("先试了一次", WAIT, || state(a)["tried"].f64() > was["tried"].f64() && state(a).get("failed").is_some());
+    at_url(&url);
+    let exit = wait_for("传成了就退出", WAIT, || child.try_wait().expect("看 fp-sync 退出没有"));
+    assert!(exit.success());
+    assert_eq!(on_server(), (is(now - 1_000.0, "alice-mbp", "downgraded"), true));
+    assert!(state(a).get("failed").is_none(), "{}", state(a));
+}
+
+/// 检测完一个账号就存下、告诉别的设备（fp-store），不等同一条命令里别的账号；没传成的交给后台接着传；没查成的只放开占着的。fp-render 照
+/// 存好的说，不再算一遍、传一遍
+fn fingerprint_stored_at_once(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    cl.machines(&[a]);
+    a.login(Some("u-alice-0001"));
+    coadmin(&cl, a);
+    let rec = FpRecord::new(&cl, a);
+    // 参考数据：回归用的那一份小的（检测器的两块和 bundle.json 放在一个目录里，像 fp_data 下载的那样）
+    let made = a.home.join("fpdata");
+    let r = Cmd::new(kit::harness::tool()).args(["fp-data", &made.to_string_lossy()]).output().expect("造参考数据");
+    assert!(r.status.success(), "{}", r.err());
+    let chunks = made.join("chunks");
+    std::fs::copy(made.join("bundle.json"), chunks.join("bundle.json")).expect("拷 bundle.json");
+    let dir = a.cca.join("fingerprint");
+    std::fs::create_dir_all(&dir).expect("建 ~/.cca/fingerprint");
+    let parts = a.ok(&["fp-parts", &chunks.join("bundle.json").to_string_lossy()]);
+    let (from, data) = (chunks.to_string_lossy().into_owned(), dir.join("data.bin").to_string_lossy().into_owned());
+    let argv: Vec<&str> = ["fp-pack", &from, &data].into_iter().chain(parts.split_whitespace()).collect();
+    a.ok(&argv);
+    // 第 i 个账号采样完了（fp-sample 写的）：两个系列都是套餐不含的（算一次检测），或者没登录（一道题也没问）
+    let tmp = a.home.join("run");
+    std::fs::create_dir(&tmp).expect("建临时目录");
+    let sampled = |i: usize, not_in_plan: bool| {
+        let models: Vec<Value> = [("fable", "Fable"), ("opus", "Opus")]
+            .iter()
+            .map(|(series, label)| {
+                let mut m = obj! { "series" => *series, "label" => *label, "request" => *series, "samples" => list![] };
+                if not_in_plan {
+                    m.as_obj_mut().expect("是对象").insert("not_in_plan", "Free");
+                }
+                m
+            })
+            .collect();
+        let doc = obj! { "version" => 1, "tool" => "claude", "models" => models, "by" => "alice-mbp", "kind" => "manual" };
+        fsx::write(tmp.join(format!("{i}.json")), dumps(&doc));
+    };
+    let run = tmp.to_string_lossy().into_owned();
+    let store = |i: &str| assert_eq!(a.ok_with(&["fp-store", &run, i, Device::KEY], "", &[("CCA_FP_AUTO", "")]), "");
+    let now = fleet::now();
+    let claim = obj! { "by" => "alice-mbp", "at" => now - 60.0, "until" => now + 1200.0, "kind" => "manual" };
+    rec.put(a, 1.0, "carol-air", "ok", claim.clone());
+    sampled(0, true);
+    store("0");
+    let (at, by, verdict) = fp_stored(a);
+    assert!((at - now).abs() < 120.0 && by == "alice-mbp" && verdict == "unavailable", "{at} {by} {verdict}");
+    let on = rec.read();
+    assert_eq!((on["at"].f64(), on["by"].str(), on["claim"].is_null()), (at, "alice-mbp", true), "马上放上去、放开：{on}");
+    // 没查成（没登录）：不存、不传，只放开占着的
+    rec.put(a, at, "alice-mbp", "unavailable", claim);
+    sampled(1, false);
+    store("1");
+    let on = rec.read();
+    assert_eq!((fp_stored(a).0, on["at"].f64(), on["claim"].is_null()), (at, at, true), "{on}");
+    // 跳过的什么都不做；最后输出照存好的来，不再问服务器
+    fsx::write(tmp.join("2.json"), dumps(&obj! { "skipped" => obj! { "why" => "recent", "text" => "刚检测过" } }));
+    store("2");
+    assert!(!tmp.join("2.done.json").exists());
+    let asked = a.sent(None).len();
+    let r = a.run(&["fp-render", &run, "json", "80", "", Device::KEY, Device::KEY, Device::KEY]);
+    assert_eq!((r.code, r.err.as_str(), a.sent(None).len()), (0, "", asked));
+    let out = json::parse(&r.out).expect("--json 是 JSON");
+    let said: Vec<&str> = out["accounts"]
+        .list()
+        .iter()
+        .map(|x| if x["skipped"].is_null() { x["result"]["models"].list()[0]["verdict"].str() } else { x["skipped"]["why"].str() })
+        .collect();
+    assert_eq!((said, out["accounts"].list()[0]["result"]["checked_epoch"].f64()), (vec!["unavailable", "login", "recent"], at));
+    assert_eq!(a.kicks().iter().filter(|k| k.starts_with("_fp-")).count(), 0, "都传成了：不用补传");
+    // 连不上服务器：照样存下，在后台接着传
+    a.team_json(cl.team(), |t| {
+        t.insert("url", "https://127.0.0.1:9");
+    });
+    std::fs::remove_file(tmp.join("0.done.json")).expect("上一次的");
+    store("0");
+    assert!(fp_stored(a).0 > at && tmp.join("0.done.json").exists());
+    let kicks = wait_for("后台接着传", WAIT, || Some(a.kicks()).filter(|k| k.iter().any(|k| k.starts_with("_fp-"))));
+    assert_eq!(kicks.iter().filter(|k| k.starts_with("_fp-")).collect::<Vec<_>>(), ["_fp-sync retry"]);
+}
+
+/// 检测到一半被停了（Ctrl-C、App 关掉）：马上放开这个账号，别的设备不用以为它还在检测（最长 30 分钟）
+fn fingerprint_interrupted(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    cl.machines(&[a]);
+    a.login(Some("u-alice-0001"));
+    coadmin(&cl, a);
+    let rec = FpRecord::new(&cl, a);
+    a.fake("claude-stuck", "touch \"$HOME/asking\"\nexec sleep 60\n"); // 会话一直不答
+    let out = a.home.join("fp-stuck.json");
+    let bin = a.home.join("bin/claude-stuck");
+    let mut cmd = a.cmd(&["fp-sample", &bin.to_string_lossy(), Device::KEY, &out.to_string_lossy(), "manual"]);
+    cmd.env("CCA_FP_SETTLE", "0");
+    let mut child = cmd.spawn().expect("起 fp-sample");
+    wait_for("起了第一个会话", WAIT, || a.home.join("asking").exists());
+    assert_eq!(rec.read()["claim"]["by"].str(), "alice-mbp", "问的时候占着");
+    child.signal(libc::SIGTERM).expect("停掉它");
+    let exit = wait_for("fp-sample 退出", WAIT, || child.try_wait().expect("看 fp-sample 退出没有"));
+    assert!(exit.success(), "{exit:?}");
+    let on = rec.read();
+    assert!(on["claim"].is_null() && on["result"].is_null(), "放开了、没有结论：{on}");
+    assert!(!a.acct(Device::KEY).join("fingerprint.json").exists());
 }
 
 /// _gui state 里这台设备上 Claude 的这个账号（gui-state，只读）

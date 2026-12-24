@@ -20,6 +20,7 @@ pub mod ranker;
 pub mod reply;
 pub mod report;
 pub mod sample;
+pub mod sync;
 pub mod threshold;
 pub mod verdict;
 
@@ -30,9 +31,11 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("fp-pack", report::cmd_fp_pack),
     Cmd::all("fp-sample", sample::cmd_fp_sample),
     Cmd::all("fp-unlisted", report::cmd_fp_unlisted),
+    Cmd::all("fp-store", report::cmd_fp_store),
     Cmd::all("fp-render", report::cmd_fp_render),
     Cmd::all("fp-gate", limit::cmd_fp_gate),
     Cmd::all("fp-auto", limit::cmd_fp_auto),
+    Cmd::all("fp-sync", sync::cmd_fp_sync),
     Cmd::all("fp-threshold", threshold::cmd_fp_threshold),
     Cmd::all("fp-queue", queue::cmd_fp_queue),
 ];

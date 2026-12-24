@@ -65,7 +65,7 @@ fn nap(secs: f64, stop: &dyn Fn() -> bool) -> bool {
 }
 
 /// 别的设备占着、没过时候的：最后写的不是这台设备，写着占着（最后写的总是写自己占着或者不占：limit.rs 的 Got）
-fn other(g: Option<&Got>, now: f64) -> Option<Claim> {
+pub(super) fn other(g: Option<&Got>, now: f64) -> Option<Claim> {
     g.filter(|g| !g.me).and_then(|g| g.rec.as_ref()?.claim.clone()).filter(|c| c.until > now)
 }
 

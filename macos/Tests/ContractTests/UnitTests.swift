@@ -240,6 +240,9 @@ func watcherTests() async {
         ("/Users/me/.cca/codex/accounts/frank-1/fingerprint.lock", .state), ("/Users/me/.cca/agy/accounts/gina-1/fingerprint.json", .state),
         ("/Users/me/.cca/accounts/bob-1/fingerprint.json.cca-9.tmp", nil), ("/Users/me/.cca/fingerprint/queue.lock", nil),
         ("/Users/me/.cca/fingerprint/queue/00000001794041900000-123", nil), ("/Users/me/.cca/fingerprint/work/x.json", nil),
+        // 别的设备正在检测哪些账号（cca 在后台和它们对的）：开始、检测完各改一次；同步的状态、锁不看
+        ("/Users/me/.cca/fingerprint/claims.json", .state), ("/Users/me/.cca/fingerprint/claims.json.cca-9.tmp", nil),
+        ("/Users/me/.cca/fingerprint/claims.lock", nil), ("/Users/me/.cca/fingerprint/sync.json", nil),
         // 账号浏览器的记录：后台的自动同步存了、没存成；资料目录里的、别处的同名文件不看
         ("/Users/me/.cca/accounts/bob-1/browser.json", .state), ("/Users/me/.cca/codex/accounts/frank-1/browser.json", .state),
         ("/Users/me/.cca/accounts/bob-1/browser.json.cca-9.tmp", nil), ("/Users/me/.cca/accounts/bob-1/chrome/browser.json", nil), ("/Users/me/.cca/browser.json", nil),

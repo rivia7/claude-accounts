@@ -45,7 +45,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 3. 一块块下载。`py fp-pack` 核对 sha256、解压，写成 `~/.cca/fingerprint/data.bin`：u32 小端的 bundle.json 长度、bundle.json、解压好的 `shared_detector.bin`（和 lm-detector 自己的缓存是同一种布局）。
 
 - 来源 `FP_SOURCES`：它的网站 `lm.ikale.io/data/`；连不上时换国内的镜像（jsdmirror 上的 npm 包 `lmfpd-data`）。
-- `checked` 的修改时间是上次查新的时间：一天以内不再查。只有一种例外（2026-12-22）：几个账号都问完了、打分以前，发现有账号用的是参考库里还没有的新版本（`py fp-unlisted`，见「没打成分的」），一小时没查过的马上再查一次，下载得到就照新的打分。
+- `checked` 的修改时间是上次查新的时间：一天以内不再查。只有一种例外（2026-12-22）：一个账号问完了、打分以前，发现它用的是参考库里还没有的新版本（`py fp-unlisted`，见「没打成分的」），一小时没查过的马上再查一次（一条命令检测几个账号时只看这一回），下载得到就照新的打分。
 - 都下载不了时接着用旧的。一份都没有时是 `fp_data`，不起会话。
 - `cca restore` 的备份不带 `data.bin`、工作目录和临时目录；各账号的 `fingerprint.json` 照样打包。
 
@@ -57,6 +57,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - 第三方 API 账号还没存 key
 - 再像平时起会话一样：`py link`、`py device`（设备标识）、`child_env`（不带继承来的凭证、网关的开关），经账号的端口出去，起辅助程序的 `fp-sample`。
 - 做完以后：`py link`、`py sync`（检测的会话问完就删了，不统计折合金额）。
+- 一个账号做完了就打分、存下、告诉别的设备（2026-12-24 起，`py fp-store`，`report.rs` 的 `settle`），不等后面的账号。打完分的留在临时目录里（`i.done.json`），最后 `py fp-render` 照它们输出表格、JSON；`fp-store` 没做成的它补做。以前都做完了才一起打分、存下：几个账号要几十分钟，先检测完的别处看不到，后面的被打断了，检测完的也没留下。
 - 开头先用 `py fp-gate` 问一遍这次该不该查（「频率」），不该查的不准备出口、不起会话；一个都不该查、参考数据也有的，不下载参考数据。
 
 **出题**（`fp-sample`）：
@@ -155,14 +156,14 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 登录了这个账号的设备经 Team 的服务器共用一份记录（op `keys`，server/README.md「模型检测的记录」）：上次算数的检测（时间、设备、自动还是主动、结论）和正在检测的设备。
   - 走哪台服务器照 `route`：Team 给的账号走那个 Team 的。这台设备自己的账号、第三方 API 账号、设备统计关着的（`"presence": false`）只看这台设备上的记录。
   - 解不开时只看这台设备上的。联不上这台设备在的哪个 Team 的服务器时不检测（4.0.25 起，「一次只有一台设备」：不知道别的设备是不是正在检测；以前照这台设备上的查）。
-  - 别的设备的结论比这台的新时，拿过来写进账号目录的 `fingerprint.json`（`import`，带着 `by`、`kind`）。`fp-gate`、自动检测问过以后，App、手机上看到的就是那台设备的结论。
+  - 别的设备的结论比这台的新时，拿过来写进账号目录的 `fingerprint.json`（`import`，带着 `by`、`kind`），App、手机上看到的就是那台设备的结论。要检测的时候顺带拿（`fp-gate`、自动检测），平时靠「同步」。
 - 设备的名字：Team 里登记的（服务器回的 `me_name`）；没有 Team 的是主机名的第一段（`machine_name`）。
 - 一台设备上同一个账号同时只有一个检测：`fp-sample` 拿着账号目录里 `fingerprint.lock` 的锁。`_gui state` 拿共享锁看有没有在查（`fingerprint_busy` 的 `here`）。
 - 占着（`claim`），防两台设备同时查：
   1. `fp-sample` 开始时拿锁、问服务器，和这台设备上的记录合起来定该不该查（`decide`）。
   2. 该查的写上自己占着（`CLAIM_FOR`：30 分钟后作废），等 4 秒（`SETTLE`，测试里用 `CCA_FP_SETTLE` 改）再问一次。服务器说最后写的不是自己（`me` 不是 true），就是别的设备同时也来占了，让给它。
-  3. 做完（`fp-render`）写上结论、去掉占着；这次不算数的只去掉自己占着的。
-  4. 看到别的设备占着的记进 `~/.cca/fingerprint/claims.json`，`_gui state` 的 `fingerprint_busy` 照它说（过了 `until` 不算）。
+  3. 做完（`fp-store`）写上结论、去掉占着；这次不算数的只去掉自己占着的。中途停掉的（Ctrl-C、App 里关掉），`fp-sample` 退出以前就去掉（2026-12-24 起；以前要等 30 分钟作废，这期间别的设备一直说「正在检测」，也查不了）。没写成的在后台接着写（「同步」）。
+  4. 看到别的设备占着的记进 `~/.cca/fingerprint/claims.json`（放开了的去掉），`_gui state` 的 `fingerprint_busy` 照它说（过了 `until` 不算）。
 - 不该查的记成 `skipped`：
   - `recent`：2 小时内检测过，「11:00 在 mini 上检测过，13:00 以后可以再检测」
   - `done`：自动检测这半天检测过
@@ -176,6 +177,41 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - 有别的设备占着的、联不上 Team 的服务器的、成员设备上管理员设备这半天的结论还没拿到的，30 分钟后再来；都查完了（或者都不该查）记进 `auto.json`（`slot`、`settled`），这半天不再起。
   - `CCA_FP_AUTO=off` 时不起：回归、suite、Linux 测试默认关着。没有给用户的开关。
 
+## 同步
+
+2026-12-24 起，`sync.rs`。平时和别的设备对一遍检测结果：一台设备检测完，别的设备几分钟里就看得到，不用等到自己也要检测。
+
+起因：以前只有要检测的时候（`fp-gate`、自动检测）才问服务器。自动检测一天两次，早上问过的设备下一次要到 18 点，中间别的设备检测出来的，最多晚十来个小时才看得到。真的碰上了：一台 Mac 14:19 检测出 Fable、Opus 都正常，也传上去了，另一台到 17 点还写着前一天的「疑似降智」。
+
+**对一轮**（`round`；bash 的 `cca _fp-sync`，辅助程序的 `fp-sync`）：一台服务器一个请求，取回它给的所有账号的记录（这台设备上没登录的也要：账号页上一样看得到结论），挨个比：
+- 服务器上的新：`import`，写进 `fingerprint.json`。
+- 这台设备上的新（检测完那一下没传成）：补传。不补传的：成员设备（「谁来检测」）；这台设备上正在检测、排着队的（检测完它自己传）；别的设备正占着的（会盖掉它占着的；它检测完会传上更新的）。
+- 别的设备占着的记进 `claims.json`，放开了的去掉。
+- 这台设备占着、其实没在检测的（检测到一半关机、被强制结束）：放开。
+- 解不开的（伪造的、更新的 cca 换了写法）：不认，也不去盖掉它。
+- 传完再照存着的看一遍：传的这一会儿里刚好检测完一个，它传的可能被这里旧的盖掉了，那就再传一次。
+
+服务器一个请求最多收 64 个账号：`fetch`、`put_all` 照 `COST_BATCH` 分几次。以前全放在一个请求里，一个 Team 的账号超过 64 个时整个被拒，`fp-gate` 说成连不上服务器。
+
+**谁来起**（`sync_kick`，在后台）：
+
+| 什么时候 | 多久一次 |
+|---|---|
+| Mac App 开着账号页（`cca devices`） | 1 分钟 |
+| Mac App 的窗口看得见（总览的「别的设备上在用」，也是 `cca devices`） | 2 分钟；藏起来时 10 分钟；重新打开窗口时马上 |
+| 这台设备上有会话在用 Team 的账号（上报进程，`EVERY`） | 3 分钟 |
+| 开着远程启动、远程管理的电脑（启动器，`EVERY_IDLE`）：没开着 App、没有会话时，手机上看到的靠它 | 10 分钟 |
+| `cca ls`、选账号的菜单、`cca usage` 查完、会话结束 | 每一次（`cca ls` 这一次说的还是手里有的，下一次才是新的） |
+
+- 离上一轮不到 45 秒（`GAP`）、这台设备不在哪个 Team 里（设备统计关着也算）、`CCA_FP_AUTO=off` 时不起。同时只有一轮（`sync.lock`）。
+- 人走开了（电脑闲着）App 不问设备，也就不起；回来了接着问。
+- 检测完那一下没传成（`finish`）：另起一个 `cca _fp-sync retry`，隔 5 秒、20 秒、1 分钟、5 分钟、15 分钟（`AGAIN`）各对一轮，成了为止；都不成的，网通了以后平时的那一轮补上。以前传一次没成就算了，别的设备一直看不到。
+
+**对完**：有变化时手机上账号的状态跟着放一轮（`status_kick`）；App 看着 `fingerprint.json`、`claims.json`（PROTOCOL 1），自己会重新读 `_gui state`。
+- `~/.cca/fingerprint/sync.json` 记着 `tried`（上一轮什么时候开始的）、`synced`（上次每台服务器都成了的那一轮）、`failed`（上一轮没问到、没传成的 Team）。「怎么没同步」先看它。
+- `CCA_FP_SYNC`（秒）只给测试用：`GAP`、`AGAIN` 都换成它。
+- 线上的格式、服务器没动。没升级的设备检测出来的，升级了的照样几分钟里拿到；没升级的还是要检测的时候才拿。
+
 ## 谁来检测
 
 2026-12-13 起（4.0.25），`limit.rs` 的 `member_of`。Team 给的账号只在那个 Team 的管理员设备上检测：建 Team 的那台和别的管理员（`cca team admin add` 加的：`team.json` 的 `coadmin`）。成员设备上不检测，管理员设备检测的结论照样经服务器拿过来（「频率」），App、手机上看到的就是那一份。
@@ -184,7 +220,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 成员设备上：
   - `fp-gate`、`fp-sample`：`skipped` 的 `admin`，「这个账号是「书房组」给的，只在 Team 的管理员设备上检测」，`fail` 事件的 `fp_admin`；不排队、不占，套餐不含的结论也不记（等管理员设备的）。排着队的时候成了成员的：排到了以后 `claim` 再认一次，也是 `admin`。
   - `_gui state`：`can.fingerprint` 是 false，`can_why.fingerprint` 是 `team_admin`。给手机的状态里没有 `fp_can`，有 `fp_why: "admin"`（给所有手机）。
-  - 自动检测（`fp-auto`）不查这些账号；管理员设备这半天的结论还没拿到时，30 分钟后再来拿（`Gate::Admin` 的 `fresh`）。
+  - 自动检测（`fp-auto`）不查这些账号；管理员设备这半天的结论还没拿到时，30 分钟后再来拿（`Gate::Admin` 的 `fresh`；平时「同步」先拿到）。
 - Mac App、手机：这种账号也有「模型检测」一节，「检测模型」灰着（手机上没有），写上「这个账号是「书房组」给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。」（`fingerprintAdmin`，三个 App 一字不差；不知道 Team 的名字时写「这个账号是 Team 给的，…」）。还没检测过时接在「还没检测过。」后面，检测过的放在最下面那一行下面。
 - 4.0.24 及以前的 cca 不守这一条：成员设备升级以前照样检测。
 
@@ -386,6 +422,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - `report.rs`：套餐不含、没有问的系列（`not_in_plan`）说成账号用不了这个模型，说明里说是哪个套餐不含。
 - `limit.rs`：半天从几点起、该不该查（`decide`）、算不算数、记录封好解开（别的账号的编号解不开）。
 - `lease.rs`：「正在检测」那一份的编号和账号的碰不上、没有盐时算不出来，谁占着算数（别的设备的、自己上次没放开的、过了时候的、放开了的），等的时间上下随机。
+- `sync.rs`：这台设备往服务器上放什么（这台的新、一样新、服务器上的新、别的设备占着的、自己没放开的），两轮之间隔多久（钟往回拨过的照样对）。
 - `status.rs`：给手机的 `fp` 带 `by`、`auto`、`next`，比例到 0.01、阈值是整数（不在范围里的不给）；正在检测的 `fpb` 带 `queued`，排着队时带 `wait_by`；`fp_why` 给所有手机，只有 `admin`（`admin_only_fingerprints_told_to_every_phone`）；那台电脑的 `fp_threshold`。
 - `threshold.rs`：认得的写法（`70`、`70%`、`default`），config.json 里不像样的照默认。
 - `queue.rs`：隔多久的范围（`CCA_FP_PAUSE`）。
@@ -397,6 +434,9 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 **suite**：
 - `presence::fingerprint_shared`：真的 Team 服务器、三台设备。一台用 `fp-sample` 占住（工具起不来，一道题也问不了），测试照 server/README.md 独立解开服务器上的那一份核对格式；别的设备说它正在检测、记进 `claims.json`。测试照文档封好检测完的那一份放上去：别的设备说「几点在哪台设备上检测过」、把结论存进 `fingerprint.json`。伪造的不认；最后写的是自己时占着的算自己的；占着的过了时候不算。开头三台都是成员：Team 给的账号 `fp-gate` 说 `admin`、`fp-sample` 不检测也不在服务器上占着，设备自己的账号照常；后面三台改成管理员（`coadmin`）再测上面这些。
 - `presence::fingerprint_one_device_at_a_time`：别的设备占着服务器上「正在检测」的那一份时，`fp-queue` 的第二行说它，`fp-gate` 照样是 `go`，`fp-sample` 排着队等它（`_gui state` 的 `fingerprint_busy` 带 `wait_by`、`queued`）；它放开了接着检测，检测完放开（照文档独立解开核对）；服务器连不上时 `fp-gate` 说 `offline`，`fp-sample` 不检测（设备自己的账号也一样）。
+- `presence::fingerprint_synced`（「同步」）：一台成员、两台管理员设备，各自起 `fp-sync`，测试照文档独立封好、解开服务器上的那一份。没传成的补传，成员设备只拿不传；别的设备开始检测、检测完，`_gui state` 跟着换；占着没放开的自己放开，不替别的设备放；解不开的不去盖掉；补传的那一下这台设备刚好检测完（假的 `curl` 在发出去以前换掉 `fingerprint.json`），服务器上留下的是新的；刚对过的不再问；`cca devices` 到时候了才在后台起一次；连不上的记下 Team 的名字，`fp-sync retry` 等连得上了传上去。
+- `presence::fingerprint_stored_at_once`：`fp-store` 存下、传上去、放开占着的，没查成的只放开，跳过的不管；`fp-render` 照存好的说，不再问服务器；连不上时照样存下，在后台起 `_fp-sync retry`。
+- `presence::fingerprint_interrupted`：`fp-sample` 问到一半收到 SIGTERM，退出时服务器上占着的已经放开。
 - `cost_view::detection_sessions_skipped`：工作目录下的 Claude Code、Codex 会话不进折合金额、会话用量，`purged.json` 里的也去掉。
 
 **和 lm-detector 的打分逐项对**（`analyze.json`）要那一版的数据，仓库里不放：
@@ -420,9 +460,9 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - Codex（`rows=2`）：Astra 前两道这样回，原定的三道只问出一份，补问的两道都问出来了，一共五道，用上的三份都是照原样读的，不是仅供参考。Antigravity（`rows=1`）：Carbon 补问一道，补问的那个对话问完也删掉（`purged.json` 又记下 7 个）。
 - 只有一份有效回复（`CCA_FP_ASKS=1`）：照参考数据的温度算比例、比阈值，注明仅供参考；拿掉存着的比例再读（4.0.0 及以前存的那样），照缓存的参考数据补上、和检测时算的一样，存着的文件不改；参考数据对不上时照存着的说。
 - 阈值：`cca fingerprint threshold` 说默认的 60% 和怎么改；改成 70 以后 config.json 只记 Claude 的、`result` 事件带着那句话，已有的结果照 70% 说（`_gui state` 里比例 65% 的从正常变成疑似降智），`config.fingerprint_threshold` 是三种工具各自的；`cca codex fingerprint threshold 45%` 只改 ChatGPT 的；`default` 改回去，全是默认的去掉这一项；不在 1～99 的不改、说能写什么。表格最后一行说阈值。
-- 排队：前面有检测在做时后来的排着（不起会话，`fingerprint_busy.queued`），排着队的账号再检测说在排队（`fp_busy`）；排着时 Ctrl-C 退出码 130、号收回；前面的做完接着检测，开始前说排在几个后面；两条命令同时检测两个账号，问题不交错，中间至少隔 `CCA_FP_PAUSE` 秒（假工具在 `fp.log` 每行记 `t=`）。
+- 排队：前面有检测在做时后来的排着（不起会话，`fingerprint_busy.queued`），排着队的账号再检测说在排队（`fp_busy`）；排着时 Ctrl-C 退出码 130、号收回；前面的做完接着检测，开始前说排在几个后面；两条命令同时检测两个账号，问题不交错，中间至少隔 `CCA_FP_PAUSE` 秒（假工具在 `fp.log` 每行记 `t=`）。一条命令检测两个账号：后一个还在检测时，前一个的结论已经存下、`_gui state` 看得到；这时 Ctrl-C，它留着。
 - 频率：同一个账号接着检测的用例带 `CCA_FP_GAP=0`。2 小时内再检测：退出码 1、一行「几点在哪台设备上检测过，几点以后可以再检测」、不起会话、`fp_recent` 事件、`--json` 的 `skipped`；`fingerprint.json` 记着 `by`、`kind`，state 的 `next_epoch` 是 2 小时以后。检测卡住时再检测同一个账号：`fp_busy`，state 的 `fingerprint_busy`。
-- 自动检测：`cca _fp-auto` 把这半天还没查过的官方账号各查一遍（第三方 API 账号不查），结论记着是自动的，`auto.json` 记下查完了；再起什么都不查，主动检测也要等；会话结束时在后台起它。
+- 自动检测：`cca _fp-auto` 把这半天还没查过的官方账号各查一遍（第三方 API 账号不查），结论记着是自动的，`auto.json` 记下查完了；再起什么都不查，主动检测也要等；会话结束时在后台起它。没有 Team 时 `cca _fp-sync` 什么都不问、不说话（和别的设备对的在 suite 里）。
 - 清理：三种工具检测完，会话记录、history、session_index、Codex 库里的行、agy 的会话库 / brain / 批注 / 最近的会话 / 摘要都没了，`purged.json`（600）记着；检测卡住被杀掉以后留下的，下一次补删。假工具照真的工具记下这些（`fp-claude`、`fp-codex` 写 history、session_index 和两个库，假 agy 写摘要库）。
 - 假 claude 照 Claude Code 2.1.336 的样子记会话记录：思考、正文各一条（都带着 `stop_reason`），最后是 `turn_duration`。
 - 「Credits」框：假 claude 的 `credits` / `credits=week` 照 Claude Code 2.1.336 的样子弹框，终端设成原始模式，收到的键在 `fp.log` 记 `FP-KEY`：cca 一个都不该按。
@@ -450,4 +490,5 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 套餐表照的是官方文档（「套餐和模型」），跳过的那一步还没在真账号上跑过。12-05 的结果和表对得上：三个 Pro 的 Claude 账号要 Fable 都是「要另外付费」，Max 账号的 Fable 正常（98%，不欠费的 Max 含 Fable；那个欠费的 Max 账号弹的是「要另外付费」）；Free 的 ChatGPT 账号要 Astra、Sol 拿到的是空回复（那时空的也算有效回复，结果是「有效的回答不够」；现在 Free 照套餐表不检测，别的账号遇到空回复说「回复是空的」）。
 - 参考库里还没有的新版本（「没打成分的」）只在假的参考数据、假工具上测过。认它靠工具记下的模型名：没记下名字的、名字里读不出版本的认不出来，照旧和同系列的旧版本比，可能认错。
 - Codex 的 Astra 改查 `gpt-6.3-astra`（2026-12-16）以后还没在真账号上跑过。参考库（12-15 下的那一份）里有它；这台 Mac 上三个 ChatGPT 账号的 Codex 模型表里都有它。官方说它还在逐步放开：还没轮到的账号要它，照 `classify` 会记成「账号用不了这个模型」，这样的账号还没见过。
+- 「同步」（2026-12-24）还没在真的几台设备之间看过：要等收结论的那台也装上带它的版本。起因里的那一次是在真的机器上核实的（服务器上早就有 14:19 的结论，这台设备没去拿）。
 - 补问、去掉行首标号（2026-12-07）还没在真账号上跑过。反馈里的那一份回复不在这台设备上，测试里是照它说的样子造的（单元测试、假工具的 `rows`）。补问来的回复多半读得出来是照反馈推的（它说是模型一时的写法，不是账号的事）；模型每一道都带标号时不补问，走的是去掉标号的那一路。

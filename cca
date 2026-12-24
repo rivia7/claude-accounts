@@ -9111,7 +9111,7 @@ fp_threshold() {   # cca [codex|agy] fingerprint threshold [百分比 | default]
 
 cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几个账号一个一个检测（这台设备上的检测排一个队、账号之间随机隔一会儿：
 	# 辅助程序的 fingerprint/queue.rs）；cca [codex|agy] fingerprint threshold [百分比 | default]：阈值（fp_threshold）
-	local json="" q key i tmp rc bad gate go=0 ahead fleet="" color="" dl=""   # dl：fp_data 的临时目录（trap 要删的；先置空，不认环境里同名的变量）
+	local json="" q key i tmp rc bad gate go=0 ahead fleet="" fresh="" color="" dl=""   # dl：fp_data 的临时目录（trap 要删的；先置空，不认环境里同名的变量）
 	local use="用法: ${CMD} fingerprint [账号…] [--json] | ${CMD} fingerprint threshold [百分比 | default]"
 	local -a keys=() pids=() wanted=() gates=()
 	if [ "${1:-}" = threshold ]; then shift; fp_threshold "$@"; return; fi
@@ -9168,10 +9168,13 @@ cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几�
 		fp_one "$tmp/$i" </dev/null 3<&- &
 		pids=($!)
 		wait "${pids[0]}"
+		pids=()
+		[ -f "$tmp/$i.json" ] || continue
+		# 检测完一个就打分、存下、告诉别的设备（fp-store），不等这一批都检测完。打分以前，账号用着参考数据里还没有的新版本时再看一次
+		# 有没有新的（一条命令里只看一回，一小时最多一次，不等满一天）；还是没有的不下结论
+		if [ -z "$fresh" ] && [ -n "$(py fp-unlisted "$tmp" "$i" 2>/dev/null)" ]; then fresh=1; fp_data "$json" 60; fi
+		py fp-store "$tmp" "$i" "${keys[i]}" 2>/dev/null
 	done
-	pids=()
-	# 账号用着参考数据里还没有的新版本：再看一次有没有新的（一小时最多一次，不等满一天）；还是没有的，fp-render 不下结论
-	[ "$go" -eq 0 ] || [ -z "$(py fp-unlisted "$tmp" "${#keys[@]}" 2>/dev/null)" ] || fp_data "$json" 60
 	trap - INT TERM HUP
 	[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
 	py fp-render "$tmp" "${json:-table}" "$(term_cols)" "$color" "${keys[@]}"; rc=$?
@@ -13311,7 +13314,7 @@ main() {
 	# 用 cxa、aga 调用：换成 cca codex …、cca agy …。参数里带着工具，自动更新后用新版本重新执行（exec "$SELF" "$@"）才不会变成 cca …
 	case "${0##*/}" in "$CODEX_ALIAS") set -- codex "$@" ;; "$AGY_ALIAS") set -- agy "$@" ;; esac
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
-	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_browser-sync|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT CCA_DIALOG; PROMPT_GUI="" ;; esac
+	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_fp-sync|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_browser-sync|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT CCA_DIALOG; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
 	unset SWARM_ID SWARM_SEAL CCA_SWARM_LEAD   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务、看板的钩子，环境里带进来的不算
 	case "${1:-}" in
@@ -13351,6 +13354,7 @@ main() {
 		_key-sync) shift; CCA_SELF="$SELF" exec "$HELPER" key-sync "$@" ;;   # 后台：记下备查的 API key 经设备统计的服务器加密同步（见 py 的 keyshare 一节）
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
 		_fp-auto) CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-auto ;;   # 后台：自动检测模型（每天 6 点、18 点以后各一次，登录了同一个账号的设备共用；辅助程序的 fingerprint/limit.rs）
+		_fp-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-sync "$@" ;;   # 后台：模型检测的结果和别的设备对一遍（别的设备检测的拿过来，这台没传成的补传；辅助程序的 fingerprint/sync.rs）
 		_remote-status) shift; gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" CCA_ANDROID_APP="$ANDROID_APP" exec "$HELPER" remote-status "$@" ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
 		_dock-tidy) shift; cmd_dock_tidy "$@" ;;   # 后台：cca 打开的 App 实例退出后整理程序坞（见 py 的程序坞一节；终端交接的脚本也调，PROTOCOL 6）
 		_dock-wait) shift; cmd_dock_wait "$@" ;;   # 后台小 App 里：等 cca 打开的实例退出，再整理程序坞

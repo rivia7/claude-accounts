@@ -646,16 +646,65 @@ fn table(rows: &[Row], cols: i64, color: bool, data: Option<&Data>) {
     }
 }
 
-/// `py fp-render 临时目录 table|json 终端宽度 颜色 账号…`：fp_one 的结果（临时目录里第 i 个账号的 i.json 或 i.skip）打分、下结论；
-/// 查成了的（limit::counts）存进各账号的 fingerprint.json、经 Team 告诉登录了这个账号的别的设备（limit::finish），没查成的、跳过的
-/// 留着上次的。再输出表格或 JSON（PROTOCOL 3.6）。一个都没检测成时退出码 1
+/// 参考数据（bash 的 fp_data 缓存的）和检测器的 sha256；还没有、读不了是 None
+type Loaded = Option<(Data, String)>;
+
+fn load_data() -> Loaded {
+    std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b))
+}
+
+/// 临时目录里第 i 个账号打完分的那一份（settle 给的）
+fn done_file(tmp: &str, i: &str) -> String {
+    path::join(tmp, &format!("{i}.done.json"))
+}
+
+/// 一个账号检测完了：给采样的回复（fp-sample 写的那一份）打分、下结论。查成了的（limit::counts）存进账号的 fingerprint.json、经 Team
+/// 告诉别的设备，没查成的留着上次的、只放开占着的（limit::finish）。返回这一次的结论
+fn settle(tool: &'static Tool, key: &str, value: &V, sampled: &Dict, data: &Data, sha: &str) -> R<Dict> {
+    let doc = account_result(tool, sampled, data, sha, time(), threshold(tool.name));
+    let by = sampled.str("by").map(|b| b.to_string()).unwrap_or_default();
+    let kind = if sampled.str("kind").as_deref() == Some("auto") { "auto" } else { "manual" };
+    let counted = doc.list("models").is_some_and(|m| limit::counts(&m));
+    if counted {
+        doc.set("by", by.as_str());
+        doc.set("kind", kind);
+        fs::save_json(&path::join(&adir(key), FILE), &V::Dict(doc.clone()), Some(0o600), false)?;
+    }
+    limit::finish(tool, key, value, &by, kind, counted.then_some(&doc));
+    Ok(doc)
+}
+
+/// `py fp-store 临时目录 第几个 账号`：检测完一个账号就存下它的结论、告诉别的设备（settle），打完分的那一份留给 fp-render（done_file）。
+/// 一条命令检测几个账号要几十分钟（一个几分钟，中间还隔一会儿）：不等都检测完，后面的被打断了，检测完的也留得下。跳过的什么都不做；
+/// 参考数据读不了：退出码 1，不说话（fp-render 说）
+pub fn cmd_fp_store(args: &[String]) -> R<()> {
+    arity("cmd_fp_store", args, 3, 3)?;
+    let (tmp, i, key) = (args[0].as_str(), args[1].as_str(), args[2].as_str());
+    let Some(sampled) = load_quiet(&path::join(tmp, &format!("{i}.json"))).and_then(|v| v.as_dict()) else { return Ok(()) };
+    if sampled.dict("skipped").is_some() {
+        return Ok(());
+    }
+    let Some((data, sha)) = load_data() else { return exit(1) };
+    let (_, table, _) = ctx()?;
+    let doc = settle(t(), key, &table.get(key).unwrap_or(V::None), &sampled, &data, &sha)?;
+    // 这时按了 Ctrl-C、临时目录删掉了：不把它建回来
+    if path::isdir(tmp) {
+        fs::save_json(&done_file(tmp, i), &V::Dict(doc), Some(0o600), false)?;
+    }
+    crate::cmd::remote::status_kick(); // 有手机配对时：在后台给它放账号的状态（手机上的账号页也显示检测结果）
+    Ok(())
+}
+
+/// `py fp-render 临时目录 table|json 终端宽度 颜色 账号…`：把各个账号这一次的结果输出成表格或 JSON（PROTOCOL 3.6）：临时目录里第 i 个
+/// 账号跳过的原因（i.skip）、打完分存好的（fp-store 的 i.done.json）；fp-store 没做成的照采样的（i.json）在这里做（settle）。
+/// 一个都没检测成时退出码 1
 pub fn cmd_fp_render(args: &[String]) -> R<()> {
     arity("cmd_fp_render", args, 4, usize::MAX)?;
     let (tmp, mode, cols, color, keys) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str(), &args[4..]);
     let (_, table_, _) = ctx()?;
     let tool = t();
     // 参考数据：要打分时才非有不可（都跳过了的，bash 不下载它）
-    let loaded = std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b));
+    let loaded = load_data();
     let now = time();
     let thr = threshold(tool.name);
     let mut rows = Vec::new();
@@ -680,23 +729,15 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
             rows.push(Row { key: key.clone(), skipped: Some((why, msg)), result: None });
             continue;
         }
-        let Some((data, sha)) = &loaded else {
-            err!("cca: 参考数据读不了：删掉 {} 再试一次", data_file());
-            return exit(1);
+        let done = load_quiet(&done_file(tmp, &i.to_string())).and_then(|v| v.as_dict());
+        let doc = match (done, &loaded) {
+            (Some(doc), _) => doc,
+            (None, Some((data, sha))) => settle(tool, key, &table_.get(key).unwrap_or(V::None), &sampled, data, sha)?,
+            (None, None) => {
+                err!("cca: 参考数据读不了：删掉 {} 再试一次", data_file());
+                return exit(1);
+            }
         };
-        let doc = account_result(tool, &sampled, data, sha, now, thr);
-        let by = sampled.str("by").map(|b| b.to_string()).unwrap_or_default();
-        let kind = if sampled.str("kind").as_deref() == Some("auto") { "auto" } else { "manual" };
-        let value = table_.get(key).unwrap_or(V::None);
-        if doc.list("models").is_some_and(|m| limit::counts(&m)) {
-            doc.set("by", by.as_str());
-            doc.set("kind", kind);
-            let file = path::join(&adir(key), FILE);
-            fs::save_json(&file, &V::Dict(doc.clone()), Some(0o600), false)?;
-            limit::finish(tool, key, &value, &by, kind, Some(&doc));
-        } else {
-            limit::finish(tool, key, &value, &by, kind, None);
-        }
         rows.push(Row { key: key.clone(), skipped: None, result: Some(doc) });
     }
     // 一个都没检测成：给界面 App、远程管理（设了 CCA_EVENTS）记下为什么，一个账号一条（PROTOCOL 3.6；最后一条是最终原因）。只检测一个账号时
@@ -739,19 +780,16 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
     exit(if rows.iter().any(|r| r.skipped.is_none()) { 0 } else { 1 })
 }
 
-/// `py fp-unlisted 临时目录 账号个数`：检测完、打分以前，账号用的模型里参考数据还没有的那几版（临时目录里第 i 个账号的 i.json 里工具
+/// `py fp-unlisted 临时目录 第几个`：检测完一个账号、打分以前，它用的模型里参考数据还没有的那几版（临时目录里这个账号的 i.json 里工具
 /// 记下的），一行一个；都有、还没有参考数据时什么都不输出。bash 的 cmd_fingerprint 照它再看一次有没有新的参考数据
 pub fn cmd_fp_unlisted(args: &[String]) -> R<()> {
     arity("cmd_fp_unlisted", args, 2, 2)?;
-    let count = args[1].parse::<usize>().unwrap_or(0);
-    let Some((data, _)) = std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b)) else { return Ok(()) };
+    let Some((data, _)) = load_data() else { return Ok(()) };
     let mut names = std::collections::BTreeSet::new();
-    for i in 0..count {
-        let sampled = load_quiet(&path::join(&args[0], &format!("{i}.json"))).and_then(|v| v.as_dict());
-        for e in sampled.and_then(|d| d.list("models")).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
-            let series = e.str("series").map(|s| s.to_string()).unwrap_or_default();
-            names.extend(served_of(&samples_of(&e)).filter(|s| listed(t().kind, &series, s, &data.models) == Some(false)));
-        }
+    let sampled = load_quiet(&path::join(&args[0], &format!("{}.json", args[1]))).and_then(|v| v.as_dict());
+    for e in sampled.and_then(|d| d.list("models")).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        let series = e.str("series").map(|s| s.to_string()).unwrap_or_default();
+        names.extend(served_of(&samples_of(&e)).filter(|s| listed(t().kind, &series, s, &data.models) == Some(false)));
     }
     for n in names {
         out!("{n}");

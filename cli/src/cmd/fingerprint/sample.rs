@@ -1201,6 +1201,10 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
     // 这台设备上还有别的检测在跑时不扫，它们最后自己扫）
     drop(lease);
     drop(turn);
+    if interrupted() {
+        // 被打断了（Ctrl-C、App 关掉）：cca 跟着就退出，不会再打分、存结论。马上放开这个账号，别的设备不用以为它还在检测（最长 30 分钟）
+        super::limit::finish(tool, key, &value, &held.by, kind, None);
+    }
     drop(held.run.take());
     super::clean::sweep();
     Ok(())

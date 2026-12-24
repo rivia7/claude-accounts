@@ -775,8 +775,8 @@ pub fn cmd_presence_agent(args: &[String]) -> R<()> {
 
 fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
     let stamp = presence_stamp();
-    // 下一次同步记下备查的 API key（醒来时到了就同步，不为它多醒；keyshare_sync 自己也看上次同步的时间）
-    let mut key_due = 0.0;
+    // 下一次同步记下备查的 API key（醒来时到了就同步，不为它多醒；keyshare_sync 自己也看上次同步的时间）、和别的设备对一遍模型检测的结果
+    let (mut key_due, mut fp_due) = (0.0, 0.0);
     loop {
         forget_grants(); // 这个进程一直开着：各个 Team 的配置每一圈重读（加入了、被移除了、换了盐）
         let hubs = hubs()?;
@@ -831,6 +831,10 @@ fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
             cost_kick(); // 折合金额：在后台统计、和别的设备同步（最多 COST_EVERY 一次）
             crate::cmd::fingerprint::limit::auto_kick(); // 模型检测：每天 6 点、18 点以后各查一次（这台设备有空就查）
             key_due = monotonic() + KEYSHARE_EVERY;
+        }
+        if mono >= fp_due {
+            crate::cmd::fingerprint::sync::sync_kick(); // 模型检测：别的设备检测完的几分钟里就看得到（在后台）
+            fp_due = mono + crate::cmd::fingerprint::sync::EVERY;
         }
         let mut pids: Vec<i64> = Vec::new();
         for (lane, targets) in agent.lanes.iter_mut().zip(&targets) {
@@ -1130,9 +1134,10 @@ pub fn cmd_presence_view(args: &[String]) -> R<()> {
         Some(other) => panic!("AttributeError: status.json 里是 {}，不是对象", other.py_repr()),
     };
     // 顺带：记下备查的 API key 和登录了同一个账号的其他设备同步（最多 KEYSHARE_EVERY 一次），折合金额也统计一次、
-    // 和别的设备同步（最多 COST_EVERY 一次）
+    // 和别的设备同步（最多 COST_EVERY 一次），模型检测的结果和别的设备对一遍（App 开着账号页时一分钟来一次：别处检测完的跟着换）
     keyshare_kick(false);
     cost_kick();
+    crate::cmd::fingerprint::sync::sync_kick();
     // 顶层的 me、idle_after、offline_after、reporting_error 是先问的那一台的（没有要问的账号时是第一台的、没问）；hubs 是各台的
     let first = asked.first();
     let head_kind = first.map_or(hubs[0].kind, |a| a.hub.kind);

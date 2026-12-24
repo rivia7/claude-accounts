@@ -8,6 +8,7 @@
 //! 结论的摘要，正在查时还有哪台设备占着）；不经 Team 的账号只看这台设备的（账号目录的 fingerprint.json）。占（\`claim\`，fp-sample
 //! 开始时）：写上自己的名字，等一会儿（SETTLE）再看，最后写的那台查——几台同时来时只有一台查；占着的过了 CLAIM_FOR 不算数（那台设备
 //! 没查完就关了）。只有查出结论的才算（\`counts\`：至少一个系列有结论；没登录、没检测成的不算也不存，别的设备接着查）。
+//! 这里只在要检测的时候问服务器；平时隔几分钟和它对一遍（拿别的设备的结论、补传这台没传成的）是 sync.rs。
 //!
 //! 谁来查（`member_of`）：Team 给的账号只在那个 Team 的管理员设备上（建 Team 的那台、别的管理员）查，成员设备上不查（`Gate::Admin`），
 //! 结论照样经服务器拿过来；不是 Team 给的（这台设备自己的官方账号、第三方 API 账号）照常。同一个 Team 里一次只有一台设备在查：lease.rs。
@@ -15,9 +16,10 @@
 use super::clean;
 use super::report::{result_file, summary_of};
 use crate::cmd::arity;
+use crate::cmd::cost::COST_BATCH;
 use crate::cmd::hub::{hub_of, hubs, route, Hub};
 use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, team_keys, Keys, KEYSHARE_PAD};
-use crate::cmd::presence::{presence_aid, presence_post, spawn_background};
+use crate::cmd::presence::{flock, presence_aid, presence_post, spawn_background};
 use crate::core::base::{CCA_HOME, CFG, SELF_PATH};
 use crate::core::model::{is_api, parse_key};
 use crate::core::policy::policy_sources;
@@ -63,7 +65,8 @@ pub fn gap() -> f64 {
     env_secs("CCA_FP_GAP", MANUAL_GAP)
 }
 
-fn fp_file(name: &str) -> String {
+/// ~/.cca/fingerprint 里的一个文件
+pub(super) fn fp_file(name: &str) -> String {
     path::join_all(&[&CCA_HOME, "fingerprint", name])
 }
 
@@ -224,7 +227,7 @@ impl Gate {
 // --- 这台设备上的 --------------------------------------------------------------------------------------------------------
 
 /// 存着的结论（fingerprint.json）和它的上次检测
-fn local(tool: &Tool, key: &str) -> (Last, Option<Dict>) {
+pub(super) fn local(tool: &Tool, key: &str) -> (Last, Option<Dict>) {
     match fs::load_quiet(&result_file(tool, key)).and_then(|v| v.as_dict()) {
         Some(d) if d.get("models").is_some_and(|m| m.is_list()) => (Last::of(&d, "checked_epoch"), Some(d)),
         _ => (Last::default(), None),
@@ -258,35 +261,45 @@ fn slot_of(tool: &Tool, key: &str) -> String {
     format!("{}:{}", tool.name, path::basename(&path::dirname(&result_file(tool, key))))
 }
 
-/// 记下（claim 是 None：去掉）看到的别的设备正在查
-fn note_claim(tool: &Tool, key: &str, claim: Option<&Claim>) {
+/// 记下看到的别的设备正在查：(工具, 账号, 占着的；None：没有别的设备在查，去掉)，几个一起记；顺手去掉过了时候的。App 看着这个文件
+/// （PROTOCOL 1）：没变就不写。变了是 true
+pub(super) fn note_claims(list: &[(&Tool, &str, Option<&Claim>)]) -> bool {
     let file = fp_file(CLAIMS_FILE);
+    // 检测、后台的同步（sync.rs）都会改它：一次一个（开不了锁文件的——~/.cca/fingerprint 还没有——照写）
+    let lock = std::fs::OpenOptions::new().append(true).create(true).open(fp_file("claims.lock")).ok();
+    lock.as_ref().map(|f| flock(f, libc::LOCK_EX));
     let j = fs::load_quiet(&file).and_then(|v| v.as_dict()).unwrap_or_default();
+    let text = |j: &Dict| json::dumps(&V::Dict(j.clone()), json::LINE);
+    let was = text(&j);
     let now = time();
     for (k, v) in j.items() {
         if v.as_dict().and_then(|d| Claim::of(&d)).is_none_or(|c| c.until <= now) {
             j.pop(&k);
         }
     }
-    let slot = slot_of(tool, key);
-    match claim {
-        Some(c) => j.set(slot.as_str(), c.to_v()),
-        None => {
-            j.pop(&slot);
+    for (tool, key, claim) in list {
+        let slot = slot_of(tool, key);
+        match claim {
+            Some(c) => j.set(slot.as_str(), c.to_v()),
+            None => {
+                j.pop(&slot);
+            }
         }
     }
-    if j.is_empty() && !path::exists(&file) {
-        return;
-    }
-    let _ = fs::save_json(&file, &V::Dict(j), Some(0o600), false);
+    text(&j) != was && fs::save_json(&file, &V::Dict(j), Some(0o600), false).is_ok()
 }
 
-/// 别的设备查的结论比这台设备上的新：写进 fingerprint.json（不带打分细节）。账号目录不在就不写
-fn import(tool: &Tool, key: &str, rec: &Rec) {
-    let Some(r) = &rec.result else { return };
+fn note_claim(tool: &Tool, key: &str, claim: Option<&Claim>) {
+    note_claims(&[(tool, key, claim)]);
+}
+
+/// 别的设备查的结论比这台设备上的新：写进 fingerprint.json（不带打分细节）。账号目录不在就不写；这台设备刚查完、存下了更新的也不写
+/// （问服务器要一会儿，写之前再看一眼）。写了是 true
+pub(super) fn import(tool: &Tool, key: &str, rec: &Rec) -> bool {
+    let Some(r) = &rec.result else { return false };
     let file = result_file(tool, key);
-    if !path::isdir(&path::dirname(&file)) {
-        return;
+    if !path::isdir(&path::dirname(&file)) || local(tool, key).0.at >= rec.last.at {
+        return false;
     }
     let doc = dict! {
         "version" => 1, "tool" => tool.name, "checked_epoch" => rec.last.at, "by" => rec.last.by.as_str(),
@@ -294,7 +307,7 @@ fn import(tool: &Tool, key: &str, rec: &Rec) {
         "data" => dict! { "built_at" => r.get("data_built_at").unwrap_or(V::None) },
         "models" => r.get("models").unwrap_or_else(|| V::List(List::new())),
     };
-    let _ = fs::save_json(&file, &V::Dict(doc), Some(0o600), false);
+    fs::save_json(&file, &V::Dict(doc), Some(0o600), false).is_ok()
 }
 
 /// _gui state（PROTOCOL 2.2）、给手机的：主动检测要等到什么时候（上次检测后 MANUAL_GAP；已经能查是 None）。只读
@@ -357,7 +370,12 @@ pub(super) struct Shared<'a> {
 
 fn shared<'a>(hubs: &'a [Hub], tool: &'static Tool, key: &str, v: &V) -> Option<Shared<'a>> {
     let _using = Using::tool(tool);
-    let h = hub_of(hubs, &policy_sources(tool), key, v)?;
+    shared_by(hubs, &policy_sources(tool), tool, key, v)
+}
+
+/// `shared`，src 是这种工具的 policy_sources（一次问很多账号的只读一次）
+pub(super) fn shared_by<'a>(hubs: &'a [Hub], src: &Dict, tool: &Tool, key: &str, v: &V) -> Option<Shared<'a>> {
+    let h = hub_of(hubs, src, key, v)?;
     let salt = h.salt();
     let aid = presence_aid(&salt, &format!("{LABEL}:{}", tool.name), &parse_key(key).1).ok()?;
     let keys = team_keys(&salt, LABEL).ok()?;
@@ -383,26 +401,39 @@ pub(super) struct Got {
     pub(super) me: bool,
 }
 
-/// 问一台服务器上这几个账号的（aid → Got），和这台设备在上面叫什么。联不上、不认是 None
+/// 问一台服务器上这几个账号的（aid → Got；一次最多 COST_BATCH 个，多了服务器不收，分几次问），和这台设备在上面叫什么。有一次联不上、
+/// 不认是 None
 pub(super) fn fetch(hub: &Hub, list: &[&Shared], timeout: i64) -> Option<(HashMap<String, Got>, String)> {
-    let get: Vec<V> = list.iter().map(|s| V::from(s.aid.as_str())).collect();
-    let (code, r) = presence_post(&hub.cfg, "keys", &dict! { "get" => get }, timeout).ok()?;
-    let keys = r.dict("keys").filter(|_| code == 200)?;
-    let mut out = HashMap::new();
-    for s in list {
-        if let Some(e) = keys.dict(&s.aid) {
-            let rec = open(s, &e.get("blob").unwrap_or(V::None));
-            out.insert(s.aid.clone(), Got { rec, me: matches!(e.get("me"), Some(V::Bool(true))) });
+    let (mut out, mut me) = (HashMap::new(), String::new());
+    for batch in list.chunks(COST_BATCH) {
+        let get: Vec<V> = batch.iter().map(|s| V::from(s.aid.as_str())).collect();
+        let (code, r) = presence_post(&hub.cfg, "keys", &dict! { "get" => get }, timeout).ok()?;
+        let keys = r.dict("keys").filter(|_| code == 200)?;
+        for s in batch {
+            if let Some(e) = keys.dict(&s.aid) {
+                let rec = open(s, &e.get("blob").unwrap_or(V::None));
+                out.insert(s.aid.clone(), Got { rec, me: matches!(e.get("me"), Some(V::Bool(true))) });
+            }
         }
+        me = r.str("me_name").map(|n| n.to_string()).unwrap_or_default();
     }
-    Some((out, r.str("me_name").map(|n| n.to_string()).unwrap_or_default()))
+    Some((out, me))
 }
 
 pub(super) fn put(s: &Shared, rec: &Rec, timeout: i64) -> bool {
-    let Some(blob) = seal(s, rec) else { return false };
-    let puts = Dict::new();
-    puts.set(s.aid.as_str(), blob);
-    matches!(presence_post(&s.hub.cfg, "keys", &dict! { "put" => puts }, timeout), Ok((200, _)))
+    put_all(s.hub, &[(s, rec)], timeout)
+}
+
+/// 往一台服务器上放几个账号的（分几次同 fetch）；都放上去了是 true
+pub(super) fn put_all(hub: &Hub, list: &[(&Shared, &Rec)], timeout: i64) -> bool {
+    list.chunks(COST_BATCH).all(|batch| {
+        let puts = Dict::new();
+        for (s, rec) in batch {
+            let Some(blob) = seal(s, rec) else { return false };
+            puts.set(s.aid.as_str(), blob);
+        }
+        matches!(presence_post(&hub.cfg, "keys", &dict! { "put" => puts }, timeout), Ok((200, _)))
+    })
 }
 
 /// 这台设备的名字（不经 Team 的账号记这个）
@@ -584,20 +615,23 @@ pub fn claim(tool: &'static Tool, key: &str, v: &V, held: &mut Held) -> Result<(
 }
 
 /// summary_of 的那一份（字典）
-fn summary_dict(doc: &Dict) -> Dict {
+pub(super) fn summary_dict(doc: &Dict) -> Dict {
     summary_of(doc).as_dict().unwrap_or_default()
 }
 
-// --- fp-render：放上去 ---------------------------------------------------------------------------------------------------
+// --- 查完了：放上去 ------------------------------------------------------------------------------------------------------
 
-/// fp-render 存好结论以后：经 Team 共用的账号把这次的结论放上去、放开占着的；doc 是 None（这次不算数）时只放开（是这台设备占着的话）
+/// 存好结论以后（report.rs 的 settle）：经 Team 共用的账号把这次的结论放上去、放开占着的，没放成的在后台接着放（sync.rs，不让检测的
+/// 命令等）；doc 是 None（这次不算数、被打断了）时只放开（是这台设备占着的话）
 pub fn finish(tool: &'static Tool, key: &str, v: &V, by: &str, kind: &str, doc: Option<&Dict>) {
     note_claim(tool, key, None);
     let hs = hubs().unwrap_or_default();
     let Some(s) = shared(&hs, tool, key, v) else { return };
     if let Some(d) = doc {
         let last = Last { at: d.get("checked_epoch").and_then(|x| x.as_num()).unwrap_or(0.0), by: by.into(), kind: kind.into() };
-        put(&s, &Rec { last, result: Some(summary_dict(d)), claim: None }, 8);
+        if !put(&s, &Rec { last, result: Some(summary_dict(d)), claim: None }, 8) {
+            super::sync::retry_kick();
+        }
         return;
     }
     // 这次不算数：放开占着的（最后写的还是这台设备时，占着的就是它自己的）
@@ -636,6 +670,7 @@ fn gates(items: &[(&'static Tool, String, V)], kind: &str) -> Vec<Gate> {
         }
     }
     let mut out = Vec::new();
+    let mut busy: Vec<(&Tool, &str, Option<Claim>)> = Vec::new();
     for ((tool, key, v), s) in items.iter().zip(&sh) {
         if let Some(r) = running_here(tool, key) {
             let since = r.get("at").and_then(|x| x.as_num()).unwrap_or(now);
@@ -648,7 +683,7 @@ fn gates(items: &[(&'static Tool, String, V)], kind: &str) -> Vec<Gate> {
         let last = merge(tool, key, mine, rec.as_ref());
         let claim0 = rec.as_ref().and_then(|r| r.claim.clone());
         let g = decide(kind, &last, claim0.as_ref(), got.is_some_and(|g| g.me), now);
-        note_claim(tool, key, if matches!(g, Gate::Busy { .. }) { claim0.as_ref() } else { None });
+        busy.push((*tool, key.as_str(), claim0.filter(|_| matches!(g, Gate::Busy { .. }))));
         // 成员设备不查 Team 给的账号（管理员设备查的结论上面已经拿过来了）；该查的要问得到这台设备在的每个 Team 的服务器
         let g = match (member_here(tool, key, v), &offline) {
             (Some(team), _) => Gate::Admin { team, fresh: last.at >= slot_start(now) },
@@ -657,6 +692,7 @@ fn gates(items: &[(&'static Tool, String, V)], kind: &str) -> Vec<Gate> {
         };
         out.push(g);
     }
+    note_claims(&busy.iter().map(|(tool, key, c)| (*tool, *key, c.as_ref())).collect::<Vec<_>>());
     out
 }
 
@@ -696,10 +732,14 @@ fn save_auto(slot: f64, settled: bool, tried: f64) {
     );
 }
 
-/// 隔一会儿在后台起一次自动检测（上报进程、查用量、会话结束时调）：这半天查完了、AUTO_RETRY 以内来过就不起。CCA_FP_AUTO=off
-/// 时不起（回归里默认关着）。静默
+/// 后台的不起：CCA_FP_AUTO=off（回归里默认关着）、还没有 config.json（刚装、cca restore 过了）
+pub(super) fn off() -> bool {
+    std::env::var("CCA_FP_AUTO").as_deref() == Ok("off") || !path::isfile(&CFG)
+}
+
+/// 隔一会儿在后台起一次自动检测（上报进程、查用量、会话结束时调）：这半天查完了、AUTO_RETRY 以内来过就不起。静默
 pub fn auto_kick() {
-    if std::env::var("CCA_FP_AUTO").as_deref() == Ok("off") || !path::isfile(&CFG) {
+    if off() {
         return;
     }
     let st = auto_state();
