@@ -195,10 +195,13 @@
 - **授权管的那一段**（`host_fixed`，**键的先后、写法定了就不改**）：种子、`platform`、`brand`、真的核数、内存那一档（`device_memory_for`）、硬盘（`storage_quota_gb`）、四样噪声都关、
   `webgl_spoof: false`（报真的显卡）、`anti_tamper_mode`；不写屏幕、显卡的名字：内核照这台的（不认得的键内核不看，所以内核不用改）。每台 Mac 写出来的不一样，各要一份授权；网关只看到摘要。
 - **配置里**：`fingerprint.hardware_mode` 是 `host` 的用真实硬件，目录里那一款的几项留着（读不出硬件时、旧版 cca 照它）。第 2 版以前的打开、比较、打包时换成 `host`（`upgrade_policy`）；
-  浏览器开过的先要到授权再换（`session.rs` 的 `Prepared::Refit`），说一句「这个账号的浏览器改用这台 Mac 的真实硬件（过验证）：…，原来是 …」。Team 的配置一样：新定的默认是 `host`
+  浏览器开过的先要到授权再换（`session.rs` 的 `Prepared::Refit`），说一句「这个账号的浏览器改用这台 Mac 的真实硬件（过验证），原来是 …」。Team 的配置一样：新定的默认是 `host`
   （`team browser-config new` 不写机型、`team.browser_model` 的默认），拿到的每台 Mac 用自己的；`any` 是随机抽一款（以前的默认）。
-- **给人看的**：`Hardware::host`，机型写「真实硬件」：`真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4`（这台 Mac 自己的命令行 `Hardware::local_line` 和 Mac App 标题 `Texts.browserComputer` 写「本机真实硬件 · …」，悬停明细前面带「这台 Mac：」，Team 的 `browser_configs` 摘要带 `"host": true` 且不写这台 Mac 的 `chip` / `os`，界面显示「真实硬件（每台 Mac 用自己的）」，避免误以为是别的机器锁定的机型）；`_gui state` 的 `config.now.host`、`pick.model` 是 `host`（`pick.os` 是这台的系统）；
-  手机的 `browser.real`、`browser_macs.host`（remote.md「手机上的账号」）；三端的 `Texts.browserComputerNote`（含和 Team 一致、不一致、首次打开时）都说「过验证：…」。
+- **给人看的**（维护者 2026-12-24 要的，4.1.16 起）：只写「真实硬件（过验证）」，不写这台 Mac 的芯片、核数、系统、内存：就是眼前这台，写了没有用，还像是固定成了一款机型。
+  辅助程序是 `HOST_TITLE`（`Hardware::title`：标题、单独一行的），放在句子里、括号里的只写「真实硬件」（`Hardware::line`）；Mac 的账号页、「浏览器」页是 `Texts.browserHost`（悬停也不写），手机是 `Texts.browserPickHost`
+  （`browser.real` 是 true 的都写它，不看 `hw`：旧版 cca 放上来的带着芯片和系统）。标题下面那句（三端的 `Texts.browserComputerNote`）说「网站看到的就是这台 Mac」和 Team 定的一致不一致。
+  写芯片和系统的只有两处：选机型的地方（`config.rs` 的 `host_line`，手机的 `browser_macs.host`：要拿它和别的机型比），`cca browser config 账号`（`details`，排查用）。
+  Team 定的（`browser_configs` 带 `"host": true`、没有 `chip` / `os`，`team activate --status`）写「真实硬件（每台 Mac 用自己的）」。给 App 的照旧是全的：`_gui state` 的 `config.now` 有 `host`、`chip`、`os`……，`pick.model` 是 `host`（`pick.os` 是这台的系统）。
 - **选**：`browser config models` 的第一行是 `host\t那一行\t`；`browser config set --model host` 不带 `--macos`（系统就是每台自己的，写了不收），同意的范围 `账号目录名:set:host:-`；
   问的时候第一项「真实硬件（过验证）」，`message` 先说默认用它，选了它不问系统；手机的 MANAGE `browser_config` 是 `m: "host"`、不带 `os`。
 - **测试**：沙箱里（`dock::home_swapped`）不读这台电脑的，照 `CCA_HOST_MAC`：`芯片|核数|内存|硬盘|系统`（`Apple M4|10|16|494|26.7.4`）是假的一台，`none` 是读不出来。
@@ -299,7 +302,7 @@
 - `tests/browser_plans.rs`（unit 一节）：真的授权网关（`commercial-server`）和真的 Team 服务器，辅助程序当黑盒跑：每一档激活以后各处说的是同一档、同样的数；续费往后加、升档当场换上、剩的天数留着、低一档的排在后面、同一个码再输不变；到期以后启用过的照常打得开；退款收回去（成员的设备也跟着）；
   免费版什么都不填、按网络限量；以前的账本接着用；反向代理回 421 时自己再送（`Mac::misdirect`，假的 curl；别的状态码用 `Mac::in_front`）、激活码不多算；安装引导的两步；配置发到另一台设备（第一次打开就用它、新的一版下次换上、已经在用自己的不悄悄换、换上再换回）；名额满了当场换人；内核自己验的授权（`the_kernel_opens_only_what_the_gateway_signed`、`a_licence_is_for_the_teams_own_devices_and_accounts`：假的内核用 `kit::chromefake::want_license` 写上要第几版，按 `kit::spec` 验 cca 写出来的那一份；没有网的时候、换了配置、到期以后、别人来要的、时间不准的；离线激活的是 `an_offline_team_gets_its_licences_once_online`）。要过很多天的用例停下网关改账本里的时间再起来（`Gateway::travel`），不动系统的钟。
 - `tests/browser_account.rs`（unit 一节）：每个账号自己的几样，真的网关、辅助程序当黑盒跑：免费版存不上云端（cca 自己先拦，绕过它网关也拦），付费的存得上，到期以后存不了、取得回来；指定机型和系统改的是哪一份、没有的组合不收、管理员这台的浏览器没开着的当场换上（开着的、第二台设备下次打开换上）、成员只改自己那台；每台 Mac 用自己的真实硬件（`each_mac_uses_its_own_hardware`：
-  两台假的 Mac 各报自己的、旧的配置就地换过来、换成一款再换回来、读不出时不给选）；
+  两台假的 Mac 各报自己的、旧的配置就地换过来、换成一款再换回来、读不出时不给选，命令行里只有 `browser config 账号` 写这台的芯片和系统）；
   一个账号停在一版上（别的账号换新的、清理时留着它、那一版没了怎么办、重新跟着）；开着的窗口一直用启动时的那一版；浏览器用自己的密钥存了的请哪一版来读（`the_kernel_that_stored_it_reads_it`）。自动更新自己怎么查、怎么装在 `clients/tests.rs`（`cca_chromium_check_stage_hot_upgrade_and_auto_install` 的后几步，`cargo test`）。
 - `tests/browser_pay.rs`（unit 一节）：在线付款，收款那头是假的 Stripe（`kit::stripefake`：照它的官方文档独立写的，每个请求逐项核对，不合规矩的记在 `complaints()`，用例最后查它是空的）：付好了当场换上、天数接着算；没人等着的由 `refresh` 和网关的后台补上；退款、拒付收回去，打赢了的又算回来；账本丢了照 Stripe 重建；别的 Team 拿着编号认领不了、乱编的编号不拿去问 Stripe；没登记过的 Team 开付款页有限额；没等到结果时不说成没付、以后付好了照样换上；网络断在半路只开一页；没开通时什么都不卖、密钥的种类不对不起来；网关自己的网页没有脚本、Cookie。
   `ledger.rs`、`pay.rs`、`plans.rs`、`config.rs`、`setup.rs`、`browserconf.rs` 另有单元测试。**绝不联线上的网关**：`Sandbox` 默认把 `CCA_COMMERCIAL_ENDPOINT` 指到一个没人听的端口，要用的用例自己指到本机的（连同 `CCA_COMMERCIAL_PINS`）；回归的假 curl 见到线上的地址就记一笔、不连。

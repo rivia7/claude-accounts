@@ -1968,8 +1968,9 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
 
 /// 快照里账号的 browser（PROTOCOL 2.2：账号浏览器的资料）给手机的那一份（docs/dev/remote.md「手机上的账号」）：
 /// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}], need?, hw?, cfg?, rev?, hwt?, own?, chrome?}`，键短、
-/// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片 · macOS 的版本）、`cfg`：和 Team 定的
-/// 对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是什么样子（和正在用的不一样时才写）、
+/// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片 · macOS 的版本；用真实硬件的
+/// 只写「真实硬件（过验证）」）、`cfg`：和 Team 定的对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是
+/// 什么样子（和正在用的不一样时才写）、
 /// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）、`real`：`hw` 是这台电脑自己的真实硬件（过验证，4.1.6 起）、`chrome`：没启用独立浏览器，用的是电脑上的
 /// Google Chrome（`hw` 写它的名字：不认 `chrome` 的手机照样说得出来）、`pick`：能指定机型和系统，现在的是 `{m?, os?, team?}`（机型的编号、macOS 的
 /// 版本；用这台 Mac 的真实硬件的 `m` 是 `host`、`os` 是这台的；`team`：改了全组的设备都换；能选的在外面那一层的 `browser_macs`）、`ker`：浏览器内核 `{v, auto, new?}`（版本、跟不跟着自动更新；停在旧版时
@@ -2028,6 +2029,8 @@ fn browser_of(a: &Dict) -> Option<Dict> {
     }
     if let Some(c) = b.dict("config") {
         let state = text(&c, "state", 16);
+        // 用电脑自己的真实硬件（过验证，4.1.6 起）：不写它的芯片和系统，网站看到的就是那台电脑
+        let real = |k: &str| c.dict(k).is_some_and(|h| flag(&h, "host"));
         let hardware = |k: &str| {
             let h = c.dict(k)?;
             let mut parts: Vec<String> = ["model", "chip"].iter().map(|p| text(&h, p, 48)).filter(|s| !s.is_empty()).collect();
@@ -2039,18 +2042,18 @@ fn browser_of(a: &Dict) -> Option<Dict> {
         };
         // 还没打开过的：第一次打开时是 Team 定的那个样子
         let shown = if state == "first" { "theirs" } else { "now" };
-        if let Some(hw) = hardware(shown) {
-            out.set("hw", hw);
-        }
-        // 网站看到的是这台电脑自己的真实硬件（过验证，4.1.6 起）
-        if c.dict(shown).is_some_and(|h| flag(&h, "host")) {
+        if real(shown) {
+            out.set("hw", crate::cmd::browser::config::HOST_TITLE);
             out.set("real", true);
+        } else if let Some(hw) = hardware(shown) {
+            out.set("hw", hw);
         }
         if !state.is_empty() && state != "none" {
             if let Some(rev) = number(&c, "rev") {
                 out.set("rev", rev.floor() as i64);
             }
-            if let Some(hw) = hardware("theirs").filter(|_| state != "first") {
+            let theirs = if real("theirs") { Some("每台电脑用自己的真实硬件".to_string()) } else { hardware("theirs") };
+            if let Some(hw) = theirs.filter(|_| state != "first") {
                 out.set("hwt", hw);
             }
             out.set("cfg", state);
@@ -3266,8 +3269,17 @@ mod tests {
         assert!(empty.get("id").is_none() && empty.get("used").is_none() && empty.get("from").is_none(), "没有的不写");
         assert_eq!(
             cfg(&empty),
-            [some("slot"), some("Mac mini · Apple M4"), some("first"), None],
-            "第一次打开时是 Team 定的那个样子"
+            [some("slot"), some("真实硬件（过验证）"), some("first"), None],
+            "第一次打开时是 Team 定的那个样子；用真实硬件的不写芯片和系统"
+        );
+        let host = || dict! { "model" => "真实硬件", "chip" => "Apple M4", "cores" => 10, "os" => "26.7.4", "host" => true };
+        let both = acct(V::None, V::None);
+        both.set("can", dict! { "browser" => true });
+        both.set("browser", dict! { "config" => dict! { "state" => "pending", "rev" => 2, "now" => host(), "theirs" => host() } });
+        assert_eq!(
+            browser_of(&both).map(|b| cfg(&b)),
+            Some([None, some("真实硬件（过验证）"), some("pending"), some("每台电脑用自己的真实硬件")]),
+            "Team 定的也是它：每台用自己的，不说这台的"
         );
         assert_eq!((empty.get("keep").and_then(|v| v.as_int()), empty.list("backups").map(|l| l.len())), (Some(5), Some(0)));
         assert!(empty.at("real").truthy() && text.get("real").is_none(), "网站看到的是电脑自己的真实硬件的才写 real");

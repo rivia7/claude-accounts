@@ -465,15 +465,11 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str, refit: bool) -> R<Prep
             // 网站见过原来那样的（浏览器开过）、看到的变了才说：改用了真实硬件，换了一款 Mac（原来的不在能选的里了），或者只是内存、硬盘
             let model = |x: &Dict| x.str("hardware_tier_id").map(|s| s.to_string());
             let seen = |x: &Dict| ["device_memory", "storage_quota_gb"].map(|k| x.get(k).and_then(|v| v.as_int()));
-            if let Some(h) = identity::host_of(&fitted) {
+            if identity::host_of(&fitted).is_some() {
                 // 用着真实硬件的：留着的那一款机型换了网站也看不到
                 if was_used && !identity::is_host(&fp) {
                     use super::browser::config::{models, Hardware};
-                    err!(
-                        "这个账号的浏览器改用这台 Mac 的真实硬件（过验证）：{}，原来是 {}",
-                        Hardware::host(&h).line(),
-                        Hardware::as_is(&fp, &models()).line()
-                    );
+                    err!("这个账号的浏览器改用这台 Mac 的真实硬件（过验证），原来是 {}", Hardware::as_is(&fp, &models()).line());
                 }
             } else if was_used && model(&fp) != model(&fitted) {
                 use super::browser::config::{models, Hardware};

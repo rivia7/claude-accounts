@@ -713,8 +713,7 @@ internal fun browserChecks(macc: String) {
             ownKept = true,
         ) && row(mapOf("rev" to 0L, "own" to "yes", "need" to 3L, "hw" to "", "chrome" to 1L, "real" to 1L))?.browser == AccountBrowser() &&
             row(mapOf("chrome" to true, "hw" to "Google Chrome"))?.browser == AccountBrowser(chrome = true, hardware = "Google Chrome") &&
-            row(mapOf("hw" to "真实硬件 · Apple M4 · 10 核 · macOS 26.7.4", "real" to true))?.browser ==
-            AccountBrowser(hardware = "真实硬件 · Apple M4 · 10 核 · macOS 26.7.4", real = true),
+            row(mapOf("hw" to "真实硬件（过验证）", "real" to true))?.browser == AccountBrowser(hardware = "真实硬件（过验证）", real = true),
         "账号的 browser：还差哪一步、网站看到的是什么样的电脑（是不是那台电脑的真实硬件）、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）",
     )
     val stays = mapOf(

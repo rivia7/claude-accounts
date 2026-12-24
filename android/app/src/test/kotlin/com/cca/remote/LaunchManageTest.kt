@@ -48,6 +48,7 @@ import com.cca.remote.ui.UsageSection
 import com.cca.remote.ui.aliasTeamOption
 import com.cca.remote.ui.aliasTeamsMessage
 import com.cca.remote.ui.browserBackedUp
+import com.cca.remote.ui.browserComputer
 import com.cca.remote.ui.browserComputerNote
 import com.cca.remote.ui.browserKernelNow
 import com.cca.remote.ui.browserPickNote
@@ -949,21 +950,22 @@ class LaunchManageTest {
             fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
             fun browser() = acct("个人").browser ?: throw AssertionError("「个人」没有浏览器资料")
             val id = acct("个人").id
-            // 自己原来的那一份用的是那台电脑的真实硬件（过验证，cca 4.1.6 起的默认）
-            val own = "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4"
+            // 自己原来的那一份用的是那台电脑的真实硬件（过验证，cca 4.1.6 起的默认）：不写芯片和系统
+            val own = "真实硬件（过验证）"
             val team = "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3"
             assertEquals(listOf("differs", own, team, true), listOf(browser().config, browser().hardware, browser().teamHardware, browser().real))
-            assertEquals("过验证：用这台电脑自己的真实硬件，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
-            assertEquals(
-                "过验证：用这台电脑自己的真实硬件（和「示例 Team」定的一致）",
-                Texts.browserComputerNote(browser().copy(config = "synced", teamHardware = null), acct("个人").team),
-            )
+            assertEquals("旧版 cca 放上来的带着芯片和系统：也不写", own, Texts.browserComputer(browser().copy(hardware = "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4")))
+            assertEquals("网站看到的就是这台电脑，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
+            val same = browser().copy(config = "synced", teamHardware = null)
+            assertEquals("网站看到的就是这台电脑，和「示例 Team」定的一致", Texts.browserComputerNote(same, acct("个人").team))
+            assertEquals("第一次打开时用这台电脑自己的硬件（「示例 Team」定的）", Texts.browserComputerNote(same.copy(config = "first"), acct("个人").team))
+            assertEquals("网站看到的就是这台电脑，和它上面的 Chrome 一样", Texts.browserComputerNote(same.copy(config = null), null))
             model.manage(ManageOp.BrowserConfig(id, team = true, granted = false), p)
             val ask = waitFor("电脑问的那一句") { model.state.value.manageAsk }
             assertEquals(ManageOp.BrowserConfig(id, team = true, granted = true), ask.op)
             assertEquals("更换 个人 的浏览器配置", ask.title)
             assertEquals("让 个人 的浏览器改用「示例 Team」定的配置吗？", ask.question)
-            assertTrue(ask.detail, ask.detail.startsWith("从 " + own + " 换成 " + team + "。"))
+            assertTrue(ask.detail, ask.detail.startsWith("从 真实硬件 换成 " + team + "。"))
             assertEquals("更换", ask.confirm)
             assertFalse("以后能换回来：不是红的", ask.destructive)
             model.answer(ask, yes = true)
@@ -1022,7 +1024,7 @@ class LaunchManageTest {
             assertEquals(listOf("synced", "MacBook Pro (14-inch, 2024) · Apple M4 · macOS 27.3.0", 3), listOf(browser("工作").config, browser("工作").hardware, browser("工作").revision))
             // 只改这台电脑的：「个人」用的是那台电脑的真实硬件（过验证），换成一款机型网站会当成换了一台电脑
             val own = acct("个人").id
-            val real = "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4"
+            val real = "真实硬件（过验证）"
             assertEquals(
                 listOf(HostMacs.HOST_ID, "26.7.4", true, real),
                 listOf(browser("个人").pick?.model, browser("个人").pick?.os, browser("个人").real, browser("个人").hardware),
@@ -1038,7 +1040,7 @@ class LaunchManageTest {
             model.manage(ManageOp.BrowserPick(own, "apple-m4-pro-mbp14", "27.0.0", granted = false), p)
             val mine = waitFor("再问一次") { model.state.value.manageAsk?.takeIf { it.question != ask.question } }
             assertEquals("把 个人 的浏览器换成 " + pro + " · macOS 27.0.0 吗？", mine.question)
-            assertTrue(mine.detail, mine.detail.startsWith("现在是 " + real + "。网站会当成换了一台电脑") && mine.detail.endsWith("只改这台 Mac"))
+            assertTrue(mine.detail, mine.detail.startsWith("现在是 真实硬件。网站会当成换了一台电脑") && mine.detail.endsWith("只改这台 Mac"))
             model.answer(mine, yes = true)
             val moved = waitFor("也换好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != done.text } }
             runBlocking(main) { model.fetch() }
@@ -1057,7 +1059,7 @@ class LaunchManageTest {
             // 换回真实硬件：不带系统（系统就是那台电脑自己的）
             model.manage(ManageOp.BrowserPick(own, HostMacs.HOST_ID, "", granted = false), p)
             val back = waitFor("换回去也先问") { model.state.value.manageAsk?.takeIf { it.question != osOnly.question } }
-            assertEquals("把 个人 的浏览器换成 " + real + " 吗？", back.question)
+            assertEquals("把 个人 的浏览器换成 真实硬件 吗？", back.question)
             model.answer(back, yes = true)
             waitFor("换回来了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != osDone.text } }
             runBlocking(main) { model.fetch() }

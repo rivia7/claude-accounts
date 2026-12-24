@@ -442,9 +442,10 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     // 和真的 cca 一样：先问（从什么样的电脑换成什么样的），同意了才换；Team 没定过、没留着自己原来的回 browser_config_none
                     val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
                     val b = x.browser ?: return ManageResult.Refused("unsupported", "")
-                    val was = b.hardware
+                    // 句子里的真实硬件只写这四个字（cca 的 Hardware::line）
+                    val was = if (b.real) DemoAccounts.HOST_SAID else b.hardware
                     if (was == null || !(if (op.team) b.config == "differs" else b.ownKept)) return ManageResult.Refused("browser_config_none", "")
-                    val dst = if (op.team) b.teamHardware ?: "" else DemoAccounts.OWN_HARDWARE
+                    val dst = if (op.team) b.teamHardware ?: "" else DemoAccounts.HOST_SAID
                     val what = if (op.team) "「" + (x.team ?: "示例 Team") + "」定的配置" else "这台 Mac 自己原来的配置"
                     if (!op.granted) {
                         return ManageResult.Consent(
@@ -477,7 +478,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     }
                     val name = { id: String?, os: String? ->
                         if (id == HostMacs.HOST_ID) {
-                            macs.host?.let { "真实硬件 · " + it } ?: b.hardware ?: ""
+                            DemoAccounts.HOST_SAID
                         } else {
                             macs.models.firstOrNull { it.id == id }?.let { it.name + (os?.let { v -> " · macOS " + v } ?: "") } ?: b.hardware ?: ""
                         }
@@ -494,8 +495,10 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         )
                     }
                     tweaks.browserPicks[op.account] = op.model to op.os
+                    // Team 定的真实硬件是每台 Mac 用自己的
+                    val said = if (host && pick.team) dst + "（过验证：每台 Mac 用自己的）" else dst
                     return ManageResult.Done(
-                        x.name + (if (pick.team) " 的浏览器定成了 " + dst + "，下次打开时换上" else " 的浏览器换成了 " + dst + "，下次打开时生效"),
+                        x.name + (if (pick.team) " 的浏览器定成了 " + said + "，下次打开时换上" else " 的浏览器换成了 " + said + "，下次打开时生效"),
                     )
                 }
                 is ManageOp.BrowserKernel -> {

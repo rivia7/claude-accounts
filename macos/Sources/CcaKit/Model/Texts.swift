@@ -1179,17 +1179,22 @@ enum Texts {
         }
     }
 
-    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.6.1」；真实硬件写明「本机真实硬件 · …」；机型、芯片都认不出时是 nil
+    /// 用真实硬件的只写这几个字：网站看到的就是这台 Mac，不用再写它的芯片和系统（要和别的机型比的「机型和系统…」里才写，cca 给的那一行）
+    static let browserHost = "真实硬件（过验证）"
+
+    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.6.1」；真实硬件是 `browserHost`；机型、芯片都认不出时是 nil
     static func browserHardware(_ h: BrowserHardware?) -> String? {
         guard let h, h.model != nil || h.chip != nil else { return nil }
-        let model = h.host ? "本机真实硬件" : h.model
-        return [model, h.chip, h.os.map { "macOS \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        if h.host { return browserHost }
+        return [h.model, h.chip, h.os.map { "macOS \($0)" }].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// 账号页那一行的标题：网站看到的电脑；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
+    /// 账号页那一行的标题：网站看到的电脑；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片。还没打开过的说什么时候定，Team 定了用真实硬件的直接写它
     static func browserComputer(_ b: BrowserProfile?) -> String {
         if b?.usesChrome == true { return "Google Chrome" }
-        return browserHardware(b?.config?.now) ?? b?.chip ?? "第一次打开时定下来"
+        let c = b?.config
+        if c?.state == .first, c?.theirs?.host == true { return browserHost }
+        return browserHardware(c?.now) ?? b?.chip ?? "第一次打开时定下来"
     }
 
     /// 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样
@@ -1197,22 +1202,21 @@ enum Texts {
         if b?.usesChrome == true { return "用这个账号自己的资料和出口打开" }
         let c = b?.config
         let team = c?.team.map { "「\($0)」" } ?? "Team "
-        let nowHost = c?.now?.host == true
+        let host = c?.now?.host == true
+        let seen = host ? "网站看到的就是这台 Mac" : "网站看到的电脑"
         let theirs = c?.theirs?.host == true ? "每台 Mac 用自己的真实硬件" : browserHardware(c?.theirs)
         switch c?.state {
         case .synced?:
-            return nowHost ? "过验证：用这台 Mac 自己的真实硬件（和\(team)定的一致）" : "网站看到的电脑，和\(team)定的一致"
+            return "\(seen)，和\(team)定的一致"
         case .pending?:
             return "\(team)换了新的一版\(theirs.map { "（\($0)）" } ?? "")，下次打开时换上"
         case .differs?:
-            return (nowHost ? "过验证：用这台 Mac 自己的真实硬件" : "网站看到的电脑") + "，和\(team)定的不一样\(theirs.map { "（\($0)）" } ?? "")"
+            return "\(seen)，和\(team)定的不一样\(theirs.map { "（\($0)）" } ?? "")"
         case .first?:
-            if c?.theirs?.host == true {
-                return browserHardware(c?.theirs).map { "过验证：第一次打开时用\($0)（\(team)定的）" } ?? "过验证：每台 Mac 用自己的真实硬件（\(team)定的）"
-            }
+            if c?.theirs?.host == true { return "第一次打开时用这台 Mac 自己的硬件（\(team)定的）" }
             return theirs.map { "用\(team)定的：\($0)" } ?? "用\(team)定的那一份"
         default:
-            return nowHost ? "过验证：网站看到的是这台 Mac 的真实硬件，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
+            return host ? "\(seen)，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
         }
     }
 
@@ -1221,14 +1225,14 @@ enum Texts {
         gb >= 1024 && gb % 1024 == 0 ? "\(gb / 1024) TB" : "\(gb) GB"
     }
 
-    /// 那一行的悬停提示：几核、屏幕这些细节，这份资料的编号、在哪建的、从哪导入的
+    /// 那一行的悬停提示：几核、屏幕这些细节（用真实硬件的就是这台 Mac，不写），这份资料的编号、在哪建的、从哪导入的
     static func browserDetail(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
         guard let b, let id = b.id else { return "还没打开过这个账号的浏览器" }
         var lines: [String] = []
-        if let h = b.config?.now {
+        if let h = b.config?.now, !h.host {
             let spec = [h.cores.map { "\($0) 核" }, h.gpuCores.map { "\($0) 核 GPU" }, h.memoryGB.map { "内存 \($0) GB" }, h.storageGB.map { "硬盘 " + diskText($0) },
                         h.screen.map { "屏幕 \($0)" }, h.os.map { "macOS \($0)" }].compactMap { $0 }
-            if !spec.isEmpty { lines.append((h.host ? "这台 Mac：" : "") + spec.joined(separator: "，")) }
+            if !spec.isEmpty { lines.append(spec.joined(separator: "，")) }
         }
         var made = "资料编号 " + String(id.prefix(8))
         if let at = b.createdEpoch {

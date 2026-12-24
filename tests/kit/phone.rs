@@ -1681,7 +1681,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
     assert_eq!(
         r.out.trim(),
-        "consent browser_config\t指定 alice(alice) 的浏览器\t把 alice(alice) 的浏览器换成 真实硬件 · Apple M4 · 10 核 · macOS 26.7.4 吗？\t\
+        "consent browser_config\t指定 alice(alice) 的浏览器\t把 alice(alice) 的浏览器换成 真实硬件 吗？\t\
          现在是 MacBook Air (13-inch, 2025) · Apple M4 · 10 核 · 8 核 GPU · macOS 15.8.4。网站会当成换了一台电脑，可能要重新验证登录；Cookie、书签这些不动。\
          改的是「书房组」给它定的那一份：拿到这个账号的每台 Mac 下次打开它时都换上"
     );
@@ -1689,7 +1689,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "host", "--granted"]);
     assert_eq!(
         (r.code, r.out.trim()),
-        (0, "done alice(alice) 的浏览器定成了 真实硬件 · Apple M4 · 10 核 · macOS 26.7.4，下次打开时换上"),
+        (0, "done alice(alice) 的浏览器定成了 真实硬件（过验证：每台 Mac 用自己的），下次打开时换上"),
         "{}",
         r.err
     );

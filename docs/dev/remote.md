@@ -871,8 +871,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     （手机照它灰掉「在电脑上备份」），`keep` 是每个账号留几份；`backups` 最新的在前（最多 `BROWSER_BACKUPS`，8 个），每份 `{id, at, size, auto?}`：`id` 是备份的编号（`20261216-101500`，
     同一秒里再来是 `-2`……），`at` 是时间、`size` 是字节数，`auto` 是自动备份的原因（`restore`、`import`、`pull`、`migrate`）；`cloud` 是上次存到 Team 云端的时间、`chip` 是固定的芯片。
     新加的（4.1.0）：`need`（还差哪一步才打得开：`kernel`、`slot`，都好了不写；4.1.0-beta.4 的电脑还有 `service`；browser.md「安装引导」）、`chrome`（只在是 true 时有：没启用独立浏览器，用的是那台电脑上的 Google Chrome，`hw` 是「Google Chrome」，没有 `cfg` 那几项；browser.md「用哪个浏览器」）、
-    `hw`（网站看到的是什么样的电脑：「机型 · 芯片 · macOS 的版本」，4.1.0 的电脑不写版本；`cfg` 是 `first` 时就是 Team 定的那一份）、`real`（4.1.6 起，只在是 true 时有：`hw` 说的是那台电脑自己的真实硬件，过验证；browser.md「真实硬件」）、
-    `cfg`（和 Team 定的对得怎样：`synced`、`first`、`pending`、`differs`，Team 没定不写；browser.md「配置的同步」）、`rev`（Team 定到第几版）、`hwt`（Team 定的是什么样的，`first` 时不写）、`own`（只在是 true 时有：
+    `hw`（网站看到的是什么样的电脑：「机型 · 芯片 · macOS 的版本」，4.1.0 的电脑不写版本；`cfg` 是 `first` 时就是 Team 定的那一份）、`real`（4.1.6 起，只在是 true 时有：用的是那台电脑自己的真实硬件，`hw` 是「真实硬件（过验证）」，4.1.15 及以前的电脑带着芯片和系统，手机不写；browser.md「真实硬件」）、
+    `cfg`（和 Team 定的对得怎样：`synced`、`first`、`pending`、`differs`，Team 没定不写；browser.md「配置的同步」）、`rev`（Team 定到第几版）、`hwt`（Team 定的是什么样的，`first` 时不写；定了用真实硬件的是「每台电脑用自己的真实硬件」）、`own`（只在是 true 时有：
     电脑自己原来的还留着，能换回来）、`pick`（`{m?, os?, team?}`：能给它指定机型和系统，现在是哪一款（用真实硬件的是 `host`）、哪一版；`team` 只在是 true 时有：改的是 Team 给它定的那一份；能选什么在外层的 `browser_macs`；browser.md「指定机型和系统」）、
     `ker`（`{v, auto, new?}`：下次打开用哪一版 CCA-Chromium、跟不跟着自动更新，`new` 是停在旧版的、电脑上已经有的更新的那一版；browser.md「内核的自动更新」）、
     `sync`（4.1.1 起，`{on, why?}`：在这台电脑上和云端自动同步没有，存得了云端的才有；`why` 是上次为什么没存上，去掉了邮箱、地址；browser.md「自动同步」）、`owner`（4.1.2 起，只在是 false 时有：别人建的 Team 给的，那台电脑只和云端同步，「全部备份」不算它；browser.md「备份和同步分开」）。`pick`、`ker`、`sync` 用 Google Chrome 的没有。

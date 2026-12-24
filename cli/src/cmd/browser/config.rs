@@ -236,6 +236,9 @@ pub struct Hardware {
 /// 用真实硬件时机型那一栏写的
 pub const HOST_MODEL: &str = "真实硬件";
 
+/// 用真实硬件的单独写成一行时（账号页、`cca browser list`、手机上）：不写芯片和系统，网站看到的就是打开它的那台 Mac
+pub const HOST_TITLE: &str = "真实硬件（过验证）";
+
 /// 硬盘给人看：`512 GB`、`1 TB`
 pub fn disk_text(gb: i64) -> String {
     if gb >= 1024 && gb % 1024 == 0 {
@@ -292,9 +295,27 @@ impl Hardware {
         }
     }
 
-    /// `MacBook Pro (14-inch, 2024) · Apple M4 Pro · 12 核 · 16 核 GPU · macOS 26.7.4`
+    /// `MacBook Pro (14-inch, 2024) · Apple M4 Pro · 12 核 · 16 核 GPU · macOS 26.7.4`。用真实硬件的只写「真实硬件」：网站看到的就是这台 Mac，
+    /// 不用再说它是什么芯片、哪一版系统，说了反而像是定死了一台；要和别的机型比、要排查的地方用 [`Hardware::specs`]
     pub fn line(&self) -> String {
-        let mut parts: Vec<String> = [&self.model, &self.chip].into_iter().filter(|s| !s.is_empty()).cloned().collect();
+        if self.host {
+            return HOST_MODEL.to_string();
+        }
+        [self.model.clone(), self.specs()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// 单独写成一行的：用真实硬件的写明过验证，别的同 [`Hardware::line`]
+    pub fn title(&self) -> String {
+        if self.host {
+            HOST_TITLE.to_string()
+        } else {
+            self.line()
+        }
+    }
+
+    /// 芯片、核数、系统：`Apple M4 Pro · 14 核 · macOS 26.7.4`
+    pub fn specs(&self) -> String {
+        let mut parts: Vec<String> = Some(self.chip.clone()).filter(|s| !s.is_empty()).into_iter().collect();
         if self.cores > 0 {
             parts.push(format!("{} 核", self.cores));
         }
@@ -305,15 +326,6 @@ impl Hardware {
             parts.push(format!("macOS {}", self.os));
         }
         parts.join(" · ")
-    }
-
-    /// 在这台 Mac 上展示的一行：用真实硬件的写明「本机真实硬件 · …」，避免误以为是从别的机器同步来的机型
-    pub fn local_line(&self) -> String {
-        if self.host {
-            format!("本机{}", self.line())
-        } else {
-            self.line()
-        }
     }
 
     fn doc(&self) -> V {
@@ -614,32 +626,33 @@ fn who(c: &TeamConfig) -> String {
     format!("第 {} 版，{by}{} 定的", c.rev, day(c.at))
 }
 
-/// 终端里说配置的几行（`cca browser [账号]`、`cca browser config [账号]` 共用）。full：连屏幕、系统也说
+/// `cca browser config [账号]` 在硬件那一行下面接着说的：屏幕、内存、硬盘。用真实硬件的连这台 Mac 的芯片、系统（别处都不写）
+fn details(h: &Hardware) -> Vec<String> {
+    let parts = [
+        Some(h).filter(|h| h.host).map(|h| format!("这台 Mac：{}", h.specs())),
+        Some(h.screen.clone()).filter(|s| !s.is_empty()).map(|s| format!("屏幕 {s}")),
+        Some(h.memory_gb).filter(|n| *n > 0).map(|n| format!("内存 {n} GB")),
+        Some(h.storage_gb).filter(|n| *n > 0).map(|n| format!("硬盘 {}", disk_text(n))),
+    ];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    let mut out: Vec<String> = Some(parts.join("，")).filter(|s| !s.is_empty()).into_iter().collect();
+    if h.host {
+        out.push("网站看到的和这台 Mac 上的 Chrome 一样；在别的 Mac 上是那一台自己的".into());
+    }
+    out.into_iter().map(|l| format!("            {l}")).collect()
+}
+
+/// 终端里说配置的几行（`cca browser [账号]`、`cca browser config [账号]` 共用）。full：连屏幕、内存这些细节也说
 pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &str, cmd: &str, full: bool) -> Vec<String> {
     let models = models();
     let state = state_of(rec, used(acc), team);
     let mut out = Vec::new();
     let shown = crate::py::text::sh_quote(name);
-    let mut now_host = false;
-    if let Some(fp) = rec.and_then(|r| r.dict("fingerprint")).filter(|fp| seed_of(fp).is_some()) {
-        let h = Hardware::of(&fp, &models);
-        now_host = h.host;
-        if state != State::First {
-            out.push(format!("  硬件配置  {}", h.local_line()));
-            if full {
-                let parts = [
-                    Some(h.screen.clone()).filter(|s| !s.is_empty()).map(|s| format!("屏幕 {s}")),
-                    Some(h.memory_gb).filter(|n| *n > 0).map(|n| format!("内存 {n} GB")),
-                    Some(h.storage_gb).filter(|n| *n > 0).map(|n| format!("硬盘 {}", disk_text(n))),
-                ];
-                let parts: Vec<String> = parts.into_iter().flatten().collect();
-                if !parts.is_empty() {
-                    out.push(format!("            {}", parts.join("，")));
-                }
-                if h.host {
-                    out.push("            过验证：网站看到的和这台 Mac 上的 Chrome 一样；在别的 Mac 上是那一台自己的".into());
-                }
-            }
+    let now = rec.and_then(|r| r.dict("fingerprint")).filter(|fp| seed_of(fp).is_some());
+    if let Some(h) = now.filter(|_| state != State::First).map(|fp| Hardware::of(&fp, &models)) {
+        out.push(format!("  硬件配置  {}", h.title()));
+        if full {
+            out.extend(details(&h));
         }
     }
     let Some(c) = team else {
@@ -652,17 +665,17 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
     let theirs = if theirs_hw.host { "每台 Mac 用自己的真实硬件".to_string() } else { theirs_hw.line() };
     out.push(match state {
         State::None => return out,
-        State::Synced if now_host => {
-            format!("  配置来源  过验证：用这台 Mac 自己的真实硬件（和「{}」一致，{}）", c.team, who(c))
-        }
         State::Synced => format!("  配置来源  和「{}」一致（{}）", c.team, who(c)),
         State::First if theirs_hw.host => {
-            format!("  硬件配置  第一次打开时用{}（「{}」定的，{}）", theirs_hw.local_line(), c.team, who(c))
+            format!("  硬件配置  {}：第一次打开时用这台 Mac 自己的（「{}」定的，{}）", theirs_hw.title(), c.team, who(c))
         }
         State::First => format!("  硬件配置  第一次打开时用「{}」定的：{theirs}（{}）", c.team, who(c)),
         State::Pending => format!("  配置来源  「{}」换了新的一版，下次打开时换上：{theirs}（{}）", c.team, who(c)),
         State::Differs => format!("  配置来源  这台 Mac 自己的；「{}」定的是 {theirs}（{}）", c.team, who(c)),
     });
+    if full && state == State::First && theirs_hw.host {
+        out.extend(details(&theirs_hw));
+    }
     if state == State::Differs {
         out.push(format!(
             "            换成 Team 的：{cmd} browser config team {shown}（网站会当成换了一台电脑，可能要重新验证登录）"
@@ -822,9 +835,10 @@ fn tier_line(d: &Dict, models: &Dict) -> String {
     .line()
 }
 
-/// 这台 Mac 的真实硬件给人看的一行，不带机型那一栏：`Apple M4 Pro · 14 核 · macOS 26.7.4`。读不出来的是 None（不给选）
+/// 选机型时真实硬件那一项说明的这台 Mac（要和别的机型比，只有这里和 `cca browser config 账号` 写出来）：`Apple M4 Pro · 14 核 · macOS 26.7.4`。
+/// 读不出来的是 None（不给选）
 pub fn host_line() -> Option<String> {
-    super::host::host().map(|h| Hardware { model: String::new(), ..Hardware::host(&h) }.line())
+    super::host::host().map(|h| Hardware::host(&h).specs())
 }
 
 /// 在一份配置上换机型、换系统（None 的不换）：种子、存储这些别的不动。tier 是 `host` 的换成真实硬件（系统就是每台 Mac 自己的：不能另外指定）；
@@ -1219,8 +1233,8 @@ mod tests {
             let fp = fresh(None, None).expect("抽得出");
             assert!(identity::is_host(&fp) && !identity::is_host(&fresh(Some(ANY), None).expect("抽得出")));
             let h = Hardware::of(&fp, &models());
-            assert_eq!(h.line(), "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4");
-            assert_eq!(h.local_line(), "本机真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4");
+            assert_eq!((h.line().as_str(), h.title().as_str()), ("真实硬件", "真实硬件（过验证）"), "不写这台 Mac 的芯片和系统");
+            assert_eq!(host_line().as_deref(), Some("Apple M4 Pro · 14 核 · macOS 26.7.4"), "选机型时写出来，好和别的比");
             assert_eq!((h.memory_gb, h.storage_gb, h.host, h.screen.as_str()), (24, 1024, true, ""), "硬盘照卖的那一档说");
             let brief = team(&fp, 1).brief(&models()).as_dict().expect("摘要是字典");
             assert!(

@@ -1981,8 +1981,10 @@ fn show_status(t: &Team, view: Option<&TeamBrowserView>, paint: Paint) {
     for (tool, email) in &used {
         let label = tools().iter().find(|x| x.name == *tool).map_or("", |x| x.label);
         let conf = view.and_then(|v| crate::cmd::browser::config::TeamConfig::of(v, tool, email));
-        let hw = conf.map_or(String::new(), |c| {
-            format!("  {}（配置第 {} 版）", crate::cmd::browser::config::Hardware::of(&c.fp, &models).line(), c.rev)
+        // 用真实硬件的（过验证）每台 Mac 是它自己的：不说这台的
+        let hw = conf.map_or(String::new(), |c| match crate::cmd::browser::config::Hardware::of(&c.fp, &models) {
+            h if h.host => format!("  {}（每台 Mac 用自己的，配置第 {} 版）", h.line(), c.rev),
+            h => format!("  {}（配置第 {} 版）", h.line(), c.rev),
         });
         let pad = " ".repeat(wide.saturating_sub(width(email)));
         out!("{}", format!("  {label:<8} {email}{pad}{hw}").trim_end());

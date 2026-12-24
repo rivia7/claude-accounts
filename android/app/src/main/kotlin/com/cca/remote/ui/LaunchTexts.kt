@@ -353,22 +353,23 @@ val Texts.browserNeedNote: String
     get() = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
 
 /**
- * 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；没启用独立浏览器的是
- * 「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
+ * 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；用电脑自己的真实硬件的
+ * 只写「真实硬件（过验证）」，不写芯片和系统（旧版 cca 放上来的带着）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
  */
-fun Texts.browserComputer(b: AccountBrowser): String = b.hardware ?: b.chip ?: "第一次打开时定下来"
+fun Texts.browserComputer(b: AccountBrowser): String = if (b.real) browserPickHost else b.hardware ?: b.chip ?: "第一次打开时定下来"
 
 /** 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样（Mac 的 browserComputerNote）；team：这个账号是哪个 Team 给的 */
 fun Texts.browserComputerNote(b: AccountBrowser, team: String?): String {
     if (b.chrome) return "用这个账号自己的资料和出口打开"
     val who = team?.let { "「" + it + "」" } ?: "Team "
+    val seen = if (b.real) "网站看到的就是这台电脑" else "网站看到的电脑"
     val theirs = b.teamHardware?.let { "（" + it + "）" } ?: ""
     return when (b.config) {
-        "synced" -> if (b.real) "过验证：用这台电脑自己的真实硬件（和" + who + "定的一致）" else "网站看到的电脑，和" + who + "定的一致"
+        "synced" -> seen + "，和" + who + "定的一致"
         "pending" -> who + "换了新的一版" + theirs + "，下次打开时换上"
-        "differs" -> (if (b.real) "过验证：用这台电脑自己的真实硬件" else "网站看到的电脑") + "，和" + who + "定的不一样" + theirs
-        "first" -> if (b.real) "过验证：第一次打开时用这台电脑自己的真实硬件（" + who + "定的）" else who + "定的，第一次打开时用这一份"
-        else -> if (b.real) "过验证：网站看到的是电脑自己的真实硬件，和它上面的 Chrome 一样" else "网站看到的电脑：定下来以后一直是这一台"
+        "differs" -> seen + "，和" + who + "定的不一样" + theirs
+        "first" -> if (b.real) "第一次打开时用这台电脑自己的硬件（" + who + "定的）" else who + "定的，第一次打开时用这一份"
+        else -> if (b.real) seen + "，和它上面的 Chrome 一样" else "网站看到的电脑：定下来以后一直是这一台"
     }
 }
 

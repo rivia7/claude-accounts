@@ -184,12 +184,13 @@ object DemoAccounts {
     private fun plan(now: Double): Map<String, Any?> =
         mapOf("id" to "pro", "label" to "Pro", "tier" to "standard", "used" to 2, "max" to 20, "exp" to roundAway(now + 323 * 86400))
 
-    /** 电脑自己的真实硬件（过验证：status.rs 放上来的 browser_macs 的 host，和它的 macOS）；自己原来的那一份用的就是它 */
+    /** 电脑自己的真实硬件（过验证：status.rs 放上来的 browser_macs 的 host，和它的 macOS）：选机型的那一页才写 */
     const val HOST_LINE = "Apple M4 Pro · 14 核 · macOS 26.7.4"
     const val HOST_OS = "26.7.4"
 
-    /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）：真实硬件 */
-    const val OWN_HARDWARE = "真实硬件 · " + HOST_LINE
+    /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）：真实硬件，不写芯片和系统；HOST_SAID 是 cca 在句子里的写法 */
+    const val OWN_HARDWARE = "真实硬件（过验证）"
+    const val HOST_SAID = "真实硬件"
 
     /** 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样 */
     fun switched(old: Map<String, Any?>, team: Boolean): Map<String, Any?> {
@@ -213,7 +214,7 @@ object DemoAccounts {
             } else {
                 macs.firstOrNull { it.second.startsWith(parts.take(2).joinToString(" · ") + " · ") }?.first
             }
-            val v = parts.last().takeIf { it.startsWith("macOS ") }?.removePrefix("macOS ")
+            val v = if (m == HostMacs.HOST_ID) HOST_OS else parts.last().takeIf { it.startsWith("macOS ") }?.removePrefix("macOS ")
             b["pick"] = p + listOfNotNull(m?.let { "m" to it }, v?.let { "os" to it })
         }
         if (b["hw"] == OWN_HARDWARE) b["real"] = true else b.remove("real")

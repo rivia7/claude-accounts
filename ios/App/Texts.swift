@@ -958,21 +958,22 @@ enum Texts {
 
     static let browserNeedNote = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
 
-    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，
-    /// 还没打开过的说什么时候定
-    static func browserComputer(_ b: AccountBrowser) -> String { b.hardware ?? b.chip ?? "第一次打开时定下来" }
+    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；用电脑自己的真实硬件的只写「真实硬件（过验证）」，
+    /// 不写芯片和系统（旧版 cca 放上来的带着）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
+    static func browserComputer(_ b: AccountBrowser) -> String { b.real ? browserPickHost : b.hardware ?? b.chip ?? "第一次打开时定下来" }
 
     /// 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样（Mac 的 browserComputerNote）；team：这个账号是哪个 Team 给的
     static func browserComputerNote(_ b: AccountBrowser, team: String?) -> String {
         if b.chrome { return "用这个账号自己的资料和出口打开" }
         let who = team.map { "「\($0)」" } ?? "Team "
+        let seen = b.real ? "网站看到的就是这台电脑" : "网站看到的电脑"
         let theirs = b.teamHardware.map { "（\($0)）" } ?? ""
         switch b.config {
-        case "synced": return b.real ? "过验证：用这台电脑自己的真实硬件（和\(who)定的一致）" : "网站看到的电脑，和\(who)定的一致"
+        case "synced": return "\(seen)，和\(who)定的一致"
         case "pending": return "\(who)换了新的一版\(theirs)，下次打开时换上"
-        case "differs": return (b.real ? "过验证：用这台电脑自己的真实硬件" : "网站看到的电脑") + "，和\(who)定的不一样\(theirs)"
-        case "first": return b.real ? "过验证：第一次打开时用这台电脑自己的真实硬件（\(who)定的）" : "\(who)定的，第一次打开时用这一份"
-        default: return b.real ? "过验证：网站看到的是电脑自己的真实硬件，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
+        case "differs": return "\(seen)，和\(who)定的不一样\(theirs)"
+        case "first": return b.real ? "第一次打开时用这台电脑自己的硬件（\(who)定的）" : "\(who)定的，第一次打开时用这一份"
+        default: return b.real ? "\(seen)，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
         }
     }
 
