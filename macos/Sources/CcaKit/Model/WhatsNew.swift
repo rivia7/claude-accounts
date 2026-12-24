@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.18", title: "Team 配置文件里收信邮箱的两项，换成不容易混的名字", points: [
+            .init(symbol: "envelope.badge",
+                  text: "导出的 Team 配置文件里，默认用哪个邮箱收登录邮件，现在叫 default_verify_inbox；各个邮箱的应用专用密码，叫 inbox_app_passwords。以前叫 verify_inbox 和 verify_inboxes，只差一个词尾，容易看混。"),
+            .init(symbol: "square.and.arrow.down",
+                  text: "以前导出的文件照样能导入，不用改。照新名字改旧文件的，version 也要改成 8；名字写混了的不会导入，会说清楚改成什么。"),
+            .init(symbol: "desktopcomputer",
+                  text: "设了收信邮箱的 Team，这一版导出的文件，要导入它的 Mac 也得更新到这一版。正在用的配置没有变，手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.17", title: "没登录过的账号先用云端的浏览器资料，Team 能设默认的收信 Gmail", points: [
             .init(symbol: "icloud.and.arrow.down",
                   text: "这台 Mac 上还没登录过的账号，浏览器一开始就用云端的资料，云端没有备份的才从头登录。没取到的，第一次先不打开、说清楚为什么，再点一次就照样打开。"),
