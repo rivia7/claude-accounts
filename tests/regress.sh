@@ -3030,8 +3030,8 @@ ok "cca ios setup：终端里提示着现在的值，直接回车不改；App �
 run cca ios forget --default >/dev/null 2>&1
 
 # 6b) 画面开得慢的（控机应得慢，假 ssh 的 hub_hold）：停下来要人验证的那一问先出来，画面后来才开好——告诉人画面在哪、轮到人了，马上能操作
-late_run() {   # late_run app|tty 命令…：在 App 里 / 终端里登录一次，中途停下来要人验证；问出来以后控机才应，画面开没开好有了下文再答。输出在
-	            # late.out，那时画面里轮没轮到人在 late_hands。swipt_hold 在时先等到头一次说看不了，手机才走到要人验证的那一页，控机也从这时起应得慢
+late_run() {   # late_run app|tty 命令…：在 App 里 / 终端里登录一次，中途停下来要人验证；问出来以后控机才应，画面开没开好有了下文再答（LATE_GONE
+	            # 不空时先等登录自己没了，late_gone）。输出在 late.out，那时画面里轮没轮到人在 late_hands。swipt_hold 在时先等到头一次说看不了，手机才走到要人验证的那一页，控机也从这时起应得慢
 	local how="$1" web lp i; shift
 	: > "$T/ios_ev.jsonl"; : > "$T/hub.log"; : > "$T/swipt.log"; : > "$T/ssh.env"; : > osascript.log; : > open.log
 	echo st-ios-late > "$T/oauth_flow"; touch "$T/swipt_need_human"
@@ -3049,9 +3049,15 @@ late_run() {   # late_run app|tty 命令…：在 App 里 / 终端里登录一�
 		web=$(grep -o 'http://127\.0\.0\.1:[0-9]*/#[0-9a-f]\{32\}' "$T/late.out" | tail -n 1)
 	fi
 	late_hands=$(/usr/bin/curl -q -s --noproxy '*' --max-time 5 "${web%%#*}state/${web#*#}")
+	[ -z "${LATE_GONE:-}" ] || late_gone
 	if [ "$how" = app ]; then printf '1 v \n' >&8; else printf '\n' >&8; fi
 	wait "$lp"; late_rc=$?
 	exec 8>&-; rm -f "$T/late.fifo" "$T/oauth_flow" "$T/swipt_need_human" "$T/hub_hold"
+}
+late_gone() {   # 那一问还没答（LATE_GONE），Codex 的登录自己先结束了：真的是等满了 10 分钟，这里是换 token 没换成
+	local port; port=$(sed -n 's/^OAUTH-START port=//p' "$T/codex.log" | tail -n 1)
+	/usr/bin/curl -q -s --noproxy '*' --max-time 5 "http://127.0.0.1:$port/auth/callback?code=bad&state=st-ios-late" >/dev/null
+	gone "login-flow $T/"
 }
 # 控机上的 Hub 要由解析程序跑起来：它先等 cca 照 Team 说的那台看过一次（那时没有 Hub），再给出 Hub 在哪。手机的名字、配置目录里有中文
 mkdir -p "$T/swiptmac/.config/swipt-t/cli/小明 1/swipt"
@@ -3078,13 +3084,28 @@ run cca ios setup --screen on --hub-token-file "$T/no-such-token" >/dev/null 2>&
 ok "一开始就看不了（控机上没有 Hub 的令牌），到要人验证时又去看、又连得慢：App 里先收掉前一次的原因（那一问说画面还在连），还是没连上的再说一次，不让人一直等；登录照样" '[ $late_rc -eq 0 ] && ios_seq | grep -qxE "screen\+why (screen ask|ask screen) screen\+why result" && grep "\"ask\"" "$T/ios_ev.jsonl" | grep -q "手机的实时画面还在连"'
 run cca ios setup --screen off --hub-token-file "$T/hub-token" >/dev/null 2>&1; touch "$T/hub_hold"; late_run tty cca codex login alice
 ok "终端里也是：先说画面还在连，那一问照样出来，开好了在后面补一行网页的链接，不替人打开浏览器" '[ $late_rc -eq 0 ] && [ "$(grep -oE "还在连|直接回车继续|画面开好了" "$T/late.out" | tr "\n" " ")" = "还在连 直接回车继续 画面开好了 " ] && [ "$(grep -c "http://127.0.0.1:" "$T/late.out")" = 1 ] && grep -q "小明的手机 的实时画面开好了：.*完成后回到这里按回车。http://127.0.0.1:" "$T/late.out" && [ "$late_hands" = "{\"hands\": true}" ] && ! grep -q "open location" osascript.log && grep -q "alice@example.com 已重新登录" "$T/late.out"'
+# 停下来要人的那一问说为什么停下。Codex 的登录从头到尾只等 10 分钟：还说最晚几点要做完；答的时候登录已经没了的马上说，不再让手机接着走
+till_re='请在 [0-9][0-9]:[0-9][0-9] 以前做完：Codex 的登录从头到尾只等 10 分钟。'; till_tty=$(grep -c "$till_re" "$T/late.out")
+LATE_GONE=1 late_run app cca codex login alice --ios
+ok "停下来要人时说为什么（App 里就在那一问里）；Codex 的还说最晚几点要做完（终端里、App 里都说；没有时限的 Claude 不说）；答得太晚、登录已经自己结束了的，说清楚为什么（fail 事件），不再让手机接着走，照样锁屏" '[ "$till_tty" = 1 ] && grep "\"ask\"" "$T/ios_ev.jsonl" | grep -q "上的登录停下来等人：登录页出现了人机验证.*$till_re" && printf "%s" "$out_c" | grep -q "人机验证" && ! printf "%s" "$out_c" | grep -q "以前做完" && [ $late_rc -ne 0 ] && grep "\"fail\"" "$T/ios_ev.jsonl" | grep -q "登录已经退出了：.*Token exchange failed" && [ "$(grep -oE "phase=(start|collect|lock)" "$T/swipt.log" | tr "\n" " ")" = "phase=start phase=lock " ]'
+# 手机还在走的时候登录就没了的：停下来要人（20）、脚本没走完（21）都不再问，直接说为什么
+late_said=""
+for f in swipt_need_human swipt_stuck; do
+	: > "$T/ios_ev.jsonl"; : > "$T/swipt.log"; echo st-ios-late > "$T/oauth_flow"; echo 停住了 > "$T/$f"; touch "$T/swipt_hold"
+	run CCA_SCREEN_WAIT=1 CCA_PROMPT=1 CCA_EVENTS="$T/ios_ev.jsonl" cca codex login alice --ios </dev/null >"$T/late.out" 2>&1 3</dev/null & lp=$!
+	sl_wait "phase=start" "$T/swipt.log"; late_gone; rm -f "$T/swipt_hold"; wait "$lp"; late_rc=$?
+	rm -f "$T/oauth_flow" "$T/$f"
+	late_said="$late_said$late_rc $(grep -c "\"ask\"" "$T/ios_ev.jsonl") $(grep "\"fail\"" "$T/ios_ev.jsonl" | grep -c "登录已经退出了：.*Token exchange failed") $(grep -oE "phase=(start|collect|lock)" "$T/swipt.log" | tr "\n" " ")/ "
+done
+ok "手机还在走的时候登录就自己结束了（过了时限）：走到要人验证的那一页、脚本没走完，都不再叫人来，直接说清楚为什么，照样锁屏" '[ "$late_said" = "1 0 1 phase=start phase=lock / 1 0 1 phase=start phase=lock / " ]'
 kill "$hub_pid" 2>/dev/null || :; wait "$hub_pid" 2>/dev/null || :
 rm -rf "$H/.cca/teams" "$T/swiptmac/.config"; mv "$T/ph-codex.bak" "$CX"; mv "$T/ph-config.bak" "$H/.cca/config.json"
 
 # 7) 服务器上发起的登录（cca login-page --ios，写明了哪台设备）：在手机上走完，授权码打到 stdout、放进剪贴板
-rm -f "$T/clipboard"; : > "$T/swipt.log"; : > open.log
-out=$(run cca codex login-page alice@example.com --node US-B --ios iPhone-SE3-2 "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&code_challenge=CC&code_challenge_method=S256&state=st-ios-page" 2>"$T/lp.err"); rc=$?
-ok "cca login-page --ios：在写明的 iOS 设备上走完另一台机器发起的登录，授权码（和用浏览器时一样带着 state）打到 stdout、放进剪贴板；不开本机的浏览器，登录网址不进命令行" '[ $rc -eq 0 ] && [ "$out" = "good-ios-codex#st-ios-page" ] && [ "$(cat "$T/clipboard")" = "$out" ] && [ ! -s open.log ] && grep -q "SWIPT-CFG: dev=iPhone-SE3-2 phase=start tool=codex browser=chrome email=alice@example.com " "$T/swipt.log" && ! grep -q "st-ios-page" "$T/swipt.log"'
+rm -f "$T/clipboard"; : > "$T/swipt.log"; : > open.log; touch "$T/swipt_need_human"
+out=$(run CCA_SCREEN_WAIT=1 CCA_TTY="$(ans '')" cca codex login-page alice@example.com --node US-B --ios iPhone-SE3-2 "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&code_challenge=CC&code_challenge_method=S256&state=st-ios-page" 2>"$T/lp.err"); rc=$?
+rm -f "$T/swipt_need_human"
+ok "cca login-page --ios：在写明的 iOS 设备上走完另一台机器发起的登录，授权码（和用浏览器时一样带着 state）打到 stdout、放进剪贴板；不开本机的浏览器，登录网址不进命令行。中途要人验证的只说尽快做完（不知道那边是几点开始的），答完接着走" '[ $rc -eq 0 ] && grep -q "请尽快做完：Codex 的登录从头到尾只等 10 分钟" "$T/lp.err" && ! grep -qE "以前做完|已经退出了" "$T/lp.err" && grep -q "phase=collect" "$T/swipt.log" && [ "$out" = "good-ios-codex#st-ios-page" ] && [ "$(cat "$T/clipboard")" = "$out" ] && [ ! -s open.log ] && grep -q "SWIPT-CFG: dev=iPhone-SE3-2 phase=start tool=codex browser=chrome email=alice@example.com " "$T/swipt.log" && ! grep -q "st-ios-page" "$T/swipt.log"'
 
 fi
 if sect 10f2.gem after 10f2; then

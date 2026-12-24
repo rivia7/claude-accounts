@@ -4,13 +4,6 @@
 // not left to what it was told: it can be wrong, and a page or a mail could talk it into something. It never gets to see
 // the callback, the password or the digits behind the link in a mail.
 
-// Whose page may be typed in, by tool.
-const PAGES = {
-  claude: /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/,
-  codex: /(^|\.)(openai\.com|chatgpt\.com)$/,
-  agy: /(^|\.)google\.com$/,
-};
-
 // No login needs these: they delete or cost something, or log in some other way than with the mail that is asked for.
 const NEVER =
   /\b(delete|remove|erase|sign ?out|log ?out|sign ?up|switch account|forgot|reset|buy|purchase|subscribe|upgrade|pay|payment|see plans|check ?out|free trial|show password|close all|try another way|passkey)\b|^(share|decline)\b|\bcreate (an |your )?account\b|删除|移除|退出|注销|登出|注册|创建.{0,3}[账帐]|切换[账帐]|忘记|重置|购买|订阅|升级|付款|支付|试用|显示密码|(关闭|关掉)(全部|所有)|全部关闭|^共享|^分享|尝试其他方式|通行密钥/i;
@@ -114,7 +107,8 @@ async function view() {
   const app = await frontApp();
   if (app !== GMAIL) {
     try {
-      const snap = await readScreen("screen", 12000);
+      let snap = await readScreen("screen", 12000);
+      if (await refusedPassword(snap, CFG.tool !== "claude")) snap = await readScreen("screen", 12000);
       return { app: snap.app, snap, items: listed(snap) };
     } catch (err) {
       if (hopeless(err)) throw err;
@@ -130,14 +124,13 @@ async function settled() {
     const seen = await view();
     if (i === 6) return seen;
     const paste = findButton(seen.snap, ALLOW_PASTE);
-    const coming = () => isLoading(seen.snap) || allElements(seen.snap).some((e) => e.identifier === "StopButton");
     if (paste) {
       await tapPoint(paste.point, 900);
     } else if (seen.app === HOME_SCREEN) {
-      const { asks, refused } = await refuseQuestion();
-      if (asks && !refused) throw Object.assign(new Error(asks), { asks });
+      const { asks, refused, apple } = await refuseQuestion();
+      if (asks && !refused && !apple) throw Object.assign(new Error(asks), { asks });
       if (!refused) return seen;
-    } else if (seen.app === browserId() && coming()) {
+    } else if (seen.app === browserId() && isComing(seen.snap)) {
       await pause(1500);
     } else {
       return seen;
@@ -145,11 +138,8 @@ async function settled() {
   }
 }
 
-// Whose page this is, by the address bar; "" when that is not to be seen.
-function hostOf(snap) {
-  const words = ((snap && findAddressBar(snap)?.el.value) || "").replace(/[^\x21-\x7e]+/g, " ").trim();
-  return words.match(/^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?=[:/\s]|$)/i)?.[1].toLowerCase() || "";
-}
+// Whether this is a page of the login. OpenAI hands an account that was made with Google over to Google.
+const ofLogin = (host) => PAGES[CFG.tool].test(host) || (CFG.tool === "codex" && PAGES.agy.test(host));
 
 // What the model means by something that it saw: the same thing on the screen as it is now.
 function same(items, was) {
@@ -206,11 +196,14 @@ function whyNot(seen, item, [x, y]) {
 }
 
 // A check that only a person may pass: by the elements of the page and by the words in the picture, once there is one.
+// While Apple's own sheet lies over the browser springboard is in front, and only the picture has the words.
 function challengeOn(seen) {
-  if (seen.app !== browserId()) return null;
-  const words = [...allElements(seen.snap).map(textOf), ...(seen.shot?.words || []).map((l) => l.text)];
-  const found = challengeIn(words.join("\n"));
-  return found && { status: "need_human", ...found };
+  const words = [...allElements(seen.snap).map(textOf), ...(seen.shot?.words || []).map((l) => l.text)].join("\n");
+  const found =
+    seen.app === browserId()
+      ? challengeIn(words, Boolean(findPassword(seen.snap)))
+      : seen.app === HOME_SCREEN && BY_APPLE.test(words) && APPLE;
+  return found ? { status: "need_human", ...found } : null;
 }
 
 async function tapOn(step, seen, screenInfo) {
@@ -224,14 +217,27 @@ async function tapOn(step, seen, screenInfo) {
   if (no) return `没有点：${no}`;
   if (item?.off) return "没有点：它现在是灰的，点不了";
   const what = item ? `「${short(wordsOf(item) || item.id, 60)}」` : `（${at}）`;
+  // Nobody says yes for somebody else (see mailsOn). With only the picture to go by, our address has to be in it.
+  const drawnYes = inBrowser && item && !item.el && SAY_YES.test(item.label.trim());
+  if (drawnYes && !mailsIn(seen.shot.words.map((l) => l.text)).ours) {
+    return "没有点：这一页读不全，图上看不到是给哪个账号的，不能替人同意";
+  }
   if (inBrowser && seen.snap && item) {
-    // The account that the consent is for has to be seen before the tap.
-    if (CFG.tool === "claude" && isButton(item, /^(Authorize|Allow|授权|允许)$/i)) {
+    // The account that the consent is for has to be seen before the tap. Go by the words alone: what a page has for a
+    // button can come as anything.
+    const says = item.el ? item.label.trim() : "";
+    if (CFG.tool === "claude" && AUTHORIZE.test(says)) {
       const { button, account } = await seeConsent(seen.snap, screenInfo);
       const stop = await accountStop(seen.snap, account, screenInfo);
       if (stop) return stop;
       if (!button) return "没有点：授权的按钮不见了";
       at = button.point;
+    } else if (CFG.tool !== "claude" && SAY_YES.test(says)) {
+      const down = await seeFromTop(seen.snap, (s) => same(listed(s), item)?.el, screenInfo);
+      const [other] = mailsOn(...down.seen).others;
+      if (other) return `没有点：这一页是给 ${other} 的，不是要登录的账号`;
+      if (!down.hit) return "没有点：滑了一下它就不见了";
+      at = down.hit.point;
     } else if (at[1] > screenHeight * 0.82 && at[1] < screenHeight * 0.908) {
       // Down there Safari takes the taps for its toolbar (see scrollTo).
       const { hit } = await scrollTo(seen.snap, (s) => same(listed(s), item)?.el, screenInfo);
@@ -261,19 +267,11 @@ async function typeIn(step, seen, screenInfo) {
   const text = { email: CFG.email, password: CFG.password, code: step.code }[step.what];
   if (!text) return "没有填：没有可以填的";
   if (seen.app !== browserId() || !seen.snap) return "没有填：只在浏览器里的登录页上填";
-  // Only on a page of theirs. The keyboard hides Safari's address bar, and Chrome's folds up after a scroll.
-  let snap = seen.snap;
-  for (let i = 0; i < 2 && !hostOf(snap); i++) {
-    const bar = findAddressBar(snap);
-    const next = findDone(snap) || (bar?.collapsed && bar.el);
-    if (!next) break;
-    await tapPoint(next.point, 900);
-    snap = await readScreen();
-  }
-  const host = hostOf(snap);
-  if (!PAGES[CFG.tool].test(host)) {
+  const { snap, host } = await seeHost(seen.snap); // only on a page of theirs, and the password only on the tool's own
+  if (!(step.what === "password" ? PAGES[CFG.tool].test(host) : ofLogin(host))) {
     return `没有填：${host ? `这一页是 ${host} 的` : "看不出这一页是谁的"}，只在登录页上填`;
   }
+  if (step.what === "password" && wantsSignUp(snap)) return "没有填：这一页是要注册新账号，不是登录";
   const named = { email: /e-?mail|邮箱|电子邮件|identifierId/i, code: /code|verif|验证码/i, password: /./ }[step.what];
   const find = (s) => {
     const bar = findAddressBar(s)?.el;
@@ -289,7 +287,7 @@ async function typeIn(step, seen, screenInfo) {
   };
   const { hit } = await scrollTo(snap, find, screenInfo);
   if (!hit) return "没有填：这一页上没有找到要填的那一格";
-  if (!(await fillTextField(hit, text))) return "没有填进去：那一格里还是原来的样子";
+  if (!(await (step.what === "password" ? fillPassword(hit) : fillTextField(hit, text)))) return "没有填进去：那一格里还是原来的样子";
   if (step.enter) {
     await input.pressKey("return");
     await pause(1800);
@@ -302,7 +300,7 @@ async function typeIn(step, seen, screenInfo) {
 
 async function enter(step, seen) {
   const host = hostOf(seen.snap);
-  const ours = seen.app === browserId() && seen.snap && (!host || PAGES[CFG.tool].test(host));
+  const ours = seen.app === browserId() && seen.snap && (!host || ofLogin(host));
   if (!ours || findAddressBar(seen.snap)?.el.focused) return "没有按：只在登录页上按回车";
   await input.pressKey("return");
   await pause(1800);

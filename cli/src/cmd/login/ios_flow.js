@@ -184,6 +184,21 @@ async function fetchVerification(vendorPattern, wantLink, askedAt, deadline, scr
   return fetchVerificationFromAppleMail(vendorPattern, wantLink, askedAt, deadline, screenInfo);
 }
 
+// In a list of accounts: the row of ours, or the last one, which asks for the address of another. A row can be a
+// button, or only the words in it.
+function ourRow(snap) {
+  const els = allElements(snap).filter((e) => visible(e) && !/address|omnibox/i.test(e.identifier || ""));
+  const row = (is) => {
+    const all = els.filter(is);
+    return all.find((e) => /^(button|link|cell|other)$/.test(e.role)) || all.find((e) => e.role === "text");
+  };
+  const another = /^(Use another account|Log in to another account|使用其他[账帐]号|使用其他帳戶)$/i;
+  return (
+    row((e) => textOf(e).toLowerCase().includes(CFG.email.toLowerCase())) ||
+    row((e) => another.test((e.label || "").trim()))
+  );
+}
+
 // `stuck` in what it gives back: somebody who sees the screen may get on from here. Without it nobody can, or only the
 // person whose account it is.
 async function runOAuthFlow(screenInfo) {
@@ -193,21 +208,100 @@ async function runOAuthFlow(screenInfo) {
   if (CFG.phase === "start") {
     old = await openLoginPage(screenInfo);
   } else {
-    await launchApp(bundleId);
-    await pause(1000);
+    // Apple's sheet takes some seconds to go when a person has just said yes to it. With that still there, or something
+    // that nobody can tell from it, leave it to the loop below: to open an app would send it away. A read that came to
+    // nothing does not say that it is gone.
+    const until = Date.now() + 8000;
+    const stays = async () => {
+      const app = (await appOnScreen()) || (await device.foregroundApplication.get().catch(() => HOME_SCREEN));
+      const over = await coveredBy(app);
+      return over.apple || over.unknown || (over.asks && !over.refused);
+    };
+    let there = await stays();
+    while (there && Date.now() < until) {
+      await pause(1500);
+      there = await stays();
+    }
+    if (!there) {
+      await launchApp(bundleId);
+      await pause(1000);
+    }
   }
+  const before = old || leaving();
 
   const deadline = Date.now() + (CFG.timeoutMs || 180000);
+  // A person has just done what only a person may do ("collect"): the page with that on it can take some seconds to go.
+  const grace = CFG.phase === "start" ? 0 : Date.now() + 10000;
   let filledEmail = false;
   let filledPassword = false;
+  let filledGoogle = false; // the address, on a page of Google's
+  let putOff = 0;
   let authorizeTappedAt = 0;
   let reloadedAfterStuckAuthorize = false;
   let handledEmailOtp = false;
+  let sentAgain = false; // the code from the mail, with the page's button
   let cookieTaps = 0;
   let reopened = 0;
+  let strayed = 0; // since when the browser has been on a page that is not the login's
+  let covered = 0; // since when something has been lying over it
+  // Somebody has typed a password, this run or the person before it: from then on iOS can ask whether to keep it.
+  let typedPassword = CFG.phase !== "start" && CFG.tool !== "claude";
+  let refused = 0; // how often that was told no
   let asked = 0; // how often this run made them send a mail, and when it last did
   let askedAt = 0;
   let snap;
+
+  // The page wants a password. Ours is typed once, and only on a page of those it belongs to: OpenAI hands an account
+  // that was made with Google over to Google, and that page means another one. False: it was not typed.
+  const givePassword = async () => {
+    if (filledPassword || !CFG.password || !PAGES[CFG.tool].test(hostOf(snap))) return false;
+    filledPassword = typedPassword = true;
+    return fillPassword(findPassword(snap));
+  };
+  // One tap will do: the next page takes a while to come, and a second one would ask for another mail or say yes again.
+  const tapOnce = async (seen, hit) => {
+    await tapPoint(hit.point, 1800);
+    old = leaving(...seen);
+  };
+  // The same for what was typed: with the page's button (`words`), or with the return key. A password goes with that
+  // one: iOS can have laid something over the button (see refusePasswords).
+  const sendOff = async (words) => {
+    if (words) {
+      await submit(words, screenInfo);
+    } else {
+      await input.pressKey("return");
+      await pause(1800);
+    }
+    old = leaving(snap);
+  };
+  // Our account is on every page after the list as well, as a button that leads back to it: that is not for us.
+  const chooseOurs = async (words) => {
+    if (!CFG.email || !/choose an account|select an account|选择[账帐]号|選擇帳戶/i.test(words)) return false;
+    const seen = [snap];
+    const { hit } = await scrollTo(snap, ourRow, screenInfo, { seen });
+    if (hit) await tapOnce(seen, hit);
+    return Boolean(hit);
+  };
+  // The last page wants a yes. On a small phone the button is below the edge of the screen. Nobody says yes for
+  // somebody else: the browser can be signed in to another account. Nor to something that they want on the way. Gives
+  // back why the login stops here, true when it has tapped, false when there is nothing to tap.
+  const sayYes = async (whose) => {
+    const find = (s) => findButton(s, PUT_OFF) || findButton(s, SAY_YES);
+    const down = await seeFromTop(snap, find, screenInfo);
+    if (!down.hit) return false;
+    const later = isButton(down.hit, PUT_OFF);
+    const [other] = later ? [] : mailsOn(...down.seen).others;
+    if (!other) {
+      if (later && putOff++ > 2) return false;
+      await tapOnce(down.seen, down.hit);
+      return true;
+    }
+    return {
+      status: "need_human",
+      reason: "account",
+      detail: `${whose} 的这一页是给 ${other} 的，不是 ${CFG.email}：请在手机上换成要登录的账号`,
+    };
+  };
 
   while (Date.now() < deadline) {
     snap = await readScreen();
@@ -216,16 +310,53 @@ async function runOAuthFlow(screenInfo) {
       await tapPoint(allowPaste.point, 700);
       continue;
     }
-    if (snap.app === HOME_SCREEN && (await refuseQuestion()).refused) continue;
+    // OpenAI hands an account that was made with Apple over at once. The address bar says so some seconds before iOS
+    // puts its sheet over the page, which is still the one from before.
+    const over = await coveredBy(snap.app);
+    const host = hostOf(snap);
+    if (over.apple || (BY_APPLE.test(host) && host !== old?.host && Date.now() >= grace)) {
+      await clearPasteboard();
+      return { status: "need_human", ...APPLE };
+    }
+    if (over.asks && !over.refused) throw Object.assign(new Error(over.asks), { asks: over.asks });
+    covered = over.unknown ? covered || Date.now() : 0;
+    if (covered && Date.now() - covered > 12000) {
+      return {
+        status: "need_human",
+        reason: "question",
+        detail: "手机上有系统的一页挡着浏览器，读不到上面写的是什么，请在手机上看一下",
+      };
+    }
+    if (snap.app === HOME_SCREEN) {
+      // With its icons it is the home screen itself: what lay over that is gone, or it could not be read before.
+      if (over.icons) await launchApp(bundleId);
+      if (!over.refused) await pause(1500);
+      continue;
+    }
     if (old && oldPageStays(snap, old)) {
       await pause(1000);
       continue;
     }
     old = null;
-    // The address came to nothing, or whoever had the phone in between has closed the page.
-    if (onNewTab(snap)) {
+    if (refused < 5 && (await refusedPassword(snap, typedPassword))) {
+      refused++;
+      continue;
+    }
+    // The address came to nothing, or whoever had the phone in between has closed the page. Antigravity's page has no
+    // code any more, or the one of an earlier login: nothing there says whose it is.
+    const lost = onNewTab(snap) || codeGone(snap) || codeOfBefore(snap, before);
+    // Safari is still, or again, on the page from before the login: it goes back there when Apple's sheet is sent away,
+    // say. Nothing on it is for us.
+    const astray = isElsewhere(snap) && (CFG.phase !== "start" || host === before.host);
+    strayed = astray ? strayed || Date.now() : 0;
+    if (lost || (astray && Date.now() - strayed > 12000)) {
       if (reopened++ === 2) break;
-      old = await openUrlInBrowser(bundleId, CFG.url, screenInfo);
+      strayed = 0;
+      old = await (lost ? openUrlInBrowser(bundleId, CFG.url, screenInfo) : openLoginPage(screenInfo));
+      continue;
+    }
+    if (astray) {
+      await pause(1500);
       continue;
     }
 
@@ -238,6 +369,10 @@ async function runOAuthFlow(screenInfo) {
 
     // 2. Hard boundary: never click or bypass CAPTCHAs / anti-bot / push 2FA challenges.
     const challenge = detectHumanChallenge(snap);
+    if (challenge && Date.now() < grace) {
+      await pause(1500);
+      continue;
+    }
     if (challenge) {
       await clearPasteboard();
       return {
@@ -259,7 +394,10 @@ async function runOAuthFlow(screenInfo) {
       continue;
     }
 
-    // 4. Provider-specific login & consent progression.
+    // 4. A password is for one site only: see whose page this is before anything else (the keyboard can hide that).
+    if (findPassword(snap) && !hostOf(snap) && (await seeHost(snap)).host) continue;
+
+    // 5. Provider-specific login & consent progression.
     if (CFG.tool === "claude") {
       let authorizeBtn = findAuthorize(snap);
       let account = signedInAs(snap);
@@ -386,56 +524,105 @@ async function runOAuthFlow(screenInfo) {
           continue;
         }
       }
-    } else if (CFG.tool === "codex") {
-      // Account chooser row matching CFG.email.
-      if (CFG.email) {
-        const acctBtn = els.find(
+    } else if (CFG.tool === "agy" || PAGES.agy.test(hostOf(snap))) {
+      // Google's pages: for an account of theirs, or for one at OpenAI that was made with it.
+      if (await chooseOurs(joined)) continue;
+
+      if (findPassword(snap)) {
+        if (await givePassword()) {
+          await sendOff();
+          continue;
+        }
+        return {
+          status: "need_human",
+          reason: "password",
+          detail: "Google 登录页需要输入密码或验证身份，已保持手机亮屏",
+        };
+      }
+
+      // Google email identifier step.
+      if (!filledGoogle && CFG.email) {
+        const emailField = els.find(
           (e) =>
-            (e.role === "button" || e.role === "link" || e.role === "cell") &&
-            textOf(e).toLowerCase().includes(CFG.email.toLowerCase()),
+            e.role === "textField" &&
+            !e.secure &&
+            (/identifierId/i.test(e.identifier || "") ||
+              /Email or phone|电子邮件地址或电话号码|邮箱/i.test(
+                `${e.label || ""} ${e.placeholder || ""}`,
+              )),
         );
-        if (acctBtn && /Choose an account|Select an account|选择账号/i.test(joined)) {
-          await tapPoint(acctBtn.point, 1600);
+        if (emailField) {
+          const cur = (emailField.value || "").trim().toLowerCase();
+          if (cur !== CFG.email.toLowerCase()) {
+            await fillTextField(emailField, CFG.email);
+          }
+          filledGoogle = true;
+          await sendOff(/^(Next|下一步|繼續|Continue)$/i);
           continue;
         }
       }
 
-      // OpenAI 6-digit email verification code step.
-      if (
-        !handledEmailOtp &&
-        /Check your inbox|Enter the verification code|Enter code|输入验证码/i.test(
-          joined,
-        )
-      ) {
-        handledEmailOtp = true;
-        const mailRes = await fetchVerification(/OpenAI|ChatGPT/i, false, askedAt, deadline, screenInfo);
-        await launchApp(bundleId);
-        await pause(1000);
-        if (mailRes?.code) {
-          const { hit: codeField } = await scrollTo(await readScreen(), findCodeField, screenInfo);
-          if (codeField) {
-            await fillTextField(codeField, mailRes.code);
-            await input.pressKey("return");
-            await pause(1800);
-            continue;
+      // "Make sure that you downloaded this app from Google" with "Sign in" for Google's own apps, "… wants to access
+      // your Google Account" with "Continue" or "Allow" for others: nothing at the top says that there is a button, so
+      // always look. But not on a page that is still on its way, nor on Antigravity's own, which takes some seconds to
+      // write the code.
+      const theirs = hasCome(snap) && !/(^|\.)antigravity\.google$/.test(host);
+      const said = theirs && (await sayYes("Google"));
+      if (said === true) continue;
+      if (said) return said;
+    } else if (CFG.tool === "codex") {
+      if (await chooseOurs(joined)) continue;
+
+      // OpenAI 6-digit email verification code step. Where the page still asks after the code went off, its button is
+      // worth one more try (below): then that code is not the one.
+      if (/Check your inbox|Enter the verification code|Enter code|输入验证码/i.test(joined)) {
+        if (!handledEmailOtp) {
+          handledEmailOtp = true;
+          const mailRes = await fetchVerification(/OpenAI|ChatGPT/i, false, askedAt, deadline, screenInfo);
+          await launchApp(bundleId);
+          await pause(1000);
+          if (mailRes?.code) {
+            const { hit: codeField } = await scrollTo(await readScreen(), findCodeField, screenInfo);
+            if (codeField) {
+              await fillTextField(codeField, mailRes.code);
+              await sendOff();
+              continue;
+            }
           }
+          sentAgain = true;
         }
+        if (sentAgain) {
+          return {
+            status: "need_human",
+            reason: "mail",
+            stuck: true,
+            detail: "请在手机浏览器上输入 OpenAI 登录验证码并继续授权",
+          };
+        }
+        sentAgain = true;
+      }
+
+      // Our password is for an account that is there: never choose it for a new one.
+      if (wantsSignUp(snap)) {
         return {
           status: "need_human",
-          reason: "mail",
-          stuck: true,
-          detail: "请在手机浏览器上输入 OpenAI 登录验证码并继续授权",
+          reason: "signup",
+          detail: `OpenAI 没有 ${CFG.email} 这个账号，要设一个密码注册，没有替你注册：邮箱对不对，请在手机上看一下`,
         };
       }
 
-      // Password field on auth.openai.com.
-      const pwField = els.find((e) => e.role === "textField" && e.secure);
-      if (pwField) {
-        if (!filledPassword && CFG.password) {
-          await fillTextField(pwField, CFG.password);
-          filledPassword = true;
-          await input.pressKey("return");
-          await pause(1800);
+      // OpenAI wants the password. Without ours, or when that was not it, a code by mail does as well.
+      if (findPassword(snap)) {
+        if (await givePassword()) {
+          await sendOff();
+          continue;
+        }
+        const byCode = (s) => findButton(s, /^(Log|Sign) in with (a )?one-time code$/i);
+        const seen = [snap];
+        const down = !handledEmailOtp && (await scrollTo(snap, byCode, screenInfo, { seen }));
+        if (down?.hit) {
+          askedAt = Date.now();
+          await tapOnce(seen, down.hit);
           continue;
         }
         return {
@@ -459,85 +646,15 @@ async function runOAuthFlow(screenInfo) {
           await fillTextField(emailField, CFG.email);
           filledEmail = true;
           askedAt = Date.now();
-          await input.pressKey("return");
-          await pause(1800);
+          await sendOff();
           continue;
         }
       }
 
-      // Consent / Continue button; on a small phone it may be below the edge of the screen.
-      const findConsent = (s) => findButton(s, /^(Continue|Authorize|Allow|Accept|Sign in|继续|授权|允许)$/i);
-      if (
-        (findConsent(snap) || /Sign in to Codex/i.test(joined)) &&
-        (await pressInPage(snap, findConsent, screenInfo))
-      ) {
-        continue;
-      }
-    } else if (CFG.tool === "agy") {
-      // Google Account chooser row matching CFG.email.
-      if (CFG.email) {
-        const acctRow = els.find(
-          (e) =>
-            (e.role === "button" || e.role === "link" || e.role === "other") &&
-            textOf(e).toLowerCase().includes(CFG.email.toLowerCase()) &&
-            !/Address|omnibox/i.test(e.identifier || ""),
-        );
-        if (
-          acctRow &&
-          /Choose an account|选择账号|選擇帳戶|Sign in with Google/i.test(joined)
-        ) {
-          await tapPoint(acctRow.point, 1800);
-          continue;
-        }
-      }
-
-      // Google password step.
-      const pwField = els.find((e) => e.role === "textField" && e.secure);
-      if (pwField) {
-        if (!filledPassword && CFG.password) {
-          await fillTextField(pwField, CFG.password);
-          filledPassword = true;
-          await submit(/^(Next|下一步|繼續|Continue)$/i, screenInfo);
-          continue;
-        }
-        return {
-          status: "need_human",
-          reason: "password",
-          detail: "Google 登录页需要输入密码或验证身份，已保持手机亮屏",
-        };
-      }
-
-      // Google email identifier step.
-      if (!filledEmail && CFG.email) {
-        const emailField = els.find(
-          (e) =>
-            e.role === "textField" &&
-            !e.secure &&
-            (/identifierId/i.test(e.identifier || "") ||
-              /Email or phone|电子邮件地址或电话号码|邮箱/i.test(
-                `${e.label || ""} ${e.placeholder || ""}`,
-              )),
-        );
-        if (emailField) {
-          const cur = (emailField.value || "").trim().toLowerCase();
-          if (cur !== CFG.email.toLowerCase()) {
-            await fillTextField(emailField, CFG.email);
-          }
-          filledEmail = true;
-          await submit(/^(Next|下一步|繼續|Continue)$/i, screenInfo);
-          continue;
-        }
-      }
-
-      // Google OAuth consent Continue / Allow / Sign in button; on a small phone it is below the edge of the screen.
-      const findAllow = (s) => findButton(s, /^(Continue|Allow|Sign in|继续|允许|登录|授權)$/i);
-      if (
-        (findAllow(snap) ||
-          /Sign in to Antigravity|wants to access your Google Account|想要访问您的 Google 账号/i.test(joined)) &&
-        (await pressInPage(snap, findAllow, screenInfo))
-      ) {
-        continue;
-      }
+      // Consent.
+      const said = hasCome(snap) && (await sayYes("OpenAI"));
+      if (said === true) continue;
+      if (said) return said;
     }
 
     await pause(1500);

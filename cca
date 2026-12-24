@@ -59,7 +59,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-VERSION="4.1.14"
+VERSION="4.1.15"
 ANDROID_APP="4.1.14"  # Android 上的 cca App 最近一次改动的那一版（正式版的号；改了 android/ 里进安装包的东西就改成要发的那一版，release.sh 查）：
                       # 配对的手机上的 App 比它旧时提示有新版本（docs/dev/android.md「新版本的提示」）
 UPDATE_REPO="https://github.com/rivia7/claude-accounts"
@@ -3673,42 +3673,52 @@ ios_helper_pick() {   # who=$(ios_helper_pick <会话文件> <设备描述>)：�
 		*) [ "$picked" = once ] || py ios-setup "helper=$ans"; printf '%s\n' "$ans" ;;
 	esac
 }
+ios_login_gone() {   # ios_login_gone <临时目录>：在后台等授权码的登录（pid，login-page 没有）已经退出了，多半是过了时限。说一声为什么
+	[ -n "${pid:-}" ] && ! kill -0 "$pid" 2>/dev/null || return 1
+	fail_warn error "登录已经退出了：$(login_log_tail "$1/log")"
+	return 0
+}
 ios_collect_code() {   # ios_collect_code <临时目录> <设备描述>：在手机上走完登录，授权码放进 IOS_CODE。画面开着时只能看；遇到人机验证、两步验证（退出码 20）
 	            # 手机停在那一页亮着，轮到人：画面里能点按、输入（会话文件旁边的 .hands 在这段时间里有），答完了收回来、接着走
-	local dir="$1" desc="$2" rc ans phase=start keep rweb late msg who
+	local dir="$1" desc="$2" rc ans phase=start keep rweb late msg who why till
 	IOS_CODE=""
 	while :; do
 		keep=""; ! ios_screen_on "$dir" || keep=keep   # 开着画面：拿到授权码先结束画面、再锁屏（下面）
 		IOS_CODE=$(py ios-run "$ACC_KEY" "$dir/url" "$dir/ios.json" "$phase" $keep); rc=$?
 		while [ $rc -eq 21 ]; do   # 脚本没走完：请选的 Gemini 账号看着屏幕接着做（辅助程序的 login/ios_agent.rs），不请的照脚本说的收场。它的额度用完了、
 			            # 还有别的账号可以请的又是 21：再问一次
+			! ios_login_gone "$dir" || return 1   # 手机还在走的时候登录过了时限：不再请谁，也不再叫人（下面）
 			who=$(ios_helper_pick "$dir/ios.json" "$desc")
 			IOS_CODE=$(py ios-assist "$ACC_KEY" "$dir/url" "$dir/ios.json" "${who:--}" $keep); rc=$?
 		done
 		[ $rc -eq 20 ] || break
+		! ios_login_gone "$dir" || return 1
+		{ IFS= read -r why; IFS= read -r till; } <<<"$IOS_CODE"   # 为什么停下、最晚几点要做完（只有 Codex 有）。login-page 的是另一台机器上开始的，只知道从那时算起
+		if [ -n "$till" ] && [ -n "${pid:-}" ]; then till="请在 ${till} 以前做完：Codex 的登录从头到尾只等 10 分钟。"
+		elif [ -n "$till" ]; then till="请尽快做完：Codex 的登录从头到尾只等 10 分钟，从服务器上给出登录网址的时候算起。"; fi
 		interactive || { warn "iOS 设备（${desc}）上的登录页需要人工完成验证：请在终端或 cca App 里交互运行"; return 1; }
 		ios_screen_start "$dir" ask
-		rweb=""; late=""
+		rweb=""; late=""; msg="${ACC_NAME} 在 iOS 设备（${desc}）上的登录停下来等人：${why%。}。${till}"
 		[ ! -s "$dir/remote.env" ] || eval "$(cat "$dir/remote.env")"
 		if [ -n "$rweb" ]; then
-			msg="${ACC_NAME} 的登录页在 iOS 设备（${desc}）上要人来验证。现在可以直接在实时画面里点按、输入，完成后点继续：cca 接着操作、取回授权码并锁屏。已经复制了授权码的话，也可以贴在下面。"
+			msg="${msg}在实时画面里就能点按、输入，做完后点继续：cca 接着登录，完了锁屏。已经复制了授权码的话，也可以贴在下面。"
 			[ -n "$PROMPT_GUI" ] || info "在 ${desc} 的实时画面里就能点按、输入，完成验证：${rweb}"
 		else
-			msg="${ACC_NAME} 的登录页在 iOS 设备（${desc}）上需要人工完成验证，手机已保持亮屏停在该页面。在手机上完成后直接点继续，cca 会自动取回授权码并锁屏；如果已复制了授权码，也可以直接贴在下面。"
+			msg="${msg}在手机上做完后点继续：cca 接着登录，完了锁屏。已经复制了授权码的话，也可以贴在下面。"
 			if ios_screen_on "$dir"; then
 				late=late; msg="${msg}手机的实时画面还在连，连上以后在画面里点按、输入也行。"
 				[ -n "$PROMPT_GUI" ] || info "手机的实时画面还在连，连上了在这里给出链接：在画面里点按、输入也能完成验证"
 			fi
 		fi
+		[ -n "$PROMPT_GUI" ] || [ -z "$till" ] || info "$till"
 		printf '%s' "$late" > "$dir/ios.json.hands"   # 有这个文件：轮到人。有字：说了画面还在连，开没开好由 ios-remote 接着说
 		ans=$(ask "已在手机上完成验证后直接回车继续（也可直接粘贴授权码，输 q 取消）： " "" q=ios.verify "title=在 iOS 设备上完成验证" "message=$msg" "label=授权码（留空则自动从手机取回）" optional=1); rc=$?
 		rm -f "$dir/ios.json.hands"
 		[ $rc -eq 0 ] || return 1
-		case "$ans" in
-			"") phase=collect ;;
-			q|Q) warn "已取消登录"; return 1 ;;
-			*) IOS_CODE=$ans; keep=keep; break ;;
-		esac
+		case "$ans" in q|Q) warn "已取消登录"; return 1 ;; esac
+		! ios_login_gone "$dir" || return 1   # 答得太晚了：不再让手机接着走
+		[ -z "$ans" ] || { IOS_CODE=$ans; keep=keep; break; }
+		phase=collect
 	done
 	ios_screen_stop "$dir"
 	[ $rc -eq 0 ] || return $rc

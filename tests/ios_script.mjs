@@ -4,7 +4,12 @@
 // 屏幕马上锁屏、按 Home 键、打开 App、换标签页，多要了一封信也算）、用了几秒交回去（一段 JSON）。
 // - 页面、菜单照真的写：2026-12-23 在四台 iPhone SE、iOS 27 上从登录页走到授权、拿回授权码，看到审核的、没有套餐的那一页，会让脚本走错的
 //   地方都在（claude_mail 照头一次走完的那样）。「Sign in again」照 Swipt 的说明（cca-login 那个 skill），没有亲眼见过；OpenAI、Google 的
-//   页面只有登录要走的那几样，也没有见过，要点的按钮放在屏幕下面
+//   页面只有登录要走的那几样，要点的按钮放在屏幕下面。2026-12-24 看清的：Google 问「是不是从 Google 下载的」那一页（native，真的手机上读到的）；
+//   Antigravity 登录完的那一页（back、gone；同一天在真的手机上登录成了一次：过四五秒才写出授权码，网址里没有，重新载入就没有了）；Chrome 里网页还没来的
+//   那几秒（空的，地址栏已经写着哪个网站）；密码页上 Google 写的字；点了、交上去以后原来那一页还要留几秒，Google 的滚回最上面、写着在载入；用 Apple
+//   注册的 ChatGPT 账号，打开登录网址就转给 Apple：地址栏先写着 appleid.apple.com，几秒以后 iOS 盖上自己的一页，前台成了主屏幕、照平常的读法什么
+//   都没有。照 Swipt 的说明写的（chatgpt-setup、google-setup 那几个 skill）：转到 Apple 的授权页、要设密码注册的那一页；填密码的时候、交上去以后 iOS
+//   盖在 Safari 上问的那两句。别的没有见过
 // - Chrome、Gmail 照 2026-12-24 在一台 iPhone SE（iOS 27.3，375×667）上走完的那一次：Chrome 的新标签页、地址栏（没点开是按钮，点开是 textView，
 //   直接往里设文字不行，要粘贴）、下面那一排、一直垫在网页底下的标签页列表；粘贴时 iOS 先问一句，过一会儿才出来，答应了才放进去；Gmail 是认图片
 //   上的字，信里的按钮长按才有「Copy Link」，放进剪贴板的是网址、不是文字（swipt 读出来是空的），信里写的时间是手机当地的
@@ -17,9 +22,10 @@
 //   打开网址各花多久照那台 SE 上量到的
 import { readFileSync } from 'node:fs';
 
-// 和 cca 交给 swipt 的一样：照阶段带上要的那一份，不带只有注释的行（ios.rs 的 swipt_script）
+// 和 cca 交给 swipt 的一样：照阶段带上要的那一份，不带只有注释的行、空行、每行开头的缩进（ios.rs 的 swipt_script）
 const dir = process.argv[2] ? `${process.argv[2]}/` : new URL('../cli/src/cmd/login/', import.meta.url).pathname;
-const [shared, flow, step] = ['script', 'flow', 'step'].map((n) => readFileSync(`${dir}ios_${n}.js`, 'utf8').replace(/^ *\/\/.*\n/gm, ''));
+const asSent = (js) => js.replace(/^\s+/gm, '').replace(/^\/\/.*\n/gm, '');
+const [shared, flow, step] = ['script', 'flow', 'step'].map((n) => asSent(readFileSync(`${dir}ios_${n}.js`, 'utf8')));
 const scripts = { start: flow + shared, collect: flow + shared, step: step + shared };
 const AsyncFunction = (async () => {}).constructor;
 const never = Infinity;
@@ -27,6 +33,7 @@ const LIMIT = 3500;
 const READ = 700;
 const TAP = 150;
 const LOAD = 6000;
+const SLOW = 3000;
 const MINUTE = 60000;
 const HOME = 'com.apple.springboard';
 const SAFARI = 'com.apple.mobilesafari';
@@ -47,11 +54,16 @@ const nothing = { takes: 1000, error: 'accessibility: the device answered nothin
 // 那 6 位数字。cookies 是有一条问 cookie 的盖在网页上，banner 是网页来了多久以后 Safari 在最上面加一条「Claude App」、把网页往下推，
 // direct 是填验证码的那一格直接在「Check your email」上（不然要先点一个按钮），empty 是邮箱没有替人填好，sending 是点了「Continue with
 // email」转多久，deaf 是哪几个按钮头一下点了没反应（icon 是主屏幕上 Safari 的图标，letter 是列表里的信），bare 是主屏幕上没有那个图标，height 是
-// 屏幕多高（不写就是 SE 的 667）。chrome 是用 Chrome 登录，写着原来开着哪几页（现在看着的是头一页）；blind 是 swipt 认不出来的哪几个，promo 是 Chrome 自己先要说的
+// 屏幕多高（不写就是 SE 的 667）。via 是 Google 的（OpenAI 填了邮箱以后的）还要走哪几页，走完就授权了；password 是 cca 知道的密码（只该填在那家自己的
+// 网站上），one_time 是 OpenAI 的密码页上还能要一封信，absent 是 Google 列出来的账号很多、没有要登录的那一个，split 是网页上的授权码折成两行、读出来是两截，头一行几个字。
+// chrome 是用 Chrome 登录，写着原来开着哪几页（现在看着的是头一页）；blind 是 swipt 认不出来的哪几个，promo 是 Chrome 自己先要说的
 // 那几句，question 是打开它以后系统先问一句（QUESTIONS）；recent 是要信以前、同一分钟里还来过一封登录用的，chatty 是要的那一封来以前先来一封说别的。
 // no_url 是 swipt 不会带着网址打开 App，paste 是粘贴怎么不顺（数字是头几次按了没反应，'never' 是设置里不许它粘贴，'slow' 是过 1.6 秒才问；Safari 的菜单里也没有「Paste and Go」），blank_first 是头几次打开网址都没打开，
 // wrapped 是「Copy Link」给的是文字、外面包着一层 Google 的网址，uncopied 是它什么都没给，one_tab 是没有「New tab」，zone 是手机的时区（UTC 加几小时）。
-// at 是一开始前台是哪个 App（不写是主屏幕），sheet 是登录页来了以后浏览器自己问的一句（QUESTIONS）
+// at 是一开始前台是哪个 App（不写是主屏幕），sheet 是登录页来了以后浏览器自己问的一句，asks 是一开始就盖着的系统的一句（都写在 QUESTIONS 里），plain 是
+// 问密码的那两句照平常的读法就读得到（'hidden' 是它的按钮没有位置，'shown' 是有）。slow 是交上去、点了以后过多久下一页才来（不写是 SLOW），soon 是一开始正在来的那一页，scrolled 是一开始那一页
+// 已经滑下去多少；long 是同意的按钮在多下面，passkey、not_now 是 Google 问要不要通行密钥的那两个按钮在哪；refuses 是 OpenAI 不认信里的那个验证码，
+// trait 是同意的那个按钮读出来是「other」，只在 traits 里写着它是按钮
 const claude = {
   tool: 'claude',
   email: 'alice@icloud.com',
@@ -75,9 +87,13 @@ const agy = {
   tool: 'agy',
   email: 'alice@example.com',
   url: 'https://accounts.google.com/o/oauth2/auth?state=st',
-  back: 'https://antigravity.google/oauth-callback?code=good&state=st',
+  back: 'https://antigravity.google/oauth-callback',
   first: 'accounts',
+  via: ['native'],
 };
+const CODE = `4/0${'AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789-'.repeat(2).slice(0, 65)}-good`; // Google 给的授权码是这个样子，73 个字
+const OLD_CODE = `4/0${'ZyXwVuTsRqPoNmLkJiHgFeDcBa-9876543210_'.repeat(2).slice(0, 66)}-old`;
+const GOOGLE = ['accounts', 'chooser', 'identifier', 'secret', 'passkey', 'native', 'grant', 'share', 'verify'];
 // 要收验证码的四种。Claude 的信里是一个链接，另开一个标签页打开它才看得到那 6 位数字。不是 iCloud 的邮箱用 Chrome 和 Gmail
 const byGmail = { email: 'alice@example.com', chrome: ['start'], blind: [CHROME, GMAIL], zone: -8 };
 const byMail = {
@@ -87,6 +103,10 @@ const byMail = {
   codex_gmail: { ...codex, ...byGmail, blind: [CHROME], mail: 'middle' },
 };
 const inChrome = { ...claude, chrome: ['start'], blind: [CHROME] };
+const agyChrome = { ...agy, first: 'chooser', chrome: ['start'], blind: [CHROME] };
+// ChatGPT 账号是用 Google 注册的：填了邮箱，OpenAI 交给 Google
+const byGoogle = { ...codex, email: 'alice@example.com', via: ['chooser', 'share'] };
+const PASSWORD = 'only-for-tests';
 
 // 系统的提问：说什么，哪几个按钮（true 是点它就不问了，false 是不该替人点的）
 const QUESTIONS = {
@@ -94,6 +114,9 @@ const QUESTIONS = {
   battery: ['Low Battery', { Close: true }],
   location: ['“Maps” has been using your location in the background', { 'Change to Only While Using': false, 'Always Allow': false }],
   camera: ['“claude.ai” Would Like to Access the Camera', { Allow: false, 'Don’t Allow': true }],
+  passcode: ['Sign in to ChatGPT using your Apple Account.', { close: false, 'Alice Example': false, 'Sign In': false, 'Use a different Apple Account': false }, 'remote'],
+  enter: ['Enter iPhone Passcode', { Cancel: false }], // 点了「Sign In」以后（没设触控 ID 的手机）
+  wallet: ['Would you like Wallet to remember this credit card?', { 'Add Card': false, 'Not Now': false }, 'remote'],
 };
 const MAY_PASTE = ['“Chrome” would like to paste from “dtpasteboardd”', { 'Allow Paste': true, 'Don’t Allow Paste': false }];
 
@@ -138,14 +161,63 @@ const cases = {
   // 人在手机上过了那一关，回来接着走：已经授权完了；信 5 分钟前就到了
   collect: { phase: 'collect', login: { ...claude, open: 'back' }, launch: [late] },
   collect_mail: { phase: 'collect', login: { ...claude, open: 'sent', mailed: -5 * MINUTE, banner: 0 } },
+  collect_silent: { phase: 'collect', login: { ...claude, open: 'back' }, read: silent() }, // 手机停在主屏幕，十几秒读不到屏幕
   // 走到哪一页
   // 打开 Safari 头一次请求没用，再来一次才打开；「Claude App」那一条等点过了「Continue with email」才来，把填验证码的那一格推到屏幕外
   slow_phone: { login: { ...byMail.claude_mail, banner: 12000 }, launch: [lost, late, fast] },
   // 上一次没登录成，Safari 还停在那时的页面上：没有套餐的那一页；填验证码的那一页，键盘开着
   old_plan: { login: { ...claude, open: 'plan' } },
   old_code: { login: { ...claude, open: 'code' } },
-  agy: { login: agy },
-  agy_typed: { login: { ...agy, first: 'identifier' } },
+  agy: { login: { ...agy, via: ['grant'] } },
+  agy_typed: { login: { ...agy, first: 'identifier', via: ['grant'] } },
+  agy_password: { login: { ...agy, via: ['secret', 'passkey', 'native'], password: PASSWORD } },
+  agy_slow: { login: { ...agy, via: ['secret', 'native'], password: PASSWORD, slow: 14000 } }, // 交上去过了 14 秒下一页才来，一直写着「Loading」
+  codex_slow: { login: { ...codex, via: ['password'], password: PASSWORD, slow: 8000 } }, // OpenAI 的看不出在转
+  agy_no_password: { login: { ...agy, via: ['secret', 'native'] } },
+  // 通行密钥那一页的两个按钮在屏幕下面、正好被 Safari 的工具栏挡着，或者「Not now」在「Continue」下面
+  agy_passkey_bar: { login: { ...agy, via: ['passkey', 'native'], not_now: [100, 572], passkey: [280, 572] } },
+  agy_passkey_under: { login: { ...agy, via: ['passkey', 'native'], not_now: [188, 620], passkey: [188, 540] } },
+  // 同意的按钮头一下点了没反应；在很下面；人回来接着走的时候，那一页已经滑下去了
+  agy_long: { login: { ...agy, via: ['grant'], long: 2050 } },
+  codex_google_deaf: { login: { ...byGoogle, deaf: ['share'] } },
+  codex_google_other: { phase: 'collect', login: { ...byGoogle, open: 'share', scrolled: 231, as: 'bob@example.com' } }, // 是给谁的已经滑到上面去了
+  agy_verify: { login: { ...agy, via: ['verify'] } },
+  agy_unverified: { phase: 'collect', login: { ...agy, open: 'verify' } }, // 人说好了，其实还没有
+  agy_other: { login: { ...agy, first: 'native', as: 'bob@example.com' } }, // 浏览器里登录的是别人
+  agy_another: { login: { ...agy, first: 'chooser', absent: true } },
+  agy_split: { login: { ...agy, split: 40 } },
+  agy_reloaded: { phase: 'collect', login: { ...agy, open: 'gone' } }, // 人过了那一关，那一页却重新载入过，授权码没有了
+  agy_stale: { login: { ...agy, open: 'back', blank_first: 1 } }, // 还停在上一次登录完的那一页，新的没打开
+  agy_stale_split: { login: { ...agy, open: 'back', blank_first: 1, split: 12 } }, // 那一页上的授权码折成了两行
+  codex_password: { login: { ...codex, via: ['password'], password: PASSWORD } },
+  codex_once: { login: { ...codex, via: ['password'], one_time: true, mail: 'mailboxes' } },
+  // 账号是用 Apple 注册的：转到 Apple 的网页，或者 iOS 自己问
+  codex_apple: { login: { ...codex, via: ['apple'] } },
+  codex_passcode: { login: { ...codex, via: ['passcode'] } },
+  codex_apple_once: { login: { ...codex, open: 'elsewhere', first: 'passcode' } }, // 打开登录网址就转过去了
+  codex_apple_picture: { login: { ...codex, via: ['passcode'] }, read: (n, now, app, what, scope) => scope === 'frontApp' && nothing }, // 那一页怎么读都读不出来
+  codex_apple_host: { login: { ...codex, open: 'elsewhere', first: 'passcode' }, read: (n, now, app, what, scope) => (what === 'picture' || scope === 'frontApp') && nothing }, // 那一页怎么都认不出来，地址栏写过是 Apple 的
+  codex_apple_words: { login: { ...codex, via: ['passcode'] }, read: (n, now, app, what) => what === 'picture' && nothing }, // 图认不出字，读得到元素
+  codex_apple_there: { phase: 'collect', login: { ...codex, at: SAFARI, open: 'elsewhere', asks: 'passcode' } }, // 人还没确认就接着走了
+  codex_apple_half: { phase: 'collect', login: { ...codex, at: SAFARI, open: 'elsewhere', asks: 'enter' } }, // 锁屏密码还没输完就接着走了
+  codex_apple_blind: { phase: 'collect', login: { ...codex, at: SAFARI, open: 'elsewhere', asks: 'passcode' }, read: (n, now, app, what, scope) => scope === 'frontApp' && nothing }, // 那时在前台的是什么也读不出来
+  codex_apple_closing: { phase: 'collect', login: { ...codex, at: SAFARI, open: 'apple', soon: 'allow', asks: 'passcode', asks_until: 4000 } }, // 刚确认完，那一页过几秒才收起来
+  codex_apple_going: { phase: 'collect', login: { ...codex, open: 'apple', soon: 'allow' } }, // 刚确认过，Safari 还停在 Apple 的那一页，正在往回走
+  codex_apple_away: { phase: 'collect', login: { ...codex, open: 'elsewhere', first: 'allow' } }, // 那一页没有了，Safari 回到登录以前的那一页
+  codex_claude: { phase: 'collect', login: { ...codex, open: 'signin', first: 'allow' } }, // 停在 Claude 的登录页上，那一页也要填邮箱
+  codex_asked: { login: { ...codex, via: ['location'] } }, // 系统问了一句要人自己答的
+  codex_long: { phase: 'collect', login: { ...codex, open: 'allow', long: 1100, scrolled: 300 } }, // 标题滑到上面去了，按钮还在下面
+  codex_covered: { login: { ...codex, via: ['wallet'] } }, // 盖着的不是 Apple 登录的那一页，也不是问密码的
+  codex_covered_there: { phase: 'collect', login: { ...codex, at: SAFARI, open: 'elsewhere', asks: 'wallet' } }, // 人说好了，它还盖着
+  codex_save: { login: { ...codex, via: ['password'], password: PASSWORD, plain: 'hidden' } }, // 问密码的那两句，照平常的读法就读得到
+  codex_save_code: { login: { ...codex, via: ['password', 'code'], mail: 'mailboxes', password: PASSWORD, plain: 'shown' } }, // 它盖着的那一页要信里的验证码
+  codex_wrong_code: { login: { ...codex, mail: 'mailboxes', refuses: true } }, // OpenAI 不认那封信里的验证码
+  codex_sso: { login: { ...codex, via: ['sso'], password: PASSWORD } },
+  codex_sign_up: { login: { ...codex, via: ['sign_up'], password: PASSWORD } }, // OpenAI 没有这个账号
+  codex_other: { login: { ...codex, first: 'allow', as: 'bob@example.com' } },
+  codex_google: { login: byGoogle },
+  codex_google_password: { login: { ...byGoogle, via: ['secret'], password: PASSWORD } }, // Google 要的是它自己的密码
+  blank: { login: { ...claude, blank_first: 1 } }, // Safari 是空白的一页，头一次打开网址没有用
   typed: { login: { ...claude, paste: 0 } }, // 长按地址栏的菜单里没有「Paste and Go」：点开地址栏粘贴
   no_paste: { login: { ...claude, paste: 'never' } },
   deaf: { login: { ...claude, first: 'signin', empty: true, deaf: ['email', 'code'] } },
@@ -164,7 +236,7 @@ const cases = {
   chrome_known: { login: { ...inChrome, blind: [] } },
   chrome_tabs: { login: { ...inChrome, chrome: ['back', 'code', 'start'] } },
   chrome_front_new: { login: { ...inChrome, chrome: ['start', 'code'] } }, // 停在新标签页，它不是最后一页
-  chrome_scrolled: { login: { ...inChrome, chrome: ['plan', 'start'], folded: true } },
+  chrome_scrolled: { login: { ...inChrome, chrome: ['plan', 'start'], scrolled: 60 } },
   chrome_typing: { login: { ...inChrome, chrome: ['code', 'start'] } },
   chrome_promo: { login: { ...inChrome, promo: ['Set Chrome as your default browser', 'Customise new tab page'] } },
   chrome_asks: { login: { ...inChrome, question: 'notify' } },
@@ -173,6 +245,7 @@ const cases = {
   chrome_old_swipt: { login: { ...inChrome, shallow: true, no_url: true } }, // 旧版 swipt 不能只读最上面一层，也不能带着网址打开 App
   chrome_collect: { phase: 'collect', login: { ...inChrome, chrome: ['back'] } },
   chrome_closed: { phase: 'collect', login: { ...inChrome, chrome: ['start', 'back'] } }, // 人在手机上把那一页关了，停在新标签页
+  chrome_elsewhere: { phase: 'collect', login: { ...agyChrome, chrome: ['elsewhere', 'start'] } }, // 人换到了别的一页：那一页留着，另开一页
   chrome_url_lost: { login: { ...inChrome, chrome: ['code', 'start'] }, launch: [fast, lost, fast] }, // 带着网址打开它的那一次没有用，还是上次的那一页
   chrome_paste_lost: { login: { ...inChrome, no_url: true, paste: 1 } },
   chrome_paste_slow: { login: { ...inChrome, no_url: true, paste: 'slow' } },
@@ -185,7 +258,9 @@ const cases = {
   gmail_deaf: { login: { ...claude, ...byGmail, as: 'alice@example.com', first: 'signin', deaf: ['letter'] } }, // 信刚到，点它头一下没有打开
   mail_deaf: { login: { ...claude, first: 'signin', deaf: ['letter'] } },
   gmail_one_tab: { login: { ...claude, ...byGmail, as: 'alice@example.com', first: 'signin', one_tab: true } }, // 开不了第二个标签页
-  chrome_agy: { login: { ...agy, chrome: ['start'], blind: [CHROME] } },
+  chrome_agy: { login: agyChrome },
+  chrome_agy_password: { login: { ...agyChrome, via: ['secret', 'native'], password: PASSWORD } },
+  chrome_codex_google: { login: { ...byGoogle, chrome: ['start'], blind: [CHROME] } },
   no_gmail: { login: { ...claude, ...byGmail, as: 'alice@example.com', first: 'signin', without: GMAIL } }, // 没装 Gmail，这个邮箱在「邮件」里
 };
 
@@ -199,7 +274,7 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
   const said = [];
   const isClaude = login.tool === 'claude';
   const browser = login.chrome ? CHROME : SAFARI;
-  let [promo, question, sheet] = [login.promo ?? [], null, QUESTIONS[login.sheet]];
+  let [promo, question, sheet] = [login.promo ?? [], QUESTIONS[login.asks], QUESTIONS[login.sheet]];
 
   const inFront = () => {
     if (coming && now >= coming.at) {
@@ -214,6 +289,8 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
         visit(url);
       }
     }
+    if (front === browser) settle();
+    if (now > login.asks_until) question = null;
     return front;
   };
   let [pasting, pastes] = [null, 0]; // 几时问能不能粘贴；按过几次
@@ -250,7 +327,8 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
   const tabs = (login.chrome ?? [login.open]).map(newTab);
   let [cur, omnibox] = [0, ''];
   const tab = () => tabs[cur];
-  if (login.folded) Object.assign(tab(), { folded: true, scroll: 60 });
+  if (login.scrolled) Object.assign(tab(), { folded: true, scroll: login.scrolled });
+  if (login.soon) tab().next = { ...newTab(login.soon), at: 8000, since: 8000 };
   const addTab = () => (cur = tabs.push(newTab()) - 1);
   const goTo = (does) => (hurry(), does(), (menu = '')); // 换到另一个标签页
   const closeTab = (i) => (tabs.splice(i, 1), (cur = Math.max(0, cur - (i <= cur))));
@@ -271,7 +349,8 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
     if (visits++ < (login.blank_first ?? 0)) return;
     const mine = letters.find((l) => l.code && url === MAGIC + l.code);
     const page = url === login.url ? first : mine ? 'link' : 'start';
-    tab().next = { ...newTab(page), code: mine?.code, at: now + LOAD, since: now + LOAD };
+    const at = now + LOAD + (page === 'passcode' ? 3000 : 0);
+    tab().next = { ...newTab(page), code: mine?.code, at, since: at };
   };
   const send = () => {
     if (!heard('email')) return;
@@ -279,8 +358,38 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
     if (login.chatty) letters.unshift({ at: now + 5000, about: other });
     ask(now + 20000);
     tab().sending = now + (login.sending ?? 5000);
+    typing &&= isClaude;
   };
-  const verify = () => tab().typed === login.code && turn((first = login.then)); // 浏览器登录好了，再打开登录网址就是这一页
+  // 交上去了（填的、点的同意）：键盘收起来，过一会儿下一页才来，这以前还是原来那一页。Google 的自己滚回最上面、写着「Loading」，OpenAI 的看不出
+  // 在转。再交一次、再点一次都不该
+  const hand = (to) => {
+    if (tab().sent) return void missed++;
+    const kept = typing && ['password', 'secret'].includes(to); // 填完邮箱，光标跟着到了填密码的那一格：键盘又开了
+    tab().sent = { to, kept, at: now + (isClaude ? 0 : (login.slow ?? SLOW)) };
+    typing = false;
+    if (GOOGLE.includes(tab().page)) tab().scroll = 0;
+  };
+  const arrive = ({ to, kept }) => {
+    if (QUESTIONS[to]) [question, tab().sent] = [QUESTIONS[to], undefined];
+    else turn(to);
+    typing ||= kept;
+    if (to === 'back') tab().code = CODE;
+    if (to === 'code') ask(now + 20000);
+  };
+  const mailIt = () => tab().typed === login.email && (login.via ? onward() : tab().sending ? missed++ : send());
+  // 验证码对了，浏览器就登录好了，再打开登录网址也是那一页。不对（refuses）还是这一页：再试一次可以，再多就不该了
+  let tries = 0;
+  const verify = () => tab().typed === login.code && (login.refuses ? (missed += ++tries > 2) : hand((first = login.then)));
+  const route = [...(login.via ?? [])];
+  const onward = () => hand(tab().sent ? '' : (route.shift() ?? (login.tool === 'agy' ? 'back' : login.then)));
+  const enter = () => tab().typed === PASSWORD && (onward(), asksPassword('Save Password?', 'Not Now', 2500));
+
+  // iOS 问密码，盖在 Safari 的下半边：填的时候过 1 秒问要不要用它存着的那一个，交上去以后问要不要存。底下的网页照平常的读法还是原来的样子
+  // ，点、滑、按键却都到不了网页；只读前台那个 App 才有它的按钮，没有位置（plain 是照平常的读法，在系统的那些东西里）
+  const covers = [];
+  const asksPassword = (says, no, after) => browser === SAFARI && covers.push({ says, no, at: now + after, plain: login.plain });
+  const covered = () => (front === SAFARI && covers.find((c) => c.at <= now)) || null;
+  const uncover = (c) => covers.splice(covers.indexOf(c), 1);
 
   // 网页上的东西，连同点它、长按它会怎样。位置是没往下滑、上面没有「Claude App」那一条时的
   const el = (label, at, tap, more) => {
@@ -294,13 +403,38 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
   const keys = 351;
   const focus = () => {
     typing = true;
-    const y = pages[tab().page]().find((e) => e.role === 'textField').point[1] + shift();
+    const { point: [, at], secure } = pages[tab().page]().find((e) => e.role === 'textField');
+    const y = at + shift();
+    if (secure) asksPassword('Fill Password', 'Close', 1000);
     if (y - tab().scroll > keys) tab().scroll = y - (tab().page === 'signin' ? 294 : 172);
   };
   const [emailButton, codeButton] = login.words ?? ['Continue with email', 'Verify email address'];
+  const trait = login.trait && { role: 'other', traits: ['button'] };
+  // Google 的每一页都有的：标签页的名字、最下面那几个，一半的字都是一样的
+  const framed = (page) => {
+    const end = Math.max(530, ...page.map((e) => e.point[1] + 40));
+    const link = (label, x) => el(`${label} (external, opens in a new window)`, [x, end + 40], null, { role: 'link' });
+    const more = ['Sign in - Google Accounts', 'content information'].map((label, i) => el(label, [187.5, 333.5 + 311 * i], null, { role: 'other' }));
+    return [...page, ...more, el('Change language English (United States)', [101, end], null, { role: 'other' }), link('Open Google Account Help Center', 37), link('Privacy Policy', 102), link('Google Terms of Service', 170)];
+  };
+  const content = () => (GOOGLE.includes(tab().page) ? framed : (page) => page)(pages[tab().page]());
   const pages = {
     start: () => [],
-    back: () => (login.tool === 'agy' ? [head('Return to your terminal')] : [text('Can’t Open Page', 120), text(`Safari can’t open the page because it couldn’t connect to the${NBSP}server.`, 165)]),
+    back: () => {
+      if (login.tool !== 'agy') return [text('Can’t Open Page', 120), text(`Safari can’t open the page because it couldn’t connect to the${NBSP}server.`, 165)];
+      const code = tab().code ?? OLD_CODE;
+      const lines = login.split ? [code.slice(0, login.split), code.slice(login.split)] : [code];
+      const links = (y) => [el('Docs', [154, y], null, { role: 'link' }), el('Twitter', [215, y], null, { role: 'link' })];
+      const age = now - tab().since;
+      if (age < 4000) return age < 2000 ? [] : links(404);
+      return [
+        text('Paste this code into your application to complete authentication:', 265),
+        ...lines.map((s, i) => text(s, 356 + 22 * i)),
+        el('Copy to clipboard', 465, () => (clipboard = code)),
+        ...links(540),
+      ];
+    },
+    gone: () => [text('No authorization code found. Please try authenticating again.', 300), el('Docs', [160, 350], null, { role: 'link' })],
     again: () => [head('Sign in again to continue'), el('Sign in again', 300, () => turn('signin'))],
     signin: () => [
       head('Sign in'),
@@ -316,7 +450,16 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
     robot: () => [head('One more step'), { ...text('Verify you are human', 300), drawn: true }],
     puzzle: () => [head('Protecting your account'), text('Let’s confirm you’re a real person', 240), el('Start', 300)],
     elsewhere: () => [head('Newsletter'), field('Your email', 300, tab().typed)],
-    password: () => [head('Enter your password'), { ...field('Password', 300, '•'.repeat(tab().typed.length)), secure: true }, el('Show password', 360)],
+    // 公司自己的登录页；OpenAI 顺路问要不要通行密钥，两个按钮都在下面
+    sso: () => [head('Example Ltd'), { ...field('Password', 300, '•'.repeat(tab().typed.length)), secure: true }, el('Continue', 420)],
+    offer: () => [head('Log in faster next time'), text('Use a passkey the next time you log in to OpenAI', 240), el('Continue', 600), el('Not now', 655, onward)],
+    password: () => [
+      head('Enter your password'),
+      { ...field('Password', 300, '•'.repeat(tab().typed.length)), secure: true },
+      el('Show password', 360),
+      el('Continue', 420, enter),
+      ...(login.one_time ? [el('Log in with a one-time code', 640, send)] : []),
+    ],
     sent: () =>
       login.direct
         ? [head('Check your email', 313), el('Try sending again', [210, 424]), field('Enter verification code', 560, tab().typed), el(codeButton, 632, verify)]
@@ -330,7 +473,7 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
     consent: () => [
       head('Claude Code would like to connect to your Claude chat account', 95),
       ...['Access your Claude Code sessions', 'Use and manage your connectors', 'Upload files on your behalf'].map((s, i) => text(s, 335 + 36 * i)),
-      el('Authorize', 645, () => heard('authorize') && turn('back')),
+      el('Authorize', 645, () => heard('authorize') && turn('back'), trait),
       el('Decline', 693, () => turn('start')),
       text(`Signed in as ${login.as}`, 780),
     ],
@@ -346,32 +489,81 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
       text(`Signed in as ${login.as}`, 551),
       el('Switch account', 575, null, { role: 'link' }),
     ],
-    email: () => [head('Welcome back'), field('Email address', 300, tab().typed)],
+    email: () => [head('Welcome back'), field('Email address', 300, tab().typed), el('Continue', 372, mailIt), el('Continue with Google', 440), el('Continue with Apple', 492)],
     code: () =>
       isClaude
         ? [el('Try sending again', [210, 31]), field('Enter verification code', 161, tab().typed), el(codeButton, 234, verify)]
-        : [head('Check your inbox'), field('Verification code', 300, tab().typed)],
-    allow: () => [head('Sign in to Codex'), el('Continue', 645, () => turn('back'))],
-    // Google 的，用中文的手机：一页很长，每一行都很短
-    accounts: () => [head('选择账号'), el(`Alice ${login.email}`, 300, () => turn('grant'))],
-    identifier: () => [head('登录'), field('电子邮件地址或电话号码', 300, tab().typed), el('下一步', 420, () => tab().typed === login.email && turn('grant'))],
+        : [head('Check your inbox'), field('Verification code', 300, tab().typed), el('Continue', 372, verify), el('Resend email', 430)],
+    allow: () => [head('Sign in to Codex'), text(login.as ?? login.email, 240), el('Continue', login.long ?? 645, login.as ? null : () => hand('back'))],
+    apple: () => [text('Sign in to ChatGPT using your Apple Account.', 300), el('Continue with Passcode', 420), el('Cancel', 480)],
+    sign_up: () => [
+      head('Create your account'),
+      text('Set your password for OpenAI to continue', 205),
+      { ...field('Password', 300, '•'.repeat(tab().typed.length)), secure: true },
+      el('Continue', 446),
+    ],
+    // Google 的。它自己的应用，最后一页问的是「是不是从 Google 下载的」；用中文的手机：一页很长，每一行都很短
+    native: () => [
+      head('Make sure that you downloaded this app from Google', 230),
+      text(login.as ?? login.email, 318),
+      text('Don\'t sign in to', 372),
+      el('Google Antigravity', [186, 372]),
+      text('unless you\'re sure you downloaded this app from Google.', 392),
+      text('If you\'re not sure whether you downloaded', 496),
+      el('Google Antigravity', [88, 516]),
+      text('from Google, you should delete this app.', 526),
+      el('Cancel', [103, 620]),
+      el('Sign in', [272, 620], login.as ? null : onward),
+      el('Privacy Policy (external, opens in a new window)', [102, 736], null, { role: 'link' }),
+    ],
+    accounts: () => [head('选择账号'), el(`Alice ${login.email}`, 300, onward)],
+    // 一行里的名字、邮箱各是各的
+    chooser: () => {
+      const names = login.absent ? ['Bob', 'Carol', 'Dave', 'Erin', 'Frank', 'Grace'] : ['Bob', 'Alice'];
+      const row = (name, i) => [name, `${name.toLowerCase()}@example.com`].map((s, j) => el(s, 290 + 70 * i + 20 * j, name === 'Alice' && onward, { role: 'text' }));
+      return [
+        text('Sign in with Google', 90),
+        head('Choose an account'),
+        ...names.flatMap(row),
+        el('Use another account', 300 + 70 * names.length, login.absent && (() => turn('identifier')), { role: 'link' }),
+      ];
+    },
+    identifier: () => [head('登录'), field('电子邮件地址或电话号码', 300, tab().typed), el('下一步', 420, () => tab().typed === login.email && onward())],
     grant: () => [
       head('“Antigravity”想要访问您的 Google 账号'),
       ...['邮件', '日历', '通讯录', '云端硬盘', '相册', '任务', '备忘录', '云项目'].map((s, i) => text(`查看您的${s}`, 335 + 100 * i)),
-      el('允许', 1250, () => turn('back')),
+      el('允许', login.long ?? 1250, () => heard('grant') && onward()),
     ],
+    secret: () => [
+      head('Hi Alice'),
+      text(login.email, 205),
+      text('To continue, first verify it\'s you', 245),
+      { ...field('Enter your password', 300, '•'.repeat(tab().typed.length)), secure: true },
+      el('Show password', [100, 350]),
+      el('Forgot password?', [90, 430]),
+      el('Next', [320, 430], enter),
+    ],
+    passkey: () => [head('Simplify your sign-in'), text('With passkeys you can use your face to verify it’s really you', 240), el('Not now', login.not_now ?? [100, 420], onward), el('Continue', login.passkey ?? [280, 420])],
+    verify: () => [head('Verify that it’s you'), text('Open the Google app on Apple iPhone SE (3rd generation)', 240), el('Continue', 420)],
+    share: () => [text('Sign in with Google', 90), head('Sign in to OpenAI'), el(`${login.as ?? login.email} selected. Switch account`, 240), text('Google will allow OpenAI to access this info about you', 335), el('Cancel', [100, 760]), el('Continue', [280, 760], login.as ? null : () => heard('share') && onward(), trait)],
   };
   const shift = () => (now - tab().since >= login.banner ? 68 : 0);
   const taller = (login.height ?? 667) - 667;
-  const most = () => Math.max(0, Math.max(0, ...pages[tab().page]().map((e) => e.point[1])) + shift() + 40 - 569 - taller);
+  const most = () => Math.max(0, Math.max(0, ...content().map((e) => e.point[1])) + shift() + 40 - 569 - taller);
   // 网页露在屏幕上的那些；太靠近工具栏的点了没反应
   const onScreen = () => {
     const bar = (tab().folded ? 621 : 585) + taller;
     const top = browser === CHROME && !tab().folded ? 64 : 20;
-    const page = pages[tab().page]().map((e) => ({ ...e, point: [e.point[0], e.point[1] + shift() - tab().scroll] }));
+    const page = content().map((e) => ({ ...e, point: [e.point[0], e.point[1] + shift() - tab().scroll] }));
     const seen = page.filter((e) => e.point[1] > top && e.point[1] - 20 < bar).map((e) => (e.point[1] < bar - 16 ? e : { ...e, tap: null }));
-    if (!cookies || !['signin', 'consent'].includes(tab().page)) return seen;
-    return [head('Cookie settings', 380), el('Customize', 420), el('Reject', 466, () => (cookies = false)), el('Accept', 512), ...seen];
+    if (tab().sent && GOOGLE.includes(tab().page)) seen.push(el('Loading', [188, 70], null, { role: 'progressIndicator' }));
+    // 滚动条也读得到：有几页、滑到了百分之几
+    const bars = [
+      el(`Vertical scroll bar, ${most() ? Math.ceil((most() + 569) / 569) : 1} page${most() ? 's' : ''}`, [371, 574], null, { role: 'slider', value: `${Math.round((100 * tab().scroll) / (most() || 1))}%` }),
+      el('Horizontal scroll bar, 1 page', [369, 663], null, { role: 'slider', value: '0%' }),
+    ];
+    if (!cookies || !['signin', 'consent'].includes(tab().page)) return [...seen, ...bars];
+    return [head('Cookie settings', 380), el('Customize', 420), el('Reject', 466, () => (cookies = false)), el('Accept', 512), ...seen, ...bars];
   };
   // 答应了粘贴才放进去，放的是那时候剪贴板里的
   const clip = () => clipboard.url ?? clipboard;
@@ -381,14 +573,17 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
     else tab().typed = clip();
   };
   const settle = () => {
-    if (tab().next?.at <= now) [tabs[cur], typing] = [tab().next, false];
+    if (tab().next?.at <= now) {
+      if (QUESTIONS[tab().next.page]) [question, tab().next] = [QUESTIONS[tab().next.page], undefined];
+      else [tabs[cur], typing] = [tab().next, false];
+    }
+    if (tab().sent?.at <= now) arrive(tab().sent);
     if (tab().sending <= now) swap(isClaude ? 'sent' : 'code');
   };
   const done = () => ((typing = false), (tab().scroll = Math.min(tab().scroll, most())));
   const inSafari = () => {
-    settle();
     const page = onScreen();
-    if (typing) return [...page.filter((e) => e.point[1] < keys), el('Done', [334, keys + 22], done)];
+    if (typing) return [...['Previous', 'Next'].map((label, i) => el(label, [32 + 44 * i, keys + 22])), ...page.filter((e) => e.point[1] < keys), el('Done', [334, keys + 22], done)];
     // 地址栏平时只写着哪个网站，点开了才是整个地址，不带 http://
     const url = address();
     if (menu === 'address') {
@@ -396,12 +591,13 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
       const typed = { role: 'textField', identifier: 'URL', value: omnibox || says, focused: true };
       return [...page, el('Address', [143, 402], null, typed), el('Close', [343, 402], () => (menu = ''), { identifier: 'CancelBarItemButton' })];
     }
-    const site = { role: 'textField', value: MARK + url.hostname, identifier: 'TabBarItemTitle', hold: () => (menu = 'bar') };
+    const none = tab().page === 'start' && !tab().next; // 空白的一页：地址栏里没有字
+    const site = { role: 'textField', value: none ? '' : MARK + url.hostname, identifier: 'TabBarItemTitle', hold: () => (menu = 'bar') };
     if (tab().folded) return [...page, el('Address', 637 + taller, () => (tab().folded = false), { ...site, role: 'other', hold: null })];
     const y = 609 + taller;
     const bar = [
       el('Back', [58, y], () => turn('start'), { identifier: 'BackButton' }),
-      el('Address', y, () => ([menu, omnibox] = ['address', '']), site),
+      el(none ? 'Search or enter website name' : 'Address', y, () => ([menu, omnibox] = ['address', '']), site),
       tab().next ? el('Close', [263, y], null, { identifier: 'StopButton' }) : el('refresh', [263, y], null, { identifier: 'ReloadButton' }),
       el('Tabs', [317, y], null, { identifier: 'TabOverviewButton', hold: () => (menu = 'tabs') }),
     ];
@@ -417,9 +613,17 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
   };
   // Chrome：「New tab」「All tabs」在最下面，网页的地址栏在最上面；标签页的列表一直垫在底下，看不看得到、点不点得到都在读出来的东西里。
   // 它自己先要说几句的时候，别的都是 inert
-  const address = () => new URL({ back: login.back, elsewhere: 'https://news.example.com/?ref=1' }[tab().page] ?? login.url);
+  const blank = () => tab().page === 'start' && tab().next; // 新开的一页里网页还没来：空的，地址栏已经写着是哪个网站
+  // 打开了网址，地址栏马上写着新的那个网站，网页还是原来的。OpenAI 转到 Apple 的先写着 OpenAI，过几秒才换
+  const address = () => {
+    const { next } = tab();
+    const apple = 'https://appleid.apple.com/auth/authorize';
+    const on = next && now < next.at - 5000 ? 'email' : (next?.page ?? tab().page);
+    const theirs = isClaude ? undefined : 'https://claude.ai/login';
+    const at = { back: login.back, gone: login.back, elsewhere: 'https://news.example.com/?ref=1', sso: 'https://login.example.com/', signin: theirs, apple, passcode: apple }[on];
+    return new URL(at ?? (GOOGLE.includes(on) ? 'https://accounts.google.com/v3/signin' : login.url));
+  };
   const inChrome = () => {
-    settle();
     const button = (label, at, tap, identifier, more) => el(label, at, tap, { identifier, ...more });
     const live = menu === 'grid';
     const tile = (t, i) => {
@@ -445,7 +649,8 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
       button('Signed in as Alice. alice@example.com. Open account menu.', [343, 51], null, 'kNTPFeedHeaderIdentityDisc'),
       el('Chrome Tips', [177, 490], null, { role: 'heading' }),
     ];
-    const bar = [button('Share…', [29, 43], null, 'kToolbarShareButtonIdentifier'), el('Address and search bar', [144, 43], edit, { value: `${address().hostname} Secure` })];
+    const site = text(address().hostname, 42 - 11 * tab().folded);
+    const bar = [button('Share…', [29, 43], null, 'kToolbarShareButtonIdentifier'), el('Address and search bar', [144, 43], edit, { value: `${address().hostname} Secure` }), site];
     if (menu === 'address') {
       const typed = el('Address and search bar', [63, 47], null, { role: 'textView', value: omnibox || 'Search Google or type URL', focused: true });
       return [typed, el('Clear text', [250, 47], () => (omnibox = '')), el('Close', [343, 47], () => (menu = '')), ...list];
@@ -456,8 +661,9 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
       return [...says, ...[...start, ...bottom, ...list].map((e) => ({ ...e, inert: true, tap: null }))];
     }
     if (typing) return [...bar, ...page.filter((e) => e.point[1] < keys), el('Hide keyboard', [334, keys + 22], done), ...list];
-    if (tab().folded) return [el('Collapsed primary toolbar button', [187, 30], () => (tab().folded = false)), ...page, ...list];
-    return [...(tab().page === 'start' ? start : [...bar, ...page]), ...bottom, ...list];
+    if (tab().folded) return [el('Collapsed primary toolbar button', [187, 30], () => (tab().folded = false)), site, ...page, ...list];
+    const progress = tab().next || (tab().sent && GOOGLE.includes(tab().page)) ? [el('Progress', [188, 73], null, { role: 'progressIndicator', value: 'Page load progress bar, 10% loaded.' })] : [];
+    return [...(tab().page === 'start' && !blank() ? start : [...bar, ...progress, ...page]), ...bottom, ...list];
   };
   const inMail = () => {
     const list = (identifier) => el(undefined, 334, null, { role: 'collectionView', identifier });
@@ -522,21 +728,27 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
     if (locked) return [];
     if (onTop() === HOME && question?.length) return [asking(question, () => (question = []))];
     if (asksPaste()) return [asking(MAY_PASTE, paste)];
-    const all = screens[front]();
+    let all = screens[front]();
+    const cover = covered();
+    if (cover) {
+      const over = asking([cover.says, { [cover.no]: true }], () => uncover(cover));
+      all = [{ ...over, drawn: true }, ...all.map((e) => (e.point[1] < 280 ? e : { ...e, tap: null }))];
+    }
     if (!sheet || front !== browser || tab().page !== 'signin') return all;
     return [asking(sheet, () => (sheet = null)), ...all.map((e) => ({ ...e, tap: null }))]; // 底下的点不到
   };
   const flat = (els) => els.flatMap((e) => [e, ...flat(e.children ?? [])]);
   const at = ([x, y]) => flat(shown()).find((e) => e.point?.[0] === x && e.point[1] === y);
-  const look = (takes = READ, what = 'elements') => {
+  const look = (takes = READ, what = 'elements', scope = '') => {
     now += takes;
-    const fault = read(++reads, now, inFront(), what);
+    const fault = read(++reads, now, inFront(), what, scope);
     if (!fault) return shown().filter((e) => what === 'picture' || !e.drawn);
     now += fault.takes;
     throw Object.assign(new Error(fault.error), { name: fault.name ?? 'Error' });
   };
   const press = (does) => ((now += TAP), does ? does() : missed++);
   const hurry = () => void (missed += now - looked < 1500);
+  const leave = () => question?.[2] && ((question = null), missed++); // 系统弹的那一页等着人确认，打开 App、回主屏幕就把它弄没了
 
   const phone = {
     device: {
@@ -552,6 +764,7 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
         const given = launch[Math.min(opened++, launch.length - 1)];
         if (locked) throw new Error('the device is locked: unlock it first');
         hurry();
+        leave();
         if (given.error) throw new Error(given.error);
         if (app === login.without) throw new Error(`no app with the bundle ID "${app}" is listed: ${noAnswer(app)}`);
         // 有一次没用，紧接着的也没用：真的手机上，报超时以后隔 4.9 秒再请求还是没用，隔 5.5 秒的成了
@@ -577,6 +790,7 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
       pressHome: async () => {
         if (lit) {
           hurry();
+          leave();
           [front, coming] = [HOME, null];
           now += 2100;
         }
@@ -584,6 +798,7 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
       },
       pressKey: async (key) => {
         if (inFront() !== browser || asksPaste()) return;
+        if (covered()) return void missed++;
         if (key === 'cmd+v' && clip() && (menu === 'address' || typing)) {
           const deaf = login.paste === 'never' ? never : Number(login.paste) || 0;
           if (++pastes > deaf) pasting = now + (login.paste === 'slow' ? 1600 : 700);
@@ -594,30 +809,49 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
           missed += !omnibox; // 空着按回车，什么都打不开
           if (omnibox) visit(omnibox);
           [omnibox, menu] = ['', ''];
-        } else if (tab().page === 'email' && tab().typed === login.email) send();
+        } else if (tab().page === 'email') mailIt();
         else if (tab().page === 'signin' && typing && login.words && tab().typed === login.email) send(); // 有那个按钮的，要滑下去点它
         else if (tab().page === 'code') verify();
-        else if (tab().page === 'identifier' && tab().typed === login.email) turn('grant');
+        else if (tab().page === 'identifier' && tab().typed === login.email) onward();
+        else if (['password', 'secret'].includes(tab().page)) enter();
       },
       // 网页要沿着右边往上滑（别处会点着东西；键盘、菜单开着时滑的是它们），到底了再滑，工具栏又展开。信的列表往下拉是去收信
       swipe: async ([x, from], [, to], { durationMs }) => {
         now += durationMs;
-        if (inFront() === browser && x > 330 && from > to && !typing && !menu) {
+        if (covered() && from > 280) missed++;
+        else if (inFront() === browser && x > 330 && from > to && !typing && !menu) {
           const y = Math.min(tab().scroll + from - to, most());
           Object.assign(tab(), { folded: y > tab().scroll, scroll: y });
+        } else if (front === browser && x > 330 && !typing && !menu) {
+          missed += to - from - tab().scroll > 150; // 到顶了还往下拉一大截，整页重新载入
+          Object.assign(tab(), { folded: false, scroll: Math.max(0, tab().scroll + from - to) });
         } else if (front !== browser && mail === 'list' && from < to) fetched = now;
         else if (front === GMAIL && from > to && !menu) mail.scroll += from - to;
         else missed++;
       },
     },
     accessibility: {
-      snapshot: async ({ scope, depth }) => {
-        if (depth && login.shallow) throw new TypeError('unknown option depth');
+      // 别的进程画的那一页，照整个屏幕读的时候只剩一个空壳（2026-12-24 真的手机上，Apple 的那一页就是），只读前台那个 App 才有，没有位置
+      snapshot: async ({ scope, depth, full, ...more }) => {
+        if ((depth && login.shallow) || Object.keys(more).length) throw new TypeError(`unknown option ${Object.keys(more)[0] ?? 'depth'}`);
         if (inFront() === GMAIL && !depth) throw new Error('json: unsupported value: -Inf');
-        const children = look(depth ? 300 : READ);
+        let children = look(depth ? 300 : READ, 'elements', scope);
         looked = now;
         const status = ['Return to Mail', `Location tracking in progress, ${clock(now)}`, clock(now), '100%'].map((label) => ({ label }));
+        const over = onTop() === HOME && question?.[2] ? children : covered() ? shown().slice(0, 1) : null;
+        if (over) {
+          const theirs = flat(over).map(({ role, label, tap }) => ({ role: role === 'sheet' ? 'text' : role, label, remote: true, press: tap }));
+          const safari = { role: 'other', label: 'Safari', children: screens[front]() };
+          const plain = covered()?.plain;
+          if (plain) scope === 'screen' && status.push(plain === 'shown' ? over[0] : { role: 'sheet', label: theirs[0].label, children: theirs.slice(1) });
+          else if (full && scope !== 'screen') children = [safari, { role: 'other', children: theirs }];
+          else if (question?.length) children = [{ role: 'other', label: 'Safari' }];
+        }
         return { app: onTop(), root: { children: depth ? [] : children }, ...(scope === 'screen' && { system: { children: status } }) };
+      },
+      perform: async (e, action) => {
+        if (action !== 'press' || !(e.press ?? e.tap)) throw new Error(`${e.label} does not take ${action}`);
+        press(e.press ?? e.tap);
       },
       setText: async (field, text) => {
         if (field.role === 'textView') {
@@ -626,14 +860,17 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
           throw Object.assign(new Error(over), { name: 'TimeoutError' });
         }
         if (field.role !== 'textField') throw new Error(`${field.role} is not a text entry`);
+        const [theirs, google] = [['sign_up', 'sso', 'elsewhere', ...(isClaude ? [] : ['signin'])], GOOGLE.includes(tab().page)];
+        missed += theirs.includes(tab().page) || (!!field.secure && google !== (login.tool === 'agy')); // 填到了别家的网站上，密码拿去注册了
         focus();
+        now += 800; // 先点一下那一格，再写
         tab().typed = text;
       },
     },
     screen: {
       find: async () => ((now += READ), null),
       screenshot: async () => ({
-        recognizeText: async () => flat(look(READ, 'picture')).flatMap((e) => (e.label && e.point ? [{ text: e.label, center: e.point }] : [])),
+        recognizeText: async () => flat(look(READ, 'picture')).flatMap((e) => (e.label && e.point && e.role !== 'slider' ? [{ text: e.label, center: e.point }] : [])),
         // 压成多大照内容：login.photo 是一段照片（[从哪里, 到哪里]），一行 100 字节，别的一行 20；压出来的头上写着是哪一段
         resize: ({ width }) => ({
           crop: ([x, top, w, tall]) => ({
@@ -658,7 +895,8 @@ function phoneFor({ login = claude, phase = 'start', launch = [fast], read = () 
   const { tool, email, url } = login;
   // swipt 跑一次脚本。真的是 180 秒（ios.rs 的 LOGIN_WAIT）：这里紧一些，脚本变慢了看得出来
   const go = async (more) => {
-    const cfg = { phase, tool, email, url, state: 'st', browser: login.chrome ? 'chrome' : 'safari', timeoutMs: 120000, lockOnDone: true, ...more };
+    const { password } = login;
+    const cfg = { phase, tool, email, url, password, state: 'st', browser: login.chrome ? 'chrome' : 'safari', timeoutMs: 120000, lockOnDone: true, ...more };
     await new AsyncFunction(...Object.keys(phone), `const CFG = ${JSON.stringify(cfg)};\n${scripts[cfg.phase]}`)(...Object.values(phone));
     return JSON.parse(said.at(-1).replace('CCA_IOS_RESULT ', ''));
   };
@@ -703,7 +941,7 @@ async function helped(login, steps, { more, ...given } = {}) {
     }
     let step = s;
     if (s.t) {
-      const item = seen.items.find((i) => i.label.includes(s.t));
+      const item = seen.items.find((i) => i.label === s.t) ?? seen.items.find((i) => i.label.includes(s.t));
       if (!item) throw new Error(`屏幕上没有「${s.t}」：${labels().join(' / ')}`);
       step = { do: 'tap', item };
     } else if (s.p) step = { do: 'tap', at: s.p };
@@ -735,16 +973,22 @@ const shows = { ...signin, open: 'signin', links: told.map((label, i) => [label,
 const secrets = { more: { state: 'state-for-tests', password: 'only-for-tests' } };
 const linked = [{ do: 'mail_link' }, typed('code', true), { want: 'Authorize', by: down }, { t: 'Authorize' }];
 
+const blind = { read: (n, now, app, what) => what === 'elements' && nothing }; // 元素都读不出来，只有图
+
 const steps = {
-  // 从头到尾：Safari 和「邮件」，Chrome 和 Gmail，信里给验证码的 Codex
   // 从头到尾：Safari 和「邮件」，Chrome 和 Gmail，信里直接写着验证码的 Codex（不是 iCloud 的邮箱、Safari 也走一遍），选账号的 Google
   step_mail: [signin, [look, ...asked, mail, { want: 'Unread, Anthropic, Your secure link', by: pull }, { t: 'Unread, Anthropic, Your secure link' }, ...linked]],
   step_gmail: [inGmail, [look, ...asked, gmail, { want: '15:11●', by: pull }, { t: 'Your secure link' }, ...linked]],
   step_codex: [
     { ...codex, mail: 'mailboxes' },
-    [page, typed('email', true), { want: 'Verification code' }, mail, { t: 'Inbox' }, { want: 'Unread, OpenAI, Your temporary', by: pull }, { t: 'Unread, OpenAI, Your temporary' }, { want: '123456' }, web, { ...typed('code', true), code: '123456' }, { want: 'Continue', by: down }, { t: 'Continue' }],
+    [page, typed('email', true), { want: 'Verification code' }, mail, { t: 'Inbox' }, { want: 'Unread, OpenAI, Your temporary', by: pull }, { t: 'Unread, OpenAI, Your temporary' }, { want: '123456' }, web, { ...typed('code', true), code: '123456' }, { want: 'Sign in to Codex' }, down, { t: 'Continue' }, { do: 'wait', seconds: 3 }],
   ],
-  step_agy: [agy, [page, { t: login_as(agy) }, { want: '允许', by: down }, { t: '允许' }]],
+  step_agy: [agy, [page, { t: login_as(agy) }, { want: 'Make sure' }, down, { t: 'Sign in' }, { do: 'wait', seconds: 3 }]],
+  // 填了邮箱，OpenAI 转到 Google：那里还能填邮箱
+  step_google: [
+    { ...byGoogle, via: ['identifier', 'share'] },
+    [page, typed('email', true), { want: '电子邮件地址' }, typed('email', true), { want: 'Sign in to OpenAI' }, down, { t: 'Continue' }, { want: 'Sign in to Codex' }, down, { t: 'Continue' }, { do: 'wait', seconds: 3 }],
+  ],
   // 打开 App 一直没有答复：换成回主屏幕、点它的图标
   step_icon: [signin, [page, { do: 'open', what: 'home' }, { t: 'Safari' }, { do: 'wait', seconds: 2 }], { launch: [lost] }],
   // 太靠下的，先滑上来再点
@@ -752,6 +996,7 @@ const steps = {
   // 点位置：照那儿有什么
   step_point: [{ ...signin, empty: false }, [page, { p: [170, 520] }, { want: 'Enter verification code' }]],
   step_password: [{ ...codex, first: 'password', photo: [60, 360] }, [page, typed('password')], { more: { password: 'only-for-tests' } }],
+  step_save: [{ ...codex, first: 'password' }, [page, typed('password', true), { want: 'Sign in to Codex' }, down, { t: 'Continue' }, { do: 'wait', seconds: 3 }], { more: { password: PASSWORD } }], // 密码交上去了，iOS 过一会儿才问要不要存
   // 屏幕上写着登录网址、state、密码：读出来的、照图认出来的都换掉
   step_hides: [shows, [web], secrets],
   step_hides_words: [shows, [web], { ...secrets, read: (n, now, app, what) => what === 'elements' && nothing }],
@@ -767,6 +1012,14 @@ const steps = {
   no_gmail_bar: [{ ...inGmail, mailed: -MINUTE }, [gmail, { t: 'Compose' }, { p: [341, 210] }, { t: 'Your secure link' }, { p: [300, 54] }, { do: 'scroll' }, { p: [188, 477] }]],
   no_other_app: [{ ...signin, at: NOTES }, [look, { t: 'Continue' }, typed('email'), { do: 'enter' }, down, web]],
   no_yes: [{ ...signin, sheet: 'camera' }, [page, { t: 'Allow' }, { t: 'Don’t Allow' }]],
+  no_consent: [{ ...agy, first: 'native', as: 'bob@example.com' }, [page, down, { t: 'Sign in' }]], // Google 的那一页是给别人的
+  no_consent_above: [{ ...byGoogle, first: 'share', as: 'bob@example.com' }, [page, down, { t: 'Continue' }, { do: 'wait', seconds: 3 }]], // 写着是给谁的那一行已经滑上去了
+  no_consent_edge: [{ ...byGoogle, open: 'share', scrolled: 140, as: 'bob@example.com' }, [web, { t: 'Continue' }]], // 按钮挨着工具栏
+  no_consent_trait: [{ ...byGoogle, open: 'share', trait: true, scrolled: 140, as: 'bob@example.com' }, [web, { t: 'Continue' }]],
+  no_consent_drawn: [{ ...codex, open: 'allow', long: 420, as: 'bob@example.com' }, [web, { t: 'Continue' }], blind], // 只有图，图上写的是别人
+  over_apple_sheet: [{ ...codex, open: 'elsewhere', first: 'passcode' }, [page, { do: 'wait', seconds: 8 }, look]],
+  no_google_password: [{ ...codex, first: 'secret' }, [page, typed('password')], { more: { password: PASSWORD } }],
+  no_sign_up: [{ ...codex, first: 'sign_up' }, [page, typed('password')], { more: { password: PASSWORD } }],
   no_home: [{ ...signin, icons: ['Photos'] }, [{ do: 'open', what: 'home' }, { t: 'Photos' }]],
   no_app: [{ ...signin, ...byGmail, without: GMAIL }, [gmail]],
 
@@ -781,10 +1034,14 @@ const steps = {
   over_account: [{ ...claude, as: 'bob@example.com' }, [page, { want: 'Authorize', by: down }, { t: 'Authorize' }, look]], // 写着登录的是谁的那一行还在屏幕外
   over_seen: [{ ...claude, as: 'bob@example.com', height: 874 }, [page, { t: 'Authorize' }]],
   over_tapped: [{ ...claude, as: 'bob@example.com', height: 767 }, [page, { t: 'Authorize' }]], // 按钮看得到，登录的是谁的那一行看不到：点以前先滑下去看
+  over_tapped_trait: [{ ...claude, as: 'bob@example.com', height: 767, trait: true }, [page, { t: 'Authorize' }]],
+  over_apple: [{ ...codex, first: 'apple' }, [page, look]],
   over_plan: [{ ...claude, first: 'plan' }, [page, look]],
   over_gone: [signin, [page, look], { launch: [{ error: 'the device is not connected' }] }],
   // 读不出屏幕上的东西，图上的字还认得出来
-  step_picture: [signin, [web, look], { read: (n, now, app, what) => what === 'elements' && nothing }],
+  step_close: [{ ...inChrome, promo: ['Customise new tab page'] }, [web, look]], // 上面有个「close」，不是还在加载
+  step_picture: [signin, [web, look], blind],
+  step_drawn: [{ ...codex, open: 'allow', long: 420 }, [web, { t: 'Continue' }], blind], // 图上写的就是要登录的账号
 };
 for (const [name, [login, does, given]] of Object.entries(steps)) results[name] = await helped(login, does, given).catch((e) => ({ status: 'broken', error: e.stack }));
 
