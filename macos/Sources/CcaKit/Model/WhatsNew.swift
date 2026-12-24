@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.13", title: "在 iPhone 上登录账号：用 Chrome 的也能登录完了", points: [
+            .init(symbol: "globe",
+                  text: "不是 iCloud 邮箱的账号用 Chrome 登录，以前停在打开 Chrome 那一步。现在能走完：到 Gmail 里找登录邮件、打开链接、填验证码。Claude 账号在真的 iPhone 上试过。"),
+            .init(symbol: "person.3",
+                  text: "怎么连这些 iPhone 也能写进 Team（「登录用的 iPhone」里点「照这台 Mac 上的写」），拿到账号的设备不用再配。里面要是有在本机运行的程序，每台设备先问过你才运行。"),
+            .init(symbol: "sparkles",
+                  text: "脚本停在没见过的一页时，可以请你的一个 Gemini 账号看着屏幕接着做（还没在真的 iPhone 上试过）。密码、登录链接不给它看，屏幕上别的内容会发给 Google。"),
+            .init(symbol: "exclamationmark.bubble",
+                  text: "有几位管理员的 Team 要一起更新。没用手机登录的，这一版没有变化；手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.12", title: "修好浏览器存不上云端的问题，每个账号都能「立即同步」", points: [
             .init(symbol: "icloud.and.arrow.up",
                   text: "Team 改过哪些账号用独立浏览器以后，别的设备以前会有一阵存不上、也取不回云端的备份，没存上的过一天才再试。现在自己拿到最新的名单，马上接着存、取。"),
