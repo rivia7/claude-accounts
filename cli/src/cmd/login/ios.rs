@@ -888,9 +888,13 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         if !team_dev.is_empty() {
             req.set("device", team_dev.as_str());
         }
-        // 它可能要给手机换代理、改定位，几分钟里没有别的动静：先说一声（App 的流程页显示 stderr 的最后一行）
+        // 它可能要给手机换代理、改定位，几分钟里没有别的动静：先说一声（App 的流程页显示 stderr 的最后一行）。Team 指定了的不用找，说是哪一台
         let whose = key.map_or_else(String::new, |k| format!("{} 的 ", name_of(k)));
-        err!("• 正在找 {whose}iOS 设备：由设备解析程序准备代理和定位，可能要几分钟…");
+        if team_dev.is_empty() {
+            err!("• 正在找 {whose}iOS 设备：由设备解析程序准备代理和定位，可能要几分钟…");
+        } else {
+            err!("• 正在准备 {whose}iOS 设备 {team_dev}：由设备解析程序对好代理和定位，可能要几分钟…");
+        }
         let resp = invoke_resolver(&resolver, &req)?;
         if matches!(resp.get("ok"), Some(V::Bool(false))) {
             let msg = one_reason(&str_field(&resp, "error"));

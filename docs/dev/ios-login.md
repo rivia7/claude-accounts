@@ -17,7 +17,8 @@
 先后：`--ios <设备>` 写明的 → 这台机器上绑定的（`cca ios bind`）→ 给账号的 Team 指定的（4.1.11 起，`team_phone`）→ 设备解析程序按账号找的（`resolver`：这台机器上配的，没配时是给账号的 Team 写的，4.1.13 起）。
 
 - 写明的、绑定的不经设备解析程序。Team 指定的**经它**：配了它，就是要它先给手机对好代理和定位；请求里带着 `device`，它给的不是这一台（`same_phone`）就让它还原、停下，
-  它没成也停下，不绕过它直接连。
+  它没成也停下，不绕过它直接连。指定了的它不用再按账号找：登录前说的那一句是「正在准备 … 的 iOS 设备 SE3-1」，没指定的才是「正在找」。
+  好处是不靠它的登记表里有这个账号、只对得上一台，不是快：2026-12-24 三次真机登录里它跑了 57～97 秒，按账号查手机只占开头约 2.4 秒，其余是解锁、对代理和定位、测出口，指定了照样要做。
 - 设备解析程序：stdin 一个 JSON `{"version": 1, "op": "resolve", "tool", "key", "email", "alias", "node", "device"（4.1.11 起，Team 指定了才有）}`，stdout 最后一个 JSON 是
   `{"ok", "error", "device", "label", "expected_name", "browser", "ssh", "ssh_key", "config_home", "hub_port", "hub_token_file", "hub_device", "cleanup", "cleanup_state"}`（除了 `device` 都可以没有）；
   `cleanup` 是 true 时用完再叫它一次（`"op": "cleanup"`，带着 `cleanup_state`）。一次最多等 `RESOLVER_WAIT`（10 分钟）。
