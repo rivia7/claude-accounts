@@ -136,6 +136,19 @@ pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
     std::fs::write(path, data).unwrap_or_else(|e| panic!("写不了 {}：{e}", path.display()));
 }
 
+/// 写整个文件，先写在旁边、再改名换上（cca 的 `save_json` 也这样），权限照原来的：这时候有进程在读它，读到的不是旧的就是新的，不会是空的、
+/// 半截的
+pub fn replace(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
+    let path = path.as_ref();
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    write(&tmp, data);
+    if let Ok(old) = std::fs::metadata(path) {
+        std::fs::set_permissions(&tmp, old.permissions()).unwrap_or_else(|e| panic!("改不了 {} 的权限：{e}", path.display()));
+    }
+    std::fs::rename(&tmp, path).unwrap_or_else(|e| panic!("换不上 {}：{e}", path.display()));
+}
+
 /// 写整个文件，再把权限改成 mode（`0o600` 这样写）
 pub fn write_mode(path: impl AsRef<Path>, data: impl AsRef<[u8]>, mode: u32) {
     write(&path, data);

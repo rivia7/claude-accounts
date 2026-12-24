@@ -25,12 +25,12 @@ use crate::py::path;
 use crate::py::time::{sleep, time};
 use crate::py::R;
 
-/// 离上一轮不到这么久不再对（几处都会来起；App 开着账号页时一分钟来一次，要比它短）。CCA_FP_SYNC 只给测试用（AGAIN 也用它）
+/// 离上一轮不到这么久不再对（几处都会来起；App 开着账号页时一分钟来一次，要比它短）。CCA_FP_SYNC 只给测试用（EVERY_IDLE、AGAIN 也用它）
 const GAP: f64 = 45.0;
 /// 上报进程（设备统计：这台设备上开着 Team 的账号的会话时在）多久起一轮
 pub const EVERY: f64 = 180.0;
 /// 远程启动的后台进程多久起一轮：没开着 App、没有会话的电脑，手机上看到的靠它
-pub const EVERY_IDLE: f64 = 600.0;
+const EVERY_IDLE: f64 = 600.0;
 /// 检测完没传成时在后台接着传：每一次先隔这么久
 const AGAIN: [f64; 5] = [5.0, 20.0, 60.0, 300.0, 900.0];
 /// 一个请求最多等多久（秒）
@@ -50,6 +50,11 @@ fn at(st: &Dict, k: &str) -> f64 {
 /// 离上一轮够久了（钟往回拨过的也算）
 fn due(st: &Dict, now: f64) -> bool {
     !(0.0..env_secs("CCA_FP_SYNC", GAP)).contains(&(now - at(st, "tried")))
+}
+
+/// 远程启动的后台进程隔多久起一轮（EVERY_IDLE）
+pub fn every_idle() -> f64 {
+    env_secs("CCA_FP_SYNC", EVERY_IDLE)
 }
 
 /// 在后台对一遍（不到时候、这台设备不在哪个 Team 里就不起）。调它的：上报进程（EVERY 一次）、远程启动的后台进程（EVERY_IDLE 一次）、

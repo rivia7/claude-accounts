@@ -863,19 +863,19 @@ impl Device {
         }
     }
 
-    /// 改一改这台设备记着的 team.json（服务器在哪、钉住的指纹……）
+    /// 改一改这台设备记着的 team.json（服务器在哪、钉住的指纹……）。在跑的 cca 随时会读它：读到空的就当没有这个 Team
     pub fn team_json(&self, team: &Team, edit: impl FnOnce(&mut Obj)) {
         let p = self.cca.join("teams").join(&team.id).join("team.json");
         let mut t = fsx::read_json(&p);
         edit(t.as_obj_mut().unwrap_or_else(|| panic!("{} 不是对象", p.display())));
-        fsx::write(&p, dumps(&t));
+        fsx::replace(&p, dumps(&t));
     }
 
     /// 这台设备手里的配置换成 doc（像是同步到了新的一版：序号加一；头一次是 1）
     pub fn set_doc(&self, team: &Team, doc: &Value) {
         let p = self.cca.join("teams").join(&team.id).join("doc.json");
         let seq = if p.exists() { fsx::read_json(&p)["seq"].i64() + 1 } else { 1 };
-        fsx::write(&p, dumps(&obj! { "v" => 1, "seq" => seq, "at" => now(), "doc" => doc }));
+        fsx::replace(&p, dumps(&obj! { "v" => 1, "seq" => seq, "at" => now(), "doc" => doc }));
     }
 
     /// 在 ~/bin 里放一个假命令：`#!/bin/sh` 接上 script，755

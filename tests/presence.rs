@@ -64,6 +64,7 @@ pub const MODULE: Module = Module {
         case!(fingerprint_synced),
         case!(fingerprint_stored_at_once),
         case!(fingerprint_interrupted),
+        case!(fingerprint_not_right_after_waking).needs(&[Need::MacOs]),
         case!(cost_many_accounts),
         case!(cost_sync),
         case!(cost_sync_former),
@@ -1964,12 +1965,14 @@ fn fingerprint_synced(t: &mut Ctx) {
     let a = &cl.dev;
     let b = cl.device("bob-mini", Some("u-alice-0001"));
     let c = cl.device("carol-air", Some("u-alice-0001"));
-    cl.machines(&[a, &b, &c]);
+    let d = cl.device("dan-studio", None); // alice 没在它上面登录过：账号目录都没有
+    cl.machines(&[a, &b, &c, &d]);
     a.login(Some("u-alice-0001"));
     coadmin(&cl, a);
-    coadmin(&cl, &b); // carol-air 是成员设备
+    coadmin(&cl, &b); // carol-air、dan-studio 是成员设备
     let rec = FpRecord::new(&cl, a);
     let now = fleet::now().floor();
+    assert!(!d.acct(Device::KEY).exists(), "还没有账号目录");
     let sync = |d: &Device| assert_eq!(d.ok_with(&["fp-sync"], "", &[("CCA_FP_SYNC", "0")]), "", "{} 上不说话", d.name);
     let is = |at: f64, by: &str, verdict: &str| (at, by.to_string(), verdict.to_string());
     let on_server = || {
@@ -1985,10 +1988,14 @@ fn fingerprint_synced(t: &mut Ctx) {
     assert_eq!((puts(&c), rec.read()["at"].f64()), (0, 0.0));
     // bob-mini 检测的结论没传成（那时连不上）：下一轮补传；别的设备都拿得到，成员设备也一样
     fp_store(&b, now - 72_000.0, "downgraded");
-    for d in [&b, a, &c] {
+    for d in [&b, a, &c, &d] {
         sync(d);
         assert_eq!(fp_stored(d), is(now - 72_000.0, "bob-mini", "downgraded"), "{}", d.name);
     }
+    // 没登录过的：账号页上看得到结论，还是没登录；只给自己看的目录
+    let shown = gui_account(&d, Device::KEY);
+    assert_eq!((shown["login"].str(), shown["fingerprint"]["by"].str()), ("logged_out", "bob-mini"), "{shown}");
+    assert_eq!(fsx::mode(d.acct(Device::KEY)), 0o700);
     assert_eq!(on_server(), (is(now - 72_000.0, "bob-mini", "downgraded"), true));
     // alice-mbp 正在检测：别的设备看得到是哪台，它检测完不再算；结论换成新的（以前要等 bob-mini 自己下一次检测才拿得到）
     rec.put(a, now - 72_000.0, "bob-mini", "downgraded", claim("alice-mbp"));
@@ -2066,10 +2073,12 @@ printf '%s' "$body" | "$HOME/bin/curl.real" "$@"
         (&["测试组".into()][..], is(now - 1_000.0, "alice-mbp", "downgraded")),
         "{was}"
     );
+    let tries = a.sent(Some("keys")).len();
     let mut cmd = a.cmd(&["fp-sync", "retry"]);
     cmd.env("CCA_FP_SYNC", "1");
     let mut child = cmd.spawn().expect("起 fp-sync retry");
-    wait_for("先试了一次", WAIT, || state(a)["tried"].f64() > was["tried"].f64() && state(a).get("failed").is_some());
+    let first = wait_for("先试了一次", WAIT, || a.sent(Some("keys")).get(tries).cloned());
+    assert_eq!(first["code"].i64(), 0, "那一次没连上：{first}");
     at_url(&url);
     let exit = wait_for("传成了就退出", WAIT, || child.try_wait().expect("看 fp-sync 退出没有"));
     assert!(exit.success());
@@ -2156,6 +2165,21 @@ fn fingerprint_stored_at_once(t: &mut Ctx) {
     assert!(fp_stored(a).0 > at && tmp.join("0.done.json").exists());
     let kicks = wait_for("后台接着传", WAIT, || Some(a.kicks()).filter(|k| k.iter().any(|k| k.starts_with("_fp-"))));
     assert_eq!(kicks.iter().filter(|k| k.starts_with("_fp-")).collect::<Vec<_>>(), ["_fp-sync retry"]);
+}
+
+/// 自动检测（会话结束、上报进程、查用量时在后台起）：电脑刚醒来先不起。睡着的 Mac 隔一阵自己醒来几秒到几分钟就又睡了，在那里面开始的
+/// 一道题都答不完（2026-12-24 真的碰上过：6:35 醒了 11 秒，开始了，没检测成）
+fn fingerprint_not_right_after_waking(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    a.login(Some("u-alice-0001"));
+    // 会话结束；awake：醒来不到这么多秒算刚醒来
+    let started = |awake: &str| {
+        a.ok_with(&["link", Device::KEY, "cost"], "", &[("CCA_FP_AUTO", ""), ("CCA_FP_AWAKE", awake)]);
+        a.kicks().iter().filter(|k| *k == "_fp-auto").count()
+    };
+    assert_eq!(started("1e12"), 0, "刚醒来（不管这台 Mac 什么时候开的机，都不到这么久）");
+    assert_eq!(started("0"), 1, "醒着有一会儿了");
 }
 
 /// 检测到一半被停了（Ctrl-C、App 关掉）：马上放开这个账号，别的设备不用以为它还在检测（最长 30 分钟）

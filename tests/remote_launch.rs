@@ -29,6 +29,7 @@ pub const MODULE: Module = Module {
         case!(what_the_launcher_refuses),
         case!(joining_too_often),
         case!(what_changed_on_the_host),
+        case!(the_launcher_keeps_up_with_the_teams),
         case!(an_agy_template_takes_the_line_as_an_option),
         case!(a_fast_template_names_an_opus_that_has_it),
         case!(a_swarm_template_launches_a_lead),
@@ -529,6 +530,36 @@ fn what_changed_on_the_host(t: &mut Ctx) {
     wait_for("另一台照旧收得到", secs(30), || peer2.launcher().filter(|(s, _)| *s == lsid));
     let (st, j) = fx.call(&b, "relay_attach", &obj! { "sid" => lsid.as_str(), "pid" => peer.pid.as_str() });
     assert_eq!((st, j["error"].str()), (404, "no_session"), "{j}");
+    assert!(l.poll().is_none(), "启动器还在跑");
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
+}
+
+/// 启动器一直开着，隔一阵在后台和别的设备对一遍模型检测的结果（fingerprint/sync.rs）：每次照各个 Team 现在的配置。它起来以后配置才同步
+/// 下来的 Team 也对；被管理员移除了的不再对
+fn the_launcher_keeps_up_with_the_teams(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b) = (fx.device("box"), fx.device("phone"));
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    let team = a.cca.join("teams").join(&fx.team.id);
+    let (doc, late) = (team.join("doc.json"), a.home.join("late.json"));
+    std::fs::rename(&doc, &late).expect("刚加入，配置还没同步下来");
+    let mut cmd = relay::helper_cmd(&a, &["remote-launcher", "serve"]);
+    let mut l = Popen::spawn(cmd.env("CCA_FP_AUTO", "").env("CCA_FP_SYNC", "0.1"));
+    let rounds = || a.kicks().iter().filter(|k| *k == "_fp-sync").count();
+    wait_for("启动器起来", secs(30), || a.cca.join("remote").join("launcher.json").exists());
+    std::thread::sleep(Duration::from_millis(1500)); // 它一秒看一回：这时已经看过了，一个 Team 都没有
+    assert_eq!(rounds(), 0, "没有 Team：没什么要对的");
+    std::fs::rename(&late, &doc).expect("配置同步下来了");
+    wait_for("配置同步下来以后开始对", secs(20), || rounds() > 0);
+    let removed = obj! { "v" => 1, "state" => "removed", "error" => "", "at" => 1 };
+    fsx::write_json(team.join("sync.json"), &removed);
+    std::thread::sleep(Duration::from_millis(1500));
+    let was = rounds();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(rounds(), was, "被移除了：不再对");
     assert!(l.poll().is_none(), "启动器还在跑");
     l.signal(libc::SIGTERM);
     assert_eq!(l.wait(secs(15)), 0);

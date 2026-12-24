@@ -1,7 +1,7 @@
 //! 多久检测一次（docs/dev/fingerprint.md「多久检测一次」）。一个账号：
 //! - 自动：每天 6 点、18 点（这台设备的本地时间，AUTO_HOURS）以后各查一次，这半天里查过（自动、主动都算）的就不再查；哪台设备先有空
-//!   哪台查（\`cca _fp-auto\`：上报进程、查用量、会话结束时 auto_kick 隔一会儿在后台起它）。只查官方账号：第三方 API 账号按用量付费，
-//!   只在用户点了才查；
+//!   哪台查（`cca _fp-auto`：上报进程、查用量、会话结束时 auto_kick 隔一会儿在后台起它）。没检测成的，这半天里隔一阵再试，最多再试
+//!   3 次（AUTO_AGAIN）。只查官方账号：第三方 API 账号按用量付费，只在用户点了才查；
 //! - 主动（cca fingerprint、App、手机上的「检测模型」）：上次查完 2 小时以内不再查（MANUAL_GAP）。
 //!
 //! 登录了这个账号的各台设备共用一份：经 Team 的同步服务器（keys，每个账号一份密文 \`Rec\`：上次查的时间、哪台设备、自动还是主动、
@@ -48,9 +48,16 @@ pub const CLAIM_FOR: f64 = 30.0 * 60.0;
 pub(super) const SETTLE: f64 = 4.0;
 /// 服务器上那一份的编号、密钥、认证的标签
 pub(super) const LABEL: &str = "cca-fp-v1";
-/// fp-auto：这半天还有没查成的（别的设备占着）时，隔多久再来
+/// fp-auto：这半天还有没查成的（别的设备占着、没检测成的等着再试）时，隔多久再来
 const AUTO_RETRY: f64 = 30.0 * 60.0;
-/// ~/.cca/fingerprint 里：fp-auto 上次的情况 {"slot": 这半天从什么时候起, "settled": 查完了没有, "tried": 上次来的时间}
+/// 自动检测没检测成（网断了、工具出错、电脑睡着了……）的账号，这半天里隔多久再试：头一次没成隔第一个数，再没成隔第二个……用完了这半天
+/// 不再试，等下一个钟点。每试一次都要问几道题、占额度：这台设备上一个账号半天里最多试 1 + 3 次
+const AUTO_AGAIN: [f64; 3] = [AUTO_RETRY, 2.0 * 3600.0, 4.0 * 3600.0];
+/// 电脑醒来不到这么久，先不起自动检测：睡着的 Mac 隔一阵自己醒来几秒到几分钟就又睡了，在那里面开始的一道题都答不完，白问。
+/// CCA_FP_AWAKE 只给测试用
+const AWAKE_FIRST: f64 = 5.0 * 60.0;
+/// ~/.cca/fingerprint 里：fp-auto 上次的情况 {"slot": 这半天从什么时候起, "settled": 查完了没有, "tried": 上次来的时间,
+/// "missed": 这半天里没检测成的 {"工具:账号目录名": Missed}}
 const AUTO_FILE: &str = "auto.json";
 /// ~/.cca/fingerprint 里：看到别的设备正在查的账号 {"工具:账号目录名": {"by", "at", "until", "kind"}}（_gui state 照它说「正在查」）
 const CLAIMS_FILE: &str = "claims.json";
@@ -293,12 +300,12 @@ fn note_claim(tool: &Tool, key: &str, claim: Option<&Claim>) {
     note_claims(&[(tool, key, claim)]);
 }
 
-/// 别的设备查的结论比这台设备上的新：写进 fingerprint.json（不带打分细节）。账号目录不在就不写；这台设备刚查完、存下了更新的也不写
-/// （问服务器要一会儿，写之前再看一眼）。写了是 true
+/// 别的设备查的结论比这台设备上的新：写进 fingerprint.json（不带打分细节）。没在这台设备上登录过的账号也写：它的账号页、手机上照样看得到。
+/// 这台设备刚查完、存下了更新的不写（问服务器要一会儿，写之前再看一眼）。写了是 true
 pub(super) fn import(tool: &Tool, key: &str, rec: &Rec) -> bool {
     let Some(r) = &rec.result else { return false };
     let file = result_file(tool, key);
-    if !path::isdir(&path::dirname(&file)) || local(tool, key).0.at >= rec.last.at {
+    if local(tool, key).0.at >= rec.last.at || !account_dir(tool, key, &path::dirname(&file)) {
         return false;
     }
     let doc = dict! {
@@ -308,6 +315,13 @@ pub(super) fn import(tool: &Tool, key: &str, rec: &Rec) -> bool {
         "models" => r.get("models").unwrap_or_else(|| V::List(List::new())),
     };
     fs::save_json(&file, &V::Dict(doc), Some(0o600), false).is_ok()
+}
+
+/// 账号目录在不在；还没有（没在这台设备上登录过）的建出来，只给自己看。问服务器的那一会儿里账号删掉了（不在账号表里了）、cca restore
+/// 过了（没有 config.json）的不建：删掉的目录别又冒出来
+fn account_dir(tool: &Tool, key: &str, dir: &str) -> bool {
+    let listed = || fs::load_quiet(&tool.table).and_then(|v| v.as_dict()).is_some_and(|table| table.has(key));
+    path::isdir(dir) || (path::isfile(&CFG) && listed() && fs::makedirs_mode(dir, 0o700).is_ok())
 }
 
 /// _gui state（PROTOCOL 2.2）、给手机的：主动检测要等到什么时候（上次检测后 MANUAL_GAP；已经能查是 None）。只读
@@ -722,14 +736,82 @@ fn auto_state() -> Dict {
     fs::load_quiet(&fp_file(AUTO_FILE)).and_then(|v| v.as_dict()).unwrap_or_default()
 }
 
-fn save_auto(slot: f64, settled: bool, tried: f64) {
+fn save_auto(slot: f64, settled: bool, tried: f64, missed: &Dict) {
     let _ = fs::makedirs(&path::dirname(&fp_file(AUTO_FILE)));
     let _ = fs::save_json(
         &fp_file(AUTO_FILE),
-        &V::Dict(dict! { "slot" => slot, "settled" => settled, "tried" => tried }),
+        &V::Dict(dict! { "slot" => slot, "settled" => settled, "tried" => tried, "missed" => missed.clone() }),
         Some(0o600),
         false,
     );
+}
+
+/// 自动检测没检测成的一个账号（auto.json 的 missed）：这半天里试过几次，什么时候再试（None：这半天不再试了）
+#[derive(Clone, Debug, PartialEq)]
+struct Missed {
+    n: usize,
+    next: Option<f64>,
+}
+
+impl Missed {
+    fn of(d: &Dict) -> Missed {
+        let n = d.get("n").and_then(|v| v.as_int()).and_then(|n| usize::try_from(n).ok()).unwrap_or(1);
+        Missed { n, next: d.get("next").and_then(|v| v.as_num()) }
+    }
+
+    fn to_v(&self) -> V {
+        V::Dict(dict! { "n" => self.n, "next" => self.next.map_or(V::None, V::from) })
+    }
+
+    /// 到时候了没有
+    fn due(&self, now: f64) -> bool {
+        self.next.is_some_and(|t| t <= now)
+    }
+}
+
+/// 一个账号这一轮以后：(这半天还要不要再来, 记下的没检测成的)。g 是这一轮完了再看的，asked：这一轮起过它的检测，was：以前记下的
+fn after(g: &Gate, asked: bool, was: Option<Missed>, now: f64) -> (bool, Option<Missed>) {
+    // 这半天的结论有了（别的设备查的也算）
+    if matches!(g, Gate::Done { .. } | Gate::Recent { .. } | Gate::Admin { fresh: true, .. }) {
+        return (false, None);
+    }
+    // 起过检测，还是没有结论：没检测成
+    let missed = if asked {
+        let n = was.map_or(0, |m| m.n) + 1;
+        Some(Missed { n, next: AUTO_AGAIN.get(n - 1).map(|secs| now + secs) })
+    } else {
+        was
+    };
+    // 别的设备正在查、联不上 Team 的服务器（过一会儿再来查），成员设备上管理员设备这半天的结论还没拿到（再来拿）；该查的，没到再试的时候
+    // 也要再来，不再试了的不用
+    (*g != Gate::Go || missed.as_ref().is_none_or(|m| m.next.is_some()), missed)
+}
+
+/// 这台电脑醒着多久了（秒）：从上次醒来算，没睡过的从开机算。只有 Mac 会自己醒来一会儿又睡：别的机器不看（无穷大）
+#[cfg(target_os = "macos")]
+fn awake_for(now: f64) -> f64 {
+    let at = |name: &std::ffi::CStr| {
+        let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
+        let mut len = std::mem::size_of::<libc::timeval>();
+        // SAFETY: name 是 C 字符串，tv 是有效的可写内存，len 是它的大小
+        let rc = unsafe { libc::sysctlbyname(name.as_ptr(), (&raw mut tv).cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc == 0 {
+            tv.tv_sec as f64 + f64::from(tv.tv_usec) / 1e6
+        } else {
+            0.0
+        }
+    };
+    now - at(c"kern.waketime").max(at(c"kern.boottime"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn awake_for(_now: f64) -> f64 {
+    f64::INFINITY
+}
+
+/// 刚醒来（AWAKE_FIRST 以内；算出来是负的——钟往回拨过——不算）
+fn just_woke(now: f64) -> bool {
+    (0.0..env_secs("CCA_FP_AWAKE", AWAKE_FIRST)).contains(&awake_for(now))
 }
 
 /// 后台的不起：CCA_FP_AUTO=off（回归里默认关着）、还没有 config.json（刚装、cca restore 过了）
@@ -737,7 +819,7 @@ pub(super) fn off() -> bool {
     std::env::var("CCA_FP_AUTO").as_deref() == Ok("off") || !path::isfile(&CFG)
 }
 
-/// 隔一会儿在后台起一次自动检测（上报进程、查用量、会话结束时调）：这半天查完了、AUTO_RETRY 以内来过就不起。静默
+/// 隔一会儿在后台起一次自动检测（上报进程、查用量、会话结束时调）：这半天查完了、AUTO_RETRY 以内来过、电脑刚醒来时不起。静默
 pub fn auto_kick() {
     if off() {
         return;
@@ -748,11 +830,14 @@ pub fn auto_kick() {
     if (num("slot") == slot_start(now) && st.truthy("settled")) || (0.0..AUTO_RETRY).contains(&(now - num("tried"))) {
         return;
     }
-    spawn_background(&["_fp-auto"]);
+    if !just_woke(now) {
+        spawn_background(&["_fp-auto"]);
+    }
 }
 
-/// \`cca _fp-auto\`（auto_kick 在后台起的）：补删以前留下的检测会话，再把这半天还没查过的官方账号（这台设备上登录着的）查一遍
-/// （一种工具一次 \`cca [codex|agy] fingerprint --auto 账号…\`）。别的设备占着的过一会儿再来（AUTO_RETRY）；同时只有一个
+/// `cca _fp-auto`（auto_kick 在后台起的）：补删以前留下的检测会话，再把这半天还没查过的官方账号（这台设备上登录着的）查一遍
+/// （一种工具一次 `cca [codex|agy] fingerprint --auto 账号…`）。别的设备占着的过一会儿再来（AUTO_RETRY）；没检测成的记下来，到时候再试
+/// （AUTO_AGAIN）。同时只有一个
 pub fn cmd_fp_auto(args: &[String]) -> R<()> {
     arity("cmd_fp_auto", args, 0, 0)?;
     let _ = fs::makedirs(&path::dirname(&fp_file(AUTO_FILE)));
@@ -763,7 +848,11 @@ pub fn cmd_fp_auto(args: &[String]) -> R<()> {
     }
     let now = time();
     let slot = slot_start(now);
-    save_auto(slot, false, now);
+    // 这半天里没检测成的（上半天的不算了）
+    let st = auto_state();
+    let same = st.get("slot").and_then(|v| v.as_num()) == Some(slot);
+    let missed = st.dict("missed").filter(|_| same).unwrap_or_default();
+    save_auto(slot, false, now, &missed);
     clean::sweep();
     let mut items: Vec<(&'static Tool, String, V)> = Vec::new();
     for tool in tools() {
@@ -776,14 +865,16 @@ pub fn cmd_fp_auto(args: &[String]) -> R<()> {
             items.push((tool, k.to_string(), v));
         }
     }
-    let gs = gates(&items, "auto");
-    // 这半天还要再来的：别的设备正在查、联不上 Team 的服务器（过一会儿再来查）；成员设备上管理员设备这半天的结论还没拿到（再来拿）
-    let pending = gs.iter().any(|g| matches!(g, Gate::Busy { .. } | Gate::Offline { .. } | Gate::Admin { fresh: false, .. }));
+    let was = |tool: &Tool, key: &str| missed.dict(&slot_of(tool, key)).map(|d| Missed::of(&d));
+    let mut gs = gates(&items, "auto");
+    // 这一轮查的：该查的，以前没检测成的到了再试的时候
+    let asked: Vec<bool> =
+        items.iter().zip(&gs).map(|((tool, k, _), g)| *g == Gate::Go && was(tool, k).is_none_or(|m| m.due(now))).collect();
     for tool in tools() {
         let keys: Vec<String> = items
             .iter()
-            .zip(&gs)
-            .filter(|((t2, _, _), g)| std::ptr::eq(*t2, tool) && **g == Gate::Go)
+            .zip(&asked)
+            .filter(|((t2, _, _), asked)| std::ptr::eq(*t2, tool) && **asked)
             .map(|((_, k, _), _)| k.clone())
             .collect();
         if keys.is_empty() {
@@ -797,8 +888,24 @@ pub fn cmd_fp_auto(args: &[String]) -> R<()> {
         argv.extend(keys);
         let _ = Proc::new(argv).stdin(In::Null).stdout(Out::Null).stderr(Out::Null).timeout(6.0 * 3600.0).run();
     }
+    // 查完再看一遍：还是该查的就是没检测成
+    if asked.contains(&true) {
+        gs = gates(&items, "auto");
+    }
+    let now = time();
+    let mut pending = false;
+    for (((tool, k, _), g), asked) in items.iter().zip(&gs).zip(&asked) {
+        let (again, m) = after(g, *asked, was(tool, k), now);
+        pending |= again;
+        match m {
+            Some(m) => missed.set(slot_of(tool, k), m.to_v()),
+            None => {
+                missed.pop(&slot_of(tool, k));
+            }
+        }
+    }
     drop(lock);
-    save_auto(slot, !pending, time());
+    save_auto(slot, !pending, time(), &missed);
     Ok(())
 }
 
@@ -813,6 +920,65 @@ mod tests {
         assert_eq!(slot_start(at(5, 6, 0)), at(5, 6, 0));
         assert_eq!(slot_start(at(5, 18, 1)), at(5, 18, 0));
         assert_eq!(slot_start(at(5, 5, 59)), at(4, 18, 0));
+    }
+
+    /// 自动检测没检测成：隔一阵再试，次数有限，都在这半天里
+    #[test]
+    fn a_failed_automatic_check_is_tried_again() {
+        // 每次来都没检测成：隔半小时、2 小时、4 小时各再试一次，然后这半天不用再来
+        let start = mktime(2026, 12, 5, 6, 5, 0, -1);
+        let (mut now, mut was, mut tries) = (start, None::<Missed>, Vec::new());
+        loop {
+            let asked = was.as_ref().is_none_or(|m| m.due(now));
+            if asked {
+                tries.push((now - start) / 60.0);
+            }
+            let (again, m) = after(&Gate::Go, asked, was, now);
+            was = m;
+            if !again {
+                break;
+            }
+            now += AUTO_RETRY;
+        }
+        assert_eq!(tries, [0.0, 30.0, 150.0, 390.0]);
+        assert_eq!(was, Some(Missed { n: 4, next: None }));
+        assert_eq!(slot_start(now), slot_start(start), "都在这半天里");
+
+        let admin = |fresh: bool| Gate::Admin { team: "书房组".into(), fresh };
+        let busy = Gate::Busy { by: "mini".into(), since: now, here: false, queued: false };
+        let offline = Gate::Offline { team: "书房组".into() };
+        let failed = |n: usize, next: Option<f64>| Some(Missed { n, next });
+        let first = failed(1, Some(now + AUTO_RETRY));
+        // 有结论了（这台设备查的、别的设备查的）：不记了，不用再来
+        for g in [Gate::Done { last: Last::default() }, admin(true)] {
+            assert_eq!(after(&g, true, None, now), (false, None), "{g:?}");
+            assert_eq!(after(&g, false, first.clone(), now), (false, None), "{g:?}");
+        }
+        // 没起过检测的不算次数：别的设备在查、联不上服务器、还没拿到管理员设备的结论，过一会儿再来
+        for g in [&busy, &offline, &admin(false)] {
+            assert_eq!(after(g, false, None, now), (true, None), "{g:?}");
+            assert_eq!(after(g, false, first.clone(), now), (true, first.clone()), "{g:?}");
+        }
+        // 起过了没有结论，这时别的设备在查、服务器联不上：一样算一次
+        for g in [&Gate::Go, &busy, &offline] {
+            assert_eq!(after(g, true, None, now), (true, first.clone()), "{g:?}");
+        }
+        // 开始时别的设备在查、查完了没有结论：轮到这台查
+        assert_eq!(after(&Gate::Go, false, None, now), (true, None));
+        // 存下、读回来一样；不再试了的到什么时候都不查
+        for m in [Missed { n: 1, next: Some(1.5) }, Missed { n: 4, next: None }] {
+            assert_eq!(Missed::of(&m.to_v().as_dict().unwrap()), m);
+        }
+        assert!(!Missed { n: 4, next: None }.due(f64::INFINITY));
+        assert!(!first.unwrap().due(now) && failed(1, Some(now)).unwrap().due(now));
+    }
+
+    /// 从上次醒来（没睡过的从开机）算，不是从 1970 年算（sysctl 的名字写错了就是）
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn how_long_this_mac_has_been_awake() {
+        let secs = awake_for(time());
+        assert!((0.0..3650.0 * 86400.0).contains(&secs), "{secs}");
     }
 
     #[test]

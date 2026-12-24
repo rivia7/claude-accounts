@@ -80,7 +80,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_COMMERCIAL_PUBKEY="${CS_KEY:-}" CCA_HOST_MAC=none PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_LOCALTIME="$T/localtime" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_FP_AWAKE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROMIUM_APP="$T/fakechrome/CCA Chromium.app" CCA_CHROME_APP="$T/fakechrome/CCA Chromium.app" CCA_SYSTEM_CHROME_APP="$T/fakechrome/Google Chrome.app" CCA_COMMERCIAL_PUBKEY="${CS_KEY:-}" CCA_HOST_MAC=none PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -3185,7 +3185,8 @@ if sect 10f3 after 10f.end; then
 # lm-detector 的网站下载（假 curl 从 $T/fpdata 给 cca-test fp-data 造的小参考库：一个模型认一类数），缓存在 ~/.cca/fingerprint；
 # 假 claude / codex / agy 照 $T/fp_map 回（tests/tool/fake/fp.rs），每道题在 $T/fp.log 记一行，像真的工具一样留下会话记录、历史、
 # 会话库里的行：cca 问完一道就删掉它的会话（不留给统计折合金额、会话用量）。主动检测 2 小时一次：这一节反复检测同一个账号时带
-# CCA_FP_GAP=0；自动检测（cca _fp-auto）每天 6 点、18 点以后各一次，run 默认带着 CCA_FP_AUTO=off。回答像要的模型的比例不到阈值（每种工具一个，
+# CCA_FP_GAP=0；自动检测（cca _fp-auto）每天 6 点、18 点以后各一次，run 默认带着 CCA_FP_AUTO=off（要它起的用例设成空的；run 也带着
+# CCA_FP_AWAKE=0：这台 Mac 刚醒来、刚开机时跑回归照样起）。回答像要的模型的比例不到阈值（每种工具一个，
 # 默认 60%，cca [codex|agy] fingerprint threshold）算疑似降智，改了阈值已有的结果照新的说。这台设备上的检测排一个队、一个一个来，上一个查完
 # 随机隔一会儿（run 带着 CCA_FP_PAUSE=0，查间隔的用例另设）。10f3.agy 最后删掉加的 Gemini 账号和 agy.json
 "$TESTBIN" fp-data "$T/fpdata"
@@ -3425,6 +3426,26 @@ fgst=$(gj state); fgkill "$fgp"; rc=$?; pkill -f "$T/fake_fp"; rm -f "$T/fp_map"
 ok "几个账号一起检测：检测完一个就存下，后面的还在检测时已经看得到它的结论；这时按 Ctrl-C（退出码 130），检测完的留着，没检测完的没有结论，临时目录删干净" '[ "$rc" = 130 ] && [ "$(fgn "FP claude alice")" = 6 ] && printf "%s" "$fgst" | jok "acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"ok\" and acct(0, \"alice@example.com\")[\"fingerprint_busy\"] is None and acct(0, \"kimi\")[\"fingerprint\"] is None and acct(0, \"kimi\")[\"fingerprint_busy\"][\"here\"] is True" && [ -f "$AD/fingerprint.json" ] && [ ! -e "$KAD/fingerprint.json" ] && [ -z "$(ls -d "$FGP"/run.* 2>/dev/null)" ]'
 run CCA_FP_GAP=0 cca fingerprint kimi >/dev/null 2>&1   # 停掉时没问完的那一道留下的会话：下一次检测完了补删
 ok "检测会话的记录都删掉了（排队的）" 'fg_clean'
+fi
+if sect 10f3.auto after 10f3; then
+# 自动检测没检测成的（工具出错、网断了、电脑睡着了……）这半天里隔半小时、2 小时、4 小时各再试一次，还不成就等下一个钟点：auto.json 的 missed
+# 记着试过几次、什么时候再试（null：不再试了）。ChatGPT 的 dave 还没检测过，工具一直出错；Claude 的 alice 上次的往前挪一天，照常
+fgk="codex:$(basename "$DD")"; "$TESTBIN" edit "j=$AD/fingerprint.json" 'j["checked_epoch"] = j["checked_epoch"] - 86400'
+fgau() { : > "$T/fp.log"; run CCA_FP_AUTO= CCA_FP_ASKS=1 cca _fp-auto >/dev/null 2>&1; fgt=$(date +%s); }   # 自动检测来一轮（一个系列只问一道；出错的补问两道）
+fgms() { jok "d[\"settled\"] is $1 and len(d[\"missed\"]) == 1 and d[\"missed\"][\"$fgk\"][\"n\"] == $2 and $3" < "$FGP/auto.json"; }   # fgms 查完了没有 试过几次 下次（m）
+printf '%s\n' 'dave@example.com gpt-6.3-astra error=stream disconnected before completion' 'dave@example.com gpt-6.2-sol error=stream disconnected before completion' > "$T/fp_map"
+rm -f "$FGP/auto.json"; fgau
+ok "自动检测没检测成（Codex 出错）：不存结论，记进 auto.json（试过 1 次，半小时后再试），这半天还没查完；检测成了的（Claude 的 alice）不记" '[ "$(fgn "FP claude alice@example.com ")" = 2 ] && [ "$(fgn "FP codex dave@example.com ")" = 6 ] && [ ! -e "$DD/fingerprint.json" ] && jok "d[\"kind\"] == \"auto\"" < "$AD/fingerprint.json" && fgms False 1 "abs(d[\"missed\"][\"$fgk\"][\"next\"] - $fgt - 1800) < 60"'
+fgau
+ok "没到再试的时候：再来一轮什么都不查，记着的不变" '[ "$(fgn "FP ")" = 0 ] && fgms False 1 "abs(d[\"missed\"][\"$fgk\"][\"next\"] - $fgt - 1800) < 60"'
+"$TESTBIN" edit "j=$FGP/auto.json" "j[\"missed\"][\"$fgk\"][\"next\"] = 1"; fgau
+ok "到时候了只再试没检测成的那一个，还不成：2 小时后再试" '[ "$(fgn "FP codex dave@example.com ")" = 6 ] && [ "$(fgn "FP claude")" = 0 ] && fgms False 2 "abs(d[\"missed\"][\"$fgk\"][\"next\"] - $fgt - 7200) < 60"'
+"$TESTBIN" edit "j=$FGP/auto.json" "j[\"missed\"][\"$fgk\"] = {\"n\": 3, \"next\": 1}"; fgau; fgn4=$(fgn "FP codex dave@example.com "); fgau
+ok "第四次还不成：这半天不再试了，算查完了" '[ "$fgn4" = 6 ] && [ "$(fgn "FP ")" = 0 ] && fgms True 4 "d[\"missed\"][\"$fgk\"][\"next\"] is None"'
+"$TESTBIN" edit "j=$FGP/auto.json" 'j["slot"] = j["slot"] - 43200'; rm -f "$T/fp_map"; fgau
+ok "到了下一个钟点：上半天没检测成的不算数，照常检测；检测成了，存下结论，不再记着" '[ "$(fgn "FP codex dave@example.com ")" = 2 ] && jok "d[\"kind\"] == \"auto\" and [m[\"verdict\"] for m in d[\"models\"]] == [\"ok\", \"ok\"]" < "$DD/fingerprint.json" && jok "d[\"settled\"] is True and len(d[\"missed\"]) == 0" < "$FGP/auto.json"'
+ok "检测会话的记录都删掉了（自动检测的）" 'fg_clean'
+
 fi
 if sect 10f3.agy after 10f3; then
 # Antigravity：加一个账号、登录（和 10f2 一样），检测 Carbon、Neon。对话在共享的 ~/.gemini 里：问完一道删掉那一个对话（对话记录、会话库、
