@@ -156,21 +156,29 @@ func browserProtocolTests() {
               let s = setupDoc(step, act)
               return s.map(Texts.browserStep) == title && s?.action.map(Texts.browserStepAction) == button && s?.canContinue == true
           } && setupDoc("slot", "ask").map(Texts.browserStep) == "请 Team 的管理员启用" && setupDoc("slot", "ask")?.canContinue == false)
-    check("网站看到的是什么样的电脑：机型 · 芯片 · macOS 的版本；用 Google Chrome 的就写它；还没打开过的说什么时候定；旧版 cca 只有芯片",
-          Texts.browserComputer(bob) == "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4" && Texts.browserComputer(grace) == "真实硬件 · Apple M4 Pro · macOS 26.7.4"
+    check("网站看到的是什么样的电脑：机型 · 芯片 · macOS 的版本（真实硬件写明本机真实硬件）；用 Google Chrome 的就写它；还没打开过的说什么时候定；旧版 cca 只有芯片",
+          Texts.browserComputer(bob) == "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4" && Texts.browserComputer(grace) == "本机真实硬件 · Apple M4 Pro · macOS 26.7.4"
           && Texts.browserComputer(carol?.browser) == "Google Chrome" && Texts.browserComputerNote(carol?.browser) == "用这个账号自己的资料和出口打开"
           && Texts.browserComputer(nil) == "第一次打开时定下来" && Texts.browserHardware(nil) == nil)
-    func note(_ state: String, theirs: Bool = true) -> String {
+    func note(_ state: String, theirs: Bool = true, nowHost: Bool = false, theirsHost: Bool = false) -> String {
         var config: [String: Any] = ["state": state, "team": "书房组"]
-        if theirs { config["theirs"] = ["model": "MacBook Air (13-inch, 2025)", "chip": "Apple M4"] }
+        if nowHost { config["now"] = ["model": "真实硬件", "chip": "Apple M4", "os": "26.7.4", "host": true] }
+        if theirs {
+            config["theirs"] = theirsHost ? ["model": "真实硬件", "chip": "Apple M4", "os": "26.7.4", "host": true]
+                : ["model": "MacBook Air (13-inch, 2025)", "chip": "Apple M4"]
+        }
         return Texts.browserComputerNote(Account.sample(["key": "x@example.com", "kind": "oauth", "can": ["browser": true],
                                                          "browser": ["config": config]], tool: .claude).browser)
     }
     check("和 Team 定的一样不一样：一句话说清楚；不一样的说 Team 定的是什么",
           Texts.browserComputerNote(bob) == "网站看到的电脑，和「书房组」定的一致"
-          && Texts.browserComputerNote(grace) == "网站看到的电脑，和「书房组」定的不一样（MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3）"
+          && Texts.browserComputerNote(grace) == "过验证：用这台 Mac 自己的真实硬件，和「书房组」定的不一样（MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3）"
+          && note("synced", theirs: false, nowHost: true) == "过验证：用这台 Mac 自己的真实硬件（和「书房组」定的一致）"
           && note("pending") == "「书房组」换了新的一版（MacBook Air (13-inch, 2025) · Apple M4），下次打开时换上"
+          && note("pending", theirsHost: true) == "「书房组」换了新的一版（每台 Mac 用自己的真实硬件），下次打开时换上"
+          && note("differs", theirsHost: true) == "网站看到的电脑，和「书房组」定的不一样（每台 Mac 用自己的真实硬件）"
           && note("first") == "用「书房组」定的：MacBook Air (13-inch, 2025) · Apple M4" && note("first", theirs: false) == "用「书房组」定的那一份"
+          && note("first", theirsHost: true) == "过验证：第一次打开时用本机真实硬件 · Apple M4 · macOS 26.7.4（「书房组」定的）"
           && note("none") == "网站看到的电脑：定下来以后一直是这一台" && Texts.browserComputerNote(nil) == "网站看到的电脑：定下来以后一直是这一台")
     let real = Account.sample(["key": "x@example.com", "kind": "oauth", "can": ["browser": true],
                                "browser": ["config": ["state": "none", "now": ["model": "真实硬件", "chip": "Apple M4", "cores": 10, "gpu_cores": NSNull(), "memory_gb": 16,
@@ -178,14 +186,15 @@ func browserProtocolTests() {
                                                       "pick": ["model": "host", "os": "26.7.4", "team": false]]]], tool: .claude).browser
     check("用这台 Mac 的真实硬件（过验证，4.1.6 起的默认）：网站看到的是它；没有屏幕、GPU 的核数；旧版 cca 不给 host 的当不是",
           real?.config?.now?.host == true && real?.config?.now?.screen == nil && real?.config?.now?.gpuCores == nil && real?.config?.pick?.model == "host"
-          && Texts.browserComputer(real) == "真实硬件 · Apple M4 · macOS 26.7.4"
+          && Texts.browserComputer(real) == "本机真实硬件 · Apple M4 · macOS 26.7.4"
           && Texts.browserComputerNote(real) == "过验证：网站看到的是这台 Mac 的真实硬件，和它上面的 Chrome 一样"
           && grace?.config?.now?.host == true && bob?.config?.now?.host == false
-          && Texts.browserComputerNote(grace) == "网站看到的电脑，和「书房组」定的不一样（MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3）"
+          && Texts.browserComputerNote(grace) == "过验证：用这台 Mac 自己的真实硬件，和「书房组」定的不一样（MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3）"
           && Texts.browserDetail(real, now: 1794041000, calendar: utc) == "还没打开过这个账号的浏览器")
-    check("悬停说细节：几核、内存、屏幕、系统，编号的前 8 位、哪天在哪台设备上建的、用的哪一版内核；导入的说从哪来；还没打开过的照说",
+    check("悬停说细节：几核、内存、屏幕、系统（真实硬件前面写明这台 Mac），编号的前 8 位、哪天在哪台设备上建的、用的哪一版内核；导入的说从哪来；还没打开过的照说",
           Texts.browserDetail(bob, now: now, calendar: utc)
               == "10 核，8 核 GPU，内存 16 GB，硬盘 512 GB，屏幕 1470×956，macOS 15.8.4\n资料编号 9f2c41d0，11 月 1 日在 mini 上建的\n内核 CCA-Chromium 159.0.8154.108-cca.3，跟着自动更新"
+          && Texts.browserDetail(grace, now: now, calendar: utc).hasPrefix("这台 Mac：14 核，内存 24 GB，硬盘 1 TB，macOS 26.7.4\n")
           && Texts.browserDetail(grace, now: now, calendar: utc).hasSuffix("\n内核停在 CCA-Chromium 159.0.8154.108-cca.2（这台 Mac 上已经有 159.0.8154.108-cca.3）")
           && Texts.browserDetail(dave, now: now, calendar: utc).hasSuffix("在 mac-air 上建的\n从 mac-air 导入（11 月 5 日导出）")
           && Texts.browserDetail(carol?.browser, now: now, calendar: utc) == "还没打开过这个账号的浏览器")

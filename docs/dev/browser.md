@@ -190,8 +190,8 @@
 - **配置里**：`fingerprint.hardware_mode` 是 `host` 的用真实硬件，目录里那一款的几项留着（读不出硬件时、旧版 cca 照它）。第 2 版以前的打开、比较、打包时换成 `host`（`upgrade_policy`）；
   浏览器开过的先要到授权再换（`session.rs` 的 `Prepared::Refit`），说一句「这个账号的浏览器改用这台 Mac 的真实硬件（过验证）：…，原来是 …」。Team 的配置一样：新定的默认是 `host`
   （`team browser-config new` 不写机型、`team.browser_model` 的默认），拿到的每台 Mac 用自己的；`any` 是随机抽一款（以前的默认）。
-- **给人看的**：`Hardware::host`，机型写「真实硬件」：`真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4`；`_gui state` 的 `config.now.host`、`pick.model` 是 `host`（`pick.os` 是这台的系统）；
-  手机的 `browser.real`、`browser_macs.host`（remote.md「手机上的账号」）；三端的 `Texts.browserComputerNote` 说「过验证：…」。
+- **给人看的**：`Hardware::host`，机型写「真实硬件」：`真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4`（这台 Mac 自己的命令行 `Hardware::local_line` 和 Mac App 标题 `Texts.browserComputer` 写「本机真实硬件 · …」，悬停明细前面带「这台 Mac：」，Team 的 `browser_configs` 摘要带 `"host": true` 且不写这台 Mac 的 `chip` / `os`，界面显示「真实硬件（每台 Mac 用自己的）」，避免误以为是别的机器锁定的机型）；`_gui state` 的 `config.now.host`、`pick.model` 是 `host`（`pick.os` 是这台的系统）；
+  手机的 `browser.real`、`browser_macs.host`（remote.md「手机上的账号」）；三端的 `Texts.browserComputerNote`（含和 Team 一致、不一致、首次打开时）都说「过验证：…」。
 - **选**：`browser config models` 的第一行是 `host\t那一行\t`；`browser config set --model host` 不带 `--macos`（系统就是每台自己的，写了不收），同意的范围 `账号目录名:set:host:-`；
   问的时候第一项「真实硬件（过验证）」，`message` 先说默认用它，选了它不问系统；手机的 MANAGE `browser_config` 是 `m: "host"`、不带 `os`。
 - **测试**：沙箱里（`dock::home_swapped`）不读这台电脑的，照 `CCA_HOST_MAC`：`芯片|核数|内存|硬盘|系统`（`Apple M4|10|16|494|26.7.4`）是假的一台，`none` 是读不出来。

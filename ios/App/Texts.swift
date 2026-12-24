@@ -968,10 +968,10 @@ enum Texts {
         let who = team.map { "「\($0)」" } ?? "Team "
         let theirs = b.teamHardware.map { "（\($0)）" } ?? ""
         switch b.config {
-        case "synced": return "网站看到的电脑，和\(who)定的一致"
+        case "synced": return b.real ? "过验证：用这台电脑自己的真实硬件（和\(who)定的一致）" : "网站看到的电脑，和\(who)定的一致"
         case "pending": return "\(who)换了新的一版\(theirs)，下次打开时换上"
-        case "differs": return "网站看到的电脑，和\(who)定的不一样\(theirs)"
-        case "first": return "\(who)定的，第一次打开时用这一份"
+        case "differs": return (b.real ? "过验证：用这台电脑自己的真实硬件" : "网站看到的电脑") + "，和\(who)定的不一样\(theirs)"
+        case "first": return b.real ? "过验证：第一次打开时用这台电脑自己的真实硬件（\(who)定的）" : "\(who)定的，第一次打开时用这一份"
         default: return b.real ? "过验证：网站看到的是电脑自己的真实硬件，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
         }
     }

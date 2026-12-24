@@ -307,6 +307,15 @@ impl Hardware {
         parts.join(" · ")
     }
 
+    /// 在这台 Mac 上展示的一行：用真实硬件的写明「本机真实硬件 · …」，避免误以为是从别的机器同步来的机型
+    pub fn local_line(&self) -> String {
+        if self.host {
+            format!("本机{}", self.line())
+        } else {
+            self.line()
+        }
+    }
+
     fn doc(&self) -> V {
         let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
         let num = |n: i64| if n > 0 { V::Int(n) } else { V::None };
@@ -391,14 +400,19 @@ impl TeamConfig {
         TeamConfig::read(&view.team.id, &view.team.name, &entry)
     }
 
-    /// 给界面的一行：第几版、谁在什么时候定的、什么机型
+    /// 给界面的一行：第几版、谁在什么时候定的、什么机型（用真实硬件的是每台 Mac 各用自己的，不写这台 Mac 的芯片和系统）
     pub fn brief(&self, models: &Dict) -> V {
         let hw = Hardware::of(&self.fp, models);
         let text = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
-        V::Dict(dict! {
+        let (chip, os) = if hw.host { ("", "") } else { (hw.chip.as_str(), hw.os.as_str()) };
+        let d = dict! {
             "rev" => self.rev, "at_epoch" => if self.at > 0 { V::Int(self.at) } else { V::None }, "by" => text(&self.by),
-            "model" => text(&hw.model), "chip" => text(&hw.chip), "os" => text(&hw.os),
-        })
+            "model" => text(&hw.model), "chip" => text(chip), "os" => text(os),
+        };
+        if hw.host {
+            d.set("host", true);
+        }
+        V::Dict(d)
     }
 
     fn mark(&self) -> Dict {
@@ -606,10 +620,12 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
     let state = state_of(rec, used(acc), team);
     let mut out = Vec::new();
     let shown = crate::py::text::sh_quote(name);
+    let mut now_host = false;
     if let Some(fp) = rec.and_then(|r| r.dict("fingerprint")).filter(|fp| seed_of(fp).is_some()) {
         let h = Hardware::of(&fp, &models);
+        now_host = h.host;
         if state != State::First {
-            out.push(format!("  硬件配置  {}", h.line()));
+            out.push(format!("  硬件配置  {}", h.local_line()));
             if full {
                 let parts = [
                     Some(h.screen.clone()).filter(|s| !s.is_empty()).map(|s| format!("屏幕 {s}")),
@@ -632,10 +648,17 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
         }
         return out;
     };
-    let theirs = Hardware::of(&c.fp, &models).line();
+    let theirs_hw = Hardware::of(&c.fp, &models);
+    let theirs = if theirs_hw.host { "每台 Mac 用自己的真实硬件".to_string() } else { theirs_hw.line() };
     out.push(match state {
         State::None => return out,
+        State::Synced if now_host => {
+            format!("  配置来源  过验证：用这台 Mac 自己的真实硬件（和「{}」一致，{}）", c.team, who(c))
+        }
         State::Synced => format!("  配置来源  和「{}」一致（{}）", c.team, who(c)),
+        State::First if theirs_hw.host => {
+            format!("  硬件配置  第一次打开时用{}（「{}」定的，{}）", theirs_hw.local_line(), c.team, who(c))
+        }
         State::First => format!("  硬件配置  第一次打开时用「{}」定的：{theirs}（{}）", c.team, who(c)),
         State::Pending => format!("  配置来源  「{}」换了新的一版，下次打开时换上：{theirs}（{}）", c.team, who(c)),
         State::Differs => format!("  配置来源  这台 Mac 自己的；「{}」定的是 {theirs}（{}）", c.team, who(c)),
@@ -1197,7 +1220,13 @@ mod tests {
             assert!(identity::is_host(&fp) && !identity::is_host(&fresh(Some(ANY), None).expect("抽得出")));
             let h = Hardware::of(&fp, &models());
             assert_eq!(h.line(), "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4");
+            assert_eq!(h.local_line(), "本机真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4");
             assert_eq!((h.memory_gb, h.storage_gb, h.host, h.screen.as_str()), (24, 1024, true, ""), "硬盘照卖的那一档说");
+            let brief = team(&fp, 1).brief(&models()).as_dict().expect("摘要是字典");
+            assert!(
+                brief.truthy("host") && matches!(brief.get("chip"), Some(V::None)) && matches!(brief.get("os"), Some(V::None)),
+                "Team 摘要不写本机芯片和系统：{brief:?}"
+            );
             // 打包带着它和留着的那一款机型（旧版的 cca 照机型那几项），拆开还是它
             let packed = pack(&fp).expect("有种子");
             assert_eq!(

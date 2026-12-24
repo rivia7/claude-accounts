@@ -953,7 +953,11 @@ class LaunchManageTest {
             val own = "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4"
             val team = "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3"
             assertEquals(listOf("differs", own, team, true), listOf(browser().config, browser().hardware, browser().teamHardware, browser().real))
-            assertEquals("网站看到的电脑，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
+            assertEquals("过验证：用这台电脑自己的真实硬件，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
+            assertEquals(
+                "过验证：用这台电脑自己的真实硬件（和「示例 Team」定的一致）",
+                Texts.browserComputerNote(browser().copy(config = "synced", teamHardware = null), acct("个人").team),
+            )
             model.manage(ManageOp.BrowserConfig(id, team = true, granted = false), p)
             val ask = waitFor("电脑问的那一句") { model.state.value.manageAsk }
             assertEquals(ManageOp.BrowserConfig(id, team = true, granted = true), ask.op)

@@ -233,8 +233,10 @@ func teamBrowserFixtureTests() {
         check("Team 那一行：几个账号用独立浏览器，付费的说哪天到期；档位不写在字里（名字旁边的徽章上）",
               Texts.teamBrowser(p, now: now, calendar: utc) == "浏览器服务：2/20 个账号用独立浏览器，2027 年 11 月 7 日到期"
               && Texts.browserPlanName("Pro") == "浏览器服务：Pro 套餐")
-        check("给一个账号定的配置：机型 · 芯片 · 第几版；还没定的照说；谁在哪天定的在悬停里",
+        let hostCfg = try? JSONDecoder().decode(TeamBrowserConfig.self, from: Data(#"{"rev":1,"model":"真实硬件","chip":null,"host":true}"#.utf8))
+        check("给一个账号定的配置：机型 · 芯片 · 第几版（真实硬件说清楚每台 Mac 用自己的）；还没定的照说；谁在哪天定的在悬停里",
               Texts.teamBrowserConfig(p?.config(bob)) == "MacBook Air (13-inch, 2025) · Apple M4 · 第 2 版" && Texts.teamBrowserConfig(nil) == "还没定配置"
+              && Texts.teamBrowserConfig(hostCfg) == "真实硬件（每台 Mac 用自己的） · 第 1 版"
               && Texts.teamBrowserConfigBy(p?.config(bob), now: now, calendar: utc) == "11 月 4 日在 studio-mac 上定的" && Texts.teamBrowserConfigBy(nil, now: now) == nil)
     }
     func tier(_ d: String) -> PlanTier? {

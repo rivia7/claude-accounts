@@ -364,10 +364,10 @@ fun Texts.browserComputerNote(b: AccountBrowser, team: String?): String {
     val who = team?.let { "「" + it + "」" } ?: "Team "
     val theirs = b.teamHardware?.let { "（" + it + "）" } ?: ""
     return when (b.config) {
-        "synced" -> "网站看到的电脑，和" + who + "定的一致"
+        "synced" -> if (b.real) "过验证：用这台电脑自己的真实硬件（和" + who + "定的一致）" else "网站看到的电脑，和" + who + "定的一致"
         "pending" -> who + "换了新的一版" + theirs + "，下次打开时换上"
-        "differs" -> "网站看到的电脑，和" + who + "定的不一样" + theirs
-        "first" -> who + "定的，第一次打开时用这一份"
+        "differs" -> (if (b.real) "过验证：用这台电脑自己的真实硬件" else "网站看到的电脑") + "，和" + who + "定的不一样" + theirs
+        "first" -> if (b.real) "过验证：第一次打开时用这台电脑自己的真实硬件（" + who + "定的）" else who + "定的，第一次打开时用这一份"
         else -> if (b.real) "过验证：网站看到的是电脑自己的真实硬件，和它上面的 Chrome 一样" else "网站看到的电脑：定下来以后一直是这一台"
     }
 }

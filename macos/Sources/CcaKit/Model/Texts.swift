@@ -315,10 +315,11 @@ enum Texts {
     static func teamAccountName(_ a: TeamAccount) -> String { nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email }
     static func teamAccountItem(_ a: TeamAccount) -> String { "\(product(a.tool)) · \(teamAccountName(a))" }
 
-    /// 给一个账号定的浏览器配置：「MacBook Air 13" · Apple M3 · 第 2 版」；还没定的说什么时候定
+    /// 给一个账号定的浏览器配置：「MacBook Air (13-inch, 2025) · Apple M4 · 第 2 版」（真实硬件是每台 Mac 用自己的）；还没定的说什么时候定
     static func teamBrowserConfig(_ c: TeamBrowserConfig?) -> String {
         guard let c else { return "还没定配置" }
-        return ([c.model, c.chip].compactMap { $0 } + ["第 \(c.rev) 版"]).joined(separator: " · ")
+        let what = c.host ? ["真实硬件（每台 Mac 用自己的）"] : [c.model, c.chip].compactMap { $0 }
+        return (what + ["第 \(c.rev) 版"]).joined(separator: " · ")
     }
 
     /// 配置是谁定的（悬停提示）：「12 月 18 日在 studio-mac 上定的」
@@ -1178,10 +1179,11 @@ enum Texts {
         }
     }
 
-    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.6.1」；机型、芯片都认不出时是 nil
+    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.6.1」；真实硬件写明「本机真实硬件 · …」；机型、芯片都认不出时是 nil
     static func browserHardware(_ h: BrowserHardware?) -> String? {
         guard let h, h.model != nil || h.chip != nil else { return nil }
-        return [h.model, h.chip, h.os.map { "macOS \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        let model = h.host ? "本机真实硬件" : h.model
+        return [model, h.chip, h.os.map { "macOS \($0)" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 账号页那一行的标题：网站看到的电脑；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
@@ -1195,13 +1197,22 @@ enum Texts {
         if b?.usesChrome == true { return "用这个账号自己的资料和出口打开" }
         let c = b?.config
         let team = c?.team.map { "「\($0)」" } ?? "Team "
-        let theirs = browserHardware(c?.theirs)
+        let nowHost = c?.now?.host == true
+        let theirs = c?.theirs?.host == true ? "每台 Mac 用自己的真实硬件" : browserHardware(c?.theirs)
         switch c?.state {
-        case .synced?: return "网站看到的电脑，和\(team)定的一致"
-        case .pending?: return "\(team)换了新的一版\(theirs.map { "（\($0)）" } ?? "")，下次打开时换上"
-        case .differs?: return "网站看到的电脑，和\(team)定的不一样\(theirs.map { "（\($0)）" } ?? "")"
-        case .first?: return theirs.map { "用\(team)定的：\($0)" } ?? "用\(team)定的那一份"
-        default: return c?.now?.host == true ? "过验证：网站看到的是这台 Mac 的真实硬件，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
+        case .synced?:
+            return nowHost ? "过验证：用这台 Mac 自己的真实硬件（和\(team)定的一致）" : "网站看到的电脑，和\(team)定的一致"
+        case .pending?:
+            return "\(team)换了新的一版\(theirs.map { "（\($0)）" } ?? "")，下次打开时换上"
+        case .differs?:
+            return (nowHost ? "过验证：用这台 Mac 自己的真实硬件" : "网站看到的电脑") + "，和\(team)定的不一样\(theirs.map { "（\($0)）" } ?? "")"
+        case .first?:
+            if c?.theirs?.host == true {
+                return browserHardware(c?.theirs).map { "过验证：第一次打开时用\($0)（\(team)定的）" } ?? "过验证：每台 Mac 用自己的真实硬件（\(team)定的）"
+            }
+            return theirs.map { "用\(team)定的：\($0)" } ?? "用\(team)定的那一份"
+        default:
+            return nowHost ? "过验证：网站看到的是这台 Mac 的真实硬件，和它上面的 Chrome 一样" : "网站看到的电脑：定下来以后一直是这一台"
         }
     }
 
@@ -1217,7 +1228,7 @@ enum Texts {
         if let h = b.config?.now {
             let spec = [h.cores.map { "\($0) 核" }, h.gpuCores.map { "\($0) 核 GPU" }, h.memoryGB.map { "内存 \($0) GB" }, h.storageGB.map { "硬盘 " + diskText($0) },
                         h.screen.map { "屏幕 \($0)" }, h.os.map { "macOS \($0)" }].compactMap { $0 }
-            if !spec.isEmpty { lines.append(spec.joined(separator: "，")) }
+            if !spec.isEmpty { lines.append((h.host ? "这台 Mac：" : "") + spec.joined(separator: "，")) }
         }
         var made = "资料编号 " + String(id.prefix(8))
         if let at = b.createdEpoch {

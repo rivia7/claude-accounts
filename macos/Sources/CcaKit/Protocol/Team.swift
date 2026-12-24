@@ -125,9 +125,11 @@ struct TeamBrowserConfig: Decodable, Sendable, Equatable {
     var by: String?
     var model: String?
     var chip: String?
+    /// 用每台 Mac 自己的真实硬件（过验证）：没有固定的芯片和系统
+    var host: Bool
 
     enum CodingKeys: String, CodingKey {
-        case rev, by, model, chip
+        case rev, by, model, chip, host
         case atEpoch = "at_epoch"
     }
 
@@ -138,6 +140,7 @@ struct TeamBrowserConfig: Decodable, Sendable, Equatable {
         by = c.string(.by).flatMap { $0.isEmpty ? nil : $0 }
         model = c.string(.model).flatMap { $0.isEmpty ? nil : $0 }
         chip = c.string(.chip).flatMap { $0.isEmpty ? nil : $0 }
+        host = c.bool(.host) ?? (model == "真实硬件" && chip == nil)
     }
 }
 
