@@ -4664,9 +4664,12 @@ run CCA_TTY="$(ans)" cca web alice >/dev/null 2>&1   # 打开过一次：资料�
 bid_a=${AD##*/}; ACD=$(cd "$AD/chrome" && pwd -P); PW='correct horse battery'
 DD=$(ls -d "$H"/.cca/codex/accounts/dave-example-com-* | head -n 1)
 ok "经 cca 打开过账号的 CCA-Chromium：定下资料编号与固定 Apple Silicon 硬件指纹（browser.json），写出 0600 的 cca-identity.json（默认干净隔离不注入 Web API 噪声，对齐账号出口公网 IP 与标题栏标识），一次性 .oscrypt-*.key 等浏览器读走了（它自己删）才交付网址，新建的资料关掉浏览器自己的登录同步" '"$TESTBIN" check -f "r=$AD/browser.json" "len(r[\"id\"]) == 16 and r[\"from\"] is None and r[\"device\"] and r[\"fingerprint\"][\"seed\"] != 0 and (r[\"fingerprint\"][\"chip\"].startswith(\"Apple M\") or r[\"fingerprint\"][\"chip\"].startswith(\"Apple A\")) and r[\"fingerprint\"][\"anti_tamper_mode\"] is True and not any(r[\"fingerprint\"][k] for k in (\"canvas_noise\", \"audio_noise\", \"client_rects_noise\", \"fonts_noise\"))" && [ "$(stat -f %Lp "$AD/chrome/cca-identity.json")" = 600 ] && "$TESTBIN" check -f "i=$AD/chrome/cca-identity.json" "i[\"enabled\"] is True and i[\"anti_tamper_mode\"] is True and not any(i[k] for k in (\"canvas_noise\", \"audio_noise\", \"client_rects_noise\", \"fonts_noise\")) and i[\"webrtc_public_ip\"] == \"203.0.113.1\" and \"alice\" in i[\"window_label\"]" && grep -F "[about:blank]" open.log | grep -qF -- "--cca-identity-file=$AD/chrome/cca-identity.json" && grep -F "[about:blank]" open.log | grep -qF "CCA_OS_CRYPT_PASSWORD_FILE=" && [ "$(cat oscrypt.log)" = taken ] && ! ls "$AD/chrome"/.oscrypt-*.key >/dev/null 2>&1 && "$TESTBIN" check -f "p=$AD/chrome/Default/Preferences" "p[\"signin\"][\"allowed\"] is False and p[\"signin\"][\"allowed_on_next_startup\"] is False"'
-: > open.log; : > oscrypt_stuck
-out=$(run CCA_APP_WAIT=1 CCA_TTY="$(ans)" cca web alice 2>&1); rc=$?; rm -f oscrypt_stuck
-ok "浏览器一直没读走密钥（它会改用自己的一把存登录状态，cca 读不出来）：说清楚，不交付网址，密钥文件不留在磁盘上" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "浏览器没有拿到保存登录状态用的密钥，未打开目标网址" && [ "$(grep -c "^OPEN" open.log)" = 1 ] && grep -qF "[about:blank]" open.log && ! ls "$AD/chrome"/.oscrypt-*.key >/dev/null 2>&1'
+: > open.log; : > oscrypt.log; : > oscrypt_stuck
+out=$(run CCA_APP_WAIT=1 CCA_TTY="$(ans)" cca web alice 2>&1); rc=$?; rm -f oscrypt_stuck; waitfor refused oscrypt.log
+ok "浏览器卡住了、一直没读走密钥：说清楚，不交付网址，密钥文件不留在磁盘上；它缓过来时读不到，自己退出，不会改用自己的一把接着开（存着的登录会全丢）" '[ "$(cat oscrypt.log)" = refused ] && [ $rc -ne 0 ] && printf "%s" "$out" | grep -q "浏览器没有拿到保存登录状态用的密钥，未打开目标网址" && [ "$(grep -c "^OPEN" open.log)" = 1 ] && grep -qF "[about:blank]" open.log && ! ls "$AD/chrome"/.oscrypt-*.key >/dev/null 2>&1'
+: > open.log; : > oscrypt.log; : > browser_quits
+run CCA_TTY="$(ans)" cca web alice >/dev/null 2>&1; waitfor refused oscrypt.log; rm -f browser_quits
+ok "交网址的那一下，开着的浏览器刚好退出了（⌘Q 以后马上又打开）：换成新起的那个来开，没有密钥可给它，它也不打开" '[ "$(tr "\n" " " < oscrypt.log)" = "taken refused " ]'
 run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"sessionKey","value":"sk-BROWSER-REGRESS-1","domain":".claude.example.com","path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}]'
 printf one > "$AD/chrome/Default/marker"
 out=$(run cca browser alice 2>&1); rc=$?

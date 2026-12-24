@@ -623,13 +623,16 @@ esac
 case " $* " in *" --core "*) [ -f "$CCA_T/core/app_dead" ] || ( cca _core run >> "$CCA_T/core/app.log" 2>&1 </dev/null & ); exit 0 ;; esac
 # 像 Chromium/Electron 一样在 --user-data-dir 里建资料（open_noprofile：模拟 Claude App 不认这个参数）；open 的 --env 是给实例的环境变量
 # （记在第 5 行，假的 ps -E 接在命令行后面；Chrome 的不接：真的 Chrome 不让别的进程读它的环境）
-app="" profile="" previous="" arguments="" args_started="" envs="" key=""
+app="" profile="" previous="" arguments="" args_started="" envs="" key="" strict=""
 for a in "$@"; do
 	[ -n "$args_started" ] || [ "$previous" != --env ] || { envs="${envs:+$envs }$a"; [ "${a#CCA_OS_CRYPT_PASSWORD_FILE=}" = "$a" ] || key="${a#*=}"; }
 	[ -z "$args_started" ] || arguments="${arguments:+$arguments }$a"
 	[ "$a" != --args ] || args_started=1
 	[ "$previous" != -a ] || app="$a"
-	case "$a" in --user-data-dir=*) profile="${a#--user-data-dir=}"; [ -f "$CCA_T/open_noprofile" ] || { mkdir -p "$profile"; : > "$profile/Local State"; } ;; esac
+	case "$a" in
+		--user-data-dir=*) profile="${a#--user-data-dir=}"; [ -f "$CCA_T/open_noprofile" ] || { mkdir -p "$profile"; : > "$profile/Local State"; } ;;
+		--cca-password-file=*) strict="${a#*=}" ;;
+	esac
 	previous="$a"
 done
 # 浏览器和桌面 App 的运行证据在启动它的 shell 存活期间保留；lsof 不消费记录。
@@ -643,10 +646,14 @@ case "$app" in
 	*/Google\ Chrome.app|Google\ Chrome) name='Google Chrome' ;;
 	*) exit 0 ;;
 esac
-# CCA-Chromium 拿 cca 给的密钥（补丁 012）：资料目录已经在用以后它过一会儿才读，读完自己删（oscrypt.log 记 taken）；那时候文件已经没有了（lost），真的就改用
-# 它自己的一把，cca 读不出它存的。$CCA_T/oscrypt_stuck 在时一直不读
-if [ -n "$key" ] && [ ! -f "$CCA_T/oscrypt_stuck" ]; then
-	( sleep 0.3; if [ -f "$key" ]; then echo taken >> "$CCA_T/oscrypt.log"; rm -f "$key"; else echo lost >> "$CCA_T/oscrypt.log"; fi ) </dev/null >/dev/null 2>&1 &
+# CCA-Chromium 拿 cca 给的密钥（补丁 012）：资料目录已经在用以后它过一会儿才读，读完自己删（oscrypt.log 记 taken）。那时候文件已经没有了：带着
+# --cca-password-file 的不打开、自己退出（refused）；只有环境变量的改用它自己的一把接着开，存着的登录全丢（lost）。$CCA_T/oscrypt_stuck 在时它卡住了，等 cca
+# 把文件删了才去读。已经开着的只是接过网址，不碰密钥；$CCA_T/browser_quits 在时，交网址的那一下它刚好退出了，由新起的这个来开
+key="${strict:-$key}"
+if [ -n "$key" ] && { [ -f "$CCA_T/browser_quits" ] || ! pgrep -f "/Contents/MacOS/$name .*--user-data-dir=$profile( |\$)" >/dev/null; }; then
+	( i=0; while [ -f "$CCA_T/oscrypt_stuck" ] && [ -f "$key" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+	  sleep 0.3; if [ -f "$key" ]; then said=taken; rm -f "$key"; elif [ -n "$strict" ]; then said=refused; else said=lost; fi
+	  echo "$said" >> "$CCA_T/oscrypt.log" ) </dev/null >/dev/null 2>&1 &
 fi
 # 用例放了 $CCA_T/app_real 时起一个真的进程（名字、参数和真的一样，做什么由它定）：cca 在后台等浏览器退出的那些要真的进程号。已经开着的不再起一份，
 # 和真的一样只是把网址交给它

@@ -5245,6 +5245,10 @@ chrome_launch_lock() {
 
 chrome_open_url() {   # 时区与冷启动一次性 OSCrypt 密钥文件经 open --env 交给新起的实例；已经开着时 open 只是把网址交给它
 	local -a envs=() ex=()
+	# 密钥文件说两遍：老内核（159.0.8154.112-cca.4 和更早的）只认环境变量，读不到就改用它自己的密钥接着开，存着的登录全丢；新的先认 --cca-password-file，
+	# 读不到就不打开（退出码 66、弹一条提示），登录都还在。只是交网址的那一次没有密钥可给，指一个不存在的文件：开着的那个刚好退出了（⌘Q 以后马上又打开）的话，
+	# 新起的这个不会不带密钥、不带身份就接着开
+	case "$1" in *Chromium.app) ex+=(--cca-password-file="${B_OSCRYPT:-$ACC_CHROME_DIR/.oscrypt-none.key}") ;; esac
 	[ -z "${B_OSCRYPT:-}" ] || envs+=(--env "CCA_OS_CRYPT_PASSWORD_FILE=$B_OSCRYPT")
 	[ -z "${EXIT_TZ:-}" ] || envs+=(--env "TZ=$EXIT_TZ")
 	if [ "${B_KIND:-}" = cca-chromium ]; then
@@ -5270,7 +5274,8 @@ browser_swap_in() {   # browser_swap_in [hand]：云端有别的设备存的新�
 }
 
 chrome_key_taken() {   # 等 CCA-Chromium 读走一次性的 OSCrypt 密钥文件：它读完自己删，cca 不能抢在前面删。资料目录已经在用的时候它常常还没读到，
-	# 读不到也不会说，改用钥匙串里它自己的一把存登录状态：cca 读不出来、存不上云端（4.1.13 及以前就是这样）。一直没读走的删掉、返回 1
+	# 老内核读不到也不会说，改用钥匙串里它自己的一把存登录状态：cca 读不出来、存不上云端（4.1.13 及以前就是这样）；新的自己退出（chrome_open_url）。
+	# 一直没读走的删掉、返回 1
 	local i most
 	[ -n "$B_OSCRYPT" ] || return 0
 	most=${CCA_APP_WAIT:-20}; case "$most" in ''|*[!0-9]*) most=20 ;; esac   # 最多等几秒（测试里等不到的用例设成 1）

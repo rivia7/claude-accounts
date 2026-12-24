@@ -138,6 +138,7 @@ open_chrome 'https://example.com/?a=b&c=d'
     assert!(args.contains(&profile.as_str()), "{args:?}");
     assert!(args.contains(&"--proxy-server=http://192.0.2.10:7901"), "{args:?}");
     assert!(args.contains(&"--webrtc-ip-handling-policy=disable_non_proxied_udp"), "{args:?}");
+    assert!(!text.contains("cca-password-file"), "只有 CCA-Chromium 才给：{args:?}");
     assert_eq!(args.last(), Some(&"https://example.com/?a=b&c=d"));
     assert_eq!(fsx::mode(fx.root.join("browser")) & 0o777, 0o700);
 }
