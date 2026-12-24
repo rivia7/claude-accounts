@@ -233,11 +233,8 @@ pub struct Hardware {
     pub host: bool,
 }
 
-/// 用真实硬件时机型那一栏写的
+/// 用真实硬件的给人看就这四个字（机型那一栏、账号页、`cca browser list`、手机上）：不写芯片和系统，网站看到的就是打开它的那台 Mac
 pub const HOST_MODEL: &str = "真实硬件";
-
-/// 用真实硬件的单独写成一行时（账号页、`cca browser list`、手机上）：不写芯片和系统，网站看到的就是打开它的那台 Mac
-pub const HOST_TITLE: &str = "真实硬件（过验证）";
 
 /// 硬盘给人看：`512 GB`、`1 TB`
 pub fn disk_text(gb: i64) -> String {
@@ -302,15 +299,6 @@ impl Hardware {
             return HOST_MODEL.to_string();
         }
         [self.model.clone(), self.specs()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
-    }
-
-    /// 单独写成一行的：用真实硬件的写明过验证，别的同 [`Hardware::line`]
-    pub fn title(&self) -> String {
-        if self.host {
-            HOST_TITLE.to_string()
-        } else {
-            self.line()
-        }
     }
 
     /// 芯片、核数、系统：`Apple M4 Pro · 14 核 · macOS 26.7.4`
@@ -650,7 +638,7 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
     let shown = crate::py::text::sh_quote(name);
     let now = rec.and_then(|r| r.dict("fingerprint")).filter(|fp| seed_of(fp).is_some());
     if let Some(h) = now.filter(|_| state != State::First).map(|fp| Hardware::of(&fp, &models)) {
-        out.push(format!("  硬件配置  {}", h.title()));
+        out.push(format!("  硬件配置  {}", h.line()));
         if full {
             out.extend(details(&h));
         }
@@ -667,7 +655,7 @@ pub fn lines(acc: &str, rec: Option<&Dict>, team: Option<&TeamConfig>, name: &st
         State::None => return out,
         State::Synced => format!("  配置来源  和「{}」一致（{}）", c.team, who(c)),
         State::First if theirs_hw.host => {
-            format!("  硬件配置  {}：第一次打开时用这台 Mac 自己的（「{}」定的，{}）", theirs_hw.title(), c.team, who(c))
+            format!("  硬件配置  {}：第一次打开时用这台 Mac 自己的（「{}」定的，{}）", theirs_hw.line(), c.team, who(c))
         }
         State::First => format!("  硬件配置  第一次打开时用「{}」定的：{theirs}（{}）", c.team, who(c)),
         State::Pending => format!("  配置来源  「{}」换了新的一版，下次打开时换上：{theirs}（{}）", c.team, who(c)),
@@ -1052,7 +1040,7 @@ pub fn cmd_models(which: &str) -> R<()> {
             let wide = |f: &dyn Fn(&(String, String, String)) -> usize| rows.iter().map(f).max().unwrap_or(0);
             let (a, b) = (wide(&|r| width(&r.0)).max(width(identity::HOST)), wide(&|r| width(&r.1)));
             if let Some(line) = &host {
-                out!("默认用这台 Mac 的真实硬件（过验证：和这台 Mac 上的 Chrome 一样，最少被要求做人机验证；每台 Mac 用自己的）：");
+                out!("默认用这台 Mac 的真实硬件（和这台 Mac 上的 Chrome 一样，最少被要求做人机验证；每台 Mac 用自己的）：");
                 out!("  {}{}  {line}", identity::HOST, " ".repeat(a - width(identity::HOST)));
             }
             out!("能指定的机型（网站看到的就是这样一台电脑）：");
@@ -1233,7 +1221,7 @@ mod tests {
             let fp = fresh(None, None).expect("抽得出");
             assert!(identity::is_host(&fp) && !identity::is_host(&fresh(Some(ANY), None).expect("抽得出")));
             let h = Hardware::of(&fp, &models());
-            assert_eq!((h.line().as_str(), h.title().as_str()), ("真实硬件", "真实硬件（过验证）"), "不写这台 Mac 的芯片和系统");
+            assert_eq!(h.line(), "真实硬件", "不写这台 Mac 的芯片和系统");
             assert_eq!(host_line().as_deref(), Some("Apple M4 Pro · 14 核 · macOS 26.7.4"), "选机型时写出来，好和别的比");
             assert_eq!((h.memory_gb, h.storage_gb, h.host, h.screen.as_str()), (24, 1024, true, ""), "硬盘照卖的那一档说");
             let brief = team(&fp, 1).brief(&models()).as_dict().expect("摘要是字典");

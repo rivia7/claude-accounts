@@ -80,7 +80,7 @@ fn the_cloud_is_for_paid_plans(t: &mut Ctx) {
 
 /// 默认用每台 Mac 自己的真实硬件（过验证，docs/dev/browser.md「真实硬件」）：Team 定的一份在每台 Mac 上看到的是那一台的芯片、核数、系统，
 /// 授权管的那一段照它写（屏幕、显卡是那一台自己的，不伪装）；4.1.5 及以前一直用着一款机型的，下次打开时换成它、说一句；指定一款机型的两台一样，
-/// 能换回来；真实硬件不能另外指定系统，读不出这台的硬件时不给选。给人看的只写「真实硬件（过验证）」，这台 Mac 的芯片和系统只在
+/// 能换回来；真实硬件不能另外指定系统，读不出这台的硬件时不给选。给人看的只写「真实硬件」，这台 Mac 的芯片和系统只在
 /// `cca browser config 账号`、选机型时写
 fn each_mac_uses_its_own_hardware(t: &mut Ctx) {
     let gw = Gateway::start(t, &obj! { "PRO-1" => plan("pro") }, &[]);
@@ -98,7 +98,7 @@ fn each_mac_uses_its_own_hardware(t: &mut Ctx) {
     legacy(&admin, ALICE);
     let was = record(&admin, ALICE)["fingerprint"].clone();
     let r = prepare(&admin, ALICE);
-    let told = "这个账号的浏览器改用这台 Mac 的真实硬件（过验证），原来是 ";
+    let told = "这个账号的浏览器改用这台 Mac 的真实硬件，原来是 ";
     assert!(r.code == 0 && r.err.contains(told), "{r:?}");
     assert_eq!(prepare(&member, ALICE).code, 0);
     for (m, chip, cores, os) in [(&admin, "Apple M4 Pro", 14, "26.7.4"), (&member, "Apple M3", 8, "26.6.2")] {
@@ -123,15 +123,18 @@ fn each_mac_uses_its_own_hardware(t: &mut Ctx) {
     for (m, specs) in [(&admin, specs[0]), (&member, specs[1])] {
         let k = key(m, ALICE);
         let full = text(m.run(&["config", &k], ""));
-        assert!(full.contains("硬件配置  真实硬件（过验证）\n") && full.contains(&format!("这台 Mac：{specs}\n")), "{full}");
+        assert!(full.contains("硬件配置  真实硬件\n") && full.contains(&format!("这台 Mac：{specs}\n")), "{full}");
         assert!(full.contains("配置来源  和「示例组」一致（第 1 版"), "{full}");
         for args in [&["browser-data", "status", &k][..], &["browser-sync", "list"], &["team-activate", "show", tid]] {
             let said = text(helper(m, args, ""));
-            assert!(said.contains("真实硬件") && !said.contains("Apple M") && !said.contains("macOS 26"), "{args:?}：{said}");
+            assert!(
+                said.contains("真实硬件") && !said.contains("过验证") && !said.contains("Apple M") && !said.contains("macOS 26"),
+                "{args:?}：{said}"
+            );
         }
     }
     let first = text(admin.run(&["config", &key(&admin, BOB)], ""));
-    assert!(first.contains("硬件配置  真实硬件（过验证）：第一次打开时用这台 Mac 自己的（「示例组」定的，第 1 版"), "{first}");
+    assert!(first.contains("硬件配置  真实硬件：第一次打开时用这台 Mac 自己的（「示例组」定的，第 1 版"), "{first}");
     assert!(first.contains(&format!("这台 Mac：{}\n", specs[0])), "{first}");
 
     // 能选的第一行是这台的真实硬件；管理员给它定一款机型：两台看到的是同一台电脑；再换回真实硬件：又是各自的

@@ -951,10 +951,13 @@ class LaunchManageTest {
             fun browser() = acct("个人").browser ?: throw AssertionError("「个人」没有浏览器资料")
             val id = acct("个人").id
             // 自己原来的那一份用的是那台电脑的真实硬件（过验证，cca 4.1.6 起的默认）：不写芯片和系统
-            val own = "真实硬件（过验证）"
+            val own = "真实硬件"
             val team = "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3"
             assertEquals(listOf("differs", own, team, true), listOf(browser().config, browser().hardware, browser().teamHardware, browser().real))
-            assertEquals("旧版 cca 放上来的带着芯片和系统：也不写", own, Texts.browserComputer(browser().copy(hardware = "真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4")))
+            // 旧版 cca 放上来的写得不一样：4.1.15 及以前带着芯片和系统，4.1.16 写着「过验证」
+            for (old in listOf("真实硬件 · Apple M4 Pro · 14 核 · macOS 26.7.4", "真实硬件（过验证）")) {
+                assertEquals("也只写这四个字：$old", own, Texts.browserComputer(browser().copy(hardware = old)))
+            }
             assertEquals("网站看到的就是这台电脑，和「示例 Team」定的不一样（" + team + "）", Texts.browserComputerNote(browser(), acct("个人").team))
             val same = browser().copy(config = "synced", teamHardware = null)
             assertEquals("网站看到的就是这台电脑，和「示例 Team」定的一致", Texts.browserComputerNote(same, acct("个人").team))
@@ -1024,7 +1027,7 @@ class LaunchManageTest {
             assertEquals(listOf("synced", "MacBook Pro (14-inch, 2024) · Apple M4 · macOS 27.3.0", 3), listOf(browser("工作").config, browser("工作").hardware, browser("工作").revision))
             // 只改这台电脑的：「个人」用的是那台电脑的真实硬件（过验证），换成一款机型网站会当成换了一台电脑
             val own = acct("个人").id
-            val real = "真实硬件（过验证）"
+            val real = "真实硬件"
             assertEquals(
                 listOf(HostMacs.HOST_ID, "26.7.4", true, real),
                 listOf(browser("个人").pick?.model, browser("个人").pick?.os, browser("个人").real, browser("个人").hardware),
@@ -1032,8 +1035,8 @@ class LaunchManageTest {
             assertEquals("Apple M4 Pro · 14 核 · macOS 26.7.4", macs.host)
             assertTrue(
                 Texts.browserPickNote(browser("个人").pick!!, p.name, acct("个人").team, macs.host).startsWith(
-                    "默认用每台电脑自己的真实硬件（过验证：网站看到的和那台电脑上的 Chrome 一样，最少被要求做人机验证；「" + p.name +
-                        "」的是 Apple M4 Pro · 14 核 · macOS 26.7.4）；也能指定一款 Mac，",
+                    "默认用每台电脑自己的真实硬件（「" + p.name +
+                        "」的是 Apple M4 Pro · 14 核 · macOS 26.7.4），网站看到的和那台电脑上的 Chrome 一样，最少被要求做人机验证；也能指定一款 Mac，",
                 ),
             )
             val pro = "MacBook Pro (14-inch, 2024) · Apple M4 Pro · 14 核 · 20 核 GPU"

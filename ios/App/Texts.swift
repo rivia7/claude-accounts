@@ -958,8 +958,8 @@ enum Texts {
 
     static let browserNeedNote = "在电脑上的 cca App 里打开这个账号，按「浏览器」一节里的按钮一步步做完（或在终端运行 cca browser setup）"
 
-    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；用电脑自己的真实硬件的只写「真实硬件（过验证）」，
-    /// 不写芯片和系统（旧版 cca 放上来的带着）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
+    /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4」（Mac 的 browserComputer；macOS 的版本 cca 4.1.1 起才给）；用电脑自己的真实硬件的只写「真实硬件」，
+    /// 不看电脑放上来的那几个字（旧版 cca 的带着芯片和系统，4.1.16 的写着「过验证」）；没启用独立浏览器的是「Google Chrome」；旧版 cca 只给芯片，还没打开过的说什么时候定
     static func browserComputer(_ b: AccountBrowser) -> String { b.real ? browserPickHost : b.hardware ?? b.chip ?? "第一次打开时定下来" }
 
     /// 标题下面那句：它是什么，和 Team 给这个账号定的一样不一样（Mac 的 browserComputerNote）；team：这个账号是哪个 Team 给的
@@ -983,12 +983,12 @@ enum Texts {
     static let browserPickModel = "机型"
     static let browserPickSystem = "系统"
     /// 「机型」的第一项：用电脑自己的真实硬件（HostMacs.hostID，过验证；系统就是那台的，不另外选）
-    static let browserPickHost = "真实硬件（过验证）"
+    static let browserPickHost = "真实硬件"
 
     /// 那一页下面的说明：换了会怎样（和电脑上的 cca 问的时候说的一样）、改的是哪几台的；team：这个账号是哪个 Team 给的；host：那台电脑的真实硬件
     /// （HostMacs.host：能选它时先说它）
     static func browserPickNote(_ p: AccountBrowser.Pick, machine: String, team: String?, host: String? = nil) -> String {
-        (host.map { "默认用每台电脑自己的真实硬件（过验证：网站看到的和那台电脑上的 Chrome 一样，最少被要求做人机验证；「\(machine)」的是 \($0)）；也能指定一款 Mac，" } ?? "")
+        (host.map { "默认用每台电脑自己的真实硬件（「\(machine)」的是 \($0)），网站看到的和那台电脑上的 Chrome 一样，最少被要求做人机验证；也能指定一款 Mac，" } ?? "")
             + "网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。\n"
             + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")给它定的：拿到这个账号的电脑下次打开它的浏览器时都换上。" : "只换「\(machine)」上的。")
             + "点右上角的 ✓ 后电脑先问一遍。"

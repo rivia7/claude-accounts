@@ -907,7 +907,7 @@ do {
                                               teamHardware: "MacBook Pro 14\" · Apple M4 Pro", ownKept: true)
           && row(["rev": 0, "own": "yes", "need": 3, "hw": "", "chrome": 1, "real": 1])?.browser == AccountBrowser()
           && row(["chrome": true, "hw": "Google Chrome"])?.browser == AccountBrowser(chrome: true, hardware: "Google Chrome")
-          && row(["hw": "真实硬件（过验证）", "real": true])?.browser == AccountBrowser(hardware: "真实硬件（过验证）", real: true),
+          && row(["hw": "真实硬件", "real": true])?.browser == AccountBrowser(hardware: "真实硬件", real: true),
           "账号的 browser：还差哪一步、网站看到的是什么样的电脑（是不是那台电脑的真实硬件）、和 Team 定的对得怎样、用的是不是电脑上的 Google Chrome（清理过；样子不对的当没有）")
     check(row(["pick": ["m": "apple-m3-air13", "os": "15.6.1", "team": true], "ker": ["v": " 159.0.8154.108-cca.2\u{7}", "auto": false, "new": "159.0.8154.108-cca.3"]])?.browser
             == AccountBrowser(pick: .init(model: "apple-m3-air13", os: "15.6.1", team: true),

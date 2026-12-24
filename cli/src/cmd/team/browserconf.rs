@@ -263,7 +263,7 @@ pub fn cmd_team_browser_config(args: &[String]) -> R<()> {
     // 用真实硬件的（过验证）每台 Mac 是它自己的：不说这台的
     let line = |entry: &Dict| {
         entry.dict("fp").and_then(|p| conf::unpack(&p)).map_or("-".to_string(), |fp| match Hardware::of(&fp, &models) {
-            h if h.host => format!("{}（过验证：每台 Mac 用自己的）", conf::HOST_MODEL),
+            h if h.host => format!("{}（每台 Mac 用自己的）", conf::HOST_MODEL),
             h => h.line(),
         })
     };

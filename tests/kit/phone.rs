@@ -1689,7 +1689,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "browser_config", &alice, "set", "host", "--granted"]);
     assert_eq!(
         (r.code, r.out.trim()),
-        (0, "done alice(alice) 的浏览器定成了 真实硬件（过验证：每台 Mac 用自己的），下次打开时换上"),
+        (0, "done alice(alice) 的浏览器定成了 真实硬件（每台 Mac 用自己的），下次打开时换上"),
         "{}",
         r.err
     );

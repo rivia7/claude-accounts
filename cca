@@ -5837,13 +5837,13 @@ browser_config_set() {   # cca browser config set [账号] [--model 机型的编
 		models=$(py browser-data models all)
 		note="网站看到的就是这样一台电脑。换了机型，网站会当成换了一台电脑，可能要重新验证登录；只换系统，看着像是升级了系统。Cookie、书签这些不动。${where}"
 		# 读得出这台 Mac 的硬件时（第一行是 host）先说默认的真实硬件
-		[ "${models%%$'\t'*}" != host ] || note="默认用这台 Mac 的真实硬件（过验证：网站看到的和这台 Mac 上的 Chrome 一样，最少被要求做人机验证）；也能指定一款 Mac，${note}"
+		[ "${models%%$'\t'*}" != host ] || note="默认用这台 Mac 的真实硬件，网站看到的和这台 Mac 上的 Chrome 一样，最少被要求做人机验证；也能指定一款 Mac，${note}"
 		[ -n "$PROMPT_GUI" ] || { say ""; say "${C_B}${title}${C_0}$([ "$hw" = - ] || printf '（现在是 %s）' "$hw")"; say "  ${note}"; }
 		def=""
 		while IFS=$'\t' read -r id line first; do   # 读得出这台 Mac 的硬件时第一行是它的真实硬件（host，默认的），别的是能选的机型
 			[ -n "$id" ] || continue
 			if [ "$id" = host ]; then
-				opts+=("host"$'\t'"真实硬件（过验证）"$'\t'"${line}$([ "$scope" != team ] || printf '；每台 Mac 用自己的')")
+				opts+=("host"$'\t'"真实硬件"$'\t'"${line}$([ "$scope" != team ] || printf '；每台 Mac 用自己的')")
 			else
 				opts+=("${id}"$'\t'"${line}"$'\t'"macOS ${first} 起")
 			fi
@@ -11388,7 +11388,7 @@ team_browser_config() {   # cca team browser-config Team [list | set 账号 | ne
 			if [ -z "$tier" ] && interactive; then
 				while IFS=$'\t' read -r id label; do [ -z "$id" ] || opts+=("${id}"$'\t'"${label}"$'\t'); done <<< "$(py team-browser-config models)"
 				tier=$(choose_opt team.browser_model "重新生成浏览器的配置" "网站会看到 ${who#*:} 换了一台电脑，可能要重新验证登录；各台 Mac 下次打开它的浏览器时换上。" \
-					"什么样的电脑？" host "不换了" "host"$'\t'"真实硬件（过验证）"$'\t'"每台 Mac 用自己的真实硬件，最少被要求做人机验证" \
+					"什么样的电脑？" host "不换了" "host"$'\t'"真实硬件"$'\t'"每台 Mac 用自己的，最少被要求做人机验证" \
 					"any"$'\t'"随机选一种"$'\t'"常见的机型里抽一种" "${opts[@]}") || { info "没有改动"; gui_cancelled; return 1; }
 			fi ;;
 		*) die "$TEAM_BC_USAGE" ;;
@@ -11396,7 +11396,7 @@ team_browser_config() {   # cca team browser-config Team [list | set 账号 | ne
 	out=$(py team-browser-config "$team" "$verb" "$who" ${tier:+"$tier"} ${os:+"$os"}) || team_fail "$out" "没改成"
 	{ IFS= read -r name; IFS= read -r x; IFS= read -r e; IFS= read -r rev; IFS= read -r hw; IFS= read -r stored; } <<< "$out"
 	if [ "$stored" = - ]; then
-		okay "${e} 的浏览器配置本来就是这一份（${hw}，第 ${rev} 版）"
+		okay "${e} 的浏览器配置本来就是这一份：${hw}（第 ${rev} 版）"
 	else
 		okay "定好了 ${e} 的浏览器配置：${hw}（第 ${rev} 版）；$(team_stored "$stored")"
 		say "  各台 Mac 下次打开它的浏览器时换上；已经在用自己那一份的不动，在账号页里点一下才换"
@@ -13132,7 +13132,7 @@ EOF
                              Mac 自己原来的
   cca browser config set [账号] [--model 机型|host] [--macos 版本]
                              指定是哪一款 Mac、哪一版 macOS（不写就让你选，能选的：cca browser config models）；默认的 host 是
-                             这台 Mac 的真实硬件（过验证：和这台 Mac 上的 Chrome 一样，最少被要求做人机验证）。Team 的管理员
+                             这台 Mac 的真实硬件，网站看到的和这台 Mac 上的 Chrome 一样，最少被要求做人机验证。Team 的管理员
                              改的是每台 Mac 的，别人只改这台的；换机型网站会当成换了电脑，可能要重新验证登录
   cca browser backup [账号] | restore [账号] [编号]
                              备份 / 恢复这个账号浏览器的资料（登录状态、Local Storage、IndexedDB、书签……，缓存不算；每个账号

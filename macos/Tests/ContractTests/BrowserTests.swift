@@ -106,7 +106,7 @@ func browserProtocolTests() {
     check("指定机型和系统：改的是这台 Mac 的还是 Team 定的；还没定下来、认不出的是 nil；没有独立浏览器的、旧版 cca 没有这一项",
           mine?.model == nil && mine?.os == "15.6.1" && mine?.team == false && browser(["config": ["state": "none", "pick": NSNull()]])?.config?.pick == nil
           && browser(["config": ["state": "none"]])?.config?.pick == nil
-          && mine.map { Texts.browserPickHelp($0, team: "书房组") } == "默认用这台 Mac 的真实硬件（过验证），也能选网站看到的是哪种 Mac、哪一版 macOS。只换这台 Mac 上的")
+          && mine.map { Texts.browserPickHelp($0, team: "书房组") } == "默认用这台 Mac 的真实硬件，也能选网站看到的是哪种 Mac、哪一版 macOS。只换这台 Mac 上的")
     guard let s = loadFixture(StateDoc.self, "state.json") else { return }
     let all = s.tools.flatMap(\.accounts)
     let bob = all.first { $0.key == "工作(bob@example.com)" }?.browser
@@ -148,7 +148,7 @@ func browserProtocolTests() {
           && grace?.config?.pick?.model == "host" && grace?.config?.pick?.os == "26.7.4"
           && carol?.browser?.cloud == nil && carol?.browser?.kernel == nil && carol?.browser?.config?.pick == nil && dave?.cloud == nil && erin?.kernel == nil
           && bob?.config?.pick.map { Texts.browserPickHelp($0, team: "书房组") }
-              == "默认用这台 Mac 的真实硬件（过验证），也能选网站看到的是哪种 Mac、哪一版 macOS。这是「书房组」定的，拿到这个账号的 Mac 都会换")
+              == "默认用这台 Mac 的真实硬件，也能选网站看到的是哪种 Mac、哪一版 macOS。这是「书房组」定的，拿到这个账号的 Mac 都会换")
     check("每一步的标题和按钮：安装、启用、名额满了、对名单、同步，4.1.0 的几个测试版的激活、续上都有；要请管理员做的没有按钮",
           [("service", "activate", "激活浏览器服务", "激活…"), ("service", "renew", "续上浏览器服务", "续上…"), ("kernel", "install", "安装专属的浏览器", "安装"),
            ("slot", "enable", "给这个账号启用", "启用"), ("slot", "enroll", "给这个账号启用", "启用"), ("slot", "upgrade", "独立浏览器的名额满了", "处理…"),
@@ -157,7 +157,7 @@ func browserProtocolTests() {
               return s.map(Texts.browserStep) == title && s?.action.map(Texts.browserStepAction) == button && s?.canContinue == true
           } && setupDoc("slot", "ask").map(Texts.browserStep) == "请 Team 的管理员启用" && setupDoc("slot", "ask")?.canContinue == false)
     check("网站看到的是什么样的电脑：机型 · 芯片 · macOS 的版本（用真实硬件的只写真实硬件，不写芯片和系统）；用 Google Chrome 的就写它；还没打开过的说什么时候定；旧版 cca 只有芯片",
-          Texts.browserComputer(bob) == "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4" && Texts.browserComputer(grace) == "真实硬件（过验证）"
+          Texts.browserComputer(bob) == "MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.4" && Texts.browserComputer(grace) == "真实硬件"
           && Texts.browserComputer(carol?.browser) == "Google Chrome" && Texts.browserComputerNote(carol?.browser) == "用这个账号自己的资料和出口打开"
           && Texts.browserComputer(nil) == "第一次打开时定下来" && Texts.browserHardware(nil) == nil)
     func sample(_ state: String, theirs: Bool = true, nowHost: Bool = false, theirsHost: Bool = false) -> BrowserProfile? {
@@ -173,7 +173,7 @@ func browserProtocolTests() {
         Texts.browserComputerNote(sample(state, theirs: theirs, nowHost: nowHost, theirsHost: theirsHost))
     }
     check("还没打开过的：Team 定了用真实硬件的直接写它，指定了机型的在下面那句里说",
-          Texts.browserComputer(sample("first", theirsHost: true)) == "真实硬件（过验证）" && Texts.browserComputer(sample("first")) == "第一次打开时定下来")
+          Texts.browserComputer(sample("first", theirsHost: true)) == "真实硬件" && Texts.browserComputer(sample("first")) == "第一次打开时定下来")
     check("和 Team 定的一样不一样：一句话说清楚；不一样的说 Team 定的是什么",
           Texts.browserComputerNote(bob) == "网站看到的电脑，和「书房组」定的一致"
           && Texts.browserComputerNote(grace) == "网站看到的就是这台 Mac，和「书房组」定的不一样（MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.8.3）"
@@ -190,7 +190,7 @@ func browserProtocolTests() {
                                                       "pick": ["model": "host", "os": "26.7.4", "team": false]]]], tool: .claude).browser
     check("用这台 Mac 的真实硬件（过验证，4.1.6 起的默认）：网站看到的是它，不写它的芯片和系统；没有屏幕、GPU 的核数；旧版 cca 不给 host 的当不是",
           real?.config?.now?.host == true && real?.config?.now?.screen == nil && real?.config?.now?.gpuCores == nil && real?.config?.pick?.model == "host"
-          && Texts.browserComputer(real) == "真实硬件（过验证）"
+          && Texts.browserComputer(real) == "真实硬件"
           && Texts.browserComputerNote(real) == "网站看到的就是这台 Mac，和它上面的 Chrome 一样"
           && grace?.config?.now?.host == true && bob?.config?.now?.host == false
           && Texts.browserDetail(real, now: 1794041000, calendar: utc) == "还没打开过这个账号的浏览器")

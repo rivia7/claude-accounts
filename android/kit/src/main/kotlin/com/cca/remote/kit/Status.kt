@@ -687,7 +687,7 @@ data class AccountBrowser(
     val hardware: String? = null,
     /**
      * hardware 是那台电脑自己的真实硬件（real，cca 4.1.6 起：过验证，网站看到的和那台电脑上的 Chrome 一样）；指定了机型的、旧版的宿主是 false。
-     * 这时 hardware 是「真实硬件（过验证）」；4.1.15 及以前的宿主带着芯片和系统，App 不写（Texts.browserComputer）
+     * 这时 hardware 是「真实硬件」；旧版的宿主写得不一样（4.1.15 及以前带着芯片和系统，4.1.16 写着「过验证」），App 不看它（Texts.browserComputer）
      */
     val real: Boolean = false,
     /**

@@ -188,9 +188,8 @@ object DemoAccounts {
     const val HOST_LINE = "Apple M4 Pro · 14 核 · macOS 26.7.4"
     const val HOST_OS = "26.7.4"
 
-    /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）：真实硬件，不写芯片和系统；HOST_SAID 是 cca 在句子里的写法 */
-    const val OWN_HARDWARE = "真实硬件（过验证）"
-    const val HOST_SAID = "真实硬件"
+    /** 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）：真实硬件，不写芯片和系统 */
+    const val OWN_HARDWARE = "真实硬件"
 
     /** 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样 */
     fun switched(old: Map<String, Any?>, team: Boolean): Map<String, Any?> {

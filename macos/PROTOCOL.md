@@ -616,7 +616,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
       "theirs": null, "own_kept": true, "pick": {"model": "apple-m4-air13-8g", "os": "15.5.0", "team": true}}`。`state`：`none`（Team 没给它定，这几项 Team 的都是 null）| `first`（还没打开过：第一次打开时用 Team 的）| `synced`（用的就是 Team 的这一版）| `pending`（Team 换了新的一版，下次打开时换上）|
     `differs`（用的是这台 Mac 自己的，和 Team 的不一样：不悄悄换，App 给「改用 Team 的」），不认识的当 `none`。`rev`、`at_epoch`、`by` 是 Team 的第几版、什么时候、在哪台设备上定的；`now` 是现在这一份（还没有是 null，各项认不出的是 null；
     `model` 是 Geekbench 单核排行上的机型名（4.1.2 及以前是「MacBook Air 13"」这样的）；`gpu_cores`（新加的）是 GPU 的核数，同一款分 GPU 的核数时分得清（网站看不到，认不出的是 null）；
-    `memory_gb`、`storage_gb` 是这台「电脑」的内存、硬盘，GB，总是这一款 Mac 真卖过的那几种之一，App 照写，整 TB 的硬盘写成 TB；4.1.1 及以前的 `memory_gb` 是网页读到的那一档，最多 8；`host`（4.1.6 起，只在是 true 时有）：网站看到的是这台 Mac 的真实硬件（过验证，docs/dev/browser.md「真实硬件」），`model` 是「真实硬件」，`gpu_cores`、`screen` 是 null，别的几项是这台的：App 只写「真实硬件（过验证）」，不写它们），
+    `memory_gb`、`storage_gb` 是这台「电脑」的内存、硬盘，GB，总是这一款 Mac 真卖过的那几种之一，App 照写，整 TB 的硬盘写成 TB；4.1.1 及以前的 `memory_gb` 是网页读到的那一档，最多 8；`host`（4.1.6 起，只在是 true 时有）：网站看到的是这台 Mac 的真实硬件（过验证，docs/dev/browser.md「真实硬件」），`model` 是「真实硬件」，`gpu_cores`、`screen` 是 null，别的几项是这台的：App 只写「真实硬件」，不写它们），
     `theirs` 是 Team 定的那一份（和现在的一样、没有时是 null）；`own_kept`：这台 Mac 自己原来的还留着，能换回去（`browser config own`）。
     `pick`（新加的）：能给它指定机型和 macOS 的版本（`browser config set`，4.4b）；现在打不开的是 null，App 不给「机型和系统…」。`model` 是现在的机型的编号、`os` 是系统的版本（下次打开时要用的那一份：机型不给选了的是接替它的那一款；用这台 Mac 的真实硬件的是 `host`（4.1.6 起），`os` 是这台的系统；还没有的是 null）；
     `team`：改的是 Team 给它定的那一份（这台设备管得了这个 Team、用的就是 Team 的）：这台 Mac 的浏览器没开着的当场换上（`state` 是 `synced`），开着的、拿到这个账号的别的 Mac 下次打开时换上；false 是只改这台 Mac 的。
@@ -1692,7 +1692,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `browser.setup_slot` | `web` / `login` / `login-page` / `mail open` | `confirm` | 给这个账号启用独立浏览器吗（新加的，占它的 Team 一个名额：`detail` 说还有几个，或者先开免费版）。默认 yes。自己运行 `browser setup` 的不问这一题 |
 | `browser.setup_full` | `browser setup`（名额满了；`web` 这些顺带走到的） | `choice` | 怎么办（新加的）：付费的 `swap` 换下一个不用的账号（默认）/ `upgrade` 升级（接着问 `team.upgrade`）；免费版当场换不了，是 `upgrade`（默认）/ `rm` 移出一个不用的（名额 72 小时后空出来：移出以后是 `fail` 的 `browser_quota`，到时候再来）。套餐到期了的不问它，直接是 `team.upgrade`。4.1.0 的测试版里 `upgrade` 叫 `code`（直接问激活码） |
 | `browser.setup_swap` | 同上（选了 `swap`、`rm`） | `choice` | 换下（移出）哪个账号：各项的值是 `工具:邮箱`。`message` 说它在终端里照常能用、浏览器资料留着 |
-| `browser.config_model` | `[codex\|agy] browser config set KEY`（没写机型、系统时） | `choice` | 给账号的浏览器指定哪一款 Mac（新加的，4.4b）：选项的值是机型的编号，`label` 是那一行（`MacBook Pro 14" · Apple M4 Pro · 14 核`），`note` 是最早的系统；读得出这台 Mac 的硬件时第一项是 `host`（4.1.6 起：`label` 是「真实硬件（过验证）」，`note` 是这台的那一行），选了它不再问 `browser.config_os`；默认是现在的。`message` 说网站会看到什么（有 `host` 时先说默认用它）、改的是哪一份。取消就是不改（`cancelled`） |
+| `browser.config_model` | `[codex\|agy] browser config set KEY`（没写机型、系统时） | `choice` | 给账号的浏览器指定哪一款 Mac（新加的，4.4b）：选项的值是机型的编号，`label` 是那一行（`MacBook Pro 14" · Apple M4 Pro · 14 核`），`note` 是最早的系统；读得出这台 Mac 的硬件时第一项是 `host`（4.1.6 起：`label` 是「真实硬件」，`note` 是这台的那一行），选了它不再问 `browser.config_os`；默认是现在的。`message` 说网站会看到什么（有 `host` 时先说默认用它）、改的是哪一份。取消就是不改（`cancelled`） |
 | `browser.config_os` | 同上（选了机型以后） | `choice` | 哪一版 macOS（新加的）：只列这一款装得上的，新的在前；默认是现在的，装不上的默认是它装得上的最新一版。`message` 同上 |
 | `consent.<item>` | 流程里需要同意时 | `confirm`；同意的办法不止一种的是 `choice` | 4.2 的同意，默认值和 `severity` 不变。`consent.exit_mismatch` 是 `choice`：值是 `follow`（对得上的才有）、`once`、`keep`，一个都不先选（`default` 是空的），取消就是不打开 |
 

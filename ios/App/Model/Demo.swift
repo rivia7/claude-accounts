@@ -272,10 +272,8 @@ final class DemoBackend: Backend {
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
             guard let b = x.browser else { return .refused(code: "unsupported", text: "") }
-            guard team ? b.config == "differs" : b.ownKept, let hw = b.hardware else { return .refused(code: "browser_config_none", text: "") }
-            // 句子里的真实硬件只写这四个字（cca 的 Hardware::line）
-            let now = b.real ? DemoAccounts.hostSaid : hw
-            let dst = team ? b.teamHardware ?? "" : DemoAccounts.hostSaid
+            guard team ? b.config == "differs" : b.ownKept, let now = b.hardware else { return .refused(code: "browser_config_none", text: "") }
+            let dst = team ? b.teamHardware ?? "" : DemoAccounts.ownHardware
             let what = team ? "「\(x.team ?? "示例 Team")」定的配置" : "这台 Mac 自己原来的配置"
             guard granted else {
                 return .consent(item: "browser_config", title: "更换 \(x.name) 的浏览器配置", question: "让 \(x.name) 的浏览器\(team ? "改用" : "换回")\(what)吗？",
@@ -302,7 +300,7 @@ final class DemoBackend: Backend {
                 guard macs.systems(for: mac).contains(system) else { return .refused(code: "browser_config_bad", text: "\(m.name) 装不了 macOS \(system)：它最早的是 macOS \(macs.systems(for: mac).last ?? "")") }
             }
             func name(_ id: String?, _ os: String?) -> String {
-                if id == HostMacs.hostID { return DemoAccounts.hostSaid }
+                if id == HostMacs.hostID { return DemoAccounts.ownHardware }
                 return macs.models.first { $0.id == id }.map { $0.name + (os.map { " · macOS \($0)" } ?? "") } ?? b.hardware ?? ""
             }
             let dst = name(mac, system)
@@ -315,7 +313,7 @@ final class DemoBackend: Backend {
             }
             tweaks.browserPicks[a] = (mac, system)
             // Team 定的真实硬件是每台 Mac 用自己的
-            let said = host && p.team ? dst + "（过验证：每台 Mac 用自己的）" : dst
+            let said = host && p.team ? dst + "（每台 Mac 用自己的）" : dst
             return .done(text: p.team ? "\(x.name) 的浏览器定成了 \(said)，下次打开时换上" : "\(x.name) 的浏览器换成了 \(said)，下次打开时生效")
         case .browserKernel(let a, let on):
             // 和真的 cca 一样：关掉的停在现在这一版，打开的下次打开时用电脑上最新的那一版；用 Google Chrome 的没有这回事
@@ -784,8 +782,8 @@ enum DemoAccounts {
 
     /// 电脑自己的真实硬件（过验证：status.rs 放上来的 browser_macs 的 host，和它的 macOS）：选机型的那一页才写
     static let hostLine = "Apple M4 Pro · 14 核 · macOS 26.7.4", hostOS = "26.7.4"
-    /// 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）：真实硬件，不写芯片和系统；`hostSaid` 是 cca 在句子里的写法
-    static let ownHardware = "真实硬件（过验证）", hostSaid = "真实硬件"
+    /// 演示里这台电脑自己原来的浏览器配置（换回它以后网站看到的电脑）：真实硬件，不写芯片和系统
+    static let ownHardware = "真实硬件"
 
     /// 浏览器的配置换过了的样子（DemoTweaks.browserConfigs）：改用 Team 的以后一致、自己原来的留着；换回自己的以后不一样
     static func switched(_ b: [String: Any], team: Bool) -> [String: Any] {

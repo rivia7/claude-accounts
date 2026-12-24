@@ -1080,7 +1080,7 @@ fn list(paint: Paint) {
         let computer = match env.opens(tool, &email) {
             Some(b) if b.kind == KernelKind::SystemChrome => "Google Chrome：没有固定的电脑，也没有云端备份".to_string(),
             Some(_) => config::computer(&acc, rec.as_ref(), team.as_ref(), &env.models)
-                .map_or_else(|| "还没打开过，第一次打开时定下是什么样的电脑".to_string(), |h| h.title()),
+                .map_or_else(|| "还没打开过，第一次打开时定下是什么样的电脑".to_string(), |h| h.line()),
             None if env.dedicated(tool, &email) => "独立浏览器还没装好".to_string(),
             None => "还打不开：这台 Mac 上没有装 Google Chrome".to_string(),
         };

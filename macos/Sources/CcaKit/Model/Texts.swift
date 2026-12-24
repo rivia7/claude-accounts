@@ -1185,8 +1185,8 @@ enum Texts {
         }
     }
 
-    /// 用真实硬件的只写这几个字：网站看到的就是这台 Mac，不用再写它的芯片和系统（要和别的机型比的「机型和系统…」里才写，cca 给的那一行）
-    static let browserHost = "真实硬件（过验证）"
+    /// 用真实硬件的只写这四个字：网站看到的就是这台 Mac，不用再写它的芯片和系统（要和别的机型比的「机型和系统…」里才写，cca 给的那一行）
+    static let browserHost = "真实硬件"
 
     /// 网站看到的是什么样的电脑：「MacBook Air (13-inch, 2025) · Apple M4 · macOS 15.6.1」；真实硬件是 `browserHost`；机型、芯片都认不出时是 nil
     static func browserHardware(_ h: BrowserHardware?) -> String? {
@@ -1255,7 +1255,7 @@ enum Texts {
     /// 「更多」里指定机型和系统的那一项：默认的是什么、改的是哪几台 Mac 的
     static let browserPickTitle = "机型和系统…"
     static func browserPickHelp(_ p: BrowserPick, team: String?) -> String {
-        "默认用这台 Mac 的真实硬件（过验证），也能选网站看到的是哪种 Mac、哪一版 macOS。" + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")定的，拿到这个账号的 Mac 都会换" : "只换这台 Mac 上的")
+        "默认用这台 Mac 的真实硬件，也能选网站看到的是哪种 Mac、哪一版 macOS。" + (p.team ? "这是\(team.map { "「\($0)」" } ?? "Team ")定的，拿到这个账号的 Mac 都会换" : "只换这台 Mac 上的")
     }
 
     /// 「更多」里的「自动更新内核」和它的说明

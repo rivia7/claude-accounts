@@ -202,15 +202,16 @@
 - **授权管的那一段**（`host_fixed`，**键的先后、写法定了就不改**）：种子、`platform`、`brand`、真的核数、内存那一档（`device_memory_for`）、硬盘（`storage_quota_gb`）、四样噪声都关、
   `webgl_spoof: false`（报真的显卡）、`anti_tamper_mode`；不写屏幕、显卡的名字：内核照这台的（不认得的键内核不看，所以内核不用改）。每台 Mac 写出来的不一样，各要一份授权；网关只看到摘要。
 - **配置里**：`fingerprint.hardware_mode` 是 `host` 的用真实硬件，目录里那一款的几项留着（读不出硬件时、旧版 cca 照它）。第 2 版以前的打开、比较、打包时换成 `host`（`upgrade_policy`）；
-  浏览器开过的先要到授权再换（`session.rs` 的 `Prepared::Refit`），说一句「这个账号的浏览器改用这台 Mac 的真实硬件（过验证），原来是 …」。Team 的配置一样：新定的默认是 `host`
+  浏览器开过的先要到授权再换（`session.rs` 的 `Prepared::Refit`），说一句「这个账号的浏览器改用这台 Mac 的真实硬件，原来是 …」。Team 的配置一样：新定的默认是 `host`
   （`team browser-config new` 不写机型、`team.browser_model` 的默认），拿到的每台 Mac 用自己的；`any` 是随机抽一款（以前的默认）。
-- **给人看的**（维护者 2026-12-24 要的，4.1.16 起）：只写「真实硬件（过验证）」，不写这台 Mac 的芯片、核数、系统、内存：就是眼前这台，写了没有用，还像是固定成了一款机型。
-  辅助程序是 `HOST_TITLE`（`Hardware::title`：标题、单独一行的），放在句子里、括号里的只写「真实硬件」（`Hardware::line`）；Mac 的账号页、「浏览器」页是 `Texts.browserHost`（悬停也不写），手机是 `Texts.browserPickHost`
-  （`browser.real` 是 true 的都写它，不看 `hw`：旧版 cca 放上来的带着芯片和系统）。标题下面那句（三端的 `Texts.browserComputerNote`）说「网站看到的就是这台 Mac」和 Team 定的一致不一致。
+- **给人看的**（维护者 2026-12-24 要的，4.1.16 起）：只写「真实硬件」，不写这台 Mac 的芯片、核数、系统、内存：就是眼前这台，写了没有用，还像是固定成了一款机型。
+  4.1.16 单独一行的写「真实硬件（过验证）」，维护者当天又要的去掉后面的括号（4.1.17 起）：好在哪（最少被要求做人机验证）只在选机型时的说明里写成一句话，别再加回名字后面。
+  辅助程序是 `HOST_MODEL`（`Hardware::line`）；Mac 的账号页、「浏览器」页是 `Texts.browserHost`（悬停也不写），手机是 `Texts.browserPickHost`
+  （`browser.real` 是 true 的都写它，不看 `hw`：旧版 cca 放上来的带着芯片和系统、「过验证」）。标题下面那句（三端的 `Texts.browserComputerNote`）说「网站看到的就是这台 Mac」和 Team 定的一致不一致。
   写芯片和系统的只有两处：选机型的地方（`config.rs` 的 `host_line`，手机的 `browser_macs.host`：要拿它和别的机型比），`cca browser config 账号`（`details`，排查用）。
   Team 定的（`browser_configs` 带 `"host": true`、没有 `chip` / `os`，`team activate --status`）写「真实硬件（每台 Mac 用自己的）」。给 App 的照旧是全的：`_gui state` 的 `config.now` 有 `host`、`chip`、`os`……，`pick.model` 是 `host`（`pick.os` 是这台的系统）。
 - **选**：`browser config models` 的第一行是 `host\t那一行\t`；`browser config set --model host` 不带 `--macos`（系统就是每台自己的，写了不收），同意的范围 `账号目录名:set:host:-`；
-  问的时候第一项「真实硬件（过验证）」，`message` 先说默认用它，选了它不问系统；手机的 MANAGE `browser_config` 是 `m: "host"`、不带 `os`。
+  问的时候第一项「真实硬件」，`message` 先说默认用它，选了它不问系统；手机的 MANAGE `browser_config` 是 `m: "host"`、不带 `os`。
 - **测试**：沙箱里（`dock::home_swapped`）不读这台电脑的，照 `CCA_HOST_MAC`：`芯片|核数|内存|硬盘|系统`（`Apple M4|10|16|494|26.7.4`）是假的一台，`none` 是读不出来。
   `tests/kit/sandbox.rs` 的 `NO_HOST_MAC`、`fleet.rs`、回归的 `run`、`sl_pty` 默认 `none`（各处原来的期望不变），要的用例自己给：`browser_account.rs` 的 `each_mac_uses_its_own_hardware`、回归 10h；
   单元测试里是 `host::tests::with_host`（测试机是 Linux，这台 Mac 读到的又各不一样）。

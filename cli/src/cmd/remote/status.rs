@@ -1969,7 +1969,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
 /// 快照里账号的 browser（PROTOCOL 2.2：账号浏览器的资料）给手机的那一份（docs/dev/remote.md「手机上的账号」）：
 /// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}], need?, hw?, cfg?, rev?, hwt?, own?, chrome?}`，键短、
 /// 没有路径和邮箱；`need`：还差哪一步才打得开（service | kernel | slot，都好了不写）、`hw`：是什么样子的电脑（机型 · 芯片 · macOS 的版本；用真实硬件的
-/// 只写「真实硬件（过验证）」）、`cfg`：和 Team 定的对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是
+/// 只写「真实硬件」）、`cfg`：和 Team 定的对得怎样（synced | first | pending | differs，Team 没定不写）、`rev`：Team 定到第几版、`hwt`：Team 定的是
 /// 什么样子（和正在用的不一样时才写）、
 /// `own`：这台电脑自己原来的还留着（4.1.0 起；Team 的名字不写：手机只看得到配对所在的那一个）、`real`：`hw` 是这台电脑自己的真实硬件（过验证，4.1.6 起）、`chrome`：没启用独立浏览器，用的是电脑上的
 /// Google Chrome（`hw` 写它的名字：不认 `chrome` 的手机照样说得出来）、`pick`：能指定机型和系统，现在的是 `{m?, os?, team?}`（机型的编号、macOS 的
@@ -2043,7 +2043,7 @@ fn browser_of(a: &Dict) -> Option<Dict> {
         // 还没打开过的：第一次打开时是 Team 定的那个样子
         let shown = if state == "first" { "theirs" } else { "now" };
         if real(shown) {
-            out.set("hw", crate::cmd::browser::config::HOST_TITLE);
+            out.set("hw", crate::cmd::browser::config::HOST_MODEL);
             out.set("real", true);
         } else if let Some(hw) = hardware(shown) {
             out.set("hw", hw);
@@ -3269,7 +3269,7 @@ mod tests {
         assert!(empty.get("id").is_none() && empty.get("used").is_none() && empty.get("from").is_none(), "没有的不写");
         assert_eq!(
             cfg(&empty),
-            [some("slot"), some("真实硬件（过验证）"), some("first"), None],
+            [some("slot"), some("真实硬件"), some("first"), None],
             "第一次打开时是 Team 定的那个样子；用真实硬件的不写芯片和系统"
         );
         let host = || dict! { "model" => "真实硬件", "chip" => "Apple M4", "cores" => 10, "os" => "26.7.4", "host" => true };
@@ -3278,7 +3278,7 @@ mod tests {
         both.set("browser", dict! { "config" => dict! { "state" => "pending", "rev" => 2, "now" => host(), "theirs" => host() } });
         assert_eq!(
             browser_of(&both).map(|b| cfg(&b)),
-            Some([None, some("真实硬件（过验证）"), some("pending"), some("每台电脑用自己的真实硬件")]),
+            Some([None, some("真实硬件"), some("pending"), some("每台电脑用自己的真实硬件")]),
             "Team 定的也是它：每台用自己的，不说这台的"
         );
         assert_eq!((empty.get("keep").and_then(|v| v.as_int()), empty.list("backups").map(|l| l.len())), (Some(5), Some(0)));

@@ -469,7 +469,7 @@ pub fn prepare_browser_launch(key: &str, wanted_tz: &str, refit: bool) -> R<Prep
                 // 用着真实硬件的：留着的那一款机型换了网站也看不到
                 if was_used && !identity::is_host(&fp) {
                     use super::browser::config::{models, Hardware};
-                    err!("这个账号的浏览器改用这台 Mac 的真实硬件（过验证），原来是 {}", Hardware::as_is(&fp, &models()).line());
+                    err!("这个账号的浏览器改用这台 Mac 的真实硬件，原来是 {}", Hardware::as_is(&fp, &models()).line());
                 }
             } else if was_used && model(&fp) != model(&fitted) {
                 use super::browser::config::{models, Hardware};

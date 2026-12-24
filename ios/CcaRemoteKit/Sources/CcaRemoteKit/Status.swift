@@ -646,7 +646,7 @@ public struct AccountBrowser: Sendable, Equatable {
     /// 网站看到的是什么样的电脑（`hw`：机型 · 芯片 · macOS 的版本，cca 4.1.0 起，版本 4.1.1 起）；还没打开过、Team 定了的是 Team 定的那一份
     public let hardware: String?
     /// hardware 是那台电脑自己的真实硬件（`real`，cca 4.1.6 起：过验证，网站看到的和那台电脑上的 Chrome 一样）；指定了机型的、旧版的宿主是 false。
-    /// 这时 hardware 是「真实硬件（过验证）」；4.1.15 及以前的宿主带着芯片和系统，App 不写（Texts.browserComputer）
+    /// 这时 hardware 是「真实硬件」；旧版的宿主写得不一样（4.1.15 及以前带着芯片和系统，4.1.16 写着「过验证」），App 不看它（Texts.browserComputer）
     public let real: Bool
     /// 和 Team 给这个账号定的配置对得怎样（`cfg`）：synced、first（还没打开过，第一次打开时用 Team 定的）、pending（Team 换了新的一版，下次打开时
     /// 换上）、differs（用着自己的，能改用 Team 的：ManageOp.browserConfig）；Team 没定、旧版的宿主是 nil
