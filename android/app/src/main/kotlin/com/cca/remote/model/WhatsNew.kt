@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.14",
+            title = "写明浏览器用的是电脑自己的真实硬件",
+            points = listOf(
+                CardPoint(Glyph.Globe, "账号页「浏览器」一节：用真实硬件的账号，和 Team 定的一致、不一致，或者还没打开过，都写明「过验证」、用的是电脑自己的真实硬件。以前只说和 Team 定的一不一致。"),
+                CardPoint(Glyph.CloudSync, "独立浏览器的登录有时存不上云端、要重新登录，是电脑上的 cca 的问题，4.1.14 修好了。电脑更新以后点「立即同步」，没存上的就能存上去。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 要更新到 4.1.14。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.12",
             title = "在手机上只同步一个账号的浏览器",
             points = listOf(

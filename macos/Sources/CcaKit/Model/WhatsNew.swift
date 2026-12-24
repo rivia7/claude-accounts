@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.14", title: "修好独立浏览器的登录存不上云端、要重新登录的问题", points: [
+            .init(symbol: "key",
+                  text: "cca 打开独立浏览器时给它一把密钥来保存登录。以前它常常没拿到，就用了自己的：备份、同步时说「没读出 Cookie」，有的账号还要重新登录。现在等它拿到再打开网页。"),
+            .init(symbol: "person.crop.circle.badge.checkmark",
+                  text: "已经这样存下的登录，更新以后再打开一次浏览器，就自动换成 cca 的密钥，不用重新登录。点「立即同步」「存到云端」，也能当场读出来。"),
+            .init(symbol: "exclamationmark.bubble",
+                  text: "读不出来时会说清原因：还没登录过，还是密钥已经不在这台 Mac 上了。还没修的：在浏览器里点「重新启动」仍会丢登录，要重启就先退出，再从 cca 打开。"),
+            .init(symbol: "desktopcomputer",
+                  text: "用真实硬件的账号，机型写明「本机真实硬件」，免得看成别的电脑的。Android 的 App 也改了说法；iPhone 的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.13", title: "在 iPhone 上登录账号：用 Chrome 的也能登录完了", points: [
             .init(symbol: "globe",
                   text: "不是 iCloud 邮箱的账号用 Chrome 登录，以前停在打开 Chrome 那一步。现在能走完：到 Gmail 里找登录邮件、打开链接、填验证码。Claude 账号在真的 iPhone 上试过。"),
