@@ -2657,7 +2657,7 @@ fn account_gmail(t: &mut Ctx) {
     m.ok(&["team-sync"]);
     assert!(!doc(&m, tid).1.obj().contains_key("account_gmail"));
     assert_eq!(given(&m, &key), (0, String::new()));
-    // 导出（version 2）：应用专用密码在最外层的 verify_inboxes 里，一个收件邮箱写一次（文件本来就带着节点的密钥），账号里写用哪个；
+    // 导出（version 8）：应用专用密码在最外层的 inbox_app_passwords 里，一个收件邮箱写一次（文件本来就带着节点的密钥），账号里写用哪个；
     // 导入一份给 bob 的：说一声不核对，不说密码，不用另外同意
     let r = set("alice@example.com", "team-inbox@example.com", "teamteamteamteam");
     assert_eq!(r.code, 0, "{}", r.err);
@@ -2665,13 +2665,13 @@ fn account_gmail(t: &mut Ctx) {
     let fs_ = path_str(&f);
     lines(&admin, &["team-config", "export", tid, fs_]);
     let mut j = fsx::read_json(&f);
-    assert_eq!(j["version"].i64(), 2, "有收验证邮件的邮箱");
-    assert_eq!(j["verify_inboxes"], obj! { "team-inbox@example.com" => "teamteamteamteam" });
+    assert_eq!(j["version"].i64(), 8, "有收验证邮件的邮箱");
+    assert_eq!(j["inbox_app_passwords"], obj! { "team-inbox@example.com" => "teamteamteamteam" });
     let row = j["accounts"]["claude"]["alice@example.com"].obj();
     assert_eq!(row.get("verify_inbox").map(|v| v.str()), Some("team-inbox@example.com"));
     assert!(!row.contains_key("gmail") && !row.contains_key("gmail_password"), "账号里不带密码");
     assert!(!j["accounts"]["claude"]["bob@example.com"].obj().contains_key("verify_inbox"), "没设的不写");
-    sub(&mut j, &["verify_inboxes"]).insert("bob-inbox@example.com", Value::from("bobb bobb bobb bobb"));
+    sub(&mut j, &["inbox_app_passwords"]).insert("bob-inbox@example.com", Value::from("bobb bobb bobb bobb"));
     sub(&mut j, &["accounts", "claude", "bob@example.com"]).insert("verify_inbox", Value::from("bob-inbox@example.com"));
     put(&f, &j);
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
@@ -2724,7 +2724,8 @@ fn account_gmail(t: &mut Ctx) {
     put(&path, &a);
     lines(&admin, &["team-config", "export", tid, fs_, "--force"]);
     let j = fsx::read_json(&f);
-    let inboxes: Vec<(&str, &str)> = j["verify_inboxes"].obj().keys().map(|k| (k, j["verify_inboxes"][k].str())).collect();
+    let inboxes = &j["inbox_app_passwords"];
+    let inboxes: Vec<(&str, &str)> = inboxes.obj().keys().map(|k| (k, inboxes[k].str())).collect();
     assert_eq!(
         inboxes,
         [("team-inbox@example.com", "teamteamteamteam"), ("carol@example.com", "carolcarolcarolc")],
@@ -2740,7 +2741,7 @@ fn account_gmail(t: &mut Ctx) {
 
 /// 默认的收登录邮件的 Gmail（cca team mail Team --default …，4.1.17 起是管理员那边的 default_gmail）：没单独设的账号都用它，以后加进来的也是。
 /// 设备拿到的配置里没有「默认的」这回事（以前的 cca 照样认）：发布时替每个账号填好 account_gmail，每台只有它拿到的那几个。单独设的、说了不用
-/// 的不跟着它；和默认的一个地址的不算单独的；去掉默认的，跟着它的都没有了。导出是 version 7：最外层的 verify_inbox，原样导回去没有改动
+/// 的不跟着它；和默认的一个地址的不算单独的；去掉默认的，跟着它的都没有了。导出的文件里是最外层的 default_verify_inbox，原样导回去没有改动；4.1.17 导出的（version 7）也是
 fn default_gmail(t: &mut Ctx) {
     let fx = fx(t);
     let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
@@ -2823,23 +2824,32 @@ fn default_gmail(t: &mut Ctx) {
     let file = path_str(&f);
     lines(&admin, &["team-config", "export", tid, file]);
     let mut j = fsx::read_json(&f);
-    assert_eq!(list![&j["version"], &j["verify_inbox"]], list![7, "all@example.com"]);
-    assert_eq!(key_list(&j["verify_inboxes"]), ["all@example.com", "own@example.com"]);
+    assert_eq!(list![&j["version"], &j["default_verify_inbox"]], list![8, "all@example.com"]);
+    assert_eq!(key_list(&j["inbox_app_passwords"]), ["all@example.com", "own@example.com"]);
     let said = |t: &str, e: &str| j["accounts"][t][e].get("verify_inbox").cloned();
     assert_eq!(said("claude", "alice@example.com"), None, "跟着默认的不写");
     assert_eq!(said("claude", "bob@example.com"), Some(Value::Bool(false)));
     assert_eq!(said("codex", "carol@example.com"), Some(Value::from("own@example.com")));
     let check = || lines(&admin, &["team-config", "check", tid, file]);
     assert_eq!(check()[2], "0", "{:?}", check());
-    sub(&mut j, &[]).remove("verify_inbox");
-    sub(&mut j, &["verify_inboxes"]).remove("all@example.com");
+    // 4.1.17 导出的同一份：最外层的两项叫以前的名字，照样认
+    let mut old = j.clone();
+    for (new, was) in [("default_verify_inbox", "verify_inbox"), ("inbox_app_passwords", "verify_inboxes")] {
+        let v = sub(&mut old, &[]).remove(new).expect("导出的里有");
+        sub(&mut old, &[]).insert(was, v);
+    }
+    sub(&mut old, &[]).insert("version", Value::from(7));
+    put(&f, &old);
+    assert_eq!(check()[2], "0", "{:?}", check());
+    sub(&mut j, &[]).remove("default_verify_inbox");
+    sub(&mut j, &["inbox_app_passwords"]).remove("all@example.com");
     put(&f, &j);
     let ck = check();
     assert_eq!(ck[2], "1", "{ck:?}");
     assert_in("默认的收登录邮件的 Gmail（没单独设的账号都用它）：all@example.com → 没有", &ck[CHECK_HEAD..].join("\n"));
     // 文件里换一个默认的（bob 改成用它）：说清楚几个账号用它，不说密码；导入以后各台设备照它
-    sub(&mut j, &[]).insert("verify_inbox", Value::from("new@example.com"));
-    sub(&mut j, &["verify_inboxes"]).insert("new@example.com", Value::from("newn ewne wnew newn"));
+    sub(&mut j, &[]).insert("default_verify_inbox", Value::from("new@example.com"));
+    sub(&mut j, &["inbox_app_passwords"]).insert("new@example.com", Value::from("newn ewne wnew newn"));
     sub(&mut j, &["accounts", "claude", "bob@example.com"]).remove("verify_inbox");
     put(&f, &j);
     let ck = check();
@@ -2888,7 +2898,8 @@ fn default_gmail(t: &mut Ctx) {
     assert_eq!(got(&n), obj! {});
     lines(&admin, &["team-config", "export", tid, file, "--force"]);
     let j = fsx::read_json(&f);
-    assert!(j["version"].i64() == 2 && j.get("verify_inbox").is_none(), "没有默认的：以前的 cca 照样能导入");
+    assert_eq!(key_list(&j["inbox_app_passwords"]), ["own@example.com"]);
+    assert!(j.get("default_verify_inbox").is_none(), "没有默认的不写");
 }
 
 /// 给 ChatGPT、Antigravity 账号设登录密码（cca team password Team 账号 …，3.8.9 起是配置里的 login_passwords，按工具记）：Claude 账号不行
@@ -4542,7 +4553,10 @@ fn config_file(t: &mut Ctx) {
         (with(&e, "accounts", obj! { "claude" => obj! { "nope" => "US-A" } }), "Claude 的 nope：不是邮箱"),
         // 版本号比哪一版 cca 认的都新（不写成「现在的加一」：配置的版本加了一这条不用跟着改；刚好加一的在 config.rs 的单元测试里）
         (with(&e, "version", 99), "这份配置是新版本的 cca 导出的（version 99）：先更新 cca（cca update）"),
-        (with(&e, "verify_inboxes", obj! { "inbox@example.com" => "abcdefghijklmnop" }), "verify_inboxes 是 version 2 的写法"),
+        (
+            with(&e, "verify_inboxes", obj! { "inbox@example.com" => "abcdefghijklmnop" }),
+            "version 1 里不写 verify_inboxes：version 写 8",
+        ),
         (with(&e, "install_node", "US-Z"), "install_node「US-Z」不是 nodes 里定义的节点"),
         (with(&e, "extra", 1), "不认得「extra」"),
         (obj! { "version" => 1, "claude" => obj! { "alice@example.com" => "US-A" } }, "不是 cca team export 导出的 Team 配置"),

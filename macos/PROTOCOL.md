@@ -1930,7 +1930,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   等结束再移）。不写参数是在终端里列出来问（`cca team sync`、`team leave` 以后、终端里选账号以前也问；App、手机上不问：App 照 `team_dropped` 在提示条里问，
   手机经远程管理请电脑做）。旧版 cca 没有这条命令：App 只在有账号带着 `team_dropped` 时给提示条。
 - **导出、导入、修改配置**（`hello.team_config`，3.6.14 起；管理员）：`cca team export <Team> <文件> [--force]` 把这个 Team 的配置（账号走哪个节点、
-  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给账号的写在那个账号里，也叫 `mail_forwarders`；按邮箱记，同一个邮箱的几种账号写在其中一处就行，写了几处要写得一样，不一样时导入是 `team_file`）、给账号设的收登录邮件的 Gmail（3.8.2 起：最外层的 `verify_inboxes` 是收件邮箱 → 应用专用密码，一个邮箱写一次，账号里的 `verify_inbox` 是它用哪个，用它自己的邮箱收的不写，这时文件的 `version` 是 2；3.8.0、3.8.1 导出的 version 1 写在账号里，`gmail` 和 `gmail_password`，照样能导入；没设不写；4.1.17 起最外层还能写 `verify_inbox`，是默认的那个：账号里没写的都用它，写 `false` 的不用，这时 `version` 是 7）、代理中转（最外层的 `relay`：有哪些中转、哪些节点经它；没定不写，写了的文件 `version` 是 4）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义、应用专用密码都是密钥），
+  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给账号的写在那个账号里，也叫 `mail_forwarders`；按邮箱记，同一个邮箱的几种账号写在其中一处就行，写了几处要写得一样，不一样时导入是 `team_file`）、给账号设的收登录邮件的 Gmail（最外层的 `inbox_app_passwords` 是收件邮箱 → 应用专用密码，一个邮箱写一次，账号里的 `verify_inbox` 是它用哪个，用它自己的邮箱收的不写，最外层的 `default_verify_inbox` 是默认的那个：账号里没写的都用它，写 `false` 的不用；没设不写，有的话文件的 `version` 是 8。以前的文件照样能导入：4.1.17 及以前最外层的两项叫 `verify_inboxes`、`verify_inbox`，version 2 … 7；3.8.0、3.8.1 的 version 1 写在账号里，`gmail` 和 `gmail_password`）、代理中转（最外层的 `relay`：有哪些中转、哪些节点经它；没定不写，写了的文件 `version` 是 4）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义、应用专用密码都是密钥），
   成了 `result` 的 `team_exported`；文件已经有了、没写 `--force` 是 `fail` 的 `team_file`（App 的保存面板问过覆盖，所以总是带 `--force`）。
   `cca team import <Team> <文件>` 照这样一个文件（导出的、改过的）整份换掉这个 Team 的配置：文件不对（不是导出的、写错了、有不认得的项、
   节点的定义内核认不出）是 `fail` 的 `team_file`（`message` 一处处说）；和现在的一样时直接 `result` 的 `team_imported`、不问；不一样时要同意

@@ -958,12 +958,14 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
 管理员把一个 Team 的配置整份写成 JSON 文件、照这样一个文件整份换掉（备份、搬到另一个 Team、一次改很多项）。辅助程序在 `cmd/team/admin/config.rs`
 （`py team-config`），bash 是 `team_export`、`team_import`、`team_edit`、`team_config_apply`：
 
-- 文件：`{"kind": "cca-team-config", "version": 1 … 7, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders", "verify_inbox", "password", "ios_device"}}}, "ios_login": {"ssh", "config_home"}（4.1.11 起，没写不写；4.1.13 起另有 "ssh_key"、"resolver"、"hub_port"、"hub_token_file"、"auto"）, "verify_inbox": 默认的收件邮箱（4.1.17 起，没设不写）, "verify_inboxes": {邮箱: 应用专用密码}（3.8.2 起，没设不写）, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
+- 文件：`{"kind": "cca-team-config", "version": 1 … 8, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders", "verify_inbox", "password", "ios_device"}}}, "ios_login": {"ssh", "config_home"}（4.1.11 起，没写不写；4.1.13 起另有 "ssh_key"、"resolver"、"hub_port"、"hub_token_file"、"auto"）, "default_verify_inbox": 默认的收件邮箱（没设不写）, "inbox_app_passwords": {收件邮箱: 应用专用密码}（没设不写）, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
   最外层的 `mail_forwarders` 是给每个账号的，账号里的（3.8.0 起，没设不写）是单独给它的。收登录、验证邮件的 Gmail（见「收登录邮件的 Gmail」）3.8.2 起分两处写：
-  最外层的 `verify_inboxes` 是收件邮箱 → 它的应用专用密码（明文；一个邮箱只写一次：几个账号共用一个 Gmail 时密码不重复），账号里的 `verify_inbox` 是它用哪个
-  （不一定是它注册用的邮箱）；不写时它自己的邮箱在 `verify_inboxes` 里就用它自己的（注册邮箱就是收件邮箱的什么都不用写），写 `false` 是不用（导出时只在
-  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。最外层的 `verify_inbox`（4.1.17 起）是默认的那个，它的密码也写在 `verify_inboxes` 里：没写的账号先看自己的邮箱在不在
-  `verify_inboxes` 里，不在的用默认的；`false` 是连默认的也不用。导出时不写就认得出来的不写（自己的邮箱在里面、却跟着默认的，把默认的那个写出来）。有 `verify_inboxes` 时 `version` 是 2，有登录密码（ChatGPT、Gemini 账号那一行的 `password`，3.8.9 起，见「登录密码」）时是 3，有代理中转（最外层的 `relay`，新加的，和 `config.relay` 一个样子，relay.md）时是 4，指定了登录用的 iPhone（账号里的 `ios_device`、最外层的 `ios_login`，4.1.11 起，见「iOS 登录」）时是 5，`ios_login` 里用到了 `ssh`、`config_home` 以外的几项（4.1.13 起）时是 6，有默认的收件邮箱（最外层的 `verify_inbox`，4.1.17 起）时是 7，都没有时导出的还是 1（写用得着的最低的那一版：没用新写法的，旧版本的 cca 照样能导入）。
+  最外层的 `inbox_app_passwords` 是收件邮箱 → 它的应用专用密码（明文；一个邮箱只写一次：几个账号共用一个 Gmail 时密码不重复），账号里的 `verify_inbox` 是它用哪个
+  （不一定是它注册用的邮箱）；不写时它自己的邮箱在 `inbox_app_passwords` 里就用它自己的（注册邮箱就是收件邮箱的什么都不用写），写 `false` 是不用（导出时只在
+  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。最外层的 `default_verify_inbox` 是默认的那个，它的密码也写在 `inbox_app_passwords` 里：没写的账号先看自己的邮箱在不在
+  那里面，不在的用默认的；`false` 是连默认的也不用。导出时不写就认得出来的不写（自己的邮箱在里面、却跟着默认的，把默认的那个写出来）。有登录密码（ChatGPT、Gemini 账号那一行的 `password`，3.8.9 起，见「登录密码」）时 `version` 是 3，有代理中转（最外层的 `relay`，新加的，和 `config.relay` 一个样子，relay.md）时是 4，指定了登录用的 iPhone（账号里的 `ios_device`、最外层的 `ios_login`，4.1.11 起，见「iOS 登录」）时是 5，`ios_login` 里用到了 `ssh`、`config_home` 以外的几项（4.1.13 起）时是 6，有收件邮箱（`inbox_app_passwords`）时是 8，都没有时导出的还是 1（写用得着的最低的那一版：没用新写法的，旧版本的 cca 照样能导入）。
+  最外层的这两项 version 8（4.1.18）才叫现在的名字：以前是 `verify_inbox`（4.1.17，version 7）、`verify_inboxes`（3.8.2 起，version 2），只差一个词尾、一个是地址一个是密码，维护者 2026-12-24 说容易混。
+  以前的文件照样能导入，导出时不写了；名字和 `version` 对不上的（新的名字、旧的 version，或者反过来）不导，说改成什么。
   3.8.0、3.8.1 导出的 version 1 写在账号里（`gmail`、`gmail_password` 两个一起写），照样认。单独给账号的这几项按邮箱记：同一个邮箱的几种账号共用一份，
   导出时写在这个邮箱最前面的那一行（工具照 claude、codex、agy 的先后），导入时写在哪一行都行，写了几处要写得一样。
   `team` 只给人看（导入时不管：名字用 `cca team name` 改）；设备、每台设备能用哪些账号不在里面（它们是这个 Team 自己的），导入时照旧。
@@ -975,11 +977,11 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   接着编（用过的号不再用），插在中间的新账号拿到的是最后一个号。只是先后变了、别名都写了的不算改动（各台设备的配置不会白白重新发布）。
 - 节点的定义带着密钥：导出的文件 600（`save_json(…, 600, follow_symlinks=false)`：放在那里的链接换成普通文件，不写到它指的地方），文件已经有了
   不覆盖（`--force` 才覆盖：App 的保存面板问过）；bash 说一句和密码一样保管。
-- 查得严：`kind` 不对、`version` 比 7 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；version 1 的文件里写了 `verify_inboxes`、`verify_inbox`，
+- 查得严：`kind` 不对、`version` 比 8 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；version 1 的文件里写了 `verify_inboxes`、`verify_inbox`，
   version 2 的账号里写了 `gmail`、`gmail_password` 也算，说该怎么写）、不是邮箱、同一个工具里一个邮箱写两次（大小写、首尾空格规整以后）、没写节点、
   节点写 `-`、别名不合规（`alias_ok`）或者同一个工具里重名（3.9.5 及以前还有没写别名的照位置编的别名是同一个工具里别的账号写了的：`default_clashes`；
-  3.9.6 起写成「Team 的名字-数字」样子的照位置重编，撞不上）、单独给账号的那几项同一个邮箱几处写得不一样、`verify_inbox` 不在 `verify_inboxes` 里、version 不到 7 就在最外层写了它、
-  `verify_inboxes` 里有没有账号用、也不是默认的（多半是漏写了 `verify_inbox`）、一个收件邮箱写了两个应用专用密码（version 1 里几个账号用同一个 Gmail 时）、
+  3.9.6 起写成「Team 的名字-数字」样子的照位置重编，撞不上）、单独给账号的那几项同一个邮箱几处写得不一样、`verify_inbox`、`default_verify_inbox` 不在 `inbox_app_passwords` 里、
+  `inbox_app_passwords` 里有没有账号用、也不是默认的（多半是漏写了 `verify_inbox`）、一个收件邮箱写了两个应用专用密码（version 1 里几个账号用同一个 Gmail 时）、
   `install_node` 不是这份配置里定义的节点、节点的定义过不了 `fill_problems`、`relay` 写得不对（version 不到 4、中转不是这份配置里定义的节点或者写了两次、`kind` 不是 proxy / cf，`relay_in_file`）、
   `ios_device`、`ios_login` 写得不对（version 不到 5、用了新的几项而不到 6、设备名是带着令牌的网址、`ios_login` 里写了 `devices` 或者不认得的，`ios_host_in_file`），都不导（原因码 `file`，一处处说，最多 8 处）：免得改动悄悄丢了。
 - `check`：照文件换会改什么（不改）：加、去掉、换节点、改别名的账号，节点的定义加 / 改 / 去掉，策略组、锁定别名、安装客户端用的节点、信任的转发中转（给每个账号的一行，单独给账号的一个账号一行）、收登录邮件的 Gmail（换了默认的一行，说现在几个账号用它，跟着它变的不再一个个说；换了用哪个的一个账号一行；只换了应用专用密码的一个收件邮箱一行，带着用它的账号）；一种一行，多了说
@@ -1101,14 +1103,14 @@ README 都写明：设备不都信得过的，给账号单独设一个。
   Team 给的、`source` 是 `account`），`team devices --json` 的 `account_gmail`（PROTOCOL 2.2、4.11、4.14）。App：管理员的「设备和账号」里「收登录邮件的
   Gmail」（见「界面」）；账号页「邮箱」一节有 `team_gmail` 时照它说（`Texts.mailTeamGmail`，标签「Team 给的」），菜单里没有给这个账号单独配置邮箱的那一项，
   这台设备以前单独配的另起一行（`Texts.mailTeamGmailStale`），「清掉」是 `mail forget --account`。
-- 导出的文件（3.8.2 起有它时是 version 2）：应用专用密码在最外层的 `verify_inboxes`（{收件邮箱: 密码}，明文，文件本来就是 600；一个收件邮箱只写一次），账号那一行的
+- 导出的文件（有它时是 version 8）：应用专用密码在最外层的 `inbox_app_passwords`（{收件邮箱: 密码}，明文，文件本来就是 600；一个收件邮箱只写一次），账号那一行的
   `verify_inbox` 是它用哪个（和转发中转一样写在这个邮箱最前面的那一行；用它自己的邮箱收的不写，它自己的邮箱给别的账号收信、它自己不用的写 `false`；没设不写，
   一个都没设时整份还是 version 1）。admin.json 里一个账号一份（{"user", "password"}），以前的版本可能给共用一个 Gmail 的几个账号各存了一个密码：导出时照账号的先后
   取第一个，导回去就都是它（`check` 会说）。导入时（`parse`）version 2 照上面的规则认，version 1（3.8.0、3.8.1 导出的）认账号里的 `gmail`、`gmail_password`
   （两个一起写；只写一个、写错了说哪一项不对；同一个邮箱几行写得一样的算一份，不一样的说和哪一行不一样；几个账号用同一个 Gmail、密码写得不一样的不导）；
   这里不登录 Gmail 核对：`check` 换了用哪个的一个账号一行、只换了应用专用密码的一个收件邮箱一行（带着用它的账号），另有一行 `! ` 提醒写错了要到各台设备
   登录时才看得出来（`cca team mail` 改的会先核对）。不为它另问同意。设备的配置（`account_gmail`）和 admin.json 的样子没变：3.8.0、3.8.1 的设备、管理员照样读；
-  它们导入不了 version 2 的文件（说先更新 cca）。默认的那个在文件里是最外层的 `verify_inbox`（version 7，见「导出、导入、修改配置」）。
+  它们导入不了 version 2 的文件（说先更新 cca）。默认的那个在文件里是最外层的 `default_verify_inbox`（这两项以前的名字见「导出、导入、修改配置」）。
 - 旧版本：以前的 cca 不认得 `account_gmail`：那里照它自己配的；以前的 cca 当管理员发布配置时会丢掉这一项（它的 `config` 里没有），几位管理员要一起更新。默认的那个
   一样：4.1.16 及以前的 cca 当管理员发布时不会替跟着默认的账号填，拿到它们的设备就没有这个 Gmail 了，等更新过的管理员再发布才回来。
 
@@ -1272,15 +1274,15 @@ Mac 上各自 `cca ios setup`、`cca ios bind`。admin.json 的 `config.ios_logi
   一样的不改、导入时先 `team_config` 再 `team_forwarders`、`off`；单独给 alice 的：同意事件的范围和问的、存上、看的、没有这个账号是 `team_no_account`、`off`）。
 - 收登录邮件的 Gmail（3.8.0 起）：`tests/team.rs` 的 `account_gmail`（假 Gmail `kit::mailfake`，经它的假代理：管理员这台的 `mail.proxy`；写错的账号是
   `no_account` / `usage`、样子不对的不联网、Gmail 不认是 `mail_auth`、日志里没有密码、存上只发给拿到这个账号的设备、一样的不发布、`team devices --json` 只有地址、
-  设备上照它（`mail-team` 退出码 3、`mail-status` 那一行，只在 macOS 上）、`off`、导出导入（version 2：`verify_inboxes` 一个收件邮箱写一次、账号里的 `verify_inbox`，
+  设备上照它（`mail-team` 退出码 3、`mail-status` 那一行，只在 macOS 上）、`off`、导出导入（`inbox_app_passwords` 一个收件邮箱写一次、账号里的 `verify_inbox`，
   用自己的邮箱收的不写；不核对、`check` 的那几行、去掉空格；原样导回去没有改动）、`team map … -` 一起去掉、旧版本留下的不算也不带回来、
   共用一个 Gmail 的别的账号一起换成新的密码（stdout 第三行））；`cargo test`：`team_gmail_entries`（`cmd/mail.rs`：读配置、跳过不合格的、Debug 里没有密码）、`doc_shape`（连同
   `account_gmail`）、`account_gmail_in_the_file`（`config.rs`：version 1 的写法，几行写得一样的算一份、一个收件邮箱两个密码不导）、
-  `verify_inboxes_in_the_file`（version 2：导出的样子、一个收件邮箱一个密码、导回去、用自己的邮箱收、`false`、写错的每一种）；regress 3b3（`tm_fake` 写一个给了 alice Gmail 的 Team：这台设备单独配的不算数、`_gui mail-list`
+  `inboxes_in_the_file`、`inbox_names_of_another_version`（以前的名字照样认、写混了的说改成什么；导出的样子、一个收件邮箱一个密码、导回去、用自己的邮箱收、`false`、写错的每一种）；regress 3b3（`tm_fake` 写一个给了 alice Gmail 的 Team：这台设备单独配的不算数、`_gui mail-list`
   连的是 Team 给的、`_gui state` 的 `team_gmail`、`mail status`、`mail setup --account` 是 `mail_team`、`mail forget --account` 清掉本机的、去掉以后改回本机的）、
   11b3d（`cca team mail`：没设、终端里 Gmail 不认重问密码、存上只发给 dan-air、密码不进命令行和环境变量、列出、`off`、App 里的 `team.mail` 一页（带着原因重问）、
   没有这个账号是 `team_no_account`；默认的：没有时改用默认的是 `team_mail_default`、终端里和 App 里设、说清楚共用的后果、谁跟着它、`off`、改用默认的、`--default off`）；默认的那个另有
-  `tests/team.rs` 的 `default_gmail`（谁拿到、只给变了的设备发、加账号、换密码、`off`、改用默认的、导出导入 version 7）、`cargo test` 的 `team_mail_with_a_default`（`cmd/mail.rs`）、
+  `tests/team.rs` 的 `default_gmail`（谁拿到、只给变了的设备发、加账号、换密码、`off`、改用默认的、导出导入，以前的名字也认）、`cargo test` 的 `team_mail_with_a_default`（`cmd/mail.rs`）、
   `a_default_inbox_in_the_file`、`every_way_to_set_inboxes_goes_there_and_back`（`config.rs`：各种组合导出再导回来都一样，变了几项和 `check` 说的对得上）；App 的契约测试（`TeamTests`、`MailTests`：解码、命令、「不再给」、提问会话做完了再问一次）。
 - 登录密码（3.8.9 起）：`tests/team.rs` 的 `login_passwords`（同一个邮箱的两种账号、没设时列出空的、`unsupported` / `no_account` / `ambiguous` / `usage` /
   `not_admin`、只写账号时那一行、不合格的密码、存上只发给拿到这个账号的设备、一样的不发布、`py login-fill` 照假的页面填好提交、接住授权码放进剪贴板、
