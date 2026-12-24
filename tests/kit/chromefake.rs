@@ -2,13 +2,15 @@
 //! 无界面的 Chrome 读写 Cookie，测试里换成这个。照辅助程序起真 Chrome 的样子工作：
 //! - App 里的主程序 `Contents/MacOS/Google Chrome`（[`install`] 装一个，里面是 `exec cca-test fake-chrome` 的一段 sh），
 //!   测试里辅助程序经 `CCA_CHROME_APP` 找到它
+//! - 假的 CCA-Chromium（[`install_cca_chromium`]）也是它，只是用钥匙串里它自己的一把密钥（[`chromium_key`]）：真的没拿到 cca 给的密钥时就是这样
+//!   （2026-12-24 拿真的内核试的）。cca 请它读没用 cca 的密钥存的登录状态时才会起它，别的都离线读写
 //! - 经 `--remote-debugging-pipe` 说 CDP：从 fd 3 读、往 fd 4 写，一条消息以 `\0` 结尾。先说一句事件（真的也会说，客户端只能
 //!   认 id 对得上的回答）；认 `Browser.getVersion`、`Storage.getCookies`、`Storage.setCookies`、`Browser.close`，别的回错
 //! - Cookie 存在资料目录的 `Default/Cookies`（[`read_jar`]、[`write_jar`]：和 CCA-Chromium 是同一种 SQLite 库），值用「这台 Mac 的钥匙串」里的
 //!   密钥加密（[`keychain_key`]：HOME 下的一个文件，两个沙箱就是两台 Mac）。起来时读进来，`Browser.close` 时才写回去（真的也是退出时才写完）。
 //!   读不懂的、过期的、没有到期日的（存是存着，重开一次就丢）起来时就没有了，写回去以后库里也没有了：2026-12-20 照真的 Chrome 159 核对过
 //! - `Storage.setCookies` 里有一条不对（没有名字、域名，SameSite 不认识，SameSite=None 却不是 Secure）整批都不收、回错
-//! - 每次起来在 `$HOME/fake-chrome.log` 记一行 JSON：参数、从起它的进程继承来的描述符（5 到 64 号里开着的）
+//! - 每次起来在 `$HOME/fake-chrome.log` 记一行 JSON：是哪个程序（`app`）、参数、从起它的进程继承来的描述符（5 到 64 号里开着的）
 //! - `$HOME/fake-chrome-mode` 里一行一个，让它出错：`nowrite`（关掉时不写 Cookie）、`lose-one`（起来时丢掉最后一条，像有一条没
 //!   熬过重启）、`crash`（叫它关掉时退出码 1）、`dead`（起不来）、`nokeychain`（钥匙串打不开：原来的解不开，新写的用一把用完就丢的密钥）
 
@@ -47,31 +49,36 @@ const CCA_CHROMIUM_INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
+/// `CCA Chromium.app` 里的主程序
+const CCA_CHROMIUM_MAIN: &str = "Contents/MacOS/Chromium";
+
 /// 产品名（`Browser.getVersion` 的 product）
 pub const PRODUCT: &str = "HeadlessChrome/159.0.7000.0";
 
-/// 在 dir 下装一个假的 `Google Chrome.app`（用于旧资料首次切换自动迁移、Intel Mac 回退测试），主程序 exec `tool fake-chrome 参数…`；返回 App 的路径
+/// App 里的主程序：exec `tool fake-chrome 参数…`，环境里带着自己是哪个程序
+fn main_program(tool: &Path) -> String {
+    let quoted = format!("'{}'", tool.to_string_lossy().replace('\'', r"'\''"));
+    format!("#!/bin/sh\nFAKE_APP=\"$0\" exec {quoted} fake-chrome \"$@\"\n")
+}
+
+/// 在 dir 下装一个假的 `Google Chrome.app`（用于旧资料首次切换自动迁移、Intel Mac 回退测试），主程序见 [`main_program`]；返回 App 的路径
 pub fn install(dir: &Path, tool: &Path) -> PathBuf {
     let app = dir.join("Google Chrome.app");
     fsx::write(app.join("Contents/Info.plist"), INFO_PLIST);
-    let quoted = format!("'{}'", tool.to_string_lossy().replace('\'', r"'\''"));
-    fsx::write_script(app.join("Contents/MacOS/Google Chrome"), &format!("#!/bin/sh\nexec {quoted} fake-chrome \"$@\"\n"));
+    fsx::write_script(app.join("Contents/MacOS/Google Chrome"), &main_program(tool));
     app
 }
 
-/// 在 dir 下装一个假的 `CCA Chromium.app`（默认内核；离线 SQLite 导出/导入不应起任何 CDP 进程，若被直接拉起则记入 `fake-chrome.log` 并报错退出）
-pub fn install_cca_chromium(dir: &Path) -> PathBuf {
-    install_cca_chromium_version(dir, "159.0.8154.108")
+/// 在 dir 下装一个假的 `CCA Chromium.app`（默认内核）。起过它的都记在 `fake-chrome.log` 里：离线 SQLite 导出/导入不该起任何浏览器进程
+pub fn install_cca_chromium(dir: &Path, tool: &Path) -> PathBuf {
+    install_cca_chromium_version(dir, "159.0.8154.108", tool)
 }
 
 /// 在 dir 下装一个指定 Chromium 版本号的假 `CCA Chromium.app`
-pub fn install_cca_chromium_version(dir: &Path, short_ver: &str) -> PathBuf {
+pub fn install_cca_chromium_version(dir: &Path, short_ver: &str, tool: &Path) -> PathBuf {
     let app = dir.join("CCA Chromium.app");
     fsx::write(app.join("Contents/Info.plist"), CCA_CHROMIUM_INFO_PLIST.replace("159.0.8154.108", short_ver));
-    fsx::write_script(
-        app.join("Contents/MacOS/Chromium"),
-        "#!/bin/sh\necho '{\"unexpected_chromium_launch\":true}' >> \"$HOME/fake-chrome.log\"\nexit 2\n",
-    );
+    fsx::write_script(app.join(CCA_CHROMIUM_MAIN), &main_program(tool));
     app
 }
 
@@ -83,9 +90,19 @@ pub fn want_license(app: &Path, level: i64) {
     fsx::write(&file, format!("{head}\t<key>CCALicense</key>\n\t<integer>{level}</integer>\n</dict>\n</plist>\n"));
 }
 
-/// 这台「Mac」的钥匙串里 Chrome 的密钥：home 下的一个文件，没有就建（真的 Chrome 第一次用时也是这样建一把）
+/// 这台「Mac」的钥匙串里 Google Chrome 的密钥（真的叫 `Chrome Safe Storage`）
 pub fn keychain_key(home: &Path) -> Vec<u8> {
-    let p = home.join("Library/Keychains/fake-chrome-safe-storage");
+    keychain_item(home, "fake-chrome-safe-storage")
+}
+
+/// 这台「Mac」的钥匙串里 CCA-Chromium 自己的那一把（真的叫 `Chromium Safe Storage`）：没拿到 cca 给的密钥时它用这个，也不会说
+pub fn chromium_key(home: &Path) -> Vec<u8> {
+    keychain_item(home, "fake-chromium-safe-storage")
+}
+
+/// 钥匙串里的一条：home 下的一个文件，没有就建（真的浏览器第一次用时也是这样建一把）
+fn keychain_item(home: &Path, name: &str) -> Vec<u8> {
+    let p = home.join("Library/Keychains").join(name);
     if let Some(k) = fsx::try_read_text(&p).and_then(|t| crypto::unhex(t.trim()).ok()).filter(|k| !k.is_empty()) {
         return k;
     }
@@ -196,7 +213,8 @@ fn send(tx: &mut File, v: &Value) {
 pub fn run(args: &[String]) -> i32 {
     let fds = inherited_fds();
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let line = obj! { "argv" => args.to_vec(), "fds" => fds, "pid" => std::process::id() as i64 };
+    let app = std::env::var("FAKE_APP").unwrap_or_default();
+    let line = obj! { "app" => app.as_str(), "argv" => args.to_vec(), "fds" => fds, "pid" => std::process::id() as i64 };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("fake-chrome.log")) {
         let _ = writeln!(f, "{}", json::dumps(&line, &Style::compact()));
     }
@@ -214,7 +232,13 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("fake-chrome：起不来");
         return 9;
     }
-    let key = if has("nokeychain") { crypto::random(16) } else { keychain_key(&home) };
+    let key = if has("nokeychain") {
+        crypto::random(16)
+    } else if app.ends_with(CCA_CHROMIUM_MAIN) {
+        chromium_key(&home)
+    } else {
+        keychain_key(&home)
+    };
     let mut jar = read_jar(&udd, &key);
     jar.retain(|c| c.get("expires").and_then(|e| e.as_f64()).is_some_and(|e| e > 0.0));
     if has("lose-one") {

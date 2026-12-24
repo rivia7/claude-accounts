@@ -5259,6 +5259,19 @@ browser_swap_in() {   # browser_swap_in [hand]：云端有别的设备存的新�
 	done < <(py browser-sync open "$ACC_KEY" ${1:+"$1"})
 }
 
+chrome_key_taken() {   # 等 CCA-Chromium 读走一次性的 OSCrypt 密钥文件：它读完自己删，cca 不能抢在前面删。资料目录已经在用的时候它常常还没读到，
+	# 读不到也不会说，改用钥匙串里它自己的一把存登录状态：cca 读不出来、存不上云端（4.1.13 及以前就是这样）。一直没读走的删掉、返回 1
+	local i most
+	[ -n "$B_OSCRYPT" ] || return 0
+	most=${CCA_APP_WAIT:-20}; case "$most" in ''|*[!0-9]*) most=20 ;; esac   # 最多等几秒（测试里等不到的用例设成 1）
+	for i in $(seq 1 $((most * 10))); do
+		[ -e "$B_OSCRYPT" ] || { B_OSCRYPT=""; return 0; }
+		sleep 0.1
+	done
+	rm -f "$B_OSCRYPT"
+	return 1
+}
+
 open_chrome() {   # open_chrome 网址：账号的浏览器都从这里打开。先比对时区、语言和出口（exit_match；没打开时返回它的退出码）
 	exit_match browser || return
 	chrome_start "$1"
@@ -5304,7 +5317,7 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 			return 1
 		fi
 		[ -z "$prep" ] || eval "$prep"
-		# 先启动空白页，核验后才主动交付目标网址；冷启动后立即删除一次性 OSCrypt 密钥文件，交付网址时不再带它
+		# 先启动空白页，核验后才主动交付目标网址；一次性的 OSCrypt 密钥文件等它读走了再往下走，交付网址时不再带它
 		chrome_open_url "$app" about:blank || { rc=$?; [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; return "$rc"; }
 		for i in $(seq 1 40); do
 			pid=$(chrome_pid); rc=$?
@@ -5312,8 +5325,8 @@ chrome_start() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 			if [ -n "$pid" ] && app_profile_in_use "$pid" "$ACC_CHROME_DIR"; then ready=1; break; fi
 			sleep 0.25
 		done
-		[ -z "$B_OSCRYPT" ] || { rm -f "$B_OSCRYPT"; B_OSCRYPT=""; }
-		[ -n "$ready" ] || { fail_warn open_failed "无法核验 Chrome 使用账号自己的资料目录，未打开目标网址；请退出空白窗口后重试"; return 1; }
+		[ -n "$ready" ] || { [ -z "$B_OSCRYPT" ] || rm -f "$B_OSCRYPT"; fail_warn open_failed "无法核验 Chrome 使用账号自己的资料目录，未打开目标网址；请退出空白窗口后重试"; return 1; }
+		chrome_key_taken || { fail_warn open_failed "浏览器没有拿到保存登录状态用的密钥，未打开目标网址；请退出空白窗口后重试"; return 1; }
 		py runtime-record write "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}" || return 1
 		dock_watch "$pid" "$app"   # 退出以后程序坞不留它的图标
 		[ -z "$B_SYNC" ] || browser_sync_watch "$pid"

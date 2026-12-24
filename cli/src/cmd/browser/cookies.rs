@@ -378,7 +378,7 @@ pub fn active_os_crypt_password() -> R<String> {
 }
 
 /// 在 `<acc_dir>/chrome/`（受 `CCA_DIR_PRIVATE` 保护，且不会提前建出空的 `browser-backups` 目录）下写一次性 `0600` 的 `.oscrypt-<rand>.key`：
-/// `CCA-Chromium` 启动时（Patch 012）读取后立即 `unlink`，不进命令行，也不留在磁盘上
+/// `CCA-Chromium` 启动时（Patch 012）读取后立即 `unlink`，不进命令行，也不留在磁盘上。bash 的 `chrome_key_taken` 等它读走，别抢在前面删
 pub fn write_ephemeral_oscrypt_file(acc_dir: &str) -> R<String> {
     let pw = active_os_crypt_password()?;
     let dir = path::join(acc_dir, "chrome");

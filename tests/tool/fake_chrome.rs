@@ -5,7 +5,7 @@
 //! chrome-jar get 资料目录           读取资料目录里的 Cookie（用 cca 的主密钥解，一条都解不开的用假 Chrome 自己的）
 //! chrome-jar put [--legacy] 目录 JSON   把 JSON 数组里的明文 Cookie 加密写进 Default/Cookies（用 cca 的主密钥；--legacy 用假 Chrome 自己的）
 //! chrome-app 目录 cca-test          在目录下装假的 Google Chrome.app（主程序 exec cca-test），打出 App 路径
-//! chromium-app 目录 [版本号]        在目录下装假的 CCA Chromium.app，打出 App 路径
+//! chromium-app 目录 [版本号]        在目录下装假的 CCA Chromium.app（主程序 exec 这个程序自己），打出 App 路径
 //! ```
 
 use crate::trap::usage;
@@ -52,6 +52,11 @@ fn jar(a: &[String]) -> i32 {
     }
 }
 
+/// 假 App 的主程序 exec 的就是这个程序自己
+fn me() -> PathBuf {
+    std::env::current_exe().expect("自己在哪")
+}
+
 fn app(a: &[String]) -> i32 {
     if a.len() != 2 {
         return usage("chrome-app", a, "用法：chrome-app 目录 cca-test");
@@ -63,11 +68,11 @@ fn app(a: &[String]) -> i32 {
 fn chromium_app(a: &[String]) -> i32 {
     match a.len() {
         1 => {
-            println!("{}", chromefake::install_cca_chromium(Path::new(&a[0])).display());
+            println!("{}", chromefake::install_cca_chromium(Path::new(&a[0]), &me()).display());
             0
         }
         2 => {
-            println!("{}", chromefake::install_cca_chromium_version(Path::new(&a[0]), &a[1]).display());
+            println!("{}", chromefake::install_cca_chromium_version(Path::new(&a[0]), &a[1], &me()).display());
             0
         }
         _ => usage("chromium-app", a, "用法：chromium-app 目录 [版本号]"),

@@ -8,7 +8,7 @@ use crate::browser_plans::{
     DAY,
 };
 use kit::fleet::now;
-use kit::harness::{Ctx, Module, Need};
+use kit::harness::{self, Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::{case, chromefake, fsx, obj};
 use std::os::unix::process::CommandExt;
@@ -24,6 +24,7 @@ pub const MODULE: Module = Module {
         case!(an_account_gets_the_mac_it_is_told).needs(MAC),
         case!(each_mac_uses_its_own_hardware).needs(MAC),
         case!(an_account_can_stay_on_its_kernel).needs(MAC),
+        case!(the_kernel_that_stored_it_reads_it),
         case!(an_open_window_keeps_the_kernel_it_was_started_with),
     ],
 };
@@ -285,8 +286,8 @@ const NEW: &str = "160.0.8200.10-cca.1";
 /// 把一版假的内核装进这台的 `~/.cca/kernels`，成为现在用的；给出 App 的路径
 fn install(m: &Mac, version: &str, previous: &str) -> String {
     let root = m.sb.cca.join("kernels/cca-chromium");
-    let app =
-        chromefake::install_cca_chromium_version(&root.join("versions").join(version), version.split('-').next().expect("版本"));
+    let short = version.split('-').next().expect("版本");
+    let app = chromefake::install_cca_chromium_version(&root.join("versions").join(version), short, &harness::tool());
     let current = obj! {
         "v" => 1, "version" => version, "previous_version" => previous, "source" => "r2",
         "bundle_rel_path" => format!("versions/{version}/CCA Chromium.app"),
@@ -298,6 +299,34 @@ fn install(m: &Mac, version: &str, previous: &str) -> String {
 /// `py browser-kernel 参数…` 的第一行
 fn kernel(m: &Mac, args: &[&str]) -> Vec<String> {
     cols(&lines(&helper(m, &[&["browser-kernel"], args].concat(), ""))[0])
+}
+
+/// 浏览器用它自己的密钥存的登录状态（没拿到 cca 给的）：请上次打开它的那一版来读，钥匙串认的是那个程序，换一版的 macOS 要先问人。那一版不在了才用现在的
+fn the_kernel_that_stored_it_reads_it(t: &mut Ctx) {
+    let gw = Gateway::start(t, &obj! {}, &[]);
+    let m = gw.mac(t, "own-key");
+    install(&m, OLD, "");
+    let (tid, _) = new_team(&m, "示例组", &[BOB]);
+    gw.free(&m, &tid, None);
+    assert_eq!(prepare(&m, BOB).code, 0);
+    let live = m.live(BOB);
+    let own = chromefake::chromium_key(&m.sb.home);
+    let fell_back = || {
+        chromefake::write_jar(&live, &own, &[chromefake::cookie("sessionKey", "sk-1", ".claude.ai", now() + 86400.0)]);
+    };
+    let read_by = || m.launches().iter().map(|l| l["app"].str().to_string()).collect::<Vec<_>>();
+    install(&m, NEW, OLD);
+    fell_back();
+    let r = prepare(&m, BOB);
+    assert!(r.code == 0 && r.err.contains("登录状态接回来了（1 条 Cookie）"), "{r:?}");
+    assert!(read_by().len() == 1 && read_by()[0].contains(OLD), "{:?}", read_by());
+
+    let gone = obj! { "kernel_id" => "cca-chromium", "kernel_version" => "158.0.7000.1-cca.1" };
+    fsx::write(live.join("cca-kernel-state.json"), json::dumps(&gone, &Style::pretty()));
+    fell_back();
+    assert!(prepare(&m, BOB).err.contains("登录状态接回来了（1 条 Cookie）"));
+    assert!(read_by().len() == 2 && read_by()[1].contains(NEW), "{:?}", read_by());
+    assert_eq!(jar_values(&m, &live), [("sessionKey".to_string(), "sk-1".to_string())]);
 }
 
 /// 关了自动更新的账号一直用它停着的那一版，别的照常换新的；再打开就跟上

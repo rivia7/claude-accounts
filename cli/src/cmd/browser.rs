@@ -705,37 +705,48 @@ fn collect_export_payload(key: &str) -> R<(Dict, usize, usize)> {
 }
 
 /// 同上，从 src 里读：现在的资料目录（浏览器关着），或者刚拷出来的那一份（`sync.rs` 的 `snapshot`，浏览器又开了也不碍事）。
-/// ask：登录状态还是 Google Chrome 存的、这个账号下次打开时才搬到独立浏览器的（Apple 芯片的 Mac 上给了名额、还没用它打开过）时，能不能起一个
-/// 无界面的 Google Chrome 来读；后台自动存的不起。Intel 的 Mac 上用的就是 Google Chrome，照常请它读
+/// ask：下次打开时才搬过来、换成 cca 的密钥的（`switch.rs`：给了名额、登录状态还是 Google Chrome 存的；CCA-Chromium 那次没拿到 cca 给的密钥），
+/// 能不能起一个无界面的来读；后台自动存的不起。Intel 的 Mac 上用的就是 Google Chrome，照常请它读
 fn collect_from(key: &str, src: &str, ask: bool) -> R<(Dict, usize, usize)> {
     let acc = adir(key);
     let live = path::join(&acc, "chrome");
-    let Some(jar) = cookies::resolve_cookies_db_path(src, false)? else {
-        return refuse("browser_empty", format!("{} 的浏览器里还没有登录状态（没有 Cookie），没什么可导出的", name_now()));
-    };
+    let nothing = || refuse("browser_empty", format!("{} 的浏览器里还没有登录状态（没有 Cookie）：在里面登录过了再来", name_now()));
+    let Some(jar) = cookies::resolve_cookies_db_path(src, false)? else { return nothing() };
     let (_, active) = browser_now(key)?;
-    // 独立浏览器存的离线读得出来（钥匙串里是 cca 自己的主密钥），Google Chrome 存的要请它自己读
+    // 独立浏览器用 cca 的主密钥存的离线读得出来，用浏览器自己的密钥存的要请它自己读
     let (offline, opaque) = if cookies::is_sqlite_file(&jar) { cookies::extract_cookies(src)? } else { (Vec::new(), 1) };
     let ours = last_kernel(&live) == kernel::KernelKind::CcaChromium.id();
     let moving = !ours && active.as_ref().map_or(kernel::host_arch() != "x86_64", |b| b.kind == kernel::KernelKind::CcaChromium);
-    let (version, got) = if opaque == 0 || (ours && !offline.is_empty()) {
-        (active.map_or_else(|| "CCA-Chromium".to_string(), |b| format!("{}/{}", b.kind.label(), b.version)), offline)
+    let own_version =
+        || active.as_ref().map_or_else(|| "CCA-Chromium".to_string(), |b| format!("{}/{}", b.kind.label(), b.version));
+    let (version, got) = if opaque == 0 || (ours && !ask && !offline.is_empty()) {
+        (own_version(), offline)
+    } else if ours && !ask {
+        return refuse("browser_empty", "登录状态不是用 cca 的密钥存的，读不出来：把浏览器退出、再打开一次就换过来，接着同步");
     } else if moving && !ask {
         return refuse("no_chrome", "登录状态还是 Google Chrome 存的，用独立浏览器打开一次就搬过来、接着同步");
-    } else if let Some(sys) = kernel::detect_system_chrome() {
-        let work = Work::new(&acc)?;
-        let udd = work.at("udd");
-        copy_cookie_db_to_work(&jar, &udd)?;
-        read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?
-    } else if !ours {
-        return refuse("no_chrome", "登录状态是 Google Chrome 存的，要装着它才读得出来：装上再来一次");
     } else {
-        (String::new(), Vec::new())
+        let work = Work::new(&acc)?;
+        let own = if ours { switch::both(offline, switch::ask_own(&live, &work, &jar)?) } else { Vec::new() };
+        if !own.is_empty() {
+            (own_version(), own)
+        } else if let Some(sys) = kernel::detect_system_chrome() {
+            let udd = work.at("udd");
+            copy_cookie_db_to_work(&jar, &udd)?;
+            read_cookies(&sys.binary_path, &udd, &work.at("chrome.log"))?
+        } else if !ours {
+            return refuse("no_chrome", "登录状态是 Google Chrome 存的，要装着它才读得出来：装上再来一次");
+        } else {
+            (String::new(), Vec::new())
+        }
     };
     let cookies: Vec<V> = got.iter().filter_map(cdp::cookie_param).map(V::Dict).collect();
 
-    if cookies.is_empty() {
-        return refuse("browser_empty", format!("没读出 {} 的 Cookie（还没登录过，或者这台 Mac 的钥匙串打不开）", name_now()));
+    if cookies.is_empty() && opaque == 0 {
+        return nothing();
+    } else if cookies.is_empty() {
+        let why = "解开它的密钥不在这台 Mac 的钥匙串里了（钥匙串重建过，或者资料是从别的 Mac 拷来的），或者没让浏览器用";
+        return refuse("browser_empty", format!("没读出 {} 的登录状态：{why}。要在它的浏览器里重新登录一次", name_now()));
     }
     let rec = ensure_record(key)?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();

@@ -21,7 +21,7 @@
 - 在 iPhone 上登录用的（ios-login.md）：cca 不存密钥。SSH 私钥只记路径（各台设备自己的，不进 Team 的配置）；控机上 Swipt 的 Device Hub 令牌、`devices.json` 里手机的令牌只在控机上读、不离开那台 Mac；登录网址、`state`、
   Team 给的登录密码经 `swipt repl run -` 的 stdin 交过去（控机在别处时经 SSH 的 stdin）。看手机画面的本机地址带一次性凭证，登录完就没了，只交给 App（事件文件）和本机的浏览器（经 `osascript` 的 stdin）
 
-- `CCA-Chromium` 浏览器安全主密钥（browser.md）：服务名 `cca-browser-safe-storage`、账户名 `master-key-v1`（256-bit 随机十六进制，经 `security -i` stdin 存入钥匙串；无假 `security` 的沙箱测试落在沙箱内 `.cca/secrets/cca-browser-safe-storage`，绝不碰宿主机钥匙串）。由它 HMAC 派生 `OSCrypt` 口令，冷启动时在 `<账号目录>/chrome/.oscrypt-<随机>.key`（`0600`、`CCA_DIR_PRIVATE` 挡着）写一次性密钥文件，经 `open --env CCA_OS_CRYPT_PASSWORD_FILE=…` 交给内核并在冷启动后立即删除，避免 Ad-hoc 签名内核升级弹钥匙串授权框，同时让跨 Mac 导出导入可纯离线加解密 SQLite `v11`/`v10` Cookie。卸载（`cca restore` 的 `secrets-forget all`）时清除。
+- `CCA-Chromium` 浏览器安全主密钥（browser.md）：服务名 `cca-browser-safe-storage`、账户名 `master-key-v1`（256-bit 随机十六进制，经 `security -i` stdin 存入钥匙串；无假 `security` 的沙箱测试落在沙箱内 `.cca/secrets/cca-browser-safe-storage`，绝不碰宿主机钥匙串）。由它 HMAC 派生 `OSCrypt` 口令，冷启动时在 `<账号目录>/chrome/.oscrypt-<随机>.key`（`0600`、`CCA_DIR_PRIVATE` 挡着）写一次性密钥文件，经 `open --env CCA_OS_CRYPT_PASSWORD_FILE=…` 交给内核，内核读完自己删（cca 等它读走，20 秒没读走的才由 cca 删），避免 Ad-hoc 签名内核升级弹钥匙串授权框，同时让跨 Mac 导出导入可纯离线加解密 SQLite `v11`/`v10` Cookie。卸载（`cca restore` 的 `secrets-forget all`）时清除。
 - 导出账号浏览器的资料用的口令（browser.md「导出、导入」，4.0.27 起）：不存。终端里 `ask_secret` 问（导出问两遍），App 里经提问会话的密文框（`browser.export`、`browser.pass`）；
   只经 stdin 交给 `py browser-data export|peek|import`（bash 的 `printf` 内建命令），不进命令行和环境。导出的文件只给自己读写（600），里面的 Cookie 是明文、用口令封着
   （pbkdf2-sha256 600000 次、AES-256-GCM）；本机的备份（`browser-backups`，`CCA_DIR_PRIVATE` 挡着）里的 Cookie 是用这台 Mac 钥匙串主密钥加密的 SQLite `v11` 密文

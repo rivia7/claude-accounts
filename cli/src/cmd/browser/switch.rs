@@ -1,12 +1,18 @@
 //! 换浏览器时把登录状态搬过去（docs/dev/browser.md「用哪个浏览器」）：账号启用、移出独立浏览器，资料目录还是同一个，可 Cookie 各用各的钥匙加密——
 //! Google Chrome 用钥匙串里它自己的那把，CCA-Chromium 用 cca 的主密钥——谁也读不懂对方存的。
 //!
+//! CCA-Chromium 没拿到 cca 给的密钥时，用的也是钥匙串里它自己的一把（[`ask_own`]）：4.1.13 及以前打开时把密钥文件删得太早，常常是这样。没换浏览器，
+//! 打开以前一样搬一遍，换回 cca 的。
+//!
 //! 两种浏览器一打开就把读不懂的 Cookie 从库里删光（2026-12-20 拿真的试的），所以先搬好再打开：新的库在临时目录里做好、重新读一遍核对过，备份完
 //! 现在的，最后一步改名换上。断在哪里都还有完整的一份，再打开一次会接着搬。没搬成的第一次先不打开、说清楚为什么；再来一次还不行才照样打开
 //! （要重新登录，原来的在备份里）。
 
 use super::kernel::{self, ActiveBrowser, KernelKind};
-use super::{cdp, cookies, copy_cookie_db_to_work, last_kernel, make_backup, read_cookies, tidy, Work, KERNEL_STATE};
+use super::{
+    cdp, cookies, copy_cookie_db_to_work, last_kernel, last_kernel_version, make_backup, read_cookies, tidy, Work, KERNEL_STATE,
+};
+use crate::core::base::CCA_HOME;
 use crate::core::model::{adir, name_of};
 use crate::core::tool::t;
 use crate::py::fail::{die, Fail, R};
@@ -21,8 +27,18 @@ use std::collections::HashSet;
 /// 没搬成、先没打开的记号：在资料目录的 [`KERNEL_STATE`] 里记着要换成哪一种。真的打开时那个文件整份重写，记号跟着没了
 const WAITING: &str = "not_carried";
 
-/// 搬过去几条，新的浏览器不收的几条；没有要搬的是 None
-type Moved = Option<(usize, usize)>;
+/// 搬好了的
+struct Carried {
+    /// 几条
+    n: usize,
+    /// 新的浏览器不收的几条
+    odd: usize,
+    /// 没换浏览器：是 CCA-Chromium 用它自己的密钥存的，换成了 cca 的
+    own: bool,
+}
+
+/// 没有要搬的是 None
+type Moved = Option<Carried>;
 
 /// 打开以前：这份资料上次是另一种浏览器用的，就把登录状态搬过来。Err 是没搬成、先别打开，带着给人看的原因。拿着 Lock 调，账号的浏览器没开着
 pub fn carry(key: &str, live: &str, to: &ActiveBrowser) -> R<Result<(), String>> {
@@ -37,9 +53,13 @@ pub fn carry(key: &str, live: &str, to: &ActiveBrowser) -> R<Result<(), String>>
     };
     let why = match got {
         Ok(None) => return Ok(Ok(())),
-        Ok(Some((n, odd))) => {
+        Ok(Some(Carried { n, odd, own })) => {
             let odd = if odd > 0 { format!("，另外 {odd} 条它不收") } else { String::new() };
-            err!("{who} 换成 {now} 打开：登录状态搬过来了（{n} 条 Cookie{odd}）");
+            if own {
+                err!("{who} 的登录状态接回来了（{n} 条 Cookie{odd}）：上次是浏览器用它自己的密钥存的，换成了 cca 的");
+            } else {
+                err!("{who} 换成 {now} 打开：登录状态搬过来了（{n} 条 Cookie{odd}）");
+            }
             return Ok(Ok(()));
         }
         Err(e @ Fail::Exit(_)) => return Err(e),
@@ -68,10 +88,10 @@ pub fn carry(key: &str, live: &str, to: &ActiveBrowser) -> R<Result<(), String>>
     }
 }
 
-/// Google Chrome 里的搬进 CCA-Chromium：请 Chrome 自己读出来，离线写进新的库
+/// 不是用 cca 的密钥存的搬进 CCA-Chromium：请存它的那个浏览器自己读出来（Google Chrome，或者没拿到 cca 给的密钥的 CCA-Chromium），离线写进新的库
 fn enter(key: &str, live: &str, pw: &str) -> R<Moved> {
     let Some(jar) = jar_of(live)? else { return Ok(None) };
-    // 没加密的、用以前那把固定口令加密的就地换成 cca 的钥匙；剩下读不懂的是 Chrome 存的
+    // 没加密的、用以前那把固定口令加密的就地换成 cca 的钥匙；剩下读不懂的是浏览器用它自己的钥匙存的
     if cookies::rekey_cookies_db_with_pw(live, pw)?.opaque == 0 {
         return Ok(None);
     }
@@ -79,16 +99,19 @@ fn enter(key: &str, live: &str, pw: &str) -> R<Moved> {
     if others == 0 {
         return Ok(None); // 读不懂的只剩到期了的、没有到期日的：哪个浏览器打开都会丢掉它们
     }
-    // 上次就是 CCA-Chromium 打开的还有读不懂的：多半是 cca 的密钥换过了（钥匙串重建过、资料是从别的 Mac 拷来的）
-    let unreadable = |why: &str| {
-        let rekeyed = last_kernel(live) == KernelKind::CcaChromium.id();
-        die(if rekeyed { "钥匙串里 cca 的那把密钥换过了" } else { why })
-    };
-    let Some(chrome) = kernel::detect_system_chrome() else {
-        return unreadable("这台 Mac 上没有装 Google Chrome，它存的只有它自己读得出来");
-    };
+    // 上次就是 CCA-Chromium 打开的还有读不懂的：先当它那次没拿到 cca 给的密钥。它自己也读不出来的，多半是 cca 的密钥换过了（钥匙串重建过、
+    // 资料是从别的 Mac 拷来的）
+    let ours = last_kernel(live) == KernelKind::CcaChromium.id();
+    let unreadable = |why: &str| die(if ours { "钥匙串里 cca 的那把密钥换过了" } else { why });
     let work = work_for(key)?;
-    let theirs = ask_chrome(&chrome, &work, &jar)?;
+    let mut theirs = if ours { ask_own(live, &work, &jar)? } else { Vec::new() };
+    let own = !theirs.is_empty();
+    if !own {
+        let Some(chrome) = kernel::detect_system_chrome() else {
+            return unreadable("这台 Mac 上没有装 Google Chrome，它存的只有它自己读得出来");
+        };
+        theirs = ask(&chrome, &work, &jar)?;
+    }
     if theirs.is_empty() {
         return unreadable("Google Chrome 自己也读不出来（它的密钥不在这台 Mac 的钥匙串里了，或者没让它用）");
     }
@@ -100,7 +123,7 @@ fn enter(key: &str, live: &str, pw: &str) -> R<Moved> {
         return die(format!("核对时少了 {} 条 Cookie（写进去的是 {n} 条）", gone - odd));
     }
     place(key, &udd, &jar)?;
-    Ok(Some((n, odd)))
+    Ok(Some(Carried { n, odd, own }))
 }
 
 /// CCA-Chromium 里的搬回本机的 Google Chrome：离线读出来，交给无界面的 Chrome 重新写一遍
@@ -115,14 +138,17 @@ fn leave(key: &str, live: &str, chrome: &ActiveBrowser) -> R<Moved> {
     }
     let work = work_for(key)?;
     if others > 0 {
-        let theirs = ask_chrome(chrome, &work, &jar)?;
+        let mut theirs = ask(chrome, &work, &jar)?;
         if !theirs.is_empty() && lost(&all, &theirs) == 0 {
             return Ok(None); // 上次搬好了、没来得及记下就断了：库里已经是 Chrome 自己的
         }
-        if theirs.is_empty() && all.is_empty() {
-            return die("钥匙串里 cca 的那把密钥没有了，原来的读不出来");
+        if theirs.is_empty() {
+            theirs = ask_own(live, &work, &jar)?; // 那次没拿到 cca 给的密钥
         }
         all = both(all, theirs);
+        if all.is_empty() {
+            return die("钥匙串里 cca 的那把密钥没有了，原来的读不出来");
+        }
     }
     if !all.iter().any(lasting) {
         return Ok(None);
@@ -134,7 +160,7 @@ fn leave(key: &str, live: &str, chrome: &ActiveBrowser) -> R<Moved> {
         return die("Google Chrome 一条都没收下");
     }
     place(key, &udd, &jar)?;
-    Ok(Some((n, odd)))
+    Ok(Some(Carried { n, odd, own: false }))
 }
 
 /// 用本机的 Chrome 把 Cookie 写进 udd 的 `Default/Cookies`（它用自己的钥匙串加密），再起一遍读回来核对。返回（写进去几条，它不收的几条）：
@@ -182,12 +208,22 @@ fn place(key: &str, udd: &str, jar: &str) -> R<()> {
     Ok(())
 }
 
-/// 请 Google Chrome 读一份库的拷贝（它一打开就删掉读不懂的，绝不拿真的给它）：读得出来的都是它自己存的
-fn ask_chrome(chrome: &ActiveBrowser, work: &Work, jar: &str) -> R<Vec<Dict>> {
-    let udd = work.at("read");
+/// 请这个浏览器读一份库的拷贝（它一打开就删掉读不懂的，绝不拿真的给它）：读得出来的都是它用自己的密钥存的
+fn ask(browser: &ActiveBrowser, work: &Work, jar: &str) -> R<Vec<Dict>> {
+    let udd = work.at(&format!("read-{}", browser.kind.id()));
     copy_cookie_db_to_work(jar, &udd)?;
-    let got = read_cookies(&chrome.binary_path, &udd, &work.at("chrome.log"))?.1;
+    let got = read_cookies(&browser.binary_path, &udd, &work.at("chrome.log"))?.1;
     Ok(got.iter().filter_map(cdp::cookie_param).filter(lasting).collect())
+}
+
+/// 请 CCA-Chromium 自己读：没拿到 cca 给的密钥的那次，它用的是钥匙串里自己的一把（这样读的时候也不给它）。用上次打开 live 的那一版——钥匙串认的是
+/// 那个程序，换一版的要先问人；那一版不在了用现在装着的。读不出来的、没装着它的是空的
+pub(super) fn ask_own(live: &str, work: &Work, jar: &str) -> R<Vec<Dict>> {
+    let now = || kernel::detect_active_browser().filter(|b| b.kind == KernelKind::CcaChromium);
+    match kernel::installed_at(&CCA_HOME, &last_kernel_version(live)).or_else(now) {
+        Some(own) => ask(&own, work, jar),
+        None => Ok(Vec::new()),
+    }
 }
 
 fn jar_of(live: &str) -> R<Option<String>> {
@@ -215,7 +251,7 @@ fn spot(c: &Dict) -> (String, String, String, String, bool) {
 }
 
 /// 两边读出来的合在一起，同一处的照前一份
-fn both(mut a: Vec<Dict>, b: Vec<Dict>) -> Vec<Dict> {
+pub(super) fn both(mut a: Vec<Dict>, b: Vec<Dict>) -> Vec<Dict> {
     let have: HashSet<_> = a.iter().map(spot).collect();
     a.extend(b.into_iter().filter(|c| !have.contains(&spot(c))));
     a

@@ -30,6 +30,7 @@ pub const MODULE: Module = Module {
         case!(the_admin_list_is_sent_until_every_device_has_it),
         case!(nothing_keeps_the_browser_from_opening).needs(MAC),
         case!(by_hand_and_switched_off).needs(MAC),
+        case!(a_browser_that_used_its_own_key).needs(MAC),
         case!(only_the_creators_device_backs_up).needs(MAC),
         case!(an_old_list_does_not_stop_it),
         case!(it_catches_up_with_the_team_by_itself),
@@ -159,8 +160,12 @@ fn login(tag: &str) -> Vec<json::Obj> {
 
 /// 浏览器里干了点什么：Cookie 换成这几条，它退出时要重写的那几个文件跟着动
 fn wrote(m: &Mac, jar: &[json::Obj]) {
+    chromefake::write_sqlite_jar(&m.live(BOB), &m.master_key, jar);
+    touched(m);
+}
+
+fn touched(m: &Mac) {
     let live = m.live(BOB);
-    chromefake::write_sqlite_jar(&live, &m.master_key, jar);
     fsx::write(live.join("Local State"), format!("{{\"n\": {}}}", now()));
     fsx::write(live.join("Default/Preferences"), r#"{"profile": {"exit_type": "Normal"}}"#);
 }
@@ -818,6 +823,32 @@ fn by_hand_and_switched_off(t: &mut Ctx) {
     for want in ["Claude", "macOS", "自动同步开着", "没有装 Google Chrome", "这台 Mac 上没有备份"] {
         assert!(list.contains(want), "{want}：{list}");
     }
+}
+
+/// 浏览器没拿到 cca 给的密钥、用它自己的存了的（4.1.13 及以前常常这样）：后台不悄悄起它来读，说清楚再打开一次就好，也不一遍遍试；自己点的当场请它
+/// 读出来存上去；再打开一次就换过来，以后照常自动存
+fn a_browser_that_used_its_own_key(t: &mut Ctx) {
+    let p = Pair::new(t);
+    p.both_have("base");
+    let own = chromefake::chromium_key(&p.admin.sb.home);
+    assert_eq!(prepare(&p.admin, BOB).code, 0);
+    chromefake::write_jar(&p.admin.live(BOB), &own, &login("own-1"));
+    touched(&p.admin);
+    let (code, why) = store(&p.admin);
+    assert!(code == "browser_empty" && why.contains("再打开一次就换过来"), "{code}：{why}");
+    assert!(p.admin.launches().is_empty() && !due(&p.admin), "{:?}", p.admin.launches());
+    assert_eq!(note(&p.admin), "browser_empty");
+
+    assert_eq!(stored(&sync_cmd(&p.admin, "store", &["now"])).0, "saved");
+    assert_eq!((p.admin.launches().len(), note(&p.admin).as_str()), (1, "-"));
+    assert!(open(&p.member).contains("换上了云端的新一份"));
+    assert_eq!(holds(&p.member), "own-1");
+
+    let r = prepare(&p.admin, BOB);
+    assert!(r.code == 0 && r.err.contains("登录状态接回来了（1 条 Cookie）"), "{r:?}");
+    assert_eq!(holds(&p.admin), "own-1");
+    wrote(&p.admin, &login("two"));
+    assert_eq!((store(&p.admin).0.as_str(), p.admin.launches().len()), ("saved", 2), "换过来了，不用再请它读");
 }
 
 /// 备份和同步分开（4.1.2 起，维护者 2026-12-21 定的）：在云端单独留一份（「存到云端」「全部备份」）只有建 Team 的设备做，成员、给了管理员身份的

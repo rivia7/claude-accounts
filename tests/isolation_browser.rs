@@ -76,7 +76,7 @@ impl Fx {
     fn run_shell(&self, functions: &[&str], code: &str) -> Output {
         let mut script = PROLOGUE.to_string();
         if functions.contains(&"open_chrome") {
-            script += &(cca_src::functions(&["chrome_open_url", "chrome_start"]) + "\n");
+            script += &(cca_src::functions(&["chrome_open_url", "chrome_key_taken", "chrome_start"]) + "\n");
         }
         if functions.iter().any(|f| matches!(*f, "codex_login" | "claude_login" | "cmd_web")) {
             script += &(cca_src::function("ensure_browser") + "\n");

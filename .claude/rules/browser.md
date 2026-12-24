@@ -35,6 +35,7 @@ paths:
 - 账号页「浏览器」一节（三端一样：平时两行，加东西先放进「更多」，不加行）：Mac `BrowserSection.swift` ↔ iOS `AccountDetailView` ↔ Android `AccountDetail.kt` 的 `BrowserSection`、`BrowserMenu`、两份 `AccountDetail.tip`；`Texts.browser*`、`manageWhat`、`manageDone`、`manageFailure` 的浏览器那几句
   iPhone（`ios/App/Texts.swift`）↔ Android（`LaunchTexts.kt`）一字不差；Mac 的 `BrowserSection`、`Texts` 改了说法，手机的跟着看
 - 导出的文件与离线 Cookie（`pack.rs` 的 `CCAB`、`VERSION = 1`；`browser.rs` 的 `import_path_ok` 含书签、Local Storage、Session Storage、IndexedDB；`cookies.rs` 钥匙串 `cca-browser-safe-storage` 主密钥 + SQLite `v11`/`v10` 加解密，延迟 `dlopen` `libsqlite3.dylib`）↔ docs/dev/browser.md ↔ `tests/browser_data.rs`
-- 换浏览器时搬登录状态（`switch.rs` 的 `carry`：没搬成第一次先不打开，`browser_chrome`）↔ `session.rs` 的 `prepare_browser_launch` ↔ bash 的 `open_chrome` ↔ docs/dev/browser.md「用哪个浏览器」。动了它、`cookies.rs`、`cdp.rs`：拿真的两种浏览器也试一遍
-- 假的浏览器：`kit::chromefake`（`install_cca_chromium` + 独立 SQLite `v11` 读写交叉核验，`want_license` 写上要第几版授权；`install` 假 `Google Chrome.app`，照真的丢掉读不懂的、没有到期日的 Cookie）；沙箱测试只在 `home_swapped()` 时认 `CCA_CHROMIUM_APP` / `CCA_SYSTEM_CHROME_APP` / `CCA_CHROME_APP`
+- 一次性密钥文件：内核读完自己删（cca-browser 的补丁 012）↔ bash 的 `chrome_key_taken`（等它读走，别抢着删）↔ `tests/setup.sh` 假的 `open`
+- 换浏览器、换密钥时搬登录状态（`switch.rs` 的 `carry`、`ask_own`：没搬成第一次先不打开，`browser_chrome`）↔ `session.rs` 的 `prepare_browser_launch` ↔ bash 的 `open_chrome` ↔ docs/dev/browser.md「用哪个浏览器」。动了它、`cookies.rs`、`cdp.rs`：拿真的两种浏览器也试一遍
+- 假的浏览器：`kit::chromefake`（`install_cca_chromium` + 独立 SQLite `v11` 读写交叉核验，`chromium_key` 是它自己的密钥，`want_license` 写上要第几版授权；`install` 假 `Google Chrome.app`，照真的丢掉读不懂的、没有到期日的 Cookie）；沙箱测试只在 `home_swapped()` 时认 `CCA_CHROMIUM_APP` / `CCA_SYSTEM_CHROME_APP` / `CCA_CHROME_APP`
 - 私有：`chrome`（含临时 `.oscrypt-*.key` 与 `cca-identity.json`）及 `browser-backups` 在 `CCA_DIR_PRIVATE` 里；`cca restore` 备份排除 `*/browser-backups` 与 `kernels`，`secrets-forget all` 清除 `cca-browser-safe-storage` 主密钥
