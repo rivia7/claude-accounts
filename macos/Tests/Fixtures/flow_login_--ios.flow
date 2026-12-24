@@ -1,5 +1,5 @@
 {"v":1,"ev":"screen","label":"iPhone-SE3-2","ws":"ws://127.0.0.1:9/ws/demo","web":"http://127.0.0.1:9/#demo"}
 {"v":1,"ev":"screen","label":"iPhone-SE3-2","ws":"ws://127.0.0.1:9/ws/demo","web":"http://127.0.0.1:9/#demo","hands":true}
-{"v":1,"ev":"ask","seq":1,"q":"ios.verify","title":"在 iOS 设备上完成验证","message":"grace@example.com 的登录页在 iOS 设备（iPhone-SE3-2）上要人来验证。现在可以直接在实时画面里点按、输入，完成后点继续：cca 接着操作、取回授权码并锁屏。已经复制了授权码的话，也可以贴在下面。","fields":[{"id":"v","kind":"text","label":"授权码（留空则自动从手机取回）","default":"","value":"","error":"","hint":"","optional":true}]}
+{"v":1,"ev":"ask","seq":1,"q":"ios.verify","title":"在 iOS 设备上完成验证","message":"grace@example.com 在 iOS 设备（iPhone-SE3-2）上的登录停下来等人：登录页出现了人机验证，已保持手机亮屏停在该页面，未做任何点击。在实时画面里就能点按、输入，做完后点继续：cca 接着登录，完了锁屏。已经复制了授权码的话，也可以贴在下面。","fields":[{"id":"v","kind":"text","label":"授权码（留空则自动从手机取回）","default":"","value":"","error":"","hint":"","optional":true}]}
 {"v":1,"ev":"screen","label":"iPhone-SE3-2","ws":"ws://127.0.0.1:9/ws/demo","web":"http://127.0.0.1:9/#demo"}
 {"pause":true}

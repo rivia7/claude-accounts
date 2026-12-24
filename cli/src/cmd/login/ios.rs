@@ -26,7 +26,7 @@ use crate::py::obj::{Dict, V};
 use crate::py::path;
 use crate::py::proc::{self, Cmd as Proc, Out, ProcError};
 use crate::py::text::{self, sh_quote};
-use crate::py::time::time;
+use crate::py::time::{strftime_local, time};
 use crate::py::url::{parse_qsl, urlsplit};
 use crate::py::{die, exit, Fail, R};
 use crate::{dict, err, out, re};
@@ -1099,15 +1099,15 @@ fn remote_swipt_command(device: &str, config_home: &str) -> String {
     format!("exec sh -c {}", sh_quote(&script))
 }
 
-/// 交给 swipt 的整份脚本：照阶段（CFG 的 phase）带上要的那一份。只有注释的行不带：它要一次放得进一个管道（见 `remote_swipt_command`）
+/// 交给 swipt 的整份脚本：照阶段（CFG 的 phase）带上要的那一份。只有注释的行、空行、每行开头的缩进不带：它要一次放得进一个管道（见 `remote_swipt_command`）
 fn swipt_script(cfg: &Dict) -> String {
     let part = match cfg.str("phase").as_deref() {
         Some("start" | "collect") => SWIPT_FLOW,
         Some("step") => SWIPT_STEP,
         _ => "",
     };
-    let lines = part.lines().chain(SWIPT_SCRIPT.lines());
-    let code = lines.filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    let lines = part.lines().chain(SWIPT_SCRIPT.lines()).map(str::trim_start);
+    let code = lines.filter(|l| !l.is_empty() && !l.starts_with("//")).collect::<Vec<_>>().join("\n");
     format!("const CFG = {};\n{code}\n", json::dumps(&V::Dict(cfg.clone()), json::LINE))
 }
 
@@ -1313,6 +1313,8 @@ pub struct Login {
     password: Option<String>,
     /// 拿到授权码不马上锁屏：正开着手机画面，先把画面结束了，再 `ios-run … lock`（不然录屏的那条通知留到下一次解锁时弹出来，挡着那时的操作）
     keep: bool,
+    /// 这一次的登录什么时候作废（没有时限的是无穷大）
+    pub ends: f64,
 }
 
 impl Login {
@@ -1325,7 +1327,7 @@ impl Login {
         } else {
             None
         };
-        Ok(Login { target, session_file: session_file.into(), url, state, password, keep })
+        Ok(Login { target, session_file: session_file.into(), url, state, password, keep, ends: ios_agent::ends(url_file) })
     }
 
     /// 说给别人听的话里不能有的（登录网址、state、密码）换掉
@@ -1366,7 +1368,7 @@ impl Login {
         run_swipt_repl(&self.target, &cfg, secs)
     }
 
-    /// 脚本说的结果：拿到了授权码的打印它；停下来要人的（手机亮着停在那一页）退出码 20；别的是没成
+    /// 脚本说的结果：拿到了授权码的打印它；停下来要人的（手机亮着停在那一页）退出码 20，打印为什么停下，有时限的再打印人最晚几点要做完；别的是没成
     pub fn finish(&mut self, doc: &Dict) -> R<()> {
         match doc.str("status").as_deref() {
             Some("ok") => {
@@ -1381,7 +1383,12 @@ impl Login {
                 }
             }
             Some("need_human") => {
-                err!("• {}：{}", self.place(), why_stopped(doc));
+                let why = why_stopped(doc);
+                err!("• {}：{why}", self.place());
+                out!("{}", why.replace('\n', " "));
+                if self.ends.is_finite() {
+                    out!("{}", strftime_local("%H:%M", self.ends));
+                }
                 exit(RC_NEED_HUMAN)
             }
             _ => die(format!("在 {} 上完成登录失败：{}", self.place(), why_stopped(doc))),
@@ -1440,7 +1447,7 @@ fn ios_run(args: &[String]) -> R<()> {
         .unwrap_or(LOGIN_WAIT);
     let doc = login.run(phase, dict! { "timeoutMs" => (wait_secs * 1000.0) as i64 }, wait_secs + 45.0)?;
     if doc.truthy("stuck") {
-        match ios_agent::may_help(key, &login.target, url_file) {
+        match ios_agent::may_help(key, &login) {
             Ok(()) => {
                 err!("• {}：脚本没走完：{}", login.place(), why_stopped(&doc));
                 login.target.left = V::Dict(doc);

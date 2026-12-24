@@ -5,7 +5,7 @@
 // tests/ios_script.mjs runs them against a fake phone (login_script in tests/ios_kit.rs).
 // What Claude's pages, Mail and Safari's menus look like was read off iPhone SEs with iOS 27 (2026-12-23), from the
 // login page to the callback; "Sign in again" is as Swipt's cca-login skill has it. Chrome and Gmail are from a login on
-// one of them (iOS 27.3, 2026-12-24).
+// one of them (iOS 27.3, 2026-12-24), and so is the page on which Google asks whether the app is its own.
 
 const SAFARI = "com.apple.mobilesafari";
 const CHROME = "com.google.chrome.ios";
@@ -15,6 +15,17 @@ const HOME_SCREEN = "com.apple.springboard"; // iOS's own questions belong to it
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const browserId = () => (CFG.browser === "safari" ? SAFARI : CHROME);
+
+// Whose page may be typed in, by tool.
+const PAGES = {
+  claude: /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/,
+  codex: /(^|\.)(openai\.com|chatgpt\.com)$/,
+  agy: /(^|\.)google\.com$/,
+};
+
+// Where else a login leads: to those who sign somebody in for the tool, and to the page with Antigravity's code.
+const ON_THE_WAY =
+  /(^|\.)(google\.com|youtube\.com|apple\.com|icloud\.com|live\.com|microsoft\.com|microsoftonline\.com|okta\.com|github\.com|antigravity\.google)$/;
 
 // Trying again is no use, for the script or for the helper: the phone is gone, the app is not installed, the phone does not
 // unlock, or swipt does not know the call.
@@ -76,6 +87,8 @@ function findButton(snap, words) {
   return allElements(snap).find((e) => visible(e) && isButton(e, words));
 }
 
+const findPassword = (snap) => appElements(snap).find((e) => visible(e) && e.role === "textField" && e.secure);
+
 const CANCEL = /^(Cancel|Close|取消|关闭)$/i; // leaves a browser's address bar as it was
 
 // "Done" in the bar on top of the keyboard. Chrome's list of tabs has one too, at the bottom of the screen.
@@ -85,30 +98,60 @@ function findDone(snap) {
   return allElements(snap).find((e) => visible(e) && isButton(e, words) && e.point[1] < screenHeight * 0.9);
 }
 
+// What is in view, and where: the same after a swipe when the page does not move any more.
+const places = (snap) =>
+  appElements(snap)
+    .filter((e) => visible(e) && e.label)
+    .map((e) => `${e.label} ${e.value ?? ""} ${e.point}`)
+    .join("\n");
+
+// How far down the page is, in percent, and how many screens long: its scroll bar has that.
+function scrolled(snap) {
+  const bar = appElements(snap).find((e) => e.role === "slider" && /^(Vertical|垂直)/i.test(e.label || ""));
+  return { at: parseInt(bar?.value) || 0, pages: Number(bar?.label.match(/\d+/)?.[0]) || 1 };
+}
+
 // Bring something on a browser's page to where a tap reaches it. What is off the screen or under the keyboard is not in
 // the snapshot at all (Mail has it there, with offScreen), and Safari takes the taps on the 16 points above its toolbar
-// for itself (from 0.85 of the height on an iPhone SE, further down on a taller phone). So put the keyboard away ("Done"
-// is in the bar on top of it; a swipe on it can type) and go down the page, along the right edge, where there is nothing
-// to tap, until `find` has it clear of that or the page does not move any more. Gives back the last snapshot too: what
-// was found in an earlier one has moved.
-async function scrollTo(snap, find, screenInfo) {
-  const { width, height } = screenInfo;
-  const places = (s) =>
-    appElements(s)
-      .filter((e) => visible(e) && e.label)
-      .map((e) => `${e.label} ${e.point}`)
-      .join("\n");
+// for itself (from 0.85 of the height on an iPhone SE, further down on a taller phone). So put the keyboard away and go
+// down the page until `find` has it clear of that (`above`) or the page does not move any more. Gives back the last
+// snapshot too: what was found in an earlier one has moved. All of them go into `seen`.
+async function scrollTo(snap, find, screenInfo, { above = 0.82, most = 5, seen = [] } = {}) {
   for (let i = 0; ; i++) {
     const hit = find(snap);
-    if (i === 5 || (hit && hit.point[1] < height * 0.82)) return { snap, hit };
-    const done = findDone(snap);
-    const before = done ? null : places(snap);
-    if (done) await tapPoint(done.point, 0);
-    else await input.swipe([width * 0.92, height * 0.72], [width * 0.92, height * 0.3], { durationMs: 420 });
-    await pause(900);
-    snap = await readScreen();
+    if (i === most || (hit && hit.point[1] < screenInfo.height * above)) return { snap, hit };
+    const before = findDone(snap) ? null : places(snap);
+    if (before && scrolled(snap).at === 100) return { snap, hit };
+    snap = await movePage(snap, 0.72, 0.3, screenInfo);
+    seen.push(snap);
     if (places(snap) === before) return { snap, hit: find(snap) };
   }
+}
+
+// One swipe on a browser's page, along the right edge, where there is nothing to tap. With the keyboard open that can
+// type: then put it away instead ("Done" is in the bar on top of it).
+async function movePage(snap, from, to, { width, height }) {
+  const done = findDone(snap);
+  if (done) await tapPoint(done.point, 0);
+  else await input.swipe([width * 0.92, height * from], [width * 0.92, height * to], { durationMs: 420 });
+  await pause(900);
+  return readScreen();
+}
+
+// The way to a button that says yes, or puts something off, from the top of the page: whose yes it is can stand further
+// up, off the screen by now. `seen` has all of the page as far as the button, for mailsOn. A long swipe at the top
+// would load the page again: so near it they are short. Two buttons that belong together can stand one below the other:
+// what is under the hit has to be in view, too.
+async function seeFromTop(snap, find, screenInfo) {
+  const seen = [snap];
+  for (let i = 0; i < 15 && scrolled(snap).at > 0; i++) {
+    const { at, pages } = scrolled(snap);
+    const before = places(snap);
+    snap = await movePage(snap, 0.33, at > 30 && pages > 2 ? 0.75 : 0.45, screenInfo);
+    seen.push(snap);
+    if (places(snap) === before) break;
+  }
+  return { ...(await scrollTo(snap, find, screenInfo, { above: 0.64, most: 15, seen })), seen };
 }
 
 // Tap it there. False: the page does not have it.
@@ -118,10 +161,14 @@ async function pressInPage(snap, find, screenInfo) {
   return Boolean(hit);
 }
 
-// Send off what was typed: with the page's button (typing has moved it), or with the return key when there is none or the
-// keyboard lies over it.
+// Send off what was typed: with the page's button (typing has moved it), or with the return key when there is none or
+// the keyboard lies over it. The bar on top of Safari's keyboard has a "Next" of its own, left of "Done": that one only
+// goes to the next field.
 async function submit(words, screenInfo) {
-  const find = (s) => findButton(s, words);
+  const find = (s) => {
+    const bar = findDone(s)?.point[1];
+    return allElements(s).find((e) => visible(e) && isButton(e, words) && !(Math.abs(e.point[1] - bar) < 20));
+  };
   const snap = await readScreen();
   if (find(snap)) return pressInPage(snap, find, screenInfo);
   await input.pressKey("return");
@@ -295,23 +342,101 @@ async function appOnScreen() {
   return "";
 }
 
+const SHEET = /^(sheet|alert|dialog)$/;
 const SAY_NO =
   /^(Don['’]t (Allow|Use)|Not Now|Later|Ask App Not to Track|Cancel|不允许|不使用|以后|稍后|以后再说|要求 ?App ?不跟踪|取消)$/i;
 
+// Apple's part of a login, for an account that was made with Apple: a page of theirs, or a sheet of the system, and then
+// the one that wants the passcode of the phone.
+const BY_APPLE =
+  /\b(appleid|account)\.apple\.com\b|using\s+your\s+Apple\s+(Account|ID)|Continue\s+with\s+Passcode|Enter\s+((your|iPhone)\s+)?Passcode|Passcode\s+field|使用(你|您)的\s*Apple\s*(账户|帐户|ID)|使用密码继续|输入\s*iPhone\s*的?密码/i;
+const APPLE = {
+  reason: "apple",
+  detail:
+    "这个账号是用 Apple 登录的，要人确认：在手机停着的那一页上点「Sign In」或「Continue」，再按触控 ID 或者输锁屏密码",
+};
+
+// A button on something of iOS's own, which can have no place on the screen. False: it did not take it.
+async function pressTheirs(el) {
+  try {
+    if (visible(el)) {
+      await tapPoint(el.point, 900);
+    } else {
+      await accessibility.perform(el, "press");
+      await pause(900);
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// iOS asks about a password, over Safari's page: whether to fill one in, 1 to 2 s after the field got the focus, and
+// whether to keep the one that was sent off. The page below reads as before, but the taps and the keys do not reach it.
+// Say no: with the button of its own sheet, or one that another process has drawn. The page can have a "Not now", too,
+// and Safari has a "Close", while a page is loading.
+const OF_PASSWORDS = /^(Fill|Save|Update) Password\b|^Would you like to save this password|(填充|存储|保存|更新).{0,8}密码/i;
+async function refusePasswords(els) {
+  const asks = (e) => OF_PASSWORDS.test((e.label || "").trim());
+  if (!els.some(asks)) return false;
+  const sheets = els.filter((e) => SHEET.test(e.role)).map((e) => walkElements(e));
+  const theirs = els.filter((e) => !e.offScreen && (e.remote || !e.point));
+  const no = [...sheets.filter((all) => all.some(asks)).flat(), ...theirs].find((e) =>
+    isButton(e, /^(Not Now|Close|Cancel|以后|关闭|取消)$/i),
+  );
+  return Boolean(no) && pressTheirs(no);
+}
+
+// The same for all that `snap` has, and, once a password was `typed`, for what a read of the screen does not have (see
+// sheetOver). True: there was such a question, and it is out of the way.
+async function refusedPassword(snap, typed) {
+  if (await refusePasswords(allElements(snap))) return true;
+  return typed && snap.app === SAFARI && Boolean((await sheetOver({ quick: true })).refused);
+}
+
+// Another process has put something over the browser: Apple's part of a login (`apple`), or a question about a
+// password, which is told no (`refused`). A read of the whole screen has an empty shell for it, if anything ("Safari",
+// 2026-12-24, iOS 27.3): swipt goes into it only when it reads the app in front, and `full`. Where that fails there is
+// the picture, but for a `quick` look. One try each: the next look comes soon.
+async function sheetOver({ quick = false } = {}) {
+  try {
+    const { root } = await readAgain(() => accessibility.snapshot({ scope: "frontApp", full: true }), 0);
+    const els = walkElements(root);
+    if (BY_APPLE.test(els.map(textOf).join("\n"))) return { apple: true };
+    if (await refusePasswords(els)) return { refused: true };
+  } catch (_) {}
+  if (quick) return {};
+  try {
+    return { apple: BY_APPLE.test((await readText(0)).map((l) => l.text).join("\n")) };
+  } catch (_) {
+    return {};
+  }
+}
+
 // iOS asks something of its own ("“Chrome” Would Like to Send You Notifications", "Turn on iMessage?"): that lies over
 // every app and takes the taps. Say no, or put it away when it only tells something (one button). Anything else is for a
-// person to answer.
+// person to answer, and so is Apple's part of a login (`apple`).
 async function refuseQuestion() {
-  let sheet;
+  let els = [];
   try {
-    const els = allElements(await accessibility.snapshot({ scope: "screen" }));
-    sheet = els.find((e) => /^(sheet|alert|dialog)$/.test(e.role) && e.label);
+    els = allElements(await accessibility.snapshot({ scope: "screen" }));
   } catch (_) {}
-  if (!sheet) return { asks: "", refused: false };
-  const buttons = walkElements(sheet).filter((e) => visible(e) && isButton(e, /./));
-  const no = buttons.find((e) => SAY_NO.test(e.label.trim())) || (buttons.length === 1 && buttons[0]);
-  if (no) await tapPoint(no.point, 900);
-  return { asks: sheet.label.trim().slice(0, 80), refused: Boolean(no) };
+  const sheet = els.find((e) => SHEET.test(e.role) && e.label);
+  if (!sheet) return { asks: "", refused: false, icons: els.some((e) => e.role === "icon") };
+  const buttons = walkElements(sheet).filter((e) => isButton(e, /./));
+  const apple = BY_APPLE.test(walkElements(sheet).map(textOf).join("\n"));
+  const no = !apple && (buttons.find((e) => SAY_NO.test(e.label.trim())) || (buttons.length === 1 && buttons[0]));
+  return { asks: sheet.label.trim().slice(0, 80), refused: Boolean(no) && (await pressTheirs(no)), apple };
+}
+
+// What lies over the browser when `app`, the one in front, is springboard: a question (see refuseQuestion), something
+// that sheetOver knows, or something else (`unknown`). Nothing, when it is the home screen with its icons.
+async function coveredBy(app) {
+  if (app !== HOME_SCREEN) return {};
+  const question = await refuseQuestion();
+  if (question.asks || question.icons) return question;
+  const over = await sheetOver();
+  return over.apple || over.refused ? over : { unknown: true };
 }
 
 // Every read of the screen goes through here, except in tapSafariIcon, dismissPasteAlertIfPresent, appOnScreen and
@@ -341,8 +466,8 @@ async function readScreen(scope = "screen", ms = undefined) {
   return snap;
 }
 
-function readText() {
-  return readAgain(async () => (await screen.screenshot()).recognizeText());
+function readText(ms = undefined) {
+  return readAgain(async () => (await screen.screenshot()).recognizeText(), ms);
 }
 
 async function lockDevice() {
@@ -452,22 +577,87 @@ function findChromeAddressBar(els) {
   return button ? { el: button, collapsed: true } : null;
 }
 
-// What a page says, without the browser's own buttons (their names are short, but for two of Chrome's) and the status bar.
+// Whose page this is, by the address bar; "" when that is not to be seen.
+function hostOf(snap) {
+  const words = ((snap && findAddressBar(snap)?.el.value) || "").replace(/[^\x21-\x7e]+/g, " ").trim();
+  return words.match(/^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?=[:/\s]|$)/i)?.[1].toLowerCase() || "";
+}
+
+// The same with the address bar brought back first: the keyboard hides Safari's, and Chrome's folds up after a scroll.
+async function seeHost(snap) {
+  for (let i = 0; i < 2 && !hostOf(snap); i++) {
+    const bar = findAddressBar(snap);
+    const next = findDone(snap) || (bar?.collapsed && bar.el);
+    if (!next) break;
+    await tapPoint(next.point, 900);
+    snap = await readScreen();
+  }
+  return { snap, host: hostOf(snap) };
+}
+
+// What a page says, without the browser's own buttons (their names are short, but for two of Chrome's), the scroll bars
+// and the status bar.
 function pageWords(snap) {
   const own = /^(Address and search bar|Collapsed primary toolbar)/i;
-  const words = appElements(snap).map((e) => (e.label || "").trim());
+  const words = appElements(snap).map((e) => (e.role === "slider" ? "" : (e.label || "").trim()));
   return new Set(words.filter((w) => w.length > 12 && !own.test(w)));
 }
 
+// Whether the page has come: in Chrome it is empty for the first seconds, while the address bar has its name already.
+// One that somebody has scrolled is there, too, whatever is in view.
+const hasCome = (snap) =>
+  scrolled(snap).at > 0 ||
+  appElements(snap).some(
+    (e) =>
+      visible(e) &&
+      e.label &&
+      /^(text|heading|link|button|textField)$/.test(e.role) &&
+      e.point[1] > 60 &&
+      e.point[1] < screenHeight * 0.9, // between the bars
+  );
+
+const titlesOn = (snap) =>
+  allElements(snap)
+    .filter((e) => visible(e) && e.role === "heading" && e.label)
+    .map((e) => e.label.trim());
+
+// The page that is to go now (`old`, for oldPageStays): what it says, in all the views of it, and whose it is.
+const leaving = (...snaps) => ({
+  words: new Set(snaps.flatMap((s) => [...pageWords(s)])),
+  titles: new Set(snaps.flatMap(titlesOn)),
+  host: snaps.map(hostOf).find(Boolean) || "",
+  code: snaps.map(codeOn).find(Boolean) || "",
+  at: Date.now(),
+});
+
+// Safari offers to stop loading (its button is called "Close", but so are others), Chrome has a bar for it, and Google's
+// pages one of their own.
+const isComing = (snap) =>
+  isLoading(snap) ||
+  allElements(snap).some((e) => e.identifier === "StopButton" || (visible(e) && e.role === "progressIndicator"));
+
 // A browser goes on showing the page before until the new one arrives, 3 to 7 seconds on a real phone. A login that
-// failed left its last page there: that page says nothing about this login, and a tap on it would be lost.
+// failed left its last page there: that page says nothing about this login, and a tap on it would be lost. And after a
+// tap or a password it is not a new page that asks again. Go by the headings: Google's pages have half of their words
+// in common. Without any, by the words, and by the view that has less of them: the keyboard hides some, and so does a
+// scroll. A view with none at all is no new page yet.
 function oldPageStays(snap, old) {
+  const titles = titlesOn(snap);
   const words = pageWords(snap);
   const kept = [...words].filter((w) => old.words.has(w)).length;
-  if (kept <= Math.max(words.size, old.words.size) / 2) return false;
-  // The new page may say the same. By now it is there, unless Safari still offers to stop loading.
-  const loading = allElements(snap).some((e) => e.identifier === "StopButton" || /^Close$/i.test(e.label || ""));
-  return Date.now() - old.at < (loading ? 30000 : 10000);
+  const byTitle = titles.length > 0 && old.titles.size > 0;
+  const few = words.size > 0 && kept <= Math.min(words.size, old.words.size) / 2;
+  if (byTitle ? titles.some((t) => !old.titles.has(t)) : few) return false;
+  // The new page may say the same. By now it is there, unless the browser is still loading.
+  return Date.now() - old.at < (isComing(snap) ? 30000 : 10000);
+}
+
+// A page that no login leads to, or none: Safari's address bar is there, with no address in it.
+function isElsewhere(snap) {
+  const host = hostOf(snap);
+  if (host) return !PAGES[CFG.tool].test(host) && !ON_THE_WAY.test(host);
+  const bar = snap.app === SAFARI && findAddressBar(snap);
+  return Boolean(bar) && !bar.collapsed && !/localhost|\w[.:]\w/.test(bar.el.value || "");
 }
 
 // Gives back what the page before said, for oldPageStays.
@@ -479,14 +669,14 @@ async function openUrlInBrowser(bundleId, url, screenInfo) {
   try {
     if (url) await device.setPasteboard(url);
     let snap = await readScreen();
-    const words = pageWords(snap);
-    const opened = () => ({ words, at: Date.now() });
+    const before = [snap];
 
     // What hides the address bar: the keyboard, still open on the page before.
     const done = !findAddressBar(snap) && findDone(snap);
     if (done) {
       await tapPoint(done.point, 900);
       snap = await readScreen();
+      before.push(snap);
     }
 
     let bar = findAddressBar(snap);
@@ -509,13 +699,13 @@ async function openUrlInBrowser(bundleId, url, screenInfo) {
     if (pasteAndGo) {
       await tapPoint(pasteAndGo.point, 1200);
       await dismissPasteAlertIfPresent();
-      return opened();
+      return leaving(...before);
     }
 
     // Fallback: focus address textField, paste URL, and press return.
     await tapPoint(barPoint, 550);
     await openTyped(url);
-    return opened();
+    return leaving(...before);
   } finally {
     await clearPasteboard();
   }
@@ -556,7 +746,7 @@ async function openTyped(url) {
 
 async function openUrlInChrome(url) {
   let snap = await clearChrome(await readScreen());
-  const words = pageWords(snap);
+  const before = leaving(snap);
   let bar = findAddressBar(snap);
   for (let i = 0; i < 3 && bar?.collapsed; i++) {
     await tapPoint(bar.el.point, 900);
@@ -572,7 +762,7 @@ async function openUrlInChrome(url) {
   } finally {
     await clearPasteboard();
   }
-  return { words, at: Date.now() };
+  return { ...before, at: Date.now() };
 }
 
 // The login page, in Chrome in a tab of its own. Gives back what the page before said, for oldPageStays.
@@ -587,7 +777,7 @@ function openLoginPage(screenInfo) {
 async function openInNewTab(bundleId, url, screenInfo, { first = false } = {}) {
   await launchApp(bundleId);
   await pause(1400);
-  if (bundleId === CHROME && url && (await startChromeWith(url))) return { words: new Set(), at: Date.now() };
+  if (bundleId === CHROME && url && (await startChromeWith(url))) return leaving();
   if (!(await newTab(bundleId, { first })) && !first) return null;
   return openUrlInBrowser(bundleId, url, screenInfo);
 }
@@ -681,7 +871,8 @@ function matchCallbackString(raw) {
   if (/^[A-Za-z0-9._~-]{16,}#[A-Za-z0-9._~-]{16,}$/.test(s)) {
     if (!CFG.state || s.endsWith("#" + CFG.state)) return s;
   }
-  if (CFG.tool === "agy" && /^4\/[0-9A-Za-z_-]{20,}$/.test(s)) {
+  // A whole one of Google's has 73 characters. On a phone that is two lines, and a page can give them one by one.
+  if (CFG.tool === "agy" && /^4\/[\w.~-]{58,}$/.test(s)) {
     return s;
   }
   return null;
@@ -742,25 +933,18 @@ async function extractCallback(snap) {
       joined,
     );
   const looksLikeAgyCallback =
-    CFG.tool === "agy" &&
-    (/antigravity\.google/i.test(joined) ||
-      /authorization code|paste this code|return to your|已获授权|授权码/i.test(joined));
+    CFG.tool === "agy" && /antigravity\.google|paste this code|将此代码粘贴|將此程式碼貼上/i.test(joined);
   const looksLikeClaudeCodePage =
     CFG.tool === "claude" &&
     /Authentication Code|Paste this into Claude Code|oauth\/code\/callback/i.test(joined);
-
-  if (looksLikeLocalhostRefused || looksLikeAgyCallback) {
-    const url = await readFocusedAddressUrl(snap);
-    if (url) return url;
-  }
 
   if (looksLikeAgyCallback || looksLikeClaudeCodePage) {
     const copyBtn = els.find(
       (e) =>
         visible(e) &&
-        (e.role === "button" || e.traits?.includes("button")) &&
-        /^(Copy|Copy code|Copy Authentication Code|复制|复制代码|复制授权码)$/i.test(
-          (e.label || "").trim(),
+        isButton(
+          e,
+          /^(Copy|Copy code|Copy Authentication Code|Copy to clipboard|复制|复制代码|复制授权码|复制到剪贴板|複製到剪貼簿)$/i,
         ),
     );
     if (copyBtn) {
@@ -784,14 +968,34 @@ async function extractCallback(snap) {
     }
   }
 
-  return null;
+  return looksLikeLocalhostRefused ? readFocusedAddressUrl(snap) : null;
 }
+
+// Antigravity's page takes the code out of its address at once, and writes it on the page. Loaded again (the phone was
+// locked for long, say) it has none.
+const codeGone = (snap) =>
+  CFG.tool === "agy" &&
+  allElements(snap).some((e) => /^(No authorization code found|未找到授权码|未找到授權碼)/i.test(e.label || ""));
+
+// The code that it writes there, put together again when it takes more than one line; "" when there is none.
+function codeOn(snap) {
+  const says = appElements(snap).map((e) => (e.label || "").trim());
+  const code = says.filter(Boolean).join("\n").match(/^4\/[\w.~-]*(\n[\w.~-]+)*$/m);
+  return code ? code[0].replace(/\n/g, "") : "";
+}
+
+// The page as an earlier login has left it: the code on it was there `before`. "Copy to clipboard" would hand out that
+// old one.
+const codeOfBefore = (snap, before) => CFG.tool === "agy" && Boolean(before.code) && codeOn(snap) === before.code;
 
 function detectHumanChallenge(snap) {
-  return challengeIn(allElements(snap).map(textOf).join("\n"));
+  return challengeIn(allElements(snap).map(textOf).join("\n"), Boolean(findPassword(snap)));
 }
 
-function challengeIn(joined) {
+// Checks that only a person may pass. `password`: the page has a field for one. Google writes "To continue, first
+// verify it's you" over that, too. OpenAI hands an account that was made with Apple over to Apple, and sends it no code
+// by mail.
+function challengeIn(joined, password) {
   if (
     /\byou(['’]| a)re (a )?(human|real person|not a robot)\b|\bI(['’]| a)m (a )?(human|not a robot)\b|\btype the (text|characters) you|hCaptcha|reCAPTCHA|Cloudflare|Turnstile|人机(身份)?验证|(确认|证明)(你|您)(是|不是)(真人|机器人)|安全验证/i.test(
       joined,
@@ -803,16 +1007,44 @@ function challengeIn(joined) {
     };
   }
   if (
-    /2-Step Verification|两步验证|Check your Google Pixel|Check your iPhone|Tap Yes on your|Open the Gmail app|Verify it['’]s you|验证您的身份/i.test(
+    /2-Step Verification|两步验证|Check your Google Pixel|Check your iPhone|Tap Yes on (your|the prompt)|Open the (Gmail|Google) app/i.test(
       joined,
-    )
+    ) ||
+    (!password && /Verify (that )?it['’]s you|验证您的身份/i.test(joined))
   ) {
     return {
       reason: "verify",
       detail: "登录页要求在手机上完成两步验证，已保持手机亮屏停在该页面",
     };
   }
-  return null;
+  return BY_APPLE.test(joined) ? APPLE : null;
+}
+
+// OpenAI does not know this address and wants to make an account, with a password that is still to be chosen.
+const wantsSignUp = (snap) =>
+  Boolean(findPassword(snap)) &&
+  appElements(snap).some((e) =>
+    /^(Create your account|Set your password|创建(你|您)的[账帐][户号]|设置(你|您)的密码)/i.test((e.label || "").trim()),
+  );
+
+// The button on the last page of Google's or OpenAI's that says yes to the login, and the one that puts off something
+// that they want on the way (a passkey, a phone number to get back in with): next to that one "Continue" is a yes to
+// something else.
+const SAY_YES = /^(Continue|Authorize|Allow|Accept|Sign in|继续|授权|允许|登录|繼續|授權|允許|登入)$/i;
+const PUT_OFF = /^(Not now|No,? thanks|Skip|Later|Maybe later|Remind me later|Do this later|以后再说|暂不|跳过|不用了)$/i;
+
+// The addresses on the page, as far as `snaps` show it: is CFG.email there, and whose are they if it is not? Google
+// takes no notice of dots, nor of what follows a plus.
+const mailsOn = (...snaps) => mailsIn(snaps.flatMap(appElements).flatMap((e) => [e.label || "", e.value || ""]));
+
+function mailsIn(words) {
+  const plain = (mail) => {
+    const [name, at] = mail.toLowerCase().split("@");
+    return /^g(oogle)?mail\.com$/.test(at) ? `${name.replace(/\+.*|\./g, "")}@gmail.com` : `${name}@${at}`;
+  };
+  const all = words.flatMap((w) => w.match(/[\w.%+-]+@[\w-]+(\.[\w-]+)+/g) || []);
+  const ours = !CFG.email || all.some((mail) => plain(mail) === plain(CFG.email));
+  return { ours, others: ours ? [] : all };
 }
 
 // The link in Claude's mail; Gmail may hand it out wrapped in one of Google's own.
@@ -974,6 +1206,17 @@ async function extractClaudeSixDigitViaSecondTab(bundleId, magicLink, screenInfo
   return sixDigit ? { code: sixDigit } : null;
 }
 
+// The password, without what iOS lays over Safari's page then (see refusePasswords): the return key has to reach the
+// page.
+async function fillPassword(el) {
+  const there = await fillTextField(el, CFG.password);
+  if (there && browserId() === SAFARI) {
+    await pause(1500);
+    await refusedPassword(await readScreen(), true);
+  }
+  return there;
+}
+
 // A field of a page. False: the text did not get there.
 async function fillTextField(el, text) {
   try {
@@ -1008,13 +1251,13 @@ const onNewTab = (snap) =>
 // What the page calls itself, for the person who reads why it stopped here.
 function pageTitle(snap) {
   if (onNewTab(snap)) return "新标签页"; // its headings are Chrome's own ("Chrome Tips")
-  const heading = allElements(snap).find((e) => visible(e) && e.role === "heading" && e.label);
-  return heading ? heading.label.trim().slice(0, 60) : "";
+  return (titlesOn(snap)[0] || "").slice(0, 60);
 }
 
 const isLoading = (snap) => allElements(snap).some((e) => visible(e) && /\bLoading\b/i.test(textOf(e)));
 
-const findAuthorize = (snap) => findButton(snap, /^(Authorize|Allow|授权|允许)$/i);
+const AUTHORIZE = /^(Authorize|Allow|授权|允许)$/i;
+const findAuthorize = (snap) => findButton(snap, AUTHORIZE);
 
 function signedInAs(snap) {
   const words = allElements(snap).map(textOf).join("\n");

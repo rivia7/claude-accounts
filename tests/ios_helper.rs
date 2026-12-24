@@ -284,7 +284,7 @@ fn who_can_take_over(t: &mut Ctx) {
     fx.flag("swipt_stuck", r#"{"status": "need_human", "reason": "mail", "detail": "没等到 Claude 的信", "stuck": true}"#);
     fx.stopped();
     let r = fx.assist("-");
-    assert_eq!((r.code, r.out.as_str()), (20, ""));
+    assert_eq!((r.code, r.out.as_str()), (20, "没等到 Claude 的信\n"));
     says(&r, "没等到 Claude 的信");
     // 换个办法也没用的（没有 stuck）：不请
     fx.flag("swipt_stuck", r#"{"status": "error", "error": "这个账号登录不了"}"#);
@@ -601,7 +601,7 @@ fn nothing_secret_is_told(t: &mut Ctx) {
     assert!(!fsx::read_text(fx.sb.home.join("swipt.log")).contains(&state_of("claude")));
 }
 
-/// Codex 给出登录网址以后自己只等 10 分钟：剩下的不够了就不请，请了的只做到那以前
+/// Codex 给出登录网址以后自己只等 10 分钟：剩下的不够了就不请，请了的只做到那以前，要人来的说最晚几点做完
 fn codex_waits_ten_minutes(t: &mut Ctx) {
     let given = |fx: &Fx, ago: u64| {
         let f = std::fs::File::options().write(true).open(&fx.url).unwrap();
@@ -627,6 +627,17 @@ fn codex_waits_ten_minutes(t: &mut Ctx) {
     let r = fx.assist(&d);
     assert_eq!((r.code, r.out.as_str()), (0, "good-ios-codex#st-secret-codex\n"), "{}", r.err);
     says(&r, "最多 40 步、5 分钟");
+    // 停下来要人的打印为什么、那是几点（这台机器上的时间），bash 的那一问照它说：请来的说要人的、脚本自己停下来的都是
+    let mut fx = Fx::new(t, "codex");
+    fx.sb.set_env("TZ", "UTC-8");
+    given(&fx, 60);
+    let at = std::fs::metadata(&fx.url).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let till = iso(at.as_secs_f64() + 600.0 + 8.0 * 3600.0)[11..16].to_string();
+    let r = fx.helped(&[use_tool("give_up", obj! { "reason" => "要用触控 ID", "human" => true })], &[]);
+    assert_eq!((r.code, r.out), (20, format!("Gemini 停在这里：要用触控 ID\n{till}\n")), "{}", r.err);
+    fx.flag("swipt_stuck", r#"{"status": "need_human", "reason": "apple", "detail": "停在 Apple 的那一页"}"#);
+    let r = fx.script("start");
+    assert_eq!((r.code, r.out), (20, format!("停在 Apple 的那一页\n{till}\n")), "{}", r.err);
     // 别的两种一直等着
     let fx = Fx::new(t, "claude");
     given(&fx, 9000);
@@ -638,7 +649,7 @@ fn it_gives_up(t: &mut Ctx) {
     let quit = |human: bool| use_tool("give_up", obj! { "reason" => "停在拼图验证那一页", "human" => human });
     // 要人做一步的：和脚本停下来要人时一样，退出码 20，做完了接着走
     let r = fx.helped(&[use_tool("look", obj! {}), quit(true)], &[]);
-    assert_eq!((r.code, r.out.as_str()), (20, ""), "{}", r.err);
+    assert_eq!((r.code, r.out.as_str()), (20, "Gemini 停在这里：停在拼图验证那一页\n"), "{}", r.err);
     says(&r, &format!("{PHONE}（Chrome）：Gemini 停在这里：停在拼图验证那一页"));
     assert_eq!(fx.steps().len(), 1);
     // 人做完了又停住了：还能再请一回；第三回就不请了
@@ -652,7 +663,7 @@ fn it_gives_up(t: &mut Ctx) {
     let fx = Fx::new(t, "claude");
     fx.flag("swipt_stuck", r#"{"status": "need_human", "reason": "mail", "detail": "没等到 Claude 的信", "stuck": true}"#);
     let r = fx.helped(&[use_tool("give_up", obj! {})], &[]);
-    assert_eq!((r.code, r.out.as_str()), (20, ""));
+    assert_eq!((r.code, r.out.as_str()), (20, "没等到 Claude 的信\n"));
     says(&r, "请 Gemini 接着做也没成：它没有说为什么");
     says(&r, "没等到 Claude 的信");
 }
