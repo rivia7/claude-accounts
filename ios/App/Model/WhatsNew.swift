@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 64, date: "12 月 24 日", title: "用真实硬件的浏览器，只写「真实硬件」", points: [
+            .init(symbol: "laptopcomputer", text: "账号页、「所有账号的浏览器」页：用电脑自己的真实硬件的账号，只写「真实硬件」，不再写那台电脑的芯片和系统，下面一句说明网站看到的就是这台电脑。指定了机型的照旧写机型、芯片和系统。"),
+            .init(symbol: "icloud.and.arrow.down", text: "电脑上还没登录过的账号，浏览器一开始就用云端的资料，云端没有备份的才从头登录。别的电脑存的新一份有时换不上，也修好了。"),
+            .init(symbol: "brain.head.profile", text: "模型检测：Team 的账号在一台电脑上检测完，别的电脑几分钟里就看得到结论，手机上每台电脑写的也跟着换。"),
+            .init(symbol: "desktopcomputer", text: "后面两样要电脑上的 cca 更新到 4.1.17。手机的 App 这一版只改了说法，电脑不更新也能用。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 63, date: "12 月 24 日", title: "在手机上只同步一个账号的浏览器", points: [
             .init(symbol: "arrow.triangle.2.circlepath.icloud", text: "账号页「浏览器」的「更多」里新加「立即同步」：请电脑现在就把这一个账号的浏览器和云端同步一遍。「所有账号的浏览器」页里，每个账号的「更多」里也有。"),
             .init(symbol: "externaldrive.badge.plus", text: "「更多」里的「备份」改叫「在电脑上备份」：这一份只存在电脑上，云端没有。"),

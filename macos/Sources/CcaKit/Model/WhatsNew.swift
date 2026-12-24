@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.17", title: "没登录过的账号先用云端的浏览器资料，Team 能设默认的收信 Gmail", points: [
+            .init(symbol: "icloud.and.arrow.down",
+                  text: "这台 Mac 上还没登录过的账号，浏览器一开始就用云端的资料，云端没有备份的才从头登录。没取到的，第一次先不打开、说清楚为什么，再点一次就照样打开。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "修好云端新的一份换不上、说「只读回 60 条 Cookie」的问题。网站更新过的 Cookie 又变回旧的，也是同一个毛病，一起修好了；因此登录失效的账号，要再登录一次。"),
+            .init(symbol: "envelope.badge",
+                  text: "Team 页「收登录邮件的 Gmail」可以设一个默认的：没单独设的账号都用它，以后加进来的也是。管理员有几台 Mac 的，要一起更新到这一版。"),
+            .init(symbol: "desktopcomputer",
+                  text: "用真实硬件的浏览器，名字只写「真实硬件」，后面不再带括号，手机的 App 也一样。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.16", title: "修好独立浏览器丢登录的几种情况，模型检测的结论几分钟就同步", points: [
             .init(symbol: "key",
                   text: "打开独立浏览器时没拿到保存登录的密钥，现在就不打开、弹一条提示，登录都还在。以前浏览器会换一把自己的接着开，存着的登录全丢：刚退出马上又打开时偶尔会碰上。"),
