@@ -7,6 +7,7 @@
   "mail_forwarders": ["relay.example.com"],
   "account_forwarders": {"grace@example.com": ["b.example.net"]},
   "account_gmail": {"grace@example.com": "grace-inbox@example.com"},
+  "default_gmail": {"user": "team-inbox@example.com", "off": ["carol@example.com"]},
   "login_passwords": {"codex": ["frank@example.com"], "agy": []},
   "ios_login": {"devices": {"grace@example.com": "iPhone-SE3-2", "frank@example.com": "iPhone-SE3-1"}, "ssh": "ops@192.0.2.22", "ssh_key": null,
                 "config_home": "~/.config/swipt/cli/*", "resolver": "~/bin/find-phone", "hub_port": null, "hub_token_file": null, "auto": true},

@@ -10193,10 +10193,14 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    Team 给的账号在各台设备上信任哪些转发中转（不安全；设备上照它，
                                                    这些账号在设备上登记的不算）。不写是看现在的，off 是一个都不信任；写了账号
                                                    （邮箱）是单独给这个账号的：它信任的是给每个账号的加上单独给它的
-      cca team mail Team [账号 [Gmail 地址 | off]]
+      cca team mail Team [账号 [Gmail 地址 | --default | off]]
                                                    Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手）：
                                                    不写账号是看现在的；写了是问这个 Gmail 的应用专用密码，登录一次核对过
-                                                   才存、发布（跟着配置加密发给拿到这个账号的设备）；off 是不再给
+                                                   才存、发布（跟着配置加密发给拿到这个账号的设备）；--default 是改用
+                                                   默认的那个，off 是不再给
+      cca team mail Team --default [Gmail 地址 | off]
+                                                   默认的那个：没单独设的账号都用它，以后加进这个 Team 的也是；
+                                                   off 是不要默认的
       cca team password Team [账号 [off]]
                                                    Team 给的 ChatGPT、Gemini 账号的登录密码：不写账号是看给了哪些；
                                                    写了账号（工具:邮箱，或者邮箱）是问两遍密码、存上、发布（跟着配置加密发给
@@ -10453,11 +10457,11 @@ team_settle() {   # Team 的配置变了以后（加入、同步到新的一版�
 		core_follow   # 路由器那边没有要同步的（router_sync_soon 里先做这一步）：Team 的配置带的节点变了时本机的端口池照样跟上
 	fi
 	launchers_all
+	[ -n "${TEAM_BG:-}" ] || browser_fetch_bg   # 刚给的账号还没用过的，浏览器的资料先从云端取下来（后台那一趟最后自己取）
 }
 
 team_alias_lock() {   # cca team alias Team --lock|--unlock：锁定（解开）这个 Team 里账号的别名，再发布
 	local on=on out name stored
-	[ -n "${TEAM_BG:-}" ] || browser_fetch_bg   # 刚给的账号还没用过的，浏览器的资料先从云端取下来（后台那一趟最后自己取）
 	[ "$2" = --lock ] || on=off
 	out=$(py team-alias-lock "$1" "$on") || team_fail "$out" "没改成"
 	{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
@@ -10535,45 +10539,86 @@ team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team
 	team_settle
 }
 
-TEAM_MAIL_USAGE="用法: cca team mail Team [账号 [Gmail 地址 | off]]"
+TEAM_MAIL_USAGE="用法: cca team mail Team [账号 [Gmail 地址 | --default | off]] | cca team mail Team --default [Gmail 地址 | off]"
 
-team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手，3.8.0 起）。
-	            # 不写账号是列出设了的；写了账号（邮箱或者 工具:邮箱；按邮箱记，同一个邮箱的几种账号共用）是给它设：问 Gmail 地址（写了就不问）和它的应用专用密码（App 里是一页表单），
-	            # 辅助程序登录一次核对过才存、发布（密码经 stdin，跟着配置加密发给拿到这个账号的设备：那里照它，不进钥匙串）；off 是不再给
-	            # （各台设备上改回自己配的）。这台设备马上同步一次自己的配置，再照新的配置对一遍账号表
-	local team="$1" who="${2-}" addr="${3-}" out tid name e cur pw rc stored shared any="" msg erra="" errp="" also=""
+team_mail_using() {   # team_mail_using 几个：默认的收登录邮件的 Gmail 有几个账号用着，说成半句话
+	if [ "${1:-0}" = 0 ]; then printf '现在没有账号用它'; else printf '没单独设的 %s 个账号都用它' "$1"; fi
+}
+
+team_mail_ls() {   # team_mail_ls Team：默认的那个、单独设了的、说了不用的
+	local out tid name e cur n any=""
+	out=$(py team-mail "$1") || team_fail "$out" "没读出来"
+	{ IFS= read -r tid; IFS= read -r name; } <<< "$out"
+	while IFS=$'\t' read -r e cur n; do
+		[ -n "$e" ] || continue
+		[ -n "$any" ] || say "「${name}」给的账号收登录邮件的 Gmail（各台设备上照它；应用专用密码跟着配置加密发过去，只在那里用）："
+		any=1
+		if [ "$e" = --default ]; then say "  默认 → ${cur}（$(team_mail_using "$n")）"
+		elif [ "$cur" = off ]; then say "  ${e} → 不用（各台设备上照自己配的）"
+		else say "  ${e} → ${cur}"; fi
+	done <<< "$(printf '%s\n' "$out" | sed 1,2d)"
+	[ -z "$any" ] || return 0
+	say "「${name}」没给哪个账号设收登录邮件的 Gmail（各台设备上照它们自己配的：cca mail setup）"
+	say "  给所有账号定一个默认的：cca team mail ${name} --default"
+}
+
+team_mail() {   # cca team mail Team [账号 [Gmail 地址 | --default | off]] | Team --default [Gmail 地址 | off]：Team 给的账号在各台设备上用哪个 Gmail 收登录邮件
+	            # （邮箱助手，3.8.0 起；--default 4.1.17 起）。不写账号是列出来；写了账号（邮箱或者 工具:邮箱；按邮箱记，同一个邮箱的几种账号共用）是给它设：
+	            # 问 Gmail 地址（写了就不问）和它的应用专用密码（App 里是一页表单），辅助程序登录一次核对过才存、发布（密码经 stdin，跟着配置加密发给拿到
+	            # 这个账号的设备：那里照它，不进钥匙串）；账号写成 --default 是默认的那个：没单独设的账号都用它。地址写成 --default 是这个账号改用默认的，
+	            # off 是不再给（各台设备上改回自己配的）。这台设备马上同步一次自己的配置，再照新的配置对一遍账号表
+	local team="$1" who="${2-}" addr="${3-}" out tid name e cur how pw rc stored n was="" msg="" hint whom erra="" errp="" also=""
+	local shared="这些账号共用这一个 Gmail：只拿到其中一个账号的设备也读得到别的账号的登录邮件"
 	[ $# -le 3 ] || die "$TEAM_MAIL_USAGE"
-	if [ -z "$who" ]; then
-		out=$(py team-mail "$team") || team_fail "$out" "没读出来"
-		{ IFS= read -r tid; IFS= read -r name; } <<< "$out"
-		while IFS=$'\t' read -r e cur; do
-			[ -n "$e" ] || continue
-			[ -n "$any" ] || say "「${name}」给的账号收登录邮件的 Gmail（各台设备上照它；应用专用密码跟着配置加密发过去，只在那里用）："
-			any=1
-			say "  ${e} → ${cur}"
-		done <<< "$(printf '%s\n' "$out" | sed 1,2d)"
-		[ -n "$any" ] || say "「${name}」没给哪个账号设收登录邮件的 Gmail（各台设备上照它们自己配的：cca mail setup）"
-		return 0
-	fi
+	[ -n "$who" ] || { team_mail_ls "$team"; return; }
 	out=$(py team-mail "$team" "$who") || team_fail "$out" "没改成"
-	{ IFS= read -r tid; IFS= read -r name; IFS=$'\t' read -r e cur; } <<< "$out"
-	if [ "$addr" = off ]; then
-		[ -n "$cur" ] || { okay "「${name}」本来就没给 ${e} 设收登录邮件的 Gmail"; return 0; }
-		out=$(py team-mail "$team" "$e" off) || team_fail "$out" "没改成"
-		{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
-		gui_done team_mail "「${name}」不再给 ${e} 设收登录邮件的 Gmail"
-		okay "「${name}」不再给 ${e} 设收登录邮件的 Gmail（原来是 ${cur}）；$(team_stored "$stored")"
-		say "  拿到这个账号的设备下次同步配置时照它：改回那台设备自己配的 Gmail（cca mail setup）"
+	{ IFS= read -r tid; IFS= read -r name; IFS=$'\t' read -r e cur; IFS= read -r how; } <<< "$out"   # how：有默认的时是 own、default、off
+	case "$e:$addr" in
+		--default:off)
+			[ -n "$cur" ] || { okay "「${name}」本来就没有默认的收登录邮件的 Gmail"; return 0; }
+			was="原来是 ${cur}" msg="「${name}」不再有默认的收登录邮件的 Gmail" ;;
+		*:off)
+			[ -n "$cur" ] || { okay "「${name}」本来就没给 ${e} 设收登录邮件的 Gmail"; return 0; }
+			was="原来是 ${cur}" msg="「${name}」不再给 ${e} 设收登录邮件的 Gmail"
+			[ -z "$how" ] || was="${was}；默认的也不给它" ;;
+		--default:--default) die "$TEAM_MAIL_USAGE" ;;
+		*:--default)
+			[ "$how" != default ] || { okay "「${name}」给的账号 ${e} 本来就用默认的 ${cur} 收登录邮件"; return 0; }
+			[ -n "$cur" ] && was="原来是 ${cur}" || was="原来不用"
+			msg="「${name}」给的账号 ${e} 改用默认的" ;;
+	esac
+	if [ -n "$msg" ]; then
+		out=$(py team-mail "$team" "$e" "$addr") || team_fail "$out" "没改成"
+		{ IFS= read -r name; IFS= read -r stored; IFS= read -r n; } <<< "$out"
+		case "$e:$addr" in
+			--default:off) was="${was}，${n} 个账号用着它" ;;
+			*:--default) msg="${msg} ${n} 收登录邮件" ;;
+		esac
+		gui_done team_mail "$msg"
+		okay "${msg}（${was}）；$(team_stored "$stored")"
+		if [ "$addr" = off ]; then
+			say "  拿到这$([ "$e" = --default ] && printf 些 || printf 个)账号的设备下次同步配置时照它：改回那台设备自己配的 Gmail（cca mail setup）"
+		else
+			say "  拿到这个账号的设备下次同步配置时照它"
+		fi
 		py team-sync "$tid" >/dev/null 2>&1 || true
 		team_settle
 		return 0
 	fi
 	need_tty
+	if [ "$e" = --default ]; then
+		hint="收这些账号的登录邮件的 Gmail"
+		msg="「${name}」给的账号，没单独设的在各台设备上都用哪个 Gmail 收登录邮件（以后加进来的账号也用它；先把它们的邮件都转发到这个 Gmail）。"
+	else
+		hint="收 ${e} 的登录邮件的 Gmail"
+		msg="「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（先把它的邮件转发到这个 Gmail；同一个邮箱的 Claude、ChatGPT、Gemini 账号共用）。"
+	fi
 	if [ -n "$PROMPT_GUI" ]; then
-		msg="「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（先把它的邮件转发到这个 Gmail；同一个邮箱的 Claude、ChatGPT、Gemini 账号共用）。要这个 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母）：cca 登录一次核对过才存，跟着配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件，最好用一个只收这个账号登录邮件的 Gmail"
+		msg="${msg}要这个 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母）：cca 登录一次核对过才存，跟着配置加密发给拿到账号的设备、只在那里用；它能读这个邮箱里的所有邮件，最好用一个只收登录邮件的 Gmail"
+		[ "$e" != --default ] || msg="${msg}。${shared}，设备不都信得过的，给账号单独设一个"
 		while :; do
 			ask_fields team.mail "收登录邮件的 Gmail" "$msg" \
-				"addr|text|gmail||Gmail 地址|收 ${e} 的登录邮件的 Gmail|${addr:-$cur}|${erra}" \
+				"addr|text|gmail||Gmail 地址|${hint}|${addr:-$cur}|${erra}" \
 				"pw|secret|any||应用专用密码|16 个字母，空格不用输||${errp}" || return 1
 			addr=$F_addr
 			out=$(printf '%s' "$F_pw" | py team-mail "$team" "$e" set "$addr" 2>/dev/null); rc=$?
@@ -10587,11 +10632,12 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 			esac
 		done
 	else
-		say "${C_B}收登录邮件的 Gmail${C_0}：「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（邮箱助手：Claude 的登录邮件一到，cca 就在它专属的浏览器里打开里面的链接；ChatGPT、Gemini 的验证码复制到剪贴板）"
-		say "  · 按邮箱记：同一个邮箱的 Claude、ChatGPT、Gemini 账号都用它"
-		say "  · 先把 ${e} 的邮件转发到这个 Gmail（账号本身就是这个 Gmail 的话不用转发）"
+		say "${C_B}收登录邮件的 Gmail${C_0}：${msg}"
+		say "  · 邮箱助手照它收：Claude 的登录邮件一到，cca 就在账号专属的浏览器里打开里面的链接；ChatGPT、Gemini 的验证码复制到剪贴板"
+		if [ "$e" = --default ]; then say "  · ${shared}。设备不都信得过、要用别的 Gmail 的，给账号单独设：cca team mail ${name} 账号"
+		else say "  · 账号本身就是这个 Gmail 的话不用转发"; fi
 		say "  · 要这个 Gmail 的应用专用密码（先开两步验证，在 https://myaccount.google.com/apppasswords 建；16 个字母，不是 Gmail 的登录密码）：cca 登录一次核对过才存"
-		say "  · 应用专用密码跟着这个 Team 的配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件：最好用一个只收这个账号登录邮件的 Gmail，移除了设备就去 Google 那边撤销它"
+		say "  · 应用专用密码跟着这个 Team 的配置加密发给拿到账号的设备、只在那里用；它能读这个邮箱里的所有邮件：最好用一个只收登录邮件的 Gmail，移除了设备就去 Google 那边撤销它"
 		while :; do
 			if [ -z "$addr" ]; then
 				addr=$(ask "Gmail 地址${cur:+（回车用 ${cur}）}（回车取消）: " "$cur" q=team.mail_address "title=收登录邮件的 Gmail" label=Gmail\ 地址)
@@ -10610,13 +10656,27 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 			esac
 		done
 	fi
-	{ IFS= read -r name; IFS= read -r stored; IFS= read -r shared; } <<< "$out"
-	# 一个收件邮箱只记一个应用专用密码：用同一个 Gmail 收信的别的账号一起换成了这个
-	[ "${shared:-0}" = 0 ] || also="；用 ${addr} 收登录邮件的另外 ${shared} 个账号也换成了这个应用专用密码（一个邮箱只记一个）"
-	gui_done team_mail "「${name}」给的 ${e} 现在用 ${addr} 收登录邮件${also}"
-	okay "「${name}」给的账号 ${e} 现在用 ${addr} 收登录邮件；$(team_stored "$stored")"
-	[ -z "$also" ] || say "  用 ${addr} 收登录邮件的另外 ${shared} 个账号也换成了这个应用专用密码（一个邮箱只记一个）"
-	say "  拿到这个账号的设备下次同步配置时照它（那里自己给它配的 Gmail 不再算数）；还没更新的旧版本 cca 不认得这一项，照它自己配的"
+	{ IFS= read -r name; IFS= read -r stored; IFS= read -r n; IFS= read -r how; } <<< "$out"
+	if [ "$e" = --default ]; then
+		msg="「${name}」默认用 ${addr} 收登录邮件：$(team_mail_using "$n")"
+		gui_done team_mail "$msg"
+		okay "${msg}；$(team_stored "$stored")"
+		while IFS=$'\t' read -r e cur; do
+			[ -n "$e" ] || continue
+			[ "$cur" = off ] && cur="不用" || cur="照单独设的 ${cur}"
+			say "  ${e}：${cur}（改用默认的：cca team mail ${name} ${e} --default）"
+		done <<< "$(printf '%s\n' "$out" | sed 1,3d)"
+		say "  拿到这些账号的设备下次同步配置时照它（那里自己配的 Gmail 对它们不再算数）"
+	else
+		# 一个收件邮箱只记一个应用专用密码：用同一个 Gmail 收信的别的账号一起换成了这个
+		[ "${n:-0}" = 0 ] || also="；用 ${addr} 收登录邮件的另外 ${n} 个账号也换成了这个应用专用密码（一个邮箱只记一个）"
+		whom="${e} 现在用 ${addr} 收登录邮件"
+		[ "$how" != default ] || whom="${whom}（就是默认的那个，以后跟着默认的换）"
+		gui_done team_mail "「${name}」给的 ${whom}${also}"
+		okay "「${name}」给的账号 ${whom}；$(team_stored "$stored")"
+		[ -z "$also" ] || say "  ${also#；}"
+		say "  拿到这个账号的设备下次同步配置时照它（那里自己给它配的 Gmail 不再算数）；还没更新的旧版本 cca 不认得这一项，照它自己配的"
+	fi
 	py team-sync "$tid" >/dev/null 2>&1 || true
 	team_settle
 }

@@ -409,9 +409,9 @@ private struct TeamAdminSection: View {
                         Divider()
                         TeamForwardersBlock(team: team, domains: fwd, own: doc.accountForwarders, accounts: mailAccts)
                     }
-                    if let gmail = doc.accountGmail, !gmail.isEmpty || !mailAccts.isEmpty {
+                    if let gmail = doc.accountGmail, doc.hasTeamGmail || !mailAccts.isEmpty {
                         Divider()
-                        TeamGmailBlock(team: team, gmail: gmail, accounts: mailAccts)
+                        TeamGmailBlock(team: team, gmail: gmail, standard: doc.defaultGmail, accounts: mailAccts)
                     }
                     // 登录密码（cca 3.8.9 起才给 login_passwords）：只列登录用密码的那几种账号（login_passwords 里列着的工具），一个都没有时不放
                     if let pws = doc.loginPasswords {
@@ -633,60 +633,90 @@ fileprivate func oncePerEmail(_ accounts: [TeamAccount]) -> [TeamAccount] {
     return accounts.filter { seen.insert($0.email.lowercased()).inserted }
 }
 
-/// 这个 Team 给的账号（cca 3.8.1 起三种工具的，按邮箱记）在各台设备上用哪个 Gmail 收登录邮件（`cca team mail`，cca 3.8.0 起）：设了的账号一个一行（「修改…」「不再给」），
-/// 标题上的「给一个账号设…」列出还没设的。设、改是提问会话（Gmail 地址和它的应用专用密码，cca 登录一次核对过才存）；`team devices --json`
-/// 只给地址，应用专用密码不到 App 里
+/// 这个 Team 给的账号（cca 3.8.1 起三种工具的，按邮箱记）在各台设备上用哪个 Gmail 收登录邮件（`cca team mail`，cca 3.8.0 起）：最前面是默认的那个
+/// （cca 4.1.17 起：没单独设的都用它），单独设了的、默认的也不用的账号一个一行，标题上的「给一个账号设…」列出别的。设、改是提问会话（Gmail 地址和
+/// 它的应用专用密码，cca 登录一次核对过才存）；`team devices --json` 只给地址，应用专用密码不到 App 里
 private struct TeamGmailBlock: View {
     @Environment(AppModel.self) private var model
     let team: TeamEntry
-    /// 邮箱 → Gmail 地址
+    /// 单独设了的：邮箱 → Gmail 地址
     let gmail: [String: String]
+    /// 默认的那个（nil：cca 太旧，没有默认的这回事）
+    let standard: TeamDefaultGmail?
     /// 这个 Team 里有邮箱助手的账号（排好的，同一个邮箱只有一个：teamMailAccounts）
     let accounts: [TeamAccount]
 
-    /// 设了的账号，照账号的先后（Team 里已经没有的不列）
-    private var rows: [(account: TeamAccount, gmail: String)] {
-        accounts.compactMap { a in gmail[a.email].flatMap { $0.isEmpty ? nil : (a, $0) } }
+    /// 有默认的那个
+    private var hasDefault: Bool { standard?.user != nil }
+    /// 单独设了的、说了不用默认的（gmail 是 nil）账号，照账号的先后（Team 里已经没有的不列）
+    private var rows: [(account: TeamAccount, gmail: String?)] {
+        accounts.compactMap { a in
+            if let g = nonEmpty(gmail[a.email]) { return (a, g) }
+            return hasDefault && standard?.off.contains(a.email) == true ? (a, nil) : nil
+        }
     }
 
     var body: some View {
-        let unset = accounts.filter { (gmail[$0.email] ?? "").isEmpty }
+        let rows = rows
+        let rest = accounts.filter { a in !rows.contains { $0.account.id == a.id } }
         let busy = model.teamBusy || model.flow != nil
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Text("收登录邮件的 Gmail").font(.headline)
                 Spacer(minLength: 8)
-                if !unset.isEmpty {
+                if !rest.isEmpty {
                     Menu {
-                        ForEach(unset) { a in
-                            Button(nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email) { model.setTeamMail(team, account: a.email) }
+                        ForEach(rest) { a in Button(name(a)) { model.setTeamMail(team, account: a.email) } }
+                        if hasDefault {
+                            Divider()
+                            Menu("不用默认的") {
+                                ForEach(rest) { a in Button(name(a)) { model.clearTeamMail(team, account: a.email) } }
+                            }
                         }
                     } label: {
-                        Label("给一个账号设…", systemImage: "envelope.badge.person.crop")
+                        Label(standard == nil ? "给一个账号设…" : "单独给一个账号设…", systemImage: "envelope.badge.person.crop")
                     }
                     .glassMenu()
                     .disabled(busy)
                     .help("给这个 Team 的一个账号定收登录邮件的 Gmail：各台设备上照它（要这个 Gmail 的应用专用密码；同一个邮箱的几种账号共用）")
                 }
             }
-            if rows.isEmpty {
+            if let standard {
+                InfoRow(Text(Texts.teamDefaultGmail(standard.user, using: rest.count)), systemImage: "envelope") {
+                    RowAction(hasDefault ? "修改…" : "设默认的…", systemImage: "pencil") { model.setTeamMail(team, account: nil) }
+                        .help("没单独设的账号都用它收登录邮件，以后加进这个 Team 的也是（要这个 Gmail 的应用专用密码）")
+                    if hasDefault {
+                        RowAction("不要默认的", systemImage: "xmark.circle") { model.clearTeamMail(team, account: nil) }
+                            .help("用着它的账号改回各台设备自己配的 Gmail（单独设了的不变）")
+                    }
+                }
+                .disabled(busy)
+            } else if rows.isEmpty {
                 InfoRow(Text("没给哪个账号设：各台设备上照它们自己配的 Gmail"), systemImage: "envelope") { EmptyView() }
             }
             ForEach(rows, id: \.account.id) { row in
                 InfoRow(Text(Texts.teamAccountGmail(row.account, row.gmail)), systemImage: "envelope") {
-                    RowAction("修改…", systemImage: "pencil") { model.setTeamMail(team, account: row.account.email) }
+                    RowAction(row.gmail == nil ? "单独设…" : "修改…", systemImage: "pencil") { model.setTeamMail(team, account: row.account.email) }
                         .help("换一个 Gmail，或者换它的应用专用密码")
-                    RowAction("不再给", systemImage: "xmark.circle") { model.clearTeamMail(team, account: row.account.email) }
-                        .help("拿到这个账号的设备改回它们自己配的 Gmail")
+                    if hasDefault {
+                        RowAction("改用默认的", systemImage: "arrow.uturn.backward") { model.followTeamMail(team, account: row.account.email) }
+                            .help("和没单独设的账号一样用默认的那个 Gmail")
+                    } else {
+                        RowAction("不再给", systemImage: "xmark.circle") { model.clearTeamMail(team, account: row.account.email) }
+                            .help("拿到这个账号的设备改回它们自己配的 Gmail")
+                    }
                 }
                 .disabled(busy)
             }
-            Text("应用专用密码跟着配置加密发给拿到这个账号的设备，只在那里用，那台设备的用户读得到它：最好每个账号用一个只收它的登录邮件的 Gmail。"
+            Text("应用专用密码跟着配置加密发给拿到账号的设备，只在那里用，那台设备的用户读得到它，也就读得到这个 Gmail 里的所有邮件："
+                 + "几个账号共用一个 Gmail 时，只拿到其中一个账号的设备也看得到别的账号的登录邮件，设备不都信得过就给账号单独设一个。"
                  + "移除设备收不回已经发出去的密码，要在 Google 账号里撤销它、建一个新的再设。设备上自己配的不再算数；还没更新的旧版本 cca 不认得（那里照它自己配的）。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+
+    private func name(_ a: TeamAccount) -> String { nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email }
 }
 
 /// 这个 Team 给的 ChatGPT、Antigravity 账号的登录密码（`cca team password`，cca 3.8.9 起）：设了的账号一个一行（「修改…」「不再给」），

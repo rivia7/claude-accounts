@@ -286,12 +286,12 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                                           message: "在终端里选优先用哪个 Team 给的别名，看过要改的账号再确认：以后跟着 Team 改别名，登录、资料和端口都不变。",
                                           inApp: true)
 
-    /// 给 Team 的一个 Claude 账号设收登录邮件的 Gmail（管理员：`cca team mail <Team> <账号>`，cca 3.8.0 起，PROTOCOL 4.14）：一页问 Gmail 地址
+    /// 给 Team 的一个账号设收登录邮件的 Gmail（管理员：`cca team mail <Team> <账号>`，cca 3.8.0 起，PROTOCOL 4.14）：一页问 Gmail 地址
     /// （预填现在的）和它的应用专用密码（`team.mail`），cca 登录一次核对过才存（Gmail 不认、地址不对时带着原因重问）、发布；做完是 `result` 的
-    /// `team_mail`。终端里一样问（`team.mail_address`、`team.mail_password`）
-    static func teamMail(team: String, account: String) -> Handoff {
-        Handoff(arguments: ["team", "mail", team, account], title: "收登录邮件的 Gmail",
-                message: "在终端中填写收 \(account) 的登录邮件的 Gmail 地址和它的应用专用密码（输入不显示）；核对过后加密发给拿到这个账号的设备。",
+    /// `team_mail`。account 是 nil：默认的那个（`--default`，cca 4.1.17 起）：没单独设的账号都用它。终端里一样问（`team.mail_address`、`team.mail_password`）
+    static func teamMail(team: String, account: String?) -> Handoff {
+        Handoff(arguments: ["team", "mail", team, account ?? "--default"], title: account == nil ? "默认收登录邮件的 Gmail" : "收登录邮件的 Gmail",
+                message: "在终端中填写收 \(account ?? "这个 Team 的账号")的登录邮件的 Gmail 地址和它的应用专用密码（输入不显示）；核对过后加密发给拿到\(account == nil ? "这些" : "这个")账号的设备。",
                 inApp: true, needsForms: true)
     }
 

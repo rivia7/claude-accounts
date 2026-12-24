@@ -9,7 +9,8 @@
 //!             给旧版本用：每个邮箱用它最前面那个工具里的）, "alias_lock": true（锁定了别名；没锁定时没有）, "install_node": 节点,
 //!             "mail_forwarders": [域名…]（给每个账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
 //!             某几个账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
-//!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "ios_login": {"devices": {邮箱: Swipt 里的
+//!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "default_gmail": {"user", "password",
+//!             "off"?: [邮箱…]}（4.1.17 起，没单独设的账号都用的那个，off 是说了不用的；没设时没有这一项，见 mail::TeamMail）, "ios_login": {"devices": {邮箱: Swipt 里的
 //!             设备名}, "ssh"?, "config_home"?……}（4.1.11 起，某几个账号在哪台 iPhone 上登录、怎么连那些手机，见 admin/ios.rs；没设时没有
 //!             这一项）, "nodes": {"group", "proxies"} | null,
 //!             "relay": {"nodes": [{"name", "kind"}], "via"?}（代理中转，见 admin/relay.rs；没设时没有这一项）}。
@@ -39,7 +40,7 @@ use crate::cmd::hub::hosted::team_files;
 use crate::cmd::hub::own_account;
 use crate::cmd::hub::{hex32, host_name, host_of, keygen, name_ok, with_https_port, NAME_BAD};
 use crate::cmd::mail::{
-    doc_acct_gmail, fwd_norm, gmail_pw_ok, mail_cfg, mail_try, team_fwd_check, FwdSet, Gmail, FWD_MAX, MAIL_ADDR_RE,
+    doc_mail_accounts, fwd_norm, gmail_pw_ok, mail_cfg, mail_try, team_fwd_check, FwdSet, Gmail, TeamMail, FWD_MAX, MAIL_ADDR_RE,
 };
 use crate::cmd::presence::{key_at, presence_post, url_ok, PRESENCE_PIN_RE};
 use crate::cmd::{arity, keyshare::is_num};
@@ -546,10 +547,13 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
         doc.set("account_forwarders", own);
     }
     // 收登录邮件的 Gmail（cca team mail，3.8.0 起）：只带这台设备拿到的那几个账号的，连同应用专用密码（和节点的密钥一样，只在
-    // 这台设备的那一份里、经它的密钥加密）。没有时配置和以前一样；以前的 cca 不认得这一项：那里照它自己配的 Gmail
-    let gm = Dict::new();
-    for (e, g) in doc_acct_gmail(&config).iter().filter(|(e, _)| mine.contains(e)) {
-        gm.set(e.as_str(), g.to_v());
+    // 这台设备的那一份里、经它的密钥加密）。没单独设的账号填上默认的那个（4.1.17 起）：设备上不用知道有没有默认的，以前的 cca 照样认。
+    // 没有时配置和以前一样；3.8.0 以前的 cca 不认得这一项：那里照它自己配的 Gmail
+    let (gm, mail) = (Dict::new(), TeamMail::of(&config));
+    for e in mine.iter().collect::<BTreeSet<_>>() {
+        if let Some(g) = mail.given(e) {
+            gm.set(e.as_str(), g.to_v());
+        }
     }
     if !gm.is_empty() {
         doc.set("account_gmail", gm);
@@ -1081,7 +1085,7 @@ fn admin_of(sel: &str) -> R<(Team, Dict, std::fs::File)> {
     }
 }
 
-/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）、登录密码（login_passwords）、指定的 iPhone（ios_login）
+/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail、default_gmail 的 off）、登录密码（login_passwords）、指定的 iPhone（ios_login）
 /// 只留这个 Team 现在还有的账号的：不认得它们的旧版本当管理员去掉账号时不清，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），
 /// 不然以后再加回这个账号，它会不声不响地又信任那些中转、用回那个 Gmail、那个密码、那台手机
 fn drop_stale(a: &Dict) {
@@ -1089,6 +1093,7 @@ fn drop_stale(a: &Dict) {
         [
             "account_forwarders",
             "account_gmail",
+            "default_gmail",
             "login_passwords",
             "ios_login",
             "browser_profiles",
@@ -1100,7 +1105,7 @@ fn drop_stale(a: &Dict) {
     };
     let Some(config) = a.dict("config").filter(stale) else { return };
     put_forwarders(&config, &FwdSet::of(&config));
-    put_gmail(&config, &doc_acct_gmail(&config));
+    TeamMail::of(&config).put(&config);
     put_passwords(&config, &doc_login_passwords(&config));
     put_ios(&config, &doc_ios(&config));
     super::commercial::prune_stale_browser_config(&config);
@@ -1875,15 +1880,19 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
         for (e, l) in &fw.accts {
             own.set(e.as_str(), str_list(l));
         }
-        let gm = Dict::new();
-        for (e, g) in doc_acct_gmail(&config) {
+        let (gm, mail) = (Dict::new(), TeamMail::of(&config));
+        for (e, g) in &mail.own {
             gm.set(e.as_str(), g.user.as_str());
         }
+        let gm_default = dict! {
+            "user" => mail.default.as_ref().map_or(V::None, |g| V::from(g.user.as_str())), "off" => str_list(&mail.off),
+        };
         let doc = dict! {
             "version" => 1, "kind" => "team_devices", "team" => t.id.as_str(), "name" => t.name.as_str(),
             "accounts" => config.get("accounts").filter(|x| x.is_dict()).unwrap_or_else(|| V::Dict(Dict::new())),
             "aliases" => plan.flat, "tool_aliases" => plan.by_tool, "alias_lock" => alias_locked(&a), "nodes" => nodes,
             "mail_forwarders" => str_list(&fw.team), "account_forwarders" => own, "account_gmail" => gm,
+            "default_gmail" => gm_default,
             "login_passwords" => pw_names(&config), "ios_login" => ios_view(&config),
             "browser_plan" => super::commercial::team_plan_summary(&t),
             "devices" => list,
@@ -2151,7 +2160,7 @@ pub fn cmd_team_map(args: &[String]) -> R<()> {
         // 单独给它的转发中转、收登录邮件的 Gmail、指定的 iPhone 跟着去掉（同一个邮箱别的工具里还有账号时留着：按邮箱记、几种账号共用）：
         // 以后再加回来的同一个账号不会悄悄又信任它们、用回那个 Gmail、那台手机
         put_forwarders(&config, &FwdSet::of(&config));
-        put_gmail(&config, &doc_acct_gmail(&config));
+        TeamMail::of(&config).put(&config);
         put_ios(&config, &doc_ios(&config));
     }
     a.set("config", config);
@@ -2383,39 +2392,48 @@ pub fn cmd_team_forwarder(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 整份收登录邮件的 Gmail 写回配置（admin.json 的 config 的 account_gmail）：空的去掉这一项
-pub(super) fn put_gmail(config: &Dict, list: &[(String, Gmail)]) {
-    if list.is_empty() {
-        config.pop("account_gmail");
-    } else {
-        let m = Dict::new();
-        for (e, g) in list {
-            m.set(e.as_str(), g.to_v());
-        }
-        config.set("account_gmail", m);
-    }
+/// cca team mail 里代替账号写的：默认的那个（没单独设的账号都用它）
+const MAIL_DEFAULT: &str = "--default";
+
+/// cca team mail 要做的事
+enum MailDo {
+    See,
+    Set(Gmail),
+    /// 改用默认的那个（只有写了账号时有）
+    Follow,
+    Off,
 }
 
-/// py team-mail Team [账号 [set Gmail 地址 | off]]：这个 Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手；3.8.0 起，
-/// admin.json 的 config.account_gmail）。应用专用密码跟着配置发给拿到这个账号的设备（build_doc：和节点的密钥一样只在它那一份里），设备上
-/// 照它，那台设备给这个账号配的 Gmail 不算（mail::mail_use）。账号写邮箱或者 工具:邮箱，要是这个 Team 里的账号（哪种工具的都行）。
-/// 不写账号：stdout 一行一项：Team 的编号、名字，再一个账号一行「邮箱\t地址」（只列设了的）；写了账号：编号、名字、「邮箱\t地址」（没设，
-/// 地址是空的）。set：stdin 是应用专用密码，照这台设备连 Gmail 的方式（cca mail setup 配的默认那一项的，没配是照系统代理）登录一次核对，
-/// 过了才存、发布，用同一个 Gmail 收信的别的账号一起换成这个密码（一个收件邮箱只记一个：导出的配置里也只写一个）；off：不再给这个账号
-/// （各台设备上改回它自己配的）。这两个的 stdout：名字、存上了几台的配置、一起换了应用专用密码的别的账号有几个（off 是 0）。
+/// py team-mail Team [账号|--default [set Gmail 地址 | --default | off]]：这个 Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手；3.8.0
+/// 起，admin.json 的 config.account_gmail；--default 是没单独设的账号都用的那个，4.1.17 起，config.default_gmail，见 mail::TeamMail）。应用专用密码
+/// 跟着配置发给拿到这个账号的设备（build_doc：和节点的密钥一样只在它那一份里），设备上照它，那台设备给这个账号配的 Gmail 不算
+/// （mail::mail_use）。账号写邮箱或者 工具:邮箱，要是这个 Team 里的账号（哪种工具的都行）。
+///
+/// 看的（什么都不改）：不写账号：stdout 一行一项：Team 的编号、名字，有默认的时一行「--default\t地址\t几个账号用着它」，再一个账号一行
+/// 「邮箱\t地址」（只列单独设了的；说了不用默认的，地址是 off）；写了账号：编号、名字、「邮箱\t现在用的地址」（没有，地址是空的），有默认的时
+/// 再一行：own（单独设的）、default（用默认的）、off（说了不用）；--default：编号、名字、「--default\t地址」（没设，地址是空的）。
+///
+/// set：stdin 是应用专用密码，照这台设备连 Gmail 的方式（cca mail setup 配的默认那一项的，没配是照系统代理）登录一次核对，过了才存、发布，用
+/// 同一个 Gmail 收信的别的账号一起换成这个密码（一个收件邮箱只记一个：导出的配置里也只写一个）。给账号设的就是默认的那个地址：算它用默认的。
+/// 账号的 --default：单独设的、说过不用的都去掉，用默认的（没有默认的是 mail_default）。off：不再给这个账号（有默认的也不给它；各台设备上改回
+/// 它自己配的）；默认的 off：不再有默认的。改了的 stdout：名字、存上了几台的配置，第三行：设账号的是一起换了应用专用密码的别的账号有几个（off 是
+/// 0；设的就是默认的那个地址时再一行 default），--default 的是现在（去掉的是原来）有几个账号用着它，账号的 --default 的是默认的地址；设默认的再往下
+/// 一行一个「邮箱\t地址」（off）：不跟着它的账号。
 /// 原因码：no_team、not_admin、usage、no_account、mail_address（地址不对）、mail_auth（Gmail 不认这个密码，或者密码的样子不对）、
-/// mail_connect（连不上 Gmail）、server、publish
+/// mail_connect（连不上 Gmail）、mail_default、server、publish
 pub fn cmd_team_mail(args: &[String]) -> R<()> {
-    const USE: &str = "用法: cca team mail Team [账号 [Gmail 地址 | off]]";
+    const USE: &str =
+        "用法: cca team mail Team [账号 [Gmail 地址 | --default | off]] | cca team mail Team --default [Gmail 地址 | off]";
     let (sel, who, set) = match args {
         [s] => (s, None, None),
         [s, w] => (s, Some(w.as_str()), None),
         [s, w, m] if m == "off" => (s, Some(w.as_str()), Some(None)),
+        [s, w, m] if m == MAIL_DEFAULT && w != MAIL_DEFAULT => (s, Some(w.as_str()), None),
         [s, w, m, addr] if m == "set" => (s, Some(w.as_str()), Some(Some(addr.as_str()))),
         _ => return fail("usage", USE),
     };
     // 地址、密码的样子先查（不对就不用联网）
-    let given = match set {
+    let todo = match set {
         Some(Some(addr)) => {
             let user = text::strip(addr).to_lowercase();
             if !MAIL_ADDR_RE.matches(&user) {
@@ -2425,54 +2443,99 @@ pub fn cmd_team_mail(args: &[String]) -> R<()> {
             if !gmail_pw_ok(&password) {
                 return fail("mail_auth", "应用专用密码是 16 个字母（空格不用输）");
             }
-            Some(Gmail { user, password })
+            MailDo::Set(Gmail { user, password })
         }
-        _ => None,
+        Some(None) => MailDo::Off,
+        None if args.len() == 3 => MailDo::Follow,
+        None => MailDo::See,
     };
     let (t, a, _lk) = admin_of(sel)?;
     let config = a.dict("config").unwrap_or_default();
-    let email = match who.map(|w| mail_account(&config, &t, w)).transpose() {
+    // 写了账号的是哪个；默认的那个是 None
+    let email = match who.filter(|w| *w != MAIL_DEFAULT).map(|w| mail_account(&config, &t, w)).transpose() {
         Ok(e) => e,
         Err((code, why)) => return fail(code, &why),
     };
-    let now = doc_acct_gmail(&config);
-    let (e, set) = match (email, set) {
-        (None, _) => {
-            out!("{}\n{}", t.id, t.name);
-            for (e, g) in &now {
-                out!("{e}\t{}", g.user);
-            }
-            return Ok(());
-        }
-        (Some(e), None) => {
-            let user = now.iter().find(|(x, _)| *x == e).map_or("", |(_, g)| g.user.as_str());
-            out!("{}\n{}\n{e}\t{user}", t.id, t.name);
-            return Ok(());
-        }
-        (Some(e), Some(_)) => (e, given),
+    let mut mail = TeamMail::of(&config);
+    // 不跟着默认的那些账号，一个一行
+    let rest = |m: &TeamMail| {
+        let mut l: Vec<String> = m.own.iter().map(|(e, g)| format!("{e}\t{}", g.user)).collect();
+        l.extend(m.off.iter().map(|e| format!("{e}\toff")));
+        l.sort();
+        l.iter().for_each(|l| out!("{l}"));
     };
-    let mut next: Vec<(String, Gmail)> = now.into_iter().filter(|(x, _)| *x != e).collect();
-    let mut shared = 0;
-    if let Some(g) = set {
-        // 和 cca mail setup 一样先登录一次（经这台设备连 Gmail 的方式）：地址、密码写错了的不发出去
-        let c = cfg_load()?;
-        let spec = mail_cfg(&c, None).and_then(|m| m.str("proxy").map(|p| p.to_string())).unwrap_or_else(|| "system".into());
-        if let Err((rc, why)) = mail_try(&g.user, &g.password, &spec, &c)? {
-            return fail(if rc == 3 { "mail_auth" } else { "mail_connect" }, &why);
+    if matches!(todo, MailDo::See) {
+        out!("{}\n{}", t.id, t.name);
+        let addr = |g: Option<&Gmail>| g.map_or(String::new(), |g| g.user.clone());
+        match (&email, &mail.default) {
+            (Some(e), d) => {
+                out!("{e}\t{}", addr(mail.given(e)));
+                if d.is_some() {
+                    out!(
+                        "{}",
+                        if mail.own(e).is_some() {
+                            "own"
+                        } else if mail.follows(e) {
+                            "default"
+                        } else {
+                            "off"
+                        }
+                    );
+                }
+            }
+            (None, d) if who.is_some() => out!("{MAIL_DEFAULT}\t{}", addr(d.as_ref())),
+            (None, d) => {
+                if let Some(g) = d {
+                    out!("{MAIL_DEFAULT}\t{}\t{}", g.user, mail.followers(&config).len());
+                }
+                rest(&mail);
+            }
         }
-        // 一个收件邮箱只有一个应用专用密码（导出的配置里也只写一个）：用同一个邮箱收信的别的账号一起换成这个
-        for (_, o) in next.iter_mut().filter(|(_, o)| o.user == g.user && o.password != g.password) {
-            o.password = g.password.clone();
-            shared += 1;
-        }
-        next.push((e, g));
-        next.sort_by(|x, y| x.0.cmp(&y.0));
+        return Ok(());
     }
-    put_gmail(&config, &next);
+    let before = mail.clone();
+    let third = match (email.as_deref(), todo) {
+        (e, MailDo::Set(g)) => {
+            // 和 cca mail setup 一样先登录一次（经这台设备连 Gmail 的方式）：地址、密码写错了的不发出去
+            let c = cfg_load()?;
+            let spec = mail_cfg(&c, None).and_then(|m| m.str("proxy").map(|p| p.to_string())).unwrap_or_else(|| "system".into());
+            if let Err((rc, why)) = mail_try(&g.user, &g.password, &spec, &c)? {
+                return fail(if rc == 3 { "mail_auth" } else { "mail_connect" }, &why);
+            }
+            let changed = |x: &str| before.given(x).is_some_and(|o| o.user == g.user && o.password != g.password);
+            let shared = doc_mail_accounts(&config).iter().filter(|x| Some(x.as_str()) != e && changed(x)).count();
+            mail.set(e, g);
+            if e.is_some() { shared } else { mail.followers(&config).len() }.to_string()
+        }
+        (Some(e), MailDo::Follow) => {
+            let Some(g) = &before.default else {
+                let sel = &t.id[..8];
+                let why =
+                    format!("「{}」还没有默认的收登录邮件的 Gmail：先设一个（cca team mail {sel} --default Gmail 地址）", t.name);
+                return fail("mail_default", &why);
+            };
+            mail.follow(e);
+            g.user.clone()
+        }
+        (Some(e), _) => {
+            mail.stop(e);
+            "0".into()
+        }
+        (None, _) => {
+            mail.drop_default();
+            before.followers(&config).len().to_string()
+        }
+    };
+    mail.put(&config);
     a.set("config", config);
     admin_save(&t.id, &a)?;
     let stored = if t.attached() { settle(&t, &a, None)? } else { 0 };
-    out!("{}\n{stored}\n{shared}", t.name);
+    out!("{}\n{stored}\n{third}", t.name);
+    match &email {
+        None if mail.default.is_some() => rest(&mail),
+        Some(e) if set.flatten().is_some() && mail.follows(e) => out!("default"),
+        _ => {}
+    }
     Ok(())
 }
 

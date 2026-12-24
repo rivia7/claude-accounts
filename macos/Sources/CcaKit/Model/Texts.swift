@@ -417,10 +417,16 @@ enum Texts {
         }
     }
 
-    /// 管理员的「收登录邮件的 Gmail」里一个账号那一行（cca 3.8.0 起，`team devices --json` 的 `account_gmail`）
-    static func teamAccountGmail(_ a: TeamAccount, _ gmail: String) -> String {
+    /// 管理员的「收登录邮件的 Gmail」里一个账号那一行（cca 3.8.0 起，`team devices --json` 的 `account_gmail`）；gmail 是 nil：默认的也不用
+    static func teamAccountGmail(_ a: TeamAccount, _ gmail: String?) -> String {
         let who = nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? "\(a.email) "
-        return "\(who)用 \(gmail) 收登录邮件"
+        return who + (gmail.map { "用 \($0) 收登录邮件" } ?? "不用默认的，照各台设备自己配的")
+    }
+
+    /// 「收登录邮件的 Gmail」最前面那一行：默认的那个（cca 4.1.17 起，`default_gmail`），用着它的账号有几个
+    static func teamDefaultGmail(_ gmail: String?, using n: Int) -> String {
+        gmail.map { "默认用 \($0) 收登录邮件：" + (n == 0 ? "现在没有账号用它" : "没单独设的 \(n) 个账号都用它") }
+            ?? "没有默认的：没单独设的账号照各台设备自己配的"
     }
 
     /// 账号页「邮箱」一节的状态行，Gmail 是 Team 给的（cca 3.8.0 起，`mail.team_gmail`）：照那个 Team 的配置，这台 Mac 上改不了

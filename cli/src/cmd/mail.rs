@@ -809,6 +809,141 @@ pub fn doc_acct_gmail(d: &Dict) -> Vec<(String, Gmail)> {
     out
 }
 
+/// 一份 Team 的配置里有登录邮件的官方账号的邮箱（哪种工具的都算，同一个邮箱只算一个；照邮箱排好）
+pub fn doc_mail_accounts(d: &Dict) -> Vec<String> {
+    let Some(a) = d.dict("accounts") else { return Vec::new() };
+    let mut out: Vec<String> = tools()
+        .iter()
+        .filter(|t| !t.mail_rules.is_empty())
+        .filter_map(|t| a.dict(t.name))
+        .flat_map(|m| m.keys().into_iter().map(|k| k.to_string()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 管理员那边（admin.json 的 config）的「收登录邮件的 Gmail」（cca team mail）：默认的那个（default_gmail，4.1.17 起）、单独给账号的
+/// （account_gmail）、有默认的也不用的。设备拿到的配置里没有「默认的」这回事：发布时替每个账号填好（given），以前的 cca 照样认
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct TeamMail {
+    /// 没单独设的账号都用它（以后加进来的也是）
+    pub default: Option<Gmail>,
+    /// 单独给账号的（照邮箱排好）。和默认的是同一个地址的不算单独的：跟着默认的，默认的换了一起换
+    pub own: Vec<(String, Gmail)>,
+    /// 有默认的也不用的账号（照邮箱排好）。没有默认的时没有这回事：没单独设的本来就不给
+    pub off: Vec<String>,
+}
+
+impl TeamMail {
+    /// 读配置里的（default_gmail：{"user", "password", "off"?: [邮箱…]}，写错了的当没设）；去掉了的账号留下的不算
+    pub fn of(config: &Dict) -> TeamMail {
+        let saved = config.get("default_gmail");
+        let default = saved.as_ref().and_then(Gmail::of);
+        let off = match &default {
+            Some(_) => saved.and_then(|v| v.as_dict()?.list("off")).map(|l| l.strs()).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let off = off.iter().filter(|e| doc_has_account(config, e)).map(|e| e.to_string()).collect();
+        TeamMail::new(default, doc_acct_gmail(config), off)
+    }
+
+    pub fn new(default: Option<Gmail>, own: Vec<(String, Gmail)>, off: Vec<String>) -> TeamMail {
+        let mut m = TeamMail { default, own, off };
+        m.tidy();
+        m
+    }
+
+    /// 给一个账号（None 是默认的那个）设上 g。一个收件邮箱只有一个应用专用密码（导出的配置里也只写一个）：用同一个地址的别的一起换成它的
+    pub fn set(&mut self, e: Option<&str>, g: Gmail) {
+        for o in self.own.iter_mut().map(|(_, o)| o).chain(&mut self.default).filter(|o| o.user == g.user) {
+            o.password = g.password.clone();
+        }
+        match e {
+            None => self.default = Some(g),
+            Some(e) => {
+                self.follow(e);
+                self.own.push((e.to_string(), g));
+            }
+        }
+        self.tidy();
+    }
+
+    /// 这个账号改用默认的：单独设的、说过不用的都去掉
+    pub fn follow(&mut self, e: &str) {
+        self.own.retain(|(x, _)| x != e);
+        self.off.retain(|x| x != e);
+    }
+
+    /// 不再给这个账号，有默认的也不给它
+    pub fn stop(&mut self, e: &str) {
+        self.follow(e);
+        self.off.push(e.to_string());
+        self.tidy();
+    }
+
+    /// 不再有默认的
+    pub fn drop_default(&mut self) {
+        self.default = None;
+        self.tidy();
+    }
+
+    /// 规整：和默认的一个地址的不算单独的，单独设了的不算不用，照邮箱排好
+    fn tidy(&mut self) {
+        match &self.default {
+            Some(g) => self.own.retain(|(_, o)| o.user != g.user),
+            None => self.off.clear(),
+        }
+        let own = &self.own;
+        self.off.retain(|e| !own.iter().any(|(x, _)| x == e));
+        self.off.sort();
+        self.off.dedup();
+        self.own.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+
+    /// 写回配置：没有的去掉那一项
+    pub fn put(&self, config: &Dict) {
+        if self.own.is_empty() {
+            config.pop("account_gmail");
+        } else {
+            let m = Dict::new();
+            for (e, g) in &self.own {
+                m.set(e.as_str(), g.to_v());
+            }
+            config.set("account_gmail", m);
+        }
+        let Some(g) = &self.default else {
+            config.pop("default_gmail");
+            return;
+        };
+        let d = dict! { "user" => g.user.as_str(), "password" => g.password.as_str() };
+        if !self.off.is_empty() {
+            d.set("off", str_list(&self.off));
+        }
+        config.set("default_gmail", d);
+    }
+
+    /// 单独给这个账号的
+    pub fn own(&self, e: &str) -> Option<&Gmail> {
+        self.own.iter().find(|(x, _)| x == e).map(|(_, g)| g)
+    }
+
+    /// 这个账号跟不跟着默认的（没有默认的时都不跟）
+    pub fn follows(&self, e: &str) -> bool {
+        self.default.is_some() && self.own(e).is_none() && !self.off.iter().any(|x| x == e)
+    }
+
+    /// 这个账号在各台设备上用哪个：单独给它的，没有就是默认的（说了不用的没有）
+    pub fn given(&self, e: &str) -> Option<&Gmail> {
+        self.own(e).or(self.default.as_ref().filter(|_| self.follows(e)))
+    }
+
+    /// 这份配置里跟着默认的那些账号（照邮箱排好）
+    pub fn followers(&self, config: &Dict) -> Vec<String> {
+        doc_mail_accounts(config).into_iter().filter(|e| self.follows(e)).collect()
+    }
+}
+
 /// Team 给的账号收登录邮件用的 Gmail
 pub struct TeamGmail {
     pub tid: String,
@@ -1232,6 +1367,64 @@ mod tests {
             .is_empty(),
             "没有账号的配置"
         );
+    }
+
+    /// 管理员那边默认的收登录邮件的 Gmail（default_gmail，4.1.17 起）：没单独设的都用它，和它同一个地址的不算单独设的，说了不用的不给；
+    /// 写进配置再读回来一样，去掉了的账号留下的不算
+    #[test]
+    fn team_mail_with_a_default() {
+        let doc = |s: &str| crate::py::json::loads(s).unwrap().as_dict().unwrap();
+        let accounts = r#""accounts": {"claude": {"a@x.com": "US-A", "b@x.com": "US-A", "c@x.com": "US-A"}, "codex": {"a@x.com": "US-A", "d@x.com": "US-A"}}"#;
+        let who = |m: &TeamMail, e: &str| m.given(e).map(|g| g.user.clone()).unwrap_or_default();
+        let d = doc(&format!(
+            r#"{{{accounts}, "default_gmail": {{"user": " In@X.com ", "password": "abcd efgh ijkl mnop", "off": ["d@x.com", "gone@x.com", "b@x.com"]}},
+            "account_gmail": {{"b@x.com": {{"user": "o@x.com", "password": "ponmlkjihgfedcba"}}, "c@x.com": {{"user": "in@x.com", "password": "oldoldoldoldoldo"}}}}}}"#
+        ));
+        assert_eq!(doc_mail_accounts(&d), ["a@x.com", "b@x.com", "c@x.com", "d@x.com"], "同一个邮箱只算一个");
+        let m = TeamMail::of(&d);
+        assert_eq!(
+            (who(&m, "a@x.com"), who(&m, "b@x.com"), who(&m, "c@x.com"), who(&m, "d@x.com")),
+            ("in@x.com".into(), "o@x.com".into(), "in@x.com".into(), String::new())
+        );
+        assert_eq!(m.given("c@x.com").map(|g| g.password.as_str()), Some("abcdefghijklmnop"), "一个地址一个密码：照默认的那个");
+        assert_eq!(m.followers(&d), ["a@x.com", "c@x.com"]);
+        assert_eq!(m.off, ["d@x.com"], "单独设了的、已经不在 Team 里的不算");
+        m.put(&d);
+        assert_eq!(TeamMail::of(&d), m);
+        assert_eq!(d.dict("account_gmail").map(|m| m.len()), Some(1), "和默认的一个地址的不再单独记");
+        // 去掉默认的：跟着它的都没有了，单独设的照旧；说了不用的那一份跟着去掉
+        let mut bare = m.clone();
+        bare.drop_default();
+        bare.put(&d);
+        assert!(!d.has("default_gmail") && bare.off.is_empty());
+        assert_eq!((who(&bare, "a@x.com"), who(&bare, "b@x.com")), (String::new(), "o@x.com".into()));
+        assert_eq!(TeamMail::of(&d), bare);
+        // 改：给一个账号单独设，用同一个地址的一起换密码；设成默认的那个地址就是跟着默认的；不给、改回默认的
+        let g = |u: &str, p: &str| Gmail { user: u.into(), password: p.into() };
+        let mut n = m.clone();
+        n.set(Some("a@x.com"), g("o@x.com", "newnewnewnewnewn"));
+        let pws: Vec<_> = n.own.iter().map(|(e, g)| (e.as_str(), g.password.as_str())).collect();
+        assert_eq!(pws, [("a@x.com", "newnewnewnewnewn"), ("b@x.com", "newnewnewnewnewn")]);
+        n.set(Some("b@x.com"), g("in@x.com", "samesamesamesame"));
+        assert_eq!((n.own.len(), n.follows("b@x.com")), (1, true), "设成默认的那个地址：跟着默认的");
+        assert_eq!(n.given("c@x.com").map(|g| g.password.as_str()), Some("samesamesamesame"), "默认的那个跟着换密码");
+        n.stop("b@x.com");
+        n.stop("a@x.com");
+        n.follow("d@x.com");
+        assert_eq!(
+            (n.own.len(), n.off.join(" "), n.followers(&d).join(" ")),
+            (0, "a@x.com b@x.com".into(), "c@x.com d@x.com".into())
+        );
+        n.set(None, g("o@x.com", "defadefadefadefa"));
+        assert_eq!((who(&n, "c@x.com"), who(&n, "a@x.com")), ("o@x.com".into(), String::new()), "换默认的：说了不用的还是不用");
+        // 写坏了的当没设：单独设的还在
+        let broken = doc(&format!(
+            r#"{{{accounts}, "default_gmail": {{"user": "in@x.com", "password": "short", "off": ["a@x.com"]}},
+            "account_gmail": {{"b@x.com": {{"user": "o@x.com", "password": "ponmlkjihgfedcba"}}}}}}"#
+        ));
+        assert_eq!(TeamMail::of(&broken), bare);
+        assert_eq!(TeamMail::of(&doc(r#"{"accounts": {}}"#)), TeamMail::default());
+        assert!(!format!("{m:?}").contains("abcdefgh"), "Debug 里没有密码");
     }
 
     #[test]

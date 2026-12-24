@@ -305,6 +305,27 @@ struct TeamIOSLogin: Decodable, Equatable, Sendable {
     }
 }
 
+/// Team 默认的收登录邮件的 Gmail（`team devices --json` 的 `default_gmail`，cca 4.1.17 起）
+struct TeamDefaultGmail: Equatable, Decodable {
+    /// 它的地址（不带应用专用密码；nil：没有默认的）
+    var user: String?
+    /// 不用默认的那些账号（邮箱；单独设了的不在里面）
+    var off: [String]
+
+    enum CodingKeys: String, CodingKey { case user, off }
+
+    init(user: String?, off: [String] = []) {
+        self.user = user
+        self.off = off
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        user = nonEmpty(c.string(.user))
+        off = c.lossyArray(String.self, .off) ?? []
+    }
+}
+
 /// `cca team devices <Team> --json`（PROTOCOL 4.14；只有管理员的设备问得到）：这个 Team 的设备、配置里的账号 → 节点
 struct TeamDevicesDoc: CcaDocument, Equatable {
     static let expectedKind: String? = "team_devices"
@@ -327,9 +348,11 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
     /// 单独给某几个 Claude 账号的转发中转：邮箱 → 名单（这个账号信任的是 mailForwarders 加上它的；cca 3.8.0 起，以前的 cca 没有这一项：
     /// nil，App 不给「单独给一个账号…」）
     var accountForwarders: [String: [String]]?
-    /// 给哪几个 Claude 账号设了收登录邮件的 Gmail：邮箱 → Gmail 地址（不带应用专用密码；cca 3.8.0 起，以前的 cca 没有这一项：nil，App 不给
+    /// 单独给哪几个账号设了收登录邮件的 Gmail：邮箱 → Gmail 地址（不带应用专用密码；cca 3.8.0 起，以前的 cca 没有这一项：nil，App 不给
     /// 「收登录邮件的 Gmail」这一块）
     var accountGmail: [String: String]?
+    /// 默认的那个：没单独设的账号都用它（cca 4.1.17 起，以前的 cca 没有这一项：nil，App 不给默认的那一行）
+    var defaultGmail: TeamDefaultGmail?
     /// 给哪几个账号设了登录密码：工具 → 邮箱（不带密码；登录用密码的工具都列上，没设的是空的：App 照它知道哪几种账号能设；cca 3.8.9 起，
     /// 以前的 cca 没有这一项：nil，App 不给「登录密码」这一块）
     var loginPasswords: [String: [String]]?
@@ -348,6 +371,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         case mailForwarders = "mail_forwarders"
         case accountForwarders = "account_forwarders"
         case accountGmail = "account_gmail"
+        case defaultGmail = "default_gmail"
         case loginPasswords = "login_passwords"
         case iosLogin = "ios_login"
         case browserPlan = "browser_plan"
@@ -366,12 +390,16 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         mailForwarders = c.lossyArray(String.self, .mailForwarders)
         accountForwarders = c.lossyDictionary([String].self, .accountForwarders)
         accountGmail = c.lossyDictionary(String.self, .accountGmail)
+        defaultGmail = c.lossy(TeamDefaultGmail.self, .defaultGmail)
         loginPasswords = c.lossyDictionary([String].self, .loginPasswords)
         iosLogin = c.lossy(TeamIOSLogin.self, .iosLogin)
         browserPlan = try? c.decodeIfPresent(TeamBrowserPlan.self, forKey: .browserPlan)
         nodes = c.lossyArray(String.self, .nodes) ?? []
         devices = c.lossyArray(TeamDevice.self, .devices) ?? []
     }
+
+    /// 设过收登录邮件的 Gmail（默认的，或者单独给哪个账号的）：Team 里一个账号都没有了也要看得到、去得掉
+    var hasTeamGmail: Bool { accountGmail?.isEmpty == false || defaultGmail?.user != nil }
 
     /// 配置里的账号，排好的：先照工具（Claude、Codex、Antigravity，别的在后），再照别名（数字按大小：书房组-2 在 书房组-10 前面；
     /// 不分大小写、不随系统的语言变），没有别名的在后，最后照邮箱

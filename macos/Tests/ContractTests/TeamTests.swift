@@ -62,6 +62,14 @@ func teamFixtureTests() {
           flatOnly?.accountGmail == nil && noFwd?.accountGmail == nil
           && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.accountGmail == ["grace@example.com": "grace-inbox@example.com"]
           && ResultCode.allKnown.contains(.teamMail))
+    let noDefault = try? JSONDecoder().decode(TeamDevicesDoc.self, from: Data((twoTools + #","account_gmail":{},"default_gmail":{"user":null,"off":[]}}"#).utf8))
+    check("team devices：默认收登录邮件的 Gmail（4.1.17 起 default_gmail）：地址（没有默认的是 null）和不用它的账号；旧版 cca 没有这一项是 nil（App 不给那一行）",
+          flatOnly?.defaultGmail == nil && noFwd?.defaultGmail == nil && noDefault?.defaultGmail == TeamDefaultGmail(user: nil)
+          && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.defaultGmail == TeamDefaultGmail(user: "team-inbox@example.com", off: ["carol@example.com"]))
+    let onlyDefault = try? JSONDecoder().decode(TeamDevicesDoc.self, from: Data(#"{"version":1,"kind":"team_devices","team":"\#(teamA)","accounts":{},"account_gmail":{},"default_gmail":{"user":"team-inbox@example.com","off":[]}}"#.utf8))
+    check("team devices：账号都去掉了、默认的那个 Gmail 还在：「收登录邮件的 Gmail」照样放（看得到、去得掉）；什么都没设过的不算",
+          onlyDefault?.accountList.isEmpty == true && onlyDefault?.hasTeamGmail == true && noDefault?.hasTeamGmail == false && flatOnly?.hasTeamGmail == false
+          && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.hasTeamGmail == true)
     check("team devices：登录密码（3.8.9 起 login_passwords）：工具 → 设了的邮箱（不带密码；登录用密码的工具都列上，没设的是空的）；旧版 cca 没有这一项是 nil（App 不给这一块）；结果码 team_password 是认得的",
           flatOnly?.loginPasswords == nil && noFwd?.loginPasswords == nil
           && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.loginPasswords == ["codex": ["frank@example.com"], "agy": []]
@@ -170,6 +178,16 @@ func teamFixtureTests() {
           mailOff.arguments == ["team", "mail", teamA, "grace@example.com", "off"] && mailOff.runsToCompletion && mailOff.gate == CcaCommand.routerSync.gate
           && mailOff.tool == nil && mailOff.key == nil && mailOff.timeout == 180
           && mailSet.arguments == ["team", "mail", teamA, "grace@example.com"] && mailSet.inApp && mailSet.needsForms)
+    let mailBack = CcaCommand.teamMailDefault(team: teamA, account: "grace@example.com"), mailNone = CcaCommand.teamMailOff(team: teamA, account: nil)
+    let mailAll = Handoff.teamMail(team: teamA, account: nil)
+    let mailWords: [[String]] = [mailAll.arguments, mailNone.arguments, mailBack.arguments]
+    let mailWant: [[String]] = [["team", "mail", teamA, "--default"], ["team", "mail", teamA, "--default", "off"],
+                                ["team", "mail", teamA, "grace@example.com", "--default"]]
+    let mailWhole = [mailBack, mailNone].allSatisfy { (c: CcaCommand) -> Bool in
+        c.runsToCompletion && c.gate == CcaCommand.routerSync.gate && c.tool == nil && c.key == nil && c.timeout == 180
+    }
+    check("命令：默认收登录邮件的 Gmail 写成 --default：设它是提问会话，不要了是 --default off，一个账号改用它是 账号 --default；都跑完为止、和同步路由器排队",
+          mailWords == mailWant && mailAll.inApp && mailAll.needsForms && mailWhole)
     let pwOff = CcaCommand.teamPasswordOff(team: teamA, tool: .codex, email: "frank@example.com")
     let pwSet = Handoff.teamPassword(team: teamA, tool: .agy, email: "frank@example.com")
     check("命令：team password … 工具:邮箱 off（不再给一个账号设登录密码）跑完为止、和同步路由器排队；设、改是提问会话 team password Team 工具:邮箱（App 里一页表单）",
@@ -488,6 +506,14 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
     m.clearTeamMail(a, account: "grace@example.com")
     check("「不再给」：cca team mail … grace@example.com off",
           await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "mail", teamA, "grace@example.com", "off"]) })
+    m.followTeamMail(m.teams[1], account: "grace@example.com")
+    m.followTeamMail(a, account: "grace@example.com")
+    check("「改用默认的」：cca team mail … grace@example.com --default（成员的 Team 不发）",
+          await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "mail", teamA, "grace@example.com", "--default"]) }
+          && teamRuns(t).filter { $0.last == "--default" }.count == 1)
+    m.clearTeamMail(a, account: nil)
+    check("「不要默认的」：cca team mail … --default off",
+          await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "mail", teamA, "--default", "off"]) })
     // 登录密码（cca 3.8.9 起 login_passwords）：「不再给」是 工具:邮箱 off（不用同意）；不是管理员的 Team 不发
     if let frank = accounts.first(where: { $0.tool == .codex && $0.email == "frank@example.com" }) {
         m.clearTeamPassword(m.teams[1], account: frank)

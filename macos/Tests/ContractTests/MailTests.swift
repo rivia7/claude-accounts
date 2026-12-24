@@ -100,6 +100,12 @@ import Foundation
                 == "team-1（grace@example.com）用 grace-inbox@example.com 收登录邮件"
               && Texts.teamAccountGmail(TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: nil), "grace-inbox@example.com")
                 == "grace@example.com 用 grace-inbox@example.com 收登录邮件")
+        check("管理员那边默认的那一行（cca 4.1.17 起）：几个账号用着它，一个都没有的照实说；没有默认的、单独说了不用默认的",
+              Texts.teamDefaultGmail("team-inbox@example.com", using: 3) == "默认用 team-inbox@example.com 收登录邮件：没单独设的 3 个账号都用它"
+                  && Texts.teamDefaultGmail("team-inbox@example.com", using: 0) == "默认用 team-inbox@example.com 收登录邮件：现在没有账号用它"
+                  && Texts.teamDefaultGmail(nil, using: 3) == "没有默认的：没单独设的账号照各台设备自己配的"
+                  && Texts.teamAccountGmail(TeamAccount(tool: .claude, email: "carol@example.com", node: "US-C", alias: nil), nil)
+                      == "carol@example.com 不用默认的，照各台设备自己配的")
     }
 
     // MARK: 模型：按需拉、打开、gate

@@ -2800,17 +2800,25 @@ final class AppModel {
     }
 
     /// 「收登录邮件的 Gmail」的「给一个账号设…」「修改…」：提问会话（`cca team mail <Team> <账号>`，`team.mail`：Gmail 地址和它的应用专用密码，
-    /// cca 登录一次核对过才存、发布）。做完了（`result` 的 `team_mail`）展开着的 Team 再问一次设备和配置（`finishFlow`）
-    func setTeamMail(_ t: TeamEntry, account: String) {
+    /// cca 登录一次核对过才存、发布）；account 是 nil：默认的那个。做完了（`result` 的 `team_mail`）展开着的 Team 再问一次设备和配置（`finishFlow`）
+    func setTeamMail(_ t: TeamEntry, account: String?) {
         guard phase == .ready, teamAvailable, t.isAdmin, t.state != .local, !teamBusy else { return }
         run(.teamMail(team: t.id, account: account))
     }
 
-    /// 「不再给」：拿到这个账号的设备改回它们自己配的 Gmail（`cca team mail <Team> <账号> off`，不用同意）
-    func clearTeamMail(_ t: TeamEntry, account: String) {
+    /// 「不再给」：拿到这个账号的设备改回它们自己配的 Gmail（`cca team mail <Team> <账号> off`，不用同意；有默认的也不给它）；account 是 nil：
+    /// 不要默认的了，用着它的账号都改回去
+    func clearTeamMail(_ t: TeamEntry, account: String?) {
         guard t.isAdmin else { return }
-        runTeam(.teamMailOff(team: t.id, account: account), failureTitle: "修改 \(account) 收登录邮件的 Gmail 失败",
-                success: "已不再给 \(account) 设收登录邮件的 Gmail", refresh: t)
+        runTeam(.teamMailOff(team: t.id, account: account), failureTitle: account.map { "修改 \($0) 收登录邮件的 Gmail 失败" } ?? "修改「\(t.name)」默认收登录邮件的 Gmail 失败",
+                success: account.map { "已不再给 \($0) 设收登录邮件的 Gmail" } ?? "「\(t.name)」不再有默认的收登录邮件的 Gmail", refresh: t)
+    }
+
+    /// 「改用默认的」：单独设的、说过不用的都去掉（`cca team mail <Team> <账号> --default`，不用同意）
+    func followTeamMail(_ t: TeamEntry, account: String) {
+        guard t.isAdmin else { return }
+        runTeam(.teamMailDefault(team: t.id, account: account), failureTitle: "修改 \(account) 收登录邮件的 Gmail 失败",
+                success: "\(account) 改用默认的 Gmail 收登录邮件", refresh: t)
     }
 
     /// 「登录密码」的「给一个账号设…」「修改…」：提问会话（`cca team password <Team> <工具:邮箱>`，`team.password`：输两遍密码，存上、发布）。

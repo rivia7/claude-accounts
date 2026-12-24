@@ -13,6 +13,7 @@ use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Obj, Style, Value};
 use kit::py::{splitlines, truthy};
+use kit::sandbox::Ran;
 use kit::{case, crypto, list, mailfake, obj, pki, spec};
 use regex::Regex;
 use rustls::pki_types::pem::PemObject;
@@ -52,6 +53,7 @@ pub const MODULE: Module = Module {
         case!(mail_forwarders),
         case!(account_forwarders),
         case!(account_gmail),
+        case!(default_gmail),
         case!(login_passwords),
         case!(phones),
         case!(phone_settings),
@@ -2533,6 +2535,47 @@ fn account_forwarders(t: &mut Ctx) {
     assert_eq!(saved, bob_only, "存盘时一起去掉了");
 }
 
+/// 假的 Gmail（kit::mailfake：真的 TLS，经它的假代理连；辅助程序经 CCA_MAIL_CAFILE 信任测试的 CA），一次只认一个地址和它的应用专用密码。管理员
+/// 这台连 Gmail 的方式（config.json 里默认那个的）就是经那个假代理。丢掉它就都停了
+struct Inbox {
+    dir: PathBuf,
+    ca: PathBuf,
+    _srv: mailfake::Server,
+    _px: mailfake::Proxy,
+}
+
+impl Inbox {
+    fn start(fx: &Fx, admin: &Device) -> Inbox {
+        let dir = fx.d.join("gmail");
+        mailfake::make_pki(&dir.join("pki")).unwrap_or_else(|e| panic!("生成测试用的证书：{e}"));
+        for (k, _, _) in mailfake::FOLDERS {
+            fs::create_dir_all(dir.join("box").join(k)).unwrap_or_else(|e| panic!("建邮件夹 {k}：{e}"));
+        }
+        let srv = mailfake::Server::start(&dir).unwrap_or_else(|e| panic!("起假 Gmail：{e}"));
+        let px = mailfake::Proxy::start(&srv).unwrap_or_else(|e| panic!("起假代理：{e}"));
+        let proxy = format!("socks5://127.0.0.1:{}", px.port);
+        admin.config_edit(|c| {
+            c.insert("mail", obj! { "user" => "inbox@example.com", "proxy" => proxy.as_str() });
+        });
+        Inbox { ca: dir.join("pki").join("ca.pem"), dir, _srv: srv, _px: px }
+    }
+
+    /// 从现在起只认这一个
+    fn only(&self, user: &str, password: &str) {
+        put(self.dir.join("ctl.json"), &obj! { "user" => user, "password" => password });
+    }
+
+    /// 连它的记录
+    fn log(&self) -> String {
+        fsx::try_read_text(self.dir.join("imap.log")).unwrap_or_default()
+    }
+
+    /// cca team mail Team 账号（或者 --default） 地址：应用专用密码经 stdin
+    fn set(&self, admin: &Device, tid: &str, who: &str, addr: &str, pw: &str) -> Ran {
+        admin.run_with(&["team-mail", tid, who, "set", addr], pw, &[("CCA_MAIL_CAFILE", path_str(&self.ca))])
+    }
+}
+
 /// 给账号设收登录邮件的 Gmail（cca team mail Team 账号 …，3.8.0 起是配置里的 account_gmail）：只认这个 Team 里的账号（3.8.1 起三种工具的都认）；
 /// 存之前经这台设备连 Gmail 的方式登录一次核对（地址、密码不对的不存）；连同应用专用密码只发给拿到这个账号的设备，名单（team devices
 /// --json）里只有地址；设备上照它（mail-team 退出码 3：这台设备上改不了）；导出的文件里写在账号里（连同密码），导入的不核对、说一声、
@@ -2552,23 +2595,9 @@ fn account_gmail(t: &mut Ctx) {
     team_apply(&m);
     team_apply(&n);
     let n_seq = doc(&n, tid).0;
-    // 假 Gmail（kit::mailfake：真的 TLS，经它的假代理连；辅助程序经 CCA_MAIL_CAFILE 信任测试的 CA）只认 team-inbox 和它的应用专用密码；
-    // 管理员这台连 Gmail 的方式是 config.json 里默认那个的（经假代理）
-    let gd = fx.d.join("gmail");
-    mailfake::make_pki(&gd.join("pki")).unwrap_or_else(|e| panic!("生成测试用的证书：{e}"));
-    for (k, _, _) in mailfake::FOLDERS {
-        fs::create_dir_all(gd.join("box").join(k)).unwrap_or_else(|e| panic!("建邮件夹 {k}：{e}"));
-    }
-    fsx::write(gd.join("ctl.json"), r#"{"user": "team-inbox@example.com", "password": "teamteamteamteam"}"#);
-    let gmail = mailfake::Server::start(&gd).unwrap_or_else(|e| panic!("起假 Gmail：{e}"));
-    let px = mailfake::Proxy::start(&gmail).unwrap_or_else(|e| panic!("起假代理：{e}"));
-    let proxy = format!("socks5://127.0.0.1:{}", px.port);
-    admin.config_edit(|c| {
-        c.insert("mail", obj! { "user" => "inbox@example.com", "proxy" => proxy.as_str() });
-    });
-    let ca = gd.join("pki").join("ca.pem");
-    let env = [("CCA_MAIL_CAFILE", path_str(&ca))];
-    let set = |who: &str, addr: &str, pw: &str| admin.run_with(&["team-mail", tid, who, "set", addr], pw, &env);
+    let gmail = Inbox::start(&fx, &admin);
+    gmail.only("team-inbox@example.com", "teamteamteamteam");
+    let set = |who: &str, addr: &str, pw: &str| gmail.set(&admin, tid, who, addr, pw);
     // 看：没设；只认这个 Team 里的账号（大写照小写认，可以写 工具:）
     assert_eq!(lines(&admin, &["team-mail", tid]), [tid, "测试组"]);
     assert_eq!(lines(&admin, &["team-mail", tid, "claude:Alice@Example.com"]), [tid, "测试组", "alice@example.com\t"]);
@@ -2582,10 +2611,10 @@ fn account_gmail(t: &mut Ctx) {
     // 地址、密码的样子先查（不联网）；Gmail 不认的不存，日志里没有密码
     assert_eq!(code_in(&admin, &["team-mail", tid, "alice@example.com", "set", "not mail"], "teamteamteamteam"), "mail_address");
     assert_eq!(code_in(&admin, &["team-mail", tid, "alice@example.com", "set", "team-inbox@example.com"], "short"), "mail_auth");
-    assert!(fsx::try_read_text(gd.join("imap.log")).unwrap_or_default().is_empty(), "样子不对的不联网");
+    assert!(gmail.log().is_empty(), "样子不对的不联网");
     let r = set("alice@example.com", "team-inbox@example.com", "wrongwrongwrongw");
     assert!(r.code == 1 && r.out.starts_with("mail_auth\t"), "{} {}", r.out, r.err);
-    let log = fsx::read_text(gd.join("imap.log"));
+    let log = gmail.log();
     assert_in("PROXY socks5 imap.gmail.com:993", &log);
     assert_in("LOGIN team-inbox@example.com ***", &log);
     assert_not_in("wrongwrong", &log);
@@ -2707,7 +2736,159 @@ fn account_gmail(t: &mut Ctx) {
     assert!(!j["accounts"]["codex"]["carol@example.com"].obj().contains_key("verify_inbox"), "用自己的邮箱收的不写");
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
     assert_eq!(ck[2], "0", "原样导回去：没有改动：{ck:?}");
-    drop(px);
+}
+
+/// 默认的收登录邮件的 Gmail（cca team mail Team --default …，4.1.17 起是管理员那边的 default_gmail）：没单独设的账号都用它，以后加进来的也是。
+/// 设备拿到的配置里没有「默认的」这回事（以前的 cca 照样认）：发布时替每个账号填好 account_gmail，每台只有它拿到的那几个。单独设的、说了不用
+/// 的不跟着它；和默认的一个地址的不算单独的；去掉默认的，跟着它的都没有了。导出是 version 7：最外层的 verify_inbox，原样导回去没有改动
+fn default_gmail(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    // m 拿到 Claude 的 alice，n 拿到 bob 和 Codex 的 carol
+    let m = fx.device("m");
+    with_nodes(&m);
+    lines_in(&m, &["team-join"], &invite(&admin, tid, "m-mini", &["--accounts", "claude:alice@example.com"]).0);
+    let n = fx.device("n");
+    with_nodes(&n);
+    lines_in(
+        &n,
+        &["team-join"],
+        &invite(&admin, tid, "n-mini", &["--accounts", "claude:bob@example.com,codex:carol@example.com"]).0,
+    );
+    team_apply(&m);
+    let gmail = Inbox::start(&fx, &admin);
+    let mail = |argv: &[&str]| lines(&admin, &[&["team-mail", tid], argv].concat());
+    let given = |addr: &str, pw: &str| obj! { "user" => addr, "password" => pw };
+    // 一台设备同步以后拿到的：{邮箱: {地址, 密码}}，一个都没有时没有这一项；「默认的」不发给设备
+    let got = |d: &Device| {
+        d.ok(&["team-sync"]);
+        let doc = doc(d, tid).1;
+        assert!(doc.get("default_gmail").is_none(), "设备拿到的配置里没有这一项");
+        doc.get("account_gmail").cloned().unwrap_or(obj! {})
+    };
+
+    // 没有默认的：看得出来，账号也没法改用它
+    assert_eq!(mail(&["--default"]), [tid, "测试组", "--default\t"]);
+    assert_eq!(code(&admin, &["team-mail", tid, "alice@example.com", "--default"]), "mail_default");
+    assert_eq!(devices(&admin, tid)["default_gmail"], obj! { "user" => Value::Null, "off" => list![] });
+    for argv in [["--default", "--default"], ["--default", "on"], ["alice@example.com", "on"]] {
+        assert_eq!(code(&admin, &["team-mail", tid, argv[0], argv[1]]), "usage", "{argv:?}");
+    }
+    assert_eq!(code(&m, &["team-mail", tid, "--default"]), "not_admin");
+    // 和给账号设的一样先登录一次核对：不认的不存
+    gmail.only("all@example.com", "allallallallalla");
+    let r = gmail.set(&admin, tid, "--default", "all@example.com", "wrongwrongwrongw");
+    assert!(r.code == 1 && r.out.starts_with("mail_auth\t"), "{} {}", r.out, r.err);
+    assert_eq!(mail(&["--default"])[2], "--default\t");
+    // 设上：三个账号都用它（三台设备的配置都换了），各台只拿到自己那几个账号的
+    let r = gmail.set(&admin, tid, "--default", " All@Example.com ", "alla llal lall alla\n");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\n3\n3\n"), "{}", r.err);
+    assert_eq!(mail(&[]), [tid, "测试组", "--default\tall@example.com\t3"]);
+    assert_eq!(mail(&["--default"]), [tid, "测试组", "--default\tall@example.com"]);
+    assert_eq!(mail(&["alice@example.com"]), [tid, "测试组", "alice@example.com\tall@example.com", "default"]);
+    let all = given("all@example.com", "allallallallalla");
+    assert_eq!(got(&m), obj! { "alice@example.com" => all.clone() });
+    assert_eq!(got(&n), obj! { "bob@example.com" => all.clone(), "carol@example.com" => all.clone() });
+    let dj = devices(&admin, tid);
+    assert_eq!(
+        list![&dj["default_gmail"], &dj["account_gmail"]],
+        list![obj! { "user" => "all@example.com", "off" => list![] }, obj! {}]
+    );
+    assert_not_in("allall", &admin.ok(&["team-devices", tid, "--json"]));
+    // 设备上照 Team 给的办（mail-team 的退出码 3：这台设备上改不了）
+    let key = key_list(&table(&m)).into_iter().find(|k| k.contains("alice@example.com")).expect("alice 加进来了").to_string();
+    let r = m.run(&["mail-team", &key]);
+    assert_eq!((r.code, r.out.as_str()), (3, format!("{tid}\t测试组\tall@example.com\n").as_str()), "{}", r.err);
+
+    // 一个说了不用、一个单独设：不跟着默认的；名单里都说得清楚
+    assert_eq!(mail(&["bob@example.com", "off"]), ["测试组", "2", "0"], "建 Team 的这台和 n");
+    assert_eq!(mail(&["bob@example.com"]), [tid, "测试组", "bob@example.com\t", "off"]);
+    gmail.only("own@example.com", "ownownownownowno");
+    let r = gmail.set(&admin, tid, "codex:carol@example.com", "own@example.com", "ownownownownowno");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\n2\n0\n"), "{}", r.err);
+    assert_eq!(mail(&["carol@example.com"]), [tid, "测试组", "carol@example.com\town@example.com", "own"]);
+    assert_eq!(
+        mail(&[]),
+        [tid, "测试组", "--default\tall@example.com\t1", "bob@example.com\toff", "carol@example.com\town@example.com"]
+    );
+    assert_eq!(got(&n), obj! { "carol@example.com" => given("own@example.com", "ownownownownowno") });
+    let dj = devices(&admin, tid);
+    assert_eq!(dj["default_gmail"], obj! { "user" => "all@example.com", "off" => list!["bob@example.com"] });
+    assert_eq!(dj["account_gmail"], obj! { "carol@example.com" => "own@example.com" });
+
+    // 导出、原样导回去：没有改动；文件里去掉默认的（以前的文件）：说一声
+    let f = fx.d.join("team.json");
+    let file = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, file]);
+    let mut j = fsx::read_json(&f);
+    assert_eq!(list![&j["version"], &j["verify_inbox"]], list![7, "all@example.com"]);
+    assert_eq!(key_list(&j["verify_inboxes"]), ["all@example.com", "own@example.com"]);
+    let said = |t: &str, e: &str| j["accounts"][t][e].get("verify_inbox").cloned();
+    assert_eq!(said("claude", "alice@example.com"), None, "跟着默认的不写");
+    assert_eq!(said("claude", "bob@example.com"), Some(Value::Bool(false)));
+    assert_eq!(said("codex", "carol@example.com"), Some(Value::from("own@example.com")));
+    let check = || lines(&admin, &["team-config", "check", tid, file]);
+    assert_eq!(check()[2], "0", "{:?}", check());
+    sub(&mut j, &[]).remove("verify_inbox");
+    sub(&mut j, &["verify_inboxes"]).remove("all@example.com");
+    put(&f, &j);
+    let ck = check();
+    assert_eq!(ck[2], "1", "{ck:?}");
+    assert_in("默认的收登录邮件的 Gmail（没单独设的账号都用它）：all@example.com → 没有", &ck[CHECK_HEAD..].join("\n"));
+    // 文件里换一个默认的（bob 改成用它）：说清楚几个账号用它，不说密码；导入以后各台设备照它
+    sub(&mut j, &[]).insert("verify_inbox", Value::from("new@example.com"));
+    sub(&mut j, &["verify_inboxes"]).insert("new@example.com", Value::from("newn ewne wnew newn"));
+    sub(&mut j, &["accounts", "claude", "bob@example.com"]).remove("verify_inbox");
+    put(&f, &j);
+    let ck = check();
+    let text = ck[CHECK_HEAD..].join("\n");
+    assert_in("默认的收登录邮件的 Gmail（没单独设的账号都用它）：all@example.com → new@example.com（2 个账号用它）", &text);
+    assert_in("账号 bob@example.com 收登录邮件的 Gmail：没有 → new@example.com（默认的）", &text);
+    assert_in("! 文件里给的应用专用密码这里不登录 Gmail 核对", &text);
+    assert!(!text.contains("alice@example.com"), "跟着默认的变的不一个个说：{text}");
+    assert_not_in("newnew", &ck.join("\n"));
+    assert_not_in("newn", &ck.join("\n"));
+    assert_eq!(ck[2], "2", "{ck:?}");
+    lines(&admin, &["team-config", "apply", tid, file, "--sha", &ck[4]]);
+    let new = given("new@example.com", "newnewnewnewnewn");
+    assert_eq!(got(&m), obj! { "alice@example.com" => new.clone() });
+    assert_eq!(
+        got(&n),
+        obj! { "bob@example.com" => new.clone(), "carol@example.com" => given("own@example.com", "ownownownownowno") }
+    );
+
+    // 以后加进这个 Team 的账号也用它；去掉的账号，单独设的、说过不用的跟着去掉（再加回来照默认的）
+    assert_eq!(mail(&["carol@example.com", "--default"]), ["测试组", "2", "new@example.com"], "改用默认的");
+    assert_eq!(mail(&["bob@example.com", "off"])[0], "测试组");
+    lines(&admin, &["team-map", tid, "claude", "dave@example.com", "US-A"]);
+    assert_eq!(mail(&["dave@example.com"])[2..], ["dave@example.com\tnew@example.com", "default"]);
+    lines(&admin, &["team-map", tid, "claude", "bob@example.com", "-"]);
+    let saved = fsx::read_json(tdir(&admin, tid).join("admin.json"))["config"]["default_gmail"].clone();
+    assert_eq!(key_list(&saved), ["user", "password"], "说过不用的账号去掉了，这一项也去掉");
+    lines(&admin, &["team-map", tid, "claude", "bob@example.com", "US-B"]);
+    assert_eq!(mail(&["bob@example.com"])[2..], ["bob@example.com\tnew@example.com", "default"]);
+    // 单独设的就是默认的那个地址：算它跟着默认的（默认的换了一起换）
+    gmail.only("new@example.com", "newnewnewnewnewn");
+    let r = gmail.set(&admin, tid, "carol@example.com", "new@example.com", "newnewnewnewnewn");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\n0\n0\ndefault\n"), "{}", r.err);
+    // 换一个默认的：第三行是几个账号用着它，再往下是不跟着它的
+    gmail.only("own@example.com", "ownownownownowno");
+    assert_eq!(gmail.set(&admin, tid, "alice@example.com", "own@example.com", "ownownownownowno").code, 0);
+    gmail.only("all@example.com", "allallallallalla");
+    let r = gmail.set(&admin, tid, "--default", "all@example.com", "allallallallalla");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\n2\n3\nalice@example.com\town@example.com\n"), "{}", r.err);
+
+    // 不要默认的了：第三行是原来几个账号用着它；单独设的留着，设备上别的都没有了
+    assert_eq!(mail(&["--default", "off"]), ["测试组", "2", "3"]);
+    assert_eq!(mail(&["--default", "off"]), ["测试组", "0", "0"]);
+    assert_eq!(mail(&[]), [tid, "测试组", "alice@example.com\town@example.com"]);
+    assert_eq!(got(&m), obj! { "alice@example.com" => given("own@example.com", "ownownownownowno") });
+    assert_eq!(got(&n), obj! {});
+    lines(&admin, &["team-config", "export", tid, file, "--force"]);
+    let j = fsx::read_json(&f);
+    assert!(j["version"].i64() == 2 && j.get("verify_inbox").is_none(), "没有默认的：以前的 cca 照样能导入");
 }
 
 /// 给 ChatGPT、Antigravity 账号设登录密码（cca team password Team 账号 …，3.8.9 起是配置里的 login_passwords，按工具记）：Claude 账号不行
