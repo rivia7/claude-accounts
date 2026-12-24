@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.16", title: "修好独立浏览器丢登录的几种情况，模型检测的结论几分钟就同步", points: [
+            .init(symbol: "key",
+                  text: "打开独立浏览器时没拿到保存登录的密钥，现在就不打开、弹一条提示，登录都还在。以前浏览器会换一把自己的接着开，存着的登录全丢：刚退出马上又打开时偶尔会碰上。"),
+            .init(symbol: "arrow.clockwise",
+                  text: "在独立浏览器里点「重新启动」，登录也不再丢了。这两样要 159.0.8154.113-cca.1 起的浏览器内核，它会自动更新；停在旧版内核的账号还和以前一样。"),
+            .init(symbol: "brain.head.profile",
+                  text: "Team 的账号在一台设备上做完模型检测，别的设备几分钟里就看得到结论，要看的设备都要更新到这一版。自动检测没做成的，隔半小时、2 小时、4 小时各再试一次。"),
+            .init(symbol: "desktopcomputer",
+                  text: "用真实硬件的浏览器只写「真实硬件（过验证）」，不再写这台 Mac 的芯片和系统，Android 的 App 也一样。iPhone 的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.15", title: "在 iPhone 上登录账号：Gemini 的能登录完了", points: [
             .init(symbol: "checkmark.circle",
                   text: "Gemini 账号以前停在 Google 的最后一页，一直等到超时。现在能自己点完、取到授权码：在真的 iPhone 上试过一次，约一分钟，没有人碰过手机。"),

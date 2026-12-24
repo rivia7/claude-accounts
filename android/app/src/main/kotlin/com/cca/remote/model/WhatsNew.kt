@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.16",
+            title = "用真实硬件的浏览器，只写「真实硬件（过验证）」",
+            points = listOf(
+                CardPoint(Glyph.Globe, "账号页「浏览器」一节、「所有账号的浏览器」那一页：用电脑自己的真实硬件的账号，只写「真实硬件（过验证）」，不再写那台电脑的芯片和系统。指定了机型的照旧写机型、芯片和系统。"),
+                CardPoint(Glyph.Brain, "模型检测：Team 的账号在一台电脑上检测完，别的电脑几分钟里就看得到结论，手机上每台电脑写的也跟着换。这要那几台电脑上的 cca 都更新到 4.1.16。"),
+                CardPoint(Glyph.Computer, "手机的 App 这一版只改了说法，电脑上的 cca 不更新也能用。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.14",
             title = "写明浏览器用的是电脑自己的真实硬件",
             points = listOf(
