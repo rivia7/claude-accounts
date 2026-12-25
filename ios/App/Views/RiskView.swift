@@ -149,6 +149,17 @@ private struct RiskToolGroup: View {
                     }
                 }
                 Spacer(minLength: 8)
+                if tool == "claude", model.canOpenCemetery(peer) {
+                    Button {
+                        model.openCemetery(on: peer)
+                    } label: {
+                        Label(Texts.cemeteryTitle, systemImage: "archivebox")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                }
                 if canManage, settings?.watch[tool] != nil {
                     RiskWatchSwitch(peer: peer, tool: tool, on: watched).disabled(blocked != nil)
                 }
@@ -397,6 +408,11 @@ struct AccountRiskSection: View {
                         if model.canOpenRisk(peer) {
                             Button { model.openRisk(on: peer) } label: {
                                 Label("查看全部账号", systemImage: "shield.lefthalf.filled")
+                            }
+                        }
+                        if account.tool == "claude", model.canOpenCemetery(peer) {
+                            Button { model.openCemetery(on: peer) } label: {
+                                Label(Texts.cemeteryTitle, systemImage: "archivebox")
                             }
                         }
                         if canManage {

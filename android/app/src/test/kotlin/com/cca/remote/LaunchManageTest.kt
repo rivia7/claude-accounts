@@ -3,6 +3,7 @@ package com.cca.remote
 import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
@@ -63,6 +64,10 @@ import com.cca.remote.ui.browsersSave
 import com.cca.remote.ui.browsersSummary
 import com.cca.remote.ui.browsersSyncAbout
 import com.cca.remote.ui.browsersSyncNow
+import com.cca.remote.ui.cemeteryAccounts
+import com.cca.remote.ui.cemeteryCost
+import com.cca.remote.ui.cemeteryEarly
+import com.cca.remote.ui.cemeteryRates
 import com.cca.remote.ui.launchFailure
 import com.cca.remote.ui.launchUnreached
 import com.cca.remote.ui.manageDone
@@ -1317,6 +1322,10 @@ class LaunchManageTest {
         withModel(Hosted()) { model, main ->
             val p = model.state.value.peers.first()
             assertTrue(model.state.value.canOpenRisk(p))
+            assertTrue(model.state.value.canOpenCemetery(p))
+            model.openCemetery(p)
+            assertEquals(listOf<PageRoute>(PageRoute.Cemetery(p.pid)), model.state.value.path(AppTab.Overview))
+            model.pop(AppTab.Overview)
             model.openRisk(p)
             assertEquals(listOf<PageRoute>(PageRoute.Risk(p.pid)), model.state.value.path(AppTab.Overview))
 
@@ -1374,6 +1383,12 @@ class LaunchManageTest {
             assertNull("封号后不再建议先用", bannedMood.useFirst)
             assertEquals("已封号", bannedMood.riskGlance)
 
+            // 「Claude 墓碑」：它归到「已封号」里，数字跟着变；撤销了回到「在用」
+            fun cm() = model.state.value.status(p)!!.cemetery!!
+            assertEquals(listOf("备用", "旧测试号", "老主力"), cm().sortedTombs(HostCemetery.SortOrder.Recent).map { it.name })
+            assertEquals("1 个在用 · 3 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
+            assertEquals(spareId, cm().tombs.first { it.name == "备用" }.tombstoneID)
+
             // 封号后远程启动不了这个账号（risk_blocked）
             val info = model.state.value.launcher(p)!!.info
             val t = info.templates.first { it.name == "看看网站" }
@@ -1384,11 +1399,19 @@ class LaunchManageTest {
             model.manage(ManageOp.RiskUnbanAccount(spareId), p)
             assertTrue(done("撤销封号标记").contains("撤销"))
             assertTrue("撤销封号标记后恢复建议先用", AccountMood(spare(), nowEpoch()).useFirst != null)
+            assertEquals("2 个在用 · 2 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
+            assertEquals(listOf("80%", "80%", "80%", "40%"), Texts.cemeteryRates(cm()).map { it.second })
+            assertEquals("1 个，占已封号的 50%" to "被封前用了多久：中位数 13 天，最短 1 天，最长 25 天", Texts.cemeteryEarly(cm()))
+            assertEquals("$3,923" to "平均每个 $1,962 · 共 18,940 次请求", Texts.cemeteryCost(cm()))
 
             assertEquals(1, model.state.value.status(p)?.risk?.activeTombstones)
             model.manage(ManageOp.RiskUnbanTomb("claude", "c0ffee1234567890"), p)
             assertTrue(done("撤销封号记录").contains("c0ffee12"))
             assertEquals(0, model.state.value.status(p)?.risk?.activeTombstones)
+            // 撤销了的那个不在账号列表里：算移出、删除的，不算封号
+            assertEquals("2 个在用 · 1 个已封号" to "另有 2 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
+            assertEquals("没有" to "被封前用了 25 天", Texts.cemeteryEarly(cm()))
+            assertEquals(listOf("100%", "100%", "100%", "50%"), Texts.cemeteryRates(cm()).map { it.second })
             assertEquals(
                 "「" + p.name + "」上的 Claude 账号都没有高风险。",
                 Texts.riskPageSubtitle(model.state.value.status(p)!!, p.name),

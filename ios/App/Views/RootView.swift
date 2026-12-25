@@ -37,6 +37,7 @@ struct RootView: View {
                                 .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0).demoSubtitle() }
                                 .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
                                 .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
+                                .navigationDestination(for: CemeteryRef.self) { CemeteryView(ref: $0).demoSubtitle() }
                                 .modifier(TerminalDestination(tab: .overview))
                                 .demoSubtitle()
                         }
@@ -48,6 +49,7 @@ struct RootView: View {
                                 .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0).demoSubtitle() }
                                 .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
                                 .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
+                                .navigationDestination(for: CemeteryRef.self) { CemeteryView(ref: $0).demoSubtitle() }
                                 .modifier(TerminalDestination(tab: .stats))
                                 .demoSubtitle()
                         }
@@ -60,6 +62,7 @@ struct RootView: View {
                                 .navigationDestination(for: CostPage.self) { _ in CostSessionsView().demoSubtitle() }
                                 .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
                                 .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
+                                .navigationDestination(for: CemeteryRef.self) { CemeteryView(ref: $0).demoSubtitle() }
                                 .modifier(TerminalDestination(tab: .cost))
                                 .demoSubtitle()
                         }

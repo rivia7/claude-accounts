@@ -82,8 +82,8 @@ enum class Glyph {
     Cloud, CloudSync,
 
     // 评审导图：请谁评审那一行的「更换」（slider.horizontal.3）、并行评审关着（circle.dashed）；评审的意见等着定交不交：终端上面那一排、
-    // 会话列表里那一行（text.bubble）
-    Sliders, CircleDashed, Bubble,
+    // 会话列表里那一行（text.bubble）；Claude 墓碑（archivebox）
+    Sliders, CircleDashed, Bubble, Archive,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -852,6 +852,12 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             }
             drawPath(brain, c, style = thin)
             drawPath(poly(12.4f, 7.4f, 12.4f, 11.9f), c, style = thin)
+        }
+        Glyph.Archive -> {
+            // 归档箱（iOS 的 archivebox）：盖子、箱身与中间把手横槽
+            box(2.5f, 4f, 21.5f, 8.2f, 1.4f)
+            box(4f, 8.2f, 20f, 20f, 2f)
+            drawPath(poly(9.5f, 13f, 14.5f, 13f), c, style = line)
         }
     }
 }

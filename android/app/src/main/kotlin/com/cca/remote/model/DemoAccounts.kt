@@ -90,9 +90,10 @@ object DemoAccounts {
             doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
-            // 启动前风控设置与账号关联图谱、30 天封号防连坐墓碑
+            // 启动前风控设置与账号关联图谱、30 天封号防连坐墓碑、Claude 墓碑
             doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
             doc["risk"] = tweaks.hostRiskDoc(pid, accounts, now)
+            doc["cemetery"] = tweaks.hostCemeteryDoc(accounts, now)
         } else {
             doc["cost"] = mapOf(
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now),
@@ -1030,6 +1031,95 @@ class DemoTweaks {
                     "muted" to muted,
                 ),
             ),
+        )
+    }
+
+    /**
+     * 那台电脑的 Claude 墓碑（iPhone 的 hostCemeteryDoc；宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；
+     * 另有两条封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的）和一个移出了账号列表的
+     */
+    fun hostCemeteryDoc(accounts: List<Map<String, Any?>>, now: Double): Map<String, Any?> {
+        val day = 86400.0
+        class Row(val list: String, val days: Double, val doc: Map<String, Any?>)
+        val rows = ArrayList<Row>()
+
+        // from：几天前开始用的；days：用了几天
+        fun add(
+            list: String, id: String, name: String, plan: Pair<String, String>, node: String, from: Double, days: Double, cents: Int, reqs: Int,
+            more: Map<String, Any?> = emptyMap(),
+        ) {
+            val d = linkedMapOf<String, Any?>(
+                "id" to id, "name" to name, "plan" to plan.first, "plan_tier" to plan.second, "node" to node,
+                "born" to roundAway(now - from * day), "cents" to cents, "reqs" to reqs,
+            )
+            if (days < 2) d["early"] = true
+            if (list != "active") {
+                d["end"] = roundAway(now - (from - days) * day)
+                d["life"] = (days * day).toInt()
+            }
+            rows += Row(list, days, d + more)
+        }
+        val ultra = "Ultra" to "premium"
+        val pro = "Pro" to "standard"
+        fun mine(n: Int, plan: Pair<String, String>, node: String, days: Double, cents: Int, reqs: Int) {
+            val id = DemoAccounts.id(n)
+            val name = accounts.firstOrNull { it["id"] == id }?.get("name") as? String ?: return
+            if (id in riskBanned) {
+                add("tombs", id, name, plan, node, days, days, cents, reqs,
+                    mapOf("status" to "banned", "tomb_id" to id, "protected" to true, "reason" to "在「studio-mac」上标记"))
+            } else {
+                add("active", id, name, plan, node, days, days, cents, reqs)
+            }
+        }
+        mine(1, ultra, "US-B", 41.0, 138536, 6304)
+        mine(3, pro, "US-A", 21.0, 15750, 412)
+        fun stone(id: String, name: String, node: String, from: Double, days: Double, cents: Int, reqs: Int, reason: String) {
+            if (id in riskUnbannedTombs) {
+                add("retired", id, name, ultra, "", from, days, cents, reqs, mapOf("status" to "removed", "reason" to "已从账号列表删除"))
+            } else {
+                val held = if (from - days < 30) mapOf("protected" to true) else emptyMap()
+                add("tombs", id, name, ultra, node, from, days, cents, reqs, mapOf("status" to "banned", "tomb_id" to id, "reason" to reason) + held)
+            }
+        }
+        stone("c0ffee1234567890", "旧测试号", "US-Burn", 6.0, 1.0, 64280, 3120, "官方返回 OAuthAccountOnHoldError（账号被冻结）")
+        stone("2233445566778899", "老主力", "US-A", 65.0, 25.0, 328030, 15820, "在「studio-mac」上标记")
+        add("retired", "1122334455667788", "示例 Team-2", pro, "US-C", 14.0, 10.0, 1850, 94,
+            mapOf("status" to "parked", "reason" to "Team「示例 Team」不再分配，已移出账号列表"))
+
+        fun list(k: String) = rows.filter { it.list == k }.map { it.doc }.sortedByDescending { it["end"] as? Double ?: 0.0 }
+        val tombs = rows.filter { it.list == "tombs" }
+        val lives = tombs.map { it.days }.sorted()
+        // 用满几天还没被封的占百分之几；没有用到过那么久的说不准
+        fun alive(horizon: Double): Double? {
+            if (rows.none { it.days >= horizon }) return null
+            val left = lives.filter { it <= horizon }.distinct().fold(1.0) { left, at ->
+                val risk = rows.count { it.days >= at }
+                left * (risk - lives.count { it == at }) / risk
+            }
+            return Math.round(left * 1000) / 10.0
+        }
+        val early = lives.count { it < 2 }
+        fun sum(k: String) = tombs.sumOf { it.doc[k] as? Int ?: 0 }
+        fun secs(d: Double?): Int? = d?.let { (it * day).toInt() }
+        val n = lives.size
+        val spans = listOf(
+            Triple("under_48h", "48 小时内", 0.0..<2.0), Triple("d2_7", "2～7 天", 2.0..<7.0), Triple("d7_14", "7～14 天", 7.0..<14.0),
+            Triple("d14_30", "14～30 天", 14.0..<30.0), Triple("over_30d", "30 天以上", 30.0..<9999.0),
+        )
+        return mapOf(
+            "total" to rows.size, "active_n" to list("active").size, "banned_n" to n, "retired_n" to list("retired").size, "unknown_n" to 0,
+            "early_n" to early, "early_pct" to if (n == 0) null else Math.round(early * 1000.0 / n) / 10.0,
+            "s48h" to alive(2.0), "s7d" to alive(7.0), "s14d" to alive(14.0), "s30d" to alive(30.0),
+            "median" to secs(if (n == 0) null else (lives[(n - 1) / 2] + lives[n / 2]) / 2),
+            "shortest" to secs(lives.firstOrNull()), "longest" to secs(lives.lastOrNull()),
+            "cents" to sum("cents"), "avg_cents" to if (n == 0) null else sum("cents") / n, "reqs" to sum("reqs"),
+            "buckets" to spans.map { (id, label, days) ->
+                mapOf(
+                    "id" to id, "label" to label, "banned" to lives.count { it in days },
+                    "active" to rows.count { it.list == "active" && it.days in days },
+                )
+            },
+            "active" to list("active"), "tombs" to list("tombs"), "retired" to list("retired"),
         )
     }
 

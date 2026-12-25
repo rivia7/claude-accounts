@@ -107,6 +107,8 @@ struct DetailColumn: View {
                 BrowsersPage()
             case .risk?:
                 RiskPage()
+            case .cemetery?:
+                CemeteryPage()
             case .clientUpdates?:
                 ClientUpdatesPage()
             case nil:

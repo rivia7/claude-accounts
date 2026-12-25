@@ -305,6 +305,8 @@ extension View {
 struct SectionColumns: Layout {
     var minColumnWidth: CGFloat = 500
     var spacing: CGFloat = 32
+    /// 并排时各栏都给最高那一栏的高度（几格小卡片的底边对齐）
+    var evenHeights = false
 
     /// 并排时每栏的宽度；不并排时为 nil。
     private func columnWidth(_ width: CGFloat?, count: Int) -> CGFloat? {
@@ -325,7 +327,7 @@ struct SectionColumns: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         if let col = columnWidth(bounds.width, count: subviews.count) {
-            let p = ProposedViewSize(width: col, height: nil)
+            let p = ProposedViewSize(width: col, height: evenHeights ? bounds.height : nil)
             for (i, s) in subviews.enumerated() {
                 s.place(at: CGPoint(x: bounds.minX + CGFloat(i) * (col + spacing), y: bounds.minY), anchor: .topLeading, proposal: p)
             }

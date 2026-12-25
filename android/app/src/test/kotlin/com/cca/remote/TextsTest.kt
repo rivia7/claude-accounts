@@ -4,7 +4,9 @@ import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostFpThreshold
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
@@ -16,6 +18,13 @@ import com.cca.remote.kit.SwarmTag
 import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.model.AppModel
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.cemeteryAccounts
+import com.cca.remote.ui.cemeteryActive
+import com.cca.remote.ui.cemeteryCost
+import com.cca.remote.ui.cemeteryEarly
+import com.cca.remote.ui.cemeteryGone
+import com.cca.remote.ui.cemeteryPct
+import com.cca.remote.ui.cemeteryRest
 import com.cca.remote.ui.droppedNote
 import com.cca.remote.ui.droppedTitle
 import com.cca.remote.ui.fingerprintAbout
@@ -314,5 +323,42 @@ class TextsTest {
         assertEquals("无法使用系统的密钥库，请重启手机后再试", Texts.listFailure("keystore"))
         assertEquals("配对失败（weird），请重新扫码。", Texts.pairFailure("weird"))
         assertTrue(Texts.noSessions(launch = false, remoteOff = true).contains("cca remote on"))
+    }
+
+    /** Claude 墓碑那一页（和 iPhone 的 Texts.cemetery…、Mac App 的一样的说法；算好的数在 LaunchManageTest 的演示里比） */
+    @Test
+    fun cemeteryTexts() {
+        val now = at("2026-11-07T12:00:00Z")
+        val item = HostCemetery.TombItem(
+            id = "c0ffee1234567890", status = "banned", reason = "官方提示账号已停用", name = "主力二号", node = "US-Burn",
+            bornEpoch = at("2026-11-05T12:00:00Z"), endEpoch = at("2026-11-06T12:00:00Z"), lifespanSecs = 86400,
+        )
+        assertEquals("用了 1 天 · 11 月 5 日到 11 月 6 日 · 节点 US-Burn · 官方提示账号已停用", Texts.cemeteryGone(item, now))
+        val unknown = item.copy(bornEpoch = null, lifespanSecs = null, node = "", reason = "")
+        assertEquals("没有使用记录 · 11 月 6 日标记", Texts.cemeteryGone(unknown, now))
+        assertEquals("没有使用记录", Texts.cemeteryGone(unknown.copy(status = "removed", endEpoch = null), now))
+        val short = item.copy(status = "removed", bornEpoch = at("2026-11-06T10:00:00Z"), lifespanSecs = 7200, node = "", reason = "已从账号列表删除")
+        assertEquals("用了 2 小时 · 11 月 6 日 · 已从账号列表删除", Texts.cemeteryGone(short, now))
+
+        val use = HostCemetery.ActiveAccount(id = "11".repeat(8), name = "工作", bornEpoch = at("2026-10-20T10:00:00Z"))
+        assertEquals("已用 18 天 2 小时 · 从 10 月 20 日开始", Texts.cemeteryActive(use, now))
+        assertEquals("没有使用记录", Texts.cemeteryActive(use.copy(bornEpoch = null), now))
+
+        fun cm(vararg more: Pair<String, Any?>) = HostStatus.fromJson(
+            mapOf("v" to 1L, "machine" to "m", "cemetery" to mapOf("total" to 5L, "active_n" to 5L) + more), 0.0, 0.0,
+        )!!.cemetery!!
+        assertEquals("5 个在用" to "还没有账号被封", Texts.cemeteryAccounts(cm()))
+        assertEquals("5 个在用" to "还没有账号被封；另有 2 个已移出或删除", Texts.cemeteryAccounts(cm("retired_n" to 2L)))
+        assertEquals("5 个在用 · 1 个已封号" to "一共 6 个 Claude 账号", Texts.cemeteryAccounts(cm("total" to 6L, "banned_n" to 1L)))
+        assertNull("没有账号被封", Texts.cemeteryCost(cm("cents" to 0L)))
+        assertNull("折合金额关着", Texts.cemeteryCost(cm("banned_n" to 1L)))
+        val blank = cm("banned_n" to 1L, "unknown_n" to 1L, "cents" to 0L, "reqs" to 0L)
+        assertEquals("$0" to "没有用量记录", Texts.cemeteryCost(blank))
+        assertEquals("都没有使用记录：不说「没有」", "—" to "没有使用记录，不知道被封前用了多久", Texts.cemeteryEarly(blank))
+        val two = cm("banned_n" to 2L, "unknown_n" to 1L, "early_n" to 1L, "early_pct" to 100.0, "median" to 7200L, "shortest" to 7200L, "longest" to 7200L)
+        assertEquals("1 个，占已封号的 100%" to "被封前用了 2 小时；另有 1 个没有使用记录，不算在内", Texts.cemeteryEarly(two))
+        assertEquals(listOf("100%", "57.1%", "0%", "—"), listOf(100.0, 57.1, 0.0, null).map { Texts.cemeteryPct(it) })
+        assertEquals("另有 3 个没列出来，在电脑上看。", Texts.cemeteryRest(5, 2))
+        assertNull(Texts.cemeteryRest(2, 2))
     }
 }

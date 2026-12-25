@@ -5,7 +5,8 @@
 //! 4. 三工具结构化封禁报错自动识别（正常对话讨论报错名零误报，仅结构化 API/RPC 错误标为「疑似封禁」）；
 //! 5. 默认只查 Claude：ChatGPT、Gemini 的账号要自己打开（`cca risk set codex on`），关着的只留确认过封禁以后的硬阻断；
 //! 6. Team 服务器双通道端到端加密同步（`/v1/report` + `/v1/view` 的 256B `beacon` 与 `/v1/ledger` 的 1024B 轨迹槽 + 墓碑共享槽，服务端零明文）及跨设备并发 / 跨国跳变检测；
-//! 7. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）。
+//! 7. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）；
+//! 8. Claude 墓碑（`cca risk cemetery`、`gui-state` 的 `cemetery`、放给手机的那一份）：哪些算已封号、哪些只是移出删除了，用了多久、花了多少。
 
 use kit::fleet::{self, CliSession, Device, Server, Team};
 use kit::fsx::{self, wait_for};
@@ -30,6 +31,7 @@ pub const MODULE: Module = Module {
         case!(headless_helpers_skip_soft_asks_but_keep_hard_blocks),
         case!(team_dual_channel_e2e_sync_and_cross_device).needs(PS),
         case!(remote_launch_and_manage_risk_flow),
+        case!(claude_cemetery_cli_app_and_phone),
     ],
 };
 
@@ -919,6 +921,10 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     assert_eq!(eval_sh_var(&pf_travel, "RK_CODE"), "risk_impossible_travel", "{pf_travel}");
 
     // mbp 标记 alice 封号并同步 -> mini 同步后，mini 上任何同工具账号落在 US-A 或 198.51.100.55 立即硬阻断（risk_burned_exit）
+    let first = fleet::now() as i64 / 3600 * 3600 - 9 * 86400;
+    let hours = obj! { first.to_string() => kit::list![7_500_000, 5, 0, 0, 0, 0, 0], (first + 86400).to_string() => kit::list![2_500_000, 3, 0, 0, 0, 0, 0] };
+    mbp.env.remove("CCA_COST");
+    mbp.cost_local("uuid-alice", &hours);
     mbp.ok(&["risk", "banned", "alice"]);
     mbp.ok(&["risk-sync", "force"]);
     mini.ok(&["risk-sync", "force"]);
@@ -928,6 +934,35 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     let pf_remote_burn = mini.ok(&["risk-preflight", "cli", bob, "198.51.100.55", "{\"countryCode\":\"US\"}", "", "", "--"]);
     assert_eq!(eval_sh_var(&pf_remote_burn, "RK_STATE"), "hard_block", "{pf_remote_burn}");
     assert_eq!(eval_sh_var(&pf_remote_burn, "RK_CODE"), "risk_burned_exit", "{pf_remote_burn}");
+
+    // 「Claude 墓碑」：记录带着用了多久、花了多少过来，没有这个账号的用量的设备也说得出；别的设备标记的，在这里撤不掉（没有记录的编号）
+    mini.env.remove("CCA_COST");
+    let seen = |dev: &Device| parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]))["cemetery"].clone();
+    let (here, there) = (seen(&mbp), seen(&mini));
+    for (cm, own) in [(&here, true), (&there, false)] {
+        let x = &cm["tombs"][0];
+        assert_eq!((cm["banned_accounts"].i64(), x["key"].str(), x["born_epoch"].i64()), (1, Device::KEY, first), "{cm}");
+        assert_eq!((x["usd"].f64(), x["requests"].i64(), x["protected"].as_bool()), (10.0, 8, Some(true)), "{cm}");
+        assert_eq!(x["tombstone_id"].is_null(), !own, "{cm}");
+        assert_eq!(x["lifespan_secs"], here["tombs"][0]["lifespan_secs"], "几台设备上一样长：{cm}");
+    }
+    let by = here["tombs"][0]["reason"].str();
+    assert!(by.starts_with("在「") && !by.contains("本机") && by == there["tombs"][0]["reason"].str(), "说得出是哪台设备：{by}");
+    // 认不出是哪个账号的（这台设备没有过它）：只有记录里的叫法，用了多久、花了多少照样说得出
+    let got_f = mini.cca.join("risk").join(format!("{}remote.json", mini.lane()));
+    let got = fsx::read_json(&got_f);
+    assert!(got["tombstones"][0].get("team").is_none(), "哪个 Team 给的只记在标记它的设备上：{got}");
+    let mut other = got.clone();
+    let list = other.as_obj_mut().unwrap().get_mut("tombstones").unwrap();
+    let mut one = list.list()[0].clone();
+    one.as_obj_mut().unwrap().insert("acct_th", "0123456789abcdef");
+    *list = kit::list![one];
+    write_json(&got_f, &other);
+    let cm = seen(&mini);
+    let x = &cm["tombs"][0];
+    assert_eq!((cm["active_accounts"].i64(), x["name"].str(), x["requests"].i64()), (2, "alice", 8), "{cm}");
+    assert!(x["key"].is_null() && x["email"].str().is_empty() && x["born_epoch"].i64() == first, "{x}");
+    write_json(&got_f, &got);
 
     // 校验服务器磁盘上的 state.json 与 cost-slots.json 全程零明文（无 IP、无节点名、无邮箱）
     let srv_state = fsx::read_text(d.join("state.json"));
@@ -943,6 +978,20 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     mini.ok(&["risk-sync", "force"]);
     let pf_remote_unban = mini.ok(&["risk-preflight", "cli", bob, "198.51.100.55", "{\"countryCode\":\"US\"}", "", "", "--"]);
     assert_eq!(eval_sh_var(&pf_remote_unban, "RK_STATE"), "ok", "{pf_remote_unban}");
+
+    // mbp 自己的账号（不是这个 Team 给的）也标记：记录照传，用了多久、花了多少、什么套餐只留在 mbp 上（折合金额也不给这个 Team）
+    write_json(mbp.cca.join("accounts.json"), &obj! { Device::KEY => "US-A", "私号(own@example.com)" => "US-C" });
+    mbp.cost_local_as("uuid-own-0001", &hours, "own@example.com");
+    mbp.ok(&["risk", "banned", "私号"]);
+    mbp.ok(&["risk-sync", "force"]);
+    mini.ok(&["risk-sync", "force"]);
+    let own = |j: Value| j["tombstones"].list().iter().find(|x| x["hint"].str() == "私号").cloned().expect("私号的封号记录");
+    let (kept, sent) = (own(fsx::read_json(mbp.cca.join("risk/local.json"))), own(fsx::read_json(&got_f)));
+    assert_eq!((kept["usd_micro"].i64(), kept["requests"].i64(), kept["born_at"].i64()), (10_000_000, 8, first), "{kept}");
+    assert_eq!((sent["id"].str(), sent["nodes"].compact()), (kept["id"].str(), kept["nodes"].compact()), "{sent}");
+    for k in ["born_at", "last_at", "usd_micro", "requests", "plan", "plan_tier", "team"] {
+        assert!(sent.get(k).is_none(), "不是这个 Team 给的账号，{k} 不传给它：{sent}");
+    }
 }
 
 /// 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 授权重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）
@@ -1206,4 +1255,176 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
         assert_eq!(rc_burn, 1, "{flag:?} 不得绕过烧毁出口强拦：err={err_burn} ev={ev_burn}");
         assert!(ev_burn.contains("\"code\":\"risk_burned_exit\""), "{flag:?} ev={ev_burn}");
     }
+}
+
+/// Claude 墓碑（`cca risk cemetery`、`gui-state` 的 `cemetery`、放给手机的那一份）：标记过已封号的才算封了，移出、删除的另外列；说不出用了多久的
+/// 不当成 0；账号删掉、用量过期以后，封号记录里还有当时记下的；第三方 API 账号、Codex 的不算；手机上没有邮箱
+fn claude_cemetery_cli_app_and_phone(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (mut dev, phone_box) = (fx.device("box"), fx.device("phone"));
+    enable_risk(&mut dev);
+    dev.env.remove("CCA_COST");
+
+    let now_h = fleet::now() as i64 / 3600 * 3600;
+    let ago = |hours: i64| now_h - hours * 3600;
+    let (alice, carol, api) = (Device::KEY, "carol@example.com", "接口(api)");
+    let (banned, parked, codex) = ("弃卒(banned@example.com)", "队退(parked@example.com)", "C号(cx@example.com)");
+    let listed = |more: &[&str]| {
+        let mut all = json::Obj::new();
+        for (k, node) in [(alice, "US-A"), (carol, "US-B")].into_iter().chain(more.iter().map(|k| (*k, "US-BURN"))) {
+            all.insert(k, node);
+        }
+        all.insert(api, obj! { "base_url" => "https://api.example.com/anthropic" });
+        write_json(dev.cca.join("accounts.json"), &all.into());
+    };
+    listed(&[banned]);
+    write_json(dev.cca.join("codex.json"), &obj! { codex => "US-C" });
+
+    // 折合金额统计好的（cost/local.json）：谁在哪个小时花了多少（百万分之一美元）、几次请求。carol 一次也没用过
+    let used = [
+        ("claude:u-alice-0001", "alice@example.com", vec![(18 * 24, 12_500_000, 12), (2, 500_000, 1)]),
+        ("claude:u-banned-0001", "banned@example.com", vec![(28, 45_000_000, 45), (3, 5_000_000, 5)]),
+        ("claude:u-parked-0001", "parked@example.com", vec![(80, 10_000_000, 10), (8, 5_000_000, 5)]),
+        ("claude:u-vet-000001", "rawvet@example.com", vec![(24 * 24, 120_000_000, 100), (5 * 24, 80_000_000, 80)]),
+        ("claude:api.12345678", "", vec![(48, 999_000_000, 999)]),
+        ("codex:u-codex-0001", "cx@example.com", vec![(48, 88_000_000, 88)]),
+    ];
+    let ledger = |skip: &str| {
+        let (mut who, mut acc, mut managed) = (json::Obj::new(), json::Obj::new(), json::Obj::new());
+        managed.insert("claude:carol@example.com", 1);
+        for (ident, email, hours) in &used {
+            if !email.is_empty() {
+                who.insert(*ident, *email);
+                managed.insert(format!("{}:{email}", ident.split(':').next().unwrap()), 1);
+            }
+            if *ident != skip {
+                let rows = hours.iter().map(|(h, micro, n)| (ago(*h).to_string(), kit::list![*micro, *n, 0, 0, 0, 0, 0]));
+                acc.insert(*ident, json::Obj::from_pairs(rows.collect()));
+            }
+        }
+        write_json(dev.cca.join("cost/local.json"), &obj! { "v" => 1, "who" => who, "acc" => acc, "managed" => managed });
+    };
+    ledger("");
+
+    // 一个标记成已封号，然后从账号表里删掉、它的用量也过期了；一个 Codex 的也标记了；一个移出了账号表（登录信息还留着）；rawvet 早就删掉了
+    dev.ok(&["risk", "banned", "弃卒"]);
+    dev.ok_with(&["risk", "banned", "C号"], "", &[("CCA_TOOL", "codex")]);
+    listed(&[]);
+    ledger("claude:u-banned-0001");
+    let parked_id = dev.acct(parked).file_name().unwrap().to_string_lossy().to_string();
+    dev.config_edit(|c| {
+        c.insert("parked", obj! { parked_id.as_str() => obj! { "key" => parked, "node" => "US-C" } });
+    });
+
+    let app = || parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]))["cemetery"].clone();
+    let cm = app();
+    let cli = parsed(&dev.ok(&["risk", "cemetery", "--json"]));
+    assert_eq!((cli["kind"].str(), cli["tombs"].compact()), ("cemetery", cm["tombs"].compact()), "命令行的和 App 的一样");
+    let n = |k: &str| cm[k].i64();
+    assert_eq!(
+        (n("total_accounts"), n("active_accounts"), n("banned_accounts"), n("retired_accounts"), n("unknown_accounts")),
+        (5, 2, 1, 2, 0),
+        "{cm}"
+    );
+    let names = |k: &str| cm[k].list().iter().map(|x| x["name"].str().to_string()).collect::<Vec<_>>();
+    assert_eq!(names("active"), ["alice", "carol@example.com"], "用得久的在前，没用过的在最后");
+    assert_eq!((names("tombs"), names("retired")), (vec!["弃卒".to_string()], vec!["队退".into(), "rawvet@example.com".into()]));
+    let (tomb, idle) = (&cm["tombs"][0], &cm["active"][1]);
+    assert_eq!(
+        (tomb["born_epoch"].i64(), tomb["end_epoch"].i64(), tomb["lifespan_secs"].i64()),
+        (ago(28), ago(2), 26 * 3600),
+        "{tomb}"
+    );
+    assert_eq!((tomb["usd"].f64(), tomb["requests"].i64()), (50.0, 50), "删掉、用量过期以后还说得出花了多少：{tomb}");
+    assert_eq!(
+        (tomb["under_48h"].as_bool(), tomb["protected"].as_bool(), tomb["key"].is_null()),
+        (Some(true), Some(true), true),
+        "{tomb}"
+    );
+    assert!(
+        idle["born_epoch"].is_null() && idle["age_secs"].is_null() && idle["requests"].i64() == 0,
+        "没有使用记录的不写成 0：{idle}"
+    );
+    let status = |i: usize| (cm["retired"][i]["status"].str(), cm["retired"][i]["under_48h"].as_bool());
+    assert_eq!((status(0), status(1)), (("parked", Some(false)), ("removed", Some(false))), "{cm}");
+    // 移出、删除的不算封了：48 小时那时在用过的 4 个里封了 1 个；没有账号用到过 30 天
+    assert_eq!((n("early_accounts"), cm["early_pct"].f64(), n("median_lifespan_secs")), (1, 100.0, 26 * 3600), "{cm}");
+    assert_eq!((cm["survival_48h_pct"].f64(), cm["survival_14d_pct"].f64()), (75.0, 75.0), "{cm}");
+    assert!(cm["survival_30d_pct"].is_null(), "{cm}");
+    assert_eq!((cm["banned_usd"].f64(), n("banned_requests")), (50.0, 50), "只有封了的：不含移出删除的、API 的、Codex 的");
+
+    let said = dev.ok(&["risk", "cemetery"]);
+    for want in [
+        "Claude 账号：2 个在用 · 1 个已封号；另有 2 个已移出或删除，不算封号",
+        "存活率：48 小时 75% · 7 天 75% · 14 天 75% · 30 天 —",
+        "48 小时内被封：1 个，占已封号的 100%\n  被封前用了多久：1 天 2 小时\n",
+        "已封号（1）：\n  弃卒",
+        "已移出或删除（2）：\n  队退（parked@example.com）",
+    ] {
+        assert!(said.contains(want), "{want}\n{said}");
+    }
+    let r = dev.run_with(&["risk", "cemetery"], "", &[("CCA_TOOL", "codex")]);
+    assert!(r.code == 1 && r.err.contains("只统计 Claude 账号"), "{} {}", r.code, r.err);
+
+    // 折合金额关着：没有金额和请求数（不是 0），用了多久照样说得出
+    dev.config_edit(|c| {
+        c.insert("cost", false);
+    });
+    let off = app();
+    assert!(off["banned_usd"].is_null() && off["tombs"][0]["usd"].is_null() && off["active"][0]["requests"].is_null(), "{off}");
+    assert_eq!(off["tombs"][0]["lifespan_secs"].i64(), 26 * 3600, "{off}");
+    dev.config_edit(|c| {
+        c.remove("cost");
+    });
+
+    // 手机上的那一份：没有邮箱（没有别名的只写 @ 前面的，和账号页一样），能撤销的带着记录的编号
+    fx.machines(&[&dev, &phone_box]);
+    let mut peer = SpecPeer::new(&fx, &phone_box);
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&dev, &["remote-pair-show"]));
+    let line = p.out_line();
+    peer.join(line.split_whitespace().nth(1).expect("配对码"));
+    let (rc, _, said) = p.communicate(secs(60));
+    assert_eq!(rc, 0, "{said}");
+    let peers_f = dev.cca.join("remote").join("peers.json");
+    let mut pj = fsx::read_json(&peers_f);
+    pj.as_obj_mut()
+        .and_then(|o| o.get_mut("peers"))
+        .and_then(|p| p.as_obj_mut())
+        .and_then(|p| p.get_mut(&peer.pid))
+        .and_then(|r| r.as_obj_mut())
+        .unwrap()
+        .insert("web", true);
+    fsx::write_json(&peers_f, &pj);
+    relay::publish(&dev);
+    let phone = wait_for("手机解开 status", secs(15), || {
+        let j = fx.good(&phone_box, "relay_list", &obj! { "pids" => vec![peer.pid.as_str()], "have" => obj! {} });
+        let blob = j.get("status")?.get(peer.pid.as_str())?.get("blob")?;
+        spec::status_open(&peer.p, &peer.pid, blob)
+    });
+    let pcm = &phone["cemetery"];
+    let n = |k: &str| pcm[k].i64();
+    assert_eq!((n("total"), n("active_n"), n("banned_n"), n("retired_n"), n("cents"), n("reqs")), (5, 2, 1, 2, 5000, 50), "{pcm}");
+    let names = |k: &str| pcm[k].list().iter().map(|x| x["name"].str().to_string()).collect::<Vec<_>>();
+    assert_eq!((names("tombs"), names("retired")), (vec!["弃卒".to_string()], vec!["队退".into(), "rawvet".into()]), "{pcm}");
+    assert_eq!((pcm["tombs"][0]["tomb_id"].str(), pcm["tombs"][0]["life"].i64()), (tomb["tombstone_id"].str(), 26 * 3600), "{pcm}");
+    assert!(!pcm.compact().contains('@') && !pcm.compact().contains("example.com"), "手机上没有邮箱：{pcm}");
+
+    // 没有使用记录的（carol）也封了：说清楚不算在内；只剩它一个时说不知道，不说「没有」
+    dev.ok(&["risk", "banned", carol]);
+    let said = dev.ok(&["risk", "cemetery"]);
+    assert!(said.contains("占已封号的 100%\n  被封前用了多久：1 天 2 小时；另有 1 个没有使用记录，不算在内\n"), "{said}");
+    dev.ok(&["risk", "unban", tomb["tombstone_id"].str()]);
+    let said = dev.ok(&["risk", "cemetery"]);
+    assert!(said.contains("  没有使用记录，不知道被封前用了多久\n") && !said.contains("48 小时内被封"), "{said}");
+    dev.ok(&["risk", "unban", carol]);
+
+    // 都撤销了封号标记：不在账号表里的归到移出删除的，不再算封号
+    let cm = app();
+    assert_eq!((cm["banned_accounts"].i64(), cm["retired_accounts"].i64(), cm["survival_7d_pct"].f64()), (0, 3, 100.0), "{cm}");
+    assert!(cm["early_pct"].is_null() && cm["median_lifespan_secs"].is_null(), "{cm}");
+
+    // 标记、撤销都在后台同步一次、重新放一次手机上的：做完了再收场
+    dev.sweep();
+    let pat = format!("{}.*(risk-sync|remote-status)", regex::escape(dev.home.to_str().unwrap()));
+    wait_for("后台的同步结束", secs(15), || relay::pgrep(&pat).is_empty().then_some(()));
 }

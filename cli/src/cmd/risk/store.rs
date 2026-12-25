@@ -2,7 +2,7 @@
 //! - `exits`：近 14 天出口检测环形缓冲（`ip_h`、`net_h`、可选 Team 盐摘要 `ip_th`/`net_th`、`cc`、`tz`、`asn`、`node`、`trust`、`tags`）
 //! - `runs`：近 14 天会话活跃环形缓冲（`at`、`end`、`repo_h`、可选 `repo_th`、`cc`、`ip_h`、`print`）
 //! - `suspects`：自动从结构化报错中识别出的「疑似封禁」记录（待用户一键确认立墓碑或 `unban` 消除）
-//! - `tombstones`：保留 30 天的脱敏封号墓碑（支持 `cca rm` 删号后照常防连坐，支持跨 Team 设备 LWW 同步与 `unban` 撤销）
+//! - `tombstones`：脱敏封号墓碑（支持 `cca rm` 删号后照常防连坐，支持跨 Team 设备 LWW 同步与 `unban` 撤销）：30 天内防连坐，一共留一年（CEMETERY_TTL，Claude 墓碑那一页统计用）
 //! - `muted`：用户确认过的「在此仓库不再问同仓切号接力」豁免记录
 
 use super::digest::{account_digest, ensure_risk_dir, hmac16, ip_digests, local_salt, risk_dir, workspace_digest};
@@ -18,15 +18,20 @@ use crate::py::obj::{Dict, List, V};
 use crate::py::path;
 use crate::py::time::time;
 use crate::py::R;
+use std::collections::HashSet;
 
 pub const LOCAL_FILE: &str = "local.json";
 pub const LOCK_FILE: &str = "risk.lock";
 pub const TRAJECTORY_TTL: f64 = 14.0 * 86400.0;
 pub const TOMBSTONE_TTL: f64 = 30.0 * 86400.0;
+/// 封号记录在这台设备上留这么久：过了 TOMBSTONE_TTL 只给 Claude 墓碑那一页算用了多久（cemetery.rs），不再拦、不再传
+pub const CEMETERY_TTL: f64 = 365.0 * 86400.0;
 pub const EXITS_MAX: usize = 64;
 pub const RUNS_MAX: usize = 128;
 pub const MUTED_MAX: usize = 64;
-pub const TOMBS_MAX: usize = 64;
+pub const CEMETERY_MAX: usize = 256;
+/// 封号记录里另记的那几样（cemetery::past_of）：它从什么时候用到什么时候、花了多少、什么套餐。只传给给它的那个 Team（记录的 team，sync.rs）
+pub const PAST_KEYS: [&str; 6] = ["born_at", "last_at", "usd_micro", "requests", "plan", "plan_tier"];
 
 pub fn slot_key(tool_name: &str, id: &str) -> String {
     format!("{tool_name}:{id}")
@@ -86,7 +91,7 @@ where
 
 pub fn prune_local(d: &Dict, now: f64) {
     let cut_traj = now - TRAJECTORY_TTL;
-    let cut_tomb = now - TOMBSTONE_TTL;
+    let cut_cemetery = now - CEMETERY_TTL;
     if let Some(exits) = d.dict("exits") {
         for (k, v) in exits.items() {
             if let Some(l) = v.as_list() {
@@ -134,10 +139,10 @@ pub fn prune_local(d: &Dict, now: f64) {
         let mut kept: Vec<V> = tombs
             .items()
             .into_iter()
-            .filter(|e| e.as_dict().and_then(|x| x.get("banned_at")).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_tomb))
+            .filter(|e| e.as_dict().and_then(|x| x.get("banned_at")).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_cemetery))
             .collect();
-        if kept.len() > TOMBS_MAX {
-            kept = kept.split_off(kept.len() - TOMBS_MAX);
+        if kept.len() > CEMETERY_MAX {
+            kept = kept.split_off(kept.len() - CEMETERY_MAX);
         }
         d.set("tombstones", List::from_vec(kept));
     }
@@ -281,12 +286,14 @@ pub fn record_suspect_ban(tool: &Tool, key: &str, code: &str, detail: &str) -> R
     Ok(true)
 }
 
-/// 立下 30 天脱敏封号墓碑（`cca [codex|agy] risk banned <账号>` 或确认疑似封禁），并采集曾用出口摘要、近期仓库摘要与关联邻居快照
+/// 立下 30 天脱敏封号墓碑（`cca [codex|agy] risk banned <账号>` 或确认疑似封禁），并采集曾用出口摘要、近期仓库摘要与关联邻居快照。
+/// past 是它用了多久、花了多少、什么套餐（cemetery::past_of，PAST_KEYS 那几样）；疑似封禁时看到的原因也记下（只在这台设备上，不经 Team 传）
 pub fn mark_account_banned(
     tool: &Tool,
     key: &str,
     v: &V,
     neighbors: &[(String, String, f64)], // (local_acct_h, team_acct_h, probability)
+    past: &Dict,
 ) -> R<String> {
     let lsalt = local_salt();
     let id = acct_id(key, tool);
@@ -300,7 +307,7 @@ pub fn mark_account_banned(
         hmac16(tsalt.as_deref().unwrap_or(&lsalt), "tomb", &format!("{}:{ident_str}", tool.name)).unwrap_or_else(|| acct_h.clone());
     let sk = slot_key(tool.name, &id);
     let node = node_of(v).to_string();
-    let dev_name = device_display_name();
+    let dev_name = crate::cmd::remote::machine_name();
     // 脱敏标签提示（只留别名前缀或邮箱首尾掩码，绝不落完整邮箱）
     let hint = masked_account_hint(key);
 
@@ -309,9 +316,7 @@ pub fn mark_account_banned(
     let cur_ip = cur_health.as_ref().and_then(|h| h.str("ip").map(|s| s.to_string()));
 
     mutate_local(|d, now| {
-        if let Some(s) = d.dict("suspects") {
-            s.pop(&sk);
-        }
+        let suspect = d.dict("suspects").and_then(|s| s.pop(&sk)).and_then(|v| v.as_dict());
         let mut ip_hs: Vec<String> = Vec::new();
         let mut net_hs: Vec<String> = Vec::new();
         let mut ip_ths: Vec<String> = Vec::new();
@@ -393,6 +398,13 @@ pub fn mark_account_banned(
         };
         if let Some(ath) = &acct_th {
             tomb.set("acct_th", ath.as_str());
+        }
+        if let Some(h) = &team_hub {
+            tomb.set("team", h.kind.team()); // 哪个 Team 给的：只记在这台设备上
+        }
+        tomb.update(past);
+        if let Some(why) = suspect.and_then(|s| s.str("detail")).filter(|s| !s.is_empty()) {
+            tomb.set("reason_detail", why);
         }
 
         let tombs = d.setdefault("tombstones", List::new()).as_list().expect("list");
@@ -477,6 +489,21 @@ pub fn tomb_is_unbanned(tb: &Dict) -> bool {
     u >= b && u > 0.0
 }
 
+/// 在这台设备上标记的那些封号记录的编号（别的是经 Team 传来的）
+pub fn own_tomb_ids(local_doc: &Dict) -> HashSet<String> {
+    let own = local_doc.list("tombstones").map(|l| l.items()).unwrap_or_default();
+    own.iter().filter_map(|x| x.as_dict()?.str("id").map(|s| s.to_string())).collect()
+}
+
+/// 封号记录是在哪台设备上标记的。4.1.21 及以前写的都是「本机」：这台设备上标记的换成它的名字，别的设备传来的不知道是哪台（空的）
+pub fn marked_by(tb: &Dict, own: bool) -> String {
+    match tb.str("by").filter(|by| !by.is_empty() && &**by != "本机") {
+        Some(by) => by.to_string(),
+        None if own => crate::cmd::remote::machine_name(),
+        None => String::new(),
+    }
+}
+
 pub fn active_tombstone_for(local_doc: &Dict, tool: &Tool, key: &str) -> Option<Dict> {
     let lsalt = local_salt();
     let id = acct_id(key, tool);
@@ -494,6 +521,24 @@ pub fn active_tombstone_for(local_doc: &Dict, tool: &Tool, key: &str) -> Option<
 
 /// 合并本机与所有已加入 Team 同步回来的有效（30 天内且未 `unban`）墓碑
 pub fn all_active_tombstones(local_doc: &Dict, tool_name: &str, now: f64) -> Vec<Dict> {
+    tombstones_within(local_doc, tool_name, now, TOMBSTONE_TTL)
+}
+
+/// 同上，过了 30 天的也要（最多 `CEMETERY_TTL`）：Claude 墓碑那一页统计用（cemetery.rs）
+pub fn all_archived_tombstones(local_doc: &Dict, tool_name: &str, now: f64) -> Vec<Dict> {
+    tombstones_within(local_doc, tool_name, now, CEMETERY_TTL)
+}
+
+/// 同一条记录又来一份（几个 Team 各传来一份），换不换成它：标记、撤销得更晚的换；一样晚的，带着用了多久、花了多少的换掉没带的（只有给这个
+/// 账号的那个 Team 传来的带着）
+fn supersedes(tb: &Dict, prev: &Dict) -> bool {
+    let at = |t: &Dict, k: &str| t.get(k).and_then(|v| v.as_num()).unwrap_or(0.0);
+    let stamp = |t: &Dict| at(t, "banned_at").max(at(t, "unbanned_at"));
+    let told = |t: &Dict| PAST_KEYS.iter().any(|k| t.has(k));
+    stamp(tb) > stamp(prev) || (stamp(tb) == stamp(prev) && told(tb) && !told(prev))
+}
+
+fn tombstones_within(local_doc: &Dict, tool_name: &str, now: f64, ttl: f64) -> Vec<Dict> {
     let mut by_id: std::collections::BTreeMap<String, Dict> = std::collections::BTreeMap::new();
     let mut ingest = |list: Option<List>| {
         let Some(list) = list else { return };
@@ -504,22 +549,10 @@ pub fn all_active_tombstones(local_doc: &Dict, tool_name: &str, now: f64) -> Vec
             }
             let Some(id) = tb.str("id").map(|s| s.to_string()).filter(|s| !s.is_empty()) else { continue };
             let b_at = tb.get("banned_at").and_then(|v| v.as_num()).unwrap_or(0.0);
-            if b_at <= 0.0 || now - b_at > TOMBSTONE_TTL {
+            if b_at <= 0.0 || now - b_at > ttl {
                 continue;
             }
-            let stamp = b_at.max(tb.get("unbanned_at").and_then(|v| v.as_num()).unwrap_or(0.0));
-            let replace = match by_id.get(&id) {
-                None => true,
-                Some(prev) => {
-                    let prev_stamp = prev
-                        .get("banned_at")
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(0.0)
-                        .max(prev.get("unbanned_at").and_then(|v| v.as_num()).unwrap_or(0.0));
-                    stamp > prev_stamp
-                }
-            };
-            if replace {
+            if by_id.get(&id).is_none_or(|prev| supersedes(&tb, prev)) {
                 by_id.insert(id, tb);
             }
         }
@@ -611,11 +644,17 @@ fn masked_account_hint(key: &str) -> String {
     lbl.chars().take(8).collect()
 }
 
-pub fn device_display_name() -> String {
-    if let Some(c) = load_quiet(&CFG).and_then(|v| v.as_dict()) {
-        if let Some(dv) = c.str("device_name").filter(|s| !s.is_empty()) {
-            return dv.to_string();
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_copy_that_tells_more_wins() {
+        let bare = dict! { "id" => "aa", "banned_at" => 100.0 };
+        let told = dict! { "id" => "aa", "banned_at" => 100.0, "requests" => 5 };
+        assert!(supersedes(&told, &bare) && !supersedes(&bare, &told), "一样晚的留带着花了多少的，不管哪个先来");
+        assert!(!supersedes(&told, &told));
+        let revoked = dict! { "id" => "aa", "banned_at" => 100.0, "unbanned_at" => 200.0 };
+        assert!(supersedes(&revoked, &told) && !supersedes(&told, &revoked), "撤销了的照撤销的");
     }
-    crate::py::proc::getenv("HOSTNAME").filter(|s| !s.is_empty()).unwrap_or_else(|| "本机".to_string())
 }

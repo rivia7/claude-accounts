@@ -148,6 +148,10 @@ enum Snapshot {
                 guard m.riskAvailable else { return }
                 m.selection = .risk
             },
+            Scene(name: "cemetery") { m in
+                guard m.cemeteryAvailable else { return }
+                m.selection = .cemetery
+            },
             Scene(name: "client-updates") { m in
                 m.selection = .clientUpdates
             },

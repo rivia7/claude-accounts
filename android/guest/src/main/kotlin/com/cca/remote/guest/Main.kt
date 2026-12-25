@@ -19,6 +19,7 @@ import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostPeriod
 import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
@@ -206,6 +207,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
         "risk_settings" to riskSettingsJSON(s.riskSettings), "risk" to hostRiskJSON(s.risk),
+        "cemetery" to hostCemeteryJSON(s.cemetery),
     )
 }
 
@@ -313,6 +315,33 @@ fun hostRiskJSON(r: HostRisk?): Any? =
         }
         mapOf("tools" to tools)
     }
+
+/** 那台电脑上的 Claude 墓碑：解开、清理以后的样子（旧版的宿主、没有 Claude 账号的不给是 null） */
+fun hostCemeteryJSON(cm: HostCemetery?): Any? {
+    fun gone(t: HostCemetery.TombItem) = mapOf(
+        "id" to t.id, "tomb_id" to t.tombstoneID, "status" to t.status, "reason" to t.reason, "name" to t.name, "plan" to t.plan,
+        "plan_tier" to t.planTier, "node" to t.node, "born" to t.bornEpoch, "end" to t.endEpoch, "life" to t.lifespanSecs,
+        "early" to t.under48h, "cents" to t.cents, "reqs" to t.requests, "protected" to t.protected,
+    )
+    return cm?.let {
+        mapOf(
+            "total" to it.totalAccounts, "active_n" to it.activeAccounts, "banned_n" to it.bannedAccounts, "retired_n" to it.retiredAccounts,
+            "unknown_n" to it.unknownAccounts, "early_n" to it.earlyAccounts, "early_pct" to it.earlyPct,
+            "s48h" to it.survival48hPct, "s7d" to it.survival7dPct, "s14d" to it.survival14dPct,
+            "s30d" to it.survival30dPct, "median" to it.medianLifespanSecs, "shortest" to it.shortestLifespanSecs,
+            "longest" to it.longestLifespanSecs, "cents" to it.bannedCents, "avg_cents" to it.bannedAverageCents,
+            "reqs" to it.bannedRequests,
+            "buckets" to it.buckets.map { b -> mapOf("id" to b.id, "label" to b.label, "banned" to b.banned, "active" to b.active) },
+            "active" to it.active.map { a ->
+                mapOf(
+                    "id" to a.id, "name" to a.name, "plan" to a.plan, "plan_tier" to a.planTier, "node" to a.node, "born" to a.bornEpoch,
+                    "early" to a.under48h, "cents" to a.cents, "reqs" to a.requests,
+                )
+            },
+            "tombs" to it.tombs.map(::gone), "retired" to it.retired.map(::gone),
+        )
+    }
+}
 
 /** 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null） */
 fun limitsJSON(l: HostSessionLimits?): Any? = l?.items?.mapValues { (_, i) -> listOf(i.value, i.defaultValue, i.max, i.choices, i.window) }

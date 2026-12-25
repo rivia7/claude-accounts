@@ -1147,6 +1147,8 @@ data class HostStatus(
     val riskSettings: HostRiskSettings? = null,
     /** 按工具分域的多账号关联图谱、30 天封号墓碑与已豁免切号提醒仓库（宿主的 risk）；旧版宿主为 null */
     val risk: HostRisk? = null,
+    /** 那台电脑上的 Claude 墓碑（宿主的 cemetery）；旧版宿主、没有 Claude 账号时为 null */
+    val cemetery: HostCemetery? = null,
     /** 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题） */
     val problems: List<HostProblem>,
     /** 那台电脑封它的时间（那台电脑的钟） */
@@ -1210,6 +1212,7 @@ data class HostStatus(
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 riskSettings = HostRiskSettings.fromJson(j["risk_settings"]),
                 risk = HostRisk.fromJson(j["risk"]),
+                cemetery = HostCemetery.fromJson(j["cemetery"]),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,
                 age = maxOf(age, 0.0),

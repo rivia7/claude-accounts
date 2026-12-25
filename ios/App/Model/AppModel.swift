@@ -860,6 +860,25 @@ final class AppModel {
         }
     }
 
+    /// 那台电脑有没有放上来 Claude 墓碑（CemeteryView）
+    func canOpenCemetery(_ p: Peer) -> Bool {
+        guard let st = status(p), !st.off else { return false }
+        return st.cemetery != nil
+    }
+
+    /// 打开「Claude 墓碑」那一页：推进当前所在页的导航栈里
+    func openCemetery(on p: Peer) {
+        guard canOpenCemetery(p) else { return }
+        let ref = CemeteryRef(pid: p.pid)
+        switch tab {
+        case .stats: statsPath.append(ref)
+        case .cost: costPath.append(ref)
+        default:
+            tab = .overview
+            accountPath.append(ref)
+        }
+    }
+
     /// 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 nil（没有开关）
     func browserSyncOn(_ p: Peer, _ a: AccountStatus) -> Bool? {
         guard let s = a.browser?.sync else { return nil }

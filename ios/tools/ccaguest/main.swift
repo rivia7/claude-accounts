@@ -146,7 +146,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm,
-            "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk)]
+            "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk),
+            "cemetery": hostCemeteryJSON(s.cemetery)]
 }
 
 /// 那台电脑的并行评审请哪个账号：解开、清理以后的样子（[状态, 工具, 账号的编号]；旧版的宿主不给是 null）
@@ -280,6 +281,30 @@ func hostRiskJSON(_ r: HostRisk?) -> Any {
         ] as [String: Any]
     }
     return ["tools": tools] as [String: Any]
+}
+
+/// 那台电脑上的 Claude 墓碑：解开、清理以后的样子（旧版的宿主、没有 Claude 账号的不给是 null）
+func hostCemeteryJSON(_ cm: HostCemetery?) -> Any {
+    guard let cm else { return NSNull() }
+    let gone = { (t: HostCemetery.TombItem) -> [String: Any] in
+        ["id": t.id, "tomb_id": t.tombstoneID ?? NSNull(), "status": t.status, "reason": t.reason, "name": t.name, "plan": t.plan,
+         "plan_tier": t.planTier, "node": t.node, "born": t.bornEpoch ?? NSNull(), "end": t.endEpoch ?? NSNull(), "life": t.lifespanSecs ?? NSNull(),
+         "early": t.under48h, "cents": t.cents, "reqs": t.requests, "protected": t.protected]
+    }
+    return [
+        "total": cm.totalAccounts, "active_n": cm.activeAccounts, "banned_n": cm.bannedAccounts, "retired_n": cm.retiredAccounts,
+        "unknown_n": cm.unknownAccounts, "early_n": cm.earlyAccounts, "early_pct": cm.earlyPct ?? NSNull(),
+        "s48h": cm.survival48hPct ?? NSNull(), "s7d": cm.survival7dPct ?? NSNull(), "s14d": cm.survival14dPct ?? NSNull(),
+        "s30d": cm.survival30dPct ?? NSNull(), "median": cm.medianLifespanSecs ?? NSNull(), "shortest": cm.shortestLifespanSecs ?? NSNull(),
+        "longest": cm.longestLifespanSecs ?? NSNull(), "cents": cm.bannedCents ?? NSNull(), "avg_cents": cm.bannedAverageCents ?? NSNull(),
+        "reqs": cm.bannedRequests ?? NSNull(),
+        "buckets": cm.buckets.map { ["id": $0.id, "label": $0.label, "banned": $0.banned, "active": $0.active] as [String: Any] },
+        "active": cm.active.map { a -> [String: Any] in
+            ["id": a.id, "name": a.name, "plan": a.plan, "plan_tier": a.planTier, "node": a.node, "born": a.bornEpoch ?? NSNull(),
+             "early": a.under48h, "cents": a.cents, "reqs": a.requests]
+        },
+        "tombs": cm.tombs.map(gone), "retired": cm.retired.map(gone),
+    ] as [String: Any]
 }
 
 /// 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null）

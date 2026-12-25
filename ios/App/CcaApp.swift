@@ -215,6 +215,9 @@ struct CcaApp: App {
         case "risk":
             // 头一台能管理的电脑的「账号风控」（总览那台电脑的「⋯」推进来的那一页）：默认只有 Claude 开着检测
             if let p = model.peers.first(where: { model.manageable($0) && model.canOpenRisk($0) }) { model.openRisk(on: p) }
+        case "cemetery":
+            // 头一台有 Claude 账号的电脑的「Claude 墓碑」（总览那台电脑的「⋯」、「账号风控」页推进来的那一页）
+            if let p = model.peers.first(where: { model.canOpenCemetery($0) }) { model.openCemetery(on: p) }
         case "manage-ask":
             // 远程管理：重置额度前电脑上的 cca 问的那几句（头一台能管理的电脑上还能重置的 ChatGPT 账号，在它的账号页上问）
             if let p = model.peers.first(where: { model.manageable($0) }),
@@ -293,7 +296,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account", "account-fp", "browser-pick", "browsers", "risk", "manage-ask", "alias-teams", "alias-ask": return .overview
+        case "accounts", "account", "account-fp", "browser-pick", "browsers", "risk", "cemetery", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
         case "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "account-cost": return .cost
         case "sharing": return .sharing

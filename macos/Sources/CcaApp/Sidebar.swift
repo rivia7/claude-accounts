@@ -38,6 +38,10 @@ struct Sidebar: View {
                     RiskSidebarRow()
                         .tag(SidebarItem.risk)
                 }
+                if model.cemeteryAvailable {
+                    CemeterySidebarRow()
+                        .tag(SidebarItem.cemetery)
+                }
                 ClientUpdatesRow()
                     .tag(SidebarItem.clientUpdates)
             }

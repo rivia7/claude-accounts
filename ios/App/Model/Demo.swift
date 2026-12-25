@@ -396,7 +396,8 @@ final class DemoBackend: Backend {
             tweaks.riskBanned.remove(a)
             return .done(text: "已撤销封号标记")
         case .riskUnbanTomb(_, let tb):
-            tweaks.riskUnbannedTombs.insert(tb)
+            // 「Claude 墓碑」页上还在账号列表里的，记录的编号用的是账号的（hostCemeteryDoc）
+            if tweaks.riskBanned.remove(tb) == nil { tweaks.riskUnbannedTombs.insert(tb) }
             return .done(text: "已撤销封号记录 #\(String(tb.prefix(8)))")
         }
         return .done(text: "")
@@ -740,6 +741,7 @@ enum DemoAccounts {
             doc["swarm"] = 1
             doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
             doc["risk"] = tweaks.hostRiskDoc(pid, accounts: listed, now: now)
+            doc["cemetery"] = tweaks.hostCemeteryDoc(accounts: listed, now: now)
         default:
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
@@ -1468,6 +1470,81 @@ struct DemoTweaks {
                     "muted": muted,
                 ] as [String: Any]
             ]
+        ]
+    }
+
+    /// 那台电脑的 Claude 墓碑（宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；另有两条
+    /// 封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的）和一个移出了账号列表的
+    func hostCemeteryDoc(accounts: [[String: Any]], now: Double) -> [String: Any] {
+        let day = 86400.0
+        var rows: [(list: String, days: Double, doc: [String: Any])] = []
+        // from：几天前开始用的；days：用了几天
+        func add(_ list: String, _ id: String, _ name: String, _ plan: (String, String), _ node: String, from: Double, days: Double,
+                 _ cents: Int, _ reqs: Int, _ more: [String: Any] = [:]) {
+            var d: [String: Any] = ["id": id, "name": name, "plan": plan.0, "plan_tier": plan.1, "node": node,
+                                    "born": (now - from * day).rounded(), "cents": cents, "reqs": reqs]
+            if days < 2 { d["early"] = true }
+            if list != "active" {
+                d["end"] = (now - (from - days) * day).rounded()
+                d["life"] = Int(days * day)
+            }
+            rows.append((list, days, d.merging(more) { $1 }))
+        }
+        let ultra = ("Ultra", "premium"), pro = ("Pro", "standard")
+        let mine: [(String, (String, String), String, Double, Int, Int)] = [
+            (DemoAccounts.id(1), ultra, "US-B", 41, 138536, 6304), (DemoAccounts.id(3), pro, "US-A", 21, 15750, 412),
+        ]
+        for (id, plan, node, days, cents, reqs) in mine {
+            guard let name = accounts.first(where: { $0["id"] as? String == id })?["name"] as? String else { continue }
+            let banned: [String: Any] = ["status": "banned", "tomb_id": id, "protected": true, "reason": "在「studio-mac」上标记"]
+            add(riskBanned.contains(id) ? "tombs" : "active", id, name, plan, node, from: days, days: days, cents, reqs,
+                riskBanned.contains(id) ? banned : [:])
+        }
+        for (id, name, from, days, cents, reqs, node, reason) in [
+            ("c0ffee1234567890", "旧测试号", 6.0, 1.0, 64280, 3120, "US-Burn", "官方返回 OAuthAccountOnHoldError（账号被冻结）"),
+            ("2233445566778899", "老主力", 65.0, 25.0, 328030, 15820, "US-A", "在「studio-mac」上标记"),
+        ] {
+            let undone = riskUnbannedTombs.contains(id)
+            add(undone ? "retired" : "tombs", id, name, ultra, undone ? "" : node, from: from, days: days, cents, reqs,
+                undone ? ["status": "removed", "reason": "已从账号列表删除"]
+                    : ["status": "banned", "tomb_id": id, "reason": reason].merging(from - days < 30 ? ["protected": true] : [:]) { $1 })
+        }
+        add("retired", "1122334455667788", "示例 Team-2", pro, "US-C", from: 14, days: 10, 1850, 94,
+            ["status": "parked", "reason": "Team「示例 Team」不再分配，已移出账号列表"])
+
+        func list(_ k: String) -> [[String: Any]] {
+            rows.filter { $0.list == k }.map(\.doc).sorted { ($0["end"] as? Double ?? 0) > ($1["end"] as? Double ?? 0) }
+        }
+        let tombs = rows.filter { $0.list == "tombs" }
+        let lives = tombs.map(\.days).sorted()
+        // 用满几天还没被封的占百分之几；没有用到过那么久的说不准
+        func alive(_ horizon: Double) -> Any {
+            guard rows.contains(where: { $0.days >= horizon }) else { return NSNull() }
+            let left = Set(lives.filter { $0 <= horizon }).sorted().reduce(1.0) { left, at in
+                let risk = rows.filter { $0.days >= at }.count
+                return left * Double(risk - lives.filter { $0 == at }.count) / Double(risk)
+            }
+            return (left * 1000).rounded() / 10
+        }
+        let early = lives.filter { $0 < 2 }.count
+        let sum = { (k: String) in tombs.compactMap { $0.doc[k] as? Int }.reduce(0, +) }
+        let secs = { (d: Double?) -> Any in d.map { Int($0 * day) } ?? NSNull() }
+        let n = lives.count
+        let spans: [(String, String, Range<Double>)] = [
+            ("under_48h", "48 小时内", 0..<2), ("d2_7", "2～7 天", 2..<7), ("d7_14", "7～14 天", 7..<14), ("d14_30", "14～30 天", 14..<30),
+            ("over_30d", "30 天以上", 30..<9999),
+        ]
+        return [
+            "total": rows.count, "active_n": list("active").count, "banned_n": n, "retired_n": list("retired").count, "unknown_n": 0,
+            "early_n": early, "early_pct": n == 0 ? NSNull() : (Double(early) / Double(n) * 1000).rounded() / 10 as Any,
+            "s48h": alive(2), "s7d": alive(7), "s14d": alive(14), "s30d": alive(30),
+            "median": secs(n == 0 ? nil : (lives[(n - 1) / 2] + lives[n / 2]) / 2), "shortest": secs(lives.first), "longest": secs(lives.last),
+            "cents": sum("cents"), "avg_cents": n == 0 ? NSNull() : sum("cents") / n as Any, "reqs": sum("reqs"),
+            "buckets": spans.map { id, label, days in
+                ["id": id, "label": label, "banned": lives.filter(days.contains).count,
+                 "active": rows.filter { $0.list == "active" && days.contains($0.days) }.count] as [String: Any]
+            },
+            "active": list("active"), "tombs": list("tombs"), "retired": list("retired"),
         ]
     }
 

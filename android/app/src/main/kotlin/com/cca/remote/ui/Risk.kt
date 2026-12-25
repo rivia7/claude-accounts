@@ -211,6 +211,9 @@ private fun RiskToolGroup(
                 val c = report?.customItems ?: 0
                 if (c > 0) Text("共用 $c 个自定义 MCP / 插件 / 技能", style = Type.caption, color = p.secondary)
             }
+            if (tool == "claude" && state.canOpenCemetery(peer)) {
+                SmallButton(Texts.cemeteryTitle, onClick = { model.openCemetery(peer) }, glyph = Glyph.Archive)
+            }
             if (canManage && settings?.watch?.containsKey(tool) == true) RiskWatchSwitch(model, state, peer, tool, watched, blocked)
         }
         if (!watched) Text(Texts.riskWatchOff, style = Type.callout, color = p.secondary)
@@ -425,6 +428,12 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
                             MenuRow("查看全部账号", Glyph.LockShield) {
                                 menuOpen = false
                                 model.openRisk(peer)
+                            }
+                        }
+                        if (account.tool == "claude" && state.canOpenCemetery(peer)) {
+                            MenuRow(Texts.cemeteryTitle, Glyph.Archive) {
+                                menuOpen = false
+                                model.openCemetery(peer)
                             }
                         }
                         if (canManage) {

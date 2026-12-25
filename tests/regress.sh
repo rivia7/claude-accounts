@@ -7762,7 +7762,7 @@ mod ios_helper "在 iPhone 上登录、脚本没走完时请 Gemini 接着做：
 mod ios_kit "iOS App 的协议核心（ios/CcaRemoteKit，命令行工具的 swiftc 编成 macOS 上的程序；没有 swiftc 时跳过）：和 tests/kit/spec.rs 对着核对配对码、配对、会话的说明、握手、记录、开场白、证书的公钥指纹、二维码的链接、签名；手机那一头（ios/tools/ccaguest）扫 cca remote pair --web 给的链接配对、钉住服务器的证书、列会话、经数据端口接入、敲键、只看、会话结束、取消配对；远程启动（启动器的说明、LAUNCH / LAUNCHED 的格式；照模板起一个会话、马上接进去）"
 mod ios_view "在 iPhone 上登录时手机画面的本机网页（ios_viewer.html）：解码器坏了、画布空了（显卡进程重启）、重新连接以后画面自己回得来，浏览器解不了时照实说（网页的脚本在 Node 里对着假的浏览器跑，没有 Node 时跳过）；网页不从别处载入东西"
 mod android_kit "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图、和 iPhone 共用的端到端（kit::phone）在测试机上（android/box.sh test、e2e）"
-mod risk "账号风控与多账号关联检测：三层风险评分、Noisy-OR 关联边与高危簇、跨工具域隔离与 API 豁免、CCA_RO=1 只读与低中风险静默；默认只查 Claude，ChatGPT、Gemini 打开了才查；30 天脱敏封号墓碑、删死号后烧毁出口硬阻断与一阶污染传染、死号仓库隔离期剥离续接参数；同仓切号冷却与仓库豁免、三工具跨号会话污染自动脱敏续接、结构化封禁识别零误报；Team 双通道端到端加密同步（256B beacon 与 /v1/ledger 轨迹和墓碑槽）及手机远程启动确认与管理"
+mod risk "账号风控与多账号关联检测：三层风险评分、Noisy-OR 关联边与高危簇、跨工具域隔离与 API 豁免、CCA_RO=1 只读与低中风险静默；默认只查 Claude，ChatGPT、Gemini 打开了才查；30 天脱敏封号墓碑、删死号后烧毁出口硬阻断与一阶污染传染、死号仓库隔离期剥离续接参数；同仓切号冷却与仓库豁免、三工具跨号会话污染自动脱敏续接、结构化封禁识别零误报；Team 双通道端到端加密同步（256B beacon 与 /v1/ledger 轨迹和墓碑槽）及手机远程启动确认与管理；Claude 墓碑：已封号、在用、已移出或删除分三类，命令行、App、手机上的一样"
 # suite 里平时跑的模块上面都得有一行：新加了模块（tests/suite.rs）却没在这里加一条的话，它跑了、没过也没人知道
 ! picked all || ok "suite 的每个模块上面都有一行（tests/suite.rs 里加了模块，这一节也要加一行 mod）" '[ -s "$UNITD/results.tsv" ] && [ "$(cut -f1 "$UNITD/results.tsv" | sort | tr "\n" " ")" = "$(printf "%s\n" $SUITE_SEEN | sort | tr "\n" " ")" ]'
 

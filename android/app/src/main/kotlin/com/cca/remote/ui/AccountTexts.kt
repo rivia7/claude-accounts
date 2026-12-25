@@ -8,6 +8,7 @@ import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.AccountUsage
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostProblem
 import com.cca.remote.kit.HostRisk
@@ -607,3 +608,92 @@ fun Texts.tombstoneMeta(tb: HostRisk.Tombstone, now: Double): String {
     val who = if (tb.by.isEmpty()) "" else "（${tb.by}）"
     return "$whenText$who · 涉及 ${tb.exitsCount} 个出口 IP、${tb.reposCount} 个项目 · $left"
 }
+
+// ---- Claude 墓碑（iPhone 的 Texts.cemetery…，一字不差；数字都是电脑上算好的，只有在用的账号用了多久照现在的时间算）
+
+val Texts.cemeteryTitle: String get() = "Claude 墓碑"
+val Texts.cemeteryIntro: String get() = "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少。第三方 API 账号不算在内。"
+val Texts.cemeteryEmptyTitle: String get() = "还没有 Claude 账号"
+val Texts.cemeteryEmptyText: String get() = "加上 Claude 账号以后，这里会显示它们用了多久、有没有被封。第三方 API 账号不算在内。"
+
+/** 几个数字是怎么算的 */
+val Texts.cemeteryRateNote: String
+    get() = "存活率按用过的天数估算：在用的账号只算已经用过的天数，移出或删除的只算到最后一次用它的时候，没有使用记录的不算。折合金额最多算 14 周的。"
+val Texts.cemeteryNoBans: String get() = "还没有封号记录。账号被封了，在它的页面上点「标记为已封号…」，就会记到这里。"
+val Texts.cemeteryBannedNote: String get() = "封号 30 天内，cca 不让别的账号用它用过的出口。"
+val Texts.cemeteryRetiredNote: String get() = "不在账号列表里了，不算封号。"
+val Texts.cemeteryNoUse: String get() = "没有使用记录"
+
+/** 百分之几：`57.1%`、`100%`；说不准是 `—` */
+fun Texts.cemeteryPct(pct: Double?): String = pct?.let { fixed(it, if (it % 1.0 == 0.0) 0 else 1) + "%" } ?: "—"
+
+/** 「账号」那一格：大字一行、小字一行 */
+fun Texts.cemeteryAccounts(cm: HostCemetery): Pair<String, String> {
+    val use = "${cm.activeAccounts} 个在用"
+    val gone = if (cm.retiredAccounts > 0) "另有 ${cm.retiredAccounts} 个已移出或删除" else ""
+    if (cm.bannedAccounts == 0) return use to if (gone.isEmpty()) "还没有账号被封" else "还没有账号被封；$gone"
+    return "$use · ${cm.bannedAccounts} 个已封号" to if (gone.isEmpty()) "一共 ${cm.totalAccounts} 个 Claude 账号" else "$gone，不算封号"
+}
+
+/** 「存活率」那一格：用满多久没被封的占百分之几 */
+fun Texts.cemeteryRates(cm: HostCemetery): List<Pair<String, String>> =
+    listOf("48 小时" to cm.survival48hPct, "7 天" to cm.survival7dPct, "14 天" to cm.survival14dPct, "30 天" to cm.survival30dPct)
+        .map { (span, pct) -> span to cemeteryPct(pct) }
+
+/** 「48 小时内被封」那一格（有账号被封时）。都没有使用记录时说不出来，不说「没有」 */
+fun Texts.cemeteryEarly(cm: HostCemetery): Pair<String, String> {
+    val mid = cm.medianLifespanSecs
+    val lo = cm.shortestLifespanSecs
+    val hi = cm.longestLifespanSecs
+    if (mid == null || lo == null || hi == null) return "—" to "没有使用记录，不知道被封前用了多久"
+    val head = if (cm.earlyAccounts > 0) "${cm.earlyAccounts} 个，占已封号的 ${cemeteryPct(cm.earlyPct)}" else "没有"
+    val used = if (cm.bannedAccounts - cm.unknownAccounts > 1) {
+        "被封前用了多久：中位数 ${span(mid.toDouble())}，最短 ${span(lo.toDouble())}，最长 ${span(hi.toDouble())}"
+    } else {
+        "被封前用了 ${span(mid.toDouble())}"
+    }
+    return head to if (cm.unknownAccounts > 0) "$used；另有 ${cm.unknownAccounts} 个没有使用记录，不算在内" else used
+}
+
+/** 「封号前的折合金额」那一格；折合金额关着、没有账号被封时没有 */
+fun Texts.cemeteryCost(cm: HostCemetery): Pair<String, String>? {
+    val cents = cm.bannedCents?.takeIf { cm.bannedAccounts > 0 } ?: return null
+    val each = cm.bannedAverageCents
+    val n = cm.bannedRequests ?: 0
+    if (each == null || n == 0) return money(cents.toLong()) to "没有用量记录"
+    return money(cents.toLong()) to "平均每个 ${money(each.toLong())} · 共 ${grouped(n.toLong())} 次请求"
+}
+
+fun Texts.cemeterySortLabel(order: HostCemetery.SortOrder): String =
+    when (order) {
+        HostCemetery.SortOrder.Recent -> "最近封号"
+        HostCemetery.SortOrder.Shortest -> "用得最短"
+        HostCemetery.SortOrder.Longest -> "用得最长"
+        HostCemetery.SortOrder.Cents -> "金额最高"
+    }
+
+/** 在用的一行：“已用 5 天 3 小时 · 从 12 月 1 日开始” */
+fun Texts.cemeteryActive(a: HostCemetery.ActiveAccount, now: Double): String {
+    val born = a.bornEpoch ?: return cemeteryNoUse
+    return "已用 ${span(now - born)} · 从 ${dayText(born, now)}开始"
+}
+
+/** 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么” */
+fun Texts.cemeteryGone(t: HostCemetery.TombItem, now: Double): String {
+    val parts = arrayListOf(t.lifespanSecs?.let { "用了 " + span(it.toDouble()) } ?: cemeteryNoUse)
+    val born = t.bornEpoch?.let { dayText(it, now) }
+    val end = t.endEpoch?.let { dayText(it, now) }
+    if (end != null) {
+        parts += when {
+            born != null -> if (born == end) end else "${born}到 $end"
+            t.status == "banned" -> "${end}标记"
+            else -> end
+        }
+    }
+    if (t.node.isNotEmpty()) parts += "节点 " + t.node
+    if (t.reason.isNotEmpty()) parts += t.reason
+    return parts.joinToString(" · ")
+}
+
+/** 列表里没放全（手机上只放一部分，别的 Team 的账号这里也看不到）：还差几个 */
+fun Texts.cemeteryRest(all: Int, shown: Int): String? = if (all > shown) "另有 ${all - shown} 个没列出来，在电脑上看。" else null

@@ -49,12 +49,14 @@ struct StateDoc: CcaDocument, Equatable {
     var reviews: [ReviewedSession]?
     /// 整机风控与多账号关联总览（PROTOCOL 2.2 的 `risk`）：旧版 cca 没有时为 nil
     var risk: StateRisk?
+    /// Claude 墓碑：Claude 账号用了多久、哪些被封了（PROTOCOL 2.2 的 `cemetery`）：旧版 cca 没有时为 nil
+    var cemetery: StateCemetery?
 
     enum CodingKeys: String, CodingKey {
         case version, kind
         case generatedAt = "generated_at"
         case ccaVersion = "cca_version"
-        case errors, notices, config, routing, tools, reviews, risk
+        case errors, notices, config, routing, tools, reviews, risk, cemetery
         case costTotal = "cost_total"
         case costSessions = "cost_sessions"
         case costSessionsByUSD = "cost_sessions_by_usd"
@@ -76,6 +78,7 @@ struct StateDoc: CcaDocument, Equatable {
         costSessionsByUSD = c.lossyArray(CostSession.self, .costSessionsByUSD)
         reviews = c.lossyArray(ReviewedSession.self, .reviews)
         risk = c.lossy(StateRisk.self, .risk)
+        cemetery = c.lossy(StateCemetery.self, .cemetery)
     }
 
     func tool(_ id: ToolID) -> ToolState? { tools.first { $0.id == id } }

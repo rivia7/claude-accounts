@@ -100,6 +100,9 @@ sealed interface PageRoute {
 
     /** 一台电脑上的账号风控（iPhone 的 RiskRef；总览那台电脑的「⋯」、账号页「账号风控」一节的「更多」点进来的） */
     data class Risk(val pid: String) : PageRoute
+
+    /** 一台电脑上的 Claude 墓碑（iPhone 的 CemeteryRef；总览那台电脑的「⋯」或「账号风控」页点进来的） */
+    data class Cemetery(val pid: String) : PageRoute
 }
 
 /** 配对的那一页现在到哪了（iPhone 的 PairPhase） */
@@ -286,6 +289,10 @@ data class AppState(
     /** 那台电脑有没有「账号风控」那一页（iPhone 的 AppModel.canOpenRisk；ui/Risk.kt）：电脑放上来了风控摘要或风控设置 */
     fun canOpenRisk(p: Peer): Boolean =
         status(p)?.let { !it.off && (it.risk != null || it.riskSettings != null || it.accounts.any { a -> a.risk != null }) } == true
+
+    /** 那台电脑有没有「Claude 墓碑」那一页（iPhone 的 AppModel.canOpenCemetery；ui/Cemetery.kt）：电脑放上来了墓碑与生存统计 */
+    fun canOpenCemetery(p: Peer): Boolean =
+        status(p)?.let { !it.off && it.cemetery != null } == true
 
     /** 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 null（没有开关） */
     fun browserSyncOn(p: Peer, a: AccountStatus): Boolean? {
@@ -1642,6 +1649,15 @@ class AppModel(
         val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
         if (s.tab != t) setTab(t)
         push(t, PageRoute.Risk(p.pid))
+    }
+
+    /** 打开一台电脑上的「Claude 墓碑」那一页（iPhone 的 openCemetery）：推进当时看着的那一页里 */
+    fun openCemetery(p: Peer) {
+        val s = state.value
+        if (!s.canOpenCemetery(p)) return
+        val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
+        if (s.tab != t) setTab(t)
+        push(t, PageRoute.Cemetery(p.pid))
     }
 
     /** 返回一页（左上角的返回、系统的返回手势） */

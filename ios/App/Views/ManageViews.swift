@@ -205,12 +205,17 @@ struct MachineMenu: View {
                 }
             }
             .disabled(blocked != nil)
-            if reorderTool != nil, (model.canOpenBrowsers(peer) || model.canOpenRisk(peer)) {
+            if reorderTool != nil, (model.canOpenBrowsers(peer) || model.canOpenRisk(peer) || model.canOpenCemetery(peer)) {
                 // 只是打开一页：电脑暂时请不了时也看得到
                 Section {
                     if model.canOpenRisk(peer) {
                         Button { model.openRisk(on: peer) } label: {
                             Label { Text(Texts.riskTitle); Text("风险评分、账号关联、封号记录") } icon: { Image(systemName: "shield.lefthalf.filled") }
+                        }
+                    }
+                    if model.canOpenCemetery(peer) {
+                        Button { model.openCemetery(on: peer) } label: {
+                            Label { Text(Texts.cemeteryTitle); Text("账号用了多久、哪些被封了") } icon: { Image(systemName: "archivebox") }
                         }
                     }
                     if model.canOpenBrowsers(peer) {

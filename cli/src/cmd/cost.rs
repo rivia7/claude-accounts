@@ -693,6 +693,53 @@ fn cost_managed(j: &Dict, now: f64) {
     }
 }
 
+/// cca 管过的账号各从哪个小时用到哪个小时（各台设备的）：`工具:邮箱小写` → [第一次, 最后一次]，都是有请求的小时。小时数据别的设备只传
+/// COST_PUBLISH、这台只留 COST_KEEP，账号用了多久（spent、Claude 墓碑）靠它一直说得准。old 是以前的 local.json：记下的一直留着，只往两头长；
+/// remotes 是各台服务器的 remote.json
+fn cost_used(j: &Dict, old: &Dict, remotes: &[Dict]) -> Dict {
+    let managed = j.dict("managed").unwrap_or_default();
+    let mut spans: std::collections::BTreeMap<String, (i64, i64)> = Default::default();
+    let mut add = |slot: &str, hours: &[i64]| {
+        if let (Some(a), Some(b), true) = (hours.iter().min(), hours.iter().max(), managed.has(slot)) {
+            let e = spans.entry(slot.to_string()).or_insert((*a, *b));
+            *e = (e.0.min(*a), e.1.max(*b));
+        }
+    };
+    let busy = |rows: &V| -> Vec<i64> {
+        let rows = Some(rows).filter(|r| cost_rows_ok(Some(r))).and_then(|r| r.as_dict()).map(|r| hours_of(&r)).unwrap_or_default();
+        rows.iter().filter(|(_, c)| c[1] > 0).map(|(k, _)| *k).collect()
+    };
+    for (slot, span) in old.dict("used").map(|u| u.items()).unwrap_or_default() {
+        if let Some((a, b)) = used_span(&span) {
+            add(&slot, &[a, b]);
+        }
+    }
+    let who = cost_who_kept(&[j]);
+    for (ident, rows) in j.dict("h").map(|h| h.items()).unwrap_or_default() {
+        if let Some(email) = ident_owner(&who, &ident) {
+            add(&format!("{}:{email}", text::partition(&ident, ":").0), &busy(&rows));
+        }
+    }
+    for r in remotes {
+        for (slot, devs) in r.dict("acc").map(|a| a.items()).unwrap_or_default() {
+            for e in devs.as_dict().map(|d| d.values()).unwrap_or_default().iter().filter_map(V::as_dict) {
+                if !matches!(e.get("revoked"), Some(V::Bool(true))) {
+                    add(&slot, &e.get("h").map(|h| busy(&h)).unwrap_or_default());
+                }
+            }
+        }
+    }
+    Dict::from_pairs(spans.into_iter().map(|(k, (a, b))| (k, V::List(List::from_vec(vec![V::Int(a), V::Int(b)])))))
+}
+
+/// cost_used 的一项；写法不对是 None
+fn used_span(v: &V) -> Option<(i64, i64)> {
+    match v.as_list()?.items()[..] {
+        [V::Int(a), V::Int(b)] if a > 0 && a <= b => Some((a, b)),
+        _ => None,
+    }
+}
+
 /// `(h.items() if isinstance(h, dict) else [])` 里合格的那些
 fn rows_of(h: Option<V>) -> Vec<(std::rc::Rc<str>, V)> {
     h.and_then(|h| h.as_dict()).map(|h| h.items()).unwrap_or_default()
@@ -2667,14 +2714,16 @@ fn cost_publish(j: &Dict, now: f64) -> R<()> {
             hm.set(i, r);
         }
     }
+    let old = cost_json("local.json");
+    let remotes: Vec<Dict> = hubs().unwrap_or_default().iter().map(|h| cost_json(&h.file("remote.json"))).collect();
     let doc = dict! {
         "v" => 1, "build" => COST_BUILD, "who" => j.at("who"), "acc" => acc, "um" => um, "orphan" => recent(&j.at("orphan"), lo),
-        "hm" => hm, "om" => recent(&j.at("om"), lo), "managed" => j.at("managed"),
+        "hm" => hm, "om" => recent(&j.at("om"), lo), "managed" => j.at("managed"), "used" => cost_used(j, &old, &remotes),
     };
     if let Some(diag) = cost_diag_view(j, now) {
         doc.set("diag", diag);
     }
-    if !V::Dict(cost_json("local.json")).py_eq(&V::Dict(doc.clone())) {
+    if !V::Dict(old).py_eq(&V::Dict(doc.clone())) {
         cost_save("local.json", &V::Dict(doc))?;
     }
     Ok(())
@@ -4155,6 +4204,16 @@ pub struct CostView {
     pub removed_each: bool,
 }
 
+/// 一个账号一共用了多少、从什么时候用到什么时候（CostView::spent）
+#[derive(Default)]
+pub struct Spent {
+    /// 百万分之一美元；和请求数一样最多算到 COST_PUBLISH（14 周）以前
+    pub usd_micro: i128,
+    pub requests: i128,
+    /// 有请求的第一个、最后一个小时（开始的时间），多久以前的都算（cost_used）；没有用过是 None
+    pub hours: Option<(i64, i64)>,
+}
+
 impl CostView {
     /// hubs 是这台设备用得了的同步服务器（hub.rs 的 hubs()）
     pub fn new(c: &Dict, now: f64, hubs: &[HubKind]) -> CostView {
@@ -4295,6 +4354,37 @@ impl CostView {
         let (h, hm, ums) = cost_content(&self.local, tool, email);
         let entries = hub.map(|hub| self.remote_entries(hub, slot)).unwrap_or_default();
         self.devices_of(&h, &hm, ums, entries)
+    }
+
+    /// 一个账号（email 是小写的）一共用了多少：各台设备的加起来（经几个 Team 传来的、这台以前传的，照 devices_of 按机器并，不重复算）。
+    /// Claude 墓碑那一页要的（risk/cemetery.rs）
+    pub fn spent(&self, tool: &Tool, email: &str) -> Spent {
+        let slot = format!("{}:{email}", tool.name);
+        let (h, _, _) = cost_content(&self.local, tool, email);
+        let mut entries = Vec::new();
+        if !self.presence_off {
+            for hub in &self.hubs {
+                entries.extend(self.remote_entries(hub, &slot));
+            }
+        }
+        let kept = self.local.dict("used").and_then(|u| used_span(&u.get(&slot)?));
+        let mut out = Spent { hours: kept, ..Spent::default() };
+        for (hour, c) in self.devices_of(&h, &Dict::new(), Vec::new(), entries).0.iter().flat_map(|d| &d.h) {
+            if c[1] > 0 {
+                out.usd_micro += c[0];
+                out.requests += c[1];
+                out.hours = Some(out.hours.map_or((*hour, *hour), |(a, b)| (a.min(*hour), b.max(*hour))));
+            }
+        }
+        out
+    }
+
+    /// cca 管过的这个工具的账号（邮箱小写，排好序）：账号表里的、收起来的、删掉的都有
+    pub fn managed_of(&self, tool: &Tool) -> Vec<String> {
+        let prefix = format!("{}:", tool.name);
+        let mut out: Vec<String> = self.managed.iter().filter_map(|k| k.strip_prefix(&prefix)).map(str::to_string).collect();
+        out.sort();
+        out
     }
 
     /// 别的设备经这台服务器传来的这一份（remote.json 的 acc 里 slot 那一项）：[(设备指纹, 那一项)]
@@ -5366,6 +5456,68 @@ mod tests {
             .map(|(hour, usd)| (hour * 3600, [usd, 1, 0, 0, 0, 0, 0]))
             .collect();
         assert_eq!(cost_bin(&periods, &h).iter().map(|r| r[0]).collect::<Vec<_>>(), [1, 6]);
+    }
+
+    #[test]
+    fn used_spans_only_grow() {
+        // 从哪个小时用到哪个小时：以前记下的、这台设备的、别的设备传来的合起来只往两头长；没有请求的小时、移除了的设备、cca 没管过的账号不算
+        let j = d(
+            r#"{"who": {"claude:aaaaaaaa-0000-4000-8000-000000000001": "alice@example.com", "claude:aaaaaaaa-0000-4000-8000-000000000009": "eve@example.com"},
+            "managed": {"claude:alice@example.com": 5, "claude:bob@example.com": 5, "claude:carol@example.com": 5},
+            "h": {"claude:aaaaaaaa-0000-4000-8000-000000000001": {"1794900000": [0, 0, 0, 0, 0, 0, 0], "1794903600": [12000, 2, 2000, 200, 0, 0, 0]},
+                  "claude:aaaaaaaa-0000-4000-8000-000000000009": {"1794903600": [1, 1, 0, 0, 0, 0, 0]}}}"#,
+        );
+        let old = d(
+            r#"{"used": {"claude:alice@example.com": [1790000400, 1790004000], "claude:bob@example.com": [1780000000, 1780003600],
+            "claude:carol@example.com": [9, 3]}}"#,
+        );
+        let remote = d(r#"{"acc": {"claude:alice@example.com": {"SHA256:a": {"h": {"1795000000": [1, 1, 0, 0, 0, 0, 0]}},
+            "SHA256:b": {"revoked": true, "h": {"1799999000": [1, 1, 0, 0, 0, 0, 0]}}, "SHA256:c": {"h": "坏的"}}}}"#);
+        let used = cost_used(&j, &old, &[remote]);
+        let want =
+            d(r#"{"claude:alice@example.com": [1790000400, 1795000000], "claude:bob@example.com": [1780000000, 1780003600]}"#);
+        assert!(V::Dict(used.clone()).py_eq(&V::Dict(want)), "{}", V::Dict(used).py_repr());
+
+        // 一个账号一共用了多少（spent）：同一台机器换了钥匙以前传的那一份不重复算；没有小时数据了的还说得出从什么时候用到什么时候
+        let local = d(r#"{"v": 1, "who": {"claude:aaaaaaaa-0000-4000-8000-000000000001": "alice@example.com"},
+            "acc": {"claude:aaaaaaaa-0000-4000-8000-000000000001": {"1794903600": [12000, 2, 2000, 200, 0, 0, 0]}}}"#);
+        local.set(
+            "used",
+            d(r#"{"claude:alice@example.com": [1790000400, 1794903600], "claude:bob@example.com": [1780000000, 1780003600]}"#),
+        );
+        let me = "0123456789abcdef0123456789abcdef";
+        let remote = d(&format!(
+            r#"{{"acc": {{"claude:alice@example.com": {{
+                "SHA256:a": {{"at": 1795000100, "name": "mini", "h": {{"1795000000": [30000, 3, 0, 0, 0, 0, 0]}}}},
+                "SHA256:b": {{"at": 1794000100, "name": "old me", "dv": "{me}", "h": {{"1794903600": [12000, 2, 2000, 200, 0, 0, 0]}}}}}}}}}}"#
+        ));
+        let now = 1795000200.0;
+        let kind = HubKind::Team(crate::cmd::hub::TeamTag::new(&"ab".repeat(16)).unwrap());
+        let mut cv = CostView {
+            on: true,
+            now,
+            presence_off: false,
+            local,
+            hubs: vec![HubCost { kind, sync: Dict::new(), remote }],
+            days: cost_days(now),
+            updated: None,
+            me_name: "studio".into(),
+            me_id: me.into(),
+            accounts: Vec::new(),
+            viewed: Vec::new(),
+            managed: ["claude:bob@example.com", "claude:alice@example.com", "codex:carol@example.com"].map(String::from).into(),
+            removed_each: false,
+        };
+        let got = |cv: &CostView, who: &str| {
+            let s = cv.spent(claude(), who);
+            (s.usd_micro, s.requests, s.hours)
+        };
+        assert_eq!(got(&cv, "alice@example.com"), (42000, 5, Some((1790000400, 1795000000))));
+        assert_eq!(got(&cv, "bob@example.com"), (0, 0, Some((1780000000, 1780003600))));
+        assert_eq!(got(&cv, "carol@example.com"), (0, 0, None));
+        cv.presence_off = true;
+        assert_eq!(got(&cv, "alice@example.com"), (12000, 2, Some((1790000400, 1794903600))), "关了设备统计：只算这台设备的");
+        assert_eq!(cv.managed_of(claude()), ["alice@example.com", "bob@example.com"]);
     }
 
     #[test]

@@ -26,6 +26,7 @@ import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostBrowserPlan
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostMacs
@@ -1358,5 +1359,66 @@ internal fun riskChecks(macc: String, macc2: String) {
             com.cca.remote.kit.HostRisk.tombIDOK("c0ffee12") && !com.cca.remote.kit.HostRisk.tombIDOK("c0f") &&
             com.cca.remote.kit.HostRisk.repoOK("all") && !com.cca.remote.kit.HostRisk.repoOK("ALL"),
         "HostStatus.risk：多账号关联图谱、30 天封号墓碑与已豁免仓库",
+    )
+
+    val cm = HostStatus.fromJson(
+        mapOf(
+            "v" to 1L, "machine" to "m",
+            "cemetery" to mapOf(
+                "total" to 6L, "active_n" to 2L, "banned_n" to 3L, "retired_n" to 1L, "unknown_n" to 1L,
+                "early_n" to 1L, "early_pct" to 50.0, "s48h" to 75.0, "s7d" to 75.0, "s14d" to 50.0, "s30d" to null,
+                "median" to 450000L, "shortest" to 36000L, "longest" to 864000L, "cents" to 176320L, "avg_cents" to 88160L, "reqs" to 8530L,
+                "buckets" to listOf(mapOf("id" to "under_48h", "label" to "48 小时内", "banned" to 1L, "active" to 1L)),
+                "active" to listOf(
+                    mapOf(
+                        "id" to macc, "name" to "工作", "plan" to "Ultra", "plan_tier" to "premium", "node" to "US-B", "born" to 1790000000.0,
+                        "cents" to 138536L, "reqs" to 6304L,
+                    ),
+                    mapOf("id" to macc2, "name" to "备用", "plan" to "", "plan_tier" to "", "node" to "", "early" to true),
+                    mapOf("id" to "不是编号", "name" to "无效"),
+                ),
+                "tombs" to listOf(
+                    mapOf(
+                        "id" to "c0ffee1234567890", "tomb_id" to "deadbeef", "status" to "banned", "reason" to "官方提示账号已停用",
+                        "name" to "主力二号", "plan" to "Ultra", "plan_tier" to "premium", "node" to "US-Burn",
+                        "born" to 1793900000.0, "end" to 1793936000.0, "life" to 36000L, "early" to true, "cents" to 64280L, "reqs" to 3120L, "protected" to true,
+                    ),
+                    mapOf(
+                        "id" to "1122334455667788", "status" to "banned", "reason" to "在「mini」上标记", "name" to "书房-1", "plan" to "Max", "plan_tier" to "advanced",
+                        "node" to "US-B", "born" to 1792400000.0, "end" to 1793264000.0, "life" to 864000L, "cents" to 112040L, "reqs" to 5410L,
+                    ),
+                    mapOf(
+                        "id" to "2233445566778899", "status" to "banned", "reason" to "", "name" to "w***", "plan" to "", "plan_tier" to "", "node" to "",
+                        "end" to 1793800000.0,
+                    ),
+                    mapOf("id" to "bad@email", "name" to "无效"),
+                ),
+                "retired" to listOf(
+                    mapOf(
+                        "id" to "3344556677889900", "status" to "parked", "reason" to "已移出账号列表，登录信息还留着", "name" to "书房-2", "plan" to "Pro",
+                        "plan_tier" to "standard", "node" to "US-C", "born" to 1793000000.0, "end" to 1793500000.0, "life" to 500000L, "cents" to 990L, "reqs" to 12L,
+                    ),
+                ),
+            ),
+        ),
+        0.0, 0.0,
+    )?.cemetery
+    fun order(o: HostCemetery.SortOrder) = cm?.sortedTombs(o)?.map { it.name }
+    check(
+        cm != null && cm.totalAccounts == 6 && cm.activeAccounts == 2 && cm.bannedAccounts == 3 && cm.retiredAccounts == 1 && cm.unknownAccounts == 1 &&
+            cm.earlyAccounts == 1 && cm.earlyPct == 50.0 && cm.survival14dPct == 50.0 && cm.survival30dPct == null &&
+            cm.medianLifespanSecs == 450000 && cm.bannedCents == 176320 && cm.bannedAverageCents == 88160 && cm.bannedRequests == 8530 &&
+            cm.buckets == listOf(HostCemetery.Bucket("under_48h", "48 小时内", 1, 1)) &&
+            cm.active.map { it.id } == listOf(macc, macc2) && cm.active.first().bornEpoch == 1790000000.0 && !cm.active.first().under48h &&
+            cm.active.last().bornEpoch == null && cm.active.last().under48h && cm.active.last().requests == 0 &&
+            cm.tombs.first().tombstoneID == "deadbeef" && cm.tombs.first().protected && cm.tombs.first().lifespanSecs == 36000 &&
+            cm.tombs.last().lifespanSecs == null && cm.tombs.last().tombstoneID == null && !cm.tombs.last().protected &&
+            cm.retired.map { it.status } == listOf("parked") &&
+            order(HostCemetery.SortOrder.Recent) == listOf("主力二号", "w***", "书房-1") &&
+            order(HostCemetery.SortOrder.Shortest) == listOf("主力二号", "书房-1", "w***") &&
+            order(HostCemetery.SortOrder.Longest) == listOf("书房-1", "主力二号", "w***") &&
+            order(HostCemetery.SortOrder.Cents) == listOf("书房-1", "主力二号", "w***") &&
+            HostStatus.fromJson(mapOf("v" to 1L, "machine" to "m", "cemetery" to mapOf("total" to 0L, "active_n" to 0L)), 0.0, 0.0)?.cemetery == null,
+        "HostStatus.cemetery：Claude 墓碑：三个列表、说不出用了多久的、几种先后",
     )
 }

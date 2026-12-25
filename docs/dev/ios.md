@@ -28,7 +28,7 @@
 | | Mac App | iOS App |
 |---|---|---|
 | 数据 | 本机的 cca（PROTOCOL：`_gui state`、`usage`、`live`、`remote list`……），App 自己定时查 | 配对的电脑放上来的账号状态（变了才放，没变的隔半小时）和会话的说明；跑不了 cca，在前台、没在看终端时 15 秒取一次（Mac 只在「远程会话」页看得见时 15 秒查一次） |
-| 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步、浏览器、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步、所有账号的浏览器（一台电脑一页，从它的「⋯」进）；设置、配对、教程和提示卡片 |
+| 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步、浏览器、账号风控、Claude 墓碑、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步、所有账号的浏览器、账号风控、Claude 墓碑（一台电脑一页，从它的「⋯」进）；设置、配对、教程和提示卡片 |
 | 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值、改会话限制、换并行评审的账号和模型、备份（一个账号的、所有账号一起）和恢复浏览器资料、换浏览器的配置、指定它的机型和系统、开关自动更新内核和自动同步、换代理中转、换优先用哪个 Team 的中转、测速、改优选 IP、测延迟 |
 
 ### 两边都有的页，iOS 差的
@@ -76,6 +76,8 @@
     手机是终端的「⋯」里的同一项（下面一行小字说谁在评），回的那一句在终端上面那一排说。不一样的：Mac 经 `cca remote review … new`，手机直接说 `REVIEW_SET` 的 `anew`；
     手机上接着的才有（会话列表的行上没有菜单），Mac 不接着也有
 - 共享与同步：〔操作〕Team 的操作（粘贴邀请链接、同步配置、新建、部署、邀请设备、给设备分账号和节点、改名、设管理员、移除、信任的转发中转、收登录邮件的 Gmail、登录密码、更新和搬服务器、导出导入配置、退出、删除）都只在电脑上
+- Claude 墓碑（risk.md「Claude 墓碑」）：两边的内容、说法一样。不算差的：手机上一台电脑一页；三个列表各最多 24 个（没列出来的写「另有 N 个没列出来，在电脑上看。」），只列这个配对看得到的，存活率这些算的是那台电脑的所有账号；
+  「标记为已封号…」「撤销封号标记」电脑允许远程管理时才有
 - 设置和外壳
   - iPad：横着、竖着够宽时（`horizontalSizeClass` 是 regular；分屏分窄了照手机的样子）那几页能放进侧栏（顶上那一排左边的按钮换成侧栏，和 Mac 的侧栏一样的先后），「远程会话」左边是会话列表、右边同时显示几个终端（下面「只有手机有的」）；接着键盘时的快捷键照 Mac App 的菜单（「刷新」⌘R、「外观」、「下一个 / 上一个远程会话」⇧⌘] / ⇧⌘[、「全屏显示远程会话」⌘⏎、「新手教程」⇧⌘/、「更新说明」「重新显示提示卡片」、「设置…」⌘,），手机上的「刷新」是重新取一次放上来的（和下拉一样）。没接键盘试过：终端接着键盘时带 ⌘ 的按键 SwiftTerm 不收（`pressesBegan` 里跳过），照理到得了菜单（⌘. 例外：App 换成 Esc，下面「按键」）
   - Mac 页顶的提示条手机上都有了：cca 有新版本（明文的 `update`：总览上那台电脑一组的最上面，设置里已配对的电脑那一行也写着）、账号表不对、文件读不了、共享设置有问题、后台刷新用量要同意或者失败了、内置代理停了、私有版收不到更新（明文的 `problems`：总览上那台电脑一组的顶上，只列这个工具的和不分工具的，筛得一个账号都不剩时照样列着），记号、颜色、先后照 Mac 的 `TopBanners`；电脑上是私有版时那一行写「私有版」，新版本说「cca 有新的私有版 X」（release.md「私有版」）；按钮（「现在刷新」「重试」「更新并重新打开」「重新输入令牌…」）只在电脑上，手机上说在电脑上点哪个。对不上的：Mac 上点了「以后再说」的新版本提示手机上照样有（记在 App 的设置里，cca 不知道）。App 和 cca 的版本对不上只有 Mac 有（手机的 App 不跟着 cca 发，新旧照「只能加字段」认），别处还有另一份 cca App 的也只有 Mac 有（macos/README.md「只开一份」：要在那台 Mac 上退出、删掉，cca 也不知道用户选了保留）
@@ -191,7 +193,7 @@
 `macos/Sources/CcaApp/LogoGlyph.swift` 直接引用（Logo 的形状和颜色只写在那一处），图标是 `macos/tools/make-icon --flat --opaque` 画的
 （`ios/App/Assets.xcassets`：铺满、不带透明通道，圆角系统自己裁）。
 
-- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|risk|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
+- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|risk|cemetery|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
   `list` 是远程会话，`sort` 是远程会话的「排序」，`accounts` 是总览，`account-cost` 是从折合金额页点进去的账号页；`account`、`account-cost` 另带 `-account N`：第几个账号，各台电脑的接着数；
   `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛、紧凑的样子，没写的是 Claude、全部套餐、全部账号、卡片；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
   `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉；都可以带 `-toast`：在那一屏上另外浮出一句提示，看它浮在哪——终端下面一直显示着的按键条上面、设置那一页上面……）。

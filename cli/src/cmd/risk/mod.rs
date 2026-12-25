@@ -8,6 +8,7 @@
 //! - `risk-sync`：后台 `cca _risk-sync` 跨 Team 设备同步近 14 天轨迹与 30 天封号墓碑。
 
 pub mod ban;
+pub mod cemetery;
 pub mod digest;
 pub mod model;
 pub mod preflight;
@@ -39,10 +40,11 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("risk-sync", cmd_risk_sync),
 ];
 
-/// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|记录编号>] [--all] [--json]`
+/// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|记录编号>] [--all] [--json]`、`cca risk cemetery [--json]`
 pub fn cmd_risk(args: &[String]) -> R<()> {
     match args.first().map(String::as_str) {
         Some("set") => cmd_risk_set(&args[1..]),
+        Some("cemetery") => cemetery::cmd_risk_cemetery(&args[1..]),
         Some("unmute") => cmd_risk_unmute(&args[1..]),
         Some("banned") => cmd_risk_banned(&args[1..]),
         Some("unban") => cmd_risk_unban(&args[1..]),
@@ -148,7 +150,8 @@ fn cmd_risk_banned(args: &[String]) -> R<()> {
             }
         }
     }
-    let tomb_id = store::mark_account_banned(t(), &key, &v, &nbs)?;
+    let past = cemetery::past_of(&c, t(), &key, time())?;
+    let tomb_id = store::mark_account_banned(t(), &key, &v, &nbs, &past)?;
     let msg = format!(
         "已把「{}」标记为封号，记录 #{} 保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分",
         name_of(&key),

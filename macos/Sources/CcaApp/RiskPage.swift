@@ -102,6 +102,11 @@ private struct RiskToolGroup: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if tool == .claude && model.cemeteryAvailable {
+                    SectionAction(Texts.cemeteryTitle, systemImage: "archivebox") {
+                        model.selection = .cemetery
+                    }
+                }
                 if model.riskWatchable(tool) {
                     Toggle("检测", isOn: Binding(get: { model.riskWatched(tool) }, set: { model.setRiskWatch(tool, $0) }))
                         .neutralSwitch()

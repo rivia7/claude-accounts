@@ -418,6 +418,12 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                         model.openRisk(peer)
                     }
                 }
+                if (reorderTool != null && state.canOpenCemetery(peer)) {
+                    MenuRow(Texts.cemeteryTitle, Glyph.Archive, sub = "账号用了多久、哪些被封了") {
+                        open = false
+                        model.openCemetery(peer)
+                    }
+                }
                 if (reorderTool != null && state.canOpenBrowsers(peer)) {
                     MenuRow(Texts.browsersTitle, Glyph.Board, sub = "机型、系统和云端同步") {
                         open = false

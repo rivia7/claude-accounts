@@ -625,7 +625,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     return ManageResult.Done("已撤销封号标记")
                 }
                 is ManageOp.RiskUnbanTomb -> {
-                    tweaks.riskUnbannedTombs += op.tomb
+                    // 「Claude 墓碑」页上还在账号列表里的，记录的编号用的是账号的（hostCemeteryDoc）
+                    if (!tweaks.riskBanned.remove(op.tomb)) tweaks.riskUnbannedTombs += op.tomb
                     return ManageResult.Done("已撤销封号记录 #" + op.tomb.take(8))
                 }
                 // 看板、偏好表回的是数据，经 swarm

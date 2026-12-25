@@ -22,6 +22,8 @@ enum SidebarItem: Hashable, Sendable {
     case browsers
     /// 账号风控：单账号三维风控评分、同工具多账号关联图谱、30 天封号墓碑防连坐与仓库豁免（cca 有 `hello.risk` 和 `state.risk` 时才有这一项）
     case risk
+    /// Claude 墓碑：Claude 账号用了多久、哪些被封了、花了多少；移出、删除的单独列（cca 有 `hello.cemetery` 和 `state.cemetery` 时才有这一项）
+    case cemetery
     case clientUpdates
 
     var account: AccountRef? { if case .account(let r) = self { return r }; return nil }
@@ -2144,6 +2146,8 @@ final class AppModel {
     // MARK: 账号风控（PROTOCOL 2.2 的 config.risk、account.risk、state.risk）
 
     var riskAvailable: Bool { hello?.risk == 1 && state?.risk != nil }
+    var cemeteryAvailable: Bool { (hello?.cemetery ?? 0) >= 1 && state?.cemetery != nil }
+    var cemeterySort: CemeterySortOrder = .recent
     var riskSettings: RiskSettings? { state?.config?.risk }
     private(set) var riskInterceptPending: Bool? = nil
     private(set) var riskKnobPending: [RiskSettings.KnobKey: Int] = [:]
@@ -4746,6 +4750,8 @@ final class AppModel {
             if !browsersAvailable { selection = .office }
         case .risk?:
             if !riskAvailable { selection = .office }
+        case .cemetery?:
+            if !cemeteryAvailable { selection = .office }
         case .account(let r)?:
             if r.tool == tool, account(r) != nil { return }
             // 正在改名：旧键没了是改名的结果，改名完成后会换成新键（rename）

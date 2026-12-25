@@ -1902,4 +1902,93 @@ extension Texts {
         let who = tb.by.isEmpty ? "" : "（\(tb.by)）"
         return "\(when)\(who) · 涉及 \(tb.exitsCount) 个出口 IP、\(tb.reposCount) 个项目 · \(left)"
     }
+
+    // MARK: Claude 墓碑（PROTOCOL 2.2 的 state.cemetery；数字都是 cca 算好的）
+
+    static let cemeteryTitle = "Claude 墓碑"
+    static let cemeteryIntro = "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少。第三方 API 账号不算在内。"
+    static let cemeteryEmptyTitle = "还没有 Claude 账号"
+    static let cemeteryEmptyText = "加上 Claude 账号以后，这里会显示它们用了多久、有没有被封。第三方 API 账号不算在内。"
+    /// 几个数字是怎么算的
+    static let cemeteryRateNote = "存活率按用过的天数估算：在用的账号只算已经用过的天数，移出或删除的只算到最后一次用它的时候，没有使用记录的不算。折合金额最多算 14 周的。"
+    static let cemeteryNoBans = "还没有封号记录。账号被封了，在它的页面上点「标记为已封号…」，就会记到这里。"
+    static let cemeteryBannedNote = "封号 30 天内，cca 不让别的账号用它用过的出口。"
+    static let cemeteryRetiredNote = "不在账号列表里了，不算封号。"
+    static let cemeteryNoUse = "没有使用记录"
+
+    static func cemeterySidebarSubtitle(_ cm: StateCemetery?) -> String {
+        guard let cm, cm.totalAccounts > 0 else { return "账号能用多久" }
+        return "在用 \(cm.activeAccounts) · 已封号 \(cm.bannedAccounts)"
+    }
+
+    /// 百分之几：`57.1%`、`100%`；说不准是 `—`
+    static func cemeteryPct(_ pct: Double?) -> String {
+        guard let pct else { return "—" }
+        return String(format: pct == pct.rounded() ? "%.0f%%" : "%.1f%%", pct)
+    }
+
+    /// 「账号」那一格：大字一行、小字一行
+    static func cemeteryAccounts(_ cm: StateCemetery) -> (String, String) {
+        let use = "\(cm.activeAccounts) 个在用"
+        let gone = cm.retiredAccounts > 0 ? "另有 \(cm.retiredAccounts) 个已移出或删除" : ""
+        if cm.bannedAccounts == 0 {
+            return (use, gone.isEmpty ? "还没有账号被封" : "还没有账号被封；" + gone)
+        }
+        return ("\(use) · \(cm.bannedAccounts) 个已封号", gone.isEmpty ? "一共 \(cm.totalAccounts) 个 Claude 账号" : gone + "，不算封号")
+    }
+
+    /// 「存活率」那一格：用满多久没被封的占百分之几
+    static func cemeteryRates(_ cm: StateCemetery) -> [(String, String)] {
+        [("48 小时", cm.survival48hPct), ("7 天", cm.survival7dPct), ("14 天", cm.survival14dPct), ("30 天", cm.survival30dPct)]
+            .map { ($0.0, cemeteryPct($0.1)) }
+    }
+
+    /// 「48 小时内被封」那一格（有账号被封时）。都没有使用记录时说不出来，不说「没有」
+    static func cemeteryEarly(_ cm: StateCemetery) -> (String, String) {
+        guard let mid = cm.medianLifespanSecs, let lo = cm.shortestLifespanSecs, let hi = cm.longestLifespanSecs else {
+            return ("—", "没有使用记录，不知道被封前用了多久")
+        }
+        let head = cm.earlyAccounts > 0 ? "\(cm.earlyAccounts) 个，占已封号的 \(cemeteryPct(cm.earlyPct))" : "没有"
+        let used = cm.bannedAccounts - cm.unknownAccounts > 1
+            ? "被封前用了多久：中位数 \(span(Double(mid)))，最短 \(span(Double(lo)))，最长 \(span(Double(hi)))"
+            : "被封前用了 \(span(Double(mid)))"
+        return (head, cm.unknownAccounts > 0 ? "\(used)；另有 \(cm.unknownAccounts) 个没有使用记录，不算在内" : used)
+    }
+
+    /// 「封号前的折合金额」那一格；折合金额关着、没有账号被封时没有
+    static func cemeteryCost(_ cm: StateCemetery) -> (String, String)? {
+        guard cm.bannedAccounts > 0, let usd = cm.bannedUSD else { return nil }
+        guard let each = cm.bannedAverageUSD, let n = cm.bannedRequests, n > 0 else { return (money(usd), "没有用量记录") }
+        return (money(usd), "平均每个 \(money(each)) · 共 \(grouped(n)) 次请求")
+    }
+
+    static func cemeterySortLabel(_ order: CemeterySortOrder) -> String {
+        switch order {
+        case .recent: return "最近封号"
+        case .shortest: return "用得最短"
+        case .longest: return "用得最长"
+        case .usd: return "金额最高"
+        }
+    }
+
+    /// 在用的一行：“已用 5 天 3 小时 · 从 12 月 1 日开始”
+    static func cemeteryActive(_ a: StateCemetery.ActiveAccount, now: Double, calendar: Calendar = .current) -> String {
+        guard let age = a.ageSecs else { return cemeteryNoUse }
+        let since = a.bornEpoch.map { " · 从 \(dayText($0, now: now, calendar: calendar))开始" } ?? ""
+        return "已用 " + span(Double(age)) + since
+    }
+
+    /// 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么”
+    static func cemeteryGone(_ t: StateCemetery.TombItem, now: Double, calendar: Calendar = .current) -> String {
+        var parts = [t.lifespanSecs.map { "用了 " + span(Double($0)) } ?? cemeteryNoUse]
+        let day = { (at: Double) in dayText(at, now: now, calendar: calendar) }
+        switch (t.bornEpoch.map(day), t.endEpoch.map(day)) {
+        case let (born?, end?): parts.append(born == end ? end : "\(born)到 \(end)")
+        case let (nil, end?): parts.append(t.status == .banned ? "\(end)标记" : end)
+        default: break
+        }
+        if !t.nodes.isEmpty { parts.append("节点 " + t.nodes.joined(separator: "、")) }
+        if !t.reason.isEmpty { parts.append(t.reason) }
+        return parts.joined(separator: " · ")
+    }
 }

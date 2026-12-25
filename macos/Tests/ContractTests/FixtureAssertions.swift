@@ -21,6 +21,7 @@ func fixtureAssertions() {
         check("hello：cost（cca 有折合金额）", h.cost == 1 && h.cost == CostAPI.version)
         check("hello：cost_line（状态栏里的本次金额的开关）", h.costLine == 1)
         check("hello：公开版（edition），能在 App 里换成私有版（edition_switch）", h.edition == "public" && !h.isPrivate && h.editionSwitch == 1)
+        check("hello：风控与 Claude 墓碑（risk、cemetery）", h.risk == 1 && h.cemetery == 1)
     }
     if let h = loadFixture(HelloDoc.self, "hello_nocodex_notinstalled.json") {
         check("hello_nocodex_notinstalled：没安装、没启用 Codex", !h.installed && !h.codexEnabled && h.tools[.claude]?.bin == nil)
@@ -30,7 +31,7 @@ func fixtureAssertions() {
         check("hello_nocodex_notinstalled：没有 cost（旧版 cca）", h.cost == nil)
         check("hello_nocodex_notinstalled：没有 cost_line（旧版 cca）", h.costLine == nil)
         check("hello_nocodex_notinstalled：没有 edition、edition_switch（旧版 cca：当作公开版，不给换版本的入口）",
-              h.edition == nil && !h.isPrivate && h.editionSwitch == nil)
+              h.edition == nil && !h.isPrivate && h.editionSwitch == nil && h.cemetery == nil)
     }
     if let s = loadFixture(StateDoc.self, "state.json") {
         let c = s.tool(.claude), x = s.tool(.codex)

@@ -968,6 +968,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
         }
     }
     out.set("risk", risk_summary);
+    // Claude 墓碑（PROTOCOL 2.2 的顶层 cemetery）：Claude 账号用了多久、哪些被封了；用量用上面读好的那一份折合金额
+    out.set("cemetery", super::risk::cemetery::build_claude_cemetery(&c, &cv, now));
     Ok(out)
 }
 

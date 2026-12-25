@@ -969,6 +969,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   节点在几个 Team 里都要经中转连、现在经别的 Team 的中转连的（不在 `nodes` 里）另有 `away`（前 3 个的名字）、`away_count`，`away_by` 是那个 Team 的名字：经几个 Team 的、经共用路由器的别的设备的 Team 的不写，
   没让这台手机远程管理的也不写（`relay_plain`：和 `team_aliases` 一样，它看不到这台电脑还在哪些 Team 里）；
   `wait`（只在是 true 时有）：改过的还没同步到路由器上（`core/relay.rs` 的 `pending`），手机说要在电脑上同步
+- `cemetery`（新加的，`cemetery_for`、`host_cemetery_of`；risk.md「Claude 墓碑」，没有 Claude 账号时不写）：PROTOCOL 2.2 的 `cemetery`，手机的「Claude 墓碑」页照它画。
+  各项统计是那台电脑所有账号的（和 Mac 上那一页一样）：`{"total","active_n","banned_n","retired_n","unknown_n","early_n","early_pct","s48h","s7d","s14d","s30d","median","shortest","longest","cents","avg_cents","reqs","buckets":[{"id","label","banned","active"}],…}`（存活率是百分数，时长是秒，金额是美分；说不准的、折合金额关着的是 null）；
+  三个列表 `active`、`tombs`、`retired` 各最多 24 个（`CEMETERY_MAX`），只给这个配对看得到的（不在账号表里的账号照给过它的 Team 分；认不出是哪个账号的封号记录都给）：`{"id","name","plan","plan_tier","node","born"?,"early"?,"cents"?,"reqs"?}`，后两个列表另有 `status`、`reason`、`life`?、`end`?、`protected`?、`tomb_id`?（在这台电脑上撤得掉的才有）。
+  `id` 是账号的编号（不在用的是另算的 16 位编号），没有别名的账号写 @ 前面的（和账号页一样），不放邮箱、账号表的键。在用的不给用了多久，手机照 `born` 算：不然内容一直在变，每次都要重新放。太长时和折合金额一起去掉
 - 压缩（3.8.0-beta.5 起，`crypto.rs` 的 `status_plain`）：明文是紧凑的 JSON 用 zlib 压过（级别 9），再用空格补齐到 256 的整数倍；手机解开以后看第一个字节，
   `{` 是以前的 cca 放的、没压过的 JSON，别的照 zlib 解（CcaRemoteKit 的 `statusPlain`：核对 zlib 的头，解出来最多 4 MiB，再长的不要）。加上按设备、按模型的
   这些以后 JSON 本身放不进 `STATUS_BLOB`（实测 13 个账号：JSON 42,902 字节，压过 8,289 字节，密文 11,264 个字符，上限的 27%），服务器的上限没改、Team 的服务器

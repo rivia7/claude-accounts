@@ -235,7 +235,7 @@ android/
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
   （账号的几页：`--es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|review-map|review-guide|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
-  远程启动、远程管理：`--es screen launch|reorder|browser-pick|browsers|risk|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
+  远程启动、远程管理：`--es screen launch|reorder|browser-pick|browsers|risk|cemetery|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
   说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
   `src/debug` 的 `widget/WidgetGallery.kt`，和 iPhone 的 `GlanceGallery` 同名的两页），`--ez glance true` 说 App 写给小组件的那一份（`glance 几个账号 工具:名字:标签=百分比,…`，和 iPhone 的 `-test-glance` 一样），
@@ -263,7 +263,7 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   （用量统计、折合金额页列哪些账号、怎么分组，`CostScope`）；`model/DemoAccounts.kt` ↔ `Demo.swift` 的 `DemoAccounts`；`ui/Overview.kt` ↔ `Views/AccountsView.swift`（卡片、紧凑；
   卡片上的画 `DeskArt.kt` ↔ `Views/DeskArt.swift`）；`ui/AccountDetail.kt` ↔ `Views/AccountDetailView.swift`（头、那一句建议 `Advice`、用量、每周用量、折合金额、网络出口、会话），
   其中的折合金额 `ui/CostSection.kt` ↔ `Views/CostSection.swift`；`ui/UsageStats.kt` ↔ `Views/UsageStatsView.swift`；`ui/CostStats.kt` ↔ `Views/CostStatsView.swift`；
-  `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/ReviewMap.kt` ↔ `Views/ReviewMap.swift`，`ui/ReviewTexts.kt` ↔ `ReviewTexts.swift`（评审的说法，一字不差）；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
+  `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/ReviewMap.kt` ↔ `Views/ReviewMap.swift`，`ui/ReviewTexts.kt` ↔ `ReviewTexts.swift`（评审的说法，一字不差）；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Risk.kt` ↔ `Views/RiskView.swift`，`ui/Cemetery.kt` ↔ `Views/CemeteryView.swift`；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
 - 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记；版心 `PageColumn`：和 iPhone 的 `pageColumn` 一样最宽 640、含两边的页边）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
@@ -661,7 +661,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
   远程启动、远程管理的 26 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「并行评审」的两层（账号、模型）、「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），再往下「浏览器」点开的「更多」、给它选机型和系统的那一页、所有账号的浏览器，重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
-  `--es screen launch|reorder|browser-pick|browsers|risk|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
+  `--es screen launch|reorder|browser-pick|browsers|risk|cemetery|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再拖一次多账号协作的领队那一行（三行一起挪；api26 的屏幕矮，那一行在标签栏下面），再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）；再开平板（`tablet`：Pixel Tablet 的屏幕、Android 17；

@@ -208,6 +208,8 @@ for mode in light dark; do
 	shot browsers -screen browsers -tips off
 	# 「账号风控」那一页（总览那台电脑的「⋯」里）：每种工具一个「检测」开关，默认只有 Claude 开着
 	shot risk -screen risk -tips off
+	# 「Claude 墓碑」那一页（同一个「⋯」、「账号风控」页里）：两个在用、两个已封号、一个移出了账号列表的
+	shot cemetery -screen cemetery -tips off
 	shot manage-ask -screen manage-ask -tips off
 	shot alias-teams -screen alias-teams -tips off
 	shot alias-ask -screen alias-ask -tips off

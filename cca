@@ -8102,8 +8102,8 @@ cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号]] [--model 模型]
 	esac
 }
 
-cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | set [项 值 | default] | unmute [项目编号 | all] [--all] | banned <账号> | unban <账号|记录编号>
-	local use="用法: ${CMD} risk [账号…] [--all] [--json] | ${CMD} risk set [claude|codex|agy on|off | intercept on|off | cooldown|travel|quarantine 数 | default] | ${CMD} risk unmute [项目编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|记录编号>"
+cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | cemetery [--json] | set [项 值 | default] | unmute [项目编号 | all] [--all] | banned <账号> | unban <账号|记录编号>
+	local use="用法: ${CMD} risk [账号…] [--all] [--json] | cca risk cemetery [--json] | ${CMD} risk set [claude|codex|agy on|off | intercept on|off | cooldown|travel|quarantine 数 | default] | ${CMD} risk unmute [项目编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|记录编号>"
 	case "${1:-}" in
 		-h|--help) say "$use"; return 0 ;;
 	esac
@@ -9806,7 +9806,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -13235,6 +13235,9 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              banned <账号> 标记为已封号：30 天内其他账号不能用它的出口，在它最近的项目里换账号会先提醒
                              （删掉账号也算）；
                              unban <账号|记录编号> 撤销封号标记，疑似封号是误报时也用它
+  cca risk cemetery [--json]
+                             Claude 墓碑：看 Claude 账号一般能用多久——存活率、哪些被封了、被封前用了多久、花了多少。移出或删除的
+                             账号另外列出，不算封号；第三方 API 账号和 ChatGPT、Gemini 的账号不算在内（--json 输出数据）
   cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
                              并行评审：这种工具的会话（cca reviewer 是 Claude Code 的，cca codex reviewer 是 Codex 的，cca agy reviewer
                              是 Antigravity 的）每做完一轮，请另一种工具的账号在旁边看一遍：它在项目的一份副本里读代码、跑测试（动

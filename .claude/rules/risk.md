@@ -2,12 +2,18 @@
 paths:
   - "cli/src/cmd/risk/**"
   - "macos/Sources/CcaKit/Protocol/Risk.swift"
+  - "macos/Sources/CcaKit/Protocol/Cemetery.swift"
   - "macos/Sources/CcaApp/RiskPage.swift"
+  - "macos/Sources/CcaApp/CemeteryPage.swift"
   - "macos/Sources/CcaApp/RiskSection.swift"
   - "ios/CcaRemoteKit/Sources/CcaRemoteKit/Risk.swift"
+  - "ios/CcaRemoteKit/Sources/CcaRemoteKit/Cemetery.swift"
   - "ios/App/Views/RiskView.swift"
+  - "ios/App/Views/CemeteryView.swift"
   - "android/kit/src/main/kotlin/com/cca/remote/kit/Risk.kt"
+  - "android/kit/src/main/kotlin/com/cca/remote/kit/Cemetery.kt"
   - "android/app/src/main/kotlin/com/cca/remote/ui/Risk.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/Cemetery.kt"
 ---
 
 # 账号风控与封号防连坐的成对修改
@@ -28,3 +34,5 @@ paths:
   bash `cmd_risk` ↔ `cli/src/cmd/risk/mod.rs`（`set`、`unmute`、`banned`、`unban`；评分加了新的一条、要用命令处理的，命令写进 `model.rs` 的 `factor_cmd`，不写进 `advice`）↔ `cli/src/cmd/remote/ops.rs`（MANAGE 的 `risk_set`、`risk_unmute`、`risk_ban`、`risk_unban`）↔ `server/README.md` ↔ iOS / Android `ManageOp` 与 `Texts.manageWhat` / `manageDone` ↔ 两份 `ccaguest` `manage`。
 - **Team 双通道加密同步与隐私防护**：
   `cli/src/cmd/risk/sync.rs`（`cca-risk-beacon-v1`、`cca-risk-v1`、`cca-risk-tomb-v1`）↔ `cli/src/server/wire.rs` & `store/presence.rs`（`units[aid].beacon` 透传）↔ `server/README.md`；`~/.cca/risk/**` 必须留在 `cli/src/cmd/accounts.rs` 的 `CCA_DIR_PRIVATE`（`guard.rs` 的测试、回归的 `P1=`、docs/dev/isolation.md）及 `cca` `cmd_restore` 的 `--exclude` 名单中。
+- **Claude 墓碑（docs/dev/risk.md「Claude 墓碑」；只算 Claude 的官方账号）**：
+  `cli/src/cmd/risk/cemetery.rs`（`build_claude_cemetery`、`summary` 的键）↔ `store.rs` 的 `PAST_KEYS`（`past_of` 算、`mark_account_banned` 记、`sync.rs` 只传给给它的那个 Team、`keep_aged` 留）和 `cost.rs` 的 `used`（`cost_used` ↔ `CostView::spent`）↔ `cca` 的帮助、`_gui hello` 的 `"cemetery":1`、`gui.rs` 顶层的 `cemetery` ↔ `macos/PROTOCOL.md` 2.1 / 2.2 ↔ Mac `Protocol/Cemetery.swift`、`CemeteryPage.swift`、`Texts.cemetery*`、夹具 `state.json`（`Generic.swift`、`RiskTests.swift`）↔ `status.rs` 的 `cemetery_for`、`host_cemetery_of`（没有邮箱、账号表的键；在用的不给用了多久：内容一直变就一直重新上传）↔ iOS / Android `HostCemetery`、`CemeteryView.swift` / `Cemetery.kt`、`Texts.cemetery*`（照 Mac，两份手机一字不差）↔ 两份 `Demo` 的 `hostCemeteryDoc`、两份 `ccaguest` 的 `hostCemeteryJSON`、`KitTests`。

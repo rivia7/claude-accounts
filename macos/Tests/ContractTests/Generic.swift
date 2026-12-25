@@ -35,6 +35,9 @@ func genericHello(_ name: String, _ d: Data) -> HelloDoc? {
     if let v = raw["risk"] {
         check("\(name) risk 是 1", (v as? NSNumber)?.intValue == 1 && doc.risk == 1, "\(v)")
     }
+    if let v = raw["cemetery"] {
+        check("\(name) cemetery 是 1", (v as? NSNumber)?.intValue == 1 && doc.cemetery == 1, "\(v)")
+    }
     let gui = raw["gui"] as? [String: Any]
     check("\(name) gui.app 是 ~/Applications/cca.app", (gui?["app"] as? String)?.hasSuffix("/Applications/cca.app") == true,
           "\(String(describing: gui?["app"]))")
@@ -1248,6 +1251,9 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     if let rs = (raw["config"] as? [String: Any])?["reviewers"] {
         reviewersInvariants(name + " config.reviewers", rs as? [String: Any] ?? [:], doc)
     }
+    if let rc = raw["cemetery"], !isNull(rc) {
+        cemeteryInvariants(name + " cemetery", rc as? [String: Any] ?? [:], doc)
+    }
     var secrets: [String] = []
     walkStrings(raw) { if looksSecret($0) { secrets.append($0) } }
     check("\(name) 没有像密钥的字符串", secrets.isEmpty, secrets.joined(separator: ", "))
@@ -1953,14 +1959,59 @@ func eventsTolerance(_ name: String, _ d: Data) {
 
 func stateCounts(_ s: StateDoc) -> [Int] {
     let costs = s.tools.flatMap(\.accounts).compactMap(\.cost)
-    return [s.tools.count, s.routing?.slots.count ?? -1, s.routing?.nodes.count ?? -1, s.notices.count, s.errors.count]
-        + s.tools.map(\.accounts.count)
-        + [costs.count, costs.map(\.weeks.count).reduce(0, +), costs.map(\.days.count).reduce(0, +), costs.map(\.devices.count).reduce(0, +),
-           s.costTotal?.all.days.count ?? -1, s.costTotal?.all.byTool.count ?? -1, s.costTotal?.me?.days.count ?? -1, s.costTotal?.me?.byTool.count ?? -1,
-           costs.map { $0.models?.count ?? -1 }.reduce(0, +), s.costTotal?.all.models?.count ?? -1,
-           s.costTotal?.unattributed?.cost?.devices.count ?? -1, s.costTotal?.unattributed?.unsynced.count ?? -1]
-        + sessionCounts(s)
-        + [s.tools.flatMap(\.accounts).reduce(0) { $0 + ($1.fingerprint?.models.count ?? 0) }]
+    var out: [Int] = [s.tools.count, s.routing?.slots.count ?? -1, s.routing?.nodes.count ?? -1, s.notices.count, s.errors.count]
+    out += s.tools.map(\.accounts.count)
+    out += [costs.count, costs.map(\.weeks.count).reduce(0, +), costs.map(\.days.count).reduce(0, +), costs.map(\.devices.count).reduce(0, +),
+            s.costTotal?.all.days.count ?? -1, s.costTotal?.all.byTool.count ?? -1, s.costTotal?.me?.days.count ?? -1, s.costTotal?.me?.byTool.count ?? -1,
+            costs.map { $0.models?.count ?? -1 }.reduce(0, +), s.costTotal?.all.models?.count ?? -1,
+            s.costTotal?.unattributed?.cost?.devices.count ?? -1, s.costTotal?.unattributed?.unsynced.count ?? -1]
+    out += sessionCounts(s)
+    out += [s.tools.flatMap(\.accounts).reduce(0) { $0 + ($1.fingerprint?.models.count ?? 0) },
+            s.cemetery?.buckets.count ?? -1, s.cemetery?.active.count ?? -1, s.cemetery?.tombs.count ?? -1, s.cemetery?.retired.count ?? -1]
+    return out
+}
+
+func cemeteryInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc) {
+    guard let cm = doc.cemetery else {
+        check("\(n) 解码", false)
+        return
+    }
+    let listed = Set((doc.tool(.claude)?.accounts ?? []).filter { !$0.isAPI }.map(\.key))
+    let gone = cm.tombs + cm.retired
+    check("\(n) 几类账号的个数和列表对得上",
+          cm.activeAccounts == cm.active.count && cm.bannedAccounts == cm.tombs.count && cm.retiredAccounts == cm.retired.count
+          && cm.totalAccounts == cm.active.count + gone.count,
+          "total=\(cm.totalAccounts) active=\(cm.activeAccounts) banned=\(cm.bannedAccounts) retired=\(cm.retiredAccounts)")
+    let keys = cm.active.map(\.key) + gone.compactMap(\.key)
+    check("\(n) 账号列表里的 Claude 账号各在一处（在用或者已封号），第三方 API 账号不在里面", keys.count == listed.count && Set(keys) == listed)
+    check("\(n) 已封号的都标记过，移出、删除的不算封号",
+          cm.tombs.allSatisfy { $0.status == .banned } && cm.retired.allSatisfy { $0.status != .banned && $0.tombstoneID == nil && !$0.protected })
+    check("\(n) 编号不重复", Set(gone.map(\.id)).count == gone.count)
+    let known = cm.tombs.filter { $0.lifespanSecs != nil }
+    check("\(n) 说不出用了多久的不算进时长的几项",
+          cm.unknownAccounts == cm.tombs.count - known.count
+          && cm.earlyAccounts == known.filter(\.under48h).count
+          && cm.buckets.map(\.banned).reduce(0, +) == known.count
+          && cm.buckets.map(\.active).reduce(0, +) == cm.active.filter { $0.ageSecs != nil }.count
+          && known.isEmpty == (cm.earlyPct == nil) && known.isEmpty == (cm.medianLifespanSecs == nil)
+          && cm.shortestLifespanSecs == known.compactMap(\.lifespanSecs).min() && cm.longestLifespanSecs == known.compactMap(\.lifespanSecs).max())
+    check("\(n) 用了多久和从什么时候开始用一起有、一起没有",
+          cm.active.allSatisfy { ($0.ageSecs == nil) == ($0.bornEpoch == nil) } && gone.allSatisfy { ($0.lifespanSecs == nil) == ($0.bornEpoch == nil) })
+    let pcts = [cm.earlyPct, cm.survival48hPct, cm.survival7dPct, cm.survival14dPct, cm.survival30dPct].compactMap { $0 }
+    check("\(n) 百分比在 0～100 之间，存活率越往后越低",
+          pcts.allSatisfy { $0 >= 0 && $0 <= 100 }
+          && [cm.survival48hPct, cm.survival7dPct, cm.survival14dPct, cm.survival30dPct].compactMap { $0 }.isDescending)
+    let cost = cm.bannedUSD != nil
+    check("\(n) 金额、请求数一起有、一起没有（折合金额关着）",
+          (cost || doc.costTotal == nil) && (cm.bannedRequests != nil) == cost
+          && cm.active.allSatisfy { ($0.usd != nil) == cost && ($0.requests != nil) == cost }
+          && gone.allSatisfy { ($0.usd != nil) == cost && ($0.requests != nil) == cost })
+    check("\(n) 每一项都解码了", ["active", "tombs", "retired", "buckets"].map { (raw[$0] as? [[String: Any]])?.count ?? -1 }
+          == [cm.active.count, cm.tombs.count, cm.retired.count, 5])
+}
+
+private extension Array where Element == Double {
+    var isDescending: Bool { zip(self, dropFirst()).allSatisfy { $0 >= $1 } }
 }
 
 /// 每个会话的用量（cost_sessions）：几个会话，账号、模型一共几项；评审过的会话（reviews）：几个、几个评审、几次
@@ -2283,6 +2334,15 @@ func auditState(_ s: StateDoc) -> [String] {
     if let c = s.costTotal?.unattributed?.cost {
         for (i, w) in c.weeks.enumerated() { a.add("cost_total.unattributed.cost.weeks[\(i)].basis", w.basis) }
         a.add("cost_total.unattributed.cost.sync.state", c.sync?.state)
+    }
+    if let cm = s.cemetery {
+        for (i, x) in cm.active.enumerated() { a.add("cemetery.active[\(i)].plan_tier", x.planTier) }
+        for (k, list) in [("tombs", cm.tombs), ("retired", cm.retired)] {
+            for (i, x) in list.enumerated() {
+                a.add("cemetery.\(k)[\(i)].status", x.status)
+                a.add("cemetery.\(k)[\(i)].plan_tier", x.planTier)
+            }
+        }
     }
     return a.unknown
 }

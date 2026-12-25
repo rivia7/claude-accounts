@@ -1356,6 +1356,11 @@ fn run_and_publish(t: &mut Ctx) {
         "记下 cca 管过的账号：账号表里的官方账号（第三方 API 的 kimi、不经 cca 登录的 alice、carol 不算）"
     );
     let managed = l["managed"].clone();
+    let bob = content(&l, "claude", "bob@example.com").0;
+    let mut hours: Vec<i64> = bob.obj().iter().filter(|(_, r)| r[1].i64() > 0).map(|(k, _)| k.parse().unwrap()).collect();
+    hours.sort_unstable();
+    let used = obj! { "claude:bob@example.com" => list![hours[0], hours[hours.len() - 1]] };
+    assert_eq!(l["used"], used, "cca 管过的账号各从哪个小时用到哪个小时（Claude 墓碑的「用了多久」）");
     for name in ["local.json", "scan.json"] {
         assert_eq!(mode(&cca.join("cost").join(name)), 0o600, "{name}");
     }
@@ -1388,12 +1393,14 @@ fn run_and_publish(t: &mut Ctx) {
     assert_eq!(fx.run_cost().0["records"], Value::from(9), "scan.json 没了（restore 的备份不带它）：从头重算");
     assert_eq!(local()["who"].get(&claude(U1)), Some(&Value::from("alice@example.com")), "身份照 local.json 里记下的");
     assert_eq!(local()["managed"], managed, "cca 管过的账号也照 local.json 里记下的");
+    assert_eq!(local()["used"], used, "用了多久也是");
     // 删掉 bob、换成 dave（cca rm 连账号目录一起删了）：记下的 bob 留着（以前的用量靠它认出是 cca 管过的），dave 记上
     fsx::write(cca.join("accounts.json"), dumps(&obj! { "dave(dave@example.com)" => "US-B" }));
     fx.run_cost();
     let m = local()["managed"].clone();
     assert_eq!(keys(&m), ["claude:bob@example.com", "claude:dave@example.com"]);
     assert_eq!(m["claude:bob@example.com"], managed["claude:bob@example.com"], "记下的时间不变");
+    assert_eq!(local()["used"], used, "删掉的 bob 用了多久还说得出，没用过的 dave 不写");
     unlink(&cca.join("config.json"));
     let said = fx.dev().sync_said(&[], 1); // cca restore 刚删掉 ~/.cca：不写回来（写文件的地方出错，没统计成）
     assert!(said.contains("统计折合金额没成"), "{said}");

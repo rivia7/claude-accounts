@@ -913,13 +913,14 @@ pub fn build_gui_risk(
             });
         }
         let tombs_list = List::new();
+        let own = super::store::own_tomb_ids(&local_doc);
         for tb in &rep.tombstones {
             let b_at = tb.get("banned_at").and_then(|t| t.as_num()).unwrap_or(0.0);
             let expires = b_at + super::store::TOMBSTONE_TTL;
             tombs_list.push(dict! {
                 "id" => tb.str("id").map(|s| s.to_string()).unwrap_or_default(),
                 "hint" => tb.str("hint").map(|s| s.to_string()).unwrap_or_default(),
-                "by" => tb.str("by").map(|s| s.to_string()).unwrap_or_default(),
+                "by" => super::store::marked_by(tb, tb.str("id").is_some_and(|id| own.contains(&*id))),
                 "banned_epoch" => b_at,
                 "expires_epoch" => expires,
                 "nodes" => tb.list("nodes").unwrap_or_default(),

@@ -9,7 +9,9 @@
 
 use super::digest::{ensure_risk_dir, ip_digests, risk_dir};
 use super::settings::RiskSettings;
-use super::store::{account_team_hub, load_local, slot_key, TOMBSTONE_TTL, TRAJECTORY_TTL};
+use super::store::{
+    account_team_hub, load_local, marked_by, slot_key, tomb_is_unbanned, CEMETERY_TTL, PAST_KEYS, TOMBSTONE_TTL, TRAJECTORY_TTL,
+};
 use crate::cmd::hub::{hubs, Hub};
 use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, is_num, team_keys};
 use crate::cmd::presence::{flock, presence_aid, presence_off_reason, presence_post, spawn_background};
@@ -302,13 +304,14 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     let put = Dict::new();
     let get = List::new();
 
-    // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并）
+    // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并）：30 天以内标记的，和 30 天以内撤销的（以前收到它的设备还留着：keep_aged）
     let cut_tomb = now - TOMBSTONE_TTL;
     let my_tombs = List::new();
     if let Some(tl) = local.list("tombstones") {
         for item in tl.items() {
             if let Some(tb) = item.as_dict() {
-                if tb.get("banned_at").and_then(|t| t.as_num()).is_some_and(|t| t >= cut_tomb) {
+                let since = |k: &str| tb.get(k).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_tomb);
+                if since("banned_at") || since("unbanned_at") {
                     // 跨设备只发脱敏字段与 Team 盐摘要，不发本机盐摘要
                     let wire_tb = dict! {
                         "id" => tb.str("id").map(|s| s.to_string()).unwrap_or_default(),
@@ -316,14 +319,18 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
                         "acct_th" => tb.str("acct_th").map(|s| s.to_string()).unwrap_or_default(),
                         "hint" => tb.str("hint").map(|s| s.to_string()).unwrap_or_default(),
                         "banned_at" => tb.get("banned_at").unwrap_or(V::Int(0)),
-                        "by" => tb.str("by").map(|s| s.to_string()).unwrap_or_default(),
+                        "by" => marked_by(&tb, true),
                         "ip_ths" => tb.list("ip_ths").unwrap_or_default(),
                         "net_ths" => tb.list("net_ths").unwrap_or_default(),
                         "nodes" => tb.list("nodes").unwrap_or_default(),
                         "repo_ths" => tb.list("repo_ths").unwrap_or_default(),
                     };
-                    if let Some(u) = tb.get("unbanned_at") {
-                        wire_tb.set("unbanned_at", u);
+                    // 用了多久、花了多少、什么套餐只传给给它的那个 Team（折合金额也是这样：cmd/hub.rs 的 route）
+                    let ours = tb.str("team").as_deref() == Some(hub.kind.team().as_str());
+                    for k in PAST_KEYS.iter().filter(|_| ours).chain(&["unbanned_at"]) {
+                        if let Some(v) = tb.get(k) {
+                            wire_tb.set(*k, v);
+                        }
                     }
                     my_tombs.push(wire_tb);
                 }
@@ -439,6 +446,7 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
 
     let remote_path = path::join(&risk_dir(), &hub.kind.file("remote.json"));
     let prev = load_quiet(&remote_path);
+    keep_aged(&remote_tombs, prev.as_ref().and_then(|p| p.as_dict()?.list("tombstones")), now);
     let new_doc = V::Dict(dict! {
         "v" => 1,
         "synced_at" => now.trunc() as i64,
@@ -450,9 +458,44 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     Ok(changed)
 }
 
+/// 过了 TOMBSTONE_TTL 的封号记录别的设备不再传：以前收到的（prev）接着留到 CEMETERY_TTL，各台设备上的 Claude 墓碑才一样（只给那一页统计，
+/// 不再拦：store.rs 的 all_active_tombstones 只看 30 天以内的）。撤销了的不留；这一次又传来的（撤销的）照传来的
+fn keep_aged(fresh: &List, prev: Option<List>, now: f64) {
+    let ids: Vec<String> = fresh.items().iter().filter_map(|x| x.as_dict()?.str("id").map(|s| s.to_string())).collect();
+    for tb in prev.map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        let at = tb.get("banned_at").and_then(|t| t.as_num()).unwrap_or(0.0);
+        let aged = (now - CEMETERY_TTL..now - TOMBSTONE_TTL).contains(&at);
+        if aged && !tomb_is_unbanned(&tb) && !ids.iter().any(|i| Some(i.as_str()) == tb.str("id").as_deref()) {
+            fresh.push(tb);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aged_records_stay_until_they_are_revoked() {
+        let now = 1_800_000_000.0;
+        let day = 86400.0;
+        let tb = |id: &str, days: f64| dict! { "id" => id, "banned_at" => now - days * day };
+        let ids =
+            |l: &List| -> Vec<String> { l.items().iter().map(|x| x.as_dict().unwrap().str("id").unwrap().to_string()).collect() };
+        let gone = tb("ee", 50.0);
+        gone.set("unbanned_at", now - 40.0 * day);
+        let prev = List::from_vec([tb("aa", 31.0), tb("bb", 29.0), tb("cc", 364.0), tb("dd", 366.0), gone].map(V::Dict).to_vec());
+        let fresh = List::new();
+        keep_aged(&fresh, Some(prev.clone()), now);
+        assert_eq!(ids(&fresh), ["aa", "cc"], "30 天以内的照这一次传来的，一年以前的、撤销了的不留");
+        // 以前封的，这一次说撤销了：照传来的，不接着留原来那一条
+        let revoked = tb("aa", 31.0);
+        revoked.set("unbanned_at", now - day);
+        let fresh = List::from_vec(vec![V::Dict(revoked)]);
+        keep_aged(&fresh, Some(prev), now);
+        assert_eq!(ids(&fresh), ["aa", "cc"]);
+        assert!(tomb_is_unbanned(&fresh.items()[0].as_dict().unwrap()));
+    }
 
     #[test]
     fn beacon_and_ledger_roundtrip_and_reject_tamper() {

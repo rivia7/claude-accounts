@@ -1051,6 +1051,8 @@ public struct HostStatus: Sendable, Equatable {
     public let riskSettings: HostRiskSettings?
     /// 那台电脑按工具分域的多账号关联边、关联簇、30 天封号墓碑与豁免仓库（宿主的 risk，status.rs 的 host_risk_of）；旧版宿主为 nil
     public let risk: HostRisk?
+    /// 那台电脑上的 Claude 墓碑（宿主的 cemetery，status.rs 的 host_cemetery_of）；旧版宿主、没有 Claude 账号时为 nil
+    public let cemetery: HostCemetery?
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
     public let problems: [HostProblem]
     /// 那台电脑封它的时间（那台电脑的钟）
@@ -1093,6 +1095,7 @@ public struct HostStatus: Sendable, Equatable {
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         riskSettings = HostRiskSettings(json: j["risk_settings"])
         risk = HostRisk(json: j["risk"])
+        cemetery = HostCemetery(json: j["cemetery"])
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
         accounts = (j["accounts"] as? [Any] ?? []).prefix(Self.maxAccounts).compactMap { AccountStatus(json: $0) }.filter { seen.insert($0.id).inserted }

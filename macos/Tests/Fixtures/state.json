@@ -11353,5 +11353,237 @@
         }
       ]
     }
-  ]
+  ],
+  "cemetery": {
+    "total_accounts": 10,
+    "active_accounts": 5,
+    "banned_accounts": 3,
+    "retired_accounts": 2,
+    "unknown_accounts": 1,
+    "early_accounts": 1,
+    "early_pct": 50.0,
+    "survival_48h_pct": 83.3,
+    "survival_7d_pct": 83.3,
+    "survival_14d_pct": 83.3,
+    "survival_30d_pct": 41.7,
+    "median_lifespan_secs": 1123200,
+    "shortest_lifespan_secs": 86400,
+    "longest_lifespan_secs": 2160000,
+    "banned_usd": 3923.1,
+    "banned_average_usd": 1961.55,
+    "banned_requests": 18940,
+    "buckets": [
+      {
+        "id": "under_48h",
+        "label": "48 小时内",
+        "banned": 1,
+        "active": 1
+      },
+      {
+        "id": "d2_7",
+        "label": "2～7 天",
+        "banned": 0,
+        "active": 0
+      },
+      {
+        "id": "d7_14",
+        "label": "7～14 天",
+        "banned": 0,
+        "active": 1
+      },
+      {
+        "id": "d14_30",
+        "label": "14～30 天",
+        "banned": 1,
+        "active": 1
+      },
+      {
+        "id": "over_30d",
+        "label": "30 天以上",
+        "banned": 0,
+        "active": 1
+      }
+    ],
+    "active": [
+      {
+        "key": "工作(bob@example.com)",
+        "name": "工作",
+        "email": "bob@example.com",
+        "plan": "Ultra",
+        "plan_tier": "premium",
+        "node": "US-B",
+        "born_epoch": 1790042000,
+        "age_secs": 4000000,
+        "under_48h": false,
+        "usd": 1385.36,
+        "requests": 6304
+      },
+      {
+        "key": "erin@example.com",
+        "name": "erin@example.com",
+        "email": "erin@example.com",
+        "plan": "Max",
+        "plan_tier": "advanced",
+        "node": "US-C",
+        "born_epoch": 1792486800,
+        "age_secs": 1555200,
+        "under_48h": false,
+        "usd": 412.5,
+        "requests": 1840
+      },
+      {
+        "key": "grace@example.com",
+        "name": "grace@example.com",
+        "email": "grace@example.com",
+        "plan": "Pro",
+        "plan_tier": "standard",
+        "node": "US-A",
+        "born_epoch": 1793005200,
+        "age_secs": 1036800,
+        "under_48h": false,
+        "usd": 96.4,
+        "requests": 510
+      },
+      {
+        "key": "carol@example.com",
+        "name": "carol@example.com",
+        "email": "carol@example.com",
+        "plan": "",
+        "plan_tier": "",
+        "node": "US-A",
+        "born_epoch": 1793998800,
+        "age_secs": 43200,
+        "under_48h": true,
+        "usd": 3.2,
+        "requests": 21
+      },
+      {
+        "key": "测试(dave@example.com)",
+        "name": "测试",
+        "email": "dave@example.com",
+        "plan": "",
+        "plan_tier": "",
+        "node": "US-D",
+        "born_epoch": null,
+        "age_secs": null,
+        "under_48h": false,
+        "usd": 0.0,
+        "requests": 0
+      }
+    ],
+    "tombs": [
+      {
+        "id": "hank-example-com-0a1b2c",
+        "key": null,
+        "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+        "tombstone_id": "deadbeef12345678",
+        "status": "banned",
+        "reason": "官方返回 OAuthAccountOnHoldError（账号被冻结）",
+        "name": "主力二号",
+        "email": "hank@example.com",
+        "plan": "Ultra",
+        "plan_tier": "premium",
+        "nodes": [
+          "US-Burn"
+        ],
+        "born_epoch": 1793912400,
+        "end_epoch": 1793998800,
+        "lifespan_secs": 86400,
+        "under_48h": true,
+        "usd": 642.8,
+        "requests": 3120,
+        "protected": true
+      },
+      {
+        "id": "0badc0de12345678",
+        "key": null,
+        "team": null,
+        "tombstone_id": null,
+        "status": "banned",
+        "reason": "在「studio-mac」上标记",
+        "name": "w***@example.com",
+        "email": "",
+        "plan": "",
+        "plan_tier": "",
+        "nodes": [
+          "US-D"
+        ],
+        "born_epoch": null,
+        "end_epoch": 1793437200,
+        "lifespan_secs": null,
+        "under_48h": false,
+        "usd": 0.0,
+        "requests": 0,
+        "protected": true
+      },
+      {
+        "id": "ken-example-com-3d4e5f",
+        "key": null,
+        "team": null,
+        "tombstone_id": "feedface12345678",
+        "status": "banned",
+        "reason": "在「书房 MacBook」上标记",
+        "name": "老主力",
+        "email": "ken@example.com",
+        "plan": "Ultra",
+        "plan_tier": "premium",
+        "nodes": [
+          "US-A"
+        ],
+        "born_epoch": 1788426000,
+        "end_epoch": 1790586000,
+        "lifespan_secs": 2160000,
+        "under_48h": false,
+        "usd": 3280.3,
+        "requests": 15820,
+        "protected": false
+      }
+    ],
+    "retired": [
+      {
+        "id": "ivan-example-com-6a7b8c",
+        "key": null,
+        "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+        "tombstone_id": null,
+        "status": "parked",
+        "reason": "Team「书房组」不再分配，已移出账号列表",
+        "name": "书房-3",
+        "email": "ivan@example.com",
+        "plan": "Pro",
+        "plan_tier": "standard",
+        "nodes": [
+          "US-C"
+        ],
+        "born_epoch": 1793782800,
+        "end_epoch": 1793818800,
+        "lifespan_secs": 36000,
+        "under_48h": true,
+        "usd": 18.5,
+        "requests": 94,
+        "protected": false
+      },
+      {
+        "id": "judy-example-com-9d0e1f",
+        "key": null,
+        "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+        "tombstone_id": null,
+        "status": "removed",
+        "reason": "Team「书房组」给的，已从账号列表删除",
+        "name": "书房-1",
+        "email": "judy@example.com",
+        "plan": "",
+        "plan_tier": "",
+        "nodes": [
+          "US-B"
+        ],
+        "born_epoch": 1792400400,
+        "end_epoch": 1793264400,
+        "lifespan_secs": 864000,
+        "under_48h": false,
+        "usd": 1120.4,
+        "requests": 5410,
+        "protected": false
+      }
+    ]
+  }
 }

@@ -158,6 +158,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `edition_switch`（3.8.13 起）：有 `cca update private [--token]`（换成私有版、重新输入令牌：提问会话 `update.token`，4.6）和 `cca update public [--forget]`
   （换回公开版，`--forget` 顺带删掉令牌）；做完是 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App。现在是 1。没有这个字段（旧版 cca）时 App 不给这几个入口。
 - `risk`（新加的）：有官方账号本地三维风控、同工具多账号关联图谱与 30 天封号墓碑防连坐（`cca [codex|agy] risk`、`_gui state` 的 `config.risk`、账号的 `risk` 和顶层的 `risk`，docs/dev/risk.md）。现在是 1。没有这个字段（旧版 cca）时 App 不显示侧栏的「账号风控」和账号页的「账号风控」一节。
+- `cemetery`（新加的）：有「Claude 墓碑」（Claude 账号用了多久、哪些被封了：`cca risk cemetery [--json]`、`_gui state` 顶层的 `cemetery`，docs/dev/risk.md「Claude 墓碑」）。现在是 1。没有这个字段（旧版 cca）时 App 不显示侧栏的「Claude 墓碑」一页。
 - `installed`：`~/.cca/config.json` 在不在。为 false 时 App 显示“先在终端里运行 cca install”（可以用终端交接，见 6）。
 - `tools.claude.enabled` 恒为 true；`tools.codex.enabled` = `~/.cca/codex.json` 存在，`tools.agy.enabled` = `~/.cca/agy.json` 存在
   （旧版 cca 没有 `tools.agy`，当作没启用）。`bin` 是找到的 `claude` / `codex` / `agy`，没装为 null。App 只认识的工具才显示，`tools` 里别的键忽略。
@@ -912,6 +913,48 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - App 的「会话与评审」页页头上「用量」「评审导图」两个切换（记在 App 的设置里，默认用量）：导图照它画，左边是会话（第二行先写是哪个程序：「Codex · 账号 · 目录」）、右边连着请过的评审，圆点是每次的结果。
   导图顶上是「并行评审怎么用」（几句说明，点标题展开、收起：记在 App 的设置里，没点过的还没有评过的会话时展开着）。旧版 cca 没有这个字段：App 不给这个切换。
   手机上的是配对的电脑从这里挑了放上去的（docs/dev/remote.md「手机上的账号」的 `reviews`）。
+
+`cemetery`（顶层，新加的，hello 有 `cemetery`；`cca risk cemetery --json` 给的也是它）：Claude 账号用了多久、哪些被封了（docs/dev/risk.md「Claude 墓碑」）。只算 Claude 的官方账号（第三方 API 账号、ChatGPT、Gemini 的都不算），
+数字都由 cca 算好，App 不重算：
+
+```json
+{
+  "total_accounts": 10, "active_accounts": 5, "banned_accounts": 3, "retired_accounts": 2, "unknown_accounts": 1,
+  "early_accounts": 1, "early_pct": 50.0,
+  "survival_48h_pct": 83.3, "survival_7d_pct": 83.3, "survival_14d_pct": 83.3, "survival_30d_pct": 41.7,
+  "median_lifespan_secs": 1123200, "shortest_lifespan_secs": 86400, "longest_lifespan_secs": 2160000,
+  "banned_usd": 3923.1, "banned_average_usd": 1961.55, "banned_requests": 18940,
+  "buckets": [
+    {"id": "under_48h", "label": "48 小时内", "banned": 1, "active": 1},
+    {"id": "d2_7", "label": "2～7 天", "banned": 0, "active": 0}
+  ],
+  "active": [
+    {"key": "工作(bob@example.com)", "name": "工作", "email": "bob@example.com", "plan": "Ultra", "plan_tier": "premium",
+     "node": "US-B", "born_epoch": 1790042000, "age_secs": 4000000, "under_48h": false, "usd": 1385.36, "requests": 6304}
+  ],
+  "tombs": [
+    {"id": "hank-example-com-0a1b2c", "key": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "tombstone_id": "deadbeef12345678",
+     "status": "banned", "reason": "官方返回 OAuthAccountOnHoldError（账号被冻结）",
+     "name": "主力二号", "email": "hank@example.com", "plan": "Ultra", "plan_tier": "premium", "nodes": ["US-Burn"],
+     "born_epoch": 1793912400, "end_epoch": 1793998800, "lifespan_secs": 86400, "under_48h": true,
+     "usd": 642.8, "requests": 3120, "protected": true}
+  ],
+  "retired": []
+}
+```
+
+- 一个账号只在一个列表里：`active` 在账号表里、没有封号记录的；`tombs` 有封号记录的（在不在账号表里都算）；`retired` cca 管过、不在账号表里了、没有封号记录的，**不算封号**。
+  `*_accounts` 是各列表的长度，`total_accounts` 是三个加起来。
+- `tombs`、`retired` 每一项一个样子。`status`：`banned`（标记过已封号：`cca risk banned`）| `parked`（移出了账号表，登录信息还留着）| `removed`（从账号表删掉了）；`reason`：为什么，一句话，没有是空的；
+  `id`：这一项的编号（界面认行用）；`key`：还在账号表里的是它的键，不然是 `null`；`team`：不在账号表里、哪个 Team 给过它（编号），不是 Team 给的、不知道的是 `null`；
+  `tombstone_id`：封号记录的编号，在这台设备上标记的才有（只有它在这里能用 `cca risk unban` 撤销），别的是 `null`；`protected`：标记封号还不到 30 天，别的账号不能用它用过的出口。
+  别的设备标记、这台设备没有过的账号，只有封号记录里遮过的名字，`email` 是空的。
+- 用了多久：从第一次用它（有请求的第一个小时，各台设备的一起看）算起，在用的算到现在（`age_secs`），移出、删除的算到最后一次用它，封了的算到标记以前最后一次还能用的时候（`end_epoch`）。没有使用记录的说不出来：
+  `born_epoch`、`age_secs` / `lifespan_secs` 是 `null`（`end_epoch` 封了的是标记的时间，别的也是 `null`），App 写「没有使用记录」，不写成 0。
+- `unknown_accounts`：封了的里说不出用了多久的几个，下面几项都没算它们。`early_accounts` / `early_pct`：48 小时内被封的几个、占封了的百分之几。`median_` / `shortest_` / `longest_lifespan_secs`：封了的用了多久。没有封了的、都说不出用了多久时是 `null`（`early_accounts` 是 0）。
+  `buckets`：按用了多久分五段（`under_48h`、`d2_7`、`d7_14`、`d14_30`、`over_30d`），各有几个封了的、在用的。
+- `survival_*_pct`：用满 48 小时、7 天、14 天、30 天还没被封的占百分之几（Kaplan–Meier 估计）：在用的、移出删除的只算它们已经用过的那些天。没有账号用过那么久时是 `null`。
+- `usd` / `requests`、`banned_*`：折合金额（美元）和请求数，最多算 14 周的；`banned_average_usd` 只在有用量记录的那几个里平均，一个都没有是 `null`。折合金额关着（config.json 里写了 `"cost": false`）时这几项都是 `null`。
 
 `can_why` 各项可能的值：`app`：`api_account` | `app_missing` | `tool_missing`（ChatGPT App 打开前要用 codex 命令检查设置）| `unsupported`（4.0.21 及以前的 cca 给的 Antigravity）；
 `web`：`api_account` | `no_chrome`；`usage`：`api_account` | `tool_missing` | `not_logged_in` | `unsupported`（3.6.10 及以前的 cca 给的 Antigravity，登没登录都是它）；`cli`：`tool_missing`；`fingerprint`：`team_admin`（4.0.25 起：Team 给的账号，这台设备是那个 Team 的成员；装没装工具看 `cli`）；`check` 总是可用。

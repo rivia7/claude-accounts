@@ -2200,6 +2200,49 @@ do {
           && hr?.tools["claude"]?.mutedRepos == [.init(repo: "9f8e7d6c5b4a3210", label: "docs", atEpoch: 1794000200.0)]
           && HostRisk.tombIDOK("c0ffee12") && !HostRisk.tombIDOK("c0f") && HostRisk.repoOK("all") && !HostRisk.repoOK("ALL"),
           "HostStatus.risk：多账号关联图谱、30 天封号墓碑与已豁免仓库")
+
+    let cm = HostStatus(json: [
+        "v": 1, "machine": "m",
+        "cemetery": [
+            "total": 6, "active_n": 2, "banned_n": 3, "retired_n": 1, "unknown_n": 1,
+            "early_n": 1, "early_pct": 50.0, "s48h": 75.0, "s7d": 75.0, "s14d": 50.0, "s30d": NSNull(),
+            "median": 450000, "shortest": 36000, "longest": 864000, "cents": 176320, "avg_cents": 88160, "reqs": 8530,
+            "buckets": [["id": "under_48h", "label": "48 小时内", "banned": 1, "active": 1]],
+            "active": [
+                ["id": macc, "name": "工作", "plan": "Ultra", "plan_tier": "premium", "node": "US-B", "born": 1790000000.0, "cents": 138536, "reqs": 6304],
+                ["id": macc2, "name": "备用", "plan": "", "plan_tier": "", "node": "", "early": true],
+                ["id": "不是编号", "name": "无效"],
+            ],
+            "tombs": [
+                ["id": "c0ffee1234567890", "tomb_id": "deadbeef", "status": "banned", "reason": "官方提示账号已停用",
+                 "name": "主力二号", "plan": "Ultra", "plan_tier": "premium", "node": "US-Burn",
+                 "born": 1793900000.0, "end": 1793936000.0, "life": 36000, "early": true, "cents": 64280, "reqs": 3120, "protected": true],
+                ["id": "1122334455667788", "status": "banned", "reason": "在「mini」上标记", "name": "书房-1", "plan": "Max", "plan_tier": "advanced",
+                 "node": "US-B", "born": 1792400000.0, "end": 1793264000.0, "life": 864000, "cents": 112040, "reqs": 5410],
+                ["id": "2233445566778899", "status": "banned", "reason": "", "name": "w***", "plan": "", "plan_tier": "", "node": "", "end": 1793800000.0],
+                ["id": "bad@email", "name": "无效"],
+            ],
+            "retired": [
+                ["id": "3344556677889900", "status": "parked", "reason": "已移出账号列表，登录信息还留着", "name": "书房-2", "plan": "Pro",
+                 "plan_tier": "standard", "node": "US-C", "born": 1793000000.0, "end": 1793500000.0, "life": 500000, "cents": 990, "reqs": 12],
+            ],
+        ],
+    ], age: 0, received: 0)?.cemetery
+    check(cm?.totalAccounts == 6 && cm?.activeAccounts == 2 && cm?.bannedAccounts == 3 && cm?.retiredAccounts == 1 && cm?.unknownAccounts == 1
+          && cm?.earlyAccounts == 1 && cm?.earlyPct == 50.0 && cm?.survival14dPct == 50.0 && cm?.survival30dPct == nil
+          && cm?.medianLifespanSecs == 450000 && cm?.bannedCents == 176320 && cm?.bannedAverageCents == 88160 && cm?.bannedRequests == 8530
+          && cm?.buckets == [.init(id: "under_48h", label: "48 小时内", banned: 1, active: 1)]
+          && cm?.active.map(\.id) == [macc, macc2] && cm?.active.first?.bornEpoch == 1790000000.0 && cm?.active.first?.under48h == false
+          && cm?.active.last?.bornEpoch == nil && cm?.active.last?.under48h == true && cm?.active.last?.requests == 0
+          && cm?.tombs.first?.tombstoneID == "deadbeef" && cm?.tombs.first?.protected == true && cm?.tombs.first?.lifespanSecs == 36000
+          && cm?.tombs.last?.lifespanSecs == nil && cm?.tombs.last?.tombstoneID == nil && cm?.tombs.last?.protected == false
+          && cm?.retired.map(\.status) == ["parked"]
+          && cm?.sortedTombs(by: .recent).map(\.name) == ["主力二号", "w***", "书房-1"]
+          && cm?.sortedTombs(by: .shortest).map(\.name) == ["主力二号", "书房-1", "w***"]
+          && cm?.sortedTombs(by: .longest).map(\.name) == ["书房-1", "主力二号", "w***"]
+          && cm?.sortedTombs(by: .cents).map(\.name) == ["书房-1", "主力二号", "w***"]
+          && HostStatus(json: ["v": 1, "machine": "m", "cemetery": ["total": 0, "active_n": 0]], age: 0, received: 0)?.cemetery == nil,
+          "HostStatus.cemetery：Claude 墓碑：三个列表、说不出用了多久的、几种先后")
 }
 
 print("通过 \(passed)，失败 \(failed)")

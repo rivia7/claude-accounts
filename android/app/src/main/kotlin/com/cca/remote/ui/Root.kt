@@ -314,6 +314,7 @@ private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSetting
         PageRoute.CostSessions -> CostSessionsPage(model, state, back)
         is PageRoute.Browsers -> BrowsersPage(model, state, r.pid, top.tab, back)
         is PageRoute.Risk -> RiskPage(model, state, r.pid, top.tab, back)
+        is PageRoute.Cemetery -> CemeteryPage(model, state, r.pid, top.tab, back)
         null -> when (top.tab) {
             AppTab.Overview -> Overview(model, state, openSettings)
             AppTab.Stats -> UsageStats(model, state, openSettings)

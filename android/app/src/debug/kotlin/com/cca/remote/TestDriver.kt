@@ -219,7 +219,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "browser-pick", "browsers", "risk", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
+            "launch", "reorder", "browser-pick", "browsers", "risk", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -476,7 +476,7 @@ object TestDriver {
     }
 
     /**
-     * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
+     * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控、Claude 墓碑、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
      * 判别器的偏好表（在改「只读代码」那一类）→ screen ready
      */
     private suspend fun remotePage(model: AppModel, screen: String) {
@@ -515,6 +515,13 @@ object TestDriver {
                 model.popToRoot(AppTab.Overview)
                 val p = s.peers.firstOrNull { s.manageable(it) && s.canOpenRisk(it) } ?: return say("screen fail no_risk")
                 model.openRisk(p)
+            }
+            "cemetery" -> {
+                // 头一台有 Claude 账号的电脑的「Claude 墓碑」（总览那台电脑的「⋯」、「账号风控」页推进来的那一页）
+                model.setTab(AppTab.Overview)
+                model.popToRoot(AppTab.Overview)
+                val p = s.peers.firstOrNull { s.canOpenCemetery(it) } ?: return say("screen fail no_cemetery")
+                model.openCemetery(p)
             }
             "list-manage" -> {
                 // 请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」

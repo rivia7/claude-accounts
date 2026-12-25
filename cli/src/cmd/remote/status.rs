@@ -1992,6 +1992,126 @@ fn host_risk_of(p: &[u8], accts: &[&Acct], r: &Dict) -> Option<Dict> {
     Some(dict! { "tools" => tools_out })
 }
 
+/// 手机上的 Claude 墓碑，每个列表最多放几个（再多的手机说一声还有几个没列出来）
+const CEMETERY_MAX: usize = 24;
+
+/// 快照的 `cemetery`（PROTOCOL 2.2）里一个配对看得到的那些：不在账号表里的账号，和会话一样分 Team（relay::session_hub）——哪个 Team 给过的
+/// 归那个 Team 的配对，这台电脑自己的归家里那一台的（home）；还在账号表里的由 host_cemetery_of 照这个配对的账号挑；认不出是哪个账号的封号
+/// 记录和风控那一页一样，哪个配对都给。各项统计不动：算的是这台电脑的所有账号，和 Mac 上的那一页一样
+fn cemetery_for(cm: &Dict, hub: HubKind, home: bool) -> Dict {
+    let (out, team) = (cm.copy(), hub.team());
+    for k in ["tombs", "retired"] {
+        let mine = List::new();
+        for x in cm.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+            let known = x.str("key").is_none() && x.str("email").is_some_and(|e| !e.is_empty());
+            if !known || x.str("team").map_or(home, |t| *t == *team) {
+                mine.push(x);
+            }
+        }
+        out.set(k, mine);
+    }
+    out
+}
+
+/// Claude 墓碑（快照的 `cemetery`）给手机的那一份，docs/dev/remote.md「手机上的账号」：没有邮箱、账号表的键；金额是美分；在用的只给从什么时候
+/// 开始用的（`born`），用了多久手机照它算——放上来的内容不跟着时间变，没有变化就不用再放。太长时和折合金额一起去掉
+fn host_cemetery_of(p: &[u8], accts: &[&Acct], cm: &Dict) -> Option<Dict> {
+    let n = |d: &Dict, k: &str| number(d, k).map_or(0, |x| x.max(0.0) as i64);
+    let int = |d: &Dict, k: &str| number(d, k).map_or(V::None, |x| V::Int(x.max(0.0) as i64));
+    if n(cm, "total_accounts") == 0 {
+        return None;
+    }
+    let find_vis = |key: &str| accts.iter().find(|a| a.tool == "claude" && a.key == key);
+    let items = |k: &str| cm.list(k).map(|l| l.items()).unwrap_or_default().into_iter().filter_map(|v| v.as_dict());
+    // 三个列表都有的几样
+    let one = |v: &Dict, id: String| {
+        let d = dict! {
+            "id" => id,
+            "name" => ops::tidy(far::short_name(&text(v, "name", 64)), 32),
+            "plan" => text(v, "plan", 24),
+            "plan_tier" => text(v, "plan_tier", 16),
+        };
+        if let V::Int(t) = epoch(v, "born_epoch") {
+            d.set("born", t);
+        }
+        if flag(v, "under_48h") {
+            d.set("early", true);
+        }
+        if n(v, "requests") > 0 {
+            d.set("cents", cents0(v, "usd"));
+            d.set("reqs", n(v, "requests"));
+        }
+        d
+    };
+    let active = List::new();
+    for v in items("active") {
+        let Some(a) = find_vis(&text(&v, "key", 160)) else { continue };
+        let d = one(&v, a.tag(p));
+        d.set("node", ops::tidy(&text(&v, "node", 48), 32));
+        active.push(d);
+    }
+    let gone = |k: &str| {
+        let out = List::new();
+        for v in items(k) {
+            if v.str("key").is_some_and(|key| find_vis(&key).is_none()) {
+                continue;
+            }
+            let d = one(&v, tag(p, &["tomb", &text(&v, "id", 160)]));
+            d.set("status", text(&v, "status", 16));
+            d.set("reason", ops::tidy(&text(&v, "reason", 120), 96));
+            let nodes: Vec<String> = v.list("nodes").map(|l| l.strs()).unwrap_or_default().iter().map(|x| x.to_string()).collect();
+            d.set("node", ops::tidy(&far::clean(&nodes.join("、"), 64), 48));
+            if let V::Int(s) = int(&v, "lifespan_secs") {
+                d.set("life", s);
+            }
+            if let V::Int(t) = epoch(&v, "end_epoch") {
+                d.set("end", t);
+            }
+            if flag(&v, "protected") {
+                d.set("protected", true);
+            }
+            if let Some(id) = v.str("tombstone_id").filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+                d.set("tomb_id", far::clean(&id, 32));
+            }
+            out.push(d);
+        }
+        out
+    };
+    let (tombs, retired) = (gone("tombs"), gone("retired"));
+    let first = |l: List| List::from_vec(l.items().into_iter().take(CEMETERY_MAX).collect());
+    let buckets: Vec<V> = items("buckets")
+        .take(8)
+        .map(|b| {
+            V::Dict(dict! {
+                "id" => text(&b, "id", 24), "label" => text(&b, "label", 24), "banned" => n(&b, "banned"), "active" => n(&b, "active"),
+            })
+        })
+        .collect();
+    Some(dict! {
+        "total" => n(cm, "total_accounts"),
+        "active_n" => n(cm, "active_accounts"),
+        "banned_n" => n(cm, "banned_accounts"),
+        "retired_n" => n(cm, "retired_accounts"),
+        "unknown_n" => n(cm, "unknown_accounts"),
+        "early_n" => n(cm, "early_accounts"),
+        "early_pct" => num(cm, "early_pct"),
+        "s48h" => num(cm, "survival_48h_pct"),
+        "s7d" => num(cm, "survival_7d_pct"),
+        "s14d" => num(cm, "survival_14d_pct"),
+        "s30d" => num(cm, "survival_30d_pct"),
+        "median" => int(cm, "median_lifespan_secs"),
+        "shortest" => int(cm, "shortest_lifespan_secs"),
+        "longest" => int(cm, "longest_lifespan_secs"),
+        "cents" => cents(cm, "banned_usd"),
+        "avg_cents" => cents(cm, "banned_average_usd"),
+        "reqs" => int(cm, "banned_requests"),
+        "buckets" => buckets,
+        "active" => first(active),
+        "tombs" => first(tombs),
+        "retired" => first(retired),
+    })
+}
+
 /// 一次模型检测最多几个系列（cca 查旗舰、次旗舰两个）
 const FP_MODELS: usize = 4;
 
@@ -2357,6 +2477,8 @@ struct Ctx<'a> {
     reviews: &'a [Rev],
     /// 账号风控与多账号关联图（快照顶层的 risk）
     risk: Option<&'a Dict>,
+    /// Claude 墓碑（快照顶层的 cemetery 里这个配对看得到的：cemetery_for）
+    cemetery: Option<&'a Dict>,
 }
 
 /// 并行评审请哪个账号（快照的 config.reviewer，review.rs 的 doc）给手机的那一份：关着是 `{"on": false}`；开着是 `{"on": true, "tool": 工具, "id": 账号的编号,
@@ -2508,6 +2630,9 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     if fit.cost != CostFit::Off {
         if let Some(rk) = cx.risk.and_then(|r| host_risk_of(p, accts, r)) {
             d.set("risk", rk);
+        }
+        if let Some(cm) = cx.cemetery.and_then(|c| host_cemetery_of(p, accts, c)) {
+            d.set("cemetery", cm);
         }
     }
     if let Some(r) = cx.reviewer {
@@ -2839,6 +2964,7 @@ fn publish(now: f64) -> R<()> {
         let reviewer = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewer"));
         let reviewers = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewers"));
         let risk = snap.as_ref().and_then(|s| s.dict("risk"));
+        let cemetery = snap.as_ref().and_then(|s| s.dict("cemetery"));
         let macs = accts.iter().any(Acct::can_pick).then(crate::cmd::browser::config::catalog_doc);
         let mut hubs: Vec<HubKind> = Vec::new();
         for p in &phones {
@@ -2852,6 +2978,7 @@ fn publish(now: f64) -> R<()> {
             let team = snap.as_ref().and_then(|s| team_of(s, hub));
             let relay = snap.as_ref().and_then(|s| relay_of(s, hub));
             let mine: Vec<&Acct> = accts.iter().filter(|a| a.hub == Some(hub)).collect();
+            let cemetery = cemetery.as_ref().map(|c| cemetery_for(c, hub, relay::home_hub() == Some(hub)));
             for peer in phones.iter().filter(|p| p.hub == hub) {
                 let Some(secret) = peers::secret(&peer.pid) else { continue };
                 if peer.incoming == Incoming::None {
@@ -2876,6 +3003,7 @@ fn publish(now: f64) -> R<()> {
                     by_usd: &by_usd,
                     reviews: &reviews,
                     risk: risk.as_ref(),
+                    cemetery: cemetery.as_ref(),
                 };
                 let st = pids.dict(&peer.pid).unwrap_or_default();
                 publish_peer(&srv, peer, &secret, &mine, &cx, now, &st)?;
@@ -3522,6 +3650,7 @@ mod tests {
             relay: None,
             host: None,
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4004,6 +4133,7 @@ mod tests {
             relay: None,
             host: None,
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4053,6 +4183,7 @@ mod tests {
             relay: None,
             host: None,
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4472,6 +4603,7 @@ mod tests {
             relay: None,
             host: None,
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4641,6 +4773,7 @@ mod tests {
             relay: None,
             host: None,
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4721,6 +4854,7 @@ mod tests {
             relay: None,
             host: None,
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4811,6 +4945,7 @@ mod tests {
             relay: None,
             host: None,
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -5052,6 +5187,7 @@ mod tests {
             relay: None,
             host: Some(&h),
             risk: None,
+            cemetery: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -5126,6 +5262,85 @@ mod tests {
         assert_eq!(live_now(&st, NOW), Live { ports: want, core_down: true });
         assert_eq!(live_now(&st, NOW - 60.0 + LIVE_STALE), Live::default(), "太旧了");
         assert_eq!(live_now(&dict! { "live" => dict! { "at" => NOW } }, NOW), Live::default(), "没查成的只有 at");
+    }
+
+    #[test]
+    fn cemetery_for_the_phone() {
+        // 一个配对只列得出走它那台服务器的账号；统计是整台电脑的；没有邮箱、账号表的键；在用的不带会一直变的「用了多久」
+        let (mine, other) = ("ab".repeat(16), "cd".repeat(16));
+        let hub = |t: &str| HubKind::Team(crate::cmd::hub::TeamTag::new(t).unwrap());
+        let gone = |id: &str, more: &Dict| {
+            let d = dict! {
+                "id" => id, "key" => V::None, "team" => V::None, "tombstone_id" => V::None, "status" => "removed", "reason" => "已从账号列表删除",
+                "name" => id, "email" => format!("{id}@example.com"), "plan" => "Max", "plan_tier" => "advanced", "nodes" => vec![V::from("US-A"), V::from("US-B")],
+                "born_epoch" => 100, "end_epoch" => 200, "lifespan_secs" => 100, "under_48h" => true, "usd" => 12.345, "requests" => 7, "protected" => false,
+            };
+            d.update(more);
+            V::Dict(d)
+        };
+        let active = |key: &str, age: V| {
+            V::Dict(dict! {
+                "key" => key, "name" => "工作", "email" => "alice@example.com", "plan" => "Max", "plan_tier" => "advanced", "node" => "US-A",
+                "born_epoch" => 300, "age_secs" => age, "under_48h" => false, "usd" => 1.0, "requests" => 1,
+            })
+        };
+        let cm = dict! {
+            "total_accounts" => 9, "active_accounts" => 2, "banned_accounts" => 4, "retired_accounts" => 3, "unknown_accounts" => 1,
+            "early_accounts" => 1, "early_pct" => 33.3, "survival_48h_pct" => 80.0, "survival_7d_pct" => 60.5, "survival_14d_pct" => V::None,
+            "survival_30d_pct" => V::None, "median_lifespan_secs" => 100, "shortest_lifespan_secs" => 100, "longest_lifespan_secs" => 100,
+            "banned_usd" => 12.345, "banned_average_usd" => V::None, "banned_requests" => 7,
+            "buckets" => vec![V::Dict(dict! { "id" => "under_48h", "label" => "48 小时内", "banned" => 3, "active" => 0 })],
+            "active" => vec![active("工作(alice@example.com)", V::Int(5)), active("别的(bob@example.com)", V::Int(5))],
+            "tombs" => vec![
+                gone("t-mine", &dict! { "status" => "banned", "team" => mine.as_str(), "tombstone_id" => "deadbeef12345678", "protected" => true, "reason" => "官方说 x@example.com 已停用" }),
+                gone("t-other", &dict! { "status" => "banned", "team" => other.as_str() }),
+                gone("t-key", &dict! { "status" => "banned", "key" => "别的(bob@example.com)" }),
+                gone("t-record", &dict! { "status" => "banned", "email" => "", "name" => "b***@example.com", "lifespan_secs" => V::None, "born_epoch" => V::None, "requests" => 0 }),
+            ],
+            "retired" => vec![gone("r-mine", &dict! { "team" => mine.as_str() }), gone("r-other", &dict! { "team" => other.as_str() }), gone("r-own", &Dict::new())],
+        };
+        let accts = accts_of(&[acct(V::None, V::None)]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let names = |d: &Dict, k: &str| -> Vec<String> {
+            d.list(k).unwrap().items().iter().map(|x| x.as_dict().unwrap().str("name").unwrap().to_string()).collect()
+        };
+        let doc = |home: bool| host_cemetery_of(&P, &refs, &cemetery_for(&cm, hub(&mine), home)).unwrap();
+        let d = doc(true);
+        assert_eq!(
+            (names(&d, "active"), names(&d, "tombs"), names(&d, "retired")),
+            (vec!["工作".to_string()], vec!["t-mine".into(), "b***".into()], vec!["r-mine".into(), "r-own".into()])
+        );
+        assert_eq!(names(&doc(false), "retired"), ["r-mine"], "这台电脑自己的账号只经家里那一台");
+        for (k, n) in
+            [("total", 9), ("active_n", 2), ("banned_n", 4), ("retired_n", 3), ("unknown_n", 1), ("cents", 1235), ("reqs", 7)]
+        {
+            assert_eq!(d.get(k).and_then(|v| v.as_int()), Some(n), "{k}");
+        }
+        let text = json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact());
+        for no in ["@", "alice", "bob", "t-other", "r-other", &mine, "age"] {
+            assert!(!text.contains(no), "{no}：{text}");
+        }
+        let one = |k: &str| json::dumps(&d.list(k).unwrap().items()[0], json::Fmt::new().utf8().compact());
+        let tag_a = accts[0].tag(&P);
+        assert_eq!(
+            one("active"),
+            format!(
+                r#"{{"id":"{tag_a}","name":"工作","plan":"Max","plan_tier":"advanced","born":300,"cents":100,"reqs":1,"node":"US-A"}}"#
+            )
+        );
+        let tag_t = tag(&P, &["tomb", "t-mine"]);
+        assert_eq!(
+            one("tombs"),
+            format!(
+                r#"{{"id":"{tag_t}","name":"t-mine","plan":"Max","plan_tier":"advanced","born":100,"early":true,"cents":1235,"reqs":7,"status":"banned","reason":"官方说 x 已停用","node":"US-A、US-B","life":100,"end":200,"protected":true,"tomb_id":"deadbeef12345678"}}"#
+            )
+        );
+        // 过了一会儿再放：没有变化的话，内容一样（不用再传）
+        let later = cm.copy();
+        later.set("active", vec![active("工作(alice@example.com)", V::Int(5000)), active("别的(bob@example.com)", V::Int(5000))]);
+        let again = host_cemetery_of(&P, &refs, &cemetery_for(&later, hub(&mine), true)).unwrap();
+        assert_eq!(text, json::dumps(&V::Dict(again), json::Fmt::new().utf8().compact()));
+        assert!(host_cemetery_of(&P, &refs, &dict! { "total_accounts" => 0 }).is_none(), "没有 Claude 账号：不放");
     }
 
     #[test]
