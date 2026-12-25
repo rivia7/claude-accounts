@@ -43,6 +43,7 @@ app_profile_in_use() { return 0; }
 on_linux() { return 1; }
 interactive() { return 1; }
 exit_match() { return 0; }
+risk_preflight() { return 0; }
 login_remote() { return 1; }
 login_use_ios() { return 1; }
 browser_swap_in() { BN_NEW="" BN_KEPT="" BN_STOP=""; }

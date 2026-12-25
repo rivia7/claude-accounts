@@ -8,7 +8,7 @@
 
 use kit::fleet::{self, CliSession, Device, Server, Team};
 use kit::fsx::{self, wait_for};
-use kit::harness::{Ctx, Module};
+use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::relay::{self, parsed, secs, Base, Popen, SpecPeer};
 use kit::{case, crypto, obj, pki, spec};
@@ -24,10 +24,13 @@ pub const MODULE: Module = Module {
         case!(tombstones_burned_exit_dead_repo_and_taint),
         case!(preflight_handoff_mute_and_session_pollution_3_tools),
         case!(structured_ban_detection_no_false_positives),
-        case!(team_dual_channel_e2e_sync_and_cross_device),
+        case!(team_dual_channel_e2e_sync_and_cross_device).needs(PS),
         case!(remote_launch_and_manage_risk_flow),
     ],
 };
+
+/// 命令行会话摆在假的 ps 的进程表里（fleet::session）：辅助程序在 macOS 上问 ps，Linux 上读 /proc，看不到这个用例摆的会话
+const PS: &[Need] = &[Need::MacOs];
 
 const FAR: &str = "2099-01-01T00:00:00Z";
 

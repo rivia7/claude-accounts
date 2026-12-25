@@ -940,6 +940,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     out.set("cost_sessions_by_usd", by_usd);
     // 账号风控与同工具多账号关联图谱（PROTOCOL 2.2 的顶层 risk 与账号级 risk；CCA_RO=1 纯内存只读）
     let (risk_summary, risk_per_acct) = super::risk::model::build_gui_risk(&c, &enabled_ids, now);
+    // 测试里关着（CCA_RISK=off，和 cca ls 一样）：假环境的几个账号同一个出口，都是高风险，不拿它压「建议先用」
+    let risk_off = super::risk::settings::RiskSettings::current_with_cfg(&c).env_off;
     for tool_v in entries.items() {
         if let Some(td) = tool_v.as_dict() {
             let tid = td.str("id").map(|s| s.to_string()).unwrap_or_default();
@@ -947,9 +949,10 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
                 for av in accs.items() {
                     if let Some(ad) = av.as_dict() {
                         let k = ad.str("key").map(|s| s.to_string()).unwrap_or_default();
-                        let warn = risk_per_acct
-                            .get(&(tid.clone(), k.clone()))
-                            .is_some_and(|rd| rd.str("glance").is_some_and(|g| !g.is_empty()));
+                        let warn = !risk_off
+                            && risk_per_acct
+                                .get(&(tid.clone(), k.clone()))
+                                .is_some_and(|rd| rd.str("glance").is_some_and(|g| !g.is_empty()));
                         let rv = risk_per_acct.get(&(tid.clone(), k)).cloned().map_or(V::None, V::Dict);
                         ad.set("risk", rv);
                         if warn {

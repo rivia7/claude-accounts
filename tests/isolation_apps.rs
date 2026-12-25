@@ -80,6 +80,7 @@ fn restore() -> String {
 
 /// cmd_app 里的 py 子命令的替身：几个退出码由环境变量定
 const PY_COMMAND_STUB: &str = r#"exit_match() { return 0; }
+risk_preflight() { return 0; }
 py() {
  case "$1" in
   env) echo 'ACC_NAME=test ACC_LABEL=test ACC_NODE=test' ;;
