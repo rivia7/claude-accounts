@@ -4904,7 +4904,7 @@ for i in $(seq 1 1200); do [ -d "$CCA_T" ] || break; sleep 0.1; done
 SH
 chmod 755 "$T/app_real"; rm -f "$T/app-open/$((900000000 + $$))"
 CSE+=(CCA_SYNC_PAUSE=0)   # 没存上的马上再试，不隔几十秒
-bs_pid() { /usr/bin/pgrep -f -- "Contents/MacOS/Chromium .*--user-data-dir=[^ ]*${AD##*/}/chrome( |\$)" | head -n 1; }
+bs_pid() { ours "Contents/MacOS/Chromium .*--user-data-dir=[^ ]*${AD##*/}/chrome( |\$)" | head -n 1; }   # 只要这一份沙箱的：同时在跑的别的回归里也有 alice 的浏览器
 bs_rev() { "$TESTBIN" val -f "j=$AD/browser.json" 'j.get("cloud", {}).get("rev", "")' 2>/dev/null; }   # 和云端的哪一份同步过
 bs_jar() { run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"sessionKey","value":"'"$1"'","domain":".claude.ai","path":"/","expires":-1,"httpOnly":true,"secure":true}]'; }
 bs_login() { run "$T/cca-test" chrome-jar get "$AD/chrome" | "$TESTBIN" val -f d=- '",".join(c["name"] + "=" + c["value"] for c in d)'; }   # 资料里现在的 Cookie
