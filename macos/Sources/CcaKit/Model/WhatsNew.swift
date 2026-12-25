@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.20", title: "修好更新后状态停住的问题，不再问要不要访问「桌面」", points: [
+            .init(symbol: "folder",
+                  text: "更新到 4.1.19 以后，macOS 会问 cca 能不能访问「桌面」「文稿」「下载」文件夹，没点的话，App 和手机上的状态就一直停着。这一版不再去看那些地方，不会再为这件事问你。"),
+            .init(symbol: "checkmark.circle",
+                  text: "以前点的是「允许」还是「不允许」都没关系，不用改。在桌面上的项目里启动会话时，macOS 照旧可能会问：那是 Claude Code、Codex、Antigravity 要读项目里的文件。"),
+            .init(symbol: "bell.slash",
+                  text: "「账号风控」里不再提醒的仓库，放在桌面、文稿、下载里的只显示编号，恢复提醒照旧。手机的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.19", title: "启动前先查账号风险，Claude 的会话限制更严", points: [
             .init(symbol: "shield.lefthalf.filled",
                   text: "侧栏新加「账号风控」：给官方账号打风险分，列出同工具里哪些账号关联太深。账号被封了，确认以后 30 天里，同工具的账号再用它的节点、出口会被拦下，标错了能撤销。"),
