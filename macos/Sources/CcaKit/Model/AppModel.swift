@@ -2212,14 +2212,24 @@ final class AppModel {
 
     /// 标记为已封号，先问一次（`cca risk banned`：记录保留 30 天，docs/dev/risk.md）
     func markAccountBanned(_ ref: AccountRef) {
-        guard phase == .ready, let client, let a = account(ref), !a.isAPI, !riskBusy else { return }
+        guard let a = account(ref), !a.isAPI else { return }
+        markBanned(ref.tool, target: a.key, name: a.displayName,
+                   detail: "标记后 30 天内（删掉这个账号也算）：\n1. 它不能再启动，其他 \(Texts.product(ref.tool)) 账号也不能用它用过的出口；\n2. 在它最近用过的项目里换其他账号，会先提醒你；\n3. 和它关联深的账号会提高风险分。")
+    }
+
+    /// 「Claude 墓碑」页上已移出或删除的补标记（`cca risk banned 邮箱`）：只算进那一页的统计，不影响别的账号
+    func markGoneBanned(_ item: StateCemetery.TombItem) {
+        guard item.markable else { return }
+        markBanned(.claude, target: item.email, name: item.name, detail: Texts.cemeteryMarkDetail(item, now: Date().timeIntervalSince1970))
+    }
+
+    private func markBanned(_ tool: ToolID, target: String, name: String, detail: String) {
+        guard phase == .ready, let client, !riskBusy else { return }
         riskBusy = true
         let prompter = hooks.prompter
         Task { [weak self] in
-            let ask = ConsentEvent(item: .riskConflict, scope: "ban:\(a.key)", grant: "risk_ban:\(a.key)",
-                                   title: "把「\(a.displayName)」标记为已封号",
-                                   question: "确认这个账号已经被封了吗？",
-                                   detail: "标记后 30 天内（删掉这个账号也算）：\n1. 它不能再启动，其他 \(Texts.product(ref.tool)) 账号也不能用它用过的出口；\n2. 在它最近用过的项目里换其他账号，会先提醒你；\n3. 和它关联深的账号会提高风险分。",
+            let ask = ConsentEvent(item: .riskConflict, scope: "ban:\(target)", grant: "risk_ban:\(target)",
+                                   title: "把「\(name)」标记为已封号", question: "确认这个账号已经被封了吗？", detail: detail,
                                    severity: .warn, defaultYes: false)
             let ok = await prompter.confirm(ask)
             guard let self else { return }
@@ -2227,7 +2237,7 @@ final class AppModel {
                 self.riskBusy = false
                 return
             }
-            let res = await client.execute(.riskBan(ref.tool, key: ref.key), prompter: prompter)
+            let res = await client.execute(.riskBan(tool, key: target), prompter: prompter)
             self.finish(res, failureTitle: "标记封号失败", success: nonEmpty(res.resultEvent?.message) ?? "已标记为封号")
             await self.loadState()
             self.riskBusy = false

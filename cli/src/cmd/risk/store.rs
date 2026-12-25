@@ -2,7 +2,8 @@
 //! - `exits`：近 14 天出口检测环形缓冲（`ip_h`、`net_h`、可选 Team 盐摘要 `ip_th`/`net_th`、`cc`、`tz`、`asn`、`node`、`trust`、`tags`）
 //! - `runs`：近 14 天会话活跃环形缓冲（`at`、`end`、`repo_h`、可选 `repo_th`、`cc`、`ip_h`、`print`）
 //! - `suspects`：自动从结构化报错中识别出的「疑似封禁」记录（待用户一键确认立墓碑或 `unban` 消除）
-//! - `tombstones`：脱敏封号墓碑（支持 `cca rm` 删号后照常防连坐，支持跨 Team 设备 LWW 同步与 `unban` 撤销）：30 天内防连坐，一共留一年（CEMETERY_TTL，Claude 墓碑那一页统计用）
+//! - `tombstones`：脱敏封号墓碑（支持 `cca rm` 删号后照常防连坐，支持跨 Team 设备 LWW 同步与 `unban` 撤销）：30 天内防连坐，一共留一年（CEMETERY_TTL，Claude 墓碑那一页统计用）。
+//!   账号移出或删除以后才补的标记（`late`，[`mark_left_banned`]）只给那一页统计，不防连坐
 //! - `muted`：用户确认过的「在此仓库不再问同仓切号接力」豁免记录
 
 use super::digest::{account_digest, ensure_risk_dir, hmac16, ip_digests, local_salt, risk_dir, workspace_digest};
@@ -407,18 +408,68 @@ pub fn mark_account_banned(
             tomb.set("reason_detail", why);
         }
 
-        let tombs = d.setdefault("tombstones", List::new()).as_list().expect("list");
-        let mut kept: Vec<V> = tombs
-            .items()
-            .into_iter()
-            .filter(|e| e.as_dict().and_then(|x| x.str("id")).as_deref() != Some(tomb_id.as_str()))
-            .collect();
-        kept.push(V::Dict(tomb));
-        d.set("tombstones", List::from_vec(kept));
+        // 不在账号表里的时候补标记过的，有了正式的这一条就不要了：留着的话「撤销」要点两次
+        for old in d.list("tombstones").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+            if is_late(&old) && !tomb_is_unbanned(&old) && old.str("acct_h").as_deref() == Some(acct_h.as_str()) {
+                old.set("unbanned_at", now);
+            }
+        }
+        put_tomb(d, tomb);
     })?;
     super::sync::sync_kick(true);
     crate::cmd::remote::status_kick();
     Ok(tomb_id)
+}
+
+/// 记下一条封号记录，换掉同一个编号的
+fn put_tomb(d: &Dict, tomb: Dict) {
+    let id = tomb.str("id");
+    let mut kept = d.list("tombstones").map(|l| l.items()).unwrap_or_default();
+    kept.retain(|e| e.as_dict().and_then(|x| x.str("id")) != id);
+    kept.push(V::Dict(tomb));
+    d.set("tombstones", List::from_vec(kept));
+}
+
+/// 给已经不在账号表里的账号补一条封号记录（`cca risk banned <邮箱>`；key 是「别名(邮箱)」或者邮箱，team 是给过它的 Team 的编号）。
+/// 只给 Claude 墓碑那一页统计用：是哪天封的不知道，它用过的出口、项目现在多半是别的账号在用，拦下来只会误伤。所以记着 `late`
+/// （[`all_active_tombstones`] 不给），不记出口、项目、关联的账号，编号也和正式的那一条不一样：几台设备合起来时谁也不盖掉谁
+pub fn mark_left_banned(tool: &Tool, key: &str, team: Option<&str>, past: &Dict) -> R<String> {
+    let lsalt = local_salt();
+    let ident = parse_key(key).1.to_lowercase();
+    let acct_h = account_digest(&lsalt, tool.name, &ident).unwrap_or_else(|| acct_id(key, tool));
+    let hub = hubs()?.into_iter().find(|h| Some(h.kind.team().as_str()) == team);
+    let tsalt = hub.as_ref().map(Hub::salt).filter(|s| !s.is_empty());
+    let id =
+        hmac16(tsalt.as_deref().unwrap_or(&lsalt), "late", &format!("{}:{ident}", tool.name)).unwrap_or_else(|| acct_h.clone());
+    let hint = masked_account_hint(key);
+    let by = crate::cmd::remote::machine_name();
+    mutate_local(|d, now| {
+        let tomb = dict! {
+            "id" => id.as_str(),
+            "tool" => tool.name,
+            "acct_h" => acct_h.as_str(),
+            "hint" => hint.as_str(),
+            "banned_at" => now,
+            "by" => by.as_str(),
+            "late" => true,
+        };
+        if let Some((h, s)) = hub.as_ref().zip(tsalt.as_deref()) {
+            tomb.set("team", h.kind.team());
+            if let Some(ath) = account_digest(s, tool.name, &ident) {
+                tomb.set("acct_th", ath);
+            }
+        }
+        tomb.update(past);
+        put_tomb(d, tomb);
+    })?;
+    super::sync::sync_kick(true);
+    crate::cmd::remote::status_kick();
+    Ok(id)
+}
+
+/// 账号移出或删除以后才补的标记（mark_left_banned）：只算进统计，不拦别的账号、不算风险分
+pub fn is_late(tb: &Dict) -> bool {
+    matches!(tb.get("late"), Some(V::Bool(true)))
 }
 
 /// `cca risk unban` 后面写的是哪个账号（账号表的键、目录名、别名、邮箱都认）；不是账号的（记录编号）：None
@@ -432,12 +483,13 @@ pub fn account_key(tool: &Tool, target: &str) -> Option<String> {
     tool.tab().unwrap_or_default().keys().into_iter().find(|k| same(k)).map(|k| k.to_string())
 }
 
-/// 撤销封号墓碑或消除疑似封禁标记（`cca [codex|agy] risk unban <账号或墓碑编号>`）
-pub fn unban_account_or_tomb(tool: &Tool, target: &str) -> R<bool> {
+/// 撤销封号墓碑或消除疑似封禁标记（`cca [codex|agy] risk unban <账号或墓碑编号>`）。left：target 说的是哪个不在账号表里了的账号（邮箱，
+/// cemetery::left_named 认出来的）
+pub fn unban_account_or_tomb(tool: &Tool, target: &str, left: Option<&str>) -> R<bool> {
     let lsalt = local_salt();
     let table = tool.tab().unwrap_or_default();
     let resolved_key = account_key(tool, target);
-    let mut target_acct_h = None;
+    let mut target_acct_h = left.and_then(|email| account_digest(&lsalt, tool.name, email));
     let mut target_acct_th = None;
     let mut target_sk = None;
     if let Some(k) = &resolved_key {
@@ -450,6 +502,7 @@ pub fn unban_account_or_tomb(tool: &Tool, target: &str) -> R<bool> {
         }
         target_sk = Some(slot_key(tool.name, &id));
     }
+    let by_id = target_acct_h.is_none(); // 写的是账号的，别拿它去对记录编号的开头
     let mut hit = false;
     mutate_local(|d, now| {
         if let Some(sk) = &target_sk {
@@ -465,7 +518,7 @@ pub fn unban_account_or_tomb(tool: &Tool, target: &str) -> R<bool> {
                     if tb.str("tool").as_deref() != Some(tool.name) {
                         continue;
                     }
-                    let id_match = tb.str("id").is_some_and(|id| &*id == target || id.starts_with(target));
+                    let id_match = by_id && tb.str("id").is_some_and(|id| id.starts_with(target));
                     let ah_match = target_acct_h.as_deref().is_some_and(|h| tb.str("acct_h").as_deref() == Some(h));
                     let ath_match = target_acct_th.as_deref().is_some_and(|h| tb.str("acct_th").as_deref() == Some(h));
                     if (id_match || ah_match || ath_match) && !tomb_is_unbanned(&tb) {
@@ -519,12 +572,14 @@ pub fn active_tombstone_for(local_doc: &Dict, tool: &Tool, key: &str) -> Option<
     })
 }
 
-/// 合并本机与所有已加入 Team 同步回来的有效（30 天内且未 `unban`）墓碑
+/// 合并本机与所有已加入 Team 同步回来的有效（30 天内且未 `unban`）墓碑；补标记的（is_late）不算
 pub fn all_active_tombstones(local_doc: &Dict, tool_name: &str, now: f64) -> Vec<Dict> {
-    tombstones_within(local_doc, tool_name, now, TOMBSTONE_TTL)
+    let mut all = tombstones_within(local_doc, tool_name, now, TOMBSTONE_TTL);
+    all.retain(|tb| !is_late(tb));
+    all
 }
 
-/// 同上，过了 30 天的也要（最多 `CEMETERY_TTL`）：Claude 墓碑那一页统计用（cemetery.rs）
+/// 同上，过了 30 天的、补标记的也要（最多 `CEMETERY_TTL`）：Claude 墓碑那一页统计用（cemetery.rs）
 pub fn all_archived_tombstones(local_doc: &Dict, tool_name: &str, now: f64) -> Vec<Dict> {
     tombstones_within(local_doc, tool_name, now, CEMETERY_TTL)
 }
@@ -656,5 +711,23 @@ mod tests {
         assert!(!supersedes(&told, &told));
         let revoked = dict! { "id" => "aa", "banned_at" => 100.0, "unbanned_at" => 200.0 };
         assert!(supersedes(&revoked, &told) && !supersedes(&told, &revoked), "撤销了的照撤销的");
+    }
+
+    #[test]
+    fn a_new_copy_takes_the_place_of_the_old_one() {
+        let d = empty_local();
+        let tb = |id: &str, at: f64| dict! { "id" => id, "banned_at" => at };
+        for (id, at) in [("aa", 1.0), ("bb", 2.0), ("aa", 3.0)] {
+            put_tomb(&d, tb(id, at));
+        }
+        let kept: Vec<(String, f64)> = d
+            .list("tombstones")
+            .unwrap()
+            .items()
+            .iter()
+            .filter_map(V::as_dict)
+            .map(|x| (x.str("id").unwrap().to_string(), x.get("banned_at").and_then(|v| v.as_num()).unwrap()))
+            .collect();
+        assert_eq!(kept, [("bb".to_string(), 2.0), ("aa".to_string(), 3.0)]);
     }
 }

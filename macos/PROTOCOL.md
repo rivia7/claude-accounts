@@ -945,9 +945,10 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 
 - 一个账号只在一个列表里：`active` 在账号表里、没有封号记录的；`tombs` 有封号记录的（在不在账号表里都算）；`retired` cca 管过、不在账号表里了、没有封号记录的，**不算封号**。
   `*_accounts` 是各列表的长度，`total_accounts` 是三个加起来。
-- `tombs`、`retired` 每一项一个样子。`status`：`banned`（标记过已封号：`cca risk banned`）| `parked`（移出了账号表，登录信息还留着）| `removed`（从账号表删掉了）；`reason`：为什么，一句话，没有是空的；
+- `tombs`、`retired` 每一项一个样子。`status`：`banned`（标记过已封号：`cca risk banned`）| `parked`（移出了账号表，登录信息还留着）| `removed`（从账号表删掉了；这两种能补标记：`cca risk banned <email>`）；`reason`：为什么，一句话，没有是空的；
   `id`：这一项的编号（界面认行用）；`key`：还在账号表里的是它的键，不然是 `null`；`team`：不在账号表里、哪个 Team 给过它（编号），不是 Team 给的、不知道的是 `null`；
-  `tombstone_id`：封号记录的编号，在这台设备上标记的才有（只有它在这里能用 `cca risk unban` 撤销），别的是 `null`；`protected`：标记封号还不到 30 天，别的账号不能用它用过的出口。
+  `tombstone_id`：封号记录的编号，在这台设备上标记的才有（只有它在这里能用 `cca risk unban` 撤销），别的是 `null`；`protected`：标记封号还不到 30 天，别的账号不能用它用过的出口
+  （移出、删除以后才补标记的一直是 `false`：只算进这一页的统计，不影响别的账号，也不在顶层 `risk` 的封号记录里）。
   别的设备标记、这台设备没有过的账号，只有封号记录里遮过的名字，`email` 是空的。
 - 用了多久：从第一次用它（有请求的第一个小时，各台设备的一起看）算起，在用的算到现在（`age_secs`），移出、删除的算到最后一次用它，封了的算到标记以前最后一次还能用的时候（`end_epoch`）。没有使用记录的说不出来：
   `born_epoch`、`age_secs` / `lifespan_secs` 是 `null`（`end_epoch` 封了的是标记的时间，别的也是 `null`），App 写「没有使用记录」，不写成 0。

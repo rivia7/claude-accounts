@@ -186,8 +186,17 @@ private func cemeteryTests() {
     check("已封号、已移出的一行：用了多久、从哪天到哪天、节点、为什么",
           gone[0] == "用了 1 天 · 11 月 5 日到 11 月 6 日 · 节点 US-Burn · 官方返回 OAuthAccountOnHoldError（账号被冻结）"
           && gone[1] == "没有使用记录 · 10 月 31 日标记 · 节点 US-D · 在「studio-mac」上标记"
-          && gone[3] == "用了 10 小时 · 11 月 4 日 · 节点 US-C · Team「书房组」不再分配，已移出账号列表",
+          && gone[3] == "用了 10 小时 · 11 月 4 日 · 节点 US-C · Team「书房组」不再分配，已移出账号列表"
+          && gone[4] == "用了 10 天 · 10 月 19 日到 10 月 29 日 · Team「书房组」给的，已从账号列表删除",
           gone.joined(separator: "\n"))
+    // 已移出或删除的补标记：写全邮箱（不在账号列表里，没有别的叫法）；说清楚按哪天算、只算进统计。已封号的不再标记
+    check("能补标记的只有已移出、删除的", cm.retired.allSatisfy(\.markable) && !cm.tombs.contains(where: \.markable))
+    check("补标记的命令", CcaCommand.riskBan(.claude, key: cm.retired[1].email).arguments == ["risk", "banned", "judy@example.com"])
+    var unused = cm.retired[0]
+    (unused.bornEpoch, unused.endEpoch, unused.lifespanSecs) = (nil, nil, nil)
+    let ask = [cm.retired[0], unused].map { Texts.cemeteryMarkDetail($0, now: now, calendar: utc) }
+    check("补标记时问的那几句", ask == ["封号时间按最后一次使用（11 月 4 日）算。只算进这一页的统计，不影响其他账号。",
+                                "它没有使用记录，算不出用了多久。只算进这一页的统计，不影响其他账号。"], ask.joined(separator: "\n"))
     let use = cm.active.map { Texts.cemeteryActive($0, now: now, calendar: utc) }
     check("在用的一行", use[1] == "已用 18 天 · 从 10 月 20 日开始" && use[4] == "没有使用记录", use.joined(separator: "\n"))
 

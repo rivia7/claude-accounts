@@ -4,7 +4,8 @@
 //! 一个账号只归一类：
 //! - 已封号：有封号记录（`cca risk banned`、界面上的「标记为已封号…」）的，不管还在不在账号表里；
 //! - 在用：在账号表里、没有封号记录的；
-//! - 已移出或删除：cca 管过、不在账号表里了、没有封号记录的（Team 不再分配、自己删掉的）。不当成封号：不知道它们后来怎么样了。
+//! - 已移出或删除：cca 管过、不在账号表里了、没有封号记录的（Team 不再分配、自己删掉的）。不当成封号：不知道它们后来怎么样了，其中被封了的
+//!   可以补标记（`cca risk banned <邮箱>`、界面上的「标记为已封号…」：store.rs 的 mark_left_banned，只算进这里的统计）。
 //!
 //! 用了多久：从第一次用它（有请求，没有用量记录时看开过的会话）算起；在用的算到现在，移出、删除的算到最后一次用它，封了的算到标记以前最后
 //! 一次还能用的时候（什么时候封的没有准信，标记往往晚几天）。没有使用记录的说不出用了多久（null），不拿 0 充数，也不进统计。
@@ -14,7 +15,7 @@
 //! 不在账号表里的账号的套餐只从 `.claude.json` 里挑出 oauthAccount 那一段看（[`oauth_peek`]）。
 
 use super::digest::{account_digest, local_salt};
-use super::store::{all_archived_tombstones, load_local, marked_by, own_tomb_ids, TOMBSTONE_TTL};
+use super::store::{all_archived_tombstones, is_late, load_local, marked_by, own_tomb_ids, TOMBSTONE_TTL};
 use crate::cmd::cost::fmt::{grouped, money};
 use crate::cmd::cost::{CostView, Spent, SESSIONS_FILE};
 use crate::cmd::fail_event;
@@ -22,6 +23,7 @@ use crate::cmd::hub::hubs;
 use crate::cmd::usage::{claude_plan_tier, plan_label, span, usage_cached};
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, ident, is_api, name_of, node_of, parse_key};
+use crate::core::policy::policy_sources;
 use crate::core::team::teams;
 use crate::core::tool::{claude, t, Kind, Tool, Using};
 use crate::dict;
@@ -74,7 +76,8 @@ impl Used {
 }
 
 /// 封号记录里另记的几样（store.rs 的 PAST_KEYS；`cca risk banned` 标记的时候算好）：账号删掉、用量记录过期（折合金额只留 14 周）以后，
-/// 还说得出它用了多久、花了多少、是什么套餐。给它的那个 Team 的别的设备也收得到（sync.rs）：从来没有这个账号的设备也说得出
+/// 还说得出它用了多久、花了多少、是什么套餐。给它的那个 Team 的别的设备也收得到（sync.rs）：从来没有这个账号的设备也说得出。
+/// 已经不在账号表里的（[`Left`]），key 写它的邮箱就行：账号目录只看邮箱
 pub fn past_of(c: &Dict, tool: &Tool, key: &str, now: f64) -> R<Dict> {
     let _using = Using::tool(tool);
     let kinds: Vec<_> = hubs()?.iter().map(|h| h.kind).collect();
@@ -202,7 +205,7 @@ impl Banned {
             own_id: main.own.then(|| s("id")),
             hint: s("hint"),
             at: hits.iter().map(|h| h.at).fold(f64::INFINITY, f64::min),
-            protected: hits.iter().any(|h| now - h.at <= TOMBSTONE_TTL),
+            protected: hits.iter().any(|h| !is_late(&h.tb) && now - h.at <= TOMBSTONE_TTL),
             nodes,
             reason,
             plan: (s("plan"), s("plan_tier")),
@@ -305,6 +308,86 @@ impl Active {
             "requests" => count(&self.used, cost),
         }
     }
+}
+
+/// cca 管过、不在账号表里了的一个账号（和折合金额里「不在账号表里的账号」同一份名单）
+pub struct Left {
+    /// 账号目录名
+    pub id: String,
+    pub email: String,
+    /// 原来的别名、节点：移出账号表的（parked）记着，删掉了的是空的
+    alias: String,
+    node: String,
+    /// 哪个 Team 给的（编号）：移出的记着，删掉了的看它现在还在哪个 Team 的配置里；不是 Team 给的、不知道的是 None
+    pub team: Option<String>,
+    /// 登录信息还留着（移出账号表的）；删掉了的是 false
+    kept: bool,
+}
+
+impl Left {
+    /// 界面上的叫法：原来的别名，没有的是邮箱
+    pub fn name(&self) -> &str {
+        if self.alias.is_empty() {
+            &self.email
+        } else {
+            &self.alias
+        }
+    }
+
+    /// 账号表里的键那样的写法：「别名(邮箱)」或者邮箱
+    pub fn key(&self) -> String {
+        if self.alias.is_empty() {
+            self.email.clone()
+        } else {
+            format!("{}({})", self.alias, self.email)
+        }
+    }
+}
+
+/// 不在账号表里了的账号。c 是 config.json 的内容，cv 是读好的折合金额
+fn left_of(c: &Dict, tool: &Tool, cv: &CostView) -> Vec<Left> {
+    let table = tool.tab().unwrap_or_default().items();
+    let listed: HashSet<String> = table.iter().filter(|(_, v)| !is_api(v)).map(|(k, _)| parse_key(k).1.to_lowercase()).collect();
+    let (parked, given) = (tool.state(c, false).dict("parked").unwrap_or_default(), policy_sources(tool));
+    let one = |email: String| {
+        let id = ident(&email);
+        let kept = parked.dict(&id);
+        let (alias, node, tid) = match &kept {
+            Some(p) => (parse_key(&p.str("key").unwrap_or_default()).0, node_of(&p.at("node")).to_string(), p.str("team")),
+            None => (String::new(), String::new(), given.str(&email)),
+        };
+        let team = tid.map(|t| t.to_string()).filter(|t| !t.is_empty());
+        Left { id, email, alias, node, team, kept: kept.is_some() }
+    };
+    cv.managed_of(tool).into_iter().filter(|e| !listed.contains(e)).map(one).collect()
+}
+
+/// 同上，自己读折合金额（一条命令里只要这份名单的：`cca risk banned|unban`、手机上请的）
+pub fn left_accounts(c: &Dict, tool: &Tool) -> R<Vec<Left>> {
+    let kinds: Vec<_> = hubs()?.iter().map(|h| h.kind).collect();
+    let _using = Using::tool(tool);
+    Ok(left_of(c, tool, &CostView::new(c, time(), &kinds)))
+}
+
+/// `cca risk banned|unban` 后面写的是哪个不在账号表里了的账号：邮箱、账号目录名、原来的别名（不分大小写）。别名会换给别的账号用，
+/// 几个账号叫过同一个名字时说不准：给出来的不止一个
+pub fn left_named(c: &Dict, tool: &Tool, who: &str) -> R<Vec<Left>> {
+    let q = who.to_lowercase();
+    let (mut exact, mut nick) = (Vec::new(), Vec::new());
+    for x in left_accounts(c, tool)? {
+        if x.email == q || x.id == q {
+            exact.push(x);
+        } else if x.alias.to_lowercase() == q {
+            nick.push(x);
+        }
+    }
+    Ok(if exact.is_empty() { nick } else { exact })
+}
+
+/// 这个账号（邮箱小写）有封号记录了吗：这台设备上标记的、经 Team 传来的都算，撤销了的不算
+pub fn is_banned(tool: &'static Tool, email: &str) -> bool {
+    let now = time();
+    Stones::load(tool, now).of(email, now).is_some()
 }
 
 /// 从第一次用它到 end 有多久；没有使用记录、end 比第一次用它还早（记录对不上）是 None
@@ -453,6 +536,9 @@ fn render(doc: &Dict) -> R<()> {
             out!("  {}", row(r)?);
         }
     }
+    if retired > 0 {
+        out!("\n已移出或删除的里面有被封了的，运行 cca risk banned <邮箱> 标记一下，就会算进来");
+    }
     Ok(())
 }
 
@@ -527,7 +613,6 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
     };
 
     // 账号表里的
-    let mut listed: HashSet<String> = HashSet::new();
     for (k, v) in tool.tab().unwrap_or_default().items() {
         if is_api(&v) {
             continue;
@@ -537,41 +622,27 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
         let (plan, node) = (plan_of(tool, &k), node_of(&v).to_string());
         match stones.of(if email.is_empty() { &id } else { &email }, now) {
             Some(b) => {
-                let who = Who { id, key: Some(k.to_string()), team: None, name: name_of(&k), email: email.clone() };
+                let who = Who { id, key: Some(k.to_string()), team: None, name: name_of(&k), email };
                 tombs.push(fallen(b, who, plan, node, used));
             }
-            None => active.push(Active {
-                key: k.to_string(),
-                name: name_of(&k),
-                email: email.clone(),
-                plan,
-                node,
-                age: life(used.first, now),
-                used,
-            }),
+            None => {
+                active.push(Active { key: k.to_string(), name: name_of(&k), email, plan, node, age: life(used.first, now), used })
+            }
         }
-        listed.insert(email);
     }
 
-    // cca 管过、不在账号表里了的（和折合金额里「不在账号表里的账号」同一份名单）
-    let st = tool.state(c, false);
-    let (parked, given) = (st.dict("parked").unwrap_or_default(), st.dict("team_alias").unwrap_or_default());
+    // 不在账号表里了的
     let mut names: Option<HashMap<String, String>> = None;
-    for email in cv.managed_of(tool).into_iter().filter(|e| !listed.contains(e)) {
-        let id = ident(&email);
-        let (kept, alias) = (parked.dict(&id), given.dict(&id));
-        let (nick, node, tid) = match &kept {
-            Some(p) => (parse_key(&p.str("key").unwrap_or_default()).0, node_of(&p.at("node")).to_string(), p.str("team")),
-            None => (String::new(), String::new(), alias.as_ref().and_then(|a| a.str("tid"))),
-        };
-        let nick = if nick.is_empty() { alias.and_then(|a| a.str("a")).map(|a| a.to_string()).unwrap_or_default() } else { nick };
-        let name = if nick.is_empty() { email.clone() } else { nick };
+    for x in left_of(c, tool, cv) {
+        let name = x.name().to_string();
+        let Left { id, email, node, team, kept, .. } = x;
         // 登录信息还留着的（移出的），套餐照它那一份
-        let plan = kept.as_ref().map_or_else(Default::default, |_| {
+        let plan = if kept {
             peek_plan(&path::join_all(&[&tool.sroot, "accounts", &id, "claude", ".claude.json"]))
-        });
+        } else {
+            Default::default()
+        };
         let used = Used::of(cv, tool, &email, &id, now);
-        let team = tid.map(|t| t.to_string()).filter(|t| !t.is_empty());
         if let Some(b) = stones.of(&email, now) {
             tombs.push(fallen(b, Who { id, key: None, team, name, email }, plan, node, used));
             continue;
@@ -580,7 +651,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
             let names = names.get_or_insert_with(|| teams().into_iter().map(|t| (t.id, t.name)).collect());
             names.get(tid).cloned()
         });
-        let (status, reason) = match (kept.is_some(), team_name) {
+        let (status, reason) = match (kept, team_name) {
             (true, Some(t)) => ("parked", format!("Team「{t}」不再分配，已移出账号列表")),
             (true, None) => ("parked", "已移出账号列表，登录信息还留着".to_string()),
             (false, Some(t)) => ("removed", format!("Team「{t}」给的，已从账号列表删除")),
@@ -894,6 +965,10 @@ mod tests {
             (None, true, "在「mini」上标记"),
             "别的设备标记的在这里撤不掉"
         );
+        // 移出或删除以后才补的标记：算封了，但没有 30 天保护期；另有正式的一条时照正式的
+        let late = stone(true, 49.0 * day, &dict! { "late" => true });
+        assert!(!Banned::of(vec![&late], 50.0 * day).unwrap().protected);
+        assert!(Banned::of(vec![&late, &theirs], 50.0 * day).unwrap().protected);
         // 4.1.21 及以前记的设备名都是「本机」：别的设备传来的说不出是哪台，这台设备上标记的换成它的名字
         let old = |own: bool| Banned::of(vec![&stone(own, day, &dict! { "by" => "本机" })], day).unwrap().reason;
         assert_eq!(old(false), "在别的设备上标记");

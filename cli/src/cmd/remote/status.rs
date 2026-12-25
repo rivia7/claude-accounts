@@ -1995,16 +1995,26 @@ fn host_risk_of(p: &[u8], accts: &[&Acct], r: &Dict) -> Option<Dict> {
 /// 手机上的 Claude 墓碑，每个列表最多放几个（再多的手机说一声还有几个没列出来）
 const CEMETERY_MAX: usize = 24;
 
-/// 快照的 `cemetery`（PROTOCOL 2.2）里一个配对看得到的那些：不在账号表里的账号，和会话一样分 Team（relay::session_hub）——哪个 Team 给过的
-/// 归那个 Team 的配对，这台电脑自己的归家里那一台的（home）；还在账号表里的由 host_cemetery_of 照这个配对的账号挑；认不出是哪个账号的封号
-/// 记录和风控那一页一样，哪个配对都给。各项统计不动：算的是这台电脑的所有账号，和 Mac 上的那一页一样
+/// 「Claude 墓碑」页上不在用了的账号按配对算的编号（id：PROTOCOL 2.2 的 `cemetery` 里那一项的）。手机上点「标记为已封号…」时 ops.rs 照它找回是哪个
+pub(super) fn tomb_tag(p: &[u8], id: &str) -> String {
+    tag(p, &["tomb", id])
+}
+
+/// 不在账号表里了的账号归哪个配对看，和会话一样分 Team（relay::session_hub）：哪个 Team 给过的（team）归那个 Team 的，这台电脑自己的归家里
+/// 那一台的（home：hub 就是 relay::home_hub）
+pub(super) fn left_seen(team: Option<&str>, hub: HubKind, home: bool) -> bool {
+    team.map_or(home, |t| t == hub.team())
+}
+
+/// 快照的 `cemetery`（PROTOCOL 2.2）里一个配对看得到的那些：不在账号表里的账号照 left_seen 分；还在账号表里的由 host_cemetery_of 照这个配对的
+/// 账号挑；认不出是哪个账号的封号记录和风控那一页一样，哪个配对都给。各项统计不动：算的是这台电脑的所有账号，和 Mac 上的那一页一样
 fn cemetery_for(cm: &Dict, hub: HubKind, home: bool) -> Dict {
-    let (out, team) = (cm.copy(), hub.team());
+    let out = cm.copy();
     for k in ["tombs", "retired"] {
         let mine = List::new();
         for x in cm.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
             let known = x.str("key").is_none() && x.str("email").is_some_and(|e| !e.is_empty());
-            if !known || x.str("team").map_or(home, |t| *t == *team) {
+            if !known || left_seen(x.str("team").as_deref(), hub, home) {
                 mine.push(x);
             }
         }
@@ -2056,7 +2066,7 @@ fn host_cemetery_of(p: &[u8], accts: &[&Acct], cm: &Dict) -> Option<Dict> {
             if v.str("key").is_some_and(|key| find_vis(&key).is_none()) {
                 continue;
             }
-            let d = one(&v, tag(p, &["tomb", &text(&v, "id", 160)]));
+            let d = one(&v, tomb_tag(p, &text(&v, "id", 160)));
             d.set("status", text(&v, "status", 16));
             d.set("reason", ops::tidy(&text(&v, "reason", 120), 96));
             let nodes: Vec<String> = v.list("nodes").map(|l| l.strs()).unwrap_or_default().iter().map(|x| x.to_string()).collect();

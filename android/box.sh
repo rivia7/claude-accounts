@@ -780,6 +780,16 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done
+		# Claude 墓碑滚到最后：已移出或删除的那一个能补标记，点「标记为已封号…」问的那一句
+		page "$d" cemetery --es tips off
+		for _ in 1 2 3 4; do
+			emu shell input swipe 540 1900 540 300 300
+			sleep 1
+		done
+		shot "$d-cemetery-end"
+		tap_on text "标记为已封号" || die "${d}：Claude 墓碑页最后找不到「标记为已封号…」"
+		sleep 1
+		shot "$d-cemetery-mark"
 		# 点了第一个模板（起的时候挑账号的那个）：多出「用哪个账号」、开场白
 		page "$d" launch
 		tap_on text "修 api 的 bug" || die "${d}：新建会话那一页上找不到模板"

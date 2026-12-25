@@ -1357,6 +1357,7 @@ class AppModel(
         mutable.update { it.copy(relayTested = if (said != null) it.relayTested + (key to said) else it.relayTested - key) }
     }
 
+    /** 提示里说的账号名字：手机上看到的那个；补标记为已封号的在「Claude 墓碑」页上 */
     private fun manageAccountName(op: ManageOp, p: Peer): String? {
         val id = when (op) {
             is ManageOp.Usage -> op.account
@@ -1379,7 +1380,9 @@ class AppModel(
             is ManageOp.RiskUnbanAccount -> op.account
             else -> null
         } ?: return null
-        return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
+        val st = state.value.status(p) ?: return null
+        val name = st.accounts.firstOrNull { it.id == id }?.name ?: st.cemetery?.retired?.firstOrNull { it.id == id }?.name
+        return name?.let { Texts.nonEmpty(it) }
     }
 
     /** 隔几秒多查几次列表（delays：从现在算起的毫秒数） */

@@ -187,7 +187,10 @@ sealed class ManageOp {
     /** 恢复已豁免短时切号提醒的仓库（cca [工具] risk unmute [仓库|all] [--all]）：tool 为 null 时恢复全部工具，repo 为 null 或 "all" 时恢复全部仓库 */
     data class RiskUnmute(val tool: String?, val repo: String?) : ManageOp()
 
-    /** 确认账号已被官方封禁，立下 30 天脱敏封号防连坐墓碑（cca [工具] risk banned 账号） */
+    /**
+     * 确认账号已被官方封禁，立下 30 天脱敏封号防连坐墓碑（cca [工具] risk banned 账号）；account 是「Claude 墓碑」页上已移出或删除的那一项的
+     * 编号（HostCemetery.TombItem.id）时补一条标记，只算进那一页的统计
+     */
     data class RiskBan(val account: String) : ManageOp()
 
     /** 解除存活账号的封号墓碑或消除疑似封禁标记（cca [工具] risk unban 账号） */

@@ -617,7 +617,14 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     return ManageResult.Done("已恢复 1 个项目的换账号提醒")
                 }
                 is ManageOp.RiskBan -> {
+                    // 「Claude 墓碑」页上已移出或删除的：只算进那一页的统计（hostCemeteryDoc）
+                    val gone = tweaks.riskGone(op.account, nowEpoch())
                     tweaks.riskBanned += op.account
+                    if (gone != null) {
+                        return ManageResult.Done(
+                            "已把「${gone.first}」标记为封号，封号时间按最后一次使用（${gone.second}）算。只算进「Claude 墓碑」的统计，不影响其他账号",
+                        )
+                    }
                     return ManageResult.Done("已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分")
                 }
                 is ManageOp.RiskUnbanAccount -> {
@@ -625,7 +632,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     return ManageResult.Done("已撤销封号标记")
                 }
                 is ManageOp.RiskUnbanTomb -> {
-                    // 「Claude 墓碑」页上还在账号列表里的，记录的编号用的是账号的（hostCemeteryDoc）
+                    // 「Claude 墓碑」页上还在账号列表里的、移出或删除以后补标记的，记录的编号用的是账号的（hostCemeteryDoc）
                     if (!tweaks.riskBanned.remove(op.tomb)) tweaks.riskUnbannedTombs += op.tomb
                     return ManageResult.Done("已撤销封号记录 #" + op.tomb.take(8))
                 }

@@ -343,7 +343,7 @@ private struct CemeteryTombsSection: View {
     }
 }
 
-/// 不在用了的一个账号：叫什么、用了多久、为什么；右边是花了多少
+/// 不在用了的一个账号：叫什么、用了多久、为什么；右边是花了多少，能撤销、补标记的有按钮
 private struct CemeteryGoneRow: View {
     @Environment(AppModel.self) private var model
     let item: StateCemetery.TombItem
@@ -395,17 +395,21 @@ private struct CemeteryGoneRow: View {
             Spacer(minLength: 8)
             CemeteryAmount(usd: item.usd, requests: item.requests)
             if let id = item.tombstoneID {
-                Button("撤销封号标记") {
-                    model.unbanRiskTarget(tool: .claude, target: id, label: item.name)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(model.riskBusy)
+                action("撤销封号标记") { model.unbanRiskTarget(tool: .claude, target: id, label: item.name) }
+            } else if item.markable {
+                action("标记为已封号…") { model.markGoneBanned(item) }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .accessibilityElement(children: .contain)
+    }
+
+    private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
+        Button(title, action: run)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(model.riskBusy)
     }
 }
 

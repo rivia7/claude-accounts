@@ -1412,6 +1412,20 @@ class LaunchManageTest {
             assertEquals("2 个在用 · 1 个已封号" to "另有 2 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
             assertEquals("没有" to "被封前用了 25 天", Texts.cemeteryEarly(cm()))
             assertEquals(listOf("100%", "100%", "100%", "50%"), Texts.cemeteryRates(cm()).map { it.second })
+
+            // 已移出账号列表的补标记为已封号：算进「已封号」，没有 30 天保护期，账号风控页、别的账号都不变；提示里说得出是哪个。撤销了回到原来那里
+            val left = cm().retired.first { it.name == "示例 Team-2" }
+            model.manage(ManageOp.RiskBan(left.id), p)
+            val said = done("补标记为已封号")
+            assertTrue(said, said.contains("已把「示例 Team-2」标记为封号，封号时间按最后一次使用（") && said.endsWith("）算。只算进「Claude 墓碑」的统计，不影响其他账号"))
+            assertEquals("2 个在用 · 2 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
+            val marked = cm().tombs.first { it.name == left.name }
+            assertEquals(listOf(left.id, left.id, "在「studio-mac」上标记", false), listOf(marked.id, marked.tombstoneID, marked.reason, marked.protected))
+            assertEquals(left.endEpoch!!, marked.endEpoch!!, 120.0)
+            assertEquals(0, model.state.value.status(p)?.risk?.activeTombstones)
+            model.manage(ManageOp.RiskUnbanTomb("claude", left.id), p)
+            done("撤销补的标记")
+            assertEquals("2 个在用 · 1 个已封号" to "另有 2 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
             assertEquals(
                 "「" + p.name + "」上的 Claude 账号都没有高风险。",
                 Texts.riskPageSubtitle(model.state.value.status(p)!!, p.name),

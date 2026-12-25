@@ -1,6 +1,7 @@
 //! 账号风控与多账号关联检测模块（`cca [codex|agy] risk` 及启动前 `risk-preflight` 等辅助子命令）：
 //! - `risk`：终端查看单账号风险评分、同工具多账号关联图谱、封号墓碑与豁免（支持 `--all`、`--json`），
-//!   以及子命令 `set`（哪种工具查、开关、阈值）、`unmute`（清除仓库豁免）、`banned`（立 30 天脱敏封号墓碑）、`unban`（撤销封号墓碑或消除疑似封禁）；
+//!   以及子命令 `set`（哪种工具查、开关、阈值）、`unmute`（清除仓库豁免）、`banned`（立 30 天脱敏封号墓碑；不在账号表里了的 Claude 账号只补进
+//!   Claude 墓碑的统计）、`unban`（撤销封号墓碑或消除疑似封禁）；
 //! - `risk-preflight`：启动前评估 4 类高危硬冲突 + 烧毁出口强拦 + 死号仓库隔离期，输出 bash `eval` 用的 `RK_*` 变量；
 //! - `risk-view-fetch`：启动前与 `coffee_check` 并行查询 Team 服务器实时在线状态（上限 3 秒）；
 //! - `risk-mute`：记下「照样启动，这个项目以后不再问」的仓库（只存摘要）；
@@ -20,15 +21,15 @@ use super::table::account_named;
 use super::{arity, event, fail_event, Cmd};
 use crate::core::base::{sh, sh_array, RO};
 use crate::core::ctx::ctx;
-use crate::core::model::{is_api, label_of, name_of, table_load};
+use crate::core::model::{acct_id, is_api, label_of, name_of, parse_key, table_load};
 use crate::core::tool::{t, tools, Kind, Tool, Using};
 use crate::dict;
 use crate::py::fs::{load_quiet, save_json};
 use crate::py::json;
-use crate::py::obj::{List, V};
+use crate::py::obj::{Dict, List, V};
 use crate::py::path;
-use crate::py::time::time;
-use crate::py::{die, exit, Fail, R};
+use crate::py::time::{strftime_local, time};
+use crate::py::{die, exit, text, Fail, R};
 use crate::{err, out};
 
 pub const CMDS: &[Cmd] = &[
@@ -116,11 +117,15 @@ fn cmd_risk_unmute(args: &[String]) -> R<()> {
 }
 
 fn cmd_risk_banned(args: &[String]) -> R<()> {
-    if args.len() != 1 {
+    // 空的也不行（脚本里的变量没有值）：当作开头几个字去对，会对上唯一的那个账号
+    if args.len() != 1 || args[0].is_empty() {
         fail_event("bad_args", "用法：cca [codex|agy] risk banned <账号>");
         return die("用法：cca [codex|agy] risk banned <账号>");
     }
     let (c, table, _) = ctx()?;
+    if let Some(left) = left_account(&c, &table, &args[0])? {
+        return mark_left(&c, &left);
+    }
     let key = match account_named(&table, &args[0]) {
         Ok(k) => k,
         Err(e) => {
@@ -162,14 +167,57 @@ fn cmd_risk_banned(args: &[String]) -> R<()> {
     Ok(())
 }
 
+/// 写的是不是一个不在账号表里了的 Claude 账号（移出、删除了的；写全邮箱、原来的别名、账号目录名）：账号表里有完全对得上的、写的是编号的，
+/// 说的是账号表里的；几个都叫过这个名字的说不准，停下来让人写邮箱。这样的账号只在 Claude 墓碑的统计里用得着，ChatGPT、Gemini 的没有那一页，不找
+fn left_account(c: &Dict, table: &Dict, who: &str) -> R<Option<cemetery::Left>> {
+    let q = who.to_lowercase();
+    let same = |k: &str| {
+        let (alias, email) = parse_key(k);
+        [k, &alias, &email].iter().any(|x| x.to_lowercase() == q) || acct_id(k, t()) == who
+    };
+    if t().kind != Kind::Claude || q.is_empty() || text::isdigit(who) || table.keys().iter().any(|k| same(k)) {
+        return Ok(None);
+    }
+    let mut found = cemetery::left_named(c, t(), who)?;
+    if found.len() > 1 {
+        let all = found.iter().map(|x| x.email.as_str()).collect::<Vec<_>>().join("、");
+        let msg = format!("几个移出或删除了的账号都叫过「{who}」，写邮箱：{all}");
+        fail_event("no_account", &msg);
+        return die(msg);
+    }
+    Ok(found.pop())
+}
+
+/// 给不在账号表里了的账号补标记：只算进 Claude 墓碑的统计
+fn mark_left(c: &Dict, left: &cemetery::Left) -> R<()> {
+    let done = |msg: String| {
+        event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_banned", "message" => &msg });
+        out!("{msg}");
+        Ok(())
+    };
+    let name = left.name();
+    if cemetery::is_banned(t(), &left.email) {
+        return done(format!("「{name}」已经标记过封号了"));
+    }
+    let past = cemetery::past_of(c, t(), &left.email, time())?;
+    store::mark_left_banned(t(), &left.key(), left.team.as_deref(), &past)?;
+    let when = match past.get("last_at").and_then(|v| v.as_num()) {
+        Some(at) => format!("封号时间按最后一次使用（{}）算", strftime_local("%Y-%m-%d", at)),
+        None => "它没有使用记录，算不出用了多久".to_string(),
+    };
+    done(format!("已把「{name}」标记为封号，{when}。只算进「Claude 墓碑」的统计，不影响其他账号"))
+}
+
 fn cmd_risk_unban(args: &[String]) -> R<()> {
-    if args.len() != 1 {
+    // 空的对得上每一个记录编号的开头，会把封号记录都撤销掉
+    if args.len() != 1 || args[0].is_empty() {
         fail_event("bad_args", "用法：cca [codex|agy] risk unban <账号或记录编号>");
         return die("用法：cca [codex|agy] risk unban <账号或记录编号>");
     }
-    let _ = ctx()?;
-    let hit = store::unban_account_or_tomb(t(), &args[0])?;
-    let name = store::account_key(t(), &args[0]).map(|k| name_of(&k));
+    let (c, table, _) = ctx()?;
+    let left = left_account(&c, &table, &args[0])?;
+    let hit = store::unban_account_or_tomb(t(), &args[0], left.as_ref().map(|x| x.email.as_str()))?;
+    let name = left.map(|x| x.name().to_string()).or_else(|| store::account_key(t(), &args[0]).map(|k| name_of(&k)));
     if !hit {
         let msg = match name {
             Some(n) => format!("「{n}」没有封号记录，也没有标成疑似封号"),

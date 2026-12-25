@@ -102,7 +102,7 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
     banConfirm?.let { a ->
         if (peer != null) {
             BanConfirmDialog(
-                account = a,
+                text = Texts.riskBanAsk(a.tool, a.name),
                 onConfirm = {
                     banConfirm = null
                     model.manage(ManageOp.RiskBan(a.id), peer)
@@ -515,7 +515,7 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
 
     if (confirmingBan) {
         BanConfirmDialog(
-            account = account,
+            text = Texts.riskBanAsk(account.tool, account.name),
             onConfirm = {
                 confirmingBan = false
                 model.manage(ManageOp.RiskBan(account.id), peer)
@@ -525,12 +525,13 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
     }
 }
 
+/** 标记为已封号之前问的（「账号风控」页、账号页、「Claude 墓碑」页都用它） */
 @Composable
-private fun BanConfirmDialog(account: AccountStatus, onConfirm: () -> Unit, onCancel: () -> Unit) {
+fun BanConfirmDialog(text: String, onConfirm: () -> Unit, onCancel: () -> Unit) {
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("标记为已封号") },
-        text = { Text(Texts.riskBanAsk(account.tool, account.name)) },
+        text = { Text(text) },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text("标记为已封号", color = palette.red) }
         },

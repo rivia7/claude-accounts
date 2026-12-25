@@ -1021,7 +1021,7 @@ final class AppModel {
         if yes { manage(ask.op, on: ask.peer) }
     }
 
-    /// 提示里说的账号名字（改别名、恢复默认别名、重置额度、查一个账号的用量）：手机上看到的那个
+    /// 提示里说的账号名字（改别名、恢复默认别名、重置额度、查一个账号的用量）：手机上看到的那个；补标记为已封号的在「Claude 墓碑」页上
     private func manageAccountName(_ op: ManageOp, on p: Peer) -> String? {
         let id: String?
         switch op {
@@ -1035,7 +1035,8 @@ final class AppModel {
              .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute,
              .riskWatch, .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
         }
-        return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
+        guard let id, let st = status(p) else { return nil }
+        return (st.accounts.first { $0.id == id }?.name ?? st.cemetery?.retired.first { $0.id == id }?.name).flatMap { Texts.nonEmpty($0) }
     }
 
     /// 代理中转的几样做完了：测出来的延迟记下（「代理中转」那一块照着写）；换了中转、优选 IP 的，以前测的不算数了

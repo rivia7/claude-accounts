@@ -93,7 +93,7 @@ public struct HostCemetery: Equatable, Sendable {
         public let under48h: Bool
         public let cents: Int
         public let requests: Int
-        /// 封号还不到 30 天：它用过的出口，别的账号还不能用
+        /// 封号还不到 30 天：它用过的出口，别的账号还不能用（移出、删除以后才标记的不算）
         public let protected: Bool
 
         public init(id: String, tombstoneID: String? = nil, status: String = "removed", reason: String = "", name: String,

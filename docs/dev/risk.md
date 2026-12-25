@@ -65,7 +65,7 @@
 ## 30 天封号墓碑与一阶污染传导
 - **自动疑似捕获（仅限结构化错误）**：会话退出或查用量失败时，`ban.rs` 只检查结构化错误事件与鉴权错误字段（如 `OAuthAccountOnHoldError`、`account_suspended`、`account_deactivated`、`ACCOUNT_DISABLED`），**绝不扫描用户的提示词或模型的普通对话正文**；命中后记为 `suspect`（疑似封禁），提示用户核实。
 - **手动确认与撤销**：
-  - `cca [codex|agy] risk banned <账号>`（或界面上的「标记为已封号…」「确认被封…」）立下 30 天脱敏封号墓碑：只记工具、账号摘要、脱敏提示名、曾用节点与出口 IP 摘要、近期活跃仓库摘要、封号时刻的关联边快照及时间戳，在哪台设备上标记的（`by`，短主机名；4.1.21 及以前写的都是「本机」，`store.rs` 的 `marked_by` 认得），和它用了多久、花了多少、什么套餐（`PAST_KEYS`，「Claude 墓碑」要的）；即使随后 `cca rm` 删除死号，墓碑仍在本地与 Team 密文槽保留满 30 天，本地一共留一年：过了 30 天只给「Claude 墓碑」统计，不再防连坐；
+  - `cca [codex|agy] risk banned <账号>`（或界面上的「标记为已封号…」「确认被封…」）立下 30 天脱敏封号墓碑：只记工具、账号摘要、脱敏提示名、曾用节点与出口 IP 摘要、近期活跃仓库摘要、封号时刻的关联边快照及时间戳，在哪台设备上标记的（`by`，短主机名；4.1.21 及以前写的都是「本机」，`store.rs` 的 `marked_by` 认得），和它用了多久、花了多少、什么套餐（`PAST_KEYS`，「Claude 墓碑」要的）；已移出或删除的 Claude 账号也能补标记，那种记录不防连坐（「Claude 墓碑」）；即使随后 `cca rm` 删除死号，墓碑仍在本地与 Team 密文槽保留满 30 天，本地一共留一年：过了 30 天只给「Claude 墓碑」统计，不再防连坐；
   - `cca [codex|agy] risk unban <账号|记录编号>`（或界面上的「撤销封号标记」「误报」）可随时解除封号墓碑或清除疑似标记（Team 侧按 `max(banned_at, unbanned_at)` LWW 合并）。
 
 ## Team 端到端加密双通道同步
@@ -73,7 +73,7 @@
 1. **实时在线信标（Channel 1）**：`presence_scan` 在 `/v1/report` 的 `units[aid].beacon` 附带 256 字节空格补齐密文（标签 `cca-risk-beacon-v1`，认证含 `aid` 与设备指纹 `fp`），内含当前出口国家、时区、节点与 `ip_th` / `net_th` / `repo_th`；`/v1/view` 原样带回，供启动前秒级判断跨设备同时活跃与跨国跳变。
 2. **14 天轨迹与 30 天墓碑（Channel 2）**：复用 `/v1/ledger`（无需新增服务端路由），标签 `cca-risk-v1`（zlib 压缩 + 4 字节大端长度 + 1024 字节零填充）：
    - 每账号槽位：`presence_aid(salt, "cca-risk-v1:<tool>", email)`，同步该设备近 14 天的出口与仓库活跃轨迹；
-   - Team 共享墓碑槽位：`presence_aid(salt, "cca-risk-tomb-v1", "")`，同步 30 天以内标记的封号墓碑（不带疑似封禁时看到的原因）和 30 天以内撤销的，这台设备上的都传给每个 Team；`PAST_KEYS` 那几样（用了多久、花了多少、什么套餐）只传给给它的那个 Team（记录的 `team`，只在本机）；过了 30 天的不再传，别的设备以前收到的自己接着留（`sync.rs` 的 `keep_aged`，撤销了的不留）。
+   - Team 共享墓碑槽位：`presence_aid(salt, "cca-risk-tomb-v1", "")`，同步 30 天以内标记的封号墓碑（不带疑似封禁时看到的原因）和 30 天以内撤销的，这台设备上的都传给每个 Team；`PAST_KEYS` 那几样（用了多久、花了多少、什么套餐）只传给给它的那个 Team（记录的 `team`，只在本机）；补标记的（`late`）整条都只传给那个 Team，放在另一个列表 `late` 里（4.1.21 及以前的 cca 不读它，不会拿它拦人）；过了 30 天的不再传，别的设备以前收到的自己接着留（`sync.rs` 的 `keep_aged`，撤销了的不留）。
 
 ## 启动前 6 级交互拦截
 下面的 1～5 级只查开着检测的工具（默认只有 Claude），0 级三种工具都查。
@@ -103,13 +103,19 @@
   - 已移出或删除：cca 管过、不在账号表里了、没有墓碑的（名单是折合金额的 `managed`，cost.md「不在账号表里的账号」）。单独列出来，不算封号：不知道它们后来怎么样了。
 - **用了多久**：从第一次用它算起，是有请求的头一个小时（各台设备的合起来：`CostView::spent`。小时数据只留 14 周，头尾两个小时另记在 `cost/local.json` 的 `used` 里，cost.md「cca 管过的账号」），没有用量记录的看账号目录里 `sessions.jsonl` 的头尾。在用的算到现在；移出、删除的算到最后一次用它；封了的算到标记以前最后一次还能用的时候（最后一次请求、最后一次查到用量）：什么时候封的没有准信，标记往往晚几天。没有使用记录的写「没有使用记录」，存活率、「48 小时内被封」和用了多久都不算它（界面上说清楚另有几个不算在内），不当成 0。
 - **存活率**（48 小时、7 天、14 天、30 天）用乘积极限法（Kaplan–Meier）估：没封的只算到它用过的那么久（右删失）。没有一个账号用到过那么久、又没有全部被封时说不准，是 null，界面上写「—」，不写成 100%。
-- **墓碑里记着的那几样**（`PAST_KEYS`：从什么时候用到什么时候、金额、请求数、套餐；`past_of` 在标记的时候算好）：账号删掉、用量过期以后还说得出，那个 Team 里没有这个账号的设备也说得出。4.1.21 及以前标记的没有它们：现在还有用量的照现在的算。没标记过就移出或删除了的账号，现在没办法再标记（`cca risk banned` 只认账号表里的）。
+- **墓碑里记着的那几样**（`PAST_KEYS`：从什么时候用到什么时候、金额、请求数、套餐；`past_of` 在标记的时候算好）：账号删掉、用量过期以后还说得出，那个 Team 里没有这个账号的设备也说得出。4.1.21 及以前标记的没有它们：现在还有用量的照现在的算。
+- **移出或删除以后补标记**（`cca risk banned <邮箱>`、那一行的「标记为已封号…」、手机的 `risk_ban`；`store.rs` 的 `mark_left_banned`）：
+  - 只给这一页统计，不防连坐：记录里有 `late`，`all_active_tombstones` 不给它，所以不拦启动、不加风险分、不在「账号风控」的封号记录里，也没有「30 天保护期内」。什么时候封的没有准信，它以前用过的出口、项目现在多半是别的账号在用，拦下来会误伤；
+  - 记录里没有节点、出口、项目、关联账号，编号另算（和正式标记的不会撞上）；`banned_at` 是补标记的时间，用了多久照旧算到最后一次用它。没有使用记录的也能标记，说清楚算不出用了多久；
+  - 写哪个：账号表里完全对得上的（别名、邮箱、键、账号目录名）、写的是编号的，说的是账号表里的；然后才找不在账号表里的（`cemetery.rs` 的 `left_named`：邮箱、账号目录名、移出以前的别名，不分大小写，要写全），几个都叫这个名字的停下来让人写邮箱；
+  - 只有 Claude 能这样（ChatGPT、Gemini 没有这一页，parity.md）。`cca risk unban` 一样的写法；以后又加回账号表、正式标记了，补的那条自己撤销。
+- 不在账号表里的账号是哪个 Team 给的：移出的看 `parked` 记着的；删掉的看它现在还在哪个 Team 的配置里（`policy_sources`：只在这台设备上删掉的），都没有就不知道——账号删掉以后 cca 只记得它的邮箱，不记得别名。
 - 别的设备标记的在这里撤不掉（`tombstone_id` 是 null，界面上不给「撤销封号标记」），要到标记它的那台设备上撤。
 - **不拖慢 `_gui state`**：用量借 `CostView` 这一次已经读好的，不在账号表里的账号的套餐只从 `.claude.json` 里挑出 `oauthAccount` 那一段看（`oauth_peek`），会话记录只读头尾；不写文件，不碰项目目录。
 
 ## 命令与测试
-- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk cemetery [--json]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`。
+- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk cemetery [--json]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`（Claude 的另认不在账号表里了的，「Claude 墓碑」）。
 - 测试：
   - 辅助程序单元测试：`cd cli && cargo test --locked -p cca-core --bins risk`
-  - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`（「Claude 墓碑」是 `claude_cemetery_cli_app_and_phone`，经 Team 传的在 `team_dual_channel_e2e_sync_and_cross_device` 里）
+  - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`（「Claude 墓碑」是 `claude_cemetery_cli_app_and_phone`，补标记是 `late_marks_count_but_never_block`；经 Team 传的在 `team_dual_channel_e2e_sync_and_cross_device` 里，手机上标记的在 `remote_launch_and_manage_risk_flow` 里）
   - 四端协议与界面测试：`bash macos/test.sh`、`bash ios/test.sh --build`、`bash android/box.sh build`

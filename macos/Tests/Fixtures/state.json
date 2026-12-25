@@ -11569,13 +11569,11 @@
         "tombstone_id": null,
         "status": "removed",
         "reason": "Team「书房组」给的，已从账号列表删除",
-        "name": "书房-1",
+        "name": "judy@example.com",
         "email": "judy@example.com",
         "plan": "",
         "plan_tier": "",
-        "nodes": [
-          "US-B"
-        ],
+        "nodes": [],
         "born_epoch": 1792400400,
         "end_epoch": 1793264400,
         "lifespan_secs": 864000,

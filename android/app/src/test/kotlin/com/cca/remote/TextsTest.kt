@@ -23,6 +23,7 @@ import com.cca.remote.ui.cemeteryActive
 import com.cca.remote.ui.cemeteryCost
 import com.cca.remote.ui.cemeteryEarly
 import com.cca.remote.ui.cemeteryGone
+import com.cca.remote.ui.cemeteryMarkAsk
 import com.cca.remote.ui.cemeteryPct
 import com.cca.remote.ui.cemeteryRest
 import com.cca.remote.ui.droppedNote
@@ -339,6 +340,14 @@ class TextsTest {
         assertEquals("没有使用记录", Texts.cemeteryGone(unknown.copy(status = "removed", endEpoch = null), now))
         val short = item.copy(status = "removed", bornEpoch = at("2026-11-06T10:00:00Z"), lifespanSecs = 7200, node = "", reason = "已从账号列表删除")
         assertEquals("用了 2 小时 · 11 月 6 日 · 已从账号列表删除", Texts.cemeteryGone(short, now))
+        assertEquals(
+            "确认 Claude 账号「主力二号」已经被封了吗？封号时间按最后一次使用（11 月 6 日）算。只算进这一页的统计，不影响其他账号。",
+            Texts.cemeteryMarkAsk(short, now),
+        )
+        assertEquals(
+            "确认 Claude 账号「主力二号」已经被封了吗？它没有使用记录，算不出用了多久。只算进这一页的统计，不影响其他账号。",
+            Texts.cemeteryMarkAsk(unknown.copy(status = "removed", endEpoch = null), now),
+        )
 
         val use = HostCemetery.ActiveAccount(id = "11".repeat(8), name = "工作", bornEpoch = at("2026-10-20T10:00:00Z"))
         assertEquals("已用 18 天 2 小时 · 从 10 月 20 日开始", Texts.cemeteryActive(use, now))

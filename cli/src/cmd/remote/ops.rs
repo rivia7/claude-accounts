@@ -4,7 +4,8 @@
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
-//! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱
+//! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱。
+//!   标记为已封号另认「Claude 墓碑」页上已移出或删除了的（`status.rs` 的 `tomb_tag`）
 //! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`；换账号浏览器的配置：`browser_config`；用一份备份换掉账号浏览器现在的资料：
 //!   `browser_restore`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号；恢复浏览器的资料是账号和那一份备份）由启动器自己算，手机说不了别的账号、别的同意项。
@@ -22,17 +23,18 @@ use super::link::Allowed;
 use super::local::{self, Decoder};
 use super::peers;
 use super::relay::Tunnel;
-use super::status::team_tag;
+use super::status::{left_seen, team_tag, tomb_tag};
 use super::template::{self, tool_named, Pick};
 use crate::cmd::arity;
 use crate::cmd::hub::HubKind;
 use crate::cmd::presence::flock;
+use crate::cmd::risk::cemetery;
 use crate::core::base::SELF_PATH;
-use crate::core::model::{acct_id, is_api, parse_key};
+use crate::core::model::{acct_id, cfg_load, is_api, parse_key};
 use crate::core::policy::{alias_candidates, alias_choices, AliasFrom};
 use crate::core::relay::{self, ip_list, Place, IPS_MAX};
 use crate::core::team::forget_grants;
-use crate::core::tool::{tools, Tool};
+use crate::core::tool::{claude, tools, Tool};
 use crate::dict;
 use crate::py::fs;
 use crate::py::json;
@@ -559,6 +561,13 @@ fn find(hub: HubKind, p: &[u8], a: &str) -> Option<Pick> {
     visible(hub, None).into_iter().find(|x| x.tag(p) == a)
 }
 
+/// 手机的「Claude 墓碑」页上已移出或删除了的一个账号（a 是它在那一页上的编号：status.rs 的 tomb_tag）的邮箱；只认这个配对看得到的
+fn left(hub: HubKind, p: &[u8], a: &str) -> Option<String> {
+    let all = cemetery::left_accounts(&cfg_load().ok()?, claude()).ok()?;
+    let home = super::relay::home_hub() == Some(hub);
+    all.into_iter().find(|x| left_seen(x.team.as_deref(), hub, home) && tomb_tag(p, &x.id) == a).map(|x| x.email)
+}
+
 /// 这个工具的账号表里哪些是第三方 API 账号（没有订阅用量可查、额度可重置）
 fn api_keys(tool: &Tool) -> Vec<String> {
     let Some(table) = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()) else { return Vec::new() };
@@ -812,13 +821,12 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
                 (vec![cca("claude", &args)], None)
             }
         },
-        Op::RiskBan { account } => {
-            let x = one(account)?;
-            if api_keys(x.tool).contains(&x.key) {
-                return Err("unsupported");
-            }
-            (vec![cca(x.tool.name, &["risk", "banned", &x.key])], None)
-        }
+        Op::RiskBan { account } => match find(hub, p, account) {
+            Some(x) if api_keys(x.tool).contains(&x.key) => return Err("unsupported"),
+            Some(x) => (vec![cca(x.tool.name, &["risk", "banned", &x.key])], None),
+            // 「Claude 墓碑」页上已移出或删除的
+            None => (vec![cca("claude", &["risk", "banned", &left(hub, p, account).ok_or("no_account")?])], None),
+        },
         Op::RiskUnban { account, tool, tomb } => {
             if let Some(a) = account {
                 let x = one(a)?;
@@ -1185,7 +1193,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         }
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
         // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）；浏览器的资料：备份好了多大、换成了哪一份；
-        // 代理中转：换成了哪个、测出来的延迟；并行评审：请了谁、对话发给谁
+        // 代理中转：换成了哪个、测出来的延迟；并行评审：请了谁、对话发给谁；账号风控：以后怎么检查、标记以后会怎样（不在账号列表里了的只进统计）
         if let (
             Op::CostLine(_)
             | Op::Inline(_)
@@ -1202,7 +1210,11 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::BrowserSync { .. }
             | Op::BrowserBackupAll
             | Op::BrowserSyncNow { .. }
-            | Op::Relay { .. },
+            | Op::Relay { .. }
+            | Op::RiskSet { .. }
+            | Op::RiskUnmute { .. }
+            | Op::RiskBan { .. }
+            | Op::RiskUnban { .. },
             Some(msg),
         ) = (op, &said.done)
         {

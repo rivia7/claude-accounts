@@ -390,13 +390,18 @@ final class DemoBackend: Backend {
             tweaks.riskUnmuted.insert(peer.pid)
             return .done(text: "已恢复 1 个项目的换账号提醒")
         case .riskBan(let a):
+            // 「Claude 墓碑」页上已移出或删除的：只算进那一页的统计（hostCemeteryDoc）
+            if let gone = tweaks.riskGone(a, now: Date().timeIntervalSince1970) {
+                tweaks.riskBanned.insert(a)
+                return .done(text: "已把「\(gone.name)」标记为封号，封号时间按最后一次使用（\(gone.day)）算。只算进「Claude 墓碑」的统计，不影响其他账号")
+            }
             tweaks.riskBanned.insert(a)
             return .done(text: "已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分")
         case .riskUnbanAccount(let a):
             tweaks.riskBanned.remove(a)
             return .done(text: "已撤销封号标记")
         case .riskUnbanTomb(_, let tb):
-            // 「Claude 墓碑」页上还在账号列表里的，记录的编号用的是账号的（hostCemeteryDoc）
+            // 「Claude 墓碑」页上还在账号列表里的、移出或删除以后补标记的，记录的编号用的是账号的（hostCemeteryDoc）
             if tweaks.riskBanned.remove(tb) == nil { tweaks.riskUnbannedTombs.insert(tb) }
             return .done(text: "已撤销封号记录 #\(String(tb.prefix(8)))")
         }
@@ -1473,8 +1478,18 @@ struct DemoTweaks {
         ]
     }
 
+    /// 演示里已移出或删除的一个账号：叫什么、最后一次用它是哪一天（补标记为已封号时说的）；不是的（还在账号列表里、已经标记过）是 nil
+    func riskGone(_ id: String, now: Double) -> (name: String, day: String)? {
+        let gone = hostCemeteryDoc(accounts: [], now: now)["retired"] as? [[String: Any]] ?? []
+        guard let x = gone.first(where: { $0["id"] as? String == id }), let name = x["name"] as? String, let end = x["end"] as? Double else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return (name, f.string(from: Date(timeIntervalSince1970: end)))
+    }
+
     /// 那台电脑的 Claude 墓碑（宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；另有两条
-    /// 封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的）和一个移出了账号列表的
+    /// 封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的）和一个移出了账号列表的。移出、删除的补标记了也在「已封号」里，没有 30 天保护期
     func hostCemeteryDoc(accounts: [[String: Any]], now: Double) -> [String: Any] {
         let day = 86400.0
         var rows: [(list: String, days: Double, doc: [String: Any])] = []
@@ -1490,6 +1505,16 @@ struct DemoTweaks {
             }
             rows.append((list, days, d.merging(more) { $1 }))
         }
+        // 已移出或删除的；补标记过的在「已封号」里
+        func gone(_ id: String, _ name: String, _ plan: (String, String), _ node: String, _ from: Double, _ days: Double, _ cents: Int, _ reqs: Int,
+                  _ status: String, _ reason: String) {
+            if riskBanned.contains(id) {
+                add("tombs", id, name, plan, node, from: from, days: days, cents, reqs,
+                    ["status": "banned", "tomb_id": id, "reason": "在「studio-mac」上标记"])
+            } else {
+                add("retired", id, name, plan, node, from: from, days: days, cents, reqs, ["status": status, "reason": reason])
+            }
+        }
         let ultra = ("Ultra", "premium"), pro = ("Pro", "standard")
         let mine: [(String, (String, String), String, Double, Int, Int)] = [
             (DemoAccounts.id(1), ultra, "US-B", 41, 138536, 6304), (DemoAccounts.id(3), pro, "US-A", 21, 15750, 412),
@@ -1504,13 +1529,14 @@ struct DemoTweaks {
             ("c0ffee1234567890", "旧测试号", 6.0, 1.0, 64280, 3120, "US-Burn", "官方返回 OAuthAccountOnHoldError（账号被冻结）"),
             ("2233445566778899", "老主力", 65.0, 25.0, 328030, 15820, "US-A", "在「studio-mac」上标记"),
         ] {
-            let undone = riskUnbannedTombs.contains(id)
-            add(undone ? "retired" : "tombs", id, name, ultra, undone ? "" : node, from: from, days: days, cents, reqs,
-                undone ? ["status": "removed", "reason": "已从账号列表删除"]
-                    : ["status": "banned", "tomb_id": id, "reason": reason].merging(from - days < 30 ? ["protected": true] : [:]) { $1 })
+            if riskUnbannedTombs.contains(id) {
+                gone(id, name, ultra, "", from, days, cents, reqs, "removed", "已从账号列表删除")
+            } else {
+                add("tombs", id, name, ultra, node, from: from, days: days, cents, reqs,
+                    ["status": "banned", "tomb_id": id, "reason": reason].merging(from - days < 30 ? ["protected": true] : [:]) { $1 })
+            }
         }
-        add("retired", "1122334455667788", "示例 Team-2", pro, "US-C", from: 14, days: 10, 1850, 94,
-            ["status": "parked", "reason": "Team「示例 Team」不再分配，已移出账号列表"])
+        gone("1122334455667788", "示例 Team-2", pro, "US-C", 14, 10, 1850, 94, "parked", "Team「示例 Team」不再分配，已移出账号列表")
 
         func list(_ k: String) -> [[String: Any]] {
             rows.filter { $0.list == k }.map(\.doc).sorted { ($0["end"] as? Double ?? 0) > ($1["end"] as? Double ?? 0) }

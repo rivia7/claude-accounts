@@ -5,12 +5,15 @@
 //!    - 旧版未升级 `team-server` 在 `parse_units` 中自动忽略 `units[aid].beacon`，升级后的服务器在 `/v1/view` 原样返回。
 //! 2. **14 天轨迹与 30 天封号墓碑通道（零服务端改动复用 `/v1/ledger`）**：
 //!    - 标签 `cca-risk-v1`，账号槽摘要 `presence_aid(salt, "cca-risk-v1:<tool>", email)`，墓碑共享槽摘要 `presence_aid(salt, "cca-risk-tomb-v1", "")`；
+//!    - 墓碑槽里 `tombstones` 是正式的封号记录，`late` 是账号移出或删除以后补的标记（只给 Claude 墓碑那一页统计）：另放一处，因为 4.1.21 及以前的
+//!      cca 不认 `late` 这个标记，放在一起的话会照正式的拦下还在用这个账号的设备；
 //!    - zlib 压缩 + 4 字节大端长度 + 1024 字节零填充，每台设备只写自己的槽位、读取其他成员设备的槽位并写入 `~/.cca/risk/team.<tid>.remote.json`。
 
 use super::digest::{ensure_risk_dir, ip_digests, risk_dir};
 use super::settings::RiskSettings;
 use super::store::{
-    account_team_hub, load_local, marked_by, slot_key, tomb_is_unbanned, CEMETERY_TTL, PAST_KEYS, TOMBSTONE_TTL, TRAJECTORY_TTL,
+    account_team_hub, is_late, load_local, marked_by, slot_key, tomb_is_unbanned, CEMETERY_TTL, PAST_KEYS, TOMBSTONE_TTL,
+    TRAJECTORY_TTL,
 };
 use crate::cmd::hub::{hubs, Hub};
 use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, is_num, team_keys};
@@ -304,40 +307,8 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     let put = Dict::new();
     let get = List::new();
 
-    // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并）：30 天以内标记的，和 30 天以内撤销的（以前收到它的设备还留着：keep_aged）
-    let cut_tomb = now - TOMBSTONE_TTL;
-    let my_tombs = List::new();
-    if let Some(tl) = local.list("tombstones") {
-        for item in tl.items() {
-            if let Some(tb) = item.as_dict() {
-                let since = |k: &str| tb.get(k).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_tomb);
-                if since("banned_at") || since("unbanned_at") {
-                    // 跨设备只发脱敏字段与 Team 盐摘要，不发本机盐摘要
-                    let wire_tb = dict! {
-                        "id" => tb.str("id").map(|s| s.to_string()).unwrap_or_default(),
-                        "tool" => tb.str("tool").map(|s| s.to_string()).unwrap_or_default(),
-                        "acct_th" => tb.str("acct_th").map(|s| s.to_string()).unwrap_or_default(),
-                        "hint" => tb.str("hint").map(|s| s.to_string()).unwrap_or_default(),
-                        "banned_at" => tb.get("banned_at").unwrap_or(V::Int(0)),
-                        "by" => marked_by(&tb, true),
-                        "ip_ths" => tb.list("ip_ths").unwrap_or_default(),
-                        "net_ths" => tb.list("net_ths").unwrap_or_default(),
-                        "nodes" => tb.list("nodes").unwrap_or_default(),
-                        "repo_ths" => tb.list("repo_ths").unwrap_or_default(),
-                    };
-                    // 用了多久、花了多少、什么套餐只传给给它的那个 Team（折合金额也是这样：cmd/hub.rs 的 route）
-                    let ours = tb.str("team").as_deref() == Some(hub.kind.team().as_str());
-                    for k in PAST_KEYS.iter().filter(|_| ours).chain(&["unbanned_at"]) {
-                        if let Some(v) = tb.get(k) {
-                            wire_tb.set(*k, v);
-                        }
-                    }
-                    my_tombs.push(wire_tb);
-                }
-            }
-        }
-    }
-    let tomb_doc = dict! { "v" => 1, "at" => now.trunc() as i64, "tombstones" => my_tombs };
+    // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并）
+    let tomb_doc = tomb_doc(local, &hub.kind.team(), now);
     put.set(tomb_aid.as_str(), seal_ledger_doc(&salt, &tomb_aid, &my_fp, &tomb_doc)?);
     get.push(V::from(tomb_aid.as_str()));
 
@@ -405,10 +376,8 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
                 let fp = rd.str("fp").map(|s| s.to_string()).unwrap_or_default();
                 if let Some(blob) = rd.get("blob") {
                     if let Some(dec) = open_ledger_doc(&salt, &tomb_aid, &fp, &blob) {
-                        if let Some(tl) = dec.list("tombstones") {
-                            for tb in tl.items() {
-                                remote_tombs.push(tb);
-                            }
+                        for tb in tombs_in(&dec) {
+                            remote_tombs.push(tb);
                         }
                     }
                 }
@@ -458,6 +427,57 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     Ok(changed)
 }
 
+/// 给一个 Team（team 是它的编号）的墓碑槽的明文：30 天以内标记的，和 30 天以内撤销的（以前收到它的设备还留着：keep_aged）。只有脱敏字段
+/// 和 Team 盐摘要，没有本机盐摘要。补标记的（is_late）另放在 `late` 里，只给给它的那个 Team（为什么见文件开头）
+fn tomb_doc(local: &Dict, team: &str, now: f64) -> Dict {
+    let (tombs, late) = (List::new(), List::new());
+    for tb in local.list("tombstones").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        let since = |k: &str| tb.get(k).and_then(|t| t.as_num()).is_some_and(|t| t >= now - TOMBSTONE_TTL);
+        let ours = tb.str("team").as_deref() == Some(team);
+        if !(since("banned_at") || since("unbanned_at")) || (is_late(&tb) && !ours) {
+            continue;
+        }
+        let text = |k: &str| tb.str(k).map(|s| s.to_string()).unwrap_or_default();
+        let wire = dict! {
+            "id" => text("id"),
+            "tool" => text("tool"),
+            "acct_th" => text("acct_th"),
+            "hint" => text("hint"),
+            "banned_at" => tb.get("banned_at").unwrap_or(V::Int(0)),
+            "by" => marked_by(&tb, true),
+        };
+        // 用了多久、花了多少、什么套餐只传给给它的那个 Team（折合金额也是这样：cmd/hub.rs 的 route）
+        for k in PAST_KEYS.iter().filter(|_| ours).chain(&["unbanned_at"]) {
+            if let Some(v) = tb.get(k) {
+                wire.set(*k, v);
+            }
+        }
+        if is_late(&tb) {
+            late.push(wire);
+            continue;
+        }
+        for k in ["ip_ths", "net_ths", "nodes", "repo_ths"] {
+            wire.set(k, tb.list(k).unwrap_or_default());
+        }
+        tombs.push(wire);
+    }
+    let doc = dict! { "v" => 1, "at" => now.trunc() as i64, "tombstones" => tombs };
+    if !late.is_empty() {
+        doc.set("late", late);
+    }
+    doc
+}
+
+/// 别的设备的墓碑槽里的封号记录。补标记的和正式的存在一起，记着 late
+fn tombs_in(doc: &Dict) -> Vec<V> {
+    let list = |k: &str| doc.list(k).map(|l| l.items()).unwrap_or_default();
+    let late = list("late");
+    for tb in late.iter().filter_map(V::as_dict) {
+        tb.set("late", true);
+    }
+    [list("tombstones"), late].concat()
+}
+
 /// 过了 TOMBSTONE_TTL 的封号记录别的设备不再传：以前收到的（prev）接着留到 CEMETERY_TTL，各台设备上的 Claude 墓碑才一样（只给那一页统计，
 /// 不再拦：store.rs 的 all_active_tombstones 只看 30 天以内的）。撤销了的不留；这一次又传来的（撤销的）照传来的
 fn keep_aged(fresh: &List, prev: Option<List>, now: f64) {
@@ -495,6 +515,46 @@ mod tests {
         keep_aged(&fresh, Some(prev), now);
         assert_eq!(ids(&fresh), ["aa", "cc"]);
         assert!(tomb_is_unbanned(&fresh.items()[0].as_dict().unwrap()));
+    }
+
+    #[test]
+    fn late_marks_travel_apart() {
+        let now = 1_800_000_000.0;
+        let day = 86400.0;
+        let tb = |id: &str, team: &str, days: f64, more: &Dict| {
+            let d = dict! {
+                "id" => id, "tool" => "claude", "acct_h" => "0011", "acct_th" => "2233", "hint" => "老号", "by" => "mini", "team" => team,
+                "banned_at" => now - days * day, "requests" => 7,
+            };
+            d.update(more);
+            V::Dict(d)
+        };
+        let late = dict! { "late" => true };
+        let undone = dict! { "late" => true, "unbanned_at" => now - day };
+        let local = dict! { "tombstones" => vec![
+            tb("aa", "t1", 1.0, &dict! { "nodes" => vec![V::from("US-A")] }),
+            tb("bb", "t1", 2.0, &late),
+            tb("cc", "t2", 2.0, &late),
+            tb("dd", "", 2.0, &late),
+            tb("ee", "t1", 31.0, &late),
+            tb("ff", "t1", 40.0, &undone),
+        ] };
+        let doc = tomb_doc(&local, "t1", now);
+        let ids = |v: &[V]| -> Vec<String> { v.iter().map(|x| x.as_dict().unwrap().str("id").unwrap().to_string()).collect() };
+        let list = |k: &str| doc.list(k).unwrap().items();
+        // 补标记的不和正式的放在一起（旧的 cca 只看 tombstones，会照正式的拦），也只给给它的那个 Team
+        assert_eq!((ids(&list("tombstones")), ids(&list("late"))), (vec!["aa".to_string()], vec!["bb".into(), "ff".into()]));
+        let one = list("late")[0].as_dict().unwrap();
+        assert_eq!((one.str("acct_th").as_deref(), one.get("requests").and_then(|v| v.as_int())), (Some("2233"), Some(7)));
+        for no in ["acct_h", "team", "nodes", "late"] {
+            assert!(one.get(no).is_none(), "{no}");
+        }
+        assert!(tomb_doc(&local, "t9", now).list("late").is_none(), "没有的不写");
+        // 收到的一头：放在一起，记着是补标记的
+        let got = tombs_in(&doc);
+        assert_eq!(ids(&got), ["aa", "bb", "ff"]);
+        let flags: Vec<bool> = got.iter().map(|x| is_late(&x.as_dict().unwrap())).collect();
+        assert_eq!(flags, [false, true, true]);
     }
 
     #[test]

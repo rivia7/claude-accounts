@@ -620,8 +620,11 @@ val Texts.cemeteryEmptyText: String get() = "加上 Claude 账号以后，这里
 val Texts.cemeteryRateNote: String
     get() = "存活率按用过的天数估算：在用的账号只算已经用过的天数，移出或删除的只算到最后一次用它的时候，没有使用记录的不算。折合金额最多算 14 周的。"
 val Texts.cemeteryNoBans: String get() = "还没有封号记录。账号被封了，在它的页面上点「标记为已封号…」，就会记到这里。"
-val Texts.cemeteryBannedNote: String get() = "封号 30 天内，cca 不让别的账号用它用过的出口。"
+val Texts.cemeteryBannedNote: String get() = "写着「30 天保护期内」的，cca 不让别的账号用它用过的出口。"
 val Texts.cemeteryRetiredNote: String get() = "不在账号列表里了，不算封号。"
+
+/** 能管理那台电脑时接在上面那句后面 */
+val Texts.cemeteryRetiredMark: String get() = "其中有被封了的，点「标记为已封号…」，就会算进来。"
 val Texts.cemeteryNoUse: String get() = "没有使用记录"
 
 /** 百分之几：`57.1%`、`100%`；说不准是 `—` */
@@ -676,6 +679,12 @@ fun Texts.cemeterySortLabel(order: HostCemetery.SortOrder): String =
 fun Texts.cemeteryActive(a: HostCemetery.ActiveAccount, now: Double): String {
     val born = a.bornEpoch ?: return cemeteryNoUse
     return "已用 ${span(now - born)} · 从 ${dayText(born, now)}开始"
+}
+
+/** 给已移出或删除的补标记之前问的：按哪天算、只算进统计 */
+fun Texts.cemeteryMarkAsk(t: HostCemetery.TombItem, now: Double): String {
+    val whenText = t.endEpoch?.let { "封号时间按最后一次使用（${dayText(it, now)}）算" } ?: "它没有使用记录，算不出用了多久"
+    return "确认 Claude 账号「${t.name}」已经被封了吗？$whenText。只算进这一页的统计，不影响其他账号。"
 }
 
 /** 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么” */

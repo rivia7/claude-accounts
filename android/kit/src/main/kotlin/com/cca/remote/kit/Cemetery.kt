@@ -103,7 +103,7 @@ data class HostCemetery(
         val under48h: Boolean = false,
         val cents: Int = 0,
         val requests: Int = 0,
-        /** 封号还不到 30 天：它用过的出口，别的账号还不能用 */
+        /** 封号还不到 30 天：它用过的出口，别的账号还不能用（移出、删除以后才标记的不算） */
         val protected: Boolean = false,
     ) {
         companion object {

@@ -86,7 +86,7 @@ fun CemeteryPage(model: AppModel, state: AppState, pid: String, tab: AppTab, bac
         if (cm.retired.isNotEmpty()) {
             pageItem("retired", top = 20.dp) {
                 CemeterySection("已移出或删除（${cm.retiredAccounts}）") {
-                    CemeteryNote(Texts.cemeteryRetiredNote)
+                    CemeteryNote(Texts.cemeteryRetiredNote + if (state.manageable(peer)) Texts.cemeteryRetiredMark else "")
                     CemeteryRows(cm.retired, Texts.cemeteryRest(cm.retiredAccounts, cm.retired.size)) { CemeteryGoneRow(model, state, peer, it, now) }
                 }
             }
@@ -284,32 +284,44 @@ private fun CemeteryOrderMenu(order: HostCemetery.SortOrder, onOrder: (HostCemet
     }
 }
 
-/** 不在用了的一个账号：叫什么、花了多少、用了多久、为什么；在那台电脑上标记的封号能撤销（允许远程管理时） */
+/** 不在用了的一个账号：叫什么、花了多少、用了多久、为什么；允许远程管理时，在那台电脑上标记的封号能撤销，已移出或删除的能补标记 */
 @Composable
 private fun CemeteryGoneRow(model: AppModel, state: AppState, peer: Peer, item: HostCemetery.TombItem, now: Double) {
     val p = palette
-    val early = item.status == "banned" && item.under48h
+    val banned = item.status == "banned"
+    val early = banned && item.under48h
     val undo = item.tombstoneID?.takeIf { state.manageable(peer) }
+    val mark = !banned && state.manageable(peer)
+    var marking by remember(item.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             CemeteryName(item.name, item.plan, item.planTier, Modifier.weight(1f))
             CemeteryAmount(item.cents, item.requests)
         }
         Text(Texts.cemeteryGone(item, now), style = Type.caption, color = p.secondary)
-        if (early || item.protected || undo != null) {
+        if (early || item.protected || undo != null || mark) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (early) Tag("48 小时内被封", color = p.red)
                 if (item.protected) Tag("30 天保护期内", color = p.orange)
                 Spacer(Modifier.weight(1f))
+                val enabled = state.manageBlocked(peer) == null
                 if (undo != null) {
-                    SmallButton(
-                        "撤销封号标记",
-                        onClick = { model.manage(ManageOp.RiskUnbanTomb("claude", undo), peer) },
-                        enabled = state.manageBlocked(peer) == null,
-                    )
+                    SmallButton("撤销封号标记", onClick = { model.manage(ManageOp.RiskUnbanTomb("claude", undo), peer) }, enabled = enabled)
+                } else if (mark) {
+                    SmallButton("标记为已封号…", onClick = { marking = true }, enabled = enabled)
                 }
             }
         }
+    }
+    if (marking) {
+        BanConfirmDialog(
+            text = Texts.cemeteryMarkAsk(item, now),
+            onConfirm = {
+                marking = false
+                model.manage(ManageOp.RiskBan(item.id), peer)
+            },
+            onCancel = { marking = false },
+        )
     }
 }
 

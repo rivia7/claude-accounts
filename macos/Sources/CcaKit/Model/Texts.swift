@@ -1912,8 +1912,8 @@ extension Texts {
     /// 几个数字是怎么算的
     static let cemeteryRateNote = "存活率按用过的天数估算：在用的账号只算已经用过的天数，移出或删除的只算到最后一次用它的时候，没有使用记录的不算。折合金额最多算 14 周的。"
     static let cemeteryNoBans = "还没有封号记录。账号被封了，在它的页面上点「标记为已封号…」，就会记到这里。"
-    static let cemeteryBannedNote = "封号 30 天内，cca 不让别的账号用它用过的出口。"
-    static let cemeteryRetiredNote = "不在账号列表里了，不算封号。"
+    static let cemeteryBannedNote = "写着「30 天保护期内」的，cca 不让别的账号用它用过的出口。"
+    static let cemeteryRetiredNote = "不在账号列表里了，不算封号。其中有被封了的，点「标记为已封号…」，就会算进来。"
     static let cemeteryNoUse = "没有使用记录"
 
     static func cemeterySidebarSubtitle(_ cm: StateCemetery?) -> String {
@@ -1976,6 +1976,12 @@ extension Texts {
         guard let age = a.ageSecs else { return cemeteryNoUse }
         let since = a.bornEpoch.map { " · 从 \(dayText($0, now: now, calendar: calendar))开始" } ?? ""
         return "已用 " + span(Double(age)) + since
+    }
+
+    /// 给已移出或删除的补标记时问的那句下面说的：按哪天算、只算进统计
+    static func cemeteryMarkDetail(_ t: StateCemetery.TombItem, now: Double, calendar: Calendar = .current) -> String {
+        let when = t.endEpoch.map { "封号时间按最后一次使用（\(dayText($0, now: now, calendar: calendar))）算" } ?? "它没有使用记录，算不出用了多久"
+        return when + "。只算进这一页的统计，不影响其他账号。"
     }
 
     /// 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么”

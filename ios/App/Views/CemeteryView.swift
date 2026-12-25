@@ -40,7 +40,8 @@ struct CemeteryView: View {
                     }
                 }
                 if !cm.retired.isEmpty {
-                    CemeteryListSection("已移出或删除（\(cm.retiredAccounts)）", note: Texts.cemeteryRetiredNote,
+                    CemeteryListSection("已移出或删除（\(cm.retiredAccounts)）",
+                                        note: Texts.cemeteryRetiredNote + (model.manageable(peer) ? Texts.cemeteryRetiredMark : ""),
                                         rest: Texts.cemeteryRest(cm.retiredAccounts, cm.retired.count), items: cm.retired) {
                         CemeteryGoneRow(peer: peer, item: $0, now: now)
                     }
@@ -340,16 +341,19 @@ private struct CemeteryTombsSection: View {
     }
 }
 
-/// 不在用了的一个账号：叫什么、花了多少、用了多久、为什么；在那台电脑上标记的封号能撤销（允许远程管理时）
+/// 不在用了的一个账号：叫什么、花了多少、用了多久、为什么；允许远程管理时，在那台电脑上标记的封号能撤销，已移出或删除的能补标记
 private struct CemeteryGoneRow: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let item: HostCemetery.TombItem
     let now: Double
+    @State private var marking = false
 
     var body: some View {
-        let early = item.status == "banned" && item.under48h
+        let banned = item.status == "banned"
+        let early = banned && item.under48h
         let undo = model.manageable(peer) ? item.tombstoneID : nil
+        let mark = !banned && model.manageable(peer)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(item.name).font(.callout.weight(.semibold)).lineLimit(1)
@@ -362,22 +366,34 @@ private struct CemeteryGoneRow: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
-            if early || item.protected || undo != nil {
+            if early || item.protected || undo != nil || mark {
                 HStack(spacing: 8) {
                     if early { Tag(text: "48 小时内被封", color: .red) }
                     if item.protected { Tag(text: "30 天保护期内", color: .orange) }
                     Spacer(minLength: 4)
                     if let undo {
-                        Button("撤销封号标记") { model.manage(.riskUnbanTomb(tool: "claude", tomb: undo), on: peer) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(model.manageBlocked(peer) != nil)
+                        action("撤销封号标记") { model.manage(.riskUnbanTomb(tool: "claude", tomb: undo), on: peer) }
+                    } else if mark {
+                        action("标记为已封号…") { marking = true }
                     }
                 }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+        .alert("标记为已封号", isPresented: $marking) {
+            Button("标记为已封号", role: .destructive) { model.manage(.riskBan(account: item.id), on: peer) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(Texts.cemeteryMarkAsk(item, now: now))
+        }
+    }
+
+    private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
+        Button(title, action: run)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(model.manageBlocked(peer) != nil)
     }
 }
 

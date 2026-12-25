@@ -13233,11 +13233,13 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              项目隔离多久（0 是不检查）；set default 恢复默认；
                              unmute [项目编号 | all] [--all] 选过「以后不再问」的项目恢复提醒；
                              banned <账号> 标记为已封号：30 天内其他账号不能用它的出口，在它最近的项目里换账号会先提醒
-                             （删掉账号也算）；
+                             （删掉账号也算）。已移出或删除的 Claude 账号写邮箱也能标记：只算进 cca risk cemetery 的统计，
+                             不影响其他账号；
                              unban <账号|记录编号> 撤销封号标记，疑似封号是误报时也用它
   cca risk cemetery [--json]
                              Claude 墓碑：看 Claude 账号一般能用多久——存活率、哪些被封了、被封前用了多久、花了多少。移出或删除的
-                             账号另外列出，不算封号；第三方 API 账号和 ChatGPT、Gemini 的账号不算在内（--json 输出数据）
+                             账号另外列出，不算封号，其中有被封了的，用 cca risk banned <邮箱> 标记；第三方 API 账号和
+                             ChatGPT、Gemini 的账号不算在内（--json 输出数据）
   cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
                              并行评审：这种工具的会话（cca reviewer 是 Claude Code 的，cca codex reviewer 是 Codex 的，cca agy reviewer
                              是 Antigravity 的）每做完一轮，请另一种工具的账号在旁边看一遍：它在项目的一份副本里读代码、跑测试（动

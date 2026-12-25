@@ -116,8 +116,11 @@ struct StateCemetery: Decodable, Sendable, Equatable {
         var under48h: Bool
         var usd: Double?
         var requests: Int?
-        /// 封号还不到 30 天：它用过的出口，别的账号还不能用
+        /// 封号还不到 30 天：它用过的出口，别的账号还不能用（移出、删除以后才标记的不算）
         var protected: Bool
+
+        /// 能补标记为已封号（`cca risk banned 邮箱`）：已移出或删除的
+        var markable: Bool { status != .banned && !email.isEmpty }
 
         enum CodingKeys: String, CodingKey {
             case id, key, status, reason, name, email, plan, nodes, usd, requests, protected
