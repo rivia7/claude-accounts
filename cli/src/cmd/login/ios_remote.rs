@@ -14,7 +14,7 @@
 //!   （`peek`），那时看不了不算完：等它准备好了再看一次。它给了别的地址、那边也看得了，就换过去，看着的人自己重新连。
 
 use super::ios::{hub_slug, peek, screen_on, Target, DEFAULT_HUB_PORT};
-use super::ios_find::ssh_argv;
+use super::ios_ssh::Link;
 use crate::cmd::{arg, arity, event};
 use crate::core::model::cfg_load;
 use crate::py::fs::{self, load_quiet};
@@ -265,8 +265,7 @@ pub struct DirectEndpoint {
 /// 控机在别处：那一头的 perl 要的几项（令牌、端口在控机上自己读）
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SshEndpoint {
-    ssh: String,
-    ssh_key: String,
+    link: Link,
     device: String,
     hub_device: String,
     config_home: String,
@@ -290,7 +289,7 @@ impl SshEndpoint {
     }
 
     fn argv(&self) -> Result<Vec<String>, String> {
-        ssh_argv(&self.ssh, &self.ssh_key, 10, format!("exec /usr/bin/perl -e {}", sh_quote(REMOTE_PERL_BRIDGE)))
+        self.link.argv(10, format!("exec /usr/bin/perl -e {}", sh_quote(REMOTE_PERL_BRIDGE)))
     }
 }
 
@@ -303,12 +302,11 @@ enum Upstream {
 impl Upstream {
     /// 这次登录的手机的画面从哪来；本机的 Swipt 里没有它的 Hub 时是 None
     fn of(target: &Target) -> Option<Upstream> {
-        if target.ssh.is_empty() {
+        if target.link.ssh.is_empty() {
             return resolve_local_endpoint(target, &proc::getenv("HOME").unwrap_or_default()).map(Upstream::Local);
         }
         Some(Upstream::Ssh(SshEndpoint {
-            ssh: target.ssh.clone(),
-            ssh_key: target.ssh_key.clone(),
+            link: target.link.clone(),
             device: target.device.clone(),
             hub_device: target.hub_device.clone(),
             config_home: target.config_home.clone(),
@@ -658,10 +656,10 @@ fn probe(upstream: &Upstream) -> Result<(), String> {
             let argv = ep.argv()?;
             let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
             match Proc::new(refs).input(ep.hello("", true).into_bytes()).capture().timeout(25.0).run() {
-                Ok(d) if d.rc == 255 => return Err(format!("连不上手机接着的 {}", ep.ssh)),
-                Ok(d) => (format!("手机接着的 {} ", ep.ssh), d.out()),
+                Ok(d) if d.rc == 255 => return Err(format!("连不上手机接着的 {}", ep.link.ssh)),
+                Ok(d) => (format!("手机接着的 {} ", ep.link.ssh), d.out()),
                 Err(ProcError::Interrupted) => return Err("已中断".into()),
-                Err(_) => (format!("手机接着的 {} ", ep.ssh), String::new()),
+                Err(_) => (format!("手机接着的 {} ", ep.link.ssh), String::new()),
             }
         }
     };
@@ -1582,8 +1580,7 @@ mod tests {
         let home = path::join(&d.path, "主 目录");
         let at = |device: &str, port: u16, config_home: &str, hub_token_file: &str| {
             let ep = SshEndpoint {
-                ssh: "ops@192.0.2.10".into(),
-                ssh_key: String::new(),
+                link: Link { ssh: "ops@192.0.2.10".into(), ..Link::default() },
                 device: device.into(),
                 hub_device: String::new(),
                 config_home: config_home.into(),

@@ -11,6 +11,8 @@
 //! teams/<编号>/admins.json  验过根密钥签名的管理员名单（3.6.15 起）：{"v": 1, "list", "sig", "epoch", "floor": 根密钥签的配置里说过的最大纪元}
 //! teams/<编号>/admin_key   别的管理员（team.json 的 coadmin 是 true：建 Team 的设备给的）才有：几位管理员共用的状态的密钥；
 //!                          admin.json 是从服务器上取回来的共用的状态
+//! teams/<编号>/ios_key     配置里带着的 SSH 私钥（连登录用的 iPhone 接着的那台 Mac，cmd/login/ios_ssh.rs）：ssh 只认文件，第一次用到时写
+//! teams/<编号>/ios_host    配置里带着的那台 Mac 的主机密钥：known_hosts 的写法，连它时只认这一把。也是第一次用到时写
 //! ```
 //! 整个目录在 CCA_DIR_PRIVATE 里（cca 启动的 Claude Code 读写不了），`cca restore` 的备份不带它。
 

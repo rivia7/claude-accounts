@@ -2,7 +2,7 @@
 //! 这个 Team 的配置——账号走哪个节点、别名、锁定别名、安装客户端用的节点、节点的定义——写成一个 JSON 文件，或者照这样一个文件整份换掉
 //! （先说清楚改了什么，bash 那边问过同意再换、发布）。文件的样子：
 //! ```text
-//! {"kind": "cca-team-config", "version": 1 … 8（见下面）,
+//! {"kind": "cca-team-config", "version": 1 … 9（见下面）,
 //!  "team": 导出时 Team 的名字（只给人看：导入时不管，名字照 cca team name 改）,
 //!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；账号照文件里的先后，没写别名的照它在这个工具里排
 //!   第几编成「Team 的名字-N」（第 3 个是「Team 的名字-3」：挪了位置跟着变；导出时照位置编的不写）；
@@ -25,14 +25,17 @@
 //!  "relay": {"nodes": [{"name": 节点, "kind": "proxy" | "cf"}…], "via": [要经中转的节点…]}（代理中转，version 4，见 team/admin/relay.rs：没有
 //!   中转时没有这一项，导入时没写就是不用中转；没写 via 是除了中转都要）,
 //!  "ios_login": {"ssh": 手机接着的那台 Mac（[用户@]主机[:端口]）, "config_home": 它上面的 Swipt 配置目录（能写 *）,
-//!   "ssh_key": 连它用的私钥在各台设备上的哪里, "resolver": 设备解析程序在各台设备上的哪里, "hub_port": 那台 Mac 上 Device Hub 的端口,
-//!   "hub_token_file": 那台 Mac 上放它的令牌的文件, "auto": false（没写 --ios 时不走手机）}（怎么连登录用的 iPhone：version 5 只有前两项，后面几项是
+//!   "ssh_key": 连它用的 SSH 私钥（-----BEGIN OPENSSH PRIVATE KEY----- 那一整段，直接换着行贴进引号里也行；以前写的是它在各台设备上的哪里，照样认）,
+//!   "known_hosts": 那台 Mac 的主机密钥（ssh-ed25519 AAAA…：各台设备连它时只认这一把，也记进自己的 known_hosts；没写的话第一次连上时各自记下）,
+//!   "resolver": 设备解析程序在各台设备上的哪里, "hub_port": 那台 Mac 上 Device Hub 的端口, "hub_token_file": 那台 Mac 上放它的令牌的文件,
+//!   "auto": false（没写 --ios 时不走手机）}（怎么连登录用的 iPhone：version 5 只有前两项；私钥本身、known_hosts 是 version 9，4.1.19 起；别的几项是
 //!   version 6，4.1.13 起。没设的不写，都没设时没有这一项，导入时没写就是没指定）}
 //! ```
-//! 节点的定义带着密钥（密码、uuid），inbox_app_passwords 是应用专用密码，password 是账号的登录密码：文件只给自己读写（600），和根密钥一样当密码保管。
-//! 导出时用得着哪一版就写哪一版（有收验证邮件的邮箱是 8，iPhone 怎么连写了 4.1.13 才有的几项是 6，指定了 iPhone 是 5，有代理中转是 4，有登录密码是 3，
-//! 都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、每台设备能用哪些账号不在里面（它们是这个 Team 自己的：导到别的
-//! Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），免得改动悄悄丢了
+//! 节点的定义带着密钥（密码、uuid），inbox_app_passwords 是应用专用密码，password 是账号的登录密码，ssh_key 是能登录那台 Mac 的私钥：文件只给自己读写
+//! （600），和根密钥一样当密码保管。导出时用得着哪一版就写哪一版（带着 SSH 私钥、主机密钥是 9，有收验证邮件的邮箱是 8，iPhone 怎么连写了 4.1.13 才有
+//! 的几项是 6，指定了 iPhone 是 5，有代理中转是 4，有登录密码是 3，都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、
+//! 每台设备能用哪些账号不在里面（它们是这个 Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），
+//! 免得改动悄悄丢了
 
 use super::ios::{doc_ios, put_ios, TeamIos};
 use super::password::{doc_login_passwords, put_passwords, pw_ok, sort_pws, LoginPw, PW_MAX};
@@ -40,6 +43,7 @@ use super::relay::{relay_in_file, TeamRelay};
 use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, settle};
 use crate::cmd::login::ios::device_problem;
 use crate::cmd::login::ios_host::{team_problem, KEYS};
+use crate::cmd::login::ios_ssh::{HostKey, Key};
 use crate::cmd::mail::{doc_mail_accounts, fwd_norm, gmail_pw_ok, team_fwd_check, FwdSet, Gmail, TeamMail, FWD_MAX, MAIL_ADDR_RE};
 use crate::core::model::cfg_load;
 use crate::core::policy::{alias_ok, fill_problems, in_nodes, team_default_alias};
@@ -55,8 +59,9 @@ use crate::{dict, out};
 const KIND: &str = "cca-team-config";
 /// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起），3 是账号里能写 password 的（3.8.9 起），4 是有 relay（代理中转）的，5 是能指定
 /// iPhone（ios_login、账号里的 ios_device）的（4.1.11 起），6 是 ios_login 里除了 ssh、config_home 还能写别的几项的（4.1.13 起），7 是最外层能写
-/// verify_inbox（默认的收验证邮件的邮箱）的（4.1.17 起），8 是最外层这两项换了名字的（4.1.18 起，见 INBOX_KEYS）。导出时写用得着的最低的那一版
-const VERSION: i64 = 8;
+/// verify_inbox（默认的收验证邮件的邮箱）的（4.1.17 起），8 是最外层这两项换了名字的（4.1.18 起，见 INBOX_KEYS），9 是 ios_login 里能写 SSH 私钥本身、
+/// known_hosts 的（4.1.19 起）。导出时写用得着的最低的那一版
+const VERSION: i64 = 9;
 /// 最外层的两项：默认的收验证邮件的邮箱，{收验证邮件的邮箱: 应用专用密码}
 const INBOX_KEYS: (&str, &str) = ("default_verify_inbox", "inbox_app_passwords");
 /// 它们在 version 7 以前的名字
@@ -241,10 +246,12 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
     let relay = TeamRelay::of(&config);
     let ios = doc_ios(&config);
     let inbox = TeamMail::of(&config).default.map(|g| g.user);
-    // 写用得着的最低的那一版（有收验证邮件的邮箱才写 8，iPhone 怎么连写了新的几项才写 6，指定了 iPhone 才写 5，有代理中转才写 4，有登录密码才写 3）：
-    // 没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入
-    let version: i64 = if !inboxes.is_empty() {
-        VERSION
+    // 写用得着的最低的那一版（带着 SSH 私钥、主机密钥才写 9，有收验证邮件的邮箱才写 8，iPhone 怎么连写了别的几项才写 6，指定了 iPhone 才写 5，有代理
+    // 中转才写 4，有登录密码才写 3）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入
+    let version: i64 = if !ios.creds.is_empty() {
+        9
+    } else if !inboxes.is_empty() {
+        8
     } else if ios.beyond_ssh() {
         6
     } else if !ios.is_empty() {
@@ -274,6 +281,13 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
     if ios.has_host() {
         let host = Dict::new();
         ios.put_host(&host);
+        // 文件里私钥就写在 ssh_key（发给设备的那一份里另用一个键：ios_ssh.rs 的 Creds）
+        if let Some(k) = &ios.creds.key {
+            host.set("ssh_key", k.text());
+        }
+        if let Some(k) = &ios.creds.known {
+            host.set("known_hosts", k.line());
+        }
         doc.set("ios_login", host);
     }
     doc
@@ -344,7 +358,9 @@ fn export_accounts(config: &Dict, names: &Dict, team: &str) -> (Dict, Dict) {
 fn read_parsed(file: &str) -> R<(Parsed, String)> {
     let f = path::abspath(&path::expanduser(file));
     let Ok(text) = read_text(&f) else { return fail("file", &format!("读不了「{f}」")) };
-    let doc = match json::loads(&text) {
+    // 私钥整段贴进引号里、中间直接换行的也认。没有私钥的照严的来：漏了引号时说得准是哪一行
+    let loads = if text.contains("PRIVATE KEY-----") { json::loads_loose } else { json::loads };
+    let doc = match loads(&text) {
         Ok(v) => v,
         Err(e) => return fail("file", &format!("「{f}」不是合法的 JSON（{e}）")),
     };
@@ -372,7 +388,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     }
     // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password。3 起账号里还能写 password，
     // 4 起还能写 relay，5 起还能写 ios_login 和账号里的 ios_device，6 起 ios_login 里还能写别的几项，7 起最外层还能写 verify_inbox（默认的），
-    // 8 起最外层的这两项换了名字（INBOX_KEYS）
+    // 8 起最外层的这两项换了名字（INBOX_KEYS），9 起 ios_login 里能写 SSH 私钥本身、known_hosts
     let version = match d.get("version") {
         Some(V::Int(n)) if (1..=VERSION).contains(&n) => n,
         Some(V::Int(n)) if n > VERSION => {
@@ -387,7 +403,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
         errs.push(format!("{} 是 version 8 的写法（4.1.18 起）：version 写 8", early.join("、")));
     }
     let n = if early.is_empty() { version } else { 8 };
-    let (v2, v3, v4, v5, v6, v7, v8) = (n >= 2, n >= 3, n >= 4, n >= 5, n >= 6, n >= 7, n >= 8);
+    let (v2, v3, v4, v5, v7, v8) = (n >= 2, n >= 3, n >= 4, n >= 5, n >= 7, n >= 8);
     const TOP: &[&str] =
         &["kind", "version", "team", "accounts", "alias_lock", "install_node", "mail_forwarders", "nodes", "relay", "ios_login"];
     // 收验证邮件的邮箱那两项在这一版里叫什么（key）、另一套名字（other）。写成以前的名字的说改成什么，值照样往下查：一处写错只说一句
@@ -759,7 +775,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
             errs.push("ios_login（在 iPhone 上登录）是 version 5 的写法（4.1.11 起）：version 写 5".into());
             TeamIos::default()
         }
-        Some(r) => ios_host_in_file(&r, v6, &mut errs),
+        Some(r) => ios_host_in_file(&r, n, &mut errs),
     };
     ios.devices = phone_at.into_iter().map(|(e, _, d)| (e, d)).collect();
     ios.devices.sort();
@@ -792,9 +808,10 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     }
 }
 
-/// 最外层的 ios_login（version 5；除了 ssh、config_home 的几项是 version 6）：怎么连登录用的 iPhone，没写、写成 "" 的是没指定（哪个账号用哪台手机
-/// 写在账号里）；不对的地方一处一句
-fn ios_host_in_file(v: &V, v6: bool, errs: &mut Vec<String>) -> TeamIos {
+/// 最外层的 ios_login（version 5；除了 ssh、config_home 的几项是 version 6，私钥本身、known_hosts 是 9）：怎么连登录用的 iPhone，没写、写成 "" 的是
+/// 没指定（哪个账号用哪台手机写在账号里）；不对的地方一处一句，不带私钥
+fn ios_host_in_file(v: &V, version: i64, errs: &mut Vec<String>) -> TeamIos {
+    const LATER: &str = "是 version 9 的写法（4.1.19 起）：version 写 9";
     let mut out = TeamIos::default();
     let Some(m) = v.as_dict() else {
         errs.push("ios_login 应该是 {\"ssh\": 手机接着的那台 Mac, \"config_home\": 它上面的 Swipt 配置目录, …}".into());
@@ -805,9 +822,11 @@ fn ios_host_in_file(v: &V, v6: bool, errs: &mut Vec<String>) -> TeamIos {
         if k == "devices" {
             // 哪台手机写在账号里（和收验证邮件的邮箱一样）：写在这里的话说清楚写到哪
             errs.push("ios_login 里不写 devices：哪个账号用哪台手机，在那个账号里写 \"ios_device\"".into());
-        } else if k != "auto" && !KEYS.contains(&k) {
-            errs.push(format!("ios_login 里不认得「{k}」（能写的是 {}、auto）", KEYS.join("、")));
-        } else if !v6 && !["ssh", "config_home"].contains(&k) {
+        } else if !["auto", "known_hosts"].contains(&k) && !KEYS.contains(&k) {
+            errs.push(format!("ios_login 里不认得「{k}」（能写的是 {}、known_hosts、auto）", KEYS.join("、")));
+        } else if k == "known_hosts" && version < 9 {
+            errs.push(format!("ios_login 的 known_hosts {LATER}"));
+        } else if version < 6 && !["ssh", "config_home", "known_hosts"].contains(&k) {
             errs.push(format!("ios_login 的 {k} 是 version 6 的写法（4.1.13 起）：version 写 6"));
         } else {
             let said = match (k, &v) {
@@ -824,6 +843,20 @@ fn ios_host_in_file(v: &V, v6: bool, errs: &mut Vec<String>) -> TeamIos {
             };
             match said {
                 Ok(s) if s.is_empty() => {}
+                // 私钥本身（路径是以前的写法：各台设备自己备着的那把在哪）
+                Ok(s) if k == "ssh_key" && !s.starts_with(['/', '~']) => match Key::parse(&s) {
+                    Ok(_) if version < 9 => errs.push(format!("ios_login 的 ssh_key 写 SSH 私钥本身{LATER}")),
+                    Ok(key) => out.set_key(Some(key)),
+                    // 像是贴了一把、却用不了的说为什么；别的（只写了文件名……）说该怎么写
+                    Err(why) if s.len() > 40 => errs.push(format!("ios_login 的 ssh_key：{why}")),
+                    Err(_) => errs.push(
+                        "ios_login 的 ssh_key：写 SSH 私钥本身（-----BEGIN OPENSSH PRIVATE KEY----- 那一整段），或者它在各台设备上的完整路径（/… 或者 ~/…）".into(),
+                    ),
+                },
+                Ok(s) if k == "known_hosts" => match HostKey::parse(&s) {
+                    Ok(key) => out.creds.known = Some(key),
+                    Err(why) => errs.push(format!("ios_login 的 known_hosts：{why}")),
+                },
                 Ok(s) => match team_problem(k, &s) {
                     why if why.is_empty() => out.host.set(k, &s),
                     why => errs.push(format!("ios_login 的 {k}：{why}")),
@@ -831,6 +864,9 @@ fn ios_host_in_file(v: &V, v6: bool, errs: &mut Vec<String>) -> TeamIos {
                 Err(want) => errs.push(format!("ios_login 的 {k} 应该是{want}，不是 {}", v.py_repr())),
             }
         }
+    }
+    if out.creds.known.is_some() && m.str("ssh").is_none_or(|s| text::strip(&s).is_empty()) {
+        errs.push("ios_login 的 known_hosts 要和 ssh 一起写（它是哪台 Mac 的主机密钥）".into());
     }
     out
 }
@@ -1192,7 +1228,7 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
         lines.push(format!("账号 {e} 在哪台 iPhone 上登录：{} → {}", say(o_ios.device(e)), say(n_ios.device(e))));
         re_ios += 1;
     }
-    let rehost = (&o_ios.host, o_ios.manual) != (&n_ios.host, n_ios.manual);
+    let rehost = (&o_ios.host, &o_ios.creds, o_ios.manual) != (&n_ios.host, &n_ios.creds, n_ios.manual);
     if rehost {
         lines.push(format!("登录用的 iPhone 怎么连：{} → {}", o_ios.say_host(), n_ios.say_host()));
     }
@@ -1223,6 +1259,16 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
             n_ios.host.resolver
         ));
     }
+    if let Some(k) = n_ios.creds.key.as_ref().filter(|k| o_ios.creds.key.as_ref() != Some(k)) {
+        let at = if n_ios.host.ssh.is_empty() { "认它的那台 Mac" } else { &n_ios.host.ssh };
+        lines.push(format!(
+            "! SSH 私钥 {} 会发给拿到这个 Team 的账号的每台设备，它们都能用它登录 {at}；以后移除一台设备收不回来，要紧的话换一把，在那台 Mac 上去掉原来的公钥",
+            k.fp
+        ));
+    }
+    if rehost && n_ios.creds.key.is_some() && n_ios.creds.known.is_none() && !n_ios.host.ssh.is_empty() {
+        lines.push("! 没写那台 Mac 的主机密钥（ios_login 的 known_hosts）：各台设备第一次连上时各自记下，以后变了就不连".into());
+    }
     if (re_ios > 0 || rehost) && !n_ios.devices.is_empty() && n_ios.host.ssh.is_empty() {
         lines.push(
             "! 没写登录用的 iPhone 接在哪台 Mac 上（ios_login 的 ssh）：各台设备要自己配（cca ios setup），或者手机就接在那台设备上".into(),
@@ -1246,9 +1292,27 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::login::ios_ssh::tests::keygen;
+    use crate::py::fs::TempDir;
 
     fn d(s: &str) -> V {
         json::loads(s).expect("测试数据是 JSON")
+    }
+
+    /// 名字叫 Lab 的 Team（导出时只用名字）
+    fn lab() -> Team {
+        let no = String::new;
+        Team {
+            id: no(),
+            name: "Lab".into(),
+            url: no(),
+            pins: vec![],
+            root: no(),
+            role: crate::core::team::Role::Admin,
+            dev: no(),
+            device: no(),
+            raw: Dict::new(),
+        }
     }
 
     fn parsed(s: &str) -> Parsed {
@@ -1839,7 +1903,7 @@ mod tests {
                 "ios_login 的 config_home：Swipt 配置目录要写手机接着的那台 Mac 上的完整路径（/… 或者 ~/…）",
                 "ios_login 的 ssh_key 是 version 6 的写法（4.1.13 起）：version 写 6",
                 "ios_login 里不写 devices：哪个账号用哪台手机，在那个账号里写 \"ios_device\"",
-                "ios_login 里不认得「later」（能写的是 ssh、ssh_key、config_home、resolver、hub_port、hub_token_file、auto）",
+                "ios_login 里不认得「later」（能写的是 ssh、ssh_key、config_home、resolver、hub_port、hub_token_file、known_hosts、auto）",
             ]
         );
         assert!(!e.iter().any(|l| l.contains("tok-1")), "不说令牌");
@@ -1920,7 +1984,7 @@ mod tests {
                 r#"{"ssh_key": "id_ed25519", "resolver": "/bin/sh", "hub_port": "9000", "hub_token_file": 1, "auto": "off", "config_home": 2}"#
             )),
             [
-                "ios_login 的 ssh_key：SSH 私钥要写各台设备上的完整路径（/… 或者 ~/…），不是它的内容",
+                "ios_login 的 ssh_key：写 SSH 私钥本身（-----BEGIN OPENSSH PRIVATE KEY----- 那一整段），或者它在各台设备上的完整路径（/… 或者 ~/…）",
                 "ios_login 的 resolver：设备解析程序要写它自己的路径（不能是系统自带的程序、shell、脚本解释器，也不能带 ..）",
                 "ios_login 的 hub_port 应该是端口（1–65535 的数字），不是 '9000'",
                 "ios_login 的 hub_token_file 应该是一行字，不是 1",
@@ -1949,6 +2013,69 @@ mod tests {
         assert_eq!(changes(&b, &candidate(&b, &p, "Lab"), &None, "Lab").lines, Vec::<String>::new());
         let saved = b.dict("config").expect("有").dict("ios_login").expect("有");
         assert_eq!(js(&V::Dict(saved)), all);
+    }
+
+    #[test]
+    fn the_ssh_key_itself_in_the_file() {
+        // version 9（4.1.19 起）：ssh_key 能写私钥本身，known_hosts 是那台 Mac 的主机密钥
+        let dir = TempDir::new().expect("有临时目录");
+        let gen = |name: &str, more: &[&str]| keygen(&dir.path, name, more);
+        let key = Key::read(&gen("phones", &["-t", "ed25519", "-N", ""])).expect("刚生成的");
+        let locked = read_text(&gen("locked", &["-t", "ed25519", "-N", "hunter22"])).expect("刚生成的");
+        let public = read_text(&format!("{}.pub", gen("host", &["-t", "ed25519", "-N", ""]))).expect("刚生成的");
+        let known = HostKey::parse(&public).expect("是公钥");
+        let file = |version: i64, ios: Dict| dict! { "kind" => KIND, "version" => version, "accounts" => dict! { "claude" => dict! { "a@x.com" => "US-A" } }, "ios_login" => ios };
+        let ios = |k: &str, h: &str| dict! { "ssh" => "ops@192.0.2.10", "ssh_key" => k, "known_hosts" => h };
+        let errs = |doc: Dict| parse(&V::Dict(doc)).err().expect("不对");
+        // 以前的 version 里不收，说写 9；写错的说为什么，不带私钥
+        assert_eq!(
+            errs(file(8, ios(key.text(), &public))),
+            [
+                "ios_login 的 ssh_key 写 SSH 私钥本身是 version 9 的写法（4.1.19 起）：version 写 9",
+                "ios_login 的 known_hosts 是 version 9 的写法（4.1.19 起）：version 写 9",
+            ]
+        );
+        let e = errs(file(9, ios(&locked, "SHA256:x")));
+        assert!(e[0].starts_with("ios_login 的 ssh_key：带着口令，各台设备上没人能输") && e.len() == 2, "{e:?}");
+        assert!(e[1].starts_with("ios_login 的 known_hosts：写成 ssh-ed25519 AAAA…"), "{e:?}");
+        assert!(errs(file(9, ios(&public, "")))[0].contains("这是公钥"));
+        assert_eq!(
+            errs(file(9, dict! { "known_hosts" => public.as_str() })),
+            ["ios_login 的 known_hosts 要和 ssh 一起写（它是哪台 Mac 的主机密钥）"]
+        );
+        // 换上：说改成了什么（只有指纹），提醒拿到的设备都能登录那台 Mac；贴成一行的也是它
+        let a = d(r#"{"config": {"accounts": {"claude": {"a@x.com": "US-A"}}, "tool_aliases": {}, "aliases": {}, "nodes": null,
+            "ios_login": {"ssh": "ops@192.0.2.10", "ssh_key": "~/.ssh/phones"}}}"#)
+        .as_dict()
+        .expect("对象");
+        default_aliases(&a, "Lab");
+        let p = parse(&V::Dict(file(9, ios(&key.text().replace('\n', " "), "")))).expect("能导入");
+        let b = candidate(&a, &p, "Lab");
+        let ch = changes(&a, &b, &None, "Lab");
+        assert_eq!(ch.count, 1);
+        assert_eq!(
+            ch.lines[0],
+            format!("登录用的 iPhone 怎么连：ops@192.0.2.10（SSH 私钥 ~/.ssh/phones） → ops@192.0.2.10（SSH 私钥 {}）", key.fp)
+        );
+        assert!(ch.lines[1].starts_with(&format!("! SSH 私钥 {} 会发给", key.fp)) && ch.lines[1].contains("登录 ops@192.0.2.10"));
+        assert!(ch.lines[2].starts_with("! 没写那台 Mac 的主机密钥") && ch.lines.len() == 3, "{:?}", ch.lines);
+        // 补上主机密钥：私钥没变，不再提醒
+        let p = parse(&V::Dict(file(9, ios(key.text(), &public)))).expect("能导入");
+        let c = candidate(&b, &p, "Lab");
+        let ch = changes(&b, &c, &None, "Lab");
+        assert_eq!((ch.count, ch.lines.len()), (1, 1), "{:?}", ch.lines);
+        // 导出：私钥写在 ssh_key，version 9；原样导回去没有改动。去掉了它们就还写以前的 version
+        let out = export_doc(&lab(), &c);
+        assert_eq!(out.get("version").and_then(|v| v.as_int()), Some(9));
+        assert_eq!(js(&out.at("ios_login")), js(&V::Dict(ios(key.text(), &known.line()))));
+        assert_eq!(changes(&c, &candidate(&c, &parse(&V::Dict(out)).expect("能导回去"), "Lab"), &None, "Lab").count, 0);
+        assert_eq!(export_doc(&lab(), &a).get("version").and_then(|v| v.as_int()), Some(6), "只写了路径的");
+        // 整段贴进引号里、中间直接换行的（不是合法的 JSON）也读得了
+        let pasted = js(&V::Dict(file(9, ios("那把私钥", &public)))).replace("那把私钥", &format!("\n{}", key.text()));
+        let at = path::join(&dir.path, "team.json");
+        std::fs::write(&at, &pasted).expect("写得了");
+        assert!(json::loads(&pasted).is_err());
+        assert_eq!(read_parsed(&at).ok().and_then(|(p, _)| p.ios.creds.key), Some(key));
     }
 
     #[test]
@@ -1994,19 +2121,7 @@ mod tests {
             (ch.lines, ch.count),
             (vec!["代理中转：没有 → SG-CF（走 Cloudflare）、HK-A；别的节点都经中转连".to_string()], 1)
         );
-        let no = String::new;
-        let t = Team {
-            id: no(),
-            name: "Lab".into(),
-            url: no(),
-            pins: vec![],
-            root: no(),
-            role: crate::core::team::Role::Admin,
-            dev: no(),
-            device: no(),
-            raw: Dict::new(),
-        };
-        let out = export_doc(&t, &b);
+        let out = export_doc(&lab(), &b);
         assert_eq!(out.at("version").as_int(), Some(4));
         assert_eq!(js(&out.at("relay")), r#"{"nodes": [{"name": "SG-CF", "kind": "cf"}, {"name": "HK-A", "kind": "proxy"}]}"#);
         let same = parse(&V::Dict(out)).expect("导出的能导回去");
@@ -2017,7 +2132,7 @@ mod tests {
         ));
         let c = candidate(&b, &p, "Lab");
         assert_eq!(changes(&b, &c, &None, "Lab").lines, ["代理中转：SG-CF（走 Cloudflare）、HK-A；别的节点都经中转连 → 没有"]);
-        let out = export_doc(&t, &c);
+        let out = export_doc(&lab(), &c);
         assert!(!out.has("relay") && out.at("version").as_int() == Some(1));
     }
 

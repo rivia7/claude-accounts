@@ -1103,11 +1103,16 @@ func nonEmpty(_ s: String?) -> String? {
 }
 
 /// 怎么连登录用的 iPhone：这台 Mac 上自己配的（`config.ios_login`）、Team 写的（`config.ios_login.teams` 的每一项、`team devices --json` 的
-/// `ios_login`）都是这六项，和别的字段写在同一层。没写的是 nil
+/// `ios_login`）都是这六项，和别的字段写在同一层。没写的是 nil。Team 的还能带着 SSH 私钥本身和那台 Mac 的主机密钥（cca 4.1.19 起），这里只有指纹
 struct IOSHost: Decodable, Sendable, Equatable {
     /// 手机接着的那台 Mac（控机）：[用户@]主机[:端口]
     var ssh: String?
+    /// 私钥在哪：这台 Mac 上配的；Team 的是在各台设备上的哪里（各台设备自己备着，以前的写法）
     var sshKey: String?
+    /// Team 的配置里带着 SSH 私钥：它的指纹（有它时 `sshKey` 是 nil）
+    var keyFingerprint: String?
+    /// Team 的配置里带着那台 Mac 的主机密钥：它的指纹
+    var hostFingerprint: String?
     /// 控机上的 Swipt 配置目录
     var configHome: String?
     /// 设备解析程序：运行 cca 的机器上的路径
@@ -1120,14 +1125,19 @@ struct IOSHost: Decodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case ssh, resolver
         case sshKey = "ssh_key"
+        case keyFingerprint = "key_fingerprint"
+        case hostFingerprint = "host_fingerprint"
         case configHome = "config_home"
         case hubPort = "hub_port"
         case hubTokenFile = "hub_token_file"
     }
 
-    init(ssh: String? = nil, sshKey: String? = nil, configHome: String? = nil, resolver: String? = nil, hubPort: Int? = nil, hubTokenFile: String? = nil) {
+    init(ssh: String? = nil, sshKey: String? = nil, configHome: String? = nil, resolver: String? = nil, hubPort: Int? = nil, hubTokenFile: String? = nil,
+         keyFingerprint: String? = nil, hostFingerprint: String? = nil) {
         self.ssh = ssh
         self.sshKey = sshKey
+        self.keyFingerprint = keyFingerprint
+        self.hostFingerprint = hostFingerprint
         self.configHome = configHome
         self.resolver = resolver
         self.hubPort = hubPort
@@ -1138,6 +1148,8 @@ struct IOSHost: Decodable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ssh = nonEmpty(c.string(.ssh))
         sshKey = nonEmpty(c.string(.sshKey))
+        keyFingerprint = nonEmpty(c.string(.keyFingerprint))
+        hostFingerprint = nonEmpty(c.string(.hostFingerprint))
         configHome = nonEmpty(c.string(.configHome))
         resolver = nonEmpty(c.string(.resolver))
         hubPort = c.int(.hubPort)

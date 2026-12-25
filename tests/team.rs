@@ -12,6 +12,7 @@ use kit::fleet::{self, ident, CliSession, Device, Server, ServerOpts, SESSION_PI
 use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Obj, Style, Value};
+use kit::proc::Cmd;
 use kit::py::{splitlines, truthy};
 use kit::sandbox::Ran;
 use kit::{case, crypto, list, mailfake, obj, pki, spec};
@@ -361,7 +362,7 @@ impl Fx {
     }
 
     /// 手机接着的那台 Mac：这台设备上假的 ssh 就是它，在它自己的 HOME 里跑收到的命令（和 sshd 一样交给 sh），`~/.config/swipt x/` 下面一台手机一个
-    /// 配置目录（iPhone-SE3-1、iPhone-SE3-11）。返回 ssh 的记录
+    /// 配置目录（iPhone-SE3-1、iPhone-SE3-11）。没让它只认记下了的主机密钥时，第一次连上像真的 ssh 一样说一声记下了。返回 ssh 的记录
     fn phone_mac(&self, dev: &Device) -> PathBuf {
         let mac = self.d.join("phone-mac");
         for (i, name) in ["iPhone-SE3-1", "iPhone-SE3-11"].iter().enumerate() {
@@ -373,9 +374,12 @@ impl Fx {
         dev.fake(
             "ssh",
             &format!(
-                "printf '%s\\n' \"$*\" >> '{}'\nfor last; do :; done\nHOME='{}'; export HOME; unset XDG_CONFIG_HOME\nexec /bin/sh -c \"$last\"\n",
-                log.display(),
-                mac.display()
+                "printf '%s\\n' \"$*\" >> '{log}'\nfor last; do :; done\n\
+                 case \"$*\" in *StrictHostKeyChecking=accept-new*) [ -e '{log}.known' ] || {{ : > '{log}.known'; \
+                 echo \"Warning: Permanently added '192.0.2.22' (ED25519) to the list of known hosts.\" >&2; }} ;; esac\n\
+                 HOME='{mac}'; export HOME; unset XDG_CONFIG_HOME\nexec /bin/sh -c \"$last\"\n",
+                log = log.display(),
+                mac = mac.display()
             ),
         );
         log
@@ -3108,7 +3112,7 @@ fn phones(t: &mut Ctx) {
     let null = || Value::Null;
     let view = |devices: Value, ssh: Value, dir: Value| {
         obj! { "devices" => devices, "ssh" => ssh, "ssh_key" => null(), "config_home" => dir, "resolver" => null(), "hub_port" => null(),
-        "hub_token_file" => null(), "auto" => true }
+        "hub_token_file" => null(), "key_fingerprint" => null(), "host_fingerprint" => null(), "auto" => true }
     };
     let nothing = view(obj! {}, Value::Null, Value::Null);
     assert_eq!(devices(&admin, tid)["ios_login"], nothing);
@@ -3135,7 +3139,8 @@ fn phones(t: &mut Ctx) {
     // 说手机怎么连：拿到这个 Team 的账号的设备都有（没指定手机的账号由设备解析程序找）；不带别的账号的设备名
     let said = format!("{ssh}（Swipt 配置目录 {dir}）");
     let (kv_ssh, kv_dir) = (format!("ssh={ssh}"), format!("config_home={dir}"));
-    assert_eq!(lines(&admin, &["team-ios", tid, "host", &kv_ssh, &kv_dir]), ["测试组", &said, "3"]);
+    // （管理员这台机器没连过它、不知道它的主机密钥：第四行说一声）
+    assert_eq!(lines(&admin, &["team-ios", tid, "host", &kv_ssh, &kv_dir]), ["测试组", &said, "3", "unpinned"]);
     assert_eq!(
         lines(&admin, &["team-ios", tid]),
         [tid, "测试组", &said, ssh, "", dir, "", "", "", "on", "carol@example.com\tChatGPT、Gemini\tSE3-1"]
@@ -3157,9 +3162,11 @@ fn phones(t: &mut Ctx) {
         key_list(&j).into_iter().find(|k| k.contains("carol@example.com")).expect("carol 加进来了").to_string()
     };
     if has_perl() {
-        for (tool, file) in [("agy", "agy.json"), ("codex", "codex.json")] {
+        // 第一次连上时记下它的主机密钥、说一声，以后不再说
+        let first = "• 第一次连手机接着的 ops@192.0.2.22:2222：它的主机密钥记进了这台机器的 known_hosts，以后变了就不连\n";
+        for (tool, file, says) in [("agy", "agy.json", first), ("codex", "codex.json", "")] {
             let r = m.run_with(&["ios-ready", &key_in(file)], "", &[("CCA_TOOL", tool)]);
-            assert_eq!((r.code, r.out.as_str()), (0, ""), "{tool}：{}", r.err);
+            assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "", says), "{tool}");
         }
         let asked = fsx::read_text(&log);
         assert_in("-p 2222", &asked);
@@ -3206,7 +3213,7 @@ fn phones(t: &mut Ctx) {
     assert_eq!(devices(&admin, tid)["ios_login"], view(obj! {}, Value::from(ssh), Value::from(dir)));
     m.ok(&["team-sync"]);
     assert_eq!(doc(&m, tid).1["ios_login"], how);
-    assert_eq!(lines(&admin, &["team-ios", tid, "host", "ssh=", "config_home="]), ["测试组", "各台设备自己配", "3"]);
+    assert_eq!(lines(&admin, &["team-ios", tid, "host", "ssh=", "config_home="]), ["测试组", "各台设备自己配", "3", ""]);
     m.ok(&["team-sync"]);
     assert!(!doc(&m, tid).1.obj().contains_key("ios_login"));
     // Team 里去掉 carol（两种账号都去掉）：给它指定的跟着去掉，加回来不会悄悄又带着；只去掉一种时还在
@@ -3219,9 +3226,24 @@ fn phones(t: &mut Ctx) {
     assert_eq!(devices(&admin, tid)["ios_login"]["devices"], obj! {});
 }
 
-/// 整份 iOS 登录的设置放进 Team（4.1.13 起：私钥在哪、设备解析程序、Device Hub、没写 --ios 时走不走手机），成员的设备上直接照它。
-/// 设备解析程序是在成员的机器上运行的程序，只有它要那台机器上的人同意：没同意过、换了路径的，不走手机（不绕过它直接连）；自己配的盖过 Team 的，
-/// 导入时一起换掉
+/// 当场生成一把没有口令的 SSH 密钥（仓库里不放私钥）：(私钥文件, 它的内容, 公钥那一行「种类 base64」, 指纹)
+fn ssh_key(dir: &Path, name: &str) -> (String, String, String, String) {
+    fs::create_dir_all(dir).expect("建得了");
+    let file = dir.join(name);
+    let run = |args: &[&str]| {
+        let out = Cmd::new("ssh-keygen").args(args).arg(&file).pass_env(&["PATH"]).output();
+        out.expect("ssh-keygen 运行得了").check().out()
+    };
+    run(&["-q", "-t", "ed25519", "-N", "", "-C", "phones", "-f"]);
+    let fp = run(&["-l", "-E", "sha256", "-f"]).split_whitespace().nth(1).expect("第二段是指纹").to_string();
+    let public = fsx::read_text(dir.join(format!("{name}.pub")));
+    let line = public.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    (file.display().to_string(), fsx::read_text(&file), line, fp)
+}
+
+/// 整份 iOS 登录的设置放进 Team（4.1.13 起：设备解析程序、Device Hub、没写 --ios 时走不走手机；4.1.19 起：SSH 私钥本身、那台 Mac 的主机密钥），成员的
+/// 设备上直接照它，什么都不用自己备。换上一把新的私钥要管理员同意（它发给每台设备）；设备解析程序是在成员的机器上运行的程序，要那台机器上的人同意：
+/// 没同意过、换了路径的，不走手机（不绕过它直接连）；自己配的盖过 Team 的，导入时一起换掉
 fn phone_settings(t: &mut Ctx) {
     let fx = fx(t);
     let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
@@ -3235,7 +3257,7 @@ fn phone_settings(t: &mut Ctx) {
         let j = fsx::read_json(m.cca.join("codex.json"));
         key_list(&j).into_iter().find(|k| k.contains("carol@example.com")).expect("carol 加进来了").to_string()
     };
-    // 照这台机器上配的那一份来：还没配过的说清楚；主目录下的写成 ~/…（各台机器的用户名不一样），只说地址和路径
+    // 照这台机器上配的那一份来：还没配过的说清楚；主目录下的写成 ~/…（各台机器的用户名不一样）
     assert_eq!(code(&admin, &["team-ios", tid, "here"]), "ios_host");
     let home = admin.home.display().to_string();
     admin.ok(&[
@@ -3245,10 +3267,37 @@ fn phone_settings(t: &mut Ctx) {
         &format!("resolver={home}/bin/find phone"),
         "auto=off",
     ]);
-    let said = "ops@192.0.2.22（SSH 私钥 ~/.ssh/phones、设备解析程序 ~/bin/find phone）；没写 --ios 时不走手机";
-    assert_eq!(lines(&admin, &["team-ios", tid, "here"]), ["测试组", said, "2"]);
+    // 私钥放进去的是内容：这台机器上没有的、带口令的放不了；换上一把新的要先同意（说是哪一把、登录得了哪台 Mac），没同意什么都不存
+    let nothing = devices(&admin, tid)["ios_login"].clone();
+    let refused = |argv: &[&str], why: &str| {
+        let r = admin.run(argv);
+        assert_eq!((r.code, r.out.split('\t').next()), (1, Some("ios_host")), "{argv:?}：{}", r.out);
+        assert_in(why, &r.out);
+    };
+    refused(&["team-ios", tid, "here"], "这台机器上没有 SSH 私钥");
+    let (file, text, _, fp) = ssh_key(&admin.home.join(".ssh"), "phones");
+    let locked = format!("{home}/.ssh/locked");
+    let made = Cmd::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "hunter22", "-f", &locked]).pass_env(&["PATH"]).output();
+    made.expect("ssh-keygen 运行得了").check();
+    refused(&["team-ios", tid, "host", &format!("ssh_key={locked}")], "带着口令");
+    refused(&["team-ios", tid, "host", &format!("ssh_key={file}.pub")], "这是公钥");
+    let asked = |argv: &[&str]| {
+        let r = admin.run(argv);
+        assert_eq!((r.code, split_lines(&r.out)), (3, vec![fp.clone(), "ops@192.0.2.22".into()]), "{argv:?}：{}", r.err);
+    };
+    asked(&["team-ios", tid, "here"]);
+    asked(&["team-ios", tid, "here", "ok=SHA256:another"]);
+    assert_eq!(devices(&admin, tid)["ios_login"], nothing, "没同意的不存");
+    let ok = format!("ok={fp}");
+    let said = format!("ops@192.0.2.22（SSH 私钥 {fp}、设备解析程序 ~/bin/find phone）；没写 --ios 时不走手机");
+    assert_eq!(lines(&admin, &["team-ios", tid, "here", &ok]), ["测试组", &said, "2", "unpinned"]);
+    // 那台 Mac 的主机密钥：这台机器连过它（known_hosts 里有）以后，写一遍地址就带上；私钥没换，不用再同意
+    let (_, _, host, host_fp) = ssh_key(&fx.d.join("phone-mac-key"), "host");
+    fsx::write(admin.home.join(".ssh/known_hosts"), format!("example.com ssh-rsa AAAA\n192.0.2.22 {host}\n"));
+    let said = format!("ops@192.0.2.22（SSH 私钥 {fp}、主机密钥 {host_fp}、设备解析程序 ~/bin/find phone）；没写 --ios 时不走手机");
+    assert_eq!(lines(&admin, &["team-ios", tid, "host", "ssh=ops@192.0.2.22"]), ["测试组", &said, "2", ""]);
     let head = lines(&admin, &["team-ios", tid]);
-    assert_eq!(head[2..IOS_HEAD], [said, "ops@192.0.2.22", "~/.ssh/phones", "", "~/bin/find phone", "", "", "off"]);
+    assert_eq!(head[2..IOS_HEAD], [&said, "ops@192.0.2.22", &fp, "", "~/bin/find phone", "", "", "off"]);
     // 写参数只改写了的那几项；shell、系统自带的程序不能当设备解析程序，令牌的内容不能当路径写
     for bad in [
         "resolver=/bin/sh",
@@ -3265,8 +3314,20 @@ fn phone_settings(t: &mut Ctx) {
     let dir = "~/.config/swipt x/*";
     lines(&admin, &["team-ios", tid, "host", "hub_port=9000", &format!("config_home={dir}"), "auto=on"]);
     m.ok(&["team-sync"]);
-    let given = obj! { "ssh" => "ops@192.0.2.22", "ssh_key" => "~/.ssh/phones", "config_home" => dir, "resolver" => "~/bin/find phone", "hub_port" => 9000 };
+    let rest = obj! { "ssh" => "ops@192.0.2.22", "config_home" => dir, "resolver" => "~/bin/find phone", "hub_port" => 9000 };
+    let given = with(&with(&rest, "private_key", text.as_str()), "known_hosts", host.as_str());
     assert_eq!(doc(&m, tid).1["ios_login"], given);
+    // 移除拿着它的设备时，要说得出它登录得了哪台 Mac；给界面的只有指纹
+    assert_eq!(
+        first_cols(&lines(&admin, &["team-revoke", "plan", tid, "m-mini"])[0], 5)[2..],
+        ["m-mini", "joined", "ops@192.0.2.22"]
+    );
+    let shown = devices(&admin, tid)["ios_login"].clone();
+    assert_has(
+        &shown,
+        obj! { "ssh_key" => Value::Null, "key_fingerprint" => fp.as_str(), "host_fingerprint" => host_fp.as_str() },
+        "",
+    );
 
     // 成员的机器上：没有这个程序——要先用它的不走手机，说缺什么；state 里看得到 Team 写的是什么、用得怎么样
     let cx = [("CCA_TOOL", "codex")];
@@ -3274,7 +3335,10 @@ fn phone_settings(t: &mut Ctx) {
         json::parse(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")])).expect("是 JSON")["config"]["ios_login"].clone()
     };
     let one = |dev: &Device| state(dev)["teams"].list().first().cloned().expect("说了怎么连的 Team 在里面");
-    assert_has(&one(&m), with(&with(&given, "state", "missing"), "auto", true), "给 App 的");
+    let prints = with(&with(&rest, "key_fingerprint", fp.as_str()), "host_fingerprint", host_fp.as_str());
+    assert_has(&one(&m), with(&with(&with(&prints, "ssh_key", Value::Null), "state", "missing"), "auto", true), "给 App 的");
+    let whole = m.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]);
+    assert!(!whole.contains("PRIVATE KEY") && !whole.contains(&host), "只有指纹");
     assert_eq!(state(&m)["configured"], Value::from(false), "这台机器上自己什么都没配");
     let ready = |dev: &Device| dev.run_with(&["ios-ready", &key], "", &cx);
     let r = ready(&m);
@@ -3286,7 +3350,10 @@ fn phone_settings(t: &mut Ctx) {
     let prog = m.home.join("bin/find phone");
     let (ran, answer) = (fx.d.join("resolver.log"), fx.d.join("answer.json"));
     fs::create_dir_all(prog.parent().expect("有上一层")).expect("建得了");
-    fsx::write(&prog, format!("#!/bin/sh\ncat >> '{}'\nexec cat '{}'\n", ran.display(), answer.display()));
+    // 它自己也要连那台 Mac：运行它的时候主机密钥已经记下了
+    let known = m.home.join(".ssh/known_hosts");
+    let see = format!("cat '{}' >> '{}' 2>&1", known.display(), ran.display());
+    fsx::write(&prog, format!("#!/bin/sh\ncat >> '{}'\n{see}\nexec cat '{}'\n", ran.display(), answer.display()));
     fsx::write(&answer, r#"{"ok": true, "device": "iPhone-SE3-1", "ssh": "ops@192.0.2.22", "config_home": "/ops/1"}"#);
     fs::set_permissions(&prog, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("改得了权限");
     assert_eq!(one(&m)["state"].str(), "ask");
@@ -3300,7 +3367,7 @@ fn phone_settings(t: &mut Ctx) {
     assert!(!ran.exists(), "没同意的一次都不运行");
     let ask = lines(&m, &["ios-import"]);
     let say = format!(
-        "ops@192.0.2.22（Swipt 配置目录 {dir}、SSH 私钥 ~/.ssh/phones、设备解析程序 ~/bin/find phone、Device Hub 端口 9000）"
+        "ops@192.0.2.22（Swipt 配置目录 {dir}、SSH 私钥 {fp}、主机密钥 {host_fp}、设备解析程序 ~/bin/find phone、Device Hub 端口 9000）"
     );
     assert_eq!(ask[..7], [tid, "测试组", "ask", "ask", "~/bin/find phone", &say, ""]);
     assert_eq!(m.run(&["ios-import", "apply", tid, "0123456789abcdef"]).code, 1, "范围对不上的不算同意");
@@ -3311,15 +3378,29 @@ fn phone_settings(t: &mut Ctx) {
         "只记下同意的，别的都照 Team 现在的"
     );
     assert_eq!((one(&m)["state"].str(), ready(&m).code), ("used", 0));
+    let [given_key, pin] = ["ios_key", "ios_host"].map(|n| tdir(&m, tid).join(n));
+    assert!(!given_key.exists() && !pin.exists() && !known.exists(), "要连了才写");
     let r = resolve(&m);
     assert_eq!(r.code, 0, "{}", r.err);
+    let key_path = given_key.display().to_string();
     assert_has(
         &fsx::read_json(&session),
-        obj! { "device" => "iPhone-SE3-1", "ssh" => "ops@192.0.2.22", "ssh_key" => "~/.ssh/phones", "config_home" => "/ops/1", "hub_port" => 9000,
-        "resolver" => "~/bin/find phone" },
+        obj! { "device" => "iPhone-SE3-1", "ssh" => "ops@192.0.2.22", "ssh_key" => key_path.as_str(), "lent" => true,
+        "pinned" => path_str(&pin), "config_home" => "/ops/1", "hub_port" => 9000, "resolver" => "~/bin/find phone" },
         "手机和配置目录是设备解析程序给的，别的照 Team 的",
     );
-    assert_in("carol@example.com", &fsx::read_text(&ran));
+    // Team 给的私钥写成只给自己读写的文件，那台 Mac 的主机密钥记进这台机器的 known_hosts（说一声，只记一次），都告诉设备解析程序
+    let host_line = format!("192.0.2.22 {host}\n");
+    assert_eq!((fsx::read_text(&given_key), fsx::mode(&given_key)), (text.clone(), 0o600));
+    assert_eq!((fsx::read_text(&pin), fsx::read_text(&known)), (host_line.clone(), host_line.clone()));
+    assert_in(
+        &format!("• 「测试组」写了手机接着的 ops@192.0.2.22 的主机密钥（{host_fp}）：记进了这台机器的 ~/.ssh/known_hosts"),
+        &r.err,
+    );
+    let told = fsx::read_text(&ran);
+    assert_in("carol@example.com", &told);
+    assert_in(&format!(r#""ssh": "ops@192.0.2.22", "ssh_key": "{key_path}""#), &told);
+    assert_in(&format!("192.0.2.22 {host}"), &told);
     // 它只说了是哪台手机：在 Team 说的那台 Mac 上找到它和它的配置目录；那里没有这一台的，让它还原，停下
     if has_perl() {
         let log = fx.phone_mac(&m);
@@ -3329,7 +3410,22 @@ fn phone_settings(t: &mut Ctx) {
         let got = fsx::read_json(&session);
         assert_has(&got, obj! { "device" => "iPhone-SE3-11", "ssh" => "ops@192.0.2.22", "hub_port" => 9000 }, "");
         assert!(got["config_home"].str().ends_with("/swipt x/1"), "{}", got["config_home"].str());
-        assert_in(".ssh/phones", &fsx::read_text(&log));
+        assert_eq!(r.err.matches("主机密钥").count(), 0, "记过了，不再说：{}", r.err);
+        // 只用 Team 给的那一把，只认它说的主机密钥，不问人、不转发 agent
+        let argv = fsx::read_text(&log);
+        for want in [
+            "BatchMode=yes",
+            "ForwardAgent=no",
+            "IdentitiesOnly=yes",
+            "StrictHostKeyChecking=yes",
+            "HostKeyAlias=192.0.2.22",
+            &format!("UserKnownHostsFile=\"{}\"", pin.display()),
+            &format!("-i {key_path} -- ops@192.0.2.22 "),
+        ] {
+            assert_in(want, &argv);
+        }
+        assert_not_in("PRIVATE KEY", &argv);
+        assert_eq!(fsx::read_text(&known), host_line, "只记一次");
         assert_not_in("cleanup", &fsx::read_text(&ran));
         fsx::write(&answer, r#"{"ok": true, "device": "SE3-9", "cleanup": true, "cleanup_state": {"was": "US"}}"#);
         let r = resolve(&m);
@@ -3337,24 +3433,58 @@ fn phone_settings(t: &mut Ctx) {
         assert_in("设备解析程序给的是 SE3-9：", &r.err);
         assert_in(r#""was": "US""#, &fsx::read_text(&ran));
     }
+    // 这台机器连过它、记着的是另一把：信任谁是这台机器的人的事，那里不动，说一次怎么办；写不进 known_hosts 的也说一次。两种 cca 都照 Team 说的连
+    fsx::write(&answer, r#"{"ok": true, "device": "iPhone-SE3-1", "ssh": "ops@192.0.2.22", "config_home": "/ops/1"}"#);
+    let again = |why: &str| {
+        let _ = fs::remove_file(&pin);
+        for (n, want) in [("第一次", 1), ("第二次", 0)] {
+            let r = resolve(&m);
+            assert_eq!(r.code, 0, "{}", r.err);
+            assert_eq!(r.err.matches(why).count(), want, "{n}：{}", r.err);
+            assert_eq!(fsx::read_json(&session)["pinned"].str(), path_str(&pin));
+            assert_eq!(fsx::read_text(&pin), host_line);
+        }
+    };
+    let old = format!("192.0.2.22 {}\n", ssh_key(&fx.d.join("phone-mac-key"), "old").2);
+    fsx::write(&known, &old);
+    again(
+        "known_hosts 里记着的不一样：那里没动，cca 连它时照「测试组」的。是那台 Mac 换了的话，去掉旧的：ssh-keygen -R 192.0.2.22",
+    );
+    assert_eq!(fsx::read_text(&known), old);
+    fs::remove_file(&known).expect("删得掉");
+    fs::create_dir(&known).expect("建得了");
+    again("没记进这台机器的 known_hosts（写不进 ");
+    fs::remove_dir(&known).expect("删得掉");
 
-    // 自己配的盖过 Team 的；导入就是去掉自己的，私钥留着（Team 说的那把这台机器上没有）、单独绑定的手机留着
+    // 自己配的盖过 Team 的；导入就是去掉自己的（私钥也是：Team 给了一把），单独绑定的手机留着
     m.ok_with(&["ios-bind", &key, "iPhone-SE3-5"], "", &cx);
     m.ok(&["ios-setup", "ssh=me@192.0.2.99", "ssh_key=~/.ssh/mine", "hub_port=9100"]);
     assert_eq!(one(&m)["state"].str(), "own");
     let ask = lines(&m, &["ios-import", "测试组"]);
     assert_eq!(ask[2..4], ["own", "ok"]);
-    assert_eq!(ask[6], "me@192.0.2.99（Device Hub 端口 9100）");
+    assert_eq!(ask[6], "me@192.0.2.99（SSH 私钥 ~/.ssh/mine、Device Hub 端口 9100）");
     lines(&m, &["ios-import", "apply", tid, &ask[7]]);
     let left = m.config()["ios"].clone();
-    assert_has(
-        &left,
-        obj! { "ssh_key" => "~/.ssh/mine", "teams" => obj! { tid => obj! { "resolver" => "~/bin/find phone" } } },
-        "",
-    );
-    assert!(!left.obj().contains_key("ssh") && !left.obj().contains_key("hub_port"));
+    assert_has(&left, obj! { "teams" => obj! { tid => obj! { "resolver" => "~/bin/find phone" } } }, "");
+    assert!(["ssh", "ssh_key", "hub_port"].iter().all(|k| !left.obj().contains_key(k)), "{left:?}");
     assert!(left["accounts"].obj().keys().count() == 1, "绑定的还在");
     m.ok_with(&["ios-forget", "account", &key], "", &cx);
+    // 只是私钥不一样的：自己写的那把在，就还用它（说得出来、能换成 Team 的）；不在了（换了机器），用 Team 的
+    let mine = ssh_key(&m.home.join(".ssh"), "mine").0;
+    m.ok(&["ios-setup", "ssh_key=~/.ssh/mine"]);
+    let used = |m: &Device| {
+        fsx::write(&answer, r#"{"ok": true, "device": "iPhone-SE3-1", "ssh": "ops@192.0.2.22", "config_home": "/ops/1"}"#);
+        assert_eq!(resolve(m).code, 0);
+        fsx::read_json(&session)["ssh_key"].str().to_string()
+    };
+    assert_eq!((one(&m)["state"].str(), &*used(&m)), ("own", "~/.ssh/mine"));
+    fs::rename(&mine, m.home.join("moved")).expect("挪得走");
+    assert_eq!((one(&m)["state"].str(), used(&m)), ("used", key_path.clone()));
+    fs::rename(m.home.join("moved"), &mine).expect("挪得回");
+    let ask = lines(&m, &["ios-import"]);
+    assert_in("~/.ssh/mine", &ask[6]);
+    lines(&m, &["ios-import", "apply", tid, &ask[7]]);
+    assert_eq!((one(&m)["state"].str(), used(&m)), ("used", key_path));
 
     // 管理员换了路径：要再同意一次；这台机器上不要了的，去掉以后同样要再同意。没写设备解析程序的 Team 什么都不用同意
     lines(&admin, &["team-ios", tid, "host", "resolver=~/bin/other"]);
@@ -3371,25 +3501,47 @@ fn phone_settings(t: &mut Ctx) {
     m.ok(&["team-sync"]);
     assert_eq!((one(&m)["state"].str(), ready(&m).code), ("used", 1), "没有手机可用的不走手机");
 
-    // 导出：用了新的几项写成 version 6，照文件改回来；旧的 version 里不收新的几项
+    // 导出：私钥本身、主机密钥写成 version 9，照文件改回来；旧的 version 里不收
     let f = fx.d.join("team.json");
     let fs_ = path_str(&f);
     lines(&admin, &["team-config", "export", tid, fs_]);
     let mut j = fsx::read_json(&f);
-    let host =
-        obj! { "ssh" => "ops@192.0.2.22", "ssh_key" => "~/.ssh/phones", "config_home" => dir, "hub_port" => 9000, "auto" => false };
-    assert_eq!((j["version"].i64(), &j["ios_login"]), (6, &host));
+    let host_of = |key: &str| {
+        obj! { "ssh" => "ops@192.0.2.22", "ssh_key" => key, "config_home" => dir, "hub_port" => 9000, "auto" => false }
+    };
+    assert_eq!((j["version"].i64(), &j["ios_login"]), (9, &with(&host_of(&text), "known_hosts", host.as_str())));
+    let import = |j: &Value| {
+        put(&f, j);
+        let ck = lines(&admin, &["team-config", "check", tid, fs_]);
+        assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]).len(), 1);
+        ck[CHECK_HEAD..].join("\n")
+    };
     sub(&mut j, &["ios_login"]).insert("hub_port", Value::from(9001));
-    put(&f, &j);
-    let ck = lines(&admin, &["team-config", "check", tid, fs_]);
-    assert_in("登录用的 iPhone 怎么连：", &ck[CHECK_HEAD..].join("\n"));
-    assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]).len(), 1);
+    assert_in("登录用的 iPhone 怎么连：", &import(&j));
     assert_eq!(devices(&admin, tid)["ios_login"]["hub_port"].i64(), 9001);
     sub(&mut j, &[]).insert("version", Value::from(5));
     put(&f, &j);
     let r = admin.run(&["team-config", "check", tid, fs_]);
     assert_ne!(r.code, 0);
     assert_in("version 写 6", &r.out);
+    assert_in("version 写 9", &r.out);
+    assert_not_in("PRIVATE KEY-----\n", &r.out);
+
+    // 换一把：设备上写成了文件的跟着换；换成以前的写法（私钥在各台设备上的路径，version 6）：设备上的那一份删掉，照路径来
+    let (_, text2, _, fp2) = ssh_key(&fx.d.join("another"), "phones");
+    let six = with(&with(&j, "version", 9), "ios_login", with(&host_of(&text2), "known_hosts", host.as_str()));
+    let said = import(&six);
+    assert_in(&format!("! SSH 私钥 {fp2} 会发给拿到这个 Team 的账号的每台设备，它们都能用它登录 ops@192.0.2.22"), &said);
+    assert_eq!(fsx::read_text(&given_key), text, "还没同步");
+    m.ok(&["team-sync"]);
+    assert_eq!((fsx::read_text(&given_key), fsx::mode(&given_key)), (text2, 0o600));
+    assert!(pin.exists());
+    import(&with(&with(&j, "version", 6), "ios_login", host_of("~/.ssh/phones")));
+    m.ok(&["team-sync"]);
+    assert_eq!(doc(&m, tid).1["ios_login"], with(&host_of("~/.ssh/phones"), "hub_port", 9000));
+    assert!(!given_key.exists() && !pin.exists(), "配置里没有了，写成的文件也没有了");
+    lines(&admin, &["team-config", "export", tid, fs_, "--force"]);
+    assert_eq!(fsx::read_json(&f)["version"].i64(), 6, "只写了路径的，旧版本的 cca 照样能导入");
 
     // 退出了这个 Team：同意过的也不算了
     lines(&admin, &["team-ios", tid, "host", "resolver=~/bin/find phone"]);
@@ -3398,7 +3550,7 @@ fn phone_settings(t: &mut Ctx) {
     lines(&m, &["ios-import", "apply", tid, &ask[7]]);
     assert_has(&m.config()["ios"]["teams"], obj! { tid => obj! { "resolver" => "~/bin/find phone" } }, "");
     lines(&m, &["team-leave", "apply", tid]);
-    assert_eq!(m.config()["ios"], obj! { "ssh_key" => "~/.ssh/mine" });
+    assert!(!m.config().obj().contains_key("ios"), "{:?}", m.config()["ios"]);
 }
 
 /// Team 的节点（cca team node）：列出来不带密钥；加、复制（整份复制，密钥不出这台设备）、去掉；还有账号、别的节点、安装客户端

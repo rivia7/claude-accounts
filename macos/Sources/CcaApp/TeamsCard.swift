@@ -824,10 +824,10 @@ private struct TeamIOSBlock: View {
                 InfoRow(Text(Texts.teamIOSHost(host)), systemImage: "macmini", tint: host.ssh == nil && !rows.isEmpty ? .orange : nil) {
                     if canCopy {
                         RowAction("照这台 Mac 上的写", systemImage: "square.and.arrow.up") { model.setTeamIOSFromHere(team) }
-                            .help("把这台 Mac 上「iOS 登录」里配的整份写进来（SSH 地址、私钥和程序的路径，不带密钥、令牌）：别的设备就不用各自填了")
+                            .help("把这台 Mac 上「iOS 登录」里配的整份写进来（SSH 地址和私钥、几个路径，不带 Swipt 的令牌）：别的设备就不用各自填、各自备私钥了")
                     }
                     RowAction(host.isEmpty ? "填写…" : "修改…", systemImage: "pencil") { model.setTeamIOS(team, account: nil) }
-                        .help("手机接着的那台 Mac 的 SSH 地址、它的 Swipt 配置目录、各台设备上的设备解析程序")
+                        .help("手机接着的那台 Mac 的 SSH 地址、登录它的私钥、它的 Swipt 配置目录、各台设备上的设备解析程序")
                 }
                 .disabled(busy)
             }
@@ -844,8 +844,8 @@ private struct TeamIOSBlock: View {
                 }
                 .disabled(busy)
             }
-            Text("拿到账号的设备登录它时，cca 经 Swipt 操控指定的这一台，登录时看得到手机的实时画面；设备上自己绑定了的照自己的。各台设备用自己的 SSH 密钥连那台 Mac"
-                 + "（密钥、Swipt 的令牌不在这里），连不上的改用自己的浏览器登录。" + (ios.auto == nil ? "" : "设备解析程序在各台设备上运行，那里的人同意过才用。")
+            Text("拿到账号的设备登录它时，cca 经 Swipt 操控指定的这一台，登录时看得到手机的实时画面；设备上自己绑定了的照自己的。这里带着 SSH 私钥时，各台设备用它连那台 Mac"
+                 + "（新设备不用自己备），没带的用自己的；连不上的改用自己的浏览器登录。" + (ios.auto == nil ? "" : "设备解析程序在各台设备上运行，那里的人同意过才用。")
                  + "还没更新的旧版本 cca 不认得这一项。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

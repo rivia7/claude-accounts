@@ -2942,7 +2942,8 @@ final class AppModel {
                 success: "已不再给 \(account) 指定登录用的 iPhone", refresh: t)
     }
 
-    /// 「照这台 Mac 上的写」：怎么连那些手机整份换成这台 Mac 上配的（`cca team ios <Team> --from-here`），别的设备就不用各自填了
+    /// 「照这台 Mac 上的写」：怎么连那些手机整份换成这台 Mac 上配的（`cca team ios <Team> --from-here`），别的设备就不用各自填了。SSH 私钥放进去的是内容，
+    /// 换上一把新的时 cca 先问同意（`team_ios_key`）
     func setTeamIOSFromHere(_ t: TeamEntry) {
         guard t.isAdmin else { return }
         runTeam(.teamIOS(team: t.id, .fromHere), failureTitle: "没能照这台 Mac 上的写", success: "已照这台 Mac 上的写好", refresh: t)

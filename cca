@@ -3597,10 +3597,10 @@ login_use_ios() {   # 这次登录在不在 iOS 设备上：--ios / --local 说�
 	case "${LOGIN_MODE:-}" in local) return 1 ;; ios) return 0 ;; esac
 	local who="$TOOL $ACC_KEY" why
 	if [ "${LOGIN_IOS_ASKED:-}" != "$who" ]; then
-		why=$(py ios-ready "$ACC_KEY" 2>/dev/null); LOGIN_IOS_USE=$?
+		why=$(py ios-ready "$ACC_KEY"); LOGIN_IOS_USE=$?   # 第一次连手机接着的那台 Mac 常常就在这里：记下了它的主机密钥，这一句（stderr）要让人看到
 		LOGIN_IOS_ASKED=$who
 		# 只差同意运行 Team 的设备解析程序：现在就问，同意了再看一次
-		if [ "$LOGIN_IOS_USE" -eq 3 ] && ios_agree && [ -n "$IOS_AGREED" ]; then why=$(py ios-ready "$ACC_KEY" 2>/dev/null); LOGIN_IOS_USE=$?; fi
+		if [ "$LOGIN_IOS_USE" -eq 3 ] && ios_agree && [ -n "$IOS_AGREED" ]; then why=$(py ios-ready "$ACC_KEY"); LOGIN_IOS_USE=$?; fi
 		[ "$LOGIN_IOS_USE" -ne 3 ] || warn "${why}。这次照平常的方式登录（以后都不用这台 iPhone：${CMD} ios auto off --account ${ACC_NAME}）"
 	fi
 	[ "$LOGIN_IOS_USE" -eq 0 ]
@@ -3865,13 +3865,21 @@ cmd_ios() {   # cca [codex|agy] ios [status | setup … | import [Team] | bind <
 ios_tip() {   # ios_tip 名字 现在的值 没写时怎么填：终端里的提示。已经写了的直接回车是不改（要去掉用命令行的参数写空的）
 	if [ -n "$2" ]; then printf '%s（现在是 %s，直接回车不改）: ' "$1" "$2"; else printf '%s（%s）: ' "$1" "$3"; fi
 }
-ios_host_ask() {   # ios_host_ask 题号 标题 说明 [team]：怎么连登录用的 iPhone 的六项，一页问完，cca ios setup 和 cca team ios --host（带 team：在各台设备上用，
-	            # 路径要写全）共用。调用的先把现在的值放进 O_…，填的在 F_… 里：App 里预填着现在的，清空是去掉；终端里直接回车是不改
+ios_host_ask() {   # ios_host_ask 题号 标题 说明 [team [以前写的私钥路径]]：怎么连登录用的 iPhone 的六项，一页问完，cca ios setup 和 cca team ios --host（带 team：
+	            # 在各台设备上用，路径要写全；私钥是这台机器上的文件，内容放进配置）共用。调用的先把现在的值放进 O_…，填的在 F_… 里：App 里预填着现在的，
+	            # 清空是去掉；终端里直接回车是不改
 	local own="${4:-}" path=ios_path dir=ios_path prog=ios_path tok=ios_path at="这台机器上" near="手机就接在这台机器上的留空" k v
-	[ -z "$own" ] || { path=ios_key dir=ios_dir prog=ios_program tok=ios_token_file at="各台设备上" near="不写的话各台设备自己配"; }
+	local key_name="SSH 私钥路径" key_tip="用默认的密钥就留空" key_hint="这台机器上的路径，像 ~/.ssh/id_ed25519；留空用系统默认的 SSH 密钥"
+	if [ -n "$own" ]; then
+		path=ios_key dir=ios_dir prog=ios_program tok=ios_token_file at="各台设备上" near="不写的话各台设备自己配"
+		key_name="SSH 私钥" key_tip="写这台机器上的私钥文件，内容放进配置；各台设备用自己的就留空" key_hint="写这台机器上的私钥文件，像 ~/.ssh/cca_phones：内容放进 Team 的配置，发给拿到账号的设备。"
+		if [ -n "${5:-}" ]; then key_hint="${key_hint}现在写的是各台设备上的路径 ${5}，留空就不变" key_tip="写这台机器上的私钥文件，内容放进配置；现在写的是各台设备上的路径 ${5}，留空就不变"
+		elif [ -n "$O_ssh_key" ]; then key_hint="${key_hint}现在这把写的是它的指纹；清空是去掉"
+		else key_hint="${key_hint}留空的话各台设备用自己的"; fi
+	fi
 	ask_fields "$1" "$2" "$3" \
 		"ssh|text?|ios_ssh|$(ios_tip "控机 SSH 地址" "$O_ssh" "${near}，像 ops@192.0.2.10:22")|控机 SSH 地址|手机接着的那台 Mac（装着 Swipt）：[用户@]主机[:端口]；${near}|${O_ssh}" \
-		"ssh_key|text?|$path|$(ios_tip "SSH 私钥路径" "$O_ssh_key" "用默认的密钥就留空")|SSH 私钥路径|${at}的路径，像 ~/.ssh/id_ed25519；留空用系统默认的 SSH 密钥|${O_ssh_key}" \
+		"ssh_key|text?|$path|$(ios_tip "$key_name" "$O_ssh_key" "$key_tip")|${key_name}|${key_hint}|${O_ssh_key}" \
 		"config_home|text?|$dir|$(ios_tip "控机上的 Swipt 配置目录" "$O_config_home" "用默认的就留空；一台手机一个目录时写到上一层加 *")|Swipt 配置目录|控机上含 swipt/devices.json 的目录，留空用默认的；一台手机一个目录时写到上一层加 *，像 ~/.config/swipt/cli/*|${O_config_home}" \
 		"resolver|text?|$prog|$(ios_tip "设备解析程序路径" "$O_resolver" "可选，按账号找手机、准备代理和定位")|设备解析程序|可选：${at}的一个可执行文件，登录前由它按账号找到手机、准备好代理和定位|${O_resolver}" \
 		"hub_port|text?|ios_hub_port|$(ios_tip "Device Hub 端口" "$O_hub_port" "默认 8923 就留空")|Device Hub 端口|可选：登录时经控机的 swipt-server hub 看手机画面，默认 8923 留空即可|${O_hub_port}" \
@@ -10307,10 +10315,11 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    一台）：拿到这个账号的设备登录它时就用这一台，不用各自绑定。不写账号是看
                                                    现在的，off 是不再指定
       cca team ios Team --from-here | --host | --ssh [用户@]主机[:端口] …
-                                                   怎么连这些 iPhone，和 cca ios setup 的几项一样（控机、私钥路径、Swipt 配置目录、
+                                                   怎么连这些 iPhone，和 cca ios setup 的几项一样（控机、SSH 私钥、Swipt 配置目录、
                                                    设备解析程序、Device Hub、--auto）：--from-here 是照这台机器上配的，--host 是一项项
-                                                   问，写参数只改写了的（空的是去掉）。各台设备登录 Team 给的账号时直接照它，自己
-                                                   不用配；设备解析程序要每台设备同意一次（cca ios import）
+                                                   问，写参数只改写了的（空的是去掉）。--ssh-key 写这台机器上的私钥文件：内容放进配置，
+                                                   各台设备登录 Team 给的账号时直接用，自己不用备；设备解析程序要每台设备同意一次
+                                                   （cca ios import）
       cca team plans [--json]                      浏览器服务有哪几档（Free、Pro、Max、Ultra）、各给多少，你的 Team 是哪一档
       cca team upgrade [Team] [--currency usd|cny] [--code]
                                                    升级、续费：选一种，在浏览器里付款，付好了自动换上。有激活码的也在这里输（--code 直接输）
@@ -10444,7 +10453,7 @@ team_import() {   # team_import Team 文件 | Team --mine
 }
 
 team_export() {   # team_export Team 文件 [--force]：把这个 Team 的配置写成 JSON 文件（600；辅助程序的 team-config export）
-	local out file tid name n nodes
+	local out file tid name n nodes keys=""
 	case "$#:${3:-}" in
 		2:|3:--force) ;;
 		*) FAIL_CODE=team_usage die "用法: cca team export Team 文件 [--force]" ;;
@@ -10453,7 +10462,9 @@ team_export() {   # team_export Team 文件 [--force]：把这个 Team 的配置
 	out=$(py team-config export "$@") || team_fail "$out" "没导出成"
 	{ IFS= read -r file; IFS= read -r tid; IFS= read -r name; IFS= read -r n; IFS= read -r nodes; } <<< "$out"
 	okay "导出了「${name}」的配置（${n} 个账号、${nodes} 个节点）：${file}"
-	[ "$nodes" = 0 ] || warn "文件里有节点的密钥（密码、uuid）：只给自己读写，和密码一样保管，别发给不该看的人"
+	[ "$nodes" = 0 ] || keys="节点的密钥（密码、uuid）"
+	! grep -q -e '-----BEGIN OPENSSH PRIVATE KEY-----' "$file" 2>/dev/null || keys="${keys:+${keys}、}连登录用的 iPhone 用的 SSH 私钥"
+	[ -z "$keys" ] || warn "文件里有${keys}：只给自己读写，和密码一样保管，别发给不该看的人"
 	say "  改好以后导入回去（先说会改什么、问过你再换）：cca team import ${tid:0:8} 文件"
 	gui_done team_exported "导出了「${name}」的配置（${n} 个账号、${nodes} 个节点）"
 }
@@ -10779,14 +10790,15 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | --default | off]] |
 	team_settle
 }
 
-TEAM_IOS_USAGE="用法: cca team ios Team [账号 [设备名 | off]] | cca team ios Team --from-here | cca team ios Team --host | cca team ios Team [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off]"
+TEAM_IOS_USAGE="用法: cca team ios Team [账号 [设备名 | off]] | cca team ios Team --from-here | cca team ios Team --host | cca team ios Team [--ssh [用户@]主机[:端口]] [--ssh-key 私钥文件] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off]"
 
 team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上登录、怎么连那些 iPhone（4.1.11 起；docs/dev/team.md「iOS 登录」）。
 	            # 不写账号是列出来；写了账号（邮箱或者 工具:邮箱；按邮箱记，同一个邮箱的几种账号共用一台）是给它指定：Swipt 里的设备名写在后面，
 	            # 不写就问（App 里是一页表单），off 是不再指定。怎么连和 cca ios setup 的几项一样（4.1.13 起；4.1.11、4.1.12 只有 --ssh、--swipt-config）：
 	            # --from-here 整份照这台机器上配的，--host 是一页问完，写参数只改写了的那几项（空的是去掉）；--auto off 是没写 --ios 时不走手机。
-	            # 跟着配置发给拿到账号的设备；都是地址、路径，SSH 的私钥、Swipt 的令牌本身不在里面。设备解析程序各台设备上同意过才运行（cca ios import）
-	local team="$1" who="" dev="" host="" out tid name how auto e cur kinds stored any="" msg
+	            # 跟着配置发给拿到账号的设备。SSH 私钥放进去的是内容（4.1.19 起；写的是这台机器上的私钥文件，换上一把新的先问同意 team_ios_key_consent），
+	            # 新的设备不用自己备；Swipt 的令牌不在里面。设备解析程序各台设备上同意过才运行（cca ios import）
+	local team="$1" who="" dev="" host="" out tid name how auto e cur kinds stored any="" msg rc fp old_key="" pin=""
 	local O_ssh="" O_ssh_key="" O_config_home="" O_resolver="" O_hub_port="" O_hub_token_file=""
 	local -a kv=()
 	shift
@@ -10818,7 +10830,11 @@ team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上�
 		done <<< "$(printf '%s\n' "$out" | sed 1,10d)"
 		[ -n "$any" ] || say "「${name}」没给哪个账号指定登录用的 iPhone$([ -n "$O_resolver" ] && echo "（由设备解析程序按账号找）" || echo "（各台设备照自己配的：cca ios）")"
 		if [ -n "${O_ssh}${O_ssh_key}${O_config_home}${O_resolver}${O_hub_port}${O_hub_token_file}" ] || [ "$auto" = off ]; then
-			say "  怎么连这些 iPhone：${how}（各台设备用自己的 SSH 私钥）"
+			case "$O_ssh_key" in
+				SHA256:*) cur="SSH 私钥在配置里，跟着发给各台设备" ;;
+				*) cur="各台设备用自己的 SSH 私钥；要放进配置：cca team ios ${tid:0:8} --ssh-key 私钥文件" ;;
+			esac
+			say "  怎么连这些 iPhone：${how}（${cur}）"
 			[ -z "$O_resolver" ] || say "  设备解析程序在各台设备上运行：每台设备上同意过才用（cca ios import）"
 		fi
 		[ -n "$O_ssh" ] || [ -z "$any$O_resolver" ] || team_ios_no_host "$tid"
@@ -10829,13 +10845,25 @@ team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上�
 		elif [ ${#kv[@]} -eq 0 ]; then
 			need_tty
 			local F_ssh="" F_ssh_key="" F_config_home="" F_resolver="" F_hub_port="" F_hub_token_file=""
+			case "$O_ssh_key" in ""|SHA256:*) ;; *) old_key=$O_ssh_key O_ssh_key="" ;; esac   # 以前写的是各台设备上的路径：那一格空着，留空不变
 			ios_host_ask team.ios_host "怎么连登录用的 iPhone" \
-				"「${name}」给的账号在 iPhone 上登录时，各台设备照这里连（那台设备上自己配过的照自己的）。都是地址和路径：SSH 的私钥、Swipt 的令牌本身不写在这里，也不会发给别的设备。设备解析程序在各台设备上运行，每台设备上同意过才用。" team || return 1
-			kv=(host "ssh=$F_ssh" "ssh_key=$F_ssh_key" "config_home=$F_config_home" "resolver=$F_resolver" "hub_port=$F_hub_port" "hub_token_file=$F_hub_token_file")
+				"「${name}」给的账号在 iPhone 上登录时，各台设备照这里连（那台设备上自己配过的照自己的）。SSH 私钥放进配置以后，新的设备不用自己备；Swipt 的令牌不写在这里，也不会发给别的设备。设备解析程序在各台设备上运行，每台设备上同意过才用。" team "$old_key" || return 1
+			kv=(host "config_home=$F_config_home" "resolver=$F_resolver" "hub_port=$F_hub_port" "hub_token_file=$F_hub_token_file")
+			# 没动的地址、私钥不写：写了地址的会照这台机器重新找主机密钥，私钥写的是文件（没动时那一格是指纹）
+			[ "$F_ssh" = "$O_ssh" ] || kv+=("ssh=$F_ssh")
+			[ "$F_ssh_key" = "$O_ssh_key" ] || kv+=("ssh_key=$F_ssh_key")
 		else kv=(host "${kv[@]}")
 		fi
-		out=$(py team-ios "$team" "${kv[@]}") || team_fail "$out" "没改成"
-		{ IFS= read -r name; IFS= read -r cur; IFS= read -r stored; } <<< "$out"
+		rc=0
+		out=$(py team-ios "$team" "${kv[@]}") || rc=$?
+		if [ $rc -eq 3 ]; then
+			{ IFS= read -r fp; IFS= read -r cur; } <<< "$out"
+			team_ios_key_consent "$tid" "$name" "$fp" "$cur" || return 1
+			rc=0
+			out=$(py team-ios "$team" "${kv[@]}" "ok=$fp") || rc=$?
+		fi
+		[ $rc -eq 0 ] || team_fail "$out" "没改成"
+		{ IFS= read -r name; IFS= read -r cur; IFS= read -r stored; IFS= read -r pin; } <<< "$out"
 		msg="「${name}」怎么连登录用的 iPhone：${cur}"
 	elif [ "$dev" = off ]; then
 		[ -n "$cur" ] || { okay "「${name}」本来就没给 ${e} 指定登录用的 iPhone"; gui_done team_ios "「${name}」本来就没给 ${e} 指定登录用的 iPhone"; return 0; }
@@ -10857,12 +10885,28 @@ team_ios() {   # cca team ios Team …：Team 给的账号在哪台 iPhone 上�
 	fi
 	gui_done team_ios "$msg"
 	okay "${msg}；$(team_stored "$stored")"
-	say "  拿到账号的设备下次同步配置时照它（那里自己配的、自己绑定的照自己的）；还没更新的旧版本 cca 不认得它，4.1.11、4.1.12 只认 SSH 地址和配置目录"
+	say "  拿到账号的设备下次同步配置时照它（那里自己配的、自己绑定的照自己的）；还没更新的旧版本 cca 不认得它，4.1.18 和以前的不认配置里的 SSH 私钥，4.1.11、4.1.12 只认 SSH 地址和配置目录"
 	if [ -z "$host" ]; then [ "$dev" = off ] || [ -n "$O_ssh" ] || team_ios_no_host "$tid"
-	elif [ -n "$(py team-ios "$team" 2>/dev/null | sed -n 7p)" ]; then say "  设备解析程序在各台设备上运行：每台设备上同意过才用（cca ios import，或者登录时问）"
+	else
+		out=$(py team-ios "$team" 2>/dev/null)
+		[ "$pin" != unpinned ] || say "  没在这台机器的 known_hosts 里找到那台 Mac 的主机密钥：各台设备第一次连上时各自记下。要都认同一把，先在这台机器上 ssh 连它一次，再运行 cca team ios ${tid:0:8} --ssh $(shq "$(printf '%s\n' "$out" | sed -n 4p)")"
+		[ -z "$(printf '%s\n' "$out" | sed -n 7p)" ] || say "  设备解析程序在各台设备上运行：每台设备上同意过才用（cca ios import，或者登录时问）"
 	fi
 	py team-sync "$tid" >/dev/null 2>&1 || true
 	team_settle
+}
+
+team_ios_key_consent() {   # team_ios_key_consent 编号 名字 指纹 哪台 Mac：换上一把新的 SSH 私钥，发给各台设备以前先问（默认「不」）。0 同意了；1 取消（已经说了）；
+	                         # 不能问时 die。范围是 Team 的编号和私钥的指纹（辅助程序照它核对）
+	local mac="${4:-手机接着的那台 Mac}" why
+	why="拿到「${2}」的账号的每台设备都会有这把私钥（指纹 ${3}），能用它登录 ${mac}，不只是操控手机。以后从 Team 里移除一台设备收不回来：要在那台 Mac 的 ~/.ssh/authorized_keys 里去掉它的公钥，再换一把。最好专门为这个生成一把，别用自己平常用的。"
+	[ -n "$PROMPT_GUI" ] || say "$why"
+	consent team_ios_key "$1:$3" "把 SSH 私钥放进 Team 的配置" "把这把 SSH 私钥放进「${2}」的配置、发给各台设备吗？" "$why" n
+	case $? in
+		0) return 0 ;;
+		1) say "已取消"; gui_cancelled; return 1 ;;
+		*) die "要先同意：在终端里运行 cca team ios（会先问你）" ;;
+	esac
 }
 
 team_ios_key() {   # 命令行的参数 → py team-ios host 的项
@@ -12264,10 +12308,11 @@ team_admin() {   # cca team admin Team [ls] | add 设备 | remove 设备：几�
 
 team_revoke() {   # cca team revoke Team 设备：移除一台设备（或者撤回还没用掉的邀请）。先问
 	[ $# -eq 2 ] || die "用法: cca team revoke Team 设备"
-	local out tid dev label state why
+	local out tid dev label state why mac
 	out=$(py team-revoke plan "$1" "$2") || team_fail "$out" "没有这台设备"
-	IFS=$'\t' read -r tid dev label state <<< "$out"
+	IFS=$'\t' read -r tid dev label state mac <<< "$out"
 	why="服务器就此不认「${label}」的密钥，给它的配置、它同步过的折合金额都删掉，这里也不再列出它。它已经拿到的节点凭证收不回来：要紧的话换掉那些节点的凭证"
+	[ -z "$mac" ] || why="${why}。登录用的 iPhone 接着的 ${mac} 的 SSH 私钥它也拿到了：要紧的话在那台 Mac 的 ~/.ssh/authorized_keys 里去掉它的公钥，换一把（cca team ios ${tid:0:8} --ssh-key 私钥文件）"
 	[ -n "$PROMPT_GUI" ] || say "  ${why}"
 	consent team_revoke "$dev" "移除设备" "从 Team 里移除「${label}」吗？" "$why" n
 	case $? in
@@ -13068,7 +13113,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# Cookie 只有这台 Mac 钥匙串里的密钥解得开；浏览器的要带到另一台 Mac 用 cca browser export
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
-		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
+		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' --exclude 'teams/*/ios_key' \
 		--exclude 'teams/*/*.tmp' --exclude 'teams/*/edit.json' --exclude 'teams/.new.*' \
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude '*/browser-backups' --exclude 'kernels' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \

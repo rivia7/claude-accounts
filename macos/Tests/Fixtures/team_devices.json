@@ -10,7 +10,9 @@
   "default_gmail": {"user": "team-inbox@example.com", "off": ["carol@example.com"]},
   "login_passwords": {"codex": ["frank@example.com"], "agy": []},
   "ios_login": {"devices": {"grace@example.com": "iPhone-SE3-2", "frank@example.com": "iPhone-SE3-1"}, "ssh": "ops@192.0.2.22", "ssh_key": null,
-                "config_home": "~/.config/swipt/cli/*", "resolver": "~/bin/find-phone", "hub_port": null, "hub_token_file": null, "auto": true},
+                "config_home": "~/.config/swipt/cli/*", "resolver": "~/bin/find-phone", "hub_port": null, "hub_token_file": null,
+                "key_fingerprint": "SHA256:7r1Zq0mVnKcXo3TtB9yLw2HsUjEaFdGpRiQxCvN5bM8",
+                "host_fingerprint": "SHA256:Qe4WkT8uYpOzA1sDfGhJ6lKxC3vBnM0rIqLw9EtXyZ2", "auto": true},
   "nodes": ["US-A", "US-C"],
   "devices": [
     {"dev": "0a1b2c3d4e5f6071", "label": "studio-mac", "name": "studio-mac", "state": "joined", "me": true, "grants": "all",

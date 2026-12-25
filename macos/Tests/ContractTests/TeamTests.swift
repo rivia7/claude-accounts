@@ -74,7 +74,8 @@ func teamFixtureTests() {
           flatOnly?.loginPasswords == nil && noFwd?.loginPasswords == nil
           && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.loginPasswords == ["codex": ["frank@example.com"], "agy": []]
           && ResultCode.allKnown.contains(.teamPassword))
-    let phoneHostSet = IOSHost(ssh: "ops@192.0.2.22", configHome: "~/.config/swipt/cli/*", resolver: "~/bin/find-phone")
+    let phoneHostSet = IOSHost(ssh: "ops@192.0.2.22", configHome: "~/.config/swipt/cli/*", resolver: "~/bin/find-phone",
+                               keyFingerprint: "SHA256:7r1Zq0mVnKcXo3TtB9yLw2HsUjEaFdGpRiQxCvN5bM8", hostFingerprint: "SHA256:Qe4WkT8uYpOzA1sDfGhJ6lKxC3vBnM0rIqLw9EtXyZ2")
     check("team devices：登录用的 iPhone（4.1.11 起 ios_login）：邮箱 → 设备名、怎么连那些手机；旧版 cca 没有这一项是 nil（App 不给这一块）；结果码 team_ios 是认得的",
           flatOnly?.iosLogin == nil && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.iosLogin
             == TeamIOSLogin(devices: ["grace@example.com": "iPhone-SE3-2", "frank@example.com": "iPhone-SE3-1"], host: phoneHostSet, auto: true)
@@ -85,7 +86,9 @@ func teamFixtureTests() {
     let grace = TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: "team-1")
     check("登录用的 iPhone 那几行：账号在哪台上登录；那些手机怎么连，没写地址的说清楚各台设备照自己配的",
           Texts.teamAccountIOS(grace, "iPhone-SE3-2") == "team-1（grace@example.com）在 iPhone-SE3-2 上登录"
-          && Texts.teamIOSHost(phoneHostSet) == "这些 iPhone 接在 ops@192.0.2.22 上（Swipt 配置目录 ~/.config/swipt/cli/*、设备解析程序 ~/bin/find-phone）"
+          && Texts.teamIOSHost(phoneHostSet) == "这些 iPhone 接在 ops@192.0.2.22 上（Swipt 配置目录 ~/.config/swipt/cli/*、带着 SSH 私钥和主机密钥、设备解析程序 ~/bin/find-phone）"
+          && Texts.teamIOSHost(IOSHost(ssh: "ops@192.0.2.22", keyFingerprint: "SHA256:x")) == "这些 iPhone 接在 ops@192.0.2.22 上（带着 SSH 私钥）"
+          && Texts.teamIOSHost(IOSHost(ssh: "ops@192.0.2.22", sshKey: "~/.ssh/phones")) == "这些 iPhone 接在 ops@192.0.2.22 上（SSH 私钥 ~/.ssh/phones）"
           && Texts.teamIOSHost(IOSHost(hubPort: 9000)) == "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的（Device Hub 端口 9000）"
           && Texts.teamIOSHost(IOSHost()) == "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的")
     check("team devices：别名按工具（同一个邮箱在 Claude、Codex 里叫得不一样）；旧版 cca 没有 tool_aliases 时用按邮箱的",
@@ -196,6 +199,7 @@ func teamFixtureTests() {
           && pwSet.arguments == ["team", "password", teamA, "agy:frank@example.com"] && pwSet.inApp && pwSet.needsForms)
     let phoneOff = CcaCommand.teamIOS(team: teamA, .off(account: "grace@example.com"))
     let phoneSet = Handoff.teamIOS(team: teamA, account: "grace@example.com"), phoneHost = Handoff.teamIOSHost(team: teamA)
+    check("同意项 team_ios_key（4.1.19 起：把 SSH 私钥放进 Team 的配置）是认得的", ConsentItem.allKnown.contains(.teamIOSKey) && ConsentItem.teamIOSKey.rawValue == "team_ios_key")
     check("命令：team ios … 邮箱 off（不再给一个账号指定登录用的 iPhone）、--from-here、--auto 跑完为止、和同步路由器排队；指定、改和自己填怎么连是提问会话（App 里各一页表单）",
           phoneOff.arguments == ["team", "ios", teamA, "grace@example.com", "off"] && phoneOff.runsToCompletion && phoneOff.gate == CcaCommand.routerSync.gate
           && phoneOff.tool == nil && phoneOff.key == nil && phoneOff.timeout == 180
@@ -525,7 +529,8 @@ enum TierMarkKnown { static func has(_ t: PlanTier) -> Bool { [PlanTier.entry, .
     } else {
         check("夹具里有 Codex 的 frank@example.com", false)
     }
-    // 登录用的 iPhone（cca 4.1.11 起 ios_login）：「不再指定」「照这台 Mac 上的写」「默认走 iPhone」都是一条命令（不用同意）；不是管理员的 Team 不发
+    // 登录用的 iPhone（cca 4.1.11 起 ios_login）：「不再指定」「照这台 Mac 上的写」「默认走 iPhone」都是一条命令（换上一把新的 SSH 私钥时由 cca 问同意）；
+    // 不是管理员的 Team 不发
     m.clearTeamIOS(m.teams[1], account: "grace@example.com")
     m.setTeamIOSFromHere(m.teams[1])
     m.setTeamIOSAuto(m.teams[1], on: false)

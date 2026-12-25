@@ -63,6 +63,11 @@ func isBool(_ x: Any?) -> Bool {
     return CFGetTypeID(n) == CFBooleanGetTypeID()
 }
 
+/// 怎么连手机的那几项里，SSH 私钥、主机密钥只有指纹（SHA256:…），没有的是 null
+func isPhoneKeys(_ row: [String: Any]) -> Bool {
+    ["key_fingerprint", "host_fingerprint"].allSatisfy { row[$0] is NSNull || (row[$0] as? String)?.hasPrefix("SHA256:") == true }
+}
+
 func isNumber(_ x: Any?) -> Bool {
     guard let n = x as? NSNumber else { return false }
     return CFGetTypeID(n) != CFBooleanGetTypeID()

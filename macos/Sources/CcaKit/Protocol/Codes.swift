@@ -692,6 +692,9 @@ struct ConsentItem: KnownValues {
     /// `cca ios import`、在 iOS 设备上登录和测试以前（cca 4.1.13 起）：照 Team 写的怎么连手机来。它的设备解析程序是在这台 Mac 上运行的程序，路径是管理员写的，
     /// 默认不同意；只是去掉这台 Mac 上自己配的那几项时默认同意。范围是 Team 的编号和它现在写的、会去掉的那几项的摘要：哪边变了都重新问
     static let iosImport = ConsentItem(rawValue: "ios_import")
+    /// `cca team ios --host` / `--from-here` / `--ssh-key`（cca 4.1.19 起）：把连手机接着的那台 Mac 的 SSH 私钥放进 Team 的配置，发给拿到账号的每台设备
+    /// （它们都能登录那台 Mac，移除设备收不回来；范围是 Team 的编号和私钥的指纹，默认不同意；还是原来那一把时不问）。
+    static let teamIOSKey = ConsentItem(rawValue: "team_ios_key")
     /// `cca cost hook on`：在共享的 ~/.claude/settings.json 里加一条 SessionStart hook，Claude App 里的 Code 会话开始时记下 App 登录的账号
     /// （范围为空，默认同意；PROTOCOL 4.2）。
     static let costHook = ConsentItem(rawValue: "cost_hook")
@@ -712,7 +715,7 @@ struct ConsentItem: KnownValues {
     static let riskConflict = ConsentItem(rawValue: "risk_conflict")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
-                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .costHook,
+                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .teamIOSKey, .costHook,
                                           .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig, .riskConflict]
 }
 

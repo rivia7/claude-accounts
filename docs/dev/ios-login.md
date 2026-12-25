@@ -10,7 +10,7 @@
 `{"auto", "screen", "helper", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file", "accounts": {账号: {"device", "browser", "auto", "ssh", …}}, "teams": {Team 的编号: {"resolver": 同意过的路径}}}`：`cca ios setup|bind|auto|import|forget` 改它。
 账号的键是 `acct_id`（按邮箱：同一个邮箱的三种账号共用一台）。`auto` 默认开：知道用哪台手机就默认在手机上登录（账号单独说的 → 这台机器说的 → Team 说的，`auto_of`）；`cca login 账号 --ios [设备]`、`--local` 说这一次的。
 `helper`（4.1.13 起）是脚本没走完时请哪个 Gemini 账号接着做（`acct_id`）；没有这一项是每次问，`"off"` 是不请（下面「脚本没走完时」）。
-里面没有密钥：`ssh_key` 是私钥的路径，`hub_token_file` 是**控机上**令牌文件的路径。「怎么连」的六项（`ssh`……`hub_token_file`）读成一个 `Host`（`ios_host.rs`），和 Team 写的键一样。
+这里没有密钥：`ssh_key` 是私钥的路径，`hub_token_file` 是**控机上**令牌文件的路径。「怎么连」的六项（`ssh`……`hub_token_file`）读成一个 `Host`（`ios_host.rs`），和 Team 写的键一样。
 
 ## 用哪台手机（`ios.rs` 的 `resolve_target`）
 
@@ -19,11 +19,10 @@
 - 写明的、绑定的不经设备解析程序。Team 指定的**经它**：配了它，就是要它先给手机对好代理和定位；请求里带着 `device`，它给的不是这一台（`same_phone`）就让它还原、停下，
   它没成也停下，不绕过它直接连。指定了的它不用再按账号找：登录前说的那一句是「正在准备 … 的 iOS 设备 SE3-1」，没指定的才是「正在找」。
   好处是不靠它的登记表里有这个账号、只对得上一台，不是快：2026-12-24 三次真机登录里它跑了 57～97 秒，按账号查手机只占开头约 2.4 秒，其余是解锁、对代理和定位、测出口，指定了照样要做。
-- 设备解析程序：stdin 一个 JSON `{"version": 1, "op": "resolve", "tool", "key", "email", "alias", "node", "device"（4.1.11 起，Team 指定了才有）}`，stdout 最后一个 JSON 是
+- 设备解析程序：stdin 一个 JSON `{"version": 1, "op": "resolve", "tool", "key", "email", "alias", "node", "device"（4.1.11 起，Team 指定了才有）, "ssh", "ssh_key"（4.1.19 起：cca 会用的地址、私钥文件，知道才有）}`，stdout 最后一个 JSON 是
   `{"ok", "error", "device", "label", "expected_name", "browser", "ssh", "ssh_key", "config_home", "hub_port", "hub_token_file", "hub_device", "cleanup", "cleanup_state"}`（除了 `device` 都可以没有）；
   `cleanup` 是 true 时用完再叫它一次（`"op": "cleanup"`，带着 `cleanup_state`）。一次最多等 `RESOLVER_WAIT`（10 分钟）。
-- 怎么连：照绑定时单独写的、这台机器上配的；没配控机、本机也没有登记着这台手机的 swipt 时，照 Team 说的那台 Mac。私钥总是这台机器自己的（`ssh_key` 是路径：自己没写时照 Team 写的，都没写就照 `~/.ssh/config`）；
-  `BatchMode`：不问密码、不问指纹；不转发 SSH agent、X11（`ssh_argv`：控机的地址可能是 Team 给的）。
+- 怎么连：照绑定时单独写的、这台机器上配的；没配控机、本机也没有登记着这台手机的 swipt 时，照 Team 说的那台 Mac。私钥、主机密钥见下面「经 SSH 连控机」。
 - 不默认在手机上登录、说不清用哪台的照平常登录。`login_use_ios`（bash）问 `py ios-ready`：0 用手机、1 不用、3 是 Team 指定的手机现在用不了（stdout 说为什么）：没写 `--ios` 的说一声、照平常的方式登录
   （拿到账号的人不一定连得上那台 Mac），写明了 `--ios` 的（App 的「在 iOS 设备上登录」）停下来说原因。一次登录只问一次、前后都照它。
 
@@ -39,8 +38,24 @@
   同意过、后来不见了的照样去叫它，由它报「没有这个文件」。
 - 什么时候问：`cca ios import [Team]`；登录、`cca ios test` 要用到它时（`ios_agree`，写明了设备的不经它、不问）。问的是同意项 `ios_import`（`编号:摘要`，摘要是 Team 现在写的几项和会换掉的自己的几项：哪边变了都要再问），默认「不」；
   能当场问的是终端、提问会话，App 的「测试 iOS 设备连接」不是提问会话：发 `consent`、弹框、带着授权重跑。后台的、管道里的不问，照没同意的办。
-- `cca ios import` 还把这台机器上自己配的、盖过了 Team 的几项去掉（一起说清楚、一次问完；绑定的手机不动；Team 写的那把私钥这台机器上没有时，自己的 `ssh_key` 留着）。`cca ios forget --team Team` 是不再运行它的设备解析程序，退出那个 Team 时也去掉。
+- `cca ios import` 还把这台机器上自己配的、盖过了 Team 的几项去掉（一起说清楚、一次问完；绑定的手机不动；Team 没给私钥、它写的那把这台机器上又没有时，自己的 `ssh_key` 留着）。`cca ios forget --team Team` 是不再运行它的设备解析程序，退出那个 Team 时也去掉。
 - 给 App 的：账号的 `prepares`、`held`，`config.ios_login.teams` 的 `state`（`used` | `ask` | `missing` | `own`，`state_of`），PROTOCOL 2.2、4.15「用 Team 的设置」。
+
+### 经 SSH 连控机（`ios_ssh.rs`）
+
+新的设备上没有登录控机的私钥，也没连过它：以前要自己备好私钥、在终端里 ssh 一次收下指纹。4.1.19 起管理员把**私钥本身**和控机的主机密钥放进 Team 的配置（team.md「iOS 登录」），设备上什么都不用备。
+登录、找手机、看画面、请 Gemini 接着做都经同一个 `Link`（会话文件里是 `ssh`、`ssh_key`、`lent`、`pinned`），`Link::to` 定用什么：
+
+- 私钥：自己写了的（`cca ios setup --ssh-key`、绑定时写的）照自己的，那个文件不在了的不算；不然是 Team 给的；都没有就照 `~/.ssh/config`、系统默认的。Team 的只在它说的就是要连的那台 Mac 时用（`TeamPhone::is_at`）。
+  ssh 只认文件：第一次要连时写成 `~/.cca/teams/<编号>/ios_key`（600，先写旁边的再换上；只有这一个地方有它），带 `IdentitiesOnly=yes`（不把这台机器 agent 里的钥匙一把把递过去）、`AddKeysToAgent=no`。
+  Team 换了一把、去掉了，同步到新的配置时这个文件跟着换、删掉（`key_follow`，下面的 `ios_host` 也是）；退出 Team 时整个目录删掉。
+- 主机密钥：Team 给了的只认那一把，第一次就核对得了，不是「第一次见到谁就信谁」：连以前写成 `~/.cca/teams/<编号>/ios_host`（known_hosts 的写法，就一行），`UserKnownHostsFile` 指着它、`StrictHostKeyChecking=yes`，
+  带着 `HostKeyAlias`（地址是 `~/.ssh/config` 里的别名的，也找得到那一行）。
+  同时记进这台机器的 `~/.ssh/known_hosts`（`record`，说一声）：设备解析程序、人自己也要连控机，照的是平常的那一份，所以叫它以前就记好。和 `accept-new` 一样，那里没记过这台机器的才记；已经记着另一把的不动，说一次怎么办——
+  不然管理员写个地址，就能给成员早就信任的主机再加一把密钥。写不进 known_hosts 的也只说一次，cca 自己照样连。
+  Team 没给的（管理员那台机器没连过它、或者连的是自己配的控机）用 `accept-new`：第一次连上时由 ssh 记下，cca 说一声。两种以后变了都不连，说清楚怎么办（`why`）。
+- 参数里一律 `BatchMode=yes`（不问密码、不问指纹：没人在旁边答），不转发 SSH agent、X11（控机的地址可能是 Team 给的）。私钥不进命令行、环境变量，也不进说的话：错误里只有文件名和指纹（`Key` 的 `Debug` 也是）。
+- 只收没有口令的 OpenSSH 私钥（`Key::parse`：`-----BEGIN OPENSSH PRIVATE KEY-----`，中间怎么换行都认）。带口令的没人能在各台设备上输；旧的 PEM 写法、安全密钥（`sk-`）的说怎么换一把。
 
 ### 照名字找手机（`ios_find.rs`，4.1.11 起）
 

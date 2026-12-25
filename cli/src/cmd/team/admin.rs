@@ -11,8 +11,8 @@
 //!             某几个账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
 //!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "default_gmail": {"user", "password",
 //!             "off"?: [邮箱…]}（4.1.17 起，没单独设的账号都用的那个，off 是说了不用的；没设时没有这一项，见 mail::TeamMail）, "ios_login": {"devices": {邮箱: Swipt 里的
-//!             设备名}, "ssh"?, "config_home"?……}（4.1.11 起，某几个账号在哪台 iPhone 上登录、怎么连那些手机，见 admin/ios.rs；没设时没有
-//!             这一项）, "nodes": {"group", "proxies"} | null,
+//!             设备名}, "ssh"?, "config_home"?……}（4.1.11 起，某几个账号在哪台 iPhone 上登录、怎么连那些手机，4.1.19 起连同连它们用的 SSH 私钥，见
+//!             admin/ios.rs；没设时没有这一项）, "nodes": {"group", "proxies"} | null,
 //!             "relay": {"nodes": [{"name", "kind"}], "via"?}（代理中转，见 admin/relay.rs；没设时没有这一项）}。
 //!             转发中转、Gmail 这三项按邮箱记，3.8.0 只管 Claude 账号，3.8.1 起同一个邮箱的 Claude、ChatGPT、Antigravity 账号都照它,
 //!  "devices": {设备编号: {"n": 序数, "label": 管理员起的名字（设备的名字以它为准：align_names）, "state": local | invited | joined |
@@ -562,7 +562,8 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
         doc.set("login_passwords", p);
     }
     // 在哪台 iPhone 上登录、怎么连那些手机（cca team ios，4.1.11 起）：设备名只带这台设备拿到的那几个账号的；怎么连的几项拿到了账号的设备都带
-    // （没指定手机的账号由设备解析程序找；4.1.12 及以前只给账号指定了手机的设备）。都没有时没有这一项。以前的 cca 不认得它：那里照自己的设置（cca ios）
+    // （没指定手机的账号由设备解析程序找；4.1.12 及以前只给账号指定了手机的设备），连同连那台 Mac 的 SSH 私钥（4.1.19 起；和节点的密钥一样只在这台设备
+    // 的那一份里、经它的密钥加密）。都没有时没有这一项。以前的 cca 不认得它：那里照自己的设置（cca ios）
     let phones = doc_ios(&config).to_dict(|e| mine.iter().any(|x| x == e));
     if !mine.is_empty() && !phones.is_empty() {
         doc.set("ios_login", phones);
@@ -1920,8 +1921,9 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
 }
 
 /// py team-revoke plan | apply Team 设备：移除一台设备（或者撤回还没用掉的邀请）。plan（只读）：stdout 是「Team 的编号\t设备编号\t给它
-/// 起的名字\t状态」（bash 据此问同意）。apply：服务器就此不认它的密钥，给它的配置、它传过的折合金额删掉（它已经拿到的节点凭证收
-/// 不回来），这边也不再记着它；stdout：给它起的名字。原因码：no_team、not_admin、no_device、self（管理员移除不了自己这台）、not_attached、以及请求没成的那些
+/// 起的名字\t状态\t它拿到的 SSH 私钥能登录的那台 Mac」（最后一栏：配置里没带着私钥时没有；bash 据此问同意）。apply：服务器就此不认它的密钥，给它的
+/// 配置、它传过的折合金额删掉（它已经拿到的节点凭证收不回来），这边也不再记着它；stdout：给它起的名字。
+/// 原因码：no_team、not_admin、no_device、self（管理员移除不了自己这台）、not_attached、以及请求没成的那些
 pub fn cmd_team_revoke(args: &[String]) -> R<()> {
     let [mode, sel, device] = args else {
         return Err(Fail::Die("用法: py team-revoke plan | apply Team 设备".into()));
@@ -1949,7 +1951,14 @@ pub fn cmd_team_revoke(args: &[String]) -> R<()> {
         );
     }
     if mode == "plan" {
-        out!("{}\t{dev}\t{}\t{}", t.id, d.at("label").py_str(), d.at("state").py_str());
+        // 手机接着的那台 Mac 的私钥它也拿到了：移除了照样登录得了，要说一声
+        let ios = doc_ios(&a.dict("config").unwrap_or_default());
+        let mac = ios
+            .creds
+            .key
+            .filter(|_| d.str("state").as_deref() == Some("joined"))
+            .map_or(String::new(), |k| format!("\t{}", if ios.host.ssh.is_empty() { &k.fp } else { &ios.host.ssh }));
+        out!("{}\t{dev}\t{}\t{}{mac}", t.id, d.at("label").py_str(), d.at("state").py_str());
         return Ok(());
     }
     let cfg = match admin_cfg(&t)? {

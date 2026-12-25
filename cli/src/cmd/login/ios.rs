@@ -8,9 +8,10 @@
 
 use super::agy::{agy_code_problem, AGY_LOGGED_IN, AGY_LOGIN_URL};
 use super::ios_agent::{self, Choice};
-use super::ios_find::{locate, same_phone, ssh_argv, Ask};
+use super::ios_find::{locate, same_phone, Ask};
 use super::ios_host::{own_problem, team_problem, Host, KEYS};
 use super::ios_import::{clean_teams, forget_team, held_why, own_host, prep, state_of, teams_view, Prep, State};
+use super::ios_ssh::{key_problem, Link};
 use super::{agy_login_target, ascii_only, login_code_re, login_hint_url, login_target, q_get};
 use crate::cmd::table::need;
 use crate::cmd::team::{team_hosts, team_password, team_phone, TeamPhone};
@@ -133,9 +134,9 @@ pub fn check_field(field: &str, value: &str) -> String {
         "ios_device" => device_problem(value),
         "ios_ssh" => ssh_problem(value).err().unwrap_or_default(),
         "ios_path" => path_problem(value, "路径"),
-        // Team 的（cca team ios）：在别的机器上用，路径要写全
+        // Team 的（cca team ios）：在别的机器上用，路径要写全；私钥是这台机器上的文件，内容放进 Team 的配置
         "ios_dir" => team_problem("config_home", value),
-        "ios_key" => team_problem("ssh_key", value),
+        "ios_key" => key_problem(value),
         "ios_program" => team_problem("resolver", value),
         "ios_token_file" => team_problem("hub_token_file", value),
         "ios_hub_port" => hub_port_problem(value).err().unwrap_or_default(),
@@ -642,7 +643,7 @@ pub fn cmd_ios_status(args: &[String]) -> R<()> {
             State::Missing => "它的设备解析程序不在这台机器上，或者运行不了".to_string(),
             State::Own => format!("这台机器上自己配的优先；改用它的：{} ios import", t().cmd),
         };
-        out!("  「{}」的设置：{}——{how}", x.team, x.host.say("没说手机接在哪台 Mac 上"));
+        out!("  「{}」的设置：{}——{how}", x.team, x.say("没说手机接在哪台 Mac 上"));
     }
     let mut rows = Vec::new();
     for k in table.keys() {
@@ -703,8 +704,8 @@ pub struct Target {
     pub label: String,
     pub expected_name: String,
     pub browser: String,
-    pub ssh: String,
-    pub ssh_key: String,
+    /// 怎么连手机接着的那台 Mac（ssh 是空的：手机就接在这台机器上）
+    pub link: Link,
     pub config_home: String,
     pub hub_port: u16,
     pub hub_token_file: String,
@@ -724,13 +725,11 @@ pub struct Target {
 
 impl Target {
     pub fn to_dict(&self) -> Dict {
-        dict! {
+        let d = dict! {
             "device" => self.device.as_str(),
             "label" => self.label.as_str(),
             "expected_name" => self.expected_name.as_str(),
             "browser" => self.browser.as_str(),
-            "ssh" => self.ssh.as_str(),
-            "ssh_key" => self.ssh_key.as_str(),
             "config_home" => self.config_home.as_str(),
             "hub_port" => if self.hub_port > 0 { V::Int(self.hub_port as i64) } else { V::None },
             "hub_token_file" => self.hub_token_file.as_str(),
@@ -744,7 +743,9 @@ impl Target {
             "helped" => self.helped,
             "left" => self.left.clone(),
             "spent" => self.spent.clone(),
-        }
+        };
+        self.link.put_in(&d);
+        d
     }
 
     pub fn from_dict(d: &Dict) -> Target {
@@ -760,8 +761,7 @@ impl Target {
                     "chrome".into()
                 }
             },
-            ssh: str_field(d, "ssh"),
-            ssh_key: str_field(d, "ssh_key"),
+            link: Link::of(d),
             config_home: str_field(d, "config_home"),
             hub_port: port_field(d, "hub_port").unwrap_or(0),
             hub_token_file: str_field(d, "hub_token_file"),
@@ -888,6 +888,18 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         if !team_dev.is_empty() {
             req.set("device", team_dev.as_str());
         }
+        // 它自己也要连手机接着的那台 Mac：cca 会用的地址、私钥告诉它，主机密钥先记下（它照平常的 known_hosts）
+        let at = if host.ssh.is_empty() { team.as_ref().map_or(String::new(), |x| x.host.ssh.clone()) } else { host.ssh.clone() };
+        if !at.is_empty() {
+            let link = match Link::to(&at, &host.ssh_key, team.as_ref()) {
+                Ok(x) => x,
+                Err(why) => return die(why),
+            };
+            req.set("ssh", link.ssh);
+            if !link.key.is_empty() {
+                req.set("ssh_key", path::expanduser(&link.key));
+            }
+        }
         // 它可能要给手机换代理、改定位，几分钟里没有别的动静：先说一声（App 的流程页显示 stderr 的最后一行）。Team 指定了的不用找，说是哪一台
         let whose = key.map_or_else(String::new, |k| format!("{} 的 ", name_of(k)));
         if team_dev.is_empty() {
@@ -966,21 +978,18 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
             key.map_or("<账号>".into(), |k| sh_quote(&name_of(k)))
         ));
     };
-    // 手机在哪台 Mac 上定下来了：那台就是 Team 说的时，没自己写的私钥、Device Hub 照 Team 的
+    // 手机在哪台 Mac 上定下来了：那台就是 Team 说的时，没自己写的 Device Hub 照 Team 的
     if let Some(x) = &team {
         let theirs = x.host.at(&host.ssh);
-        let only =
-            Host { ssh_key: theirs.ssh_key, hub_port: theirs.hub_port, hub_token_file: theirs.hub_token_file, ..Host::default() };
-        host = host.or(&only);
+        host = host.or(&Host { hub_port: theirs.hub_port, hub_token_file: theirs.hub_token_file, ..Host::default() });
     }
 
-    Ok(Target {
+    let mut target = Target {
         device,
         label,
         expected_name,
         browser,
-        ssh: host.ssh,
-        ssh_key: host.ssh_key,
+        link: Link::default(),
         config_home: host.config_home,
         hub_port: host.hub_port.unwrap_or(0),
         hub_token_file: host.hub_token_file,
@@ -994,7 +1003,15 @@ fn resolve_target(c: &Dict, table: &Dict, key: Option<&str>, device_override: &s
         helped: 0,
         left: V::None,
         spent: Dict::new(),
-    })
+    };
+    match Link::to(&host.ssh, &host.ssh_key, team.as_ref()) {
+        Ok(link) => target.link = link,
+        Err(why) => {
+            target.restore();
+            return die(why);
+        }
+    }
+    Ok(target)
 }
 
 fn proc_err_text(e: ProcError) -> String {
@@ -1117,7 +1134,7 @@ fn swipt_script(cfg: &Dict) -> String {
 
 fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict> {
     let stdin_js = swipt_script(cfg_doc);
-    let done = if target.ssh.is_empty() {
+    let done = if target.link.ssh.is_empty() {
         let mut env = proc::environ();
         if !target.config_home.is_empty() {
             proc::env_set(&mut env, "XDG_CONFIG_HOME", &path::expanduser(&target.config_home));
@@ -1134,17 +1151,20 @@ fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict>
             Err(e) => return die(format!("调用本机 swipt 操控 {} 失败：{}", target.label, proc_err_text(e))),
         }
     } else {
-        let argv = match ssh_argv(&target.ssh, &target.ssh_key, 10, remote_swipt_command(&target.device, &target.config_home)) {
+        let argv = match target.link.argv(10, remote_swipt_command(&target.device, &target.config_home)) {
             Ok(x) => x,
             Err(m) => return die(m),
         };
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         match Proc::new(refs).input(stdin_js.as_bytes()).stdout(Out::Capture).stderr(Out::Capture).timeout(timeout_secs).run() {
             Ok(d) => d,
-            Err(e) => return die(format!("经 SSH（{}）调用 swipt 操控 {} 失败：{}", target.ssh, target.label, proc_err_text(e))),
+            Err(e) => {
+                return die(format!("经 SSH（{}）调用 swipt 操控 {} 失败：{}", target.link.ssh, target.label, proc_err_text(e)))
+            }
         }
     };
 
+    target.link.greet(&done.err());
     let out_str = done.out();
     for line in out_str.lines().rev() {
         if let Some(rest) = text::strip(line).strip_prefix("CCA_IOS_RESULT ") {
@@ -1154,7 +1174,9 @@ fn run_swipt_repl(target: &Target, cfg_doc: &Dict, timeout_secs: f64) -> R<Dict>
         }
     }
     let tail = one_reason(last_line(&done.err()));
-    let msg = if !tail.is_empty() {
+    let msg = if done.rc == 255 && !target.link.ssh.is_empty() {
+        one_reason(&target.link.why(&done.err())) // ssh 自己没连上（255 是它的）
+    } else if !tail.is_empty() {
         tail
     } else if done.rc != 0 {
         format!("swipt 退出码 {}", done.rc)

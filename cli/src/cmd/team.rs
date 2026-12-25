@@ -8,6 +8,7 @@
 use super::cost::COST_DIR;
 use super::hub::{hex32, host_name, host_of, keygen, name_ok, NAME_BAD};
 use super::keyshare::is_num;
+use super::login::ios_ssh::key_follow;
 use super::presence::{flock, key_at, presence_get, presence_post, PRESENCE_DIR};
 use super::router::device_id;
 use super::{arity, Cmd};
@@ -443,6 +444,7 @@ fn sync_fetch(t: &Team, have: i64) -> R<Synced> {
     let newer = newer.map(|o| o.doc);
     follow(t, newer.as_ref(), &j)?;
     if let Some(doc) = newer {
+        key_follow(&t.id, &doc.dict("ios_login").unwrap_or_default());
         let saved = dict! { "v" => 1, "seq" => seq, "at" => now(), "doc" => doc };
         save_json(&t.path("doc.json"), &V::Dict(saved), Some(0o600), true)?;
         forget_grants();

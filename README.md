@@ -161,7 +161,7 @@ Team 是一组设备加一份配置：用哪些账号、每个账号走哪个节
   2. 把它的同步服务器部署到一台 Linux 云服务器上：`cca team deploy 名字 root@服务器`，再在云服务商的安全组里放行它最后列出的端口。没有服务器的话，`cca team hosted 名字` 带你部署到托管平台 Railway（这种不给远程会话做中转）；
   3. 给每台设备发邀请：`cca team invite 名字 设备名`。邀请链接就是那台设备的密钥，像密码一样私下发，别贴到群里。
 - **登录密码**（在 Mac 上自动填）：管理员可以给 Team 的 ChatGPT、Gemini 账号设登录密码（`cca team password 名字 工具:邮箱`，App 里是 Team 的「登录密码」那一块）。拿到这个账号的 Mac 登录它时，cca 在它专属的 Chrome 里把密码填好、提交（Gemini 登录完的授权码也自己接住，不用贴）；运行 cca 的终端要在「系统设置 › 隐私与安全性 › 辅助功能」里允许。密码会到每台拿到这个账号的设备上：只把账号给信得过的设备。
-- **登录用的 iPhone**（要 Swipt）：管理员可以指定 Team 的账号在哪台 iPhone 上登录（`cca team ios 名字 邮箱 设备名`），把怎么连那些 iPhone 也写进 Team（`cca team ios 名字 --from-here` 照这台机器上 `cca ios setup` 配好的，`--host` 一项项填；App 里是 Team 的「登录用的 iPhone」那一块）。拿到账号的设备不用再配，登录时就照它。里面只有地址和路径：各台设备用自己的 SSH 密钥连那台 Mac（密钥、Swipt 的令牌不在 Team 的配置里），连不上的照平常在浏览器里登录。Team 写了外部设备解析程序的，它在各台设备上运行，每台设备上同意过才用（登录时会问，也可以先 `cca ios import`）。
+- **登录用的 iPhone**（要 Swipt）：管理员可以指定 Team 的账号在哪台 iPhone 上登录（`cca team ios 名字 邮箱 设备名`），把怎么连那些 iPhone 也写进 Team（`cca team ios 名字 --from-here` 照这台机器上 `cca ios setup` 配好的，`--host` 一项项填；App 里是 Team 的「登录用的 iPhone」那一块）。拿到账号的设备不用再配，登录时就照它：连那台 Mac 用的 SSH 私钥也能放进 Team（`cca team ios 名字 --ssh-key 私钥文件`，放以前会问你），新设备不用自己备，第一次连时自动把那台 Mac 的主机密钥记进 `~/.ssh/known_hosts`。这把私钥每台拿到账号的设备都有、都能登录那台 Mac，移除设备收不回来，最好专门生成一把；不放的话各台设备用自己的 SSH 密钥。Swipt 的令牌不在 Team 的配置里。连不上的照平常在浏览器里登录。Team 写了外部设备解析程序的，它在各台设备上运行，每台设备上同意过才用（登录时会问，也可以先 `cca ios import`）。
 - 服务器上存的是密文，看不到邮箱、登录、key 和配置的内容；它只看得到设备名、公网 IP、开着几个会话这类信息。
 - 全部用法：`cca team help`。
 

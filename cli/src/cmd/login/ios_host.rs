@@ -1,9 +1,11 @@
 //! 怎么连登录用的 iPhone：控机、密钥、配置目录、设备解析程序、Device Hub 这几项。这台机器上自己配的（`cca ios setup`，config.json 的 `ios`）和
 //! Team 给的（`cca team ios`，配置的 `ios_login`，team/admin/ios.rs）键一样、意思一样，都读成一个 `Host`。
 //!
-//! 里面只有地址、端口和路径，没有密钥、令牌本身：私钥各台机器用自己的，Device Hub 的令牌留在控机上。
+//! 这六项里只有地址、端口和路径，没有密钥、令牌本身：Device Hub 的令牌留在控机上；Team 的配置能另外带着 SSH 私钥（4.1.19 起，`Creds`，ios_ssh.rs），
+//! 没带的各台机器用自己的。
 
 use super::ios::{dir_problem, hub_port_problem, path_problem, ssh_problem};
+use super::ios_ssh::{Creds, HostKey};
 use crate::py::obj::{Dict, V};
 use crate::py::{path, text};
 use crate::re;
@@ -15,7 +17,7 @@ pub const KEYS: [&str; 6] = ["ssh", "ssh_key", "config_home", "resolver", "hub_p
 pub struct Host {
     /// 手机接着的那台 Mac（控机）：[用户@]主机[:端口]。空的：自己配的是就接在这台机器上，Team 的是没说
     pub ssh: String,
-    /// 连它用哪把私钥：运行 cca 的机器上的路径，空的是系统默认的
+    /// 连它用哪把私钥：运行 cca 的机器上的路径，空的是系统默认的（Team 直接给私钥的不写它）
     pub ssh_key: String,
     /// 控机上的 Swipt 配置目录（一台手机一个目录时能写 `*`），空的是默认的
     pub config_home: String,
@@ -95,7 +97,7 @@ impl Host {
     /// 这一份（Team 写的）里，手机接在 ssh 那台 Mac 上时用得上的：ssh 空的是没自己配、就在这台机器上。自己配的是另一台 Mac 时，那台怎么连、它上面
     /// 的目录和 Device Hub 都不是它说的那样
     pub fn at(&self, ssh: &str) -> Host {
-        if ssh.is_empty() || self.ssh.is_empty() || ssh == self.ssh {
+        if ssh.is_empty() || self.ssh.is_empty() || same_mac(ssh, &self.ssh) {
             self.clone()
         } else {
             Host { resolver: self.resolver.clone(), ..Host::default() }
@@ -120,15 +122,20 @@ impl Host {
 
     /// 给人看的一句：「ops@192.0.2.10（Swipt 配置目录 …、SSH 私钥 …）」；没写地址的开头是 none
     pub fn say(&self, none: &str) -> String {
+        self.say_with(&Creds::default(), none)
+    }
+
+    /// 同上，连同 Team 直接给的私钥、主机密钥（只说指纹）
+    pub fn say_with(&self, creds: &Creds, none: &str) -> String {
         let more: Vec<String> = [
-            ("Swipt 配置目录", "config_home"),
-            ("SSH 私钥", "ssh_key"),
-            ("设备解析程序", "resolver"),
-            ("Device Hub 端口", "hub_port"),
-            ("Device Hub 令牌文件", "hub_token_file"),
+            ("Swipt 配置目录", self.config_home.clone()),
+            ("SSH 私钥", creds.key.as_ref().map_or_else(|| self.ssh_key.clone(), |k| k.fp.clone())),
+            ("主机密钥", creds.known.as_ref().map_or_else(String::new, HostKey::fp)),
+            ("设备解析程序", self.resolver.clone()),
+            ("Device Hub 端口", self.get("hub_port")),
+            ("Device Hub 令牌文件", self.hub_token_file.clone()),
         ]
         .iter()
-        .map(|(label, k)| (label, self.get(k)))
         .filter(|(_, v)| !v.is_empty())
         .map(|(label, v)| format!("{label} {v}"))
         .collect();
@@ -155,6 +162,16 @@ impl Host {
         }
         self
     }
+}
+
+/// 两个地址说的是不是同一台 Mac：没写端口就是 22，主机名不分大小写
+pub fn same_mac(a: &str, b: &str) -> bool {
+    let full = |s: &str| {
+        let (at, port) = ssh_problem(s).ok()?;
+        let (user, host) = at.rsplit_once('@').map_or((None, at.as_str()), |(u, h)| (Some(u), h));
+        Some((user.map(str::to_string), host.to_ascii_lowercase(), port.unwrap_or(22)))
+    };
+    a == b || full(a).is_some_and(|x| full(b) == Some(x))
 }
 
 /// 这台机器上自己配的：只查样子（以前存下的相对路径照旧认）
@@ -266,6 +283,11 @@ mod tests {
         assert_eq!(other.or(&team.at(&other.ssh)), other, "另一台 Mac：Team 说的那台的钥匙、目录都不用");
         let any = Host { ssh: String::new(), ..team.clone() };
         assert_eq!(other.or(&any.at(&other.ssh)), Host { ssh: other.ssh.clone(), ..any }, "Team 没说是哪台：哪台都照它的");
+        assert_eq!(team.at("ops@192.0.2.10:22"), team, "写没写 22 是一台");
+        assert!(same_mac("ops@Mac.example.com", "ops@mac.example.com:22") && same_mac("没法认", "没法认"));
+        for other in ["ops@192.0.2.10:2222", "me@192.0.2.10", "192.0.2.10", "ops@192.0.2.1", "", "没法认"] {
+            assert!(!same_mac("ops@192.0.2.10", other), "{other}");
+        }
     }
 
     #[test]

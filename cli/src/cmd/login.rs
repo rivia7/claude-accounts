@@ -25,6 +25,7 @@ mod ios_find;
 pub mod ios_host;
 pub mod ios_import;
 pub mod ios_remote;
+pub mod ios_ssh;
 pub(super) mod sys;
 
 pub use agy::{cmd_agy_login, cmd_agy_probe};

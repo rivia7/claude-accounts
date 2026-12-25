@@ -3,16 +3,19 @@
 //! `cca ios setup`、`cca ios bind`。
 //!
 //! admin.json 的 `config.ios_login`：{"devices": {邮箱: 设备名}, "ssh"?: 手机接着的那台 Mac（[用户@]主机[:端口]）, "config_home"?: 它上面的
-//! Swipt 配置目录（能写 `*`：一台手机一个目录时）——这几项 4.1.11 起；4.1.13 起还有 "ssh_key"?: 连它用的私钥在各台设备上的哪里, "resolver"?: 设备
-//! 解析程序在各台设备上的哪里, "hub_port"?、"hub_token_file"?: 那台 Mac 上的 Device Hub, "auto"?: false（没写 --ios 时不走手机）}。设备名按邮箱记：
-//! 同一个邮箱的三种账号共用一台，和 `cca ios bind` 一样。跟着配置发给拿到这个 Team 的账号的设备（build_doc：设备名只带它拿到的账号的）。
+//! Swipt 配置目录（能写 `*`：一台手机一个目录时）——这几项 4.1.11 起；4.1.13 起还有 "resolver"?: 设备解析程序在各台设备上的哪里, "hub_port"?、
+//! "hub_token_file"?: 那台 Mac 上的 Device Hub, "auto"?: false（没写 --ios 时不走手机）；4.1.19 起还有 "private_key"?: 连那台 Mac 的 SSH 私钥本身,
+//! "known_hosts"?: 那台 Mac 的主机密钥（`Creds`，login/ios_ssh.rs。以前是 "ssh_key"?: 私钥在各台设备上的哪里，由各台设备自己备着；照样认）}。设备名
+//! 按邮箱记：同一个邮箱的三种账号共用一台，和 `cca ios bind` 一样。跟着配置发给拿到这个 Team 的账号的设备（build_doc：设备名只带它拿到的账号的）。
 //!
-//! 里面只有地址和路径，没有密钥本身：SSH 的私钥各台设备用自己的，Swipt 的令牌留在那台 Mac 上（Device Hub 的令牌管得着每一台手机）。设备解析程序
-//! 要在成员的机器上运行，Team 说了不算：那台机器上的人同意过（`cca ios import`）才用。设备上怎么用见 login/ios.rs 的 `resolve_target`
+//! 私钥是凭证，和节点的密钥、登录密码一样只在各台设备自己那一份里、经它的密钥加密。Swipt 的令牌不放进来，留在那台 Mac 上（Device Hub 的令牌管得着
+//! 每一台手机）。设备解析程序要在成员的机器上运行，Team 说了不算：那台机器上的人同意过（`cca ios import`）才用。设备上怎么用见 login/ios.rs 的
+//! `resolve_target`
 
 use super::{admin_of, admin_save, fail, mail_account, settle};
 use crate::cmd::login::ios::device_problem;
-use crate::cmd::login::ios_host::{own_problem, team_problem, Host, KEYS};
+use crate::cmd::login::ios_host::{own_problem, same_mac, team_problem, Host, KEYS};
+use crate::cmd::login::ios_ssh::{known_key, Creds, Key};
 use crate::cmd::mail::doc_has_account;
 use crate::core::model::cfg_load;
 use crate::core::policy::policy_sources;
@@ -20,7 +23,7 @@ use crate::core::team::grants;
 use crate::core::tool::{tools, Tool};
 use crate::out;
 use crate::py::obj::{Dict, V};
-use crate::py::{text, R};
+use crate::py::{exit, text, R};
 
 /// 配置里的设备名、地址、路径最长多少字节（只是不让奇怪的东西撑大配置：每一项的规矩另外查）
 pub const IOS_LEN: usize = 2048;
@@ -30,6 +33,8 @@ pub const IOS_LEN: usize = 2048;
 pub struct TeamIos {
     /// 怎么连那些手机，没写的是空的
     pub host: Host,
+    /// 连那台 Mac 的 SSH 私钥、它的主机密钥，没有的是 None（有私钥时 host 的 ssh_key 是空的，没写地址时没有主机密钥）
+    pub creds: Creds,
     /// 没写 --ios 的登录不走手机（配置里的 "auto": false）：各台设备上自己开了的照自己的
     pub manual: bool,
     /// 账号 → Swipt 里的设备名，照邮箱排好
@@ -43,7 +48,7 @@ impl TeamIos {
 
     /// 写了怎么连那些手机（除了设备名，有一项就算）
     pub fn has_host(&self) -> bool {
-        self.manual || !self.host.is_empty()
+        self.manual || !self.host.is_empty() || !self.creds.is_empty()
     }
 
     /// 用了 4.1.13 才有的几项：导出的文件要写成新的 version（config.rs）
@@ -58,7 +63,7 @@ impl TeamIos {
 
     /// 怎么连，给人看的：没写地址的是各台设备自己配的
     pub fn say_host(&self) -> String {
-        let how = self.host.say("各台设备自己配");
+        let how = self.host.say_with(&self.creds, "各台设备自己配");
         if self.manual {
             format!("{how}；没写 --ios 时不走手机")
         } else {
@@ -66,12 +71,18 @@ impl TeamIos {
         }
     }
 
-    /// 除了设备名的几项写进 d：没写的不写
+    /// 怎么连的几项写进 d（没写的不写）；私钥、主机密钥另外写：配置里和导出的文件里写法不一样
     pub fn put_host(&self, d: &Dict) {
         self.host.put(d);
         if self.manual {
             d.set("auto", false);
         }
+    }
+
+    /// 换一把私钥（None 是去掉）：私钥本身和各台设备上的路径只写一样
+    pub fn set_key(&mut self, key: Option<Key>) {
+        self.host.ssh_key = String::new();
+        self.creds.key = key;
     }
 
     /// 写成配置里的样子；keep：只要哪些账号的（build_doc：这台设备拿到的）
@@ -84,6 +95,7 @@ impl TeamIos {
             out.set("devices", m);
         }
         self.put_host(&out);
+        self.creds.put(&out);
         out
     }
 }
@@ -102,7 +114,14 @@ pub fn doc_ios(d: &Dict) -> TeamIos {
         .filter(|(_, v)| device_problem(v).is_empty())
         .collect();
     devices.sort();
-    TeamIos { host: Host::of(&m, team_problem), manual: matches!(m.get("auto"), Some(V::Bool(false))), devices }
+    let (mut host, mut creds) = (Host::of(&m, team_problem), Creds::of(&m));
+    if creds.key.is_some() {
+        host.ssh_key = String::new();
+    }
+    if host.ssh.is_empty() {
+        creds.known = None; // 不知道是哪台 Mac 的
+    }
+    TeamIos { host, creds, manual: matches!(m.get("auto"), Some(V::Bool(false))), devices }
 }
 
 /// 整份写回配置（admin.json 的 config 的 ios_login）：空的去掉这一项
@@ -114,7 +133,8 @@ pub fn put_ios(config: &Dict, ios: &TeamIos) {
     }
 }
 
-/// team devices --json 的 ios_login：{"devices": {邮箱: 设备名}, Host 的几项（没写的是 null）, "auto": 没写 --ios 时走不走手机}
+/// team devices --json 的 ios_login：{"devices": {邮箱: 设备名}, Host 的几项（没写的是 null）, "key_fingerprint"、"host_fingerprint": 私钥、主机密钥的
+/// 指纹（没有的是 null）, "auto": 没写 --ios 时走不走手机}
 pub fn ios_view(config: &Dict) -> Dict {
     let ios = doc_ios(config);
     let out = Dict::new();
@@ -124,6 +144,7 @@ pub fn ios_view(config: &Dict) -> Dict {
     }
     out.set("devices", m);
     ios.host.show(&out);
+    ios.creds.show(&out);
     out.set("auto", !ios.manual);
     out
 }
@@ -137,8 +158,21 @@ pub struct TeamPhone {
     /// 给这个账号指定的设备名（没给它指定是空的）
     pub device: String,
     pub host: Host,
+    pub creds: Creds,
     /// 没写 --ios 时不走手机
     pub manual: bool,
+}
+
+impl TeamPhone {
+    /// 它说的就是 ssh 那台 Mac（它没说是哪台的都算）
+    pub fn is_at(&self, ssh: &str) -> bool {
+        self.host.ssh.is_empty() || same_mac(ssh, &self.host.ssh)
+    }
+
+    /// 怎么连，给人看的一句；没写地址的开头是 none
+    pub fn say(&self, none: &str) -> String {
+        self.host.say_with(&self.creds, none)
+    }
 }
 
 /// 这个工具里这个邮箱的账号是 Team 给的、那个 Team 的配置里又有 iOS 登录（照它给这台设备的配置；同一个账号在两个 Team 里，先加入的
@@ -160,6 +194,7 @@ pub fn team_phone(tool: &Tool, email: &str) -> Option<TeamPhone> {
         team: g.name.clone(),
         device: ios.device(&email).unwrap_or("").to_string(),
         host: ios.host,
+        creds: ios.creds,
         manual: ios.manual,
     })
 }
@@ -175,22 +210,26 @@ pub fn team_hosts() -> Vec<TeamPhone> {
             team: g.name.clone(),
             device: String::new(),
             host: ios.host,
+            creds: ios.creds,
             manual: ios.manual,
         })
         .collect()
 }
 
-/// py team-ios Team [账号 [set 设备名 | off] | host 项=值… | here]：这个 Team 里的账号在哪台 iPhone 上登录、那些手机怎么连（admin.json 的
-/// config.ios_login）。账号写邮箱或者 工具:邮箱（按邮箱记，同一个邮箱的几种账号共用一台）。
-/// 不写账号：stdout 一行一项：Team 的编号、名字、怎么连（给人看的）、Host 的几项（照 KEYS 的先后，没写的是空的）、没写 --ios 时走不走手机
-/// （on | off），再一个账号一行「邮箱\t哪几种账号\t设备名」（只列指定了的）；写了账号：同样的几行，再是它那一行（没指定时设备名是空的：放在最后，
-/// bash 的 read 会把中间空着的一格并掉）。
+/// py team-ios Team [账号 [set 设备名 | off] | host 项=值… [ok=指纹] | here [ok=指纹]]：这个 Team 里的账号在哪台 iPhone 上登录、那些手机怎么连
+/// （admin.json 的 config.ios_login）。账号写邮箱或者 工具:邮箱（按邮箱记，同一个邮箱的几种账号共用一台）。
+/// 不写账号：stdout 一行一项：Team 的编号、名字、怎么连（给人看的）、Host 的几项（照 KEYS 的先后，没写的是空的；ssh_key 那一行：配置里带着私钥的是它的
+/// 指纹 SHA256:…，写着各台设备上的路径的是路径）、没写 --ios 时走不走手机（on | off），再一个账号一行「邮箱\t哪几种账号\t设备名」（只列指定了的）；
+/// 写了账号：同样的几行，再是它那一行（没指定时设备名是空的：放在最后，bash 的 read 会把中间空着的一格并掉）。
 /// set、off 的 stdout：名字、邮箱、存上了几台的配置。
-/// host：只改写了的那几项（ssh=…、ssh_key=…、config_home=…、resolver=…、hub_port=…、hub_token_file=…、auto=on|off，空的是去掉）；here：整份换成
-/// 这台机器上自己配的（`cca ios setup` 的那几项，主目录下的路径写成 ~/…）。这两种的 stdout：名字、现在怎么连（给人看的）、存上了几台的配置。
-/// 原因码：no_team、not_admin、usage、no_account、ios_device（设备名不对）、ios_host（地址、路径不对，here 时这台机器上没配）、server、publish
+/// host：只改写了的那几项（ssh=…、ssh_key=这台机器上的私钥文件、config_home=…、resolver=…、hub_port=…、hub_token_file=…、auto=on|off，空的是
+/// 去掉）；here：整份换成这台机器上自己配的（`cca ios setup` 的那几项，主目录下的路径写成 ~/…）。私钥放进配置的是内容，不是路径；那台 Mac 的主机密钥
+/// 照这台机器的 known_hosts 写（`repin`）。这两种的 stdout：名字、现在怎么连（给人看的）、存上了几台的配置、配置里有地址却没有它的主机密钥时是
+/// unpinned（没有这种事是空的）。换上了一把新的私钥、ok 说的又不是它：什么都不存，退出码 3，stdout 两行：它的指纹、它能登录的那台 Mac（拿到的人
+/// 都能登录那里：bash 问过同意，带着 ok 再来一次）。
+/// 原因码：no_team、not_admin、usage、no_account、ios_device（设备名不对）、ios_host（地址、路径不对，私钥用不了，here 时这台机器上没配）、server、publish
 pub fn cmd_team_ios(args: &[String]) -> R<()> {
-    const USE: &str = "用法: cca team ios Team [账号 [设备名 | off]] | Team --from-here | Team [--ssh [用户@]主机[:端口]] [--ssh-key 路径] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off]";
+    const USE: &str = "用法: cca team ios Team [账号 [设备名 | off]] | Team --from-here | Team [--ssh [用户@]主机[:端口]] [--ssh-key 私钥文件] [--swipt-config 目录] [--resolver 程序] [--hub-port 端口] [--hub-token-file 路径] [--auto on|off]";
     enum Job<'a> {
         List,
         Show(&'a str),
@@ -199,6 +238,10 @@ pub fn cmd_team_ios(args: &[String]) -> R<()> {
         Here,
     }
     let [sel, rest @ ..] = args else { return fail("usage", USE) };
+    let (rest, ok) = match rest {
+        [head @ .., last] if last.starts_with("ok=") => (head, &last["ok=".len()..]),
+        _ => (rest, ""),
+    };
     let job = match rest {
         [] => Job::List,
         [h] if h == "here" => Job::Here,
@@ -208,6 +251,7 @@ pub fn cmd_team_ios(args: &[String]) -> R<()> {
                 let (k, v) = a.split_once('=').map_or(("", ""), |(k, v)| (k, text::strip(v)));
                 let why = match k {
                     "auto" if matches!(v, "on" | "off") => String::new(),
+                    "ssh_key" => String::new(), // 下面读它的时候说
                     k if KEYS.contains(&k) && v.is_empty() => String::new(),
                     k if KEYS.contains(&k) => team_problem(k, v),
                     _ => return fail("usage", USE),
@@ -234,10 +278,14 @@ pub fn cmd_team_ios(args: &[String]) -> R<()> {
     let (t, a, _lk) = admin_of(sel)?;
     let config = a.dict("config").unwrap_or_default();
     let mut ios = doc_ios(&config);
+    let (was, hosts) = (ios.clone(), matches!(job, Job::Host(_) | Job::Here));
     let show = |ios: &TeamIos| {
         out!("{}\n{}\n{}", t.id, t.name, ios.say_host());
         for k in KEYS {
-            out!("{}", ios.host.get(k));
+            match &ios.creds.key {
+                Some(key) if k == "ssh_key" => out!("{}", key.fp),
+                _ => out!("{}", ios.host.get(k)),
+            }
         }
         out!("{}", if ios.manual { "off" } else { "on" });
     };
@@ -271,35 +319,75 @@ pub fn cmd_team_ios(args: &[String]) -> R<()> {
             e
         }
         Job::Host(kv) => {
-            for (k, v) in kv {
-                if k == "auto" {
-                    ios.manual = v == "off";
-                } else {
-                    ios.host.set(k, v);
+            for (k, v) in &kv {
+                match *k {
+                    "auto" => ios.manual = *v == "off",
+                    "ssh_key" if v.is_empty() => ios.set_key(None),
+                    "ssh_key" => match Key::read(v) {
+                        Ok(key) => ios.set_key(Some(key)),
+                        Err(why) => return fail("ios_host", &why),
+                    },
+                    k => ios.host.set(k, v),
                 }
             }
+            let wrote = |k: &str| kv.iter().any(|(x, _)| *x == k);
+            repin(&mut ios, &was.host.ssh, wrote("ssh"), wrote("ssh_key"));
             ios.say_host()
         }
         Job::Here => {
             let own = cfg_load()?.dict("ios").unwrap_or_default();
-            let host = Host::of(&own, own_problem).portable();
+            let mut host = Host::of(&own, own_problem);
+            let file = std::mem::take(&mut host.ssh_key);
+            let mut host = host.portable();
             if host.is_empty() {
                 return fail("ios_host", "这台机器上还没有自己的 iOS 登录设置：先 cca ios setup，或者直接在这里写");
             }
             if let Some(why) = KEYS.iter().map(|k| team_problem(k, &host.get(k))).find(|w| !w.is_empty()) {
                 return fail("ios_host", &format!("这台机器上的设置不能给别的设备用：{why}"));
             }
+            // 私钥：这台机器上写了哪一把就放进去哪一把；没写的（照 ssh 自己的），还是那台 Mac 时原来的留着
+            if !file.is_empty() && !host.ssh.is_empty() {
+                match Key::read(&file) {
+                    Ok(key) => ios.set_key(Some(key)),
+                    Err(why) => return fail("ios_host", &why),
+                }
+            } else if same_mac(&host.ssh, &was.host.ssh) {
+                host.ssh_key = was.host.ssh_key.clone();
+            } else {
+                ios.set_key(None);
+            }
             ios.host = host;
             ios.manual = matches!(own.get("auto"), Some(V::Bool(false)));
+            repin(&mut ios, &was.host.ssh, true, true);
             ios.say_host()
         }
     };
+    let fp = |x: &TeamIos| x.creds.key.as_ref().map(|k| k.fp.clone());
+    if let Some(new) = fp(&ios).filter(|f| fp(&was).as_ref() != Some(f) && f != ok) {
+        out!("{new}\n{}", ios.host.ssh);
+        return exit(3);
+    }
     put_ios(&config, &ios);
     a.set("config", config);
     admin_save(&t.id, &a)?;
     let stored = if t.attached() { settle(&t, &a, None)? } else { 0 };
     out!("{}\n{said}\n{stored}", t.name);
+    if hosts {
+        out!("{}", if ios.creds.known.is_none() && !ios.host.ssh.is_empty() { "unpinned" } else { "" });
+    }
     Ok(())
+}
+
+/// 那台 Mac 的主机密钥：照这台机器记着的写（管理员连过它，known_hosts 里有）。写了地址（again，和原来一样的也算）的重新找，换了一台又没找到的去掉；
+/// 只换了私钥（fill）的，没有才找
+fn repin(ios: &mut TeamIos, was: &str, again: bool, fill: bool) {
+    let known = &mut ios.creds.known;
+    if ios.host.ssh.is_empty() || !same_mac(&ios.host.ssh, was) {
+        *known = None;
+    }
+    if !ios.host.ssh.is_empty() && (again || fill && known.is_none()) {
+        *known = known_key(&ios.host.ssh).or(known.take());
+    }
 }
 
 /// 这个邮箱在这份配置里是哪几种账号（「Claude、ChatGPT」）
@@ -311,6 +399,8 @@ fn kinds_of(config: &Dict, email: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::login::ios_ssh::{tests::keygen, HostKey};
+    use crate::py::fs::{read_text, TempDir};
     use crate::py::json;
 
     fn d(s: &str) -> Dict {
@@ -332,6 +422,7 @@ mod tests {
         let dev = |e: &str, d: &str| (e.to_string(), d.to_string());
         let want = TeamIos {
             host: Host { ssh: "ops@192.0.2.10:22".into(), config_home: "~/.config/swipt x/*".into(), ..Host::default() },
+            creds: Creds::default(),
             manual: false,
             devices: vec![dev("alice@example.com", "iPhone SE3-1"), dev("bob@example.com", "iPhone-SE3-2")],
         };
@@ -359,7 +450,7 @@ mod tests {
         // 给 App 的：没写的是 null
         assert_eq!(
             js(ios_view(&bad)),
-            r#"{"devices": {}, "ssh": null, "ssh_key": null, "config_home": null, "resolver": null, "hub_port": null, "hub_token_file": null, "auto": true}"#
+            r#"{"devices": {}, "ssh": null, "ssh_key": null, "config_home": null, "resolver": null, "hub_port": null, "hub_token_file": null, "key_fingerprint": null, "host_fingerprint": null, "auto": true}"#
         );
         assert_eq!(kinds_of(&c, "alice@example.com"), "Claude、ChatGPT");
         assert_eq!(got.say_host(), "ops@192.0.2.10:22（Swipt 配置目录 ~/.config/swipt x/*）");
@@ -387,5 +478,41 @@ mod tests {
         assert!(only.has_host() && !only.is_empty() && only.beyond_ssh());
         assert_eq!(js(only.to_dict(|_| true)), r#"{"auto": false}"#);
         assert_eq!(only.say_host(), "各台设备自己配；没写 --ios 时不走手机");
+    }
+
+    #[test]
+    fn the_key_itself_travels_with_the_settings() {
+        // 4.1.19 起：私钥本身、那台 Mac 的主机密钥；以前写的路径让给它，没说是哪台 Mac 的主机密钥不算
+        let dir = TempDir::new().expect("有临时目录");
+        let key = Key::read(&keygen(&dir.path, "phones", &["-t", "ed25519", "-N", ""])).expect("刚生成的");
+        let public = read_text(&format!("{}.pub", keygen(&dir.path, "host", &["-t", "ed25519", "-N", ""]))).expect("刚生成的");
+        let known = HostKey::parse(&public).expect("是公钥");
+        let ios = |ssh: &str, path: &str| {
+            let c = d(r#"{"accounts": {"claude": {"alice@example.com": "US-A"}}}"#);
+            let m = d(&format!(r#"{{"ssh": "{ssh}", "ssh_key": "{path}"}}"#));
+            Creds { key: Some(key.clone()), known: Some(known.clone()) }.put(&m);
+            c.set("ios_login", m);
+            c
+        };
+        let c = ios("ops@192.0.2.10", "~/.ssh/phones");
+        let got = doc_ios(&c);
+        assert_eq!((got.host.ssh_key.as_str(), got.creds.key.as_ref()), ("", Some(&key)));
+        assert!(got.has_host() && !got.is_empty());
+        put_ios(&c, &got);
+        let saved = c.dict("ios_login").expect("有");
+        assert_eq!((saved.str("private_key").as_deref(), saved.has("ssh_key")), (Some(key.text()), false));
+        assert_eq!(doc_ios(&c), got, "写出去、读回来是一样的");
+        assert_eq!(got.say_host(), format!("ops@192.0.2.10（SSH 私钥 {}、主机密钥 {}）", key.fp, known.fp()));
+        let shown = js(ios_view(&c));
+        assert!(shown.contains(&key.fp) && shown.contains(&known.fp()) && !shown.contains("PRIVATE KEY"), "{shown}");
+        assert_eq!(doc_ios(&ios("", "")).creds, Creds { key: Some(key.clone()), known: None });
+        // 换成没有私钥：路径、内容都去掉；主机密钥跟着地址走
+        let mut x = got.clone();
+        x.set_key(None);
+        assert_eq!(x.creds, Creds { key: None, known: Some(known.clone()) });
+        repin(&mut x, "ops@192.0.2.10:22", false, false);
+        assert_eq!(x.creds.known.as_ref(), Some(&known), "还是那台");
+        repin(&mut x, "ops@192.0.2.99", false, false);
+        assert_eq!(x.creds.known, None, "换了一台");
     }
 }

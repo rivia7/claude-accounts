@@ -6,6 +6,7 @@
 
 use super::ios::{account_view, ios_section, save_ios_section, str_field, tell_app};
 use super::ios_host::{runnable, Host, KEYS};
+use super::ios_ssh::Key;
 use crate::cmd::team::{find_team, team_hosts, team_phone, TeamPhone};
 use crate::cmd::{arg, arity};
 use crate::core::model::{cfg_load, parse_key};
@@ -65,20 +66,27 @@ fn resolver_state(sec: &Dict, team: &TeamPhone) -> State {
     }
 }
 
-/// 这台机器上自己配的、和 Team 写的不一样的几项：它们盖过了 Team 的。私钥在哪是每台机器自己的事，不算
-fn overrides(own: &Host, team: &Host) -> Host {
-    let (a, b) = (own.clone().portable(), team.clone().portable());
+/// 这台机器上自己配的、和 Team 写的不一样的几项：它们盖过了 Team 的。私钥在哪是每台机器自己的事，不算；Team 直接给了一把、这台机器上自己用的
+/// 是另一把时算（管理员换了钥匙，自己的那把就登录不了了）
+fn overrides(own: &Host, team: &TeamPhone) -> Host {
+    let (a, b) = (own.clone().portable(), team.host.clone().portable());
     let mut out = Host::default();
     for k in KEYS.iter().filter(|k| **k != "ssh_key") {
         if a.get(k) != b.get(k) {
             out.set(k, &own.get(k));
         }
     }
+    let mine = &own.ssh_key;
+    if let Some(key) = team.creds.key.as_ref().filter(|_| !mine.is_empty() && path::isfile(&path::expanduser(mine))) {
+        if Key::read(mine).as_ref() != Ok(key) {
+            out.ssh_key = mine.clone();
+        }
+    }
     out
 }
 
 pub fn state_of(sec: &Dict, own: &Host, team: &TeamPhone) -> State {
-    if !overrides(own, &team.host).is_empty() {
+    if !overrides(own, team).is_empty() {
         State::Own
     } else if !own.resolver.is_empty() {
         State::Used // 自己配的就是它：不用另外同意
@@ -125,6 +133,7 @@ pub fn teams_view(sec: &Dict) -> List {
     for team in team_hosts() {
         let d = dict! { "id" => team.id.as_str(), "name" => team.team.as_str() };
         team.host.show(&d);
+        team.creds.show(&d);
         d.set("auto", !team.manual);
         d.set("state", state_of(sec, &own, &team).name());
         out.push(d);
@@ -132,10 +141,11 @@ pub fn teams_view(sec: &Dict) -> List {
     out
 }
 
-/// 导入会换掉这台机器上自己配的哪几项。私钥：Team 没写、写的那把这台机器上没有时留着自己的
-fn dropped(own: &Host, team: &Host) -> Host {
+/// 导入会换掉这台机器上自己配的哪几项。私钥：Team 没给，也没写、写的那把这台机器上没有时留着自己的
+fn dropped(own: &Host, team: &TeamPhone) -> Host {
     let mut out = own.clone();
-    if team.ssh_key.is_empty() || !path::isfile(&path::expanduser(&team.ssh_key)) {
+    let path = &team.host.ssh_key;
+    if team.creds.key.is_none() && (path.is_empty() || !path::isfile(&path::expanduser(path))) {
         out.ssh_key = String::new();
     }
     out
@@ -178,7 +188,7 @@ fn ios_import(args: &[String]) -> R<()> {
             },
         };
         for team in team_hosts().iter().filter(|x| only.is_empty() || x.id == only) {
-            let gone = if overrides(&own, &team.host).is_empty() { Host::default() } else { dropped(&own, &team.host) };
+            let gone = if overrides(&own, team).is_empty() { Host::default() } else { dropped(&own, team) };
             let resolver = match resolver_state(&sec, team) {
                 State::Used => "ok",
                 other => other.name(),
@@ -190,7 +200,7 @@ fn ios_import(args: &[String]) -> R<()> {
                 team.team,
                 state_of(&sec, &own, team).name(),
                 team.host.resolver,
-                team.host.say("没说手机接在哪台 Mac 上"),
+                team.say("没说手机接在哪台 Mac 上"),
                 digest(&team.host, &gone)
             );
         }
@@ -200,7 +210,7 @@ fn ios_import(args: &[String]) -> R<()> {
     let Some(team) = team_hosts().into_iter().find(|x| x.id == args[1]) else {
         return die("这个 Team 没有写 iOS 登录的设置（刚去掉了？）");
     };
-    let gone = if overrides(&own, &team.host).is_empty() { Host::default() } else { dropped(&own, &team.host) };
+    let gone = if overrides(&own, &team).is_empty() { Host::default() } else { dropped(&own, &team) };
     if digest(&team.host, &gone) != args[2] {
         return die(format!("「{}」的 iOS 登录设置刚变了：再运行一次 {} ios import", team.team, t().cmd));
     }
@@ -213,7 +223,7 @@ fn ios_import(args: &[String]) -> R<()> {
         sec.set("teams", teams);
     }
     save_ios_section(&c, &sec)?;
-    out!("{}", team.host.say("没说手机接在哪台 Mac 上"));
+    out!("{}", team.say("没说手机接在哪台 Mac 上"));
     Ok(())
 }
 
@@ -260,6 +270,8 @@ pub fn clean_teams(sec: &Dict) -> Option<Dict> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::login::ios_ssh::{tests::keygen, Creds};
+    use crate::py::fs::TempDir;
 
     const TID: &str = "0123456789abcdef0123456789abcdef";
 
@@ -321,13 +333,23 @@ mod tests {
         assert_eq!(state_of(&Dict::new(), &full, &short), State::Used, "同一个目录的两种写法");
         let other = Host { ssh: "ops@192.0.2.99".into(), ..same.clone() };
         assert_eq!(state_of(&Dict::new(), &other, &x), State::Own);
-        assert_eq!(overrides(&other, &x.host), Host { ssh: "ops@192.0.2.99".into(), ..Host::default() });
-        // Team 的那把私钥这台机器上没有：自己的留着
-        assert_eq!(dropped(&other, &x.host).ssh_key, "");
-        let here = Host { ssh_key: "/etc/hosts".into(), ..x.host.clone() };
+        assert_eq!(overrides(&other, &x), Host { ssh: "ops@192.0.2.99".into(), ..Host::default() });
+        // Team 的那把私钥这台机器上没有：自己的留着。有它、Team 直接给了私钥的：换成 Team 的
+        assert_eq!(dropped(&other, &x).ssh_key, "");
+        let here = TeamPhone { host: Host { ssh_key: "/etc/hosts".into(), ..x.host.clone() }, ..x.clone() };
         assert_eq!(dropped(&other, &here), other);
+        let d = TempDir::new().unwrap();
+        let [mine, another] = ["k", "k2"].map(|n| keygen(&d.path, n, &["-t", "ed25519", "-N", ""]));
+        let given = TeamPhone { creds: Creds { key: Key::read(&mine).ok(), known: None }, ..short };
+        assert_eq!(dropped(&other, &given), other);
+        // 自己用的就是 Team 给的那一把、自己写的那把已经不在了：不算和 Team 的不一样；是另一把的算
+        let with = |k: &str| Host { ssh_key: k.into(), config_home: "~/x".into(), ..Host::default() };
+        for (k, want) in [(&*mine, State::Used), ("/nope/k", State::Used), (&*another, State::Own)] {
+            assert_eq!(state_of(&Dict::new(), &with(k), &given), want, "{k}");
+        }
+        assert_eq!(overrides(&with(&another), &given), Host { ssh_key: another, ..Host::default() });
         assert_ne!(digest(&x.host, &other), digest(&x.host, &same));
-        assert_ne!(digest(&x.host, &other), digest(&here, &other));
+        assert_ne!(digest(&x.host, &other), digest(&here.host, &other));
     }
 
     #[test]

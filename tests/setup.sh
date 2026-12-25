@@ -283,8 +283,9 @@ case "$dest" in
 		exec "$CCA_T/hubbox/enter" "$cmd" ;;
 	# 挂着 iPhone 的控机（10f2.ios）：和真的 sshd 一样把命令交给登录 shell（macOS 是 zsh）的 -c，环境只有非交互 SSH 的那几个；swipt 只在它自己的
 	# PATH 里（$CCA_T/swiptmac/bin）。每次的命令行记在 ssh.env。$CCA_T/hub_hold 在时，看手机画面的那一段（ios_remote.rs 的 REMOTE_PERL_BRIDGE）
-	# 连不过去、等着：控机应得慢
+	# 连不过去、等着：控机应得慢。$CCA_T/ssh_first 在时像第一次连上它：说一声记下了它的主机密钥（只说一次）
 	swiptmac|*@swiptmac)
+		[ ! -f "$CCA_T/ssh_first" ] || { rm -f "$CCA_T/ssh_first"; echo "Warning: Permanently added '$dest' (ED25519) to the list of known hosts." >&2; }
 		case "$cmd" in *"use IO::Socket::INET;"*) while [ -f "$CCA_T/hub_hold" ]; do sleep 0.05; done ;; esac
 		{ printf 'ARGV'; printf ' [%s]' "${args[@]}"; printf '\n'; } >> "$CCA_T/ssh.env"
 		exec env -i HOME="$CCA_T/swiptmac" LANG=en_US.UTF-8 PATH="$CCA_T/swiptmac/bin:/usr/bin:/bin:/usr/sbin:/sbin" CCA_T="$CCA_T" /bin/zsh -c "$cmd" ;;

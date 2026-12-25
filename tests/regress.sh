@@ -2971,6 +2971,15 @@ ok "控机上手机的令牌不出那台 Mac：不在 cca 说的话、ssh 的命
 run cca codex ios bind alice iPhone-SE3-1 >/dev/null 2>&1; ph_st=$(gj state)
 run cca codex ios forget --account alice >/dev/null 2>&1; ph_st2=$(gj state)
 ok "这台 Mac 上自己绑定了的照自己的（state 里还说得出 Team 指定的是哪台），移除绑定就回到 Team 指定的" 'ph_src="[(a[\"ios_login\"][\"source\"], a[\"ios_login\"][\"device\"], a[\"ios_login\"][\"team\"][\"device\"]) for a in d[\"tools\"][1][\"accounts\"] if a[\"email\"] == \"alice@example.com\"]"; printf "%s" "$ph_st" | jok "$ph_src == [(\"account\", \"iPhone-SE3-1\", \"SE3-2\")]" && printf "%s" "$ph_st2" | jok "$ph_src == [(\"team\", \"SE3-2\", \"SE3-2\")]"'
+# 新的设备：没有登录那台 Mac 的私钥，也没连过它。Team 的配置带着私钥、主机密钥的（4.1.19 起），什么都不用备；没带主机密钥的，第一次连上时由 ssh 记下
+for a in ph-key ph-mac; do ssh-keygen -q -t ed25519 -N '' -C phones -f "$T/$a" </dev/null >/dev/null 2>&1; done
+ph_key="\"private_key\": \"$(awk '{ printf "%s\\n", $0 }' "$T/ph-key")\""; ph_mac=$(cut -d' ' -f1,2 "$T/ph-mac.pub"); ph_kh="$H/.ssh/known_hosts"
+ph_team ops@swiptmac:2222 SE3-2 "$ph_key, \"known_hosts\": \"$ph_mac\""; ph_login; ph_rc1=$ph_rc; ph_out1=$ph_out
+ph_login; ph_file=$(ls "$H"/.cca/teams/*/ios_key 2>/dev/null)
+ok "新的设备上什么都没备、没连过手机接着的那台 Mac：Team 的配置带着 SSH 私钥、主机密钥，直接登录得了——主机密钥先记进 ~/.ssh/known_hosts（只记一次，说一声），cca 连它时只认 Team 说的那一把；私钥写成只给自己读写的文件给 ssh 用，不在命令行里、不说出来" '[ "$ph_rc1$ph_rc" = 00 ] && printf "%s" "$ph_out" | grep -q "alice@example.com 已重新登录" && [ "$(printf "%s\n%s\n" "$ph_out1" "$ph_out" | grep -c "「手机组」写了手机接着的 ops@swiptmac:2222 的主机密钥（SHA256:.*）：记进了这台机器的 ~/.ssh/known_hosts")" = 1 ] && [ "$(grep -cxF "[swiptmac]:2222 $ph_mac" "$ph_kh")" = 1 ] && [ "$(cat "$ph_file")" = "$(cat "$T/ph-key")" ] && [ "$(stat -f %Lp "$ph_file")" = 600 ] && [ -s "$T/ssh.env" ] && ! grep "^ARGV" "$T/ssh.env" | grep -vF "[IdentitiesOnly=yes]" | grep -q . && ! grep "^ARGV" "$T/ssh.env" | grep -vF "[StrictHostKeyChecking=yes] [-o] [HostKeyAlias=[swiptmac]:2222] [-o] [UserKnownHostsFile=\"${ph_file%key}host\"]" | grep -q . && [ "$(cat "${ph_file%key}host")" = "[swiptmac]:2222 $ph_mac" ] && grep -qF "[-i] [$ph_file] [--] [ops@swiptmac] " "$T/ssh.env" && ! grep -qF "$(sed -n 5p "$T/ph-key")" "$T/ssh.env" "$T/env.log" "$T/swipt.log" && ! printf "%s" "$ph_out1$ph_out" | grep -qF "$(sed -n 5p "$T/ph-key")"'
+ph_team ops@swiptmac:2222 SE3-2 "$ph_key"; touch "$T/ssh_first"; ph_login; ph_team ops@swiptmac:2222
+ok "Team 没说主机密钥是哪一把：第一次连上时由 ssh 记下（accept-new：以后变了就不连），说一声" '[ $ph_rc -eq 0 ] && [ ! -e "$T/ssh_first" ] && [ "$(printf "%s\n" "$ph_out" | grep -c "第一次连手机接着的 ops@swiptmac:2222：它的主机密钥记进了这台机器的 known_hosts")" = 1 ] && grep -qF "[StrictHostKeyChecking=accept-new]" "$T/ssh.env"'
+rm -f "$ph_file" "${ph_file%key}host" "$ph_kh" "$T"/ph-key* "$T"/ph-mac*
 ph_team ops@nohub
 out=$(runev cca codex login alice --ios 2>&1); rc=$?; ph_kept=$(gj state)
 ok "连不上 Team 说的那台 Mac，写明了 --ios：停下来说原因，原来的登录还在" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and \"nohub\" in e[\"message\"]" && printf "%s" "$out" | grep -q "原来的登录还在，没有退出" && printf "%s" "$ph_kept" | jok "[a[\"login\"] for a in d[\"tools\"][1][\"accounts\"] if a[\"email\"] == \"alice@example.com\"] == [\"logged_in\"]"'
@@ -6373,19 +6382,39 @@ out=$(run cca team ios 书房组 2>&1)
 out2=$(runev cca team ios 书房组 carol@example.com off 2>&1); rc2=$?; ph_res=$(lastres)
 run cca team ios 书房组 --ssh "" --swipt-config "" >/dev/null 2>&1
 ok "cca team ios Team：列出指定了的、怎么连；off（App 里直接跑）：不再指定、发布，那一头的配置里没有了" 'printf "%s" "$out" | grep -q "carol@example.com（ChatGPT）→ SE3-2" && printf "%s" "$out" | grep -qF "怎么连这些 iPhone：ops@192.0.2.22（Swipt 配置目录 ~/.config/swipt/cli/*）" && [ $rc2 -eq 0 ] && [ "$ph_res" = team_ios ] && printf "%s" "$out2" | grep -q "「书房组」不再给 carol@example.com 指定登录用的 iPhone（原来是 SE3-2）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "has(d[\"ios_login\"], {\"devices\": {}, \"ssh\": None, \"config_home\": None, \"resolver\": None, \"auto\": True})" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"ios_login\" not in d"'
-# 4.1.13 起：整份设置放进 Team——照这台机器上配的（--from-here）、一页问完（--host，现在的值在里面）、写参数只改写了的
-ph_doc() { tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"ios_login\"] == $1"; }
+# 4.1.13 起：整份设置放进 Team——照这台机器上配的（--from-here）、一页问完（--host，现在的值在里面）、写参数只改写了的。4.1.19 起放进去的是 SSH 私钥的
+# 内容，连同那台 Mac 的主机密钥（这台机器的 known_hosts 里记着的）：换上一把新的先问同意（拿到账号的设备都能用它登录那台 Mac）
+ph_kh="$H/.ssh/known_hosts"; mkdir -p "$H/.ssh"; [ ! -f "$ph_kh" ] || cp "$ph_kh" "$T/ph-known.bak"
+for a in "$H/.ssh/phones" "$H/.ssh/phones2" "$T/ph-mac"; do ssh-keygen -q -t ed25519 -N '' -C phones -f "$a" </dev/null >/dev/null 2>&1; done
+ph_fp() { ssh-keygen -l -f "$1" | cut -d' ' -f2; }
+ph_fp1=$(ph_fp "$H/.ssh/phones"); ph_fp2=$(ph_fp "$H/.ssh/phones2"); ph_macfp=$(ph_fp "$T/ph-mac.pub"); ph_mac=$(cut -d' ' -f1,2 "$T/ph-mac.pub")
+printf '192.0.2.22 %s\n' "$ph_mac" >> "$ph_kh"
+ph_doc() { tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | "$TESTBIN" check -f d=- -t "k=$1" -s "m=$ph_mac" -- "d[\"ios_login\"] == $2"; }   # ph_doc 私钥文件 '条件'：发给 dan-air 的那一份（k 是私钥的内容，m 是那台 Mac 的主机密钥）
+ph_secret() { sed -n 5p "$1"; }   # 私钥中间的一行：哪里都不该有它
 cp "$H/.cca/config.json" "$T/ph-config.bak"; run cca ios forget >/dev/null 2>&1
 runev cca team ios 书房组 --from-here >/dev/null 2>&1; rc=$?; evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_ios_host\""; rc=$rc$?
 run cca ios setup --ssh ops@192.0.2.22 --ssh-key "$H/.ssh/phones" --swipt-config '~/.config/swipt/cli/*' --resolver "$H/bin/find phone" --hub-port 9000 --auto off >/dev/null 2>&1
-out=$(runev cca team ios 书房组 --from-here 2>&1); rc=$rc$?; ph_res=$(lastres)
+out=$(runev cca team ios 书房组 --from-here 2>&1); ph_rc=$?; ph_ask=$(evn consent)
+ph_grant=$("$TESTBIN" val -s "a1=$T/ev.jsonl" 'next(e["grant"] for e in map(json.loads, open(a1)) if e.get("ev") == "consent")' 2>/dev/null)
+ok "cca team ios Team --from-here（App 里）：带着 SSH 私钥的先发同意事件（team_ios_key，范围是 Team 的编号和私钥的指纹，默认不同意，说清楚能登录哪台 Mac、收不回来），什么都不存" '[ $ph_rc -ne 0 ] && [ "$ph_ask" = 1 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_ios_key\" and e[\"scope\"].endswith(\":$ph_fp1\") and e[\"default\"] == \"no\" and \"ops@192.0.2.22\" in e[\"detail\"] and \"收不回来\" in e[\"detail\"]" && run cca team devices 书房组 --json | jok "has(d[\"ios_login\"], {\"ssh\": None, \"key_fingerprint\": None})"'
+out=$(runev CCA_GRANT="$ph_grant" cca team ios 书房组 --from-here 2>&1); rc=$rc$?; ph_res=$(lastres)
 mv "$T/ph-config.bak" "$H/.cca/config.json"
-ok "cca team ios Team --from-here：把这台机器上 cca ios setup 的整份放进 Team（主目录下的路径写成 ~/…），发布给拿到账号的设备；说清楚设备解析程序每台设备要同意过才运行。这台机器上没配过的说一声，不改" '[ "$rc" = 100 ] && [ "$ph_res" = team_ios ] && printf "%s" "$out" | grep -qF "「书房组」怎么连登录用的 iPhone：ops@192.0.2.22（Swipt 配置目录 ~/.config/swipt/cli/*、SSH 私钥 ~/.ssh/phones、设备解析程序 ~/bin/find phone、Device Hub 端口 9000）；没写 --ios 时不走手机" && printf "%s" "$out" | grep -q "每台设备上同意过才用（cca ios import" && ph_doc "{\"ssh\": \"ops@192.0.2.22\", \"ssh_key\": \"~/.ssh/phones\", \"config_home\": \"~/.config/swipt/cli/*\", \"resolver\": \"~/bin/find phone\", \"hub_port\": 9000, \"auto\": False}"'
+ok "cca team ios Team --from-here：把这台机器上 cca ios setup 的整份放进 Team（主目录下的路径写成 ~/…，SSH 私钥是内容，连同那台 Mac 的主机密钥），发布给拿到账号的设备；说清楚设备解析程序每台设备要同意过才运行。这台机器上没配过的说一声，不改" '[ "$rc" = 100 ] && [ "$ph_res" = team_ios ] && printf "%s" "$out" | grep -qF "「书房组」怎么连登录用的 iPhone：ops@192.0.2.22（Swipt 配置目录 ~/.config/swipt/cli/*、SSH 私钥 ${ph_fp1}、主机密钥 ${ph_macfp}、设备解析程序 ~/bin/find phone、Device Hub 端口 9000）；没写 --ios 时不走手机" && printf "%s" "$out" | grep -q "每台设备上同意过才用（cca ios import" && ph_doc "$H/.ssh/phones" "{\"ssh\": \"ops@192.0.2.22\", \"private_key\": k, \"known_hosts\": m, \"config_home\": \"~/.config/swipt/cli/*\", \"resolver\": \"~/bin/find phone\", \"hub_port\": 9000, \"auto\": False}"'
+out2=$(run cca team ios 书房组 2>&1); out3=$(runev cca team revoke 书房组 dan-air 2>&1)
+rm -f "$T/ph-export.json"; out4=$(run cca team export 书房组 "$T/ph-export.json" 2>&1); rc=$?
+ok "带着 SSH 私钥的 Team：列出来说它跟着配置发；移除设备时说它也拿到了这把、怎么收回；导出的文件里有它（version 9，只给自己读写）、提醒像密码一样保管。私钥不在说的话、事件、命令行里" '[ $rc -eq 0 ] && printf "%s" "$out2" | grep -q "SSH 私钥在配置里，跟着发给各台设备" && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_revoke\" and \"ops@192.0.2.22 的 SSH 私钥它也拿到了\" in e[\"detail\"]" && printf "%s" "$out4" | grep -q "连登录用的 iPhone 用的 SSH 私钥：只给自己读写" && [ "$(stat -f %Lp "$T/ph-export.json")" = 600 ] && "$TESTBIN" check -f "d=$T/ph-export.json" -t "k=$H/.ssh/phones" -s "m=$ph_mac" -- "(d[\"version\"], d[\"ios_login\"][\"ssh_key\"], d[\"ios_login\"][\"known_hosts\"]) == (9, k, m)" && ! printf "%s" "$out$out2$out3$out4" | grep -qF "$(ph_secret "$H/.ssh/phones")" && ! grep -qsF "$(ph_secret "$H/.ssh/phones")" "$T/ev.jsonl" "$T/env.log" "$T/curl.argv"'
+ph_want='{"ssh": "ops@192.0.2.22", "private_key": k, "known_hosts": m, "config_home": "~/.config/swipt/cli/*", "resolver": "~/bin/other", "hub_port": 9000, "auto": False}'
 out=$(run CCA_TTY="$(ans '' '' '' '~/bin/other' '' '')" cca team ios 书房组 --host 2>&1); rc=$?
-ph_doc '{"ssh": "ops@192.0.2.22", "ssh_key": "~/.ssh/phones", "config_home": "~/.config/swipt/cli/*", "resolver": "~/bin/other", "hub_port": 9000, "auto": False}'; rc=$rc$?
-out2=$(sess '{"team.ios_host":[{"ssh_key":"","resolver":"/bin/sh"},{"ssh_key":"","resolver":"","hub_port":""}]}' --keep -- cca team ios 书房组 --host 2>&1); rc2=$?
+ph_doc "$H/.ssh/phones" "$ph_want"; rc=$rc$?
+out2=$(run CCA_TTY="$(ans '' '~/.ssh/phones2' '' '' '' '' '')" cca team ios 书房组 --host 2>&1); rc2=$?
+out3=$(run CCA_TTY="$(ans y)" cca team ios 书房组 --ssh-key '~/.ssh/phones2' 2>&1); rc2=$rc2$?
+ok "cca team ios Team --host（终端里）：提示着现在的值（SSH 私钥是指纹），直接回车不改；换一把私钥的先说清楚再问，直接回车是不换；答 y 换上" '[ "$rc" = 00 ] && printf "%s" "$out" | grep -qF "现在是 ~/bin/find phone，直接回车不改" && printf "%s" "$out" | grep -qF "现在是 ${ph_fp1}，直接回车不改" && ! printf "%s" "$out" | grep -q "放进「书房组」的配置" && [ "$rc2" = 10 ] && printf "%s" "$out2" | grep -qF "把这把 SSH 私钥放进「书房组」的配置、发给各台设备吗" && printf "%s" "$out2" | grep -qF "（指纹 ${ph_fp2}）" && printf "%s" "$out2" | grep -q "已取消" && printf "%s" "$out3" | grep -qF "SSH 私钥 ${ph_fp2}、主机密钥 $ph_macfp" && ph_doc "$H/.ssh/phones2" "$ph_want"'
+out=$(sess '{"team.ios_host":[{"ssh_key":"~/.ssh/phones"}],"consent.team_ios_key":[{"v":"y"}]}' --keep -- cca team ios 书房组 --host 2>&1); rc=$?; ph_asks=$(asks)
+ph_doc "$H/.ssh/phones" "$ph_want"; rc=$rc$?
+out2=$(sess '{"team.ios_host":[{"ssh_key":"~/.ssh/nope","resolver":"/bin/sh"},{"ssh_key":"","resolver":"","hub_port":""}]}' --keep -- cca team ios 书房组 --host 2>&1); rc2=$?
 run cca team ios 书房组 --auto on >/dev/null 2>&1; rc2=$rc2$?
-ok "cca team ios Team --host：终端里提示着现在的值，直接回车不改；App 里预填着，清空是去掉，拿 shell 当设备解析程序的不收；--auto on 只改这一项" '[ "$rc$rc2" = 0000 ] && printf "%s" "$out" | grep -qF "现在是 ~/bin/find phone，直接回车不改" && [ "$(asks)" = "team.ios_host team.ios_host" ] && evq "e.get(\"seq\") == 1 and [f[\"value\"] for f in e[\"fields\"]] == [\"ops@192.0.2.22\", \"~/.ssh/phones\", \"~/.config/swipt/cli/*\", \"~/bin/other\", \"9000\", \"\"]" && evq "e.get(\"seq\") == 2 and \"shell\" in e[\"fields\"][3][\"error\"]" && ph_doc "{\"ssh\": \"ops@192.0.2.22\", \"config_home\": \"~/.config/swipt/cli/*\"}"'
+ok "cca team ios Team --host（App 里）：预填现在的（SSH 私钥是指纹），写了另一把的接着问同意；清空是去掉（不问），这台机器上没有的私钥、拿 shell 当设备解析程序的不收；--auto on 只改这一项" '[ "$rc$rc2" = 0000 ] && [ "$ph_asks" = "team.ios_host consent.team_ios_key" ] && [ "$(asks)" = "team.ios_host team.ios_host" ] && evq "e.get(\"seq\") == 1 and [f[\"value\"] for f in e[\"fields\"]] == [\"ops@192.0.2.22\", \"$ph_fp1\", \"~/.config/swipt/cli/*\", \"~/bin/other\", \"9000\", \"\"]" && evq "e.get(\"seq\") == 2 and \"没有 SSH 私钥 ~/.ssh/nope\" in e[\"fields\"][1][\"error\"] and \"shell\" in e[\"fields\"][3][\"error\"]" && ph_doc /dev/null "{\"ssh\": \"ops@192.0.2.22\", \"known_hosts\": m, \"config_home\": \"~/.config/swipt/cli/*\"}"'
+rm -f "$ph_kh" "$H"/.ssh/phones* "$T"/ph-mac* "$T/ph-export.json"; [ ! -f "$T/ph-known.bak" ] || mv "$T/ph-known.bak" "$ph_kh"
 run cca team ios 书房组 --ssh "" --swipt-config "" >/dev/null 2>&1
 run cca team grant 书房组 dan-air -codex:carol@example.com >/dev/null 2>&1
 # cca team admin（3.6.15 起）：建 Team 的设备给一台加入了的设备管理员身份、收回；先问同意（范围是设备编号）

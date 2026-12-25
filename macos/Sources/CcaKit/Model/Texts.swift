@@ -379,10 +379,11 @@ enum Texts {
         return (h.ssh.map { "这些 iPhone 接在 \($0) 上" } ?? "没写这些 iPhone 接在哪台 Mac 上：各台设备照自己配的") + (more.isEmpty ? "" : "（\(more)）")
     }
 
-    /// 地址以外的几项，一项一截：「Swipt 配置目录 …、设备解析程序 …」；都没写是空的
+    /// 地址以外的几项，一项一截：「Swipt 配置目录 …、带着 SSH 私钥、设备解析程序 …」；都没写是空的
     private static func iosHostDetail(_ h: IOSHost) -> String {
-        [("Swipt 配置目录", h.configHome), ("SSH 私钥", h.sshKey), ("设备解析程序", h.resolver),
-         ("Device Hub 端口", h.hubPort.map(String.init)), ("Device Hub 令牌文件", h.hubTokenFile)]
+        let carried = [h.keyFingerprint.map { _ in "SSH 私钥" }, h.hostFingerprint.map { _ in "主机密钥" }].compactMap { $0 }.joined(separator: "和")
+        return [("Swipt 配置目录", h.configHome), ("带着", nonEmpty(carried)), ("SSH 私钥", h.sshKey), ("设备解析程序", h.resolver),
+                ("Device Hub 端口", h.hubPort.map(String.init)), ("Device Hub 令牌文件", h.hubTokenFile)]
             .compactMap { label, v in v.map { "\(label) \($0)" } }.joined(separator: "、")
     }
 

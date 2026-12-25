@@ -24,7 +24,16 @@ impl std::fmt::Display for JsonError {
 
 /// `json.loads(文字)`
 pub fn loads(s: &str) -> Result<V, JsonError> {
-    let mut p = Parser { s, b: s.as_bytes(), i: 0, depth: 0 };
+    parse(s, true)
+}
+
+/// `json.loads(文字, strict=False)`：字符串里直接换行的（控制字符）也认
+pub fn loads_loose(s: &str) -> Result<V, JsonError> {
+    parse(s, false)
+}
+
+fn parse(s: &str, strict: bool) -> Result<V, JsonError> {
+    let mut p = Parser { s, b: s.as_bytes(), i: 0, depth: 0, strict };
     if s.starts_with('\u{feff}') {
         return Err(p.err("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
     }
@@ -77,6 +86,8 @@ struct Parser<'a> {
     b: &'a [u8],
     i: usize,
     depth: usize,
+    /// 字符串里不收控制字符（JSON 的规矩）
+    strict: bool,
 }
 
 impl Parser<'_> {
@@ -246,7 +257,7 @@ impl Parser<'_> {
                     }
                     run = self.i;
                 }
-                0..=0x1f => return Err(self.err("Invalid control character at", self.i)),
+                0..=0x1f if self.strict => return Err(self.err("Invalid control character at", self.i)),
                 _ => self.i += 1,
             }
         }
@@ -601,6 +612,9 @@ mod tests {
         ] {
             assert_eq!(loads(text).unwrap_err().0, want, "{text:?}");
         }
+        // strict=False：只有控制字符那一条不一样，别处的位置照旧
+        assert!(loads_loose("\"a\n\tb\"").is_ok_and(|v| v.as_str() == Some("a\n\tb")));
+        assert_eq!(loads_loose("[\"a\nb\" 1]").unwrap_err().0, "Expecting ',' delimiter: line 2 column 4 (char 7)");
     }
 
     #[test]
