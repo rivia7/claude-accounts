@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.21",
+            title = "账号风控默认只检测 Claude 账号，说法也好懂了",
+            points = listOf(
+                CardPoint(Glyph.LockShield, "ChatGPT、Gemini 账号默认不再检测：不评分，远程启动前也不检查。Claude 账号照旧。已封号的账号和它用过的出口，三种账号都照样不能用。"),
+                CardPoint(Glyph.Sliders, "想检测的，在电脑名字右边的「⋯」→「账号风控」里打开那一组的「检测」。原来的「风控拦截策略」现在叫「账号风控设置」。"),
+                CardPoint(Glyph.Bubble, "「账号风控」里的文字重写了一遍：出了什么事、为什么要紧、建议怎么做，都用大白话说，建议里也不再写命令。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.21，开关「检测」还要允许这台手机远程管理。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.19",
             title = "在手机上看账号风控，Claude 的会话限制分开设",
             points = listOf(

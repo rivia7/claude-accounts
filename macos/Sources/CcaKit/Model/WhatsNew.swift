@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.21", title: "账号风控默认只检测 Claude 账号，说法也好懂了", points: [
+            .init(symbol: "shield.lefthalf.filled",
+                  text: "ChatGPT、Gemini 账号默认不再检测：不评分，启动前也不检查。Claude 账号照旧。已封号的账号和它用过的出口，三种账号都照样不能用。"),
+            .init(symbol: "switch.2",
+                  text: "想检测 ChatGPT、Gemini 账号，在「账号风控」页或者设置里打开「检测」，几台电脑各设各的。手机上也能开关，手机的 App 要更新。"),
+            .init(symbol: "text.bubble",
+                  text: "「账号风控」里的文字重写了一遍：出了什么事、为什么要紧、建议怎么做，都用大白话说。启动前问你的那几句也一样。"),
+            .init(symbol: "checkmark.bubble",
+                  text: "并行评审、用 iPhone 登录时请 Gemini 接着做的那一步，以前会被账号风控的提问卡住，现在照常往下走。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.20", title: "修好更新后状态停住的问题，不再问要不要访问「桌面」", points: [
             .init(symbol: "folder",
                   text: "更新到 4.1.19 以后，macOS 会问 cca 能不能访问「桌面」「文稿」「下载」文件夹，没点的话，App 和手机上的状态就一直停着。这一版不再去看那些地方，不会再为这件事问你。"),

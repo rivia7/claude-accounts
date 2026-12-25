@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 66, date: "12 月 25 日", title: "账号风控默认只检测 Claude 账号，说法也好懂了", points: [
+            .init(symbol: "shield.lefthalf.filled", text: "ChatGPT、Gemini 账号默认不再检测：不评分，远程启动前也不检查。Claude 账号照旧。已封号的账号和它用过的出口，三种账号都照样不能用。"),
+            .init(symbol: "switch.2", text: "想检测的，在电脑名字右边的「⋯」→「账号风控」里打开那一组的「检测」。原来的「风控拦截策略」现在叫「账号风控设置」。"),
+            .init(symbol: "text.bubble", text: "「账号风控」里的文字重写了一遍：出了什么事、为什么要紧、建议怎么做，都用大白话说，建议里也不再写命令。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.21，开关「检测」还要允许这台手机远程管理。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 65, date: "12 月 25 日", title: "在手机上看账号风控，Claude 的会话限制分开设", points: [
             .init(symbol: "shield.lefthalf.filled", text: "电脑名字右边的「⋯」里新加「账号风控」：每个官方账号的风险分和原因，同一种工具里哪些账号关联太深。账号页也有「账号风控」一节。风险高的，总览和小组件上会标出来。"),
             .init(symbol: "hand.raised", text: "远程启动时，碰上两个账号共用节点、别的电脑正在用同一个账号这些情况，手机上先问你要不要照样启动。不想被问，在「⋯」的「账号风控设置」里关掉。"),
