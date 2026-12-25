@@ -43,7 +43,7 @@
    - Team 共享墓碑槽位：`presence_aid(salt, "cca-risk-tomb-v1", "")`，同步 30 天封号墓碑与撤销记录。
 
 ## 启动前 6 级交互拦截
-覆盖 `cca [codex|agy] @账号`、`cca app`、`cca web`、`cca login` / `login-page` / `mail open`、`cca swarm`（领队启动时查一次，队员带 `CCA_SWARM_WORKER` 不重复软问）以及 `cca remote launch`（启动器在起无头会话前同步检查，命中可放行冲突回 `risk_confirm` 让手机弹窗选择后带 `g` 重发，命中硬阻断回 `risk_blocked`）。`cca usage`、`cca fingerprint` 与后台同步豁免。Team 账号启动前 `py risk-view-fetch` 与 `coffee_check` 并行执行（上限 3 秒）。
+覆盖 `cca [codex|agy] @账号`、`cca app`、`cca web`、`cca login` / `login-page` / `mail open`、`cca swarm`（领队启动时查一次，队员带 `CCA_SWARM_WORKER` 不重复软问）以及 `cca remote launch`（启动器在起无头会话前同步检查，命中可放行冲突回 `risk_confirm` 让手机弹窗选择后带 `g` 重发，命中硬阻断回 `risk_blocked`）；后台无头辅助进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`，同 `CCA_SWARM_WORKER`）无交互终端，跳过软询问但保留硬阻断。`cca usage`、`cca fingerprint` 与后台同步豁免。Team 账号启动前 `py risk-view-fetch` 与 `coffee_check` 并行执行（上限 3 秒）。
 
 按优先级从高到低：
 0. **硬阻断（不提供 `once` 强行放行，关了软拦截 `intercept=off` 也始终生效）**：

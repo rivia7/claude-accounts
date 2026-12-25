@@ -4870,7 +4870,7 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 		warn "已停止启动：确认地址没写错、服务商没出问题（确定没问题可以加 CCA_SKIP_CHECK=1 跳过检测）$(exit_log_where)"
 		return 1
 	fi
-	if [ "${CCA_RISK:-}" != off ]; then
+	if [ "${CCA_RISK:-}" != off ] && [ -z "${CCA_SWARM_WORKER:-}${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}${CCA_REMOTE_HOSTED:-}" ]; then
 		RISK_VIEW_TMP=$(mktemp "${TMPDIR:-/tmp}/cca-rv.XXXXXX" 2>/dev/null) || RISK_VIEW_TMP=""
 		if [ -n "$RISK_VIEW_TMP" ]; then py risk-view-fetch "$ACC_KEY" "$RISK_VIEW_TMP" >/dev/null 2>&1 & rv_pid=$!; fi
 	fi
@@ -4928,7 +4928,7 @@ risk_preflight() {   # risk_preflight cli|app|web|login|swarm [-- 用户参数�
 			fail_warn "$RK_CODE" "${RK_TITLE}：${RK_TEXT}${RK_HOW:+。${RK_HOW}}"
 			return 1 ;;
 		ask)
-			if [ -n "${CCA_SWARM_WORKER:-}" ] || [ -n "${CCA_REMOTE_HOSTED:-}" ]; then
+			if [ -n "${CCA_SWARM_WORKER:-}${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}${CCA_REMOTE_HOSTED:-}" ]; then
 				risk_view_cleanup
 				return 0
 			fi

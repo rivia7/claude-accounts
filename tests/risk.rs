@@ -25,6 +25,7 @@ pub const MODULE: Module = Module {
         case!(preflight_handoff_mute_and_session_pollution_3_tools),
         case!(state_keeps_out_of_guarded_folders).needs(GUARDED),
         case!(structured_ban_detection_no_false_positives),
+        case!(headless_helpers_skip_soft_asks_but_keep_hard_blocks),
         case!(team_dual_channel_e2e_sync_and_cross_device).needs(PS),
         case!(remote_launch_and_manage_risk_flow),
     ],
@@ -889,4 +890,136 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     a.sweep();
     let pat = format!("{}.*remote-status", regex::escape(a.home.to_str().unwrap()));
     wait_for("后台 remote-status 结束", secs(15), || relay::pgrep(&pat).is_empty().then_some(()));
+}
+
+/// 后台无头进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`、多账号协作队员 `CCA_SWARM_WORKER` 及无头宿主 `CCA_REMOTE_HOSTED`）
+/// 无交互终端应答 `consent_choose`：跳过出口撞车、跨设备在线、同仓切号等 `ask` 软询问且不向 `.err` 打 `idle` 横幅，但封号墓碑与烧毁出口硬阻断照常拦截
+fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-headless-");
+    let acc1 = "甲(alice@example.com)";
+    let acc2 = "乙(bob@example.com)";
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { Device::KEY => "US-B" });
+    enable_risk(&mut dev);
+    write_json(dev.cca.join("codex.json"), &obj! { acc1 => "US-A", acc2 => "US-A" });
+    write_health_for(&dev, "codex", acc1, "US-A", "198.51.100.73", "US", "America/Los_Angeles");
+    write_health_for(&dev, "codex", acc2, "US-A", "198.51.100.73", "US", "America/Los_Angeles");
+
+    let repo = d.join("review-repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let online_file = d.join("online.json");
+    write_json(
+        &online_file,
+        &obj! {
+            "team" => true,
+            "reachable" => true,
+            "peers" => kit::list![
+                obj! { "fp" => "peer-busy-0001", "name" => "MacBook", "state" => "in_use" },
+                obj! { "fp" => "peer-idle-0002", "name" => "iMac", "state" => "idle" },
+            ],
+        },
+    );
+    let online_arg = online_file.to_str().unwrap();
+
+    let run_codex = |argv: &[&str], env: &[(&str, &str)]| -> String {
+        let mut cmd = dev.cmd(argv);
+        cmd.cwd(&repo).env("CCA_TOOL", "codex").envs(env.iter().copied());
+        let r = kit::sandbox::ran(&mut cmd);
+        assert_eq!(r.code, 0, "{argv:?} failed: {}{}", r.out, r.err);
+        r.out
+    };
+    run_codex(&["risk-record", "start", acc1], &[]);
+    run_codex(&["risk-record", "end", acc1], &[]);
+
+    // 1. 普通 CLI 调用：命中同工具出口撞车 ask，并附带另一台设备闲置提醒
+    let pf_plain = run_codex(
+        &["risk-preflight", "cli", acc2, "198.51.100.73", "{\"countryCode\":\"US\"}", online_arg, "", "--", "app-server"],
+        &[],
+    );
+    assert_eq!(eval_sh_var(&pf_plain, "RK_STATE"), "ask", "{pf_plain}");
+    assert_eq!(eval_sh_var(&pf_plain, "RK_CODE"), "risk_exit_collision", "{pf_plain}");
+    assert!(pf_plain.contains("闲置中的窗口"), "普通会话应保留 idle 横幅：{pf_plain}");
+
+    // 2. 切出 bash 的事件 / consent_choose / risk_preflight，在非交互管道里直接对测真实 bash + cca-core 行为
+    let bash_script = d.join("run_risk_pf.sh");
+    let gui_fns = kit::cca_src::between("jstr() {", "\nASK_JXA=");
+    let pf_fn = kit::cca_src::between("risk_preflight() {", "\nexit_tz_pick() {");
+    fsx::write(
+        &bash_script,
+        format!(
+            concat!(
+                "#!/bin/bash\n",
+                "C_0='' C_Y='' TOOL=codex CMD='cca codex' ACC_KIND=official\n",
+                "say() {{ printf '%s\\n' \"$*\" >&2; }}\n",
+                "info() {{ printf 'i %s\\n' \"$*\" >&2; }}\n",
+                "warn() {{ printf '! %s\\n' \"$*\" >&2; }}\n",
+                "interactive() {{ return 1; }}\n",
+                "risk_view_cleanup() {{ :; }}\n",
+                "py() {{ CCA_TOOL=codex \"{}\" \"$@\"; }}\n",
+                "{}\n",
+                "RISK_REWRITTEN=\"\" RISK_ARGS=() RISK_OK=\"${{CCA_RISK_OK:-}}\"\n",
+                "{}\n",
+                "risk_preflight cli -- app-server\n",
+            ),
+            kit::harness::helper().display(),
+            gui_fns,
+            pf_fn,
+        ),
+    );
+    let run_bash_pf = |acc_key: &str, extra_env: &[(&str, &str)]| -> (i32, String, String) {
+        let ev = d.join("pf.ev");
+        let _ = std::fs::remove_file(&ev);
+        fsx::write(&ev, "");
+        let mut cmd = kit::proc::Cmd::new("/bin/bash");
+        cmd.arg(&bash_script)
+            .cwd(&repo)
+            .env("HOME", &dev.home)
+            .env("CCA_HOME", &dev.cca)
+            .env("CCA_EVENTS", &ev)
+            .env("ACC_KEY", acc_key)
+            .env("COFFEE_IP", "198.51.100.73")
+            .env("COFFEE_RISK", "{\"countryCode\":\"US\"}")
+            .env("RISK_VIEW_TMP", online_arg)
+            .envs(extra_env.iter().copied());
+        let r = kit::sandbox::ran(&mut cmd);
+        (r.code, r.err, fsx::read_text(&ev))
+    };
+
+    // 非交互且无后台辅助标记：复现之前 `consent_choose` 返回 2 -> `没有启动：…，要先问过你`
+    let (rc0, err0, ev0) = run_bash_pf(acc2, &[]);
+    assert_eq!(rc0, 1, "err={err0} ev={ev0}");
+    assert!(err0.contains("要先问过你"), "{err0}");
+    assert!(ev0.contains("\"ev\":\"consent\"") && ev0.contains("\"code\":\"risk_exit_collision\""), "{ev0}");
+
+    // 三种后台无头辅助进程：辅助程序直接回 ok 且清空 idle 横幅，bash 退出 0、`.err` 与 `.ev` 全空
+    for flag in [("CCA_REVIEWER", "125019d4"), ("CCA_IOS_HELPER", "125019d4"), ("CCA_SWARM_WORKER", "sw:w1")] {
+        let pf = run_codex(
+            &["risk-preflight", "cli", acc2, "198.51.100.73", "{\"countryCode\":\"US\"}", online_arg, "", "--", "app-server"],
+            &[flag],
+        );
+        assert_eq!(eval_sh_var(&pf, "RK_STATE"), "ok", "{flag:?} 应跳过软询问：{pf}");
+        assert!(pf.contains("RK_WARNS=()"), "{flag:?} 不得输出污染 .err 的 idle 横幅：{pf}");
+
+        let (rc, err, ev) = run_bash_pf(acc2, &[flag]);
+        assert_eq!((rc, err.as_str(), ev.as_str()), (0, "", ""), "{flag:?} 应安静放行");
+    }
+    // 无头远程宿主（启动器起宿主前已问过）：bash 侧同样跳过 ask 不再二次阻断
+    let (rc_hosted, _, ev_hosted) = run_bash_pf(acc2, &[("CCA_REMOTE_HOSTED", "0123456789abcdef")]);
+    assert_eq!((rc_hosted, ev_hosted.as_str()), (0, ""));
+
+    // 3. 硬阻断（自身封号墓碑与烧毁出口）：任何后台辅助标记都绝不放行
+    run_codex(&["risk", "banned", "甲"], &[]);
+    let (rc_self, err_self, ev_self) = run_bash_pf(acc1, &[("CCA_REVIEWER", "125019d4")]);
+    assert_eq!(rc_self, 1, "err={err_self} ev={ev_self}");
+    assert!(ev_self.contains("\"code\":\"risk_account_banned\""), "{ev_self}");
+
+    for flag in [
+        ("CCA_REVIEWER", "125019d4"),
+        ("CCA_IOS_HELPER", "125019d4"),
+        ("CCA_SWARM_WORKER", "sw:w1"),
+        ("CCA_REMOTE_HOSTED", "0123456789abcdef"),
+    ] {
+        let (rc_burn, err_burn, ev_burn) = run_bash_pf(acc2, &[flag]);
+        assert_eq!(rc_burn, 1, "{flag:?} 不得绕过烧毁出口强拦：err={err_burn} ev={ev_burn}");
+        assert!(ev_burn.contains("\"code\":\"risk_burned_exit\""), "{flag:?} ev={ev_burn}");
+    }
 }

@@ -194,6 +194,15 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
         }
     }
 
+    // 后台无头辅助进程（多账号协作队员 `CCA_SWARM_WORKER`、并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`）：
+    // 均无交互终端应答 `consent_choose`，且账号已由用户事先圈定或选定，跳过以下可单次放行的 `Ask` 软拦截（上面两类硬阻断照常生效），
+    // 同时不打 `idle` 横幅以免污染 `kid::why_over` 读取的 `<编号>.err`
+    let is_headless_helper = ["CCA_SWARM_WORKER", "CCA_REVIEWER", "CCA_IOS_HELPER"]
+        .iter()
+        .any(|k| crate::py::proc::getenv(k).is_some_and(|v| !v.is_empty()));
+    if is_headless_helper {
+        return PreflightDecision::Allow { warns: Vec::new(), rewritten_args: None, note: None, mute_repo_to_save: None };
+    }
     if !settings.intercept {
         return PreflightDecision::Allow { warns, rewritten_args: None, note: None, mute_repo_to_save: None };
     }
@@ -355,9 +364,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     }
 
     // 5) 同仓库短时跨号接力 / 同工具并发（默认 5 分钟冷却，支持 `mute` = 在此仓库不再问）
-    // 注：`cca swarm` 领队启动时由用户显式圈定多账号，若圈定了同工具多账号则提示一次，队员（带着 CCA_SWARM_WORKER）不再重复拦
-    let is_swarm_worker = crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty());
-    if settings.cooldown_mins > 0 && !is_swarm_worker && !repo_h.is_empty() && !is_repo_muted(&local_doc, inp.tool.name, &repo_h) {
+    if settings.cooldown_mins > 0 && !repo_h.is_empty() && !is_repo_muted(&local_doc, inp.tool.name, &repo_h) {
         let cool_secs = (settings.cooldown_mins as f64) * 60.0;
         if let Some((other_name, active_now, gap_secs)) =
             find_same_repo_handoff(&local_doc, inp.tool, inp.key, &repo_h, now, cool_secs)
