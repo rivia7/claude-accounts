@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.19", title: "启动前先查账号风险，Claude 的会话限制更严", points: [
+            .init(symbol: "shield.lefthalf.filled",
+                  text: "侧栏新加「账号风控」：给官方账号打风险分，列出同工具里哪些账号关联太深。账号被封了，确认以后 30 天里，同工具的账号再用它的节点、出口会被拦下，标错了能撤销。"),
+            .init(symbol: "hand.raised",
+                  text: "启动前先查：同工具的两个账号共用节点或出口 IP、别的设备正在用这个账号、出口刚换了国家、刚在同一个仓库换过账号，都先问你。不想被问，在「账号风控」里关掉。"),
+            .init(symbol: "hourglass",
+                  text: "Claude 账号的会话限制单独一份，默认更严：一个账号同时最多 5 个会话，以前是 10 个。ChatGPT、Gemini 的不变。以前自己改过的数照旧，在设置的「会话限制」里改。"),
+            .init(symbol: "key",
+                  text: "用 iPhone 登录账号的 Team：管理员可以把连那台 Mac 的 SSH 私钥放进配置，新设备不用自己准备。管理员的几台 Mac 要先一起更新；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.18", title: "Team 配置文件里收信邮箱的两项，换成不容易混的名字", points: [
             .init(symbol: "envelope.badge",
                   text: "导出的 Team 配置文件里，默认用哪个邮箱收登录邮件，现在叫 default_verify_inbox；各个邮箱的应用专用密码，叫 inbox_app_passwords。以前叫 verify_inbox 和 verify_inboxes，只差一个词尾，容易看混。"),

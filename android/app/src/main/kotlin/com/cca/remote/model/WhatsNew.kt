@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.19",
+            title = "在手机上看账号风控，Claude 的会话限制分开设",
+            points = listOf(
+                CardPoint(Glyph.LockShield, "电脑名字右边的「⋯」里新加「账号风控」：每个官方账号的风险分和原因，同一种工具里哪些账号关联太深。账号页也有「风控评估」一节。风险高的，总览和小组件上会标出来。"),
+                CardPoint(Glyph.HandTap, "远程启动时，碰上两个账号共用节点、别的电脑正在用同一个账号这些情况，手机上先问你要不要照样启动。不想被问，在「⋯」的「风控拦截策略」里关掉。"),
+                CardPoint(Glyph.Hourglass, "「⋯」里的「会话限制」分成两组，Claude 的一组，ChatGPT、Gemini 的一组，各改各的。Claude 的默认更严：一个账号同时最多 5 个会话，以前是 10 个。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.19，改设置、确认封号还要允许这台手机远程管理。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.17",
             title = "用真实硬件的浏览器，只写「真实硬件」",
             points = listOf(

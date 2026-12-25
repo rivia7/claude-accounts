@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 65, date: "12 月 25 日", title: "在手机上看账号风控，Claude 的会话限制分开设", points: [
+            .init(symbol: "shield.lefthalf.filled", text: "电脑名字右边的「⋯」里新加「账号风控」：每个官方账号的风险分和原因，同一种工具里哪些账号关联太深。账号页也有「风控评估」一节。风险高的，总览和小组件上会标出来。"),
+            .init(symbol: "hand.raised", text: "远程启动时，碰上两个账号共用节点、别的电脑正在用同一个账号这些情况，手机上先问你要不要照样启动。不想被问，在「⋯」的「风控拦截策略」里关掉。"),
+            .init(symbol: "hourglass", text: "「⋯」里的「会话限制」分成两组，Claude 的一组，ChatGPT、Gemini 的一组，各改各的。Claude 的默认更严：一个账号同时最多 5 个会话，以前是 10 个。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.19，改设置、确认封号还要允许这台手机远程管理。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 64, date: "12 月 24 日", title: "用真实硬件的浏览器，只写「真实硬件」", points: [
             .init(symbol: "laptopcomputer", text: "账号页、「所有账号的浏览器」页：用电脑自己的真实硬件的账号，只写「真实硬件」，不再写那台电脑的芯片和系统，下面一句说明网站看到的就是这台电脑。指定了机型的照旧写机型、芯片和系统。"),
             .init(symbol: "icloud.and.arrow.down", text: "电脑上还没登录过的账号，浏览器一开始就用云端的资料，云端没有备份的才从头登录。别的电脑存的新一份有时换不上，也修好了。"),
