@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 67, date: "12 月 25 日", title: "在手机上看 Claude 账号一般能用多久，哪些被封了", points: [
+            .init(symbol: "waveform.path.ecg", text: "电脑名字右边的「⋯」里新加「Claude 墓碑」：用满 48 小时、7 天、14 天、30 天还没被封的 Claude 账号各占多少，哪些被封了，被封前用了多久、花了多少。"),
+            .init(symbol: "checkmark.seal", text: "封没封以你标记的为准：账号被封了，在它的页面上点「标记为已封号…」，这里就会算上，标错了能撤销。以前标记过的也都在。"),
+            .init(symbol: "archivebox", text: "移出或删除的账号单独列出来，不算封号。其中有被封了的，点那一行的「标记为已封号…」补上：只算进这一页的统计，不影响现在在用的账号。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.1.22，标记和撤销还要允许这台手机远程管理。Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(n: 66, date: "12 月 25 日", title: "账号风控默认只检测 Claude 账号，说法也好懂了", points: [
             .init(symbol: "shield.lefthalf.filled", text: "ChatGPT、Gemini 账号默认不再检测：不评分，远程启动前也不检查。Claude 账号照旧。已封号的账号和它用过的出口，三种账号都照样不能用。"),
             .init(symbol: "switch.2", text: "想检测的，在电脑名字右边的「⋯」→「账号风控」里打开那一组的「检测」。原来的「风控拦截策略」现在叫「账号风控设置」。"),

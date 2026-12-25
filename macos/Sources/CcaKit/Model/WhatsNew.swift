@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.22", title: "新加「Claude 墓碑」：看 Claude 账号一般能用多久，哪些被封了", points: [
+            .init(symbol: "waveform.path.ecg",
+                  text: "侧栏新加「Claude 墓碑」：用满 48 小时、7 天、14 天、30 天还没被封的 Claude 账号各占多少，哪些被封了，被封前用了多久、花了多少。只算 Claude 的官方账号。"),
+            .init(symbol: "checkmark.seal",
+                  text: "封没封以你标记的为准：账号被封了，在它的页面上点「标记为已封号…」，这里就会算上，标错了能撤销。以前标记过的也都在。"),
+            .init(symbol: "archivebox",
+                  text: "移出或删除的账号单独列出来，不算封号。其中有被封了的，点那一行的「标记为已封号…」补上：只算进这一页的统计，不影响现在在用的账号。"),
+            .init(symbol: "iphone",
+                  text: "手机上在电脑名字右边的「⋯」里看，手机的 App 要更新。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.21", title: "账号风控默认只检测 Claude 账号，说法也好懂了", points: [
             .init(symbol: "shield.lefthalf.filled",
                   text: "ChatGPT、Gemini 账号默认不再检测：不评分，启动前也不检查。Claude 账号照旧。已封号的账号和它用过的出口，三种账号都照样不能用。"),

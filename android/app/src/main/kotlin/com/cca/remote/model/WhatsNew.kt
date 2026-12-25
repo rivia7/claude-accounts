@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.22",
+            title = "在手机上看 Claude 账号一般能用多久，哪些被封了",
+            points = listOf(
+                CardPoint(Glyph.ChartBar, "电脑名字右边的「⋯」里新加「Claude 墓碑」：用满 48 小时、7 天、14 天、30 天还没被封的 Claude 账号各占多少，哪些被封了，被封前用了多久、花了多少。"),
+                CardPoint(Glyph.CheckCircle, "封没封以你标记的为准：账号被封了，在它的页面上点「标记为已封号…」，这里就会算上，标错了能撤销。以前标记过的也都在。"),
+                CardPoint(Glyph.Archive, "移出或删除的账号单独列出来，不算封号。其中有被封了的，点那一行的「标记为已封号…」补上：只算进这一页的统计，不影响现在在用的账号。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.1.22，标记和撤销还要允许这台手机远程管理。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Stats,
+        ),
+        ReleaseNote(
             version = "4.1.21",
             title = "账号风控默认只检测 Claude 账号，说法也好懂了",
             points = listOf(
