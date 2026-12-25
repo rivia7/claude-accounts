@@ -99,6 +99,12 @@ struct Employee: Equatable, Sendable, Identifiable {
         }
     }
 
+    /// 总览里展示的高信噪比风控短警示（仅高风险、已封禁、疑似封禁或处于高危关联簇时非空；低/中风险为 nil）
+    var riskGlance: AccountRisk? {
+        guard let rk = account.risk, !rk.glance.isEmpty else { return nil }
+        return rk
+    }
+
     static func department(of a: Account) -> Department {
         a.isAPI ? .contractors : .official(a.tool)
     }
@@ -122,6 +128,7 @@ struct Employee: Equatable, Sendable, Identifiable {
                 } else {
                     flags.append(.nearLimit)
                 }
+            case .highRisk: break   // 总览由 DeskRiskMark 高信噪比展示短标签，并阻断 useFirst 推荐
             case .outdatedLoginPlan: break   // 照常能用：不改头条、不加小标记（账号页那句话里说）
             case .appMissing: flags.append(.noApp)
             case .lowPurity: flags.append(.lowPurity)

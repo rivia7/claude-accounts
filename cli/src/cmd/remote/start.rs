@@ -171,8 +171,19 @@ fn refused_text(code: &str, text: &str) -> String {
     s.to_string()
 }
 
-/// LAUNCHED 的内容：Ok(新会话的编号)，或者 Err((code, 那台机器写的原因))；样子不对是 None
-fn launched(p: &[u8]) -> Option<Result<String, (String, String)>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RiskPrompt {
+    scope: String,
+    title: String,
+    detail: String,
+    choices: Vec<(String, String)>,
+}
+
+/// LAUNCHED 拒绝时的详情：(code, text, 可选的风控确认说明)
+type LaunchErr = (String, String, Option<RiskPrompt>);
+
+/// LAUNCHED 的内容：Ok(新会话的编号)，或者 Err((code, 那台机器写的原因, risk_prompt))；样子不对是 None
+fn launched(p: &[u8]) -> Option<Result<String, LaunchErr>> {
     let d = json::loads(std::str::from_utf8(p).ok()?).ok()?.as_dict()?;
     if d.get("v").and_then(|v| v.as_int()) != Some(1) {
         return None;
@@ -181,11 +192,32 @@ fn launched(p: &[u8]) -> Option<Result<String, (String, String)>> {
         return Some(Ok(d.str("sid").filter(|s| peers::hex32(s))?.to_string()));
     }
     let code = d.str("code").filter(|c| (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))?;
-    Some(Err((code.to_string(), d.str("text").map(|t| clean(&t, 200)).unwrap_or_default())))
+    let text = d.str("text").map(|t| clean(&t, 240)).unwrap_or_default();
+    let risk = d.dict("risk").map(|rk| {
+        let scope = rk.str("scope").map(|s| s.to_string()).unwrap_or_default();
+        let title = rk.str("title").map(|s| s.to_string()).unwrap_or_else(|| "高危风控提醒".into());
+        let detail = match (rk.str("text"), rk.str("how")) {
+            (Some(tx), Some(hw)) if !hw.is_empty() => format!("{tx}。{hw}"),
+            (Some(tx), _) => tx.to_string(),
+            _ => text.clone(),
+        };
+        let mut choices = Vec::new();
+        if let Some(cl) = rk.list("choices") {
+            for item in cl.items() {
+                if let Some(cd) = item.as_dict() {
+                    if let (Some(v), Some(l)) = (cd.str("value"), cd.str("label")) {
+                        choices.push((v.to_string(), l.to_string()));
+                    }
+                }
+            }
+        }
+        RiskPrompt { scope, title, detail, choices }
+    });
+    Some(Err((code.to_string(), text, risk)))
 }
 
 /// 等启动器回话（LAUNCHED；别的帧不理），最多 ANSWER_WAIT 秒。Err：断了、没等到、看不懂（原因）
-fn answer(tun: &mut Tunnel) -> Result<Result<String, (String, String)>, &'static str> {
+fn answer(tun: &mut Tunnel) -> Result<Result<String, LaunchErr>, &'static str> {
     let end = monotonic() + ANSWER_WAIT;
     let mut dec = Decoder::default();
     loop {
@@ -401,12 +433,34 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     if let Some(a) = acct {
         ask.set("a", a.id.as_str());
     }
+    if let Some(g) = crate::py::proc::getenv("CCA_GRANT").filter(|s| s.starts_with("risk_conflict")) {
+        ask.set("g", g.as_str());
+    }
     tun.send(&local::frame(local::LAUNCH, json::dumps(&V::Dict(ask), json::Fmt::new().utf8().compact()).as_bytes()));
     let got = answer(&mut tun);
     tun.close();
     let sid = match got {
         Ok(Ok(sid)) => sid,
-        Ok(Err((code, text))) => return fail(EXIT_REFUSED, &format!("没起成：{}", refused_text(&code, &text))),
+        Ok(Err((code, text, Some(rk)))) if code == "risk_confirm" => {
+            // 给 Mac App（设了 CCA_EVENTS）记一条 consent 事件（返回 2），App 的 Prompter.choose 弹窗同意后带 CCA_GRANT 重跑即放行
+            let choices = crate::py::obj::List::from_vec(
+                rk.choices.iter().map(|(v, l)| V::Dict(dict! { "value" => v.as_str(), "label" => l.as_str() })).collect(),
+            );
+            crate::cmd::event(&dict! {
+                "v" => 1,
+                "ev" => "consent",
+                "item" => "risk_conflict",
+                "scope" => rk.scope.as_str(),
+                "title" => rk.title.as_str(),
+                "question" => "仍然启动吗？",
+                "detail" => rk.detail.as_str(),
+                "refuse" => "不启动",
+                "choices" => choices,
+            });
+            crate::err!("没起成：{text}");
+            return exit(2);
+        }
+        Ok(Err((code, text, _))) => return fail(EXIT_REFUSED, &format!("没起成：{}", refused_text(&code, &text))),
         Err(why) => return fail(EXIT_RELAY, why),
     };
 
@@ -441,7 +495,7 @@ mod tests {
         assert_eq!(launched(format!(r#"{{"v":1,"ok":true,"sid":"{sid}"}}"#).as_bytes()), Some(Ok(sid.to_string())));
         assert_eq!(
             launched(r#"{"v":1,"ok":false,"code":"changed","text":"改过了\u001b[2J"}"#.as_bytes()),
-            Some(Err(("changed".to_string(), "改过了[2J".to_string()))),
+            Some(Err(("changed".to_string(), "改过了[2J".to_string(), None))),
             "那台机器写的字去掉控制字符"
         );
         for bad in [

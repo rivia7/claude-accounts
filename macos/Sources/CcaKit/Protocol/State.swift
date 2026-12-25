@@ -47,12 +47,14 @@ struct StateDoc: CcaDocument, Equatable {
     /// 并行评审评过的会话、各自请过谁（PROTOCOL 2.2 的 `reviews`，最后评的在前，最多 50 个；「会话与评审」页的「评审导图」）：折合金额关着也有，
     /// 没评过是空的；旧版 cca 没有时为 nil（页面不给「评审导图」）
     var reviews: [ReviewedSession]?
+    /// 整机风控与多账号关联总览（PROTOCOL 2.2 的 `risk`）：旧版 cca 没有时为 nil
+    var risk: StateRisk?
 
     enum CodingKeys: String, CodingKey {
         case version, kind
         case generatedAt = "generated_at"
         case ccaVersion = "cca_version"
-        case errors, notices, config, routing, tools, reviews
+        case errors, notices, config, routing, tools, reviews, risk
         case costTotal = "cost_total"
         case costSessions = "cost_sessions"
         case costSessionsByUSD = "cost_sessions_by_usd"
@@ -73,6 +75,7 @@ struct StateDoc: CcaDocument, Equatable {
         costSessions = c.lossyArray(CostSession.self, .costSessions)
         costSessionsByUSD = c.lossyArray(CostSession.self, .costSessionsByUSD)
         reviews = c.lossyArray(ReviewedSession.self, .reviews)
+        risk = c.lossy(StateRisk.self, .risk)
     }
 
     func tool(_ id: ToolID) -> ToolState? { tools.first { $0.id == id } }
@@ -145,6 +148,8 @@ struct StateConfig: Decodable, Sendable, Equatable {
     /// 官方账号的会话限制：每一项现在的、默认的、能选的（`cca session-limits`，PROTOCOL 2.2 的 `config.session_limits`，cca 4.0.22 起）；
     /// 旧版 cca 没有这个字段：nil，设置里不给这一节
     var sessionLimits: SessionLimitsSetting?
+    /// 官方账号启动前风控拦截策略（`cca risk set`，PROTOCOL 2.2 的 `config.risk`）；旧版 cca 没有这个字段：nil
+    var risk: RiskSettings?
     /// 并行评审请哪个账号（`cca reviewer`，PROTOCOL 2.2 的 `config.reviewer`）；旧版 cca 没有这个字段：nil，设置里不给这一节
     var reviewer: ReviewerSetting?
     /// 三种工具的会话各请谁评审（PROTOCOL 2.2 的 `config.reviewers`，4.1.6 起；`cca [codex|agy] reviewer`）：Claude Code 的那一份和 `reviewer` 一样。
@@ -178,6 +183,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case costReview = "cost_review"
         case fingerprintThreshold = "fingerprint_threshold"
         case sessionLimits = "session_limits"
+        case risk
         case privateToken = "private_token"
         case browserPlans = "browser_plans"
         case iosLogin = "ios_login"
@@ -196,6 +202,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         costReview = c.lossy(CostReviewSetting.self, .costReview)
         fingerprintThreshold = c.lossy(FingerprintThresholdSetting.self, .fingerprintThreshold)
         sessionLimits = c.lossy(SessionLimitsSetting.self, .sessionLimits)
+        risk = c.lossy(RiskSettings.self, .risk)
         reviewer = c.lossy(ReviewerSetting.self, .reviewer)
         reviewers = c.lossyDictionary(ReviewerSetting.self, .reviewers).map { all in
             Dictionary(uniqueKeysWithValues: all.compactMap { k, v in ToolID.allKnown.contains(ToolID(rawValue: k)) ? (ToolID(rawValue: k), v) : nil })
@@ -662,6 +669,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var fingerprintBusy: FingerprintBusy?
     /// 账号专属的浏览器：打得开了没有、什么样的电脑、这台 Mac 上的备份（PROTOCOL 2.2、4.4b；只给 `can.browser` 为真的账号，别的、旧版 cca 是 nil）
     var browser: BrowserProfile?
+    /// 官方账号三维风控与多账号关联评估（PROTOCOL 2.2 的 `tools[].accounts[].risk`；第三方 API 账号与旧版 cca 为 nil）
+    var risk: AccountRisk?
 
     var id: AccountRef { ref }
     var ref: AccountRef { AccountRef(tool: tool, key: key) }
@@ -694,6 +703,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case fingerprint
         case fingerprintBusy = "fingerprint_busy"
         case browser
+        case risk
     }
 
     init(from decoder: Decoder) throws {
@@ -743,6 +753,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         fingerprint = c.lossy(FingerprintResult.self, .fingerprint)
         fingerprintBusy = c.lossy(FingerprintBusy.self, .fingerprintBusy)
         browser = c.lossy(BrowserProfile.self, .browser)
+        risk = c.lossy(AccountRisk.self, .risk)
     }
 
     var isAPI: Bool { kind == .api }

@@ -6,6 +6,8 @@ import com.cca.remote.kit.HostBrowserPlan
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.UseFirst
+import com.cca.remote.ui.Texts
+import com.cca.remote.ui.riskBadgeText
 
 /** 总览推进去的一个账号（iPhone 的 AccountRef）：哪台电脑（配对编号）上的哪个账号（这个配对里认这个账号的编号，AccountStatus.id） */
 data class AccountRef(val pid: String, val id: String)
@@ -78,6 +80,8 @@ data class AccountMood(
      * 登录有问题（没登录、登错号、登录失效）时不放：那时只说登录的事
      */
     val checked: List<AccountFingerprint.Model> = emptyList(),
+    /** 总览与桌面小组件上的风控高危警示（仅高风险 ≥ 70、封禁、疑似封禁或处于 ≥ 70% 高危关联簇的官方账号展示；低中风险为 null） */
+    val riskGlance: String? = null,
 ) {
     val nearLimit: Boolean get() = AccountFlag.NearLimit in flags
 
@@ -93,7 +97,10 @@ data class AccountMood(
 
         operator fun invoke(a: AccountStatus, now: Double): AccountMood {
             val login = loginTrouble(a)
-            if (login != null) return AccountMood(a.busy, login, emptyList(), null, null)
+            if (login != null) {
+                val bannedGlance = if (!a.isAPI && a.risk?.banned == true) (Texts.nonEmpty(a.risk?.glance) ?: "已标封禁") else null
+                return AccountMood(a.busy, login, emptyList(), null, null, riskGlance = bannedGlance)
+            }
             var trouble: AccountTrouble? = null
             val flags = ArrayList<AccountFlag>()
             // 端口池的实况（那台电脑的界面 App 查的）排在出口检测前面（Mac App 的 Diagnosis 一样）
@@ -115,9 +122,11 @@ data class AccountMood(
             }
             if (a.net?.checked == false) flags.add(AccountFlag.NeverChecked)
             val blocked = trouble != null || flags.any { it == AccountFlag.NearLimit || it == AccountFlag.LowPurity || it == AccountFlag.Leak }
+            val riskWarn = !a.isAPI && a.risk?.needsWarning == true
+            val riskGlance = if (riskWarn) (Texts.nonEmpty(a.risk?.glance) ?: a.risk?.let { Texts.riskBadgeText(it) }) else null
             val f = a.usage?.useFirst?.takeIf { it.isActive(now) }
             val checked = a.fingerprint?.models?.filter { it.compared } ?: emptyList()
-            return AccountMood(a.busy, trouble, flags, outdated, if (!blocked && !a.fiveHourPressed(now)) f else null, checked)
+            return AccountMood(a.busy, trouble, flags, outdated, if (!blocked && !riskWarn && !a.fiveHourPressed(now)) f else null, checked, riskGlance)
         }
     }
 }

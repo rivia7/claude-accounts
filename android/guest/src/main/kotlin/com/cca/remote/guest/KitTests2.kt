@@ -7,6 +7,7 @@ import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.Frame
 import com.cca.remote.kit.HostToolReviewer
+import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Review
 import com.cca.remote.kit.ReviewDecision
@@ -1193,5 +1194,143 @@ internal fun reviewerToolChecks(macc: String, macc2: String) {
         toolReviews.map { it.tool } == listOf("codex", "claude", "claude", "claude") && toolReviews.firstOrNull()?.by?.firstOrNull()?.tool == "claude" &&
             toolReviews.firstOrNull()?.by?.firstOrNull()?.account == macc2 && toolReviews.firstOrNull()?.account == "c".repeat(16),
         "评过的会话是哪种工具的（第 7 样；不是字、空的、没写的是 Claude Code 的），评审可以是 Claude：${toolReviews.map { it.tool }}",
+    )
+}
+
+/** 账号风控、多账号关联与 30 天封号防连坐墓碑（Risk.kt、Manage.kt、Launch.kt、Status.kt）：和 Swift 的 KitTests 一项对一项 */
+internal fun riskChecks(macc: String, macc2: String) {
+    fun mp(op: ManageOp): String? = op.payload?.let { String(it, Charsets.UTF_8) }
+    check(
+        mp(ManageOp.RiskIntercept(true)) == """{"v":1,"op":"risk_set","i":"intercept","on":true}""" &&
+            mp(ManageOp.RiskIntercept(false)) == """{"v":1,"op":"risk_set","i":"intercept","on":false}""" &&
+            mp(ManageOp.RiskKnob("cooldown", 5)) == """{"v":1,"op":"risk_set","i":"cooldown","x":5}""" &&
+            mp(ManageOp.RiskKnob("quarantine", 0)) == """{"v":1,"op":"risk_set","i":"quarantine","x":0}""" &&
+            mp(ManageOp.RiskKnob("unknown", 5)) == null &&
+            mp(ManageOp.RiskKnob("travel", -1)) == null &&
+            mp(ManageOp.RiskKnob("travel", 10_001)) == null &&
+            mp(ManageOp.RiskDefault) == """{"v":1,"op":"risk_set","i":"default"}""" &&
+            mp(ManageOp.RiskUnmute(null, null)) == """{"v":1,"op":"risk_unmute"}""" &&
+            mp(ManageOp.RiskUnmute("claude", "all")) == """{"v":1,"op":"risk_unmute","k":"claude","n":"all"}""" &&
+            mp(ManageOp.RiskUnmute("codex", "9f8e7d6c5b4a3210")) == """{"v":1,"op":"risk_unmute","k":"codex","n":"9f8e7d6c5b4a3210"}""" &&
+            mp(ManageOp.RiskUnmute("vim", null)) == null &&
+            mp(ManageOp.RiskUnmute("claude", "BAD")) == null &&
+            mp(ManageOp.RiskBan(macc)) == """{"v":1,"op":"risk_ban","a":"0011223344556677"}""" &&
+            mp(ManageOp.RiskBan("x")) == null &&
+            mp(ManageOp.RiskUnbanAccount(macc)) == """{"v":1,"op":"risk_unban","a":"0011223344556677"}""" &&
+            mp(ManageOp.RiskUnbanAccount("x")) == null &&
+            mp(ManageOp.RiskUnbanTomb("agy", "c0ffee12")) == """{"v":1,"op":"risk_unban","k":"agy","n":"c0ffee12"}""" &&
+            mp(ManageOp.RiskUnbanTomb("agy", "xyz")) == null,
+        "MANAGE：风控拦截设置、恢复切号提醒、标记封号与撤销墓碑",
+    )
+
+    fun lp(g: String?): String? = LaunchAsk.payload("01234567", "0123456789abcdef", 80, 24, grant = g)?.let { String(it, Charsets.UTF_8) }
+    val confirmJSON =
+        """{"v":1,"ok":false,"code":"risk_confirm","text":"命中高危冲突","risk":{"scope":"risk_exit_collision:claude","default":"no","title":"出口撞车",""" +
+            """"text":"共用同一节点","how":"建议换节点","choices":[{"grant":"risk_conflict:once","label":"这次照样启动"},{"grant":"bad","label":"无效"}]}}"""
+    val badConfirmJSON = """{"v":1,"ok":false,"code":"risk_confirm","text":"缺选项","risk":{"title":"出口撞车","choices":[]}}"""
+    check(
+        com.cca.remote.kit.LaunchAsk.grantOK("risk_conflict:claude:a1b2c3d4") &&
+            !com.cca.remote.kit.LaunchAsk.grantOK("other") &&
+            !com.cca.remote.kit.LaunchAsk.grantOK("risk_conflict bad") &&
+            lp("risk_conflict:once") == """{"v":1,"t":"01234567","h":"0123456789abcdef","c":80,"r":24,"g":"risk_conflict:once"}""" &&
+            lp("bad") == null &&
+            com.cca.remote.kit.LaunchResult.parse(utf8(confirmJSON)) == com.cca.remote.kit.LaunchResult.RiskConfirm(
+                com.cca.remote.kit.LaunchRiskPrompt(
+                    scope = "risk_exit_collision:claude", defaultPick = "no", title = "出口撞车", text = "共用同一节点", how = "建议换节点",
+                    choices = listOf(com.cca.remote.kit.LaunchRiskPrompt.Choice("risk_conflict:once", "这次照样启动")),
+                ),
+            ) &&
+            com.cca.remote.kit.LaunchResult.parse(utf8(badConfirmJSON)) == com.cca.remote.kit.LaunchResult.Refused("risk_confirm", "缺选项"),
+        "LAUNCH / LAUNCHED：风控一次性授权与 risk_confirm 确认单",
+    )
+
+    val rsHost = HostStatus.fromJson(
+        mapOf(
+            "v" to 1L, "machine" to "m",
+            "risk_settings" to mapOf(
+                "intercept" to mapOf("value" to true, "default" to true),
+                "cooldown" to mapOf("value" to 10L, "default" to 5L, "max" to 1440L, "choices" to listOf(0L, 5L, 10L, 30L, 9999L)),
+                "travel" to mapOf("value" to 60L, "default" to 60L, "max" to 1440L, "choices" to listOf(0L, 30L, 60L)),
+                "quarantine" to mapOf("value" to 48L, "default" to 48L, "max" to 720L, "choices" to listOf(0L, 24L, 48L)),
+            ),
+        ),
+        0.0, 0.0,
+    )?.riskSettings
+    check(
+        rsHost?.intercept == com.cca.remote.kit.HostRiskSettings.BoolItem(true, true) &&
+            rsHost.shown == listOf("cooldown", "travel", "quarantine") &&
+            rsHost.isCustom &&
+            rsHost.items["cooldown"]?.options(12) == listOf(0, 5, 10, 12, 30) &&
+            HostStatus.fromJson(mapOf("v" to 1L, "machine" to "m", "risk_settings" to mapOf("cooldown" to mapOf("value" to 5L, "default" to 5L))), 0.0, 0.0)?.riskSettings == null,
+        "HostStatus.riskSettings：启动前风控拦截策略",
+    )
+
+    val ar = AccountStatus.fromJson(
+        mapOf(
+            "id" to macc, "tool" to "claude", "name" to "a",
+            "risk" to mapOf(
+                "score" to 85L, "level" to "high", "banned" to false, "hard" to true, "cluster" to true, "max_link" to 78L,
+                "glance" to "疑似封禁 · 85分",
+                "suspect" to mapOf("code" to "oauth_hold", "detail" to "OAuthAccountOnHoldError", "at" to 1794000100.0),
+                "factors" to listOf(
+                    mapOf("code" to "exit_collision", "cat" to "env", "pts" to 45L, "hard" to true, "title" to "同工具共用出口", "advice" to "更换独立节点"),
+                ),
+                "linked" to listOf(mapOf("name" to "备用", "pct" to 78L, "high" to true, "summary" to "共用静态出口")),
+            ),
+        ),
+    )?.risk
+    check(
+        ar?.score == 85 && ar.level == com.cca.remote.kit.AccountRisk.Level.High && !ar.banned && ar.hardConflict && ar.highCluster &&
+            ar.maxLinkPct == 78 && ar.glance == "疑似封禁 · 85分" && ar.needsWarning &&
+            ar.suspect == com.cca.remote.kit.AccountRisk.Suspect("oauth_hold", "OAuthAccountOnHoldError", 1794000100.0) &&
+            ar.factors == listOf(com.cca.remote.kit.AccountRisk.Factor("exit_collision", "env", 45, true, "同工具共用出口", "更换独立节点")) &&
+            ar.linked == listOf(com.cca.remote.kit.AccountRisk.Linked("备用", 78, true, "共用静态出口")) &&
+            AccountStatus.fromJson(mapOf("id" to macc, "tool" to "claude", "name" to "a", "risk" to mapOf("score" to 10L, "level" to "weird")))?.risk == null,
+        "AccountStatus.risk：单号风控评估与疑似封禁特征",
+    )
+
+    val hr = HostStatus.fromJson(
+        mapOf(
+            "v" to 1L, "machine" to "m",
+            "risk" to mapOf(
+                "tools" to mapOf(
+                    "claude" to mapOf(
+                        "custom" to 2L,
+                        "edges" to listOf(
+                            mapOf(
+                                "a" to macc, "b" to macc2, "a_name" to "主力", "b_name" to "备用", "pct" to 78L, "high" to true,
+                                "reasons" to listOf(mapOf("code" to "same_exit", "pct" to 78L, "text" to "共用同一出口节点")),
+                            ),
+                            mapOf("a" to macc, "b" to macc, "pct" to 50L),
+                        ),
+                        "clusters" to listOf(
+                            mapOf("ids" to listOf(macc, macc2, macc), "names" to listOf("主力", "备用")),
+                            mapOf("ids" to listOf(macc), "names" to listOf("单号")),
+                        ),
+                        "tombstones" to listOf(
+                            mapOf("id" to "C0FFEE1234567890", "hint" to "死号A", "by" to "mini", "exits" to 2L, "repos" to 1L, "banned" to 1794000000.0, "expires" to 1796592000.0),
+                            mapOf("id" to "bad", "hint" to "坏编号"),
+                        ),
+                        "muted" to listOf(
+                            mapOf("repo" to "9F8E7D6C5B4A3210", "label" to "docs", "at" to 1794000200.0),
+                            mapOf("repo" to "all", "label" to "全部"),
+                        ),
+                    ),
+                    "vim" to mapOf("custom" to 1L),
+                ),
+            ),
+        ),
+        0.0, 0.0,
+    )?.risk
+    check(
+        hr?.highClusters == 1 && hr.activeTombstones == 1 && hr.tools["vim"] == null &&
+            hr.tools["claude"]?.customItems == 2 &&
+            hr.tools["claude"]?.edges?.size == 1 && hr.tools["claude"]?.edges?.firstOrNull()?.pct == 78 &&
+            hr.tools["claude"]?.clusters == listOf(com.cca.remote.kit.HostRisk.Cluster(listOf(macc, macc2), listOf("主力", "备用"))) &&
+            hr.tools["claude"]?.tombstones?.firstOrNull()?.id == "c0ffee1234567890" && hr.tools["claude"]?.tombstones?.firstOrNull()?.shortID == "c0ffee12" &&
+            hr.tools["claude"]?.mutedRepos == listOf(com.cca.remote.kit.HostRisk.MutedRepo("9f8e7d6c5b4a3210", "docs", 1794000200.0)) &&
+            com.cca.remote.kit.HostRisk.tombIDOK("c0ffee12") && !com.cca.remote.kit.HostRisk.tombIDOK("c0f") &&
+            com.cca.remote.kit.HostRisk.repoOK("all") && !com.cca.remote.kit.HostRisk.repoOK("ALL"),
+        "HostStatus.risk：多账号关联图谱、30 天封号墓碑与已豁免仓库",
     )
 }

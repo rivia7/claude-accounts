@@ -446,6 +446,9 @@ private struct DeskCard: View {
             if let u = a.usage, !MiniUsage.rows(u, now: now).isEmpty {
                 MiniUsage(usage: u, now: now)
             }
+            if let rg = m.riskGlance {
+                DeskRiskMark(text: rg)
+            }
             DeskCheckMark(models: m.checked)
         }
     }
@@ -494,6 +497,9 @@ private struct DeskRow: View {
                             DeskUseFirstMark(mood: m, place: .inline)
                         }
                         .padding(.leading, Self.mark + Self.markGap)
+                    }
+                    if let rg = m.riskGlance {
+                        DeskRiskMark(text: rg).padding(.leading, Self.mark + Self.markGap)
                     }
                     DeskCheckMark(models: m.checked).padding(.leading, Self.mark + Self.markGap)
                 }
@@ -570,6 +576,20 @@ private struct DeskCheckMark: View {
                 Text(Texts.fingerprintGlance(m)).lineLimit(1)
             }
         }
+    }
+}
+
+/// 总览高信噪比风控短标签（仅高风险、疑似封禁、已封禁或高危关联簇时出现，和 Mac App 的 DeskCard 一样：红点加灰字，平时零噪音）
+private struct DeskRiskMark: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(Color.red).frame(width: 6, height: 6)
+            Text(text).lineLimit(1)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -679,6 +699,7 @@ private func deskLabel(_ a: AccountStatus, _ m: AccountMood, now: Double) -> Str
     if let f = m.useFirst { parts.append(Texts.useFirst(f, now: now)) }
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     if let rc = a.usage?.resetCredits, (rc.availableCount ?? 0) > 0 { parts.append(Texts.resetCredits(rc, now: now)) }
+    if let rg = m.riskGlance { parts.append("风控警示：\(rg)") }
     // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
     if let c = Texts.fingerprintGlance(m.checked) { parts.append(c) }
     return parts.joined(separator: "，")

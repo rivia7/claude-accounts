@@ -167,6 +167,13 @@ enum CcaCommand: Sendable, Hashable {
     /// 官方账号的会话限制（`cca session-limits 项 数`，cca 4.0.22 起）：单账号同时运行几个、新建的频率，0 是不限；只改 config.json，
     /// emit `session_limits`。要 state 的 `config.session_limits`。和工具无关，没有前缀
     case sessionLimit(key: String, value: Int)
+    /// 官方账号风控策略与封号墓碑防连坐（`cca [codex|agy] risk set|unmute|banned|unban`，PROTOCOL 2.2、4.1）
+    case riskIntercept(on: Bool)
+    case riskKnob(key: String, value: Int)
+    case riskDefault
+    case riskUnmute(ToolID?, target: String?)
+    case riskBan(ToolID, key: String)
+    case riskUnban(ToolID, target: String)
     /// 并行评审请哪个账号（`cca [codex|agy] reviewer 工具:账号|off`）：第一项是评哪种工具的会话——Claude Code 的没有前缀（`cca reviewer`，
     /// 要 state 的 `config.reviewer`），Codex、Antigravity 的前缀是它们的（`cca codex|agy reviewer`，4.1.6 起：要 `hello.reviewers` 和 `config.reviewers`）。
     /// 账号是另外两种工具的。只改 config.json，emit `reviewer`
@@ -315,8 +322,10 @@ enum CcaCommand: Sendable, Hashable {
         case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .iosAuto(let t, _, _), .iosForget(let t, _, _), .iosImport(let t, _), .iosScreen(let t, _), .iosHelper(let t, _), .iosTest(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _), .browserPush(let t, _), .browserPull(let t, _), .browserConfig(let t, _, _), .browserKernelAuto(let t, _, _), .browserSync(let t, _, _), .browserSyncOne(let t, _): return t
         // Claude Code 的会话的评审没有前缀（`cca reviewer`）；Codex、Antigravity 的是 `cca codex|agy reviewer`，那种工具没启用时不跑
         case .reviewer(let t, _), .reviewerKnob(let t, _): return t == .claude ? nil : t
+        case .riskBan(let t, _), .riskUnban(let t, _): return t
+        case .riskUnmute(let t, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall, .browserSyncAll, .browserBackupAll, .browserSyncNow,
-             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
+             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskKnob, .riskDefault, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
@@ -329,9 +338,9 @@ enum CcaCommand: Sendable, Hashable {
         case .usage(_, let k), .check(_, let k): return k
         case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _), .browserPush(_, let k), .browserPull(_, let k), .browserConfig(_, let k, _), .browserKernelAuto(_, let k, _), .browserSync(_, let k, _), .browserSyncOne(_, let k): return k
         case .mailForget(_, let k, _), .iosAuto(_, let k, _), .iosForget(_, let k, _): return k
-        case .iosTest(_, let k): return k
+        case .iosTest(_, let k), .riskBan(_, let k): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .iosImport, .iosScreen, .iosHelper, .fpThreshold, .browserSyncAll, .browserBackupAll, .browserSyncNow, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
-             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
+             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskUnban, .reviewer, .reviewerKnob, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamMailDefault, .teamPasswordOff, .teamIOS, .teamExport, .teamImport, .teamDropped, .teamBrowserProfile, .teamBrowserSwap, .teamBrowserConfigSet,
@@ -388,6 +397,13 @@ enum CcaCommand: Sendable, Hashable {
         case .costLine(let on): return ["cost", "line", on ? "on" : "off"]
         case .costReview(let m): return ["cost", "review", m]
         case .sessionLimit(let k, let v): return ["session-limits", k, String(v)]
+        case .riskIntercept(let on): return ["risk", "set", "intercept", on ? "on" : "off"]
+        case .riskKnob(let k, let v): return ["risk", "set", k, String(v)]
+        case .riskDefault: return ["risk", "set", "default"]
+        case .riskUnmute(let t, let target):
+            return prefix + ["risk", "unmute"] + (target.map { [$0] } ?? []) + (t == nil ? ["--all"] : [])
+        case .riskBan(_, let k): return prefix + ["risk", "banned", k]
+        case .riskUnban(_, let target): return prefix + ["risk", "unban", target]
         case .reviewer(_, let c): return prefix + ["reviewer", c.argument]
         case .reviewerKnob(_, let k): return prefix + ["reviewer"] + k.arguments
         case .relayUse(let t, let p, let n): return ["relay", "use", n, "--team", t, "--" + p.rawValue]
@@ -512,7 +528,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costHook: return 60   // 改共享的设置前等 ~/.cca/sync.lock（别的命令同步账号时拿着）
         case .costLine: return 30   // 只改 config.json
         case .costReview: return 30   // 只改 config.json（重新统计在后台，不等）
-        case .sessionLimit, .reviewer, .reviewerKnob: return 30   // 只改 config.json
+        case .sessionLimit, .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskBan, .riskUnban, .reviewer, .reviewerKnob: return 30   // 只改 config.json 或 ~/.cca/risk/local.json
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return 300   // 记下来、同步路由器（测速约半分钟）；跑完为止
         case .relayTest: return 120   // 一项最多等 6 秒，一次测 10 个
         case .remoteList, .remoteAllow, .remoteUnpair: return 40   // 问一次服务器（签名、直连），取消配对被限流时还要再试两次
@@ -544,7 +560,7 @@ enum CcaCommand: Sendable, Hashable {
         case .iosTest: return true   // 设备解析程序给手机换代理、改定位要几分钟，锁屏在最后：半路停掉，手机就停在没锁屏的样子
         case .clientCheck(_, let install): return install   // 允许自动更新、有账号跟着更新内核时检查完可能马上装上：半路杀掉要等下次检查才回滚、接着下
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
-             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .iosHelper, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
+             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskBan, .riskUnban, .reviewer, .reviewerKnob, .relayTest, .mailForget, .mailTrustForwarderOff, .iosAuto, .iosForget, .iosScreen, .iosHelper, .exitTz, .fingerprint, .fpThreshold, .browserConfig, .browserKernelAuto, .browserSync, .browserSyncAll,
              .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteReview, .remoteReviewNew, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop,
              .swarmBoard, .swarmBoardEntry, .swarmRoute, .swarmRouteSet, .swarmRouteReset: return false
@@ -576,6 +592,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costLine: return "cost-line"
         case .costReview: return "cost-review"
         case .sessionLimit: return "session-limits"
+        case .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskBan, .riskUnban: return "risk"
         case .reviewer, .reviewerKnob: return "reviewer"
         case .relayTest: return nil   // 只读；AppModel 保证一次一个
         case .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return "router-sync"   // 可能同步路由器：和同步路由器排队

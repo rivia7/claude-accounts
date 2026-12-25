@@ -197,9 +197,10 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, routeAsk: String?, ro
         // 底下那一排（NavigationBar 高 80）露着的时候浮在它上面（iPhone 的 toastOverlay(bottom: 64)）；平板分栏时那一排在旁边
         val tabsShown = state.peers.isNotEmpty() && !covered && at == Routes.HOME && !state.wide
         ToastHost(state.toast, lift = if (tabsShown) 80.dp else 0.dp) { model.dismissToast() }
-        // 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）、一起恢复默认别名之前先选用哪个 Team 给的
+        // 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）、一起恢复默认别名之前先选用哪个 Team 给的、远程启动前高危风控拦截确认
         state.manageAsk?.let { ManageAskDialog(model, it) }
         state.aliasResetAsk?.let { AliasTeamsDialog(model, it) }
+        state.launchRiskAsk?.let { LaunchRiskDialog(model, it) }
     }
 }
 
@@ -312,6 +313,7 @@ private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSetting
         is PageRoute.Account -> AccountDetail(model, state, r.ref, r.cost, back, focusFingerprint = r.fingerprint)
         PageRoute.CostSessions -> CostSessionsPage(model, state, back)
         is PageRoute.Browsers -> BrowsersPage(model, state, r.pid, top.tab, back)
+        is PageRoute.Risk -> RiskPage(model, state, r.pid, top.tab, back)
         null -> when (top.tab) {
             AppTab.Overview -> Overview(model, state, openSettings)
             AppTab.Stats -> UsageStats(model, state, openSettings)

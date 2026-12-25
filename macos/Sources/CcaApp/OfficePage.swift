@@ -207,6 +207,7 @@ private struct DeskCard: View {
             }
             .frame(minHeight: 28)
             DeskCheckMark(employee: e, now: now)
+            DeskRiskMark(employee: e)
             if guide.showDetails, let n = a.node {
                 Text([n, a.port.map { "端口 \($0)" }, a.group].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
@@ -241,6 +242,23 @@ private struct DeskCheckMark: View {
                 Circle().fill(Palette.fingerprint(m.shownVerdict)).frame(width: 6, height: 6)
                 Text(Texts.fingerprintGlance(m)).lineLimit(1)
             }
+        }
+    }
+}
+
+/// 总览高信噪比风控短警示（仅高风险、已封禁、疑似封禁或处于高危关联簇时展示；低/中风险完全不占位置）
+private struct DeskRiskMark: View {
+    let employee: Employee
+
+    var body: some View {
+        if let rk = employee.riskGlance {
+            HStack(spacing: 5) {
+                Circle().fill(Palette.risk(rk)).frame(width: 6, height: 6)
+                Text(rk.glance).lineLimit(1)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .help(Texts.riskGlanceHelp(rk))
         }
     }
 }
@@ -478,6 +496,8 @@ private struct DeskRow: View {
                 }
             }
             DeskCheckMark(employee: e, now: now)
+                .padding(.leading, Self.mark + Self.markGap)
+            DeskRiskMark(employee: e)
                 .padding(.leading, Self.mark + Self.markGap)
             if guide.showDetails, let n = a.node {
                 Text([n, a.port.map { "端口 \($0)" }, a.group].compactMap { $0 }.joined(separator: " · "))

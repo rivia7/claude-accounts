@@ -97,6 +97,9 @@ sealed interface PageRoute {
 
     /** 一台电脑上所有账号的浏览器（iPhone 的 BrowsersRef；总览那台电脑的「⋯」、账号页「浏览器」一节的「更多」点进来的）：那台电脑的配对编号 */
     data class Browsers(val pid: String) : PageRoute
+
+    /** 一台电脑上的账号风控、关联图谱与 30 天封号防连坐墓碑（iPhone 的 RiskRef；总览那台电脑的「⋯」、账号页「风控评估」一节的「更多」点进来的） */
+    data class Risk(val pid: String) : PageRoute
 }
 
 /** 配对的那一页现在到哪了（iPhone 的 PairPhase） */
@@ -225,6 +228,8 @@ data class AppState(
     val manageAsk: ManageAsk? = null,
     /** 一起恢复默认别名之前问优先用哪个 Team 给的 */
     val aliasResetAsk: AliasResetAsk? = null,
+    /** 远程启动命中启动前风控拦截时弹出的确认框 */
+    val launchRiskAsk: LaunchRiskAsk? = null,
     /** 「调整顺序」那一页（null 是没开） */
     val reorderFor: ReorderTarget? = null,
     /** 「机型和系统」那一页（null 是没开） */
@@ -277,6 +282,10 @@ data class AppState(
      * 一起开关自动同步（账号的状态里的 browser_all，cca 4.1.1 起，有账号能备份时才有）
      */
     fun canOpenBrowsers(p: Peer): Boolean = manageable(p) && status(p)?.browserAll == true
+
+    /** 那台电脑有没有「账号风控」那一页（iPhone 的 AppModel.canOpenRisk；ui/Risk.kt）：电脑放上来了风控摘要或风控设置 */
+    fun canOpenRisk(p: Peer): Boolean =
+        status(p)?.let { !it.off && (it.risk != null || it.riskSettings != null || it.accounts.any { a -> a.risk != null }) } == true
 
     /** 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 null（没有开关） */
     fun browserSyncOn(p: Peer, a: AccountStatus): Boolean? {
@@ -364,7 +373,8 @@ data class AppState(
      * 能自己弹新手教程、更新了什么了（iPhone RootView 的 guideReady）：底下那几页出来了（配对过；home：不在设置那一页），上面没盖着别的
      * （配对、新建会话、调整顺序、浏览器的机型和系统、看板、判别器、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
      */
-    fun guideReady(home: Boolean): Boolean = peers.isNotEmpty() && home && !overlaid && manageAsk == null && aliasResetAsk == null && !viewingTerminal
+    fun guideReady(home: Boolean): Boolean =
+        peers.isNotEmpty() && home && !overlaid && manageAsk == null && aliasResetAsk == null && launchRiskAsk == null && !viewingTerminal
 
     /** 有可换的终端（下一个 / 上一个远程会话）：平板分栏里显示着不止一个；手机上只接着显示着的那一个，没得换 */
     val canCycleTerminals: Boolean get() = wide && terminals.size > 1
@@ -737,7 +747,12 @@ class AppModel(
     fun unpair(p: Peer) {
         // 接着这台电脑上的会话的终端先断开（iPhone 也这样），开着的「新建会话」那一页关掉
         detach(state.value.terminals.filter { it.peer.pid == p.pid })
-        mutable.update { if (it.launchFor?.peer?.pid == p.pid) it.copy(launchFor = null) else it }
+        mutable.update {
+            var next = it
+            if (next.launchFor?.peer?.pid == p.pid) next = next.copy(launchFor = null)
+            if (next.launchRiskAsk?.peer?.pid == p.pid) next = next.copy(launchRiskAsk = null)
+            next
+        }
         val b = backend
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -1113,12 +1128,12 @@ class AppModel(
      * 「新建会话」那一页点了「启动」：在 App 这里等回话（那一页关了也照样等，见 launching），没起成的原因交给那一页；那一页已经关了的
      * 弹出来说（和 Mac App 的 startRemoteLaunch 一样）
      */
-    fun startLaunch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?) {
+    fun startLaunch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?, grant: String? = null) {
         if (peer.pid in state.value.launching) return
         mutable.update { it.copy(launching = it.launching + peer.pid, launchFailure = it.launchFailure - peer.pid) }
         val b = backend
         scope.launch {
-            val why = launch(t, peer, account, line)
+            val why = launch(t, peer, account, line, grant)
             if (b !== backend) return@launch
             mutable.update { it.copy(launching = it.launching - peer.pid) }
             if (why == null) return@launch
@@ -1130,6 +1145,12 @@ class AppModel(
         }
     }
 
+    /** 远程启动风控拦截确认：选了放行方式（grant != null）带上授权重新请电脑启动；选了不启动（null）只收起确认框 */
+    fun answerLaunchRisk(ask: LaunchRiskAsk, grant: String?) {
+        mutable.update { it.copy(launchRiskAsk = null) }
+        if (grant != null) startLaunch(ask.template, ask.peer, ask.account, ask.line, grant)
+    }
+
     /** 「新建会话」那一页换了选择：上次没起成的原因不说了 */
     fun clearLaunchFailure(peer: Peer) = mutable.update { if (peer.pid in it.launchFailure) it.copy(launchFailure = it.launchFailure - peer.pid) else it }
 
@@ -1138,14 +1159,14 @@ class AppModel(
      * 自己定的）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 null；没起成：回原因码和要说的那句话，
      * 列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，启动器不在了）顺手刷新
      */
-    internal suspend fun launch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?): Pair<String, String>? {
+    internal suspend fun launch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?, grant: String? = null): Pair<String, String>? {
         val l = state.value.launcher(peer) ?: return "no_session" to Texts.launchUnreached("no_session")
         val (cols, rows) = grid.forLaunch
         val b = backend
         joinGap(peer)
         val r = withContext(Dispatchers.IO) {
             try {
-                b.launch(peer, l, t, account, cols, rows, line)
+                b.launch(peer, l, t, account, cols, rows, line, grant)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1167,6 +1188,10 @@ class AppModel(
                     }
                     if (s.isOpen && b === backend) fetch()
                 }
+                null
+            }
+            is LaunchResult.RiskConfirm -> {
+                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(peer, t, account, line, r.prompt)) }
                 null
             }
             is LaunchResult.Refused -> {
@@ -1343,6 +1368,8 @@ class AppModel(
             is ManageOp.BrowserSyncNow -> op.account
             is ManageOp.Reviewer -> op.account
             is ManageOp.ReviewerKnob -> op.account
+            is ManageOp.RiskBan -> op.account
+            is ManageOp.RiskUnbanAccount -> op.account
             else -> null
         } ?: return null
         return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
@@ -1606,6 +1633,15 @@ class AppModel(
         val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
         if (s.tab != t) setTab(t)
         push(t, PageRoute.Browsers(p.pid))
+    }
+
+    /** 打开一台电脑上的账号风控、关联图谱与防连坐墓碑页（iPhone 的 openRisk）：推进当时看着的那一页里，返回时回到点它的地方 */
+    fun openRisk(p: Peer) {
+        val s = state.value
+        if (!s.canOpenRisk(p)) return
+        val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
+        if (s.tab != t) setTab(t)
+        push(t, PageRoute.Risk(p.pid))
     }
 
     /** 返回一页（左上角的返回、系统的返回手势） */

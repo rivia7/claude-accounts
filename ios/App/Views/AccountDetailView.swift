@@ -46,6 +46,10 @@ struct AccountDetailView: View {
                             if let net = found.account.net {
                                 NetSection(account: found.account, net: net, now: now)
                             }
+                            // 风控评估（Mac App 账号页的「风控评估」一节：官方账号且宿主放上来 risk 时展示）
+                            if !found.account.isAPI, found.account.risk != nil {
+                                AccountRiskSection(peer: found.peer, account: found.account)
+                            }
                             // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时
                             // （fp_can）还能请电脑检测；Team 给的账号、那台电脑是成员的（fp_why 是 admin）说只在管理员设备上检测
                             if found.account.fingerprint != nil || found.account.fingerprintBusy != nil || found.account.fingerprintAdminOnly

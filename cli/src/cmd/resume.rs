@@ -106,6 +106,26 @@ pub fn cmd_claude_resume(args: &[String]) -> R<()> {
     Ok(())
 }
 
+/// 只读检测用户参数是否指向另一官方账号拥有的 Claude Code 会话；若是，返回原目标会话 ID（不写盘、不派生副本）
+pub fn detect_cross_account_resume_target(
+    key: &str,
+    claude_home: &str,
+    cca_home: &str,
+    cwd: &str,
+    user_args: &[String],
+) -> Option<String> {
+    let parsed = parse_resume_args(user_args)?;
+    let projects_root = path::join(claude_home, "projects");
+    if !path::isdir(&projects_root) {
+        return None;
+    }
+    let (old_jsonl, old_sid) = resolve_target_transcript(&projects_root, cwd, &parsed.target)?;
+    if !is_owned_by_other_account(key, claude_home, cca_home, &old_jsonl, &old_sid) {
+        return None;
+    }
+    Some(old_sid)
+}
+
 /// 解析用户参数并在检测到跨官方账号续接时派生脱敏副本，失败或无需改写时安全退回原参数
 pub fn prepare_cross_account_resume(
     key: &str,

@@ -148,6 +148,13 @@ enum Palette {
         default: return .secondary
         }
     }
+
+    /// 账号风控评分的颜色（Mac App 的 Palette.risk）：已封禁、疑似封禁、高风险或高危关联簇为红，中风险为橙，低风险为绿
+    static func risk(_ r: AccountRisk) -> Color {
+        if r.banned || r.suspect != nil || r.level == .high || r.highCluster { return .red }
+        if r.level == .medium { return .orange }
+        return .green
+    }
 }
 
 /// 用量条（Mac App 的 Meter）：灰色的底槽，按用了多少填上颜色；数据旧了填灰色（不靠透明度）

@@ -7,6 +7,7 @@ import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
+import com.cca.remote.kit.HostRiskSettings
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
@@ -47,6 +48,7 @@ import com.cca.remote.ui.browserBackupWhy
 import com.cca.remote.ui.browserSize
 import com.cca.remote.ui.relayPlace
 import com.cca.remote.ui.reviewerKnobs
+import com.cca.remote.ui.riskKnobLabel
 import com.cca.remote.ui.sessionLimitSaid
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
@@ -242,9 +244,25 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         }
     }
 
-    override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult {
+    override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
+        launch(peer, launcher, template, account, cols, rows, line, null)
+
+    override fun launch(
+        peer: Peer,
+        launcher: HostLauncher,
+        template: LaunchTemplate,
+        account: LaunchAccount?,
+        cols: Int,
+        rows: Int,
+        line: String?,
+        grant: String?,
+    ): LaunchResult {
         Thread.sleep(900)
         if (!launcher.usable) return LaunchResult.Failed(RemoteFailure("nohost"))
+        val pickedId = account?.id ?: statusOf(peer)?.accounts?.firstOrNull { it.aid.isNotEmpty() && it.aid == template.aid }?.id
+        if (pickedId != null && synchronized(this) { pickedId in tweaks.riskBanned }) {
+            return LaunchResult.Refused("risk_blocked", "该账号已标定为官方封禁，30 天防连坐保护生效中")
+        }
         val sid = random(16).hex
         // 带着「协作」的模板：起的会话是领队（还没有队员）
         val info = SessionInfo(
@@ -569,6 +587,35 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                             if (on.size == able.size) null else (able.size - on.size).toString() + " 个在这台 Mac 上关了自动同步，没动",
                         ).joinToString("；"),
                     )
+                }
+                is ManageOp.RiskIntercept -> {
+                    tweaks.riskIntercept[peer.pid] = op.on
+                    return ManageResult.Done(if (op.on) "已打开启动前高危风控拦截" else "已关闭启动前高危风控拦截（烧毁出口仍强制阻断）")
+                }
+                is ManageOp.RiskKnob -> {
+                    tweaks.riskKnobs[peer.pid + "|" + op.key] = op.value
+                    return ManageResult.Done("已修改" + Texts.riskKnobLabel(op.key))
+                }
+                ManageOp.RiskDefault -> {
+                    tweaks.riskIntercept.remove(peer.pid)
+                    for (k in HostRiskSettings.knobKeys) tweaks.riskKnobs.remove(peer.pid + "|" + k)
+                    return ManageResult.Done("启动前风控拦截策略已全部恢复默认")
+                }
+                is ManageOp.RiskUnmute -> {
+                    tweaks.riskUnmuted += peer.pid
+                    return ManageResult.Done("已恢复同仓库短时切号提醒")
+                }
+                is ManageOp.RiskBan -> {
+                    tweaks.riskBanned += op.account
+                    return ManageResult.Done("已立下 30 天封号防连坐墓碑，曾用出口与近期活跃仓库已进入防连坐保护")
+                }
+                is ManageOp.RiskUnbanAccount -> {
+                    tweaks.riskBanned -= op.account
+                    return ManageResult.Done("已解除封号防连坐标记")
+                }
+                is ManageOp.RiskUnbanTomb -> {
+                    tweaks.riskUnbannedTombs += op.tomb
+                    return ManageResult.Done("已撤销封号墓碑 #" + op.tomb.take(8))
                 }
                 // 看板、偏好表回的是数据，经 swarm
                 is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")

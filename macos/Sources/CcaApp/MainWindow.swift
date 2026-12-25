@@ -105,6 +105,8 @@ struct DetailColumn: View {
                 SharingPage()
             case .browsers?:
                 BrowsersPage()
+            case .risk?:
+                RiskPage()
             case .clientUpdates?:
                 ClientUpdatesPage()
             case nil:

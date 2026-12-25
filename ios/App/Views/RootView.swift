@@ -36,6 +36,7 @@ struct RootView: View {
                             AccountsView()
                                 .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0).demoSubtitle() }
                                 .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
+                                .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
                                 .modifier(TerminalDestination(tab: .overview))
                                 .demoSubtitle()
                         }
@@ -46,6 +47,7 @@ struct RootView: View {
                             UsageStatsView()
                                 .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0).demoSubtitle() }
                                 .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
+                                .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
                                 .modifier(TerminalDestination(tab: .stats))
                                 .demoSubtitle()
                         }
@@ -57,6 +59,7 @@ struct RootView: View {
                                 .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0, focus: .cost).demoSubtitle() }
                                 .navigationDestination(for: CostPage.self) { _ in CostSessionsView().demoSubtitle() }
                                 .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
+                                .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
                                 .modifier(TerminalDestination(tab: .cost))
                                 .demoSubtitle()
                         }
@@ -127,6 +130,17 @@ struct RootView: View {
         } message: { ask in
             Text([ask.question, ask.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
         }
+        // 远程启动命中启动前可放行风控冲突（出口撞车、跨设备重叠在线、跨国急跳、死号仓库隔离期、同仓急切等）：列出选项由用户拍板
+        .confirmationDialog(model.launchRiskAsk?.prompt.title ?? "",
+                            isPresented: Binding(get: { model.launchRiskAsk != nil }, set: { if !$0 { model.launchRiskAsk = nil } }),
+                            titleVisibility: .visible, presenting: model.launchRiskAsk) { ask in
+            ForEach(ask.prompt.choices) { c in
+                Button(c.label) { model.answerLaunchRisk(ask, grant: c.grant) }
+            }
+            Button("不启动", role: .cancel) { model.answerLaunchRisk(ask, grant: nil) }
+        } message: { ask in
+            Text([ask.prompt.text, ask.prompt.how].filter { !$0.isEmpty }.joined(separator: "\n"))
+        }
         // 一起恢复默认别名：有账号在几个 Team 里都有别名时先问优先用哪个 Team 给的（和电脑上的 cca 问的一样）
         .confirmationDialog(Texts.aliasTeamsTitle,
                             isPresented: Binding(get: { model.aliasResetAsk != nil }, set: { if !$0 { model.aliasResetAsk = nil } }),
@@ -176,7 +190,7 @@ struct RootView: View {
     /// 能自己弹新手教程、更新了什么了：底下那几页出来了，没有配对、设置、新建会话那几页，没在看终端（点了通知进来的先看会话）
     private var guideReady: Bool {
         !model.peers.isEmpty && model.pairing == nil && !model.showSettings && model.launchFor == nil && model.reorderFor == nil
-            && model.browserPickFor == nil && model.aliasResetAsk == nil && model.boardFor == nil && model.routeFor == nil
+            && model.browserPickFor == nil && model.aliasResetAsk == nil && model.launchRiskAsk == nil && model.boardFor == nil && model.routeFor == nil
             && !model.viewingTerminal
     }
 }

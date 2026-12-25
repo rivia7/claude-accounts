@@ -103,6 +103,7 @@ impl Fx {
         sb.set_env("CCA_SWARM_CHECK", "1")
             .set_env("CCA_SWARM_LINGER", "2")
             .set_env("CCA_SESSION_LIMIT", "off")
+            .set_env("CCA_RISK", "off")
             .set_env("LANG", "en_US.UTF-8");
         sb.set_env("LEAD_ONLY", "领队的环境里才有");
         // 收尾（用例没过、超时了也做）：队员的宿主是分出去的、运行器不管：结束全部协作的队员，等它们收场
@@ -233,7 +234,7 @@ impl Lead {
                 cmd.env(k, v);
             }
         }
-        for k in ["CCA_SWARM_CHECK", "CCA_SWARM_LINGER", "CCA_SESSION_LIMIT", "LANG", "LEAD_ONLY"] {
+        for k in ["CCA_SWARM_CHECK", "CCA_SWARM_LINGER", "CCA_SESSION_LIMIT", "CCA_RISK", "LANG", "LEAD_ONLY"] {
             cmd.env(k, fx.sb.env(k).unwrap_or_default());
         }
         let mut child = cmd.stdin(Stdio::Piped).stdout(Stdio::Piped).stderr(Stdio::Null).spawn().unwrap();

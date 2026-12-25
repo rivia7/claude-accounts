@@ -96,7 +96,7 @@ struct GlanceView: View {
                 GlanceAvatar(account: a, size: 18)
                 Text(a.name).font(.caption.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                if st.useFirst { useFirstMark }
+                if let r = st.risk { riskMark(r) } else if st.useFirst { useFirstMark }
                 GlanceMarkView(mark: st.mark)
             }
             if troubled(st) || a.meters.isEmpty {
@@ -116,7 +116,7 @@ struct GlanceView: View {
         return HStack(spacing: 6) {
             GlanceAvatar(account: a, size: 20)
             Text(a.name).font(.footnote.weight(.semibold)).lineLimit(1)
-            if st.useFirst { useFirstMark }
+            if let r = st.risk { riskMark(r) } else if st.useFirst { useFirstMark }
             GlanceMarkView(mark: st.mark)
             Spacer(minLength: 6)
             Group {
@@ -141,11 +141,11 @@ struct GlanceView: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(a.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    if st.useFirst { useFirstMark }
+                    if let r = st.risk { riskMark(r) } else if st.useFirst { useFirstMark }
                 }
                 HStack(spacing: 4) {
                     GlanceMarkView(mark: st.mark)
-                    Text(st.line).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(st.risk.map { "\(st.line) · \($0)" } ?? st.line).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 6)
@@ -158,6 +158,10 @@ struct GlanceView: View {
 
     private var useFirstMark: some View {
         Image(systemName: "hourglass").font(.caption2).foregroundStyle(.blue).accessibilityLabel("建议先用")
+    }
+
+    private func riskMark(_ text: String) -> some View {
+        Image(systemName: "exclamationmark.shield.fill").font(.caption2).foregroundStyle(.red).accessibilityLabel(text)
     }
 
     /// 一条用量（和总览卡片上的小条一样：过了重置时间写「已重置」，还没有数据写「—」，70% 起字也上色）。column：上下排的几条

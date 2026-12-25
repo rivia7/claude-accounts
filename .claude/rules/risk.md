@@ -1,0 +1,28 @@
+---
+paths:
+  - "cli/src/cmd/risk/**"
+  - "macos/Sources/CcaKit/Protocol/Risk.swift"
+  - "macos/Sources/CcaApp/RiskPage.swift"
+  - "macos/Sources/CcaApp/RiskSection.swift"
+  - "ios/CcaRemoteKit/Sources/CcaRemoteKit/Risk.swift"
+  - "ios/App/Views/RiskView.swift"
+  - "android/kit/src/main/kotlin/com/cca/remote/kit/Risk.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/Risk.kt"
+---
+
+# 账号风控与封号防连坐的成对修改
+
+官方账号三层风控评分、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐（三种工具一致，第三方 API 账号豁免）。设计细节与算法见 `docs/dev/risk.md`。
+
+- **设置项（`config.risk` / `risk_settings`）**：
+  `cli/src/cmd/risk/settings.rs`（`KNOBS`：`cooldown`、`travel`、`quarantine` 及 `intercept`）↔ `macos/PROTOCOL.md` 2.2 `config.risk` ↔ `macos/Sources/CcaKit/Protocol/Risk.swift`（`RiskSettings`）↔ `cli/src/cmd/remote/status.rs`（`risk_settings`）↔ `ios/CcaRemoteKit/Sources/CcaRemoteKit/Risk.swift` 与 `android/kit/.../Risk.kt`（`HostRiskSettings`）↔ 两份 `ccaguest` 的 `riskSettingsJSON` ↔ 两份手机 `Demo` 的 `riskSettingsDoc` ↔ `tests/kit/phone.rs`。
+- **单号风控与关联图谱快照**：
+  `cli/src/cmd/risk/model.rs`（`account_gui_doc`、`tool_gui_doc`）↔ `cli/src/cmd/gui.rs`（`accounts[].risk`、顶层 `risk`、`_gui hello` 的 `features.risk`）↔ `macos/PROTOCOL.md` 2.1 / 2.2 / 9.9 ↔ `macos/Sources/CcaKit/Protocol/Risk.swift` ↔ `cli/src/cmd/remote/status.rs`（`acct_risk_of`、`host_risk_of`：邮箱、IP、路径绝不放上手机，账号换成按配对算的 16 位编号）↔ iOS / Android `AccountRisk`、`HostRisk` ↔ 两份 `ccaguest`（`accountRiskJSON`、`hostRiskJSON`）。
+- **高信噪比与推荐联动**：
+  低、中风险账号在 `cca ls`（`cli/src/cmd/rows.rs`）、总览卡片（Mac `DeskCard`、iOS `AccountsView`、Android `Overview.kt`）与手机桌面小组件（`Glance`）**不显示**风控标签；仅 `needs_warning`（高风险 ≥ 70、封禁、疑似封禁、≥ 70% 高危关联簇）展示短标签并压掉 `useFirst`。注意 Android `Overview.kt` 的 `deskLabel` 里 `风控警示` 必须排在 `模型检测` 前面（单元测试断言 `模型检测` 在句尾），`AccountDetail.kt` 的 `"risk"` 节必须排在 `"fingerprint"` 后面（保持 `costIndex` 与 `fingerprintIndex` 不变）。
+- **启动前拦截与远程启动 `risk_confirm` / `risk_blocked`**：
+  bash `cca` 的 `risk_preflight`（与 `coffee_check` 并行起 `py risk-view-fetch`）↔ `cli/src/cmd/risk/preflight.rs` ↔ `macos/PROTOCOL.md` 4.6 题号表（`consent.risk_*`）↔ `cli/src/cmd/remote/launch.rs` / `start.rs`（LAUNCH 的 `"g"`，LAUNCHED 的 `"risk_confirm"` 与 `"risk_blocked"`）↔ `server/README.md`「启动器」↔ Mac `RemoteLaunch.swift` + iOS / Android `LaunchAsk.grantOK`、`LaunchRiskPrompt`、`LaunchResult.riskConfirm` / `RiskConfirm` ↔ 两份 `ccaguest` `launch --grant`。
+- **远程管理与命令行操作**：
+  bash `cmd_risk` ↔ `cli/src/cmd/risk/mod.rs`（`set`、`unmute`、`banned`、`unban`）↔ `cli/src/cmd/remote/ops.rs`（MANAGE 的 `risk_set`、`risk_unmute`、`risk_ban`、`risk_unban`）↔ `server/README.md` ↔ iOS / Android `ManageOp` 与 `Texts.manageWhat` / `manageDone` ↔ 两份 `ccaguest` `manage`。
+- **Team 双通道加密同步与隐私防护**：
+  `cli/src/cmd/risk/sync.rs`（`cca-risk-beacon-v1`、`cca-risk-v1`、`cca-risk-tomb-v1`）↔ `cli/src/server/wire.rs` & `store/presence.rs`（`units[aid].beacon` 透传）↔ `server/README.md`；`~/.cca/risk/**` 必须留在 `cli/src/cmd/guard.rs` 的 `CCA_DIR_PRIVATE` 及 `cca` `cmd_restore` 的 `--exclude` 名单中。

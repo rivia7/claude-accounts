@@ -48,6 +48,7 @@ impl Store {
             if !units.contains(aid) {
                 e.cli.clear();
                 e.app = None;
+                e.beacon = None;
             }
         });
         let since = |p: &[f64; 2]| {
@@ -55,10 +56,11 @@ impl Store {
             [Num::Float(now - age), Num::Float(now - idle)]
         };
         for (aid, u) in units.iter() {
-            let e = cur.setdefault(aid, || Unit { cli: Vec::new(), app: None, used: Some(Num::Int(0)) });
+            let e = cur.setdefault(aid, || Unit { cli: Vec::new(), app: None, used: Some(Num::Int(0)), beacon: None });
             e.cli = u.cli.iter().map(since).collect();
             e.app = u.app.as_ref().map(since);
             e.used = Some(last_used(e));
+            e.beacon.clone_from(&u.beacon);
         }
         self.prune(now);
         self.save()
@@ -112,7 +114,7 @@ impl Store {
         } else {
             "idle"
         };
-        dict! {
+        let d = dict! {
             "fp" => fp,
             "name" => &m.name,
             "state" => state,
@@ -122,7 +124,13 @@ impl Store {
             "idle_age" => age(now, last),
             "used_age" => e.used.and_then(|u| age(now, u)),
             "seen_age" => age(now, seen),
+        };
+        if state != "none" {
+            if let Some(b) = &e.beacon {
+                d.set("beacon", b.to_v());
+            }
         }
+        d
     }
 
     /// 这些账号各在哪些设备上开着、上次什么时候用的（Py:889-897）。没有会话、上次使用也过了 retain 秒的不列

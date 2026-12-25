@@ -11,6 +11,7 @@ import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
+import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.CostHitBase
@@ -26,6 +27,8 @@ import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReview
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostReviewerKnobs
+import com.cca.remote.kit.HostRisk
+import com.cca.remote.kit.HostRiskSettings
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
@@ -154,7 +157,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "tz" to a.exitTz, "tz_diff" to a.exitDiff?.let { mapOf("t" to it.text, "muted" to it.muted) },
             "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name, "del" to it.canDelete) },
             "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fp_why" to a.fingerprintWhy,
-            "fpb" to busyJSON(a.fingerprintBusy), "browser" to browserJSON(a.browser),
+            "fpb" to busyJSON(a.fingerprintBusy), "browser" to browserJSON(a.browser), "risk" to accountRiskJSON(a.risk),
         )
     }
     fun sessions(l: List<HostSession>): List<List<Any?>> =
@@ -202,6 +205,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
+        "risk_settings" to riskSettingsJSON(s.riskSettings), "risk" to hostRiskJSON(s.risk),
     )
 }
 
@@ -258,6 +262,54 @@ fun macsJSON(m: HostMacs?): Any? =
 
 /** 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.defaultValue, "choices" to it.choices, "tools" to it.tools) }
+
+fun accountRiskJSON(r: AccountRisk?): Any? =
+    r?.let {
+        mapOf(
+            "score" to it.score, "level" to it.level.raw, "banned" to it.banned, "hard" to it.hardConflict,
+            "cluster" to it.highCluster, "max_link" to it.maxLinkPct, "glance" to it.glance,
+            "suspect" to it.suspect?.let { s -> mapOf("code" to s.code, "detail" to s.detail, "at" to s.atEpoch) },
+            "factors" to it.factors.map { f ->
+                mapOf("code" to f.code, "cat" to f.category, "pts" to f.points, "hard" to f.hard, "title" to f.title, "advice" to f.advice)
+            },
+            "linked" to it.linked.map { l -> mapOf("name" to l.name, "pct" to l.pct, "high" to l.high, "summary" to l.summary) },
+        )
+    }
+
+fun riskSettingsJSON(r: HostRiskSettings?): Any? =
+    r?.let {
+        val out = LinkedHashMap<String, Any?>()
+        out["intercept"] = listOf(it.intercept.value, it.intercept.defaultValue)
+        for ((k, item) in it.items) {
+            out[k] = listOf(item.value, item.defaultValue, item.max, item.choices)
+        }
+        out
+    }
+
+fun hostRiskJSON(r: HostRisk?): Any? =
+    r?.let {
+        val tools = LinkedHashMap<String, Any?>()
+        for ((t, rep) in it.tools) {
+            tools[t] = mapOf(
+                "custom" to rep.customItems,
+                "edges" to rep.edges.map { e ->
+                    mapOf(
+                        "a" to e.a, "b" to e.b, "a_name" to e.aName, "b_name" to e.bName, "pct" to e.pct, "high" to e.high,
+                        "reasons" to e.reasons.map { rs -> mapOf("code" to rs.code, "pct" to rs.pct, "text" to rs.text) },
+                    )
+                },
+                "clusters" to rep.clusters.map { cl -> mapOf("ids" to cl.ids, "names" to cl.names) },
+                "tombstones" to rep.tombstones.map { tb ->
+                    mapOf(
+                        "id" to tb.id, "hint" to tb.hint, "by" to tb.by, "exits" to tb.exitsCount, "repos" to tb.reposCount,
+                        "banned" to tb.bannedEpoch, "expires" to tb.expiresEpoch,
+                    )
+                },
+                "muted" to rep.mutedRepos.map { m -> mapOf("repo" to m.repo, "label" to m.label, "at" to m.atEpoch) },
+            )
+        }
+        mapOf("tools" to tools)
+    }
 
 /** 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null） */
 fun limitsJSON(l: HostSessionLimits?): Any? = l?.items?.mapValues { (_, i) -> listOf(i.value, i.defaultValue, i.max, i.choices, i.window) }
@@ -684,10 +736,16 @@ fun main(argv: Array<String>) {
                 put("fail no_template")
                 finish(1)
             }
-            when (val r = client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), optAfter(args, "--account"))) {
+            when (val r = client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), optAfter(args, "--account"), optAfter(args, "--grant"))) {
                 is LaunchResult.Launched -> {
                     put("launched ${r.sid}")
                     finish(0)
+                }
+                is LaunchResult.RiskConfirm -> {
+                    val p = r.prompt
+                    val cs = p.choices.joinToString(",") { "${it.grant}=${it.label}" }
+                    put("risk_confirm ${p.scope}\t${p.title}\t${p.text}\t${p.how}\t$cs")
+                    finish(2)
                 }
                 is LaunchResult.Refused -> {
                     put("refused ${r.code} ${r.text}")
@@ -850,6 +908,19 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "relay_speed" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelaySpeed(it, rest[1]) } else null
         "relay_ip" -> if (rest.size >= 2) HostRelay.Place.of(rest[0])?.let { ManageOp.RelayIPs(it, rest[1], rest.drop(2)) } else null
         "relay_test" -> HostRelay.Place.of(rest.firstOrNull())?.let { ManageOp.RelayTest(it) }
+        "risk_set" -> when {
+            rest.firstOrNull() == "default" -> ManageOp.RiskDefault
+            rest.size >= 2 && rest[0] == "intercept" && rest[1] in listOf("on", "off") -> ManageOp.RiskIntercept(rest[1] == "on")
+            rest.size >= 2 -> rest[1].toIntOrNull()?.let { ManageOp.RiskKnob(rest[0], it) }
+            else -> null
+        }
+        "risk_unmute" -> ManageOp.RiskUnmute(opt("--tool"), opt("--repo"))
+        "risk_ban" -> rest.firstOrNull()?.let { ManageOp.RiskBan(it) }
+        "risk_unban" -> {
+            val t = opt("--tool")
+            val tb = opt("--tomb")
+            if (t != null && tb != null) ManageOp.RiskUnbanTomb(t, tb) else rest.firstOrNull()?.let { ManageOp.RiskUnbanAccount(it) }
+        }
         else -> null
     }
     if (op == null) {

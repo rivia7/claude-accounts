@@ -172,6 +172,27 @@ sealed class ManageOp {
      */
     data class SwarmRoute(val change: SwarmRouteChange) : ManageOp()
 
+    /** 开关启动前高危风控冲突拦截（cca risk set intercept on|off）：那台电脑的账号状态里有 riskSettings 时才有 */
+    data class RiskIntercept(val on: Boolean) : ManageOp()
+
+    /** 修改启动前风控的时间窗口（cca risk set cooldown|travel|quarantine 数）：key 在 HostRiskSettings.knobKeys 里，0 是不限 */
+    data class RiskKnob(val key: String, val value: Int) : ManageOp()
+
+    /** 恢复启动前风控的全部默认设置（cca risk set default） */
+    data object RiskDefault : ManageOp()
+
+    /** 恢复已豁免短时切号提醒的仓库（cca [工具] risk unmute [仓库|all] [--all]）：tool 为 null 时恢复全部工具，repo 为 null 或 "all" 时恢复全部仓库 */
+    data class RiskUnmute(val tool: String?, val repo: String?) : ManageOp()
+
+    /** 确认账号已被官方封禁，立下 30 天脱敏封号防连坐墓碑（cca [工具] risk banned 账号） */
+    data class RiskBan(val account: String) : ManageOp()
+
+    /** 解除存活账号的封号墓碑或消除疑似封禁标记（cca [工具] risk unban 账号） */
+    data class RiskUnbanAccount(val account: String) : ManageOp()
+
+    /** 按墓碑编号撤销一条 30 天封号墓碑（cca [工具] risk unban 墓碑编号，用于已删死号的墓碑） */
+    data class RiskUnbanTomb(val tool: String, val tomb: String) : ManageOp()
+
     /**
      * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
      * 工具、账号的编号、别名、个数不是那个样子：null（辅助程序不认的这里就不发）
@@ -358,6 +379,35 @@ sealed class ManageOp {
                         }
                         SwarmRouteChange.Reset -> s.append(",\"r\":true")
                     }
+                }
+                is RiskIntercept -> s.append("\"risk_set\",\"i\":\"intercept\",\"on\":$on")
+                is RiskKnob -> {
+                    if (key !in HostRiskSettings.knobKeys || value !in 0..HostRiskSettings.knobMax) return null
+                    s.append("\"risk_set\",\"i\":\"$key\",\"x\":$value")
+                }
+                RiskDefault -> s.append("\"risk_set\",\"i\":\"default\"")
+                is RiskUnmute -> {
+                    s.append("\"risk_unmute\"")
+                    if (tool != null) {
+                        if (tool !in LaunchTemplate.tools) return null
+                        s.append(",\"k\":\"$tool\"")
+                    }
+                    if (repo != null) {
+                        if (!HostRisk.repoOK(repo)) return null
+                        s.append(",\"n\":\"$repo\"")
+                    }
+                }
+                is RiskBan -> {
+                    if (!lowerHex(account, 16)) return null
+                    s.append("\"risk_ban\",\"a\":\"$account\"")
+                }
+                is RiskUnbanAccount -> {
+                    if (!lowerHex(account, 16)) return null
+                    s.append("\"risk_unban\",\"a\":\"$account\"")
+                }
+                is RiskUnbanTomb -> {
+                    if (tool !in LaunchTemplate.tools || !HostRisk.tombIDOK(tomb)) return null
+                    s.append("\"risk_unban\",\"k\":\"$tool\",\"n\":\"$tomb\"")
                 }
             }
             val b = utf8(s.append("}").toString())

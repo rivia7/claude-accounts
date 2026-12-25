@@ -35,6 +35,7 @@ pub mod relay;
 pub mod remote;
 pub mod resume;
 pub mod review;
+pub mod risk;
 pub mod router;
 pub mod secrets;
 pub mod session;
@@ -100,6 +101,7 @@ const MODULES: &[&[Cmd]] = &[
     remote::CMDS,
     swarm::CMDS,
     review::CMDS,
+    risk::CMDS,
     hub::CMDS,
     team::CMDS,
     pack::CMDS,

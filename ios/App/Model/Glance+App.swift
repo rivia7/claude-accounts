@@ -30,7 +30,7 @@ extension GlanceAccount {
 
 extension GlanceState {
     init(_ m: AccountMood, now: Double, from: Date? = nil) {
-        self.init(from: from, line: Texts.mood(m, now: now), mark: GlanceMark(m), useFirst: m.useFirst != nil)
+        self.init(from: from, line: Texts.mood(m, now: now), mark: GlanceMark(m), useFirst: m.useFirst != nil, risk: m.riskGlance)
     }
 }
 

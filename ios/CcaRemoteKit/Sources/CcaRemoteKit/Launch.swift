@@ -221,13 +221,21 @@ public enum LaunchAsk {
         return u.count <= lineMax && !u.allSatisfy { $0.properties.isWhitespace } && !u.contains { $0.properties.generalCategory == .control }
     }
 
+    /// 远程启动的风控一次性授权能不能发（和辅助程序 launch.rs 的 Ask::parse 一样）：`risk_conflict` 开头，1～160 个可见 ASCII 字节（0x21～0x7E）
+    public static func grantOK(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        return (1...160).contains(u.count) && s.hasPrefix("risk_conflict") && u.allSatisfy { (0x21...0x7E).contains($0) }
+    }
+
     /// 大小夹到范围里（App 上次用的、照屏幕算的）
     public static func clamp(cols c: Int, rows r: Int) -> (cols: Int, rows: Int) {
         (min(max(c, cols.lowerBound), cols.upperBound), min(max(r, rows.lowerBound), rows.upperBound))
     }
 
-    /// LAUNCH 的内容。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在范围里，开场白不能发（空的、空白、太长、有控制字符）：nil
-    public static func payload(id: String, digest: String, cols c: Int, rows r: Int, line: String? = nil, account: String? = nil) -> Bytes? {
+    /// LAUNCH 的内容。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在范围里，开场白不能发（空的、空白、太长、有控制字符），
+    /// 或者风控授权不像样：nil
+    public static func payload(id: String, digest: String, cols c: Int, rows r: Int, line: String? = nil, account: String? = nil,
+                               grant: String? = nil) -> Bytes? {
         guard lowerHex(id, 8), lowerHex(digest, 16), cols.contains(c), rows.contains(r) else { return nil }
         var s = "{\"v\":1,\"t\":\"\(id)\",\"h\":\"\(digest)\",\"c\":\(c),\"r\":\(r)"
         if let line {
@@ -238,13 +246,18 @@ public enum LaunchAsk {
             guard lowerHex(account, 16) else { return nil }
             s += ",\"a\":\"\(account)\""
         }
+        if let grant {
+            guard grantOK(grant) else { return nil }
+            s += ",\"g\":" + quoted(grant)
+        }
         let b = Bytes(utf8: s + "}")
         return b.count <= payloadMax ? b : nil
     }
 
     /// 整个 LAUNCH 帧（类型、4 个字节的大端长度、内容）；不能发是 nil（同 payload）
-    public static func frame(id: String, digest: String, cols c: Int, rows r: Int, line: String? = nil, account: String? = nil) -> Bytes? {
-        payload(id: id, digest: digest, cols: c, rows: r, line: line, account: account).map { Frame.make(Frame.launch, $0) }
+    public static func frame(id: String, digest: String, cols c: Int, rows r: Int, line: String? = nil, account: String? = nil,
+                             grant: String? = nil) -> Bytes? {
+        payload(id: id, digest: digest, cols: c, rows: r, line: line, account: account, grant: grant).map { Frame.make(Frame.launch, $0) }
     }
 
     /// JSON 的字符串：引号、反斜杠转义，控制字符写成 \u00XX（开场白里本来就不许有），别的原样（MANAGE 的别名也用它）
@@ -267,17 +280,70 @@ public enum LaunchAsk {
     }
 }
 
+/// 远程启动命中启动前可放行风控冲突时，电脑发回的确认单（LAUNCHED 的 `code == "risk_confirm"` 里的 `risk`）：
+/// 手机原样弹出选项，用户点其中一个后带上它的 `grant`（LAUNCH 的 `g`）再发一次启动请求
+public struct LaunchRiskPrompt: Equatable, Sendable {
+    public struct Choice: Equatable, Sendable, Identifiable {
+        public let grant: String
+        public let label: String
+
+        public var id: String { grant }
+
+        public init(grant: String, label: String) {
+            self.grant = grant
+            self.label = label
+        }
+
+        init?(json: Any?) {
+            guard let j = json as? [String: Any], let g = j["grant"] as? String, LaunchAsk.grantOK(g),
+                  let label = Texts0.nonEmpty(clean(j["label"], 64))
+            else { return nil }
+            self.init(grant: g, label: label)
+        }
+    }
+
+    public let scope: String
+    public let defaultPick: String
+    public let title: String
+    public let text: String
+    public let how: String
+    public let choices: [Choice]
+
+    public init(scope: String, defaultPick: String = "no", title: String, text: String, how: String = "", choices: [Choice]) {
+        self.scope = scope
+        self.defaultPick = defaultPick
+        self.title = title
+        self.text = text
+        self.how = how
+        self.choices = choices
+    }
+
+    init?(json: Any?) {
+        guard let j = json as? [String: Any] else { return nil }
+        let choices = (j["choices"] as? [Any] ?? []).prefix(6).compactMap(Choice.init(json:))
+        guard !choices.isEmpty, let title = Texts0.nonEmpty(clean(j["title"], 80)) else { return nil }
+        self.init(scope: clean(j["scope"], 80),
+                  defaultPick: Texts0.nonEmpty(clean(j["default"], 24)) ?? "no",
+                  title: title,
+                  text: clean(j["text"], 300),
+                  how: clean(j["how"], 240),
+                  choices: choices)
+    }
+}
+
 /// 远程启动的结果（RemoteClient.launch）
 public enum LaunchResult: Equatable, Sendable {
     /// 起来了：新会话的编号（接着用 Attachment 接入它，fresh）
     case launched(sid: String)
-    /// 启动器说不起：原因码（denied、changed、need_account……，App 的 Texts.launchFailure 照它说）、那台电脑写的原因（清理过，可能是空的）
+    /// 命中启动前高危风控冲突（非烧毁出口硬阻断）：需要先在手机上确认选项，再带上对应的 grant 重发一次 LAUNCH
+    case riskConfirm(LaunchRiskPrompt)
+    /// 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，App 的 Texts.launchFailure 照它说）、那台电脑写的原因（清理过，可能是空的）
     case refused(code: String, text: String)
     /// 没等到启动器回话。原因是服务器、这一头的（RemoteFailure 的那些：unreachable、no_session……）、连接关掉的那几个词（Link：
     /// nohost、lost、refused……），另有 timeout（20 秒没回话）、cancelled（调用方不等了）、bad_ask（大小、开场白不能发）
     case failed(RemoteFailure)
 
-    /// LAUNCHED 帧的内容：`{"v":1,"ok":true,"sid":新会话的编号}` 或者 `{"v":1,"ok":false,"code":原因码,"text":原因}`；样子不对是 nil
+    /// LAUNCHED 帧的内容：`{"v":1,"ok":true,"sid":新会话的编号}` 或者 `{"v":1,"ok":false,"code":原因码,"text":原因}`（`code` 是 `risk_confirm` 时另有 `risk`）；样子不对是 nil
     public static func parse(_ payload: Bytes) -> LaunchResult? {
         guard let j = parsed(payload), jsonInt(j["v"]) == 1, let ok = jsonBool(j["ok"]) else { return nil }
         if ok {
@@ -285,7 +351,10 @@ public enum LaunchResult: Equatable, Sendable {
             return .launched(sid: sid)
         }
         guard let code = j["code"] as? String, codeWord(code) else { return nil }
-        return .refused(code: code, text: clean(j["text"], 200))
+        if code == "risk_confirm", let prompt = LaunchRiskPrompt(json: j["risk"]) {
+            return .riskConfirm(prompt)
+        }
+        return .refused(code: code, text: clean(j["text"], 300))
     }
 }
 

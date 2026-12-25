@@ -2075,5 +2075,115 @@ do {
     }
 }
 
+// 账号风控、多账号关联与 30 天封号防连坐墓碑（Risk.swift、Manage.swift、Launch.swift、Status.swift）
+do {
+    let mp = { (op: ManageOp) -> String? in op.payload.map { String(decoding: $0, as: UTF8.self) } }
+    check(mp(.riskIntercept(on: true)) == #"{"v":1,"op":"risk_set","i":"intercept","on":true}"#
+          && mp(.riskIntercept(on: false)) == #"{"v":1,"op":"risk_set","i":"intercept","on":false}"#
+          && mp(.riskKnob(key: "cooldown", value: 5)) == #"{"v":1,"op":"risk_set","i":"cooldown","x":5}"#
+          && mp(.riskKnob(key: "quarantine", value: 0)) == #"{"v":1,"op":"risk_set","i":"quarantine","x":0}"#
+          && mp(.riskKnob(key: "unknown", value: 5)) == nil
+          && mp(.riskKnob(key: "travel", value: -1)) == nil
+          && mp(.riskKnob(key: "travel", value: 10_001)) == nil
+          && mp(.riskDefault) == #"{"v":1,"op":"risk_set","i":"default"}"#
+          && mp(.riskUnmute(tool: nil, repo: nil)) == #"{"v":1,"op":"risk_unmute"}"#
+          && mp(.riskUnmute(tool: "claude", repo: "all")) == #"{"v":1,"op":"risk_unmute","k":"claude","n":"all"}"#
+          && mp(.riskUnmute(tool: "codex", repo: "9f8e7d6c5b4a3210")) == #"{"v":1,"op":"risk_unmute","k":"codex","n":"9f8e7d6c5b4a3210"}"#
+          && mp(.riskUnmute(tool: "vim", repo: nil)) == nil
+          && mp(.riskUnmute(tool: "claude", repo: "BAD")) == nil
+          && mp(.riskBan(account: macc)) == #"{"v":1,"op":"risk_ban","a":"0011223344556677"}"#
+          && mp(.riskBan(account: "x")) == nil
+          && mp(.riskUnbanAccount(account: macc)) == #"{"v":1,"op":"risk_unban","a":"0011223344556677"}"#
+          && mp(.riskUnbanAccount(account: "x")) == nil
+          && mp(.riskUnbanTomb(tool: "agy", tomb: "c0ffee12")) == #"{"v":1,"op":"risk_unban","k":"agy","n":"c0ffee12"}"#
+          && mp(.riskUnbanTomb(tool: "agy", tomb: "xyz")) == nil,
+          "MANAGE：风控拦截设置、恢复切号提醒、标记封号与撤销墓碑")
+
+    let lp = { (g: String?) -> String? in
+        LaunchAsk.payload(id: "01234567", digest: "0123456789abcdef", cols: 80, rows: 24, grant: g).map { String(decoding: $0, as: UTF8.self) }
+    }
+    let confirmJSON = #"{"v":1,"ok":false,"code":"risk_confirm","text":"命中高危冲突","risk":{"scope":"risk_exit_collision:claude","default":"no","title":"出口撞车","text":"共用同一节点","how":"建议换节点","choices":[{"grant":"risk_conflict:once","label":"这次照样启动"},{"grant":"bad","label":"无效"}]}}"#
+    let badConfirmJSON = #"{"v":1,"ok":false,"code":"risk_confirm","text":"缺选项","risk":{"title":"出口撞车","choices":[]}}"#
+    check(LaunchAsk.grantOK("risk_conflict:claude:a1b2c3d4") && !LaunchAsk.grantOK("other") && !LaunchAsk.grantOK("risk_conflict bad")
+          && lp("risk_conflict:once") == #"{"v":1,"t":"01234567","h":"0123456789abcdef","c":80,"r":24,"g":"risk_conflict:once"}"#
+          && lp("bad") == nil
+          && LaunchResult.parse(Bytes(utf8: confirmJSON)) == .riskConfirm(LaunchRiskPrompt(
+              scope: "risk_exit_collision:claude", defaultPick: "no", title: "出口撞车", text: "共用同一节点", how: "建议换节点",
+              choices: [.init(grant: "risk_conflict:once", label: "这次照样启动")]))
+          && LaunchResult.parse(Bytes(utf8: badConfirmJSON)) == .refused(code: "risk_confirm", text: "缺选项"),
+          "LAUNCH / LAUNCHED：风控一次性授权与 risk_confirm 确认单")
+
+    let rsHost = HostStatus(json: [
+        "v": 1, "machine": "m",
+        "risk_settings": [
+            "intercept": ["value": true, "default": true],
+            "cooldown": ["value": 10, "default": 5, "max": 1440, "choices": [0, 5, 10, 30, 9999]],
+            "travel": ["value": 60, "default": 60, "max": 1440, "choices": [0, 30, 60]],
+            "quarantine": ["value": 48, "default": 48, "max": 720, "choices": [0, 24, 48]],
+        ],
+    ], age: 0, received: 0)?.riskSettings
+    check(rsHost?.intercept == .init(value: true, defaultValue: true)
+          && rsHost?.shown == ["cooldown", "travel", "quarantine"]
+          && rsHost?.isCustom == true
+          && rsHost?.items["cooldown"]?.options(current: 12) == [0, 5, 10, 12, 30]
+          && HostStatus(json: ["v": 1, "machine": "m", "risk_settings": ["cooldown": ["value": 5, "default": 5]]], age: 0, received: 0)?.riskSettings == nil,
+          "HostStatus.riskSettings：启动前风控拦截策略")
+
+    let ar = AccountStatus(json: [
+        "id": macc, "tool": "claude", "name": "a",
+        "risk": [
+            "score": 85, "level": "high", "banned": false, "hard": true, "cluster": true, "max_link": 78,
+            "glance": "疑似封禁 · 85分",
+            "suspect": ["code": "oauth_hold", "detail": "OAuthAccountOnHoldError", "at": 1794000100.0],
+            "factors": [["code": "exit_collision", "cat": "env", "pts": 45, "hard": true, "title": "同工具共用出口", "advice": "更换独立节点"]],
+            "linked": [["name": "备用", "pct": 78, "high": true, "summary": "共用静态出口"]],
+        ],
+    ])?.risk
+    check(ar?.score == 85 && ar?.level == .high && ar?.banned == false && ar?.hardConflict == true && ar?.highCluster == true
+          && ar?.maxLinkPct == 78 && ar?.glance == "疑似封禁 · 85分" && ar?.needsWarning == true
+          && ar?.suspect == .init(code: "oauth_hold", detail: "OAuthAccountOnHoldError", atEpoch: 1794000100.0)
+          && ar?.factors == [.init(code: "exit_collision", category: "env", points: 45, hard: true, title: "同工具共用出口", advice: "更换独立节点")]
+          && ar?.linked == [.init(name: "备用", pct: 78, high: true, summary: "共用静态出口")]
+          && AccountStatus(json: ["id": macc, "tool": "claude", "name": "a", "risk": ["score": 10, "level": "weird"]])?.risk == nil,
+          "AccountStatus.risk：单号风控评估与疑似封禁特征")
+
+    let hr = HostStatus(json: [
+        "v": 1, "machine": "m",
+        "risk": [
+            "tools": [
+                "claude": [
+                    "custom": 2,
+                    "edges": [
+                        ["a": macc, "b": macc2, "a_name": "主力", "b_name": "备用", "pct": 78, "high": true,
+                         "reasons": [["code": "same_exit", "pct": 78, "text": "共用同一出口节点"]]],
+                        ["a": macc, "b": macc, "pct": 50],
+                    ],
+                    "clusters": [
+                        ["ids": [macc, macc2, macc], "names": ["主力", "备用"]],
+                        ["ids": [macc], "names": ["单号"]],
+                    ],
+                    "tombstones": [
+                        ["id": "C0FFEE1234567890", "hint": "死号A", "by": "mini", "exits": 2, "repos": 1, "banned": 1794000000.0, "expires": 1796592000.0],
+                        ["id": "bad", "hint": "坏编号"],
+                    ],
+                    "muted": [
+                        ["repo": "9F8E7D6C5B4A3210", "label": "docs", "at": 1794000200.0],
+                        ["repo": "all", "label": "全部"],
+                    ],
+                ],
+                "vim": ["custom": 1],
+            ],
+        ],
+    ], age: 0, received: 0)?.risk
+    check(hr?.highClusters == 1 && hr?.activeTombstones == 1 && hr?.tools["vim"] == nil
+          && hr?.tools["claude"]?.customItems == 2
+          && hr?.tools["claude"]?.edges.count == 1 && hr?.tools["claude"]?.edges.first?.pct == 78
+          && hr?.tools["claude"]?.clusters == [.init(ids: [macc, macc2], names: ["主力", "备用"])]
+          && hr?.tools["claude"]?.tombstones.first?.id == "c0ffee1234567890" && hr?.tools["claude"]?.tombstones.first?.shortID == "c0ffee12"
+          && hr?.tools["claude"]?.mutedRepos == [.init(repo: "9f8e7d6c5b4a3210", label: "docs", atEpoch: 1794000200.0)]
+          && HostRisk.tombIDOK("c0ffee12") && !HostRisk.tombIDOK("c0f") && HostRisk.repoOK("all") && !HostRisk.repoOK("ALL"),
+          "HostStatus.risk：多账号关联图谱、30 天封号墓碑与已豁免仓库")
+}
+
 print("通过 \(passed)，失败 \(failed)")
 exit(failed == 0 ? 0 : 1)

@@ -12,7 +12,8 @@
 use super::omap::OMap;
 use super::sshsig;
 use super::{
-    MAX_ACCOUNTS, MAX_ADMIN_LIST, MAX_AGE, MAX_TEAM_ADMINS, MAX_TEAM_BATCH, MAX_TEAM_DOC, MAX_TEAM_SIG, MAX_UNITS, SEQ_MAX,
+    MAX_ACCOUNTS, MAX_ADMIN_LIST, MAX_AGE, MAX_BEACON_BLOB, MAX_TEAM_ADMINS, MAX_TEAM_BATCH, MAX_TEAM_DOC, MAX_TEAM_SIG, MAX_UNITS,
+    SEQ_MAX,
 };
 use crate::py::obj::{Dict, List, V};
 use crate::py::re::Re;
@@ -253,9 +254,11 @@ pub struct UnitIn {
     pub cli: Vec<[f64; 2]>,
     /// 桌面 App
     pub app: Option<[f64; 2]>,
+    /// 端到端加密的实时出口与工作区短密文信标（可选）
+    pub beacon: Option<Blob>,
 }
 
-/// report 的 units：`{账号摘要: {"cli": [[开了多久, 闲置多久], …], "app": [开了多久, 闲置多久] | null}}`；不合格是 None（Py:263-280）
+/// report 的 units：`{账号摘要: {"cli": [[开了多久, 闲置多久], …], "app": [开了多久, 闲置多久] | null, "beacon"?: Blob}}`；不合格是 None（Py:263-280）
 pub fn parse_units(u: &V) -> Option<OMap<UnitIn>> {
     let d = u.as_dict()?;
     if d.len() > MAX_ACCOUNTS {
@@ -279,7 +282,11 @@ pub fn parse_units(u: &V) -> Option<OMap<UnitIn>> {
             None | Some(V::None) => None,
             Some(a) => Some(pair(&a)?),
         };
-        out.insert(&*aid, UnitIn { cli: pairs, app });
+        let beacon = match x.get("beacon") {
+            None | Some(V::None) => None,
+            Some(b) => Some(parse_blob(&b, MAX_BEACON_BLOB)?),
+        };
+        out.insert(&*aid, UnitIn { cli: pairs, app, beacon });
     }
     Some(out)
 }

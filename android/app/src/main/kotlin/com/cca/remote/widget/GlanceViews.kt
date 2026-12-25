@@ -251,8 +251,8 @@ private fun TallRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
     val context = LocalContext.current
     val meters = a.meters.take(2)
     val right = meters.maxOfOrNull { look.meterWidth(it, TallSize.BAR, column = true) + TallSize.RIGHT_GAP } ?: 0f
-    val nameFits =
-        look.width(a.name, TallSize.NAME_SP, bold = true) + (if (st.useFirst) TallSize.MARK_GAP + GLYPH else 0f) <= inner.width - TallSize.AVATAR - TallSize.GAP - right
+    val extraMarks = (if (st.risk != null) TallSize.MARK_GAP + GLYPH else 0f) + (if (st.useFirst) TallSize.MARK_GAP + GLYPH else 0f)
+    val nameFits = look.width(a.name, TallSize.NAME_SP, bold = true) + extraMarks <= inner.width - TallSize.AVATAR - TallSize.GAP - right
     Row(
         GlanceModifier.fillMaxWidth().padding(top = TallSize.ROW_GAP.dp).clickable(open(context, GlanceLink.account(a))),
         verticalAlignment = Alignment.CenterVertically,
@@ -264,6 +264,7 @@ private fun TallRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
                     a.name, style = text(Ink.primary, TallSize.NAME_SP, FontWeight.Medium), maxLines = 1,
                     modifier = if (nameFits) GlanceModifier else GlanceModifier.defaultWeight(),
                 )
+                if (st.risk != null) RiskMark(look, st.risk, GlanceModifier.padding(start = TallSize.MARK_GAP.dp))
                 if (st.useFirst) UseFirst(look, GlanceModifier.padding(start = TallSize.MARK_GAP.dp))
             }
             Row(GlanceModifier.fillMaxWidth().padding(top = TallSize.LINE_GAP.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -284,11 +285,18 @@ private fun TallRow(a: GlanceAccount, now: Double, look: Look, inner: Room) {
     }
 }
 
-/** 名字后面的沙漏、记号（小的、宽的；高的记号在那句话前面）：前面各空 gap */
+/** 名字后面的风控盾牌、沙漏、记号（小的、宽的；高的记号在那句话前面）：前面各空 gap */
 @Composable
 private fun Marks(st: GlanceState, look: Look, gap: Float) {
+    if (st.risk != null) RiskMark(look, st.risk, GlanceModifier.padding(start = gap.dp))
     if (st.useFirst) UseFirst(look, GlanceModifier.padding(start = gap.dp))
     Mark(st.mark, look, GlanceModifier.padding(start = gap.dp))
+}
+
+/** 高危风控警示（红色盾牌）：仅高风险 / 封号 / 疑似封禁 / 高危关联簇时展示 */
+@Composable
+private fun RiskMark(look: Look, label: String, modifier: GlanceModifier) {
+    Box(modifier) { GlyphImage(look, Glyph.LockShield, GLYPH, Ink.red, label) }
 }
 
 /** 建议先用（沙漏）。modifier 是外面那一层的（左边的空白）：定了大小的图片自己不带空白（Glance 的空白在宽度里面） */
@@ -525,9 +533,9 @@ private class Look(context: Context) {
         return label + (bar?.let { METER_GAP + it } ?: 0f) + METER_GAP + valueBox
     }
 
-    /** 名字后面的沙漏、记号占多宽（Marks） */
+    /** 名字后面的风控盾牌、沙漏、记号占多宽（Marks） */
     fun marksWidth(st: GlanceState, gap: Float): Float =
-        (if (st.useFirst) gap + GLYPH else 0f) + when (st.mark) {
+        (if (st.risk != null) gap + GLYPH else 0f) + (if (st.useFirst) gap + GLYPH else 0f) + when (st.mark) {
             GlanceMark.None -> 0f
             GlanceMark.UsedUp -> gap + GLYPH
             else -> gap + DOT

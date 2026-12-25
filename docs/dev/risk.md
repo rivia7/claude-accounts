@@ -1,0 +1,67 @@
+# 账号风控、多账号关联图谱与 30 天封号防连坐
+
+本地嵌入式三层账号风控评分引擎、按工具分域的多账号关联图谱（Noisy-OR + 并查集高危簇）、启动前分级交互拦截与 30 天封号墓碑一阶污染传导（`cli/src/cmd/risk/`，零外部依赖、零远程模型推理、`CCA_RO=1` 只读安全）。三种工具（Claude Code / Codex / Antigravity）与四端（命令行、Mac App、iPhone App、Android App）一次对齐，Team 多设备经同步服务器端到端加密汇总活跃时间线与封号墓碑。
+
+## 范围与分域隔离
+- **仅评估官方账号**：第三方 API 账号（`is_api`）不计入单号风险、不建关联边、不受启动前风控拦截，也不参与封号防连坐。
+- **严格按工具分域**：关联图谱与封号墓碑按 `claude`、`codex`、`agy` 独立分域；跨工具工作流（如 `cca reviewer` 用 ChatGPT 评 Claude Code 会话）绝不产生跨工具关联边。
+- **高信噪比展示**：总览卡片、手机桌面小组件、`cca ls` 与选号菜单仅在账号处于**高风险（≥ 70 分）、已标封禁、疑似封禁或落入 ≥ 70% 高危关联簇**时才展示风控短标签（低、中风险账号在 `cca ls` 输出逐字节不变）；高危状态同时压掉 `use_first`「建议先用」推荐。会话内状态栏保持原样，不弹后台风控推送。
+
+## 本地存储与脱敏
+- 状态目录 `~/.cca/risk/`（目录 `0700`，文件 `0600`）：
+  - `salt`：本机随机 32 位十六进制盐（16 字节）；
+  - `local.json`（配 `risk.lock`）：本机近 14 天出口轨迹 `exits`、会话活跃记录 `runs`、结构化疑似封禁标记 `suspects`、30 天封号墓碑 `tombstones` 与同仓库切号豁免 `muted_repos`；
+  - `sync.json`（配 `sync.lock`）与 `team.<tid>.remote.json`：各 Team 同步游标及从其他成员设备解开的近 14 天轨迹与墓碑缓存。
+- **全摘要存储**：原始公网出口 IP、`/24`（IPv6 `/48`）网段、账号邮箱、Git 仓库远程 URL 或本地路径均不落盘，一律经 `HMAC-SHA256(盐, 域标签 + 值)` 截前 16 位十六进制（本机用 `local_salt`，Team 同步另存一份用 Team `salt` 算的 `*_th`）。
+- **凭证级隔离**：`"risk/**"` 列入 `CCA_DIR_PRIVATE`（cca 启动的三种工具均挡住读写），`cca restore` 打包备份时排除 `risk/{salt,local.json,sync.json,team.*.remote.json}`。
+- **`CCA_RO=1` 只读守则**：`cca _gui state` 评估风控时绝不创建目录、不写盐或状态文件、不发网络请求。
+
+## 三层评分与关联图谱
+1. **单账号风险分（0–100）**：
+   - `0–29` 低风险，`30–69` 中风险，`70–100` 高风险；
+   - 三层因子：
+     - **网络与时空层**：出口地区受限 / 纯净度偏低 / DNS 或 WebRTC 泄露、时区语言不匹配、24 小时内多出口 IP / 跨国跳变（含跨 Team 设备 60 分钟内不可能旅行）、同工具出口撞车；
+     - **行为与会话层**：跨设备同时活跃在线、同仓库短时切号接力、高频并发会话、跨号会话记录污染；
+     - **官方反馈与防连坐层**：最近模型检测疑似降智、结构化疑似封禁报错（保底 ≥ 85 分）、已标定封号墓碑（固定 100 分）、同工具封号邻居的一阶污染传导加分（`+round(40 × P_link × 时间衰减)`）；
+   - 存在当前生效硬冲突（烧毁出口、出口撞车、跨设备同时在线等）时风险分保底 ≥ 75。
+2. **同工具两两关联度（0–100%）与高危簇**：
+   - 对同工具每对官方账号的独立关联证据（共用节点 / 实测出口 IP / 同 `/24` 网段、未开 CCA-Chromium 独立浏览器指纹、同仓库高频交替、共享本地自定义 MCP / 技能 / 钩子配置、跨号续接历史）按 Noisy-OR 合成：`P = 1 - ∏(1 - p_k)`；
+   - `P ≥ 70%` 的边经并查集聚合成「高危多账号关联簇」，提示分配独立静态出口并启用 CCA-Chromium 指纹隔离。
+
+## 30 天封号墓碑与一阶污染传导
+- **自动疑似捕获（仅限结构化错误）**：会话退出或查用量失败时，`ban.rs` 只检查结构化错误事件与鉴权错误字段（如 `OAuthAccountOnHoldError`、`account_suspended`、`account_deactivated`、`ACCOUNT_DISABLED`），**绝不扫描用户的提示词或模型的普通对话正文**；命中后记为 `suspect`（疑似封禁），提示用户核实。
+- **手动确认与撤销**：
+  - `cca [codex|agy] risk banned <账号>`（或界面「确认已封禁（开启防连坐）」）立下 30 天脱敏封号墓碑：只记工具、账号摘要、脱敏提示名、曾用节点与出口 IP 摘要、近期活跃仓库摘要、封号时刻的关联边快照及时间戳；即使随后 `cca rm` 删除死号，墓碑仍在本地与 Team 密文槽保留满 30 天；
+  - `cca [codex|agy] risk unban <账号|墓碑编号>`（或界面「撤销墓碑 / 误报消除」）可随时解除封号墓碑或清除疑似标记（Team 侧按 `max(banned_at, unbanned_at)` LWW 合并）。
+
+## Team 端到端加密双通道同步
+服务器全程没有 Team `salt`，解不开任何明文：
+1. **实时在线信标（Channel 1）**：`presence_scan` 在 `/v1/report` 的 `units[aid].beacon` 附带 256 字节空格补齐密文（标签 `cca-risk-beacon-v1`，认证含 `aid` 与设备指纹 `fp`），内含当前出口国家、时区、节点与 `ip_th` / `net_th` / `repo_th`；`/v1/view` 原样带回，供启动前秒级判断跨设备同时活跃与跨国跳变。
+2. **14 天轨迹与 30 天墓碑（Channel 2）**：复用 `/v1/ledger`（无需新增服务端路由），标签 `cca-risk-v1`（zlib 压缩 + 4 字节大端长度 + 1024 字节零填充）：
+   - 每账号槽位：`presence_aid(salt, "cca-risk-v1:<tool>", email)`，同步该设备近 14 天的出口与仓库活跃轨迹；
+   - Team 共享墓碑槽位：`presence_aid(salt, "cca-risk-tomb-v1", "")`，同步 30 天封号墓碑与撤销记录。
+
+## 启动前 6 级交互拦截
+覆盖 `cca [codex|agy] @账号`、`cca app`、`cca web`、`cca login` / `login-page` / `mail open`、`cca swarm`（领队启动时查一次，队员带 `CCA_SWARM_WORKER` 不重复软问）以及 `cca remote launch`（启动器在起无头会话前同步检查，命中可放行冲突回 `risk_confirm` 让手机弹窗选择后带 `g` 重发，命中硬阻断回 `risk_blocked`）。`cca usage`、`cca fingerprint` 与后台同步豁免。Team 账号启动前 `py risk-view-fetch` 与 `coffee_check` 并行执行（上限 3 秒）。
+
+按优先级从高到低：
+0. **硬阻断（不提供 `once` 强行放行，关了软拦截 `intercept=off` 也始终生效）**：
+   - `risk_account_banned`：账号自身处于 30 天封号墓碑保护中；
+   - `risk_burned_exit`：当前节点或出口 IP 命中 30 天内同工具死号墓碑的烧毁出口。
+1. **同工具出口撞车（`risk_exit_collision`）**：与同工具另一官方账号同节点或同公网出口 IP → `once` / 不启动（默认）。
+2. **跨设备冲突（Team 账号）**：
+   - 另一台 Team 设备处于 `in_use`（< 10 分钟活跃）→ `risk_cross_device`（`once` / 不启动）；仅 `idle`（> 10 分钟）或服务器不可达时不阻断，只打一行提示；
+   - `travel` 分钟内（默认 60 分钟）跨国出口跳变 → `risk_impossible_travel`（`once` / 不启动）。
+3. **死号活跃仓库替身隔离期（`risk_dead_repo`，CLI / `swarm`，默认 48 小时）**：进入同工具刚封号账号近期活跃过的 Git 仓库 → `once` 放行时自动剥离全部 `--resume` / `--continue` / `resume` 续接参数，强制新开空白会话防 Ban Evasion 连坐。
+4. **同仓库短时跨号接力（`risk_repo_handoff`，CLI / `swarm`，默认 5 分钟）**：同工具另一官方账号正在或刚在该仓库结束 → `once` / `mute`（在此仓库不再问，`cca risk unmute` 恢复）/ 不启动。
+5. **跨号会话记录污染（`risk_session_pollution`，CLI）**：
+   - Claude Code：目标会话属于他号或混有多个 `accountUuid` → `sanitize`（经 `resume.rs` 派生脱敏副本并改写参数）或 `once`；
+   - Codex：`codex resume <id>` 指向他号 `creator_user_id` → `sanitize`（经 `codex_resume` 自动 fork 副本）或 `once`；
+   - Antigravity：`--continue` / `--conversation` 指向他号近期对话 → `fresh`（剥离续接参数改开空白对话）或 `once`。
+
+## 命令与测试
+- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk set [intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [仓库编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|墓碑编号>`。
+- 测试：
+  - 辅助程序单元测试：`cd cli && cargo test --locked -p cca-core --bins risk`
+  - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`
+  - 四端协议与界面测试：`bash macos/test.sh`、`bash ios/test.sh --build`、`bash android/box.sh build`

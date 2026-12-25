@@ -51,6 +51,17 @@ interface Backend {
      */
     fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult
 
+    fun launch(
+        peer: Peer,
+        launcher: HostLauncher,
+        template: LaunchTemplate,
+        account: LaunchAccount?,
+        cols: Int,
+        rows: Int,
+        line: String?,
+        grant: String?,
+    ): LaunchResult = launch(peer, launcher, template, account, cols, rows, line)
+
     /** 请那台电脑做一样（远程管理：刷新用量、改别名……）：在电脑上运行 cca 的同一条命令，回它做没做、为什么 */
     fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult
 
@@ -92,7 +103,18 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         AttachmentLink(Attachment(client, peer, session.sid, cols, rows, readOnly || session.info.viewOnly, fresh))
 
     override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
-        client.launch(peer, launcher.sid, template, cols, rows, line, account?.id)
+        launch(peer, launcher, template, account, cols, rows, line, null)
+
+    override fun launch(
+        peer: Peer,
+        launcher: HostLauncher,
+        template: LaunchTemplate,
+        account: LaunchAccount?,
+        cols: Int,
+        rows: Int,
+        line: String?,
+        grant: String?,
+    ): LaunchResult = client.launch(peer, launcher.sid, template, cols, rows, line, account?.id, grant)
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
 

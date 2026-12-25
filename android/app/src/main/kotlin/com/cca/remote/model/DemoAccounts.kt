@@ -89,6 +89,9 @@ object DemoAccounts {
             doc["relay"] = tweaks.relayDoc(pid, now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
+            // 启动前风控设置与账号关联图谱、30 天封号防连坐墓碑
+            doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
+            doc["risk"] = tweaks.hostRiskDoc(pid, accounts, now)
         } else {
             doc["cost"] = mapOf(
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now),
@@ -962,6 +965,59 @@ class DemoTweaks {
     val relayPrefer = HashSet<String>()
     val relayIPs = HashMap<String, DemoRelayIPs>()
     val relayWait = HashSet<String>()
+    val riskIntercept = HashMap<String, Boolean>()
+    val riskKnobs = HashMap<String, Int>()
+    val riskBanned = HashSet<String>()
+    val riskUnbannedTombs = HashSet<String>()
+    val riskUnmuted = HashSet<String>()
+
+    fun riskSettingsDoc(pid: String): Map<String, Any?> {
+        val ic = riskIntercept[pid] ?: true
+        return mapOf(
+            "intercept" to mapOf("value" to ic, "default" to true),
+            "cooldown" to mapOf("value" to (riskKnobs[pid + "|cooldown"] ?: 5), "default" to 5, "max" to 1440, "choices" to listOf(0, 2, 5, 10, 15, 30, 60)),
+            "travel" to mapOf("value" to (riskKnobs[pid + "|travel"] ?: 60), "default" to 60, "max" to 1440, "choices" to listOf(0, 15, 30, 60, 120, 240)),
+            "quarantine" to mapOf("value" to (riskKnobs[pid + "|quarantine"] ?: 48), "default" to 48, "max" to 720, "choices" to listOf(0, 12, 24, 48, 72, 168)),
+        )
+    }
+
+    fun hostRiskDoc(pid: String, accounts: List<Map<String, Any?>>, now: Double): Map<String, Any?> {
+        val a1 = DemoAccounts.id(1)
+        val a3 = DemoAccounts.id(3)
+        val n1 = (accounts.firstOrNull { it["id"] == a1 }?.get("name") as? String) ?: "工作"
+        val n3 = (accounts.firstOrNull { it["id"] == a3 }?.get("name") as? String) ?: "备用"
+        val muted = if (pid in riskUnmuted) {
+            emptyList()
+        } else {
+            listOf(mapOf("repo" to "9f8e7d6c5b4a3210", "label" to "docs", "at" to roundAway(now - 7200)))
+        }
+        val tombs = if ("c0ffee1234567890" in riskUnbannedTombs) {
+            emptyList()
+        } else {
+            listOf(
+                mapOf(
+                    "id" to "c0ffee1234567890", "hint" to "旧测试号", "by" to "studio-mac", "exits" to 1, "repos" to 1,
+                    "banned" to roundAway(now - 5 * 86400), "expires" to roundAway(now + 25 * 86400),
+                ),
+            )
+        }
+        return mapOf(
+            "tools" to mapOf(
+                "claude" to mapOf(
+                    "custom" to 2,
+                    "edges" to listOf(
+                        mapOf(
+                            "a" to a1, "b" to a3, "a_name" to n1, "b_name" to n3, "pct" to 24, "high" to false,
+                            "reasons" to listOf(mapOf("code" to "custom_ext", "pct" to 24, "text" to "共享 2 项本地自定义 MCP / 技能配置")),
+                        ),
+                    ),
+                    "clusters" to emptyList<Map<String, Any?>>(),
+                    "tombstones" to tombs,
+                    "muted" to muted,
+                ),
+            ),
+        )
+    }
 
     /**
      * 那台电脑上示例 Team 的代理中转（宿主的 relay，status.rs 的 relay_of）：工作室的 Mac mini 在家走路由器（经 SG-CF，5 个测出来的优选 IP；US-D 书房组
@@ -1130,6 +1186,36 @@ class DemoTweaks {
                 }
                 u["fetched_epoch"] = at
                 a["usage"] = u
+            }
+            if (a["kind"] == "oauth") {
+                if (id in riskBanned) {
+                    a["risk"] = mapOf(
+                        "score" to 100, "level" to "high", "banned" to true, "hard" to true, "glance" to "已标封禁 · 防连坐保护中",
+                        "factors" to listOf(
+                            mapOf(
+                                "code" to "banned_tombstone", "cat" to "ban", "pts" to 100, "hard" to true,
+                                "title" to "账号已标定为官方封禁（30 天防连坐保护生效中）",
+                                "advice" to "曾用出口已锁定强拦，近期活跃仓库已进入替身隔离期",
+                            ),
+                        ),
+                    )
+                } else if (id == DemoAccounts.id(1)) {
+                    a["risk"] = mapOf(
+                        "score" to 18, "level" to "low", "max_link" to 24, "glance" to "",
+                        "factors" to listOf(
+                            mapOf(
+                                "code" to "downgraded_opus", "cat" to "feedback", "pts" to 18,
+                                "title" to "最近一次模型检测显示 Opus 疑似降智",
+                                "advice" to "建议核查出口纯净度与时区一致性，必要时降低并发频率",
+                            ),
+                        ),
+                        "linked" to listOf(
+                            mapOf("name" to (names[DemoAccounts.id(3)] ?: "备用"), "pct" to 24, "high" to false, "summary" to "共享 2 项本地自定义 MCP / 技能配置"),
+                        ),
+                    )
+                } else if (a["risk"] == null) {
+                    a["risk"] = mapOf("score" to 0, "level" to "low", "glance" to "")
+                }
             }
             a as Map<String, Any?>
         }.filter { dropped[it["id"] as? String ?: ""] != true }

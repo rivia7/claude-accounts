@@ -113,14 +113,14 @@ data class GlanceAccount(
     }
 }
 
-/** from：从什么时候起是这样（later 才有）；useFirst：建议先用（沙漏） */
-data class GlanceState(val from: Double? = null, val line: String, val mark: GlanceMark, val useFirst: Boolean) {
-    fun toJson(): Map<String, Any?> = mapOf("from" to from, "line" to line, "mark" to mark.raw, "useFirst" to useFirst)
+/** from：从什么时候起是这样（later 才有）；useFirst：建议先用（沙漏）；risk：高危风控或封号警示（低中风险为 null） */
+data class GlanceState(val from: Double? = null, val line: String, val mark: GlanceMark, val useFirst: Boolean, val risk: String? = null) {
+    fun toJson(): Map<String, Any?> = mapOf("from" to from, "line" to line, "mark" to mark.raw, "useFirst" to useFirst, "risk" to risk)
 
     companion object {
         /** iPhone 的 GlanceState.init(_:now:from:)：那句话是总览卡片上的（Texts.mood） */
         fun of(m: AccountMood, now: Double, from: Double? = null): GlanceState =
-            GlanceState(from, Texts.mood(m, now), GlanceMark.of(m), m.useFirst != null)
+            GlanceState(from, Texts.mood(m, now), GlanceMark.of(m), m.useFirst != null, m.riskGlance)
 
         fun fromJson(v: Any?): GlanceState? {
             val o = jsonObject(v) ?: return null
@@ -129,6 +129,7 @@ data class GlanceState(val from: Double? = null, val line: String, val mark: Gla
                 line = o["line"] as? String ?: return null,
                 mark = GlanceMark.entries.firstOrNull { it.raw == o["mark"] } ?: return null,
                 useFirst = jsonBool(o["useFirst"]) ?: false,
+                risk = (o["risk"] as? String)?.takeIf { it.isNotEmpty() },
             )
         }
     }

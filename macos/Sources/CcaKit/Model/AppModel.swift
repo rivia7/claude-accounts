@@ -20,6 +20,8 @@ enum SidebarItem: Hashable, Sendable {
     /// 浏览器：这台 Mac 上每个账号的浏览器放在一起看（网站看到的是什么样的电脑、备份和云端同步），各自能改、能一起备份、一起开关自动同步
     /// （cca 有自动同步、有账号能用专属浏览器时才有这一项）
     case browsers
+    /// 账号风控：单账号三维风控评分、同工具多账号关联图谱、30 天封号墓碑防连坐与仓库豁免（cca 有 `hello.risk` 和 `state.risk` 时才有这一项）
+    case risk
     case clientUpdates
 
     var account: AccountRef? { if case .account(let r) = self { return r }; return nil }
@@ -2136,6 +2138,97 @@ final class AppModel {
             self.finish(res, failureTitle: "修改会话限制失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
             await self.loadState()
             self.sessionLimitPending[k] = nil
+        }
+    }
+
+    // MARK: 账号风控（PROTOCOL 2.2 的 config.risk、account.risk、state.risk）
+
+    var riskAvailable: Bool { hello?.risk == 1 && state?.risk != nil }
+    var riskSettings: RiskSettings? { state?.config?.risk }
+    private(set) var riskInterceptPending: Bool? = nil
+    private(set) var riskKnobPending: [RiskSettings.KnobKey: Int] = [:]
+    private(set) var riskBusy = false
+
+    var riskInterceptOn: Bool { riskInterceptPending ?? riskSettings?.intercept.value ?? true }
+
+    func riskKnobValue(_ k: RiskSettings.KnobKey) -> Int? { riskKnobPending[k] ?? riskSettings?.knobs[k]?.value }
+
+    func setRiskIntercept(_ on: Bool) {
+        guard phase == .ready, let client, riskSettings != nil, riskInterceptPending == nil, on != riskInterceptOn else { return }
+        riskInterceptPending = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.riskIntercept(on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改风控拦截开关失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.riskInterceptPending = nil
+        }
+    }
+
+    func setRiskKnob(_ k: RiskSettings.KnobKey, to n: Int) {
+        guard phase == .ready, let client, let item = riskSettings?.knobs[k], riskKnobPending[k] == nil,
+              n != riskKnobValue(k), (0...item.max).contains(n) else { return }
+        riskKnobPending[k] = n
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.riskKnob(key: k.rawValue, value: n), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改风控策略失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.riskKnobPending[k] = nil
+        }
+    }
+
+    /// 确认标记账号为已封号（立下 30 天脱敏封号墓碑，开启烧毁出口强拦、死号仓库隔离与关联存活号防连坐加分）
+    func markAccountBanned(_ ref: AccountRef) {
+        guard phase == .ready, let client, let a = account(ref), !a.isAPI, !riskBusy else { return }
+        riskBusy = true
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let ask = ConsentEvent(item: .riskConflict, scope: "ban:\(a.key)", grant: "risk_ban:\(a.key)",
+                                   title: "为「\(a.displayName)」开启 30 天封号防连坐保护",
+                                   question: "确认该账号已被官方封禁吗？",
+                                   detail: "标记后将保留 30 天脱敏封号墓碑（即使删除账号也照常生效）：\n1. 该账号曾用出口将列入烧毁出口，强拦同工具任何账号继续落上去；\n2. 该账号近期活跃过的代码仓库进入隔离期保护；\n3. 同工具高关联存活账号将附加防连坐风险警示。",
+                                   severity: .warn, defaultYes: false)
+            let ok = await prompter.confirm(ask)
+            guard let self else { return }
+            if !ok {
+                self.riskBusy = false
+                return
+            }
+            let res = await client.execute(.riskBan(ref.tool, key: ref.key), prompter: prompter)
+            self.finish(res, failureTitle: "标记封号失败", success: nonEmpty(res.resultEvent?.message) ?? "已开启 30 天防连坐保护")
+            await self.loadState()
+            self.riskBusy = false
+        }
+    }
+
+    /// 撤销封号墓碑或消除疑似封禁标记
+    func unbanRiskTarget(tool: ToolID, target: String, label: String) {
+        guard phase == .ready, let client, !riskBusy else { return }
+        riskBusy = true
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.riskUnban(tool, target: target), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "撤销「\(label)」标记失败", success: nonEmpty(res.resultEvent?.message) ?? "已撤销")
+            await self.loadState()
+            self.riskBusy = false
+        }
+    }
+
+    /// 清除同仓短时切号豁免
+    func unmuteRiskRepo(tool: ToolID?, target: String?) {
+        guard phase == .ready, let client, !riskBusy else { return }
+        riskBusy = true
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.riskUnmute(tool, target: target), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "清除仓库豁免失败", success: nonEmpty(res.resultEvent?.message) ?? "已恢复提醒")
+            await self.loadState()
+            self.riskBusy = false
         }
     }
 
@@ -4624,6 +4717,8 @@ final class AppModel {
             if !teamAvailable { selection = .office }
         case .browsers?:
             if !browsersAvailable { selection = .office }
+        case .risk?:
+            if !riskAvailable { selection = .office }
         case .account(let r)?:
             if r.tool == tool, account(r) != nil { return }
             // 正在改名：旧键没了是改名的结果，改名完成后会换成新键（rename）

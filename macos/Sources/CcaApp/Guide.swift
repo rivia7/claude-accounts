@@ -1007,6 +1007,15 @@ struct Advice {
             }
             let when = w.resetsEpoch.map { "，" + Texts.resetText(epoch: $0, now: now) } ?? ""
             return Advice(level: .warn, text: "\(name)的额度即将用完（\(Texts.percent(w.percent))\(when)）。可以先换个账号。")
+        case .highRisk(let rk):
+            if rk.banned {
+                return Advice(level: .bad, text: "已标记为封号（30 天防连坐墓碑生效中）：请勿再用其他账号共用其出口或近期仓库。")
+            }
+            if let sus = rk.suspect {
+                return Advice(level: .bad, text: "疑似封禁（\(sus.detail)）：请在下方「风控评估」核实后确认开启防连坐或消除标记。")
+            }
+            let top = rk.factors.first.map { "（\($0.title)）" } ?? ""
+            return Advice(level: .warn, text: "账号风控风险偏高（\(rk.score) 分）\(top)：详情与整改建议见下方「风控评估」。")
         case .outdatedLoginPlan(let old):
             return Advice(level: .info, text: Texts.outdatedLoginPlan(old, current: a.plan) + "：点用量下方的「重新登录…」更新。")
         case .lowPurity:

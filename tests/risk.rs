@@ -1,0 +1,816 @@
+//! 账号风控评估、同工具多账号关联图谱、30 天封号墓碑与一阶防连坐传导、启动前 6 级交互拦截及 Team 双通道端到端加密同步（docs/dev/risk.md）：
+//! 1. 单账号三层评分、Noisy-OR 关联边与并查集高危簇、跨工具域严格隔离、`is_api` 豁免、`CCA_RO=1` 零写盘保证、低中风险 `cca ls` 零字节变化与高风险压制 `use_first`；
+//! 2. 封号墓碑（`cca risk banned`）脱敏落盘、`cca rm` 删死号后仍强拦烧毁出口（即使 `intercept=off` 或带 `once` 授权也硬阻断）、死号仓库隔离期剥离续接参数、关联存活号一阶传染加分及 `unban` 撤销；
+//! 3. 启动前同仓切号接力冷却、`在此仓库不再问`（`mute` / `cca risk unmute`），以及 Claude / Codex / Antigravity 三工具跨号会话污染拦截与自动脱敏改写；
+//! 4. 三工具结构化封禁报错自动识别（正常对话讨论报错名零误报，仅结构化 API/RPC 错误标为「疑似封禁」）；
+//! 5. Team 服务器双通道端到端加密同步（`/v1/report` + `/v1/view` 的 256B `beacon` 与 `/v1/ledger` 的 1024B 轨迹槽 + 墓碑共享槽，服务端零明文）及跨设备并发 / 跨国跳变检测；
+//! 6. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）。
+
+use kit::fleet::{self, CliSession, Device, Server, Team};
+use kit::fsx::{self, wait_for};
+use kit::harness::{Ctx, Module};
+use kit::json::{self, Style, Value};
+use kit::relay::{self, parsed, secs, Base, Popen, SpecPeer};
+use kit::{case, crypto, obj, pki, spec};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+pub const MODULE: Module = Module {
+    name: "risk",
+    src: include_str!("risk.rs"),
+    default: true,
+    tests: &[
+        case!(scoring_linkage_and_ls_silence),
+        case!(tombstones_burned_exit_dead_repo_and_taint),
+        case!(preflight_handoff_mute_and_session_pollution_3_tools),
+        case!(structured_ban_detection_no_false_positives),
+        case!(team_dual_channel_e2e_sync_and_cross_device),
+        case!(remote_launch_and_manage_risk_flow),
+    ],
+};
+
+const FAR: &str = "2099-01-01T00:00:00Z";
+
+fn enable_risk(dev: &mut Device) {
+    dev.env.remove("CCA_RISK");
+}
+
+fn write_json(path: impl AsRef<Path>, data: &Value) {
+    fsx::write(path.as_ref(), json::dumps(data, &Style::default().unicode()));
+}
+
+fn tool_acct(dev: &Device, tool: &str, key: &str) -> std::path::PathBuf {
+    let email = kit::sandbox::email_of(key);
+    let id = if email.is_empty() { key.to_string() } else { kit::sandbox::ident(email) };
+    match tool {
+        "codex" => dev.cca.join("codex/accounts").join(id),
+        "agy" => dev.cca.join("agy/accounts").join(id),
+        _ => dev.cca.join("accounts").join(id),
+    }
+}
+
+fn write_health(dev: &Device, key: &str, node: &str, ip: &str, cc: &str, tz: &str) {
+    write_health_for(dev, "claude", key, node, ip, cc, tz);
+}
+
+fn write_health_for(dev: &Device, tool: &str, key: &str, node: &str, ip: &str, cc: &str, tz: &str) {
+    let ad = tool_acct(dev, tool, key);
+    std::fs::create_dir_all(&ad).unwrap();
+    let now = fleet::now();
+    let doc = obj! {
+        "checked_at" => now,
+        "node" => node,
+        "ip" => ip,
+        "country" => cc,
+        "timezone" => tz,
+        "org" => "AS15169 Clean Residential Fiber",
+        "risk" => obj! {
+            "countryCode" => cc,
+            "timezone" => tz,
+            "isHosting" => false,
+            "isProxy" => false,
+            "isVpn" => false,
+            "isTor" => false,
+            "abuseScore" => 0,
+        },
+    };
+    write_json(ad.join("health.json"), &doc);
+}
+
+fn eval_sh_var(sh_out: &str, name: &str) -> String {
+    let prefix = format!("{name}=");
+    for line in sh_out.lines() {
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            let s = rest.trim();
+            if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
+                return s[1..s.len() - 1].replace("'\\''", "'");
+            }
+            return s.to_string();
+        }
+    }
+    String::new()
+}
+
+fn codex_id_token(email: &str, uid: &str) -> String {
+    let claims = obj! {
+        "email" => email,
+        "https://api.openai.com/auth" => obj! {
+            "chatgpt_plan_type" => "pro",
+            "chatgpt_user_id" => uid,
+            "chatgpt_account_id" => format!("acct-{uid}"),
+        },
+    };
+    format!("e30.{}.sig", crypto::b64url_nopad(json::dumps(&claims, &Style::default()).as_bytes()))
+}
+
+fn claude_slug(path: &Path) -> String {
+    path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect()
+}
+
+/// 三层评分、Noisy-OR 关联簇、跨工具域严格隔离、`is_api` 豁免、`CCA_RO=1` 零写盘保证、低中风险 `cca ls` 零字节变化与高风险压制 `use_first`
+fn scoring_linkage_and_ls_silence(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-score-");
+    let alice = "主力(alice@example.com)";
+    let bob = "副号(bob@example.com)";
+    let api_key = "third_party";
+    let mut dev = Device::new(
+        &d.join("box"),
+        "box",
+        &obj! {
+            alice => "US-A",
+            bob => "JP-B",
+            api_key => obj! { "base_url" => "https://api.example.com/anthropic" },
+        },
+    );
+    enable_risk(&mut dev);
+    dev.login_as(Some("uuid-alice"), alice);
+    dev.login_as(Some("uuid-bob"), bob);
+    write_health(&dev, alice, "US-A", "198.51.100.10", "US", "America/Los_Angeles");
+    write_health(&dev, bob, "JP-B", "203.0.113.20", "JP", "Asia/Tokyo");
+
+    // 另配 Codex 与 Antigravity 官方账号，即使同样使用节点 US-A，也不得与 Claude 的 alice 产生跨厂商关联边
+    write_json(dev.cca.join("codex.json"), &obj! { "Codex号(c1@example.com)" => "US-A" });
+    write_json(dev.cca.join("agy.json"), &obj! { "Gemini号(g1@example.com)" => "US-A" });
+    write_health_for(&dev, "codex", "Codex号(c1@example.com)", "US-A", "198.51.100.10", "US", "America/Los_Angeles");
+    write_health_for(&dev, "agy", "Gemini号(g1@example.com)", "US-A", "198.51.100.10", "US", "America/Los_Angeles");
+
+    // 1. CCA_RO=1 只读保证：~/.cca/risk 尚不存在时运行 gui-state，绝不创建 risk 目录或盐文件，且正常算出风控快照
+    assert!(!dev.cca.join("risk").exists());
+    let ro_state = parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]));
+    assert!(!dev.cca.join("risk").exists(), "CCA_RO=1 下绝不能写盘创建 ~/.cca/risk");
+    assert_eq!(ro_state["risk"]["high_accounts"].i64(), 0, "{ro_state}");
+
+    // 2. 低/中风险静默原则：各自独立干净节点时，开启风控的 `rows` 与 CCA_RISK=off 逐字节一致
+    let rows_on = dev.ok(&["rows"]);
+    let rows_off = dev.ok_with(&["rows"], "", &[("CCA_RISK", "off")]);
+    assert_eq!(rows_on, rows_off, "低/中风险账号在 cca ls (rows) 中必须零字节差异");
+
+    // 3. `is_api` 豁免与跨工具域隔离校验
+    let rjson = parsed(&dev.ok(&["risk", "--all", "--json"]));
+    let claude_tool = rjson["tools"].list().iter().find(|x| x["id"].str() == "claude").expect("claude");
+    assert_eq!(claude_tool["accounts"].list().len(), 2, "第三方 API 账号不进官方风控表：{claude_tool}");
+    assert!(claude_tool["edges"].list().is_empty(), "独立出口且跨工具同节点不得建边：{claude_tool}");
+    for other_id in ["codex", "agy"] {
+        let ot = rjson["tools"].list().iter().find(|x| x["id"].str() == other_id).expect(other_id);
+        assert_eq!(ot["accounts"].list().len(), 1);
+        assert!(ot["edges"].list().is_empty(), "{other_id} 与 claude 严格域隔离：{ot}");
+    }
+
+    // 给 alice 写一份临近周结算且有余量的 usage.json：低风险时 use_first 为对象（非 null）
+    let reset_ts = {
+        let secs = (fleet::now() as i64) + 2 * 3600;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::gmtime_r(&secs, &mut tm) };
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    };
+    write_json(
+        dev.acct(alice).join("usage.json"),
+        &obj! {
+            "fetchedAtMs" => (fleet::now() * 1000.0) as i64,
+            "accountUuid" => "uuid-alice",
+            "utilization" => obj! {
+                "five_hour" => obj! { "utilization" => 10, "resets_at" => FAR },
+                "seven_day" => obj! { "utilization" => 35, "resets_at" => reset_ts.as_str() },
+            },
+        },
+    );
+    let st_low = parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]));
+    let claude_accts_low = &st_low["tools"].list().iter().find(|t| t["id"].str() == "claude").unwrap()["accounts"];
+    let api_row = claude_accts_low.list().iter().find(|a| a["key"].str() == api_key).unwrap();
+    assert!(api_row["risk"].is_null(), "第三方 API 账号 risk 字段为 null：{api_row}");
+    let alice_low = claude_accts_low.list().iter().find(|a| a["key"].str() == alice).unwrap();
+    assert!(alice_low["usage"]["use_first"].as_obj().is_some(), "低风险时正常推荐优先使用：{alice_low}");
+    assert_eq!(alice_low["risk"]["glance"].str(), "");
+
+    // 4. 让 bob 也落到 US-A / 198.51.100.10（同工具出口撞车）：触发 >=70% 高危关联簇 + 硬冲突高风险（>=75 分）+ 压制 use_first + rows 显示警示
+    write_json(
+        dev.cca.join("accounts.json"),
+        &obj! {
+            alice => "US-A",
+            bob => "US-A",
+            api_key => obj! { "base_url" => "https://api.example.com/anthropic" },
+        },
+    );
+    write_health(&dev, bob, "US-A", "198.51.100.10", "US", "America/Los_Angeles");
+
+    let rjson_high = parsed(&dev.ok(&["risk", "--json"]));
+    assert_eq!(rjson_high["high_accounts"].i64(), 2, "{rjson_high}");
+    assert_eq!(rjson_high["high_clusters"].i64(), 1, "{rjson_high}");
+    let ct = &rjson_high["tools"].list()[0];
+    assert_eq!(ct["edges"].list().len(), 1);
+    assert!(ct["edges"].list()[0]["pct"].i64() >= 70 && ct["edges"].list()[0]["high"].as_bool() == Some(true), "{ct}");
+    for a in ct["accounts"].list() {
+        assert!(a["score"].i64() >= 75 && a["level"].str() == "high", "{a}");
+        assert_eq!(a["hard_conflict"].as_bool(), Some(true));
+        assert_eq!(a["high_cluster"].as_bool(), Some(true));
+        assert!(a["glance"].str().starts_with("风控 高风险"), "{a}");
+    }
+
+    let rows_high = dev.ok(&["rows", "140"]);
+    assert!(rows_high.contains("风控 高风险"), "高风险账号在 cca ls 中显示尾注：{rows_high}");
+    let st_high = parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]));
+    let claude_accts_high = &st_high["tools"].list().iter().find(|t| t["id"].str() == "claude").unwrap()["accounts"];
+    let alice_high = claude_accts_high.list().iter().find(|a| a["key"].str() == alice).unwrap().clone();
+    assert!(alice_high["usage"]["use_first"].is_null(), "高风险账号不再推荐优先使用：{alice_high}");
+}
+
+/// 30 天脱敏封号墓碑、`cca rm` 后烧毁出口硬阻断（含 `intercept=off` 仍硬拦）、死号仓库隔离期剥离续接参数、一阶污染传染加分及 `unban` 撤销
+fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-tomb-");
+    let alice = "死号(alice@example.com)";
+    let bob = "存活号(bob@example.com)";
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { alice => "US-DEAD", bob => "JP-CLEAN" });
+    enable_risk(&mut dev);
+    dev.login_as(Some("uuid-alice"), alice);
+    dev.login_as(Some("uuid-bob"), bob);
+    write_health(&dev, alice, "US-DEAD", "198.51.100.44", "US", "America/Los_Angeles");
+    write_health(&dev, bob, "JP-CLEAN", "203.0.113.55", "JP", "Asia/Tokyo");
+    write_json(dev.cca.join("codex.json"), &obj! { "Codex号(cx@example.com)" => "US-DEAD" });
+
+    // 建一个带 git origin 的工作仓库：alice 与 bob 先后在此仓库运行，形成同仓库接力关联边并记下 alice 的活跃仓库
+    let repo = d.join("secret-project");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    fsx::write(repo.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:private-org/ultra-secret-repo.git\n");
+    let run_in_repo = |dev: &Device, argv: &[&str], env: &[(&str, &str)]| -> String {
+        let mut cmd = dev.cmd(argv);
+        cmd.cwd(&repo).envs(env.iter().copied());
+        let r = kit::sandbox::ran(&mut cmd);
+        assert_eq!(r.code, 0, "{argv:?} failed: {}{}", r.out, r.err);
+        r.out
+    };
+    run_in_repo(&dev, &["risk-record", "start", alice], &[]);
+    run_in_repo(&dev, &["risk-record", "end", alice], &[]);
+    run_in_repo(&dev, &["risk-record", "start", bob], &[]);
+    run_in_repo(&dev, &["risk-record", "end", bob], &[]);
+
+    // 1. 标记 alice 封号：校验 local.json 权限 0600 且零明文（无邮箱、无真实 IP、无仓库 URL 或路径）
+    let ban_out = dev.ok(&["risk", "banned", "死号"]);
+    assert!(ban_out.contains("30 天脱敏封号墓碑"), "{ban_out}");
+    let local_path = dev.cca.join("risk").join("local.json");
+    let mode = std::fs::metadata(&local_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "local.json 必须是 0600");
+    let raw_local = fsx::read_text(&local_path);
+    for secret in ["alice@example.com", "bob@example.com", "198.51.100.44", "203.0.113.55", "ultra-secret-repo", "secret-project"] {
+        assert!(!raw_local.contains(secret), "风控状态文件泄露明文 {secret}：{raw_local}");
+    }
+
+    // 死号自身启动直接硬阻断（risk_account_banned）
+    let pf_self = run_in_repo(&dev, &["risk-preflight", "cli", alice, "", "", "", "", "--"], &[]);
+    assert_eq!(eval_sh_var(&pf_self, "RK_STATE"), "hard_block", "{pf_self}");
+    assert_eq!(eval_sh_var(&pf_self, "RK_CODE"), "risk_account_banned", "{pf_self}");
+
+    // 2. 执行 `rm` 从账号表删掉死号 alice，再新加一个落到同一烧毁节点 US-DEAD 的新账号 newbie
+    let newbie = "新号(newbie@example.com)";
+    write_json(dev.cca.join("accounts.json"), &obj! { bob => "JP-CLEAN", newbie => "US-DEAD" });
+    write_health(&dev, newbie, "US-DEAD", "198.51.100.99", "US", "America/Los_Angeles");
+
+    // 关联邻居 bob 在删号后仍收到一阶墓碑传染加分（ban_neighbor_taint）
+    let rjson = parsed(&dev.ok(&["risk", "--json"]));
+    assert_eq!(rjson["active_tombstones"].i64(), 1, "{rjson}");
+    let tombs = rjson["tools"].list()[0]["tombstones"].list();
+    let tomb_id = tombs[0]["id"].str().to_string();
+    let bob_ev = rjson["tools"].list()[0]["accounts"].list().iter().find(|a| a["key"].str() == bob).unwrap();
+    assert!(
+        bob_ev["factors"].list().iter().any(|f| f["code"].str() == "taint_propagation" && f["points"].i64() > 0),
+        "删掉死号后关联存活号仍须保留一阶污染传染分：{bob_ev}"
+    );
+
+    // 3. 烧毁出口强拦：新号落在 US-DEAD（或落到死号曾用 IP 198.51.100.44）直接 hard_block，即使关了软拦截（intercept=off）也绝不放行！
+    dev.ok(&["risk", "set", "intercept", "off"]);
+    let pf_burned = dev.ok(&["risk-preflight", "cli", newbie, "", "", "", "risk_conflict:anything", "--"]);
+    assert_eq!(eval_sh_var(&pf_burned, "RK_STATE"), "hard_block", "intercept=off 时烧毁出口仍须硬阻断：{pf_burned}");
+    assert_eq!(eval_sh_var(&pf_burned, "RK_CODE"), "risk_burned_exit", "{pf_burned}");
+    // 换了节点名字但实测落地 IP 仍是死号曾用 IP 198.51.100.44：同样按 IP 摘要强拦
+    write_json(dev.cca.join("accounts.json"), &obj! { bob => "JP-CLEAN", newbie => "US-OTHER" });
+    let pf_burned_ip = dev.ok(&["risk-preflight", "cli", newbie, "198.51.100.44", "{\"countryCode\":\"US\"}", "", "", "--"]);
+    assert_eq!(eval_sh_var(&pf_burned_ip, "RK_STATE"), "hard_block", "{pf_burned_ip}");
+    assert_eq!(eval_sh_var(&pf_burned_ip, "RK_CODE"), "risk_burned_exit", "{pf_burned_ip}");
+    // 跨工具（Codex）用同一个节点 US-DEAD 不受 Claude 墓碑连坐阻断
+    let pf_codex =
+        dev.ok_with(&["risk-preflight", "cli", "Codex号(cx@example.com)", "", "", "", "", "--"], "", &[("CCA_TOOL", "codex")]);
+    assert_eq!(eval_sh_var(&pf_codex, "RK_STATE"), "ok", "跨工具不连坐：{pf_codex}");
+    dev.ok(&["risk", "set", "intercept", "default"]);
+
+    // 4. 死号仓库替身隔离期（48h 内）：bob（干净出口 JP-CLEAN）进入死号活跃过的仓库并带 `--resume old-sid`，弹窗警告且 `once` 放行时自动剥离续接参数
+    let pf_dead_repo = run_in_repo(
+        &dev,
+        &[
+            "risk-preflight",
+            "cli",
+            bob,
+            "203.0.113.55",
+            "{\"countryCode\":\"JP\"}",
+            "",
+            "",
+            "--",
+            "--model",
+            "opus",
+            "--resume",
+            "dead-sid-123",
+        ],
+        &[],
+    );
+    assert_eq!(eval_sh_var(&pf_dead_repo, "RK_STATE"), "ask", "{pf_dead_repo}");
+    assert_eq!(eval_sh_var(&pf_dead_repo, "RK_CODE"), "risk_dead_repo", "{pf_dead_repo}");
+    let dead_scope = eval_sh_var(&pf_dead_repo, "RK_SCOPE");
+    let grant = format!("risk_conflict:{dead_scope}");
+    // 同时把 cooldown 临时设为 0 以单独验证死号隔离期放行后的参数剥离
+    let pf_dead_ok = run_in_repo(
+        &dev,
+        &[
+            "risk-preflight",
+            "cli",
+            bob,
+            "203.0.113.55",
+            "{\"countryCode\":\"JP\"}",
+            "",
+            &grant,
+            "--",
+            "--model",
+            "opus",
+            "--resume",
+            "dead-sid-123",
+        ],
+        &[("CCA_RISK", "cooldown=0")],
+    );
+    assert_eq!(eval_sh_var(&pf_dead_ok, "RK_STATE"), "ok", "{pf_dead_ok}");
+    assert_eq!(eval_sh_var(&pf_dead_ok, "RK_REWRITTEN"), "1", "{pf_dead_ok}");
+    assert!(pf_dead_ok.contains("RK_ARGS=(--model opus)") && !pf_dead_ok.contains("dead-sid-123"), "{pf_dead_ok}");
+
+    // 5. `cca risk unban <墓碑编号>` 撤销墓碑：烧毁出口解除阻断
+    let unban_out = dev.ok(&["risk", "unban", &tomb_id[..8]]);
+    assert!(unban_out.contains("已撤销"), "{unban_out}");
+    let pf_after_unban = dev.ok(&["risk-preflight", "cli", newbie, "198.51.100.44", "{\"countryCode\":\"US\"}", "", "", "--"]);
+    assert_eq!(eval_sh_var(&pf_after_unban, "RK_STATE"), "ok", "{pf_after_unban}");
+}
+
+/// 同仓切号接力冷却与仓库豁免（`mute` / `unmute`），以及 Claude / Codex / Antigravity 三工具跨号会话污染拦截与自动脱敏改写
+fn preflight_handoff_mute_and_session_pollution_3_tools(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-preflight-");
+    let alice = "甲(alice@example.com)";
+    let bob = "乙(bob@example.com)";
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { alice => "US-1", bob => "US-2" });
+    enable_risk(&mut dev);
+    dev.login_as(Some("11111111-1111-1111-1111-111111111111"), alice);
+    dev.login_as(Some("22222222-2222-2222-2222-222222222222"), bob);
+    write_health(&dev, alice, "US-1", "198.51.100.1", "US", "America/Los_Angeles");
+    write_health(&dev, bob, "US-2", "203.0.113.2", "US", "America/Los_Angeles");
+
+    let repo = d.join("handoff-repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let run_in = |dev: &Device, argv: &[&str], env: &[(&str, &str)]| -> String {
+        let mut cmd = dev.cmd(argv);
+        cmd.cwd(&repo).envs(env.iter().copied());
+        let r = kit::sandbox::ran(&mut cmd);
+        assert_eq!(r.code, 0, "{argv:?} failed: {}{}", r.out, r.err);
+        r.out
+    };
+
+    // 1. 同仓库 5 分钟切号接力拦截 + CCA_SWARM_WORKER 队员免重复问 + `mute` 持久豁免 + `risk unmute` 清除
+    run_in(&dev, &["risk-record", "start", alice], &[]);
+    run_in(&dev, &["risk-record", "end", alice], &[]);
+    let pf1 = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--"], &[]);
+    assert_eq!(eval_sh_var(&pf1, "RK_STATE"), "ask", "{pf1}");
+    assert_eq!(eval_sh_var(&pf1, "RK_CODE"), "risk_repo_handoff", "{pf1}");
+    let scope = eval_sh_var(&pf1, "RK_SCOPE");
+
+    let pf_worker = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--"], &[("CCA_SWARM_WORKER", "1")]);
+    assert_eq!(eval_sh_var(&pf_worker, "RK_STATE"), "ok", "swarm 队员不再重复弹同仓切号：{pf_worker}");
+
+    let mute_grant = format!("risk_conflict.mute:{scope}");
+    let pf_muted = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", &mute_grant, "--"], &[]);
+    assert_eq!(eval_sh_var(&pf_muted, "RK_STATE"), "ok", "{pf_muted}");
+    // 之后不带 grant 也不再拦截
+    let pf_muted_again = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--"], &[]);
+    assert_eq!(eval_sh_var(&pf_muted_again, "RK_STATE"), "ok", "{pf_muted_again}");
+    // `cca risk unmute all` 恢复拦截
+    let unmute_msg = dev.ok(&["risk", "unmute", "all"]);
+    assert!(unmute_msg.contains("已清除 1 条"), "{unmute_msg}");
+    let pf_restored = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--"], &[]);
+    assert_eq!(eval_sh_var(&pf_restored, "RK_CODE"), "risk_repo_handoff", "{pf_restored}");
+
+    // 2A. Claude Code 跨号会话污染：bob 尝试 `--resume` 归属 alice uuid 的会话 -> `sanitize` 派生剥离了 session-owner 的新会话副本
+    let work = d.join("pollute-work");
+    std::fs::create_dir_all(&work).unwrap();
+    let slug = claude_slug(&work);
+    let old_sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let bob_proj = dev.acct(bob).join("claude").join("projects").join(&slug);
+    std::fs::create_dir_all(&bob_proj).unwrap();
+    fsx::write(
+        bob_proj.join(format!("{old_sid}.jsonl")),
+        concat!(
+            "{\"type\":\"session-owner\",\"accountUuid\":\"11111111-1111-1111-1111-111111111111\"}\n",
+            "{\"type\":\"user\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+            "{\"type\":\"assistant\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"requestId\":\"req_123\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n"
+        ),
+    );
+    let run_work = |dev: &Device, argv: &[&str], env: &[(&str, &str)]| -> String {
+        let mut cmd = dev.cmd(argv);
+        cmd.cwd(&work).envs(env.iter().copied());
+        let r = kit::sandbox::ran(&mut cmd);
+        assert_eq!(r.code, 0, "{argv:?} failed: {}{}", r.out, r.err);
+        r.out
+    };
+    let pf_c1 = run_work(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--", "--resume", old_sid], &[]);
+    assert_eq!(eval_sh_var(&pf_c1, "RK_STATE"), "ask", "{pf_c1}");
+    assert_eq!(eval_sh_var(&pf_c1, "RK_CODE"), "risk_session_pollution", "{pf_c1}");
+    assert_eq!(eval_sh_var(&pf_c1, "RK_DEFAULT"), "sanitize", "{pf_c1}");
+    let c_scope = eval_sh_var(&pf_c1, "RK_SCOPE");
+    let pf_c2 = run_work(
+        &dev,
+        &["risk-preflight", "cli", bob, "", "", "", &format!("risk_conflict.sanitize:{c_scope}"), "--", "--resume", old_sid],
+        &[],
+    );
+    assert_eq!(eval_sh_var(&pf_c2, "RK_STATE"), "ok", "{pf_c2}");
+    assert_eq!(eval_sh_var(&pf_c2, "RK_REWRITTEN"), "1", "{pf_c2}");
+    assert!(!pf_c2.contains(old_sid), "应已改写为新派生的 sessionId：{pf_c2}");
+    let derived_files: Vec<_> = std::fs::read_dir(&bob_proj)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy() != format!("{old_sid}.jsonl"))
+        .collect();
+    assert_eq!(derived_files.len(), 1, "应派生出 1 份脱敏副本");
+    let derived_txt = fsx::read_text(derived_files[0].path());
+    assert!(
+        !derived_txt.contains("session-owner") && !derived_txt.contains("req_123"),
+        "脱敏副本须剥离归属与 requestId：{derived_txt}"
+    );
+
+    // 2B. Codex 跨号会话污染：显式 `codex resume <tid>` 命中他号 `creator_user_id` -> `sanitize` 自动改写为 `fork <tid>`
+    let cx_a = "C甲(ca@example.com)";
+    let cx_b = "C乙(cb@example.com)";
+    write_json(dev.cca.join("codex.json"), &obj! { cx_a => "US-1", cx_b => "US-2" });
+    let cx_b_dir = tool_acct(&dev, "codex", cx_b).join("codex");
+    std::fs::create_dir_all(cx_b_dir.join("sessions/2026/12/24")).unwrap();
+    write_json(
+        cx_b_dir.join("auth.json"),
+        &obj! { "tokens" => obj! { "id_token" => codex_id_token("cb@example.com", "user-cb-222") } },
+    );
+    let tid = "thread9988776655";
+    fsx::write(
+        cx_b_dir.join(format!("sessions/2026/12/24/rollout-2026-12-24-{tid}.jsonl")),
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread9988776655\",\"creator_user_id\":\"user-ca-111\"}}\n",
+    );
+    let pf_x1 = run_work(
+        &dev,
+        &["risk-preflight", "cli", cx_b, "203.0.113.9", "{\"countryCode\":\"US\"}", "", "", "--", "resume", tid],
+        &[("CCA_TOOL", "codex")],
+    );
+    assert_eq!(eval_sh_var(&pf_x1, "RK_CODE"), "risk_session_pollution", "{pf_x1}");
+    let x_scope = eval_sh_var(&pf_x1, "RK_SCOPE");
+    let pf_x2 = run_work(
+        &dev,
+        &[
+            "risk-preflight",
+            "cli",
+            cx_b,
+            "203.0.113.9",
+            "{\"countryCode\":\"US\"}",
+            "",
+            &format!("risk_conflict.sanitize:{x_scope}"),
+            "--",
+            "resume",
+            tid,
+        ],
+        &[("CCA_TOOL", "codex")],
+    );
+    assert_eq!(eval_sh_var(&pf_x2, "RK_STATE"), "ok", "{pf_x2}");
+    assert_eq!(eval_sh_var(&pf_x2, "RK_REWRITTEN"), "1", "{pf_x2}");
+    assert!(pf_x2.contains("RK_ARGS=(fork thread9988776655)"), "{pf_x2}");
+
+    // 2C. Antigravity 跨号会话污染：`--continue` 指向另一 Gemini 账号最近对话 -> `fresh` 剥离续接参数新开空白对话
+    let ag_a = "G甲(ga@example.com)";
+    let ag_b = "G乙(gb@example.com)";
+    write_json(dev.cca.join("agy.json"), &obj! { ag_a => "US-1", ag_b => "US-2" });
+    let ag_a_dir = tool_acct(&dev, "agy", ag_a);
+    std::fs::create_dir_all(&ag_a_dir).unwrap();
+    fsx::write(
+        ag_a_dir.join("agy-sessions.jsonl"),
+        format!("{{\"at\":{},\"end\":{},\"convs\":[\"conv-abcd1234\"]}}\n", fleet::now(), fleet::now()),
+    );
+    let pf_g1 = run_work(
+        &dev,
+        &[
+            "risk-preflight",
+            "cli",
+            ag_b,
+            "203.0.113.19",
+            "{\"countryCode\":\"US\"}",
+            "",
+            "",
+            "--",
+            "--continue",
+            "--effort",
+            "high",
+        ],
+        &[("CCA_TOOL", "agy")],
+    );
+    assert_eq!(eval_sh_var(&pf_g1, "RK_CODE"), "risk_session_pollution", "{pf_g1}");
+    assert_eq!(eval_sh_var(&pf_g1, "RK_DEFAULT"), "fresh", "{pf_g1}");
+    let g_scope = eval_sh_var(&pf_g1, "RK_SCOPE");
+    let pf_g2 = run_work(
+        &dev,
+        &[
+            "risk-preflight",
+            "cli",
+            ag_b,
+            "203.0.113.19",
+            "{\"countryCode\":\"US\"}",
+            "",
+            &format!("risk_conflict.fresh:{g_scope}"),
+            "--",
+            "--continue",
+            "--effort",
+            "high",
+        ],
+        &[("CCA_TOOL", "agy")],
+    );
+    assert_eq!(eval_sh_var(&pf_g2, "RK_STATE"), "ok", "{pf_g2}");
+    assert_eq!(eval_sh_var(&pf_g2, "RK_REWRITTEN"), "1", "{pf_g2}");
+    assert!(!pf_g2.contains("--continue") && pf_g2.contains("RK_ARGS=(--effort high)"), "{pf_g2}");
+}
+
+/// 三种工具结构化封禁报错识别：普通用户提问与模型正文讨论报错名绝不误报；真实合成 API/RPC 封禁报错标为「疑似封禁」（>=85 分），可 `unban` 消除
+fn structured_ban_detection_no_false_positives(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-ban-");
+    let alice = "主力(alice@example.com)";
+    let cx = "C号(cx@example.com)";
+    let ag = "G号(ag@example.com)";
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { alice => "US-A" });
+    enable_risk(&mut dev);
+    write_json(dev.cca.join("codex.json"), &obj! { cx => "US-B" });
+    write_json(dev.cca.join("agy.json"), &obj! { ag => "US-C" });
+
+    // 1. Claude Code：用户提问与模型普通回复提到 OAuthAccountOnHoldError / account_suspended -> 零误报
+    let c_proj = dev.acct(alice).join("claude/projects/-tmp-work");
+    std::fs::create_dir_all(&c_proj).unwrap();
+    let c_jsonl = c_proj.join("s1.jsonl");
+    fsx::write(
+        &c_jsonl,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Why does OAuthAccountOnHoldError happen?\"}]}}\n",
+            "{\"type\":\"assistant\",\"isApiErrorMessage\":false,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"OAuthAccountOnHoldError and account_suspended are status codes.\"}]}}\n"
+        ),
+    );
+    let r_safe = dev.run(&["risk-record", "end", alice]);
+    assert_eq!((r_safe.code, r_safe.err.as_str()), (0, ""), "普通聊天文本绝不能误报疑似封禁：{r_safe:?}");
+    let doc_safe = parsed(&dev.ok(&["risk", "--json"]));
+    assert!(doc_safe["tools"].list()[0]["accounts"].list()[0]["suspect"].is_null(), "{doc_safe}");
+
+    // 追加合成 API 错误行（isApiErrorMessage: true）-> 命中疑似封禁（score >= 85）
+    fsx::write(
+        &c_jsonl,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n",
+            "{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"model\":\"<synthetic>\",\"error\":\"OAuthAccountOnHoldError\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"OAuth account is on hold\"}]}}\n"
+        ),
+    );
+    let r_hit = dev.run(&["risk-record", "end", alice]);
+    assert!(r_hit.code == 0 && r_hit.err.contains("疑似封禁"), "{r_hit:?}");
+    let doc_hit = parsed(&dev.ok(&["risk", "--json"]));
+    let a_hit = &doc_hit["tools"].list()[0]["accounts"].list()[0];
+    assert!(a_hit["score"].i64() >= 85 && a_hit["suspect"]["code"].str() == "account_on_hold", "{a_hit}");
+    assert_eq!(a_hit["glance"].str(), "风控 疑似封禁");
+    dev.ok(&["risk", "unban", "主力"]);
+    let doc_cleared = parsed(&dev.ok(&["risk", "--json"]));
+    assert!(doc_cleared["tools"].list()[0]["accounts"].list()[0]["suspect"].is_null(), "{doc_cleared}");
+
+    // 2. Codex：结构化 task_complete error -> 命中疑似封禁
+    let cx_sess = tool_acct(&dev, "codex", cx).join("codex/sessions/2026/12/24");
+    std::fs::create_dir_all(&cx_sess).unwrap();
+    fsx::write(
+        cx_sess.join("rollout-1.jsonl"),
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"error\":{\"codex_error_info\":\"account_deactivated\",\"message\":\"Your OpenAI account has been deactivated\"}}}\n",
+    );
+    let r_cx = dev.run_with(&["risk-record", "end", cx], "", &[("CCA_TOOL", "codex")]);
+    assert!(r_cx.code == 0 && r_cx.err.contains("疑似封禁"), "{r_cx:?}");
+    dev.ok_with(&["risk", "unban", "C号"], "", &[("CCA_TOOL", "codex")]);
+
+    // 3. Antigravity：结构化 RPC 错误日志 -> 命中疑似封禁
+    let ag_log = tool_acct(&dev, "agy", ag).join("gemini/antigravity-cli/log");
+    std::fs::create_dir_all(&ag_log).unwrap();
+    fsx::write(ag_log.join("agy.log"), "2026-12-24T12:00:00Z RPC error: status=PERMISSION_DENIED ACCOUNT_DISABLED\n");
+    let r_ag = dev.run_with(&["risk-record", "end", ag], "", &[("CCA_TOOL", "agy")]);
+    assert!(r_ag.code == 0 && r_ag.err.contains("疑似封禁"), "{r_ag:?}");
+    dev.ok_with(&["risk", "unban", "G号"], "", &[("CCA_TOOL", "agy")]);
+}
+
+/// Team 服务器双通道端到端加密同步（256B `beacon` + `/v1/ledger` 1024B 轨迹槽与墓碑共享槽，服务器零明文）及跨设备并发 / 跨国跳变 / 跨设备防连坐
+fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-team-");
+    pki::make_cert(&d);
+    let team = Team::new(&d);
+    let srv = Server::fresh(&d, &team.root);
+    let pin = pki::openssl_pin(d.join("cert.pem"));
+
+    let mut mbp = Device::new(&d.join("alice-mbp"), "alice-mbp", &obj! { Device::KEY => "US-A" });
+    let mut mini = Device::new(&d.join("alice-mini"), "alice-mini", &obj! { Device::KEY => "JP-B" });
+    enable_risk(&mut mbp);
+    enable_risk(&mut mini);
+    mbp.join(&team, &srv.url(), &[&pin]);
+    mini.join(&team, &srv.url(), &[&pin]);
+    mbp.login(Some("uuid-alice"));
+    mini.login(Some("uuid-alice"));
+    team.only(srv.port, &[&mbp, &mini]);
+
+    write_health(&mbp, Device::KEY, "US-A", "198.51.100.55", "US", "America/Los_Angeles");
+    write_health(&mini, Device::KEY, "JP-B", "203.0.113.88", "JP", "Asia/Tokyo");
+
+    // 1. mbp 开着活跃会话并由 presence-agent 上报：携带加密的 256B `units[aid].beacon`
+    fleet::session(&mbp, &CliSession { opened: 30.0, ..CliSession::default() });
+    let ag = fleet::agent(t, &mbp);
+    let reports =
+        wait_for("mbp 上报到 Team 服务器", fleet::WAIT, || Some(mbp.sent(Some("report"))).filter(|s| !s.is_empty()));
+
+    let aid = spec::aid_of(&team.salt, "claude", "alice@example.com");
+    let last_rep = reports.last().unwrap();
+    assert_eq!(last_rep["code"].i64(), 200, "report 应返回 200：{last_rep}");
+    let beacon = &last_rep["units"][aid.as_str()]["beacon"];
+    assert!(!beacon["n"].str().is_empty() && !beacon["c"].str().is_empty() && !beacon["t"].str().is_empty(), "{beacon}");
+
+    // mini 调用 risk-view-fetch 解密出 mbp 的实时活跃状态与出口国家/节点，启动前触发 risk_cross_device
+    let view_file = d.join("online-view.json");
+    mini.ok(&["risk-view-fetch", Device::KEY, view_file.to_str().unwrap()]);
+    let view_doc = fsx::read_json(&view_file);
+    assert_eq!(view_doc["reachable"].as_bool(), Some(true), "{view_doc}");
+    let peer0 = &view_doc["peers"].list()[0];
+    assert_eq!((peer0["name"].str(), peer0["state"].str()), ("alice-mbp", "in_use"), "{peer0}");
+    assert_eq!((peer0["beacon"]["cc"].str(), peer0["beacon"]["node"].str()), ("US", "US-A"), "{peer0}");
+
+    let pf_xdev = mini.ok(&[
+        "risk-preflight",
+        "cli",
+        Device::KEY,
+        "203.0.113.88",
+        "{\"countryCode\":\"JP\"}",
+        view_file.to_str().unwrap(),
+        "",
+        "--",
+    ]);
+    assert_eq!(eval_sh_var(&pf_xdev, "RK_STATE"), "ask", "{pf_xdev}");
+    assert_eq!(eval_sh_var(&pf_xdev, "RK_CODE"), "risk_cross_device", "{pf_xdev}");
+    assert!(eval_sh_var(&pf_xdev, "RK_TEXT").contains("异地出口 US · US-A"), "{pf_xdev}");
+    ag.stop();
+
+    // 2. `/v1/ledger` 14 天轨迹与 30 天封号墓碑跨设备端到端加密同步
+    mbp.ok(&["risk-record", "start", Device::KEY]);
+    mbp.ok(&["risk-record", "end", Device::KEY]);
+    mbp.ok(&["risk-sync", "force"]);
+    mini.ok(&["risk-sync", "force"]);
+
+    // mini 拿到 mbp 刚在 US 活跃的轨迹后，切到 JP 出口启动命中 60 分钟内的跨国跳变（risk_impossible_travel）
+    let pf_travel = mini.ok(&["risk-preflight", "cli", Device::KEY, "203.0.113.88", "{\"countryCode\":\"JP\"}", "", "", "--"]);
+    assert_eq!(eval_sh_var(&pf_travel, "RK_STATE"), "ask", "{pf_travel}");
+    assert_eq!(eval_sh_var(&pf_travel, "RK_CODE"), "risk_impossible_travel", "{pf_travel}");
+
+    // mbp 标记 alice 封号并同步 -> mini 同步后，mini 上任何同工具账号落在 US-A 或 198.51.100.55 立即硬阻断（risk_burned_exit）
+    mbp.ok(&["risk", "banned", "alice"]);
+    mbp.ok(&["risk-sync", "force"]);
+    mini.ok(&["risk-sync", "force"]);
+
+    let bob = "bob(bob@example.com)";
+    write_json(mini.cca.join("accounts.json"), &obj! { Device::KEY => "JP-B", bob => "US-A" });
+    let pf_remote_burn = mini.ok(&["risk-preflight", "cli", bob, "198.51.100.55", "{\"countryCode\":\"US\"}", "", "", "--"]);
+    assert_eq!(eval_sh_var(&pf_remote_burn, "RK_STATE"), "hard_block", "{pf_remote_burn}");
+    assert_eq!(eval_sh_var(&pf_remote_burn, "RK_CODE"), "risk_burned_exit", "{pf_remote_burn}");
+
+    // 校验服务器磁盘上的 state.json 与 cost-slots.json 全程零明文（无 IP、无节点名、无邮箱）
+    let srv_state = fsx::read_text(d.join("state.json"));
+    let srv_slots = fsx::read_text(d.join("cost-slots.json"));
+    for secret in ["198.51.100.55", "203.0.113.88", "US-A", "JP-B", "alice@example.com", "bob@example.com"] {
+        assert!(!srv_state.contains(secret), "Team 服务器 state.json 不得出现任何明文 {secret}");
+        assert!(!srv_slots.contains(secret), "Team 服务器 cost-slots.json 不得出现任何明文 {secret}");
+    }
+
+    // mbp 执行 unban 撤销并同步 -> mini 同步后 LWW 生效，解除烧毁出口强拦
+    mbp.ok(&["risk", "unban", "alice"]);
+    mbp.ok(&["risk-sync", "force"]);
+    mini.ok(&["risk-sync", "force"]);
+    let pf_remote_unban = mini.ok(&["risk-preflight", "cli", bob, "198.51.100.55", "{\"countryCode\":\"US\"}", "", "", "--"]);
+    assert_eq!(eval_sh_var(&pf_remote_unban, "RK_STATE"), "ok", "{pf_remote_unban}");
+}
+
+/// 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 授权重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）
+fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (mut a, b) = (fx.device("box"), fx.device("phone"));
+    enable_risk(&mut a);
+    // box 上放两个共用节点 US-A 的官方账号：alice 与 bob（触发同工具出口撞车 risk_exit_collision）
+    let mut tab = fsx::read_json(a.cca.join("accounts.json"));
+    tab.as_obj_mut().unwrap().insert("副号(bob@example.com)", "US-A");
+    fsx::write_json(a.cca.join("accounts.json"), &tab);
+    a.login_as(Some("uuid-alice"), Device::KEY);
+    a.login_as(Some("uuid-bob"), "副号(bob@example.com)");
+    fx.machines(&[&a, &b]);
+
+    // 建好手机配对并开启 launch + manage
+    let mut peer = SpecPeer::new(&fx, &b);
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show"]));
+    let line = p.out_line();
+    peer.join(line.split_whitespace().nth(1).expect("配对码"));
+    let (rc, _, said) = p.communicate(secs(60));
+    assert_eq!(rc, 0, "{said}");
+    let peers_f = a.cca.join("remote").join("peers.json");
+    let mut pj = fsx::read_json(&peers_f);
+    pj.as_obj_mut()
+        .and_then(|o| o.get_mut("peers"))
+        .and_then(|p| p.as_obj_mut())
+        .and_then(|p| p.get_mut(&peer.pid))
+        .and_then(|r| r.as_obj_mut())
+        .unwrap()
+        .insert("web", true);
+    fsx::write_json(&peers_f, &pj);
+    a.ok(&["remote-allow", &peer.pid, "control"]);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    a.ok(&["remote-allow", &peer.pid, "manage", "on"]);
+
+    let work = relay::work(&a);
+    let out = a.ok(&["remote-template", "add", "风控远程测试", "claude", work.to_str().unwrap(), "--"]);
+    let tid = out.trim_end_matches('\n').split('\t').next().unwrap().to_string();
+    let tdoc = parsed(&a.ok(&["remote-template", "list", "--json"]));
+    let tdigest = tdoc["templates"].list().iter().find(|x| x["id"].str() == tid).unwrap()["digest"].str().to_string();
+
+    let cca_self = a.home.join("cca-self");
+    fsx::write_script(
+        &cca_self,
+        &format!(
+            "#!/bin/sh\ncase \"${{1:-}}\" in\n  @*) exec \"{}\" \"$@\" ;;\n  _*) exit 0 ;;\n  *) export CCA_HELPER=\"{}\"; exec /bin/bash \"{}\" \"$@\" ;;\nesac\n",
+            relay::client(&a).display(),
+            relay::helper(&a).display(),
+            kit::harness::repo().join("cca").display(),
+        ),
+    );
+    let mut cmd = relay::helper_cmd(&a, &["remote-launcher", "serve"]);
+    cmd.env("CCA_SELF", &cca_self).env("CCA_HEADLESS_LINGER", "0.1");
+    let mut l = Popen::spawn(relay::quick_joins(&mut cmd));
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher());
+    let alice_tag = doc["accounts"].list().iter().find(|x| x["n"].str() == "alice").unwrap()["i"].str().to_string();
+    let bob_tag = doc["accounts"].list().iter().find(|x| x["n"].str() == "副号").unwrap()["i"].str().to_string();
+
+    // 1. 手机发起 LAUNCH（不带 g）：命中同工具出口撞车 -> 返回 code="risk_confirm" 与选项授权令牌
+    let ask1 = obj! { "v" => 1, "t" => tid.as_str(), "h" => tdigest.as_str(), "c" => 120, "r" => 30, "a" => alice_tag.as_str() };
+    let got1 = peer.launch(&lsid, &ask1);
+    assert_eq!((got1["ok"].as_bool(), got1["code"].str()), (Some(false), "risk_confirm"), "{got1}");
+    let choices = got1["risk"]["choices"].list();
+    assert!(!choices.is_empty(), "{got1}");
+    let grant = choices[0]["grant"].str().to_string();
+    assert!(grant.starts_with("risk_conflict:"), "{grant}");
+
+    // 手机用户在弹窗确认后带 `"g": grant` 重试 LAUNCH -> 成功创建无头会话
+    relay::join_gap();
+    let ask2 = obj! {
+        "v" => 1, "t" => tid.as_str(), "h" => tdigest.as_str(), "c" => 120, "r" => 30,
+        "a" => alice_tag.as_str(), "g" => grant.as_str(),
+    };
+    let got2 = peer.launch(&lsid, &ask2);
+    assert_eq!(got2["ok"].as_bool(), Some(true), "{got2}");
+    let sid = got2["sid"].str().to_string();
+    wait_for("会话登记", secs(20), || {
+        parsed(&a.ok(&["remote-list", "--local", "--json"]))["sessions"].list().iter().any(|s| s["id"].str() == sid).then_some(())
+    });
+    a.ok(&["remote-end", &sid[..8]]);
+
+    // 2. 手机远程管理（MANAGE）：risk_set、risk_unmute、risk_ban、烧毁出口 risk_blocked、risk_unban
+    let manage = |req: Value| -> Value {
+        relay::join_gap();
+        peer.manage(&lsid, &req)
+    };
+    let m_set = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "cooldown", "x" => 15 });
+    assert_eq!(m_set["ok"].as_bool(), Some(true), "{m_set}");
+    assert_eq!(a.config()["risk"]["cooldown"].i64(), 15);
+    let m_def = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "default" });
+    assert_eq!(m_def["ok"].as_bool(), Some(true), "{m_def}");
+    let m_unmute = manage(obj! { "v" => 1, "op" => "risk_unmute", "n" => "all" });
+    assert_eq!(m_unmute["ok"].as_bool(), Some(true), "{m_unmute}");
+
+    // 手机上将 bob 标记为封号墓碑 -> US-A 成为烧毁出口 -> 手机再启动同在 US-A 的 alice 命中硬阻断 risk_blocked（带 grant 也不放行）
+    let m_ban = manage(obj! { "v" => 1, "op" => "risk_ban", "a" => bob_tag.as_str() });
+    assert_eq!(m_ban["ok"].as_bool(), Some(true), "{m_ban}");
+
+    relay::join_gap();
+    let got_blocked = peer.launch(&lsid, &ask2);
+    assert_eq!((got_blocked["ok"].as_bool(), got_blocked["code"].str()), (Some(false), "risk_blocked"), "{got_blocked}");
+
+    let tombs = parsed(&a.ok(&["risk", "--json"]))["tools"].list()[0]["tombstones"].list().to_vec();
+    assert_eq!(tombs.len(), 1);
+    let tomb_id = tombs[0]["id"].str().to_string();
+
+    // 手机按墓碑编号撤销封号墓碑（risk_unban）
+    let m_unban = manage(obj! { "v" => 1, "op" => "risk_unban", "k" => "claude", "n" => &tomb_id[..8] });
+    assert_eq!(m_unban["ok"].as_bool(), Some(true), "{m_unban}");
+    assert_eq!(parsed(&a.ok(&["risk", "--json"]))["active_tombstones"].i64(), 0);
+
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
+    a.sweep();
+    let pat = format!("{}.*remote-status", regex::escape(a.home.to_str().unwrap()));
+    wait_for("后台 remote-status 结束", secs(15), || relay::pgrep(&pat).is_empty().then_some(()));
+}

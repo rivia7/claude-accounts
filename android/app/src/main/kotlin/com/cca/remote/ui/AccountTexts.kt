@@ -4,12 +4,16 @@ package com.cca.remote.ui
 
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
+import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.AccountUsage
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostProblem
+import com.cca.remote.kit.HostRisk
+import com.cca.remote.kit.HostRiskSettings
 import com.cca.remote.kit.HostSessionLimits
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ModelWindow
 import com.cca.remote.kit.ResetCredits
 import com.cca.remote.kit.UsageText
@@ -482,4 +486,76 @@ fun Texts.sessionLimitSaid(key: String, n: Int, window: Int?): String {
 fun Texts.sessionLimitsNow(l: HostSessionLimits): String {
     val m = l.items["max"] ?: return "官方账号启动会话的限制"
     return if (m.value == 0) "单账号同时运行的会话不限个数" else "单账号同时最多 " + m.value + " 个会话"
+}
+
+// ---- 账号风控与 30 天封号防连坐（Mac App 的 Texts.risk…）
+
+val Texts.riskTitle: String get() = "账号风控"
+
+fun Texts.riskLevelText(l: AccountRisk.Level): String =
+    when (l) {
+        AccountRisk.Level.High -> "高风险"
+        AccountRisk.Level.Medium -> "中风险"
+        AccountRisk.Level.Low -> "低风险"
+    }
+
+fun Texts.riskBadgeText(r: AccountRisk): String =
+    when {
+        r.banned -> "已标封禁 · 100分"
+        r.suspect != null -> "疑似封禁 · ${r.score}分"
+        else -> "${riskLevelText(r.level)} · ${r.score}分"
+    }
+
+fun Texts.riskKnobLabel(key: String): String =
+    when (key) {
+        "cooldown" -> "同仓库切号冷却窗口"
+        "travel" -> "跨国出口跳变拦截窗口"
+        "quarantine" -> "死号活跃仓库替身隔离期"
+        else -> key
+    }
+
+fun Texts.riskKnobShortLabel(key: String): String =
+    when (key) {
+        "cooldown" -> "同仓切号冷却"
+        "travel" -> "跨国跳变窗口"
+        "quarantine" -> "死号仓库隔离"
+        else -> key
+    }
+
+fun Texts.riskKnobChoice(key: String, n: Int, default: Int): String {
+    val s = when {
+        n == 0 -> "不限"
+        key == "quarantine" -> if (n % 24 == 0) "${n / 24} 天（$n 小时）" else "$n 小时"
+        else -> if (n >= 60 && n % 60 == 0) "${n / 60} 小时（$n 分钟）" else "$n 分钟"
+    }
+    return if (n == default) s + "（默认）" else s
+}
+
+fun Texts.riskSettingsNow(s: HostRiskSettings): String {
+    if (!s.intercept.value) return "仅强拦烧毁出口与封禁号"
+    val parts = mutableListOf("高危冲突自动拦截")
+    s.items["cooldown"]?.takeIf { it.value > 0 }?.let { parts += "同仓 ${it.value}m" }
+    s.items["travel"]?.takeIf { it.value > 0 }?.let { parts += "跳变 ${it.value}m" }
+    return parts.joinToString(" · ")
+}
+
+fun Texts.riskPageSubtitle(host: HostStatus, machine: String): String {
+    val high = host.accounts.count { !it.isAPI && it.risk?.needsWarning == true }
+    val clusters = host.risk?.highClusters ?: 0
+    val tombs = host.risk?.activeTombstones ?: 0
+    val parts = ArrayList<String>()
+    if (high > 0) parts += "$high 个账号需高危关注"
+    if (clusters > 0) parts += "$clusters 个高危关联簇"
+    if (tombs > 0) parts += "$tombs 个封号墓碑防连坐生效中"
+    if (parts.isEmpty()) {
+        return "「$machine」上所有官方账号风险平稳，未发现高危出口撞车或跨号关联簇。启动前拦截与 30 天封号防连坐保护已就绪。"
+    }
+    return "「$machine」：" + parts.joinToString(" · ") + "。各工具的关联图谱相互独立，第三方 API 账号不计入。"
+}
+
+fun Texts.tombstoneMeta(tb: HostRisk.Tombstone, now: Double): String {
+    val whenText = tb.bannedEpoch?.let { pastTime(it, now) + " 标定" } ?: "已标定"
+    val left = tb.expiresEpoch?.let { if (it > now) "剩余 " + span(it - now) else "即将到期" } ?: "30 天保护期内"
+    val who = if (tb.by.isEmpty()) "" else "（由 ${tb.by} 记录）"
+    return "$whenText$who · 锁定 ${tb.exitsCount} 个曾用出口、${tb.reposCount} 个近期仓库 · $left"
 }

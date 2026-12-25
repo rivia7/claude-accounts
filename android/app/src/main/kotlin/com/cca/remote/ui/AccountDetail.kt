@@ -143,6 +143,7 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
             // 出口检测（Mac App 账号页的「网络出口」；旧版的 cca 不放上来，没有这一节）
             a.net?.let { net -> pageItem("net", top = 26.dp) { NetSection(a, net, now) } }
             if (fpShows) pageItem("fingerprint", top = 26.dp) { FingerprintSection(model, state, peer, a, now) }
+            if (!a.isAPI && a.risk != null) pageItem("risk", top = 26.dp) { AccountRiskSection(model, state, peer, a, state.tab) }
             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
             if (state.manageable(peer) && a.exitTz != null) pageItem("tz", top = 26.dp) { ExitTzSection(model, state, peer, a) }
             // 浏览器（Mac App 账号页的「浏览器」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有

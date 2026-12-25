@@ -1847,6 +1847,13 @@ pub fn cmd_usage_render(args: &[String]) -> R<()> {
             row.rl = rate_limits(u);
             usage_save(k, &row.rl, &sub)?;
         } else if logged_in {
+            if !*crate::core::base::RO && !super::risk::settings::RiskSettings::current().env_off {
+                if let Some(msg) = row.msg.as_str().filter(|s| !s.is_empty()) {
+                    if let Some(sig) = super::risk::ban::match_ban_phrase(t().kind, msg) {
+                        let _ = super::risk::store::record_suspect_ban(t(), k, sig.code, &sig.detail);
+                    }
+                }
+            }
             if let Some(x) = usage_cached(k)? {
                 row.source = "cache";
                 row.at = Some(x.at);

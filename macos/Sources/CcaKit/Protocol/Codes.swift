@@ -462,6 +462,11 @@ struct ResultCode: KnownValues {
     static let browserSync = ResultCode(rawValue: "browser_sync")
     /// 「全部同步」：存得了云端的账号现在就和云端同步了一遍（`cca browser sync now --all`，cca 4.1.2 起）
     static let browserSyncNow = ResultCode(rawValue: "browser_sync_now")
+    /// `cca [codex|agy] risk set|unmute|banned|unban`（PROTOCOL 2.2、4.1）
+    static let riskSettings = ResultCode(rawValue: "risk_settings")
+    static let riskUnmute = ResultCode(rawValue: "risk_unmute")
+    static let riskBanned = ResultCode(rawValue: "risk_banned")
+    static let riskUnban = ResultCode(rawValue: "risk_unban")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .iosReady, .iosForgotten, .iosTested, .iosLoggedIn, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
@@ -469,7 +474,8 @@ struct ResultCode: KnownValues {
                                          .aliasReset, .teamDropped, .costHook, .costLine,
                                          .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,
-                                         .browserSetup, .browserConfig, .browserBackupAll, .browserSync, .browserSyncNow]
+                                         .browserSetup, .browserConfig, .browserBackupAll, .browserSync, .browserSyncNow,
+                                         .riskSettings, .riskUnmute, .riskBanned, .riskUnban]
 }
 
 struct FailCode: KnownValues {
@@ -590,6 +596,15 @@ struct FailCode: KnownValues {
     /// `cca ios import`（cca 4.1.13 起）：没有哪个 Team 写了怎么连登录用的 iPhone / Team 的设备解析程序这台 Mac 上没有、运行不了；message 是原因
     static let iosNoTeam = FailCode(rawValue: "ios_no_team")
     static let iosProgram = FailCode(rawValue: "ios_program")
+    /// 启动前风控强拦或用户拒绝放行（PROTOCOL 4.1、4.2）
+    static let riskBurnedExit = FailCode(rawValue: "risk_burned_exit")
+    static let riskAccountBanned = FailCode(rawValue: "risk_account_banned")
+    static let riskExitCollision = FailCode(rawValue: "risk_exit_collision")
+    static let riskCrossDevice = FailCode(rawValue: "risk_cross_device")
+    static let riskImpossibleTravel = FailCode(rawValue: "risk_impossible_travel")
+    static let riskDeadRepo = FailCode(rawValue: "risk_dead_repo")
+    static let riskRepoHandoff = FailCode(rawValue: "risk_repo_handoff")
+    static let riskSessionPollution = FailCode(rawValue: "risk_session_pollution")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed, .exitMismatch,
@@ -601,7 +616,9 @@ struct FailCode: KnownValues {
                                        .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome,
                                        .browserQuota, .browserTeamKey, .browserNoCloud, .browserCloud, .browserLicense, .browserSetup, .browserServiceOff, .browserDownload,
                                        .browserKernelBusy, .browserKernelBad, .browserConfigNone, .browserConfigBad, .browserBackupPart, .browserSyncPart, .relaySpeed,
-                                       .iosNoTeam, .iosProgram]
+                                       .iosNoTeam, .iosProgram,
+                                       .riskBurnedExit, .riskAccountBanned, .riskExitCollision, .riskCrossDevice,
+                                       .riskImpossibleTravel, .riskDeadRepo, .riskRepoHandoff, .riskSessionPollution]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。
@@ -691,10 +708,12 @@ struct ConsentItem: KnownValues {
     static let browserPull = ConsentItem(rawValue: "browser_pull")
     /// `cca [codex|agy] browser config team|own|set`：账号的浏览器改用 Team 定的配置、换回这台 Mac 自己原来的、换成指定的机型和系统（范围是账号目录名和换成哪一份，默认同意）。
     static let browserConfig = ConsentItem(rawValue: "browser_config")
+    /// 启动前高危风控冲突确认（带 `choices`：单次放行、在此仓库不再问、派生脱敏副本等，默认不启动；PROTOCOL 4.2）
+    static let riskConflict = ConsentItem(rawValue: "risk_conflict")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .iosImport, .costHook,
-                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig]
+                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore, .browserPull, .browserConfig, .riskConflict]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

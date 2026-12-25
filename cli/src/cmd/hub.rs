@@ -68,6 +68,7 @@ impl HubKind {
 }
 
 /// 一台用得了的同步服务器
+#[derive(Clone)]
 pub struct Hub {
     pub kind: HubKind,
     /// presence_post 用的配置：{url, pins, salt, key（私钥的路径）, fp（这台设备在它上面的指纹）, "hub": "team",

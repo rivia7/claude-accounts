@@ -1,0 +1,474 @@
+//! Team 服务器端到端加密双通道同步（服务器全程只见密文，零明文泄露）：
+//! 1. **实时信标通道（扩展 `presence` `/v1/report` 与 `/v1/view`）**：
+//!    - 标签 `cca-risk-beacon-v1`，由 `team_keys(salt, BEACON_LABEL)` 派生加密与认证密钥，认证附加数据 `(BEACON_LABEL, aid, fp)`；
+//!    - 明文 256 字节空格补齐：`{"v":1,"at":…,"cc":…,"tz":…,"asn":…,"node":…,"ip_th":…,"net_th":…,"repo_th":…}`；
+//!    - 旧版未升级 `team-server` 在 `parse_units` 中自动忽略 `units[aid].beacon`，升级后的服务器在 `/v1/view` 原样返回。
+//! 2. **14 天轨迹与 30 天封号墓碑通道（零服务端改动复用 `/v1/ledger`）**：
+//!    - 标签 `cca-risk-v1`，账号槽摘要 `presence_aid(salt, "cca-risk-v1:<tool>", email)`，墓碑共享槽摘要 `presence_aid(salt, "cca-risk-tomb-v1", "")`；
+//!    - zlib 压缩 + 4 字节大端长度 + 1024 字节零填充，每台设备只写自己的槽位、读取其他成员设备的槽位并写入 `~/.cca/risk/team.<tid>.remote.json`。
+
+use super::digest::{ensure_risk_dir, ip_digests, risk_dir};
+use super::settings::RiskSettings;
+use super::store::{account_team_hub, load_local, slot_key, TOMBSTONE_TTL, TRAJECTORY_TTL};
+use crate::cmd::hub::{hubs, Hub};
+use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, is_num, team_keys};
+use crate::cmd::presence::{flock, presence_aid, presence_off_reason, presence_post, spawn_background};
+use crate::core::base::{CFG, RO};
+use crate::core::model::{acct_id, is_api, parse_key};
+use crate::core::policy::policy_sources;
+use crate::core::tool::{tools, Tool, Using};
+use crate::dict;
+use crate::py::fs::{load_quiet, save_json};
+use crate::py::obj::{Dict, List, V};
+use crate::py::time::time;
+use crate::py::zlib::{compress, decompress_limited};
+use crate::py::{json, path, text, R};
+
+pub const BEACON_LABEL: &str = "cca-risk-beacon-v1";
+pub const RISK_LEDGER_LABEL: &str = "cca-risk-v1";
+pub const TOMB_SLOT_TOOL: &str = "cca-risk-tomb-v1";
+const BEACON_PAD: usize = 256;
+const LEDGER_PAD: usize = 1024;
+const LEDGER_MAX_PLAIN: usize = 256 * 1024;
+const SYNC_GAP: f64 = 30.0;
+
+/// 生成当前设备在该账号上的实时加密信标（供 `presence_scan` 附在 `units[aid].beacon` 上；无出口记录或关了风控时返回 `None`，保证旧测试零字节差异）
+pub fn build_account_beacon(salt: &str, fp: &str, aid: &str, tool_name: &str, id: &str, adir_path: &str) -> Option<Dict> {
+    if RiskSettings::current().env_off || salt.is_empty() || fp.is_empty() || aid.is_empty() {
+        return None;
+    }
+    let health_path = path::join(adir_path, "health.json");
+    let h = load_quiet(&health_path).and_then(|v| v.as_dict())?;
+    let ip = h.str("ip").map(|s| s.to_string()).unwrap_or_default();
+    if ip.is_empty() {
+        return None;
+    }
+    let (ip_th, net_th) = ip_digests(salt, &ip)?;
+    let cc = h.str("country").map(|s| s.to_uppercase()).unwrap_or_default();
+    let tz = h.str("timezone").map(|s| s.to_string()).unwrap_or_default();
+    let asn = h.str("org").map(|s| text::head(&s, 48).to_string()).unwrap_or_default();
+    let node = h.str("node").map(|s| text::head(&s, 32).to_string()).unwrap_or_default();
+
+    // 最近一次活跃会话的 Team 仓库摘要（若有）
+    let sk = slot_key(tool_name, id);
+    let repo_th = load_local()
+        .dict("runs")
+        .and_then(|r| r.list(&sk))
+        .and_then(|l| l.items().last().cloned())
+        .and_then(|x| x.as_dict())
+        .and_then(|x| x.str("repo_th").map(|s| s.to_string()))
+        .unwrap_or_default();
+
+    let plain_doc = dict! {
+        "v" => 1,
+        "at" => time().trunc() as i64,
+        "cc" => cc,
+        "tz" => tz,
+        "asn" => asn,
+        "node" => node,
+        "ip_th" => ip_th,
+        "net_th" => net_th,
+        "repo_th" => repo_th,
+    };
+    seal_beacon(salt, aid, fp, &plain_doc).ok()
+}
+
+pub fn seal_beacon(salt: &str, aid: &str, fp: &str, doc: &Dict) -> R<Dict> {
+    let keys = team_keys(salt, BEACON_LABEL)?;
+    let ad = blob_ad(&[BEACON_LABEL, aid, fp])?;
+    let mut pt = json::dumps(&V::Dict(doc.clone()), json::Fmt::new().compact()).into_bytes();
+    let padded = pt.len().div_ceil(BEACON_PAD) * BEACON_PAD;
+    pt.resize(padded.max(BEACON_PAD), b' ');
+    Ok(blob_seal(&keys, &ad, &pt))
+}
+
+pub fn open_beacon(salt: &str, aid: &str, fp: &str, blob: &V) -> Option<Dict> {
+    let keys = team_keys(salt, BEACON_LABEL).ok()?;
+    let ad = blob_ad(&[BEACON_LABEL, aid, fp]).ok()?;
+    let pt = blob_open(&keys, &ad, blob)?;
+    let d = std::str::from_utf8(&pt).ok().and_then(|t| json::loads(t).ok()).and_then(|v| v.as_dict())?;
+    (d.get("v").and_then(|v| v.as_int()) == Some(1)).then_some(d)
+}
+
+pub fn seal_ledger_doc(salt: &str, aid: &str, fp: &str, doc: &Dict) -> R<Dict> {
+    let keys = team_keys(salt, RISK_LEDGER_LABEL)?;
+    let ad = blob_ad(&[RISK_LEDGER_LABEL, aid, fp])?;
+    let raw = json::dumps(&V::Dict(doc.clone()), json::Fmt::new().compact()).into_bytes();
+    let z = compress(&raw, 6);
+    let mut pt = Vec::with_capacity(4 + z.len());
+    pt.extend_from_slice(&(z.len() as u32).to_be_bytes());
+    pt.extend_from_slice(&z);
+    let padded = pt.len().div_ceil(LEDGER_PAD) * LEDGER_PAD;
+    pt.resize(padded.max(LEDGER_PAD), 0);
+    Ok(blob_seal(&keys, &ad, &pt))
+}
+
+pub fn open_ledger_doc(salt: &str, aid: &str, fp: &str, blob: &V) -> Option<Dict> {
+    let keys = team_keys(salt, RISK_LEDGER_LABEL).ok()?;
+    let ad = blob_ad(&[RISK_LEDGER_LABEL, aid, fp]).ok()?;
+    let pt = blob_open(&keys, &ad, blob)?;
+    if pt.len() < 4 {
+        return None;
+    }
+    let zlen = u32::from_be_bytes([pt[0], pt[1], pt[2], pt[3]]) as usize;
+    if zlen == 0 || 4 + zlen > pt.len() {
+        return None;
+    }
+    let (raw, more) = decompress_limited(&pt[4..4 + zlen], LEDGER_MAX_PLAIN)?;
+    if more {
+        return None;
+    }
+    let d = std::str::from_utf8(&raw).ok().and_then(|t| json::loads(t).ok()).and_then(|v| v.as_dict())?;
+    (d.get("v").and_then(|v| v.as_int()) == Some(1)).then_some(d)
+}
+
+/// 启动前与 `coffee_check` 并行查询该账号所属 Team 服务器的实时在线设备状态（上限 `timeout_secs` 秒，默认 3 秒）。
+/// 返回字典：`{"team": bool, "reachable": bool, "note"?: str, "peers": [{"fp","name","state","idle_age","since_age","beacon"?}]}`
+pub fn fetch_online_view(tool: &Tool, key: &str, v: &V, timeout_secs: i64) -> Dict {
+    let out = dict! { "team" => false, "reachable" => true, "peers" => List::new() };
+    if is_api(v) {
+        return out;
+    }
+    if let Some(reason) = presence_off_reason() {
+        // 如果该账号是 Team 分配的却关掉了 presence，标注未能核实其他设备
+        if policy_sources(tool).has(&parse_key(key).1.to_lowercase()) {
+            out.set("team", true);
+            out.set("reachable", false);
+            out.set("note", format!("未能核实其他设备实时状态（{reason}）"));
+        }
+        return out;
+    }
+    let Some(hub) = account_team_hub(tool, key, v) else {
+        return out;
+    };
+    out.set("team", true);
+    let email = parse_key(key).1.to_lowercase();
+    let salt = hub.cfg.at("salt").py_str();
+    let my_fp = hub.cfg.at("fp").py_str();
+    let Ok(aid) = presence_aid(&salt, tool.name, &email) else {
+        out.set("reachable", false);
+        out.set("note", "未能核实其他设备实时状态（Team 盐格式无效）");
+        return out;
+    };
+    let payload = dict! { "accounts" => List::from_vec(vec![V::from(aid.as_str())]) };
+    let Ok((code, resp)) = presence_post(&hub.cfg, "view", &payload, timeout_secs.max(1)) else {
+        out.set("reachable", false);
+        out.set("note", "未能核实其他设备实时状态（请求 Team 服务器出错）");
+        return out;
+    };
+    if code != 200 {
+        out.set("reachable", false);
+        out.set("note", "未能核实其他设备实时状态（Team 服务器暂不可达）");
+        return out;
+    }
+    let peers = List::new();
+    if let Some(rows) = resp.dict("accounts").and_then(|a| a.list(&aid)) {
+        for r in rows.items() {
+            let Some(rd) = r.as_dict() else { continue };
+            let fp = rd.str("fp").map(|s| s.to_string()).unwrap_or_default();
+            if fp.is_empty() || fp == my_fp {
+                continue;
+            }
+            let st = rd.str("state").map(|s| s.to_string()).unwrap_or_default();
+            let entry = dict! {
+                "fp" => fp.as_str(),
+                "name" => rd.str("name").map(|s| s.to_string()).unwrap_or_else(|| "其他设备".into()),
+                "state" => st,
+                "cli" => rd.get("cli").and_then(|x| x.as_int()).unwrap_or(0),
+                "app" => matches!(rd.get("app"), Some(V::Bool(true))),
+                "since_age" => rd.get("since_age").unwrap_or(V::None),
+                "idle_age" => rd.get("idle_age").unwrap_or(V::None),
+                "used_age" => rd.get("used_age").unwrap_or(V::None),
+            };
+            if let Some(b_raw) = rd.get("beacon") {
+                if let Some(b_dec) = open_beacon(&salt, &aid, &fp, &b_raw) {
+                    entry.set("beacon", b_dec);
+                }
+            }
+            peers.push(entry);
+        }
+    }
+    out.set("peers", peers);
+    out
+}
+
+/// 后台触发一次风控轨迹与墓碑的 Team `/v1/ledger` 同步（静默，不阻塞前台）
+pub fn sync_kick(force: bool) {
+    if *RO || RiskSettings::current().env_off || presence_off_reason().is_some() {
+        return;
+    }
+    let Ok(hs) = hubs() else { return };
+    if hs.is_empty() {
+        return;
+    }
+    if !force {
+        let st_path = path::join(&risk_dir(), "sync.json");
+        if let Some(st) = load_quiet(&st_path).and_then(|v| v.as_dict()) {
+            let last = st.get("tried").filter(is_num).and_then(|t| t.as_num()).unwrap_or(0.0);
+            if (0.0..SYNC_GAP).contains(&(time() - last)) {
+                return;
+            }
+        }
+    }
+    if force {
+        spawn_background(&["_risk-sync", "force"]);
+    } else {
+        spawn_background(&["_risk-sync"]);
+    }
+}
+
+/// 执行一轮跨设备 `/v1/ledger` 轨迹与封号墓碑同步
+pub fn sync_now(force: bool, timeout: i64) -> R<bool> {
+    if *RO || !path::isfile(&CFG) || presence_off_reason().is_some() {
+        return Ok(false);
+    }
+    let hs = hubs()?;
+    if hs.is_empty() {
+        return Ok(false);
+    }
+    ensure_risk_dir()?;
+    let lock_path = path::join(&risk_dir(), "sync.lock");
+    let lock = std::fs::OpenOptions::new().append(true).create(true).open(&lock_path)?;
+    if !flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
+        return Ok(false);
+    }
+    let now = time();
+    let st_path = path::join(&risk_dir(), "sync.json");
+    let st = load_quiet(&st_path).and_then(|v| v.as_dict()).unwrap_or_else(|| dict! { "v" => 1 });
+    if !force {
+        let last = st.get("tried").filter(is_num).and_then(|t| t.as_num()).unwrap_or(0.0);
+        if (0.0..SYNC_GAP).contains(&(now - last)) {
+            return Ok(false);
+        }
+    }
+    st.set("tried", now);
+    let _ = save_json(&st_path, &V::Dict(st.clone()), Some(0o600), true);
+
+    let local = load_local();
+    let mut any_changed = false;
+    let mut all_ok = true;
+    for h in &hs {
+        match sync_one_hub(h, &local, now, timeout) {
+            Ok(ch) => any_changed |= ch,
+            Err(_) => all_ok = false,
+        }
+    }
+    if all_ok {
+        st.set("synced", now);
+    }
+    let _ = save_json(&st_path, &V::Dict(st), Some(0o600), true);
+    if any_changed {
+        crate::cmd::remote::status_kick();
+    }
+    Ok(all_ok)
+}
+
+fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
+    let salt = hub.cfg.at("salt").py_str();
+    let my_fp = hub.cfg.at("fp").py_str();
+    let tomb_aid = presence_aid(&salt, TOMB_SLOT_TOOL, "")?;
+
+    // 收集归属这台 Team 服务器的官方账号：(aid, tool_name, email, sk)
+    let mut items: Vec<(String, &'static str, String, String)> = Vec::new();
+    for tool in tools() {
+        if tool.kind != crate::core::tool::Kind::Claude && !path::exists(&tool.table) {
+            continue;
+        }
+        let Some(V::Dict(table)) = load_quiet(&tool.table) else { continue };
+        let _u = Using::tool(tool);
+        let src = policy_sources(tool);
+        for (k, v) in table.items() {
+            if is_api(&v) {
+                continue;
+            }
+            let email = parse_key(&k).1.to_lowercase();
+            if email.is_empty() || !src.has(&email) {
+                continue;
+            }
+            if super::store::account_team_hub(tool, &k, &v).is_some_and(|th| th.kind == hub.kind) {
+                let slot_tool = format!("{RISK_LEDGER_LABEL}:{}", tool.name);
+                let aid = presence_aid(&salt, &slot_tool, &email)?;
+                let sk = slot_key(tool.name, &acct_id(&k, tool));
+                items.push((aid, tool.name, email, sk));
+            }
+        }
+    }
+    if items.is_empty() {
+        return Ok(false);
+    }
+    // 最多 63 个账号 + 1 个墓碑槽 = 64（对齐服务器的 MAX_ACCOUNTS）
+    items.truncate(63);
+
+    let put = Dict::new();
+    let get = List::new();
+
+    // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并）
+    let cut_tomb = now - TOMBSTONE_TTL;
+    let my_tombs = List::new();
+    if let Some(tl) = local.list("tombstones") {
+        for item in tl.items() {
+            if let Some(tb) = item.as_dict() {
+                if tb.get("banned_at").and_then(|t| t.as_num()).is_some_and(|t| t >= cut_tomb) {
+                    // 跨设备只发脱敏字段与 Team 盐摘要，不发本机盐摘要
+                    let wire_tb = dict! {
+                        "id" => tb.str("id").map(|s| s.to_string()).unwrap_or_default(),
+                        "tool" => tb.str("tool").map(|s| s.to_string()).unwrap_or_default(),
+                        "acct_th" => tb.str("acct_th").map(|s| s.to_string()).unwrap_or_default(),
+                        "hint" => tb.str("hint").map(|s| s.to_string()).unwrap_or_default(),
+                        "banned_at" => tb.get("banned_at").unwrap_or(V::Int(0)),
+                        "by" => tb.str("by").map(|s| s.to_string()).unwrap_or_default(),
+                        "ip_ths" => tb.list("ip_ths").unwrap_or_default(),
+                        "net_ths" => tb.list("net_ths").unwrap_or_default(),
+                        "nodes" => tb.list("nodes").unwrap_or_default(),
+                        "repo_ths" => tb.list("repo_ths").unwrap_or_default(),
+                    };
+                    if let Some(u) = tb.get("unbanned_at") {
+                        wire_tb.set("unbanned_at", u);
+                    }
+                    my_tombs.push(wire_tb);
+                }
+            }
+        }
+    }
+    let tomb_doc = dict! { "v" => 1, "at" => now.trunc() as i64, "tombstones" => my_tombs };
+    put.set(tomb_aid.as_str(), seal_ledger_doc(&salt, &tomb_aid, &my_fp, &tomb_doc)?);
+    get.push(V::from(tomb_aid.as_str()));
+
+    // 2) 各账号近 14 天轨迹槽（仅发 Team 盐摘要 + 国家/时区/ASN/节点/时间戳）
+    let cut_traj = now - TRAJECTORY_TTL;
+    for (aid, _, _, sk) in &items {
+        let exits_out = List::new();
+        if let Some(el) = local.dict("exits").and_then(|e| e.list(sk)) {
+            for e in el.items() {
+                if let Some(ed) = e.as_dict() {
+                    if ed.get("at").and_then(|t| t.as_num()).is_some_and(|t| t >= cut_traj) {
+                        exits_out.push(dict! {
+                            "at" => ed.get("at").unwrap_or(V::Int(0)),
+                            "cc" => ed.str("cc").map(|s| s.to_string()).unwrap_or_default(),
+                            "tz" => ed.str("tz").map(|s| s.to_string()).unwrap_or_default(),
+                            "asn" => ed.str("asn").map(|s| s.to_string()).unwrap_or_default(),
+                            "node" => ed.str("node").map(|s| s.to_string()).unwrap_or_default(),
+                            "ip_th" => ed.str("ip_th").map(|s| s.to_string()).unwrap_or_default(),
+                            "net_th" => ed.str("net_th").map(|s| s.to_string()).unwrap_or_default(),
+                        });
+                    }
+                }
+            }
+        }
+        let runs_out = List::new();
+        if let Some(rl) = local.dict("runs").and_then(|r| r.list(sk)) {
+            for r in rl.items() {
+                if let Some(rd) = r.as_dict() {
+                    let end_or_at = rd.get("end").or_else(|| rd.get("at")).and_then(|t| t.as_num()).unwrap_or(0.0);
+                    if end_or_at >= cut_traj {
+                        let d = dict! {
+                            "at" => rd.get("at").unwrap_or(V::Int(0)),
+                            "cc" => rd.str("cc").map(|s| s.to_string()).unwrap_or_default(),
+                            "repo_th" => rd.str("repo_th").map(|s| s.to_string()).unwrap_or_default(),
+                        };
+                        if let Some(end) = rd.get("end") {
+                            d.set("end", end);
+                        }
+                        runs_out.push(d);
+                    }
+                }
+            }
+        }
+        let acc_doc = dict! { "v" => 1, "at" => now.trunc() as i64, "exits" => exits_out, "runs" => runs_out };
+        put.set(aid.as_str(), seal_ledger_doc(&salt, aid, &my_fp, &acc_doc)?);
+        get.push(V::from(aid.as_str()));
+    }
+
+    let req = dict! { "put" => put, "get" => get, "have" => Dict::new() };
+    let (code, resp) = presence_post(&hub.cfg, "ledger", &req, timeout)?;
+    if code != 200 {
+        return Err(crate::py::Fail::Value(format!("ledger sync HTTP {code}")));
+    }
+
+    // 解析其他设备传回的轨迹与墓碑（/v1/ledger 返回在 "cost" 字典下）
+    let remote_accounts = Dict::new();
+    let remote_tombs = List::new();
+    if let Some(accts) = resp.dict("cost").or_else(|| resp.dict("accounts")) {
+        if let Some(trows) = accts.list(&tomb_aid) {
+            for row in trows.items() {
+                let Some(rd) = row.as_dict() else { continue };
+                if matches!(rd.get("me"), Some(V::Bool(true))) || matches!(rd.get("revoked"), Some(V::Bool(true))) {
+                    continue;
+                }
+                let fp = rd.str("fp").map(|s| s.to_string()).unwrap_or_default();
+                if let Some(blob) = rd.get("blob") {
+                    if let Some(dec) = open_ledger_doc(&salt, &tomb_aid, &fp, &blob) {
+                        if let Some(tl) = dec.list("tombstones") {
+                            for tb in tl.items() {
+                                remote_tombs.push(tb);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (aid, tool_name, email, _) in &items {
+            let slot = format!("{tool_name}:{email}");
+            let devs = List::new();
+            if let Some(arows) = accts.list(aid) {
+                for row in arows.items() {
+                    let Some(rd) = row.as_dict() else { continue };
+                    if matches!(rd.get("me"), Some(V::Bool(true))) || matches!(rd.get("revoked"), Some(V::Bool(true))) {
+                        continue;
+                    }
+                    let fp = rd.str("fp").map(|s| s.to_string()).unwrap_or_default();
+                    let dname = rd.str("name").map(|s| s.to_string()).unwrap_or_else(|| "其他设备".into());
+                    if let Some(blob) = rd.get("blob") {
+                        if let Some(dec) = open_ledger_doc(&salt, aid, &fp, &blob) {
+                            devs.push(dict! {
+                                "fp" => fp,
+                                "name" => dname,
+                                "at" => dec.get("at").unwrap_or(V::Int(0)),
+                                "exits" => dec.list("exits").unwrap_or_default(),
+                                "runs" => dec.list("runs").unwrap_or_default(),
+                            });
+                        }
+                    }
+                }
+            }
+            if !devs.is_empty() {
+                remote_accounts.set(slot, devs);
+            }
+        }
+    }
+
+    let remote_path = path::join(&risk_dir(), &hub.kind.file("remote.json"));
+    let prev = load_quiet(&remote_path);
+    let new_doc = V::Dict(dict! {
+        "v" => 1,
+        "synced_at" => now.trunc() as i64,
+        "accounts" => remote_accounts,
+        "tombstones" => remote_tombs,
+    });
+    let changed = prev.as_ref().is_none_or(|p| !p.py_eq(&new_doc));
+    save_json(&remote_path, &new_doc, Some(0o600), true)?;
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beacon_and_ledger_roundtrip_and_reject_tamper() {
+        let salt = "00112233445566778899aabbccddeeff";
+        let aid = "abcdef0123456789abcdef0123456789";
+        let fp = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let doc = dict! { "v" => 1, "cc" => "US", "node" => "US-A", "ip_th" => "1122334455667788" };
+
+        let b = seal_beacon(salt, aid, fp, &doc).unwrap();
+        let dec = open_beacon(salt, aid, fp, &V::Dict(b.clone())).unwrap();
+        assert_eq!(dec.str("cc").as_deref(), Some("US"));
+        assert!(open_beacon(salt, aid, "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", &V::Dict(b)).is_none());
+
+        let l = seal_ledger_doc(salt, aid, fp, &doc).unwrap();
+        let ldec = open_ledger_doc(salt, aid, fp, &V::Dict(l.clone())).unwrap();
+        assert_eq!(ldec.str("node").as_deref(), Some("US-A"));
+        assert!(open_ledger_doc(salt, "00000000000000000000000000000000", fp, &V::Dict(l)).is_none());
+    }
+}

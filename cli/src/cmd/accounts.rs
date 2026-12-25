@@ -298,6 +298,8 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "accounts/*/claude/.credentials.json",
     "secrets/**",
     "swarm/**",
+    // 账号风控的本机轨迹、墓碑与同步缓存（risk/）：挡住三种 AI 工具自读多账号关联信息
+    "risk/**",
     // 并行评审（review.rs）：收会话内容的 socket，给评审用的 Antigravity 数据目录（里面链着账号的登录）
     "review/**",
     // 在 iPhone 上登录、脚本没走完时请 Gemini 接着做（login/ios_agent.rs）：点手机用的 socket，给它的 Antigravity 数据目录（同上）
@@ -787,6 +789,20 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
     let width = menu_width(arg(args, 0, "80"));
     let now = crate::py::time::time();
     let threshold = threshold_in(&c, t().name);
+    let risk_off = super::risk::settings::RiskSettings::current_with_cfg(&c).env_off;
+    let risk_glances: HashMap<String, String> = if risk_off {
+        HashMap::new()
+    } else {
+        super::risk::model::evaluate_tool(t(), &c, now)
+            .accounts
+            .into_iter()
+            .map(|ev| {
+                let g = super::risk::model::overview_glance_for(&ev);
+                (ev.key, g)
+            })
+            .filter(|(_, g)| !g.is_empty())
+            .collect()
+    };
     let mut rows: Vec<MenuRow> = Vec::new();
     for (k, v) in table.items() {
         let (alias, email) = parse_key(&k);
@@ -801,7 +817,13 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
             let on = st == "已登录";
             let used = if on { super::usage::usage_cell(&k, now)? } else { String::new() };
             // 没登录、登错了号的只说登录的事：以前的结论不是现在这个登录的
-            let checked = if on { glance(t(), &k, threshold) } else { Glance::default() };
+            let mut checked = if on { glance(t(), &k, threshold) } else { Glance::default() };
+            if on {
+                if let Some(rg) = risk_glances.get(k.as_ref()) {
+                    checked.all = if checked.all.is_empty() { rg.clone() } else { format!("{} · {}", checked.all, rg) };
+                    checked.odd = if checked.odd.is_empty() { rg.clone() } else { format!("{} · {}", checked.odd, rg) };
+                }
+            }
             rows.push(MenuRow { key: k, alias, email, state: st.to_string(), node: node_of(&v).to_string(), used, checked });
         }
     }
@@ -810,6 +832,7 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
         out!("{line}");
     }
     super::fingerprint::sync::sync_kick(); // 模型检测的结果和别的设备对一遍（后台）：下次看到的是新的
+    super::risk::sync::sync_kick(false); // 账号风控轨迹与封号墓碑同步（后台）
     Ok(())
 }
 

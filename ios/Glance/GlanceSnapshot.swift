@@ -46,6 +46,8 @@ struct GlanceState: Codable, Equatable, Sendable {
     var mark: GlanceMark
     /// 建议先用（沙漏）
     var useFirst: Bool
+    /// 高信噪比风控短标签（仅高风险、已封禁、疑似封禁或高危关联簇非空；旧快照缺省为 nil）
+    var risk: String? = nil
 }
 
 /// 那句话前面的小记号（和总览一样，颜色只表达状态）：在用绿点、未登录灰点、账号不符 / 登录失效 / 节点选错了橙点、

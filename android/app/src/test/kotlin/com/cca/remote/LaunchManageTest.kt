@@ -12,6 +12,7 @@ import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchRiskPrompt
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
@@ -120,15 +121,33 @@ class LaunchManageTest {
     ) : Backend by demo {
         override val isDemo = false
         val asked = ArrayList<Triple<Int, Int, String?>>()
+        val grants = ArrayList<String?>()
 
         override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
             links.link(peer, session, cols, rows, readOnly, fresh)
 
-        override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult {
-            synchronized(asked) { asked += Triple(cols, rows, line) }
-            if (refuse == null) return demo.launch(peer, launcher, template, account, cols, rows, line)
-            gate.await(10, TimeUnit.SECONDS)
-            return refuse
+        override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
+            launch(peer, launcher, template, account, cols, rows, line, null)
+
+        override fun launch(
+            peer: Peer,
+            launcher: HostLauncher,
+            template: LaunchTemplate,
+            account: LaunchAccount?,
+            cols: Int,
+            rows: Int,
+            line: String?,
+            grant: String?,
+        ): LaunchResult {
+            synchronized(asked) {
+                asked += Triple(cols, rows, line)
+                grants += grant
+            }
+            if (refuse != null && (refuse !is LaunchResult.RiskConfirm || grant == null)) {
+                gate.await(10, TimeUnit.SECONDS)
+                return refuse
+            }
+            return demo.launch(peer, launcher, template, account, cols, rows, line, grant)
         }
     }
 
@@ -1238,6 +1257,103 @@ class LaunchManageTest {
             assertEquals("已结束「" + Texts.sessionName(one) + "」", done.text)
             assertTrue(model.state.value.endingSessions.isEmpty())
             assertEquals("detach", link.calls.last())
+        }
+    }
+
+    /** 远程启动命中启动前风控拦截（risk_confirm）：在手机上弹出确认框，不报错误；用户选定放行方式后带上 grant 重新请求启动并打开新会话 */
+    @Test
+    fun riskLaunchConfirmAndRetryWithGrant() {
+        val prompt = LaunchRiskPrompt(
+            scope = "risk_repo_handoff:codex",
+            title = "同仓库短时间内跨账号接力",
+            text = "2 分钟前同工具另一账号刚在此仓库活跃。",
+            how = "建议间隔冷却期后再切号。",
+            choices = listOf(
+                LaunchRiskPrompt.Choice("risk_conflict:once", "本次继续启动"),
+                LaunchRiskPrompt.Choice("risk_conflict:mute", "在此仓库不再问"),
+            ),
+        )
+        val b = Hosted(refuse = LaunchResult.RiskConfirm(prompt))
+        withModel(b) { model, main ->
+            val p = model.state.value.peers.first()
+            val info = model.state.value.launcher(p)?.info ?: throw AssertionError("没有启动器")
+            val t = info.templates.first { it.name == "整理笔记" }
+            val who = info.accountsFor(t)?.single()
+            model.openLaunch(LaunchTarget(p))
+            model.startLaunch(t, p, who, "测试风控放行")
+            val ask = waitFor("弹出风控确认框") { model.state.value.launchRiskAsk }
+            assertEquals("risk_repo_handoff:codex", ask.prompt.scope)
+            assertEquals(2, ask.prompt.choices.size)
+            assertNull("确认期间不算启动失败", model.state.value.launchFailure[p.pid])
+            assertNull(model.state.value.toast)
+            model.answerLaunchRisk(ask, "risk_conflict:once")
+            assertNull(model.state.value.launchRiskAsk)
+            val term = waitFor("带 grant 重试后打开终端") { model.state.value.terminal }
+            assertEquals("个人", term.session.info.name)
+            assertEquals(listOf(null, "risk_conflict:once"), b.grants)
+            runBlocking(main) { model.leaveTerminal() }
+        }
+    }
+
+    /** 账号风控远程管理与封号防连坐：开关拦截、调整时间窗口、恢复切号提醒、标记封号（压掉建议先用并拒绝远程启动）与解除封号墓碑 */
+    @Test
+    fun riskManageAndTombstones() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            assertTrue(model.state.value.canOpenRisk(p))
+            model.openRisk(p)
+            assertEquals(listOf<PageRoute>(PageRoute.Risk(p.pid)), model.state.value.path(AppTab.Overview))
+
+            var seen = model.state.value.toast?.id
+            fun done(what: String): String {
+                val t = waitFor(what) { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.id != seen } }
+                seen = t.id
+                runBlocking(main) { model.fetch() }
+                return t.text
+            }
+
+            fun spare() = model.state.value.status(p)!!.accounts.first { it.name == "备用" }
+            assertTrue("封号前「备用」建议先用", AccountMood(spare(), nowEpoch()).useFirst != null)
+
+            model.manage(ManageOp.RiskIntercept(false), p)
+            assertEquals("「" + p.name + "」：已关闭启动前高危风控拦截（烧毁出口仍强制阻断）", done("关闭高危拦截"))
+            assertEquals(false, model.state.value.status(p)?.riskSettings?.intercept?.value)
+
+            model.manage(ManageOp.RiskKnob("cooldown", 15), p)
+            assertTrue(done("修改冷却窗口").contains("同仓库切号冷却窗口"))
+            assertEquals(15, model.state.value.status(p)?.riskSettings?.items?.get("cooldown")?.value)
+
+            model.manage(ManageOp.RiskDefault, p)
+            assertTrue(done("恢复默认").contains("全部恢复默认"))
+            assertEquals(true, model.state.value.status(p)?.riskSettings?.intercept?.value)
+            assertEquals(5, model.state.value.status(p)?.riskSettings?.items?.get("cooldown")?.value)
+
+            val spareId = spare().id
+            model.manage(ManageOp.RiskBan(spareId), p)
+            assertTrue(done("标记封号立碑").contains("封号防连坐墓碑"))
+            val bannedMood = AccountMood(spare(), nowEpoch())
+            assertNull("封号后不再建议先用", bannedMood.useFirst)
+            assertEquals("已标封禁 · 防连坐保护中", bannedMood.riskGlance)
+
+            // 封号后远程启动该账号直接触发硬阻断（risk_blocked）
+            val info = model.state.value.launcher(p)!!.info
+            val t = info.templates.first { it.name == "看看网站" }
+            val pick = info.accountsFor(t)!!.first { it.name == "备用" }
+            val refused = runBlocking(main) { model.launch(t, p, pick, null) }
+            assertEquals("risk_blocked", refused?.first)
+
+            model.manage(ManageOp.RiskUnbanAccount(spareId), p)
+            assertTrue(done("解除账号封号").contains("解除"))
+            assertTrue("解除封号后恢复建议先用", AccountMood(spare(), nowEpoch()).useFirst != null)
+
+            assertEquals(1, model.state.value.status(p)?.risk?.activeTombstones)
+            model.manage(ManageOp.RiskUnbanTomb("claude", "c0ffee1234567890"), p)
+            assertTrue(done("撤销历史墓碑").contains("c0ffee12"))
+            assertEquals(0, model.state.value.status(p)?.risk?.activeTombstones)
+
+            model.manage(ManageOp.RiskUnmute("claude", "all"), p)
+            assertTrue(done("恢复切号提醒").contains("提醒"))
+            assertTrue(model.state.value.status(p)?.risk?.tools?.get("claude")?.mutedRepos.isNullOrEmpty())
         }
     }
 }

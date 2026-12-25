@@ -89,6 +89,10 @@ get 回名单里各台设备的 `{fp, name, me, revoked, tag, age, blob}`（have
 总是 false：3.6.5 及以前的服务器留着移除了的设备的，标 true），`missing` 是 30 天内经 cca 用过这个账号、却没传过折合金额的设备（多半是 cca 太旧）。
 一次请求里 put、get、have 各最多 64 个账号，一份密文最长 98304 个字符，一台设备最多 128 个账号、4 MB，一次回的密文最多 512 KB（其余的下次再取）。
 
+账号风控的跨设备轨迹与 30 天封号墓碑（docs/dev/risk.md「Team 端到端加密双通道同步」）：也分实时信标和 `/v1/ledger` 密文两路，服务器同样看不到盐和明文。
+一是上报活跃状态（`/v1/report`）时，`units[aid]` 可选多带一项 `"beacon"`（`{"n","c","t"}`，`c` 最长 1024 个字符；密钥由 `root = HMAC(盐, "cca-risk-beacon-v1")` 派生，256 字节空格补齐，认证 `HMAC(mac, "cca-risk-beacon-v1\0" 账号摘要 "\0" 设备指纹 "\0" nonce 密文)`），`/v1/view` 原样带回给同 Team 的设备，用来在启动前核对跨设备同时活跃与短时跨国出口跳变；旧版不带或解不开时忽略。
+二是复用 `/v1/ledger`，密钥由 `root = HMAC(盐, "cca-risk-v1")` 派生（zlib 压缩 + 4 字节大端长度 + 1024 字节零填充，认证同上、标签换成 `cca-risk-v1`）：每个官方账号一份近 14 天脱敏出口与仓库活跃轨迹（槽位摘要 `HMAC(盐, "cca-risk-v1:" 工具 "\0" 邮箱小写)` 的前 32 个十六进制字符），另有整个 Team 共用的一份 30 天脱敏封号墓碑槽位（摘要 `HMAC(盐, "cca-risk-tomb-v1\0")` 的前 32 个十六进制字符，各设备按封号与撤销时间戳合并）。
+
 ## Team 的同步服务器
 
 服务器上只配置 Team 的根公钥（公开的），没有要保密的东西。怎么装见下面「部署」「托管平台」（设计和客户端那一半见 docs/dev/team.md「部署」）。
@@ -367,10 +371,10 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
   `"swarm":{"allow":["工具:账号的编号"…],"max":N}`，`allow` 照字符串排好）；起的时候对不上（模板在那台机器上改过了）是 `changed`
 - **起一个**：手机照接入会话那样 `relay_attach`（启动器的编号）、连数据端口、握手（「两头之间的通道」），头一帧发 LAUNCH（不发 HELLO），等 LAUNCHED（20 秒），
   启动器回完就断开。帧是通道里那一套（`类型(1) 长度(4) 内容`；和控制连接上的 `0x09` BYE 不是一层）：
-  - LAUNCH `0x09`（手机 → 启动器）：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号}`（`l`、`a` 可以没有），最长 4096 字节；列 20～500、行 5～300；
-    开场白最多 500 个字、没有控制字符、不能全是空白，模板的 `l` 是 false 时不能带；`a` 是说明里 `accounts` 的 `i`（16 个小写十六进制字符）。
+  - LAUNCH `0x09`（手机 → 启动器）：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号,"g":风控一次性授权}`（`l`、`a`、`g` 可以没有），最长 4096 字节；列 20～500、行 5～300；
+    开场白最多 500 个字、没有控制字符、不能全是空白，模板的 `l` 是 false 时不能带；`a` 是说明里 `accounts` 的 `i`（16 个小写十六进制字符）；`g` 是命中 `risk_confirm` 后用户选定的那一项 `grant`（`risk_conflict` 开头、1～160 个可见 ASCII 字符）。
     没有 `a` 时能挑的只有一个就用它
-  - LAUNCHED `0x18`（启动器 → 手机）：`{"v":1,"ok":true,"sid":新会话的编号}`，或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。`code`：`denied`（这台手机、电脑现在不能远程启动）、
+  - LAUNCHED `0x18`（启动器 → 手机）：`{"v":1,"ok":true,"sid":新会话的编号}`，或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`（`code` 是 `risk_confirm` 时另带 `"risk":{"scope":…,"default":"no","title":…,"text":…,"how":…,"choices":[{"grant":…,"label":…}…]}`，供手机弹出确认选项、选好后带 `g` 重发 LAUNCH；命中烧毁出口或封号墓碑硬阻断时 `code` 是 `risk_blocked`，不给放行选项）。`code`：`denied`（这台手机、电脑现在不能远程启动）、
     `no_template`、`changed`（这两个：刷新再选）、`no_account`（说的账号没有了；没说的话是一个能挑的都没有）、`need_account`（没说用哪个账号，能挑的不止一个：手机太旧）、
     `no_dir`、`bad_args`、`other_hub`（挑的账号的会话现在走别的 Team 的服务器）、`account_busy`（挑的官方账号在那台机器上开着的会话满了 10 个）、
     `busy`（那台机器上走这台服务器的会话满了：3.7.10 起的服务器 100 个，以前的 7 个）、
@@ -420,7 +424,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `swarm_board`（新加的，只读：多账号协作的看板，`cca swarm board`，docs/dev/swarm.md「共享看板和判别器」；`w`：协作的编号（会话说明里领队的 `swarm.id`），`f`：只要这个编号以后的（可以没有），
     `e`：只要这一条的全文（可以没有）；领队的账号要是这个配对看得到的，不然 `no_swarm`；启动器自己答、不起 cca）、`swarm_route`（新加的：判别器的偏好表，`cca swarm route --show|--set|--reset`；
     什么都不带是看，`c`：一类（`code`、`review`、`text`、`research`、`vision`、`reason`）加 `ms`：这一类先后列的 `工具:模型`（0～8 个，空的是不排先后）是改，`r`：`true` 是回到 cca 默认的；
-    启动器自己答，回改完的那一份）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
+    启动器自己答，回改完的那一份）、`risk_set`（账号风控启动前拦截策略，`cca risk set`：`i` 是 `"intercept"` 加 `on`：`true|false`，或 `i` 是 `"cooldown"` / `"travel"` / `"quarantine"` 加 `x`：非负整数，或 `i` 是 `"default"` 全部恢复默认）、`risk_unmute`（恢复同仓库短时切号提醒，`cca [codex|agy] risk unmute`：`k` 工具、`n` 仓库摘要或 `"all"` 都可以没有，没有 `k` 时清全部三种工具的）、`risk_ban`（`a`：把官方账号标定为已封禁并立下 30 天防连坐墓碑，`cca [codex|agy] risk banned`）、`risk_unban`（解除封号墓碑或消除疑似标记，`cca [codex|agy] risk unban`：带 `a` 按账号解除，或带 `k` 工具加 `n` 4～32 位小写十六进制墓碑编号撤销已删死号的墓碑）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
   - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完，`relay_speed`、`relay_test`、`browser_backup_all`、`browser_sync_now` 是 75 秒：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、

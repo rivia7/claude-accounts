@@ -5,6 +5,8 @@ package com.cca.remote.model
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
+import com.cca.remote.kit.LaunchRiskPrompt
+import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 
@@ -37,6 +39,15 @@ data class ReorderTarget(val peer: Peer, val tool: String)
 
 /** 「机型和系统」那一页开着的：给哪台电脑上哪个账号（编号：AccountStatus.id）的浏览器选（BrowserPickScreen） */
 data class BrowserPickTarget(val peer: Peer, val account: String)
+
+/** 远程启动命中启动前风控拦截（LAUNCHED 的 risk_confirm）：在手机上弹出风险说明与放行方式，确认后带 grant 重新请求启动 */
+data class LaunchRiskAsk(
+    val peer: Peer,
+    val template: LaunchTemplate,
+    val account: LaunchAccount?,
+    val line: String?,
+    val prompt: LaunchRiskPrompt,
+)
 
 /** 能挑的账号是不是「账号」页里的这一个：编号是同一个（都按这个配对算），对不上的再照账号摘要找（iPhone 的 LaunchSheet.same） */
 fun sameAccount(a: LaunchAccount, s: AccountStatus): Boolean = a.id == s.id || (a.aid.isNotEmpty() && a.aid == s.aid)

@@ -120,6 +120,8 @@ struct Unit {
     app: Option<[Num; 2]>,
     /// 上次使用。新造的是整数 0（Py:543），之后是会话里最晚的那个时间
     used: Option<Num>,
+    /// 实时在线风控加密信标（没有时不写进 JSON，与原格式逐字节一致）
+    beacon: Option<Blob>,
 }
 
 /// 一个邀请：team.invites[令牌的 SHA-256]（Py:767）
@@ -448,7 +450,11 @@ impl Unit {
             Some(a) => Some(pair_of(&a)?),
             None => None,
         };
-        Some(Unit { cli, app, used: e.get("used").as_ref().and_then(Num::of) })
+        let beacon = match e.get("beacon").filter(V::truthy) {
+            Some(b) => Some(blob_of(&b)?),
+            None => None,
+        };
+        Some(Unit { cli, app, used: e.get("used").as_ref().and_then(Num::of), beacon })
     }
 
     fn v(&self) -> V {
@@ -458,6 +464,9 @@ impl Unit {
         };
         if let Some(u) = self.used {
             d.set("used", u.v());
+        }
+        if let Some(b) = &self.beacon {
+            d.set("beacon", b.to_v());
         }
         V::Dict(d)
     }

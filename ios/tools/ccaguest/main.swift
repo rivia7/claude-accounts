@@ -109,7 +109,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "tz": a.exitTz ?? NSNull(), "tz_diff": a.exitDiff.map { ["t": $0.text, "muted": $0.muted] as [String: Any] } ?? NSNull(),
                 "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
                 "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fp_why": a.fingerprintWhy ?? NSNull(),
-                "fpb": busyJSON(a.fingerprintBusy), "browser": browserJSON(a.browser)]
+                "fpb": busyJSON(a.fingerprintBusy), "browser": browserJSON(a.browser), "risk": accountRiskJSON(a.risk)]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
         l.map { x -> [Any] in
@@ -145,7 +145,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "reviewers": reviewersJSON(s.reviewers),
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
-            "relay": s.relays.map(relayJSON), "swarm": s.swarm]
+            "relay": s.relays.map(relayJSON), "swarm": s.swarm,
+            "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk)]
 }
 
 /// 那台电脑的并行评审请哪个账号：解开、清理以后的样子（[状态, 工具, 账号的编号]；旧版的宿主不给是 null）
@@ -235,6 +236,47 @@ func macsJSON(_ m: HostMacs?) -> Any {
 /// 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null）
 func thresholdJSON(_ t: HostFpThreshold?) -> Any {
     t.map { ["default": $0.defaultValue, "choices": $0.choices, "tools": $0.tools] as [String: Any] } ?? NSNull()
+}
+
+func accountRiskJSON(_ r: AccountRisk?) -> Any {
+    guard let r else { return NSNull() }
+    return [
+        "score": r.score, "level": r.level.rawValue, "banned": r.banned, "hard": r.hardConflict,
+        "cluster": r.highCluster, "max_link": r.maxLinkPct, "glance": r.glance,
+        "suspect": r.suspect.map { ["code": $0.code, "detail": $0.detail, "at": $0.atEpoch ?? NSNull()] as [String: Any] } ?? NSNull(),
+        "factors": r.factors.map { ["code": $0.code, "cat": $0.category, "pts": $0.points, "hard": $0.hard, "title": $0.title, "advice": $0.advice] as [String: Any] },
+        "linked": r.linked.map { ["name": $0.name, "pct": $0.pct, "high": $0.high, "summary": $0.summary] as [String: Any] },
+    ] as [String: Any]
+}
+
+func riskSettingsJSON(_ r: HostRiskSettings?) -> Any {
+    guard let r else { return NSNull() }
+    var out: [String: Any] = ["intercept": [r.intercept.value, r.intercept.defaultValue] as [Any]]
+    for (k, item) in r.items {
+        out[k] = [item.value, item.defaultValue, item.max, item.choices] as [Any]
+    }
+    return out
+}
+
+func hostRiskJSON(_ r: HostRisk?) -> Any {
+    guard let r else { return NSNull() }
+    var tools: [String: Any] = [:]
+    for (t, rep) in r.tools {
+        tools[t] = [
+            "custom": rep.customItems,
+            "edges": rep.edges.map { e -> [String: Any] in
+                ["a": e.a, "b": e.b, "a_name": e.aName, "b_name": e.bName, "pct": e.pct, "high": e.high,
+                 "reasons": e.reasons.map { ["code": $0.code, "pct": $0.pct, "text": $0.text] as [String: Any] }]
+            },
+            "clusters": rep.clusters.map { ["ids": $0.ids, "names": $0.names] as [String: Any] },
+            "tombstones": rep.tombstones.map { tb -> [String: Any] in
+                ["id": tb.id, "hint": tb.hint, "by": tb.by, "exits": tb.exitsCount, "repos": tb.reposCount,
+                 "banned": tb.bannedEpoch ?? NSNull(), "expires": tb.expiresEpoch ?? NSNull()]
+            },
+            "muted": rep.mutedRepos.map { ["repo": $0.repo, "label": $0.label, "at": $0.atEpoch ?? NSNull()] as [String: Any] },
+        ] as [String: Any]
+    }
+    return ["tools": tools] as [String: Any]
 }
 
 /// 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null）
@@ -521,6 +563,7 @@ case "launch":
     let (cols, rows) = sizeArg(args)
     let line = args.firstIndex(of: "--line").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     let account = args.firstIndex(of: "--account").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    let grant = args.firstIndex(of: "--grant").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     Task {
         guard let l = await client.list().first(where: { $0.peer.pid == peer.pid })?.launcher else {
             print("fail no_launcher")
@@ -530,10 +573,14 @@ case "launch":
             print("fail no_template")
             finish(1)
         }
-        switch await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account) {
+        switch await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account, grant: grant) {
         case .launched(let sid):
             print("launched \(sid)")
             finish(0)
+        case .riskConfirm(let p):
+            let cs = p.choices.map { "\($0.grant)=\($0.label)" }.joined(separator: ",")
+            print("risk_confirm \(p.scope)\t\(p.title)\t\(p.text)\t\(p.how)\t\(cs)")
+            finish(2)
         case .refused(let code, let text):
             print("refused \(code) \(text)")
             finish(1)
@@ -608,6 +655,24 @@ case "manage":
     case "relay_speed": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relaySpeed(place: $0, relay: rest[1]) } : nil
     case "relay_ip": op = rest.count >= 2 ? HostRelay.Place(rawValue: rest[0]).map { .relayIPs(place: $0, relay: rest[1], ips: Array(rest[2...])) } : nil
     case "relay_test": op = rest.first.flatMap { HostRelay.Place(rawValue: $0) }.map { .relayTest(place: $0) }
+    case "risk_set":
+        if rest.first == "default" {
+            op = .riskDefault
+        } else if rest.count >= 2, rest[0] == "intercept", ["on", "off"].contains(rest[1]) {
+            op = .riskIntercept(on: rest[1] == "on")
+        } else if rest.count >= 2, let n = Int(rest[1]) {
+            op = .riskKnob(key: rest[0], value: n)
+        }
+    case "risk_unmute":
+        op = .riskUnmute(tool: opt("--tool"), repo: opt("--repo"))
+    case "risk_ban":
+        op = rest.first.map { .riskBan(account: $0) }
+    case "risk_unban":
+        if let t = opt("--tool"), let tb = opt("--tomb") {
+            op = .riskUnbanTomb(tool: t, tomb: tb)
+        } else {
+            op = rest.first.map { .riskUnbanAccount(account: $0) }
+        }
     default: op = nil
     }
     guard let op else {

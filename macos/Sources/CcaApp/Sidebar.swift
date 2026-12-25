@@ -34,6 +34,10 @@ struct Sidebar: View {
                     BrowsersSidebarRow()
                         .tag(SidebarItem.browsers)
                 }
+                if model.riskAvailable {
+                    RiskSidebarRow()
+                        .tag(SidebarItem.risk)
+                }
                 ClientUpdatesRow()
                     .tag(SidebarItem.clientUpdates)
             }

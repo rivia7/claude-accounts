@@ -144,6 +144,10 @@ enum Snapshot {
             Scene(name: "browsers") { m in
                 m.selection = .browsers
             },
+            Scene(name: "risk") { m in
+                guard m.riskAvailable else { return }
+                m.selection = .risk
+            },
             Scene(name: "client-updates") { m in
                 m.selection = .clientUpdates
             },

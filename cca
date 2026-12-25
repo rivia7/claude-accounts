@@ -2820,7 +2820,7 @@ cmd_add_api() {
 	py link "$key" && py sync "$key" || die "初始化账号目录失败"
 	okay "已添加第三方 API 账号 ${ACC_NAME}（${ACC_BASE_URL}，出口 ${ACC_NODE}），key 存在${KEYSTORE}里"
 	info "用 ${CMD} @${ACC_NAME} 启动；改地址、模型${env_hint}用 ${CMD} edit，换 key 用 ${CMD} key ${ACC_NAME}"
-	if [ "$TOOL" = codex ]; then tool_alias_ensure codex "$ACC_NAME"; fi
+	if [ "$TOOL" = codex ] && [ -z "$RISK_REWRITTEN" ]; then tool_alias_ensure codex "$ACC_NAME"; fi
 	gui_done added "已添加第三方 API 账号 ${ACC_NAME}（${ACC_BASE_URL}，出口 ${ACC_NODE}）" "$key"
 }
 
@@ -3166,7 +3166,7 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	local v
 	# 继承来的接口地址、凭证、模型一律不带进去：例如 shell 里 export 过 ANTHROPIC_BASE_URL，官方账号的登录 token
 	# 就会被发到那个地址。第三方 API 账号自己的地址和模型经 --settings（Codex 经 -c）传，key 经回调 cca 现取
-	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_DIALOG -u CCA_SESSION_LIMIT)   # 图形界面和测试给 cca 的变量不带给工具
+	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_DIALOG -u CCA_SESSION_LIMIT -u CCA_RISK)   # 图形界面和测试给 cca 的变量不带给工具
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
 	UNSETS+=(-u CCA_REVIEWER -u CCA_REVIEW_SOCK -u CCA_REVIEW_JOB -u CCA_IOS_HELPER)   # 并行评审的（review_prepare）：别的会话留下的不带，自己的那一份它再加上；在 iPhone 上接着做登录的也不带
@@ -3483,6 +3483,7 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	eval "$(py env "$key")"
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
+	risk_preflight login || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
 	if [ -n "$use_ios" ]; then
 		ios_login_page_run "$url" "$ios_dev"
@@ -3562,6 +3563,7 @@ cmd_login() {   # cca [codex|agy] login <账号> [--ios [设备] | --local]：�
 	need_bin
 	sync_if_changed
 	preflight || exit 1
+	risk_preflight login || exit 1
 	prepare_account "$key" || die "初始化账号目录失败"
 	local LOGIN_KEPT=""   # iOS 设备上重新登录：现在的登录先留着，找到、准备好手机才退出（login_drop_kept）。找不到手机时账号还登录着
 	if [ -n "$(auth_email)" ]; then
@@ -4347,6 +4349,7 @@ mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] 
 	ensure_browser "登录链接要在账号专属的浏览器里打开" || return 1
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
+	risk_preflight web || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
 	exit_match browser || exit $?
 	CCA_PROXY="$ACC_PROXY" CCA_EXIT_TZ="${EXIT_TZ:-}" CCA_EXIT_MATCH="${EXIT_MATCH_OK:-}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" \
@@ -4841,10 +4844,14 @@ prepare_account() {   # 合并账号内原子保存的共享配置后，再校�
 	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
 }
 
+RISK_VIEW_TMP=""
+risk_view_cleanup() { [ -z "${RISK_VIEW_TMP:-}" ] || rm -f "$RISK_VIEW_TMP"; RISK_VIEW_TMP=""; }
+
 preflight() {   # preflight [app]：账号的出口必须可用且干净，否则不启动（避免走错出口）。顺带测 DNS / WebRTC 泄露（只提示，不拦）：
 	             # DNS 泄露影响这个账号的一切；WebRTC 泄露在网页和 App 里，打开 App 时（app）、要在浏览器里登录时才另外说明
-	local bad rc out=""
+	local bad rc out="" rv_pid=""
 	COFFEE_LINE="" COFFEE_NOTE="" COFFEE_RISK="" EXIT_TZ=""
+	risk_view_cleanup
 	if [ -n "$ACC_PORT" ]; then pick_route || return 1; else ROUTE=direct; fi   # 直连的第三方 API 账号不经端口
 	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
 	[ -n "${CCA_SKIP_CHECK:-}" ] && { exit_tz_pick "${1:-}"; return 0; }
@@ -4855,8 +4862,13 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 		warn "已停止启动：确认地址没写错、服务商没出问题（确定没问题可以加 CCA_SKIP_CHECK=1 跳过检测）$(exit_log_where)"
 		return 1
 	fi
+	if [ "${CCA_RISK:-}" != off ]; then
+		RISK_VIEW_TMP=$(mktemp "${TMPDIR:-/tmp}/cca-rv.XXXXXX" 2>/dev/null) || RISK_VIEW_TMP=""
+		if [ -n "$RISK_VIEW_TMP" ]; then py risk-view-fetch "$ACC_KEY" "$RISK_VIEW_TMP" >/dev/null 2>&1 & rv_pid=$!; fi
+	fi
 	coffee_check
 	rc=$?
+	[ -z "$rv_pid" ] || wait "$rv_pid" 2>/dev/null
 	[ -z "$LEAK_DNS" ] || warn "$LEAK_DNS"
 	[ -z "$LEAK_WEBRTC" ] || [ "${1:-}" != app ] || warn "$LEAK_WEBRTC"
 	case $rc in
@@ -4865,8 +4877,9 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 		1)
 			warn "出口纯净度偏低：${COFFEE_LINE}"
 			consent low_purity "$COFFEE_IP" "出口纯净度偏低" "仍然用这个出口启动吗？" "${COFFEE_LINE}${COFFEE_NOTE:+（${COFFEE_NOTE}）}" n ||
-				{ gui_fail low_purity "出口纯净度偏低：${COFFEE_LINE}"; return 1; } ;;
+				{ risk_view_cleanup; gui_fail low_purity "出口纯净度偏低：${COFFEE_LINE}"; return 1; } ;;
 		*)
+			risk_view_cleanup
 			if [ $rc -eq 2 ]; then gui_fail region_restricted "${COFFEE_LINE}${COFFEE_NOTE:+：${COFFEE_NOTE}}"; else gui_fail no_exit_ip "${COFFEE_LINE}"; fi
 			warn "${COFFEE_LINE}"
 			[ -n "$COFFEE_NOTE" ] && warn "$COFFEE_NOTE"
@@ -4876,6 +4889,72 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 	esac
 	exit_tz_pick "${1:-}"
 	return 0
+}
+
+RISK_REWRITTEN="" RISK_ARGS=() RISK_OK="${CCA_RISK_OK:-}"
+risk_preflight() {   # risk_preflight cli|app|web|login|swarm [-- 用户参数…]：启动前高危风控分级拦截与跨号会话脱敏
+	local mode="$1" pick rc w
+	local RK_STATE="" RK_CODE="" RK_SCOPE="" RK_TITLE="" RK_TEXT="" RK_HOW="" RK_DEFAULT="" RK_REPO="" RK_REWRITTEN="" RK_NOTE=""
+	local -a RK_OPTS=() RK_WARNS=() RK_ARGS=()
+	RISK_REWRITTEN="" RISK_ARGS=()
+	shift
+	[ "${1:-}" != -- ] || shift
+	RISK_ARGS=("$@")
+	if [ "$ACC_KIND" = api ] || [ -n "${CCA_SKIP_CHECK:-}" ] || [ "${CCA_RISK:-}" = off ]; then
+		risk_view_cleanup
+		return 0
+	fi
+	eval "$(py risk-preflight "$mode" "$ACC_KEY" "${COFFEE_IP:-}" "${COFFEE_RISK:-}" "${RISK_VIEW_TMP:-}" "${CCA_GRANT:-}${RISK_OK:+,${RISK_OK}}" -- "$@")"
+	if [ -z "${RISK_WARNS_SAID:-}" ]; then
+		for w in ${RK_WARNS[@]+"${RK_WARNS[@]}"}; do warn "$w"; done
+	fi
+	case "$RK_STATE" in
+		ok|"")
+			risk_view_cleanup
+			RISK_REWRITTEN="$RK_REWRITTEN"
+			RISK_ARGS=(${RK_ARGS[@]+"${RK_ARGS[@]}"})
+			[ -z "$RK_NOTE" ] || info "$RK_NOTE"
+			return 0 ;;
+		hard_block)
+			risk_view_cleanup
+			fail_warn "$RK_CODE" "${RK_TITLE}：${RK_TEXT}${RK_HOW:+。${RK_HOW}}"
+			return 1 ;;
+		ask)
+			if [ -n "${CCA_SWARM_WORKER:-}" ] || [ -n "${CCA_REMOTE_HOSTED:-}" ]; then
+				risk_view_cleanup
+				return 0
+			fi
+			warn "${RK_TITLE}：${RK_TEXT}"
+			[ -z "$RK_HOW" ] || say "  ${RK_HOW}"
+			pick=$(consent_choose risk_conflict "$RK_SCOPE" "$RK_TITLE" "仍然启动吗？" "${RK_TEXT}${RK_HOW:+。${RK_HOW}}" "$RK_DEFAULT" "不启动" ${RK_OPTS[@]+"${RK_OPTS[@]}"}); rc=$?
+			case "$rc:$pick" in
+				0:mute)
+					[ -z "$RK_REPO" ] || py risk-mute "$RK_REPO" >/dev/null 2>&1
+					info "已在此仓库豁免同工具短时切号提醒（恢复提醒：${CMD} risk unmute）"
+					RISK_OK="${RISK_OK:+${RISK_OK},}risk_conflict.mute:${RK_SCOPE}" ;;
+				0:?*)
+					if [ "$pick" = "$RK_DEFAULT" ]; then
+						RISK_OK="${RISK_OK:+${RISK_OK},}risk_conflict:${RK_SCOPE}"
+					else
+						RISK_OK="${RISK_OK:+${RISK_OK},}risk_conflict.${pick}:${RK_SCOPE}"
+					fi ;;
+				2:*)
+					risk_view_cleanup
+					fail_warn "$RK_CODE" "没有启动：${RK_TITLE}，要先问过你（${RK_TEXT}）"
+					return 1 ;;
+				*)
+					risk_view_cleanup
+					gui_fail "$RK_CODE" "${RK_TITLE}：${RK_TEXT}"
+					info "没有启动"
+					[ -z "${CCA_DIALOG:-}" ] || return 10
+					return 1 ;;
+			esac
+			RISK_WARNS_SAID=1 risk_preflight "$mode" -- "$@"
+			return $? ;;
+		*)
+			risk_view_cleanup
+			return 0 ;;
+	esac
 }
 
 # 时区跟出口（docs/dev/isolation.md「时区跟出口」）：账号的 Chrome、桌面 App 经 open --env TZ=… 用出口所在地的时区，
@@ -5402,6 +5481,7 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	gui_step preflight
 	preflight app || exit 1
+	risk_preflight web || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
 	# 还没登录就先登录（同一个浏览器实例，登录一次两边都能用；Claude 的登录页预填邮箱）。图形界面里（浏览器还没准备好时是提问会话）不顺带登录：
 	# 登录在终端里做，这里和它平时直接打开一样
@@ -6268,7 +6348,7 @@ app_activate_existing() {   # 不接管或终止已有实例；不能验证时�
 		3) exit_tz_stale " ${APP_LABEL}" ;;
 		*) FAIL_CODE=app_profile_unsupported die "已有的 ${APP_LABEL} 没有匹配的启动记录，或账号的出口、资料目录、启动配置已变化；请保存工作并自行退出这个实例，再用 cca 打开" ;;
 	esac
-	if [ "$TOOL" = codex ]; then
+	if [ "$TOOL" = codex ] && [ -z "$RISK_REWRITTEN" ]; then
 		py codex-fallback-off || FAIL_CODE=settings_conflict die "已有的 ChatGPT App 无法确认已关闭系统代理回退；请保存工作并退出 App，再用 cca 打开"
 	fi
 	tool app_started "$1" || FAIL_CODE=app_profile_unsupported die "没能在后台核对已有的 ${APP_LABEL} 走的出口；请保存工作并自行退出这个实例，再用 cca 打开"
@@ -6323,6 +6403,7 @@ cmd_app() {   # 用账号专属的资料目录和出口打开桌面 App（Claude
 	launchers_sync
 	gui_step preflight
 	preflight app || exit 1   # App 里的网页也会用 WebRTC：泄露时另外说明
+	risk_preflight app || exit $?
 	gui_step prepare
 	prepare_account "$key" || die "初始化账号目录失败"
 	pid=$(tool app_pid "$dir"); rc=$?
@@ -8012,6 +8093,15 @@ cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号]] [--model 模型]
 	esac
 }
 
+cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | set [项 值 | default] | unmute [仓库编号 | all] [--all] | banned <账号> | unban <账号|墓碑编号>
+	local use="用法: ${CMD} risk [账号…] [--all] [--json] | ${CMD} risk set [intercept|cooldown|travel|quarantine 值 | default] | ${CMD} risk unmute [仓库编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|墓碑编号>"
+	case "${1:-}" in
+		-h|--help) say "$use"; return 0 ;;
+	esac
+	[ -f "$CFG" ] || die "还没安装：请在终端里运行 $SELF install"
+	py risk "$@"
+}
+
 cmd_session_limits() {   # cca session-limits [项 数 | 项 default | default]：官方账号的会话限制（单账号同时运行几个、两次至少隔几秒、新建的频率；
 	# config.json 的 session_limits，py session-limits：默认的不写，0 是不限）。以后启动的会话照新的算，开着的不受影响；Mac App 的设置、手机的远程管理也改它
 	local out rc use="用法: cca session-limits [项 数 | 项 default | default]（项：max gap acct burst global）"
@@ -8582,7 +8672,11 @@ run_account() {
 	fi
 	if ! bad=$(py launch-check "$@"); then settings_warn "$bad" -- "$@"; return 1; fi
 	session_precheck || return 1
-	preflight || exit 1
+	if ! preflight || ! risk_preflight "$([ -n "${SWARM_ID:-}" ] && echo swarm || echo cli)" -- "$@"; then
+		[ -z "${SWARM_ID:-}" ] || py swarm-end "$SWARM_ID" >/dev/null 2>&1
+		return 1
+	fi
+	if [ -n "$RISK_REWRITTEN" ]; then set -- ${RISK_ARGS[@]+"${RISK_ARGS[@]}"}; fi
 	prepare_account "$key" || die "初始化账号目录失败"
 	if ! bad=$(py launch-check "$@"); then settings_warn "$bad" -- "$@"; return 1; fi
 	[ "$ACC_KIND" = api ] || ensure_login || exit 1
@@ -8637,7 +8731,7 @@ run_account() {
 		fi
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
-	if [ "$TOOL" = claude ] && [ "$ACC_KIND" != api ]; then
+	if [ "$TOOL" = claude ] && [ "$ACC_KIND" != api ] && [ -z "$RISK_REWRITTEN" ]; then
 		local has_resume=""
 		for arg in "$@"; do
 			[ "$arg" != -- ] || break
@@ -8651,7 +8745,7 @@ run_account() {
 			fi
 		fi
 	fi
-	if [ "$TOOL" = codex ]; then
+	if [ "$TOOL" = codex ] && [ -z "$RISK_REWRITTEN" ]; then
 		local USER_ARGS=()
 		if ! codex_resume "$key" "$@"; then
 			[ -z "${SWARM_ID:-}" ] || py swarm-end "$SWARM_ID" >/dev/null 2>&1   # 领队没起来：刚开的协作也收掉
@@ -8665,6 +8759,7 @@ run_account() {
 	[ -z "${CCA_SWARM_WORKER:-}" ] || UNSETS+=(-u CCA_SWARM_WORKER)
 	[ -z "${CCA_SWARM_LEAD:-}" ] || UNSETS+=(-u CCA_SWARM_LEAD)
 	session_open "$hosted_sid" || return 1
+	[ "$ACC_KIND" = api ] || [ "${CCA_RISK:-}" = off ] || py risk-record start "$key" -- "$@" >/dev/null 2>&1 || :
 	review_prepare "$@"
 	# 评审的进程的 TMPDIR（副本旁边的 t，它跑的命令写得了）只给它自己：前面这一路（cca、辅助程序、探测）照用原来的，不在它写得了的地方放东西、运行程序
 	[ -z "$LAUNCH_TMPDIR" ] || SETS+=(TMPDIR="$LAUNCH_TMPDIR")
@@ -8685,6 +8780,7 @@ run_account() {
 	[ ! -t 2 ] || [ ! -f "$ACC_DIR/live/cli-$$.json" ] || e=$(py session-end-line "$key" "$$" 2>/dev/null)
 	session_close
 	trap - INT TERM HUP
+	[ "$ACC_KIND" = api ] || [ "${CCA_RISK:-}" = off ] || py risk-record end "$key" -- "$@"
 	[ -z "$e" ] || say "  ${C_D}本次${C_0}  ${e}"
 	[ -z "$SWARM_SAID" ] || say "  ${C_D}协作${C_0}  ${SWARM_SAID}"
 	py link "$key" cost >/dev/null || warn "退出后链接共享目录失败"
@@ -9700,7 +9796,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -12977,7 +13073,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token*' --exclude 'jetski-standalone-oauth-token*' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
-		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' --exclude 'review/????????.agy' --exclude 'ios/????????.agy' . 2>/dev/null )
+		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' --exclude 'risk/salt' --exclude 'risk/local.json' --exclude 'risk/sync.json' --exclude 'risk/team.*.remote.json' --exclude 'review/????????.agy' --exclude 'ios/????????.agy' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -13079,6 +13175,13 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              会话最多几个（默认 10）、gap 同一账号两次启动至少隔几秒（默认 3）、acct 单账号 60 秒内最多启动几个
                              （默认 3）、burst / global 所有官方账号 10 秒 / 60 秒内最多启动几个（默认 4 / 12）；0 是不限，default
                              改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
+  cca [codex|agy] risk [账号…] [--all] [--json]
+                             官方账号风控与多账号关联检测：结合出口环境、活跃轨迹、降智/封禁反馈与 30 天封号防连坐墓碑评估单账号
+                             风险（0–100 分）和同工具多账号关联图谱（--all 一次看三种工具，--json 输出结构化报告）。
+                             set [intercept|cooldown|travel|quarantine 值 | default] 查看或调整启动前高危拦截策略；
+                             unmute [仓库编号 | all] [--all] 清除同仓短时切号豁免；
+                             banned <账号> 立下 30 天脱敏封号墓碑（烧毁出口强拦、死号仓库隔离、关联存活号防连坐加分，删号仍保留）；
+                             unban <账号|墓碑编号> 撤销封号墓碑或消除疑似封禁标记
   cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
                              并行评审：这种工具的会话（cca reviewer 是 Claude Code 的，cca codex reviewer 是 Codex 的，cca agy reviewer
                              是 Antigravity 的）每做完一轮，请另一种工具的账号在旁边看一遍：它在项目的一份副本里读代码、跑测试（动
@@ -13214,7 +13317,7 @@ ChatGPT 账号（OpenAI 的 Codex，命令是 codex；账号表 ~/.cca/codex.jso
                              用掉一次重置机会，把这个账号 5 小时和每周的用量清零（codex 里 /usage 的 Redeem reset）：
                              先经它自己的出口查还能重置几次、各在什么时候过期，问过你再用掉最早过期的那一次；
                              用量还不需要重置时不扣次数
-  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost | fingerprint
+  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost | fingerprint | risk
                              和上面同名的命令一样，作用于 ChatGPT 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页，
                              mail 是邮箱助手：OpenAI 发来的登录验证码复制到剪贴板）}
   cca codex settings         查共享的 ~/.codex/config.toml 里会盖掉每个账号自己设置的配置（接口地址、代理……）；
@@ -13234,7 +13337,7 @@ Gemini 账号（Google 的 Antigravity，命令是 agy；账号表 ~/.cca/agy.js
   aga [agy 参数]             等于 cca agy：aga @<账号>、aga add、aga ls 等都一样（cca install 时和 cca
                              一起建在 ~/.local/bin；添加 Gemini 账号时没有的话也会补上）
   cca agy add                新增 Gemini 账号（用 Google 账号登录，${aglogin}）
-  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost | fingerprint
+  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost | fingerprint | risk
                              和上面同名的命令一样，作用于 Gemini 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
                              福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
                              验证码复制到剪贴板）}；
@@ -13404,6 +13507,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
+                             risk（官方账号启动前风控拦截策略，像 {"intercept": true, "cooldown": 5}，同 cca risk set）、
                              reviewer、reviewer_codex、reviewer_agy、reviewer_knobs（并行评审：Claude Code、Codex、Antigravity 的会话各请
                              哪个账号、用什么模型，同 cca [codex|agy] reviewer）、
                              relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、
@@ -13421,7 +13525,7 @@ main() {
 	# 用 cxa、aga 调用：换成 cca codex …、cca agy …。参数里带着工具，自动更新后用新版本重新执行（exec "$SELF" "$@"）才不会变成 cca …
 	case "${0##*/}" in "$CODEX_ALIAS") set -- codex "$@" ;; "$AGY_ALIAS") set -- agy "$@" ;; esac
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
-	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_fp-sync|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_browser-sync|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT CCA_DIALOG; PROMPT_GUI="" ;; esac
+	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_fp-sync|_risk-sync|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_browser-sync|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT CCA_DIALOG; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
 	unset SWARM_ID SWARM_SEAL CCA_SWARM_LEAD   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务、看板的钩子，环境里带进来的不算
 	case "${1:-}" in
@@ -13462,6 +13566,7 @@ main() {
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
 		_fp-auto) CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-auto ;;   # 后台：自动检测模型（每天 6 点、18 点以后各一次，登录了同一个账号的设备共用；辅助程序的 fingerprint/limit.rs）
 		_fp-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-sync "$@" ;;   # 后台：模型检测的结果和别的设备对一遍（别的设备检测的拿过来，这台没传成的补传；辅助程序的 fingerprint/sync.rs）
+		_risk-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" risk-sync "$@" ;;   # 后台：风控轨迹与封号墓碑跨 Team 设备同步（辅助程序的 risk/sync.rs）
 		_remote-status) shift; gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" CCA_ANDROID_APP="$ANDROID_APP" exec "$HELPER" remote-status "$@" ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
 		_dock-tidy) shift; cmd_dock_tidy "$@" ;;   # 后台：cca 打开的 App 实例退出后整理程序坞（见 py 的程序坞一节；终端交接的脚本也调，PROTOCOL 6）
 		_dock-wait) shift; cmd_dock_wait "$@" ;;   # 后台小 App 里：等 cca 打开的实例退出，再整理程序坞
@@ -13472,15 +13577,20 @@ main() {
 		remote) shift; cmd_remote "$@" ;;   # 远程会话：开关、这台机器上可以接入的会话、接入（和工具无关；不经过自动更新、Team 的同步）
 		team) shift; cmd_team "$@" ;;   # Team（和工具无关；不经过自动更新、Team 的同步）
 		session-limits) shift; cmd_session_limits "$@" ;;   # 官方账号的会话限制（和工具无关；只改 config.json，不经过自动更新、Team 的同步）
+		risk) shift; cmd_risk "$@" ;;   # 官方账号风控与多账号关联检测（不经过自动更新、Team 的同步）
 		reviewer) shift; cmd_reviewer "$@" ;;   # 并行评审请哪个账号（只改 config.json，不经过自动更新、Team 的同步）
 		relay) shift; cmd_relay "$@" ;;   # 代理中转（和工具无关；不经过自动更新、Team 的同步）
 		update) shift; cmd_update "$@" ;;
 		restore|uninstall) cmd_restore "$@" ;;   # 同一条命令的两个名字
 		*)
-			# cca codex|agy cost …、reviewer …：和 cca cost、cca reviewer 一样，不经过自动更新、Team 的同步（App 定时运行 cost sync），也不建账号表
-			if { [ "${1:-}" = codex ] || [ "${1:-}" = agy ]; } && { [ "${2:-}" = cost ] || [ "${2:-}" = reviewer ]; }; then
+			# cca codex|agy cost …、reviewer …、risk …：和 cca cost、cca reviewer、cca risk 一样，不经过自动更新、Team 的同步，也不建账号表
+			if { [ "${1:-}" = codex ] || [ "${1:-}" = agy ]; } && { [ "${2:-}" = cost ] || [ "${2:-}" = reviewer ] || [ "${2:-}" = risk ]; }; then
 				use_tool "$1"
-				if [ "$2" = cost ]; then shift 2; cmd_cost "$@"; else shift 2; cmd_reviewer "$@"; fi
+				case "$2" in
+					cost) shift 2; cmd_cost "$@" ;;
+					reviewer) shift 2; cmd_reviewer "$@";;
+					risk) shift 2; cmd_risk "$@" ;;
+				esac
 				return
 			fi
 			if [ ! -f "$CFG" ]; then
@@ -13517,6 +13627,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		login-page) shift; cmd_login_page "$@" ;;
 		usage) shift; cmd_usage "$@" ;;
 		fingerprint) shift; cmd_fingerprint "$@" ;;
+		risk) shift; cmd_risk "$@" ;;
 		swarm) shift; cmd_swarm "$@" ;;
 		reset) shift; cmd_reset "$@" ;;
 		edit) cmd_edit ;;

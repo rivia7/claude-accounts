@@ -383,6 +383,8 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// 账号浏览器的资料（宿主的 browser，status.rs 的 browser_of，cca 4.0.27 起；ManageOp.browserBackup / browserRestore 照它请）：
     /// 那台电脑让这台手机远程管理、这个账号能备份（Mac 上的官方账号）时才给；不给是 nil（不显示这一节）
     public let browser: AccountBrowser?
+    /// 官方账号的风控评分、疑似封禁提示与关联账号摘要（宿主的 risk，status.rs 的 acct_risk_of；第三方 API 账号与旧版宿主为 nil）
+    public let risk: AccountRisk?
 
     /// 最多认几个会话的金额（status.rs 的 SS_MAX）
     static let sessionsMax = 20
@@ -434,6 +436,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         fingerprintWhy = Texts0.nonEmpty(clean(j["fp_why"], 16))
         fingerprintBusy = AccountFingerprintBusy(json: j["fpb"])
         browser = AccountBrowser(json: j["browser"])
+        risk = AccountRisk(json: j["risk"])
     }
 
     /// Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin）
@@ -1044,6 +1047,10 @@ public struct HostStatus: Sendable, Equatable {
     public let relays: [HostRelay]
     /// 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.swift）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放「判别器…」）
     public let swarm: Int
+    /// 那台电脑上启动前风控拦截的策略设置（宿主的 risk_settings，同 PROTOCOL 2.2 的 config.risk）；旧版宿主为 nil
+    public let riskSettings: HostRiskSettings?
+    /// 那台电脑按工具分域的多账号关联边、关联簇、30 天封号墓碑与豁免仓库（宿主的 risk，status.rs 的 host_risk_of）；旧版宿主为 nil
+    public let risk: HostRisk?
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
     public let problems: [HostProblem]
     /// 那台电脑封它的时间（那台电脑的钟）
@@ -1084,6 +1091,8 @@ public struct HostStatus: Sendable, Equatable {
         browserNowOne = jsonBool(j["browser_now_one"]) == true
         relays = HostRelay.list(json: j["relay"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
+        riskSettings = HostRiskSettings(json: j["risk_settings"])
+        risk = HostRisk(json: j["risk"])
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
         accounts = (j["accounts"] as? [Any] ?? []).prefix(Self.maxAccounts).compactMap { AccountStatus(json: $0) }.filter { seen.insert($0.id).inserted }

@@ -208,6 +208,14 @@ enum Op {
     /// 判别器的偏好表（`cca swarm route --show|--set|--reset`）：看（set、reset 都没有）、改一类的先后（类、`工具:模型` 们，空的是不排先后）、
     /// 回到 cca 默认的
     SwarmRoute { set: Option<(String, Vec<String>)>, reset: bool },
+    /// 账号风控策略设置（`cca risk set <项> <值>` 或 `cca risk set default`）
+    RiskSet { key: &'static str, val: Option<String> },
+    /// 清除同仓库切号接力豁免（`cca [工具] risk unmute [仓库|all] [--all]`）
+    RiskUnmute { tool: Option<String>, repo: Option<String> },
+    /// 确认立下 30 天封号墓碑（`cca [工具] risk banned <账号>`）
+    RiskBan { account: String },
+    /// 撤销封号墓碑或消除疑似封禁（`cca [工具] risk unban <账号或墓碑编号>`）
+    RiskUnban { account: Option<String>, tool: Option<String>, tomb: Option<String> },
 }
 
 impl Op {
@@ -407,6 +415,71 @@ impl Op {
                 }
                 Op::SwarmRoute { set, reset }
             }
+            "risk_set" => {
+                let raw_key = d.str("i")?;
+                match &*raw_key {
+                    "default" => Op::RiskSet { key: "default", val: None },
+                    "intercept" => {
+                        let v = if let Some(b) = val("on").and_then(|v| v.as_bool()) {
+                            if b {
+                                "on"
+                            } else {
+                                "off"
+                            }
+                        } else if val("m").as_ref().and_then(|v| v.as_str()) == Some("default") {
+                            "default"
+                        } else {
+                            return None;
+                        };
+                        Op::RiskSet { key: "intercept", val: Some(v.into()) }
+                    }
+                    other => {
+                        let k = crate::cmd::risk::settings::int_knob(other)?;
+                        let v = if val("m").as_ref().and_then(|v| v.as_str()) == Some("default") {
+                            "default".to_string()
+                        } else {
+                            let n = d.get("x")?.as_int().filter(|x| (0..=k.max).contains(x))?;
+                            n.to_string()
+                        };
+                        Op::RiskSet { key: k.key, val: Some(v) }
+                    }
+                }
+            }
+            "risk_unmute" => {
+                let repo = match val("n") {
+                    None => None,
+                    Some(v) => {
+                        let s = v.as_str()?;
+                        if s != "all" && !peers::lower_hex(s, 16) && !(4..=16).contains(&s.len()) {
+                            return None;
+                        }
+                        if !s.bytes().all(|b| b.is_ascii_hexdigit() || b.is_ascii_lowercase()) {
+                            return None;
+                        }
+                        Some(s.to_string())
+                    }
+                };
+                Op::RiskUnmute { tool: tool()?, repo }
+            }
+            "risk_ban" => Op::RiskBan { account: account()?? },
+            "risk_unban" => {
+                let acc = account()?;
+                let tl = tool()?;
+                let tb = match val("n") {
+                    None => None,
+                    Some(v) => {
+                        let s = v.as_str()?;
+                        if !(4..=32).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return None;
+                        }
+                        Some(s.to_ascii_lowercase())
+                    }
+                };
+                if acc.is_none() && (tl.is_none() || tb.is_none()) {
+                    return None;
+                }
+                Op::RiskUnban { account: acc, tool: tl, tomb: tb }
+            }
             _ => return None,
         })
     }
@@ -460,6 +533,10 @@ impl Op {
             Op::SwarmBoard { .. } => "看协作的看板",
             Op::SwarmRoute { set: None, reset: false } => "看判别器的偏好表",
             Op::SwarmRoute { .. } => "改判别器的偏好表",
+            Op::RiskSet { .. } => "改账号风控策略",
+            Op::RiskUnmute { .. } => "清除仓库切号豁免",
+            Op::RiskBan { .. } => "标记账号封禁墓碑",
+            Op::RiskUnban { .. } => "撤销账号封禁墓碑",
         }
     }
 
@@ -713,6 +790,44 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let tid = hub.team();
             let set = relay::sets().into_iter().find(|s| *s.tid == *tid).ok_or("relay_gone")?;
             (vec![relay_cmd(&set, *place, how)?], None)
+        }
+        Op::RiskSet { key, val } => match val {
+            Some(v) => (vec![cca("claude", &["risk", "set", key, v.as_str()])], None),
+            None => (vec![cca("claude", &["risk", "set", key])], None),
+        },
+        Op::RiskUnmute { tool, repo } => match tool {
+            Some(tl) => {
+                let mut args = vec!["risk", "unmute"];
+                if let Some(r) = repo {
+                    args.push(r.as_str());
+                }
+                (vec![cca(tl, &args)], None)
+            }
+            None => {
+                let mut args = vec!["risk", "unmute"];
+                if let Some(r) = repo {
+                    args.push(r.as_str());
+                }
+                args.push("--all");
+                (vec![cca("claude", &args)], None)
+            }
+        },
+        Op::RiskBan { account } => {
+            let x = one(account)?;
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            (vec![cca(x.tool.name, &["risk", "banned", &x.key])], None)
+        }
+        Op::RiskUnban { account, tool, tomb } => {
+            if let Some(a) = account {
+                let x = one(a)?;
+                (vec![cca(x.tool.name, &["risk", "unban", &x.key])], None)
+            } else if let (Some(tl), Some(tb)) = (tool, tomb) {
+                (vec![cca(tl, &["risk", "unban", tb])], None)
+            } else {
+                return Err("bad");
+            }
         }
         // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
         Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),

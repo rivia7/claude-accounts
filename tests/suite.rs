@@ -33,6 +33,7 @@ mod remote_host;
 mod remote_launch;
 mod remote_relay;
 mod review;
+mod risk;
 mod router_merge;
 mod shared_state;
 mod swarm;
@@ -75,6 +76,7 @@ fn main() {
             remote_launch::MODULE,
             swarm::MODULE,
             review::MODULE,
+            risk::MODULE,
             team_relay::MODULE,
             acme::MODULE,
             web_relay::MODULE,

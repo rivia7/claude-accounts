@@ -17,6 +17,7 @@
 use super::crypto;
 use super::far;
 use super::local;
+use super::ops;
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::arity;
@@ -1320,6 +1321,10 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
     if let Some(r) = snap.dict("config").and_then(|c| c.dict("session_limits")) {
         d.set("session_limits", V::Dict(r));
     }
+    // 账号风控的策略设置（risk/settings.rs；PROTOCOL 2.2 的 config.risk）：手机上远程管理能改
+    if let Some(r) = snap.dict("config").and_then(|c| c.dict("risk")) {
+        d.set("risk_settings", V::Dict(r));
+    }
     if let Some(u) = update {
         d.set("update", u);
     }
@@ -1815,7 +1820,176 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
         }
         d.set("fpb", e);
     }
+    // 账号风控评分与因子明细（快照里的 risk）：脱敏去掉邮箱、IP、端口后放给手机
+    if let Some(rk) = a.dict("risk").and_then(|r| acct_risk_of(&r)) {
+        d.set("risk", rk);
+    }
     d
+}
+
+const RISK_FACTORS_MAX: usize = 8;
+const RISK_LINKED_MAX: usize = 5;
+const RISK_EDGES_MAX: usize = 16;
+const RISK_TOMBS_MAX: usize = 16;
+
+fn acct_risk_of(r: &Dict) -> Option<Dict> {
+    let level = text(r, "level", 16);
+    if !matches!(level.as_str(), "low" | "medium" | "high") {
+        return None;
+    }
+    let score = number(r, "score").map_or(0, |n| n.clamp(0.0, 100.0) as i64);
+    let out = dict! { "score" => score, "level" => level };
+    if flag(r, "banned") {
+        out.set("banned", true);
+    }
+    if flag(r, "hard_conflict") {
+        out.set("hard", true);
+    }
+    if flag(r, "high_cluster") {
+        out.set("cluster", true);
+    }
+    let ml = number(r, "max_link_pct").map_or(0, |n| n.clamp(0.0, 100.0) as i64);
+    if ml > 0 {
+        out.set("max_link", ml);
+    }
+    let gl = ops::tidy(&text(r, "glance", 64), 48);
+    if !gl.is_empty() {
+        out.set("glance", gl);
+    }
+    if let Some(sp) = r.dict("suspect") {
+        let sd = dict! {
+            "code" => text(&sp, "code", 32),
+            "detail" => ops::tidy(&text(&sp, "detail", 160), 120),
+        };
+        if let V::Int(t) = epoch(&sp, "at_epoch") {
+            sd.set("at", t);
+        }
+        out.set("suspect", sd);
+    }
+    let fs = List::new();
+    for f in r.list("factors").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(RISK_FACTORS_MAX) {
+        let fd = dict! {
+            "code" => text(&f, "code", 32),
+            "cat" => text(&f, "category", 16),
+            "pts" => number(&f, "points").map_or(0, |n| n.clamp(0.0, 100.0) as i64),
+            "title" => ops::tidy(&text(&f, "title", 180), 140),
+            "advice" => ops::tidy(&text(&f, "advice", 180), 140),
+        };
+        if flag(&f, "hard") {
+            fd.set("hard", true);
+        }
+        fs.push(fd);
+    }
+    if !fs.is_empty() {
+        out.set("factors", fs);
+    }
+    let lk = List::new();
+    for item in r.list("linked").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(RISK_LINKED_MAX) {
+        let ld = dict! {
+            "name" => ops::tidy(&text(&item, "name", 48), 32),
+            "pct" => number(&item, "pct").map_or(0, |n| n.clamp(0.0, 100.0) as i64),
+            "summary" => ops::tidy(&text(&item, "summary", 160), 120),
+        };
+        if flag(&item, "high") {
+            ld.set("high", true);
+        }
+        lk.push(ld);
+    }
+    if !lk.is_empty() {
+        out.set("linked", lk);
+    }
+    Some(out)
+}
+
+fn host_risk_of(p: &[u8], accts: &[&Acct], r: &Dict) -> Option<Dict> {
+    let tools_in = r.dict("tools")?;
+    let tools_out = Dict::new();
+    for tool_name in ["claude", "codex", "agy"] {
+        let Some(td) = tools_in.dict(tool_name) else { continue };
+        let find_vis = |key: &str| accts.iter().find(|a| *a.tool == *tool_name && a.key == key);
+        let edges = List::new();
+        for ev in td.list("edges").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(RISK_EDGES_MAX) {
+            let (ak, bk) = (text(&ev, "a", 128), text(&ev, "b", 128));
+            let (Some(aa), Some(ba)) = (find_vis(&ak), find_vis(&bk)) else { continue };
+            let rs = List::new();
+            for rv in ev.list("reasons").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(5) {
+                rs.push(dict! {
+                    "code" => text(&rv, "code", 32),
+                    "pct" => number(&rv, "pct").map_or(0, |n| n.clamp(0.0, 100.0) as i64),
+                    "text" => ops::tidy(&text(&rv, "text", 160), 120),
+                });
+            }
+            let ed = dict! {
+                "a" => aa.tag(p),
+                "b" => ba.tag(p),
+                "a_name" => aa.name.as_str(),
+                "b_name" => ba.name.as_str(),
+                "pct" => number(&ev, "pct").map_or(0, |n| n.clamp(0.0, 100.0) as i64),
+                "reasons" => rs,
+            };
+            if flag(&ev, "high") {
+                ed.set("high", true);
+            }
+            edges.push(ed);
+        }
+        let clusters = List::new();
+        for cv in td.list("clusters").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(8) {
+            let mut ids = Vec::new();
+            let mut names = Vec::new();
+            for kv in cv.list("keys").map(|l| l.items()).unwrap_or_default() {
+                if let Some(k) = kv.as_str() {
+                    if let Some(a) = find_vis(k) {
+                        ids.push(V::from(a.tag(p)));
+                        names.push(V::from(a.name.as_str()));
+                    }
+                }
+            }
+            if ids.len() >= 2 {
+                clusters.push(dict! { "ids" => List::from_vec(ids), "names" => List::from_vec(names) });
+            }
+        }
+        let tombs = List::new();
+        for tv in td.list("tombstones").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(RISK_TOMBS_MAX) {
+            let tbd = dict! {
+                "id" => text(&tv, "id", 32),
+                "hint" => ops::tidy(&text(&tv, "hint", 48), 32),
+                "by" => ops::tidy(&text(&tv, "by", 48), 32),
+                "exits" => number(&tv, "exits_count").map_or(0, |n| n.max(0.0) as i64),
+                "repos" => number(&tv, "repos_count").map_or(0, |n| n.max(0.0) as i64),
+            };
+            if let V::Int(t) = epoch(&tv, "banned_epoch") {
+                tbd.set("banned", t);
+            }
+            if let V::Int(t) = epoch(&tv, "expires_epoch") {
+                tbd.set("expires", t);
+            }
+            tombs.push(tbd);
+        }
+        let muted = List::new();
+        for mv in td.list("muted_repos").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(16) {
+            let md = dict! {
+                "repo" => text(&mv, "repo", 32),
+                "label" => ops::tidy(&text(&mv, "label", 64), 48),
+            };
+            if let V::Int(t) = epoch(&mv, "at_epoch") {
+                md.set("at", t);
+            }
+            muted.push(md);
+        }
+        if !edges.is_empty() || !clusters.is_empty() || !tombs.is_empty() || !muted.is_empty() {
+            tools_out.set(
+                tool_name,
+                dict! {
+                    "custom" => number(&td, "custom_items").map_or(0, |n| n.max(0.0) as i64),
+                    "edges" => edges,
+                    "clusters" => clusters,
+                    "tombstones" => tombs,
+                    "muted" => muted,
+                },
+            );
+        }
+    }
+    Some(dict! { "tools" => tools_out })
 }
 
 /// 一次模型检测最多几个系列（cca 查旗舰、次旗舰两个）
@@ -2181,6 +2355,8 @@ struct Ctx<'a> {
     by_usd: &'a [Sess],
     /// 评审过的会话（reviews_of）；和折合金额开没开无关
     reviews: &'a [Rev],
+    /// 账号风控与多账号关联图（快照顶层的 risk）
+    risk: Option<&'a Dict>,
 }
 
 /// 并行评审请哪个账号（快照的 config.reviewer，review.rs 的 doc）给手机的那一份：关着是 `{"on": false}`；开着是 `{"on": true, "tool": 工具, "id": 账号的编号,
@@ -2328,6 +2504,11 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if let Some(h) = cx.host {
         d.update(h);
+    }
+    if fit.cost != CostFit::Off {
+        if let Some(rk) = cx.risk.and_then(|r| host_risk_of(p, accts, r)) {
+            d.set("risk", rk);
+        }
     }
     if let Some(r) = cx.reviewer {
         d.set("reviewer", reviewer_of(p, accts, r));
@@ -2657,6 +2838,7 @@ fn publish(now: f64) -> R<()> {
         let host = snap.as_ref().map(|s| host_of(s, sw, &extra, update.as_deref(), android.as_deref()));
         let reviewer = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewer"));
         let reviewers = snap.as_ref().and_then(|s| s.dict("config")).and_then(|c| c.dict("reviewers"));
+        let risk = snap.as_ref().and_then(|s| s.dict("risk"));
         let macs = accts.iter().any(Acct::can_pick).then(crate::cmd::browser::config::catalog_doc);
         let mut hubs: Vec<HubKind> = Vec::new();
         for p in &phones {
@@ -2693,6 +2875,7 @@ fn publish(now: f64) -> R<()> {
                     sessions: &sessions,
                     by_usd: &by_usd,
                     reviews: &reviews,
+                    risk: risk.as_ref(),
                 };
                 let st = pids.dict(&peer.pid).unwrap_or_default();
                 publish_peer(&srv, peer, &secret, &mine, &cx, now, &st)?;
@@ -3338,6 +3521,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -3819,6 +4003,7 @@ mod tests {
             team: Some(&t),
             relay: None,
             host: None,
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -3867,6 +4052,7 @@ mod tests {
             team: Some(&t),
             relay: None,
             host: None,
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4285,6 +4471,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4453,6 +4640,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4532,6 +4720,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4621,6 +4810,7 @@ mod tests {
             team: None,
             relay: None,
             host: None,
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,
@@ -4861,6 +5051,7 @@ mod tests {
             team: None,
             relay: None,
             host: Some(&h),
+            risk: None,
             reviewer: None,
             reviewers: None,
             macs: None,

@@ -186,6 +186,31 @@ struct SettingsView: View {
                     Text("会话限制")
                 }
             }
+            if let rk = model.riskSettings {
+                Section {
+                    Toggle("启动前拦截高危冲突", isOn: Binding(get: { model.riskInterceptOn }, set: { model.setRiskIntercept($0) }))
+                        .neutralSwitch()
+                        .disabled(model.riskInterceptPending != nil || model.riskBusy)
+                    ForEach(rk.knobKeys, id: \.rawValue) { k in
+                        if let item = rk.knobs[k] {
+                            let cur = model.riskKnobValue(k) ?? item.value
+                            Picker(Texts.riskKnobLabel(k), selection: Binding(get: { model.riskKnobValue(k) ?? item.value },
+                                                                              set: { model.setRiskKnob(k, to: $0) })) {
+                                ForEach(item.options(current: cur), id: \.self) { n in
+                                    Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
+                                }
+                            }
+                            .disabled(model.riskKnobPending[k] != nil || model.riskBusy)
+                        }
+                    }
+                    Text(Texts.riskSettingsCaption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text(Texts.riskTitle)
+                }
+            }
             ReviewerSection()
             Section {
                 Toggle("额度用完、恢复时通知", isOn: Binding(get: { UsageNotifier.shared.enabled }, set: { UsageNotifier.shared.enabled = $0 }))

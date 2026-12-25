@@ -89,6 +89,8 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有 `cca update private [--token]`、`cca update public [--forget]`（换成私有版、换回公开版、重新输入令牌，PROTOCOL 2.1、5）；
     /// 旧版 cca 没有这个字段，App 不给这几个入口
     var editionSwitch: Int?
+    /// 有官方账号三维风控、多账号关联图谱与 30 天封号墓碑防连坐（PROTOCOL 2.1、2.2：`cca [codex|agy] risk`，state 的 `config.risk`、账号的 `risk` 和顶层 `risk`）
+    var risk: Int?
     var ccaVersion: String?
     var devMode: Bool
     /// 缺这个字段时当作已安装（不无故显示安装引导）。
@@ -121,6 +123,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case browserSyncNow = "browser_sync_now"
         case edition
         case editionSwitch = "edition_switch"
+        case risk
         case ccaVersion = "cca_version"
         case devMode = "dev_mode"
         case installed
@@ -162,6 +165,7 @@ struct HelloDoc: CcaDocument, Equatable {
         browserSyncNow = c.int(.browserSyncNow)
         edition = c.string(.edition)
         editionSwitch = c.int(.editionSwitch)
+        risk = c.int(.risk)
         ccaVersion = c.string(.ccaVersion)
         devMode = c.bool(.devMode) ?? false
         installed = c.bool(.installed) ?? true

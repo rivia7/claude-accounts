@@ -95,10 +95,18 @@ pub fn health_write(key: &str, source: &str, kind: &str, route: &str, node: &str
     for (k, v) in fields {
         h.set(*k, v);
     }
+    let h_dict = h.clone();
     let h = V::Dict(h);
     match save_json(&health_file(key), &h, Some(0o600), true) {
         Err(e) if !e.is_os() => return Err(e),
         _ => {}
+    }
+    if !super::risk::settings::RiskSettings::current().env_off {
+        if let Ok(table) = crate::core::model::table_load(t()) {
+            if table.has(key) {
+                let _ = super::risk::store::record_exit_from_health(t(), key, &table.at(key), &h_dict);
+            }
+        }
     }
     out!("{}", json::dumps(&h, json::LINE));
     Ok(())
@@ -798,6 +806,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             "fingerprint_threshold" => super::fingerprint::threshold::doc(&c),
             // 官方账号的会话限制：每一项现在的、默认的、能选的（session/limit.rs 的 KNOBS；cca session-limits）
             "session_limits" => super::session::limit::doc(&c),
+            // 账号风控与多账号关联策略：拦截开关、同仓切号冷却、跨国跳变窗口、死号仓库隔离期（risk/settings.rs；cca risk set）
+            "risk" => super::risk::settings::doc(&c),
             // 并行评审请哪个账号（review.rs；cca reviewer）：reviewer 是 Claude Code 的会话的（旧版的 App 只认它），reviewers 是三种工具各一份
             "reviewer" => super::review::doc(&c, crate::core::tool::claude()),
             "reviewers" => super::review::docs(&c),
@@ -928,6 +938,31 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     out.set("cost_total", total);
     out.set("cost_sessions", sessions);
     out.set("cost_sessions_by_usd", by_usd);
+    // 账号风控与同工具多账号关联图谱（PROTOCOL 2.2 的顶层 risk 与账号级 risk；CCA_RO=1 纯内存只读）
+    let (risk_summary, risk_per_acct) = super::risk::model::build_gui_risk(&c, &enabled_ids, now);
+    for tool_v in entries.items() {
+        if let Some(td) = tool_v.as_dict() {
+            let tid = td.str("id").map(|s| s.to_string()).unwrap_or_default();
+            if let Some(accs) = td.list("accounts") {
+                for av in accs.items() {
+                    if let Some(ad) = av.as_dict() {
+                        let k = ad.str("key").map(|s| s.to_string()).unwrap_or_default();
+                        let warn = risk_per_acct
+                            .get(&(tid.clone(), k.clone()))
+                            .is_some_and(|rd| rd.str("glance").is_some_and(|g| !g.is_empty()));
+                        let rv = risk_per_acct.get(&(tid.clone(), k)).cloned().map_or(V::None, V::Dict);
+                        ad.set("risk", rv);
+                        if warn {
+                            if let Some(ud) = ad.dict("usage") {
+                                ud.set("use_first", V::None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.set("risk", risk_summary);
     Ok(out)
 }
 

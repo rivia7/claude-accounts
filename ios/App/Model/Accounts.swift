@@ -65,6 +65,8 @@ struct AccountMood: Equatable {
     /// 和要的不一样）。没比出来的（账号用不了这个模型、额度用完了、没登录、判断不了、没检测成）是检测那一刻的事，只在账号页里说；
     /// 登录有问题（没登录、登错号、登录失效）时不放：那时只说登录的事
     let checked: [AccountFingerprint.Model]
+    /// 总览高信噪比风控短标签（仅高风险、疑似封禁、已封禁或高危关联簇非空；低/中风险与登录异常时为 nil，避免满屏狼来了）
+    let riskGlance: String?
 
     var nearLimit: Bool { flags.contains(.nearLimit) }
 
@@ -83,9 +85,11 @@ struct AccountMood: Equatable {
             outdatedPlan = nil
             useFirst = nil
             checked = []
+            riskGlance = nil
             return
         }
         checked = a.fingerprint?.models.filter(\.compared) ?? []
+        riskGlance = a.risk.flatMap { $0.needsWarning ? Texts.nonEmpty($0.glance) : nil }
         var trouble: AccountTrouble?
         var flags: [AccountFlag] = []
         // 端口池的实况（那台电脑的界面 App 查的）排在出口检测前面（Mac App 的 Diagnosis 一样）
@@ -108,6 +112,7 @@ struct AccountMood: Equatable {
         self.trouble = trouble
         self.flags = flags
         let blocked = trouble != nil || flags.contains { $0 == .nearLimit || $0 == .lowPurity || $0 == .leak }
+            || a.risk?.needsWarning == true
         let f = a.usage?.useFirst.flatMap { $0.isActive(now: now) ? $0 : nil }
         useFirst = !blocked && !a.fiveHourPressed(now: now) ? f : nil
     }

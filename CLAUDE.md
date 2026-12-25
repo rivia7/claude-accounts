@@ -2,7 +2,7 @@
 
 `cca` 按 GitHub Releases 分发，是单个签名文件：bash 3.2 主体 + 路由器端的 busybox ash（`router_sh`）和 ruby（`router_rb`），最后接着四种机器的辅助程序（`cca-core`，Rust，源码在 `cli/`；bash 里的 `py 子命令 …` 就是运行它，名字沿用内嵌 Python 时的，在 `cli/src` 里按名字找）。新功能的 bash 部分写进 `cca`，辅助程序的部分写进 `cli/src`。管三种工具的账号：Claude Code（`cca …`）、Codex（`cca codex …`）、Antigravity（`cca agy …`）。模型名和程序名是两回事：说账号、额度、套餐写模型名 Claude、ChatGPT、Gemini（`Tool.label`），说终端里的程序（会话、通知、状态栏、设置、安装和更新）写程序名 Claude Code、Codex、Antigravity（`Tool.product`），见 docs/dev/accounts.md「叫法」。
 
-这一份每次会话整份加载，只放每次都要守的、要一起改的和索引。别的分三层：`tests/`、`macos/`、`cli/`、`ios/` 下的 CLAUDE.md 和 `.claude/rules/*.md`（各块的成对修改，看开头的 `paths`）在经 Read 工具读到对应的文件时加载，在 shell 里 `cat`、`rg` 读的不算（那就自己先读）；`docs/dev/` 不自动加载（索引在「细节在哪」）：动到哪一块先读那一份，改了行为顺手改它，新功能写进最贴近的那一份，没有就新建、加进索引。几层都有大小上限（`tests/claude_md_size.sh`）：只跟某一块有关的写进那一层，别往这里加。
+这一份每次会话整份加载，只放每次都要守的、要一起改的和索引。别的分三层：`tests/`、`macos/`、`cli/`、`ios/` 的 CLAUDE.md 和 `.claude/rules/*.md`（看 `paths`）在 Read 对应文件时加载，`cat`/`rg` 不算（先读）；`docs/dev/` 索引在「细节在哪」，改行为顺手改它。各层有大小上限（`tests/claude_md_size.sh`），局部细节别往这加。
 
 ## 命令
 - `bash -n cca && bash -n install.sh` — 快速语法检查
@@ -90,6 +90,7 @@
   - `end-session.md` — 结束会话（本机、配对过的机器）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
+  - `risk.md` — 账号风控与封号防连坐：`cmd_risk`、`risk_preflight`、`_risk-sync`
   - `review*.md` — 并行评审、mod、三种工具互评：`cmd_reviewer`、`review_prepare`
   - `browser.md`、`browser-{plans,account,sync}.md`（套餐；机型、内核；同步）、`exit-match.md`（`exit_match`）— 账号浏览器：`browser_*`、`kernel_hook`、`team_{activate,upgrade,buy,pay,browser}*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
@@ -107,6 +108,7 @@
 - `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量
 - `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论
+- `risk.md` — 账号风控、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐
 - `presence.md` — 设备统计、共享记下的 API key
 - `team.md` — Team：命令、邀请、节点、服务器和部署、本机的状态、迁移、登录密码、阶段表
 - `ios-login.md` — 在 iPhone 上登录（Swipt）、实时画面

@@ -696,7 +696,7 @@ fn malformed_entries_are_dropped_at_load() {
     assert_eq!(st.beats.get(&fp(2)), Some(&Beat { seen: None, end: None }));
     let kept = st.units.get(&fp(1)).unwrap();
     assert_eq!(kept.keys().collect::<Vec<_>>(), [aid(3).as_str()]);
-    assert_eq!(kept.get(&aid(3)), Some(&Unit { cli: vec![[Num::Float(5.5), Num::Int(6)]], app: None, used: None }));
+    assert_eq!(kept.get(&aid(3)), Some(&Unit { cli: vec![[Num::Float(5.5), Num::Int(6)]], app: None, used: None, beacon: None }));
     assert!(!st.units.contains(&fp(2)));
     assert_eq!(st.keys.items.keys().collect::<Vec<_>>(), [aid(3).as_str()]);
     let e = st.keys.items.get(&aid(3)).unwrap();

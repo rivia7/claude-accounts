@@ -534,8 +534,9 @@ class RemoteClient(
         rows: Int,
         line: String? = null,
         account: String? = null,
+        grant: String? = null,
     ): LaunchResult {
-        val ask = LaunchAsk.frame(template.id, template.digest, cols, rows, line, account)
+        val ask = LaunchAsk.frame(template.id, template.digest, cols, rows, line, account, grant)
             ?: return LaunchResult.Failed(RemoteFailure("bad_ask"))
         return awaitLaunch { events ->
             link(peer, launcher, cols, rows, readOnly = false, queue = SerialQueue("cca.remote.launch"), events = events, first = ask)

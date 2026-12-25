@@ -106,6 +106,7 @@ pub(super) const KEEP_ENV: &[&str] = &[
     "TZ",
     "CCA_HEADLESS_LINGER",
     "CCA_HEADLESS_IDLE",
+    "CCA_RISK",
 ];
 
 fn file(name: &str) -> String {
@@ -605,59 +606,157 @@ fn kid_serve(j: &Join, hub: HubKind, busy: Busy) -> i32 {
         return 0;
     }
     let mut what = String::new();
-    let result = match Ask::parse(&raw) {
+    let outcome = match Ask::parse(&raw) {
         Some(ask) => {
             what = ask.id.clone();
-            launch(hub, j.a, &ask, busy.soon || busy.full, &mut what)
+            launch_checked(hub, j.a, &ask, busy.soon || busy.full, &mut what)
         }
-        None => Err("bad"),
+        None => LaunchOut::Code("bad"),
     };
-    let reply = match &result {
-        Ok(sid) => dict! { "v" => 1, "ok" => true, "sid" => sid.as_str() },
-        Err(code) => dict! { "v" => 1, "ok" => false, "code" => *code, "text" => fail_text(code) },
+    let (reply, log_res) = match &outcome {
+        LaunchOut::Sid(sid) => (dict! { "v" => 1, "ok" => true, "sid" => sid.as_str() }, Ok(sid.clone())),
+        LaunchOut::Code(code) => (dict! { "v" => 1, "ok" => false, "code" => *code, "text" => fail_text(code) }, Err(*code)),
+        LaunchOut::RiskBlock(msg) => {
+            (dict! { "v" => 1, "ok" => false, "code" => "risk_blocked", "text" => msg.as_str() }, Err("risk_blocked"))
+        }
+        LaunchOut::RiskAsk { scope, default_pick, title, text, how, choices } => {
+            let cs = crate::py::obj::List::new();
+            for (g, lbl) in choices {
+                cs.push(dict! { "grant" => g.as_str(), "label" => lbl.as_str() });
+            }
+            let summary = if how.is_empty() { format!("{title}：{text}") } else { format!("{title}：{text}。{how}") };
+            (
+                dict! {
+                    "v" => 1,
+                    "ok" => false,
+                    "code" => "risk_confirm",
+                    "text" => summary,
+                    "risk" => dict! {
+                        "scope" => scope.as_str(),
+                        "default" => *default_pick,
+                        "title" => title.as_str(),
+                        "text" => text.as_str(),
+                        "how" => how.as_str(),
+                        "choices" => cs,
+                    },
+                },
+                Err("risk_confirm"),
+            )
+        }
     };
-    log(&j.a.peer.name, &what, &result);
+    log(&j.a.peer.name, &what, &log_res);
     tun.send(&local::frame(local::LAUNCHED, json::dumps(&V::Dict(reply), json::Fmt::new().utf8().compact()).as_bytes()));
     tun.drain(2.0);
     tun.close();
-    if result.is_ok() {
+    if log_res.is_ok() {
         EXIT_LAUNCHED
     } else {
         0
     }
 }
 
-/// 照手机说的起会话：每一样都现读、现查（配对表、模板、账号表、文件夹、参数、这台服务器上的会话数）。返回新会话的编号，
-/// 不行是 LAUNCHED 的 code。a：接进来的那台手机（和它配对的密钥算账号的编号）；what：记进日志的模板名字
-fn launch(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mut String) -> Result<String, &'static str> {
-    // 启动器那里带来的各个 Team 的配置可能是旧的：账号也许刚改归别的 Team（会话走那台服务器）
+enum LaunchOut {
+    Sid(String),
+    Code(&'static str),
+    RiskBlock(String),
+    RiskAsk { scope: String, default_pick: &'static str, title: String, text: String, how: String, choices: Vec<(String, String)> },
+}
+
+/// 照手机说的起会话：每一样都现读、现查（配对表、模板、账号表、文件夹、参数、这台服务器上的会话数、启动前风控硬冲突）。
+fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mut String) -> LaunchOut {
     forget_grants();
     if !launch_peers(Some(hub)).iter().any(|p| p.pid == a.peer.pid) {
-        return Err("denied");
+        return LaunchOut::Code("denied");
     }
     if limited {
-        return Err("rate");
+        return LaunchOut::Code("rate");
     }
-    let Some(t) = template::load().into_iter().find(|t| t.id == ask.id) else { return Err("no_template") };
+    let Some(t) = template::load().into_iter().find(|t| t.id == ask.id) else {
+        return LaunchOut::Code("no_template");
+    };
     what.clone_from(&t.name);
     if t.digest() != ask.digest {
-        return Err("changed");
+        return LaunchOut::Code("changed");
     }
-    let pick = pick_account(&template::picks(t.tool()), hub, &a.secret, ask.account.as_deref())?;
+    let pick = match pick_account(&template::picks(t.tool()), hub, &a.secret, ask.account.as_deref()) {
+        Ok(p) => p,
+        Err(c) => return LaunchOut::Code(c),
+    };
     if !path::isdir(&t.dir) {
-        return Err("no_dir");
+        return LaunchOut::Code("no_dir");
     }
     if !template::args_problems(t.tool(), &t.args, &t.dir).is_ok_and(|p| p.is_empty()) {
-        return Err("bad_args");
+        return LaunchOut::Code("bad_args");
     }
     if ask.line.is_some() && !t.line_ok() {
-        return Err("bad");
+        return LaunchOut::Code("bad");
     }
     let here = local::sessions(false).iter().filter(|s| relay::session_hub(&s.meta.tool, &s.meta.key) == Some(hub)).count();
     if here >= sessions_max(hub) {
-        return Err("busy");
+        return LaunchOut::Code("busy");
     }
-    spawn_session(&t, &pick, ask)
+    // 启动前风控预检（官方账号）：命中高危硬冲突时先返回给手机/远端原生弹窗确认
+    let mut overridden_args: Option<Vec<String>> = None;
+    if !pick.api && !crate::cmd::risk::settings::RiskSettings::current().env_off {
+        let mut preview_args = t.knob_args(pick.api);
+        preview_args.extend(t.args.iter().cloned());
+        if let Some(l) = &ask.line {
+            preview_args.extend(t.line_args(l));
+        }
+        let table_val =
+            fs::load_quiet(&t.tool().table).and_then(|v| v.as_dict()).and_then(|d| d.get(&pick.key)).unwrap_or(V::from(""));
+        let online = crate::cmd::risk::sync::fetch_online_view(t.tool(), &pick.key, &table_val, 3);
+        let mode = if t.swarm.is_some() { "swarm" } else { "cli" };
+        let dec = crate::cmd::risk::preflight::evaluate_preflight(&crate::cmd::risk::preflight::PreflightInput {
+            tool: t.tool(),
+            mode,
+            key: &pick.key,
+            val: &table_val,
+            fresh_ip: None,
+            fresh_cc: None,
+            online_view: Some(&online),
+            cwd: &t.dir,
+            user_args: &preview_args,
+            grants: ask.grant.as_deref().unwrap_or(""),
+        });
+        match dec {
+            crate::cmd::risk::preflight::PreflightDecision::Allow { rewritten_args, mute_repo_to_save, .. } => {
+                if let Some(rh) = mute_repo_to_save {
+                    let _ = crate::cmd::risk::store::add_muted_repo(t.tool().name, &rh);
+                }
+                overridden_args = rewritten_args;
+            }
+            crate::cmd::risk::preflight::PreflightDecision::HardBlock { title, text, how, .. } => {
+                let msg = ops::tidy(&format!("{title}：{text}。{how}"), 240);
+                return LaunchOut::RiskBlock(msg);
+            }
+            crate::cmd::risk::preflight::PreflightDecision::Ask { scope, default_pick, title, text, how, choices, .. } => {
+                let cs: Vec<(String, String)> = choices
+                    .into_iter()
+                    .map(|c| {
+                        let g = if c.value == default_pick {
+                            format!("risk_conflict:{scope}")
+                        } else {
+                            format!("risk_conflict.{}:{scope}", c.value)
+                        };
+                        (g, ops::tidy(&c.label, 48))
+                    })
+                    .collect();
+                return LaunchOut::RiskAsk {
+                    scope,
+                    default_pick,
+                    title: ops::tidy(&title, 48),
+                    text: ops::tidy(&text, 200),
+                    how: ops::tidy(&how, 160),
+                    choices: cs,
+                };
+            }
+        }
+    }
+    match spawn_session(&t, &pick, ask, overridden_args) {
+        Ok(sid) => LaunchOut::Sid(sid),
+        Err(c) => LaunchOut::Code(c),
+    }
 }
 
 /// 用哪个账号起（picks：模板的工具的账号）：手机说了的（a：说明里那个账号的编号，按这个配对算的）要还在、会话还走这台服务器；
@@ -718,7 +817,7 @@ fn wait_ask(tun: &mut Tunnel, parent: libc::pid_t) -> Option<(u8, Vec<u8>)> {
     }
 }
 
-/// 手机要起的（LAUNCH 的内容：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号}`；l、a 可以不带）
+/// 手机要起的（LAUNCH 的内容：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号,"g":风控放行授权}`；l、a、g 可以不带）
 #[derive(Debug, PartialEq)]
 struct Ask {
     id: String,
@@ -727,6 +826,8 @@ struct Ask {
     line: Option<String>,
     /// 用哪个账号（说明里 accounts 的那个编号，16 个小写的十六进制字符）；旧版的 App、cca 不带
     account: Option<String>,
+    /// 用户在手机/远端弹窗确认后的风控一次性授权（`risk_conflict…`）
+    grant: Option<String>,
 }
 
 impl Ask {
@@ -758,23 +859,36 @@ impl Ask {
             None | Some(V::None) => None,
             Some(v) => Some(v.as_str().filter(|a| peers::lower_hex(a, 16))?.to_string()),
         };
-        Some(Ask { id, digest, size: Size { cols, rows }, line, account })
+        let grant = match d.get("g") {
+            None | Some(V::None) => None,
+            Some(v) => {
+                let s = v.as_str()?;
+                let valid =
+                    (1..=160).contains(&s.len()) && s.starts_with("risk_conflict") && s.bytes().all(|b| (0x21..=0x7e).contains(&b));
+                if !valid {
+                    return None;
+                }
+                Some(s.to_string())
+            }
+        };
+        Some(Ask { id, digest, size: Size { cols, rows }, line, account, grant })
     }
 }
 
-/// 照模板起一个无头的会话、等它的 socket 起来（spawn.rs 的 `spawn_headless`）。返回会话编号；不行是 LAUNCHED 的 code：`swarm`（带着协作，
-/// 圈给队员的账号除了手机挑的领队都不在了）、`spawn`（没起来）。带着协作的（template.rs 的 `TplSwarm`）起的是 `cca [工具] swarm @账号
-/// --allow … --max N --id 编号 -- 参数…`：编号先定好（宿主带 `--swarm 编号:lead`，列表里认得出领队），同意照模板给（`CCA_GRANT`：模板是主人
-/// 在这台机器上存的；swarm.rs 的 `template_lead`）
-fn spawn_session(t: &Template, pick: &Pick, ask: &Ask) -> Result<String, &'static str> {
+fn spawn_session(t: &Template, pick: &Pick, ask: &Ask, overridden_args: Option<Vec<String>>) -> Result<String, &'static str> {
     let (key, name) = (pick.key.as_str(), pick.name.as_str());
-    // 另外设的模型、思考强度、快速模式在模板的参数前面（Codex 的子命令、agy 的选项都要在前面；template.rs 的 knob_args）
-    let mut args = t.knob_args(pick.api);
-    args.extend(t.args.iter().cloned());
-    if let Some(l) = &ask.line {
-        args.extend(t.line_args(l));
-    }
+    let args = if let Some(ov) = overridden_args {
+        ov
+    } else {
+        let mut a = t.knob_args(pick.api);
+        a.extend(t.args.iter().cloned());
+        if let Some(l) = &ask.line {
+            a.extend(t.line_args(l));
+        }
+        a
+    };
     let (mut swarm, mut lead, mut extra) = (None, Vec::new(), Vec::new());
+    let mut grants: Vec<String> = Vec::new();
     if let Some(sw) = &t.swarm {
         let Ok(Some((allow, grant))) = crate::cmd::swarm::template_lead(t.tool(), key, &sw.allow, sw.max) else {
             return Err("swarm");
@@ -782,7 +896,13 @@ fn spawn_session(t: &Template, pick: &Pick, ask: &Ask) -> Result<String, &'stati
         let id = crate::cmd::swarm::new_id();
         lead = vec!["--allow".into(), allow, "--max".into(), sw.max.to_string(), "--id".into(), id.clone()];
         swarm = Some(local::SwarmTag { id, worker: false, name: String::new() });
-        extra.push(("CCA_GRANT".to_string(), grant));
+        grants.push(grant);
+    }
+    if let Some(rg) = &ask.grant {
+        grants.push(rg.clone());
+    }
+    if !grants.is_empty() {
+        extra.push(("CCA_GRANT".to_string(), grants.join(",")));
     }
     let sid = new_sid();
     if let Err((block, _)) = crate::cmd::session::limit::reserve_headless(t.tool(), key, &sid) {
@@ -828,6 +948,8 @@ fn fail_text(code: &str) -> &'static str {
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
         "swarm" => "模板圈给队员的账号在那台机器上都没有了，或者只剩你选的这一个：换一个账号当领队，或者在那台机器上改模板",
+        "risk_blocked" => "命中高危封号防连坐阻断，那台机器已阻止启动",
+        "risk_confirm" => "命中启动前高危风控提醒，需要确认后才能启动",
         _ => "请求看不懂：更新一下 App",
     }
 }

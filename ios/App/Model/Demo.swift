@@ -96,9 +96,12 @@ final class DemoBackend: Backend {
     }
 
     func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
-                line: String?) async -> LaunchResult {
+                line: String?, grant: String?) async -> LaunchResult {
         try? await Task.sleep(for: .milliseconds(900))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
+        if let aid = account?.id, tweaks.riskBanned.contains(aid) {
+            return .refused(code: "risk_blocked", text: "账号已被标记为封禁（处于 30 天防连坐保护期），请先解除封号墓碑后再启动")
+        }
         let sid = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
         // 带着「协作」的模板：起的会话是领队（还没有队员）
         let info = SessionInfo(machine: peer.name, tool: template.tool, name: account?.name ?? template.account, cwd: template.dir,
@@ -368,6 +371,28 @@ final class DemoBackend: Backend {
             let said = [on.isEmpty ? nil : "\(on.count) 个账号的浏览器和云端同步好了",
                         on.count == able.count ? nil : "\(able.count - on.count) 个在这台 Mac 上关了自动同步，没动"].compactMap { $0 }
             return .done(text: said.joined(separator: "；"))
+        case .riskIntercept(let on):
+            tweaks.riskIntercept[peer.pid] = on
+            return .done(text: on ? "已打开启动前高危风控拦截" : "已关闭启动前高危风控拦截（烧毁出口仍强制阻断）")
+        case .riskKnob(let k, let n):
+            tweaks.riskKnobs[peer.pid + "|" + k] = n
+            return .done(text: "已修改\(Texts.riskKnobLabel(k))")
+        case .riskDefault:
+            tweaks.riskIntercept[peer.pid] = nil
+            for k in HostRiskSettings.knobKeys { tweaks.riskKnobs[peer.pid + "|" + k] = nil }
+            return .done(text: "启动前风控拦截策略已全部恢复默认")
+        case .riskUnmute:
+            tweaks.riskUnmuted.insert(peer.pid)
+            return .done(text: "已恢复同仓库短时切号提醒")
+        case .riskBan(let a):
+            tweaks.riskBanned.insert(a)
+            return .done(text: "已立下 30 天封号防连坐墓碑，曾用出口与近期活跃仓库已进入防连坐保护")
+        case .riskUnbanAccount(let a):
+            tweaks.riskBanned.remove(a)
+            return .done(text: "已解除封号防连坐标记")
+        case .riskUnbanTomb(_, let tb):
+            tweaks.riskUnbannedTombs.insert(tb)
+            return .done(text: "已撤销封号墓碑 #\(String(tb.prefix(8)))")
         }
         return .done(text: "")
     }
@@ -708,6 +733,8 @@ enum DemoAccounts {
             doc["relay"] = tweaks.relayDoc(pid, now: now)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
+            doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
+            doc["risk"] = tweaks.hostRiskDoc(pid, accounts: listed, now: now)
         default:
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
@@ -1387,6 +1414,49 @@ struct DemoTweaks {
     var relayPrefer: Set<String> = []
     var relayIPs: [String: DemoRelayIPs] = [:]
     var relayWait: Set<String> = []
+    var riskIntercept: [String: Bool] = [:]
+    var riskKnobs: [String: Int] = [:]
+    var riskBanned: Set<String> = []
+    var riskUnbannedTombs: Set<String> = []
+    var riskUnmuted: Set<String> = []
+
+    func riskSettingsDoc(_ pid: String) -> [String: Any] {
+        let ic = riskIntercept[pid] ?? true
+        return [
+            "intercept": ["value": ic, "default": true],
+            "cooldown": ["value": riskKnobs[pid + "|cooldown"] ?? 5, "default": 5, "max": 1440, "choices": [0, 2, 5, 10, 15, 30, 60]],
+            "travel": ["value": riskKnobs[pid + "|travel"] ?? 60, "default": 60, "max": 1440, "choices": [0, 15, 30, 60, 120, 240]],
+            "quarantine": ["value": riskKnobs[pid + "|quarantine"] ?? 48, "default": 48, "max": 720, "choices": [0, 12, 24, 48, 72, 168]],
+        ]
+    }
+
+    func hostRiskDoc(_ pid: String, accounts: [[String: Any]], now: Double) -> [String: Any] {
+        let a1 = DemoAccounts.id(1), a3 = DemoAccounts.id(3)
+        let n1 = (accounts.first { $0["id"] as? String == a1 }?["name"] as? String) ?? "工作"
+        let n3 = (accounts.first { $0["id"] as? String == a3 }?["name"] as? String) ?? "备用"
+        let muted: [[String: Any]] = riskUnmuted.contains(pid) ? [] : [
+            ["repo": "9f8e7d6c5b4a3210", "label": "docs", "at": (now - 7200).rounded()]
+        ]
+        var tombs: [[String: Any]] = []
+        if !riskUnbannedTombs.contains("c0ffee1234567890") {
+            tombs.append(["id": "c0ffee1234567890", "hint": "旧测试号", "by": "studio-mac", "exits": 1, "repos": 1,
+                          "banned": (now - 5 * 86400).rounded(), "expires": (now + 25 * 86400).rounded()])
+        }
+        return [
+            "tools": [
+                "claude": [
+                    "custom": 2,
+                    "edges": [
+                        ["a": a1, "b": a3, "a_name": n1, "b_name": n3, "pct": 24, "high": false,
+                         "reasons": [["code": "custom_ext", "pct": 24, "text": "共享 2 项本地自定义 MCP / 技能配置"]]]
+                    ],
+                    "clusters": [] as [[String: Any]],
+                    "tombstones": tombs,
+                    "muted": muted,
+                ] as [String: Any]
+            ]
+        ]
+    }
 
     /// 示例 Team 定的两个中转（代号是演示的）
     static let relayHops: [(id: String, name: String, cf: Bool)] = [("2890d7", "HK-A", false), ("9e6c92", "SG-CF", true)]
@@ -1585,6 +1655,23 @@ struct DemoTweaks {
                 }
                 u["fetched_epoch"] = at
                 a["usage"] = u
+            }
+            if (a["kind"] as? String) == "oauth" {
+                if riskBanned.contains(id) {
+                    a["risk"] = ["score": 100, "level": "high", "banned": true, "hard": true, "glance": "已标封禁 · 防连坐保护中",
+                                 "factors": [["code": "banned_tombstone", "cat": "ban", "pts": 100, "hard": true,
+                                              "title": "账号已标定为官方封禁（30 天防连坐保护生效中）",
+                                              "advice": "曾用出口已锁定强拦，近期活跃仓库已进入替身隔离期"]]] as [String: Any]
+                } else if id == DemoAccounts.id(1) {
+                    a["risk"] = ["score": 18, "level": "low", "max_link": 24, "glance": "",
+                                 "factors": [["code": "downgraded_opus", "cat": "feedback", "pts": 18,
+                                              "title": "最近一次模型检测显示 Opus 疑似降智",
+                                              "advice": "建议核查出口纯净度与时区一致性，必要时降低并发频率"]],
+                                 "linked": [["name": names[DemoAccounts.id(3)] ?? "备用", "pct": 24, "high": false,
+                                             "summary": "共享 2 项本地自定义 MCP / 技能配置"]]] as [String: Any]
+                } else if a["risk"] == nil {
+                    a["risk"] = ["score": 0, "level": "low", "glance": ""] as [String: Any]
+                }
             }
             return a
         }

@@ -1794,4 +1794,75 @@ extension Texts {
     static func swarmRouteModels(_ models: [SwarmRouteChoice]) -> String {
         models.isEmpty ? "不排先后" : models.map(\.label).joined(separator: "、")
     }
+
+    // MARK: 账号风控（PROTOCOL 2.2 的 config.risk、account.risk、state.risk）
+
+    static let riskTitle = "账号风控"
+
+    static func riskPageSubtitle(_ r: StateRisk?) -> String {
+        guard let r else { return "评估官方账号出口环境、活跃轨迹、降智/封禁反馈与同工具多账号关联度，启动前拦截高危冲突。" }
+        var parts: [String] = []
+        if r.highAccounts > 0 { parts.append("\(r.highAccounts) 个账号需高危关注") }
+        if r.highClusters > 0 { parts.append("\(r.highClusters) 个高危关联簇") }
+        if r.activeTombstones > 0 { parts.append("\(r.activeTombstones) 个封号墓碑防连坐生效中") }
+        if parts.isEmpty {
+            return "当前所有官方账号风险平稳，未发现高危出口撞车或跨号关联簇。启动前拦截与 30 天封号防连坐保护已就绪。"
+        }
+        return parts.joined(separator: " · ") + "。各工具的关联图谱相互独立，第三方 API 账号不计入。"
+    }
+
+    static func riskLevelText(_ l: RiskLevel) -> String {
+        switch l {
+        case .high: return "高风险"
+        case .medium: return "中风险"
+        default: return "低风险"
+        }
+    }
+
+    static func riskBadgeText(_ r: AccountRisk) -> String {
+        if r.banned { return "已标封禁 · 100分" }
+        if r.suspect != nil { return "疑似封禁 · \(r.score)分" }
+        return "\(riskLevelText(r.level)) · \(r.score)分"
+    }
+
+    static func riskGlanceHelp(_ r: AccountRisk) -> String {
+        let head = riskBadgeText(r) + (r.maxLinkPct > 0 ? "（最高同工具关联 \(r.maxLinkPct)%）" : "")
+        let items = r.factors.prefix(3).map { "• \($0.title)" }
+        return items.isEmpty ? head : ([head] + items).joined(separator: "\n")
+    }
+
+    static func riskKnobLabel(_ k: RiskSettings.KnobKey) -> String {
+        switch k {
+        case .cooldown: return "同仓库切号冷却窗口"
+        case .travel: return "跨国出口跳变拦截窗口"
+        case .quarantine: return "死号活跃仓库替身隔离期"
+        }
+    }
+
+    static func riskKnobShortLabel(_ k: RiskSettings.KnobKey) -> String {
+        switch k {
+        case .cooldown: return "同仓切号冷却"
+        case .travel: return "跨国跳变窗口"
+        case .quarantine: return "死号仓库隔离"
+        }
+    }
+
+    static func riskKnobChoice(_ k: RiskSettings.KnobKey, _ n: Int, default d: Int) -> String {
+        let s: String
+        switch (k, n) {
+        case (_, 0): s = "不限"
+        case (.quarantine, _): s = n % 24 == 0 ? "\(n / 24) 天（\(n) 小时）" : "\(n) 小时"
+        default: s = n >= 60 && n % 60 == 0 ? "\(n / 60) 小时（\(n) 分钟）" : "\(n) 分钟"
+        }
+        return n == d ? s + "（默认）" : s
+    }
+
+    static let riskSettingsCaption = "对 Claude、ChatGPT、Gemini 的官方账号生效（第三方 API 账号豁免）：启动前检测同工具出口撞车、Team 跨设备同时活跃、短时跨国出口跳变、同仓短时跨号接力与会话记录跨号污染；30 天内死过同工具账号的烧毁出口始终强制拦截。"
+
+    static func tombstoneMeta(_ tb: StateRisk.Tombstone, now: Double, calendar: Calendar = .current) -> String {
+        let when = tb.bannedEpoch > 0 ? pastTime(tb.bannedEpoch, now: now, calendar: calendar) + " 标定" : "已标定"
+        let left = tb.expiresEpoch > now ? "剩余 " + span(tb.expiresEpoch - now) : "即将到期"
+        let who = tb.by.isEmpty ? "" : "（由 \(tb.by) 记录）"
+        return "\(when)\(who) · 锁定 \(tb.exitsCount) 个曾用出口、\(tb.reposCount) 个近期仓库 · \(left)"
+    }
 }

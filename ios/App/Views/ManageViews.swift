@@ -159,6 +159,34 @@ struct MachineMenu: View {
                         Label { Text("会话限制"); Text(Texts.sessionLimitsNow(lim)) } icon: { Image(systemName: "hourglass") }
                     }
                 }
+                if let rs = st?.riskSettings {
+                    // 启动前高危风控冲突拦截策略（Mac App 设置里的「账号风控拦截」）：开关拦截与三项时间窗口
+                    Menu {
+                        Toggle(isOn: Binding(get: { rs.intercept.value }, set: { v in
+                            if v != rs.intercept.value { model.manage(.riskIntercept(on: v), on: peer) }
+                        })) {
+                            Text("自动拦截高危冲突")
+                            Text("烧毁出口与封禁号始终强制阻断")
+                        }
+                        ForEach(rs.shown, id: \.self) { k in
+                            if let item = rs.items[k] {
+                                Picker(Texts.riskKnobLabel(k), selection: Binding(get: { item.value }, set: { n in
+                                    if n != item.value { model.manage(.riskKnob(key: k, value: n), on: peer) }
+                                })) {
+                                    ForEach(item.options(current: item.value), id: \.self) { n in
+                                        Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                            }
+                        }
+                        if rs.isCustom {
+                            Button("全部恢复默认") { model.manage(.riskDefault, on: peer) }
+                        }
+                    } label: {
+                        Label { Text("风控拦截策略"); Text(Texts.riskSettingsNow(rs)) } icon: { Image(systemName: "shield.lefthalf.filled") }
+                    }
+                }
                 if let st, ReviewerMenu.offered(st) {
                     // 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」）：评审导图顶上的「更换」也是它。三种工具的会话各选一份的（新版的
                     // cca）下面一行说哪几种开着，旧版的说现在请的谁
@@ -176,11 +204,18 @@ struct MachineMenu: View {
                 }
             }
             .disabled(blocked != nil)
-            if reorderTool != nil, model.canOpenBrowsers(peer) {
+            if reorderTool != nil, (model.canOpenBrowsers(peer) || model.canOpenRisk(peer)) {
                 // 只是打开一页：电脑暂时请不了时也看得到
                 Section {
-                    Button { model.openBrowsers(on: peer) } label: {
-                        Label { Text(Texts.browsersTitle); Text("机型、系统和云端同步") } icon: { Image(systemName: "list.bullet.rectangle") }
+                    if model.canOpenRisk(peer) {
+                        Button { model.openRisk(on: peer) } label: {
+                            Label { Text(Texts.riskTitle); Text("单号评分、多账号关联图谱与封号墓碑") } icon: { Image(systemName: "shield.lefthalf.filled") }
+                        }
+                    }
+                    if model.canOpenBrowsers(peer) {
+                        Button { model.openBrowsers(on: peer) } label: {
+                            Label { Text(Texts.browsersTitle); Text("机型、系统和云端同步") } icon: { Image(systemName: "list.bullet.rectangle") }
+                        }
                     }
                 }
             }

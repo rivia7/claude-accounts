@@ -350,6 +350,7 @@ fn mark_int(m: &Dict, k: &str) -> i64 {
 
 /// 这一轮开着的会话：({账号摘要: {"cli": [[开了多久, 闲置多久]…], "app": [开了多久, 闲置多久] | None}}, 要盯着退出的进程号)。
 /// apps 是桌面 App 的 CPU 采样（这里更新）
+#[cfg(test)]
 pub fn presence_scan(
     salt: &str,
     targets: &[Target],
@@ -358,12 +359,40 @@ pub fn presence_scan(
     now: f64,
     mono: f64,
 ) -> R<(Dict, Vec<i64>)> {
-    presence_scan_with(salt, targets, procs, apps, now, mono, &super::remote::hosted_activity)
+    presence_scan_full(salt, None, targets, procs, apps, now, mono, &super::remote::hosted_activity)
+}
+
+/// 带本机设备指纹的 `presence_scan`（供 `presence-agent` 上报时顺带附加端到端加密风控信标 `beacon`）
+pub fn presence_scan_fp(
+    salt: &str,
+    fp: Option<&str>,
+    targets: &[Target],
+    procs: &Procs,
+    apps: &mut AppSamples,
+    now: f64,
+    mono: f64,
+) -> R<(Dict, Vec<i64>)> {
+    presence_scan_full(salt, fp, targets, procs, apps, now, mono, &super::remote::hosted_activity)
 }
 
 /// `presence_scan`，宿主里的会话最后一次有动静的时间由调用方给（宿主的进程号 → 时间；用到才取，一轮最多取一次）
+#[cfg(test)]
 pub fn presence_scan_with(
     salt: &str,
+    targets: &[Target],
+    procs: &Procs,
+    apps: &mut AppSamples,
+    now: f64,
+    mono: f64,
+    hosted: &dyn Fn() -> HashMap<i64, f64>,
+) -> R<(Dict, Vec<i64>)> {
+    presence_scan_full(salt, None, targets, procs, apps, now, mono, hosted)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn presence_scan_full(
+    salt: &str,
+    fp: Option<&str>,
     targets: &[Target],
     procs: &Procs,
     apps: &mut AppSamples,
@@ -454,7 +483,18 @@ pub fn presence_scan_with(
             app = V::from(list![num::round((now - start as f64).max(0.0)), num::round((now - rec[2]).max(0.0))]);
         }
         if !cli.is_empty() || !app.is_none() {
-            units.set(presence_aid(salt, tool.name, &parse_key(key).1)?, dict! { "cli" => cli, "app" => app });
+            let aid = presence_aid(salt, tool.name, &parse_key(key).1)?;
+            let u = dict! { "cli" => cli, "app" => app };
+            if let Some(fp) = fp {
+                let id = {
+                    let _using = Using::tool(tool);
+                    acct_id(key, tool)
+                };
+                if let Some(b) = super::risk::sync::build_account_beacon(salt, fp, &aid, tool.name, &id, d) {
+                    u.set("beacon", b);
+                }
+            }
+            units.set(aid, u);
         }
     }
     apps.retain(|k, _| live.contains(k));
@@ -834,13 +874,15 @@ fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
         }
         if mono >= fp_due {
             crate::cmd::fingerprint::sync::sync_kick(); // 模型检测：别的设备检测完的几分钟里就看得到（在后台）
+            crate::cmd::risk::sync::sync_kick(false); // 账号风控：跨设备 14 天轨迹与 30 天封号墓碑同步（在后台）
             fp_due = mono + crate::cmd::fingerprint::sync::EVERY;
         }
         let mut pids: Vec<i64> = Vec::new();
         for (lane, targets) in agent.lanes.iter_mut().zip(&targets) {
             let targets = targets.as_deref().unwrap_or_default();
             let salt = lane.cfg.at("salt").py_str();
-            let (units, p) = presence_scan(&salt, targets, &procs, &mut lane.apps, time(), mono)?;
+            let fp = lane.cfg.at("fp").py_str();
+            let (units, p) = presence_scan_fp(&salt, Some(&fp), targets, &procs, &mut lane.apps, time(), mono)?;
             for pid in p {
                 if !pids.contains(&pid) {
                     pids.push(pid);
@@ -886,7 +928,7 @@ fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
             let procs = presence_procs().unwrap_or_default();
             let mut busy = false;
             for (salt, t) in &again {
-                if !presence_scan(salt, t, &procs, &mut AppSamples::new(), time(), monotonic())?.0.is_empty() {
+                if !presence_scan_fp(salt, None, t, &procs, &mut AppSamples::new(), time(), monotonic())?.0.is_empty() {
                     busy = true;
                     break;
                 }

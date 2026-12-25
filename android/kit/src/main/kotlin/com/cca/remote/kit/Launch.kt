@@ -212,12 +212,26 @@ object LaunchAsk {
         return u.size <= lineMax && !u.all { isWhite(it) } && u.none { Character.getType(it) == Character.CONTROL.toInt() }
     }
 
+    /** 远程启动的风控一次性授权能不能发（和辅助程序 launch.rs 的 Ask::parse 一样）：risk_conflict 开头，1～160 个可见 ASCII 字节（0x21～0x7E） */
+    fun grantOK(s: String): Boolean {
+        val b = utf8(s)
+        return b.size in 1..160 && s.startsWith("risk_conflict") && b.all { (it.toInt() and 0xff) in 0x21..0x7E }
+    }
+
     /** 大小夹到范围里（App 上次用的、照屏幕算的） */
     fun clamp(cols: Int, rows: Int): Pair<Int, Int> =
         minOf(maxOf(cols, this.cols.first), this.cols.last) to minOf(maxOf(rows, this.rows.first), this.rows.last)
 
-    /** LAUNCH 的内容。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在范围里，开场白不能发（空的、空白、太长、有控制字符）：null */
-    fun payload(id: String, digest: String, cols: Int, rows: Int, line: String? = null, account: String? = null): ByteArray? {
+    /** LAUNCH 的内容。编号、摘要、账号（LaunchAccount.id）不是那个样子，大小不在范围里，开场白不能发（空的、空白、太长、有控制字符），或者风控授权不像样：null */
+    fun payload(
+        id: String,
+        digest: String,
+        cols: Int,
+        rows: Int,
+        line: String? = null,
+        account: String? = null,
+        grant: String? = null,
+    ): ByteArray? {
         if (!lowerHex(id, 8) || !lowerHex(digest, 16) || cols !in this.cols || rows !in this.rows) return null
         val s = StringBuilder("{\"v\":1,\"t\":\"$id\",\"h\":\"$digest\",\"c\":$cols,\"r\":$rows")
         if (line != null) {
@@ -228,13 +242,25 @@ object LaunchAsk {
             if (!lowerHex(account, 16)) return null
             s.append(",\"a\":\"$account\"")
         }
+        if (grant != null) {
+            if (!grantOK(grant)) return null
+            s.append(",\"g\":").append(quoted(grant))
+        }
         val b = utf8(s.append("}").toString())
         return if (b.size <= payloadMax) b else null
     }
 
     /** 整个 LAUNCH 帧（类型、4 个字节的大端长度、内容）；不能发是 null（同 payload） */
-    fun frame(id: String, digest: String, cols: Int, rows: Int, line: String? = null, account: String? = null): ByteArray? =
-        payload(id, digest, cols, rows, line, account)?.let { Frame.make(Frame.launch, it) }
+    fun frame(
+        id: String,
+        digest: String,
+        cols: Int,
+        rows: Int,
+        line: String? = null,
+        account: String? = null,
+        grant: String? = null,
+    ): ByteArray? =
+        payload(id, digest, cols, rows, line, account, grant)?.let { Frame.make(Frame.launch, it) }
 
     /** JSON 的字符串：引号、反斜杠转义，控制字符写成 4 位小写十六进制的那种（开场白里本来就不许有），别的原样（MANAGE 的别名也用它） */
     fun quoted(s: String): String {
@@ -253,12 +279,61 @@ object LaunchAsk {
     }
 }
 
+/**
+ * 远程启动命中启动前可放行风控冲突时，电脑发回的确认单（LAUNCHED 的 code == "risk_confirm" 里的 risk）：
+ * 手机原样弹出选项，用户点其中一个后带上它的 grant（LAUNCH 的 g）再发一次启动请求
+ */
+data class LaunchRiskPrompt(
+    val scope: String,
+    val defaultPick: String = "no",
+    val title: String,
+    val text: String,
+    val how: String = "",
+    val choices: List<Choice>,
+) {
+    data class Choice(
+        val grant: String,
+        val label: String,
+    ) {
+        val id: String get() = grant
+
+        companion object {
+            fun fromJson(x: Any?): Choice? {
+                val j = jsonObject(x) ?: return null
+                val g = (j["grant"] as? String)?.takeIf { LaunchAsk.grantOK(it) } ?: return null
+                val label = Texts0.nonEmpty(clean(j["label"], 64)) ?: return null
+                return Choice(g, label)
+            }
+        }
+    }
+
+    companion object {
+        fun fromJson(x: Any?): LaunchRiskPrompt? {
+            val j = jsonObject(x) ?: return null
+            val choices = (jsonArray(j["choices"]) ?: emptyList()).take(6).mapNotNull { Choice.fromJson(it) }
+            val title = Texts0.nonEmpty(clean(j["title"], 80)) ?: return null
+            if (choices.isEmpty()) return null
+            return LaunchRiskPrompt(
+                scope = clean(j["scope"], 80),
+                defaultPick = Texts0.nonEmpty(clean(j["default"], 24)) ?: "no",
+                title = title,
+                text = clean(j["text"], 300),
+                how = clean(j["how"], 240),
+                choices = choices,
+            )
+        }
+    }
+}
+
 /** 远程启动的结果（RemoteClient.launch） */
 sealed class LaunchResult {
     /** 起来了：新会话的编号（接着用 Attachment 接入它，fresh） */
     data class Launched(val sid: String) : LaunchResult()
 
-    /** 启动器说不起：原因码（denied、changed、need_account……，App 的说法照它说）、那台电脑写的原因（清理过，可能是空的） */
+    /** 命中启动前高危风控冲突（非烧毁出口硬阻断）：需要先在手机上确认选项，再带上对应的 grant 重发一次 LAUNCH */
+    data class RiskConfirm(val prompt: LaunchRiskPrompt) : LaunchResult()
+
+    /** 启动器说不起：原因码（denied、changed、need_account、risk_blocked……，App 的说法照它说）、那台电脑写的原因（清理过，可能是空的） */
     data class Refused(val code: String, val text: String) : LaunchResult()
 
     /**
@@ -268,7 +343,7 @@ sealed class LaunchResult {
     data class Failed(val failure: RemoteFailure) : LaunchResult()
 
     companion object {
-        /** LAUNCHED 帧的内容：{"v":1,"ok":true,"sid":新会话的编号} 或者 {"v":1,"ok":false,"code":原因码,"text":原因}；样子不对是 null */
+        /** LAUNCHED 帧的内容：{"v":1,"ok":true,"sid":新会话的编号} 或者 {"v":1,"ok":false,"code":原因码,"text":原因}（code 是 risk_confirm 时另有 risk）；样子不对是 null */
         fun parse(payload: ByteArray): LaunchResult? {
             val j = parsed(payload) ?: return null
             if (jsonInt(j["v"]) != 1L) return null
@@ -278,7 +353,10 @@ sealed class LaunchResult {
                 return Launched(sid)
             }
             val code = (j["code"] as? String)?.takeIf { codeWord(it) } ?: return null
-            return Refused(code, clean(j["text"], 200))
+            if (code == "risk_confirm") {
+                LaunchRiskPrompt.fromJson(j["risk"])?.let { return RiskConfirm(it) }
+            }
+            return Refused(code, clean(j["text"], 300))
         }
     }
 }

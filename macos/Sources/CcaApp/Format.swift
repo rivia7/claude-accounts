@@ -81,6 +81,12 @@ enum Palette {
 
     static func usage(percent: Double) -> Color { usage(UsageLevel(percent: percent)) }
 
+    static func risk(_ r: AccountRisk) -> Color {
+        if r.banned || r.suspect != nil || r.level == .high { return .red }
+        if r.level == .medium || r.highCluster { return .orange }
+        return .green
+    }
+
     static func slot(_ s: SlotState?) -> Color {
         switch s {
         case .some(.ok): return .green
@@ -206,6 +212,30 @@ struct StatsMark: View {
                                          .init(color: Brand.blue, location: 0.35), .init(color: Brand.violet, location: 1)])
             ctx.stroke(g, with: .linearGradient(shade, startPoint: p(0.15, 0), endPoint: p(0.85, 1)),
                        style: StrokeStyle(lineWidth: w * 0.15, lineCap: .round))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// “账号风控”的图标：盾牌轮廓与中心勾选折线（粗圆的线，线宽是边长的 0.14，不带底；Logo 的青绿渐变到蓝）。
+struct RiskMark: View {
+    var size: CGFloat = 23
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * w) }
+            var g = Path()
+            g.move(to: p(0.50, 0.10))
+            g.addLine(to: p(0.84, 0.24))
+            g.addCurve(to: p(0.50, 0.90), control1: p(0.84, 0.60), control2: p(0.68, 0.80))
+            g.addCurve(to: p(0.16, 0.24), control1: p(0.32, 0.80), control2: p(0.16, 0.60))
+            g.closeSubpath()
+            let shade = Gradient(stops: [.init(color: Brand.teal.mix(with: .white, by: 0.22), location: 0),
+                                         .init(color: Brand.teal, location: 0.4), .init(color: Brand.blue, location: 1)])
+            ctx.stroke(g, with: .linearGradient(shade, startPoint: p(0.15, 0.1), endPoint: p(0.85, 0.9)),
+                       style: StrokeStyle(lineWidth: w * 0.135, lineCap: .round, lineJoin: .round))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

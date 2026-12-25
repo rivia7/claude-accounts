@@ -465,6 +465,8 @@ data class AccountStatus(
      * 那台电脑让这台手机远程管理、这个账号能备份（Mac 上的官方账号）时才给；不给是 null（不显示这一节）
      */
     val browser: AccountBrowser? = null,
+    /** 单个官方账号的风控评估（宿主的 risk，status.rs 的 acct_risk_of；第三方 API 账号与旧版宿主为 null） */
+    val risk: AccountRisk? = null,
 ) {
     /** Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin） */
     val fingerprintAdminOnly: Boolean get() = fingerprintWhy == "admin"
@@ -587,6 +589,7 @@ data class AccountStatus(
                 fingerprintWhy = Texts0.nonEmpty(clean(j["fp_why"], 16)),
                 fingerprintBusy = AccountFingerprintBusy.fromJson(j["fpb"]),
                 browser = AccountBrowser.fromJson(j["browser"]),
+                risk = AccountRisk.fromJson(j["risk"]),
             )
         }
 
@@ -1140,6 +1143,10 @@ data class HostStatus(
      * 「判别器…」）
      */
     val swarm: Long = 0,
+    /** 启动前风控拦截的策略设置（宿主的 risk_settings，同 PROTOCOL 2.2 的 config.risk）；旧版宿主为 null */
+    val riskSettings: HostRiskSettings? = null,
+    /** 按工具分域的多账号关联图谱、30 天封号墓碑与已豁免切号提醒仓库（宿主的 risk）；旧版宿主为 null */
+    val risk: HostRisk? = null,
     /** 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题） */
     val problems: List<HostProblem>,
     /** 那台电脑封它的时间（那台电脑的钟） */
@@ -1201,6 +1208,8 @@ data class HostStatus(
                 browserNowOne = jsonBool(j["browser_now_one"]) == true,
                 relays = HostRelay.list(j["relay"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
+                riskSettings = HostRiskSettings.fromJson(j["risk_settings"]),
+                risk = HostRisk.fromJson(j["risk"]),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,
                 age = maxOf(age, 0.0),

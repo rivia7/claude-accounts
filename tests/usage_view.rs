@@ -101,6 +101,7 @@ impl Fx {
             .set_env("CCA_COST", "off")
             .set_env("CCA_FP_AUTO", "off")
             .set_env("CCA_FP_PAUSE", "0")
+            .set_env("CCA_RISK", "off")
             .set_env("CCA_COST_LINE", "off");
         if let Some(tz) = std::env::var_os("TZ") {
             sb.set_env("TZ", tz);

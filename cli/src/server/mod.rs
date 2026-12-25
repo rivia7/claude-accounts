@@ -89,6 +89,8 @@ pub const TS_WINDOW: i64 = 300;
 pub const MAX_ACCOUNTS: usize = 64;
 /// 一台设备上一个账号最多几个会话（Py:73）
 pub const MAX_UNITS: usize = 64;
+/// 实时在线风控加密信标（units[aid].beacon）的最大 base64 长度
+pub const MAX_BEACON_BLOB: usize = 4096;
 /// 同时处理的连接（Py:74）
 pub const MAX_CONN: usize = 64;
 /// 同一个 IP 同时几个连接（Py:75）

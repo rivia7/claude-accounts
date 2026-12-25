@@ -32,6 +32,9 @@ func genericHello(_ name: String, _ d: Data) -> HelloDoc? {
     if let v = raw["edition_switch"] {
         check("\(name) edition_switch 是 1", (v as? NSNumber)?.intValue == 1 && doc.editionSwitch == 1, "\(v)")
     }
+    if let v = raw["risk"] {
+        check("\(name) risk 是 1", (v as? NSNumber)?.intValue == 1 && doc.risk == 1, "\(v)")
+    }
     let gui = raw["gui"] as? [String: Any]
     check("\(name) gui.app 是 ~/Applications/cca.app", (gui?["app"] as? String)?.hasSuffix("/Applications/cca.app") == true,
           "\(String(describing: gui?["app"]))")

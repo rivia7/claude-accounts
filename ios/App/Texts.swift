@@ -648,6 +648,10 @@ enum Texts {
         case "swarm":
             return picked ? "模板圈给队员的账号在电脑上都已不存在，或只剩选择的这个账号（领队的账号不能当队员）。请换一个账号，或在电脑上修改这个模板"
                 : "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
+        case "risk_blocked":
+            return nonEmpty(text) ?? "命中高危封号防连坐阻断，电脑已阻止启动（请先更换干净出口节点或解除封号墓碑）"
+        case "risk_confirm":
+            return nonEmpty(text) ?? "命中启动前高危风控提醒，需要确认后才能启动"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
         default: return nonEmpty(text) ?? "启动失败（\(code)）"
         }
@@ -715,6 +719,12 @@ enum Texts {
         case .relayTest: return "测延迟"
         case .swarmBoard: return "看看板"
         case .swarmRoute(let c): return c == .show ? "看判别器的偏好表" : "改判别器的偏好表"
+        case .riskIntercept(let on): return on ? "打开启动前风控拦截" : "关闭启动前风控拦截"
+        case .riskKnob(let k, _): return "修改\(riskKnobShortLabel(k))"
+        case .riskDefault: return "恢复风控默认设置"
+        case .riskUnmute: return "恢复同仓切号提醒"
+        case .riskBan: return "标记封号立碑"
+        case .riskUnbanAccount, .riskUnbanTomb: return "解除封号墓碑"
         }
     }
 
@@ -808,6 +818,16 @@ enum Texts {
         case .swarmBoard, .swarmRoute:
             // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
+        case .riskIntercept(let on):
+            return "「\(machine)」：" + (nonEmpty(text) ?? (on ? "已打开启动前高危风控拦截" : "已关闭启动前高危风控拦截（烧毁出口仍强制阻断）"))
+        case .riskKnob, .riskDefault, .riskUnmute:
+            return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
+        case .riskBan:
+            return "「\(machine)」：" + (nonEmpty(text) ?? "已为\(who)立下 30 天封号防连坐墓碑")
+        case .riskUnbanAccount:
+            return "「\(machine)」：" + (nonEmpty(text) ?? "已解除\(who)的封号标记")
+        case .riskUnbanTomb(_, let tb):
+            return "「\(machine)」：" + (nonEmpty(text) ?? "已撤销封号墓碑 #\(String(tb.prefix(8)))")
         }
     }
 
@@ -1320,4 +1340,82 @@ enum Texts {
 
     /// 换过的还没写到路由器上（要重载路由器上的 Clash 才生效：不从手机上点）
     static let relayWaiting = "有修改还没写到路由器上，在电脑上同步路由器以后生效"
+
+    // MARK: 账号风控与防连坐（Mac App 的 Texts.risk…）
+
+    static let riskTitle = "账号风控"
+
+    static func riskLevelText(_ l: AccountRisk.Level) -> String {
+        switch l {
+        case .high: return "高风险"
+        case .medium: return "中风险"
+        case .low: return "低风险"
+        }
+    }
+
+    static func riskBadgeText(_ r: AccountRisk) -> String {
+        if r.banned { return "已标封禁 · 100分" }
+        if r.suspect != nil { return "疑似封禁 · \(r.score)分" }
+        return "\(riskLevelText(r.level)) · \(r.score)分"
+    }
+
+    static func riskKnobLabel(_ key: String) -> String {
+        switch key {
+        case "cooldown": return "同仓库切号冷却窗口"
+        case "travel": return "跨国出口跳变拦截窗口"
+        case "quarantine": return "死号活跃仓库替身隔离期"
+        default: return key
+        }
+    }
+
+    static func riskKnobShortLabel(_ key: String) -> String {
+        switch key {
+        case "cooldown": return "同仓切号冷却"
+        case "travel": return "跨国跳变窗口"
+        case "quarantine": return "死号仓库隔离"
+        default: return key
+        }
+    }
+
+    static func riskKnobChoice(_ key: String, _ n: Int, default d: Int) -> String {
+        let s: String
+        switch (key, n) {
+        case (_, 0): s = "不限"
+        case ("quarantine", _): s = n % 24 == 0 ? "\(n / 24) 天（\(n) 小时）" : "\(n) 小时"
+        default: s = n >= 60 && n % 60 == 0 ? "\(n / 60) 小时（\(n) 分钟）" : "\(n) 分钟"
+        }
+        return n == d ? s + "（默认）" : s
+    }
+
+    static func riskSettingsNow(_ s: HostRiskSettings) -> String {
+        guard s.intercept.value else { return "仅强拦烧毁出口与封禁号" }
+        var parts = ["高危冲突自动拦截"]
+        if let cd = s.items["cooldown"], cd.value > 0 { parts.append("同仓 \(cd.value)m") }
+        if let tr = s.items["travel"], tr.value > 0 { parts.append("跳变 \(tr.value)m") }
+        return parts.joined(separator: " · ")
+    }
+
+    static func riskPageSubtitle(_ host: HostStatus, machine: String) -> String {
+        let high = host.accounts.filter { !$0.isAPI && $0.risk?.needsWarning == true }.count
+        let clusters = host.risk?.highClusters ?? 0
+        let tombs = host.risk?.activeTombstones ?? 0
+        var parts: [String] = []
+        if high > 0 { parts.append("\(high) 个账号需高危关注") }
+        if clusters > 0 { parts.append("\(clusters) 个高危关联簇") }
+        if tombs > 0 { parts.append("\(tombs) 个封号墓碑防连坐生效中") }
+        if parts.isEmpty {
+            return "「\(machine)」上所有官方账号风险平稳，未发现高危出口撞车或跨号关联簇。启动前拦截与 30 天封号防连坐保护已就绪。"
+        }
+        return "「\(machine)」：" + parts.joined(separator: " · ") + "。各工具的关联图谱相互独立，第三方 API 账号不计入。"
+    }
+
+    static func tombstoneMeta(_ tb: HostRisk.Tombstone, now: Double) -> String {
+        let when = tb.bannedEpoch.map { pastTime($0, now: now) + " 标定" } ?? "已标定"
+        let left: String = {
+            guard let exp = tb.expiresEpoch else { return "30 天保护期内" }
+            return exp > now ? "剩余 " + span(exp - now) : "即将到期"
+        }()
+        let who = tb.by.isEmpty ? "" : "（由 \(tb.by) 记录）"
+        return "\(when)\(who) · 锁定 \(tb.exitsCount) 个曾用出口、\(tb.reposCount) 个近期仓库 · \(left)"
+    }
 }

@@ -99,6 +99,20 @@ public enum ManageOp: Equatable, Sendable {
     /// 判别器的偏好表（cca swarm route --show|--set|--reset）：看、改一类的先后、回到 cca 默认的；那台电脑的账号的状态里 swarm 是 1 起才有
     /// （HostStatus.swarm），回话经 RemoteClient.swarm 读
     case swarmRoute(SwarmRouteChange)
+    /// 开关启动前高危风控冲突拦截（cca risk set intercept on|off）：那台电脑的账号状态里有 riskSettings 时才有
+    case riskIntercept(on: Bool)
+    /// 修改启动前风控的时间窗口（cca risk set cooldown|travel|quarantine 数）：key 在 HostRiskSettings.knobKeys 里，0 是不限
+    case riskKnob(key: String, value: Int)
+    /// 恢复启动前风控的全部默认设置（cca risk set default）
+    case riskDefault
+    /// 恢复已豁免短时切号提醒的仓库（cca [工具] risk unmute [仓库|all] [--all]）：tool 为 nil 时恢复全部工具，repo 为 nil 或 "all" 时恢复全部仓库
+    case riskUnmute(tool: String?, repo: String?)
+    /// 确认账号已被官方封禁，立下 30 天脱敏封号防连坐墓碑（cca [工具] risk banned 账号）
+    case riskBan(account: String)
+    /// 解除存活账号的封号墓碑或消除疑似封禁标记（cca [工具] risk unban 账号）
+    case riskUnbanAccount(account: String)
+    /// 按墓碑编号撤销一条 30 天封号墓碑（cca [工具] risk unban 墓碑编号，用于已删死号的墓碑）
+    case riskUnbanTomb(tool: String, tomb: String)
 
     /// 别名最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样）
     public static let aliasMax = 64
@@ -299,6 +313,32 @@ public enum ManageOp: Equatable, Sendable {
             case .reset:
                 s += ",\"r\":true"
             }
+        case .riskIntercept(let on):
+            s += "\"risk_set\",\"i\":\"intercept\",\"on\":\(on)"
+        case .riskKnob(let key, let value):
+            guard HostRiskSettings.knobKeys.contains(key), (0...HostRiskSettings.knobMax).contains(value) else { return nil }
+            s += "\"risk_set\",\"i\":\"\(key)\",\"x\":\(value)"
+        case .riskDefault:
+            s += "\"risk_set\",\"i\":\"default\""
+        case .riskUnmute(let tool, let repo):
+            s += "\"risk_unmute\""
+            if let tool {
+                guard LaunchTemplate.tools.contains(tool) else { return nil }
+                s += ",\"k\":\"\(tool)\""
+            }
+            if let repo {
+                guard HostRisk.repoOK(repo) else { return nil }
+                s += ",\"n\":\"\(repo)\""
+            }
+        case .riskBan(let account):
+            guard lowerHex(account, 16) else { return nil }
+            s += "\"risk_ban\",\"a\":\"\(account)\""
+        case .riskUnbanAccount(let account):
+            guard lowerHex(account, 16) else { return nil }
+            s += "\"risk_unban\",\"a\":\"\(account)\""
+        case .riskUnbanTomb(let tool, let tomb):
+            guard LaunchTemplate.tools.contains(tool), HostRisk.tombIDOK(tomb) else { return nil }
+            s += "\"risk_unban\",\"k\":\"\(tool)\",\"n\":\"\(tomb)\""
         }
         let b = Bytes(utf8: s + "}")
         return b.count <= Self.payloadMax ? b : nil

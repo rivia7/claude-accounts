@@ -167,6 +167,7 @@ internal fun deskLabel(a: AccountStatus, m: AccountMood, now: Double): String {
     m.useFirst?.let { parts += Texts.useFirst(it, now) }
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     a.usage?.resetCredits?.let { rc -> if ((rc.availableCount ?: 0L) > 0) parts += Texts.resetCredits(rc, now) }
+    m.riskGlance?.let { parts += "风控警示：$it" }
     // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
     Texts.fingerprintGlance(m.checked)?.let { parts += it }
     return parts.joinToString("，")
@@ -417,6 +418,7 @@ private fun DeskCard(model: AppModel, peer: Peer, a: AccountStatus, now: Double,
             // 灰字（和 Mac 一样：颜色只在前面的小记号上）；快用完了、建议先用是插画角上的标记
             MoodText(m, now, mark = null)
             a.usage?.let { u -> if (MiniUsage.rows(u, now).isNotEmpty()) MiniUsage(u, now) }
+            DeskRiskMark(m.riskGlance)
             DeskCheckMark(m.checked)
         }
     }
@@ -464,6 +466,7 @@ private fun DeskRow(model: AppModel, p: Peer, a: AccountStatus, now: Double) {
                     DeskUseFirstMark(m, MarkPlace.Inline)
                 }
             }
+            DeskRiskMark(m.riskGlance, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
             DeskCheckMark(m.checked, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
         }
         a.usage?.let { u -> if (MiniUsage.rows(u, now).isNotEmpty()) MiniUsage(u, now) }
@@ -526,6 +529,16 @@ private fun MoodText(m: AccountMood, now: Double, mark: Dp?) {
             Box(Modifier.height(line).then(if (mark != null) Modifier.width(mark) else Modifier), contentAlignment = Alignment.Center) { DeskMoodMark(m) }
         }
         Text(Texts.mood(m, now), style = Type.caption, color = palette.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 高危风控警示（AccountMood.riskGlance：仅高风险 ≥ 70、封禁、疑似封禁或处于高危关联簇的官方账号展示；低中风险不占空间） */
+@Composable
+private fun DeskRiskMark(glance: String?, modifier: Modifier = Modifier) {
+    if (glance == null) return
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        GlyphIcon(Glyph.LockShield, tint = palette.red, size = 12.dp)
+        Text(glance, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.red, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

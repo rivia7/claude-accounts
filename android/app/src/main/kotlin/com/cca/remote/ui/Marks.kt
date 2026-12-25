@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.ReviewResult
 
@@ -103,6 +104,14 @@ fun Palette.leak(s: String?): Color =
         "leak" -> red
         "failed" -> orange
         else -> secondary
+    }
+
+/** 账号风控等级与封号状态的颜色（Mac App 的 Palette.risk）：封号、疑似封禁、高风险红；中风险或处于高危关联簇橙；低风险绿 */
+fun Palette.risk(r: AccountRisk): Color =
+    when {
+        r.banned || r.suspect != null || r.level == AccountRisk.Level.High -> red
+        r.level == AccountRisk.Level.Medium || r.highCluster -> orange
+        else -> green
     }
 
 /** 用量条的底槽、数据旧了时填的灰（iPhone 的 Surface.track、Meter.dimColor） */

@@ -951,6 +951,7 @@ mod tests {
             "core/config.yaml",
             "secrets/**",
             "swarm/**",
+            "risk/**",
             "review/**",
             "ios/**",
             "agy/**",
