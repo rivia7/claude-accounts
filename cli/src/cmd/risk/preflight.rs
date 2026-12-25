@@ -1,14 +1,17 @@
-//! 启动前（`preflight` / `swarm` / `remote launch`）高危硬冲突分级拦截与三工具跨号会话脱敏续接：
+//! 启动前（`preflight` / `swarm` / `remote launch`）高危硬冲突分级拦截与三工具跨号会话脱敏续接。没开检测的工具（`RiskSettings::watches`，
+//! ChatGPT、Gemini 默认就是）只有第一条，别的不查、不问：
 //! - **烧毁出口（`burned_exit`）**：命中 30 天内同工具封号墓碑的出口 IP 摘要或节点 → 硬阻断（无单次强行放行按钮，必须换节点或 `unban`）；
 //! - **同工具出口撞车（`exit_collision`）**：与同工具另一官方账号同节点或同公网出口 IP → 仅许 `once`（「这次照样启动」）；
 //! - **跨设备冲突（`cross_device` / `impossible_travel`）**：Team 另一设备处于 `in_use` 活跃在线，或 `travel` 分钟内发生跨国出口跳变 → 仅许 `once`；
 //!   另一设备仅 `idle`（闲置 >10 分钟）或 Team 服务器不可达 → 不阻断，仅输出横幅提醒；
 //! - **死号仓库替身隔离期（`dead_repo`）**：进入 `quarantine` 小时内刚封号的同工具账号活跃过的仓库 → 默认阻断，`once` 放行时强制剥离续接参数新开空白对话；
-//! - **同仓库短时跨号接力 / 并发（`repo_handoff`）**：同工具另一官方账号正在当前仓库运行，或 `cooldown` 分钟内刚在此仓库结束 → 提供 `once` 与 `mute`（「在此仓库不再问」）；
+//! - **同仓库短时跨号接力 / 并发（`repo_handoff`）**：同工具另一官方账号正在当前仓库运行，或 `cooldown` 分钟内刚在此仓库结束 → 提供 `once` 与 `mute`（「照样启动，这个项目以后不再问」）；
 //! - **会话记录跨号污染（`session_pollution`）**：
-//!   - Claude Code：目标会话属于他号或单文件内混有多个 `accountUuid` → 提供 `sanitize`（「派生脱敏副本并启动」）与 `once`；
-//!   - Codex：显式 `codex resume <id>` 指向他号 `creator_user_id` → 提供 `sanitize`（「自动分叉（fork）副本并启动」）与 `once`；
-//!   - Antigravity：`--continue` / `--conversation` 指向他号近期对话 → 提供 `fresh`（「改为新开空白对话启动」）与 `once`。
+//!   - Claude Code：目标会话属于他号或单文件内混有多个 `accountUuid` → 提供 `sanitize`（「复制一份再继续」）与 `once`（「直接继续」）；
+//!   - Codex：显式 `codex resume <id>` 指向他号 `creator_user_id` → 提供 `sanitize`（「复制一份再继续」：改成 fork）与 `once`；
+//!   - Antigravity：`--continue` / `--conversation` 指向他号近期对话 → 提供 `fresh`（「开新对话」）与 `once`。
+//!
+//! 给人看的那几句用界面上的叫法（docs/dev/risk.md「叫法」），这里的注释、变量名用的是算法里的叫法。
 
 use super::digest::{ip_digests, local_salt, risk_dir, workspace_digest};
 use super::settings::RiskSettings;
@@ -62,6 +65,8 @@ pub struct PreflightInput<'a> {
     pub cwd: &'a str,
     pub user_args: &'a [String],
     pub grants: &'a str,
+    /// 建议里带不带命令：终端里带着（照着敲就行），App、手机上有按钮，不带
+    pub cmds: bool,
 }
 
 /// 匹配 `CCA_GRANT` / `RK_OK` 里是否已经带有对应 `scope` 的授权，返回选中的动作值（如 `"once"`、`"mute"`、`"sanitize"`、`"fresh"`）
@@ -89,6 +94,8 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     if is_api(inp.val) || settings.env_off {
         return PreflightDecision::Allow { warns: Vec::new(), rewritten_args: None, note: None, mute_repo_to_save: None };
     }
+    let watched = settings.watches(inp.tool);
+    let cmd = |args: String| if inp.cmds { format!("（{} {args}）", inp.tool.cmd) } else { String::new() };
 
     let now = time();
     let lsalt = local_salt();
@@ -130,7 +137,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
 
     let mut warns: Vec<String> = Vec::new();
     // 非阻断跨设备提示（Team 服务器不可达、其他设备后台闲置 >10 分钟）
-    if let Some(ov) = inp.online_view {
+    if let Some(ov) = inp.online_view.filter(|_| watched) {
         if matches!(ov.get("team"), Some(V::Bool(true))) && matches!(ov.get("reachable"), Some(V::Bool(false))) {
             if let Some(note) = ov.str("note") {
                 warns.push(note.to_string());
@@ -141,9 +148,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                 if let Some(pd) = p.as_dict() {
                     if pd.str("state").as_deref() == Some("idle") {
                         let pname = pd.str("name").map(|s| s.to_string()).unwrap_or_else(|| "其他设备".into());
-                        warns.push(format!(
-                            "风控提示：账号「{acc_name}」在另一台设备「{pname}」上还有闲置中的窗口（>10 分钟未活动）"
-                        ));
+                        warns.push(format!("「{acc_name}」在「{pname}」上还开着会话（超过 10 分钟没有活动）"));
                     }
                 }
             }
@@ -163,9 +168,9 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     }) {
         return PreflightDecision::HardBlock {
             code: "risk_account_banned",
-            title: "账号已标记为封禁".into(),
-            text: format!("账号「{acc_name}」处于 30 天封号墓碑保护状态，已阻止启动以免污染当前网络出口与工作目录"),
-            how: format!("如该账号已申诉恢复，请先运行 {} risk unban {} 解除封号墓碑", inp.tool.cmd, acc_name),
+            title: "没有启动".into(),
+            text: format!("「{acc_name}」已标记为封号，继续用会牵连其他账号"),
+            how: format!("已经解封的话，先撤销标记{}", cmd(format!("risk unban {acc_name}"))),
             warns,
         };
     }
@@ -179,15 +184,17 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
             || (!cur_ip_th.is_empty()
                 && tb.list("ip_ths").is_some_and(|l| l.items().iter().any(|x| x.as_str() == Some(cur_ip_th.as_str()))));
         if node_burned || ip_burned {
-            let hint = tb.str("hint").map(|s| s.to_string()).unwrap_or_else(|| "已封禁账号".into());
-            let what = if ip_burned { "当前出口公网 IP" } else { "当前代理节点" };
+            let hint = tb.str("hint").map(|s| s.to_string()).unwrap_or_else(|| "其他账号".into());
+            let what = if ip_burned { "现在的出口 IP" } else { "现在的节点" };
+            let tomb: String = tb.str("id").map(|s| s.chars().take(8).collect()).unwrap_or_default();
             return PreflightDecision::HardBlock {
                 code: "risk_burned_exit",
-                title: "烧毁出口强拦（防连坐保护）".into(),
-                text: format!("{what}在 30 天内曾有同工具封禁账号「{hint}」使用，继续使用极易触发关联连坐封禁"),
+                title: "没有启动".into(),
+                text: format!("{what}被已封号的「{hint}」用过（30 天内），再用容易一起被封"),
                 how: format!(
-                    "请先运行 {} edit 为「{acc_name}」更换干净出口节点（若「{hint}」属误标封禁，可运行 {} risk unban 撤销）",
-                    inp.tool.cmd, inp.tool.cmd
+                    "先给「{acc_name}」换个节点{}；「{hint}」标错了的话，撤销它的封号标记{}",
+                    cmd("edit".into()),
+                    cmd(format!("risk unban {tomb}"))
                 ),
                 warns,
             };
@@ -203,7 +210,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     if is_headless_helper {
         return PreflightDecision::Allow { warns: Vec::new(), rewritten_args: None, note: None, mute_repo_to_save: None };
     }
-    if !settings.intercept {
+    if !watched || !settings.intercept {
         return PreflightDecision::Allow { warns, rewritten_args: None, note: None, mute_repo_to_save: None };
     }
 
@@ -228,16 +235,16 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                 let scope = format!("exit:{id}:{tag}");
                 if matched_grant(inp.grants, &scope, "once", &["once"]).is_none() {
                     let detail = if same_ip {
-                        format!("账号「{acc_name}」与同工具账号「{oname}」当前落地到同一公网出口 IP")
+                        format!("「{acc_name}」和「{oname}」现在的出口 IP 相同，容易被关联")
                     } else {
-                        format!("账号「{acc_name}」与同工具账号「{oname}」配置了同一代理节点（{node}）")
+                        format!("「{acc_name}」和「{oname}」用的是同一个节点（{node}），容易被关联")
                     };
                     return PreflightDecision::Ask {
                         code: "risk_exit_collision",
                         scope,
-                        title: "多账号出口撞车风险".into(),
+                        title: "两个账号共用一个出口".into(),
                         text: detail,
-                        how: format!("建议运行 {} edit 给每个官方账号分配各自独立的出口节点", inp.tool.cmd),
+                        how: format!("建议给每个账号分配不同的节点{}", cmd("edit".into())),
                         default_pick: "once",
                         choices: vec![ChoiceOpt { value: "once", label: "这次照样启动".into() }],
                         repo_h: String::new(),
@@ -265,11 +272,11 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                     let cc = b.str("cc").map(|s| s.to_string()).unwrap_or_default();
                     let bnode = b.str("node").map(|s| s.to_string()).unwrap_or_default();
                     let diff_cc = !cc.is_empty() && !eff_cc.is_empty() && cc != eff_cc;
-                    let kind = if diff_cc { "异地出口" } else { "在线出口" };
-                    match (cc.is_empty(), bnode.is_empty()) {
-                        (false, false) => format!("（{kind} {cc} · {bnode}）"),
-                        (false, true) => format!("（{kind} {cc}）"),
-                        _ => String::new(),
+                    let at = if bnode.is_empty() { cc.clone() } else { format!("{cc} · {bnode}") };
+                    match (cc.is_empty(), diff_cc) {
+                        (true, _) => String::new(),
+                        (false, true) => format!("（出口在 {at}，和这台设备不是一个国家）"),
+                        (false, false) => format!("（出口在 {at}）"),
                     }
                 })
                 .unwrap_or_default();
@@ -278,9 +285,9 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                 return PreflightDecision::Ask {
                     code: "risk_cross_device",
                     scope,
-                    title: "跨设备同时活跃风险".into(),
-                    text: format!("账号「{acc_name}」正在另一台设备「{pname}」{beacon_desc}上活跃使用（10 分钟内有活动），双设备同时请求会暴露多个客户端机器标识"),
-                    how: "建议先结束另一台设备上的活跃会话，或改用其他闲置账号".into(),
+                    title: "账号正在另一台设备上使用".into(),
+                    text: format!("「{acc_name}」10 分钟内在「{pname}」上用过{beacon_desc}，两台设备同时用一个账号容易触发风控"),
+                    how: "建议先结束那台设备上的会话，或者换个账号".into(),
                     default_pick: "once",
                     choices: vec![ChoiceOpt { value: "once", label: "这次照样启动".into() }],
                     repo_h: String::new(),
@@ -302,9 +309,12 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                 return PreflightDecision::Ask {
                     code: "risk_impossible_travel",
                     scope,
-                    title: "短时跨国出口跳变（不可能旅行）".into(),
-                    text: format!("账号「{acc_name}」在 {mins} 分钟前刚从 {prev_cc} 出口活跃（{prev_by}），本次切换到了 {eff_cc} 出口（判定窗口 {} 分钟）", settings.travel_mins),
-                    how: "建议换回原地区出口节点，或等待冷却窗口过后再切换地区".into(),
+                    title: "短时间内出口换了国家".into(),
+                    text: format!(
+                        "「{acc_name}」{mins} 分钟前还在用 {prev_cc} 的出口（{prev_by}），现在换成了 {eff_cc}，间隔不到 {} 分钟",
+                        settings.travel_mins
+                    ),
+                    how: format!("建议换回 {prev_cc} 的节点，或者过一会儿再启动"),
                     default_pick: "once",
                     choices: vec![ChoiceOpt { value: "once", label: "这次照样启动".into() }],
                     repo_h: String::new(),
@@ -336,18 +346,18 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
             let hit_team = !repo_th.is_empty()
                 && tb.list("repo_ths").is_some_and(|l| l.items().iter().any(|x| x.as_str() == Some(repo_th.as_str())));
             if hit_local || hit_team {
-                let hint = tb.str("hint").map(|s| s.to_string()).unwrap_or_else(|| "已封禁账号".into());
+                let hint = tb.str("hint").map(|s| s.to_string()).unwrap_or_else(|| "其他账号".into());
                 let hours_left = ((q_secs - (now - b_at)).max(60.0) / 3600.0).ceil() as i64;
                 let scope = format!("deadrepo:{id}:{repo_h}");
                 if matched_grant(inp.grants, &scope, "once", &["once"]).is_none() {
                     return PreflightDecision::Ask {
                         code: "risk_dead_repo",
                         scope,
-                        title: "死号仓库隔离期警告（防连坐）".into(),
-                        text: format!("当前仓库「{repo_label}」在近期被同工具封禁账号「{hint}」活跃使用过（隔离期还剩约 {hours_left} 小时），立即换新号接手同一仓库并续接上下文易触发替身关联"),
-                        how: "建议隔离期内暂缓在此仓库使用同工具官方号；若确需继续，将自动剥离旧会话续接参数以空白对话启动".into(),
+                        title: "已封号的账号刚用过这个项目".into(),
+                        text: format!("「{hint}」被封前用过项目「{repo_label}」，马上换账号接着用容易被关联（隔离期还剩约 {hours_left} 小时）"),
+                        how: "建议过了隔离期再用；现在启动会开一个新对话，不接着原来的".into(),
                         default_pick: "once",
-                        choices: vec![ChoiceOpt { value: "once", label: "这次照样启动（新开空白对话）".into() }],
+                        choices: vec![ChoiceOpt { value: "once", label: "照样启动，开新对话".into() }],
                         repo_h: repo_h.clone(),
                         warns,
                     };
@@ -355,7 +365,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                     let stripped = strip_resume_flags(inp.tool.kind, inp.user_args);
                     if stripped != inp.user_args {
                         rewritten_args = Some(stripped);
-                        rewrite_note = Some("风控保护：死号隔离期内已自动剥离会话续接参数，改以空白对话启动".into());
+                        rewrite_note = Some("已封号的账号刚用过这个项目：这次开了新对话，没有接着原来的".into());
                     }
                 }
                 break;
@@ -363,7 +373,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
         }
     }
 
-    // 5) 同仓库短时跨号接力 / 同工具并发（默认 5 分钟冷却，支持 `mute` = 在此仓库不再问）
+    // 5) 同仓库短时跨号接力 / 同工具并发（默认 5 分钟冷却，支持 `mute` = 这个项目以后不再问）
     if settings.cooldown_mins > 0 && !repo_h.is_empty() && !is_repo_muted(&local_doc, inp.tool.name, &repo_h) {
         let cool_secs = (settings.cooldown_mins as f64) * 60.0;
         if let Some((other_name, active_now, gap_secs)) =
@@ -372,25 +382,33 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
             let scope = format!("handoff:{}:{id}:{repo_h}", inp.tool.name);
             match matched_grant(inp.grants, &scope, "once", &["once", "mute"]) {
                 None => {
-                    let desc = if active_now {
-                        format!("同工具账号「{other_name}」当前正在仓库「{repo_label}」运行会话，多个人号在同一仓库并发上报相同的仓库哈希指纹")
+                    let mins = settings.cooldown_mins;
+                    let (title, text, how) = if active_now {
+                        (
+                            "另一个账号正在用这个项目",
+                            format!("「{other_name}」正在项目「{repo_label}」里运行会话，两个账号同时用一个项目容易被关联"),
+                            format!("建议先结束「{other_name}」的会话，或者接着用「{other_name}」"),
+                        )
                     } else {
                         let secs = gap_secs.round().max(1.0) as i64;
-                        format!("同工具账号「{other_name}」{secs} 秒前刚在仓库「{repo_label}」结束会话（冷却窗口 {} 分钟），秒级切号接力会形成强时序关联", settings.cooldown_mins)
+                        (
+                            "这个项目刚换过账号",
+                            format!(
+                                "「{other_name}」{secs} 秒前刚用过项目「{repo_label}」，换账号的间隔不到 {mins} 分钟，容易被关联"
+                            ),
+                            format!("建议隔 {mins} 分钟再换账号"),
+                        )
                     };
                     return PreflightDecision::Ask {
                         code: "risk_repo_handoff",
                         scope,
-                        title: "同仓库短时跨号接力风险".into(),
-                        text: desc,
-                        how: format!(
-                            "建议等待 {} 分钟冷却后再切号，或选「在此仓库不再问」（可用 {} risk unmute 恢复）",
-                            settings.cooldown_mins, inp.tool.cmd
-                        ),
+                        title: title.into(),
+                        text,
+                        how,
                         default_pick: "once",
                         choices: vec![
                             ChoiceOpt { value: "once", label: "这次照样启动".into() },
-                            ChoiceOpt { value: "mute", label: "在此仓库不再问".into() },
+                            ChoiceOpt { value: "mute", label: "照样启动，这个项目以后不再问".into() },
                         ],
                         repo_h: repo_h.clone(),
                         warns,
@@ -414,13 +432,13 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                     return PreflightDecision::Ask {
                         code: "risk_session_pollution",
                         scope,
-                        title: "会话记录跨账号污染风险".into(),
+                        title: "要继续的是另一个账号的对话".into(),
                         text: pol.description,
                         how: pol.how,
                         default_pick: pol.fix_value,
                         choices: vec![
                             ChoiceOpt { value: pol.fix_value, label: pol.fix_label },
-                            ChoiceOpt { value: "once", label: "这次原样续接".into() },
+                            ChoiceOpt { value: "once", label: "直接继续".into() },
                         ],
                         repo_h,
                         warns,
@@ -485,10 +503,11 @@ fn detect_claude_pollution(key: &str, cwd: &str, args: &[String]) -> Option<Poll
     let tag = old_sid[..old_sid.len().min(8)].to_string();
     Some(PollutionHit {
         target_tag: tag,
-        description: format!("当前账号「{}」正尝试续接属于同工具另一官方账号的 Claude Code 会话，直接原样续接会跨号串联请求链（cc_prev_req 与 session-owner）", name_of(key)),
-        how: "推荐派生脱敏会话副本（保留完整上下文与任务列表，剥离原账号归属与历史 requestId）".into(),
+        // 请求里带着上一条的编号（cc_prev_req）和会话的主人（session-owner）
+        description: format!("这个对话是用另一个 Claude 账号创建的，用「{}」直接继续会让两个账号关联起来", name_of(key)),
+        how: "建议复制一份再继续：对话和任务列表都保留，去掉原账号的标识，原来的对话不变".into(),
         fix_value: "sanitize",
-        fix_label: "派生脱敏副本并启动".into(),
+        fix_label: "复制一份再继续".into(),
         fixed_args: Vec::new(),
         fixed_note: String::new(),
         claude_lazy_sanitize: true,
@@ -542,12 +561,15 @@ fn detect_codex_explicit_pollution(key: &str, args: &[String]) -> Option<Polluti
     let short = &tid[..tid.len().min(8)];
     Some(PollutionHit {
         target_tag: short.to_string(),
-        description: format!("显式指定的 Codex 会话 {short} 由另一官方 ChatGPT 账号创建，直接 resume 会混用跨号会话身份"),
-        how: "推荐改用 fork 在当前账号名下分叉独立会话副本，原会话保持不动".into(),
+        description: format!(
+            "这个对话（{short}）是用另一个 ChatGPT 账号创建的，用「{}」直接继续会让两个账号关联起来",
+            name_of(key)
+        ),
+        how: "建议复制一份再继续（codex fork），原来的对话不变".into(),
         fix_value: "sanitize",
-        fix_label: "自动分叉（fork）副本并启动".into(),
+        fix_label: "复制一份再继续".into(),
         fixed_args: fixed,
-        fixed_note: format!("跨账号续接：已将显式 resume {short} 改写为 fork {short}"),
+        fixed_note: format!("跨账号续接：对话 {short} 复制了一份（codex fork），原来的不动"),
         claude_lazy_sanitize: false,
     })
 }
@@ -662,14 +684,16 @@ fn detect_agy_continue_pollution(tool: &Tool, key: &str, args: &[String]) -> Opt
     let stripped = strip_resume_flags(Kind::Agy, args);
     Some(PollutionHit {
         target_tag: if short.is_empty() { "agy-latest".into() } else { short.to_string() },
+        // agy 的会话库是 SQLite 里的 protobuf，没法像另外两种那样复制一份、去掉原账号的标识
         description: format!(
-            "Antigravity 即将续接的对话（{short}）最近由另一官方 Gemini 账号「{other_name}」使用，共用会话库直接续接会导致跨号串联"
+            "这个对话（{short}）最近是 Gemini 账号「{other_name}」在用，用「{}」直接继续会让两个账号关联起来",
+            name_of(key)
         ),
-        how: "Antigravity 会话库为私有 SQLite protobuf 格式，建议剥离续接参数改为新开空白对话启动".into(),
+        how: "Antigravity 的对话复制不了，建议开新对话".into(),
         fix_value: "fresh",
-        fix_label: "改为新开空白对话启动".into(),
+        fix_label: "开新对话".into(),
         fixed_args: stripped,
-        fixed_note: "跨账号防串联：已去掉续接参数，改以空白对话启动 Antigravity".into(),
+        fixed_note: format!("已开新对话，没有接着「{other_name}」的那一个"),
         claude_lazy_sanitize: false,
     })
 }
@@ -751,7 +775,7 @@ fn find_recent_different_country(
                 consider(
                     ed.get("at").and_then(|t| t.as_num()).unwrap_or(0.0),
                     &ed.str("cc").map(|s| s.to_string()).unwrap_or_default(),
-                    "本机",
+                    "这台设备",
                 );
             }
         }
@@ -762,7 +786,7 @@ fn find_recent_different_country(
                 consider(
                     rd.get("end").or_else(|| rd.get("at")).and_then(|t| t.as_num()).unwrap_or(0.0),
                     &rd.str("cc").map(|s| s.to_string()).unwrap_or_default(),
-                    "本机",
+                    "这台设备",
                 );
             }
         }

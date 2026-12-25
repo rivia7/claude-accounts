@@ -191,7 +191,7 @@
 `macos/Sources/CcaApp/LogoGlyph.swift` 直接引用（Logo 的形状和颜色只写在那一处），图标是 `macos/tools/make-icon --flat --opaque` 画的
 （`ios/App/Assets.xcassets`：铺满、不带透明通道，圆角系统自己裁）。
 
-- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
+- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|risk|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
   `list` 是远程会话，`sort` 是远程会话的「排序」，`accounts` 是总览，`account-cost` 是从折合金额页点进去的账号页；`account`、`account-cost` 另带 `-account N`：第几个账号，各台电脑的接着数；
   `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛、紧凑的样子，没写的是 Claude、全部套餐、全部账号、卡片；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
   `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉；都可以带 `-toast`：在那一屏上另外浮出一句提示，看它浮在哪——终端下面一直显示着的按键条上面、设置那一页上面……）。

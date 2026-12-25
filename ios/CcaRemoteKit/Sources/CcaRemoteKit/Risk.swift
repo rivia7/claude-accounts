@@ -4,8 +4,10 @@
 import Foundation
 
 /// 那台电脑上启动前风控拦截的策略设置（宿主的 `risk_settings`，同 PROTOCOL 2.2 的 `config.risk`）：
-/// 远程管理的菜单与「账号风控」页里改它（ManageOp.riskIntercept、riskKnob、riskDefault）
+/// 远程管理的菜单与「账号风控」页里改它（ManageOp.riskWatch、riskIntercept、riskKnob、riskDefault）
 public struct HostRiskSettings: Equatable, Sendable {
+    /// 哪种工具的官方账号查：一种工具一个开关，照界面上列工具的先后
+    public static let watchKeys = ["claude", "codex", "agy"]
     /// 认得的几项整数窗口，照界面上列的先后：同仓切号冷却（分钟）、跨国跳变拦截（分钟）、死号活跃仓库替身隔离期（小时）
     public static let knobKeys = ["cooldown", "travel", "quarantine"]
     /// 整数窗口允许发送的上限（电脑那头还会按每一项自己的 max 校验）
@@ -54,16 +56,26 @@ public struct HostRiskSettings: Equatable, Sendable {
 
     public let intercept: BoolItem
     public let items: [String: IntItem]
+    /// 哪种工具的官方账号查（键是工具；默认只有 Claude）。4.1.20 及以前的 cca 没有这几项：空的，三种都查、没有开关
+    public let watch: [String: BoolItem]
 
     public var shown: [String] { Self.knobKeys.filter { items[$0] != nil } }
 
+    /// 有开关的工具
+    public var watchable: [String] { Self.watchKeys.filter { watch[$0] != nil } }
+
+    /// 这种工具的账号查不查：关着的不打分、不标，启动前也不问
+    public func watches(_ tool: String) -> Bool { watch[tool]?.value ?? true }
+
     public var isCustom: Bool {
         intercept.value != intercept.defaultValue || items.values.contains { $0.value != $0.defaultValue }
+            || watch.values.contains { $0.value != $0.defaultValue }
     }
 
-    public init(intercept: BoolItem, items: [String: IntItem]) {
+    public init(intercept: BoolItem, items: [String: IntItem], watch: [String: BoolItem] = [:]) {
         self.intercept = intercept
         self.items = items
+        self.watch = watch
     }
 
     init?(json: Any?) {
@@ -72,7 +84,11 @@ public struct HostRiskSettings: Equatable, Sendable {
         for k in Self.knobKeys {
             if let item = IntItem(json: d[k]) { items[k] = item }
         }
-        self.init(intercept: ic, items: items)
+        var watch: [String: BoolItem] = [:]
+        for k in Self.watchKeys {
+            if let item = BoolItem(json: d[k]) { watch[k] = item }
+        }
+        self.init(intercept: ic, items: items, watch: watch)
     }
 }
 
@@ -97,7 +113,7 @@ public struct AccountRisk: Equatable, Sendable {
         init?(json: Any?) {
             guard let j = json as? [String: Any] else { return nil }
             let code = Texts0.nonEmpty(clean(j["code"], 32)) ?? "suspect_ban"
-            let detail = Texts0.nonEmpty(clean(j["detail"], 160)) ?? "检测到疑似封禁报错"
+            let detail = Texts0.nonEmpty(clean(j["detail"], 160)) ?? "官方返回了账号被停用的报错"
             self.init(code: code, detail: detail, atEpoch: finiteNumber(j["at"]))
         }
     }
@@ -321,7 +337,7 @@ public struct HostRisk: Equatable, Sendable {
         init?(json: Any?) {
             guard let j = json as? [String: Any], let rawID = (j["id"] as? String)?.lowercased(), HostRisk.tombIDOK(rawID) else { return nil }
             self.init(id: rawID,
-                      hint: Texts0.nonEmpty(clean(j["hint"], 48)) ?? "封禁账号",
+                      hint: Texts0.nonEmpty(clean(j["hint"], 48)) ?? "已封号的账号",
                       by: clean(j["by"], 48),
                       exitsCount: max(roundedInt(j["exits"]) ?? 0, 0),
                       reposCount: max(roundedInt(j["repos"]) ?? 0, 0),
@@ -348,7 +364,7 @@ public struct HostRisk: Equatable, Sendable {
                   rawRepo != "all", HostRisk.repoOK(rawRepo)
             else { return nil }
             self.init(repo: rawRepo,
-                      label: Texts0.nonEmpty(clean(j["label"], 64)) ?? "仓库 #\(String(rawRepo.prefix(8)))",
+                      label: Texts0.nonEmpty(clean(j["label"], 64)) ?? "项目 #\(String(rawRepo.prefix(8)))",
                       atEpoch: finiteNumber(j["at"]))
         }
     }

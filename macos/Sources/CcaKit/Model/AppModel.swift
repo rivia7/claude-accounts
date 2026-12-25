@@ -2147,11 +2147,37 @@ final class AppModel {
     var riskSettings: RiskSettings? { state?.config?.risk }
     private(set) var riskInterceptPending: Bool? = nil
     private(set) var riskKnobPending: [RiskSettings.KnobKey: Int] = [:]
+    private(set) var riskWatchPending: [ToolID: Bool] = [:]
     private(set) var riskBusy = false
 
     var riskInterceptOn: Bool { riskInterceptPending ?? riskSettings?.intercept.value ?? true }
 
     func riskKnobValue(_ k: RiskSettings.KnobKey) -> Int? { riskKnobPending[k] ?? riskSettings?.knobs[k]?.value }
+
+    /// 这种工具的官方账号查不查风控（正在改的照要改成的）；旧版 cca 三种都查
+    func riskWatched(_ t: ToolID) -> Bool { riskWatchPending[t] ?? riskSettings?.watches(t) ?? true }
+
+    /// 查哪几种工具的账号；旧版 cca 没有这几个开关：nil
+    var riskWatchedTools: [ToolID]? {
+        guard let s = riskSettings, !s.watch.isEmpty else { return nil }
+        return ToolID.allKnown.filter { riskWatched($0) }
+    }
+
+    /// 这种工具有没有这个开关（旧版 cca 没有）
+    func riskWatchable(_ t: ToolID) -> Bool { riskSettings?.watch[t] != nil }
+
+    func setRiskWatch(_ t: ToolID, _ on: Bool) {
+        guard phase == .ready, let client, riskWatchable(t), riskWatchPending[t] == nil, on != riskWatched(t) else { return }
+        riskWatchPending[t] = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.riskWatch(t, on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改 \(Texts.product(t)) 账号的风控检测失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.riskWatchPending[t] = nil
+        }
+    }
 
     func setRiskIntercept(_ on: Bool) {
         guard phase == .ready, let client, riskSettings != nil, riskInterceptPending == nil, on != riskInterceptOn else { return }
@@ -2160,7 +2186,7 @@ final class AppModel {
         Task { [weak self] in
             let res = await client.execute(.riskIntercept(on: on), prompter: prompter)
             guard let self else { return }
-            self.finish(res, failureTitle: "修改风控拦截开关失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            self.finish(res, failureTitle: "修改「\(Texts.riskInterceptLabel)」失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
             await self.loadState()
             self.riskInterceptPending = nil
         }
@@ -2174,22 +2200,22 @@ final class AppModel {
         Task { [weak self] in
             let res = await client.execute(.riskKnob(key: k.rawValue, value: n), prompter: prompter)
             guard let self else { return }
-            self.finish(res, failureTitle: "修改风控策略失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            self.finish(res, failureTitle: "修改账号风控设置失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
             await self.loadState()
             self.riskKnobPending[k] = nil
         }
     }
 
-    /// 确认标记账号为已封号（立下 30 天脱敏封号墓碑，开启烧毁出口强拦、死号仓库隔离与关联存活号防连坐加分）
+    /// 标记为已封号，先问一次（`cca risk banned`：记录保留 30 天，docs/dev/risk.md）
     func markAccountBanned(_ ref: AccountRef) {
         guard phase == .ready, let client, let a = account(ref), !a.isAPI, !riskBusy else { return }
         riskBusy = true
         let prompter = hooks.prompter
         Task { [weak self] in
             let ask = ConsentEvent(item: .riskConflict, scope: "ban:\(a.key)", grant: "risk_ban:\(a.key)",
-                                   title: "为「\(a.displayName)」开启 30 天封号防连坐保护",
-                                   question: "确认该账号已被官方封禁吗？",
-                                   detail: "标记后将保留 30 天脱敏封号墓碑（即使删除账号也照常生效）：\n1. 该账号曾用出口将列入烧毁出口，强拦同工具任何账号继续落上去；\n2. 该账号近期活跃过的代码仓库进入隔离期保护；\n3. 同工具高关联存活账号将附加防连坐风险警示。",
+                                   title: "把「\(a.displayName)」标记为已封号",
+                                   question: "确认这个账号已经被封了吗？",
+                                   detail: "标记后 30 天内（删掉这个账号也算）：\n1. 它不能再启动，其他 \(Texts.product(ref.tool)) 账号也不能用它用过的出口；\n2. 在它最近用过的项目里换其他账号，会先提醒你；\n3. 和它关联深的账号会提高风险分。",
                                    severity: .warn, defaultYes: false)
             let ok = await prompter.confirm(ask)
             guard let self else { return }
@@ -2198,13 +2224,13 @@ final class AppModel {
                 return
             }
             let res = await client.execute(.riskBan(ref.tool, key: ref.key), prompter: prompter)
-            self.finish(res, failureTitle: "标记封号失败", success: nonEmpty(res.resultEvent?.message) ?? "已开启 30 天防连坐保护")
+            self.finish(res, failureTitle: "标记封号失败", success: nonEmpty(res.resultEvent?.message) ?? "已标记为封号")
             await self.loadState()
             self.riskBusy = false
         }
     }
 
-    /// 撤销封号墓碑或消除疑似封禁标记
+    /// 撤销封号标记，或者说疑似封号是误报
     func unbanRiskTarget(tool: ToolID, target: String, label: String) {
         guard phase == .ready, let client, !riskBusy else { return }
         riskBusy = true
@@ -2212,13 +2238,13 @@ final class AppModel {
         Task { [weak self] in
             let res = await client.execute(.riskUnban(tool, target: target), prompter: prompter)
             guard let self else { return }
-            self.finish(res, failureTitle: "撤销「\(label)」标记失败", success: nonEmpty(res.resultEvent?.message) ?? "已撤销")
+            self.finish(res, failureTitle: "撤销「\(label)」的封号标记失败", success: nonEmpty(res.resultEvent?.message) ?? "已撤销")
             await self.loadState()
             self.riskBusy = false
         }
     }
 
-    /// 清除同仓短时切号豁免
+    /// 选过「这个项目以后不再问」的恢复提醒
     func unmuteRiskRepo(tool: ToolID?, target: String?) {
         guard phase == .ready, let client, !riskBusy else { return }
         riskBusy = true
@@ -2226,7 +2252,7 @@ final class AppModel {
         Task { [weak self] in
             let res = await client.execute(.riskUnmute(tool, target: target), prompter: prompter)
             guard let self else { return }
-            self.finish(res, failureTitle: "清除仓库豁免失败", success: nonEmpty(res.resultEvent?.message) ?? "已恢复提醒")
+            self.finish(res, failureTitle: "恢复提醒失败", success: nonEmpty(res.resultEvent?.message) ?? "已恢复提醒")
             await self.loadState()
             self.riskBusy = false
         }

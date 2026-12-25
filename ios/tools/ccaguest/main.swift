@@ -255,6 +255,9 @@ func riskSettingsJSON(_ r: HostRiskSettings?) -> Any {
     for (k, item) in r.items {
         out[k] = [item.value, item.defaultValue, item.max, item.choices] as [Any]
     }
+    for (k, item) in r.watch {
+        out[k] = [item.value, item.defaultValue] as [Any]
+    }
     return out
 }
 
@@ -660,6 +663,8 @@ case "manage":
             op = .riskDefault
         } else if rest.count >= 2, rest[0] == "intercept", ["on", "off"].contains(rest[1]) {
             op = .riskIntercept(on: rest[1] == "on")
+        } else if rest.count >= 2, HostRiskSettings.watchKeys.contains(rest[0]), ["on", "off"].contains(rest[1]) {
+            op = .riskWatch(tool: rest[0], on: rest[1] == "on")
         } else if rest.count >= 2, let n = Int(rest[1]) {
             op = .riskKnob(key: rest[0], value: n)
         }

@@ -966,15 +966,22 @@ class DemoTweaks {
     val relayPrefer = HashSet<String>()
     val relayIPs = HashMap<String, DemoRelayIPs>()
     val relayWait = HashSet<String>()
+    /** 检测哪种工具的账号（电脑|工具，改过的）：默认只有 Claude */
+    val riskWatch = HashMap<String, Boolean>()
     val riskIntercept = HashMap<String, Boolean>()
     val riskKnobs = HashMap<String, Int>()
     val riskBanned = HashSet<String>()
     val riskUnbannedTombs = HashSet<String>()
     val riskUnmuted = HashSet<String>()
 
+    fun riskWatched(pid: String, tool: String): Boolean = riskWatch[pid + "|" + tool] ?: (tool == "claude")
+
     fun riskSettingsDoc(pid: String): Map<String, Any?> {
         val ic = riskIntercept[pid] ?: true
         return mapOf(
+            "claude" to mapOf("value" to riskWatched(pid, "claude"), "default" to true),
+            "codex" to mapOf("value" to riskWatched(pid, "codex"), "default" to false),
+            "agy" to mapOf("value" to riskWatched(pid, "agy"), "default" to false),
             "intercept" to mapOf("value" to ic, "default" to true),
             "cooldown" to mapOf("value" to (riskKnobs[pid + "|cooldown"] ?: 5), "default" to 5, "max" to 1440, "choices" to listOf(0, 2, 5, 10, 15, 30, 60)),
             "travel" to mapOf("value" to (riskKnobs[pid + "|travel"] ?: 60), "default" to 60, "max" to 1440, "choices" to listOf(0, 15, 30, 60, 120, 240)),
@@ -1002,16 +1009,22 @@ class DemoTweaks {
                 ),
             )
         }
+        val watched = riskWatched(pid, "claude")
+        val edges = if (watched) {
+            listOf(
+                mapOf(
+                    "a" to a1, "b" to a3, "a_name" to n1, "b_name" to n3, "pct" to 24, "high" to false,
+                    "reasons" to listOf(mapOf("code" to "custom_ext", "pct" to 24, "text" to "共用 2 个自定义 MCP / 插件 / 技能")),
+                ),
+            )
+        } else {
+            emptyList()
+        }
         return mapOf(
             "tools" to mapOf(
                 "claude" to mapOf(
-                    "custom" to 2,
-                    "edges" to listOf(
-                        mapOf(
-                            "a" to a1, "b" to a3, "a_name" to n1, "b_name" to n3, "pct" to 24, "high" to false,
-                            "reasons" to listOf(mapOf("code" to "custom_ext", "pct" to 24, "text" to "共享 2 项本地自定义 MCP / 技能配置")),
-                        ),
-                    ),
+                    "custom" to if (watched) 2 else 0,
+                    "edges" to edges,
                     "clusters" to emptyList<Map<String, Any?>>(),
                     "tombstones" to tombs,
                     "muted" to muted,
@@ -1193,27 +1206,29 @@ class DemoTweaks {
             if (a["kind"] == "oauth") {
                 if (id in riskBanned) {
                     a["risk"] = mapOf(
-                        "score" to 100, "level" to "high", "banned" to true, "hard" to true, "glance" to "已标封禁 · 防连坐保护中",
+                        "score" to 100, "level" to "high", "banned" to true, "hard" to true, "glance" to "已封号",
                         "factors" to listOf(
                             mapOf(
                                 "code" to "banned_tombstone", "cat" to "ban", "pts" to 100, "hard" to true,
-                                "title" to "账号已标定为官方封禁（30 天防连坐保护生效中）",
-                                "advice" to "曾用出口已锁定强拦，近期活跃仓库已进入替身隔离期",
+                                "title" to "已标记为封号（记录保留 30 天）",
+                                "advice" to "其他账号不要再用它的出口和项目；已经解封就撤销标记",
                             ),
                         ),
                     )
+                } else if (!riskWatched(pid, a["tool"] as? String ?: "")) {
+                    a["risk"] = null
                 } else if (id == DemoAccounts.id(1)) {
                     a["risk"] = mapOf(
                         "score" to 18, "level" to "low", "max_link" to 24, "glance" to "",
                         "factors" to listOf(
                             mapOf(
                                 "code" to "downgraded_opus", "cat" to "feedback", "pts" to 18,
-                                "title" to "最近一次模型检测显示 Opus 疑似降智",
-                                "advice" to "建议核查出口纯净度与时区一致性，必要时降低并发频率",
+                                "title" to "模型检测有异常（Opus 疑似降智 22%）",
+                                "advice" to "换一个更干净的节点，少用一阵再检测",
                             ),
                         ),
                         "linked" to listOf(
-                            mapOf("name" to (names[DemoAccounts.id(3)] ?: "备用"), "pct" to 24, "high" to false, "summary" to "共享 2 项本地自定义 MCP / 技能配置"),
+                            mapOf("name" to (names[DemoAccounts.id(3)] ?: "备用"), "pct" to 24, "high" to false, "summary" to "共用 2 个自定义 MCP / 插件 / 技能"),
                         ),
                     )
                 } else if (a["risk"] == null) {

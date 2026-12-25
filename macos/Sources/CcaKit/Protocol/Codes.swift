@@ -711,7 +711,7 @@ struct ConsentItem: KnownValues {
     static let browserPull = ConsentItem(rawValue: "browser_pull")
     /// `cca [codex|agy] browser config team|own|set`：账号的浏览器改用 Team 定的配置、换回这台 Mac 自己原来的、换成指定的机型和系统（范围是账号目录名和换成哪一份，默认同意）。
     static let browserConfig = ConsentItem(rawValue: "browser_config")
-    /// 启动前高危风控冲突确认（带 `choices`：单次放行、在此仓库不再问、派生脱敏副本等，默认不启动；PROTOCOL 4.2）
+    /// 启动前发现账号有风险，先问（带 `choices`：这次照样启动、这个项目以后不再问、复制一份再继续……，默认不启动；PROTOCOL 4.2）
     static let riskConflict = ConsentItem(rawValue: "risk_conflict")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .exitMismatch, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,

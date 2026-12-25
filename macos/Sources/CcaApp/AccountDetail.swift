@@ -53,7 +53,7 @@ struct AccountDetail: View {
                         }
                         // 模型检测（查「降智」，整行）：cca 有这个功能、或者留着上次的结论时；Team 给的账号、这台电脑是成员的也有（说只在管理员设备上检测）
                         if a.can.fingerprint || a.fingerprint != nil || a.canWhy["fingerprint"] == .teamAdmin { FingerprintSection(account: a) }
-                        // 风控评估（单号风险评分、因子建议、疑似封禁确认与同工具关联账号；官方账号整行）
+                        // 账号风控（风险评分、原因和建议、疑似封号的确认、关联的账号；官方账号整行）
                         if !a.isAPI, a.risk != nil { RiskSection(account: a) }
                         // Team 给的账号：在哪些设备上用（整行，不进并排的两栏）
                         if a.can.devices { DevicesSection(account: a) }

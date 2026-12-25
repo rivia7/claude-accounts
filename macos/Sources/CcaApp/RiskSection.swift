@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 账号详情页的「风控评估」一节（仅官方账号、有 `account.risk` 时展示）：
-/// 展示单账号 0–100 风险评分、疑似封禁确认/消除提示条、命中风险因子与整改建议、最高关联同工具账号，以及手动标记/解除封号防连坐入口。
+/// 账号详情页的「账号风控」一节（仅官方账号、有 `account.risk` 时展示）：风险评分（0–100）、疑似封号时的确认和误报、
+/// 每条原因和建议、关联度最高的几个账号，手动标记和撤销封号。
 struct RiskSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -9,43 +9,43 @@ struct RiskSection: View {
     var body: some View {
         if let rk = account.risk {
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader("风控评估") {
+                SectionHeader(Texts.riskTitle) {
                     HStack(spacing: 8) {
                         Tag(text: Texts.riskBadgeText(rk), color: Palette.risk(rk))
                         if model.riskAvailable {
-                            Button("全部关联图谱") { model.selection = .risk }
+                            Button("查看全部账号") { model.selection = .risk }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                         }
                         if rk.banned {
-                            Button("解除封号墓碑") {
+                            Button("撤销封号标记") {
                                 model.unbanRiskTarget(tool: account.tool, target: account.key, label: account.displayName)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .disabled(model.riskBusy)
                         } else {
-                            Button("标记封号…") {
+                            Button("标记为已封号…") {
                                 model.markAccountBanned(account.ref)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .disabled(model.riskBusy)
-                            .help("确认该账号已被官方封禁时，立下 30 天脱敏封号墓碑：强拦同工具账号复用其烧毁出口、隔离近期活跃仓库，并向关联存活号发出防连坐提醒")
+                            .help("账号确实被封了再标记：30 天内其他账号不能用它的出口，在它最近的项目里换账号会先提醒，避免一起被封")
                         }
                     }
                 }
 
                 if let sus = rk.suspect, !rk.banned {
                     Banner(systemImage: "exclamationmark.shield.fill", tint: .red,
-                           title: "检测到疑似封禁报错（\(sus.code)）",
-                           message: "\(sus.detail)。若核实账号已被封禁，请立即开启 30 天防连坐保护，阻止其他账号误踩同一烧毁出口或仓库导致连环封禁。") {
-                        Button("误报，消除标记") {
+                           title: "这个账号可能被封了",
+                           message: "\(sus.detail)。确认被封就标记一下：30 天内其他账号不能用它的出口，避免一起被封。") {
+                        Button("误报") {
                             model.unbanRiskTarget(tool: account.tool, target: account.key, label: account.displayName)
                         }
                         .buttonStyle(.bordered)
                         .disabled(model.riskBusy)
-                        Button("确认被封（开启防连坐）") {
+                        Button("确认被封…") {
                             model.markAccountBanned(account.ref)
                         }
                         .buttonStyle(.borderedProminent)
@@ -55,7 +55,7 @@ struct RiskSection: View {
                 }
 
                 if rk.factors.isEmpty {
-                    Text("当前未发现显著风险因子（出口环境、会话并发频率与跨账号隔离状态正常）。")
+                    Text("没有发现风险：出口、使用频率、和其他账号的关联都正常。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -82,7 +82,7 @@ struct RiskSection: View {
 
                 if !rk.linked.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("同工具关联账号（最高关联 \(rk.maxLinkPct)%）")
+                        Text("关联的账号（最高 \(rk.maxLinkPct)%）")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ForEach(rk.linked) { peer in

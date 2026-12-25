@@ -134,7 +134,7 @@ pub fn fetch_online_view(tool: &Tool, key: &str, v: &V, timeout_secs: i64) -> Di
         if policy_sources(tool).has(&parse_key(key).1.to_lowercase()) {
             out.set("team", true);
             out.set("reachable", false);
-            out.set("note", format!("未能核实其他设备实时状态（{reason}）"));
+            out.set("note", format!("没查其他设备是否在用这个账号：{reason}"));
         }
         return out;
     }
@@ -147,18 +147,18 @@ pub fn fetch_online_view(tool: &Tool, key: &str, v: &V, timeout_secs: i64) -> Di
     let my_fp = hub.cfg.at("fp").py_str();
     let Ok(aid) = presence_aid(&salt, tool.name, &email) else {
         out.set("reachable", false);
-        out.set("note", "未能核实其他设备实时状态（Team 盐格式无效）");
+        out.set("note", "没查到其他设备是否在用这个账号：Team 的配置有问题");
         return out;
     };
     let payload = dict! { "accounts" => List::from_vec(vec![V::from(aid.as_str())]) };
     let Ok((code, resp)) = presence_post(&hub.cfg, "view", &payload, timeout_secs.max(1)) else {
         out.set("reachable", false);
-        out.set("note", "未能核实其他设备实时状态（请求 Team 服务器出错）");
+        out.set("note", "没查到其他设备是否在用这个账号：连不上 Team 的服务器");
         return out;
     };
     if code != 200 {
         out.set("reachable", false);
-        out.set("note", "未能核实其他设备实时状态（Team 服务器暂不可达）");
+        out.set("note", "没查到其他设备是否在用这个账号：Team 的服务器出错");
         return out;
     }
     let peers = List::new();

@@ -2086,6 +2086,9 @@ do {
     let mp = { (op: ManageOp) -> String? in op.payload.map { String(decoding: $0, as: UTF8.self) } }
     check(mp(.riskIntercept(on: true)) == #"{"v":1,"op":"risk_set","i":"intercept","on":true}"#
           && mp(.riskIntercept(on: false)) == #"{"v":1,"op":"risk_set","i":"intercept","on":false}"#
+          && mp(.riskWatch(tool: "codex", on: true)) == #"{"v":1,"op":"risk_set","i":"codex","on":true}"#
+          && mp(.riskWatch(tool: "claude", on: false)) == #"{"v":1,"op":"risk_set","i":"claude","on":false}"#
+          && mp(.riskWatch(tool: "vim", on: true)) == nil
           && mp(.riskKnob(key: "cooldown", value: 5)) == #"{"v":1,"op":"risk_set","i":"cooldown","x":5}"#
           && mp(.riskKnob(key: "quarantine", value: 0)) == #"{"v":1,"op":"risk_set","i":"quarantine","x":0}"#
           && mp(.riskKnob(key: "unknown", value: 5)) == nil
@@ -2134,6 +2137,14 @@ do {
           && rsHost?.items["cooldown"]?.options(current: 12) == [0, 5, 10, 12, 30]
           && HostStatus(json: ["v": 1, "machine": "m", "risk_settings": ["cooldown": ["value": 5, "default": 5]]], age: 0, received: 0)?.riskSettings == nil,
           "HostStatus.riskSettings：启动前风控拦截策略")
+    // 哪种工具查：新版的 cca 一种工具一项（默认只有 Claude）；旧版的没有，三种都查、没有开关
+    let on = ["value": true, "default": true], off = ["value": false, "default": false]
+    let rsWatch = HostRiskSettings(json: ["intercept": on, "claude": on, "codex": off, "agy": ["value": true, "default": false], "vim": on])
+    check(rsWatch?.watchable == ["claude", "codex", "agy"] && rsWatch?.watches("claude") == true && rsWatch?.watches("codex") == false
+          && rsWatch?.watches("agy") == true && rsWatch?.isCustom == true
+          && HostRiskSettings(json: ["intercept": on, "claude": on, "codex": off, "agy": off])?.isCustom == false
+          && rsHost?.watchable == [] && rsHost?.watches("codex") == true,
+          "HostRiskSettings.watch：哪种工具的账号查")
 
     let ar = AccountStatus(json: [
         "id": macc, "tool": "claude", "name": "a",

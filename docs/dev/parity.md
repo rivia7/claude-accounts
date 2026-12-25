@@ -34,7 +34,7 @@
 | 换成独立浏览器的安装引导、按账号固定的配置和它经 Team 的同步、给账号指定机型和 macOS 的版本、自动更新内核和每个账号的开关（`browser setup`、`browser config`、`browser kernel auto`，browser.md）；浏览器服务的套餐（按独立浏览器的个数，三种工具一起算） | ✓ | ✓ | ✓ |
 | 账号浏览器和云端自动同步、所有账号一起看、一键备份、立即同步、全部同步（`browser sync`、`browser list`、`browser backup --all`、`browser sync now [账号 | --all]`：三种工具的账号一起，browser.md） | ✓ | ✓ | ✓（Google 的登录绑着设备，换到别的 Mac 上可能要重新登录） |
 | 模型检测（旗舰、次旗舰像不像要的那个系列，查「降智」：`fingerprint`，fingerprint.md；频率经 Team 共用、每天自动检测两次、检测完清理、阈值每种工具一个、这台设备上排队一个一个来，三种工具一样） | ✓（Fable、Opus；`--safe-mode`、不给工具、换成检测用的系统提示） | ✓（Astra、Sol；换成检测用的说明文件，关不掉的 `exec` 用过的回复不算） | ✓（Carbon、Neon；换不了系统提示、关不了工具：用过工具的回复不算；2026-12-05 真账号上跑通了） |
-| 账号风控、同工具多账号关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐（`risk`，risk.md；按工具独立分域，第三方 API 账号豁免，Team 双通道端到端加密同步活跃时间线与墓碑，四端一致） | ✓（跨号会话污染可选 `resume.rs` 派生脱敏副本；捕获 `OAuthAccountOnHoldError` 等结构化封禁特征） | ✓（跨号 `codex resume` 污染可选自动 fork 副本；捕获 `account_deactivated` 等结构化封禁特征） | ✓（跨号续接污染可选剥离 `--continue` / `--conversation` 改开新会话；捕获 `ACCOUNT_DISABLED` 等结构化封禁特征） |
+| 账号风控、同工具多账号关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐（`risk`，risk.md；按工具独立分域，第三方 API 账号豁免，Team 双通道端到端加密同步活跃时间线与墓碑，四端一致） | ✓（默认查；跨号会话污染可选 `resume.rs` 派生脱敏副本；捕获 `OAuthAccountOnHoldError` 等结构化封禁特征） | ✓（默认不查，`cca risk set codex on` 打开：维护者 2026-12-25 要的；跨号 `codex resume` 污染可选自动 fork 副本；捕获 `account_deactivated` 等结构化封禁特征） | ✓（默认不查，`cca risk set agy on` 打开；跨号续接污染可选剥离 `--continue` / `--conversation` 改开新会话；捕获 `ACCOUNT_DISABLED` 等结构化封禁特征） |
 | 查用量 | ✓（5 小时、本周、分模型） | ✓（5 小时、本周、重置次数） | ✓（几组额度） |
 | 每周用量统计（`usage_weeks`、用量统计页） | ✓ | ✓ | ✓（每组额度各记一份：`usage_weeks_groups`，usage.md） |
 | 周结算提醒、额度用完 / 恢复的通知 | ✓ | ✓ | ✓（看用得最少的那组） |

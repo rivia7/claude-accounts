@@ -46,7 +46,7 @@ struct AccountDetailView: View {
                             if let net = found.account.net {
                                 NetSection(account: found.account, net: net, now: now)
                             }
-                            // 风控评估（Mac App 账号页的「风控评估」一节：官方账号且宿主放上来 risk 时展示）
+                            // 账号风控（Mac App 账号页的同一节：官方账号、电脑放上来 risk 时有）
                             if !found.account.isAPI, found.account.risk != nil {
                                 AccountRiskSection(peer: found.peer, account: found.account)
                             }

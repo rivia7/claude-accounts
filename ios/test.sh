@@ -206,6 +206,8 @@ for mode in light dark; do
 	shot browser-pick -screen browser-pick -tips off
 	# 所有账号的浏览器那一页（总览那台电脑的「⋯」、账号页的「更多」里）
 	shot browsers -screen browsers -tips off
+	# 「账号风控」那一页（总览那台电脑的「⋯」里）：每种工具一个「检测」开关，默认只有 Claude 开着
+	shot risk -screen risk -tips off
 	shot manage-ask -screen manage-ask -tips off
 	shot alias-teams -screen alias-teams -tips off
 	shot alias-ask -screen alias-ask -tips off

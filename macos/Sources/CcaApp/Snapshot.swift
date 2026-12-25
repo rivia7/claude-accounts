@@ -646,10 +646,12 @@ enum Snapshot {
                 panel.close()
             }
         }
-        // 在设置窗口的中间、上面两张都看不全的两节，各另截一张：「并行评审」（导图顶上「评审设置…」弹出来的那一块，和设置窗口里的是同一个）、「会话限制」
+        // 在设置窗口的中间、上面两张都看不全的三节，各另截一张：「并行评审」（导图顶上「评审设置…」弹出来的那一块，和设置窗口里的是同一个）、「会话限制」、
+        // 「账号风控」
         let sections: [(name: String, panel: () -> NSPanel)] = [
             ("settings-review", { sectionPanel("评审设置", model: model) { ReviewerSection() } }),
             ("settings-limits", { sectionPanel("会话限制", model: model) { SessionLimitsSection() } }),
+            ("settings-risk", { sectionPanel("账号风控", model: model) { RiskSettingsSection() } }),
         ]
         for one in sections where only.isEmpty || only.contains("settings") || only.contains(one.name) {
             for (label, name) in appearances {

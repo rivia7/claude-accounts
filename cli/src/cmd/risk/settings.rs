@@ -1,15 +1,18 @@
 //! 账号风控的可调设置（`config.json` 的 `risk` 一节，默认的不写，都是默认时整项去掉）：
+//! - `claude` / `codex` / `agy`：这种工具的官方账号查不查（打分、标签、疑似封禁、启动前问）。默认只查 Claude（`WATCH`，维护者 2026-12-25 定的），
+//!   ChatGPT、Gemini 想查的自己打开；关着的只留确认过封禁以后的 30 天保护（`model::watched_report`）
 //! - `intercept`：启动前遇到高危硬冲突时是否弹窗/交互拦截（默认 `true`；烧毁出口在开启拦截时硬阻断）
 //! - `cooldown`：同仓库跨官方账号切号接力的冷却窗口（分钟，默认 `5`，`0` 是不拦同仓切号）
 //! - `travel`：同一官方账号跨国出口跳变（不可能旅行）的判定窗口（分钟，默认 `60`，`0` 是不拦跨国跳变）
 //! - `quarantine`：死号仓库替身隔离期（小时，默认 `48`，`0` 是不拦死号仓库隔离期）
 //!
 //! 测试环境变量 `CCA_RISK`：`off` / `0` 整个关掉启动前拦截与列表高风险标记（回归的 `run` 默认带 `off`，避免假环境多账号同 IP 干扰旧用例），
-//! 或逗号分隔覆盖单项（如 `intercept=1,cooldown=5,travel=60,quarantine=48`）。
+//! 或逗号分隔覆盖单项（如 `codex=1,intercept=1,cooldown=5,travel=60,quarantine=48`）。
 
 use crate::core::base::{Lock, CFG};
 use crate::core::ctx::cfg_save;
 use crate::core::model::cfg_load;
+use crate::core::tool::{tools, Tool};
 use crate::dict;
 use crate::py::fs::load_quiet;
 use crate::py::obj::{Dict, List, V};
@@ -18,6 +21,35 @@ use crate::py::text;
 use crate::py::{exit, R};
 
 pub const CFG_KEY: &str = "risk";
+
+/// 哪种工具的官方账号查（项的名字就是工具的）、默认查不查，照 TOOLS 的先后
+pub const WATCH: [(&str, bool); 3] = [("claude", true), ("codex", false), ("agy", false)];
+
+/// 这个项是不是「哪种工具查」（远程管理的 `i`、`cca risk set` 的项）
+pub fn watch_key(key: &str) -> Option<&'static str> {
+    WATCH.iter().find(|(k, _)| *k == key).map(|(k, _)| *k)
+}
+
+fn watch_at(key: &str) -> Option<usize> {
+    WATCH.iter().position(|(k, _)| *k == key)
+}
+
+/// 只有开、关的那几项默认是什么：启动前拦截、哪种工具查；别的项（数）是 None
+fn switch_default(key: &str) -> Option<bool> {
+    if key == "intercept" {
+        return Some(true);
+    }
+    WATCH.iter().find(|(k, _)| *k == key).map(|(_, on)| *on)
+}
+
+/// 开关的写法（命令行、`CCA_RISK`）
+fn on_off(v: &str) -> Option<bool> {
+    match v {
+        "1" | "on" | "true" => Some(true),
+        "0" | "off" | "false" => Some(false),
+        _ => None,
+    }
+}
 
 pub struct IntKnob {
     pub key: &'static str,
@@ -39,6 +71,8 @@ pub fn int_knob(key: &str) -> Option<&'static IntKnob> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RiskSettings {
+    /// 哪种工具的官方账号查，照 `WATCH` 的先后（看 `watches`）
+    pub watch: [bool; 3],
     pub intercept: bool,
     pub cooldown_mins: i64,
     pub travel_mins: i64,
@@ -49,14 +83,31 @@ pub struct RiskSettings {
 
 impl Default for RiskSettings {
     fn default() -> Self {
-        Self { intercept: true, cooldown_mins: 5, travel_mins: 60, quarantine_hours: 48, env_off: false }
+        Self {
+            watch: WATCH.map(|(_, on)| on),
+            intercept: true,
+            cooldown_mins: 5,
+            travel_mins: 60,
+            quarantine_hours: 48,
+            env_off: false,
+        }
     }
 }
 
 impl RiskSettings {
+    /// 这种工具的官方账号查不查：关着的不打分、不标、不认疑似封禁，启动前也不问
+    pub fn watches(&self, tool: &Tool) -> bool {
+        watch_at(tool.name).is_some_and(|i| self.watch[i])
+    }
+
     pub fn from_cfg(c: &Dict) -> Self {
         let mut s = Self::default();
         if let Some(d) = c.dict(CFG_KEY) {
+            for (i, (k, _)) in WATCH.iter().enumerate() {
+                if let Some(b) = d.get(k).and_then(|v| v.as_bool()) {
+                    s.watch[i] = b;
+                }
+            }
             if let Some(b) = d.get("intercept").and_then(|v| v.as_bool()) {
                 s.intercept = b;
             }
@@ -103,14 +154,12 @@ impl RiskSettings {
         for item in raw.split(',') {
             let (k, _, v) = text::partition(item.trim(), "=");
             let (k, v) = (k.trim(), v.trim());
+            if let Some(i) = watch_at(k) {
+                base.watch[i] = on_off(v).unwrap_or(base.watch[i]);
+                continue;
+            }
             match k {
-                "intercept" => {
-                    if matches!(v, "1" | "on" | "true") {
-                        base.intercept = true;
-                    } else if matches!(v, "0" | "off" | "false") {
-                        base.intercept = false;
-                    }
-                }
+                "intercept" => base.intercept = on_off(v).unwrap_or(base.intercept),
                 "cooldown" => {
                     if let Some(n) = text::to_int(v).filter(|n| (0..=240).contains(n)) {
                         base.cooldown_mins = n;
@@ -148,6 +197,9 @@ pub fn doc(c: &Dict) -> Dict {
     let out = dict! {
         "intercept" => dict! { "value" => s.intercept, "default" => true },
     };
+    for ((k, default), on) in WATCH.iter().zip(s.watch) {
+        out.set(*k, dict! { "value" => on, "default" => *default });
+    }
     for k in &INT_KNOBS {
         let val = s.knob_val(k.key).unwrap_or(k.default);
         out.set(
@@ -166,34 +218,41 @@ pub fn doc(c: &Dict) -> Dict {
 
 /// 改完一项后说的那句（四端共用同一套口径）
 pub fn describe(key: &str, s: &RiskSettings) -> String {
+    if let Some(tool) = watch_key(key).and_then(|k| tools().iter().find(|t| t.name == k)) {
+        return if s.watches(tool) {
+            format!("{} 账号的风控检测已打开：显示风险评分，启动前先检查", tool.label)
+        } else {
+            format!("{} 账号的风控检测已关闭：不评分，启动前也不检查（已封号的账号和它用过的出口仍然不能用）", tool.label)
+        };
+    }
     match key {
-        "default" => "账号风控的设置已全部恢复为默认（启动前拦截：开 · 同仓切号冷却：5 分钟 · 跨国跳变窗口：60 分钟 · 死号仓库隔离期：48 小时）".into(),
+        "default" => "账号风控的设置已恢复默认（只检测 Claude 账号，启动前检查风险）".into(),
         "intercept" => {
             if s.intercept {
-                "启动前高危风控拦截已开启".into()
+                "启动前会检查风险，发现问题先问你".into()
             } else {
-                "启动前高危风控拦截已关闭（仍记录轨迹与展示风险评分）".into()
+                "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）".into()
             }
         }
         "cooldown" => {
             if s.cooldown_mins <= 0 {
-                "同仓库跨账号切号冷却拦截已设为不限制".into()
+                "同一项目换账号不再检查间隔".into()
             } else {
-                format!("同仓库跨账号切号冷却窗口已设为 {} 分钟", s.cooldown_mins)
+                format!("同一项目换账号间隔已设为 {} 分钟", s.cooldown_mins)
             }
         }
         "travel" => {
             if s.travel_mins <= 0 {
-                "跨国出口跳变拦截已设为不限制".into()
+                "出口换国家不再检查间隔".into()
             } else {
-                format!("跨国出口跳变判定窗口已设为 {} 分钟", s.travel_mins)
+                format!("出口换国家间隔已设为 {} 分钟", s.travel_mins)
             }
         }
         "quarantine" => {
             if s.quarantine_hours <= 0 {
-                "死号仓库隔离期拦截已设为不限制".into()
+                "被封账号用过的项目不再隔离".into()
             } else {
-                format!("死号仓库替身隔离期已设为 {} 小时", s.quarantine_hours)
+                format!("被封账号的项目隔离期已设为 {} 小时", s.quarantine_hours)
             }
         }
         _ => String::new(),
@@ -214,31 +273,30 @@ pub fn apply_setting(key: &str, raw_val: Option<&str>) -> R<String> {
         return exit(3);
     };
     let d = c.dict(CFG_KEY).unwrap_or_default();
-    match key {
-        "intercept" => match val {
-            "default" | "on" | "1" | "true" => {
-                d.pop("intercept");
+    // 和默认一样的不写
+    if let Some(default) = switch_default(key) {
+        let on = if val == "default" { Some(default) } else { on_off(val) };
+        match on {
+            None => return exit(3),
+            Some(on) if on == default => {
+                d.pop(key);
             }
-            "off" | "0" | "false" => {
-                d.set("intercept", false);
-            }
-            _ => return exit(3),
-        },
-        _ => {
-            let Some(k) = int_knob(key) else {
-                return exit(3);
-            };
-            if val == "default" {
+            Some(on) => d.set(key, on),
+        }
+    } else {
+        let Some(k) = int_knob(key) else {
+            return exit(3);
+        };
+        if val == "default" {
+            d.pop(k.key);
+        } else if let Some(n) = text::to_int(val).filter(|n| (0..=k.max).contains(n)) {
+            if n == k.default {
                 d.pop(k.key);
-            } else if let Some(n) = text::to_int(val).filter(|n| (0..=k.max).contains(n)) {
-                if n == k.default {
-                    d.pop(k.key);
-                } else {
-                    d.set(k.key, n);
-                }
             } else {
-                return exit(3);
+                d.set(k.key, n);
             }
+        } else {
+            return exit(3);
         }
     }
     if d.is_empty() {
@@ -263,6 +321,12 @@ mod tests {
         assert_eq!(s, RiskSettings::default());
         let d = doc(&c);
         assert!(d.dict("intercept").unwrap().at("value").py_eq(&V::Bool(true)));
+        // 默认只查 Claude
+        for (tool, on) in tools().iter().zip([true, false, false]) {
+            assert_eq!(s.watches(tool), on, "{}", tool.name);
+            let item = d.dict(tool.name).unwrap();
+            assert!(item.at("value").py_eq(&V::Bool(on)) && item.at("default").py_eq(&V::Bool(on)), "{}", tool.name);
+        }
         assert!(d.dict("cooldown").unwrap().at("default").py_eq(&V::Int(5)));
         assert!(d.dict("travel").unwrap().at("default").py_eq(&V::Int(60)));
         assert!(d.dict("quarantine").unwrap().at("default").py_eq(&V::Int(48)));
@@ -276,5 +340,29 @@ mod tests {
         assert_eq!(custom.cooldown_mins, 15);
         assert_eq!(custom.travel_mins, 120);
         assert_eq!(custom.quarantine_hours, 24);
+        assert_eq!(custom.watch, s.watch);
+    }
+
+    /// 哪种工具查：config.json 里改过的照它，样子不对的当没写；`CCA_RISK` 能单项改
+    #[test]
+    fn watch_per_tool() {
+        assert_eq!(WATCH.map(|(k, _)| k), [tools()[0].name, tools()[1].name, tools()[2].name]);
+        let set = |c: &Dict| RiskSettings::from_cfg(c).watch;
+        let c = dict! { CFG_KEY => dict! { "claude" => false, "codex" => true, "agy" => "on" } };
+        assert_eq!(set(&c), [false, true, false]);
+        let d = doc(&c);
+        assert!(d.dict("claude").unwrap().at("value").py_eq(&V::Bool(false)));
+        assert!(d.dict("claude").unwrap().at("default").py_eq(&V::Bool(true)));
+        assert!(d.dict("codex").unwrap().at("value").py_eq(&V::Bool(true)));
+        assert!(d.dict("codex").unwrap().at("default").py_eq(&V::Bool(false)));
+        let spec = |raw| RiskSettings::apply_spec(RiskSettings::default(), Some(raw)).watch;
+        assert_eq!(spec("codex=1,agy=on,cooldown=0"), [true, true, true]);
+        assert_eq!(spec("claude=off,codex=maybe"), [false, false, false]);
+
+        let said = |key: &str, s: &RiskSettings| describe(key, s);
+        let s = RiskSettings::from_cfg(&c);
+        assert!(said("codex", &s).starts_with("ChatGPT 账号的风控检测已打开"), "{}", said("codex", &s));
+        assert!(said("agy", &s).starts_with("Gemini 账号的风控检测已关闭"), "{}", said("agy", &s));
+        assert!(watch_key("intercept").is_none() && watch_key("agy") == Some("agy"));
     }
 }

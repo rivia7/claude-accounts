@@ -195,7 +195,7 @@ fn launched(p: &[u8]) -> Option<Result<String, LaunchErr>> {
     let text = d.str("text").map(|t| clean(&t, 240)).unwrap_or_default();
     let risk = d.dict("risk").map(|rk| {
         let scope = rk.str("scope").map(|s| s.to_string()).unwrap_or_default();
-        let title = rk.str("title").map(|s| s.to_string()).unwrap_or_else(|| "高危风控提醒".into());
+        let title = rk.str("title").map(|s| s.to_string()).unwrap_or_else(|| "启动前发现风险".into());
         let detail = match (rk.str("text"), rk.str("how")) {
             (Some(tx), Some(hw)) if !hw.is_empty() => format!("{tx}。{hw}"),
             (Some(tx), _) => tx.to_string(),

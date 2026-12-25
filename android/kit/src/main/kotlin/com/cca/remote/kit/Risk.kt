@@ -5,11 +5,13 @@ package com.cca.remote.kit
 
 /**
  * 那台电脑上启动前风控拦截的策略设置（宿主的 risk_settings，同 PROTOCOL 2.2 的 config.risk）：
- * 远程管理的菜单与「账号风控」页里改它（ManageOp.RiskIntercept、RiskKnob、RiskDefault）
+ * 远程管理的菜单与「账号风控」页里改它（ManageOp.RiskWatch、RiskIntercept、RiskKnob、RiskDefault）
  */
 data class HostRiskSettings(
     val intercept: BoolItem,
     val items: Map<String, IntItem>,
+    /** 哪种工具的官方账号查（键是工具；默认只有 Claude）。4.1.20 及以前的 cca 没有这几项：空的，三种都查、没有开关 */
+    val watch: Map<String, BoolItem> = emptyMap(),
 ) {
     data class BoolItem(
         val value: Boolean,
@@ -54,10 +56,20 @@ data class HostRiskSettings(
 
     val shown: List<String> get() = knobKeys.filter { it in items }
 
+    /** 有开关的工具 */
+    val watchable: List<String> get() = watchKeys.filter { it in watch }
+
+    /** 这种工具的账号查不查：关着的不打分、不标，启动前也不问 */
+    fun watches(tool: String): Boolean = watch[tool]?.value ?: true
+
     val isCustom: Boolean
-        get() = intercept.value != intercept.defaultValue || items.values.any { it.value != it.defaultValue }
+        get() = intercept.value != intercept.defaultValue || items.values.any { it.value != it.defaultValue } ||
+            watch.values.any { it.value != it.defaultValue }
 
     companion object {
+        /** 哪种工具的官方账号查：一种工具一个开关，照界面上列工具的先后 */
+        val watchKeys = listOf("claude", "codex", "agy")
+
         /** 认得的几项整数窗口，照界面上列的先后：同仓切号冷却（分钟）、跨国跳变拦截（分钟）、死号活跃仓库替身隔离期（小时） */
         val knobKeys = listOf("cooldown", "travel", "quarantine")
 
@@ -71,7 +83,11 @@ data class HostRiskSettings(
             for (k in knobKeys) {
                 IntItem.fromJson(d[k])?.let { items[k] = it }
             }
-            return HostRiskSettings(ic, items)
+            val watch = LinkedHashMap<String, BoolItem>()
+            for (k in watchKeys) {
+                BoolItem.fromJson(d[k])?.let { watch[k] = it }
+            }
+            return HostRiskSettings(ic, items, watch)
         }
     }
 }
@@ -111,7 +127,7 @@ data class AccountRisk(
             fun fromJson(x: Any?): Suspect? {
                 val j = jsonObject(x) ?: return null
                 val code = Texts0.nonEmpty(clean(j["code"], 32)) ?: "suspect_ban"
-                val detail = Texts0.nonEmpty(clean(j["detail"], 160)) ?: "检测到疑似封禁报错"
+                val detail = Texts0.nonEmpty(clean(j["detail"], 160)) ?: "官方返回了账号被停用的报错"
                 return Suspect(code, detail, finiteNumber(j["at"]))
             }
         }
@@ -298,7 +314,7 @@ data class HostRisk(
                 val rawID = (j["id"] as? String)?.lowercase()?.takeIf { tombIDOK(it) } ?: return null
                 return Tombstone(
                     id = rawID,
-                    hint = Texts0.nonEmpty(clean(j["hint"], 48)) ?: "封禁账号",
+                    hint = Texts0.nonEmpty(clean(j["hint"], 48)) ?: "已封号的账号",
                     by = clean(j["by"], 48),
                     exitsCount = maxOf(roundedInt(j["exits"]) ?: 0L, 0L).toInt(),
                     reposCount = maxOf(roundedInt(j["repos"]) ?: 0L, 0L).toInt(),
@@ -322,7 +338,7 @@ data class HostRisk(
                 val rawRepo = (j["repo"] as? String)?.lowercase()?.takeIf { it != "all" && repoOK(it) } ?: return null
                 return MutedRepo(
                     repo = rawRepo,
-                    label = Texts0.nonEmpty(clean(j["label"], 64)) ?: ("仓库 #" + rawRepo.take(8)),
+                    label = Texts0.nonEmpty(clean(j["label"], 64)) ?: ("项目 #" + rawRepo.take(8)),
                     atEpoch = finiteNumber(j["at"]),
                 )
             }

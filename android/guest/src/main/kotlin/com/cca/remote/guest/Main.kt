@@ -283,6 +283,9 @@ fun riskSettingsJSON(r: HostRiskSettings?): Any? =
         for ((k, item) in it.items) {
             out[k] = listOf(item.value, item.defaultValue, item.max, item.choices)
         }
+        for ((k, item) in it.watch) {
+            out[k] = listOf(item.value, item.defaultValue)
+        }
         out
     }
 
@@ -911,6 +914,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "risk_set" -> when {
             rest.firstOrNull() == "default" -> ManageOp.RiskDefault
             rest.size >= 2 && rest[0] == "intercept" && rest[1] in listOf("on", "off") -> ManageOp.RiskIntercept(rest[1] == "on")
+            rest.size >= 2 && rest[0] in HostRiskSettings.watchKeys && rest[1] in listOf("on", "off") -> ManageOp.RiskWatch(rest[0], rest[1] == "on")
             rest.size >= 2 -> rest[1].toIntOrNull()?.let { ManageOp.RiskKnob(rest[0], it) }
             else -> null
         }

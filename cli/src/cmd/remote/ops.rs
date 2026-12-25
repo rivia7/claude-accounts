@@ -419,7 +419,7 @@ impl Op {
                 let raw_key = d.str("i")?;
                 match &*raw_key {
                     "default" => Op::RiskSet { key: "default", val: None },
-                    "intercept" => {
+                    key if key == "intercept" || crate::cmd::risk::settings::watch_key(key).is_some() => {
                         let v = if let Some(b) = val("on").and_then(|v| v.as_bool()) {
                             if b {
                                 "on"
@@ -431,7 +431,7 @@ impl Op {
                         } else {
                             return None;
                         };
-                        Op::RiskSet { key: "intercept", val: Some(v.into()) }
+                        Op::RiskSet { key: crate::cmd::risk::settings::watch_key(key).unwrap_or("intercept"), val: Some(v.into()) }
                     }
                     other => {
                         let k = crate::cmd::risk::settings::int_knob(other)?;
@@ -533,10 +533,10 @@ impl Op {
             Op::SwarmBoard { .. } => "看协作的看板",
             Op::SwarmRoute { set: None, reset: false } => "看判别器的偏好表",
             Op::SwarmRoute { .. } => "改判别器的偏好表",
-            Op::RiskSet { .. } => "改账号风控策略",
-            Op::RiskUnmute { .. } => "清除仓库切号豁免",
-            Op::RiskBan { .. } => "标记账号封禁墓碑",
-            Op::RiskUnban { .. } => "撤销账号封禁墓碑",
+            Op::RiskSet { .. } => "改账号风控的设置",
+            Op::RiskUnmute { .. } => "恢复换账号提醒",
+            Op::RiskBan { .. } => "标记为已封号",
+            Op::RiskUnban { .. } => "撤销封号标记",
         }
     }
 

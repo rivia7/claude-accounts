@@ -1817,16 +1817,20 @@ extension Texts {
 
     static let riskTitle = "账号风控"
 
-    static func riskPageSubtitle(_ r: StateRisk?) -> String {
-        guard let r else { return "评估官方账号出口环境、活跃轨迹、降智/封禁反馈与同工具多账号关联度，启动前拦截高危冲突。" }
+    /// `watched`：查哪几种工具的账号（`config.risk`）；nil 是旧版 cca，三种都查
+    static func riskPageSubtitle(_ r: StateRisk?, watched: [ToolID]? = nil) -> String {
+        guard let r else { return "根据出口、使用情况和账号之间的关联，估算每个账号被封的风险；启动前发现风险先问你。" }
         var parts: [String] = []
-        if r.highAccounts > 0 { parts.append("\(r.highAccounts) 个账号需高危关注") }
-        if r.highClusters > 0 { parts.append("\(r.highClusters) 个高危关联簇") }
-        if r.activeTombstones > 0 { parts.append("\(r.activeTombstones) 个封号墓碑防连坐生效中") }
+        if r.highAccounts > 0 { parts.append("\(r.highAccounts) 个账号需要留意") }
+        if r.highClusters > 0 { parts.append("\(r.highClusters) 组账号关联度过高") }
+        if r.activeTombstones > 0 { parts.append("\(r.activeTombstones) 条封号记录生效中") }
         if parts.isEmpty {
-            return "当前所有官方账号风险平稳，未发现高危出口撞车或跨号关联簇。启动前拦截与 30 天封号防连坐保护已就绪。"
+            if let watched, watched.isEmpty { return "检测已全部关闭：不评分，启动前也不检查。已封号的账号和它用过的出口仍然不能用。" }
+            let some = watched.flatMap { $0.count < ToolID.allKnown.count ? $0 : nil }
+            let who = some.map { $0.map(product).joined(separator: "、") + " " } ?? "所有"
+            return "\(who)账号都没有高风险。"
         }
-        return parts.joined(separator: " · ") + "。各工具的关联图谱相互独立，第三方 API 账号不计入。"
+        return parts.joined(separator: " · ") + "。第三方 API 账号不检测。"
     }
 
     static func riskLevelText(_ l: RiskLevel) -> String {
@@ -1838,49 +1842,64 @@ extension Texts {
     }
 
     static func riskBadgeText(_ r: AccountRisk) -> String {
-        if r.banned { return "已标封禁 · 100分" }
-        if r.suspect != nil { return "疑似封禁 · \(r.score)分" }
-        return "\(riskLevelText(r.level)) · \(r.score)分"
+        if r.banned { return "已封号" }
+        if r.suspect != nil { return "疑似封号" }
+        return "\(riskLevelText(r.level)) · \(r.score) 分"
     }
 
     static func riskGlanceHelp(_ r: AccountRisk) -> String {
-        let head = riskBadgeText(r) + (r.maxLinkPct > 0 ? "（最高同工具关联 \(r.maxLinkPct)%）" : "")
+        let head = riskBadgeText(r) + (r.maxLinkPct > 0 ? "（最高关联度 \(r.maxLinkPct)%）" : "")
         let items = r.factors.prefix(3).map { "• \($0.title)" }
         return items.isEmpty ? head : ([head] + items).joined(separator: "\n")
     }
 
     static func riskKnobLabel(_ k: RiskSettings.KnobKey) -> String {
         switch k {
-        case .cooldown: return "同仓库切号冷却窗口"
-        case .travel: return "跨国出口跳变拦截窗口"
-        case .quarantine: return "死号活跃仓库替身隔离期"
+        case .cooldown: return "同一项目换账号间隔"
+        case .travel: return "出口换国家间隔"
+        case .quarantine: return "被封账号的项目隔离期"
         }
     }
 
     static func riskKnobShortLabel(_ k: RiskSettings.KnobKey) -> String {
         switch k {
-        case .cooldown: return "同仓切号冷却"
-        case .travel: return "跨国跳变窗口"
-        case .quarantine: return "死号仓库隔离"
+        case .cooldown: return "换账号间隔"
+        case .travel: return "换国家间隔"
+        case .quarantine: return "项目隔离期"
         }
     }
 
     static func riskKnobChoice(_ k: RiskSettings.KnobKey, _ n: Int, default d: Int) -> String {
         let s: String
         switch (k, n) {
-        case (_, 0): s = "不限"
-        case (.quarantine, _): s = n % 24 == 0 ? "\(n / 24) 天（\(n) 小时）" : "\(n) 小时"
-        default: s = n >= 60 && n % 60 == 0 ? "\(n / 60) 小时（\(n) 分钟）" : "\(n) 分钟"
+        case (_, 0): s = "不检查"
+        case (.quarantine, _): s = n % 24 == 0 ? "\(n / 24) 天" : "\(n) 小时"
+        default: s = n >= 60 && n % 60 == 0 ? "\(n / 60) 小时" : "\(n) 分钟"
         }
         return n == d ? s + "（默认）" : s
     }
 
-    static let riskSettingsCaption = "对 Claude、ChatGPT、Gemini 的官方账号生效（第三方 API 账号豁免）：启动前检测同工具出口撞车、Team 跨设备同时活跃、短时跨国出口跳变、同仓短时跨号接力与会话记录跨号污染；30 天内死过同工具账号的烧毁出口始终强制拦截。"
+    /// 设置里「账号风控」那一节下面的说明。`watchable`：有「检测哪几种工具的账号」的开关（4.1.20 及以前的 cca 没有：三种都查）
+    static func riskSettingsCaption(watchable: Bool) -> String {
+        let who = watchable ? "打开检测的账号会有风险评分" : "每个账号都有风险评分"
+        let only = watchable ? "默认只检测 Claude 账号，" : ""
+        return who + "；启动前发现共用出口、多台设备同时使用、出口刚换国家、同一项目刚换账号等情况时先问你。" + only
+            + "第三方 API 账号不检测。不管开没开，已封号的账号和它用过的出口都不能用。"
+    }
+
+    /// 启动前检不检查的开关（`config.risk.intercept`）
+    static let riskInterceptLabel = "启动前检查风险"
+
+    /// 设置里一种工具一个开关
+    static func riskWatchLabel(_ t: ToolID) -> String { "检测 \(product(t)) 账号" }
+
+    /// 「账号风控」页里关着检测的那一组写的
+    static let riskWatchOff = "未开启检测：不评分，启动前也不检查。已封号的账号和它用过的出口仍然不能用。"
 
     static func tombstoneMeta(_ tb: StateRisk.Tombstone, now: Double, calendar: Calendar = .current) -> String {
-        let when = tb.bannedEpoch > 0 ? pastTime(tb.bannedEpoch, now: now, calendar: calendar) + " 标定" : "已标定"
-        let left = tb.expiresEpoch > now ? "剩余 " + span(tb.expiresEpoch - now) : "即将到期"
-        let who = tb.by.isEmpty ? "" : "（由 \(tb.by) 记录）"
-        return "\(when)\(who) · 锁定 \(tb.exitsCount) 个曾用出口、\(tb.reposCount) 个近期仓库 · \(left)"
+        let when = tb.bannedEpoch > 0 ? pastTime(tb.bannedEpoch, now: now, calendar: calendar) + " 标记" : "已标记"
+        let left = tb.expiresEpoch > now ? "还剩 " + span(tb.expiresEpoch - now) : "即将到期"
+        let who = tb.by.isEmpty ? "" : "（\(tb.by)）"
+        return "\(when)\(who) · 涉及 \(tb.exitsCount) 个出口 IP、\(tb.reposCount) 个项目 · \(left)"
     }
 }

@@ -158,7 +158,7 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
     var fpPage by remember { mutableStateOf<String?>(null) }
     // 点了「会话限制」：null 没点，"" 是那两组，项的名字是这一项能选的几档（iPhone 的子菜单、子菜单里的 Picker）
     var limitPage by remember { mutableStateOf<String?>(null) }
-    // 点了「风控拦截策略」：null 没点，"" 是总开关与时间窗口，键名是这一项能选的几档
+    // 点了「账号风控设置」：null 没点，"" 是几个开关和时间间隔，键名是这一项能选的几档
     var riskPage by remember { mutableStateOf<String?>(null) }
     // 点了「并行评审」：null 没点，别的是它的菜单在哪一层（ReviewerMenu 的 ReviewerAt；iPhone 的子菜单）
     var reviewerAt by remember { mutableStateOf<ReviewerAt?>(null) }
@@ -196,12 +196,24 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
             val rsItem = if (rsAt != null && rs != null) rs.items[rsAt] else null
             val rvAt = reviewerAt
             if (rsAt != null && rs != null && rsAt.isEmpty()) {
-                MenuRow("风控拦截策略", Glyph.Back) { riskPage = null }
+                MenuRow("账号风控设置", Glyph.Back) { riskPage = null }
+                for (t in rs.watchable) {
+                    val on = rs.watches(t)
+                    MenuRow(
+                        Texts.riskWatchLabel(t),
+                        Glyph.LockShield,
+                        sub = if (on) "显示风险评分，启动前先检查" else "不评分，启动前也不检查",
+                        enabled = ok,
+                        checked = on,
+                    ) {
+                        act(ManageOp.RiskWatch(t, !on))
+                    }
+                }
                 val ic = rs.intercept.value
                 MenuRow(
-                    "自动拦截高危冲突",
+                    Texts.riskInterceptLabel,
                     Glyph.LockShield,
-                    sub = if (ic) "已开启（同工具撞车、跨设备与跳变）" else "已关闭（仅强拦烧毁出口）",
+                    sub = if (ic) "发现风险先问你" else "有风险也不再提醒",
                     enabled = ok,
                     checked = ic,
                 ) {
@@ -388,9 +400,9 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 if (lim != null) {
                     MenuRow("会话限制", Glyph.Hourglass, sub = Texts.sessionLimitsNow(lim), more = true, enabled = ok) { limitPage = "" }
                 }
-                // 启动前风控拦截策略（Mac App 设置里的「账号风控」）：开关高危拦截、调整冷却与隔离期窗口
+                // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查、三项时间间隔
                 if (rs != null) {
-                    MenuRow("风控拦截策略", Glyph.LockShield, sub = Texts.riskSettingsNow(rs), more = true, enabled = ok) { riskPage = "" }
+                    MenuRow("账号风控设置", Glyph.LockShield, sub = Texts.riskSettingsNow(rs), more = true, enabled = ok) { riskPage = "" }
                 }
                 // 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca [codex|agy] reviewer）。三种工具的会话
                 // 各选一份的（新版的 cca）下面一行说哪几种开着，旧版的说现在请的谁
@@ -401,7 +413,7 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 }
                 // 只是打开一页：电脑暂时请不了时也看得到
                 if (reorderTool != null && state.canOpenRisk(peer)) {
-                    MenuRow(Texts.riskTitle, Glyph.LockShield, sub = "关联图谱与 30 天封号防连坐") {
+                    MenuRow(Texts.riskTitle, Glyph.LockShield, sub = "风险评分、账号关联、封号记录") {
                         open = false
                         model.openRisk(peer)
                     }

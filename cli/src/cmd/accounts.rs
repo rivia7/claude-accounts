@@ -793,7 +793,7 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
     let risk_glances: HashMap<String, String> = if risk_off {
         HashMap::new()
     } else {
-        super::risk::model::evaluate_tool(t(), &c, now)
+        super::risk::model::watched_report(t(), &c, now)
             .accounts
             .into_iter()
             .map(|ev| {

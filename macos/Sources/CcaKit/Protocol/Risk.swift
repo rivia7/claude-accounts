@@ -80,16 +80,22 @@ struct RiskSettings: Decodable, Sendable, Equatable {
 
     var intercept: BoolItem
     var knobs: [KnobKey: IntItem]
+    /// 哪种工具的官方账号查（`claude`、`codex`、`agy` 三项，新加的；默认只有 Claude）。旧版 cca 没有这几项：空的，三种都查、没有开关
+    var watch: [ToolID: BoolItem]
 
     var knobKeys: [KnobKey] { KnobKey.allCases.filter { knobs[$0] != nil } }
 
+    /// 这种工具的账号查不查：关着的不打分、不标，启动前也不问
+    func watches(_ tool: ToolID) -> Bool { watch[tool]?.value ?? true }
+
     enum CodingKeys: String, CodingKey {
-        case intercept, cooldown, travel, quarantine
+        case intercept, cooldown, travel, quarantine, claude, codex, agy
     }
 
-    init(intercept: BoolItem, knobs: [KnobKey: IntItem]) {
+    init(intercept: BoolItem, knobs: [KnobKey: IntItem], watch: [ToolID: BoolItem] = [:]) {
         self.intercept = intercept
         self.knobs = knobs
+        self.watch = watch
     }
 
     init(from decoder: Decoder) throws {
@@ -103,6 +109,9 @@ struct RiskSettings: Decodable, Sendable, Equatable {
         if let v = c.lossy(IntItem.self, .travel) { items[.travel] = v }
         if let v = c.lossy(IntItem.self, .quarantine) { items[.quarantine] = v }
         knobs = items
+        var tools: [ToolID: BoolItem] = [:]
+        for (t, k) in [(ToolID.claude, CodingKeys.claude), (.codex, .codex), (.agy, .agy)] { tools[t] = c.lossy(BoolItem.self, k) }
+        watch = tools
     }
 }
 
@@ -127,7 +136,7 @@ struct AccountRisk: Decodable, Sendable, Equatable {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             code = c.string(.code) ?? "suspect_ban"
-            detail = c.string(.detail) ?? "检测到疑似封禁报错"
+            detail = c.string(.detail) ?? "官方返回了账号被停用的报错"
             atEpoch = c.double(.atEpoch)
         }
     }
@@ -311,7 +320,7 @@ struct StateRisk: Decodable, Sendable, Equatable {
                 throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "墓碑缺 id"))
             }
             self.id = id
-            hint = nonEmpty(c.string(.hint)) ?? "封禁账号"
+            hint = nonEmpty(c.string(.hint)) ?? "已封号的账号"
             by = c.string(.by) ?? ""
             bannedEpoch = c.double(.bannedEpoch) ?? 0
             expiresEpoch = c.double(.expiresEpoch) ?? (bannedEpoch + 30 * 86400)
@@ -339,7 +348,7 @@ struct StateRisk: Decodable, Sendable, Equatable {
                 throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "缺 repo 摘要"))
             }
             repo = r
-            label = nonEmpty(c.string(.label)) ?? "仓库 #\(String(r.prefix(8)))"
+            label = nonEmpty(c.string(.label)) ?? "项目 #\(String(r.prefix(8)))"
             atEpoch = c.double(.atEpoch) ?? 0
         }
     }

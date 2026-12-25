@@ -409,16 +409,22 @@ pub fn mark_account_banned(
     Ok(tomb_id)
 }
 
+/// `cca risk unban` 后面写的是哪个账号（账号表的键、目录名、别名、邮箱都认）；不是账号的（记录编号）：None
+pub fn account_key(tool: &Tool, target: &str) -> Option<String> {
+    let same = |k: &str| {
+        k == target
+            || acct_id(k, tool) == target
+            || crate::core::model::name_of(k) == target
+            || parse_key(k).1.eq_ignore_ascii_case(target)
+    };
+    tool.tab().unwrap_or_default().keys().into_iter().find(|k| same(k)).map(|k| k.to_string())
+}
+
 /// 撤销封号墓碑或消除疑似封禁标记（`cca [codex|agy] risk unban <账号或墓碑编号>`）
 pub fn unban_account_or_tomb(tool: &Tool, target: &str) -> R<bool> {
     let lsalt = local_salt();
     let table = tool.tab().unwrap_or_default();
-    let resolved_key = table.keys().into_iter().find(|k| {
-        k.as_ref() == target
-            || acct_id(k, tool) == target
-            || crate::core::model::name_of(k) == target
-            || parse_key(k).1.eq_ignore_ascii_case(target)
-    });
+    let resolved_key = account_key(tool, target);
     let mut target_acct_h = None;
     let mut target_acct_th = None;
     let mut target_sk = None;

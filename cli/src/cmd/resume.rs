@@ -173,7 +173,7 @@ pub fn prepare_cross_account_resume(
     }
 
     let rewritten = rewrite_user_args(user_args, &parsed, &new_sid);
-    let note = format!("跨账号续接：已从原会话 {} 派生独立会话副本 {}", short_id(&old_sid), short_id(&new_sid));
+    let note = format!("跨账号续接：对话 {} 复制了一份（{}），原来的不动", short_id(&old_sid), short_id(&new_sid));
     (rewritten, Some(note))
 }
 

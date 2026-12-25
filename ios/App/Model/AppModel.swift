@@ -1014,7 +1014,7 @@ final class AppModel {
         case .riskBan(let a), .riskUnbanAccount(let a): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse,
              .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute,
-             .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
+             .riskWatch, .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }

@@ -261,7 +261,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         if (!launcher.usable) return LaunchResult.Failed(RemoteFailure("nohost"))
         val pickedId = account?.id ?: statusOf(peer)?.accounts?.firstOrNull { it.aid.isNotEmpty() && it.aid == template.aid }?.id
         if (pickedId != null && synchronized(this) { pickedId in tweaks.riskBanned }) {
-            return LaunchResult.Refused("risk_blocked", "该账号已标定为官方封禁，30 天防连坐保护生效中")
+            return LaunchResult.Refused("risk_blocked", "没有启动：这个账号已标记为封号，继续用会牵连其他账号。已经解封的话，先撤销标记")
         }
         val sid = random(16).hex
         // 带着「协作」的模板：起的会话是领队（还没有队员）
@@ -588,9 +588,19 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         ).joinToString("；"),
                     )
                 }
+                is ManageOp.RiskWatch -> {
+                    tweaks.riskWatch[peer.pid + "|" + op.tool] = op.on
+                    return ManageResult.Done(
+                        Texts.toolName(op.tool) + if (op.on) {
+                            " 账号的风控检测已打开：显示风险评分，启动前先检查"
+                        } else {
+                            " 账号的风控检测已关闭：不评分，启动前也不检查（已封号的账号和它用过的出口仍然不能用）"
+                        },
+                    )
+                }
                 is ManageOp.RiskIntercept -> {
                     tweaks.riskIntercept[peer.pid] = op.on
-                    return ManageResult.Done(if (op.on) "已打开启动前高危风控拦截" else "已关闭启动前高危风控拦截（烧毁出口仍强制阻断）")
+                    return ManageResult.Done(if (op.on) "启动前会检查风险，发现问题先问你" else "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）")
                 }
                 is ManageOp.RiskKnob -> {
                     tweaks.riskKnobs[peer.pid + "|" + op.key] = op.value
@@ -599,23 +609,24 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                 ManageOp.RiskDefault -> {
                     tweaks.riskIntercept.remove(peer.pid)
                     for (k in HostRiskSettings.knobKeys) tweaks.riskKnobs.remove(peer.pid + "|" + k)
-                    return ManageResult.Done("启动前风控拦截策略已全部恢复默认")
+                    for (t in HostRiskSettings.watchKeys) tweaks.riskWatch.remove(peer.pid + "|" + t)
+                    return ManageResult.Done("账号风控的设置已恢复默认（只检测 Claude 账号，启动前检查风险）")
                 }
                 is ManageOp.RiskUnmute -> {
                     tweaks.riskUnmuted += peer.pid
-                    return ManageResult.Done("已恢复同仓库短时切号提醒")
+                    return ManageResult.Done("已恢复 1 个项目的换账号提醒")
                 }
                 is ManageOp.RiskBan -> {
                     tweaks.riskBanned += op.account
-                    return ManageResult.Done("已立下 30 天封号防连坐墓碑，曾用出口与近期活跃仓库已进入防连坐保护")
+                    return ManageResult.Done("已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分")
                 }
                 is ManageOp.RiskUnbanAccount -> {
                     tweaks.riskBanned -= op.account
-                    return ManageResult.Done("已解除封号防连坐标记")
+                    return ManageResult.Done("已撤销封号标记")
                 }
                 is ManageOp.RiskUnbanTomb -> {
                     tweaks.riskUnbannedTombs += op.tomb
-                    return ManageResult.Done("已撤销封号墓碑 #" + op.tomb.take(8))
+                    return ManageResult.Done("已撤销封号记录 #" + op.tomb.take(8))
                 }
                 // 看板、偏好表回的是数据，经 swarm
                 is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")

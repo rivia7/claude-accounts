@@ -1,9 +1,9 @@
 //! 账号风控与多账号关联检测模块（`cca [codex|agy] risk` 及启动前 `risk-preflight` 等辅助子命令）：
 //! - `risk`：终端查看单账号风险评分、同工具多账号关联图谱、封号墓碑与豁免（支持 `--all`、`--json`），
-//!   以及子命令 `set`（开关/阈值）、`unmute`（清除仓库豁免）、`banned`（立 30 天脱敏封号墓碑）、`unban`（撤销封号墓碑或消除疑似封禁）；
+//!   以及子命令 `set`（哪种工具查、开关、阈值）、`unmute`（清除仓库豁免）、`banned`（立 30 天脱敏封号墓碑）、`unban`（撤销封号墓碑或消除疑似封禁）；
 //! - `risk-preflight`：启动前评估 4 类高危硬冲突 + 烧毁出口强拦 + 死号仓库隔离期，输出 bash `eval` 用的 `RK_*` 变量；
 //! - `risk-view-fetch`：启动前与 `coffee_check` 并行查询 Team 服务器实时在线状态（上限 3 秒）；
-//! - `risk-mute`：记录「在此仓库不再问同仓切号接力」豁免；
+//! - `risk-mute`：记下「照样启动，这个项目以后不再问」的仓库（只存摘要）；
 //! - `risk-record`：记录出口检测、会话开始/结束及会话退出后的结构化封禁报错自检；
 //! - `risk-sync`：后台 `cca _risk-sync` 跨 Team 设备同步近 14 天轨迹与 30 天封号墓碑。
 
@@ -27,7 +27,7 @@ use crate::py::json;
 use crate::py::obj::{List, V};
 use crate::py::path;
 use crate::py::time::time;
-use crate::py::{die, exit, R};
+use crate::py::{die, exit, Fail, R};
 use crate::{err, out};
 
 pub const CMDS: &[Cmd] = &[
@@ -39,7 +39,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("risk-sync", cmd_risk_sync),
 ];
 
-/// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|墓碑ID>] [--all] [--json]`
+/// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|记录编号>] [--all] [--json]`
 pub fn cmd_risk(args: &[String]) -> R<()> {
     match args.first().map(String::as_str) {
         Some("set") => cmd_risk_set(&args[1..]),
@@ -50,29 +50,43 @@ pub fn cmd_risk(args: &[String]) -> R<()> {
     }
 }
 
+const SET_USE: &str = "用法：cca risk set [claude|codex|agy on|off] | [intercept on|off] | [cooldown 分钟] | [travel 分钟] | [quarantine 小时]（写整数，0 是不检查；值写 default 改回默认，cca risk set default 全部改回默认）";
+
+/// 一项时间间隔现在是多少：0 是不检查
+fn span_or_off(n: i64, unit: &str) -> String {
+    if n == 0 {
+        "不检查".into()
+    } else {
+        format!("{n} {unit}")
+    }
+}
+
 fn cmd_risk_set(args: &[String]) -> R<()> {
     if args.is_empty() {
         let (c, _, _) = ctx()?;
         let s = settings::RiskSettings::from_cfg(&c);
-        out!("启动前高危拦截（intercept）：{}", if s.intercept { "on（默认 on）" } else { "off（默认 on）" });
-        out!(
-            "同仓切号冷却窗口（cooldown）：{}（默认 5 分钟，0 是不限）",
-            if s.cooldown_mins == 0 { "0（不限）".into() } else { format!("{} 分钟", s.cooldown_mins) }
-        );
-        out!(
-            "跨国出口跳变窗口（travel）：{}（默认 60 分钟，0 是不限）",
-            if s.travel_mins == 0 { "0（不限）".into() } else { format!("{} 分钟", s.travel_mins) }
-        );
-        out!(
-            "死号仓库隔离期（quarantine）：{}（默认 48 小时，0 是不限）",
-            if s.quarantine_hours == 0 { "0（不限）".into() } else { format!("{} 小时", s.quarantine_hours) }
-        );
+        let on = |b: bool| if b { "on" } else { "off" };
+        for (tl, (key, default)) in tools().iter().zip(settings::WATCH) {
+            out!("检测 {} 账号（{key}）：{}（默认 {}）", tl.label, on(s.watches(tl)), on(default));
+        }
+        out!("启动前检查风险（intercept）：{}（默认 on）", on(s.intercept));
+        out!("同一项目换账号间隔（cooldown）：{}（默认 5 分钟，0 是不检查）", span_or_off(s.cooldown_mins, "分钟"));
+        out!("出口换国家间隔（travel）：{}（默认 60 分钟，0 是不检查）", span_or_off(s.travel_mins, "分钟"));
+        out!("被封账号的项目隔离期（quarantine）：{}（默认 48 小时，0 是不检查）", span_or_off(s.quarantine_hours, "小时"));
         return Ok(());
     }
-    if args.len() > 2 {
-        return exit(3);
-    }
-    let said = settings::apply_setting(&args[0], args.get(1).map(String::as_str))?;
+    let said = match args {
+        [key] => settings::apply_setting(key, None),
+        [key, val] => settings::apply_setting(key, Some(val)),
+        _ => exit(3),
+    };
+    let said = match said {
+        Err(Fail::Exit(3)) => {
+            fail_event("bad_args", SET_USE);
+            return die(SET_USE);
+        }
+        other => other?,
+    };
     event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_settings", "message" => &said });
     out!("{said}");
     Ok(())
@@ -80,7 +94,7 @@ fn cmd_risk_set(args: &[String]) -> R<()> {
 
 fn cmd_risk_unmute(args: &[String]) -> R<()> {
     if args.len() > 2 {
-        return die("用法：cca [codex|agy] risk unmute [仓库编号 | all] [--all]");
+        return die("用法：cca [codex|agy] risk unmute [项目编号 | all] [--all]");
     }
     let mut all_tools = false;
     let mut target: Option<&str> = None;
@@ -93,11 +107,7 @@ fn cmd_risk_unmute(args: &[String]) -> R<()> {
     }
     let scope_tool = if all_tools { None } else { Some(t().name) };
     let n = store::clear_muted_repos(scope_tool, target)?;
-    let msg = if n == 0 {
-        "没有匹配的仓库切号豁免记录".to_string()
-    } else {
-        format!("已清除 {n} 条同仓库切号接力豁免记录")
-    };
+    let msg = if n == 0 { "没有关掉提醒的项目".to_string() } else { format!("已恢复 {n} 个项目的换账号提醒") };
     event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_unmute", "message" => &msg });
     out!("{msg}");
     Ok(())
@@ -118,8 +128,8 @@ fn cmd_risk_banned(args: &[String]) -> R<()> {
     };
     let v = table.at(&key);
     if is_api(&v) {
-        fail_event("unsupported", "第三方 API 账号不参与官方账号封号防连坐保护");
-        return die("第三方 API 账号不参与官方账号封号防连坐保护");
+        fail_event("unsupported", "第三方 API 账号不用标记封号");
+        return die("第三方 API 账号不用标记封号");
     }
     // 先算一次当前关联图，把关联邻居快照记入墓碑（删号后仍保留一阶传染分）
     let rep = model::evaluate_tool(t(), &c, time());
@@ -140,8 +150,8 @@ fn cmd_risk_banned(args: &[String]) -> R<()> {
     }
     let tomb_id = store::mark_account_banned(t(), &key, &v, &nbs)?;
     let msg = format!(
-        "已为 {} 立下 30 天脱敏封号墓碑（编号 {}）：其曾用出口已列入烧毁强拦，近期活跃仓库进入隔离期，关联存活号已附加防连坐风险提醒",
-        label_of(&key),
+        "已把「{}」标记为封号，记录 #{} 保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分",
+        name_of(&key),
         &tomb_id[..tomb_id.len().min(8)]
     );
     event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_banned", "message" => &msg });
@@ -151,17 +161,24 @@ fn cmd_risk_banned(args: &[String]) -> R<()> {
 
 fn cmd_risk_unban(args: &[String]) -> R<()> {
     if args.len() != 1 {
-        fail_event("bad_args", "用法：cca [codex|agy] risk unban <账号或墓碑编号>");
-        return die("用法：cca [codex|agy] risk unban <账号或墓碑编号>");
+        fail_event("bad_args", "用法：cca [codex|agy] risk unban <账号或记录编号>");
+        return die("用法：cca [codex|agy] risk unban <账号或记录编号>");
     }
     let _ = ctx()?;
     let hit = store::unban_account_or_tomb(t(), &args[0])?;
+    let name = store::account_key(t(), &args[0]).map(|k| name_of(&k));
     if !hit {
-        let msg = format!("未找到「{}」对应的生效封号墓碑或疑似封禁标记", args[0]);
+        let msg = match name {
+            Some(n) => format!("「{n}」没有封号记录，也没有标成疑似封号"),
+            None => format!("没有叫「{}」的账号，也没有这个编号的封号记录", args[0]),
+        };
         fail_event("not_found", &msg);
         return die(msg);
     }
-    let msg = format!("已撤销「{}」的封号墓碑 / 疑似封禁标记", args[0]);
+    let msg = match name {
+        Some(n) => format!("已撤销「{n}」的封号标记"),
+        None => format!("已撤销封号记录 #{}", args[0].chars().take(8).collect::<String>()),
+    };
     event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_unban", "message" => &msg });
     out!("{msg}");
     Ok(())
@@ -194,7 +211,7 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
 
     if as_json {
         let enabled_names: Vec<&'static str> = target_tools.iter().map(|tl| tl.name).collect();
-        let (summary, per_acct) = model::build_gui_risk(&c, &enabled_names, now);
+        let (summary, per_acct) = model::build_gui_risk(&c, &enabled_names, now, model::evaluate_tool);
         let tools_out = List::new();
         for tl in &target_tools {
             let _u = Using::tool(tl);
@@ -243,11 +260,11 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
     // 终端可读报告
     let s = settings::RiskSettings::from_cfg(&c);
     out!(
-        "风控策略  启动前拦截：{} · 同仓切号冷却：{} 分钟 · 跨国跳变窗口：{} 分钟 · 死号仓库隔离期：{} 小时",
+        "启动前检查风险：{} · 同一项目换账号间隔：{} · 出口换国家间隔：{} · 被封账号的项目隔离期：{}",
         if s.intercept { "开" } else { "关" },
-        s.cooldown_mins,
-        s.travel_mins,
-        s.quarantine_hours
+        span_or_off(s.cooldown_mins, "分钟"),
+        span_or_off(s.travel_mins, "分钟"),
+        span_or_off(s.quarantine_hours, "小时")
     );
     for tl in &target_tools {
         let _u = Using::tool(tl);
@@ -259,72 +276,75 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
             for q in &queries {
                 let k = account_named(&tab, q)?;
                 if is_api(&tab.at(&k)) {
-                    out!("\n{}：第三方 API 账号（不参与官方账号风控与多账号关联评估）", label_of(&k));
+                    out!("\n{}：第三方 API 账号，不检测", label_of(&k));
                     continue;
                 }
                 ks.push(k);
             }
             filter_keys = Some(ks);
         }
-        out!("\n=== {} 官方账号风控（{}） ===", tl.label, tl.product);
+        out!("\n=== {} 账号 ===", tl.label);
+        if !s.watches(tl) {
+            out!("  （平时没开检测，下面是这次现算的；要一直检测：cca risk set {} on）", tl.name);
+        }
         let shown: Vec<&model::AccountEval> =
             rep.accounts.iter().filter(|a| filter_keys.as_ref().is_none_or(|ks| ks.contains(&a.key))).collect();
         if shown.is_empty() {
-            out!("  （暂无官方账号）");
+            out!("  （没有官方账号）");
         }
         for ev in shown {
             let tag = if ev.banned {
-                "已标封禁".to_string()
+                "已封号".to_string()
             } else if ev.suspect.is_some() {
-                "疑似封禁".to_string()
+                "疑似封号".to_string()
             } else {
                 model::level_zh(ev.level).to_string()
             };
-            let link_tail =
-                if ev.max_link_pct > 0 { format!(" · 最高同工具关联 {}%", ev.max_link_pct) } else { String::new() };
-            out!("  {}  {}分（{}）{}", ev.name, ev.score, tag, link_tail);
+            let link_tail = if ev.max_link_pct > 0 { format!(" · 最高关联度 {}%", ev.max_link_pct) } else { String::new() };
+            out!("  {}  {} 分（{}）{}", ev.name, ev.score, tag, link_tail);
             if ev.factors.is_empty() {
-                out!("    · 未发现显著风险因子");
+                out!("    · 没有发现风险");
             } else {
                 for f in &ev.factors {
-                    out!("    · [+{}分] {} — {}", f.points, f.title, f.advice);
+                    let cmd = model::factor_cmd(tl, f.code, &ev.name).map(|c| format!("（{c}）")).unwrap_or_default();
+                    out!("    · +{} 分  {}。{}{cmd}", f.points, f.title, f.advice);
                 }
             }
         }
         if filter_keys.is_none() {
             if !rep.clusters.is_empty() {
-                out!("  高危关联簇（关联度 >= 70%）：");
+                out!("  关联度过高的账号（≥ 70%，一个被封其他的也容易受牵连）：");
                 for cl in &rep.clusters {
                     let names: Vec<String> = cl.iter().map(|k| name_of(k)).collect();
                     out!("    · {}", names.join(" ↔ "));
                 }
             }
             if !rep.edges.is_empty() {
-                out!("  同工具多账号关联边：");
+                out!("  账号之间的关联：");
                 for e in rep.edges.iter().take(10) {
                     let whys: Vec<&str> = e.reasons.iter().map(|r| r.text.as_str()).collect();
                     out!(
-                        "    · {} ↔ {}  {}%{}（{}）",
+                        "    · {} ↔ {}  {}%{}：{}",
                         e.a_name,
                         e.b_name,
                         e.pct,
-                        if e.high { " [高危]" } else { "" },
+                        if e.high { "（过高）" } else { "" },
                         whys.join("；")
                     );
                 }
             }
             if !rep.tombstones.is_empty() {
-                out!("  30 天封号防连坐墓碑（{} 个生效中）：", rep.tombstones.len());
+                out!("  封号记录（{} 条，保留 30 天）：", rep.tombstones.len());
                 for tb in &rep.tombstones {
                     let id = tb.str("id").map(|x| x.to_string()).unwrap_or_default();
                     let hint = tb.str("hint").map(|x| x.to_string()).unwrap_or_default();
                     let nodes: Vec<String> =
                         tb.list("nodes").map(|l| l.items().iter().map(|x| x.py_str()).collect()).unwrap_or_default();
                     out!(
-                        "    · #{}  账号「{}」  烧毁节点：{}",
+                        "    · #{}  「{}」  用过的节点：{}",
                         &id[..id.len().min(8)],
                         hint,
-                        if nodes.is_empty() { "（按出口 IP 摘要锁定）".into() } else { nodes.join("、") }
+                        if nodes.is_empty() { "没有记下，照出口 IP 认".into() } else { nodes.join("、") }
                     );
                 }
             }
@@ -336,7 +356,8 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
 /// `py risk-view-fetch <账号键> <输出文件>`：与 `coffee_check` 并行运行，最多 3 秒查完 Team 在线状态写进临时文件
 pub fn cmd_risk_view_fetch(args: &[String]) -> R<()> {
     arity("cmd_risk_view_fetch", args, 2, 2)?;
-    if settings::RiskSettings::current().env_off {
+    let s = settings::RiskSettings::current();
+    if s.env_off || !s.watches(t()) {
         return Ok(());
     }
     let key = args[0].as_str();
@@ -421,6 +442,7 @@ pub fn cmd_risk_preflight(args: &[String]) -> R<()> {
         cwd: &cwd,
         user_args,
         grants,
+        cmds: crate::py::proc::getenv("CCA_EVENTS").is_none_or(|s| s.is_empty()),
     });
 
     match decision {
@@ -469,7 +491,7 @@ pub fn cmd_risk_preflight(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// `py risk-mute <repo_h>`：用户在弹窗中选了「在此仓库不再问」后写入豁免
+/// `py risk-mute <repo_h>`：用户在弹窗中选了「照样启动，这个项目以后不再问」后写入豁免
 pub fn cmd_risk_mute(args: &[String]) -> R<()> {
     arity("cmd_risk_mute", args, 1, 1)?;
     store::add_muted_repo(t().name, &args[0])
@@ -480,7 +502,8 @@ pub fn cmd_risk_record(args: &[String]) -> R<()> {
     if args.len() < 2 {
         return Ok(());
     }
-    if *RO || settings::RiskSettings::current().env_off {
+    let s = settings::RiskSettings::current();
+    if *RO || s.env_off {
         return Ok(());
     }
     let action = args[0].as_str();
@@ -503,13 +526,14 @@ pub fn cmd_risk_record(args: &[String]) -> R<()> {
         }
         "end" => {
             let _ = store::record_session_run(t(), key, &v, &cwd, is_print, true);
-            let now = time();
-            if let Some(sig) = ban::detect_recent_ban_signal(t(), key, now) {
+            // 轨迹都记（标记封禁时要用），没开检测的工具不去认疑似封禁
+            let signal = if s.watches(t()) { ban::detect_recent_ban_signal(t(), key, time()) } else { None };
+            if let Some(sig) = signal {
                 if store::record_suspect_ban(t(), key, sig.code, &sig.detail).unwrap_or(false) {
                     err!(
-                        "⚠ 风控警报：{}（{}）。已标记为「疑似封禁」；确认被封请运行 `{} risk banned {}` 开启 30 天防连坐保护，误报请运行 `{} risk unban {}`",
-                        sig.detail,
+                        "⚠ 「{}」疑似封号：{}。确认被封就运行 {} risk banned {}，误报就运行 {} risk unban {}",
                         name_of(key),
+                        sig.detail,
                         t().cmd,
                         name_of(key),
                         t().cmd,

@@ -99,6 +99,8 @@ public enum ManageOp: Equatable, Sendable {
     /// 判别器的偏好表（cca swarm route --show|--set|--reset）：看、改一类的先后、回到 cca 默认的；那台电脑的账号的状态里 swarm 是 1 起才有
     /// （HostStatus.swarm），回话经 RemoteClient.swarm 读
     case swarmRoute(SwarmRouteChange)
+    /// 哪种工具的官方账号查风控（cca risk set claude|codex|agy on|off）：那台电脑的 riskSettings 里有这种工具的开关时才有
+    case riskWatch(tool: String, on: Bool)
     /// 开关启动前高危风控冲突拦截（cca risk set intercept on|off）：那台电脑的账号状态里有 riskSettings 时才有
     case riskIntercept(on: Bool)
     /// 修改启动前风控的时间窗口（cca risk set cooldown|travel|quarantine 数）：key 在 HostRiskSettings.knobKeys 里，0 是不限
@@ -313,6 +315,9 @@ public enum ManageOp: Equatable, Sendable {
             case .reset:
                 s += ",\"r\":true"
             }
+        case .riskWatch(let tool, let on):
+            guard HostRiskSettings.watchKeys.contains(tool) else { return nil }
+            s += "\"risk_set\",\"i\":\"\(tool)\",\"on\":\(on)"
         case .riskIntercept(let on):
             s += "\"risk_set\",\"i\":\"intercept\",\"on\":\(on)"
         case .riskKnob(let key, let value):

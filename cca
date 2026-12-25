@@ -4900,7 +4900,7 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 }
 
 RISK_REWRITTEN="" RISK_ARGS=() RISK_OK="${CCA_RISK_OK:-}"
-risk_preflight() {   # risk_preflight cli|app|web|login|swarm [-- 用户参数…]：启动前高危风控分级拦截与跨号会话脱敏
+risk_preflight() {   # risk_preflight cli|app|web|login|swarm [-- 用户参数…]：启动前查账号风险，有问题先问；要继续的是别的账号的对话时换成复制的那一份
 	local mode="$1" pick rc w
 	local RK_STATE="" RK_CODE="" RK_SCOPE="" RK_TITLE="" RK_TEXT="" RK_HOW="" RK_DEFAULT="" RK_REPO="" RK_REWRITTEN="" RK_NOTE=""
 	local -a RK_OPTS=() RK_WARNS=() RK_ARGS=()
@@ -4938,7 +4938,7 @@ risk_preflight() {   # risk_preflight cli|app|web|login|swarm [-- 用户参数�
 			case "$rc:$pick" in
 				0:mute)
 					[ -z "$RK_REPO" ] || py risk-mute "$RK_REPO" >/dev/null 2>&1
-					info "已在此仓库豁免同工具短时切号提醒（恢复提醒：${CMD} risk unmute）"
+					info "以后在这个项目里换账号不再提醒（恢复：${CMD} risk unmute）"
 					RISK_OK="${RISK_OK:+${RISK_OK},}risk_conflict.mute:${RK_SCOPE}" ;;
 				0:?*)
 					if [ "$pick" = "$RK_DEFAULT" ]; then
@@ -4948,7 +4948,7 @@ risk_preflight() {   # risk_preflight cli|app|web|login|swarm [-- 用户参数�
 					fi ;;
 				2:*)
 					risk_view_cleanup
-					fail_warn "$RK_CODE" "没有启动：${RK_TITLE}，要先问过你（${RK_TEXT}）"
+					fail_warn "$RK_CODE" "没有启动，要你先确认：${RK_TEXT}"
 					return 1 ;;
 				*)
 					risk_view_cleanup
@@ -8102,8 +8102,8 @@ cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号]] [--model 模型]
 	esac
 }
 
-cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | set [项 值 | default] | unmute [仓库编号 | all] [--all] | banned <账号> | unban <账号|墓碑编号>
-	local use="用法: ${CMD} risk [账号…] [--all] [--json] | ${CMD} risk set [intercept|cooldown|travel|quarantine 值 | default] | ${CMD} risk unmute [仓库编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|墓碑编号>"
+cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | set [项 值 | default] | unmute [项目编号 | all] [--all] | banned <账号> | unban <账号|记录编号>
+	local use="用法: ${CMD} risk [账号…] [--all] [--json] | ${CMD} risk set [claude|codex|agy on|off | intercept on|off | cooldown|travel|quarantine 数 | default] | ${CMD} risk unmute [项目编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|记录编号>"
 	case "${1:-}" in
 		-h|--help) say "$use"; return 0 ;;
 	esac
@@ -13224,12 +13224,17 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              各算各的：claude_max（5）、claude_gap（5）、claude_acct（2）、claude_burst / claude_global（2 / 6）。
                              0 是不限，default 改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
   cca [codex|agy] risk [账号…] [--all] [--json]
-                             官方账号风控与多账号关联检测：结合出口环境、活跃轨迹、降智/封禁反馈与 30 天封号防连坐墓碑评估单账号
-                             风险（0–100 分）和同工具多账号关联图谱（--all 一次看三种工具，--json 输出结构化报告）。
-                             set [intercept|cooldown|travel|quarantine 值 | default] 查看或调整启动前高危拦截策略；
-                             unmute [仓库编号 | all] [--all] 清除同仓短时切号豁免；
-                             banned <账号> 立下 30 天脱敏封号墓碑（烧毁出口强拦、死号仓库隔离、关联存活号防连坐加分，删号仍保留）；
-                             unban <账号|墓碑编号> 撤销封号墓碑或消除疑似封禁标记
+                             账号风控：照出口、使用情况、模型检测和账号之间的关联，给每个官方账号的封号风险评分（0–100），
+                             列出原因和建议（--all 三种账号一起看，--json 输出数据）。默认只检测 Claude 账号：风险高的在列表里
+                             标出来，启动前发现问题先问你；ChatGPT、Gemini 账号要检测就运行 cca risk set codex on、
+                             cca risk set agy on。不管开没开，已封号的账号和它用过的出口都不能用。
+                             set 看设置；set claude|codex|agy on|off 检测哪些账号；set intercept on|off 启动前要不要检查；
+                             set cooldown|travel 分钟、set quarantine 小时：同一项目换账号、出口换国家至少隔多久，被封账号的
+                             项目隔离多久（0 是不检查）；set default 恢复默认；
+                             unmute [项目编号 | all] [--all] 选过「以后不再问」的项目恢复提醒；
+                             banned <账号> 标记为已封号：30 天内其他账号不能用它的出口，在它最近的项目里换账号会先提醒
+                             （删掉账号也算）；
+                             unban <账号|记录编号> 撤销封号标记，疑似封号是误报时也用它
   cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
                              并行评审：这种工具的会话（cca reviewer 是 Claude Code 的，cca codex reviewer 是 Codex 的，cca agy reviewer
                              是 Antigravity 的）每做完一轮，请另一种工具的账号在旁边看一遍：它在项目的一份副本里读代码、跑测试（动
@@ -13555,7 +13560,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"claude_max": 3}，同 cca session-limits）、
-                             risk（官方账号启动前风控拦截策略，像 {"intercept": true, "cooldown": 5}，同 cca risk set）、
+                             risk（账号风控：检测哪些账号、启动前怎么检查，像 {"codex": true, "cooldown": 10}，同 cca risk set）、
                              reviewer、reviewer_codex、reviewer_agy、reviewer_knobs（并行评审：Claude Code、Codex、Antigravity 的会话各请
                              哪个账号、用什么模型，同 cca [codex|agy] reviewer）、
                              relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、
@@ -13614,7 +13619,7 @@ main() {
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
 		_fp-auto) CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-auto ;;   # 后台：自动检测模型（每天 6 点、18 点以后各一次，登录了同一个账号的设备共用；辅助程序的 fingerprint/limit.rs）
 		_fp-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-sync "$@" ;;   # 后台：模型检测的结果和别的设备对一遍（别的设备检测的拿过来，这台没传成的补传；辅助程序的 fingerprint/sync.rs）
-		_risk-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" risk-sync "$@" ;;   # 后台：风控轨迹与封号墓碑跨 Team 设备同步（辅助程序的 risk/sync.rs）
+		_risk-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" risk-sync "$@" ;;   # 后台：账号风控的使用记录、封号记录在 Team 的设备之间同步（辅助程序的 risk/sync.rs）
 		_remote-status) shift; gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" CCA_ANDROID_APP="$ANDROID_APP" exec "$HELPER" remote-status "$@" ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
 		_dock-tidy) shift; cmd_dock_tidy "$@" ;;   # 后台：cca 打开的 App 实例退出后整理程序坞（见 py 的程序坞一节；终端交接的脚本也调，PROTOCOL 6）
 		_dock-wait) shift; cmd_dock_wait "$@" ;;   # 后台小 App 里：等 cca 打开的实例退出，再整理程序坞
@@ -13625,7 +13630,7 @@ main() {
 		remote) shift; cmd_remote "$@" ;;   # 远程会话：开关、这台机器上可以接入的会话、接入（和工具无关；不经过自动更新、Team 的同步）
 		team) shift; cmd_team "$@" ;;   # Team（和工具无关；不经过自动更新、Team 的同步）
 		session-limits) shift; cmd_session_limits "$@" ;;   # 官方账号的会话限制（和工具无关；只改 config.json，不经过自动更新、Team 的同步）
-		risk) shift; cmd_risk "$@" ;;   # 官方账号风控与多账号关联检测（不经过自动更新、Team 的同步）
+		risk) shift; cmd_risk "$@" ;;   # 账号风控（不经过自动更新、Team 的同步）
 		reviewer) shift; cmd_reviewer "$@" ;;   # 并行评审请哪个账号（只改 config.json，不经过自动更新、Team 的同步）
 		relay) shift; cmd_relay "$@" ;;   # 代理中转（和工具无关；不经过自动更新、Team 的同步）
 		update) shift; cmd_update "$@" ;;

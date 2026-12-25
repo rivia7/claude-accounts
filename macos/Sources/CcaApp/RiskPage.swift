@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 「账号风控」（侧栏独立页，要 `hello.risk` 与 `state.risk`）：按工具分域展示官方账号风险评分、同工具多账号关联图谱、
-/// 30 天脱敏封号防连坐墓碑与已豁免的同仓切号仓库；顶部也能直接开关启动前高危冲突拦截。
+/// 「账号风控」（侧栏独立页，要 `hello.risk` 与 `state.risk`）：每种工具一组，列官方账号的风险评分、账号之间的关联、30 天的封号记录、
+/// 不再提醒的项目；检测开没开在组的标题右边（默认只有 Claude 开着；关着的只写一句，有封号记录、不再提醒的项目时照样列着）。
+/// 顶上能直接开关启动前的检查。叫法见 docs/dev/risk.md「叫法」。
 struct RiskPage: View {
     @Environment(AppModel.self) private var model
 
@@ -33,7 +34,7 @@ struct RiskPage: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             StatsPageTitle(text: Texts.riskTitle)
-            Text(Texts.riskPageSubtitle(model.state?.risk))
+            Text(Texts.riskPageSubtitle(model.state?.risk, watched: model.riskWatchedTools))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -46,10 +47,10 @@ private struct RiskPolicyBar: View {
     let settings: RiskSettings
 
     var body: some View {
-        Card("启动前高危冲突拦截", systemImage: "shield.lefthalf.filled") {
+        Card("启动前检查", systemImage: "shield.lefthalf.filled") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    Toggle("启动前自动拦截高危冲突（出口撞车、跨设备重叠、短时跨国跳变、同仓急切与会话跨号污染）",
+                    Toggle(Texts.riskInterceptLabel,
                            isOn: Binding(get: { model.riskInterceptOn }, set: { model.setRiskIntercept($0) }))
                         .neutralSwitch()
                         .disabled(model.riskInterceptPending != nil || model.riskBusy)
@@ -75,7 +76,7 @@ private struct RiskPolicyBar: View {
                         }
                     }
                 }
-                Text("烧毁出口（30 天内死过同工具账号的节点或公网 IP）始终强制拦截。第三方 API 账号不参与官方账号风控与多账号关联评估。")
+                Text("发现这些情况时先问你：和别的账号共用出口、另一台设备正在用、出口刚换国家、同一项目刚换账号、被封的账号刚用过这个项目、要继续的对话是别的账号的。不管开没开，已封号的账号和它用过的出口都不能用。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -91,31 +92,47 @@ private struct RiskToolGroup: View {
     let report: StateRisk.ToolReport?
     let now: Double
 
+    private var watched: Bool { model.riskSettings?.watches(tool) ?? true }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionHeader("\(Texts.product(tool)) 官方账号（\(Texts.cliProduct(tool))）") {
+            SectionHeader("\(Texts.product(tool)) 账号") {
                 if let c = report?.customItems, c > 0 {
-                    Text("跨号共享 \(c) 项自定义 MCP / 插件 / 技能")
+                    Text("共用 \(c) 个自定义 MCP / 插件 / 技能")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if model.riskWatchable(tool) {
+                    Toggle("检测", isOn: Binding(get: { model.riskWatched(tool) }, set: { model.setRiskWatch(tool, $0) }))
+                        .neutralSwitch()
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(model.riskWatchPending[tool] != nil || model.riskBusy)
+                        .accessibilityLabel(Texts.riskWatchLabel(tool))
+                }
+            }
+            if !watched {
+                Text(Texts.riskWatchOff)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let tombs = report?.tombstones, !tombs.isEmpty {
-                Card("30 天封号防连坐墓碑（\(tombs.count) 个生效中）", systemImage: "exclamationmark.shield.fill") {
+                Card("封号记录（\(tombs.count) 条，保留 30 天）", systemImage: "exclamationmark.shield.fill") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(tombs) { tb in
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Tag(text: "#\(tb.shortID)", color: .red)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("封禁账号「\(tb.hint)」" + (tb.nodes.isEmpty ? "" : " · 烧毁节点：\(tb.nodes.joined(separator: "、"))"))
+                                    Text("「\(tb.hint)」" + (tb.nodes.isEmpty ? "" : " · 用过的节点：\(tb.nodes.joined(separator: "、"))"))
                                         .font(.callout.weight(.medium))
                                     Text(Texts.tombstoneMeta(tb, now: now))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 8)
-                                Button("撤销墓碑") {
+                                Button("撤销") {
                                     model.unbanRiskTarget(tool: tool, target: tb.id, label: tb.hint)
                                 }
                                 .buttonStyle(.bordered)
@@ -128,7 +145,7 @@ private struct RiskToolGroup: View {
             }
 
             if let clusters = report?.clusters, !clusters.isEmpty {
-                Card("高危多账号关联簇（关联度 ≥ 70%，存在连坐风险）", systemImage: "point.3.connected.trianglepath.dotted") {
+                Card("关联度过高的账号（≥ 70%）", systemImage: "point.3.connected.trianglepath.dotted") {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(clusters) { cl in
                             HStack(spacing: 8) {
@@ -139,16 +156,18 @@ private struct RiskToolGroup: View {
                                 Tag(text: "\(cl.names.count) 个账号互相关联", color: .red)
                             }
                         }
-                        Text("建议立即为簇内每个账号分配独立静态出口，并在 macOS 上启用 CCA-Chromium 独立浏览器硬件指纹隔离。")
+                        Text("其中一个被封，其他的也容易受牵连。建议给每个账号换成独立的静态 IP，并改用独立浏览器 CCA-Chromium。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
             }
 
-            if !accounts.isEmpty {
+            // 关着检测的只列已封号的、用着它用过的出口的那几个（cca 只给它们 risk）
+            let listed = watched ? accounts : accounts.filter { $0.risk != nil }
+            if !listed.isEmpty {
                 VStack(spacing: 0) {
-                    let sorted = accounts.sorted { ($0.risk?.score ?? 0) > ($1.risk?.score ?? 0) }
+                    let sorted = listed.sorted { ($0.risk?.score ?? 0) > ($1.risk?.score ?? 0) }
                     ForEach(Array(sorted.enumerated()), id: \.element.id) { idx, a in
                         if idx > 0 { Divider().padding(.leading, 52) }
                         RiskAccountRow(account: a)
@@ -159,7 +178,7 @@ private struct RiskToolGroup: View {
             }
 
             if let edges = report?.edges, !edges.isEmpty {
-                Card("同工具多账号关联边", systemImage: "link") {
+                Card("账号之间的关联", systemImage: "link") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(edges.prefix(12)) { e in
                             VStack(alignment: .leading, spacing: 3) {
@@ -180,15 +199,18 @@ private struct RiskToolGroup: View {
             }
 
             if let muted = report?.mutedRepos, !muted.isEmpty {
-                Card("已豁免短时切号提醒的仓库", systemImage: "bell.slash") {
+                Card("不再提醒的项目", systemImage: "bell.slash") {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(muted) { m in
                             HStack(spacing: 10) {
                                 Label(m.label, systemImage: "folder")
                                     .font(.callout)
-                                Text("（#\(String(m.repo.prefix(8)))）")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
+                                // 没有名字的，cca 给的名字就是「项目 #编号」
+                                if !m.label.contains(m.repo.prefix(8)) {
+                                    Text("（#\(String(m.repo.prefix(8)))）")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
                                 Spacer(minLength: 8)
                                 Button("恢复提醒") {
                                     model.unmuteRiskRepo(tool: tool, target: m.repo)
@@ -248,12 +270,12 @@ private struct RiskAccountRow: View {
 
             if let rk {
                 if rk.suspect != nil && !rk.banned {
-                    Button("确认封号立碑…") { model.markAccountBanned(a.ref) }
+                    Button("确认被封…") { model.markAccountBanned(a.ref) }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
                         .controlSize(.small)
                         .disabled(model.riskBusy)
-                    Button("消除疑似") { model.unbanRiskTarget(tool: a.tool, target: a.key, label: a.displayName) }
+                    Button("误报") { model.unbanRiskTarget(tool: a.tool, target: a.key, label: a.displayName) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(model.riskBusy)
@@ -268,16 +290,16 @@ private struct RiskAccountRow: View {
     }
 
     private func summaryLine(_ rk: AccountRisk?) -> String {
-        guard let rk else { return "暂无风控数据" }
+        guard let rk else { return "暂无数据" }
         if let first = rk.factors.first {
-            let link = rk.maxLinkPct > 0 ? " · 最高同工具关联 \(rk.maxLinkPct)%" : ""
+            let link = rk.maxLinkPct > 0 ? " · 最高关联度 \(rk.maxLinkPct)%" : ""
             return first.title + link
         }
-        return rk.maxLinkPct > 0 ? "未发现单号异常因子 · 最高同工具关联 \(rk.maxLinkPct)%" : "未发现显著风险因子，出口与会话轨迹正常"
+        return rk.maxLinkPct > 0 ? "没有发现风险 · 最高关联度 \(rk.maxLinkPct)%" : "没有发现风险"
     }
 }
 
-/// 侧栏的「账号风控」行：显示高风险账号或生效封号墓碑角标。
+/// 侧栏的「账号风控」行：右边写有几个账号要留意、几条封号记录。
 struct RiskSidebarRow: View {
     @Environment(AppModel.self) private var model
 
@@ -289,14 +311,14 @@ struct RiskSidebarRow: View {
             RiskMark(size: 23).frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(Texts.riskTitle).font(.body.weight(.medium))
-                Text(tombs > 0 ? "\(tombs) 个封号墓碑防连坐中" : "单号风险与多账号关联")
+                Text(tombs > 0 ? "\(tombs) 条封号记录生效中" : "风险评分、账号关联")
                     .font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
             }
             Spacer(minLength: 4)
             if high > 0 {
-                Tag(text: "\(high) 个高风险", color: .red)
+                Tag(text: "\(high) 个需留意", color: .red)
             } else if tombs > 0 {
-                Tag(text: "\(tombs) 个墓碑", color: .orange)
+                Tag(text: "\(tombs) 个封号", color: .orange)
             }
         }
         .sidebarRowPadding()

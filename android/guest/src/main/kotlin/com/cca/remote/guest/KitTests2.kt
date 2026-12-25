@@ -1213,6 +1213,9 @@ internal fun riskChecks(macc: String, macc2: String) {
     check(
         mp(ManageOp.RiskIntercept(true)) == """{"v":1,"op":"risk_set","i":"intercept","on":true}""" &&
             mp(ManageOp.RiskIntercept(false)) == """{"v":1,"op":"risk_set","i":"intercept","on":false}""" &&
+            mp(ManageOp.RiskWatch("codex", true)) == """{"v":1,"op":"risk_set","i":"codex","on":true}""" &&
+            mp(ManageOp.RiskWatch("claude", false)) == """{"v":1,"op":"risk_set","i":"claude","on":false}""" &&
+            mp(ManageOp.RiskWatch("vim", true)) == null &&
             mp(ManageOp.RiskKnob("cooldown", 5)) == """{"v":1,"op":"risk_set","i":"cooldown","x":5}""" &&
             mp(ManageOp.RiskKnob("quarantine", 0)) == """{"v":1,"op":"risk_set","i":"quarantine","x":0}""" &&
             mp(ManageOp.RiskKnob("unknown", 5)) == null &&
@@ -1273,6 +1276,19 @@ internal fun riskChecks(macc: String, macc2: String) {
             rsHost.items["cooldown"]?.options(12) == listOf(0, 5, 10, 12, 30) &&
             HostStatus.fromJson(mapOf("v" to 1L, "machine" to "m", "risk_settings" to mapOf("cooldown" to mapOf("value" to 5L, "default" to 5L))), 0.0, 0.0)?.riskSettings == null,
         "HostStatus.riskSettings：启动前风控拦截策略",
+    )
+    // 哪种工具查：新版的 cca 一种工具一项（默认只有 Claude）；旧版的没有，三种都查、没有开关
+    val on = mapOf("value" to true, "default" to true)
+    val off = mapOf("value" to false, "default" to false)
+    val rsWatch = com.cca.remote.kit.HostRiskSettings.fromJson(
+        mapOf("intercept" to on, "claude" to on, "codex" to off, "agy" to mapOf("value" to true, "default" to false), "vim" to on),
+    )
+    check(
+        rsWatch?.watchable == listOf("claude", "codex", "agy") && rsWatch.watches("claude") && !rsWatch.watches("codex") &&
+            rsWatch.watches("agy") && rsWatch.isCustom &&
+            com.cca.remote.kit.HostRiskSettings.fromJson(mapOf("intercept" to on, "claude" to on, "codex" to off, "agy" to off))?.isCustom == false &&
+            rsHost?.watchable == emptyList<String>() && rsHost.watches("codex"),
+        "HostRiskSettings.watch：哪种工具的账号查",
     )
 
     val ar = AccountStatus.fromJson(

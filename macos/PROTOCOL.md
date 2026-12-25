@@ -157,7 +157,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   从私有仓库更新，要能读它的 GitHub 令牌，见 2.2 的 `config.private_token`、docs/dev/release.md「私有版」）。没有这个字段（旧版 cca）当作 `public`。
 - `edition_switch`（3.8.13 起）：有 `cca update private [--token]`（换成私有版、重新输入令牌：提问会话 `update.token`，4.6）和 `cca update public [--forget]`
   （换回公开版，`--forget` 顺带删掉令牌）；做完是 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App。现在是 1。没有这个字段（旧版 cca）时 App 不给这几个入口。
-- `risk`（新加的）：有官方账号本地三维风控、同工具多账号关联图谱与 30 天封号墓碑防连坐（`cca [codex|agy] risk`、`_gui state` 的 `config.risk`、账号的 `risk` 和顶层的 `risk`，docs/dev/risk.md）。现在是 1。没有这个字段（旧版 cca）时 App 不显示「账号风控」一页和「风控评估」一节。
+- `risk`（新加的）：有官方账号本地三维风控、同工具多账号关联图谱与 30 天封号墓碑防连坐（`cca [codex|agy] risk`、`_gui state` 的 `config.risk`、账号的 `risk` 和顶层的 `risk`，docs/dev/risk.md）。现在是 1。没有这个字段（旧版 cca）时 App 不显示侧栏的「账号风控」和账号页的「账号风控」一节。
 - `installed`：`~/.cca/config.json` 在不在。为 false 时 App 显示“先在终端里运行 cca install”（可以用终端交接，见 6）。
 - `tools.claude.enabled` 恒为 true；`tools.codex.enabled` = `~/.cca/codex.json` 存在，`tools.agy.enabled` = `~/.cca/agy.json` 存在
   （旧版 cca 没有 `tools.agy`，当作没启用）。`bin` 是找到的 `claude` / `codex` / `agy`，没装为 null。App 只认识的工具才显示，`tools` 里别的键忽略。
@@ -662,7 +662,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   App 在设置里给「会话限制」一节（有 `claude_*` 的分「Claude」「ChatGPT、Gemini」两组，Claude 在前），照这个先后各一个下拉（选项照 `choices`，
   再加上现在的值：终端里能设成别的数；0 写「不限」，`default` 那一项后面写「（默认）」；不认得的项不显示），选了运行 `cca session-limits <项> <数>`。
   以后启动的会话照新的算，已经开着的不受影响。旧版 cca 没有这个字段：App 不显示这一节。
-- `risk`（新加的，hello 有 `risk`）：官方账号启动前风控拦截策略（`cca risk set`）：`intercept`（`{"value": true, "default": true}`：启动前是否拦截出口撞车、跨设备冲突、同仓急切与会话污染）、`cooldown`（同仓短时切号冷却分钟数，默认 5，0 是不限）、`travel`（跨国出口跳变拦截窗口分钟数，默认 60，0 是不限）、`quarantine`（死号近期活跃仓库隔离期小时数，默认 48，0 是不限）；同时各官方账号有 `accounts[].risk`（0–100 风险评分、等级、疑似封禁、因子与关联账号），顶层有 `state.risk`（按工具分域的多账号关联边、≥70% 高危关联簇、30 天脱敏封号墓碑与仓库豁免）。
+- `risk`（新加的，hello 有 `risk`）：官方账号的风控策略（`cca risk set`）：`claude` / `codex` / `agy`（新加的，`{"value": true, "default": true}`：这种工具的账号查不查，默认只有 `claude` 是 true；旧版的 cca 没有这三项：三种都查，App 不显示开关）、`intercept`（`{"value": true, "default": true}`：启动前是否拦截出口撞车、跨设备冲突、同仓急切与会话污染）、`cooldown`（同仓短时切号冷却分钟数，默认 5，0 是不检查）、`travel`（跨国出口跳变拦截窗口分钟数，默认 60，0 是不检查）、`quarantine`（死号近期活跃仓库隔离期小时数，默认 48，0 是不检查）；同时各官方账号有 `accounts[].risk`（0–100 风险评分、等级、疑似封禁、因子与关联账号；没开检测的工具是 null，只有确认过封禁的账号和落在它用过的出口上的账号有），顶层有 `state.risk`（按工具分域的多账号关联边、≥70% 高危关联簇、30 天脱敏封号墓碑与仓库豁免；没开检测的工具只有后两样）。
 - `reviewer`（新加的）：并行评审请哪个账号、用什么模型（docs/dev/review.md）：cca 启动的 Claude Code 会话每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍。每一项总在：`tool`（`codex`、`agy`）、
   `id`（账号目录名，同 `tools[].accounts[].id`）、`key`、`name`（账号表的键、给人看的名字）。都是 null 是关着；`key`、`name` 是 null、`tool`、`id` 有是选的账号不在账号表里了（这时不评审）。
   `model`、`effort`、`fast` 是现在用的模型、思考强度、快速模式，`default` 是没另外设过时的那一份，`choices` 是能换成哪些（`models`、`efforts` 两个字符串数组，`fast` 是有没有快速模式）：
@@ -1407,7 +1407,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `router_restart` | 后端名 | 运行配置不见了、或刚写进了参考节点，只能重启一次（所有连接都会断一下） | yes |
 | `low_purity` | 出口 IP | 出口纯净度低于设定，问是否仍然用这个出口启动 | no |
 | `exit_mismatch` | 账号目录名和对不上的那几样（`<state 里账号的 id>:<出口的国家>:<时区>:<语言>`，对得上的那一样是空的：`bob-example-com-1a2b3c:US:Asia/Taipei:`） | `app`、`web`、`billing`、`limit-resets`、`login-page`、`mail open`（4.1.0 起）：这个账号的浏览器或者桌面 App 会报给网站的时区、语言，跟出口所在地对不上（多半是「时区跟出口」关着）。`detail` 说哪里对不上、怎么对上。同意的办法不止一种（有 `choices`）：`exit_mismatch.follow:<范围>` 打开这个账号的「时区跟出口」（4.4a）再打开，这样对得上的才有；`exit_mismatch:<范围>` 这次照样打开；`exit_mismatch.keep:<范围>` 照样打开，以后对不上的还是这几样时不再问（改一次「时区跟出口」的开关就重新问）。只对这个账号的这几样有效：出口换了国家、这台 Mac 换了时区要重新问 | no |
-| `risk_conflict` | 冲突类型与当前上下文摘要（如 `exit:…`、`xdev:…`、`travel:…`、`deadrepo:…`、`repo:…`、`pollute:…`） | 官方账号启动会话、打开桌面 App / 网页版、登录或远程启动前命中高危风控冲突（同工具出口撞车、Team 跨设备同时活跃、短时跨国跳变、死号仓库隔离期、同仓短时切号接力、跨号会话污染）。带 `choices`（如 `once`「这次照样启动」、`mute`「在此仓库不再问」、`sanitize`「派生脱敏副本并启动」、`fresh`「改为新开空白对话启动」），`refuse` 是「不启动」 | no |
+| `risk_conflict` | 冲突类型与当前上下文摘要（如 `exit:…`、`xdev:…`、`travel:…`、`deadrepo:…`、`repo:…`、`pollute:…`） | 官方账号启动会话、打开桌面 App / 网页版、登录或远程启动前命中高危风控冲突（同工具出口撞车、Team 跨设备同时活跃、短时跨国跳变、死号仓库隔离期、同仓短时切号接力、跨号会话污染）。带 `choices`（如 `once`「这次照样启动」、`mute`「照样启动，这个项目以后不再问」、`sanitize`「复制一份再继续」、`fresh`「开新对话」），`refuse` 是「不启动」 | no |
 | `codex_fallback_off` | 空 | 第一次打开 ChatGPT App：用 `codex features disable system_proxy_fallback` 在共享的 config.toml 里关掉系统代理回退 | yes |
 | `builtin_core` | 空 | 在外面，这台 Mac 上没有 Clash 客户端：改用内置代理（第一次要下载约 21MB 的内核，见 7） | yes |
 | `reset_credit` | 账号目录名（`state` 里账号的 `id`） | 重置额度会用掉一次重置机会（见 4.5） | no |

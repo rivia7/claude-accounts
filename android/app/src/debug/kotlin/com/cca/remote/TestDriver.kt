@@ -219,7 +219,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "browser-pick", "browsers", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
+            "launch", "reorder", "browser-pick", "browsers", "risk", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -508,6 +508,13 @@ object TestDriver {
                 model.popToRoot(AppTab.Overview)
                 val p = s.peers.firstOrNull { s.canOpenBrowsers(it) } ?: return say("screen fail no_browsers")
                 model.openBrowsers(p)
+            }
+            "risk" -> {
+                // 头一台能管理的电脑的「账号风控」（总览那台电脑的「⋯」推进来的那一页）：默认只有 Claude 开着检测
+                model.setTab(AppTab.Overview)
+                model.popToRoot(AppTab.Overview)
+                val p = s.peers.firstOrNull { s.manageable(it) && s.canOpenRisk(it) } ?: return say("screen fail no_risk")
+                model.openRisk(p)
             }
             "list-manage" -> {
                 // 请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」

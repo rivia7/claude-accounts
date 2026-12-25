@@ -1847,7 +1847,8 @@ pub fn cmd_usage_render(args: &[String]) -> R<()> {
             row.rl = rate_limits(u);
             usage_save(k, &row.rl, &sub)?;
         } else if logged_in {
-            if !*crate::core::base::RO && !super::risk::settings::RiskSettings::current().env_off {
+            let risk = super::risk::settings::RiskSettings::current();
+            if !*crate::core::base::RO && !risk.env_off && risk.watches(t()) {
                 if let Some(msg) = row.msg.as_str().filter(|s| !s.is_empty()) {
                     if let Some(sig) = super::risk::ban::match_ban_phrase(t().kind, msg) {
                         let _ = super::risk::store::record_suspect_ban(t(), k, sig.code, &sig.detail);

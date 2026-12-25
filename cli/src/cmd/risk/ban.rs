@@ -53,26 +53,26 @@ pub fn match_ban_phrase(kind: Kind, raw: &str) -> Option<BanSignal> {
     let low = raw.to_ascii_lowercase();
     let patterns: &[(&str, &'static str, &str)] = match kind {
         Kind::Claude => &[
-            ("oauthaccountonholderror", "account_on_hold", "检测到 OAuthAccountOnHoldError（账号处于风控冻结状态）"),
-            ("oauth account is on hold", "account_on_hold", "检测到 OAuth account is on hold（账号已被官方暂停）"),
-            ("account_suspended", "account_suspended", "检测到 API 错误码 account_suspended"),
-            ("account_disabled", "account_disabled", "检测到 API 错误码 account_disabled"),
-            ("organization_disabled", "org_disabled", "检测到 organization_disabled（所属组织已被停用）"),
-            ("your account has been disabled", "account_disabled", "检测到官方返回账号已停用"),
-            ("your account has been suspended", "account_suspended", "检测到官方返回账号已封禁"),
+            ("oauthaccountonholderror", "account_on_hold", "官方返回 OAuthAccountOnHoldError（账号被冻结）"),
+            ("oauth account is on hold", "account_on_hold", "官方返回 OAuth account is on hold（账号被冻结）"),
+            ("account_suspended", "account_suspended", "官方返回 account_suspended（账号已暂停）"),
+            ("account_disabled", "account_disabled", "官方返回 account_disabled（账号已停用）"),
+            ("organization_disabled", "org_disabled", "官方返回 organization_disabled（所属组织已停用）"),
+            ("your account has been disabled", "account_disabled", "官方提示账号已停用"),
+            ("your account has been suspended", "account_suspended", "官方提示账号已暂停"),
         ],
         Kind::Codex => &[
-            ("account_deactivated", "account_deactivated", "检测到 OpenAI 错误码 account_deactivated（账号已停用）"),
-            ("user_deactivated", "user_deactivated", "检测到 OpenAI 错误码 user_deactivated"),
-            ("account_suspended", "account_suspended", "检测到 OpenAI 错误码 account_suspended"),
-            ("your openai account has been deactivated", "account_deactivated", "检测到 OpenAI 返回账号已停用"),
-            ("access_terminated", "access_terminated", "检测到 OpenAI 返回访问权限已终止"),
+            ("account_deactivated", "account_deactivated", "OpenAI 返回 account_deactivated（账号已停用）"),
+            ("user_deactivated", "user_deactivated", "OpenAI 返回 user_deactivated（用户已停用）"),
+            ("account_suspended", "account_suspended", "OpenAI 返回 account_suspended（账号已暂停）"),
+            ("your openai account has been deactivated", "account_deactivated", "OpenAI 提示账号已停用"),
+            ("access_terminated", "access_terminated", "OpenAI 返回 access_terminated（访问已终止）"),
         ],
         Kind::Agy => &[
-            ("account_disabled", "account_disabled", "检测到 Google 返回 ACCOUNT_DISABLED"),
-            ("user_disabled", "user_disabled", "检测到 Google 返回 USER_DISABLED"),
-            ("account has been disabled", "account_disabled", "检测到 Google 账号已停用"),
-            ("account has been suspended", "account_suspended", "检测到 Google 账号已暂停"),
+            ("account_disabled", "account_disabled", "Google 返回 ACCOUNT_DISABLED（账号已停用）"),
+            ("user_disabled", "user_disabled", "Google 返回 USER_DISABLED（用户已停用）"),
+            ("account has been disabled", "account_disabled", "Google 提示账号已停用"),
+            ("account has been suspended", "account_suspended", "Google 提示账号已暂停"),
         ],
     };
     for (needle, code, summary) in patterns {

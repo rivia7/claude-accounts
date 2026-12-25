@@ -165,31 +165,7 @@ struct SettingsView: View {
                 }
             }
             SessionLimitsSection()
-            if let rk = model.riskSettings {
-                Section {
-                    Toggle("启动前拦截高危冲突", isOn: Binding(get: { model.riskInterceptOn }, set: { model.setRiskIntercept($0) }))
-                        .neutralSwitch()
-                        .disabled(model.riskInterceptPending != nil || model.riskBusy)
-                    ForEach(rk.knobKeys, id: \.rawValue) { k in
-                        if let item = rk.knobs[k] {
-                            let cur = model.riskKnobValue(k) ?? item.value
-                            Picker(Texts.riskKnobLabel(k), selection: Binding(get: { model.riskKnobValue(k) ?? item.value },
-                                                                              set: { model.setRiskKnob(k, to: $0) })) {
-                                ForEach(item.options(current: cur), id: \.self) { n in
-                                    Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
-                                }
-                            }
-                            .disabled(model.riskKnobPending[k] != nil || model.riskBusy)
-                        }
-                    }
-                    Text(Texts.riskSettingsCaption)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } header: {
-                    Text(Texts.riskTitle)
-                }
-            }
+            RiskSettingsSection()
             ReviewerSection()
             Section {
                 Toggle("额度用完、恢复时通知", isOn: Binding(get: { UsageNotifier.shared.enabled }, set: { UsageNotifier.shared.enabled = $0 }))
@@ -302,6 +278,45 @@ struct SessionLimitsSection: View {
             }
         }
         .disabled(model.sessionLimitPending[k] != nil)
+    }
+}
+
+/// 设置里的「账号风控」（state 的 `config.risk`；旧版 cca 没有这个字段：不给）：检测哪几种工具的账号（默认只有 Claude；4.1.20 及以前的 cca
+/// 三种都检测、没有这几个开关）、启动前检不检查、三项时间间隔
+struct RiskSettingsSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let rk = model.riskSettings {
+            Section {
+                ForEach(model.visibleTools.filter(model.riskWatchable), id: \.rawValue) { t in
+                    Toggle(Texts.riskWatchLabel(t), isOn: Binding(get: { model.riskWatched(t) }, set: { model.setRiskWatch(t, $0) }))
+                        .neutralSwitch()
+                        .disabled(model.riskWatchPending[t] != nil || model.riskBusy)
+                }
+                Toggle(Texts.riskInterceptLabel, isOn: Binding(get: { model.riskInterceptOn }, set: { model.setRiskIntercept($0) }))
+                    .neutralSwitch()
+                    .disabled(model.riskInterceptPending != nil || model.riskBusy)
+                ForEach(rk.knobKeys, id: \.rawValue) { k in
+                    if let item = rk.knobs[k] {
+                        let cur = model.riskKnobValue(k) ?? item.value
+                        Picker(Texts.riskKnobLabel(k), selection: Binding(get: { model.riskKnobValue(k) ?? item.value },
+                                                                          set: { model.setRiskKnob(k, to: $0) })) {
+                            ForEach(item.options(current: cur), id: \.self) { n in
+                                Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
+                            }
+                        }
+                        .disabled(model.riskKnobPending[k] != nil || model.riskBusy)
+                    }
+                }
+                Text(Texts.riskSettingsCaption(watchable: !rk.watch.isEmpty))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } header: {
+                Text(Texts.riskTitle)
+            }
+        }
     }
 }
 

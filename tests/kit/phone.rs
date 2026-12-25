@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 588;
+pub const KIT_CHECKS: u32 = 589;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -1802,6 +1802,15 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!((r.code, r.out.trim()), (0, "done 已改好：Claude 单账号同时运行的会话最多 3 个"), "{}", r.err);
     assert!(said().contains("session-limits claude_max 3 |grant= |"), "{}", said());
     relay::join_gap();
+    // 账号风控查哪种工具的账号：那台机器运行 cca risk set 工具 on|off；不认得的工具手机不发
+    let r = g.run(&["manage", &pid, "risk_set", "codex", "on"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("risk set codex on |grant= |"), "{}", said());
+    relay::join_gap();
+    let r = g.run(&["manage", &pid, "risk_set", "claude", "off"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("risk set claude off |grant= |"), "{}", said());
+    relay::join_gap();
     // 并行评审请哪个账号：那台机器运行 cca reviewer 工具:账号目录名（按账号的编号找回），做完说 cca 说的那句（邮箱去掉）；Claude 账号是被评审的
     let r = g.run(&["manage", &pid, "reviewer", &bob]);
     assert_eq!(
@@ -2306,6 +2315,13 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     assert_eq!((sl["max"][0].f64(), sl["max"][1].f64(), sl["max"][4].clone()), (10.0, 10.0, Value::Null), "{st}");
     assert_eq!((sl["claude_max"][0].f64(), sl["claude_max"][1].f64(), sl["claude_acct"][4].f64()), (5.0, 5.0, 60.0), "{st}");
     assert_eq!((sl["burst"][1].f64(), sl["burst"][4].f64(), sl["global"][2].f64()), (4.0, 10.0, 999.0), "{st}");
+    // 账号风控（config.json 里没写：只查 Claude 的账号；手机写回的开关是 [现在的, 默认的]）
+    let rs = &st["risk_settings"];
+    assert_eq!(
+        (rs["claude"].clone(), rs["codex"].clone(), rs["agy"].clone()),
+        (list![true, true], list![false, false], list![false, false]),
+        "{st}"
+    );
     // 并行评审请哪个账号（config.json 里没写：关着；手机写回的是 [状态, 工具, 账号的编号]）；关着的没有模型可换，一个会话都没评过
     assert_eq!(st["reviewer"], list!["off", Value::Null, Value::Null], "{st}");
     assert_eq!(

@@ -79,8 +79,8 @@ fun Texts.launchFailure(code: String, text: String, picked: Boolean = false): St
             } else {
                 "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
             }
-        "risk_blocked" -> nonEmpty(text) ?: "命中封号防连坐硬阻断（烧毁出口或封禁墓碑），无法启动；请在电脑上更换干净出口节点后再试"
-        "risk_confirm" -> nonEmpty(text) ?: "命中启动前高危风控冲突，请确认后再启动"
+        "risk_blocked" -> nonEmpty(text) ?: "这个账号或它的出口涉及封号，电脑没有启动。请先换个节点或撤销封号标记"
+        "risk_confirm" -> nonEmpty(text) ?: "启动前发现风险，需要确认后才能启动"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
         else -> nonEmpty(text) ?: ("启动失败（" + code + "）")
     }
@@ -148,12 +148,13 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.RelayTest -> "测延迟"
         is ManageOp.SwarmBoard -> "看看板"
         is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
-        is ManageOp.RiskIntercept -> if (op.on) "打开启动前风控拦截" else "关闭启动前风控拦截"
+        is ManageOp.RiskWatch -> (if (op.on) "打开" else "关闭") + " " + toolName(op.tool) + " 账号的风控检测"
+        is ManageOp.RiskIntercept -> if (op.on) "打开启动前检查" else "关闭启动前检查"
         is ManageOp.RiskKnob -> "修改" + riskKnobShortLabel(op.key)
-        ManageOp.RiskDefault -> "恢复风控默认设置"
-        is ManageOp.RiskUnmute -> "恢复同仓切号提醒"
-        is ManageOp.RiskBan -> "标记封号立碑"
-        is ManageOp.RiskUnbanAccount, is ManageOp.RiskUnbanTomb -> "解除封号墓碑"
+        ManageOp.RiskDefault -> "恢复账号风控的默认设置"
+        is ManageOp.RiskUnmute -> "恢复换账号提醒"
+        is ManageOp.RiskBan -> "标记为已封号"
+        is ManageOp.RiskUnbanAccount, is ManageOp.RiskUnbanTomb -> "撤销封号标记"
     }
 
 /**
@@ -249,11 +250,11 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
         is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RiskIntercept ->
-            host + "：" + (nonEmpty(text) ?: (if (op.on) "已打开启动前高危风控拦截" else "已关闭启动前高危风控拦截（烧毁出口仍强制阻断）"))
-        is ManageOp.RiskKnob, ManageOp.RiskDefault, is ManageOp.RiskUnmute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
-        is ManageOp.RiskBan -> host + "：" + (nonEmpty(text) ?: ("已为" + who + "立下 30 天封号防连坐墓碑"))
-        is ManageOp.RiskUnbanAccount -> host + "：" + (nonEmpty(text) ?: ("已解除" + who + "的封号标记"))
-        is ManageOp.RiskUnbanTomb -> host + "：" + (nonEmpty(text) ?: ("已撤销封号墓碑 #" + op.tomb.take(8)))
+            host + "：" + (nonEmpty(text) ?: (if (op.on) "启动前会检查风险，发现问题先问你" else "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）"))
+        is ManageOp.RiskWatch, is ManageOp.RiskKnob, ManageOp.RiskDefault, is ManageOp.RiskUnmute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
+        is ManageOp.RiskBan -> host + "：" + (nonEmpty(text) ?: ("已把" + who + "标记为封号"))
+        is ManageOp.RiskUnbanAccount -> host + "：" + (nonEmpty(text) ?: ("已撤销" + who + "的封号标记"))
+        is ManageOp.RiskUnbanTomb -> host + "：" + (nonEmpty(text) ?: ("已撤销封号记录 #" + op.tomb.take(8)))
     }
 }
 

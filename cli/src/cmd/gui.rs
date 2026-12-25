@@ -806,7 +806,7 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             "fingerprint_threshold" => super::fingerprint::threshold::doc(&c),
             // 官方账号的会话限制：每一项现在的、默认的、能选的（session/limit.rs 的 KNOBS；cca session-limits）
             "session_limits" => super::session::limit::doc(&c),
-            // 账号风控与多账号关联策略：拦截开关、同仓切号冷却、跨国跳变窗口、死号仓库隔离期（risk/settings.rs；cca risk set）
+            // 账号风控的策略：哪种工具的账号查、启动前拦不拦、同仓切号冷却、跨国跳变窗口、死号仓库隔离期（risk/settings.rs；cca risk set）
             "risk" => super::risk::settings::doc(&c),
             // 并行评审请哪个账号（review.rs；cca reviewer）：reviewer 是 Claude Code 的会话的（旧版的 App 只认它），reviewers 是三种工具各一份
             "reviewer" => super::review::doc(&c, crate::core::tool::claude()),
@@ -938,8 +938,10 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     out.set("cost_total", total);
     out.set("cost_sessions", sessions);
     out.set("cost_sessions_by_usd", by_usd);
-    // 账号风控与同工具多账号关联图谱（PROTOCOL 2.2 的顶层 risk 与账号级 risk；CCA_RO=1 纯内存只读）
-    let (risk_summary, risk_per_acct) = super::risk::model::build_gui_risk(&c, &enabled_ids, now);
+    // 账号风控与同工具多账号关联图谱（PROTOCOL 2.2 的顶层 risk 与账号级 risk；CCA_RO=1 纯内存只读）。没开检测的工具（默认 ChatGPT、Gemini）
+    // 账号的 risk 是 null，只有确认过封禁的那几个有
+    let (risk_summary, risk_per_acct) =
+        super::risk::model::build_gui_risk(&c, &enabled_ids, now, super::risk::model::watched_report);
     // 测试里关着（CCA_RISK=off，和 cca ls 一样）：假环境的几个账号同一个出口，都是高风险，不拿它压「建议先用」
     let risk_off = super::risk::settings::RiskSettings::current_with_cfg(&c).env_off;
     for tool_v in entries.items() {

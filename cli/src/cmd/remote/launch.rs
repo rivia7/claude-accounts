@@ -697,7 +697,8 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
     }
     // 启动前风控预检（官方账号）：命中高危硬冲突时先返回给手机/远端原生弹窗确认
     let mut overridden_args: Option<Vec<String>> = None;
-    if !pick.api && !crate::cmd::risk::settings::RiskSettings::current().env_off {
+    let risk = crate::cmd::risk::settings::RiskSettings::current();
+    if !pick.api && !risk.env_off {
         let mut preview_args = t.knob_args(pick.api);
         preview_args.extend(t.args.iter().cloned());
         if let Some(l) = &ask.line {
@@ -705,7 +706,8 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
         }
         let table_val =
             fs::load_quiet(&t.tool().table).and_then(|v| v.as_dict()).and_then(|d| d.get(&pick.key)).unwrap_or(V::from(""));
-        let online = crate::cmd::risk::sync::fetch_online_view(t.tool(), &pick.key, &table_val, 3);
+        // 没开检测的工具不问别的设备在不在用，只看确认过封禁的那一半
+        let online = risk.watches(t.tool()).then(|| crate::cmd::risk::sync::fetch_online_view(t.tool(), &pick.key, &table_val, 3));
         let mode = if t.swarm.is_some() { "swarm" } else { "cli" };
         let dec = crate::cmd::risk::preflight::evaluate_preflight(&crate::cmd::risk::preflight::PreflightInput {
             tool: t.tool(),
@@ -714,10 +716,11 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
             val: &table_val,
             fresh_ip: None,
             fresh_cc: None,
-            online_view: Some(&online),
+            online_view: online.as_ref(),
             cwd: &t.dir,
             user_args: &preview_args,
             grants: ask.grant.as_deref().unwrap_or(""),
+            cmds: false,
         });
         match dec {
             crate::cmd::risk::preflight::PreflightDecision::Allow { rewritten_args, mute_repo_to_save, .. } => {
@@ -948,8 +951,8 @@ fn fail_text(code: &str) -> &'static str {
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
         "swarm" => "模板圈给队员的账号在那台机器上都没有了，或者只剩你选的这一个：换一个账号当领队，或者在那台机器上改模板",
-        "risk_blocked" => "命中高危封号防连坐阻断，那台机器已阻止启动",
-        "risk_confirm" => "命中启动前高危风控提醒，需要确认后才能启动",
+        "risk_blocked" => "没有启动：这个账号或它的出口涉及封号（在那台机器上换个节点，或者撤销封号标记）",
+        "risk_confirm" => "启动前发现风险，要确认后才能启动",
         _ => "请求看不懂：更新一下 App",
     }
 }

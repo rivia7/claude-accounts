@@ -84,6 +84,8 @@ import com.cca.remote.ui.reviewerNote
 import com.cca.remote.ui.reviewerNow
 import com.cca.remote.ui.reviewerSummary
 import com.cca.remote.ui.reviewerUnsupported
+import com.cca.remote.ui.riskPageSubtitle
+import com.cca.remote.ui.riskSettingsNow
 import com.cca.remote.ui.sessionLimitChoice
 import com.cca.remote.ui.sessionLimitLabel
 import com.cca.remote.ui.sessionLimitSaid
@@ -1274,17 +1276,17 @@ class LaunchManageTest {
         }
     }
 
-    /** 远程启动命中启动前风控拦截（risk_confirm）：在手机上弹出确认框，不报错误；用户选定放行方式后带上 grant 重新请求启动并打开新会话 */
+    /** 远程启动前发现风险（risk_confirm）：在手机上弹出确认框，不报错误；用户选了照样启动的，带上 grant 重新请求启动并打开新会话 */
     @Test
     fun riskLaunchConfirmAndRetryWithGrant() {
         val prompt = LaunchRiskPrompt(
             scope = "risk_repo_handoff:codex",
-            title = "同仓库短时间内跨账号接力",
-            text = "2 分钟前同工具另一账号刚在此仓库活跃。",
-            how = "建议间隔冷却期后再切号。",
+            title = "这个项目刚换过账号",
+            text = "「工作」120 秒前刚用过项目「docs」，换账号的间隔不到 5 分钟，容易被关联",
+            how = "建议隔 5 分钟再换账号",
             choices = listOf(
-                LaunchRiskPrompt.Choice("risk_conflict:once", "本次继续启动"),
-                LaunchRiskPrompt.Choice("risk_conflict:mute", "在此仓库不再问"),
+                LaunchRiskPrompt.Choice("risk_conflict:once", "这次照样启动"),
+                LaunchRiskPrompt.Choice("risk_conflict:mute", "照样启动，这个项目以后不再问"),
             ),
         )
         val b = Hosted(refuse = LaunchResult.RiskConfirm(prompt))
@@ -1309,7 +1311,7 @@ class LaunchManageTest {
         }
     }
 
-    /** 账号风控远程管理与封号防连坐：开关拦截、调整时间窗口、恢复切号提醒、标记封号（压掉建议先用并拒绝远程启动）与解除封号墓碑 */
+    /** 账号风控的远程管理：开关检测和启动前的检查、改时间间隔、恢复换账号提醒、标记为已封号（不再建议先用，远程启动不了）、撤销封号标记 */
     @Test
     fun riskManageAndTombstones() {
         withModel(Hosted()) { model, main ->
@@ -1329,27 +1331,50 @@ class LaunchManageTest {
             fun spare() = model.state.value.status(p)!!.accounts.first { it.name == "备用" }
             assertTrue("封号前「备用」建议先用", AccountMood(spare(), nowEpoch()).useFirst != null)
 
+            // 默认只检测 Claude：ChatGPT、Gemini 的账号没有评分；打开了才有，关掉 Claude 的也就没有了
+            fun rs() = model.state.value.status(p)!!.riskSettings!!
+            fun scored(tool: String) = model.state.value.status(p)!!.accounts.filter { it.tool == tool && !it.isAPI }.map { it.risk != null }.distinct()
+            assertEquals(listOf("claude", "codex", "agy"), rs().watchable)
+            assertEquals(listOf(true, false, false), rs().watchable.map { rs().watches(it) })
+            assertEquals(false, rs().isCustom)
+            assertEquals("只检测 Claude · 启动前检查", Texts.riskSettingsNow(rs()))
+            assertEquals(listOf(true), scored("claude"))
+            assertEquals(listOf(false), scored("codex"))
+            model.manage(ManageOp.RiskWatch("codex", true), p)
+            assertEquals("「" + p.name + "」：ChatGPT 账号的风控检测已打开：显示风险评分，启动前先检查", done("打开 ChatGPT 的检测"))
+            assertEquals(listOf(true, true, false), rs().watchable.map { rs().watches(it) })
+            assertTrue(rs().isCustom)
+            assertEquals(listOf(true), scored("codex"))
+            model.manage(ManageOp.RiskWatch("claude", false), p)
+            assertTrue(done("关掉 Claude 的检测").contains("Claude 账号的风控检测已关闭"))
+            assertEquals(listOf(false), scored("claude"))
+            assertEquals("只检测 ChatGPT · 启动前检查", Texts.riskSettingsNow(rs()))
+            model.manage(ManageOp.RiskDefault, p)
+            done("恢复默认只检测 Claude")
+            assertEquals(listOf(true, false, false), rs().watchable.map { rs().watches(it) })
+
             model.manage(ManageOp.RiskIntercept(false), p)
-            assertEquals("「" + p.name + "」：已关闭启动前高危风控拦截（烧毁出口仍强制阻断）", done("关闭高危拦截"))
+            assertEquals("「" + p.name + "」：启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）", done("关闭启动前检查"))
+            assertEquals("只检测 Claude · 启动前不检查", Texts.riskSettingsNow(rs()))
             assertEquals(false, model.state.value.status(p)?.riskSettings?.intercept?.value)
 
             model.manage(ManageOp.RiskKnob("cooldown", 15), p)
-            assertTrue(done("修改冷却窗口").contains("同仓库切号冷却窗口"))
+            assertTrue(done("修改换账号间隔").contains("同一项目换账号间隔"))
             assertEquals(15, model.state.value.status(p)?.riskSettings?.items?.get("cooldown")?.value)
 
             model.manage(ManageOp.RiskDefault, p)
-            assertTrue(done("恢复默认").contains("全部恢复默认"))
+            assertTrue(done("恢复默认").contains("已恢复默认"))
             assertEquals(true, model.state.value.status(p)?.riskSettings?.intercept?.value)
             assertEquals(5, model.state.value.status(p)?.riskSettings?.items?.get("cooldown")?.value)
 
             val spareId = spare().id
             model.manage(ManageOp.RiskBan(spareId), p)
-            assertTrue(done("标记封号立碑").contains("封号防连坐墓碑"))
+            assertTrue(done("标记为已封号").contains("已标记为封号"))
             val bannedMood = AccountMood(spare(), nowEpoch())
             assertNull("封号后不再建议先用", bannedMood.useFirst)
-            assertEquals("已标封禁 · 防连坐保护中", bannedMood.riskGlance)
+            assertEquals("已封号", bannedMood.riskGlance)
 
-            // 封号后远程启动该账号直接触发硬阻断（risk_blocked）
+            // 封号后远程启动不了这个账号（risk_blocked）
             val info = model.state.value.launcher(p)!!.info
             val t = info.templates.first { it.name == "看看网站" }
             val pick = info.accountsFor(t)!!.first { it.name == "备用" }
@@ -1357,16 +1382,20 @@ class LaunchManageTest {
             assertEquals("risk_blocked", refused?.first)
 
             model.manage(ManageOp.RiskUnbanAccount(spareId), p)
-            assertTrue(done("解除账号封号").contains("解除"))
-            assertTrue("解除封号后恢复建议先用", AccountMood(spare(), nowEpoch()).useFirst != null)
+            assertTrue(done("撤销封号标记").contains("撤销"))
+            assertTrue("撤销封号标记后恢复建议先用", AccountMood(spare(), nowEpoch()).useFirst != null)
 
             assertEquals(1, model.state.value.status(p)?.risk?.activeTombstones)
             model.manage(ManageOp.RiskUnbanTomb("claude", "c0ffee1234567890"), p)
-            assertTrue(done("撤销历史墓碑").contains("c0ffee12"))
+            assertTrue(done("撤销封号记录").contains("c0ffee12"))
             assertEquals(0, model.state.value.status(p)?.risk?.activeTombstones)
+            assertEquals(
+                "「" + p.name + "」上的 Claude 账号都没有高风险。",
+                Texts.riskPageSubtitle(model.state.value.status(p)!!, p.name),
+            )
 
             model.manage(ManageOp.RiskUnmute("claude", "all"), p)
-            assertTrue(done("恢复切号提醒").contains("提醒"))
+            assertTrue(done("恢复换账号提醒").contains("提醒"))
             assertTrue(model.state.value.status(p)?.risk?.tools?.get("claude")?.mutedRepos.isNullOrEmpty())
         }
     }

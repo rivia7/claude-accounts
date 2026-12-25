@@ -505,7 +505,7 @@ fun Texts.sessionLimitsNow(l: HostSessionLimits): String {
     return "单账号同时最多：" + now.joinToString("，") { (w, m) -> (w ?: "") + " " + if (m == 0) "不限" else "$m 个" }
 }
 
-// ---- 账号风控与 30 天封号防连坐（Mac App 的 Texts.risk…）
+// ---- 账号风控（Mac App 的 Texts.risk…；叫法见 docs/dev/risk.md）
 
 val Texts.riskTitle: String get() = "账号风控"
 
@@ -518,42 +518,68 @@ fun Texts.riskLevelText(l: AccountRisk.Level): String =
 
 fun Texts.riskBadgeText(r: AccountRisk): String =
     when {
-        r.banned -> "已标封禁 · 100分"
-        r.suspect != null -> "疑似封禁 · ${r.score}分"
-        else -> "${riskLevelText(r.level)} · ${r.score}分"
+        r.banned -> "已封号"
+        r.suspect != null -> "疑似封号"
+        else -> "${riskLevelText(r.level)} · ${r.score} 分"
     }
 
 fun Texts.riskKnobLabel(key: String): String =
     when (key) {
-        "cooldown" -> "同仓库切号冷却窗口"
-        "travel" -> "跨国出口跳变拦截窗口"
-        "quarantine" -> "死号活跃仓库替身隔离期"
+        "cooldown" -> "同一项目换账号间隔"
+        "travel" -> "出口换国家间隔"
+        "quarantine" -> "被封账号的项目隔离期"
         else -> key
     }
 
 fun Texts.riskKnobShortLabel(key: String): String =
     when (key) {
-        "cooldown" -> "同仓切号冷却"
-        "travel" -> "跨国跳变窗口"
-        "quarantine" -> "死号仓库隔离"
+        "cooldown" -> "换账号间隔"
+        "travel" -> "换国家间隔"
+        "quarantine" -> "项目隔离期"
         else -> key
     }
 
 fun Texts.riskKnobChoice(key: String, n: Int, default: Int): String {
     val s = when {
-        n == 0 -> "不限"
-        key == "quarantine" -> if (n % 24 == 0) "${n / 24} 天（$n 小时）" else "$n 小时"
-        else -> if (n >= 60 && n % 60 == 0) "${n / 60} 小时（$n 分钟）" else "$n 分钟"
+        n == 0 -> "不检查"
+        key == "quarantine" -> if (n % 24 == 0) "${n / 24} 天" else "$n 小时"
+        else -> if (n >= 60 && n % 60 == 0) "${n / 60} 小时" else "$n 分钟"
     }
     return if (n == default) s + "（默认）" else s
 }
 
+/** 启动前检不检查的开关 */
+val Texts.riskInterceptLabel: String get() = "启动前检查风险"
+
+/** 「账号风控」页里那个开关下面的说明（Mac App 的同一句） */
+val Texts.riskInterceptAbout: String
+    get() = "发现这些情况时先问你：和别的账号共用出口、另一台设备正在用、出口刚换国家、同一项目刚换账号、被封的账号刚用过这个项目、要继续的对话是别的账号的。" +
+        "不管开没开，已封号的账号和它用过的出口都不能用。"
+
+/** 一种工具一个开关（「账号风控设置」的菜单、「账号风控」页的那一组） */
+fun Texts.riskWatchLabel(tool: String): String = "检测 " + toolName(tool) + " 账号"
+
+/** 「账号风控」页里关着检测的那一组写的 */
+val Texts.riskWatchOff: String get() = "未开启检测：不评分，启动前也不检查。已封号的账号和它用过的出口仍然不能用。"
+
+/** 标记为已封号之前问的（页里的那一行、账号页各有一处） */
+fun Texts.riskBanAsk(tool: String, name: String): String {
+    val label = toolName(tool)
+    return "确认 $label 账号「${nonEmpty(name) ?: "账号"}」已经被封了吗？标记后 30 天内：它不能再启动，其他 $label 账号不能用它用过的出口，" +
+        "在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分。"
+}
+
+/** 检测哪几种工具的账号：三种都检测的（旧版的 cca 也是）不说 */
+fun Texts.riskWatchNow(s: HostRiskSettings): String? {
+    val on = s.watchable.filter { s.watches(it) }
+    if (on.size == s.watchable.size) return null
+    return if (on.isEmpty()) "检测已关闭" else "只检测 " + on.joinToString("、") { toolName(it) }
+}
+
 fun Texts.riskSettingsNow(s: HostRiskSettings): String {
-    if (!s.intercept.value) return "仅强拦烧毁出口与封禁号"
-    val parts = mutableListOf("高危冲突自动拦截")
-    s.items["cooldown"]?.takeIf { it.value > 0 }?.let { parts += "同仓 ${it.value}m" }
-    s.items["travel"]?.takeIf { it.value > 0 }?.let { parts += "跳变 ${it.value}m" }
-    return parts.joinToString(" · ")
+    val who = riskWatchNow(s)
+    if (s.watchable.isNotEmpty() && s.watchable.none { s.watches(it) }) return who.orEmpty()
+    return listOfNotNull(who, if (s.intercept.value) "启动前检查" else "启动前不检查").joinToString(" · ")
 }
 
 fun Texts.riskPageSubtitle(host: HostStatus, machine: String): String {
@@ -561,18 +587,23 @@ fun Texts.riskPageSubtitle(host: HostStatus, machine: String): String {
     val clusters = host.risk?.highClusters ?: 0
     val tombs = host.risk?.activeTombstones ?: 0
     val parts = ArrayList<String>()
-    if (high > 0) parts += "$high 个账号需高危关注"
-    if (clusters > 0) parts += "$clusters 个高危关联簇"
-    if (tombs > 0) parts += "$tombs 个封号墓碑防连坐生效中"
+    if (high > 0) parts += "$high 个账号需要留意"
+    if (clusters > 0) parts += "$clusters 组账号关联度过高"
+    if (tombs > 0) parts += "$tombs 条封号记录生效中"
     if (parts.isEmpty()) {
-        return "「$machine」上所有官方账号风险平稳，未发现高危出口撞车或跨号关联簇。启动前拦截与 30 天封号防连坐保护已就绪。"
+        val s = host.riskSettings
+        val on = if (s == null) emptyList() else s.watchable.filter { s.watches(it) }
+        val all = s == null || on.size == s.watchable.size
+        if (!all && on.isEmpty()) return "「$machine」上的检测已全部关闭：不评分，启动前也不检查。已封号的账号和它用过的出口仍然不能用。"
+        val who = if (all) "所有" else "的 " + on.joinToString("、") { toolName(it) } + " "
+        return "「$machine」上${who}账号都没有高风险。"
     }
-    return "「$machine」：" + parts.joinToString(" · ") + "。各工具的关联图谱相互独立，第三方 API 账号不计入。"
+    return "「$machine」：" + parts.joinToString(" · ") + "。第三方 API 账号不检测。"
 }
 
 fun Texts.tombstoneMeta(tb: HostRisk.Tombstone, now: Double): String {
-    val whenText = tb.bannedEpoch?.let { pastTime(it, now) + " 标定" } ?: "已标定"
-    val left = tb.expiresEpoch?.let { if (it > now) "剩余 " + span(it - now) else "即将到期" } ?: "30 天保护期内"
-    val who = if (tb.by.isEmpty()) "" else "（由 ${tb.by} 记录）"
-    return "$whenText$who · 锁定 ${tb.exitsCount} 个曾用出口、${tb.reposCount} 个近期仓库 · $left"
+    val whenText = tb.bannedEpoch?.let { pastTime(it, now) + " 标记" } ?: "已标记"
+    val left = tb.expiresEpoch?.let { if (it > now) "还剩 " + span(it - now) else "即将到期" } ?: "保留 30 天"
+    val who = if (tb.by.isEmpty()) "" else "（${tb.by}）"
+    return "$whenText$who · 涉及 ${tb.exitsCount} 个出口 IP、${tb.reposCount} 个项目 · $left"
 }

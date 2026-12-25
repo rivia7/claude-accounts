@@ -156,13 +156,18 @@ struct MachineMenu: View {
                     }
                 }
                 if let rs = st?.riskSettings {
-                    // 启动前高危风控冲突拦截策略（Mac App 设置里的「账号风控拦截」）：开关拦截与三项时间窗口
+                    // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查、三项时间间隔
                     Menu {
+                        ForEach(rs.watchable, id: \.self) { t in
+                            Toggle(Texts.riskWatchLabel(t), isOn: Binding(get: { rs.watches(t) }, set: { v in
+                                if v != rs.watches(t) { model.manage(.riskWatch(tool: t, on: v), on: peer) }
+                            }))
+                        }
                         Toggle(isOn: Binding(get: { rs.intercept.value }, set: { v in
                             if v != rs.intercept.value { model.manage(.riskIntercept(on: v), on: peer) }
                         })) {
-                            Text("自动拦截高危冲突")
-                            Text("烧毁出口与封禁号始终强制阻断")
+                            Text(Texts.riskInterceptLabel)
+                            Text(rs.intercept.value ? "发现风险先问你" : "有风险也不再提醒")
                         }
                         ForEach(rs.shown, id: \.self) { k in
                             if let item = rs.items[k] {
@@ -180,7 +185,7 @@ struct MachineMenu: View {
                             Button("全部恢复默认") { model.manage(.riskDefault, on: peer) }
                         }
                     } label: {
-                        Label { Text("风控拦截策略"); Text(Texts.riskSettingsNow(rs)) } icon: { Image(systemName: "shield.lefthalf.filled") }
+                        Label { Text("账号风控设置"); Text(Texts.riskSettingsNow(rs)) } icon: { Image(systemName: "shield.lefthalf.filled") }
                     }
                 }
                 if let st, ReviewerMenu.offered(st) {
@@ -205,7 +210,7 @@ struct MachineMenu: View {
                 Section {
                     if model.canOpenRisk(peer) {
                         Button { model.openRisk(on: peer) } label: {
-                            Label { Text(Texts.riskTitle); Text("单号评分、多账号关联图谱与封号墓碑") } icon: { Image(systemName: "shield.lefthalf.filled") }
+                            Label { Text(Texts.riskTitle); Text("风险评分、账号关联、封号记录") } icon: { Image(systemName: "shield.lefthalf.filled") }
                         }
                     }
                     if model.canOpenBrowsers(peer) {

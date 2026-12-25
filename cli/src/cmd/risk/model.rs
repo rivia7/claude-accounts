@@ -41,7 +41,23 @@ pub struct RiskFactor {
     pub points: i64,
     pub hard: bool,
     pub title: String,
+    /// 怎么办，一句话，不带命令：App、手机上照着显示，那里有按钮。终端里对应的命令是 `factor_cmd`
     pub advice: String,
+}
+
+/// 这一条在终端里用哪条命令处理：`cca risk` 写在建议后面的括号里
+pub fn factor_cmd(tool: &Tool, code: &str, name: &str) -> Option<String> {
+    let cca = tool.cmd;
+    Some(match code {
+        "burned_exit" | "exit_collision" => format!("{cca} edit"),
+        "exit_tz_mismatch" => format!("{cca} tz {name} on"),
+        "no_isolated_browser" => format!("{cca} browser setup {name}"),
+        "outdated_plan" => format!("{cca} login {name}"),
+        "high_hourly_burst" => "cca session-limits".into(),
+        "suspect_ban" => format!("{cca} risk banned {name} / {cca} risk unban {name}"),
+        "confirmed_banned" => format!("{cca} risk unban {name}"),
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -79,7 +95,7 @@ pub struct AccountEval {
     pub factors: Vec<RiskFactor>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ToolRiskReport {
     pub accounts: Vec<AccountEval>,
     pub edges: Vec<LinkEdge>,
@@ -109,16 +125,16 @@ pub fn level_zh(level: &str) -> &'static str {
 /// 总览 / `cca ls` 简短高信噪比警示（仅高风险、疑似/已封禁或处于高危关联簇时非空；低/中风险返回空串，保证原有 `cca ls` 零字节变化）
 pub fn overview_glance_for(eval: &AccountEval) -> String {
     if eval.banned {
-        return "风控 已标封禁".into();
+        return "已封号".into();
     }
     if eval.suspect.is_some() {
-        return "风控 疑似封禁".into();
+        return "疑似封号".into();
     }
     if eval.score >= HIGH_SCORE {
-        return format!("风控 高风险 {}分", eval.score);
+        return format!("封号风险高（{} 分）", eval.score);
     }
     if eval.high_cluster {
-        return format!("风控 高关联 {}%", eval.max_link_pct);
+        return format!("账号关联度高（{}%）", eval.max_link_pct);
     }
     String::new()
 }
@@ -356,32 +372,23 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
             let same_subnet = !a.cur_net_h.is_empty() && a.cur_net_h == b.cur_net_h || !a.exit_nets_7d.is_disjoint(&b.exit_nets_7d);
 
             if same_cur_ip {
-                reasons.push(LinkReason { code: "same_exit_ip", prob: 0.92, text: "当前落地到同一公网出口 IP".into() });
+                reasons.push(LinkReason { code: "same_exit_ip", prob: 0.92, text: "现在的出口 IP 相同".into() });
                 exit_collision_by_idx[i] = Some(b.name.clone());
                 exit_collision_by_idx[j] = Some(a.name.clone());
             } else if same_node {
-                reasons.push(LinkReason {
-                    code: "same_node", prob: 0.85, text: format!("绑定了同一出口节点（{}）", a.node)
-                });
+                reasons.push(LinkReason { code: "same_node", prob: 0.85, text: format!("用同一个节点（{}）", a.node) });
                 exit_collision_by_idx[i] = Some(b.name.clone());
                 exit_collision_by_idx[j] = Some(a.name.clone());
             } else if shared_7d_ip {
-                reasons.push(LinkReason {
-                    code: "shared_recent_ip", prob: 0.80, text: "近 7 天曾共用同一公网出口 IP".into()
-                });
+                reasons.push(LinkReason { code: "shared_recent_ip", prob: 0.80, text: "近 7 天用过同一个出口 IP".into() });
             } else if same_subnet {
-                reasons.push(LinkReason {
-                    code: "same_subnet", prob: 0.55, text: "出口位于同一 /24（IPv6 /48）网段".into()
-                });
+                reasons.push(LinkReason { code: "same_subnet", prob: 0.55, text: "出口 IP 在同一网段".into() });
             }
 
             // 证据 2：会话记录跨号污染
             if polluted_pairs.contains(&(i, j)) {
-                reasons.push(LinkReason {
-                    code: "transcript_pollution",
-                    prob: 0.95,
-                    text: "本地会话记录中存在未经脱敏的跨号续接混用".into(),
-                });
+                reasons
+                    .push(LinkReason { code: "transcript_pollution", prob: 0.95, text: "直接继续过对方的对话".into() });
             }
 
             // 证据 3：同仓库短时切号接力（Hawkes 指数衰减核）
@@ -389,9 +396,9 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
             if hawkes > 0.05 {
                 let p = (0.82 * (1.0 - (-0.75 * hawkes).exp())).clamp(0.10, 0.82);
                 let desc = if fast_switches > 0 {
-                    format!("近 14 天在同一代码仓库发生 {} 次短时切号接力/并发", fast_switches)
+                    format!("近 14 天在同一个项目里频繁换账号（{} 次）", fast_switches)
                 } else {
-                    "近 14 天在同一代码仓库交替活跃".into()
+                    "近 14 天用过同一个项目".into()
                 };
                 reasons.push(LinkReason { code: "repo_handoff", prob: p, text: desc });
             }
@@ -402,7 +409,7 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 reasons.push(LinkReason {
                     code: "shared_custom_config",
                     prob: p,
-                    text: format!("跨账号共享 {} 项自定义 MCP / 插件 / 技能准标识符", custom_count),
+                    text: format!("共用 {} 个自定义 MCP / 插件 / 技能", custom_count),
                 });
             }
 
@@ -417,7 +424,7 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 reasons.push(LinkReason {
                     code: "shared_host_browser",
                     prob: 0.35,
-                    text: "均未启用 CCA-Chromium 独立硬件指纹（共用本机原版 Chrome 登录特征）".into(),
+                    text: "都用普通 Chrome 登录，浏览器指纹相同".into(),
                 });
             }
 
@@ -461,7 +468,7 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
         let suspect = local_doc.dict("suspects").and_then(|d| d.dict(&sk)).map(|sd| {
             (
                 sd.str("code").map(|x| x.to_string()).unwrap_or_else(|| "suspect_ban".into()),
-                sd.str("detail").map(|x| x.to_string()).unwrap_or_else(|| "检测到疑似封禁报错".into()),
+                sd.str("detail").map(|x| x.to_string()).unwrap_or_else(|| "官方返回了账号被停用的报错".into()),
                 sd.get("at").and_then(|t| t.as_num()).unwrap_or(now),
             )
         });
@@ -482,7 +489,7 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     || (!s.cur_ip_th.is_empty()
                         && tb.list("ip_ths").is_some_and(|l| l.items().iter().any(|x| x.as_str() == Some(s.cur_ip_th.as_str()))));
                 if node_burned || ip_burned {
-                    let hint = tb.str("hint").map(|x| x.to_string()).unwrap_or_else(|| "已封禁账号".into());
+                    let hint = tb.str("hint").map(|x| x.to_string()).unwrap_or_else(|| "其他账号".into());
                     hard_conflict = true;
                     taint_pts += 50;
                     factors.push(RiskFactor {
@@ -490,8 +497,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                         category: "conflict",
                         points: 50,
                         hard: true,
-                        title: format!("当前出口已被 30 天内封禁账号「{}」烧毁", hint),
-                        advice: format!("立即运行 {} edit 更换干净独享出口，严禁在烧毁出口继续启动", tool.cmd),
+                        title: format!("出口被已封号的「{}」用过", hint),
+                        advice: "换一个节点再启动".into(),
                     });
                     break;
                 }
@@ -507,8 +514,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 category: "conflict",
                 points: 30,
                 hard: true,
-                title: format!("与同工具账号「{}」共用同一出口节点或公网 IP", other_name),
-                advice: format!("运行 {} edit 为每个官方账号分配各自独立的出口节点", tool.cmd),
+                title: format!("和「{}」用了同一个出口", other_name),
+                advice: "给每个账号分配不同的节点".into(),
             });
         }
 
@@ -524,8 +531,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                         category: "network",
                         points: 25,
                         hard: false,
-                        title: format!("出口 IP 带有高危风控标签（{}）", tags.join("、")),
-                        advice: "更换为纯净住宅或低复用独享静态 IP".into(),
+                        title: format!("出口 IP 信誉差（{}）", tags.join("、")),
+                        advice: "换一个更干净的节点，最好是住宅 IP 或独享的静态 IP".into(),
                     });
                 } else if res == "low_purity" {
                     net_pts += 18;
@@ -534,8 +541,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                         category: "network",
                         points: 18,
                         hard: false,
-                        title: "出口 IP 纯净度评分偏低".into(),
-                        advice: "建议切换更高纯净度的出口节点".into(),
+                        title: "出口 IP 纯净度低".into(),
+                        advice: "换一个纯净度更高的节点".into(),
                     });
                 } else if tags.iter().any(|t| t == "机房IP" || t == "VPN" || t == "代理") {
                     net_pts += 8;
@@ -544,8 +551,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                         category: "network",
                         points: 8,
                         hard: false,
-                        title: format!("出口属于商业机房/代理解析段（{}）", tags.join("、")),
-                        advice: "核心主力号优先使用原生住宅 ISP 出口".into(),
+                        title: format!("出口 IP 被识别为 {}", tags.join("、")),
+                        advice: "主力账号建议用住宅 IP".into(),
                     });
                 }
                 if let Some(leak) = h.dict("leak") {
@@ -558,8 +565,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                             category: "network",
                             points: 15,
                             hard: false,
-                            title: "检测到 DNS 或 WebRTC 真实地区解析泄露".into(),
-                            advice: "检查路由器分流规则与内置代理 UDP 转发配置".into(),
+                            title: "DNS 或 WebRTC 可能泄露真实位置".into(),
+                            advice: "检查路由器的分流规则，或内置代理的 UDP 设置".into(),
                         });
                     }
                 }
@@ -573,8 +580,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 category: "network",
                 points: pts,
                 hard: false,
-                title: format!("近 14 天出口跨越了 {} 个国家/地区", s.exit_ccs_14d.len()),
-                advice: "固定账号专属出口地区，避免跨国漂移触发不可能旅行风控".into(),
+                title: format!("近 14 天出口换过 {} 个国家或地区", s.exit_ccs_14d.len()),
+                advice: "固定用一个地区的节点".into(),
             });
         } else if s.exit_ips_7d.len() >= 4 {
             net_pts += 10;
@@ -583,8 +590,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 category: "network",
                 points: 10,
                 hard: false,
-                title: format!("近 7 天出口公网 IP 频繁变动（{} 个不同 IP）", s.exit_ips_7d.len()),
-                advice: "尽量为官方账号绑定静态出口而非动态轮换池".into(),
+                title: format!("近 7 天用过 {} 个出口 IP", s.exit_ips_7d.len()),
+                advice: "尽量用静态 IP，别用会自动换 IP 的节点".into(),
             });
         }
         if cfg!(target_os = "macos") && s.logged_in {
@@ -596,8 +603,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "network",
                     points: 8,
                     hard: false,
-                    title: "浏览器/桌面 App 时区或语言与出口所在地不一致".into(),
-                    advice: format!("运行 {} tz {} on 开启「时区跟出口」", tool.cmd, s.name),
+                    title: "浏览器或桌面 App 的时区、语言和出口对不上".into(),
+                    advice: "打开「时区跟出口」".into(),
                 });
             }
             if snaps.len() > 1 && !s.uses_cca_chromium && s.has_chrome_profile {
@@ -607,8 +614,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "network",
                     points: 6,
                     hard: false,
-                    title: "多账号共用原版 Chrome 登录，未隔离硬件指纹".into(),
-                    advice: format!("在账号页或运行 {} browser setup {} 切换为独立浏览器 CCA-Chromium", tool.cmd, s.name),
+                    title: "用普通 Chrome 登录，和其他账号的浏览器指纹相同".into(),
+                    advice: "改用独立浏览器 CCA-Chromium".into(),
                 });
             }
         }
@@ -620,8 +627,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "network",
                     points: 5,
                     hard: false,
-                    title: format!("本地凭证缓存套餐（{}）与实际套餐不一致", old_plan),
-                    advice: format!("运行 {} login {} 重新登录同步订阅声明", tool.cmd, s.name),
+                    title: format!("本机记录的套餐（{}）已过时", old_plan),
+                    advice: "重新登录一次就会更新".into(),
                 });
             }
         }
@@ -637,8 +644,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "behavior",
                     points: 12,
                     hard: false,
-                    title: format!("非交互批处理模式（-p / exec）会话占比偏高（{}/{}）", print_n, s.runs.len()),
-                    advice: "订阅账号高频跑自动化 `-p` 脚本易触发反滥用，批处理任务建议走第三方/官方 API Key".into(),
+                    title: format!("脚本调用偏多（{} 个会话里 {} 个是 -p / exec）", s.runs.len(), print_n),
+                    advice: "批量任务建议用 API key，订阅账号大量跑脚本容易触发风控".into(),
                 });
             }
         }
@@ -650,8 +657,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 category: "behavior",
                 points: 12,
                 hard: false,
-                title: format!("近 24 小时连续活跃了 {} 个小时（呈 24×7 无休自动化特征）", active_hours_24h),
-                advice: "保留自然人类作息空窗，避免单号全天候无间断请求".into(),
+                title: format!("近 24 小时里有 {} 个小时在用", active_hours_24h),
+                advice: "一个账号别全天不停地用，中间留出休息时间".into(),
             });
         }
         if max_req_hour >= 120 {
@@ -661,8 +668,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 category: "behavior",
                 points: 7,
                 hard: false,
-                title: format!("单小时峰值请求高达 {} 次", max_req_hour),
-                advice: "适当收紧 cca session-limits 并发与突发频率".into(),
+                title: format!("请求太密集（一小时内 {} 次）", max_req_hour),
+                advice: "减少同时运行的会话，或调低会话限制".into(),
             });
         }
         if is_quota_exhausted_frequently(&s.key, now) {
@@ -672,8 +679,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 category: "behavior",
                 points: 8,
                 hard: false,
-                title: "额度窗口处于耗尽或高频顶格压榨状态".into(),
-                advice: "避免每次重置后立刻瞬间打满额度".into(),
+                title: "额度用得太满（已用完，或最近多次重置）".into(),
+                advice: "额度重置后别马上又用完".into(),
             });
         }
         beh_pts = beh_pts.min(35);
@@ -688,8 +695,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "feedback",
                     points: 15,
                     hard: false,
-                    title: format!("模型检测出现异常（{}）", gl.odd),
-                    advice: "疑似降智常伴随出口或账号风控灰名单，建议更换高纯净度住宅出口并降低调用密度".into(),
+                    title: format!("模型检测有异常（{}）", gl.odd),
+                    advice: "换一个更干净的节点，少用一阵再检测".into(),
                 });
             }
         }
@@ -734,7 +741,7 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                 let pts = (40.0 * p_ban * decay).round() as i64;
                 if pts > max_taint {
                     max_taint = pts;
-                    taint_from = tb.str("hint").map(|x| x.to_string()).unwrap_or_else(|| "封禁账号".into());
+                    taint_from = tb.str("hint").map(|x| x.to_string()).unwrap_or_else(|| "其他账号".into());
                 }
             }
             if max_taint >= 6 {
@@ -744,8 +751,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "taint",
                     points: max_taint,
                     hard: false,
-                    title: format!("受关联封禁账号「{}」一阶污染传导（+{} 分）", taint_from, max_taint),
-                    advice: "优先更换为全新出口节点、启用 CCA-Chromium 独立硬件指纹，并在近期降低并发频率".into(),
+                    title: format!("和已封号的「{}」关联较深", taint_from),
+                    advice: "换一个新节点，改用独立浏览器 CCA-Chromium，最近少用一些".into(),
                 });
             }
         }
@@ -759,11 +766,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "feedback",
                     points: 85,
                     hard: true,
-                    title: format!("疑似封禁：{}", detail),
-                    advice: format!(
-                        "核实后运行 {} risk banned {} 立下 30 天防连坐墓碑，若属误报运行 {} risk unban {}",
-                        tool.cmd, s.name, tool.cmd, s.name
-                    ),
+                    title: format!("疑似封号：{}", detail),
+                    advice: "确认被封就标记为已封号，没被封就标记为误报".into(),
                 },
             );
         }
@@ -776,11 +780,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
                     category: "taint",
                     points: 100,
                     hard: true,
-                    title: "已标记为封号（30 天防连坐墓碑生效中）".into(),
-                    advice: format!(
-                        "请勿再用其他账号共用其出口或近期仓库；若账号已申诉解封可运行 {} risk unban {}",
-                        tool.cmd, s.name
-                    ),
+                    title: "已标记为封号（记录保留 30 天）".into(),
+                    advice: "其他账号不要再用它的出口和项目；已经解封就撤销标记".into(),
                 },
             );
         }
@@ -815,8 +816,43 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
     ToolRiskReport { accounts: evals, edges, clusters, tombstones: tombs, custom_entropy_items: custom_count }
 }
 
-/// 生成 `_gui state` 顶层的 `risk` 文档，以及按 `(tool, key)` 索引的账号级 `risk` 字典
-pub fn build_gui_risk(c: &Dict, enabled_tools: &[&'static str], now: f64) -> (Dict, HashMap<(String, String), Dict>) {
+/// 平时用的那一份（`cca ls`、总览、传给手机的状态）：开着检测的工具照 `evaluate_tool`；关着的（`RiskSettings::watches`，ChatGPT、Gemini
+/// 默认就是）只留确认过封禁的账号和落在它用过的出口上的账号（启动前照样硬阻断，得看得到为什么），一座墓碑都没有时什么都不读
+pub fn watched_report(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
+    if RiskSettings::current_with_cfg(c).watches(tool) {
+        return evaluate_tool(tool, c, now);
+    }
+    if all_active_tombstones(&load_local(), tool.name, now).is_empty() {
+        return ToolRiskReport::default();
+    }
+    only_banned(evaluate_tool(tool, c, now))
+}
+
+/// 去掉检测出来的，只留确认过封禁的那一半
+fn only_banned(mut rep: ToolRiskReport) -> ToolRiskReport {
+    rep.edges.clear();
+    rep.clusters.clear();
+    rep.custom_entropy_items = 0;
+    rep.accounts.retain_mut(|a| {
+        a.factors.retain(|f| matches!(f.code, "confirmed_banned" | "burned_exit"));
+        a.suspect = None;
+        a.high_cluster = false;
+        a.max_link_pct = 0;
+        a.score = if a.banned { 100 } else { 75 };
+        a.level = level_of(a.score);
+        !a.factors.is_empty()
+    });
+    rep
+}
+
+/// 生成 `_gui state` 顶层的 `risk` 文档，以及按 `(tool, key)` 索引的账号级 `risk` 字典。`report` 是照哪一份：平时的 `watched_report`，
+/// 点名要看的（`cca risk --json`）`evaluate_tool`，关着检测的工具也算
+pub fn build_gui_risk(
+    c: &Dict,
+    enabled_tools: &[&'static str],
+    now: f64,
+    report: fn(&Tool, &Dict, f64) -> ToolRiskReport,
+) -> (Dict, HashMap<(String, String), Dict>) {
     let lsalt = local_salt();
     let local_doc = load_local();
     let muted: HashSet<String> = local_doc
@@ -837,7 +873,7 @@ pub fn build_gui_risk(c: &Dict, enabled_tools: &[&'static str], now: f64) -> (Di
         if !enabled_tools.contains(&tool.name) {
             continue;
         }
-        let rep = evaluate_tool(tool, c, now);
+        let rep = report(tool, c, now);
         high_clusters += rep.clusters.len() as i64;
         active_tombs += rep.tombstones.len() as i64;
 
@@ -897,7 +933,7 @@ pub fn build_gui_risk(c: &Dict, enabled_tools: &[&'static str], now: f64) -> (Di
                 if let Some(md) = item.as_dict() {
                     if md.str("tool").as_deref() == Some(tool.name) {
                         let rh = md.str("repo_h").map(|s| s.to_string()).unwrap_or_default();
-                        let label = labels.get(&rh).cloned().unwrap_or_else(|| format!("仓库 #{}", &rh[..rh.len().min(8)]));
+                        let label = labels.get(&rh).cloned().unwrap_or_else(|| format!("项目 #{}", &rh[..rh.len().min(8)]));
                         muted_list.push(dict! {
                             "repo" => rh,
                             "label" => label,

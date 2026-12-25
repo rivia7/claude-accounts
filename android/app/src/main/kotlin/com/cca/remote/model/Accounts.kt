@@ -98,7 +98,7 @@ data class AccountMood(
         operator fun invoke(a: AccountStatus, now: Double): AccountMood {
             val login = loginTrouble(a)
             if (login != null) {
-                val bannedGlance = if (!a.isAPI && a.risk?.banned == true) (Texts.nonEmpty(a.risk?.glance) ?: "已标封禁") else null
+                val bannedGlance = if (!a.isAPI && a.risk?.banned == true) (Texts.nonEmpty(a.risk?.glance) ?: "已封号") else null
                 return AccountMood(a.busy, login, emptyList(), null, null, riskGlance = bannedGlance)
             }
             var trouble: AccountTrouble? = null

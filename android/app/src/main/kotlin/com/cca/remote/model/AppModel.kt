@@ -98,7 +98,7 @@ sealed interface PageRoute {
     /** 一台电脑上所有账号的浏览器（iPhone 的 BrowsersRef；总览那台电脑的「⋯」、账号页「浏览器」一节的「更多」点进来的）：那台电脑的配对编号 */
     data class Browsers(val pid: String) : PageRoute
 
-    /** 一台电脑上的账号风控、关联图谱与 30 天封号防连坐墓碑（iPhone 的 RiskRef；总览那台电脑的「⋯」、账号页「风控评估」一节的「更多」点进来的） */
+    /** 一台电脑上的账号风控（iPhone 的 RiskRef；总览那台电脑的「⋯」、账号页「账号风控」一节的「更多」点进来的） */
     data class Risk(val pid: String) : PageRoute
 }
 

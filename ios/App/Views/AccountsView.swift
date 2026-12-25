@@ -699,7 +699,7 @@ private func deskLabel(_ a: AccountStatus, _ m: AccountMood, now: Double) -> Str
     if let f = m.useFirst { parts.append(Texts.useFirst(f, now: now)) }
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     if let rc = a.usage?.resetCredits, (rc.availableCount ?? 0) > 0 { parts.append(Texts.resetCredits(rc, now: now)) }
-    if let rg = m.riskGlance { parts.append("风控警示：\(rg)") }
+    if let rg = m.riskGlance { parts.append("\(Texts.riskTitle)：\(rg)") }
     // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
     if let c = Texts.fingerprintGlance(m.checked) { parts.append(c) }
     return parts.joined(separator: "，")

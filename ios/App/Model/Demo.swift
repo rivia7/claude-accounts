@@ -100,7 +100,7 @@ final class DemoBackend: Backend {
         try? await Task.sleep(for: .milliseconds(900))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
         if let aid = account?.id, tweaks.riskBanned.contains(aid) {
-            return .refused(code: "risk_blocked", text: "账号已被标记为封禁（处于 30 天防连坐保护期），请先解除封号墓碑后再启动")
+            return .refused(code: "risk_blocked", text: "没有启动：这个账号已标记为封号，继续用会牵连其他账号。已经解封的话，先撤销标记")
         }
         let sid = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
         // 带着「协作」的模板：起的会话是领队（还没有队员）
@@ -371,28 +371,33 @@ final class DemoBackend: Backend {
             let said = [on.isEmpty ? nil : "\(on.count) 个账号的浏览器和云端同步好了",
                         on.count == able.count ? nil : "\(able.count - on.count) 个在这台 Mac 上关了自动同步，没动"].compactMap { $0 }
             return .done(text: said.joined(separator: "；"))
+        case .riskWatch(let t, let on):
+            tweaks.riskWatch[peer.pid + "|" + t] = on
+            return .done(text: on ? "\(Texts.toolName(t)) 账号的风控检测已打开：显示风险评分，启动前先检查"
+                : "\(Texts.toolName(t)) 账号的风控检测已关闭：不评分，启动前也不检查（已封号的账号和它用过的出口仍然不能用）")
         case .riskIntercept(let on):
             tweaks.riskIntercept[peer.pid] = on
-            return .done(text: on ? "已打开启动前高危风控拦截" : "已关闭启动前高危风控拦截（烧毁出口仍强制阻断）")
+            return .done(text: on ? "启动前会检查风险，发现问题先问你" : "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）")
         case .riskKnob(let k, let n):
             tweaks.riskKnobs[peer.pid + "|" + k] = n
             return .done(text: "已修改\(Texts.riskKnobLabel(k))")
         case .riskDefault:
             tweaks.riskIntercept[peer.pid] = nil
             for k in HostRiskSettings.knobKeys { tweaks.riskKnobs[peer.pid + "|" + k] = nil }
-            return .done(text: "启动前风控拦截策略已全部恢复默认")
+            for t in HostRiskSettings.watchKeys { tweaks.riskWatch[peer.pid + "|" + t] = nil }
+            return .done(text: "账号风控的设置已恢复默认（只检测 Claude 账号，启动前检查风险）")
         case .riskUnmute:
             tweaks.riskUnmuted.insert(peer.pid)
-            return .done(text: "已恢复同仓库短时切号提醒")
+            return .done(text: "已恢复 1 个项目的换账号提醒")
         case .riskBan(let a):
             tweaks.riskBanned.insert(a)
-            return .done(text: "已立下 30 天封号防连坐墓碑，曾用出口与近期活跃仓库已进入防连坐保护")
+            return .done(text: "已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分")
         case .riskUnbanAccount(let a):
             tweaks.riskBanned.remove(a)
-            return .done(text: "已解除封号防连坐标记")
+            return .done(text: "已撤销封号标记")
         case .riskUnbanTomb(_, let tb):
             tweaks.riskUnbannedTombs.insert(tb)
-            return .done(text: "已撤销封号墓碑 #\(String(tb.prefix(8)))")
+            return .done(text: "已撤销封号记录 #\(String(tb.prefix(8)))")
         }
         return .done(text: "")
     }
@@ -1414,15 +1419,22 @@ struct DemoTweaks {
     var relayPrefer: Set<String> = []
     var relayIPs: [String: DemoRelayIPs] = [:]
     var relayWait: Set<String> = []
+    /// 检测哪种工具的账号（电脑|工具，改过的）：默认只有 Claude
+    var riskWatch: [String: Bool] = [:]
     var riskIntercept: [String: Bool] = [:]
     var riskKnobs: [String: Int] = [:]
     var riskBanned: Set<String> = []
     var riskUnbannedTombs: Set<String> = []
     var riskUnmuted: Set<String> = []
 
+    func riskWatched(_ pid: String, _ tool: String) -> Bool { riskWatch[pid + "|" + tool] ?? (tool == "claude") }
+
     func riskSettingsDoc(_ pid: String) -> [String: Any] {
         let ic = riskIntercept[pid] ?? true
         return [
+            "claude": ["value": riskWatched(pid, "claude"), "default": true],
+            "codex": ["value": riskWatched(pid, "codex"), "default": false],
+            "agy": ["value": riskWatched(pid, "agy"), "default": false],
             "intercept": ["value": ic, "default": true],
             "cooldown": ["value": riskKnobs[pid + "|cooldown"] ?? 5, "default": 5, "max": 1440, "choices": [0, 2, 5, 10, 15, 30, 60]],
             "travel": ["value": riskKnobs[pid + "|travel"] ?? 60, "default": 60, "max": 1440, "choices": [0, 15, 30, 60, 120, 240]],
@@ -1442,14 +1454,15 @@ struct DemoTweaks {
             tombs.append(["id": "c0ffee1234567890", "hint": "旧测试号", "by": "studio-mac", "exits": 1, "repos": 1,
                           "banned": (now - 5 * 86400).rounded(), "expires": (now + 25 * 86400).rounded()])
         }
+        let edges: [[String: Any]] = riskWatched(pid, "claude") ? [
+            ["a": a1, "b": a3, "a_name": n1, "b_name": n3, "pct": 24, "high": false,
+             "reasons": [["code": "custom_ext", "pct": 24, "text": "共用 2 个自定义 MCP / 插件 / 技能"]]]
+        ] : []
         return [
             "tools": [
                 "claude": [
-                    "custom": 2,
-                    "edges": [
-                        ["a": a1, "b": a3, "a_name": n1, "b_name": n3, "pct": 24, "high": false,
-                         "reasons": [["code": "custom_ext", "pct": 24, "text": "共享 2 项本地自定义 MCP / 技能配置"]]]
-                    ],
+                    "custom": riskWatched(pid, "claude") ? 2 : 0,
+                    "edges": edges,
                     "clusters": [] as [[String: Any]],
                     "tombstones": tombs,
                     "muted": muted,
@@ -1660,17 +1673,19 @@ struct DemoTweaks {
             }
             if (a["kind"] as? String) == "oauth" {
                 if riskBanned.contains(id) {
-                    a["risk"] = ["score": 100, "level": "high", "banned": true, "hard": true, "glance": "已标封禁 · 防连坐保护中",
+                    a["risk"] = ["score": 100, "level": "high", "banned": true, "hard": true, "glance": "已封号",
                                  "factors": [["code": "banned_tombstone", "cat": "ban", "pts": 100, "hard": true,
-                                              "title": "账号已标定为官方封禁（30 天防连坐保护生效中）",
-                                              "advice": "曾用出口已锁定强拦，近期活跃仓库已进入替身隔离期"]]] as [String: Any]
+                                              "title": "已标记为封号（记录保留 30 天）",
+                                              "advice": "其他账号不要再用它的出口和项目；已经解封就撤销标记"]]] as [String: Any]
+                } else if !riskWatched(pid, a["tool"] as? String ?? "") {
+                    a["risk"] = nil
                 } else if id == DemoAccounts.id(1) {
                     a["risk"] = ["score": 18, "level": "low", "max_link": 24, "glance": "",
                                  "factors": [["code": "downgraded_opus", "cat": "feedback", "pts": 18,
-                                              "title": "最近一次模型检测显示 Opus 疑似降智",
-                                              "advice": "建议核查出口纯净度与时区一致性，必要时降低并发频率"]],
+                                              "title": "模型检测有异常（Opus 疑似降智 22%）",
+                                              "advice": "换一个更干净的节点，少用一阵再检测"]],
                                  "linked": [["name": names[DemoAccounts.id(3)] ?? "备用", "pct": 24, "high": false,
-                                             "summary": "共享 2 项本地自定义 MCP / 技能配置"]]] as [String: Any]
+                                             "summary": "共用 2 个自定义 MCP / 插件 / 技能"]]] as [String: Any]
                 } else if a["risk"] == nil {
                     a["risk"] = ["score": 0, "level": "low", "glance": ""] as [String: Any]
                 }

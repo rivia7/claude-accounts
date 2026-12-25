@@ -1,10 +1,11 @@
 //! 账号风控评估、同工具多账号关联图谱、30 天封号墓碑与一阶防连坐传导、启动前 6 级交互拦截及 Team 双通道端到端加密同步（docs/dev/risk.md）：
 //! 1. 单账号三层评分、Noisy-OR 关联边与并查集高危簇、跨工具域严格隔离、`is_api` 豁免、`CCA_RO=1` 零写盘保证、低中风险 `cca ls` 零字节变化与高风险压制 `use_first`；
 //! 2. 封号墓碑（`cca risk banned`）脱敏落盘、`cca rm` 删死号后仍强拦烧毁出口（即使 `intercept=off` 或带 `once` 授权也硬阻断）、死号仓库隔离期剥离续接参数、关联存活号一阶传染加分及 `unban` 撤销；
-//! 3. 启动前同仓切号接力冷却、`在此仓库不再问`（`mute` / `cca risk unmute`），以及 Claude / Codex / Antigravity 三工具跨号会话污染拦截与自动脱敏改写；
+//! 3. 启动前同仓切号接力冷却、「这个项目以后不再问」（`mute` / `cca risk unmute`），以及 Claude / Codex / Antigravity 三工具跨号会话污染拦截与自动脱敏改写；
 //! 4. 三工具结构化封禁报错自动识别（正常对话讨论报错名零误报，仅结构化 API/RPC 错误标为「疑似封禁」）；
-//! 5. Team 服务器双通道端到端加密同步（`/v1/report` + `/v1/view` 的 256B `beacon` 与 `/v1/ledger` 的 1024B 轨迹槽 + 墓碑共享槽，服务端零明文）及跨设备并发 / 跨国跳变检测；
-//! 6. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）。
+//! 5. 默认只查 Claude：ChatGPT、Gemini 的账号要自己打开（`cca risk set codex on`），关着的只留确认过封禁以后的硬阻断；
+//! 6. Team 服务器双通道端到端加密同步（`/v1/report` + `/v1/view` 的 256B `beacon` 与 `/v1/ledger` 的 1024B 轨迹槽 + 墓碑共享槽，服务端零明文）及跨设备并发 / 跨国跳变检测；
+//! 7. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）。
 
 use kit::fleet::{self, CliSession, Device, Server, Team};
 use kit::fsx::{self, wait_for};
@@ -21,6 +22,7 @@ pub const MODULE: Module = Module {
     default: true,
     tests: &[
         case!(scoring_linkage_and_ls_silence),
+        case!(only_claude_watched_by_default),
         case!(tombstones_burned_exit_dead_repo_and_taint),
         case!(preflight_handoff_mute_and_session_pollution_3_tools),
         case!(state_keeps_out_of_guarded_folders).needs(GUARDED),
@@ -219,15 +221,150 @@ fn scoring_linkage_and_ls_silence(t: &mut Ctx) {
         assert!(a["score"].i64() >= 75 && a["level"].str() == "high", "{a}");
         assert_eq!(a["hard_conflict"].as_bool(), Some(true));
         assert_eq!(a["high_cluster"].as_bool(), Some(true));
-        assert!(a["glance"].str().starts_with("风控 高风险"), "{a}");
+        assert!(a["glance"].str().starts_with("封号风险高（"), "{a}");
+        // 建议是一句话，不带命令：App、手机照着显示，那里有按钮
+        for f in a["factors"].list() {
+            assert!(!f["advice"].str().is_empty() && !f["advice"].str().contains("cca"), "{f}");
+        }
     }
+    // 终端里的 cca risk 在建议后面写上用哪条命令
+    let said = dev.ok(&["risk"]);
+    assert!(said.contains("和「主力」用了同一个出口。给每个账号分配不同的节点（cca edit）\n"), "{said}");
 
     let rows_high = dev.ok(&["rows", "140"]);
-    assert!(rows_high.contains("风控 高风险"), "高风险账号在 cca ls 中显示尾注：{rows_high}");
+    assert!(rows_high.contains("封号风险高（"), "高风险账号在 cca ls 中显示尾注：{rows_high}");
     let st_high = parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]));
     let claude_accts_high = &st_high["tools"].list().iter().find(|t| t["id"].str() == "claude").unwrap()["accounts"];
     let alice_high = claude_accts_high.list().iter().find(|a| a["key"].str() == alice).unwrap().clone();
     assert!(alice_high["usage"]["use_first"].is_null(), "高风险账号不再推荐优先使用：{alice_high}");
+}
+
+/// 默认只查 Claude（维护者 2026-12-25 要的）：ChatGPT、Gemini 的两个账号撞在同一个节点上，启动前不问，列表、状态里不标，也不认疑似封禁；
+/// 确认过封禁的账号和它用过的出口照样挡着、看得到为什么。`cca risk set codex on` 打开以后和 Claude 一样，三种工具各开各的
+fn only_claude_watched_by_default(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-watch-");
+    let [c1, c2] = ["主力(alice@example.com)", "副号(bob@example.com)"];
+    let [x1, x2, x3] = ["C甲(ca@example.com)", "C乙(cb@example.com)", "C丙(cc@example.com)"];
+    let [g1, g2] = ["G甲(ga@example.com)", "G乙(gb@example.com)"];
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { c1 => "US-A", c2 => "US-A" });
+    enable_risk(&mut dev);
+    write_json(dev.cca.join("codex.json"), &obj! { x1 => "US-A", x2 => "US-A", x3 => "JP-B" });
+    write_json(dev.cca.join("agy.json"), &obj! { g1 => "US-A", g2 => "US-A" });
+    for (tool, key) in [("claude", c1), ("claude", c2), ("codex", x1), ("codex", x2), ("agy", g1), ("agy", g2)] {
+        write_health_for(&dev, tool, key, "US-A", "198.51.100.10", "US", "America/Los_Angeles");
+    }
+    write_health_for(&dev, "codex", x3, "JP-B", "203.0.113.20", "JP", "Asia/Tokyo");
+    // 都登录着：没登录的账号，列表里只说登录的事
+    for key in [c1, c2] {
+        dev.login_as(Some(key), key);
+    }
+    for key in [x1, x2, x3] {
+        let token = codex_id_token(kit::sandbox::email_of(key), key);
+        write_json(tool_acct(&dev, "codex", key).join("codex/auth.json"), &obj! { "tokens" => obj! { "id_token" => token } });
+    }
+    for key in [g1, g2] {
+        let at = tool_acct(&dev, "agy", key).join("gemini/antigravity-cli/antigravity-oauth-token");
+        write_json(at, &obj! { "id_token_email" => kit::sandbox::email_of(key) });
+    }
+
+    let run = |tool: &str, argv: &[&str]| dev.ok_with(argv, "", &[("CCA_TOOL", tool)]);
+    let start = |tool: &str, key: &str| {
+        let out = run(tool, &["risk-preflight", "cli", key, "", "", "", "", "--", "--model", "x"]);
+        assert!(out.contains("RK_WARNS=()") && out.contains("RK_ARGS=(--model x)"), "{out}");
+        (eval_sh_var(&out, "RK_STATE"), eval_sh_var(&out, "RK_CODE"))
+    };
+    let said = |state: &str, code: &str| (state.to_string(), code.to_string());
+    let [fine, asks] = [said("ok", ""), said("ask", "risk_exit_collision")];
+    let state = || parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]));
+    // 状态里这种工具的账号：谁有 risk、多少分、有哪些因子
+    let marked = |st: &Value, tool: &str| -> Vec<(String, i64, Vec<String>)> {
+        let tools = st["tools"].list();
+        let accounts = tools.iter().find(|x| x["id"].str() == tool).expect(tool)["accounts"].list();
+        let risky = accounts.iter().filter(|a| !a["risk"].is_null());
+        risky
+            .map(|a| {
+                let codes = a["risk"]["factors"].list().iter().map(|f| f["code"].str().to_string()).collect();
+                (a["key"].str().to_string(), a["risk"]["score"].i64(), codes)
+            })
+            .collect()
+    };
+    let plain = |tool: &str| {
+        let off = dev.ok_with(&["rows", "140"], "", &[("CCA_TOOL", tool), ("CCA_RISK", "off")]);
+        run(tool, &["rows", "140"]) == off
+    };
+
+    // 1. 什么都没设：Claude 的照旧问、照旧标；ChatGPT、Gemini 的不问、不标，也不去问 Team 的服务器
+    assert_eq!([start("claude", c1), start("codex", x1), start("agy", g1)], [asks.clone(), fine.clone(), fine.clone()]);
+    let st = state();
+    for (tool, on) in [("claude", true), ("codex", false), ("agy", false)] {
+        let item = &st["config"]["risk"][tool];
+        assert_eq!((item["value"].as_bool(), item["default"].as_bool()), (Some(on), Some(on)), "{tool}：{item}");
+        assert_eq!(marked(&st, tool).len(), if on { 2 } else { 0 }, "{tool}");
+        assert_eq!(plain(tool), !on, "{tool} 的列表");
+    }
+    assert_eq!((st["risk"]["high_accounts"].i64(), st["risk"]["high_clusters"].i64()), (2, 1), "{}", st["risk"]);
+    let view = d.join("view.json");
+    run("codex", &["risk-view-fetch", x1, view.to_str().unwrap()]);
+    assert!(!view.exists());
+    run("claude", &["risk-view-fetch", c1, view.to_str().unwrap()]);
+    assert!(view.exists());
+
+    // 封禁的报错也不认；点名看的照样现算，说一句平时没开
+    let logs = tool_acct(&dev, "codex", x1).join("codex/sessions/2026/12/24");
+    std::fs::create_dir_all(&logs).unwrap();
+    fsx::write(
+        logs.join("rollout-1.jsonl"),
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"error\":{\"codex_error_info\":\"account_deactivated\",\"message\":\"Your OpenAI account has been deactivated\"}}}\n",
+    );
+    let quiet = dev.run_with(&["risk-record", "end", x1], "", &[("CCA_TOOL", "codex")]);
+    assert_eq!((quiet.code, quiet.err.as_str()), (0, ""), "{quiet:?}");
+    let shown = run("codex", &["risk"]);
+    assert!(shown.contains("平时没开检测") && shown.contains("cca risk set codex on") && shown.contains("高风险"), "{shown}");
+    assert!(!run("claude", &["risk"]).contains("平时没开检测"));
+    let all = parsed(&run("codex", &["risk", "--json"]));
+    assert_eq!(all["high_accounts"].i64(), 2, "{all}");
+
+    // 2. 确认过封禁的：账号自己、它用过的出口照样挡着，状态里只有这两个账号有 risk、只说这一件事；别的 ChatGPT 账号、别的工具不受影响
+    run("codex", &["risk", "banned", "C甲"]);
+    let blocked = [start("codex", x1), start("codex", x2), start("codex", x3), start("agy", g1)];
+    assert_eq!(
+        blocked,
+        [said("hard_block", "risk_account_banned"), said("hard_block", "risk_burned_exit"), fine.clone(), fine.clone()]
+    );
+    let st = state();
+    let only = |key: &str, score: i64, code: &str| (key.to_string(), score, vec![code.to_string()]);
+    assert_eq!(marked(&st, "codex"), [only(x1, 100, "confirmed_banned"), only(x2, 75, "burned_exit")]);
+    let of = &st["risk"]["tools"]["codex"];
+    assert_eq!((of["tombstones"].list().len(), of["edges"].list().len(), of["clusters"].list().len()), (1, 0, 0), "{of}");
+    assert!(!plain("codex") && plain("agy"));
+    run("codex", &["risk", "unban", "C甲"]);
+    assert_eq!((start("codex", x1), marked(&state(), "codex")), (fine.clone(), vec![]));
+
+    // 3. 打开、关掉：和默认一样的不写进 config.json
+    let set = |argv: &[&str]| dev.ok(&[&["risk", "set"], argv].concat());
+    let conf = || dev.config().get("risk").cloned();
+    assert!(set(&["codex", "on"]).starts_with("ChatGPT 账号的风控检测已打开"));
+    assert_eq!(conf(), Some(obj! { "codex" => true }));
+    assert_eq!([start("codex", x1), start("agy", g1)], [asks.clone(), fine.clone()]);
+    let st = state();
+    assert_eq!((marked(&st, "codex").len(), marked(&st, "agy").len()), (3, 0));
+    assert_eq!(st["risk"]["high_accounts"].i64(), 4, "{}", st["risk"]);
+    let caught = dev.run_with(&["risk-record", "end", x1], "", &[("CCA_TOOL", "codex")]);
+    assert!(caught.code == 0 && caught.err.contains("疑似封号"), "{caught:?}");
+    run("codex", &["risk", "unban", "C甲"]);
+    set(&["codex", "off"]);
+    assert_eq!(conf(), None);
+    assert!(set(&["claude", "off"]).starts_with("Claude 账号的风控检测已关闭"));
+    assert_eq!((start("claude", c1), conf()), (fine.clone(), Some(obj! { "claude" => false })));
+    assert!(set(&[]).contains("检测 Claude 账号（claude）：off（默认 on）"));
+    set(&["default"]);
+    assert_eq!((start("claude", c1), conf()), (asks, None));
+    // 项、值写错：说怎么写，什么都不改
+    for argv in [&["vim", "on"][..], &["codex", "maybe"], &["codex"], &["codex", "on", "x"]] {
+        let r = dev.run(&[&["risk", "set"], argv].concat());
+        assert!(r.code == 1 && r.err.contains("用法：cca risk set [claude|codex|agy on|off]"), "{argv:?}：{r:?}");
+    }
+    assert_eq!(conf(), None);
 }
 
 /// 30 天脱敏封号墓碑、`cca rm` 后烧毁出口硬阻断（含 `intercept=off` 仍硬拦）、死号仓库隔离期剥离续接参数、一阶污染传染加分及 `unban` 撤销
@@ -261,7 +398,7 @@ fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
 
     // 1. 标记 alice 封号：校验 local.json 权限 0600 且零明文（无邮箱、无真实 IP、无仓库 URL 或路径）
     let ban_out = dev.ok(&["risk", "banned", "死号"]);
-    assert!(ban_out.contains("30 天脱敏封号墓碑"), "{ban_out}");
+    assert!(ban_out.starts_with("已把「死号」标记为封号，记录 #") && ban_out.contains("保留 30 天"), "{ban_out}");
     let local_path = dev.cca.join("risk").join("local.json");
     let mode = std::fs::metadata(&local_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "local.json 必须是 0600");
@@ -274,6 +411,12 @@ fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
     let pf_self = run_in_repo(&dev, &["risk-preflight", "cli", alice, "", "", "", "", "--"], &[]);
     assert_eq!(eval_sh_var(&pf_self, "RK_STATE"), "hard_block", "{pf_self}");
     assert_eq!(eval_sh_var(&pf_self, "RK_CODE"), "risk_account_banned", "{pf_self}");
+    // 建议后面的命令只在终端里带着；App 起的（设了 CCA_EVENTS）不带，那里有按钮
+    assert_eq!(eval_sh_var(&pf_self, "RK_HOW"), "已经解封的话，先撤销标记（cca risk unban 死号）", "{pf_self}");
+    let events = d.join("app.events");
+    let app = [("CCA_EVENTS", events.to_str().unwrap())];
+    let pf_app = run_in_repo(&dev, &["risk-preflight", "cli", alice, "", "", "", "", "--"], &app);
+    assert_eq!(eval_sh_var(&pf_app, "RK_HOW"), "已经解封的话，先撤销标记", "{pf_app}");
 
     // 2. 执行 `rm` 从账号表删掉死号 alice，再新加一个落到同一烧毁节点 US-DEAD 的新账号 newbie
     let newbie = "新号(newbie@example.com)";
@@ -296,6 +439,17 @@ fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
     let pf_burned = dev.ok(&["risk-preflight", "cli", newbie, "", "", "", "risk_conflict:anything", "--"]);
     assert_eq!(eval_sh_var(&pf_burned, "RK_STATE"), "hard_block", "intercept=off 时烧毁出口仍须硬阻断：{pf_burned}");
     assert_eq!(eval_sh_var(&pf_burned, "RK_CODE"), "risk_burned_exit", "{pf_burned}");
+    assert_eq!(
+        eval_sh_var(&pf_burned, "RK_HOW"),
+        format!("先给「新号」换个节点（cca edit）；「死号」标错了的话，撤销它的封号标记（cca risk unban {}）", &tomb_id[..8]),
+        "{pf_burned}"
+    );
+    let pf_burned_app = dev.ok_with(&["risk-preflight", "cli", newbie, "", "", "", "", "--"], "", &app);
+    assert_eq!(
+        eval_sh_var(&pf_burned_app, "RK_HOW"),
+        "先给「新号」换个节点；「死号」标错了的话，撤销它的封号标记",
+        "{pf_burned_app}"
+    );
     // 换了节点名字但实测落地 IP 仍是死号曾用 IP 198.51.100.44：同样按 IP 摘要强拦
     write_json(dev.cca.join("accounts.json"), &obj! { bob => "JP-CLEAN", newbie => "US-OTHER" });
     let pf_burned_ip = dev.ok(&["risk-preflight", "cli", newbie, "198.51.100.44", "{\"countryCode\":\"US\"}", "", "", "--"]);
@@ -355,7 +509,12 @@ fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
 
     // 5. `cca risk unban <墓碑编号>` 撤销墓碑：烧毁出口解除阻断
     let unban_out = dev.ok(&["risk", "unban", &tomb_id[..8]]);
-    assert!(unban_out.contains("已撤销"), "{unban_out}");
+    assert_eq!(unban_out.trim(), format!("已撤销封号记录 #{}", &tomb_id[..8]));
+    // 没有记录可撤的：是账号就说这个账号没有，不是账号也不是记录编号的说找不到（不当成撤销了）
+    for (who, said) in [("存活号", "「存活号」没有封号记录"), ("不认识", "没有叫「不认识」的账号")] {
+        let r = dev.run(&["risk", "unban", who]);
+        assert!(r.code == 1 && r.err.contains(said), "{who}：{r:?}");
+    }
     let pf_after_unban = dev.ok(&["risk-preflight", "cli", newbie, "198.51.100.44", "{\"countryCode\":\"US\"}", "", "", "--"]);
     assert_eq!(eval_sh_var(&pf_after_unban, "RK_STATE"), "ok", "{pf_after_unban}");
 }
@@ -369,7 +528,7 @@ fn trap(path: &Path) {
 }
 
 /// App 和手机的状态（`gui-state`）不去打开桌面、文稿、下载、云盘里的文件：macOS 会先弹「想访问…」，没人点就一直等着，手机上的状态也
-/// 跟着停（4.1.19 就是这样）。没有「在此仓库不再问」的仓库时哪个项目目录都不看；有的时候给它们找名字，绕开那些地方
+/// 跟着停（4.1.19 就是这样）。没有选过「这个项目以后不再问」的仓库时哪个项目目录都不看；有的时候给它们找名字，绕开那些地方
 fn state_keeps_out_of_guarded_folders(t: &mut Ctx) {
     let d = t.tmp("cca-risk-places-");
     let alice = "甲(alice@example.com)";
@@ -426,7 +585,7 @@ fn state_keeps_out_of_guarded_folders(t: &mut Ctx) {
     let shown = muted();
     assert_eq!(shown.len(), 2, "{shown:?}");
     assert_eq!(shown[0].1, "plain", "{shown:?}");
-    assert_eq!(shown[1].1, format!("仓库 #{}", &shown[1].0[..8]), "{shown:?}");
+    assert_eq!(shown[1].1, format!("项目 #{}", &shown[1].0[..8]), "{shown:?}");
 }
 
 /// 同仓切号接力冷却与仓库豁免（`mute` / `unmute`），以及 Claude / Codex / Antigravity 三工具跨号会话污染拦截与自动脱敏改写
@@ -470,7 +629,7 @@ fn preflight_handoff_mute_and_session_pollution_3_tools(t: &mut Ctx) {
     assert_eq!(eval_sh_var(&pf_muted_again, "RK_STATE"), "ok", "{pf_muted_again}");
     // `cca risk unmute all` 恢复拦截
     let unmute_msg = dev.ok(&["risk", "unmute", "all"]);
-    assert!(unmute_msg.contains("已清除 1 条"), "{unmute_msg}");
+    assert!(unmute_msg.contains("已恢复 1 个项目"), "{unmute_msg}");
     let pf_restored = run_in(&dev, &["risk-preflight", "cli", bob, "", "", "", "", "--"], &[]);
     assert_eq!(eval_sh_var(&pf_restored, "RK_CODE"), "risk_repo_handoff", "{pf_restored}");
 
@@ -520,6 +679,10 @@ fn preflight_handoff_mute_and_session_pollution_3_tools(t: &mut Ctx) {
         !derived_txt.contains("session-owner") && !derived_txt.contains("req_123"),
         "脱敏副本须剥离归属与 requestId：{derived_txt}"
     );
+
+    // ChatGPT、Gemini 的账号默认不查，先打开
+    dev.ok(&["risk", "set", "codex", "on"]);
+    dev.ok(&["risk", "set", "agy", "on"]);
 
     // 2B. Codex 跨号会话污染：显式 `codex resume <tid>` 命中他号 `creator_user_id` -> `sanitize` 自动改写为 `fork <tid>`
     let cx_a = "C甲(ca@example.com)";
@@ -651,14 +814,21 @@ fn structured_ban_detection_no_false_positives(t: &mut Ctx) {
         ),
     );
     let r_hit = dev.run(&["risk-record", "end", alice]);
-    assert!(r_hit.code == 0 && r_hit.err.contains("疑似封禁"), "{r_hit:?}");
+    assert!(r_hit.code == 0 && r_hit.err.contains("疑似封号"), "{r_hit:?}");
     let doc_hit = parsed(&dev.ok(&["risk", "--json"]));
     let a_hit = &doc_hit["tools"].list()[0]["accounts"].list()[0];
     assert!(a_hit["score"].i64() >= 85 && a_hit["suspect"]["code"].str() == "account_on_hold", "{a_hit}");
-    assert_eq!(a_hit["glance"].str(), "风控 疑似封禁");
+    assert_eq!(a_hit["glance"].str(), "疑似封号");
+    assert_eq!(a_hit["factors"].list()[0]["advice"].str(), "确认被封就标记为已封号，没被封就标记为误报", "{a_hit}");
+    let said = dev.ok(&["risk"]);
+    assert!(said.contains("没被封就标记为误报（cca risk banned 主力 / cca risk unban 主力）\n"), "{said}");
     dev.ok(&["risk", "unban", "主力"]);
     let doc_cleared = parsed(&dev.ok(&["risk", "--json"]));
     assert!(doc_cleared["tools"].list()[0]["accounts"].list()[0]["suspect"].is_null(), "{doc_cleared}");
+
+    // ChatGPT、Gemini 的账号默认不查，先打开
+    dev.ok(&["risk", "set", "codex", "on"]);
+    dev.ok(&["risk", "set", "agy", "on"]);
 
     // 2. Codex：结构化 task_complete error -> 命中疑似封禁
     let cx_sess = tool_acct(&dev, "codex", cx).join("codex/sessions/2026/12/24");
@@ -668,7 +838,7 @@ fn structured_ban_detection_no_false_positives(t: &mut Ctx) {
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"error\":{\"codex_error_info\":\"account_deactivated\",\"message\":\"Your OpenAI account has been deactivated\"}}}\n",
     );
     let r_cx = dev.run_with(&["risk-record", "end", cx], "", &[("CCA_TOOL", "codex")]);
-    assert!(r_cx.code == 0 && r_cx.err.contains("疑似封禁"), "{r_cx:?}");
+    assert!(r_cx.code == 0 && r_cx.err.contains("疑似封号"), "{r_cx:?}");
     dev.ok_with(&["risk", "unban", "C号"], "", &[("CCA_TOOL", "codex")]);
 
     // 3. Antigravity：结构化 RPC 错误日志 -> 命中疑似封禁
@@ -676,7 +846,7 @@ fn structured_ban_detection_no_false_positives(t: &mut Ctx) {
     std::fs::create_dir_all(&ag_log).unwrap();
     fsx::write(ag_log.join("agy.log"), "2026-12-24T12:00:00Z RPC error: status=PERMISSION_DENIED ACCOUNT_DISABLED\n");
     let r_ag = dev.run_with(&["risk-record", "end", ag], "", &[("CCA_TOOL", "agy")]);
-    assert!(r_ag.code == 0 && r_ag.err.contains("疑似封禁"), "{r_ag:?}");
+    assert!(r_ag.code == 0 && r_ag.err.contains("疑似封号"), "{r_ag:?}");
     dev.ok_with(&["risk", "unban", "G号"], "", &[("CCA_TOOL", "agy")]);
 }
 
@@ -734,7 +904,7 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     ]);
     assert_eq!(eval_sh_var(&pf_xdev, "RK_STATE"), "ask", "{pf_xdev}");
     assert_eq!(eval_sh_var(&pf_xdev, "RK_CODE"), "risk_cross_device", "{pf_xdev}");
-    assert!(eval_sh_var(&pf_xdev, "RK_TEXT").contains("异地出口 US · US-A"), "{pf_xdev}");
+    assert!(eval_sh_var(&pf_xdev, "RK_TEXT").contains("出口在 US · US-A，和这台设备不是一个国家"), "{pf_xdev}");
     ag.stop();
 
     // 2. `/v1/ledger` 14 天轨迹与 30 天封号墓碑跨设备端到端加密同步
@@ -836,6 +1006,7 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     let ask1 = obj! { "v" => 1, "t" => tid.as_str(), "h" => tdigest.as_str(), "c" => 120, "r" => 30, "a" => alice_tag.as_str() };
     let got1 = peer.launch(&lsid, &ask1);
     assert_eq!((got1["ok"].as_bool(), got1["code"].str()), (Some(false), "risk_confirm"), "{got1}");
+    assert_eq!(got1["risk"]["how"].str(), "建议给每个账号分配不同的节点", "手机上没有终端，不写命令：{got1}");
     let choices = got1["risk"]["choices"].list();
     assert!(!choices.is_empty(), "{got1}");
     let grant = choices[0]["grant"].str().to_string();
@@ -863,8 +1034,17 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     let m_set = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "cooldown", "x" => 15 });
     assert_eq!(m_set["ok"].as_bool(), Some(true), "{m_set}");
     assert_eq!(a.config()["risk"]["cooldown"].i64(), 15);
+    // 哪种工具的账号查：一种工具一个开关，不认得的不动
+    let m_codex = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "codex", "on" => true });
+    assert_eq!(m_codex["ok"].as_bool(), Some(true), "{m_codex}");
+    let m_claude = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "claude", "on" => false });
+    assert_eq!(m_claude["ok"].as_bool(), Some(true), "{m_claude}");
+    let m_vim = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "vim", "on" => true });
+    assert_eq!((m_vim["ok"].as_bool(), m_vim["code"].str()), (Some(false), "bad"), "{m_vim}");
+    assert_eq!(a.config()["risk"], obj! { "cooldown" => 15, "codex" => true, "claude" => false });
     let m_def = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "default" });
     assert_eq!(m_def["ok"].as_bool(), Some(true), "{m_def}");
+    assert_eq!(a.config().get("risk"), None);
     let m_unmute = manage(obj! { "v" => 1, "op" => "risk_unmute", "n" => "all" });
     assert_eq!(m_unmute["ok"].as_bool(), Some(true), "{m_unmute}");
 
@@ -875,6 +1055,8 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     relay::join_gap();
     let got_blocked = peer.launch(&lsid, &ask2);
     assert_eq!((got_blocked["ok"].as_bool(), got_blocked["code"].str()), (Some(false), "risk_blocked"), "{got_blocked}");
+    let why = got_blocked["text"].str();
+    assert!(why.ends_with("标错了的话，撤销它的封号标记") && !why.contains("cca"), "手机上没有终端，不写命令：{got_blocked}");
 
     let tombs = parsed(&a.ok(&["risk", "--json"]))["tools"].list()[0]["tombstones"].list().to_vec();
     assert_eq!(tombs.len(), 1);
@@ -920,6 +1102,8 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
     );
     let online_arg = online_file.to_str().unwrap();
 
+    dev.ok(&["risk", "set", "codex", "on"]); // 默认只检测 Claude：打开了才有软询问可跳过
+
     let run_codex = |argv: &[&str], env: &[(&str, &str)]| -> String {
         let mut cmd = dev.cmd(argv);
         cmd.cwd(&repo).env("CCA_TOOL", "codex").envs(env.iter().copied());
@@ -937,7 +1121,7 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
     );
     assert_eq!(eval_sh_var(&pf_plain, "RK_STATE"), "ask", "{pf_plain}");
     assert_eq!(eval_sh_var(&pf_plain, "RK_CODE"), "risk_exit_collision", "{pf_plain}");
-    assert!(pf_plain.contains("闲置中的窗口"), "普通会话应保留 idle 横幅：{pf_plain}");
+    assert!(pf_plain.contains("上还开着会话"), "普通会话应保留 idle 横幅：{pf_plain}");
 
     // 2. 切出 bash 的事件 / consent_choose / risk_preflight，在非交互管道里直接对测真实 bash + cca-core 行为
     let bash_script = d.join("run_risk_pf.sh");
@@ -984,10 +1168,10 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
         (r.code, r.err, fsx::read_text(&ev))
     };
 
-    // 非交互且无后台辅助标记：复现之前 `consent_choose` 返回 2 -> `没有启动：…，要先问过你`
+    // 非交互且无后台辅助标记：复现之前 `consent_choose` 返回 2 -> `没有启动，要你先确认：…`
     let (rc0, err0, ev0) = run_bash_pf(acc2, &[]);
     assert_eq!(rc0, 1, "err={err0} ev={ev0}");
-    assert!(err0.contains("要先问过你"), "{err0}");
+    assert!(err0.contains("要你先确认"), "{err0}");
     assert!(ev0.contains("\"ev\":\"consent\"") && ev0.contains("\"code\":\"risk_exit_collision\""), "{ev0}");
 
     // 三种后台无头辅助进程：辅助程序直接回 ok 且清空 idle 横幅，bash 退出 0、`.err` 与 `.ev` 全空

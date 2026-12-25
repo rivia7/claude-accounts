@@ -167,7 +167,7 @@ internal fun deskLabel(a: AccountStatus, m: AccountMood, now: Double): String {
     m.useFirst?.let { parts += Texts.useFirst(it, now) }
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     a.usage?.resetCredits?.let { rc -> if ((rc.availableCount ?: 0L) > 0) parts += Texts.resetCredits(rc, now) }
-    m.riskGlance?.let { parts += "风控警示：$it" }
+    m.riskGlance?.let { parts += Texts.riskTitle + "：" + it }
     // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
     Texts.fingerprintGlance(m.checked)?.let { parts += it }
     return parts.joinToString("，")
