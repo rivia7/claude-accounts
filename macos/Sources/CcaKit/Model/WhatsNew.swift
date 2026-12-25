@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.23", title: "「浏览器」和「Claude 墓碑」换了地方，侧栏少了两行", points: [
+            .init(symbol: "globe",
+                  text: "「浏览器」并进了「共享与同步」：在标题下面切换「Team」和「浏览器」，上次看的哪一个会记住。账号页「更多」里的「所有账号的浏览器」会直接打开它。"),
+            .init(symbol: "shield.lefthalf.filled",
+                  text: "「Claude 墓碑」并进了「账号风控」：在标题下面切换「风险检测」和「Claude 墓碑」。只是换了地方，内容和操作都和以前一样。"),
+            .init(symbol: "iphone",
+                  text: "手机上也一样：「Claude 墓碑」在「账号风控」里，「所有账号的浏览器」在「共享与同步」里。手机的 App 要更新，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.22", title: "新加「Claude 墓碑」：看 Claude 账号一般能用多久，哪些被封了", points: [
             .init(symbol: "waveform.path.ecg",
                   text: "侧栏新加「Claude 墓碑」：用满 48 小时、7 天、14 天、30 天还没被封的 Claude 账号各占多少，哪些被封了，被封前用了多久、花了多少。只算 Claude 的官方账号。"),

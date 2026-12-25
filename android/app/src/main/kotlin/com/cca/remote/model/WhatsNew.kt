@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.23",
+            title = "「Claude 墓碑」和「所有账号的浏览器」换了地方",
+            points = listOf(
+                CardPoint(Glyph.LockShield, "「Claude 墓碑」并进了「账号风控」：在总览页点电脑名字右边的「⋯」，打开「账号风控」，在上面切换「风险检测」和「Claude 墓碑」，上次看的哪一个会记住。"),
+                CardPoint(Glyph.Globe, "「所有账号的浏览器」从总览页的「⋯」移到了「共享与同步」页，在那台电脑下面。账号页「浏览器」一节的「更多」里照样能打开。"),
+                CardPoint(Glyph.Computer, "只是换了地方，内容和操作都和以前一样。电脑上的 cca、Team 的服务器都不用为它更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.22",
             title = "在手机上看 Claude 账号一般能用多久，哪些被封了",
             points = listOf(

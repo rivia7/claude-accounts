@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 68, date: "12 月 26 日", title: "「Claude 墓碑」和「所有账号的浏览器」换了地方", points: [
+            .init(symbol: "shield.lefthalf.filled", text: "「Claude 墓碑」并进了「账号风控」：在总览页点电脑名字右边的「⋯」，打开「账号风控」，在上面切换「风险检测」和「Claude 墓碑」，上次看的哪一个会记住。"),
+            .init(symbol: "globe", text: "「所有账号的浏览器」从总览页的「⋯」移到了「共享与同步」页，在那台电脑下面。账号页「浏览器」一节的「更多」里照样能打开。"),
+            .init(symbol: "desktopcomputer", text: "只是换了地方，内容和操作都和以前一样。电脑上的 cca、Team 的服务器都不用为它更新。"),
+        ], art: "office"),
         ReleaseNote(n: 67, date: "12 月 25 日", title: "在手机上看 Claude 账号一般能用多久，哪些被封了", points: [
             .init(symbol: "waveform.path.ecg", text: "电脑名字右边的「⋯」里新加「Claude 墓碑」：用满 48 小时、7 天、14 天、30 天还没被封的 Claude 账号各占多少，哪些被封了，被封前用了多久、花了多少。"),
             .init(symbol: "checkmark.seal", text: "封没封以你标记的为准：账号被封了，在它的页面上点「标记为已封号…」，这里就会算上，标错了能撤销。以前标记过的也都在。"),
