@@ -76,7 +76,7 @@ bash macos/build.sh --debug --out "$PWD/macos/build/debug/cca.app"
 CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SNAPSHOT=/tmp/shots macos/build/debug/cca.app/Contents/MacOS/cca
 ```
 
-只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、routing-relay（同一页下面的「代理中转」：窗口高一些，测过延迟、正在填优选 IP；窗口高不过屏幕，另截一张滚到底的 routing-relay-more；带着下面 agy 的两个变量截的是两个 Team 共用着节点的）、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、cost-sessions（「会话与评审」页的「用量」：按工具分组，展开第二个会话）、cost-sessions-usd（同一页按金额排；截完改回按时间）、review-map / review-map-guide（同一页的「评审导图」，顶上的「并行评审怎么用」收着、展开着；截完改回「用量」、没点过）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、account-browser / account-browser-chrome / account-browser-differs（账号页的「浏览器」一节：启用了独立浏览器、没启用（用着 Google Chrome）、和 Team 的配置不一样；各另截一张滚到底的 …-more）、browsers（「浏览器」一页：所有账号的）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-tabs-many / remote-tabs-many-first / remote-terminal-full / remote-terminal-full-ended / remote-review / remote-review-full / remote-off（远程会话页：列表（评审有意见等着定的 Codex 会话底下那一排也在里面）、接入一个、再接入一个只看的、两个接着时回到列表、开着十几个一排放不下、换到第一个、全屏显示一个（窗口不进系统的全屏）、全屏时断开了、接入评审有意见等着定的那个（终端上面的「交给 ChatGPT」「不交」）、再全屏（浮着的那一排））、sharing（共享与同步页）、teams（同一页，管理员的 Team 展开着；下半页的登录密码、登录用的 iPhone 看滚到底的 teams-more）、account-ios（账号页的「iOS 登录」，看滚到底的 account-ios-more）、pinned（有置顶账号的总览和侧栏），
+只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、routing-relay（同一页下面的「代理中转」：窗口高一些，测过延迟、正在填优选 IP；窗口高不过屏幕，另截一张滚到底的 routing-relay-more；带着下面 agy 的两个变量截的是两个 Team 共用着节点的）、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、cost-sessions（「会话与评审」页的「用量」：按工具分组，展开第二个会话）、cost-sessions-usd（同一页按金额排；截完改回按时间）、review-map / review-map-guide（同一页的「评审导图」，顶上的「并行评审怎么用」收着、展开着；截完改回「用量」、没点过）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、account-browser / account-browser-chrome / account-browser-differs（账号页的「浏览器」一节：启用了独立浏览器、没启用（用着 Google Chrome）、和 Team 的配置不一样；各另截一张滚到底的 …-more）、browsers（共享与同步页的「浏览器」：所有账号的）、risk / cemetery（账号风控页的「风险检测」「Claude 墓碑」）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-tabs-many / remote-tabs-many-first / remote-terminal-full / remote-terminal-full-ended / remote-review / remote-review-full / remote-off（远程会话页：列表（评审有意见等着定的 Codex 会话底下那一排也在里面）、接入一个、再接入一个只看的、两个接着时回到列表、开着十几个一排放不下、换到第一个、全屏显示一个（窗口不进系统的全屏）、全屏时断开了、接入评审有意见等着定的那个（终端上面的「交给 ChatGPT」「不交」）、再全屏（浮着的那一排））、sharing（共享与同步页的「Team」）、teams（同一页，管理员的 Team 展开着；下半页的登录密码、登录用的 iPhone 看滚到底的 teams-more）、account-ios（账号页的「iOS 登录」，看滚到底的 account-ios-more）、pinned（有置顶账号的总览和侧栏），
 再加上提问会话每一页的 flow-*（`flow` 是全部，也能只写一个，像安装引导、输激活码的 `flow-browser-setup,flow-team-activate`）、菜单栏面板 menubar、设置窗口 settings（外观、终端、折合金额那一节的开关和「Codex 自动审查的等效模型」、模型检测的阈值、会话限制、并行评审……；比窗口高、要滚着看的那一截另截一张滚到底的 settings-more；中间的「并行评审」「会话限制」「账号风控」三节各另截一张 settings-review、settings-limits、settings-risk，也能单独截；第一张和评审导图顶上「评审设置…」弹出来的一样）、显示细节时的 details（账号页、分流页、折合金额）、直接改别名的 rename、在配对过的另一台机器上新建会话的弹层 remote-launch、改远程启动的模板的弹层 remote-template、卡片教程每一步的 tutorial、每个版本“更新了什么”的 whatsnew、
 检查更新找到新版本时顶上的提示条 update、系统「增强对比度」外观下的 contrast（claude、routing、office、remote-tabs-many，`名字-contrast-light|dark`）、浮着的提示 toast（账号页上的两种 toast、toast-warning，远程终端接着时浮在终端上的 toast-terminal）、插画画廊 gallery：每种状态 × 几种档位，不依赖演示数据，调插画用；office 是总览页），每个截浅色、深色两张 PNG 后退出。截图时窗口不在前台，插画是静止的那一帧。`CCA_GUI_SNAPSHOT_SCENES=claude,routing` 只截这几个，
 `CCA_GUI_SNAPSHOT_SIZE=1080x1240` 换窗口大小（看整页、看最小的 860 宽、`1900x1080` 看全屏时的两栏）。只截自己的窗口（`SCShareableContent.currentProcess`），
@@ -147,7 +147,10 @@ README 的图（`docs/images/`）：侧栏停在 260 点宽（一排放得下三
 - 账号页的设备（`DevicesSection.swift`，只有 cca 说 `can.devices` 的账号有，PROTOCOL 3.4）：在两栏下面占一整行，这台 Mac 排第一；状态点只表达状态
   （在用实心绿点、闲置绿圈、离线灰圈、没在用浅灰点），文字照实说（在用、开着，闲置 N 分钟、离线、没在用 · 上次使用）；离线的原因（可能休眠、断网）
   放在悬停说明里，怎么判断在用、闲置放在「显示细节」里。账号页看得见时一分钟查一次，看不见、换到别的页就停。
-- 侧栏（`Sidebar.swift`）：最上面是几种工具共用的几页——总览、用量统计、折合金额和它下面的「会话与评审」（cca 有它时；里面两半：每个会话的用量、并行评审的导图。只是记录，接不进会话，和远程会话分开叫）、节点分流、远程会话（cca 有它时）、共享与同步（cca 有它时）、客户端更新，切工具时不变；
+- 侧栏（`Sidebar.swift`）：最上面是几种工具共用的几页——总览、用量统计、折合金额和它下面的「会话与评审」（cca 有它时；里面两半：每个会话的用量、并行评审的导图。只是记录，接不进会话，和远程会话分开叫）、节点分流、远程会话（cca 有它时）、
+  共享与同步（两半：Team、浏览器）、账号风控（两半：风险检测、Claude 墓碑；这两页 cca 有其中一半就有）、客户端更新，切工具时不变。
+  分两半的三页（会话与评审、共享与同步、账号风控）是同一个页头 `SwitchedPageHeader`：标题右边是这一半的操作，切换在说明下面单独一行，换过去还在原处；
+  看哪一半记在设置里（`AppModel` 的 `sessionsView`、`sharingView`、`riskView`），只有一半时没有切换。维护者 2026-12-25 要的：侧栏的页多了，浏览器、Claude 墓碑不再各占一行；
   下面是工具切换（Claude / ChatGPT / Gemini，启用了两种以上才有，`ToolPickerRow`，选不中的一行）和这个工具的账号。切换只管它下面列哪个工具的账号，
   所以放在账号列表正上方，不放在侧栏顶上（放在顶上像是连上面那几页也跟着换）。几段一样宽、在列表行里不往窄里压，所以挑放得下的样子：
   标准大小，放不下换小一号，还放不下（三种工具、侧栏拖到最窄）换成下拉菜单（`ViewThatFits`）；两种工具时总是标准大小。一页只放一种图：额度用量（有底槽、填满就是用完）和折合金额
@@ -293,7 +296,7 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   打开时 cca 先发同意事件），有允许的设备时那一节说一句启动器在不在跑。模板不定时查：这一页打开时、「刷新」、改过以后，列表里说的个数对不上时再查。
   反过来，配对过的另一台机器允许这台 Mac 远程启动时（cca 有 `hello.remote_launch_machines`，PROTOCOL 9.5），「可以接入的会话」里那台机器自成一组
   （没有会话也有），标题旁边「新建会话…」：弹层（`RemoteLaunchSheet`）里挑那台机器上的模板、用那台机器上的哪个账号（那台机器的 cca 3.7.10 起才挑）、写一句开场白，起好了马上在这一页接入；没成的原因写在弹层里。
-- **共享与同步**（`SharingPage`，PROTOCOL 4.14；hello 有 App 认识的 `team` 时侧栏才有这一页，`AppModel.teamAvailable`）：只有 Team（`TeamsCard`）：
+- **共享与同步**（`SharingPage`）的「Team」（`TeamsCard`，PROTOCOL 4.14；hello 有 App 认识的 `team` 时才有，`AppModel.teamAvailable`）：
   这台设备在的 Team 一个一张卡片（`TeamBlock`，和客户端更新页一个客户端一张一样：标题是身份牌和名字，右边是管它的操作；下面是状态、给了这台设备几个账号、浏览器服务），最后一张「加入或新建 Team」
   （「粘贴邀请链接…」「新建 Team…」）；管所有 Team 的「同步配置」「恢复默认别名…」在页标题右边（窗口窄时排到下面一行）。管理员的 Team 还没接上服务器时「部署到我的服务器…」，
   接上了展开「设备和账号」（设备、「复制邀请链接」——经剪贴板的机密标记、60 秒后清掉——、每台设备能用哪些账号、各个账号走哪个节点、移除设备），
@@ -302,8 +305,10 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   删掉先问同意，再经 SSH 卸掉它的同步服务器，登录不了时问密码，卸不掉时问要不要照样删），成员退出、移除设备由 cca 先问同意；没有服务器的在终端里 `cca team hosted`。Team 有要处理的时侧栏这一行挂「Team 要处理」。
   3.6.0 以前这里还有维护者共享的账号的开关（`cca policy on|off`，看 `config.policy`）：3.6.0 去掉了，`config.policy` 总是关着的那一份，App 不读
   （PROTOCOL 4.12）。做法在 docs/dev/team.md。
-- **浏览器**（`BrowsersPage`，PROTOCOL 4.4b；hello 有 `browser_sync`、有账号能用专属浏览器（`can.browser`）时侧栏才有这一页）：这台 Mac 上每个账号的浏览器是什么样的电脑、上次备份、自动同步，按工具分组、一个账号一行。行上改机型和系统、开关自动同步，
+- **共享与同步**的「浏览器」（`BrowsersPage.swift` 的 `BrowsersContent`，PROTOCOL 4.4b；hello 有 `browser_sync`、有账号能用专属浏览器（`can.browser`）时才有，`AppModel.browsersAvailable`；账号页「更多」里的「所有账号的浏览器」也到这里）：这台 Mac 上每个账号的浏览器是什么样的电脑、上次备份、自动同步，按工具分组、一个账号一行。行上改机型和系统、开关自动同步，
   别的在「更多」里（和账号页「浏览器」一节的是同一个 `BrowserMenu`：「在这台 Mac 上备份」只存在本机，和云端来回的是「立即同步」，在云端单独留一份的「存到云端」只有建 Team 的设备有）；页头「全部备份」（这台管的账号：`browser.owner` 不是 false 的）、「全部同步」（4.1.2 起，`hello.browser_sync_now`；以前的 cca 是一个「全部备份并同步」），「自动同步到云端」那张卡片一起开、一起关。怎么同步、谁的为准、备份和同步怎么分开见 docs/dev/browser.md「自动同步」。
+- **账号风控**（`RiskPage`，docs/dev/risk.md）：「风险检测」（hello 有 `risk`、state 有 `risk` 时，`AppModel.riskAvailable`；账号页「账号风控」一节的「查看全部账号」到这里）和
+  「Claude 墓碑」（`CemeteryPage.swift` 的 `CemeteryContent`；hello 有 `cemetery`、state 有 `cemetery` 时，`AppModel.cemeteryAvailable`）。
 - **按 Team 筛选**（`TeamFilterMenu`，PROTOCOL 4.14）：加入了 Team 时侧栏、总览、菜单栏面板各有一个筛选（全部 / 某个 Team / 不在 Team 里的），
   改的是同一个选择（`AppModel.teamFilter`）；只管显示，账号表、启动器、排序都不跟着变。
 - **API key**（PROTOCOL 4.10）：官方账号在“用量”一节、第三方 API 账号在自己的「API key」一节；「…」和右键菜单里有记录 / 更换、复制、删除记下的 API key。

@@ -144,6 +144,17 @@ enum class SessionsMode(val raw: String) {
     }
 }
 
+/** 「账号风控」页看哪一样（iPhone 的 RiskMode、Mac App 的 RiskView；AppState.riskMode 记着，默认风险检测）：风险检测，还是 Claude 墓碑 */
+enum class RiskMode(val raw: String) {
+    Check("check"),
+    Cemetery("cemetery"),
+    ;
+
+    companion object {
+        fun of(raw: String?): RiskMode = entries.firstOrNull { it.raw == raw } ?: Check
+    }
+}
+
 /**
  * 会话用量怎么排（Mac App 的 CostSessionOrder；AppState.costSessionOrder 记着，默认按时间）：按时间是各台电脑的 cost.sessions
  * （最后使用的在前），按金额是 cost.sessions_by_usd（近 14 天的会话里金额最多的在前，不只是最后使用的那些）

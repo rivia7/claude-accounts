@@ -773,13 +773,22 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		page "$d" widgets-more
 		shot "$d-widgets-more"
 		# 远程启动、远程管理（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 让这台手机远程启动、远程管理）：新建会话、账号页上管理的
-		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控、Claude 墓碑、关掉远程会话
+		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控的两样（风险检测、Claude 墓碑）、关掉远程会话
 		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；多账号协作的看板（展开另存了全文的那一条）、判别器的偏好表（在改「只读代码」）；
 		# 会话的长按菜单、左滑露出的「结束」、点了问的那一句
 		for s in launch manage-ask alias-teams alias-ask reorder browser-pick browsers risk cemetery toast swarm-board swarm-route; do
 			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done
+		# 账号风控那一页，标题下面点「Claude 墓碑」：切换过去（切换那一排还在原处）
+		page "$d" risk --es tips off
+		tap_on text "Claude 墓碑" || die "${d}：账号风控页上找不到切换到「Claude 墓碑」的那一段"
+		ui_find text "存活率" >/dev/null || die "${d}：账号风控页点了「Claude 墓碑」没有切换过去"
+		shot "$d-risk-switched"
+		# 共享与同步那一页点那台电脑下面的「所有账号的浏览器」：推进去（头一屏就看得到那一行）
+		page "$d" sharing --es tips off
+		tap_on text "所有账号的浏览器" || die "${d}：共享与同步页上找不到「所有账号的浏览器」那一行"
+		ui_find text "全部备份" >/dev/null || die "${d}：点了「所有账号的浏览器」没有推进那一页"
 		# Claude 墓碑滚到最后：已移出或删除的那一个能补标记，点「标记为已封号…」问的那一句
 		page "$d" cemetery --es tips off
 		for _ in 1 2 3 4; do
@@ -787,7 +796,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 			sleep 1
 		done
 		shot "$d-cemetery-end"
-		tap_on text "标记为已封号" || die "${d}：Claude 墓碑页最后找不到「标记为已封号…」"
+		tap_on text "标记为已封号" || die "${d}：Claude 墓碑最后找不到「标记为已封号…」"
 		sleep 1
 		shot "$d-cemetery-mark"
 		# 点了第一个模板（起的时候挑账号的那个）：多出「用哪个账号」、开场白

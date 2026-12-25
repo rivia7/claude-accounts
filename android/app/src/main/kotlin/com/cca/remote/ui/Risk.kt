@@ -1,6 +1,9 @@
-// 一台电脑上的账号风控（iPhone 的 RiskView.swift，Mac App 侧栏的「账号风控」和账号页的同名一节）：每种工具一组，列官方账号的风险评分、
-// 关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关每种工具的检测（默认只有 Claude 开着）和启动前的
-// 检查，改时间间隔，标记和撤销封号，恢复提醒；远程启动前发现风险时弹 LaunchRiskDialog，照样启动还是不启动由用户选。
+// 一台电脑上的账号风控（iPhone 的 RiskView.swift，Mac App 侧栏的「账号风控」；从总览那台电脑的「⋯」或账号页的「账号风控」一节推进来），两样，
+// 标题下面切换（AppState.riskMode，记着；电脑只放上来一样时没有切换）：
+// - 「风险检测」：每种工具一组，列官方账号的风险评分、关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关
+//   每种工具的检测（默认只有 Claude 开着）和启动前的检查，改时间间隔，标记和撤销封号，恢复提醒
+// - 「Claude 墓碑」（Cemetery.kt 的 cemeteryItems）：Claude 账号一般能用多久、哪些被封了
+// 账号页的「账号风控」一节（AccountRiskSection）也在这里；远程启动前发现风险时弹 LaunchRiskDialog，照样启动还是不启动由用户选。
 package com.cca.remote.ui
 
 import androidx.compose.foundation.background
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -47,8 +51,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostRisk
 import com.cca.remote.kit.HostRiskSettings
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.model.AccountRef
@@ -58,14 +64,16 @@ import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.LaunchRiskAsk
 import com.cca.remote.model.PageRoute
+import com.cca.remote.model.RiskMode
 
-/** tab：推在哪一页里（总览、用量统计、折合金额）：点一个账号接着往里推 */
+/** tab：推在哪一页里（总览、用量统计、折合金额、共享与同步）：点一个账号接着往里推 */
 @Composable
 fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: () -> Unit) {
     val now by rememberNow(state.fetchedAt)
     val peer = state.peers.firstOrNull { it.pid == pid }
     val host = peer?.let { state.status(it) }
     var banConfirm by remember { mutableStateOf<AccountStatus?>(null) }
+    var order by remember { mutableStateOf(HostCemetery.SortOrder.Recent) }
 
     PushedPage(model, state, Texts.riskTitle, back) {
         if (peer == null || host == null || host.off || !state.canOpenRisk(peer)) {
@@ -75,27 +83,15 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
             }
             return@PushedPage
         }
-        val canManage = state.manageable(peer)
-        val known = AccountShelf.knownTools
-        val tools = known + (host.accounts.map { it.tool }.toSet() - known.toSet()).sorted()
-
+        val cemetery = if (state.riskModeShown(peer) == RiskMode.Cemetery) host.cemetery else null
         pageItem("subtitle", top = 8.dp) {
-            Text(Texts.riskPageSubtitle(host, peer.name), style = Type.callout, color = palette.secondary)
+            Text(if (cemetery != null) Texts.cemeteryIntro else Texts.riskPageSubtitle(host, peer.name), style = Type.callout, color = palette.secondary)
         }
-        host.riskSettings?.let { settings ->
-            pageItem("policy", top = 18.dp) {
-                RiskPolicyCard(model, state, peer, settings, canManage)
-            }
+        if (state.hasRiskCheck(peer) && state.hasCemetery(peer)) {
+            pageItem("mode", top = 22.dp) { RiskModePicker(state.riskMode) { model.setRiskMode(it) } }
         }
-        for (t in tools) {
-            val official = host.accounts.filter { it.tool == t && !it.isAPI }
-            val report = host.risk?.tools?.get(t)
-            if (official.isNotEmpty() || report?.tombstones?.isNotEmpty() == true || report?.mutedRepos?.isNotEmpty() == true) {
-                pageItem("tool " + t, top = 22.dp) {
-                    RiskToolGroup(model, state, peer, t, official, report, host.riskSettings, canManage, tab, now) { banConfirm = it }
-                }
-            }
-        }
+        if (cemetery != null) cemeteryItems(model, state, peer, host, cemetery, order, now, tab) { order = it }
+        else riskItems(model, state, peer, host, now, tab) { banConfirm = it }
         pageItem("uploaded", top = 22.dp) { InfoLabel(UploadedLine.text(listOf(peer to host), now), Glyph.Clock) }
     }
 
@@ -109,6 +105,30 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
                 },
                 onCancel = { banConfirm = null },
             )
+        }
+    }
+}
+
+/** 「风险检测」「Claude 墓碑」（Mac App「账号风控」页的切换；AppState.riskMode） */
+@Composable
+private fun RiskModePicker(mode: RiskMode, onChange: (RiskMode) -> Unit) =
+    SegmentedChoice(listOf(RiskMode.Check to Texts.riskViewCheck, RiskMode.Cemetery to Texts.cemeteryTitle), mode, "看哪一样", onChange)
+
+/** 「风险检测」：启动前检查的设置，再每种工具一组 */
+private fun LazyListScope.riskItems(model: AppModel, state: AppState, peer: Peer, host: HostStatus, now: Double, tab: AppTab, onConfirmBan: (AccountStatus) -> Unit) {
+    val canManage = state.manageable(peer)
+    val known = AccountShelf.knownTools
+    val tools = known + (host.accounts.map { it.tool }.toSet() - known.toSet()).sorted()
+    host.riskSettings?.let { settings ->
+        pageItem("policy", top = 22.dp) { RiskPolicyCard(model, state, peer, settings, canManage) }
+    }
+    for (t in tools) {
+        val official = host.accounts.filter { it.tool == t && !it.isAPI }
+        val report = host.risk?.tools?.get(t)
+        if (official.isNotEmpty() || report?.tombstones?.isNotEmpty() == true || report?.mutedRepos?.isNotEmpty() == true) {
+            pageItem("tool " + t, top = 22.dp) {
+                RiskToolGroup(model, state, peer, t, official, report, host.riskSettings, canManage, tab, now, onConfirmBan)
+            }
         }
     }
 }
@@ -210,9 +230,6 @@ private fun RiskToolGroup(
                 Text(Texts.toolName(tool) + " 账号", style = Type.title3, color = p.primary, modifier = Modifier.semantics { heading() })
                 val c = report?.customItems ?: 0
                 if (c > 0) Text("共用 $c 个自定义 MCP / 插件 / 技能", style = Type.caption, color = p.secondary)
-            }
-            if (tool == "claude" && state.canOpenCemetery(peer)) {
-                SmallButton(Texts.cemeteryTitle, onClick = { model.openCemetery(peer) }, glyph = Glyph.Archive)
             }
             if (canManage && settings?.watch?.containsKey(tool) == true) RiskWatchSwitch(model, state, peer, tool, watched, blocked)
         }
@@ -410,7 +427,7 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
             SectionTitle(Texts.riskTitle)
             Tag(Texts.riskBadgeText(rk), color = p.risk(rk))
             Spacer(Modifier.weight(1f))
-            if (state.canOpenRisk(peer) || canManage) {
+            if (state.hasRiskCheck(peer) || canManage) {
                 Box {
                     ManageAction("更多", "更多", Glyph.Ellipsis, busy = false, blocked = null, hint = "查看全部账号或标记为已封号") {
                         menuOpen = true
@@ -424,16 +441,10 @@ fun AccountRiskSection(model: AppModel, state: AppState, peer: Peer, account: Ac
                                 modifier = Modifier.widthIn(max = 280.dp),
                             )
                         }
-                        if (state.canOpenRisk(peer)) {
+                        if (state.hasRiskCheck(peer)) {
                             MenuRow("查看全部账号", Glyph.LockShield) {
                                 menuOpen = false
-                                model.openRisk(peer)
-                            }
-                        }
-                        if (account.tool == "claude" && state.canOpenCemetery(peer)) {
-                            MenuRow(Texts.cemeteryTitle, Glyph.Archive) {
-                                menuOpen = false
-                                model.openCemetery(peer)
+                                model.openRisk(peer, RiskMode.Check)
                             }
                         }
                         if (canManage) {

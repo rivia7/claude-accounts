@@ -204,11 +204,11 @@ for mode in light dark; do
 	shot account-fp-view -screen account-fp -account 4 -tips off
 	# 给账号的浏览器选机型和系统的那一页（「浏览器」一节的「更多」里）
 	shot browser-pick -screen browser-pick -tips off
-	# 所有账号的浏览器那一页（总览那台电脑的「⋯」、账号页的「更多」里）
+	# 所有账号的浏览器那一页（「共享与同步」页上那台电脑、账号页的「更多」里）
 	shot browsers -screen browsers -tips off
 	# 「账号风控」那一页（总览那台电脑的「⋯」里）：每种工具一个「检测」开关，默认只有 Claude 开着
 	shot risk -screen risk -tips off
-	# 「Claude 墓碑」那一页（同一个「⋯」、「账号风控」页里）：两个在用、两个已封号、一个移出了账号列表的
+	# 那一页切换到「Claude 墓碑」：两个在用、两个已封号、一个移出了账号列表的
 	shot cemetery -screen cemetery -tips off
 	shot manage-ask -screen manage-ask -tips off
 	shot alias-teams -screen alias-teams -tips off

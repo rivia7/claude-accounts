@@ -120,7 +120,7 @@
   开着的不在本机备份（开着时磁盘上的不完整），云端照样存；一个不行的接着做别的，最后一起说清楚是哪几个（`browser_backup_part`）。关了自动同步的只在本机备份：它在这台 Mac 上是单独的一份，要存自己点「存到云端」。用过的全是别人建的 Team 给的账号时说一句它们由建 Team 的设备备份。
 - `cca browser sync now --all [工具:账号…]`：「全部同步」，上面「备份和同步分开」。还没在这台 Mac 上用过的单独数（4.1.12 起；以前算在同步好了的里面，看着像是存上去了）。
 - `cca browser list`：每个账号一行是什么样的电脑、一行自动同步和上次备份。
-- Mac App 侧栏的「浏览器」一页（`BrowsersPage`，要 `hello.browser_sync`）；手机上一台电脑一页「所有账号的浏览器」（iPhone `BrowsersView`、Android `Browsers.kt`，从那台电脑的「⋯」、账号页的「更多」进，要电脑放上来 `browser_all`）。都一样：上面是「全部备份」（这台管的账号，一个都没有时不放）、「全部同步」（存得了云端的账号，都关着自动同步时灰着；4.1.2 起，`hello.browser_sync_now`、手机的 `browser_now`：以前的 cca 是一个「全部备份并同步」，一个都存不了云端时是「全部备份」）和自动同步的总开关，
+- Mac App「共享与同步」页的「浏览器」（`BrowsersContent`，要 `hello.browser_sync`；4.1.22 及以前是侧栏里单独的一页，维护者 2026-12-25 要的并进来）；手机上一台电脑一页「所有账号的浏览器」（iPhone `BrowsersView`、Android `Browsers.kt`，从「共享与同步」页那台电脑下面的那一行 `MachineBrowsers`、账号页的「更多」进，要电脑放上来 `browser_all`）。都一样：上面是「全部备份」（这台管的账号，一个都没有时不放）、「全部同步」（存得了云端的账号，都关着自动同步时灰着；4.1.2 起，`hello.browser_sync_now`、手机的 `browser_now`：以前的 cca 是一个「全部备份并同步」，一个都存不了云端时是「全部备份」）和自动同步的总开关，
   下面按工具列出每个账号：是什么样的电脑（网站现在看到的；Team 换了新的一版、还没换上的，小字先说一句下次打开时换上，和账号页的那一句一样）、上次备份，行上直接改机型和系统、开关自动同步，别的在它的「更多」里（和账号页的是同一份菜单）。用 Google Chrome 的也列着，照实写没有固定的电脑。
 
 ## 套餐（`cli/src/cmd/team/plans.rs`）
@@ -189,7 +189,7 @@
   `browser_config_none`。不带 `team`、`own` 是看。导入、从云端恢复以后指纹换成了来源的，重新对一遍（`after_import`）。
 - 管理员改：`cca team browser-config Team [list | set 账号 | new 账号 [机型 [系统]]]`：`set` 换成这台 Mac 正在用的，`new` 重新生成一份（不写机型时问 `team.browser_model`）；和原来一样的不涨版本。App 在 Team 卡片的「浏览器服务」里。给一个账号挑机型和系统从账号页走（下一节）。
   `new`、`pick`（下一节）以后，这台跟着这个 Team、浏览器又没开着的当场换上（`config.rs` 的 `adopt`）：界面上马上就是新的那一台电脑，打开时不用再说；开着的（`in_use`：开着的窗口用的还是原来那一份）、别的设备照旧下次打开时换上（`pending`）。
-  维护者 2026-12-21 要的：以前这台也要等下次打开，「浏览器」那一页的那一行一直写着原来那一台，看着像没换成。
+  维护者 2026-12-21 要的：以前这台也要等下次打开，所有账号的「浏览器」里那一行一直写着原来那一台，看着像没换成。
 
 ## 真实硬件（过验证，`browser/host.rs`、`identity.rs` 的 `HOST`、`host_fixed`）
 维护者 2026-12-22 要的：默认的方案换成 cca-browser 那边的「过验证」（verify）：网站看到的是这台 Mac 自己的芯片、核数、内存、硬盘、系统，不加噪声，和这台 Mac 上的 Chrome 一样，
@@ -206,7 +206,7 @@
   （`team browser-config new` 不写机型、`team.browser_model` 的默认），拿到的每台 Mac 用自己的；`any` 是随机抽一款（以前的默认）。
 - **给人看的**（维护者 2026-12-24 要的，4.1.16 起）：只写「真实硬件」，不写这台 Mac 的芯片、核数、系统、内存：就是眼前这台，写了没有用，还像是固定成了一款机型。
   4.1.16 单独一行的写「真实硬件（过验证）」，维护者当天又要的去掉后面的括号（4.1.17 起）：好在哪（最少被要求做人机验证）只在选机型时的说明里写成一句话，别再加回名字后面。
-  辅助程序是 `HOST_MODEL`（`Hardware::line`）；Mac 的账号页、「浏览器」页是 `Texts.browserHost`（悬停也不写），手机是 `Texts.browserPickHost`
+  辅助程序是 `HOST_MODEL`（`Hardware::line`）；Mac 的账号页、「共享与同步」页的「浏览器」是 `Texts.browserHost`（悬停也不写），手机是 `Texts.browserPickHost`
   （`browser.real` 是 true 的都写它，不看 `hw`：旧版 cca 放上来的带着芯片和系统、「过验证」）。标题下面那句（三端的 `Texts.browserComputerNote`）说「网站看到的就是这台 Mac」和 Team 定的一致不一致。
   写芯片和系统的只有两处：选机型的地方（`config.rs` 的 `host_line`，手机的 `browser_macs.host`：要拿它和别的机型比），`cca browser config 账号`（`details`，排查用）。
   Team 定的（`browser_configs` 带 `"host": true`、没有 `chip` / `os`，`team activate --status`）写「真实硬件（每台 Mac 用自己的）」。给 App 的照旧是全的：`_gui state` 的 `config.now` 有 `host`、`chip`、`os`……，`pick.model` 是 `host`（`pick.os` 是这台的系统）。
@@ -281,7 +281,7 @@
 ## 四端、三种工具与内核更新
 - 命令行：`cca [codex|agy] browser [账号]`（看，含硬件指纹档位）、`setup [账号]`、`config [team|own] [账号]`、`config set [账号] …`、`config models`、`backup [账号]`、`restore [账号] [编号]`、`export <账号> <文件> [--force]`、`import [账号] <文件>`、
   `push`、`pull`、`cloud`、`sync [on|off] [账号 | --all]`、`list`、`backup --all`；以及内核管理 `cca [codex|agy] browser kernel [status|install|update|rollback|auto]`（`py browser-kernel`）。同时接入 `cca clients`（`id = "cca-chromium"`）：未安装时报 `missing` 不打扰，安装后支持在 Mac App「客户端更新」页统一经 Cloudflare R2 预签名直链检查、暂存与零停机自动热升级。
-- Mac App：账号页「浏览器」一节（上面）、侧栏的「浏览器」一页（「一键备份、所有账号的浏览器」）、Team 卡片的「浏览器服务」；`CcaWatcher` 监听 `kernels/cca-chromium/current.json` 刷新状态；「客户端更新」页支持 `CCA-Chromium` 热升级。
+- Mac App：账号页「浏览器」一节（上面）、「共享与同步」页的「浏览器」（「一键备份、所有账号的浏览器」）、Team 卡片的「浏览器服务」；`CcaWatcher` 监听 `kernels/cca-chromium/current.json` 刷新状态；「客户端更新」页支持 `CCA-Chromium` 热升级。
 - 手机（iPhone、Android）：账号页同样的一节，另有一台电脑一页「所有账号的浏览器」，经远程管理请电脑备份（一个、一起）、恢复、换配置、指定机型和系统、开关自动更新内核和自动同步、现在就同步（`browser_backup`、`browser_backup_all`、`browser_restore`、`browser_config`、`browser_kernel`、`browser_sync`、`browser_sync_now`）；安装、启用、升级和续费，导出、导入，自己存、取云端的某一份在电脑上做。
 - 三种工具一样：Claude、Codex、agy 的账号目录各有自己的 `chrome`、`browser-backups`、`browser.json`；`cca restore` 备份跳过 `*/browser-backups` 和 `kernels`，卸载时一并清除钥匙串的 `cca-browser-safe-storage` 主密钥。
 

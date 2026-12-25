@@ -1,4 +1,4 @@
-// 一台电脑上所有账号的浏览器（iPhone 的 BrowsersView，Mac App 侧栏的「浏览器」那一页；从总览上那台电脑的「⋯」、账号页「浏览器」一节的「更多」推进来）：
+// 一台电脑上所有账号的浏览器（iPhone 的 BrowsersView，Mac App「共享与同步」页的「浏览器」；从「共享与同步」页上那台电脑、账号页「浏览器」一节的「更多」推进来）：
 // 每个账号的浏览器在网站看来是什么样的电脑（机型、芯片、macOS 的版本）、上次备份和自动同步，各自能改；「全部备份」「全部同步」（旧版的电脑是一个「全部备份
 // 并同步」）请电脑一次做完（浏览器开着的它跳过、说一声），「自动同步到云端」一起开、一起关。列的是这台手机看得到、那台电脑能备份的账号（账号的状态里有 browser）。那台电脑能一起做（browser_all，
 // cca 4.1.1 起）才有这一页（AppState.canOpenBrowsers）；要同意的由电脑上的 cca 说清楚、在这里问，和账号页一样
@@ -40,7 +40,7 @@ import com.cca.remote.model.AppTab
 import com.cca.remote.model.BrowserPickTarget
 import com.cca.remote.model.PageRoute
 
-/** tab：推在哪一页里（总览、用量统计、折合金额）：点一个账号接着往里推 */
+/** tab：推在哪一页里（总览、用量统计、折合金额、共享与同步）：点一个账号接着往里推 */
 @Composable
 fun BrowsersPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: () -> Unit) {
     val now by rememberNow(state.fetchedAt)

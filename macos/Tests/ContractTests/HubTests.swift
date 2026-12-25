@@ -131,15 +131,16 @@ func hubFixtureTests() {
           wrong.joined(separator: " "))
 }
 
-/// 「共享与同步」页：只在 cca 有 Team（`hello.team`）时有，侧栏那一行说在哪几个 Team 里。3.6.0 以前的 cca 给的 `config.policy`
-/// （维护者的共享开着、在等维护者……）不管：3.6.0 起它固定是关着的那一份，App 不读
+/// 「共享与同步」页：两样，Team（cca 有 `hello.team` 时）和浏览器（cca 有 `hello.browser_sync`、有账号能用专属浏览器时），有一样就有这一页；侧栏那一行
+/// 说在哪几个 Team 里、有没有浏览器。3.6.0 以前的 cca 给的 `config.policy`（维护者的共享开着、在等维护者……）不管：3.6.0 起它固定是关着的那一份，App 不读
 @MainActor func sharingPageTests() async {
-    section("共享与同步：Team")
+    section("共享与同步：Team、浏览器")
     guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }) else {
         check("夹具", false)
         return
     }
-    let noTeam = hello.replacingOccurrences(of: #" "team": 1,"#, with: "")
+    let browsersOnly = hello.replacingOccurrences(of: #" "team": 1,"#, with: "")
+    let noTeam = browsersOnly.replacingOccurrences(of: #" "browser_sync": 1,"#, with: "")
     let off: [String: Any] = ["configured": false, "repo": NSNull(), "next_check_epoch": NSNull(), "state": "off", "accounts": 0, "parked": 0]
     let on: [String: Any] = ["configured": true, "repo": "example/cca-policy", "next_check_epoch": NSNull(), "state": "on", "accounts": 2, "parked": 0]
     let pending: [String: Any] = ["configured": true, "repo": "example/cca-policy", "next_check_epoch": NSNull(), "state": "pending", "accounts": 0, "parked": 0]
@@ -169,4 +170,39 @@ func hubFixtureTests() {
           Texts.sharingSubtitle(teams: ["书房组"]) == "在「书房组」里" && Texts.sharingSubtitle(teams: ["书房组", "设计组"]) == "在 2 个 Team 里"
           && Texts.sharingSubtitle(teams: [""]) == "在「Team」里")
     check("侧栏那一行：不在 Team 里时说未加入", Texts.sharingSubtitle(teams: []) == "未加入 Team")
+    check("侧栏那一行：页上还有「浏览器」的一起写上；cca 没有 Team 的只说浏览器",
+          Texts.sharingSubtitle(teams: ["书房组"], browsers: true) == "书房组 · 浏览器" && Texts.sharingSubtitle(teams: ["书房组", "设计组"], browsers: true) == "2 个 Team · 浏览器"
+          && Texts.sharingSubtitle(teams: [], browsers: true) == "未加入 Team · 浏览器" && Texts.sharingSubtitle(teams: nil, browsers: true) == "机型、系统和云端同步")
+
+    // 页上切换看哪一样：记在设置里，下次打开还是它
+    let prefs = MemoryPrefs()
+    let m = makeModel(fixtureTransport(), prefs: prefs)
+    await m.start()
+    check("两样都有：能切换，默认看 Team", m.sharingPageAvailable && m.sharingViewSwitchable && m.sharingViewShown == .team && prefs.string(forKey: "sharing.view") == nil)
+    m.selection = .office
+    m.openSharing(.browsers)
+    check("账号页的「所有账号的浏览器」：打开这一页、看着「浏览器」，记下来",
+          m.selection == .sharing && m.sharingViewShown == .browsers && prefs.string(forKey: "sharing.view") == "browsers")
+    m.shutdown()
+    let again = makeModel(fixtureTransport(), prefs: prefs)
+    await again.start()
+    check("下次打开还看着「浏览器」", again.sharingView == .browsers && again.sharingViewShown == .browsers)
+    again.sharingView = .team
+    check("切回 Team，也记下来", again.sharingViewShown == .team && prefs.string(forKey: "sharing.view") == "team")
+    again.shutdown()
+
+    // cca 没有 Team、有「浏览器」的：还有这一页，只看浏览器，设置里的不改
+    let whole = fixture("state.json").map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    let only = ScriptedTransport { r, _ in
+        if r.arguments == ["_gui", "hello"] { return response(0, stdout: browsersOnly) }
+        if r.arguments == ["_gui", "state"] { return response(0, stdout: whole) }
+        return response(0, stdout: SampleDocs.clientUpdates)
+    }
+    let o = makeModel(only, prefs: prefs)
+    await o.connect()
+    o.selection = .sharing
+    await o.loadState()
+    check("只有「浏览器」：这一页还在，不给切换，看的就是它，设置里的不改",
+          !o.teamAvailable && o.selection == .sharing && !o.sharingViewSwitchable && o.sharingViewShown == .browsers && prefs.string(forKey: "sharing.view") == "team")
+    o.shutdown()
 }

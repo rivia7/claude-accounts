@@ -77,15 +77,16 @@ private struct StatsLine: Identifiable {
     }
 }
 
-/// 统计页（用量统计、折合金额）的大标题：读 state 时后面转个圈
+/// 统计页（用量统计、折合金额……）的大标题：读 state 时后面转个圈（busy 是别的事：照它）
 struct StatsPageTitle: View {
     @Environment(AppModel.self) private var model
     let text: String
+    var busy: Bool?
 
     var body: some View {
         HStack(spacing: 10) {
             Text(text).font(.system(size: 24, weight: .semibold)).fixedSize()
-            if model.stateLoading { ProgressView().controlSize(.small) }
+            if busy ?? model.stateLoading { ProgressView().controlSize(.small) }
         }
         .accessibilityAddTraits(.isHeader)
     }

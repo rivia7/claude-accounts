@@ -121,19 +121,19 @@ enum CostPage: Hashable {
     case sessions
 }
 
-/// 推进去的一台电脑上所有账号的浏览器（Mac App 侧栏的「浏览器」；AppModel.openBrowsers）：那台电脑的配对编号
+/// 推进去的一台电脑上所有账号的浏览器（Mac App「共享与同步」页的「浏览器」；AppModel.openBrowsers）：那台电脑的配对编号
 struct BrowsersRef: Hashable {
     let pid: String
 }
 
-/// 推进去的一台电脑上的账号风控与多账号关联图谱（Mac App 侧栏的「账号风控」；AppModel.openRisk）：那台电脑的配对编号
+/// 推进去的一台电脑上的账号风控（Mac App 侧栏的「账号风控」；AppModel.openRisk）：那台电脑的配对编号
 struct RiskRef: Hashable {
     let pid: String
 }
 
-/// 推进去的一台电脑上的 Claude 墓碑（Mac App 侧栏的「Claude 墓碑」；AppModel.openCemetery）：那台电脑的配对编号
-struct CemeteryRef: Hashable {
-    let pid: String
+/// 「账号风控」页看哪一样（Mac App 的 RiskView；这里的 RiskView 是那一页。AppModel.riskMode 记着，默认风险检测）：风险检测，还是 Claude 墓碑
+enum RiskMode: String {
+    case check, cemetery
 }
 
 /// 「会话与评审」页看哪一样（Mac App 的 SessionsView；这里的 SessionsView 是「远程会话」页。AppModel.sessionsMode 记着，默认用量）：每个会话在做什么、折合多少，还是并行评审评过哪些会话、

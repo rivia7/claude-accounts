@@ -10,6 +10,7 @@ import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostReviewerKnobs
 import com.cca.remote.kit.HostSessionLimits
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.HostToolReviewer
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
@@ -33,6 +34,7 @@ import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.PageRoute
+import com.cca.remote.model.RiskMode
 import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.Toast
@@ -89,6 +91,7 @@ import com.cca.remote.ui.reviewerNote
 import com.cca.remote.ui.reviewerNow
 import com.cca.remote.ui.reviewerSummary
 import com.cca.remote.ui.reviewerUnsupported
+import com.cca.remote.ui.riskEntry
 import com.cca.remote.ui.riskPageSubtitle
 import com.cca.remote.ui.riskSettingsNow
 import com.cca.remote.ui.sessionLimitChoice
@@ -1249,6 +1252,16 @@ class LaunchManageTest {
             model.setTab(AppTab.Cost)
             model.openBrowsers(p)
             assertEquals(listOf<PageRoute>(PageRoute.Browsers(p.pid)), model.state.value.path(AppTab.Cost))
+            // 「共享与同步」页上那台电脑的那一行点的推在那一页；「远程会话」页不推这一页，换到总览
+            model.setTab(AppTab.Sharing)
+            model.openBrowsers(p)
+            assertEquals(AppTab.Sharing, model.state.value.tab)
+            assertEquals(listOf<PageRoute>(PageRoute.Browsers(p.pid)), model.state.value.path(AppTab.Sharing))
+            model.popToRoot(AppTab.Overview)
+            model.setTab(AppTab.Sessions)
+            model.openBrowsers(p)
+            assertEquals(AppTab.Overview, model.state.value.tab)
+            assertEquals(listOf<PageRoute>(PageRoute.Browsers(p.pid)), model.state.value.path(AppTab.Overview))
             // 只能看的电脑没有这一页
             val other = model.state.value.peers.first { !model.state.value.manageable(it) }
             model.setTab(AppTab.Overview)
@@ -1316,16 +1329,57 @@ class LaunchManageTest {
         }
     }
 
+    /** 「账号风控」那一页看风险检测还是 Claude 墓碑：默认风险检测，切换了记着；电脑只放上来一样时就是它，记着的不改；两样都没有的没有这一页 */
+    @Test
+    fun riskPageModes() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val prefs = MemPrefs()
+            val model = AppModel(prefs, { Hosted() }, "我的 Android 手机", main)
+            runBlocking(main) { model.fetch() }
+            val p = model.state.value.peers.first()
+            fun shown() = model.state.value.riskModeShown(p)
+            assertEquals(RiskMode.Check, shown())
+            assertNull(prefs.get("riskMode"))
+            model.setRiskMode(RiskMode.Cemetery)
+            assertEquals(RiskMode.Cemetery, shown())
+            assertEquals("cemetery", prefs.get("riskMode"))
+            // 「⋯」里打开的看上次看的那一样；账号页的「查看全部账号」看风险检测
+            model.openRisk(p)
+            assertEquals(listOf<PageRoute>(PageRoute.Risk(p.pid)), model.state.value.path(AppTab.Overview))
+            assertEquals(RiskMode.Cemetery, shown())
+            model.openRisk(p, RiskMode.Check)
+            assertEquals("最上面已经是那一页：不再推一份，只换看哪一样", 1, model.state.value.path(AppTab.Overview).size)
+            assertEquals(RiskMode.Check, shown())
+            // 重开 App 还是上次看的
+            model.setRiskMode(RiskMode.Cemetery)
+            assertEquals(RiskMode.Cemetery, AppModel(prefs, { Hosted() }, "我的 Android 手机", main).state.value.riskMode)
+
+            val s = model.state.value
+            val st = s.status(p)!!
+            fun having(h: HostStatus) = s.copy(listings = s.listings + (p.pid to s.listings.getValue(p.pid).copy(status = h)))
+            fun unscored(h: HostStatus) = h.copy(risk = null, riskSettings = null, accounts = h.accounts.map { it.copy(risk = null) })
+            val old = having(st.copy(cemetery = null))
+            assertEquals("没有 Claude 墓碑的：只看风险检测", listOf(true, RiskMode.Check), listOf(old.canOpenRisk(p), old.riskModeShown(p)))
+            assertEquals("记着的不改", RiskMode.Cemetery, old.riskMode)
+            val tombs = having(unscored(st)).copy(riskMode = RiskMode.Check)
+            assertEquals("只有 Claude 墓碑的：只看它", listOf(true, RiskMode.Cemetery), listOf(tombs.canOpenRisk(p), tombs.riskModeShown(p)))
+            assertFalse("两样都没有的：没有这一页", having(unscored(st).copy(cemetery = null)).canOpenRisk(p))
+            assertEquals("风险检测、Claude 墓碑", Texts.riskEntry(check = true, cemetery = true))
+            assertEquals("风险评分、账号关联、封号记录", Texts.riskEntry(check = true, cemetery = false))
+            assertEquals("Claude 墓碑", Texts.riskEntry(check = false, cemetery = true))
+        } finally {
+            main.close()
+        }
+    }
+
     /** 账号风控的远程管理：开关检测和启动前的检查、改时间间隔、恢复换账号提醒、标记为已封号（不再建议先用，远程启动不了）、撤销封号标记 */
     @Test
     fun riskManageAndTombstones() {
         withModel(Hosted()) { model, main ->
             val p = model.state.value.peers.first()
-            assertTrue(model.state.value.canOpenRisk(p))
-            assertTrue(model.state.value.canOpenCemetery(p))
-            model.openCemetery(p)
-            assertEquals(listOf<PageRoute>(PageRoute.Cemetery(p.pid)), model.state.value.path(AppTab.Overview))
-            model.pop(AppTab.Overview)
+            assertTrue(model.state.value.hasRiskCheck(p))
+            assertTrue(model.state.value.hasCemetery(p))
             model.openRisk(p)
             assertEquals(listOf<PageRoute>(PageRoute.Risk(p.pid)), model.state.value.path(AppTab.Overview))
 

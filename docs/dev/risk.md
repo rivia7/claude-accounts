@@ -31,7 +31,7 @@
 | 连坐 | 牵连、一起被封 |
 | 仓库切号豁免 | 不再提醒的项目 |
 | 启动前拦截（`intercept`） | 启动前检查风险（`0` 的那几项是「不检查」，不是「不限」） |
-| 墓碑页的阵亡、早夭、生前、生存率 | 已封号、48 小时内被封、封号前、存活率（只有页名「Claude 墓碑」留着，维护者 2026-12-25 定的） |
+| 墓碑页的阵亡、早夭、生前、生存率 | 已封号、48 小时内被封、封号前、存活率（只有名字「Claude 墓碑」留着，维护者 2026-12-25 定的） |
 
 - 说账号写「Claude 账号」，不写「同工具账号」「官方账号」（要和第三方 API 账号分开时除外）；仓库写「项目」，没有名字的写「项目 #编号」；分数写「高风险 · 85 分」，已封号、疑似封号的不带分数。
 - IP、DNS、WebRTC、MCP、API key、Team、fork、CCA-Chromium 用原文。
@@ -95,7 +95,7 @@
    - Antigravity：`--continue` / `--conversation` 指向他号近期对话 → `fresh`（剥离续接参数改开空白对话）或 `once`。
 
 ## Claude 墓碑
-看 Claude 账号一般能用多久、哪些被封了、花了多少：`cca risk cemetery [--json]`、App 和手机的「Claude 墓碑」页（`cli/src/cmd/risk/cemetery.rs`；`_gui state` 顶层的 `cemetery`，PROTOCOL 2.2；手机上的见 remote.md「手机上的账号」的 `cemetery`）。只算 Claude 的官方账号：第三方 API 账号不算，ChatGPT、Gemini 的没做（parity.md；`cca codex|agy risk cemetery` 退出 1，`unsupported`）。
+看 Claude 账号一般能用多久、哪些被封了、花了多少：`cca risk cemetery [--json]`、App 和手机「账号风控」页的「Claude 墓碑」（标题下面和「风险检测」切换；4.1.22 是单独的一页，维护者 2026-12-25 要的并进来。`cli/src/cmd/risk/cemetery.rs`；`_gui state` 顶层的 `cemetery`，PROTOCOL 2.2；手机上的见 remote.md「手机上的账号」的 `cemetery`）。只算 Claude 的官方账号：第三方 API 账号不算，ChatGPT、Gemini 的没做（parity.md；`cca codex|agy risk cemetery` 退出 1，`unsupported`）。
 
 - **一个账号只归一类**（维护者 2026-12-25 定的，原来把移出、删除的也当成封了）：
   - 已封号：有封号墓碑的，不管还在不在账号表里；撤销了的不算；
@@ -105,10 +105,10 @@
 - **存活率**（48 小时、7 天、14 天、30 天）用乘积极限法（Kaplan–Meier）估：没封的只算到它用过的那么久（右删失）。没有一个账号用到过那么久、又没有全部被封时说不准，是 null，界面上写「—」，不写成 100%。
 - **墓碑里记着的那几样**（`PAST_KEYS`：从什么时候用到什么时候、金额、请求数、套餐；`past_of` 在标记的时候算好）：账号删掉、用量过期以后还说得出，那个 Team 里没有这个账号的设备也说得出。4.1.21 及以前标记的没有它们：现在还有用量的照现在的算。
 - **移出或删除以后补标记**（`cca risk banned <邮箱>`、那一行的「标记为已封号…」、手机的 `risk_ban`；`store.rs` 的 `mark_left_banned`）：
-  - 只给这一页统计，不防连坐：记录里有 `late`，`all_active_tombstones` 不给它，所以不拦启动、不加风险分、不在「账号风控」的封号记录里，也没有「30 天保护期内」。什么时候封的没有准信，它以前用过的出口、项目现在多半是别的账号在用，拦下来会误伤；
+  - 只给「Claude 墓碑」统计，不防连坐：记录里有 `late`，`all_active_tombstones` 不给它，所以不拦启动、不加风险分、不在「账号风控」的封号记录里，也没有「30 天保护期内」。什么时候封的没有准信，它以前用过的出口、项目现在多半是别的账号在用，拦下来会误伤；
   - 记录里没有节点、出口、项目、关联账号，编号另算（和正式标记的不会撞上）；`banned_at` 是补标记的时间，用了多久照旧算到最后一次用它。没有使用记录的也能标记，说清楚算不出用了多久；
   - 写哪个：账号表里完全对得上的（别名、邮箱、键、账号目录名）、写的是编号的，说的是账号表里的；然后才找不在账号表里的（`cemetery.rs` 的 `left_named`：邮箱、账号目录名、移出以前的别名，不分大小写，要写全），几个都叫这个名字的停下来让人写邮箱；
-  - 只有 Claude 能这样（ChatGPT、Gemini 没有这一页，parity.md）。`cca risk unban` 一样的写法；以后又加回账号表、正式标记了，补的那条自己撤销。
+  - 只有 Claude 能这样（ChatGPT、Gemini 没有「Claude 墓碑」，parity.md）。`cca risk unban` 一样的写法；以后又加回账号表、正式标记了，补的那条自己撤销。
 - 不在账号表里的账号是哪个 Team 给的：移出的看 `parked` 记着的；删掉的看它现在还在哪个 Team 的配置里（`policy_sources`：只在这台设备上删掉的），都没有就不知道——账号删掉以后 cca 只记得它的邮箱，不记得别名。
 - 别的设备标记的在这里撤不掉（`tombstone_id` 是 null，界面上不给「撤销封号标记」），要到标记它的那台设备上撤。
 - **不拖慢 `_gui state`**：用量借 `CostView` 这一次已经读好的，不在账号表里的账号的套餐只从 `.claude.json` 里挑出 `oauthAccount` 那一段看（`oauth_peek`），会话记录只读头尾；不写文件，不碰项目目录。

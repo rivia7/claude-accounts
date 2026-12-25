@@ -159,6 +159,57 @@ func riskTests() async {
     }
 
     cemeteryTests()
+    await riskPageTests()
+}
+
+/// 「账号风控」页：两样，风险检测（`hello.risk`、`state.risk`）和 Claude 墓碑（`hello.cemetery`、`state.cemetery`），有一样就有这一页
+@MainActor private func riskPageTests() async {
+    check("侧栏那一行：有封号记录时说几条，没有时说这一页有什么",
+          Texts.riskSidebarSubtitle(tombstones: 2, check: true, cemetery: true) == "2 条封号记录"
+          && Texts.riskSidebarSubtitle(tombstones: 0, check: true, cemetery: true) == "风险检测、Claude 墓碑"
+          && Texts.riskSidebarSubtitle(tombstones: 0, check: true, cemetery: false) == "风险评分、账号关联"
+          && Texts.riskSidebarSubtitle(tombstones: 0, check: false, cemetery: true) == "Claude 墓碑")
+
+    // 页上切换看哪一样：记在设置里，下次打开还是它
+    let prefs = MemoryPrefs()
+    let m = makeModel(fixtureTransport(), prefs: prefs)
+    await m.start()
+    check("两样都有：能切换，默认看风险检测", m.riskPageAvailable && m.riskViewSwitchable && m.riskViewShown == .check && prefs.string(forKey: "risk.view") == nil)
+    m.riskView = .cemetery
+    check("切到 Claude 墓碑，记下来", m.riskViewShown == .cemetery && prefs.string(forKey: "risk.view") == "cemetery")
+    m.shutdown()
+    let again = makeModel(fixtureTransport(), prefs: prefs)
+    await again.start()
+    check("下次打开还看着 Claude 墓碑", again.riskViewShown == .cemetery)
+    again.openRisk(.check)
+    check("账号页的「查看全部账号」：打开这一页、看着风险检测", again.selection == .risk && again.riskViewShown == .check && prefs.string(forKey: "risk.view") == "check")
+    again.shutdown()
+
+    // 只有一样的（旧版 cca）：不给切换，看的就是它，设置里的不改；两样都没有的没有这一页
+    guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }), let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }) else {
+        check("夹具", false)
+        return
+    }
+    let noCemetery = hello.replacingOccurrences(of: #" "cemetery": 1,"#, with: "")
+    let noRisk = hello.replacingOccurrences(of: #" "risk": 1,"#, with: "")
+    let neither = noCemetery.replacingOccurrences(of: #" "risk": 1,"#, with: "")
+    func shown(_ hello: String, _ kept: RiskView) async -> (page: Bool, switchable: Bool, view: RiskView, kept: RiskView) {
+        let t = ScriptedTransport { r, _ in
+            if r.arguments == ["_gui", "hello"] { return response(0, stdout: hello) }
+            if r.arguments == ["_gui", "state"] { return response(0, stdout: state) }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+        let m = makeModel(t)
+        await m.connect()
+        m.openRisk(kept)
+        await m.loadState()
+        defer { m.shutdown() }
+        return (m.selection == .risk, m.riskViewSwitchable, m.riskViewShown, m.riskView)
+    }
+    let check1 = await shown(noCemetery, .cemetery), tombs = await shown(noRisk, .check), none = await shown(neither, .check)
+    check("4.1.19～4.1.21 的 cca（没有 Claude 墓碑）：只看风险检测", check1 == (true, false, .check, .cemetery), "\(check1)")
+    check("只有 Claude 墓碑的：只看它", tombs == (true, false, .cemetery, .check), "\(tombs)")
+    check("两样都没有的旧版 cca：没有这一页，回到总览", !none.page && !none.switchable, "\(none)")
 }
 
 /// Claude 墓碑（state.cemetery）：排序和界面上的说法
@@ -177,7 +228,6 @@ private func cemeteryTests() {
     check("「存活率」四段", Texts.cemeteryRates(cm).map(\.1) == ["83.3%", "83.3%", "83.3%", "41.7%"])
     check("「48 小时内被封」", early == ("1 个，占已封号的 50%", "被封前用了多久：中位数 13 天，最短 1 天，最长 25 天；另有 1 个没有使用记录，不算在内"), "\(early)")
     check("「封号前的折合金额」", cost.map { $0 == ("$3,923", "平均每个 $1,962 · 共 18,940 次请求") } == true, "\(String(describing: cost))")
-    check("侧栏", Texts.cemeterySidebarSubtitle(cm) == "在用 5 · 已封号 3" && Texts.cemeterySidebarSubtitle(nil) == "账号能用多久")
 
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(identifier: "UTC")!
@@ -195,8 +245,8 @@ private func cemeteryTests() {
     var unused = cm.retired[0]
     (unused.bornEpoch, unused.endEpoch, unused.lifespanSecs) = (nil, nil, nil)
     let ask = [cm.retired[0], unused].map { Texts.cemeteryMarkDetail($0, now: now, calendar: utc) }
-    check("补标记时问的那几句", ask == ["封号时间按最后一次使用（11 月 4 日）算。只算进这一页的统计，不影响其他账号。",
-                                "它没有使用记录，算不出用了多久。只算进这一页的统计，不影响其他账号。"], ask.joined(separator: "\n"))
+    check("补标记时问的那几句", ask == ["封号时间按最后一次使用（11 月 4 日）算。只算进「Claude 墓碑」的统计，不影响其他账号。",
+                                "它没有使用记录，算不出用了多久。只算进「Claude 墓碑」的统计，不影响其他账号。"], ask.joined(separator: "\n"))
     let use = cm.active.map { Texts.cemeteryActive($0, now: now, calendar: utc) }
     check("在用的一行", use[1] == "已用 18 天 · 从 10 月 20 日开始" && use[4] == "没有使用记录", use.joined(separator: "\n"))
 

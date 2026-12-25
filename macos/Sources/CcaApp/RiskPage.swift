@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// 「账号风控」（侧栏独立页，要 `hello.risk` 与 `state.risk`）：每种工具一组，列官方账号的风险评分、账号之间的关联、30 天的封号记录、
-/// 不再提醒的项目；检测开没开在组的标题右边（默认只有 Claude 开着；关着的只写一句，有封号记录、不再提醒的项目时照样列着）。
-/// 顶上能直接开关启动前的检查。叫法见 docs/dev/risk.md「叫法」。
+/// 账号风控（侧栏），两样，标题下面切换（只有一样时没有切换）：
+/// - 「风险检测」（要 `hello.risk` 与 `state.risk`）：每种工具一组，列官方账号的风险评分、账号之间的关联、30 天的封号记录、不再提醒的项目；检测开没开
+///   在组的标题右边（默认只有 Claude 开着；关着的只写一句，有封号记录、不再提醒的项目时照样列着）。顶上能直接开关启动前的检查
+/// - 「Claude 墓碑」（要 `hello.cemetery` 与 `state.cemetery`，`CemeteryContent`）：Claude 账号一般能用多久、哪些被封了
+/// 叫法见 docs/dev/risk.md「叫法」。
 struct RiskPage: View {
     @Environment(AppModel.self) private var model
 
@@ -10,17 +12,18 @@ struct RiskPage: View {
         ScrollView {
             TimelineView(.periodic(from: .now, by: 60)) { ctx in
                 let now = ctx.date.timeIntervalSince1970
+                let cemetery = model.riskViewShown == .cemetery
                 VStack(alignment: .leading, spacing: 24) {
-                    header
-                    if let s = model.riskSettings {
-                        RiskPolicyBar(settings: s)
-                    }
-                    ForEach(model.listedTools, id: \.self) { t in
-                        let official = model.accounts(t).filter { !$0.isAPI }
-                        let report = model.state?.risk?.tools[t]
-                        if !official.isEmpty || !(report?.tombstones.isEmpty ?? true) || !(report?.mutedRepos.isEmpty ?? true) {
-                            RiskToolGroup(tool: t, accounts: official, report: report, now: now)
-                        }
+                    SwitchedPageHeader(
+                        Texts.riskTitle,
+                        note: cemetery ? Texts.cemeteryIntro : Texts.riskPageSubtitle(model.state?.risk, watched: model.riskWatchedTools),
+                        views: model.riskViewSwitchable ? [(RiskView.check, Texts.riskViewCheck), (.cemetery, Texts.cemeteryTitle)] : [],
+                        selection: Binding(get: { model.riskView }, set: { model.riskView = $0 })
+                    ) { EmptyView() }
+                    if cemetery {
+                        CemeteryContent(now: now)
+                    } else {
+                        content(now: now)
                     }
                 }
                 .padding(.top, 24)
@@ -31,13 +34,17 @@ struct RiskPage: View {
         .navigationTitle(Texts.riskTitle)
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            StatsPageTitle(text: Texts.riskTitle)
-            Text(Texts.riskPageSubtitle(model.state?.risk, watched: model.riskWatchedTools))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private func content(now: Double) -> some View {
+        if let s = model.riskSettings {
+            RiskPolicyBar(settings: s)
+        }
+        ForEach(model.listedTools, id: \.self) { t in
+            let official = model.accounts(t).filter { !$0.isAPI }
+            let report = model.state?.risk?.tools[t]
+            if !official.isEmpty || !(report?.tombstones.isEmpty ?? true) || !(report?.mutedRepos.isEmpty ?? true) {
+                RiskToolGroup(tool: t, accounts: official, report: report, now: now)
+            }
         }
     }
 }
@@ -101,11 +108,6 @@ private struct RiskToolGroup: View {
                     Text("共用 \(c) 个自定义 MCP / 插件 / 技能")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                }
-                if tool == .claude && model.cemeteryAvailable {
-                    SectionAction(Texts.cemeteryTitle, systemImage: "archivebox") {
-                        model.selection = .cemetery
-                    }
                 }
                 if model.riskWatchable(tool) {
                     Toggle("检测", isOn: Binding(get: { model.riskWatched(tool) }, set: { model.setRiskWatch(tool, $0) }))
@@ -316,7 +318,7 @@ struct RiskSidebarRow: View {
             RiskMark(size: 23).frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(Texts.riskTitle).font(.body.weight(.medium))
-                Text(tombs > 0 ? "\(tombs) 条封号记录生效中" : "风险评分、账号关联")
+                Text(Texts.riskSidebarSubtitle(tombstones: tombs, check: model.riskAvailable, cemetery: model.cemeteryAvailable))
                     .font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
             }
             Spacer(minLength: 4)

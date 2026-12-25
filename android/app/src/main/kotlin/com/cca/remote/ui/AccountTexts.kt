@@ -510,6 +510,17 @@ fun Texts.sessionLimitsNow(l: HostSessionLimits): String {
 
 val Texts.riskTitle: String get() = "账号风控"
 
+/** 「账号风控」页的切换（Mac App 的同一句）：这一样和「Claude 墓碑」（cemeteryTitle） */
+val Texts.riskViewCheck: String get() = "风险检测"
+
+/** 「⋯」里「账号风控」下面那句：这一页有什么（check：有风险检测；cemetery：有 Claude 墓碑） */
+fun Texts.riskEntry(check: Boolean, cemetery: Boolean): String =
+    when {
+        !check -> cemeteryTitle
+        cemetery -> "$riskViewCheck、$cemeteryTitle"
+        else -> "风险评分、账号关联、封号记录"
+    }
+
 fun Texts.riskLevelText(l: AccountRisk.Level): String =
     when (l) {
         AccountRisk.Level.High -> "高风险"
@@ -613,8 +624,6 @@ fun Texts.tombstoneMeta(tb: HostRisk.Tombstone, now: Double): String {
 
 val Texts.cemeteryTitle: String get() = "Claude 墓碑"
 val Texts.cemeteryIntro: String get() = "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少。第三方 API 账号不算在内。"
-val Texts.cemeteryEmptyTitle: String get() = "还没有 Claude 账号"
-val Texts.cemeteryEmptyText: String get() = "加上 Claude 账号以后，这里会显示它们用了多久、有没有被封。第三方 API 账号不算在内。"
 
 /** 几个数字是怎么算的 */
 val Texts.cemeteryRateNote: String
@@ -684,7 +693,7 @@ fun Texts.cemeteryActive(a: HostCemetery.ActiveAccount, now: Double): String {
 /** 给已移出或删除的补标记之前问的：按哪天算、只算进统计 */
 fun Texts.cemeteryMarkAsk(t: HostCemetery.TombItem, now: Double): String {
     val whenText = t.endEpoch?.let { "封号时间按最后一次使用（${dayText(it, now)}）算" } ?: "它没有使用记录，算不出用了多久"
-    return "确认 Claude 账号「${t.name}」已经被封了吗？$whenText。只算进这一页的统计，不影响其他账号。"
+    return "确认 Claude 账号「${t.name}」已经被封了吗？$whenText。只算进「Claude 墓碑」的统计，不影响其他账号。"
 }
 
 /** 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么” */

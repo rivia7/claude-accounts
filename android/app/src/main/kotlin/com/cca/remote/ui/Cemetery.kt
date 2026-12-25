@@ -1,4 +1,4 @@
-// 一台电脑上的 Claude 墓碑（iPhone 的 CemeteryView.swift，Mac App 侧栏的「Claude 墓碑」；从总览那台电脑的「⋯」或「账号风控」页推进来）：Claude 账号一般能用多久——
+// 一台电脑上的 Claude 墓碑（iPhone 的 CemeteryView.swift、Mac App 的 CemeteryContent；「账号风控」页切换过来的那一样，说明、切换在 Risk.kt）：Claude 账号一般能用多久——
 // 几个在用、几个被封了、存活率、各用了多久；下面是已封号的、在用的、已移出或删除的各一个列表。说法在 Texts.cemetery…，和 iPhone 的一样
 package com.cca.remote.ui
 
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostCemetery
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.model.AccountRef
@@ -50,48 +52,41 @@ import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.PageRoute
 
-/** tab：推在哪一页里（总览、用量统计、折合金额）：点一个账号接着往里推 */
-@Composable
-fun CemeteryPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: () -> Unit) {
-    val now by rememberNow(state.fetchedAt)
-    val peer = state.peers.firstOrNull { it.pid == pid }
-    val host = peer?.let { state.status(it) }
-    val cm = host?.cemetery
-    var order by remember { mutableStateOf(HostCemetery.SortOrder.Recent) }
-
-    PushedPage(model, state, Texts.cemeteryTitle, back) {
-        if (peer == null || host == null || host.off || cm == null) {
-            pageItem("none", top = 8.dp) {
-                if (peer != null && state.listing(peer) == null) Querying() else CemeteryNote(Texts.cemeteryEmptyText)
-            }
-            return@PushedPage
-        }
-        pageItem("intro", top = 8.dp) { CemeteryNote(Texts.cemeteryIntro) }
-        pageItem("summary", top = 16.dp) { CemeterySummary(cm) }
-        if (cm.buckets.any { it.total > 0 }) {
-            pageItem("buckets", top = 18.dp) { CemeteryBucketsTile(cm.buckets) }
-        }
-        pageItem("tombs", top = 20.dp) { CemeteryTombsSection(model, state, peer, cm, order, now) { order = it } }
-        if (cm.active.isNotEmpty()) {
-            pageItem("active", top = 20.dp) {
-                CemeterySection("在用（${cm.activeAccounts}）") {
-                    CemeteryRows(cm.active, Texts.cemeteryRest(cm.activeAccounts, cm.active.size), divider = 56.dp) { a ->
-                        CemeteryActiveRow(a, host.accounts.firstOrNull { it.id == a.id }, now) {
-                            model.push(tab, PageRoute.Account(AccountRef(peer.pid, a.id)))
-                        }
+/** order：已封号的怎么排，onOrder 换；tab：「账号风控」推在哪一页里：点一个账号接着往里推 */
+internal fun LazyListScope.cemeteryItems(
+    model: AppModel,
+    state: AppState,
+    peer: Peer,
+    host: HostStatus,
+    cm: HostCemetery,
+    order: HostCemetery.SortOrder,
+    now: Double,
+    tab: AppTab,
+    onOrder: (HostCemetery.SortOrder) -> Unit,
+) {
+    pageItem("summary", top = 22.dp) { CemeterySummary(cm) }
+    if (cm.buckets.any { it.total > 0 }) {
+        pageItem("buckets", top = 22.dp) { CemeteryBucketsTile(cm.buckets) }
+    }
+    pageItem("tombs", top = 22.dp) { CemeteryTombsSection(model, state, peer, cm, order, now, onOrder) }
+    if (cm.active.isNotEmpty()) {
+        pageItem("active", top = 22.dp) {
+            CemeterySection("在用（${cm.activeAccounts}）") {
+                CemeteryRows(cm.active, Texts.cemeteryRest(cm.activeAccounts, cm.active.size), divider = 56.dp) { a ->
+                    CemeteryActiveRow(a, host.accounts.firstOrNull { it.id == a.id }, now) {
+                        model.push(tab, PageRoute.Account(AccountRef(peer.pid, a.id)))
                     }
                 }
             }
         }
-        if (cm.retired.isNotEmpty()) {
-            pageItem("retired", top = 20.dp) {
-                CemeterySection("已移出或删除（${cm.retiredAccounts}）") {
-                    CemeteryNote(Texts.cemeteryRetiredNote + if (state.manageable(peer)) Texts.cemeteryRetiredMark else "")
-                    CemeteryRows(cm.retired, Texts.cemeteryRest(cm.retiredAccounts, cm.retired.size)) { CemeteryGoneRow(model, state, peer, it, now) }
-                }
+    }
+    if (cm.retired.isNotEmpty()) {
+        pageItem("retired", top = 22.dp) {
+            CemeterySection("已移出或删除（${cm.retiredAccounts}）") {
+                CemeteryNote(Texts.cemeteryRetiredNote + if (state.manageable(peer)) Texts.cemeteryRetiredMark else "")
+                CemeteryRows(cm.retired, Texts.cemeteryRest(cm.retiredAccounts, cm.retired.size)) { CemeteryGoneRow(model, state, peer, it, now) }
             }
         }
-        pageItem("uploaded", top = 22.dp) { InfoLabel(UploadedLine.text(listOf(peer to host), now), Glyph.Clock) }
     }
 }
 

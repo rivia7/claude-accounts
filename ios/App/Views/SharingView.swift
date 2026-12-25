@@ -4,7 +4,7 @@ import SwiftUI
 /// 「共享与同步」（Mac App 的 SharingPage、TeamsCard）：配对过的电脑在哪个 Team 里、在里面怎么样（配置同步了没有、是不是管理员、
 /// 分给它几个账号）。这台手机经这个 Team 的服务器和电脑配对、接入会话、看账号的状态。一个 Team 一块，里面是这个 Team 里的几台电脑；
 /// 照那台电脑上的 cca 给的说（config.teams 里这个配对所在的那一项，跟账号的状态一起放上来），这里只排版。加入、新建、邀请、退出都在电脑上做；
-/// Team 定了代理中转的，这里能换、能测速（RelaySection）
+/// Team 定了代理中转的，这里能换、能测速（RelaySection）；让这台手机远程管理的电脑，从这里点进它上面所有账号的浏览器（MachineBrowsers）
 struct SharingView: View {
     @Environment(AppModel.self) private var model
 
@@ -152,7 +152,8 @@ private struct TeamCard: View {
     }
 }
 
-/// 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号，代理中转（Team 定了的）
+/// 一台电脑在这个 Team 里：名字和是不是管理员，状态（同步了没有）、服务器要不要更新、在里面叫什么和分给它几个账号，它上面所有账号的浏览器
+/// （代理中转那一段长，排在它后面就要往下滚两屏才看得到），代理中转（Team 定了的）
 private struct MachineInTeam: View {
     let machine: TeamMachine
     /// 代理中转带着那一段说明（这个 Team 里头一台有它的电脑）
@@ -172,6 +173,7 @@ private struct MachineInTeam: View {
                 InfoLine(text: u, systemImage: "arrow.up.circle", tint: .orange)
             }
             InfoLine(text: Texts.teamSummary(t, host: false), systemImage: "person.crop.circle")
+            MachineBrowsers(peer: machine.peer)
             if !machine.relays.isEmpty { RelaySection(peer: machine.peer, relays: machine.relays, explained: explainsRelay) }
         }
     }
@@ -189,6 +191,33 @@ private struct MachineInTeam: View {
         case "ok": return .green
         case "pending", "local": return nil
         default: return .orange
+        }
+    }
+}
+
+/// 去一台电脑上所有账号的浏览器（BrowsersView；Mac App「共享与同步」页的「浏览器」）的那一行：它让这台手机远程管理、能一起备份时才有
+private struct MachineBrowsers: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+
+    var body: some View {
+        if model.canOpenBrowsers(peer) {
+            NavigationLink(value: BrowsersRef(pid: peer.pid)) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Texts.browsersTitle).font(.callout.weight(.medium))
+                        Text(Texts.browsersEntry).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -221,6 +250,7 @@ private struct OtherMachines: View {
                 VStack(alignment: .leading, spacing: 6) {
                     MachineHeader(peer: r.peer)
                     Text(r.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    MachineBrowsers(peer: r.peer)
                 }
             }
         }

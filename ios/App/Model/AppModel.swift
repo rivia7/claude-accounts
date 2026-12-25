@@ -287,10 +287,12 @@ final class AppModel {
             syncFill()
         }
     }
-    /// 「总览」「用量统计」「折合金额」各自推进去的：账号（AccountRef）、一台电脑上所有账号的浏览器（BrowsersRef）、折合金额那一页的「会话与评审」（CostPage.sessions）
+    /// 「总览」「用量统计」「折合金额」「共享与同步」各自推进去的：账号（AccountRef）、一台电脑的账号风控（RiskRef）、一台电脑上所有账号的浏览器
+    /// （BrowsersRef）、折合金额那一页的「会话与评审」（CostPage.sessions）
     var accountPath = NavigationPath()
     var statsPath = NavigationPath()
     var costPath = NavigationPath()
+    var sharingPath = NavigationPath()
     /// 折合金额按天看（不然按周）：账号页的「折合金额」、折合金额页共用（Mac App 的 costGranularity），记着
     var costDays: Bool {
         didSet { UserDefaults.standard.set(costDays, forKey: "costDays") }
@@ -302,6 +304,10 @@ final class AppModel {
     /// 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered）
     var sessionsMode: SessionsMode {
         didSet { UserDefaults.standard.set(sessionsMode.rawValue, forKey: "sessionsMode") }
+    }
+    /// 「账号风控」页看风险检测还是 Claude 墓碑（Mac App 的 riskView，默认风险检测），记着；那台电脑只有一样时就是它（riskModeShown）
+    var riskMode: RiskMode {
+        didSet { UserDefaults.standard.set(riskMode.rawValue, forKey: "riskMode") }
     }
     /// 评审导图顶上的「并行评审怎么用」点开、收起过（Mac App 的 reviewGuideOpen），记着；nil 是没点过：还没有评过的会话时展开着，有了就收起
     var reviewGuideOpen: Bool? {
@@ -373,6 +379,7 @@ final class AppModel {
         keysPinned = d.object(forKey: "keysPinned") == nil || d.bool(forKey: "keysPinned")
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
         sessionsMode = SessionsMode(rawValue: d.string(forKey: "sessionsMode") ?? "") ?? .usage
+        riskMode = RiskMode(rawValue: d.string(forKey: "riskMode") ?? "") ?? .check
         switch d.string(forKey: "reviewGuide") {
         case "open": reviewGuideOpen = true
         case "closed": reviewGuideOpen = false
@@ -435,6 +442,7 @@ final class AppModel {
         accountPath = NavigationPath()
         statsPath = NavigationPath()
         costPath = NavigationPath()
+        sharingPath = NavigationPath()
         fetchedAt = nil
         loading = false   // 前一个那头还没查完的，回来时看到换了就不管了（fetch 里的 b === backend）
         refresh()
@@ -828,55 +836,50 @@ final class AppModel {
     /// browser_all，cca 4.1.1 起，有账号能备份时才有）
     func canOpenBrowsers(_ p: Peer) -> Bool { manageable(p) && status(p)?.browserAll == true }
 
-    /// 打开那一页：推进当时看着的那一页的导航里（总览上那台电脑的「⋯」、账号页「浏览器」一节的「更多」），返回时回到点它的地方
+    /// 打开那一页（账号页「浏览器」一节的「更多」；「共享与同步」页上那台电脑的那一行是直接推进去的）
     func openBrowsers(on p: Peer) {
         guard canOpenBrowsers(p) else { return }
-        let ref = BrowsersRef(pid: p.pid)
+        push(BrowsersRef(pid: p.pid))
+    }
+
+    /// 推进当时看着的那一页的导航里，返回时回到点它的地方；「远程会话」页不推这几页，换到总览
+    private func push(_ ref: some Hashable) {
         switch tab {
         case .stats: statsPath.append(ref)
         case .cost: costPath.append(ref)
-        default:
+        case .sharing: sharingPath.append(ref)
+        case .overview, .sessions:
             tab = .overview
             accountPath.append(ref)
         }
     }
 
-    /// 那台电脑有没有放上来账号风控与多账号关联图谱（RiskView）
-    func canOpenRisk(_ p: Peer) -> Bool {
+    /// 那台电脑有没有放上来风险检测的（评分、设置、关联和封号记录）：「账号风控」页的「风险检测」
+    func hasRiskCheck(_ p: Peer) -> Bool {
         guard let st = status(p), !st.off else { return false }
         return st.risk != nil || st.riskSettings != nil || st.accounts.contains { $0.risk != nil }
     }
 
-    /// 打开「账号风控」那一页：推进当前所在页的导航栈里
-    func openRisk(on p: Peer) {
-        guard canOpenRisk(p) else { return }
-        let ref = RiskRef(pid: p.pid)
-        switch tab {
-        case .stats: statsPath.append(ref)
-        case .cost: costPath.append(ref)
-        default:
-            tab = .overview
-            accountPath.append(ref)
-        }
-    }
-
-    /// 那台电脑有没有放上来 Claude 墓碑（CemeteryView）
-    func canOpenCemetery(_ p: Peer) -> Bool {
+    /// 那台电脑有没有放上来 Claude 墓碑：「账号风控」页的「Claude 墓碑」
+    func hasCemetery(_ p: Peer) -> Bool {
         guard let st = status(p), !st.off else { return false }
         return st.cemetery != nil
     }
 
-    /// 打开「Claude 墓碑」那一页：推进当前所在页的导航栈里
-    func openCemetery(on p: Peer) {
-        guard canOpenCemetery(p) else { return }
-        let ref = CemeteryRef(pid: p.pid)
-        switch tab {
-        case .stats: statsPath.append(ref)
-        case .cost: costPath.append(ref)
-        default:
-            tab = .overview
-            accountPath.append(ref)
-        }
+    /// 那台电脑有没有「账号风控」那一页（RiskView）：两样里有一样就有
+    func canOpenRisk(_ p: Peer) -> Bool { hasRiskCheck(p) || hasCemetery(p) }
+
+    /// 那台电脑的「账号风控」页实际显示的：只有一样时就是它，记着的（riskMode）不改
+    func riskModeShown(_ p: Peer) -> RiskMode {
+        if !hasCemetery(p) { return .check }
+        return hasRiskCheck(p) ? riskMode : .cemetery
+    }
+
+    /// 打开「账号风控」那一页（总览上那台电脑的「⋯」：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测）
+    func openRisk(on p: Peer, _ mode: RiskMode? = nil) {
+        guard canOpenRisk(p) else { return }
+        if let mode { riskMode = mode }
+        push(RiskRef(pid: p.pid))
     }
 
     /// 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 nil（没有开关）

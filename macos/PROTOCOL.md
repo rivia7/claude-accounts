@@ -150,15 +150,15 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `team_upgrade`（新加的）：有 `cca team upgrade <Team>`（升级、续费浏览器服务：选一种、在浏览器里付款，或者输激活码，4.14）。现在是 1。没有这个字段（旧版 cca）时
   App 的「升级、续费…」还是以前的「输入激活码…」（`cca team activate <Team> --code`）。
 - `browser_sync`（4.1.1 起）：账号的浏览器用完自动和云端同步（2.2 的 `browser.sync`），能把所有账号一起备份、一起开关（`cca browser backup --all`、`cca browser sync on|off --all`，4.4b）。
-  现在是 1。没有这个字段（旧版 cca）时 App 没有「浏览器」那一页。
+  现在是 1。没有这个字段（旧版 cca）时 App 的「共享与同步」页没有「浏览器」。
 - `browser_sync_now`（4.1.2 起）：备份和同步分开：有 `cca browser sync now [KEY | --all]`（账号的「立即同步」、「全部同步」，4.4b），`browser backup --all` 只备份这台管的账号（2.2 的 `browser.owner`），
-  Team 给的账号只有建 Team 的设备 `browser push`。现在是 1。没有这个字段（4.1.1）时 App 的那一页还是一个「全部备份并同步」。
+  Team 给的账号只有建 Team 的设备 `browser push`。现在是 1。没有这个字段（4.1.1）时那里还是一个「全部备份并同步」。
 - `edition`（3.8.13 起）：这一版 cca 是 `public`（公开版，从公开仓库更新）还是 `private`（私有版：私有仓库的发布，版本号多一段编号，像 `3.8.13.1`；
   从私有仓库更新，要能读它的 GitHub 令牌，见 2.2 的 `config.private_token`、docs/dev/release.md「私有版」）。没有这个字段（旧版 cca）当作 `public`。
 - `edition_switch`（3.8.13 起）：有 `cca update private [--token]`（换成私有版、重新输入令牌：提问会话 `update.token`，4.6）和 `cca update public [--forget]`
   （换回公开版，`--forget` 顺带删掉令牌）；做完是 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App。现在是 1。没有这个字段（旧版 cca）时 App 不给这几个入口。
-- `risk`（新加的）：有官方账号本地三维风控、同工具多账号关联图谱与 30 天封号墓碑防连坐（`cca [codex|agy] risk`、`_gui state` 的 `config.risk`、账号的 `risk` 和顶层的 `risk`，docs/dev/risk.md）。现在是 1。没有这个字段（旧版 cca）时 App 不显示侧栏的「账号风控」和账号页的「账号风控」一节。
-- `cemetery`（新加的）：有「Claude 墓碑」（Claude 账号用了多久、哪些被封了：`cca risk cemetery [--json]`、`_gui state` 顶层的 `cemetery`，docs/dev/risk.md「Claude 墓碑」）。现在是 1。没有这个字段（旧版 cca）时 App 不显示侧栏的「Claude 墓碑」一页。
+- `risk`（新加的）：有官方账号本地三维风控、同工具多账号关联图谱与 30 天封号墓碑防连坐（`cca [codex|agy] risk`、`_gui state` 的 `config.risk`、账号的 `risk` 和顶层的 `risk`，docs/dev/risk.md）。现在是 1。没有这个字段（旧版 cca）时 App 的「账号风控」页没有「风险检测」（`cemetery` 也没有的，侧栏没有这一页），账号页没有「账号风控」一节。
+- `cemetery`（新加的）：有「Claude 墓碑」（Claude 账号用了多久、哪些被封了：`cca risk cemetery [--json]`、`_gui state` 顶层的 `cemetery`，docs/dev/risk.md「Claude 墓碑」）。现在是 1。没有这个字段（旧版 cca）时 App 的「账号风控」页没有「Claude 墓碑」。
 - `installed`：`~/.cca/config.json` 在不在。为 false 时 App 显示“先在终端里运行 cca install”（可以用终端交接，见 6）。
 - `tools.claude.enabled` 恒为 true；`tools.codex.enabled` = `~/.cca/codex.json` 存在，`tools.agy.enabled` = `~/.cca/agy.json` 存在
   （旧版 cca 没有 `tools.agy`，当作没启用）。`bin` 是找到的 `claude` / `codex` / `agy`，没装为 null。App 只认识的工具才显示，`tools` 里别的键忽略。
@@ -948,7 +948,7 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - `tombs`、`retired` 每一项一个样子。`status`：`banned`（标记过已封号：`cca risk banned`）| `parked`（移出了账号表，登录信息还留着）| `removed`（从账号表删掉了；这两种能补标记：`cca risk banned <email>`）；`reason`：为什么，一句话，没有是空的；
   `id`：这一项的编号（界面认行用）；`key`：还在账号表里的是它的键，不然是 `null`；`team`：不在账号表里、哪个 Team 给过它（编号），不是 Team 给的、不知道的是 `null`；
   `tombstone_id`：封号记录的编号，在这台设备上标记的才有（只有它在这里能用 `cca risk unban` 撤销），别的是 `null`；`protected`：标记封号还不到 30 天，别的账号不能用它用过的出口
-  （移出、删除以后才补标记的一直是 `false`：只算进这一页的统计，不影响别的账号，也不在顶层 `risk` 的封号记录里）。
+  （移出、删除以后才补标记的一直是 `false`：只算进「Claude 墓碑」的统计，不影响别的账号，也不在顶层 `risk` 的封号记录里）。
   别的设备标记、这台设备没有过的账号，只有封号记录里遮过的名字，`email` 是空的。
 - 用了多久：从第一次用它（有请求的第一个小时，各台设备的一起看）算起，在用的算到现在（`age_secs`），移出、删除的算到最后一次用它，封了的算到标记以前最后一次还能用的时候（`end_epoch`）。没有使用记录的说不出来：
   `born_epoch`、`age_secs` / `lifespan_secs` 是 `null`（`end_epoch` 封了的是标记的时间，别的也是 `null`），App 写「没有使用记录」，不写成 0。
@@ -1772,9 +1772,9 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] browser config team\|own 账号` | 账号页「浏览器」一节的「改用 Team 的」、「更多」里的「换回这台 Mac 自己的」（要账号的 `browser.config`） | 无交互命令（4.4b），要同意（`browser_config`）；`result` 的 `browser_config` |
 | `[codex\|agy] browser config set 账号` | 账号页「浏览器」一节的「更多」里的「机型和系统…」（要 `browser.config.pick`） | 提问会话（`browser.config_model`、`browser.config_os`，4.4b）；`result` 的 `browser_config` |
 | `[codex\|agy] browser kernel auto on\|off 账号` | 同上，「更多」里的「自动更新内核」（要 `browser.kernel`） | 无交互命令（4.4b）；`result` 的 `browser_kernel` |
-| `[codex\|agy] browser sync on\|off 账号` | 同上，「更多」里的「自动同步到云端」，和侧栏「浏览器」那一页每个账号的开关（要 `browser.sync`） | 无交互命令（4.4b）；`result` 的 `browser_sync` |
+| `[codex\|agy] browser sync on\|off 账号` | 同上，「更多」里的「自动同步到云端」，和「共享与同步」页的「浏览器」里每个账号的开关（要 `browser.sync`） | 无交互命令（4.4b）；`result` 的 `browser_sync` |
 | `[codex\|agy] browser sync now 账号` | 同上，「更多」里的「立即同步」（要 `hello.browser_sync_now`、账号的 `browser.sync`；关着自动同步时灰着） | 无交互命令（4.4b）；`result` 的 `browser_sync_now`（带 `tool`、`key`） |
-| `browser sync on\|off --all`、`browser backup --all`、`browser sync now --all` | 侧栏「浏览器」那一页的总开关、「全部备份并同步」（要 `hello.browser_sync`）；4.1.2 起分成「全部备份」「全部同步」（要 `hello.browser_sync_now`） | 无交互命令（4.4b）；`result` 的 `browser_sync`、`browser_backup_all`、`browser_sync_now` |
+| `browser sync on\|off --all`、`browser backup --all`、`browser sync now --all` | 「共享与同步」页的「浏览器」里的总开关、「全部备份并同步」（要 `hello.browser_sync`）；4.1.2 起分成「全部备份」「全部同步」（要 `hello.browser_sync_now`） | 无交互命令（4.4b）；`result` 的 `browser_sync`、`browser_backup_all`、`browser_sync_now` |
 | `[codex\|agy] browser backup 账号`、`browser restore 账号 编号`、`browser push 账号`、`browser pull 账号` | 账号页「浏览器」一节的「更多」：「在这台 Mac 上备份」「恢复到…」「存到云端」「从云端恢复…」（要 `can.browser`；云端的照 `cloud`，「存到云端」还要 `owner` 不是 false） | 无交互命令（4.4b）；恢复要同意（`browser_restore`、`browser_pull`）；`result` 的 `browser_backup`、`browser_restore`、`browser_push`、`browser_pull` |
 | `[codex\|agy] browser export 账号 文件 --force`、`browser import 账号 文件` | 账号页「浏览器」一节的「更多」：「导出…」「导入…」（要 `can.browser`；先用保存 / 打开面板选文件） | 提问会话（`browser.export`；`browser.pass`、`browser.import`）；`result` 的 `browser_export`、`browser_import` |
 | `team activate <Team>`、`team upgrade <Team>`、`team browser-profile <Team> add\|rm\|swap …`、`team browser-config <Team> set\|new …` | 「共享与同步」里 Team 卡片的「浏览器服务」、「更多」里的「升级、续费…」（要 `hello.team_upgrade`；4.14；激活、升级要管理员的设备） | 激活是提问会话（免费版不问），升级、续费也是（`team.upgrade`、`team.pay`、`team.activate_code`）；别的无交互命令，`new` 是提问会话（`team.browser_model`）；`result` 的 `team_activated`、`team_browser_profile`、`team_browser_config` |

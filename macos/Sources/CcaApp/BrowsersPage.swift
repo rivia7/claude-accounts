@@ -1,45 +1,31 @@
 import SwiftUI
 
-/// 「浏览器」（侧栏；cca 会自动同步、有账号能用专属浏览器时才有这一页）：这台 Mac 上每个账号的浏览器放在一起看：网站看到的是什么样的电脑（机型、芯片、macOS 版本）、
-/// 上次备份和自动同步。Claude、ChatGPT、Gemini 各一组，一个账号一行；机型和系统、自动同步各改各的，别的操作和账号页「浏览器」一节是同一个「更多」（BrowserMenu）。
-/// 页头「全部同步」请 cca 把存得了云端的账号现在就同步一遍（每台设备都有），「全部备份」把这台 Mac 管的账号一次备份完（Team 给的由建 Team 的设备备份，浏览器开着的
-/// cca 跳过、说一声；旧版 cca 是一个「全部备份并同步」）；「自动同步」那张卡片一起开、一起关。
-struct BrowsersPage: View {
+/// 「浏览器」（「共享与同步」页切换过来的那一样，页头在 `SharingPage`；cca 会自动同步、有账号能用专属浏览器时才有）：这台 Mac 上每个账号的浏览器放在一起看：
+/// 网站看到的是什么样的电脑（机型、芯片、macOS 版本）、上次备份和自动同步。Claude、ChatGPT、Gemini 各一组，一个账号一行；机型和系统、自动同步各改各的，
+/// 别的操作和账号页「浏览器」一节是同一个「更多」（BrowserMenu）；「自动同步」那张卡片一起开、一起关。
+struct BrowsersContent: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        ScrollView {
-            TimelineView(.periodic(from: .now, by: 60)) { ctx in
-                let accounts = model.browserAccounts
-                VStack(alignment: .leading, spacing: 22) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .center) { heading(accounts); Spacer(minLength: 20); actions(accounts) }
-                        VStack(alignment: .leading, spacing: 14) { heading(accounts); actions(accounts) }
-                    }
-                    if !accounts.isEmpty {
-                        BrowsersSyncCard(accounts: accounts.filter { $0.browser?.sync != nil })
-                        ForEach(model.listedTools, id: \.self) { t in
-                            BrowsersGroup(tool: t, accounts: accounts.filter { $0.tool == t }, now: ctx.date.timeIntervalSince1970)
-                        }
-                    }
+        TimelineView(.periodic(from: .now, by: 60)) { ctx in
+            let accounts = model.browserAccounts
+            VStack(alignment: .leading, spacing: 22) {
+                BrowsersSyncCard(accounts: accounts.filter { $0.browser?.sync != nil })
+                ForEach(model.listedTools, id: \.self) { t in
+                    BrowsersGroup(tool: t, accounts: accounts.filter { $0.tool == t }, now: ctx.date.timeIntervalSince1970)
                 }
-                .padding(.top, 24).padding(.bottom, 36).pageColumn()
             }
         }
-        .navigationTitle(Texts.browserTitle)
     }
+}
 
-    private func heading(_ accounts: [Account]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            StatsPageTitle(text: Texts.browserTitle)
-            Text(Texts.browsersSummary(accounts.count))
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
+/// 看「浏览器」时页头的按钮：「全部同步」请 cca 把存得了云端的账号现在就同步一遍（每台设备都有，有这样的账号时），「全部备份」把这台 Mac 管的账号
+/// 一次备份完（Team 给的由建 Team 的设备备份，浏览器开着的 cca 跳过、说一声）；旧版 cca 只有一个「全部备份并同步」
+struct BrowsersActions: View {
+    @Environment(AppModel.self) private var model
+    let accounts: [Account]
 
-    /// 页头的按钮：「全部备份」（这台 Mac 管的账号有的时候）、「全部同步」（有存得了云端的账号的时候）；旧版 cca 只有「全部备份并同步」
-    @ViewBuilder private func actions(_ accounts: [Account]) -> some View {
+    var body: some View {
         if model.browserSyncNowAvailable {
             let mine = accounts.filter { $0.browser?.backsUp == true }
             let synced = accounts.filter { $0.browser?.sync != nil }
@@ -48,13 +34,13 @@ struct BrowsersPage: View {
                 if !synced.isEmpty { syncButton(synced) }
             }
         } else {
-            saveButton(accounts)
+            saveButton
         }
     }
 
     private var idle: Bool { model.phase == .ready && !model.browserSavingAll && !model.browserSyncingAll && model.browserWorking.isEmpty }
 
-    private func saveButton(_ accounts: [Account]) -> some View {
+    private var saveButton: some View {
         let cloud = accounts.contains { $0.browser?.sync?.auto == true }
         return SectionAction(model.browserSavingAll ? Texts.browserSavingAll : Texts.browsersSave(cloud), systemImage: "externaldrive.badge.checkmark", prominent: true) {
             model.browserBackupAll()
@@ -210,46 +196,5 @@ private struct BrowsersRow: View {
             }
         }
         .fixedSize()
-    }
-}
-
-/// 侧栏的「浏览器」
-struct BrowsersSidebarRow: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: 10) {
-            BrowsersMark(size: 23).frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Texts.browserTitle).font(.body.weight(.medium))
-                Text("机型、系统和云端同步").font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if model.browserSavingAll { ProgressView().controlSize(.small) }
-        }
-        .sidebarRowPadding()
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// “浏览器”的图标：一扇窗，上面一条是地址栏。和用量统计、客户端更新的图标一套画法（粗圆的线，不带底；线细一点：窗里还有一道，粗了糊成一团）；
-/// 颜色是 Logo 的蓝渐变到玫红（左上角先掺一点白），和上下几个图标分得开。
-struct BrowsersMark: View {
-    var size: CGFloat = 22
-
-    var body: some View {
-        Canvas { ctx, s in
-            let w = s.width
-            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * w) }
-            var g = Path()
-            g.addRoundedRect(in: CGRect(x: 0.11 * w, y: 0.17 * w, width: 0.78 * w, height: 0.66 * w), cornerSize: CGSize(width: 0.16 * w, height: 0.16 * w), style: .continuous)
-            g.move(to: p(0.11, 0.41)); g.addLine(to: p(0.89, 0.41))
-            let shade = Gradient(stops: [.init(color: Brand.blue.mix(with: .white, by: 0.25), location: 0),
-                                         .init(color: Brand.blue, location: 0.35), .init(color: Brand.rose, location: 1)])
-            ctx.stroke(g, with: .linearGradient(shade, startPoint: p(0.15, 0), endPoint: p(0.85, 1)),
-                       style: StrokeStyle(lineWidth: w * 0.13, lineCap: .round, lineJoin: .round))
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 }

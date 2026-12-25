@@ -48,6 +48,7 @@ import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.NoteShown
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.ReorderTarget
+import com.cca.remote.model.RiskMode
 import com.cca.remote.model.SessionsMode
 import com.cca.remote.model.TerminalSession
 import com.cca.remote.model.Tip
@@ -476,7 +477,7 @@ object TestDriver {
     }
 
     /**
-     * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控、Claude 墓碑、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
+     * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控（风险检测、Claude 墓碑）、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
      * 判别器的偏好表（在改「只读代码」那一类）→ screen ready
      */
     private suspend fun remotePage(model: AppModel, screen: String) {
@@ -503,9 +504,9 @@ object TestDriver {
                 model.openBrowserPick(BrowserPickTarget(p, a.id))
             }
             "browsers" -> {
-                // 头一台能管理的电脑上所有账号的浏览器（总览那台电脑的「⋯」推进来的那一页）
-                model.setTab(AppTab.Overview)
-                model.popToRoot(AppTab.Overview)
+                // 头一台能管理的电脑上所有账号的浏览器（「共享与同步」页上那台电脑的那一行推进来的那一页）
+                model.setTab(AppTab.Sharing)
+                model.popToRoot(AppTab.Sharing)
                 val p = s.peers.firstOrNull { s.canOpenBrowsers(it) } ?: return say("screen fail no_browsers")
                 model.openBrowsers(p)
             }
@@ -513,15 +514,15 @@ object TestDriver {
                 // 头一台能管理的电脑的「账号风控」（总览那台电脑的「⋯」推进来的那一页）：默认只有 Claude 开着检测
                 model.setTab(AppTab.Overview)
                 model.popToRoot(AppTab.Overview)
-                val p = s.peers.firstOrNull { s.manageable(it) && s.canOpenRisk(it) } ?: return say("screen fail no_risk")
-                model.openRisk(p)
+                val p = s.peers.firstOrNull { s.manageable(it) && s.hasRiskCheck(it) } ?: return say("screen fail no_risk")
+                model.openRisk(p, RiskMode.Check)
             }
             "cemetery" -> {
-                // 头一台有 Claude 账号的电脑的「Claude 墓碑」（总览那台电脑的「⋯」、「账号风控」页推进来的那一页）
+                // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的
                 model.setTab(AppTab.Overview)
                 model.popToRoot(AppTab.Overview)
-                val p = s.peers.firstOrNull { s.canOpenCemetery(it) } ?: return say("screen fail no_cemetery")
-                model.openCemetery(p)
+                val p = s.peers.firstOrNull { s.hasCemetery(it) } ?: return say("screen fail no_cemetery")
+                model.openRisk(p, RiskMode.Cemetery)
             }
             "list-manage" -> {
                 // 请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」

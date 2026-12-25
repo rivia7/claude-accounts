@@ -78,7 +78,7 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有 `cca team upgrade`（升级、续费浏览器服务：选一种、在浏览器里付款，或者输激活码，PROTOCOL 4.14）；旧版 cca 没有这个字段，App 给「输入激活码…」
     var teamUpgrade: Int?
     /// 账号的浏览器会自动和云端同步，能一起备份、一起开关（`cca browser backup --all`、`cca browser sync on|off --all`，cca 4.1.1 起，PROTOCOL 4.4b）；
-    /// 旧版 cca 没有这个字段，App 不给「浏览器」那一页
+    /// 旧版 cca 没有这个字段，App 的「共享与同步」页没有「浏览器」
     var browserSync: Int?
     /// 「全部同步」和「全部备份」分开（`cca browser sync now --all`，cca 4.1.2 起，PROTOCOL 4.4b）：备份只做这台 Mac 管的账号（账号的 `browser.owner`），
     /// 每台设备都能同步；旧版 cca 没有这个字段，App 只给「全部备份并同步」

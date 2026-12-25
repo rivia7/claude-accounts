@@ -1,66 +1,33 @@
 import SwiftUI
 
-/// 「Claude 墓碑」（侧栏独立的一页，要 `hello.cemetery` 和 `state.cemetery`）：Claude 账号一般能用多久——几个在用、几个被封了、存活率、
-/// 各用了多久；下面是已封号的、在用的、已移出或删除的各一个列表。数字都是 cca 算好的，说法在 `Texts.cemetery…`。
-struct CemeteryPage: View {
+/// 「Claude 墓碑」（「账号风控」页切换过来的那一样，页头在 `RiskPage`；要 `hello.cemetery` 和 `state.cemetery`）：Claude 账号一般能用多久——
+/// 几个在用、几个被封了、存活率、各用了多久；下面是已封号的、在用的、已移出或删除的各一个列表。数字都是 cca 算好的，说法在 `Texts.cemetery…`。
+struct CemeteryContent: View {
     @Environment(AppModel.self) private var model
+    let now: Double
 
     var body: some View {
-        ScrollView {
-            let cm = model.state?.cemetery
-            let now = Date().timeIntervalSince1970
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                if model.state == nil {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在读取…").foregroundStyle(.secondary)
-                    }
-                } else if let cm, cm.totalAccounts > 0 {
-                    CemeterySummary(cemetery: cm)
-                    if cm.buckets.contains(where: { $0.total > 0 }) {
-                        CemeteryBucketsCard(cemetery: cm)
-                    }
-                    CemeteryTombsSection(cemetery: cm, now: now)
-                    if !cm.active.isEmpty {
-                        CemeteryListSection("在用（\(cm.active.count)）", items: cm.active) {
-                            CemeteryActiveRow(item: $0, now: now)
-                        }
-                    }
-                    if !cm.retired.isEmpty {
-                        CemeteryListSection("已移出或删除（\(cm.retired.count)）", note: Texts.cemeteryRetiredNote, items: cm.retired) {
-                            CemeteryGoneRow(item: $0, now: now)
-                        }
-                    }
-                } else {
-                    ContentUnavailableView(Texts.cemeteryEmptyTitle, systemImage: "archivebox",
-                                           description: Text(Texts.cemeteryEmptyText))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
+        if let cm = model.state?.cemetery, cm.totalAccounts > 0 {
+            CemeterySummary(cemetery: cm)
+            if cm.buckets.contains(where: { $0.total > 0 }) {
+                CemeteryBucketsCard(cemetery: cm)
+            }
+            CemeteryTombsSection(cemetery: cm, now: now)
+            if !cm.active.isEmpty {
+                CemeteryListSection("在用（\(cm.active.count)）", items: cm.active) {
+                    CemeteryActiveRow(item: $0, now: now)
                 }
             }
-            .padding(.top, 24)
-            .padding(.bottom, 36)
-            .pageColumn()
-        }
-        .navigationTitle(Texts.cemeteryTitle)
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                StatsPageTitle(text: Texts.cemeteryTitle)
-                Spacer(minLength: 8)
-                if model.riskAvailable {
-                    SectionAction(Texts.riskTitle, systemImage: "shield.lefthalf.filled") {
-                        model.selection = .risk
-                    }
+            if !cm.retired.isEmpty {
+                CemeteryListSection("已移出或删除（\(cm.retired.count)）", note: Texts.cemeteryRetiredNote, items: cm.retired) {
+                    CemeteryGoneRow(item: $0, now: now)
                 }
             }
-            Text(Texts.cemeteryIntro)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            ContentUnavailableView(Texts.cemeteryEmptyTitle, systemImage: "archivebox",
+                                   description: Text(Texts.cemeteryEmptyText))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
         }
     }
 }
@@ -480,24 +447,5 @@ private struct CemeteryActiveRow: View {
         .buttonStyle(.plain)
         .background(hover.wrappedValue ? Color.primary.opacity(0.04) : Color.clear)
         .onHover { hover.wrappedValue = $0 }
-    }
-}
-
-/// 侧栏的「Claude 墓碑」行：几个在用、几个已封号
-struct CemeterySidebarRow: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: 10) {
-            CemeteryMark(size: 23).frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Texts.cemeteryTitle).font(.body.weight(.medium))
-                Text(Texts.cemeterySidebarSubtitle(model.state?.cemetery))
-                    .font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-        }
-        .sidebarRowPadding()
-        .accessibilityElement(children: .combine)
     }
 }

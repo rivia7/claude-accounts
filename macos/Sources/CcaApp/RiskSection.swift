@@ -13,7 +13,7 @@ struct RiskSection: View {
                     HStack(spacing: 8) {
                         Tag(text: Texts.riskBadgeText(rk), color: Palette.risk(rk))
                         if model.riskAvailable {
-                            Button("查看全部账号") { model.selection = .risk }
+                            Button("查看全部账号") { model.openRisk(.check) }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                         }

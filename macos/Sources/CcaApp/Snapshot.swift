@@ -140,17 +140,16 @@ enum Snapshot {
                 m.officeLayout = .compact
                 m.selection = .office
             },
-            // 所有账号的浏览器：网站看到的是什么样的电脑、上次备份和自动同步
+            // 「共享与同步」页的「浏览器」：所有账号的浏览器，网站看到的是什么样的电脑、上次备份和自动同步
             Scene(name: "browsers") { m in
-                m.selection = .browsers
+                m.openSharing(.browsers)
             },
+            // 「账号风控」页的「风险检测」和「Claude 墓碑」
             Scene(name: "risk") { m in
-                guard m.riskAvailable else { return }
-                m.selection = .risk
+                m.openRisk(.check)
             },
             Scene(name: "cemetery") { m in
-                guard m.cemeteryAvailable else { return }
-                m.selection = .cemetery
+                m.openRisk(.cemetery)
             },
             Scene(name: "client-updates") { m in
                 m.selection = .clientUpdates
@@ -315,17 +314,17 @@ enum Snapshot {
             },
             // 共享与同步：Team（书房组的管理员、被设计组移除了）
             Scene(name: "sharing") { m in
-                m.selection = .sharing
+                m.openSharing(.team)
             },
             // Team：这台设备在两个 Team 里（一个是管理员：展开着设备和账号；一个被管理员移除了）
             Scene(name: "teams") { m in
                 m.teamFilter = .all
-                m.selection = .sharing
+                m.openSharing(.team)
                 if let t = m.teams.first(where: \.isAdmin), !m.teamExpanded.contains(t.id) { m.toggleTeam(t) }
             },
             // 浏览器服务展开着（哪些账号用独立浏览器、给它们定的配置），各档的对照弹出来
             Scene(name: "teams-browser") { m in
-                m.selection = .sharing
+                m.openSharing(.team)
                 for t in m.teams where m.teamExpanded.contains(t.id) { m.toggleTeam(t) }
                 if let t = m.teams.first(where: \.isAdmin), !m.teamBrowserOpen.contains(t.id) { m.toggleTeamBrowser(t) }
             },

@@ -496,11 +496,12 @@ func browserProtocolTests() {
     let t9 = pageTransport(hello.replacingOccurrences(of: #" "browser_sync": 1,"#, with: ""))
     let m9 = makeModel(t9)
     await m9.start()
-    m9.selection = .browsers
+    m9.openSharing(.browsers)
     m9.browserBackupAll()
     m9.setBrowserSyncAll(on: true)
     await m9.loadState()
-    check("旧版 cca（hello 没有 browser_sync）：没有这一页，选着它的回到总览，不发命令", !m9.browsersAvailable && m9.selection == .office && runs(t9).isEmpty, "\(runs(t9))")
+    check("旧版 cca（hello 没有 browser_sync）：「共享与同步」页没有「浏览器」，要看它的看到 Team，不发命令",
+          !m9.browsersAvailable && !m9.sharingViewSwitchable && m9.selection == .sharing && m9.sharingViewShown == .team && runs(t9).isEmpty, "\(runs(t9))")
     m9.shutdown()
     let t10 = pageTransport(hello.replacingOccurrences(of: #" "browser_sync_now": 1,"#, with: ""))
     let m10 = makeModel(t10)

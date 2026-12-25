@@ -1,9 +1,11 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 一台电脑上的账号风控（Mac App 侧栏的「账号风控」；从总览那台电脑的「⋯」或账号详情页的「账号风控」一节推进来）：每种工具一组，
-/// 列官方账号的风险评分、关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关每种工具的检测
-/// （默认只有 Claude 开着）和启动前的检查，改时间间隔，标记和撤销封号，恢复提醒。
+/// 一台电脑上的账号风控（Mac App 侧栏的「账号风控」；从总览那台电脑的「⋯」或账号详情页的「账号风控」一节推进来），两样，标题下面切换
+/// （AppModel.riskMode，记着；电脑只放上来一样时没有切换）：
+/// - 「风险检测」：每种工具一组，列官方账号的风险评分、关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关
+///   每种工具的检测（默认只有 Claude 开着）和启动前的检查，改时间间隔，标记和撤销封号，恢复提醒
+/// - 「Claude 墓碑」（CemeteryContent）：Claude 账号一般能用多久、哪些被封了
 struct RiskView: View {
     @Environment(AppModel.self) private var model
     let ref: RiskRef
@@ -24,28 +26,19 @@ struct RiskView: View {
     }
 
     private func page(_ peer: Peer, _ host: HostStatus, now: Double) -> some View {
-        let canManage = model.manageable(peer)
-        let known = AccountShelf.knownTools
-        let tools = known + Set(host.accounts.map(\.tool)).subtracting(known).sorted()
+        let cemetery = model.riskModeShown(peer) == .cemetery ? host.cemetery : nil
         return ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text(Texts.riskPageSubtitle(host, machine: peer.name))
+                Text(cemetery != nil ? Texts.cemeteryIntro : Texts.riskPageSubtitle(host, machine: peer.name))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-
-                if let settings = host.riskSettings {
-                    RiskPolicyCard(peer: peer, settings: settings, canManage: canManage)
+                if model.hasRiskCheck(peer), model.hasCemetery(peer) { RiskModePicker() }
+                if let cemetery {
+                    CemeteryContent(peer: peer, host: host, cemetery: cemetery, now: now)
+                } else {
+                    checks(peer, host, now: now)
                 }
-
-                ForEach(tools, id: \.self) { t in
-                    let official = host.accounts.filter { $0.tool == t && !$0.isAPI }
-                    let report = host.risk?.tools[t]
-                    if !official.isEmpty || !(report?.tombstones.isEmpty ?? true) || !(report?.mutedRepos.isEmpty ?? true) {
-                        RiskToolGroup(peer: peer, tool: t, accounts: official, report: report, settings: host.riskSettings, canManage: canManage, now: now)
-                    }
-                }
-
                 UploadedLine(now: now, only: peer.pid)
             }
             .padding(.horizontal, 20)
@@ -53,6 +46,38 @@ struct RiskView: View {
             .padding(.bottom, 30)
             .pageColumn()
         }
+    }
+
+    @ViewBuilder
+    private func checks(_ peer: Peer, _ host: HostStatus, now: Double) -> some View {
+        let canManage = model.manageable(peer)
+        let known = AccountShelf.knownTools
+        let tools = known + Set(host.accounts.map(\.tool)).subtracting(known).sorted()
+        if let settings = host.riskSettings {
+            RiskPolicyCard(peer: peer, settings: settings, canManage: canManage)
+        }
+        ForEach(tools, id: \.self) { t in
+            let official = host.accounts.filter { $0.tool == t && !$0.isAPI }
+            let report = host.risk?.tools[t]
+            if !official.isEmpty || !(report?.tombstones.isEmpty ?? true) || !(report?.mutedRepos.isEmpty ?? true) {
+                RiskToolGroup(peer: peer, tool: t, accounts: official, report: report, settings: host.riskSettings, canManage: canManage, now: now)
+            }
+        }
+    }
+}
+
+/// 「风险检测」「Claude 墓碑」（Mac App「账号风控」页的切换；AppModel.riskMode）
+private struct RiskModePicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Picker("看哪一样", selection: Binding(get: { model.riskMode }, set: { model.riskMode = $0 })) {
+            Text(Texts.riskViewCheck).tag(RiskMode.check)
+            Text(Texts.cemeteryTitle).tag(RiskMode.cemetery)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 }
 
@@ -149,17 +174,6 @@ private struct RiskToolGroup: View {
                     }
                 }
                 Spacer(minLength: 8)
-                if tool == "claude", model.canOpenCemetery(peer) {
-                    Button {
-                        model.openCemetery(on: peer)
-                    } label: {
-                        Label(Texts.cemeteryTitle, systemImage: "archivebox")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                }
                 if canManage, settings?.watch[tool] != nil {
                     RiskWatchSwitch(peer: peer, tool: tool, on: watched).disabled(blocked != nil)
                 }
@@ -405,14 +419,9 @@ struct AccountRiskSection: View {
                     Tag(text: Texts.riskBadgeText(rk), color: Palette.risk(rk))
                     Spacer(minLength: 4)
                     Menu {
-                        if model.canOpenRisk(peer) {
-                            Button { model.openRisk(on: peer) } label: {
+                        if model.hasRiskCheck(peer) {
+                            Button { model.openRisk(on: peer, .check) } label: {
                                 Label("查看全部账号", systemImage: "shield.lefthalf.filled")
-                            }
-                        }
-                        if account.tool == "claude", model.canOpenCemetery(peer) {
-                            Button { model.openCemetery(on: peer) } label: {
-                                Label(Texts.cemeteryTitle, systemImage: "archivebox")
                             }
                         }
                         if canManage {

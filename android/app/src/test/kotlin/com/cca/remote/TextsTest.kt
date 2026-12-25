@@ -341,11 +341,11 @@ class TextsTest {
         val short = item.copy(status = "removed", bornEpoch = at("2026-11-06T10:00:00Z"), lifespanSecs = 7200, node = "", reason = "已从账号列表删除")
         assertEquals("用了 2 小时 · 11 月 6 日 · 已从账号列表删除", Texts.cemeteryGone(short, now))
         assertEquals(
-            "确认 Claude 账号「主力二号」已经被封了吗？封号时间按最后一次使用（11 月 6 日）算。只算进这一页的统计，不影响其他账号。",
+            "确认 Claude 账号「主力二号」已经被封了吗？封号时间按最后一次使用（11 月 6 日）算。只算进「Claude 墓碑」的统计，不影响其他账号。",
             Texts.cemeteryMarkAsk(short, now),
         )
         assertEquals(
-            "确认 Claude 账号「主力二号」已经被封了吗？它没有使用记录，算不出用了多久。只算进这一页的统计，不影响其他账号。",
+            "确认 Claude 账号「主力二号」已经被封了吗？它没有使用记录，算不出用了多久。只算进「Claude 墓碑」的统计，不影响其他账号。",
             Texts.cemeteryMarkAsk(unknown.copy(status = "removed", endEpoch = null), now),
         )
 

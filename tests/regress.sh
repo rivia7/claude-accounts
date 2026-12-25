@@ -85,8 +85,8 @@ rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
 unhold_tty() { kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; rm -f "$T/tty.fifo"; HOLD=""; }
-waitfor() { local i; for i in $(seq 1 50); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }   # waitfor 字 文件：等文件里出现这些字（最多 5 秒）
-sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }   # sl_wait 字 文件：最多等 20 秒（真终端里起的会话慢一些）
+waitfor() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }   # waitfor 字 文件：等文件里出现这些字（最多 20 秒：全量时几十节同时跑，5 秒里会话不一定起得来）
+sl_wait() { waitfor "$@"; }   # sl_wait 字 文件：同上，等真终端里起的会话
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
@@ -4261,7 +4261,7 @@ ok "_gui state：每个会话的用量（PROTOCOL 2.2 的 cost_sessions，只在
 ok "_gui state：按金额挑的会话用量（cost_sessions_by_usd，会话用量页的「按金额」）：同样这几个会话（每种工具都不到 100 个）、每一项和 cost_sessions 里的一模一样，金额多的在前" 'printf "%s" "$out" | jok "(lambda s, u: len(u) == len(s) == 3 and all(x in s for x in u) and all(a[\"usd\"] >= b[\"usd\"] for a, b in zip(u, u[1:])))(d[\"cost_sessions\"], d[\"cost_sessions_by_usd\"])"'
 costlog "$H" more
 run CCA_COST= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
-for i in $(seq 1 100); do costreq 4 && break; sleep 0.1; done
+for i in $(seq 1 300); do costreq 4 && break; sleep 0.1; done   # 后台优先级起的（spawn_background：只用能效核），全量时几十节同时跑，10 秒不一定轮得到它
 ok "命令行会话结束后在后台统计一次（cca _cost-sync，最多 5 分钟一次）：新的请求算进来了" 'costreq 4 && [ -f "$H/.cca/cost/last" ] && gj state | jok "acct(0, \"alice@example.com\")[\"cost\"][\"summary\"][\"requests\"] == 4"'
 "$TESTBIN" touch-ago "$H/.cca/cost/last" 60   # 上次起是 1 分钟以前
 run CCA_COST= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1

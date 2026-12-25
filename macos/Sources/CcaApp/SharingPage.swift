@@ -1,34 +1,42 @@
 import SwiftUI
 
-/// 共享与同步：Team（PROTOCOL 4.14，`TeamsCard`）给这台设备的账号。只在 cca 有 Team（`hello.team`）时才有这一页；状态、账号数都照
-/// cca 给的（`config.teams`），不在界面里重算；加入、新建、部署是提问会话，退出由 cca 先问同意。
+/// 共享与同步（侧栏），两样，标题下面切换（只有一样时没有切换）：
+/// - 「Team」（PROTOCOL 4.14，`TeamsCard`）：给这台设备的账号，cca 有 Team（`hello.team`）时才有。状态、账号数都照 cca 给的（`config.teams`），
+///   不在界面里重算；加入、新建、部署是提问会话，退出由 cca 先问同意
+/// - 「浏览器」（`BrowsersContent`）：这台 Mac 上所有账号的浏览器，cca 会自动同步、有账号能用专属浏览器时才有
 struct SharingPage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         ScrollView {
+            let browsers = model.sharingViewShown == .browsers
             VStack(alignment: .leading, spacing: 22) {
-                if model.teams.isEmpty {
-                    heading
-                } else {
-                    // 说明可以折行：标题那一栏至少留 420，窗口再窄操作就排到下面一行
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .center, spacing: 20) {
-                            heading.frame(minWidth: 420, idealWidth: 420, maxWidth: .infinity, alignment: .leading)
-                            actions
-                        }
-                        VStack(alignment: .leading, spacing: 14) { heading; actions }
+                SwitchedPageHeader(
+                    Texts.sharingTitle,
+                    note: browsers ? Texts.browsersSummary(model.browserAccounts.count) : Texts.sharingTeamNote,
+                    busy: browsers ? nil : model.teamBusy,
+                    views: model.sharingViewSwitchable ? [(SharingView.team, Texts.sharingViewTeam), (.browsers, Texts.browserTitle)] : [],
+                    selection: Binding(get: { model.sharingView }, set: { model.sharingView = $0 })
+                ) {
+                    if browsers {
+                        BrowsersActions(accounts: model.browserAccounts)
+                    } else if !model.teams.isEmpty {
+                        teamActions
                     }
                 }
-                if model.teamAvailable { TeamsCard() }
+                if browsers {
+                    BrowsersContent()
+                } else if model.teamAvailable {
+                    TeamsCard()
+                }
             }
             .padding(.top, 24).padding(.bottom, 36).pageColumn()
         }
-        .navigationTitle("共享与同步")
+        .navigationTitle(Texts.sharingTitle)
     }
 
     /// 管所有 Team 的操作：和别的页一样在页标题右边（管一个 Team 的在它那张卡片上）
-    private var actions: some View {
+    private var teamActions: some View {
         GlassRow {
             SectionAction("同步配置", systemImage: "arrow.clockwise") { model.syncTeams() }
                 .help("各个 Team 马上同步一次配置（平时每小时自动同步）：有新的就马上照它改账号表")
@@ -39,32 +47,25 @@ struct SharingPage: View {
         }
         .disabled(model.flow != nil || model.teamBusy)
     }
-
-    private var heading: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text("共享与同步").font(.system(size: 24, weight: .semibold))
-                if model.teamBusy { ProgressView().controlSize(.small) }
-            }
-            Text("Team 给这台 Mac 的账号：管理员定好每个账号走哪个节点、给哪些设备；设备统计、折合金额经这个 Team 的服务器在几台设备之间同步。")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
 }
 
+/// 侧栏的「共享与同步」：在哪个 Team 里、有没有「浏览器」；右边是各个 Team 的档位，或者「Team 要处理」；正在一起备份、同步所有账号的浏览器时转个圈
 struct SharingRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let failing = model.teams.contains { $0.state.failing }
         HStack(spacing: 10) {
             SharingMark(size: 23).frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text("共享与同步").font(.body.weight(.medium))
-                Text(Texts.sharingSubtitle(teams: model.teams.map(\.name))).font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
+                Text(Texts.sharingTitle).font(.body.weight(.medium))
+                // 「Team 要处理」占了右边的地方：只说 Team，写上「浏览器」会截断
+                Text(Texts.sharingSubtitle(teams: model.teamAvailable ? model.teams.map(\.name) : nil, browsers: model.browsersAvailable && !failing))
+                    .font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
             }
             Spacer(minLength: 4)
-            if model.teams.contains(where: { $0.state.failing }) {
+            if model.browserSavingAll || model.browserSyncingAll { ProgressView().controlSize(.small) }
+            if failing {
                 Tag(text: "Team 要处理", color: .orange)
             } else {
                 HStack(spacing: 4) { ForEach(model.teams.prefix(3)) { TierSeal(tier: $0.liveTier, size: 17) } }

@@ -1039,8 +1039,9 @@ enum Texts {
         return s.why.map { "上次没存：" + $0 } ?? "自动同步开着"
     }
 
-    /// 一台电脑上所有账号的浏览器那一页（Mac App 侧栏的「浏览器」）：菜单里打开它的那一项
+    /// 一台电脑上所有账号的浏览器那一页（Mac App「共享与同步」页的「浏览器」）：打开它的那一行（「共享与同步」页那台电脑里的、账号页菜单里的）
     static let browsersTitle = "所有账号的浏览器"
+    static let browsersEntry = "机型、系统和云端同步"
 
     /// 那一页一行里的小字（Mac 的 browsersNote）：Team 换了新的一版、还没换上的先说一句（那一行写的还是网站现在看到的那一台）；上次备份；
     /// 自动同步有话要说的接在后面（开着、关着看旁边的开关）。team：这个账号是哪个 Team 给的
@@ -1361,6 +1362,14 @@ enum Texts {
     // MARK: 账号风控（Mac App 的 Texts.risk…；叫法见 docs/dev/risk.md）
 
     static let riskTitle = "账号风控"
+    /// 「账号风控」页的切换（Mac App 的同一句）：这一样和「Claude 墓碑」（cemeteryTitle）
+    static let riskViewCheck = "风险检测"
+
+    /// 「⋯」里「账号风控」下面那句：这一页有什么（check：有风险检测；cemetery：有 Claude 墓碑）
+    static func riskEntry(check: Bool, cemetery: Bool) -> String {
+        if !check { return cemeteryTitle }
+        return cemetery ? "\(riskViewCheck)、\(cemeteryTitle)" : "风险评分、账号关联、封号记录"
+    }
 
     static func riskLevelText(_ l: AccountRisk.Level) -> String {
         switch l {
@@ -1467,8 +1476,6 @@ enum Texts {
 
     static let cemeteryTitle = "Claude 墓碑"
     static let cemeteryIntro = "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少。第三方 API 账号不算在内。"
-    static let cemeteryEmptyTitle = "还没有 Claude 账号"
-    static let cemeteryEmptyText = "加上 Claude 账号以后，这里会显示它们用了多久、有没有被封。第三方 API 账号不算在内。"
     /// 几个数字是怎么算的
     static let cemeteryRateNote = "存活率按用过的天数估算：在用的账号只算已经用过的天数，移出或删除的只算到最后一次用它的时候，没有使用记录的不算。折合金额最多算 14 周的。"
     static let cemeteryNoBans = "还没有封号记录。账号被封了，在它的页面上点「标记为已封号…」，就会记到这里。"
@@ -1537,7 +1544,7 @@ enum Texts {
     /// 给已移出或删除的补标记之前问的：按哪天算、只算进统计
     static func cemeteryMarkAsk(_ t: HostCemetery.TombItem, now: Double) -> String {
         let when = t.endEpoch.map { "封号时间按最后一次使用（\(dayText($0, now: now))）算" } ?? "它没有使用记录，算不出用了多久"
-        return "确认 Claude 账号「\(t.name)」已经被封了吗？\(when)。只算进这一页的统计，不影响其他账号。"
+        return "确认 Claude 账号「\(t.name)」已经被封了吗？\(when)。只算进「Claude 墓碑」的统计，不影响其他账号。"
     }
 
     /// 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么”

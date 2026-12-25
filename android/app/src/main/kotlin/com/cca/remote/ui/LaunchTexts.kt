@@ -431,8 +431,9 @@ fun Texts.browserSyncNote(b: AccountBrowser): String? {
     return s.why?.let { "上次没存：" + it } ?: "自动同步开着"
 }
 
-/** 一台电脑上所有账号的浏览器那一页（Mac App 侧栏的「浏览器」）：菜单里打开它的那一项 */
+/** 一台电脑上所有账号的浏览器那一页（Mac App「共享与同步」页的「浏览器」）：打开它的那一行（「共享与同步」页那台电脑里的、账号页菜单里的） */
 val Texts.browsersTitle: String get() = "所有账号的浏览器"
+val Texts.browsersEntry: String get() = "机型、系统和云端同步"
 
 /**
  * 那一页一行里的小字（Mac 的 browsersNote）：Team 换了新的一版、还没换上的先说一句（那一行写的还是网站现在看到的那一台）；上次备份；

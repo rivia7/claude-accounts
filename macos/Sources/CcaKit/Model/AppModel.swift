@@ -15,18 +15,25 @@ enum SidebarItem: Hashable, Sendable {
     case routing
     /// 远程会话：可以接入的会话（这台 Mac 上的、配对过的机器上的）、配对、内嵌的终端（cca 有远程会话时才有这一项）
     case remoteSessions
-    /// 共享与同步：这台设备在哪些 Team 里、加入和新建 Team、管理员的设备和账号（cca 有 Team 时才有这一项）
+    /// 共享与同步，两样（SharingView，页上切换）：Team（这台设备在哪些 Team 里、加入和新建 Team、管理员的设备和账号）；浏览器（这台 Mac 上每个账号
+    /// 的浏览器放在一起看，各自能改、能一起备份、一起开关自动同步）。有其中一样就有这一项（AppModel.sharingPageAvailable）
     case sharing
-    /// 浏览器：这台 Mac 上每个账号的浏览器放在一起看（网站看到的是什么样的电脑、备份和云端同步），各自能改、能一起备份、一起开关自动同步
-    /// （cca 有自动同步、有账号能用专属浏览器时才有这一项）
-    case browsers
-    /// 账号风控：单账号三维风控评分、同工具多账号关联图谱、30 天封号墓碑防连坐与仓库豁免（cca 有 `hello.risk` 和 `state.risk` 时才有这一项）
+    /// 账号风控，两样（RiskView，页上切换）：风险检测（风险评分、账号之间的关联、30 天的封号记录）；Claude 墓碑（Claude 账号用了多久、哪些被封了、
+    /// 花了多少）。有其中一样就有这一项（AppModel.riskPageAvailable）
     case risk
-    /// Claude 墓碑：Claude 账号用了多久、哪些被封了、花了多少；移出、删除的单独列（cca 有 `hello.cemetery` 和 `state.cemetery` 时才有这一项）
-    case cemetery
     case clientUpdates
 
     var account: AccountRef? { if case .account(let r) = self { return r }; return nil }
+}
+
+/// 「共享与同步」页看哪一样（AppModel.sharingView，记在 App 的设置里，默认 Team）：Team，还是这台 Mac 上所有账号的浏览器
+enum SharingView: String, Sendable, CaseIterable {
+    case team, browsers
+}
+
+/// 「账号风控」页看哪一样（AppModel.riskView，记在 App 的设置里，默认风险检测）：风险检测，还是 Claude 墓碑
+enum RiskView: String, Sendable, CaseIterable {
+    case check, cemetery
 }
 
 enum ActivityKind: Sendable, Equatable {
@@ -324,6 +331,50 @@ final class AppModel {
         }
     }
 
+    /// 「共享与同步」页看 Team 还是浏览器（默认 Team）。界面上用 sharingViewShown
+    var sharingView: SharingView = .team {
+        didSet {
+            guard sharingView != oldValue else { return }
+            defaults.set(sharingView.rawValue, forKey: Prefs.sharingView)
+        }
+    }
+    /// 有没有「共享与同步」那一页：cca 有 Team，或者有「浏览器」那一样
+    var sharingPageAvailable: Bool { teamAvailable || browsersAvailable }
+    /// 给不给「Team」「浏览器」的切换
+    var sharingViewSwitchable: Bool { teamAvailable && browsersAvailable }
+    /// 实际显示的（只有一样时就是它）；设置里的不改
+    var sharingViewShown: SharingView {
+        if !browsersAvailable { return .team }
+        return teamAvailable ? sharingView : .browsers
+    }
+    /// 打开「共享与同步」，看着 view 那一样（账号页的「所有账号的浏览器」）
+    func openSharing(_ view: SharingView) {
+        sharingView = view
+        selection = .sharing
+    }
+
+    /// 「账号风控」页看风险检测还是 Claude 墓碑（默认风险检测）。界面上用 riskViewShown
+    var riskView: RiskView = .check {
+        didSet {
+            guard riskView != oldValue else { return }
+            defaults.set(riskView.rawValue, forKey: Prefs.riskView)
+        }
+    }
+    /// 有没有「账号风控」那一页：有风险检测，或者有 Claude 墓碑
+    var riskPageAvailable: Bool { riskAvailable || cemeteryAvailable }
+    /// 给不给「风险检测」「Claude 墓碑」的切换
+    var riskViewSwitchable: Bool { riskAvailable && cemeteryAvailable }
+    /// 实际显示的（只有一样时就是它）；设置里的不改
+    var riskViewShown: RiskView {
+        if !cemeteryAvailable { return .check }
+        return riskAvailable ? riskView : .cemetery
+    }
+    /// 打开「账号风控」，看着 view 那一样（账号页的「查看全部账号」）
+    func openRisk(_ view: RiskView) {
+        riskView = view
+        selection = .risk
+    }
+
     /// 「评审导图」顶上的「并行评审怎么用」：点过的（展开、收起）记在设置里；没点过的是 nil，照有没有评过的会话（还没有时展开着）
     var reviewGuideOpen: Bool? {
         didSet {
@@ -473,6 +524,9 @@ final class AppModel {
         static let costSessionOrder = "cost.sessions.order"
         /// 「会话与评审」页看哪一样（SessionsView：usage、map）
         static let sessionsView = "sessions.view"
+        /// 「共享与同步」页看哪一样（SharingView：team、browsers）、「账号风控」页看哪一样（RiskView：check、cemetery）
+        static let sharingView = "sharing.view"
+        static let riskView = "risk.view"
         /// 评审导图顶上的「并行评审怎么用」点过没有：open、closed（没点过的没有这一项：照有没有评过的会话）
         static let reviewGuide = "review.guide"
         /// 按 Team 筛选账号（TeamFilter.stored）：侧栏、总览、菜单栏面板共用
@@ -523,6 +577,8 @@ final class AppModel {
         if let v = defaults.string(forKey: Prefs.costScope).flatMap(CostScope.init(rawValue:)) { costScope = v }
         if let o = defaults.string(forKey: Prefs.costSessionOrder).flatMap(CostSessionOrder.init(rawValue:)) { costSessionOrder = o }
         if let v = defaults.string(forKey: Prefs.sessionsView).flatMap(SessionsView.init(rawValue:)) { sessionsView = v }
+        if let v = defaults.string(forKey: Prefs.sharingView).flatMap(SharingView.init(rawValue:)) { sharingView = v }
+        if let v = defaults.string(forKey: Prefs.riskView).flatMap(RiskView.init(rawValue:)) { riskView = v }
         switch defaults.string(forKey: Prefs.reviewGuide) {
         case "open": reviewGuideOpen = true
         case "closed": reviewGuideOpen = false
@@ -1879,10 +1935,10 @@ final class AppModel {
         }
     }
 
-    /// 用得了专属浏览器的账号（`can.browser`），照侧栏里工具和账号的先后：「浏览器」那一页列的就是它们
+    /// 用得了专属浏览器的账号（`can.browser`），照侧栏里工具和账号的先后：「共享与同步」页的「浏览器」列的就是它们
     var browserAccounts: [Account] { listedTools.flatMap { accounts($0) }.filter(\.can.browser) }
 
-    /// 有没有「浏览器」那一页：cca 能一起备份、一起开关自动同步（`hello.browser_sync`），也有这样的账号
+    /// 「共享与同步」页有没有「浏览器」：cca 能一起备份、一起开关自动同步（`hello.browser_sync`），也有这样的账号
     var browsersAvailable: Bool { hello?.browserSync == 1 && !browserAccounts.isEmpty }
 
     /// 正在开关自动同步的账号和改成的样子（改完、读回 state 以后照 cca 的）
@@ -1908,7 +1964,7 @@ final class AppModel {
         }
     }
 
-    /// 「浏览器」那一页的总开关（`cca browser sync on|off --all`）：三种工具云端存得上的账号一起开、一起关
+    /// 「共享与同步」页「浏览器」的总开关（`cca browser sync on|off --all`）：三种工具云端存得上的账号一起开、一起关
     func setBrowserSyncAll(on: Bool) {
         guard phase == .ready, browsersAvailable, let client, browserSyncAllPending == nil, browserSyncPending.isEmpty,
               browserAccounts.contains(where: { $0.browser?.sync.map { $0.auto != on } ?? false }) else { return }
@@ -1931,7 +1987,7 @@ final class AppModel {
     /// cca 把「全部同步」和「全部备份」分开（`hello.browser_sync_now`，4.1.2 起）：「全部备份」只做这台 Mac 管的账号（`browser.owner`）
     var browserSyncNowAvailable: Bool { hello?.browserSyncNow == 1 }
 
-    /// 这个账号的浏览器现在先别动（「浏览器」一节、那一页的行照它灰掉按钮）：正在备份、恢复、换配置、一起备份、一起同步，或者这个账号正在打开、登录，开着提问会话
+    /// 这个账号的浏览器现在先别动（账号页「浏览器」一节、「共享与同步」页「浏览器」的行照它灰掉按钮）：正在备份、恢复、换配置、一起备份、一起同步，或者这个账号正在打开、登录，开着提问会话
     func browserBusy(_ a: Account) -> Bool {
         browserWorking[a.ref] != nil || browserSavingAll || browserSyncingAll || activity(a.ref) != nil || flow != nil
     }
@@ -2217,7 +2273,7 @@ final class AppModel {
                    detail: "标记后 30 天内（删掉这个账号也算）：\n1. 它不能再启动，其他 \(Texts.product(ref.tool)) 账号也不能用它用过的出口；\n2. 在它最近用过的项目里换其他账号，会先提醒你；\n3. 和它关联深的账号会提高风险分。")
     }
 
-    /// 「Claude 墓碑」页上已移出或删除的补标记（`cca risk banned 邮箱`）：只算进那一页的统计，不影响别的账号
+    /// 「Claude 墓碑」里已移出或删除的补标记（`cca risk banned 邮箱`）：只算进那里的统计，不影响别的账号
     func markGoneBanned(_ item: StateCemetery.TombItem) {
         guard item.markable else { return }
         markBanned(.claude, target: item.email, name: item.name, detail: Texts.cemeteryMarkDetail(item, now: Date().timeIntervalSince1970))
@@ -2629,7 +2685,7 @@ final class AppModel {
 
     // MARK: Team（PROTOCOL 4.14）
 
-    /// cca 有 Team（`hello.team` 是 App 认识的版本；旧版 cca 没有：没有「共享与同步」这一页、不按 Team 筛选、不调 `cca team`）。
+    /// cca 有 Team（`hello.team` 是 App 认识的版本；旧版 cca 没有：「共享与同步」页没有 Team、不按 Team 筛选、不调 `cca team`）。
     /// 3.6.0 以前这一页看的是 `config.policy`（维护者的共享），现在只看这一项
     var teamAvailable: Bool { hello?.team == TeamAPI.version }
     /// cca 能导出、导入、修改 Team 的配置（`hello.team_config`，PROTOCOL 4.14；3.6.13 及以前的 cca 的 `team import` 只认 `--mine`）
@@ -4754,14 +4810,10 @@ final class AppModel {
         case .remoteSessions?:
             if !remoteAvailable { selection = .office }
         case .sharing?:
-            // 侧栏只在 cca 有 Team 时列这一页
-            if !teamAvailable { selection = .office }
-        case .browsers?:
-            if !browsersAvailable { selection = .office }
+            // 侧栏只在两样里有一样时列这一页（下面的账号风控也是）
+            if !sharingPageAvailable { selection = .office }
         case .risk?:
-            if !riskAvailable { selection = .office }
-        case .cemetery?:
-            if !cemeteryAvailable { selection = .office }
+            if !riskPageAvailable { selection = .office }
         case .account(let r)?:
             if r.tool == tool, account(r) != nil { return }
             // 正在改名：旧键没了是改名的结果，改名完成后会换成新键（rename）

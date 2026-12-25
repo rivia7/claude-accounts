@@ -3,7 +3,8 @@ import SwiftUI
 
 /// 最外面一层：没配对过时是欢迎页；配对过是底下五页，和 Mac App 侧栏的先后、叫法一样：总览（各台电脑上的账号，一个一张卡片）、
 /// 用量统计、折合金额、远程会话（可以接入的会话）、共享与同步（电脑所在的 Team）。前三页点一个账号推进它的那一页，折合金额页上还点得进
-/// 「会话用量」（Mac App 侧栏里「折合金额」下面那一页：底下只有五个位置），总览那台电脑的「⋯」和账号页上点得进它上面所有账号的浏览器（Mac App 侧栏的「浏览器」）；
+/// 「会话用量」（Mac App 侧栏里「折合金额」下面那一页：底下只有五个位置），总览那台电脑的「⋯」点得进它的账号风控（Mac App 侧栏的「账号风控」），
+/// 共享与同步页上那台电脑的「所有账号的浏览器」点得进它上面所有账号的浏览器（Mac App「共享与同步」页的「浏览器」）；
 /// 终端推进当时那一页的导航里（看着终端时底下那一排收起来；返回时断开），配对、设置、新建会话是弹出的一页。
 /// iPad 横着够宽时那几页可以放在侧栏里，「远程会话」左边是列表、右边同时显示几个终端（TerminalDeck）。
 /// 第一次进来（配对好、进了演示）弹新手教程，更新以后弹更新了什么（Guide）；底下浮着的提示（Toast）放在每一页的导航外面，在标签栏上面
@@ -34,10 +35,7 @@ struct RootView: View {
                     Tab("总览", systemImage: "square.grid.2x2", value: AppTab.overview) {
                         NavigationStack(path: $model.accountPath) {
                             AccountsView()
-                                .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: CemeteryRef.self) { CemeteryView(ref: $0).demoSubtitle() }
+                                .modifier(PageDestinations())
                                 .modifier(TerminalDestination(tab: .overview))
                                 .demoSubtitle()
                         }
@@ -46,10 +44,7 @@ struct RootView: View {
                     Tab("用量统计", systemImage: "chart.bar", value: AppTab.stats) {
                         NavigationStack(path: $model.statsPath) {
                             UsageStatsView()
-                                .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: CemeteryRef.self) { CemeteryView(ref: $0).demoSubtitle() }
+                                .modifier(PageDestinations())
                                 .modifier(TerminalDestination(tab: .stats))
                                 .demoSubtitle()
                         }
@@ -58,11 +53,8 @@ struct RootView: View {
                     Tab("折合金额", systemImage: "dollarsign.circle", value: AppTab.cost) {
                         NavigationStack(path: $model.costPath) {
                             CostStatsView()
-                                .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0, focus: .cost).demoSubtitle() }
+                                .modifier(PageDestinations(focus: .cost))
                                 .navigationDestination(for: CostPage.self) { _ in CostSessionsView().demoSubtitle() }
-                                .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
-                                .navigationDestination(for: CemeteryRef.self) { CemeteryView(ref: $0).demoSubtitle() }
                                 .modifier(TerminalDestination(tab: .cost))
                                 .demoSubtitle()
                         }
@@ -86,8 +78,9 @@ struct RootView: View {
                     // （Mac 上是橙的）。远程会话不放（Mac 侧栏那一行的「已接入 N 个」）：手机上离开终端就断开，不看着的时候一个都不接着；
                     // 总览不放（Mac 侧栏那一行的「N 个要处理」）：系统画成红色的数字，像有新消息，要处理的账号在总览的卡片上说
                     Tab("共享与同步", systemImage: "person.3", value: AppTab.sharing) {
-                        NavigationStack {
+                        NavigationStack(path: $model.sharingPath) {
                             SharingView()
+                                .modifier(PageDestinations())
                                 .modifier(TerminalDestination(tab: .sharing))
                                 .demoSubtitle()
                         }
@@ -203,6 +196,18 @@ private extension View {
     /// 照它区分（PageToolbar）
     func tabPage(_ tab: AppTab) -> some View {
         toastOverlay(tab).environment(\.pageTab, tab)
+    }
+}
+
+/// 几页都推得进去的：一个账号（focus：打开时滚到哪一节）、一台电脑的账号风控、一台电脑上所有账号的浏览器
+private struct PageDestinations: ViewModifier {
+    var focus: AccountDetailView.Focus?
+
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(for: AccountRef.self) { AccountDetailView(ref: $0, focus: focus).demoSubtitle() }
+            .navigationDestination(for: RiskRef.self) { RiskView(ref: $0).demoSubtitle() }
+            .navigationDestination(for: BrowsersRef.self) { BrowsersView(ref: $0).demoSubtitle() }
     }
 }
 

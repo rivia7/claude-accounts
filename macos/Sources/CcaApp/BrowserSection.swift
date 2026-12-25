@@ -95,7 +95,7 @@ struct BrowserMenu: View {
     @Environment(AppModel.self) private var model
     let account: Account
     let now: Double
-    /// 在「浏览器」那一页的一行里：自动同步的开关、「机型和系统…」已经放在行里了
+    /// 在「共享与同步」页「浏览器」的一行里：自动同步的开关、「机型和系统…」已经放在行里了
     var inPage = false
 
     var body: some View {
@@ -164,7 +164,7 @@ struct BrowserMenu: View {
             }
             if !inPage, model.browsersAvailable {
                 Divider()
-                Button("所有账号的浏览器", systemImage: "list.bullet.rectangle") { model.selection = .browsers }
+                Button("所有账号的浏览器", systemImage: "list.bullet.rectangle") { model.openSharing(.browsers) }
             }
         } label: {
             Label("更多", systemImage: "ellipsis.circle")

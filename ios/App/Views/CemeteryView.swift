@@ -1,57 +1,36 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 一台电脑上的 Claude 墓碑（Mac App 侧栏的「Claude 墓碑」；从总览那台电脑的「⋯」或「账号风控」页推进来）：Claude 账号一般能用多久——
+/// 一台电脑上的 Claude 墓碑（Mac App 的 CemeteryContent；「账号风控」页切换过来的那一样，说明、切换在 RiskView）：Claude 账号一般能用多久——
 /// 几个在用、几个被封了、存活率、各用了多久；下面是已封号的、在用的、已移出或删除的各一个列表。说法在 `Texts.cemetery…`，和 Mac 的一样。
-struct CemeteryView: View {
+struct CemeteryContent: View {
     @Environment(AppModel.self) private var model
-    let ref: CemeteryRef
+    let peer: Peer
+    let host: HostStatus
+    let cemetery: HostCemetery
+    let now: Double
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { ctx in
-            let peer = model.peers.first { $0.pid == ref.pid }
-            if let peer, let host = model.status(peer), !host.off, let cm = host.cemetery {
-                page(peer, host, cm, now: ctx.date.timeIntervalSince1970)
-            } else if let peer, model.listing(peer) == nil {
-                ProgressView("正在查询…")
-            } else {
-                ContentUnavailableView(Texts.cemeteryEmptyTitle, systemImage: "archivebox", description: Text(Texts.cemeteryEmptyText))
+        let cm = cemetery
+        CemeterySummary(cemetery: cm)
+        if cm.buckets.contains(where: { $0.total > 0 }) {
+            CemeteryBucketsCard(cemetery: cm)
+        }
+        CemeteryTombsSection(peer: peer, cemetery: cm, now: now)
+        if !cm.active.isEmpty {
+            CemeteryListSection("在用（\(cm.activeAccounts)）", rest: Texts.cemeteryRest(cm.activeAccounts, cm.active.count), items: cm.active) { item in
+                NavigationLink(value: AccountRef(pid: peer.pid, id: item.id)) {
+                    CemeteryActiveRow(item: item, account: host.accounts.first { $0.id == item.id }, now: now)
+                }
+                .buttonStyle(.plain)
             }
         }
-        .navigationTitle(Texts.cemeteryTitle)
-        .refreshable { await model.fetch() }
-    }
-
-    private func page(_ peer: Peer, _ host: HostStatus, _ cm: HostCemetery, now: Double) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                CemeteryNote(Texts.cemeteryIntro)
-                CemeterySummary(cemetery: cm)
-                if cm.buckets.contains(where: { $0.total > 0 }) {
-                    CemeteryBucketsCard(cemetery: cm)
-                }
-                CemeteryTombsSection(peer: peer, cemetery: cm, now: now)
-                if !cm.active.isEmpty {
-                    CemeteryListSection("在用（\(cm.activeAccounts)）", rest: Texts.cemeteryRest(cm.activeAccounts, cm.active.count), items: cm.active) { item in
-                        NavigationLink(value: AccountRef(pid: peer.pid, id: item.id)) {
-                            CemeteryActiveRow(item: item, account: host.accounts.first { $0.id == item.id }, now: now)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                if !cm.retired.isEmpty {
-                    CemeteryListSection("已移出或删除（\(cm.retiredAccounts)）",
-                                        note: Texts.cemeteryRetiredNote + (model.manageable(peer) ? Texts.cemeteryRetiredMark : ""),
-                                        rest: Texts.cemeteryRest(cm.retiredAccounts, cm.retired.count), items: cm.retired) {
-                        CemeteryGoneRow(peer: peer, item: $0, now: now)
-                    }
-                }
-                UploadedLine(now: now, only: peer.pid)
+        if !cm.retired.isEmpty {
+            CemeteryListSection("已移出或删除（\(cm.retiredAccounts)）",
+                                note: Texts.cemeteryRetiredNote + (model.manageable(peer) ? Texts.cemeteryRetiredMark : ""),
+                                rest: Texts.cemeteryRest(cm.retiredAccounts, cm.retired.count), items: cm.retired) {
+                CemeteryGoneRow(peer: peer, item: $0, now: now)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 30)
-            .pageColumn()
         }
     }
 }

@@ -81,30 +81,15 @@ struct CostSessionsPage: View {
     }
 
     /// 标题、「按时间」「按金额」、「刷新」（和折合金额页的一样：统计一遍，会话也跟着更新），一句说明（数字是什么、多久以前统计的），
-    /// 「用量」「评审导图」的切换（单独一行：换过去以后还在原处）。窗口窄、一行放不下时右边的几个换到标题下面一行（同折合金额页）
+    /// 「用量」「评审导图」的切换
     private func header(now: Double) -> some View {
         let map = model.sessionsViewShown == .map
-        return VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    StatsPageTitle(text: Texts.costSessionsTitle)
-                    Spacer(minLength: 8)
-                    controls
-                }
-                VStack(alignment: .trailing, spacing: 10) {
-                    StatsPageTitle(text: Texts.costSessionsTitle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 10) { controls }
-                }
-            }
-            Text(map ? Texts.reviewMapSubtitle : Texts.costSessionsSubtitle(model.state?.costTotal?.scan, scanning: model.costScanning, now: now))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if model.sessionsViewSwitchable {
-                SessionsViewPicker().padding(.top, 10)
-            }
-        }
+        return SwitchedPageHeader(
+            Texts.costSessionsTitle,
+            note: map ? Texts.reviewMapSubtitle : Texts.costSessionsSubtitle(model.state?.costTotal?.scan, scanning: model.costScanning, now: now),
+            views: model.sessionsViewSwitchable ? [(SessionsView.usage, Texts.sessionsViewUsage), (.map, Texts.sessionsViewMap)] : [],
+            selection: Binding(get: { model.sessionsView }, set: { model.sessionsView = $0 })
+        ) { controls }
     }
 
     /// 「按时间」「按金额」（cca 给了按金额的那一份时才有）和「刷新」：只管用量
@@ -193,21 +178,6 @@ struct CostSessionsPage: View {
                 .font(.callout)
             }
         }
-    }
-}
-
-/// 「用量」「评审导图」（AppModel.sessionsView）
-private struct SessionsViewPicker: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Picker("看哪一样", selection: Binding(get: { model.sessionsView }, set: { model.sessionsView = $0 })) {
-            Text(Texts.sessionsViewUsage).tag(SessionsView.usage)
-            Text(Texts.sessionsViewMap).tag(SessionsView.map)
-        }
-        .toolPickerStyle()
-        .labelsHidden()
-        .fixedSize()
     }
 }
 

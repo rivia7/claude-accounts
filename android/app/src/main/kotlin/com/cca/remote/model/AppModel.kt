@@ -87,7 +87,10 @@ enum class AppTab(val raw: String, val title: String) {
     }
 }
 
-/** 总览、用量统计、折合金额那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath 里的）：一个账号、一台电脑上所有账号的浏览器，或者「会话与评审」页 */
+/**
+ * 总览、用量统计、折合金额、共享与同步那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath、sharingPath 里的）：一个账号、一台电脑的账号风控、
+ * 一台电脑上所有账号的浏览器，或者「会话与评审」页
+ */
 sealed interface PageRoute {
     /** 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块）；fingerprint：截图用的（调试版 TestDriver 的 account-fp：滚到模型检测那一节） */
     data class Account(val ref: AccountRef, val cost: Boolean = false, val fingerprint: Boolean = false) : PageRoute
@@ -95,14 +98,11 @@ sealed interface PageRoute {
     /** 「会话与评审」页（折合金额页上那一行点进来的） */
     data object CostSessions : PageRoute
 
-    /** 一台电脑上所有账号的浏览器（iPhone 的 BrowsersRef；总览那台电脑的「⋯」、账号页「浏览器」一节的「更多」点进来的）：那台电脑的配对编号 */
+    /** 一台电脑上所有账号的浏览器（iPhone 的 BrowsersRef；「共享与同步」页上那台电脑、账号页「浏览器」一节的「更多」点进来的）：那台电脑的配对编号 */
     data class Browsers(val pid: String) : PageRoute
 
     /** 一台电脑上的账号风控（iPhone 的 RiskRef；总览那台电脑的「⋯」、账号页「账号风控」一节的「更多」点进来的） */
     data class Risk(val pid: String) : PageRoute
-
-    /** 一台电脑上的 Claude 墓碑（iPhone 的 CemeteryRef；总览那台电脑的「⋯」或「账号风控」页点进来的） */
-    data class Cemetery(val pid: String) : PageRoute
 }
 
 /** 配对的那一页现在到哪了（iPhone 的 PairPhase） */
@@ -187,7 +187,7 @@ data class AppState(
     val appUpdateShown: String? = null,
     /** 底下选着的那一页（记着，下次打开还是它；没选过时打开总览，和 Mac App 一样是首页） */
     val tab: AppTab = AppTab.Overview,
-    /** 总览、用量统计、折合金额各自推进去的那几页（返回一页去掉最后一个） */
+    /** 总览、用量统计、折合金额、共享与同步各自推进去的那几页（返回一页去掉最后一个） */
     val paths: Map<AppTab, List<PageRoute>> = emptyMap(),
     /** 折合金额按天看（不然按周）：账号页的「折合金额」、折合金额页共用（Mac App 的 costGranularity），记着 */
     val costDays: Boolean = false,
@@ -195,6 +195,8 @@ data class AppState(
     val costScope: CostScope = CostScope.All,
     /** 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered） */
     val sessionsMode: SessionsMode = SessionsMode.Usage,
+    /** 「账号风控」页看风险检测还是 Claude 墓碑（Mac App 的 riskView，默认风险检测），记着；那台电脑只有一样时就是它（riskModeShown） */
+    val riskMode: RiskMode = RiskMode.Check,
     /** 评审导图顶上的「并行评审怎么用」点开、收起过（Mac App 的 reviewGuideOpen），记着；null 是没点过：还没有评过的会话时展开着，有了就收起 */
     val reviewGuideOpen: Boolean? = null,
     /**
@@ -286,13 +288,23 @@ data class AppState(
      */
     fun canOpenBrowsers(p: Peer): Boolean = manageable(p) && status(p)?.browserAll == true
 
-    /** 那台电脑有没有「账号风控」那一页（iPhone 的 AppModel.canOpenRisk；ui/Risk.kt）：电脑放上来了风控摘要或风控设置 */
-    fun canOpenRisk(p: Peer): Boolean =
+    /** 那台电脑有没有放上来风险检测的（评分、设置、关联和封号记录）：「账号风控」页的「风险检测」（iPhone 的 AppModel.hasRiskCheck） */
+    fun hasRiskCheck(p: Peer): Boolean =
         status(p)?.let { !it.off && (it.risk != null || it.riskSettings != null || it.accounts.any { a -> a.risk != null }) } == true
 
-    /** 那台电脑有没有「Claude 墓碑」那一页（iPhone 的 AppModel.canOpenCemetery；ui/Cemetery.kt）：电脑放上来了墓碑与生存统计 */
-    fun canOpenCemetery(p: Peer): Boolean =
-        status(p)?.let { !it.off && it.cemetery != null } == true
+    /** 那台电脑有没有放上来 Claude 墓碑：「账号风控」页的「Claude 墓碑」（iPhone 的 AppModel.hasCemetery） */
+    fun hasCemetery(p: Peer): Boolean = status(p)?.let { !it.off && it.cemetery != null } == true
+
+    /** 那台电脑有没有「账号风控」那一页（iPhone 的 AppModel.canOpenRisk；ui/Risk.kt）：两样里有一样就有 */
+    fun canOpenRisk(p: Peer): Boolean = hasRiskCheck(p) || hasCemetery(p)
+
+    /** 那台电脑的「账号风控」页实际显示的（iPhone 的 AppModel.riskModeShown）：只有一样时就是它，记着的（riskMode）不改 */
+    fun riskModeShown(p: Peer): RiskMode =
+        when {
+            !hasCemetery(p) -> RiskMode.Check
+            hasRiskCheck(p) -> riskMode
+            else -> RiskMode.Cemetery
+        }
 
     /** 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 null（没有开关） */
     fun browserSyncOn(p: Peer, a: AccountStatus): Boolean? {
@@ -471,7 +483,7 @@ class AppModel(
                 appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
                 tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
                 sessionsMode = SessionsMode.of(prefs.get(SESSIONS_MODE)), costSessionOrder = CostSessionOrder.of(prefs.get(COST_SESSION_ORDER)),
-                reviewGuideOpen = guideOpenOf(prefs.get(REVIEW_GUIDE)),
+                riskMode = RiskMode.of(prefs.get(RISK_MODE)), reviewGuideOpen = guideOpenOf(prefs.get(REVIEW_GUIDE)),
                 accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
                 deckCells = prefs.get(DECK_CELLS)?.toIntOrNull()?.takeIf { it in DECK_CHOICES } ?: 2,
@@ -513,7 +525,7 @@ class AppModel(
                 demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, sessionsMode = it.sessionsMode, costSessionOrder = it.costSessionOrder,
-                reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
+                riskMode = it.riskMode, reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
                 keysPinned = it.keysPinned, dragStats = it.dragStats, dragRate = it.dragRate,
             )
@@ -1636,31 +1648,29 @@ class AppModel(
     /** 在一页里推进去一页（点了一个账号、会话与评审那一行）；最上面已经是它时不再推一份（转场的那一下又点了一次，不然要返回两次） */
     fun push(t: AppTab, r: PageRoute) = mutable.update { s -> if (s.path(t).lastOrNull() == r) s else s.copy(paths = s.paths + (t to (s.path(t) + r))) }
 
-    /** 打开一台电脑上所有账号的浏览器（iPhone 的 openBrowsers）：推进当时看着的那一页里，返回时回到点它的地方 */
+    /** 推进当时看着的那一页里，返回时回到点它的地方（iPhone 的 push）；「远程会话」页不推这几页，换到总览 */
+    private fun pushHere(r: PageRoute) {
+        val tab = state.value.tab
+        val t = if (tab == AppTab.Sessions) AppTab.Overview else tab
+        if (tab != t) setTab(t)
+        push(t, r)
+    }
+
+    /** 打开一台电脑上所有账号的浏览器（iPhone 的 openBrowsers）：「共享与同步」页上那台电脑的那一行、账号页「浏览器」一节的「更多」 */
     fun openBrowsers(p: Peer) {
-        val s = state.value
-        if (!s.canOpenBrowsers(p)) return
-        val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
-        if (s.tab != t) setTab(t)
-        push(t, PageRoute.Browsers(p.pid))
+        if (state.value.canOpenBrowsers(p)) pushHere(PageRoute.Browsers(p.pid))
     }
 
-    /** 打开一台电脑上的账号风控、关联图谱与防连坐墓碑页（iPhone 的 openRisk）：推进当时看着的那一页里，返回时回到点它的地方 */
-    fun openRisk(p: Peer) {
-        val s = state.value
-        if (!s.canOpenRisk(p)) return
-        val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
-        if (s.tab != t) setTab(t)
-        push(t, PageRoute.Risk(p.pid))
+    /** 打开一台电脑的账号风控（iPhone 的 openRisk；总览那台电脑的「⋯」：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测） */
+    fun openRisk(p: Peer, mode: RiskMode? = null) {
+        if (!state.value.canOpenRisk(p)) return
+        mode?.let { setRiskMode(it) }
+        pushHere(PageRoute.Risk(p.pid))
     }
 
-    /** 打开一台电脑上的「Claude 墓碑」那一页（iPhone 的 openCemetery）：推进当时看着的那一页里 */
-    fun openCemetery(p: Peer) {
-        val s = state.value
-        if (!s.canOpenCemetery(p)) return
-        val t = if (s.tab == AppTab.Stats || s.tab == AppTab.Cost) s.tab else AppTab.Overview
-        if (s.tab != t) setTab(t)
-        push(t, PageRoute.Cemetery(p.pid))
+    fun setRiskMode(m: RiskMode) {
+        prefs.set(RISK_MODE, m.raw)
+        mutable.update { it.copy(riskMode = m) }
     }
 
     /** 返回一页（左上角的返回、系统的返回手势） */
@@ -1901,6 +1911,7 @@ class AppModel(
         const val COST_DAYS = "costDays"
         const val COST_SCOPE = "costScope"
         const val SESSIONS_MODE = "sessionsMode"
+        const val RISK_MODE = "riskMode"
         const val REVIEW_GUIDE = "reviewGuide"
 
         /** 记着的「并行评审怎么用」：open、closed，别的是没点过 */

@@ -103,12 +103,8 @@ struct DetailColumn: View {
                 RemoteSessionsPage()
             case .sharing?:
                 SharingPage()
-            case .browsers?:
-                BrowsersPage()
             case .risk?:
                 RiskPage()
-            case .cemetery?:
-                CemeteryPage()
             case .clientUpdates?:
                 ClientUpdatesPage()
             case nil:

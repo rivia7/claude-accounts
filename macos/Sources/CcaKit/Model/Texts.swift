@@ -246,11 +246,21 @@ enum Texts {
 
     // MARK: Team（PROTOCOL 4.14）
 
-    /// 侧栏「共享与同步」下面那句（短写，免得截断）：在 Team 里时一个说名字、几个说几个，不在时说还没加入
-    static func sharingSubtitle(teams: [String]) -> String {
-        if teams.isEmpty { return "未加入 Team" }
-        if teams.count == 1 { return "在「\(nonEmpty(teams[0]) ?? "Team")」里" }
-        return "在 \(teams.count) 个 Team 里"
+    static let sharingTitle = "共享与同步"
+    /// 页上的切换：这一样和「浏览器」（browserTitle）
+    static let sharingViewTeam = "Team"
+    static let sharingTeamNote = "Team 给这台 Mac 的账号：管理员定好每个账号走哪个节点、给哪些设备；设备统计、折合金额经这个 Team 的服务器在几台设备之间同步。"
+
+    /// 侧栏「共享与同步」下面那句（短写，免得截断）：在 Team 里时一个说名字、几个说几个，不在时说还没加入；页上还有「浏览器」时（browsers）一起写上，
+    /// teams 是 nil：cca 没有 Team，只有「浏览器」
+    static func sharingSubtitle(teams: [String]?, browsers: Bool = false) -> String {
+        guard let teams else { return browserSidebarNote }
+        if teams.isEmpty { return browsers ? "未加入 Team · \(browserTitle)" : "未加入 Team" }
+        if teams.count == 1 {
+            let name = nonEmpty(teams[0]) ?? "Team"
+            return browsers ? "\(name) · \(browserTitle)" : "在「\(name)」里"
+        }
+        return browsers ? "\(teams.count) 个 Team · \(browserTitle)" : "在 \(teams.count) 个 Team 里"
     }
 
     /// 筛选菜单里一项的名字：全部账号、Team 的名字（不在了的写编号的开头）、不在 Team 里的
@@ -1161,6 +1171,7 @@ enum Texts {
     // MARK: 账号专属的浏览器（账号的 `browser`、`can.browser`，PROTOCOL 2.2、4.4b）
 
     static let browserTitle = "浏览器"
+    static let browserSidebarNote = "机型、系统和云端同步"
     static let browserBackingUp = "正在备份…"
     static let browserRestoring = "正在恢复…"
     static let browserPushing = "正在存到云端…"
@@ -1319,7 +1330,7 @@ enum Texts {
         return s.pending ? "退出浏览器后自动存到云端" : "自动同步开着"
     }
 
-    /// 「浏览器」那一页一行里的小字：Team 换了新的一版、还没换上的先说一句（那一行写的还是网站现在看到的那一台）；上次备份；
+    /// 「共享与同步」页「浏览器」一行里的小字：Team 换了新的一版、还没换上的先说一句（那一行写的还是网站现在看到的那一台）；上次备份；
     /// 自动同步有话要说的接在后面（开着、关着看旁边的开关）
     static func browsersNote(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
         let change = b?.config?.state == BrowserConfigState.pending ? browserComputerNote(b) : nil
@@ -1333,7 +1344,7 @@ enum Texts {
         return parts.compactMap { $0 }.joined(separator: "。")
     }
 
-    /// 「浏览器」那一页：标题下面的一句、「自动同步」那张卡片的说明（有几个单独关着的、一个能存到云端的都没有的另说）
+    /// 「共享与同步」页的「浏览器」：标题下面的一句、「自动同步」那张卡片的说明（有几个单独关着的、一个能存到云端的都没有的另说）
     static func browsersSummary(_ accounts: Int) -> String {
         accounts == 0 ? "还没有能用专属浏览器的账号：登录 Claude、ChatGPT、Gemini 账号后显示在这里。"
             : "这台 Mac 上 \(accounts) 个账号的浏览器：网站看到的是什么样的电脑、上次备份和同步。"
@@ -1816,6 +1827,15 @@ extension Texts {
     // MARK: 账号风控（PROTOCOL 2.2 的 config.risk、account.risk、state.risk）
 
     static let riskTitle = "账号风控"
+    /// 页上的切换：这一样和「Claude 墓碑」（cemeteryTitle）
+    static let riskViewCheck = "风险检测"
+
+    /// 侧栏「账号风控」下面那句：有封号记录时说几条，没有时说这一页有什么（check：有风险检测；cemetery：有 Claude 墓碑）
+    static func riskSidebarSubtitle(tombstones: Int, check: Bool, cemetery: Bool) -> String {
+        if tombstones > 0 { return "\(tombstones) 条封号记录" }
+        if !check { return cemeteryTitle }
+        return cemetery ? "\(riskViewCheck)、\(cemeteryTitle)" : "风险评分、账号关联"
+    }
 
     /// `watched`：查哪几种工具的账号（`config.risk`）；nil 是旧版 cca，三种都查
     static func riskPageSubtitle(_ r: StateRisk?, watched: [ToolID]? = nil) -> String {
@@ -1916,11 +1936,6 @@ extension Texts {
     static let cemeteryRetiredNote = "不在账号列表里了，不算封号。其中有被封了的，点「标记为已封号…」，就会算进来。"
     static let cemeteryNoUse = "没有使用记录"
 
-    static func cemeterySidebarSubtitle(_ cm: StateCemetery?) -> String {
-        guard let cm, cm.totalAccounts > 0 else { return "账号能用多久" }
-        return "在用 \(cm.activeAccounts) · 已封号 \(cm.bannedAccounts)"
-    }
-
     /// 百分之几：`57.1%`、`100%`；说不准是 `—`
     static func cemeteryPct(_ pct: Double?) -> String {
         guard let pct else { return "—" }
@@ -1981,7 +1996,7 @@ extension Texts {
     /// 给已移出或删除的补标记时问的那句下面说的：按哪天算、只算进统计
     static func cemeteryMarkDetail(_ t: StateCemetery.TombItem, now: Double, calendar: Calendar = .current) -> String {
         let when = t.endEpoch.map { "封号时间按最后一次使用（\(dayText($0, now: now, calendar: calendar))）算" } ?? "它没有使用记录，算不出用了多久"
-        return when + "。只算进这一页的统计，不影响其他账号。"
+        return when + "。只算进「Claude 墓碑」的统计，不影响其他账号。"
     }
 
     /// 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么”

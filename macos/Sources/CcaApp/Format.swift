@@ -242,33 +242,6 @@ struct RiskMark: View {
     }
 }
 
-/// “Claude 墓碑”的图标：圆拱碑身与底座横线（粗圆的线，线宽是边长的 0.135，不带底；Logo 的紫渐变到玫红）。
-struct CemeteryMark: View {
-    var size: CGFloat = 23
-
-    var body: some View {
-        Canvas { ctx, s in
-            let w = s.width
-            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * w) }
-            var g = Path()
-            g.move(to: p(0.24, 0.86))
-            g.addLine(to: p(0.24, 0.42))
-            g.addArc(center: p(0.50, 0.42), radius: w * 0.26, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
-            g.addLine(to: p(0.76, 0.86))
-            g.move(to: p(0.14, 0.86))
-            g.addLine(to: p(0.86, 0.86))
-            g.move(to: p(0.39, 0.46))
-            g.addLine(to: p(0.61, 0.46))
-            let shade = Gradient(stops: [.init(color: Brand.violet.mix(with: .white, by: 0.22), location: 0),
-                                         .init(color: Brand.violet, location: 0.42), .init(color: Brand.rose, location: 1)])
-            ctx.stroke(g, with: .linearGradient(shade, startPoint: p(0.15, 0.1), endPoint: p(0.85, 0.9)),
-                       style: StrokeStyle(lineWidth: w * 0.135, lineCap: .round, lineJoin: .round))
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
 /// “折合金额”的图标：美元符号（一笔 S，上下各露出一小截竖线）。和用量统计、客户端更新的图标一套画法（粗圆的线，线宽是边长的 0.15，
 /// 不带底），S 以 (0.5, 0.5) 中心对称；颜色是 Logo 的琥珀渐变到玫红（左上角先掺一点白）：Logo 末端的暖色，钱的意思，和别的几个图标分得开。
 struct CostMark: View {
