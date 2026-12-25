@@ -1528,20 +1528,22 @@ struct DemoTweaks {
     }
 
     /// 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样）
-    static let limitDefaults = ["max": 10, "gap": 3, "acct": 3, "burst": 4, "global": 12]
+    static let limitDefaults = ["claude_max": 5, "claude_gap": 5, "claude_acct": 2, "claude_burst": 2, "claude_global": 6,
+                                "max": 10, "gap": 3, "acct": 3, "burst": 4, "global": 12]
 
     /// 那台电脑上官方账号的会话限制（宿主的 session_limits，同 cca 的 config.session_limits），演示里改过的照改过的
     func limitsDoc(_ pid: String) -> [String: Any] {
-        let knobs: [(String, Int, [Int], Int?)] = [
-            ("max", 99, [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50], nil),
-            ("gap", 60, [0, 1, 2, 3, 5, 10, 15, 30], nil),
-            ("acct", 99, [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20], 60),
-            ("burst", 99, [0, 2, 3, 4, 5, 6, 8, 10, 15, 20], 10),
-            ("global", 999, [0, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100], 60),
+        // 两组一样的五项：限制的是什么、最大的、能选的、窗口
+        let knobs: [String: (Int, [Int], Int?)] = [
+            "max": (99, [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50], nil),
+            "gap": (60, [0, 1, 2, 3, 5, 10, 15, 30], nil),
+            "acct": (99, [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20], 60),
+            "burst": (99, [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20], 10),
+            "global": (999, [0, 2, 3, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100], 60),
         ]
         var doc: [String: Any] = [:]
-        for (k, hi, choices, window) in knobs {
-            let d = Self.limitDefaults[k] ?? 0
+        for (k, d) in Self.limitDefaults {
+            guard let (hi, choices, window) = knobs[HostSessionLimits.what(k)] else { continue }
             var one: [String: Any] = ["value": sessionLimits[pid + "|" + k] ?? d, "default": d, "max": hi, "choices": choices]
             if let window { one["window"] = window }
             doc[k] = one

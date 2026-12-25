@@ -4128,24 +4128,24 @@ slc_n2=$(grep -c "^ARGS: " claude.log)
 api_env=$(lastline ENV)
 ok "官方账号单账号并发上限：满额时提前拦截（session_limit 事件、不起客户端进程），别的官方账号与第三方 API 账号不受影响，CCA_SESSION_LIMIT 不传给客户端" '[ $rc -eq 1 ] && [ "$slc_n1" -eq $((slc_n0 + 2)) ] && [ "$slc_n2" -eq $((slc_n0 + 4)) ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"session_limit\" and \"已有 2 个在运行的会话（单账号上限 2 个）\" in e[\"message\"]" && [ $api_rc1 -eq 3 ] && [ $api_rc2 -eq 3 ] && ! printf "%s" "$api_env" | grep -q "CCA_SESSION_LIMIT"'
 rm -f "$H/.cca/session-limit.json" "$H/.cca/session-limit.lock"
-SL_WIN="max=10,gap=0.4,acct_win=60:2,burst=10:3,global_win=60:4,smooth=0.8"
+SL_WIN="max=10,gap=0.4,acct_win=60:2,burst=10:3,global_win=60:4,smooth=0.8" SL_WIN2="max=10,gap=0,acct_win=60:4,burst=10:1,global_win=60:4,smooth=0"
 run CCA_SESSION_LIMIT="$SL_WIN" CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; slw_rc1=$?
 slt0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 run CCA_SESSION_LIMIT="$SL_WIN" CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; slw_rc2=$?
 slt1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 out_aw=$(runev CCA_SESSION_LIMIT="$SL_WIN" CCA_TTY="$(ans)" cca @alice --version 2>&1); slw_rc3=$?; ev_aw=$(cat "$T/ev.jsonl")
-run CCA_SESSION_LIMIT="$SL_WIN" CCA_TTY="$(ans)" cca codex @dave --version >/dev/null 2>&1; slw_rc4=$?
-out_gb=$(runev CCA_SESSION_LIMIT="$SL_WIN" CCA_TTY="$(ans)" cca codex @dave --version 2>&1); slw_rc5=$?; ev_gb=$(cat "$T/ev.jsonl")
+run CCA_SESSION_LIMIT="$SL_WIN2" CCA_TTY="$(ans)" cca codex @dave --version >/dev/null 2>&1; slw_rc4=$?   # Claude 的刚起了两个：不占 ChatGPT、Gemini 的
+out_gb=$(runev CCA_SESSION_LIMIT="$SL_WIN2" CCA_TTY="$(ans)" cca codex @dave --version 2>&1); slw_rc5=$?; ev_gb=$(cat "$T/ev.jsonl")
 sl_perm=$(stat -f %Lp "$H/.cca/session-limit.json" 2>/dev/null)
 sl_clean=ok; grep -qE "alice|bob|dave|example\.com" "$H/.cca/session-limit.json" 2>/dev/null && sl_clean=leaked
 rm -f "$H/.cca/session-limit.json" "$H/.cca/session-limit.lock"
-ok "官方账号新建频率窗口：短间隔（<= smooth）自动平滑等待放行，单账号窗口与跨工具全局突发超限立即拦截（session_rate），窗口文件 600 且不落邮箱和别名" '[ $slw_rc1 -eq 3 ] && [ $slw_rc2 -eq 3 ] && awk "BEGIN { exit !($slt1 - $slt0 >= 0.3) }" && [ $slw_rc3 -eq 1 ] && printf "%s" "$ev_aw" | grep -qF "\"session_rate\"" && printf "%s" "$out_aw" | grep -qF "单账号 60 秒内最多 2 个" && [ $slw_rc4 -eq 3 ] && [ $slw_rc5 -eq 1 ] && printf "%s" "$ev_gb" | grep -qF "\"session_rate\"" && printf "%s" "$out_gb" | grep -qF "10 秒内最多 3 个" && [ "$sl_perm" = 600 ] && [ "$sl_clean" = ok ]'
+ok "官方账号新建频率窗口：短间隔（<= smooth）自动平滑等待放行，单账号窗口、一组所有账号的突发超限立即拦截（session_rate），Claude 的和 ChatGPT、Gemini 的各算各的，窗口文件 600 且不落邮箱和别名" '[ $slw_rc1 -eq 3 ] && [ $slw_rc2 -eq 3 ] && awk "BEGIN { exit !($slt1 - $slt0 >= 0.3) }" && [ $slw_rc3 -eq 1 ] && printf "%s" "$ev_aw" | grep -qF "\"session_rate\"" && printf "%s" "$out_aw" | grep -qF "单账号 60 秒内最多 2 个" && [ $slw_rc4 -eq 3 ] && [ $slw_rc5 -eq 1 ] && printf "%s" "$ev_gb" | grep -qF "\"session_rate\"" && printf "%s" "$out_gb" | grep -qF "所有 ChatGPT、Gemini 官方账号 10 秒内最多 1 个" && [ "$sl_perm" = 600 ] && [ "$sl_clean" = ok ]'
 # 会话限制的设置（cca session-limits，config.json 的 session_limits：Mac App 设置里的「会话限制」、手机经远程管理改的也是它；docs/dev/usage.md）
 slt0=$(run cca session-limits 2>&1); sls0=$(gj state)
-out=$(runev cca session-limits max 1 2>&1); rc=$?
-out2=$(run cca session-limits max 1 2>&1)
-ok "cca session-limits：不写是说现在的几项（都是默认的）和怎么改；改单账号上限：存进 config.json 的 session_limits（只写和默认不一样的），result 事件 session_limits 带着那句话，同样的再改一次说本来就是" 'printf "%s" "$slt0" | grep -qF "官方账号的会话限制（第三方 API 账号不限" && printf "%s" "$slt0" | grep -qE "^  max +单账号同时运行的会话最多 10 个（默认）$" && printf "%s" "$slt0" | grep -qF "所有官方账号 10 秒内最多启动 4 个会话（默认）" && printf "%s" "$slt0" | grep -qF "cca session-limits 项 default" && [ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已改好：单账号同时运行的会话最多 1 个" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\" and \"最多 1 个\" in e[\"message\"]" && cfgok "c[\"session_limits\"] == {\"max\": 1}" && printf "%s" "$out2" | grep -qF "本来就是：单账号同时运行的会话最多 1 个"'
-for slk in gap acct burst global; do run cca session-limits "$slk" 0 >/dev/null 2>&1; done
+out=$(runev cca session-limits claude_max 1 2>&1); rc=$?
+out2=$(run cca session-limits claude_max 1 2>&1)
+ok "cca session-limits：不写是说现在的几项（都是默认的，Claude 的比 ChatGPT、Gemini 的严）和怎么改；改 Claude 的单账号上限：存进 config.json 的 session_limits（只写和默认不一样的），result 事件 session_limits 带着那句话，同样的再改一次说本来就是" 'printf "%s" "$slt0" | grep -qF "官方账号的会话限制（第三方 API 账号不限" && printf "%s" "$slt0" | grep -qE "^  claude_max +Claude 单账号同时运行的会话最多 5 个（默认）$" && printf "%s" "$slt0" | grep -qE "^  max +ChatGPT、Gemini 单账号同时运行的会话最多 10 个（默认）$" && printf "%s" "$slt0" | grep -qF "所有 Claude 官方账号 10 秒内最多启动 2 个会话（默认）" && printf "%s" "$slt0" | grep -qF "所有 ChatGPT、Gemini 官方账号 10 秒内最多启动 4 个会话（默认）" && printf "%s" "$slt0" | grep -qF "cca session-limits 项 default" && [ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已改好：Claude 单账号同时运行的会话最多 1 个" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\" and \"最多 1 个\" in e[\"message\"]" && cfgok "c[\"session_limits\"] == {\"claude_max\": 1}" && printf "%s" "$out2" | grep -qF "本来就是：Claude 单账号同时运行的会话最多 1 个"'
+for slk in gap acct burst global; do run cca session-limits "claude_$slk" 0 >/dev/null 2>&1; done
 rm -f "$H/.cca/session-limit.json" "$H/.cca/session-limit.lock"
 sls_n0=$(grep -c "^ARGS: " claude.log)
 touch "$T/hold"
@@ -4156,11 +4156,15 @@ rm -f "$T/hold"; wait "$SLS1" 2>/dev/null
 sls_n1=$(grep -c "^ARGS: " claude.log)
 rm -f "$H/.cca/session-limit.json" "$H/.cca/session-limit.lock"
 sls=$(gj state)
-ok "设置里的限制照样生效（没有 CCA_SESSION_LIMIT 时读 config.json）：单账号上限改成 1 个、别的几项改成不限，开着一个时再启动被拦下（session_limit）；_gui state 的 config.session_limits 是每一项现在的、默认的、最大的、能选的，按时间窗口算的带着窗口多长" '[ $rc -eq 1 ] && [ "$sls_n1" -eq $((sls_n0 + 1)) ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"session_limit\" and \"单账号上限 1 个\" in e[\"message\"]" && cfgok "c[\"session_limits\"] == {\"max\": 1, \"gap\": 0, \"acct\": 0, \"burst\": 0, \"global\": 0}" && printf "%s" "$sls0" | jok "(lambda s: s[\"max\"][\"value\"] == 10 and s[\"max\"][\"default\"] == 10 and s[\"max\"][\"max\"] == 99 and 0 in s[\"max\"][\"choices\"] and \"window\" not in s[\"max\"] and s[\"acct\"][\"window\"] == 60 and s[\"burst\"][\"window\"] == 10 and s[\"global\"][\"window\"] == 60 and s[\"global\"][\"max\"] == 999)(d[\"config\"][\"session_limits\"])" && printf "%s" "$sls" | jok "(lambda s: s[\"max\"][\"value\"] == 1 and s[\"gap\"][\"value\"] == 0 and s[\"gap\"][\"default\"] == 3)(d[\"config\"][\"session_limits\"])"'
-out=$(run cca session-limits gap 61 2>&1); rc=$?
+ok "设置里的限制照样生效（没有 CCA_SESSION_LIMIT 时读 config.json）：Claude 的单账号上限改成 1 个、别的几项改成不限，开着一个时再启动被拦下（session_limit）；_gui state 的 config.session_limits 是每一项现在的、默认的、最大的、能选的，按时间窗口算的带着窗口多长，ChatGPT、Gemini 的不跟着变" '[ $rc -eq 1 ] && [ "$sls_n1" -eq $((sls_n0 + 1)) ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"session_limit\" and \"单账号上限 1 个\" in e[\"message\"]" && cfgok "c[\"session_limits\"] == {\"claude_max\": 1, \"claude_gap\": 0, \"claude_acct\": 0, \"claude_burst\": 0, \"claude_global\": 0}" && printf "%s" "$sls0" | jok "(lambda s: s[\"max\"][\"value\"] == 10 and s[\"max\"][\"default\"] == 10 and s[\"max\"][\"max\"] == 99 and 0 in s[\"max\"][\"choices\"] and \"window\" not in s[\"max\"] and s[\"acct\"][\"window\"] == 60 and s[\"burst\"][\"window\"] == 10 and s[\"global\"][\"window\"] == 60 and s[\"global\"][\"max\"] == 999 and s[\"claude_max\"][\"value\"] == 5 and s[\"claude_max\"][\"default\"] == 5 and s[\"claude_acct\"][\"window\"] == 60)(d[\"config\"][\"session_limits\"])" && printf "%s" "$sls" | jok "(lambda s: s[\"claude_max\"][\"value\"] == 1 and s[\"claude_gap\"][\"value\"] == 0 and s[\"claude_gap\"][\"default\"] == 5 and s[\"max\"][\"value\"] == 10 and s[\"gap\"][\"value\"] == 3)(d[\"config\"][\"session_limits\"])"'
+# 4.1.18 及以前只有不带 claude_ 的、三种工具一起用：那时改过的 Claude 照旧用它；以后改哪一组的只动那一组
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["session_limits"] = {"max": 8}'; slo=$(gj state)
+run cca session-limits max 12 >/dev/null 2>&1; slo2=$(run cca session-limits 2>&1)
+ok "cca session-limits：4.1.18 及以前改过的（三种工具一起用一份）Claude 照旧用它；改 ChatGPT、Gemini 的那一项时 Claude 的留着原来的，写进 claude_max" 'printf "%s" "$slo" | jok "(lambda s: s[\"claude_max\"][\"value\"] == 8 and s[\"max\"][\"value\"] == 8 and s[\"claude_gap\"][\"value\"] == 5)(d[\"config\"][\"session_limits\"])" && cfgok "c[\"session_limits\"] == {\"max\": 12, \"claude_max\": 8}" && printf "%s" "$slo2" | grep -qE "^  claude_max +Claude 单账号同时运行的会话最多 8 个$" && printf "%s" "$slo2" | grep -qE "^  max +ChatGPT、Gemini 单账号同时运行的会话最多 12 个$"'
+out=$(run cca session-limits claude_gap 61 2>&1); rc=$?
 out2=$(run cca session-limits smooth 1 2>&1); rc2=$?
 out3=$(runev cca session-limits default 2>&1); rc3=$?
-ok "cca session-limits：超出范围的、不能调的项不改（说能填什么，退出码不是 0）；default 全部改回默认：config.json 里不再写 session_limits" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "gap（0～60）" && printf "%s" "$out" | grep -qF "0 是不限" && [ $rc2 -ne 0 ] && [ $rc3 -eq 0 ] && printf "%s" "$out3" | grep -qF "已全部改回默认：单账号同时运行的会话最多 10 个；同一账号两次启动会话至少隔 3 秒" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\"" && cfgok "\"session_limits\" not in c"'
+ok "cca session-limits：超出范围的、不能调的项不改（说能填什么，退出码不是 0）；default 全部改回默认：config.json 里不再写 session_limits" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "gap（0～60）" && printf "%s" "$out" | grep -qF "Claude 的前面加 claude_" && printf "%s" "$out" | grep -qF "0 是不限" && [ $rc2 -ne 0 ] && [ $rc3 -eq 0 ] && printf "%s" "$out3" | grep -qF "已全部改回默认：Claude 单账号同时运行的会话最多 5 个；ChatGPT、Gemini 单账号同时运行的会话最多 10 个" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\"" && cfgok "\"session_limits\" not in c"'
 # 并行评审请哪个账号（config.json 的 reviewer：Mac App 设置里的「并行评审」、手机经远程管理换的也是它；cca reviewer 自己的和会话里怎么评在 10f5）
 rvw0=$(gj state); run cca reviewer codex:dave >/dev/null 2>&1; rvw1=$(gj state); rvwid=$(basename "$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)")
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["reviewer"] = "agy:nobody-000000"'; rvw2=$(gj state)

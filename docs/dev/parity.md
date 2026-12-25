@@ -48,6 +48,7 @@
 | 状态栏里的本次金额、上下文和 5 小时 / 每周的额度，模型检测疑似降智时最前面的提醒（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数，上下文照它给的最近一次请求；第三方 API 账号不带；用户自己配了状态栏的不加，这样的会话不记本次；提醒是红的） | ✓（0.172 起底栏由 cca 画：本次 cca 照会话记录算，上下文、额度照 Codex 给的快照；更早的版本底栏只有上下文和额度，金额在 App、手机、`cca remote list` 和结束时那一句里；用户自己配了底栏的不动，本次照样记；提醒 0.173 起是红的，0.172 和后面那一段同一个颜色，更早的版本没有） | ✓（本次 cca 照会话库算，上下文照 agy 给的 `used_percentage`，5 小时、每周的额度照现在这个模型那一组；用户自己配了状态栏的只显示用户的，本次照样记；提醒是红的） |
 | 没有公开价格的自动审查按哪个模型估算（`cca cost review`，cost.md「自动审查的等效模型」） | —（没有这种请求） | ✓（`codex-auto-review`，默认按 GPT-6 Luna） | —（没有这种请求） |
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
+| 会话限制（官方账号同时运行几个会话、启动得多勤，`cca session-limits`：usage.md「命令行会话登记」） | ✓（自己的一份，默认的数更严：维护者 2026-12-25 要的） | ✓（和 Antigravity 一份） | ✓（和 Codex 一份） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
 | 桌面 App 多开、启动器、程序坞整理 | ✓（Claude App） | ✓（ChatGPT App） | ✓（Antigravity App：它不认换登录的参数，cca 给每个账号一个自己的 HOME、把 `cca agy login` 的登录拷给它，后台的看守核对它的后台服务、它另开的浏览器走账号的出口；desktop.md「Antigravity App」。Google 的 Gemini App 还不能，见「做不了的」） |
 | Team 给的登录密码，登录时在账号的 Chrome 里自动填（`cca team password`，3.8.9 起，team.md「登录密码」） | —（登录不用密码：登录邮件里的链接） | ✓（`auth.openai.com`） | ✓（`accounts.google.com`；登录完的授权码也接住，不用贴） |

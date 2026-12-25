@@ -147,13 +147,20 @@ func flowProtocolTests() async {
               && Texts.fingerprintThresholdChoice(60, default: 60) == "60%（默认）" && Texts.fingerprintThresholdChoice(70, default: 60) == "70%"
               && Texts.fingerprintThresholdLabel(.codex) == "ChatGPT 的阈值")
         let lim = s.config?.sessionLimits
-        check("config.session_limits：认得的五项照 cca 的先后、不认得的不要；选项照 choices、现在的不在里面也列上，0 说不限（gap 说不用隔），默认的注明",
-              lim?.keys == [.max, .gap, .acct, .burst, .global] && lim?.items[.max]?.value == 5 && lim?.items[.max]?.defaultValue == 10
+        check("config.session_limits：认得的几项照 cca 的先后、不认得的不要，分 Claude 和 ChatGPT、Gemini 两组（4.1.18 及以前的 cca 是一组，没有组名）",
+              lim?.groups == [.init(who: .claude, keys: [.claudeMax, .claudeGap, .claudeAcct, .claudeBurst, .claudeGlobal]),
+                              .init(who: .others, keys: [.max, .gap, .acct, .burst, .global])]
+              && lim?.keys == SessionLimitsSetting.Key.allCases && lim?.items[.claudeMax]?.value == 3 && lim?.items[.claudeMax]?.defaultValue == 5
+              && lim.map { SessionLimitsSetting(items: $0.items.filter { !$0.key.isClaude }).groups } == [.init(who: .all, keys: [.max, .gap, .acct, .burst, .global])]
+              && [.claude, .others, .all].map(Texts.sessionLimitsTitle) == ["Claude 的会话限制", "ChatGPT、Gemini 的会话限制", "会话限制"]
+              && Texts.sessionLimitsCaption(split: true).contains("Claude 的默认更严") && !Texts.sessionLimitsCaption(split: false).contains("更严"))
+        check("config.session_limits：选项照 choices、现在的不在里面也列上，0 说不限（隔几秒的说不用隔），默认的注明",
+              lim?.items[.max]?.value == 5 && lim?.items[.max]?.defaultValue == 10
               && lim?.items[.burst]?.value == 0 && lim?.items[.acct]?.window == 60 && lim?.items[.burst]?.window == 10 && lim?.items[.max]?.window == nil
               && lim?.items[.acct].map { $0.options(current: 7).contains(7) && $0.options(current: 3) == $0.choices } == true
-              && Texts.sessionLimitChoice(.max, 0, default: 10) == "不限" && Texts.sessionLimitChoice(.gap, 0, default: 3) == "不用隔"
-              && Texts.sessionLimitChoice(.max, 10, default: 10) == "最多 10 个（默认）" && Texts.sessionLimitChoice(.gap, 5, default: 3) == "5 秒"
-              && Texts.sessionLimitLabel(.burst, window: 10) == "所有官方账号 10 秒内启动的会话" && Texts.sessionLimitLabel(.max, window: nil) == "单账号同时运行的会话")
+              && Texts.sessionLimitChoice(.max, 0, default: 10) == "不限" && Texts.sessionLimitChoice(.claudeGap, 0, default: 5) == "不用隔"
+              && Texts.sessionLimitChoice(.claudeMax, 5, default: 5) == "最多 5 个（默认）" && Texts.sessionLimitChoice(.gap, 5, default: 3) == "5 秒"
+              && Texts.sessionLimitLabel(.claudeBurst, window: 10) == "所有官方账号 10 秒内启动的会话" && Texts.sessionLimitLabel(.claudeMax, window: nil) == "单账号同时运行的会话")
         let picked = s.config?.reviewer, frankAccount = all.first { $0.key == "frank@example.com" }
         check("config.reviewer：选着的账号按工具和 id 对上账号列表里的那个；选项写哪种账号、叫什么，没登录的注明",
               picked?.choice == .account(.codex, id: "frank-example-com-2b3c4d") && frankAccount?.accountID == picked?.id && picked?.key == frankAccount?.key

@@ -560,9 +560,11 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "default" => 60, "min" => 1, "max" => 99, "choices" => list![95, 30, 60, 0, 100, 60, "x", 70.4],
             "tools" => obj! { "claude" => 70, "codex" => 0, "agy" => "x", "zz" => 50 }
         },
-        // 会话限制（host_of 的 session_limits，同 config.session_limits）：现在的、默认的不是整数的整项不要，超出范围的照范围收，
-        // 不在范围里的、重复的、不是整数的选项不要，不认得的项不要
+        // 会话限制（host_of 的 session_limits，同 config.session_limits）：Claude 的一组名字带 claude_；现在的、默认的不是整数的整项不要，
+        // 超出范围的照范围收，不在范围里的、重复的、不是整数的选项不要，不认得的项不要
         "session_limits" => obj! {
+            "claude_max" => obj! { "value" => 3, "default" => 5, "max" => 99, "choices" => list![0, 3, 5] },
+            "claude_gap" => "x",
             "max" => obj! { "value" => 5, "default" => 10, "max" => 99, "choices" => list![10, 0, 5, 100, "x", 5] },
             "gap" => obj! { "value" => 3, "default" => 3, "max" => 60, "choices" => list![0, 3] },
             "acct" => obj! { "value" => 200, "default" => 3, "max" => 99, "choices" => list![3], "window" => 60 },
@@ -1796,9 +1798,9 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert!(said().contains("codex fingerprint threshold 70 |grant= |"), "{}", said());
     relay::join_gap();
     // 会话限制：那台机器运行 cca session-limits 项 数，做完说 cca 说的那句
-    let r = g.run(&["manage", &pid, "session_limit", "max", "5"]);
-    assert_eq!((r.code, r.out.trim()), (0, "done 已改好：单账号同时运行的会话最多 5 个"), "{}", r.err);
-    assert!(said().contains("session-limits max 5 |grant= |"), "{}", said());
+    let r = g.run(&["manage", &pid, "session_limit", "claude_max", "3"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已改好：Claude 单账号同时运行的会话最多 3 个"), "{}", r.err);
+    assert!(said().contains("session-limits claude_max 3 |grant= |"), "{}", said());
     relay::join_gap();
     // 并行评审请哪个账号：那台机器运行 cca reviewer 工具:账号目录名（按账号的编号找回），做完说 cca 说的那句（邮箱去掉）；Claude 账号是被评审的
     let r = g.run(&["manage", &pid, "reviewer", &bob]);
@@ -2302,6 +2304,7 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     // 会话限制（config.json 里没写：都是默认的；手机写回的每一项是 [现在的, 默认的, 最大的, 能选的, 窗口]）
     let sl = &st["session_limits"];
     assert_eq!((sl["max"][0].f64(), sl["max"][1].f64(), sl["max"][4].clone()), (10.0, 10.0, Value::Null), "{st}");
+    assert_eq!((sl["claude_max"][0].f64(), sl["claude_max"][1].f64(), sl["claude_acct"][4].f64()), (5.0, 5.0, 60.0), "{st}");
     assert_eq!((sl["burst"][1].f64(), sl["burst"][4].f64(), sl["global"][2].f64()), (4.0, 10.0, 999.0), "{st}");
     // 并行评审请哪个账号（config.json 里没写：关着；手机写回的是 [状态, 工具, 账号的编号]）；关着的没有模型可换，一个会话都没评过
     assert_eq!(st["reviewer"], list!["off", Value::Null, Value::Null], "{st}");

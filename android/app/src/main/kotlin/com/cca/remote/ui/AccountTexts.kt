@@ -445,10 +445,17 @@ fun Texts.fingerprintThresholdNow(t: HostFpThreshold, tools: List<String>): Stri
 
 // ---- 会话限制（宿主的 session_limits，远程管理的菜单里改；Mac App 设置里的「会话限制」）
 
+/** 一组管的是哪种账号（「Claude」「ChatGPT、Gemini」）；三种账号一起用一份的（4.1.18 及以前的 cca）是 null（Mac 的 Texts.sessionLimitWho） */
+fun Texts.sessionLimitWho(w: HostSessionLimits.Who): String? = when (w) {
+    HostSessionLimits.Who.Claude -> toolName("claude")
+    HostSessionLimits.Who.Others -> toolName("codex") + "、" + toolName("agy")
+    HostSessionLimits.Who.All -> null
+}
+
 /** 一项的名字，后面接选项（Mac 的 Texts.sessionLimitLabel） */
 fun Texts.sessionLimitLabel(key: String, window: Int?): String {
     val w = window?.let { " $it 秒" } ?: "一段时间"
-    return when (key) {
+    return when (HostSessionLimits.what(key)) {
         "max" -> "单账号同时运行的会话"
         "gap" -> "同一账号两次启动至少隔"
         "acct" -> "单账号" + w + "内启动的会话"
@@ -458,10 +465,11 @@ fun Texts.sessionLimitLabel(key: String, window: Int?): String {
 
 /** 一个选项：0 是不限（gap 是不用隔），默认的那一项后面写「（默认）」（Mac 的 Texts.sessionLimitChoice） */
 fun Texts.sessionLimitChoice(key: String, n: Int, default: Int): String {
+    val gap = HostSessionLimits.what(key) == "gap"
     val s = when {
-        key == "gap" && n == 0 -> "不用隔"
+        gap && n == 0 -> "不用隔"
         n == 0 -> "不限"
-        key == "gap" -> "$n 秒"
+        gap -> "$n 秒"
         else -> "最多 $n 个"
     }
     return if (n == default) s + "（默认）" else s
@@ -469,23 +477,32 @@ fun Texts.sessionLimitChoice(key: String, n: Int, default: Int): String {
 
 /** 一项设成 n 是什么样（和电脑上的 cca 改完说的一样：session/limit.rs 的 describe；window 没给时照 cca 默认的窗口） */
 fun Texts.sessionLimitSaid(key: String, n: Int, window: Int?): String {
-    val w = window ?: if (key == "burst") 10 else 60
+    val what = HostSessionLimits.what(key)
+    val who = sessionLimitWho(if (what == key) HostSessionLimits.Who.Others else HostSessionLimits.Who.Claude) ?: ""
+    val w = window ?: if (what == "burst") 10 else 60
     return when {
-        key == "max" && n == 0 -> "单账号同时运行的会话不限个数"
-        key == "max" -> "单账号同时运行的会话最多 $n 个"
-        key == "gap" && n == 0 -> "同一账号两次启动会话不用隔"
-        key == "gap" -> "同一账号两次启动会话至少隔 $n 秒"
-        key == "acct" && n == 0 -> "单账号 $w 秒内启动的会话不限个数"
-        key == "acct" -> "单账号 $w 秒内最多启动 $n 个会话"
-        n == 0 -> "所有官方账号 $w 秒内启动的会话不限个数"
-        else -> "所有官方账号 $w 秒内最多启动 $n 个会话"
+        what == "max" && n == 0 -> "$who 单账号同时运行的会话不限个数"
+        what == "max" -> "$who 单账号同时运行的会话最多 $n 个"
+        what == "gap" && n == 0 -> "$who 同一账号两次启动会话不用隔"
+        what == "gap" -> "$who 同一账号两次启动会话至少隔 $n 秒"
+        what == "acct" && n == 0 -> "$who 单账号 $w 秒内启动的会话不限个数"
+        what == "acct" -> "$who 单账号 $w 秒内最多启动 $n 个会话"
+        n == 0 -> "所有 $who 官方账号 $w 秒内启动的会话不限个数"
+        else -> "所有 $who 官方账号 $w 秒内最多启动 $n 个会话"
     }
 }
 
-/** 菜单里「会话限制」下面那一行：单账号同时最多几个（「单账号同时最多 10 个会话」） */
+/**
+ * 菜单里「会话限制」下面那一行：单账号同时最多几个（「单账号同时最多：Claude 5 个，ChatGPT、Gemini 10 个」；4.1.18 及以前的 cca 三种账号
+ * 是一个数：「单账号同时最多 10 个会话」）
+ */
 fun Texts.sessionLimitsNow(l: HostSessionLimits): String {
-    val m = l.items["max"] ?: return "官方账号启动会话的限制"
-    return if (m.value == 0) "单账号同时运行的会话不限个数" else "单账号同时最多 " + m.value + " 个会话"
+    val now = l.groups.mapNotNull { g ->
+        g.keys.firstOrNull { HostSessionLimits.what(it) == "max" }?.let { l.items[it] }?.let { sessionLimitWho(g.who) to it.value }
+    }
+    val (who, n) = now.firstOrNull() ?: return "官方账号启动会话的限制"
+    if (who == null) return if (n == 0) "单账号同时运行的会话不限个数" else "单账号同时最多 $n 个会话"
+    return "单账号同时最多：" + now.joinToString("，") { (w, m) -> (w ?: "") + " " + if (m == 0) "不限" else "$m 个" }
 }
 
 // ---- 账号风控与 30 天封号防连坐（Mac App 的 Texts.risk…）

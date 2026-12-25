@@ -1113,13 +1113,13 @@ case "$*" in
 	"codex fingerprint threshold 70")
 		ev '{"v":1,"ev":"result","code":"fp_threshold","tool":"codex","key":null,"message":"已改好：ChatGPT 的回答像要的模型的比例不到 70% 算疑似降智，已有的结果也照这个说"}'
 		exit 0 ;;
-	"session-limits max 5")
+	"session-limits claude_max 3")
 		# 和 cca session-limits 一样：改了说已改好，同样的再改一次说本来就是
 		if [ -f "$HOME/session-limits" ]; then
-			ev '{"v":1,"ev":"result","code":"session_limits","tool":"claude","key":null,"message":"本来就是：单账号同时运行的会话最多 5 个"}'
+			ev '{"v":1,"ev":"result","code":"session_limits","tool":"claude","key":null,"message":"本来就是：Claude 单账号同时运行的会话最多 3 个"}'
 		else
 			: > "$HOME/session-limits"
-			ev '{"v":1,"ev":"result","code":"session_limits","tool":"claude","key":null,"message":"已改好：单账号同时运行的会话最多 5 个"}'
+			ev '{"v":1,"ev":"result","code":"session_limits","tool":"claude","key":null,"message":"已改好：Claude 单账号同时运行的会话最多 3 个"}'
 		fi
 		exit 0 ;;
 	"reviewer codex:"*" --"*)

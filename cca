@@ -8042,7 +8042,8 @@ cmd_check() {   # cca check [账号…] [--json]：各账号的出口、纯净�
 }
 
 # 命令行会话的登记与并发/频率限流（图形界面据此知道这个账号在工作，见 py session-check / session-open）：
-# 官方账号单号最多 10 个存活会话，新建受双层滑动窗口限制（<= 3.5 秒自动平滑等待）；第三方 API 账号不限。
+# 官方账号单号同时运行几个会话有上限，新建受双层滑动窗口限制（只差几秒的自动平滑等待），Claude 的比 ChatGPT、Gemini 的严（几个数在 session/limit.rs
+# 的 KNOBS）；第三方 API 账号不限。
 # 工具一退出马上删（早于任何输出，关了终端写不了 stderr 也漏不掉）；cca 被 kill -9 留下的登记由下一次 session-open 清掉
 session_precheck() {
 	[ "$ACC_KIND" != api ] && [ -z "${CCA_REMOTE_HOSTED:-}" ] || return 0
@@ -8103,8 +8104,9 @@ cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | set [项 �
 }
 
 cmd_session_limits() {   # cca session-limits [项 数 | 项 default | default]：官方账号的会话限制（单账号同时运行几个、两次至少隔几秒、新建的频率；
-	# config.json 的 session_limits，py session-limits：默认的不写，0 是不限）。以后启动的会话照新的算，开着的不受影响；Mac App 的设置、手机的远程管理也改它
-	local out rc use="用法: cca session-limits [项 数 | 项 default | default]（项：max gap acct burst global）"
+	# config.json 的 session_limits，py session-limits：默认的不写，0 是不限）。Claude 的账号一组（项的前面带 claude_），ChatGPT、Gemini 的一组。
+	# 以后启动的会话照新的算，开着的不受影响；Mac App 的设置、手机的远程管理也改它
+	local out rc use="用法: cca session-limits [项 数 | 项 default | default]（项：max gap acct burst global，Claude 的前面加 claude_，像 claude_max）"
 	[ $# -le 2 ] || die "$use"
 	case "${1:-}" in
 		"") out=$(py session-limits status) || die "没能读 config.json"; say "$out" ;;
@@ -13171,10 +13173,11 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
   cca fingerprint threshold [百分比 | default]
                              阈值：回答像要的模型的比例不到多少算疑似降智（每种工具一个，默认 60%）；不写是看现在的
   cca session-limits [项 数 | 项 default | default]
-                             官方账号的会话限制（Claude、ChatGPT、Gemini 的官方账号，第三方 API 账号不限）：max 单账号同时运行的
-                             会话最多几个（默认 10）、gap 同一账号两次启动至少隔几秒（默认 3）、acct 单账号 60 秒内最多启动几个
-                             （默认 3）、burst / global 所有官方账号 10 秒 / 60 秒内最多启动几个（默认 4 / 12）；0 是不限，default
-                             改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
+                             官方账号的会话限制（第三方 API 账号不限）。ChatGPT、Gemini 的账号：max 单账号同时运行的会话最多几个
+                             （默认 10）、gap 同一账号两次启动至少隔几秒（3）、acct 单账号 60 秒内最多启动几个（3）、burst /
+                             global 这两种的所有账号 10 秒 / 60 秒内最多启动几个（4 / 12）。Claude 的账号另有一份，默认更严，两边
+                             各算各的：claude_max（5）、claude_gap（5）、claude_acct（2）、claude_burst / claude_global（2 / 6）。
+                             0 是不限，default 改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
   cca [codex|agy] risk [账号…] [--all] [--json]
                              官方账号风控与多账号关联检测：结合出口环境、活跃轨迹、降智/封禁反馈与 30 天封号防连坐墓碑评估单账号
                              风险（0–100 分）和同工具多账号关联图谱（--all 一次看三种工具，--json 输出结构化报告）。
@@ -13506,7 +13509,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              cost_review_as（Codex 的自动审查按哪个模型的价格折算，默认 gpt-6-luna，同 cca cost review）、
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
-                             session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
+                             session_limits（官方账号的会话限制，像 {"claude_max": 3}，同 cca session-limits）、
                              risk（官方账号启动前风控拦截策略，像 {"intercept": true, "cooldown": 5}，同 cca risk set）、
                              reviewer、reviewer_codex、reviewer_agy、reviewer_knobs（并行评审：Claude Code、Codex、Antigravity 的会话各请
                              哪个账号、用什么模型，同 cca [codex|agy] reviewer）、

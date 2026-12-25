@@ -651,10 +651,11 @@ fun kitTests(input: File, output: File): Int {
     )
     check(
         mp(ManageOp.SessionLimit("max", 5)) == """{"v":1,"op":"session_limit","i":"max","x":5}""" &&
+            mp(ManageOp.SessionLimit("claude_max", 3)) == """{"v":1,"op":"session_limit","i":"claude_max","x":3}""" &&
             mp(ManageOp.SessionLimit("global", 0)) == """{"v":1,"op":"session_limit","i":"global","x":0}""" &&
             mp(ManageOp.SessionLimit("global", 999)) == """{"v":1,"op":"session_limit","i":"global","x":999}""" &&
             mp(ManageOp.SessionLimit("max", -1)) == null && mp(ManageOp.SessionLimit("max", 1000)) == null &&
-            mp(ManageOp.SessionLimit("smooth", 1)) == null && mp(ManageOp.SessionLimit("", 1)) == null,
+            mp(ManageOp.SessionLimit("smooth", 1)) == null && mp(ManageOp.SessionLimit("", 1)) == null && mp(ManageOp.SessionLimit("claude_", 1)) == null,
         "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）",
     )
     check(

@@ -646,13 +646,17 @@ enum Snapshot {
                 panel.close()
             }
         }
-        // 「并行评审」那一节（导图顶上「评审设置…」弹出来的那一块，和设置窗口里的是同一个）：在设置窗口的中间，上面两张都看不全，另截一张
-        if only.isEmpty || only.contains("settings") || only.contains("settings-review") {
+        // 在设置窗口的中间、上面两张都看不全的两节，各另截一张：「并行评审」（导图顶上「评审设置…」弹出来的那一块，和设置窗口里的是同一个）、「会话限制」
+        let sections: [(name: String, panel: () -> NSPanel)] = [
+            ("settings-review", { sectionPanel("评审设置", model: model) { ReviewerSection() } }),
+            ("settings-limits", { sectionPanel("会话限制", model: model) { SessionLimitsSection() } }),
+        ]
+        for one in sections where only.isEmpty || only.contains("settings") || only.contains(one.name) {
             for (label, name) in appearances {
                 NSApp.appearance = NSAppearance(named: name)
-                let panel = reviewerPanel(model: model)
+                let panel = one.panel()
                 try? await Task.sleep(nanoseconds: 900_000_000)
-                await capture(panel, to: dir.appendingPathComponent("settings-review-\(label).png"))
+                await capture(panel, to: dir.appendingPathComponent("\(one.name)-\(label).png"))
                 panel.close()
             }
         }
@@ -742,9 +746,9 @@ enum Snapshot {
         return panel
     }
 
-    /// 「评审设置…」弹出来的那一块（ReviewerLine 的弹层里一样的写法）
-    private static func reviewerPanel(model: AppModel) -> NSPanel {
-        let view = Form { ReviewerSection() }
+    /// 设置窗口里的一节单独放一块（「评审设置…」弹出来的那一块也是这样写的：ReviewerLine 的弹层）
+    private static func sectionPanel(_ title: String, model: AppModel, @ViewBuilder _ section: () -> some View) -> NSPanel {
+        let view = Form(content: section)
             .formStyle(.grouped)
             .frame(width: 440)
             .fixedSize(horizontal: false, vertical: true)
@@ -753,7 +757,7 @@ enum Snapshot {
         let fit = host.fittingSize
         let panel = NSPanel(contentRect: NSRect(x: 60, y: 60, width: fit.width, height: fit.height),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "评审设置"
+        panel.title = title
         panel.contentView = host
         panel.orderBack(nil)
         return panel

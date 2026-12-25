@@ -376,7 +376,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     没有 `a` 时能挑的只有一个就用它
   - LAUNCHED `0x18`（启动器 → 手机）：`{"v":1,"ok":true,"sid":新会话的编号}`，或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`（`code` 是 `risk_confirm` 时另带 `"risk":{"scope":…,"default":"no","title":…,"text":…,"how":…,"choices":[{"grant":…,"label":…}…]}`，供手机弹出确认选项、选好后带 `g` 重发 LAUNCH；命中烧毁出口或封号墓碑硬阻断时 `code` 是 `risk_blocked`，不给放行选项）。`code`：`denied`（这台手机、电脑现在不能远程启动）、
     `no_template`、`changed`（这两个：刷新再选）、`no_account`（说的账号没有了；没说的话是一个能挑的都没有）、`need_account`（没说用哪个账号，能挑的不止一个：手机太旧）、
-    `no_dir`、`bad_args`、`other_hub`（挑的账号的会话现在走别的 Team 的服务器）、`account_busy`（挑的官方账号在那台机器上开着的会话满了 10 个）、
+    `no_dir`、`bad_args`、`other_hub`（挑的账号的会话现在走别的 Team 的服务器）、`account_busy`（挑的官方账号在那台机器上开着的会话满了）、
     `busy`（那台机器上走这台服务器的会话满了：3.7.10 起的服务器 100 个，以前的 7 个）、
     `rate`（一分钟最多起成 4 个；同一台手机两次接进来不到 3 秒、或命中那台机器官方账号的新建会话滑动窗口也是它）、`spawn`（没起来）、`swarm`（带着协作的模板，圈给队员的账号除了挑的领队的都不在了：
     换一个账号当领队，或者到那台机器上改模板）、`bad`（请求不对，缺了哪一项也是）
@@ -409,8 +409,8 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `g`：`"reset_credit"`，手机上同意了）、`fingerprint`（新加的，`a`：模型检测，`cca [codex|agy] fingerprint 账号 --json`，docs/dev/fingerprint.md；一个账号要几分钟，那台机器上别的账号在检测时还要排着队等，
     一般先回 `pending`：3.9.20 起这期间别的管理照做（3.9.19 回 `running`）；结论在「账号的状态」里这个账号的 `fp`，一个都没检测成时回 cca 说的原因码和那句话（2 小时内检测过的 `fp_recent`、正在检测或排着队的 `fp_busy`）；「账号的状态」里这个账号有 `fp_can` 的才认）、
     `fp_threshold`（3.9.20 起，`k`：工具，`p`：1～99 的整数：模型检测的阈值，`cca [codex|agy] fingerprint threshold 百分比`，docs/dev/fingerprint.md「阈值」；手机只在「账号的状态」里有 `fp_threshold` 时给，旧版 cca 不认、回 `bad`）、
-    `session_limit`（4.0.22 起，`i`：项（`max`、`gap`、`acct`、`burst`、`global`），`x`：0 起的整数，0 是不限：官方账号的会话限制，`cca session-limits 项 数`，
-    docs/dev/usage.md「命令行会话登记」；超出那一项能设的范围、不认识的项是 `bad`；手机只在「账号的状态」里有 `session_limits` 时给，旧版 cca 不认、回 `bad`）、
+    `session_limit`（4.0.22 起，`i`：项（`max`、`gap`、`acct`、`burst`、`global`，Claude 的前面加 `claude_`），`x`：0 起的整数，0 是不限：官方账号的会话限制，`cca session-limits 项 数`，
+    docs/dev/usage.md「命令行会话登记」；超出那一项能设的范围、不认识的项是 `bad`；手机只给「账号的状态」的 `session_limits` 里有的项，旧版 cca 不认、回 `bad`）、
     `reviewer`（新加的，`on`：`true` 带 `a`（一个账号）、`false` 不带；`t`（新加的，可以不带）：评审哪一种工具的会话，`claude`（不带就是它）、`codex`、`agy`——
     那台机器上这种工具的会话每做完一轮请哪个账号评审、不评审，`cca [codex|agy] reviewer 工具:账号目录名|off`，docs/dev/review.md；`a` 和 `t` 是同一种工具的（自己评自己）是 `unsupported`，
     别的 `t` 是 `bad`；手机只在「账号的状态」里有 `reviewers` 时给 `t`（旧版 cca 不认它、照旧当成 Claude Code 的会话：别给）；

@@ -156,7 +156,7 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
     var reviewing by remember { mutableStateOf(false) }
     // 点了「模型检测的阈值」：null 没点，"" 是那几种工具，工具名是这种工具能选的百分比（iPhone 的子菜单、子菜单里的 Picker）
     var fpPage by remember { mutableStateOf<String?>(null) }
-    // 点了「会话限制」：null 没点，"" 是那几项，项的名字是这一项能选的几档（iPhone 的子菜单、子菜单里的 Picker）
+    // 点了「会话限制」：null 没点，"" 是那两组，项的名字是这一项能选的几档（iPhone 的子菜单、子菜单里的 Picker）
     var limitPage by remember { mutableStateOf<String?>(null) }
     // 点了「风控拦截策略」：null 没点，"" 是总开关与时间窗口，键名是这一项能选的几档
     var riskPage by remember { mutableStateOf<String?>(null) }
@@ -238,22 +238,34 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 }
             } else if (limAt != null && lim != null && limAt.isEmpty()) {
                 MenuRow("会话限制", Glyph.Back) { limitPage = null }
-                for (k in lim.shown) {
-                    val item = lim.items[k]
-                    if (item != null) {
-                        MenuRow(
-                            Texts.sessionLimitLabel(k, item.window),
-                            Glyph.Hourglass,
-                            sub = Texts.sessionLimitChoice(k, item.value, item.defaultValue),
-                            more = true,
-                            enabled = ok,
-                        ) {
-                            limitPage = k
+                // Claude 的、ChatGPT 和 Gemini 的各一组；4.1.18 及以前的 cca 三种账号是一组，没有组名
+                for (g in lim.groups) {
+                    val who = Texts.sessionLimitWho(g.who)
+                    if (who != null) {
+                        DropdownMenuItem(
+                            text = { Text(who, style = Type.footnote, color = palette.secondary) },
+                            onClick = {},
+                            enabled = false,
+                        )
+                    }
+                    for (k in g.keys) {
+                        val item = lim.items[k]
+                        if (item != null) {
+                            MenuRow(
+                                Texts.sessionLimitLabel(k, item.window),
+                                Glyph.Hourglass,
+                                sub = Texts.sessionLimitChoice(k, item.value, item.defaultValue),
+                                more = true,
+                                enabled = ok,
+                            ) {
+                                limitPage = k
+                            }
                         }
                     }
                 }
-            } else if (limAt != null && limItem != null) {
-                MenuRow(Texts.sessionLimitLabel(limAt, limItem.window), Glyph.Back) { limitPage = "" }
+            } else if (limAt != null && lim != null && limItem != null) {
+                val who = lim.groups.firstOrNull { limAt in it.keys }?.let { Texts.sessionLimitWho(it.who) }
+                MenuRow(Texts.sessionLimitLabel(limAt, limItem.window), Glyph.Back, sub = who) { limitPage = "" }
                 for (n in limItem.options(limItem.value)) {
                     val on = n == limItem.value
                     DropdownMenuItem(

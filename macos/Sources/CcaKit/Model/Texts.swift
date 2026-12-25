@@ -982,10 +982,22 @@ enum Texts {
     /// 选项：默认的注明
     static func fingerprintThresholdChoice(_ p: Int, default d: Int) -> String { p == d ? "\(p)%（默认）" : "\(p)%" }
 
+    /// 会话限制的一组管的是哪种账号（「Claude」「ChatGPT、Gemini」）；三种账号一起用一份的（4.1.18 及以前的 cca）是 nil
+    static func sessionLimitWho(_ w: SessionLimitsSetting.Who) -> String? {
+        switch w {
+        case .claude: return product(.claude)
+        case .others: return "\(product(.codex))、\(product(.agy))"
+        case .all: return nil
+        }
+    }
+
+    /// 设置里「会话限制」那几节的标题
+    static func sessionLimitsTitle(_ w: SessionLimitsSetting.Who) -> String { sessionLimitWho(w).map { "\($0) 的会话限制" } ?? "会话限制" }
+
     /// 设置里「会话限制」各项的名字（PROTOCOL 2.2 的 `config.session_limits`）：后面接选项（几个、几秒、不限）
     static func sessionLimitLabel(_ k: SessionLimitsSetting.Key, window: Int?) -> String {
         let w = window.map { " \($0) 秒" } ?? "一段时间"
-        switch k {
+        switch k.what {
         case .max: return "单账号同时运行的会话"
         case .gap: return "同一账号两次启动至少隔"
         case .acct: return "单账号\(w)内启动的会话"
@@ -993,10 +1005,10 @@ enum Texts {
         }
     }
 
-    /// 会话限制的一个选项：0 是不限（`gap` 是不用隔），默认的那一项后面写「（默认）」
+    /// 会话限制的一个选项：0 是不限（隔几秒的是不用隔），默认的那一项后面写「（默认）」
     static func sessionLimitChoice(_ k: SessionLimitsSetting.Key, _ n: Int, default d: Int) -> String {
         let s: String
-        switch (k, n) {
+        switch (k.what, n) {
         case (.gap, 0): s = "不用隔"
         case (_, 0): s = "不限"
         case (.gap, _): s = "\(n) 秒"
@@ -1005,7 +1017,12 @@ enum Texts {
         return n == d ? s + "（默认）" : s
     }
 
-    static let sessionLimitsCaption = "Claude、ChatGPT、Gemini 的官方账号启动 Claude Code、Codex、Antigravity 的会话时照这几项限制（远程启动的、多账号协作的队员也算），第三方 API 账号不限：同时运行的会话满了就不让再开，启动得太勤时自动等几秒，要等得久就提示稍后再试。改了以后启动的会话照新的算，已经开着的不受影响。"
+    /// 设置里「会话限制」最下面的说明。split：Claude 的和 ChatGPT、Gemini 的分开设（4.1.18 及以前的 cca 是一份）
+    static func sessionLimitsCaption(split: Bool) -> String {
+        "Claude、ChatGPT、Gemini 的官方账号启动 Claude Code、Codex、Antigravity 的会话时照这几项限制（远程启动的、多账号协作的队员也算），第三方 API 账号不限。"
+            + (split ? "Claude 的默认更严，和 ChatGPT、Gemini 的各算各的；只算这台 Mac 上的会话。" : "")
+            + "同时运行的会话满了就不让再开，启动得太勤时自动等几秒，要等得久就提示稍后再试。改了以后启动的会话照新的算，已经开着的不受影响。"
+    }
 
     static let fingerprintThresholdCaption = "模型检测时，回答像要的模型的比例不到阈值算疑似降智（最像的是同一家更高的系列时说和要的不一样）。每种模型一个，默认 60%；改了以后已有的结果也照新的阈值说，不用重新检测。"
 

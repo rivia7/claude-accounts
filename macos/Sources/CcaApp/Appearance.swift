@@ -164,28 +164,7 @@ struct SettingsView: View {
                     Text("模型检测")
                 }
             }
-            if let lim = model.sessionLimits {
-                Section {
-                    ForEach(lim.keys, id: \.rawValue) { k in
-                        if let item = lim.items[k] {
-                            let now = model.sessionLimitValue(k) ?? item.value
-                            Picker(Texts.sessionLimitLabel(k, window: item.window), selection: Binding(get: { model.sessionLimitValue(k) ?? item.value },
-                                                                                                    set: { model.setSessionLimit(k, to: $0) })) {
-                                ForEach(item.options(current: now), id: \.self) { n in
-                                    Text(Texts.sessionLimitChoice(k, n, default: item.defaultValue)).tag(n)
-                                }
-                            }
-                            .disabled(model.sessionLimitPending[k] != nil)
-                        }
-                    }
-                    Text(Texts.sessionLimitsCaption)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } header: {
-                    Text("会话限制")
-                }
-            }
+            SessionLimitsSection()
             if let rk = model.riskSettings {
                 Section {
                     Toggle("启动前拦截高危冲突", isOn: Binding(get: { model.riskInterceptOn }, set: { model.setRiskIntercept($0) }))
@@ -285,6 +264,44 @@ struct SettingsView: View {
             return "其他 App 无法让 \(t.name) 直接运行命令：点账号页的「终端」会打开它并复制好命令，在其中粘贴运行即可。登录、添加账号始终使用系统自带的终端。"
         }
         return (["账号页的「终端」用它打开；登录、添加账号等命令始终使用系统自带的终端。"] + [t.note].compactMap { $0 }).joined(separator: "")
+    }
+}
+
+/// 设置里的「会话限制」（state 的 `config.session_limits`；旧版 cca 没有这个字段：不给）：Claude 的账号、ChatGPT 和 Gemini 的账号各一节，最下面一段说明；
+/// 4.1.18 及以前的 cca 三种账号一起用一份，就一节
+struct SessionLimitsSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let lim = model.sessionLimits {
+            let groups = lim.groups
+            ForEach(groups, id: \.who) { g in
+                Section {
+                    ForEach(g.keys, id: \.rawValue) { k in
+                        if let item = lim.items[k] { row(k, item) }
+                    }
+                    if g == groups.last {
+                        Text(Texts.sessionLimitsCaption(split: g.who != .all))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } header: {
+                    Text(Texts.sessionLimitsTitle(g.who))
+                }
+            }
+        }
+    }
+
+    private func row(_ k: SessionLimitsSetting.Key, _ item: SessionLimitsSetting.Item) -> some View {
+        let now = model.sessionLimitValue(k) ?? item.value
+        return Picker(Texts.sessionLimitLabel(k, window: item.window),
+                      selection: Binding(get: { model.sessionLimitValue(k) ?? item.value }, set: { model.setSessionLimit(k, to: $0) })) {
+            ForEach(item.options(current: now), id: \.self) { n in
+                Text(Texts.sessionLimitChoice(k, n, default: item.defaultValue)).tag(n)
+            }
+        }
+        .disabled(model.sessionLimitPending[k] != nil)
     }
 }
 

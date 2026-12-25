@@ -214,18 +214,28 @@ internal fun statusChecks(v: Map<String, Any?>) {
     )
     val sl = s?.sessionLimits
     check(
-        sl != null && sl.shown == listOf("max", "gap", "acct") && sl.items["max"] == HostSessionLimits.Item(5, 10, 99, listOf(0, 5, 10)) &&
+        sl != null && sl.shown == listOf("claude_max", "max", "gap", "acct") &&
+            sl.groups == listOf(
+                HostSessionLimits.Group(HostSessionLimits.Who.Claude, listOf("claude_max")),
+                HostSessionLimits.Group(HostSessionLimits.Who.Others, listOf("max", "gap", "acct")),
+            ) &&
+            sl.items["claude_max"] == HostSessionLimits.Item(3, 5, 99, listOf(0, 3, 5)) && sl.items["max"] == HostSessionLimits.Item(5, 10, 99, listOf(0, 5, 10)) &&
             sl.items["gap"] == HostSessionLimits.Item(3, 3, 60, listOf(0, 3)) && sl.items["acct"] == HostSessionLimits.Item(99, 3, 99, listOf(3), 60) &&
             sl.items["acct"]?.options(7) == listOf(3, 7) && sl.items["max"]?.options(5) == listOf(0, 5, 10),
-        "会话限制（认得的几项照先后；现在的、默认的不是整数的整项不要，超出范围的照范围收，不在范围里的、重复的、不是整数的选项不要，不认得的项不要）：${sl}",
+        "会话限制（认得的几项照先后，Claude 的一组在前；现在的、默认的不是整数的整项不要，超出范围的照范围收，不在范围里的、重复的、不是整数的选项不要，不认得的项不要）：${sl}",
     )
     check(
         HostSessionLimits.fromJson("x") == null && HostSessionLimits.fromJson(emptyMap<String, Any?>()) == null &&
             HostSessionLimits.fromJson(mapOf("later" to mapOf("value" to 1L, "default" to 1L))) == null &&
             HostSessionLimits.fromJson(mapOf("max" to mapOf("value" to 5L, "default" to 10L, "max" to 5000L)))?.items?.get("max")?.max == 999 &&
+            HostSessionLimits.fromJson(mapOf("max" to mapOf("value" to 5L, "default" to 10L)))?.groups ==
+            listOf(HostSessionLimits.Group(HostSessionLimits.Who.All, listOf("max"))) &&
+            HostSessionLimits.fromJson(mapOf("claude_gap" to mapOf("value" to 5L, "default" to 5L)))?.groups ==
+            listOf(HostSessionLimits.Group(HostSessionLimits.Who.Claude, listOf("claude_gap"))) &&
+            listOf("claude_burst", "burst").map { HostSessionLimits.what(it) } == listOf("burst", "burst") &&
             HostSessionLimits.fromJson(mapOf("gap" to mapOf("value" to -2L, "default" to 3L, "max" to 60L, "window" to 0L)))?.items?.get("gap") ==
             HostSessionLimits.Item(0, 3, 60, emptyList()),
-        "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；最大的不超过 999，负数照 0，窗口不是正数的不要",
+        "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；没有 claude_ 开头的（4.1.18 及以前的 cca）是一组；最大的不超过 999，负数照 0，窗口不是正数的不要",
     )
     check(
         s?.reviewer == HostReviewer.Account("codex", "0011223344556677") && s?.reviewer?.accountID == "0011223344556677",

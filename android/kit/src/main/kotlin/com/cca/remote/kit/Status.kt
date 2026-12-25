@@ -1257,8 +1257,9 @@ data class HostFpThreshold(
 }
 
 /**
- * 那台电脑上官方账号的会话限制（宿主的 session_limits，同 PROTOCOL 2.2 的 config.session_limits）：三种工具的官方账号启动会话时照它限制
- * （第三方 API 账号不限）。每一项现在的、默认的、能设的最大的、给选的几档，0 是不限（gap 是不用隔）。远程管理的菜单里改它（ManageOp.SessionLimit）
+ * 那台电脑上官方账号的会话限制（宿主的 session_limits，同 PROTOCOL 2.2 的 config.session_limits）：官方账号启动会话时照它限制（第三方 API 账号不限）。
+ * Claude 的账号一组（名字带 claude_ 的）、ChatGPT 和 Gemini 的账号一组，各算各的；4.1.18 及以前的 cca 只有不带 claude_ 的，三种账号一起用。
+ * 每一项现在的、默认的、能设的最大的、给选的几档，0 是不限（gap 是不用隔）。远程管理的菜单里改它（ManageOp.SessionLimit）
  */
 data class HostSessionLimits(
     /** 电脑给了的、认得的几项（坏掉的那一项不要） */
@@ -1296,12 +1297,36 @@ data class HostSessionLimits(
         }
     }
 
+    /** 管哪种账号的：Claude 的，ChatGPT 和 Gemini 的，三种一起的（4.1.18 及以前的 cca） */
+    enum class Who { Claude, Others, All }
+
+    /** 菜单里的一组：管哪种账号的、给了的几项 */
+    data class Group(val who: Who, val keys: List<String>)
+
     /** 给了的几项，照 keys 的先后 */
     val shown: List<String> get() = keys.filter { it in items }
 
+    /** 菜单里分的组，Claude 的在前；没有 claude_ 开头的（4.1.18 及以前的 cca）是一组 */
+    val groups: List<Group>
+        get() {
+            val (own, rest) = shown.partition { it.startsWith(claude) }
+            if (own.isEmpty()) return listOf(Group(Who.All, rest))
+            return listOf(Group(Who.Claude, own), Group(Who.Others, rest)).filter { it.keys.isNotEmpty() }
+        }
+
     companion object {
+        /**
+         * 限制的是什么，先后是菜单里列的先后：单账号同时运行几个、同一账号两次启动隔几秒、单账号 window 秒内启动几个、
+         * 这一组的所有账号 window 秒（短的、长的）内启动几个
+         */
+        private val whats = listOf("max", "gap", "acct", "burst", "global")
+        private const val claude = "claude_"
+
         /** 认得的几项，先后是菜单里列的先后（和电脑上 cca 的 KNOBS、Mac App 的设置一样） */
-        val keys = listOf("max", "gap", "acct", "burst", "global")
+        val keys = whats.map { claude + it } + whats
+
+        /** 一项限制的是什么（Claude 的去掉前面的 claude_） */
+        fun what(key: String): String = key.removePrefix(claude)
 
         /** 不是对象的、一项都认不出的是 null（旧版的宿主不给：菜单里没有这一项） */
         fun fromJson(json: Any?): HostSessionLimits? {

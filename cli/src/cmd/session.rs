@@ -898,7 +898,7 @@ pub fn cli_view(marks: &[Dict], starts: &HashMap<i64, i64>) -> Dict {
 }
 
 /// `session-check <账号>`：启动前的只读并发与频率快速预检（不等待、不写文件）。
-/// 单账号存活会话已满 10 个时退出码 2，新建频率窗口需等待超过平滑上限（3.5 秒）时退出码 3，stdout 为提示文本
+/// 单账号存活会话满了时退出码 2，新建频率窗口需等待超过平滑上限时退出码 3，stdout 为提示文本
 pub fn cmd_session_check(args: &[String]) -> R<()> {
     arity("cmd_session_check", args, 1, 1)?;
     if let Err((block, lim)) = limit::precheck_block(t(), &args[0]) {
@@ -959,7 +959,7 @@ fn write_session_mark(key: &str, pid: i64, d: &str) -> R<bool> {
     Ok(true)
 }
 
-/// run_account 启动工具之前核对官方账号的并发与频率限制（<= 3.5 秒时自动平滑等待；带 `--sid` 时消费无头宿主的预占凭证）并登记
+/// run_account 启动工具之前核对官方账号的并发与频率限制（只差几秒时自动平滑等待；带 `--sid` 时消费无头宿主的预占凭证）并登记
 /// `cli-<进程号>.json`：图形界面据此知道这个账号在工作，顺手清掉已退出的旧登记。并发超限退出码 2，频率超限退出码 3
 pub fn cmd_session_open(args: &[String]) -> R<()> {
     let (key, pid_arg, sid) = match args {
@@ -972,7 +972,8 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
     };
     let pid = int_arg(pid_arg)?;
     let d = adir(key);
-    let wrote = if let Some(lim) = limit::SessionLimits::current().filter(|_| limit::is_limited_account(t(), key)) {
+    let lim = limit::SessionLimits::current(limit::Who::of(t()));
+    let wrote = if let Some(lim) = lim.filter(|_| limit::is_limited_account(t(), key)) {
         let aid = acct_id(key, t());
         let mut res: Option<R<bool>> = None;
         let check = limit::acquire_at(

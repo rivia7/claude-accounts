@@ -1487,6 +1487,10 @@ mod tests {
             assert_eq!(op(bad), None, "阈值不在 1～99、不是整数，工具不认得、没说：{bad}");
         }
         assert_eq!(op(r#"{"v":1,"op":"session_limit","i":"max","x":5}"#), Some(Op::SessionLimit { key: "max", value: 5 }));
+        assert_eq!(
+            op(r#"{"v":1,"op":"session_limit","i":"claude_max","x":3}"#),
+            Some(Op::SessionLimit { key: "claude_max", value: 3 })
+        );
         assert_eq!(op(r#"{"v":1,"op":"session_limit","i":"global","x":0}"#), Some(Op::SessionLimit { key: "global", value: 0 }));
         assert_eq!(
             op(r#"{"v":1,"op":"session_limit","i":"global","x":999}"#),

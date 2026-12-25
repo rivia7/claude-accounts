@@ -1287,7 +1287,7 @@ fn safeguards_keep_work_off_claude(t: &mut Ctx) {
 
 fn session_limits_guard_worker_launches(t: &mut Ctx) {
     let mut fx = Fx::new(t);
-    fx.sb.set_env("CCA_SESSION_LIMIT", "max=1,gap=0,acct_win=60:1,burst=10:2,global_win=60:4,smooth=0");
+    fx.sb.set_env("CCA_SESSION_LIMIT", "max=1,gap=0,acct_win=60:1,burst=10:1,global_win=60:4,smooth=0");
     let mut lead = Lead::spawn(&fx);
     let (id, seal) = fx.open(lead.pid(), "4", &["claude:乙", "codex:丁", "agy:戊"]);
     lead.begin(&id, &seal);
@@ -1320,11 +1320,11 @@ fn session_limits_guard_worker_launches(t: &mut Ctx) {
     let why_rate = lead.refused("swarm_start", obj! { "tool" => "claude", "account" => "乙", "task" => "紧接着第二轮" });
     assert!(why_rate.contains("单账号 60 秒内最多 1 个"), "{why_rate}");
 
-    // 3. 换 Codex 的丁还能起（全局第 2 个），再换 Gemini 的戊命中全局 10s 突发上限 2 个
+    // 3. 换 Codex 的丁还能起（Claude 的另算：不占 ChatGPT、Gemini 的），再换 Gemini 的戊命中 ChatGPT、Gemini 的 10s 突发上限 1 个
     let w2 = lead.ok("swarm_start", obj! { "tool" => "codex", "account" => "丁", "task" => "丁的活\n@reply 好了" });
     assert_eq!(w2["name"].str(), "w2");
     let why_burst = lead.refused("swarm_start", obj! { "tool" => "agy", "account" => "戊", "task" => "戊的活" });
-    assert!(why_burst.contains("10 秒内最多 2 个"), "{why_burst}");
+    assert!(why_burst.contains("所有 ChatGPT、Gemini 官方账号 10 秒内最多 1 个"), "{why_burst}");
 
     finish(&fx, &id);
 }

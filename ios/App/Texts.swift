@@ -1227,10 +1227,19 @@ enum Texts {
 
     // MARK: 会话限制（宿主的 session_limits，远程管理的菜单里改；Mac App 设置里的「会话限制」）
 
+    /// 一组管的是哪种账号（「Claude」「ChatGPT、Gemini」）；三种账号一起用一份的（4.1.18 及以前的 cca）是 nil（Mac 的 Texts.sessionLimitWho）
+    static func sessionLimitWho(_ w: HostSessionLimits.Who) -> String? {
+        switch w {
+        case .claude: return toolName("claude")
+        case .others: return "\(toolName("codex"))、\(toolName("agy"))"
+        case .all: return nil
+        }
+    }
+
     /// 一项的名字，后面接选项（Mac 的 Texts.sessionLimitLabel）
     static func sessionLimitLabel(_ key: String, window: Int?) -> String {
         let w = window.map { " \($0) 秒" } ?? "一段时间"
-        switch key {
+        switch HostSessionLimits.what(key) {
         case "max": return "单账号同时运行的会话"
         case "gap": return "同一账号两次启动至少隔"
         case "acct": return "单账号\(w)内启动的会话"
@@ -1241,7 +1250,7 @@ enum Texts {
     /// 一个选项：0 是不限（gap 是不用隔），默认的那一项后面写「（默认）」（Mac 的 Texts.sessionLimitChoice）
     static func sessionLimitChoice(_ key: String, _ n: Int, default d: Int) -> String {
         let s: String
-        switch (key, n) {
+        switch (HostSessionLimits.what(key), n) {
         case ("gap", 0): s = "不用隔"
         case (_, 0): s = "不限"
         case ("gap", _): s = "\(n) 秒"
@@ -1252,23 +1261,30 @@ enum Texts {
 
     /// 一项设成 n 是什么样（和电脑上的 cca 改完说的一样：session/limit.rs 的 describe；window 没给时照 cca 默认的窗口）
     static func sessionLimitSaid(_ key: String, _ n: Int, window: Int?) -> String {
-        let w = window ?? (key == "burst" ? 10 : 60)
-        switch (key, n) {
-        case ("max", 0): return "单账号同时运行的会话不限个数"
-        case ("max", _): return "单账号同时运行的会话最多 \(n) 个"
-        case ("gap", 0): return "同一账号两次启动会话不用隔"
-        case ("gap", _): return "同一账号两次启动会话至少隔 \(n) 秒"
-        case ("acct", 0): return "单账号 \(w) 秒内启动的会话不限个数"
-        case ("acct", _): return "单账号 \(w) 秒内最多启动 \(n) 个会话"
-        case (_, 0): return "所有官方账号 \(w) 秒内启动的会话不限个数"
-        default: return "所有官方账号 \(w) 秒内最多启动 \(n) 个会话"
+        let what = HostSessionLimits.what(key), who = sessionLimitWho(what == key ? .others : .claude) ?? ""
+        let w = window ?? (what == "burst" ? 10 : 60)
+        switch (what, n) {
+        case ("max", 0): return "\(who) 单账号同时运行的会话不限个数"
+        case ("max", _): return "\(who) 单账号同时运行的会话最多 \(n) 个"
+        case ("gap", 0): return "\(who) 同一账号两次启动会话不用隔"
+        case ("gap", _): return "\(who) 同一账号两次启动会话至少隔 \(n) 秒"
+        case ("acct", 0): return "\(who) 单账号 \(w) 秒内启动的会话不限个数"
+        case ("acct", _): return "\(who) 单账号 \(w) 秒内最多启动 \(n) 个会话"
+        case (_, 0): return "所有 \(who) 官方账号 \(w) 秒内启动的会话不限个数"
+        default: return "所有 \(who) 官方账号 \(w) 秒内最多启动 \(n) 个会话"
         }
     }
 
-    /// 菜单里「会话限制」下面那一行：单账号同时最多几个（「单账号同时最多 10 个会话」）
+    /// 菜单里「会话限制」下面那一行：单账号同时最多几个（「单账号同时最多：Claude 5 个，ChatGPT、Gemini 10 个」；4.1.18 及以前的 cca 三种账号
+    /// 是一个数：「单账号同时最多 10 个会话」）
     static func sessionLimitsNow(_ l: HostSessionLimits) -> String {
-        guard let m = l.items["max"] else { return "官方账号启动会话的限制" }
-        return m.value == 0 ? "单账号同时运行的会话不限个数" : "单账号同时最多 \(m.value) 个会话"
+        let now = l.groups.compactMap { g -> (who: String?, n: Int)? in
+            guard let k = g.keys.first(where: { HostSessionLimits.what($0) == "max" }), let i = l.items[k] else { return nil }
+            return (sessionLimitWho(g.who), i.value)
+        }
+        guard let one = now.first else { return "官方账号启动会话的限制" }
+        guard one.who != nil else { return one.n == 0 ? "单账号同时运行的会话不限个数" : "单账号同时最多 \(one.n) 个会话" }
+        return "单账号同时最多：" + now.map { "\($0.who ?? "") " + ($0.n == 0 ? "不限" : "\($0.n) 个") }.joined(separator: "，")
     }
 
     /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）

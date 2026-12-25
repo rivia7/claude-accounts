@@ -141,18 +141,14 @@ struct MachineMenu: View {
                     }
                 }
                 if let lim = st?.sessionLimits {
-                    // 官方账号的会话限制（Mac App 设置里的「会话限制」）：每一项一个选择，选了就请电脑改（cca session-limits）
+                    // 官方账号的会话限制（Mac App 设置里的「会话限制」）：Claude 的、ChatGPT 和 Gemini 的各一组，每一项一个选择，选了就请电脑改
+                    // （cca session-limits）；4.1.18 及以前的 cca 三种账号是一组，没有组名
                     Menu {
-                        ForEach(lim.shown, id: \.self) { k in
-                            if let item = lim.items[k] {
-                                Picker(Texts.sessionLimitLabel(k, window: item.window), selection: Binding(get: { item.value }, set: { n in
-                                    if n != item.value { model.manage(.sessionLimit(key: k, value: n), on: peer) }
-                                })) {
-                                    ForEach(item.options(current: item.value), id: \.self) { n in
-                                        Text(Texts.sessionLimitChoice(k, n, default: item.defaultValue)).tag(n)
-                                    }
-                                }
-                                .pickerStyle(.menu)
+                        ForEach(lim.groups, id: \.who) { g in
+                            if let who = Texts.sessionLimitWho(g.who) {
+                                Section(who) { limitPickers(lim, g.keys) }
+                            } else {
+                                limitPickers(lim, g.keys)
                             }
                         }
                     } label: {
@@ -249,6 +245,22 @@ struct MachineMenu: View {
     static func canReorder(_ st: HostStatus?, tool: String) -> Bool {
         guard let st, !st.off, st.more == 0 else { return false }
         return st.accounts.filter { $0.tool == tool }.count >= 2
+    }
+
+    /// 会话限制的一组：每一项一个选择，选了就请电脑改
+    private func limitPickers(_ lim: HostSessionLimits, _ keys: [String]) -> some View {
+        ForEach(keys, id: \.self) { k in
+            if let item = lim.items[k] {
+                Picker(Texts.sessionLimitLabel(k, window: item.window), selection: Binding(get: { item.value }, set: { n in
+                    if n != item.value { model.manage(.sessionLimit(key: k, value: n), on: peer) }
+                })) {
+                    ForEach(item.options(current: item.value), id: \.self) { n in
+                        Text(Texts.sessionLimitChoice(k, n, default: item.defaultValue)).tag(n)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
     }
 }
 

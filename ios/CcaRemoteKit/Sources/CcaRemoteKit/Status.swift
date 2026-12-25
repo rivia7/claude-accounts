@@ -1147,12 +1147,33 @@ public struct HostFpThreshold: Equatable, Sendable {
     public func options(current: Int) -> [Int] { Array(Set(choices + [current])).sorted() }
 }
 
-/// 那台电脑上官方账号的会话限制（宿主的 session_limits，同 PROTOCOL 2.2 的 config.session_limits）：三种工具的官方账号启动会话时照它限制
-/// （第三方 API 账号不限）。每一项现在的、默认的、能设的最大的、给选的几档，0 是不限（gap 是不用隔）。远程管理的菜单里改它（ManageOp.sessionLimit）
+/// 那台电脑上官方账号的会话限制（宿主的 session_limits，同 PROTOCOL 2.2 的 config.session_limits）：官方账号启动会话时照它限制（第三方 API 账号不限）。
+/// Claude 的账号一组（名字带 claude_ 的）、ChatGPT 和 Gemini 的账号一组，各算各的；4.1.18 及以前的 cca 只有不带 claude_ 的，三种账号一起用。
+/// 每一项现在的、默认的、能设的最大的、给选的几档，0 是不限（gap 是不用隔）。远程管理的菜单里改它（ManageOp.sessionLimit）
 public struct HostSessionLimits: Equatable, Sendable {
-    /// 认得的几项，先后是菜单里列的先后（和电脑上 cca 的 KNOBS、Mac App 的设置一样）：单账号同时运行几个、同一账号两次启动隔几秒、
-    /// 单账号 window 秒内启动几个、所有官方账号 window 秒（短的、长的）内启动几个
-    public static let keys = ["max", "gap", "acct", "burst", "global"]
+    /// 限制的是什么，先后是菜单里列的先后：单账号同时运行几个、同一账号两次启动隔几秒、单账号 window 秒内启动几个、
+    /// 这一组的所有账号 window 秒（短的、长的）内启动几个
+    private static let whats = ["max", "gap", "acct", "burst", "global"]
+    private static let claude = "claude_"
+    /// 认得的几项，先后是菜单里列的先后（和电脑上 cca 的 KNOBS、Mac App 的设置一样）
+    public static let keys = whats.map { claude + $0 } + whats
+
+    /// 一项限制的是什么（Claude 的去掉前面的 claude_）
+    public static func what(_ key: String) -> String { key.hasPrefix(claude) ? String(key.dropFirst(claude.count)) : key }
+
+    /// 管哪种账号的：Claude 的，ChatGPT 和 Gemini 的，三种一起的（4.1.18 及以前的 cca）
+    public enum Who: Sendable { case claude, others, all }
+
+    /// 菜单里的一组：管哪种账号的、给了的几项
+    public struct Group: Equatable, Sendable {
+        public let who: Who
+        public let keys: [String]
+
+        public init(who: Who, keys: [String]) {
+            self.who = who
+            self.keys = keys
+        }
+    }
 
     public struct Item: Equatable, Sendable {
         public let value: Int
@@ -1193,6 +1214,13 @@ public struct HostSessionLimits: Equatable, Sendable {
 
     /// 给了的几项，照 keys 的先后
     public var shown: [String] { Self.keys.filter { items[$0] != nil } }
+
+    /// 菜单里分的组，Claude 的在前；没有 claude_ 开头的（4.1.18 及以前的 cca）是一组
+    public var groups: [Group] {
+        let claude = shown.filter { $0.hasPrefix(Self.claude) }, rest = shown.filter { !$0.hasPrefix(Self.claude) }
+        guard !claude.isEmpty else { return [Group(who: .all, keys: rest)] }
+        return [Group(who: .claude, keys: claude), Group(who: .others, keys: rest)].filter { !$0.keys.isEmpty }
+    }
 
     public init(items: [String: Item]) {
         self.items = items

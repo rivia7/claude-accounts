@@ -185,7 +185,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     "cost_review": {"model": "codex-auto-review", "as": "gpt-6-luna", "default": "gpt-6-luna",
                     "choices": [{"id": "gpt-6.2-astra", "name": "GPT-6.2 Astra"}, …, {"id": "gpt-6-luna", "name": "GPT-6 Luna"}, …]},
     "fingerprint_threshold": {"default": 60, "min": 1, "max": 99, "choices": [30, 35, 40, …, 95], "tools": {"claude": 70, "codex": 60, "agy": 60}},
-    "session_limits": {"max": {"value": 5, "default": 10, "max": 99, "choices": [0, 1, 2, …, 50]},
+    "session_limits": {"claude_max": {"value": 3, "default": 5, "max": 99, "choices": [0, 1, 2, …, 50]},
+                       …（claude_gap、claude_acct、claude_burst、claude_global）
+                       "max": {"value": 10, "default": 10, "max": 99, "choices": [0, 1, 2, …, 50]},
                        "gap": {"value": 3, "default": 3, "max": 60, "choices": [0, 1, 2, 3, 5, 10, 15, 30]},
                        "acct": {"value": 3, "default": 3, "max": 99, "choices": [0, 1, …, 20], "window": 60},
                        "burst": {"value": 4, "default": 4, "max": 99, "choices": [0, 2, …, 20], "window": 10},
@@ -651,10 +653,12 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `tools` 是三种工具现在的阈值（百分比的整数：回答像要的模型的比例不到它算疑似降智），三种都有；`min`、`max` 是能设的范围，`choices` 是给选的几档。
   App 在设置里给「模型检测」一节，App 里显示的工具各一个下拉（选项照 `choices`，再加上现在的值：终端里能设成别的数；`default` 那一项后面写「（默认）」），
   选了运行 `cca [codex|agy] fingerprint threshold <百分比>`。旧版 cca 没有这个字段：App 不显示这一节。
-- `session_limits`（4.0.22 起）：官方账号的会话限制（docs/dev/usage.md「命令行会话登记」；三种工具的官方账号都算，第三方 API 账号不限）：每一项一个
+- `session_limits`（4.0.22 起）：官方账号的会话限制（docs/dev/usage.md「命令行会话登记」；第三方 API 账号不限）：每一项一个
   `{"value": 现在的, "default": 默认的, "max": 能设的最大的, "choices": [给选的几档…]}`，按时间窗口算的另有 `window`（窗口多长，秒）。数都是整数，最小是 0，
   0 是不限（`gap` 是不用隔）。项：`max`（单账号同时运行的会话最多几个）、`gap`（同一账号两次启动至少隔几秒）、`acct`（单账号 `window` 秒内最多启动几个）、
-  `burst`、`global`（所有官方账号 `window` 秒内最多启动几个：短的那个、长的那个）。App 在设置里给「会话限制」一节，照这个先后各一个下拉（选项照 `choices`，
+  `burst`、`global`（所有账号 `window` 秒内最多启动几个：短的那个、长的那个）。4.1.18 及以前只有这五项，三种工具的官方账号一起用；以后的另有同样的五项，名字前面
+  带 `claude_`（`claude_max`……），默认更严：Claude 的账号照它们，不带的五项只管 ChatGPT、Gemini 的账号，两组各算各的。
+  App 在设置里给「会话限制」一节（有 `claude_*` 的分「Claude」「ChatGPT、Gemini」两组，Claude 在前），照这个先后各一个下拉（选项照 `choices`，
   再加上现在的值：终端里能设成别的数；0 写「不限」，`default` 那一项后面写「（默认）」；不认得的项不显示），选了运行 `cca session-limits <项> <数>`。
   以后启动的会话照新的算，已经开着的不受影响。旧版 cca 没有这个字段：App 不显示这一节。
 - `risk`（新加的，hello 有 `risk`）：官方账号启动前风控拦截策略（`cca risk set`）：`intercept`（`{"value": true, "default": true}`：启动前是否拦截出口撞车、跨设备冲突、同仓急切与会话污染）、`cooldown`（同仓短时切号冷却分钟数，默认 5，0 是不限）、`travel`（跨国出口跳变拦截窗口分钟数，默认 60，0 是不限）、`quarantine`（死号近期活跃仓库隔离期小时数，默认 48，0 是不限）；同时各官方账号有 `accounts[].risk`（0–100 风险评分、等级、疑似封禁、因子与关联账号），顶层有 `state.risk`（按工具分域的多账号关联边、≥70% 高危关联簇、30 天脱敏封号墓碑与仓库豁免）。

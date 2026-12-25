@@ -307,7 +307,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 电脑「⋯」里的「模型检测的阈值」（照 iPhone 3.9.20；`ManageOp.FpThreshold`，宿主给了 `fp_threshold` 才有）：点开是这台手机看得到账号的那几种工具（`MachineMenu.thresholdTools`），
   再点开是能选的百分比（`HostFpThreshold.options`，默认的注明），选了请电脑改，cca 说的那一句照说（改好了、改回默认了、本来就是）；改了以后已有的结论照新的阈值说（电脑上的 cca 重判，
   演示的 `DemoTweaks.rejudge`）。iPhone 是子菜单里每种工具一个 Picker，这边和「Codex 自动审查的等效模型」一样在同一个菜单里换一层（`fpPage`）
-- 电脑「⋯」里的「会话限制」（照 iPhone 4.0.22；`ManageOp.SessionLimit`，宿主给了 `session_limits` 才有）：点开是那几项（`HostSessionLimits.shown`，下面一行是现在的），
+- 电脑「⋯」里的「会话限制」（照 iPhone 4.0.22；`ManageOp.SessionLimit`，宿主给了 `session_limits` 才有）：点开是「Claude」「ChatGPT、Gemini」两组（`HostSessionLimits.groups`；4.1.18 及以前的 cca 只有一组，没有组名），每一项下面一行是现在的，
   再点开是能选的几档（`Item.options`，默认的注明，0 是不限），选了请电脑改（`cca session-limits 项 数`），cca 说的那一句照说（改好了、改回默认了、本来就是）；
   iPhone 是子菜单里每一项一个 Picker，这边同样在同一个菜单里换一层（`limitPage`）；演示的照 `DemoTweaks.limitsDoc` 给、照改
 - 电脑「⋯」里的「并行评审」（照 iPhone，新加的，review.md；`ManageOp.Reviewer`，宿主给了 `reviewer`、有账号可选或者开着才有：`MachineMenu.offersReviewer`）：点开是一句说明、「关闭」、

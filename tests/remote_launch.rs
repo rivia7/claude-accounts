@@ -1020,11 +1020,11 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(ok(&got) && got["text"].str().starts_with("已改好：ChatGPT 的回答像要的模型的比例不到 70%"), "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "fp_threshold", "k" => "codex", "p" => 0 })).0, "bad");
     // 会话限制（cca session-limits 项 数）：做完把 cca 说的那句交给手机；超出这一项范围的、不能调的项不收
-    let got = ask(obj! { "v" => 1, "op" => "session_limit", "i" => "max", "x" => 5 });
-    assert!(ok(&got) && got["text"].str() == "已改好：单账号同时运行的会话最多 5 个", "{got}");
-    let got = ask(obj! { "v" => 1, "op" => "session_limit", "i" => "max", "x" => 5 });
-    assert!(ok(&got) && got["text"].str() == "本来就是：单账号同时运行的会话最多 5 个", "{got}");
-    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "gap", "x" => 61 })).0, "bad");
+    let got = ask(obj! { "v" => 1, "op" => "session_limit", "i" => "claude_max", "x" => 3 });
+    assert!(ok(&got) && got["text"].str() == "已改好：Claude 单账号同时运行的会话最多 3 个", "{got}");
+    let got = ask(obj! { "v" => 1, "op" => "session_limit", "i" => "claude_max", "x" => 3 });
+    assert!(ok(&got) && got["text"].str() == "本来就是：Claude 单账号同时运行的会话最多 3 个", "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "claude_gap", "x" => 61 })).0, "bad");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "smooth", "x" => 1 })).0, "bad");
     // 并行评审请哪个账号（cca reviewer 工具:账号目录名|off）：按账号的编号找回是哪个工具的哪个账号，做完把 cca 说的那句交给手机（邮箱去掉）；
     // Claude 账号是被评审的：不能当评审；没说请谁的不收。换模型（m）、思考强度（e）、快速模式（f）：同一条命令后面带着，不像样的不收
@@ -1082,7 +1082,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         "fingerprint alice(alice@example.com) --json |",
         "codex fingerprint bob@example.com --json |",
         "codex fingerprint threshold 70 |",
-        "session-limits max 5 |",
+        "session-limits claude_max 3 |",
         "reviewer off |",
     ] {
         assert!(log.contains(want), "{want}：{log}");

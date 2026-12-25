@@ -364,15 +364,20 @@ if let st = v["status"] as? [String: Any] {
           && HostFpThreshold(json: "x") == nil && HostFpThreshold(json: nil) == nil,
           "模型检测的阈值：默认的不像样时照 60；不是对象的不认（旧版的宿主不给：菜单里没有这一项）")
     let sl = s?.sessionLimits
-    check(sl?.shown == ["max", "gap", "acct"] && sl?.items["max"] == HostSessionLimits.Item(value: 5, defaultValue: 10, max: 99, choices: [0, 5, 10])
+    check(sl?.shown == ["claude_max", "max", "gap", "acct"] && sl?.groups == [.init(who: .claude, keys: ["claude_max"]), .init(who: .others, keys: ["max", "gap", "acct"])]
+          && sl?.items["claude_max"] == HostSessionLimits.Item(value: 3, defaultValue: 5, max: 99, choices: [0, 3, 5])
+          && sl?.items["max"] == HostSessionLimits.Item(value: 5, defaultValue: 10, max: 99, choices: [0, 5, 10])
           && sl?.items["gap"] == HostSessionLimits.Item(value: 3, defaultValue: 3, max: 60, choices: [0, 3])
           && sl?.items["acct"] == HostSessionLimits.Item(value: 99, defaultValue: 3, max: 99, choices: [3], window: 60)
           && sl?.items["acct"]?.options(current: 7) == [3, 7] && sl?.items["max"]?.options(current: 5) == [0, 5, 10],
-          "会话限制（认得的几项照先后；现在的、默认的不是整数的整项不要，超出范围的照范围收，不在范围里的、重复的、不是整数的选项不要，不认得的项不要）：\(String(describing: sl))")
+          "会话限制（认得的几项照先后，Claude 的一组在前；现在的、默认的不是整数的整项不要，超出范围的照范围收，不在范围里的、重复的、不是整数的选项不要，不认得的项不要）：\(String(describing: sl))")
     check(HostSessionLimits(json: "x") == nil && HostSessionLimits(json: [String: Any]()) == nil && HostSessionLimits(json: ["later": ["value": 1, "default": 1]]) == nil
           && HostSessionLimits(json: ["max": ["value": 5, "default": 10, "max": 5000]])?.items["max"]?.max == 999
+          && HostSessionLimits(json: ["max": ["value": 5, "default": 10]])?.groups == [.init(who: .all, keys: ["max"])]
+          && HostSessionLimits(json: ["claude_gap": ["value": 5, "default": 5]])?.groups == [.init(who: .claude, keys: ["claude_gap"])]
+          && ["claude_burst", "burst"].map(HostSessionLimits.what) == ["burst", "burst"]
           && HostSessionLimits(json: ["gap": ["value": -2, "default": 3, "max": 60, "window": 0]])?.items["gap"] == HostSessionLimits.Item(value: 0, defaultValue: 3, max: 60, choices: []),
-          "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；最大的不超过 999，负数照 0，窗口不是正数的不要")
+          "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；没有 claude_ 开头的（4.1.18 及以前的 cca）是一组；最大的不超过 999，负数照 0，窗口不是正数的不要")
     check(s?.reviewer == .account(tool: "codex", id: "0011223344556677") && s?.reviewer?.accountID == "0011223344556677",
           "并行评审请哪个账号：\(String(describing: s?.reviewer))")
     check(HostReviewer(json: ["on": false]) == .off && HostReviewer(json: ["on": true, "tool": "agy", "hidden": true]) == .hidden(tool: "agy")
@@ -988,10 +993,11 @@ check(mp(.fpThreshold(tool: "claude", percent: 70)) == #"{"v":1,"op":"fp_thresho
       && mp(.fpThreshold(tool: "gemini", percent: 60)) == nil,
       "MANAGE：改模型检测的阈值（工具不认得、不在 1～99 的不发）")
 check(mp(.sessionLimit(key: "max", value: 5)) == #"{"v":1,"op":"session_limit","i":"max","x":5}"#
+      && mp(.sessionLimit(key: "claude_max", value: 3)) == #"{"v":1,"op":"session_limit","i":"claude_max","x":3}"#
       && mp(.sessionLimit(key: "global", value: 0)) == #"{"v":1,"op":"session_limit","i":"global","x":0}"#
       && mp(.sessionLimit(key: "global", value: 999)) == #"{"v":1,"op":"session_limit","i":"global","x":999}"#
       && mp(.sessionLimit(key: "max", value: -1)) == nil && mp(.sessionLimit(key: "max", value: 1000)) == nil
-      && mp(.sessionLimit(key: "smooth", value: 1)) == nil && mp(.sessionLimit(key: "", value: 1)) == nil,
+      && mp(.sessionLimit(key: "smooth", value: 1)) == nil && mp(.sessionLimit(key: "", value: 1)) == nil && mp(.sessionLimit(key: "claude_", value: 1)) == nil,
       "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）")
 check(mp(.reviewer(account: macc)) == #"{"v":1,"op":"reviewer","on":true,"a":"0011223344556677"}"#
       && mp(.reviewer(account: nil)) == #"{"v":1,"op":"reviewer","on":false}"# && mp(.reviewer(account: "")) == nil && mp(.reviewer(account: "x")) == nil,
