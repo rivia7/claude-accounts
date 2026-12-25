@@ -14,7 +14,7 @@ use crate::py::path;
 use crate::py::rand::token_hex;
 use crate::py::shutil::write_text;
 use crate::py::text;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::DirBuilderExt;
 
 pub const SALT_FILE: &str = "salt";
@@ -150,9 +150,16 @@ fn parse_git_config_remote(cfg_text: &str) -> Option<String> {
 /// - 在 Git 仓库或 worktree（如 `cca swarm` 的 `.cca-swarm/<id>-<worker>`）里：顺着 `.git` 和 `commondir` 找到主仓库根与 remote URL；
 /// - 普通目录：用 `realpath` 当规范标识。
 pub fn resolve_workspace(dir: &str) -> Option<(String, String)> {
+    resolve_with(dir, &|_| true)
+}
+
+/// 同 [`resolve_workspace`]；要读的文件有一个 `may_open` 说不能打开的，就认不出是哪个仓库（`None`）
+fn resolve_with(dir: &str, may_open: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
     if dir.trim().is_empty() {
         return None;
     }
+    // 外层的 None 是不能打开，里层的是没读到
+    let read = |p: &str| may_open(p).then(|| read_text(p).ok());
     let real = path::realpath(dir);
     let mut cur = real.clone();
     loop {
@@ -160,15 +167,14 @@ pub fn resolve_workspace(dir: &str) -> Option<(String, String)> {
         if path::isdir(&dot_git) {
             let label = path::basename(&cur);
             let cfg_path = path::join(&dot_git, "config");
-            let id = read_text(&cfg_path)
-                .ok()
+            let id = read(&cfg_path)?
                 .and_then(|t| parse_git_config_remote(&t))
                 .and_then(|u| normalize_git_url(&u))
                 .unwrap_or_else(|| format!("dir:{cur}"));
             return Some((id, if label.is_empty() { cur } else { label.to_string() }));
         }
         if path::isfile(&dot_git) {
-            if let Ok(raw) = read_text(&dot_git) {
+            if let Some(raw) = read(&dot_git)? {
                 if let Some(gd) = raw.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
                     let gitdir = {
                         let g = gd.trim();
@@ -178,8 +184,7 @@ pub fn resolve_workspace(dir: &str) -> Option<(String, String)> {
                             path::realpath(&path::join(&cur, g))
                         }
                     };
-                    let common = read_text(&path::join(&gitdir, "commondir"))
-                        .ok()
+                    let common = read(&path::join(&gitdir, "commondir"))?
                         .map(|c| {
                             let c = c.trim();
                             if c.starts_with('/') {
@@ -192,8 +197,7 @@ pub fn resolve_workspace(dir: &str) -> Option<(String, String)> {
                     let repo_root = if path::basename(&common) == ".git" { path::dirname(&common) } else { cur.clone() };
                     let label = path::basename(&repo_root);
                     let cfg_path = path::join(&common, "config");
-                    let id = read_text(&cfg_path)
-                        .ok()
+                    let id = read(&cfg_path)?
                         .and_then(|t| parse_git_config_remote(&t))
                         .and_then(|u| normalize_git_url(&u))
                         .unwrap_or_else(|| format!("dir:{repo_root}"));
@@ -216,36 +220,57 @@ pub fn workspace_digest(salt_hex: &str, dir: &str) -> Option<(String, String)> {
     Some((hmac16(salt_hex, "repo", &canon)?, label))
 }
 
-/// 在内存中扫描本机已知的项目目录（`cwd`、`~/.claude.json` 的 `projects`、各账号 `.claude.json`），建立 `repo_digest -> 目录简称` 映射，
-/// 让界面展示可读目录名而磁盘上不存任何路径明文。
-pub fn known_repo_labels(salt_hex: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let mut record = |p: &str| {
-        if path::isdir(p) {
-            if let Some((h, label)) = workspace_digest(salt_hex, p) {
-                map.entry(h).or_insert(label);
-            }
+/// macOS 上一打开里面的文件就会先弹「想访问…」的地方：`home` 里的桌面、文稿、下载、`Library`（iCloud 云盘和别的云盘、别的 App 的
+/// 数据在里面），还有外接的、网络上的盘。`p` 是绝对路径
+fn asks_first(p: &str, home: &str) -> bool {
+    let (p, home) = (p.to_lowercase(), home.to_lowercase());
+    let within = |dir: &str| p.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    cfg!(target_os = "macos")
+        && (within("/volumes") || ["desktop", "documents", "downloads", "library"].iter().any(|d| within(&path::join(&home, d))))
+}
+
+/// 本机用过的项目目录：`cwd`、主目录、`~/.claude.json` 和各账号 `.claude.json` 的 `projects`（可能有重的）
+fn known_dirs() -> Vec<String> {
+    let mut dirs = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd.to_string_lossy().into_owned());
+    }
+    dirs.push(HOME.to_string());
+    let mut add = |file: &str| {
+        if let Some(projects) = load_quiet(file).and_then(|v| v.as_dict()).and_then(|d| d.dict("projects")) {
+            dirs.extend(projects.keys().iter().map(|k| k.to_string()));
         }
     };
-    if let Ok(cwd) = std::env::current_dir() {
-        record(&cwd.to_string_lossy());
-    }
-    record(&HOME);
-    if let Some(projects) = load_quiet(&MASTER_JSON).and_then(|v| v.as_dict()).and_then(|d| d.dict("projects")) {
-        for k in projects.keys() {
-            record(&k);
+    add(&MASTER_JSON);
+    for tool in tools() {
+        for k in tool.tab().unwrap_or_default().keys() {
+            add(&path::join(&crate::core::model::cdir(&k), ".claude.json"));
         }
     }
-    for tool in tools() {
-        if let Some(tab) = tool.tab() {
-            for k in tab.keys() {
-                let cd = crate::core::model::cdir(&k);
-                let cj = path::join(&cd, ".claude.json");
-                if let Some(projects) = load_quiet(&cj).and_then(|v| v.as_dict()).and_then(|d| d.dict("projects")) {
-                    for p in projects.keys() {
-                        record(&p);
-                    }
-                }
+    dirs
+}
+
+/// 「在此仓库不再问」的那几个仓库（`want`：它们的摘要）叫什么，`摘要 -> 目录简称`。磁盘上不存任何路径明文，名字在内存里从用过的项目
+/// 目录里找，找齐了就停；一个都没有时哪个目录都不看。App 和手机的状态（`gui-state`）走这里，所以绕开 [`asks_first`] 的地方
+/// （那里的仓库没有名字，界面显示编号）：对话框没人点，状态就一直等着（4.1.19 把每个项目的 `.git/config` 都读了一遍，就这样卡住）
+pub fn repo_labels(salt_hex: &str, want: &HashSet<String>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if want.is_empty() {
+        return map;
+    }
+    let home = path::realpath(&HOME);
+    let may_open = |p: &str| !asks_first(p, &home) && !asks_first(&path::realpath(p), &home);
+    let mut seen = HashSet::new();
+    for dir in known_dirs() {
+        if map.len() == want.len() {
+            break;
+        }
+        if !seen.insert(dir.clone()) || !may_open(&dir) || !path::isdir(&dir) {
+            continue;
+        }
+        if let Some((canon, label)) = resolve_with(&dir, &may_open) {
+            if let Some(h) = hmac16(salt_hex, "repo", &canon).filter(|h| want.contains(h)) {
+                map.entry(h).or_insert(label);
             }
         }
     }
@@ -280,5 +305,26 @@ mod tests {
         assert_eq!(ip1.len(), 16);
         assert_ne!(ip1, ip2);
         assert_eq!(net1, net2, "同一 /24 网段摘要相同");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn places_that_ask_first() {
+        let home = "/Users/a";
+        for p in [
+            "/Users/a/Desktop",
+            "/Users/a/Desktop/x/.git/config",
+            "/Users/a/desktop/x",
+            "/Users/a/Documents/x",
+            "/Users/a/Downloads/x",
+            "/Users/a/Library/Mobile Documents/com~apple~CloudDocs/x",
+            "/Users/a/Library/CloudStorage/x",
+            "/Volumes/usb/x",
+        ] {
+            assert!(asks_first(p, home), "{p}");
+        }
+        for p in ["/Users/a", "/Users/a/Projects/x", "/Users/a/Desktop2/x", "/Users/a/code/Desktop/x", "/opt/x", "/Volumes2/x"] {
+            assert!(!asks_first(p, home), "{p}");
+        }
     }
 }

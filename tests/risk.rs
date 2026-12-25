@@ -23,6 +23,7 @@ pub const MODULE: Module = Module {
         case!(scoring_linkage_and_ls_silence),
         case!(tombstones_burned_exit_dead_repo_and_taint),
         case!(preflight_handoff_mute_and_session_pollution_3_tools),
+        case!(state_keeps_out_of_guarded_folders).needs(GUARDED),
         case!(structured_ban_detection_no_false_positives),
         case!(team_dual_channel_e2e_sync_and_cross_device).needs(PS),
         case!(remote_launch_and_manage_risk_flow),
@@ -31,6 +32,9 @@ pub const MODULE: Module = Module {
 
 /// 命令行会话摆在假的 ps 的进程表里（fleet::session）：辅助程序在 macOS 上问 ps，Linux 上读 /proc，看不到这个用例摆的会话
 const PS: &[Need] = &[Need::MacOs];
+
+/// 打开桌面、文稿这些地方会先弹「想访问…」，只有 macOS 这样，也只在那里绕开
+const GUARDED: &[Need] = &[Need::MacOs];
 
 const FAR: &str = "2099-01-01T00:00:00Z";
 
@@ -353,6 +357,75 @@ fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
     assert!(unban_out.contains("已撤销"), "{unban_out}");
     let pf_after_unban = dev.ok(&["risk-preflight", "cli", newbie, "198.51.100.44", "{\"countryCode\":\"US\"}", "", "", "--"]);
     assert_eq!(eval_sh_var(&pf_after_unban, "RK_STATE"), "ok", "{pf_after_unban}");
+}
+
+/// 没人写的管道：谁打开它来读，谁就停在那里，和 macOS 上没人点的「想访问…」一样
+fn trap(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(path);
+    let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{}", path.display());
+}
+
+/// App 和手机的状态（`gui-state`）不去打开桌面、文稿、下载、云盘里的文件：macOS 会先弹「想访问…」，没人点就一直等着，手机上的状态也
+/// 跟着停（4.1.19 就是这样）。没有「在此仓库不再问」的仓库时哪个项目目录都不看；有的时候给它们找名字，绕开那些地方
+fn state_keeps_out_of_guarded_folders(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-places-");
+    let alice = "甲(alice@example.com)";
+    let bob = "乙(bob@example.com)";
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { alice => "US-1", bob => "US-2" });
+    enable_risk(&mut dev);
+    write_health(&dev, alice, "US-1", "198.51.100.1", "US", "America/Los_Angeles");
+    write_health(&dev, bob, "US-2", "203.0.113.2", "US", "America/Los_Angeles");
+
+    let [plain, linked, desk] = ["code/plain", "code/linked", "Desktop/desk"].map(|p| dev.home.join(p));
+    let others = ["Documents/doc", "Downloads/dl", "Library/Mobile Documents/com~apple~CloudDocs/cloud"].map(|p| dev.home.join(p));
+    let dirs: Vec<String> =
+        [&linked, &desk].into_iter().chain(&others).chain([&plain]).map(|p| format!("{:?}: {{}}", p.to_str().unwrap())).collect();
+    fsx::write(dev.home.join(".claude.json"), format!("{{\"projects\": {{{}}}}}", dirs.join(", ")));
+    let muted = || -> Vec<(String, String)> {
+        let mut cmd = dev.cmd(&["gui-state"]);
+        cmd.env("CCA_RO", "1").timeout(std::time::Duration::from_secs(30));
+        let r = kit::sandbox::ran(&mut cmd);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{}", r.out);
+        let st = parsed(&r.out);
+        let repos = &st["risk"]["tools"]["claude"]["muted_repos"];
+        repos.list().iter().map(|m| (m["repo"].str().to_string(), m["label"].str().to_string())).collect()
+    };
+
+    // 1. 没有不再问的仓库：哪个项目的 `.git/config` 都不打开，不在那些地方的也一样
+    for dir in [&plain, &desk].into_iter().chain(&others) {
+        trap(&dir.join(".git/config"));
+    }
+    assert_eq!(muted(), []);
+
+    // 2. 平常地方的、桌面上的各有一个不再问的：平常的有名字，桌面上的显示编号。桌面上那个仓库在别处的 worktree 也不跟进去看
+    let run_in = |dir: &Path, argv: &[&str]| -> String {
+        let r = kit::sandbox::ran(dev.cmd(argv).cwd(dir));
+        assert_eq!(r.code, 0, "{argv:?} failed: {}{}", r.out, r.err);
+        r.out
+    };
+    for dir in [&plain, &desk] {
+        let cfg = dir.join(".git/config");
+        std::fs::remove_file(&cfg).unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy();
+        fsx::write(&cfg, format!("[remote \"origin\"]\n\turl = git@example.com:team/{name}.git\n"));
+        run_in(dir, &["risk-record", "start", alice]);
+        run_in(dir, &["risk-record", "end", alice]);
+        let asked = run_in(dir, &["risk-preflight", "cli", bob, "", "", "", "", "--"]);
+        assert_eq!(eval_sh_var(&asked, "RK_CODE"), "risk_repo_handoff", "{asked}");
+        let grant = format!("risk_conflict.mute:{}", eval_sh_var(&asked, "RK_SCOPE"));
+        let passed = run_in(dir, &["risk-preflight", "cli", bob, "", "", "", &grant, "--"]);
+        assert_eq!(eval_sh_var(&passed, "RK_STATE"), "ok", "{passed}");
+    }
+    trap(&desk.join(".git/config"));
+    trap(&desk.join(".git/worktrees/linked/commondir"));
+    std::fs::create_dir_all(&linked).unwrap();
+    fsx::write(linked.join(".git"), format!("gitdir: {}\n", desk.join(".git/worktrees/linked").display()));
+    let shown = muted();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(shown[0].1, "plain", "{shown:?}");
+    assert_eq!(shown[1].1, format!("仓库 #{}", &shown[1].0[..8]), "{shown:?}");
 }
 
 /// 同仓切号接力冷却与仓库豁免（`mute` / `unmute`），以及 Claude / Codex / Antigravity 三工具跨号会话污染拦截与自动脱敏改写

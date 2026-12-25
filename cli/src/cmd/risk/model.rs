@@ -10,7 +10,7 @@
 //!      ④高熵自定义 MCP/Plugin/Skill 准标识符共享 ⑤macOS 同机共用原版 Chrome（未开 `CCA-Chromium` 独立硬件指纹）；
 //!    - 对关联概率 `>= 70%` 的账号对通过并查集聚为「高危关联簇」（`clusters`）。
 
-use super::digest::{account_digest, ip_digests, known_repo_labels, local_salt, risk_dir};
+use super::digest::{account_digest, ip_digests, local_salt, repo_labels, risk_dir};
 use super::settings::RiskSettings;
 use super::store::{account_team_hub, all_active_tombstones, load_local, slot_key};
 use crate::cmd::fingerprint::report::glance;
@@ -818,8 +818,15 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
 /// 生成 `_gui state` 顶层的 `risk` 文档，以及按 `(tool, key)` 索引的账号级 `risk` 字典
 pub fn build_gui_risk(c: &Dict, enabled_tools: &[&'static str], now: f64) -> (Dict, HashMap<(String, String), Dict>) {
     let lsalt = local_salt();
-    let repo_labels = known_repo_labels(&lsalt);
     let local_doc = load_local();
+    let muted: HashSet<String> = local_doc
+        .list("muted")
+        .map(|l| l.items())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|x| x.as_dict()?.str("repo_h").map(|h| h.to_string()))
+        .collect();
+    let labels = repo_labels(&lsalt, &muted);
     let by_tool = Dict::new();
     let mut per_acct: HashMap<(String, String), Dict> = HashMap::new();
     let mut high_accounts = 0i64;
@@ -890,7 +897,7 @@ pub fn build_gui_risk(c: &Dict, enabled_tools: &[&'static str], now: f64) -> (Di
                 if let Some(md) = item.as_dict() {
                     if md.str("tool").as_deref() == Some(tool.name) {
                         let rh = md.str("repo_h").map(|s| s.to_string()).unwrap_or_default();
-                        let label = repo_labels.get(&rh).cloned().unwrap_or_else(|| format!("仓库 #{}", &rh[..rh.len().min(8)]));
+                        let label = labels.get(&rh).cloned().unwrap_or_else(|| format!("仓库 #{}", &rh[..rh.len().min(8)]));
                         muted_list.push(dict! {
                             "repo" => rh,
                             "label" => label,

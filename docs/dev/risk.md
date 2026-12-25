@@ -15,6 +15,7 @@
 - **全摘要存储**：原始公网出口 IP、`/24`（IPv6 `/48`）网段、账号邮箱、Git 仓库远程 URL 或本地路径均不落盘，一律经 `HMAC-SHA256(盐, 域标签 + 值)` 截前 16 位十六进制（本机用 `local_salt`，Team 同步另存一份用 Team `salt` 算的 `*_th`）。
 - **凭证级隔离**：`"risk/**"` 列入 `CCA_DIR_PRIVATE`（cca 启动的三种工具均挡住读写），`cca restore` 打包备份时排除 `risk/{salt,local.json,sync.json,team.*.remote.json}`。
 - **`CCA_RO=1` 只读守则**：`cca _gui state` 评估风控时绝不创建目录、不写盐或状态文件、不发网络请求。
+- **状态不碰项目目录**：不再问的仓库只存了摘要，界面上的目录名由 `digest.rs` 的 `repo_labels` 在内存里找（`cwd`、主目录、各份 `.claude.json` 的 `projects`）：一个这样的仓库都没有时哪个目录都不看；有的时候绕开 macOS 上一打开就弹「想访问…」的地方（`asks_first`：桌面、文稿、下载、`~/Library`、`/Volumes`），那里的仓库显示编号。`_gui state` 和传给手机的状态都走这里，对话框没人点就一直等着（4.1.19 每次把所有项目的 `.git/config` 读一遍，就这样卡住）。测试：`tests/risk.rs` 的 `state_keeps_out_of_guarded_folders`（`.git/config` 摆成没人写的管道）。
 
 ## 三层评分与关联图谱
 1. **单账号风险分（0–100）**：
