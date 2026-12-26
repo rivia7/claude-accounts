@@ -47,7 +47,7 @@ import com.cca.remote.kit.random
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.browserBackupWhy
 import com.cca.remote.ui.browserSize
-import com.cca.remote.ui.cemeteryGroupName
+import com.cca.remote.ui.cemeteryMarkName
 import com.cca.remote.ui.relayPlace
 import com.cca.remote.ui.reviewerKnobs
 import com.cca.remote.ui.riskKnobLabel
@@ -639,18 +639,24 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     return ManageResult.Done("已撤销封号记录 #" + op.tomb.take(8))
                 }
                 is ManageOp.RiskMark -> {
-                    // 「Claude 墓碑」页上标记套餐、来源（hostCemeteryDoc），和真的 cca risk mark 一样说
+                    // 「Claude 墓碑」页上标记套餐、来源、属于哪个 Team（hostCemeteryDoc），和真的 cca risk mark 一样说
                     val cm = statusOf(peer)?.cemetery
                     val live = cm?.active?.firstOrNull { it.id == op.account }
                     val name = live?.name ?: cm?.let { it.tombs + it.retired }?.firstOrNull { it.id == op.account }?.name
                         ?: return ManageResult.Refused("no_account", "")
-                    val plan = op.axis == HostCemetery.Axis.Plan
+                    val plan = op.item == HostCemetery.MarkItem.Plan
                     if (plan && op.value.isNotEmpty() && live?.planMarkable == false) {
                         return ManageResult.Refused("unsupported", "「$name」还在用，套餐照官方的账号信息显示，不用标记")
                     }
-                    tweaks.cemeteryMarks[op.account + "|" + op.axis.raw] = op.value
+                    tweaks.cemeteryMarks[op.account + "|" + op.item.raw] = op.value
+                    if (op.item == HostCemetery.MarkItem.Team) {
+                        return ManageResult.Done(
+                            if (op.value.isEmpty()) "已清掉「$name」的 Team 标记，它的封号记录、套餐和来源以后只留在这台设备上"
+                            else "已把「$name」归到 Team「${peer.team.orEmpty()}」，它的封号记录、套餐和来源会同步给这个 Team 的设备",
+                        )
+                    }
                     if (op.value.isEmpty()) return ManageResult.Done("已清掉「$name」的" + (if (plan) "套餐" else "来源") + "标记")
-                    return ManageResult.Done("已把「$name」标记为" + (if (plan) " " else "") + Texts.cemeteryGroupName(op.axis, op.value))
+                    return ManageResult.Done("已把「$name」标记为" + (if (plan) " " else "") + Texts.cemeteryMarkName(op.item, op.value))
                 }
                 // 看板、偏好表回的是数据，经 swarm
                 is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")

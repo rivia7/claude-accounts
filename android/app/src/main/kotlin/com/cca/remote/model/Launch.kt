@@ -41,8 +41,8 @@ data class ReorderTarget(val peer: Peer, val tool: String)
 /** 「机型和系统」那一页开着的：给哪台电脑上哪个账号（编号：AccountStatus.id）的浏览器选（BrowserPickScreen） */
 data class BrowserPickTarget(val peer: Peer, val account: String)
 
-/** 「Claude 墓碑」页上标的一项：哪台电脑上的哪个账号（那一页上的编号）的套餐、来源（iPhone 的 CemeteryMark；AppModel.markCemetery） */
-data class CemeteryMark(val pid: String, val account: String, val axis: HostCemetery.Axis)
+/** 「Claude 墓碑」页上标的一项：哪台电脑上的哪个账号（那一页上的编号）的套餐、来源、属于哪个 Team（iPhone 的 CemeteryMark；AppModel.markCemetery） */
+data class CemeteryMark(val pid: String, val account: String, val item: HostCemetery.MarkItem)
 
 /** 标成了什么（空的是清掉标记），电脑标好了没有（done：标好的时候，null 是还排着队、正在请） */
 data class CemeteryMarked(val value: String, val done: Double? = null)

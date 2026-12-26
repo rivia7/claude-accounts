@@ -6,15 +6,18 @@
 //! 2. **14 天轨迹与 30 天封号墓碑通道（零服务端改动复用 `/v1/ledger`）**：
 //!    - 标签 `cca-risk-v1`，账号槽摘要 `presence_aid(salt, "cca-risk-v1:<tool>", email)`，墓碑共享槽摘要 `presence_aid(salt, "cca-risk-tomb-v1", "")`；
 //!    - 墓碑槽里 `tombstones` 是正式的封号记录，`late` 是账号移出或删除以后补的标记（只给 Claude 墓碑那一页统计）：另放一处，因为 4.1.21 及以前的
-//!      cca 不认 `late` 这个标记，放在一起的话会照正式的拦下还在用这个账号的设备；`marks` 是人标的套餐、来源（marks.rs）；
-//!    - zlib 压缩 + 4 字节大端长度 + 1024 字节零填充，每台设备只写自己的槽位、读取其他成员设备的槽位并写入 `~/.cca/risk/team.<tid>.remote.json`。
+//!      cca 不认 `late` 这个标记，放在一起的话会照正式的拦下还在用这个账号的设备。标记了 30 天以上的正式记录也只剩统计用，一样放在 `late` 里，
+//!      传到满一年（CEMETERY_TTL）：很久以后才升级、才加入的设备也收得到；`marks` 是人标的套餐、来源（marks.rs）；
+//!    - zlib 压缩 + 4 字节大端长度 + 1024 字节零填充，每台设备只写自己的槽位、读取其他成员设备的槽位并写入 `~/.cca/risk/team.<tid>.remote.json`；
+//!    - 什么时候同步：标记、撤销以后马上一次（`sync_kick(true)`）；开着会话时上报进程隔几分钟一次，会话结束、`cca risk`、`cca ls` 也顺带一次
+//!      （`sync_kick(false)`）；没开着会话的，App 定时查设备、查用量时和后台的启动器顺带一次（`sync_poll`）。
 
 use super::digest::{ensure_risk_dir, ip_digests, risk_dir};
 use super::marks;
 use super::settings::RiskSettings;
 use super::store::{
-    account_team_hub, is_late, load_local, marked_by, slot_key, tomb_is_unbanned, CEMETERY_TTL, PAST_KEYS, TOMBSTONE_TTL,
-    TRAJECTORY_TTL,
+    account_team_hub, is_late, load_local, marked_by, slot_key, tomb_is_unbanned, withdrawn_from, CEMETERY_TTL, PAST_KEYS,
+    TOMBSTONE_TTL, TRAJECTORY_TTL,
 };
 use crate::cmd::hub::{hubs, Hub};
 use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, is_num, team_keys};
@@ -26,7 +29,7 @@ use crate::core::tool::{tools, Tool, Using};
 use crate::dict;
 use crate::py::fs::{load_quiet, save_json};
 use crate::py::obj::{Dict, List, V};
-use crate::py::time::time;
+use crate::py::time::{monotonic, sleep, time};
 use crate::py::zlib::{compress, decompress_limited};
 use crate::py::{json, path, text, R};
 
@@ -37,6 +40,10 @@ const BEACON_PAD: usize = 256;
 const LEDGER_PAD: usize = 1024;
 const LEDGER_MAX_PLAIN: usize = 256 * 1024;
 const SYNC_GAP: f64 = 30.0;
+/// App、后台的启动器顺带的（`sync_poll`）隔这么久：和上报进程差不多一样勤（fingerprint::sync::EVERY）
+const POLL_GAP: f64 = 170.0;
+/// 刚改过东西的（force）等正在跑的那一轮最多这么久
+const TURN_WAIT: f64 = 60.0;
 
 /// 生成当前设备在该账号上的实时加密信标（供 `presence_scan` 附在 `units[aid].beacon` 上；无出口记录或关了风控时返回 `None`，保证旧测试零字节差异）
 pub fn build_account_beacon(salt: &str, fp: &str, aid: &str, tool_name: &str, id: &str, adir_path: &str) -> Option<Dict> {
@@ -198,8 +205,18 @@ pub fn fetch_online_view(tool: &Tool, key: &str, v: &V, timeout_secs: i64) -> Di
     out
 }
 
-/// 后台触发一次风控轨迹与墓碑的 Team `/v1/ledger` 同步（静默，不阻塞前台）
+/// 后台触发一次风控轨迹与墓碑的 Team `/v1/ledger` 同步（静默，不阻塞前台）。force 是刚改过东西的：不管刚同步过没有
 pub fn sync_kick(force: bool) {
+    kick((!force).then_some(SYNC_GAP));
+}
+
+/// 同上，App 定时查设备、查用量，后台的启动器顺带的：只开着 App、没开着会话的设备，别的设备标记的也几分钟里就收得到
+pub fn sync_poll() {
+    kick(Some(POLL_GAP));
+}
+
+/// gap：离上一轮不到这么久就不起；None 是照样起
+fn kick(gap: Option<f64>) {
     if *RO || RiskSettings::current().env_off || presence_off_reason().is_some() {
         return;
     }
@@ -207,24 +224,39 @@ pub fn sync_kick(force: bool) {
     if hs.is_empty() {
         return;
     }
-    if !force {
-        let st_path = path::join(&risk_dir(), "sync.json");
-        if let Some(st) = load_quiet(&st_path).and_then(|v| v.as_dict()) {
-            let last = st.get("tried").filter(is_num).and_then(|t| t.as_num()).unwrap_or(0.0);
-            if (0.0..SYNC_GAP).contains(&(time() - last)) {
-                return;
-            }
-        }
+    match gap {
+        None => spawn_background(&["_risk-sync", "force"]),
+        Some(gap) if (0.0..gap).contains(&(time() - tried(&sync_state()))) => {}
+        Some(_) => spawn_background(&["_risk-sync"]),
     }
-    if force {
-        spawn_background(&["_risk-sync", "force"]);
-    } else {
-        spawn_background(&["_risk-sync"]);
+}
+
+/// `sync.json`：上一轮是什么时候开始的（tried）、最近一次都成了是什么时候（synced）
+fn sync_state() -> Dict {
+    load_quiet(&path::join(&risk_dir(), "sync.json")).and_then(|v| v.as_dict()).unwrap_or_else(|| dict! { "v" => 1 })
+}
+
+fn tried(st: &Dict) -> f64 {
+    st.get("tried").filter(is_num).and_then(|t| t.as_num()).unwrap_or(0.0)
+}
+
+/// 同时只跑一轮。别的一轮正在跑：平时就算了；刚改过东西的（force）等它跑完，不然那一轮读完以后才改的要到下一次才传得出去
+fn take_turn(lock: &std::fs::File, force: bool) -> bool {
+    let until = monotonic() + if force { TURN_WAIT } else { 0.0 };
+    loop {
+        if flock(lock, libc::LOCK_EX | libc::LOCK_NB) {
+            return true;
+        }
+        if monotonic() >= until {
+            return false;
+        }
+        sleep(0.2);
     }
 }
 
 /// 执行一轮跨设备 `/v1/ledger` 轨迹与封号墓碑同步
 pub fn sync_now(force: bool, timeout: i64) -> R<bool> {
+    let asked = time();
     if *RO || !path::isfile(&CFG) || presence_off_reason().is_some() {
         return Ok(false);
     }
@@ -235,21 +267,23 @@ pub fn sync_now(force: bool, timeout: i64) -> R<bool> {
     ensure_risk_dir()?;
     let lock_path = path::join(&risk_dir(), "sync.lock");
     let lock = std::fs::OpenOptions::new().append(true).create(true).open(&lock_path)?;
-    if !flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
+    if !take_turn(&lock, force) {
         return Ok(false);
     }
     let now = time();
     let st_path = path::join(&risk_dir(), "sync.json");
-    let st = load_quiet(&st_path).and_then(|v| v.as_dict()).unwrap_or_else(|| dict! { "v" => 1 });
-    if !force {
-        let last = st.get("tried").filter(is_num).and_then(|t| t.as_num()).unwrap_or(0.0);
-        if (0.0..SYNC_GAP).contains(&(now - last)) {
-            return Ok(false);
-        }
+    let st = sync_state();
+    // 刚跑过的不再跑；force 的只有等的时候别处又起过一轮才不跑：那一轮是在改完以后开始读的，已经带上了
+    if if force { (asked..=now).contains(&tried(&st)) } else { (0.0..SYNC_GAP).contains(&(now - tried(&st))) } {
+        return Ok(false);
     }
     st.set("tried", now);
     let _ = save_json(&st_path, &V::Dict(st.clone()), Some(0o600), true);
 
+    // 标记的时候说不出是哪个 Team 给的，现在说得出来了的：先补上，这一轮就传
+    if let Err(e) = super::cemetery::settle_teams() {
+        e.swallowed();
+    }
     let local = load_local();
     let mut any_changed = false;
     let mut all_ok = true;
@@ -299,17 +333,13 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
             }
         }
     }
-    if items.is_empty() {
-        return Ok(false);
-    }
-    // 最多 63 个账号 + 1 个墓碑槽 = 64（对齐服务器的 MAX_ACCOUNTS）
+    // 最多 63 个账号 + 1 个墓碑槽 = 64（对齐服务器的 MAX_ACCOUNTS）。这个 Team 给的账号都不在账号表里了的设备也同步墓碑槽：封号记录、标记照样有
     items.truncate(63);
 
     let put = Dict::new();
     let get = List::new();
     let remote_path = path::join(&risk_dir(), &hub.kind.file("remote.json"));
-    let prev = load_quiet(&remote_path);
-    let before = prev.as_ref().and_then(|p| p.as_dict());
+    let before = load_quiet(&remote_path).and_then(|p| p.as_dict());
 
     // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并），人标的套餐、来源另放一个列表
     let tomb_doc = tomb_doc(local, &hub.kind.team(), now);
@@ -406,10 +436,10 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
                     let dname = rd.str("name").map(|s| s.to_string()).unwrap_or_else(|| "其他设备".into());
                     if let Some(blob) = rd.get("blob") {
                         if let Some(dec) = open_ledger_doc(&salt, aid, &fp, &blob) {
+                            // 它哪个时刻传的（at）不留：每传一次都变，下面就看不出别的变没变
                             devs.push(dict! {
                                 "fp" => fp,
                                 "name" => dname,
-                                "at" => dec.get("at").unwrap_or(V::Int(0)),
                                 "exits" => dec.list("exits").unwrap_or_default(),
                                 "runs" => dec.list("runs").unwrap_or_default(),
                             });
@@ -424,32 +454,40 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     }
 
     keep_aged(&remote_tombs, before.as_ref().and_then(|p| p.list("tombstones")), now);
-    let new_doc = dict! {
-        "v" => 1,
-        "synced_at" => now.trunc() as i64,
-        "accounts" => remote_accounts,
-        "tombstones" => remote_tombs,
-    };
+    let new_doc = dict! { "v" => 1, "accounts" => remote_accounts, "tombstones" => remote_tombs };
     let marked = marks::incoming(&slots, before.as_ref(), now);
     if !marked.is_empty() {
         new_doc.set("marks", marked);
     }
-    let new_doc = V::Dict(new_doc);
-    let changed = prev.as_ref().is_none_or(|p| !p.py_eq(&new_doc));
-    save_json(&remote_path, &new_doc, Some(0o600), true)?;
-    Ok(changed)
+    // 和上一次收到的一样就不重写：App 看着这个文件，改写一次就重读一次；手机上的也不用重新放
+    let same = before.is_some_and(|b| {
+        b.pop("synced_at");
+        V::Dict(b).py_eq(&V::Dict(new_doc.clone()))
+    });
+    if !same {
+        new_doc.set("synced_at", now.trunc() as i64);
+        save_json(&remote_path, &V::Dict(new_doc), Some(0o600), true)?;
+    }
+    Ok(!same)
 }
 
-/// 给一个 Team（team 是它的编号）的墓碑槽的明文：30 天以内标记的，和 30 天以内撤销的（以前收到它的设备还留着：keep_aged）。只有脱敏字段
-/// 和 Team 盐摘要，没有本机盐摘要。补标记的（is_late）另放在 `late` 里，只给给它的那个 Team（为什么见文件开头）
+/// 给一个 Team（team 是它的编号）的墓碑槽的明文。只有脱敏字段和 Team 盐摘要，没有本机盐摘要。
+/// - 正式的，30 天以内标记、撤销的（以前收到它的设备还留着：keep_aged）给每一个 Team：都要拦；
+/// - 只剩统计用的（补标记的、标记了 30 天以上的）放在 `late` 里（为什么见文件开头），只给给它的那个 Team，这台设备留多久就传多久。
+///
+/// 人改过是哪个 Team 给的（withdrawn_from），告诉原来那个 Team 的设备别再留着
 fn tomb_doc(local: &Dict, team: &str, now: f64) -> Dict {
     let (tombs, late) = (List::new(), List::new());
+    let mut ids: Vec<String> = Vec::new();
     for tb in local.list("tombstones").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
-        let since = |k: &str| tb.get(k).and_then(|t| t.as_num()).is_some_and(|t| t >= now - TOMBSTONE_TTL);
+        let since = |k: &str, ttl: f64| tb.get(k).and_then(|t| t.as_num()).is_some_and(|t| t >= now - ttl);
+        let recent = since("banned_at", TOMBSTONE_TTL) || since("unbanned_at", TOMBSTONE_TTL);
         let ours = tb.str("team").as_deref() == Some(team);
-        if !(since("banned_at") || since("unbanned_at")) || (is_late(&tb) && !ours) {
+        let aside = is_late(&tb) || !recent;
+        if aside && !(ours && since("banned_at", CEMETERY_TTL)) {
             continue;
         }
+        ids.extend(tb.str("id").map(|id| id.to_string()));
         let text = |k: &str| tb.str(k).map(|s| s.to_string()).unwrap_or_default();
         let wire = dict! {
             "id" => text("id"),
@@ -465,7 +503,7 @@ fn tomb_doc(local: &Dict, team: &str, now: f64) -> Dict {
                 wire.set(*k, v);
             }
         }
-        if is_late(&tb) {
+        if aside {
             late.push(wire);
             continue;
         }
@@ -474,6 +512,10 @@ fn tomb_doc(local: &Dict, team: &str, now: f64) -> Dict {
         }
         tombs.push(wire);
     }
+    // 时间写成很早以前：哪一版 cca 都当它过期了，不列出来，只照编号把以前收到的那一条扔掉（keep_aged）；别的设备自己标记的不受影响
+    for (tool, id) in withdrawn_from(local, team).into_iter().filter(|(_, id)| !ids.contains(id)) {
+        late.push(dict! { "id" => id, "tool" => tool, "banned_at" => 1, "unbanned_at" => 1 });
+    }
     let doc = dict! { "v" => 1, "at" => now.trunc() as i64, "tombstones" => tombs };
     if !late.is_empty() {
         doc.set("late", late);
@@ -481,7 +523,7 @@ fn tomb_doc(local: &Dict, team: &str, now: f64) -> Dict {
     doc
 }
 
-/// 别的设备的墓碑槽里的封号记录。补标记的和正式的存在一起，记着 late
+/// 别的设备的墓碑槽里的封号记录。只给统计用的（`late` 里的）和正式的存在一起，记着 late
 fn tombs_in(doc: &Dict) -> Vec<V> {
     let list = |k: &str| doc.list(k).map(|l| l.items()).unwrap_or_default();
     let late = list("late");
@@ -491,8 +533,9 @@ fn tombs_in(doc: &Dict) -> Vec<V> {
     [list("tombstones"), late].concat()
 }
 
-/// 过了 TOMBSTONE_TTL 的封号记录别的设备不再传：以前收到的（prev）接着留到 CEMETERY_TTL，各台设备上的 Claude 墓碑才一样（只给那一页统计，
-/// 不再拦：store.rs 的 all_active_tombstones 只看 30 天以内的）。撤销了的不留；这一次又传来的（撤销的）照传来的
+/// 过了 TOMBSTONE_TTL 的封号记录不一定还有设备在传（标记它的设备不在 Team 里了、是 4.1.24 及以前的 cca）：以前收到的（prev）接着留到
+/// CEMETERY_TTL，各台设备上的 Claude 墓碑才一样（只给那一页统计，不再拦：store.rs 的 all_active_tombstones 只看 30 天以内的）。撤销了的不留；
+/// 这一次又传来的（撤销的、换了 Team 的）照传来的
 fn keep_aged(fresh: &List, prev: Option<List>, now: f64) {
     let ids: Vec<String> = fresh.items().iter().filter_map(|x| x.as_dict()?.str("id").map(|s| s.to_string())).collect();
     for tb in prev.map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
@@ -531,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn late_marks_travel_apart() {
+    fn records_for_the_numbers_travel_apart() {
         let now = 1_800_000_000.0;
         let day = 86400.0;
         let tb = |id: &str, team: &str, days: f64, more: &Dict| {
@@ -542,32 +585,60 @@ mod tests {
             d.update(more);
             V::Dict(d)
         };
+        let nodes = dict! { "nodes" => vec![V::from("US-A")] };
         let late = dict! { "late" => true };
-        let undone = dict! { "late" => true, "unbanned_at" => now - day };
-        let local = dict! { "tombstones" => vec![
-            tb("aa", "t1", 1.0, &dict! { "nodes" => vec![V::from("US-A")] }),
-            tb("bb", "t1", 2.0, &late),
-            tb("cc", "t2", 2.0, &late),
-            tb("dd", "", 2.0, &late),
-            tb("ee", "t1", 31.0, &late),
-            tb("ff", "t1", 40.0, &undone),
-        ] };
+        let undone = |days: f64| dict! { "late" => true, "unbanned_at" => now - days * day };
+        let local = dict! {
+            "tombstones" => vec![
+                tb("aa", "t1", 1.0, &nodes),
+                tb("bb", "t1", 2.0, &late),
+                tb("cc", "t2", 2.0, &late),
+                tb("dd", "", 2.0, &late),
+                tb("ee", "t1", 31.0, &late),
+                tb("ff", "t1", 40.0, &undone(1.0)),
+                tb("gg", "t1", 100.0, &nodes),
+                tb("hh", "t2", 100.0, &nodes),
+                tb("ii", "t2", 3.0, &nodes),
+                tb("jj", "t1", 366.0, &late),
+                tb("kk", "t1", 200.0, &undone(90.0)),
+            ],
+            // 以前是 t1 的、人改成别的 Team 的；aa 又改回来了
+            "withdrawn" => vec![
+                V::Dict(dict! { "team" => "t1", "tool" => "claude", "id" => "cc", "at" => now }),
+                V::Dict(dict! { "team" => "t1", "tool" => "claude", "id" => "aa", "at" => now }),
+                V::Dict(dict! { "team" => "t2", "tool" => "claude", "id" => "bb", "at" => now }),
+            ],
+        };
         let doc = tomb_doc(&local, "t1", now);
-        let ids = |v: &[V]| -> Vec<String> { v.iter().map(|x| x.as_dict().unwrap().str("id").unwrap().to_string()).collect() };
+        let ids = |v: &[V]| -> String {
+            v.iter().map(|x| x.as_dict().unwrap().str("id").unwrap().to_string()).collect::<Vec<_>>().join(" ")
+        };
         let list = |k: &str| doc.list(k).unwrap().items();
-        // 补标记的不和正式的放在一起（旧的 cca 只看 tombstones，会照正式的拦），也只给给它的那个 Team
-        assert_eq!((ids(&list("tombstones")), ids(&list("late"))), (vec!["aa".to_string()], vec!["bb".into(), "ff".into()]));
+        // 只剩统计用的（补标记的、标记了 30 天以上的）不和正式的放在一起（旧的 cca 只看 tombstones，会照正式的拦），也只给给它的那个 Team，
+        // 传到满一年
+        assert_eq!((ids(&list("tombstones")), ids(&list("late"))), ("aa ii".to_string(), "bb ee ff gg kk cc".to_string()));
         let one = list("late")[0].as_dict().unwrap();
         assert_eq!((one.str("acct_th").as_deref(), one.get("requests").and_then(|v| v.as_int())), (Some("2233"), Some(7)));
         for no in ["acct_h", "team", "nodes", "late"] {
             assert!(one.get(no).is_none(), "{no}");
         }
-        assert!(tomb_doc(&local, "t9", now).list("late").is_none(), "没有的不写");
-        // 收到的一头：放在一起，记着是补标记的
+        let theirs = list("tombstones")[1].as_dict().unwrap();
+        assert!(theirs.get("requests").is_none() && theirs.get("nodes").is_some(), "别的 Team 给的：照样拦，花了多少不传");
+        assert!(
+            tomb_doc(&dict! { "tombstones" => vec![tb("aa", "t1", 1.0, &nodes)] }, "t9", now).list("late").is_none(),
+            "没有的不写"
+        );
+        // 收到的一头：放在一起，记着只给统计用
         let got = tombs_in(&doc);
-        assert_eq!(ids(&got), ["aa", "bb", "ff"]);
+        assert_eq!(ids(&got), "aa ii bb ee ff gg kk cc");
         let flags: Vec<bool> = got.iter().map(|x| is_late(&x.as_dict().unwrap())).collect();
-        assert_eq!(flags, [false, true, true]);
+        assert_eq!(flags, [false, false, true, true, true, true, true, true]);
+        // 不再是这个 Team 的那一条：以前收到的不接着留，自己也当它早就过期了
+        let fresh = List::from_vec(got);
+        keep_aged(&fresh, Some(List::from_vec(vec![tb("cc", "t1", 50.0, &late), tb("zz", "t1", 50.0, &late)])), now);
+        assert_eq!(ids(&fresh.items()), "aa ii bb ee ff gg kk cc zz");
+        let gone = fresh.items()[7].as_dict().unwrap();
+        assert!(tomb_is_unbanned(&gone) && gone.get("banned_at").and_then(|v| v.as_num()).unwrap() < now - CEMETERY_TTL);
     }
 
     #[test]

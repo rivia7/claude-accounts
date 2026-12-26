@@ -2025,11 +2025,24 @@ extension Texts {
     static let cemeteryOnlyUnmarked = "只看没标记的"
     static let cemeteryNoSource = "哪些是自养的、哪些是外采的，要你自己标：在下面每个账号的「标记来源」里选。标上以后，这里会比出哪种用得更久。"
     static let cemeteryClearMark = "清掉标记"
+    /// 指着「属于哪个 Team」说的
+    static let cemeteryTeamHelp = "选了以后，封号记录、套餐和来源会同步给这个 Team 的设备"
 
     static func cemeteryAxisLabel(_ axis: CemeteryAxis) -> String { axis == .plan ? "按套餐" : "按来源" }
 
     /// 还没标的写在按钮上的
-    static func cemeteryMarkLabel(_ axis: CemeteryAxis) -> String { axis == .plan ? "标记套餐" : "标记来源" }
+    static func cemeteryMarkLabel(_ item: CemeteryMarkItem) -> String {
+        switch item {
+        case .plan: return "标记套餐"
+        case .source: return "标记来源"
+        case .team: return "属于哪个 Team"
+        }
+    }
+
+    /// 已封号的里有几个不知道来自哪个 Team（`StateCemetery.teamless`）
+    static func cemeteryTeamless(_ n: Int) -> String {
+        "有 \(n) 个不知道来自哪个 Team，封号记录和标记只留在这台 Mac 上。选好「属于哪个 Team」，就会同步给那个 Team 的设备。"
+    }
 
     /// 一组的叫法（`plan_group`、`source`；空的、认不出的是没标记）
     static func cemeteryGroupName(_ axis: CemeteryAxis, _ id: String) -> String {

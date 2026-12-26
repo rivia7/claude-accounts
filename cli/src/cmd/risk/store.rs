@@ -5,9 +5,11 @@
 //! - `tombstones`：脱敏封号墓碑（支持 `cca rm` 删号后照常防连坐，支持跨 Team 设备 LWW 同步与 `unban` 撤销）：30 天内防连坐，一共留一年（CEMETERY_TTL，Claude 墓碑那一页统计用）。
 //!   账号移出或删除以后才补的标记（`late`，[`mark_left_banned`]）只给那一页统计，不防连坐
 //! - `muted`：用户确认过的「在此仓库不再问同仓切号接力」豁免记录
-//! - `marks`：人标的套餐、来源（Claude 墓碑那一页用，marks.rs）
+//! - `marks`：人标的套餐、来源，人选的是哪个 Team 给的（Claude 墓碑那一页用，marks.rs）
+//! - `withdrawn`：以前传给过一个 Team、人又改成不是它给的那些封号记录（[`follow_team`]）
 
 use super::digest::{account_digest, ensure_risk_dir, hmac16, ip_digests, local_salt, risk_dir, workspace_digest};
+use super::marks::Ident;
 use crate::cmd::hub::{hub_of, hubs, Hub};
 use crate::cmd::presence::flock;
 use crate::core::base::{CCA_HOME, CFG, RO};
@@ -26,7 +28,7 @@ pub const LOCAL_FILE: &str = "local.json";
 pub const LOCK_FILE: &str = "risk.lock";
 pub const TRAJECTORY_TTL: f64 = 14.0 * 86400.0;
 pub const TOMBSTONE_TTL: f64 = 30.0 * 86400.0;
-/// 封号记录在这台设备上留这么久：过了 TOMBSTONE_TTL 只给 Claude 墓碑那一页算用了多久（cemetery.rs），不再拦、不再传
+/// 封号记录在这台设备上留这么久：过了 TOMBSTONE_TTL 只给 Claude 墓碑那一页算用了多久（cemetery.rs），不再拦，只传给给它的那个 Team
 pub const CEMETERY_TTL: f64 = 365.0 * 86400.0;
 pub const EXITS_MAX: usize = 64;
 pub const RUNS_MAX: usize = 128;
@@ -154,6 +156,15 @@ pub fn prune_local(d: &Dict, now: f64) {
             kept = kept.split_off(kept.len() - MUTED_MAX);
         }
         d.set("muted", List::from_vec(kept));
+    }
+    if let Some(gone) = d.list("withdrawn") {
+        let mut kept = gone.items();
+        kept.retain(|e| e.as_dict().and_then(|x| x.get("at")).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_cemetery));
+        if kept.is_empty() {
+            d.pop("withdrawn");
+        } else {
+            d.set("withdrawn", List::from_vec(kept.split_off(kept.len().saturating_sub(CEMETERY_MAX))));
+        }
     }
     super::marks::prune(d);
 }
@@ -469,7 +480,47 @@ pub fn mark_left_banned(tool: &Tool, key: &str, team: Option<&str>, past: &Dict)
     Ok(id)
 }
 
-/// 账号移出或删除以后才补的标记（mark_left_banned）：只算进统计，不拦别的账号、不算风险分
+/// 人改了一个账号是哪个 Team 给的（marks.rs 的 set_team）：它的封号记录跟着改成 team（编号、照它的盐算的摘要）的，None 是哪个都不是，以后只传给
+/// 那一个（sync.rs 的 tomb_doc）。以前传给过别的 Team 的另记一笔，好告诉那边的设备别再留着
+pub fn follow_team(d: &Dict, tool: &str, who: &Ident, team: Option<&(String, String)>, now: f64) {
+    let to = team.map_or("", |(tid, _)| tid.as_str());
+    let mut gone = d.list("withdrawn").map(|l| l.items()).unwrap_or_default();
+    for tb in d.list("tombstones").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        let from = tb.str("team").map(|t| t.to_string()).unwrap_or_default();
+        if tb.str("tool").as_deref() != Some(tool) || !who.is(&tb) || from == to {
+            continue;
+        }
+        let id = tb.at("id");
+        gone.retain(|g| !g.as_dict().is_some_and(|g| g.at("id").py_eq(&id) && [&*from, to].contains(&&*g.at("team").py_str())));
+        if !from.is_empty() {
+            gone.push(V::Dict(dict! { "team" => from, "tool" => tool, "id" => id, "at" => now }));
+        }
+        match team {
+            Some((tid, th)) => {
+                tb.set("team", tid.as_str());
+                tb.set("acct_th", th.as_str());
+            }
+            None => {
+                tb.pop("team");
+                tb.pop("acct_th");
+            }
+        }
+    }
+    if !gone.is_empty() || d.has("withdrawn") {
+        d.set("withdrawn", List::from_vec(gone));
+    }
+}
+
+/// 以前传给过 team（编号）、现在不是它的了的那些封号记录：(工具, 记录编号)
+pub fn withdrawn_from(d: &Dict, team: &str) -> Vec<(String, String)> {
+    let one = |g: &V| {
+        let g = g.as_dict().filter(|g| g.str("team").as_deref() == Some(team))?;
+        Some((g.str("tool")?.to_string(), g.str("id")?.to_string()))
+    };
+    d.list("withdrawn").map(|l| l.items()).unwrap_or_default().iter().filter_map(one).collect()
+}
+
+/// 账号移出或删除以后才补的标记（mark_left_banned），和别的设备传来的只给统计用的：只算进统计，不拦别的账号、不算风险分
 pub fn is_late(tb: &Dict) -> bool {
     matches!(tb.get("late"), Some(V::Bool(true)))
 }
@@ -733,6 +784,56 @@ mod tests {
         assert!(!supersedes(&told, &told));
         let revoked = dict! { "id" => "aa", "banned_at" => 100.0, "unbanned_at" => 200.0 };
         assert!(supersedes(&revoked, &told) && !supersedes(&told, &revoked), "撤销了的照撤销的");
+    }
+
+    #[test]
+    fn records_follow_the_team_a_person_picks() {
+        let tb = |id: &str, h: &str, team: &str| {
+            let d = dict! { "id" => id, "tool" => "claude", "acct_h" => h, "banned_at" => 1.0 };
+            if !team.is_empty() {
+                d.set("team", team);
+                d.set("acct_th", format!("{team}-{h}"));
+            }
+            V::Dict(d)
+        };
+        let d = empty_local();
+        d.set("tombstones", vec![tb("aa", "h1", ""), tb("bb", "h1", ""), tb("cc", "h2", "")]);
+        let who = Ident::of_record(&dict! { "acct_h" => "h1" });
+        let teams = |d: &Dict| -> Vec<String> {
+            let list = d.list("tombstones").unwrap().items();
+            list.iter()
+                .map(|x| x.as_dict().unwrap())
+                .map(|x| [x.str("team"), x.str("acct_th")].map(|v| v.map_or("-".into(), |v| v.to_string())).join(" "))
+                .collect()
+        };
+        let to = |t: &str| Some((t.to_string(), format!("{t}-h1")));
+        // 原来不知道是哪个的：直接改，没有要告诉的
+        follow_team(&d, "claude", &who, to("t1").as_ref(), 5.0);
+        assert_eq!(teams(&d), ["t1 t1-h1", "t1 t1-h1", "- -"], "别的账号的不动");
+        assert!(!d.has("withdrawn") && withdrawn_from(&d, "t1").is_empty());
+        // 换一个：告诉原来那个 Team 的设备
+        let two =
+            |tid: &str| -> Vec<String> { withdrawn_from(&d, tid).into_iter().map(|(tool, id)| format!("{tool} {id}")).collect() };
+        follow_team(&d, "claude", &who, to("t2").as_ref(), 6.0);
+        assert_eq!(
+            (teams(&d)[0].as_str(), two("t1"), two("t2")),
+            ("t2 t2-h1", vec!["claude aa".to_string(), "claude bb".into()], vec![])
+        );
+        follow_team(&d, "claude", &who, to("t2").as_ref(), 7.0);
+        assert_eq!(two("t1").len(), 2, "没变的不再记");
+        // 改回来：不用再告诉它
+        follow_team(&d, "claude", &who, to("t1").as_ref(), 8.0);
+        assert_eq!((two("t1").len(), two("t2").len()), (0, 2));
+        // 清掉：只留在这台设备上
+        follow_team(&d, "claude", &who, None, 9.0);
+        assert_eq!((teams(&d), two("t1").len()), (vec!["- -".to_string(); 3], 2));
+        follow_team(&d, "codex", &who, to("t1").as_ref(), 9.0);
+        assert_eq!(teams(&d)[0], "- -", "别的工具的");
+        // 一年以后不再说
+        prune_local(&d, 9.0 + CEMETERY_TTL);
+        assert!(d.has("withdrawn"));
+        prune_local(&d, 10.0 + CEMETERY_TTL);
+        assert!(!d.has("withdrawn"));
     }
 
     #[test]

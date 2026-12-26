@@ -4387,6 +4387,14 @@ impl CostView {
         out
     }
 
+    /// 这个账号（email 是小写的）以前经哪个 Team 同步过折合金额（编号）：那台服务器的 sync.json、remote.json 里有它。只有 Team 给的账号才经它
+    /// 同步，所以也就是哪个 Team 给过它；几个 Team 都给过的照加入的先后
+    pub fn synced_via(&self, tool: &Tool, email: &str) -> Option<String> {
+        let slot = format!("{}:{email}", tool.name);
+        let synced = |h: &&HubCost| [&h.sync, &h.remote].iter().any(|d| d.dict("acc").is_some_and(|a| a.has(&slot)));
+        self.hubs.iter().find(synced).map(|h| h.kind.team())
+    }
+
     /// 别的设备经这台服务器传来的这一份（remote.json 的 acc 里 slot 那一项）：[(设备指纹, 那一项)]
     fn remote_entries(&self, hub: &HubCost, slot: &str) -> Vec<(std::rc::Rc<str>, V)> {
         // ((remote.get('acc') or {}).get(slot) or {}).items()
@@ -4803,10 +4811,7 @@ impl CostView {
                         .filter_map(|d| one(d, ums).map(|v| (d.id.py_str(), d.name.clone(), d.stale, v)))
                         .collect();
                     let mine = devs.first().filter(|d| d.me).and_then(|d| one(d, ums));
-                    let slot = format!("{prefix}{email}");
-                    let synced = |h: &&HubCost| [&h.sync, &h.remote].iter().any(|d| d.dict("acc").is_some_and(|a| a.has(&slot)));
-                    let hub = self.hubs.iter().find(synced).map(|h| h.kind.team());
-                    each.push(RemovedPart { email: email.clone(), hub, mine, others });
+                    each.push(RemovedPart { email: email.clone(), hub: self.synced_via(tool, email), mine, others });
                 }
             }
             out.push(Removed { tool: tool.name, accounts: parts.len(), emails, view, money, shares, mine, each });

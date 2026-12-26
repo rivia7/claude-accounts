@@ -64,7 +64,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   App 看不见时也要马上重新读 `state`），`cost/local.json`、`cost/session-usage.json`（这台设备上每个会话各花了多少，App 的「会话与评审」，见 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）、`review/log/<会话的 id>.json`（并行评审评完一次就改写，见 2.2 的 `reviews`；只认这个位置，`review/` 里别的文件不算）和各个 Team 的
   `cost/team.<编号>.remote.json`、`cost/team.<编号>.sync.json`（折合金额：这台设备的统计、别的设备经 Team 的服务器同步来的、同步的状态，见 2.2 的 `cost`；
   编号是 32 个小写十六进制字符；`cost/` 里别的文件不算），`presence/team.<编号>.status.json`（设备统计报没报上去，
-  见 2.2 的 `config.hubs`），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
+  见 2.2 的 `config.hubs`），`risk/local.json`、`risk/team.<编号>.remote.json`（账号风控、「Claude 墓碑」：这台设备的记录和标记、别的设备经 Team 的服务器同步来的，见 2.2 的 `risk`、`cemetery`；
+  收到的和上次一样时不改写。`risk/` 里别的文件不算：`sync.json` 每同步一次都改写，`state` 不读它），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
   编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
   桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`、Antigravity App `com.google.antigravity`（它们启动、退出时刷新 `app.running`）。
@@ -159,7 +160,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   （换回公开版，`--forget` 顺带删掉令牌）；做完是 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App。现在是 1。没有这个字段（旧版 cca）时 App 不给这几个入口。
 - `risk`（新加的）：有官方账号本地三维风控、同工具多账号关联图谱与 30 天封号墓碑防连坐（`cca [codex|agy] risk`、`_gui state` 的 `config.risk`、账号的 `risk` 和顶层的 `risk`，docs/dev/risk.md）。现在是 1。没有这个字段（旧版 cca）时 App 的「账号风控」页没有「风险检测」（`cemetery` 也没有的，侧栏没有这一页），账号页没有「账号风控」一节。
 - `cemetery`（新加的）：有「Claude 墓碑」（Claude 账号用了多久、哪些被封了：`cca risk cemetery [--json]`、`_gui state` 顶层的 `cemetery`，docs/dev/risk.md「Claude 墓碑」）。现在是 1。没有这个字段（旧版 cca）时 App 的「账号风控」页没有「Claude 墓碑」。
-  按套餐、按来源对比，标记套餐和来源（`cca risk mark`）：2.2 的 `cemetery` 里有 `by_plan` 才有。
+  按套餐、按来源对比，标记套餐和来源（`cca risk mark`）：2.2 的 `cemetery` 里有 `by_plan` 才有；选账号属于哪个 Team（`cca risk mark … team …`）：那一项的 `team_markable` 是 `true` 才有。
 - `installed`：`~/.cca/config.json` 在不在。为 false 时 App 显示“先在终端里运行 cca install”（可以用终端交接，见 6）。
 - `tools.claude.enabled` 恒为 true；`tools.codex.enabled` = `~/.cca/codex.json` 存在，`tools.agy.enabled` = `~/.cca/agy.json` 存在
   （旧版 cca 没有 `tools.agy`，当作没启用）。`bin` 是找到的 `claude` / `codex` / `agy`，没装为 null。App 只认识的工具才显示，`tools` 里别的键忽略。
@@ -946,11 +947,12 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
     {"id": "hank-example-com-0a1b2c", "key": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "tombstone_id": "deadbeef12345678",
      "status": "banned", "reason": "官方返回 OAuthAccountOnHoldError（账号被冻结）",
      "name": "主力二号", "email": "hank@example.com", "plan": "Ultra", "plan_tier": "premium",
-     "plan_marked": true, "plan_group": "ultra", "source": "bought", "nodes": ["US-Burn"],
+     "plan_marked": true, "plan_group": "ultra", "source": "bought", "nodes": ["US-Burn"], "team_markable": false,
      "born_epoch": 1793912400, "end_epoch": 1793998800, "lifespan_secs": 86400, "under_48h": true,
      "usd": 642.8, "requests": 3120, "protected": true}
   ],
-  "retired": []
+  "retired": [],
+  "teams": [{"id": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组"}]
 }
 ```
 
@@ -958,6 +960,7 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   `*_accounts` 是各列表的长度，`total_accounts` 是三个加起来。
 - `tombs`、`retired` 每一项一个样子。`status`：`banned`（标记过已封号：`cca risk banned`）| `parked`（移出了账号表，登录信息还留着）| `removed`（从账号表删掉了；这两种能补标记：`cca risk banned <email>`）；`reason`：为什么，一句话，没有是空的；
   `id`：这一项的编号（界面认行用）；`key`：还在账号表里的是它的键，不然是 `null`；`team`：不在账号表里、哪个 Team 给过它（编号），不是 Team 给的、不知道的是 `null`；
+  `team_markable`（新加的）：cca 说不准它是哪个 Team 给的，能由人选（下面的标记），选过的也是 `true`；封号记录、套餐和来源只传给 `team` 那个 Team 的设备，`team` 是 `null`、不在 `teams` 里的只留在这台设备上；
   `tombstone_id`：封号记录的编号，在这台设备上标记的才有（只有它在这里能用 `cca risk unban` 撤销），别的是 `null`；`protected`：标记封号还不到 30 天，别的账号不能用它用过的出口
   （移出、删除以后才补标记的一直是 `false`：只算进「Claude 墓碑」的统计，不影响别的账号，也不在顶层 `risk` 的封号记录里）。
   别的设备标记、这台设备没有过的账号，只有封号记录里遮过的名字，`email` 是空的。
@@ -970,8 +973,10 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - `by_plan`、`by_source`（新加的，上面的例子没写全）：按套餐、按来源各分几组，每组除了编号 `id`、叫法 `label`，另有和顶层一样的那几项（`total_accounts` 到 `banned_requests`，带 `curve`）。
   `by_plan` 一直有 `pro`、`max`、`ultra`，有别的套餐的账号时另有 `other`（「其他套餐」）；`by_source` 一直有 `own`（「自养」）、`bought`（「外采」）；看不出是什么套餐、没标过来源的账号放在最后的 `unknown`（「没标记」），没有这样的账号就没有这一组。
   三个列表里每一项的 `plan_group`、`source` 是它在哪一组（同上面的 `id`）；`plan_marked`：`plan` 是人标的（在用的照官方的账号信息，看不出来的才照标记）。
-- 标记（`cca risk mark <账号|编号> [plan pro|max|ultra|default] [source own|bought|default]`，`default` 清掉）：账号写 `key` 或 `email`，两样都没有的（别的设备标记封号的、这台设备没有过的账号）写 `tombs` 那一项的 `id`。来源哪个列表里的都能标；套餐：
-  在用的、`plan_marked` 是 `false` 又看得出套餐的不能标（`unsupported`）。
+- 标记（`cca risk mark <账号|编号> [plan pro|max|ultra|default] [source own|bought|default] [team <Team 的编号>|default]`，`default` 清掉）：账号写 `key` 或 `email`，两样都没有的（别的设备标记封号的、这台设备没有过的账号）写 `tombs` 那一项的 `id`。来源哪个列表里的都能标；套餐：
+  在用的、`plan_marked` 是 `false` 又看得出套餐的不能标（`unsupported`）；`team`（新加的）：`team_markable` 是 `true` 的才能选（别的 `unsupported`），选 `teams` 里的一个（没有这个 Team 是 `team_no_team`），以后这个账号的封号记录、套餐和来源同步给它的设备，
+  清掉、改成另一个的，原来那个 Team 的设备下次同步时去掉以前收到的封号记录。
+- `teams`（新加的）：这台设备现在和哪几个 Team 的设备同步着，编号和名字，照加入的先后；一个都没有是空的（那时没有 `team_markable`）。
 - `usd` / `requests`、`banned_*`：折合金额（美元）和请求数，最多算 14 周的；`banned_average_usd` 只在有用量记录的那几个里平均，一个都没有是 `null`。折合金额关着（config.json 里写了 `"cost": false`）时这几项都是 `null`。
 
 `can_why` 各项可能的值：`app`：`api_account` | `app_missing` | `tool_missing`（ChatGPT App 打开前要用 codex 命令检查设置）| `unsupported`（4.0.21 及以前的 cca 给的 Antigravity）；

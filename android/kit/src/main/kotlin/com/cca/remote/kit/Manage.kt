@@ -200,10 +200,11 @@ sealed class ManageOp {
     data class RiskUnbanTomb(val tool: String, val tomb: String) : ManageOp()
 
     /**
-     * 标一个 Claude 账号的套餐、来源（cca risk mark）：account 是「Claude 墓碑」页上那一项的编号（在用的、已封号的、已移出或删除的都行），value 在
-     * HostCemetery.Axis.choices 里，空的是清掉标记。那台电脑的 HostCemetery.grouped 时才有
+     * 标一个 Claude 账号的套餐、来源，或者是不是配对的这个 Team 给的（cca risk mark）：account 是「Claude 墓碑」页上那一项的编号（在用的、已封号的、
+     * 已移出或删除的都行），value 在 HostCemetery.MarkItem.choices 里，空的是清掉标记。那台电脑的 HostCemetery.grouped 时才有；
+     * Team 只给 HostCemetery.TombItem.team 不是 null 的
      */
-    data class RiskMark(val account: String, val axis: HostCemetery.Axis, val value: String) : ManageOp()
+    data class RiskMark(val account: String, val item: HostCemetery.MarkItem, val value: String) : ManageOp()
 
     /**
      * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
@@ -426,8 +427,8 @@ sealed class ManageOp {
                     s.append("\"risk_unban\",\"k\":\"$tool\",\"n\":\"$tomb\"")
                 }
                 is RiskMark -> {
-                    if (!lowerHex(account, 16) || (value.isNotEmpty() && value !in axis.choices)) return null
-                    s.append("\"risk_mark\",\"a\":\"$account\",\"i\":\"${axis.raw}\",\"m\":\"${value.ifEmpty { "default" }}\"")
+                    if (!lowerHex(account, 16) || (value.isNotEmpty() && value !in item.choices)) return null
+                    s.append("\"risk_mark\",\"a\":\"$account\",\"i\":\"${item.raw}\",\"m\":\"${value.ifEmpty { "default" }}\"")
                 }
             }
             val b = utf8(s.append("}").toString())

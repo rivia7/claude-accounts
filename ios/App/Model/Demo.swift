@@ -404,19 +404,23 @@ final class DemoBackend: Backend {
             // 「Claude 墓碑」页上还在账号列表里的、移出或删除以后补标记的，记录的编号用的是账号的（hostCemeteryDoc）
             if tweaks.riskBanned.remove(tb) == nil { tweaks.riskUnbannedTombs.insert(tb) }
             return .done(text: "已撤销封号记录 #\(String(tb.prefix(8)))")
-        case .riskMark(let a, let axis, let value):
-            // 「Claude 墓碑」页上标记套餐、来源（hostCemeteryDoc），和真的 cca risk mark 一样说
+        case .riskMark(let a, let item, let value):
+            // 「Claude 墓碑」页上标记套餐、来源、属于哪个 Team（hostCemeteryDoc），和真的 cca risk mark 一样说
             let cm = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)?.cemetery
             let live = cm?.active.first { $0.id == a }
             guard let name = live?.name ?? cm.flatMap({ cm in (cm.tombs + cm.retired).first { $0.id == a }?.name }) else {
                 return .refused(code: "no_account", text: "")
             }
-            if axis == .plan, !value.isEmpty, live?.planMarkable == false {
+            if item == .plan, !value.isEmpty, live?.planMarkable == false {
                 return .refused(code: "unsupported", text: "「\(name)」还在用，套餐照官方的账号信息显示，不用标记")
             }
-            tweaks.cemeteryMarks[a + "|" + axis.rawValue] = value
-            if value.isEmpty { return .done(text: "已清掉「\(name)」的\(axis == .plan ? "套餐" : "来源")标记") }
-            return .done(text: "已把「\(name)」标记为\(axis == .plan ? " " : "")\(Texts.cemeteryGroupName(axis, value))")
+            tweaks.cemeteryMarks[a + "|" + item.rawValue] = value
+            switch item {
+            case .team where value.isEmpty: return .done(text: "已清掉「\(name)」的 Team 标记，它的封号记录、套餐和来源以后只留在这台设备上")
+            case .team: return .done(text: "已把「\(name)」归到 Team「\(peer.team ?? "")」，它的封号记录、套餐和来源会同步给这个 Team 的设备")
+            case _ where value.isEmpty: return .done(text: "已清掉「\(name)」的\(item == .plan ? "套餐" : "来源")标记")
+            default: return .done(text: "已把「\(name)」标记为\(item == .plan ? " " : "")\(Texts.cemeteryMarkName(item, value))")
+            }
         }
         return .done(text: "")
     }
@@ -1446,7 +1450,7 @@ struct DemoTweaks {
     var riskBanned: Set<String> = []
     var riskUnbannedTombs: Set<String> = []
     var riskUnmuted: Set<String> = []
-    /// 「Claude 墓碑」页上标过的套餐、来源（账号的编号|plan、source → 标成了什么，空的是清掉了标记）
+    /// 「Claude 墓碑」页上标过的套餐、来源、属于哪个 Team（账号的编号|plan、source、team → 标成了什么，空的是清掉了标记）
     var cemeteryMarks: [String: String] = [:]
 
     func riskWatched(_ pid: String, _ tool: String) -> Bool { riskWatch[pid + "|" + tool] ?? (tool == "claude") }
@@ -1505,7 +1509,7 @@ struct DemoTweaks {
 
     /// 那台电脑的 Claude 墓碑（宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；另有六条
     /// 封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的；一条是别的电脑标记的，没有使用记录）和一个移出了账号列表的。移出、删除的
-    /// 补标记了也在「已封号」里，没有 30 天保护期。套餐、来源照标过的（cemeteryMarks）
+    /// 补标记了也在「已封号」里，没有 30 天保护期。套餐、来源照标过的（cemeteryMarks）；「老主力」不知道来自哪个 Team，能选
     func hostCemeteryDoc(accounts: [[String: Any]], now: Double) -> [String: Any] {
         struct Row {
             let list: String
@@ -1526,6 +1530,7 @@ struct DemoTweaks {
                                     "plan_group": mine.isEmpty ? HostCemetery.unmarked : mine, "node": node, "cents": cents, "reqs": reqs]
             if !said.isEmpty { d["plan_marked"] = true }
             if !source.isEmpty { d["source"] = source }
+            if name == "老主力" { d["team"] = Texts.nonEmpty(cemeteryMarks[id + "|team"]) ?? HostCemetery.TeamPick.unknown.rawValue }
             if let days {
                 d["born"] = (now - (ago + days + (list == "active" ? 0.1 : 0)) * day).rounded()
                 if days < 2 { d["early"] = true }

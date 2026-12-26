@@ -73,8 +73,8 @@ final class CcaWatcher: @unchecked Sendable {
         if comps[0] == "review" { return comps.count == 3 && comps[1] == "log" && comps[2].hasSuffix(".json") ? .state : nil }
         // 折合金额（PROTOCOL 1）：只认这几个文件，cost/ 里别的（统计用的中间文件、临时文件）不算
         if comps[0] == "cost" { return comps.count == 2 && (costPaths.contains(comps[1]) || teamFile(comps[1], ["remote.json", "sync.json"])) ? .state : nil }
-        // 账号风控：本机状态与跨 Team 同步回来的轨迹/墓碑缓存
-        if comps[0] == "risk" { return comps.count == 2 && (["local.json", "sync.json"].contains(comps[1]) || teamFile(comps[1], ["remote.json"])) ? .state : nil }
+        // 账号风控、「Claude 墓碑」（PROTOCOL 1）：这台设备的记录和标记、别的设备经 Team 同步来的。sync.json 每同步一次都改写，state 不读它
+        if comps[0] == "risk" { return comps.count == 2 && (comps[1] == "local.json" || teamFile(comps[1], ["remote.json"])) ? .state : nil }
         if comps.count >= 2, let last = comps.last, last == "usage.json" || last == "health.json" { return .state }
         // 会话这次花了多少：accounts/<账号目录>/live/cli-<进程号>.json（限着频率读，见 liveChanged）；临时文件、live 这个目录本身不算
         if comps.count >= 4, comps[comps.count - 4] == "accounts", comps[comps.count - 2] == "live", let last = comps.last, isSessionMark(last) {

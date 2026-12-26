@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 「Claude 墓碑」（「账号风控」页切换过来的那一样，页头在 `RiskPage`；要 `hello.cemetery` 和 `state.cemetery`）：Claude 账号一般能用多久。
 /// 从上往下：夜景（坡是存活率，碑是已封号的，灯是没被封的：`CemeteryCard`，和 iPhone App 共用）；分组对比（按套餐、按来源各一张小的，点一组整页只看它）；
-/// 几格数字；已封号的、在用的、已移出或删除的各一个列表，套餐、来源在这里标。数字都是 cca 算好的，说法在 `Texts.cemetery…`。
+/// 几格数字；已封号的、在用的、已移出或删除的各一个列表，套餐、来源在这里标，cca 说不准来自哪个 Team 的在这里选。数字都是 cca 算好的，说法在 `Texts.cemetery…`。
 struct CemeteryContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motionAllowed) private var motion
@@ -33,7 +33,7 @@ struct CemeteryContent: View {
             }
             if !cm.retired.isEmpty {
                 CemeteryListSection("已移出或删除（\(cm.retired.count)）", note: Texts.cemeteryRetiredNote, items: cm.retired) {
-                    CemeteryGoneRow(item: $0, now: now, longest: longest, markable: all.grouped, lit: lit.wrappedValue == $0.id, action: 100)
+                    CemeteryGoneRow(item: $0, teams: all.teams, now: now, longest: longest, markable: all.grouped, lit: lit.wrappedValue == $0.id, action: 100)
                 }
             }
         } else {
@@ -495,8 +495,9 @@ private struct CemeteryTombsSection: View {
                 CemeteryNote(model.cemeteryGroup == nil ? Texts.cemeteryNoBans : Texts.cemeteryNoBansHere)
             } else {
                 if sorted.contains(where: \.protected) { CemeteryNote(Texts.cemeteryBannedNote) }
+                if cemetery.teamless > 0 { CemeteryNote(Texts.cemeteryTeamless(cemetery.teamless)) }
                 CemeteryRows(items: sorted) {
-                    CemeteryGoneRow(item: $0, now: now, longest: longest, markable: cemetery.grouped, lit: lit == $0.id, action: undo ? 34 : 0)
+                    CemeteryGoneRow(item: $0, teams: cemetery.teams, now: now, longest: longest, markable: cemetery.grouped, lit: lit == $0.id, action: undo ? 34 : 0)
                 }
             }
         }
@@ -507,6 +508,7 @@ private struct CemeteryTombsSection: View {
 private struct CemeteryGoneRow: View {
     @Environment(AppModel.self) private var model
     let item: StateCemetery.TombItem
+    let teams: [StateCemetery.Team]
     let now: Double
     let longest: Double
     /// 能标套餐、来源
@@ -523,7 +525,7 @@ private struct CemeteryGoneRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 CemeteryRowHead(name: item.name, email: item.email) {
                     CemeteryMarks(who: item.who, name: item.name, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
-                                  planMarkable: true, source: item.source, markable: markable)
+                                  planMarkable: true, source: item.source, teams: item.teamMarkable ? teams : [], team: item.team, markable: markable)
                 } tags: {
                     if item.protected { Tag(text: "30 天保护期内", color: .orange) }
                 }
@@ -629,7 +631,7 @@ private struct CemeteryRowIcon: View {
     }
 }
 
-/// 一行的第一行：名字、套餐和来源、邮箱、别的标签。放不下先不写邮箱（指着名字看得到），再放不下标签另起一行
+/// 一行的开头：名字、套餐和来源、邮箱、别的标签。放不下先不写邮箱（指着名字看得到），再放不下标签另起一行，还放不下名字自己一行、别的挨着排在下面
 private struct CemeteryRowHead<Marks: View, Tags: View>: View {
     let name: String
     let email: String
@@ -644,13 +646,22 @@ private struct CemeteryRowHead<Marks: View, Tags: View>: View {
                 line(showEmail: false, showTags: false)
                 tags
             }
+            VStack(alignment: .leading, spacing: 5) {
+                title
+                ChipFlow(spacing: 6) {
+                    marks
+                    tags
+                }
+            }
         }
     }
 
+    private var title: some View { Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(email) }
+
     private func line(showEmail: Bool, showTags: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(email)
-            marks
+            title
+            marks.fixedSize()
             if showEmail { Text(email).font(.caption).foregroundStyle(.tertiary).lineLimit(1).fixedSize() }
             if showTags { tags.fixedSize() }
         }
@@ -709,9 +720,9 @@ private struct CemeteryAmount: View {
     }
 }
 
-// MARK: 标记套餐、来源
+// MARK: 标记套餐、来源、属于哪个 Team
 
-/// 一个账号的套餐和来源：能标的点了选，标不了的（在用的，套餐照官方的账号信息）是普通的徽章
+/// 一个账号的套餐和来源：能标的点了选，标不了的（在用的，套餐照官方的账号信息）是普通的徽章。cca 说不准来自哪个 Team 的，后面再加一个
 private struct CemeteryMarks: View {
     let who: String
     let name: String
@@ -721,44 +732,53 @@ private struct CemeteryMarks: View {
     let planMarked: Bool
     let planMarkable: Bool
     let source: CemeterySource
+    /// 能选属于哪几个 Team；空的是不用选
+    var teams: [StateCemetery.Team] = []
+    var team: String?
     let markable: Bool
 
     var body: some View {
         if markable && planMarkable {
-            CemeteryMarkMenu(mark: CemeteryMark(who: who, axis: .plan), name: name, value: planGroup.rawValue, text: plan, tier: tier, marked: planMarked)
+            CemeteryMarkMenu(mark: CemeteryMark(who: who, item: .plan), name: name, value: planGroup.rawValue, text: plan, marked: planMarked,
+                             choices: CemeteryPlan.choices.map { ($0.rawValue, Texts.cemeteryGroupName(.plan, $0.rawValue)) })
         } else if let p = nonEmpty(plan) {
             PlanBadge(plan: p, tier: tier, size: .compact)
         }
         if markable {
-            CemeteryMarkMenu(mark: CemeteryMark(who: who, axis: .source), name: name, value: source.rawValue, text: Texts.cemeterySourceName(source), tier: .unknown,
-                             marked: source != .unknown)
+            CemeteryMarkMenu(mark: CemeteryMark(who: who, item: .source), name: name, value: source.rawValue, text: Texts.cemeterySourceName(source),
+                             marked: source != .unknown, choices: CemeterySource.choices.map { ($0.rawValue, Texts.cemeteryGroupName(.source, $0.rawValue)) })
+            if !teams.isEmpty {
+                let now = teams.first { $0.id == team }
+                CemeteryMarkMenu(mark: CemeteryMark(who: who, item: .team), name: name, value: now?.id ?? "", text: now?.name ?? "", marked: now != nil,
+                                 choices: teams.map { ($0.id, $0.name) })
+                    .help(Texts.cemeteryTeamHelp)
+            }
         }
     }
 }
 
-/// 标一项的菜单：标过的、看得出来的写着是什么，别的是虚线框的「标记套餐」「标记来源」
+/// 标一项的菜单：标过的、看得出来的写着是什么，别的是虚线框的「标记套餐」「标记来源」「属于哪个 Team」
 private struct CemeteryMarkMenu: View {
     @Environment(AppModel.self) private var model
     let mark: CemeteryMark
     let name: String
     let value: String
     let text: String
-    let tier: PlanTier
     /// 是人标的：能清掉
     let marked: Bool
+    let choices: [(id: String, label: String)]
 
     var body: some View {
         // 正在标的先照选的显示
         let pending = model.cemeteryMarking[mark]
-        let id = pending.map { $0.isEmpty ? "unknown" : $0 } ?? value
-        let shown = pending == nil ? text : id == "unknown" ? "" : Texts.cemeteryGroupName(mark.axis, id)
-        let choices = mark.axis == .plan ? CemeteryPlan.choices.map(\.rawValue) : CemeterySource.choices.map(\.rawValue)
+        let id = pending ?? value
+        let shown = pending == nil ? text : choices.first { $0.id == id }?.label ?? ""
         Menu {
-            ForEach(choices, id: \.self) { c in
+            ForEach(choices, id: \.id) { c in
                 Button {
-                    if c != value || !marked { model.markCemetery(mark, c, name: name) }
+                    if c.id != value || !marked { model.markCemetery(mark, c.id, name: name) }
                 } label: {
-                    if c == id { Label(Texts.cemeteryGroupName(mark.axis, c), systemImage: "checkmark") } else { Text(Texts.cemeteryGroupName(mark.axis, c)) }
+                    if c.id == id { Label(c.label, systemImage: "checkmark") } else { Text(c.label) }
                 }
             }
             if marked {
@@ -767,16 +787,24 @@ private struct CemeteryMarkMenu: View {
             }
         } label: {
             HStack(spacing: 3) {
-                if !shown.isEmpty { CemeteryGroupMark(axis: mark.axis, id: id, size: 9) }
-                Text(shown.isEmpty ? Texts.cemeteryMarkLabel(mark.axis) : shown)
+                if !shown.isEmpty { icon(id) }
+                Text(shown.isEmpty ? Texts.cemeteryMarkLabel(mark.item) : shown)
             }
         }
         .menuStyle(.button)
         .buttonStyle(CemeteryChipStyle(empty: shown.isEmpty))
         .menuIndicator(.hidden)
-        .fixedSize()
         .disabled(pending != nil)
-        .accessibilityLabel(shown.isEmpty ? Texts.cemeteryMarkLabel(mark.axis) : "\(Texts.cemeteryMarkLabel(mark.axis))，现在是\(shown)")
+        .accessibilityLabel(shown.isEmpty ? Texts.cemeteryMarkLabel(mark.item) : "\(Texts.cemeteryMarkLabel(mark.item))，现在是\(shown)")
+    }
+
+    @ViewBuilder
+    private func icon(_ id: String) -> some View {
+        if let axis = CemeteryAxis(rawValue: mark.item.rawValue) {
+            CemeteryGroupMark(axis: axis, id: id, size: 9)
+        } else {
+            Image(systemName: "person.2.fill").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+        }
     }
 }
 

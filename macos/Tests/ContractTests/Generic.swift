@@ -1968,7 +1968,7 @@ func stateCounts(_ s: StateDoc) -> [Int] {
     out += sessionCounts(s)
     out += [s.tools.flatMap(\.accounts).reduce(0) { $0 + ($1.fingerprint?.models.count ?? 0) },
             s.cemetery?.buckets.count ?? -1, s.cemetery?.active.count ?? -1, s.cemetery?.tombs.count ?? -1, s.cemetery?.retired.count ?? -1]
-    out += [s.cemetery?.stats.curve.count ?? -1, s.cemetery?.byPlan.count ?? -1, s.cemetery?.bySource.count ?? -1]
+    out += [s.cemetery?.stats.curve.count ?? -1, s.cemetery?.byPlan.count ?? -1, s.cemetery?.bySource.count ?? -1, s.cemetery?.teams.count ?? -1]
     return out
 }
 
@@ -1991,6 +1991,10 @@ func cemeteryInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc) {
           && cm.buckets.map(\.active).reduce(0, +) == cm.active.filter { $0.ageSecs != nil }.count)
     check("\(n) 用了多久和从什么时候开始用一起有、一起没有",
           cm.active.allSatisfy { ($0.ageSecs == nil) == ($0.bornEpoch == nil) } && gone.allSatisfy { ($0.lifespanSecs == nil) == ($0.bornEpoch == nil) })
+    check("\(n) 能选属于哪个 Team 的：不在账号列表里、知道是哪个账号，有 Team 可选；cca 知道的写着是哪个",
+          gone.filter(\.teamMarkable).allSatisfy { $0.key == nil && !$0.email.isEmpty && !cm.teams.isEmpty })
+    check("\(n) 同步着的 Team 都解码了，编号不重复",
+          cm.teams.count == (raw["teams"] as? [[String: Any]])?.count ?? 0 && Set(cm.teams.map(\.id)).count == cm.teams.count)
     let cost = cm.stats.bannedUSD != nil
     check("\(n) 金额、请求数一起有、一起没有（折合金额关着）",
           (cost || doc.costTotal == nil)

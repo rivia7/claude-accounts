@@ -141,11 +141,11 @@ struct BrowserPickTarget: Identifiable, Equatable {
     var id: String { peer.pid + "|" + account }
 }
 
-/// 「Claude 墓碑」页上标的一项：哪台电脑上的哪个账号（那一页上的编号）的套餐、来源（Mac App 的 CemeteryMark；AppModel.markCemetery）
+/// 「Claude 墓碑」页上标的一项：哪台电脑上的哪个账号（那一页上的编号）的套餐、来源、属于哪个 Team（Mac App 的 CemeteryMark；AppModel.markCemetery）
 struct CemeteryMark: Hashable {
     let pid: String
     let account: String
-    let axis: HostCemetery.Axis
+    let item: HostCemetery.MarkItem
 }
 
 /// 标成了什么（空的是清掉标记），电脑标好了没有
@@ -328,7 +328,7 @@ final class AppModel {
         didSet { if cemeteryAxis != oldValue { cemeteryGroupID = nil } }
     }
     var cemeteryGroupID: String?
-    /// 在那一页上标的套餐、来源（markCemetery）：电脑放上来新的状态以前，界面先照它显示（cemeteryMarked）；markQueue 是还没请的，照点的先后
+    /// 在那一页上标的套餐、来源、属于哪个 Team（markCemetery）：电脑放上来新的状态以前，界面先照它显示（cemeteryMarked）；markQueue 是还没请的，照点的先后
     private var cemeteryMarks: [CemeteryMark: CemeteryMarked] = [:]
     @ObservationIgnored private var markQueue: [CemeteryMark] = []
     /// 评审导图顶上的「并行评审怎么用」点开、收起过（Mac App 的 reviewGuideOpen），记着；nil 是没点过：还没有评过的会话时展开着，有了就收起
@@ -978,7 +978,7 @@ final class AppModel {
             case .done(let text):
                 noteRelay(op, on: peer, text: text)
                 showToast(Texts.manageDone(op, machine: peer.name, account: account, teamAlias: teamAlias, text: text), .success)
-                // 还排着几个要标的（套餐、来源）：都标完了再多查几次
+                // 还排着几个要标的（markCemetery）：都标完了再多查几次
                 if !markQueue.contains(where: { $0.pid == peer.pid }) { followUp(after: [2, 8]) }
             case .pending:
                 noteRelay(op, on: peer, text: "")
@@ -1031,23 +1031,23 @@ final class AppModel {
         }
     }
 
-    // 「Claude 墓碑」页标记套餐、来源（Mac App 的 markCemetery）
+    // 「Claude 墓碑」页标记套餐、来源、属于哪个 Team（Mac App 的 markCemetery）
 
     /// 能标：那台电脑让这台手机管理它，启动器在线（正在做别的也能标，排着队）
     func canMark(_ p: Peer) -> Bool { manageable(p) && manageOffline(p) == nil }
 
-    /// 标一个 Claude 账号的套餐、来源；account 是它在「Claude 墓碑」页上的编号，value 空的是清掉标记。电脑一次只做一样、同一台手机两次要隔几秒（joinGap）：
-    /// 接着标几个的排着队，一个一个请，不用等上一个
-    func markCemetery(_ account: String, _ axis: HostCemetery.Axis, _ value: String, on p: Peer) {
-        let mark = CemeteryMark(pid: p.pid, account: account, axis: axis)
+    /// 标一个 Claude 账号的套餐、来源、是不是配对的这个 Team 给的；account 是它在「Claude 墓碑」页上的编号，value 空的是清掉标记。电脑一次只做一样、
+    /// 同一台手机两次要隔几秒（joinGap）：接着标几个的排着队，一个一个请，不用等上一个
+    func markCemetery(_ account: String, _ item: HostCemetery.MarkItem, _ value: String, on p: Peer) {
+        let mark = CemeteryMark(pid: p.pid, account: account, item: item)
         cemeteryMarks[mark] = CemeteryMarked(value: value)
         if !markQueue.contains(mark) { markQueue.append(mark) }
         nextMark(on: p)
     }
 
     /// 刚标的那一项先照它显示（空的是清掉了）：还排着、正在请的，电脑标好了、新的状态还没放上来的（最多等一分钟）；nil 照电脑放上来的
-    func cemeteryMarked(_ account: String, _ axis: HostCemetery.Axis, on p: Peer) -> String? {
-        guard let m = cemeteryMarks[CemeteryMark(pid: p.pid, account: account, axis: axis)] else { return nil }
+    func cemeteryMarked(_ account: String, _ item: HostCemetery.MarkItem, on p: Peer) -> String? {
+        guard let m = cemeteryMarks[CemeteryMark(pid: p.pid, account: account, item: item)] else { return nil }
         guard let done = m.done else { return m.value }
         return Date().timeIntervalSince1970 - done < 60 && (status(p)?.at ?? 0) < done ? m.value : nil
     }
@@ -1061,13 +1061,13 @@ final class AppModel {
             return
         }
         markQueue.removeAll { $0 == mark }
-        manage(.riskMark(account: mark.account, axis: mark.axis, value: m.value), on: p)
+        manage(.riskMark(account: mark.account, item: mark.item, value: m.value), on: p)
     }
 
     /// 标的那一项有结果了：标好的记下时候，没标成的不照它显示了。连不上电脑的，后面排着的也不标了
     private func noteMark(_ op: ManageOp, on p: Peer, _ r: ManageResult) {
-        guard case .riskMark(let account, let axis, _) = op else { return }
-        let mark = CemeteryMark(pid: p.pid, account: account, axis: axis)
+        guard case .riskMark(let account, let item, _) = op else { return }
+        let mark = CemeteryMark(pid: p.pid, account: account, item: item)
         switch r {
         case .done, .pending:
             if !markQueue.contains(mark) { cemeteryMarks[mark]?.done = Date().timeIntervalSince1970 }   // 又改了主意、还排着的先不算

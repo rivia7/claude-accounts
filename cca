@@ -8102,9 +8102,9 @@ cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号]] [--model 模型]
 	esac
 }
 
-cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | cemetery [--json] | mark <账号|记录编号> [plan 值] [source 值] | set [项 值 | default] | unmute [项目编号 | all] [--all] |
+cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | cemetery [--json] | mark <账号|记录编号> [plan 值] [source 值] [team 值] | set [项 值 | default] | unmute [项目编号 | all] [--all] |
 	# banned <账号> | unban <账号|记录编号>
-	local use="用法: ${CMD} risk [账号…] [--all] [--json] | cca risk cemetery [--json] | ${CMD} risk set [claude|codex|agy on|off | intercept on|off | cooldown|travel|quarantine 数 | default] | ${CMD} risk unmute [项目编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|记录编号> | cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]"
+	local use="用法: ${CMD} risk [账号…] [--all] [--json] | cca risk cemetery [--json] | ${CMD} risk set [claude|codex|agy on|off | intercept on|off | cooldown|travel|quarantine 数 | default] | ${CMD} risk unmute [项目编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|记录编号> | cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default] [team <Team 名字>|default]"
 	case "${1:-}" in
 		-h|--help) say "$use"; return 0 ;;
 	esac
@@ -13245,9 +13245,10 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              Claude 墓碑：看 Claude 账号一般能用多久——存活率、哪些被封了、被封前用了多久、花了多少，再按套餐、
                              按来源（自养还是外采）对比。移出或删除的账号另外列出，不算封号，其中有被封了的，用
                              cca risk banned <邮箱> 标记；第三方 API 账号和 ChatGPT、Gemini 的账号不算在内（--json 输出数据）
-  cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]
+  cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default] [team <Team 名字>|default]
                              给 Claude 墓碑里的账号标上套餐和来源，对比才准：被封、删掉了的账号往往看不出是 Pro、Max 还是
-                             Ultra；source own 是自养，bought 是外采，在用的也能标。default 清掉标记
+                             Ultra；source own 是自养，bought 是外采，在用的也能标。封号记录和标记会同步给同一个 Team 的设备；
+                             移出或删掉了、cca 不知道来自哪个 Team 的账号，用 team 选一下才同步。default 清掉标记
   cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]
                              并行评审：这种工具的会话（cca reviewer 是 Claude Code 的，cca codex reviewer 是 Codex 的，cca agy reviewer
                              是 Antigravity 的）每做完一轮，请另一种工具的账号在旁边看一遍：它在项目的一份副本里读代码、跑测试（动

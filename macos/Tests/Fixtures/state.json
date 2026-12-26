@@ -11753,6 +11753,7 @@
         "id": "hank-example-com-0a1b2c",
         "key": null,
         "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+        "team_markable": false,
         "tombstone_id": "deadbeef12345678",
         "status": "banned",
         "reason": "官方返回 OAuthAccountOnHoldError（账号被冻结）",
@@ -11778,6 +11779,7 @@
         "id": "0badc0de12345678",
         "key": null,
         "team": null,
+        "team_markable": false,
         "tombstone_id": null,
         "status": "banned",
         "reason": "在「studio-mac」上标记",
@@ -11803,6 +11805,7 @@
         "id": "ken-example-com-3d4e5f",
         "key": null,
         "team": null,
+        "team_markable": true,
         "tombstone_id": "feedface12345678",
         "status": "banned",
         "reason": "在「书房 MacBook」上标记",
@@ -11830,6 +11833,7 @@
         "id": "ivan-example-com-6a7b8c",
         "key": null,
         "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+        "team_markable": false,
         "tombstone_id": null,
         "status": "parked",
         "reason": "Team「书房组」不再分配，已移出账号列表",
@@ -11855,6 +11859,7 @@
         "id": "judy-example-com-9d0e1f",
         "key": null,
         "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+        "team_markable": false,
         "tombstone_id": null,
         "status": "removed",
         "reason": "Team「书房组」给的，已从账号列表删除",
@@ -11873,6 +11878,12 @@
         "usd": 1120.4,
         "requests": 5410,
         "protected": false
+      }
+    ],
+    "teams": [
+      {
+        "id": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+        "name": "书房组"
       }
     ]
   }

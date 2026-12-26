@@ -289,7 +289,7 @@ func hostCemeteryJSON(_ cm: HostCemetery?) -> Any {
     let gone = { (t: HostCemetery.TombItem) -> [String: Any] in
         ["id": t.id, "tomb_id": t.tombstoneID ?? NSNull(), "status": t.status, "reason": t.reason, "name": t.name, "plan": t.plan,
          "plan_tier": t.planTier, "plan_group": t.planGroup, "plan_marked": t.planMarked, "source": t.source, "node": t.node, "born": t.bornEpoch ?? NSNull(), "end": t.endEpoch ?? NSNull(), "life": t.lifespanSecs ?? NSNull(),
-         "early": t.under48h, "cents": t.cents, "reqs": t.requests, "protected": t.protected]
+         "early": t.under48h, "cents": t.cents, "reqs": t.requests, "protected": t.protected, "team": t.team?.rawValue ?? NSNull()]
     }
     let stats = { (s: HostCemetery.Stats) -> [String: Any] in
         ["total": s.totalAccounts, "active_n": s.activeAccounts, "banned_n": s.bannedAccounts, "retired_n": s.retiredAccounts,
@@ -709,7 +709,7 @@ case "manage":
             op = rest.first.map { .riskUnbanAccount(account: $0) }
         }
     case "risk_mark":
-        op = rest.count >= 3 ? HostCemetery.Axis(rawValue: rest[1]).map { .riskMark(account: rest[0], axis: $0, value: rest[2] == "default" ? "" : rest[2]) } : nil
+        op = rest.count >= 3 ? HostCemetery.MarkItem(rawValue: rest[1]).map { .riskMark(account: rest[0], item: $0, value: rest[2] == "default" ? "" : rest[2]) } : nil
     default: op = nil
     }
     guard let op else {

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 一台电脑上的 Claude 墓碑（Mac App 的 CemeteryContent；「账号风控」页切换过来的那一样，说明、切换在 RiskView）：Claude 账号一般能用多久。
 /// 从上往下：夜景（坡是存活率，碑是已封号的，灯是没被封的：`CemeteryCard`，和 Mac App 共用）；分组对比（按套餐、按来源各一张小的，点一组整页只看它）；
-/// 几格数字；已封号的、在用的、已移出或删除的各一个列表，允许远程管理时套餐、来源在这里标。数字都是电脑上算好的，说法在 `Texts.cemetery…`，和 Mac 的一样。
+/// 几格数字；已封号的、在用的、已移出或删除的各一个列表，允许远程管理时套餐、来源、属于哪个 Team 在这里标。数字都是电脑上算好的，说法在 `Texts.cemetery…`，和 Mac 的一样。
 struct CemeteryContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
@@ -513,6 +513,7 @@ private struct CemeteryTombsSection: View {
                 CemeteryNote(whole ? Texts.cemeteryNoBans : Texts.cemeteryNoBansHere)
             } else {
                 if sorted.contains(where: \.protected) { CemeteryNote(Texts.cemeteryBannedNote) }
+                if markable, cemetery.teamless > 0 { CemeteryNote(Texts.cemeteryTeamless(cemetery.teamless)) }
                 CemeteryRows(items: sorted, rest: Texts.cemeteryRest(n, sorted.count)) {
                     CemeteryGoneRow(peer: peer, item: $0, now: now, longest: longest, markable: markable, lit: lit == $0.id)
                 }
@@ -543,7 +544,7 @@ private struct CemeteryGoneRow: View {
                 CemeteryRowIcon(kind: banned ? .stone : .gone, tier: item.planTier)
                 CemeteryRowHead(name: item.name) {
                     CemeteryMarks(peer: peer, account: item.id, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
-                                  planMarkable: true, source: item.source, markable: markable)
+                                  planMarkable: true, source: item.source, team: item.team, markable: markable)
                 }
                 CemeteryAmount(cents: item.cents, requests: item.requests)
                 if able, let undo = item.tombstoneID { more(undo) }
@@ -655,7 +656,7 @@ private struct CemeteryRowIcon: View {
     }
 }
 
-/// 名字，下面是套餐和来源
+/// 名字，下面是套餐、来源、属于哪个 Team：一行排不下的换行
 private struct CemeteryRowHead<Marks: View>: View {
     let name: String
     @ViewBuilder let marks: Marks
@@ -663,10 +664,7 @@ private struct CemeteryRowHead<Marks: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) { marks }
-                VStack(alignment: .leading, spacing: 6) { marks }
-            }
+            ChipFlow(spacing: 6) { marks }
         }
         .padding(.leading, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -727,9 +725,10 @@ private struct CemeteryAmount: View {
     }
 }
 
-// MARK: 标记套餐、来源
+// MARK: 标记套餐、来源、属于哪个 Team
 
-/// 一个账号的套餐和来源：能标的点了选，标不了的（在用的，套餐照官方的账号信息；只看的手机）是普通的徽章
+/// 一个账号的套餐和来源：能标的点了选，标不了的（在用的，套餐照官方的账号信息；只看的手机）是普通的徽章。电脑上的 cca 说不准来自哪个 Team 的，
+/// 能标时后面再加一个
 private struct CemeteryMarks: View {
     let peer: Peer
     let account: String
@@ -739,67 +738,73 @@ private struct CemeteryMarks: View {
     let planMarked: Bool
     let planMarkable: Bool
     let source: String
+    var team: HostCemetery.TeamPick?
     let markable: Bool
 
     var body: some View {
         if markable && planMarkable {
-            CemeteryMarkMenu(peer: peer, account: account, axis: .plan, value: planGroup, text: plan, marked: planMarked)
+            CemeteryMarkMenu(peer: peer, account: account, item: .plan, value: planGroup, text: plan, marked: planMarked)
         } else if !plan.isEmpty {
             PlanBadge(plan: plan, tier: tier)
         }
         let from = Texts.cemeterySourceName(source)
         if markable {
-            CemeteryMarkMenu(peer: peer, account: account, axis: .source, value: source, text: from, marked: source != HostCemetery.unmarked)
+            CemeteryMarkMenu(peer: peer, account: account, item: .source, value: source, text: from, marked: source != HostCemetery.unmarked)
         } else if !from.isEmpty {
-            CemeteryChip(axis: .source, id: source, text: from)
+            CemeteryChip(item: .source, id: source, text: from)
+        }
+        if markable, let team {
+            CemeteryMarkMenu(peer: peer, account: account, item: .team, value: team == .this ? team.rawValue : "", text: nil, marked: team == .this)
         }
     }
 }
 
-/// 标一项的菜单：标过的、看得出来的写着是什么，别的是虚线框的「标记套餐」「标记来源」
+/// 标一项的菜单：标过的、看得出来的写着是什么，别的是虚线框的「标记套餐」「标记来源」「属于哪个 Team」
 private struct CemeteryMarkMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let account: String
-    let axis: HostCemetery.Axis
+    let item: HostCemetery.MarkItem
     let value: String
-    let text: String
+    /// 官方的账号信息里看得出来的写法（Max 5x）；nil 照选的那一样叫什么写
+    let text: String?
     /// 是人标的：能清掉
     let marked: Bool
 
     var body: some View {
         // 刚标的、排着队的先照选的显示
-        let mine = model.cemeteryMarked(account, axis, on: peer)
-        let id = mine.map { $0.isEmpty ? HostCemetery.unmarked : $0 } ?? value
-        let shown = mine == nil ? text : id == HostCemetery.unmarked ? "" : Texts.cemeteryGroupName(axis, id)
+        let mine = model.cemeteryMarked(account, item, on: peer)
+        let id = mine ?? value, team = Texts.nonEmpty(model.status(peer)?.team?.name) ?? peer.team ?? ""
+        let name = { (c: String) in Texts.cemeteryMarkName(item, c, team: team) }
+        let shown = mine == nil && text != nil ? text ?? "" : item.choices.contains(id) ? name(id) : ""
         let clearable = mine.map { !$0.isEmpty } ?? marked
         Menu {
-            ForEach(axis.choices, id: \.self) { c in
+            ForEach(item.choices, id: \.self) { c in
                 Button {
-                    if c != id || !clearable { model.markCemetery(account, axis, c, on: peer) }
+                    if c != id || !clearable { model.markCemetery(account, item, c, on: peer) }
                 } label: {
-                    if c == id { Label(Texts.cemeteryGroupName(axis, c), systemImage: "checkmark") } else { Text(Texts.cemeteryGroupName(axis, c)) }
+                    if c == id { Label(name(c), systemImage: "checkmark") } else { Text(name(c)) }
                 }
             }
             if clearable {
                 Divider()
-                Button(Texts.cemeteryClearMark, role: .destructive) { model.markCemetery(account, axis, "", on: peer) }
+                Button(Texts.cemeteryClearMark, role: .destructive) { model.markCemetery(account, item, "", on: peer) }
             }
         } label: {
-            CemeteryChip(axis: axis, id: id, text: shown.isEmpty ? Texts.cemeteryMarkLabel(axis) : shown, empty: shown.isEmpty, menu: true)
+            CemeteryChip(item: item, id: id, text: shown.isEmpty ? Texts.cemeteryMarkLabel(item) : shown, empty: shown.isEmpty, menu: true)
                 .padding(.vertical, 9)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .padding(.vertical, -9)
         .disabled(!model.canMark(peer))
-        .accessibilityLabel(shown.isEmpty ? Texts.cemeteryMarkLabel(axis) : "\(Texts.cemeteryMarkLabel(axis))，现在是\(shown)")
+        .accessibilityLabel(shown.isEmpty ? Texts.cemeteryMarkLabel(item) : "\(Texts.cemeteryMarkLabel(item))，现在是\(shown)")
     }
 }
 
 /// 和 `PlanBadge` 一样的小胶囊；能点开的右边一个小箭头，还没标的是虚线框
 private struct CemeteryChip: View {
-    let axis: HostCemetery.Axis
+    let item: HostCemetery.MarkItem
     let id: String
     let text: String
     var empty = false
@@ -807,7 +812,13 @@ private struct CemeteryChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if !empty { CemeteryGroupMark(axis: axis, id: id, size: 9) }
+            if !empty {
+                if let axis = HostCemetery.Axis(rawValue: item.rawValue) {
+                    CemeteryGroupMark(axis: axis, id: id, size: 9)
+                } else {
+                    Image(systemName: "person.2.fill").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                }
+            }
             Text(text).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
             if menu { Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(.tertiary) }
         }
@@ -820,7 +831,6 @@ private struct CemeteryChip: View {
                 Capsule().fill(.quaternary.opacity(0.7))
             }
         }
-        .fixedSize()
         .accessibilityElement(children: .combine)
     }
 }

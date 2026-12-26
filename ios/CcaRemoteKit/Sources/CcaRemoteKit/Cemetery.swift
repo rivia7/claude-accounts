@@ -11,13 +11,35 @@ public struct HostCemetery: Equatable, Sendable {
         case cents
     }
 
-    /// 「分组对比」按什么分：套餐、来源。人能标的也是这两项（ManageOp.riskMark）
+    /// 「分组对比」按什么分：套餐、来源
     public enum Axis: String, CaseIterable, Sendable {
         case plan
         case source
+    }
 
-        /// 能标成什么（电脑上的 cca risk mark 认的）
-        public var choices: [String] { self == .plan ? ["pro", "max", "ultra"] : ["own", "bought"] }
+    /// 人能标的一项（ManageOp.riskMark）
+    public enum MarkItem: String, CaseIterable, Sendable {
+        case plan
+        case source
+        /// 是哪个 Team 给的：电脑上的 cca 说不准的那些才能选（TombItem.team）；手机上只能选配对的那个，别的 Team 到电脑上选
+        case team
+
+        /// 能标成什么（宿主的 ops.rs 认的）
+        public var choices: [String] {
+            switch self {
+            case .plan: return ["pro", "max", "ultra"]
+            case .source: return ["own", "bought"]
+            case .team: return [TeamPick.this.rawValue]
+            }
+        }
+    }
+
+    /// 电脑上的 cca 说不准是哪个 Team 给的，人选了没有
+    public enum TeamPick: String, Sendable {
+        /// 选了这个配对的 Team
+        case this
+        /// 还不知道：封号记录、套餐和来源只留在那台电脑上
+        case unknown
     }
 
     /// 没标过的那一组（plan_group、source 是空的也算）
@@ -208,11 +230,13 @@ public struct HostCemetery: Equatable, Sendable {
         public let requests: Int
         /// 封号还不到 30 天：它用过的出口，别的账号还不能用（移出、删除以后才标记的不算）
         public let protected: Bool
+        /// 是哪个 Team 给的能由人选的才有；电脑上的 cca 自己知道的、旧版的电脑是 nil
+        public let team: TeamPick?
 
         public init(id: String, tombstoneID: String? = nil, status: String = "removed", reason: String = "", name: String,
                     plan: String = "", planTier: String = "", planMarked: Bool = false, planGroup: String = HostCemetery.unmarked,
                     source: String = HostCemetery.unmarked, node: String = "", bornEpoch: Double? = nil, endEpoch: Double? = nil,
-                    lifespanSecs: Int? = nil, under48h: Bool = false, cents: Int = 0, requests: Int = 0, protected: Bool = false) {
+                    lifespanSecs: Int? = nil, under48h: Bool = false, cents: Int = 0, requests: Int = 0, protected: Bool = false, team: TeamPick? = nil) {
             self.id = id
             self.tombstoneID = tombstoneID
             self.status = status
@@ -231,6 +255,7 @@ public struct HostCemetery: Equatable, Sendable {
             self.cents = max(cents, 0)
             self.requests = max(requests, 0)
             self.protected = protected
+            self.team = team
         }
 
         init?(json: Any?) {
@@ -242,7 +267,7 @@ public struct HostCemetery: Equatable, Sendable {
                       planGroup: groupID(j["plan_group"]), source: groupID(j["source"]), node: clean(j["node"], 64),
                       bornEpoch: finiteNumber(j["born"]), endEpoch: finiteNumber(j["end"]), lifespanSecs: roundedInt(j["life"]),
                       under48h: jsonBool(j["early"]) == true, cents: roundedInt(j["cents"]) ?? 0, requests: roundedInt(j["reqs"]) ?? 0,
-                      protected: jsonBool(j["protected"]) == true)
+                      protected: jsonBool(j["protected"]) == true, team: (j["team"] as? String).flatMap(TeamPick.init(rawValue:)))
         }
     }
 
@@ -276,6 +301,9 @@ public struct HostCemetery: Equatable, Sendable {
         tombs = list("tombs", Self.itemsMax).compactMap(TombItem.init(json:)).filter { fresh($0.id) }
         retired = list("retired", Self.itemsMax).compactMap(TombItem.init(json:)).filter { fresh($0.id) }
     }
+
+    /// 已封号的里有几个还不知道来自哪个 Team
+    public var teamless: Int { tombs.filter { $0.team == .unknown }.count }
 
     /// 能分组对比、能标套餐和来源：旧版的电脑没有
     public var grouped: Bool { !plans.isEmpty && !sources.isEmpty }

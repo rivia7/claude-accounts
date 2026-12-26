@@ -29,6 +29,7 @@ use crate::cmd::arity;
 use crate::cmd::fingerprint;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::flock;
+use crate::cmd::risk;
 use crate::cmd::session::proc_starts;
 use crate::core::base::SELF_PATH;
 use crate::core::team::forget_grants;
@@ -326,6 +327,7 @@ fn serve(if_down: bool) -> R<()> {
             fp_due = now + fingerprint::sync::every_idle();
             forget_grants(); // 这个进程一直开着：各个 Team 的配置重读（起来以后才同步下来的、换了的、被移除的）
             fingerprint::sync::sync_kick(); // 模型检测：没开着 App、没有会话的电脑上，手机看到的也跟着别的设备检测的换（在后台）
+            risk::sync::sync_poll(); // 账号风控、Claude 墓碑也是
         }
         let mut fds = [libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 }];
         // SAFETY: fds 是有效的数组；被信号打断就是要它马上回来

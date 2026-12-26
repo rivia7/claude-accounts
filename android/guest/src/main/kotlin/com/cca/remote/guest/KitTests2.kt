@@ -1237,11 +1237,13 @@ internal fun riskChecks(macc: String, macc2: String) {
         "MANAGE：风控拦截设置、恢复切号提醒、标记封号与撤销墓碑",
     )
     check(
-        mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Plan, "ultra")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"plan","m":"ultra"}""" &&
-            mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Source, "bought")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"bought"}""" &&
-            mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Source, "")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"default"}""" &&
-            mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Plan, "own")) == null && mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Plan, "default")) == null &&
-            mp(ManageOp.RiskMark("x", HostCemetery.Axis.Plan, "pro")) == null,
+        mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Plan, "ultra")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"plan","m":"ultra"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Source, "bought")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"bought"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Source, "")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"default"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Team, "this")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"team","m":"this"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Team, "")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"team","m":"default"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Plan, "own")) == null && mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Plan, "default")) == null &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.MarkItem.Team, "unknown")) == null && mp(ManageOp.RiskMark("x", HostCemetery.MarkItem.Plan, "pro")) == null,
         "MANAGE：标记 Claude 账号的套餐、来源",
     )
 
@@ -1417,7 +1419,7 @@ internal fun riskChecks(macc: String, macc2: String) {
                     ),
                     mapOf(
                         "id" to "2233445566778899", "status" to "banned", "reason" to "", "name" to "w***", "plan" to "", "plan_tier" to "", "node" to "",
-                        "end" to 1793800000.0,
+                        "end" to 1793800000.0, "team" to "unknown",
                     ),
                     mapOf("id" to "bad@email", "name" to "无效"),
                 ),
@@ -1425,7 +1427,9 @@ internal fun riskChecks(macc: String, macc2: String) {
                     mapOf(
                         "id" to "3344556677889900", "status" to "parked", "reason" to "已移出账号列表，登录信息还留着", "name" to "书房-2", "plan" to "Pro",
                         "plan_tier" to "standard", "plan_group" to "pro", "source" to "own", "node" to "US-C", "born" to 1793000000.0, "end" to 1793500000.0, "life" to 500000L, "cents" to 990L, "reqs" to 12L,
+                        "team" to "this",
                     ),
+                    mapOf("id" to "4455667788990011", "status" to "removed", "name" to "书房-3", "team" to "以后的写法"),
                 ),
             ),
         ),
@@ -1442,7 +1446,7 @@ internal fun riskChecks(macc: String, macc2: String) {
             cm.active.last().bornEpoch == null && cm.active.last().under48h && cm.active.last().requests == 0 &&
             cm.tombs.first().tombstoneID == "deadbeef" && cm.tombs.first().protected && cm.tombs.first().lifespanSecs == 36000 &&
             cm.tombs.last().lifespanSecs == null && cm.tombs.last().tombstoneID == null && !cm.tombs.last().protected &&
-            cm.retired.map { it.status } == listOf("parked") &&
+            cm.retired.map { it.status } == listOf("parked", "removed") &&
             order(HostCemetery.SortOrder.Recent) == listOf("主力二号", "w***", "书房-1") &&
             order(HostCemetery.SortOrder.Shortest) == listOf("主力二号", "书房-1", "w***") &&
             order(HostCemetery.SortOrder.Longest) == listOf("书房-1", "主力二号", "w***") &&
@@ -1469,5 +1473,11 @@ internal fun riskChecks(macc: String, macc2: String) {
             group(bySource, "own")?.retired?.map { it.name } == listOf("书房-2") && group(bySource, "unknown")?.tombs?.size == 2 &&
             old?.grouped == false && old.stats.curve.isEmpty() && old.active.first().planGroup == "unknown",
         "HostStatus.cemetery：存活率的曲线、按套餐和按来源分的几组、人标的套餐和来源",
+    )
+    check(
+        cm != null && cm.tombs.map { it.team } == listOf(null, null, HostCemetery.TeamPick.Unknown) && cm.retired.map { it.team } == listOf(HostCemetery.TeamPick.This, null) &&
+            cm.teamless == 1 && old?.teamless == 0 &&
+            HostCemetery.MarkItem.entries.map { it.choices } == listOf(listOf("pro", "max", "ultra"), listOf("own", "bought"), listOf("this")),
+        "HostStatus.cemetery：不知道来自哪个 Team 的",
     )
 }

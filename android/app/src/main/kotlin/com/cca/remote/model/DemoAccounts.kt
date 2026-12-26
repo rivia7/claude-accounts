@@ -1051,7 +1051,7 @@ class DemoTweaks {
     /**
      * 那台电脑的 Claude 墓碑（iPhone 的 hostCemeteryDoc；宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；
      * 另有六条封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的；一条是别的电脑标记的，没有使用记录）和一个移出了账号列表的。
-     * 移出、删除的补标记了也在「已封号」里，没有 30 天保护期。套餐、来源照标过的（cemeteryMarks）
+     * 移出、删除的补标记了也在「已封号」里，没有 30 天保护期。套餐、来源照标过的（cemeteryMarks）；「老主力」不知道来自哪个 Team，能选
      */
     fun hostCemeteryDoc(accounts: List<Map<String, Any?>>, now: Double): Map<String, Any?> {
         val day = 86400.0
@@ -1076,6 +1076,7 @@ class DemoTweaks {
             )
             if (said.isNotEmpty()) d["plan_marked"] = true
             if (source.isNotEmpty()) d["source"] = source
+            if (name == "老主力") d["team"] = cemeteryMarks["$id|team"]?.ifEmpty { null } ?: HostCemetery.TeamPick.Unknown.raw
             if (days != null) {
                 d["born"] = roundAway(now - (ago + days + (if (list == "active") 0.1 else 0.0)) * day)
                 if (days < 2) d["early"] = true

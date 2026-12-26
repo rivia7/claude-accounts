@@ -16,8 +16,10 @@ use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::relay::{self, parsed, secs, Base, Popen, SpecPeer};
 use kit::{case, crypto, obj, pki, spec};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub const MODULE: Module = Module {
     name: "risk",
@@ -551,7 +553,7 @@ fn state_keeps_out_of_guarded_folders(t: &mut Ctx) {
     fsx::write(dev.home.join(".claude.json"), format!("{{\"projects\": {{{}}}}}", dirs.join(", ")));
     let muted = || -> Vec<(String, String)> {
         let mut cmd = dev.cmd(&["gui-state"]);
-        cmd.env("CCA_RO", "1").timeout(std::time::Duration::from_secs(30));
+        cmd.env("CCA_RO", "1").timeout(Duration::from_secs(30));
         let r = kit::sandbox::ran(&mut cmd);
         assert_eq!((r.code, r.err.as_str()), (0, ""), "{}", r.out);
         let st = parsed(&r.out);
@@ -1085,11 +1087,116 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     );
     let srv_slots = fsx::read_text(d.join("cost-slots.json"));
     assert!(!srv_slots.contains("ultra") && !srv_slots.contains("bought"), "服务器上看不到标的是什么");
+    // cca 说不出是哪个 Team 给的（mine）：人选了是哪个的，封号记录和标记才传给那个 Team 的设备；知道的、还在账号表里的不用选
+    let both = || {
+        mbp.ok(&["risk-sync", "force"]);
+        mini.ok(&["risk-sync", "force"]);
+        (seen(&mbp), seen(&mini))
+    };
+    let (here, there) = both();
+    let known = kit::list![obj! { "id" => team.id.as_str(), "name" => team.name.as_str() }];
+    assert_eq!(here["teams"].compact(), known.compact());
+    let of = |cm: &Value, name: &str| {
+        let x = grave(cm, name);
+        (x["team_markable"].as_bool(), x["team"].as_str().map(str::to_string))
+    };
+    assert_eq!((of(&here, mine), of(&here, "旧号")), ((Some(true), None), (Some(false), Some(team.id.clone()))));
+    let page = |dev: &Device| dev.ok(&["risk", "cemetery"]);
+    assert!(page(&mbp).contains("已封号的里面有 1 个不知道来自哪个 Team"), "{}", page(&mbp));
+    let refuse = |who: &str, to: &str, why: &str| {
+        let r = mbp.run_with(&["risk", "mark", who, "team", to], "", &[]);
+        assert!(r.code != 0 && r.err.contains(why), "{who} {to}：{r:?}");
+    };
+    refuse("旧号", &team.name, &format!("「旧号」是 Team「{}」给的，不用选", team.name));
+    refuse("bob", &team.name, "「bob」不用选 Team");
+    refuse(mine, "别的队", "没有叫「别的队」的 Team");
+    refuse("查无此人", &team.name, "查无此人");
+    let said = mbp.ok(&["risk", "mark", mine, "team", &team.name, "plan", "pro"]);
+    let moved = format!("已把「{mine}」归到 Team「{}」，它的封号记录、套餐和来源会同步给这个 Team 的设备\n", team.name);
+    assert_eq!(said, format!("已把「{mine}」标记为 Pro；{moved}"));
+    let (here, there2) = both();
+    assert_eq!(of(&here, mine), (Some(true), Some(team.id.clone())), "选过的还能改");
+    assert!(
+        !page(&mbp).contains("不知道来自哪个 Team") && page(&mbp).contains(&format!("Team「{}」", team.name)),
+        "{}",
+        page(&mbp)
+    );
+    let far = |cm: &Value| cm["tombs"].list().iter().find(|x| x["name"].str().starts_with("mi***")).cloned();
+    assert!(far(&there).is_none(), "选以前没有：{there}");
+    let x = far(&there2).expect("mini 上的 mine");
+    assert_eq!((x["plan"].str(), x["source"].str(), x["team_markable"].as_bool()), ("Pro", "own", Some(false)), "{x}");
+    let got = fsx::read_json(&got_f);
+    assert!(!got.compact().contains("mine") && !got.compact().contains("team_at"), "{got}");
+    // 清掉：以后只留在这台设备上，mini 上以前收到的也没了
+    assert_eq!(
+        mbp.ok(&["risk", "mark", mine, "team", "default"]),
+        format!("已清掉「{mine}」的 Team 标记，它的封号记录、套餐和来源以后只留在这台设备上\n")
+    );
+    let (here, there) = both();
+    assert_eq!((of(&here, mine), far(&there).is_none()), ((Some(true), None), true), "{there}");
+    // 以前经这个 Team 同步过折合金额的：cca 自己认得出是它给的，不用人选，记录和标记里补上就传
+    let slots = mbp.cca.join("cost").join(format!("{}sync.json", mbp.lane()));
+    let mut synced = if slots.exists() {
+        fsx::read_json(&slots)
+    } else {
+        obj! { "v" => 1 }
+    };
+    let slot = format!("claude:{mine}");
+    let mut acc = synced.get("acc").and_then(|a| a.as_obj()).cloned().unwrap_or_default();
+    acc.insert(slot.as_str(), obj! {});
+    synced.as_obj_mut().unwrap().insert("acc", acc);
+    write_json(&slots, &synced);
+    let (here, there) = both();
+    assert_eq!((of(&here, mine), far(&there).is_some()), ((Some(false), Some(team.id.clone())), true), "{there}");
+    refuse(mine, "default", "不用选");
+    // 标记了很久的：后来才加入（没收到过）的设备也收得到，只算进统计；这个 Team 给的账号一个都不在账号表里的设备也收
+    let local_f = mbp.cca.join("risk/local.json");
+    let mut local = fsx::read_json(&local_f);
+    let old = fleet::now() as i64 - 100 * 86400;
+    let mut aged = local["tombstones"].list().to_vec();
+    aged.iter_mut().for_each(|tb| {
+        tb.as_obj_mut().unwrap().insert("banned_at", old);
+    });
+    local.as_obj_mut().unwrap().insert("tombstones", Value::List(aged));
+    write_json(&local_f, &local);
+    std::fs::remove_file(&got_f).expect("没收到过的设备");
+    write_json(mini.cca.join("accounts.json"), &obj! {});
+    mini.config_edit(|c| {
+        c.insert("policy_skip", kit::list![vet, "bob@example.com"]);
+    });
+    let (_, there) = both();
+    let x = far(&there).expect("很久以前标记的");
+    assert_eq!((x["plan"].str(), x["protected"].as_bool(), there["active_accounts"].i64()), ("Pro", Some(false), 0), "{x}");
+    // 正在跑的一轮读完以后才改的：等它跑完再传，不等下一次
+    let held = std::fs::OpenOptions::new().append(true).open(mbp.cca.join("risk/sync.lock")).expect("sync.lock");
+    // SAFETY: held 是刚打开的文件，flock 只是给它加锁；文件关上就放了
+    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
     mbp.ok(&["risk", "unban", "旧号"]);
     mbp.ok(&["risk", "unban", vet]);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        drop(held);
+    });
+    let t0 = Instant::now();
     mbp.ok(&["risk-sync", "force"]);
+    let waited = t0.elapsed();
+    release.join().expect("放锁的那条线");
+    assert!(waited >= Duration::from_millis(500), "等正在跑的那一轮放锁：只等了 {waited:?}");
     mini.ok(&["risk-sync", "force"]);
-    assert_eq!((seen(&mini)["banned_accounts"].i64(), row_count(&seen(&mbp), "tombs")), (0, 1), "撤销也传过去；mine 还标记着");
+    assert_eq!((seen(&mini)["banned_accounts"].i64(), row_count(&seen(&mbp), "tombs")), (1, 1), "撤销也传过去；mine 还标记着");
+    // 没有变化的一轮不重写收到的那一份（App 看着它，改写一次就重读一次）
+    let stamp = fsx::read_text(&got_f);
+    std::thread::sleep(Duration::from_millis(1100));
+    both();
+    assert_eq!(fsx::read_text(&got_f), stamp);
+    // 只开着 App、没有会话的设备：它定时查设备，顺带在后台同步一次；刚同步过的不再起
+    let rounds = || mini.kicks().iter().filter(|k| *k == "_risk-sync").count();
+    let was = rounds();
+    mini.ok(&["presence-view", "--json"]);
+    write_json(mini.cca.join("risk/sync.json"), &obj! { "v" => 1, "tried" => fleet::now() - 200.0 });
+    mini.ok(&["presence-view", "--json"]);
+    wait_for("App 查设备时顺带同步", fleet::WAIT, || Some(rounds()).filter(|n| *n > was));
+    assert_eq!(rounds(), was + 1, "刚同步过的那一次没起");
 }
 
 /// 墓碑页上叫 name 的那一个（已封号的）
@@ -1269,9 +1376,25 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     assert_eq!((live["source"].str(), gone["source"].str()), ("own", "unknown"), "{cm}");
     let m_clear = mark(&tag(own), "plan", "default");
     assert_eq!((m_clear["ok"].as_bool(), page()["tombs"][0]["plan"].str()), (Some(true), ""), "{m_clear}");
-    for (a, i, m, why) in
-        [(tag(other).as_str(), "plan", "pro", "no_account"), (tag(own).as_str(), "plan", "own", "bad"), ("", "plan", "pro", "bad")]
-    {
+    // 不知道来自哪个 Team 的：手机上选配对的这个，再清掉
+    let team = || page()["tombs"][0]["team"].clone();
+    assert_eq!((page()["tombs"][0]["team_markable"].as_bool(), team()), (Some(true), Value::Null));
+    let m_team = mark(&tag(own), "team", "this");
+    let said = format!("已把「老号」归到 Team「{}」，它的封号记录、套餐和来源会同步给这个 Team 的设备", fx.team.name);
+    assert_eq!(
+        (m_team["ok"].as_bool(), m_team["text"].str(), team().str()),
+        (Some(true), said.as_str(), fx.team.id.as_str()),
+        "{m_team}"
+    );
+    let m_none = mark(&tag(own), "team", "default");
+    assert_eq!((m_none["ok"].as_bool(), team()), (Some(true), Value::Null), "{m_none}");
+    for (a, i, m, why) in [
+        (tag(other).as_str(), "plan", "pro", "no_account"),
+        (tag(own).as_str(), "plan", "own", "bad"),
+        ("", "plan", "pro", "bad"),
+        (tag(own).as_str(), "team", fx.team.id.as_str(), "bad"),
+        (alice_tag.as_str(), "team", "this", "unsupported"),
+    ] {
         let no = mark(a, i, m);
         assert_eq!((no["ok"].as_bool(), no["code"].str()), (Some(false), why), "{i} {m}：{no}");
     }

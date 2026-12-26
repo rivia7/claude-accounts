@@ -1889,6 +1889,7 @@ pub fn cmd_usage_render(args: &[String]) -> R<()> {
     crate::cmd::remote::status_kick(); // 有手机配对时：在后台给它放账号的状态、推额度用完的通知（remote/status.rs）
     crate::cmd::fingerprint::limit::auto_kick(); // 模型检测：每天 6 点、18 点以后各查一次（这台设备有空就查）
     crate::cmd::fingerprint::sync::sync_kick(); // 模型检测的结果和别的设备对一遍（后台）
+    crate::cmd::risk::sync::sync_poll(); // 账号风控的记录、Claude 墓碑的标记也是
     exit(if rows.iter().any(|r| r.source != "none") { 0 } else { 1 })
 }
 

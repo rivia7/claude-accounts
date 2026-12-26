@@ -176,9 +176,9 @@ enum CcaCommand: Sendable, Hashable {
     case riskUnmute(ToolID?, target: String?)
     case riskBan(ToolID, key: String)
     case riskUnban(ToolID, target: String)
-    /// 标一个 Claude 账号的套餐（pro、max、ultra）、来源（own、bought），给「Claude 墓碑」分组对比（`cca risk mark 账号|记录编号 plan|source 值`）；
-    /// 值是空的是清掉标记（`default`）。要 `state.cemetery` 有 `by_plan`，emit `risk_mark`
-    case riskMark(String, CemeteryAxis, String)
+    /// 标一个 Claude 账号的套餐（pro、max、ultra）、来源（own、bought），给「Claude 墓碑」分组对比；cca 说不准是哪个 Team 给的，选它属于哪个（Team 的编号）
+    /// （`cca risk mark 账号|记录编号 plan|source|team 值`）。值是空的是清掉标记（`default`）。要 `state.cemetery` 有 `by_plan`，emit `risk_mark`
+    case riskMark(String, CemeteryMarkItem, String)
     /// 并行评审请哪个账号（`cca [codex|agy] reviewer 工具:账号|off`）：第一项是评哪种工具的会话——Claude Code 的没有前缀（`cca reviewer`，
     /// 要 state 的 `config.reviewer`），Codex、Antigravity 的前缀是它们的（`cca codex|agy reviewer`，4.1.6 起：要 `hello.reviewers` 和 `config.reviewers`）。
     /// 账号是另外两种工具的。只改 config.json，emit `reviewer`

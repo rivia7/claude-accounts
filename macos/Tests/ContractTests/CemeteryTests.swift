@@ -9,6 +9,7 @@ func cemeteryTests() async {
     }
     words(cm)
     groups(cm)
+    placing(cm)
     await marking()
     sceneLayout()
 }
@@ -99,8 +100,28 @@ private func groups(_ cm: StateCemetery) {
           cm.tombs.map(\.who) == cm.tombs.map { $0.key ?? ($0.email.isEmpty ? $0.id : $0.email) } && cm.retired.map(\.who) == ["ivan@example.com", "judy@example.com"])
     check("标记的命令",
           CcaCommand.riskMark("ken@example.com", .plan, "max").arguments == ["risk", "mark", "ken@example.com", "plan", "max"]
+          && CcaCommand.riskMark("ken@example.com", .team, "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b").arguments == ["risk", "mark", "ken@example.com", "team", "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"]
+          && CcaCommand.riskMark("ken@example.com", .team, "").arguments == ["risk", "mark", "ken@example.com", "team", "default"]
           && CcaCommand.riskMark("工作(bob@example.com)", .source, "bought").arguments == ["risk", "mark", "工作(bob@example.com)", "source", "bought"]
           && CcaCommand.riskMark("0badc0de12345678", .source, "").arguments == ["risk", "mark", "0badc0de12345678", "source", "default"])
+}
+
+/// 属于哪个 Team：cca 说不准的才能选，照它给的几个 Team；说有几个没选的只数已封号的
+private func placing(_ cm: StateCemetery) {
+    let ken = cm.tombs[2], all = cm.tombs + cm.retired
+    check("能选属于哪个 Team 的只有 cca 说不准的", all.filter(\.teamMarkable).map(\.name) == ["老主力"] && cm.teams.map(\.name) == ["书房组"] && cm.pickedTeam(ken) == nil && cm.teamless == 1)
+    check("cca 自己知道的不算人选的", cm.tombs[0].team == cm.teams[0].id && cm.pickedTeam(cm.tombs[0]) == nil)
+    var picked = cm, left = cm, none = cm, out = cm
+    picked.tombs[2].team = cm.teams[0].id
+    check("选了", picked.pickedTeam(picked.tombs[2])?.name == "书房组" && picked.teamless == 0)
+    left.tombs[2].team = "00000000000000000000000000000000"
+    check("选的那个 Team 这台设备已经不在里面了：当作没选", left.pickedTeam(left.tombs[2]) == nil && left.teamless == 1)
+    none.teams = []
+    check("没有同步着的 Team、旧版 cca：不说", none.teamless == 0)
+    (out.tombs, out.retired) = ([], cm.tombs)
+    check("已移出或删除的不算在那句话里", out.teamless == 0)
+    check("说的是只留在这台 Mac 上", Texts.cemeteryTeamless(2) == "有 2 个不知道来自哪个 Team，封号记录和标记只留在这台 Mac 上。选好「属于哪个 Team」，就会同步给那个 Team 的设备。"
+          && CemeteryMarkItem.allCases.map(Texts.cemeteryMarkLabel) == ["标记套餐", "标记来源", "属于哪个 Team"])
 }
 
 @MainActor
@@ -132,7 +153,7 @@ private func marking() async {
     check("换一种分法就回到全部账号；没有的一组当作没选", ultra == "ultra" && m.cemeteryGroupID == nil && m.cemeteryGroup == nil)
     m.cemeteryGroupID = "gone"
     check("选着的那一组没有了：看全部账号", m.cemeteryGroup == nil)
-    let a = CemeteryMark(who: "ken@example.com", axis: .plan), b = CemeteryMark(who: "ken@example.com", axis: .source)
+    let a = CemeteryMark(who: "ken@example.com", item: .plan), b = CemeteryMark(who: "ken@example.com", item: .source)
     m.markCemetery(a, "max", name: "老主力")
     m.markCemetery(a, "pro", name: "老主力")
     m.markCemetery(b, "own", name: "老主力")

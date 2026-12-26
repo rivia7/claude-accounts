@@ -87,6 +87,7 @@ pub(super) fn page(doc: &Dict, paint: Paint) -> R<Vec<String>> {
         out.push(format!("  账号用了多久：{}", parts.join(" · ")));
     }
     out.extend(groups(doc, paint)?);
+    let teams: Vec<(String, String)> = rows(doc, "teams").iter().map(|t| (text(t, "id"), text(t, "name"))).collect();
     for (title, list) in [("已封号", "tombs"), ("在用", "active"), ("已移出或删除", "retired")] {
         let list = rows(doc, list);
         if !list.is_empty() {
@@ -94,14 +95,30 @@ pub(super) fn page(doc: &Dict, paint: Paint) -> R<Vec<String>> {
             out.push(format!("{title}（{}）：", list.len()));
         }
         for r in &list {
-            out.push(format!("  {}", row(r)?));
+            out.push(format!("  {}", row(r, &teams)?));
         }
     }
+    let mut hints = Vec::new();
+    let alone = rows(doc, "tombs").iter().filter(|r| r.truthy("team_markable") && picked(r, &teams).is_none()).count();
+    if alone > 0 {
+        hints.push(format!(
+            "已封号的里面有 {alone} 个不知道来自哪个 Team，封号记录和标记只留在这台设备上；运行 cca risk mark <账号> team <Team 名字> 选一下，就会同步给那个 Team 的设备"
+        ));
+    }
     if retired > 0 {
+        hints.push("已移出或删除的里面有被封了的，运行 cca risk banned <邮箱> 标记一下，就会算进来".to_string());
+    }
+    if !hints.is_empty() {
         out.push(String::new());
-        out.push("已移出或删除的里面有被封了的，运行 cca risk banned <邮箱> 标记一下，就会算进来".to_string());
+        out.extend(hints);
     }
     Ok(out)
+}
+
+/// 人选的是哪个 Team 给的（名字）；cca 自己知道的、没选的、选的那个已经不在了的是 None
+fn picked<'a>(r: &Dict, teams: &'a [(String, String)]) -> Option<&'a str> {
+    let id = text(r, "team");
+    teams.iter().find(|(tid, _)| r.truthy("team_markable") && *tid == id).map(|(_, name)| name.as_str())
 }
 
 /// 被封的那些：多早被封、用了多久、花了多少
@@ -310,11 +327,12 @@ fn groups(doc: &Dict, paint: Paint) -> R<Vec<String>> {
     Ok(out)
 }
 
-/// 列表里的一行：叫什么（邮箱）、套餐、来源、用了多久、花了多少、节点、为什么
-fn row(r: &Dict) -> R<String> {
+/// 列表里的一行：叫什么（邮箱）、套餐、来源、人选的 Team、用了多久、花了多少、节点、为什么
+fn row(r: &Dict, teams: &[(String, String)]) -> R<String> {
     let s = |k: &str| text(r, k);
     let day = |k: &str| num(r, k).map(|at| strftime_local("%Y-%m-%d", at));
     let mut bits = vec![s("plan"), SOURCE.label(&s("source")).to_string()];
+    bits.extend(picked(r, teams).map(|name| format!("Team「{name}」")));
     bits.push(match (num(r, "age_secs"), num(r, "lifespan_secs")) {
         (Some(age), _) => format!("已用 {}", span(age)?),
         (_, Some(life)) => format!("用了 {}", span(life)?),

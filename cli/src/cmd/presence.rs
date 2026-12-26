@@ -1176,10 +1176,12 @@ pub fn cmd_presence_view(args: &[String]) -> R<()> {
         Some(other) => panic!("AttributeError: status.json 里是 {}，不是对象", other.py_repr()),
     };
     // 顺带：记下备查的 API key 和登录了同一个账号的其他设备同步（最多 KEYSHARE_EVERY 一次），折合金额也统计一次、
-    // 和别的设备同步（最多 COST_EVERY 一次），模型检测的结果和别的设备对一遍（App 开着账号页时一分钟来一次：别处检测完的跟着换）
+    // 和别的设备同步（最多 COST_EVERY 一次），模型检测的结果、账号风控的记录和别的设备对一遍（App 开着时一两分钟来一次：没开着会话的
+    // 设备也收得到别处检测完的、标记的）
     keyshare_kick(false);
     cost_kick();
     crate::cmd::fingerprint::sync::sync_kick();
+    crate::cmd::risk::sync::sync_poll();
     // 顶层的 me、idle_after、offline_after、reporting_error 是先问的那一台的（没有要问的账号时是第一台的、没问）；hubs 是各台的
     let first = asked.first();
     let head_kind = first.map_or(hubs[0].kind, |a| a.hub.kind);

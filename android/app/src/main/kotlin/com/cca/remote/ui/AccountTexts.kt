@@ -721,7 +721,7 @@ private fun spent(cents: Int, requests: Int): String = if (requests > 0) Texts.m
 fun Texts.cemeterySceneLabel(cm: HostCemetery.Stats): String =
     cemeteryAccounts(cm).first + "。存活率：" + cemeteryRates(cm).joinToString("，") { (span, pct) -> "$span $pct" }
 
-// 分组对比、标记套餐和来源（ManageOp.RiskMark）
+// 分组对比，标记套餐、来源、属于哪个 Team（ManageOp.RiskMark）
 val Texts.cemeteryCompare: String get() = "分组对比"
 val Texts.cemeteryAll: String get() = "看全部账号"
 val Texts.cemeteryOnlyUnmarked: String get() = "只看没标记的"
@@ -735,7 +735,24 @@ fun Texts.cemeteryNoSource(markable: Boolean): String =
 fun Texts.cemeteryAxisLabel(axis: HostCemetery.Axis): String = if (axis == HostCemetery.Axis.Plan) "按套餐" else "按来源"
 
 /** 还没标的写在按钮上的 */
-fun Texts.cemeteryMarkLabel(axis: HostCemetery.Axis): String = if (axis == HostCemetery.Axis.Plan) "标记套餐" else "标记来源"
+fun Texts.cemeteryMarkLabel(item: HostCemetery.MarkItem): String =
+    when (item) {
+        HostCemetery.MarkItem.Plan -> "标记套餐"
+        HostCemetery.MarkItem.Source -> "标记来源"
+        HostCemetery.MarkItem.Team -> "属于哪个 Team"
+    }
+
+/** 能标的一样叫什么；team：配对的那个 Team 的名字 */
+fun Texts.cemeteryMarkName(item: HostCemetery.MarkItem, value: String, team: String = ""): String =
+    when (item) {
+        HostCemetery.MarkItem.Plan -> cemeteryGroupName(HostCemetery.Axis.Plan, value)
+        HostCemetery.MarkItem.Source -> cemeteryGroupName(HostCemetery.Axis.Source, value)
+        HostCemetery.MarkItem.Team -> team.ifEmpty { "这个 Team" }
+    }
+
+/** 已封号的里有几个不知道来自哪个 Team（`HostCemetery.teamless`）；能管理那台电脑时才说 */
+fun Texts.cemeteryTeamless(n: Int): String =
+    "有 $n 个不知道来自哪个 Team，封号记录和标记只留在电脑上。选好「属于哪个 Team」，就会同步给那个 Team 的设备。别的 Team 到电脑上选。"
 
 /** 一组的叫法（`plan_group`、`source`；空的、认不出的是没标记） */
 fun Texts.cemeteryGroupName(axis: HostCemetery.Axis, id: String): String =
@@ -746,7 +763,7 @@ fun Texts.cemeteryGroupName(axis: HostCemetery.Axis, id: String): String =
 
 /** 自养、外采；没标过是空的 */
 fun Texts.cemeterySourceName(s: String): String =
-    if (s in HostCemetery.Axis.Source.choices) cemeteryGroupName(HostCemetery.Axis.Source, s) else ""
+    if (s in HostCemetery.MarkItem.Source.choices) cemeteryGroupName(HostCemetery.Axis.Source, s) else ""
 
 /** 一组有几个账号：“2 个在用 · 3 个已封号” */
 fun Texts.cemeteryGroupCounts(s: HostCemetery.Stats): String {

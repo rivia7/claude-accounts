@@ -2009,16 +2009,27 @@ pub(super) fn left_seen(team: Option<&str>, hub: HubKind, home: bool) -> bool {
 }
 
 /// 快照的 `cemetery`（PROTOCOL 2.2）里一个配对看得到的那些：不在账号表里的账号照 left_seen 分；还在账号表里的由 host_cemetery_of 照这个配对的
-/// 账号挑；认不出是哪个账号的封号记录和风控那一页一样，哪个配对都给。各项统计不动：算的是这台电脑的所有账号，和 Mac 上的那一页一样
+/// 账号挑；认不出是哪个账号的封号记录和风控那一页一样，哪个配对都给。各项统计不动：算的是这台电脑的所有账号，和 Mac 上的那一页一样。
+/// 是哪个 Team 给的能由人选的（team_markable），记着现在选的是不是这个配对的那个 Team（team_pick）：手机上只能选它，也不说还有别的 Team；
+/// 这台电脑没有和它的设备同步（不在 teams 里）的不记，手机上不用选
 fn cemetery_for(cm: &Dict, hub: HubKind, home: bool) -> Dict {
     let out = cm.copy();
+    let synced = cm
+        .list("teams")
+        .is_some_and(|l| l.items().iter().filter_map(V::as_dict).any(|t| t.str("id").is_some_and(|id| *id == *hub.team())));
     for k in ["tombs", "retired"] {
         let mine = List::new();
         for x in cm.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
             let known = x.str("key").is_none() && x.str("email").is_some_and(|e| !e.is_empty());
-            if !known || left_seen(x.str("team").as_deref(), hub, home) {
-                mine.push(x);
+            let team = x.str("team");
+            if known && !left_seen(team.as_deref(), hub, home) {
+                continue;
             }
+            let x = x.copy();
+            if synced && flag(&x, "team_markable") {
+                x.set("team_pick", if team.is_some() { "this" } else { "unknown" });
+            }
+            mine.push(x);
         }
         out.set(k, mine);
     }
@@ -2150,6 +2161,9 @@ fn host_cemetery_of(p: &[u8], accts: &[&Acct], cm: &Dict) -> Option<Dict> {
             }
             if let Some(id) = v.str("tombstone_id").filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())) {
                 d.set("tomb_id", far::clean(&id, 32));
+            }
+            if let Some(pick) = v.str("team_pick") {
+                d.set("team", pick);
             }
             out.push(d);
         }
@@ -5338,7 +5352,7 @@ mod tests {
             let d = dict! {
                 "id" => id, "key" => V::None, "team" => V::None, "tombstone_id" => V::None, "status" => "removed", "reason" => "已从账号列表删除",
                 "name" => id, "email" => format!("{id}@example.com"), "plan" => "Max", "plan_tier" => "advanced", "nodes" => vec![V::from("US-A"), V::from("US-B")],
-                "plan_marked" => false, "plan_group" => "max", "source" => "unknown",
+                "plan_marked" => false, "plan_group" => "max", "source" => "unknown", "team_markable" => false,
                 "born_epoch" => 100, "end_epoch" => 200, "lifespan_secs" => 100, "under_48h" => true, "usd" => 12.345, "requests" => 7, "protected" => false,
             };
             d.update(more);
@@ -5375,7 +5389,12 @@ mod tests {
                 gone("t-key", &dict! { "status" => "banned", "key" => "别的(bob@example.com)" }),
                 gone("t-record", &dict! { "status" => "banned", "email" => "", "name" => "b***@example.com", "lifespan_secs" => V::None, "born_epoch" => V::None, "requests" => 0 }),
             ],
-            "retired" => vec![gone("r-mine", &dict! { "team" => mine.as_str() }), gone("r-other", &dict! { "team" => other.as_str() }), gone("r-own", &Dict::new())],
+            "retired" => vec![
+                gone("r-mine", &dict! { "team" => mine.as_str(), "team_markable" => true }),
+                gone("r-other", &dict! { "team" => other.as_str(), "team_markable" => true }),
+                gone("r-own", &dict! { "team_markable" => true }),
+            ],
+            "teams" => vec![V::Dict(dict! { "id" => mine.as_str(), "name" => "甲队" }), V::Dict(dict! { "id" => other.as_str(), "name" => "乙队" })],
         };
         let accts = accts_of(&[acct(V::None, V::None)]);
         let refs: Vec<&Acct> = accts.iter().collect();
@@ -5395,7 +5414,7 @@ mod tests {
             assert_eq!(d.get(k).and_then(|v| v.as_int()), Some(n), "{k}");
         }
         let text = json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact());
-        for no in ["@", "alice", "bob", "t-other", "r-other", &mine, "age"] {
+        for no in ["@", "alice", "bob", "t-other", "r-other", &mine, "age", "甲队", "乙队", "markable"] {
             assert!(!text.contains(no), "{no}：{text}");
         }
         let one = |k: &str| json::dumps(&d.list(k).unwrap().items()[0], json::Fmt::new().utf8().compact());
@@ -5426,6 +5445,22 @@ mod tests {
         );
         assert!(whole("sources").starts_with(r#"[{"id":"own","label":"自养","total":1,"active_n":1,"#), "{}", whole("sources"));
         assert!(!one("retired").contains("source") && !one("retired").contains("plan_marked"), "{}", one("retired"));
+        // 是哪个 Team 给的能选的：选了这个配对的 Team、还不知道；cca 自己知道的不写
+        let picks = |k: &str| -> Vec<Option<String>> {
+            d.list(k).unwrap().items().iter().map(|x| x.as_dict().unwrap().str("team").map(|t| t.to_string())).collect()
+        };
+        assert_eq!((picks("retired"), picks("tombs")), (vec![Some("this".into()), Some("unknown".into())], vec![None, None]));
+        assert!(
+            cm.list("retired").unwrap().items().iter().all(|x| !x.as_dict().unwrap().has("team_pick")),
+            "别的配对也用的那一份不动"
+        );
+        let apart = cm.copy();
+        apart.set("teams", vec![V::Dict(dict! { "id" => other.as_str(), "name" => "乙队" })]);
+        let apart = host_cemetery_of(&P, &refs, &cemetery_for(&apart, hub(&mine), true)).unwrap();
+        assert!(
+            !json::dumps(&apart.at("retired"), json::Fmt::new()).contains(r#""team""#),
+            "没有和这个配对的 Team 的设备同步：不用选"
+        );
         // 级数太多：去掉掉得最少的，画出来差不到哪儿去，最后一级总在
         let real = |i: i64| if i < 50 { 100.0 - i as f64 * 0.1 } else { 95.0 - (i - 49) as f64 };
         let steps: Vec<V> = (0..100).map(|i| V::Dict(dict! { "secs" => i * 10, "pct" => real(i) })).collect();

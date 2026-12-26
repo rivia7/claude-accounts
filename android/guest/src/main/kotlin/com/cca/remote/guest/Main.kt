@@ -322,7 +322,7 @@ fun hostCemeteryJSON(cm: HostCemetery?): Any? {
         "id" to t.id, "tomb_id" to t.tombstoneID, "status" to t.status, "reason" to t.reason, "name" to t.name, "plan" to t.plan,
         "plan_tier" to t.planTier, "plan_group" to t.planGroup, "plan_marked" to t.planMarked, "source" to t.source,
         "node" to t.node, "born" to t.bornEpoch, "end" to t.endEpoch, "life" to t.lifespanSecs,
-        "early" to t.under48h, "cents" to t.cents, "reqs" to t.requests, "protected" to t.protected,
+        "early" to t.under48h, "cents" to t.cents, "reqs" to t.requests, "protected" to t.protected, "team" to t.team?.raw,
     )
     fun stats(s: HostCemetery.Stats): Map<String, Any?> = mapOf(
         "total" to s.totalAccounts, "active_n" to s.activeAccounts, "banned_n" to s.bannedAccounts, "retired_n" to s.retiredAccounts,
@@ -959,7 +959,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
             val tb = opt("--tomb")
             if (t != null && tb != null) ManageOp.RiskUnbanTomb(t, tb) else rest.firstOrNull()?.let { ManageOp.RiskUnbanAccount(it) }
         }
-        "risk_mark" -> if (rest.size < 3) null else HostCemetery.Axis.entries.firstOrNull { it.raw == rest[1] }?.let { ManageOp.RiskMark(rest[0], it, rest[2].takeIf { v -> v != "default" } ?: "") }
+        "risk_mark" -> if (rest.size < 3) null else HostCemetery.MarkItem.entries.firstOrNull { it.raw == rest[1] }?.let { ManageOp.RiskMark(rest[0], it, rest[2].takeIf { v -> v != "default" } ?: "") }
         else -> null
     }
     if (op == null) {

@@ -25,6 +25,8 @@ import com.cca.remote.ui.cemeteryEarly
 import com.cca.remote.ui.cemeteryGone
 import com.cca.remote.ui.cemeteryGroupFacts
 import com.cca.remote.ui.cemeteryMarkAsk
+import com.cca.remote.ui.cemeteryMarkLabel
+import com.cca.remote.ui.cemeteryMarkName
 import com.cca.remote.ui.cemeteryNoSource
 import com.cca.remote.ui.cemeteryPct
 import com.cca.remote.ui.cemeteryPointed
@@ -32,6 +34,7 @@ import com.cca.remote.ui.cemeteryReading
 import com.cca.remote.ui.cemeteryRest
 import com.cca.remote.ui.cemeterySceneLabel
 import com.cca.remote.ui.cemeteryShortSpan
+import com.cca.remote.ui.cemeteryTeamless
 import com.cca.remote.ui.cemeteryUnmarked
 import com.cca.remote.ui.droppedNote
 import com.cca.remote.ui.droppedTitle
@@ -398,6 +401,11 @@ class TextsTest {
         assertEquals(listOf("被封前用了（中位数）" to "2 小时"), Texts.cemeteryGroupFacts(two.copy(bannedAccounts = 3)))
         assertEquals("还有 3 个账号看不出是什么套餐，标上以后对比才准。", Texts.cemeteryUnmarked(HostCemetery.Axis.Plan, 3))
         assertEquals("还有 3 个账号没标来源，标上以后对比才准。", Texts.cemeteryUnmarked(HostCemetery.Axis.Source, 3))
+        assertEquals(listOf("标记套餐", "标记来源", "属于哪个 Team"), HostCemetery.MarkItem.entries.map { Texts.cemeteryMarkLabel(it) })
+        assertEquals(listOf("甲队", "这个 Team"), listOf("甲队", "").map { Texts.cemeteryMarkName(HostCemetery.MarkItem.Team, "this", it) })
+        assertEquals(
+            "有 2 个不知道来自哪个 Team，封号记录和标记只留在电脑上。选好「属于哪个 Team」，就会同步给那个 Team 的设备。别的 Team 到电脑上选。", Texts.cemeteryTeamless(2),
+        )
         assertTrue(Texts.cemeteryNoSource(true).contains("在下面每个账号的「标记来源」里选") && Texts.cemeteryNoSource(false).contains("在电脑上的「Claude 墓碑」页选"))
     }
 }

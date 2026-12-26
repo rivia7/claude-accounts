@@ -44,8 +44,8 @@
 ## 本地存储与脱敏
 - 状态目录 `~/.cca/risk/`（目录 `0700`，文件 `0600`）：
   - `salt`：本机随机 32 位十六进制盐（16 字节）；
-  - `local.json`（配 `risk.lock`）：本机近 14 天出口轨迹 `exits`、会话活跃记录 `runs`、结构化疑似封禁标记 `suspects`、30 天封号墓碑 `tombstones` 与同仓库切号豁免 `muted_repos`；
-  - `sync.json`（配 `sync.lock`）与 `team.<tid>.remote.json`：各 Team 同步游标及从其他成员设备解开的近 14 天轨迹与墓碑缓存。
+  - `local.json`（配 `risk.lock`）：本机近 14 天出口轨迹 `exits`、会话活跃记录 `runs`、结构化疑似封禁标记 `suspects`、30 天封号墓碑 `tombstones` 与同仓库切号豁免 `muted`，「Claude 墓碑」的标记 `marks` 和改了 Team 的封号记录 `withdrawn`；
+  - `sync.json`（配 `sync.lock`）与 `team.<tid>.remote.json`：各 Team 同步游标及从其他成员设备解开的近 14 天轨迹、墓碑和标记的缓存。App 看着后一个：收到的和上次一样时不改写（不然每几分钟重读一次状态）；前一个每次同步都改写，App 不看。
 - **全摘要存储**：原始公网出口 IP、`/24`（IPv6 `/48`）网段、账号邮箱、Git 仓库远程 URL 或本地路径均不落盘，一律经 `HMAC-SHA256(盐, 域标签 + 值)` 截前 16 位十六进制（本机用 `local_salt`，Team 同步另存一份用 Team `salt` 算的 `*_th`）。
 - **凭证级隔离**：`"risk/**"` 列入 `CCA_DIR_PRIVATE`（cca 启动的三种工具均挡住读写），`cca restore` 打包备份时排除 `risk/{salt,local.json,sync.json,team.*.remote.json}`。
 - **`CCA_RO=1` 只读守则**：`cca _gui state` 评估风控时绝不创建目录、不写盐或状态文件、不发网络请求。
@@ -74,7 +74,10 @@
 1. **实时在线信标（Channel 1）**：`presence_scan` 在 `/v1/report` 的 `units[aid].beacon` 附带 256 字节空格补齐密文（标签 `cca-risk-beacon-v1`，认证含 `aid` 与设备指纹 `fp`），内含当前出口国家、时区、节点与 `ip_th` / `net_th` / `repo_th`；`/v1/view` 原样带回，供启动前秒级判断跨设备同时活跃与跨国跳变。
 2. **14 天轨迹与 30 天墓碑（Channel 2）**：复用 `/v1/ledger`（无需新增服务端路由），标签 `cca-risk-v1`（zlib 压缩 + 4 字节大端长度 + 1024 字节零填充）：
    - 每账号槽位：`presence_aid(salt, "cca-risk-v1:<tool>", email)`，同步该设备近 14 天的出口与仓库活跃轨迹；
-   - Team 共享墓碑槽位：`presence_aid(salt, "cca-risk-tomb-v1", "")`，同步 30 天以内标记的封号墓碑（不带疑似封禁时看到的原因）和 30 天以内撤销的，这台设备上的都传给每个 Team；`PAST_KEYS` 那几样（用了多久、花了多少、什么套餐）只传给给它的那个 Team（记录的 `team`，只在本机）；补标记的（`late`）整条都只传给那个 Team，放在另一个列表 `late` 里（4.1.21 及以前的 cca 不读它，不会拿它拦人）；过了 30 天的不再传，别的设备以前收到的自己接着留（`sync.rs` 的 `keep_aged`，撤销了的不留）。
+   - Team 共享墓碑槽位：`presence_aid(salt, "cca-risk-tomb-v1", "")`，同步 30 天以内标记的封号墓碑（不带疑似封禁时看到的原因）和 30 天以内撤销的，这台设备上的都传给每个 Team；`PAST_KEYS` 那几样（用了多久、花了多少、什么套餐）只传给给它的那个 Team（记录的 `team`，只在本机）；
+     只剩统计用的（补标记的、标记了 30 天以上的）整条都只传给那个 Team，放在另一个列表 `late` 里（4.1.21 及以前的 cca 不读它，不会拿它拦人），传到满一年：很久以后才更新、才加入的设备也收得到（4.1.24 及以前过了 30 天就不传了）。标记它的设备不在 Team 里了的，别的设备以前收到的自己接着留（`sync.rs` 的 `keep_aged`，撤销了的不留）；
+   - 这个 Team 给的账号都不在账号表里了的设备，也照样同步墓碑槽。
+3. **什么时候同步 Channel 2**（`_risk-sync`，都在后台、同时只跑一轮）：标记、撤销以后马上一次（正在跑的那一轮跑完接着跑）；开着会话时上报进程隔几分钟一次，会话结束、`cca risk`、`cca ls` 也顺带一次；没开着会话的，App 定时查设备（`cca devices`，开着窗口 2 分钟一次、收起来 10 分钟一次）、查用量时，后台的启动器（10 分钟一次）顺带一次（`sync_poll`，隔 170 秒以上才真的跑）：维护者 2026-12-26 要的「让只开着 App 的 Mac 也自动收标记」。手机不走这个同步，照它配对的那台电脑显示。
 
 ## 启动前 6 级交互拦截
 下面的 1～5 级只查开着检测的工具（默认只有 Claude），0 级三种工具都查。
@@ -111,13 +114,18 @@
   - `cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]`，App、手机上点账号下面的小胶囊（手机的 `risk_mark`）。**来源在用的、移出了的也能标**：只标被封的那几个，那一组的存活率里就只有被封的，没法比；套餐在用的不用标（官方说得出：`unsupported`），说不出来的才能标；
   - 记在 `local.json` 的 `marks`（`marks.rs`）：一个账号一条，只有摘要。套餐、来源各记着什么时候标的，哪台设备上标得晚照哪台的；清掉也是一次标记（值是空的），不然别的设备上的旧标记又回来。只传给给它的那个 Team，放在墓碑槽里另一个列表 `marks`（旧版 cca 不看它），收到的存进 `team.<tid>.remote.json`、再往外传时带上：换了电脑也还在。
     比现在晚一天以上的时间不认，最多记 256 个账号。
+- **不在账号表里的账号是哪个 Team 给的**（`cemetery.rs` 的 `left_of`；它的封号记录、套餐和来源只传给那个 Team 的设备）：
+  - cca 自己看得出来的：移出的时候记着的（`parked`）、现在哪个 Team 的配置里有它（`policy_sources`：只在这台设备上删掉的）；都没有的看折合金额经哪个 Team 同步过它（`CostView::synced_via`：最后一次用它以后大约 14 周里都有）。看出来了就写进它的封号记录和标记（`settle_teams`，每次同步以前看一遍）：用量过期以后照样说得出，以前标记的也接着传出去；
+  - 看不出来的（删掉很久了、不是 Team 给的）由人选：`cca risk mark <账号> team <Team 名字|default>`，App、手机上那一行的「属于哪个 Team」（维护者 2026-12-26 要的：「给不知道来自哪个 Team 的账号加一个「属于哪个 Team」的选项，选了就跟着同步」）。没选的只留在这台设备上，「已封号」那一节说一句有几个。看得出来的不能选（`unsupported`），没有和哪个 Team 的设备同步时也不用选；
+  - 选的记在 `marks` 那一条的 `team`，只在本机；它的封号记录跟着改（`store.rs` 的 `follow_team`）。改选别的、清掉了：原来那个 Team 的设备收到一条只有编号的撤销（`withdrawn`，在 `late` 里，时间写成很早以前，哪一版 cca 都当它过期了），去掉以前收到的那一条；别的设备自己标记的不受影响；
+  - 手机上只能选它配对的那个 Team（`cemetery_for` 的 `team_pick`，请求里写 `this`），也不说还有别的：看不出来的只经家里那一台服务器的配对给（`left_seen`）。
 - **墓碑里记着的那几样**（`PAST_KEYS`：从什么时候用到什么时候、金额、请求数、套餐；`past_of` 在标记的时候算好）：账号删掉、用量过期以后还说得出，那个 Team 里没有这个账号的设备也说得出。4.1.21 及以前标记的没有它们：现在还有用量的照现在的算。
 - **移出或删除以后补标记**（`cca risk banned <邮箱>`、那一行的「标记为已封号…」、手机的 `risk_ban`；`store.rs` 的 `mark_left_banned`）：
   - 只给「Claude 墓碑」统计，不防连坐：记录里有 `late`，`all_active_tombstones` 不给它，所以不拦启动、不加风险分、不在「账号风控」的封号记录里，也没有「30 天保护期内」。什么时候封的没有准信，它以前用过的出口、项目现在多半是别的账号在用，拦下来会误伤；
   - 记录里没有节点、出口、项目、关联账号，编号另算（和正式标记的不会撞上）；`banned_at` 是补标记的时间，用了多久照旧算到最后一次用它。没有使用记录的也能标记，说清楚算不出用了多久；
   - 写哪个：账号表里完全对得上的（别名、邮箱、键、账号目录名）、写的是编号的，说的是账号表里的；然后才找不在账号表里的（`cemetery.rs` 的 `left_named`：邮箱、账号目录名、移出以前的别名，不分大小写，要写全），几个都叫这个名字的停下来让人写邮箱；
   - 只有 Claude 能这样（ChatGPT、Gemini 没有「Claude 墓碑」，parity.md）。`cca risk unban` 一样的写法；以后又加回账号表、正式标记了，补的那条自己撤销。
-- 不在账号表里的账号是哪个 Team 给的：移出的看 `parked` 记着的；删掉的看它现在还在哪个 Team 的配置里（`policy_sources`：只在这台设备上删掉的），都没有就不知道——账号删掉以后 cca 只记得它的邮箱，不记得别名。
+- 账号删掉以后 cca 只记得它的邮箱，不记得别名。
 - 别的设备标记的在这里撤不掉（`tombstone_id` 是 null，界面上不给「撤销封号标记」），要到标记它的那台设备上撤。
 - **不拖慢 `_gui state`**：用量借 `CostView` 这一次已经读好的，不在账号表里的账号的套餐只从 `.claude.json` 里挑出 `oauthAccount` 那一段看（`oauth_peek`），会话记录只读头尾；不写文件，不碰项目目录。
 
@@ -135,8 +143,8 @@
 旧版 cca 没有 `curve` 的，坡照四处的存活率画；没有 `by_plan` 的，没有「分组对比」，也不能标记。命令行的那一页（`cemetery/show.rs`）用方块字画同一道坡，按套餐、按来源各一张小表；在终端里才上色（bash 的 `cmd_risk` 带 `--color`，设了 `NO_COLOR` 不带）。
 
 ## 命令与测试
-- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk cemetery [--json]`、`cca risk mark <账号|记录编号> [plan 值] [source 值]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`（Claude 的另认不在账号表里了的，「Claude 墓碑」）。
+- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk cemetery [--json]`、`cca risk mark <账号|记录编号> [plan 值] [source 值] [team Team]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`（Claude 的另认不在账号表里了的，「Claude 墓碑」）。
 - 测试：
   - 辅助程序单元测试：`cd cli && cargo test --locked -p cca-core --bins risk`
-  - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`（「Claude 墓碑」是 `claude_cemetery_cli_app_and_phone`，补标记是 `late_marks_count_but_never_block`，套餐和来源是 `plan_and_source_marks_split_the_cemetery`；经 Team 传的在 `team_dual_channel_e2e_sync_and_cross_device` 里，手机上标记的在 `remote_launch_and_manage_risk_flow` 里）
+  - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`（「Claude 墓碑」是 `claude_cemetery_cli_app_and_phone`，补标记是 `late_marks_count_but_never_block`，套餐和来源是 `plan_and_source_marks_split_the_cemetery`；经 Team 传的、选属于哪个 Team 的、没有会话也同步的在 `team_dual_channel_e2e_sync_and_cross_device` 里，手机上标记的在 `remote_launch_and_manage_risk_flow` 里）
   - 四端协议与界面测试：`bash macos/test.sh`、`bash ios/test.sh --build`、`bash android/box.sh build`

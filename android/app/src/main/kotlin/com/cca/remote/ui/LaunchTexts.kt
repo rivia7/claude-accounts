@@ -6,6 +6,7 @@ import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchSwarm
@@ -155,7 +156,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.RiskUnmute -> "恢复换账号提醒"
         is ManageOp.RiskBan -> "标记为已封号"
         is ManageOp.RiskUnbanAccount, is ManageOp.RiskUnbanTomb -> "撤销封号标记"
-        is ManageOp.RiskMark -> cemeteryMarkLabel(op.axis)
+        is ManageOp.RiskMark -> if (op.item == HostCemetery.MarkItem.Team) "标记是哪个 Team 给的" else cemeteryMarkLabel(op.item)
     }
 
 /**
@@ -256,8 +257,11 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         is ManageOp.RiskBan -> host + "：" + (nonEmpty(text) ?: ("已把" + who + "标记为封号"))
         is ManageOp.RiskUnbanAccount -> host + "：" + (nonEmpty(text) ?: ("已撤销" + who + "的封号标记"))
         is ManageOp.RiskUnbanTomb -> host + "：" + (nonEmpty(text) ?: ("已撤销封号记录 #" + op.tomb.take(8)))
-        is ManageOp.RiskMark ->
-            host + "：" + (nonEmpty(text) ?: (if (op.value.isEmpty()) "已清掉" + who + "的标记" else "已把" + who + "标记为" + cemeteryGroupName(op.axis, op.value)))
+        is ManageOp.RiskMark -> {
+            val said = if (op.value.isEmpty()) "已清掉" + who + "的标记"
+            else if (op.item == HostCemetery.MarkItem.Team) "已把" + who + "归到这个 Team" else "已把" + who + "标记为" + cemeteryMarkName(op.item, op.value)
+            host + "：" + (nonEmpty(text) ?: said)
+        }
     }
 }
 

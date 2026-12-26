@@ -50,10 +50,18 @@ enum CemeteryAxis: String, CaseIterable, Sendable {
     case source
 }
 
+/// 能标的一项（`cca risk mark` 的 `plan`、`source`、`team`）。
+enum CemeteryMarkItem: String, CaseIterable, Sendable {
+    case plan
+    case source
+    /// 是哪个 Team 给的：cca 说不准的那些账号才能选（`TombItem.teamMarkable`）
+    case team
+}
+
 /// 标哪个账号的哪一项（`cca risk mark`）：who 是账号表的键、邮箱或者封号记录的编号。
 struct CemeteryMark: Hashable, Sendable {
     let who: String
-    let axis: CemeteryAxis
+    let item: CemeteryMarkItem
 }
 
 /// 「已封号」那个列表怎么排（界面上切换）。
@@ -165,6 +173,23 @@ struct StateCemetery: Decodable, Sendable, Equatable {
         }
     }
 
+    /// 这台设备和它的别的设备同步着的一个 Team
+    struct Team: Decodable, Sendable, Equatable, Identifiable {
+        var id: String
+        var name: String
+
+        enum CodingKeys: String, CodingKey { case id, name }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            guard let id = nonEmpty(c.string(.id)) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "cemetery team 缺 id"))
+            }
+            self.id = id
+            name = nonEmpty(c.string(.name)) ?? id
+        }
+    }
+
     /// 「账号用了多久」的一段
     struct Bucket: Decodable, Sendable, Equatable, Identifiable {
         var id: String
@@ -251,6 +276,10 @@ struct StateCemetery: Decodable, Sendable, Equatable {
         var id: String
         /// 还在账号列表里的是它的键
         var key: String?
+        /// 哪个 Team 给过它（编号）：封号记录、套餐和来源同步给它的设备；不知道的是 nil
+        var team: String?
+        /// cca 说不准是哪个 Team 给的，能由人选（选过的也是）
+        var teamMarkable: Bool
         /// 封号记录的编号：在这台设备上标记的才有（只有它在这里撤得掉）
         var tombstoneID: String?
         var status: TombStatus
@@ -282,7 +311,8 @@ struct StateCemetery: Decodable, Sendable, Equatable {
         var who: String { key ?? (email.isEmpty ? id : email) }
 
         enum CodingKeys: String, CodingKey {
-            case id, key, status, reason, name, email, plan, nodes, usd, requests, protected, source
+            case id, key, team, status, reason, name, email, plan, nodes, usd, requests, protected, source
+            case teamMarkable = "team_markable"
             case tombstoneID = "tombstone_id"
             case planTier = "plan_tier"
             case planMarked = "plan_marked"
@@ -300,6 +330,8 @@ struct StateCemetery: Decodable, Sendable, Equatable {
             }
             self.id = id
             key = nonEmpty(c.string(.key))
+            team = nonEmpty(c.string(.team))
+            teamMarkable = c.bool(.teamMarkable) ?? false
             tombstoneID = nonEmpty(c.string(.tombstoneID))
             status = c.lossy(TombStatus.self, .status) ?? .removed
             reason = c.string(.reason) ?? ""
@@ -331,9 +363,11 @@ struct StateCemetery: Decodable, Sendable, Equatable {
     var active: [ActiveAccount]
     var tombs: [TombItem]
     var retired: [TombItem]
+    /// 和这台设备同步着的 Team，照加入的先后：`teamMarkable` 的账号从里面选；旧版 cca 没有，是空的
+    var teams: [Team]
 
     enum CodingKeys: String, CodingKey {
-        case buckets, active, tombs, retired
+        case buckets, active, tombs, retired, teams
         case byPlan = "by_plan"
         case bySource = "by_source"
     }
@@ -347,7 +381,14 @@ struct StateCemetery: Decodable, Sendable, Equatable {
         active = c.lossyArray(ActiveAccount.self, .active) ?? []
         tombs = c.lossyArray(TombItem.self, .tombs) ?? []
         retired = c.lossyArray(TombItem.self, .retired) ?? []
+        teams = c.lossyArray(Team.self, .teams) ?? []
     }
+
+    /// 能选属于哪个 Team 的账号，选的是哪个；没选的、选的那个这台设备已经不在里面了的是 nil
+    func pickedTeam(_ t: TombItem) -> Team? { t.teamMarkable ? teams.first { $0.id == t.team } : nil }
+
+    /// 已封号的里还有几个不知道来自哪个 Team：封号记录和标记只留在这台设备上
+    var teamless: Int { teams.isEmpty ? 0 : tombs.filter { $0.teamMarkable && pickedTeam($0) == nil }.count }
 
     /// 能分组对比、能标套餐和来源（`cca risk mark`）：旧版 cca 没有
     var grouped: Bool { !byPlan.isEmpty && !bySource.isEmpty }

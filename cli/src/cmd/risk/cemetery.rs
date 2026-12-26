@@ -15,18 +15,22 @@
 //! 套餐、来源（自养 / 外采）：各项统计另按它们分组（`by_plan`、`by_source`）。来源只能由人标；套餐照官方的账号信息、标记封号时记下的，删掉了的账号
 //! 往往说不出，也由人标（`cca risk mark`，marks.rs）。
 //!
+//! 是哪个 Team 给的（`team`）：封号记录、标记照它传给那个 Team 的别的设备。移出、删除了的看它现在在哪个 Team 的配置里、以前经哪个 Team 同步过
+//! 折合金额；都看不出来的（`team_markable`）能由人选，选过的、别的设备那边选过的照那个（[`left_of`]）。
+//!
 //! 只读（`CCA_RO=1` 下也跑）：不写文件，不碰项目目录。App 每次刷新都要算一遍，别在这里读大文件：用量借 [`CostView`] 已经读好的那一份，
 //! 不在账号表里的账号的套餐只从 `.claude.json` 里挑出 oauthAccount 那一段看（[`oauth_peek`]）。
 
 mod show;
 
-use super::marks::{Ident, Mark, Marks, Salts, PLAN};
+use super::marks::{any_without_team, fill_teams, Ident, Mark, Marks, Salts, PLAN};
 use super::store::{all_archived_tombstones, is_late, load_local, marked_by, own_tomb_ids, TOMBSTONE_TTL};
 use crate::cmd::cost::{CostView, Spent, SESSIONS_FILE};
 use crate::cmd::fail_event;
 use crate::cmd::hub::hubs;
 use crate::cmd::team::plans::Paint;
 use crate::cmd::usage::{claude_plan_tier, plan_label, usage_cached};
+use crate::core::base::CFG;
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, ident, is_api, name_of, node_of, parse_key};
 use crate::core::policy::policy_sources;
@@ -34,7 +38,7 @@ use crate::core::team::teams;
 use crate::core::tool::{claude, t, Kind, Tool, Using};
 use crate::dict;
 use crate::out;
-use crate::py::fs::read_text;
+use crate::py::fs::{load_quiet, read_text};
 use crate::py::json;
 use crate::py::obj::{Dict, List, V};
 use crate::py::path;
@@ -176,16 +180,20 @@ struct Stones {
     marks: Marks,
     /// 一条记录、标记都没有时不用认：None
     salts: Option<Salts>,
+    /// 这台设备经哪几个 Team 和别的设备同步：(编号, 名字)，照加入的先后
+    teams: Vec<(String, String)>,
 }
 
 impl Stones {
     fn load(tool: &'static Tool, now: f64) -> Stones {
         let local = load_local();
+        let hubs = hubs().unwrap_or_default();
+        let teams = hubs.iter().map(|h| (h.kind.team(), h.cfg.at("name").py_str())).collect();
         let marks = Marks::load(&local, tool.name, now);
         let all = all_archived_tombstones(&local, tool.name, now);
         if all.is_empty() {
-            let salts = (!marks.is_empty()).then(Salts::load);
-            return Stones { list: Vec::new(), taken: HashSet::new(), tool, marks, salts };
+            let salts = (!marks.is_empty()).then(|| Salts::of(&hubs));
+            return Stones { list: Vec::new(), taken: HashSet::new(), tool, marks, salts, teams };
         }
         let mine = own_tomb_ids(&local);
         let list = all
@@ -196,7 +204,16 @@ impl Stones {
                 tb,
             })
             .collect();
-        Stones { list, taken: HashSet::new(), tool, marks, salts: Some(Salts::load()) }
+        Stones { list, taken: HashSet::new(), tool, marks, salts: Some(Salts::of(&hubs)), teams }
+    }
+
+    /// cca 自己说不准的账号（邮箱小写）是哪个 Team 给的：照人选的；没选过的照封号记录、标记里的摘要（在别的设备上选过、那边知道的）
+    fn team_said(&self, email: &str) -> Option<String> {
+        let who = self.salts.as_ref()?.ident(self.tool.name, email);
+        match self.marks.team_picked(&who) {
+            Some(tid) => Some(tid).filter(|t| !t.is_empty()),
+            None => self.list.iter().find_map(|s| who.team_in(&s.tb)).map(str::to_string).or_else(|| self.marks.team_in(&who)),
+        }
     }
 
     /// 这个账号（邮箱小写，没有邮箱的是账号目录名）的封号记录，和它标成了什么
@@ -208,10 +225,16 @@ impl Stones {
         (Banned::of(hits.iter().map(|i| &self.list[*i]).collect(), now), self.marks.of(&who))
     }
 
-    /// 还没认出是哪个账号的那些
+    /// 还没认出是哪个账号的那些；说的是同一个账号的几条（几台设备各标记了一次）合成一个
     fn rest(&self, now: f64) -> Vec<(Banned, Mark)> {
-        let left = (0..self.list.len()).filter(|i| !self.taken.contains(i)).map(|i| &self.list[i]);
-        left.filter_map(|s| Some((Banned::of(vec![s], now)?, self.marks.of(&Ident::of_record(&s.tb))))).collect()
+        let mut found: Vec<(Ident, Vec<&Stone>)> = Vec::new();
+        for s in (0..self.list.len()).filter(|i| !self.taken.contains(i)).map(|i| &self.list[i]) {
+            match found.iter_mut().find(|(who, _)| who.is(&s.tb)) {
+                Some((_, same)) => same.push(s),
+                None => found.push((Ident::of_record(&s.tb), vec![s])),
+            }
+        }
+        found.into_iter().filter_map(|(who, same)| Some((Banned::of(same, now)?, self.marks.of(&who)))).collect()
     }
 }
 
@@ -278,6 +301,8 @@ struct Gone {
     key: Option<String>,
     /// 不在账号表里、哪个 Team 给过它（编号）：手机上照它分是哪个配对看得到的（remote/status.rs 的 cemetery_for）
     team: Option<String>,
+    /// 是哪个 Team 给的能由人选（Left::team_open）
+    team_open: bool,
     status: &'static str,
     name: String,
     email: String,
@@ -305,6 +330,7 @@ impl Gone {
             "id" => self.id.as_str(),
             "key" => text(&self.key),
             "team" => text(&self.team),
+            "team_markable" => self.team_open,
             "tombstone_id" => text(&self.own_id),
             "status" => self.status,
             "reason" => self.reason.as_str(),
@@ -332,6 +358,7 @@ struct Who {
     id: String,
     key: Option<String>,
     team: Option<String>,
+    team_open: bool,
     name: String,
     email: String,
 }
@@ -378,8 +405,10 @@ pub struct Left {
     /// 原来的别名、节点：移出账号表的（parked）记着，删掉了的是空的
     alias: String,
     node: String,
-    /// 哪个 Team 给的（编号）：移出的记着，删掉了的看它现在还在哪个 Team 的配置里；不是 Team 给的、不知道的是 None
+    /// 哪个 Team 给的（编号，见 left_of）；不是 Team 给的、不知道的是 None
     pub team: Option<String>,
+    /// cca 自己说不准是哪个 Team 给的：能由人选（`cca risk mark <账号> team …`），选过的能改、能清掉
+    pub team_open: bool,
     /// 登录信息还留着（移出账号表的）；删掉了的是 false
     kept: bool,
 }
@@ -404,11 +433,15 @@ impl Left {
     }
 }
 
-/// 不在账号表里了的账号。c 是 config.json 的内容，cv 是读好的折合金额
-fn left_of(c: &Dict, tool: &Tool, cv: &CostView) -> Vec<Left> {
+/// 不在账号表里了的账号。c 是 config.json 的内容，cv 是读好的折合金额，stones 是读好的封号记录和标记。
+///
+/// 是哪个 Team 给的，照先后：移出的时候记着的、现在哪个 Team 的配置里有它（这台设备还在那个 Team 里才算）；以前经哪个 Team 同步过折合金额。都没有
+/// 的说不准（team_open）：照人选的，没选过的照封号记录、标记里的摘要
+fn left_of(c: &Dict, tool: &Tool, cv: &CostView, stones: &Stones) -> Vec<Left> {
     let table = tool.tab().unwrap_or_default().items();
     let listed: HashSet<String> = table.iter().filter(|(_, v)| !is_api(v)).map(|(k, _)| parse_key(k).1.to_lowercase()).collect();
     let (parked, given) = (tool.state(c, false).dict("parked").unwrap_or_default(), policy_sources(tool));
+    let joined: Vec<String> = teams().into_iter().map(|t| t.id).collect();
     let one = |email: String| {
         let id = ident(&email);
         let kept = parked.dict(&id);
@@ -416,22 +449,51 @@ fn left_of(c: &Dict, tool: &Tool, cv: &CostView) -> Vec<Left> {
             Some(p) => (parse_key(&p.str("key").unwrap_or_default()).0, node_of(&p.at("node")).to_string(), p.str("team")),
             None => (String::new(), String::new(), given.str(&email)),
         };
-        let team = tid.map(|t| t.to_string()).filter(|t| !t.is_empty());
-        Left { id, email, alias, node, team, kept: kept.is_some() }
+        let told = tid.map(|t| t.to_string()).filter(|t| !t.is_empty());
+        let sure = told.clone().filter(|t| joined.contains(t)).or_else(|| cv.synced_via(tool, &email));
+        let team_open = sure.is_none() && !stones.teams.is_empty();
+        let team = sure.or_else(|| stones.team_said(&email)).or(told);
+        Left { id, email, alias, node, team, team_open, kept: kept.is_some() }
     };
     cv.managed_of(tool).into_iter().filter(|e| !listed.contains(e)).map(one).collect()
 }
 
-/// 同上，自己读折合金额（一条命令里只要这份名单的：`cca risk banned|unban`、手机上请的）
-pub fn left_accounts(c: &Dict, tool: &Tool) -> R<Vec<Left>> {
+/// 同上，自己读折合金额、封号记录（一条命令里只要这份名单的：`cca risk banned|unban`、手机上请的）
+pub fn left_accounts(c: &Dict, tool: &'static Tool) -> R<Vec<Left>> {
+    let now = time();
+    left_with(c, tool, &Stones::load(tool, now), now)
+}
+
+fn left_with(c: &Dict, tool: &Tool, stones: &Stones, now: f64) -> R<Vec<Left>> {
     let kinds: Vec<_> = hubs()?.iter().map(|h| h.kind).collect();
     let _using = Using::tool(tool);
-    Ok(left_of(c, tool, &CostView::new(c, time(), &kinds)))
+    Ok(left_of(c, tool, &CostView::new(c, now, &kinds), stones))
+}
+
+/// 标记的时候说不出是哪个 Team 给的、现在说得出来了的账号：封号记录、标记里补上，接着就传给那个 Team 的别的设备（sync.rs 每次同步以前看一遍）。
+/// 没有这样的记录、标记时不读别的
+pub fn settle_teams() -> R<()> {
+    let tool = claude();
+    if !any_without_team(&load_local(), tool.name) {
+        return Ok(());
+    }
+    let c = load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
+    let (salts, _using) = (Salts::load(), Using::tool(tool));
+    let mut known = Vec::new();
+    for x in left_accounts(&c, tool)? {
+        known.push(salts.target(tool.name, &x.email, x.team.as_deref()));
+    }
+    // 标记的时候还不是、后来 Team 也给了的
+    for (email, tid) in policy_sources(tool).items() {
+        known.push(salts.target(tool.name, &email, tid.as_str()));
+    }
+    known.retain(|x| x.given());
+    fill_teams(tool.name, &known)
 }
 
 /// `cca risk banned|unban` 后面写的是哪个不在账号表里了的账号：邮箱、账号目录名、原来的别名（不分大小写）。别名会换给别的账号用，
 /// 几个账号叫过同一个名字时说不准：给出来的不止一个
-pub fn left_named(c: &Dict, tool: &Tool, who: &str) -> R<Vec<Left>> {
+pub fn left_named(c: &Dict, tool: &'static Tool, who: &str) -> R<Vec<Left>> {
     let q = who.to_lowercase();
     let (mut exact, mut nick) = (Vec::new(), Vec::new());
     for x in left_accounts(c, tool)? {
@@ -459,7 +521,7 @@ pub fn strangers(c: &Dict, tool: &'static Tool) -> R<Vec<String>> {
             stones.of(&who_of(&k, tool), now);
         }
     }
-    for x in left_accounts(c, tool)? {
+    for x in left_with(c, tool, &stones, now)? {
         stones.of(&x.email, now);
     }
     Ok(stones.rest(now).into_iter().map(|(b, _)| b.id).collect())
@@ -579,6 +641,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
             id: who.id,
             key: who.key,
             team: who.team,
+            team_open: who.team_open,
             status: "banned",
             name,
             email: who.email,
@@ -603,7 +666,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
         let (plan, node) = (plan_of(tool, &k), node_of(&v).to_string());
         let (banned, mark) = stones.of(&who_of(&k, tool), now);
         if let Some(b) = banned {
-            let who = Who { id, key: Some(k.to_string()), team: None, name: name_of(&k), email };
+            let who = Who { id, key: Some(k.to_string()), team: None, team_open: false, name: name_of(&k), email };
             tombs.push(fallen(b, mark, who, plan, node, used));
             continue;
         }
@@ -622,9 +685,9 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
 
     // 不在账号表里了的
     let mut names: Option<HashMap<String, String>> = None;
-    for x in left_of(c, tool, cv) {
+    for x in left_of(c, tool, cv, &stones) {
         let name = x.name().to_string();
-        let Left { id, email, node, team, kept, .. } = x;
+        let Left { id, email, node, team, team_open, kept, .. } = x;
         // 登录信息还留着的（移出的），套餐照它那一份
         let plan = if kept {
             peek_plan(&path::join_all(&[&tool.sroot, "accounts", &id, "claude", ".claude.json"]))
@@ -634,10 +697,11 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
         let used = Used::of(cv, tool, &email, &id, now);
         let (banned, mark) = stones.of(&email, now);
         if let Some(b) = banned {
-            tombs.push(fallen(b, mark, Who { id, key: None, team, name, email }, plan, node, used));
+            tombs.push(fallen(b, mark, Who { id, key: None, team, team_open, name, email }, plan, node, used));
             continue;
         }
-        let team_name = team.as_ref().and_then(|tid| {
+        // 人选的那个不写在原因里：旁边有它的标记，移出的时候也不是它不再分配的
+        let team_name = team.as_ref().filter(|_| !team_open).and_then(|tid| {
             let names = names.get_or_insert_with(|| teams().into_iter().map(|t| (t.id, t.name)).collect());
             names.get(tid).cloned()
         });
@@ -651,6 +715,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
             id,
             key: None,
             team,
+            team_open,
             status,
             name,
             email,
@@ -670,7 +735,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
         let id = b.id.clone();
         let name =
             if b.hint.is_empty() { format!("封号记录 #{}", id.chars().take(8).collect::<String>()) } else { b.hint.clone() };
-        let who = Who { id, key: None, team: None, name, email: String::new() };
+        let who = Who { id, key: None, team: None, team_open: false, name, email: String::new() };
         tombs.push(fallen(b, mark, who, Plan::default(), String::new(), Used::default()));
     }
 
@@ -681,7 +746,11 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
     tombs.sort_by(recent);
     retired.sort_by(recent);
     active.sort_by(|a, b| b.age.cmp(&a.age).then_with(|| a.name.cmp(&b.name)).then_with(|| a.key.cmp(&b.key)));
-    summary(&active, &tombs, &retired, cv.on)
+    let doc = summary(&active, &tombs, &retired, cv.on);
+    // 能选的 Team（team_markable 的那些账号）
+    let teams = stones.teams.iter().map(|(id, name)| V::Dict(dict! { "id" => id.as_str(), "name" => name.as_str() }));
+    doc.set("teams", teams.collect::<Vec<V>>());
+    doc
 }
 
 /// 几个账号合起来的统计：全部的，或者按套餐、来源分出来的一组
@@ -905,6 +974,7 @@ mod tests {
             id: format!("{status}-{secs:?}-{requests}"),
             key: None,
             team: None,
+            team_open: false,
             status,
             name: "甲".into(),
             email: String::new(),
@@ -1129,6 +1199,38 @@ mod tests {
         assert_eq!(old(false), "在别的设备上标记");
         assert_eq!(old(true), format!("在「{}」上标记", crate::cmd::remote::machine_name()));
         assert!(Banned::of(Vec::new(), 0.0).is_none());
+    }
+
+    #[test]
+    fn records_of_an_unknown_account_are_one_grave() {
+        // 这台设备没有过的账号，两台设备各标记了一次（一次正式的，一次删掉以后补的）：照摘要合成一个；说不出是谁的各算各的
+        let stone = |id: &str, th: &str, at: f64, late: bool| {
+            let tb = dict! { "id" => id, "tool" => "claude", "hint" => id, "late" => late };
+            if !th.is_empty() {
+                tb.set("acct_th", th);
+            }
+            Stone { tb, own: false, at }
+        };
+        let (now, day) = (100.0 * DAY as f64, DAY as f64);
+        let mut stones = Stones {
+            list: vec![
+                stone("a1", "aa", 90.0 * day, true),
+                stone("b1", "", 91.0 * day, false),
+                stone("a2", "aa", 92.0 * day, false),
+                stone("b2", "", 93.0 * day, false),
+                stone("cc", "cc", 94.0 * day, false),
+            ],
+            taken: HashSet::new(),
+            tool: claude(),
+            marks: Marks::load(&Dict::new(), "claude", now),
+            salts: None,
+            teams: Vec::new(),
+        };
+        let seen = |s: &Stones| -> Vec<(String, bool)> { s.rest(now).into_iter().map(|(b, _)| (b.id, b.protected)).collect() };
+        let one = |id: &str| (id.to_string(), true);
+        assert_eq!(seen(&stones), [one("a1"), one("b1"), one("b2"), one("cc")], "保护期照正式的那一条");
+        stones.taken.insert(4);
+        assert_eq!(seen(&stones).len(), 3, "认出来了的不在里面");
     }
 
     #[test]

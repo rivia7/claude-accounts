@@ -1,7 +1,8 @@
 //! 账号风控与多账号关联检测模块（`cca [codex|agy] risk` 及启动前 `risk-preflight` 等辅助子命令）：
 //! - `risk`：终端查看单账号风险评分、同工具多账号关联图谱、封号墓碑与豁免（支持 `--all`、`--json`），
 //!   以及子命令 `set`（哪种工具查、开关、阈值）、`unmute`（清除仓库豁免）、`banned`（立 30 天脱敏封号墓碑；不在账号表里了的 Claude 账号只补进
-//!   Claude 墓碑的统计）、`unban`（撤销封号墓碑或消除疑似封禁）、`mark`（人标一个 Claude 账号的套餐、来源，Claude 墓碑照它们分开对比）；
+//!   Claude 墓碑的统计）、`unban`（撤销封号墓碑或消除疑似封禁）、`mark`（人标一个 Claude 账号的套餐、来源，Claude 墓碑照它们分开对比；cca
+//!   不知道是哪个 Team 给的账号，选它属于哪个，记录和标记就同步给那个 Team 的设备）；
 //! - `risk-preflight`：启动前评估 4 类高危硬冲突 + 烧毁出口强拦 + 死号仓库隔离期，输出 bash `eval` 用的 `RK_*` 变量；
 //! - `risk-view-fetch`：启动前与 `coffee_check` 并行查询 Team 服务器实时在线状态（上限 3 秒）；
 //! - `risk-mute`：记下「照样启动，这个项目以后不再问」的仓库（只存摘要）；
@@ -18,7 +19,6 @@ pub mod settings;
 pub mod store;
 pub mod sync;
 
-use super::hub::hubs;
 use super::table::account_named;
 use super::{arity, event, fail_event, Cmd};
 use crate::core::base::{sh, sh_array, RO};
@@ -44,7 +44,7 @@ pub const CMDS: &[Cmd] = &[
 ];
 
 /// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|记录编号>] [--all] [--json]`、`cca risk cemetery [--json]`、
-/// `cca risk mark <账号|记录编号> [plan …] [source …]`
+/// `cca risk mark <账号|记录编号> [plan …] [source …] [team …]`
 pub fn cmd_risk(args: &[String]) -> R<()> {
     match args.first().map(String::as_str) {
         Some("set") => cmd_risk_set(&args[1..]),
@@ -205,11 +205,19 @@ fn mark_left(c: &Dict, left: &cemetery::Left) -> R<()> {
     }
     let past = cemetery::past_of(c, t(), &left.email, time())?;
     store::mark_left_banned(t(), &left.key(), left.team.as_deref(), &past)?;
+    let alone = left.team_open && left.team.is_none();
     let when = match past.get("last_at").and_then(|v| v.as_num()) {
         Some(at) => format!("封号时间按最后一次使用（{}）算", strftime_local("%Y-%m-%d", at)),
         None => "它没有使用记录，算不出用了多久".to_string(),
     };
-    done(format!("已把「{name}」标记为封号，{when}。只算进「Claude 墓碑」的统计，不影响其他账号"))
+    done(format!("已把「{name}」标记为封号，{when}。只算进「Claude 墓碑」的统计，不影响其他账号"))?;
+    if alone {
+        out!(
+            "不知道它来自哪个 Team，记录只留在这台设备上。选一下就会同步给那个 Team 的设备：cca risk mark {} team <Team 名字>",
+            left.email
+        );
+    }
+    Ok(())
 }
 
 fn cmd_risk_unban(args: &[String]) -> R<()> {
@@ -239,29 +247,40 @@ fn cmd_risk_unban(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// `cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]`：人说一个账号当时是什么套餐、是自养的还是外采的
-/// （marks.rs），只给 Claude 墓碑那一页对比用。default 是清掉
+/// `cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default] [team <Team>|default]`：人说一个账号当时是什么套餐、是
+/// 自养的还是外采的（marks.rs），只给 Claude 墓碑那一页对比用；不在账号表里了、cca 不知道是哪个 Team 给的，说它是哪个 Team 的，封号记录和标记
+/// 就同步给那个 Team 的设备。default 是清掉
 fn cmd_risk_mark(args: &[String]) -> R<()> {
-    const USE: &str = "用法：cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]（own 是自养，bought 是外采，default 清掉标记）";
+    const USE: &str = "用法：cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default] [team <Team 名字>|default]（own 是自养，bought 是外采，default 清掉标记）";
     let no = |code: &str, msg: &str| {
         fail_event(code, msg);
         die(msg)
     };
     if t().kind != Kind::Claude {
-        return no("unsupported", "套餐和来源的标记只给「Claude 墓碑」用，只有 Claude 账号能标：cca risk mark");
+        return no("unsupported", "这些标记只给「Claude 墓碑」用，只有 Claude 账号能标：cca risk mark");
     }
     let Some((who, rest)) = args.split_first().filter(|(who, rest)| !who.is_empty() && !rest.is_empty() && rest.len() % 2 == 0)
     else {
         return no("bad_args", USE);
     };
     let mut changes: Vec<(&marks::Item, &str)> = Vec::new();
+    let mut to_team: Option<&str> = None;
     for pair in rest.chunks(2) {
+        if pair[0] == "team" && to_team.is_none() && !pair[1].is_empty() {
+            to_team = Some(&pair[1]);
+            continue;
+        }
         let item = marks::ITEMS.into_iter().find(|i| i.key == pair[0] && !changes.iter().any(|(had, _)| had.key == i.key));
         let value = item.and_then(|i| if pair[1] == "default" { Some("") } else { i.value(&pair[1]) });
         let Some(change) = item.zip(value) else { return no("bad_args", USE) };
         changes.push(change);
     }
     let (c, table, _) = ctx()?;
+    let moved = to_team.map(|to| mark_team(&c, &table, who, to)).transpose()?;
+    if changes.is_empty() {
+        return marked(&moved.expect("两样至少有一样"));
+    }
+    // 先记好是哪个 Team 的：套餐、来源跟着传给它
     let (name, target, live) = mark_target(&c, &table, who)?;
     if let Some(key) = live.filter(|_| changes.iter().any(|(i, v)| i.key == "plan" && !v.is_empty())) {
         if cemetery::plan_known(t(), &key) {
@@ -279,9 +298,46 @@ fn cmd_risk_mark(args: &[String]) -> R<()> {
         (false, false) => format!("已把「{name}」标记为{gap}{put}，清掉了{cleared}的标记"),
         _ => format!("已清掉「{name}」的{cleared}标记"),
     };
-    event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_mark", "message" => &msg });
+    marked(&moved.map_or(msg.clone(), |m| format!("{msg}；{m}")))
+}
+
+fn marked(msg: &str) -> R<()> {
+    event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_mark", "message" => msg });
     out!("{msg}");
     Ok(())
+}
+
+/// 人选一个不在账号表里了的账号是哪个 Team 给的（to 是 Team 的名字、编号，default 是清掉）；cca 自己说得准的不用选。返回给人看的那句话
+fn mark_team(c: &Dict, table: &Dict, who: &str, to: &str) -> R<String> {
+    let no = |code: &str, msg: String| -> R<String> {
+        fail_event(code, &msg);
+        die(msg)
+    };
+    let Some(left) = left_account(c, table, who)? else {
+        let (name, ..) = mark_target(c, table, who)?; // 没有这个账号的在这里说
+        return no("unsupported", format!("「{name}」不用选 Team：账号移出或删除以后，不知道它来自哪个 Team 的才要选"));
+    };
+    let name = left.name();
+    if !left.team_open {
+        return match left.team.as_deref().and_then(crate::core::team::load_team) {
+            Some(team) => no("unsupported", format!("「{name}」是 Team「{}」给的，不用选", team.name)),
+            None => no("unsupported", format!("这台设备没有和哪个 Team 的设备同步，「{name}」不用选 Team")),
+        };
+    }
+    if to == "default" {
+        marks::set_team(t().name, &marks::Target::account(t().name, &left.email, None))?;
+        return Ok(format!("已清掉「{name}」的 Team 标记，它的封号记录、套餐和来源以后只留在这台设备上"));
+    }
+    let team = match super::team::find_team(Some(to)) {
+        Ok(team) => team,
+        Err(why) => return no("team_no_team", why),
+    };
+    let target = marks::Target::account(t().name, &left.email, Some(&team.id));
+    if !target.given() {
+        return no("unsupported", format!("现在选不了这个 Team：{}", super::team::hub_missing_why(&team.id)));
+    }
+    marks::set_team(t().name, &target)?;
+    Ok(format!("已把「{name}」归到 Team「{}」，它的封号记录、套餐和来源会同步给这个 Team 的设备", team.name))
 }
 
 /// 要标的是哪个账号：(叫法, 照什么认它, 在用的是账号表的键)。账号表里的、移出或删除了的写法同 `cca risk banned`，只有封号记录的（别的设备
@@ -289,8 +345,7 @@ fn cmd_risk_mark(args: &[String]) -> R<()> {
 fn mark_target(c: &Dict, table: &Dict, who: &str) -> R<(String, marks::Target, Option<String>)> {
     let tool = t();
     if let Some(left) = left_account(c, table, who)? {
-        let hub = hubs()?.into_iter().find(|h| Some(h.kind.team()) == left.team);
-        return Ok((left.name().to_string(), marks::Target::account(tool.name, &left.email, hub.as_ref()), None));
+        return Ok((left.name().to_string(), marks::Target::account(tool.name, &left.email, left.team.as_deref()), None));
     }
     let named = |k: &str| {
         let (alias, email) = parse_key(k);
@@ -317,7 +372,8 @@ fn mark_target(c: &Dict, table: &Dict, who: &str) -> R<(String, marks::Target, O
         return die(API);
     }
     let email = cemetery::who_of(&key, tool);
-    let target = marks::Target::account(tool.name, &email, store::account_team_hub(tool, &key, &v).as_ref());
+    let team = store::account_team_hub(tool, &key, &v).map(|h| h.kind.team());
+    let target = marks::Target::account(tool.name, &email, team.as_deref());
     let live = (!cemetery::is_banned(tool, &email)).then(|| key.clone());
     Ok((name_of(&key), target, live))
 }

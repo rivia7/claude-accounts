@@ -204,7 +204,7 @@ data class AppState(
      */
     val cemeteryAxis: HostCemetery.Axis = HostCemetery.Axis.Plan,
     val cemeteryGroupID: String? = null,
-    /** 在那一页上标的套餐、来源（AppModel.markCemetery）：电脑放上来新的状态以前，界面先照它显示（cemeteryMarked） */
+    /** 在那一页上标的套餐、来源、属于哪个 Team（AppModel.markCemetery）：电脑放上来新的状态以前，界面先照它显示（cemeteryMarked） */
     val cemeteryMarks: Map<CemeteryMark, CemeteryMarked> = emptyMap(),
     /** 截图用的（调试版 TestDriver 的 --es scroll）：「Claude 墓碑」页一出来就滚到哪一节（CemeteryPage 的编号） */
     val cemeteryScroll: String? = null,
@@ -339,12 +339,12 @@ data class AppState(
         return if (l.usable) null else if (l.busy) "电脑没有回应（可能已休眠）" else "电脑暂时没有连接服务器"
     }
 
-    /** 能在「Claude 墓碑」页上标套餐、来源：那台电脑让这台手机管理它，启动器在线（正在做别的也能标，排着队） */
+    /** 能在「Claude 墓碑」页上标套餐、来源、属于哪个 Team：那台电脑让这台手机管理它，启动器在线（正在做别的也能标，排着队） */
     fun canMark(p: Peer): Boolean = manageable(p) && manageOffline(p) == null
 
     /** 刚标的那一项先照它显示（空的是清掉了）：还排着、正在请的，电脑标好了、新的状态还没放上来的（最多等一分钟）；null 照电脑放上来的 */
-    fun cemeteryMarked(p: Peer, account: String, axis: HostCemetery.Axis, now: Double): String? {
-        val m = cemeteryMarks[CemeteryMark(p.pid, account, axis)] ?: return null
+    fun cemeteryMarked(p: Peer, account: String, item: HostCemetery.MarkItem, now: Double): String? {
+        val m = cemeteryMarks[CemeteryMark(p.pid, account, item)] ?: return null
         val done = m.done ?: return m.value
         return if (now - done < 60 && (status(p)?.at ?: 0.0) < done) m.value else null
     }
@@ -1341,7 +1341,7 @@ class AppModel(
         }
     }
 
-    // 「Claude 墓碑」页的分组、标记套餐和来源（iPhone 的同名几个，Mac App 的 markCemetery）
+    // 「Claude 墓碑」页的分组，标记套餐、来源、属于哪个 Team（iPhone 的同名几个，Mac App 的 markCemetery）
 
     /** 「分组对比」换一种分法：从全部的看起 */
     fun setCemeteryAxis(a: HostCemetery.Axis) = mutable.update { if (it.cemeteryAxis == a) it else it.copy(cemeteryAxis = a, cemeteryGroupID = null) }
@@ -1353,11 +1353,11 @@ class AppModel(
     fun setCemeteryScroll(to: String?) = mutable.update { it.copy(cemeteryScroll = to) }
 
     /**
-     * 标一个 Claude 账号的套餐、来源；account 是它在「Claude 墓碑」页上的编号，value 空的是清掉标记。电脑一次只做一样、同一台手机两次要隔几秒（joinGap）：
-     * 接着标几个的排着队，一个一个请，不用等上一个
+     * 标一个 Claude 账号的套餐、来源、是不是配对的这个 Team 给的；account 是它在「Claude 墓碑」页上的编号，value 空的是清掉标记。电脑一次只做一样、
+     * 同一台手机两次要隔几秒（joinGap）：接着标几个的排着队，一个一个请，不用等上一个
      */
-    fun markCemetery(account: String, axis: HostCemetery.Axis, value: String, p: Peer) {
-        val mark = CemeteryMark(p.pid, account, axis)
+    fun markCemetery(account: String, item: HostCemetery.MarkItem, value: String, p: Peer) {
+        val mark = CemeteryMark(p.pid, account, item)
         mutable.update { it.copy(cemeteryMarks = it.cemeteryMarks + (mark to CemeteryMarked(value))) }
         if (mark !in markQueue) markQueue += mark
         nextMark(p)
@@ -1376,13 +1376,13 @@ class AppModel(
             return
         }
         markQueue -= mark
-        manage(ManageOp.RiskMark(mark.account, mark.axis, m.value), p)
+        manage(ManageOp.RiskMark(mark.account, mark.item, m.value), p)
     }
 
     /** 标的那一项有结果了：标好的记下时候，没标成的不照它显示了。连不上电脑的，后面排着的也不标了 */
     private fun noteMark(op: ManageOp, p: Peer, r: ManageResult) {
         if (op !is ManageOp.RiskMark) return
-        val mark = CemeteryMark(p.pid, op.account, op.axis)
+        val mark = CemeteryMark(p.pid, op.account, op.item)
         val again = mark in markQueue // 又改了主意、还排着的先不算
         when (r) {
             is ManageResult.Done, ManageResult.Pending -> if (!again) {

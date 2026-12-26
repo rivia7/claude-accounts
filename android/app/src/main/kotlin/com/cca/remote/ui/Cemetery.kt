@@ -231,7 +231,7 @@ internal fun LazyListScope.cemeteryItems(
     if (stats.bannedAccounts > 0) piece("cemetery-figures") { CemeteryFigures(stats) }
 
     val tombs = cm.sortedTombs(page.order)
-    piece("cemetery-tombs") { CemeteryTombsHead(stats, tombs, whole = group == null, page) }
+    piece("cemetery-tombs") { CemeteryTombsHead(stats, tombs, whole = group == null, if (markable) cm.teamless else 0, page) }
     if (stats.bannedAccounts > 0) {
         rows(tombs, { it.id }) { CemeteryGoneRow(model, state, peer, it, now, longest, markable, page.lit == it.id) }
         foot(
@@ -579,15 +579,16 @@ private fun CemeteryHead(title: String, action: @Composable () -> Unit = {}) {
     }
 }
 
-/** 「已封号」：能换先后，没有时说怎么记；whole：是全部账号的，不是选中的一组的 */
+/** 「已封号」：能换先后，没有时说怎么记；whole：是全部账号的，不是选中的一组的；teamless：几个要选属于哪个 Team */
 @Composable
-private fun CemeteryTombsHead(s: HostCemetery.Stats, tombs: List<HostCemetery.TombItem>, whole: Boolean, page: CemeteryPage) {
+private fun CemeteryTombsHead(s: HostCemetery.Stats, tombs: List<HostCemetery.TombItem>, whole: Boolean, teamless: Int, page: CemeteryPage) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         CemeteryHead(if (s.bannedAccounts == 0) "已封号" else "已封号（${s.bannedAccounts}）") {
             if (tombs.size > 1) CemeteryOrderMenu(page.order) { page.order = it }
         }
         if (s.bannedAccounts == 0) CemeteryNote(if (whole) Texts.cemeteryNoBans else Texts.cemeteryNoBansHere)
         else if (tombs.any { it.protected }) CemeteryNote(Texts.cemeteryBannedNote)
+        if (teamless > 0) CemeteryNote(Texts.cemeteryTeamless(teamless))
     }
 }
 
@@ -721,7 +722,7 @@ private fun CemeteryRowIcon(kind: CemeteryPainter.Glyph, tier: String) {
     ) { CemeteryGlyph(kind, if (stone) 25f else 21f, Modifier.offset(y = (if (stone) 2.5f else 0f).dp), tier) }
 }
 
-/** 名字，下面是套餐和来源 */
+/** 名字，下面是套餐、来源、属于哪个 Team：一行排不下的换行 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RowScope.CemeteryRowHead(name: String, marks: @Composable () -> Unit) {
@@ -772,9 +773,12 @@ private fun CemeteryAmount(cents: Int, requests: Int) {
     }
 }
 
-// ---- 标记套餐、来源
+// ---- 标记套餐、来源、属于哪个 Team
 
-/** 一个账号的套餐和来源（在用的、不在用了的都是这几项）；planMarkable：套餐能标（在用的，套餐照官方的账号信息，看不出来的才能标） */
+/**
+ * 一个账号的套餐和来源（在用的、不在用了的都是这几项）；planMarkable：套餐能标（在用的，套餐照官方的账号信息，看不出来的才能标）；
+ * team：电脑上的 cca 说不准来自哪个 Team 的才有
+ */
 private class Marked(
     val id: String,
     val plan: String,
@@ -783,8 +787,9 @@ private class Marked(
     val planMarked: Boolean,
     val planMarkable: Boolean,
     val source: String,
+    val team: HostCemetery.TeamPick? = null,
 ) {
-    constructor(t: HostCemetery.TombItem) : this(t.id, t.plan, t.planTier, t.planGroup, t.planMarked, true, t.source)
+    constructor(t: HostCemetery.TombItem) : this(t.id, t.plan, t.planTier, t.planGroup, t.planMarked, true, t.source, t.team)
     constructor(a: HostCemetery.ActiveAccount) : this(a.id, a.plan, a.planTier, a.planGroup, a.planMarked, a.planMarkable, a.source)
 }
 
@@ -792,50 +797,58 @@ private class Marked(
 @Composable
 private fun CemeteryMarks(model: AppModel, state: AppState, peer: Peer, a: Marked, now: Double, markable: Boolean) {
     if (markable && a.planMarkable) {
-        CemeteryMarkMenu(model, state, peer, a.id, HostCemetery.Axis.Plan, a.planGroup, a.plan, a.planMarked, now)
+        CemeteryMarkMenu(model, state, peer, a.id, HostCemetery.MarkItem.Plan, a.planGroup, a.plan, a.planMarked, now)
     } else if (a.plan.isNotEmpty()) {
         PlanBadge(a.plan, a.tier)
     }
     val from = Texts.cemeterySourceName(a.source)
     if (markable) {
-        CemeteryMarkMenu(model, state, peer, a.id, HostCemetery.Axis.Source, a.source, from, a.source != HostCemetery.unmarked, now)
+        CemeteryMarkMenu(model, state, peer, a.id, HostCemetery.MarkItem.Source, a.source, from, a.source != HostCemetery.unmarked, now)
     } else if (from.isNotEmpty()) {
-        CemeteryChip(HostCemetery.Axis.Source, a.source, from)
+        CemeteryChip(HostCemetery.MarkItem.Source, a.source, from)
+    }
+    if (markable && a.team != null) {
+        val set = a.team == HostCemetery.TeamPick.This
+        CemeteryMarkMenu(model, state, peer, a.id, HostCemetery.MarkItem.Team, if (set) a.team.raw else "", null, set, now)
     }
 }
 
-/** 标一项的菜单：标过的、看得出来的写着是什么，别的是虚线框的「标记套餐」「标记来源」；marked：是人标的，能清掉 */
+/**
+ * 标一项的菜单：标过的、看得出来的写着是什么，别的是虚线框的「标记套餐」「标记来源」「属于哪个 Team」；text：官方的账号信息里看得出来的写法（Max 5x），
+ * null 照选的那一样叫什么写；marked：是人标的，能清掉
+ */
 @Composable
 private fun CemeteryMarkMenu(
     model: AppModel,
     state: AppState,
     peer: Peer,
     account: String,
-    axis: HostCemetery.Axis,
+    item: HostCemetery.MarkItem,
     value: String,
-    text: String,
+    text: String?,
     marked: Boolean,
     now: Double,
 ) {
     // 刚标的、排着队的先照选的显示
-    val mine = state.cemeteryMarked(peer, account, axis, now)
-    val id = mine?.ifEmpty { HostCemetery.unmarked } ?: value
-    val shown = if (mine == null) text else if (id == HostCemetery.unmarked) "" else Texts.cemeteryGroupName(axis, id)
+    val mine = state.cemeteryMarked(peer, account, item, now)
+    val id = mine ?: value
+    val team = state.status(peer)?.team?.name?.ifEmpty { null } ?: peer.team.orEmpty()
+    val shown = text?.takeIf { mine == null } ?: if (id in item.choices) Texts.cemeteryMarkName(item, id, team) else ""
     val clearable = mine?.isNotEmpty() ?: marked
-    val ask = Texts.cemeteryMarkLabel(axis)
-    var open by remember(account, axis) { mutableStateOf(false) }
+    val ask = Texts.cemeteryMarkLabel(item)
+    var open by remember(account, item) { mutableStateOf(false) }
     fun mark(v: String) {
         open = false
-        if (v != id || !clearable) model.markCemetery(account, axis, v, peer)
+        if (v != id || !clearable) model.markCemetery(account, item, v, peer)
     }
     Box {
         CemeteryChip(
-            axis, id, shown.ifEmpty { ask }, empty = shown.isEmpty(), menu = true,
+            item, id, shown.ifEmpty { ask }, empty = shown.isEmpty(), menu = true,
             modifier = Modifier.clip(CircleShape).clickable(state.canMark(peer), role = Role.Button) { open = true }
                 .semantics { contentDescription = if (shown.isEmpty()) ask else "$ask，现在是$shown" },
         )
         DropdownMenu(open, onDismissRequest = { open = false }) {
-            for (c in axis.choices) CheckedItem(Texts.cemeteryGroupName(axis, c), c == id) { mark(c) }
+            for (c in item.choices) CheckedItem(Texts.cemeteryMarkName(item, c, team), c == id) { mark(c) }
             if (clearable) {
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                 DropdownMenuItem(
@@ -850,7 +863,7 @@ private fun CemeteryMarkMenu(
 
 /** 和 PlanBadge 一样的小胶囊；能点开的右边一个小箭头，还没标的是虚线框 */
 @Composable
-private fun CemeteryChip(axis: HostCemetery.Axis, id: String, text: String, modifier: Modifier = Modifier, empty: Boolean = false, menu: Boolean = false) {
+private fun CemeteryChip(item: HostCemetery.MarkItem, id: String, text: String, modifier: Modifier = Modifier, empty: Boolean = false, menu: Boolean = false) {
     val p = palette
     Row(
         modifier.then(
@@ -866,8 +879,18 @@ private fun CemeteryChip(axis: HostCemetery.Axis, id: String, text: String, modi
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (!empty) CemeteryGroupMark(axis, id, 9.dp)
-        Text(text, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = p.secondary, maxLines = 1)
+        if (!empty) {
+            when (item) {
+                HostCemetery.MarkItem.Plan -> CemeteryGroupMark(HostCemetery.Axis.Plan, id, 9.dp)
+                HostCemetery.MarkItem.Source -> CemeteryGroupMark(HostCemetery.Axis.Source, id, 9.dp)
+                HostCemetery.MarkItem.Team -> GlyphIcon(Glyph.People, tint = p.secondary, size = 13.dp)
+            }
+        }
+        // 一个就比整行宽的（名字很长的 Team）省略，箭头留着
+        Text(
+            text, Modifier.weight(1f, fill = false), style = Type.caption.copy(fontWeight = FontWeight.Medium), color = p.secondary, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (menu) GlyphIcon(Glyph.Down, tint = p.tertiary, size = 9.dp)
     }
 }

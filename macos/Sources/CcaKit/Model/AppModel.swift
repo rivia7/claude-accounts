@@ -2214,7 +2214,7 @@ final class AppModel {
     var cemeteryGroup: StateCemetery.Group? {
         cemeteryGroupID.flatMap { id in state?.cemetery?.groups(cemeteryAxis).first { $0.id == id } }
     }
-    /// 正在标的套餐、来源（空的是清掉）：读到新的 state 以前先照它显示
+    /// 正在标的套餐、来源、属于哪个 Team（空的是清掉）：读到新的 state 以前先照它显示
     private(set) var cemeteryMarking: [CemeteryMark: String] = [:]
     var riskSettings: RiskSettings? { state?.config?.risk }
     private(set) var riskInterceptPending: Bool? = nil
@@ -2291,13 +2291,13 @@ final class AppModel {
         markBanned(.claude, target: item.email, name: item.name, detail: Texts.cemeteryMarkDetail(item, now: Date().timeIntervalSince1970))
     }
 
-    /// 标一个 Claude 账号的套餐、来源（`cca risk mark`）；value 空的是清掉标记。几个账号能接着标，不用等上一个
+    /// 标一个 Claude 账号的套餐、来源、属于哪个 Team（`cca risk mark`）；value 空的是清掉标记。几个账号能接着标，不用等上一个
     func markCemetery(_ mark: CemeteryMark, _ value: String, name: String) {
         guard phase == .ready, let client, state?.cemetery?.grouped == true, cemeteryMarking[mark] == nil else { return }
         cemeteryMarking[mark] = value
         let prompter = hooks.prompter
         Task { [weak self] in
-            let res = await client.execute(.riskMark(mark.who, mark.axis, value), prompter: prompter)
+            let res = await client.execute(.riskMark(mark.who, mark.item, value), prompter: prompter)
             guard let self else { return }
             self.finish(res, failureTitle: "标记「\(name)」失败", success: nonEmpty(res.resultEvent?.message) ?? "已标记")
             await self.loadState()

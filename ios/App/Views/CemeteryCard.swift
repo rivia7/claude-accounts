@@ -348,6 +348,31 @@ struct CemeteryGlyph: View {
     }
 }
 
+/// 几个小胶囊挨着排，放不下的换到下一行；一个就比整行宽的（名字很长的 Team）压到一行宽，里面的字自己省略
+struct ChipFlow: Layout {
+    let spacing: CGFloat
+
+    private func place(_ width: CGFloat, _ subviews: Subviews) -> (at: [CGRect], size: CGSize) {
+        var at: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0, tall: CGFloat = 0, wide: CGFloat = 0
+        for s in subviews {
+            var size = s.sizeThatFits(.unspecified)
+            if size.width > width { size = s.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            // 正好放得下的，别因为小数的零头换行
+            if x > 0, x + size.width > width + 0.5 { (x, y, tall) = (0, y + tall + spacing, 0) }
+            at.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            (tall, wide) = (max(tall, size.height), max(wide, x + size.width))
+            x += size.width + spacing
+        }
+        return (at, CGSize(width: wide, height: y + tall))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { place(proposal.width ?? .infinity, subviews).size }
+
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (s, r) in zip(subviews, place(b.width, subviews).at) { s.place(at: CGPoint(x: b.minX + r.minX, y: b.minY + r.minY), proposal: ProposedViewSize(r.size)) }
+    }
+}
+
 /// 分组对比的几张小卡片，一样宽的几格：放得下几格就排几格，每行都排得满（三张在只放得下两张的地方一行一张，不空出一格），每行一样高
 struct EvenGrid: Layout {
     let minWidth: CGFloat

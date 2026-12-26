@@ -218,7 +218,8 @@ enum Op {
     RiskBan { account: String },
     /// 撤销封号墓碑或消除疑似封禁（`cca [工具] risk unban <账号或墓碑编号>`）
     RiskUnban { account: Option<String>, tool: Option<String>, tomb: Option<String> },
-    /// 「Claude 墓碑」页上标记一个账号的套餐、来源（`cca risk mark <账号|记录编号> plan|source 值`）；account 是它在那一页上的编号，value 是 default 清掉
+    /// 「Claude 墓碑」页上标记一个账号的套餐、来源（`cca risk mark <账号|记录编号> plan|source 值`），选它是不是这个配对的 Team 给的（item 是 team，
+    /// value 是 this）；account 是它在那一页上的编号，value 是 default 清掉
     RiskMark { account: String, item: &'static str, value: &'static str },
 }
 
@@ -485,12 +486,17 @@ impl Op {
                 Op::RiskUnban { account: acc, tool: tl, tomb: tb }
             }
             "risk_mark" => {
-                let item = marks::ITEMS.into_iter().find(|i| d.str("i").as_deref() == Some(i.key))?;
-                let value = match &*d.str("m")? {
-                    "default" => "default",
-                    v => item.values.iter().find(|(id, _)| *id == v)?.0,
+                let (item, said) = (d.str("i")?, d.str("m")?);
+                let (item, values) = match marks::ITEMS.into_iter().find(|i| i.key == &*item) {
+                    Some(i) => (i.key, i.values),
+                    None if &*item == "team" => ("team", &[("this", "")][..]),
+                    None => return None,
                 };
-                Op::RiskMark { account: account()??, item: item.key, value }
+                let value = match &*said {
+                    "default" => "default",
+                    v => values.iter().find(|(id, _)| *id == v)?.0,
+                };
+                Op::RiskMark { account: account()??, item, value }
             }
             _ => return None,
         })
@@ -549,6 +555,7 @@ impl Op {
             Op::RiskUnmute { .. } => "恢复换账号提醒",
             Op::RiskBan { .. } => "标记为已封号",
             Op::RiskUnban { .. } => "撤销封号标记",
+            Op::RiskMark { item: "team", .. } => "标记是哪个 Team 给的",
             Op::RiskMark { .. } => "标记账号的套餐、来源",
         }
     }
@@ -859,6 +866,8 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
                 Some(x) => x.key,
                 None => left(hub, p, account).or_else(|| stranger(p, account)).ok_or("no_account")?,
             };
+            let team = hub.team();
+            let value = if *item == "team" && *value == "this" { team.as_str() } else { value };
             (vec![cca("claude", &["risk", "mark", &who, item, value])], None)
         }
         // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
@@ -1457,7 +1466,20 @@ mod tests {
             mark(r#","i":"source","m":"default""#),
             Some(Op::RiskMark { account: a.into(), item: "source", value: "default" })
         );
-        for bad in [r#","i":"plan","m":"own""#, r#","i":"source""#, r#","i":"name","m":"pro""#, ""] {
+        for team in ["this", "default"] {
+            assert_eq!(
+                mark(&format!(r#","i":"team","m":"{team}""#)),
+                Some(Op::RiskMark { account: a.into(), item: "team", value: team }),
+                "是不是这个配对的 Team 给的"
+            );
+        }
+        for bad in [
+            r#","i":"plan","m":"own""#,
+            r#","i":"source""#,
+            r#","i":"name","m":"pro""#,
+            r#","i":"team","m":"abababababababababababababababab""#,
+            "",
+        ] {
             assert_eq!(mark(bad), None, "{bad}");
         }
         assert_eq!(op(r#"{"v":1,"op":"risk_mark","i":"plan","m":"pro"}"#), None);

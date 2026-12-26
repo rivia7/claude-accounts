@@ -13,9 +13,9 @@ func riskTests() async {
               .riskImpossibleTravel, .riskDeadRepo, .riskRepoHandoff, .riskSessionPollution].allSatisfy(FailCode.allKnown.contains)
           && ConsentItem.allKnown.contains(.riskConflict))
 
-    check("CcaWatcher 识别 risk/ 下的状态与同步缓存，忽略锁文件",
+    check("CcaWatcher 识别 risk/ 下的记录和同步来的，忽略锁文件、每同步一次都改写的 sync.json",
           CcaWatcher.classify(relative: "risk/local.json") == .state
-          && CcaWatcher.classify(relative: "risk/sync.json") == .state
+          && CcaWatcher.classify(relative: "risk/sync.json") == nil
           && CcaWatcher.classify(relative: "risk/team.0123456789abcdef0123456789abcdef.remote.json") == .state
           && CcaWatcher.classify(relative: "risk/risk.lock") == nil)
 

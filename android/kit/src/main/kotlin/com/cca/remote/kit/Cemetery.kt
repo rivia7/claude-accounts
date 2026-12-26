@@ -17,11 +17,20 @@ data class HostCemetery(
     /** 「已封号」那个列表怎么排 */
     enum class SortOrder { Recent, Shortest, Longest, Cents }
 
-    /** 「分组对比」按什么分：套餐、来源。人能标的也是这两项（ManageOp.RiskMark）；choices 是能标成什么（电脑上的 cca risk mark 认的） */
-    enum class Axis(val raw: String, val choices: List<String>) {
+    /** 「分组对比」按什么分：套餐、来源 */
+    enum class Axis(val raw: String) { Plan("plan"), Source("source") }
+
+    /** 人能标的一项（ManageOp.RiskMark）；choices 是能标成什么（宿主的 ops.rs 认的） */
+    enum class MarkItem(val raw: String, val choices: List<String>) {
         Plan("plan", listOf("pro", "max", "ultra")),
         Source("source", listOf("own", "bought")),
+
+        /** 是哪个 Team 给的：电脑上的 cca 说不准的那些才能选（TombItem.team）；手机上只能选配对的那个，别的 Team 到电脑上选 */
+        Team("team", listOf("this")),
     }
+
+    /** 电脑上的 cca 说不准是哪个 Team 给的，人选了没有：This 是选了这个配对的 Team；Unknown 是还不知道，封号记录、套餐和来源只留在那台电脑上 */
+    enum class TeamPick(val raw: String) { This("this"), Unknown("unknown") }
 
     /** 存活率掉的一级：有账号用到这么久的时候被封，从那以后还剩百分之几 */
     data class Drop(val secs: Double, val pct: Double) {
@@ -189,6 +198,8 @@ data class HostCemetery(
         val requests: Int = 0,
         /** 封号还不到 30 天：它用过的出口，别的账号还不能用（移出、删除以后才标记的不算） */
         val protected: Boolean = false,
+        /** 是哪个 Team 给的能由人选的才有；电脑上的 cca 自己知道的、旧版的电脑是 null */
+        val team: TeamPick? = null,
     ) {
         companion object {
             fun fromJson(x: Any?): TombItem? {
@@ -213,10 +224,14 @@ data class HostCemetery(
                     cents = count(j["cents"]),
                     requests = count(j["reqs"]),
                     protected = jsonBool(j["protected"]) == true,
+                    team = TeamPick.entries.firstOrNull { it.raw == j["team"] },
                 )
             }
         }
     }
+
+    /** 已封号的里有几个还不知道来自哪个 Team */
+    val teamless: Int get() = tombs.count { it.team == TeamPick.Unknown }
 
     /** 能分组对比、能标套餐和来源：旧版的电脑没有 */
     val grouped: Boolean get() = plans.isNotEmpty() && sources.isNotEmpty()

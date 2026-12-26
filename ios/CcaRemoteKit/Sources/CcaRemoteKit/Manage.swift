@@ -116,9 +116,10 @@ public enum ManageOp: Equatable, Sendable {
     case riskUnbanAccount(account: String)
     /// 按墓碑编号撤销一条 30 天封号墓碑（cca [工具] risk unban 墓碑编号，用于已删死号的墓碑）
     case riskUnbanTomb(tool: String, tomb: String)
-    /// 标一个 Claude 账号的套餐、来源（cca risk mark）：account 是「Claude 墓碑」页上那一项的编号（在用的、已封号的、已移出或删除的都行），value 在
-    /// HostCemetery.Axis.choices 里，空的是清掉标记。那台电脑的 HostCemetery.grouped 时才有
-    case riskMark(account: String, axis: HostCemetery.Axis, value: String)
+    /// 标一个 Claude 账号的套餐、来源，或者是不是配对的这个 Team 给的（cca risk mark）：account 是「Claude 墓碑」页上那一项的编号（在用的、已封号的、
+    /// 已移出或删除的都行），value 在 HostCemetery.MarkItem.choices 里，空的是清掉标记。那台电脑的 HostCemetery.grouped 时才有；
+    /// team 只给 HostCemetery.TombItem.team 不是 nil 的
+    case riskMark(account: String, item: HostCemetery.MarkItem, value: String)
 
     /// 别名最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样）
     public static let aliasMax = 64
@@ -348,9 +349,9 @@ public enum ManageOp: Equatable, Sendable {
         case .riskUnbanTomb(let tool, let tomb):
             guard LaunchTemplate.tools.contains(tool), HostRisk.tombIDOK(tomb) else { return nil }
             s += "\"risk_unban\",\"k\":\"\(tool)\",\"n\":\"\(tomb)\""
-        case .riskMark(let account, let axis, let value):
-            guard lowerHex(account, 16), value.isEmpty || axis.choices.contains(value) else { return nil }
-            s += "\"risk_mark\",\"a\":\"\(account)\",\"i\":\"\(axis.rawValue)\",\"m\":\"\(value.isEmpty ? "default" : value)\""
+        case .riskMark(let account, let item, let value):
+            guard lowerHex(account, 16), value.isEmpty || item.choices.contains(value) else { return nil }
+            s += "\"risk_mark\",\"a\":\"\(account)\",\"i\":\"\(item.rawValue)\",\"m\":\"\(value.isEmpty ? "default" : value)\""
         }
         let b = Bytes(utf8: s + "}")
         return b.count <= Self.payloadMax ? b : nil

@@ -1496,7 +1496,7 @@ class LaunchManageTest {
         }
     }
 
-    /** 「Claude 墓碑」页的分组对比、标记套餐和来源：接着标几样的一个一个请电脑做，没轮到的先照选的显示；标好了分组跟着变 */
+    /** 「Claude 墓碑」页的分组对比，标记套餐、来源、属于哪个 Team：接着标几样的一个一个请电脑做，没轮到的先照选的显示；标好了分组跟着变 */
     @Test
     fun cemeteryGroupsAndMarks() {
         withModel(Hosted()) { model, main ->
@@ -1533,11 +1533,11 @@ class LaunchManageTest {
             // 同一项改了主意的照后一次的：头一次的已经在请了，做完接着请后一次的
             val w = cm().tombs.first { it.name == "w***" }.id
             runBlocking(main) {
-                model.markCemetery(w, plan, "max", p)
-                model.markCemetery(w, plan, "pro", p)
-                model.markCemetery(w, source, "bought", p)
+                model.markCemetery(w, HostCemetery.MarkItem.Plan, "max", p)
+                model.markCemetery(w, HostCemetery.MarkItem.Plan, "pro", p)
+                model.markCemetery(w, HostCemetery.MarkItem.Source, "bought", p)
             }
-            fun shown(id: String) = listOf(plan, source).map { s().cemeteryMarked(p, id, it, nowEpoch()) }
+            fun shown(id: String) = listOf(HostCemetery.MarkItem.Plan, HostCemetery.MarkItem.Source).map { s().cemeteryMarked(p, id, it, nowEpoch()) }
             assertEquals("正在做别的也能接着标", listOf(true, true), listOf(s().canMark(p), s().manageBlocked(p) != null))
             assertEquals(listOf("pro", "bought"), shown(w))
             assertEquals("「" + p.name + "」：已把「w***」标记为 Max", said(Toast.Style.Success))
@@ -1552,9 +1552,22 @@ class LaunchManageTest {
             // 在用的、官方的账号信息看得出套餐的：电脑不标，就不再照选的显示
             val work = cm().active.first { it.name == "工作" }
             assertFalse(work.planMarkable)
-            runBlocking(main) { model.markCemetery(work.id, plan, "max", p) }
+            runBlocking(main) { model.markCemetery(work.id, HostCemetery.MarkItem.Plan, "max", p) }
             assertEquals("这个账号不能标记套餐", said(Toast.Style.Warning))
             assertEquals(listOf(null, null), shown(work.id))
+
+            // 不知道来自哪个 Team 的：选配对的这个，再清掉
+            fun ken() = cm().tombs.first { it.name == "老主力" }
+            assertEquals(listOf(HostCemetery.TeamPick.Unknown, 1), listOf(ken().team, cm().teamless))
+            runBlocking(main) { model.markCemetery(ken().id, HostCemetery.MarkItem.Team, "this", p) }
+            assertEquals("「" + p.name + "」：已把「老主力」归到 Team「" + p.team + "」，它的封号记录、套餐和来源会同步给这个 Team 的设备", said(Toast.Style.Success))
+            assertEquals("this", s().cemeteryMarked(p, ken().id, HostCemetery.MarkItem.Team, nowEpoch()))
+            runBlocking(main) { model.fetch() }
+            assertEquals(listOf(HostCemetery.TeamPick.This, 0), listOf(ken().team, cm().teamless))
+            runBlocking(main) { model.markCemetery(ken().id, HostCemetery.MarkItem.Team, "", p) }
+            assertEquals("「" + p.name + "」：已清掉「老主力」的 Team 标记，它的封号记录、套餐和来源以后只留在这台设备上", said(Toast.Style.Success))
+            runBlocking(main) { model.fetch() }
+            assertEquals(HostCemetery.TeamPick.Unknown, ken().team)
         }
     }
 }

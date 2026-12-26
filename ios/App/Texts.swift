@@ -726,7 +726,7 @@ enum Texts {
         case .riskUnmute: return "恢复换账号提醒"
         case .riskBan: return "标记为已封号"
         case .riskUnbanAccount, .riskUnbanTomb: return "撤销封号标记"
-        case .riskMark(_, let axis, _): return cemeteryMarkLabel(axis)
+        case .riskMark(_, let item, _): return item == .team ? "标记是哪个 Team 给的" : cemeteryMarkLabel(item)
         }
     }
 
@@ -830,8 +830,9 @@ enum Texts {
             return "「\(machine)」：" + (nonEmpty(text) ?? "已撤销\(who)的封号标记")
         case .riskUnbanTomb(_, let tb):
             return "「\(machine)」：" + (nonEmpty(text) ?? "已撤销封号记录 #\(String(tb.prefix(8)))")
-        case .riskMark(_, let axis, let value):
-            return "「\(machine)」：" + (nonEmpty(text) ?? (value.isEmpty ? "已清掉\(who)的标记" : "已把\(who)标记为\(cemeteryGroupName(axis, value))"))
+        case .riskMark(_, let item, let value):
+            let said = value.isEmpty ? "已清掉\(who)的标记" : item == .team ? "已把\(who)归到这个 Team" : "已把\(who)标记为\(cemeteryMarkName(item, value))"
+            return "「\(machine)」：" + (nonEmpty(text) ?? said)
         }
     }
 
@@ -1574,7 +1575,7 @@ enum Texts {
         "\(cemeteryAccounts(cm).0)。存活率：" + cemeteryRates(cm).map { "\($0.0) \($0.1)" }.joined(separator: "，")
     }
 
-    // 分组对比、标记套餐和来源（ManageOp.riskMark）
+    // 分组对比，标记套餐、来源、属于哪个 Team（ManageOp.riskMark）
     static let cemeteryCompare = "分组对比"
     static let cemeteryAll = "看全部账号"
     static let cemeteryOnlyUnmarked = "只看没标记的"
@@ -1589,7 +1590,27 @@ enum Texts {
     static func cemeteryAxisLabel(_ axis: HostCemetery.Axis) -> String { axis == .plan ? "按套餐" : "按来源" }
 
     /// 还没标的写在按钮上的
-    static func cemeteryMarkLabel(_ axis: HostCemetery.Axis) -> String { axis == .plan ? "标记套餐" : "标记来源" }
+    static func cemeteryMarkLabel(_ item: HostCemetery.MarkItem) -> String {
+        switch item {
+        case .plan: return "标记套餐"
+        case .source: return "标记来源"
+        case .team: return "属于哪个 Team"
+        }
+    }
+
+    /// 能标的一样叫什么；team：配对的那个 Team 的名字
+    static func cemeteryMarkName(_ item: HostCemetery.MarkItem, _ value: String, team: String = "") -> String {
+        switch item {
+        case .plan: return cemeteryGroupName(.plan, value)
+        case .source: return cemeteryGroupName(.source, value)
+        case .team: return nonEmpty(team) ?? "这个 Team"
+        }
+    }
+
+    /// 已封号的里有几个不知道来自哪个 Team（`HostCemetery.teamless`）；能管理那台电脑时才说
+    static func cemeteryTeamless(_ n: Int) -> String {
+        "有 \(n) 个不知道来自哪个 Team，封号记录和标记只留在电脑上。选好「属于哪个 Team」，就会同步给那个 Team 的设备。别的 Team 到电脑上选。"
+    }
 
     /// 一组的叫法（`plan_group`、`source`；空的、认不出的是没标记）
     static func cemeteryGroupName(_ axis: HostCemetery.Axis, _ id: String) -> String {
@@ -1605,7 +1626,7 @@ enum Texts {
     }
 
     /// 自养、外采；没标过是空的
-    static func cemeterySourceName(_ s: String) -> String { HostCemetery.Axis.source.choices.contains(s) ? cemeteryGroupName(.source, s) : "" }
+    static func cemeterySourceName(_ s: String) -> String { HostCemetery.MarkItem.source.choices.contains(s) ? cemeteryGroupName(.source, s) : "" }
 
     /// 一组有几个账号：“2 个在用 · 3 个已封号”
     static func cemeteryGroupCounts(_ s: HostCemetery.Stats) -> String {
