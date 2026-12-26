@@ -118,22 +118,8 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                 .and_then(|h| h.str("ip").map(|s| s.to_string()))
         })
         .unwrap_or_default();
-    let eff_cc = inp
-        .fresh_cc
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_uppercase())
-        .or_else(|| {
-            cached_h
-                .as_ref()
-                .filter(|h| matches!(h.get("applies"), Some(V::Bool(true))))
-                .and_then(|h| h.str("country").map(|s| s.to_uppercase()))
-        })
-        .unwrap_or_default();
-
     let (cur_ip_h, _) = ip_digests(&lsalt, &eff_ip).unwrap_or_default();
     let (cur_ip_th, _) = tsalt.as_deref().and_then(|s| ip_digests(s, &eff_ip)).unwrap_or_default();
-    let (repo_h, repo_label) = workspace_digest(&lsalt, inp.cwd).unwrap_or_default();
-    let repo_th = tsalt.as_deref().and_then(|s| workspace_digest(s, inp.cwd).map(|(h, _)| h)).unwrap_or_default();
 
     let mut warns: Vec<String> = Vec::new();
     // 非阻断跨设备提示（Team 服务器不可达、其他设备后台闲置 >10 分钟）
@@ -207,12 +193,24 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     let is_headless_helper = ["CCA_SWARM_WORKER", "CCA_REVIEWER", "CCA_IOS_HELPER"]
         .iter()
         .any(|k| crate::py::proc::getenv(k).is_some_and(|v| !v.is_empty()));
-    if is_headless_helper {
+    if is_headless_helper || !asks {
         return PreflightDecision::Allow { warns: Vec::new(), rewritten_args: None, note: None, mute_repo_to_save: None };
     }
-    if !asks {
-        return PreflightDecision::Allow { warns, rewritten_args: None, note: None, mute_repo_to_save: None };
-    }
+
+    // 上面两类硬阻断用不着的，到这里才算（默认不查，每次启动都走不到这里）：出口在哪个国家、现在在哪个仓库
+    let eff_cc = inp
+        .fresh_cc
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_uppercase())
+        .or_else(|| {
+            cached_h
+                .as_ref()
+                .filter(|h| matches!(h.get("applies"), Some(V::Bool(true))))
+                .and_then(|h| h.str("country").map(|s| s.to_uppercase()))
+        })
+        .unwrap_or_default();
+    let (repo_h, repo_label) = workspace_digest(&lsalt, inp.cwd).unwrap_or_default();
+    let repo_th = tsalt.as_deref().and_then(|s| workspace_digest(s, inp.cwd).map(|(h, _)| h)).unwrap_or_default();
 
     // 2) 同工具出口撞车（同代理节点或同实测出口 IP → 仅许 once）
     if let Some(table) = inp.tool.tab().or_else(|| load_quiet(&inp.tool.table).and_then(|v| v.as_dict())) {

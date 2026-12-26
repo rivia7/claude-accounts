@@ -165,22 +165,14 @@ private struct CostSessionOrderPicker: View {
 struct CostSessionsEntry: View {
     var body: some View {
         NavigationLink(value: CostPage.sessions) {
-            HStack(spacing: 12) {
+            EntryTile {
                 SessionsMark(size: 22).frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Texts.costSessionsTitle).font(.body.weight(.medium))
                     Text(Texts.costSessionsEntry).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 6)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)

@@ -776,7 +776,7 @@ private struct CemeteryMarkMenu: View {
         let mine = model.cemeteryMarked(account, item, on: peer)
         let id = mine ?? value, team = Texts.nonEmpty(model.status(peer)?.team?.name) ?? peer.team ?? ""
         let name = { (c: String) in Texts.cemeteryMarkName(item, c, team: team) }
-        let shown = mine == nil && text != nil ? text ?? "" : item.choices.contains(id) ? name(id) : ""
+        let shown = (mine == nil ? text : nil) ?? (item.choices.contains(id) ? name(id) : "")
         let clearable = mine.map { !$0.isEmpty } ?? marked
         Menu {
             ForEach(item.choices, id: \.self) { c in

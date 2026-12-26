@@ -33,7 +33,7 @@ struct CemeteryContent: View {
             }
             if !cm.retired.isEmpty {
                 CemeteryListSection("已移出或删除（\(cm.retired.count)）", note: Texts.cemeteryRetiredNote, items: cm.retired) {
-                    CemeteryGoneRow(item: $0, teams: all.teams, now: now, longest: longest, markable: all.grouped, lit: lit.wrappedValue == $0.id, action: 100)
+                    CemeteryGoneRow(item: $0, cemetery: all, now: now, longest: longest, lit: lit.wrappedValue == $0.id, action: 100)
                 }
             }
         } else {
@@ -497,7 +497,7 @@ private struct CemeteryTombsSection: View {
                 if sorted.contains(where: \.protected) { CemeteryNote(Texts.cemeteryBannedNote) }
                 if cemetery.teamless > 0 { CemeteryNote(Texts.cemeteryTeamless(cemetery.teamless)) }
                 CemeteryRows(items: sorted) {
-                    CemeteryGoneRow(item: $0, teams: cemetery.teams, now: now, longest: longest, markable: cemetery.grouped, lit: lit == $0.id, action: undo ? 34 : 0)
+                    CemeteryGoneRow(item: $0, cemetery: cemetery, now: now, longest: longest, lit: lit == $0.id, action: undo ? 34 : 0)
                 }
             }
         }
@@ -508,11 +508,10 @@ private struct CemeteryTombsSection: View {
 private struct CemeteryGoneRow: View {
     @Environment(AppModel.self) private var model
     let item: StateCemetery.TombItem
-    let teams: [StateCemetery.Team]
+    /// 能不能标套餐、来源，能选哪几个 Team 看它
+    let cemetery: StateCemetery
     let now: Double
     let longest: Double
-    /// 能标套餐、来源
-    let markable: Bool
     let lit: Bool
     /// 最右边留给按钮的（没有按钮的行也留着，前面几列才对得齐）
     let action: CGFloat
@@ -525,7 +524,8 @@ private struct CemeteryGoneRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 CemeteryRowHead(name: item.name, email: item.email) {
                     CemeteryMarks(who: item.who, name: item.name, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
-                                  planMarkable: true, source: item.source, teams: item.teamMarkable ? teams : [], team: item.team, markable: markable)
+                                  planMarkable: true, source: item.source, teams: item.teamMarkable ? cemetery.teams : [], picked: cemetery.pickedTeam(item),
+                                  markable: cemetery.grouped)
                 } tags: {
                     if item.protected { Tag(text: "30 天保护期内", color: .orange) }
                 }
@@ -732,9 +732,9 @@ private struct CemeteryMarks: View {
     let planMarked: Bool
     let planMarkable: Bool
     let source: CemeterySource
-    /// 能选属于哪几个 Team；空的是不用选
+    /// 能选属于哪几个 Team（空的是不用选），选着的是哪个
     var teams: [StateCemetery.Team] = []
-    var team: String?
+    var picked: StateCemetery.Team?
     let markable: Bool
 
     var body: some View {
@@ -748,9 +748,8 @@ private struct CemeteryMarks: View {
             CemeteryMarkMenu(mark: CemeteryMark(who: who, item: .source), name: name, value: source.rawValue, text: Texts.cemeterySourceName(source),
                              marked: source != .unknown, choices: CemeterySource.choices.map { ($0.rawValue, Texts.cemeteryGroupName(.source, $0.rawValue)) })
             if !teams.isEmpty {
-                let now = teams.first { $0.id == team }
-                CemeteryMarkMenu(mark: CemeteryMark(who: who, item: .team), name: name, value: now?.id ?? "", text: now?.name ?? "", marked: now != nil,
-                                 choices: teams.map { ($0.id, $0.name) })
+                CemeteryMarkMenu(mark: CemeteryMark(who: who, item: .team), name: name, value: picked?.id ?? "", text: picked?.name ?? "",
+                                 marked: picked != nil, choices: teams.map { ($0.id, $0.name) })
                     .help(Texts.cemeteryTeamHelp)
             }
         }

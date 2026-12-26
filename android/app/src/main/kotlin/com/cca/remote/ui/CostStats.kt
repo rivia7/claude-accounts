@@ -791,21 +791,14 @@ private fun CostOrphanRow(o: CostOrphan, scale: CostScale, now: Double) {
 @Composable
 private fun CostSessionsEntry(model: AppModel) {
     val p = palette
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.tile)
-            .clickable(onClickLabel = "打开会话与评审：各台电脑上每个会话在做什么、折合多少，请谁评审过", role = Role.Button) {
-                model.push(AppTab.Cost, PageRoute.CostSessions)
-            }
-            .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    EntryTile(
+        hint = "打开会话与评审：各台电脑上每个会话在做什么、折合多少，请谁评审过",
+        onClick = { model.push(AppTab.Cost, PageRoute.CostSessions) },
     ) {
         Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) { SessionsMark(22.dp) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(Texts.costSessionsTitle, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary)
             Text(Texts.costSessionsEntry, style = Type.caption, color = p.secondary)
         }
-        GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp)
     }
 }

@@ -70,19 +70,12 @@ private struct RiskPolicyBar: View {
                     HStack(spacing: 16) {
                         ForEach(settings.knobKeys, id: \.rawValue) { k in
                             if let item = settings.knobs[k] {
-                                let cur = model.riskKnobValue(k) ?? item.value
                                 HStack(spacing: 6) {
                                     Text(Texts.riskKnobShortLabel(k)).font(.caption).foregroundStyle(.secondary)
-                                    Picker(Texts.riskKnobShortLabel(k), selection: Binding(get: { model.riskKnobValue(k) ?? item.value },
-                                                                                           set: { model.setRiskKnob(k, to: $0) })) {
-                                        ForEach(item.options(current: cur), id: \.self) { n in
-                                            Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .controlSize(.small)
-                                    .fixedSize()
-                                    .disabled(model.riskKnobPending[k] != nil || model.riskBusy)
+                                    RiskKnobPicker(knob: k, item: item, label: Texts.riskKnobShortLabel(k))
+                                        .labelsHidden()
+                                        .controlSize(.small)
+                                        .fixedSize()
                                 }
                             }
                         }

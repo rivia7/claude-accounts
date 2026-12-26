@@ -299,16 +299,7 @@ struct RiskSettingsSection: View {
                     .disabled(model.riskInterceptPending != nil || model.riskBusy)
                 if model.riskInterceptOn {
                     ForEach(rk.knobKeys, id: \.rawValue) { k in
-                        if let item = rk.knobs[k] {
-                            let cur = model.riskKnobValue(k) ?? item.value
-                            Picker(Texts.riskKnobLabel(k), selection: Binding(get: { model.riskKnobValue(k) ?? item.value },
-                                                                              set: { model.setRiskKnob(k, to: $0) })) {
-                                ForEach(item.options(current: cur), id: \.self) { n in
-                                    Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
-                                }
-                            }
-                            .disabled(model.riskKnobPending[k] != nil || model.riskBusy)
-                        }
+                        if let item = rk.knobs[k] { RiskKnobPicker(knob: k, item: item, label: Texts.riskKnobLabel(k)) }
                     }
                 }
                 Text(Texts.riskSettingsCaption(watchable: !rk.watch.isEmpty))
@@ -319,6 +310,24 @@ struct RiskSettingsSection: View {
                 Text(Texts.riskTitle)
             }
         }
+    }
+}
+
+/// 账号风控的一项时间间隔：设置里和「账号风控」页上的是同一个，正在改的时候先照选的显示、不能再动
+struct RiskKnobPicker: View {
+    @Environment(AppModel.self) private var model
+    let knob: RiskSettings.KnobKey
+    let item: RiskSettings.IntItem
+    let label: String
+
+    var body: some View {
+        let value = Binding(get: { model.riskKnobValue(knob) ?? item.value }, set: { model.setRiskKnob(knob, to: $0) })
+        Picker(label, selection: value) {
+            ForEach(item.options(current: value.wrappedValue), id: \.self) { n in
+                Text(Texts.riskKnobChoice(knob, n, default: item.defaultValue)).tag(n)
+            }
+        }
+        .disabled(model.riskKnobPending[knob] != nil || model.riskBusy)
     }
 }
 

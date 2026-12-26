@@ -24,7 +24,7 @@
 mod show;
 
 use super::marks::{any_without_team, fill_teams, Ident, Mark, Marks, Salts, PLAN};
-use super::store::{all_archived_tombstones, is_late, load_local, marked_by, own_tomb_ids, TOMBSTONE_TTL};
+use super::store::{all_archived_tombstones, is_late, load_local, marked_by, own_tomb_ids, remote_docs, TOMBSTONE_TTL};
 use crate::cmd::cost::{CostView, Spent, SESSIONS_FILE};
 use crate::cmd::fail_event;
 use crate::cmd::hub::hubs;
@@ -188,15 +188,11 @@ impl Stones {
     fn load(tool: &'static Tool, now: f64) -> Stones {
         let local = load_local();
         let hubs = hubs().unwrap_or_default();
+        let docs = remote_docs(&hubs);
         let teams = hubs.iter().map(|h| (h.kind.team(), h.cfg.at("name").py_str())).collect();
-        let marks = Marks::load(&local, tool.name, now);
-        let all = all_archived_tombstones(&local, tool.name, now);
-        if all.is_empty() {
-            let salts = (!marks.is_empty()).then(|| Salts::of(&hubs));
-            return Stones { list: Vec::new(), taken: HashSet::new(), tool, marks, salts, teams };
-        }
+        let marks = Marks::new(&local, &docs, tool.name, now);
         let mine = own_tomb_ids(&local);
-        let list = all
+        let list: Vec<Stone> = all_archived_tombstones(&local, &docs, tool.name, now)
             .into_iter()
             .map(|tb| Stone {
                 own: tb.str("id").is_some_and(|id| mine.contains(&*id)),
@@ -204,7 +200,8 @@ impl Stones {
                 tb,
             })
             .collect();
-        Stones { list, taken: HashSet::new(), tool, marks, salts: Some(Salts::of(&hubs)), teams }
+        let salts = (!list.is_empty() || !marks.is_empty()).then(|| Salts::of(&hubs));
+        Stones { list, taken: HashSet::new(), tool, marks, salts, teams }
     }
 
     /// cca 自己说不准的账号（邮箱小写）是哪个 Team 给的：照人选的；没选过的照封号记录、标记里的摘要（在别的设备上选过、那边知道的）
@@ -354,6 +351,7 @@ impl Gone {
 }
 
 /// 封号记录说的是哪个账号（Gone 的前几项）
+#[derive(Default)]
 struct Who {
     id: String,
     key: Option<String>,
@@ -441,7 +439,7 @@ fn left_of(c: &Dict, tool: &Tool, cv: &CostView, stones: &Stones) -> Vec<Left> {
     let table = tool.tab().unwrap_or_default().items();
     let listed: HashSet<String> = table.iter().filter(|(_, v)| !is_api(v)).map(|(k, _)| parse_key(k).1.to_lowercase()).collect();
     let (parked, given) = (tool.state(c, false).dict("parked").unwrap_or_default(), policy_sources(tool));
-    let joined: Vec<String> = teams().into_iter().map(|t| t.id).collect();
+    let joined = std::cell::LazyCell::new(|| teams().into_iter().map(|t| t.id).collect::<Vec<_>>()); // 哪个账号都用不着时不读
     let one = |email: String| {
         let id = ident(&email);
         let kept = parked.dict(&id);
@@ -593,10 +591,7 @@ pub fn cmd_risk_cemetery(args: &[String]) -> R<()> {
         match a.as_str() {
             "--json" => as_json = true,
             "--color" => color = true,
-            _ => {
-                fail_event("bad_args", USE);
-                return die(USE);
-            }
+            _ => return super::no("bad_args", USE),
         }
     }
     let (c, _, _) = ctx()?;
@@ -666,7 +661,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
         let (plan, node) = (plan_of(tool, &k), node_of(&v).to_string());
         let (banned, mark) = stones.of(&who_of(&k, tool), now);
         if let Some(b) = banned {
-            let who = Who { id, key: Some(k.to_string()), team: None, team_open: false, name: name_of(&k), email };
+            let who = Who { id, key: Some(k.to_string()), name: name_of(&k), email, ..Default::default() };
             tombs.push(fallen(b, mark, who, plan, node, used));
             continue;
         }
@@ -735,7 +730,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
         let id = b.id.clone();
         let name =
             if b.hint.is_empty() { format!("封号记录 #{}", id.chars().take(8).collect::<String>()) } else { b.hint.clone() };
-        let who = Who { id, key: None, team: None, team_open: false, name, email: String::new() };
+        let who = Who { id, name, ..Default::default() };
         tombs.push(fallen(b, mark, who, Plan::default(), String::new(), Used::default()));
     }
 
@@ -1222,7 +1217,7 @@ mod tests {
             ],
             taken: HashSet::new(),
             tool: claude(),
-            marks: Marks::load(&Dict::new(), "claude", now),
+            marks: Marks::new(&Dict::new(), &[], "claude", now),
             salts: None,
             teams: Vec::new(),
         };

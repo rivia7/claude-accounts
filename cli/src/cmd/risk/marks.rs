@@ -14,13 +14,12 @@
 //! team …`），选了封号记录、套餐和来源就跟着传给那个 Team。人选过的记着 `team_at`（清掉了的只有它、没有 `team`），只留在这台设备上：别的设备
 //! 收到封号记录、标记，照摘要就认得出是哪个 Team 的（[`Marks::team_in`]），不用再选一次。
 
-use super::digest::{account_digest, local_salt, risk_dir};
-use super::store::{follow_team, load_local, mutate_local};
+use super::digest::{account_digest, local_salt};
+use super::store::{follow_team, load_local, mutate_local, remote_docs};
 use crate::cmd::hub::{hubs, Hub};
+use crate::cmd::usage::dicts;
 use crate::dict;
-use crate::py::fs::load_quiet;
 use crate::py::obj::{Dict, List, V};
-use crate::py::path;
 use crate::py::time::time;
 use crate::py::R;
 
@@ -142,12 +141,9 @@ pub struct Marks {
 }
 
 impl Marks {
-    pub fn load(local: &Dict, tool: &str, now: f64) -> Marks {
-        let mut list = entries(local);
-        for h in hubs().unwrap_or_default() {
-            let file = path::join(&risk_dir(), &h.kind.file("remote.json"));
-            list.extend(load_quiet(&file).and_then(|v| v.as_dict()).map(|d| entries(&d)).unwrap_or_default());
-        }
+    /// local 是 local.json，docs 是经各个 Team 收到的（store.rs 的 remote_docs）
+    pub fn new(local: &Dict, docs: &[Dict], tool: &str, now: f64) -> Marks {
+        let mut list: Vec<Dict> = std::iter::once(local).chain(docs).flat_map(entries).collect();
         list.retain(|e| e.str("tool").as_deref() == Some(tool));
         Marks { list, now }
     }
@@ -174,7 +170,7 @@ impl Marks {
 }
 
 fn entries(doc: &Dict) -> Vec<Dict> {
-    doc.list("marks").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).collect()
+    dicts(doc, "marks")
 }
 
 /// 要标的那个账号
@@ -203,8 +199,12 @@ impl Target {
 
 /// 记下一个账号的标记；changes：哪一项标成什么（空的是清掉）
 pub fn set(tool: &str, target: &Target, changes: &[(&Item, &str)]) -> R<()> {
-    let seen = Marks::load(&load_local(), tool, time());
+    let seen = Marks::new(&load_local(), &remote_docs(&hubs().unwrap_or_default()), tool, time());
     change(tool, target, |e, _, now| {
+        // 不知道是哪个 Team 给的：以前记着的留着
+        if target.given() {
+            give(e, target.team.as_ref());
+        }
         for (item, value) in changes {
             // 总比看到过的晚一点：几台设备的时间差几分钟，刚标的也算数
             let last = item.newest(seen.list.iter().filter(|x| target.who.is(x)), now).0;
@@ -217,10 +217,7 @@ pub fn set(tool: &str, target: &Target, changes: &[(&Item, &str)]) -> R<()> {
 /// 人选的：一个 cca 说不准是哪个 Team 给的账号（target.team 是选的那个；None 是清掉）。它的封号记录跟着改，以后传给那个 Team
 pub fn set_team(tool: &str, target: &Target) -> R<()> {
     change(tool, target, |e, d, now| {
-        if target.team.is_none() {
-            e.pop("team");
-            e.pop("acct_th");
-        }
+        give(e, target.team.as_ref());
         e.set("team_at", now);
         follow_team(d, tool, &target.who, target.team.as_ref(), now);
     })
@@ -236,29 +233,31 @@ fn change(tool: &str, target: &Target, edit: impl FnOnce(&Dict, &Dict, f64)) -> 
         if let Some(h) = &target.who.here {
             e.set("acct_h", h.as_str());
         }
-        given_by(&e, target);
         edit(&e, d, now);
         all.push(e);
         d.set("marks", listed(all));
-        prune(d);
     })?;
-    super::sync::sync_kick(true);
-    crate::cmd::remote::status_kick();
+    super::sync::changed();
     Ok(())
 }
 
-/// 记下是哪个 Team 给的（知道的话）
-fn given_by(e: &Dict, target: &Target) {
-    if let Some((tid, th)) = &target.team {
-        e.set("team", tid.as_str());
-        e.set("acct_th", th.as_str());
+/// 一条封号记录、标记改成 team（编号、照它的盐算的摘要）给的；None 是哪个都不是
+pub(super) fn give(e: &Dict, team: Option<&(String, String)>) {
+    match team {
+        Some((tid, th)) => {
+            e.set("team", tid.as_str());
+            e.set("acct_th", th.as_str());
+        }
+        None => {
+            e.pop("team");
+            e.pop("acct_th");
+        }
     }
 }
 
 /// 还没写着是哪个 Team 给的那些封号记录、标记（标记的时候说不出来，或者就不是 Team 给的）
 fn without_team(d: &Dict, tool: &str) -> Vec<Dict> {
-    let records = d.list("tombstones").map(|l| l.items()).unwrap_or_default();
-    let mut all: Vec<Dict> = records.iter().filter_map(V::as_dict).chain(entries(d)).collect();
+    let mut all = [dicts(d, "tombstones"), entries(d)].concat();
     all.retain(|e| e.str("tool").as_deref() == Some(tool) && !e.truthy("team"));
     all
 }
@@ -272,7 +271,7 @@ pub fn any_without_team(d: &Dict, tool: &str) -> bool {
 pub fn fill_teams(tool: &str, known: &[Target]) -> R<()> {
     let fill = |d: &Dict| -> usize {
         let hits = without_team(d, tool).into_iter().filter_map(|e| known.iter().find(|t| t.who.is(&e)).map(|t| (e, t)));
-        hits.map(|(e, t)| given_by(&e, t)).count()
+        hits.map(|(e, t)| give(&e, t.team.as_ref())).count()
     };
     if fill(&load_local()) > 0 {
         mutate_local(|d, _| {
@@ -418,7 +417,7 @@ mod tests {
         let marks = |list: Vec<Dict>| Marks { list, now: NOW };
         let e = |team: Option<&str>| {
             let e = dict! { "tool" => "claude", "acct_h" => who.here.as_deref().unwrap() };
-            given_by(&e, &salts.target("claude", "one@example.com", team));
+            give(&e, salts.target("claude", "one@example.com", team).team.as_ref());
             e
         };
         // 没标过的、cca 自己记下的：不是人选的，照摘要看得出是哪个 Team

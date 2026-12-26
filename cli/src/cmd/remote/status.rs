@@ -27,6 +27,7 @@ use crate::cmd::gui::{gui_snapshot_for_phone, is_private_ver, update_check_file,
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, presence_aid, spawn_background};
 use crate::cmd::settings::home_tilde;
+use crate::cmd::usage::dicts;
 use crate::core::model::parse_key;
 use crate::core::relay::{id_of, Place};
 use crate::py::fs;
@@ -991,9 +992,6 @@ struct RevBy {
 /// 这台电脑近 SESS_PHONE_DAYS 天评审过的会话，最后评的在前
 fn reviews_of(snap: &Dict, now: f64) -> Vec<Rev> {
     let lo = now - SESS_PHONE_DAYS;
-    let dicts = |d: &Dict, k: &str| -> Vec<Dict> {
-        d.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(|v| v.as_dict()).collect()
-    };
     let key = |d: &Dict| d.str("account").map(|k| k.to_string());
     let last = |l: Vec<Dict>, n: usize| -> Vec<Dict> { l[l.len().saturating_sub(n)..].to_vec() };
     let round =
@@ -2014,12 +2012,10 @@ pub(super) fn left_seen(team: Option<&str>, hub: HubKind, home: bool) -> bool {
 /// 这台电脑没有和它的设备同步（不在 teams 里）的不记，手机上不用选
 fn cemetery_for(cm: &Dict, hub: HubKind, home: bool) -> Dict {
     let out = cm.copy();
-    let synced = cm
-        .list("teams")
-        .is_some_and(|l| l.items().iter().filter_map(V::as_dict).any(|t| t.str("id").is_some_and(|id| *id == *hub.team())));
+    let synced = dicts(cm, "teams").iter().any(|t| t.str("id").is_some_and(|id| *id == *hub.team()));
     for k in ["tombs", "retired"] {
         let mine = List::new();
-        for x in cm.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        for x in dicts(cm, k) {
             let known = x.str("key").is_none() && x.str("email").is_some_and(|e| !e.is_empty());
             let team = x.str("team");
             if known && !left_seen(team.as_deref(), hub, home) {

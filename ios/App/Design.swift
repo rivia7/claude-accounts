@@ -591,6 +591,25 @@ extension Banner where Actions == EmptyView {
     }
 }
 
+/// 去另一页的那一行（总览里的「账号风控」、折合金额页的「会话与评审」）的样子：内容、右边的箭头、底色。整行都点得到，外面套 Button 或者
+/// NavigationLink；宽要内容自己撑满
+struct EntryTile<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 12) {
+            content
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
+        .contentShape(Rectangle())
+    }
+}
+
 /// 卡片（实的色块）：图标、标题、内容
 struct Card<Content: View>: View {
     let title: String

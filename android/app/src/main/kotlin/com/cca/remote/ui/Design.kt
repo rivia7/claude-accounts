@@ -55,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -309,6 +310,25 @@ fun Tile(title: String, glyph: Glyph, content: @Composable () -> Unit) {
             Text(title, style = Type.headline, color = palette.primary)
         }
         content()
+    }
+}
+
+/**
+ * 去另一页的那一行（iOS 的 EntryTile：总览里的「账号风控」、折合金额页的「会话与评审」）的样子：内容、右边的箭头、底色，整行都点得到。宽要内容
+ * 自己撑满（Modifier.weight(1f)）；hint：读屏说点了做什么
+ */
+@Composable
+fun EntryTile(hint: String, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.tile)
+            .clickable(onClickLabel = hint, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        content()
+        GlyphIcon(Glyph.Chevron, tint = palette.tertiary, size = 14.dp)
     }
 }
 

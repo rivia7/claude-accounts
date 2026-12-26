@@ -389,16 +389,7 @@ private fun MachineRisk(model: AppModel, state: AppState, peer: Peer, host: Host
     if (!state.canOpenRisk(peer)) return
     val p = palette
     val tombs = host.risk?.activeTombstones ?: 0
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.tile)
-            .clickable(onClickLabel = "打开这台电脑的账号风控", role = Role.Button) { model.openRisk(peer) }
-            .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    EntryTile(hint = "打开这台电脑的账号风控", onClick = { model.openRisk(peer) }) {
         val words = @Composable {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(Texts.riskTitle, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = p.primary)
@@ -426,7 +417,6 @@ private fun MachineRisk(model: AppModel, state: AppState, peer: Peer, host: Host
                 }
             },
         )
-        GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp)
     }
 }
 

@@ -9,9 +9,10 @@
 //! - `withdrawn`：以前传给过一个 Team、人又改成不是它给的那些封号记录（[`follow_team`]）
 
 use super::digest::{account_digest, ensure_risk_dir, hmac16, ip_digests, local_salt, risk_dir, workspace_digest};
-use super::marks::Ident;
+use super::marks::{give, Ident};
 use crate::cmd::hub::{hub_of, hubs, Hub};
 use crate::cmd::presence::flock;
+use crate::cmd::usage::dicts;
 use crate::core::base::{CCA_HOME, CFG, RO};
 use crate::core::model::{acct_id, is_api, label_of, node_of, parse_key};
 use crate::core::policy::policy_sources;
@@ -68,6 +69,12 @@ pub fn empty_local() -> Dict {
     }
 }
 
+/// 经 Team 收到的（`team.<tid>.remote.json`），照 hubs 的先后一台一份；还没收到过的是空的
+pub fn remote_docs(hubs: &[Hub]) -> Vec<Dict> {
+    let one = |h: &Hub| load_quiet(&path::join(&risk_dir(), &h.kind.file("remote.json")))?.as_dict();
+    hubs.iter().map(|h| one(h).unwrap_or_default()).collect()
+}
+
 /// 持有 `risk.lock` 读改写 `local.json`；`CCA_RO=1` 或 `~/.cca/config.json` 不存在时直接跳过不写盘
 pub fn mutate_local<F>(f: F) -> R<Dict>
 where
@@ -93,78 +100,41 @@ where
     Ok(d)
 }
 
+/// 过期的、太多的去掉：每个列表都是新的在后面，留最后 max 条
 pub fn prune_local(d: &Dict, now: f64) {
-    let cut_traj = now - TRAJECTORY_TTL;
-    let cut_cemetery = now - CEMETERY_TTL;
-    if let Some(exits) = d.dict("exits") {
-        for (k, v) in exits.items() {
-            if let Some(l) = v.as_list() {
-                let mut kept: Vec<V> = l
-                    .items()
-                    .into_iter()
-                    .filter(|e| e.as_dict().and_then(|x| x.get("at")).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_traj))
-                    .collect();
-                if kept.len() > EXITS_MAX {
-                    kept = kept.split_off(kept.len() - EXITS_MAX);
-                }
-                if kept.is_empty() {
-                    exits.pop(&k);
-                } else {
-                    exits.set(k, List::from_vec(kept));
-                }
-            }
-        }
-    }
-    if let Some(runs) = d.dict("runs") {
-        for (k, v) in runs.items() {
-            if let Some(l) = v.as_list() {
-                let mut kept: Vec<V> = l
-                    .items()
-                    .into_iter()
-                    .filter(|e| {
-                        e.as_dict()
-                            .and_then(|x| x.get("end").or_else(|| x.get("at")))
-                            .and_then(|t| t.as_num())
-                            .is_some_and(|t| t >= cut_traj)
-                    })
-                    .collect();
-                if kept.len() > RUNS_MAX {
-                    kept = kept.split_off(kept.len() - RUNS_MAX);
-                }
-                if kept.is_empty() {
-                    runs.pop(&k);
-                } else {
-                    runs.set(k, List::from_vec(kept));
-                }
-            }
-        }
-    }
-    if let Some(tombs) = d.list("tombstones") {
-        let mut kept: Vec<V> = tombs
-            .items()
-            .into_iter()
-            .filter(|e| e.as_dict().and_then(|x| x.get("banned_at")).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_cemetery))
-            .collect();
-        if kept.len() > CEMETERY_MAX {
-            kept = kept.split_off(kept.len() - CEMETERY_MAX);
-        }
-        d.set("tombstones", List::from_vec(kept));
-    }
-    if let Some(muted) = d.list("muted") {
-        let mut kept = muted.items();
-        if kept.len() > MUTED_MAX {
-            kept = kept.split_off(kept.len() - MUTED_MAX);
-        }
-        d.set("muted", List::from_vec(kept));
-    }
-    if let Some(gone) = d.list("withdrawn") {
-        let mut kept = gone.items();
-        kept.retain(|e| e.as_dict().and_then(|x| x.get("at")).and_then(|t| t.as_num()).is_some_and(|t| t >= cut_cemetery));
+    let last = |mut kept: Vec<V>, max: usize| kept.split_off(kept.len().saturating_sub(max));
+    // 什么时候的（at 给）在 cut 以后的那些
+    let recent = |l: List, cut: f64, max: usize, at: fn(&Dict) -> Option<V>| {
+        let mut kept = l.items();
+        kept.retain(|e| e.as_dict().and_then(|x| at(&x)).and_then(|t| t.as_num()).is_some_and(|t| t >= cut));
+        last(kept, max)
+    };
+    // 一条都没有的不留空的
+    let put = |d: &Dict, k: &str, kept: Vec<V>| {
         if kept.is_empty() {
-            d.pop("withdrawn");
+            d.pop(k);
         } else {
-            d.set("withdrawn", List::from_vec(kept.split_off(kept.len().saturating_sub(CEMETERY_MAX))));
+            d.set(k, List::from_vec(kept));
         }
+    };
+    let slots = |name: &str, max: usize, at: fn(&Dict) -> Option<V>| {
+        let Some(all) = d.dict(name) else { return };
+        for (k, v) in all.items() {
+            if let Some(l) = v.as_list() {
+                put(&all, &k, recent(l, now - TRAJECTORY_TTL, max, at));
+            }
+        }
+    };
+    slots("exits", EXITS_MAX, |x| x.get("at"));
+    slots("runs", RUNS_MAX, |x| x.get("end").or_else(|| x.get("at")));
+    if let Some(l) = d.list("tombstones") {
+        d.set("tombstones", List::from_vec(recent(l, now - CEMETERY_TTL, CEMETERY_MAX, |x| x.get("banned_at"))));
+    }
+    if let Some(l) = d.list("muted") {
+        d.set("muted", List::from_vec(last(l.items(), MUTED_MAX)));
+    }
+    if let Some(l) = d.list("withdrawn") {
+        put(d, "withdrawn", recent(l, now - CEMETERY_TTL, CEMETERY_MAX, |x| x.get("at")));
     }
     super::marks::prune(d);
 }
@@ -422,15 +392,14 @@ pub fn mark_account_banned(
         }
 
         // 不在账号表里的时候补标记过的，有了正式的这一条就不要了：留着的话「撤销」要点两次
-        for old in d.list("tombstones").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        for old in dicts(d, "tombstones") {
             if is_late(&old) && !tomb_is_unbanned(&old) && old.str("acct_h").as_deref() == Some(acct_h.as_str()) {
                 old.set("unbanned_at", now);
             }
         }
         put_tomb(d, tomb);
     })?;
-    super::sync::sync_kick(true);
-    crate::cmd::remote::status_kick();
+    super::sync::changed();
     Ok(tomb_id)
 }
 
@@ -475,8 +444,7 @@ pub fn mark_left_banned(tool: &Tool, key: &str, team: Option<&str>, past: &Dict)
         tomb.update(past);
         put_tomb(d, tomb);
     })?;
-    super::sync::sync_kick(true);
-    crate::cmd::remote::status_kick();
+    super::sync::changed();
     Ok(id)
 }
 
@@ -485,7 +453,7 @@ pub fn mark_left_banned(tool: &Tool, key: &str, team: Option<&str>, past: &Dict)
 pub fn follow_team(d: &Dict, tool: &str, who: &Ident, team: Option<&(String, String)>, now: f64) {
     let to = team.map_or("", |(tid, _)| tid.as_str());
     let mut gone = d.list("withdrawn").map(|l| l.items()).unwrap_or_default();
-    for tb in d.list("tombstones").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+    for tb in dicts(d, "tombstones") {
         let from = tb.str("team").map(|t| t.to_string()).unwrap_or_default();
         if tb.str("tool").as_deref() != Some(tool) || !who.is(&tb) || from == to {
             continue;
@@ -495,16 +463,7 @@ pub fn follow_team(d: &Dict, tool: &str, who: &Ident, team: Option<&(String, Str
         if !from.is_empty() {
             gone.push(V::Dict(dict! { "team" => from, "tool" => tool, "id" => id, "at" => now }));
         }
-        match team {
-            Some((tid, th)) => {
-                tb.set("team", tid.as_str());
-                tb.set("acct_th", th.as_str());
-            }
-            None => {
-                tb.pop("team");
-                tb.pop("acct_th");
-            }
-        }
+        give(&tb, team);
     }
     if !gone.is_empty() || d.has("withdrawn") {
         d.set("withdrawn", List::from_vec(gone));
@@ -583,8 +542,7 @@ pub fn unban_account_or_tomb(tool: &Tool, target: &str, left: Option<&str>) -> R
         }
     })?;
     if hit {
-        super::sync::sync_kick(true);
-        crate::cmd::remote::status_kick();
+        super::sync::changed();
     }
     Ok(hit)
 }
@@ -592,20 +550,14 @@ pub fn unban_account_or_tomb(tool: &Tool, target: &str, left: Option<&str>) -> R
 /// 编号是 id（或者以它开头）的那条封号记录，和它是哪个 Team 的（编号；这台设备上标记的是给这个账号的那个，别的设备标记的是从哪个收到的）。
 /// 撤销了的、过了 CEMETERY_TTL 的不算
 pub fn record_of(tool: &Tool, id: &str) -> Option<(Dict, Option<String>)> {
-    let local = load_local();
-    let tb = all_archived_tombstones(&local, tool.name, time())
+    let hubs = hubs().unwrap_or_default();
+    let docs = remote_docs(&hubs);
+    let tb = all_archived_tombstones(&load_local(), &docs, tool.name, time())
         .into_iter()
         .find(|tb| tb.str("id").is_some_and(|x| x.starts_with(id)))?;
-    let known = tb.str("team").map(|s| s.to_string());
-    let from = || {
-        let has = |h: &Hub| {
-            let file = path::join(&risk_dir(), &h.kind.file("remote.json"));
-            let list = load_quiet(&file).and_then(|v| v.as_dict()).and_then(|d| d.list("tombstones"));
-            list.is_some_and(|l| l.items().iter().any(|x| x.as_dict().is_some_and(|x| x.str("id") == tb.str("id"))))
-        };
-        hubs().ok()?.into_iter().find(has).map(|h| h.kind.team())
-    };
-    let team = known.or_else(from);
+    let has = |d: &Dict| dicts(d, "tombstones").iter().any(|x| x.str("id") == tb.str("id"));
+    let from = || hubs.iter().zip(&docs).find(|(_, d)| has(d)).map(|(h, _)| h.kind.team());
+    let team = tb.str("team").map(|s| s.to_string()).or_else(from);
     Some((tb, team))
 }
 
@@ -647,14 +599,15 @@ pub fn active_tombstone_for(local_doc: &Dict, tool: &Tool, key: &str) -> Option<
 
 /// 合并本机与所有已加入 Team 同步回来的有效（30 天内且未 `unban`）墓碑；补标记的（is_late）不算
 pub fn all_active_tombstones(local_doc: &Dict, tool_name: &str, now: f64) -> Vec<Dict> {
-    let mut all = tombstones_within(local_doc, tool_name, now, TOMBSTONE_TTL);
+    let docs = remote_docs(&hubs().unwrap_or_default());
+    let mut all = tombstones_within(local_doc, &docs, tool_name, now, TOMBSTONE_TTL);
     all.retain(|tb| !is_late(tb));
     all
 }
 
-/// 同上，过了 30 天的、补标记的也要（最多 `CEMETERY_TTL`）：Claude 墓碑那一页统计用（cemetery.rs）
-pub fn all_archived_tombstones(local_doc: &Dict, tool_name: &str, now: f64) -> Vec<Dict> {
-    tombstones_within(local_doc, tool_name, now, CEMETERY_TTL)
+/// 同上，过了 30 天的、补标记的也要（最多 `CEMETERY_TTL`）：Claude 墓碑那一页统计用（cemetery.rs）。docs 是读好的 remote_docs
+pub fn all_archived_tombstones(local_doc: &Dict, docs: &[Dict], tool_name: &str, now: f64) -> Vec<Dict> {
+    tombstones_within(local_doc, docs, tool_name, now, CEMETERY_TTL)
 }
 
 /// 同一条记录又来一份（几个 Team 各传来一份），换不换成它：标记、撤销得更晚的换；一样晚的，带着用了多久、花了多少的换掉没带的（只有给这个
@@ -666,32 +619,19 @@ fn supersedes(tb: &Dict, prev: &Dict) -> bool {
     stamp(tb) > stamp(prev) || (stamp(tb) == stamp(prev) && told(tb) && !told(prev))
 }
 
-fn tombstones_within(local_doc: &Dict, tool_name: &str, now: f64, ttl: f64) -> Vec<Dict> {
+fn tombstones_within(local_doc: &Dict, docs: &[Dict], tool_name: &str, now: f64, ttl: f64) -> Vec<Dict> {
     let mut by_id: std::collections::BTreeMap<String, Dict> = std::collections::BTreeMap::new();
-    let mut ingest = |list: Option<List>| {
-        let Some(list) = list else { return };
-        for item in list.items() {
-            let Some(tb) = item.as_dict() else { continue };
-            if tb.str("tool").as_deref() != Some(tool_name) {
-                continue;
-            }
-            let Some(id) = tb.str("id").map(|s| s.to_string()).filter(|s| !s.is_empty()) else { continue };
-            let b_at = tb.get("banned_at").and_then(|v| v.as_num()).unwrap_or(0.0);
-            if b_at <= 0.0 || now - b_at > ttl {
-                continue;
-            }
-            if by_id.get(&id).is_none_or(|prev| supersedes(&tb, prev)) {
-                by_id.insert(id, tb);
-            }
+    for tb in std::iter::once(local_doc).chain(docs).flat_map(|d| dicts(d, "tombstones")) {
+        if tb.str("tool").as_deref() != Some(tool_name) {
+            continue;
         }
-    };
-    ingest(local_doc.list("tombstones"));
-    if let Ok(hs) = hubs() {
-        for h in hs {
-            let rf = path::join(&risk_dir(), &h.kind.file("remote.json"));
-            if let Some(rd) = load_quiet(&rf).and_then(|v| v.as_dict()) {
-                ingest(rd.list("tombstones"));
-            }
+        let Some(id) = tb.str("id").map(|s| s.to_string()).filter(|s| !s.is_empty()) else { continue };
+        let b_at = tb.get("banned_at").and_then(|v| v.as_num()).unwrap_or(0.0);
+        if b_at <= 0.0 || now - b_at > ttl {
+            continue;
+        }
+        if by_id.get(&id).is_none_or(|prev| supersedes(&tb, prev)) {
+            by_id.insert(id, tb);
         }
     }
     by_id.into_values().filter(|tb| !tomb_is_unbanned(tb)).collect()

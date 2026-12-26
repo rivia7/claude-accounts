@@ -17,7 +17,6 @@ use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::relay::{self, parsed, secs, Base, Popen, SpecPeer};
 use kit::{case, crypto, obj, pki, spec};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -62,6 +61,13 @@ fn enable_checks(dev: &mut Device) {
 
 fn write_json(path: impl AsRef<Path>, data: &Value) {
     fsx::write(path.as_ref(), json::dumps(data, &Style::default().unicode()));
+}
+
+/// 改一改一份 JSON（最外层是对象）再写回去
+fn edit_json(path: impl AsRef<Path>, edit: impl FnOnce(&mut json::Obj)) {
+    let mut doc = fsx::read_json(path.as_ref());
+    edit(doc.as_obj_mut().expect("最外层是对象"));
+    write_json(path, &doc);
 }
 
 fn tool_acct(dev: &Device, tool: &str, key: &str) -> std::path::PathBuf {
@@ -1036,11 +1042,10 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     let (gone, vet, mine) = ("gone@example.com", "alice@example.com", "mine@example.com");
     mbp.ok(&["risk", "unban", "私号"]);
     mbp.cost_local_as("uuid-gone-0001", &hours, gone);
-    let ledger_f = mbp.cca.join("cost").join("local.json");
-    let mut ledger = fsx::read_json(&ledger_f);
     let managed = [gone, vet, mine].map(|e| (format!("claude:{e}"), Value::from(1)));
-    ledger.as_obj_mut().unwrap().insert("managed", json::Obj::from_pairs(managed.to_vec()));
-    write_json(&ledger_f, &ledger);
+    edit_json(mbp.cca.join("cost/local.json"), |ledger| {
+        ledger.insert("managed", json::Obj::from_pairs(managed.to_vec()));
+    });
     for (dev, node) in [(&mbp, "US-A"), (&mini, "JP-B")] {
         let given = obj! { "claude" => obj! { vet => node, "bob@example.com" => "US-A" } };
         dev.set_doc(&team, &team.doc(&srv.url(), &[&pin], &obj! { "accounts" => given }));
@@ -1133,8 +1138,8 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
         (x["team_markable"].as_bool(), x["team"].as_str().map(str::to_string))
     };
     assert_eq!((of(&here, mine), of(&here, "旧号")), ((Some(true), None), (Some(false), Some(team.id.clone()))));
-    let page = |dev: &Device| dev.ok(&["risk", "cemetery"]);
-    assert!(page(&mbp).contains("已封号的里面有 1 个不知道来自哪个 Team"), "{}", page(&mbp));
+    let page = mbp.ok(&["risk", "cemetery"]);
+    assert!(page.contains("已封号的里面有 1 个不知道来自哪个 Team"), "{page}");
     let refuse = |who: &str, to: &str, why: &str| {
         let r = mbp.run_with(&["risk", "mark", who, "team", to], "", &[]);
         assert!(r.code != 0 && r.err.contains(why), "{who} {to}：{r:?}");
@@ -1148,11 +1153,8 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     assert_eq!(said, format!("已把「{mine}」标记为 Pro；{moved}"));
     let (here, there2) = both();
     assert_eq!(of(&here, mine), (Some(true), Some(team.id.clone())), "选过的还能改");
-    assert!(
-        !page(&mbp).contains("不知道来自哪个 Team") && page(&mbp).contains(&format!("Team「{}」", team.name)),
-        "{}",
-        page(&mbp)
-    );
+    let page = mbp.ok(&["risk", "cemetery"]);
+    assert!(!page.contains("不知道来自哪个 Team") && page.contains(&format!("Team「{}」", team.name)), "{page}");
     let far = |cm: &Value| cm["tombs"].list().iter().find(|x| x["name"].str().starts_with("mi***")).cloned();
     assert!(far(&there).is_none(), "选以前没有：{there}");
     let x = far(&there2).expect("mini 上的 mine");
@@ -1167,30 +1169,19 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     let (here, there) = both();
     assert_eq!((of(&here, mine), far(&there).is_none()), ((Some(true), None), true), "{there}");
     // 以前经这个 Team 同步过折合金额的：cca 自己认得出是它给的，不用人选，记录和标记里补上就传
-    let slots = mbp.cca.join("cost").join(format!("{}sync.json", mbp.lane()));
-    let mut synced = if slots.exists() {
-        fsx::read_json(&slots)
-    } else {
-        obj! { "v" => 1 }
-    };
-    let slot = format!("claude:{mine}");
-    let mut acc = synced.get("acc").and_then(|a| a.as_obj()).cloned().unwrap_or_default();
-    acc.insert(slot.as_str(), obj! {});
-    synced.as_obj_mut().unwrap().insert("acc", acc);
-    write_json(&slots, &synced);
+    let synced = obj! { "v" => 1, "acc" => obj! { format!("claude:{mine}").as_str() => obj! {} } };
+    write_json(mbp.cca.join("cost").join(format!("{}sync.json", mbp.lane())), &synced);
     let (here, there) = both();
     assert_eq!((of(&here, mine), far(&there).is_some()), ((Some(false), Some(team.id.clone())), true), "{there}");
     refuse(mine, "default", "不用选");
     // 标记了很久的：后来才加入（没收到过）的设备也收得到，只算进统计；这个 Team 给的账号一个都不在账号表里的设备也收
-    let local_f = mbp.cca.join("risk/local.json");
-    let mut local = fsx::read_json(&local_f);
     let old = fleet::now() as i64 - 100 * 86400;
-    let mut aged = local["tombstones"].list().to_vec();
-    aged.iter_mut().for_each(|tb| {
-        tb.as_obj_mut().unwrap().insert("banned_at", old);
+    edit_json(mbp.cca.join("risk/local.json"), |local| {
+        let Some(Value::List(tombs)) = local.get_mut("tombstones") else { panic!("没有封号记录") };
+        for tb in tombs {
+            tb.as_obj_mut().unwrap().insert("banned_at", old);
+        }
     });
-    local.as_obj_mut().unwrap().insert("tombstones", Value::List(aged));
-    write_json(&local_f, &local);
     std::fs::remove_file(&got_f).expect("没收到过的设备");
     write_json(mini.cca.join("accounts.json"), &obj! {});
     mini.config_edit(|c| {
@@ -1201,8 +1192,7 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     assert_eq!((x["plan"].str(), x["protected"].as_bool(), there["active_accounts"].i64()), ("Pro", Some(false), 0), "{x}");
     // 正在跑的一轮读完以后才改的：等它跑完再传，不等下一次
     let held = std::fs::OpenOptions::new().append(true).open(mbp.cca.join("risk/sync.lock")).expect("sync.lock");
-    // SAFETY: held 是刚打开的文件，flock 只是给它加锁；文件关上就放了
-    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+    held.lock().expect("加锁");
     mbp.ok(&["risk", "unban", "旧号"]);
     mbp.ok(&["risk", "unban", vet]);
     let release = std::thread::spawn(move || {

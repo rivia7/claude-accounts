@@ -5,7 +5,7 @@
 //! 每个账号经它走的那台同步服务器（hub.rs 的 `route`）同步；各台的 keys.json、锁、盐各是各的（`HubKind::file`）。
 
 use super::hub::{hub_of, hubs, Hub, HubKind};
-use super::presence::{presence_aid, presence_post, presence_targets, presence_why, spawn_background, PRESENCE_DIR};
+use super::presence::{flock_within, presence_aid, presence_post, presence_targets, presence_why, spawn_background, PRESENCE_DIR};
 use super::secrets::{
     kc_del, kc_hints, kc_put, kc_read, kc_svc, kc_unbook, keyfile_store, keystore_name, py_set, security, SECRETS_DIR,
 };
@@ -19,7 +19,7 @@ use crate::py::fs::{load_quiet, save_json};
 use crate::py::hash::{compare_digest, hmac_sha256, sha256_hex};
 use crate::py::obj::{Dict, V};
 use crate::py::rand::urandom;
-use crate::py::time::{monotonic, time, timegm};
+use crate::py::time::{time, timegm};
 use crate::py::R;
 use crate::py::{json, path, shutil, signal, text};
 use crate::{dict, re};
@@ -391,13 +391,8 @@ fn keyshare_hub(hub: &Hub, force: bool, timeout: i64) -> R<Option<String>> {
     presence_dir()?;
     let run = std::fs::OpenOptions::new().append(true).create(true).open(path::join(&PRESENCE_DIR, &hub.file("keys-sync.lock")))?;
     // 正在跑的那一轮最多两个请求
-    let until = monotonic() + if force { (2 * timeout + 5) as f64 } else { 0.0 };
-    // SAFETY: run 开着，fd 有效
-    while unsafe { libc::flock(run.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        if monotonic() >= until {
-            return Ok(None);
-        }
-        signal::sleep(0.2)?;
+    if !flock_within(&run, if force { (2 * timeout + 5) as f64 } else { 0.0 })? {
+        return Ok(None);
     }
     let f = KeyshareFile::enter(hub.kind)?;
     let now = time();

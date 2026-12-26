@@ -237,6 +237,13 @@ pub fn describe(key: &str, s: &RiskSettings) -> String {
     }
     // 三项间隔只在启动前检查时用：关着的时候改了，说一句什么时候才用得上
     let later = if s.intercept { "" } else { "（打开启动前检查后才用得上）" };
+    let gap = |n: i64, what: &str, unit: &str, none: &str| {
+        if n <= 0 {
+            none.to_string()
+        } else {
+            format!("{what}已设为 {n} {unit}{later}")
+        }
+    };
     match key {
         "default" => "账号风控的设置已恢复默认（只检测 Claude 账号，启动前不检查）".into(),
         "intercept" => {
@@ -246,27 +253,9 @@ pub fn describe(key: &str, s: &RiskSettings) -> String {
                 "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）".into()
             }
         }
-        "cooldown" => {
-            if s.cooldown_mins <= 0 {
-                "同一项目换账号不再检查间隔".into()
-            } else {
-                format!("同一项目换账号间隔已设为 {} 分钟{later}", s.cooldown_mins)
-            }
-        }
-        "travel" => {
-            if s.travel_mins <= 0 {
-                "出口换国家不再检查间隔".into()
-            } else {
-                format!("出口换国家间隔已设为 {} 分钟{later}", s.travel_mins)
-            }
-        }
-        "quarantine" => {
-            if s.quarantine_hours <= 0 {
-                "被封账号用过的项目不再隔离".into()
-            } else {
-                format!("被封账号的项目隔离期已设为 {} 小时{later}", s.quarantine_hours)
-            }
-        }
+        "cooldown" => gap(s.cooldown_mins, "同一项目换账号间隔", "分钟", "同一项目换账号不再检查间隔"),
+        "travel" => gap(s.travel_mins, "出口换国家间隔", "分钟", "出口换国家不再检查间隔"),
+        "quarantine" => gap(s.quarantine_hours, "被封账号的项目隔离期", "小时", "被封账号用过的项目不再隔离"),
         _ => String::new(),
     }
 }

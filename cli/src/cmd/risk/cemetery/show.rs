@@ -5,8 +5,8 @@ use super::super::marks::SOURCE;
 use super::{DAY, UNKNOWN};
 use crate::cmd::cost::fmt::{grouped, money};
 use crate::cmd::team::plans::{tier_badge, Paint};
-use crate::cmd::usage::span;
-use crate::py::obj::{Dict, V};
+use crate::cmd::usage::{dicts, span};
+use crate::py::obj::Dict;
 use crate::py::time::strftime_local;
 use crate::py::uni::width;
 use crate::py::R;
@@ -31,10 +31,6 @@ fn num(d: &Dict, k: &str) -> Option<f64> {
 
 fn text(d: &Dict, k: &str) -> String {
     d.str(k).map(|s| s.to_string()).unwrap_or_default()
-}
-
-fn rows(d: &Dict, k: &str) -> Vec<Dict> {
-    d.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).collect()
 }
 
 /// 百分之几：整的不写小数；说不准的是「—」
@@ -78,7 +74,7 @@ pub(super) fn page(doc: &Dict, paint: Paint) -> R<Vec<String>> {
     if banned > 0 {
         out.extend(totals(doc, banned)?);
     }
-    let parts: Vec<String> = rows(doc, "buckets")
+    let parts: Vec<String> = dicts(doc, "buckets")
         .iter()
         .filter(|b| int(b, "banned") + int(b, "active") > 0)
         .map(|b| format!("{} 封号 {} / 在用 {}", text(b, "label"), int(b, "banned"), int(b, "active")))
@@ -87,9 +83,9 @@ pub(super) fn page(doc: &Dict, paint: Paint) -> R<Vec<String>> {
         out.push(format!("  账号用了多久：{}", parts.join(" · ")));
     }
     out.extend(groups(doc, paint)?);
-    let teams: Vec<(String, String)> = rows(doc, "teams").iter().map(|t| (text(t, "id"), text(t, "name"))).collect();
+    let teams: Vec<(String, String)> = dicts(doc, "teams").iter().map(|t| (text(t, "id"), text(t, "name"))).collect();
     for (title, list) in [("已封号", "tombs"), ("在用", "active"), ("已移出或删除", "retired")] {
-        let list = rows(doc, list);
+        let list = dicts(doc, list);
         if !list.is_empty() {
             out.push(String::new());
             out.push(format!("{title}（{}）：", list.len()));
@@ -99,7 +95,7 @@ pub(super) fn page(doc: &Dict, paint: Paint) -> R<Vec<String>> {
         }
     }
     let mut hints = Vec::new();
-    let alone = rows(doc, "tombs").iter().filter(|r| r.truthy("team_markable") && picked(r, &teams).is_none()).count();
+    let alone = dicts(doc, "tombs").iter().filter(|r| r.truthy("team_markable") && picked(r, &teams).is_none()).count();
     if alone > 0 {
         hints.push(format!(
             "已封号的里面有 {alone} 个不知道来自哪个 Team，封号记录和标记只留在这台设备上；运行 cca risk mark <账号> team <Team 名字> 选一下，就会同步给那个 Team 的设备"
@@ -180,12 +176,13 @@ fn secs_at(column: f64) -> i64 {
 /// 存活率画成一道山坡：横着是用了多久，高的是还剩百分之几；被封的立一块碑（†），在用的点一盏灯（•）。没有账号用到过那么久的地方不画。
 /// 没有账号被封过（没有起伏）、一个有使用记录的都没有时不画
 fn hill(doc: &Dict, paint: Paint) -> Vec<String> {
-    let curve: Vec<(i64, f64)> = rows(doc, "curve").iter().filter_map(|d| Some((num(d, "secs")? as i64, num(d, "pct")?))).collect();
+    let curve: Vec<(i64, f64)> =
+        dicts(doc, "curve").iter().filter_map(|d| Some((num(d, "secs")? as i64, num(d, "pct")?))).collect();
     if curve.is_empty() {
         return Vec::new();
     }
     let used =
-        |list: &str, key: &str| -> Vec<i64> { rows(doc, list).iter().filter_map(|r| num(r, key)).map(|s| s as i64).collect() };
+        |list: &str, key: &str| -> Vec<i64> { dicts(doc, list).iter().filter_map(|r| num(r, key)).map(|s| s as i64).collect() };
     let (dead, alive) = (used("tombs", "lifespan_secs"), used("active", "age_secs"));
     let wiped = curve.last().is_some_and(|(_, pct)| *pct <= 0.0);
     let reach = dead.iter().chain(&alive).chain(&used("retired", "lifespan_secs")).copied().max().unwrap_or(0);
@@ -282,7 +279,7 @@ fn groups(doc: &Dict, paint: Paint) -> R<Vec<String>> {
     let right = |s: &str, to: usize| format!("{}{s}", " ".repeat(to.saturating_sub(width(s))));
     let mut out = Vec::new();
     for (key, title, how) in [("by_plan", "按套餐", "plan pro|max|ultra"), ("by_source", "按来源", "source own|bought")] {
-        let list = rows(doc, key);
+        let list = dicts(doc, key);
         let unknown = list.iter().find(|g| text(g, "id") == UNKNOWN).map_or(0, |g| int(g, "total_accounts"));
         let known = list.iter().filter(|g| text(g, "id") != UNKNOWN).map(|g| int(g, "total_accounts")).sum::<i64>();
         if known > 0 {
@@ -364,6 +361,7 @@ fn row(r: &Dict, teams: &[(String, String)]) -> R<String> {
 mod tests {
     use super::*;
     use crate::dict;
+    use crate::py::obj::V;
 
     fn doc(dead: &[i64], alive: &[i64], curve: &[(i64, f64)]) -> Dict {
         let list = |key: &str, secs: &[i64]| -> Vec<V> { secs.iter().map(|s| V::Dict(dict! { key => *s })).collect() };

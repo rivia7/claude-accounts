@@ -393,7 +393,7 @@ private struct MachineRisk: View {
     var body: some View {
         if model.canOpenRisk(peer) {
             Button { model.openRisk(on: peer) } label: {
-                HStack(spacing: 12) {
+                EntryTile {
                     RiskMark()
                     // 字很大、一行放不下时标签放到下面
                     ViewThatFits(in: .horizontal) {
@@ -408,14 +408,7 @@ private struct MachineRisk: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)

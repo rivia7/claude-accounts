@@ -150,6 +150,17 @@ pub fn agent_kick() {
     }
 }
 
+/// 两样记录各和别的设备对一遍：模型检测的结果，账号风控的记录（Claude 墓碑的标记也在里面）。都在后台，刚对过的不起。
+/// poll：App、启动器定时来的，账号风控的隔得久一些（risk::sync 的 sync_poll）
+pub fn records_kick(poll: bool) {
+    crate::cmd::fingerprint::sync::sync_kick();
+    if poll {
+        crate::cmd::risk::sync::sync_poll();
+    } else {
+        crate::cmd::risk::sync::sync_kick();
+    }
+}
+
 /// py presence-wake [账号]：带账号时同 presence_wake；不带时只是 agent_kick（上报进程停掉以后再起：还用得了的服务器接着报，
 /// 没有要报的它马上退出）
 pub fn cmd_presence_wake(args: &[String]) -> R<()> {
@@ -724,6 +735,18 @@ pub fn flock(f: &std::fs::File, op: libc::c_int) -> bool {
     unsafe { libc::flock(f.as_raw_fd(), op) == 0 }
 }
 
+/// 加独占锁，别处占着时最多等 secs 秒（0 是不等）。没等到是 false
+pub fn flock_within(f: &std::fs::File, secs: f64) -> R<bool> {
+    let until = monotonic() + secs;
+    while !flock(f, libc::LOCK_EX | libc::LOCK_NB) {
+        if monotonic() >= until {
+            return Ok(false);
+        }
+        signal::sleep(0.2)?;
+    }
+    Ok(true)
+}
+
 /// 没报成：隔多久再试。服务器不认这台 Mac（403：被管理员移除了，或者签名不对）一时好不了，10 分钟；别的按退避，5 秒起翻倍、
 /// 最多 2 分钟（fails 是连着没报成的次数，从 1 起）
 fn retry_after(code: i64, fails: u32) -> f64 {
@@ -873,8 +896,7 @@ fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
             key_due = monotonic() + KEYSHARE_EVERY;
         }
         if mono >= fp_due {
-            crate::cmd::fingerprint::sync::sync_kick(); // 模型检测：别的设备检测完的几分钟里就看得到（在后台）
-            crate::cmd::risk::sync::sync_kick(false); // 账号风控：跨设备 14 天轨迹与 30 天封号墓碑同步（在后台）
+            records_kick(false); // 别的设备检测完的、标记封号的，几分钟里就看得到
             fp_due = mono + crate::cmd::fingerprint::sync::EVERY;
         }
         let mut pids: Vec<i64> = Vec::new();
@@ -1180,8 +1202,7 @@ pub fn cmd_presence_view(args: &[String]) -> R<()> {
     // 设备也收得到别处检测完的、标记的）
     keyshare_kick(false);
     cost_kick();
-    crate::cmd::fingerprint::sync::sync_kick();
-    crate::cmd::risk::sync::sync_poll();
+    records_kick(true);
     // 顶层的 me、idle_after、offline_after、reporting_error 是先问的那一台的（没有要问的账号时是第一台的、没问）；hubs 是各台的
     let first = asked.first();
     let head_kind = first.map_or(hubs[0].kind, |a| a.hub.kind);
