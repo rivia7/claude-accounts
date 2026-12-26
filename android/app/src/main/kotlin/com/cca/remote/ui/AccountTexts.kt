@@ -28,6 +28,7 @@ import com.cca.remote.model.AccountFlag
 import com.cca.remote.model.AccountMood
 import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AccountTrouble
+import com.cca.remote.model.riskHigh
 import java.time.Instant
 import java.time.ZoneId
 
@@ -513,12 +514,24 @@ val Texts.riskTitle: String get() = "账号风控"
 /** 「账号风控」页的切换（Mac App 的同一句）：这一样和「Claude 墓碑」（cemeteryTitle） */
 val Texts.riskViewCheck: String get() = "风险检测"
 
-/** 「⋯」里「账号风控」下面那句：这一页有什么（check：有风险检测；cemetery：有 Claude 墓碑） */
-fun Texts.riskEntry(check: Boolean, cemetery: Boolean): String =
+/**
+ * 总览里「账号风控」那一行下面那句（Mac App 的 riskSidebarSubtitle）：有封号记录时说几条，没有时说这一页有什么（check：有风险检测；
+ * cemetery：有 Claude 墓碑）
+ */
+fun Texts.riskEntry(tombstones: Int, check: Boolean, cemetery: Boolean): String =
     when {
+        tombstones > 0 -> "$tombstones 条封号记录"
         !check -> cemeteryTitle
         cemetery -> "$riskViewCheck、$cemeteryTitle"
-        else -> "风险评分、账号关联、封号记录"
+        else -> "风险评分、账号关联"
+    }
+
+/** 那一行右边的标签（Mac App 侧栏的同一个）：几个账号要留意（true：红的），没有时是几个封号（橙的），都没有时不放 */
+fun Texts.riskEntryTag(high: Int, tombstones: Int): Pair<String, Boolean>? =
+    when {
+        high > 0 -> "$high 个需留意" to true
+        tombstones > 0 -> "$tombstones 个封号" to false
+        else -> null
     }
 
 fun Texts.riskLevelText(l: AccountRisk.Level): String =
@@ -595,7 +608,7 @@ fun Texts.riskSettingsNow(s: HostRiskSettings): String {
 }
 
 fun Texts.riskPageSubtitle(host: HostStatus, machine: String): String {
-    val high = host.accounts.count { !it.isAPI && it.risk?.needsWarning == true }
+    val high = host.riskHigh
     val clusters = host.risk?.highClusters ?: 0
     val tombs = host.risk?.activeTombstones ?: 0
     val parts = ArrayList<String>()

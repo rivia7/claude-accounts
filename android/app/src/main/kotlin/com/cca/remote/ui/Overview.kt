@@ -2,7 +2,8 @@
 // 一种套餐、一个 Team（AccountShelf，选的记着），下面一句点名；配对过的每台电脑一组，一个账号一张卡片（几台电脑上的同一个账号只列一次：Pages.overview
 // 挑的那台电脑下面列，别的电脑下面说另有几个；插画是它此刻的状态：在打字是在用，趴在桌上
 // 是额度用完、显示器上写几点恢复，椅子空着是未登录，灰色的人是登录的不是这个账号），点一张看它的那一页。右上角能换成紧凑的样子（一个账号一行，
-// 不画插画：AccountLayout，选的记着）。每台电脑名字右边的「⋯」请那台电脑做事（MachineMenu：刷新用量、调整顺序……）。账号的状态和会话列表是同一次查到的（15 秒查一次，下拉也查）
+// 不画插画：AccountLayout，选的记着）。每台电脑名字右边的「⋯」请那台电脑做事（MachineMenu：刷新用量、调整顺序……），名字下面的「账号风控」（MachineRisk）
+// 点进它的那一页。账号的状态和会话列表是同一次查到的（15 秒查一次，下拉也查）
 package com.cca.remote.ui
 
 import androidx.compose.foundation.background
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -78,6 +80,7 @@ import com.cca.remote.model.PageRoute
 import com.cca.remote.model.Pages
 import com.cca.remote.model.Tip
 import com.cca.remote.model.hostedAccounts
+import com.cca.remote.model.riskHigh
 
 @Composable
 fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
@@ -283,8 +286,8 @@ private fun PlanChipButton(c: AccountShelf.PlanChip?, shelf: AccountShelf, count
 }
 
 /**
- * 一台电脑：标题行（电脑图标、名字、Team）、那台电脑本身有要说的（还在查、取消了配对、没问到、还没放、不让看、新版本、cca 报的问题），
- * 它放上来的这个工具（这个套餐、这个 Team）的账号（卡片一行一项，紧凑的几行在一块底色上），最下面一行说是多久以前放上来的。
+ * 一台电脑：标题行（电脑图标、名字、Team）、那台电脑本身有要说的（还在查、取消了配对、没问到、还没放、不让看、新版本、cca 报的问题）、
+ * 去它的账号风控的那一行，它放上来的这个工具（这个套餐、这个 Team）的账号（卡片一行一项，紧凑的几行在一块底色上），最下面一行说是多久以前放上来的。
  * 别的电脑下面已经列了的（kept 里没有的：几台电脑上的同一个账号只列一次）不列，说另有几个。
  * 一个也不是这个工具（这个套餐、这个 Team）的、也没什么要说的电脑不列（Overview.skipped）
  */
@@ -331,10 +334,12 @@ private fun LazyListScope.machineAccounts(
                         st.off -> PageNote("电脑已不允许这台手机接入，账号也不再显示。", Glyph.Hand)
                         st.accounts.isEmpty() -> {
                             Problems(st, null)
+                            MachineRisk(model, state, p, st)
                             PageNote("电脑上没有可以显示的账号（只显示经同一台服务器中转的账号）。", Glyph.PersonQuestion)
                         }
                         else -> {
                             Problems(st, shelf.tool)
+                            MachineRisk(model, state, p, st)
                             if (compact && rows.isNotEmpty()) DeskRows(model, p, rows, now)
                         }
                     }
@@ -372,6 +377,56 @@ private fun Problems(st: HostStatus, tool: String?) {
     for (p in Overview.relevantProblems(st, tool)) {
         val (glyph, red) = Overview.problemLook(p.code)
         PageNote(Texts.hostProblem(p), glyph, if (red) palette.red else palette.orange)
+    }
+}
+
+/**
+ * 去一台电脑的账号风控（RiskPage）的那一行（Mac App 侧栏的「账号风控」那一行：底下只有五个位置，放在这台电脑的账号前面，不用往下滚）：
+ * 图标、几条封号记录，右边是几个账号要留意。没放上来风险检测、也没有 Claude 墓碑的电脑没有这一行
+ */
+@Composable
+private fun MachineRisk(model: AppModel, state: AppState, peer: Peer, host: HostStatus) {
+    if (!state.canOpenRisk(peer)) return
+    val p = palette
+    val tombs = host.risk?.activeTombstones ?: 0
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.tile)
+            .clickable(onClickLabel = "打开这台电脑的账号风控", role = Role.Button) { model.openRisk(peer) }
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val words = @Composable {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(Texts.riskTitle, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = p.primary)
+                Text(Texts.riskEntry(tombs, state.hasRiskCheck(peer), state.hasCemetery(peer)), style = Type.caption, color = p.secondary)
+            }
+        }
+        val tag = @Composable {
+            Texts.riskEntryTag(host.riskHigh, tombs)?.let { (text, urgent) -> Tag(text, color = if (urgent) p.red else p.orange) }
+        }
+        RiskMark()
+        // 字很大、一行放不下时标签放到下面
+        FirstThatFits(
+            Modifier.weight(1f),
+            {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    words()
+                    Spacer(Modifier.weight(1f))
+                    tag()
+                }
+            },
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    words()
+                    tag()
+                }
+            },
+        )
+        GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp)
     }
 }
 

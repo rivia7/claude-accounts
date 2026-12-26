@@ -532,7 +532,7 @@ object TestDriver {
                 model.openBrowsers(p)
             }
             "risk" -> {
-                // 头一台能管理的电脑的「账号风控」（总览那台电脑的「⋯」推进来的那一页）：默认只有 Claude 开着检测
+                // 头一台能管理的电脑的「账号风控」（总览那台电脑名字下面那一行推进来的那一页）：默认只有 Claude 开着检测
                 model.setTab(AppTab.Overview)
                 model.popToRoot(AppTab.Overview)
                 val p = s.peers.firstOrNull { s.manageable(it) && s.hasRiskCheck(it) } ?: return say("screen fail no_risk")

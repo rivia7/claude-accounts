@@ -214,7 +214,7 @@ struct CcaApp: App {
             // 远程管理：头一台能管理的电脑上所有账号的浏览器（「共享与同步」页上那台电脑的那一行推进来的那一页）
             if let p = model.peers.first(where: { model.canOpenBrowsers($0) }) { model.openBrowsers(on: p) }
         case "risk":
-            // 头一台能管理的电脑的「账号风控」（总览那台电脑的「⋯」推进来的那一页）：默认只有 Claude 开着检测
+            // 头一台能管理的电脑的「账号风控」（总览那台电脑名字下面那一行推进来的那一页）：默认只有 Claude 开着检测
             if let p = model.peers.first(where: { model.manageable($0) && model.hasRiskCheck($0) }) { model.openRisk(on: p, .check) }
         case "cemetery":
             // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的。按来源分（-axis source）、只看一组（-group max）、滚到哪一节

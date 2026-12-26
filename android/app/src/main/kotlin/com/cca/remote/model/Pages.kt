@@ -570,3 +570,6 @@ object Pages {
 
 /** 并行评审开着：哪种工具的会话请了评审都算（旧版的 cca 只有 Claude Code 的那一份；iPhone 的 HostStatus.reviewerOn） */
 val HostStatus.reviewerOn: Boolean get() = reviewerBlocks.any { it.reviewer != HostReviewer.Off }
+
+/** 几个账号要留意（高风险、疑似封号、已封号、在关联度过高的一组里；iPhone 的 HostStatus.riskHigh） */
+val HostStatus.riskHigh: Int get() = accounts.count { !it.isAPI && it.risk?.needsWarning == true }

@@ -406,12 +406,13 @@ struct OverviewMark: View {
     }
 }
 
-/// 「用量统计」「折合金额」「共享与同步」的图标（Mac App 的 StatsMark、CostMark、SharingMark）：粗圆的线（线宽是边长的 0.15，和 Logo
-/// 一样）、不带底，Logo 的两种颜色渐变过去（左上角先掺一点白）
+/// 「用量统计」「折合金额」「共享与同步」「账号风控」的图标（Mac App 的 StatsMark、CostMark、SharingMark、RiskMark）：粗圆的线（线宽是边长的
+/// 0.15，和 Logo 一样）、不带底，Logo 的两种颜色渐变过去（左上角先掺一点白）
 private struct StrokeMark: View {
     let size: CGFloat
     let from: Color
     let to: Color
+    var line: CGFloat = 0.15
     let path: (CGFloat) -> Path
 
     var body: some View {
@@ -420,7 +421,7 @@ private struct StrokeMark: View {
             let shade = Gradient(stops: [.init(color: from.mix(with: .white, by: 0.25), location: 0), .init(color: from, location: 0.35),
                                          .init(color: to, location: 1)])
             ctx.stroke(path(w), with: .linearGradient(shade, startPoint: CGPoint(x: 0.15 * w, y: 0), endPoint: CGPoint(x: 0.85 * w, y: w)),
-                       style: StrokeStyle(lineWidth: w * 0.15, lineCap: .round, lineJoin: .round))
+                       style: StrokeStyle(lineWidth: w * line, lineCap: .round, lineJoin: .round))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -491,6 +492,23 @@ struct SharingMark: View {
             var g = Path()
             g.addEllipse(in: CGRect(x: 0.10 * w, y: 0.27 * w, width: 0.46 * w, height: 0.46 * w))
             g.addEllipse(in: CGRect(x: 0.44 * w, y: 0.27 * w, width: 0.46 * w, height: 0.46 * w))
+            return g
+        }
+    }
+}
+
+/// 一面盾牌（线比别的细一点），青绿渐变到蓝
+struct RiskMark: View {
+    var size: CGFloat = 22
+
+    var body: some View {
+        StrokeMark(size: size, from: Brand.teal, to: Brand.blue, line: 0.135) { w in
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * w) }
+            var g = Path()
+            g.move(to: p(0.50, 0.10)); g.addLine(to: p(0.84, 0.24))
+            g.addCurve(to: p(0.50, 0.90), control1: p(0.84, 0.60), control2: p(0.68, 0.80))
+            g.addCurve(to: p(0.16, 0.24), control1: p(0.32, 0.80), control2: p(0.16, 0.60))
+            g.closeSubpath()
             return g
         }
     }

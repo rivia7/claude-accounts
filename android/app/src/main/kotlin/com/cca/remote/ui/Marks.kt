@@ -307,18 +307,18 @@ fun OverviewMark(size: Dp = 22.dp) {
 }
 
 /**
- * 「用量统计」「折合金额」「会话与评审」「共享与同步」的图标（Mac App 的 StatsMark、CostMark、SessionsMark、SharingMark）：粗圆的线（线宽是边长的 0.15，
- * 和 Logo 一样）、不带底，Logo 的两种颜色渐变过去（左上角先掺一点白）
+ * 「用量统计」「折合金额」「会话与评审」「共享与同步」「账号风控」的图标（Mac App 的 StatsMark、CostMark、SessionsMark、SharingMark、RiskMark）：
+ * 粗圆的线（线宽是边长的 0.15，和 Logo 一样）、不带底，Logo 的两种颜色渐变过去（左上角先掺一点白）
  */
 @Composable
-private fun StrokeMark(size: Dp, from: Color, to: Color, path: (Float) -> Path) {
+private fun StrokeMark(size: Dp, from: Color, to: Color, line: Float = 0.15f, path: (Float) -> Path) {
     Canvas(Modifier.size(size).clearAndSetSemantics {}) {
         val w = this.size.width
         val shade = Brush.linearGradient(
             0f to from.mix(Color.White, 0.25f), 0.35f to from, 1f to to,
             start = Offset(0.15f * w, 0f), end = Offset(0.85f * w, w),
         )
-        drawPath(path(w), shade, style = Stroke(width = w * 0.15f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path(w), shade, style = Stroke(width = w * line, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
@@ -370,6 +370,18 @@ fun SharingMark(size: Dp = 22.dp) =
         Path().apply {
             addOval(androidx.compose.ui.geometry.Rect(Offset(0.10f * w, 0.27f * w), Size(0.46f * w, 0.46f * w)))
             addOval(androidx.compose.ui.geometry.Rect(Offset(0.44f * w, 0.27f * w), Size(0.46f * w, 0.46f * w)))
+        }
+    }
+
+/** 一面盾牌（线比别的细一点），青绿渐变到蓝 */
+@Composable
+fun RiskMark(size: Dp = 22.dp) =
+    StrokeMark(size, Brand.teal, Brand.blue, line = 0.135f) { w ->
+        Path().apply {
+            moveTo(0.50f * w, 0.10f * w); lineTo(0.84f * w, 0.24f * w)
+            cubicTo(0.84f * w, 0.60f * w, 0.68f * w, 0.80f * w, 0.50f * w, 0.90f * w)
+            cubicTo(0.32f * w, 0.80f * w, 0.16f * w, 0.60f * w, 0.16f * w, 0.24f * w)
+            close()
         }
     }
 

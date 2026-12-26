@@ -5,7 +5,7 @@ import SwiftUI
 /// 套餐（AccountShelf，选的记着），下面一句点名；配对过的每台电脑一组，一个账号一张卡片（几台电脑上的同一个账号只列一次：Pages.overview
 /// 挑的那台电脑下面列，别的电脑下面说另有几个；插画是它此刻的状态：在打字是在用，趴在桌上是
 /// 额度用完、显示器上写几点恢复，椅子空着是未登录，灰色的人是登录的不是这个账号），点一张看它的详情。右上角能换成紧凑的样子（一个账号一行，
-/// 不画插画：AccountLayout，选的记着）。只能看，不在这里操作。
+/// 不画插画：AccountLayout，选的记着）。电脑名字下面的「账号风控」（MachineRisk）点进它的那一页。只能看，不在这里操作。
 /// 账号的状态和会话列表是同一次查到的（AppModel 15 秒查一次，下拉也查）
 struct AccountsView: View {
     @Environment(AppModel.self) private var model
@@ -344,9 +344,11 @@ private struct MachineAccounts: View {
                 note("电脑已不允许这台手机接入，账号也不再显示。", systemImage: "hand.raised")
             } else if st.accounts.isEmpty {
                 problems(st, tool: nil)
+                MachineRisk(peer: peer, host: st)
                 note("电脑上没有可以显示的账号（只显示经同一台服务器中转的账号）。", systemImage: "person.crop.circle.badge.questionmark")
             } else {
                 problems(st, tool: shelf.tool)
+                MachineRisk(peer: peer, host: st)
                 if rows.isEmpty {
                     EmptyView()
                 } else if model.accountLayout == .compact {
@@ -378,6 +380,62 @@ private struct MachineAccounts: View {
                  ? "电脑还没上传账号状态：把电脑上的 cca 更新到最新版并查询一次用量后就会显示。"
                  : "这台电脑使用的服务器还不支持在手机上查看账号，需要管理员更新服务器。", systemImage: "clock")
         }
+    }
+}
+
+/// 去一台电脑的账号风控（RiskView）的那一行（Mac App 侧栏的「账号风控」那一行：底下只有五个位置，放在这台电脑的账号前面，不用往下滚）：
+/// 图标、几条封号记录，右边是几个账号要留意。没放上来风险检测、也没有 Claude 墓碑的电脑没有这一行
+private struct MachineRisk: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let host: HostStatus
+
+    var body: some View {
+        if model.canOpenRisk(peer) {
+            Button { model.openRisk(on: peer) } label: {
+                HStack(spacing: 12) {
+                    RiskMark()
+                    // 字很大、一行放不下时标签放到下面
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            words
+                            Spacer(minLength: 0)
+                            tag
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            words
+                            tag
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("打开这台电脑的账号风控")
+        }
+    }
+
+    private var tombs: Int { host.risk?.activeTombstones ?? 0 }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Texts.riskTitle).font(.callout.weight(.semibold))
+            Text(Texts.riskEntry(tombstones: tombs, check: model.hasRiskCheck(peer), cemetery: model.hasCemetery(peer)))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var tag: some View {
+        if let t = Texts.riskEntryTag(high: host.riskHigh, tombstones: tombs) { Tag(text: t.text, color: t.urgent ? .red : .orange) }
     }
 }
 

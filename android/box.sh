@@ -788,9 +788,10 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done
-		# 账号风控那一页，标题下面点「Claude 墓碑」：切换过去（切换那一排还在原处）
-		page "$d" risk --es tips off
-		tap_on text "Claude 墓碑" || die "${d}：账号风控页上找不到切换到「Claude 墓碑」的那一段"
+		# 总览上点那台电脑名字下面的「账号风控」：推进去；那一页标题下面点「Claude 墓碑」：切换过去（切换那一排还在原处）
+		page "$d" accounts --es tips off
+		tap_on text "账号风控" || die "${d}：总览上找不到「账号风控」那一行"
+		tap_on text "Claude 墓碑" || die "${d}：总览上点了「账号风控」没有推进那一页，或者那一页上找不到切换到「Claude 墓碑」的那一段"
 		ui_find text "存活率按用过的天数估算" >/dev/null || die "${d}：账号风控页点了「Claude 墓碑」没有切换过去"
 		shot "$d-risk-switched"
 		# 共享与同步那一页点那台电脑下面的「所有账号的浏览器」：推进去（头一屏就看得到那一行）

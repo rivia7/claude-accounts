@@ -41,12 +41,12 @@ struct ManageAction: View {
 /// 一台电脑的标题右边的「⋯」（那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到的账号）、
 /// 统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
 /// 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的
-/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）、判别器（多账号协作的偏好表：那台电脑上的 cca 能开协作时）、模型检测的阈值（设置里「模型检测」那几项：每种工具一个子菜单）、会话限制、并行评审；总览上最下面是「账号风控」（Mac App 侧栏的「账号风控」：
-/// 推进去一页，RiskView）。现在请不了时各项灰着（打开一页的那一项除外），最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）、判别器（多账号协作的偏好表：那台电脑上的 cca 能开协作时）、模型检测的阈值（设置里「模型检测」那几项：每种工具一个子菜单）、会话限制、账号风控的设置、
+/// 并行评审。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
 struct MachineMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
-    /// 调整哪个工具的账号的顺序（总览上正在看的那个）；nil 是不在总览上：不放这一项和「账号风控」
+    /// 调整哪个工具的账号的顺序（总览上正在看的那个）；nil 是不在总览上：不放这一项
     var reorderTool: String?
 
     var body: some View {
@@ -205,19 +205,6 @@ struct MachineMenu: View {
                 }
             }
             .disabled(blocked != nil)
-            if reorderTool != nil, model.canOpenRisk(peer) {
-                // 只是打开一页：电脑暂时请不了时也看得到
-                Section {
-                    Button { model.openRisk(on: peer) } label: {
-                        Label {
-                            Text(Texts.riskTitle)
-                            Text(Texts.riskEntry(check: model.hasRiskCheck(peer), cemetery: model.hasCemetery(peer)))
-                        } icon: {
-                            Image(systemName: "shield.lefthalf.filled")
-                        }
-                    }
-                }
-            }
         } label: {
             Group {
                 if running != nil {

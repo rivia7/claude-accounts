@@ -905,7 +905,7 @@ final class AppModel {
         return hasRiskCheck(p) ? riskMode : .cemetery
     }
 
-    /// 打开「账号风控」那一页（总览上那台电脑的「⋯」：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测）
+    /// 打开「账号风控」那一页（总览上那台电脑名字下面那一行：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测）
     func openRisk(on p: Peer, _ mode: RiskMode? = nil) {
         guard canOpenRisk(p) else { return }
         if let mode { riskMode = mode }

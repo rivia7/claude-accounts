@@ -1369,10 +1369,18 @@ enum Texts {
     /// 「账号风控」页的切换（Mac App 的同一句）：这一样和「Claude 墓碑」（cemeteryTitle）
     static let riskViewCheck = "风险检测"
 
-    /// 「⋯」里「账号风控」下面那句：这一页有什么（check：有风险检测；cemetery：有 Claude 墓碑）
-    static func riskEntry(check: Bool, cemetery: Bool) -> String {
+    /// 总览里「账号风控」那一行下面那句（Mac App 的 riskSidebarSubtitle）：有封号记录时说几条，没有时说这一页有什么（check：有风险检测；
+    /// cemetery：有 Claude 墓碑）
+    static func riskEntry(tombstones: Int, check: Bool, cemetery: Bool) -> String {
+        if tombstones > 0 { return "\(tombstones) 条封号记录" }
         if !check { return cemeteryTitle }
-        return cemetery ? "\(riskViewCheck)、\(cemeteryTitle)" : "风险评分、账号关联、封号记录"
+        return cemetery ? "\(riskViewCheck)、\(cemeteryTitle)" : "风险评分、账号关联"
+    }
+
+    /// 那一行右边的标签（Mac App 侧栏的同一个）：几个账号要留意（urgent：红的），没有时是几个封号（橙的），都没有时不放
+    static func riskEntryTag(high: Int, tombstones: Int) -> (text: String, urgent: Bool)? {
+        if high > 0 { return ("\(high) 个需留意", true) }
+        return tombstones > 0 ? ("\(tombstones) 个封号", false) : nil
     }
 
     static func riskLevelText(_ l: AccountRisk.Level) -> String {
@@ -1449,7 +1457,7 @@ enum Texts {
     }
 
     static func riskPageSubtitle(_ host: HostStatus, machine: String) -> String {
-        let high = host.accounts.filter { !$0.isAPI && $0.risk?.needsWarning == true }.count
+        let high = host.riskHigh
         let clusters = host.risk?.highClusters ?? 0
         let tombs = host.risk?.activeTombstones ?? 0
         var parts: [String] = []

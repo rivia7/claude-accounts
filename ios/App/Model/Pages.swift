@@ -537,4 +537,7 @@ enum Pages {
 extension HostStatus {
     /// 并行评审开着：哪种工具的会话请了评审都算（旧版的 cca 只有 Claude Code 的那一份）
     var reviewerOn: Bool { reviewerBlocks.contains { $0.reviewer != .off } }
+
+    /// 几个账号要留意（高风险、疑似封号、已封号、在关联度过高的一组里）
+    var riskHigh: Int { accounts.filter { !$0.isAPI && $0.risk?.needsWarning == true }.count }
 }

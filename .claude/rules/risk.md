@@ -29,5 +29,5 @@ paths:
 - **Team 双通道加密同步与隐私防护**：
   `cli/src/cmd/risk/sync.rs`（`cca-risk-beacon-v1`、`cca-risk-v1`、`cca-risk-tomb-v1`）↔ `cli/src/server/wire.rs` & `store/presence.rs`（`units[aid].beacon` 透传）↔ `server/README.md`；`~/.cca/risk/**` 必须留在 `cli/src/cmd/accounts.rs` 的 `CCA_DIR_PRIVATE`（`guard.rs` 的测试、回归的 `P1=`、docs/dev/isolation.md）及 `cca` `cmd_restore` 的 `--exclude` 名单中。
 - **「账号风控」一页两样（风险检测、Claude 墓碑，标题下面切换，记着上次看的；只有一样时就是它）**：
-  Mac `AppModel.riskView`、`RiskPage.swift`、`Texts.riskSidebarSubtitle` ↔ iPhone `RiskMode`、`AppModel.riskModeShown`、`RiskView.swift`、`Texts.riskEntry` ↔ Android 的同名几样（`Pages.kt`、`AppModel.kt`、`Risk.kt`、`AccountTexts.kt`）；切换上的字三端一样。
+  Mac `AppModel.riskView`、`RiskPage.swift`、侧栏那一行 `RiskSidebarRow`（`RiskMark`、`Texts.riskSidebarSubtitle`、右边的标签）↔ iPhone `RiskMode`、`AppModel.riskModeShown`、`RiskView.swift`、总览那一行 `MachineRisk`（`AccountsView.swift`；`RiskMark`、`Texts.riskEntry`、`riskEntryTag`、`HostStatus.riskHigh`）↔ Android 的同名几样（`Pages.kt`、`AppModel.kt`、`Risk.kt`、`Overview.kt`、`Marks.kt`、`AccountTexts.kt`）；切换上的、那一行的字三端一样。
 - **Claude 墓碑**：成对修改在 `cemetery.md`（统计、补标记、分组、标记套餐和来源、夜景）；封号记录、标记和撤销封号还是这里管。

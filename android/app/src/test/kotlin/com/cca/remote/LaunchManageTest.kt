@@ -40,6 +40,7 @@ import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.Toast
 import com.cca.remote.model.lineLength
 import com.cca.remote.model.openingLine
+import com.cca.remote.model.riskHigh
 import com.cca.remote.model.sameAccount
 import com.cca.remote.ui.AccountDetail
 import com.cca.remote.ui.Browsers
@@ -94,6 +95,7 @@ import com.cca.remote.ui.reviewerNow
 import com.cca.remote.ui.reviewerSummary
 import com.cca.remote.ui.reviewerUnsupported
 import com.cca.remote.ui.riskEntry
+import com.cca.remote.ui.riskEntryTag
 import com.cca.remote.ui.riskPageSubtitle
 import com.cca.remote.ui.riskSettingsNow
 import com.cca.remote.ui.sessionLimitChoice
@@ -1346,7 +1348,7 @@ class LaunchManageTest {
             model.setRiskMode(RiskMode.Cemetery)
             assertEquals(RiskMode.Cemetery, shown())
             assertEquals("cemetery", prefs.get("riskMode"))
-            // 「⋯」里打开的看上次看的那一样；账号页的「查看全部账号」看风险检测
+            // 总览那一行打开的看上次看的那一样；账号页的「查看全部账号」看风险检测
             model.openRisk(p)
             assertEquals(listOf<PageRoute>(PageRoute.Risk(p.pid)), model.state.value.path(AppTab.Overview))
             assertEquals(RiskMode.Cemetery, shown())
@@ -1367,9 +1369,15 @@ class LaunchManageTest {
             val tombs = having(unscored(st)).copy(riskMode = RiskMode.Check)
             assertEquals("只有 Claude 墓碑的：只看它", listOf(true, RiskMode.Cemetery), listOf(tombs.canOpenRisk(p), tombs.riskModeShown(p)))
             assertFalse("两样都没有的：没有这一页", having(unscored(st).copy(cemetery = null)).canOpenRisk(p))
-            assertEquals("风险检测、Claude 墓碑", Texts.riskEntry(check = true, cemetery = true))
-            assertEquals("风险评分、账号关联、封号记录", Texts.riskEntry(check = true, cemetery = false))
-            assertEquals("Claude 墓碑", Texts.riskEntry(check = false, cemetery = true))
+            assertEquals("风险检测、Claude 墓碑", Texts.riskEntry(0, check = true, cemetery = true))
+            assertEquals("风险评分、账号关联", Texts.riskEntry(0, check = true, cemetery = false))
+            assertEquals("Claude 墓碑", Texts.riskEntry(0, check = false, cemetery = true))
+            assertEquals("有封号记录时说几条", "2 条封号记录", Texts.riskEntry(2, check = true, cemetery = true))
+            assertEquals("要留意的在前", "3 个需留意" to true, Texts.riskEntryTag(3, 2))
+            assertEquals("2 个封号" to false, Texts.riskEntryTag(0, 2))
+            assertNull("都没有时不放", Texts.riskEntryTag(0, 0))
+            assertEquals(st.accounts.count { !it.isAPI && it.risk?.needsWarning == true }, st.riskHigh)
+            assertEquals("没有评分的不算", 0, unscored(st).riskHigh)
         } finally {
             main.close()
         }

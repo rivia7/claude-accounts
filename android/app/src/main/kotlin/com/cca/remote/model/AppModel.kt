@@ -1749,7 +1749,7 @@ class AppModel(
         if (state.value.canOpenBrowsers(p)) pushHere(PageRoute.Browsers(p.pid))
     }
 
-    /** 打开一台电脑的账号风控（iPhone 的 openRisk；总览那台电脑的「⋯」：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测） */
+    /** 打开一台电脑的账号风控（iPhone 的 openRisk；总览那台电脑名字下面那一行：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测） */
     fun openRisk(p: Peer, mode: RiskMode? = null) {
         if (!state.value.canOpenRisk(p)) return
         mode?.let { setRiskMode(it) }
