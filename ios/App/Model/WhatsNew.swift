@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 69, date: "12 月 26 日", title: "「Claude 墓碑」换成了一张夜景，还能标记套餐和来源", points: [
+            .init(symbol: "moon.stars", text: "「账号风控」里「Claude 墓碑」的最上面换成了一张夜景：坡沿是存活率，有账号被封就低一级；一块碑是一个被封的账号，花得越多碑越大；一盏灯是一个在用的账号。点一下看是哪个账号。"),
+            .init(symbol: "tag", text: "每个账号下面有两个小标签，点一下就能标记套餐（Pro、Max、Ultra）和来源（自养、外采），标错了能改、能清掉。在用的账号，套餐照官方的写，看不出来的才要标。"),
+            .init(symbol: "square.grid.2x2", text: "新加「分组对比」：按套餐、按来源分开看存活率、被封前用了多久、平均每个花了多少。点一组，整页只看它。"),
+            .init(symbol: "desktopcomputer", text: "标记和分组对比要电脑上的 cca 更新到 4.1.24，标记还要允许这台手机远程管理。Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(n: 68, date: "12 月 26 日", title: "「Claude 墓碑」和「所有账号的浏览器」换了地方", points: [
             .init(symbol: "shield.lefthalf.filled", text: "「Claude 墓碑」并进了「账号风控」：在总览页点电脑名字右边的「⋯」，打开「账号风控」，在上面切换「风险检测」和「Claude 墓碑」，上次看的哪一个会记住。"),
             .init(symbol: "globe", text: "「所有账号的浏览器」从总览页的「⋯」移到了「共享与同步」页，在那台电脑下面。账号页「浏览器」一节的「更多」里照样能打开。"),

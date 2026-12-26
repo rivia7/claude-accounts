@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.24", title: "「Claude 墓碑」换成了一张夜景，还能标记套餐和来源", points: [
+            .init(symbol: "moon.stars",
+                  text: "最上面换成了一张夜景：坡沿是存活率，有账号被封就低一级；一块碑是一个被封的账号，花得越多碑越大；一盏灯是一个在用的账号。点一下看是哪个账号。"),
+            .init(symbol: "tag",
+                  text: "每个账号都能标记套餐（Pro、Max、Ultra）和来源（自养、外采）：点它下面的小标签选，标错了能改、能清掉。在用的账号，套餐照官方的写，看不出来的才要标。"),
+            .init(symbol: "square.grid.2x2",
+                  text: "新加「分组对比」：按套餐、按来源分开看存活率、被封前用了多久、平均每个花了多少。点一组，整页只看它。"),
+            .init(symbol: "iphone",
+                  text: "手机上也一样，标记要允许这台手机远程管理。标过的会同步到 Team 里的其他设备。手机的 App 要更新，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.23", title: "「浏览器」和「Claude 墓碑」换了地方，侧栏少了两行", points: [
             .init(symbol: "globe",
                   text: "「浏览器」并进了「共享与同步」：在标题下面切换「Team」和「浏览器」，上次看的哪一个会记住。账号页「更多」里的「所有账号的浏览器」会直接打开它。"),
