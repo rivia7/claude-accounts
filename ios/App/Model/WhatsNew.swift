@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 70, date: "12 月 26 日", title: "总览里直接看账号风控", points: [
+            .init(symbol: "shield.lefthalf.filled", text: "总览里每台电脑的名字下面多了一行「账号风控」，点进去看风险评分和「Claude 墓碑」。原来藏在「⋯」里。"),
+            .init(symbol: "hand.raised", text: "启动前检查风险改成默认关闭：从手机上启动会话，不再因为共用出口这些先问你。Claude 账号照样评分，已封号的仍然启动不了。要它先问，在「账号风控」里打开。"),
+            .init(symbol: "person.2", text: "电脑上删掉的 Claude 账号，认不出来自哪个 Team 的，能选「属于哪个 Team」，选好就把封号记录和标记同步给那个 Team 的设备。"),
+            .init(symbol: "desktopcomputer", text: "默认关闭、选 Team 要电脑上的 cca 更新到 4.1.25，改设置还要允许这台手机远程管理。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 69, date: "12 月 26 日", title: "「Claude 墓碑」换成了一张夜景，还能标记套餐和来源", points: [
             .init(symbol: "moon.stars", text: "「账号风控」里「Claude 墓碑」的最上面换成了一张夜景：坡沿是存活率，有账号被封就低一级；一块碑是一个被封的账号，花得越多碑越大；一盏灯是一个在用的账号。点一下看是哪个账号。"),
             .init(symbol: "tag", text: "每个账号下面有两个小标签，点一下就能标记套餐（Pro、Max、Ultra）和来源（自养、外采），标错了能改、能清掉。在用的账号，套餐照官方的写，看不出来的才要标。"),

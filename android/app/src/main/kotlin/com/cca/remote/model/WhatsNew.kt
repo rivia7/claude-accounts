@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.25",
+            title = "总览里直接看账号风控",
+            points = listOf(
+                CardPoint(Glyph.LockShield, "总览里每台电脑的名字下面多了一行「账号风控」，点进去看风险评分和「Claude 墓碑」。原来藏在「⋯」里。"),
+                CardPoint(Glyph.Hand, "启动前检查风险改成默认关闭：从手机上启动会话，不再因为共用出口这些先问你。Claude 账号照样评分，已封号的仍然启动不了。要它先问，在「账号风控」里打开。"),
+                CardPoint(Glyph.People, "电脑上删掉的 Claude 账号，认不出来自哪个 Team 的，能选「属于哪个 Team」，选好就把封号记录和标记同步给那个 Team 的设备。"),
+                CardPoint(Glyph.Computer, "默认关闭、选 Team 要电脑上的 cca 更新到 4.1.25，改设置还要允许这台手机远程管理。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.24",
             title = "「Claude 墓碑」换成了一张夜景，还能标记套餐和来源",
             points = listOf(

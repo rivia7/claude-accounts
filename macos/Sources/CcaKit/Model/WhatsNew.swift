@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.25", title: "启动前的风险检查默认关闭，「Claude 墓碑」自动收标记", points: [
+            .init(symbol: "shield.lefthalf.filled",
+                  text: "启动前检查风险改成默认关闭：启动时不再因为共用出口、刚换过账号这些先问你。Claude 账号的风险照样评分，原因和关联在「账号风控」里看，想让它先问也在那里打开。已封号的账号和它用过的出口仍然不能用。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "这台 Mac 只开着 App、没有开会话，也会自动收 Team 里其他设备的封号记录和标记，每隔几分钟一次。"),
+            .init(symbol: "person.3",
+                  text: "从账号列表删掉、认不出来自哪个 Team 的账号，下面多一个小标签「属于哪个 Team」，选好以后封号记录和标记就同步给那个 Team 的设备。手机上也能选。"),
+            .init(symbol: "calendar",
+                  text: "封号记录给账号所属的 Team 同步一年（以前 30 天），晚更新的设备也收得到。其他设备要更新到这一版，Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(version: "4.1.24", title: "「Claude 墓碑」换成了一张夜景，还能标记套餐和来源", points: [
             .init(symbol: "moon.stars",
                   text: "最上面换成了一张夜景：坡沿是存活率，有账号被封就低一级；一块碑是一个被封的账号，花得越多碑越大；一盏灯是一个在用的账号。点一下看是哪个账号。"),
