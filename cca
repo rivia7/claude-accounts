@@ -13230,16 +13230,16 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              0 是不限，default 改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
   cca [codex|agy] risk [账号…] [--all] [--json]
                              账号风控：照出口、使用情况、模型检测和账号之间的关联，给每个官方账号的封号风险评分（0–100），
-                             列出原因和建议（--all 三种账号一起看，--json 输出数据）。默认只检测 Claude 账号：风险高的在列表里
-                             标出来，启动前发现问题先问你；ChatGPT、Gemini 账号要检测就运行 cca risk set codex on、
-                             cca risk set agy on。不管开没开，已封号的账号和它用过的出口都不能用。
+                             列出原因和建议（--all 三种账号一起看，--json 输出数据）。默认只检测 Claude 账号，风险高的在列表里
+                             标出来；ChatGPT、Gemini 账号要检测就运行 cca risk set codex on、cca risk set agy on。启动前默认
+                             不检查，要它发现问题先问你就运行 cca risk set intercept on。不管开没开，已封号的账号和它用过的
+                             出口都不能用。
                              set 看设置；set claude|codex|agy on|off 检测哪些账号；set intercept on|off 启动前要不要检查；
-                             set cooldown|travel 分钟、set quarantine 小时：同一项目换账号、出口换国家至少隔多久，被封账号的
-                             项目隔离多久（0 是不检查）；set default 恢复默认；
+                             set cooldown|travel 分钟、set quarantine 小时：启动前检查时，同一项目换账号、出口换国家至少隔
+                             多久，被封账号的项目隔离多久（0 是不检查）；set default 恢复默认；
                              unmute [项目编号 | all] [--all] 选过「以后不再问」的项目恢复提醒；
-                             banned <账号> 标记为已封号：30 天内其他账号不能用它的出口，在它最近的项目里换账号会先提醒
-                             （删掉账号也算）。已移出或删除的 Claude 账号写邮箱也能标记：只算进 cca risk cemetery 的统计，
-                             不影响其他账号；
+                             banned <账号> 标记为已封号：30 天内其他账号不能用它的出口（删掉账号也算）。已移出或删除的 Claude
+                             账号写邮箱也能标记：只算进 cca risk cemetery 的统计，不影响其他账号；
                              unban <账号|记录编号> 撤销封号标记，疑似封号是误报时也用它
   cca risk cemetery [--json]
                              Claude 墓碑：看 Claude 账号一般能用多久——存活率、哪些被封了、被封前用了多久、花了多少，再按套餐、
@@ -13574,7 +13574,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"claude_max": 3}，同 cca session-limits）、
-                             risk（账号风控：检测哪些账号、启动前怎么检查，像 {"codex": true, "cooldown": 10}，同 cca risk set）、
+                             risk（账号风控：检测哪些账号、启动前检不检查，像 {"codex": true, "intercept": true}，同 cca risk set）、
                              reviewer、reviewer_codex、reviewer_agy、reviewer_knobs（并行评审：Claude Code、Codex、Antigravity 的会话各请
                              哪个账号、用什么模型，同 cca [codex|agy] reviewer）、
                              relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、

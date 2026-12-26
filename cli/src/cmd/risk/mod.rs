@@ -76,7 +76,7 @@ fn cmd_risk_set(args: &[String]) -> R<()> {
         for (tl, (key, default)) in tools().iter().zip(settings::WATCH) {
             out!("检测 {} 账号（{key}）：{}（默认 {}）", tl.label, on(s.watches(tl)), on(default));
         }
-        out!("启动前检查风险（intercept）：{}（默认 on）", on(s.intercept));
+        out!("启动前检查风险（intercept）：{}（默认 {}，打开以后才用下面三项）", on(s.intercept), on(settings::INTERCEPT));
         out!("同一项目换账号间隔（cooldown）：{}（默认 5 分钟，0 是不检查）", span_or_off(s.cooldown_mins, "分钟"));
         out!("出口换国家间隔（travel）：{}（默认 60 分钟，0 是不检查）", span_or_off(s.travel_mins, "分钟"));
         out!("被封账号的项目隔离期（quarantine）：{}（默认 48 小时，0 是不检查）", span_or_off(s.quarantine_hours, "小时"));
@@ -162,7 +162,7 @@ fn cmd_risk_banned(args: &[String]) -> R<()> {
     let past = cemetery::past_of(&c, t(), &key, time())?;
     let tomb_id = store::mark_account_banned(t(), &key, &v, &nbs, &past)?;
     let msg = format!(
-        "已把「{}」标记为封号，记录 #{} 保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分",
+        "已把「{}」标记为封号，记录 #{} 保留 30 天：期间其他账号不能用它的出口，和它关联深的账号会提高风险分",
         name_of(&key),
         &tomb_id[..tomb_id.len().min(8)]
     );
@@ -453,13 +453,16 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
 
     // 终端可读报告
     let s = settings::RiskSettings::from_cfg(&c);
-    out!(
-        "启动前检查风险：{} · 同一项目换账号间隔：{} · 出口换国家间隔：{} · 被封账号的项目隔离期：{}",
-        if s.intercept { "开" } else { "关" },
-        span_or_off(s.cooldown_mins, "分钟"),
-        span_or_off(s.travel_mins, "分钟"),
-        span_or_off(s.quarantine_hours, "小时")
-    );
+    if s.intercept {
+        out!(
+            "启动前检查风险：开 · 同一项目换账号间隔：{} · 出口换国家间隔：{} · 被封账号的项目隔离期：{}",
+            span_or_off(s.cooldown_mins, "分钟"),
+            span_or_off(s.travel_mins, "分钟"),
+            span_or_off(s.quarantine_hours, "小时")
+        );
+    } else {
+        out!("启动前检查风险：关（运行 cca risk set intercept on 打开，发现问题先问你）");
+    }
     for tl in &target_tools {
         let _u = Using::tool(tl);
         let tab = tl.tab().unwrap_or_default();
@@ -551,7 +554,7 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
 pub fn cmd_risk_view_fetch(args: &[String]) -> R<()> {
     arity("cmd_risk_view_fetch", args, 2, 2)?;
     let s = settings::RiskSettings::current();
-    if s.env_off || !s.watches(t()) {
+    if s.env_off || !s.asks(t()) {
         return Ok(());
     }
     let key = args[0].as_str();

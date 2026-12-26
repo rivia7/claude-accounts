@@ -373,7 +373,8 @@ final class DemoBackend: Backend {
             return .done(text: said.joined(separator: "；"))
         case .riskWatch(let t, let on):
             tweaks.riskWatch[peer.pid + "|" + t] = on
-            return .done(text: on ? "\(Texts.toolName(t)) 账号的风控检测已打开：显示风险评分，启动前先检查"
+            let first = tweaks.riskAsks(peer.pid) ? "，启动前先检查" : ""
+            return .done(text: on ? "\(Texts.toolName(t)) 账号的风控检测已打开：显示风险评分\(first)"
                 : "\(Texts.toolName(t)) 账号的风控检测已关闭：不评分，启动前也不检查（已封号的账号和它用过的出口仍然不能用）")
         case .riskIntercept(let on):
             tweaks.riskIntercept[peer.pid] = on
@@ -385,7 +386,7 @@ final class DemoBackend: Backend {
             tweaks.riskIntercept[peer.pid] = nil
             for k in HostRiskSettings.knobKeys { tweaks.riskKnobs[peer.pid + "|" + k] = nil }
             for t in HostRiskSettings.watchKeys { tweaks.riskWatch[peer.pid + "|" + t] = nil }
-            return .done(text: "账号风控的设置已恢复默认（只检测 Claude 账号，启动前检查风险）")
+            return .done(text: "账号风控的设置已恢复默认（只检测 Claude 账号，启动前不检查）")
         case .riskUnmute:
             tweaks.riskUnmuted.insert(peer.pid)
             return .done(text: "已恢复 1 个项目的换账号提醒")
@@ -396,7 +397,7 @@ final class DemoBackend: Backend {
                 return .done(text: "已把「\(gone.name)」标记为封号，封号时间按最后一次使用（\(gone.day)）算。只算进「Claude 墓碑」的统计，不影响其他账号")
             }
             tweaks.riskBanned.insert(a)
-            return .done(text: "已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分")
+            return .done(text: "已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，和它关联深的账号会提高风险分")
         case .riskUnbanAccount(let a):
             tweaks.riskBanned.remove(a)
             return .done(text: "已撤销封号标记")
@@ -1454,14 +1455,15 @@ struct DemoTweaks {
     var cemeteryMarks: [String: String] = [:]
 
     func riskWatched(_ pid: String, _ tool: String) -> Bool { riskWatch[pid + "|" + tool] ?? (tool == "claude") }
+    /// 启动前检不检查：默认不检查，只评分
+    func riskAsks(_ pid: String) -> Bool { riskIntercept[pid] ?? false }
 
     func riskSettingsDoc(_ pid: String) -> [String: Any] {
-        let ic = riskIntercept[pid] ?? true
-        return [
+        [
             "claude": ["value": riskWatched(pid, "claude"), "default": true],
             "codex": ["value": riskWatched(pid, "codex"), "default": false],
             "agy": ["value": riskWatched(pid, "agy"), "default": false],
-            "intercept": ["value": ic, "default": true],
+            "intercept": ["value": riskAsks(pid), "default": false],
             "cooldown": ["value": riskKnobs[pid + "|cooldown"] ?? 5, "default": 5, "max": 1440, "choices": [0, 2, 5, 10, 15, 30, 60]],
             "travel": ["value": riskKnobs[pid + "|travel"] ?? 60, "default": 60, "max": 1440, "choices": [0, 15, 30, 60, 120, 240]],
             "quarantine": ["value": riskKnobs[pid + "|quarantine"] ?? 48, "default": 48, "max": 720, "choices": [0, 12, 24, 48, 72, 168]],

@@ -156,7 +156,7 @@ struct MachineMenu: View {
                     }
                 }
                 if let rs = st?.riskSettings {
-                    // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查、三项时间间隔
+                    // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查，开着时还有三项时间间隔
                     Menu {
                         ForEach(rs.watchable, id: \.self) { t in
                             Toggle(Texts.riskWatchLabel(t), isOn: Binding(get: { rs.watches(t) }, set: { v in
@@ -167,9 +167,9 @@ struct MachineMenu: View {
                             if v != rs.intercept.value { model.manage(.riskIntercept(on: v), on: peer) }
                         })) {
                             Text(Texts.riskInterceptLabel)
-                            Text(rs.intercept.value ? "发现风险先问你" : "有风险也不再提醒")
+                            Text(rs.intercept.value ? "发现风险先问你" : "有风险也直接启动")
                         }
-                        ForEach(rs.shown, id: \.self) { k in
+                        ForEach(rs.intercept.value ? rs.shown : [], id: \.self) { k in
                             if let item = rs.items[k] {
                                 Picker(Texts.riskKnobLabel(k), selection: Binding(get: { item.value }, set: { n in
                                     if n != item.value { model.manage(.riskKnob(key: k, value: n), on: peer) }

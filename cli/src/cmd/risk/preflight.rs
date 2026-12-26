@@ -1,5 +1,5 @@
-//! 启动前（`preflight` / `swarm` / `remote launch`）高危硬冲突分级拦截与三工具跨号会话脱敏续接。没开检测的工具（`RiskSettings::watches`，
-//! ChatGPT、Gemini 默认就是）只有第一条，别的不查、不问：
+//! 启动前（`preflight` / `swarm` / `remote launch`）高危硬冲突分级拦截与三工具跨号会话脱敏续接。启动前不查的（`RiskSettings::asks`：
+//! 默认都不查，打开 `intercept` 以后只查开着检测的工具）只有第一条，别的不查、不问、不提示：
 //! - **烧毁出口（`burned_exit`）**：命中 30 天内同工具封号墓碑的出口 IP 摘要或节点 → 硬阻断（无单次强行放行按钮，必须换节点或 `unban`）；
 //! - **同工具出口撞车（`exit_collision`）**：与同工具另一官方账号同节点或同公网出口 IP → 仅许 `once`（「这次照样启动」）；
 //! - **跨设备冲突（`cross_device` / `impossible_travel`）**：Team 另一设备处于 `in_use` 活跃在线，或 `travel` 分钟内发生跨国出口跳变 → 仅许 `once`；
@@ -94,7 +94,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     if is_api(inp.val) || settings.env_off {
         return PreflightDecision::Allow { warns: Vec::new(), rewritten_args: None, note: None, mute_repo_to_save: None };
     }
-    let watched = settings.watches(inp.tool);
+    let asks = settings.asks(inp.tool);
     let cmd = |args: String| if inp.cmds { format!("（{} {args}）", inp.tool.cmd) } else { String::new() };
 
     let now = time();
@@ -137,7 +137,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
 
     let mut warns: Vec<String> = Vec::new();
     // 非阻断跨设备提示（Team 服务器不可达、其他设备后台闲置 >10 分钟）
-    if let Some(ov) = inp.online_view.filter(|_| watched) {
+    if let Some(ov) = inp.online_view.filter(|_| asks) {
         if matches!(ov.get("team"), Some(V::Bool(true))) && matches!(ov.get("reachable"), Some(V::Bool(false))) {
             if let Some(note) = ov.str("note") {
                 warns.push(note.to_string());
@@ -161,7 +161,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     let own_ah = super::digest::account_digest(&lsalt, inp.tool.name, ident).unwrap_or_default();
     let own_ath = tsalt.as_deref().and_then(|s| super::digest::account_digest(s, inp.tool.name, ident)).unwrap_or_default();
 
-    // 0) 账号自身已被确认标为封号墓碑 → 硬阻断（避免误启动死号继续污染当前出口和仓库；即使关了软拦截也强制阻断）
+    // 0) 账号自身已被确认标为封号墓碑 → 硬阻断（避免误启动死号继续污染当前出口和仓库；没开启动前检查也强制阻断）
     if tombs.iter().any(|tb| {
         (!own_ah.is_empty() && tb.str("acct_h").as_deref() == Some(own_ah.as_str()))
             || (!own_ath.is_empty() && tb.str("acct_th").as_deref() == Some(own_ath.as_str()))
@@ -175,7 +175,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
         };
     }
 
-    // 1) 烧毁出口强拦（30 天内死过同工具其他账号的节点或公网出口 IP → 硬阻断，必须换节点或 unban；即使关了软拦截也强制阻断）
+    // 1) 烧毁出口强拦（30 天内死过同工具其他账号的节点或公网出口 IP → 硬阻断，必须换节点或 unban；没开启动前检查也强制阻断）
     for tb in &tombs {
         let node_burned =
             !node.is_empty() && tb.list("nodes").is_some_and(|l| l.items().iter().any(|x| x.as_str() == Some(node.as_str())));
@@ -210,7 +210,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     if is_headless_helper {
         return PreflightDecision::Allow { warns: Vec::new(), rewritten_args: None, note: None, mute_repo_to_save: None };
     }
-    if !watched || !settings.intercept {
+    if !asks {
         return PreflightDecision::Allow { warns, rewritten_args: None, note: None, mute_repo_to_save: None };
     }
 

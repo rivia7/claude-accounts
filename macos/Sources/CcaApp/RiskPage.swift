@@ -2,7 +2,8 @@ import SwiftUI
 
 /// 账号风控（侧栏），两样，标题下面切换（只有一样时没有切换）：
 /// - 「风险检测」（要 `hello.risk` 与 `state.risk`）：每种工具一组，列官方账号的风险评分、账号之间的关联、30 天的封号记录、不再提醒的项目；检测开没开
-///   在组的标题右边（默认只有 Claude 开着；关着的只写一句，有封号记录、不再提醒的项目时照样列着）。顶上能直接开关启动前的检查
+///   在组的标题右边（默认只有 Claude 开着；关着的只写一句，有封号记录、不再提醒的项目时照样列着）。顶上能直接开关启动前的检查（默认关着：
+///   只评分，不问；三项时间间隔开着时才列）
 /// - 「Claude 墓碑」（要 `hello.cemetery` 与 `state.cemetery`，`CemeteryContent`）：Claude 账号一般能用多久、哪些被封了
 /// 叫法见 docs/dev/risk.md「叫法」。
 struct RiskPage: View {
@@ -65,27 +66,29 @@ private struct RiskPolicyBar: View {
                         .disabled(model.riskInterceptPending != nil || model.riskBusy)
                     Spacer(minLength: 8)
                 }
-                HStack(spacing: 16) {
-                    ForEach(settings.knobKeys, id: \.rawValue) { k in
-                        if let item = settings.knobs[k] {
-                            let cur = model.riskKnobValue(k) ?? item.value
-                            HStack(spacing: 6) {
-                                Text(Texts.riskKnobShortLabel(k)).font(.caption).foregroundStyle(.secondary)
-                                Picker(Texts.riskKnobShortLabel(k), selection: Binding(get: { model.riskKnobValue(k) ?? item.value },
-                                                                                       set: { model.setRiskKnob(k, to: $0) })) {
-                                    ForEach(item.options(current: cur), id: \.self) { n in
-                                        Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
+                if model.riskInterceptOn {
+                    HStack(spacing: 16) {
+                        ForEach(settings.knobKeys, id: \.rawValue) { k in
+                            if let item = settings.knobs[k] {
+                                let cur = model.riskKnobValue(k) ?? item.value
+                                HStack(spacing: 6) {
+                                    Text(Texts.riskKnobShortLabel(k)).font(.caption).foregroundStyle(.secondary)
+                                    Picker(Texts.riskKnobShortLabel(k), selection: Binding(get: { model.riskKnobValue(k) ?? item.value },
+                                                                                           set: { model.setRiskKnob(k, to: $0) })) {
+                                        ForEach(item.options(current: cur), id: \.self) { n in
+                                            Text(Texts.riskKnobChoice(k, n, default: item.defaultValue)).tag(n)
+                                        }
                                     }
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                                    .fixedSize()
+                                    .disabled(model.riskKnobPending[k] != nil || model.riskBusy)
                                 }
-                                .labelsHidden()
-                                .controlSize(.small)
-                                .fixedSize()
-                                .disabled(model.riskKnobPending[k] != nil || model.riskBusy)
                             }
                         }
                     }
                 }
-                Text("发现这些情况时先问你：和别的账号共用出口、另一台设备正在用、出口刚换国家、同一项目刚换账号、被封的账号刚用过这个项目、要继续的对话是别的账号的。不管开没开，已封号的账号和它用过的出口都不能用。")
+                Text(Texts.riskInterceptAbout)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

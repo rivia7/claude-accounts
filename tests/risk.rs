@@ -1,9 +1,10 @@
 //! 账号风控评估、同工具多账号关联图谱、30 天封号墓碑与一阶防连坐传导、启动前 6 级交互拦截及 Team 双通道端到端加密同步（docs/dev/risk.md）：
 //! 1. 单账号三层评分、Noisy-OR 关联边与并查集高危簇、跨工具域严格隔离、`is_api` 豁免、`CCA_RO=1` 零写盘保证、低中风险 `cca ls` 零字节变化与高风险压制 `use_first`；
-//! 2. 封号墓碑（`cca risk banned`）脱敏落盘、`cca rm` 删死号后仍强拦烧毁出口（即使 `intercept=off` 或带 `once` 授权也硬阻断）、死号仓库隔离期剥离续接参数、关联存活号一阶传染加分及 `unban` 撤销；
+//! 2. 封号墓碑（`cca risk banned`）脱敏落盘、`cca rm` 删死号后仍强拦烧毁出口（没开启动前检查、带 `once` 授权也硬阻断）、死号仓库隔离期剥离续接参数、关联存活号一阶传染加分及 `unban` 撤销；
 //! 3. 启动前同仓切号接力冷却、「这个项目以后不再问」（`mute` / `cca risk unmute`），以及 Claude / Codex / Antigravity 三工具跨号会话污染拦截与自动脱敏改写；
 //! 4. 三工具结构化封禁报错自动识别（正常对话讨论报错名零误报，仅结构化 API/RPC 错误标为「疑似封禁」）；
-//! 5. 默认只查 Claude：ChatGPT、Gemini 的账号要自己打开（`cca risk set codex on`），关着的只留确认过封禁以后的硬阻断；
+//! 5. 默认只查 Claude、只打分：启动前不问，要自己打开（`cca risk set intercept on`）；ChatGPT、Gemini 的账号也要自己打开（`cca risk set
+//!    codex on`），关着的只留确认过封禁以后的硬阻断；
 //! 6. Team 服务器双通道端到端加密同步（`/v1/report` + `/v1/view` 的 256B `beacon` 与 `/v1/ledger` 的 1024B 轨迹槽 + 墓碑共享槽，服务端零明文）及跨设备并发 / 跨国跳变检测；
 //! 7. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）；
 //! 8. Claude 墓碑（`cca risk cemetery`、`gui-state` 的 `cemetery`、放给手机的那一份）：哪些算已封号、哪些只是移出删除了，用了多久、花了多少；
@@ -51,6 +52,12 @@ const FAR: &str = "2099-01-01T00:00:00Z";
 
 fn enable_risk(dev: &mut Device) {
     dev.env.remove("CCA_RISK");
+}
+
+/// 启动前的检查默认关着：测启动前问什么的，先在设置里打开
+fn enable_checks(dev: &mut Device) {
+    enable_risk(dev);
+    dev.ok(&["risk", "set", "intercept", "on"]);
 }
 
 fn write_json(path: impl AsRef<Path>, data: &Value) {
@@ -225,6 +232,7 @@ fn scoring_linkage_and_ls_silence(t: &mut Ctx) {
     let ct = &rjson_high["tools"].list()[0];
     assert_eq!(ct["edges"].list().len(), 1);
     assert!(ct["edges"].list()[0]["pct"].i64() >= 70 && ct["edges"].list()[0]["high"].as_bool() == Some(true), "{ct}");
+    // 启动前不查（默认），风险照样统计：硬冲突的至少 75 分
     for a in ct["accounts"].list() {
         assert!(a["score"].i64() >= 75 && a["level"].str() == "high", "{a}");
         assert_eq!(a["hard_conflict"].as_bool(), Some(true));
@@ -247,8 +255,9 @@ fn scoring_linkage_and_ls_silence(t: &mut Ctx) {
     assert!(alice_high["usage"]["use_first"].is_null(), "高风险账号不再推荐优先使用：{alice_high}");
 }
 
-/// 默认只查 Claude（维护者 2026-12-25 要的）：ChatGPT、Gemini 的两个账号撞在同一个节点上，启动前不问，列表、状态里不标，也不认疑似封禁；
-/// 确认过封禁的账号和它用过的出口照样挡着、看得到为什么。`cca risk set codex on` 打开以后和 Claude 一样，三种工具各开各的
+/// 默认只查 Claude（维护者 2026-12-25 要的）、只打分不问（2026-12-26 要的）：两个账号撞在同一个节点上，启动前哪种工具的都不问，Claude 的在
+/// 列表、状态里照样标；ChatGPT、Gemini 的不标，也不认疑似封禁。打开启动前的检查以后只问查着的工具。确认过封禁的账号和它用过的出口一直
+/// 挡着、看得到为什么。`cca risk set codex on` 打开以后和 Claude 一样，三种工具各开各的
 fn only_claude_watched_by_default(t: &mut Ctx) {
     let d = t.tmp("cca-risk-watch-");
     let [c1, c2] = ["主力(alice@example.com)", "副号(bob@example.com)"];
@@ -301,9 +310,19 @@ fn only_claude_watched_by_default(t: &mut Ctx) {
         run(tool, &["rows", "140"]) == off
     };
 
-    // 1. 什么都没设：Claude 的照旧问、照旧标；ChatGPT、Gemini 的不问、不标，也不去问 Team 的服务器
-    assert_eq!([start("claude", c1), start("codex", x1), start("agy", g1)], [asks.clone(), fine.clone(), fine.clone()]);
+    // 1. 什么都没设：启动前都不问，也不去问 Team 的服务器别的设备在不在用；Claude 的照样统计、照样标，ChatGPT、Gemini 的不标
+    let starts = || [start("claude", c1), start("codex", x1), start("agy", g1)];
+    let view = d.join("view.json");
+    let fetches = |tool: &str, key: &str| {
+        let _ = std::fs::remove_file(&view);
+        run(tool, &["risk-view-fetch", key, view.to_str().unwrap()]);
+        view.exists()
+    };
+    assert_eq!(starts(), [fine.clone(), fine.clone(), fine.clone()]);
+    assert!(!fetches("claude", c1) && !fetches("codex", x1));
     let st = state();
+    let item = &st["config"]["risk"]["intercept"];
+    assert_eq!((item["value"].as_bool(), item["default"].as_bool()), (Some(false), Some(false)), "{item}");
     for (tool, on) in [("claude", true), ("codex", false), ("agy", false)] {
         let item = &st["config"]["risk"][tool];
         assert_eq!((item["value"].as_bool(), item["default"].as_bool()), (Some(on), Some(on)), "{tool}：{item}");
@@ -311,11 +330,18 @@ fn only_claude_watched_by_default(t: &mut Ctx) {
         assert_eq!(plain(tool), !on, "{tool} 的列表");
     }
     assert_eq!((st["risk"]["high_accounts"].i64(), st["risk"]["high_clusters"].i64()), (2, 1), "{}", st["risk"]);
-    let view = d.join("view.json");
-    run("codex", &["risk-view-fetch", x1, view.to_str().unwrap()]);
-    assert!(!view.exists());
-    run("claude", &["risk-view-fetch", c1, view.to_str().unwrap()]);
-    assert!(view.exists());
+    let scored = marked(&st, "claude");
+    assert!(run("claude", &["risk"]).starts_with("启动前检查风险：关（运行 cca risk set intercept on 打开"));
+
+    // 打开启动前的检查：只问查着的 Claude，分数和关着的时候一样
+    let set = |argv: &[&str]| dev.ok(&[&["risk", "set"], argv].concat());
+    let conf = || dev.config().get("risk").cloned();
+    assert_eq!(set(&["intercept", "on"]), "启动前会检查风险，发现问题先问你\n");
+    assert_eq!(conf(), Some(obj! { "intercept" => true }));
+    assert_eq!(starts(), [asks.clone(), fine.clone(), fine.clone()]);
+    assert!(fetches("claude", c1) && !fetches("codex", x1));
+    assert_eq!(marked(&state(), "claude"), scored);
+    assert!(run("claude", &["risk"]).starts_with("启动前检查风险：开 · 同一项目换账号间隔：5 分钟 · "));
 
     // 封禁的报错也不认；点名看的照样现算，说一句平时没开
     let logs = tool_acct(&dev, "codex", x1).join("codex/sessions/2026/12/24");
@@ -349,10 +375,8 @@ fn only_claude_watched_by_default(t: &mut Ctx) {
     assert_eq!((start("codex", x1), marked(&state(), "codex")), (fine.clone(), vec![]));
 
     // 3. 打开、关掉：和默认一样的不写进 config.json
-    let set = |argv: &[&str]| dev.ok(&[&["risk", "set"], argv].concat());
-    let conf = || dev.config().get("risk").cloned();
-    assert!(set(&["codex", "on"]).starts_with("ChatGPT 账号的风控检测已打开"));
-    assert_eq!(conf(), Some(obj! { "codex" => true }));
+    assert_eq!(set(&["codex", "on"]), "ChatGPT 账号的风控检测已打开：显示风险评分，启动前先检查\n");
+    assert_eq!(conf(), Some(obj! { "intercept" => true, "codex" => true }));
     assert_eq!([start("codex", x1), start("agy", g1)], [asks.clone(), fine.clone()]);
     let st = state();
     assert_eq!((marked(&st, "codex").len(), marked(&st, "agy").len()), (3, 0));
@@ -361,12 +385,21 @@ fn only_claude_watched_by_default(t: &mut Ctx) {
     assert!(caught.code == 0 && caught.err.contains("疑似封号"), "{caught:?}");
     run("codex", &["risk", "unban", "C甲"]);
     set(&["codex", "off"]);
-    assert_eq!(conf(), None);
+    assert_eq!(conf(), Some(obj! { "intercept" => true }));
     assert!(set(&["claude", "off"]).starts_with("Claude 账号的风控检测已关闭"));
-    assert_eq!((start("claude", c1), conf()), (fine.clone(), Some(obj! { "claude" => false })));
-    assert!(set(&[]).contains("检测 Claude 账号（claude）：off（默认 on）"));
-    set(&["default"]);
-    assert_eq!((start("claude", c1), conf()), (asks, None));
+    assert_eq!((start("claude", c1), conf()), (fine.clone(), Some(obj! { "intercept" => true, "claude" => false })));
+    let shown = set(&[]);
+    assert!(
+        shown.contains("检测 Claude 账号（claude）：off（默认 on）") && shown.contains("（intercept）：on（默认 off"),
+        "{shown}"
+    );
+    set(&["claude", "on"]);
+    assert_eq!((start("claude", c1), conf()), (asks, Some(obj! { "intercept" => true })));
+    assert_eq!(set(&["default"]), "账号风控的设置已恢复默认（只检测 Claude 账号，启动前不检查）\n");
+    assert_eq!((start("claude", c1), conf(), marked(&state(), "claude")), (fine.clone(), None, scored));
+    set(&["intercept", "on"]);
+    set(&["intercept", "off"]);
+    assert_eq!(conf(), None, "关着是默认的，不写");
     // 项、值写错：说怎么写，什么都不改
     for argv in [&["vim", "on"][..], &["codex", "maybe"], &["codex"], &["codex", "on", "x"]] {
         let r = dev.run(&[&["risk", "set"], argv].concat());
@@ -375,7 +408,7 @@ fn only_claude_watched_by_default(t: &mut Ctx) {
     assert_eq!(conf(), None);
 }
 
-/// 30 天脱敏封号墓碑、`cca rm` 后烧毁出口硬阻断（含 `intercept=off` 仍硬拦）、死号仓库隔离期剥离续接参数、一阶污染传染加分及 `unban` 撤销
+/// 30 天脱敏封号墓碑、`cca rm` 后烧毁出口硬阻断（没开启动前检查也硬拦）、死号仓库隔离期剥离续接参数、一阶污染传染加分及 `unban` 撤销
 fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
     let d = t.tmp("cca-risk-tomb-");
     let alice = "死号(alice@example.com)";
@@ -442,10 +475,9 @@ fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
         "删掉死号后关联存活号仍须保留一阶污染传染分：{bob_ev}"
     );
 
-    // 3. 烧毁出口强拦：新号落在 US-DEAD（或落到死号曾用 IP 198.51.100.44）直接 hard_block，即使关了软拦截（intercept=off）也绝不放行！
-    dev.ok(&["risk", "set", "intercept", "off"]);
+    // 3. 烧毁出口强拦：新号落在 US-DEAD（或落到死号曾用 IP 198.51.100.44）直接 hard_block，没开启动前的检查（默认）也绝不放行！
     let pf_burned = dev.ok(&["risk-preflight", "cli", newbie, "", "", "", "risk_conflict:anything", "--"]);
-    assert_eq!(eval_sh_var(&pf_burned, "RK_STATE"), "hard_block", "intercept=off 时烧毁出口仍须硬阻断：{pf_burned}");
+    assert_eq!(eval_sh_var(&pf_burned, "RK_STATE"), "hard_block", "没开启动前检查时烧毁出口仍须硬阻断：{pf_burned}");
     assert_eq!(eval_sh_var(&pf_burned, "RK_CODE"), "risk_burned_exit", "{pf_burned}");
     assert_eq!(
         eval_sh_var(&pf_burned, "RK_HOW"),
@@ -467,7 +499,7 @@ fn tombstones_burned_exit_dead_repo_and_taint(t: &mut Ctx) {
     let pf_codex =
         dev.ok_with(&["risk-preflight", "cli", "Codex号(cx@example.com)", "", "", "", "", "--"], "", &[("CCA_TOOL", "codex")]);
     assert_eq!(eval_sh_var(&pf_codex, "RK_STATE"), "ok", "跨工具不连坐：{pf_codex}");
-    dev.ok(&["risk", "set", "intercept", "default"]);
+    dev.ok(&["risk", "set", "intercept", "on"]);
 
     // 4. 死号仓库替身隔离期（48h 内）：bob（干净出口 JP-CLEAN）进入死号活跃过的仓库并带 `--resume old-sid`，弹窗警告且 `once` 放行时自动剥离续接参数
     let pf_dead_repo = run_in_repo(
@@ -542,7 +574,7 @@ fn state_keeps_out_of_guarded_folders(t: &mut Ctx) {
     let alice = "甲(alice@example.com)";
     let bob = "乙(bob@example.com)";
     let mut dev = Device::new(&d.join("box"), "box", &obj! { alice => "US-1", bob => "US-2" });
-    enable_risk(&mut dev);
+    enable_checks(&mut dev);
     write_health(&dev, alice, "US-1", "198.51.100.1", "US", "America/Los_Angeles");
     write_health(&dev, bob, "US-2", "203.0.113.2", "US", "America/Los_Angeles");
 
@@ -602,7 +634,7 @@ fn preflight_handoff_mute_and_session_pollution_3_tools(t: &mut Ctx) {
     let alice = "甲(alice@example.com)";
     let bob = "乙(bob@example.com)";
     let mut dev = Device::new(&d.join("box"), "box", &obj! { alice => "US-1", bob => "US-2" });
-    enable_risk(&mut dev);
+    enable_checks(&mut dev);
     dev.login_as(Some("11111111-1111-1111-1111-111111111111"), alice);
     dev.login_as(Some("22222222-2222-2222-2222-222222222222"), bob);
     write_health(&dev, alice, "US-1", "198.51.100.1", "US", "America/Los_Angeles");
@@ -869,7 +901,7 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     let mut mbp = Device::new(&d.join("alice-mbp"), "alice-mbp", &obj! { Device::KEY => "US-A" });
     let mut mini = Device::new(&d.join("alice-mini"), "alice-mini", &obj! { Device::KEY => "JP-B" });
     enable_risk(&mut mbp);
-    enable_risk(&mut mini);
+    enable_checks(&mut mini);
     mbp.join(&team, &srv.url(), &[&pin]);
     mini.join(&team, &srv.url(), &[&pin]);
     mbp.login(Some("uuid-alice"));
@@ -1208,7 +1240,7 @@ fn row_count(cm: &Value, k: &str) -> usize {
     cm[k].list().len()
 }
 
-/// 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 授权重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）
+/// 手机远程启动（默认直接启动；打开启动前的检查以后 `LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 授权重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）
 fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     let fx = Base::new(t);
     let (mut a, b) = (fx.device("box"), fx.device("phone"));
@@ -1265,8 +1297,29 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     let alice_tag = doc["accounts"].list().iter().find(|x| x["n"].str() == "alice").unwrap()["i"].str().to_string();
     let bob_tag = doc["accounts"].list().iter().find(|x| x["n"].str() == "副号").unwrap()["i"].str().to_string();
 
-    // 1. 手机发起 LAUNCH（不带 g）：命中同工具出口撞车 -> 返回 code="risk_confirm" 与选项授权令牌
+    let manage = |req: Value| -> Value {
+        relay::join_gap();
+        peer.manage(&lsid, &req)
+    };
+    // 起来了的会话：等它登记好，结束掉
+    let ended = |got: &Value| {
+        assert_eq!(got["ok"].as_bool(), Some(true), "{got}");
+        let sid = got["sid"].str().to_string();
+        wait_for("会话登记", secs(20), || {
+            let list = parsed(&a.ok(&["remote-list", "--local", "--json"]));
+            list["sessions"].list().iter().any(|s| s["id"].str() == sid).then_some(())
+        });
+        a.ok(&["remote-end", &sid[..8]]);
+    };
+
+    // 1. 启动前的检查默认关着：两个账号共用一个节点，手机发起的 LAUNCH 也直接启动
     let ask1 = obj! { "v" => 1, "t" => tid.as_str(), "h" => tdigest.as_str(), "c" => 120, "r" => 30, "a" => alice_tag.as_str() };
+    ended(&peer.launch(&lsid, &ask1));
+
+    // 在手机上打开它，再发起（不带 g）：命中同工具出口撞车 -> 返回 code="risk_confirm" 与选项授权令牌
+    let m_on = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "intercept", "on" => true });
+    assert_eq!((m_on["ok"].as_bool(), m_on["text"].str()), (Some(true), "启动前会检查风险，发现问题先问你"), "{m_on}");
+    relay::join_gap();
     let got1 = peer.launch(&lsid, &ask1);
     assert_eq!((got1["ok"].as_bool(), got1["code"].str()), (Some(false), "risk_confirm"), "{got1}");
     assert_eq!(got1["risk"]["how"].str(), "建议给每个账号分配不同的节点", "手机上没有终端，不写命令：{got1}");
@@ -1281,19 +1334,9 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
         "v" => 1, "t" => tid.as_str(), "h" => tdigest.as_str(), "c" => 120, "r" => 30,
         "a" => alice_tag.as_str(), "g" => grant.as_str(),
     };
-    let got2 = peer.launch(&lsid, &ask2);
-    assert_eq!(got2["ok"].as_bool(), Some(true), "{got2}");
-    let sid = got2["sid"].str().to_string();
-    wait_for("会话登记", secs(20), || {
-        parsed(&a.ok(&["remote-list", "--local", "--json"]))["sessions"].list().iter().any(|s| s["id"].str() == sid).then_some(())
-    });
-    a.ok(&["remote-end", &sid[..8]]);
+    ended(&peer.launch(&lsid, &ask2));
 
     // 2. 手机远程管理（MANAGE）：risk_set、risk_unmute、risk_ban、烧毁出口 risk_blocked、risk_unban
-    let manage = |req: Value| -> Value {
-        relay::join_gap();
-        peer.manage(&lsid, &req)
-    };
     let m_set = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "cooldown", "x" => 15 });
     assert_eq!(m_set["ok"].as_bool(), Some(true), "{m_set}");
     assert_eq!(a.config()["risk"]["cooldown"].i64(), 15);
@@ -1304,7 +1347,7 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     assert_eq!(m_claude["ok"].as_bool(), Some(true), "{m_claude}");
     let m_vim = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "vim", "on" => true });
     assert_eq!((m_vim["ok"].as_bool(), m_vim["code"].str()), (Some(false), "bad"), "{m_vim}");
-    assert_eq!(a.config()["risk"], obj! { "cooldown" => 15, "codex" => true, "claude" => false });
+    assert_eq!(a.config()["risk"], obj! { "intercept" => true, "cooldown" => 15, "codex" => true, "claude" => false });
     let m_def = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "default" });
     assert_eq!(m_def["ok"].as_bool(), Some(true), "{m_def}");
     assert_eq!(a.config().get("risk"), None);
@@ -1416,7 +1459,7 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
     let acc1 = "甲(alice@example.com)";
     let acc2 = "乙(bob@example.com)";
     let mut dev = Device::new(&d.join("box"), "box", &obj! { Device::KEY => "US-B" });
-    enable_risk(&mut dev);
+    enable_checks(&mut dev);
     write_json(dev.cca.join("codex.json"), &obj! { acc1 => "US-A", acc2 => "US-A" });
     write_health_for(&dev, "codex", acc1, "US-A", "198.51.100.73", "US", "America/Los_Angeles");
     write_health_for(&dev, "codex", acc2, "US-A", "198.51.100.73", "US", "America/Los_Angeles");

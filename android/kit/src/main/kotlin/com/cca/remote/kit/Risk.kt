@@ -8,6 +8,7 @@ package com.cca.remote.kit
  * 远程管理的菜单与「账号风控」页里改它（ManageOp.RiskWatch、RiskIntercept、RiskKnob、RiskDefault）
  */
 data class HostRiskSettings(
+    /** 启动前检不检查、有风险先问（默认不检查；4.1.24 及以前的 cca 默认检查）。评分不看它，三项间隔只在它开着时用 */
     val intercept: BoolItem,
     val items: Map<String, IntItem>,
     /** 哪种工具的官方账号查（键是工具；默认只有 Claude）。4.1.20 及以前的 cca 没有这几项：空的，三种都查、没有开关 */

@@ -34,7 +34,7 @@ func riskTests() async {
       "version": 1, "kind": "state", "generated_at": 1794042000.0, "errors": [], "notices": [],
       "config": {
         "risk": {
-          "intercept": {"value": true, "default": true},
+          "intercept": {"value": true, "default": false},
           "cooldown": {"value": 5, "default": 5, "max": 120, "choices": [0, 3, 5, 10, 15, 30, 60]},
           "travel": {"value": 60, "default": 60, "max": 1440, "choices": [0, 30, 60, 120, 240]},
           "quarantine": {"value": 48, "default": 48, "max": 168, "choices": [0, 12, 24, 48, 72]}
@@ -79,7 +79,7 @@ func riskTests() async {
     let doc = try? DocumentDecoder.decode(StateDoc.self, from: Data(stateJSON.utf8))
     let alice = doc?.allAccounts.first
     check("state 的 config.risk、account.risk 与顶层 risk 完整解码",
-          doc?.config?.risk?.intercept.value == true
+          doc?.config?.risk?.intercept == .init(value: true, defaultValue: false)
           && doc?.config?.risk?.knobs[.quarantine]?.value == 48
           && doc?.risk?.highAccounts == 1
           && doc?.risk?.tools[.claude]?.tombstones.first?.shortID == "deadbeef"
@@ -101,7 +101,7 @@ func riskTests() async {
     }
 
     // 哪种工具的账号查：新版 cca 的 config.risk 有 claude、codex、agy 三项（默认只有 Claude），旧版没有：三种都查、没有开关
-    let intercept = #""intercept": {"value": true, "default": true},"#
+    let intercept = #""intercept": {"value": true, "default": false},"#
     let split = stateJSON.replacingOccurrences(of: intercept, with: intercept
         + #""claude": {"value": true, "default": true}, "codex": {"value": false, "default": false}, "agy": {"value": false, "default": false},"#)
     let now = try? DocumentDecoder.decode(StateDoc.self, from: Data(split.utf8)).config?.risk
@@ -117,8 +117,11 @@ func riskTests() async {
           && Texts.riskPageSubtitle(calm, watched: [.claude, .codex]) == "Claude、ChatGPT 账号都没有高风险。"
           && Texts.riskPageSubtitle(calm, watched: []).hasPrefix("检测已全部关闭")
           && Texts.riskPageSubtitle(doc?.risk, watched: [.claude]) == "1 个账号需要留意 · 1 组账号关联度过高 · 1 条封号记录生效中。第三方 API 账号不检测。")
-    check("设置里的说明：有开关的说默认只检测 Claude，旧版 cca 的不提",
-          Texts.riskSettingsCaption(watchable: true).contains("默认只检测 Claude 账号") && !Texts.riskSettingsCaption(watchable: false).contains("默认"))
+    check("设置里的说明：有开关的说默认只检测 Claude，旧版 cca 的不提；启动前检查打开后才问，关着也照样评分",
+          Texts.riskSettingsCaption(watchable: true).contains("默认只检测 Claude 账号") && !Texts.riskSettingsCaption(watchable: false).contains("默认")
+          && [Texts.riskSettingsCaption(watchable: true), Texts.riskSettingsCaption(watchable: false), Texts.riskInterceptAbout].allSatisfy {
+              $0.contains("打开") && $0.contains("关着也照样评分") && $0.hasSuffix("已封号的账号和它用过的出口都不能用。")
+          })
     check("三项时间间隔：0 是不检查，整小时、整天的只写一个单位",
           Texts.riskKnobChoice(.cooldown, 0, default: 5) == "不检查" && Texts.riskKnobChoice(.cooldown, 5, default: 5) == "5 分钟（默认）"
           && Texts.riskKnobChoice(.travel, 60, default: 60) == "1 小时（默认）" && Texts.riskKnobChoice(.travel, 90, default: 60) == "90 分钟"

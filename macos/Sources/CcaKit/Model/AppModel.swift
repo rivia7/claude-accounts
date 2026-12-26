@@ -2222,7 +2222,8 @@ final class AppModel {
     private(set) var riskWatchPending: [ToolID: Bool] = [:]
     private(set) var riskBusy = false
 
-    var riskInterceptOn: Bool { riskInterceptPending ?? riskSettings?.intercept.value ?? true }
+    /// 启动前检不检查（默认不检查，只评分；正在改的照要改成的）。三项时间间隔只在它开着时用，界面上也只在那时列
+    var riskInterceptOn: Bool { riskInterceptPending ?? riskSettings?.intercept.value ?? false }
 
     func riskKnobValue(_ k: RiskSettings.KnobKey) -> Int? { riskKnobPending[k] ?? riskSettings?.knobs[k]?.value }
 
@@ -2282,7 +2283,7 @@ final class AppModel {
     func markAccountBanned(_ ref: AccountRef) {
         guard let a = account(ref), !a.isAPI else { return }
         markBanned(ref.tool, target: a.key, name: a.displayName,
-                   detail: "标记后 30 天内（删掉这个账号也算）：\n1. 它不能再启动，其他 \(Texts.product(ref.tool)) 账号也不能用它用过的出口；\n2. 在它最近用过的项目里换其他账号，会先提醒你；\n3. 和它关联深的账号会提高风险分。")
+                   detail: "标记后 30 天内（删掉这个账号也算）：\n1. 它不能再启动，其他 \(Texts.product(ref.tool)) 账号也不能用它用过的出口；\n2. 和它关联深的账号会提高风险分。")
     }
 
     /// 「Claude 墓碑」里已移出或删除的补标记（`cca risk banned 邮箱`）：只算进那里的统计，不影响别的账号

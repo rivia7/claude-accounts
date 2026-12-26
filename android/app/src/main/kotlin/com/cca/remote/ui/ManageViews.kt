@@ -202,7 +202,7 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                     MenuRow(
                         Texts.riskWatchLabel(t),
                         Glyph.LockShield,
-                        sub = if (on) "显示风险评分，启动前先检查" else "不评分，启动前也不检查",
+                        sub = if (!on) "不评分，启动前也不检查" else if (rs.intercept.value) "显示风险评分，启动前先检查" else "显示风险评分",
                         enabled = ok,
                         checked = on,
                     ) {
@@ -213,13 +213,13 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 MenuRow(
                     Texts.riskInterceptLabel,
                     Glyph.LockShield,
-                    sub = if (ic) "发现风险先问你" else "有风险也不再提醒",
+                    sub = if (ic) "发现风险先问你" else "有风险也直接启动",
                     enabled = ok,
                     checked = ic,
                 ) {
                     act(ManageOp.RiskIntercept(!ic))
                 }
-                for (k in rs.shown) {
+                for (k in if (ic) rs.shown else emptyList()) {
                     val item = rs.items[k]
                     if (item != null) {
                         MenuRow(
@@ -400,7 +400,7 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 if (lim != null) {
                     MenuRow("会话限制", Glyph.Hourglass, sub = Texts.sessionLimitsNow(lim), more = true, enabled = ok) { limitPage = "" }
                 }
-                // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查、三项时间间隔
+                // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查，开着时还有三项时间间隔
                 if (rs != null) {
                     MenuRow("账号风控设置", Glyph.LockShield, sub = Texts.riskSettingsNow(rs), more = true, enabled = ok) { riskPage = "" }
                 }

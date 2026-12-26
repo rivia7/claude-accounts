@@ -1839,7 +1839,7 @@ extension Texts {
 
     /// `watched`：查哪几种工具的账号（`config.risk`）；nil 是旧版 cca，三种都查
     static func riskPageSubtitle(_ r: StateRisk?, watched: [ToolID]? = nil) -> String {
-        guard let r else { return "根据出口、使用情况和账号之间的关联，估算每个账号被封的风险；启动前发现风险先问你。" }
+        guard let r else { return "根据出口、使用情况和账号之间的关联，估算每个账号被封的风险。" }
         var parts: [String] = []
         if r.highAccounts > 0 { parts.append("\(r.highAccounts) 个账号需要留意") }
         if r.highClusters > 0 { parts.append("\(r.highClusters) 组账号关联度过高") }
@@ -1901,14 +1901,16 @@ extension Texts {
 
     /// 设置里「账号风控」那一节下面的说明。`watchable`：有「检测哪几种工具的账号」的开关（4.1.20 及以前的 cca 没有：三种都查）
     static func riskSettingsCaption(watchable: Bool) -> String {
-        let who = watchable ? "打开检测的账号会有风险评分" : "每个账号都有风险评分"
-        let only = watchable ? "默认只检测 Claude 账号，" : ""
-        return who + "；启动前发现共用出口、多台设备同时使用、出口刚换国家、同一项目刚换账号等情况时先问你。" + only
-            + "第三方 API 账号不检测。不管开没开，已封号的账号和它用过的出口都不能用。"
+        let who = watchable ? "打开检测的账号会有风险评分，默认只检测 Claude 账号" : "每个账号都有风险评分"
+        return who + "，第三方 API 账号不检测。打开「\(riskInterceptLabel)」后，发现共用出口、多台设备同时使用、出口刚换国家、"
+            + "同一项目刚换账号等情况时先问你，关着也照样评分。不管开没开，已封号的账号和它用过的出口都不能用。"
     }
 
     /// 启动前检不检查的开关（`config.risk.intercept`）
     static let riskInterceptLabel = "启动前检查风险"
+
+    /// 「账号风控」页里那个开关下面的说明
+    static let riskInterceptAbout = "打开后，启动前发现这些情况先问你：和别的账号共用出口、另一台设备正在用、出口刚换国家、同一项目刚换账号、被封的账号刚用过这个项目、要继续的对话是别的账号的。关着也照样评分。不管开没开，已封号的账号和它用过的出口都不能用。"
 
     /// 设置里一种工具一个开关
     static func riskWatchLabel(_ t: ToolID) -> String { "检测 \(product(t)) 账号" }

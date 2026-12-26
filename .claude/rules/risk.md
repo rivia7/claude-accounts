@@ -12,12 +12,12 @@ paths:
 
 # 账号风控与封号防连坐的成对修改
 
-官方账号三层风控评分、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐（三种工具都做，默认只查 Claude；第三方 API 账号豁免）。设计细节与算法见 `docs/dev/risk.md`。
+官方账号三层风控评分、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐（三种工具都做，默认只查 Claude、只打分，启动前不问；第三方 API 账号豁免）。设计细节与算法见 `docs/dev/risk.md`。
 
 - **给用户看的说法（docs/dev/risk.md「叫法」的表：内部的词不上界面）**：
   `cli/src/cmd/risk/*.rs` 说的话、`cca` 的帮助和 `risk_preflight` ↔ Mac `Texts.risk*`、`RiskPage.swift`、`RiskSection.swift`、`Guide.swift` ↔ iOS `Texts.swift`、`RiskView.swift` ↔ Android `AccountTexts.kt`、`LaunchTexts.kt`、`Risk.kt`（和 iOS 一字不差）↔ 两份手机的 `Demo`（照 cca 说的写）↔ `tests/risk.rs`、`RiskTests.swift`、`LaunchManageTest.kt` 比对的那几句 ↔ 两份 README。
 - **设置项（`config.risk` / `risk_settings`）**：
-  `cli/src/cmd/risk/settings.rs`（`INT_KNOBS`：`cooldown`、`travel`、`quarantine`，`intercept`，和 `WATCH`：哪种工具的账号查，默认只有 `claude`；用到打分、标签、拦截的新地方先看 `RiskSettings::watches`，平时的一份用 `model::watched_report`）↔ `macos/PROTOCOL.md` 2.2 `config.risk` ↔ `macos/Sources/CcaKit/Protocol/Risk.swift`（`RiskSettings`）↔ `cli/src/cmd/remote/status.rs`（`risk_settings`）↔ `ios/CcaRemoteKit/Sources/CcaRemoteKit/Risk.swift` 与 `android/kit/.../Risk.kt`（`HostRiskSettings`）↔ 两份 `ccaguest` 的 `riskSettingsJSON` ↔ 两份手机 `Demo` 的 `riskSettingsDoc` ↔ `tests/kit/phone.rs`。
+  `cli/src/cmd/risk/settings.rs`（`INT_KNOBS`：`cooldown`、`travel`、`quarantine`，`INTERCEPT`：启动前问不问，默认不问，和 `WATCH`：哪种工具的账号查，默认只有 `claude`；用到打分、标签的新地方先看 `RiskSettings::watches`，平时的一份用 `model::watched_report`，启动前问什么、提示什么的看 `RiskSettings::asks`；打分不看 `intercept`）↔ `macos/PROTOCOL.md` 2.2 `config.risk` ↔ `macos/Sources/CcaKit/Protocol/Risk.swift`（`RiskSettings`）↔ `cli/src/cmd/remote/status.rs`（`risk_settings`）↔ `ios/CcaRemoteKit/Sources/CcaRemoteKit/Risk.swift` 与 `android/kit/.../Risk.kt`（`HostRiskSettings`）↔ 两份 `ccaguest` 的 `riskSettingsJSON` ↔ 两份手机 `Demo` 的 `riskSettingsDoc` ↔ `tests/kit/phone.rs`。
 - **单号风控与关联图谱快照**：
   `cli/src/cmd/risk/model.rs`（`account_gui_doc`、`tool_gui_doc`）↔ `cli/src/cmd/gui.rs`（`accounts[].risk`、顶层 `risk`、`_gui hello` 的 `features.risk`）↔ `macos/PROTOCOL.md` 2.1 / 2.2 / 9.9 ↔ `macos/Sources/CcaKit/Protocol/Risk.swift` ↔ `cli/src/cmd/remote/status.rs`（`acct_risk_of`、`host_risk_of`：邮箱、IP、路径绝不放上手机，账号换成按配对算的 16 位编号）↔ iOS / Android `AccountRisk`、`HostRisk` ↔ 两份 `ccaguest`（`accountRiskJSON`、`hostRiskJSON`）。
 - **高信噪比与推荐联动**：

@@ -31,7 +31,7 @@ struct RiskSection: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .disabled(model.riskBusy)
-                            .help("账号确实被封了再标记：30 天内其他账号不能用它的出口，在它最近的项目里换账号会先提醒，避免一起被封")
+                            .help("账号确实被封了再标记：30 天内其他账号不能用它的出口，避免一起被封")
                         }
                     }
                 }

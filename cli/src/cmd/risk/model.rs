@@ -176,7 +176,6 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
     let local_doc = load_local();
     let tombs = all_active_tombstones(&local_doc, tool.name, now);
     let custom_count = count_shared_customizations(tool);
-    let settings = RiskSettings::from_cfg(c);
 
     let Some(table) = tool.tab().or_else(|| load_quiet(&tool.table).and_then(|v| v.as_dict())) else {
         return ToolRiskReport {
@@ -791,7 +790,8 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
             score = 100;
         } else if suspect.is_some() {
             score = score.max(85);
-        } else if hard_conflict && settings.intercept {
+        } else if hard_conflict {
+            // 启动前查不查（`RiskSettings::intercept`）都一样算：那是问不问，这里是风险多大
             score = score.max(75);
         }
         factors.sort_by(|a, b| b.hard.cmp(&a.hard).then_with(|| b.points.cmp(&a.points)));

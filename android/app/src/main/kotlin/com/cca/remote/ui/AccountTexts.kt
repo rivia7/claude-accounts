@@ -565,8 +565,8 @@ val Texts.riskInterceptLabel: String get() = "启动前检查风险"
 
 /** 「账号风控」页里那个开关下面的说明（Mac App 的同一句） */
 val Texts.riskInterceptAbout: String
-    get() = "发现这些情况时先问你：和别的账号共用出口、另一台设备正在用、出口刚换国家、同一项目刚换账号、被封的账号刚用过这个项目、要继续的对话是别的账号的。" +
-        "不管开没开，已封号的账号和它用过的出口都不能用。"
+    get() = "打开后，启动前发现这些情况先问你：和别的账号共用出口、另一台设备正在用、出口刚换国家、同一项目刚换账号、被封的账号刚用过这个项目、要继续的对话是别的账号的。" +
+        "关着也照样评分。不管开没开，已封号的账号和它用过的出口都不能用。"
 
 /** 一种工具一个开关（「账号风控设置」的菜单、「账号风控」页的那一组） */
 fun Texts.riskWatchLabel(tool: String): String = "检测 " + toolName(tool) + " 账号"
@@ -578,7 +578,7 @@ val Texts.riskWatchOff: String get() = "未开启检测：不评分，启动前�
 fun Texts.riskBanAsk(tool: String, name: String): String {
     val label = toolName(tool)
     return "确认 $label 账号「${nonEmpty(name) ?: "账号"}」已经被封了吗？标记后 30 天内：它不能再启动，其他 $label 账号不能用它用过的出口，" +
-        "在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分。"
+        "和它关联深的账号会提高风险分。"
 }
 
 /** 检测哪几种工具的账号：三种都检测的（旧版的 cca 也是）不说 */

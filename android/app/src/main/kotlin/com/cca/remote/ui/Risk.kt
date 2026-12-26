@@ -1,7 +1,7 @@
 // 一台电脑上的账号风控（iPhone 的 RiskView.swift，Mac App 侧栏的「账号风控」；从总览那台电脑的「⋯」或账号页的「账号风控」一节推进来），两样，
 // 标题下面切换（AppState.riskMode，记着；电脑只放上来一样时没有切换）：
 // - 「风险检测」：每种工具一组，列官方账号的风险评分、关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关
-//   每种工具的检测（默认只有 Claude 开着）和启动前的检查，改时间间隔，标记和撤销封号，恢复提醒
+//   每种工具的检测（默认只有 Claude 开着）和启动前的检查（默认关着，只评分；开着时才列时间间隔），标记和撤销封号，恢复提醒
 // - 「Claude 墓碑」（Cemetery.kt 的 cemeteryItems）：Claude 账号一般能用多久、哪些被封了、按套餐和来源比
 // 账号页的「账号风控」一节（AccountRiskSection）也在这里；远程启动前发现风险时弹 LaunchRiskDialog，照样启动还是不启动由用户选。
 package com.cca.remote.ui
@@ -163,7 +163,7 @@ private fun RiskPolicyCard(model: AppModel, state: AppState, peer: Peer, setting
                         colors = SwitchDefaults.colors(checkedTrackColor = palette.green, checkedBorderColor = palette.green),
                     )
                 }
-                for (k in settings.shown) {
+                for (k in if (on) settings.shown else emptyList()) {
                     val item = settings.items[k] ?: continue
                     RiskKnobRow(model, peer, k, item, blocked)
                 }

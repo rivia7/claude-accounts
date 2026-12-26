@@ -1,7 +1,8 @@
 //! 账号风控的可调设置（`config.json` 的 `risk` 一节，默认的不写，都是默认时整项去掉）：
-//! - `claude` / `codex` / `agy`：这种工具的官方账号查不查（打分、标签、疑似封禁、启动前问）。默认只查 Claude（`WATCH`，维护者 2026-12-25 定的），
+//! - `claude` / `codex` / `agy`：这种工具的官方账号查不查（打分、标签、疑似封禁）。默认只查 Claude（`WATCH`，维护者 2026-12-25 定的），
 //!   ChatGPT、Gemini 想查的自己打开；关着的只留确认过封禁以后的 30 天保护（`model::watched_report`）
-//! - `intercept`：启动前遇到高危硬冲突时是否弹窗/交互拦截（默认 `true`；烧毁出口在开启拦截时硬阻断）
+//! - `intercept`：查着的工具，启动前遇到高危硬冲突时问不问（`RiskSettings::asks`）。默认 `false`（维护者 2026-12-26 定的：「修改默认为关闭
+//!   风险检查，但会统计 Claude 账号的风险」）：打分、标签、关联不看它；账号自己封了、落在烧毁出口上的，关着也硬阻断。下面三项只在它开着时用
 //! - `cooldown`：同仓库跨官方账号切号接力的冷却窗口（分钟，默认 `5`，`0` 是不拦同仓切号）
 //! - `travel`：同一官方账号跨国出口跳变（不可能旅行）的判定窗口（分钟，默认 `60`，`0` 是不拦跨国跳变）
 //! - `quarantine`：死号仓库替身隔离期（小时，默认 `48`，`0` 是不拦死号仓库隔离期）
@@ -25,6 +26,9 @@ pub const CFG_KEY: &str = "risk";
 /// 哪种工具的官方账号查（项的名字就是工具的）、默认查不查，照 TOOLS 的先后
 pub const WATCH: [(&str, bool); 3] = [("claude", true), ("codex", false), ("agy", false)];
 
+/// 启动前问不问，默认不问
+pub const INTERCEPT: bool = false;
+
 /// 这个项是不是「哪种工具查」（远程管理的 `i`、`cca risk set` 的项）
 pub fn watch_key(key: &str) -> Option<&'static str> {
     WATCH.iter().find(|(k, _)| *k == key).map(|(k, _)| *k)
@@ -34,10 +38,10 @@ fn watch_at(key: &str) -> Option<usize> {
     WATCH.iter().position(|(k, _)| *k == key)
 }
 
-/// 只有开、关的那几项默认是什么：启动前拦截、哪种工具查；别的项（数）是 None
+/// 只有开、关的那几项默认是什么：启动前问不问、哪种工具查；别的项（数）是 None
 fn switch_default(key: &str) -> Option<bool> {
     if key == "intercept" {
-        return Some(true);
+        return Some(INTERCEPT);
     }
     WATCH.iter().find(|(k, _)| *k == key).map(|(_, on)| *on)
 }
@@ -85,7 +89,7 @@ impl Default for RiskSettings {
     fn default() -> Self {
         Self {
             watch: WATCH.map(|(_, on)| on),
-            intercept: true,
+            intercept: INTERCEPT,
             cooldown_mins: 5,
             travel_mins: 60,
             quarantine_hours: 48,
@@ -98,6 +102,11 @@ impl RiskSettings {
     /// 这种工具的官方账号查不查：关着的不打分、不标、不认疑似封禁，启动前也不问
     pub fn watches(&self, tool: &Tool) -> bool {
         watch_at(tool.name).is_some_and(|i| self.watch[i])
+    }
+
+    /// 这种工具的官方账号启动前查不查、问不问（也就要不要去问 Team 的服务器别的设备在不在用）：只查着、没开启动前检查的只打分
+    pub fn asks(&self, tool: &Tool) -> bool {
+        self.intercept && self.watches(tool)
     }
 
     pub fn from_cfg(c: &Dict) -> Self {
@@ -195,7 +204,7 @@ impl RiskSettings {
 pub fn doc(c: &Dict) -> Dict {
     let s = RiskSettings::from_cfg(c);
     let out = dict! {
-        "intercept" => dict! { "value" => s.intercept, "default" => true },
+        "intercept" => dict! { "value" => s.intercept, "default" => INTERCEPT },
     };
     for ((k, default), on) in WATCH.iter().zip(s.watch) {
         out.set(*k, dict! { "value" => on, "default" => *default });
@@ -220,13 +229,16 @@ pub fn doc(c: &Dict) -> Dict {
 pub fn describe(key: &str, s: &RiskSettings) -> String {
     if let Some(tool) = watch_key(key).and_then(|k| tools().iter().find(|t| t.name == k)) {
         return if s.watches(tool) {
-            format!("{} 账号的风控检测已打开：显示风险评分，启动前先检查", tool.label)
+            let first = if s.asks(tool) { "，启动前先检查" } else { "" };
+            format!("{} 账号的风控检测已打开：显示风险评分{first}", tool.label)
         } else {
             format!("{} 账号的风控检测已关闭：不评分，启动前也不检查（已封号的账号和它用过的出口仍然不能用）", tool.label)
         };
     }
+    // 三项间隔只在启动前检查时用：关着的时候改了，说一句什么时候才用得上
+    let later = if s.intercept { "" } else { "（打开启动前检查后才用得上）" };
     match key {
-        "default" => "账号风控的设置已恢复默认（只检测 Claude 账号，启动前检查风险）".into(),
+        "default" => "账号风控的设置已恢复默认（只检测 Claude 账号，启动前不检查）".into(),
         "intercept" => {
             if s.intercept {
                 "启动前会检查风险，发现问题先问你".into()
@@ -238,21 +250,21 @@ pub fn describe(key: &str, s: &RiskSettings) -> String {
             if s.cooldown_mins <= 0 {
                 "同一项目换账号不再检查间隔".into()
             } else {
-                format!("同一项目换账号间隔已设为 {} 分钟", s.cooldown_mins)
+                format!("同一项目换账号间隔已设为 {} 分钟{later}", s.cooldown_mins)
             }
         }
         "travel" => {
             if s.travel_mins <= 0 {
                 "出口换国家不再检查间隔".into()
             } else {
-                format!("出口换国家间隔已设为 {} 分钟", s.travel_mins)
+                format!("出口换国家间隔已设为 {} 分钟{later}", s.travel_mins)
             }
         }
         "quarantine" => {
             if s.quarantine_hours <= 0 {
                 "被封账号用过的项目不再隔离".into()
             } else {
-                format!("被封账号的项目隔离期已设为 {} 小时", s.quarantine_hours)
+                format!("被封账号的项目隔离期已设为 {} 小时{later}", s.quarantine_hours)
             }
         }
         _ => String::new(),
@@ -320,10 +332,12 @@ mod tests {
         let s = RiskSettings::from_cfg(&c);
         assert_eq!(s, RiskSettings::default());
         let d = doc(&c);
-        assert!(d.dict("intercept").unwrap().at("value").py_eq(&V::Bool(true)));
-        // 默认只查 Claude
+        let ic = d.dict("intercept").unwrap();
+        assert!(ic.at("value").py_eq(&V::Bool(false)) && ic.at("default").py_eq(&V::Bool(false)));
+        // 默认只查 Claude，启动前谁的都不问；打开以后只问查着的
+        let open = RiskSettings { intercept: true, ..s };
         for (tool, on) in tools().iter().zip([true, false, false]) {
-            assert_eq!(s.watches(tool), on, "{}", tool.name);
+            assert_eq!((s.watches(tool), s.asks(tool), open.asks(tool)), (on, false, on), "{}", tool.name);
             let item = d.dict(tool.name).unwrap();
             assert!(item.at("value").py_eq(&V::Bool(on)) && item.at("default").py_eq(&V::Bool(on)), "{}", tool.name);
         }
@@ -335,8 +349,8 @@ mod tests {
         assert!(!off.intercept);
         assert!(off.env_off);
 
-        let custom = RiskSettings::apply_spec(s, Some("intercept=0,cooldown=15,travel=120,quarantine=24"));
-        assert!(!custom.intercept);
+        let custom = RiskSettings::apply_spec(s, Some("intercept=1,cooldown=15,travel=120,quarantine=24"));
+        assert!(custom.intercept);
         assert_eq!(custom.cooldown_mins, 15);
         assert_eq!(custom.travel_mins, 120);
         assert_eq!(custom.quarantine_hours, 24);
@@ -363,6 +377,14 @@ mod tests {
         let s = RiskSettings::from_cfg(&c);
         assert!(said("codex", &s).starts_with("ChatGPT 账号的风控检测已打开"), "{}", said("codex", &s));
         assert!(said("agy", &s).starts_with("Gemini 账号的风控检测已关闭"), "{}", said("agy", &s));
+        // 启动前检查关着的，不说会先检查，间隔说一句什么时候才用得上
+        let open = RiskSettings { intercept: true, ..s };
+        for (s, first, later) in [(&s, false, true), (&open, true, false)] {
+            assert_eq!(said("codex", s).ends_with("，启动前先检查"), first, "{}", said("codex", s));
+            for key in ["cooldown", "travel", "quarantine"] {
+                assert_eq!(said(key, s).ends_with("（打开启动前检查后才用得上）"), later, "{}", said(key, s));
+            }
+        }
         assert!(watch_key("intercept").is_none() && watch_key("agy") == Some("agy"));
     }
 }

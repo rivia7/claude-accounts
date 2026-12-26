@@ -708,8 +708,8 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
         }
         let table_val =
             fs::load_quiet(&t.tool().table).and_then(|v| v.as_dict()).and_then(|d| d.get(&pick.key)).unwrap_or(V::from(""));
-        // 没开检测的工具不问别的设备在不在用，只看确认过封禁的那一半
-        let online = risk.watches(t.tool()).then(|| crate::cmd::risk::sync::fetch_online_view(t.tool(), &pick.key, &table_val, 3));
+        // 没开启动前检查的不问别的设备在不在用，只看确认过封禁的那一半
+        let online = risk.asks(t.tool()).then(|| crate::cmd::risk::sync::fetch_online_view(t.tool(), &pick.key, &table_val, 3));
         let mode = if t.swarm.is_some() { "swarm" } else { "cli" };
         let dec = crate::cmd::risk::preflight::evaluate_preflight(&crate::cmd::risk::preflight::PreflightInput {
             tool: t.tool(),

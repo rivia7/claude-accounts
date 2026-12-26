@@ -594,7 +594,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     tweaks.riskWatch[peer.pid + "|" + op.tool] = op.on
                     return ManageResult.Done(
                         Texts.toolName(op.tool) + if (op.on) {
-                            " 账号的风控检测已打开：显示风险评分，启动前先检查"
+                            " 账号的风控检测已打开：显示风险评分" + if (tweaks.riskAsks(peer.pid)) "，启动前先检查" else ""
                         } else {
                             " 账号的风控检测已关闭：不评分，启动前也不检查（已封号的账号和它用过的出口仍然不能用）"
                         },
@@ -612,7 +612,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     tweaks.riskIntercept.remove(peer.pid)
                     for (k in HostRiskSettings.knobKeys) tweaks.riskKnobs.remove(peer.pid + "|" + k)
                     for (t in HostRiskSettings.watchKeys) tweaks.riskWatch.remove(peer.pid + "|" + t)
-                    return ManageResult.Done("账号风控的设置已恢复默认（只检测 Claude 账号，启动前检查风险）")
+                    return ManageResult.Done("账号风控的设置已恢复默认（只检测 Claude 账号，启动前不检查）")
                 }
                 is ManageOp.RiskUnmute -> {
                     tweaks.riskUnmuted += peer.pid
@@ -627,7 +627,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                             "已把「${gone.first}」标记为封号，封号时间按最后一次使用（${gone.second}）算。只算进「Claude 墓碑」的统计，不影响其他账号",
                         )
                     }
-                    return ManageResult.Done("已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，在它最近的项目里换账号会先提醒，和它关联深的账号会提高风险分")
+                    return ManageResult.Done("已标记为封号，记录保留 30 天：期间其他账号不能用它的出口，和它关联深的账号会提高风险分")
                 }
                 is ManageOp.RiskUnbanAccount -> {
                     tweaks.riskBanned -= op.account

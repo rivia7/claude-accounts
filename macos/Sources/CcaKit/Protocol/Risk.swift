@@ -78,6 +78,7 @@ struct RiskSettings: Decodable, Sendable, Equatable {
         func options(current: Int) -> [Int] { Array(Set(choices + [current])).sorted() }
     }
 
+    /// 启动前检不检查、有风险先问（默认不检查；4.1.24 及以前的 cca 默认检查）。评分不看它，三项间隔只在它开着时用
     var intercept: BoolItem
     var knobs: [KnobKey: IntItem]
     /// 哪种工具的官方账号查（`claude`、`codex`、`agy` 三项，新加的；默认只有 Claude）。旧版 cca 没有这几项：空的，三种都查、没有开关
@@ -85,7 +86,7 @@ struct RiskSettings: Decodable, Sendable, Equatable {
 
     var knobKeys: [KnobKey] { KnobKey.allCases.filter { knobs[$0] != nil } }
 
-    /// 这种工具的账号查不查：关着的不打分、不标，启动前也不问
+    /// 这种工具的账号查不查：关着的不打分、不标，启动前也不问（开着的问不问看 `intercept`）
     func watches(_ tool: ToolID) -> Bool { watch[tool]?.value ?? true }
 
     enum CodingKeys: String, CodingKey {

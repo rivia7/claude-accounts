@@ -978,23 +978,23 @@ class DemoTweaks {
     val riskUnbannedTombs = HashSet<String>()
     val riskUnmuted = HashSet<String>()
 
-    /** 「Claude 墓碑」页上标过的套餐、来源（账号的编号|plan、source → 标成了什么，空的是清掉了标记） */
+    /** 「Claude 墓碑」页上标过的套餐、来源、属于哪个 Team（账号的编号|plan、source、team → 标成了什么，空的是清掉了标记） */
     val cemeteryMarks = HashMap<String, String>()
 
     fun riskWatched(pid: String, tool: String): Boolean = riskWatch[pid + "|" + tool] ?: (tool == "claude")
 
-    fun riskSettingsDoc(pid: String): Map<String, Any?> {
-        val ic = riskIntercept[pid] ?: true
-        return mapOf(
-            "claude" to mapOf("value" to riskWatched(pid, "claude"), "default" to true),
-            "codex" to mapOf("value" to riskWatched(pid, "codex"), "default" to false),
-            "agy" to mapOf("value" to riskWatched(pid, "agy"), "default" to false),
-            "intercept" to mapOf("value" to ic, "default" to true),
-            "cooldown" to mapOf("value" to (riskKnobs[pid + "|cooldown"] ?: 5), "default" to 5, "max" to 1440, "choices" to listOf(0, 2, 5, 10, 15, 30, 60)),
-            "travel" to mapOf("value" to (riskKnobs[pid + "|travel"] ?: 60), "default" to 60, "max" to 1440, "choices" to listOf(0, 15, 30, 60, 120, 240)),
-            "quarantine" to mapOf("value" to (riskKnobs[pid + "|quarantine"] ?: 48), "default" to 48, "max" to 720, "choices" to listOf(0, 12, 24, 48, 72, 168)),
-        )
-    }
+    /** 启动前检不检查：默认不检查，只评分 */
+    fun riskAsks(pid: String): Boolean = riskIntercept[pid] ?: false
+
+    fun riskSettingsDoc(pid: String): Map<String, Any?> = mapOf(
+        "claude" to mapOf("value" to riskWatched(pid, "claude"), "default" to true),
+        "codex" to mapOf("value" to riskWatched(pid, "codex"), "default" to false),
+        "agy" to mapOf("value" to riskWatched(pid, "agy"), "default" to false),
+        "intercept" to mapOf("value" to riskAsks(pid), "default" to false),
+        "cooldown" to mapOf("value" to (riskKnobs[pid + "|cooldown"] ?: 5), "default" to 5, "max" to 1440, "choices" to listOf(0, 2, 5, 10, 15, 30, 60)),
+        "travel" to mapOf("value" to (riskKnobs[pid + "|travel"] ?: 60), "default" to 60, "max" to 1440, "choices" to listOf(0, 15, 30, 60, 120, 240)),
+        "quarantine" to mapOf("value" to (riskKnobs[pid + "|quarantine"] ?: 48), "default" to 48, "max" to 720, "choices" to listOf(0, 12, 24, 48, 72, 168)),
+    )
 
     fun hostRiskDoc(pid: String, accounts: List<Map<String, Any?>>, now: Double): Map<String, Any?> {
         val a1 = DemoAccounts.id(1)
