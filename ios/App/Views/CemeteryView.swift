@@ -1,59 +1,371 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 一台电脑上的 Claude 墓碑（Mac App 的 CemeteryContent；「账号风控」页切换过来的那一样，说明、切换在 RiskView）：Claude 账号一般能用多久——
-/// 几个在用、几个被封了、存活率、各用了多久；下面是已封号的、在用的、已移出或删除的各一个列表。说法在 `Texts.cemetery…`，和 Mac 的一样。
+/// 一台电脑上的 Claude 墓碑（Mac App 的 CemeteryContent；「账号风控」页切换过来的那一样，说明、切换在 RiskView）：Claude 账号一般能用多久。
+/// 从上往下：夜景（坡是存活率，碑是已封号的，灯是没被封的：`CemeteryCard`，和 Mac App 共用）；分组对比（按套餐、按来源各一张小的，点一组整页只看它）；
+/// 几格数字；已封号的、在用的、已移出或删除的各一个列表，允许远程管理时套餐、来源在这里标。数字都是电脑上算好的，说法在 `Texts.cemetery…`，和 Mac 的一样。
 struct CemeteryContent: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
     let peer: Peer
     let host: HostStatus
     let cemetery: HostCemetery
     let now: Double
+    /// 滚到页上的这一样：夜景（`scene`）、列表里的一行（账号的编号）
+    let scroll: (String, UnitPoint) -> Void
+    /// 从夜景上点过来的那一行：亮一下
+    @State private var lit: String?
+
+    /// 夜景在页上的编号
+    static let scene = "cemetery-scene"
 
     var body: some View {
-        let cm = cemetery
-        CemeterySummary(cemetery: cm)
-        if cm.buckets.contains(where: { $0.total > 0 }) {
-            CemeteryBucketsCard(cemetery: cm)
+        let all = cemetery, axis = model.cemeteryAxis
+        let group = model.cemeteryGroupID.flatMap { id in all.groups(axis).first { $0.id == id } }
+        let cm = group.map { all.only($0, by: axis) } ?? all
+        let longest = CemeteryScene(all, now: now).longest, markable = all.grouped && model.manageable(peer)
+        VStack(alignment: .leading, spacing: 10) {
+            CemeteryHero(cemetery: cm, group: group, now: now, reveal: reveal)
+                .id(group?.id ?? "")
+                .transition(.opacity)
+            Text(Texts.cemeteryRateNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        CemeteryTombsSection(peer: peer, cemetery: cm, now: now)
-        if !cm.active.isEmpty {
-            CemeteryListSection("在用（\(cm.activeAccounts)）", rest: Texts.cemeteryRest(cm.activeAccounts, cm.active.count), items: cm.active) { item in
-                NavigationLink(value: AccountRef(pid: peer.pid, id: item.id)) {
-                    CemeteryActiveRow(item: item, account: host.accounts.first { $0.id == item.id }, now: now)
-                }
-                .buttonStyle(.plain)
+        .id(Self.scene)
+        .task {
+            guard let to = model.cemeteryScroll else { return }
+            model.cemeteryScroll = nil
+            try? await Task.sleep(for: .milliseconds(300))
+            scroll(to, to == "end" ? .bottom : .top)
+        }
+        if all.grouped { CemeteryCompare(cemetery: all, group: group, now: now, markable: markable, pick: pick).id("compare") }
+        if cm.stats.bannedAccounts > 0 { CemeteryFigures(stats: cm.stats) }
+        CemeteryTombsSection(peer: peer, cemetery: cm, whole: group == nil, now: now, longest: longest, markable: markable, lit: lit)
+            .id("tombs")
+        if cm.stats.activeAccounts > 0, !cm.active.isEmpty {
+            CemeteryListSection("在用（\(cm.stats.activeAccounts)）", rest: Texts.cemeteryRest(cm.stats.activeAccounts, cm.active.count), items: cm.active) { item in
+                CemeteryActiveRow(peer: peer, item: item, account: host.accounts.first { $0.id == item.id }, now: now, longest: longest, markable: markable)
             }
         }
         if !cm.retired.isEmpty {
-            CemeteryListSection("已移出或删除（\(cm.retiredAccounts)）",
+            CemeteryListSection("已移出或删除（\(cm.stats.retiredAccounts)）",
                                 note: Texts.cemeteryRetiredNote + (model.manageable(peer) ? Texts.cemeteryRetiredMark : ""),
-                                rest: Texts.cemeteryRest(cm.retiredAccounts, cm.retired.count), items: cm.retired) {
-                CemeteryGoneRow(peer: peer, item: $0, now: now)
+                                rest: Texts.cemeteryRest(cm.stats.retiredAccounts, cm.retired.count), items: cm.retired) {
+                CemeteryGoneRow(peer: peer, item: $0, now: now, longest: longest, markable: markable, lit: lit == $0.id)
+            }
+        }
+        Color.clear.frame(height: 0).padding(.top, -22).id("end")
+    }
+
+    /// 点一组只看它，再点一次看全部；换了哪一组在最上面看，滚回去
+    private func pick(_ id: String) {
+        withAnimation(motion(.easeInOut(duration: 0.35))) {
+            model.cemeteryGroupID = model.cemeteryGroupID == id ? nil : id
+            scroll(Self.scene, .top)
+        }
+    }
+
+    /// 点了夜景上的一块碑、一盏灯：在用的去它的账号页，别的滚到列表里它那一行
+    private func reveal(_ id: String) {
+        if cemetery.active.contains(where: { $0.id == id }) { return model.showAccount(AccountRef(pid: peer.pid, id: id)) }
+        withAnimation(motion(.snappy)) { scroll(id, .center) }
+        lit = id
+        Task {
+            try? await Task.sleep(for: .seconds(1.8))
+            if lit == id { withAnimation(motion(.easeOut(duration: 0.5))) { lit = nil } }
+        }
+    }
+}
+
+extension CemeteryScene {
+    /// 照电脑给的这一份画（全部的，或者选中的一组的）；在用的用了多久照现在的时间算
+    init(_ cm: HostCemetery, now: Double) {
+        self.init(
+            stones: cm.tombs.map { t in
+                Stone(id: t.id, name: t.name, secs: t.lifespanSecs.map(Double.init), spent: Double(t.cents),
+                      span: t.lifespanSecs.map(Texts.cemeteryShortSpan) ?? "", tier: t.planTier)
+            },
+            lanterns: cm.active.compactMap { a in a.bornEpoch.map { Lantern(id: a.id, name: a.name, secs: max(now - $0, 0), gone: false) } }
+                + cm.retired.compactMap { t in t.lifespanSecs.map { Lantern(id: t.id, name: t.name, secs: Double($0), gone: true) } },
+            drops: cm.stats.curve.map { Drop(secs: $0.secs, pct: $0.pct) },
+            rates: cm.stats.rates)
+    }
+}
+
+// MARK: 夜景
+
+private struct CemeteryHero: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let cemetery: HostCemetery
+    let group: HostCemetery.Group?
+    let now: Double
+    let reveal: (String) -> Void
+
+    var body: some View {
+        let stats = cemetery.stats, text = Texts.cemeteryAccounts(stats)
+        let moves = !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        CemeteryCard(scene: CemeteryScene(cemetery, now: now), words: words(stats), motion: moves, point: point, open: open) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    if let group { chip(group) }
+                    Text(group == nil || stats.totalAccounts > 0 ? text.0 : Texts.cemeteryGroupCounts(stats))
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .accessibilityHidden(true)   // 读屏念 `spoken` 那一整句
+                }
+                if group == nil { Text(text.1).font(.footnote).foregroundStyle(.white.opacity(0.7)).monospacedDigit().accessibilityHidden(true) }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)   // 上面写字的那一段就这么高
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+    }
+
+    /// 只看着哪一组；点了回到全部账号
+    private func chip(_ g: HostCemetery.Group) -> some View {
+        Button {
+            withAnimation(motion(.easeInOut(duration: 0.35))) { model.cemeteryGroupID = nil }
+        } label: {
+            HStack(spacing: 5) {
+                CemeteryGroupMark(axis: model.cemeteryAxis, id: g.id, size: 11)
+                Text(g.label).font(.subheadline.weight(.semibold))
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.7))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(.white.opacity(0.16)))
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -6)
+        .accessibilityLabel(Texts.cemeteryAll)
+    }
+
+    private func words(_ s: HostCemetery.Stats) -> CemeteryWords {
+        CemeteryWords(rates: Texts.cemeteryRates(s), rate: Texts.cemeteryRateLabel, span: Texts.cemeterySpanLabel, stone: Texts.cemeteryStoneLabel,
+                      lantern: Texts.cemeteryLanternLabel, gone: Texts.cemeteryGoneLabel, spoken: Texts.cemeterySceneLabel(s))
+    }
+
+    private func point(_ f: CemeteryLayout.Focus) -> (title: String, lines: [String])? {
+        switch f {
+        case .ground(let secs):
+            let said = Texts.cemeteryReading(secs: secs, pct: CemeteryScene(cemetery, now: now).pct(at: secs))
+            return (said.1, [said.0])
+        case .stone(let id), .lantern(let id):
+            if let t = (cemetery.tombs + cemetery.retired).first(where: { $0.id == id }) { return (t.name, Texts.cemeteryPointed(t) + [Texts.cemeteryTapAgain]) }
+            return cemetery.active.first { $0.id == id }.map { ($0.name, Texts.cemeteryPointed($0, now: now) + [Texts.cemeteryTapAgain]) }
+        }
+    }
+
+    private func open(_ f: CemeteryLayout.Focus) {
+        switch f {
+        case .stone(let id), .lantern(let id): reveal(id)
+        case .ground: break
+        }
+    }
+}
+
+// MARK: 分组对比
+
+/// 一组的记号：套餐是档位的小徽记，来源是一个图标；没标记的是问号
+private struct CemeteryGroupMark: View {
+    let axis: HostCemetery.Axis
+    let id: String
+    let size: CGFloat
+
+    var body: some View {
+        if let tier {
+            TierMark(tier: tier, size: size)
+        } else {
+            Image(systemName: Self.symbol(id)).font(.system(size: size * 0.92, weight: .semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+        }
+    }
+
+    private var tier: String? { axis == .plan ? ["pro": "standard", "max": "advanced", "ultra": "premium"][id] : nil }
+
+    static func symbol(_ id: String) -> String {
+        switch id {
+        case "own": return "leaf.fill"
+        case "bought": return "cart.fill"
+        case HostCemetery.unmarked: return "questionmark.circle"
+        default: return "ellipsis.circle"
+        }
+    }
+}
+
+/// 按套餐、按来源各分几组，一组一张小的夜景，横轴和碑的大小是同一个标准；点一组，整页只看它。没标记的不占一格：下面说一句还有几个，点了只看它们
+private struct CemeteryCompare: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
+    let cemetery: HostCemetery
+    let group: HostCemetery.Group?
+    let now: Double
+    let markable: Bool
+    let pick: (String) -> Void
+
+    var body: some View {
+        let axis = model.cemeteryAxis, all = cemetery.groups(axis), none = HostCemetery.unmarked
+        let unmarked = all.first { $0.id == none }?.stats.totalAccounts ?? 0
+        let whole = CemeteryScene(cemetery, now: now)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(Texts.cemeteryCompare)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Picker(Texts.cemeteryCompare, selection: Binding(get: { axis }, set: { a in withAnimation(motion(.snappy)) { model.cemeteryAxis = a } })) {
+                    ForEach(HostCemetery.Axis.allCases, id: \.self) { Text(Texts.cemeteryAxisLabel($0)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            if axis == .source && unmarked == cemetery.stats.totalAccounts {
+                CemeteryNote(Texts.cemeteryNoSource(markable: markable))
+            } else {
+                EvenGrid(minWidth: 230, spacing: 12) {   // 再窄的话小图下面那四个百分数挤在一起
+                    ForEach(all.filter { $0.id != none }) { g in
+                        CemeteryGroupCard(axis: axis, group: g, scene: CemeteryScene(cemetery.only(g, by: axis), now: now), longest: whole.longest, most: whole.most,
+                                          on: group?.id == g.id) { pick(g.id) }
+                    }
+                }
+                if unmarked > 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        CemeteryNote(Texts.cemeteryUnmarked(axis, unmarked))
+                        Button(group?.id == none ? Texts.cemeteryAll : Texts.cemeteryOnlyUnmarked) { pick(none) }
+                            .font(.callout)
+                    }
+                }
             }
         }
     }
 }
 
-/// 最上面那几格：几个账号、存活率；有账号被封了才有「48 小时内被封」和「封号前的折合金额」
-private struct CemeterySummary: View {
-    let cemetery: HostCemetery
+private struct CemeteryGroupCard: View {
+    let axis: HostCemetery.Axis
+    let group: HostCemetery.Group
+    let scene: CemeteryScene
+    let longest: Double
+    let most: Double
+    let on: Bool
+    let pick: () -> Void
+
+    /// 小图多高
+    private static let hill: CGFloat = 84
+    /// 卡片里至少这么宽，几个在用、几个已封号才和名字写在一行，下面两样也排一行：两张一排时都竖着排，不会一张一个样
+    private static let wide: CGFloat = 300
 
     var body: some View {
-        let cm = cemetery
-        VStack(alignment: .leading, spacing: 12) {
-            CemeteryTile("账号", systemImage: "person.2.fill", text: Texts.cemeteryAccounts(cm))
-            CemeteryRateTile(rates: Texts.cemeteryRates(cm))
-            if cm.bannedAccounts > 0 {
-                CemeteryTile("48 小时内被封", systemImage: "bolt.fill", text: Texts.cemeteryEarly(cm))
-                if let cost = Texts.cemeteryCost(cm) {
-                    CemeteryTile("封号前的折合金额", systemImage: "dollarsign.circle.fill", text: cost)
+        let s = group.stats, empty = s.totalAccounts == 0
+        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+        Button(action: pick) {
+            VStack(alignment: .leading, spacing: 9) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        name
+                        Spacer(minLength: 8)
+                        counts(s)
+                    }
+                    .frame(minWidth: Self.wide)
+                    VStack(alignment: .leading, spacing: 5) {
+                        name
+                        counts(s).minimumScaleFactor(0.8)
+                    }
                 }
+                CemeteryMini(scene: scene, longest: longest, most: most)
+                    .equatable()
+                    .frame(height: Self.hill)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
+                    .opacity(empty ? 0.45 : 1)
+                rates(s)
+                facts(s, empty: empty)
             }
-            Text(Texts.cemeteryRateNote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)   // 一排几张时一样高
+            .background(shape.fill(Surface.tile))
+            .overlay(shape.strokeBorder(Color.accentColor, lineWidth: on ? 2 : 0))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(empty)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(group.label)
+        .accessibilityValue(Texts.cemeteryGroupLabel(s))
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var name: some View {
+        HStack(spacing: 6) {
+            CemeteryGroupMark(axis: axis, id: group.id, size: 12)
+            Text(group.label).font(.headline).lineLimit(1)
+        }
+    }
+
+    private func counts(_ s: HostCemetery.Stats) -> some View {
+        Text(Texts.cemeteryGroupCounts(s)).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+    }
+
+    /// 四处的存活率，写在小图上那四个点的下面
+    private func rates(_ s: HostCemetery.Stats) -> some View {
+        GeometryReader { geo in
+            let l = CemeteryLayout(scene, size: CGSize(width: geo.size.width, height: Self.hill), mini: true, longest: longest, most: most)
+            ForEach(Array(zip(CemeteryScene.marks, Texts.cemeteryRates(s)).enumerated()), id: \.offset) { _, m in
+                VStack(spacing: 2) {
+                    Text(m.1.1).font(.system(size: l.zone < 48 ? 10 : 13, weight: .semibold)).monospacedDigit()
+                    Text(m.1.0).font(.system(size: l.zone < 48 ? 9 : 10)).foregroundStyle(.secondary)
+                }
+                .fixedSize()
+                .frame(width: 0)
+                .offset(x: l.x(m.0))
+            }
+        }
+        .frame(height: 30)
+    }
+
+    /// 被封前用了多久、平均花了多少：放得下就排一行
+    @ViewBuilder
+    private func facts(_ s: HostCemetery.Stats, empty: Bool) -> some View {
+        let facts = Texts.cemeteryGroupFacts(s)
+        if s.bannedAccounts == 0 {
+            if !empty { Text(Texts.cemeteryNoneBanned).font(.caption).foregroundStyle(.secondary) }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    ForEach(facts, id: \.0) { f in
+                        fact(f)
+                        if f.0 != facts.last?.0 { Spacer(minLength: 0) }
+                    }
+                }
+                .frame(minWidth: Self.wide)
+                VStack(alignment: .leading, spacing: 4) { ForEach(facts, id: \.0) { fact($0) } }
+            }
+        }
+    }
+
+    private func fact(_ f: (String, String)) -> some View {
+        Text("\(Text(f.0).foregroundStyle(.secondary)) \(Text(f.1).fontWeight(.semibold).monospacedDigit())").font(.caption).lineLimit(1)
+    }
+}
+
+// MARK: 几格数字
+
+/// 有账号被封了才有：「48 小时内被封」和「封号前的折合金额」
+private struct CemeteryFigures: View {
+    let stats: HostCemetery.Stats
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            CemeteryTile("48 小时内被封", systemImage: "bolt.fill", text: Texts.cemeteryEarly(stats))
+            if let cost = Texts.cemeteryCost(stats) {
+                CemeteryTile("封号前的折合金额", systemImage: "dollarsign.circle.fill", text: cost)
+            }
         }
     }
 }
@@ -72,7 +384,11 @@ private struct CemeteryTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CemeteryTileTitle(title, systemImage: systemImage)
+            HStack(spacing: 6) {
+                Image(systemName: systemImage).font(.caption.weight(.semibold))
+                Text(title).font(.caption.weight(.medium))
+            }
+            .foregroundStyle(.secondary)
             Text(text.0)
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
@@ -83,136 +399,14 @@ private struct CemeteryTile: View {
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .cemeteryTile()
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// 「存活率」：四段并排，上面百分之几、下面用满多久
-private struct CemeteryRateTile: View {
-    let rates: [(String, String)]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            CemeteryTileTitle("存活率", systemImage: "waveform.path.ecg")
-            HStack(alignment: .top, spacing: 8) {
-                ForEach(rates, id: \.0) { span, pct in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(pct)
-                            .font(.title3.weight(.semibold))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                        Text(span)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .cemeteryTile()
-    }
-}
-
-private struct CemeteryTileTitle: View {
-    let title: String
-    let systemImage: String
-
-    init(_ title: String, systemImage: String) {
-        self.title = title
-        self.systemImage = systemImage
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: systemImage).font(.caption.weight(.semibold))
-            Text(title).font(.caption.weight(.medium))
-        }
-        .foregroundStyle(.secondary)
-    }
-}
-
-private extension View {
-    func cemeteryTile() -> some View {
-        padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
-            .accessibilityElement(children: .combine)
-    }
-}
-
-/// 「账号用了多久」：一段一行，已封号的红、在用的绿
-private struct CemeteryBucketsCard: View {
-    let cemetery: HostCemetery
-
-    var body: some View {
-        let rows = cemetery.buckets
-        let top = max(rows.map(\.total).max() ?? 1, 1)
-        Card("账号用了多久", systemImage: "chart.bar.xaxis") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 14) {
-                    legend(.red, "已封号（\(rows.map(\.banned).reduce(0, +))）")
-                    legend(.green, "在用（\(rows.map(\.active).reduce(0, +))）")
-                    Spacer(minLength: 4)
-                }
-                VStack(spacing: 10) {
-                    ForEach(rows) { b in
-                        HStack(spacing: 10) {
-                            Text(b.label)
-                                .font(.footnote)
-                                .frame(width: 76, alignment: .leading)
-                            CemeteryBucketBar(banned: b.banned, active: b.active, scaleTop: top)
-                            Text("封号 \(b.banned) · 在用 \(b.active)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .fixedSize()
-                                .frame(width: 92, alignment: .trailing)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("用了 \(b.label)：已封号 \(b.banned) 个，在用 \(b.active) 个")
-                    }
-                }
-            }
-        }
-    }
-
-    private func legend(_ color: Color, _ text: String) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(text).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-        }
-    }
-}
-
-private struct CemeteryBucketBar: View {
-    let banned: Int
-    let active: Int
-    let scaleTop: Int
-
-    var body: some View {
-        GeometryReader { g in
-            let gap: Double = banned > 0 && active > 0 ? 2 : 0
-            let w = g.size.width - gap
-            let red = banned > 0 ? max(w * Double(banned) / Double(scaleTop), 6) : 0
-            let green = active > 0 ? max(w * Double(active) / Double(scaleTop), 6) : 0
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                HStack(spacing: gap) {
-                    if banned > 0 {
-                        Capsule().fill(Color.red.opacity(0.85)).frame(width: min(red, w))
-                    }
-                    if active > 0 {
-                        Capsule().fill(Color.green.opacity(0.85)).frame(width: min(green, max(w - red, 6)))
-                    }
-                }
-            }
-        }
-        .frame(height: 9)
-        .accessibilityHidden(true)
-    }
-}
+// MARK: 列表
 
 private struct CemeteryNote: View {
     let text: String
@@ -227,7 +421,7 @@ private struct CemeteryNote: View {
 }
 
 /// 一节列表：标题、一句说明、几行放在一张卡片里、没列全的说一句
-private struct CemeteryListSection<Item: Identifiable, Row: View>: View {
+private struct CemeteryListSection<Item: Identifiable, Row: View>: View where Item.ID == String {
     let title: String
     let note: String?
     let rest: String?
@@ -253,21 +447,23 @@ private struct CemeteryListSection<Item: Identifiable, Row: View>: View {
     }
 }
 
-private struct CemeteryRows<Item: Identifiable, Row: View>: View {
+private struct CemeteryRows<Item: Identifiable, Row: View>: View where Item.ID == String {
     let items: [Item]
     let rest: String?
     let row: (Item) -> Row
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
         VStack(alignment: .leading, spacing: 10) {
             if !items.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                        if i > 0 { Divider().padding(.leading, 16) }
-                        row(item)
+                        if i > 0 { Divider().padding(.leading, 56) }
+                        row(item).id(item.id)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
+                .background(shape.fill(Surface.tile))
+                .clipShape(shape)
             }
             if let rest {
                 Text(rest).font(.caption).foregroundStyle(.secondary)
@@ -280,14 +476,19 @@ private struct CemeteryRows<Item: Identifiable, Row: View>: View {
 private struct CemeteryTombsSection: View {
     let peer: Peer
     let cemetery: HostCemetery
+    /// 是全部账号的，不是选中的一组的
+    let whole: Bool
     let now: Double
+    let longest: Double
+    let markable: Bool
+    let lit: String?
     @State private var order: HostCemetery.SortOrder = .recent
 
     var body: some View {
-        let sorted = cemetery.sortedTombs(by: order)
+        let sorted = cemetery.sortedTombs(by: order), n = cemetery.stats.bannedAccounts
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(cemetery.bannedAccounts == 0 ? "已封号" : "已封号（\(cemetery.bannedAccounts)）")
+                Text(n == 0 ? "已封号" : "已封号（\(n)）")
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
@@ -308,58 +509,68 @@ private struct CemeteryTombsSection: View {
                     .controlSize(.small)
                 }
             }
-            if cemetery.bannedAccounts == 0 {
-                CemeteryNote(Texts.cemeteryNoBans)
+            if n == 0 {
+                CemeteryNote(whole ? Texts.cemeteryNoBans : Texts.cemeteryNoBansHere)
             } else {
                 if sorted.contains(where: \.protected) { CemeteryNote(Texts.cemeteryBannedNote) }
-                CemeteryRows(items: sorted, rest: Texts.cemeteryRest(cemetery.bannedAccounts, sorted.count)) {
-                    CemeteryGoneRow(peer: peer, item: $0, now: now)
+                CemeteryRows(items: sorted, rest: Texts.cemeteryRest(n, sorted.count)) {
+                    CemeteryGoneRow(peer: peer, item: $0, now: now, longest: longest, markable: markable, lit: lit == $0.id)
+                }
+                if sorted.contains(where: { $0.lifespanSecs != nil }) {
+                    Text(Texts.cemeteryLifeHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 }
 
-/// 不在用了的一个账号：叫什么、花了多少、用了多久、为什么；允许远程管理时，在那台电脑上标记的封号能撤销，已移出或删除的能补标记
+/// 不在用了的一个账号：叫什么、什么套餐、哪来的、花了多少、用了多久、为什么；允许远程管理时，在那台电脑上标记的封号能撤销（「⋯」里），
+/// 已移出或删除的能补标记
 private struct CemeteryGoneRow: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let item: HostCemetery.TombItem
     let now: Double
+    let longest: Double
+    let markable: Bool
+    let lit: Bool
     @State private var marking = false
 
     var body: some View {
-        let banned = item.status == "banned"
-        let early = banned && item.under48h
-        let undo = model.manageable(peer) ? item.tombstoneID : nil
-        let mark = !banned && model.manageable(peer)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(item.name).font(.callout.weight(.semibold)).lineLimit(1)
-                if !item.plan.isEmpty { PlanBadge(plan: item.plan, tier: item.planTier) }
-                Spacer(minLength: 4)
+        let banned = item.status == "banned", able = model.manageable(peer)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 6) {
+                CemeteryRowIcon(kind: banned ? .stone : .gone, tier: item.planTier)
+                CemeteryRowHead(name: item.name) {
+                    CemeteryMarks(peer: peer, account: item.id, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
+                                  planMarkable: true, source: item.source, markable: markable)
+                }
                 CemeteryAmount(cents: item.cents, requests: item.requests)
+                if able, let undo = item.tombstoneID { more(undo) }
             }
+            CemeteryLife(secs: item.lifespanSecs, longest: longest, color: banned ? .red : .secondary)
             Text(Texts.cemeteryGone(item, now: now))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
-            if early || item.protected || undo != nil || mark {
+            if item.protected || (able && !banned) {
                 HStack(spacing: 8) {
-                    if early { Tag(text: "48 小时内被封", color: .red) }
                     if item.protected { Tag(text: "30 天保护期内", color: .orange) }
                     Spacer(minLength: 4)
-                    if let undo {
-                        action("撤销封号标记") { model.manage(.riskUnbanTomb(tool: "claude", tomb: undo), on: peer) }
-                    } else if mark {
-                        action("标记为已封号…") { marking = true }
+                    if able && !banned {
+                        Button("标记为已封号…") { marking = true }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(model.manageBlocked(peer) != nil)
                     }
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 12)
+        .background(Color.accentColor.opacity(lit ? 0.16 : 0))
+        .accessibilityElement(children: .contain)
         .alert("标记为已封号", isPresented: $marking) {
             Button("标记为已封号", role: .destructive) { model.manage(.riskBan(account: item.id), on: peer) }
             Button("取消", role: .cancel) {}
@@ -368,11 +579,129 @@ private struct CemeteryGoneRow: View {
         }
     }
 
-    private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
-        Button(title, action: run)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(model.manageBlocked(peer) != nil)
+    private func more(_ undo: String) -> some View {
+        Menu {
+            Button("撤销封号标记", systemImage: "arrow.uturn.backward") { model.manage(.riskUnbanTomb(tool: "claude", tomb: undo), on: peer) }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle().inset(by: -8))
+                .accessibilityLabel("更多")
+        }
+        .buttonStyle(.plain)
+        .disabled(model.manageBlocked(peer) != nil)
+    }
+}
+
+/// 在用的一个账号：点了去它的账号页
+private struct CemeteryActiveRow: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let item: HostCemetery.ActiveAccount
+    let account: AccountStatus?
+    let now: Double
+    let longest: Double
+    let markable: Bool
+
+    var body: some View {
+        let open = { model.showAccount(AccountRef(pid: peer.pid, id: item.id)) }
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 6) {
+                if let account {
+                    AccountAvatar(account: account, size: 32)
+                } else {
+                    Circle().fill(Color.secondary.opacity(0.2)).frame(width: 32, height: 32)
+                }
+                CemeteryRowHead(name: item.name) {
+                    CemeteryMarks(peer: peer, account: item.id, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
+                                  planMarkable: item.planMarkable, source: item.source, markable: markable)
+                }
+                CemeteryAmount(cents: item.cents, requests: item.requests)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+            }
+            CemeteryLife(secs: item.bornEpoch.map { Int(max(now - $0, 0)) }, longest: longest, color: .green)
+            Text(Texts.cemeteryActive(item, now: now))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "打开账号", open)
+    }
+}
+
+/// 一行最前面的小图：夜色的底上一块碑、一盏灭了的灯
+private struct CemeteryRowIcon: View {
+    let kind: CemeteryPainter.Glyph
+    let tier: String
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+        shape.fill(LinearGradient(colors: [Color(hex: 0x141D49), Color(hex: 0x3B336F)], startPoint: .top, endPoint: .bottom))
+            .overlay { CemeteryGlyph(kind: kind, tier: tier, height: kind == .stone ? 25 : 21).offset(y: kind == .stone ? 2.5 : 0) }
+            .clipShape(shape)
+            .frame(width: 32, height: 32)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 名字，下面是套餐和来源
+private struct CemeteryRowHead<Marks: View>: View {
+    let name: String
+    @ViewBuilder let marks: Marks
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { marks }
+                VStack(alignment: .leading, spacing: 6) { marks }
+            }
+        }
+        .padding(.leading, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 用了多久：几天，右边一条分五格的（48 小时内、2～7 天、7～14 天、14～30 天、30 天以上，和夜景的横轴一样），走到哪儿填到哪儿
+private struct CemeteryLife: View {
+    let secs: Int?
+    let longest: Double
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(secs.map(Texts.cemeteryShortSpan) ?? "—")
+                .font(.callout.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(secs == nil ? .secondary : .primary)
+                .frame(minWidth: 58, alignment: .leading)
+            HStack(spacing: 3) {
+                ForEach(0..<5, id: \.self) { i in
+                    let part = secs.map { CemeteryScene.part(Double($0), of: i, longest: longest) } ?? 0
+                    Capsule().fill(Surface.track)
+                        .overlay {
+                            if part > 0 {
+                                GeometryReader { g in Capsule().fill(color.opacity(0.85)).frame(width: max(g.size.width * part, 5)) }
+                            }
+                        }
+                        .frame(height: 6)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(secs.map { "用了 " + Texts.cemeteryShortSpan($0) } ?? Texts.cemeteryNoUse)
     }
 }
 
@@ -383,7 +712,7 @@ private struct CemeteryAmount: View {
 
     var body: some View {
         if requests > 0 {
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .trailing, spacing: 3) {
                 Text(Texts.money(cents: cents))
                     .font(.callout.weight(.semibold))
                     .monospacedDigit()
@@ -392,40 +721,106 @@ private struct CemeteryAmount: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
+            .lineLimit(1)
+            .fixedSize()
         }
     }
 }
 
-/// 在用的一个账号：点了去它的账号页
-private struct CemeteryActiveRow: View {
-    let item: HostCemetery.ActiveAccount
-    let account: AccountStatus?
-    let now: Double
+// MARK: 标记套餐、来源
+
+/// 一个账号的套餐和来源：能标的点了选，标不了的（在用的，套餐照官方的账号信息；只看的手机）是普通的徽章
+private struct CemeteryMarks: View {
+    let peer: Peer
+    let account: String
+    let plan: String
+    let tier: String
+    let planGroup: String
+    let planMarked: Bool
+    let planMarkable: Bool
+    let source: String
+    let markable: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            if let account {
-                AccountAvatar(account: account, size: 32)
-            } else {
-                Circle().fill(Color.secondary.opacity(0.2)).frame(width: 32, height: 32)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(item.name).font(.callout.weight(.semibold)).lineLimit(1)
-                    if !item.plan.isEmpty { PlanBadge(plan: item.plan, tier: item.planTier) }
-                    if item.under48h { Tag(text: "不到 48 小时", color: .orange) }
-                }
-                Text(Texts.cemeteryActive(item, now: now))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 4)
-            CemeteryAmount(cents: item.cents, requests: item.requests)
+        if markable && planMarkable {
+            CemeteryMarkMenu(peer: peer, account: account, axis: .plan, value: planGroup, text: plan, marked: planMarked)
+        } else if !plan.isEmpty {
+            PlanBadge(plan: plan, tier: tier)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .contentShape(Rectangle())
+        let from = Texts.cemeterySourceName(source)
+        if markable {
+            CemeteryMarkMenu(peer: peer, account: account, axis: .source, value: source, text: from, marked: source != HostCemetery.unmarked)
+        } else if !from.isEmpty {
+            CemeteryChip(axis: .source, id: source, text: from)
+        }
+    }
+}
+
+/// 标一项的菜单：标过的、看得出来的写着是什么，别的是虚线框的「标记套餐」「标记来源」
+private struct CemeteryMarkMenu: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let account: String
+    let axis: HostCemetery.Axis
+    let value: String
+    let text: String
+    /// 是人标的：能清掉
+    let marked: Bool
+
+    var body: some View {
+        // 刚标的、排着队的先照选的显示
+        let mine = model.cemeteryMarked(account, axis, on: peer)
+        let id = mine.map { $0.isEmpty ? HostCemetery.unmarked : $0 } ?? value
+        let shown = mine == nil ? text : id == HostCemetery.unmarked ? "" : Texts.cemeteryGroupName(axis, id)
+        let clearable = mine.map { !$0.isEmpty } ?? marked
+        Menu {
+            ForEach(axis.choices, id: \.self) { c in
+                Button {
+                    if c != id || !clearable { model.markCemetery(account, axis, c, on: peer) }
+                } label: {
+                    if c == id { Label(Texts.cemeteryGroupName(axis, c), systemImage: "checkmark") } else { Text(Texts.cemeteryGroupName(axis, c)) }
+                }
+            }
+            if clearable {
+                Divider()
+                Button(Texts.cemeteryClearMark, role: .destructive) { model.markCemetery(account, axis, "", on: peer) }
+            }
+        } label: {
+            CemeteryChip(axis: axis, id: id, text: shown.isEmpty ? Texts.cemeteryMarkLabel(axis) : shown, empty: shown.isEmpty, menu: true)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -9)
+        .disabled(!model.canMark(peer))
+        .accessibilityLabel(shown.isEmpty ? Texts.cemeteryMarkLabel(axis) : "\(Texts.cemeteryMarkLabel(axis))，现在是\(shown)")
+    }
+}
+
+/// 和 `PlanBadge` 一样的小胶囊；能点开的右边一个小箭头，还没标的是虚线框
+private struct CemeteryChip: View {
+    let axis: HostCemetery.Axis
+    let id: String
+    let text: String
+    var empty = false
+    var menu = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if !empty { CemeteryGroupMark(axis: axis, id: id, size: 9) }
+            Text(text).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            if menu { Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(.tertiary) }
+        }
+        .padding(.horizontal, 7)
+        .frame(minHeight: 18)
+        .background {
+            if empty {
+                Capsule().strokeBorder(Color.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
+            } else {
+                Capsule().fill(.quaternary.opacity(0.7))
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
     }
 }

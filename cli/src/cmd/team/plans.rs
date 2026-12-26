@@ -293,9 +293,13 @@ const SPECTRUM: [u8; 7] = [33, 63, 99, 134, 170, 204, 214];
 
 /// 终端里的套餐徽标：`◆ Max`。颜色只表达档位：灰、蓝、紫、渐变
 pub fn badge(id: &str, paint: Paint) -> String {
-    let (tier, label) = (tier_of(id), label_of(id));
+    tier_badge(&label_of(id), tier_of(id), paint)
+}
+
+/// 同上，给出叫法和档位（entry | standard | advanced | premium）：账号的套餐也用同一套记号
+pub fn tier_badge(label: &str, tier: &str, paint: Paint) -> String {
     let mark = mark_of(tier);
-    let text = if mark.is_empty() { label } else { format!("{mark} {label}") };
+    let text = if mark.is_empty() { label.to_string() } else { format!("{mark} {label}") };
     let code = match (paint, tier) {
         (Paint::Plain, _) | (_, "") => return text,
         (Paint::Rich, "premium") => {

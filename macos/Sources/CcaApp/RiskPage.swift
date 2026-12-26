@@ -9,26 +9,28 @@ struct RiskPage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        ScrollView {
-            TimelineView(.periodic(from: .now, by: 60)) { ctx in
-                let now = ctx.date.timeIntervalSince1970
-                let cemetery = model.riskViewShown == .cemetery
-                VStack(alignment: .leading, spacing: 24) {
-                    SwitchedPageHeader(
-                        Texts.riskTitle,
-                        note: cemetery ? Texts.cemeteryIntro : Texts.riskPageSubtitle(model.state?.risk, watched: model.riskWatchedTools),
-                        views: model.riskViewSwitchable ? [(RiskView.check, Texts.riskViewCheck), (.cemetery, Texts.cemeteryTitle)] : [],
-                        selection: Binding(get: { model.riskView }, set: { model.riskView = $0 })
-                    ) { EmptyView() }
-                    if cemetery {
-                        CemeteryContent(now: now)
-                    } else {
-                        content(now: now)
+        ScrollViewReader { proxy in
+            ScrollView {
+                TimelineView(.periodic(from: .now, by: 60)) { ctx in
+                    let now = ctx.date.timeIntervalSince1970
+                    let cemetery = model.riskViewShown == .cemetery
+                    VStack(alignment: .leading, spacing: 24) {
+                        SwitchedPageHeader(
+                            Texts.riskTitle,
+                            note: cemetery ? Texts.cemeteryIntro : Texts.riskPageSubtitle(model.state?.risk, watched: model.riskWatchedTools),
+                            views: model.riskViewSwitchable ? [(RiskView.check, Texts.riskViewCheck), (.cemetery, Texts.cemeteryTitle)] : [],
+                            selection: Binding(get: { model.riskView }, set: { model.riskView = $0 })
+                        ) { EmptyView() }
+                        if cemetery {
+                            CemeteryContent(now: now) { proxy.scrollTo($0, anchor: .center) }
+                        } else {
+                            content(now: now)
+                        }
                     }
+                    .padding(.top, 24)
+                    .padding(.bottom, 36)
+                    .pageColumn()
                 }
-                .padding(.top, 24)
-                .padding(.bottom, 36)
-                .pageColumn()
             }
         }
         .navigationTitle(Texts.riskTitle)

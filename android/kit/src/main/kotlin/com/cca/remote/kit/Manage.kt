@@ -200,6 +200,12 @@ sealed class ManageOp {
     data class RiskUnbanTomb(val tool: String, val tomb: String) : ManageOp()
 
     /**
+     * 标一个 Claude 账号的套餐、来源（cca risk mark）：account 是「Claude 墓碑」页上那一项的编号（在用的、已封号的、已移出或删除的都行），value 在
+     * HostCemetery.Axis.choices 里，空的是清掉标记。那台电脑的 HostCemetery.grouped 时才有
+     */
+    data class RiskMark(val account: String, val axis: HostCemetery.Axis, val value: String) : ManageOp()
+
+    /**
      * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
      * 工具、账号的编号、别名、个数不是那个样子：null（辅助程序不认的这里就不发）
      */
@@ -418,6 +424,10 @@ sealed class ManageOp {
                 is RiskUnbanTomb -> {
                     if (tool !in LaunchTemplate.tools || !HostRisk.tombIDOK(tomb)) return null
                     s.append("\"risk_unban\",\"k\":\"$tool\",\"n\":\"$tomb\"")
+                }
+                is RiskMark -> {
+                    if (!lowerHex(account, 16) || (value.isNotEmpty() && value !in axis.choices)) return null
+                    s.append("\"risk_mark\",\"a\":\"$account\",\"i\":\"${axis.raw}\",\"m\":\"${value.ifEmpty { "default" }}\"")
                 }
             }
             val b = utf8(s.append("}").toString())

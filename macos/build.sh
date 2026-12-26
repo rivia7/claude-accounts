@@ -81,9 +81,11 @@ while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$HERE/Sources/CcaKit" "
 [ ${#SOURCES[@]} -gt 0 ] || die "没找到源文件"
 # 远程会话的终端用触控板上下滑时跟着手指走的那一套和 iOS App 同一份（docs/dev/remote.md「Mac 上用触控板滚动」）：发滚轮、方向键的节奏，
 # 认画面挪了几行、拼画面（iOS 的协议核心里的 Scroll.swift，只用 Foundation），盖在终端上的那一层（iOS App 里的 ScrollVeil.swift），
-# 每秒走几帧、上一次拖动的几个数（DragPace.swift）；同步输出攒成一整块再交给 SwiftTerm 的 SyncFrames.swift 也是两个 App 共用的一份
+# 每秒走几帧、上一次拖动的几个数（DragPace.swift）；同步输出攒成一整块再交给 SwiftTerm 的 SyncFrames.swift、「Claude 墓碑」的那张夜景
+#（CemeteryScene、CemeteryArt、CemeteryCard，docs/dev/risk.md「那张夜景」）也是两个 App 共用的一份
 for f in "$HERE/../ios/CcaRemoteKit/Sources/CcaRemoteKit/Scroll.swift" "$HERE/../ios/App/Terminal/ScrollVeil.swift" "$HERE/../ios/App/Terminal/DragPace.swift" \
-	"$HERE/../ios/App/Terminal/SyncFrames.swift"; do
+	"$HERE/../ios/App/Terminal/SyncFrames.swift" "$HERE/../ios/App/Views/CemeteryScene.swift" "$HERE/../ios/App/Views/CemeteryArt.swift" \
+	"$HERE/../ios/App/Views/CemeteryCard.swift"; do
 	[ -f "$f" ] || die "没找到和 iOS App 共用的 $f"
 	SOURCES+=("$f")
 done

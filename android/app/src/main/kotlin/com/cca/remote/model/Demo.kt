@@ -3,6 +3,7 @@ package com.cca.remote.model
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostRelay
@@ -46,6 +47,7 @@ import com.cca.remote.kit.random
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.browserBackupWhy
 import com.cca.remote.ui.browserSize
+import com.cca.remote.ui.cemeteryGroupName
 import com.cca.remote.ui.relayPlace
 import com.cca.remote.ui.reviewerKnobs
 import com.cca.remote.ui.riskKnobLabel
@@ -635,6 +637,20 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     // 「Claude 墓碑」页上还在账号列表里的、移出或删除以后补标记的，记录的编号用的是账号的（hostCemeteryDoc）
                     if (!tweaks.riskBanned.remove(op.tomb)) tweaks.riskUnbannedTombs += op.tomb
                     return ManageResult.Done("已撤销封号记录 #" + op.tomb.take(8))
+                }
+                is ManageOp.RiskMark -> {
+                    // 「Claude 墓碑」页上标记套餐、来源（hostCemeteryDoc），和真的 cca risk mark 一样说
+                    val cm = statusOf(peer)?.cemetery
+                    val live = cm?.active?.firstOrNull { it.id == op.account }
+                    val name = live?.name ?: cm?.let { it.tombs + it.retired }?.firstOrNull { it.id == op.account }?.name
+                        ?: return ManageResult.Refused("no_account", "")
+                    val plan = op.axis == HostCemetery.Axis.Plan
+                    if (plan && op.value.isNotEmpty() && live?.planMarkable == false) {
+                        return ManageResult.Refused("unsupported", "「$name」还在用，套餐照官方的账号信息显示，不用标记")
+                    }
+                    tweaks.cemeteryMarks[op.account + "|" + op.axis.raw] = op.value
+                    if (op.value.isEmpty()) return ManageResult.Done("已清掉「$name」的" + (if (plan) "套餐" else "来源") + "标记")
+                    return ManageResult.Done("已把「$name」标记为" + (if (plan) " " else "") + Texts.cemeteryGroupName(op.axis, op.value))
                 }
                 // 看板、偏好表回的是数据，经 swarm
                 is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")

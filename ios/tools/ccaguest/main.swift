@@ -288,23 +288,28 @@ func hostCemeteryJSON(_ cm: HostCemetery?) -> Any {
     guard let cm else { return NSNull() }
     let gone = { (t: HostCemetery.TombItem) -> [String: Any] in
         ["id": t.id, "tomb_id": t.tombstoneID ?? NSNull(), "status": t.status, "reason": t.reason, "name": t.name, "plan": t.plan,
-         "plan_tier": t.planTier, "node": t.node, "born": t.bornEpoch ?? NSNull(), "end": t.endEpoch ?? NSNull(), "life": t.lifespanSecs ?? NSNull(),
+         "plan_tier": t.planTier, "plan_group": t.planGroup, "plan_marked": t.planMarked, "source": t.source, "node": t.node, "born": t.bornEpoch ?? NSNull(), "end": t.endEpoch ?? NSNull(), "life": t.lifespanSecs ?? NSNull(),
          "early": t.under48h, "cents": t.cents, "reqs": t.requests, "protected": t.protected]
     }
-    return [
-        "total": cm.totalAccounts, "active_n": cm.activeAccounts, "banned_n": cm.bannedAccounts, "retired_n": cm.retiredAccounts,
-        "unknown_n": cm.unknownAccounts, "early_n": cm.earlyAccounts, "early_pct": cm.earlyPct ?? NSNull(),
-        "s48h": cm.survival48hPct ?? NSNull(), "s7d": cm.survival7dPct ?? NSNull(), "s14d": cm.survival14dPct ?? NSNull(),
-        "s30d": cm.survival30dPct ?? NSNull(), "median": cm.medianLifespanSecs ?? NSNull(), "shortest": cm.shortestLifespanSecs ?? NSNull(),
-        "longest": cm.longestLifespanSecs ?? NSNull(), "cents": cm.bannedCents ?? NSNull(), "avg_cents": cm.bannedAverageCents ?? NSNull(),
-        "reqs": cm.bannedRequests ?? NSNull(),
+    let stats = { (s: HostCemetery.Stats) -> [String: Any] in
+        ["total": s.totalAccounts, "active_n": s.activeAccounts, "banned_n": s.bannedAccounts, "retired_n": s.retiredAccounts,
+         "unknown_n": s.unknownAccounts, "early_n": s.earlyAccounts, "early_pct": s.earlyPct ?? NSNull(),
+         "s48h": s.survival48hPct ?? NSNull(), "s7d": s.survival7dPct ?? NSNull(), "s14d": s.survival14dPct ?? NSNull(),
+         "s30d": s.survival30dPct ?? NSNull(), "median": s.medianLifespanSecs ?? NSNull(), "shortest": s.shortestLifespanSecs ?? NSNull(),
+         "longest": s.longestLifespanSecs ?? NSNull(), "cents": s.bannedCents ?? NSNull(), "avg_cents": s.bannedAverageCents ?? NSNull(),
+         "reqs": s.bannedRequests ?? NSNull(), "curve": s.curve.map { [$0.secs, $0.pct] }]
+    }
+    let groups = { (gs: [HostCemetery.Group]) in gs.map { g in stats(g.stats).merging(["id": g.id, "label": g.label]) { $1 } } }
+    let rest: [String: Any] = [
         "buckets": cm.buckets.map { ["id": $0.id, "label": $0.label, "banned": $0.banned, "active": $0.active] as [String: Any] },
+        "plans": groups(cm.plans), "sources": groups(cm.sources),
         "active": cm.active.map { a -> [String: Any] in
-            ["id": a.id, "name": a.name, "plan": a.plan, "plan_tier": a.planTier, "node": a.node, "born": a.bornEpoch ?? NSNull(),
-             "early": a.under48h, "cents": a.cents, "reqs": a.requests]
+            ["id": a.id, "name": a.name, "plan": a.plan, "plan_tier": a.planTier, "plan_group": a.planGroup, "plan_marked": a.planMarked, "source": a.source,
+             "node": a.node, "born": a.bornEpoch ?? NSNull(), "early": a.under48h, "cents": a.cents, "reqs": a.requests]
         },
         "tombs": cm.tombs.map(gone), "retired": cm.retired.map(gone),
-    ] as [String: Any]
+    ]
+    return stats(cm.stats).merging(rest) { $1 }
 }
 
 /// 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null）
@@ -703,6 +708,8 @@ case "manage":
         } else {
             op = rest.first.map { .riskUnbanAccount(account: $0) }
         }
+    case "risk_mark":
+        op = rest.count >= 3 ? HostCemetery.Axis(rawValue: rest[1]).map { .riskMark(account: rest[0], axis: $0, value: rest[2] == "default" ? "" : rest[2]) } : nil
     default: op = nil
     }
     guard let op else {

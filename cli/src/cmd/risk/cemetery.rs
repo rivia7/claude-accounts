@@ -9,18 +9,24 @@
 //!
 //! 用了多久：从第一次用它（有请求，没有用量记录时看开过的会话）算起；在用的算到现在，移出、删除的算到最后一次用它，封了的算到标记以前最后
 //! 一次还能用的时候（什么时候封的没有准信，标记往往晚几天）。没有使用记录的说不出用了多久（null），不拿 0 充数，也不进统计。
-//! 存活率用乘积极限法（Kaplan–Meier）估：在用的、移出删除的只算已经用过的那些天（右删失）。
+//! 存活率用乘积极限法（Kaplan–Meier）估：在用的、移出删除的只算已经用过的那些天（右删失）。`curve` 是整条曲线：每次有账号被封以后还剩百分之几，
+//! App 照它画。
+//!
+//! 套餐、来源（自养 / 外采）：各项统计另按它们分组（`by_plan`、`by_source`）。来源只能由人标；套餐照官方的账号信息、标记封号时记下的，删掉了的账号
+//! 往往说不出，也由人标（`cca risk mark`，marks.rs）。
 //!
 //! 只读（`CCA_RO=1` 下也跑）：不写文件，不碰项目目录。App 每次刷新都要算一遍，别在这里读大文件：用量借 [`CostView`] 已经读好的那一份，
 //! 不在账号表里的账号的套餐只从 `.claude.json` 里挑出 oauthAccount 那一段看（[`oauth_peek`]）。
 
-use super::digest::{account_digest, local_salt};
+mod show;
+
+use super::marks::{Ident, Mark, Marks, Salts, PLAN};
 use super::store::{all_archived_tombstones, is_late, load_local, marked_by, own_tomb_ids, TOMBSTONE_TTL};
-use crate::cmd::cost::fmt::{grouped, money};
 use crate::cmd::cost::{CostView, Spent, SESSIONS_FILE};
 use crate::cmd::fail_event;
 use crate::cmd::hub::hubs;
-use crate::cmd::usage::{claude_plan_tier, plan_label, span, usage_cached};
+use crate::cmd::team::plans::Paint;
+use crate::cmd::usage::{claude_plan_tier, plan_label, usage_cached};
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, ident, is_api, name_of, node_of, parse_key};
 use crate::core::policy::policy_sources;
@@ -32,7 +38,7 @@ use crate::py::fs::read_text;
 use crate::py::json;
 use crate::py::obj::{Dict, List, V};
 use crate::py::path;
-use crate::py::time::{strftime_local, time};
+use crate::py::time::time;
 use crate::py::{die, R};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -50,6 +56,57 @@ const SPANS: [(&str, &str, i64, i64); 5] = [
     ("d14_30", "14～30 天", 14 * DAY, 30 * DAY),
     ("over_30d", "30 天以上", 30 * DAY, i64::MAX),
 ];
+
+/// 按套餐分的几组：(编号, 叫法)。前三个一直列着，后两个有账号才列
+const PLAN_GROUPS: [(&str, &str); 5] =
+    [("pro", "Pro"), ("max", "Max"), ("ultra", "Ultra"), ("other", "其他套餐"), (UNKNOWN, "没标记")];
+/// 按来源分的几组：前两个一直列着
+const SOURCE_GROUPS: [(&str, &str); 3] = [("own", "自养"), ("bought", "外采"), (UNKNOWN, "没标记")];
+/// 说不出是什么套餐、没标过来源的
+const UNKNOWN: &str = "unknown";
+
+/// 一个账号的套餐：叫法、档位（和账号页一样）；marked：是人标的
+#[derive(Clone, Default)]
+struct Plan {
+    name: String,
+    tier: String,
+    marked: bool,
+}
+
+impl Plan {
+    /// 看不出来的（空的、「—」）是空的
+    fn named(name: String, tier: &str) -> Plan {
+        if name.is_empty() || name == "—" {
+            Plan::default()
+        } else {
+            Plan { name, tier: tier.to_string(), marked: false }
+        }
+    }
+
+    /// 人标的那个（marks::PLAN 的值）；没标的是 None
+    fn marked(id: &str) -> Option<Plan> {
+        let tier = match id {
+            "pro" => "standard",
+            "max" => "advanced",
+            "ultra" => "premium",
+            _ => return None,
+        };
+        Some(Plan { name: PLAN.label(id).to_string(), tier: tier.to_string(), marked: true })
+    }
+
+    /// 按套餐对比时算哪一组（PLAN_GROUPS）
+    fn group(&self) -> &'static str {
+        let low = self.name.to_lowercase();
+        match low.strip_prefix("claude ").unwrap_or(&low).split(' ').next().unwrap_or("") {
+            "" => UNKNOWN,
+            "pro" => "pro",
+            "ultra" => "ultra",
+            "max" if self.tier == "premium" => "ultra",
+            "max" => "max",
+            _ => "other",
+        }
+    }
+}
 
 /// 一个账号的使用记录：一共花了多少、第一次和最后一次用它
 #[derive(Default)]
@@ -85,7 +142,7 @@ pub fn past_of(c: &Dict, tool: &Tool, key: &str, now: f64) -> R<Dict> {
     // 查得到用量也是还能用：最近一次查到的时间
     let cached = usage_cached(key).unwrap_or(None).map(|u| u.at).filter(|at| *at <= now);
     let last = [used.last, cached].into_iter().flatten().reduce(f64::max);
-    let (plan, tier) = plan_of(tool, key);
+    let plan = plan_of(tool, key);
     let out = Dict::new();
     if let Some(at) = used.first {
         out.set("born_at", at.floor() as i64);
@@ -97,9 +154,9 @@ pub fn past_of(c: &Dict, tool: &Tool, key: &str, now: f64) -> R<Dict> {
         out.set("usd_micro", i64::try_from(used.micro).unwrap_or(i64::MAX));
         out.set("requests", i64::try_from(used.requests).unwrap_or(i64::MAX));
     }
-    if !plan.is_empty() {
-        out.set("plan", plan);
-        out.set("plan_tier", tier);
+    if !plan.name.is_empty() {
+        out.set("plan", plan.name);
+        out.set("plan_tier", plan.tier);
     }
     Ok(out)
 }
@@ -111,21 +168,24 @@ struct Stone {
     at: f64,
 }
 
-/// 封号记录和认账号要的盐。一个账号可以有几条（几台设备、几个 Team 各一条）：认出来以后都算它的，剩下的是不认识的账号的
+/// 封号记录、人标的套餐和来源，和认账号要的盐。一个账号可以有几条封号记录（几台设备、几个 Team 各一条）：认出来以后都算它的，剩下的是不认识的账号的
 struct Stones {
     list: Vec<Stone>,
     taken: HashSet<usize>,
     tool: &'static Tool,
-    /// 这台设备的盐（acct_h）、各个 Team 的盐（acct_th）
-    salts: (String, Vec<String>),
+    marks: Marks,
+    /// 一条记录、标记都没有时不用认：None
+    salts: Option<Salts>,
 }
 
 impl Stones {
     fn load(tool: &'static Tool, now: f64) -> Stones {
         let local = load_local();
+        let marks = Marks::load(&local, tool.name, now);
         let all = all_archived_tombstones(&local, tool.name, now);
         if all.is_empty() {
-            return Stones { list: Vec::new(), taken: HashSet::new(), tool, salts: (String::new(), Vec::new()) };
+            let salts = (!marks.is_empty()).then(Salts::load);
+            return Stones { list: Vec::new(), taken: HashSet::new(), tool, marks, salts };
         }
         let mine = own_tomb_ids(&local);
         let list = all
@@ -136,31 +196,22 @@ impl Stones {
                 tb,
             })
             .collect();
-        let team_salts = hubs().unwrap_or_default().iter().map(|h| h.salt()).filter(|s| !s.is_empty()).collect();
-        Stones { list, taken: HashSet::new(), tool, salts: (local_salt(), team_salts) }
+        Stones { list, taken: HashSet::new(), tool, marks, salts: Some(Salts::load()) }
     }
 
-    /// 这个账号（邮箱小写，没有邮箱的是账号目录名）的封号记录
-    fn of(&mut self, who: &str, now: f64) -> Option<Banned> {
-        if self.list.is_empty() {
-            return None;
-        }
-        let here = account_digest(&self.salts.0, self.tool.name, who);
-        let teams: Vec<String> = self.salts.1.iter().filter_map(|s| account_digest(s, self.tool.name, who)).collect();
-        let hits: Vec<usize> = (0..self.list.len())
-            .filter(|i| {
-                let tb = &self.list[*i].tb;
-                here.as_deref().is_some_and(|h| tb.str("acct_h").as_deref() == Some(h))
-                    || tb.str("acct_th").is_some_and(|h| teams.iter().any(|x| **x == *h))
-            })
-            .collect();
+    /// 这个账号（邮箱小写，没有邮箱的是账号目录名）的封号记录，和它标成了什么
+    fn of(&mut self, who: &str, now: f64) -> (Option<Banned>, Mark) {
+        let Some(salts) = &self.salts else { return Default::default() };
+        let who = salts.ident(self.tool.name, who);
+        let hits: Vec<usize> = (0..self.list.len()).filter(|i| who.is(&self.list[*i].tb)).collect();
         self.taken.extend(&hits);
-        Banned::of(hits.iter().map(|i| &self.list[*i]).collect(), now)
+        (Banned::of(hits.iter().map(|i| &self.list[*i]).collect(), now), self.marks.of(&who))
     }
 
     /// 还没认出是哪个账号的那些
-    fn rest(&self, now: f64) -> Vec<Banned> {
-        (0..self.list.len()).filter(|i| !self.taken.contains(i)).filter_map(|i| Banned::of(vec![&self.list[i]], now)).collect()
+    fn rest(&self, now: f64) -> Vec<(Banned, Mark)> {
+        let left = (0..self.list.len()).filter(|i| !self.taken.contains(i)).map(|i| &self.list[i]);
+        left.filter_map(|s| Some((Banned::of(vec![s], now)?, self.marks.of(&Ident::of_record(&s.tb))))).collect()
     }
 }
 
@@ -177,7 +228,7 @@ struct Banned {
     protected: bool,
     nodes: Vec<String>,
     reason: String,
-    plan: (String, String),
+    plan: Plan,
     /// 标记的时候算好的那几样（past_of）
     past: Used,
 }
@@ -208,7 +259,7 @@ impl Banned {
             protected: hits.iter().any(|h| !is_late(&h.tb) && now - h.at <= TOMBSTONE_TTL),
             nodes,
             reason,
-            plan: (s("plan"), s("plan_tier")),
+            plan: Plan::named(s("plan"), &s("plan_tier")),
             past: Used {
                 micro: num("usd_micro").unwrap_or(0.0) as i128,
                 requests: num("requests").unwrap_or(0.0) as i128,
@@ -230,7 +281,9 @@ struct Gone {
     status: &'static str,
     name: String,
     email: String,
-    plan: (String, String),
+    plan: Plan,
+    /// 自养还是外采（marks::SOURCE 的值）；没标的是空的
+    source: &'static str,
     nodes: Vec<String>,
     reason: String,
     own_id: Option<String>,
@@ -257,8 +310,11 @@ impl Gone {
             "reason" => self.reason.as_str(),
             "name" => self.name.as_str(),
             "email" => self.email.as_str(),
-            "plan" => self.plan.0.as_str(),
-            "plan_tier" => self.plan.1.as_str(),
+            "plan" => self.plan.name.as_str(),
+            "plan_tier" => self.plan.tier.as_str(),
+            "plan_marked" => self.plan.marked,
+            "plan_group" => self.plan.group(),
+            "source" => source_group(self.source),
             "nodes" => self.nodes.iter().map(|n| V::from(n.as_str())).collect::<Vec<V>>(),
             "born_epoch" => life.and(self.used.first).map_or(V::None, secs),
             "end_epoch" => self.end.map_or(V::None, secs),
@@ -285,7 +341,8 @@ struct Active {
     key: String,
     name: String,
     email: String,
-    plan: (String, String),
+    plan: Plan,
+    source: &'static str,
     node: String,
     used: Used,
     /// 用了多久；没有使用记录是 None
@@ -298,8 +355,11 @@ impl Active {
             "key" => self.key.as_str(),
             "name" => self.name.as_str(),
             "email" => self.email.as_str(),
-            "plan" => self.plan.0.as_str(),
-            "plan_tier" => self.plan.1.as_str(),
+            "plan" => self.plan.name.as_str(),
+            "plan_tier" => self.plan.tier.as_str(),
+            "plan_marked" => self.plan.marked,
+            "plan_group" => self.plan.group(),
+            "source" => source_group(self.source),
             "node" => self.node.as_str(),
             "born_epoch" => self.age.and(self.used.first).map_or(V::None, secs),
             "age_secs" => self.age.map_or(V::None, V::Int),
@@ -387,7 +447,36 @@ pub fn left_named(c: &Dict, tool: &Tool, who: &str) -> R<Vec<Left>> {
 /// 这个账号（邮箱小写）有封号记录了吗：这台设备上标记的、经 Team 传来的都算，撤销了的不算
 pub fn is_banned(tool: &'static Tool, email: &str) -> bool {
     let now = time();
-    Stones::load(tool, now).of(email, now).is_some()
+    Stones::load(tool, now).of(email, now).0.is_some()
+}
+
+/// 认不出是哪个账号的封号记录（Team 里别的设备标记的、这台设备没有的账号）的编号
+pub fn strangers(c: &Dict, tool: &'static Tool) -> R<Vec<String>> {
+    let now = time();
+    let mut stones = Stones::load(tool, now);
+    for (k, v) in tool.tab().unwrap_or_default().items() {
+        if !is_api(&v) {
+            stones.of(&who_of(&k, tool), now);
+        }
+    }
+    for x in left_accounts(c, tool)? {
+        stones.of(&x.email, now);
+    }
+    Ok(stones.rest(now).into_iter().map(|(b, _)| b.id).collect())
+}
+
+/// 账号表里的账号照什么认：邮箱（小写），没有邮箱的是账号目录名
+pub fn who_of(key: &str, tool: &Tool) -> String {
+    Some(parse_key(key).1.to_lowercase()).filter(|e| !e.is_empty()).unwrap_or_else(|| acct_id(key, tool))
+}
+
+/// 来源算哪一组（SOURCE_GROUPS）
+fn source_group(source: &'static str) -> &'static str {
+    if source.is_empty() {
+        UNKNOWN
+    } else {
+        source
+    }
 }
 
 /// 从第一次用它到 end 有多久；没有使用记录、end 比第一次用它还早（记录对不上）是 None
@@ -429,7 +518,7 @@ fn pct(n: usize, of: usize) -> V {
     }
 }
 
-/// `cca risk cemetery [--json]`
+/// `cca risk cemetery [--json]`（bash 看过输出是终端才另带 --color）
 pub fn cmd_risk_cemetery(args: &[String]) -> R<()> {
     const USE: &str = "用法：cca risk cemetery [--json]";
     if t().kind != Kind::Claude {
@@ -437,14 +526,17 @@ pub fn cmd_risk_cemetery(args: &[String]) -> R<()> {
         fail_event("unsupported", msg);
         return die(format!("{msg}：cca risk cemetery"));
     }
-    let as_json = match args {
-        [] => false,
-        [a] if a == "--json" => true,
-        _ => {
-            fail_event("bad_args", USE);
-            return die(USE);
+    let (mut as_json, mut color) = (false, false);
+    for a in args {
+        match a.as_str() {
+            "--json" => as_json = true,
+            "--color" => color = true,
+            _ => {
+                fail_event("bad_args", USE);
+                return die(USE);
+            }
         }
-    };
+    }
     let (c, _, _) = ctx()?;
     let now = time();
     let kinds: Vec<_> = hubs()?.iter().map(|h| h.kind).collect();
@@ -455,124 +547,10 @@ pub fn cmd_risk_cemetery(args: &[String]) -> R<()> {
         out!("{}", json::dumps(&V::Dict(head), json::FILE));
         return Ok(());
     }
-    render(&doc)
-}
-
-/// 终端里看的：先后、说法和 App 的那一页一样
-fn render(doc: &Dict) -> R<()> {
-    let n = |d: &Dict, k: &str| d.get(k).and_then(|v| v.as_int()).unwrap_or(0);
-    let f = |k: &str| doc.get(k).and_then(|v| v.as_num());
-    let share = |k: &str| match f(k) {
-        None => "—".to_string(),
-        Some(p) if p.fract() == 0.0 => format!("{p:.0}%"),
-        Some(p) => format!("{p:.1}%"),
-    };
-    let rows =
-        |k: &str| -> Vec<Dict> { doc.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).collect() };
-    if n(doc, "total_accounts") == 0 {
-        out!("还没有 Claude 账号（第三方 API 账号不算在内）");
-        return Ok(());
-    }
-    let (active, banned, retired) = (n(doc, "active_accounts"), n(doc, "banned_accounts"), n(doc, "retired_accounts"));
-    let mut head = if banned > 0 {
-        format!("{active} 个在用 · {banned} 个已封号")
-    } else {
-        format!("{active} 个在用，还没有账号被封")
-    };
-    if retired > 0 {
-        head.push_str(&format!("；另有 {retired} 个已移出或删除，不算封号"));
-    }
-    out!("Claude 账号：{head}");
-    out!(
-        "  存活率：48 小时 {} · 7 天 {} · 14 天 {} · 30 天 {}",
-        share("survival_48h_pct"),
-        share("survival_7d_pct"),
-        share("survival_14d_pct"),
-        share("survival_30d_pct")
-    );
-    if banned > 0 {
-        if let (Some(mid), Some(lo), Some(hi)) =
-            (f("median_lifespan_secs"), f("shortest_lifespan_secs"), f("longest_lifespan_secs"))
-        {
-            let early = match n(doc, "early_accounts") {
-                0 => "没有".to_string(),
-                e => format!("{e} 个，占已封号的 {}", share("early_pct")),
-            };
-            out!("  48 小时内被封：{early}");
-            let unknown = n(doc, "unknown_accounts");
-            let mut used = if banned - unknown > 1 {
-                format!("中位数 {}，最短 {}，最长 {}", span(mid)?, span(lo)?, span(hi)?)
-            } else {
-                span(mid)?
-            };
-            if unknown > 0 {
-                used.push_str(&format!("；另有 {unknown} 个没有使用记录，不算在内"));
-            }
-            out!("  被封前用了多久：{used}");
-        } else {
-            out!("  没有使用记录，不知道被封前用了多久");
-        }
-        if let Some(all) = f("banned_usd") {
-            let each = f("banned_average_usd").map_or("没有用量记录".to_string(), |a| {
-                format!("平均每个 {}，共 {} 次请求", money(a), grouped(n(doc, "banned_requests")))
-            });
-            out!("  封号前的折合金额：{}（{each}）", money(all));
-        }
-    }
-    let parts: Vec<String> = rows("buckets")
-        .iter()
-        .filter(|b| n(b, "banned") + n(b, "active") > 0)
-        .map(|b| format!("{} 封号 {} / 在用 {}", b.str("label").unwrap_or_default(), n(b, "banned"), n(b, "active")))
-        .collect();
-    if !parts.is_empty() {
-        out!("  账号用了多久：{}", parts.join(" · "));
-    }
-    for (title, list) in [("已封号", "tombs"), ("在用", "active"), ("已移出或删除", "retired")] {
-        let list = rows(list);
-        if !list.is_empty() {
-            out!("\n{title}（{}）：", list.len());
-        }
-        for r in &list {
-            out!("  {}", row(r)?);
-        }
-    }
-    if retired > 0 {
-        out!("\n已移出或删除的里面有被封了的，运行 cca risk banned <邮箱> 标记一下，就会算进来");
+    for line in show::page(&doc, Paint::of(color))? {
+        out!("{line}");
     }
     Ok(())
-}
-
-/// 列表里的一行：叫什么（邮箱）、套餐、用了多久、花了多少、节点、为什么
-fn row(r: &Dict) -> R<String> {
-    let s = |k: &str| r.str(k).map(|s| s.to_string()).unwrap_or_default();
-    let num = |k: &str| r.get(k).and_then(|v| v.as_num());
-    let day = |k: &str| num(k).map(|at| strftime_local("%Y-%m-%d", at));
-    let mut bits = vec![s("plan")];
-    bits.push(match (num("age_secs"), num("lifespan_secs")) {
-        (Some(age), _) => format!("已用 {}", span(age)?),
-        (_, Some(life)) => format!("用了 {}", span(life)?),
-        _ => "没有使用记录".to_string(),
-    });
-    match (day("born_epoch"), day("end_epoch")) {
-        (Some(a), None) => bits.push(format!("从 {a} 开始")),
-        (Some(a), Some(b)) if a != b => bits.push(format!("{a} 到 {b}")),
-        (None, Some(b)) if s("status") == "banned" => bits.push(format!("{b} 标记")),
-        (_, Some(b)) => bits.push(b),
-        _ => {}
-    }
-    if let (Some(usd), Some(count)) = (num("usd"), num("requests").filter(|c| *c > 0.0)) {
-        bits.push(format!("{}（{} 次请求）", money(usd), grouped(count as i64)));
-    }
-    let nodes = r.list("nodes").map(|l| l.strs()).unwrap_or_default();
-    let node = if nodes.is_empty() { s("node") } else { nodes.join("、") };
-    if !node.is_empty() {
-        bits.push(format!("节点 {node}"));
-    }
-    bits.push(s("reason"));
-    bits.retain(|b| !b.is_empty());
-    let (name, email) = (s("name"), s("email"));
-    let who = if email.is_empty() || email == name { name } else { format!("{name}（{email}）") };
-    Ok(format!("{who}  {}", bits.join(" · ")))
 }
 
 /// `_gui state` 顶层的 cemetery（PROTOCOL 2.2）。c 是 config.json 的内容，cv 是这一次读好的折合金额
@@ -580,11 +558,13 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
     let tool = claude();
     let _using = Using::tool(tool);
     let mut stones = Stones::load(tool, now);
+    // 不在用了的：人标的套餐盖过记下的（记下的可能是升级以前的）
+    let plan_for = |mark: &Mark, known: Plan| Plan::marked(mark.plan).unwrap_or(known);
     let mut active: Vec<Active> = Vec::new();
     let (mut tombs, mut retired): (Vec<Gone>, Vec<Gone>) = (Vec::new(), Vec::new());
 
     // 封了的：用量照现在统计到的和标记的时候记下的挑多的那一份，时间照两份里更早、更晚的
-    let fallen = |b: Banned, who: Who, plan: (String, String), node: String, live: Used| {
+    let fallen = |b: Banned, mark: Mark, who: Who, plan: Plan, node: String, live: Used| {
         let first = [live.first, b.past.first].into_iter().flatten().reduce(f64::min);
         let last = [live.last, b.past.last].into_iter().flatten().reduce(f64::max).map(|at| at.min(b.at));
         let (micro, requests) =
@@ -602,7 +582,8 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
             status: "banned",
             name,
             email: who.email,
-            plan: if plan.0.is_empty() { b.plan } else { plan },
+            plan: plan_for(&mark, if plan.name.is_empty() { b.plan } else { plan }),
+            source: mark.source,
             nodes,
             reason: b.reason,
             own_id: b.own_id,
@@ -620,15 +601,23 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
         let (id, email) = (acct_id(&k, tool), parse_key(&k).1.to_lowercase());
         let used = Used::of(cv, tool, &email, &id, now);
         let (plan, node) = (plan_of(tool, &k), node_of(&v).to_string());
-        match stones.of(if email.is_empty() { &id } else { &email }, now) {
-            Some(b) => {
-                let who = Who { id, key: Some(k.to_string()), team: None, name: name_of(&k), email };
-                tombs.push(fallen(b, who, plan, node, used));
-            }
-            None => {
-                active.push(Active { key: k.to_string(), name: name_of(&k), email, plan, node, age: life(used.first, now), used })
-            }
+        let (banned, mark) = stones.of(&who_of(&k, tool), now);
+        if let Some(b) = banned {
+            let who = Who { id, key: Some(k.to_string()), team: None, name: name_of(&k), email };
+            tombs.push(fallen(b, mark, who, plan, node, used));
+            continue;
         }
+        active.push(Active {
+            key: k.to_string(),
+            name: name_of(&k),
+            email,
+            // 在用的照官方的，说不出来（没登录过）才看人标的
+            plan: if plan.name.is_empty() { plan_for(&mark, plan) } else { plan },
+            source: mark.source,
+            node,
+            age: life(used.first, now),
+            used,
+        });
     }
 
     // 不在账号表里了的
@@ -643,8 +632,9 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
             Default::default()
         };
         let used = Used::of(cv, tool, &email, &id, now);
-        if let Some(b) = stones.of(&email, now) {
-            tombs.push(fallen(b, Who { id, key: None, team, name, email }, plan, node, used));
+        let (banned, mark) = stones.of(&email, now);
+        if let Some(b) = banned {
+            tombs.push(fallen(b, mark, Who { id, key: None, team, name, email }, plan, node, used));
             continue;
         }
         let team_name = team.as_ref().and_then(|tid| {
@@ -664,7 +654,8 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
             status,
             name,
             email,
-            plan,
+            plan: plan_for(&mark, plan),
+            source: mark.source,
             nodes: if node.is_empty() { Vec::new() } else { vec![node] },
             reason,
             own_id: None,
@@ -675,12 +666,12 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
     }
 
     // 不认识的账号的封号记录（Team 里别的设备标记的、这台设备没有的账号）：只有记录里遮过的叫法，说不出用了多久、花了多少
-    for b in stones.rest(now) {
+    for (b, mark) in stones.rest(now) {
         let id = b.id.clone();
         let name =
             if b.hint.is_empty() { format!("封号记录 #{}", id.chars().take(8).collect::<String>()) } else { b.hint.clone() };
         let who = Who { id, key: None, team: None, name, email: String::new() };
-        tombs.push(fallen(b, who, Default::default(), String::new(), Used::default()));
+        tombs.push(fallen(b, mark, who, Plan::default(), String::new(), Used::default()));
     }
 
     // 不在用了的照最后的时间，新的在前（没有时间的在最后）；在用的照用了多久，久的在前（没用过的在最后）
@@ -693,100 +684,166 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
     summary(&active, &tombs, &retired, cv.on)
 }
 
+/// 几个账号合起来的统计：全部的，或者按套餐、来源分出来的一组
+struct Tally {
+    /// 在用、已封号、已移出或删除的各几个
+    n: (usize, usize, usize),
+    /// 封了的用了多久，从短到长（说不出的不在里面）
+    dead: Vec<i64>,
+    /// 每个账号观察到用了多久、是不是封了：没封的（在用、移出、删除）只知道至少能用这么久
+    seen: Vec<(i64, bool)>,
+    /// 封了的一共花了多少，其中有用量记录的几个
+    total: Used,
+    spent: usize,
+}
+
+impl Tally {
+    fn of(active: &[&Active], tombs: &[&Gone], retired: &[&Gone]) -> Tally {
+        let mut dead: Vec<i64> = tombs.iter().filter_map(|g| g.life()).collect();
+        dead.sort_unstable();
+        let mut seen: Vec<(i64, bool)> = dead.iter().map(|s| (*s, true)).collect();
+        seen.extend(active.iter().filter_map(|a| a.age).chain(retired.iter().filter_map(|g| g.life())).map(|s| (s, false)));
+        let total = tombs.iter().fold(Used::default(), |mut all, g| {
+            all.micro += g.used.micro;
+            all.requests += g.used.requests;
+            all
+        });
+        let spent = tombs.iter().filter(|g| g.used.requests > 0).count();
+        Tally { n: (active.len(), tombs.len(), retired.len()), dead, seen, total, spent }
+    }
+
+    /// 全部的和每一组都是这几样（App 选中一组时，整页的数字跟着换）
+    fn doc(&self, cost: bool) -> Dict {
+        let survival = |days: i64| kaplan_meier_pct(&self.seen, days * DAY).map_or(V::None, V::Float);
+        let dead = &self.dead;
+        let early = dead.iter().filter(|s| **s < EARLY).count();
+        let median = match dead.len() {
+            0 => V::None,
+            n if n % 2 == 1 => V::Int(dead[n / 2]),
+            n => V::Int((dead[n / 2 - 1] + dead[n / 2]) / 2),
+        };
+        let curve = kaplan_meier(&self.seen);
+        dict! {
+            "total_accounts" => (self.n.0 + self.n.1 + self.n.2) as i64,
+            "active_accounts" => self.n.0 as i64,
+            "banned_accounts" => self.n.1 as i64,
+            "retired_accounts" => self.n.2 as i64,
+            // 已封号里说不出用了多久的：下面几项都没算它们
+            "unknown_accounts" => (self.n.1 - dead.len()) as i64,
+            "early_accounts" => early as i64,
+            "early_pct" => pct(early, dead.len()),
+            "survival_48h_pct" => survival(2),
+            "survival_7d_pct" => survival(7),
+            "survival_14d_pct" => survival(14),
+            "survival_30d_pct" => survival(30),
+            "curve" => curve.iter().map(|(s, p)| V::Dict(dict! { "secs" => *s, "pct" => percent(*p) })).collect::<Vec<V>>(),
+            "median_lifespan_secs" => median,
+            "shortest_lifespan_secs" => dead.first().map_or(V::None, |s| V::Int(*s)),
+            "longest_lifespan_secs" => dead.last().map_or(V::None, |s| V::Int(*s)),
+            "banned_usd" => amount(&self.total, cost),
+            // 平均只算有用量记录的那几个
+            "banned_average_usd" => if cost && self.spent > 0 { V::Float(usd(self.total.micro / self.spent as i128)) } else { V::None },
+            "banned_requests" => count(&self.total, cost),
+        }
+    }
+}
+
 /// 三类账号的各项统计和明细
 fn summary(active: &[Active], tombs: &[Gone], retired: &[Gone], cost: bool) -> Dict {
-    let mut dead: Vec<i64> = tombs.iter().filter_map(Gone::life).collect();
-    dead.sort_unstable();
-    let alive: Vec<i64> = active.iter().filter_map(|a| a.age).collect();
-    // 每个账号观察到用了多久、是不是封了：没封的（在用、移出、删除）只知道至少能用这么久
-    let mut seen: Vec<(i64, bool)> = dead.iter().map(|s| (*s, true)).collect();
-    seen.extend(alive.iter().chain(&retired.iter().filter_map(Gone::life).collect::<Vec<i64>>()).map(|s| (*s, false)));
-    let survival = |days: i64| kaplan_meier_pct(&seen, days * DAY).map_or(V::None, V::Float);
-    let median = match dead.len() {
-        0 => V::None,
-        n if n % 2 == 1 => V::Int(dead[n / 2]),
-        n => V::Int((dead[n / 2 - 1] + dead[n / 2]) / 2),
+    // 挑出一组的那些再统计；id 是 None 的是全部
+    let tally = |id: Option<&str>, of_active: fn(&Active) -> &'static str, of_gone: fn(&Gone) -> &'static str| {
+        let mine = |group: &'static str| id.is_none_or(|id| id == group);
+        let (a, t, r): (Vec<&Active>, Vec<&Gone>, Vec<&Gone>) = (
+            active.iter().filter(|x| mine(of_active(x))).collect(),
+            tombs.iter().filter(|x| mine(of_gone(x))).collect(),
+            retired.iter().filter(|x| mine(of_gone(x))).collect(),
+        );
+        Tally::of(&a, &t, &r)
     };
-    let early = dead.iter().filter(|s| **s < EARLY).count();
-    let total = tombs.iter().fold(Used::default(), |mut all, g| {
-        all.micro += g.used.micro;
-        all.requests += g.used.requests;
-        all
-    });
-    let spent = tombs.iter().filter(|g| g.used.requests > 0).count();
+    // 分成几组：头几个（keep）一直列着，别的有账号才列
+    let split =
+        |groups: &[(&str, &str)], keep: usize, of_active: fn(&Active) -> &'static str, of_gone: fn(&Gone) -> &'static str| {
+            let all = groups.iter().enumerate().map(|(i, (id, label))| (i, *id, *label, tally(Some(*id), of_active, of_gone)));
+            let shown = all.filter(|(i, _, _, one)| *i < keep || one.n != (0, 0, 0));
+            shown
+                .map(|(_, id, label, one)| {
+                    let d = dict! { "id" => id, "label" => label };
+                    d.update(&one.doc(cost));
+                    V::Dict(d)
+                })
+                .collect::<Vec<V>>()
+        };
+    let (by_plan, by_source): (fn(&Active) -> &'static str, fn(&Active) -> &'static str) =
+        (|a| a.plan.group(), |a| source_group(a.source));
+    let all = tally(None, by_plan, |g| g.plan.group());
+    let alive: Vec<i64> = active.iter().filter_map(|a| a.age).collect();
     let within = |list: &[i64], from: i64, to: i64| list.iter().filter(|s| (from..to).contains(s)).count() as i64;
     let docs = |list: &[Gone]| List::from_vec(list.iter().map(|g| V::Dict(g.doc(cost))).collect());
-    dict! {
-        "total_accounts" => (active.len() + tombs.len() + retired.len()) as i64,
-        "active_accounts" => active.len() as i64,
-        "banned_accounts" => tombs.len() as i64,
-        "retired_accounts" => retired.len() as i64,
-        // 已封号里说不出用了多久的：下面几项都没算它们
-        "unknown_accounts" => (tombs.len() - dead.len()) as i64,
-        "early_accounts" => early as i64,
-        "early_pct" => pct(early, dead.len()),
-        "survival_48h_pct" => survival(2),
-        "survival_7d_pct" => survival(7),
-        "survival_14d_pct" => survival(14),
-        "survival_30d_pct" => survival(30),
-        "median_lifespan_secs" => median,
-        "shortest_lifespan_secs" => dead.first().map_or(V::None, |s| V::Int(*s)),
-        "longest_lifespan_secs" => dead.last().map_or(V::None, |s| V::Int(*s)),
-        "banned_usd" => amount(&total, cost),
-        // 平均只算有用量记录的那几个
-        "banned_average_usd" => if cost && spent > 0 { V::Float(usd(total.micro / spent as i128)) } else { V::None },
-        "banned_requests" => count(&total, cost),
+    let out = all.doc(cost);
+    out.update(&dict! {
         "buckets" => SPANS
             .iter()
             .map(|(id, label, from, to)| {
                 V::Dict(dict! {
-                    "id" => *id, "label" => *label, "banned" => within(&dead, *from, *to), "active" => within(&alive, *from, *to),
+                    "id" => *id, "label" => *label, "banned" => within(&all.dead, *from, *to), "active" => within(&alive, *from, *to),
                 })
             })
             .collect::<Vec<V>>(),
+        "by_plan" => split(&PLAN_GROUPS, 3, by_plan, |g| g.plan.group()),
+        "by_source" => split(&SOURCE_GROUPS, 2, by_source, |g| source_group(g.source)),
         "active" => active.iter().map(|a| V::Dict(a.doc(cost))).collect::<Vec<V>>(),
         "tombs" => docs(tombs),
         "retired" => docs(retired),
-    }
+    });
+    out
 }
 
-/// 乘积极限法（Kaplan–Meier）：用满 horizon 秒还没被封的占百分之几（0～100，一位小数）。samples 是 (用了多久, 是不是封了)；没封的
-/// 只算到它用过的那么久（右删失）。没有一个账号用到过 horizon、又没有全部被封时说不准：None（不虚报 100%）
+/// 乘积极限法（Kaplan–Meier）的整条曲线：每次有账号被封的时候 (用了多久, 从那以后还剩几成)，照先后。samples 是 (用了多久, 是不是封了)；
+/// 没封的只算到它用过的那么久（右删失）
+fn kaplan_meier(samples: &[(i64, bool)]) -> Vec<(i64, f64)> {
+    let mut times: Vec<i64> = samples.iter().filter(|(_, banned)| *banned).map(|(s, _)| *s).collect();
+    times.sort_unstable();
+    times.dedup();
+    let mut left = 1.0;
+    let one = |at: i64| {
+        let risk = samples.iter().filter(|(s, _)| *s >= at).count();
+        let died = samples.iter().filter(|(s, banned)| *banned && *s == at).count();
+        left *= (risk - died) as f64 / risk as f64;
+        (at, left)
+    };
+    times.into_iter().map(one).collect()
+}
+
+/// 用满 horizon 秒还没被封的占百分之几（0～100，一位小数）。没有一个账号用到过 horizon、又没有全部被封时说不准：None（不虚报 100%）
 fn kaplan_meier_pct(samples: &[(i64, bool)], horizon: i64) -> Option<f64> {
     let reached = samples.iter().any(|(s, _)| *s >= horizon);
     let all_banned = !samples.is_empty() && samples.iter().all(|(_, banned)| *banned);
     if !reached && !all_banned {
         return None;
     }
-    let mut times: Vec<i64> = samples.iter().filter(|(s, banned)| *banned && *s <= horizon).map(|(s, _)| *s).collect();
-    times.sort_unstable();
-    times.dedup();
-    let left = times.iter().fold(1.0, |left, at| {
-        let risk = samples.iter().filter(|(s, _)| s >= at).count();
-        let died = samples.iter().filter(|(s, banned)| *banned && s == at).count();
-        left * (risk - died) as f64 / risk as f64
-    });
-    Some((left * 1000.0).round() / 10.0)
+    Some(percent(kaplan_meier(samples).iter().take_while(|(s, _)| *s <= horizon).last().map_or(1.0, |(_, left)| *left)))
 }
 
-/// 账号表里的账号的套餐（叫法、档位），和账号页一样；看不出来是空的
-fn plan_of(tool: &Tool, key: &str) -> (String, String) {
+/// 几成写成百分之几（一位小数）
+fn percent(part: f64) -> f64 {
+    (part * 1000.0).round() / 10.0
+}
+
+/// 账号表里的账号的套餐，和账号页一样；看不出来是空的
+fn plan_of(tool: &Tool, key: &str) -> Plan {
     let sub = usage_cached(key).ok().flatten().and_then(|u| u.rl.get("plan")).filter(|p| p.truthy()).unwrap_or(V::None);
-    named_plan(tool.plan(key, &sub).unwrap_or_default(), tool.plan_tier(key, &sub).unwrap_or_default())
+    Plan::named(tool.plan(key, &sub).unwrap_or_default(), tool.plan_tier(key, &sub).unwrap_or_default())
 }
 
-fn named_plan(plan: String, tier: &str) -> (String, String) {
-    if plan.is_empty() || plan == "—" {
-        Default::default()
-    } else {
-        (plan, tier.to_string())
-    }
+/// 说得出是什么套餐的账号（在用的照官方的账号信息）不用人标：`cca risk mark` 用它
+pub fn plan_known(tool: &Tool, key: &str) -> bool {
+    !plan_of(tool, key).name.is_empty()
 }
 
 /// 不在账号表里、登录信息还留着的账号的套餐：照它的 `.claude.json`
-fn peek_plan(file: &str) -> (String, String) {
+fn peek_plan(file: &str) -> Plan {
     let oa = read_text(file).ok().and_then(|raw| oauth_peek(&raw)).unwrap_or_default();
-    named_plan(plan_label(&oa, &V::None), claude_plan_tier(&oa, &V::None))
+    Plan::named(plan_label(&oa, &V::None), claude_plan_tier(&oa, &V::None))
 }
 
 /// `.claude.json` 里 oauthAccount 那一段。这个文件几百 KB（各个项目的历史都在里面），账号多时整份解析很慢：照着引号、括号把那一段挑出来，
@@ -852,6 +909,7 @@ mod tests {
             name: "甲".into(),
             email: String::new(),
             plan: Default::default(),
+            source: "",
             nodes: Vec::new(),
             reason: String::new(),
             own_id: None,
@@ -868,6 +926,7 @@ mod tests {
             name: "乙".into(),
             email: String::new(),
             plan: Default::default(),
+            source: "",
             node: String::new(),
             age: secs,
             used,
@@ -887,6 +946,10 @@ mod tests {
         // 都在一天里被封了：后面一定是 0
         let wiped = [(2 * HOUR, true), (18 * HOUR, true)];
         assert_eq!((kaplan_meier_pct(&wiped, 2 * DAY), kaplan_meier_pct(&wiped, 30 * DAY)), (Some(0.0), Some(0.0)));
+        // 整条曲线：每次有账号被封掉一级，照先后；同时封了两个的是一级
+        assert_eq!(kaplan_meier(&samples), [(10 * HOUR, 0.75), (5 * DAY, 0.375)]);
+        assert_eq!(kaplan_meier(&[(DAY, true), (DAY, true), (2 * DAY, false), (2 * DAY, false)]), [(DAY, 0.5)]);
+        assert!(kaplan_meier(&fresh).is_empty());
     }
 
     #[test]
@@ -935,6 +998,98 @@ mod tests {
         for k in ["banned_usd", "banned_average_usd", "banned_requests"] {
             assert!(matches!(off.at(k), V::None), "{k}");
         }
+    }
+
+    #[test]
+    fn plans_fall_into_groups() {
+        let of = |name: &str, tier: &str| Plan::named(name.to_string(), tier).group();
+        for (name, tier, group) in [
+            ("", "", UNKNOWN),
+            ("—", "", UNKNOWN),
+            ("Pro", "standard", "pro"),
+            ("Claude Pro", "standard", "pro"),
+            ("Max", "advanced", "max"),
+            ("Max 5x", "advanced", "max"),
+            ("Max 20x", "premium", "ultra"),
+            ("Ultra", "premium", "ultra"),
+            ("Free", "entry", "other"),
+            ("Team", "standard", "other"),
+        ] {
+            assert_eq!(of(name, tier), group, "{name} {tier}");
+        }
+        for (id, label) in PLAN.values {
+            let plan = Plan::marked(id).unwrap();
+            assert_eq!((plan.name.as_str(), plan.group(), plan.marked), (*label, *id, true), "人标的");
+        }
+        assert!(Plan::marked("").is_none() && Plan::marked("other").is_none());
+    }
+
+    #[test]
+    fn groups_by_plan_and_by_source() {
+        // 封了的：Max 自养 1 天、Max 外采 10 天、Pro 没标来源 3 天、一个什么都不知道的；在用的：Ultra 自养 40 天；移出的：Team 外采 5 天
+        let marked = |id: &str| Plan::marked(id).unwrap();
+        let ban = |days: i64, plan: &str, source: &'static str| Gone {
+            plan: marked(plan),
+            source,
+            ..gone("banned", Some(days * DAY), days as i128)
+        };
+        let team = Plan::named("Team".to_string(), "standard");
+        let doc = summary(
+            &[Active { plan: marked("ultra"), source: "own", ..alive(Some(40 * DAY)) }],
+            &[ban(1, "max", "own"), ban(10, "max", "bought"), ban(3, "pro", ""), gone("banned", None, 0)],
+            &[Gone { plan: team, source: "bought", ..gone("parked", Some(5 * DAY), 2) }],
+            true,
+        );
+        let groups =
+            |doc: &Dict, k: &str| -> Vec<Dict> { doc.list(k).unwrap().items().iter().map(|g| g.as_dict().unwrap()).collect() };
+        let ids = |doc: &Dict, k: &str| groups(doc, k).iter().map(|g| g.str("id").unwrap().to_string()).collect::<Vec<_>>();
+        let n = |g: &Dict, k: &str| g.get(k).and_then(|v| v.as_num());
+        assert_eq!(ids(&doc, "by_plan"), ["pro", "max", "ultra", "other", "unknown"]);
+        assert_eq!(ids(&doc, "by_source"), ["own", "bought", "unknown"]);
+        // 每个账号正好在一组里；每一组和全部的是同样的几项
+        for k in ["by_plan", "by_source"] {
+            for x in
+                ["total_accounts", "active_accounts", "banned_accounts", "retired_accounts", "unknown_accounts", "banned_requests"]
+            {
+                assert_eq!(groups(&doc, k).iter().filter_map(|g| n(g, x)).sum::<f64>(), n(&doc, x).unwrap(), "{k} {x}");
+            }
+            for g in groups(&doc, k) {
+                let same = |k: &str| k == "id" || k == "label" || doc.get(k).is_some();
+                assert!(g.keys().iter().all(|k| same(k)) && g.len() == 20, "{:?}", g.keys());
+            }
+        }
+        let max = &groups(&doc, "by_plan")[1];
+        assert_eq!(
+            (n(max, "total_accounts"), n(max, "early_pct"), n(max, "median_lifespan_secs")),
+            (Some(2.0), Some(50.0), Some(5.5 * DAY as f64))
+        );
+        assert_eq!(
+            (n(max, "survival_48h_pct"), n(max, "survival_7d_pct"), n(max, "survival_30d_pct")),
+            (Some(50.0), Some(50.0), Some(0.0))
+        );
+        let step = |v: &V| v.as_dict().map(|d| (d.at("secs").as_int().unwrap(), d.at("pct").as_num().unwrap())).unwrap();
+        assert_eq!(max.list("curve").unwrap().items().iter().map(step).collect::<Vec<_>>(), [(DAY, 50.0), (10 * DAY, 0.0)]);
+        let ultra = &groups(&doc, "by_plan")[2];
+        assert_eq!((n(ultra, "survival_30d_pct"), ultra.list("curve").unwrap().len()), (Some(100.0), 0));
+        let own = &groups(&doc, "by_source")[0];
+        assert_eq!(
+            (n(own, "active_accounts"), n(own, "banned_accounts"), n(own, "survival_30d_pct")),
+            (Some(1.0), Some(1.0), Some(50.0))
+        );
+        // 明细里各写着是哪一组的
+        let first = |k: &str| doc.list(k).unwrap().items()[0].as_dict().unwrap();
+        let of = |d: Dict| {
+            (d.str("plan_group").unwrap().to_string(), d.str("source").unwrap().to_string(), d.at("plan_marked").truthy())
+        };
+        assert_eq!(of(first("active")), ("ultra".into(), "own".into(), true));
+        assert_eq!(of(first("retired")), ("other".into(), "bought".into(), false));
+        // 没有账号的组：头几个照样列着，「其他套餐」「没标记」不列
+        let few = summary(&[Active { plan: marked("pro"), source: "own", ..alive(Some(DAY)) }], &[], &[], true);
+        assert_eq!(
+            (ids(&few, "by_plan"), ids(&few, "by_source")),
+            (vec!["pro".into(), "max".into(), "ultra".into()], vec!["own".into(), "bought".into()])
+        );
+        assert!(matches!(groups(&few, "by_plan")[1].at("survival_48h_pct"), V::None), "没有账号的说不准，不是 0");
     }
 
     #[test]

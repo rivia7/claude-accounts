@@ -8,7 +8,7 @@ func riskTests() async {
     section("账号风控")
 
     check("风控相关的结果码、失败码、同意项都登记在 allKnown",
-          [ResultCode.riskSettings, .riskUnmute, .riskBanned, .riskUnban].allSatisfy(ResultCode.allKnown.contains)
+          [ResultCode.riskSettings, .riskUnmute, .riskBanned, .riskUnban, .riskMark].allSatisfy(ResultCode.allKnown.contains)
           && [FailCode.riskBurnedExit, .riskAccountBanned, .riskExitCollision, .riskCrossDevice,
               .riskImpossibleTravel, .riskDeadRepo, .riskRepoHandoff, .riskSessionPollution].allSatisfy(FailCode.allKnown.contains)
           && ConsentItem.allKnown.contains(.riskConflict))
@@ -158,7 +158,7 @@ func riskTests() async {
               r.status == .success && t.requests.last?.grants == ["risk_conflict.once:\(scope)"])
     }
 
-    cemeteryTests()
+    await cemeteryTests()
     await riskPageTests()
 }
 
@@ -210,60 +210,4 @@ func riskTests() async {
     check("4.1.19～4.1.21 的 cca（没有 Claude 墓碑）：只看风险检测", check1 == (true, false, .check, .cemetery), "\(check1)")
     check("只有 Claude 墓碑的：只看它", tombs == (true, false, .cemetery, .check), "\(tombs)")
     check("两样都没有的旧版 cca：没有这一页，回到总览", !none.page && !none.switchable, "\(none)")
-}
-
-/// Claude 墓碑（state.cemetery）：排序和界面上的说法
-private func cemeteryTests() {
-    guard let cm = loadFixture(StateDoc.self, "state.json")?.cemetery else {
-        check("state.json 含 cemetery", false)
-        return
-    }
-    let first = { (o: CemeterySortOrder) in cm.sortedTombs(by: o).map(\.name) }
-    check("已封号的排序：最近、用得最短、最长、金额；不知道用了多久的排在按时长的最后",
-          first(.recent) == ["主力二号", "w***@example.com", "老主力"] && first(.shortest) == ["主力二号", "老主力", "w***@example.com"]
-          && first(.longest) == ["老主力", "主力二号", "w***@example.com"] && first(.usd) == ["老主力", "主力二号", "w***@example.com"])
-    let accounts = Texts.cemeteryAccounts(cm), early = Texts.cemeteryEarly(cm), cost = Texts.cemeteryCost(cm)
-    check("「账号」：移出、删除的说清楚不算封号",
-          accounts == ("5 个在用 · 3 个已封号", "另有 2 个已移出或删除，不算封号"), "\(accounts)")
-    check("「存活率」四段", Texts.cemeteryRates(cm).map(\.1) == ["83.3%", "83.3%", "83.3%", "41.7%"])
-    check("「48 小时内被封」", early == ("1 个，占已封号的 50%", "被封前用了多久：中位数 13 天，最短 1 天，最长 25 天；另有 1 个没有使用记录，不算在内"), "\(early)")
-    check("「封号前的折合金额」", cost.map { $0 == ("$3,923", "平均每个 $1,962 · 共 18,940 次请求") } == true, "\(String(describing: cost))")
-
-    var utc = Calendar(identifier: .gregorian)
-    utc.timeZone = TimeZone(identifier: "UTC")!
-    let now = 1_794_042_000.0
-    let gone = (cm.tombs + cm.retired).map { Texts.cemeteryGone($0, now: now, calendar: utc) }
-    check("已封号、已移出的一行：用了多久、从哪天到哪天、节点、为什么",
-          gone[0] == "用了 1 天 · 11 月 5 日到 11 月 6 日 · 节点 US-Burn · 官方返回 OAuthAccountOnHoldError（账号被冻结）"
-          && gone[1] == "没有使用记录 · 10 月 31 日标记 · 节点 US-D · 在「studio-mac」上标记"
-          && gone[3] == "用了 10 小时 · 11 月 4 日 · 节点 US-C · Team「书房组」不再分配，已移出账号列表"
-          && gone[4] == "用了 10 天 · 10 月 19 日到 10 月 29 日 · Team「书房组」给的，已从账号列表删除",
-          gone.joined(separator: "\n"))
-    // 已移出或删除的补标记：写全邮箱（不在账号列表里，没有别的叫法）；说清楚按哪天算、只算进统计。已封号的不再标记
-    check("能补标记的只有已移出、删除的", cm.retired.allSatisfy(\.markable) && !cm.tombs.contains(where: \.markable))
-    check("补标记的命令", CcaCommand.riskBan(.claude, key: cm.retired[1].email).arguments == ["risk", "banned", "judy@example.com"])
-    var unused = cm.retired[0]
-    (unused.bornEpoch, unused.endEpoch, unused.lifespanSecs) = (nil, nil, nil)
-    let ask = [cm.retired[0], unused].map { Texts.cemeteryMarkDetail($0, now: now, calendar: utc) }
-    check("补标记时问的那几句", ask == ["封号时间按最后一次使用（11 月 4 日）算。只算进「Claude 墓碑」的统计，不影响其他账号。",
-                                "它没有使用记录，算不出用了多久。只算进「Claude 墓碑」的统计，不影响其他账号。"], ask.joined(separator: "\n"))
-    let use = cm.active.map { Texts.cemeteryActive($0, now: now, calendar: utc) }
-    check("在用的一行", use[1] == "已用 18 天 · 从 10 月 20 日开始" && use[4] == "没有使用记录", use.joined(separator: "\n"))
-
-    // 一个都没封：不说占百分之几，也没有封号前的金额；折合金额关着时没有那一格
-    var none = cm
-    none.tombs = []
-    none.bannedAccounts = 0
-    check("没有账号被封",
-          Texts.cemeteryAccounts(none) == ("5 个在用", "还没有账号被封；另有 2 个已移出或删除") && Texts.cemeteryCost(none) == nil)
-    none.retiredAccounts = 0
-    check("也没有移出、删除的", Texts.cemeteryAccounts(none).1 == "还没有账号被封")
-    var blank = cm
-    (blank.unknownAccounts, blank.earlyAccounts, blank.earlyPct) = (3, 0, nil)
-    (blank.medianLifespanSecs, blank.shortestLifespanSecs, blank.longestLifespanSecs) = (nil, nil, nil)
-    check("被封的都没有使用记录：不说「没有」", Texts.cemeteryEarly(blank) == ("—", "没有使用记录，不知道被封前用了多久"))
-    var off = cm
-    off.bannedUSD = nil
-    check("折合金额关着：没有金额那一格", Texts.cemeteryCost(off) == nil)
-    check("百分比：整数不带小数，说不准写 —", [100, 57.1, 0, nil].map { Texts.cemeteryPct($0) } == ["100%", "57.1%", "0%", "—"])
 }

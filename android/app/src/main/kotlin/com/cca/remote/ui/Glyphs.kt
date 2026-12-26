@@ -84,6 +84,10 @@ enum class Glyph {
     // 评审导图：请谁评审那一行的「更换」（slider.horizontal.3）、并行评审关着（circle.dashed）；评审的意见等着定交不交：终端上面那一排、
     // 会话列表里那一行（text.bubble）；Claude 墓碑（archivebox）
     Sliders, CircleDashed, Bubble, Archive,
+
+    // Claude 墓碑：来源的自养、外采、没标记（leaf.fill、cart.fill、questionmark.circle），回到全部账号的叉、能点开的小箭头、一行后面的「⋯」
+    // （xmark、chevron.down、ellipsis：没有外面的圈）
+    Leaf, Cart, QuestionCircle, Cross, Down, Dots,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -859,5 +863,29 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             box(4f, 8.2f, 20f, 20f, 2f)
             drawPath(poly(9.5f, 13f, 14.5f, 13f), c, style = line)
         }
+        Glyph.Leaf -> {
+            // 一片叶子，尖朝右上；左下角一截叶柄
+            drawPath(curve(20.8f, 3.2f, 21.4f, 11.6f, 17.9f, 18.6f, 10.6f, 18.6f, 6.8f, 18.6f, 4.4f, 16.2f, 4.4f, 12.8f, 4.4f, 6.6f, 11.4f, 4.6f, 20.8f, 3.2f).apply { close() }, c)
+            drawPath(curve(2.8f, 21.2f, 4f, 18.6f, 5.6f, 16.6f, 8f, 14.6f), c, style = Stroke(width = 2f * u, cap = StrokeCap.Round))
+        }
+        Glyph.Cart -> {
+            // 购物车：把手、车斗、两个轮子
+            drawPath(poly(2.2f, 4f, 4.6f, 4f, 7.6f, 17f, 19.4f, 17f), c, style = Stroke(width = 2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(poly(5.4f, 6.6f, 21.8f, 6.6f, 19.6f, 14.4f, 7.2f, 14.4f, close = true), c)
+            dot(9.6f, 20.4f, 1.7f)
+            dot(17.6f, 20.4f, 1.7f)
+        }
+        Glyph.QuestionCircle -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(curve(9.9f, 9.8f, 9.9f, 8.4f, 10.9f, 7.5f, 12f, 7.5f, 13.3f, 7.5f, 14.2f, 8.4f, 14.2f, 9.6f, 14.2f, 10.7f, 13.4f, 11.2f, 12.7f, 11.6f, 12.2f, 12f, 12f, 12.4f, 12f, 13.2f), c, style = line)
+            dot(12f, 16.2f, 1.1f)
+        }
+        Glyph.Cross -> {
+            val s = Stroke(width = 2.8f * u, cap = StrokeCap.Round)
+            drawPath(poly(5.5f, 5.5f, 18.5f, 18.5f), c, style = s)
+            drawPath(poly(18.5f, 5.5f, 5.5f, 18.5f), c, style = s)
+        }
+        Glyph.Down -> drawPath(poly(4.5f, 8.5f, 12f, 16f, 19.5f, 8.5f), c, style = Stroke(width = 3f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        Glyph.Dots -> for (x in listOf(5f, 12f, 19f)) dot(x, 12f, 1.9f)
     }
 }

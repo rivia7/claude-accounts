@@ -2107,6 +2107,12 @@ do {
           && mp(.riskUnbanTomb(tool: "agy", tomb: "c0ffee12")) == #"{"v":1,"op":"risk_unban","k":"agy","n":"c0ffee12"}"#
           && mp(.riskUnbanTomb(tool: "agy", tomb: "xyz")) == nil,
           "MANAGE：风控拦截设置、恢复切号提醒、标记封号与撤销墓碑")
+    check(mp(.riskMark(account: macc, axis: .plan, value: "ultra")) == #"{"v":1,"op":"risk_mark","a":"0011223344556677","i":"plan","m":"ultra"}"#
+          && mp(.riskMark(account: macc, axis: .source, value: "bought")) == #"{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"bought"}"#
+          && mp(.riskMark(account: macc, axis: .source, value: "")) == #"{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"default"}"#
+          && mp(.riskMark(account: macc, axis: .plan, value: "own")) == nil && mp(.riskMark(account: macc, axis: .plan, value: "default")) == nil
+          && mp(.riskMark(account: "x", axis: .plan, value: "pro")) == nil,
+          "MANAGE：标记 Claude 账号的套餐、来源")
 
     let lp = { (g: String?) -> String? in
         LaunchAsk.payload(id: "01234567", digest: "0123456789abcdef", cols: 80, rows: 24, grant: g).map { String(decoding: $0, as: UTF8.self) }
@@ -2208,29 +2214,39 @@ do {
             "early_n": 1, "early_pct": 50.0, "s48h": 75.0, "s7d": 75.0, "s14d": 50.0, "s30d": NSNull(),
             "median": 450000, "shortest": 36000, "longest": 864000, "cents": 176320, "avg_cents": 88160, "reqs": 8530,
             "buckets": [["id": "under_48h", "label": "48 小时内", "banned": 1, "active": 1]],
+            "curve": [[36000, 75.0], [864000, 50.0], [900000], ["x", 40.0], [950000, 140.0]],
+            "plans": [
+                ["id": "pro", "label": "Pro", "total": 1, "retired_n": 1, "s48h": 100.0],
+                ["id": "max", "label": "Max", "total": 1, "banned_n": 1, "s48h": 100.0, "s7d": 100.0, "s14d": 0.0, "curve": [[864000, 0.0]], "median": 864000, "cents": 112040],
+                ["id": "ultra", "label": "Ultra", "total": 2, "active_n": 1, "banned_n": 1, "early_n": 1, "early_pct": 100.0, "s48h": 50.0, "curve": [[36000, 50.0]]],
+                ["label": "没有编号"], ["id": "unknown", "label": "没标记", "total": 2, "active_n": 1, "banned_n": 1, "unknown_n": 1],
+            ],
+            "sources": [["id": "own", "label": "自养", "total": 2], ["id": "bought", "label": "外采", "total": 1], ["id": "unknown", "label": "没标记", "total": 3]],
             "active": [
-                ["id": macc, "name": "工作", "plan": "Ultra", "plan_tier": "premium", "node": "US-B", "born": 1790000000.0, "cents": 138536, "reqs": 6304],
+                ["id": macc, "name": "工作", "plan": "Ultra", "plan_tier": "premium", "plan_group": "ultra", "source": "own", "node": "US-B", "born": 1790000000.0,
+                 "cents": 138536, "reqs": 6304],
                 ["id": macc2, "name": "备用", "plan": "", "plan_tier": "", "node": "", "early": true],
                 ["id": "不是编号", "name": "无效"],
             ],
             "tombs": [
                 ["id": "c0ffee1234567890", "tomb_id": "deadbeef", "status": "banned", "reason": "官方提示账号已停用",
-                 "name": "主力二号", "plan": "Ultra", "plan_tier": "premium", "node": "US-Burn",
+                 "name": "主力二号", "plan": "Ultra", "plan_tier": "premium", "plan_group": "ultra", "plan_marked": true, "source": "bought", "node": "US-Burn",
                  "born": 1793900000.0, "end": 1793936000.0, "life": 36000, "early": true, "cents": 64280, "reqs": 3120, "protected": true],
-                ["id": "1122334455667788", "status": "banned", "reason": "在「mini」上标记", "name": "书房-1", "plan": "Max", "plan_tier": "advanced",
+                ["id": "1122334455667788", "status": "banned", "reason": "在「mini」上标记", "name": "书房-1", "plan": "Max", "plan_tier": "advanced", "plan_group": "max",
                  "node": "US-B", "born": 1792400000.0, "end": 1793264000.0, "life": 864000, "cents": 112040, "reqs": 5410],
                 ["id": "2233445566778899", "status": "banned", "reason": "", "name": "w***", "plan": "", "plan_tier": "", "node": "", "end": 1793800000.0],
                 ["id": "bad@email", "name": "无效"],
             ],
             "retired": [
                 ["id": "3344556677889900", "status": "parked", "reason": "已移出账号列表，登录信息还留着", "name": "书房-2", "plan": "Pro",
-                 "plan_tier": "standard", "node": "US-C", "born": 1793000000.0, "end": 1793500000.0, "life": 500000, "cents": 990, "reqs": 12],
+                 "plan_tier": "standard", "plan_group": "pro", "source": "own", "node": "US-C", "born": 1793000000.0, "end": 1793500000.0, "life": 500000, "cents": 990, "reqs": 12],
             ],
         ],
     ], age: 0, received: 0)?.cemetery
-    check(cm?.totalAccounts == 6 && cm?.activeAccounts == 2 && cm?.bannedAccounts == 3 && cm?.retiredAccounts == 1 && cm?.unknownAccounts == 1
-          && cm?.earlyAccounts == 1 && cm?.earlyPct == 50.0 && cm?.survival14dPct == 50.0 && cm?.survival30dPct == nil
-          && cm?.medianLifespanSecs == 450000 && cm?.bannedCents == 176320 && cm?.bannedAverageCents == 88160 && cm?.bannedRequests == 8530
+    let cs = cm?.stats
+    check(cs?.totalAccounts == 6 && cs?.activeAccounts == 2 && cs?.bannedAccounts == 3 && cs?.retiredAccounts == 1 && cs?.unknownAccounts == 1
+          && cs?.earlyAccounts == 1 && cs?.earlyPct == 50.0 && cs?.survival14dPct == 50.0 && cs?.survival30dPct == nil
+          && cs?.medianLifespanSecs == 450000 && cs?.bannedCents == 176320 && cs?.bannedAverageCents == 88160 && cs?.bannedRequests == 8530
           && cm?.buckets == [.init(id: "under_48h", label: "48 小时内", banned: 1, active: 1)]
           && cm?.active.map(\.id) == [macc, macc2] && cm?.active.first?.bornEpoch == 1790000000.0 && cm?.active.first?.under48h == false
           && cm?.active.last?.bornEpoch == nil && cm?.active.last?.under48h == true && cm?.active.last?.requests == 0
@@ -2243,6 +2259,17 @@ do {
           && cm?.sortedTombs(by: .cents).map(\.name) == ["书房-1", "主力二号", "w***"]
           && HostStatus(json: ["v": 1, "machine": "m", "cemetery": ["total": 0, "active_n": 0]], age: 0, received: 0)?.cemetery == nil,
           "HostStatus.cemetery：Claude 墓碑：三个列表、说不出用了多久的、几种先后")
+    let group = { (axis: HostCemetery.Axis, id: String) in cm?.groups(axis).first { $0.id == id }.flatMap { cm?.only($0, by: axis) } }
+    let old = HostStatus(json: ["v": 1, "machine": "m", "cemetery": ["total": 1, "active_n": 1, "active": [["id": macc, "name": "工作", "plan": "Max"]]]], age: 0, received: 0)?.cemetery
+    check(cs?.curve == [.init(secs: 36000, pct: 75.0), .init(secs: 864000, pct: 50.0)] && cs?.rates == [75.0, 75.0, 50.0, nil] && cm?.grouped == true
+          && cm?.plans.map(\.label) == ["Pro", "Max", "Ultra", "没标记"] && cm?.sources.map(\.id) == ["own", "bought", "unknown"]
+          && cm?.plans[1].stats.survival14dPct == 0.0 && cm?.plans[1].stats.survival30dPct == nil && cm?.plans[1].stats.curve == [.init(secs: 864000, pct: 0.0)]
+          && cm?.active.map(\.planGroup) == ["ultra", "unknown"] && cm?.active.map(\.source) == ["own", "unknown"] && cm?.active.map(\.planMarkable) == [false, true]
+          && cm?.tombs.map(\.planMarked) == [true, false, false] && cm?.tombs.map(\.source) == ["bought", "unknown", "unknown"]
+          && group(.plan, "ultra")?.active.map(\.name) == ["工作"] && group(.plan, "ultra")?.tombs.map(\.name) == ["主力二号"] && group(.plan, "ultra")?.retired.isEmpty == true
+          && group(.plan, "ultra")?.stats.bannedAccounts == 1 && group(.source, "own")?.retired.map(\.name) == ["书房-2"] && group(.source, "unknown")?.tombs.count == 2
+          && old?.grouped == false && old?.stats.curve.isEmpty == true && old?.active.first?.planGroup == "unknown",
+          "HostStatus.cemetery：存活率的曲线、按套餐和按来源分的几组、人标的套餐和来源")
 }
 
 print("通过 \(passed)，失败 \(failed)")

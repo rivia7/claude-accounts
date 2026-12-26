@@ -141,6 +141,20 @@ struct BrowserPickTarget: Identifiable, Equatable {
     var id: String { peer.pid + "|" + account }
 }
 
+/// 「Claude 墓碑」页上标的一项：哪台电脑上的哪个账号（那一页上的编号）的套餐、来源（Mac App 的 CemeteryMark；AppModel.markCemetery）
+struct CemeteryMark: Hashable {
+    let pid: String
+    let account: String
+    let axis: HostCemetery.Axis
+}
+
+/// 标成了什么（空的是清掉标记），电脑标好了没有
+struct CemeteryMarked: Equatable {
+    var value: String
+    /// 电脑标好的时候；nil 是还排着队、正在请
+    var done: Double?
+}
+
 /// 浮在底下的一句提示（Mac App 的 Toast）：几秒后自己消失，读屏念出来（AppModel.showToast）
 struct Toast: Identifiable, Equatable {
     enum Style: Equatable { case info, success, warning }
@@ -309,6 +323,14 @@ final class AppModel {
     var riskMode: RiskMode {
         didSet { UserDefaults.standard.set(riskMode.rawValue, forKey: "riskMode") }
     }
+    /// 「Claude 墓碑」页的「分组对比」按什么分、整页只看哪一组（nil 是全部账号）（Mac App 的 cemeteryAxis、cemeteryGroupID）：打开那一页时从全部的看起
+    var cemeteryAxis: HostCemetery.Axis = .plan {
+        didSet { if cemeteryAxis != oldValue { cemeteryGroupID = nil } }
+    }
+    var cemeteryGroupID: String?
+    /// 在那一页上标的套餐、来源（markCemetery）：电脑放上来新的状态以前，界面先照它显示（cemeteryMarked）；markQueue 是还没请的，照点的先后
+    private var cemeteryMarks: [CemeteryMark: CemeteryMarked] = [:]
+    @ObservationIgnored private var markQueue: [CemeteryMark] = []
     /// 评审导图顶上的「并行评审怎么用」点开、收起过（Mac App 的 reviewGuideOpen），记着；nil 是没点过：还没有评过的会话时展开着，有了就收起
     var reviewGuideOpen: Bool? {
         didSet { UserDefaults.standard.set(reviewGuideOpen.map { $0 ? "open" : "closed" }, forKey: "reviewGuide") }
@@ -322,6 +344,8 @@ final class AppModel {
     var costSessionsOpenOne = false
     /// 演示模式截图（-screen account-fp）：账号页一出来就滚到「模型检测」那一节（滚过以后那一页把它放回 false）
     var accountScrollToFingerprint = false
+    /// 截图用的（-scroll）：「Claude 墓碑」页一出来就滚到哪一节（CemeteryContent 的编号）
+    var cemeteryScroll: String?
     /// 「账号」页看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）：记着，
     /// 下次打开还是它们。记着的已经没有账号了时照默认的看（AccountShelf）
     var accountTool: String {
@@ -423,6 +447,9 @@ final class AppModel {
         endingSessions = []
         renamingSessions = []
         managingOps = [:]
+        cemeteryGroupID = nil
+        cemeteryMarks = [:]
+        markQueue = []
         relayTested = [:]
         manageAsk = nil
         launchRiskAsk = nil
@@ -842,6 +869,9 @@ final class AppModel {
         push(BrowsersRef(pid: p.pid))
     }
 
+    /// 从「Claude 墓碑」的夜景、列表上打开一个在用的账号的那一页（返回时回到那里）
+    func showAccount(_ ref: AccountRef) { push(ref) }
+
     /// 推进当时看着的那一页的导航里，返回时回到点它的地方；「远程会话」页不推这几页，换到总览
     private func push(_ ref: some Hashable) {
         switch tab {
@@ -879,6 +909,7 @@ final class AppModel {
     func openRisk(on p: Peer, _ mode: RiskMode? = nil) {
         guard canOpenRisk(p) else { return }
         if let mode { riskMode = mode }
+        cemeteryGroupID = nil
         push(RiskRef(pid: p.pid))
     }
 
@@ -891,10 +922,13 @@ final class AppModel {
 
     /// 现在请不了的原因（按钮灰着，旁边、读屏说这一句）：启动器不在线、没回应，正在等它做上一样；nil 是请得了
     func manageBlocked(_ p: Peer) -> String? {
+        manageOffline(p) ?? (managingOps[p.pid] == nil ? nil : "正在等电脑完成上一项操作")
+    }
+
+    /// 启动器不在线、没回应时是为什么
+    private func manageOffline(_ p: Peer) -> String? {
         guard let l = listings[p.pid]?.launcher, l.info.canManage else { return Texts.manageUnreached("no_session") }
-        if !l.usable { return l.busy ? "电脑没有回应（可能已休眠）" : "电脑暂时没有连接服务器" }
-        if managingOps[p.pid] != nil { return "正在等电脑完成上一项操作" }
-        return nil
+        return l.usable ? nil : l.busy ? "电脑没有回应（可能已休眠）" : "电脑暂时没有连接服务器"
     }
 
     /// 这台电脑正在做的那一样（按钮上写「刷新中…」这类）
@@ -938,11 +972,14 @@ final class AppModel {
             let r = await b.manage(peer: peer, launcher: l, op: op)
             guard b === backend else { return }   // 中途切了演示
             managingOps[peer.pid] = nil
+            noteMark(op, on: peer, r)
+            defer { nextMark(on: peer) }
             switch r {
             case .done(let text):
                 noteRelay(op, on: peer, text: text)
                 showToast(Texts.manageDone(op, machine: peer.name, account: account, teamAlias: teamAlias, text: text), .success)
-                followUp(after: [2, 8])
+                // 还排着几个要标的（套餐、来源）：都标完了再多查几次
+                if !markQueue.contains(where: { $0.pid == peer.pid }) { followUp(after: [2, 8]) }
             case .pending:
                 noteRelay(op, on: peer, text: "")
                 showToast(Texts.managePending(op, machine: peer.name), .info)
@@ -994,6 +1031,56 @@ final class AppModel {
         }
     }
 
+    // 「Claude 墓碑」页标记套餐、来源（Mac App 的 markCemetery）
+
+    /// 能标：那台电脑让这台手机管理它，启动器在线（正在做别的也能标，排着队）
+    func canMark(_ p: Peer) -> Bool { manageable(p) && manageOffline(p) == nil }
+
+    /// 标一个 Claude 账号的套餐、来源；account 是它在「Claude 墓碑」页上的编号，value 空的是清掉标记。电脑一次只做一样、同一台手机两次要隔几秒（joinGap）：
+    /// 接着标几个的排着队，一个一个请，不用等上一个
+    func markCemetery(_ account: String, _ axis: HostCemetery.Axis, _ value: String, on p: Peer) {
+        let mark = CemeteryMark(pid: p.pid, account: account, axis: axis)
+        cemeteryMarks[mark] = CemeteryMarked(value: value)
+        if !markQueue.contains(mark) { markQueue.append(mark) }
+        nextMark(on: p)
+    }
+
+    /// 刚标的那一项先照它显示（空的是清掉了）：还排着、正在请的，电脑标好了、新的状态还没放上来的（最多等一分钟）；nil 照电脑放上来的
+    func cemeteryMarked(_ account: String, _ axis: HostCemetery.Axis, on p: Peer) -> String? {
+        guard let m = cemeteryMarks[CemeteryMark(pid: p.pid, account: account, axis: axis)] else { return nil }
+        guard let done = m.done else { return m.value }
+        return Date().timeIntervalSince1970 - done < 60 && (status(p)?.at ?? 0) < done ? m.value : nil
+    }
+
+    /// 那台电脑没在做别的了：请排着队的下一个
+    private func nextMark(on p: Peer) {
+        guard managingOps[p.pid] == nil, let mark = markQueue.first(where: { $0.pid == p.pid }), let m = cemeteryMarks[mark] else { return }
+        if let why = manageOffline(p) {
+            dropMarks(on: p)
+            showToast(why, .warning)
+            return
+        }
+        markQueue.removeAll { $0 == mark }
+        manage(.riskMark(account: mark.account, axis: mark.axis, value: m.value), on: p)
+    }
+
+    /// 标的那一项有结果了：标好的记下时候，没标成的不照它显示了。连不上电脑的，后面排着的也不标了
+    private func noteMark(_ op: ManageOp, on p: Peer, _ r: ManageResult) {
+        guard case .riskMark(let account, let axis, _) = op else { return }
+        let mark = CemeteryMark(pid: p.pid, account: account, axis: axis)
+        switch r {
+        case .done, .pending:
+            if !markQueue.contains(mark) { cemeteryMarks[mark]?.done = Date().timeIntervalSince1970 }   // 又改了主意、还排着的先不算
+        case .failed: dropMarks(on: p)
+        case .refused, .consent: if !markQueue.contains(mark) { cemeteryMarks[mark] = nil }
+        }
+    }
+
+    private func dropMarks(on p: Peer) {
+        markQueue.removeAll { $0.pid == p.pid }
+        cemeteryMarks = cemeteryMarks.filter { $0.key.pid != p.pid || $0.value.done != nil }
+    }
+
     /// 一起恢复默认别名（Mac App「共享与同步」的「恢复默认别名…」，cca team reset-aliases）：这台电脑上这台手机看得到的、Team 给了别名的账号
     /// 都改回 Team 给的，以后跟着 Team 改。有账号在几个 Team 里都有别名时先问优先用哪个 Team 的（和电脑上的 cca 问的一样）；要改哪些由电脑上的
     /// cca 列出来、在这里问过才改（manage 收到 alias_reset 的同意）
@@ -1024,7 +1111,7 @@ final class AppModel {
         if yes { manage(ask.op, on: ask.peer) }
     }
 
-    /// 提示里说的账号名字（改别名、恢复默认别名、重置额度、查一个账号的用量）：手机上看到的那个；补标记为已封号的在「Claude 墓碑」页上
+    /// 提示里说的账号名字（改别名、恢复默认别名、重置额度、查一个账号的用量）：手机上看到的那个；补标记为已封号、标记套餐和来源的在「Claude 墓碑」页上
     private func manageAccountName(_ op: ManageOp, on p: Peer) -> String? {
         let id: String?
         switch op {
@@ -1033,13 +1120,14 @@ final class AppModel {
              .browserRestore(let a, _, _), .browserConfig(let a, _, _), .browserPick(let a, _, _, _), .browserKernel(let a, _): id = a
         case .reviewer(let a, _), .browserSync(let a, _), .browserSyncNow(let a): id = a
         case .reviewerKnob(let a, _, _): id = a
-        case .riskBan(let a), .riskUnbanAccount(let a): id = a
+        case .riskBan(let a), .riskUnbanAccount(let a), .riskMark(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse,
              .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute,
              .riskWatch, .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
         }
         guard let id, let st = status(p) else { return nil }
-        return (st.accounts.first { $0.id == id }?.name ?? st.cemetery?.retired.first { $0.id == id }?.name).flatMap { Texts.nonEmpty($0) }
+        let gone = st.cemetery.map { $0.tombs + $0.retired } ?? []
+        return (st.accounts.first { $0.id == id }?.name ?? gone.first { $0.id == id }?.name).flatMap { Texts.nonEmpty($0) }
     }
 
     /// 代理中转的几样做完了：测出来的延迟记下（「代理中转」那一块照着写）；换了中转、优选 IP 的，以前测的不算数了

@@ -1994,6 +1994,8 @@ fn host_risk_of(p: &[u8], accts: &[&Acct], r: &Dict) -> Option<Dict> {
 
 /// 手机上的 Claude 墓碑，每个列表最多放几个（再多的手机说一声还有几个没列出来）
 const CEMETERY_MAX: usize = 24;
+/// 存活率的曲线最多给几级（掉得多的留着）
+const CEMETERY_CURVE: usize = 32;
 
 /// 「Claude 墓碑」页上不在用了的账号按配对算的编号（id：PROTOCOL 2.2 的 `cemetery` 里那一项的）。手机上点「标记为已封号…」时 ops.rs 照它找回是哪个
 pub(super) fn tomb_tag(p: &[u8], id: &str) -> String {
@@ -2023,6 +2025,63 @@ fn cemetery_for(cm: &Dict, hub: HubKind, home: bool) -> Dict {
     out
 }
 
+/// Claude 墓碑的各项统计给手机的那一份：全部的和每一组都是这几样（`cemetery` 的顶层、`by_plan`、`by_source` 里的一项，键一样）
+fn cemetery_stats(cm: &Dict) -> Dict {
+    let n = |k: &str| number(cm, k).map_or(0, |x| x.max(0.0) as i64);
+    let int = |k: &str| number(cm, k).map_or(V::None, |x| V::Int(x.max(0.0) as i64));
+    dict! {
+        "total" => n("total_accounts"),
+        "active_n" => n("active_accounts"),
+        "banned_n" => n("banned_accounts"),
+        "retired_n" => n("retired_accounts"),
+        "unknown_n" => n("unknown_accounts"),
+        "early_n" => n("early_accounts"),
+        "early_pct" => num(cm, "early_pct"),
+        "s48h" => num(cm, "survival_48h_pct"),
+        "s7d" => num(cm, "survival_7d_pct"),
+        "s14d" => num(cm, "survival_14d_pct"),
+        "s30d" => num(cm, "survival_30d_pct"),
+        "median" => int("median_lifespan_secs"),
+        "shortest" => int("shortest_lifespan_secs"),
+        "longest" => int("longest_lifespan_secs"),
+        "cents" => cents(cm, "banned_usd"),
+        "avg_cents" => cents(cm, "banned_average_usd"),
+        "reqs" => int("banned_requests"),
+        "curve" => curve_of(cm),
+    }
+}
+
+/// 存活率的曲线：[[用了多久, 从那以后还剩百分之几], …]，手机照它画。级数太多时去掉掉得最少的那几级（到后一级一起掉），最后一级总是留着：
+/// 画出来差不多，剩下的每一级都还在原来的地方
+fn curve_of(cm: &Dict) -> List {
+    let mut curve: Vec<(i64, f64)> = Vec::new();
+    for d in cm.list("curve").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        if let (Some(s), Some(p)) = (number(&d, "secs"), number(&d, "pct")) {
+            curve.push((s.max(0.0) as i64, p.clamp(0.0, 100.0)));
+        }
+    }
+    while curve.len() > CEMETERY_CURVE {
+        let fall = |i: usize| if i == 0 { 100.0 } else { curve[i - 1].1 } - curve[i].1;
+        let least = (0..curve.len() - 1).min_by(|a, b| fall(*a).total_cmp(&fall(*b))).unwrap_or(0);
+        curve.remove(least);
+    }
+    List::from_vec(curve.into_iter().map(|(s, p)| V::List(List::from_vec(vec![V::Int(s), V::Float(p)]))).collect())
+}
+
+/// 按套餐、按来源对比的几组（`by_plan`、`by_source`）：说不准的（null）、空的曲线不写
+fn cemetery_groups(cm: &Dict, key: &str) -> Vec<V> {
+    let one = |g: Dict| {
+        let d = dict! { "id" => text(&g, "id", 16), "label" => text(&g, "label", 24) };
+        for (k, v) in cemetery_stats(&g).items() {
+            if !matches!(v, V::None) && !v.as_list().is_some_and(|l| l.is_empty()) {
+                d.set(&*k, v);
+            }
+        }
+        V::Dict(d)
+    };
+    cm.list(key).map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(8).map(one).collect()
+}
+
 /// Claude 墓碑（快照的 `cemetery`）给手机的那一份，docs/dev/remote.md「手机上的账号」：没有邮箱、账号表的键；金额是美分；在用的只给从什么时候
 /// 开始用的（`born`），用了多久手机照它算——放上来的内容不跟着时间变，没有变化就不用再放。太长时和折合金额一起去掉
 fn host_cemetery_of(p: &[u8], accts: &[&Acct], cm: &Dict) -> Option<Dict> {
@@ -2040,7 +2099,16 @@ fn host_cemetery_of(p: &[u8], accts: &[&Acct], cm: &Dict) -> Option<Dict> {
             "name" => ops::tidy(far::short_name(&text(v, "name", 64)), 32),
             "plan" => text(v, "plan", 24),
             "plan_tier" => text(v, "plan_tier", 16),
+            "plan_group" => text(v, "plan_group", 16),
         };
+        // 人标的套餐、来源（没标的不写）
+        if flag(v, "plan_marked") {
+            d.set("plan_marked", true);
+        }
+        let source = text(v, "source", 16);
+        if !source.is_empty() && source != "unknown" {
+            d.set("source", source);
+        }
         if let V::Int(t) = epoch(v, "born_epoch") {
             d.set("born", t);
         }
@@ -2097,29 +2165,16 @@ fn host_cemetery_of(p: &[u8], accts: &[&Acct], cm: &Dict) -> Option<Dict> {
             })
         })
         .collect();
-    Some(dict! {
-        "total" => n(cm, "total_accounts"),
-        "active_n" => n(cm, "active_accounts"),
-        "banned_n" => n(cm, "banned_accounts"),
-        "retired_n" => n(cm, "retired_accounts"),
-        "unknown_n" => n(cm, "unknown_accounts"),
-        "early_n" => n(cm, "early_accounts"),
-        "early_pct" => num(cm, "early_pct"),
-        "s48h" => num(cm, "survival_48h_pct"),
-        "s7d" => num(cm, "survival_7d_pct"),
-        "s14d" => num(cm, "survival_14d_pct"),
-        "s30d" => num(cm, "survival_30d_pct"),
-        "median" => int(cm, "median_lifespan_secs"),
-        "shortest" => int(cm, "shortest_lifespan_secs"),
-        "longest" => int(cm, "longest_lifespan_secs"),
-        "cents" => cents(cm, "banned_usd"),
-        "avg_cents" => cents(cm, "banned_average_usd"),
-        "reqs" => int(cm, "banned_requests"),
+    let d = cemetery_stats(cm);
+    d.update(&dict! {
         "buckets" => buckets,
+        "plans" => cemetery_groups(cm, "by_plan"),
+        "sources" => cemetery_groups(cm, "by_source"),
         "active" => first(active),
         "tombs" => first(tombs),
         "retired" => first(retired),
-    })
+    });
+    Some(d)
 }
 
 /// 一次模型检测最多几个系列（cca 查旗舰、次旗舰两个）
@@ -5283,6 +5338,7 @@ mod tests {
             let d = dict! {
                 "id" => id, "key" => V::None, "team" => V::None, "tombstone_id" => V::None, "status" => "removed", "reason" => "已从账号列表删除",
                 "name" => id, "email" => format!("{id}@example.com"), "plan" => "Max", "plan_tier" => "advanced", "nodes" => vec![V::from("US-A"), V::from("US-B")],
+                "plan_marked" => false, "plan_group" => "max", "source" => "unknown",
                 "born_epoch" => 100, "end_epoch" => 200, "lifespan_secs" => 100, "under_48h" => true, "usd" => 12.345, "requests" => 7, "protected" => false,
             };
             d.update(more);
@@ -5291,6 +5347,7 @@ mod tests {
         let active = |key: &str, age: V| {
             V::Dict(dict! {
                 "key" => key, "name" => "工作", "email" => "alice@example.com", "plan" => "Max", "plan_tier" => "advanced", "node" => "US-A",
+                "plan_marked" => false, "plan_group" => "max", "source" => "own",
                 "born_epoch" => 300, "age_secs" => age, "under_48h" => false, "usd" => 1.0, "requests" => 1,
             })
         };
@@ -5299,10 +5356,21 @@ mod tests {
             "early_accounts" => 1, "early_pct" => 33.3, "survival_48h_pct" => 80.0, "survival_7d_pct" => 60.5, "survival_14d_pct" => V::None,
             "survival_30d_pct" => V::None, "median_lifespan_secs" => 100, "shortest_lifespan_secs" => 100, "longest_lifespan_secs" => 100,
             "banned_usd" => 12.345, "banned_average_usd" => V::None, "banned_requests" => 7,
+            "curve" => vec![V::Dict(dict! { "secs" => 100, "pct" => 80.0 }), V::Dict(dict! { "secs" => 500, "pct" => 60.5 })],
+            "by_plan" => vec![
+                V::Dict(dict! {
+                    "id" => "max", "label" => "Max", "total_accounts" => 3, "active_accounts" => 0, "banned_accounts" => 3, "retired_accounts" => 0,
+                    "unknown_accounts" => 0, "early_accounts" => 1, "early_pct" => 33.3, "survival_48h_pct" => 66.7, "survival_30d_pct" => 0.0,
+                    "survival_7d_pct" => V::None, "curve" => vec![V::Dict(dict! { "secs" => 100, "pct" => 0.0 })], "banned_usd" => 3.0,
+                }),
+                V::Dict(dict! { "id" => "ultra", "label" => "Ultra", "total_accounts" => 0, "curve" => Vec::<V>::new() }),
+            ],
+            "by_source" => vec![V::Dict(dict! { "id" => "own", "label" => "自养", "total_accounts" => 1, "active_accounts" => 1 })],
             "buckets" => vec![V::Dict(dict! { "id" => "under_48h", "label" => "48 小时内", "banned" => 3, "active" => 0 })],
             "active" => vec![active("工作(alice@example.com)", V::Int(5)), active("别的(bob@example.com)", V::Int(5))],
             "tombs" => vec![
-                gone("t-mine", &dict! { "status" => "banned", "team" => mine.as_str(), "tombstone_id" => "deadbeef12345678", "protected" => true, "reason" => "官方说 x@example.com 已停用" }),
+                gone("t-mine", &dict! { "status" => "banned", "team" => mine.as_str(), "tombstone_id" => "deadbeef12345678", "protected" => true, "reason" => "官方说 x@example.com 已停用",
+                    "plan_marked" => true, "source" => "bought" }),
                 gone("t-other", &dict! { "status" => "banned", "team" => other.as_str() }),
                 gone("t-key", &dict! { "status" => "banned", "key" => "别的(bob@example.com)" }),
                 gone("t-record", &dict! { "status" => "banned", "email" => "", "name" => "b***@example.com", "lifespan_secs" => V::None, "born_epoch" => V::None, "requests" => 0 }),
@@ -5335,16 +5403,41 @@ mod tests {
         assert_eq!(
             one("active"),
             format!(
-                r#"{{"id":"{tag_a}","name":"工作","plan":"Max","plan_tier":"advanced","born":300,"cents":100,"reqs":1,"node":"US-A"}}"#
+                r#"{{"id":"{tag_a}","name":"工作","plan":"Max","plan_tier":"advanced","plan_group":"max","source":"own","born":300,"cents":100,"reqs":1,"node":"US-A"}}"#
             )
         );
         let tag_t = tag(&P, &["tomb", "t-mine"]);
         assert_eq!(
             one("tombs"),
             format!(
-                r#"{{"id":"{tag_t}","name":"t-mine","plan":"Max","plan_tier":"advanced","born":100,"early":true,"cents":1235,"reqs":7,"status":"banned","reason":"官方说 x 已停用","node":"US-A、US-B","life":100,"end":200,"protected":true,"tomb_id":"deadbeef12345678"}}"#
+                r#"{{"id":"{tag_t}","name":"t-mine","plan":"Max","plan_tier":"advanced","plan_group":"max","plan_marked":true,"source":"bought","born":100,"early":true,"cents":1235,"reqs":7,"status":"banned","reason":"官方说 x 已停用","node":"US-A、US-B","life":100,"end":200,"protected":true,"tomb_id":"deadbeef12345678"}}"#
             )
         );
+        // 曲线、按套餐和按来源的几组：说不准的不写，0% 要写（和说不准是两回事）；没标过的来源、套餐不写
+        let whole = |k: &str| json::dumps(&d.at(k), json::Fmt::new().utf8().compact());
+        assert_eq!(whole("curve"), "[[100,80.0],[500,60.5]]");
+        assert_eq!(
+            whole("plans"),
+            concat!(
+                r#"[{"id":"max","label":"Max","total":3,"active_n":0,"banned_n":3,"retired_n":0,"unknown_n":0,"early_n":1,"early_pct":33.3,"#,
+                r#""s48h":66.7,"s30d":0.0,"cents":300,"curve":[[100,0.0]]},"#,
+                r#"{"id":"ultra","label":"Ultra","total":0,"active_n":0,"banned_n":0,"retired_n":0,"unknown_n":0,"early_n":0}]"#
+            )
+        );
+        assert!(whole("sources").starts_with(r#"[{"id":"own","label":"自养","total":1,"active_n":1,"#), "{}", whole("sources"));
+        assert!(!one("retired").contains("source") && !one("retired").contains("plan_marked"), "{}", one("retired"));
+        // 级数太多：去掉掉得最少的，画出来差不到哪儿去，最后一级总在
+        let real = |i: i64| if i < 50 { 100.0 - i as f64 * 0.1 } else { 95.0 - (i - 49) as f64 };
+        let steps: Vec<V> = (0..100).map(|i| V::Dict(dict! { "secs" => i * 10, "pct" => real(i) })).collect();
+        let thin: Vec<(i64, f64)> = curve_of(&dict! { "curve" => steps })
+            .items()
+            .iter()
+            .filter_map(V::as_list)
+            .map(|l| (l.get(0).and_then(|x| x.as_int()).unwrap(), l.get(1).and_then(|x| x.as_num()).unwrap()))
+            .collect();
+        assert_eq!((thin.len(), *thin.last().unwrap()), (CEMETERY_CURVE, (990, real(99))));
+        let off = (0..100).map(|i| thin.iter().take_while(|(s, _)| *s <= i * 10).last().map_or(100.0, |(_, p)| *p) - real(i));
+        assert!(off.fold(0.0, f64::max) < 2.5, "{thin:?}");
         // 过了一会儿再放：没有变化的话，内容一样（不用再传）
         let later = cm.copy();
         later.set("active", vec![active("工作(alice@example.com)", V::Int(5000)), active("别的(bob@example.com)", V::Int(5000))]);

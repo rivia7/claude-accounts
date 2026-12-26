@@ -23,9 +23,16 @@ import com.cca.remote.ui.cemeteryActive
 import com.cca.remote.ui.cemeteryCost
 import com.cca.remote.ui.cemeteryEarly
 import com.cca.remote.ui.cemeteryGone
+import com.cca.remote.ui.cemeteryGroupFacts
 import com.cca.remote.ui.cemeteryMarkAsk
+import com.cca.remote.ui.cemeteryNoSource
 import com.cca.remote.ui.cemeteryPct
+import com.cca.remote.ui.cemeteryPointed
+import com.cca.remote.ui.cemeteryReading
 import com.cca.remote.ui.cemeteryRest
+import com.cca.remote.ui.cemeterySceneLabel
+import com.cca.remote.ui.cemeteryShortSpan
+import com.cca.remote.ui.cemeteryUnmarked
 import com.cca.remote.ui.droppedNote
 import com.cca.remote.ui.droppedTitle
 import com.cca.remote.ui.fingerprintAbout
@@ -334,12 +341,13 @@ class TextsTest {
             id = "c0ffee1234567890", status = "banned", reason = "官方提示账号已停用", name = "主力二号", node = "US-Burn",
             bornEpoch = at("2026-11-05T12:00:00Z"), endEpoch = at("2026-11-06T12:00:00Z"), lifespanSecs = 86400,
         )
-        assertEquals("用了 1 天 · 11 月 5 日到 11 月 6 日 · 节点 US-Burn · 官方提示账号已停用", Texts.cemeteryGone(item, now))
+        // 用了多久旁边另写着，这一行不重复；没有使用记录的照样说
+        assertEquals("11 月 5 日到 11 月 6 日 · 节点 US-Burn · 官方提示账号已停用", Texts.cemeteryGone(item, now))
         val unknown = item.copy(bornEpoch = null, lifespanSecs = null, node = "", reason = "")
         assertEquals("没有使用记录 · 11 月 6 日标记", Texts.cemeteryGone(unknown, now))
         assertEquals("没有使用记录", Texts.cemeteryGone(unknown.copy(status = "removed", endEpoch = null), now))
         val short = item.copy(status = "removed", bornEpoch = at("2026-11-06T10:00:00Z"), lifespanSecs = 7200, node = "", reason = "已从账号列表删除")
-        assertEquals("用了 2 小时 · 11 月 6 日 · 已从账号列表删除", Texts.cemeteryGone(short, now))
+        assertEquals("11 月 6 日 · 已从账号列表删除", Texts.cemeteryGone(short, now))
         assertEquals(
             "确认 Claude 账号「主力二号」已经被封了吗？封号时间按最后一次使用（11 月 6 日）算。只算进「Claude 墓碑」的统计，不影响其他账号。",
             Texts.cemeteryMarkAsk(short, now),
@@ -350,12 +358,21 @@ class TextsTest {
         )
 
         val use = HostCemetery.ActiveAccount(id = "11".repeat(8), name = "工作", bornEpoch = at("2026-10-20T10:00:00Z"))
-        assertEquals("已用 18 天 2 小时 · 从 10 月 20 日开始", Texts.cemeteryActive(use, now))
+        assertEquals("从 10 月 20 日开始用", Texts.cemeteryActive(use, now))
         assertEquals("没有使用记录", Texts.cemeteryActive(use.copy(bornEpoch = null), now))
+
+        // 夜景上：碑上刻的不写零头；点着碑、灯、坡说的那几行，没标的、没有的不写
+        assertEquals(listOf("24 天", "23 小时", "1 小时", "14 分钟", "1 分钟"), listOf(86400 * 24 + 40000, 86399, 3600, 840, 5).map { Texts.cemeteryShortSpan(it) })
+        assertEquals("用满 10 天" to "存活率 83.3%", Texts.cemeteryReading(10.4 * 86400, 83.3))
+        val marked = item.copy(plan = "Ultra", source = "bought", cents = 64280, requests = 3120)
+        assertEquals(listOf("Ultra · 外采", "用了 1 天 · $643"), Texts.cemeteryPointed(marked))
+        assertEquals(listOf("没有使用记录"), Texts.cemeteryPointed(unknown))
+        assertEquals(listOf("已移出或删除 · 自养", "用了 2 小时"), Texts.cemeteryPointed(short.copy(source = "own")))
+        assertEquals(listOf("在用 · Max", "已用 18 天 2 小时"), Texts.cemeteryPointed(use.copy(plan = "Max"), now))
 
         fun cm(vararg more: Pair<String, Any?>) = HostStatus.fromJson(
             mapOf("v" to 1L, "machine" to "m", "cemetery" to mapOf("total" to 5L, "active_n" to 5L) + more), 0.0, 0.0,
-        )!!.cemetery!!
+        )!!.cemetery!!.stats
         assertEquals("5 个在用" to "还没有账号被封", Texts.cemeteryAccounts(cm()))
         assertEquals("5 个在用" to "还没有账号被封；另有 2 个已移出或删除", Texts.cemeteryAccounts(cm("retired_n" to 2L)))
         assertEquals("5 个在用 · 1 个已封号" to "一共 6 个 Claude 账号", Texts.cemeteryAccounts(cm("total" to 6L, "banned_n" to 1L)))
@@ -369,5 +386,18 @@ class TextsTest {
         assertEquals(listOf("100%", "57.1%", "0%", "—"), listOf(100.0, 57.1, 0.0, null).map { Texts.cemeteryPct(it) })
         assertEquals("另有 3 个没列出来，在电脑上看。", Texts.cemeteryRest(5, 2))
         assertNull(Texts.cemeteryRest(2, 2))
+        assertEquals(
+            "5 个在用 · 1 个已封号。存活率：48 小时 83.3%，7 天 50%，14 天 —，30 天 —",
+            Texts.cemeterySceneLabel(cm("banned_n" to 1L, "s48h" to 83.3, "s7d" to 50.0)),
+        )
+
+        // 一组的两行小字：不止一个说是中位数，没有账号被封的没有，说不出来的写 —，折合金额关着的不写
+        assertEquals(emptyList<Pair<String, String>>(), Texts.cemeteryGroupFacts(cm()))
+        assertEquals(listOf("被封前用了" to "—", "平均每个花了" to "—"), Texts.cemeteryGroupFacts(blank))
+        assertEquals(listOf("被封前用了" to "2 小时"), Texts.cemeteryGroupFacts(two))
+        assertEquals(listOf("被封前用了（中位数）" to "2 小时"), Texts.cemeteryGroupFacts(two.copy(bannedAccounts = 3)))
+        assertEquals("还有 3 个账号看不出是什么套餐，标上以后对比才准。", Texts.cemeteryUnmarked(HostCemetery.Axis.Plan, 3))
+        assertEquals("还有 3 个账号没标来源，标上以后对比才准。", Texts.cemeteryUnmarked(HostCemetery.Axis.Source, 3))
+        assertTrue(Texts.cemeteryNoSource(true).contains("在下面每个账号的「标记来源」里选") && Texts.cemeteryNoSource(false).contains("在电脑上的「Claude 墓碑」页选"))
     }
 }

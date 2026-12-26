@@ -1926,12 +1926,13 @@ extension Texts {
     // MARK: Claude 墓碑（PROTOCOL 2.2 的 state.cemetery；数字都是 cca 算好的）
 
     static let cemeteryTitle = "Claude 墓碑"
-    static let cemeteryIntro = "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少。第三方 API 账号不算在内。"
+    static let cemeteryIntro = "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少，不同套餐、自养和外采的差多少。第三方 API 账号不算在内。"
     static let cemeteryEmptyTitle = "还没有 Claude 账号"
     static let cemeteryEmptyText = "加上 Claude 账号以后，这里会显示它们用了多久、有没有被封。第三方 API 账号不算在内。"
     /// 几个数字是怎么算的
     static let cemeteryRateNote = "存活率按用过的天数估算：在用的账号只算已经用过的天数，移出或删除的只算到最后一次用它的时候，没有使用记录的不算。折合金额最多算 14 周的。"
     static let cemeteryNoBans = "还没有封号记录。账号被封了，在它的页面上点「标记为已封号…」，就会记到这里。"
+    static let cemeteryNoBansHere = "这一组还没有账号被封。"
     static let cemeteryBannedNote = "写着「30 天保护期内」的，cca 不让别的账号用它用过的出口。"
     static let cemeteryRetiredNote = "不在账号列表里了，不算封号。其中有被封了的，点「标记为已封号…」，就会算进来。"
     static let cemeteryNoUse = "没有使用记录"
@@ -1942,8 +1943,8 @@ extension Texts {
         return String(format: pct == pct.rounded() ? "%.0f%%" : "%.1f%%", pct)
     }
 
-    /// 「账号」那一格：大字一行、小字一行
-    static func cemeteryAccounts(_ cm: StateCemetery) -> (String, String) {
+    /// 夜景的左上角（全部账号的）：大字一行、小字一行
+    static func cemeteryAccounts(_ cm: CemeteryStats) -> (String, String) {
         let use = "\(cm.activeAccounts) 个在用"
         let gone = cm.retiredAccounts > 0 ? "另有 \(cm.retiredAccounts) 个已移出或删除" : ""
         if cm.bannedAccounts == 0 {
@@ -1952,14 +1953,13 @@ extension Texts {
         return ("\(use) · \(cm.bannedAccounts) 个已封号", gone.isEmpty ? "一共 \(cm.totalAccounts) 个 Claude 账号" : gone + "，不算封号")
     }
 
-    /// 「存活率」那一格：用满多久没被封的占百分之几
-    static func cemeteryRates(_ cm: StateCemetery) -> [(String, String)] {
-        [("48 小时", cm.survival48hPct), ("7 天", cm.survival7dPct), ("14 天", cm.survival14dPct), ("30 天", cm.survival30dPct)]
-            .map { ($0.0, cemeteryPct($0.1)) }
+    /// 四处的存活率：用满多久没被封的占百分之几
+    static func cemeteryRates(_ cm: CemeteryStats) -> [(String, String)] {
+        zip(["48 小时", "7 天", "14 天", "30 天"], cm.rates).map { ($0, cemeteryPct($1)) }
     }
 
     /// 「48 小时内被封」那一格（有账号被封时）。都没有使用记录时说不出来，不说「没有」
-    static func cemeteryEarly(_ cm: StateCemetery) -> (String, String) {
+    static func cemeteryEarly(_ cm: CemeteryStats) -> (String, String) {
         guard let mid = cm.medianLifespanSecs, let lo = cm.shortestLifespanSecs, let hi = cm.longestLifespanSecs else {
             return ("—", "没有使用记录，不知道被封前用了多久")
         }
@@ -1971,10 +1971,105 @@ extension Texts {
     }
 
     /// 「封号前的折合金额」那一格；折合金额关着、没有账号被封时没有
-    static func cemeteryCost(_ cm: StateCemetery) -> (String, String)? {
+    static func cemeteryCost(_ cm: CemeteryStats) -> (String, String)? {
         guard cm.bannedAccounts > 0, let usd = cm.bannedUSD else { return nil }
         guard let each = cm.bannedAverageUSD, let n = cm.bannedRequests, n > 0 else { return (money(usd), "没有用量记录") }
         return (money(usd), "平均每个 \(money(each)) · 共 \(grouped(n)) 次请求")
+    }
+
+    // 最上面那张夜景：坡是存活率，碑是已封号的，灯是没被封的
+    static let cemeteryRateLabel = "存活率"
+    static let cemeterySpanLabel = "用满"
+    static let cemeteryStoneLabel = "已封号，碑越大花得越多"
+    static let cemeteryLanternLabel = "在用"
+    static let cemeteryGoneLabel = "已移出或删除"
+    static let cemeteryLifeHelp = "五格是 48 小时内、2～7 天、7～14 天、14～30 天、30 天以上"
+
+    /// 刻在碑上的、分组对比里的：几天（不到一天的写几小时），不写零头
+    static func cemeteryShortSpan(_ secs: Int) -> String {
+        secs >= 86400 ? "\(secs / 86400) 天" : secs >= 3600 ? "\(secs / 3600) 小时" : "\(max(secs / 60, 1)) 分钟"
+    }
+
+    /// 指着坡上的一处：用满多久、还剩百分之几
+    static func cemeteryReading(secs: Double, pct: Double) -> (String, String) {
+        ("用满 " + cemeteryShortSpan(Int(secs)), "存活率 " + cemeteryPct((pct * 10).rounded() / 10))
+    }
+
+    /// 指着一块碑、一盏灯：名字下面的两行。套餐、来源（没标的不写），用了多久、花了多少
+    static func cemeteryPointed(_ t: StateCemetery.TombItem) -> [String] {
+        let kind = t.status == .banned ? "" : cemeteryGoneLabel
+        return pointed([kind, t.plan, cemeterySourceName(t.source)], [t.lifespanSecs.map { "用了 " + span(Double($0)) } ?? cemeteryNoUse, spent(t.usd, t.requests)])
+    }
+
+    static func cemeteryPointed(_ a: StateCemetery.ActiveAccount) -> [String] {
+        pointed([cemeteryLanternLabel, a.plan, cemeterySourceName(a.source)], [a.ageSecs.map { "已用 " + span(Double($0)) } ?? cemeteryNoUse, spent(a.usd, a.requests)])
+    }
+
+    private static func pointed(_ lines: [String]...) -> [String] {
+        lines.map { $0.filter { !$0.isEmpty }.joined(separator: " · ") }.filter { !$0.isEmpty }
+    }
+
+    private static func spent(_ usd: Double?, _ requests: Int?) -> String {
+        guard let usd, let requests, requests > 0 else { return "" }
+        return money(usd)
+    }
+
+    /// 读屏念的：几个账号、四处的存活率
+    static func cemeterySceneLabel(_ cm: CemeteryStats) -> String {
+        "\(cemeteryAccounts(cm).0)。存活率：" + cemeteryRates(cm).map { "\($0.0) \($0.1)" }.joined(separator: "，")
+    }
+
+    // 分组对比、标记套餐和来源（`cca risk mark`）
+    static let cemeteryCompare = "分组对比"
+    static let cemeteryAll = "看全部账号"
+    static let cemeteryOnlyUnmarked = "只看没标记的"
+    static let cemeteryNoSource = "哪些是自养的、哪些是外采的，要你自己标：在下面每个账号的「标记来源」里选。标上以后，这里会比出哪种用得更久。"
+    static let cemeteryClearMark = "清掉标记"
+
+    static func cemeteryAxisLabel(_ axis: CemeteryAxis) -> String { axis == .plan ? "按套餐" : "按来源" }
+
+    /// 还没标的写在按钮上的
+    static func cemeteryMarkLabel(_ axis: CemeteryAxis) -> String { axis == .plan ? "标记套餐" : "标记来源" }
+
+    /// 一组的叫法（`plan_group`、`source`；空的、认不出的是没标记）
+    static func cemeteryGroupName(_ axis: CemeteryAxis, _ id: String) -> String {
+        switch (axis, id) {
+        case (.plan, "pro"): return "Pro"
+        case (.plan, "max"): return "Max"
+        case (.plan, "ultra"): return "Ultra"
+        case (.plan, "other"): return "其他套餐"
+        case (.source, "own"): return "自养"
+        case (.source, "bought"): return "外采"
+        default: return "没标记"
+        }
+    }
+
+    /// 自养、外采；没标过是空的
+    static func cemeterySourceName(_ s: CemeterySource) -> String { s == .unknown || !s.isKnown ? "" : cemeteryGroupName(.source, s.rawValue) }
+
+    /// 一组有几个账号：“2 个在用 · 3 个已封号”
+    static func cemeteryGroupCounts(_ s: CemeteryStats) -> String {
+        let all = [(s.activeAccounts, "在用"), (s.bannedAccounts, "已封号"), (s.retiredAccounts, "已移出或删除")]
+        return s.totalAccounts == 0 ? "还没有账号" : all.filter { $0.0 > 0 }.map { "\($0.0) 个\($0.1)" }.joined(separator: " · ")
+    }
+
+    static let cemeteryNoneBanned = "还没有账号被封"
+
+    /// 一组的两行小字：(说的是什么, 多少)；还没有账号被封的没有，写 `cemeteryNoneBanned`
+    static func cemeteryGroupFacts(_ s: CemeteryStats) -> [(String, String)] {
+        guard s.bannedAccounts > 0 else { return [] }
+        return [(s.bannedAccounts - s.unknownAccounts > 1 ? "被封前用了（中位数）" : "被封前用了", s.medianLifespanSecs.map(cemeteryShortSpan) ?? "—")]
+            + (s.bannedUSD == nil ? [] : [("平均每个花了", s.bannedAverageUSD.map { money($0) } ?? "—")])
+    }
+
+    /// 读屏念的一组：几个账号、四处的存活率、被封前用了多久、花了多少
+    static func cemeteryGroupLabel(_ s: CemeteryStats) -> String {
+        ([cemeteryGroupCounts(s), "存活率"] + cemeteryRates(s).map { "\($0.0) \($0.1)" } + cemeteryGroupFacts(s).map { "\($0.0) \($0.1)" }).joined(separator: "，")
+    }
+
+    /// 还有几个没标的
+    static func cemeteryUnmarked(_ axis: CemeteryAxis, _ n: Int) -> String {
+        "还有 \(n) 个账号\(axis == .plan ? "看不出是什么套餐" : "没标来源")，标上以后对比才准。"
     }
 
     static func cemeterySortLabel(_ order: CemeterySortOrder) -> String {
@@ -1986,11 +2081,12 @@ extension Texts {
         }
     }
 
-    /// 在用的一行：“已用 5 天 3 小时 · 从 12 月 1 日开始”
-    static func cemeteryActive(_ a: StateCemetery.ActiveAccount, now: Double, calendar: Calendar = .current) -> String {
+    /// 在用的一行：“已用 5 天 3 小时 · 从 12 月 1 日开始”；used 是 false 时不写用了多久（旁边另写着）：“从 12 月 1 日开始用”
+    static func cemeteryActive(_ a: StateCemetery.ActiveAccount, now: Double, used: Bool = true, calendar: Calendar = .current) -> String {
         guard let age = a.ageSecs else { return cemeteryNoUse }
-        let since = a.bornEpoch.map { " · 从 \(dayText($0, now: now, calendar: calendar))开始" } ?? ""
-        return "已用 " + span(Double(age)) + since
+        let since = a.bornEpoch.map { "从 \(dayText($0, now: now, calendar: calendar))开始" } ?? ""
+        if !used { return since.isEmpty ? "已用 " + span(Double(age)) : since + "用" }
+        return "已用 " + span(Double(age)) + (since.isEmpty ? "" : " · " + since)
     }
 
     /// 给已移出或删除的补标记时问的那句下面说的：按哪天算、只算进统计
@@ -1999,9 +2095,9 @@ extension Texts {
         return when + "。只算进「Claude 墓碑」的统计，不影响其他账号。"
     }
 
-    /// 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么”
-    static func cemeteryGone(_ t: StateCemetery.TombItem, now: Double, calendar: Calendar = .current) -> String {
-        var parts = [t.lifespanSecs.map { "用了 " + span(Double($0)) } ?? cemeteryNoUse]
+    /// 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么”；used 是 false 时不写用了多久（旁边另写着）
+    static func cemeteryGone(_ t: StateCemetery.TombItem, now: Double, used: Bool = true, calendar: Calendar = .current) -> String {
+        var parts = t.lifespanSecs == nil ? [cemeteryNoUse] : used ? ["用了 " + span(Double(t.lifespanSecs ?? 0))] : []
         let day = { (at: Double) in dayText(at, now: now, calendar: calendar) }
         switch (t.bornEpoch.map(day), t.endEpoch.map(day)) {
         case let (born?, end?): parts.append(born == end ? end : "\(born)到 \(end)")

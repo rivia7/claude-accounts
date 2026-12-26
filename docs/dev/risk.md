@@ -32,6 +32,7 @@
 | 仓库切号豁免 | 不再提醒的项目 |
 | 启动前拦截（`intercept`） | 启动前检查风险（`0` 的那几项是「不检查」，不是「不限」） |
 | 墓碑页的阵亡、早夭、生前、生存率 | 已封号、48 小时内被封、封号前、存活率（只有名字「Claude 墓碑」留着，维护者 2026-12-25 定的） |
+| `plan`、`source` 标记，`own`、`bought`、`unknown` | 标记套餐、标记来源，自养、外采、没标记（档位不起中文的叫法：Pro、Max、Ultra） |
 
 - 说账号写「Claude 账号」，不写「同工具账号」「官方账号」（要和第三方 API 账号分开时除外）；仓库写「项目」，没有名字的写「项目 #编号」；分数写「高风险 · 85 分」，已封号、疑似封号的不带分数。
 - IP、DNS、WebRTC、MCP、API key、Team、fork、CCA-Chromium 用原文。
@@ -95,7 +96,7 @@
    - Antigravity：`--continue` / `--conversation` 指向他号近期对话 → `fresh`（剥离续接参数改开空白对话）或 `once`。
 
 ## Claude 墓碑
-看 Claude 账号一般能用多久、哪些被封了、花了多少：`cca risk cemetery [--json]`、App 和手机「账号风控」页的「Claude 墓碑」（标题下面和「风险检测」切换；4.1.22 是单独的一页，维护者 2026-12-25 要的并进来。`cli/src/cmd/risk/cemetery.rs`；`_gui state` 顶层的 `cemetery`，PROTOCOL 2.2；手机上的见 remote.md「手机上的账号」的 `cemetery`）。只算 Claude 的官方账号：第三方 API 账号不算，ChatGPT、Gemini 的没做（parity.md；`cca codex|agy risk cemetery` 退出 1，`unsupported`）。
+看 Claude 账号一般能用多久、哪些被封了、花了多少，不同套餐、自养和外采的差多少：`cca risk cemetery [--json]`、App 和手机「账号风控」页的「Claude 墓碑」（标题下面和「风险检测」切换；4.1.22 是单独的一页，维护者 2026-12-25 要的并进来。`cli/src/cmd/risk/cemetery.rs`；`_gui state` 顶层的 `cemetery`，PROTOCOL 2.2；手机上的见 remote.md「手机上的账号」的 `cemetery`）。只算 Claude 的官方账号：第三方 API 账号不算，ChatGPT、Gemini 的没做（parity.md；`cca codex|agy risk cemetery` 退出 1，`unsupported`）。
 
 - **一个账号只归一类**（维护者 2026-12-25 定的，原来把移出、删除的也当成封了）：
   - 已封号：有封号墓碑的，不管还在不在账号表里；撤销了的不算；
@@ -103,6 +104,13 @@
   - 已移出或删除：cca 管过、不在账号表里了、没有墓碑的（名单是折合金额的 `managed`，cost.md「不在账号表里的账号」）。单独列出来，不算封号：不知道它们后来怎么样了。
 - **用了多久**：从第一次用它算起，是有请求的头一个小时（各台设备的合起来：`CostView::spent`。小时数据只留 14 周，头尾两个小时另记在 `cost/local.json` 的 `used` 里，cost.md「cca 管过的账号」），没有用量记录的看账号目录里 `sessions.jsonl` 的头尾。在用的算到现在；移出、删除的算到最后一次用它；封了的算到标记以前最后一次还能用的时候（最后一次请求、最后一次查到用量）：什么时候封的没有准信，标记往往晚几天。没有使用记录的写「没有使用记录」，存活率、「48 小时内被封」和用了多久都不算它（界面上说清楚另有几个不算在内），不当成 0。
 - **存活率**（48 小时、7 天、14 天、30 天）用乘积极限法（Kaplan–Meier）估：没封的只算到它用过的那么久（右删失）。没有一个账号用到过那么久、又没有全部被封时说不准，是 null，界面上写「—」，不写成 100%。
+  整条曲线是 `curve`：每次有账号被封以后还剩百分之几，App 的夜景照它画，不自己从四个数里连。
+- **套餐和来源**（维护者 2026-12-26 要的：「支持用户手动标记被封禁的是 Pro, Max 还是 Ultra, 并展示不同订阅级别这个维度的情况」「自养还是外采」）：
+  - 按这两样各分几组（`PLAN_GROUPS`、`SOURCE_GROUPS`），每组算和总的一样的那几项（`Tally`：总的也是它算的）。Pro、Max、Ultra、自养、外采一直列着；别的套餐（Free、Team……）、没标记的有账号才列；
+  - 套餐照官方的账号信息，标记封号时顺手记下（`PAST_KEYS`）。更早标记的、账号目录已经删掉的看不出来，由人标；来源只有人知道，只能标；
+  - `cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]`，App、手机上点账号下面的小胶囊（手机的 `risk_mark`）。**来源在用的、移出了的也能标**：只标被封的那几个，那一组的存活率里就只有被封的，没法比；套餐在用的不用标（官方说得出：`unsupported`），说不出来的才能标；
+  - 记在 `local.json` 的 `marks`（`marks.rs`）：一个账号一条，只有摘要。套餐、来源各记着什么时候标的，哪台设备上标得晚照哪台的；清掉也是一次标记（值是空的），不然别的设备上的旧标记又回来。只传给给它的那个 Team，放在墓碑槽里另一个列表 `marks`（旧版 cca 不看它），收到的存进 `team.<tid>.remote.json`、再往外传时带上：换了电脑也还在。
+    比现在晚一天以上的时间不认，最多记 256 个账号。
 - **墓碑里记着的那几样**（`PAST_KEYS`：从什么时候用到什么时候、金额、请求数、套餐；`past_of` 在标记的时候算好）：账号删掉、用量过期以后还说得出，那个 Team 里没有这个账号的设备也说得出。4.1.21 及以前标记的没有它们：现在还有用量的照现在的算。
 - **移出或删除以后补标记**（`cca risk banned <邮箱>`、那一行的「标记为已封号…」、手机的 `risk_ban`；`store.rs` 的 `mark_left_banned`）：
   - 只给「Claude 墓碑」统计，不防连坐：记录里有 `late`，`all_active_tombstones` 不给它，所以不拦启动、不加风险分、不在「账号风控」的封号记录里，也没有「30 天保护期内」。什么时候封的没有准信，它以前用过的出口、项目现在多半是别的账号在用，拦下来会误伤；
@@ -113,9 +121,22 @@
 - 别的设备标记的在这里撤不掉（`tombstone_id` 是 null，界面上不给「撤销封号标记」），要到标记它的那台设备上撤。
 - **不拖慢 `_gui state`**：用量借 `CostView` 这一次已经读好的，不在账号表里的账号的套餐只从 `.claude.json` 里挑出 `oauthAccount` 那一段看（`oauth_peek`），会话记录只读头尾；不写文件，不碰项目目录。
 
+### 那张夜景
+三个 App 的「Claude 墓碑」最上面是一张画出来的夜景（维护者 2026-12-26 要的：「需要更加酷炫和吸引人的视觉图效果」），没有图片资源，浅色、深色外观下都是夜里的样子。画的都是数据：
+
+- 坡沿就是存活率的曲线：从左到右是用了多久（48 小时、7 天、14 天、30 天四处隔得一样远，再往右是 30 天以上），有账号被封就矮一级，掉到底是 0%；颜色跟着高低走（青绿 → 琥珀 → 玫红）。再往右没有账号用过那么久的地方不亮；
+- 一块碑是一个已封号的账号，立在它用到的那一天，花得越多越大，刻着用了几天、套餐的记号（写得下时还有名字；写字的地方会被前面的碑挡住的只刻两道线）；没有使用记录的立在最右边另一小块地上。挤不下时先缩小，再往坡下多摆两排，0% 那条线跟着抬高一点，最下面一排才不出边；
+- 一盏灯是一个在用的账号，用得越久飘得越靠右；灭了的是已移出或删除的；
+- 指着（手机上点）一块碑、一盏灯、坡上一处，说它是谁、那时还剩多少；再点就去那一行 / 账号页。星星、烛火、灯、雾动不动照系统的「减少动态效果」、低电量模式，看不见时停下；
+- 下面「分组对比」一组一张小图，横轴、碑的大小照同一个标准，点一张整页只看那一组。没标记的不画成一组，说一句还有几个；一个来源都没标过时只说可以怎么标；
+- 图上有的都另写成字：四处的存活率、几个在用几个已封号、下面的列表，读屏念一整句。图下面那句说明写着存活率怎么估的。
+
+怎么写的：Mac 和 iPhone 共用 `ios/App/Views/` 的三份（`macos/build.sh` 编进去）：`CemeteryScene.swift` 管摆在哪儿（纯计算，`macos/test.sh` 拿随机的数据查：碑不叠、不出边、灯不挡碑），`CemeteryArt.swift` 管画，`CemeteryCard.swift` 管叠起来、写字、点了哪一样；Android 照它们写了同名的三份（`ui/`），`CemeteryTest.kt` 查同样的几条，星星、草的位置用同一个骰子，画出来一样。
+旧版 cca 没有 `curve` 的，坡照四处的存活率画；没有 `by_plan` 的，没有「分组对比」，也不能标记。命令行的那一页（`cemetery/show.rs`）用方块字画同一道坡，按套餐、按来源各一张小表；在终端里才上色（bash 的 `cmd_risk` 带 `--color`，设了 `NO_COLOR` 不带）。
+
 ## 命令与测试
-- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk cemetery [--json]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`（Claude 的另认不在账号表里了的，「Claude 墓碑」）。
+- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk cemetery [--json]`、`cca risk mark <账号|记录编号> [plan 值] [source 值]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`（Claude 的另认不在账号表里了的，「Claude 墓碑」）。
 - 测试：
   - 辅助程序单元测试：`cd cli && cargo test --locked -p cca-core --bins risk`
-  - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`（「Claude 墓碑」是 `claude_cemetery_cli_app_and_phone`，补标记是 `late_marks_count_but_never_block`；经 Team 传的在 `team_dual_channel_e2e_sync_and_cross_device` 里，手机上标记的在 `remote_launch_and_manage_risk_flow` 里）
+  - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`（「Claude 墓碑」是 `claude_cemetery_cli_app_and_phone`，补标记是 `late_marks_count_but_never_block`，套餐和来源是 `plan_and_source_marks_split_the_cemetery`；经 Team 传的在 `team_dual_channel_e2e_sync_and_cross_device` 里，手机上标记的在 `remote_launch_and_manage_risk_flow` 里）
   - 四端协议与界面测试：`bash macos/test.sh`、`bash ios/test.sh --build`、`bash android/box.sh build`

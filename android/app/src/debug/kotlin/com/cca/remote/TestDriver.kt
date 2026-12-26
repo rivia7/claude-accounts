@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.PixelCopy
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchTemplate
@@ -139,7 +141,8 @@ import kotlin.math.roundToLong
  * - --ez sizes true：终端照多大排了 → shown 列 行；报给会话的这台手机的窗口大小 → natural 列 行；终端那一块改了大小 → view 宽 高（像素）；
  *   换布局时开始挪了（进出全屏的过渡动画，ui/Motion.kt）→ glide，挪完了 → glide end（框没量成最后的大小：glide stuck …；box.sh 的 motion_check 对着它们数）
  * - 远程启动、远程管理（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen launch：头一台有启动器的电脑的「新建会话」；reorder：头一台
- *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；browser-pick：头一台能管理的电脑上头一个能指定的账号的「机型和系统」；browsers：它上面所有账号的浏览器那一页；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
+ *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；browser-pick：头一台能管理的电脑上头一个能指定的账号的「机型和系统」；browsers：它上面所有账号的浏览器那一页；risk、cemetery：「账号风控」页的两样
+ *   （cemetery 可以再给 --es axis source 按来源分、--es group max 只看一组、--es scroll compare|tombs|end 滚到哪一节）；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
  *   alias-teams：一起恢复默认别名，先问优先用哪个 Team 给的；alias-ask：选了 Team 以后要改的那张单子；list-manage：请它关掉「远程会话」，
  *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句
  * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
@@ -164,7 +167,7 @@ object TestDriver {
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "paste", "keys", "wheel", "swipe", "sizes", "leave",
         "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note", "watch",
-        "glance", "widget", "where", "step", "tips", "restore", "opened", "states",
+        "glance", "widget", "where", "step", "tips", "restore", "opened", "states", "axis", "group", "scroll",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -220,7 +223,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "browser-pick", "browsers", "risk", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
+            "launch", "reorder", "browser-pick", "browsers", "risk", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, e, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -410,7 +413,7 @@ object TestDriver {
                 if (!waitFor { model.state.value.manageAsk != null }) return say("screen fail no_ask")
             }
         }
-        say("screen ready")
+        ready()
     }
 
     /**
@@ -464,7 +467,25 @@ object TestDriver {
         model.setTab(AppTab.Overview)
         model.popToRoot(AppTab.Overview)
         if (screen == "tutorial") model.guide.openTutorial(e.getInt("step", 0)) else model.guide.openWhatsNew()
-        if (model.state.value.guideOpen) say("screen ready") else say("screen fail no_guide")
+        if (model.state.value.guideOpen) ready() else say("screen fail no_guide")
+    }
+
+    /**
+     * 这一页画到屏幕上了 → screen ready。头一次画的样子要现编着色器：模拟器没有显卡，夜景那样的一页要两三秒，界面线程早就闲着了，
+     * 所以听系统说「这一帧交出去了」（Android 10 起）。听两次：滚到哪一节这样的，第一帧排好以后才动
+     */
+    private suspend fun ready() {
+        val v = activity?.get()?.window?.decorView
+        if (v != null && Build.VERSION.SDK_INT >= 29) withTimeoutOrNull(12_000) {
+            repeat(2) {
+                delay(100)
+                suspendCancellableCoroutine { c ->
+                    v.viewTreeObserver.registerFrameCommitCallback { if (c.isActive) c.resume(Unit) }
+                    v.invalidate()
+                }
+            }
+        }
+        say("screen ready")
     }
 
     /** 等到 ok（最多 cap 毫秒，每 100 毫秒看一次） */
@@ -480,7 +501,7 @@ object TestDriver {
      * 截图用（演示模式）：新建会话、调整顺序、给账号的浏览器选机型和系统、所有账号的浏览器、账号风控（风险检测、Claude 墓碑）、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
      * 判别器的偏好表（在改「只读代码」那一类）→ screen ready
      */
-    private suspend fun remotePage(model: AppModel, screen: String) {
+    private suspend fun remotePage(model: AppModel, e: Bundle, screen: String) {
         if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
         val s = model.state.value
         when (screen) {
@@ -518,11 +539,15 @@ object TestDriver {
                 model.openRisk(p, RiskMode.Check)
             }
             "cemetery" -> {
-                // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的
+                // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的。按来源分（--es axis source）、只看一组（--es group max）、滚到哪一节
+                // （--es scroll compare、tombs、end），和 iPhone 的 -axis、-group、-scroll 一样
                 model.setTab(AppTab.Overview)
                 model.popToRoot(AppTab.Overview)
                 val p = s.peers.firstOrNull { s.hasCemetery(it) } ?: return say("screen fail no_cemetery")
+                model.setCemeteryScroll(e.getString("scroll"))
                 model.openRisk(p, RiskMode.Cemetery)
+                model.setCemeteryAxis(HostCemetery.Axis.entries.firstOrNull { it.raw == e.getString("axis") } ?: HostCemetery.Axis.Plan)
+                model.setCemeteryGroup(e.getString("group"))
             }
             "list-manage" -> {
                 // 请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」
@@ -564,7 +589,7 @@ object TestDriver {
                 model.showToast("没能结束「" + Texts.sessionName(x) + "」：电脑没有响应，请稍后再试", Toast.Style.Warning)
             }
         }
-        say("screen ready")
+        ready()
     }
 
     /**

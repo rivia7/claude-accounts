@@ -1968,6 +1968,7 @@ func stateCounts(_ s: StateDoc) -> [Int] {
     out += sessionCounts(s)
     out += [s.tools.flatMap(\.accounts).reduce(0) { $0 + ($1.fingerprint?.models.count ?? 0) },
             s.cemetery?.buckets.count ?? -1, s.cemetery?.active.count ?? -1, s.cemetery?.tombs.count ?? -1, s.cemetery?.retired.count ?? -1]
+    out += [s.cemetery?.stats.curve.count ?? -1, s.cemetery?.byPlan.count ?? -1, s.cemetery?.bySource.count ?? -1]
     return out
 }
 
@@ -1978,36 +1979,69 @@ func cemeteryInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc) {
     }
     let listed = Set((doc.tool(.claude)?.accounts ?? []).filter { !$0.isAPI }.map(\.key))
     let gone = cm.tombs + cm.retired
-    check("\(n) 几类账号的个数和列表对得上",
-          cm.activeAccounts == cm.active.count && cm.bannedAccounts == cm.tombs.count && cm.retiredAccounts == cm.retired.count
-          && cm.totalAccounts == cm.active.count + gone.count,
-          "total=\(cm.totalAccounts) active=\(cm.activeAccounts) banned=\(cm.bannedAccounts) retired=\(cm.retiredAccounts)")
+    cemeteryStatsInvariants(n, cm)
+    if raw["by_plan"] != nil || raw["by_source"] != nil { cemeteryGroupInvariants(n, raw, cm) }
     let keys = cm.active.map(\.key) + gone.compactMap(\.key)
     check("\(n) 账号列表里的 Claude 账号各在一处（在用或者已封号），第三方 API 账号不在里面", keys.count == listed.count && Set(keys) == listed)
     check("\(n) 已封号的都标记过，移出、删除的不算封号",
           cm.tombs.allSatisfy { $0.status == .banned } && cm.retired.allSatisfy { $0.status != .banned && $0.tombstoneID == nil && !$0.protected })
     check("\(n) 编号不重复", Set(gone.map(\.id)).count == gone.count)
-    let known = cm.tombs.filter { $0.lifespanSecs != nil }
-    check("\(n) 说不出用了多久的不算进时长的几项",
-          cm.unknownAccounts == cm.tombs.count - known.count
-          && cm.earlyAccounts == known.filter(\.under48h).count
-          && cm.buckets.map(\.banned).reduce(0, +) == known.count
-          && cm.buckets.map(\.active).reduce(0, +) == cm.active.filter { $0.ageSecs != nil }.count
-          && known.isEmpty == (cm.earlyPct == nil) && known.isEmpty == (cm.medianLifespanSecs == nil)
-          && cm.shortestLifespanSecs == known.compactMap(\.lifespanSecs).min() && cm.longestLifespanSecs == known.compactMap(\.lifespanSecs).max())
+    check("\(n) 「账号用了多久」几段加起来是有使用记录的",
+          cm.buckets.map(\.banned).reduce(0, +) == cm.tombs.filter { $0.lifespanSecs != nil }.count
+          && cm.buckets.map(\.active).reduce(0, +) == cm.active.filter { $0.ageSecs != nil }.count)
     check("\(n) 用了多久和从什么时候开始用一起有、一起没有",
           cm.active.allSatisfy { ($0.ageSecs == nil) == ($0.bornEpoch == nil) } && gone.allSatisfy { ($0.lifespanSecs == nil) == ($0.bornEpoch == nil) })
-    let pcts = [cm.earlyPct, cm.survival48hPct, cm.survival7dPct, cm.survival14dPct, cm.survival30dPct].compactMap { $0 }
-    check("\(n) 百分比在 0～100 之间，存活率越往后越低",
-          pcts.allSatisfy { $0 >= 0 && $0 <= 100 }
-          && [cm.survival48hPct, cm.survival7dPct, cm.survival14dPct, cm.survival30dPct].compactMap { $0 }.isDescending)
-    let cost = cm.bannedUSD != nil
+    let cost = cm.stats.bannedUSD != nil
     check("\(n) 金额、请求数一起有、一起没有（折合金额关着）",
-          (cost || doc.costTotal == nil) && (cm.bannedRequests != nil) == cost
+          (cost || doc.costTotal == nil)
           && cm.active.allSatisfy { ($0.usd != nil) == cost && ($0.requests != nil) == cost }
           && gone.allSatisfy { ($0.usd != nil) == cost && ($0.requests != nil) == cost })
     check("\(n) 每一项都解码了", ["active", "tombs", "retired", "buckets"].map { (raw[$0] as? [[String: Any]])?.count ?? -1 }
           == [cm.active.count, cm.tombs.count, cm.retired.count, 5])
+}
+
+/// 一份统计（全部的，或者一组的）和它的那几个列表对得上
+private func cemeteryStatsInvariants(_ n: String, _ cm: StateCemetery) {
+    let s = cm.stats, known = cm.tombs.filter { $0.lifespanSecs != nil }, dead = known.compactMap(\.lifespanSecs)
+    check("\(n) 几类账号的个数和列表对得上",
+          s.activeAccounts == cm.active.count && s.bannedAccounts == cm.tombs.count && s.retiredAccounts == cm.retired.count
+          && s.totalAccounts == cm.active.count + cm.tombs.count + cm.retired.count,
+          "total=\(s.totalAccounts) active=\(s.activeAccounts) banned=\(s.bannedAccounts) retired=\(s.retiredAccounts)")
+    check("\(n) 说不出用了多久的不算进时长的几项",
+          s.unknownAccounts == cm.tombs.count - known.count && s.earlyAccounts == known.filter(\.under48h).count
+          && known.isEmpty == (s.earlyPct == nil) && known.isEmpty == (s.medianLifespanSecs == nil)
+          && s.shortestLifespanSecs == dead.min() && s.longestLifespanSecs == dead.max())
+    let rates = s.rates.compactMap { $0 }
+    check("\(n) 百分比在 0～100 之间，存活率越往后越低", (rates + [s.earlyPct ?? 0]).allSatisfy { $0 >= 0 && $0 <= 100 } && rates.isDescending)
+    check("\(n) 金额和请求数一起有", (s.bannedUSD != nil) == (s.bannedRequests != nil))
+    guard cm.grouped else { return }
+    // 曲线：被封的每一种时长掉一级，在四处的高度就是那四个存活率
+    let at = { (day: Double) in s.curve.last { $0.secs <= day * 86_400 }?.pct ?? 100 }
+    check("\(n) 存活率曲线",
+          s.curve.map(\.secs) == Set(dead).sorted().map(Double.init) && zip([100] + s.curve.map(\.pct), s.curve.map(\.pct)).allSatisfy { $0 >= $1 }
+          && zip([2.0, 7, 14, 30], s.rates).allSatisfy { d, pct in pct.map { abs($0 - at(d)) < 0.05 } ?? true },
+          "\(s.curve.map { "\($0.secs) \($0.pct)" }) \(s.rates)")
+}
+
+/// 按套餐、按来源：几组加起来是全部的，每一组都和自己的账号对得上
+private func cemeteryGroupInvariants(_ n: String, _ raw: [String: Any], _ cm: StateCemetery) {
+    check("\(n) 分组、曲线都解码了",
+          ["by_plan", "by_source", "curve"].map { (raw[$0] as? [[String: Any]])?.count ?? -1 } == [cm.byPlan.count, cm.bySource.count, cm.stats.curve.count] && cm.grouped)
+    let all = { (list: [StateCemetery.Group], must: [String], maybe: [String]) in
+        list.prefix(must.count).map(\.id) == must && list.dropFirst(must.count).map(\.id) == maybe.filter { id in list.contains { $0.id == id } }
+            && list.dropFirst(must.count).allSatisfy { $0.stats.totalAccounts > 0 }
+    }
+    check("\(n) 有哪几组", all(cm.byPlan, ["pro", "max", "ultra"], ["other", "unknown"]) && all(cm.bySource, ["own", "bought"], ["unknown"]),
+          "\(cm.byPlan.map(\.id)) \(cm.bySource.map(\.id))")
+    for axis in CemeteryAxis.allCases {
+        let list = cm.groups(axis), sum = { (k: KeyPath<CemeteryStats, Int>) in list.map { $0.stats[keyPath: k] }.reduce(0, +) == cm.stats[keyPath: k] }
+        check("\(n) \(axis.rawValue) 几组加起来是全部的",
+              sum(\.totalAccounts) && sum(\.activeAccounts) && sum(\.bannedAccounts) && sum(\.retiredAccounts) && sum(\.unknownAccounts) && sum(\.earlyAccounts)
+              && abs(list.compactMap(\.stats.bannedUSD).reduce(0, +) - (cm.stats.bannedUSD ?? 0)) < 0.05)
+        for g in list { cemeteryStatsInvariants("\(n) \(axis.rawValue)=\(g.id)", cm.only(g, by: axis)) }
+    }
+    let marked = cm.active.filter(\.planMarked).map(\.planGroup) + (cm.tombs + cm.retired).filter(\.planMarked).map(\.planGroup)
+    check("\(n) 人标的套餐只有 Pro、Max、Ultra", marked.allSatisfy(CemeteryPlan.choices.contains))
 }
 
 private extension Array where Element == Double {
@@ -2336,11 +2370,17 @@ func auditState(_ s: StateDoc) -> [String] {
         a.add("cost_total.unattributed.cost.sync.state", c.sync?.state)
     }
     if let cm = s.cemetery {
-        for (i, x) in cm.active.enumerated() { a.add("cemetery.active[\(i)].plan_tier", x.planTier) }
+        for (i, x) in cm.active.enumerated() {
+            a.add("cemetery.active[\(i)].plan_tier", x.planTier)
+            a.add("cemetery.active[\(i)].plan_group", x.planGroup)
+            a.add("cemetery.active[\(i)].source", x.source)
+        }
         for (k, list) in [("tombs", cm.tombs), ("retired", cm.retired)] {
             for (i, x) in list.enumerated() {
                 a.add("cemetery.\(k)[\(i)].status", x.status)
                 a.add("cemetery.\(k)[\(i)].plan_tier", x.planTier)
+                a.add("cemetery.\(k)[\(i)].plan_group", x.planGroup)
+                a.add("cemetery.\(k)[\(i)].source", x.source)
             }
         }
     }

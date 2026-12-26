@@ -1,5 +1,6 @@
 package com.cca.remote.model
 
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostMacs
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostSessionLimits
@@ -9,6 +10,8 @@ import com.cca.remote.kit.ReviewerKnobs
 import com.cca.remote.kit.jsonObject
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.roundAway
+import com.cca.remote.ui.Texts
+import com.cca.remote.ui.cemeteryGroupName
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -975,6 +978,9 @@ class DemoTweaks {
     val riskUnbannedTombs = HashSet<String>()
     val riskUnmuted = HashSet<String>()
 
+    /** 「Claude 墓碑」页上标过的套餐、来源（账号的编号|plan、source → 标成了什么，空的是清掉了标记） */
+    val cemeteryMarks = HashMap<String, String>()
+
     fun riskWatched(pid: String, tool: String): Boolean = riskWatch[pid + "|" + tool] ?: (tool == "claude")
 
     fun riskSettingsDoc(pid: String): Map<String, Any?> {
@@ -1044,100 +1050,132 @@ class DemoTweaks {
 
     /**
      * 那台电脑的 Claude 墓碑（iPhone 的 hostCemeteryDoc；宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；
-     * 另有两条封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的）和一个移出了账号列表的。移出、删除的补标记了也在「已封号」里，没有 30 天保护期
+     * 另有六条封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的；一条是别的电脑标记的，没有使用记录）和一个移出了账号列表的。
+     * 移出、删除的补标记了也在「已封号」里，没有 30 天保护期。套餐、来源照标过的（cemeteryMarks）
      */
     fun hostCemeteryDoc(accounts: List<Map<String, Any?>>, now: Double): Map<String, Any?> {
         val day = 86400.0
-        class Row(val list: String, val days: Double, val doc: Map<String, Any?>)
+        val tiers = mapOf("pro" to "standard", "max" to "advanced", "ultra" to "premium")
+        val here = "在「studio-mac」上标记"
+
+        // days：用了几天，null 是没有使用记录
+        class Row(val list: String, val days: Double?, val plan: String, val source: String, val doc: Map<String, Any?>)
         val rows = ArrayList<Row>()
 
-        // from：几天前开始用的；days：用了几天
+        // plan：官方的账号信息里看得出来的套餐，空的看不出来；mark：早先标过的套餐、来源；ago：几天前最后一次用；days：用了几天
         fun add(
-            list: String, id: String, name: String, plan: Pair<String, String>, node: String, from: Double, days: Double, cents: Int, reqs: Int,
+            list: String, id: String, name: String, plan: String, mark: Pair<String, String>, node: String, ago: Double, days: Double?, cents: Int, reqs: Int,
             more: Map<String, Any?> = emptyMap(),
         ) {
+            val said = if (list == "active") "" else cemeteryMarks["$id|plan"] ?: mark.first
+            val mine = said.ifEmpty { plan }
+            val source = cemeteryMarks["$id|source"] ?: mark.second
             val d = linkedMapOf<String, Any?>(
-                "id" to id, "name" to name, "plan" to plan.first, "plan_tier" to plan.second, "node" to node,
-                "born" to roundAway(now - from * day), "cents" to cents, "reqs" to reqs,
+                "id" to id, "name" to name, "plan" to if (mine.isEmpty()) "" else Texts.cemeteryGroupName(HostCemetery.Axis.Plan, mine),
+                "plan_tier" to tiers[mine].orEmpty(), "plan_group" to mine.ifEmpty { HostCemetery.unmarked }, "node" to node, "cents" to cents, "reqs" to reqs,
             )
-            if (days < 2) d["early"] = true
+            if (said.isNotEmpty()) d["plan_marked"] = true
+            if (source.isNotEmpty()) d["source"] = source
+            if (days != null) {
+                d["born"] = roundAway(now - (ago + days + (if (list == "active") 0.1 else 0.0)) * day)
+                if (days < 2) d["early"] = true
+            }
             if (list != "active") {
-                d["end"] = roundAway(now - (from - days) * day)
-                d["life"] = (days * day).toInt()
+                d["end"] = roundAway(now - ago * day)
+                d["life"] = days?.let { (it * day).toInt() }
             }
-            rows += Row(list, days, d + more)
+            rows += Row(list, days, mine, source, d + more)
         }
-        val ultra = "Ultra" to "premium"
-        val pro = "Pro" to "standard"
-        fun mine(n: Int, plan: Pair<String, String>, node: String, days: Double, cents: Int, reqs: Int) {
-            val id = DemoAccounts.id(n)
-            val name = accounts.firstOrNull { it["id"] == id }?.get("name") as? String ?: return
-            if (id in riskBanned) {
-                add("tombs", id, name, plan, node, days, days, cents, reqs,
-                    mapOf("status" to "banned", "tomb_id" to id, "protected" to true, "reason" to "在「studio-mac」上标记"))
-            } else {
-                add("active", id, name, plan, node, days, days, cents, reqs)
-            }
-        }
-        mine(1, ultra, "US-B", 41.0, 138536, 6304)
-        mine(3, pro, "US-A", 21.0, 15750, 412)
+
         // 已移出或删除的；补标记过的在「已封号」里
         fun gone(
-            id: String, name: String, plan: Pair<String, String>, node: String, from: Double, days: Double, cents: Int, reqs: Int,
+            id: String, name: String, plan: String, mark: Pair<String, String>, node: String, ago: Double, days: Double?, cents: Int, reqs: Int,
             status: String, reason: String,
         ) {
             if (id in riskBanned) {
-                add("tombs", id, name, plan, node, from, days, cents, reqs,
-                    mapOf("status" to "banned", "tomb_id" to id, "reason" to "在「studio-mac」上标记"))
+                add("tombs", id, name, plan, mark, node, ago, days, cents, reqs, mapOf("status" to "banned", "tomb_id" to id, "reason" to here))
             } else {
-                add("retired", id, name, plan, node, from, days, cents, reqs, mapOf("status" to status, "reason" to reason))
+                add("retired", id, name, plan, mark, node, ago, days, cents, reqs, mapOf("status" to status, "reason" to reason))
             }
         }
-        fun stone(id: String, name: String, node: String, from: Double, days: Double, cents: Int, reqs: Int, reason: String) {
+
+        fun mine(n: Int, plan: String, node: String, days: Double, cents: Int, reqs: Int) {
+            val id = DemoAccounts.id(n)
+            val name = accounts.firstOrNull { it["id"] == id }?.get("name") as? String ?: return
+            val banned = if (id in riskBanned) mapOf("status" to "banned", "tomb_id" to id, "protected" to true, "reason" to here) else emptyMap()
+            add(if (id in riskBanned) "tombs" else "active", id, name, plan, "" to "own", node, 0.0, days, cents, reqs, banned)
+        }
+        mine(1, "ultra", "US-B", 41.0, 138536, 6304)
+        mine(3, "pro", "US-A", 21.0, 15750, 412)
+
+        fun stone(id: String, name: String, plan: String, mark: Pair<String, String>, ago: Double, days: Double, cents: Int, reqs: Int, node: String, reason: String) {
             if (id in riskUnbannedTombs) {
-                gone(id, name, ultra, "", from, days, cents, reqs, "removed", "已从账号列表删除")
+                gone(id, name, plan, mark, "", ago, days, cents, reqs, "removed", "已从账号列表删除")
             } else {
-                val held = if (from - days < 30) mapOf("protected" to true) else emptyMap()
-                add("tombs", id, name, ultra, node, from, days, cents, reqs, mapOf("status" to "banned", "tomb_id" to id, "reason" to reason) + held)
+                val held = if (ago < 30) mapOf("protected" to true) else emptyMap()
+                add("tombs", id, name, plan, mark, node, ago, days, cents, reqs, mapOf("status" to "banned", "tomb_id" to id, "reason" to reason) + held)
             }
         }
-        stone("c0ffee1234567890", "旧测试号", "US-Burn", 6.0, 1.0, 64280, 3120, "官方返回 OAuthAccountOnHoldError（账号被冻结）")
-        stone("2233445566778899", "老主力", "US-A", 65.0, 25.0, 328030, 15820, "在「studio-mac」上标记")
-        gone("1122334455667788", "示例 Team-2", pro, "US-C", 14.0, 10.0, 1850, 94, "parked", "Team「示例 Team」不再分配，已移出账号列表")
+        stone("c0ffee1234567890", "旧测试号", "", "max" to "bought", 5.0, 1.0, 64280, 3120, "US-Burn", "官方返回 OAuthAccountOnHoldError（账号被冻结）")
+        stone("aa10bb20cc30dd40", "小号", "", "max" to "bought", 31.0, 5.0, 21450, 1020, "US-C", here)
+        stone("aa11bb21cc31dd41", "小号 2", "", "pro" to "bought", 37.0, 3.0, 3890, 260, "US-C", here)
+        stone("2233445566778899", "老主力", "ultra", "" to "own", 40.0, 25.0, 328030, 15820, "US-A", here)
+        stone("aa12bb22cc32dd42", "写作号", "max", "" to "own", 43.0, 12.0, 48620, 2310, "US-A", here)
+        add("tombs", "aa13bb23cc33dd43", "w***", "", "" to "", "", 48.0, null, 0, 0, mapOf("status" to "banned", "reason" to "在「macbook-air」上标记"))
+        gone("1122334455667788", "示例 Team-2", "pro", "" to "", "US-C", 4.0, 10.0, 1850, 94, "parked", "Team「示例 Team」不再分配，已移出账号列表")
+
+        // 几个账号合起来的统计：全部的、每一组的都是这几样
+        fun stats(rows: List<Row>): Map<String, Any?> {
+            val tombs = rows.filter { it.list == "tombs" }
+            val seen = rows.mapNotNull { it.days }
+            val lives = tombs.mapNotNull { it.days }.sorted()
+            val n = lives.size
+            fun pct(x: Double): Double = roundAway(x * 1000) / 10
+            // 存活率：每次有账号被封掉一级
+            var left = 1.0
+            val curve = lives.distinct().map { at ->
+                val risk = seen.count { it >= at }
+                left *= (risk - lives.count { it == at }).toDouble() / risk
+                at to left
+            }
+            // 用满几天还没被封的占百分之几；没有用到过那么久、又没有全部被封的说不准
+            fun alive(days: Double): Double? =
+                if (seen.none { it >= days } && (n == 0 || n != seen.size)) null else pct(curve.lastOrNull { it.first <= days }?.second ?: 1.0)
+            fun sum(k: String) = tombs.sumOf { it.doc[k] as? Int ?: 0 }
+            fun secs(d: Double?): Int? = d?.let { (it * day).toInt() }
+            val early = lives.count { it < 2 }
+            val spent = tombs.count { (it.doc["reqs"] as? Int ?: 0) > 0 }
+            return mapOf(
+                "total" to rows.size, "active_n" to rows.count { it.list == "active" }, "banned_n" to tombs.size,
+                "retired_n" to rows.count { it.list == "retired" }, "unknown_n" to tombs.size - n,
+                "early_n" to early, "early_pct" to if (n == 0) null else pct(early.toDouble() / n),
+                "s48h" to alive(2.0), "s7d" to alive(7.0), "s14d" to alive(14.0), "s30d" to alive(30.0),
+                "curve" to curve.map { (days, left) -> listOf((days * day).toInt(), pct(left)) },
+                "median" to secs(if (n == 0) null else (lives[(n - 1) / 2] + lives[n / 2]) / 2),
+                "shortest" to secs(lives.firstOrNull()), "longest" to secs(lives.lastOrNull()),
+                "cents" to sum("cents"), "avg_cents" to if (spent == 0) null else sum("cents") / spent, "reqs" to sum("reqs"),
+            )
+        }
+
+        // 分组：头几个（keep）一直有，别的有账号才有
+        fun split(axis: HostCemetery.Axis, ids: List<String>, keep: Int): List<Map<String, Any?>> =
+            ids.mapIndexedNotNull { i, id ->
+                val mine = rows.filter { (if (axis == HostCemetery.Axis.Plan) it.plan else it.source) == (if (id == HostCemetery.unmarked) "" else id) }
+                if (i < keep || mine.isNotEmpty()) stats(mine) + mapOf("id" to id, "label" to Texts.cemeteryGroupName(axis, id)) else null
+            }
 
         fun list(k: String) = rows.filter { it.list == k }.map { it.doc }.sortedByDescending { it["end"] as? Double ?: 0.0 }
-        val tombs = rows.filter { it.list == "tombs" }
-        val lives = tombs.map { it.days }.sorted()
-        // 用满几天还没被封的占百分之几；没有用到过那么久的说不准
-        fun alive(horizon: Double): Double? {
-            if (rows.none { it.days >= horizon }) return null
-            val left = lives.filter { it <= horizon }.distinct().fold(1.0) { left, at ->
-                val risk = rows.count { it.days >= at }
-                left * (risk - lives.count { it == at }) / risk
-            }
-            return Math.round(left * 1000) / 10.0
-        }
-        val early = lives.count { it < 2 }
-        fun sum(k: String) = tombs.sumOf { it.doc[k] as? Int ?: 0 }
-        fun secs(d: Double?): Int? = d?.let { (it * day).toInt() }
-        val n = lives.size
         val spans = listOf(
             Triple("under_48h", "48 小时内", 0.0..<2.0), Triple("d2_7", "2～7 天", 2.0..<7.0), Triple("d7_14", "7～14 天", 7.0..<14.0),
             Triple("d14_30", "14～30 天", 14.0..<30.0), Triple("over_30d", "30 天以上", 30.0..<9999.0),
         )
-        return mapOf(
-            "total" to rows.size, "active_n" to list("active").size, "banned_n" to n, "retired_n" to list("retired").size, "unknown_n" to 0,
-            "early_n" to early, "early_pct" to if (n == 0) null else Math.round(early * 1000.0 / n) / 10.0,
-            "s48h" to alive(2.0), "s7d" to alive(7.0), "s14d" to alive(14.0), "s30d" to alive(30.0),
-            "median" to secs(if (n == 0) null else (lives[(n - 1) / 2] + lives[n / 2]) / 2),
-            "shortest" to secs(lives.firstOrNull()), "longest" to secs(lives.lastOrNull()),
-            "cents" to sum("cents"), "avg_cents" to if (n == 0) null else sum("cents") / n, "reqs" to sum("reqs"),
-            "buckets" to spans.map { (id, label, days) ->
-                mapOf(
-                    "id" to id, "label" to label, "banned" to lives.count { it in days },
-                    "active" to rows.count { it.list == "active" && it.days in days },
-                )
+        return stats(rows) + mapOf(
+            "buckets" to spans.map { (id, label, span) ->
+                fun within(k: String) = rows.count { r -> r.list == k && r.days?.let { it in span } == true }
+                mapOf("id" to id, "label" to label, "banned" to within("tombs"), "active" to within("active"))
             },
+            "plans" to split(HostCemetery.Axis.Plan, listOf("pro", "max", "ultra", HostCemetery.unmarked), 3),
+            "sources" to split(HostCemetery.Axis.Source, listOf("own", "bought", HostCemetery.unmarked), 2),
             "active" to list("active"), "tombs" to list("tombs"), "retired" to list("retired"),
         )
     }

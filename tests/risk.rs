@@ -7,7 +7,8 @@
 //! 6. Team 服务器双通道端到端加密同步（`/v1/report` + `/v1/view` 的 256B `beacon` 与 `/v1/ledger` 的 1024B 轨迹槽 + 墓碑共享槽，服务端零明文）及跨设备并发 / 跨国跳变检测；
 //! 7. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）；
 //! 8. Claude 墓碑（`cca risk cemetery`、`gui-state` 的 `cemetery`、放给手机的那一份）：哪些算已封号、哪些只是移出删除了，用了多久、花了多少；
-//!    移出、删除以后补标记的（命令行、手机上、经 Team 传到别的设备）只算进这里的统计，不拦别的账号。
+//!    移出、删除以后补标记的（命令行、手机上、经 Team 传到别的设备）只算进这里的统计，不拦别的账号；人标的套餐、来源（`cca risk mark`、
+//!    手机的 `risk_mark`、经 Team 传），和照它们分开的统计、存活率的曲线。
 
 use kit::fleet::{self, CliSession, Device, Server, Team};
 use kit::fsx::{self, wait_for};
@@ -34,6 +35,7 @@ pub const MODULE: Module = Module {
         case!(remote_launch_and_manage_risk_flow),
         case!(claude_cemetery_cli_app_and_phone),
         case!(late_marks_count_but_never_block),
+        case!(plan_and_source_marks_split_the_cemetery),
     ],
 };
 
@@ -1056,11 +1058,43 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     for dev in [&mbp, &mini] {
         assert_eq!(parsed(&dev.ok(&["risk", "--json"]))["active_tombstones"].i64(), 0, "风控那一页没有它");
     }
+    // 人标的套餐、来源也经 Team 传到别的设备；mini 不认识旧号，照记录的编号改，标得晚的算；自己的账号标的不传
+    let marks = |cm: &Value| {
+        let x = grave(cm, "旧号");
+        (x["plan"].str().to_string(), x["source"].str().to_string())
+    };
+    assert_eq!(marks(&there), (String::new(), "unknown".to_string()));
+    mbp.ok(&["risk", "mark", "旧号", "plan", "ultra", "source", "bought"]);
+    mbp.ok(&["risk", "mark", mine, "source", "own"]);
+    mbp.ok(&["risk-sync", "force"]);
+    mini.ok(&["risk-sync", "force"]);
+    assert_eq!(marks(&seen(&mini)), ("Ultra".to_string(), "bought".to_string()));
+    let got = fsx::read_json(&got_f);
+    assert_eq!((got["marks"].list().len(), got["marks"].compact().contains('@')), (1, false), "只有 Team 给的那一个：{got}");
+    for k in ["acct_h", "team"] {
+        assert!(got["marks"][0].get(k).is_none(), "{k} 不传：{got}");
+    }
+    let said = mini.ok(&["risk", "mark", there_id(&seen(&mini)).as_str(), "source", "自养"]);
+    assert_eq!(said, "已把「旧号」标记为自养\n");
+    mini.ok(&["risk-sync", "force"]);
+    mbp.ok(&["risk-sync", "force"]);
+    assert_eq!(
+        (marks(&seen(&mbp)), marks(&seen(&mini))),
+        (("Ultra".into(), "own".into()), ("Ultra".into(), "own".into())),
+        "标得晚的算"
+    );
+    let srv_slots = fsx::read_text(d.join("cost-slots.json"));
+    assert!(!srv_slots.contains("ultra") && !srv_slots.contains("bought"), "服务器上看不到标的是什么");
     mbp.ok(&["risk", "unban", "旧号"]);
     mbp.ok(&["risk", "unban", vet]);
     mbp.ok(&["risk-sync", "force"]);
     mini.ok(&["risk-sync", "force"]);
     assert_eq!((seen(&mini)["banned_accounts"].i64(), row_count(&seen(&mbp), "tombs")), (0, 1), "撤销也传过去；mine 还标记着");
+}
+
+/// 墓碑页上叫 name 的那一个（已封号的）
+fn grave(cm: &Value, name: &str) -> Value {
+    cm["tombs"].list().iter().find(|x| x["name"].str() == name).cloned().unwrap_or_else(|| panic!("没有 {name}：{cm}"))
 }
 
 fn row_count(cm: &Value, k: &str) -> usize {
@@ -1218,6 +1252,30 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     assert_eq!((cm["banned_accounts"].i64(), x["email"].str(), x["protected"].as_bool()), (1, own, Some(false)), "{cm}");
     let pf = a.ok(&["risk-preflight", "cli", Device::KEY, "", "", "", "", "--"]);
     assert_ne!(eval_sh_var(&pf, "RK_STATE"), "hard_block", "{pf}");
+
+    // 标记套餐、来源：不在账号表里的照那一页上的编号，在账号表里的照账号的编号；别的 Team 给过的、别的工具的不认；回的话里没有邮箱
+    let mark = |a: &str, i: &str, m: &str| manage(obj! { "v" => 1, "op" => "risk_mark", "a" => a, "i" => i, "m" => m });
+    let m_plan = mark(&tag(own), "plan", "max");
+    assert_eq!((m_plan["ok"].as_bool(), m_plan["text"].str()), (Some(true), "已把「老号」标记为 Max"), "{m_plan}");
+    let m_src = mark(&alice_tag, "source", "own");
+    assert_eq!((m_src["ok"].as_bool(), m_src["text"].str()), (Some(true), "已把「alice」标记为自养"), "{m_src}");
+    let cm = page();
+    let (gone, live) = (&cm["tombs"][0], cm["active"].list().iter().find(|x| x["name"].str() == "alice").unwrap());
+    assert_eq!(
+        (gone["plan"].str(), gone["plan_tier"].str(), gone["plan_marked"].as_bool()),
+        ("Max", "advanced", Some(true)),
+        "{gone}"
+    );
+    assert_eq!((live["source"].str(), gone["source"].str()), ("own", "unknown"), "{cm}");
+    let m_clear = mark(&tag(own), "plan", "default");
+    assert_eq!((m_clear["ok"].as_bool(), page()["tombs"][0]["plan"].str()), (Some(true), ""), "{m_clear}");
+    for (a, i, m, why) in
+        [(tag(other).as_str(), "plan", "pro", "no_account"), (tag(own).as_str(), "plan", "own", "bad"), ("", "plan", "pro", "bad")]
+    {
+        let no = mark(a, i, m);
+        assert_eq!((no["ok"].as_bool(), no["code"].str()), (Some(false), why), "{i} {m}：{no}");
+    }
+
     let m_undo = manage(obj! { "v" => 1, "op" => "risk_unban", "k" => "claude", "n" => x["tombstone_id"].str() });
     assert_eq!((m_undo["ok"].as_bool(), page()["banned_accounts"].i64()), (Some(true), 0), "{m_undo}");
 
@@ -1532,6 +1590,132 @@ fn claude_cemetery_cli_app_and_phone(t: &mut Ctx) {
     dev.sweep();
     let pat = format!("{}.*(risk-sync|remote-status)", regex::escape(dev.home.to_str().unwrap()));
     wait_for("后台的同步结束", secs(15), || relay::pgrep(&pat).is_empty().then_some(()));
+}
+
+/// 旧号在 mini 上的编号：不认识的账号，墓碑页上那一项的编号就是封号记录的
+fn there_id(cm: &Value) -> String {
+    grave(cm, "旧号")["id"].str().to_string()
+}
+
+/// 人标的套餐、来源（`cca risk mark`）：被封了、删掉了的账号看不出是什么套餐，标了以后按套餐、按来源的统计照它；在用的只有说不出套餐的能标套餐，
+/// 来源都能标；default 清掉；本机只存摘要
+fn plan_and_source_marks_split_the_cemetery(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-marks-");
+    let (alice, bob, api) = (Device::KEY, "副号(bob@example.com)", "接口(api)");
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { alice => "US-A", bob => "US-C" });
+    enable_risk(&mut dev);
+    dev.env.remove("CCA_COST");
+    write_json(
+        dev.cca.join("accounts.json"),
+        &obj! { alice => "US-A", bob => "US-C", api => obj! { "base_url" => "https://api.example.com/anthropic" } },
+    );
+    // alice 登录着，说得出是 Pro；bob 没登录过
+    let login = obj! { "oauthAccount" => obj! { "accountUuid" => "u-alice", "emailAddress" => "alice@example.com", "organizationType" => "claude_pro" } };
+    std::fs::create_dir_all(dev.acct(alice).join("claude")).unwrap();
+    write_json(dev.acct(alice).join("claude/.claude.json"), &login);
+    let now_h = fleet::now() as i64 / 3600 * 3600;
+    let hours = |rows: &[i64]| {
+        json::Obj::from_pairs(
+            rows.iter().map(|h| ((now_h - h * 3600).to_string(), kit::list![1_000_000, 1, 0, 0, 0, 0, 0])).collect(),
+        )
+    };
+    let people =
+        [("one", vec![30 * 24, 29 * 24]), ("two", vec![40 * 24, 20 * 24]), ("alice", vec![50 * 24, 1]), ("bob", vec![3 * 24, 1])];
+    let pairs = |f: &dyn Fn(&str, &[i64]) -> (String, Value)| json::Obj::from_pairs(people.iter().map(|(n, h)| f(n, h)).collect());
+    write_json(
+        dev.cca.join("cost/local.json"),
+        &obj! {
+            "v" => 1,
+            "who" => pairs(&|n, _| (format!("claude:u-{n}-000001"), format!("{n}@example.com").into())),
+            "acc" => pairs(&|n, h| (format!("claude:u-{n}-000001"), hours(h).into())),
+            "managed" => pairs(&|n, _| (format!("claude:{n}@example.com"), Value::from(1))),
+        },
+    );
+    for who in ["one@example.com", "two@example.com"] {
+        dev.ok(&["risk", "banned", who]);
+    }
+    let app = || parsed(&dev.ok_with(&["gui-state"], "", &[("CCA_RO", "1")]))["cemetery"].clone();
+    let group = |cm: &Value, by: &str, id: &str| cm[by].list().iter().find(|g| g["id"].str() == id).cloned();
+    let count = |cm: &Value, by: &str, id: &str| group(cm, by, id).map_or(-1, |g| g["total_accounts"].i64());
+
+    // 没标的时候：alice 照官方的账号信息，别的在「没标记」里
+    let cm = app();
+    assert_eq!((count(&cm, "by_plan", "pro"), count(&cm, "by_plan", "max"), count(&cm, "by_plan", "unknown")), (1, 0, 3), "{cm}");
+    assert_eq!((count(&cm, "by_source", "own"), count(&cm, "by_source", "unknown")), (0, 4), "{cm}");
+    let page = dev.ok(&["risk", "cemetery"]);
+    assert!(
+        page.contains("有 3 个不知道是什么套餐，运行 cca risk mark <账号> plan pro|max|ultra 标一下")
+            && page.contains("想把自养和外采的分开对比"),
+        "{page}"
+    );
+
+    // 一次标两样、标中文的叫法、不分大小写
+    let events = dev.home.join("mark-events");
+    let r = dev.run_with(
+        &["risk", "mark", "one@example.com", "plan", "MAX", "source", "外采"],
+        "",
+        &[("CCA_EVENTS", events.to_str().unwrap())],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "已把「one@example.com」标记为 Max、外采\n"), "{}", r.err);
+    assert!(fsx::read_text(&events).contains(r#""ev":"result","code":"risk_mark""#), "{}", fsx::read_text(&events));
+    assert_eq!(dev.ok(&["risk", "mark", "two@example.com", "source", "own"]), "已把「two@example.com」标记为自养\n");
+    assert_eq!(dev.ok(&["risk", "mark", "alice", "source", "own"]), "已把「alice」标记为自养\n");
+    assert_eq!(dev.ok(&["risk", "mark", "副号", "plan", "ultra"]), "已把「副号」标记为 Ultra\n", "在用的，说不出套餐的能标");
+    let cm = app();
+    let (max, own) = (group(&cm, "by_plan", "max").unwrap(), group(&cm, "by_source", "own").unwrap());
+    let one_life = 86400 + 3600;
+    assert_eq!(
+        (max["banned_accounts"].i64(), max["curve"].compact()),
+        (1, format!(r#"[{{"secs":{one_life},"pct":0.0}}]"#)),
+        "{max}"
+    );
+    assert_eq!((max["survival_48h_pct"].f64(), max["early_accounts"].i64(), max["banned_usd"].f64()), (0.0, 1, 2.0), "{max}");
+    assert_eq!((own["total_accounts"].i64(), own["banned_accounts"].i64(), own["survival_14d_pct"].f64()), (2, 1, 100.0), "{own}");
+    assert_eq!(own["survival_30d_pct"].f64(), 50.0, "自养的两个，一个 20 天被封：{own}");
+    assert_eq!(
+        (count(&cm, "by_plan", "ultra"), count(&cm, "by_plan", "unknown"), count(&cm, "by_source", "unknown")),
+        (1, 1, 1),
+        "{cm}"
+    );
+    let bob_row = cm["active"].list().iter().find(|x| x["key"].str() == bob).unwrap();
+    assert_eq!(
+        (bob_row["plan"].str(), bob_row["plan_tier"].str(), bob_row["plan_marked"].as_bool()),
+        ("Ultra", "premium", Some(true)),
+        "{bob_row}"
+    );
+    let page = dev.ok(&["risk", "cemetery"]);
+    for want in ["按套餐", "按来源", "  ◆ Max ", "†", "有 1 个没标记来源", "one@example.com  Max · 外采 · 用了 1 天 1 小时"]
+    {
+        assert!(page.contains(want), "{want}\n{page}");
+    }
+
+    // 只存摘要；清掉；不能标的说清楚
+    let kept = fsx::read_json(dev.cca.join("risk/local.json"))["marks"].clone();
+    assert!(kept.list().len() == 4 && !kept.compact().contains('@') && !kept.compact().contains("example"), "{kept}");
+    assert_eq!(
+        dev.ok(&["risk", "mark", "one@example.com", "plan", "default", "source", "own"]),
+        "已把「one@example.com」标记为自养，清掉了套餐的标记\n"
+    );
+    assert_eq!(dev.ok(&["risk", "mark", "one@example.com", "source", "default"]), "已清掉「one@example.com」的来源标记\n");
+    let cm = app();
+    assert_eq!((count(&cm, "by_plan", "max"), count(&cm, "by_source", "bought")), (0, 0), "{cm}");
+    for (args, code, said) in [
+        (vec!["alice", "plan", "max"], "unsupported", "「alice」还在用，套餐照官方的账号信息显示，不用标记"),
+        (vec!["接口", "source", "own"], "unsupported", "第三方 API 账号"),
+        (vec!["nobody@example.com", "plan", "max"], "no_account", "nobody@example.com"),
+        (vec!["alice"], "bad_args", "用法：cca risk mark"),
+        (vec!["alice", "source", "max"], "bad_args", "用法：cca risk mark"),
+        (vec!["alice", "source", "own", "source", "bought"], "bad_args", "用法：cca risk mark"),
+    ] {
+        let ev = d.join("events");
+        let _ = std::fs::remove_file(&ev);
+        let r = dev.run_with(&[&["risk", "mark"], args.as_slice()].concat(), "", &[("CCA_EVENTS", ev.to_str().unwrap())]);
+        assert!(r.code == 1 && r.err.contains(said), "{args:?} {} {}", r.code, r.err);
+        assert!(fsx::read_text(&ev).contains(&format!("\"code\":\"{code}\"")), "{args:?} {}", fsx::read_text(&ev));
+    }
+    let r = dev.run_with(&["risk", "mark", "alice", "source", "own"], "", &[("CCA_TOOL", "codex")]);
+    assert!(r.code == 1 && r.err.contains("只有 Claude 账号能标"), "{} {}", r.code, r.err);
+    dev.sweep();
 }
 
 /// 账号移出、删除以后才说它被封了（`cca risk banned <邮箱>`）：算进 Claude 墓碑的已封号，封号时间按最后一次使用算；不拦别的账号、不进风控那一页

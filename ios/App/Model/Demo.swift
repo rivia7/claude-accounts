@@ -404,6 +404,19 @@ final class DemoBackend: Backend {
             // 「Claude 墓碑」页上还在账号列表里的、移出或删除以后补标记的，记录的编号用的是账号的（hostCemeteryDoc）
             if tweaks.riskBanned.remove(tb) == nil { tweaks.riskUnbannedTombs.insert(tb) }
             return .done(text: "已撤销封号记录 #\(String(tb.prefix(8)))")
+        case .riskMark(let a, let axis, let value):
+            // 「Claude 墓碑」页上标记套餐、来源（hostCemeteryDoc），和真的 cca risk mark 一样说
+            let cm = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)?.cemetery
+            let live = cm?.active.first { $0.id == a }
+            guard let name = live?.name ?? cm.flatMap({ cm in (cm.tombs + cm.retired).first { $0.id == a }?.name }) else {
+                return .refused(code: "no_account", text: "")
+            }
+            if axis == .plan, !value.isEmpty, live?.planMarkable == false {
+                return .refused(code: "unsupported", text: "「\(name)」还在用，套餐照官方的账号信息显示，不用标记")
+            }
+            tweaks.cemeteryMarks[a + "|" + axis.rawValue] = value
+            if value.isEmpty { return .done(text: "已清掉「\(name)」的\(axis == .plan ? "套餐" : "来源")标记") }
+            return .done(text: "已把「\(name)」标记为\(axis == .plan ? " " : "")\(Texts.cemeteryGroupName(axis, value))")
         }
         return .done(text: "")
     }
@@ -1433,6 +1446,8 @@ struct DemoTweaks {
     var riskBanned: Set<String> = []
     var riskUnbannedTombs: Set<String> = []
     var riskUnmuted: Set<String> = []
+    /// 「Claude 墓碑」页上标过的套餐、来源（账号的编号|plan、source → 标成了什么，空的是清掉了标记）
+    var cemeteryMarks: [String: String] = [:]
 
     func riskWatched(_ pid: String, _ tool: String) -> Bool { riskWatch[pid + "|" + tool] ?? (tool == "claude") }
 
@@ -1488,90 +1503,122 @@ struct DemoTweaks {
         return (name, f.string(from: Date(timeIntervalSince1970: end)))
     }
 
-    /// 那台电脑的 Claude 墓碑（宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；另有两条
-    /// 封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的）和一个移出了账号列表的。移出、删除的补标记了也在「已封号」里，没有 30 天保护期
+    /// 那台电脑的 Claude 墓碑（宿主的 cemetery，照 cca 的 cemetery.rs 算）：在用的是它上面的 Claude 账号，标记过已封号的在「已封号」里；另有六条
+    /// 封号记录（5 天前的那条就是账号风控页上的那条，撤销了的算已删除的；一条是别的电脑标记的，没有使用记录）和一个移出了账号列表的。移出、删除的
+    /// 补标记了也在「已封号」里，没有 30 天保护期。套餐、来源照标过的（cemeteryMarks）
     func hostCemeteryDoc(accounts: [[String: Any]], now: Double) -> [String: Any] {
-        let day = 86400.0
-        var rows: [(list: String, days: Double, doc: [String: Any])] = []
-        // from：几天前开始用的；days：用了几天
-        func add(_ list: String, _ id: String, _ name: String, _ plan: (String, String), _ node: String, from: Double, days: Double,
+        struct Row {
+            let list: String
+            /// 用了几天；nil 是没有使用记录
+            let days: Double?
+            let plan: String
+            let source: String
+            let doc: [String: Any]
+        }
+        let day = 86400.0, tiers = ["pro": "standard", "max": "advanced", "ultra": "premium"]
+        var rows: [Row] = []
+        // plan：官方的账号信息里看得出来的套餐，空的看不出来；mark：早先标过的套餐、来源；ago：几天前最后一次用；days：用了几天
+        func add(_ list: String, _ id: String, _ name: String, _ plan: String, mark: (plan: String, source: String), _ node: String, ago: Double, days: Double?,
                  _ cents: Int, _ reqs: Int, _ more: [String: Any] = [:]) {
-            var d: [String: Any] = ["id": id, "name": name, "plan": plan.0, "plan_tier": plan.1, "node": node,
-                                    "born": (now - from * day).rounded(), "cents": cents, "reqs": reqs]
-            if days < 2 { d["early"] = true }
-            if list != "active" {
-                d["end"] = (now - (from - days) * day).rounded()
-                d["life"] = Int(days * day)
+            let said = list == "active" ? "" : cemeteryMarks[id + "|plan"] ?? mark.plan, mine = said.isEmpty ? plan : said
+            let source = cemeteryMarks[id + "|source"] ?? mark.source
+            var d: [String: Any] = ["id": id, "name": name, "plan": mine.isEmpty ? "" : Texts.cemeteryGroupName(.plan, mine), "plan_tier": tiers[mine] ?? "",
+                                    "plan_group": mine.isEmpty ? HostCemetery.unmarked : mine, "node": node, "cents": cents, "reqs": reqs]
+            if !said.isEmpty { d["plan_marked"] = true }
+            if !source.isEmpty { d["source"] = source }
+            if let days {
+                d["born"] = (now - (ago + days + (list == "active" ? 0.1 : 0)) * day).rounded()
+                if days < 2 { d["early"] = true }
             }
-            rows.append((list, days, d.merging(more) { $1 }))
+            if list != "active" {
+                d["end"] = (now - ago * day).rounded()
+                d["life"] = days.map { Int($0 * day) }
+            }
+            rows.append(Row(list: list, days: days, plan: mine, source: source, doc: d.merging(more) { $1 }))
         }
         // 已移出或删除的；补标记过的在「已封号」里
-        func gone(_ id: String, _ name: String, _ plan: (String, String), _ node: String, _ from: Double, _ days: Double, _ cents: Int, _ reqs: Int,
-                  _ status: String, _ reason: String) {
+        func gone(_ id: String, _ name: String, _ plan: String, mark: (plan: String, source: String), _ node: String, ago: Double, days: Double?,
+                  _ cents: Int, _ reqs: Int, _ status: String, _ reason: String) {
             if riskBanned.contains(id) {
-                add("tombs", id, name, plan, node, from: from, days: days, cents, reqs,
-                    ["status": "banned", "tomb_id": id, "reason": "在「studio-mac」上标记"])
+                add("tombs", id, name, plan, mark: mark, node, ago: ago, days: days, cents, reqs, ["status": "banned", "tomb_id": id, "reason": "在「studio-mac」上标记"])
             } else {
-                add("retired", id, name, plan, node, from: from, days: days, cents, reqs, ["status": status, "reason": reason])
+                add("retired", id, name, plan, mark: mark, node, ago: ago, days: days, cents, reqs, ["status": status, "reason": reason])
             }
         }
-        let ultra = ("Ultra", "premium"), pro = ("Pro", "standard")
-        let mine: [(String, (String, String), String, Double, Int, Int)] = [
-            (DemoAccounts.id(1), ultra, "US-B", 41, 138536, 6304), (DemoAccounts.id(3), pro, "US-A", 21, 15750, 412),
-        ]
-        for (id, plan, node, days, cents, reqs) in mine {
+        for (id, plan, node, days, cents, reqs) in [(DemoAccounts.id(1), "ultra", "US-B", 41.0, 138536, 6304), (DemoAccounts.id(3), "pro", "US-A", 21.0, 15750, 412)] {
             guard let name = accounts.first(where: { $0["id"] as? String == id })?["name"] as? String else { continue }
             let banned: [String: Any] = ["status": "banned", "tomb_id": id, "protected": true, "reason": "在「studio-mac」上标记"]
-            add(riskBanned.contains(id) ? "tombs" : "active", id, name, plan, node, from: days, days: days, cents, reqs,
-                riskBanned.contains(id) ? banned : [:])
+            add(riskBanned.contains(id) ? "tombs" : "active", id, name, plan, mark: ("", "own"), node, ago: 0, days: days, cents, reqs, riskBanned.contains(id) ? banned : [:])
         }
-        for (id, name, from, days, cents, reqs, node, reason) in [
-            ("c0ffee1234567890", "旧测试号", 6.0, 1.0, 64280, 3120, "US-Burn", "官方返回 OAuthAccountOnHoldError（账号被冻结）"),
-            ("2233445566778899", "老主力", 65.0, 25.0, 328030, 15820, "US-A", "在「studio-mac」上标记"),
+        let here = "在「studio-mac」上标记"
+        for (id, name, plan, mark, ago, days, cents, reqs, node, reason) in [
+            ("c0ffee1234567890", "旧测试号", "", ("max", "bought"), 5.0, 1.0, 64280, 3120, "US-Burn", "官方返回 OAuthAccountOnHoldError（账号被冻结）"),
+            ("aa10bb20cc30dd40", "小号", "", ("max", "bought"), 31, 5, 21450, 1020, "US-C", here),
+            ("aa11bb21cc31dd41", "小号 2", "", ("pro", "bought"), 37, 3, 3890, 260, "US-C", here),
+            ("2233445566778899", "老主力", "ultra", ("", "own"), 40, 25, 328030, 15820, "US-A", here),
+            ("aa12bb22cc32dd42", "写作号", "max", ("", "own"), 43, 12, 48620, 2310, "US-A", here),
         ] {
             if riskUnbannedTombs.contains(id) {
-                gone(id, name, ultra, "", from, days, cents, reqs, "removed", "已从账号列表删除")
+                gone(id, name, plan, mark: mark, "", ago: ago, days: days, cents, reqs, "removed", "已从账号列表删除")
             } else {
-                add("tombs", id, name, ultra, node, from: from, days: days, cents, reqs,
-                    ["status": "banned", "tomb_id": id, "reason": reason].merging(from - days < 30 ? ["protected": true] : [:]) { $1 })
+                add("tombs", id, name, plan, mark: mark, node, ago: ago, days: days, cents, reqs,
+                    ["status": "banned", "tomb_id": id, "reason": reason].merging(ago < 30 ? ["protected": true] : [:]) { $1 })
             }
         }
-        gone("1122334455667788", "示例 Team-2", pro, "US-C", 14, 10, 1850, 94, "parked", "Team「示例 Team」不再分配，已移出账号列表")
+        add("tombs", "aa13bb23cc33dd43", "w***", "", mark: ("", ""), "", ago: 48, days: nil, 0, 0, ["status": "banned", "reason": "在「macbook-air」上标记"])
+        gone("1122334455667788", "示例 Team-2", "pro", mark: ("", ""), "US-C", ago: 4, days: 10, 1850, 94, "parked", "Team「示例 Team」不再分配，已移出账号列表")
 
+        // 几个账号合起来的统计：全部的、每一组的都是这几样
+        func stats(_ rows: [Row]) -> [String: Any] {
+            let tombs = rows.filter { $0.list == "tombs" }, seen = rows.compactMap(\.days), lives = tombs.compactMap(\.days).sorted(), n = lives.count
+            // 存活率：每次有账号被封掉一级
+            var left = 1.0, curve: [(days: Double, left: Double)] = []
+            for at in Set(lives).sorted() {
+                let risk = seen.filter { $0 >= at }.count
+                left *= Double(risk - lives.filter { $0 == at }.count) / Double(risk)
+                curve.append((at, left))
+            }
+            let pct = { (x: Double) in (x * 1000).rounded() / 10 }
+            // 用满几天还没被封的占百分之几；没有用到过那么久、又没有全部被封的说不准
+            let alive = { (days: Double) -> Any in
+                guard seen.contains(where: { $0 >= days }) || (n > 0 && n == seen.count) else { return NSNull() }
+                return pct(curve.last { $0.days <= days }?.left ?? 1)
+            }
+            let early = lives.filter { $0 < 2 }.count, sum = { (k: String) in tombs.compactMap { $0.doc[k] as? Int }.reduce(0, +) }
+            let secs = { (d: Double?) -> Any in d.map { Int($0 * day) } ?? NSNull() }
+            let spent = tombs.filter { ($0.doc["reqs"] as? Int ?? 0) > 0 }.count
+            return [
+                "total": rows.count, "active_n": rows.filter { $0.list == "active" }.count, "banned_n": tombs.count,
+                "retired_n": rows.filter { $0.list == "retired" }.count, "unknown_n": tombs.count - n,
+                "early_n": early, "early_pct": n == 0 ? NSNull() : pct(Double(early) / Double(n)) as Any,
+                "s48h": alive(2), "s7d": alive(7), "s14d": alive(14), "s30d": alive(30), "curve": curve.map { [Int($0.days * day), pct($0.left)] as [Any] },
+                "median": secs(n == 0 ? nil : (lives[(n - 1) / 2] + lives[n / 2]) / 2), "shortest": secs(lives.first), "longest": secs(lives.last),
+                "cents": sum("cents"), "avg_cents": spent == 0 ? NSNull() : sum("cents") / spent as Any, "reqs": sum("reqs"),
+            ]
+        }
+        // 分组：头几个（keep）一直有，别的有账号才有
+        func split(_ axis: HostCemetery.Axis, _ ids: [String], keep: Int) -> [[String: Any]] {
+            ids.enumerated().compactMap { i, id in
+                let mine = rows.filter { r in (axis == .plan ? r.plan : r.source) == (id == HostCemetery.unmarked ? "" : id) }
+                return i < keep || !mine.isEmpty ? stats(mine).merging(["id": id, "label": Texts.cemeteryGroupName(axis, id)]) { $1 } : nil
+            }
+        }
         func list(_ k: String) -> [[String: Any]] {
             rows.filter { $0.list == k }.map(\.doc).sorted { ($0["end"] as? Double ?? 0) > ($1["end"] as? Double ?? 0) }
         }
-        let tombs = rows.filter { $0.list == "tombs" }
-        let lives = tombs.map(\.days).sorted()
-        // 用满几天还没被封的占百分之几；没有用到过那么久的说不准
-        func alive(_ horizon: Double) -> Any {
-            guard rows.contains(where: { $0.days >= horizon }) else { return NSNull() }
-            let left = Set(lives.filter { $0 <= horizon }).sorted().reduce(1.0) { left, at in
-                let risk = rows.filter { $0.days >= at }.count
-                return left * Double(risk - lives.filter { $0 == at }.count) / Double(risk)
-            }
-            return (left * 1000).rounded() / 10
-        }
-        let early = lives.filter { $0 < 2 }.count
-        let sum = { (k: String) in tombs.compactMap { $0.doc[k] as? Int }.reduce(0, +) }
-        let secs = { (d: Double?) -> Any in d.map { Int($0 * day) } ?? NSNull() }
-        let n = lives.count
         let spans: [(String, String, Range<Double>)] = [
             ("under_48h", "48 小时内", 0..<2), ("d2_7", "2～7 天", 2..<7), ("d7_14", "7～14 天", 7..<14), ("d14_30", "14～30 天", 14..<30),
             ("over_30d", "30 天以上", 30..<9999),
         ]
-        return [
-            "total": rows.count, "active_n": list("active").count, "banned_n": n, "retired_n": list("retired").count, "unknown_n": 0,
-            "early_n": early, "early_pct": n == 0 ? NSNull() : (Double(early) / Double(n) * 1000).rounded() / 10 as Any,
-            "s48h": alive(2), "s7d": alive(7), "s14d": alive(14), "s30d": alive(30),
-            "median": secs(n == 0 ? nil : (lives[(n - 1) / 2] + lives[n / 2]) / 2), "shortest": secs(lives.first), "longest": secs(lives.last),
-            "cents": sum("cents"), "avg_cents": n == 0 ? NSNull() : sum("cents") / n as Any, "reqs": sum("reqs"),
+        func within(_ k: String, _ days: Range<Double>) -> Int { rows.filter { $0.list == k && $0.days.map(days.contains) == true }.count }
+        let rest: [String: Any] = [
             "buckets": spans.map { id, label, days in
-                ["id": id, "label": label, "banned": lives.filter(days.contains).count,
-                 "active": rows.filter { $0.list == "active" && days.contains($0.days) }.count] as [String: Any]
+                ["id": id, "label": label, "banned": within("tombs", days), "active": within("active", days)] as [String: Any]
             },
+            "plans": split(.plan, ["pro", "max", "ultra", HostCemetery.unmarked], keep: 3), "sources": split(.source, ["own", "bought", HostCemetery.unmarked], keep: 2),
             "active": list("active"), "tombs": list("tombs"), "retired": list("retired"),
         ]
+        return stats(rows).merging(rest) { $1 }
     }
 
     /// 示例 Team 定的两个中转（代号是演示的）

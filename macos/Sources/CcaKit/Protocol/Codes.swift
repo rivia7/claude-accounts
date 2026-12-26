@@ -462,11 +462,13 @@ struct ResultCode: KnownValues {
     static let browserSync = ResultCode(rawValue: "browser_sync")
     /// 「全部同步」：存得了云端的账号现在就和云端同步了一遍（`cca browser sync now --all`，cca 4.1.2 起）
     static let browserSyncNow = ResultCode(rawValue: "browser_sync_now")
-    /// `cca [codex|agy] risk set|unmute|banned|unban`（PROTOCOL 2.2、4.1）
+    /// `cca [codex|agy] risk set|unmute|banned|unban|mark`（PROTOCOL 2.2、4.1）
     static let riskSettings = ResultCode(rawValue: "risk_settings")
     static let riskUnmute = ResultCode(rawValue: "risk_unmute")
     static let riskBanned = ResultCode(rawValue: "risk_banned")
     static let riskUnban = ResultCode(rawValue: "risk_unban")
+    /// `cca risk mark`：标好了（清掉了）一个 Claude 账号的套餐、来源
+    static let riskMark = ResultCode(rawValue: "risk_mark")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .iosReady, .iosForgotten, .iosTested, .iosLoggedIn, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
@@ -475,7 +477,7 @@ struct ResultCode: KnownValues {
                                          .costReview, .fpThreshold, .sessionLimits, .reviewer, .relay, .edition, .exitTz, .swarmUpdated,
                                          .browserBackup, .browserRestore, .browserExport, .browserImport, .browserPush, .browserPull, .browserKernel,
                                          .browserSetup, .browserConfig, .browserBackupAll, .browserSync, .browserSyncNow,
-                                         .riskSettings, .riskUnmute, .riskBanned, .riskUnban]
+                                         .riskSettings, .riskUnmute, .riskBanned, .riskUnban, .riskMark]
 }
 
 struct FailCode: KnownValues {

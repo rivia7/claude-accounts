@@ -1,3 +1,4 @@
+import CcaRemoteKit
 import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
@@ -216,8 +217,14 @@ struct CcaApp: App {
             // 头一台能管理的电脑的「账号风控」（总览那台电脑的「⋯」推进来的那一页）：默认只有 Claude 开着检测
             if let p = model.peers.first(where: { model.manageable($0) && model.hasRiskCheck($0) }) { model.openRisk(on: p, .check) }
         case "cemetery":
-            // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的
-            if let p = model.peers.first(where: { model.hasCemetery($0) }) { model.openRisk(on: p, .cemetery) }
+            // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的。按来源分（-axis source）、只看一组（-group max）、滚到哪一节
+            // （-scroll compare、tombs、end）
+            if let p = model.peers.first(where: { model.hasCemetery($0) }) {
+                model.openRisk(on: p, .cemetery)
+                if let axis = value("-axis").flatMap(HostCemetery.Axis.init(rawValue:)) { model.cemeteryAxis = axis }
+                model.cemeteryGroupID = value("-group")
+                model.cemeteryScroll = value("-scroll")
+            }
         case "manage-ask":
             // 远程管理：重置额度前电脑上的 cca 问的那几句（头一台能管理的电脑上还能重置的 ChatGPT 账号，在它的账号页上问）
             if let p = model.peers.first(where: { model.manageable($0) }),

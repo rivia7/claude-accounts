@@ -6,6 +6,7 @@ import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.FramePacer
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostRelay
 import com.cca.remote.kit.HostStatus
@@ -197,6 +198,16 @@ data class AppState(
     val sessionsMode: SessionsMode = SessionsMode.Usage,
     /** 「账号风控」页看风险检测还是 Claude 墓碑（Mac App 的 riskView，默认风险检测），记着；那台电脑只有一样时就是它（riskModeShown） */
     val riskMode: RiskMode = RiskMode.Check,
+    /**
+     * 「Claude 墓碑」页的「分组对比」按什么分、整页只看哪一组（null 是全部账号；iPhone 的 cemeteryAxis、cemeteryGroupID）：换了分法、打开那一页时
+     * 从全部的看起
+     */
+    val cemeteryAxis: HostCemetery.Axis = HostCemetery.Axis.Plan,
+    val cemeteryGroupID: String? = null,
+    /** 在那一页上标的套餐、来源（AppModel.markCemetery）：电脑放上来新的状态以前，界面先照它显示（cemeteryMarked） */
+    val cemeteryMarks: Map<CemeteryMark, CemeteryMarked> = emptyMap(),
+    /** 截图用的（调试版 TestDriver 的 --es scroll）：「Claude 墓碑」页一出来就滚到哪一节（CemeteryPage 的编号） */
+    val cemeteryScroll: String? = null,
     /** 评审导图顶上的「并行评审怎么用」点开、收起过（Mac App 的 reviewGuideOpen），记着；null 是没点过：还没有评过的会话时展开着，有了就收起 */
     val reviewGuideOpen: Boolean? = null,
     /**
@@ -320,11 +331,22 @@ data class AppState(
     fun canOpenRoute(p: Peer): Boolean = manageable(p) && (status(p)?.swarm ?: 0) >= 1
 
     /** 现在请不了的原因（按钮灰着，读屏说这一句）：启动器不在线、没回应，正在等它做上一样；null 是请得了 */
-    fun manageBlocked(p: Peer): String? {
+    fun manageBlocked(p: Peer): String? = manageOffline(p) ?: if (managingOps.containsKey(p.pid)) "正在等电脑完成上一项操作" else null
+
+    /** 启动器不在线、没回应时是为什么 */
+    fun manageOffline(p: Peer): String? {
         val l = listings[p.pid]?.launcher?.takeIf { it.info.canManage } ?: return Texts.manageUnreached("no_session")
-        if (!l.usable) return if (l.busy) "电脑没有回应（可能已休眠）" else "电脑暂时没有连接服务器"
-        if (managingOps.containsKey(p.pid)) return "正在等电脑完成上一项操作"
-        return null
+        return if (l.usable) null else if (l.busy) "电脑没有回应（可能已休眠）" else "电脑暂时没有连接服务器"
+    }
+
+    /** 能在「Claude 墓碑」页上标套餐、来源：那台电脑让这台手机管理它，启动器在线（正在做别的也能标，排着队） */
+    fun canMark(p: Peer): Boolean = manageable(p) && manageOffline(p) == null
+
+    /** 刚标的那一项先照它显示（空的是清掉了）：还排着、正在请的，电脑标好了、新的状态还没放上来的（最多等一分钟）；null 照电脑放上来的 */
+    fun cemeteryMarked(p: Peer, account: String, axis: HostCemetery.Axis, now: Double): String? {
+        val m = cemeteryMarks[CemeteryMark(p.pid, account, axis)] ?: return null
+        val done = m.done ?: return m.value
+        return if (now - done < 60 && (status(p)?.at ?: 0.0) < done) m.value else null
     }
 
     /** 这台电脑正在做的那一样（按钮上写「刷新中…」这类） */
@@ -466,6 +488,9 @@ class AppModel(
     /** 远程启动的新会话照多大起 */
     val grid = TerminalGrid(prefs)
 
+    /** 在「Claude 墓碑」页上标了、还没请的，照点的先后（markCemetery） */
+    private val markQueue = ArrayList<CemeteryMark>()
+
     /** 刚断开了终端：这之前不查列表（System.nanoTime；detach） */
     private var settleUntil: Long? = null
 
@@ -517,6 +542,7 @@ class AppModel(
         toastJob?.cancel()
         for (t in state.value.terminals) t.close()
         launcherJoined.clear()
+        markQueue.clear()
         backend = b
         guide.reset(b.isDemo)
         // 选着的那一页、筛选、折合金额怎么看照旧（iPhone 也只清掉推进去的那几页）
@@ -525,7 +551,7 @@ class AppModel(
                 demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, sessionsMode = it.sessionsMode, costSessionOrder = it.costSessionOrder,
-                riskMode = it.riskMode, reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
+                riskMode = it.riskMode, cemeteryAxis = it.cemeteryAxis, reviewGuideOpen = it.reviewGuideOpen, accountTool = it.accountTool, accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
                 keysPinned = it.keysPinned, dragStats = it.dragStats, dragRate = it.dragRate,
             )
@@ -1257,11 +1283,13 @@ class AppModel(
             }
             if (b !== backend) return@launch // 中途切了演示
             mutable.update { it.copy(managingOps = it.managingOps - peer.pid) }
+            noteMark(op, peer, r)
             when (r) {
                 is ManageResult.Done -> {
                     noteRelay(op, peer, r.text)
                     showToast(Texts.manageDone(op, peer.name, account, teamAlias, r.text), Toast.Style.Success)
-                    followUp(2_000, 8_000)
+                    // 还排着几个要标的（套餐、来源）：都标完了再多查几次
+                    if (markQueue.none { it.pid == peer.pid }) followUp(2_000, 8_000)
                 }
                 ManageResult.Pending -> {
                     noteRelay(op, peer, "")
@@ -1309,7 +1337,65 @@ class AppModel(
                     showToast(Texts.manageUnreached(code), Toast.Style.Warning)
                 }
             }
+            nextMark(peer)
         }
+    }
+
+    // 「Claude 墓碑」页的分组、标记套餐和来源（iPhone 的同名几个，Mac App 的 markCemetery）
+
+    /** 「分组对比」换一种分法：从全部的看起 */
+    fun setCemeteryAxis(a: HostCemetery.Axis) = mutable.update { if (it.cemeteryAxis == a) it else it.copy(cemeteryAxis = a, cemeteryGroupID = null) }
+
+    /** 整页只看哪一组；null 是全部账号 */
+    fun setCemeteryGroup(id: String?) = mutable.update { it.copy(cemeteryGroupID = id) }
+
+    /** 截图用的（TestDriver）：那一页一出来就滚到哪一节；页面滚过了自己清掉 */
+    fun setCemeteryScroll(to: String?) = mutable.update { it.copy(cemeteryScroll = to) }
+
+    /**
+     * 标一个 Claude 账号的套餐、来源；account 是它在「Claude 墓碑」页上的编号，value 空的是清掉标记。电脑一次只做一样、同一台手机两次要隔几秒（joinGap）：
+     * 接着标几个的排着队，一个一个请，不用等上一个
+     */
+    fun markCemetery(account: String, axis: HostCemetery.Axis, value: String, p: Peer) {
+        val mark = CemeteryMark(p.pid, account, axis)
+        mutable.update { it.copy(cemeteryMarks = it.cemeteryMarks + (mark to CemeteryMarked(value))) }
+        if (mark !in markQueue) markQueue += mark
+        nextMark(p)
+    }
+
+    /** 那台电脑没在做别的了：请排着队的下一个 */
+    private fun nextMark(p: Peer) {
+        val s = state.value
+        if (s.managingOps.containsKey(p.pid)) return
+        val mark = markQueue.firstOrNull { it.pid == p.pid } ?: return
+        val m = s.cemeteryMarks[mark] ?: return
+        val why = s.manageOffline(p)
+        if (why != null) {
+            dropMarks(p)
+            showToast(why, Toast.Style.Warning)
+            return
+        }
+        markQueue -= mark
+        manage(ManageOp.RiskMark(mark.account, mark.axis, m.value), p)
+    }
+
+    /** 标的那一项有结果了：标好的记下时候，没标成的不照它显示了。连不上电脑的，后面排着的也不标了 */
+    private fun noteMark(op: ManageOp, p: Peer, r: ManageResult) {
+        if (op !is ManageOp.RiskMark) return
+        val mark = CemeteryMark(p.pid, op.account, op.axis)
+        val again = mark in markQueue // 又改了主意、还排着的先不算
+        when (r) {
+            is ManageResult.Done, ManageResult.Pending -> if (!again) {
+                mutable.update { s -> s.cemeteryMarks[mark]?.let { s.copy(cemeteryMarks = s.cemeteryMarks + (mark to it.copy(done = nowEpoch()))) } ?: s }
+            }
+            is ManageResult.Failed -> dropMarks(p)
+            is ManageResult.Refused, is ManageResult.Consent -> if (!again) mutable.update { it.copy(cemeteryMarks = it.cemeteryMarks - mark) }
+        }
+    }
+
+    private fun dropMarks(p: Peer) {
+        markQueue.removeAll { it.pid == p.pid }
+        mutable.update { s -> s.copy(cemeteryMarks = s.cemeteryMarks.filter { (k, m) -> k.pid != p.pid || m.done != null }) }
     }
 
     /**
@@ -1369,7 +1455,7 @@ class AppModel(
         mutable.update { it.copy(relayTested = if (said != null) it.relayTested + (key to said) else it.relayTested - key) }
     }
 
-    /** 提示里说的账号名字：手机上看到的那个；补标记为已封号的在「Claude 墓碑」页上 */
+    /** 提示里说的账号名字：手机上看到的那个；补标记为已封号、标记套餐和来源的在「Claude 墓碑」页上 */
     private fun manageAccountName(op: ManageOp, p: Peer): String? {
         val id = when (op) {
             is ManageOp.Usage -> op.account
@@ -1390,10 +1476,12 @@ class AppModel(
             is ManageOp.ReviewerKnob -> op.account
             is ManageOp.RiskBan -> op.account
             is ManageOp.RiskUnbanAccount -> op.account
+            is ManageOp.RiskMark -> op.account
             else -> null
         } ?: return null
         val st = state.value.status(p) ?: return null
-        val name = st.accounts.firstOrNull { it.id == id }?.name ?: st.cemetery?.retired?.firstOrNull { it.id == id }?.name
+        val gone = st.cemetery?.let { it.tombs + it.retired }.orEmpty()
+        val name = st.accounts.firstOrNull { it.id == id }?.name ?: gone.firstOrNull { it.id == id }?.name
         return name?.let { Texts.nonEmpty(it) }
     }
 
@@ -1665,6 +1753,7 @@ class AppModel(
     fun openRisk(p: Peer, mode: RiskMode? = null) {
         if (!state.value.canOpenRisk(p)) return
         mode?.let { setRiskMode(it) }
+        setCemeteryGroup(null)
         pushHere(PageRoute.Risk(p.pid))
     }
 

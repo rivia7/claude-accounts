@@ -5,7 +5,7 @@
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱。
-//!   标记为已封号另认「Claude 墓碑」页上已移出或删除了的（`status.rs` 的 `tomb_tag`）
+//!   标记为已封号、标记套餐和来源另认「Claude 墓碑」页上不在账号表里的（`status.rs` 的 `tomb_tag`）
 //! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`；换账号浏览器的配置：`browser_config`；用一份备份换掉账号浏览器现在的资料：
 //!   `browser_restore`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号；恢复浏览器的资料是账号和那一份备份）由启动器自己算，手机说不了别的账号、别的同意项。
@@ -28,7 +28,7 @@ use super::template::{self, tool_named, Pick};
 use crate::cmd::arity;
 use crate::cmd::hub::HubKind;
 use crate::cmd::presence::flock;
-use crate::cmd::risk::cemetery;
+use crate::cmd::risk::{cemetery, marks};
 use crate::core::base::SELF_PATH;
 use crate::core::model::{acct_id, cfg_load, is_api, parse_key};
 use crate::core::policy::{alias_candidates, alias_choices, AliasFrom};
@@ -218,6 +218,8 @@ enum Op {
     RiskBan { account: String },
     /// 撤销封号墓碑或消除疑似封禁（`cca [工具] risk unban <账号或墓碑编号>`）
     RiskUnban { account: Option<String>, tool: Option<String>, tomb: Option<String> },
+    /// 「Claude 墓碑」页上标记一个账号的套餐、来源（`cca risk mark <账号|记录编号> plan|source 值`）；account 是它在那一页上的编号，value 是 default 清掉
+    RiskMark { account: String, item: &'static str, value: &'static str },
 }
 
 impl Op {
@@ -482,6 +484,14 @@ impl Op {
                 }
                 Op::RiskUnban { account: acc, tool: tl, tomb: tb }
             }
+            "risk_mark" => {
+                let item = marks::ITEMS.into_iter().find(|i| d.str("i").as_deref() == Some(i.key))?;
+                let value = match &*d.str("m")? {
+                    "default" => "default",
+                    v => item.values.iter().find(|(id, _)| *id == v)?.0,
+                };
+                Op::RiskMark { account: account()??, item: item.key, value }
+            }
             _ => return None,
         })
     }
@@ -539,6 +549,7 @@ impl Op {
             Op::RiskUnmute { .. } => "恢复换账号提醒",
             Op::RiskBan { .. } => "标记为已封号",
             Op::RiskUnban { .. } => "撤销封号标记",
+            Op::RiskMark { .. } => "标记账号的套餐、来源",
         }
     }
 
@@ -566,6 +577,11 @@ fn left(hub: HubKind, p: &[u8], a: &str) -> Option<String> {
     let all = cemetery::left_accounts(&cfg_load().ok()?, claude()).ok()?;
     let home = super::relay::home_hub() == Some(hub);
     all.into_iter().find(|x| left_seen(x.team.as_deref(), hub, home) && tomb_tag(p, &x.id) == a).map(|x| x.email)
+}
+
+/// 同上，那一页上只有封号记录、说不出是哪个账号的（哪个配对都看得到：status.rs 的 cemetery_for）：记录的编号
+fn stranger(p: &[u8], a: &str) -> Option<String> {
+    cemetery::strangers(&cfg_load().ok()?, claude()).ok()?.into_iter().find(|id| tomb_tag(p, id) == a)
 }
 
 /// 这个工具的账号表里哪些是第三方 API 账号（没有订阅用量可查、额度可重置）
@@ -836,6 +852,14 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             } else {
                 return Err("bad");
             }
+        }
+        Op::RiskMark { account, item, value } => {
+            let who = match find(hub, p, account) {
+                Some(x) if x.tool.name != "claude" || api_keys(x.tool).contains(&x.key) => return Err("unsupported"),
+                Some(x) => x.key,
+                None => left(hub, p, account).or_else(|| stranger(p, account)).ok_or("no_account")?,
+            };
+            (vec![cca("claude", &["risk", "mark", &who, item, value])], None)
         }
         // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
         Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),
@@ -1214,7 +1238,8 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::RiskSet { .. }
             | Op::RiskUnmute { .. }
             | Op::RiskBan { .. }
-            | Op::RiskUnban { .. },
+            | Op::RiskUnban { .. }
+            | Op::RiskMark { .. },
             Some(msg),
         ) = (op, &said.done)
         {
@@ -1425,6 +1450,17 @@ mod tests {
         assert_eq!(op(r#"{"v":1,"op":"usage","k":"codex"}"#), Some(Op::Usage { tool: Some("codex".into()), account: None }));
         assert_eq!(op(&format!(r#"{{"v":1,"op":"usage","a":"{a}"}}"#)), Some(Op::Usage { tool: None, account: Some(a.into()) }));
         assert_eq!(op(r#"{"v":1,"op":"cost"}"#), Some(Op::Cost));
+        // 标记套餐、来源：项和值都要认得，账号不能少
+        let mark = |more: &str| op(&format!(r#"{{"v":1,"op":"risk_mark","a":"{a}"{more}}}"#));
+        assert_eq!(mark(r#","i":"plan","m":"ultra""#), Some(Op::RiskMark { account: a.into(), item: "plan", value: "ultra" }));
+        assert_eq!(
+            mark(r#","i":"source","m":"default""#),
+            Some(Op::RiskMark { account: a.into(), item: "source", value: "default" })
+        );
+        for bad in [r#","i":"plan","m":"own""#, r#","i":"source""#, r#","i":"name","m":"pro""#, ""] {
+            assert_eq!(mark(bad), None, "{bad}");
+        }
+        assert_eq!(op(r#"{"v":1,"op":"risk_mark","i":"plan","m":"pro"}"#), None);
         assert_eq!(op(r#"{"v":1,"op":"remote","on":false}"#), Some(Op::Remote(false)));
         assert_eq!(op(r#"{"v":1,"op":"cost_line","on":true}"#), Some(Op::CostLine(true)));
         assert_eq!(op(r#"{"v":1,"op":"cost_line","on":false}"#), Some(Op::CostLine(false)));

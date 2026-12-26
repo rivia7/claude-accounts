@@ -6,10 +6,11 @@
 //! 2. **14 天轨迹与 30 天封号墓碑通道（零服务端改动复用 `/v1/ledger`）**：
 //!    - 标签 `cca-risk-v1`，账号槽摘要 `presence_aid(salt, "cca-risk-v1:<tool>", email)`，墓碑共享槽摘要 `presence_aid(salt, "cca-risk-tomb-v1", "")`；
 //!    - 墓碑槽里 `tombstones` 是正式的封号记录，`late` 是账号移出或删除以后补的标记（只给 Claude 墓碑那一页统计）：另放一处，因为 4.1.21 及以前的
-//!      cca 不认 `late` 这个标记，放在一起的话会照正式的拦下还在用这个账号的设备；
+//!      cca 不认 `late` 这个标记，放在一起的话会照正式的拦下还在用这个账号的设备；`marks` 是人标的套餐、来源（marks.rs）；
 //!    - zlib 压缩 + 4 字节大端长度 + 1024 字节零填充，每台设备只写自己的槽位、读取其他成员设备的槽位并写入 `~/.cca/risk/team.<tid>.remote.json`。
 
 use super::digest::{ensure_risk_dir, ip_digests, risk_dir};
+use super::marks;
 use super::settings::RiskSettings;
 use super::store::{
     account_team_hub, is_late, load_local, marked_by, slot_key, tomb_is_unbanned, CEMETERY_TTL, PAST_KEYS, TOMBSTONE_TTL,
@@ -306,9 +307,16 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
 
     let put = Dict::new();
     let get = List::new();
+    let remote_path = path::join(&risk_dir(), &hub.kind.file("remote.json"));
+    let prev = load_quiet(&remote_path);
+    let before = prev.as_ref().and_then(|p| p.as_dict());
 
-    // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并）
+    // 1) 本机墓碑槽（含 unban 时间戳，供全队 LWW 合并），人标的套餐、来源另放一个列表
     let tomb_doc = tomb_doc(local, &hub.kind.team(), now);
+    let marked = marks::outgoing(local, before.as_ref(), &hub.kind.team(), now);
+    if !marked.is_empty() {
+        tomb_doc.set("marks", marked);
+    }
     put.set(tomb_aid.as_str(), seal_ledger_doc(&salt, &tomb_aid, &my_fp, &tomb_doc)?);
     get.push(V::from(tomb_aid.as_str()));
 
@@ -366,6 +374,7 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     // 解析其他设备传回的轨迹与墓碑（/v1/ledger 返回在 "cost" 字典下）
     let remote_accounts = Dict::new();
     let remote_tombs = List::new();
+    let mut slots: Vec<Dict> = Vec::new();
     if let Some(accts) = resp.dict("cost").or_else(|| resp.dict("accounts")) {
         if let Some(trows) = accts.list(&tomb_aid) {
             for row in trows.items() {
@@ -379,6 +388,7 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
                         for tb in tombs_in(&dec) {
                             remote_tombs.push(tb);
                         }
+                        slots.push(dec);
                     }
                 }
             }
@@ -413,15 +423,18 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
         }
     }
 
-    let remote_path = path::join(&risk_dir(), &hub.kind.file("remote.json"));
-    let prev = load_quiet(&remote_path);
-    keep_aged(&remote_tombs, prev.as_ref().and_then(|p| p.as_dict()?.list("tombstones")), now);
-    let new_doc = V::Dict(dict! {
+    keep_aged(&remote_tombs, before.as_ref().and_then(|p| p.list("tombstones")), now);
+    let new_doc = dict! {
         "v" => 1,
         "synced_at" => now.trunc() as i64,
         "accounts" => remote_accounts,
         "tombstones" => remote_tombs,
-    });
+    };
+    let marked = marks::incoming(&slots, before.as_ref(), now);
+    if !marked.is_empty() {
+        new_doc.set("marks", marked);
+    }
+    let new_doc = V::Dict(new_doc);
     let changed = prev.as_ref().is_none_or(|p| !p.py_eq(&new_doc));
     save_json(&remote_path, &new_doc, Some(0o600), true)?;
     Ok(changed)

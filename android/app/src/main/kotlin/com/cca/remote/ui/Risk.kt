@@ -2,7 +2,7 @@
 // 标题下面切换（AppState.riskMode，记着；电脑只放上来一样时没有切换）：
 // - 「风险检测」：每种工具一组，列官方账号的风险评分、关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关
 //   每种工具的检测（默认只有 Claude 开着）和启动前的检查，改时间间隔，标记和撤销封号，恢复提醒
-// - 「Claude 墓碑」（Cemetery.kt 的 cemeteryItems）：Claude 账号一般能用多久、哪些被封了
+// - 「Claude 墓碑」（Cemetery.kt 的 cemeteryItems）：Claude 账号一般能用多久、哪些被封了、按套餐和来源比
 // 账号页的「账号风控」一节（AccountRiskSection）也在这里；远程启动前发现风险时弹 LaunchRiskDialog，照样启动还是不启动由用户选。
 package com.cca.remote.ui
 
@@ -51,7 +51,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.AccountStatus
-import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.HostRisk
 import com.cca.remote.kit.HostRiskSettings
 import com.cca.remote.kit.HostStatus
@@ -73,9 +72,10 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
     val peer = state.peers.firstOrNull { it.pid == pid }
     val host = peer?.let { state.status(it) }
     var banConfirm by remember { mutableStateOf<AccountStatus?>(null) }
-    var order by remember { mutableStateOf(HostCemetery.SortOrder.Recent) }
+    val page = rememberCemeteryPage()
+    val motion = rememberMotion()
 
-    PushedPage(model, state, Texts.riskTitle, back) {
+    PushedPage(model, state, Texts.riskTitle, back, list = page.list) {
         if (peer == null || host == null || host.off || !state.canOpenRisk(peer)) {
             pageItem("none", top = 8.dp) {
                 if (peer != null && state.listing(peer) == null) Querying()
@@ -85,12 +85,12 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
         }
         val cemetery = if (state.riskModeShown(peer) == RiskMode.Cemetery) host.cemetery else null
         pageItem("subtitle", top = 8.dp) {
-            Text(if (cemetery != null) Texts.cemeteryIntro else Texts.riskPageSubtitle(host, peer.name), style = Type.callout, color = palette.secondary)
+            Text(if (cemetery != null) Texts.cemeteryIntro(cemetery.grouped) else Texts.riskPageSubtitle(host, peer.name), style = Type.callout, color = palette.secondary)
         }
         if (state.hasRiskCheck(peer) && state.hasCemetery(peer)) {
             pageItem("mode", top = 22.dp) { RiskModePicker(state.riskMode) { model.setRiskMode(it) } }
         }
-        if (cemetery != null) cemeteryItems(model, state, peer, host, cemetery, order, now, tab) { order = it }
+        if (cemetery != null) cemeteryItems(model, state, peer, host, cemetery, page, now, motion, tab)
         else riskItems(model, state, peer, host, now, tab) { banConfirm = it }
         pageItem("uploaded", top = 22.dp) { InfoLabel(UploadedLine.text(listOf(peer to host), now), Glyph.Clock) }
     }

@@ -320,22 +320,27 @@ fun hostRiskJSON(r: HostRisk?): Any? =
 fun hostCemeteryJSON(cm: HostCemetery?): Any? {
     fun gone(t: HostCemetery.TombItem) = mapOf(
         "id" to t.id, "tomb_id" to t.tombstoneID, "status" to t.status, "reason" to t.reason, "name" to t.name, "plan" to t.plan,
-        "plan_tier" to t.planTier, "node" to t.node, "born" to t.bornEpoch, "end" to t.endEpoch, "life" to t.lifespanSecs,
+        "plan_tier" to t.planTier, "plan_group" to t.planGroup, "plan_marked" to t.planMarked, "source" to t.source,
+        "node" to t.node, "born" to t.bornEpoch, "end" to t.endEpoch, "life" to t.lifespanSecs,
         "early" to t.under48h, "cents" to t.cents, "reqs" to t.requests, "protected" to t.protected,
     )
+    fun stats(s: HostCemetery.Stats): Map<String, Any?> = mapOf(
+        "total" to s.totalAccounts, "active_n" to s.activeAccounts, "banned_n" to s.bannedAccounts, "retired_n" to s.retiredAccounts,
+        "unknown_n" to s.unknownAccounts, "early_n" to s.earlyAccounts, "early_pct" to s.earlyPct,
+        "s48h" to s.survival48hPct, "s7d" to s.survival7dPct, "s14d" to s.survival14dPct,
+        "s30d" to s.survival30dPct, "median" to s.medianLifespanSecs, "shortest" to s.shortestLifespanSecs,
+        "longest" to s.longestLifespanSecs, "cents" to s.bannedCents, "avg_cents" to s.bannedAverageCents,
+        "reqs" to s.bannedRequests, "curve" to s.curve.map { listOf(it.secs, it.pct) },
+    )
+    fun groups(l: List<HostCemetery.Group>) = l.map { stats(it.stats) + mapOf("id" to it.id, "label" to it.label) }
     return cm?.let {
-        mapOf(
-            "total" to it.totalAccounts, "active_n" to it.activeAccounts, "banned_n" to it.bannedAccounts, "retired_n" to it.retiredAccounts,
-            "unknown_n" to it.unknownAccounts, "early_n" to it.earlyAccounts, "early_pct" to it.earlyPct,
-            "s48h" to it.survival48hPct, "s7d" to it.survival7dPct, "s14d" to it.survival14dPct,
-            "s30d" to it.survival30dPct, "median" to it.medianLifespanSecs, "shortest" to it.shortestLifespanSecs,
-            "longest" to it.longestLifespanSecs, "cents" to it.bannedCents, "avg_cents" to it.bannedAverageCents,
-            "reqs" to it.bannedRequests,
+        stats(it.stats) + mapOf(
             "buckets" to it.buckets.map { b -> mapOf("id" to b.id, "label" to b.label, "banned" to b.banned, "active" to b.active) },
+            "plans" to groups(it.plans), "sources" to groups(it.sources),
             "active" to it.active.map { a ->
                 mapOf(
-                    "id" to a.id, "name" to a.name, "plan" to a.plan, "plan_tier" to a.planTier, "node" to a.node, "born" to a.bornEpoch,
-                    "early" to a.under48h, "cents" to a.cents, "reqs" to a.requests,
+                    "id" to a.id, "name" to a.name, "plan" to a.plan, "plan_tier" to a.planTier, "plan_group" to a.planGroup, "plan_marked" to a.planMarked,
+                    "source" to a.source, "node" to a.node, "born" to a.bornEpoch, "early" to a.under48h, "cents" to a.cents, "reqs" to a.requests,
                 )
             },
             "tombs" to it.tombs.map(::gone), "retired" to it.retired.map(::gone),
@@ -954,6 +959,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
             val tb = opt("--tomb")
             if (t != null && tb != null) ManageOp.RiskUnbanTomb(t, tb) else rest.firstOrNull()?.let { ManageOp.RiskUnbanAccount(it) }
         }
+        "risk_mark" -> if (rest.size < 3) null else HostCemetery.Axis.entries.firstOrNull { it.raw == rest[1] }?.let { ManageOp.RiskMark(rest[0], it, rest[2].takeIf { v -> v != "default" } ?: "") }
         else -> null
     }
     if (op == null) {

@@ -623,12 +623,16 @@ fun Texts.tombstoneMeta(tb: HostRisk.Tombstone, now: Double): String {
 // ---- Claude 墓碑（iPhone 的 Texts.cemetery…，一字不差；数字都是电脑上算好的，只有在用的账号用了多久照现在的时间算）
 
 val Texts.cemeteryTitle: String get() = "Claude 墓碑"
-val Texts.cemeteryIntro: String get() = "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少。第三方 API 账号不算在内。"
+
+/** grouped：能分组对比的（旧版的电脑没有） */
+fun Texts.cemeteryIntro(grouped: Boolean): String =
+    "看 Claude 账号一般能用多久：哪些被封了、被封前用了多久、花了多少" + (if (grouped) "，不同套餐、自养和外采的差多少" else "") + "。第三方 API 账号不算在内。"
 
 /** 几个数字是怎么算的 */
 val Texts.cemeteryRateNote: String
     get() = "存活率按用过的天数估算：在用的账号只算已经用过的天数，移出或删除的只算到最后一次用它的时候，没有使用记录的不算。折合金额最多算 14 周的。"
 val Texts.cemeteryNoBans: String get() = "还没有封号记录。账号被封了，在它的页面上点「标记为已封号…」，就会记到这里。"
+val Texts.cemeteryNoBansHere: String get() = "这一组还没有账号被封。"
 val Texts.cemeteryBannedNote: String get() = "写着「30 天保护期内」的，cca 不让别的账号用它用过的出口。"
 val Texts.cemeteryRetiredNote: String get() = "不在账号列表里了，不算封号。"
 
@@ -639,21 +643,19 @@ val Texts.cemeteryNoUse: String get() = "没有使用记录"
 /** 百分之几：`57.1%`、`100%`；说不准是 `—` */
 fun Texts.cemeteryPct(pct: Double?): String = pct?.let { fixed(it, if (it % 1.0 == 0.0) 0 else 1) + "%" } ?: "—"
 
-/** 「账号」那一格：大字一行、小字一行 */
-fun Texts.cemeteryAccounts(cm: HostCemetery): Pair<String, String> {
+/** 夜景的左上角（全部账号的）：大字一行、小字一行 */
+fun Texts.cemeteryAccounts(cm: HostCemetery.Stats): Pair<String, String> {
     val use = "${cm.activeAccounts} 个在用"
     val gone = if (cm.retiredAccounts > 0) "另有 ${cm.retiredAccounts} 个已移出或删除" else ""
     if (cm.bannedAccounts == 0) return use to if (gone.isEmpty()) "还没有账号被封" else "还没有账号被封；$gone"
     return "$use · ${cm.bannedAccounts} 个已封号" to if (gone.isEmpty()) "一共 ${cm.totalAccounts} 个 Claude 账号" else "$gone，不算封号"
 }
 
-/** 「存活率」那一格：用满多久没被封的占百分之几 */
-fun Texts.cemeteryRates(cm: HostCemetery): List<Pair<String, String>> =
-    listOf("48 小时" to cm.survival48hPct, "7 天" to cm.survival7dPct, "14 天" to cm.survival14dPct, "30 天" to cm.survival30dPct)
-        .map { (span, pct) -> span to cemeteryPct(pct) }
+/** 四处的存活率：用满多久没被封的占百分之几 */
+fun Texts.cemeteryRates(cm: HostCemetery.Stats): List<Pair<String, String>> = listOf("48 小时", "7 天", "14 天", "30 天").zip(cm.rates) { span, pct -> span to cemeteryPct(pct) }
 
 /** 「48 小时内被封」那一格（有账号被封时）。都没有使用记录时说不出来，不说「没有」 */
-fun Texts.cemeteryEarly(cm: HostCemetery): Pair<String, String> {
+fun Texts.cemeteryEarly(cm: HostCemetery.Stats): Pair<String, String> {
     val mid = cm.medianLifespanSecs
     val lo = cm.shortestLifespanSecs
     val hi = cm.longestLifespanSecs
@@ -668,13 +670,105 @@ fun Texts.cemeteryEarly(cm: HostCemetery): Pair<String, String> {
 }
 
 /** 「封号前的折合金额」那一格；折合金额关着、没有账号被封时没有 */
-fun Texts.cemeteryCost(cm: HostCemetery): Pair<String, String>? {
+fun Texts.cemeteryCost(cm: HostCemetery.Stats): Pair<String, String>? {
     val cents = cm.bannedCents?.takeIf { cm.bannedAccounts > 0 } ?: return null
     val each = cm.bannedAverageCents
     val n = cm.bannedRequests ?: 0
     if (each == null || n == 0) return money(cents.toLong()) to "没有用量记录"
     return money(cents.toLong()) to "平均每个 ${money(each.toLong())} · 共 ${grouped(n.toLong())} 次请求"
 }
+
+// 最上面那张夜景：坡是存活率，碑是已封号的，灯是没被封的
+val Texts.cemeteryRateLabel: String get() = "存活率"
+val Texts.cemeterySpanLabel: String get() = "用满"
+val Texts.cemeteryStoneLabel: String get() = "已封号，碑越大花得越多"
+val Texts.cemeteryLanternLabel: String get() = "在用"
+val Texts.cemeteryGoneLabel: String get() = "已移出或删除"
+
+/** 列表里一行一条的「用了多久」 */
+val Texts.cemeteryLifeHelp: String get() = "五格是 48 小时内、2～7 天、7～14 天、14～30 天、30 天以上"
+
+/** 点了一块碑、一盏灯以后，说明的最后一行 */
+val Texts.cemeteryTapAgain: String get() = "再点一下查看"
+
+/** 刻在碑上的、分组对比里的：几天（不到一天的写几小时），不写零头 */
+fun Texts.cemeteryShortSpan(secs: Int): String =
+    if (secs >= 86400) "${secs / 86400} 天" else if (secs >= 3600) "${secs / 3600} 小时" else "${maxOf(secs / 60, 1)} 分钟"
+
+/** 指着坡上的一处：用满多久、还剩百分之几 */
+fun Texts.cemeteryReading(secs: Double, pct: Double): Pair<String, String> =
+    ("用满 " + cemeteryShortSpan(secs.toInt())) to ("存活率 " + cemeteryPct(Math.round(pct * 10) / 10.0))
+
+/** 指着一块碑、一盏灯：名字下面的两行。套餐、来源（没标的不写），用了多久、花了多少 */
+fun Texts.cemeteryPointed(t: HostCemetery.TombItem): List<String> =
+    pointed(
+        listOf(if (t.status == "banned") "" else cemeteryGoneLabel, t.plan, cemeterySourceName(t.source)),
+        listOf(t.lifespanSecs?.let { "用了 " + span(it.toDouble()) } ?: cemeteryNoUse, spent(t.cents, t.requests)),
+    )
+
+fun Texts.cemeteryPointed(a: HostCemetery.ActiveAccount, now: Double): List<String> =
+    pointed(
+        listOf(cemeteryLanternLabel, a.plan, cemeterySourceName(a.source)),
+        listOf(a.bornEpoch?.let { "已用 " + span(now - it) } ?: cemeteryNoUse, spent(a.cents, a.requests)),
+    )
+
+private fun pointed(vararg lines: List<String>): List<String> =
+    lines.map { l -> l.filter { it.isNotEmpty() }.joinToString(" · ") }.filter { it.isNotEmpty() }
+
+private fun spent(cents: Int, requests: Int): String = if (requests > 0) Texts.money(cents.toLong()) else ""
+
+/** 读屏念的：几个账号、四处的存活率 */
+fun Texts.cemeterySceneLabel(cm: HostCemetery.Stats): String =
+    cemeteryAccounts(cm).first + "。存活率：" + cemeteryRates(cm).joinToString("，") { (span, pct) -> "$span $pct" }
+
+// 分组对比、标记套餐和来源（ManageOp.RiskMark）
+val Texts.cemeteryCompare: String get() = "分组对比"
+val Texts.cemeteryAll: String get() = "看全部账号"
+val Texts.cemeteryOnlyUnmarked: String get() = "只看没标记的"
+val Texts.cemeteryClearMark: String get() = "清掉标记"
+val Texts.cemeteryNoneBanned: String get() = "还没有账号被封"
+
+/** 来源一个都没标过；markable：这台手机能标（允许远程管理） */
+fun Texts.cemeteryNoSource(markable: Boolean): String =
+    "哪些是自养的、哪些是外采的，要你自己标：" + (if (markable) "在下面每个账号的「标记来源」里选" else "在电脑上的「Claude 墓碑」页选") + "。标上以后，这里会比出哪种用得更久。"
+
+fun Texts.cemeteryAxisLabel(axis: HostCemetery.Axis): String = if (axis == HostCemetery.Axis.Plan) "按套餐" else "按来源"
+
+/** 还没标的写在按钮上的 */
+fun Texts.cemeteryMarkLabel(axis: HostCemetery.Axis): String = if (axis == HostCemetery.Axis.Plan) "标记套餐" else "标记来源"
+
+/** 一组的叫法（`plan_group`、`source`；空的、认不出的是没标记） */
+fun Texts.cemeteryGroupName(axis: HostCemetery.Axis, id: String): String =
+    when (axis) {
+        HostCemetery.Axis.Plan -> mapOf("pro" to "Pro", "max" to "Max", "ultra" to "Ultra", "other" to "其他套餐")
+        HostCemetery.Axis.Source -> mapOf("own" to "自养", "bought" to "外采")
+    }[id] ?: "没标记"
+
+/** 自养、外采；没标过是空的 */
+fun Texts.cemeterySourceName(s: String): String =
+    if (s in HostCemetery.Axis.Source.choices) cemeteryGroupName(HostCemetery.Axis.Source, s) else ""
+
+/** 一组有几个账号：“2 个在用 · 3 个已封号” */
+fun Texts.cemeteryGroupCounts(s: HostCemetery.Stats): String {
+    if (s.totalAccounts == 0) return "还没有账号"
+    val all = listOf(s.activeAccounts to "在用", s.bannedAccounts to "已封号", s.retiredAccounts to "已移出或删除")
+    return all.filter { it.first > 0 }.joinToString(" · ") { (n, what) -> "$n 个$what" }
+}
+
+/** 一组的两行小字：(说的是什么, 多少)；还没有账号被封的没有，写 `cemeteryNoneBanned` */
+fun Texts.cemeteryGroupFacts(s: HostCemetery.Stats): List<Pair<String, String>> {
+    if (s.bannedAccounts == 0) return emptyList()
+    val used = (if (s.bannedAccounts - s.unknownAccounts > 1) "被封前用了（中位数）" else "被封前用了") to (s.medianLifespanSecs?.let { cemeteryShortSpan(it) } ?: "—")
+    return if (s.bannedCents == null) listOf(used) else listOf(used, "平均每个花了" to (s.bannedAverageCents?.let { money(it.toLong()) } ?: "—"))
+}
+
+/** 读屏念的一组：几个账号、四处的存活率、被封前用了多久、花了多少 */
+fun Texts.cemeteryGroupLabel(s: HostCemetery.Stats): String =
+    (listOf(cemeteryGroupCounts(s), "存活率") + (cemeteryRates(s) + cemeteryGroupFacts(s)).map { (what, n) -> "$what $n" }).joinToString("，")
+
+/** 还有几个没标的 */
+fun Texts.cemeteryUnmarked(axis: HostCemetery.Axis, n: Int): String =
+    "还有 $n 个账号" + (if (axis == HostCemetery.Axis.Plan) "看不出是什么套餐" else "没标来源") + "，标上以后对比才准。"
 
 fun Texts.cemeterySortLabel(order: HostCemetery.SortOrder): String =
     when (order) {
@@ -684,11 +778,8 @@ fun Texts.cemeterySortLabel(order: HostCemetery.SortOrder): String =
         HostCemetery.SortOrder.Cents -> "金额最高"
     }
 
-/** 在用的一行：“已用 5 天 3 小时 · 从 12 月 1 日开始” */
-fun Texts.cemeteryActive(a: HostCemetery.ActiveAccount, now: Double): String {
-    val born = a.bornEpoch ?: return cemeteryNoUse
-    return "已用 ${span(now - born)} · 从 ${dayText(born, now)}开始"
-}
+/** 在用的一行（用了多久旁边另写着）：“从 12 月 1 日开始用” */
+fun Texts.cemeteryActive(a: HostCemetery.ActiveAccount, now: Double): String = a.bornEpoch?.let { "从 ${dayText(it, now)}开始用" } ?: cemeteryNoUse
 
 /** 给已移出或删除的补标记之前问的：按哪天算、只算进统计 */
 fun Texts.cemeteryMarkAsk(t: HostCemetery.TombItem, now: Double): String {
@@ -696,9 +787,10 @@ fun Texts.cemeteryMarkAsk(t: HostCemetery.TombItem, now: Double): String {
     return "确认 Claude 账号「${t.name}」已经被封了吗？$whenText。只算进「Claude 墓碑」的统计，不影响其他账号。"
 }
 
-/** 已封号、已移出或删除的一行：“用了 3 天 4 小时 · 12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么” */
+/** 已封号、已移出或删除的一行（用了多久旁边另写着）：“12 月 1 日到 12 月 4 日 · 节点 US-A · 为什么” */
 fun Texts.cemeteryGone(t: HostCemetery.TombItem, now: Double): String {
-    val parts = arrayListOf(t.lifespanSecs?.let { "用了 " + span(it.toDouble()) } ?: cemeteryNoUse)
+    val parts = ArrayList<String>()
+    if (t.lifespanSecs == null) parts += cemeteryNoUse
     val born = t.bornEpoch?.let { dayText(it, now) }
     val end = t.endEpoch?.let { dayText(it, now) }
     if (end != null) {

@@ -1,7 +1,7 @@
 //! 账号风控与多账号关联检测模块（`cca [codex|agy] risk` 及启动前 `risk-preflight` 等辅助子命令）：
 //! - `risk`：终端查看单账号风险评分、同工具多账号关联图谱、封号墓碑与豁免（支持 `--all`、`--json`），
 //!   以及子命令 `set`（哪种工具查、开关、阈值）、`unmute`（清除仓库豁免）、`banned`（立 30 天脱敏封号墓碑；不在账号表里了的 Claude 账号只补进
-//!   Claude 墓碑的统计）、`unban`（撤销封号墓碑或消除疑似封禁）；
+//!   Claude 墓碑的统计）、`unban`（撤销封号墓碑或消除疑似封禁）、`mark`（人标一个 Claude 账号的套餐、来源，Claude 墓碑照它们分开对比）；
 //! - `risk-preflight`：启动前评估 4 类高危硬冲突 + 烧毁出口强拦 + 死号仓库隔离期，输出 bash `eval` 用的 `RK_*` 变量；
 //! - `risk-view-fetch`：启动前与 `coffee_check` 并行查询 Team 服务器实时在线状态（上限 3 秒）；
 //! - `risk-mute`：记下「照样启动，这个项目以后不再问」的仓库（只存摘要）；
@@ -11,12 +11,14 @@
 pub mod ban;
 pub mod cemetery;
 pub mod digest;
+pub mod marks;
 pub mod model;
 pub mod preflight;
 pub mod settings;
 pub mod store;
 pub mod sync;
 
+use super::hub::hubs;
 use super::table::account_named;
 use super::{arity, event, fail_event, Cmd};
 use crate::core::base::{sh, sh_array, RO};
@@ -41,7 +43,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("risk-sync", cmd_risk_sync),
 ];
 
-/// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|记录编号>] [--all] [--json]`、`cca risk cemetery [--json]`
+/// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|记录编号>] [--all] [--json]`、`cca risk cemetery [--json]`、
+/// `cca risk mark <账号|记录编号> [plan …] [source …]`
 pub fn cmd_risk(args: &[String]) -> R<()> {
     match args.first().map(String::as_str) {
         Some("set") => cmd_risk_set(&args[1..]),
@@ -49,6 +52,7 @@ pub fn cmd_risk(args: &[String]) -> R<()> {
         Some("unmute") => cmd_risk_unmute(&args[1..]),
         Some("banned") => cmd_risk_banned(&args[1..]),
         Some("unban") => cmd_risk_unban(&args[1..]),
+        Some("mark") => cmd_risk_mark(&args[1..]),
         _ => cmd_risk_show(args),
     }
 }
@@ -233,6 +237,89 @@ fn cmd_risk_unban(args: &[String]) -> R<()> {
     event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_unban", "message" => &msg });
     out!("{msg}");
     Ok(())
+}
+
+/// `cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]`：人说一个账号当时是什么套餐、是自养的还是外采的
+/// （marks.rs），只给 Claude 墓碑那一页对比用。default 是清掉
+fn cmd_risk_mark(args: &[String]) -> R<()> {
+    const USE: &str = "用法：cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default]（own 是自养，bought 是外采，default 清掉标记）";
+    let no = |code: &str, msg: &str| {
+        fail_event(code, msg);
+        die(msg)
+    };
+    if t().kind != Kind::Claude {
+        return no("unsupported", "套餐和来源的标记只给「Claude 墓碑」用，只有 Claude 账号能标：cca risk mark");
+    }
+    let Some((who, rest)) = args.split_first().filter(|(who, rest)| !who.is_empty() && !rest.is_empty() && rest.len() % 2 == 0)
+    else {
+        return no("bad_args", USE);
+    };
+    let mut changes: Vec<(&marks::Item, &str)> = Vec::new();
+    for pair in rest.chunks(2) {
+        let item = marks::ITEMS.into_iter().find(|i| i.key == pair[0] && !changes.iter().any(|(had, _)| had.key == i.key));
+        let value = item.and_then(|i| if pair[1] == "default" { Some("") } else { i.value(&pair[1]) });
+        let Some(change) = item.zip(value) else { return no("bad_args", USE) };
+        changes.push(change);
+    }
+    let (c, table, _) = ctx()?;
+    let (name, target, live) = mark_target(&c, &table, who)?;
+    if let Some(key) = live.filter(|_| changes.iter().any(|(i, v)| i.key == "plan" && !v.is_empty())) {
+        if cemetery::plan_known(t(), &key) {
+            return no("unsupported", &format!("「{name}」还在用，套餐照官方的账号信息显示，不用标记"));
+        }
+    }
+    marks::set(t().name, &target, &changes)?;
+    changes.sort_by_key(|(i, _)| marks::ITEMS.iter().position(|x| x.key == i.key));
+    let (put, cleared): (Vec<_>, Vec<_>) = changes.iter().partition(|(_, v)| !v.is_empty());
+    let put = put.iter().map(|(i, v)| i.label(v)).collect::<Vec<_>>().join("、");
+    let cleared = cleared.iter().map(|(i, _)| i.name).collect::<Vec<_>>().join("和");
+    let gap = if put.starts_with(|c: char| c.is_ascii()) { " " } else { "" };
+    let msg = match (put.is_empty(), cleared.is_empty()) {
+        (false, true) => format!("已把「{name}」标记为{gap}{put}"),
+        (false, false) => format!("已把「{name}」标记为{gap}{put}，清掉了{cleared}的标记"),
+        _ => format!("已清掉「{name}」的{cleared}标记"),
+    };
+    event(&dict! { "v" => 1, "ev" => "result", "code" => "risk_mark", "message" => &msg });
+    out!("{msg}");
+    Ok(())
+}
+
+/// 要标的是哪个账号：(叫法, 照什么认它, 在用的是账号表的键)。账号表里的、移出或删除了的写法同 `cca risk banned`，只有封号记录的（别的设备
+/// 标记的、这台设备没有的账号）写记录编号
+fn mark_target(c: &Dict, table: &Dict, who: &str) -> R<(String, marks::Target, Option<String>)> {
+    let tool = t();
+    if let Some(left) = left_account(c, table, who)? {
+        let hub = hubs()?.into_iter().find(|h| Some(h.kind.team()) == left.team);
+        return Ok((left.name().to_string(), marks::Target::account(tool.name, &left.email, hub.as_ref()), None));
+    }
+    let named = |k: &str| {
+        let (alias, email) = parse_key(k);
+        [k, &alias, &email].iter().any(|x| x.eq_ignore_ascii_case(who))
+    };
+    if who.len() >= 8 && who.bytes().all(|b| b.is_ascii_hexdigit()) && !table.keys().iter().any(|k| named(k)) {
+        if let Some((tb, team)) = store::record_of(tool, who) {
+            let hint = tb.str("hint").map(|s| s.to_string()).filter(|s| !s.is_empty());
+            let name = hint.unwrap_or_else(|| format!("封号记录 #{}", &who[..8]));
+            return Ok((name, marks::Target::record(&tb, team), None));
+        }
+    }
+    let key = match account_named(table, who) {
+        Ok(k) => k,
+        Err(e) => {
+            fail_event("no_account", &format!("找不到账号：{who}"));
+            return Err(e);
+        }
+    };
+    let v = table.at(&key);
+    if is_api(&v) {
+        const API: &str = "第三方 API 账号不算在「Claude 墓碑」里，不用标记";
+        fail_event("unsupported", API);
+        return die(API);
+    }
+    let email = cemetery::who_of(&key, tool);
+    let target = marks::Target::account(tool.name, &email, store::account_team_hub(tool, &key, &v).as_ref());
+    let live = (!cemetery::is_banned(tool, &email)).then(|| key.clone());
+    Ok((name_of(&key), target, live))
 }
 
 fn cmd_risk_show(args: &[String]) -> R<()> {

@@ -3,6 +3,7 @@
 package com.cca.remote.model
 
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.HostCemetery
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchRiskPrompt
@@ -39,6 +40,12 @@ data class ReorderTarget(val peer: Peer, val tool: String)
 
 /** 「机型和系统」那一页开着的：给哪台电脑上哪个账号（编号：AccountStatus.id）的浏览器选（BrowserPickScreen） */
 data class BrowserPickTarget(val peer: Peer, val account: String)
+
+/** 「Claude 墓碑」页上标的一项：哪台电脑上的哪个账号（那一页上的编号）的套餐、来源（iPhone 的 CemeteryMark；AppModel.markCemetery） */
+data class CemeteryMark(val pid: String, val account: String, val axis: HostCemetery.Axis)
+
+/** 标成了什么（空的是清掉标记），电脑标好了没有（done：标好的时候，null 是还排着队、正在请） */
+data class CemeteryMarked(val value: String, val done: Double? = null)
 
 /** 远程启动命中启动前风控拦截（LAUNCHED 的 risk_confirm）：在手机上弹出风险说明与放行方式，确认后带 grant 重新请求启动 */
 data class LaunchRiskAsk(

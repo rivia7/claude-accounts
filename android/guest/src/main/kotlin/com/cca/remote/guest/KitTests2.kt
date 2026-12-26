@@ -1236,6 +1236,14 @@ internal fun riskChecks(macc: String, macc2: String) {
             mp(ManageOp.RiskUnbanTomb("agy", "xyz")) == null,
         "MANAGE：风控拦截设置、恢复切号提醒、标记封号与撤销墓碑",
     )
+    check(
+        mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Plan, "ultra")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"plan","m":"ultra"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Source, "bought")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"bought"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Source, "")) == """{"v":1,"op":"risk_mark","a":"0011223344556677","i":"source","m":"default"}""" &&
+            mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Plan, "own")) == null && mp(ManageOp.RiskMark(macc, HostCemetery.Axis.Plan, "default")) == null &&
+            mp(ManageOp.RiskMark("x", HostCemetery.Axis.Plan, "pro")) == null,
+        "MANAGE：标记 Claude 账号的套餐、来源",
+    )
 
     fun lp(g: String?): String? = LaunchAsk.payload("01234567", "0123456789abcdef", 80, 24, grant = g)?.let { String(it, Charsets.UTF_8) }
     val confirmJSON =
@@ -1369,10 +1377,28 @@ internal fun riskChecks(macc: String, macc2: String) {
                 "early_n" to 1L, "early_pct" to 50.0, "s48h" to 75.0, "s7d" to 75.0, "s14d" to 50.0, "s30d" to null,
                 "median" to 450000L, "shortest" to 36000L, "longest" to 864000L, "cents" to 176320L, "avg_cents" to 88160L, "reqs" to 8530L,
                 "buckets" to listOf(mapOf("id" to "under_48h", "label" to "48 小时内", "banned" to 1L, "active" to 1L)),
+                "curve" to listOf(listOf(36000L, 75.0), listOf(864000L, 50.0), listOf(900000L), listOf("x", 40.0), listOf(950000L, 140.0)),
+                "plans" to listOf(
+                    mapOf("id" to "pro", "label" to "Pro", "total" to 1L, "retired_n" to 1L, "s48h" to 100.0),
+                    mapOf(
+                        "id" to "max", "label" to "Max", "total" to 1L, "banned_n" to 1L, "s48h" to 100.0, "s7d" to 100.0, "s14d" to 0.0,
+                        "curve" to listOf(listOf(864000L, 0.0)), "median" to 864000L, "cents" to 112040L,
+                    ),
+                    mapOf(
+                        "id" to "ultra", "label" to "Ultra", "total" to 2L, "active_n" to 1L, "banned_n" to 1L, "early_n" to 1L, "early_pct" to 100.0, "s48h" to 50.0,
+                        "curve" to listOf(listOf(36000L, 50.0)),
+                    ),
+                    mapOf("label" to "没有编号"),
+                    mapOf("id" to "unknown", "label" to "没标记", "total" to 2L, "active_n" to 1L, "banned_n" to 1L, "unknown_n" to 1L),
+                ),
+                "sources" to listOf(
+                    mapOf("id" to "own", "label" to "自养", "total" to 2L), mapOf("id" to "bought", "label" to "外采", "total" to 1L),
+                    mapOf("id" to "unknown", "label" to "没标记", "total" to 3L),
+                ),
                 "active" to listOf(
                     mapOf(
-                        "id" to macc, "name" to "工作", "plan" to "Ultra", "plan_tier" to "premium", "node" to "US-B", "born" to 1790000000.0,
-                        "cents" to 138536L, "reqs" to 6304L,
+                        "id" to macc, "name" to "工作", "plan" to "Ultra", "plan_tier" to "premium", "plan_group" to "ultra", "source" to "own",
+                        "node" to "US-B", "born" to 1790000000.0, "cents" to 138536L, "reqs" to 6304L,
                     ),
                     mapOf("id" to macc2, "name" to "备用", "plan" to "", "plan_tier" to "", "node" to "", "early" to true),
                     mapOf("id" to "不是编号", "name" to "无效"),
@@ -1380,11 +1406,13 @@ internal fun riskChecks(macc: String, macc2: String) {
                 "tombs" to listOf(
                     mapOf(
                         "id" to "c0ffee1234567890", "tomb_id" to "deadbeef", "status" to "banned", "reason" to "官方提示账号已停用",
-                        "name" to "主力二号", "plan" to "Ultra", "plan_tier" to "premium", "node" to "US-Burn",
+                        "name" to "主力二号", "plan" to "Ultra", "plan_tier" to "premium", "plan_group" to "ultra", "plan_marked" to true,
+                        "source" to "bought", "node" to "US-Burn",
                         "born" to 1793900000.0, "end" to 1793936000.0, "life" to 36000L, "early" to true, "cents" to 64280L, "reqs" to 3120L, "protected" to true,
                     ),
                     mapOf(
                         "id" to "1122334455667788", "status" to "banned", "reason" to "在「mini」上标记", "name" to "书房-1", "plan" to "Max", "plan_tier" to "advanced",
+                        "plan_group" to "max",
                         "node" to "US-B", "born" to 1792400000.0, "end" to 1793264000.0, "life" to 864000L, "cents" to 112040L, "reqs" to 5410L,
                     ),
                     mapOf(
@@ -1396,7 +1424,7 @@ internal fun riskChecks(macc: String, macc2: String) {
                 "retired" to listOf(
                     mapOf(
                         "id" to "3344556677889900", "status" to "parked", "reason" to "已移出账号列表，登录信息还留着", "name" to "书房-2", "plan" to "Pro",
-                        "plan_tier" to "standard", "node" to "US-C", "born" to 1793000000.0, "end" to 1793500000.0, "life" to 500000L, "cents" to 990L, "reqs" to 12L,
+                        "plan_tier" to "standard", "plan_group" to "pro", "source" to "own", "node" to "US-C", "born" to 1793000000.0, "end" to 1793500000.0, "life" to 500000L, "cents" to 990L, "reqs" to 12L,
                     ),
                 ),
             ),
@@ -1404,10 +1432,11 @@ internal fun riskChecks(macc: String, macc2: String) {
         0.0, 0.0,
     )?.cemetery
     fun order(o: HostCemetery.SortOrder) = cm?.sortedTombs(o)?.map { it.name }
+    val cs = cm?.stats
     check(
-        cm != null && cm.totalAccounts == 6 && cm.activeAccounts == 2 && cm.bannedAccounts == 3 && cm.retiredAccounts == 1 && cm.unknownAccounts == 1 &&
-            cm.earlyAccounts == 1 && cm.earlyPct == 50.0 && cm.survival14dPct == 50.0 && cm.survival30dPct == null &&
-            cm.medianLifespanSecs == 450000 && cm.bannedCents == 176320 && cm.bannedAverageCents == 88160 && cm.bannedRequests == 8530 &&
+        cm != null && cs != null && cs.totalAccounts == 6 && cs.activeAccounts == 2 && cs.bannedAccounts == 3 && cs.retiredAccounts == 1 && cs.unknownAccounts == 1 &&
+            cs.earlyAccounts == 1 && cs.earlyPct == 50.0 && cs.survival14dPct == 50.0 && cs.survival30dPct == null &&
+            cs.medianLifespanSecs == 450000 && cs.bannedCents == 176320 && cs.bannedAverageCents == 88160 && cs.bannedRequests == 8530 &&
             cm.buckets == listOf(HostCemetery.Bucket("under_48h", "48 小时内", 1, 1)) &&
             cm.active.map { it.id } == listOf(macc, macc2) && cm.active.first().bornEpoch == 1790000000.0 && !cm.active.first().under48h &&
             cm.active.last().bornEpoch == null && cm.active.last().under48h && cm.active.last().requests == 0 &&
@@ -1420,5 +1449,25 @@ internal fun riskChecks(macc: String, macc2: String) {
             order(HostCemetery.SortOrder.Cents) == listOf("书房-1", "主力二号", "w***") &&
             HostStatus.fromJson(mapOf("v" to 1L, "machine" to "m", "cemetery" to mapOf("total" to 0L, "active_n" to 0L)), 0.0, 0.0)?.cemetery == null,
         "HostStatus.cemetery：Claude 墓碑：三个列表、说不出用了多久的、几种先后",
+    )
+    fun group(axis: HostCemetery.Axis, id: String) = cm?.groups(axis)?.firstOrNull { it.id == id }?.let { cm.only(it, axis) }
+    val byPlan = HostCemetery.Axis.Plan
+    val bySource = HostCemetery.Axis.Source
+    val old = HostStatus.fromJson(
+        mapOf("v" to 1L, "machine" to "m", "cemetery" to mapOf("total" to 1L, "active_n" to 1L, "active" to listOf(mapOf("id" to macc, "name" to "工作", "plan" to "Max")))),
+        0.0, 0.0,
+    )?.cemetery
+    check(
+        cm != null && cs != null && cs.curve == listOf(HostCemetery.Drop(36000.0, 75.0), HostCemetery.Drop(864000.0, 50.0)) && cs.rates == listOf(75.0, 75.0, 50.0, null) && cm.grouped &&
+            cm.plans.map { it.label } == listOf("Pro", "Max", "Ultra", "没标记") && cm.sources.map { it.id } == listOf("own", "bought", "unknown") &&
+            cm.plans[1].stats.survival14dPct == 0.0 && cm.plans[1].stats.survival30dPct == null && cm.plans[1].stats.curve == listOf(HostCemetery.Drop(864000.0, 0.0)) &&
+            cm.active.map { it.planGroup } == listOf("ultra", "unknown") && cm.active.map { it.source } == listOf("own", "unknown") &&
+            cm.active.map { it.planMarkable } == listOf(false, true) &&
+            cm.tombs.map { it.planMarked } == listOf(true, false, false) && cm.tombs.map { it.source } == listOf("bought", "unknown", "unknown") &&
+            group(byPlan, "ultra")?.active?.map { it.name } == listOf("工作") && group(byPlan, "ultra")?.tombs?.map { it.name } == listOf("主力二号") &&
+            group(byPlan, "ultra")?.retired?.isEmpty() == true && group(byPlan, "ultra")?.stats?.bannedAccounts == 1 &&
+            group(bySource, "own")?.retired?.map { it.name } == listOf("书房-2") && group(bySource, "unknown")?.tombs?.size == 2 &&
+            old?.grouped == false && old.stats.curve.isEmpty() && old.active.first().planGroup == "unknown",
+        "HostStatus.cemetery：存活率的曲线、按套餐和按来源分的几组、人标的套餐和来源",
     )
 }

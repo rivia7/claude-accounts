@@ -11,6 +11,104 @@ public struct HostCemetery: Equatable, Sendable {
         case cents
     }
 
+    /// 「分组对比」按什么分：套餐、来源。人能标的也是这两项（ManageOp.riskMark）
+    public enum Axis: String, CaseIterable, Sendable {
+        case plan
+        case source
+
+        /// 能标成什么（电脑上的 cca risk mark 认的）
+        public var choices: [String] { self == .plan ? ["pro", "max", "ultra"] : ["own", "bought"] }
+    }
+
+    /// 没标过的那一组（plan_group、source 是空的也算）
+    public static let unmarked = "unknown"
+
+    /// 存活率掉的一级：有账号用到这么久的时候被封，从那以后还剩百分之几
+    public struct Drop: Equatable, Sendable {
+        public let secs: Double
+        public let pct: Double
+
+        public init(secs: Double, pct: Double) {
+            self.secs = secs
+            self.pct = pct
+        }
+
+        init?(json: Any?) {
+            guard let j = json as? [Any], j.count == 2, let secs = finiteNumber(j[0]), let pct = finiteNumber(j[1]), secs >= 0, (0.0...100.0).contains(pct) else { return nil }
+            self.init(secs: secs, pct: pct)
+        }
+    }
+
+    /// 几个账号合起来的统计：全部的，或者按套餐、按来源分出来的一组
+    public struct Stats: Equatable, Sendable {
+        /// 那台电脑上的个数；列表里可能少几个（别的 Team 的账号这个配对看不到，太多的只放前面几个）
+        public let totalAccounts: Int
+        public let activeAccounts: Int
+        public let bannedAccounts: Int
+        /// 已移出或删除的：不算封号
+        public let retiredAccounts: Int
+        /// 已封号里说不出用了多久的（没有使用记录）：下面几项都没算它们
+        public let unknownAccounts: Int
+        /// 48 小时内被封的几个、占已封号的百分之几
+        public let earlyAccounts: Int
+        public let earlyPct: Double?
+        public let survival48hPct: Double?
+        public let survival7dPct: Double?
+        public let survival14dPct: Double?
+        public let survival30dPct: Double?
+        /// 整条存活率曲线（照先后；级数太多时电脑去掉了掉得最少的几级）；旧版的电脑没有，是空的
+        public let curve: [Drop]
+        /// 被封前用了多久
+        public let medianLifespanSecs: Int?
+        public let shortestLifespanSecs: Int?
+        public let longestLifespanSecs: Int?
+        /// 封号前的折合金额（已封号的加起来，美分）；折合金额关着是 nil
+        public let bannedCents: Int?
+        public let bannedAverageCents: Int?
+        public let bannedRequests: Int?
+
+        /// 用满 48 小时、7 天、14 天、30 天的存活率
+        public var rates: [Double?] { [survival48hPct, survival7dPct, survival14dPct, survival30dPct] }
+
+        init(json j: [String: Any]) {
+            let n = { (k: String) in max(roundedInt(j[k]) ?? 0, 0) }
+            let pct = { (k: String) in finiteNumber(j[k]).flatMap { (0.0...100.0).contains($0) ? $0 : nil } }
+            let some = { (k: String) in roundedInt(j[k]).flatMap { $0 >= 0 ? $0 : nil } }
+            totalAccounts = n("total")
+            activeAccounts = n("active_n")
+            bannedAccounts = n("banned_n")
+            retiredAccounts = n("retired_n")
+            unknownAccounts = n("unknown_n")
+            earlyAccounts = n("early_n")
+            earlyPct = pct("early_pct")
+            survival48hPct = pct("s48h")
+            survival7dPct = pct("s7d")
+            survival14dPct = pct("s14d")
+            survival30dPct = pct("s30d")
+            curve = (j["curve"] as? [Any] ?? []).prefix(HostCemetery.curveMax).compactMap(Drop.init(json:))
+            medianLifespanSecs = some("median")
+            shortestLifespanSecs = some("shortest")
+            longestLifespanSecs = some("longest")
+            bannedCents = some("cents")
+            bannedAverageCents = some("avg_cents")
+            bannedRequests = some("reqs")
+        }
+    }
+
+    /// 按套餐（plans）、按来源（sources）分出来的一组
+    public struct Group: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let label: String
+        public let stats: Stats
+
+        init?(json: Any?) {
+            guard let j = json as? [String: Any], let id = Texts0.nonEmpty(clean(j["id"], 16)) else { return nil }
+            self.id = id
+            label = Texts0.nonEmpty(clean(j["label"], 24)) ?? id
+            stats = Stats(json: j)
+        }
+    }
+
     /// 「账号用了多久」的一段
     public struct Bucket: Equatable, Sendable, Identifiable {
         public let id: String
@@ -41,6 +139,11 @@ public struct HostCemetery: Equatable, Sendable {
         public let name: String
         public let plan: String
         public let planTier: String
+        /// 套餐是人标的（官方的账号信息里看不出来）
+        public let planMarked: Bool
+        /// 算在哪一组：pro | max | ultra | other | unknown；own | bought | unknown
+        public let planGroup: String
+        public let source: String
         public let node: String
         /// 第一次用它的时间；没有使用记录是 nil。用了多久照它和现在的时间算
         public let bornEpoch: Double?
@@ -50,12 +153,18 @@ public struct HostCemetery: Equatable, Sendable {
         public let cents: Int
         public let requests: Int
 
-        public init(id: String, name: String, plan: String = "", planTier: String = "", node: String = "",
-                    bornEpoch: Double? = nil, under48h: Bool = false, cents: Int = 0, requests: Int = 0) {
+        /// 能标套餐的：官方的账号信息里看不出来的
+        public var planMarkable: Bool { planMarked || planGroup == HostCemetery.unmarked }
+
+        public init(id: String, name: String, plan: String = "", planTier: String = "", planMarked: Bool = false, planGroup: String = HostCemetery.unmarked,
+                    source: String = HostCemetery.unmarked, node: String = "", bornEpoch: Double? = nil, under48h: Bool = false, cents: Int = 0, requests: Int = 0) {
             self.id = id
             self.name = name
             self.plan = plan
             self.planTier = planTier
+            self.planMarked = planMarked
+            self.planGroup = planGroup
+            self.source = source
             self.node = node
             self.bornEpoch = bornEpoch
             self.under48h = under48h
@@ -66,7 +175,8 @@ public struct HostCemetery: Equatable, Sendable {
         init?(json: Any?) {
             guard let j = json as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
             self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 48)) ?? "Claude 账号",
-                      plan: clean(j["plan"], 24), planTier: clean(j["plan_tier"], 16), node: clean(j["node"], 48),
+                      plan: clean(j["plan"], 24), planTier: clean(j["plan_tier"], 16), planMarked: jsonBool(j["plan_marked"]) == true,
+                      planGroup: groupID(j["plan_group"]), source: groupID(j["source"]), node: clean(j["node"], 48),
                       bornEpoch: finiteNumber(j["born"]), under48h: jsonBool(j["early"]) == true,
                       cents: roundedInt(j["cents"]) ?? 0, requests: roundedInt(j["reqs"]) ?? 0)
         }
@@ -83,6 +193,9 @@ public struct HostCemetery: Equatable, Sendable {
         public let name: String
         public let plan: String
         public let planTier: String
+        public let planMarked: Bool
+        public let planGroup: String
+        public let source: String
         public let node: String
         public let bornEpoch: Double?
         /// 用到什么时候；没有使用记录的，封了的是标记的时间，别的是 nil
@@ -97,7 +210,8 @@ public struct HostCemetery: Equatable, Sendable {
         public let protected: Bool
 
         public init(id: String, tombstoneID: String? = nil, status: String = "removed", reason: String = "", name: String,
-                    plan: String = "", planTier: String = "", node: String = "", bornEpoch: Double? = nil, endEpoch: Double? = nil,
+                    plan: String = "", planTier: String = "", planMarked: Bool = false, planGroup: String = HostCemetery.unmarked,
+                    source: String = HostCemetery.unmarked, node: String = "", bornEpoch: Double? = nil, endEpoch: Double? = nil,
                     lifespanSecs: Int? = nil, under48h: Bool = false, cents: Int = 0, requests: Int = 0, protected: Bool = false) {
             self.id = id
             self.tombstoneID = tombstoneID
@@ -106,6 +220,9 @@ public struct HostCemetery: Equatable, Sendable {
             self.name = name
             self.plan = plan
             self.planTier = planTier
+            self.planMarked = planMarked
+            self.planGroup = planGroup
+            self.source = source
             self.node = node
             self.bornEpoch = bornEpoch
             self.endEpoch = endEpoch
@@ -121,7 +238,8 @@ public struct HostCemetery: Equatable, Sendable {
             self.init(id: id, tombstoneID: (j["tomb_id"] as? String).flatMap { HostRisk.tombIDOK($0) ? $0 : nil },
                       status: Texts0.nonEmpty(clean(j["status"], 16)) ?? "removed", reason: clean(j["reason"], 120),
                       name: Texts0.nonEmpty(clean(j["name"], 48)) ?? "Claude 账号",
-                      plan: clean(j["plan"], 24), planTier: clean(j["plan_tier"], 16), node: clean(j["node"], 64),
+                      plan: clean(j["plan"], 24), planTier: clean(j["plan_tier"], 16), planMarked: jsonBool(j["plan_marked"]) == true,
+                      planGroup: groupID(j["plan_group"]), source: groupID(j["source"]), node: clean(j["node"], 64),
                       bornEpoch: finiteNumber(j["born"]), endEpoch: finiteNumber(j["end"]), lifespanSecs: roundedInt(j["life"]),
                       under48h: jsonBool(j["early"]) == true, cents: roundedInt(j["cents"]) ?? 0, requests: roundedInt(j["reqs"]) ?? 0,
                       protected: jsonBool(j["protected"]) == true)
@@ -129,66 +247,50 @@ public struct HostCemetery: Equatable, Sendable {
     }
 
     static let bucketsMax = 8
+    static let groupsMax = 8
+    static let curveMax = 64
     static let itemsMax = 48
 
-    /// 那台电脑上的个数；列表里可能少几个（别的 Team 的账号这个配对看不到，太多的只放前面几个）
-    public let totalAccounts: Int
-    public let activeAccounts: Int
-    public let bannedAccounts: Int
-    /// 已移出或删除的：不算封号
-    public let retiredAccounts: Int
-    /// 已封号里说不出用了多久的（没有使用记录）：下面几项都没算它们
-    public let unknownAccounts: Int
-    /// 48 小时内被封的几个、占已封号的百分之几
-    public let earlyAccounts: Int
-    public let earlyPct: Double?
-    public let survival48hPct: Double?
-    public let survival7dPct: Double?
-    public let survival14dPct: Double?
-    public let survival30dPct: Double?
-    /// 被封前用了多久
-    public let medianLifespanSecs: Int?
-    public let shortestLifespanSecs: Int?
-    public let longestLifespanSecs: Int?
-    /// 封号前的折合金额（已封号的加起来，美分）；折合金额关着是 nil
-    public let bannedCents: Int?
-    public let bannedAverageCents: Int?
-    public let bannedRequests: Int?
+    /// 全部账号的统计
+    public private(set) var stats: Stats
     public let buckets: [Bucket]
-    public let active: [ActiveAccount]
-    public let tombs: [TombItem]
-    public let retired: [TombItem]
+    /// 按套餐：Pro、Max、Ultra 一直有，「其他套餐」「没标记」有账号才有；旧版的电脑没有这两样，是空的
+    public let plans: [Group]
+    /// 按来源：自养、外采一直有，「没标记」有账号才有
+    public let sources: [Group]
+    public private(set) var active: [ActiveAccount]
+    public private(set) var tombs: [TombItem]
+    public private(set) var retired: [TombItem]
 
     init?(json: Any?) {
         guard let j = json as? [String: Any] else { return nil }
-        let n = { (k: String) in max(roundedInt(j[k]) ?? 0, 0) }
-        guard n("total") > 0 else { return nil }
-        let pct = { (k: String) in finiteNumber(j[k]).flatMap { (0.0...100.0).contains($0) ? $0 : nil } }
-        let some = { (k: String) in roundedInt(j[k]).flatMap { $0 >= 0 ? $0 : nil } }
-        let list = { (k: String) in (j[k] as? [Any] ?? []).prefix(Self.itemsMax) }
+        stats = Stats(json: j)
+        guard stats.totalAccounts > 0 else { return nil }
+        let list = { (k: String, most: Int) in (j[k] as? [Any] ?? []).prefix(most) }
         var seen = Set<String>()
         let fresh = { (id: String) in seen.insert(id).inserted }
-        totalAccounts = n("total")
-        activeAccounts = n("active_n")
-        bannedAccounts = n("banned_n")
-        retiredAccounts = n("retired_n")
-        unknownAccounts = n("unknown_n")
-        earlyAccounts = n("early_n")
-        earlyPct = pct("early_pct")
-        survival48hPct = pct("s48h")
-        survival7dPct = pct("s7d")
-        survival14dPct = pct("s14d")
-        survival30dPct = pct("s30d")
-        medianLifespanSecs = some("median")
-        shortestLifespanSecs = some("shortest")
-        longestLifespanSecs = some("longest")
-        bannedCents = some("cents")
-        bannedAverageCents = some("avg_cents")
-        bannedRequests = some("reqs")
-        buckets = (j["buckets"] as? [Any] ?? []).prefix(Self.bucketsMax).compactMap(Bucket.init(json:))
-        active = list("active").compactMap(ActiveAccount.init(json:)).filter { fresh($0.id) }
-        tombs = list("tombs").compactMap(TombItem.init(json:)).filter { fresh($0.id) }
-        retired = list("retired").compactMap(TombItem.init(json:)).filter { fresh($0.id) }
+        buckets = list("buckets", Self.bucketsMax).compactMap(Bucket.init(json:))
+        plans = list("plans", Self.groupsMax).compactMap(Group.init(json:))
+        sources = list("sources", Self.groupsMax).compactMap(Group.init(json:))
+        active = list("active", Self.itemsMax).compactMap(ActiveAccount.init(json:)).filter { fresh($0.id) }
+        tombs = list("tombs", Self.itemsMax).compactMap(TombItem.init(json:)).filter { fresh($0.id) }
+        retired = list("retired", Self.itemsMax).compactMap(TombItem.init(json:)).filter { fresh($0.id) }
+    }
+
+    /// 能分组对比、能标套餐和来源：旧版的电脑没有
+    public var grouped: Bool { !plans.isEmpty && !sources.isEmpty }
+
+    public func groups(_ axis: Axis) -> [Group] { axis == .plan ? plans : sources }
+
+    /// 只留一组的账号：统计、三个列表一起换
+    public func only(_ g: Group, by axis: Axis) -> HostCemetery {
+        var out = self
+        out.stats = g.stats
+        out.active = active.filter { (axis == .plan ? $0.planGroup : $0.source) == g.id }
+        let mine = { (t: TombItem) in (axis == .plan ? t.planGroup : t.source) == g.id }
+        out.tombs = tombs.filter(mine)
+        out.retired = retired.filter(mine)
+        return out
     }
 
     /// 已封号的照选的先后排：说不出用了多久的排在按时长的最后，一样的照最近封号的在前（和 Mac App 一样）
@@ -214,3 +316,6 @@ public struct HostCemetery: Equatable, Sendable {
         }
     }
 }
+
+/// 一个账号算在哪一组（plan_group、source）：没有的（没标过、旧版的电脑）是没标记
+private func groupID(_ x: Any?) -> String { Texts0.nonEmpty(clean(x, 16)) ?? HostCemetery.unmarked }

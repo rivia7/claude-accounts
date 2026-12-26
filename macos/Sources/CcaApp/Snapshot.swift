@@ -18,6 +18,9 @@ enum Snapshot {
         return URL(fileURLWithPath: dir)
     }
 
+    /// 「Claude 墓碑」的夜景一出来就指着哪一样（账号的 id）：说明框要指着才有
+    private(set) static var cemeteryFocus: String?
+
     private struct Scene {
         let name: String
         let apply: @MainActor (AppModel) -> Void
@@ -150,6 +153,16 @@ enum Snapshot {
             },
             Scene(name: "cemetery") { m in
                 m.openRisk(.cemetery)
+            },
+            // 只看一组，夜景上指着一块碑；按来源的
+            Scene(name: "cemetery-ultra") { m in
+                cemeteryFocus = m.state?.cemetery?.tombs.first { $0.planGroup == .ultra }?.id
+                m.openRisk(.cemetery)
+                m.cemeteryGroupID = CemeteryPlan.ultra.rawValue
+            },
+            Scene(name: "cemetery-source") { m in
+                m.openRisk(.cemetery)
+                m.cemeteryAxis = .source
             },
             Scene(name: "client-updates") { m in
                 m.selection = .clientUpdates
@@ -369,14 +382,23 @@ enum Snapshot {
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
                 // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，管理员的「登录用的 iPhone」在共享页的下半页，窗口又高不过屏幕（再高系统会
-                // 压回来）：再截一张滚到底的（…-more），截完滚回顶上
-                if ["routing-relay", "account-ios", "teams"].contains(scene.name) || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
-                    let far = doc.frame.height - scroll.contentView.bounds.height
-                    doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? far : 0))
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                    await capture(window, to: dir.appendingPathComponent("\(scene.name)-more-\(label).png"))
-                    doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? 0 : far))
+                // 压回来）：再截一张滚到底的（…-more），截完滚回顶上。「Claude 墓碑」有好几屏，一屏一屏地截（…-more、…-more2）
+                let pages = scene.name.hasPrefix("cemetery")
+                if pages || ["routing-relay", "account-ios", "teams"].contains(scene.name) || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
+                    let step = scroll.contentView.bounds.height - 200, far = doc.frame.height - scroll.contentView.bounds.height, start = scroll.contentView.bounds.origin
+                    let stops = (pages ? Array(stride(from: step, to: far, by: step)) : []) + [far]
+                    for (i, y) in stops.enumerated() {
+                        doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? y : far - y))
+                        try? await Task.sleep(nanoseconds: 600_000_000)
+                        await capture(window, to: dir.appendingPathComponent("\(scene.name)-more\(i > 0 ? "\(i + 1)" : "")-\(label).png"))
+                    }
+                    scroll.contentView.scroll(to: start)
                 }
+            }
+            if scene.name.hasPrefix("cemetery") {
+                cemeteryFocus = nil
+                model.cemeteryAxis = .plan
+                model.cemeteryGroupID = nil
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
             if scene.name == "teams-browser-plans" { model.browserPlansShown = nil }

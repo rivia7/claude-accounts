@@ -69,6 +69,8 @@ import com.cca.remote.ui.browsersSyncNow
 import com.cca.remote.ui.cemeteryAccounts
 import com.cca.remote.ui.cemeteryCost
 import com.cca.remote.ui.cemeteryEarly
+import com.cca.remote.ui.cemeteryGroupCounts
+import com.cca.remote.ui.cemeteryGroupFacts
 import com.cca.remote.ui.cemeteryRates
 import com.cca.remote.ui.launchFailure
 import com.cca.remote.ui.launchUnreached
@@ -1439,8 +1441,8 @@ class LaunchManageTest {
 
             // 「Claude 墓碑」：它归到「已封号」里，数字跟着变；撤销了回到「在用」
             fun cm() = model.state.value.status(p)!!.cemetery!!
-            assertEquals(listOf("备用", "旧测试号", "老主力"), cm().sortedTombs(HostCemetery.SortOrder.Recent).map { it.name })
-            assertEquals("1 个在用 · 3 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
+            assertEquals(listOf("备用", "旧测试号", "小号", "小号 2", "老主力", "写作号", "w***"), cm().sortedTombs(HostCemetery.SortOrder.Recent).map { it.name })
+            assertEquals("1 个在用 · 7 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm().stats))
             assertEquals(spareId, cm().tombs.first { it.name == "备用" }.tombstoneID)
 
             // 封号后远程启动不了这个账号（risk_blocked）
@@ -1453,33 +1455,36 @@ class LaunchManageTest {
             model.manage(ManageOp.RiskUnbanAccount(spareId), p)
             assertTrue(done("撤销封号标记").contains("撤销"))
             assertTrue("撤销封号标记后恢复建议先用", AccountMood(spare(), nowEpoch()).useFirst != null)
-            assertEquals("2 个在用 · 2 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
-            assertEquals(listOf("80%", "80%", "80%", "40%"), Texts.cemeteryRates(cm()).map { it.second })
-            assertEquals("1 个，占已封号的 50%" to "被封前用了多久：中位数 13 天，最短 1 天，最长 25 天", Texts.cemeteryEarly(cm()))
-            assertEquals("$3,923" to "平均每个 $1,962 · 共 18,940 次请求", Texts.cemeteryCost(cm()))
+            assertEquals("2 个在用 · 6 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm().stats))
+            assertEquals(listOf("87.5%", "62.5%", "46.9%", "23.4%"), Texts.cemeteryRates(cm().stats).map { it.second })
+            assertEquals(
+                "1 个，占已封号的 20%" to "被封前用了多久：中位数 5 天，最短 1 天，最长 25 天；另有 1 个没有使用记录，不算在内",
+                Texts.cemeteryEarly(cm().stats),
+            )
+            assertEquals("$4,663" to "平均每个 $933 · 共 22,530 次请求", Texts.cemeteryCost(cm().stats))
 
             assertEquals(1, model.state.value.status(p)?.risk?.activeTombstones)
             model.manage(ManageOp.RiskUnbanTomb("claude", "c0ffee1234567890"), p)
             assertTrue(done("撤销封号记录").contains("c0ffee12"))
             assertEquals(0, model.state.value.status(p)?.risk?.activeTombstones)
             // 撤销了的那个不在账号列表里：算移出、删除的，不算封号
-            assertEquals("2 个在用 · 1 个已封号" to "另有 2 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
-            assertEquals("没有" to "被封前用了 25 天", Texts.cemeteryEarly(cm()))
-            assertEquals(listOf("100%", "100%", "100%", "50%"), Texts.cemeteryRates(cm()).map { it.second })
+            assertEquals("2 个在用 · 5 个已封号" to "另有 2 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm().stats))
+            assertEquals("没有" to "被封前用了多久：中位数 8 天 12 小时，最短 3 天，最长 25 天；另有 1 个没有使用记录，不算在内", Texts.cemeteryEarly(cm().stats))
+            assertEquals(listOf("100%", "71.4%", "53.6%", "26.8%"), Texts.cemeteryRates(cm().stats).map { it.second })
 
             // 已移出账号列表的补标记为已封号：算进「已封号」，没有 30 天保护期，账号风控页、别的账号都不变；提示里说得出是哪个。撤销了回到原来那里
             val left = cm().retired.first { it.name == "示例 Team-2" }
             model.manage(ManageOp.RiskBan(left.id), p)
             val said = done("补标记为已封号")
             assertTrue(said, said.contains("已把「示例 Team-2」标记为封号，封号时间按最后一次使用（") && said.endsWith("）算。只算进「Claude 墓碑」的统计，不影响其他账号"))
-            assertEquals("2 个在用 · 2 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
+            assertEquals("2 个在用 · 6 个已封号" to "另有 1 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm().stats))
             val marked = cm().tombs.first { it.name == left.name }
             assertEquals(listOf(left.id, left.id, "在「studio-mac」上标记", false), listOf(marked.id, marked.tombstoneID, marked.reason, marked.protected))
             assertEquals(left.endEpoch!!, marked.endEpoch!!, 120.0)
             assertEquals(0, model.state.value.status(p)?.risk?.activeTombstones)
             model.manage(ManageOp.RiskUnbanTomb("claude", left.id), p)
             done("撤销补的标记")
-            assertEquals("2 个在用 · 1 个已封号" to "另有 2 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm()))
+            assertEquals("2 个在用 · 5 个已封号" to "另有 2 个已移出或删除，不算封号", Texts.cemeteryAccounts(cm().stats))
             assertEquals(
                 "「" + p.name + "」上的 Claude 账号都没有高风险。",
                 Texts.riskPageSubtitle(model.state.value.status(p)!!, p.name),
@@ -1488,6 +1493,68 @@ class LaunchManageTest {
             model.manage(ManageOp.RiskUnmute("claude", "all"), p)
             assertTrue(done("恢复换账号提醒").contains("提醒"))
             assertTrue(model.state.value.status(p)?.risk?.tools?.get("claude")?.mutedRepos.isNullOrEmpty())
+        }
+    }
+
+    /** 「Claude 墓碑」页的分组对比、标记套餐和来源：接着标几样的一个一个请电脑做，没轮到的先照选的显示；标好了分组跟着变 */
+    @Test
+    fun cemeteryGroupsAndMarks() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            val plan = HostCemetery.Axis.Plan
+            val source = HostCemetery.Axis.Source
+            fun s() = model.state.value
+            fun cm() = s().status(p)!!.cemetery!!
+            fun groups(a: HostCemetery.Axis) = cm().groups(a).map { it.label + " " + it.stats.totalAccounts }
+            assertEquals(listOf("Pro 3", "Max 3", "Ultra 2", "没标记 1"), groups(plan))
+            assertEquals(listOf("自养 4", "外采 3", "没标记 2"), groups(source))
+
+            // 只看一组：统计、几个列表都是这一组的；换一种分法、重新打开那一页，从全部的看起
+            model.openRisk(p, RiskMode.Cemetery)
+            model.setCemeteryGroup("max")
+            val max = cm().only(cm().groups(plan).first { it.id == s().cemeteryGroupID }, plan)
+            assertEquals(listOf("旧测试号", "小号", "写作号"), max.sortedTombs(HostCemetery.SortOrder.Recent).map { it.name })
+            assertEquals("3 个已封号", Texts.cemeteryGroupCounts(max.stats))
+            assertEquals(listOf("66.7%", "33.3%", "0%", "0%"), Texts.cemeteryRates(max.stats).map { it.second })
+            assertEquals(listOf("被封前用了（中位数）" to "5 天", "平均每个花了" to "$448"), Texts.cemeteryGroupFacts(max.stats))
+            model.setCemeteryAxis(source)
+            assertNull(s().cemeteryGroupID)
+            model.setCemeteryGroup("own")
+            model.openRisk(p)
+            assertEquals(listOf(source, null), listOf(s().cemeteryAxis, s().cemeteryGroupID))
+
+            var seen = s().toast?.id
+            fun said(style: Toast.Style): String {
+                val t = waitFor("电脑说的那一句") { s().toast?.takeIf { it.style == style && it.id != seen } }
+                seen = t.id
+                return t.text
+            }
+
+            // 同一项改了主意的照后一次的：头一次的已经在请了，做完接着请后一次的
+            val w = cm().tombs.first { it.name == "w***" }.id
+            runBlocking(main) {
+                model.markCemetery(w, plan, "max", p)
+                model.markCemetery(w, plan, "pro", p)
+                model.markCemetery(w, source, "bought", p)
+            }
+            fun shown(id: String) = listOf(plan, source).map { s().cemeteryMarked(p, id, it, nowEpoch()) }
+            assertEquals("正在做别的也能接着标", listOf(true, true), listOf(s().canMark(p), s().manageBlocked(p) != null))
+            assertEquals(listOf("pro", "bought"), shown(w))
+            assertEquals("「" + p.name + "」：已把「w***」标记为 Max", said(Toast.Style.Success))
+            assertEquals("「" + p.name + "」：已把「w***」标记为 Pro", said(Toast.Style.Success))
+            assertEquals("「" + p.name + "」：已把「w***」标记为外采", said(Toast.Style.Success))
+            assertEquals("电脑放上来新的状态以前照样显示", listOf("pro", "bought"), shown(w))
+            runBlocking(main) { model.fetch() }
+            assertEquals(listOf("Pro 4", "Max 3", "Ultra 2"), groups(plan))
+            assertEquals(listOf("自养 4", "外采 4", "没标记 1"), groups(source))
+            assertEquals(listOf("Pro", true, "standard"), cm().tombs.first { it.id == w }.let { listOf(it.plan, it.planMarked, it.planTier) })
+
+            // 在用的、官方的账号信息看得出套餐的：电脑不标，就不再照选的显示
+            val work = cm().active.first { it.name == "工作" }
+            assertFalse(work.planMarkable)
+            runBlocking(main) { model.markCemetery(work.id, plan, "max", p) }
+            assertEquals("这个账号不能标记套餐", said(Toast.Style.Warning))
+            assertEquals(listOf(null, null), shown(work.id))
         }
     }
 }

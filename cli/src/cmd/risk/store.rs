@@ -5,6 +5,7 @@
 //! - `tombstones`：脱敏封号墓碑（支持 `cca rm` 删号后照常防连坐，支持跨 Team 设备 LWW 同步与 `unban` 撤销）：30 天内防连坐，一共留一年（CEMETERY_TTL，Claude 墓碑那一页统计用）。
 //!   账号移出或删除以后才补的标记（`late`，[`mark_left_banned`]）只给那一页统计，不防连坐
 //! - `muted`：用户确认过的「在此仓库不再问同仓切号接力」豁免记录
+//! - `marks`：人标的套餐、来源（Claude 墓碑那一页用，marks.rs）
 
 use super::digest::{account_digest, ensure_risk_dir, hmac16, ip_digests, local_salt, risk_dir, workspace_digest};
 use crate::cmd::hub::{hub_of, hubs, Hub};
@@ -154,6 +155,7 @@ pub fn prune_local(d: &Dict, now: f64) {
         }
         d.set("muted", List::from_vec(kept));
     }
+    super::marks::prune(d);
 }
 
 /// 记录一次出口检测结果（`preflight` / `cca check` 写完 `health.json` 时顺手记录）
@@ -534,6 +536,26 @@ pub fn unban_account_or_tomb(tool: &Tool, target: &str, left: Option<&str>) -> R
         crate::cmd::remote::status_kick();
     }
     Ok(hit)
+}
+
+/// 编号是 id（或者以它开头）的那条封号记录，和它是哪个 Team 的（编号；这台设备上标记的是给这个账号的那个，别的设备标记的是从哪个收到的）。
+/// 撤销了的、过了 CEMETERY_TTL 的不算
+pub fn record_of(tool: &Tool, id: &str) -> Option<(Dict, Option<String>)> {
+    let local = load_local();
+    let tb = all_archived_tombstones(&local, tool.name, time())
+        .into_iter()
+        .find(|tb| tb.str("id").is_some_and(|x| x.starts_with(id)))?;
+    let known = tb.str("team").map(|s| s.to_string());
+    let from = || {
+        let has = |h: &Hub| {
+            let file = path::join(&risk_dir(), &h.kind.file("remote.json"));
+            let list = load_quiet(&file).and_then(|v| v.as_dict()).and_then(|d| d.list("tombstones"));
+            list.is_some_and(|l| l.items().iter().any(|x| x.as_dict().is_some_and(|x| x.str("id") == tb.str("id"))))
+        };
+        hubs().ok()?.into_iter().find(has).map(|h| h.kind.team())
+    };
+    let team = known.or_else(from);
+    Some((tb, team))
 }
 
 pub fn tomb_is_unbanned(tb: &Dict) -> bool {

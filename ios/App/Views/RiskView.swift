@@ -27,24 +27,26 @@ struct RiskView: View {
 
     private func page(_ peer: Peer, _ host: HostStatus, now: Double) -> some View {
         let cemetery = model.riskModeShown(peer) == .cemetery ? host.cemetery : nil
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Text(cemetery != nil ? Texts.cemeteryIntro : Texts.riskPageSubtitle(host, machine: peer.name))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if model.hasRiskCheck(peer), model.hasCemetery(peer) { RiskModePicker() }
-                if let cemetery {
-                    CemeteryContent(peer: peer, host: host, cemetery: cemetery, now: now)
-                } else {
-                    checks(peer, host, now: now)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    Text(cemetery.map { Texts.cemeteryIntro(grouped: $0.grouped) } ?? Texts.riskPageSubtitle(host, machine: peer.name))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if model.hasRiskCheck(peer), model.hasCemetery(peer) { RiskModePicker() }
+                    if let cemetery {
+                        CemeteryContent(peer: peer, host: host, cemetery: cemetery, now: now) { proxy.scrollTo($0, anchor: $1) }
+                    } else {
+                        checks(peer, host, now: now)
+                    }
+                    UploadedLine(now: now, only: peer.pid)
                 }
-                UploadedLine(now: now, only: peer.pid)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 30)
+                .pageColumn()
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 30)
-            .pageColumn()
         }
     }
 

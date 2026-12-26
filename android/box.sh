@@ -479,6 +479,14 @@ tap_on() { # tap_on 属性 开头：点 ui_find 找到的那一个的中间；�
 	emu shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
 }
 
+tap_stone() { # tap_stone 设备：Claude 墓碑的夜景上点花得最多的那块碑（用了 25 天的）。夜景读屏时是一整句，照它在卡片里几成的地方点：手机多宽都在碑上
+	local b x1 y1 x2 y2
+	b=$(ui_find content-desc "2 个在用 · 6 个已封号") || die "${1}：Claude 墓碑上找不到那张夜景"
+	read -r x1 y1 x2 y2 <<<"$b"
+	emu shell input tap $((x1 + (x2 - x1) * 53 / 100)) $((y1 + (y2 - y1) * 55 / 100))
+	sleep 1
+}
+
 reorder_drag() { # reorder_drag 设备：调整顺序那一页，按住第一个账号右边的把手往下拖一行（停一下再松手），截一张：第二个到了最上面
 	local d=$1 b x1 y1 x2 y2 x y h dpi
 	dpi=$(emu shell wm density | tr -d '\r' | awk '{ v = $NF } END { print v }')
@@ -783,18 +791,26 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		# 账号风控那一页，标题下面点「Claude 墓碑」：切换过去（切换那一排还在原处）
 		page "$d" risk --es tips off
 		tap_on text "Claude 墓碑" || die "${d}：账号风控页上找不到切换到「Claude 墓碑」的那一段"
-		ui_find text "存活率" >/dev/null || die "${d}：账号风控页点了「Claude 墓碑」没有切换过去"
+		ui_find text "存活率按用过的天数估算" >/dev/null || die "${d}：账号风控页点了「Claude 墓碑」没有切换过去"
 		shot "$d-risk-switched"
 		# 共享与同步那一页点那台电脑下面的「所有账号的浏览器」：推进去（头一屏就看得到那一行）
 		page "$d" sharing --es tips off
 		tap_on text "所有账号的浏览器" || die "${d}：共享与同步页上找不到「所有账号的浏览器」那一行"
 		ui_find text "全部备份" >/dev/null || die "${d}：点了「所有账号的浏览器」没有推进那一页"
-		# Claude 墓碑滚到最后：已移出或删除的那一个能补标记，点「标记为已封号…」问的那一句
-		page "$d" cemetery --es tips off
-		for _ in 1 2 3 4; do
-			emu shell input swipe 540 1900 540 300 300
-			sleep 1
+		# Claude 墓碑：分组对比（按套餐、按来源），只看 Max 的，点夜景上的一块碑（读屏念的是一整句，照坐标点），已封号的那几行、点「标记来源」的菜单
+		for s in 'compare --es scroll compare' 'source --es scroll compare --es axis source' 'max --es group max' 'tombs --es scroll tombs'; do
+			# shellcheck disable=SC2086 # 一个词一个参数
+			page "$d" cemetery --es tips off ${s#* }
+			shot "$d-cemetery-${s%% *}"
 		done
+		tap_on content-desc "标记来源" || die "${d}：Claude 墓碑的已封号里找不到「标记来源」"
+		sleep 1
+		shot "$d-cemetery-source-menu"
+		page "$d" cemetery --es tips off
+		tap_stone "$d"
+		shot "$d-cemetery-stone"
+		# 滚到最后：已移出或删除的那一个能补标记，点「标记为已封号…」问的那一句
+		page "$d" cemetery --es tips off --es scroll end
 		shot "$d-cemetery-end"
 		tap_on text "标记为已封号" || die "${d}：Claude 墓碑最后找不到「标记为已封号…」"
 		sleep 1
@@ -889,7 +905,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	emu_down
 }
 
-tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的）的分栏：会话列表、两格终端、全屏，总览、账号页，按快捷键（keys_check），进出全屏的动画（motion_check）；
+tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的）的分栏：会话列表、两格终端、全屏，总览、账号页、Claude 墓碑，按快捷键（keys_check），进出全屏的动画（motion_check）；
 	# 竖着的分栏（两格上下摆）、总览
 	local d=tablet s
 	emu shell settings put system accelerometer_rotation 0
@@ -903,7 +919,7 @@ tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的�
 		said 'terminal ready' 30 >/dev/null || die "${d}：${s} 没摆好"
 		shot "$d-$s"
 	done
-	for s in accounts account; do
+	for s in accounts account cemetery; do
 		page "$d" "$s"
 		shot "$d-$s"
 	done

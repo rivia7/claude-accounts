@@ -162,7 +162,10 @@ SIM="$UDID"
 shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台模拟器上；有终端的等它接上、画出来）
 	local wait=3
 	# 看板要展开一条的全文：再进一次启动器（同一台手机两次要隔 3.2 秒）
-	case "$1" in terminal | terminal-full | terminal-keys | terminal-review | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board) wait=7 ;; esac
+	case "$1" in
+	terminal | terminal-full | terminal-keys | terminal-review | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board) wait=7 ;;
+	cemetery* | ipad-cemetery) wait=5 ;;   # 夜景一打开从左到右长出来，等它画完
+	esac
 	xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
 	xcrun simctl launch "$SIM" "$BUNDLE" -demo "${@:2}" >/dev/null
 	sleep "$wait"
@@ -208,8 +211,14 @@ for mode in light dark; do
 	shot browsers -screen browsers -tips off
 	# 「账号风控」那一页（总览那台电脑的「⋯」里）：每种工具一个「检测」开关，默认只有 Claude 开着
 	shot risk -screen risk -tips off
-	# 那一页切换到「Claude 墓碑」：两个在用、两个已封号、一个移出了账号列表的
+	# 那一页切换到「Claude 墓碑」：两个在用、六个已封号（一个没有使用记录）、一个移出了账号列表的。最上面的夜景；分组对比（按套餐、按来源）；
+	# 只看 Max 的；已封号的那几行（标套餐、来源的小胶囊）；最后已移出或删除的
 	shot cemetery -screen cemetery -tips off
+	shot cemetery-compare -screen cemetery -scroll compare -tips off
+	shot cemetery-source -screen cemetery -axis source -scroll compare -tips off
+	shot cemetery-max -screen cemetery -group max -tips off
+	shot cemetery-tombs -screen cemetery -scroll tombs -tips off
+	shot cemetery-end -screen cemetery -scroll end -tips off
 	shot manage-ask -screen manage-ask -tips off
 	shot alias-teams -screen alias-teams -tips off
 	shot alias-ask -screen alias-ask -tips off
@@ -257,6 +266,8 @@ for mode in light dark; do
 	# 换到能打字的那一格：按键条在几格下面（没接实体键盘：不弹键盘，多一个回车）
 	shot ipad-deck-keys -screen deck-keys
 	shot ipad-accounts -screen accounts -tips off
+	# Claude 墓碑：宽的夜景；分组对比按来源（两张一排）
+	shot ipad-cemetery -screen cemetery -axis source -tips off
 done
 xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl shutdown "$SIM" >/dev/null 2>&1 || true

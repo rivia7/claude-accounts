@@ -2204,6 +2204,18 @@ final class AppModel {
     var riskAvailable: Bool { hello?.risk == 1 && state?.risk != nil }
     var cemeteryAvailable: Bool { (hello?.cemetery ?? 0) >= 1 && state?.cemetery != nil }
     var cemeterySort: CemeterySortOrder = .recent
+    /// 「分组对比」按套餐还是按来源；换了就回到全部账号
+    var cemeteryAxis: CemeteryAxis = .plan {
+        didSet { if cemeteryAxis != oldValue { cemeteryGroupID = nil } }
+    }
+    /// 只看哪一组（`by_plan`、`by_source` 的 `id`）；nil 是全部账号
+    var cemeteryGroupID: String?
+    /// 选中的那一组；没有了（像最后一个没标记的也标上了）就是全部账号
+    var cemeteryGroup: StateCemetery.Group? {
+        cemeteryGroupID.flatMap { id in state?.cemetery?.groups(cemeteryAxis).first { $0.id == id } }
+    }
+    /// 正在标的套餐、来源（空的是清掉）：读到新的 state 以前先照它显示
+    private(set) var cemeteryMarking: [CemeteryMark: String] = [:]
     var riskSettings: RiskSettings? { state?.config?.risk }
     private(set) var riskInterceptPending: Bool? = nil
     private(set) var riskKnobPending: [RiskSettings.KnobKey: Int] = [:]
@@ -2277,6 +2289,20 @@ final class AppModel {
     func markGoneBanned(_ item: StateCemetery.TombItem) {
         guard item.markable else { return }
         markBanned(.claude, target: item.email, name: item.name, detail: Texts.cemeteryMarkDetail(item, now: Date().timeIntervalSince1970))
+    }
+
+    /// 标一个 Claude 账号的套餐、来源（`cca risk mark`）；value 空的是清掉标记。几个账号能接着标，不用等上一个
+    func markCemetery(_ mark: CemeteryMark, _ value: String, name: String) {
+        guard phase == .ready, let client, state?.cemetery?.grouped == true, cemeteryMarking[mark] == nil else { return }
+        cemeteryMarking[mark] = value
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.riskMark(mark.who, mark.axis, value), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "标记「\(name)」失败", success: nonEmpty(res.resultEvent?.message) ?? "已标记")
+            await self.loadState()
+            self.cemeteryMarking[mark] = nil
+        }
     }
 
     private func markBanned(_ tool: ToolID, target: String, name: String, detail: String) {

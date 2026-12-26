@@ -155,6 +155,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.RiskUnmute -> "恢复换账号提醒"
         is ManageOp.RiskBan -> "标记为已封号"
         is ManageOp.RiskUnbanAccount, is ManageOp.RiskUnbanTomb -> "撤销封号标记"
+        is ManageOp.RiskMark -> cemeteryMarkLabel(op.axis)
     }
 
 /**
@@ -255,6 +256,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         is ManageOp.RiskBan -> host + "：" + (nonEmpty(text) ?: ("已把" + who + "标记为封号"))
         is ManageOp.RiskUnbanAccount -> host + "：" + (nonEmpty(text) ?: ("已撤销" + who + "的封号标记"))
         is ManageOp.RiskUnbanTomb -> host + "：" + (nonEmpty(text) ?: ("已撤销封号记录 #" + op.tomb.take(8)))
+        is ManageOp.RiskMark ->
+            host + "：" + (nonEmpty(text) ?: (if (op.value.isEmpty()) "已清掉" + who + "的标记" else "已把" + who + "标记为" + cemeteryGroupName(op.axis, op.value)))
     }
 }
 
