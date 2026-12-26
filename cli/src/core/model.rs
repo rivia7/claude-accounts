@@ -55,6 +55,20 @@ pub fn table_load(tool: &Tool) -> R<Dict> {
     Ok(table)
 }
 
+/// 账号表文件现在的内容，不报错：没有这个文件是一个账号都没有；读不出来、格式不对是 None
+fn table_file(tool: &Tool) -> Option<Dict> {
+    if !path::exists(&tool.table) {
+        return Some(Dict::new());
+    }
+    load_quiet(&tool.table).and_then(|t| t.as_dict())
+}
+
+/// 账号表，不报错：这条命令读好了的（ctx、table_load）照它；没有读的（后台的同步、手机上请的，不经 ctx）现读。None 是读不出来：不知道有
+/// 哪些账号，别当成一个都没有
+pub fn table_quiet(tool: &Tool) -> Option<Dict> {
+    tool.tab().or_else(|| table_file(tool))
+}
+
 /// 当前工具的账号表（格式不对就报错退出），以及别的工具的账号表（格式不对就当它暂时不在：它记着的端口
 /// 照样留着，不影响当前工具）
 pub fn tables_load() -> R<()> {
@@ -63,14 +77,11 @@ pub fn tables_load() -> R<()> {
             table_load(tool)?;
             continue;
         }
-        let table = if path::exists(&tool.table) { load_quiet(&tool.table) } else { Some(V::Dict(Dict::new())) };
-        match table {
-            Some(V::Dict(d)) => {
-                tool.set_ids(&d);
-                tool.set_tab(Some(d));
-            }
-            _ => tool.set_tab(None),
+        let table = table_file(tool);
+        if let Some(d) = &table {
+            tool.set_ids(d);
         }
+        tool.set_tab(table);
     }
     Ok(())
 }

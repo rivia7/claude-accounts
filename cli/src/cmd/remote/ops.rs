@@ -5,7 +5,7 @@
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱。
-//!   标记为已封号、标记套餐和来源另认「Claude 墓碑」页上不在账号表里的（`status.rs` 的 `tomb_tag`）
+//!   标记为已封号、标记套餐和来源另认「Claude 墓碑」页上不在用了的（`status.rs` 的 `tomb_tag`）
 //! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`；换账号浏览器的配置：`browser_config`；用一份备份换掉账号浏览器现在的资料：
 //!   `browser_restore`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号；恢复浏览器的资料是账号和那一份备份）由启动器自己算，手机说不了别的账号、别的同意项。
@@ -579,14 +579,20 @@ fn find(hub: HubKind, p: &[u8], a: &str) -> Option<Pick> {
     visible(hub, None).into_iter().find(|x| x.tag(p) == a)
 }
 
-/// 手机的「Claude 墓碑」页上已移出或删除了的一个账号（a 是它在那一页上的编号：status.rs 的 tomb_tag）的邮箱；只认这个配对看得到的
+/// 手机的「Claude 墓碑」页上已封号、还在账号表里的一个账号（a 是它在那一页上的编号：status.rs 的 tomb_tag，不是账号的编号）在账号表里的键；只认
+/// 这个配对看得到的
+fn buried(hub: HubKind, p: &[u8], a: &str) -> Option<String> {
+    visible(hub, Some(claude().name)).into_iter().find(|x| tomb_tag(p, &acct_id(&x.key, x.tool)) == a).map(|x| x.key)
+}
+
+/// 同上，已移出或删除了的：它的邮箱
 fn left(hub: HubKind, p: &[u8], a: &str) -> Option<String> {
     let all = cemetery::left_accounts(&cfg_load().ok()?, claude()).ok()?;
     let home = super::relay::home_hub() == Some(hub);
     all.into_iter().find(|x| left_seen(x.team.as_deref(), hub, home) && tomb_tag(p, &x.id) == a).map(|x| x.email)
 }
 
-/// 同上，那一页上只有封号记录、说不出是哪个账号的（哪个配对都看得到：status.rs 的 cemetery_for）：记录的编号
+/// 同上，只有封号记录、说不出是哪个账号的（哪个配对都看得到：status.rs 的 cemetery_for）：记录的编号
 fn stranger(p: &[u8], a: &str) -> Option<String> {
     cemetery::strangers(&cfg_load().ok()?, claude()).ok()?.into_iter().find(|id| tomb_tag(p, id) == a)
 }
@@ -864,7 +870,10 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let who = match find(hub, p, account) {
                 Some(x) if x.tool.name != "claude" || api_keys(x.tool).contains(&x.key) => return Err("unsupported"),
                 Some(x) => x.key,
-                None => left(hub, p, account).or_else(|| stranger(p, account)).ok_or("no_account")?,
+                None => buried(hub, p, account)
+                    .or_else(|| left(hub, p, account))
+                    .or_else(|| stranger(p, account))
+                    .ok_or("no_account")?,
             };
             let team = hub.team();
             let value = if *item == "team" && *value == "this" { team.as_str() } else { value };

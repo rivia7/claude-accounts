@@ -18,7 +18,7 @@ use crate::cmd::presence::flock;
 use crate::cmd::remote::local as remote_local;
 use crate::core::base::{Lock, CCA_HOME, CFG};
 use crate::core::ctx::cfg_save;
-use crate::core::model::{acct_id, cfg_load, is_api, name_of};
+use crate::core::model::{acct_id, cfg_load, is_api, name_of, table_quiet};
 use crate::core::tool::{tools, Kind, Tool};
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::hash;
@@ -398,14 +398,7 @@ fn is_limited_in_table(table: &Dict, tool: &Tool, key: &str) -> bool {
 
 /// 这个账号受不受会话并发与频率限制：三种工具的官方账号都受限，第三方 API 账号不限
 pub fn is_limited_account(tool: &Tool, key: &str) -> bool {
-    let table = match tool.tab() {
-        Some(t) => t,
-        None => match load_quiet(&tool.table).and_then(|v| v.as_dict()) {
-            Some(t) => t,
-            None => return true,
-        },
-    };
-    is_limited_in_table(&table, tool, key)
+    table_quiet(tool).is_none_or(|table| is_limited_in_table(&table, tool, key))
 }
 
 /// 无头会话（远程启动、多账号协作队员）的两阶段预占记录

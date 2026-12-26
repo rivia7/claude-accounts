@@ -18,7 +18,7 @@ use super::settings::RiskSettings;
 use super::store::{account_team_hub, all_active_tombstones, is_repo_muted, load_local, slot_key};
 use crate::cmd::gui::health_view;
 use crate::cmd::session::{cli_marks, proc_starts};
-use crate::core::model::{acct_id, adir, cdir, is_api, name_of, node_of, parse_key};
+use crate::core::model::{acct_id, adir, cdir, is_api, name_of, node_of, parse_key, table_quiet};
 use crate::core::tool::{Kind, Tool, Using};
 use crate::py::fs::load_quiet;
 use crate::py::json;
@@ -213,7 +213,7 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
     let repo_th = tsalt.as_deref().and_then(|s| workspace_digest(s, inp.cwd).map(|(h, _)| h)).unwrap_or_default();
 
     // 2) 同工具出口撞车（同代理节点或同实测出口 IP → 仅许 once）
-    if let Some(table) = inp.tool.tab().or_else(|| load_quiet(&inp.tool.table).and_then(|v| v.as_dict())) {
+    if let Some(table) = table_quiet(inp.tool) {
         for (ok, ov) in table.items() {
             if ok.as_ref() == inp.key || is_api(&ov) {
                 continue;
@@ -632,7 +632,7 @@ fn detect_agy_continue_pollution(tool: &Tool, key: &str, args: &[String]) -> Opt
     if !is_continue_latest && explicit_conv.is_none() {
         return None;
     }
-    let table = tool.tab().or_else(|| load_quiet(&tool.table).and_then(|v| v.as_dict()))?;
+    let table = table_quiet(tool)?;
     let mut my_latest_at = 0.0f64;
     let mut my_has_explicit = false;
     let mut other_best: Option<(f64, String, String)> = None; // (end_at, other_name, conv_id)
@@ -830,7 +830,7 @@ fn find_same_repo_handoff(
     now: f64,
     cool_secs: f64,
 ) -> Option<(String, bool, f64)> {
-    let table = tool.tab().or_else(|| load_quiet(&tool.table).and_then(|v| v.as_dict()))?;
+    let table = table_quiet(tool)?;
     let mut best: Option<(bool, f64, String)> = None; // (active_now, gap_secs, other_name)
 
     for (k, v) in table.items() {

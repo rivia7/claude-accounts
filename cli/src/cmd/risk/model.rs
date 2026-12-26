@@ -18,7 +18,7 @@ use crate::cmd::fingerprint::threshold::threshold_in;
 use crate::cmd::gui::{health_view, login_code};
 use crate::cmd::hub::hubs;
 use crate::core::base::{HOME, MASTER_JSON};
-use crate::core::model::{acct_id, adir, cdir, is_api, name_of, node_of, parse_key};
+use crate::core::model::{acct_id, adir, cdir, is_api, name_of, node_of, parse_key, table_quiet};
 use crate::core::tool::{tools, Kind, Tool, Using};
 use crate::dict;
 use crate::py::fs::{load_quiet, read_text};
@@ -177,7 +177,7 @@ pub fn evaluate_tool(tool: &Tool, c: &Dict, now: f64) -> ToolRiskReport {
     let tombs = all_active_tombstones(&local_doc, tool.name, now);
     let custom_count = count_shared_customizations(tool);
 
-    let Some(table) = tool.tab().or_else(|| load_quiet(&tool.table).and_then(|v| v.as_dict())) else {
+    let Some(table) = table_quiet(tool) else {
         return ToolRiskReport {
             accounts: Vec::new(),
             edges: Vec::new(),

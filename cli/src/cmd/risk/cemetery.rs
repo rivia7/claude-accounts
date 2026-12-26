@@ -32,7 +32,7 @@ use crate::cmd::team::plans::Paint;
 use crate::cmd::usage::{claude_plan_tier, plan_label, usage_cached};
 use crate::core::base::CFG;
 use crate::core::ctx::ctx;
-use crate::core::model::{acct_id, ident, is_api, name_of, node_of, parse_key};
+use crate::core::model::{acct_id, ident, is_api, name_of, node_of, parse_key, table_quiet};
 use crate::core::policy::policy_sources;
 use crate::core::team::teams;
 use crate::core::tool::{claude, t, Kind, Tool, Using};
@@ -431,12 +431,14 @@ impl Left {
     }
 }
 
-/// 不在账号表里了的账号。c 是 config.json 的内容，cv 是读好的折合金额，stones 是读好的封号记录和标记。
+/// 不在账号表里了的账号。c 是 config.json 的内容，cv 是读好的折合金额，stones 是读好的封号记录和标记。还在账号表里的不在这里找 Team：现在没有
+/// Team 给它就是自己的，以前经哪个 Team 同步过都不算。
 ///
 /// 是哪个 Team 给的，照先后：移出的时候记着的、现在哪个 Team 的配置里有它（这台设备还在那个 Team 里才算）；以前经哪个 Team 同步过折合金额。都没有
 /// 的说不准（team_open）：照人选的，没选过的照封号记录、标记里的摘要
 fn left_of(c: &Dict, tool: &Tool, cv: &CostView, stones: &Stones) -> Vec<Left> {
-    let table = tool.tab().unwrap_or_default().items();
+    // 读不出账号表：不知道哪些还在，谁都不算不在了
+    let Some(table) = table_quiet(tool).map(|t| t.items()) else { return Vec::new() };
     let listed: HashSet<String> = table.iter().filter(|(_, v)| !is_api(v)).map(|(k, _)| parse_key(k).1.to_lowercase()).collect();
     let (parked, given) = (tool.state(c, false).dict("parked").unwrap_or_default(), policy_sources(tool));
     let joined = std::cell::LazyCell::new(|| teams().into_iter().map(|t| t.id).collect::<Vec<_>>()); // 哪个账号都用不着时不读
@@ -475,7 +477,8 @@ pub fn settle_teams() -> R<()> {
     if !any_without_team(&load_local(), tool.name) {
         return Ok(());
     }
-    let c = load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
+    // 设置读不出来：移出的时候记着的是哪个 Team 看不到，这一轮不补
+    let Some(c) = load_quiet(&CFG).and_then(|c| c.as_dict()) else { return Ok(()) };
     let (salts, _using) = (Salts::load(), Using::tool(tool));
     let mut known = Vec::new();
     for x in left_accounts(&c, tool)? {
@@ -513,8 +516,9 @@ pub fn is_banned(tool: &'static Tool, email: &str) -> bool {
 /// 认不出是哪个账号的封号记录（Team 里别的设备标记的、这台设备没有的账号）的编号
 pub fn strangers(c: &Dict, tool: &'static Tool) -> R<Vec<String>> {
     let now = time();
+    let Some(table) = table_quiet(tool) else { return Ok(Vec::new()) }; // 读不出账号表：说不准哪些是不认识的
     let mut stones = Stones::load(tool, now);
-    for (k, v) in tool.tab().unwrap_or_default().items() {
+    for (k, v) in table.items() {
         if !is_api(&v) {
             stones.of(&who_of(&k, tool), now);
         }
@@ -652,7 +656,7 @@ pub fn build_claude_cemetery(c: &Dict, cv: &CostView, now: f64) -> Dict {
     };
 
     // 账号表里的
-    for (k, v) in tool.tab().unwrap_or_default().items() {
+    for (k, v) in table_quiet(tool).unwrap_or_default().items() {
         if is_api(&v) {
             continue;
         }

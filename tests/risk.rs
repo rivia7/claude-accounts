@@ -1023,10 +1023,22 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     let pf_remote_unban = mini.ok(&["risk-preflight", "cli", bob, "198.51.100.55", "{\"countryCode\":\"US\"}", "", "", "--"]);
     assert_eq!(eval_sh_var(&pf_remote_unban, "RK_STATE"), "ok", "{pf_remote_unban}");
 
-    // mbp 自己的账号（不是这个 Team 给的）也标记：记录照传，用了多久、花了多少、什么套餐只留在 mbp 上（折合金额也不给这个 Team）
-    write_json(mbp.cca.join("accounts.json"), &obj! { Device::KEY => "US-A", "私号(own@example.com)" => "US-C" });
+    // mbp 自己的账号（不是这个 Team 给的）也标记：记录照传，用了多久、花了多少、什么套餐只留在 mbp 上（折合金额也不给这个 Team）。这个 Team
+    // 给过、后来不给了、留在账号表里的（折合金额以前经它同步过）就是自己的，也一样；账号表写坏了的那一轮说不准谁还在，不当成都移出了
+    let once_synced = |mail: &str| {
+        let doc = obj! { "v" => 1, "acc" => obj! { format!("claude:{mail}").as_str() => obj! {} } };
+        write_json(mbp.cca.join("cost").join(format!("{}sync.json", mbp.lane())), &doc);
+    };
+    let accounts = mbp.cca.join("accounts.json");
+    write_json(&accounts, &obj! { Device::KEY => "US-A", "私号(own@example.com)" => "US-C" });
     mbp.cost_local_as("uuid-own-0001", &hours, "own@example.com");
+    once_synced("own@example.com");
+    mbp.ok(&["risk", "mark", "私号", "source", "own"]);
     mbp.ok(&["risk", "banned", "私号"]);
+    let table = fsx::read_text(&accounts);
+    fsx::write(&accounts, "{");
+    mbp.ok(&["risk-sync", "force"]);
+    fsx::write(&accounts, table);
     mbp.ok(&["risk-sync", "force"]);
     mini.ok(&["risk-sync", "force"]);
     let own = |j: Value| j["tombstones"].list().iter().find(|x| x["hint"].str() == "私号").cloned().expect("私号的封号记录");
@@ -1036,6 +1048,7 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     for k in ["born_at", "last_at", "usd_micro", "requests", "plan", "plan_tier", "team"] {
         assert!(sent.get(k).is_none(), "不是这个 Team 给的账号，{k} 不传给它：{sent}");
     }
+    assert!(fsx::read_json(&got_f).get("marks").is_none(), "标的来源也不传");
 
     // 移出、删除以后才补的标记：移出了的 gone、在 mbp 上删掉了的 alice（Team 还在给，mini 还在用）记着 late 传到 mini，两边的统计一样，
     // mini 上的 alice、和 gone 同一个节点的 bob 都照样能启动；自己删掉的 mine 不是 Team 给的，不传
@@ -1169,8 +1182,7 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     let (here, there) = both();
     assert_eq!((of(&here, mine), far(&there).is_none()), ((Some(true), None), true), "{there}");
     // 以前经这个 Team 同步过折合金额的：cca 自己认得出是它给的，不用人选，记录和标记里补上就传
-    let synced = obj! { "v" => 1, "acc" => obj! { format!("claude:{mine}").as_str() => obj! {} } };
-    write_json(mbp.cca.join("cost").join(format!("{}sync.json", mbp.lane())), &synced);
+    once_synced(mine);
     let (here, there) = both();
     assert_eq!((of(&here, mine), far(&there).is_some()), ((Some(false), Some(team.id.clone())), true), "{there}");
     refuse(mine, "default", "不用选");
@@ -1344,6 +1356,14 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     let m_unmute = manage(obj! { "v" => 1, "op" => "risk_unmute", "n" => "all" });
     assert_eq!(m_unmute["ok"].as_bool(), Some(true), "{m_unmute}");
 
+    // 「Claude 墓碑」页上不在用了的账号的编号（不管还在不在账号表里）
+    let id_of = |email: &str| kit::sandbox::ident(email);
+    let tag = |email: &str| {
+        let msg = format!("cca-remote/v1/usage\0tomb\0{}", id_of(email));
+        crypto::hex(&crypto::hmac_sha256(&peer.p, msg.as_bytes()))[..16].to_string()
+    };
+    let mark = |a: &str, i: &str, m: &str| manage(obj! { "v" => 1, "op" => "risk_mark", "a" => a, "i" => i, "m" => m });
+
     // 手机上将 bob 标记为封号墓碑 -> US-A 成为烧毁出口 -> 手机再启动同在 US-A 的 alice 命中硬阻断 risk_blocked（带 grant 也不放行）
     let m_ban = manage(obj! { "v" => 1, "op" => "risk_ban", "a" => bob_tag.as_str() });
     assert_eq!(m_ban["ok"].as_bool(), Some(true), "{m_ban}");
@@ -1353,6 +1373,10 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     assert_eq!((got_blocked["ok"].as_bool(), got_blocked["code"].str()), (Some(false), "risk_blocked"), "{got_blocked}");
     let why = got_blocked["text"].str();
     assert!(why.ends_with("标错了的话，撤销它的封号标记") && !why.contains("cca"), "手机上没有终端，不写命令：{got_blocked}");
+
+    // 封了、还在账号表里的也在「已封号」那一节，照那一页的编号标来源
+    let m_bob = mark(&tag("bob@example.com"), "source", "bought");
+    assert_eq!((m_bob["ok"].as_bool(), m_bob["text"].str()), (Some(true), "已把「副号」标记为外采"), "{m_bob}");
 
     let tombs = parsed(&a.ok(&["risk", "--json"]))["tools"].list()[0]["tombstones"].list().to_vec();
     assert_eq!(tombs.len(), 1);
@@ -1366,7 +1390,6 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     // 3. 「Claude 墓碑」页上已移出或删除的也能标记：手机给的是那一页上的编号，只认这个配对看得到的（别的 Team 给过的不认）；
     // 只算进统计，同在 US-A 的 alice 照样能启动
     let (own, other) = ("old@example.com", "elsewhere@example.com");
-    let id_of = |email: &str| kit::sandbox::ident(email);
     a.config_edit(|c| {
         c.insert(
             "parked",
@@ -1376,10 +1399,6 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
             },
         );
     });
-    let tag = |email: &str| {
-        let msg = format!("cca-remote/v1/usage\0tomb\0{}", id_of(email));
-        crypto::hex(&crypto::hmac_sha256(&peer.p, msg.as_bytes()))[..16].to_string()
-    };
     let page = || parsed(&a.ok(&["risk", "cemetery", "--json"]));
     assert_eq!((page()["retired_accounts"].i64(), page()["banned_accounts"].i64()), (2, 0));
     let m_other = manage(obj! { "v" => 1, "op" => "risk_ban", "a" => tag(other).as_str() });
@@ -1393,8 +1412,7 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     let pf = a.ok(&["risk-preflight", "cli", Device::KEY, "", "", "", "", "--"]);
     assert_ne!(eval_sh_var(&pf, "RK_STATE"), "hard_block", "{pf}");
 
-    // 标记套餐、来源：不在账号表里的照那一页上的编号，在账号表里的照账号的编号；别的 Team 给过的、别的工具的不认；回的话里没有邮箱
-    let mark = |a: &str, i: &str, m: &str| manage(obj! { "v" => 1, "op" => "risk_mark", "a" => a, "i" => i, "m" => m });
+    // 标记套餐、来源：不在账号表里的照那一页上的编号，在用的照账号的编号；别的 Team 给过的、别的工具的不认；回的话里没有邮箱
     let m_plan = mark(&tag(own), "plan", "max");
     assert_eq!((m_plan["ok"].as_bool(), m_plan["text"].str()), (Some(true), "已把「老号」标记为 Max"), "{m_plan}");
     let m_src = mark(&alice_tag, "source", "own");
