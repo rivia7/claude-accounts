@@ -397,7 +397,7 @@ fun kitTests(input: File, output: File): Int {
         }
         // 能打开并行评审的工具（rv，4.1.28 起）：不认识的工具、自己评自己的不要
         check(
-            info?.reviews == (jsonObject(w["rv"]) ?: emptyMap()) && info?.templates?.map { info.reviewerFor(it) } == listOf("codex", null),
+            info?.reviews == (jsonObject(w["rv"]) ?: emptyMap<String, Any?>()) && info?.templates?.map { info.reviewerFor(it) } == listOf("codex", null),
             "能打开并行评审的工具：${info?.reviews}",
         )
         if (ln.containsKey("old_blob")) {

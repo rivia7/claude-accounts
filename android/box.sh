@@ -821,6 +821,11 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on text "修 api 的 bug" || die "${d}：新建会话那一页上找不到模板"
 		sleep 1
 		shot "$d-launch-pick"
+		# 往上挪到账号下面：「并行评审」的开关（每次打开这一页都是关着的，点开了再截）和下面那一句、开场白
+		drag_by 900
+		tap_on text "并行评审" || die "${d}：新建会话那一页的账号下面找不到「并行评审」的开关"
+		sleep 1
+		shot "$d-launch-review"
 		# 关掉远程会话以后多的那一行在底下的提示后面：往上挪一点再截（提示停 5 秒）
 		app --ez demo true --es screen list-manage
 		said 'screen ready' 20 >/dev/null || die "${d}：list-manage 那一页没摆好"
