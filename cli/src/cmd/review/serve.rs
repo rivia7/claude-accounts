@@ -817,7 +817,7 @@ impl Server {
         };
         let Some(part) = self.record.due() else { return };
         // 评的是哪一轮：几轮合在一起评的照最后一轮说
-        let ask = part.asks.last().map(|a| asked(&a.1)).unwrap_or_default();
+        let ask = part.asks.iter().rfind(|a| a.starts).map(|a| asked(&a.said)).unwrap_or_default();
         self.no += 1;
         let stop = Arc::new(AtomicBool::new(false));
         self.same_vendor(&who);
@@ -976,6 +976,7 @@ impl Server {
                 let heads: Vec<String> = confirmed.iter().map(|i| brief_one(i)).filter(|h| !h.is_empty()).collect();
                 let all = self.tool.kind != Kind::Claude;
                 let (shown, noted) = (brief(&confirmed, all), brief(&suspects, all));
+                let less = a.cut.said(); // 它没看全的：接在结果后面说
                 let (confirmed, suspects) = (confirmed.join("\n"), suspects.join("\n"));
                 if still {
                     // 请它复核的、告诉它没交的，这一次给过了
@@ -993,17 +994,15 @@ impl Server {
                     self.chat.push("note", &format!("{why}：{who} 的这一次没带给 {model}"), false);
                 } else if confirmed.is_empty() && suspects.is_empty() {
                     round.outcome = Outcome::Clean;
-                    let cut = if a.cut > 0 {
-                        format!("（这一轮太长，较早的 {} 段没给它看）", a.cut)
-                    } else {
-                        String::new()
-                    };
-                    self.chat.push("review", &format!("没发现问题{cut}"), false);
-                    let text = format!("评审（{who}）：没发现问题{cut}");
+                    self.chat.push("review", &format!("没发现问题{less}"), false);
+                    let text = format!("评审（{who}）：没发现问题{less}");
                     self.items.push(V::Dict(dict! { "kind" => "say", "text" => text }));
                 } else {
                     round.outcome = if confirmed.is_empty() { Outcome::Suspect } else { Outcome::Found };
                     self.chat.push("review", &said, false);
+                    if !less.is_empty() {
+                        self.chat.push("note", less.trim_start_matches('（').trim_end_matches('）'), false);
+                    }
                     let found = !confirmed.is_empty();
                     if found {
                         // 交不交给会话的模型由用户定。Claude Code：mod 在输入框上面放两个按钮，没按的在用户提交下一句话时问；交给的先
@@ -1015,7 +1014,7 @@ impl Server {
                         self.items.push(V::Dict(dict! {
                             "kind" => "finding",
                             "id" => r.no as i64,
-                            "title" => format!("评审（{who}）说有问题："),
+                            "title" => format!("评审（{who}）说有问题{less}："),
                             "text" => shown.as_str(),
                             "claude" => for_model(&[&o], None),
                             "note" => note(),
@@ -1028,7 +1027,7 @@ impl Server {
                         let title = if found {
                             format!("评审（{who}）另提示待核实（仅提醒你留意，不带给 {model}）：")
                         } else {
-                            format!("评审（{who}）提示待核实（仅提醒你留意，不带给 {model}）：")
+                            format!("评审（{who}）提示待核实{less}（仅提醒你留意，不带给 {model}）：")
                         };
                         self.items.push(V::Dict(dict! {
                             "kind" => "notice",
@@ -1739,7 +1738,7 @@ mod tests {
     }
 
     fn answer(no: u64, said: &str) -> Answer {
-        Answer { no, to: 2 * no as usize, said: Ok(said.into()), cut: 0, secs: 1.0 }
+        Answer { no, to: 2 * no as usize, said: Ok(said.into()), cut: Default::default(), secs: 1.0 }
     }
 
     /// 等用户定的：第几次评的、说的什么

@@ -4,6 +4,7 @@
 //!   请 Claude Code 来评审（后面是它的参数）：cca 那一半起它以前、退出以后各同步一次账号的 .claude.json，Claude Code 是它下面的另一个进程
 //! - fake-review-claude 参数…：那个 Claude Code，起在没人看的终端上。照真的规矩（`trusted`）没信任过它的文件夹时停在问信不信任的框上（记一行
 //!   untrusted）；信任了的像评审的 mod 那样经 CCA_REVIEW_JOB 领话、交回说的，按两下 Ctrl+C 退出
+//! - review-codex：回归里假的 codex 的一次会话，带着评审，照 Codex 那样起钩子（tests/regress.sh 的 10f5.start）
 //! - review-mod socket：扮演 mod。stdin 一行一个：`next` 是等结果（GET /next，另开一条连接，等着的时候照样收下一行），别的原样 POST 给
 //!   /ev。每个请求回来了打印一行「next|ev 状态码 内容」（连不上、断了是「next|ev closed」）；stdin 完了等剩下的回来再退出
 //!
@@ -19,7 +20,9 @@
 //! （review_window；agy 开好对话先报一次，Codex 评完才报；Claude Code 评完报，没有 review_window 时像旧版那样不报），装不下时记一行 full，说的和真的
 //! 一样。假的 agy 一条消息也只收 AGY_TAKES 个字节，
 //! initialize 报版本（review_agy_version，没有是 1.6.1），对话长了也自己压缩（`agy_holds`：认压缩设置的版本照 cca 设的窗口的八成，旧的照
-//! AGY_HOLDS；记一行 compact；有 review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面还有的只回 OK
+//! AGY_HOLDS；记一行 compact；有 review_takes、review_holds 时照里面写的）：没收全、压缩过时照规矩回 INPUT_CUT；说了后面还有的只回 OK。
+//! 看着看着自己压缩了（读的文件、跑的命令把对话用满了）、照样说完的：review_packs 里写着还有几次，压缩一次记一行 pack（`packs`），三种各在真的写的
+//! 地方留一笔：Codex 发 contextCompaction，agy、Claude Code 写进自己的会话记录
 
 use super::*;
 use kit::list;
@@ -58,6 +61,20 @@ fn agy_holds() -> i64 {
         None if late => window(AGY_WINDOW) * AGY_OVERRIDE / 100,
         None => AGY_HOLDS as i64,
     }
+}
+
+/// 这一次看到一半自己压缩了没有
+fn packs(id: &str) -> R<bool> {
+    let Some(n) = flag("review_packs").filter(|n| *n > 0) else { return Ok(false) };
+    write_text(&join(&[&dir(), "review_packs"]), &(n - 1).to_string())?;
+    note(obj! { "op" => "pack", "thread" => id })?;
+    Ok(true)
+}
+
+/// 自己的会话记录里添一行
+fn logged(path: &str, v: Value) -> R<()> {
+    std::fs::create_dir_all(dirname(path))?;
+    append_text(path, &format!("{}\n", dumps(&v)))
 }
 
 /// 这个对话里收到过的
@@ -187,6 +204,11 @@ pub fn codex(m: &Value) -> R<bool> {
                     obj! { "threadId" => id.as_str(), "turnId" => "T1", "itemId" => "m1", "delta" => half },
                 );
             }
+            if packs(&id)? {
+                for way in ["item/started", "item/completed"] {
+                    tell(way, item(obj! { "type" => "contextCompaction", "id" => "k1" }));
+                }
+            }
             let said = answer(&text);
             let all = heard(&id) + &text;
             keep_heard(&id, &all)?;
@@ -267,6 +289,9 @@ fn asked(text: &str) -> Option<Value> {
     last.contains("ASK")
         .then(|| obj! { "name" => "write_to_file", "kind" => "edit", "title" => "Write b.txt", "rawInput" => input })
 }
+
+/// agy 的数据目录（launch-args 说的 --gemini_dir）放在这个环境变量里
+const GEMINI_DIR: &str = "FAKE_GEMINI_DIR";
 
 /// agy acp：读到头为止
 pub fn acp() -> R<i32> {
@@ -354,6 +379,11 @@ pub fn acp() -> R<i32> {
                         continue;
                     }
                 }
+                if packs(&session)? {
+                    let log = "antigravity-cli/brain/{}/.system_generated/logs/transcript_full.jsonl".replace("{}", &session);
+                    let step = obj! { "step_index" => 3, "source" => "SYSTEM", "type" => "CHECKPOINT", "status" => "DONE", "content" => "# Resuming from a compaction" };
+                    logged(&join(&[&env_or(GEMINI_DIR, ""), &log]), step)?;
+                }
                 let title = arg(&heard, "RUN").unwrap_or_else(|| "Read".into());
                 chunk("我先看看。");
                 update(obj! { "sessionUpdate" => "tool_call", "toolCallId" => "1", "title" => title });
@@ -407,6 +437,9 @@ fn asked_tmpdir(a: &[String]) -> Option<String> {
     let out = c.output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let said = format!("{text}{}", String::from_utf8_lossy(&out.stderr));
+    if let Some(home) = said.split("--gemini_dir=").nth(1).and_then(|s| s.split(['\'', ')', '\n']).next()) {
+        std::env::set_var(GEMINI_DIR, home);
+    }
     let _ = note(obj! { "op" => "launch", "code" => out.status.code().unwrap_or(-1), "out" => said });
     let v = text.lines().find_map(|l| l.strip_prefix("LAUNCH_TMPDIR="))?;
     let v = v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).map_or(v.to_string(), |v| v.replace("'\"'\"'", "'"));
@@ -500,8 +533,9 @@ fn until_ctrl_c(n: usize) {
 fn take_jobs(session: &str) -> R<()> {
     let sock = env_or("CCA_REVIEW_JOB", "");
     let post = |path: &str, v: Value| ask(&sock, "POST", path, &dumps(&v));
+    let log = join(&[&env_or("CLAUDE_CONFIG_DIR", ""), "projects/-review", &format!("{session}.jsonl")]);
     loop {
-        let got = post("/job", obj! { "session" => session, "transcript" => "", "busy" => false });
+        let got = post("/job", obj! { "session" => session, "transcript" => log.as_str(), "busy" => false });
         let Some(job) = got.strip_prefix("200 ").and_then(|s| json::parse(s).ok()) else {
             sleep(0.1);
             continue;
@@ -524,6 +558,9 @@ fn take_jobs(session: &str) -> R<()> {
         if text.lines().last().is_some_and(|l| l.contains("后面还有")) {
             done("answer", "OK".into(), String::new());
             continue;
+        }
+        if packs(session)? {
+            logged(&log, obj! { "type" => "system", "subtype" => "compact_boundary", "content" => "Conversation compacted" })?;
         }
         match answer(&text) {
             None => continue,
@@ -602,6 +639,49 @@ fn ask(sock: &str, method: &str, path: &str, body: &str) -> String {
         }
     };
     go().unwrap_or_else(|_| "closed".into())
+}
+
+/// 一次带着评审的 Codex 的会话（回归的假 codex 交过来的）：照 Codex 那样写 rollout、起那两个钩子（交进一句话时、一轮做完时），用户说的是
+/// $CCA_T/review_codex 里的一句话。评完了、没评成，在 codex.log 里记一行「REVIEWED 会话的说明」（JSON：state、why、last、found……）
+pub fn review_codex(_: &[String]) -> R<i32> {
+    let (sock, cwd) = (env_or("CCA_REVIEW_SOCK", ""), getcwd()?);
+    let id = std::path::Path::new(&sock).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (meta, sid) = (join(&[&home_dir(), ".cca/review", &format!("{id}.json")]), uuid4());
+    let name = format!("rollout-2026-12-27T10-00-00-{sid}.jsonl");
+    let log = join(&[&env_or("CODEX_HOME", ""), "sessions/2026/12/27", &name]);
+    std::fs::create_dir_all(dirname(&log))?;
+    let row = |n: i64, ty: &str, v: Value| {
+        let line = obj! { "timestamp" => format!("2026-12-27T10:00:{n:02}.000Z"), "type" => ty, "payload" => v };
+        append_text(&log, &format!("{}\n", dumps(&line)))
+    };
+    let said = |role: &str, kind: &str, text: &str| {
+        obj! { "type" => "message", "role" => role, "content" => list![obj! { "type" => kind, "text" => text }] }
+    };
+    let hook = |event: &str, more: (&str, Value)| {
+        let v = obj! {
+            "v" => 1, "op" => "hook", "tool" => "codex", "event" => event, "transcript" => log.as_str(), "model" => "gpt-6.3-astra",
+            "done" => true, "shows" => true, more.0 => more.1
+        };
+        ask(&sock, "POST", "/ev", &dumps(&v))
+    };
+    let text = py::strip(&read_text(&join(&[&dir(), "review_codex"]))?).to_string();
+    row(0, "session_meta", obj! { "id" => sid.as_str(), "cwd" => cwd.as_str(), "cli_version" => "0.179.0" })?;
+    hook("prompt", ("prompt", Value::from(text.as_str())));
+    row(1, "turn_context", obj! { "cwd" => cwd.as_str(), "model" => "gpt-6.3-astra" })?;
+    row(2, "response_item", said("user", "input_text", &text))?;
+    row(3, "response_item", said("assistant", "output_text", "做完了"))?;
+    hook("stop", ("prompt", Value::Null));
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    let mut m = Value::Null;
+    while std::time::Instant::now() < until {
+        m = load_json_or_empty(&meta)?;
+        if m["rounds"].as_i64().unwrap_or(0) > 0 || m["state"].as_str() == Some("failed") {
+            break;
+        }
+        sleep(0.05);
+    }
+    append_text(&join(&[&dir(), "codex.log"]), &format!("REVIEWED {}\n", dumps(&m)))?;
+    Ok(3)
 }
 
 pub fn review_mod(a: &[String]) -> R<i32> {

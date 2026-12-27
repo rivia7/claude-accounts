@@ -3715,6 +3715,58 @@ rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/review" "$H/.cca/swarm" "$T/rvself" "$T/rvs
 run cca ls >/dev/null 2>&1
 
 fi
+if sect 10f5.start after 10f5; then
+# 10f5.start. 评审的那个进程经真的 cca 在后台启动，没人看着（Codex、agy 两头是管道，Claude Code 在看不见的伪终端里）：平常要停下来问的，它不问、不挡住评审；真起不来的
+# 马上说原因（docs/dev/review.md「评审的那个进程」）。Claude 的 alice 和 ChatGPT 的 dave 互相评审：rv（10f5）是 alice 的会话请 dave（头一条里另请 Gemini 的 alice）看，rvc 是 dave 的
+# 会话请 alice 看。评审的那个进程不带沙箱的环境：rvself 补上 run 的那一份，rv_env 里写的是另外给它的
+{ echo '#!/bin/bash'; run /bin/bash -c 'export -p' | grep -Ev ' (OLDPWD|PWD|SHLVL|_)(=|$)'; echo '. "$CCA_T/rv_env"'; echo 'exec cca "$@"'; } > "$T/rvself"
+printf '#!/bin/bash\n[ "$1" != review-open ] || export CCA_SELF="%s"\nexec "%s" "$@"\n' "$T/rvself" "${HELPERWRAP:-$HELPER_BIN}" > "$T/rvhelper"
+chmod 755 "$T/rvself" "$T/rvhelper"; : > "$T/rv_env"
+rvc() {   # rvc 说的话 [环境…]：起一个 dave 的会话，做完一轮，等评审的结果。评完时会话的说明在 $rvm（一行 JSON：state、why、last、found……），别的同 rv
+	printf '%s\n' "$1" > "$T/review_codex"; shift
+	: > claude.log; : > codex.log; rm -f review.log
+	rvo=$(run CCA_HELPER="$T/rvhelper" "$@" CCA_TTY="$(ans)" cca codex @dave --review 2>&1); rvrc=$?
+	rvm=$(sed -n 's/^REVIEWED //p' codex.log); rm -f "$T/review_codex"
+}
+rv_done() { local i; for i in $(seq 1 150); do ls "$H/.cca/review" 2>/dev/null | grep -qE '^[0-9a-f]{8}\.' || return 0; sleep 0.1; done; return 1; }   # 两种会话的接收进程都收场了
+rvok() { printf '%s' "$rvn" | jok 'd["say"] == "" and [x["text"] for x in d["items"]] == ["- 写错了"]'; }   # rv 的那一次评成了
+rvcok() { printf '%s' "$rvm" | jok 'd["state"] == "idle" and d["found"] == 1 and d["reviewer"].endswith(" · alice@example.com")'; }   # rvc 的那一次
+rvruns() { "$TESTBIN" val -f "d=$H/.cca/risk/local.json" -- 'json.dumps([[k.split(":")[0], len(v)] for k, v in d["runs"].items()])'; }   # 账号风控记着的会话：哪种工具的几个
+rvf=--review; rvs1='改 a.txt SAY{a.txt:1 写错了}'; rvlim='CCA_SESSION_LIMIT=gap=2,smooth=0'
+touch "$T/codex_perm"; rm -f "$H/.cca/codex/probe.json"
+run cca reviewer codex:dave >/dev/null 2>&1; run cca codex reviewer claude:alice >/dev/null 2>&1
+# 风险检测（ChatGPT、Gemini 的默认不查）、启动前检查风险都打开；ChatGPT 的 dave、Gemini 的 alice 各和自己那一种的另一个账号用着同一个节点，出口的纯净度也低：
+# 平常的会话都要先问，这里没人答，不启动
+run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1; run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1; touch "$T/agy_acp"
+cedit 'j["erin@example.com"] = "US-C"'; edit_table 'j["erin@example.com"] = j["alice@example.com"]' "$AGJ"; run cca ls >/dev/null 2>&1
+for x in codex agy intercept; do run CCA_RISK= cca risk set $x on >/dev/null 2>&1; done
+o1=$(run CCA_RISK= cca codex @dave --version </dev/null 2>&1); r1=$?; o3=$(run CCA_RISK= cca agy @alice --version </dev/null 2>&1); r3=$?
+mkdir -p "$T/risk"; printf '{"is_datacenter":true,"isResidential":false,"is_vpn":true,"is_proxy":true,"is_tor":false,"is_abuser":true,"asOrganization":"Bad Networks","countryCode":"us","timezone":"America/Los_Angeles","trust_score":12}' > "$T/risk/203.0.113.1.json"
+o2=$(run cca codex @dave --version </dev/null 2>&1); r2=$?
+echo 'export CCA_RISK=' > "$T/rv_env"; rvyes=CCA_GRANT=low_purity:203.0.113.1   # 你自己的会话：同意用这个出口（不带给评审的那个进程）
+rv "$rvs1" CCA_RISK= "$rvyes"; rvok; a1=$?; n1=$(rvruns); rvc "$rvs1" "$rvyes"; rvcok; a2=$?; n2=$(rvruns)
+run cca reviewer agy:alice >/dev/null 2>&1; rv "$rvs1" CCA_RISK= "$rvyes"; rvok; a3=$?; n3=$(rvruns); rv_done; run cca reviewer codex:dave >/dev/null 2>&1
+rm -f "$T/risk/203.0.113.1.json" "$T/agy_acp"
+ok "评审的那个进程没人看着，不停下来问：风险检测、启动前检查风险都打开，它的节点和别的账号一样、出口纯净度又低时，平常的会话要先问（没人答不启动），评审照样评成（ChatGPT、Claude、Gemini 当评审都是）；它在副本里跑的不记进账号风控的会话轨迹" '[ $r1 -eq 1 ] && printf "%s" "$o1" | grep -qF "没有启动，要你先确认：「dave@example.com」和「erin@example.com」用的是同一个节点" && [ $r3 -eq 1 ] && printf "%s" "$o3" | grep -qF "没有启动，要你先确认：「alice@example.com」和「erin@example.com」用的是同一个节点" && [ $r2 -eq 1 ] && printf "%s" "$o2" | grep -qF "出口纯净度偏低" && [ $a1 -eq 0 ] && [ $a2 -eq 0 ] && [ $a3 -eq 0 ] && [ "$n1" = "[[\"claude\", 1]]" ] && [ "$n2" = "$n1" ] && ! printf "%s" "$n3" | grep -qE "codex|agy"'
+run CCA_RISK= cca codex risk banned erin </dev/null >/dev/null 2>&1
+rv "$rvs1"; o1=$rvn; rv_done
+run CCA_RISK= cca codex risk unban erin@example.com >/dev/null 2>&1; cedit 'j.pop("erin@example.com", None)'; run cca ls >/dev/null 2>&1
+ok "评审的账号用着封号的账号用过的节点：照样不启动，会话里说为什么、怎么办" 'printf "%s" "$o1" | jok "d[\"items\"] == [] and d[\"say\"].startswith(\"评审没成（ChatGPT · dave@example.com）：没有启动：\") and \"换个节点\" in d[\"say\"]"'
+# Claude 当评审：账号没登录；「远程会话」开着
+P=$(ls "$H"/.cca/accounts/alice-example-com-*/claude/.claude.json); cp -p "$P" "$T/rv-claude.json"; "$T/cca-test" claude-logout "$P"
+rvc "$rvs1"; o1=$rvm; n1=$(grep -c '^ARGS: auth login' claude.log); rv_done; cp -p "$T/rv-claude.json" "$P"
+ok "评审的 Claude 账号没登录：马上说还没登录、要在终端里登录，不在后台自己打开浏览器登录" '[ "$n1" = 0 ] && printf "%s" "$o1" | jok "d[\"state\"] == \"failed\" and d[\"why\"].startswith(\"alice@example.com 还没登录\")"'
+run cca remote on >/dev/null 2>&1; : > "$T/review_hold"; rm -f review.log
+( waitfor '"op": "turn"' "$T/review.log"; run cca remote list --json > "$T/rv_list" 2>/dev/null; rm -f "$T/review_hold" ) & w=$!
+rvc '改 a.txt HOLD SAY{a.txt:1 写错了}'; rvcok; a1=$?; wait $w; rv_done; run cca remote off >/dev/null 2>&1
+ok "开着远程会话时评审的 Claude Code 不放进会话宿主：它不是你的会话，不出现在「远程会话」里" '[ $a1 -eq 0 ] && jok "d[\"enabled\"] is True and d[\"sessions\"] == []" < "$T/rv_list"'
+# 评审的账号刚启动过会话：两次至少隔 2 秒，平常的会话不等（smooth=0）
+echo "export $rvlim" > "$T/rv_env"; rm -f "$H/.cca/session-limit.json"
+run "$rvlim" cca codex @dave --version >/dev/null 2>&1; o1=$(run "$rvlim" cca codex @dave --version 2>&1); r1=$?
+rv "$rvs1"; rvok; a1=$?; run "$rvlim" cca @alice --version >/dev/null 2>&1; rvc "$rvs1"; rvcok; a2=$?; rv_done
+ok "评审的账号刚启动过会话：平常的会话说要等几秒，评审自己排队，等到能启动了再起，不算没评成" '[ $r1 -eq 1 ] && printf "%s" "$o1" | grep -qF "启动会话太快（同一账号两次至少隔 2 秒）" && [ $a1 -eq 0 ] && [ $a2 -eq 0 ]'
+
+fi
 if sect 10g after 10f.end; then
 # 10g. 图形界面（cca App）的接口（macos/PROTOCOL.md）：只读的 cca _gui hello / state / live（JSON；不写文件、不经过自动更新），
 #      事件文件和带范围的同意（CCA_EVENTS / CCA_GRANT），出口检测结果（health.json、check --json），usage --json 的新字段。

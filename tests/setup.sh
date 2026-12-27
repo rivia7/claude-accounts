@@ -995,6 +995,7 @@ cat > "$T/bin/claude" <<'S'
 if [ "$1 $2" = "plugin validate" ] && [ -f "$3/hooks/register.tsx" ]; then
 	t=${0%/bin/claude}
 	echo "VALIDATE $3 HOME=$HOME CCA_T=${CCA_T-unset} ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY-unset}" >> "$t/claude-validate.log"
+	case "$3" in *.rmod) echo "  ❯ ./register.tsx hooks: session.start, tool.call{tool=WebFetch}, tool.call, turn.complete"; exit 0 ;; esac   # 它当评审时自己的那个 mod
 	[ -f "$t/claude_nomod" ] || echo "  ❯ ./register.tsx hooks: session.start, command.run{command=reviewer}, prompt.submit, session.compact, turn.complete, session.end, ui.render{component=AbovePrompt}"
 	exit 0
 fi
@@ -1004,6 +1005,8 @@ echo "ENV: CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR https_proxy=${https_proxy-unset}
 # 第三方 API 账号：cca 经 --settings 传地址、模型和 apiKeyHelper。记下 env；像 Claude Code 一样执行 apiKeyHelper 取 key
 # （取到的 key 写进 claude.key，不进日志）。-p（开始一次会话）时像 Claude Code 一样跑 SessionStart 的 hook（cca 带的记下会话的那个）：
 # stdin 是 hook 的输入，记下退出码、打印了多少、会话 id
+# 它来当评审（CCA_REVIEW_JOB；登录的那几条命令不算）：交给 cca-test fake-review-claude（tests/tool/fake/reviewer.rs）
+[ -z "${CCA_REVIEW_JOB:-}" ] || [ "$1" = auth ] || exec "$CCA_T/cca-test" fake-review-claude "$@"
 prev=""; settings=""; session=0
 for a in "$@"; do [ "$prev" = --settings ] && settings="$a"; [ "$a" = -p ] && session=1; prev="$a"; done
 if [ -n "$settings" ]; then
@@ -1073,7 +1076,8 @@ S
 # 认权限配置（像 0.172.0）：-c default_permissions 选的不是内置的（: 开头）、又没有 -c permissions.<名字>.… 定义它时报错退出（codex.log 里记
 # PERM-REJECT 名字；没有这个文件时像旧版本，不认、照常运行）；带着 -c default_permissions 的 features list 在 codex.log 里记成 FEATURES-PERM（和问别的分开数）。
 # 模型检测（cca codex fingerprint）的一道题（-c model_instructions_file=…）：交给 cca-test fp-codex（fp.rs，exec -a "$CCA_T/fake_fp"）；
-# codex_nosession：当作一次会话时记下参数就退出（退出码 3，不写会话：只查启动参数的用例用，不影响后面数会话的）
+# codex_nosession：当作一次会话时记下参数就退出（退出码 3，不写会话：只查启动参数的用例用，不影响后面数会话的）；
+# review_codex：带着评审（CCA_REVIEW_SOCK）的会话里用户说这里面的一句话，做完了等评审的结果（cca-test review-codex，codex.log 里记 REVIEWED）
 cat > "$T/bin/codex" <<'S'
 #!/bin/bash
 LOG="$CCA_T/codex.log"
@@ -1131,6 +1135,7 @@ if [ -n "$prov" ]; then
 fi
 case " $* " in *" model_instructions_file="*) exec -a "$CCA_T/fake_fp" "$CCA_T/cca-test" fp-codex "$CODEX_HOME" "$@" ;; esac
 [ ! -f "$CCA_T/codex_nosession" ] || exit 3
+[ ! -f "$CCA_T/review_codex" ] || [ -z "${CCA_REVIEW_SOCK:-}" ] || exec "$CCA_T/cca-test" review-codex
 # 当作一次会话
 while [ -e "$CCA_T/hold" ]; do sleep 0.1; done   # 会话一直开着：回归里 touch $CCA_T/hold，删掉它会话才往下走、退出
 [ ! -f "$CCA_T/codex_osc" ] || printf '\033]9;%s\007' "$(cat "$CCA_T/codex_osc")"

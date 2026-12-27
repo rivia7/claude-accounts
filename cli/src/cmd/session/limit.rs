@@ -6,6 +6,7 @@
 //!   - 单账号：两次新建间隔 >= 5 秒（3 秒），60 秒内最多 2 个（3 个）
 //!   - 这一组的所有官方账号：10 秒突发最多 2 个（4 个），60 秒内最多 6 个（12 个）
 //! - 平滑等待：触碰新建频率窗口但所需等待不超过默认的间隔再加半秒（5.5 秒，另一组 3.5 秒）时自动等待后放行，超过才拒绝并提示剩余等待秒数
+//! - 并行评审的进程（`CCA_REVIEWER`）没人等着：碰到新建频率的限制就排队，最多等 `REVIEWER_WAIT` 秒，不因为它没评成
 //! - 适用范围：Claude Code、Codex、Antigravity 三种工具的官方账号（第三方 API 账号不限）
 //! - 能调（`KNOBS`：每组五项，单账号同时运行几个、两次至少隔几秒、单账号和这一组所有账号新建的频率，0 是不限）：`cca session-limits`、Mac App 的设置、
 //!   手机的远程管理改 config.json 的 `session_limits`（默认的不写），以后启动的会话照新的算（已经开着的不受影响）
@@ -82,6 +83,10 @@ pub enum What {
 const ACCT_WINDOW: f64 = 60.0;
 const BURST_WINDOW: f64 = 10.0;
 const GLOBAL_WINDOW: f64 = 60.0;
+
+/// 并行评审的进程碰到新建频率的限制时最多等多久（秒）：比最长的窗口长，前面排着一两个也等得到。评审那头等它起来的时间另加上这么久
+/// （review/agent.rs 的 `START_WAIT`）
+pub const REVIEWER_WAIT: f64 = 90.0;
 
 /// 用户能调的一项（`cca session-limits`、Mac App 的设置、手机的远程管理；config.json 的 `session_limits`：`{"claude_max": 3, …}`，默认的不写）。
 /// 0 是不限（间隔是不用隔）
@@ -205,7 +210,13 @@ impl SessionLimits {
         } else {
             Self::from_cfg(&load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default(), who)
         };
-        Self::apply_spec(base, getenv("CCA_SESSION_LIMIT").as_deref())
+        let lim = Self::apply_spec(base, getenv("CCA_SESSION_LIMIT").as_deref())?;
+        Some(if crate::cmd::review::is_reviewer() { lim.patient() } else { lim })
+    }
+
+    /// 没人等着的：多等一会儿（`REVIEWER_WAIT`），别的限制一样
+    fn patient(self) -> Self {
+        Self { smooth_wait_max: self.smooth_wait_max.max(REVIEWER_WAIT), ..self }
     }
 
     /// 测试里关掉了（`CCA_SESSION_LIMIT=off`）
@@ -1159,6 +1170,35 @@ mod tests {
 
         let custom = parse("max=2,gap=1.5,acct_win=30:2,burst=5:3,global_win=45:6,smooth=0.5").unwrap();
         assert_eq!(numbers(custom), (2, 1.5, (30.0, 2), (5.0, 3), (45.0, 6), 0.5));
+    }
+
+    /// 并行评审的进程（没人会再试一次）：平常马上拒绝的，它等到能启动为止；别的限制一样
+    #[test]
+    fn reviewers_wait_for_a_free_slot() {
+        for who in [Who::Claude, Who::Others] {
+            let usual = SessionLimits::usual(who);
+            let patient = usual.patient();
+            assert_eq!(SessionLimits { smooth_wait_max: usual.smooth_wait_max, ..patient }, usual);
+            let gap = knob_of(who, What::Gap).max as f64;
+            for longest in [ACCT_WINDOW, BURST_WINDOW, GLOBAL_WINDOW, gap] {
+                assert!(patient.smooth_wait_max > longest, "{who:?}：等得到最长的 {longest} 秒过去");
+            }
+        }
+        let root = std::env::temp_dir().join(format!("cca-sesslim-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let acct = root.join("acct");
+        std::fs::create_dir_all(&acct).unwrap();
+        let (root, acct) = (root.to_str().unwrap().to_string(), acct.to_str().unwrap().to_string());
+        let lim = SessionLimits::parse_spec(Who::Claude, Some("gap=0.4,smooth=0")).unwrap();
+        let start = |lim: &SessionLimits| {
+            let now = AcquireMode::CommitNow { sid: None, exclude_pid: None };
+            acquire_at(&root, &acct, "claude", "a1", lim, now, || {})
+        };
+        let at = monotonic();
+        assert!(start(&lim).is_ok());
+        assert!(matches!(start(&lim), Err(SessionBlock::RateLimited { scope: RateScope::AccountGap, .. })));
+        assert!(start(&lim.patient()).is_ok() && monotonic() - at >= 0.4, "排到了才启动");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

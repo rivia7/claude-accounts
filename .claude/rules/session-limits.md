@@ -9,7 +9,7 @@ paths:
 
 官方账号的会话并发和新建频率的限制（4.0.21 起，第三方 API 账号不限）和能调的那几项（4.0.22 起：`cca session-limits`、Mac App 设置里的「会话限制」、手机经远程管理改）。
 分两组各算各的：Claude 的（名字带 `claude_`，默认更严：维护者要的，改默认的数先问），ChatGPT、Gemini 的；4.1.18 及以前三种工具是一份。
-怎么实现、怎么测见 docs/dev/usage.md「命令行会话登记」；远程管理的帧、启动器别的成对修改在 `launch.md`。
+怎么实现、怎么测见 docs/dev/usage.md「命令行会话登记」；并行评审的排队（`REVIEWER_WAIT`）在 `review-record.md`；远程管理的帧、启动器别的成对修改在 `launch.md`。
 
 - 能调的几项：`limit.rs` 的 `KNOBS`（项、默认、最大、能选的；默认的数也写在 `cca help`、两份 README、docs/dev/usage.md 里）↔ config.json 的 `session_limits`（`CFG_KEY`，只写和默认不一样的）↔
   PROTOCOL 2.2 的 `config.session_limits`（`doc`）↔ Swift 的 `SessionLimitsSetting`（`Key`、`groups`）↔ `macos/Tests/Fixtures/state.json`、`FlowTests` ↔ `status.rs` `host_of` 的 `session_limits` ↔
