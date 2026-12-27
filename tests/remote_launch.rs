@@ -33,6 +33,7 @@ pub const MODULE: Module = Module {
         case!(an_agy_template_takes_the_line_as_an_option),
         case!(a_fast_template_names_an_opus_that_has_it),
         case!(a_swarm_template_launches_a_lead),
+        case!(a_session_opens_with_review),
         case!(a_machine_launches_a_session),
         case!(a_phone_manages_the_host),
         case!(session_limits_refuse_account_busy_and_rate),
@@ -765,6 +766,77 @@ fn a_swarm_template_launches_a_lead(t: &mut Ctx) {
     assert!(text.contains("协作：圈的账号都不在了（最多 3 个）"), "{text}");
 }
 
+/// 起会话时打开并行评审（4.1.28 起，docs/dev/launch.md「起会话时打开并行评审」）：说明的 `rv` 写着模板用到的工具里能打开的、各由哪种工具评审
+/// （这台机器上 `cca reviewer` 选的，改了跟着变），LAUNCH 带 `"rv":true` 的起成 `cca @账号 … --review -- 参数…`，不带、说 false 的照旧；
+/// 没选由谁评审的不起（`no_reviewer`）；模板里不收 `--review`；在别的电脑上是 `cca remote launch … --review`，不能打开的不去起、说为什么
+fn a_session_opens_with_review(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b, c) = (fx.device("box"), fx.device("phone"), fx.device("mac"));
+    fx.machines(&[&a, &b, &c]);
+    let peer = phone(&fx, &a, &b);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    a.ok(&["remote-allow", &machine(&a, &c), "launch", "on"]);
+    // 这台机器自己的 ChatGPT 账号 bob：能评审 Claude Code 的会话
+    fsx::write_json(a.cca.join("codex.json"), &obj! { "bob(bob@example.com)" => "US-A" });
+    let work = relay::work(&a);
+    let dir = work.to_str().expect("UTF-8");
+    let r = a.run(&["remote-template", "add", "带评审", "claude", dir, "--", "--model", "opus", "--review"]);
+    assert!(r.code != 0 && r.err.contains("模板里不写 --review"), "{r:?}");
+    let (id, digest) = template(&a, "修 bug", dir, &["--model", "opus"]);
+    let (tid, tdigest) = template_knobs(&a, "claude", "拆活", dir, &["--swarm-allow", "codex:bob"], &[]);
+    let _l = launcher(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 2));
+    let alice = account_id(&doc, "alice");
+    let with = |id: &str, digest: &str, rv: Value| {
+        let mut v = ask_as(id, digest, None, &alice);
+        v.as_obj_mut().expect("对象").insert("rv", rv);
+        v
+    };
+    // 还没选由谁评审：说明里一个都没有，硬要打开的不起；电脑上不去起，说在那台机器上先选
+    assert_eq!(doc["rv"], obj! {}, "{doc}");
+    assert_eq!(refused(&peer.launch(&lsid, &with(&id, &digest, true.into()))), ("no_reviewer".to_string(), true));
+    let argv = ["remote-launch", "box", "修 bug", "--review", "--json"];
+    let far = |want: Value| far_doc(&c, move |d| d["peer_launchers"].list().iter().any(|l| l["reviews"] == want));
+    wait_for("mac 看得到 box 的启动器", secs(30), || far(obj! {}));
+    let r = c.run(&argv);
+    assert!(r.code == 64 && r.err.contains("「box」上还没选 Claude Code 的会话由谁评审"), "{r:?}");
+
+    // 选了 bob：说明跟着变（只有模板用到的工具）
+    a.ok(&["reviewer", "codex:bob"]);
+    a.run_with(&["reviewer", "claude:alice"], "", &[("CCA_TOOL", "codex")]);
+    wait_for("说明里能打开评审", secs(30), || peer.launcher().filter(|(_, d)| d["rv"] == obj! { "claude" => "codex" }));
+    // 起的会话里的客户端收到的参数（起不起得来、接得上都经它看）
+    let args_of = |ask: &Value, want: &str| {
+        relay::join_gap();
+        let got = peer.launch(&lsid, ask);
+        assert_eq!((got["v"].i64(), got["ok"].as_bool()), (1, Some(true)), "{ask}：{got}");
+        let sid = got["sid"].str().to_string();
+        wait_for("新会话", secs(30), || peer.sessions().into_iter().find(|s| s["sid"].str() == sid));
+        let (s, ch) = peer.attach(&sid);
+        let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
+        r.send(&frame(HELLO, &[1, 0, 0, 250, 0, 30]));
+        r.until(|out| has(out, want));
+        r.send(&frame(INPUT, b"exit 0\n"));
+        assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
+    };
+    args_of(&with(&id, &digest, true.into()), &format!("args=['@{}', '--review', '--', '--model', 'opus']>", Device::KEY));
+    args_of(&with(&id, &digest, false.into()), &format!("args=['@{}', '--', '--model', 'opus']>", Device::KEY));
+    // 带着「协作」的模板：打开的是领队的（cca swarm 的参数里）
+    args_of(&with(&tid, &tdigest, true.into()), "', '--review', '--']>");
+    // 不是真假的：看不懂
+    relay::join_gap();
+    assert_eq!(refused(&peer.launch(&lsid, &with(&id, &digest, 1.into()))).0, "bad");
+
+    // 电脑上（cca remote launch … --review，Mac 上的 App 用 --json）：起的会话一样带着
+    wait_for("mac 上看得到能打开评审", secs(30), || far(obj! { "claude" => "codex" }));
+    let r = c.run(&argv);
+    assert_eq!(r.code, 0, "{r:?}");
+    let mut v = relay::term_sized(&c, &["remote-attach", &parsed(&r.out)["id"].str()[..8]], 30, 200);
+    v.expect(&regex::escape(&format!("args=['@{}', '--review', '--', '--model', 'opus']>", Device::KEY)));
+    v.send("exit 0\n");
+    assert_eq!(v.wait(), 0);
+}
+
 fn machine(a: &Device, b: &Device) -> String {
     let mut p = Popen::spawn(&mut relay::helper_cmd(a, &["remote-pair-show"]));
     let line = p.out_line();
@@ -1029,14 +1101,14 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     // 并行评审请哪个账号（cca reviewer 工具:账号目录名|off）：按账号的编号找回是哪个工具的哪个账号，做完把 cca 说的那句交给手机（邮箱去掉）；
     // Claude 账号是被评审的：不能当评审；没说请谁的不收。换模型（m）、思考强度（e）、快速模式（f）：同一条命令后面带着，不像样的不收
     let got = ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => bob.as_str() });
-    assert!(ok(&got) && got["text"].str().starts_with("以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob）评审"), "{got}");
+    assert!(ok(&got) && got["text"].str().starts_with("Claude Code 的会话由 ChatGPT（bob）评审"), "{got}");
     let got = ask(
         obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => bob.as_str(), "m" => "gpt-6.2-sol", "e" => "default", "f" => false },
     );
     assert!(ok(&got) && got["text"].str().starts_with("评审改用 "), "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => bob.as_str(), "m" => "--json" })).0, "bad");
     let got = ask(obj! { "v" => 1, "op" => "reviewer", "on" => false });
-    assert!(ok(&got) && got["text"].str() == "并行评审关掉了：开着的会话也不再评审", "{got}");
+    assert!(ok(&got) && got["text"].str() == "Claude Code 的会话不请评审了：正在评审的会话也停下", "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reviewer", "on" => true, "a" => alice.as_str() })).0, "unsupported");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reviewer", "on" => true })).0, "bad");
     // 代理中转（cca relay）：手机说哪一边、哪个中转（账号的状态里它的代号：Team 的编号和名字的摘要的前 6 位），启动器照这个配对的 Team 的配置

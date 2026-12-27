@@ -502,7 +502,8 @@ if let st = v["status"] as? [String: Any] {
     check(s?.accounts.first { $0.name == "dave" }?.net == nil, "旧版的宿主不给 net")
     // 那台电脑：cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of）
     let probs = s?.problems ?? []
-    check(s?.inlineOn == true && s?.lanOn == false, "那台电脑的普通屏幕、局域网直连开关：\(String(describing: s?.inlineOn)) \(String(describing: s?.lanOn))")
+    check(s?.inlineOn == true && s?.lanOn == false && s?.reviewPerSession == true,
+          "那台电脑的普通屏幕、局域网直连开关，并行评审启动时才打开：\(String(describing: s?.inlineOn)) \(String(describing: s?.lanOn)) \(String(describing: s?.reviewPerSession))")
     check(s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.remoteOn == true && s?.allow == "view"
           && probs.map(\.code) == ["table_invalid", "settings_problems", "usage_consent", "core_down", "update_token"]
           && probs.map(\.tool) == ["claude", "codex", "codex", nil, nil] && probs.first?.items == [] && probs.dropFirst().first?.items == wm["items"] as? [String],
@@ -678,10 +679,13 @@ if let ln = v["launch"] as? [String: Any] {
         check(info?.accounts(for: t0)?.map(\.id) == wa.filter { $0["k"] as? String == t0.tool }.map { $0["i"] as? String ?? "" },
               "按模板的工具挑账号")
     }
+    // 能打开并行评审的工具（rv，4.1.28 起）：不认识的工具、自己评自己的不要
+    check(info?.reviews == (w["rv"] as? [String: String] ?? [:]) && info?.templates.map { info?.reviewer(for: $0) } == ["codex", nil],
+          "能打开并行评审的工具：\(String(describing: info?.reviews))")
     if let old = ln["old_blob"] {
         let o = launchOpen(keys, pid: pid, sid: sid, old)
-        check(o != nil && o?.accounts == nil && o.flatMap { i in i.templates.first.flatMap { i.accounts(for: $0) } } == nil,
-              "旧版的 cca 的说明：没有 accounts（模板用它自己的账号，不用挑）")
+        check(o != nil && o?.accounts == nil && o.flatMap { i in i.templates.first.flatMap { i.accounts(for: $0) } } == nil && o?.reviews == nil,
+              "旧版的 cca 的说明：没有 accounts（模板用它自己的账号，不用挑）、rv（打不开并行评审）")
     }
     check(launchOpen(keys, pid: pid, sid: sid, ln["forged"]) == nil, "启动器的说明：别的密钥封的不认")
     check(launchOpen(keys, pid: pid, sid: sid, ln["dir"]) == nil, "启动器的说明：会话的说明不是它")
@@ -691,6 +695,7 @@ if let ln = v["launch"] as? [String: Any] {
         let id = a["t"] as? String ?? "", h = a["h"] as? String ?? "", c = jsonInt(a["c"]) ?? 0, r = jsonInt(a["r"]) ?? 0
         out["launch_frame"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, line: a["l"] as? String, account: a["a"] as? String)?.hex ?? ""
         out["launch_frame_plain"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r)?.hex ?? ""
+        out["launch_frame_review"] = LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, account: a["a"] as? String, review: true)?.hex ?? ""
         for bad in ln["bad_lines"] as? [String] ?? [] {
             check(LaunchAsk.frame(id: id, digest: h, cols: c, rows: r, line: bad) == nil, "开场白不能发：\(bad.debugDescription.prefix(40))")
         }
@@ -723,6 +728,10 @@ check(LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, ro
       && LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, rows: 24, account: "89abcdef01234567")
         .map { String(decoding: $0, as: UTF8.self) } == #"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"89abcdef01234567"}"#,
       "LAUNCH 的账号：a 放在最后（开场白后面）")
+check(LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, rows: 24, account: "89abcdef01234567", review: true,
+                        grant: "risk_conflict:claude:a1b2c3d4").map { String(decoding: $0, as: UTF8.self) }
+        == #"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"89abcdef01234567","rv":true,"g":"risk_conflict:claude:a1b2c3d4"}"#,
+      "LAUNCH 打开并行评审：rv 放在账号后面、风控授权前面")
 check(["89ABCDEF01234567", "89abcdef0123456", "89abcdef012345678", "", "zzzzzzzzzzzzzzzz"].allSatisfy {
     LaunchAsk.payload(id: "0123abcd", digest: "0123456789abcdef", cols: 80, rows: 24, account: $0) == nil
 }, "LAUNCH：账号的编号不是 16 个小写的十六进制字符不发")
@@ -1040,6 +1049,7 @@ let rvsOdd = HostStatus(json: ["v": 1, "reviewers": ["codex": ["on": true, "tool
 let rvsOld = HostStatus(json: ["v": 1, "reviewer": ["on": true, "tool": "agy", "hidden": true]], age: 0, received: rnow)
 check(rvsOdd?.reviewers == [] && rvsOdd?.reviewerBlocks == [] && HostStatus(json: ["v": 1, "reviewers": "x"], age: 0, received: rnow)?.reviewers == []
       && rvsOld?.reviewers == [] && rvsOld?.reviewerBlocks == [HostToolReviewer(tool: "claude", reviewer: .hidden(tool: "agy"))]
+      && rvsOld?.reviewPerSession == false
       && HostStatus(json: ["v": 1], age: 0, received: rnow)?.reviewerBlocks == []
       && HostToolReviewer(tool: "codex", reviewer: .hidden(tool: "agy"), knobs: rvs?.reviewers[2].knobs).knobs == nil,
       "三种工具的会话各请谁：评自己这一种的、坏的那一项不要；旧版的宿主只有 Claude Code 的会话那一块；看不到的账号没有模型")

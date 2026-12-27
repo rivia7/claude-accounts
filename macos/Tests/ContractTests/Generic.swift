@@ -1613,6 +1613,13 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
             } else {
                 check("\(name) peer_launchers[\(l.machine)] 没有能挑的账号（旧版的 cca）：accounts 是 null", ra == nil || isNull(ra))
             }
+            // reviews（4.1.28 起：起会话时能打开并行评审的工具，各由哪种工具评审）：那台机器上的 cca 是旧版时是 null
+            let rr = rows.first { $0["id"] as? String == l.id }?["reviews"]
+            if let rv = l.reviews {
+                check("\(name) peer_launchers[\(l.machine)].reviews 都认识：评审是另外两种工具的", (rr as? [String: Any])?.count == rv.count)
+            } else {
+                check("\(name) peer_launchers[\(l.machine)] 打不开并行评审（旧版的 cca）：reviews 是 null", rr == nil || isNull(rr))
+            }
         }
     }
     check("\(name) 用不了中转时不列别的机器上的会话", doc.relayAvailable || doc.sessions.allSatisfy(\.isLocal))

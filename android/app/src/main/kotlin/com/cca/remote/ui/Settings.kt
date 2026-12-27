@@ -285,15 +285,18 @@ private fun ValueRow(label: String, value: String) {
     }
 }
 
-/** 设置里的一个开关（iPhone 的 Toggle）：整行点得了，读屏说开、关 */
+/** 一组里的一个开关（iPhone 的 Toggle；「新建会话」的「并行评审」也用它）：整行点得了，读屏说开、关 */
 @Composable
-private fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(text: String, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().toggleable(value = on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().toggleable(value = on, enabled = enabled, role = Role.Switch, onValueChange = onChange).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
-        Switch(checked = on, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.green, checkedBorderColor = palette.green))
+        Switch(
+            checked = on, onCheckedChange = null, enabled = enabled,
+            colors = SwitchDefaults.colors(checkedTrackColor = palette.green, checkedBorderColor = palette.green),
+        )
     }
 }
 

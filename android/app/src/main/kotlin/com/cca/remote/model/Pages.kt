@@ -542,7 +542,7 @@ object Pages {
     fun reviewsOffered(hosts: List<Pair<Peer, HostStatus>>): Boolean =
         hosts.any { (_, st) -> st.reviewerBlocks.isNotEmpty() || st.reviews.isNotEmpty() || st.reviewsLeftOut }
 
-    /** 并行评审开着（哪种工具的会话开着都算），或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口 */
+    /** 选了由谁评审（哪种工具的会话都算），或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口 */
     fun reviewsInUse(hosts: List<Pair<Peer, HostStatus>>): Boolean = hosts.any { (_, st) -> st.reviewerOn || st.reviews.isNotEmpty() }
 
     /** 评审导图顶上列哪几台电脑（现在请谁评审）：给了请的是谁的；一台电脑经几个 Team 配对时只列一次，留看得到的评审账号最多的那一份 */
@@ -568,7 +568,7 @@ object Pages {
     fun machines(rows: List<HostedAccount>): Int = rows.map { it.peer.pid }.toSet().size
 }
 
-/** 并行评审开着：哪种工具的会话请了评审都算（旧版的 cca 只有 Claude Code 的那一份；iPhone 的 HostStatus.reviewerOn） */
+/** 选了由谁评审：哪种工具的会话都算（旧版的 cca 只有 Claude Code 的那一份，选了就开着；iPhone 的 HostStatus.reviewerOn） */
 val HostStatus.reviewerOn: Boolean get() = reviewerBlocks.any { it.reviewer != HostReviewer.Off }
 
 /** 几个账号要留意（高风险、疑似封号、已封号、在关联度过高的一组里；iPhone 的 HostStatus.riskHigh） */

@@ -1520,22 +1520,22 @@ final class AppModel {
         defaults.set(terminalDirectories.joined(separator: "\n"), forKey: Prefs.terminalDirectories)
     }
 
-    /// 在终端里用这个账号：不给文件夹就用最近用的那个，一个都没有时先选一个。
-    func openSession(_ ref: AccountRef, directory: String? = nil) {
+    /// 在终端里用这个账号：不给文件夹就用最近用的那个，一个都没有时先选一个。review：这个会话打开并行评审（要 `sessionReviewer`），不记。
+    func openSession(_ ref: AccountRef, directory: String? = nil, review: Bool = false) {
         guard let a = account(ref), a.can.cli else { return }
         guard let dir = directory ?? sessionDirectories.first ?? (isFixtureMode ? homeDir : nil) else {
-            chooseSessionDirectory(ref)
+            chooseSessionDirectory(ref, review: review)
             return
         }
         rememberDirectory(dir)
-        runInTerminal(.session(prefix: prefix(a.tool), key: a.key, name: a.displayName, directory: dir))
+        runInTerminal(.session(prefix: prefix(a.tool), key: a.key, name: a.displayName, directory: dir, review: review && sessionReviewer(a.tool) != nil))
     }
 
     /// 选一个文件夹，在里面打开这个账号的终端会话（选了就记住）。
-    func chooseSessionDirectory(_ ref: AccountRef) {
+    func chooseSessionDirectory(_ ref: AccountRef, review: Bool = false) {
         Task { [weak self] in
             guard let self, let dir = await self.hooks.chooseDirectory(self.sessionDirectories.first ?? self.homeDir) else { return }
-            self.openSession(ref, directory: dir)
+            self.openSession(ref, directory: dir, review: review)
         }
     }
 
@@ -2371,8 +2371,15 @@ final class AppModel {
         if reviewersPerTool, let r = c.reviewers?[reviewed] { return r }
         return reviewed == .claude ? c.reviewer : nil
     }
-    /// 有一种工具的会话开着评审（「会话与评审」页、导图空着时怎么说）
+    /// 有一种工具的会话选了由谁评审（「会话与评审」页、导图空着时怎么说）
     var reviewerOn: Bool { reviewedTools.contains { reviewer($0).map { $0.choice != .off } == true } }
+    /// 选好的只管由谁评审，启动时打开了的会话才评审（`hello.review_launch`，4.1.28 起）；旧版 cca 选了以后新启动的会话都评审
+    var reviewPerSession: Bool { hello?.reviewLaunch == 1 }
+    /// 用这种工具启动会话时能不能打开并行评审（`--review`）、由谁评审：选好了、账号还在列表里的才有；旧版 cca 是 nil
+    func sessionReviewer(_ tool: ToolID) -> ReviewerSetting? {
+        guard reviewPerSession, let r = reviewer(tool), r.choice != .off, r.name != nil else { return nil }
+        return r
+    }
     /// 正在换成的（评哪种工具的会话 → 换成的；换完、读回 state 以后照 cca 的）
     private(set) var reviewerPending: [ToolID: ReviewerChoice] = [:]
     /// 现在选着的（正在换的是换成的那个）
@@ -3638,7 +3645,8 @@ final class AppModel {
         guard swarmAvailable, d.canStart, let key = d.leadKey, let lead = account(AccountRef(tool: d.leadTool, key: key)) else { return }
         dismissSheet()
         rememberDirectory(d.dir)
-        runInTerminal(.swarm(prefix: prefix(d.leadTool), lead: key, name: lead.displayName, allow: d.allowList, max: d.max, directory: d.dir))
+        runInTerminal(.swarm(prefix: prefix(d.leadTool), lead: key, name: lead.displayName, allow: d.allowList, max: d.max, directory: d.dir,
+                             review: d.review && sessionReviewer(d.leadTool) != nil))
     }
 
     // MARK: 远程启动（PROTOCOL 9.4）
@@ -3844,7 +3852,7 @@ final class AppModel {
         d.starting = true
         let size = remoteLaunchSize
         let command = CcaCommand.remoteStart(peer: d.launcher.peer, template: t.id, digest: t.digest, cols: size.cols, rows: size.rows,
-                                             line: d.sentLine, account: d.sentAccount)
+                                             line: d.sentLine, account: d.sentAccount, review: d.sentReview)
         track { [weak self] in
             let (doc, r) = await client.document(command, as: RemoteLaunchStartDoc.self, prompter: nil)
             guard let self else { return }

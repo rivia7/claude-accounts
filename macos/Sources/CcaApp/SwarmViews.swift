@@ -171,6 +171,9 @@ struct SwarmSheet: View {
                 }
                 .fixedSize()
             }
+            if let by = model.sessionReviewer(d.leadTool) {
+                ReviewToggle(on: Binding(get: { d.review }, set: { d.review = $0 }), note: Texts.reviewLaunchNote(by, lead: true))
+            }
             HStack {
                 Spacer()
                 Button("取消") { model.dismissSheet() }

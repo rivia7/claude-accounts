@@ -96,13 +96,18 @@ data class LaunchAccount(
     val aid: String = "",
 )
 
-/** 启动器的说明：那台电脑叫什么、这台手机能起的模板、说明里放不下的还有几个、起会话时能挑的账号 */
+/** 启动器的说明：那台电脑叫什么、这台手机能起的模板、说明里放不下的还有几个、起会话时能挑的账号、能不能打开并行评审 */
 data class LauncherInfo(
     val machine: String,
     val templates: List<LaunchTemplate>,
     val more: Long = 0,
     /** 能挑的账号（3.7.10 起）；那台电脑上的 cca 是旧版时是 null：模板用它自己的账号，起的时候不说用哪个 */
     val accounts: List<LaunchAccount>? = null,
+    /**
+     * 起会话时能打开并行评审的工具，各由哪种工具评审（说明里的 rv，像 {"claude":"codex"}，4.1.28 起）：那台电脑上选好了由谁评审的才有；
+     * 那台电脑上的 cca 是旧版时是 null：起的时候打不开
+     */
+    val reviews: Map<String, String>? = null,
     /** 这台手机能照模板起会话：只让远程管理、没让远程启动的那一份说明（3.8.0 起）里写着 "launch":false、没有模板 */
     val canLaunch: Boolean = true,
     /** 这台手机能管理那台电脑（说明里的 m，3.8.0 起；Manage.kt） */
@@ -110,6 +115,9 @@ data class LauncherInfo(
 ) {
     /** 用这个模板起会话时能挑的账号（模板的那个工具的）；那台电脑上的 cca 是旧版时是 null（Swift 的 accounts(for:)） */
     fun accountsFor(t: LaunchTemplate): List<LaunchAccount>? = accounts?.filter { it.tool == t.tool }
+
+    /** 用这个模板起会话时打开并行评审的话由哪种工具评审（claude、codex、agy）；打不开是 null（Swift 的 reviewer(for:)） */
+    fun reviewerFor(t: LaunchTemplate): String? = reviews?.get(t.tool)
 }
 
 /**
@@ -146,7 +154,8 @@ fun launchKeys(p: ByteArray): SealKeys = SealKeys(Mac(hmac(p, utf8("cca-remote/v
  * 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。另外设的
  * 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。
  * 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 null，不是列表的当作空的
- * （和辅助程序 far.rs 的 launcher_of 一样）。launch 是 false 的不能起会话（只让远程管理），m 是 true 的能管理那台电脑
+ * （和辅助程序 far.rs 的 launcher_of 一样）。能打开并行评审的工具（rv）：不认识的工具、自己评自己的不要；没有这一项是 null，不是对象的当作空的。
+ * launch 是 false 的不能起会话（只让远程管理），m 是 true 的能管理那台电脑
  */
 fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherInfo? {
     val pt = unseal("cca-remote-launch", keys, listOf(pid, sid), blob) ?: return null
@@ -184,16 +193,25 @@ fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherIn
         }
         accounts = list
     }
+    var reviews: Map<String, String>? = null
+    if (j.containsKey("rv")) {
+        val out = HashMap<String, String>()
+        for ((tool, x) in jsonObject(j["rv"]) ?: emptyMap()) {
+            val by = x as? String ?: continue
+            if (tool in LaunchTemplate.tools && by in LaunchTemplate.tools && by != tool) out[tool] = by
+        }
+        reviews = out
+    }
     return LauncherInfo(
         machine = clean(j["machine"], 48), templates = rows, more = maxOf(jsonInt(j["more"]) ?: 0L, 0L), accounts = accounts,
-        canLaunch = jsonBool(j["launch"]) != false, canManage = jsonBool(j["m"]) == true,
+        reviews = reviews, canLaunch = jsonBool(j["launch"]) != false, canManage = jsonBool(j["m"]) == true,
     )
 }
 
 /**
- * 要起哪个（LAUNCH 帧的内容）：{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号}，紧凑的 JSON、非 ASCII 原样、键照这个
- * 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a。和辅助程序 launch.rs 的 Ask::parse 是一对：它不认的
- * 这里就不发
+ * 要起哪个（LAUNCH 帧的内容）：{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号,"rv":true}，紧凑的 JSON、非 ASCII 原样、键照这个
+ * 先后，没有开场白时不带 l，不说用哪个账号（那台电脑上的 cca 是旧版）时不带 a，不打开并行评审时不带 rv。和辅助程序 launch.rs 的
+ * Ask::parse 是一对：它不认的这里就不发
  */
 object LaunchAsk {
     /** 新会话的大小（列、行）的范围 */
@@ -230,6 +248,7 @@ object LaunchAsk {
         rows: Int,
         line: String? = null,
         account: String? = null,
+        review: Boolean = false,
         grant: String? = null,
     ): ByteArray? {
         if (!lowerHex(id, 8) || !lowerHex(digest, 16) || cols !in this.cols || rows !in this.rows) return null
@@ -242,6 +261,7 @@ object LaunchAsk {
             if (!lowerHex(account, 16)) return null
             s.append(",\"a\":\"$account\"")
         }
+        if (review) s.append(",\"rv\":true")
         if (grant != null) {
             if (!grantOK(grant)) return null
             s.append(",\"g\":").append(quoted(grant))
@@ -258,9 +278,10 @@ object LaunchAsk {
         rows: Int,
         line: String? = null,
         account: String? = null,
+        review: Boolean = false,
         grant: String? = null,
     ): ByteArray? =
-        payload(id, digest, cols, rows, line, account, grant)?.let { Frame.make(Frame.launch, it) }
+        payload(id, digest, cols, rows, line, account, review, grant)?.let { Frame.make(Frame.launch, it) }
 
     /** JSON 的字符串：引号、反斜杠转义，控制字符写成 4 位小写十六进制的那种（开场白里本来就不许有），别的原样（MANAGE 的别名也用它） */
     fun quoted(s: String): String {

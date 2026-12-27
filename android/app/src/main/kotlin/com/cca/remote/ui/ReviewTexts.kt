@@ -1,5 +1,8 @@
 // 并行评审的字（ios/App/ReviewTexts.swift）：远程管理菜单里的「并行评审」、「会话与评审」页的「评审导图」「并行评审怎么用」和会话那几行里的评审、
-// 终端上面等着定的意见那一排。说法照 iPhone 的同名几个（iPhone 照 Mac App 的 ReviewTexts.swift），一字不差。写成 Texts 的扩展：用的时候是 Texts.xxx
+// 「新建会话」里打开它的开关、终端上面等着定的意见那一排。说法照 iPhone 的同名几个（iPhone 照 Mac App 的 ReviewTexts.swift），一字不差。写成 Texts 的扩展：
+// 用的时候是 Texts.xxx。
+// perSession：那台电脑的 HostStatus.reviewPerSession（4.1.28 起选好的只管由谁评审，启动时打开了的会话才评审）；false 是旧版 cca 的说法（选了以后
+// 新启动的会话都评审）。
 package com.cca.remote.ui
 
 import com.cca.remote.kit.AccountStatus
@@ -35,7 +38,10 @@ fun Texts.reviewerNow(r: HostReviewer, accounts: List<AccountStatus>, knobs: Hos
 }
 
 /** 选之前先说清楚的那一句（tool：评哪种工具的会话） */
-fun Texts.reviewerNote(tool: String = "claude"): String = (cliProduct(tool) ?: tool) + " 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"
+fun Texts.reviewerNote(tool: String = "claude", perSession: Boolean): String {
+    val who = cliProduct(tool) ?: tool
+    return (if (perSession) "启动时打开了并行评审的 " + who + " 会话，" else who + " ") + "每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"
+}
 
 /** 三种工具的会话各选一份时（宿主的 reviewers）一份的叫法：评哪种工具的会话（Mac 的 Texts.reviewerFor） */
 fun Texts.reviewerFor(reviewed: String): String = (cliProduct(reviewed) ?: reviewed) + " 的会话"
@@ -43,10 +49,11 @@ fun Texts.reviewerFor(reviewed: String): String = (cliProduct(reviewed) ?: revie
 /** 这种工具的会话不请评审（Mac 的 Texts.reviewerOff） */
 val Texts.reviewerOff: String get() = "不评审"
 
-/** 「⋯」里「并行评审」下面那一行，三种工具的会话各选一份时：哪几种开着（Claude Code、Codex 的会话有评审）；都关着是「关闭」 */
-fun Texts.reviewerSummary(blocks: List<HostToolReviewer>): String {
+/** 「⋯」里「并行评审」下面那一行，三种工具的会话各选一份时：哪几种选好了评审账号（旧版的 cca 选了就开着：有评审）；都没选是「还没选评审账号」（「关闭」） */
+fun Texts.reviewerSummary(blocks: List<HostToolReviewer>, perSession: Boolean): String {
     val on = blocks.filter { it.reviewer != HostReviewer.Off }.map { cliProduct(it.tool) ?: it.tool }
-    return if (on.isEmpty()) "关闭" else on.joinToString("、") + " 的会话有评审"
+    if (on.isEmpty()) return if (perSession) "还没选评审账号" else "关闭"
+    return on.joinToString("、") + (if (perSession) " 的会话选好了评审账号" else " 的会话有评审")
 }
 
 /** 选的账号当不了这种工具的会话的评审（MANAGED 的 unsupported：同一种工具的、认不出的） */
@@ -66,7 +73,7 @@ fun Texts.reviewerKnobs(model: String?, effort: String?, fast: Boolean): String 
 /** 评审导图顶上一台电脑的那一行：现在请谁、用什么模型（Mac 的 Texts.reviewerNow；旧版的 cca：只有 Claude Code 的会话那一份） */
 fun Texts.reviewerLine(r: HostReviewer, accounts: List<AccountStatus>, knobs: HostReviewerKnobs?): String =
     when (r) {
-        is HostReviewer.Off -> reviewerAllOff
+        is HostReviewer.Off -> reviewerAllOff(perSession = false)
         is HostReviewer.Gone -> "现在请的是 " + toolName(r.tool) + " 的账号，已不在列表中：换一个，或者关掉。"
         is HostReviewer.Hidden -> "现在请的是 " + toolName(r.tool) + " 的账号，这台手机看不到是哪个。"
         is HostReviewer.Account -> {
@@ -97,12 +104,24 @@ fun Texts.reviewerLine(reviewed: String, r: HostReviewer, accounts: List<Account
     }
 }
 
-/** 哪一份都没开（Mac 的 Texts.reviewerAllOff） */
-val Texts.reviewerAllOff: String get() = "并行评审关着：新启动的会话不会评审。"
+/** 哪一份都没选（Mac 的 Texts.reviewerAllOff） */
+fun Texts.reviewerAllOff(perSession: Boolean): String =
+    if (perSession) "还没选由谁评审：选好以后，启动会话时可以打开并行评审。" else "并行评审关着：新启动的会话不会评审。"
+
+/** 选好了的那几句后面的一句（perSession；Mac 的 Texts.reviewerWhen） */
+val Texts.reviewerWhen: String get() = "只评启动时打开了并行评审的会话。"
 
 /** 「，用 gpt-6.3-astra · xhigh · Fast。」；旧版的 cca、看不到的账号没给模型时只有句号 */
 private fun Texts.reviewerUsed(knobs: HostReviewerKnobs?): String =
     knobs?.let { "，用 " + reviewerKnobs(it.now.model ?: "账号自己的模型", it.now.effort, it.now.fast) + "。" } ?: "。"
+
+// ---- 启动会话时打开（「新建会话」：LaunchAsk 的 review）
+
+val Texts.reviewLaunch: String get() = "并行评审"
+
+/** 开关下面的一句：由谁评审（电脑只说选好的是哪种工具的账号）、对话会发给它。lead：起的会话当领队（只评领队，队员没有评审）（Mac 的 Texts.reviewLaunchNote） */
+fun Texts.reviewLaunchNote(tool: String, lead: Boolean = false): String =
+    (if (lead) "领队" else "") + "每做完一轮，请电脑上选好的 " + toolName(tool) + " 账号看一遍：这一轮的对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
 
 // ---- 评审导图（宿主的 reviews）
 
@@ -117,11 +136,13 @@ val Texts.reviewMapTip: String
         "圆点是最后几次的结果，点击卡片查看各是什么时候、有几条。"
 
 /** 一个评过的会话都没有时（on：有一种工具的会话选了评审）。手机分不出是没有还是电脑上的 cca 太旧，两样一起说 */
-fun Texts.reviewMapEmpty(on: Boolean): String =
-    (
-        if (on) "还没有评审过的会话：选了评审的那几种工具，新启动的会话每做完一轮，结果显示在这里。"
-        else "还没有评审过的会话。给一种工具的会话选了评审账号（另一种工具的）以后，新启动的会话每做完一轮就请它看一遍，结果显示在这里。"
-    ) + "电脑上的 cca 要比 4.1.0 新才会上传。"
+fun Texts.reviewMapEmpty(on: Boolean, perSession: Boolean): String =
+    when {
+        perSession && on -> "还没有评审过的会话：启动时打开了并行评审的会话每做完一轮，结果显示在这里。"
+        perSession -> "还没有评审过的会话。先给一种工具的会话选好评审账号（另一种工具的），启动会话时打开并行评审，每做完一轮就请它看一遍，结果显示在这里。"
+        on -> "还没有评审过的会话：选了评审的那几种工具，新启动的会话每做完一轮，结果显示在这里。"
+        else -> "还没有评审过的会话。给一种工具的会话选了评审账号（另一种工具的）以后，新启动的会话每做完一轮就请它看一遍，结果显示在这里。"
+    } + "电脑上的 cca 要比 4.1.0 新才会上传。"
 
 /** 导图里被评审的那个会话的第二行（Mac 的 Texts.reviewSessionLine）：「Codex · 账号名 · ~/work/api」 */
 fun Texts.reviewSessionLine(r: HostReview, who: String, path: String?): String =
@@ -133,7 +154,8 @@ val Texts.reviewGuideTitle: String get() = "并行评审怎么用"
 
 val Texts.reviewGuideSteps: List<String>
     get() = listOf(
-        "开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审",
+        "选：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的）；只选好，会话不会自己评审",
+        "开：要评审的会话，启动时打开：在终端里加 --review（像 cca --review、cca codex --review），在 cca App、手机上启动时打开「并行评审」；只对这个会话生效",
         "每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果",
         "Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型",
         "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」",

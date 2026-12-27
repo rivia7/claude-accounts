@@ -179,8 +179,8 @@ enum Op {
     FpThreshold { tool: String, pct: i64 },
     /// 官方账号的会话限制（`cca session-limits 项 数`，4.0.22 起）：哪一项（session/limit.rs 的 KNOBS）、设成多少（0～它的 max，0 是不限）
     SessionLimit { key: &'static str, value: i64 },
-    /// 并行评审请哪个账号、用什么模型（`cca [codex|agy] reviewer 工具:账号 [--model …] [--effort …] [--fast …]|off`）：哪种工具的会话
-    /// （`t`，新加的；旧版的手机不带，是 Claude Code 的）请另一种工具的哪个账号；None 是关掉
+    /// 并行评审由哪个账号评审、用什么模型（`cca [codex|agy] reviewer 工具:账号 [--model …] [--effort …] [--fast …]|off`）：哪种工具的会话
+    /// （`t`，新加的；旧版的手机不带，是 Claude Code 的）由另一种工具的哪个账号评审；None 是不选了。选好不等于打开：起会话时再说（LAUNCH 的 `rv`）
     Reviewer(&'static str, Option<Review>),
     /// 备份账号浏览器的资料（`cca [codex|agy] browser backup 账号`，4.0.27 起）：账号的编号。不交互、不用同意；这个账号的 Chrome 开着、
     /// 资料目录是空的这些由 cca 说（browser_open、browser_empty）
@@ -531,7 +531,7 @@ impl Op {
             Op::SessionLimit { .. } => "改会话限制",
             Op::Reviewer(_, Some(r)) if r.only_account() => "换并行评审的账号",
             Op::Reviewer(_, Some(_)) => "换并行评审的模型",
-            Op::Reviewer(_, None) => "关掉并行评审",
+            Op::Reviewer(_, None) => "并行评审不选账号",
             Op::BrowserBackup { .. } => "备份浏览器资料",
             Op::BrowserRestore { .. } => "恢复浏览器资料",
             Op::BrowserConfig { to: ConfigTo::Set { .. }, .. } => "指定浏览器的机型和系统",

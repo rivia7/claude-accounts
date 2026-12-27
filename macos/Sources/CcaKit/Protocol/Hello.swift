@@ -66,6 +66,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 三种工具的会话各请谁评审（4.1.6 起：`cca codex reviewer`、`cca agy reviewer`，state 的 `config.reviewers`，PROTOCOL 2.2）。旧版 cca 没有这个字段：
     /// 设置里只给 Claude Code 的会话那一份（`config.reviewer`）
     var reviewers: Int?
+    /// 评审照会话打开（4.1.28 起）：`config.reviewers` 只是选好由谁评审，启动时带 `--review` 的会话才评审（PROTOCOL 2.2、6、9.5、9.6）。旧版 cca 没有这个字段：
+    /// 选了以后新启动的会话都评审，App 不给「带并行评审打开」和弹层里的「并行评审」
+    var reviewLaunch: Int?
     /// 有多账号协作（PROTOCOL 9.6：`cca swarm list --json`、`cca swarm stop|clean`，开协作交给终端；`remote list --json` 的会话有 `swarm`、`turn`）。
     /// 旧版 cca 没有这个字段：App 不给「开协作…」、不按协作把会话分在一起、不调 `cca swarm`（旧版 cca 会把它当成启动账号的参数）
     var swarm: Int?
@@ -118,6 +121,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteImage = "remote_image"
         case remoteReview = "remote_review"
         case reviewers
+        case reviewLaunch = "review_launch"
         case swarm
         case teamConfig = "team_config"
         case teamUpgrade = "team_upgrade"
@@ -159,6 +163,7 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteImage = c.int(.remoteImage)
         remoteReview = c.int(.remoteReview)
         reviewers = c.int(.reviewers)
+        reviewLaunch = c.int(.reviewLaunch)
         swarm = c.int(.swarm)
         team = c.int(.team)
         teamConfig = c.int(.teamConfig)

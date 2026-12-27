@@ -523,8 +523,8 @@ class RemoteClient(
     /**
      * 请那台机器上的启动器照模板起一个新的会话（Launch.kt）：进启动器（票据、开场白、握手都和接入会话一样），头一帧说要起哪个
      * （LAUNCH），等它回话（LAUNCHED），从要票据算起最多 20 秒。cols、rows：新会话的大小（LaunchAsk 的范围）；line：开场白（模板
-     * 能带的才给）；account：挑的账号（LaunchAccount.id；那台电脑上的 cca 是旧版时不给）。起来了回新会话的编号：接着用 Attachment
-     * （fresh）接入它
+     * 能带的才给）；account：挑的账号（LaunchAccount.id；那台电脑上的 cca 是旧版时不给）；review：这个会话打开并行评审
+     * （LauncherInfo.reviewerFor 说得出由谁评审的才给）。起来了回新会话的编号：接着用 Attachment（fresh）接入它
      */
     fun launch(
         peer: Peer,
@@ -534,9 +534,10 @@ class RemoteClient(
         rows: Int,
         line: String? = null,
         account: String? = null,
+        review: Boolean = false,
         grant: String? = null,
     ): LaunchResult {
-        val ask = LaunchAsk.frame(template.id, template.digest, cols, rows, line, account, grant)
+        val ask = LaunchAsk.frame(template.id, template.digest, cols, rows, line, account, review, grant)
             ?: return LaunchResult.Failed(RemoteFailure("bad_ask"))
         return awaitLaunch { events ->
             link(peer, launcher, cols, rows, readOnly = false, queue = SerialQueue("cca.remote.launch"), events = events, first = ask)

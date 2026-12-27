@@ -1,6 +1,6 @@
 // 新建会话（远程启动，docs/dev/android.md「新建会话（远程启动）」，iPhone 的 LaunchSheet.swift）：那台电脑上写好的模板（工具、文件夹、参数）挑一个，
-// 再挑用哪个账号起（3.7.10 起的 cca 不把账号写在模板里，说明里列着能挑的账号；旧版的 cca 的模板自己定了账号，不用挑），能带开场白的可以写一句，
-// 点「启动」：那台电脑起一个新的会话，起来了这一页关掉、打开它的终端。等回话的是 AppModel（startLaunch）：这一页关了也照样等，起来了照样打开
+// 再挑用哪个账号起（3.7.10 起的 cca 不把账号写在模板里，说明里列着能挑的账号；旧版的 cca 的模板自己定了账号，不用挑），那台电脑上选好了由谁评审的
+// 能打开「并行评审」（4.1.28 起，只对这次起的会话生效、不记；没选好的、旧版的 cca 没有这个开关），能带开场白的可以写一句，点「启动」：那台电脑起一个新的会话，起来了这一页关掉、打开它的终端。等回话的是 AppModel（startLaunch）：这一页关了也照样等，起来了照样打开
 // 终端，没起成弹出来说（和 Mac App 一样）。模板在那台电脑上加、改（cca remote template），这里只能挑。账号页里点的（LaunchTarget.account：
 // 那个账号的编号）只列用得了这个账号的模板，先选上这个账号；只有一个模板时先选上它
 package com.cca.remote.ui
@@ -78,6 +78,8 @@ fun LaunchSheet(model: AppModel, state: AppState, target: LaunchTarget) {
     // 选着的模板、账号的编号（列表刷新以后摘要可能变了：启动时照编号拿现在的那一份）
     var picked by rememberSaveable(target) { mutableStateOf<String?>(null) }
     var chosen by rememberSaveable(target) { mutableStateOf<String?>(null) }
+    // 打开并行评审（reviewer 不是 null 时才有这个开关）
+    var review by rememberSaveable(target) { mutableStateOf(false) }
     var line by rememberSaveable(target) { mutableStateOf("") }
     var appeared by rememberSaveable(target) { mutableStateOf(false) }
     val template = templates.firstOrNull { it.id == picked }
@@ -86,6 +88,8 @@ fun LaunchSheet(model: AppModel, state: AppState, target: LaunchTarget) {
     // 选着的模板能挑的账号（它那个工具的）；null：还没选模板，或者那台电脑的 cca 是旧版的（用模板自己定的账号）
     val choices = template?.let { launcher?.info?.accountsFor(it) }
     val account = choices?.firstOrNull { it.id == chosen }
+    // 选着的模板起的会话能打开并行评审时，由哪种工具的账号评审
+    val reviewer = template?.let { launcher?.info?.reviewerFor(it) }
     // 正在等那台电脑回话（这一页关了也照样等）
     val working = peer.pid in state.launching
     val failure = state.launchFailure[peer.pid]
@@ -127,7 +131,7 @@ fun LaunchSheet(model: AppModel, state: AppState, target: LaunchTarget) {
     }
     val start = {
         val t = template
-        if (ready && t != null) model.startLaunch(t, peer, account, if (t.line) openingLine(line) else null)
+        if (ready && t != null) model.startLaunch(t, peer, account, if (t.line) openingLine(line) else null, review = review && reviewer != null)
     }
     BackHandler { close() }
     Scaffold(
@@ -227,6 +231,16 @@ fun LaunchSheet(model: AppModel, state: AppState, target: LaunchTarget) {
                             }
                         }
                     }
+                }
+                if (template != null && reviewer != null) {
+                    Spacer(Modifier.height(22.dp))
+                    Group {
+                        SwitchRow(Texts.reviewLaunch, review, enabled = !working) {
+                            review = it
+                            model.clearLaunchFailure(peer)
+                        }
+                    }
+                    GroupFooter(Texts.reviewLaunchNote(reviewer, lead = template.swarm != null))
                 }
                 if (template != null) {
                     if (template.line) {

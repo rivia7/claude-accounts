@@ -1027,6 +1027,9 @@ public struct HostStatus: Sendable, Equatable {
     /// 三种工具的会话各请谁评审（宿主的 reviewers，新版的 cca 才有；照 claude、codex、agy 的先后）：远程管理的菜单里一种工具一块，MANAGE 的 reviewer
     /// 带上是哪种工具的会话（`t`）。旧版的宿主不给是空的：只有 reviewer（Claude Code 的会话的），菜单照旧
     public let reviewers: [HostToolReviewer]
+    /// 选好的只管由谁评审，启动时打开了并行评审的会话才评审（宿主的 review_launch，cca 4.1.28 起：LaunchAsk 的 review）；旧版的宿主不给是
+    /// false：选了以后，新启动的会话都评审。App 里的说法照它分
+    public let reviewPerSession: Bool
     /// 那台电脑上并行评审评过的会话（宿主的 reviews_doc：最多 10 个，最后评审的在前）：「评审导图」。没评过、旧版的宿主没给、太长没放
     /// （reviewsLeftOut）时是空的；折合金额关着也有
     public let reviews: [HostReview]
@@ -1085,6 +1088,7 @@ public struct HostStatus: Sendable, Equatable {
         reviewer = HostReviewer(json: j["reviewer"])
         reviewerKnobs = reviewer?.accountID == nil ? nil : HostReviewerKnobs(json: j["reviewer"])
         reviewers = HostToolReviewer.list(json: j["reviewers"])
+        reviewPerSession = (jsonInt(j["review_launch"]) ?? 0) > 0
         reviews = HostReview.list(json: j["reviews"])
         reviewsLeftOut = jsonBool(j["reviews"]) == false
         macs = HostMacs(json: j["browser_macs"])

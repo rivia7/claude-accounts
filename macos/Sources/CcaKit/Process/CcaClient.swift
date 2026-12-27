@@ -241,10 +241,10 @@ enum CcaCommand: Sendable, Hashable {
     /// （范围是配对的 id），同意了重跑。要 `hello.remote_manage`。
     case remoteManage(peer: String, on: Bool)
     /// 用配对过的另一台机器上的模板在那台机器上新建会话（`cca remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行>
-    /// [--account <账号的编号>] [--line <开场白>] --json`，PROTOCOL 9.5）：cca 进那台机器的启动器、等它起好、等新会话在服务器上登记好，
+    /// [--account <账号的编号>] [--review] [--line <开场白>] --json`，PROTOCOL 9.5）：cca 进那台机器的启动器、等它起好、等新会话在服务器上登记好，
     /// stdout 是 `RemoteLaunchStartDoc`；那台机器不起时 `fail` 说原因。account：挑的账号（`peer_launchers[].accounts[].id`；那台机器上的
-    /// cca 是旧版时是 nil）。要 `hello.remote_launch_machines`。
-    case remoteStart(peer: String, template: String, digest: String, cols: Int, rows: Int, line: String?, account: String? = nil)
+    /// cca 是旧版时是 nil）。review：这个会话打开并行评审（要 `peer_launchers[].reviews` 里有模板的工具）。要 `hello.remote_launch_machines`。
+    case remoteStart(peer: String, template: String, digest: String, cols: Int, rows: Int, line: String?, account: String? = nil, review: Bool = false)
     /// 这台 Mac 上的多账号协作（`cca swarm list --json`，PROTOCOL 9.6）：只读、不联网（问一遍各队员的会话宿主）。要 `hello.swarm`。
     /// 和工具无关，没有前缀。
     case swarmList
@@ -472,9 +472,9 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteTemplateRemove(let id): return ["remote", "template", "rm", id]
         case .remoteLaunch(let peer, let on): return ["remote", "allow", peer, "launch", on ? "on" : "off"]
         case .remoteManage(let peer, let on): return ["remote", "allow", peer, "manage", on ? "on" : "off"]
-        case .remoteStart(let peer, let template, let digest, let cols, let rows, let line, let account):
+        case .remoteStart(let peer, let template, let digest, let cols, let rows, let line, let account, let review):
             return ["remote", "launch", peer, template, "--digest", digest, "--size", "\(cols)x\(rows)"] + (account.map { ["--account", $0] } ?? [])
-                + (line.map { ["--line", $0] } ?? []) + ["--json"]
+                + (review ? ["--review"] : []) + (line.map { ["--line", $0] } ?? []) + ["--json"]
         case .teamDevices(let team, _): return ["team", "devices", team, "--json"]
         case .teamSync: return ["team", "sync"]
         case .teamLeave(let team): return ["team", "leave", team]

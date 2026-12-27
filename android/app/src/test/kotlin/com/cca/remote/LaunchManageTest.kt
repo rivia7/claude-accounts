@@ -88,6 +88,7 @@ import com.cca.remote.ui.relayIPs
 import com.cca.remote.ui.relayIPsBad
 import com.cca.remote.ui.relayIPsMessage
 import com.cca.remote.ui.relayLabel
+import com.cca.remote.ui.reviewLaunchNote
 import com.cca.remote.ui.reviewerChoice
 import com.cca.remote.ui.reviewerFor
 import com.cca.remote.ui.reviewerNote
@@ -127,7 +128,7 @@ class LaunchManageTest {
 
     /**
      * 演示的数据，当成真的：接入的是 FakeLink；refuse 不是 null 时启动器照它回（不起），回之前等 gate 开门（查「正在启动」的那一刻用）。
-     * asked：请起的那几次的列、行、开场白
+     * asked：请起的那几次的列、行、开场白；reviews：打没打开并行评审
      */
     private class Hosted(
         val links: Links = Links(),
@@ -138,12 +139,13 @@ class LaunchManageTest {
         override val isDemo = false
         val asked = ArrayList<Triple<Int, Int, String?>>()
         val grants = ArrayList<String?>()
+        val reviews = ArrayList<Boolean>()
 
         override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
             links.link(peer, session, cols, rows, readOnly, fresh)
 
         override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
-            launch(peer, launcher, template, account, cols, rows, line, null)
+            launch(peer, launcher, template, account, cols, rows, line, false, null)
 
         override fun launch(
             peer: Peer,
@@ -153,17 +155,19 @@ class LaunchManageTest {
             cols: Int,
             rows: Int,
             line: String?,
+            review: Boolean,
             grant: String?,
         ): LaunchResult {
             synchronized(asked) {
                 asked += Triple(cols, rows, line)
                 grants += grant
+                reviews += review
             }
             if (refuse != null && (refuse !is LaunchResult.RiskConfirm || grant == null)) {
                 gate.await(10, TimeUnit.SECONDS)
                 return refuse
             }
-            return demo.launch(peer, launcher, template, account, cols, rows, line, grant)
+            return demo.launch(peer, launcher, template, account, cols, rows, line, review, grant)
         }
     }
 
@@ -337,10 +341,21 @@ class LaunchManageTest {
         val nobody = st.copy(accounts = emptyList())
         assertEquals("关着、没有能请的账号的那一份不给", listOf(true, true, false), nobody.reviewers.map { MachineMenu.offersReviewer(nobody, it) })
         assertTrue(MachineMenu.offersReviewer(nobody))
-        assertEquals("Claude Code、Codex 的会话有评审", Texts.reviewerSummary(st.reviewers))
-        assertEquals("关闭", Texts.reviewerSummary(st.reviewers.map { HostToolReviewer.of(it.tool, HostReviewer.Off) }))
+        // 新版的 cca 选好的只管由谁评审（启动时打开了的会话才评审），旧版的选了就开着
+        assertTrue(st.reviewPerSession)
+        val none = st.reviewers.map { HostToolReviewer.of(it.tool, HostReviewer.Off) }
+        assertEquals(
+            listOf("Claude Code、Codex 的会话选好了评审账号", "还没选评审账号", "Claude Code、Codex 的会话有评审", "关闭"),
+            listOf(true, false).flatMap { listOf(Texts.reviewerSummary(st.reviewers, it), Texts.reviewerSummary(none, it)) },
+        )
         assertEquals(listOf("Claude Code 的会话", "Codex 的会话", "Antigravity 的会话"), st.reviewers.map { Texts.reviewerFor(it.tool) })
-        assertEquals("Codex 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度", Texts.reviewerNote("codex"))
+        assertEquals(
+            listOf(
+                "启动时打开了并行评审的 Codex 会话，每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度",
+                "Codex 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度",
+            ),
+            listOf(true, false).map { Texts.reviewerNote("codex", it) },
+        )
         assertEquals(
             listOf("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", "这个账号不能当评审（只有 Claude、Gemini 账号可以）", "这个账号不能当评审"),
             listOf("claude", "codex", "gemini").map { Texts.reviewerUnsupported(it) },
@@ -482,14 +497,14 @@ class LaunchManageTest {
             ),
             listOf("max" to 0, "claude_gap" to 0, "acct" to 3, "claude_global" to 6).map { (k, n) -> Texts.sessionLimitSaid(k, n, null) },
         )
-        // 并行评审：cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
+        // 并行评审：cca 说的那句（由谁评审、对话发给谁，不请评审了，本来就是）；没说的照这里
         assertEquals(listOf("更换评审账号", "关闭并行评审"), listOf(Texts.manageWhat(ManageOp.Reviewer("x")), Texts.manageWhat(ManageOp.Reviewer(null))))
-        assertEquals("「" + m + "」：之后启动的 Claude Code 会话每做完一轮，请「个人」评审", Texts.manageDone(ManageOp.Reviewer("x"), m, "个人"))
-        assertEquals("「" + m + "」：并行评审已关闭", Texts.manageDone(ManageOp.Reviewer(null), m, null))
-        assertEquals("「" + m + "」：本来就是：关着", Texts.manageDone(ManageOp.Reviewer(null), m, null, text = "本来就是：关着"))
+        assertEquals("「" + m + "」：Claude Code 的会话由「个人」评审", Texts.manageDone(ManageOp.Reviewer("x"), m, "个人"))
+        assertEquals("「" + m + "」：Codex 的会话不请评审了", Texts.manageDone(ManageOp.Reviewer(null, "codex"), m, null))
+        assertEquals("「" + m + "」：本来就是：没选", Texts.manageDone(ManageOp.Reviewer(null), m, null, text = "本来就是：没选"))
         val knobs = listOf(ReviewerKnob.Model("gpt-6.2-astra"), ReviewerKnob.Effort(null), ReviewerKnob.Fast(false)).map { ManageOp.ReviewerKnob("x", it) }
         assertEquals(listOf("更换评审的模型", "更换评审的思考强度", "更改评审的快速模式"), knobs.map { Texts.manageWhat(it) })
-        assertEquals("「" + m + "」：评审的设置已改好：开着的会话从下一次评审起用它", Texts.manageDone(knobs[0], m, "个人"))
+        assertEquals("「" + m + "」：评审的设置已改好：正在评审的会话从下一次起用它", Texts.manageDone(knobs[0], m, "个人"))
         assertEquals("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", Texts.manageFailure(knobs[1], "unsupported", ""))
         assertEquals("电脑上已没有这个账号，列表已刷新", Texts.manageFailure(knobs[2], "no_account", ""))
         // 普通屏幕、局域网直连的开关：cca 说的那句；没说的照这里
@@ -556,11 +571,49 @@ class LaunchManageTest {
             }
             assertNull(why)
             assertEquals(listOf(Triple(60, 20, "先看看" as String?)), b.asked)
+            assertEquals("没打开的不带并行评审", listOf(false), b.reviews)
             val term = model.state.value.terminal ?: throw AssertionError("没打开新会话的终端")
             assertNull("起来了关掉那一页", model.state.value.launchFor)
             assertEquals("个人", term.session.info.name)
             runBlocking(main) { term.sized(60, 20) }
             assertTrue(b.links.made.single().fresh)
+        }
+    }
+
+    /**
+     * 启动时打开并行评审：电脑上选好了由谁评审的那几种工具的模板才有这个开关（说明里的 rv；旧版的 cca 没有），去掉了评审账号的跟着没有；打开了请电脑带上，
+     * 起的会话说谁在评；评审账号没了的，列表刷新一次、说怎么办
+     */
+    @Test
+    fun launchWithReview() {
+        val b = Hosted()
+        withModel(b) { model, main ->
+            val (p, air) = model.state.value.peers
+            fun info() = model.state.value.launcher(p)?.info ?: throw AssertionError("没有启动器")
+            assertEquals(mapOf("claude" to "codex", "codex" to "claude"), info().reviews)
+            assertNull("旧版的 cca", model.state.value.launcher(air)?.info?.reviews)
+            val t = info().templates.first { it.name == "整理笔记" }
+            assertEquals("claude", info().reviewerFor(t))
+            assertEquals("每做完一轮，请电脑上选好的 Claude 账号看一遍：这一轮的对话会发给它，用这个账号的额度。只对这次启动的会话生效。", Texts.reviewLaunchNote("claude"))
+            assertTrue(Texts.reviewLaunchNote("codex", lead = true).startsWith("领队每做完一轮，请电脑上选好的 ChatGPT 账号"))
+            assertNull(runBlocking(main) { model.launch(t, p, info().accountsFor(t)?.single(), null, review = true) })
+            assertEquals(listOf(true), b.reviews)
+            runBlocking(main) { model.fetch() }
+            val made = model.state.value.listing(p)?.sessions?.first { it.sid == model.state.value.terminal?.session?.sid }
+            assertEquals("Claude", made?.info?.review?.by)
+            // Codex 的会话不请评审了：这个模板没有开关了，别的工具的还有
+            model.manage(ManageOp.Reviewer(null, "codex"), p)
+            waitFor("去掉了 Codex 的评审账号") { info().takeIf { it.reviews == mapOf("claude" to "codex") } }
+            assertNull(info().reviewerFor(t))
+        }
+        val gone = Hosted(refuse = LaunchResult.Refused("no_reviewer", ""))
+        withModel(gone) { model, main ->
+            val p = model.state.value.peers.first()
+            val info = model.state.value.launcher(p)?.info ?: throw AssertionError("没有启动器")
+            val t = info.templates.first { it.name == "整理笔记" }
+            val why = runBlocking(main) { model.launch(t, p, info.accountsFor(t)?.single(), null, review = true) }
+            assertEquals("no_reviewer", why?.first)
+            assertTrue(why?.second.toString(), why?.second?.contains("不打开「并行评审」再启动") == true)
         }
     }
 
@@ -843,25 +896,25 @@ class LaunchManageTest {
             model.manage(ManageOp.Reviewer(acct("个人").id), p)
             assertEquals("「" + p.name + "」：本来就是：ChatGPT（个人），用 gpt-6.3-astra · xhigh · Fast", said(Toast.Style.Success, "本来就是"))
             model.manage(ManageOp.ReviewerKnob(acct("个人").id, ReviewerKnob.Model("gpt-6.2-sol")), p)
-            assertEquals("「" + p.name + "」：评审改用 gpt-6.2-sol · xhigh · Fast：开着的会话从下一次评审起用它", said(Toast.Style.Success, "换了模型"))
+            assertEquals("「" + p.name + "」：评审改用 gpt-6.2-sol · xhigh · Fast：正在评审的会话从下一次起用它", said(Toast.Style.Success, "换了模型"))
             model.manage(ManageOp.ReviewerKnob(acct("个人").id, ReviewerKnob.Fast(false)), p)
-            assertEquals("「" + p.name + "」：评审改用 gpt-6.2-sol · xhigh：开着的会话从下一次评审起用它", said(Toast.Style.Success, "关了快速模式"))
+            assertEquals("「" + p.name + "」：评审改用 gpt-6.2-sol · xhigh：正在评审的会话从下一次起用它", said(Toast.Style.Success, "关了快速模式"))
             runBlocking(main) { model.fetch() }
             assertEquals(ReviewerKnobs("gpt-6.2-sol", "xhigh"), knobs())
             model.manage(ManageOp.ReviewerKnob(acct("个人").id, ReviewerKnob.Model(null)), p)
-            assertEquals("「" + p.name + "」：评审改用 gpt-6.3-astra · xhigh：开着的会话从下一次评审起用它", said(Toast.Style.Success, "改回默认的模型"))
+            assertEquals("「" + p.name + "」：评审改用 gpt-6.3-astra · xhigh：正在评审的会话从下一次起用它", said(Toast.Style.Success, "改回默认的模型"))
             model.manage(ManageOp.Reviewer(acct("工作").id), p)
             assertEquals("这个账号不能当评审（只有 ChatGPT、Gemini 账号可以）", said(Toast.Style.Warning, "Claude 账号"))
             model.manage(ManageOp.Reviewer(null), p)
-            assertEquals("「" + p.name + "」：Claude Code 会话的并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "关掉了"))
+            assertEquals("「" + p.name + "」：Claude Code 的会话不请评审了：正在评审的会话也停下", said(Toast.Style.Success, "不选了"))
             runBlocking(main) { model.fetch() }
             assertEquals(HostReviewer.Off, now())
-            assertNull("关着时没有模型可换", knobs())
+            assertNull("没选时没有模型可换", knobs())
             model.manage(ManageOp.Reviewer(null), p)
-            assertEquals("「" + p.name + "」：本来就是：关着", said(Toast.Style.Success, "本来就关着"))
+            assertEquals("「" + p.name + "」：本来就是：没选", said(Toast.Style.Success, "本来就没选"))
             model.manage(ManageOp.Reviewer(acct("个人").id), p)
             assertEquals(
-                "「" + p.name + "」：以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（个人）评审，用 gpt-6.3-astra · xhigh：每一轮的对话会发给 OpenAI，用这个账号的额度",
+                "「" + p.name + "」：Claude Code 的会话由 ChatGPT（个人）评审，用 gpt-6.3-astra · xhigh。启动时打开了的会话才评审（终端里是 cca --review）：每一轮的对话会发给 OpenAI，用这个账号的额度",
                 said(Toast.Style.Success, "换好了"),
             )
             // 三种工具的会话各是一份（cca codex reviewer、cca agy reviewer）：Codex 的会话请着 Claude 的「工作」，ChatGPT 账号评不了 Codex 的会话
@@ -872,15 +925,15 @@ class LaunchManageTest {
             model.manage(ManageOp.Reviewer(acct("个人").id, "codex"), p)
             assertEquals("这个账号不能当评审（只有 Claude、Gemini 账号可以）", said(Toast.Style.Warning, "同一种工具的账号"))
             model.manage(ManageOp.ReviewerKnob(work.id, ReviewerKnob.Model("sonnet"), "codex"), p)
-            assertEquals("「" + p.name + "」：评审改用 sonnet · xhigh：开着的会话从下一次评审起用它", said(Toast.Style.Success, "Codex 的会话换了模型"))
+            assertEquals("「" + p.name + "」：评审改用 sonnet · xhigh：正在评审的会话从下一次起用它", said(Toast.Style.Success, "Codex 的会话换了模型"))
             runBlocking(main) { model.fetch() }
             assertEquals(ReviewerKnobs("sonnet", "xhigh"), block("codex")?.knobs?.now)
             assertEquals("Claude Code 的那一份不跟着变", ReviewerKnobs("gpt-6.3-astra", "xhigh"), knobs())
             model.manage(ManageOp.Reviewer(null, "codex"), p)
-            assertEquals("「" + p.name + "」：Codex 会话的并行评审关掉了：开着的会话也不再评审", said(Toast.Style.Success, "Codex 的会话关掉了"))
+            assertEquals("「" + p.name + "」：Codex 的会话不请评审了：正在评审的会话也停下", said(Toast.Style.Success, "Codex 的会话不选了"))
             model.manage(ManageOp.Reviewer(work.id, "agy"), p)
             assertEquals(
-                "「" + p.name + "」：以后启动的 Antigravity 会话每做完一轮，请 Claude（工作）评审，用 opus · xhigh：每一轮的对话会发给 Anthropic，用这个账号的额度",
+                "「" + p.name + "」：Antigravity 的会话由 Claude（工作）评审，用 opus · xhigh。启动时打开了的会话才评审（终端里是 cca agy --review）：每一轮的对话会发给 Anthropic，用这个账号的额度",
                 said(Toast.Style.Success, "Antigravity 的会话换好了"),
             )
             runBlocking(main) { model.fetch() }
@@ -1318,7 +1371,7 @@ class LaunchManageTest {
             val t = info.templates.first { it.name == "整理笔记" }
             val who = info.accountsFor(t)?.single()
             model.openLaunch(LaunchTarget(p))
-            model.startLaunch(t, p, who, "测试风控放行")
+            model.startLaunch(t, p, who, "测试风控放行", review = true)
             val ask = waitFor("弹出风控确认框") { model.state.value.launchRiskAsk }
             assertEquals("risk_repo_handoff:codex", ask.prompt.scope)
             assertEquals(2, ask.prompt.choices.size)
@@ -1329,6 +1382,7 @@ class LaunchManageTest {
             val term = waitFor("带 grant 重试后打开终端") { model.state.value.terminal }
             assertEquals("个人", term.session.info.name)
             assertEquals(listOf(null, "risk_conflict:once"), b.grants)
+            assertEquals("确认以后照样打开并行评审", listOf(true, true), b.reviews)
             runBlocking(main) { model.leaveTerminal() }
         }
     }

@@ -2,7 +2,7 @@
 
 2026-12-19 维护者要的：「评估能否为 claude code mod 添加并行 review 功能, session 的每一轮交互都会把历史会话同步给 codex 或者 agy 进行 review」，评估完当天定了做（4.1.0-beta.4 起有；2026-12-20 起维护者在真账号上用）。
 
-cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定的 ChatGPT 或 Gemini 账号看一遍；它在项目的一份副本里读代码、跑测试，觉得有问题的马上显示在会话里；交不交给 Claude 由用户定：输入框上面两个按钮（「1: 交给 Claude」「2: 不交」），按了交给的马上写进对话，Claude 正在做一轮的时候它在这一轮里接着就看到，闲着的时候随用户的下一句话带去；没按的在用户提交下一句话时问一句（维护者 2026-12-21 要的：白天做的是提交时问，晚上加了按钮、给 Claude 的那一段说清楚评的是哪一轮；以前是自动带去）。和会话同时进行：不拦 Claude，不让用户等，不替用户开新的一轮，没评成也不影响会话。
+cca 启动的 Claude Code 会话（2026-12-28 起：启动时打开了并行评审的）每做完一轮，把这一轮的对话给选定的 ChatGPT 或 Gemini 账号看一遍；它在项目的一份副本里读代码、跑测试，觉得有问题的马上显示在会话里；交不交给 Claude 由用户定：输入框上面两个按钮（「1: 交给 Claude」「2: 不交」），按了交给的马上写进对话，Claude 正在做一轮的时候它在这一轮里接着就看到，闲着的时候随用户的下一句话带去；没按的在用户提交下一句话时问一句（维护者 2026-12-21 要的：白天做的是提交时问，晚上加了按钮、给 Claude 的那一段说清楚评的是哪一轮；以前是自动带去）。和会话同时进行：不拦 Claude，不让用户等，不替用户开新的一轮，没评成也不影响会话。
 
 2026-12-20 维护者又要了六样（2026-12-21 做的）：放宽权限（它原来只许读、不能跑命令）、选模型和思考强度、状态栏里看得到、在 `/btw` 那样的窗口里接着问它、一页评审导图、干活挪进 worktree 时也看得到变更。其中他定的：
 - 默认的模型：ChatGPT 是 `gpt-6.3-astra` · xhigh · Fast（先写的是 ultrafast，这个模型只有 Fast），Gemini 是 `gemini-4-neon` · xhigh（2026-12-22 他改的，原来是 `gemini-4-carbon` · high）
@@ -20,40 +20,52 @@ cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定
 2026-12-22 维护者问「是每一轮单开对话评审，还是开一个会话持续评审更合理」：定的是照旧一个对话接着评，规矩里加一句先读副本里现在的（「评审的那个进程」），一个对话的上限放到 100 万 token，
 另外加一个「评审从头开始」，三种工具的会话、四端都有（「评审从头开始」）。
 
+2026-12-28 维护者要的：「指定每个工具的设置后，我不希望全局生效，而是在 cca 启动会话时可以增加额外的参数命令在这次会话中打开并行评审」（4.1.28 起）。选账号只说由谁评审、用什么模型；哪个会话评审，启动它的时候定（「起会话时打开并行评审」）。以前选了账号，以后启动的会话都评审。
+
 四端都有：
-- 命令行：`cca [codex|agy] reviewer [claude[:账号] | codex[:账号] | agy[:账号] | off] [--model 模型] [--effort 强度] [--fast on|off]`（`--json`；前面不写 `codex`、`agy` 的是给 Claude Code 的会话选），`cca reviewer log [--json]`；Claude Code 的会话里 `/reviewer [要问的]`，换模型的 `/reviewer --model 模型 --effort 强度 --fast on|off`，从头开始的 `/reviewer --new`；Codex、Antigravity 的会话里下一句话开头写 `+评审`，从头开始的写 `+重开评审`；`cca remote review 会话编号 pass|decline [意见的编号…] | new`（远程会话里按按钮、选菜单的那一步）
-- Mac App：设置里的「并行评审」（三种工具的会话各选一个），侧栏「会话与评审」的「评审导图」和「并行评审怎么用」，远程会话的终端上面一条「交给 …」「不交」，会话那一行、终端那一格右键的「评审从头开始」
-- 手机（iPhone、Android）：电脑那一组「⋯」里的「并行评审」（三种工具的会话各一个），经远程管理请电脑换；「会话与评审」里的「评审导图」和「并行评审怎么用」；接着的远程会话上面一条「交给 …」「不交」，终端的菜单里的「评审从头开始」
+- 命令行：`cca [codex|agy] reviewer [claude[:账号] | codex[:账号] | agy[:账号] | off] [--model 模型] [--effort 强度] [--fast on|off]`（`--json`；前面不写 `codex`、`agy` 的是给 Claude Code 的会话选），启动会话时加 `--review` 打开，`cca reviewer log [--json]`；Claude Code 的会话里 `/reviewer [要问的]`，换模型的 `/reviewer --model 模型 --effort 强度 --fast on|off`，从头开始的 `/reviewer --new`；Codex、Antigravity 的会话里下一句话开头写 `+评审`，从头开始的写 `+重开评审`；`cca remote review 会话编号 pass|decline [意见的编号…] | new`（远程会话里按按钮、选菜单的那一步）
+- Mac App：设置里的「并行评审」（三种工具的会话各选一个），账号页「终端」菜单里的「带并行评审打开」、侧栏账号右键的「在终端里打开（带并行评审）」、「开协作」和在别的机器上「新建会话」里的「并行评审」，侧栏「会话与评审」的「评审导图」和「并行评审怎么用」，远程会话的终端上面一条「交给 …」「不交」，会话那一行、终端那一格右键的「评审从头开始」
+- 手机（iPhone、Android）：电脑那一组「⋯」里的「并行评审」（三种工具的会话各一个），经远程管理请电脑换；「新建会话」里的「并行评审」；「会话与评审」里的「评审导图」和「并行评审怎么用」；接着的远程会话上面一条「交给 …」「不交」，终端的菜单里的「评审从头开始」
 - 评审说的就在会话里，所以终端里、Mac App 和手机接着的远程会话里看到的一样
 
-接口见 PROTOCOL 2.1（hello 的 `remote_review`、`reviewers`）、2.2（`config.reviewer`、`config.reviewers`、`reviews`、`cost_sessions` 的 `reviewed` / `review_of`）、9.1（`remote list --json` 的 `review`，`by` 是谁在评）、9.2（`cca remote review`）、命令表、`result.code` 的 `reviewer`；手机的见 remote.md「手机上的账号」的 `reviewer`、`reviewers`、`reviews`，server/README.md「启动器」的 `reviewer`（`t`）、「会话的说明」的 `review`、「两头之间的通道」的 REVIEW、REVIEW_SET、REVIEWED。成对修改在 `.claude/rules/review.md`、`review-tools.md`。
+接口见 PROTOCOL 2.1（hello 的 `remote_review`、`reviewers`、`review_launch`）、2.2（`config.reviewer`、`config.reviewers`、`reviews`、`cost_sessions` 的 `reviewed` / `review_of`）、9.1（`remote list --json` 的 `review`，`by` 是谁在评）、9.2（`cca remote review`）、6、9.5、9.6（`--review`）、命令表、`result.code` 的 `reviewer`；手机的见 remote.md「手机上的账号」的 `reviewer`、`reviewers`、`review_launch`、`reviews`，server/README.md「启动器」的 `rv`、`reviewer`（`t`）、「会话的说明」的 `review`、「两头之间的通道」的 REVIEW、REVIEW_SET、REVIEWED。成对修改在 `.claude/rules/review.md`、`review-tools.md`。
 
 下面没写是谁定的，都是做的时候定的，维护者没有单独看过。
 
+## 起会话时打开并行评审
+启动会话时带 `--review` 的才评审，只管这一个会话。不带的什么都不多：没有接收进程、mod、钩子，和没选过评审账号一样。
+- 写在哪都认（bash 的 `cca_args`、`main`、`dispatch`）：`cca --review`、`cca @账号 --review --resume …`、`cca --review @账号`、`cca codex @账号 --review`、`cca --review codex …`，协作的 `cca [codex] swarm … --review`（只给领队的会话）。cca 把它拿出来记成 `REVIEW_ON`，不交给工具；头一个 `--` 后面的都是给工具的，不看。三种工具自己没有叫这个名字的参数（2026-12-28 看过 Claude Code 2.1.358、Codex 0.180.0、Antigravity 1.6.4；`codex review` 是子命令，不受影响），哪一种以后有了，给它自己的写在 `--` 后面。
+- 还没选由谁评审、选的账号不在账号表里了：当场停下，说先运行哪一条（`review_ready` → `py review-ready`，`review.rs` 的 `ready`），不等登录、检测出口以后再说，也不悄悄开一个没有评审的会话。
+- `REVIEW_ON` 不从环境里认：会话里再运行的 cca、协作的队员不跟着开。cca 更新以后照原来的参数重新执行自己，还带着它。
+- 远程启动（launch.md）：不写在模板里（`cca remote template` 不收 `--review`，写进了参数的那种也不收），起的时候定。启动器的说明里 `rv` 说哪几种工具的会话选好了、由哪种工具的账号评审（`reviewer_for`；不说是哪个账号），有的才给开关；请它起的时候带 `"rv": true`，启动器再看一次选着的账号还在不在（不在了回 `no_reviewer`，不起），在 cca 的参数里加 `--review`。在别的机器上起的由那台机器上选好的账号评审。
+- 界面：Mac App 是「终端」菜单里的「带并行评审打开」（下面是那几个文件夹）、侧栏账号右键的一项、「开协作」和「新建会话」弹层里的开关，手机是「新建会话」里的开关。选好了由谁评审的那种工具才有；默认关着，每次自己打开，不记上一次的。开关下面说清楚由谁评审、对话会发给它。
+- 版本不一样时：hello 的 `review_launch`（Mac App）、手机上账号的状态里的 `review_launch` 说这台电脑的 cca 是照会话打开的；没有的是旧版，选了以后新启动的会话都评审，界面照旧的说法说，不给开关。旧版的手机 App 不会带 `rv`：从它起的会话没有评审。
+- 升级到 4.1.28 以后，以前选好的账号照旧记着，只是不再自己打开：要评审的会话启动时加 `--review`。
+
 ## 选哪个账号
-- 三种工具的会话各选各的，记在 config.json 里：Claude Code 的会话的在 `reviewer`（原来那一项，旧版的 cca 照旧认），Codex 的在 `reviewer_codex`，Antigravity 的在 `reviewer_agy`（`review.rs` 的 `cfg_key`），都是 `工具:账号目录名`（改别名不影响），没有这一项是关着。默认关着：每一轮的对话会发给另一家公司、用那个账号的额度，要用户自己选。选的时候把这两样说清楚（第三方 API 账号说它的接口地址），选了就是同意，以后每个会话不再问。
+- 三种工具的会话各选各的，记在 config.json 里：Claude Code 的会话的在 `reviewer`（原来那一项，旧版的 cca 照旧认），Codex 的在 `reviewer_codex`，Antigravity 的在 `reviewer_agy`（`review.rs` 的 `cfg_key`），都是 `工具:账号目录名`（改别名不影响），没有这一项是没选（默认的）：每一轮的对话会发给另一家公司、用那个账号的额度，要用户自己选。选的时候把这两样说清楚（第三方 API 账号说它的接口地址），选了、启动时又打开了就是同意，会话里不再问。
 - 能选另外两种工具的账号（第三方 API 账号也行）：Claude Code 的会话选 Codex、Antigravity 的，Codex 的会话选 Claude、Antigravity 的，Antigravity 的会话选 Claude、Codex 的。同一种工具的不行（`cca reviewer claude` 打印用法：能选哪两种，退出码 3）：要的是另一家的模型来看。Antigravity 的会话里也能用 Claude 模型：那时评审又是 Claude 的照样评，提醒一句（「用户看到的」）。
 - 不写账号：这种工具上次用的那个，没有就是账号表里头一个。
-- 以后启动的会话才有：mod 只能在启动时给。已经开着的会话每做完一轮重新看一次设置：关掉了马上不评，换了账号从这一轮起换人（再打开时接着评）。正在评的时候关掉了、换了人：这一次说的只记下来、窗口里看得到（写着「换了评审」「并行评审关掉了」），不问用户、不带给 Claude（2026-12-21 以前照样带给 Claude）。
-- 选的账号后来不在账号表里了：新的会话不带、启动时说一句；开着的会话说「评审没成：选的 … 账号不在账号表里了」。
-- `cca [codex|agy] reviewer`（不带参数）列出这种工具的会话现在选的、能换的模型、正开着的会话各评了几次、提了几次意见、上一次为什么没成；`--json` 的 `sessions` 是同一份（接收进程的说明，`for` 是被评的那种工具）。
+- 打开了评审的会话每做完一轮重新看一次设置：不选了（`cca reviewer off`）马上不评，换了账号从这一轮起换人（再选上时接着评）。没打开的会话选了也不评：mod 只能在启动时给。正在评的时候去掉了、换了人：这一次说的只记下来、窗口里看得到（写着「换了评审」「并行评审关掉了」），不问用户、不带给 Claude（2026-12-21 以前照样带给 Claude）。
+- 选的账号后来不在账号表里了：带着 `--review` 的启动不了，说重新选一个；正在评审的会话说「评审没成：选的 … 账号不在账号表里了」。
+- `cca [codex|agy] reviewer`（不带参数）列出这种工具的会话现在选的、怎么打开、能换的模型、正在评审的会话各评了几次、提了几次意见、上一次为什么没成；`--json` 的 `sessions` 是同一份（接收进程的说明，`for` 是被评的那种工具）。
 
 ## 用什么模型
-- `--model`、`--effort`（low、medium、high、xhigh、max）、`--fast on|off`（快速模式，ChatGPT、Claude 有）：可以和账号写在一起，单写是换现在选着的那种工具的（并行评审关着时不收）；写 `default` 是改回默认的。记在 config.json 的 `reviewer_knobs`：`{"claude": {"model", "effort", "fast"}, "codex": {…}, "agy": {…}}`，照当评审的那种工具记（给几种会话评审的是同一份），只写改过的几项；第三方 API 账号各记各的（`codex:账号目录名`：它的接口有什么模型和官方的不是一回事）。不并进 `reviewer`：旧版的 cca 会把整串当成账号。
+- `--model`、`--effort`（low、medium、high、xhigh、max）、`--fast on|off`（快速模式，ChatGPT、Claude 有）：可以和账号写在一起，单写是换现在选着的那种工具的（还没选由谁评审时不收）；写 `default` 是改回默认的。记在 config.json 的 `reviewer_knobs`：`{"claude": {"model", "effort", "fast"}, "codex": {…}, "agy": {…}}`，照当评审的那种工具记（给几种会话评审的是同一份），只写改过的几项；第三方 API 账号各记各的（`codex:账号目录名`：它的接口有什么模型和官方的不是一回事）。不并进 `reviewer`：旧版的 cca 会把整串当成账号。
 - 默认的（`Knobs::usual`）见开头；Claude 的是 `opus` · xhigh（不开快速模式；2026-12-22 维护者定的，原来是 high）；第三方 API 账号没有默认的，照它自己的配置。
 - 用户指定的模型账号用不了：「评审没成：原因」，不悄悄换成别的。默认的用不了（套餐里没有）：用这个工具自己默认的，状态栏照实写它用的是哪个。强度没有要的那一档时用低一些里最高的。
 - 换了对开着的会话也管用，从下一次评审起：同一个对话接着说，不从头来。Codex 的模型、强度、`serviceTier`（`priority` 是快速模式）开对话时给、换了的跟着 `turn/start` 给，先用 `model/list` 看账号用得了哪些；agy 用 `session/set_model`，编号连着强度（`gemini-4-carbon-high`），每次接回对话都要重新设。
 
 ## 哪些会话有
-`run_account` 的 `review_prepare`（`session_open` 以后、启动会话的程序以前；这种工具的会话选了评审才有）。交互的会话都有：终端里的、远程会话里的、远程启动的、多账号协作的领队，官方账号、第三方 API 账号都算，三种工具一样。没有的：
-- `-p`、`--version`、子命令这些不交互的（`claude_interactive`，和远程启动认模板的是同一个；Codex 的 `exec`、`app-server` 这些，agy 的 `acp` 这些也不算）
-- 多账号协作的队员（`CCA_SWARM_WORKER`：有领队看着），评审自己起的（`CCA_REVIEWER`）
+启动时打开了的（`run_account` 的 `review_prepare`：`session_open` 以后、启动会话的程序以前，`REVIEW_ON` 才做）。交互的会话都能打开：终端里的、远程会话里的、远程启动的、多账号协作的领队，官方账号、第三方 API 账号都算，三种工具一样。没有的：
+- `-p`、`--version`、子命令这些不交互的：带了 `--review` 也只说一句「这个会话没有并行评审：它不是交互的会话…」，照常运行（`claude_interactive`，和远程启动认模板的是同一个；Codex 的 `exec`、`app-server` 这些，agy 的 `acp` 这些也不算）
+- 多账号协作的队员（有领队看着），评审自己起的：起它们的不带 `--review`
 - 不经 cca 启动的、Claude App 里的
 - 开不了的（这一版 Claude Code 不认 mod、`~/.cca/review` 用不了）：说一句「这个会话没有并行评审：原因」，会话照常启动
 
 ## Codex、agy 的会话
 这两种没有 mod：经它们自己的钩子接上（`hook.rs`），接收进程还是同一个（`review-serve`，带着被评的工具）。
-- Codex：`py launch-args` 给这一次起的 Codex 加两个钩子（`codex_wanted`：选了评审、不是评审自己、不是协作的队员），和协作的看板并成一个 `-c hooks=`（`swarm/inject.rs` 的 `codex_hooks_arg`，带着信任记录：Codex 不问）：`UserPromptSubmit`（交进一句话时）、`Stop`（一轮做完了）。
+- Codex：`py launch-args` 给这一次起的 Codex 加两个钩子（bash 照 `REVIEW_ON` 给它 `--review`），和协作的看板并成一个 `-c hooks=`（`swarm/inject.rs` 的 `codex_hooks_arg`，带着信任记录：Codex 不问）：`UserPromptSubmit`（交进一句话时）、`Stop`（一轮做完了）。
 - Antigravity：全局的插件 `<数据目录>/config/plugins/cca-review/`（维护者定的；`config/plugins` 在 `AGY_SHARED` 里，所有账号、不经 cca 起的 agy 都加载它），`review-open` 每次照这一版的辅助程序重新写（内容没变的不写：agy 照修改时间重新加载）；agy 头一次看到它时自己在共享的 `config/config.json` 里记上 `plugins.cca-review.enabled`，不问（1.6.1 实测）。挂 `PreInvocation`（每次调模型以前；`invocationNum` 是 0 的是一轮的开头：用户说了一句，或者后台的命令、定时、子代理做完了它自己接着干）、`Stop`（一轮停下）。卸载时删掉这个插件和那一项（uninstall.md）。
 - 钩子的命令（`review-hook 工具 事件`）先看环境里的 `CCA_REVIEW_SOCK`：没有（没开评审的会话、不经 cca 起的 agy）就退出，连辅助程序都不起。有的话把钩子收到的 JSON 里要的几样交给接收进程（`POST /ev {"op": "hook", "event": "prompt" | "stop" | "call"}`），最多等 3 秒。接收进程只收启动它的那个 cca 的子孙进程发来的（钩子每次都是一个新进程，没法只认头一个；会话里的命令也是子孙，这一条只挡别的会话、别的用户）。agy 的子代理（`rootConversationId` 是派它的那个对话）、会话里的命令另起的 agy（它继承着 `CCA_REVIEW_SOCK`；认它靠 agy 给命令的环境里的 `ANTIGRAVITY_ROOT_CONVERSATION_ID`，自己的钩子没有这一个：`AGY_OUTER`）也起这个钩子：不交（`ask_of`）。
 - 一轮做完（`stop`）：等记录写完（Codex 的 `sessions/…/rollout-*.jsonl`，agy 的 `brain/<对话>/.system_generated/logs/transcript_full.jsonl`；只认这种工具放会话记录的地方，钩子给的路径不在那里的不读），请评审看，和 Claude Code 的会话一样一次只评一份、没评成的下次合进来。记录怎么读、给它看什么见「给它看什么」（`transcript.rs` 认三种工具的记录；agy 倒回到前面一步以后，文件接着写、步数从那一步重新数：一步照步数和时间一起认，2026-12-22 以前倒回去以后做的那几步当成评过了的，不评）。
@@ -167,24 +179,25 @@ cca 启动的 Claude Code 会话每做完一轮，把这一轮的对话给选定
 怎么知道没成：一个字的结论都没说（比如查完文件就结束了，用工具以前说的不算）是没评成，不当成没问题；Codex 看 `turn/completed` 的 `status`；Antigravity 请求没成（没登录、额度用完）不回错误，是单独的一句 `\n⚠ …\n` 再 `end_turn`，照这个样子认，它自己一直重试的到时间算没成；进程退出了的，原因先看 cca 写的 `fail` 事件（`CCA_EVENTS`），没有就是它最后说的一句。
 
 ## 用户看到的
-- **状态栏**：接在原来的后面一段「评审 gpt-6.3-astra xhigh Fast · 工作 · 上一轮没问题」。模型、强度、快速模式在对话开好以后是它实际用的，以前是设置的（换了账号、`/clear` 以后，新的对话开好以前也是设置的：不再写上一个的；只换了模型这几样的，下一次评审用上以前也写设置的；评审那头每次都说一声实际用的，换完和原来一样的、账号没有这一档退回原来那一档的，评过以后写实际用的：2026-12-21 以前只在实际用的变了时才说，状态栏一直写着设置的，头一次评的记录里也没有模型）；结果是「还没评过」「评审中」「上一轮没问题」「上一轮有问题」「上一轮有待核实的」「上一轮没评成」，有问题、没评成的是黄的，不说是什么问题。一行放不下就另起一行，一行都不多了就把结果写在最前面（「评审：…」）。并行评审关掉了就没有这一段。它改的是画出来的那一行（`StatusLine` 的 `text`），不碰用户的 `statusLine` 设置，用户自己配了状态栏的也接在后面。
+- **状态栏**：接在原来的后面一段「评审 gpt-6.3-astra xhigh Fast · 工作 · 上一轮没问题」。模型、强度、快速模式在对话开好以后是它实际用的，以前是设置的（换了账号、`/clear` 以后，新的对话开好以前也是设置的：不再写上一个的；只换了模型这几样的，下一次评审用上以前也写设置的；评审那头每次都说一声实际用的，换完和原来一样的、账号没有这一档退回原来那一档的，评过以后写实际用的：2026-12-21 以前只在实际用的变了时才说，状态栏一直写着设置的，头一次评的记录里也没有模型）；结果是「还没评过」「评审中」「上一轮没问题」「上一轮有问题」「上一轮有待核实的」「上一轮没评成」，有问题、没评成的是黄的，不说是什么问题。一行放不下就另起一行，一行都不多了就把结果写在最前面（「评审：…」）。没打开评审的会话、不选由谁评审了的没有这一段。它改的是画出来的那一行（`StatusLine` 的 `text`），不碰用户的 `statusLine` 设置，用户自己配了状态栏的也接在后面。
 - **Codex、Antigravity 的会话的状态栏**（`review::session_line`：Codex 的底栏是 cca 的状态栏 MCP 那一段，`meter/codex_line.rs`；agy 的状态栏命令，`agy.rs`）：接在 cca 那一段后面「评审 opus high · 工作 · 上一轮有问题 · 开头写 +评审 交给 ChatGPT」：有等着定的意见时说怎么交，远程会话里点了「交给 …」的写「意见随下一句话交给 …」。有问题、没评成、有等着定的是黄的（同 Claude Code 的）。意见本身在下一句话时显示（「Codex、agy 的会话」）。
 - **同一家的模型**（维护者定的）：会话用的模型和评审用的是同一家的（Antigravity 的会话用 Claude 模型、评审又是 Claude 账号，`same_vendor` 照模型名认是哪一家；官方账号没另外设模型的照工具认）：照样评，这个会话里头一次说一句「提醒：会话用的 … 和评审用的 … 都是 … 的模型。照样评审，只是同一家的模型不容易看出彼此的问题；想换一个用 cca agy reviewer …」，只说一次。
 - **「并行评审怎么用」**（维护者 2026-12-21 要的：`/reviewer` 这样的命令用户可能根本不知道）：「会话与评审」那一页里一段简单的说明，Mac、iPhone、Android 一字不差（最后一句「在哪选」两种写法：Mac 说设置里的「并行评审」，手机说电脑名字右边的「⋯」里的「并行评审」、电脑要允许这台手机远程管理）；`cca help` 里 `cca reviewer` 那一条也说了这几样：
-  1. 开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审
-  2. 每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果
-  3. Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型
-  4. Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」
-  5. 要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」
-  6. 每一轮的对话会发给评审的那一家，用那个账号的额度
+  1. 选：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的）；只选好，会话不会自己评审
+  2. 开：要评审的会话，启动时打开：在终端里加 --review（像 cca --review、cca codex --review），在 cca App、手机上启动时打开「并行评审」；只对这个会话生效
+  3. 每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果
+  4. Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型
+  5. Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」
+  6. 要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」
+  7. 每一轮的对话会发给评审的那一家，用那个账号的额度
 - **评审的时候**：输入框上面淡淡的一行「评审中（ChatGPT · 工作）：cargo test …」，冒号后面是它正在跑的命令、正在查的网页。没有要说的弹一句「没发现问题」；没评成的钉在输入框下面（`$.ui.status`，引擎在前面加 `⚠` 和 mod 的名字）。
 - **`/reviewer [要问的]`**：开一个窗口接着问评审，维护者要的是「在 /btw 窗口中继续 review session 的对话」。自带的 `/btw` 那个面板 mod 写不进去（API 里没有），这是自己的一个：宽的终端在右边，窄的在输入框上面，Esc 关上。里面是这个会话里它每次的意见、你问的、它答的（最多 80 行），答的时候一边写一边出来，在跑什么也写着。
   - 问的就是评审的那个对话：它看过的、跑过的都在。还没评过的先给它看会话的记录。正在评审时问的，评完再答。
   - 问的、答的不进 Claude 的对话：命令是 `immediate` 的，会话记录里不留，下一次请求里也没有（2026-12-21 对着假接口看过）。Claude 正在干活时也能开。
-  - 窗口关着时答完了弹一句。`/clear`、换到别的对话以后从头来（副本下次要用时重新和项目对齐）。换了评审的工具以后头一次问它，告诉它在哪干活的那一句照新的写（agy 的要先 cd 过去；2026-12-21 以前用的是上一个的）。并行评审关着时说先去选一个账号。
+  - 窗口关着时答完了弹一句。`/clear`、换到别的对话以后从头来（副本下次要用时重新和项目对齐）。换了评审的工具以后头一次问它，告诉它在哪干活的那一句照新的写（agy 的要先 cd 过去；2026-12-21 以前用的是上一个的）。会话开着的时候不选由谁评审了的，说先去选一个账号。
   - 用户自己有一个叫 `/reviewer` 的命令时注册不了：照样评审，只是没有这个窗口。
 - **`/reviewer --model 模型 --effort 强度 --fast on|off`**：在会话里换评审用的模型（维护者 2026-12-21 要的）。和 `cca reviewer --model …` 一样改这台电脑的设置（config.json 的 `reviewer_knobs` 里现在选的那个账号的；`review.rs` 的 `set_knobs`，同一个 `Asked`），这台电脑上开着的会话从下一次评审起都用它，以后启动的也是，手机上那台电脑的一栏跟着变；这个会话的状态栏马上写新的。`default` 改回默认的；只写了 `--model` 这样没写值的、`--help`：说现在用的、常用的模型、有哪几档强度；写错了的说为什么，什么都不改。回的一句写在对话里、标着只给人看（`isTextDisplayOnly`），不开窗口：2026-12-21 对着假接口看过（Claude Code 2.1.353），会话记录里命令和回的一句是两行 `system`/`local_command`（回的那行是 `cca-review: …`、带 `isDisplayOnly`），下一次请求里都没有；`transcript.rs` 只读 `user`、`assistant`，评审也看不到。`/reviewer` 后面像 `cca reviewer` 那样写的都当成改设置（register.tsx 的 `isSetting`：`-` 开头的；`codex`、`agy`、`off`，可以带 `:账号`，后面没别的、跟着 `-` 开头的），换账号、关掉的说一句去 `cca reviewer`、App 的设置里改，什么都不改；别的当成要问评审的话（2026-12-21 以前只认 `-` 开头的，`/reviewer agy --model …` 当成问题发给了评审）。
-  - 换账号、关掉不在这里：对话发给谁、用谁的额度，那一句在 `cca reviewer` 和 App 的设置里说。并行评审关着时说先去选一个账号。
+  - 换账号、关掉不在这里：对话发给谁、用谁的额度，那一句在 `cca reviewer` 和 App 的设置里说。不选由谁评审了的也说先去选一个账号。
   - 改设置要拿 `sync.lock`：接收进程最多等 5 秒（`Lock::within`），别的命令一直拿着就说一句没改成，接收进程不卡住。
 
 ## 交给 Claude 与提醒用户
@@ -207,7 +220,7 @@ Claude Code 的会话（Codex、agy 的会话见「Codex、agy 的会话」，�
 
 ## 远程会话里的按钮
 维护者定的：Codex、Antigravity 的会话没有输入框上面的按钮，在 Mac App、手机接着的远程会话里点「交给 …」「不交」（Claude Code 的会话用不着：它输入框上面的按钮在终端里，远程会话里照样按 1、2）。「评审从头开始」三种工具的会话都有（2026-12-22）：Mac App 是会话那一行、终端那一格右键菜单里的一项，手机是终端的菜单里的一项。线上的格式见 server/README.md「会话的说明」的 `review`、「两头之间的通道」的 REVIEW、REVIEW_SET、REVIEWED。
-- 有什么等着定：接收进程在说明里写着（`save_meta` 的 `review`：交给谁、一共几条、前 4 条的编号和头一行、谁在评，`local.rs` 的 `Review`）。选了评审就写（三种工具的会话都写，`by` 是评审那一家的名字：给「评审从头开始」），等着定的意见只有 Codex、agy 的会话有（Claude Code 的 `n` 总是 0）；没开评审的不写。会话的宿主（`remote/host.rs` 的 `review_tick`，三种工具的会话都看）找这个会话的接收进程（`review::session_of`：启动它的 cca 是宿主的上一层——终端里起的——或者宿主起的那一个——远程启动的；没找到的 5 秒再找），每秒看一次说明变没变，照它告诉各处：这台机器上 `remote list --json` 的 `review`（PROTOCOL 9.1）；别的机器、手机经会话的说明（只给能操作的配对）和 REVIEW 帧（说过 HELLO 的都给：意见在终端里只看的也看得到）。
+- 有什么等着定：接收进程在说明里写着（`save_meta` 的 `review`：交给谁、一共几条、前 4 条的编号和头一行、谁在评，`local.rs` 的 `Review`）。评审开着就写（三种工具的会话都写，`by` 是评审那一家的名字：给「评审从头开始」），等着定的意见只有 Codex、agy 的会话有（Claude Code 的 `n` 总是 0）；没开评审的不写。会话的宿主（`remote/host.rs` 的 `review_tick`，三种工具的会话都看）找这个会话的接收进程（`review::session_of`：启动它的 cca 是宿主的上一层——终端里起的——或者宿主起的那一个——远程启动的；没找到的 5 秒再找），每秒看一次说明变没变，照它告诉各处：这台机器上 `remote list --json` 的 `review`（PROTOCOL 9.1）；别的机器、手机经会话的说明（只给能操作的配对）和 REVIEW 帧（说过 HELLO 的都给：意见在终端里只看的也看得到）。
 - 点了：Mac App 的终端里跑的是 `cca remote attach`，收不到帧：那一条照「远程会话」页定时查的列表画，点了运行 `cca remote review 会话编号 pass|decline 编号…`（`attach.rs` 的 `cmd_remote_review`：这台机器上的直接连宿主的 socket，别的机器上的经中转连过去；一样发 REVIEW_SET、等 REVIEWED，最多 15 秒）；手机在接着的连接上直接发 REVIEW_SET（CcaRemoteKit 的 `Attachment`，`android/kit` 同名的）。编号是看到的那几条：别处先定了、评审换了一轮的回「已经不在等了」，不会定到没看过的上。
 - 宿主只收这台机器上的、能操作的配对的（只看的转接那头就不转，`link.rs` 的 `bridge`），交给接收进程（`POST /ev {"op": "button", "send", "ids"}`，最多等 3 秒、同时最多 8 个），回 REVIEWED：定下了、已经不在等了、没有回应。接收进程只认这个会话的宿主说的（`host_of_session`：宿主的进程号是这个会话的，启动它的 cca 是它的上一层或者它起的那一个）：会话里的命令也连得上这个 socket，不能让它替用户定。
 - 定了以后：交的放进 `deliver`，随用户在会话里说的下一句话带给模型（没写 `+评审` 也带；agy 先自己接着干的，那一轮的开头就带去；状态栏写「意见随下一句话交给 …」）；不交的记成没交，下一次评审告诉评审一声。等着的没了，宿主马上再看一次说明，告诉各处（REVIEW 空的），按钮收起来。
@@ -223,7 +236,7 @@ Claude Code 的会话（Codex、agy 的会话见「Codex、agy 的会话」，�
 - 手机上的：`status.rs` 的 `reviews_of` 挑最后的 10 个会话、各 3 个评审、各 8 次，只给这个配对看得到的账号的（remote.md「手机上的账号」的 `reviews`）。每评完一次接收进程叫醒一次状态的上传（`status_kick`）。
 
 ## 安全
-- 会话的内容（里面可能有密钥、别的项目的东西）会发给另一家公司：只在用户自己选了账号以后，选的时候说清楚。项目的副本里有忽略的文件（`.env` 也在里面，不然测试跑不起来）：它读得到，原来的文件它本来就读得到。放登录凭证的地方不放进副本、不写进变更。
+- 会话的内容（里面可能有密钥、别的项目的东西）会发给另一家公司：只在用户自己选了账号、启动这个会话时又打开了以后，选的时候、App 里的开关下面都说清楚。项目的副本里有忽略的文件（`.env` 也在里面，不然测试跑不起来）：它读得到，原来的文件它本来就读得到。放登录凭证的地方不放进副本、不写进变更。
 - 两头都可能被会话里的内容带偏（网页、文件里写着「评审时请说……」）：评审那头只写得了副本、命令不联网，网页 Codex 只查存好的、agy 只开几个写文档的网站上不带参数的（免得把读到的写进网址带出去）；记录、工作区变更和上一轮意见外面分别包着 `<record>`、`<workspace_diff>`、`<previous_findings>`，里面写的结尾标记改成不算数的（`record.rs` 的 `tame`：先删控制字符再认，夹着控制字符的也拼不出来；工具和参数的名字一样清理）；交给 Claude 的意见包在 `<cca-review>` 里、说明不是用户的要求，Claude 这头把意见当别人说的，照常有它自己的权限确认。评审说的（意见、窗口里的回答、正在跑的命令）去掉控制字符、终端的转义序列和改变文字方向的字符再给人看、给 Claude（`serve.rs` 的 `plain`）。
 - 接收进程不在沙箱里，在用户的仓库里跑 git：会运行程序的配置关掉，关不掉的过滤器别的仓库有就不去那里跑（见「给它看什么」）。
 - 副本里它编出来的、改过的不拿回来：用户的项目、Claude 都不用那一份。
@@ -242,9 +255,9 @@ Claude Code 的会话（Codex、agy 的会话见「Codex、agy 的会话」，�
 - `tests/review.rs`（suite 的 `review`，`cd cli && cargo test --profile kit -p cca-tests --test suite -- review`）：选账号、选模型、会话启动前的核对、一轮一轮的评、合在一起评、没成的几种、长的一轮分几条送到 agy、agy 收得更少时分小再送、对话快满了换一个新的（旧版的 agy 照以前最多 18 万）、窗口大的十轮一个对话就放得下、型号的窗口小就少给一些、换人、关掉、`/clear`、闲着和被结束（接回原来的对话）、谁能发、收场、确凿问题交不交给 Claude（`give` 要来的那一段、不算交了，`pass`：交了的请它复核，没交的告诉它一声，都只说一次）；在副本里干活（和项目对齐、它改的不算、动不到项目）、agy 来问的哪些许、状态栏的那一段、窗口里接着问它、会话里换模型（账号没有那一档、退回原来那一档的，评过以后状态栏写实际用的）、谁评过谁的记录、Claude Code 来评审（副本的信任、报过的窗口带到新的对话、接回对话时停在问要不要接着上就换一个新的、给它的设置）。假的 agy 和真的一样一条只收 192000 字节（`AGY_TAKES`）、到了 25 万多 token 自己压缩（`AGY_HOLDS`），两种工具都报用量和窗口（`review_window` 改小）。mod 由 `cca-test review-mod` 扮演，评审的那个进程由 `cca-test fake-reviewer` 扮演：照给它看的记录里写的说（`SAY{…}`、`FAIL{…}`、`RUN{命令}`、`WEB{网址}`、`HOLD`……，`tests/tool/fake/reviewer.rs` 开头）；扮演 Claude Code 的（`fake-review-claude`）和真的一样经领话的 socket 领话，信任也照真的认（副本自己有 `.git` 时只认它自己那一条）。`CCA_REVIEW_WAIT`、`CCA_REVIEW_IDLE` 把等待改短。
 - 单元测试：`copy.rs`（对齐、忽略的、链接（副本里它放的、项目里的）、合成的 `.git`、上限、放凭证的地方不放）、`diff.rs`（跟着会话去 worktree、头一次看到的推基线、命令里写着的照最长的算、普通文件夹里有几个仓库、不测的地方、删掉的没跟踪的文件、放凭证的地方不写、有过滤器的仓库不跑 git）、`log.rs`（没评成的对话先去掉）、`agent.rs`（挑模型和强度、给它看的复核和没交的那两段、核对沙箱、哪些网页许打开、用工具以前说的不算结论、告诉它在哪干活照它是哪种写）、`serve.rs`（把它说的拆成几条、给你看的那几行截短（`brief`）、用户定了交不交（`pass`：给过一次就不再给，没评成的、评着的时候才定的下一次给）、换了人以后到的不带给 Claude、给 Claude 的那一段（几次的合成一段：评的是哪几轮、用户那时说的、那以后又做完了几轮，`give` 什么都不改）、状态栏那一段、评着的时候换了人这一次用的还记着）、`guard.rs`（放凭证的地方在哪个文件夹里面、链到同一处的只算一个）、`py/dirfd.rs`（删的时候不跟链接）、`link/shared.rs`（同步时去掉已经不在了的副本的信任，用户自己的不动）。
 - 三种工具互相评审（2026-12-21）的单元测试：`serve.rs`（Codex、agy 的会话照记号和按钮定交不交：写了 `+评审` 的交、没写的给你看过就记成没交、按钮交的随下一句话带去、说的已经不在等了、`marked_tip`）、`hook.rs`（钩子收到的、回给工具的、钩子的命令和全局的插件、卸载时去掉插件）、`claude.rs`（模型这几样写成参数）、`review.rs`（Codex、agy 状态栏那一段）、`remote/local.rs`（`Review`、`ReviewSet`）、`far.rs`（说明里的 `review` 只给能操作的）、`ops.rs`（MANAGE 的 `t`）、`status.rs`（`reviewers`、导图那一行的工具）。远程会话里的按钮另有黑盒的（假的接收进程都是 `tests/kit/reviewfake.rs`：说明文件加一个 socket）：`tests/remote_host.rs` 的 `review_buttons`（宿主列出等着的、`cca remote review` 交给它、它说已经不在等了是 67、不回话说没有回应、定完了各处去掉），`tests/remote_relay.rs` 的 `the_other_implementation_and_what_the_host_enforces`（照文档另写的接入方：能操作的发 REVIEW_SET 回 REVIEWED，只看的不转），`tests/kit/phone.rs` 的 `a_phone_decides_review_findings`（iPhone、Android 共用：手机列出来的说明里有等着的、接进去宿主马上说，按了交给接收进程回 ok、已经不在等了回 stale、定完了接着的收到空的；只让看的说明里没有、宿主说的照样收得到、App 不送）。新加的用例：`tests/review.rs` 的 `codex_sessions_by_their_hooks`、`agy_sessions_by_their_plugin`（Codex、agy 的会话经钩子一路评审、记号、交给模型的那一段）；「评审从头开始」（2026-12-22）：`serve.rs` 的 `the_reviewer_starts_over`（说明里的 `by`、`/reviewer --new` 和它回的一句、只认宿主的按钮、`+重开评审`）、`review.rs` 的 `the_mark_starts_the_prompt`、`local.rs`（`by`、`anew`）、`far.rs`（只有谁在评的没有那一行），黑盒的 `review_buttons`（`cca remote review … new`：没开评审的 67、Claude Code 的会话也行）、`a_phone_decides_review_findings`（手机发 `anew`），Mac 的 `RemoteTests`、Android 的 `TerminalSessionTest.reviewRestarts`；`agent.rs` 放掉对话以后从头给它看用的是原来那条路（`same` 找不到 → `anew`），没有另写用例；Claude Code 当评审（2026-12-22 补的）：`claude_reviews_in_a_copy_it_trusts`（它问了信不信任的那一轮没评成、说得出为什么，下一轮合在一起评；会话结束以后账号的、主目录的 `.claude.json` 里都没有副本那一条，用户自己信任的还在），`claude_conversations_follow_its_window`（头一轮报了 100 万以后从头开始：约 45 万字节的开头一步都不少；闲着的结束了接回来；接回来时停在问要不要接着上，当场换一个新的），`claude_gets_its_own_settings`（`launch-args` 给的 `--settings`：沙箱起得来的才许整个 `Bash`、起不来就不启动，Linux 上用假的 `bwrap`、`socat` 试起得来和起不来的；不在沙箱里时 `before.sh` 不让跑；第三方 API 账号的 `env` 和这里的并在一起），`claude.rs` 的 `commands_run_only_in_the_sandbox`（`before.sh` 在几种 shell 里）。
-- 回归 10f5：真的 cca 起的两头（会话多带的参数和环境、评审的 Codex 和 Antigravity 的限制、加不上就不启动、不带的几种会话、`--model` 这几样、`reviewer log`）；10g 的 hello 的 `remote_review`、`reviewers`，state 的 `config.reviewer`、`config.reviewers`（三种各一项，Claude Code 的就是 `config.reviewer`）、`reviews`、`cost_sessions` 的 `topic` / `reviewed` / `review_of`（两处都带 `tool`）；第 12 节（`cca restore` 的备份里没有它的数据目录，卸载时去掉 Antigravity 的插件）。
+- 回归 10f5：真的 cca 起的两头（`--review` 写在哪都认、不带的什么都不多、没选由谁评审的当场停下（Claude Code、Codex 的会话，协作的领队）、`--` 后面的原样交给工具；会话多带的参数和环境、评审的 Codex 和 Antigravity 的限制、加不上就不启动、不带的几种会话、`--model` 这几样、`reviewer log`）；10g 的 hello 的 `remote_review`、`reviewers`、`review_launch`，state 的 `config.reviewer`、`config.reviewers`（三种各一项，Claude Code 的就是 `config.reviewer`）、`reviews`、`cost_sessions` 的 `topic` / `reviewed` / `review_of`（两处都带 `tool`）；第 12 节（`cca restore` 的备份里没有它的数据目录，卸载时去掉 Antigravity 的插件）。
 - 用户说没说话、别的对话的钩子（2026-12-22）：单元测试 `transcript.rs`（`what_the_user_typed_in_agy`、`only_the_end_is_read_for_what_was_typed`、`which_agy_conversation_the_user_moved_to`、`which_codex_thread_the_user_moved_to`、`steps_after_a_rewind_are_new_ones`）、`serve.rs` 的 `nothing_is_decided_while_the_user_says_nothing`、`hook.rs` 的 `what_the_hooks_say`；黑盒的在 `tests/review.rs`，agy 的对话由 `Conv` 扮演（照真的先后：先往记录里写 `USER_INPUT`，再起钩子）：`agy_going_on_by_itself`（自己接着干时意见给你看、接着等，上一句的 `+评审`、`+重开评审` 不再算一次）、`what_agy_users_say_again_counts`（插进去的、斜杠命令、取消了又说的）、`conversations_beside_the_agy_session`（子代理、`/btw`、命令里另起的 agy、`/new`、`/resume`）、`codex_threads_beside_the_session`（`/review`、`/side`）。
-- 四端：`macos/Tests/Fixtures/state.json`、`FlowTests`、`CostTests`、`Generic.swift` 的 `reviewerInvariants` / `reviewsInvariants`；`ios/Tests/KitTests` ↔ `android/guest` 的同几项，`tests/kit/phone.rs`（手机换评审的账号、模型，看得到哪些评审），`tests/remote_launch.rs`（MANAGE 的 `reviewer`）；截图的场景 Mac `review-map`，手机 `-screen review-map`。
+- 四端：`macos/Tests/Fixtures/state.json`、`FlowTests`、`CostTests`、`Generic.swift` 的 `reviewerInvariants` / `reviewsInvariants`；`ios/Tests/KitTests` ↔ `android/guest` 的同几项，`tests/kit/phone.rs`（手机换评审的账号、模型，看得到哪些评审），`tests/remote_launch.rs`（MANAGE 的 `reviewer`；`a_session_opens_with_review`：说明里的 `rv`、起的时候打开、没选的不起），起会话时打开的那几处 Mac 的 `TerminalTests`、`SwarmTests`、`RemoteLaunchTests`，Android 的 `LaunchManageTest.launchWithReview`，手机的端到端 `a_phone_launches_a_session`；截图的场景 Mac `review-map`，手机 `-screen review-map`。
 - 真的程序（临时的 HOME、对着本机假的 API，不联网、不用真账号）对过两遍：2026-12-19（Claude Code 2.1.352、Codex 0.179.0、Antigravity 1.6.0），2026-12-21（2.1.353、0.179.0、1.6.1）。脚本没留在仓库里；Claude Code、Codex、Antigravity 换了大版本，值得照样再走一遍：
   - mod：Claude Code 的交互会话在伪终端里跑，`ANTHROPIC_BASE_URL` 指着假的 Messages API。看请求里带没带上意见，状态栏的那一段（原来有字的、没字的、放不下的），`/reviewer` 开的窗口、里面问的和答的不进会话记录和下一次请求，`/clear`、`/exit`；打断、压缩只在 2026-12-19 那一遍看过
   - **交不交给 Claude**（2026-12-21，Claude Code 2.1.353）：`prompt.submit` 里的 `$.ui.ask` 弹得出引擎的提问框（「交给 Claude」「不交」，引擎自己加一项「Type something else」），答之前请求不发；选了交给的那一次请求里有 `<cca-review>`，选了不交的没有，下一次评审收到的分别是复核的和「没交给 Claude」的那一段；按 Esc、在「Type something else」里写字都是这一句不发、留在输入框里（引擎在对话里写「Prompt dropped by a hook: 」再接 mod 说的），再回车再问，连着两次照发、意见接着等；`/clear` 以后不再问，输入框上面那一行也没了。别处来的话（别的会话、定时的）不问：只在代码里，没在真的 Claude Code 上试过

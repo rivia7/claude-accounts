@@ -501,7 +501,12 @@ fn the_setting(t: &mut Ctx) {
     let fx = Fx::new(t);
     let saved = || fsx::read_json(fx.home.join("config.json")).get("reviewer").cloned();
     let id = |e: &str| ident(e);
-    assert!(fx.ok(&["reviewer"]).starts_with("Claude Code 会话的并行评审：关着\n"));
+    assert!(fx.ok(&["reviewer"]).starts_with("Claude Code 的会话由谁评审：还没选\n"));
+    // 启动时带了 --review 的先问一句选好了没有（bash 的 review_ready）：没选的说怎么选
+    let r = fx.run(&["review-ready"]);
+    let how =
+        "还没选 Claude Code 的会话由谁评审：先运行 cca reviewer codex[:账号] 或 cca reviewer agy[:账号]，再用 --review 启动\n";
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (3, how, ""));
     let doc = parse(&fx.ok(&["reviewer", "--json"]));
     assert_has(&doc, obj! { "kind" => "reviewer", "sessions" => list![] }, "没选");
     assert!(["tool", "id", "key", "name", "model", "effort", "fast", "default", "choices"]
@@ -509,12 +514,22 @@ fn the_setting(t: &mut Ctx) {
         .all(|k| doc["reviewer"][*k].is_null()));
     // 只写工具：上次用的，没有就是账号表头一个；说清楚发给谁
     let said = fx.pick("codex");
-    assert!(said.contains("请 ChatGPT（乙）评审，用 gpt-6.3-astra · xhigh · Fast：") && said.contains("发给 OpenAI"), "{said}");
+    assert!(said.starts_with(
+        "Claude Code 的会话由 ChatGPT（乙）评审，用 gpt-6.3-astra · xhigh · Fast。启动时打开了的会话才评审（终端里是 cca --review）："
+    ));
+    assert!(said.contains("发给 OpenAI") && !said.contains("正在评审的会话"), "{said}");
+    assert_eq!(fx.ok(&["review-ready"]), "");
+    assert!(
+        fx.run_as("codex", &["review-ready"]).out.contains("还没选 Codex 的会话由谁评审：先运行 cca codex reviewer claude"),
+        "一种工具一份"
+    );
+    assert!(fx.ok(&["reviewer"]).contains("\n  启动时加 --review 的会话才评审：cca --review\n"));
     assert_eq!(saved(), Some(Value::from(format!("codex:{}", id("b@example.com")))));
     let doc = parse(&fx.ok(&["reviewer", "--json"]));
     assert_has(&doc["reviewer"], obj! { "tool" => "codex", "id" => id("b@example.com"), "key" => B, "name" => "乙" }, "选了");
     assert!(fx.pick("codex:乙").starts_with("本来就是：ChatGPT（乙）"));
-    assert!(fx.pick("agy:c@example.com").contains("发给 Google"));
+    let said = fx.pick("agy:c@example.com");
+    assert!(said.contains("发给 Google") && said.ends_with("。正在评审的会话从下一次起换成它\n"), "{said}");
     assert_eq!(saved(), Some(Value::from(format!("agy:{}", id("c@example.com")))));
     // 第三方 API 账号：发给它的接口；上次用的优先
     let api = |model: Value| obj! { "id" => "gw", "base_url" => "https://gw.example.com/v1", "model" => model };
@@ -522,7 +537,7 @@ fn the_setting(t: &mut Ctx) {
     let c = obj! { "codex" => obj! { "last" => "网关(gw@example.com)" } };
     fsx::write_json(fx.home.join("config.json"), &c);
     let said = fx.pick("codex");
-    assert!(said.contains("请 ChatGPT（网关）评审，用 账号自己的模型：") && said.contains("发给 gw.example.com"), "{said}");
+    assert!(said.contains("由 ChatGPT（网关）评审，用 账号自己的模型。") && said.contains("发给 gw.example.com"), "{said}");
     // 账号表里写着模型的，说是哪个；给 App 的还是没另外设
     fsx::write_json(fx.home.join("codex.json"), &obj! { B => "US-A", "网关(gw@example.com)" => api(Value::from("kimi-k2")) });
     assert_eq!(fx.pick("codex"), "本来就是：ChatGPT（网关），用 kimi-k2\n");
@@ -541,24 +556,30 @@ fn the_setting(t: &mut Ctx) {
     // 选的账号从账号表里删掉了
     fsx::write_json(fx.home.join("codex.json"), &obj! { B => "US-A" });
     assert!(fx.ok(&["reviewer"]).contains("ChatGPT 的那个账号不在账号表里了"));
+    let r = fx.run(&["review-ready"]);
+    assert!(r.code == 3 && r.out.starts_with("选来评审的 ChatGPT 账号不在账号表里了：重新选一个（cca reviewer codex"), "{r:?}");
     let doc = parse(&fx.ok(&["reviewer", "--json"]));
     assert_has(&doc["reviewer"], obj! { "tool" => "codex", "key" => Value::Null, "name" => Value::Null }, "不在了");
-    assert!(fx.pick("off").contains("关掉了"));
+    assert_eq!(fx.pick("off"), "Claude Code 的会话不请评审了：正在评审的会话也停下\n");
     assert_eq!(saved(), None);
-    assert!(fx.pick("off").starts_with("本来就是：关着"));
+    assert_eq!(fx.pick("off"), "本来就是：没选\n");
 }
 
 fn opened_and_checked(t: &mut Ctx) {
     let fx = Fx::new(t);
-    let none = (String::new(), String::new(), String::new());
+    // 带了 --review 却开不了：说一句为什么，什么都不留下（会话照常启动）
+    let no = |user: &[&str], l: &Child| {
+        let (dir, sock, note) = fx.open(l.pid(), user);
+        assert!(dir.is_empty() && sock.is_empty() && !fx.dir().exists(), "{user:?}：{dir} {sock}");
+        note.strip_prefix("这个会话没有并行评审：").unwrap_or_else(|| panic!("{user:?}：{note}")).to_string()
+    };
     let mut l = Cmd::new("/bin/sleep").arg("600").spawn().unwrap();
-    // 没选评审的账号、不是交互的会话：什么都不做
-    assert_eq!(fx.open(l.pid(), &[]), none);
+    // 没选由谁评审（review-ready 看过以后才去掉的）、不是交互的会话
+    assert!(no(&[], &l).starts_with("还没选 Claude Code 的会话由谁评审："));
     fx.pick("codex");
     for user in [&["-p", "x"][..], &["mcp", "list"], &["--version"]] {
-        assert_eq!(fx.open(l.pid(), user), none, "{user:?}");
+        assert!(no(user, &l).starts_with("它不是交互的会话"), "{user:?}");
     }
-    assert!(!fx.dir().exists());
     let mut s = fx.session();
     let d = fx.dir();
     assert!(s.id.len() == 8 && s.id.bytes().all(|b| b.is_ascii_hexdigit()), "{}", s.id);
@@ -1333,8 +1354,10 @@ fn model_effort_and_fast(t: &mut Ctx) {
     let saved = || fsx::read_json(fx.home.join("config.json")).get("reviewer_knobs").cloned();
     let with = |n: usize| fx.heard("turn")[n - 1]["with"].clone();
     // 还没选账号、写错了的：什么都不改
-    for (bad, why) in [(&["--effort", "high"][..], "还没打开"), (&["codex", "--effort", "ultra"], "没有这个思考强度：ultra")]
-    {
+    for (bad, why) in [
+        (&["--effort", "high"][..], "还没选 Claude Code 的会话由谁评审"),
+        (&["codex", "--effort", "ultra"], "没有这个思考强度：ultra"),
+    ] {
         let r = fx.run(&[&["reviewer"], bad].concat());
         assert!(r.code == 3 && r.out.contains(why), "{r:?}");
     }
@@ -1351,9 +1374,9 @@ fn model_effort_and_fast(t: &mut Ctx) {
     assert_has(open, usual, "默认的");
     // 换成没有快速模式、没有 max 的：用它有的里面最高的，说出来的是实际的
     let said = set(&["--model", "gpt-6.2-sol", "--effort=max"]);
-    assert_eq!(said, "评审改用 gpt-6.2-sol · max · Fast：开着的会话从下一次评审起用它\n");
+    assert_eq!(said, "评审改用 gpt-6.2-sol · max · Fast：正在评审的会话从下一次起用它\n");
     assert_eq!(saved(), Some(obj! { "codex" => obj! { "model" => "gpt-6.2-sol", "effort" => "max" } }));
-    assert!(set(&[]).starts_with("Claude Code 会话的并行评审：ChatGPT（乙），用 gpt-6.2-sol · max · Fast\n"));
+    assert!(set(&[]).starts_with("Claude Code 的会话由谁评审：ChatGPT（乙），用 gpt-6.2-sol · max · Fast\n"));
     s.m.turn(&round(2, "乙 SAY{有一条}"));
     assert_eq!(bar(&s.m.next()), ("评审 gpt-6.2-sol high · 乙", "上一轮有问题", true));
     assert_eq!((with(1), with(2)), (list![Value::Null, Value::Null, Value::Null], list!["gpt-6.2-sol", "high", "default"]));
@@ -1364,7 +1387,7 @@ fn model_effort_and_fast(t: &mut Ctx) {
     set(&["agy"]);
     s.m.turn(&round(4, "丁"));
     assert_eq!(bar(&s.m.next()).0, "评审 gemini-4-neon xhigh · 丙");
-    assert_eq!(set(&["--model", "gemini-4-carbon-high"]), "评审改用 gemini-4-carbon · high：开着的会话从下一次评审起用它\n");
+    assert_eq!(set(&["--model", "gemini-4-carbon-high"]), "评审改用 gemini-4-carbon · high：正在评审的会话从下一次起用它\n");
     s.m.turn(&round(5, "戊"));
     assert_eq!(bar(&s.m.next()).0, "评审 gemini-4-carbon high · 丙");
     let ids: Vec<String> = fx.heard("model").iter().map(|v| v["id"].str().to_string()).collect();
@@ -1400,7 +1423,7 @@ fn knobs_from_the_session(t: &mut Ctx) {
     let saved = || fsx::read_json(fx.home.join("config.json")).get("reviewer_knobs").cloned();
     let with = |n: usize| fx.heard("turn")[n - 1]["with"].clone();
     let mut s = fx.session_off();
-    assert_eq!(s.m.set("--effort high")["text"].str(), "并行评审关着：先用 cca reviewer 选一个账号");
+    assert_eq!(s.m.set("--effort high")["text"].str(), "还没选由谁评审：先用 cca reviewer 选一个账号");
     fx.pick("codex");
     s.m.turn(&round(1, "甲"));
     assert_eq!(bar(&s.m.next()).0, "评审 gpt-6.3-astra xhigh Fast · 乙");
@@ -1454,7 +1477,7 @@ fn asking_it(t: &mut Ctx) {
         let mut s = fx.session_off();
         // 关着：说一句
         let d = s.m.ask("在吗");
-        assert_eq!(lines(&d), [("you", "在吗", None), ("note", "并行评审关着：先用 cca reviewer 选一个账号", None)]);
+        assert_eq!(lines(&d), [("you", "在吗", None), ("note", "还没选由谁评审：先用 cca reviewer 选一个账号", None)]);
         fx.pick(tool);
         // 还没评过就问：从头起一个对话，先给它看会话的记录
         s.m.ev(&obj! { "v" => 1, "op" => "rows", "rows" => Value::List(round(1, "先聊聊").to_vec()) }.compact());
@@ -1856,7 +1879,11 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     let r = fx.run_as("codex", &["reviewer", "codex"]);
     assert!(r.code == 3 && r.out.starts_with("用法：cca codex reviewer claude[:账号] 或 cca codex reviewer agy[:账号]，"), "{r:?}");
     let said = fx.ok_as("codex", &["reviewer", "agy"]);
-    assert!(said.starts_with("以后启动的 Codex 会话每做完一轮，请 Gemini（丙）评审"), "{said}");
+    assert!(
+        said.starts_with("Codex 的会话由 Gemini（丙）评审")
+            && said.contains("启动时打开了的会话才评审（终端里是 cca codex --review）"),
+        "{said}"
+    );
     let cfg = fsx::read_json(fx.home.join("config.json"));
     assert!(cfg["reviewer_codex"].str() == format!("agy:{}", ident("c@example.com")) && cfg.get("reviewer").is_none(), "{cfg:?}");
     let mut h = fx.hooked("codex");
@@ -2215,7 +2242,11 @@ fn conversations_beside_the_agy_session(t: &mut Ctx) {
 fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     let fx = Fx::new(t);
     let said = fx.ok_as("agy", &["reviewer", "codex"]);
-    assert!(said.starts_with("以后启动的 Antigravity 会话每做完一轮，请 ChatGPT（乙）评审"), "{said}");
+    assert!(
+        said.starts_with("Antigravity 的会话由 ChatGPT（乙）评审")
+            && said.contains("启动时打开了的会话才评审（终端里是 cca agy --review）"),
+        "{said}"
+    );
     assert_eq!(fsx::read_json(fx.home.join("config.json"))["reviewer_agy"].str(), format!("codex:{}", ident("b@example.com")));
     let mut h = fx.hooked("agy");
     let plugin = fx.sb.home.join(".gemini/config/plugins/cca-review");
@@ -2346,7 +2377,7 @@ impl CodexTalk {
 
     fn new(fx: &Fx) -> CodexTalk {
         let said = fx.ok_as("codex", &["reviewer", "claude"]);
-        assert!(said.starts_with("以后启动的 Codex 会话每做完一轮，请 Claude（甲）评审"), "{said}");
+        assert!(said.starts_with("Codex 的会话由 Claude（甲）评审"), "{said}");
         let log = format!(".codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-{}.jsonl", CodexTalk::ID);
         let (log, work) = (fx.sb.home.join(log), fx.work.display().to_string());
         let meta = obj! { "id" => CodexTalk::ID, "cwd" => work.as_str(), "cli_version" => "0.179.0" };

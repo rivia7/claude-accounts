@@ -518,10 +518,18 @@ fn launcher_entry(l: &far::FarLauncher, all: &[peers::Peer]) -> Dict {
         }
         V::List(rows)
     });
+    // reviews：起会话时能打开并行评审的工具，和评审的是哪种工具（4.1.28 起；没选由谁评审的不在里面）；那台机器上的 cca 是旧版时是 null
+    let reviews = l.reviews.as_ref().map_or(V::None, |list| {
+        let d = Dict::new();
+        for (tool, by) in list {
+            d.set(tool.as_str(), by.as_str());
+        }
+        V::Dict(d)
+    });
     dict! {
         "id" => l.sid.as_str(), "peer" => l.pid.as_str(), "machine" => l.peer.as_str(),
         "state" => far_state(l.online, l.busy), "team" => team, "more" => l.more, "templates" => templates,
-        "accounts" => accounts
+        "accounts" => accounts, "reviews" => reviews
     }
 }
 

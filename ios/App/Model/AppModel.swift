@@ -104,6 +104,8 @@ struct LaunchRiskAsk: Identifiable {
     let template: LaunchTemplate
     let account: LaunchAccount?
     let line: String?
+    /// 打开了并行评审（确认以后照样带上）
+    let review: Bool
     let prompt: LaunchRiskPrompt
 }
 
@@ -780,13 +782,13 @@ final class AppModel {
 
     /// 「新建会话」那一页点了「启动」：在 App 这里等回话（那一页关了也照样等，见 launching），没起成的原因交给那一页；那一页已经关了的
     /// 弹出来说（和 Mac App 的 startRemoteLaunch 一样）
-    func startLaunch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, line: String?, grant: String? = nil) {
+    func startLaunch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, line: String?, review: Bool = false, grant: String? = nil) {
         guard !launching.contains(peer.pid) else { return }
         launching.insert(peer.pid)
         launchFailure[peer.pid] = nil
         let b = backend
         Task {
-            let why = await launch(t, on: peer, as: account, line: line, grant: grant)
+            let why = await launch(t, on: peer, as: account, line: line, review: review, grant: grant)
             guard b === backend else { return }
             launching.remove(peer.pid)
             guard let why else { return }
@@ -802,7 +804,7 @@ final class AppModel {
     func answerLaunchRisk(_ ask: LaunchRiskAsk, grant: String?) {
         launchRiskAsk = nil
         guard let grant else { return }
-        startLaunch(ask.template, on: ask.peer, as: ask.account, line: ask.line, grant: grant)
+        startLaunch(ask.template, on: ask.peer, as: ask.account, line: ask.line, review: ask.review, grant: grant)
     }
 
     /// 「新建会话」那一页换了选择：上次没起成的原因不说了
@@ -811,16 +813,16 @@ final class AppModel {
     }
 
     /// 请那台电脑照模板起一个会话（多大见 TerminalGrid）；account：挑的账号（那台电脑的 cca 让挑时，见 LaunchSheet；旧版的 cca 是 nil：
-    /// 用模板自己定的）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 nil；没起成：回原因码和
-    /// 要说的那句话，列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，启动器不在了）顺手刷新
-    func launch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, line: String?,
+    /// 用模板自己定的）；review：打开并行评审（那台电脑说能打开时：LauncherInfo.reviewer(for:)）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 nil；没起成：回原因码和
+    /// 要说的那句话，列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，评审账号没了，启动器不在了）顺手刷新
+    func launch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, line: String?, review: Bool = false,
                 grant: String? = nil) async -> (code: String, text: String)? {
         guard let l = launcher(peer) else { return ("no_session", Texts.launchUnreached("no_session")) }
         let size = TerminalGrid.forLaunch
         let b = backend
         await joinGap(peer)
         let r = await b.launch(peer: peer, launcher: l, template: t, account: account, cols: size.cols, rows: size.rows, line: line,
-                               grant: grant)
+                               review: review, grant: grant)
         guard b === backend else { return nil }   // 中途切了演示
         switch r {
         case .launched(let sid):
@@ -840,10 +842,10 @@ final class AppModel {
             }
             return nil
         case .riskConfirm(let prompt):
-            launchRiskAsk = LaunchRiskAsk(peer: peer, template: t, account: account, line: line, prompt: prompt)
+            launchRiskAsk = LaunchRiskAsk(peer: peer, template: t, account: account, line: line, review: review, prompt: prompt)
             return nil
         case .refused(let code, let text):
-            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm"].contains(code) { refresh() }
+            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm", "no_reviewer"].contains(code) { refresh() }
             return (code, Texts.launchFailure(code: code, text: text, picked: account != nil))
         case .failed(let f):
             if f.code == "no_session" || f.code == "nohost" { refresh() }

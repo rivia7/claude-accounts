@@ -3,6 +3,7 @@
 //! 远程会话里点按钮），交的随用户的下一句话带去（不替用户开新的一轮）。
 //!
 //! - 选哪个账号、用什么模型（`cca [codex|agy] reviewer`，config.json 的 `reviewer`、`reviewer_codex`、`reviewer_agy`、`reviewer_knobs`）：这个文件
+//! - 选了账号不等于开着：启动时带了 `--review` 的会话才评审（bash 的 `cca_args`、`REVIEW_ON`）。`review-ready` 看选好由谁评审了没有
 //! - `review-open`（bash 的 `review_prepare`）：交互的会话启动前准备好接收进程（mods.rs），Claude Code 的再带上 mod
 //! - `review-serve`（serve.rs）：接收进程，收会话的记录（Claude Code 的 mod 交来的、Codex 和 agy 的钩子说了在哪的，transcript.rs、record.rs），
 //!   请评审的那个进程看（agent.rs），记下谁评过谁（log.rs）
@@ -39,6 +40,7 @@ use std::io;
 
 pub const CMDS: &[Cmd] = &[
     Cmd::all("reviewer", cmd_reviewer),
+    Cmd::all("review-ready", cmd_review_ready),
     Cmd::all("review-open", cmd_review_open),
     Cmd::all("review-serve", serve::cmd_review_serve),
     Cmd::all("review-hook", hook::cmd_review_hook),
@@ -190,11 +192,6 @@ impl Picked {
     }
 }
 
-/// 这种工具的会话选了评审的账号没有（不看它还在不在）
-pub fn is_on(c: &Dict, reviewed: &Tool) -> bool {
-    target_of(c, reviewed).is_some()
-}
-
 fn target_of(c: &Dict, reviewed: &Tool) -> Option<(&'static Tool, String)> {
     let s = c.str(cfg_key(reviewed))?;
     let (name, id) = s.split_once(':')?;
@@ -258,6 +255,11 @@ fn command(reviewed: &Tool) -> String {
     format!("{} reviewer", reviewed.cmd)
 }
 
+/// 启动时怎么打开：`cca --review`、`cca codex --review`、`cca agy --review`
+fn opener(reviewed: &Tool) -> String {
+    format!("{} --review", reviewed.cmd)
+}
+
 /// 能选的另外两种：`cca reviewer codex[:账号] 或 cca reviewer agy[:账号]`
 fn picks(reviewed: &Tool) -> String {
     let cmd = command(reviewed);
@@ -269,8 +271,9 @@ fn usage(reviewed: &Tool) -> String {
     let cmd = command(reviewed);
     format!(
         "用法：{}，后面可以加 --model 模型、--effort low|medium|high|xhigh|max、--fast on|off（写 default 是改回默认的；只换这几样时\
-不用写账号），关掉：{cmd} off，评过哪些会话：{cmd} log",
-        picks(reviewed)
+不用写账号），不选了：{cmd} off，评过哪些会话：{cmd} log。选好以后，启动时加 --review 的会话才评审：{}",
+        picks(reviewed),
+        opener(reviewed)
     )
 }
 
@@ -389,7 +392,7 @@ fn cmd_reviewer(args: &[String]) -> R<()> {
         None => match target_of(&cfg_load()?, reviewed) {
             Some(t) => Some(t),
             None => {
-                out!("{} 会话的并行评审还没打开：先选一个账号（{}），或者把模型和账号写在一起", reviewed.product, picks(reviewed));
+                out!("还没选 {} 的会话由谁评审：先选一个账号（{}），或者把模型和账号写在一起", reviewed.product, picks(reviewed));
                 return exit(3);
             }
         },
@@ -423,20 +426,23 @@ fn cmd_reviewer(args: &[String]) -> R<()> {
     let (c, moved, same) = now;
     let p = picked(&c, reviewed);
     if same {
-        out!("本来就是：{}", p.map_or("关着".into(), |p| p.text()));
+        out!("本来就是：{}", p.map_or("没选".into(), |p| p.text()));
         return Ok(());
     }
     crate::cmd::remote::status_kick(); // 手机上那台电脑的一栏跟着变（remote/status.rs）
     match p {
-        None => out!("{} 会话的并行评审关掉了：开着的会话也不再评审", reviewed.product),
-        Some(p) if moved => {
-            let opened = match was.0 {
-                Some(_) => format!("以后 {} 的会话每做完一轮", reviewed.product),
-                None => format!("以后启动的 {} 会话每做完一轮", reviewed.product),
-            };
-            out!("{opened}，请 {}评审，用 {}：每一轮的对话会发给 {}，用这个账号的额度", p.name(), p.used(), p.sent_to())
-        }
-        Some(p) => out!("评审改用 {}：开着的会话从下一次评审起用它", p.used()),
+        None => out!("{} 的会话不请评审了：正在评审的会话也停下", reviewed.product),
+        // 选了不等于开着：启动时带 `--review` 的会话才评审。已经带着它开着的会话，每做完一轮重新看一次设置，换了账号的从下一次起换人
+        Some(p) if moved => out!(
+            "{} 的会话由 {}评审，用 {}。启动时打开了的会话才评审（终端里是 {}）：每一轮的对话会发给 {}，用这个账号的额度{}",
+            reviewed.product,
+            p.name(),
+            p.used(),
+            opener(reviewed),
+            p.sent_to(),
+            if was.0.is_some() { "。正在评审的会话从下一次起换成它" } else { "" }
+        ),
+        Some(p) => out!("评审改用 {}：正在评审的会话从下一次起用它", p.used()),
     }
     Ok(())
 }
@@ -469,8 +475,8 @@ pub fn unmarked(said: &str) -> &str {
     [MARK, "＋评审", ANEW_MARK, "＋重开评审"].iter().find_map(|m| s.strip_prefix(m)).map_or(s, str::trim_start)
 }
 
-/// 并行评审关着时说的（`/reviewer` 问它、换模型）
-const OFF: &str = "并行评审关着：先用 cca reviewer 选一个账号";
+/// 没选由谁评审时说的（`/reviewer` 问它、换模型：会话开着的时候设置里去掉了）
+const OFF: &str = "还没选由谁评审：先用 cca reviewer 选一个账号";
 /// 接收进程里等 `sync.lock` 最多几秒：别的命令拿着它的时候，别让整个接收进程卡住
 const LOCK_WAIT: f64 = 5.0;
 
@@ -559,7 +565,7 @@ fn live_of(reviewed: &Tool) -> Vec<Dict> {
 }
 
 /// Codex 的底栏、agy 的状态栏里评审的那一段：这个 cca（进程号 launcher）起的会话的接收进程的说明里写着的（serve.rs 的 `save_meta`：
-/// `bar`、`last`、`offered`），像「评审 gpt-6.3-astra xhigh Fast · 账号 · 上一轮有问题 · 开头写 +评审 交给 Gemini」。这个会话没开评审、关着、
+/// `bar`、`last`、`offered`），像「评审 gpt-6.3-astra xhigh Fast · 账号 · 上一轮有问题 · 开头写 +评审 交给 Gemini」。这个会话没开评审、没选由谁评审、
 /// 选的账号不在了是 None；第二项：要留意（上一轮有问题、没评成，有等着交的意见）
 pub fn session_line(reviewed: &Tool, launcher: i64) -> Option<(String, bool)> {
     let at = |m: &Dict| m.get("launcher").and_then(|v| v.as_int()) == Some(launcher);
@@ -613,10 +619,11 @@ fn show_json(reviewed: &Tool) -> R<()> {
 fn show(reviewed: &Tool) -> R<()> {
     let c = fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
     let p = picked(&c, reviewed);
-    out!("{} 会话的并行评审：{}", reviewed.product, p.as_ref().map_or("关着".into(), |p| p.text()));
+    out!("{} 的会话由谁评审：{}", reviewed.product, p.as_ref().map_or("还没选".into(), |p| p.text()));
     if let Some(p) = &p {
-        let (product, label) = (reviewed.product, reviewed.label);
-        out!("  {product} 的会话每做完一轮请它看一遍，有问题的在会话里说出来，你同意了才带给 {label}（开着以后启动的会话才有）");
+        let label = reviewed.label;
+        out!("  启动时加 --review 的会话才评审：{}", opener(reviewed));
+        out!("  每做完一轮请它看一遍，有问题的在会话里说出来，你同意了才带给 {label}");
         let ask = match reviewed.kind {
             Kind::Claude => "在会话里用 /reviewer 接着问它".to_string(),
             _ => format!("在会话里下一句话开头写 {MARK} 才交给 {label}，远程会话里点「交给 {label}」"),
@@ -629,7 +636,7 @@ fn show(reviewed: &Tool) -> R<()> {
     }
     let live = live_of(reviewed);
     if !live.is_empty() {
-        out!("现在开着的会话：");
+        out!("正在评审的会话：");
         for m in &live {
             let n = |k: &str| m.get(k).and_then(|v| v.as_int()).unwrap_or(0);
             let said = match m.str("state").as_deref() {
@@ -647,10 +654,36 @@ fn show(reviewed: &Tool) -> R<()> {
 
 // --- 会话启动时 ----------------------------------------------------------------------------------------------------------
 
-/// `review-open 程序 进程号 账号表的键 账号的名字 -- 用户参数…`：交互的会话启动前（bash 的 `review_prepare`，`CCA_TOOL` 是哪种工具）。
-/// 打印三个变量：REVIEW_MOD（Claude Code 的 `--plugin-dir` 给的目录，别的工具是空的）、REVIEW_SOCK（交给会话的 `CCA_REVIEW_SOCK`：mod、
-/// 钩子照它找接收进程）、REVIEW_NOTE（开不了的原因，启动时说一句）。没选评审的账号、不是交互的会话时都是空的。接收进程看着这个 cca
-/// （进程号）和会话，都不在了就收场
+/// 选好由谁评审了没有。没选、选的账号不在账号表里了是 Err：说怎么选
+fn ready(c: &Dict, reviewed: &Tool) -> Result<Picked, String> {
+    let how = format!("{}，再用 --review 启动", picks(reviewed));
+    match picked(c, reviewed) {
+        None => Err(format!("还没选 {} 的会话由谁评审：先运行 {how}", reviewed.product)),
+        Some(p) if p.key.is_none() => Err(format!("选来评审的 {} 账号不在账号表里了：重新选一个（{how}）", p.tool.label)),
+        Some(p) => Ok(p),
+    }
+}
+
+/// 这种工具的会话由哪种工具的账号评审：选好了（账号还在账号表里）才有。允许远程启动的手机、电脑照它看起会话时能不能打开评审（启动器的
+/// 说明，remote/template.rs），起的时候再看一次（remote/launch.rs）
+pub fn reviewer_for(c: &Dict, reviewed: &Tool) -> Option<&'static Tool> {
+    ready(c, reviewed).ok().map(|p| p.tool)
+}
+
+/// `review-ready`：启动时带了 `--review`（bash 的 `review_ready`，`CCA_TOOL` 是哪种工具）：选好由谁评审了没有。没有的打印怎么选，退出码 3
+fn cmd_review_ready(args: &[String]) -> R<()> {
+    crate::cmd::arity("cmd_review_ready", args, 0, 0)?;
+    if let Err(why) = ready(&cfg_load()?, t()) {
+        out!("{why}");
+        return exit(3);
+    }
+    Ok(())
+}
+
+/// `review-open 程序 进程号 账号表的键 账号的名字 -- 用户参数…`：带了 `--review` 的会话启动前（bash 的 `review_prepare`，`CCA_TOOL` 是哪种
+/// 工具）。打印三个变量：REVIEW_MOD（Claude Code 的 `--plugin-dir` 给的目录，别的工具是空的）、REVIEW_SOCK（交给会话的 `CCA_REVIEW_SOCK`：
+/// mod、钩子照它找接收进程）、REVIEW_NOTE（开不了的原因，启动时说一句：不是交互的会话、`review_ready` 看过以后账号又没了、这一版 Claude Code
+/// 不认 mod……）。接收进程看着这个 cca（进程号）和会话，都不在了就收场
 fn cmd_review_open(args: &[String]) -> R<()> {
     if args.len() < 5 || args[4] != "--" {
         return die("TypeError: review-open 的参数不对");
@@ -663,22 +696,22 @@ fn cmd_review_open(args: &[String]) -> R<()> {
         Kind::Codex => crate::cmd::codex::codex_interactive(user),
         Kind::Agy => crate::cmd::agy::agy_interactive(user),
     };
-    if let Some(p) = picked(&cfg_load()?, reviewed).filter(|_| interactive) {
-        let opened = if p.key.is_none() {
-            Err(format!("选的 {} 账号不在账号表里了（{} 重新选一个）", p.tool.label, command(reviewed)))
-        } else {
+    let opened = if interactive {
+        ready(&cfg_load()?, reviewed).and_then(|_| {
             // Claude Code 带 mod；Codex 的钩子在 `py launch-args` 里已经加上了，agy 的是全局的插件（hook.rs）：只要接收进程
             let o = match reviewed.kind {
-                Kind::Claude => AREA.open(bin),
-                Kind::Codex => AREA.open_bare(),
-                Kind::Agy => hook::agy_plugin().and_then(|()| AREA.open_bare()),
+                Kind::Claude => AREA.open(bin)?,
+                Kind::Codex => AREA.open_bare()?,
+                Kind::Agy => hook::agy_plugin().and_then(|()| AREA.open_bare())?,
             };
-            o.and_then(|o| AREA.start(&o.id, &["review-serve", &o.id, pid, key, name, reviewed.name]).map(|()| o))
-        };
-        match opened {
-            Ok(o) => (dir, sock) = (o.dir, o.sock),
-            Err(why) => note = format!("这个会话没有并行评审：{why}"),
-        }
+            AREA.start(&o.id, &["review-serve", &o.id, pid, key, name, reviewed.name]).map(|()| o)
+        })
+    } else {
+        Err("它不是交互的会话（-p、子命令这些做完就退出）".to_string())
+    };
+    match opened {
+        Ok(o) => (dir, sock) = (o.dir, o.sock),
+        Err(why) => note = format!("这个会话没有并行评审：{why}"),
     }
     sh(&[("REVIEW_MOD", &dir), ("REVIEW_SOCK", &sock), ("REVIEW_NOTE", &note)]);
     Ok(())
@@ -869,12 +902,20 @@ mod tests {
         for bad in ["claude:x", "codex:", "codex", "", "gemini:x"] {
             assert_eq!(of(bad), None, "{bad}");
         }
-        assert!(!is_on(&Dict::new(), claude()) && !is_on(&dict! { "reviewer" => 3 }, claude()));
+        assert!(target_of(&Dict::new(), claude()).is_none() && target_of(&dict! { "reviewer" => 3 }, claude()).is_none());
         // Codex、agy 的会话各是一项；同一种工具自己评自己不行
         let both = dict! { "reviewer" => "codex:x", "reviewer_codex" => "claude:c1", "reviewer_agy" => "agy:g1" };
         assert_eq!(target_of(&both, codex()).map(|(t, id)| (t.name, id)), Some(("claude", "c1".to_string())));
         assert!(target_of(&both, agy()).is_none());
-        assert!(is_on(&both, claude()) && is_on(&both, codex()) && !is_on(&both, agy()));
+        // 启动时带了 `--review` 能不能开：没选的、选的账号不在账号表里了的都说怎么选
+        let why = |c: &Dict, t: &Tool| ready(c, t).err().unwrap_or_default();
+        assert_eq!(
+            why(&Dict::new(), codex()),
+            "还没选 Codex 的会话由谁评审：先运行 cca codex reviewer claude[:账号] 或 cca codex reviewer agy[:账号]，再用 --review 启动"
+        );
+        assert!(why(&c("agy:gone"), claude())
+            .starts_with("选来评审的 Gemini 账号不在账号表里了：重新选一个（cca reviewer codex[:账号] 或 "));
+        assert!(reviewer_for(&Dict::new(), codex()).is_none() && reviewer_for(&c("agy:gone"), claude()).is_none());
         let off = r#"{"tool": null, "id": null, "key": null, "name": null, "model": null, "effort": null, "fast": null, "default": null, "choices": null}"#;
         assert_eq!(json::dumps(&V::Dict(doc(&Dict::new(), claude())), json::LINE), off);
         let all = docs(&both);

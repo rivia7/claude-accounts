@@ -89,24 +89,26 @@ final class DemoBackend: Backend {
                 sessions = []
             }
             let listed = sessions + launched.filter { $0.pid == p.pid }.map(\.session)
+            let status = DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }.map(dressed), failure: nil,
-                               status: DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970, tweaks: tweaks), statusServed: true,
-                               launcher: DemoLaunch.launcher(p))
+                               status: status, statusServed: true, launcher: DemoLaunch.launcher(p, reviews: status.flatMap(DemoLaunch.reviews)))
         }
     }
 
     func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
-                line: String?, grant: String?) async -> LaunchResult {
+                line: String?, review: Bool, grant: String?) async -> LaunchResult {
         try? await Task.sleep(for: .milliseconds(900))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
         if let aid = account?.id, tweaks.riskBanned.contains(aid) {
             return .refused(code: "risk_blocked", text: "没有启动：这个账号已标记为封号，继续用会牵连其他账号。已经解封的话，先撤销标记")
         }
         let sid = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
-        // 带着「协作」的模板：起的会话是领队（还没有队员）
+        // 带着「协作」的模板：起的会话是领队（还没有队员）。打开了并行评审的：说谁在评（终端的菜单里有「评审从头开始」）
+        let by = review ? launcher.info.reviewer(for: template) : nil
         let info = SessionInfo(machine: peer.name, tool: template.tool, name: account?.name ?? template.account, cwd: template.dir,
                                since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? template.aid, canEnd: true,
-                               swarm: template.swarm == nil ? nil : SwarmTag(id: String(sid.prefix(16)), worker: false))
+                               swarm: template.swarm == nil ? nil : SwarmTag(id: String(sid.prefix(16)), worker: false),
+                               review: by.flatMap { Review(to: Texts.toolName(template.tool), n: 0, items: [], by: Texts.toolName($0)) })
         launched.append((peer.pid, RemoteSession(sid: sid, info: info, online: true, viewers: 0), line))
         return .launched(sid: sid)
     }
@@ -154,7 +156,7 @@ final class DemoBackend: Backend {
             let program = Texts.cliProduct(reviewed) ?? reviewed
             guard let a else {
                 tweaks.reviewer[key] = nil
-                return .done(text: before == nil ? "本来就是：关着" : "\(program) 会话的并行评审关掉了：开着的会话也不再评审")
+                return .done(text: before == nil ? "本来就是：没选" : "\(program) 的会话不请评审了：正在评审的会话也停下")
             }
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
@@ -164,8 +166,9 @@ final class DemoBackend: Backend {
             guard before != a else { return .done(text: "本来就是：\(who)，\(what)") }
             tweaks.reviewer[key] = a
             let sent = x.tool == "agy" ? "Google" : x.tool == "claude" ? "Anthropic" : "OpenAI"
-            return .done(text: (before == nil ? "以后启动的 \(program) 会话每做完一轮" : "以后 \(program) 的会话每做完一轮")
-                + "，请 \(who)评审，\(what)：每一轮的对话会发给 \(sent)，用这个账号的额度")
+            let open = reviewed == "claude" ? "cca --review" : "cca \(reviewed) --review"
+            return .done(text: "\(program) 的会话由 \(who)评审，\(what)。启动时打开了的会话才评审（终端里是 \(open)）：每一轮的对话会发给 \(sent)，用这个账号的额度"
+                + (before == nil ? "" : "。正在评审的会话从下一次起换成它"))
         case .reviewerKnob(let a, let k, let reviewed):
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             guard let x = st?.accounts.first(where: { $0.id == a }), tweaks.reviewer[peer.pid + "|" + reviewed] == a else {
@@ -179,7 +182,7 @@ final class DemoBackend: Backend {
             case .fast(let f): used.fast = f ?? usual.fast
             }
             tweaks.reviewerKnobs[peer.pid + "|" + reviewed + "|" + x.tool] = used
-            return .done(text: "评审改用 " + Texts.reviewerKnobs(model: used.model, effort: used.effort, fast: used.fast) + "：开着的会话从下一次评审起用它")
+            return .done(text: "评审改用 " + Texts.reviewerKnobs(model: used.model, effort: used.effort, fast: used.fast) + "：正在评审的会话从下一次起用它")
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
             tweaks.names[a] = t.isEmpty ? nil : t
@@ -666,9 +669,19 @@ enum DemoSwarm {
 }
 
 /// 演示的「新建会话」：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」），起的时候挑账号（Claude Code 的有工作、备用、API 三个，
-/// Codex 的只有个人：替人选好），MacBook Air 的启动器不在线
+/// Codex 的只有个人：替人选好），选好了由谁评审的能打开「并行评审」，MacBook Air 的启动器不在线、cca 是旧版的
 enum DemoLaunch {
-    static func launcher(_ p: Peer) -> HostLauncher? {
+    /// 起会话时能打开并行评审的（启动器的说明里的 rv）：照这台电脑的状态里选着的，换了、去掉了跟着变；旧版的 cca 没有
+    static func reviews(_ st: HostStatus) -> [String: String]? {
+        guard st.reviewPerSession else { return nil }
+        var out: [String: String] = [:]
+        for b in st.reviewers {
+            if case .account(let by, _) = b.reviewer { out[b.tool] = by }
+        }
+        return out
+    }
+
+    static func launcher(_ p: Peer, reviews: [String: String]? = nil) -> HostLauncher? {
         switch p.pid.prefix(2) {
         case "a1":
             let t = [
@@ -689,7 +702,7 @@ enum DemoLaunch {
                 LaunchAccount(id: DemoAccounts.id(2), tool: "codex", name: "个人", aid: DemoAccounts.aid(2)),
             ]
             return HostLauncher(sid: String(repeating: "f1", count: 16),
-                                info: LauncherInfo(machine: p.name, templates: t, accounts: a, canManage: true), online: true)
+                                info: LauncherInfo(machine: p.name, templates: t, accounts: a, reviews: reviews, canManage: true), online: true)
         case "b2":
             let t = [
                 LaunchTemplate(id: "3d4e5f60", digest: "3456789abcdef012", name: "写周报", tool: "claude", account: "账号 2",
@@ -748,7 +761,8 @@ enum DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
-            // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers）
+            // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers），启动时打开了的会话才评审（review_launch）
+            doc["review_launch"] = 1
             let listed = doc["accounts"] as? [[String: Any]] ?? []
             doc["reviewer"] = tweaks.reviewerDoc(pid, reviewed: "claude", accounts: listed)
             doc["reviewers"] = Dictionary(uniqueKeysWithValues: HostReviewer.reviewed.map { ($0, tweaks.reviewerDoc(pid, reviewed: $0, accounts: listed)) })
@@ -1420,7 +1434,7 @@ struct DemoTweaks {
     var fpThreshold: [String: Int] = [:]
     /// 会话限制（电脑|项 → 数；没改过的是 cca 默认的）
     var sessionLimits: [String: Int] = [:]
-    /// 并行评审三种工具的会话各请哪个账号（电脑|被评审的工具 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 上 Claude Code 的会话
+    /// 并行评审三种工具的会话各请哪个账号（电脑|被评审的工具 → 账号的编号；没有是没选，cca 默认的）：演示里工作室的 Mac mini 上 Claude Code 的会话
     /// 请着「个人」（ChatGPT），Codex 的会话请着「工作」（Claude），Antigravity 的会话不评审
     var reviewer: [String: String] = [String(repeating: "a1", count: 16) + "|claude": DemoAccounts.id(2),
                                       String(repeating: "a1", count: 16) + "|codex": DemoAccounts.id(1)]

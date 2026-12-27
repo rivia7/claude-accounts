@@ -2,9 +2,10 @@ import CcaRemoteKit
 import SwiftUI
 
 /// 新建会话（远程启动，docs/dev/ios.md「新建会话（远程启动）」）：那台电脑上写好的模板（工具、文件夹、参数）挑一个，再挑用哪个账号起
-/// （3.7.10 起的 cca 不把账号写在模板里，说明里列着能挑的账号；旧版的 cca 的模板自己定了账号，不用挑），能带开场白的可以写一句，
-/// 点「启动」：那台电脑起一个新的会话，起来了这一页关掉、打开它的终端。等回话的是 AppModel（startLaunch）：这一页关了也照样等，
-/// 起来了照样打开终端，没起成弹出来说（和 Mac App 一样）。模板在那台电脑上加、改（cca remote template），这里只能挑。
+/// （3.7.10 起的 cca 不把账号写在模板里，说明里列着能挑的账号；旧版的 cca 的模板自己定了账号，不用挑），那台电脑上选好了由谁评审的能打开
+/// 「并行评审」（4.1.28 起，只对这次起的会话生效、不记；没选好的、旧版的 cca 没有这个开关），能带开场白的可以写一句，点「启动」：那台电脑
+/// 起一个新的会话，起来了这一页关掉、打开它的终端。等回话的是 AppModel（startLaunch）：这一页关了也照样等，起来了照样打开终端，没起成弹出来说
+/// （和 Mac App 一样）。模板在那台电脑上加、改（cca remote template），这里只能挑。
 /// 账号页里点的（preferred：那个账号的编号）只列用得了这个账号的模板，先选上这个账号；只有一个模板时先选上它
 struct LaunchSheet: View {
     @Environment(AppModel.self) private var model
@@ -14,6 +15,8 @@ struct LaunchSheet: View {
     @State private var picked: String?
     /// 选着的账号的编号（说明里能挑的账号的 i：按配对算的，和「账号」页里同一个账号的编号一样）
     @State private var chosen: String?
+    /// 打开并行评审（reviewer 不是 nil 时才有这个开关）
+    @State private var review = false
     @State private var line = ""
 
     private var launcher: HostLauncher? { model.launcher(peer) }
@@ -31,6 +34,8 @@ struct LaunchSheet: View {
     /// 选着的模板能挑的账号（它那个工具的）；nil：还没选模板，或者那台电脑的 cca 是旧版的（用模板自己定的账号）
     private var choices: [LaunchAccount]? { template.flatMap { launcher?.info.accounts(for: $0) } }
     private var account: LaunchAccount? { choices?.first { $0.id == chosen } }
+    /// 选着的模板起的会话能打开并行评审时，由哪种工具的账号评审
+    private var reviewer: String? { template.flatMap { launcher?.info.reviewer(for: $0) } }
     /// 正在等那台电脑回话（这一页关了也照样等）
     private var working: Bool { model.launching.contains(peer.pid) }
     private var failure: String? { model.launchFailure[peer.pid] }
@@ -98,6 +103,13 @@ struct LaunchSheet: View {
                         Text("用哪个账号")
                     }
                 }
+                if let t = template, let by = reviewer {
+                    Section {
+                        Toggle(Texts.reviewLaunch, isOn: $review).disabled(working)
+                    } footer: {
+                        Text(Texts.reviewLaunchNote(by, lead: t.swarm != nil))
+                    }
+                }
                 if let t = template {
                     if t.line {
                         Section {
@@ -147,6 +159,7 @@ struct LaunchSheet: View {
             settle()
         }
         .onChange(of: launcher?.info.accounts?.map(\.id) ?? []) { _, _ in settle() }
+        .onChange(of: review) { _, _ in model.clearLaunchFailure(peer) }
     }
 
     private var bar: some View {
@@ -211,7 +224,7 @@ struct LaunchSheet: View {
 
     private func start() {
         guard ready, let t = template else { return }
-        model.startLaunch(t, on: peer, as: account, line: t.line ? Self.opening(line) : nil)
+        model.startLaunch(t, on: peer, as: account, line: t.line ? Self.opening(line) : nil, review: review && reviewer != nil)
     }
 
     /// 关掉这一页：还在等回话的照样等（AppModel.startLaunch），起来了打开它的终端

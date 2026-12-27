@@ -1173,12 +1173,12 @@ class AppModel(
      * 「新建会话」那一页点了「启动」：在 App 这里等回话（那一页关了也照样等，见 launching），没起成的原因交给那一页；那一页已经关了的
      * 弹出来说（和 Mac App 的 startRemoteLaunch 一样）
      */
-    fun startLaunch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?, grant: String? = null) {
+    fun startLaunch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?, review: Boolean = false, grant: String? = null) {
         if (peer.pid in state.value.launching) return
         mutable.update { it.copy(launching = it.launching + peer.pid, launchFailure = it.launchFailure - peer.pid) }
         val b = backend
         scope.launch {
-            val why = launch(t, peer, account, line, grant)
+            val why = launch(t, peer, account, line, review, grant)
             if (b !== backend) return@launch
             mutable.update { it.copy(launching = it.launching - peer.pid) }
             if (why == null) return@launch
@@ -1193,7 +1193,7 @@ class AppModel(
     /** 远程启动风控拦截确认：选了放行方式（grant != null）带上授权重新请电脑启动；选了不启动（null）只收起确认框 */
     fun answerLaunchRisk(ask: LaunchRiskAsk, grant: String?) {
         mutable.update { it.copy(launchRiskAsk = null) }
-        if (grant != null) startLaunch(ask.template, ask.peer, ask.account, ask.line, grant)
+        if (grant != null) startLaunch(ask.template, ask.peer, ask.account, ask.line, ask.review, grant)
     }
 
     /** 「新建会话」那一页换了选择：上次没起成的原因不说了 */
@@ -1201,17 +1201,25 @@ class AppModel(
 
     /**
      * 请那台电脑照模板起一个会话（多大见 TerminalGrid）；account：挑的账号（那台电脑的 cca 让挑时，见 LaunchSheet；旧版的 cca 是 null：用模板
-     * 自己定的）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 null；没起成：回原因码和要说的那句话，
-     * 列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，启动器不在了）顺手刷新
+     * 自己定的）；review：打开并行评审（那台电脑说能打开时：LauncherInfo.reviewerFor）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：
+     * 服务器上可能还没有它），回 null；没起成：回原因码和要说的那句话，列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，
+     * 要挑账号了，评审账号没了，启动器不在了）顺手刷新
      */
-    internal suspend fun launch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?, grant: String? = null): Pair<String, String>? {
+    internal suspend fun launch(
+        t: LaunchTemplate,
+        peer: Peer,
+        account: LaunchAccount?,
+        line: String?,
+        review: Boolean = false,
+        grant: String? = null,
+    ): Pair<String, String>? {
         val l = state.value.launcher(peer) ?: return "no_session" to Texts.launchUnreached("no_session")
         val (cols, rows) = grid.forLaunch
         val b = backend
         joinGap(peer)
         val r = withContext(Dispatchers.IO) {
             try {
-                b.launch(peer, l, t, account, cols, rows, line, grant)
+                b.launch(peer, l, t, account, cols, rows, line, review, grant)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1236,7 +1244,7 @@ class AppModel(
                 null
             }
             is LaunchResult.RiskConfirm -> {
-                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(peer, t, account, line, r.prompt)) }
+                mutable.update { it.copy(launchRiskAsk = LaunchRiskAsk(peer, t, account, line, review, r.prompt)) }
                 null
             }
             is LaunchResult.Refused -> {
@@ -1946,7 +1954,7 @@ class AppModel(
         const val GLANCE_SAME_S = 300.0
 
         /** 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，不让启动了，改走别的 Team 了，账号没了，要挑账号了 */
-        val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm")
+        val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm", "no_reviewer")
 
         /** sessions 排好的会话里第 i 个所在的那一块（iPhone 的 AppModel.sessionBlock）：同一次协作的几行（挨着的）；不在协作里的就是它自己 */
         fun sessionBlock(list: List<RemoteSession>, i: Int): IntRange {

@@ -182,7 +182,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     else -> emptyList()
                 }
             val listed = synchronized(this) { (sessions + launched.filter { it.pid == p.pid }.map { it.session }).filter { it.sid !in ended }.map { dressed(it) } }
-            PeerListing(p, gone = false, sessions = listed, failure = null, status = statusOf(p), statusServed = true, launcher = DemoLaunch.launcher(p))
+            val status = statusOf(p)
+            PeerListing(p, gone = false, sessions = listed, failure = null, status = status, statusServed = true, launcher = DemoLaunch.launcher(p, status?.let { DemoLaunch.reviews(it) }))
         }
     }
 
@@ -247,7 +248,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     }
 
     override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
-        launch(peer, launcher, template, account, cols, rows, line, null)
+        launch(peer, launcher, template, account, cols, rows, line, false, null)
 
     override fun launch(
         peer: Peer,
@@ -257,6 +258,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         cols: Int,
         rows: Int,
         line: String?,
+        review: Boolean,
         grant: String?,
     ): LaunchResult {
         Thread.sleep(900)
@@ -266,10 +268,12 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
             return LaunchResult.Refused("risk_blocked", "没有启动：这个账号已标记为封号，继续用会牵连其他账号。已经解封的话，先撤销标记")
         }
         val sid = random(16).hex
-        // 带着「协作」的模板：起的会话是领队（还没有队员）
+        // 带着「协作」的模板：起的会话是领队（还没有队员）。打开了并行评审的：说谁在评（终端的菜单里有「评审从头开始」）
+        val by = if (review) launcher.info.reviewerFor(template) else null
         val info = SessionInfo(
             peer.name, template.tool, account?.name ?: template.account, template.dir, nowEpoch(), false, account?.aid ?: template.aid, canEnd = true,
             swarm = if (template.swarm == null) null else SwarmTag.of(sid.take(16), false),
+            review = by?.let { Review(Texts.toolName(template.tool), 0, emptyList(), Texts.toolName(it)) },
         )
         synchronized(this) { launched += Launched(peer.pid, RemoteSession(sid, info, online = true, viewers = 0), line) }
         return LaunchResult.Launched(sid)
@@ -330,7 +334,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     val id = op.account
                     if (id == null) {
                         tweaks.reviewer.remove(key)
-                        return ManageResult.Done(if (before == null) "本来就是：关着" else program + " 会话的并行评审关掉了：开着的会话也不再评审")
+                        return ManageResult.Done(if (before == null) "本来就是：没选" else program + " 的会话不请评审了：正在评审的会话也停下")
                     }
                     val x = statusOf(peer)?.accounts?.firstOrNull { it.id == id } ?: return ManageResult.Refused("no_account", "")
                     if (x.tool !in HostReviewer.tools(op.tool)) return ManageResult.Refused("unsupported", "")
@@ -344,9 +348,10 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         "claude" -> "Anthropic"
                         else -> "OpenAI"
                     }
+                    val open = if (op.tool == "claude") "cca --review" else "cca " + op.tool + " --review"
                     return ManageResult.Done(
-                        (if (before == null) "以后启动的 " + program + " 会话每做完一轮" else "以后 " + program + " 的会话每做完一轮") +
-                            "，请 " + who + "评审，" + what + "：每一轮的对话会发给 " + sent + "，用这个账号的额度",
+                        program + " 的会话由 " + who + "评审，" + what + "。启动时打开了的会话才评审（终端里是 " + open + "）：每一轮的对话会发给 " + sent + "，用这个账号的额度" +
+                            (if (before == null) "" else "。正在评审的会话从下一次起换成它"),
                     )
                 }
                 is ManageOp.ReviewerKnob -> {
@@ -360,7 +365,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         is ReviewerKnob.Fast -> old.copy(fast = k.on ?: usual.fast)
                     }
                     tweaks.reviewerKnobs[peer.pid + "|" + op.tool + "|" + x.tool] = used
-                    return ManageResult.Done("评审改用 " + Texts.reviewerKnobs(used.model, used.effort, used.fast) + "：开着的会话从下一次评审起用它")
+                    return ManageResult.Done("评审改用 " + Texts.reviewerKnobs(used.model, used.effort, used.fast) + "：正在评审的会话从下一次起用它")
                 }
                 is ManageOp.Rename -> {
                     val t = ManageOp.trimmed(op.alias)
@@ -1139,10 +1144,15 @@ object DemoSwarm {
 
 /**
  * 演示的「新建会话」（iPhone 的 DemoLaunch）：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」），起的时候挑账号
- * （Claude Code 的有工作、备用、API 三个，Codex 的只有个人：替人选好），MacBook Air 的启动器不在线
+ * （Claude Code 的有工作、备用、API 三个，Codex 的只有个人：替人选好），选好了由谁评审的能打开「并行评审」，MacBook Air 的启动器不在线、cca 是旧版的
  */
 object DemoLaunch {
-    fun launcher(p: Peer): HostLauncher? = when (p.pid.take(2)) {
+    /** 起会话时能打开并行评审的（启动器的说明里的 rv）：照这台电脑的状态里选着的，换了、去掉了跟着变；旧版的 cca 没有 */
+    fun reviews(st: HostStatus): Map<String, String>? =
+        if (!st.reviewPerSession) null
+        else st.reviewers.mapNotNull { b -> (b.reviewer as? HostReviewer.Account)?.let { b.tool to it.tool } }.toMap()
+
+    fun launcher(p: Peer, reviews: Map<String, String>? = null): HostLauncher? = when (p.pid.take(2)) {
         "a1" -> HostLauncher(
             "f1".repeat(16),
             LauncherInfo(
@@ -1165,6 +1175,7 @@ object DemoLaunch {
                     LaunchAccount(DemoAccounts.id(7), "claude", "API"),
                     LaunchAccount(DemoAccounts.id(2), "codex", "个人", DemoAccounts.aid(2)),
                 ),
+                reviews = reviews,
                 canManage = true,
             ),
             online = true,

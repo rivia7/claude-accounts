@@ -269,7 +269,8 @@
           "name": "dave",
           "host_name": "dave"
         }
-      ]
+      ],
+      "reviews": {"claude": "codex"}
     },
     {
       "id": "8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c",
@@ -291,7 +292,8 @@
           "line": true
         }
       ],
-      "accounts": null
+      "accounts": null,
+      "reviews": null
     }
   ]
 }

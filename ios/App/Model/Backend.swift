@@ -13,9 +13,9 @@ protocol Backend: AnyObject {
     /// fresh：刚远程启动的会话（服务器上可能还没有它：Attachment 的 fresh）
     func link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Bool, fresh: Bool) -> TerminalLink
     /// 远程启动（CcaRemoteKit 的 Launch.swift）：请那台电脑的启动器照模板起一个会话，等它回话。account：挑的账号（说明里能挑的那几个
-    /// 之一）；旧版的 cca 的说明里没有能挑的账号，是 nil（用模板自己定的账号）
+    /// 之一）；旧版的 cca 的说明里没有能挑的账号，是 nil（用模板自己定的账号）；review：这个会话打开并行评审（说明里说能打开的才给）
     func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
-                line: String?, grant: String?) async -> LaunchResult
+                line: String?, review: Bool, grant: String?) async -> LaunchResult
     /// 远程管理（CcaRemoteKit 的 Manage.swift）：请那台电脑的启动器做一样（马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、
     /// 重置额度：在电脑上运行 cca 的同一条命令），等它回话
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult
@@ -97,9 +97,9 @@ final class LiveBackend: Backend {
     }
 
     func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
-                line: String?, grant: String?) async -> LaunchResult {
+                line: String?, review: Bool, grant: String?) async -> LaunchResult {
         await client.launch(peer, launcher: launcher.sid, template: template, cols: cols, rows: rows, line: line, account: account?.id,
-                            grant: grant)
+                            review: review, grant: grant)
     }
 
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {

@@ -591,7 +591,7 @@ class AccountPagesTest {
             listOf(
                 "工作室的 Mac mini" to listOf(
                     "Claude Code 的会话请 ChatGPT · 个人 评审，用 gpt-6.3-astra · xhigh · Fast。", "Codex 的会话请 Claude · 工作 评审，用 opus · xhigh。",
-                    "Antigravity 的会话不评审。",
+                    "Antigravity 的会话不评审。", "只评启动时打开了并行评审的会话。",
                 ),
             ),
             now(hosts),
@@ -605,7 +605,7 @@ class AccountPagesTest {
         assertEquals(listOf("工作室的 Mac mini"), now(listOf(blind, one, two)).map { it.first })
         assertEquals(
             listOf("Claude Code 的会话请的是 ChatGPT 的账号，这台手机看不到是哪个。", "Codex 的会话请的是 Claude 的账号，这台手机看不到是哪个。", "Antigravity 的会话不评审。"),
-            now(listOf(blind)).single().second,
+            now(listOf(blind.first to blind.second.copy(reviewPerSession = false))).single().second,
         )
         val nameless = { h: Pair<Peer, HostStatus> -> h.first to h.second.copy(reviews = h.second.reviews.map { it.copy(account = null, name = "旧账号") }) }
         assertEquals(4, Pages.reviews(listOf(nameless(one), nameless(blind))).items.size)
@@ -614,13 +614,21 @@ class AccountPagesTest {
         for (blocks in listOf(emptyList(), allOff)) {
             val off = listOf(one.first to one.second.copy(reviewer = HostReviewer.Off, reviewerKnobs = null, reviewers = blocks, reviews = emptyList()))
             assertTrue(Pages.reviewsOffered(off) && !Pages.reviewsInUse(off))
-            assertEquals(listOf("并行评审关着：新启动的会话不会评审。"), now(off).single().second)
+            // 更旧的 cca（只有 Claude Code 的会话那一份）选了就开着，照旧说；新版的说选好以后怎么开
+            assertEquals(
+                listOf(if (blocks.isEmpty()) "并行评审关着：新启动的会话不会评审。" else "还没选由谁评审：选好以后，启动会话时可以打开并行评审。"),
+                now(off).single().second,
+            )
+            val old = off.map { (p, st) -> p to st.copy(reviewPerSession = false) }
+            assertEquals(listOf("并行评审关着：新启动的会话不会评审。"), now(old).single().second)
         }
         // 只有 Codex 的会话请了评审也算开着
         val codexOnly = allOff.map { b -> if (b.tool == "codex") one.second.reviewers.first { it.tool == "codex" } else b }
         assertTrue(Pages.reviewsInUse(listOf(one.first to one.second.copy(reviewer = HostReviewer.Off, reviewers = codexOnly, reviews = emptyList()))))
         assertFalse(Pages.reviewsOffered(listOf(two)))
-        assertTrue(Texts.reviewMapEmpty(on = false).contains("给一种工具的会话选了评审账号"))
+        assertTrue(Texts.reviewMapEmpty(on = false, perSession = false).contains("给一种工具的会话选了评审账号"))
+        assertTrue(Texts.reviewMapEmpty(on = false, perSession = true).contains("启动会话时打开并行评审"))
+        assertTrue(Texts.reviewMapEmpty(on = true, perSession = true).contains("启动时打开了并行评审的会话"))
     }
 
     @Test

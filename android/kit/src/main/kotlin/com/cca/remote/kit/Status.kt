@@ -1113,6 +1113,11 @@ data class HostStatus(
      */
     val reviewers: List<HostToolReviewer> = emptyList(),
     /**
+     * 选好的只管由谁评审，启动时打开了并行评审的会话才评审（宿主的 review_launch，cca 4.1.28 起：LaunchAsk 的 review）；旧版的宿主不给是
+     * false：选了以后，新启动的会话都评审。App 里的说法照它分
+     */
+    val reviewPerSession: Boolean = false,
+    /**
      * 那台电脑上并行评审评过的会话（宿主的 reviews_doc：最多 10 个，最后评审的在前）：「评审导图」。没评过、旧版的宿主没给、太长没放
      * （reviewsLeftOut）时是空的；折合金额关着也有
      */
@@ -1202,6 +1207,7 @@ data class HostStatus(
                 reviewer = reviewer,
                 reviewerKnobs = if (reviewer?.accountID == null) null else HostReviewerKnobs.fromJson(j["reviewer"]),
                 reviewers = HostToolReviewer.list(j["reviewers"]),
+                reviewPerSession = (jsonInt(j["review_launch"]) ?: 0L) > 0L,
                 reviews = HostReview.list(j["reviews"]),
                 reviewsLeftOut = jsonBool(j["reviews"]) == false,
                 macs = HostMacs.fromJson(j["browser_macs"]),

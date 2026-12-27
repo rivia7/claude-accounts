@@ -377,14 +377,13 @@ fn user_notify(key: &str) -> Result<Option<Vec<String>>, ()> {
 ///   滑动在手机自己的滚动历史里走）。认它的版本才加（`codex_probe` 的 inline），用户自己写了的不重复
 ///
 /// 这个版本的 codex 不认那几个 -c（`codex_probe` 的 notify）时不加 notify，不是交互的会话时什么都不加
-pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool) -> Vec<String> {
+pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool, review: bool) -> Vec<String> {
     if !codex_interactive(user) {
         return Vec::new();
     }
-    // 多账号协作的领队、队员：看板的三个钩子（带着信任记录，不弹「Hooks need review」）；并行评审开着的会话：评审的两个（review/hook.rs，
-    // 队员、评审自己不评）。认钩子的版本才加（`codex_probe` 的 hooks）
+    // 多账号协作的领队、队员：看板的三个钩子（带着信任记录，不弹「Hooks need review」）；打开并行评审的会话（review）：评审的两个
+    // （review/hook.rs；接收进程没起来也不要紧：没有 `CCA_REVIEW_SOCK`，钩子什么都不做）。认钩子的版本才加（`codex_probe` 的 hooks）
     let board = crate::cmd::swarm::inject::member();
-    let review = super::review::hook::codex_wanted();
     let official = codex_official(key);
     let run = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on() && official);
     // 第三方 API 账号：折合金额开着时（本次金额不显示）带 `--mark 账号目录名 进程号`，每一轮做完了记下这个对话在它下面运行过

@@ -286,7 +286,7 @@ struct NoUsageSection: View {
     }
 }
 
-/// “终端”按钮：点一下用这个账号在最近用的文件夹里开一个命令行会话；下拉里换文件夹、换终端。
+/// “终端”按钮：点一下用这个账号在最近用的文件夹里开一个命令行会话；下拉里换文件夹、带上并行评审打开（选好了由谁评审的才有）、换终端。
 struct SessionButton: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -299,14 +299,18 @@ struct SessionButton: View {
         let recent = model.sessionDirectories
         Menu {
             if !recent.isEmpty {
-                Section("在这个文件夹里打开") {
-                    ForEach(recent, id: \.self) { dir in
-                        Button(model.displayPath(dir)) { model.openSession(a.ref, directory: dir) }
-                    }
-                }
+                Section("在这个文件夹里打开") { folders(recent) }
             }
             Button("选择其他文件夹…") { model.chooseSessionDirectory(a.ref) }
             Divider()
+            if let by = model.sessionReviewer(a.tool) {
+                Menu(Texts.reviewOpen) {
+                    Section(Texts.reviewOpenBy(by)) {
+                        folders(recent, review: true)
+                        Button("选择其他文件夹…") { model.chooseSessionDirectory(a.ref, review: true) }
+                    }
+                }
+            }
             Menu("用哪个终端打开") { TerminalMenuItems() }
         } label: {
             Label(title(recent.first), systemImage: "terminal")
@@ -317,6 +321,12 @@ struct SessionButton: View {
         .glassButton(prominent: prominent)
         .disabled(!a.can.cli || model.activity(a.ref) != nil)
         .help(unavailable ?? helpText(a, directory: recent.first))
+    }
+
+    private func folders(_ recent: [String], review: Bool = false) -> some View {
+        ForEach(recent, id: \.self) { dir in
+            Button(model.displayPath(dir)) { model.openSession(account.ref, directory: dir, review: review) }
+        }
     }
 
     /// 按钮上的字：带上最近用的文件夹的名字，太长时截短（完整路径在提示里）。

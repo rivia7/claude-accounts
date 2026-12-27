@@ -83,6 +83,15 @@ pub struct FarLauncher {
     pub templates: Vec<FarTemplate>,
     /// 起会话时能挑的账号（3.7.10 起：模板不带账号）；那台机器上的 cca 是旧版、说明里没有这一项时是 None（模板用它自己的账号）
     pub accounts: Option<Vec<FarAccount>>,
+    /// 起会话时能打开并行评审的工具，和评审的是哪种工具（4.1.28 起）；那台机器上的 cca 是旧版、说明里没有这一项时是 None（打不开）
+    pub reviews: Option<Vec<(String, String)>>,
+}
+
+impl FarLauncher {
+    /// 起这种工具的会话时打开并行评审的话由哪种工具评审；那台机器上还没选、cca 是旧版是 None
+    pub fn reviewer(&self, tool: &str) -> Option<&str> {
+        self.reviews.as_ref()?.iter().find(|(t, _)| t == tool).map(|(_, by)| by.as_str())
+    }
 }
 
 /// 启动器的说明里起会话时能挑的一个账号（清理过：和 iOS 的 Launch.swift 的 `launchOpen` 一样）
@@ -359,11 +368,12 @@ struct Opened {
     /// 放不下的模板的个数
     more: i64,
     accounts: Option<Vec<FarAccount>>,
+    reviews: Option<Vec<(String, String)>>,
 }
 
 /// 启动器的说明（打开了的明文）里的模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样
 /// 清理、限长度。能挑的账号（`accounts`）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 None。
-/// 不是 v1 的是 None
+/// 能打开并行评审的工具（`rv`）：不认识的工具、自己评自己的不要；没有这一项是 None。不是 v1 的是 None
 fn launcher_of(doc: &Dict) -> Option<Opened> {
     if doc.get("v").and_then(|v| v.as_int()) != Some(1) {
         return None;
@@ -388,6 +398,12 @@ fn launcher_of(doc: &Dict) -> Option<Opened> {
             });
         }
         out
+    });
+    let reviews = doc.get("rv").map(|v| {
+        let known = |t: &str| matches!(t, "claude" | "codex" | "agy");
+        let rows = v.as_dict().map(|d| d.items()).unwrap_or_default().into_iter();
+        let rows = rows.filter_map(|(tool, by)| Some((tool.to_string(), by.as_str()?.to_string())));
+        rows.filter(|(tool, by)| known(tool) && known(by) && tool != by).collect()
     });
     let mut rows: Vec<FarTemplate> = Vec::new();
     for t in doc.list("t").map(|l| l.items()).unwrap_or_default() {
@@ -418,7 +434,7 @@ fn launcher_of(doc: &Dict) -> Option<Opened> {
             swarm: t.get("sw").as_ref().and_then(FarSwarm::of),
         });
     }
-    Some(Opened { templates: rows, more: doc.get("more").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 99), accounts })
+    Some(Opened { templates: rows, more: doc.get("more").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 99), accounts, reviews })
 }
 
 /// 说明里的局域网地址（`IP:端口`，最多 lan::MAX_ADDRS 个；不是这个样子的、端口是 0 的不要）
@@ -469,6 +485,7 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                         more: o.more,
                         templates: o.templates,
                         accounts: o.accounts,
+                        reviews: o.reviews,
                     };
                     match launchers.iter_mut().find(|x| x.pid == l.pid) {
                         // 有回应的优先（一个配对只给一个）
@@ -706,6 +723,16 @@ mod tests {
         );
         assert_eq!((accts[1].name.chars().count(), accts[1].aid.as_str()), (50, ""));
         assert_eq!(launcher_of(&doc(r#"{"v":1,"accounts":"不是列表"}"#)).and_then(|o| o.accounts), Some(Vec::new()));
+        // 4.1.28 起：起会话时能打开并行评审的工具，各由哪种工具评审
+        let reviews = |rv: &str| launcher_of(&doc(&format!(r#"{{"v":1,"rv":{rv}}}"#))).expect("认得").reviews;
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(opened.reviews, None, "旧版的 cca 写的：起会话时打不开并行评审");
+        assert_eq!(
+            reviews(r#"{"claude":"codex","codex":"vim","agy":"agy","vim":"claude","x":7}"#),
+            Some(vec![pair("claude", "codex")]),
+            "不认识的工具、自己评自己的不要"
+        );
+        assert_eq!((reviews("{}"), reviews("7")), (Some(Vec::new()), Some(Vec::new())), "那台机器上还没选由谁评审");
         // 带着协作的模板（`sw`）：样子不对的当普通的模板（照样起得了：那台机器照它自己存的起），账号里不认识的工具、没名字的不要
         let swarm = |sw: &str| {
             let s = format!(r#"{{"v":1,"t":[{{"i":"0a1b2c3d","h":"0011223344556677","n":"协作","k":"claude","sw":{sw}}}]}}"#);

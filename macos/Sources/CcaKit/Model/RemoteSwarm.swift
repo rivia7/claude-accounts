@@ -89,6 +89,8 @@ final class SwarmDraft: Identifiable {
     var allow: Set<String> = []
     /// 同时最多几个队员
     var max: Int
+    /// 领队的会话打开并行评审（要 `AppModel.sessionReviewer`）：每次打开弹层都是关着的，不记
+    var review = false
 
     /// 默认、最多几个队员（cca 的 `MAX_DEFAULT`、`MAX_LIMIT`）
     static let maxDefault = 4

@@ -34,8 +34,9 @@ pub struct Spec<'a> {
     pub extra: Vec<(String, String)>,
     /// 多账号协作里的：队员（swarm/mcp.rs 的 `swarm_start`），或者带着协作的模板起的领队（launch.rs 的 `spawn_session`）
     pub swarm: Option<SwarmTag>,
-    /// 领队：`cca [工具] swarm @账号` 后面、`--` 前面的那几项（`--allow`、`--max`、`--id`）；空的是普通的会话（`cca [工具] @账号`）
-    pub lead: Vec<String>,
+    /// `cca [工具] @账号`（领队是 `cca [工具] swarm @账号`）后面、`--` 前面给 cca 的：领队的 `--allow`、`--max`、`--id`，打开并行评审的
+    /// `--review`
+    pub opts: Vec<String>,
 }
 
 /// 新的会话编号
@@ -70,11 +71,11 @@ pub fn spawn_headless(s: Spec) -> Option<String> {
     if s.tool != "claude" {
         argv.push(s.tool.to_string());
     }
-    if !s.lead.is_empty() {
+    if s.swarm.is_some() && !detach {
         argv.push("swarm".into());
     }
     argv.push(format!("@{}", s.key));
-    argv.extend(s.lead);
+    argv.extend(s.opts);
     argv.push("--".into());
     argv.extend(s.args);
     let mut env = s.env;

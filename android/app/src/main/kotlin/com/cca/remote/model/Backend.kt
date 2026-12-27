@@ -51,6 +51,7 @@ interface Backend {
      */
     fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult
 
+    /** review：这个会话打开并行评审（说明里说能打开的才给）；grant：风控冲突确认后带回的授权 */
     fun launch(
         peer: Peer,
         launcher: HostLauncher,
@@ -59,6 +60,7 @@ interface Backend {
         cols: Int,
         rows: Int,
         line: String?,
+        review: Boolean,
         grant: String?,
     ): LaunchResult = launch(peer, launcher, template, account, cols, rows, line)
 
@@ -103,7 +105,7 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         AttachmentLink(Attachment(client, peer, session.sid, cols, rows, readOnly || session.info.viewOnly, fresh))
 
     override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
-        launch(peer, launcher, template, account, cols, rows, line, null)
+        launch(peer, launcher, template, account, cols, rows, line, false, null)
 
     override fun launch(
         peer: Peer,
@@ -113,8 +115,9 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         cols: Int,
         rows: Int,
         line: String?,
+        review: Boolean,
         grant: String?,
-    ): LaunchResult = client.launch(peer, launcher.sid, template, cols, rows, line, account?.id, grant)
+    ): LaunchResult = client.launch(peer, launcher.sid, template, cols, rows, line, account?.id, review, grant)
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
 

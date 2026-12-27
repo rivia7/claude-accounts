@@ -30,7 +30,7 @@ use crate::cmd::fingerprint;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, records_kick};
 use crate::cmd::session::proc_starts;
-use crate::core::base::SELF_PATH;
+use crate::core::base::{CFG, SELF_PATH};
 use crate::core::team::forget_grants;
 use crate::dict;
 use crate::py::fs;
@@ -691,6 +691,12 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
     if ask.line.is_some() && !t.line_ok() {
         return LaunchOut::Code("bad");
     }
+    if ask.review {
+        let cfg = fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
+        if crate::cmd::review::reviewer_for(&cfg, t.tool()).is_none() {
+            return LaunchOut::Code("no_reviewer");
+        }
+    }
     let here = local::sessions(false).iter().filter(|s| relay::session_hub(&s.meta.tool, &s.meta.key) == Some(hub)).count();
     if here >= sessions_max(hub) {
         return LaunchOut::Code("busy");
@@ -820,7 +826,8 @@ fn wait_ask(tun: &mut Tunnel, parent: libc::pid_t) -> Option<(u8, Vec<u8>)> {
     }
 }
 
-/// 手机要起的（LAUNCH 的内容：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号,"g":风控放行授权}`；l、a、g 可以不带）
+/// 手机要起的（LAUNCH 的内容：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号,"rv":true,"g":风控放行授权}`；
+/// l、a、rv、g 可以不带）
 #[derive(Debug, PartialEq)]
 struct Ask {
     id: String,
@@ -829,6 +836,8 @@ struct Ask {
     line: Option<String>,
     /// 用哪个账号（说明里 accounts 的那个编号，16 个小写的十六进制字符）；旧版的 App、cca 不带
     account: Option<String>,
+    /// 这个会话打开并行评审（说明的 `rv` 里有这个工具的才说）
+    review: bool,
     /// 用户在手机/远端弹窗确认后的风控一次性授权（`risk_conflict…`）
     grant: Option<String>,
 }
@@ -862,6 +871,10 @@ impl Ask {
             None | Some(V::None) => None,
             Some(v) => Some(v.as_str().filter(|a| peers::lower_hex(a, 16))?.to_string()),
         };
+        let review = match d.get("rv") {
+            None | Some(V::None) => false,
+            Some(v) => v.as_bool()?,
+        };
         let grant = match d.get("g") {
             None | Some(V::None) => None,
             Some(v) => {
@@ -874,7 +887,7 @@ impl Ask {
                 Some(s.to_string())
             }
         };
-        Some(Ask { id, digest, size: Size { cols, rows }, line, account, grant })
+        Some(Ask { id, digest, size: Size { cols, rows }, line, account, review, grant })
     }
 }
 
@@ -890,16 +903,19 @@ fn spawn_session(t: &Template, pick: &Pick, ask: &Ask, overridden_args: Option<V
         }
         a
     };
-    let (mut swarm, mut lead, mut extra) = (None, Vec::new(), Vec::new());
+    let (mut swarm, mut opts, mut extra) = (None, Vec::new(), Vec::new());
     let mut grants: Vec<String> = Vec::new();
     if let Some(sw) = &t.swarm {
         let Ok(Some((allow, grant))) = crate::cmd::swarm::template_lead(t.tool(), key, &sw.allow, sw.max) else {
             return Err("swarm");
         };
         let id = crate::cmd::swarm::new_id();
-        lead = vec!["--allow".into(), allow, "--max".into(), sw.max.to_string(), "--id".into(), id.clone()];
+        opts = vec!["--allow".into(), allow, "--max".into(), sw.max.to_string(), "--id".into(), id.clone()];
         swarm = Some(local::SwarmTag { id, worker: false, name: String::new() });
         grants.push(grant);
+    }
+    if ask.review {
+        opts.push("--review".into());
     }
     if let Some(rg) = &ask.grant {
         grants.push(rg.clone());
@@ -925,7 +941,7 @@ fn spawn_session(t: &Template, pick: &Pick, ask: &Ask, overridden_args: Option<V
         env: keep_env(),
         extra,
         swarm,
-        lead,
+        opts,
     });
     if up.is_some() {
         crate::cmd::session::limit::confirm_headless(&sid);
@@ -951,6 +967,7 @@ fn fail_text(code: &str) -> &'static str {
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
         "swarm" => "模板圈给队员的账号在那台机器上都没有了，或者只剩你选的这一个：换一个账号当领队，或者在那台机器上改模板",
+        "no_reviewer" => "那台机器上还没选由谁评审，或者选的账号不在了：在那台机器上重新选，或者关掉「并行评审」再起",
         "risk_blocked" => "没有启动：这个账号或它的出口涉及封号（在那台机器上换个节点，或者撤销封号标记）",
         "risk_confirm" => "启动前发现风险，要确认后才能启动",
         _ => "请求看不懂：更新一下 App",
@@ -998,6 +1015,11 @@ mod tests {
         let who = ask(r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"00112233aabbccdd"}"#).unwrap();
         assert_eq!(who.account.as_deref(), Some("00112233aabbccdd"));
         assert!(ask(r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":null}"#).unwrap().account.is_none());
+        assert!(!ok.review, "不说就是不开并行评审");
+        for (rv, want) in [("true", true), ("false", false), ("null", false)] {
+            let j = format!(r#"{{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"rv":{rv}}}"#);
+            assert_eq!(ask(&j).unwrap().review, want, "{rv}");
+        }
         for bad in [
             r#"{"v":2,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24}"#,
             r#"{"v":1,"t":"0123ABCD","h":"0123456789abcdef","c":80,"r":24}"#,
@@ -1011,6 +1033,7 @@ mod tests {
             r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"00112233aabbcc"}"#,
             r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":7}"#,
             r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"工作"}"#,
+            r#"{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"rv":1}"#,
             "[]",
             // 缺了哪一项都是看不懂（不能崩：崩了手机那头收不到回话）
             r#"{"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24}"#,
@@ -1074,6 +1097,8 @@ mod tests {
             "busy",
             "rate",
             "spawn",
+            "swarm",
+            "no_reviewer",
         ] {
             assert_ne!(fail_text(code), fail_text("bad"), "{code}");
         }

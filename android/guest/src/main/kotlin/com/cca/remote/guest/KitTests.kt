@@ -395,11 +395,16 @@ fun kitTests(input: File, output: File): Int {
         info?.templates?.firstOrNull()?.let { t0 ->
             check(info.accountsFor(t0)?.map { it.id } == wa.filter { it["k"] as? String == t0.tool }.map { it["i"] as? String ?: "" }, "按模板的工具挑账号")
         }
+        // 能打开并行评审的工具（rv，4.1.28 起）：不认识的工具、自己评自己的不要
+        check(
+            info?.reviews == (jsonObject(w["rv"]) ?: emptyMap()) && info?.templates?.map { info.reviewerFor(it) } == listOf("codex", null),
+            "能打开并行评审的工具：${info?.reviews}",
+        )
         if (ln.containsKey("old_blob")) {
             val o = launchOpen(keys, pid, sid, ln["old_blob"])
             check(
-                o != null && o.accounts == null && o.templates.firstOrNull()?.let { o.accountsFor(it) } == null,
-                "旧版的 cca 的说明：没有 accounts（模板用它自己的账号，不用挑）",
+                o != null && o.accounts == null && o.templates.firstOrNull()?.let { o.accountsFor(it) } == null && o.reviews == null,
+                "旧版的 cca 的说明：没有 accounts（模板用它自己的账号，不用挑）、rv（打不开并行评审）",
             )
         }
         check(launchOpen(keys, pid, sid, ln["forged"]) == null, "启动器的说明：别的密钥封的不认")
@@ -413,6 +418,7 @@ fun kitTests(input: File, output: File): Int {
             val rows = jsonInt(a["r"])?.toInt() ?: 0
             out["launch_frame"] = LaunchAsk.frame(id, h, cols, rows, a["l"] as? String, a["a"] as? String)?.hex ?: ""
             out["launch_frame_plain"] = LaunchAsk.frame(id, h, cols, rows)?.hex ?: ""
+            out["launch_frame_review"] = LaunchAsk.frame(id, h, cols, rows, account = a["a"] as? String, review = true)?.hex ?: ""
             for (bad in jsonStrings(ln["bad_lines"]) ?: emptyList()) {
                 check(LaunchAsk.frame(id, h, cols, rows, bad) == null, "开场白不能发：${bad.take(40)}")
             }
@@ -453,6 +459,11 @@ fun kitTests(input: File, output: File): Int {
             LaunchAsk.payload(tid, dg, 80, 24, account = "89abcdef01234567")?.let { str(it) } ==
             """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"89abcdef01234567"}""",
         "LAUNCH 的账号：a 放在最后（开场白后面）",
+    )
+    check(
+        LaunchAsk.payload(tid, dg, 80, 24, account = "89abcdef01234567", review = true, grant = "risk_conflict:claude:a1b2c3d4")?.let { str(it) } ==
+            """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"89abcdef01234567","rv":true,"g":"risk_conflict:claude:a1b2c3d4"}""",
+        "LAUNCH 打开并行评审：rv 放在账号后面、风控授权前面",
     )
     check(
         listOf("89ABCDEF01234567", "89abcdef0123456", "89abcdef012345678", "", "zzzzzzzzzzzzzzzz").all { LaunchAsk.payload(tid, dg, 80, 24, account = it) == null },

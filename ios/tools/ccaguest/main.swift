@@ -20,8 +20,9 @@
 //                           （Attachment.restartReview）。stderr 说 reviewed 结果（ok|stale|off|offline：ReviewDecision 的名字；没回话以前 stdin
 //                           读到头断开了的是 off）。--review 后面不是 pass、decline、new 的：stdout fail usage（退出码 1）
 //   rename 配对编号 会话编号 别名   给会话起别名（RemoteClient.rename；空的是去掉）：stdout renamed 宿主回的别名，没成是 fail 原因（退出码 1）
-//   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号]   远程启动（大小默认 80x24）：先列一遍找那台机器的
-//                           启动器；--account 原样放进 LAUNCH（不查是不是能挑的）。stdout：launched 新会话的编号，没起是 refused 原因码
+//   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号] [--review]   远程启动（大小默认 80x24）：先列一遍找
+//                           那台机器的启动器；--account、--review（这个会话打开并行评审）原样放进 LAUNCH（不查是不是能挑的、打不打得开）。
+//                           stdout：launched 新会话的编号，没起是 refused 原因码
 //                           原因、没问到是 fail 原因（退出码 1）
 //   unpair 配对编号          取消配对；stdout：unpaired（服务器没问到也删本地的：told-no）
 //   push-set 令牌 环境 [--only 会话编号,…] [--usage]   在配对的机器所在的每台服务器上登记推送（令牌空的是拿掉；--only：只推这几个
@@ -142,7 +143,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold),
             "session_limits": limitsJSON(s.sessionLimits), "reviewer": reviewerJSON(s.reviewer), "reviewer_knobs": knobsJSON(s.reviewerKnobs),
-            "reviewers": reviewersJSON(s.reviewers),
+            "reviewers": reviewersJSON(s.reviewers), "review_launch": s.reviewPerSession,
             "reviews": s.reviews.map(reviewedJSON), "reviews_left_out": s.reviewsLeftOut, "browser_macs": macsJSON(s.macs), "browser_all": s.browserAll,
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm,
@@ -359,7 +360,7 @@ func launcherJSON(_ l: HostLauncher) -> [String: Any] {
         list.map { a -> [String: Any] in ["i": a.id, "k": a.tool, "n": a.name, "aid": a.aid] }
     } ?? NSNull()
     return ["sid": l.sid, "online": l.online, "busy": l.busy, "machine": l.info.machine, "more": l.info.more, "t": t, "accounts": accounts,
-            "launch": l.info.canLaunch, "m": l.info.canManage]
+            "rv": l.info.reviews.map { $0 as Any } ?? NSNull(), "launch": l.info.canLaunch, "m": l.info.canManage]
 }
 
 /// 模板的「协作」：照说明里的样子（m、a 里的 k、n）
@@ -606,7 +607,8 @@ case "launch":
             print("fail no_template")
             finish(1)
         }
-        switch await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account, grant: grant) {
+        switch await client.launch(peer, launcher: l.sid, template: t, cols: cols, rows: rows, line: line, account: account,
+                                   review: args.contains("--review"), grant: grant) {
         case .launched(let sid):
             print("launched \(sid)")
             finish(0)

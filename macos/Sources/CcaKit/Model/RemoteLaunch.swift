@@ -97,6 +97,8 @@ final class RemoteLaunchDraft: Identifiable {
     var account: String?
     /// 开场白（模板能带时才用）：起会话时交给那边的工具的第一句话
     var line = ""
+    /// 这个会话打开并行评审（选的模板能打开时才用）：每次打开弹层都是关着的，不记
+    var review = false
     /// 没起成的原因（写在弹层里）
     var error: String?
     /// 正在起（按钮先停用）：要等那台机器起好、新会话在服务器上登记好，可能要几十秒
@@ -122,6 +124,10 @@ final class RemoteLaunchDraft: Identifiable {
         if account == nil, list.count == 1 { account = list[0].id }
     }
 
+    /// 选的模板打开并行评审的话由哪种工具评审（那台机器上选好的）；还没选模板、打不开的是 nil
+    var reviewer: ToolID? { chosen.flatMap { launcher.reviewer(for: $0) } }
+    /// 要不要交给 cca（`--review`）：打开了、选的模板能打开
+    var sentReview: Bool { review && reviewer != nil }
     /// 要交给 cca 的账号（`--account`）：要挑的时候才有
     var sentAccount: String? { choices == nil ? nil : account }
     /// 要交给 cca 的开场白：模板能带、写了（不是空白）才有

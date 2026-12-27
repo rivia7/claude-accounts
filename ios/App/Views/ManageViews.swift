@@ -190,14 +190,14 @@ struct MachineMenu: View {
                 }
                 if let st, ReviewerMenu.offered(st) {
                     // 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」）：评审导图顶上的「更换」也是它。三种工具的会话各选一份的（新版的
-                    // cca）下面一行说哪几种开着，旧版的说现在请的谁
+                    // cca）下面一行说哪几种选好了，旧版的说现在请的谁
                     Menu {
                         ReviewerMenu(peer: peer, host: st)
                     } label: {
                         Label {
                             Text("并行评审")
                             Text(st.reviewers.isEmpty ? Texts.reviewerNow(st.reviewer ?? .off, accounts: st.accounts, knobs: st.reviewerKnobs)
-                                : Texts.reviewerSummary(st.reviewers))
+                                : Texts.reviewerSummary(st.reviewers, perSession: st.reviewPerSession))
                         } icon: {
                             Image(systemName: "checkmark.circle")
                         }

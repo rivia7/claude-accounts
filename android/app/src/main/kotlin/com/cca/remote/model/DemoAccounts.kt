@@ -80,7 +80,8 @@ object DemoAccounts {
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["session_limits"] = tweaks.limitsDoc(pid)
-            // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers）
+            // 并行评审：旧版的 cca 只有 reviewer（Claude Code 的会话那一份），新版的三种工具的会话各一份（reviewers），启动时打开了的会话才评审（review_launch）
+            doc["review_launch"] = 1
             doc["reviewer"] = tweaks.reviewerDoc(pid, "claude", accounts)
             doc["reviewers"] = HostReviewer.reviewed.associateWith { tweaks.reviewerDoc(pid, it, accounts) }
             doc["reviews"] = reviews(now)
@@ -937,7 +938,7 @@ class DemoTweaks {
     val sessionLimits = HashMap<String, Int>()
 
     /**
-     * 并行评审三种工具的会话各请哪个账号（电脑|被评审的工具 → 账号的编号；没有是关着，cca 默认的）：演示里工作室的 Mac mini 上 Claude Code 的会话
+     * 并行评审三种工具的会话各请哪个账号（电脑|被评审的工具 → 账号的编号；没有是没选，cca 默认的）：演示里工作室的 Mac mini 上 Claude Code 的会话
      * 请着「个人」（ChatGPT），Codex 的会话请着「工作」（Claude），Antigravity 的会话不评审
      */
     val reviewer = hashMapOf("a1".repeat(16) + "|claude" to DemoAccounts.id(2), "a1".repeat(16) + "|codex" to DemoAccounts.id(1))

@@ -21,7 +21,7 @@ use crate::cmd::agy::{agy_interactive, agy_line_ok, AGY_LINE_FLAG};
 use crate::cmd::codex::codex_interactive;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::settings::{home_tilde, launch_settings_problems_in, CLAUDE_VALUES, CODEX_VALUES};
-use crate::core::base::Lock;
+use crate::core::base::{Lock, CFG};
 use crate::core::model::{acct_id, is_api, name_of};
 use crate::core::team::{index_path, team_path, teams, tid_ok};
 use crate::core::tool::{fast_model, tools, Tool, Using};
@@ -159,10 +159,10 @@ fn file() -> String {
     path::join(&local::dir(), "templates.json")
 }
 
-/// 说明里用到的文件现在的样子：模板文件，和能挑的账号用到的——各个工具的账号表、各个 Team 的配置（账号归谁、走哪台服务器）。
-/// 启动器隔几秒看一眼：变了就重算一遍说明（和原来的不一样才重发给手机）
+/// 说明里用到的文件现在的样子：模板文件，和能挑的账号用到的——各个工具的账号表、各个 Team 的配置（账号归谁、走哪台服务器），config.json
+/// （选了由谁评审）。启动器隔几秒看一眼：变了就重算一遍说明（和原来的不一样才重发给手机）
 pub fn stamp() -> Vec<peers::Stamp> {
-    let mut out = vec![peers::stamp_of(&file()), peers::stamp_of(&index_path())];
+    let mut out = vec![peers::stamp_of(&file()), peers::stamp_of(&index_path()), peers::stamp_of(&CFG)];
     out.extend(tools().iter().map(|t| peers::stamp_of(&t.table)));
     for t in teams() {
         out.push(peers::stamp_of(&team_path(&t.id, "doc.json")));
@@ -488,13 +488,17 @@ pub struct LaunchDoc {
     more: usize,
     /// 能挑的账号，各带账号摘要（这个 Team 的盐算的；没有邮箱、还没有盐的没有）
     picks: Vec<(Pick, Option<String>)>,
+    /// 选好了由谁评审的工具，和评审的是哪种工具（review.rs 的 `reviewer_for`）：起它们的会话时能打开并行评审
+    reviews: Vec<(&'static str, &'static str)>,
 }
 
 impl LaunchDoc {
     pub fn build(hub: HubKind) -> LaunchDoc {
         let salt = team_salt(hub);
         let aid = |p: &Pick| salt.as_deref().and_then(|s| aid_of(s, p.tool.name, &p.key));
-        let mut doc = LaunchDoc { machine: peers::machine_name(), rows: Vec::new(), more: 0, picks: Vec::new() };
+        let cfg = fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
+        let reviews = tools().iter().filter_map(|t| Some((t.name, crate::cmd::review::reviewer_for(&cfg, t)?.name))).collect();
+        let mut doc = LaunchDoc { machine: peers::machine_name(), rows: Vec::new(), more: 0, picks: Vec::new(), reviews };
         // 各个工具会话走 hub 的账号（一个工具只查一次）
         let mut here: HashMap<&'static str, Vec<Pick>> = HashMap::new();
         for t in load() {
@@ -570,7 +574,8 @@ impl LaunchDoc {
         doc
     }
 
-    /// 封给一台手机的那一份（p：和它配对的密钥）：`{"v":1,"machine","t":[模板…],"more","accounts":[{"i","k","n","aid"}…]}`。
+    /// 封给一台手机的那一份（p：和它配对的密钥）：`{"v":1,"machine","t":[模板…],"more","accounts":[{"i","k","n","aid"}…],"rv":{工具:工具…}}`。
+    /// `rv`：模板用到的工具里起会话时能打开并行评审的，各由哪种工具评审（一个都没选好是空的；旧版的 cca 没有这一项）。
     /// launch：它能不能远程启动（不能的话不放模板、账号，带上 `"launch":false`：只让远程管理的手机）；manage：能远程管理的带上 `"m":true`
     pub fn for_peer(&self, p: &[u8], launch: bool, manage: bool) -> Dict {
         let accounts: Vec<V> = if launch {
@@ -589,7 +594,13 @@ impl LaunchDoc {
         };
         let (rows, more) = if launch { (self.rows.clone(), self.more) } else { (Vec::new(), 0) };
         let d = dict! { "v" => 1, "machine" => self.machine.as_str(), "t" => rows, "more" => more, "accounts" => accounts };
-        if !launch {
+        if launch {
+            let rv = Dict::new();
+            for (tool, by) in self.reviews.iter().filter(|(t, _)| self.picks.iter().any(|(p, _)| p.tool.name == *t)) {
+                rv.set(*tool, *by);
+            }
+            d.set("rv", rv);
+        } else {
             d.set("launch", false);
         }
         if manage {
@@ -766,6 +777,12 @@ fn add(args: &[String]) -> R<()> {
     }
     if argv.len() > ARGS_MAX || argv.iter().map(String::len).sum::<usize>() > ARGS_BYTES {
         return die(format!("参数太多了（最多 {ARGS_MAX} 个、合起来 {ARGS_BYTES} 个字节）"));
+    }
+    // `--review` 是 cca 的参数（工具不认）：评审不评审每次起会话时定，不写进模板
+    if argv.iter().take_while(|a| *a != "--").any(|a| a == "--review") {
+        return die(
+            "模板里不写 --review：并行评审每次起会话时再决定开不开（cca remote launch 后面加 --review，App 里打开「并行评审」）",
+        );
     }
     let bad = args_problems(tool, argv, &dir)?;
     if !bad.is_empty() {
@@ -1307,6 +1324,7 @@ mod tests {
                 (pick("工作(alice@example.com)", "工作"), Some("ab".repeat(16))),
                 (pick("bob@example.com", "bob@example.com"), None),
             ],
+            reviews: vec![("claude", "codex"), ("agy", "claude")],
         };
         let (p1, p2) = ([1u8; 32], [2u8; 32]);
         let mine = doc.for_peer(&p1, true, false);
@@ -1326,6 +1344,8 @@ mod tests {
         assert_eq!((accts[1].str("n").as_deref(), accts[1].get("aid").is_none()), (Some("bob"), true));
         let text = doc.text();
         assert!(!text.contains("example.com") && text.contains(r#""more":0"#), "{text}");
+        // 起会话时能打开并行评审的：只说有账号能挑的那几种工具，由哪种工具评审
+        assert_eq!(json::dumps(&mine.get("rv").unwrap(), json::LINE), r#"{"claude": "codex"}"#);
         // 能远程启动的那一份和原来一样（不带 launch、m）；只让远程管理的不带模板、账号
         assert!(mine.get("launch").is_none() && mine.get("m").is_none());
         let both = doc.for_peer(&p1, true, true);

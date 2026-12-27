@@ -21,7 +21,7 @@ paths:
 `cca [codex] swarm`：一个会话当领队，经 cca 注入的 MCP 服务开几个别的账号的队员（无头的会话宿主、各自的 worktree）。怎么实现、怎么测、实测和定下来的见
 docs/dev/swarm.md；看板、钩子、判别器的在 `swarm-board.md`；远程会话、远程启动、结束会话别的成对修改在 `remote.md`、`launch.md`、`end-session.md`；写着 CcaRemoteKit 的，`android/kit` 同名的一起改。
 
-- 开协作：bash `cmd_swarm`（`--allow`、`--max`、`--id`、终端里多选的 `py swarm-pick`、`consent swarm`）↔ `swarm-new`（参数、输出的变量、`scope` 算同意的范围）↔
+- 开协作：bash `cmd_swarm`（`--allow`、`--max`、`--id`、`--review`（`review-launch.md`）、终端里多选的 `py swarm-pick`、`consent swarm`）↔ `swarm-new`（参数、输出的变量、`scope` 算同意的范围）↔
   PROTOCOL 4.2、9.6 ↔ Mac 的 `TerminalHandoff.swarm`、`SwarmSheet` ↔ 回归 10f4；范围同一套：`swarm::template_lead`（模板起的经 `CCA_GRANT`）
 - 记录 `~/.cca/swarm/<编号>/swarm.json`（`state.rs`：字段、锁、700 / 600、`SWARM_KEEP`、`lead_gone`）↔ `CCA_DIR_PRIVATE` 的 `swarm/**`（回归的 `P1=`）↔ 10f4
 - 领队：`mcp.rs` 的 `lead_args`（Claude Code 的 `--mcp-config=`、`--allowedTools`；Codex 的 `-c mcp_servers.cca_swarm.*`、`default_tools_approval_mode`、

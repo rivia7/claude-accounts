@@ -96,14 +96,15 @@ object ReviewMap {
     }
 
     /**
-     * 导图顶上一台电脑的那几句（iPhone 的 ReviewerLine.lines）：三种工具的会话各选一份的（宿主的 reviewers）一种一句，都关着的只说一句关着；旧版的 cca
-     * 只有 Claude Code 的会话那一句
+     * 导图顶上一台电脑的那几句（iPhone 的 ReviewerLine.lines）：三种工具的会话各选一份的（宿主的 reviewers）一种一句，最后说只评启动时打开了的
+     * （旧版的 cca 没有这一句），都没选的只说一句；更旧的只有 Claude Code 的会话那一句
      */
     fun reviewerLines(host: HostStatus): List<String> =
         when {
             host.reviewers.isEmpty() -> listOf(Texts.reviewerLine(host.reviewer ?: HostReviewer.Off, host.accounts, host.reviewerKnobs))
-            !host.reviewerOn -> listOf(Texts.reviewerAllOff)
-            else -> host.reviewers.map { Texts.reviewerLine(it.tool, it.reviewer, host.accounts, it.knobs) }
+            !host.reviewerOn -> listOf(Texts.reviewerAllOff(host.reviewPerSession))
+            else -> host.reviewers.map { Texts.reviewerLine(it.tool, it.reviewer, host.accounts, it.knobs) } +
+                (if (host.reviewPerSession) listOf(Texts.reviewerWhen) else emptyList())
         }
 }
 
@@ -139,7 +140,7 @@ fun LazyListScope.reviewMapItems(
         if (found.leftOut.isEmpty()) {
             pageItem("reviews-empty", top = 22.dp) {
                 Text(
-                    Texts.reviewMapEmpty(hosts.any { (_, st) -> st.reviewerOn }),
+                    Texts.reviewMapEmpty(hosts.any { (_, st) -> st.reviewerOn }, perSession = hosts.any { (_, st) -> st.reviewPerSession }),
                     style = Type.body,
                     color = palette.secondary,
                 )
@@ -364,7 +365,7 @@ fun ReviewerMenu(host: HostStatus, at: ReviewerAt, ok: Boolean, go: (ReviewerAt)
     val tool = at.tool
     if (tool == null) {
         for (b in host.reviewers.filter { MachineMenu.offersReviewer(host, it) }) {
-            // 关着的写「不评审」：和点进去的那一项、Mac 设置里的一样（Texts.reviewerOff；「关闭」是旧版 cca 只有一份时的说法）
+            // 没选的写「不评审」：和点进去的那一项、Mac 设置里的一样（Texts.reviewerOff；「关闭」是旧版 cca 只有一份时的说法）
             val off = b.reviewer == HostReviewer.Off
             MenuRow(
                 Texts.reviewerFor(b.tool), if (off) Glyph.CircleDashed else Glyph.CheckCircle,
@@ -389,7 +390,7 @@ fun ReviewerMenu(host: HostStatus, at: ReviewerAt, ok: Boolean, go: (ReviewerAt)
     // 三种工具各一份时这一层是点开了其中一行：最上面一行回到那三行
     if (perTool) MenuRow(Texts.reviewerFor(tool), Glyph.Back) { go(ReviewerAt(null)) }
     DropdownMenuItem(
-        text = { Text(Texts.reviewerNote(tool), style = Type.footnote, color = palette.secondary) },
+        text = { Text(Texts.reviewerNote(tool, host.reviewPerSession), style = Type.footnote, color = palette.secondary) },
         onClick = {},
         enabled = false,
         modifier = Modifier.widthIn(max = 280.dp),

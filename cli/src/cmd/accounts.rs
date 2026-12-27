@@ -62,14 +62,16 @@ pub const CMDS: &[Cmd] = &[
 /// notify（`codex_launch_args`）。凭证挡不住时（用户自己指定了沙箱……）LAUNCH_NOTE 是原因，bash 启动前说一句；挡住了、用不着的是空的。
 /// `--hosted`（`py launch-args 账号 --hosted -- …`）：这次在会话宿主里（bash 的 HOSTED），Codex 另让它把在等你写成终端的通知序列。
 /// `--inline`：这次用普通屏幕（`py env` 的 ACC_INLINE，remote/manage.rs 的 `inline_screen`）：Codex 加 --no-alt-screen，agy 的
-/// 渲染模式是整个全屏的这一次改回默认的（Claude Code 的在 `py env` 的 ACC_ARGS 里：`run_args`）
+/// 渲染模式是整个全屏的这一次改回默认的（Claude Code 的在 `py env` 的 ACC_ARGS 里：`run_args`）。
+/// `--review`：这个会话打开并行评审（bash 的 REVIEW_ON：启动时带了 `--review`）：Codex 带上评审的钩子（review/hook.rs）
 pub fn cmd_launch_args(args: &[String]) -> R<()> {
-    let (mut hosted, mut inline, mut swarm) = (false, false, None);
+    let (mut hosted, mut inline, mut review, mut swarm) = (false, false, false, None);
     let mut at = 1;
     loop {
         match args.get(at).map(String::as_str) {
             Some("--hosted") => hosted = true,
             Some("--inline") => inline = true,
+            Some("--review") => review = true,
             Some("--swarm") => {
                 at += 1;
                 swarm = args.get(at).and_then(|s| s.split_once(':')).map(|(id, seal)| (id.to_string(), seal.to_string()));
@@ -105,7 +107,7 @@ pub fn cmd_launch_args(args: &[String]) -> R<()> {
         Kind::Agy => super::agy::agy_launch_args(&args[0], user, inline),
         Kind::Codex => {
             let (mut out, note) = super::guard::codex_guard_args(&args[0], user);
-            out.extend(super::codex::codex_launch_args(&args[0], user, hosted, inline));
+            out.extend(super::codex::codex_launch_args(&args[0], user, hosted, inline, review));
             (out, note)
         }
         Kind::Claude => (Vec::new(), None),
@@ -192,8 +194,6 @@ pub fn cmd_env(args: &[String]) -> R<()> {
         // 这次用普通屏幕（remote/manage.rs 的 inline_screen：远程启动的会话、cca remote inline on）：run_account 照它给 py launch-args
         // 加 --inline（Codex、agy）；Claude Code 的在下面的 ACC_ARGS 里
         ("ACC_INLINE", V::from(if super::remote::inline_screen() { "1" } else { "" })),
-        // 这种工具的会话选了并行评审的账号（cca [codex|agy] reviewer）：run_account 启动会话前调 review_prepare
-        ("CFG_REVIEWER", V::from(if super::review::is_on(&c, t()) { "1" } else { "" })),
     ]);
     sh_array("ACC_ARGS", &t().run_args(&key, &v));
     sh_array("ACC_FLAGS", &t().flags());

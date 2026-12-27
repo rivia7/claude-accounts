@@ -606,8 +606,11 @@ struct RemotePeerLauncher: Decodable, Sendable, Equatable, Identifiable {
     /// 起会话时能挑的账号（3.7.10 起：模板不带账号，起的时候挑一个）；那台机器上的 cca 是旧版时是 nil（模板用它自己的账号：
     /// `templates[].account`）
     var accounts: [RemotePeerAccount]?
+    /// 起会话时能打开并行评审的工具，各由哪种工具评审（4.1.28 起，`cca remote launch … --review`）：那台机器上选好了由谁评审的才有；
+    /// 那台机器上的 cca 是旧版时是 nil（打不开）
+    var reviews: [ToolID: ToolID]?
 
-    enum CodingKeys: String, CodingKey { case id, peer, machine, state, team, more, templates, accounts }
+    enum CodingKeys: String, CodingKey { case id, peer, machine, state, team, more, templates, accounts, reviews }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -622,6 +625,9 @@ struct RemotePeerLauncher: Decodable, Sendable, Equatable, Identifiable {
         more = max(c.int(.more) ?? 0, 0)
         templates = c.lossyArray(RemotePeerTemplate.self, .templates) ?? []
         accounts = c.lossyArray(RemotePeerAccount.self, .accounts)
+        reviews = c.lossyDictionary(ToolID.self, .reviews).map { all in
+            Dictionary(uniqueKeysWithValues: all.map { (ToolID(rawValue: $0), $1) }.filter { $0.isKnown && $1.isKnown && $0 != $1 })
+        }
     }
 
     /// 现在起得了：那台机器连着服务器
@@ -631,6 +637,8 @@ struct RemotePeerLauncher: Decodable, Sendable, Equatable, Identifiable {
     func accounts(for t: RemotePeerTemplate) -> [RemotePeerAccount]? {
         accounts.map { list in list.filter { $0.tool != nil && $0.tool == t.tool } }
     }
+    /// 用这个模板起会话时打开并行评审的话由哪种工具评审；打不开是 nil
+    func reviewer(for t: RemotePeerTemplate) -> ToolID? { t.tool.flatMap { reviews?[$0] } }
 }
 
 /// 另一台机器上起会话时能挑的一个账号（`peer_launchers[].accounts[]`，3.7.10 起）。

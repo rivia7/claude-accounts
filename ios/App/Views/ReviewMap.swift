@@ -41,7 +41,7 @@ struct ReviewMapContent: View {
             }
             if found.items.isEmpty {
                 if found.leftOut.isEmpty {
-                    Text(Texts.reviewMapEmpty(on: hosts.contains { $0.host.reviewerOn }))
+                    Text(Texts.reviewMapEmpty(on: hosts.contains { $0.host.reviewerOn }, perSession: hosts.contains { $0.host.reviewPerSession }))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -90,8 +90,8 @@ struct ReviewMapContent: View {
     }
 }
 
-/// 一台电脑现在请谁评审、用什么模型（named：几台电脑时写上是哪台）：三种工具的会话各选一份的（宿主的 reviewers）一种一句，都关着的只说一句关着
-/// （Mac App 的 ReviewerLine）；让这台手机远程管理的，右边是「更换」（和总览「⋯」里的「并行评审」是同一个菜单）
+/// 一台电脑现在请谁评审、用什么模型（named：几台电脑时写上是哪台）：三种工具的会话各选一份的（宿主的 reviewers）一种一句，最后说只评启动时打开了的
+/// （旧版的 cca 没有这一句），都没选的只说一句（Mac App 的 ReviewerLine）；让这台手机远程管理的，右边是「更换」（和总览「⋯」里的「并行评审」是同一个菜单）
 private struct ReviewerLine: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -103,8 +103,9 @@ private struct ReviewerLine: View {
         guard !host.reviewers.isEmpty else {
             return [Texts.reviewerLine(host.reviewer ?? .off, accounts: host.accounts, knobs: host.reviewerKnobs)]
         }
-        guard host.reviewerOn else { return [Texts.reviewerAllOff] }
+        guard host.reviewerOn else { return [Texts.reviewerAllOff(perSession: host.reviewPerSession)] }
         return host.reviewers.map { Texts.reviewerLine(for: $0.tool, $0.reviewer, accounts: host.accounts, knobs: $0.knobs) }
+            + (host.reviewPerSession ? [Texts.reviewerWhen] : [])
     }
 
     var body: some View {
@@ -173,7 +174,7 @@ struct ReviewerMenu: View {
                 Menu {
                     ReviewerOptions(peer: peer, host: host, block: b, perTool: true)
                 } label: {
-                    // 关着的写「不评审」：和点进去的那一项、Mac 设置里的一样（Texts.reviewerOff；「关闭」是旧版 cca 只有一份时的说法）
+                    // 没选的写「不评审」：和点进去的那一项、Mac 设置里的一样（Texts.reviewerOff；「关闭」是旧版 cca 只有一份时的说法）
                     Label {
                         Text(Texts.reviewerFor(b.tool))
                         Text(b.reviewer == .off ? Texts.reviewerOff : Texts.reviewerNow(b.reviewer, accounts: host.accounts, knobs: b.knobs))
@@ -216,7 +217,7 @@ struct ReviewerOptions: View {
     var body: some View {
         let rv = block.reviewer, tool = block.tool
         let other = Texts.reviewerOther(rv)
-        Section(Texts.reviewerNote(tool)) {
+        Section(Texts.reviewerNote(tool, perSession: host.reviewPerSession)) {
             Picker("评审账号", selection: Binding(get: { other == nil ? rv.accountID : "" }, set: { id in
                 if id != rv.accountID || other != nil, id != "" { model.manage(.reviewer(account: id, tool: tool), on: peer) }
             })) {

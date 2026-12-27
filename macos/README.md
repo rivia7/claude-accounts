@@ -303,7 +303,7 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   「已配对的机器」里手机那一行多一个「允许远程启动」开关（cca 有 `hello.remote_launch_machines` 时电脑那一行也有；只让看、不让接入的停用、说原因；
   打开时 cca 先发同意事件），有允许的设备时那一节说一句启动器在不在跑。模板不定时查：这一页打开时、「刷新」、改过以后，列表里说的个数对不上时再查。
   反过来，配对过的另一台机器允许这台 Mac 远程启动时（cca 有 `hello.remote_launch_machines`，PROTOCOL 9.5），「可以接入的会话」里那台机器自成一组
-  （没有会话也有），标题旁边「新建会话…」：弹层（`RemoteLaunchSheet`）里挑那台机器上的模板、用那台机器上的哪个账号（那台机器的 cca 3.7.10 起才挑）、写一句开场白，起好了马上在这一页接入；没成的原因写在弹层里。
+  （没有会话也有），标题旁边「新建会话…」：弹层（`RemoteLaunchSheet`）里挑那台机器上的模板、用那台机器上的哪个账号（那台机器的 cca 3.7.10 起才挑）、要不要打开并行评审（`ReviewToggle`：那台机器上选好了由谁评审才有）、写一句开场白，起好了马上在这一页接入；没成的原因写在弹层里。
 - **共享与同步**（`SharingPage`）的「Team」（`TeamsCard`，PROTOCOL 4.14；hello 有 App 认识的 `team` 时才有，`AppModel.teamAvailable`）：
   这台设备在的 Team 一个一张卡片（`TeamBlock`，和客户端更新页一个客户端一张一样：标题是身份牌和名字，右边是管它的操作；下面是状态、给了这台设备几个账号、浏览器服务），最后一张「加入或新建 Team」
   （「粘贴邀请链接…」「新建 Team…」）；管所有 Team 的「同步配置」「恢复默认别名…」在页标题右边（窗口窄时排到下面一行）。管理员的 Team 还没接上服务器时「部署到我的服务器…」，
@@ -327,6 +327,7 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   细节：`Handoff.systemTerminal` 默认是 true（cca 太旧、在 App 里问不了时的添加账号、配置路由器也走系统自带的）；没选过终端时用第一个装了的全自动第三方终端，都没有就是系统自带的。全自动的都运行同一份 `.command`：Terminal、iTerm2、Warp、WezTerm、Hyper、cmux 把文件交给它们（iTerm2 第一次会问要不要运行），Ghostty、kitty、Alacritty、Tabby、Rio 开新进程带参数（Ghostty、kitty 打开文件每次都要确认，Alacritty 不能打开文件，Tabby 每次运行前自己弹窗确认）。半自动（`Launch.paste`）是读过 Termius 10.4.0 的代码定的：外部链接只管登录、SSH、共享终端，新建本地终端只在它自己的菜单里；不用模拟按键（要辅助功能权限，App 是临时签名，焦点不对时命令可能敲进连着服务器的 SSH 会话）。
   关窗口：脚本按键之前趁自己还在跑认出窗口 id（结束的窗口还报着旧的 tty，新窗口会重用这个号），按键后等 shell 退出再关这一个（Terminal 发给自己的 Apple Event 不用授权，实测；窗口里有别的标签页时不关），“终端”没有别的窗口了就退出它；cca 够新（hello 的 `dock`）时再 `cca _dock-tidy <终端.app> <终端的进程号>`，去掉程序坞里它留下的图标。等着关窗口的是后台进程（setsid，经管道等脚本结束：按键、点关闭、^C 都算），最后把活交给 cca 的后台小 App 就退出：从这个窗口里起的进程都算“终端”的下属，还活着时重启的程序坞会把“终端”又加回去（docs/dev/desktop.md）。脚本开头 `mv` 自己，App 的 `reclaim` rename 同一个文件，只有一边成功：收回了的不会再跑一遍。
 - **账号的终端会话**（`Handoff.session`）：账号页的「终端」（右键菜单也有）在选的文件夹里运行 `cca [codex] @账号`，结束后留在用户的登录 shell 里。
+  这种工具的会话选好了由谁评审（`AppModel.sessionReviewer`）时，菜单里多一项「带并行评审打开」（下面也是那几个文件夹）：命令后面加 `--review`，只管这一次；侧栏账号的右键菜单也有。
   最近的文件夹记在 App 的设置里（最多 8 个，所有账号共用，第一次先选一个）。能不能开看 cca 给的 `can.cli`（要有 claude、codex 或 agy 命令）。
 
 ## 这套工具链的坑（Command Line Tools，Swift 6.4，SDK 27）

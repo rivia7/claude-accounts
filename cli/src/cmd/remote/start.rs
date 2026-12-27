@@ -6,9 +6,10 @@
 //! `freshFor`、`freshGap`）。线上的格式见 server/README.md「启动器」。
 //!
 //! - `remote-launch`：列出配对过的机器上能用的模板，一行一个：`机器  编号  名字  工具  账号  文件夹  参数`（账号是起的时候能挑的那几个）
-//! - `remote-launch [机器] 模板 [--account 账号] [--line 开场白] [--size 列x行]`：起一个、接进去（要在终端里：先查，不在终端里什么都不起）。
+//! - `remote-launch [机器] 模板 [--account 账号] [--line 开场白] [--review] [--size 列x行]`：起一个、接进去（要在终端里：先查，不在终端里什么都不起）。
 //!   机器认配对的名字、配对编号的前几位（同 `cca remote allow`）；模板认编号、名字；只有一台机器上有这个模板时不用写机器。账号认名字
-//!   （这台机器上的别名、那台机器说的名字）、编号（`--json` 里的 `accounts[].id`）；那台机器上能挑的只有一个时不用写
+//!   （这台机器上的别名、那台机器说的名字）、编号（`--json` 里的 `accounts[].id`）；那台机器上能挑的只有一个时不用写。`--review`：这个会话打开
+//!   并行评审（由谁评审是那台机器上选的：`FarLauncher::reviewer`）
 //! - 加 `--json`（界面 App，PROTOCOL 9.5）：起一个、等它在服务器上登记好，stdout 一份文档（新会话的编号、`remote list --json` 里
 //!   它那一项），不接进去。`--digest 摘要`：App 列出来时看到的模板的摘要（那台机器上改过了就不起：`changed`）。失败时设了
 //!   `CCA_EVENTS` 的话另记一条 `fail` 事件（原因的话和 stderr 的一样）
@@ -46,7 +47,7 @@ const DEFAULT_SIZE: Size = Size { cols: 120, rows: 36 };
 const LINE_MAX: usize = 500;
 
 const USAGE: &str =
-    "用法：cca remote launch [机器] [模板] [--account 账号] [--line 开场白]（不写模板是列出能用的；起好以后接进去）";
+    "用法：cca remote launch [机器] [模板] [--account 账号] [--line 开场白] [--review]（不写模板是列出能用的；起好以后接进去）";
 
 fn usage() -> R<()> {
     crate::err!("{USAGE}");
@@ -146,6 +147,19 @@ fn pick_for<'a>(l: &'a FarLauncher, t: &FarTemplate, want: Option<&str>) -> Resu
     }
 }
 
+/// 起这个模板时能不能打开并行评审；Err：为什么不能（那台机器上还没选由谁评审、cca 是旧版）
+fn review_ok(l: &FarLauncher, t: &FarTemplate) -> Result<(), String> {
+    if l.reviewer(&t.tool).is_some() {
+        return Ok(());
+    }
+    let tool = crate::core::tool::tools().iter().find(|x| x.name == t.tool);
+    let (product, cmd) = tool.map_or(("", "cca"), |x| (x.product, x.cmd));
+    Err(match l.reviews {
+        None => format!("「{}」上的 cca 是旧版，起会话时打不开并行评审：先把它更新到最新版，或者不写 --review", l.peer),
+        Some(_) => format!("「{}」上还没选 {product} 的会话由谁评审：先在那台机器上运行 {cmd} reviewer，或者不写 --review", l.peer),
+    })
+}
+
 /// 启动器说不起的原因（LAUNCHED 的 code）：照这一头说（那台机器写的 text 是给手机看的，不认识的 code 才用它）
 fn refused_text(code: &str, text: &str) -> String {
     let s = match code {
@@ -164,6 +178,7 @@ fn refused_text(code: &str, text: &str) -> String {
         "swarm" => {
             "模板圈给队员的账号在那台机器上都没有了，或者只剩选的领队这一个：--account 换一个账号当领队，或者在那台机器上改模板"
         }
+        "no_reviewer" => "那台机器上还没选由谁评审，或者选的账号不在了：在那台机器上重新选，或者不写 --review",
         "bad" => "那台机器看不懂这个请求（两边的 cca 版本差得太多：更新一下）",
         _ if !text.is_empty() => return text.to_string(),
         _ => return format!("那台机器没起（{code}）"),
@@ -270,10 +285,12 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     let mut pos: Vec<&str> = Vec::new();
     let (mut line, mut size, mut digest, mut as_json) = (None::<String>, None::<Size>, None::<String>, false);
     let mut account = None::<String>;
+    let mut review = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" if !as_json => as_json = true,
+            "--review" => review = true,
             "--line" | "--size" | "--digest" | "--account" => {
                 let Some(v) = it.next() else { return usage() };
                 match a.as_str() {
@@ -295,7 +312,8 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
             s => pos.push(s),
         }
     }
-    if pos.len() > 2 || (pos.is_empty() && (as_json || line.is_some() || size.is_some() || digest.is_some() || account.is_some())) {
+    let told = as_json || review || line.is_some() || size.is_some() || digest.is_some() || account.is_some();
+    if pos.len() > 2 || (pos.is_empty() && told) {
         return usage();
     }
     let all = peers::load();
@@ -399,6 +417,11 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
         Ok(a) => a,
         Err((code, why)) => return fail(code, &why),
     };
+    if review {
+        if let Err(why) = review_ok(l, t) {
+            return fail(EXIT_USAGE, &why);
+        }
+    }
     if !l.online {
         return fail(EXIT_RELAY, &format!("「{}」暂时没连着服务器：过一会儿再试", l.peer));
     }
@@ -432,6 +455,9 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     }
     if let Some(a) = acct {
         ask.set("a", a.id.as_str());
+    }
+    if review {
+        ask.set("rv", true);
     }
     if let Some(g) = crate::py::proc::getenv("CCA_GRANT").filter(|s| s.starts_with("risk_conflict")) {
         ask.set("g", g.as_str());
@@ -528,6 +554,8 @@ mod tests {
             "busy",
             "rate",
             "spawn",
+            "swarm",
+            "no_reviewer",
         ] {
             assert_ne!(refused_text(code, ""), refused_text("bad", ""), "{code}");
         }
@@ -567,6 +595,7 @@ mod tests {
             more: 0,
             templates: Vec::new(),
             accounts,
+            reviews: None,
         };
         let l = launcher(Some(vec![
             acct("1111111111111111", "claude", "工作", "主力"),
@@ -592,6 +621,13 @@ mod tests {
         assert_eq!(id(pick_for(&old, &claude, Some("工作"))), Err(EXIT_USAGE));
         assert_eq!(row(&l, &claude), "Mac mini  0a1b2c3d  修 bug  claude  工作、Alice  ~/work");
         assert_eq!(row(&old, &claude), "Mac mini  0a1b2c3d  修 bug  claude  启动时选账号  ~/work");
+        // --review：那台机器上选好了由谁评审的工具才行
+        let picked = FarLauncher { reviews: Some(vec![("claude".into(), "codex".into())]), ..l.clone() };
+        assert_eq!((picked.reviewer("claude"), picked.reviewer("codex")), (Some("codex"), None));
+        assert_eq!(review_ok(&picked, &claude), Ok(()));
+        let why = review_ok(&picked, &codex).unwrap_err();
+        assert!(why.contains("还没选 Codex 的会话由谁评审") && why.contains("cca codex reviewer"), "{why}");
+        assert!(review_ok(&old, &claude).unwrap_err().contains("旧版"));
     }
 
     #[test]

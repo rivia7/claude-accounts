@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// 并行评审（docs/dev/review.md）在界面里的几处：设置里「并行评审」那一节（ReviewerSection；导图顶上的「评审设置…」弹出来的也是它），
+// 并行评审（docs/dev/review.md）在界面里的几处：设置里「并行评审」那一节（ReviewerSection；导图顶上的「评审设置…」弹出来的也是它），启动会话的弹层里的开关（ReviewToggle），
 // 「会话与评审」页的「评审导图」（ReviewMapContent，页面本身在 CostSessions.swift；顶上是「并行评审怎么用」ReviewGuide），
 // 「远程会话」页里 Codex、Antigravity 的会话等着定的意见（RemoteSessionsPage.swift 的 RemoteReviewStrip）。
 
@@ -18,7 +18,7 @@ struct ReviewerSection: View {
                 Section {
                     block(t, label: Texts.reviewerFor(t), off: Texts.reviewerOff)
                     if model.reviewerAccounts(for: t).isEmpty && model.reviewerChoice(t) == .off { caption(Texts.reviewerNeedsAccount(t)) }
-                    if i == tools.count - 1 { caption(Texts.reviewerCaption) }
+                    if i == tools.count - 1 { caption(Texts.reviewerCaption(perSession: model.reviewPerSession)) }
                 } header: {
                     if i == 0 { Text("并行评审") }
                 }
@@ -92,6 +92,22 @@ struct ReviewerSection: View {
     }
 }
 
+/// 启动会话的弹层里的「并行评审」（「开协作」、在别的机器上「新建会话」）：这个会话每做完一轮请选好的账号看一遍（`--review`），默认关着、不记；下面一句说
+/// 由谁评审、对话会发给它。选好了由谁评审的才放
+struct ReviewToggle: View {
+    let on: Binding<Bool>
+    let note: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle(Texts.reviewLaunch, isOn: on)
+                .toggleStyle(.checkbox)
+            Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // MARK: - 评审导图
 
 /// 「会话与评审」页的「评审导图」（cca 给的 `reviews`，PROTOCOL 2.2）：顶上是「并行评审怎么用」，现在请谁评审，评过的会话（三种工具的）各请过谁、
@@ -117,7 +133,7 @@ struct ReviewMapContent: View {
             VStack(alignment: .leading, spacing: 12) {
                 ReviewerLine()
                 if sessions.isEmpty {
-                    Text(Texts.reviewMapEmpty(on: model.reviewerOn))
+                    Text(Texts.reviewMapEmpty(on: model.reviewerOn, perSession: model.reviewPerSession))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -154,7 +170,7 @@ struct ReviewMapContent: View {
     }
 }
 
-/// 导图顶上那一行：现在请谁、用什么模型（一种工具的会话一句；都没开的只说一句关着）；「评审设置…」就地改（和设置窗口里的是同一节）
+/// 导图顶上那一行：现在请谁、用什么模型（一种工具的会话一句，最后说只评启动时打开了的；都没选的只说一句）；「评审设置…」就地改（和设置窗口里的是同一节）
 private struct ReviewerLine: View {
     @Environment(AppModel.self) private var model
     private let open = State<Bool>(initialValue: false)
@@ -164,8 +180,9 @@ private struct ReviewerLine: View {
         if !model.reviewersPerTool {
             return tools.contains(.claude) ? model.reviewer(.claude).map { [Texts.reviewerNow($0, knobs: model.reviewerKnobs(.claude) ?? $0.knobs)] } ?? [] : []
         }
-        guard model.reviewerOn else { return tools.isEmpty ? [] : [Texts.reviewerAllOff] }
+        guard model.reviewerOn else { return tools.isEmpty ? [] : [Texts.reviewerAllOff(perSession: model.reviewPerSession)] }
         return tools.compactMap { t in model.reviewer(t).map { Texts.reviewerNow(for: t, $0, knobs: model.reviewerKnobs(t) ?? $0.knobs) } }
+            + (model.reviewPerSession ? [Texts.reviewerWhen] : [])
     }
 
     var body: some View {

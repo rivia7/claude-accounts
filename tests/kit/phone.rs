@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 593;
+pub const KIT_CHECKS: u32 = 595;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -544,8 +544,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
         "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "android" => "3.7.9\u{202e}", "remote" => true, "allow" => "view", "cost_line" => true,
-        // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）
-        "inline" => true, "lan" => false,
+        // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）；并行评审启动时才打开（review_launch，旧版的没有）
+        "inline" => true, "lan" => false, "review_launch" => 1,
         // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
         "cost_review" => obj! {
             "model" => "codex-auto-review", "as" => "gpt-6-astra", "default" => "gpt-6-luna",
@@ -831,7 +831,9 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             obj! { "i" => "FFFFFFFFFFFFFFFF", "k" => "claude", "n" => "大写的编号" },
             obj! { "i" => "1111222233334444", "k" => "vim", "n" => "别的工具" },
             obj! { "k" => "claude", "n" => "没有编号" }
-        ]
+        ],
+        // 起会话时能打开并行评审的工具，各由哪种工具评审（4.1.28 起）：不认识的工具、自己评自己的不要
+        "rv" => obj! { "claude" => "codex", "codex" => "vim", "agy" => "agy", "vim" => "claude" }
     };
     let launched = |payload: &str, want: Value| obj! { "payload_hex" => hx(payload.as_bytes()), "want" => want };
     let new_sid = crypto::token_hex(16);
@@ -864,7 +866,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "accounts" => list![
                     obj! { "i" => "0011223344556677", "k" => "claude", "n" => "主力[31m", "aid" => "cd".repeat(16) },
                     obj! { "i" => "8899aabbccddeeff", "k" => "codex", "n" => "x".repeat(64), "aid" => "" }
-                ]
+                ],
+                "rv" => obj! { "claude" => "codex" }
             },
             "ask" => obj! { "t" => "0123abcd", "h" => "0123456789abcdef", "c" => 100, "r" => 30, "l" => "你好", "a" => "0011223344556677" },
             "bad_lines" => list!["", "   ", "a\u{1b}b", "a\nb", "字".repeat(501)],
@@ -923,6 +926,9 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         (got.obj().len(), relay::cols(&got, &["v", "t", "h", "c", "r"])),
         (5, list![1, "0123abcd", "0123456789abcdef", 100, 30])
     );
+    // 打开并行评审的多一个 rv
+    let got = launch_frame("launch_frame_review");
+    assert_eq!((got.obj().len(), relay::cols(&got, &["a", "rv"])), (7, list!["0011223344556677", true]));
     // 签名：ssh-keygen 认
     let s = &out["sign"];
     assert!(s["pub"].str().starts_with("ssh-ed25519 "), "{s}");
@@ -1473,15 +1479,22 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     let acct = accts[0]["i"].str().to_string();
     assert!(acct.len() == 16 && acct.bytes().all(|c| c.is_ascii_hexdigit()), "{acct}");
     assert!(g.rows().iter().all(|r| r.get("sid").is_none()), "启动器不是会话");
-    // 起一个：挑 alice、带开场白，窗口是手机说的；起来了马上接进去
-    let r = g.run(&["launch", &pid, &tid, "--size", "120x40", "--line", "看一下 README", "--account", &acct]);
+    // 并行评审：那台机器上还没选由谁评审，说明里一个都没有；选了 ChatGPT 的 bob 以后起会话时能打开
+    assert_eq!(launcher["rv"], obj! {}, "{launcher}");
+    fsx::write(a.cca.join("codex.json"), r#"{"bob@example.com": "US-A"}"#);
+    a.ok(&["reviewer", "codex"]);
+    wait_for("手机看到能打开并行评审", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].get("rv").is_some_and(|v| *v == obj! { "claude" => "codex" }))
+    });
+    // 起一个：挑 alice、带开场白、打开并行评审，窗口是手机说的；起来了马上接进去
+    let r = g.run(&["launch", &pid, &tid, "--size", "120x40", "--line", "看一下 README", "--account", &acct, "--review"]);
     assert_eq!(r.code, 0, "{} {}", r.out, r.err);
     let sid = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
     let mut p = g.attach(&pid, &sid, &["--fresh", "--size", "120x40"]);
     p.wait_open();
     wait_for("手机直接连上了刚起的会话", secs(10), || has(&p.err(), "direct"));
     wait_for("手机看到会话里的客户端", secs(20), || {
-        has(&p.out(), "'--effort', 'high', '--fast-mode', 'on', '--model', 'opus', '--', '看一下 README']>")
+        has(&p.out(), "'--review', '--', '--effort', 'high', '--fast-mode', 'on', '--model', 'opus', '--', '看一下 README']>")
     });
     p.type_in(b"exit 0\r");
     assert_eq!(p.wait(), 0, "{}", String::from_utf8_lossy(&p.err()));
@@ -1817,7 +1830,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         (r.code, r.out.trim()),
         (
             0,
-            "done 以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob）评审，用 gpt-6.3-astra · xhigh · Fast：每一轮的对话会发给 OpenAI，用这个账号的额度"
+            "done Claude Code 的会话由 ChatGPT（bob）评审，用 gpt-6.3-astra · xhigh · Fast。启动时打开了的会话才评审（终端里是 cca --review）：每一轮的对话会发给 OpenAI，用这个账号的额度"
         ),
         "{}",
         r.err
@@ -1827,7 +1840,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     relay::join_gap();
     // 换评审用的思考强度：同一条命令后面带着那一项；改回默认的是 default
     let r = g.run(&["manage", &pid, "reviewer", &bob, "--effort", "high"]);
-    assert_eq!((r.code, r.out.trim()), (0, "done 评审改用 gpt-6.3-astra · high · Fast：开着的会话从下一次评审起用它"), "{}", r.err);
+    assert_eq!((r.code, r.out.trim()), (0, "done 评审改用 gpt-6.3-astra · high · Fast：正在评审的会话从下一次起用它"), "{}", r.err);
     assert!(said().contains(&format!("{who} --effort high |grant= |")), "{}", said());
     relay::join_gap();
     let r = g.run(&["manage", &pid, "reviewer", &bob, "--fast", "default"]);
@@ -1838,7 +1851,7 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!((r.code, r.out.trim()), (1, "refused unsupported 这个账号做不了这一项"), "{}", r.err);
     relay::join_gap();
     let r = g.run(&["manage", &pid, "reviewer", "off"]);
-    assert_eq!((r.code, r.out.trim()), (0, "done 并行评审关掉了：开着的会话也不再评审"), "{}", r.err);
+    assert_eq!((r.code, r.out.trim()), (0, "done Claude Code 的会话不请评审了：正在评审的会话也停下"), "{}", r.err);
     assert!(said().contains("reviewer off |grant= |"), "{}", said());
     relay::join_gap();
     // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
@@ -2294,6 +2307,8 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     assert_eq!((st["allow"].str(), st["remote"].clone()), ("control", Value::Bool(false)), "{st}");
     // 普通屏幕、局域网直连的开关（config.json 里没写：普通屏幕关着、局域网直连开着，host_of）
     assert_eq!((st["inline"].clone(), st["lan"].clone()), (Value::Bool(false), Value::Bool(true)), "{st}");
+    // 这一版的并行评审启动会话时才打开（host_of 的 review_launch）：选了评审账号的说法照它分
+    assert_eq!(st["review_launch"].as_bool(), Some(true), "{st}");
     // 「状态栏里显示本次金额」的开关（config.json 里没写：开着，host_of）；alice 没在用，没有本次金额（row_of）
     assert_eq!((st["cost_line"].clone(), acct["usd"].clone(), acct["usd_n"].f64()), (Value::Bool(true), Value::Null, 0.0), "{st}");
     // 自动审查的等效模型（config.json 里没写：默认的 gpt-6-luna；能选的照 cca 的价格表，名字是 cca 给的）

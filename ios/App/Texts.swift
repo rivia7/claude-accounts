@@ -648,6 +648,7 @@ enum Texts {
         case "swarm":
             return picked ? "模板圈给队员的账号在电脑上都已不存在，或只剩选择的这个账号（领队的账号不能当队员）。请换一个账号，或在电脑上修改这个模板"
                 : "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
+        case "no_reviewer": return "电脑上还没选由谁评审，或选的账号已不存在，没有启动。列表已刷新：可以不打开「并行评审」再启动，或先在电脑上选好评审账号"
         case "risk_blocked":
             return nonEmpty(text) ?? "这个账号或它的出口涉及封号，电脑没有启动。请先换个节点或撤销封号标记"
         case "risk_confirm":
@@ -782,13 +783,12 @@ enum Texts {
             // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
             return "「\(machine)」" + (nonEmpty(text) ?? "已改好：" + sessionLimitSaid(key, n, window: nil))
         case .reviewer(let a, let tool):
-            // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里（哪种工具的会话：旧版 cca 只有 Claude Code 的）
+            // cca 说的那句（由谁评审、对话发给谁，不请评审了，本来就是）；没说的照这里（哪种工具的会话：旧版 cca 只有 Claude Code 的）
             let program = cliProduct(tool) ?? tool
-            return "「\(machine)」：" + (nonEmpty(text) ?? (a == nil ? (tool == "claude" ? "并行评审已关闭" : "\(program) 会话的并行评审已关闭")
-                : "之后启动的 \(program) 会话每做完一轮，请\(who)评审"))
+            return "「\(machine)」：" + (nonEmpty(text) ?? (a == nil ? "\(program) 的会话不请评审了" : "\(program) 的会话由\(who)评审"))
         case .reviewerKnob:
             // cca 说的那句（改成用什么、本来就是）；没说的照这里
-            return "「\(machine)」：" + (nonEmpty(text) ?? "评审的设置已改好：开着的会话从下一次评审起用它")
+            return "「\(machine)」：" + (nonEmpty(text) ?? "评审的设置已改好：正在评审的会话从下一次起用它")
         case .browserBackup:
             // cca 说的那句（备份好了谁的、多大）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "在电脑上备份好了\(who)的浏览器资料")

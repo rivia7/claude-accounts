@@ -503,7 +503,7 @@ enum Pages {
         hosts.contains { !$0.host.reviewerBlocks.isEmpty || !$0.host.reviews.isEmpty || $0.host.reviewsLeftOut }
     }
 
-    /// 并行评审开着（哪种工具的会话开着都算），或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口
+    /// 选了由谁评审（哪种工具的会话都算），或者有评审过的会话：看不了折合金额时也给「会话与评审」的入口
     static func reviewsInUse(_ hosts: [(peer: Peer, host: HostStatus)]) -> Bool {
         hosts.contains { $0.host.reviewerOn || !$0.host.reviews.isEmpty }
     }
@@ -535,7 +535,7 @@ enum Pages {
 }
 
 extension HostStatus {
-    /// 并行评审开着：哪种工具的会话请了评审都算（旧版的 cca 只有 Claude Code 的那一份）
+    /// 选了由谁评审：哪种工具的会话都算（旧版的 cca 只有 Claude Code 的那一份，选了就开着）
     var reviewerOn: Bool { reviewerBlocks.contains { $0.reviewer != .off } }
 
     /// 几个账号要留意（高风险、疑似封号、已封号、在关联度过高的一组里）

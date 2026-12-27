@@ -405,10 +405,10 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                     MenuRow("账号风控设置", Glyph.LockShield, sub = Texts.riskSettingsNow(rs), more = true, enabled = ok) { riskPage = "" }
                 }
                 // 并行评审请哪个账号、用什么模型（Mac App 设置里的「并行评审」）：点开选一个就请电脑换（cca [codex|agy] reviewer）。三种工具的会话
-                // 各选一份的（新版的 cca）下面一行说哪几种开着，旧版的说现在请的谁
+                // 各选一份的（新版的 cca）下面一行说哪几种选好了，旧版的说现在请的谁
                 if (st != null && MachineMenu.offersReviewer(st)) {
                     val sub = if (st.reviewers.isEmpty()) Texts.reviewerNow(st.reviewer ?: HostReviewer.Off, st.accounts, st.reviewerKnobs)
-                        else Texts.reviewerSummary(st.reviewers)
+                        else Texts.reviewerSummary(st.reviewers, st.reviewPerSession)
                     MenuRow("并行评审", Glyph.CheckCircle, sub = sub, more = true, enabled = ok) { reviewerAt = ReviewerOptions.start(st) }
                 }
             }

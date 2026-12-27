@@ -202,7 +202,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
         "session_limits" to limitsJSON(s.sessionLimits), "reviewer" to reviewerJSON(s.reviewer), "reviewer_knobs" to knobsJSON(s.reviewerKnobs),
-        "reviewers" to reviewersJSON(s.reviewers),
+        "reviewers" to reviewersJSON(s.reviewers), "review_launch" to s.reviewPerSession,
         "reviews" to s.reviews.map(::reviewedJSON), "reviews_left_out" to s.reviewsLeftOut, "browser_macs" to macsJSON(s.macs),
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
@@ -421,7 +421,7 @@ fun launcherJSON(l: HostLauncher): Map<String, Any?> {
     val accounts = l.info.accounts?.map { a -> mapOf("i" to a.id, "k" to a.tool, "n" to a.name, "aid" to a.aid) }
     return mapOf(
         "sid" to l.sid, "online" to l.online, "busy" to l.busy, "machine" to l.info.machine, "more" to l.info.more, "t" to t, "accounts" to accounts,
-        "launch" to l.info.canLaunch, "m" to l.info.canManage,
+        "rv" to l.info.reviews, "launch" to l.info.canLaunch, "m" to l.info.canManage,
     )
 }
 
@@ -773,7 +773,8 @@ fun main(argv: Array<String>) {
                 put("fail no_template")
                 finish(1)
             }
-            when (val r = client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), optAfter(args, "--account"), optAfter(args, "--grant"))) {
+            val review = "--review" in args
+            when (val r = client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), optAfter(args, "--account"), review, optAfter(args, "--grant"))) {
                 is LaunchResult.Launched -> {
                     put("launched ${r.sid}")
                     finish(0)

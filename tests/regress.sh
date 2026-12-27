@@ -3628,8 +3628,8 @@ run cca ls >/dev/null 2>&1
 
 fi
 if sect 10f5 after 10f.end; then
-# 10f5. 并行评审（docs/dev/review.md）：cca reviewer 选一个 ChatGPT / Gemini 账号，以后启动的交互的 Claude Code 会话带上 cca 的 mod（--plugin-dir）和
-# 这台机器上的接收进程（CCA_REVIEW_SOCK），每做完一轮由它经 cca codex|agy @账号 -- app-server|acp 请那个账号看。这里查真的 cca 起的两头：会话多带的
+# 10f5. 并行评审（docs/dev/review.md）：cca reviewer 选好由哪个 ChatGPT / Gemini 账号评审，启动时加了 --review 的交互的 Claude Code 会话带上 cca 的 mod
+# （--plugin-dir）和这台机器上的接收进程（CCA_REVIEW_SOCK），每做完一轮由它经 cca codex|agy @账号 -- app-server|acp 请那个账号看。这里查真的 cca 起的两头：会话多带的
 # 参数和环境、评审的那个进程的限制（命令在沙箱里，只写得了项目的副本和它的 TMPDIR；加不上就不启动）。假的 claude 扮演 mod（$T/review_post 里一行一个请求，收到的回话记进 claude.log），假的
 # Codex、agy 照记录里写的说（tests/tool/fake/reviewer.rs，收到的记在 review.log）。接收进程自己的行为在 tests/review.rs（unit 一节）。
 # 账号：Claude 的 alice（被评审的），ChatGPT 的 dave，这一节加的 Gemini 的 alice（最后删掉，同 10f4）。
@@ -3639,21 +3639,22 @@ if sect 10f5 after 10f.end; then
 printf '#!/bin/bash\n[ "$1" != review-open ] || export CCA_SELF="%s"\nexec "%s" "$@"\n' "$T/rvself" "${HELPERWRAP:-$HELPER_BIN}" > "$T/rvhelper"
 printf '#!/bin/bash\n[ "$1" != launch-args ] || exit 134\nexec "%s" "$@"\n' "${HELPERWRAP:-$HELPER_BIN}" > "$T/rvbroken"
 chmod 755 "$T/rvself" "$T/rvhelper" "$T/rvbroken"
-rv() {   # rv 说的话 [环境…]：起一个 alice 的会话，做完一轮（用户说了这句话），等评审的结果。cca 说的在 $rvo、退出码 $rvrc；评审的结果在 $rvn（一行 JSON，
-	# 没有评审是空的）；$rva 是 claude 的参数，$rvs 是接收进程的 socket
+rvf=--review
+rv() {   # rv 说的话 [环境…]：起一个 alice 的会话（带着 $rvf：--review，空的是没要评审），做完一轮（用户说了这句话），等评审的结果。cca 说的在 $rvo、
+	# 退出码 $rvrc；评审的结果在 $rvn（一行 JSON，没有评审是空的）；$rva 是 claude 的参数，$rvs 是接收进程的 socket
 	local say="$1"; shift
 	: > claude.log; : > codex.log; : > agy.log; rm -f review.log claude-validate.log
 	printf '%s\n' '{"v":1,"op":"hello"}' "{\"v\":1,\"op\":\"turn\",\"rows\":[{\"u\":\"1\",\"r\":\"user\",\"t\":\"$say\"},{\"u\":\"2\",\"r\":\"assistant\",\"t\":\"做完了\"}]}" next > "$T/review_post"
-	rvo=$(run CCA_HELPER="$T/rvhelper" "$@" CCA_TTY="$(ans)" cca @alice 2>&1); rvrc=$?
+	rvo=$(run CCA_HELPER="$T/rvhelper" "$@" CCA_TTY="$(ans)" cca @alice $rvf 2>&1); rvrc=$?
 	rva=$(lastline ARGS); rvn=$(sed -n 's/^next 200 //p' claude.log); rvs=$(sed -n 's/^REVIEW: \(.*\) CCA_REVIEWER=unset$/\1/p' claude.log)
 }
 rv_gone() { local i; for i in $(seq 1 150); do [ "$(ls -A "$H/.cca/review" 2>/dev/null)" = checked.json ] && [ ! -e "$rvs" ] && return 0; sleep 0.1; done; return 1; }   # 接收进程收场了（说明最后删）：这个会话的一点都不剩
 out=$(run cca help 2>&1); o1=$(run cca reviewer 2>&1); rvl=$(cfgv 'c["codex"].get("last")')
-o2=$(runev cca reviewer codex:dave 2>&1); r2=$?; e2=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "请 ChatGPT（dave@example.com）评审" in e["message"] and "发给 OpenAI" in e["message"]' && echo y)
+o2=$(runev cca reviewer codex:dave 2>&1); r2=$?; e2=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "由 ChatGPT（dave@example.com）评审" in e["message"] and "启动时打开了的会话才评审（终端里是 cca --review）" in e["message"] and "发给 OpenAI" in e["message"]' && echo y)
 rvj=$(run cca reviewer --json 2>/dev/null); rvid=$(basename "$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)")
 o3=$(runev cca reviewer claude:alice 2>&1); r3=$?; e3=$(evq 'e["ev"] == "fail" and "用法：cca reviewer codex[:账号]" in e["message"]' && echo y)
 o4=$(run cca reviewer codex:nobody 2>&1); r4=$?
-ok "cca reviewer：不写是看现在的（关着）；codex:账号 选它（说清楚用什么模型、对话会发给谁，result 事件 reviewer），存进 config.json 的 reviewer（工具:账号目录名）；--json 给 App；同一种工具的（Claude Code 的会话不请 Claude）、没有的账号不改" 'printf "%s" "$out" | grep -qF "cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]" && printf "%s" "$o1" | grep -qx "Claude Code 会话的并行评审：关着" && [ $r2 -eq 0 ] && [ "$e2" = y ] && cfgok "c[\"reviewer\"] == \"codex:$rvid\" and \"reviewer_knobs\" not in c" && printf "%s" "$rvj" | jok "d[\"kind\"] == \"reviewer\" and has(d[\"reviewer\"], {\"tool\": \"codex\", \"id\": \"$rvid\", \"key\": \"dave@example.com\", \"name\": \"dave@example.com\", \"model\": \"gpt-6.3-astra\", \"effort\": \"xhigh\", \"fast\": True}) and d[\"sessions\"] == []" && [ $r3 -eq 1 ] && [ "$e3" = y ] && [ $r4 -ne 0 ] && [ -n "$o4" ]'
+ok "cca reviewer：不写是看现在的（还没选）；codex:账号 选它（说清楚用什么模型、启动时怎么打开、对话会发给谁，result 事件 reviewer），存进 config.json 的 reviewer（工具:账号目录名）；--json 给 App；同一种工具的（Claude Code 的会话不请 Claude）、没有的账号不改" 'printf "%s" "$out" | grep -qF "cca [codex|agy] reviewer [claude|codex|agy[:账号]] [--model 模型] [--effort 强度] [--fast on|off]" && printf "%s" "$o1" | grep -qx "Claude Code 的会话由谁评审：还没选" && [ $r2 -eq 0 ] && [ "$e2" = y ] && cfgok "c[\"reviewer\"] == \"codex:$rvid\" and \"reviewer_knobs\" not in c" && printf "%s" "$rvj" | jok "d[\"kind\"] == \"reviewer\" and has(d[\"reviewer\"], {\"tool\": \"codex\", \"id\": \"$rvid\", \"key\": \"dave@example.com\", \"name\": \"dave@example.com\", \"model\": \"gpt-6.3-astra\", \"effort\": \"xhigh\", \"fast\": True}) and d[\"sessions\"] == []" && [ $r3 -eq 1 ] && [ "$e3" = y ] && [ $r4 -ne 0 ] && [ -n "$o4" ]'
 o1=$(runev cca reviewer --effort high --fast off 2>&1); r1=$?; e1=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "评审改用 gpt-6.3-astra · high" in e["message"]' && echo y); k1=$(cfgv 'c.get("reviewer_knobs")'); o2=$(run cca reviewer log 2>&1)
 o3=$(runev cca reviewer --effort ultra 2>&1); r3=$?; e3=$(evq 'e["ev"] == "fail" and "没有这个思考强度：ultra" in e["message"]' && echo y); run cca reviewer --effort default --fast default >/dev/null 2>&1; r4=$?
 ok "cca reviewer --model / --effort / --fast：改评审用的模型、思考强度、快速模式（config.json 的 reviewer_knobs，只记改过的，default 换回默认的）；不认得的不改、说为什么；cca reviewer log 看评审过的会话" '[ $r1 -eq 0 ] && [ "$e1" = y ] && printf "%s" "$o2" | grep -qF "没有评审过的会话" && [ $r3 -eq 1 ] && [ "$e3" = y ] && [ $r4 -eq 0 ] && printf "%s" "$k1" | grep -q "high" && cfgok "\"reviewer_knobs\" not in c"'
@@ -3664,7 +3665,7 @@ rv '改 a.txt SAY{a.txt:1 写错了}'; rvp=$(pwd -P)
 rvc=$(grep '^ARGS: .* app-server$' codex.log | tail -n 1); rve=$(grep -A1 '^ARGS: .* app-server$' codex.log | grep '^ENV: ' | tail -n 1); rvv=$(cat claude-validate.log 2>/dev/null)
 rvtmp=$(printf '%s\n' "$rvc" | sed -n 's/.*"\([^"]*\.tmp\)\/work" = "write".*/\1/p')
 rv_gone; rvg=$?
-ok "选了评审的账号：交互的 Claude Code 会话带着 cca 的 mod（--plugin-dir 是 ~/.cca/review 里这个会话自己的一份，启动前在临时的家目录里核对过）和接收进程的 socket；做完一轮请 ChatGPT 的账号看，它的意见交回会话" '[ $rvrc -eq 3 ] && printf "%s" "$rva" | grep -qE -- "--plugin-dir=$H/\.cca/review/[0-9a-f]{8}\.mod( |$)" && printf "%s" "$rvs" | grep -qE "/[0-9a-f]{8}\.sock$" && [ "$(printf "%s\n" "$rvv" | grep -c "^VALIDATE $H/.cca/review/[0-9a-f]*\.mod HOME=$H/.cca/review/\.check-[0-9]* CCA_T=unset ")" = 1 ] && grep "^ev 200 " claude.log | tail -n 1 | grep -qF "评审中（ChatGPT · dave@example.com）…" && printf "%s" "$rvn" | jok "d[\"busy\"] is False and [x[\"kind\"] for x in d[\"items\"]] == [\"finding\"] and d[\"items\"][0][\"text\"] == \"- 写错了\" and \"a.txt:1 写错了\" in d[\"items\"][0][\"claude\"]"'
+ok "启动时加了 --review：交互的 Claude Code 会话带着 cca 的 mod（--plugin-dir 是 ~/.cca/review 里这个会话自己的一份，启动前在临时的家目录里核对过）和接收进程的 socket；做完一轮请 ChatGPT 的账号看，它的意见交回会话" '[ $rvrc -eq 3 ] && ! printf "%s" "$rva" | grep -q -- "--review" && printf "%s" "$rva" | grep -qE -- "--plugin-dir=$H/\.cca/review/[0-9a-f]{8}\.mod( |$)" && printf "%s" "$rvs" | grep -qE "/[0-9a-f]{8}\.sock$" && [ "$(printf "%s\n" "$rvv" | grep -c "^VALIDATE $H/.cca/review/[0-9a-f]*\.mod HOME=$H/.cca/review/\.check-[0-9]* CCA_T=unset ")" = 1 ] && grep "^ev 200 " claude.log | tail -n 1 | grep -qF "评审中（ChatGPT · dave@example.com）…" && printf "%s" "$rvn" | jok "d[\"busy\"] is False and [x[\"kind\"] for x in d[\"items\"]] == [\"finding\"] and d[\"items\"][0][\"text\"] == \"- 写错了\" and \"a.txt:1 写错了\" in d[\"items\"][0][\"claude\"]"'
 ok "评审的 Codex 照平时那样经 cca 启动（它自己的出口、配置目录），命令在沙箱里：在内置的 :read-only 上只放行项目的副本和它的 TMPDIR（都在 ~/.cca 之外、只给自己的文件夹里，收场删掉；TMPDIR 是 bash 到最后启动它时才换上的，前面那一路 cca、辅助程序用原来的），副本的 .git 照样不许写，~/.cca 里的登录凭证和评审自己的目录都是 deny；MCP 服务关掉，副本当成没信任的，网页只查存好的，不弹通知、不记输入历史" '[[ "$rvc" == "ARGS: --no-daemon --disable system_proxy_fallback "* ]] && printf "%s" "$rve" | grep -qF "CODEX_HOME=$H/.cca/codex/accounts/$rvid/codex " && printf "%s" "$rve" | grep -qF "HTTPS_PROXY=http://192.0.2.10:7903 " && printf "%s" "$rvtmp" | grep -qE "/cca-review-[0-9a-f]{8}(-u[0-9]+)?/[0-9a-f]{8}\.tmp$" && [[ "$rvtmp" != "$H/.cca/"* ]] && [ ! -e "$rvtmp" ] && [[ "$rvc" == *" -c permissions.cca.extends=\":read-only\" -c permissions.cca.filesystem={"*"\"$H/.cca/secrets/**\" = \"deny\""*"\"$H/.cca/review/**\" = \"deny\""*"\"$rvtmp/work\" = \"write\", \"$rvtmp/t\" = \"write\", \"$rvtmp/work/.git\" = \"read\"}"*" -c default_permissions=\"cca\" "* ]] && [[ "$rvc" == *" -c mcp_servers={"*"\"docs\"={enabled=false}"* ]] && [[ "$rvc" == *" -c projects={"*"\"$rvtmp/work\"={trust_level=\"untrusted\"}"* ]] && [[ "$rvc" == *" -c notify=[] "* ]] && [[ "$rvc" == *" -c web_search=\"cached\" "* ]] && [[ "$rvc" == *" -c history.persistence=\"none\" "* ]] && ! printf "%s" "$rvc" | grep -q "_remote-hook" && printf "%s" "$rve" | grep -qF " TMPDIR=$rvtmp/t " && [ -s "$T/rvself.log" ] && ! grep -q "cca-review-" "$T/rvself.log"'
 ok "会话结束：评审的对话收进 Codex 的归档（不留在 codex resume 的列表里），接收进程收场、这个会话的文件都删掉；Codex 上次用的账号不变（这个账号不是用户这次挑的）" '[ $rvg -eq 0 ] && "$TESTBIN" check -l "l=$T/review.log" "[x[\"op\"] for x in l] == [\"open\", \"turn\", \"archive\"] and l[0][\"params\"][\"approvalPolicy\"] == \"never\" and l[1][\"thread\"] == l[2][\"thread\"] and \"改 a.txt\" in l[1][\"text\"]" && cfgok "c[\"codex\"][\"last\"] == \"kimi\""'
 # 限制加不上：旧版的 Codex（不认权限配置）、配置里已经有一份叫 cca 的、辅助程序没跑成（一样限制都没打印出来）
@@ -3680,18 +3681,36 @@ touch "$T/agy_acp"; o1=$(run cca reviewer agy 2>&1); rv '改 b.txt ASK SAY{b.txt
 rv_gone; rvg=$?; rm -f "$T/agy_acp"
 ok "请 Gemini 的账号评审：经 cca agy 启动 agy acp --sandbox，数据目录换成这个会话自己的（~/.cca/review/<编号>.agy，权限写在里面）；对话开在一个空的文件夹里，用默认的模型，它问能不能写文件时不许、叫它接着来；意见一样交回会话，结束后都删掉" 'printf "%s" "$o1" | grep -qF "发给 Google" && [ $rvrc -eq 3 ] && printf "%s" "$rvc" | grep -qE -- " --gemini_dir=$H/\.cca/review/[0-9a-f]{8}\.agy acp --sandbox$" && printf "%s" "$rvn" | jok "[x[\"text\"] for x in d[\"items\"]] == [\"- 漏了\"] and \"b.txt:2 漏了\" in d[\"items\"][0][\"claude\"] and d[\"items\"][0][\"title\"].startswith(\"评审（Gemini · alice@example.com）\")" && "$TESTBIN" check -l "l=$T/review.log" "[x[\"op\"] for x in l] == [\"open\", \"model\", \"turn\", \"permission\", \"turn\"] and l[0][\"params\"][\"cwd\"].endswith(\".cwd\") and l[1][\"id\"] == \"gemini-4-neon-xhigh\" and l[3][\"answer\"][\"optionId\"] == \"no\"" && [ $rvg -eq 0 ]'
 ok "评审的 agy 到模型窗口的八成才自己压缩对话（默认的上限有的型号很低，压缩在一轮中间，给它看的记录就没了），TMPDIR 是副本旁边的 t；平时的会话照 agy 自己的" '[[ "$rve" == *" AGY_CLI_AUTO_COMPACT_OVERRIDE=80% "* ]] && [[ "$o2" == *" AGY_CLI_AUTO_COMPACT_OVERRIDE=unset "* ]] && printf "%s" "$rve" | grep -qE " TMPDIR=[^ ]*/cca-review-[0-9a-f]{8}(-u[0-9]+)?/[0-9a-f]{8}\.tmp/t " && ! printf "%s" "$o2" | grep -q "cca-review-" && ! grep -q "cca-review-" "$T/rvself.log"'
-# 不带的：不是交互的会话、别的会话里留下的环境、加载不了 mod 的 Claude Code（说一句）、关掉了
-run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; a1=$(lastline ARGS)
-touch "$T/claude_nomod"; rm -f "$H/.cca/review/checked.json"; rv '甲'; o2=$rvo; r2=$rvrc; a2=$rva; rm -f "$T/claude_nomod"
-o3=$(runev cca reviewer off 2>&1); r3=$?; e3=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "关掉了" in e["message"]' && echo y)
-rv '乙' CCA_REVIEW_SOCK=/elsewhere.sock CCA_REVIEW_JOB=/elsewhere.job; o4=$rvo; a4=$rva; r4=$rvrc; s4=$rvs$rvn; g4=$(grep -c "^REVIEW: " claude.log)
+# 带了 --review 也评审不了的（说一句，会话照常）：不是交互的会话、加载不了 mod 的 Claude Code。没带的：选好了由谁评审也不评，别的会话里留下的环境不带进去
+o1=$(run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans)" cca @alice --review --version 2>&1); a1=$(lastline ARGS)
+touch "$T/claude_nomod"; rm -f "$H/.cca/review/checked.json"; rv '甲'; o2=$rvo; r2=$rvrc; a2=$rva; rm -f "$T/claude_nomod" "$H/.cca/review/checked.json"   # 核对的结果照程序文件记着：换回认 mod 的，重新核对
+rvf=; rv '乙' CCA_REVIEW_SOCK=/elsewhere.sock CCA_REVIEW_JOB=/elsewhere.job; o4=$rvo; a4=$rva; r4=$rvrc; s4=$rvs$rvn; g4=$(grep -c "^REVIEW: " claude.log)
+ok "选好了由谁评审，启动时没带 --review 的会话也不评审：不带 mod，别的会话的 CCA_REVIEW_SOCK、CCA_REVIEW_JOB 也不带进去，什么都不说" 'cfgok "c[\"reviewer\"].startswith(\"agy:\")" && ! printf "%s" "$a4" | grep -q -- "--plugin-dir" && [ $r4 -eq 3 ] && [ -z "$s4" ] && [ "$g4" = 0 ] && ! printf "%s" "$o4" | grep -q "评审"'
+# --review 写在哪都认（@账号 的前面、后面，codex 的前面，cca swarm 的领队），不交给工具；-- 后面的是给工具的，原样交。Codex 的会话是启动参数里的两个钩子
+#（codex_version、codex_nosession 同 10f4）；协作的领队在当前文件夹里开，记的那一份最后删掉
+rm -f "$T/review_post"; : > claude.log; : > codex.log
+run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans)" cca --review @alice -- --review >/dev/null 2>&1; a5=$(lastline ARGS); g5=$(grep -c "^REVIEW: " claude.log)
+run CCA_HELPER="$T/rvhelper" CCA_TTY="$(ans y)" cca swarm @alice --review --allow codex:dave -- 你好 >/dev/null 2>&1; a6=$(lastline ARGS); g6=$(grep -c "^REVIEW: " claude.log)
+echo 0.175.0 > "$T/codex_version"; touch "$T/codex_nosession"; rm -f "$H/.cca/codex/probe.json"; run cca codex reviewer claude:alice >/dev/null 2>&1
+run CCA_TTY="$(ans)" cca codex @dave >/dev/null 2>&1; c0=$(lastline ARGS codex.log)
+run CCA_TTY="$(ans)" cca --review codex @dave >/dev/null 2>&1; c1=$(lastline ARGS codex.log)
+run CCA_TTY="$(ans)" cca codex @dave --review -- --review >/dev/null 2>&1; c2=$(lastline ARGS codex.log)
+rvh() { printf '%s' "$1" | grep -qF "review-hook codex UserPromptSubmit" && printf '%s' "$1" | grep -qF "review-hook codex Stop"; }   # 参数里有评审的两个钩子
+ok "--review 写在 @账号 的前面、后面都认，协作的领队也能带；不交给 Claude Code，-- 后面的那一个原样交" '[ "$g5" = 1 ] && printf "%s" "$a5" | grep -qE -- "--plugin-dir=[^ ]+\.mod .*--review$" && [ "$(printf "%s" "$a5" | grep -o -- "--review" | grep -c .)" = 1 ] && [ "$g6" = 2 ] && printf "%s" "$a6" | grep -qF -- "--plugin-dir=" && printf "%s" "$a6" | grep -qF -- "--allowedTools=mcp__cca_swarm__*" && ! printf "%s" "$a6" | grep -q -- "--review"'
+ok "Codex 的会话一样：带了 --review（写在 codex 前面也认）的启动参数里才有评审的两个钩子，没带的没有" '[ -n "$c0" ] && ! printf "%s" "$c0" | grep -q "review-hook" && rvh "$c1" && ! printf "%s" "$c1" | grep -q -- "--review" && rvh "$c2" && [[ "$c2" == *" --review" ]]'
+run cca codex reviewer off >/dev/null 2>&1; rm -f "$T/codex_version" "$T/codex_nosession" "$H/.cca/codex/probe.json"
+# 没选由谁评审：带 --review 的不启动，说怎么选（不等登录、检测出口以后）
+o3=$(runev cca reviewer off 2>&1); r3=$?; e3=$(evq 'e["ev"] == "result" and e["code"] == "reviewer" and "不请评审了" in e["message"]' && echo y); : > claude.log; : > codex.log
+o6=$(runev cca @alice --review 2>&1); r6=$?; e6=$(evq 'e["ev"] == "fail" and e["message"].startswith("还没选 Claude Code 的会话由谁评审：先运行 cca reviewer codex[:账号]")' && echo y)
+o7=$(run CCA_TTY="$(ans)" cca codex @dave --review 2>&1); r7=$?; o8=$(run CCA_TTY="$(ans)" cca swarm @alice --review --allow codex:dave 2>&1); r8=$?
+ok "没选由谁评审时（off 以后，result 事件 reviewer）带 --review 启动：不启动，说先用哪条命令选（App 里是 fail 事件）；Codex 的会话、协作的领队一样" '[ $r3 -eq 0 ] && [ "$e3" = y ] && cfgok "\"reviewer\" not in c and \"reviewer_codex\" not in c" && [ $r6 -eq 1 ] && [ "$e6" = y ] && [ $r7 -eq 1 ] && printf "%s" "$o7" | grep -qF "还没选 Codex 的会话由谁评审：先运行 cca codex reviewer claude[:账号]" && [ $r8 -eq 1 ] && printf "%s" "$o8" | grep -qF "还没选 Claude Code 的会话由谁评审" && [ ! -s claude.log ] && ! grep -q "^ARGS: .*notify" codex.log'
 # 带着 CCA_REVIEWER 的是评审的那个进程（agent.rs 起的；工具的环境里 child_env 去掉了它，别的会话漏不进来）：找不到它干活的副本就是加不上限制，
 # 不启动（Claude Code 也能当评审以后，三种工具一样）
 rv '丙' CCA_REVIEWER=0a1b2c3d; o5=$rvo; r5=$rvrc; n5=$(grep -c "^ARGS: " claude.log)
-ok "不评审的会话照常启动：--version 这类不是交互的；不支持 mod 的 Claude Code 说一句为什么没有；关掉了（result 事件 reviewer）以后不带，别的会话的 CCA_REVIEW_SOCK、CCA_REVIEW_JOB 也不带进去；带着 CCA_REVIEWER（评审的那个进程才有）、找不到它干活的副本的不启动，说为什么" '! printf "%s" "$a1$a2$a4" | grep -q -- "--plugin-dir" && [ $r2 -eq 3 ] && printf "%s" "$o2" | grep -q "这个会话没有并行评审：这一版 Claude Code 不支持 mod" && [ $r3 -eq 0 ] && [ "$e3" = y ] && cfgok "\"reviewer\" not in c" && [ $r4 -eq 3 ] && [ -z "$s4" ] && [ "$g4" = 0 ] && ! printf "%s" "$o4" | grep -q "评审" && [ $r5 -eq 1 ] && [ "$n5" = 0 ] && printf "%s" "$o5" | grep -qF "没有给它干活的文件夹"'
+ok "带了 --review 也评审不了的会话照常启动，说一句为什么没有：--version 这类不是交互的、不支持 mod 的 Claude Code；带着 CCA_REVIEWER（评审的那个进程才有）、找不到它干活的副本的不启动，说为什么" '! printf "%s" "$a1$a2" | grep -qE -- "--plugin-dir|--review" && printf "%s" "$o1" | grep -q "这个会话没有并行评审：它不是交互的会话" && [ $r2 -eq 3 ] && printf "%s" "$o2" | grep -q "这个会话没有并行评审：这一版 Claude Code 不支持 mod" && [ $r5 -eq 1 ] && [ "$n5" = 0 ] && printf "%s" "$o5" | grep -qF "没有给它干活的文件夹"'
 # 收尾：同 10f4
 run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
-rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/review" "$T/rvself" "$T/rvself.log" "$T/rvhelper" "$T/rvbroken" "$T/review_post" "$T/review.log" "$T/review_talks" "$T/claude-validate.log"
+rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/review" "$H/.cca/swarm" "$T/rvself" "$T/rvself.log" "$T/rvhelper" "$T/rvbroken" "$T/review_post" "$T/review.log" "$T/review_talks" "$T/claude-validate.log"
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None); c["codex"]["last"] = "'"$rvl"'"'
 run cca ls >/dev/null 2>&1
 
@@ -3710,7 +3729,7 @@ ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存）�
 ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）、所有账号的浏览器能一起备份和同步（browser_sync 是 1）、备份和同步分开（browser_sync_now 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1 and d[\"team_upgrade\"] == 1 and d[\"browser_sync\"] == 1 and d[\"browser_sync_now\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello 有账号风控（risk 是 1）；_gui state 的 config.risk：哪种工具的账号查，默认只有 Claude，启动前默认不查（value 是现在的，default 是默认的）" 'jok "d[\"risk\"] == 1" < "$GF/hello.json" && jok "has(d[\"config\"][\"risk\"], {\"claude\": {\"value\": True, \"default\": True}, \"codex\": {\"value\": False, \"default\": False}, \"agy\": {\"value\": False, \"default\": False}, \"intercept\": {\"value\": False, \"default\": False}})" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
-ok "_gui hello：远程会话里能定评审的意见交不交（remote_review 是 1）、三种工具的会话各选评审（reviewers 是 1）；_gui state：config.reviewers 三种工具各一项，config.reviewer 和其中 Claude Code 的那一项一样（旧版的 App 只认它）" 'jok "d[\"remote_review\"] == 1 and d[\"reviewers\"] == 1" < "$GF/hello.json" && jok "sorted(d[\"config\"][\"reviewers\"]) == [\"agy\", \"claude\", \"codex\"] and d[\"config\"][\"reviewer\"] == d[\"config\"][\"reviewers\"][\"claude\"]" < "$GF/state.json"'
+ok "_gui hello：远程会话里能定评审的意见交不交（remote_review 是 1）、三种工具的会话各选评审（reviewers 是 1）、启动时打开了的会话才评审（review_launch 是 1）；_gui state：config.reviewers 三种工具各一项，config.reviewer 和其中 Claude Code 的那一项一样（旧版的 App 只认它）" 'jok "d[\"remote_review\"] == 1 and d[\"reviewers\"] == 1 and d[\"review_launch\"] == 1" < "$GF/hello.json" && jok "sorted(d[\"config\"][\"reviewers\"]) == [\"agy\", \"claude\", \"codex\"] and d[\"config\"][\"reviewer\"] == d[\"config\"][\"reviewers\"][\"claude\"]" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
 fi
 if sect 10g.helper after 10g; then
@@ -4176,11 +4195,11 @@ out=$(run cca session-limits claude_gap 61 2>&1); rc=$?
 out2=$(run cca session-limits smooth 1 2>&1); rc2=$?
 out3=$(runev cca session-limits default 2>&1); rc3=$?
 ok "cca session-limits：超出范围的、不能调的项不改（说能填什么，退出码不是 0）；default 全部改回默认：config.json 里不再写 session_limits" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "gap（0～60）" && printf "%s" "$out" | grep -qF "Claude 的前面加 claude_" && printf "%s" "$out" | grep -qF "0 是不限" && [ $rc2 -ne 0 ] && [ $rc3 -eq 0 ] && printf "%s" "$out3" | grep -qF "已全部改回默认：Claude 单账号同时运行的会话最多 5 个；ChatGPT、Gemini 单账号同时运行的会话最多 10 个" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\"" && cfgok "\"session_limits\" not in c"'
-# 并行评审请哪个账号（config.json 的 reviewer：Mac App 设置里的「并行评审」、手机经远程管理换的也是它；cca reviewer 自己的和会话里怎么评在 10f5）
+# 并行评审由谁评审（config.json 的 reviewer：Mac App 设置里的「并行评审」、手机经远程管理换的也是它；cca reviewer 自己的和会话里怎么评在 10f5）
 rvw0=$(gj state); run cca reviewer codex:dave >/dev/null 2>&1; rvw1=$(gj state); rvwid=$(basename "$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)")
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["reviewer"] = "agy:nobody-000000"'; rvw2=$(gj state)
 run cca reviewer off >/dev/null 2>&1; rvw3=$(gj state)
-ok "_gui state 的 config.reviewer：每项总在，关着时都是 null；选了的是工具、账号目录名、账号表的键和名字，用的模型、强度、快速模式（default 是没改过时的，choices 是能选的）；那个账号不在账号表里了：键和名字是 null" 'printf "%s" "$rvw0" | jok "has(d[\"config\"][\"reviewer\"], {\"tool\": None, \"id\": None, \"key\": None, \"name\": None, \"model\": None, \"effort\": None, \"fast\": None, \"default\": None, \"choices\": None})" && printf "%s" "$rvw1" | jok "(lambda r: has(r, {\"tool\": \"codex\", \"id\": \"$rvwid\", \"key\": \"dave@example.com\", \"name\": \"dave@example.com\", \"model\": \"gpt-6.3-astra\", \"effort\": \"xhigh\", \"fast\": True, \"default\": {\"model\": \"gpt-6.3-astra\", \"effort\": \"xhigh\", \"fast\": True}}) and r[\"model\"] in r[\"choices\"][\"models\"] and r[\"effort\"] in r[\"choices\"][\"efforts\"] and r[\"choices\"][\"fast\"] is True)(d[\"config\"][\"reviewer\"])" && printf "%s" "$rvw2" | jok "has(d[\"config\"][\"reviewer\"], {\"tool\": \"agy\", \"id\": \"nobody-000000\", \"key\": None, \"name\": None})" && printf "%s" "$rvw3" | jok "d[\"config\"][\"reviewer\"][\"tool\"] is None" && cfgok "\"reviewer\" not in c"'
+ok "_gui state 的 config.reviewer：每项总在，没选时都是 null；选了的是工具、账号目录名、账号表的键和名字，用的模型、强度、快速模式（default 是没改过时的，choices 是能选的）；那个账号不在账号表里了：键和名字是 null" 'printf "%s" "$rvw0" | jok "has(d[\"config\"][\"reviewer\"], {\"tool\": None, \"id\": None, \"key\": None, \"name\": None, \"model\": None, \"effort\": None, \"fast\": None, \"default\": None, \"choices\": None})" && printf "%s" "$rvw1" | jok "(lambda r: has(r, {\"tool\": \"codex\", \"id\": \"$rvwid\", \"key\": \"dave@example.com\", \"name\": \"dave@example.com\", \"model\": \"gpt-6.3-astra\", \"effort\": \"xhigh\", \"fast\": True, \"default\": {\"model\": \"gpt-6.3-astra\", \"effort\": \"xhigh\", \"fast\": True}}) and r[\"model\"] in r[\"choices\"][\"models\"] and r[\"effort\"] in r[\"choices\"][\"efforts\"] and r[\"choices\"][\"fast\"] is True)(d[\"config\"][\"reviewer\"])" && printf "%s" "$rvw2" | jok "has(d[\"config\"][\"reviewer\"], {\"tool\": \"agy\", \"id\": \"nobody-000000\", \"key\": None, \"name\": None})" && printf "%s" "$rvw3" | jok "d[\"config\"][\"reviewer\"][\"tool\"] is None" && cfgok "\"reviewer\" not in c"'
 fi
 if sect 10g.cost after 10f.end; then
 # 套餐档位的表：Claude 改 alice 的 oauthAccount（种类;额度档位;官方套餐名;应为 套餐|档位），用量缓存先挪开（它的 subscription_type 会顶替空的种类）
@@ -7750,7 +7769,7 @@ mod remote_host "远程会话：会话宿主（客户端的环境、参数、退
 mod remote_relay "远程会话经服务器中转：配对（服务器见不到配对码和密钥）、别的机器上的会话列表、接入（两头之间端到端加密：路上没有明文）、对方只能看 / 不让接入由宿主那头把关、取消配对；和照文档独立实现的另一头互通"
 mod remote_launch "远程启动：手机照模板新建会话（经服务器中转到这台机器上的启动器，起在无头的会话宿主里：账号、文件夹、参数、开场白、窗口大小照模板和手机说的，环境只带该带的），启动器拒绝什么（模板改过了、没有这个模板、同一台手机接得太勤、请求缺项、大小和开场白不对、文件夹没了、账号删了、账号走别的服务器、参数后来过不了检查、会话已经太多、参数里已经有一句话还带开场白、只能看的手机、关掉了远程启动的手机、经会话的通道发来的），日志不记开场白，重启后接着用同一个编号，关掉以后启动器自己退出"
 mod swarm "多账号协作：领队的 MCP 服务照用户圈定的账号开队员（无头的会话宿主里，各在自己的 worktree、分支里，参数只放行改文件、环境只带该带的）、往队员的会话里再说一句、等它停下（做完了、额度用完、在等确认，三种工具各自的路子）、读回复、看改动、替它提交；拒绝圈定以外的、没登录的、领队自己的、同一个账号第二个、超过上限的，冒充的领队和被改过的记录用不了；领队退出或被杀时队员都结束，worktree 和分支留着，清的时候有没提交的改动不删"
-mod review "并行评审：cca reviewer 选账号（说清楚对话发给谁、不认得的不改、账号没了怎么说）；会话启动前放好 mod、核对 Claude Code 加载得了它（同一版只核对一次，加载不了说一句、什么都不留下）、起接收进程；每轮把新的对话给评审的那个进程看（头一次带上以前的记录，正在看的时候又做完几轮的合在一起），意见交回会话；没成的说为什么、下一轮再试；在项目的副本里干活（每次评审前和项目对齐，动不到项目；Codex 的沙箱核对过限制住了，Antigravity 在空的文件夹里、用自己的一份设置，来问的只许打开几个写文档的网站上的网页）；模型、思考强度、快速模式；/reviewer 窗口里接着问它；谁评过谁的记录；换账号、关掉、/clear、闲着的、被结束的各自怎么办；只认头一个发来的进程，会话结束后一点都不留下"
+mod review "并行评审：cca reviewer 选由谁评审（说清楚启动时怎么打开、对话发给谁、不认得的不改、账号没了怎么说）；带了 --review 的会话启动前放好 mod、核对 Claude Code 加载得了它（同一版只核对一次，加载不了说一句、什么都不留下）、起接收进程；每轮把新的对话给评审的那个进程看（头一次带上以前的记录，正在看的时候又做完几轮的合在一起），意见交回会话；没成的说为什么、下一轮再试；在项目的副本里干活（每次评审前和项目对齐，动不到项目；Codex 的沙箱核对过限制住了，Antigravity 在空的文件夹里、用自己的一份设置，来问的只许打开几个写文档的网站上的网页）；模型、思考强度、快速模式；/reviewer 窗口里接着问它；谁评过谁的记录；换账号、关掉、/clear、闲着的、被结束的各自怎么办；只认头一个发来的进程，会话结束后一点都不留下"
 mod team_relay "每个 Team 的会话走这个 Team 自己的服务器中转：配对记在哪台服务器上、经它只看得到走那台的会话（Team 给的账号走 Team 的服务器，这台设备自己的走加入的第一个 Team 的），数据不经别的服务器；没说在哪台上配对时在加入的第一个 Team 的服务器上配；Team 的服务器没开中转时说清楚"
 mod acme "证书助手（给网页端要 Let's Encrypt 的 IP 证书）：对着照规范核对请求的假证书机构——短期证书那一种、nonce 不对自己再发、到时候续上而私钥不换、没成时说清楚不留半截"
 # 浏览器里跑的那一份（server/web/core.js）和真的页面要 Node 22 以上、Chrome 才测得了：没有时那几个用例自己跳过（回归不要求装它们），别的照测

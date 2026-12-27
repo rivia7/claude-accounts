@@ -1287,11 +1287,13 @@ func reviewMapTests() async {
               && Texts.reviewSessionLine(judy, who: "judy@example.com", path: nil) == "Claude Code · judy@example.com"
               && Texts.reviewTalkLine(codex.by[0]) == "Claude · fable · high")
     check("导图的说明不只说 Claude Code（三种工具的会话都评）", !Texts.reviewMapSubtitle.contains("Claude Code") && Texts.reviewMapTip.contains("Codex")
-          && !Texts.reviewMapEmpty(on: false).contains("ChatGPT 或 Gemini") && !Texts.reviewMapEmpty(on: true).contains("Claude Code"))
-    check("「并行评审怎么用」的几句（和 iPhone、Android 上的一字不差）", Texts.reviewGuideTitle == "并行评审怎么用" && Texts.reviewGuideSteps.count == 6
-          && Texts.reviewGuideSteps.first == "开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审"
-          && Texts.reviewGuideSteps[3] == "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」"
-          && Texts.reviewGuideSteps[4] == "要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」"
+          && [true, false].allSatisfy { !Texts.reviewMapEmpty(on: false, perSession: $0).contains("ChatGPT 或 Gemini")
+              && !Texts.reviewMapEmpty(on: true, perSession: $0).contains("Claude Code") })
+    check("「并行评审怎么用」的几句（和 iPhone、Android 上的一字不差）", Texts.reviewGuideTitle == "并行评审怎么用" && Texts.reviewGuideSteps.count == 7
+          && Texts.reviewGuideSteps[0] == "选：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的）；只选好，会话不会自己评审"
+          && Texts.reviewGuideSteps[1] == "开：要评审的会话，启动时打开：在终端里加 --review（像 cca --review、cca codex --review），在 cca App、手机上启动时打开「并行评审」；只对这个会话生效"
+          && Texts.reviewGuideSteps[4] == "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」"
+          && Texts.reviewGuideSteps[5] == "要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」"
           && Texts.reviewGuideSteps.last == "每一轮的对话会发给评审的那一家，用那个账号的额度"
           && Texts.reviewGuideWhere == "在哪选：设置里的「并行评审」，或者终端里的 cca reviewer、cca codex reviewer、cca agy reviewer")
     let (gina, frank) = (first.by[0], first.by[1])
@@ -1372,7 +1374,7 @@ func reviewMapTests() async {
         case ["_gui", "hello"]: return response(0, stdout: hello)
         case ["_gui", "state"]: return response(0, stdout: state)
         case let a where a.first == "reviewer":
-            return response(0, [.result(ResultEvent(code: .reviewer, message: "评审改用 gpt-6.2-sol · high · Fast：开着的会话从下一次评审起用它"))])
+            return response(0, [.result(ResultEvent(code: .reviewer, message: "评审改用 gpt-6.2-sol · high · Fast：正在评审的会话从下一次起用它"))])
         default: return response(0, stdout: SampleDocs.clientUpdates)
         }
     }
@@ -1403,7 +1405,7 @@ func reviewMapTests() async {
     s2.shutdown()
 
     // 旧版 cca（hello 没有 reviewers）：只有 Claude Code 的会话那一份（config.reviewer），别的工具的不改
-    let oldHello = hello.replacingOccurrences(of: #""reviewers": 1, "#, with: "")
+    let oldHello = hello.replacingOccurrences(of: #""reviewers": 1, "review_launch": 1, "#, with: "")
     let ot = ScriptedTransport { request, _ in
         switch request.arguments {
         case ["_gui", "hello"]: return response(0, stdout: oldHello)
@@ -1421,5 +1423,11 @@ func reviewMapTests() async {
     check("旧版 cca（hello 没有 reviewers）：设置里只有 Claude Code 的会话那一份，别的工具的不跑",
           !s3m.reviewersPerTool && s3m.reviewedTools == [.claude] && s3m.reviewer(.codex) == nil
               && ot.requests.map(\.arguments).filter { $0.contains("reviewer") } == [["reviewer", "off"]], "\(ot.requests.map(\.arguments))")
+    check("选好的只管由谁评审、启动时打开了的会话才评审（hello.review_launch，4.1.28 起）；旧版 cca 选了以后新启动的会话都评审：几处的字各说各的",
+          s2.reviewPerSession && !s3m.reviewPerSession && s3m.sessionReviewer(.claude) == nil && s2.sessionReviewer(.agy) == nil
+              && s2.sessionReviewer(.claude).map(Texts.reviewerName) == "ChatGPT · frank@example.com" && s2.sessionReviewer(.codex).map(Texts.reviewOpenBy) == "由 Claude · 工作 评审"
+              && Texts.reviewerCaption(perSession: true).contains("启动时加 --review") && !Texts.reviewerCaption(perSession: true).contains("新启动的会话")
+              && Texts.reviewerCaption(perSession: false).contains("选了以后新启动的会话才有")
+              && Texts.reviewerAllOff(perSession: true).hasPrefix("还没选由谁评审") && Texts.reviewerAllOff(perSession: false) == "并行评审关着：新启动的会话不会评审。")
     s3m.shutdown()
 }

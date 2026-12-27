@@ -12,7 +12,6 @@
 
 use crate::cmd::mods::http;
 use crate::cmd::swarm::inject::CodexHook;
-use crate::core::base::CFG;
 use crate::dict;
 use crate::py::obj::{Dict, List, V};
 use crate::py::proc::getenv;
@@ -42,14 +41,7 @@ pub fn command(tool: &str, event: &str) -> String {
     format!("[ -n \"${{CCA_REVIEW_SOCK:-}}\" ] || exit 0; {cmd}")
 }
 
-/// 这一次起的 Codex 要不要带评审的钩子：config.json 里给 Codex 的会话选了评审，这一次不是评审自己、不是协作的队员（和 bash 的
-/// `review_prepare` 一样认）。钩子加上了、接收进程没起来（`review-open` 没成）也不要紧：没有 `CCA_REVIEW_SOCK`，钩子什么都不做
-pub fn codex_wanted() -> bool {
-    let c = fs::load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
-    super::is_on(&c, crate::core::tool::codex()) && !super::is_reviewer() && getenv("CCA_SWARM_WORKER").is_none_or(|w| w.is_empty())
-}
-
-/// 加进 Codex 的 `-c hooks=` 的两个（接在协作的后面）
+/// 加进 Codex 的 `-c hooks=` 的两个（接在协作的后面；启动时带了 `--review` 的会话才加，codex.rs 的 `codex_launch_args`）
 pub fn codex_hooks() -> Vec<CodexHook> {
     CODEX_EVENTS.iter().map(|(event, label)| (*event, *label, command("codex", event))).collect()
 }

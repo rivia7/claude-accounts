@@ -138,6 +138,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   有 `cca remote review <会话编号前缀> new`。没有这个字段时 App 不给终端上面、会话那一行底下的「交给 …」「不交」和右键的「评审从头开始」（会话里的 `review` 也不看）。
 - `reviewers`（4.1.6 起）：三种工具的会话各请谁评审：state 有 `config.reviewers`（2.2），有 `cca codex reviewer …`、`cca agy reviewer …`（和 `cca reviewer …`
   一样的参数，评的是 Codex、Antigravity 的会话）。没有这个字段时 App 只给 Claude Code 的会话那一份（`config.reviewer`、`cca reviewer …`）。
+- `review_launch`（4.1.28 起）：并行评审照会话打开。`config.reviewer`、`config.reviewers` 只是选好由谁评审，启动时带 `--review` 的会话才评审：
+  `cca [codex|agy] @账号 --review`（6）、`cca [codex] swarm … --review`（9.6）、`cca remote launch … --review`（9.5）。现在是 1。没有这个字段（4.1.27 及更早）时
+  选了以后新启动的会话都评审：App 照那样说，不给「带并行评审打开」和弹层里的「并行评审」，也不传 `--review`（旧版 cca 会把它当成给工具的参数）。
 - `swarm`（新加的）：有多账号协作（9.6）：`cca [codex] swarm @领队 --allow …`（开协作，App 交给终端）、`cca swarm list --json`、`cca swarm stop|clean`
   （同意项 `swarm_stop`、`swarm_clean`，4.2）、看板和判别器（`cca swarm board`、`cca swarm route`），`remote list --json` 的会话有 `swarm`、`turn`（9.1）。现在是 1。
   没有这个字段（旧版 cca）时 App 不给「开协作…」、
@@ -666,20 +669,21 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   再加上现在的值：终端里能设成别的数；0 写「不限」，`default` 那一项后面写「（默认）」；不认得的项不显示），选了运行 `cca session-limits <项> <数>`。
   以后启动的会话照新的算，已经开着的不受影响。旧版 cca 没有这个字段：App 不显示这一节。
 - `risk`（新加的，hello 有 `risk`）：官方账号的风控策略（`cca risk set`）：`claude` / `codex` / `agy`（新加的，`{"value": true, "default": true}`：这种工具的账号查不查，默认只有 `claude` 是 true；旧版的 cca 没有这三项：三种都查，App 不显示开关）、`intercept`（`{"value": false, "default": false}`：启动前是否拦截出口撞车、跨设备冲突、同仓急切与会话污染；默认不拦，4.1.24 及以前默认拦，App 照 `default` 说。打分、标签、关联不看它；关着时 App 不列下面三项）、`cooldown`（同仓短时切号冷却分钟数，默认 5，0 是不检查）、`travel`（跨国出口跳变拦截窗口分钟数，默认 60，0 是不检查）、`quarantine`（死号近期活跃仓库隔离期小时数，默认 48，0 是不检查）；同时各官方账号有 `accounts[].risk`（0–100 风险评分、等级、疑似封禁、因子与关联账号；没开检测的工具是 null，只有确认过封禁的账号和落在它用过的出口上的账号有），顶层有 `state.risk`（按工具分域的多账号关联边、≥70% 高危关联簇、30 天脱敏封号墓碑与仓库豁免；没开检测的工具只有后两样）。
-- `reviewer`（新加的）：并行评审请哪个账号、用什么模型（docs/dev/review.md）：cca 启动的 Claude Code 会话每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍。每一项总在：`tool`（`codex`、`agy`）、
-  `id`（账号目录名，同 `tools[].accounts[].id`）、`key`、`name`（账号表的键、给人看的名字）。都是 null 是关着；`key`、`name` 是 null、`tool`、`id` 有是选的账号不在账号表里了（这时不评审）。
+- `reviewer`（新加的）：并行评审请哪个账号、用什么模型（docs/dev/review.md）：打开了并行评审的 Claude Code 会话（启动时带 `--review`：hello 的 `review_launch`；4.1.27 及更早是选了以后 cca 启动的都打开）每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍。每一项总在：`tool`（`codex`、`agy`）、
+  `id`（账号目录名，同 `tools[].accounts[].id`）、`key`、`name`（账号表的键、给人看的名字）。都是 null 是没选；`key`、`name` 是 null、`tool`、`id` 有是选的账号不在账号表里了（这时不评审，带 `--review` 的启动不了）。
   `model`、`effort`、`fast` 是现在用的模型、思考强度、快速模式，`default` 是没另外设过时的那一份，`choices` 是能换成哪些（`models`、`efforts` 两个字符串数组，`fast` 是有没有快速模式）：
   `models` 是 cca 知道的几个，现在用的可以不在里面（终端里能写别的）；第三方 API 账号的是空的（不知道它的接口有哪些），没另外设过时 `model`、`effort` 是 null（照账号自己的设置）。
-  ChatGPT 的账号共用一份设置，Gemini 的共用一份，第三方 API 账号各是各的。关着时这几项都是 null；4.1.0 及以前没有这几项（App 只给选账号那一栏）。
+  ChatGPT 的账号共用一份设置，Gemini 的共用一份，第三方 API 账号各是各的。没选时这几项都是 null；4.1.0 及以前没有这几项（App 只给选账号那一栏）。
   App 在设置里给「并行评审」一节，一个下拉：关闭、每个 ChatGPT 和 Gemini 账号（没登录的注明），说清楚对话会发给那个账号的服务商、用它的额度；选了运行 `cca reviewer <工具>:<id>`，
-  关掉是 `cca reviewer off`（在这里选就是同意，没有另外的同意项）；有 `choices` 时下面还有「模型」「思考强度」「快速模式」，`default` 里的那一项后面写「（默认）」，选了运行
-  `cca reviewer --model|--effort|--fast <值>`（选默认的那一项写 `default`：以后 cca 换了默认的跟着换）。选的账号不在了时把它写成「已不在列表中」的一项。换了账号、模型对开着的会话也管用（从下一次评审起）；以前没开着评审的会话要重新启动才有。
+  关掉（hello 有 `review_launch` 时是「不评审」：不选了）是 `cca reviewer off`（在这里选就是同意，没有另外的同意项）；有 `choices` 时下面还有「模型」「思考强度」「快速模式」，`default` 里的那一项后面写「（默认）」，选了运行
+  `cca reviewer --model|--effort|--fast <值>`（选默认的那一项写 `default`：以后 cca 换了默认的跟着换）。选的账号不在了时把它写成「已不在列表中」的一项。换了账号、模型对正在评审的会话也管用（从下一次评审起）；没打开评审的会话要重新启动才有。
   旧版 cca 没有这个字段：App 不显示这一节。4.1.6 起它就是 `reviewers.claude`（留着给旧版 App）。
 - `reviewers`（4.1.6 起，hello 有 `reviewers`）：三种工具的会话各请谁评审：`{"claude": …, "codex": …, "agy": …}`，照 `TOOLS` 的先后三项都在（没启用的工具也有），
   每一项和 `reviewer` 一模一样的样子，评的是那种工具的会话：`claude` 的请 ChatGPT 或 Gemini 账号（`tool` 是 `codex`、`agy`），`codex` 的请 Claude 或 Gemini（`claude`、`agy`），
   `agy` 的请 Claude 或 ChatGPT（`claude`、`codex`）：同一种工具自己评自己不行。Claude 账号的默认是 `opus`、`xhigh`、不开快速模式。改的命令前面带那种工具的前缀：
   `cca reviewer …`（Claude Code 的会话）、`cca codex reviewer …`、`cca agy reviewer …`，参数和 `reviewer` 的一样。Codex、Antigravity 的会话里评审有问题时显示在会话里，
   下一句话开头写 `+评审` 才交给会话里的模型（不写就不交）；远程会话里点按钮定（9.1 的 `review`、9.2 的 `cca remote review`）。
+  选好了（`key` 不是 null）、hello 又有 `review_launch` 的那种工具，App 在启动会话的地方才给「并行评审」（6、9.5、9.6）。
   App 在设置里给「并行评审」一节里一种工具的会话一块（启用了的工具，照 `TOOLS` 的先后）：「Claude Code 的会话」「Codex 的会话」「Antigravity 的会话」各一个下拉（不评审、另外两种启用了的工具的账号）和那几个模型的选项。
   旧版 cca 没有这个字段：App 只给 `reviewer` 那一份。
 - `relay`（新加的）：代理中转（2.5；docs/dev/relay.md）：账号的节点从这里直接连不上时，先连到哪个中转。`router`（配置了路由器才有）是路由器上的、`local`（用内置代理时才有）
@@ -1804,7 +1808,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] fingerprint threshold <百分比>\|default` | 设置里「模型检测」那一节各工具的阈值（要 state 的 `config.fingerprint_threshold`） | 无交互命令（3.6「阈值」）；`result` 的 `fp_threshold`；不带参数的在终端里自己运行 |
 | `session-limits <项> <数>\|default` | 设置里「会话限制」那一节的各项（要 state 的 `config.session_limits`） | 无交互命令（2.2）；不认得的项、数 `fail`（`error`），退出码 1；`result` 的 `session_limits`；不带参数的在终端里自己运行 |
 | `reviewer 工具:账号\|off` | 设置里「并行评审」那一节的「评审账号」，评审导图顶上的「更换」（要 state 的 `config.reviewer`）；有 `config.reviewers` 时是那一节的「Claude Code 的会话」 | 无交互命令（2.2）；不是 `codex` / `agy` 的账号、没有这个账号 `fail`（`error`），退出码 1；`result` 的 `reviewer`；不带参数的在终端里自己运行，`--json` 是现在选的和正在评审的会话，`reviewer log [--json]` 是评审过的会话（`{"version": 1, "kind": "review_log", "sessions": […]}`，一项同 2.2 的 `reviews`，不限个数）（docs/dev/review.md） |
-| `reviewer --model\|--effort\|--fast <值>\|default` | 同一节的「模型」「思考强度」「快速模式」（要 `config.reviewer.choices`） | 无交互命令（2.2）：换现在选着的那种工具的，`--fast` 是 `on`、`off`，`default` 是改回默认的；并行评审关着、不认得的值 `fail`（`error`），退出码 1；`result` 的 `reviewer` |
+| `reviewer --model\|--effort\|--fast <值>\|default` | 同一节的「模型」「思考强度」「快速模式」（要 `config.reviewer.choices`） | 无交互命令（2.2）：换现在选着的那种工具的，`--fast` 是 `on`、`off`，`default` 是改回默认的；还没选由谁评审、不认得的值 `fail`（`error`），退出码 1；`result` 的 `reviewer` |
 | `codex reviewer 工具:账号\|off`、`agy reviewer 工具:账号\|off`、`codex\|agy reviewer --model\|--effort\|--fast <值>\|default` | 同一节的「Codex 的会话」「Antigravity 的会话」和它们下面的那几项（要 hello 的 `reviewers` 和 state 的 `config.reviewers`；那种工具没启用时 App 不给） | 同上两行，评的是 Codex、Antigravity 的会话：`工具` 是另外两种里的一种（`codex reviewer` 是 `claude`、`agy`，`agy reviewer` 是 `claude`、`codex`），同一种的 `fail`（`error`），退出码 1；`result` 的 `reviewer` |
 | `relay use\|prefer\|speedtest\|ip …`、`relay test --json` | 分流页的「代理中转」一节（要 state 的 `config.relay`）：选单、「优先用哪个 Team 的中转」、「测速」「自己填…」「不用优选 IP」、标题上的「测延迟」 | 无交互命令 + 同意重跑（2.5）；`result` 的 `relay`；不带参数的在终端里自己运行 |
 | `[codex\|agy] rename KEY --team [Team]` | 账号页「…」、右键菜单的「恢复默认别名」，改别名弹层里的「恢复默认别名」（账号的 `team_aliases` 不是空的才有） | 只有一个 Team 给了它别名时带着它的编号，无交互命令；几个时提问会话（`alias.team`）；做完 `result` 的 `alias_reset`，带 `key`（4.4） |
@@ -1841,7 +1845,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on\|off] --args-line …`、`remote template rm <编号>` | 「远程启动」一节的「新建模板…」、每个模板的「修改…」「删除…」（要 `hello.remote_launch`；模型这几项要 `choices`） | 无交互命令（参数都给全，cca 不问；9.4） |
 | `remote allow <配对的 id> launch on\|off` | 「已配对的机器」里手机那一行的「允许远程启动」（要 `hello.remote_launch`；有 `hello.remote_launch_machines` 时电脑那一行也有） | 无交互命令，打开时先 `consent.remote_launch`（4.2、9.4） |
 | `remote allow <配对的 id> manage on\|off` | 「已配对的机器」里手机那一行的「允许远程管理」（要 `hello.remote_manage`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_manage`（4.2、9.2） |
-| `remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--line <开场白>] --json` | 「可以接入的会话」里允许这台 Mac 远程启动的那台机器那一组的「新建会话…」（要 `hello.remote_launch_machines`，9.5） | 无交互命令；起好了 App 接着 `remote attach`（9.3） |
+| `remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--review] [--line <开场白>] --json` | 「可以接入的会话」里允许这台 Mac 远程启动的那台机器那一组的「新建会话…」（要 `hello.remote_launch_machines`，9.5） | 无交互命令；起好了 App 接着 `remote attach`（9.3） |
 | `remote`（`status`、`peers`、不带 `--json` 的 `list`、不带 `--json` 的 `template`、`launcher`、不带 `--json` 的 `launch`） | 没有入口 | 终端里自己运行 |
 | `cost line on\|off` | 设置里「状态栏」一节的「在状态栏里显示本次金额、上下文和额度」（要 `hello.cost_line`） | 无交互命令（3.5）；`result` 的 `cost_line` |
 | `cost review <模型>\|default` | 设置里「折合金额」的「Codex 自动审查的等效模型」（要 state 的 `config.cost_review`） | 无交互命令（3.5）；`result` 的 `cost_review`；不带参数的在终端里自己运行 |
@@ -1854,7 +1858,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] mail`（`setup`、`open`、`forget`） | 账号页的「邮箱」一节（4.11；要 `hello.mail`，旧版 cca 没有入口） | 提问会话（`setup`）/ 无交互命令 |
 | `[codex\|agy] ios`（`setup`、`import`、`bind`、`test`、`auto`、`forget`）、`[codex\|agy] login <账号> --ios` | 账号页的「iOS 登录」一节、账号菜单的「在 iOS 设备上登录…」（4.15；要 `hello.ios_login`） | `setup`、`bind`、`login --ios` 是提问会话；`import <Team>`、`forget --team <Team>`（要 `config.ios_login.teams`）、`test`、`auto`、`forget`、`setup --screen on\|off`（要 `config.ios_login.screen`）、`setup --helper …`（要 `config.ios_login.helper`）是无交互命令：`import`、`test` 可能要同意 `ios_import` |
 | `mail`（`status`、`test`） | 没有入口 | 终端里自己运行（诊断用） |
-| `@账号`、`router ssh` | 账号页「终端」 / 没有入口 | 终端（本身就是终端程序） |
+| `[codex\|agy] @账号 [--review]`、`router ssh` | 账号页「终端」、侧栏账号右键的「在终端里打开」（带 `--review` 的见 6）/ 没有入口 | 终端（本身就是终端程序） |
 | `uninstall`（`restore` 是同一条命令） | 没有入口 | 终端（要求 cca App 先退出） |
 
 ### 4.11 邮箱助手：账号页的「邮箱」一节
@@ -2159,6 +2163,9 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 从这个窗口里起的进程都算“终端”的下属，还活着时 LaunchServices 留着“终端”的记录（`lsappinfo` 里是 `exited-with-subordinates`），重启的程序坞照着它又把“终端”加回去，
 所以关窗口的这一段除了交出去什么都不留下。cca 打开的账号 Chrome、Claude / ChatGPT App 退出以后 cca 自己同样整理，不经 App。
 
+有 `hello.review_launch`、这种工具的会话又选好了由谁评审（2.2 的 `config.reviewers`，`key` 不是 null）时，账号页「终端」的菜单里多一项「带并行评审打开」（里面是同样的那几个文件夹，
+上面写着由谁评审），侧栏账号右键多一项「在终端里打开（带并行评审）」：命令后面加 `--review`，只管这次启动的会话，App 不记。没选好的不给（cca 会当场停下，说怎么选）。
+
 账号的会话用哪个终端、从哪个文件夹启动（最近用过的，所有账号共用），都记在 App 自己的设置里，不进 `~/.cca`，cca 不知道也不用知道。
 App 按 bundle id 看这台 Mac 上装了哪些，没装的在选择列表里灰着、不能选。全自动：系统自带的“终端”、iTerm2、Warp、WezTerm、Hyper、cmux（把 `.command` 文件交给它们）、Ghostty、kitty、
 Alacritty、Tabby、Rio（开新进程、参数里带上脚本：Ghostty、kitty 打开文件每次都要确认，Alacritty 不能打开文件，Tabby 每次运行前自己弹窗确认）。半自动：Termius、Wave 没有从外面运行命令的办法，
@@ -2334,7 +2341,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
                     "model": null, "effort": "high", "fast": null,
                     "swarm": {"max": 3, "accounts": [{"tool": "codex", "name": "frank"}, {"tool": "agy", "name": "grace"}]}}],
      "accounts": [{"id": "a1a1a1a1a1a1a1a1", "tool": "claude", "name": "工作", "host_name": "主力"},
-                  {"id": "a2a2a2a2a2a2a2a2", "tool": "claude", "name": "carol", "host_name": "carol"}]}
+                  {"id": "a2a2a2a2a2a2a2a2", "tool": "claude", "name": "carol", "host_name": "carol"}],
+     "reviews": {"claude": "codex"}}
   ]
 }
 ```
@@ -2433,6 +2441,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   - `accounts`（新加的；那台机器的 cca 3.7.10 起才有，旧的是 null：模板用它自己的账号，不用挑、也不能 `--account`）：起会话时能挑的账号（那台机器上
     会话走这个配对的服务器的），`[{id, tool, name, host_name}]`。`id`：16 个十六进制字符，`remote launch --account` 的参数（按配对算的，和这台 Mac 上
     别处的账号编号不是一回事）；`tool`：只给 `tool` 和选着的模板一样的；`name`、`host_name`：同 `sessions[].name`、`host_name`。
+  - `reviews`（4.1.28 起；那台机器的 cca 旧的是 null：起会话时打不开并行评审）：起会话时能打开并行评审的工具（9.5 的 `--review`），各由哪种工具的账号评审：
+    `{"claude": "codex"}`。那台机器上选好了由谁评审的才在里面，一个都没有是 `{}`；只说是哪种工具，不说是哪个账号。
 - `errors[]`：`{code, message}`，没问到别的机器上的会话的原因。`code`：`relay_off`（这台 Mac 用不了中转）| `relay_old`（服务器还不支持中转）|
   `relay_unreachable`（连不上）| `relay_denied`（服务器不认这台 Mac）| `relay_error`（别的）。`message` 是给人看的，App 原样显示。
 - 刷新：这一页看得见时马上查一次，之后每 15 秒一次（低优先级），用户 15 分钟没碰键盘鼠标时不查；点「刷新」、做完 9.2、9.4 的命令、
@@ -2632,6 +2642,7 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
   快速模式（默认 / 开 / 关；工具没有快速模式时说一句），换了工具时模型清空、思考强度新工具没有的回到默认；参数是一行字（修改时填 `args_line`），
   存的时候原样交给 cca（`--args-line`），App 不自己拆。cca 说不行（拆不开、校验不过）时原因写在弹层里，接着改。
   3.9.4 及以前的 App 不认 `choices`：改模板时不给这几项，存下的模板就没有了（`--replace` 是整个换掉，cca 不替它留着）。
+  参数里不能写 `--review`（4.1.28 起 cca `fail`）：并行评审不写进模板，每次起会话时定（9.5）。
   有 `hello.swarm` 时工具是 Claude Code、Codex 的还有「协作」一节：开关「起的会话当领队」，打开以后照工具分组勾队员能用的账号（`_gui state` 里的账号，
   名字旁边是剩下的额度）、最多几个队员（1～8，默认 4）；一个都没勾时存不了。不认 `swarm` 的 App 改模板时不给这一节，存下的模板就没有协作了（同上）。
 - 「允许远程启动」：有 `hello.remote_launch_machines` 时手机、电脑那一行都有，没有时只给手机（`peers[].web`）；`incoming` 不是 `control` 时开关停用、
@@ -2645,7 +2656,7 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
 那台机器的启动器和它能用的模板在 `remote list --json` 的 `peer_launchers` 里（9.1，跟着列表定时查）。文件夹、参数都照那台机器写的模板，
 这里改不了；账号起的时候挑（`peer_launchers[].accounts`；那台机器的 cca 3.7.9 及以前的照模板定的账号），能带一句开场白。
 
-`cca remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--line <开场白>] --json`：
+`cca remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--review] [--line <开场白>] --json`：
 
 ```json
 {"version": 1, "kind": "remote_launch", "id": "f7f7…（32 个十六进制字符）",
@@ -2656,21 +2667,21 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
 
 - 参数：`peer_launchers[].peer`、`templates[].id`、`templates[].digest`（原样带上：那台机器上改过了就不起）；`--size`：新会话一开始多大
   （20～500 列、5～300 行，超出的 cca 夹到范围里；接进去以后会话跟着接入的终端调）；`--account`：挑的账号（`peer_launchers[].accounts[].id`；
-  `accounts` 是 null 时不能写，能挑的只有一个时可以不写）；`--line`：开场白（模板的 `line` 是 true 才能带；
+  `accounts` 是 null 时不能写，能挑的只有一个时可以不写）；`--review`（4.1.28 起）：这个会话打开并行评审，由那台机器上选好的账号评审（`peer_launchers[].reviews` 里有这个模板的工具才能写）；`--line`：开场白（模板的 `line` 是 true 才能带；
   不能是空白、不超过 500 个字、不能有换行这些控制字符，不对的 cca `fail`）。cca 问服务器、进那台机器的启动器（端到端加密）、说要起哪个，
   等它回话（最多 25 秒），起好了再等新会话在服务器上登记好（最多 45 秒，每 1.5 秒问一次）才退出。
 - 退出 0 就有文档：`id` 是新会话的编号；`session` 是 `remote list --json` 的 `sessions[]` 里它那一项，45 秒还没登记好时是 null
   （会话起来了，过一会儿列表里会有）。App 拿到 `session` 就照 9.3 接入它（`remote attach`，能操作）；是 null 时说一句，不接。
 - 没成都有一条 `fail` 事件（`code` 是 `error`，`message` 说原因，stderr 上也是这一句）。退出码：64 参数不对（能挑的不止一个却没写 `--account`、
-  那台机器的 cca 是旧版却写了）；65 没有这个配对、这个模板、这个账号，那台机器现在没让这台 Mac 远程启动（或者它的启动器不在）；66 经服务器没成（连不上、
-  那台机器不在线、没等到回话）；67 那台机器不起（模板在那边改过了、没有这个模板了、挑的账号没了或者改走别的 Team 的服务器、文件夹没了、那边的会话太多、
+  那台机器的 cca 是旧版却写了，那台机器上还没选由谁评审、cca 是旧版却写了 `--review`）；65 没有这个配对、这个模板、这个账号，那台机器现在没让这台 Mac 远程启动（或者它的启动器不在）；66 经服务器没成（连不上、
+  那台机器不在线、没等到回话）；67 那台机器不起（模板在那边改过了、没有这个模板了、挑的账号没了或者改走别的 Team 的服务器、选来评审的账号没了、文件夹没了、那边的会话太多、
   起得太勤……`message` 是 cca 照那台机器给的原因说的）。
   App 把 `message` 写在弹层里，列表再查一次（模板、摘要可能变了）。
 - App 里：「可以接入的会话」里允许这台 Mac 远程启动的那台机器自成一组（没有会话也有），标题旁边是「新建会话…」（那台机器 `state` 不是 `ok`、
   没有模板时停用）；点了是一个弹层：挑模板（只有一个时先选上）、挑账号（`accounts` 不是 null 时：这个模板的工具能挑的，只有一个时先选上；换了模板、
-  选着的不在能挑的里面了就不选）、能带开场白的可以写一句，「新建会话」。`--size` 用上一次在这里开的终端的大小，
+  选着的不在能挑的里面了就不选）、`reviews` 里有这个模板的工具时可以打开「并行评审」（每次打开弹层都是关着的；下面一句说由那台机器上选好的哪种工具的账号评审、这一轮的对话会发给它）、能带开场白的可以写一句，「新建会话」。`--size` 用上一次在这里开的终端的大小，
   还没开过是 120x36。
-- 终端里：`cca remote launch`（不写模板）列出能用的模板，`cca remote launch [机器] <模板> [--line 开场白]` 起好了在这个终端里接进去；App 不用。
+- 终端里：`cca remote launch`（不写模板）列出能用的模板，`cca remote launch [机器] <模板> [--account 账号] [--review] [--line 开场白]` 起好了在这个终端里接进去；App 不用。
 
 ### 9.6 多账号协作：`cca swarm list --json`、`cca swarm stop|clean`（要 `hello.swarm`）
 
@@ -2704,10 +2715,11 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
   `branch`、`dir`：它的分支和 worktree（不在 git 仓库里时 `branch` 是空字符串、`dir` 是开协作的文件夹）。认不出的 `state` 当 `working`。
   `model`：领队给它的模型（空字符串是照那个工具自己的默认）；`kind`：判别器给这件活归的类（下面「判别器」；空字符串是旧的记录）。
 - `board`：看板最新一条的编号（0 是还没有）；`board_file`：看板文件的路径，App 盯着它（变了再要 `swarm board --json`），不读它的内容。
-- 开协作（App 的「开协作…」）：交给终端（6），在选好的文件夹里运行 `cca [codex] swarm @<领队的账号> --allow <工具>:<账号>,… [--max <N>]`。
+- 开协作（App 的「开协作…」）：交给终端（6），在选好的文件夹里运行 `cca [codex] swarm @<领队的账号> --allow <工具>:<账号>,… [--max <N>] [--review]`。
   `<工具>` 是 `claude`、`codex`、`agy`，`<账号>` 写账号的别名、邮箱或编号（同 `cca @账号`）。cca 在终端里说明这次协作（能用的账号、在哪改）、问同意（4.2 的 `swarm`），
   同意了就在这个终端里起领队；之后领队和队员在「远程会话」页（9.1）里按协作分在一起（「远程会话」的开关关着时领队不在列表里，队员总在）。App 不用提问会话开协作：
-  领队是个交互会话，要一个终端。手机上经带协作的模板开（9.4）。
+  领队是个交互会话，要一个终端。手机上经带协作的模板开（9.4）。`--review`（要 `hello.review_launch`）：领队的会话打开并行评审，队员的不评；弹层里是「并行评审」这个开关，
+  领队用的工具选好了由谁评审时才有，默认关着、不记。
 - `cca swarm stop <协作> [<队员的名字>]`：结束整个协作（全部队员，领队在远程会话里时也结束它）或者一个队员。无交互命令，先 `consent.swarm_stop`（4.2，默认 no）；
   做完是 `result` 的 `swarm_updated`。只结束一个队员时，领队之后还能再开一个（名额空出来了）。
 - `cca swarm clean <协作>`：清掉结束了的协作留下的 worktree 和分支（有没提交的改动的 worktree、有新提交的分支留着，`result` 的 `message` 说清了什么、留着什么）。

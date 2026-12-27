@@ -24,6 +24,7 @@ func sessionScriptTests() async {
 
     let session = Handoff.session(prefix: ["codex"], key: "工作(bob@example.com)", name: "工作", directory: place.path)
     check("会话是 cca [codex] @账号", session.arguments == ["codex", "@工作(bob@example.com)"] && session.staysOpen && session.directory == place.path)
+    check("带并行评审打开：多一个 --review", Handoff.session(prefix: ["codex"], key: "k", name: "n", directory: "/", review: true).arguments == ["codex", "@k", "--review"])
     guard let url = try? TerminalHandoff.write(session, ccaPath: cca.path, directory: dir) else {
         check("写会话的交接文件", false)
         return
@@ -126,7 +127,12 @@ func sessionScriptTests() async {
     m.openSession(bobRef, directory: places[0].path)
     m.openSession(bobRef, directory: places[1].path)
     check("文件夹：最近的在前、不重复", m.terminalDirectories == [places[1].path, places[0].path])
-    check("演示模式不开终端", log.opened.isEmpty && (m.toast?.text ?? "").contains("演示模式"))
+    check("演示模式不开终端", log.opened.isEmpty && (m.toast?.text ?? "").contains("演示模式") && (m.toast?.text ?? "").contains("--review") == false)
+    m.openSession(bobRef, directory: places[1].path, review: true)
+    check("带并行评审打开（选好了由谁评审的才有）：cca @账号 --review；不记，下次打开还是没有",
+          m.sessionReviewer(.claude) != nil && (m.toast?.text ?? "").contains("'@工作(bob@example.com)' --review"), m.toast?.text ?? "")
+    m.openSession(bobRef, directory: places[1].path)
+    check("再打开一次：没有 --review", (m.toast?.text ?? "").contains("--review") == false)
 
     let again = makeModel(fixtureTransport(), log: HookLog(), prefs: prefs)
     check("重新打开 App 还记得", again.terminalDirectories == [places[1].path, places[0].path] && again.terminalID == iTerm.id)
@@ -150,9 +156,9 @@ func sessionScriptTests() async {
     try? await Task.sleep(nanoseconds: 50_000_000)
     check("选文件夹时取消：不记、不打开", first.terminalDirectories.isEmpty && first.toast == nil)
     firstLog.pickedDirectory = places[0].path
-    first.chooseSessionDirectory(bobRef)
+    first.chooseSessionDirectory(bobRef, review: true)
     _ = await waitUntil { !first.terminalDirectories.isEmpty }
-    check("选了就打开、记住", first.terminalDirectories == [places[0].path] && (first.toast?.text ?? "").contains("@工作(bob@example.com)"))
+    check("选了就打开、记住；带并行评审的照样带着", first.terminalDirectories == [places[0].path] && (first.toast?.text ?? "").contains("'@工作(bob@example.com)' --review"))
     first.shutdown()
 
     // 选的终端有没有运行交接脚本

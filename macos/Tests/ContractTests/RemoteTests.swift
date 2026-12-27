@@ -111,6 +111,9 @@ func remoteProtocolTests() {
     check("hello 的 remote_review（远程会话里定评审的意见）、reviewers（三种工具的会话各请谁评审）：4.1.6 起，旧版 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_review":1,"reviewers":1}"#.utf8))).map { $0.remoteReview == 1 && $0.reviewers == 1 } == true
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8))).map { $0.remoteReview == nil && $0.reviewers == nil } == true)
+    check("hello 的 review_launch（启动时打开了的会话才评审）：4.1.28 起，旧版 cca 没有",
+          (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"reviewers":1,"review_launch":1}"#.utf8)))?.reviewLaunch == 1
+          && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"reviewers":1}"#.utf8))).map { $0.reviewLaunch == nil } == true)
     check("hello 的 remote_fill（全屏时照这个终端排）；3.9.2 及更早的 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_fill":1}"#.utf8)))?.remoteFill == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remoteFill == nil)

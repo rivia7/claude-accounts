@@ -292,7 +292,8 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 新建会话：会话列表里每台电脑那一组最下面的「新建会话」、账号页「会话」下面的按钮（只列用得了这个账号的模板：`AppState.launchTemplates`）打开 `ui/LaunchSheet.kt`
   （盖在上面的一整页：模板、挑账号、开场白、「启动」）。在 App 这里等回话（`AppModel.startLaunch` / `launch`）：那一页关了也照样等，没起成的原因那一页开着就写在那一页上、
   关了就弹出来说；起来了关掉那一页，打开新会话的终端（`fresh`）。新会话照多大起：`model/Launch.kt` 的 `TerminalGrid`（iPhone 的同名：这台手机上次在会话里打字时的大小，
-  设置里的键都是 `terminalGrid`；还没打过字的照屏幕算，`Root.kt` 的 `GridGuess` 照窗口和终端的字号算好告诉它，高只算一半。顶上那一栏 iPhone 减 44、这边减 64）
+  设置里的键都是 `terminalGrid`；还没打过字的照屏幕算，`Root.kt` 的 `GridGuess` 照窗口和终端的字号算好告诉它，高只算一半。顶上那一栏 iPhone 减 44、这边减 64）。
+  那台电脑上选好了由谁评审的工具，账号那一节下面多一个「并行评审」的开关（4.1.28 起，照 iPhone，launch.md「起会话时打开并行评审」；用设置里的 `SwitchRow`），每次打开这一页都是关着的
 - 结束会话：会话列表里长按一行、不动就松手弹出的菜单（接入、只看，不操作、结束会话…；读屏是这一行的自定义操作）和往左滑露出的「结束」，问过一句才结束（`AppModel.end`：
   开着它能操作的终端时用那个终端结束，不然在后台照新会话的大小接上它、结束、断开，20 秒还没结束成说一声）；在结束的那一行右边转圈、写「正在结束…」
 - 远程管理（`ui/ManageViews.kt`）：会话列表、总览里每台电脑名字右边的「⋯」（`MachineMenu`：刷新用量、统计折合金额、调整账号的顺序…、恢复默认别名…、打开 / 关闭远程会话、
@@ -324,7 +325,8 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   （`LaunchManageTest` 多了 `reviewerChanges`）、拖动调整先后两台都过，`e2e` android_kit 21 个过（跳过的一个是 `term_page`）
   2026-12-21 起（三种工具互相评审，宿主给了 `reviewers` 的）最上面一层是「Claude Code 的会话」「Codex 的会话」「Antigravity 的会话」各一行、写着现在请谁（关着的写「不评审」，和点进去那一项、Mac 一样；菜单停在哪一层是 `ui/ReviewMap.kt` 的 `ReviewerAt(tool, page)`，
   `tool` 是 null 时是这一层，截图 `machine-reviewer`）；点一行才是上面说的那一层：说明、「不评审」、另两种工具的账号（`HostReviewer.tools(reviewing)`）、模型这几样（截图 `machine-reviewer-claude`、`machine-reviewer-model`），
-  `ManageOp.Reviewer`、`ReviewerKnob` 带着 `tool`（Claude Code 的不写 `t`）；旧的 cca（没有 `reviewers`）照旧只有一层。2026-12-22 在测试机上 `test`（单元测试 229 个）、`e2e`（android_kit 23 个，`term_page` 照例跳过）都过了
+  `ManageOp.Reviewer`、`ReviewerKnob` 带着 `tool`（Claude Code 的不写 `t`）；旧的 cca（没有 `reviewers`）照旧只有一层。4.1.28 起选好了不等于打开：
+  那一句说启动时打开了的会话才评审（`HostStatus.reviewPerSession`；旧版的 cca 照旧说新启动的会话才有）。2026-12-22 在测试机上 `test`（单元测试 229 个）、`e2e`（android_kit 23 个，`term_page` 照例跳过）都过了
 - 代理中转（照 iPhone，新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节（`ui/RelaySection.kt` 的 `RelaySection`，`Sharing.kt` 的 `MachineInTeam` 放它，
   这个 Team 里头一台有它的电脑上面说一句是做什么的；数据是 `:kit` 的 `HostRelay`），样子、说法照 iPhone 的 `RelaySection`：路由器、内置代理各一块，用哪个中转（能管理的电脑是
   `ChoiceMenu` 的选单，换的时候转圈，别的操作灰着）、「测延迟」（结果记在 `AppState.relayTested`，`AppModel.relayDelays` 按「；」拆成几行，换了中转、改了优选 IP 去掉）、
@@ -621,7 +623,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
   `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、折合金额页只列有记录的第三方 API 账号（在官方账号后面、算进合计）、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、总览里上次模型检测的结论（`overviewShowsTheLastModelCheck`：一个系列一句、读屏的整句最后是它、没比出来的不放、登录有问题时不放、提示卡片多的那一句）、几台电脑上的同一个账号总览只列一次（`overviewListsEachAccountOnce`：留哪一份（别的都一样时留能请电脑检测模型的）、没有 `aid` 的照列、别的电脑下面那一句）、
   会话用量展开的几行、按时间 / 按金额排、评审导图（列哪几个会话、几台电脑放在一起的先后、账号和会话的说法、什么时候有入口、顶上列哪几台电脑）、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），`CemeteryTest` Claude 墓碑那张夜景的排法（和 Mac App 的 `CemeteryTests` 同几条，星星、草用的骰子和 iPhone 掷出一样的数，会动的几处踩着同一个点），
-  `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
+  `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句、起会话时打开并行评审（`launchWithReview`：什么时候有这个开关、那一句、带没带给电脑、没选好时说什么，风控问过再起也带着）；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
   重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），给它指定机型和系统（`browserPicksAMac`：先问换成什么样的、哪几台跟着换，装不上的），开关自动更新内核（`browserKernelFollowsOrStays`），开关自动同步、一键备份和全部同步（`browsersSyncAndBackUpTogether`：一个账号的、一起的，等回话时显示要改成的样子，存不了云端的，关着自动同步的不动，立即同步一个账号的）、「所有账号的浏览器」那一页（`browsersPage`：列哪些、说几个关着、推进哪一栏、只能看的电脑没有）、「账号风控」那一页看哪一样（`riskPageModes`：默认风险检测，切换了记着，电脑只放上来一样时就是它；总览里去那一页的那一行说什么），Claude 墓碑里标套餐、来源、选属于哪个 Team（`cemeteryGroupsAndMarks`：排着队一个一个请，标好以前先照选的显示，两种分法的几组跟着变），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），
   `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、给会话起别名（清理过的、做完了那一句、再查的列表里是新的别名、去掉别名、只看的不请）、终端交给 AppModel 的两样（贴图片的结果：贴上了不说、没贴上说为什么；键送不到时的 Ctrl+C 关掉它）、会话用量的排法、「会话与评审」上次看的是哪一半记进设置、「一直显示按键条」默认开着、关了记进设置、

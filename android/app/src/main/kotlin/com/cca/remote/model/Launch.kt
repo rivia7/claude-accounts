@@ -53,6 +53,8 @@ data class LaunchRiskAsk(
     val template: LaunchTemplate,
     val account: LaunchAccount?,
     val line: String?,
+    /** 打开了并行评审（确认以后照样带上） */
+    val review: Boolean,
     val prompt: LaunchRiskPrompt,
 )
 

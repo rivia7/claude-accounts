@@ -799,7 +799,7 @@ impl Server {
             env,
             extra,
             swarm: Some(SwarmTag { id: sw.id.clone(), worker: true, name: name.clone() }),
-            lead: Vec::new(),
+            opts: Vec::new(),
         });
         if up.is_none() {
             state::locked(&self.id, |s| {

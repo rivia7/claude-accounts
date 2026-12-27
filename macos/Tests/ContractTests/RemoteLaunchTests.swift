@@ -74,6 +74,9 @@ func remoteLaunchProtocolTests() {
           bare.arguments == ["remote", "launch", pid, "2b2b2b2b", "--digest", "0a1b2c3d4e5f6a7b", "--size", "120x36", "--json"]
           && bare.gate != nil && bare.gate != CcaCommand.remoteUnpair(peer: pid).gate && !bare.runsToCompletion && bare.tool == nil && bare.key == nil
           && bare.timeout >= 90 && !bare.isBackground, "\(bare.arguments)")
+    check("这个会话打开并行评审：--review 在开场白前面",
+          CcaCommand.remoteStart(peer: pid, template: "2b2b2b2b", digest: "0a1b2c3d4e5f6a7b", cols: 80, rows: 24, line: "好", review: true).arguments.suffix(5)
+              == ["80x24", "--review", "--line", "好", "--json"])
     check("hello 的 remote_launch_machines；3.7.6 的 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_launch":1,"remote_launch_machines":1}"#.utf8)))?.remoteLaunchMachines == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_launch":1}"#.utf8)))?.remoteLaunchMachines == nil)
@@ -155,13 +158,18 @@ func remoteLaunchProtocolTests() {
     check("按模板的工具挑：claude 的模板两个、codex 的一个；那台机器上的 cca 是旧版：nil（模板用它自己的账号）",
           pl[0].accounts(for: pl[0].templates[0])?.map(\.id) == ["a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2"]
           && pl[0].accounts(for: pl[0].templates[1])?.map(\.id) == ["a3a3a3a3a3a3a3a3"] && pl[1].accounts(for: pl[1].templates[0]) == nil)
+    check("peer_launchers 的 reviews（4.1.28 起：起会话时能打开并行评审的工具，各由哪种工具评审）：没有的工具打不开；那台机器上的 cca 是旧版时是 null",
+          pl[0].reviews == [.claude: .codex] && pl[0].reviewer(for: pl[0].templates[0]) == .codex && pl[0].reviewer(for: pl[0].templates[1]) == nil
+          && pl[1].reviews == nil && pl[1].reviewer(for: pl[1].templates[0]) == nil)
     let oddL = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"""
         {"version":1,"kind":"remote","sessions":[],"peers":[],"peer_launchers":[{"peer":"b1"},{"id":"aa","peer":"b1","state":"zz_new","more":-3,
          "templates":[{"id":"0a0b0c0d","name":"没有摘要"},{"id":"1a1b1c1d","digest":"0011223344556677","tool":"zz_new"}],
          "accounts":[{"tool":"claude","name":"没有编号"},{"id":"b1b2b3b4b5b6b7b8","tool":"zz_new","name":"新工具的"},{"id":"c1c2c3c4c5c6c7c8","name":"没有工具"},
-          {"id":"d1d2d3d4d5d6d7d8","tool":"claude","name":"x"}]}]}
+          {"id":"d1d2d3d4d5d6d7d8","tool":"claude","name":"x"}],
+         "reviews":{"claude":"zz_new","zz_new":"codex","codex":"claude","agy":"agy","nope":7}}]}
         """#.utf8))
     let oddA = oddL?.peerLaunchers.first
+    check("reviews：不认识的工具、自己评自己的不要", oddA?.reviews == [.codex: .claude], "\(String(describing: oddA?.reviews))")
     check("没有编号、配对的启动器丢掉；没有摘要的模板丢掉；不认识的状态、工具留着（不算连着）；more 不是负的",
           oddL?.peerLaunchers.count == 1 && oddA?.online == false && oddA?.more == 0
           && oddA?.templates.map(\.id) == ["1a1b1c1d"] && oddA?.templates.first?.tool?.isKnown == false && oddA?.templates.first?.line == false)
@@ -525,9 +533,15 @@ private final class StartScript: @unchecked Sendable {
     d.line = "顺便看看日志"
     check("选了 codex 的模板：那台机器上 codex 的账号只有一个，先选上；不能带开场白的模板：写了也不带",
           d.choices?.map(\.id) == ["a3a3a3a3a3a3a3a3"] && d.account == "a3a3a3a3a3a3a3a3" && d.sentAccount == "a3a3a3a3a3a3a3a3" && d.canStart && d.sentLine == nil)
+    let noReviewer = d.reviewer == nil
+    d.review = true
+    check("codex 的模板：那台机器上还没选 Codex 的会话由谁评审，不给「并行评审」，打开着也不带", noReviewer && !d.sentReview)
+    d.review = false
     d.choose(template: "2b2b2b2b")
     check("换成 claude 的模板：codex 的账号不要了；claude 的账号有两个，不先选，选了才能起",
           d.choices?.map(\.id) == ["a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2"] && d.account == nil && !d.canStart)
+    check("claude 的模板能打开并行评审（由那台机器上选好的 ChatGPT 账号），默认关着；下面一句说对话会发给谁", d.reviewer == .codex && !d.sentReview
+          && Texts.reviewLaunchNote(.codex) == "每做完一轮，请那台机器上选好的 ChatGPT 账号看一遍：这一轮的对话会发给它，用这个账号的额度。只对这次启动的会话生效。")
     d.account = "a3a3a3a3a3a3a3a3"
     check("选的不是这个模板能挑的：不能起", !d.canStart)
     d.account = "a2a2a2a2a2a2a2a2"
@@ -548,7 +562,7 @@ private final class StartScript: @unchecked Sendable {
     box.fail = nil
     m.startRemoteLaunch(d)
     check("起好了：弹层关上，在这一页里开一个终端接入新会话（能操作）",
-          await waitUntil { m.sheet == nil && !d.starting && m.remoteTerminals.count == 1 } && d.error == nil
+          await waitUntil { m.sheet == nil && !d.starting && m.remoteTerminals.count == 1 } && d.error == nil && !launches().contains { $0.contains("--review") }
           && m.remoteTerminal?.session.id == sid && m.remoteTerminal?.readOnly == false && m.selection == .remoteSessions && launches().count == 2,
           "\(launches())")
     // 起好了，45 秒里服务器上一直没有它（cca 给的 session 是 null）：说一句，不接
@@ -571,12 +585,15 @@ private final class StartScript: @unchecked Sendable {
     if case .remoteLaunch(let d3)? = m.sheet {
         d3.choose(template: "2b2b2b2b")
         d3.account = "a2a2a2a2a2a2a2a2"
+        check("再开一次弹层：「并行评审」是关着的（不记）", !d3.review)
+        d3.review = true
         m.startRemoteLaunch(d3)
         m.dismissSheet()
         check("正在起的时候关掉了弹层：没起成弹一条提示，说 cca 给的原因",
               await waitUntil { !d3.starting } && m.sheet == nil && m.toast?.text == "没起成：那台机器上开着的会话太多了：先结束几个"
               && m.toast?.style == .warning && m.remoteTerminals.count == 1 && launches().count == 4,
               "\(String(describing: m.toast)) \(launches().count)")
+        check("打开了「并行评审」：带 --review", launches().last?.suffix(4) == ["--account", "a2a2a2a2a2a2a2a2", "--review", "--json"], "\(launches().last ?? [])")
     } else {
         check("再开一次弹层（中途关掉的）", false)
     }

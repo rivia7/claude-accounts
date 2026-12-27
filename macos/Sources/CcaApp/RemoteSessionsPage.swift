@@ -1351,7 +1351,7 @@ struct RemoteTemplateSheet: View {
 }
 
 /// 在配对过的另一台机器上新建会话（弹层，PROTOCOL 9.5）：挑那台机器上的一个模板（文件夹、参数都是那台机器写好的，这里改不了）、
-/// 那台机器上这个工具的一个账号（那台机器上的 cca 是旧版时模板带着账号，不用挑），能带开场白的可以写一句。起好了在这一页里开一个终端
+/// 那台机器上这个工具的一个账号（那台机器上的 cca 是旧版时模板带着账号，不用挑），那台机器上选好了由谁评审的可以打开并行评审，能带开场白的可以写一句。起好了在这一页里开一个终端
 /// 接入它；起不成的原因（cca 说的）写在下面，可以再起。
 struct RemoteLaunchSheet: View {
     @Environment(AppModel.self) private var model
@@ -1380,6 +1380,11 @@ struct RemoteLaunchSheet: View {
                 Text("那台机器上还有 \(l.more) 个模板没列出来（说明里放不下）").font(.caption).foregroundStyle(.secondary)
             }
             if d.chosen != nil, let list = d.choices { accountPicker(d, list) }
+            if let t = d.chosen, let by = d.reviewer {
+                ReviewToggle(on: Binding(get: { d.review }, set: { d.review = $0 }),
+                             note: Texts.reviewLaunchNote(by, lead: t.swarm != nil))
+                    .disabled(d.starting)
+            }
             if let t = d.chosen {
                 if t.line {
                     VStack(alignment: .leading, spacing: 5) {

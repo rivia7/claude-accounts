@@ -188,6 +188,10 @@ struct AccountMenu: View {
         }
         Button("在终端里打开") { model.openSession(a.ref) }
             .disabled(!a.can.cli || busy)
+        if model.sessionReviewer(a.tool) != nil {
+            Button("在终端里打开（带并行评审）") { model.openSession(a.ref, review: true) }
+                .disabled(!a.can.cli || busy)
+        }
         Button("检测出口") { model.checkExit(a.ref) }
             .disabled(!a.can.check || busy)
         if a.can.exitTz {   // 菜单里的 Toggle 是打勾的菜单项

@@ -80,6 +80,7 @@ fun Texts.launchFailure(code: String, text: String, picked: Boolean = false): St
             } else {
                 "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
             }
+        "no_reviewer" -> "电脑上还没选由谁评审，或选的账号已不存在，没有启动。列表已刷新：可以不打开「并行评审」再启动，或先在电脑上选好评审账号"
         "risk_blocked" -> nonEmpty(text) ?: "这个账号或它的出口涉及封号，电脑没有启动。请先换个节点或撤销封号标记"
         "risk_confirm" -> nonEmpty(text) ?: "启动前发现风险，需要确认后才能启动"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -213,19 +214,14 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
             host + (nonEmpty(text) ?: ("已改好：" + toolName(op.tool) + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说"))
         // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
         is ManageOp.SessionLimit -> host + (nonEmpty(text) ?: ("已改好：" + sessionLimitSaid(op.key, op.value, null)))
-        // cca 说的那句（请谁评审、对话发给谁，关掉了，本来就是）；没说的照这里
+        // cca 说的那句（由谁评审、对话发给谁，不请评审了，本来就是）；没说的照这里
         // （哪种工具的会话：旧版 cca 只有 Claude Code 的）
         is ManageOp.Reviewer -> {
             val program = cliProduct(op.tool) ?: op.tool
-            val said = when {
-                op.account != null -> "之后启动的 " + program + " 会话每做完一轮，请" + who + "评审"
-                op.tool == "claude" -> "并行评审已关闭"
-                else -> program + " 会话的并行评审已关闭"
-            }
-            host + "：" + (nonEmpty(text) ?: said)
+            host + "：" + (nonEmpty(text) ?: (program + (if (op.account == null) " 的会话不请评审了" else " 的会话由" + who + "评审")))
         }
         // cca 说的那句（改成用什么、本来就是）；没说的照这里
-        is ManageOp.ReviewerKnob -> host + "：" + (nonEmpty(text) ?: "评审的设置已改好：开着的会话从下一次评审起用它")
+        is ManageOp.ReviewerKnob -> host + "：" + (nonEmpty(text) ?: "评审的设置已改好：正在评审的会话从下一次起用它")
         // cca 说的那句（备份好了谁的、多大）；没说的照这里
         is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("在电脑上备份好了" + who + "的浏览器资料"))
         // cca 说的那句（换成了哪一天的备份）；没说的照这里

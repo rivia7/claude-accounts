@@ -20,8 +20,9 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 「开协作…」「清理…」只在电脑上（ios.md「做不了、不做的」）；Codex 的队员没有「每个命令都先问」（下面「放行程度」、parity.md「做不了的」）。
 
 ## 怎么用
-- 命令行：在仓库里 `cca [codex] swarm [@领队] [--allow 工具:账号,…] [--max N] [-- 参数…]`。没给 `--allow` 时在终端里按编号多选（附登录、
-  套餐和剩下的额度，`py swarm-pick`），问一次同意（`consent swarm`，范围是圈定的账号和上限的摘要），照常起领队（`run_account`）。
+- 命令行：在仓库里 `cca [codex] swarm [@领队] [--allow 工具:账号,…] [--max N] [--review] [-- 参数…]`。没给 `--allow` 时在终端里按编号多选（附登录、
+  套餐和剩下的额度，`py swarm-pick`），问一次同意（`consent swarm`，范围是圈定的账号和上限的摘要），照常起领队（`run_account`）。`--review` 给领队的会话打开并行评审（review.md「起会话时打开并行评审」：先选好由谁评审，没选的当场停下），队员的不评；
+  Mac App 是「开协作…」弹层里的「并行评审」，手机上是带「协作」的模板那一页的同一个开关。
   `cca swarm list [--json]`（不带 `--json` 的给人看：队员这一轮怎么样了、程序名，说法和 App 的一样）、`cca swarm stop <协作> [队员]`
   （问 `swarm_stop`）、`cca swarm clean <协作>`（问 `swarm_clean`：删没有改动的 worktree、没有新提交的分支）、`cca swarm board <协作>`（看板）、
   `cca swarm route`（判别器、偏好表）。Linux 上一样用
@@ -58,7 +59,7 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 `allow` 是 `工具:账号的编号`、排好，只在设了时进摘要 `h` 和启动器的说明（`sw`：`m` 和给人看的 `a[{k,n}]`，server/README.md「启动器」），
 旧模板的摘要不变；只有 Claude Code、Codex 的模板能带（Antigravity 当不了领队）。存模板就算同意过：起的时候（`launch.rs` 的
 `spawn_session`）`swarm::template_lead` 去掉手机挑的领队的账号、账号表里没了的，经 `CCA_GRANT` 的 `swarm:范围` 起
-`cca [工具] swarm @账号 --allow … --max N --id 编号`；一个都不剩时 LAUNCHED 的 `code` 是 `swarm`（两个手机的 `Texts.launchFailure`、
+`cca [工具] swarm @账号 --allow … --max N --id 编号 [--review]`；一个都不剩时 LAUNCHED 的 `code` 是 `swarm`（两个手机的 `Texts.launchFailure`、
 `start.rs` 的 `refused_text` 照它说，列表刷新）。Mac App 上模板的 `problem` 是 `no_swarm`。
 
 ## 手机上结束协作（2026-12-09，Claude 定的，维护者同意）

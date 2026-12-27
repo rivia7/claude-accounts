@@ -156,6 +156,9 @@ func swarmProtocolTests() {
     check("开协作交给系统自带的终端：cca codex swarm @领队 --allow 工具:账号的编号,… --max N，在选的文件夹里，领队退出后留在 shell 里",
           h.arguments == ["codex", "swarm", "@frank@example.com", "--allow", "agy:x,claude:bob-example-com-1a2b3c", "--max", "3"]
           && h.directory == "/Users/me/p" && h.staysOpen && h.systemTerminal && !h.inApp && h.title.contains("frank"), "\(h.arguments)")
+    check("领队的会话打开并行评审：最后多一个 --review",
+          Handoff.swarm(prefix: [], lead: "k", name: "n", allow: ["agy:x"], max: 2, directory: "/", review: true).arguments
+              == ["swarm", "@k", "--allow", "agy:x", "--max", "2", "--review"])
 }
 
 private final class SwarmSwitch: @unchecked Sendable {
@@ -320,7 +323,18 @@ private final class SwarmSwitch: @unchecked Sendable {
         demo.startSwarm(dd)
         let said = demo.toast?.text ?? ""
         check("在终端里开始：cca swarm @领队 --allow 工具:账号的编号 --max N；弹层关掉", demo.sheet == nil && said.contains("演示模式")
-              && said.contains("cca swarm '@工作(bob@example.com)' --allow claude:erin-example-com-7a8b9c --max 3"), said)
+              && said.contains("cca swarm '@工作(bob@example.com)' --allow claude:erin-example-com-7a8b9c --max 3") && !said.contains("--review"), said)
+        demo.newSwarm()
+        if case .swarm(let dr)? = demo.sheet {
+            check("再打开弹层：「并行评审」是关着的", !dr.review)
+            dr.setAllowed(e, true)
+            dr.dir = "/Users/me/projects/site"
+            dr.review = true
+            demo.startSwarm(dr)
+            check("打开了「并行评审」：多一个 --review", demo.toast?.text.contains("--max 4 --review") == true, demo.toast?.text ?? "")
+        } else {
+            check("再打开「开协作…」", false)
+        }
     } else {
         check("演示模式里打开「开协作…」", false)
     }

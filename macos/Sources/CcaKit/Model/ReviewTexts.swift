@@ -1,8 +1,9 @@
 import Foundation
 
 // 并行评审的字：设置里的「并行评审」、「会话与评审」页的「评审导图」和「并行评审怎么用」、远程会话里等着定的意见。
-// 「并行评审怎么用」的几句（reviewGuideTitle、reviewGuideSteps）、远程会话里的那一排（reviewWaiting、reviewPass、reviewDecline）和菜单里的「评审从头开始」（reviewAnew）
-// 和 iPhone、Android 上同名的一字不差。
+// 「并行评审怎么用」的几句（reviewGuideTitle、reviewGuideSteps）、启动会话时的「并行评审」（reviewLaunch；下面那一句 reviewLaunchNote 手机上说「电脑上选好的」）、
+// 远程会话里的那一排（reviewWaiting、reviewPass、reviewDecline）和菜单里的「评审从头开始」（reviewAnew）和 iPhone、Android 上同名的一字不差。
+// perSession：`AppModel.reviewPerSession`（4.1.28 起选好的只管由谁评审，启动时打开了的会话才评审）；false 是旧版 cca 的说法（选了以后新启动的会话都评审）。
 // 一次评审的几句和终端里的 `cca reviewer log` 一样的说法（cli/src/cmd/review/log.rs）。
 
 extension Texts {
@@ -22,10 +23,16 @@ extension Texts {
     static let reviewerOff = "不评审"
 
     /// 设置里「并行评审」最下面那一段（三种工具各选一份的：`config.reviewers`）
-    static let reviewerCaption = "每种工具的会话每做完一轮，就请选的另一种工具的账号把这一轮看一遍。它在项目的副本里查代码、跑命令和测试，不联网，改不了你的项目；查资料可以看网页。"
-        + "有问题的在会话里说出来，你定交不交给会话里的模型：Claude Code 的会话在输入框上面选（没选的，发下一句话时问一句），输入 /reviewer 可以接着问它；"
-        + "Codex、Antigravity 的会话是下一句话开头写 +评审 才交（在 cca App、手机上接着会话时也可以点终端上面的按钮）。"
-        + "每一轮的对话会发给评审账号的服务商，用那个账号的额度。选了以后新启动的会话才有；换账号、换模型、关闭对开着的会话也生效。"
+    static func reviewerCaption(perSession: Bool) -> String {
+        (perSession ? "这里只选由谁评审，启动时打开了的会话才评审：在账号页「终端」的菜单里选「\(reviewOpen)」，或者在终端里启动时加 --review。"
+            + "打开以后，会话每做完一轮，就请选的账号把这一轮看一遍。"
+            : "每种工具的会话每做完一轮，就请选的另一种工具的账号把这一轮看一遍。")
+            + "它在项目的副本里查代码、跑命令和测试，不联网，改不了你的项目；查资料可以看网页。"
+            + "有问题的在会话里说出来，你定交不交给会话里的模型：Claude Code 的会话在输入框上面选（没选的，发下一句话时问一句），输入 /reviewer 可以接着问它；"
+            + "Codex、Antigravity 的会话是下一句话开头写 +评审 才交（在 cca App、手机上接着会话时也可以点终端上面的按钮）。"
+            + "每一轮的对话会发给评审账号的服务商，用那个账号的额度。"
+            + (perSession ? "换账号、换模型、选「\(reviewerOff)」对开着的会话也生效。" : "选了以后新启动的会话才有；换账号、换模型、关闭对开着的会话也生效。")
+    }
     /// 这种工具的会话没有能请的账号（另外两种工具的一个都没有）
     static func reviewerNeedsAccount(_ reviewed: ToolID) -> String {
         let others = ToolID.allKnown.filter { $0 != reviewed }.map(product).joined(separator: " 或 ")
@@ -50,7 +57,7 @@ extension Texts {
 
     /// 评审导图顶上那一行：现在请谁、用什么模型（旧版 cca：只有 Claude Code 的会话那一份）
     static func reviewerNow(_ r: ReviewerSetting, knobs k: ReviewerKnobs) -> String {
-        guard let t = r.tool, r.choice != .off else { return reviewerAllOff }
+        guard let t = r.tool, r.choice != .off else { return reviewerAllOff(perSession: false) }
         guard let name = r.name else { return "现在请的是 \(product(t)) 的账号，已不在列表中：换一个，或者关掉。" }
         return "现在请 \(product(t)) · \(name) 评审" + reviewerUsed(r, knobs: k)
     }
@@ -63,12 +70,35 @@ extension Texts {
         return "\(who)请 \(product(t)) · \(name) 评审" + reviewerUsed(r, knobs: k)
     }
 
-    /// 哪一份都没开
-    static let reviewerAllOff = "并行评审关着：新启动的会话不会评审。"
+    /// 哪一份都没选
+    static func reviewerAllOff(perSession: Bool) -> String {
+        perSession ? "还没选由谁评审：选好以后，启动会话时可以打开并行评审。" : "并行评审关着：新启动的会话不会评审。"
+    }
+    /// 选好了的那几句后面的一句（perSession）
+    static let reviewerWhen = "只评启动时打开了并行评审的会话。"
 
     /// 「，用 gpt-6.3-astra · xhigh · Fast。」；旧版 cca 没给能换的模型时只有句号
     private static func reviewerUsed(_ r: ReviewerSetting, knobs k: ReviewerKnobs) -> String {
         r.choices == nil ? "。" : "，用 \(reviewerKnobs(model: k.model ?? "账号自己的模型", effort: k.effort, fast: k.fast))。"
+    }
+
+    // MARK: 启动会话时打开（`--review`）
+
+    /// 账号页「终端」的菜单里的那一项
+    static let reviewOpen = "带并行评审打开"
+    /// 这一项里那几个文件夹上面的一行：由谁评审（账号不在列表里了的打不开，不会到这里）
+    static func reviewOpenBy(_ r: ReviewerSetting) -> String { "由 \(reviewerName(r)) 评审" }
+    /// 选着的评审账号：「ChatGPT · 工作」
+    static func reviewerName(_ r: ReviewerSetting) -> String { [r.tool.map(product), r.name].compactMap { $0 }.joined(separator: " · ") }
+
+    /// 弹层里的开关（「开协作」、在别的机器上「新建会话」）
+    static let reviewLaunch = "并行评审"
+    /// 开关下面的一句：由谁评审、对话会发给它。lead：起的会话当领队（只评领队，队员没有评审）
+    static func reviewLaunchNote(_ r: ReviewerSetting, lead: Bool = false) -> String { reviewLaunchNote("请 \(reviewerName(r)) ", lead) }
+    /// 在别的机器上起的：那台机器上选好的账号，它的说明里只写着是哪种工具的
+    static func reviewLaunchNote(_ tool: ToolID, lead: Bool = false) -> String { reviewLaunchNote("请那台机器上选好的 \(product(tool)) 账号", lead) }
+    private static func reviewLaunchNote(_ who: String, _ lead: Bool) -> String {
+        "\(lead ? "领队" : "")每做完一轮，\(who)看一遍：这一轮的对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
     }
 
     // MARK: 评审导图（reviews）
@@ -82,8 +112,12 @@ extension Texts {
         + "圆点是最后几次的结果，鼠标指着能看到时间和几条。点击卡片查看那个会话的用量。"
 
     /// 一个评过的会话都没有时（on：有一种工具的会话选了评审）
-    static func reviewMapEmpty(on: Bool) -> String {
-        on ? "还没有评审过的会话：选了评审的那几种工具，新启动的会话每做完一轮，结果显示在这里。"
+    static func reviewMapEmpty(on: Bool, perSession: Bool) -> String {
+        if perSession {
+            return on ? "还没有评审过的会话：启动时打开了并行评审的会话每做完一轮，结果显示在这里。"
+                : "还没有评审过的会话。先给一种工具的会话选好评审账号（另一种工具的），启动会话时打开并行评审，每做完一轮就请它看一遍，结果显示在这里。"
+        }
+        return on ? "还没有评审过的会话：选了评审的那几种工具，新启动的会话每做完一轮，结果显示在这里。"
             : "还没有评审过的会话。给一种工具的会话选了评审账号（另一种工具的）以后，新启动的会话每做完一轮就请它看一遍，结果显示在这里。"
     }
 
@@ -96,7 +130,8 @@ extension Texts {
 
     static let reviewGuideTitle = "并行评审怎么用"
     static let reviewGuideSteps = [
-        "开：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的），以后启动的会话才有评审",
+        "选：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的）；只选好，会话不会自己评审",
+        "开：要评审的会话，启动时打开：在终端里加 --review（像 cca --review、cca codex --review），在 cca App、手机上启动时打开「并行评审」；只对这个会话生效",
         "每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果",
         "Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型",
         "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」",

@@ -1123,14 +1123,14 @@ case "$*" in
 		fi
 		exit 0 ;;
 	"reviewer codex:"*" --"*)
-		# 换模型、思考强度、快速模式：开着的会话从下一次评审起用它
-		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"评审改用 gpt-6.3-astra · high · Fast：开着的会话从下一次评审起用它"}'
+		# 换模型、思考强度、快速模式：正在评审的会话从下一次起用它
+		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"评审改用 gpt-6.3-astra · high · Fast：正在评审的会话从下一次起用它"}'
 		exit 0 ;;
 	"reviewer codex:"*)
-		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"以后启动的 Claude Code 会话每做完一轮，请 ChatGPT（bob@example.com）评审，用 gpt-6.3-astra · xhigh · Fast：每一轮的对话会发给 OpenAI，用这个账号的额度"}'
+		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"Claude Code 的会话由 ChatGPT（bob@example.com）评审，用 gpt-6.3-astra · xhigh · Fast。启动时打开了的会话才评审（终端里是 cca --review）：每一轮的对话会发给 OpenAI，用这个账号的额度"}'
 		exit 0 ;;
 	"reviewer off")
-		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"并行评审关掉了：开着的会话也不再评审"}'
+		ev '{"v":1,"ev":"result","code":"reviewer","tool":"claude","key":null,"message":"Claude Code 的会话不请评审了：正在评审的会话也停下"}'
 		exit 0 ;;
 	"relay use SG-CF --team "*" --local")
 		ev '{"v":1,"ev":"result","code":"relay","tool":null,"key":null,"message":"「测试组」的账号经 SG-CF 连（内置代理）"}'
