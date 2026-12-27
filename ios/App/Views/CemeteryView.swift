@@ -22,10 +22,11 @@ struct CemeteryContent: View {
     var body: some View {
         let all = cemetery, axis = model.cemeteryAxis
         let group = model.cemeteryGroupID.flatMap { id in all.groups(axis).first { $0.id == id } }
-        let cm = group.map { all.only($0, by: axis) } ?? all
-        let longest = CemeteryScene(all, now: now).longest, markable = all.grouped && model.manageable(peer)
+        let cm = group.map { all.only($0, by: axis) } ?? all, markable = all.grouped && model.manageable(peer)
+        // 在用的灯飘在哪儿照现在的时间算，一小时挪一次：页面每分钟更新一次，每次都挪的话整张夜景每次都要重摆
+        let hour = (now / 3600).rounded(.down) * 3600, whole = CemeteryScene(all, now: hour), longest = whole.longest
         VStack(alignment: .leading, spacing: 10) {
-            CemeteryHero(cemetery: cm, group: group, now: now, reveal: reveal)
+            CemeteryHero(cemetery: cm, scene: group == nil ? whole : CemeteryScene(cm, now: hour), group: group, now: now, reveal: reveal)
                 .id(group?.id ?? "")
                 .transition(.opacity)
             Text(Texts.cemeteryRateNote)
@@ -37,23 +38,26 @@ struct CemeteryContent: View {
         .task {
             guard let to = model.cemeteryScroll else { return }
             model.cemeteryScroll = nil
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(800))   // 等列表补齐
             scroll(to, to == "end" ? .bottom : .top)
         }
-        if all.grouped { CemeteryCompare(cemetery: all, group: group, now: now, markable: markable, pick: pick).id("compare") }
+        if all.grouped { CemeteryCompare(cemetery: all, whole: whole, group: group, now: hour, markable: markable, pick: pick).id("compare") }
         if cm.stats.bannedAccounts > 0 { CemeteryFigures(stats: cm.stats) }
-        CemeteryTombsSection(peer: peer, cemetery: cm, whole: group == nil, now: now, longest: longest, markable: markable, lit: lit)
-            .id("tombs")
-        if cm.stats.activeAccounts > 0, !cm.active.isEmpty {
-            CemeteryListSection("在用（\(cm.stats.activeAccounts)）", rest: Texts.cemeteryRest(cm.stats.activeAccounts, cm.active.count), items: cm.active) { item in
-                CemeteryActiveRow(peer: peer, item: item, account: host.accounts.first { $0.id == item.id }, now: now, longest: longest, markable: markable)
+        Staged(total: cm.tombs.count + cm.active.count + cm.retired.count, spacing: 22) { room in
+            CemeteryTombsSection(peer: peer, cemetery: cm, room: room, whole: group == nil, now: now, longest: longest, markable: markable, lit: lit)
+                .id("tombs")
+            let active = cm.active.prefix(max(room - cm.tombs.count, 0)), retired = cm.retired.prefix(max(room - cm.tombs.count - cm.active.count, 0))
+            if cm.stats.activeAccounts > 0, !active.isEmpty {
+                CemeteryListSection("在用（\(cm.stats.activeAccounts)）", rest: Texts.cemeteryRest(cm.stats.activeAccounts, cm.active.count), items: Array(active)) { item in
+                    CemeteryActiveRow(item, on: peer, account: host.accounts.first { $0.id == item.id }, now: now, longest: longest, markable: markable)
+                }
             }
-        }
-        if !cm.retired.isEmpty {
-            CemeteryListSection("已移出或删除（\(cm.stats.retiredAccounts)）",
-                                note: Texts.cemeteryRetiredNote + (model.manageable(peer) ? Texts.cemeteryRetiredMark : ""),
-                                rest: Texts.cemeteryRest(cm.stats.retiredAccounts, cm.retired.count), items: cm.retired) {
-                CemeteryGoneRow(peer: peer, item: $0, now: now, longest: longest, markable: markable, lit: lit == $0.id)
+            if !retired.isEmpty {
+                CemeteryListSection("已移出或删除（\(cm.stats.retiredAccounts)）",
+                                    note: Texts.cemeteryRetiredNote + (model.manageable(peer) ? Texts.cemeteryRetiredMark : ""),
+                                    rest: Texts.cemeteryRest(cm.stats.retiredAccounts, cm.retired.count), items: Array(retired)) {
+                    CemeteryGoneRow($0, on: peer, now: now, longest: longest, markable: markable, lit: lit == $0.id)
+                }
             }
         }
         Color.clear.frame(height: 0).padding(.top, -22).id("end")
@@ -101,6 +105,7 @@ private struct CemeteryHero: View {
     @Environment(\.motion) private var motion
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let cemetery: HostCemetery
+    let scene: CemeteryScene
     let group: HostCemetery.Group?
     let now: Double
     let reveal: (String) -> Void
@@ -108,7 +113,7 @@ private struct CemeteryHero: View {
     var body: some View {
         let stats = cemetery.stats, text = Texts.cemeteryAccounts(stats)
         let moves = !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
-        CemeteryCard(scene: CemeteryScene(cemetery, now: now), words: words(stats), motion: moves, point: point, open: open) {
+        CemeteryCard(scene: scene, words: words(stats), motion: moves, point: point, open: open) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     if let group { chip(group) }
@@ -155,7 +160,7 @@ private struct CemeteryHero: View {
     private func point(_ f: CemeteryLayout.Focus) -> (title: String, lines: [String])? {
         switch f {
         case .ground(let secs):
-            let said = Texts.cemeteryReading(secs: secs, pct: CemeteryScene(cemetery, now: now).pct(at: secs))
+            let said = Texts.cemeteryReading(secs: secs, pct: scene.pct(at: secs))
             return (said.1, [said.0])
         case .stone(let id), .lantern(let id):
             if let t = (cemetery.tombs + cemetery.retired).first(where: { $0.id == id }) { return (t.name, Texts.cemeteryPointed(t) + [Texts.cemeteryTapAgain]) }
@@ -204,7 +209,10 @@ private struct CemeteryCompare: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
     let cemetery: HostCemetery
+    /// 全部账号的那一张：横轴和碑的大小照它
+    let whole: CemeteryScene
     let group: HostCemetery.Group?
+    /// 照哪一刻画（一小时换一次）
     let now: Double
     let markable: Bool
     let pick: (String) -> Void
@@ -212,7 +220,6 @@ private struct CemeteryCompare: View {
     var body: some View {
         let axis = model.cemeteryAxis, all = cemetery.groups(axis), none = HostCemetery.unmarked
         let unmarked = all.first { $0.id == none }?.stats.totalAccounts ?? 0
-        let whole = CemeteryScene(cemetery, now: now)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(Texts.cemeteryCompare)
@@ -230,7 +237,7 @@ private struct CemeteryCompare: View {
             if axis == .source && unmarked == cemetery.stats.totalAccounts {
                 CemeteryNote(Texts.cemeteryNoSource(markable: markable))
             } else {
-                EvenGrid(minWidth: 230, spacing: 12) {   // 再窄的话小图下面那四个百分数挤在一起
+                EvenGrid(minWidth: 230, spacing: 12, full: true) {   // 再窄的话小图下面那四个百分数挤在一起
                     ForEach(all.filter { $0.id != none }) { g in
                         CemeteryGroupCard(axis: axis, group: g, scene: CemeteryScene(cemetery.only(g, by: axis), now: now), longest: whole.longest, most: whole.most,
                                           on: group?.id == g.id) { pick(g.id) }
@@ -315,16 +322,7 @@ private struct CemeteryGroupCard: View {
     /// 四处的存活率，写在小图上那四个点的下面
     private func rates(_ s: HostCemetery.Stats) -> some View {
         GeometryReader { geo in
-            let l = CemeteryLayout(scene, size: CGSize(width: geo.size.width, height: Self.hill), mini: true, longest: longest, most: most)
-            ForEach(Array(zip(CemeteryScene.marks, Texts.cemeteryRates(s)).enumerated()), id: \.offset) { _, m in
-                VStack(spacing: 2) {
-                    Text(m.1.1).font(.system(size: l.zone < 48 ? 10 : 13, weight: .semibold)).monospacedDigit()
-                    Text(m.1.0).font(.system(size: l.zone < 48 ? 9 : 10)).foregroundStyle(.secondary)
-                }
-                .fixedSize()
-                .frame(width: 0)
-                .offset(x: l.x(m.0))
-            }
+            CemeteryGroupRates(stats: s, scene: scene, longest: longest, most: most, size: CGSize(width: geo.size.width, height: Self.hill))
         }
         .frame(height: 30)
     }
@@ -351,6 +349,31 @@ private struct CemeteryGroupCard: View {
 
     private func fact(_ f: (String, String)) -> some View {
         Text("\(Text(f.0).foregroundStyle(.secondary)) \(Text(f.1).fontWeight(.semibold).monospacedDigit())").font(.caption).lineLimit(1)
+    }
+}
+
+/// 单独一个视图：页面滚动时 GeometryReader 里面每一帧都重来一遍，宽度没变就到此为止
+private struct CemeteryGroupRates: View {
+    let stats: HostCemetery.Stats
+    let scene: CemeteryScene
+    let longest: Double
+    let most: Double
+    /// 上面那张小图多大
+    let size: CGSize
+
+    var body: some View {
+        let l = CemeteryLayout(scene, size: size, mini: true, longest: longest, most: most)
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(zip(CemeteryScene.marks, Texts.cemeteryRates(stats)).enumerated()), id: \.offset) { _, m in
+                VStack(spacing: 2) {
+                    Text(m.1.1).font(.system(size: l.zone < 48 ? 10 : 13, weight: .semibold)).monospacedDigit()
+                    Text(m.1.0).font(.system(size: l.zone < 48 ? 9 : 10)).foregroundStyle(.secondary)
+                }
+                .fixedSize()
+                .frame(width: 0)
+                .offset(x: l.x(m.0))
+            }
+        }
     }
 }
 
@@ -476,6 +499,8 @@ private struct CemeteryRows<Item: Identifiable, Row: View>: View where Item.ID =
 private struct CemeteryTombsSection: View {
     let peer: Peer
     let cemetery: HostCemetery
+    /// 现在能建几行（见 `Staged`）
+    let room: Int
     /// 是全部账号的，不是选中的一组的
     let whole: Bool
     let now: Double
@@ -514,8 +539,8 @@ private struct CemeteryTombsSection: View {
             } else {
                 if sorted.contains(where: \.protected) { CemeteryNote(Texts.cemeteryBannedNote) }
                 if markable, cemetery.teamless > 0 { CemeteryNote(Texts.cemeteryTeamless(cemetery.teamless)) }
-                CemeteryRows(items: sorted, rest: Texts.cemeteryRest(n, sorted.count)) {
-                    CemeteryGoneRow(peer: peer, item: $0, now: now, longest: longest, markable: markable, lit: lit == $0.id)
+                CemeteryRows(items: Array(sorted.prefix(room)), rest: Texts.cemeteryRest(n, sorted.count)) {
+                    CemeteryGoneRow($0, on: peer, now: now, longest: longest, markable: markable, lit: lit == $0.id)
                 }
                 if sorted.contains(where: { $0.lifespanSecs != nil }) {
                     Text(Texts.cemeteryLifeHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -531,11 +556,23 @@ private struct CemeteryGoneRow: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let item: HostCemetery.TombItem
-    let now: Double
+    /// 哪几天、为什么；补标记之前问的那句。不带着现在几点：每分钟更新一次时，话没变的行不用重画
+    let said: String
+    let ask: String
     let longest: Double
     let markable: Bool
     let lit: Bool
     @State private var marking = false
+
+    init(_ item: HostCemetery.TombItem, on peer: Peer, now: Double, longest: Double, markable: Bool, lit: Bool) {
+        self.peer = peer
+        self.item = item
+        said = Texts.cemeteryGone(item, now: now)
+        ask = Texts.cemeteryMarkAsk(item, now: now)
+        self.longest = longest
+        self.markable = markable
+        self.lit = lit
+    }
 
     var body: some View {
         let banned = item.status == "banned", able = model.manageable(peer)
@@ -550,7 +587,7 @@ private struct CemeteryGoneRow: View {
                 if able, let undo = item.tombstoneID { more(undo) }
             }
             CemeteryLife(secs: item.lifespanSecs, longest: longest, color: banned ? .red : .secondary)
-            Text(Texts.cemeteryGone(item, now: now))
+            Text(said)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -576,7 +613,7 @@ private struct CemeteryGoneRow: View {
             Button("标记为已封号", role: .destructive) { model.manage(.riskBan(account: item.id), on: peer) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text(Texts.cemeteryMarkAsk(item, now: now))
+            Text(ask)
         }
     }
 
@@ -591,7 +628,7 @@ private struct CemeteryGoneRow: View {
                 .contentShape(Rectangle().inset(by: -8))
                 .accessibilityLabel("更多")
         }
-        .buttonStyle(.plain)
+        .rowMenu()
         .disabled(model.manageBlocked(peer) != nil)
     }
 }
@@ -602,9 +639,24 @@ private struct CemeteryActiveRow: View {
     let peer: Peer
     let item: HostCemetery.ActiveAccount
     let account: AccountStatus?
-    let now: Double
+    /// 从哪天开始用、用了多久（满一小时的只数整小时，写出来的也只到小时）。不带着现在几点，同上
+    let said: String
+    let used: Int?
     let longest: Double
     let markable: Bool
+
+    init(_ item: HostCemetery.ActiveAccount, on peer: Peer, account: AccountStatus?, now: Double, longest: Double, markable: Bool) {
+        self.peer = peer
+        self.item = item
+        self.account = account
+        said = Texts.cemeteryActive(item, now: now)
+        used = item.bornEpoch.map { born in
+            let secs = Int(max(now - born, 0))
+            return secs < 3600 ? secs : secs / 3600 * 3600
+        }
+        self.longest = longest
+        self.markable = markable
+    }
 
     var body: some View {
         let open = { model.showAccount(AccountRef(pid: peer.pid, id: item.id)) }
@@ -626,8 +678,8 @@ private struct CemeteryActiveRow: View {
                     .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
             }
-            CemeteryLife(secs: item.bornEpoch.map { Int(max(now - $0, 0)) }, longest: longest, color: .green)
-            Text(Texts.cemeteryActive(item, now: now))
+            CemeteryLife(secs: used, longest: longest, color: .green)
+            Text(said)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -685,18 +737,7 @@ private struct CemeteryLife: View {
                 .lineLimit(1)
                 .foregroundStyle(secs == nil ? .secondary : .primary)
                 .frame(minWidth: 58, alignment: .leading)
-            HStack(spacing: 3) {
-                ForEach(0..<5, id: \.self) { i in
-                    let part = secs.map { CemeteryScene.part(Double($0), of: i, longest: longest) } ?? 0
-                    Capsule().fill(Surface.track)
-                        .overlay {
-                            if part > 0 {
-                                GeometryReader { g in Capsule().fill(color.opacity(0.85)).frame(width: max(g.size.width * part, 5)) }
-                            }
-                        }
-                        .frame(height: 6)
-                }
-            }
+            CemeterySpanBar(secs: secs.map(Double.init), longest: longest, color: color, gap: 3, least: 5).frame(height: 6)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(secs.map { "用了 " + Texts.cemeteryShortSpan($0) } ?? Texts.cemeteryNoUse)
@@ -795,7 +836,7 @@ private struct CemeteryMarkMenu: View {
                 .padding(.vertical, 9)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .rowMenu()
         .padding(.vertical, -9)
         .disabled(!model.canMark(peer))
         .accessibilityLabel(shown.isEmpty ? Texts.cemeteryMarkLabel(item) : "\(Texts.cemeteryMarkLabel(item))，现在是\(shown)")

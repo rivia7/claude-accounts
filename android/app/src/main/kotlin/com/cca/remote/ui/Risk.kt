@@ -73,7 +73,7 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
     val host = peer?.let { state.status(it) }
     var banConfirm by remember { mutableStateOf<AccountStatus?>(null) }
     val page = rememberCemeteryPage()
-    val motion = rememberMotion()
+    val motion = rememberMotion(state.covered)
 
     PushedPage(model, state, Texts.riskTitle, back, list = page.list) {
         if (peer == null || host == null || host.off || !state.canOpenRisk(peer)) {

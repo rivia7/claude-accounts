@@ -88,6 +88,7 @@ import com.cca.remote.model.PageRoute
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.floor
 import kotlin.math.max
 
 /** 这一页滚到哪儿、已封号的怎么排、从夜景上点过来的是哪一行。列表里一行是 LazyColumn 的一项，编号就是账号的编号：看不见的也滚得到 */
@@ -172,18 +173,21 @@ internal fun LazyListScope.cemeteryItems(
     val group = state.cemeteryGroupID?.let { id -> all.groups(axis).firstOrNull { it.id == id } }
     val cm = group?.let { all.only(it, axis) } ?: all
     val stats = cm.stats
-    val longest = cemeteryScene(all, now).longest
+    // 在用的灯飘在哪儿照现在的时间算，一小时挪一次：这一页隔十几秒更新一次，每次都挪的话整张夜景每次都要重摆、重画
+    val hour = floor(now / 3600) * 3600
+    val whole = cemeteryScene(all, hour)
+    val longest = whole.longest
     val markable = all.grouped && state.manageable(peer)
     val keys = ArrayList<Any>()
 
-    fun piece(key: String, top: Dp = 22.dp, content: @Composable () -> Unit) {
+    fun piece(key: String, top: Dp = 22.dp, type: String? = null, moving: Boolean = false, content: @Composable () -> Unit) {
         keys += key
-        pageItem(key, top) { content() }
+        pageItem(key, top, type, moving) { content() }
     }
 
     // 几行放在一张卡片里，一行是一项：头一行、最后一行带圆角；下面可能还有几句小字
     fun <T> rows(items: List<T>, id: (T) -> String, row: @Composable (T) -> Unit) = items.forEachIndexed { i, item ->
-        piece(id(item), top = if (i == 0) 10.dp else 0.dp) {
+        piece(id(item), top = if (i == 0) 10.dp else 0.dp, type = "row") {
             val up = if (i == 0) 14.dp else 0.dp
             val down = if (i == items.lastIndex) 14.dp else 0.dp
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(up, up, down, down)).background(palette.tile)) {
@@ -210,7 +214,7 @@ internal fun LazyListScope.cemeteryItems(
         page.top(motion)
     }
 
-    piece(CemeteryPage.SCENE) {
+    piece(CemeteryPage.SCENE, moving = true) {
         LaunchedEffect(Unit) {
             val to = state.cemeteryScroll ?: return@LaunchedEffect
             model.setCemeteryScroll(null)
@@ -222,12 +226,13 @@ internal fun LazyListScope.cemeteryItems(
             Crossfade(group?.let { axis to it.id }, animationSpec = if (motion) tween(350) else snap(), label = "cemetery") { shown ->
                 val by = shown?.first ?: axis
                 val g = all.groups(by).firstOrNull { it.id == shown?.second }
-                CemeteryHero(g?.let { all.only(it, by) } ?: all, by, g, now, motion, reveal) { model.setCemeteryGroup(null) }
+                val shownCm = g?.let { all.only(it, by) } ?: all
+                CemeteryHero(shownCm, if (g == null) whole else cemeteryScene(shownCm, hour), by, g, now, motion, reveal) { model.setCemeteryGroup(null) }
             }
-            Text(Texts.cemeteryRateNote, style = Type.caption, color = palette.secondary)
+            Text(Texts.cemeteryRateNote, Modifier.keptLayer(), style = Type.caption, color = palette.secondary)
         }
     }
-    if (all.grouped) piece("cemetery-compare") { CemeteryCompare(model, all, axis, group, now, markable, pick) }
+    if (all.grouped) piece("cemetery-compare") { CemeteryCompare(model, all, whole, axis, group, hour, markable, pick) }
     if (stats.bannedAccounts > 0) piece("cemetery-figures") { CemeteryFigures(stats) }
 
     val tombs = cm.sortedTombs(page.order)
@@ -265,6 +270,7 @@ internal fun LazyListScope.cemeteryItems(
 @Composable
 private fun CemeteryHero(
     cm: HostCemetery,
+    scene: CemeteryScene,
     axis: HostCemetery.Axis,
     group: HostCemetery.Group?,
     now: Double,
@@ -274,7 +280,6 @@ private fun CemeteryHero(
 ) {
     val stats = cm.stats
     val text = Texts.cemeteryAccounts(stats)
-    val scene = remember(cm, now) { cemeteryScene(cm, now) }
     val words = CemeteryWords(
         rates = Texts.cemeteryRates(stats), rate = Texts.cemeteryRateLabel, span = Texts.cemeterySpanLabel, stone = Texts.cemeteryStoneLabel,
         lantern = Texts.cemeteryLanternLabel, gone = Texts.cemeteryGoneLabel, spoken = Texts.cemeterySceneLabel(stats),
@@ -376,11 +381,15 @@ internal fun cemeteryColumns(width: Float, n: Int): Int {
     return (fit downTo 1).first { n % it == 0 }
 }
 
-/** 按套餐、按来源各分几组，一组一张小的夜景，横轴和碑的大小是同一个标准；点一组，整页只看它。没标记的不占一格：下面说一句还有几个，点了只看它们 */
+/**
+ * 按套餐、按来源各分几组，一组一张小的夜景，横轴和碑的大小是同一个标准（whole，全部账号的那一张）；点一组，整页只看它。没标记的不占一格：
+ * 下面说一句还有几个，点了只看它们。now：照哪一刻画（一小时换一次）
+ */
 @Composable
 private fun CemeteryCompare(
     model: AppModel,
     all: HostCemetery,
+    whole: CemeteryScene,
     axis: HostCemetery.Axis,
     group: HostCemetery.Group?,
     now: Double,
@@ -390,7 +399,6 @@ private fun CemeteryCompare(
     val none = HostCemetery.unmarked
     val groups = all.groups(axis)
     val unmarked = groups.firstOrNull { it.id == none }?.stats?.totalAccounts ?: 0
-    val whole = cemeteryScene(all, now)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         CemeteryHead(Texts.cemeteryCompare) {
             SegmentedChoice(HostCemetery.Axis.entries.map { it to Texts.cemeteryAxisLabel(it) }, axis, Texts.cemeteryCompare) { model.setCemeteryAxis(it) }

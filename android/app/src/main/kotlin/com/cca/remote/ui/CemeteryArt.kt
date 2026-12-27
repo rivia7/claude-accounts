@@ -1,6 +1,6 @@
 // 「Claude 墓碑」最上面那张夜景怎么画（Canvas 画的，没有图片资源；摆在哪儿见 CemeteryScene.kt）：照 ios/App/Views/CemeteryArt.swift 画（那一份 Mac App
 // 和 iPhone App 共用），改了一起改。浅色、深色外观下都是夜里的样子。分几层：天空（渐变、远山、月亮、星星）不动；坡和碑不动（出现时从左往右展开一次）；
-// 星星闪、蜡烛晃、灯浮动、雾飘、偶尔一颗流星，只在允许动画时走。
+// 星星闪、蜡烛晃、灯浮动、雾飘（NightLights）、偶尔一颗流星，只在允许动画时走（钟和小图见 Stage.kt）。
 // 坐标都是 dp：画之前先 scale(density)（CemeteryCard.kt 的 inDp）。iPhone 上整层「加亮」的，这里一样一样地用 BlendMode.Plus 画
 package com.cca.remote.ui
 
@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -211,7 +212,7 @@ data class NightSky(val size: Size, val compact: Boolean, val horizon: Float, va
     }
 }
 
-/** 坡、碑、灯；focus：指着的那一样，亮一些 */
+/** 坡、碑、流星，小图上的灯；focus：指着的那一样，亮一些 */
 class CemeteryPainter(val layout: CemeteryLayout, val focus: CemeteryLayout.Focus? = null) {
     private val compact get() = layout.compact
 
@@ -410,110 +411,30 @@ class CemeteryPainter(val layout: CemeteryLayout, val focus: CemeteryLayout.Focu
         groove(r, 0.54f, 0.28f, a)
     }
 
-    // ---- 会动的
+    // ---- 灯、流星
 
-    /** 光（一样一样地加亮）：雾、烛光、灯的光晕和照在坡上的一片、流星。t 是秒 */
-    fun drawGlow(d: DrawScope, t: Double, moving: Boolean) = with(d) {
-        if (layout.mini) {
-            for (l in layout.lanterns) if (!l.lantern.gone) drawLanternGlow(l, 0.0)
-            return@with
+    /** 对比用的小图上的灯：不动、没有蜡烛 */
+    fun drawLanterns(d: DrawScope) = with(d) {
+        for (l in layout.lanterns) {
+            if (l.lantern.gone) continue
+            val h = l.size.height
+            val rx = l.size.width * 1.5f
+            light(Offset(l.center.x, l.foot), rx, rx * 0.26f, NightInk.glow, 0.42)
+            light(Offset(l.center.x, l.center.y + h * 0.16f), h * 2, h * 2, NightInk.glow, 0.5)
         }
-        drawMist(t)
-        candles.forEachIndexed { i, k -> drawCandleGlow(k, t + i * 1.7) }
-        layout.lanterns.forEachIndexed { i, l -> if (!l.lantern.gone) drawLanternGlow(l, t + i * 2.3) }
-        if (moving) drawMeteor(t)
-    }
-
-    /** 蜡烛、灯 */
-    fun drawLights(d: DrawScope, t: Double) = with(d) {
-        candles.forEachIndexed { i, k -> drawCandle(k, t + i * 1.7) }
-        layout.lanterns.forEachIndexed { i, l -> drawLantern(l, t + i * 2.3) }
-    }
-
-    /** 碑旁边的蜡烛（蜡烛脚的位置）：哪边空就放哪边；坡陡的、会立在别的碑面前的那一边不放，两边都不行就没有。碑多的时候隔几块一支 */
-    private val candles: List<Offset> = if (layout.mini) emptyList() else run {
-        val k = if (compact) 0.62f else 1f
-        val list = layout.stones.filter { it.stone.secs != null }
-        val every = max((list.size + 8) / 9, 1)
-        list.filterIndexed { i, _ -> i % every == 0 }.mapNotNull { s ->
-            val beside = list.filter { it.row == s.row }
-            val left = s.rect.left - (beside.map { it.rect.right }.filter { it < s.rect.center.x }.maxOrNull() ?: 0f)
-            val right = (beside.map { it.rect.left }.filter { it > s.rect.center.x }.minOrNull() ?: (layout.axisEnd + 30)) - s.rect.right
-            val sides = listOf(s.rect.right + 8 * k, s.rect.left - 5 * k)
-            (if (right >= left) sides else sides.reversed()).map { x -> Offset(x, if (s.front) s.rect.bottom else layout.ground(x) + 1.5f) }.firstOrNull { foot ->
-                val taken = Rect(foot.x - 2 * k, foot.y - 14 * k, foot.x + 2 * k, foot.y)
-                !CemeteryLayout.steep(layout, foot.x) && list.none { it.stone.id != s.stone.id && it.body.overlaps(taken) }
-            }
+        layout.lanterns.forEachIndexed { i, l ->
+            val now = layout.drift(i, Beat.STILL)
+            withTransform({
+                translate(now.at.x, now.at.y)
+                rotate(now.tilt, Offset.Zero)
+            }) { paper(l.size.width, l.size.height, l.lantern.gone, false, if (l.lantern.gone) 0.55f else 1f) }
         }
     }
 
-    /** 碑多、挤在一起的时候烛光弱一些，不然糊成一片 */
-    private val dimmed: Double = min(1.0, sqrt(9.0 / max(layout.stones.size, 1)))
-
-    private fun beat(t: Double): Float = (1 + 0.1 * (sin(t * 7.1) + sin(t * 11.7 + 2)) / 2).toFloat()
-
-    private fun DrawScope.drawCandleGlow(at: Offset, t: Double) {
-        val k = if (compact) 0.62f else 1f
-        val halo = 24 * k * beat(t)
-        light(Offset(at.x, at.y - 8 * k), halo, halo, NightInk.glow, 0.55 * dimmed)
-    }
-
-    private fun DrawScope.drawCandle(at: Offset, t: Double) {
-        val k = if (compact) 0.62f else 1f
-        val x = at.x
-        val sway = (sin(t * 5.1) * 0.5 + sin(t * 8.3 + 1) * 0.3).toFloat()
-        val tip = Offset(x + sway * k, at.y - 13.5f * k * beat(t))
-        val wick = at.y - 6 * k
-        drawRoundRect(hexColor(0xF2E3C2), Offset(x - 1.7f * k, wick), Size(3.4f * k, 7 * k), CornerRadius(k))
-        val flame = Path().apply {
-            moveTo(tip.x, tip.y)
-            cubicTo(x + 2.9f * k, tip.y + 4.2f * k, x + 2.4f * k, wick + 0.6f * k, x, wick + 0.6f * k)
-            cubicTo(x - 2.4f * k, wick + 0.6f * k, x - 2.9f * k, tip.y + 4.2f * k, tip.x, tip.y)
-        }
-        fill(flame, Brush.linearGradient(listOf(NightInk.glow, hexColor(0xFFF3C4)), tip, Offset(x, wick)))
-    }
-
-    /** 灯这一刻飘到哪儿 */
-    private fun float(l: CemeteryLayout.LanternSpot, t: Double): Offset =
-        Offset(l.center.x + sin(t * 0.45).toFloat() * 1.6f, l.center.y + sin(t * 0.9).toFloat() * (if (compact) 1.6f else 2.8f))
-
-    private fun DrawScope.drawLanternGlow(l: CemeteryLayout.LanternSpot, t: Double) {
-        val on = focus == CemeteryLayout.Focus.Lantern(l.lantern.id)
-        val p = float(l, t)
-        val h = l.size.height
-        // 照在坡上的一小片光，正好在它用了多久的那个位置
-        val rx = l.size.width * 1.5f
-        light(Offset(l.center.x, l.foot), rx, rx * 0.26f, NightInk.glow, 0.42)
-        val halo = h * (if (on) 2.6f else 2f) * (1 + 0.04 * sin(t * 3.1)).toFloat()
-        light(Offset(p.x, p.y + h * 0.16f), halo, halo, NightInk.glow, if (on) 0.75 else 0.5)
-    }
-
-    /** 一盏孔明灯：上宽下窄，底下的火把纸照亮；灭了的只剩灰影 */
-    private fun DrawScope.drawLantern(l: CemeteryLayout.LanternSpot, t: Double) {
-        val gone = l.lantern.gone
-        val on = focus == CemeteryLayout.Focus.Lantern(l.lantern.id)
-        val p = float(l, t)
-        withTransform({
-            translate(p.x, p.y)
-            rotate((sin(t * 0.6 + 1) * (if (gone) 5.0 else 2.4)).toFloat(), Offset.Zero)
-        }) { paper(l.size.width, l.size.height, gone, on, if (!gone) 1f else if (on) 0.9f else 0.55f) }
-    }
-
-    /** 贴着坡的几团雾，慢慢往一边飘 */
-    private fun DrawScope.drawMist(t: Double) {
-        val w = layout.size.width
-        listOf(floatArrayOf(0.18f, 0.3f, 26f, 0.16f), floatArrayOf(0.52f, 0.34f, 34f, 0.2f), floatArrayOf(0.84f, 0.32f, 30f, 0.22f)).forEachIndexed { i, m ->
-            val x = w * m[0] + sin(t * 0.11 + i * 2).toFloat() * w * 0.07f
-            val y = layout.ground(x.coerceIn(0f, layout.groundEnd)) - (if (compact) 4 else 8)
-            light(Offset(x, y), w * m[1] * 0.62f, m[2] * (if (compact) 0.6f else 1f), NightInk.mist, m[3].toDouble())
-        }
-    }
-
-    /** 11 秒一颗流星，走 0.9 秒 */
-    private fun DrawScope.drawMeteor(t: Double) {
-        val round = floor(t / 11)
-        val u = (t - round * 11) / 0.9
-        if (u >= 1) return
+    /** 11 秒一颗流星，走 0.9 秒（Meteor） */
+    fun drawMeteor(d: DrawScope, t: Double) = with(d) {
+        val round = floor(t / Meteor.EVERY)
+        val u = (t - round * Meteor.EVERY) / Meteor.LONG
         val dice = NightDice(round.toLong().toULong() + 3uL)
         val w = layout.size.width
         val from = Offset(w * dice.next(0.3f, 0.8f), dice.next(2f, 22f))
@@ -521,7 +442,7 @@ class CemeteryPainter(val layout: CemeteryLayout, val focus: CemeteryLayout.Focu
         val head = Offset(from.x - run * u.toFloat(), from.y + run * 0.42f * u.toFloat())
         val long = run * 0.34f * sin(PI * u).toFloat()
         val end = Offset(head.x + long, head.y - long * 0.42f)
-        if (long <= 0) return
+        if (u >= 1 || long <= 0) return@with
         val ink = Brush.linearGradient(listOf(white.copy(alpha = (0.9 * sin(PI * u)).toFloat()), white.copy(alpha = 0f)), head, end)
         drawLine(ink, head, end, 1.4f, StrokeCap.Round, blendMode = BlendMode.Plus)
     }
@@ -620,38 +541,157 @@ class CemeteryPainter(val layout: CemeteryLayout, val focus: CemeteryLayout.Focu
                 }
             }
         }
+    }
+}
 
-        /** 灯的纸罩子，中心在原点 */
-        private fun DrawScope.paper(w: Float, h: Float, gone: Boolean, on: Boolean, alpha: Float) {
-            val top = -h / 2
-            val low = h / 2
-            val a = w / 2
-            val b = w * 0.31f
-            val body = Path().apply {
-                moveTo(-b, low)
-                cubicTo(-b - w * 0.05f, low - h * 0.3f, -a, top + h * 0.52f, -a, top + h * 0.3f)
-                cubicTo(-a, top + h * 0.08f, -a * 0.5f, top, 0f, top)
-                cubicTo(a * 0.5f, top, a, top + h * 0.08f, a, top + h * 0.3f)
-                cubicTo(a, top + h * 0.52f, b + w * 0.05f, low - h * 0.3f, b, low)
-                close()
-            }
-            if (gone) {
-                fill(body, vertical(top, low, 0f to NightInk.ash, 1f to NightInk.ash.copy(alpha = 0.5f)), alpha)
-                drawPath(body, white.copy(alpha = 0.4f * alpha), style = Stroke(0.7f))
-            } else {
-                fill(body, vertical(top, low, 0f to NightInk.lanternTop, 0.5f to hexColor(0xFF9C48), 1f to NightInk.lanternLow), alpha)
-                fill(body, Brush.radialGradient(*NightInk.fade(hexColor(0xFFF7D6), 0.95), center = Offset(0f, low - h * 0.14f), radius = h * 0.52f), alpha)
-                if (on) drawPath(body, white.copy(alpha = 0.9f), style = Stroke(1.1f))
-            }
-            // 纸上两道竖褶、底下的圈
-            val folds = Path()
-            for (s in intArrayOf(-1, 1)) {
-                folds.moveTo(s * w * 0.1f, top + h * 0.03f)
-                folds.quadraticTo(s * w * 0.24f, top + h * 0.4f, s * w * 0.09f, low)
-            }
-            drawPath(folds, hexColor(if (gone) 0x2A315A else 0xB4431C).copy(alpha = 0.36f * alpha), style = Stroke(0.7f))
-            val ring = Path().apply { addRoundRect(RoundRect(-b - 0.6f, low - h * 0.045f, b + 0.6f, low + h * 0.045f, CornerRadius(h * 0.045f))) }
-            drawPath(ring, hexColor(if (gone) 0x3A4270 else 0x7A2F16), alpha)
+/** 第 i 盏灯这一刻飘到哪儿、歪多少度；几盏先后错开 */
+private class Drift(val at: Offset, val tilt: Float)
+
+private fun CemeteryLayout.drift(i: Int, t: Double): Drift {
+    val l = lanterns[i]
+    val late = t + i * 2.3
+    return Drift(
+        Offset(l.center.x + 1.6f * wave(late, 0.45), l.center.y + (if (compact) 1.6f else 2.8f) * wave(late, 0.9)),
+        (if (l.lantern.gone) 5f else 2.4f) * wave(late, 0.6, 1.0),
+    )
+}
+
+/** 灯的纸罩子，中心在原点 */
+private fun DrawScope.paper(w: Float, h: Float, gone: Boolean, on: Boolean, alpha: Float) {
+    val top = -h / 2
+    val low = h / 2
+    val a = w / 2
+    val b = w * 0.31f
+    val body = Path().apply {
+        moveTo(-b, low)
+        cubicTo(-b - w * 0.05f, low - h * 0.3f, -a, top + h * 0.52f, -a, top + h * 0.3f)
+        cubicTo(-a, top + h * 0.08f, -a * 0.5f, top, 0f, top)
+        cubicTo(a * 0.5f, top, a, top + h * 0.08f, a, top + h * 0.3f)
+        cubicTo(a, top + h * 0.52f, b + w * 0.05f, low - h * 0.3f, b, low)
+        close()
+    }
+    if (gone) {
+        fill(body, vertical(top, low, 0f to NightInk.ash, 1f to NightInk.ash.copy(alpha = 0.5f)), alpha)
+        drawPath(body, white.copy(alpha = 0.4f * alpha), style = Stroke(0.7f))
+    } else {
+        fill(body, vertical(top, low, 0f to NightInk.lanternTop, 0.5f to hexColor(0xFF9C48), 1f to NightInk.lanternLow), alpha)
+        fill(body, Brush.radialGradient(*NightInk.fade(hexColor(0xFFF7D6), 0.95), center = Offset(0f, low - h * 0.14f), radius = h * 0.52f), alpha)
+        if (on) drawPath(body, white.copy(alpha = 0.9f), style = Stroke(1.1f))
+    }
+    // 纸上两道竖褶、底下的圈
+    val folds = Path()
+    for (s in intArrayOf(-1, 1)) {
+        folds.moveTo(s * w * 0.1f, top + h * 0.03f)
+        folds.quadraticTo(s * w * 0.24f, top + h * 0.4f, s * w * 0.09f, low)
+    }
+    drawPath(folds, hexColor(if (gone) 0x2A315A else 0xB4431C).copy(alpha = 0.36f * alpha), style = Stroke(0.7f))
+    val ring = Path().apply { addRoundRect(RoundRect(-b - 0.6f, low - h * 0.045f, b + 0.6f, low + h * 0.045f, CornerRadius(h * 0.045f))) }
+    drawPath(ring, hexColor(if (gone) 0x3A4270 else 0x7A2F16), alpha)
+}
+
+/** 流星：几秒一颗、一颗走几秒 */
+internal object Meteor {
+    const val EVERY = 11.0
+    const val LONG = 0.9
+}
+
+/**
+ * 会动的几样：贴着坡飘的雾、烛光、灯的光晕和照在坡上的一片（加亮的），蜡烛和灯。光、火苗、灯先各画成一张小图（Stage.kt 的 Sprite），每一帧只贴一遍；
+ * 多大、怎么动照 iPhone 的 NightGlow、NightLights。density：一个 dp 几个像素
+ */
+internal class NightLights(private val layout: CemeteryLayout, density: Float) {
+    private val compact = layout.compact
+
+    /** 会转、会停在半个像素上的画细一倍，边上才不糊 */
+    private val fine = density * 2
+
+    /** 从中间往外淡出去的一团光：半径是 1，用的时候放大 */
+    private fun glow(ink: Color) = Sprite(Size(2f, 2f), 64f) { disc(Offset(1f, 1f), 1f, Brush.radialGradient(*NightInk.fade(ink, 1.0), center = Offset(1f, 1f), radius = 1f)) }
+
+    private val mist = glow(NightInk.mist)
+    private val warm = glow(NightInk.glow)
+
+    /** 蜡烛多大 */
+    private val k = if (compact) 0.62f else 1f
+    private val wax = Sprite(Size(3.4f * k + 2, 7 * k + 2), fine) { drawRoundRect(hexColor(0xF2E3C2), Offset(1f, 1f), Size(3.4f * k, 7 * k), CornerRadius(k)) }
+
+    /** 火苗：绕着脚下的烛芯晃 */
+    private val flame = Sprite(Size(6 * k + 2, 8.1f * k + 2), fine, pin = Offset(3 * k + 1, 8.1f * k + 1)) {
+        val x = 3 * k + 1
+        val low = 8.1f * k + 1
+        val p = Path().apply {
+            moveTo(x, 1f)
+            cubicTo(x + 2.9f * k, 1 + 4.2f * k, x + 2.4f * k, low, x, low)
+            cubicTo(x - 2.4f * k, low, x - 2.9f * k, 1 + 4.2f * k, x, 1f)
         }
+        fill(p, vertical(1f, low - 0.6f * k, 0f to NightInk.glow, 1f to hexColor(0xFFF3C4)))
+    }
+
+    private val lamps = HashMap<Any, Sprite>()
+
+    /** 一盏灯；一样大、一样亮的几盏用同一张 */
+    private fun lamp(l: CemeteryLayout.LanternSpot, on: Boolean): Sprite = lamps.getOrPut(Triple(l.size, l.lantern.gone, on)) {
+        val z = l.size
+        val box = Size(z.width + 4, z.height * 1.1f + 4)
+        Sprite(box, fine) { translate(box.width / 2, box.height / 2) { paper(z.width, z.height, l.lantern.gone, on, 1f) } }
+    }
+
+    /** 碑旁边的蜡烛（蜡烛脚的位置）：哪边空就放哪边；坡陡的、会立在别的碑面前的那一边不放，两边都不行就没有。碑多的时候隔几块一支 */
+    private val candles: List<Offset> = run {
+        val list = layout.stones.filter { it.stone.secs != null }
+        val every = max((list.size + 8) / 9, 1)
+        list.filterIndexed { i, _ -> i % every == 0 }.mapNotNull { s ->
+            val beside = list.filter { it.row == s.row }
+            val left = s.rect.left - (beside.map { it.rect.right }.filter { it < s.rect.center.x }.maxOrNull() ?: 0f)
+            val right = (beside.map { it.rect.left }.filter { it > s.rect.center.x }.minOrNull() ?: (layout.axisEnd + 30)) - s.rect.right
+            val sides = listOf(s.rect.right + 8 * k, s.rect.left - 5 * k)
+            (if (right >= left) sides else sides.reversed()).map { x -> Offset(x, if (s.front) s.rect.bottom else layout.ground(x) + 1.5f) }.firstOrNull { foot ->
+                val taken = Rect(foot.x - 2 * k, foot.y - 14 * k, foot.x + 2 * k, foot.y)
+                !CemeteryLayout.steep(layout, foot.x) && list.none { it.stone.id != s.stone.id && it.body.overlaps(taken) }
+            }
+        }
+    }
+
+    /** 烛光多亮：碑多、挤在一起的时候弱一些，不然糊成一片 */
+    private val candleLight = 0.55f * min(1f, sqrt(9f / max(layout.stones.size, 1)))
+
+    /** t 是秒；lit：点着的那盏灯 */
+    fun draw(d: DrawScope, t: Double, lit: String?) = with(d) {
+        val w = layout.size.width
+        MIST.forEachIndexed { i, m ->
+            val x = w * m[0] + w * 0.07f * wave(t, 0.11, i * 2.0)
+            val y = layout.ground(x.coerceIn(0f, layout.groundEnd)) - (if (compact) 4 else 8)
+            put(mist, Offset(x, y), w * m[1] * 0.62f, m[2] * (if (compact) 0.6f else 1f), alpha = m[3], blend = BlendMode.Plus)
+        }
+        candles.forEachIndexed { i, at ->
+            val late = t + i * 1.7
+            val r = 24 * k * (1 + 0.07f * wave(late, 7.1))
+            put(warm, Offset(at.x, at.y - 8 * k), r, alpha = candleLight * (1 + 0.12f * wave(late, 11.7, 2.0)), blend = BlendMode.Plus)
+        }
+        val now = layout.lanterns.indices.map { layout.drift(it, t) }
+        layout.lanterns.forEachIndexed { i, l ->
+            if (l.lantern.gone) return@forEachIndexed
+            val on = l.lantern.id == lit
+            val h = l.size.height
+            // 照在坡上的一小片光，正好在它用了多久的那个位置
+            val rx = l.size.width * 1.5f
+            put(warm, Offset(l.center.x, l.foot), rx, rx * 0.26f, alpha = 0.42f, blend = BlendMode.Plus)
+            val halo = h * (if (on) 2.6f else 2f) * (1 + 0.04f * wave(t + i * 2.3, 3.1))
+            put(warm, now[i].at.let { Offset(it.x, it.y + h * 0.16f) }, halo, alpha = if (on) 0.75f else 0.5f, blend = BlendMode.Plus)
+        }
+        candles.forEachIndexed { i, at ->
+            val late = t + i * 1.7
+            put(wax, Offset(at.x, at.y - 2.5f * k))
+            put(flame, Offset(at.x, at.y - 5.4f * k), 1f, 1 + 0.13f * wave(late, 7.1), turn = 4.6f * wave(late, 5.1))
+        }
+        layout.lanterns.forEachIndexed { i, l ->
+            val on = l.lantern.id == lit
+            put(lamp(l, on), now[i].at, turn = now[i].tilt, alpha = if (!l.lantern.gone) 1f else if (on) 0.9f else 0.55f)
+        }
+    }
+
+    private companion object {
+        /** 贴着坡的几团雾：在哪儿、多宽（卡片宽的几成），多高，多浓 */
+        val MIST = listOf(floatArrayOf(0.18f, 0.3f, 26f, 0.16f), floatArrayOf(0.52f, 0.34f, 34f, 0.2f), floatArrayOf(0.84f, 0.32f, 30f, 0.22f))
     }
 }

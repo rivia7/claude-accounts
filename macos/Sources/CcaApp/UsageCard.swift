@@ -194,7 +194,7 @@ struct UsageSection: View {
 
 /// 额度的大块：放得下就排成一行（每块至少 minWidth 宽），放不下两块一行，单出来的最后一块占满一行。同一行的一样高。
 /// 用 Layout：换排法时还是同一份视图，不用先量宽度再排一遍。
-struct QuotaGrid: Layout {
+struct QuotaGrid: PlainLayout {
     var minWidth: CGFloat = 196
     var spacing: CGFloat = 12
 

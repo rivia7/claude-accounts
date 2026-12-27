@@ -89,7 +89,7 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val kept = listed.map { it.ref }.toSet()
     val all = listed.map { it.account }
     val shelf = AccountShelf(all, state.accountTool, state.accountPlan, state.accountTeam)
-    val animate = rememberMotion()
+    val animate = rememberMotion(state.covered)
     val guide by model.guide.state.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // 一行几张卡片（iPhone 的 LazyVGrid(.adaptive(minimum: 150, maximum: 300), spacing: 12)）：照这一页放内容的宽（两边留出页边、最宽照版心：
@@ -308,8 +308,10 @@ private fun LazyListScope.machineAccounts(
     if (Overview.skipped(l, mine, shelf.tool)) return
     val listed = l != null && !l.gone && st != null && !st.off && st.accounts.isNotEmpty()
     val compact = state.accountLayout == AccountLayout.Compact
+    val cards = listed && !compact
     pageItem("m " + p.pid, top = 24.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 和第一行卡片隔开的那一点算在这一项里：「⋯」的波纹比标题那一行高，这一项留的那一张不把它切掉
+        Column(Modifier.padding(bottom = if (cards) 10.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // 那台电脑让这台手机远程管理时：刷新用量、统计折合金额、调整这个工具的账号的顺序、恢复默认别名、开关远程会话和状态栏里的本次金额
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 MachineTitle(p, state.teamTier(p.team, p), Modifier.weight(1f))
@@ -347,9 +349,11 @@ private fun LazyListScope.machineAccounts(
             }
         }
     }
-    if (listed && !compact) {
+    if (cards) {
         rows.chunked(columns).forEachIndexed { i, chunk ->
-            pageItem("c " + p.pid + " " + i, top = if (i == 0) 10.dp else 12.dp) { DeskCardRow(model, p, chunk, columns, now, animate) }
+            pageItem("c " + p.pid + " " + i, top = if (i == 0) 0.dp else 12.dp, type = "cards", moving = true) {
+                DeskCardRow(model, p, chunk, columns, now, animate)
+            }
         }
     }
     if (st != null && !st.off) {
@@ -453,12 +457,12 @@ private fun DeskCard(model: AppModel, peer: Peer, a: AccountStatus, now: Double,
     ) {
         Box {
             DeskScene(a, DeskLook(a, m), animate, now, width - 20.dp)
-            Box(Modifier.align(Alignment.TopStart)) { DeskWorkMark(a, m, MarkPlace.Scene) }
-            Box(Modifier.align(Alignment.TopEnd)) { DeskFlagMark(m, MarkPlace.Scene) }
-            Box(Modifier.align(Alignment.BottomStart)) { DeskResetMark(a, now, MarkPlace.Scene) }
-            Box(Modifier.align(Alignment.BottomEnd)) { DeskUseFirstMark(m, MarkPlace.Scene) }
+            Box(Modifier.align(Alignment.TopStart).keptLayer()) { DeskWorkMark(a, m, MarkPlace.Scene) }
+            Box(Modifier.align(Alignment.TopEnd).keptLayer()) { DeskFlagMark(m, MarkPlace.Scene) }
+            Box(Modifier.align(Alignment.BottomStart).keptLayer()) { DeskResetMark(a, now, MarkPlace.Scene) }
+            Box(Modifier.align(Alignment.BottomEnd).keptLayer()) { DeskUseFirstMark(m, MarkPlace.Scene) }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(Modifier.keptLayer(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             DeskNameLine(a)
             // 灰字（和 Mac 一样：颜色只在前面的小记号上）；快用完了、建议先用是插画角上的标记
             MoodText(m, now, mark = null)

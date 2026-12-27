@@ -25,26 +25,34 @@ struct CostBarChart: View {
     /// 纵轴刻度的横线：比分隔线还淡
     static let gridColor = Color.primary.opacity(0.08)
 
-    /// 条有多粗：小图和每周用量的小图（6）一样细，大图和每周用量的大图（10）一样；一项太窄时跟着变细（SlotChart）
-    private var barWidth: CGFloat { compact ? 6 : 10 }
-    private var topInset: CGFloat { compact ? 0 : 8 }
-    private var dateRow: CGFloat { compact ? 0 : 18 }
+    private let topInset: CGFloat = 8
+    private let dateRow: CGFloat = 18
 
+    /// 条有多粗：小图和每周用量的小图（6）一样细，大图和每周用量的大图（10）一样；一项太窄时跟着变细
     var body: some View {
-        let ticks = CostChart.ticks(top: top)
-        HStack(alignment: .top, spacing: 8) {
-            ZStack {
-                grid(compact ? [0] : ticks)   // 小图只画底下那一条（各行的柱子落在同一条线上）
-                SlotChart(items: bars, domain: domain, barWidth: barWidth, topInset: topInset, dateRow: dateRow, hover: hover,
-                          label: { label($0, $1, $2) }, accessibility: accessibility) { b in
-                    CostColumn(usd: b.usd, top: top, color: b.period.partial ? Meter.dimColor : Self.barColor)
+        if compact {
+            // 横线只画底下那一条（各行的柱子落在同一条线上）
+            MiniBars(bars: bars.map { b in
+                .init(start: b.startEpoch, end: b.endEpoch, fill: top > 0 ? min(b.usd / top, 1) : 0, color: Self.color(b))
+            }, domain: domain, barWidth: 6, base: Self.gridColor).equatable()
+        } else {
+            let ticks = CostChart.ticks(top: top)
+            HStack(alignment: .top, spacing: 8) {
+                ZStack {
+                    grid(ticks)
+                    SlotChart(items: bars, domain: domain, barWidth: 10, topInset: topInset, dateRow: dateRow, hover: hover,
+                              label: { label($0, $1, $2) }, accessibility: accessibility) { b in
+                        CostColumn(usd: b.usd, top: top, color: Self.color(b))
+                    }
                 }
+                axis(ticks)
             }
-            if !compact { axis(ticks) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(granularity == .week ? "每周折合金额" : "每天折合金额")
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(granularity == .week ? "每周折合金额" : "每天折合金额")
     }
+
+    private static func color(_ b: CostBar) -> Color { b.period.partial ? Meter.dimColor : barColor }
 
     /// 柱子下面的日期：按周的和每周用量的图一样，一项太窄（换了切法的零头）时不写；按天的从今天往前每隔几天写一个
     /// （一天的宽度乘它放得下一个日期：1、2、7、14 天）
@@ -71,7 +79,7 @@ struct CostBarChart: View {
         return (label, value)
     }
 
-    /// 0、一半、最高三条很淡的横线（和柱子同一个纵轴）；小图只有 0 那一条
+    /// 0、一半、最高三条很淡的横线（和柱子同一个纵轴）
     private func grid(_ ticks: [Double]) -> some View {
         GeometryReader { g in
             let plot = max(g.size.height - topInset - dateRow, 1)

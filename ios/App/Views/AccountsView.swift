@@ -361,9 +361,12 @@ private struct MachineAccounts: View {
                     }
                     .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 300), spacing: 12)], alignment: .leading, spacing: 12) {
-                        ForEach(rows) { a in
-                            DeskCard(peer: peer, account: a, now: now, animate: animate)
+                    // 不用 LazyVGrid：它滚到哪儿才建哪儿的卡片，一张要画一幅插画，正滚着的时候就一顿一顿的
+                    Staged(total: rows.count, key: [shelf.tool, shelf.plan, "\(shelf.team)"], spacing: 0) { built in
+                        EvenGrid(minWidth: 150, maxWidth: 300, spacing: 12) {
+                            ForEach(rows.prefix(built)) { a in
+                                DeskCard(peer: peer, account: a, now: now, animate: animate)
+                            }
                         }
                     }
                 }

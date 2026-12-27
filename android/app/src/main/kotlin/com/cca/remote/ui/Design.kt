@@ -522,7 +522,7 @@ fun rememberDownload(model: AppModel): () -> Unit {
 /** 转圈：正在查、正在配 */
 @Composable
 fun Spinner(size: Dp = 18.dp, color: Color = palette.secondary) {
-    CircularProgressIndicator(Modifier.size(size), color = color, strokeWidth = 2.dp)
+    CircularProgressIndicator(Modifier.size(size).ownLayer(), color = color, strokeWidth = 2.dp)
 }
 
 // ---- 底下浮着的一句提示（iOS 的 ToastView）：几秒后自己消失，点一下也消失，读屏念出来

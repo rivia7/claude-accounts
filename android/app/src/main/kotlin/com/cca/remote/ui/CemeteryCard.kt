@@ -1,5 +1,5 @@
 // 「Claude 墓碑」的夜景那张卡片，和对比用的小图：照 ios/App/Views/CemeteryCard.swift 写（那一份 Mac App 和 iPhone App 共用），改了一起改。
-// 摆在哪儿见 CemeteryScene.kt，怎么画见 CemeteryArt.kt；这里把几层叠起来，写上字，管点了哪一样
+// 摆在哪儿见 CemeteryScene.kt，怎么画见 CemeteryArt.kt，会动的几层照什么钟走见 Stage.kt；这里把几层叠起来，写上字，管点了哪一样
 package com.cca.remote.ui
 
 import androidx.compose.animation.core.Animatable
@@ -27,16 +27,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -65,14 +61,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-
-/** 不动的那一刻：静止的一张也是好看的 */
-private const val STILL = 0.37
 
 private val snow = Color.White
 
@@ -105,25 +96,6 @@ internal class CemeteryWords(
     /** 读屏念的一整句 */
     val spoken: String,
 )
-
-/** 一秒走 fps 次的钟（秒）：只在画的时候读，不连累下面不动的几层。不动时停在 STILL；App 到了后台、这一块滚出了屏幕就不走了 */
-@Composable
-private fun nightClock(fps: Int, running: Boolean): State<Double> =
-    produceState(STILL, fps, running) {
-        if (!running) {
-            value = STILL
-            return@produceState
-        }
-        while (true) {
-            withFrameNanos { value = it / 1e9 }
-            delay(1000L / fps)
-        }
-    }
-
-/** 星星闪得慢，两帧里跟着换一次就够：和光、灯同一帧画，不另外多画几帧 */
-@Composable
-private fun slower(clock: State<Double>): State<Double> =
-    remember(clock) { derivedStateOf { clock.value.let { if (it == STILL) it else floor(it * 7.5) / 7.5 } } }
 
 /**
  * 夜景：左上角是 head（几个账号），中间是坡、碑、灯，下面一排是用满多久的各还剩多少，最下面是图例。motion：让它动起来（系统允许时）；
@@ -167,18 +139,18 @@ internal fun CemeteryCard(
                 }
             },
         ) {
-            val clock = nightClock(15, motion)
             Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = words.spoken }) {
                 NightSkyLayer(sky)
-                NightTwinkleLayer(sky, slower(clock))
+                NightTwinkleLayer(sky, motion)
                 NightGroundLayer(painter, b, at)
-                NightLightLayer(painter, b.head, clock, motion, at)
+                NightMeteorLayer(painter, b.head, motion)
+                NightLightLayer(painter, b.head, motion, at)
                 NightFoot(words, layout, b, at)
             }
             // 写到月亮左边为止；字再大也就这么大：上面写字的那一段就这么高
             val now = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(now.density, min(now.fontScale, 1.12f))) {
-                Box(Modifier.padding(start = b.lead.dp, top = (if (b.compact) 12 else 16).dp).width((moon.left - b.lead).dp)) { head() }
+                Box(Modifier.padding(start = b.lead.dp, top = (if (b.compact) 12 else 16).dp).width((moon.left - b.lead).dp).keptLayer()) { head() }
             }
             focus?.let { f ->
                 val said = point(f)
@@ -201,12 +173,14 @@ private fun targetOf(l: CemeteryLayout, f: CemeteryLayout.Focus): Rect? =
 /** 天空（不动的） */
 @Composable
 private fun NightSkyLayer(sky: NightSky) {
-    Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) { inDp { sky.draw(this) } }
+    Canvas(Modifier.fillMaxSize().keptLayer()) { inDp { sky.draw(this) } }
 }
 
+/** 星星闪得慢：照慢的钟走就够 */
 @Composable
-private fun NightTwinkleLayer(sky: NightSky, clock: State<Double>) {
-    Canvas(Modifier.fillMaxSize()) { inDp { sky.drawTwinkle(this, clock.value) } }
+private fun NightTwinkleLayer(sky: NightSky, motion: Boolean) {
+    val clock = stageClock(motion, Beat.Slow)
+    Canvas(Modifier.fillMaxSize().ownLayer()) { inDp { sky.drawTwinkle(this, clock.value) } }
 }
 
 /** 坡和碑（不动的；点着的那一样换了才重画）。shown 到 1 以前只露出左边那一截，右边淡出去 */
@@ -228,27 +202,36 @@ private fun NightGroundLayer(painter: CemeteryPainter, b: NightBands, shown: () 
     ) {
         // 下面写字的那一段是土；往上多垫一点：画布的高不是整像素时接缝上不露出天空
         Box(Modifier.offset(y = (b.plot - 1).dp).fillMaxWidth().height((b.foot + 1).dp).background(NightInk.soil))
-        Canvas(Modifier.fillMaxWidth().height(b.plot.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+        Canvas(Modifier.fillMaxWidth().height(b.plot.dp).keptLayer()) {
             inDp { painter.drawGround(this, text) }
         }
     }
 }
 
+/** 流星走得快：自己一层，只在它走的那一会儿画，画得密一些 */
+@Composable
+private fun NightMeteorLayer(painter: CemeteryPainter, down: Float, motion: Boolean) {
+    val clock = rareClock(motion, Meteor.EVERY, Meteor.LONG)
+    Canvas(Modifier.fillMaxSize().ownLayer()) {
+        val t = clock.value ?: return@Canvas
+        inDp { translate(0f, down) { painter.drawMeteor(this, t) } }
+    }
+}
+
 /** 光、蜡烛、灯：灯的光晕会伸到上面写字的那一段里，所以铺满整张。淡进来的时候一样一样地淡：合成一张再淡，加亮的光就不对了 */
 @Composable
-private fun NightLightLayer(painter: CemeteryPainter, down: Float, clock: State<Double>, moving: Boolean, shown: () -> Float) {
+private fun NightLightLayer(painter: CemeteryPainter, down: Float, motion: Boolean, shown: () -> Float) {
+    val density = LocalDensity.current.density
+    val lights = remember(painter.layout, density) { NightLights(painter.layout, density) }
+    val lit = (painter.focus as? CemeteryLayout.Focus.Lantern)?.id
+    val clock = stageClock(motion)
     Canvas(
         Modifier.fillMaxSize().graphicsLayer {
             alpha = shown()
             compositingStrategy = CompositingStrategy.ModulateAlpha
         },
     ) {
-        inDp {
-            translate(0f, down) {
-                painter.drawGlow(this, clock.value, moving)
-                painter.drawLights(this, clock.value)
-            }
-        }
+        inDp { translate(0f, down) { lights.draw(this, clock.value, lit) } }
     }
 }
 
@@ -259,14 +242,16 @@ private fun NightFoot(words: CemeteryWords, l: CemeteryLayout, b: NightBands, sh
     val compact = b.compact
     val small = if (compact) 10f else 11f
     val row = if (compact) 14f else 18f
+    // 窄的时候「存活率」往上写出去一截：这一层从那儿开始，留的那一张才不把它切掉
+    val up = if (compact) 12 else 0
     Box(
-        Modifier.offset(y = (b.head + b.plot).dp).fillMaxWidth().height(b.foot.dp).graphicsLayer {
+        Modifier.offset(y = (b.head + b.plot - up).dp).fillMaxWidth().height((b.foot + up).dp).graphicsLayer {
             alpha = shown()
-            compositingStrategy = CompositingStrategy.ModulateAlpha
-        },
+            compositingStrategy = CompositingStrategy.Offscreen
+        }.padding(top = up.dp),
     ) {
         // 窄的一列只有四五十点宽：「存活率」和「87.5%」并排会叠在一起，写到上面一行（0% 那一行和这里之间空着的地方）
-        NightText(words.rate, small, Modifier.offset(l.lead.dp, (if (compact) -12 else 5).dp), row, FontWeight.Medium, 0.8f)
+        NightText(words.rate, small, Modifier.offset(l.lead.dp, (if (compact) -up else 5).dp), row, FontWeight.Medium, 0.8f)
         NightText(words.span, small, Modifier.offset(l.lead.dp, (if (compact) 23 else 28).dp), alpha = 0.62f)
         CemeteryScene.marks.zip(words.rates).forEach { (secs, said) ->
             Column(
@@ -347,7 +332,7 @@ private fun NightBubble(title: String, lines: List<String>, target: Rect, readin
                 for (t in lines) NightText(t, 11f, alpha = 0.78f)
             }
         },
-        modifier = Modifier.fillMaxSize().clearAndSetSemantics {},
+        modifier = Modifier.fillMaxSize().keptLayer().clearAndSetSemantics {},
     ) { items, c ->
         val side = 12.dp.toPx()
         val p = items.first().measure(Constraints(maxWidth = max(c.maxWidth - 2 * side, 0f).toInt()))
@@ -366,12 +351,11 @@ private fun NightBubble(title: String, lines: List<String>, target: Rect, readin
 internal fun CemeteryMini(layout: CemeteryLayout, modifier: Modifier = Modifier) {
     val sky = remember(layout) { NightSky(layout.size, compact = true, horizon = layout.base, mini = true) }
     val painter = remember(layout) { CemeteryPainter(layout) }
-    Canvas(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+    Canvas(modifier.keptLayer()) {
         inDp {
             sky.draw(this)
             painter.drawGround(this, null)
-            painter.drawGlow(this, STILL, false)
-            painter.drawLights(this, STILL)
+            painter.drawLanterns(this)
         }
     }
 }

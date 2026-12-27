@@ -302,7 +302,7 @@ extension View {
 
 /// 几节内容（账号页的用量、网络出口）：每栏都能有 minColumnWidth 宽时左右并排（一样宽、顶端对齐），不够宽就上下排。
 /// 用 Layout 而不用 ViewThatFits：换排法时还是同一份视图（不会建两份、不丢状态），也不用先量宽度再排一遍。
-struct SectionColumns: Layout {
+struct SectionColumns: PlainLayout {
     var minColumnWidth: CGFloat = 500
     var spacing: CGFloat = 32
     /// 并排时各栏都给最高那一栏的高度（几格小卡片的底边对齐）

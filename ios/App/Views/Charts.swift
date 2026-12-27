@@ -294,24 +294,32 @@ struct CostBarChart: View {
     static let barColor = Color.primary.opacity(0.62)
     static let gridColor = Color.primary.opacity(0.08)
 
-    private var topInset: CGFloat { compact ? 0 : 6 }
-    private var dateRow: CGFloat { compact ? 0 : 18 }
+    private let topInset: CGFloat = 6
+    private let dateRow: CGFloat = 18
 
     var body: some View {
-        let ticks = CostChart.ticks(top: top)
-        HStack(alignment: .top, spacing: 8) {
-            ZStack {
-                grid(compact ? [0] : ticks)
-                SlotChart(items: bars, domain: domain, barWidth: compact ? 5 : 10, topInset: topInset, dateRow: dateRow, picked: picked,
-                          label: label, accessibility: accessibility) { b in
-                    CostColumn(usd: b.usd, top: top, color: b.partial ? Meter.dimColor : Self.barColor)
+        if compact {
+            MiniBars(bars: bars.map { b in
+                .init(start: b.startEpoch, end: b.endEpoch, fill: top > 0 ? min(b.usd / top, 1) : 0, color: Self.color(b))
+            }, domain: domain, barWidth: 5, base: Self.gridColor).equatable()
+        } else {
+            let ticks = CostChart.ticks(top: top)
+            HStack(alignment: .top, spacing: 8) {
+                ZStack {
+                    grid(ticks)
+                    SlotChart(items: bars, domain: domain, barWidth: 10, topInset: topInset, dateRow: dateRow, picked: picked,
+                              label: label, accessibility: accessibility) { b in
+                        CostColumn(usd: b.usd, top: top, color: Self.color(b))
+                    }
                 }
+                axis(ticks)
             }
-            if !compact { axis(ticks) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(days ? "每天折合金额" : "每周折合金额")
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(days ? "每天折合金额" : "每周折合金额")
     }
+
+    private static func color(_ b: CostPeriod) -> Color { b.partial ? Meter.dimColor : barColor }
 
     private func label(_ bar: CostPeriod, _ p: SlotPlace) -> String? {
         let text = Texts.costLabel(bar, days: days)

@@ -733,10 +733,10 @@ class AccountPagesTest {
         assertEquals("这台电脑上的 2 个账号已在其他电脑下显示（几台电脑上的同一个账号只显示一次）", Texts.accountsElsewhere(2, true))
     }
 
-    /** 工位显示器里滚动的代码每一帧都往上走（每秒 12 点）：2001 年以来的秒数乘 12 有一百亿上下，按 Float 算要隔 85 秒才动一下 */
+    /** 工位显示器里滚动的代码每一帧都往上走（每秒 12 点），开机多久都一样：乘 12 以后按 Float 算，几个月没重启的手机上就一顿一顿的 */
     @Test
     fun codeOnTheScreenMovesEveryFrame() {
-        val t = 8.18e8 // 2026 年前后
+        val t = 8.18e8
         val (s0, o0) = DeskPainter.codeScroll(t)
         for (dt in listOf(0.1, 0.25, 1.0)) {
             val (s, o) = DeskPainter.codeScroll(t + dt)

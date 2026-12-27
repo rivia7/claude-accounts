@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 办公室（App 的首页）：每个账号是一位员工，坐在自己的工位上，按组排好（Claude 组、ChatGPT 组、外包）。
 /// 一眼看出谁在忙、谁在休息、谁没来、谁出了毛病；点工位进这个账号的页面，右键和侧栏的账号一样，拖到别的工位上调整顺序。
@@ -15,8 +16,10 @@ struct OfficePage: View {
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
                 let now = ctx.date.timeIntervalSince1970
                 let office = model.office(now: now)
-                let compact = model.officeLayout == .compact
-                VStack(alignment: .leading, spacing: 26) {
+                let compact = model.officeLayout == .compact, filter = model.activeTeamFilter
+                // 按 Team 筛选着：没有账号的组不摆「还没有账号、去添加」的空位（那是说这台 Mac 上没有，不是这个筛选下没有）
+                let rooms = filter == .all ? office.rooms : office.rooms.filter { !$0.people.isEmpty }
+                Staged(total: rooms.reduce(0) { $0 + max(1, $1.people.count) }, first: compact ? 15 : 9, key: [compact ? "compact" : "cards", "\(filter)"], spacing: 26) { room in
                     header(office)
                     if model.showWelcome {
                         WelcomeBanner()
@@ -27,18 +30,12 @@ struct OfficePage: View {
                             ProgressView().controlSize(.small)
                             Text("正在读取账号…").foregroundStyle(.secondary)
                         }
-                    } else if model.activeTeamFilter == .all {
-                        ForEach(office.rooms) { room in
-                            RoomSection(room: room, now: now, animate: motionAllowed, compact: compact, listWidth: listWidth.wrappedValue)
-                        }
                     } else {
-                        // 按 Team 筛选着：没有账号的组不摆「还没有账号、去添加」的空位（那是说这台 Mac 上没有，不是这个筛选下没有）
-                        let rooms = office.rooms.filter { !$0.people.isEmpty }
-                        ForEach(rooms) { room in
-                            RoomSection(room: room, now: now, animate: motionAllowed, compact: compact, listWidth: listWidth.wrappedValue)
+                        ForEach(Self.built(rooms, room), id: \.room.id) { r in
+                            RoomSection(room: r.room, built: r.count, now: now, animate: motionAllowed, compact: compact, listWidth: listWidth.wrappedValue)
                         }
                         if rooms.isEmpty {
-                            Text("「\(model.teamFilterTitle(model.activeTeamFilter))」这个筛选下没有账号。")
+                            Text("「\(model.teamFilterTitle(filter))」这个筛选下没有账号。")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
@@ -50,6 +47,16 @@ struct OfficePage: View {
             }
         }
         .navigationTitle("总览")
+    }
+
+    /// 现在一共能建 `n` 张卡片（见 `Staged`）：一组一组往下分，还没轮到的组先不建
+    private static func built(_ rooms: [Office.Room], _ n: Int) -> [(room: Office.Room, count: Int)] {
+        var left = n
+        return rooms.compactMap { r in
+            guard left > 0 else { return nil }
+            defer { left -= max(1, r.people.count) }
+            return (r, min(left, r.people.count))
+        }
     }
 
     /// 页顶的提示卡片：两种样子各说各的（点过「知道了」两种都不再出现）
@@ -76,12 +83,17 @@ struct OfficePage: View {
 private struct RoomSection: View {
     @Environment(AppModel.self) private var model
     let room: Office.Room
+    /// 这一组现在建几张（见 `Staged`）
+    let built: Int
     let now: Double
     let animate: Bool
     /// 紧凑：一个账号一行（OfficeLayout.compact）
     let compact: Bool
     /// 内容有多宽（紧凑时名字那一栏跟着它定）；还没量到是 nil
     let listWidth: CGFloat?
+    /// 各张卡片（各行）排在哪儿、拖着的账号正在哪一张上面
+    private let cells = State(initialValue: GridCells())
+    private let over = State<Int?>(initialValue: nil)
 
     var body: some View {
         let add = model.addHandoff(room.department)
@@ -92,24 +104,28 @@ private struct RoomSection: View {
                 }
                 SectionAction(add.title + "…", systemImage: "plus") { model.run(add) }
             }
+            let people = Array(room.people.prefix(built).enumerated())
             if compact {
                 if room.people.isEmpty {
                     EmptyDesk(title: emptyTitle, action: add.title + "…", compact: true) { model.run(add) }
                 } else {
                     let nameWidth = DeskRow.nameWidth(listWidth: listWidth)
-                    VStack(spacing: 0) {
-                        ForEach(Array(room.people.enumerated()), id: \.element.id) { i, e in
-                            if i > 0 { Divider().padding(.horizontal, DeskRow.inset) }
-                            DeskRow(employee: e, now: now, nameWidth: nameWidth)
+                    EvenGrid(minWidth: 300, spacing: 0, most: 1, cells: cells.wrappedValue) {
+                        ForEach(people, id: \.element.id) { i, e in
+                            VStack(spacing: 0) {
+                                if i > 0 { Divider().padding(.horizontal, DeskRow.inset) }
+                                DeskRow(employee: e, now: now, nameWidth: nameWidth, targeted: over.wrappedValue == i)
+                            }
                         }
                     }
+                    .onDrop(of: DeskDrop.types, delegate: drop)
                     .padding(.vertical, 4)
                     .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 228, maximum: 340), spacing: 16)], alignment: .leading, spacing: 16) {
-                    ForEach(room.people) { e in
-                        DeskCard(employee: e, now: now, animate: animate)
+                EvenGrid(minWidth: 228, maxWidth: 340, spacing: 16, cells: cells.wrappedValue) {
+                    ForEach(people, id: \.element.id) { i, e in
+                        DeskCard(employee: e, now: now, animate: animate, targeted: over.wrappedValue == i)
                     }
                     if room.people.isEmpty {
                         EmptyDesk(title: emptyTitle, action: add.title + "…") {
@@ -117,11 +133,46 @@ private struct RoomSection: View {
                         }
                     }
                 }
+                .onDrop(of: DeskDrop.types, delegate: drop)
             }
         }
     }
 
+    private var drop: DeskDrop {
+        DeskDrop(cells: cells.wrappedValue, over: over) { id, i in
+            if i < room.people.count { model.dropAccount(id, onto: room.people[i].account) }
+        }
+    }
+
     private var emptyTitle: String { "还没有 \(Texts.product(room.department.tool ?? .claude)) 账号" }
+}
+
+/// 拖着账号换位置：一组只有这一处接着，鼠标在哪一张上照 `cells` 找。每张卡片各挂一个 `.dropDestination` 的话，滚动时每一张都要跟着重算自己在哪儿，
+/// 放在 LazyVGrid 里还会整张重画（16 个账号时滚一步要 12 毫秒，现在 3 毫秒）
+private struct DeskDrop: DropDelegate {
+    /// `.draggable` 给的是账号的 stableID，一段文字
+    static let types: [UTType] = [.utf8PlainText]
+
+    let cells: GridCells
+    let over: State<Int?>
+    let drop: @MainActor (String, Int) -> Void
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let i = cells.cell(at: info.location)
+        if over.wrappedValue != i { over.wrappedValue = i }
+        return DropProposal(operation: i == nil ? .cancel : .copy)
+    }
+
+    func dropExited(info: DropInfo) { over.wrappedValue = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        over.wrappedValue = nil
+        guard let i = cells.cell(at: info.location), let item = info.itemProviders(for: Self.types).first else { return false }
+        _ = item.loadObject(ofClass: String.self) { id, _ in
+            if let id { Task { @MainActor in drop(id, i) } }
+        }
+        return true
+    }
 }
 
 /// 一个工位：插画、名字和套餐徽章、现在怎么样、几行小用量（5 小时、本周、Claude 的 Fable），下面是上次模型检测的结论（DeskCheckMark）。
@@ -133,10 +184,10 @@ private struct DeskCard: View {
     let employee: Employee
     let now: Double
     let animate: Bool
+    /// 别的卡片正拖到这张上面
+    let targeted: Bool
     /// 悬停（命令行工具编不了 @State 宏：State 类型直接用）
     private let hover = State(initialValue: false)
-    /// 别的卡片正拖到这张上面
-    private let targeted = State(initialValue: false)
 
     var body: some View {
         let e = employee, a = employee.account
@@ -159,8 +210,7 @@ private struct DeskCard: View {
             // 同一排的卡片一样高：有 Fable 的多一行小条，比没登录的高一截；矮的撑到这一排最高的，多出来的空在下面
             .frame(maxHeight: .infinity, alignment: .top)
             .background(shape.fill(on ? AnyShapeStyle(Color.primary.opacity(0.08)) : AnyShapeStyle(Surface.tile)))
-            .overlay(shape.strokeBorder(targeted.wrappedValue ? Color.accentColor : Color.primary.opacity(on ? 0.16 : 0),
-                                        lineWidth: targeted.wrappedValue ? 2 : 1))
+            .overlay(shape.strokeBorder(targeted ? Color.accentColor : Color.primary.opacity(on ? 0.16 : 0), lineWidth: targeted ? 2 : 1))
             .contentShape(shape)
             // 指着时稍微放大一点（只在能动的时候：motionAllowed）
             .scaleEffect(on && motionAllowed ? 1.01 : 1)
@@ -170,9 +220,6 @@ private struct DeskCard: View {
         .onHover { hover.wrappedValue = $0 }
         .contextMenu { AccountMenu(account: a) }
         .draggable(a.stableID) { DeskDragPreview(account: a) }
-        .dropDestination(for: String.self) { ids, _ in
-            ids.first.map { model.dropAccount($0, onto: a) } ?? false
-        } isTargeted: { targeted.wrappedValue = $0 }
         .help(label)
         .accessibilityLabel(label)
         .accessibilityHint("打开这个账号的页面")
@@ -404,10 +451,10 @@ private struct DeskRow: View {
     let now: Double
     /// 头像和名字那一栏多宽（nameWidth(listWidth:)：各组的行上下对齐）
     let nameWidth: CGFloat
+    /// 别的账号正拖到这一行上面
+    let targeted: Bool
     /// 悬停（命令行工具编不了 @State 宏：State 类型直接用）
     private let hover = State(initialValue: false)
-    /// 别的账号正拖到这一行上面
-    private let targeted = State(initialValue: false)
 
     /// 行的左右内边距（组里的分隔线也缩进这么多）
     static let inset: CGFloat = 14
@@ -446,15 +493,12 @@ private struct DeskRow: View {
             .frame(minHeight: 50)
             .contentShape(Rectangle())
             .background(shape.fill(hover.wrappedValue ? Color.primary.opacity(0.05) : .clear).padding(.horizontal, 4))
-            .overlay(shape.strokeBorder(Color.accentColor, lineWidth: 2).padding(.horizontal, 4).opacity(targeted.wrappedValue ? 1 : 0))
+            .overlay(shape.strokeBorder(Color.accentColor, lineWidth: 2).padding(.horizontal, 4).opacity(targeted ? 1 : 0))
         }
         .buttonStyle(.plain)
         .onHover { hover.wrappedValue = $0 }
         .contextMenu { AccountMenu(account: a) }
         .draggable(a.stableID) { DeskDragPreview(account: a) }
-        .dropDestination(for: String.self) { ids, _ in
-            ids.first.map { model.dropAccount($0, onto: a) } ?? false
-        } isTargeted: { targeted.wrappedValue = $0 }
         .help(label)
         .accessibilityLabel(label)
         .accessibilityHint("打开这个账号的页面")

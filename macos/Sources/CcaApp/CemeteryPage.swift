@@ -16,24 +16,27 @@ struct CemeteryContent: View {
         if let all = model.state?.cemetery, all.stats.totalAccounts > 0 {
             let group = model.cemeteryGroup
             let cm = group.map { all.only($0, by: model.cemeteryAxis) } ?? all
+            let whole = CemeteryScene(all), longest = whole.longest
             VStack(alignment: .leading, spacing: 10) {
-                CemeteryHero(cemetery: cm, group: group, reveal: reveal)
+                CemeteryHero(cemetery: cm, scene: group == nil ? whole : CemeteryScene(cm), group: group, reveal: reveal)
                     .id(group?.id ?? "")
                     .transition(.opacity)
                 CemeteryNote(Texts.cemeteryRateNote, font: .caption)
             }
-            if all.grouped { CemeteryCompare(cemetery: all) }
+            if all.grouped { CemeteryCompare(cemetery: all, whole: whole) }
             if cm.stats.bannedAccounts > 0 { CemeteryFigures(stats: cm.stats) }
-            let longest = CemeteryScene(all).longest
-            CemeteryTombsSection(cemetery: cm, now: now, longest: longest, lit: lit.wrappedValue)
-            if !cm.active.isEmpty {
-                CemeteryListSection("在用（\(cm.active.count)）", items: cm.active) {
-                    CemeteryActiveRow(item: $0, now: now, longest: longest, markable: all.grouped)
+            Staged(total: cm.tombs.count + cm.active.count + cm.retired.count, spacing: 24) { room in
+                CemeteryTombsSection(cemetery: cm, room: room, now: now, longest: longest, lit: lit.wrappedValue)
+                let active = cm.active.prefix(max(room - cm.tombs.count, 0)), retired = cm.retired.prefix(max(room - cm.tombs.count - cm.active.count, 0))
+                if !active.isEmpty {
+                    CemeteryListSection("在用（\(cm.active.count)）", items: Array(active)) {
+                        CemeteryActiveRow(item: $0, said: Texts.cemeteryActive($0, now: now, used: false), longest: longest, markable: all.grouped)
+                    }
                 }
-            }
-            if !cm.retired.isEmpty {
-                CemeteryListSection("已移出或删除（\(cm.retired.count)）", note: Texts.cemeteryRetiredNote, items: cm.retired) {
-                    CemeteryGoneRow(item: $0, cemetery: all, now: now, longest: longest, lit: lit.wrappedValue == $0.id, action: 100)
+                if !retired.isEmpty {
+                    CemeteryListSection("已移出或删除（\(cm.retired.count)）", note: Texts.cemeteryRetiredNote, items: Array(retired)) {
+                        CemeteryGoneRow($0, in: all, now: now, longest: longest, lit: lit.wrappedValue == $0.id, action: 100)
+                    }
                 }
             }
         } else {
@@ -66,7 +69,8 @@ extension CemeteryScene {
                 Stone(id: t.id, name: t.name, secs: t.lifespanSecs.map(Double.init), spent: t.usd ?? 0,
                       span: t.lifespanSecs.map(Texts.cemeteryShortSpan) ?? "", tier: t.planTier.rawValue)
             },
-            lanterns: cm.active.compactMap { a in a.ageSecs.map { Lantern(id: a.id, name: a.name, secs: Double($0), gone: false) } }
+            // 在用的灯飘在哪儿照整小时算：cca 每给一次状态都久了几分钟，每次都挪的话整张夜景每次都要重摆
+            lanterns: cm.active.compactMap { a in a.ageSecs.map { Lantern(id: a.id, name: a.name, secs: Double($0 / 3600 * 3600), gone: false) } }
                 + cm.retired.compactMap { t in t.lifespanSecs.map { Lantern(id: t.id, name: t.name, secs: Double($0), gone: true) } },
             drops: cm.stats.curve.map { Drop(secs: $0.secs, pct: $0.pct) },
             rates: cm.stats.rates)
@@ -79,12 +83,13 @@ private struct CemeteryHero: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motionAllowed) private var motion
     let cemetery: StateCemetery
+    let scene: CemeteryScene
     let group: StateCemetery.Group?
     let reveal: (String) -> Void
 
     var body: some View {
         let stats = cemetery.stats, text = Texts.cemeteryAccounts(stats)
-        CemeteryCard(scene: CemeteryScene(cemetery), words: words(stats), motion: moves, focus: start, point: point, open: open) {
+        CemeteryCard(scene: scene, words: words(stats), motion: moves, focus: start, point: point, open: open) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
                     if let group { chip(group) }
@@ -145,7 +150,7 @@ private struct CemeteryHero: View {
     private func point(_ f: CemeteryLayout.Focus) -> (title: String, lines: [String])? {
         switch f {
         case .ground(let secs):
-            let said = Texts.cemeteryReading(secs: secs, pct: CemeteryScene(cemetery).pct(at: secs))
+            let said = Texts.cemeteryReading(secs: secs, pct: scene.pct(at: secs))
             return (said.1, [said.0])
         case .stone(let id), .lantern(let id):
             if let t = (cemetery.tombs + cemetery.retired).first(where: { $0.id == id }) { return (t.name, Texts.cemeteryPointed(t)) }
@@ -202,11 +207,12 @@ private struct CemeteryCompare: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motionAllowed) private var motion
     let cemetery: StateCemetery
+    /// 全部账号的那一张：横轴和碑的大小照它
+    let whole: CemeteryScene
 
     var body: some View {
         let axis = model.cemeteryAxis, all = cemetery.groups(axis), none = CemeteryPlan.unknown.rawValue
         let groups = all.filter { $0.id != none }, unmarked = all.first { $0.id == none }?.stats.totalAccounts ?? 0
-        let whole = CemeteryScene(cemetery)
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(Texts.cemeteryCompare) {
                 Picker(Texts.cemeteryCompare, selection: Binding(get: { axis }, set: { a in withMotion(motion) { model.cemeteryAxis = a } })) {
@@ -219,7 +225,7 @@ private struct CemeteryCompare: View {
             if axis == .source && unmarked == cemetery.stats.totalAccounts {
                 CemeteryNote(Texts.cemeteryNoSource)
             } else {
-                EvenGrid(minWidth: 230, spacing: 12) {   // 再窄的话小图下面那四个百分数挤在一起
+                EvenGrid(minWidth: 230, spacing: 12, full: true) {   // 再窄的话小图下面那四个百分数挤在一起
                     ForEach(groups) { g in
                         CemeteryGroupCard(axis: axis, group: g, scene: CemeteryScene(cemetery.only(g, by: axis)), longest: whole.longest, most: whole.most,
                                           on: model.cemeteryGroup?.id == g.id) { pick(g.id) }
@@ -331,9 +337,22 @@ private struct CemeteryGroupCard: View {
 
     /// 四处的存活率，写在小图上那四个点的下面
     private func rates(_ s: CemeteryStats) -> some View {
-        GeometryReader { geo in
-            let l = CemeteryLayout(scene, size: CGSize(width: geo.size.width, height: 96), mini: true, longest: longest, most: most)
-            ForEach(Array(zip(CemeteryScene.marks, Texts.cemeteryRates(s)).enumerated()), id: \.offset) { _, m in
+        GeometryReader { geo in CemeteryGroupRates(stats: s, scene: scene, longest: longest, most: most, width: geo.size.width) }.frame(height: 28)
+    }
+}
+
+/// 单独一个视图：页面滚动时 GeometryReader 里面每一帧都重来一遍，宽度没变就到此为止
+private struct CemeteryGroupRates: View {
+    let stats: CemeteryStats
+    let scene: CemeteryScene
+    let longest: Double
+    let most: Double
+    let width: CGFloat
+
+    var body: some View {
+        let l = CemeteryLayout(scene, size: CGSize(width: width, height: 96), mini: true, longest: longest, most: most)
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(zip(CemeteryScene.marks, Texts.cemeteryRates(stats)).enumerated()), id: \.offset) { _, m in
                 VStack(spacing: 2) {
                     Text(m.1.1).font(.system(size: l.zone < 42 ? 10 : 11, weight: .semibold)).monospacedDigit()
                     Text(m.1.0).font(.system(size: 9.5)).foregroundStyle(.secondary)
@@ -343,7 +362,6 @@ private struct CemeteryGroupCard: View {
                 .offset(x: l.x(m.0))
             }
         }
-        .frame(height: 28)
     }
 }
 
@@ -464,6 +482,8 @@ private struct CemeteryRows<Item: Identifiable, Row: View>: View {
 private struct CemeteryTombsSection: View {
     @Environment(AppModel.self) private var model
     let cemetery: StateCemetery
+    /// 现在能建几行（见 `Staged`）
+    let room: Int
     let now: Double
     let longest: Double
     let lit: String?
@@ -496,8 +516,8 @@ private struct CemeteryTombsSection: View {
             } else {
                 if sorted.contains(where: \.protected) { CemeteryNote(Texts.cemeteryBannedNote) }
                 if cemetery.teamless > 0 { CemeteryNote(Texts.cemeteryTeamless(cemetery.teamless)) }
-                CemeteryRows(items: sorted) {
-                    CemeteryGoneRow(item: $0, cemetery: cemetery, now: now, longest: longest, lit: lit == $0.id, action: undo ? 34 : 0)
+                CemeteryRows(items: Array(sorted.prefix(room))) {
+                    CemeteryGoneRow($0, in: cemetery, now: now, longest: longest, lit: lit == $0.id, action: undo ? 34 : 0)
                 }
             }
         }
@@ -508,13 +528,27 @@ private struct CemeteryTombsSection: View {
 private struct CemeteryGoneRow: View {
     @Environment(AppModel.self) private var model
     let item: StateCemetery.TombItem
-    /// 能不能标套餐、来源，能选哪几个 Team 看它
-    let cemetery: StateCemetery
-    let now: Double
+    /// 哪几天、为什么。不带着现在几点：每分钟更新一次时，话没变的行不用重画
+    let said: String
+    /// 能不能标套餐、来源，能选哪几个 Team 看它、选着的是哪个
+    let markable: Bool
+    let teams: [StateCemetery.Team]
+    let picked: StateCemetery.Team?
     let longest: Double
     let lit: Bool
     /// 最右边留给按钮的（没有按钮的行也留着，前面几列才对得齐）
     let action: CGFloat
+
+    init(_ item: StateCemetery.TombItem, in cemetery: StateCemetery, now: Double, longest: Double, lit: Bool, action: CGFloat) {
+        self.item = item
+        said = Texts.cemeteryGone(item, now: now, used: false)
+        markable = cemetery.grouped
+        teams = item.teamMarkable ? cemetery.teams : []
+        picked = cemetery.pickedTeam(item)
+        self.longest = longest
+        self.lit = lit
+        self.action = action
+    }
 
     private var banned: Bool { item.status == .banned }
 
@@ -524,12 +558,11 @@ private struct CemeteryGoneRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 CemeteryRowHead(name: item.name, email: item.email) {
                     CemeteryMarks(who: item.who, name: item.name, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
-                                  planMarkable: true, source: item.source, teams: item.teamMarkable ? cemetery.teams : [], picked: cemetery.pickedTeam(item),
-                                  markable: cemetery.grouped)
+                                  planMarkable: true, source: item.source, teams: teams, picked: picked, markable: markable)
                 } tags: {
                     if item.protected { Tag(text: "30 天保护期内", color: .orange) }
                 }
-                Text(Texts.cemeteryGone(item, now: now, used: false))
+                Text(said)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -573,7 +606,7 @@ private struct CemeteryGoneRow: View {
 private struct CemeteryActiveRow: View {
     @Environment(AppModel.self) private var model
     let item: StateCemetery.ActiveAccount
-    let now: Double
+    let said: String
     let longest: Double
     let markable: Bool
     private let hover = State(initialValue: false)
@@ -594,7 +627,7 @@ private struct CemeteryActiveRow: View {
                     CemeteryMarks(who: item.key, name: item.name, plan: item.plan, tier: item.planTier, planGroup: item.planGroup, planMarked: item.planMarked,
                                   planMarkable: item.planMarkable, source: item.source, markable: markable)
                 } tags: { EmptyView() }
-                Text(Texts.cemeteryActive(item, now: now, used: false))
+                Text(said)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -631,7 +664,7 @@ private struct CemeteryRowIcon: View {
     }
 }
 
-/// 一行的开头：名字、套餐和来源、邮箱、别的标签。放不下先不写邮箱（指着名字看得到），再放不下标签另起一行，还放不下名字自己一行、别的挨着排在下面
+/// 一行的开头：名字、套餐和来源、邮箱、别的标签（怎么排见 `CemeteryHeadLayout`）
 private struct CemeteryRowHead<Marks: View, Tags: View>: View {
     let name: String
     let email: String
@@ -639,31 +672,76 @@ private struct CemeteryRowHead<Marks: View, Tags: View>: View {
     @ViewBuilder let tags: Tags
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            if !email.isEmpty && email != name { line(showEmail: true, showTags: true) }
-            line(showEmail: false, showTags: true)
-            VStack(alignment: .leading, spacing: 5) {
-                line(showEmail: false, showTags: false)
-                tags
+        CemeteryHeadLayout {
+            Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(email)
+                .layoutValue(key: CemeteryHeadLayout.Key.self, value: .name)
+            marks
+            if !email.isEmpty && email != name {
+                // 不写的时候给它的宽是 0：剪掉
+                Text(email).font(.caption).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+                    .layoutValue(key: CemeteryHeadLayout.Key.self, value: .email)
             }
-            VStack(alignment: .leading, spacing: 5) {
-                title
-                ChipFlow(spacing: 6) {
-                    marks
-                    tags
-                }
-            }
+            tags.layoutValue(key: CemeteryHeadLayout.Key.self, value: .tag)
         }
     }
+}
 
-    private var title: some View { Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(email) }
+/// 名字、套餐和来源、邮箱、标签排一行；放不下先不写邮箱（指着名字看得到），再放不下标签另起一行，还放不下名字自己一行、别的挨着排在下面。
+/// 几种排法用同一份视图、每样只量一次：`ViewThatFits` 一种排法建一份、量一遍，每行又有两三个菜单，三四十行一打开要卡大半秒
+private struct CemeteryHeadLayout: PlainLayout {
+    enum Part { case name, mark, email, tag }
+    struct Key: LayoutValueKey { static let defaultValue = Part.mark }
 
-    private func line(showEmail: Bool, showTags: Bool) -> some View {
-        HStack(spacing: 6) {
-            title
-            marks.fixedSize()
-            if showEmail { Text(email).font(.caption).foregroundStyle(.tertiary).lineLimit(1).fixedSize() }
-            if showTags { tags.fixedSize() }
+    private static let gap: CGFloat = 6
+
+    /// 每样想要多大
+    func makeCache(subviews: Subviews) -> [CGSize] { subviews.map { $0.sizeThatFits(.unspecified) } }
+
+    /// 每样放在哪（没有的是不写）、一共多大
+    private func place(_ width: CGFloat, _ subviews: Subviews, _ sizes: [CGSize]) -> (at: [CGRect?], size: CGSize) {
+        var parts: [Part: [Int]] = [:]
+        for (i, s) in subviews.enumerated() { parts[s[Key.self], default: []].append(i) }
+        let name = parts[.name] ?? [], marks = parts[.mark] ?? [], email = parts[.email] ?? [], tags = parts[.tag] ?? []
+        func wide(_ row: [Int]) -> CGFloat { row.reduce(0) { $0 + sizes[$1].width } + Self.gap * CGFloat(max(row.count - 1, 0)) }
+        func fits(_ rows: [Int]...) -> Bool { rows.allSatisfy { wide($0) <= width + 0.5 } }   // 正好放得下的，别因为小数的零头换行
+        var rows: [[Int]]
+        if fits(name + marks + email + tags) {
+            rows = [name + marks + email + tags]
+        } else if fits(name + marks + tags) {
+            rows = [name + marks + tags]
+        } else if !tags.isEmpty, fits(name + marks, tags) {
+            rows = [name + marks, tags]
+        } else {
+            rows = [name]
+            for i in marks + tags {
+                if rows.count > 1, fits(rows[rows.count - 1] + [i]) { rows[rows.count - 1].append(i) } else { rows.append([i]) }
+            }
+        }
+        var at = [CGRect?](repeating: nil, count: sizes.count), y: CGFloat = 0, most: CGFloat = 0
+        for (n, row) in rows.enumerated() {
+            let tall = row.map { sizes[$0].height }.max() ?? 0
+            if n > 0 { y += n > 1 ? Self.gap : 5 }
+            var x: CGFloat = 0
+            for i in row {
+                let size = CGSize(width: min(sizes[i].width, width), height: sizes[i].height)
+                at[i] = CGRect(origin: CGPoint(x: x, y: y + (tall - size.height) / 2), size: size)
+                x += size.width + Self.gap
+            }
+            (y, most) = (y + tall, max(most, x - Self.gap))
+        }
+        return (at, CGSize(width: most, height: y))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+        place(proposal.width ?? .infinity, subviews, cache).size
+    }
+
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
+        for (s, r) in zip(subviews, place(proposal.width ?? .infinity, subviews, cache).at) {
+            let r = r ?? CGRect(x: 0, y: 0, width: 0, height: 0)
+            s.place(at: CGPoint(x: b.minX + r.minX, y: b.minY + r.minY), proposal: ProposedViewSize(r.size))
         }
     }
 }
@@ -680,16 +758,7 @@ private struct CemeteryLife: View {
                 .font(.callout.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(secs == nil ? .secondary : .primary)
-            HStack(spacing: 2) {
-                ForEach(0..<5, id: \.self) { i in
-                    let part = secs.map { CemeteryScene.part(Double($0), of: i, longest: longest) } ?? 0
-                    Capsule().fill(Surface.track)
-                        .overlay(alignment: .leading) {
-                            if part > 0 { Capsule().fill(color.opacity(0.85)).frame(width: max(17 * part, 3)) }
-                        }
-                        .frame(width: 17, height: 5)
-                }
-            }
+            CemeterySpanBar(secs: secs.map(Double.init), longest: longest, color: color, gap: 2, least: 3).frame(width: 93, height: 5)
         }
         .frame(width: 93, alignment: .trailing)
         .help(Texts.cemeteryLifeHelp)

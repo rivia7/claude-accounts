@@ -329,7 +329,7 @@ private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSetting
 @Composable
 private fun TabBar(model: AppModel, state: AppState) {
     val p = palette
-    Column {
+    Column(Modifier.keptLayer()) {
         HorizontalDivider(thickness = 0.5.dp, color = p.hairline)
         NavigationBar(containerColor = p.card, tonalElevation = 0.dp) {
             for (t in AppTab.entries) {
@@ -369,7 +369,7 @@ private val RAIL_INSETS: WindowInsets
 @Composable
 private fun TabRail(model: AppModel, state: AppState) {
     val p = palette
-    Row(Modifier.fillMaxHeight()) {
+    Row(Modifier.fillMaxHeight().keptLayer()) {
         NavigationRail(
             containerColor = p.card,
             windowInsets = RAIL_INSETS.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),

@@ -262,12 +262,18 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
 （`rememberSaveableStateHolder`），退出去的那一页再推进来从头开始。「共享与同步」的角标是几台电脑的 Team 要处理（`teamsNeedingAttention`）。
 - 文件和 iPhone 的对照：`model/Accounts.kt` ↔ `Model/Accounts.swift`（`AccountMood` 一个账号现在怎么样、`AccountShelf` 总览的筛选）；`model/Pages.kt` ↔ `Model/Pages.swift`
   （用量统计、折合金额页列哪些账号、怎么分组，`CostScope`）；`model/DemoAccounts.kt` ↔ `Demo.swift` 的 `DemoAccounts`；`ui/Overview.kt` ↔ `Views/AccountsView.swift`（卡片、紧凑；
-  卡片上的画 `DeskArt.kt` ↔ `Views/DeskArt.swift`）；`ui/AccountDetail.kt` ↔ `Views/AccountDetailView.swift`（头、那一句建议 `Advice`、用量、每周用量、折合金额、网络出口、会话），
+  卡片上的画 `DeskArt.kt` ↔ `Views/DeskArt.swift`、`DeskPainter.swift`）；`ui/AccountDetail.kt` ↔ `Views/AccountDetailView.swift`（头、那一句建议 `Advice`、用量、每周用量、折合金额、网络出口、会话），
   其中的折合金额 `ui/CostSection.kt` ↔ `Views/CostSection.swift`；`ui/UsageStats.kt` ↔ `Views/UsageStatsView.swift`；`ui/CostStats.kt` ↔ `Views/CostStatsView.swift`；
-  `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/ReviewMap.kt` ↔ `Views/ReviewMap.swift`，`ui/ReviewTexts.kt` ↔ `ReviewTexts.swift`（评审的说法，一字不差）；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Risk.kt` ↔ `Views/RiskView.swift`，`ui/Cemetery.kt` ↔ `Views/CemeteryView.swift`（最上面的夜景 `CemeteryScene.kt`、`CemeteryArt.kt`、`CemeteryCard.kt` ↔ `Views/` 的同名三份，iPhone 和 Mac App 用同一份：risk.md「那张夜景」）；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
+  `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/ReviewMap.kt` ↔ `Views/ReviewMap.swift`，`ui/ReviewTexts.kt` ↔ `ReviewTexts.swift`（评审的说法，一字不差）；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Risk.kt` ↔ `Views/RiskView.swift`，`ui/Cemetery.kt` ↔ `Views/CemeteryView.swift`（最上面的夜景 `CemeteryScene.kt`、`CemeteryArt.kt`、`CemeteryCard.kt` ↔ `Views/` 的同名三份，iPhone 和 Mac App 用同一份：risk.md「那张夜景」）；夜景、总览的画里一直在动的照 `ui/Stage.kt` 走 ↔ `Views/LayerStage.swift`（各是各的走法：下面「一直在动的画」）；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
 - 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记；版心 `PageColumn`：和 iPhone 的 `pageColumn` 一样最宽 640、含两边的页边）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
+- 一直在动的画（夜景、总览的插画）和滚动：iPhone 上怎么挪交给系统的渲染进程，App 每一帧什么都不做；这边没有给 App 用的这一套，有一处动了 Compose 就把整个窗口重画一遍，这一页上画的东西越多越贵。所以：
+  - 照一个钟走（`ui/Stage.kt` 的 `Beat`）：一秒 12 次，动得慢的 6 次，流星走的那一会儿 24 次，几处都踩在同一格上、同一帧里一起画；上面盖着一整页（`AppState.covered`）、系统不让动时停下（`rememberMotion`）；
+  - 不动的留成一张图（`keptLayer`，离屏的一层），别处在动、页面在滚时只贴它：顶上一栏、底下和旁边那一排、一页里的每一项（`pageItem`）。里面有一直在动的那一项写 `moving = true`：不整项留，里面不动的几块各留各的；
+  - 图只有那一块自己那么大，画到外面去的会被切掉：点一下的波纹、阴影、往外挪的字要算进那一项里（总览「⋯」下面那 10dp 就是）。留着的图占显存（量的时候多 10～18 MB），不在屏幕上的过一会儿系统自己收走；
+  - 会动的先画成一张小图（`Sprite`），每一帧只挪、转、放大缩小，不重画渐变和路径。
+  - 量过（2026-12-27，测试机的模拟器，关掉调试的包）：停着不碰时界面和渲染两个线程一秒用多少，总览 56 → 24 毫秒，墓碑 66 → 38 毫秒；滚动时一秒画几帧，总览 26 → 36，墓碑 31 → 37。模拟器的 GPU 是 CPU 算的，渲染线程的时间大头是在等它：比这两个数要扣掉等的那一段，真机还没量过
 - 各页顶上的提示卡片是 A11 做的，见下面「新手引导」；小组件是 A10 做的，见下面「小组件」；平板上的样子见下面「平板、键盘快捷键」；账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
 - A12 补的（main 上 3.9.5～3.9.12 的，照 iPhone）：会话用量那一页右上角选「按时间」「按金额」（`CostSessionOrder`，记在设置里，默认按时间；有电脑放上来按金额挑的那一份才给选，
   都是以前的 cca 时不给、照时间排，有的电脑没放上来时下面说一句 `costSessionsPartial`）；折合金额的合计、各组算上「不在列表里的账号」（删掉的、Team 不再分配而移出的，
@@ -614,7 +620,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
   `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、折合金额页只列有记录的第三方 API 账号（在官方账号后面、算进合计）、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、总览里上次模型检测的结论（`overviewShowsTheLastModelCheck`：一个系列一句、读屏的整句最后是它、没比出来的不放、登录有问题时不放、提示卡片多的那一句）、几台电脑上的同一个账号总览只列一次（`overviewListsEachAccountOnce`：留哪一份（别的都一样时留能请电脑检测模型的）、没有 `aid` 的照列、别的电脑下面那一句）、
-  会话用量展开的几行、按时间 / 按金额排、评审导图（列哪几个会话、几台电脑放在一起的先后、账号和会话的说法、什么时候有入口、顶上列哪几台电脑）、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），`CemeteryTest` Claude 墓碑那张夜景的排法（和 Mac App 的 `CemeteryTests` 同几条，星星、草用的骰子和 iPhone 掷出一样的数），
+  会话用量展开的几行、按时间 / 按金额排、评审导图（列哪几个会话、几台电脑放在一起的先后、账号和会话的说法、什么时候有入口、顶上列哪几台电脑）、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），`CemeteryTest` Claude 墓碑那张夜景的排法（和 Mac App 的 `CemeteryTests` 同几条，星星、草用的骰子和 iPhone 掷出一样的数，会动的几处踩着同一个点），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
   重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），换浏览器的配置（改用 Team 的、换回自己的都先问，没有能换的），给它指定机型和系统（`browserPicksAMac`：先问换成什么样的、哪几台跟着换，装不上的），开关自动更新内核（`browserKernelFollowsOrStays`），开关自动同步、一键备份和全部同步（`browsersSyncAndBackUpTogether`：一个账号的、一起的，等回话时显示要改成的样子，存不了云端的，关着自动同步的不动，立即同步一个账号的）、「所有账号的浏览器」那一页（`browsersPage`：列哪些、说几个关着、推进哪一栏、只能看的电脑没有）、「账号风控」那一页看哪一样（`riskPageModes`：默认风险检测，切换了记着，电脑只放上来一样时就是它；总览里去那一页的那一行说什么），Claude 墓碑里标套餐、来源、选属于哪个 Team（`cemeteryGroupsAndMarks`：排着队一个一个请，标好以前先照选的显示，两种分法的几组跟着变），代理中转（`relayTexts` 那几句；`relayChangesAndTests`：演示的电脑上换成网络直连、测延迟的两行、路由器那一份改优选 IP、改成优先用这个 Team 的只记下、Team 不再有的中转），在后台结束会话），

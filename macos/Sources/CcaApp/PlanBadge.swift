@@ -64,7 +64,7 @@ struct TierMark: View {
     var flat: Color?
 
     var body: some View {
-        Canvas { c, s in
+        Stamp("tier \(tier) \(flat?.description ?? "")", width: size, height: size) { c, s in
             let w = s.width, r = CGRect(origin: .zero, size: s)
             switch tier {
             case .entry:
@@ -92,8 +92,6 @@ struct TierMark: View {
                 break
             }
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 
     /// 从左上的浅色到右下的本色（和总览的图标一样的做法）

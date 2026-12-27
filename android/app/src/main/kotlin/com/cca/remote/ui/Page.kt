@@ -69,6 +69,7 @@ fun TabPage(
         containerColor = background,
         topBar = {
             LargeTopAppBar(
+                modifier = Modifier.keptLayer(),
                 title = { PageTitle(title, state.demo) },
                 navigationIcon = { Box(Modifier.size(48.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) { mark() } },
                 actions = {
@@ -104,10 +105,11 @@ fun PushedPage(
         Modifier.nestedScroll(scroll.nestedScrollConnection),
         containerColor = bg,
         topBar = {
+            val kept = Modifier.keptLayer()
             if (large) {
-                LargeTopAppBar(title = { PageTitle(title, state.demo) }, navigationIcon = { BackButton(back) }, colors = colors, scrollBehavior = scroll)
+                LargeTopAppBar({ PageTitle(title, state.demo) }, kept, navigationIcon = { BackButton(back) }, colors = colors, scrollBehavior = scroll)
             } else {
-                TopAppBar(title = { PageTitle(title, state.demo) }, navigationIcon = { BackButton(back) }, colors = colors, scrollBehavior = scroll)
+                TopAppBar({ PageTitle(title, state.demo) }, kept, navigationIcon = { BackButton(back) }, colors = colors, scrollBehavior = scroll)
             }
         },
     ) { pad -> PageList(model, state, pad, list, content) }
@@ -137,9 +139,16 @@ private fun PageList(model: AppModel, state: AppState, pad: PaddingValues, list:
     }
 }
 
-/** 一列里的一项：宽屏时居中、照版心最宽多少（`PageColumn.inner`）；top：和上一项隔多远 */
-fun LazyListScope.pageItem(key: Any, top: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) =
-    item(key) { Column(Modifier.widthIn(max = PageColumn.inner).fillMaxWidth().padding(top = top), content = content) }
+/**
+ * 一列里的一项：宽屏时居中、照版心最宽多少（`PageColumn.inner`）；top：和上一项隔多远；type：一样的几项（一行行的卡片、账号）写同一个，滚动时
+ * 接着用滚走的那一项的，不用从头建。整项留成一张图（keptLayer）：滚动时、别处有东西在动时只贴它，画到这一项外面去的会被切掉。moving：里面有一直在动的（插画、夜景），
+ * 不整项留，那几样和旁边不动的各自分层
+ */
+fun LazyListScope.pageItem(key: Any, top: Dp = 0.dp, type: Any? = null, moving: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
+    item(key, type) {
+        val kept = if (moving) Modifier else Modifier.keptLayer()
+        Column(Modifier.widthIn(max = PageColumn.inner).fillMaxWidth().then(kept).padding(top = top), content = content)
+    }
 
 /** 演示模式的提示条（会话列表、总览的最上面） */
 @Composable

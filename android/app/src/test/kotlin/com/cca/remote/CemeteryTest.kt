@@ -3,6 +3,7 @@ package com.cca.remote
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.cca.remote.ui.Beat
 import com.cca.remote.ui.CemeteryLayout
 import com.cca.remote.ui.CemeteryLayout.Focus
 import com.cca.remote.ui.CemeteryPainter
@@ -11,6 +12,7 @@ import com.cca.remote.ui.NightDice
 import com.cca.remote.ui.cemeteryColumns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.min
@@ -144,6 +146,22 @@ class CemeteryTest {
             12345uL to listOf(0.5502377f, 0.7709116f, 0.3037889f, 0.6698979f),
         )
         for ((seed, list) in want) first(seed).zip(list).forEach { (a, b) -> assertEquals(b, a, 1e-6f) }
+    }
+
+    /** 会动的几处踩着同一个点：一格里只有一个数，等完正好到下一格；慢的钟动的那一刻快的也在动 */
+    @Test
+    fun movingOnOneBeat() {
+        for ((beat, perSecond) in listOf(Beat.Slow to 6, Beat.Usual to 12, Beat.Quick to 24)) {
+            var at = 86_400_123_456_789L
+            repeat(200) {
+                val now = beat.at(at)
+                assertTrue(at / 1e9 - now in 0.0..1.001 / perSecond)
+                at = beat.next(at)
+                assertEquals(now + 1.0 / perSecond, beat.at(at), 1e-6)
+                assertEquals(now, beat.at(at - 1), 0.0)
+                for (faster in Beat.entries.filter { it > beat }) assertEquals(beat.at(at), faster.at(at), 0.0)
+            }
+        }
     }
 
     /** 碑上刻得下的名字：最多 9 个半角字宽，中文算两个 */

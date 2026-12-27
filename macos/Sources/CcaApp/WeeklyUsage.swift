@@ -32,27 +32,26 @@ struct WeeklyChart: View {
         max(100, lists.joined().map(\.usedPercent).max() ?? 0)
     }
 
-    /// 条有多粗：统计页的小图和额度砖里的条（6）一样细，账号页的粗一些。一周太窄（中间重新计时的）时跟着变细
-    private var barWidth: CGFloat { compact ? 6 : 10 }
-    /// 账号页的条上面留的空（鼠标指着时那一列的浅底不贴着条）和下面日期那一行的高
-    private var topInset: CGFloat { compact ? 0 : 8 }
-    private var dateRow: CGFloat { compact ? 0 : 18 }
-
+    /// 条有多粗：统计页的小图和额度砖里的条（6）一样细，账号页的粗一些（10）。一周太窄（中间重新计时的）时跟着变细
     var body: some View {
         let top = self.top ?? Self.scaleTop([weeks])
-        // 排法、悬停、日期都在 SlotChart（和折合金额的图共用）；日期写在条的正下方，一周太窄（中间重新计时的）时不写，
-        // 免得和旁边的挤在一起（鼠标指着时下面那一行会说）
-        HStack(alignment: .top, spacing: 8) {
-            SlotChart(items: weeks, domain: domain, barWidth: barWidth, topInset: topInset, dateRow: dateRow, hover: hover,
-                      label: { _, w, width in width >= CGFloat(CostChart.weekLabelMinWidth) ? Texts.weekLabel(w) : nil },
-                      accessibility: { w in (Texts.weekLabel(w), Texts.weekDetail(w, now: now)) }) { w in
-                WeekBar(percent: w.usedPercent, top: top,
-                        color: w.partial ? Meter.dimColor : Palette.usage(percent: w.usedPercent))
+        if compact {
+            MiniBars(weeks: weeks, domain: domain, top: top, barWidth: 6).equatable()
+        } else {
+            // 排法、悬停、日期都在 SlotChart（和折合金额的图共用）；日期写在条的正下方，一周太窄（中间重新计时的）时不写，
+            // 免得和旁边的挤在一起（鼠标指着时下面那一行会说）。条上面留的空：鼠标指着时那一列的浅底不贴着条
+            HStack(alignment: .top, spacing: 8) {
+                SlotChart(items: weeks, domain: domain, barWidth: 10, topInset: 8, dateRow: 18, hover: hover,
+                          label: { _, w, width in width >= CGFloat(CostChart.weekLabelMinWidth) ? Texts.weekLabel(w) : nil },
+                          accessibility: { w in (Texts.weekLabel(w), Texts.weekDetail(w, now: now)) }) { w in
+                    WeekBar(percent: w.usedPercent, top: top,
+                            color: w.partial ? Meter.dimColor : Palette.usage(percent: w.usedPercent))
+                }
+                if !gutter.isEmpty { AxisColumn(labels: gutter) }   // 和折合金额的大图的 HStack 一样：间距 8、右边一栏
             }
-            if !gutter.isEmpty { AxisColumn(labels: gutter) }   // 和折合金额的大图的 HStack 一样：间距 8、右边一栏
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("每周用量")
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("每周用量")
     }
 }
 

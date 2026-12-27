@@ -151,6 +151,7 @@
 - 图上有的都另写成字：四处的存活率、几个在用几个已封号、下面的列表，读屏念一整句。图下面那句说明写着存活率怎么估的。
 
 怎么写的：Mac 和 iPhone 共用 `ios/App/Views/` 的三份（`macos/build.sh` 编进去）：`CemeteryScene.swift` 管摆在哪儿（纯计算，`macos/test.sh` 拿随机的数据查：碑不叠、不出边、灯不挡碑），`CemeteryArt.swift` 管画，`CemeteryCard.swift` 管叠起来、写字、点了哪一样；Android 照它们写了同名的三份（`ui/`），`CemeteryTest.kt` 查同样的几条，星星、草的位置用同一个骰子，画出来一样。
+天空、坡、碑画一次就留着；会动的（星星、烛火、灯、雾、流星）各先画成一张小图。Mac、iPhone 上怎么挪、转、明暗交给系统的渲染进程（`LayerStage.swift`，总览的插画也用它），App 每一帧什么都不做；Android 没有给 App 用的这一套，照一个钟一秒贴 12 次（`Stage.kt`：星星 6 次，流星走的那 0.9 秒 24 次，都踩在同一格上、一起画），不动的都留成图：android.md「一直在动的画」。指着一块碑只另画那一块亮的，坡不重画（Android 是点一下才亮，重画一次）。在用的灯照整小时摆：每更新一次都挪的话，整张夜景每次都要重摆。下面的列表很长时头几行先出来，剩下的接着几帧里补上（`Staged`；Android 是 LazyColumn）。
 旧版 cca 没有 `curve` 的，坡照四处的存活率画；没有 `by_plan` 的，没有「分组对比」，也不能标记。命令行的那一页（`cemetery/show.rs`）用方块字画同一道坡，按套餐、按来源各一张小表；在终端里才上色（bash 的 `cmd_risk` 带 `--color`，设了 `NO_COLOR` 不带）。
 
 ## 命令与测试

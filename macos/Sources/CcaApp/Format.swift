@@ -295,7 +295,7 @@ struct UseFirstMark: View {
 /// 账号头像：和启动器图标右下角一样的标识（文字 + 颜色）；API 账号是钥匙。最高档的套餐（Ultra、Pro 500）只在侧栏里有光晕：
 /// 一道细的渐变环，环外一层很淡的柔光。光晕画在头像外面、不改变占的位置，最远伸出 haloRoom：放它的地方得留出这么宽，
 /// 不然会被裁掉（侧栏的一格只到头像的边）。
-struct BadgeAvatar: View {
+struct BadgeAvatar: View, Equatable {
     let badge: Badge?
     var isAPI = false
     var size: CGFloat = 28

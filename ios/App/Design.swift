@@ -185,7 +185,7 @@ struct Meter: View {
 
 /// 账号的头像（Mac App 的 BadgeAvatar）：启动器的颜色和上面的字（那台电脑给的）；没有时是灰色的人像，第三方 API 是钥匙。
 /// 在用（那台电脑上桌面 App 开着、命令行里有会话）时右下角一个绿点
-struct AccountAvatar: View {
+struct AccountAvatar: View, Equatable {
     let account: AccountStatus
     var size: CGFloat = 34
     /// 在用时画绿点（总览的插画里的脸不画）
@@ -294,7 +294,7 @@ struct TierMark: View {
     var flat: Color?
 
     var body: some View {
-        Canvas { c, s in
+        Stamp("tier \(tier) \(flat?.description ?? "")", width: size, height: size) { c, s in
             let w = s.width, r = CGRect(origin: .zero, size: s)
             func tint(_ color: Color) -> GraphicsContext.Shading {
                 flat.map { .color($0) }
@@ -327,8 +327,6 @@ struct TierMark: View {
                 break
             }
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 }
 
@@ -664,9 +662,21 @@ extension View {
         }
     }
 
+    /// 列表里每行都有的小菜单，样子照标签自己画的。不写成 `.buttonStyle(.plain)`：那样系统给每个菜单都备一套玻璃（弹出来时从它化开），
+    /// 几十行一起滚时每一步都要把它们重算一遍
+    func rowMenu() -> some View { modifier(RowMenu()) }
+
     /// 内容的版心：iPad、横屏时不铺满整个宽度
     func pageColumn() -> some View {
         frame(maxWidth: 640).frame(maxWidth: .infinity)
+    }
+}
+
+private struct RowMenu: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content.buttonStyle(.borderless).tint(.primary).opacity(enabled ? 1 : 0.5)
     }
 }
 

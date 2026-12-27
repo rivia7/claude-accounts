@@ -3,50 +3,45 @@ import SwiftUI
 // 「Claude 墓碑」的夜景那张卡片，和对比用的小图。摆在哪儿见 CemeteryScene.swift，怎么画见 CemeteryArt.swift；这里把几层叠起来，写上字，管指着、点了哪一样。
 // Mac App 和 iPhone App 共用这一份，字、字的大小、动不动由两边给；Android 的 CemeteryCard.kt 照它写。
 
-/// 不动的那一刻：静止的一张也是好看的
-private let still = 0.37
-
-/// 一层会动的：`running` 时一秒重画 `fps` 次，不连累下面不动的几层。用定时的（`.animation` 那种每一帧都要醒一次，画得再少也不省）
-private struct NightTicking<Content: View>: View {
-    let fps: Double
-    let running: Bool
-    @ViewBuilder let content: (Double) -> Content
-
-    var body: some View {
-        if running {
-            TimelineView(.periodic(from: .now, by: 1 / fps)) { ctx in content(ctx.date.timeIntervalSinceReferenceDate) }
-        } else {
-            content(still)
-        }
-    }
-}
-
 /// 天空（不动的）
 private struct NightSkyLayer: View, Equatable {
-    let size: CGSize
-    let compact: Bool
-    let horizon: CGFloat
-    let quiet: CGSize
-
-    var sky: NightSky { NightSky(size: size, compact: compact, horizon: horizon, quiet: quiet) }
+    let sky: NightSky
 
     var body: some View {
         Canvas { c, _ in sky.draw(&c) }
     }
 }
 
-/// 坡和碑（不动的；指着的那一样换了才重画）
-private struct NightGroundLayer: View, Equatable {
+/// 坡、碑、灯，和天上的星星：会动的几层都交给 `LayerStage`。指着的碑、灯亮一些：碑是盖上去的一小张，灯只重摆灯那两层，坡不用重画
+private struct NightStage: View {
+    let sky: NightSky
     let layout: CemeteryLayout
-    let focus: CemeteryLayout.Focus?
+    let bands: NightBands
+    let running: Bool
+    let focus: Binding<CemeteryLayout.Focus?>
+
+    private var stone: String? { if case .stone(let id)? = focus.wrappedValue { id } else { nil } }
+    private var lantern: String? { if case .lantern(let id)? = focus.wrappedValue { id } else { nil } }
 
     var body: some View {
-        Canvas { c, _ in CemeteryPainter(layout: layout, focus: focus).drawGround(&c) }
+        let painter = CemeteryPainter(layout: layout)
+        ZStack(alignment: .topLeading) {
+            NightSkyLayer(sky: sky).equatable()
+            LayerStage(art: NightStars(sky: sky), running: running)
+            LayerStage(art: NightGround(painter: painter, foot: bands.foot), running: running, entrance: .unroll)
+                .frame(height: bands.plot + bands.foot)
+                .offset(y: bands.head)
+            // 灯的光晕会伸到上面写字的那一段里：这几层铺满整张
+            LayerStage(art: NightLitStone(painter: painter, lit: stone, down: bands.head), running: running)
+            LayerStage(art: NightGlow(painter: painter, lit: lantern, down: bands.head), running: running, entrance: .fade).blendMode(.plusLighter)
+            LayerStage(art: NightLights(painter: painter, lit: lantern, down: bands.head), running: running, entrance: .fade)
+        }
+        .allowsHitTesting(false)
     }
 }
 
 /// 说明框放在指着的那一样上面，放不下就放下面，左右不出卡片
-private struct NightPointing: Layout {
+private struct NightPointing: PlainLayout {
     let target: CGRect
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
@@ -62,7 +57,7 @@ private struct NightPointing: Layout {
 }
 
 /// 卡片的大小：占满给的宽，窄的（手机）矮一些
-private struct NightFrame: Layout {
+private struct NightFrame: PlainLayout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let w = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 700, height: 0)).width
         return CGSize(width: w, height: NightBands(width: w).height)
@@ -113,14 +108,9 @@ struct CemeteryCard<Head: View>: View {
     /// 点了一块碑、一盏灯
     let open: (CemeteryLayout.Focus) -> Void
     let head: Head
+    /// 一出来就指着的（截图用）
+    private let start: CemeteryLayout.Focus?
 
-    private let focus: State<CemeteryLayout.Focus?>
-    /// 出现的时候坡从左往右展开、灯跟着亮起来：0 到 1
-    private let shown = State(initialValue: 0.0)
-    /// 滚到看不见的地方就停下
-    private let visible = State(initialValue: true)
-
-    /// `focus`：一出来就指着的（截图用）
     init(scene: CemeteryScene, words: CemeteryWords, motion: Bool, focus: CemeteryLayout.Focus? = nil,
          point: @escaping (CemeteryLayout.Focus) -> (title: String, lines: [String])?, open: @escaping (CemeteryLayout.Focus) -> Void, @ViewBuilder head: () -> Head) {
         self.scene = scene
@@ -129,40 +119,49 @@ struct CemeteryCard<Head: View>: View {
         self.point = point
         self.open = open
         self.head = head()
-        self.focus = State(initialValue: focus)
+        start = focus
     }
 
     var body: some View {
-        NightFrame { GeometryReader { geo in card(width: geo.size.width) } }
+        // 页面一滚，GeometryReader 里面每一帧都重来一遍：只在里面放一个视图、把宽度给它，宽度没变就到此为止
+        NightFrame { GeometryReader { geo in NightBody(width: geo.size.width, scene: scene, words: words, motion: motion, point: point, open: open, head: head, start: start) } }
+    }
+}
+
+/// 卡片里面的：几层夜景、上下的字、说明框
+private struct NightBody<Head: View>: View {
+    let width: CGFloat
+    let scene: CemeteryScene
+    let words: CemeteryWords
+    let motion: Bool
+    let point: (CemeteryLayout.Focus) -> (title: String, lines: [String])?
+    let open: (CemeteryLayout.Focus) -> Void
+    let head: Head
+    private let focus: State<CemeteryLayout.Focus?>
+    /// 滚到看不见的地方就停下
+    private let visible = State(initialValue: true)
+
+    init(width: CGFloat, scene: CemeteryScene, words: CemeteryWords, motion: Bool, point: @escaping (CemeteryLayout.Focus) -> (title: String, lines: [String])?,
+         open: @escaping (CemeteryLayout.Focus) -> Void, head: Head, start: CemeteryLayout.Focus?) {
+        self.width = width
+        self.scene = scene
+        self.words = words
+        self.motion = motion
+        self.point = point
+        self.open = open
+        self.head = head
+        focus = State(initialValue: start)
     }
 
-    private func card(width: CGFloat) -> some View {
+    var body: some View {
         let b = NightBands(width: width), compact = b.compact
         let full = CGSize(width: width, height: b.height)
         let moon = NightSky(size: full, compact: compact, horizon: 0).moonRect.offsetBy(dx: 0, dy: -b.head)
         let layout = CemeteryLayout(scene, size: CGSize(width: width, height: b.plot), avoid: moon)
-        let sky = NightSkyLayer(size: full, compact: compact, horizon: b.head + layout.base, quiet: CGSize(width: width * 0.62, height: b.head))
-        let lit = lit, painter = CemeteryPainter(layout: layout, focus: lit)
-        let running = motion && visible.wrappedValue
-        return ZStack(alignment: .topLeading) {
-            sky.equatable()
-            NightTicking(fps: 6, running: running) { t in Canvas { c, _ in sky.sky.drawTwinkle(&c, t: t) } }
-            VStack(spacing: 0) {
-                NightGroundLayer(layout: layout, focus: lit).equatable().frame(height: b.plot)
-                Rectangle().fill(Color(hex: NightInk.soil))
-            }
-            .frame(width: width, height: b.plot + b.foot)
-            .mask(alignment: .leading) { reveal(width) }
-            .offset(y: b.head)
-            // 灯的光晕会伸到上面写字的那一段里：这两层铺满整张
-            NightTicking(fps: 15, running: running) { t in
-                ZStack {
-                    Canvas { c, _ in c.translateBy(x: 0, y: b.head); painter.drawGlow(&c, t: t, moving: running) }.blendMode(.plusLighter)
-                    Canvas { c, _ in c.translateBy(x: 0, y: b.head); painter.drawLights(&c, t: t) }
-                }
-            }
-            .opacity(shown.wrappedValue)
-            foot(layout, compact: compact).offset(y: b.head + b.plot).opacity(shown.wrappedValue)
+        let sky = NightSky(size: full, compact: compact, horizon: b.head + layout.base, quiet: CGSize(width: width * 0.62, height: b.head))
+        ZStack(alignment: .topLeading) {
+            NightStage(sky: sky, layout: layout, bands: b, running: motion && visible.wrappedValue, focus: focus.projectedValue)
+            foot(layout, compact: compact).offset(y: b.head + b.plot)
         }
         .frame(width: width, height: full.height, alignment: .topLeading)
         .accessibilityElement(children: .ignore)
@@ -171,7 +170,7 @@ struct CemeteryCard<Head: View>: View {
             // 写到月亮左边为止；里面的按钮读屏要点得到，不并进上面那一整句
             head.frame(width: moon.minX - (compact ? 14 : 20), alignment: .leading).padding(.leading, compact ? 14 : 20).padding(.top, compact ? 12 : 16)
         }
-        .overlay(alignment: .topLeading) { bubble(layout, down: b.head).frame(width: width, height: full.height) }
+        .overlay(alignment: .topLeading) { NightBubble(layout: layout, down: b.head, focus: focus.projectedValue, point: point).frame(width: width, height: full.height) }
         .contentShape(Rectangle())
         .modifier(NightPointer(focus: focus.projectedValue, find: { p in
             let q = CGPoint(x: p.x, y: p.y - b.head)
@@ -179,25 +178,7 @@ struct CemeteryCard<Head: View>: View {
         }, open: open))
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .onAppear {
-            guard motion else { return shown.wrappedValue = 1 }
-            withAnimation(.easeInOut(duration: 1.3)) { shown.wrappedValue = 1 }
-        }
         .onScrollVisibilityChange(threshold: 0.02) { visible.wrappedValue = $0 }
-    }
-
-    /// 指着的碑、灯。指着坡的时候不算：跟着鼠标一直在变，坡和碑不用跟着重画
-    private var lit: CemeteryLayout.Focus? {
-        if case .ground? = focus.wrappedValue { return nil }
-        return focus.wrappedValue
-    }
-
-    private func reveal(_ width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            Rectangle()
-            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 90)
-        }
-        .frame(width: (width + 90) * shown.wrappedValue)
     }
 
     // MARK: 下面的字
@@ -233,15 +214,21 @@ struct CemeteryCard<Head: View>: View {
         }
         .fixedSize()
     }
+}
 
-    // MARK: 说明框
+/// 指着的那一样的说明框。单独一个视图：鼠标在坡上挪的时候只有它跟着变
+private struct NightBubble: View {
+    let layout: CemeteryLayout
+    /// 坡从多低的地方画起
+    let down: CGFloat
+    let focus: Binding<CemeteryLayout.Focus?>
+    let point: (CemeteryLayout.Focus) -> (title: String, lines: [String])?
 
-    @ViewBuilder
-    private func bubble(_ l: CemeteryLayout, down: CGFloat) -> some View {
-        if let f = focus.wrappedValue, let said = point(f), let r = target(l, f) {
+    var body: some View {
+        if let f = focus.wrappedValue, let said = point(f), let r = target(f)?.offsetBy(dx: 0, dy: down) {
             ZStack(alignment: .topLeading) {
-                if case .ground = f { reading(r.offsetBy(dx: 0, dy: down), to: down + l.size.height) }
-                NightPointing(target: r.offsetBy(dx: 0, dy: down)) {
+                if case .ground = f { reading(r, to: down + layout.size.height) }
+                NightPointing(target: r) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(said.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         ForEach(said.lines, id: \.self) { Text($0).font(.system(size: 11)).monospacedDigit().foregroundStyle(.white.opacity(0.78)) }
@@ -258,26 +245,29 @@ struct CemeteryCard<Head: View>: View {
         }
     }
 
-    private func target(_ l: CemeteryLayout, _ f: CemeteryLayout.Focus) -> CGRect? {
+    private func target(_ f: CemeteryLayout.Focus) -> CGRect? {
         switch f {
-        case .stone(let id): return l.stones.first { $0.stone.id == id }?.rect
-        case .lantern(let id): return l.lanterns.first { $0.lantern.id == id }?.rect
+        case .stone(let id): return layout.stones.first { $0.stone.id == id }?.rect
+        case .lantern(let id): return layout.lanterns.first { $0.lantern.id == id }?.rect
         case .ground(let secs):
-            let x = l.x(secs)
-            return CGRect(x: x - 5, y: l.ground(x) - 5, width: 10, height: 10)
+            let x = layout.x(secs)
+            return CGRect(x: x - 5, y: layout.ground(x) - 5, width: 10, height: 10)
         }
     }
 
     /// 坡上指着的那一处：一个点、往下一道虚线
     private func reading(_ r: CGRect, to low: CGFloat) -> some View {
-        Canvas { c, _ in
+        Canvas { c, size in
+            let x = size.width / 2, dot = CGRect(x: x - r.width / 2, y: 1.5, width: r.width, height: r.height)
             var p = Path()
-            p.move(to: CGPoint(x: r.midX, y: r.midY))
-            p.addLine(to: CGPoint(x: r.midX, y: low))
+            p.move(to: CGPoint(x: x, y: dot.midY))
+            p.addLine(to: CGPoint(x: x, y: size.height))
             c.stroke(p, with: .color(.white.opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            c.fill(Path(ellipseIn: r.insetBy(dx: -1.5, dy: -1.5)), with: .color(Color(hex: NightInk.soil)))
-            c.fill(Path(ellipseIn: r), with: .color(.white))
+            c.fill(Path(ellipseIn: dot.insetBy(dx: -1.5, dy: -1.5)), with: .color(Color(hex: NightInk.soil)))
+            c.fill(Path(ellipseIn: dot), with: .color(.white))
         }
+        .frame(width: r.width + 4, height: max(low - r.minY + 1.5, 0))
+        .offset(x: r.minX - 2, y: r.minY - 1.5)
     }
 }
 
@@ -326,10 +316,7 @@ struct CemeteryMini: View, Equatable {
             let p = CemeteryPainter(layout: l)
             NightSky(size: size, compact: true, horizon: l.base, mini: true).draw(&c)
             p.drawGround(&c)
-            var light = c
-            light.blendMode = .plusLighter
-            p.drawGlow(&light, t: still, moving: false)
-            p.drawLights(&c, t: still)
+            p.drawLanterns(&c)
         }
         .accessibilityHidden(true)
     }
@@ -342,71 +329,40 @@ struct CemeteryGlyph: View {
     let height: CGFloat
 
     var body: some View {
-        Canvas { c, size in CemeteryPainter.drawGlyph(&c, kind, tier: tier, size: size) }
-            .frame(width: height * 0.86, height: height)
-            .accessibilityHidden(true)
+        Stamp("glyph \(kind) \(tier)", width: height * 0.86, height: height) { c, size in CemeteryPainter.drawGlyph(&c, kind, tier: tier, size: size) }
     }
 }
 
-/// 几个小胶囊挨着排，放不下的换到下一行；一个就比整行宽的（名字很长的 Team）压到一行宽，里面的字自己省略
-struct ChipFlow: Layout {
-    let spacing: CGFloat
+/// 用了多久的那一条：分五格（48 小时内、2～7 天、7～14 天、14～30 天、30 天以上，和夜景的横轴一样），走到哪儿填到哪儿。
+/// 底和填上的各一个形状：几十行一起滚的时候，一格一个视图就是几百个
+struct CemeterySpanBar: View {
+    let secs: Double?
+    let longest: Double
+    let color: Color
+    let gap: CGFloat
+    /// 有一点也至少填这么宽
+    let least: CGFloat
 
-    private func place(_ width: CGFloat, _ subviews: Subviews) -> (at: [CGRect], size: CGSize) {
-        var at: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0, tall: CGFloat = 0, wide: CGFloat = 0
-        for s in subviews {
-            var size = s.sizeThatFits(.unspecified)
-            if size.width > width { size = s.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-            // 正好放得下的，别因为小数的零头换行
-            if x > 0, x + size.width > width + 0.5 { (x, y, tall) = (0, y + tall + spacing, 0) }
-            at.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
-            (tall, wide) = (max(tall, size.height), max(wide, x + size.width))
-            x += size.width + spacing
-        }
-        return (at, CGSize(width: wide, height: y + tall))
+    var body: some View {
+        Cells(parts: [1, 1, 1, 1, 1], gap: gap, least: least).fill(Surface.track)
+            .overlay {
+                if let secs { Cells(parts: (0..<5).map { CemeteryScene.part(secs, of: $0, longest: longest) }, gap: gap, least: least).fill(color.opacity(0.85)) }
+            }
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { place(proposal.width ?? .infinity, subviews).size }
+    private struct Cells: Shape {
+        let parts: [Double]
+        let gap: CGFloat
+        let least: CGFloat
 
-    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (s, r) in zip(subviews, place(b.width, subviews).at) { s.place(at: CGPoint(x: b.minX + r.minX, y: b.minY + r.minY), proposal: ProposedViewSize(r.size)) }
-    }
-}
-
-/// 分组对比的几张小卡片，一样宽的几格：放得下几格就排几格，每行都排得满（三张在只放得下两张的地方一行一张，不空出一格），每行一样高
-struct EvenGrid: Layout {
-    let minWidth: CGFloat
-    let spacing: CGFloat
-
-    private func columns(_ width: CGFloat, _ n: Int) -> Int {
-        let fit = max(1, min(n, Int((width + spacing) / (minWidth + spacing))))
-        return (1...fit).last { n % $0 == 0 } ?? 1
-    }
-
-    private func rows(_ width: CGFloat, _ subviews: Subviews) -> (cell: CGFloat, count: Int, heights: [CGFloat]) {
-        let n = columns(width, subviews.count), cell = (width - spacing * CGFloat(n - 1)) / CGFloat(n)
-        var heights: [CGFloat] = []
-        for (i, s) in subviews.enumerated() {
-            let h = s.sizeThatFits(ProposedViewSize(width: cell, height: nil)).height
-            if i % n == 0 { heights.append(h) } else { heights[heights.count - 1] = max(heights[heights.count - 1], h) }
-        }
-        return (cell, n, heights)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: minWidth, height: 0)).width
-        guard !subviews.isEmpty else { return CGSize(width: width, height: 0) }
-        let heights = rows(width, subviews).heights
-        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(heights.count - 1))
-    }
-
-    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard !subviews.isEmpty else { return }
-        let r = rows(b.width, subviews)
-        var y = b.minY
-        for (i, s) in subviews.enumerated() {
-            if i > 0, i % r.count == 0 { y += r.heights[i / r.count - 1] + spacing }
-            s.place(at: CGPoint(x: b.minX + CGFloat(i % r.count) * (r.cell + spacing), y: y), proposal: ProposedViewSize(width: r.cell, height: r.heights[i / r.count]))
+        func path(in r: CGRect) -> Path {
+            var p = Path()
+            let cell = (r.width - gap * CGFloat(parts.count - 1)) / CGFloat(parts.count)
+            for (i, part) in parts.enumerated() where part > 0 {
+                let w = max(cell * part, least), k = min(w, r.height) / 2
+                p.addRoundedRect(in: CGRect(x: r.minX + CGFloat(i) * (cell + gap), y: r.minY, width: w, height: r.height), cornerSize: CGSize(width: k, height: k))
+            }
+            return p
         }
     }
 }

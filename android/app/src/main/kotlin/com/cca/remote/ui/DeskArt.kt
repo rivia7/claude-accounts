@@ -1,7 +1,7 @@
 // 总览里一个账号的插画（ios/App/Views/DeskArt.swift，iPhone 照 Mac App 的 DeskArt.swift 搬的，画法一样；Canvas 画的，没有图片资源）：
-// 桌子、显示器、椅子、坐着的人（身子是账号色，脸是账号的头像）。设计空间 240×168，按宽度缩放。显示器上是这个账号此刻的状态；会动的部分
-// （打字、滚动的代码、热气、zZ、犯困时点头）只在 animate 时走（系统没关动画、没开省电模式），帧率看状态。额度快用完（或者用完了、还开着）时
-// 在用、空闲的人犯困：头一点一点，头顶一个快没电的电池在闪。家具一律中性灰（不带含义），账号色只用在人、地毯和屏幕上。
+// 桌子、显示器、椅子、坐着的人（身子是账号色，脸是账号的头像）。设计空间 240×168，按宽度缩放。显示器上是这个账号此刻的状态；不动的画一次留着，会动的部分
+// （打字、滚动的代码、热气、zZ、犯困时点头）另画在上面，只在 animate 时走（系统没关动画、没开省电模式；几个工位照同一个钟，见 Stage.kt）。
+// 额度快用完（或者用完了、还开着）时在用、空闲的人犯困：头一点一点，头顶一个快没电的电池在闪。家具一律中性灰（不带含义），账号色只用在人、地毯和屏幕上。
 // 画面参考办公室，界面上的字照实说（在用、空闲、额度用完、几点恢复、未登录、账号不符），不用比喻的词
 package com.cca.remote.ui
 
@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
@@ -48,7 +49,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -60,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.UsageText
-import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AccountMood
 import com.cca.remote.model.AccountTrouble
 import kotlinx.coroutines.delay
@@ -111,14 +113,11 @@ sealed interface DeskScreen {
 
 /** 一个账号画成什么样（照 Mac App 的 Employee.pose、screen、drowsy：在用时总是在打字，有问题时问题照样记着）；backAt：额度用完了、几点恢复（显示器上写） */
 data class DeskLook(val pose: DeskPose, val screen: DeskScreen, val drowsy: Boolean, val backAt: Double?) {
-    /** 动画的帧率；null = 这个工位没什么会动的 */
-    val fps: Double?
-        get() = when (pose) {
-            DeskPose.Typing -> 10.0
-            DeskPose.Sleeping, DeskPose.Sweating -> 6.0
-            DeskPose.Relaxed -> if (drowsy) 8.0 else 4.0
-            DeskPose.Away, DeskPose.Stranger -> null
-        }
+    /** 有没有会动的 */
+    val moves: Boolean get() = pose != DeskPose.Away && pose != DeskPose.Stranger
+
+    /** 照哪一种钟走：只有热气、zZ、汗的慢一些就够 */
+    val beat: Beat get() = if (pose == DeskPose.Typing || drowsy) Beat.Usual else Beat.Slow
 
     companion object {
         operator fun invoke(a: AccountStatus, m: AccountMood): DeskLook {
@@ -145,10 +144,12 @@ data class DeskLook(val pose: DeskPose, val screen: DeskScreen, val drowsy: Bool
 
 /**
  * 系统允许画动画（没在系统设置里关掉动画、没开省电模式）：不然画静止的那一帧（iPhone 的减少动态效果、低电量模式）。
- * 开着这一页时改了也马上跟着（iPhone 的环境值一样）：听省电模式变了的广播、系统设置里动画时长的那一项
+ * 开着这一页时改了也马上跟着（iPhone 的环境值一样）：听省电模式变了的广播、系统设置里动画时长的那一项。
+ * covered：上面盖着一整页（终端、配对……：AppState.covered）。滑进来盖严了就停：底下的看不见（平板上的新手引导只盖中间一块，后面是压暗的，也停），
+ * 动一下却要整个窗口重画一遍；一拿开马上接着动
  */
 @Composable
-fun rememberMotion(): Boolean {
+fun rememberMotion(covered: Boolean): Boolean {
     val context = LocalContext.current
     var allowed by remember(context) { mutableStateOf(motionAllowed(context)) }
     DisposableEffect(context) {
@@ -169,7 +170,11 @@ fun rememberMotion(): Boolean {
             context.contentResolver.unregisterContentObserver(scale)
         }
     }
-    return allowed
+    val hidden by produceState(false, covered) {
+        if (covered) delay(500)
+        value = covered
+    }
+    return allowed && !hidden
 }
 
 private fun motionAllowed(context: Context): Boolean {
@@ -181,9 +186,6 @@ private fun motionAllowed(context: Context): Boolean {
 object DeskScene {
     const val designWidth = 240f
     const val designHeight = 168f
-
-    /** 不动的时候画这一刻（静止的那一帧也是设计过的） */
-    const val stillPhase = 0.37
 
     /** 账号色（启动器的颜色，那台电脑给的）；没有时是中性的灰蓝 */
     fun accent(a: AccountStatus): Color = hexColor(a.color) ?: hexColor(0x7A8699)
@@ -200,26 +202,11 @@ fun DeskScene(account: AccountStatus, look: DeskLook, animate: Boolean, now: Dou
     val painter = remember(look.pose, look.screen, accent, dark, account.isAPI, look.drowsy) {
         DeskPainter(look.pose, look.screen, accent, OfficePalette(dark), account.isAPI, look.drowsy)
     }
-    val fps = look.fps
-    val running = animate && fps != null
-    // 每一帧的时间只在画的时候读（Canvas 里、犯困时的头）：不然整个工位每一帧都重组一次
-    val t = produceState(DeskScene.stillPhase, running, fps) {
-        if (!running) {
-            value = DeskScene.stillPhase
-            return@produceState
-        }
-        val frame = (1000 / fps).toLong()
-        while (true) {
-            value = nowEpoch() - 978307200.0
-            delay(frame)
-        }
-    }
+    val t = stageClock(animate && look.moves, look.beat)
     Box(modifier.size(width, width * (DeskScene.designHeight / DeskScene.designWidth)).clearAndSetSemantics {}) {
         val s = width.value / DeskScene.designWidth
-        Canvas(Modifier.fillMaxSize()) {
-            val k = size.width / DeskScene.designWidth
-            scale(k, k, pivot = Offset.Zero) { painter.draw(this, t.value) }
-        }
+        Canvas(Modifier.fillMaxSize().keptLayer()) { inDesign { painter.draw(this) } }
+        if (look.moves) Canvas(Modifier.fillMaxSize().ownLayer()) { inDesign { painter.drawMoving(this, t.value) } }
         DeskFace(account, painter, s, t)
         look.backAt?.let { until ->
             // 额度用完时显示器上写几点恢复
@@ -240,11 +227,14 @@ fun DeskScene(account: AccountStatus, look: DeskLook, animate: Boolean, now: Dou
     }
 }
 
-/** 放在设计空间里某一点（中心）、多大（设计空间的单位）的一样东西；rotation 是度 */
+/** 坐标照设计空间写 */
+private inline fun DrawScope.inDesign(block: DrawScope.() -> Unit) = (size.width / DeskScene.designWidth).let { k -> scale(k, k, Offset.Zero, block) }
+
+/** 放在设计空间里某一点（中心）、多大（设计空间的单位）的一样东西；turned：再挪、转 */
 @Composable
-private fun Placed(x: Float, y: Float, size: Float, s: Float, rotation: Float = 0f, content: @Composable () -> Unit) {
+private fun Placed(x: Float, y: Float, size: Float, s: Float, turned: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(
-        Modifier.offset(((x - size / 2) * s).dp, ((y - size / 2) * s).dp).size((size * s).dp).rotate(rotation),
+        Modifier.offset(((x - size / 2) * s).dp, ((y - size / 2) * s).dp).size((size * s).dp).then(turned),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -266,11 +256,19 @@ private fun DeskFace(account: AccountStatus, p: DeskPainter, s: Float, t: State<
             Placed(p.monitor.right - 3, p.monitor.top + 3, 16f, s) { AccountAvatar(account, (16 * s).dp, dot = false) }
         }
         else -> {
-            // 只有犯困的才跟着时间动（别的不读 t，不用每一帧重组）
-            val n = if (p.drowsy) p.nod(t.value).toFloat() else 0f
-            Placed(p.head.x - 3 * n, p.head.y + 6.5f * n, p.headSize, s, rotation = if (p.pose == DeskPose.Sleeping) -14f else -20f * n) {
-                AccountAvatar(account, (p.headSize * s).dp, dot = false)
+            val turned = when {
+                p.pose == DeskPose.Sleeping -> Modifier.rotate(-14f)
+                // 时间只在摆这一层的时候读：每一帧只挪画好的那一张，不重排、不重画
+                p.drowsy -> Modifier.graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    val n = p.nod(t.value).toFloat()
+                    translationX = (-3 * n * s).dp.toPx()
+                    translationY = (6.5f * n * s).dp.toPx()
+                    rotationZ = -20f * n
+                }
+                else -> Modifier
             }
+            Placed(p.head.x, p.head.y, p.headSize, s, turned) { AccountAvatar(account, (p.headSize * s).dp, dot = false) }
         }
     }
 }
@@ -311,7 +309,7 @@ class OfficePalette(val dark: Boolean) {
 /** 颜色再淡一些（iPhone 的 opacity：乘在原来的透明度上） */
 private fun Color.fade(k: Double): Color = copy(alpha = alpha * k.toFloat().coerceIn(0f, 1f))
 
-/** 画一个工位（纯计算，t 是秒）；laptop：外包（第三方 API 账号）：桌上是笔记本，不是显示器；drowsy：犯困（只在打字、往后靠这两个姿势时是 true） */
+/** 画一个工位：不动的（draw）、会动的（drawMoving，t 是秒）；laptop：外包（第三方 API 账号）：桌上是笔记本，不是显示器；drowsy：犯困（只在打字、往后靠这两个姿势时是 true） */
 class DeskPainter(
     val pose: DeskPose,
     val screen: DeskScreen,
@@ -328,8 +326,8 @@ class DeskPainter(
         private const val CODE_LINE = 7.0
 
         /**
-         * 屏幕里滚动的代码这一刻从第几行起、往上挪了多少（设计空间里的点；每秒走 12 点）。照 iPhone 用 Double 算：t 是 2001 年以来的秒数，
-         * 乘 12 有一百亿上下，Float 在这么大时只精确到 1024，代码要隔 85 秒才动一下
+         * 屏幕里滚动的代码这一刻从第几行起、往上挪了多少（设计空间里的点；每秒走 12 点）。用 Double 算：t 是开机以来的秒数，开着几个月的
+         * 乘 12 上亿，Float 在这么大时只精确到 8，代码一顿一顿的
          */
         internal fun codeScroll(t: Double): Pair<Long, Float> {
             val travel = t * 12
@@ -367,7 +365,7 @@ class DeskPainter(
 
     /**
      * 犯困时头往下垂了多少（0…1）：3.6 秒一个来回，前一半醒着，然后慢慢垂下去、一下子抬起来（打了个盹又惊醒）。
-     * 静止的那一帧（DeskScene.stillPhase）落在垂到大半的时候：不动时也看得出在犯困
+     * 静止的那一帧（Beat.STILL）落在垂到大半的时候：不动时也看得出在犯困
      */
     fun nod(t: Double): Double {
         if (!drowsy) return 0.0
@@ -385,6 +383,9 @@ class DeskPainter(
 
     /** 趴着时身子从胯弯过弓起来的背、低下去接到头上（二次曲线的控制点）；别的姿势身子是直的 */
     val back: Offset? get() = if (pose == DeskPose.Sleeping) Offset(178f, 78f) else null
+
+    /** 手会动：打字的、犯困时端着杯子的 */
+    private val armMoves: Boolean get() = pose == DeskPose.Typing || (pose == DeskPose.Relaxed && drowsy)
 
     /** 手臂：从肩到手（elbow 是二次曲线的控制点） */
     private fun arm(t: Double): Triple<Offset, Offset, Offset>? =
@@ -413,7 +414,8 @@ class DeskPainter(
 
     // ---- 画
 
-    fun draw(d: DrawScope, t: Double) =
+    /** 不动的那些：会动的位置空着 */
+    fun draw(d: DrawScope) =
         with(d) {
             // 地毯
             oval(54f, 143f, 180f, 15f, accent.copy(alpha = if (palette.dark) 0.26f else 0.15f))
@@ -423,15 +425,26 @@ class DeskPainter(
             if (pose != DeskPose.Away) drawLegs()
             if (pose == DeskPose.Away) drawCoat()
             drawDesk()
-            drawMonitor(t)
+            drawMonitor()
             drawKeyboardAndMug()
-            arm(t)?.let { (from, elbow, hand) ->
-                val p = Path().apply {
-                    moveTo(from.x, from.y)
-                    quadraticTo(elbow.x, elbow.y, hand.x, hand.y)
+            if (!armMoves) drawArm(Beat.STILL)
+            if (drowsy) drawLowBattery()
+        }
+
+    /** 会动的，画在上面（没人、坐着陌生人的工位没有）：每一帧都重画，只放真会动的 */
+    fun drawMoving(d: DrawScope, t: Double) =
+        with(d) {
+            val r = screenRect
+            when (screen) {
+                DeskScreen.Terminal -> drawCode(r, t)
+                DeskScreen.Chat -> drawTyping(r, t)
+                DeskScreen.Split -> {
+                    drawCode(halves.first, t)
+                    drawTyping(halves.second, t)
                 }
-                drawPath(p, if (pose == DeskPose.Stranger) palette.stranger.mix(Color.Black, 0.2f) else armColor, style = Stroke(7f, cap = StrokeCap.Round))
+                else -> {}
             }
+            if (armMoves) drawArm(t)
             when (pose) {
                 // 只有端着杯子（空闲）时冒热气：打字时小臂压着杯口，热气像是从胳膊上冒出来的
                 DeskPose.Relaxed -> drawSteam(t)
@@ -439,8 +452,18 @@ class DeskPainter(
                 DeskPose.Sweating -> drawSweat(t)
                 else -> {}
             }
-            if (drowsy) drawLowBattery(t)
+            // 电池剩下的那一格，静止的那一帧亮着
+            if (drowsy && (t / 1.2).mod(1.0) < 0.6) rr(battery.left + 2.5f, battery.top + 2.5f, 4f, battery.height - 5, 1f, OfficePalette.orange)
         }
+
+    private fun DrawScope.drawArm(t: Double) {
+        val (from, elbow, hand) = arm(t) ?: return
+        val p = Path().apply {
+            moveTo(from.x, from.y)
+            quadraticTo(elbow.x, elbow.y, hand.x, hand.y)
+        }
+        drawPath(p, if (pose == DeskPose.Stranger) palette.stranger.mix(Color.Black, 0.2f) else armColor, style = Stroke(7f, cap = StrokeCap.Round))
+    }
 
     private fun DrawScope.drawChairBack() = rr(182 + chairShift, 46f, 32f, 58f, 12f, palette.chairBack)
 
@@ -490,7 +513,7 @@ class DeskPainter(
         for (y in listOf(127f, 141.5f)) rr(131f, y - 1, 10f, 2f, 1f, palette.drawer)
     }
 
-    private fun DrawScope.drawMonitor(t: Double) {
+    private fun DrawScope.drawMonitor() {
         val m = monitor
         if (laptop) {
             // 笔记本：屏幕 + 薄薄的底座
@@ -527,21 +550,16 @@ class DeskPainter(
                     drawPath(shape, OfficePalette.screenStandby)
                     drawPower(r.center)
                 }
-                DeskScreen.Terminal -> {
-                    drawPath(shape, OfficePalette.screenTerminal)
-                    drawCode(r, t)
-                }
+                DeskScreen.Terminal -> drawPath(shape, OfficePalette.screenTerminal)
                 DeskScreen.Chat -> {
                     drawPath(shape, OfficePalette.screenChat)
-                    drawChat(r, t)
+                    drawChat(r)
                 }
                 DeskScreen.Split -> {
-                    val left = Rect(r.left, r.top, r.center.x, r.bottom)
-                    val right = Rect(r.center.x, r.top, r.right, r.bottom)
+                    val (left, right) = halves
                     drawRect(OfficePalette.screenTerminal, left.topLeft, left.size)
                     drawRect(OfficePalette.screenChat, right.topLeft, right.size)
-                    clipPath(Path().apply { addRect(left) }) { drawCode(left, t) }
-                    clipPath(Path().apply { addRect(right) }) { drawChat(right, t) }
+                    drawChat(right)
                     drawLine(Color.White.copy(alpha = 0.12f), Offset(r.center.x, r.top), Offset(r.center.x, r.bottom), 0.8f)
                 }
             }
@@ -558,8 +576,12 @@ class DeskPainter(
 
     // ---- 屏幕里
 
-    /** 滚动的代码：账号色和灰色的行 */
-    private fun DrawScope.drawCode(r: Rect, t: Double) {
+    /** 两样都开着时：左半边是终端，右半边是聊天 */
+    private val halves: Pair<Rect, Rect>
+        get() = screenRect.let { r -> Rect(r.left, r.top, r.center.x, r.bottom) to Rect(r.center.x, r.top, r.right, r.bottom) }
+
+    /** 滚动的代码：账号色和灰色的行，出了屏幕的不画 */
+    private fun DrawScope.drawCode(r: Rect, t: Double) = clipRect(r.left, r.top, r.right, r.bottom) {
         val lineH = CODE_LINE.toFloat()
         val (start, offset) = codeScroll(t)
         val count = (r.height / lineH).toInt() + 2
@@ -574,18 +596,22 @@ class DeskPainter(
         if ((t * 2).toLong() % 2 == 0L) rr(r.left + 5, r.bottom - 8, 4f, 4f, 0.5f, accent)
     }
 
-    /** 聊天：对方的灰气泡、自己的账号色气泡、对方正在输入的三个点 */
-    private fun DrawScope.drawChat(r: Rect, t: Double) {
-        val h = 9f
-        rr(r.left + 5, r.top + 6, r.width * 0.5f, h, 4.5f, OfficePalette.codeGrey.copy(alpha = 0.55f))
-        rr(r.right - 5 - r.width * 0.56f, r.top + 19, r.width * 0.56f, h, 4.5f, accent.fade(0.9))
-        val typing = Rect(Offset(r.left + 5, r.top + 32), Size(22f, h))
-        if (typing.bottom < r.bottom) {
-            rr(typing.left, typing.top, typing.width, typing.height, 4.5f, OfficePalette.codeGrey.copy(alpha = 0.55f))
-            for (k in 0 until 3) {
-                val a = 0.3 + 0.7 * max(0.0, sin(2 * PI * (1.5 * t - k / 3.0)))
-                oval(typing.left + 5 + k * 5, typing.center.y - 1.25f, 2.5f, 2.5f, Color.White.fade(a))
-            }
+    /** 聊天：对方的灰气泡、自己的账号色气泡，对方正在输入的那个气泡（三个点在 drawTyping） */
+    private fun DrawScope.drawChat(r: Rect) {
+        val grey = OfficePalette.codeGrey.copy(alpha = 0.55f)
+        rr(r.left + 5, r.top + 6, r.width * 0.5f, 9f, 4.5f, grey)
+        rr(r.right - 5 - r.width * 0.56f, r.top + 19, r.width * 0.56f, 9f, 4.5f, accent.fade(0.9))
+        typing(r)?.let { rr(it.left, it.top, it.width, it.height, 4.5f, grey) }
+    }
+
+    /** 对方正在输入的气泡在哪儿；屏幕矮（笔记本）放不下的没有 */
+    private fun typing(r: Rect): Rect? = Rect(Offset(r.left + 5, r.top + 32), Size(22f, 9f)).takeIf { it.bottom < r.bottom }
+
+    private fun DrawScope.drawTyping(r: Rect, t: Double) {
+        val box = typing(r) ?: return
+        for (k in 0 until 3) {
+            val a = 0.3 + 0.7 * max(0.0, sin(2 * PI * (1.5 * t - k / 3.0)))
+            oval(box.left + 5 + k * 5, box.center.y - 1.25f, 2.5f, 2.5f, Color.White.fade(a))
         }
     }
 
@@ -639,15 +665,14 @@ class DeskPainter(
         }
     }
 
-    /** 犯困：头顶一个快没电的电池（橙色），剩下的那一格一闪一闪。不跟着头动，好认 */
-    private fun DrawScope.drawLowBattery(t: Double) {
-        val w = 20f
-        val h = 10f
-        val o = Offset(head.x - (w + 3) / 2, head.y - headSize / 2 - h - 7)
-        rr(o.x, o.y, w, h, 3f, OfficePalette.orange, stroke = 1.5f)
-        rr(o.x + w + 1, o.y + h / 2 - 2.25f, 2f, 4.5f, 1f, OfficePalette.orange) // 正极
-        if ((t / 1.2).mod(1.0) < 0.6) rr(o.x + 2.5f, o.y + 2.5f, 4f, h - 5, 1f, OfficePalette.orange) // 静止的那一帧亮着
+    /** 犯困：头顶一个快没电的电池（橙色），不跟着头动，好认。剩下的那一格在 drawMoving 里闪 */
+    private fun DrawScope.drawLowBattery() {
+        val b = battery
+        rr(b.left, b.top, b.width, b.height, 3f, OfficePalette.orange, stroke = 1.5f)
+        rr(b.right + 1, b.center.y - 2.25f, 2f, 4.5f, 1f, OfficePalette.orange) // 正极
     }
+
+    private val battery: Rect get() = Rect(Offset(head.x - 11.5f, head.y - headSize / 2 - 17), Size(20f, 10f))
 
     private fun DrawScope.drawSweat(t: Double) {
         val p = (t / 1.4).mod(1.0)
