@@ -463,9 +463,12 @@ fn round(n: u32, said: &str) -> [Value; 2] {
     [row(2 * n, "user", said), row(2 * n + 1, "assistant", &format!("做完了{n}"))]
 }
 
+/// 每次给它看的，最后再说的一句（agent.rs 的 NOW）
+const NOW: &str = "（现在评审这一轮，照规矩写：头一行说用户看得懂的话，细节写短；没有要写的只回一行 NO_FINDINGS）";
+
 fn part(rounds: &[(u32, &str)]) -> String {
     let rows: String = rounds.iter().map(|(n, s)| format!("【用户】\n{s}\n\n【Claude】\n做完了{n}\n\n")).collect();
-    format!("这一轮的记录：\n<record>\n{rows}</record>")
+    format!("这一轮的记录：\n<record>\n{rows}</record>\n\n{NOW}")
 }
 
 /// 在不在评审、要说的一句
@@ -645,8 +648,8 @@ fn a_turn_is_reviewed(t: &mut Ctx) {
     let shown = fx.shown(1);
     let back = "在这以前的记录（了解背景用，不用评审，可能不完整）：\n<record>\n【用户】\n早先的问题\n\n【Claude】\n早先的回答\n\n</record>\n\n";
     let turn = "\n\n这一轮的记录：\n<record>\n【用户】\n改 a.txt SAY{a.txt:1 写错了}\n\n【Claude】\n好\n\n\
-                【Claude 用 Edit】\nfile_path: /w/a.txt\n\n【Edit 的结果】\nok\n\n</record>";
-    let place = shown.strip_prefix(back).and_then(|t| t.strip_suffix(turn)).unwrap_or_else(|| panic!("{shown}"));
+                【Claude 用 Edit】\nfile_path: /w/a.txt\n\n【Edit 的结果】\nok\n\n</record>\n\n";
+    let place = shown.strip_prefix(back).and_then(|t| t.strip_suffix(NOW)?.strip_suffix(turn)).unwrap_or_else(|| panic!("{shown}"));
     let root = fx.work.canonicalize().unwrap();
     assert!(
         place.contains(&format!("项目在 {}（只能读）", root.display())) && place.contains(&format!("副本在 {}：", copy.display()))
@@ -1130,8 +1133,17 @@ fn a_full_conversation_starts_over(t: &mut Ctx) {
             }
         }
         assert!((2..=4).contains(&talks.len()), "{case}：十轮用了 {} 个对话", talks.len());
-        // 它自己读文件也占地方：照它报的算，不只看送了多少（20 万 token 过了这三样的上限，没到假 agy 自己压缩的地方）
+        // 先再来几轮，到刚换了新的对话为止：这时离满还远，下面换不换只看它报的，不看规矩和一轮正好多少字节
+        let before = fx.heard("start").len();
+        for k in 11..=16 {
+            round(k * 100, 30);
+            if fx.heard("start").len() > before {
+                break;
+            }
+        }
         let starts = fx.heard("start").len();
+        assert_eq!(starts, before + 1, "{case}：又来了六轮还没换");
+        // 它自己读文件也占地方：照它报的算，不只看送了多少（20 万 token 过了这三样的上限，没到假 agy 自己压缩的地方）
         let used = fx.flag("review_used", "200000");
         round(2000, 1);
         std::fs::remove_file(&used).unwrap();
