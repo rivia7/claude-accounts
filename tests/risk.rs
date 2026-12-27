@@ -6,10 +6,11 @@
 //! 5. 默认只查 Claude、只打分：启动前不问，要自己打开（`cca risk set intercept on`）；ChatGPT、Gemini 的账号也要自己打开（`cca risk set
 //!    codex on`），关着的只留确认过封禁以后的硬阻断；
 //! 6. Team 服务器双通道端到端加密同步（`/v1/report` + `/v1/view` 的 256B `beacon` 与 `/v1/ledger` 的 1024B 轨迹槽 + 墓碑共享槽，服务端零明文）及跨设备并发 / 跨国跳变检测；
+//!    设备、账号多的 Team 一次回不完的，同一轮里接着要；
 //! 7. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）；
 //! 8. Claude 墓碑（`cca risk cemetery`、`gui-state` 的 `cemetery`、放给手机的那一份）：哪些算已封号、哪些只是移出删除了，用了多久、花了多少；
 //!    移出、删除以后补标记的（命令行、手机上、经 Team 传到别的设备）只算进这里的统计，不拦别的账号；人标的套餐、来源（`cca risk mark`、
-//!    手机的 `risk_mark`、经 Team 传），和照它们分开的统计、存活率的曲线。
+//!    手机的 `risk_mark`、经 Team 传；在几个 Team 里的只传给给这个账号的那一个），和照它们分开的统计、存活率的曲线。
 
 use kit::fleet::{self, CliSession, Device, Server, Team};
 use kit::fsx::{self, wait_for};
@@ -34,6 +35,8 @@ pub const MODULE: Module = Module {
         case!(structured_ban_detection_no_false_positives),
         case!(headless_helpers_skip_soft_asks_but_keep_hard_blocks),
         case!(team_dual_channel_e2e_sync_and_cross_device).needs(PS),
+        case!(marks_go_to_the_team_that_gives_the_account),
+        case!(a_big_team_arrives_in_one_round),
         case!(remote_launch_and_manage_risk_flow),
         case!(claude_cemetery_cli_app_and_phone),
         case!(late_marks_count_but_never_block),
@@ -1071,9 +1074,10 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     });
     let left = seen(&mbp)["retired"].list().iter().find(|x| x["email"].str() == vet).cloned().expect("删掉了的 alice");
     assert_eq!((left["status"].str(), left["team"].str()), ("removed", team.id.as_str()), "Team 还在给：说得出是哪个 {left}");
-    for who in ["旧号", vet, mine] {
+    for (who, alone) in [("旧号", false), (vet, false), (mine, true)] {
         let said = mbp.ok(&["risk", "banned", who]);
         assert!(said.starts_with(&format!("已把「{who}」标记为封号")) && said.contains("不影响其他账号"), "{said}");
+        assert_eq!(said.contains("不知道它来自哪个 Team，记录只留在这台设备上"), alone, "{said}");
     }
     mbp.ok(&["risk-sync", "force"]);
     mini.ok(&["risk-sync", "force"]);
@@ -1231,6 +1235,174 @@ fn team_dual_channel_e2e_sync_and_cross_device(t: &mut Ctx) {
     mini.ok(&["presence-view", "--json"]);
     wait_for("App 查设备时顺带同步", fleet::WAIT, || Some(rounds()).filter(|n| *n > was));
     assert_eq!(rounds(), was + 1, "刚同步过的那一次没起");
+}
+
+/// 两个 Team 的设备：别的设备标记的封号记录从两边都收得到，标的来源只传给给这个账号的那个 Team，和先加入哪个没关系；看不出是哪个 Team 给的、
+/// 那台设备自己的账号，标了只在这台设备上管用。退出了那个 Team 以后才补标记的，说一声记录只留在这台设备上
+fn marks_go_to_the_team_that_gives_the_account(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-two-teams-");
+    let teams = [("a", "一队", "11"), ("b", "二队", "22")].map(|(dir, name, salt)| {
+        let at = d.join(dir);
+        std::fs::create_dir_all(&at).unwrap();
+        pki::make_cert(&at);
+        let team = Team::named(&at, name, "root", &salt.repeat(16));
+        let srv = Server::fresh(&at, &team.root);
+        let pin = pki::openssl_pin(at.join("cert.pem"));
+        (team, srv, pin)
+    });
+    // x、y、z 是一队给 mbp 的，私号是它自己的；mini 先加入的是二队，solo 只在一队，other 只在二队，这几台都没有这些账号
+    let given = obj! {
+        "accounts" => obj! { "claude" => obj! { "x@example.com" => "US-A", "y@example.com" => "US-A", "z@example.com" => "US-A" } },
+        "aliases" => obj! { "x@example.com" => "x", "y@example.com" => "y", "z@example.com" => "z" },
+    };
+    let nothing = obj! { "accounts" => obj! {} };
+    let devs = [
+        ("mbp", "私号(own@example.com)", vec![(0, &given), (1, &nothing)]),
+        ("mini", Device::KEY, vec![(1, &nothing), (0, &nothing)]),
+        ("solo", Device::KEY, vec![(0, &nothing)]),
+        ("other", Device::KEY, vec![(1, &nothing)]),
+    ]
+    .map(|(name, own, joined)| {
+        let mut dev = Device::new(&d.join(name), name, &obj! { own => "US-A" });
+        enable_risk(&mut dev);
+        dev.env.remove("CCA_COST");
+        dev.config_edit(|c| {
+            c.insert("nodes", kit::list!["US-A"]); // 有这个节点，Team 给的账号才加进账号表
+        });
+        for (i, over) in joined {
+            let (team, srv, pin): &(Team, Server, String) = &teams[i];
+            dev.join_with(team, &srv.url(), &[pin], Some(&team.doc(&srv.url(), &[pin], over)), None);
+        }
+        dev
+    });
+    let [mbp, mini, solo, other] = &devs;
+    teams[0].0.only(teams[0].1.port, &[mbp, mini, solo]);
+    teams[1].0.only(teams[1].1.port, &[mbp, mini, other]);
+    for dev in &devs {
+        dev.run(&["risk"]); // 头一次照 Team 的配置对账会说几句，别混进下面的
+    }
+
+    // x 有用量，花了多少只传给一队；y 没用过，两边传来的一模一样
+    let first = fleet::now() as i64 / 3600 * 3600 - 9 * 86400;
+    mbp.login_as(Some("uuid-x-000001"), "x(x@example.com)");
+    mbp.cost_local_as("uuid-x-000001", &obj! { first.to_string() => kit::list![7_500_000, 5, 0, 0, 0, 0, 0] }, "x@example.com");
+    for who in ["x", "y", "私号"] {
+        mbp.ok(&["risk", "banned", who]);
+    }
+    let sync = || {
+        for dev in &devs {
+            dev.ok(&["risk-sync", "force"]);
+        }
+    };
+    sync();
+    let page = |dev: &Device| parsed(&dev.ok(&["risk", "cemetery", "--json"]));
+    for name in ["x", "y", "私号", "私号"] {
+        let id = grave(&page(mini), name)["id"].str().to_string();
+        assert_eq!(mini.ok(&["risk", "mark", &id, "source", "own"]), format!("已把「{name}」标记为自养\n"));
+    }
+    // 两遍：mbp 在 mini 前面，第二遍才收得到它标的
+    sync();
+    sync();
+    let seen = |dev: &Device| {
+        let cm = page(dev);
+        ["x", "y", "私号"].map(|name| grave(&cm, name)["source"].str().to_string())
+    };
+    let kept = fsx::read_json(mini.cca.join("risk/local.json"))["marks"].clone();
+    assert_eq!((seen(mini), kept.list().len()), (["own"; 3].map(String::from), 3), "标了就算数，标两次还是一条：{kept}");
+    for (dev, x) in [(solo, "own"), (mbp, "own"), (other, "unknown")] {
+        assert_eq!(seen(dev), [x, "unknown", "unknown"], "{}：x 是一队给的；{kept}", dev.name);
+    }
+
+    // 退出一队：它给的 z 移出账号列表，还记着是它给的，可是补标记的已经没法传给它
+    let left = mbp.run(&["team-leave", "apply", &teams[0].0.id]);
+    assert_eq!(left.code, 0, "{left:?}");
+    mbp.run(&["risk"]);
+    let said = mbp.ok(&["risk", "banned", "z@example.com"]);
+    let hint = "不知道它来自哪个 Team，记录只留在这台设备上。选一下就会同步给那个 Team 的设备：cca risk mark z@example.com team <Team 名字>\n";
+    assert!(said.starts_with("已把「z」标记为封号") && said.ends_with(hint), "{said}");
+}
+
+/// 服务器一次最多回 512 KB 的密文（server/limits.rs 的 cost_resp）：设备、账号多的 Team 一次回不完，同一轮里接着要，每个账号都收得到每台设备的；
+/// 谁都没有变化的一轮不重写收到的那一份
+fn a_big_team_arrives_in_one_round(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-big-");
+    pki::make_cert(&d);
+    let team = Team::new(&d);
+    let srv = Server::fresh(&d, &team.root);
+    let pin = pki::openssl_pin(d.join("cert.pem"));
+    // 各用各的节点：不然启动前先问的是「和别的账号同一个出口」
+    let mails: Vec<String> = (0..50).map(|i| format!("a{i:02}@example.com")).collect();
+    let nodes = |key: &dyn Fn(&str) -> String| {
+        let rows = mails.iter().enumerate().map(|(i, m)| (key(m), Value::from(format!("JP-{i:02}"))));
+        Value::Obj(json::Obj::from_pairs(rows.collect()))
+    };
+    let key = |m: &str| format!("{}({m})", &m[..3]);
+    let doc = team.doc(&srv.url(), &[&pin], &obj! { "accounts" => obj! { "claude" => nodes(&|m| m.to_string()) } });
+    let devs = ["far-1", "far-2", "me"].map(|name| {
+        let mut dev = Device::new(&d.join(name), name, &nodes(&key));
+        enable_checks(&mut dev);
+        dev.join_with(&team, &srv.url(), &[&pin], Some(&doc), None);
+        dev
+    });
+    let [one, two, me] = &devs;
+    team.only(srv.port, &[one, two, me]);
+
+    // 每个账号都记满了（64 次出口、128 次会话），各标记过一个封了的
+    let now = fleet::now();
+    let hex = || crypto::token_hex(8);
+    let slots = |n: usize, one: &dyn Fn(f64) -> Value| {
+        let full = |m: &String| {
+            let rows: Vec<Value> = (0..n).rev().map(|i| one(now - 60.0 - i as f64 * 3600.0)).collect();
+            (format!("claude:{}", kit::sandbox::ident(m)), rows.into())
+        };
+        json::Obj::from_pairs(mails.iter().map(full).collect())
+    };
+    for dev in [one, two] {
+        let exits = slots(64, &|at| {
+            obj! {
+                "at" => at, "ip_h" => "00", "net_h" => "00", "cc" => "US", "tz" => "America/Los_Angeles", "asn" => "AS64500 Example",
+                "node" => "US-A", "ip_th" => hex(), "net_th" => hex(),
+            }
+        });
+        let runs = slots(128, &|at| {
+            obj! { "at" => at, "end" => at + 50.0, "repo_h" => "00", "cc" => "US", "ip_h" => "00", "print" => false, "repo_th" => hex() }
+        });
+        let tomb = obj! {
+            "id" => hex(), "tool" => "claude", "acct_h" => hex(), "acct_th" => hex(), "team" => team.id.as_str(), "hint" => dev.name.as_str(),
+            "banned_at" => now - 100.0, "by" => dev.name.as_str(), "requests" => 7,
+        };
+        std::fs::create_dir_all(dev.cca.join("risk")).unwrap();
+        write_json(
+            dev.cca.join("risk/local.json"),
+            &obj! { "v" => 1, "exits" => exits, "runs" => runs, "tombstones" => kit::list![tomb] },
+        );
+        dev.ok(&["risk-sync", "force"]);
+    }
+    let stored = fsx::read_text(d.join("cost-slots.json")).len();
+    assert!(stored > 640 * 1024, "一次回得完的话什么都没测到：{stored}");
+
+    let file = me.cca.join("risk").join(format!("{}remote.json", me.lane()));
+    let round = || {
+        me.ok(&["risk-sync", "force"]);
+        (std::fs::metadata(&file).unwrap().modified().unwrap(), fsx::read_json(&file))
+    };
+    let (at, got) = round();
+    for m in &mails {
+        let devs = got["accounts"][format!("claude:{m}").as_str()].list();
+        let full = |x: &Value| (x["exits"].list().len(), x["runs"].list().len()) == (64, 128);
+        assert!(devs.len() == 2 && devs.iter().all(full), "{m} 只有 {} 台设备的", devs.len());
+    }
+    assert_eq!(got["tombstones"].list().len(), 2);
+    // 排在最后的那个账号：别的设备一分钟前还在美国用它，这台设备从日本启动
+    let pf = me.ok(&["risk-preflight", "cli", &key(&mails[49]), "203.0.113.88", "{\"countryCode\":\"JP\"}", "", "", "--"]);
+    assert_eq!(
+        (eval_sh_var(&pf, "RK_STATE").as_str(), eval_sh_var(&pf, "RK_CODE").as_str()),
+        ("ask", "risk_impossible_travel"),
+        "{pf}"
+    );
+    // 又传了一次，内容没变（服务器把刚传的排在前面）
+    one.ok(&["risk-sync", "force"]);
+    assert_eq!(round().0, at, "谁都没有变化");
 }
 
 /// 墓碑页上叫 name 的那一个（已封号的）

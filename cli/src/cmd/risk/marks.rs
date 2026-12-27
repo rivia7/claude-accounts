@@ -5,14 +5,15 @@
 //!
 //! 存在 `~/.cca/risk/local.json` 的 `marks` 里，一个账号一条：`{"tool", "acct_h", "acct_th", "team", "team_at", "plan", "plan_at", "source",
 //! "source_at"}`，和封号记录一样只有摘要，没有邮箱。每一项各记着什么时候标的，哪台设备上标得晚就照哪台的；清掉也是一次标记（值是空的），不然
-//! 别的设备上的旧标记又回来了。
+//! 别的设备上的旧标记又回来了。别的设备上它自己的账号，传来的封号记录里没有摘要：照那条记录的编号记（`tomb`），只在这台设备上管用。
 //!
 //! 给这个账号的 Team 的别的设备也收得到（sync.rs 的墓碑槽里的 `marks`，没有 `acct_h`、`team`；旧版 cca 不看它）。收到的和以前收到的合起来存在
 //! `team.<tid>.remote.json`，再往外传时带上：换了电脑、那台设备不在 Team 里了，标记也还在。
 //!
 //! 是哪个 Team 给的（`team` 是编号）cca 多半自己知道（cemetery.rs 的 left_of）；删掉以后说不出来的能由人选（[`set_team`]，`cca risk mark <账号>
 //! team …`），选了封号记录、套餐和来源就跟着传给那个 Team。人选过的记着 `team_at`（清掉了的只有它、没有 `team`），只留在这台设备上：别的设备
-//! 收到封号记录、标记，照摘要就认得出是哪个 Team 的（[`Marks::team_in`]），不用再选一次。
+//! 收到封号记录、标记，照摘要就认得出是哪个 Team 的（[`Marks::team_in`]），不用再选一次。这台设备上从来没有的账号（只有别的设备标记的封号记录）
+//! 照记录看（store.rs 的 giver），看不出来的标记只留在这台设备上。
 
 use super::digest::{account_digest, local_salt};
 use super::store::{follow_team, load_local, mutate_local, remote_docs};
@@ -71,12 +72,24 @@ pub struct Ident {
     here: Option<String>,
     /// (Team 的编号, 摘要)
     teams: Vec<(String, String)>,
+    /// 只有封号记录的：记录的编号
+    tomb: Option<String>,
 }
 
 impl Ident {
     /// 一条封号记录、一条标记说的是不是它
     pub fn is(&self, e: &Dict) -> bool {
-        self.here.as_deref().is_some_and(|h| e.str("acct_h").as_deref() == Some(h)) || self.team_in(e).is_some()
+        let same = |mine: &Option<String>, k: &str| mine.as_deref().is_some_and(|x| e.str(k).as_deref() == Some(x));
+        same(&self.here, "acct_h") || same(&self.tomb, "tomb") || self.team_in(e).is_some()
+    }
+
+    /// 在一条标记里写上照什么认它：这台设备算的摘要；没有的（只有别的设备标记的封号记录）照记录里的那个，那也没有的照记录的编号
+    fn sign(&self, e: &Dict) {
+        let th = self.teams.first().map(|(_, th)| th);
+        let ways = [("acct_h", self.here.as_ref()), ("acct_th", th), ("tomb", self.tomb.as_ref())];
+        if let Some((k, v)) = ways.into_iter().find_map(|(k, v)| Some((k, v?))) {
+            e.set(k, v.as_str());
+        }
     }
 
     /// 一条封号记录、一条标记说的是它，而且摘要是照哪个 Team 的盐算的：那个 Team 的编号（别的设备传来的里面没写是哪个 Team）
@@ -89,7 +102,7 @@ impl Ident {
     pub fn of_record(tb: &Dict) -> Ident {
         let text = |k: &str| tb.str(k).map(|s| s.to_string()).filter(|s| !s.is_empty());
         let team = text("team").unwrap_or_default();
-        Ident { here: text("acct_h"), teams: text("acct_th").map(|th| (team, th)).into_iter().collect() }
+        Ident { here: text("acct_h"), teams: text("acct_th").map(|th| (team, th)).into_iter().collect(), tomb: text("id") }
     }
 }
 
@@ -116,6 +129,7 @@ impl Salts {
         Ident {
             here: account_digest(&self.here, tool, who),
             teams: self.teams.iter().filter_map(|(tid, s)| Some((tid.clone(), account_digest(s, tool, who)?))).collect(),
+            tomb: None,
         }
     }
 
@@ -191,7 +205,7 @@ impl Target {
         self.team.is_some()
     }
 
-    /// 只有封号记录、不知道是哪个账号的；tid 是记录从哪个 Team 来的（编号）
+    /// 只有封号记录、不知道是哪个账号的；tid 是哪个 Team 给的（编号），看不出来是 None
     pub fn record(tb: &Dict, tid: Option<String>) -> Target {
         Target { who: Ident::of_record(tb), team: tid.zip(tb.str("acct_th").map(|h| h.to_string())).filter(|(_, h)| !h.is_empty()) }
     }
@@ -230,9 +244,7 @@ fn change(tool: &str, target: &Target, edit: impl FnOnce(&Dict, &Dict, f64)) -> 
         let old = all.iter().position(|e| e.str("tool").as_deref() == Some(tool) && target.who.is(e));
         let e = old.map(|i| all.remove(i)).unwrap_or_default();
         e.set("tool", tool);
-        if let Some(h) = &target.who.here {
-            e.set("acct_h", h.as_str());
-        }
+        target.who.sign(&e);
         edit(&e, d, now);
         all.push(e);
         d.set("marks", listed(all));
@@ -346,7 +358,7 @@ mod tests {
     }
 
     fn ident(th: &str) -> Ident {
-        Ident { here: None, teams: vec![("t1".to_string(), th.to_string())] }
+        Ident { teams: vec![("t1".to_string(), th.to_string())], ..Default::default() }
     }
 
     fn doc(list: Vec<Dict>) -> Dict {
@@ -444,6 +456,28 @@ mod tests {
         );
         let one = sent.items()[0].as_dict().unwrap();
         assert!(sent.len() == 1 && !one.has("team") && !one.has("team_at"));
+    }
+
+    #[test]
+    fn marks_on_a_record_without_digests() {
+        // 别的设备上它自己的账号：传来的记录里没有摘要，照记录的编号认，不传给哪个 Team
+        let tb = |id: &str, th: &str| dict! { "id" => id, "tool" => "claude", "acct_th" => th };
+        let signed = |tb: &Dict| {
+            let e = dict! { "tool" => "claude", "source" => "own", "source_at" => 1.0 };
+            Target::record(tb, None).who.sign(&e);
+            e
+        };
+        let e = signed(&tb("r1", ""));
+        assert!(e.str("tomb").as_deref() == Some("r1") && !e.has("acct_th") && !e.has("acct_h"));
+        let marks = Marks { list: vec![e.clone()], now: NOW };
+        let source = |tb: &Dict| marks.of(&Ident::of_record(tb)).source;
+        assert_eq!((source(&tb("r1", "")), source(&tb("r2", "")), source(&tb("r2", "aa"))), ("own", "", ""));
+        assert_eq!(source(&tb("r1", "aa")), "own", "那边后来知道了是哪个 Team 给的");
+        assert!(outgoing(&doc(vec![e]), None, "t1", NOW).is_empty());
+        // 有摘要、看不出是哪个 Team 给的：照摘要认（同一个账号的别的记录也认得），一样不传
+        let e = signed(&tb("r1", "aa"));
+        assert!(e.str("acct_th").as_deref() == Some("aa") && !e.has("tomb") && !e.has("team"));
+        assert!(Ident::of_record(&tb("r2", "aa")).is(&e) && outgoing(&doc(vec![e]), None, "t1", NOW).is_empty());
     }
 
     #[test]

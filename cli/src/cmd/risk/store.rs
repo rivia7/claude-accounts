@@ -414,8 +414,9 @@ fn put_tomb(d: &Dict, tomb: Dict) {
 
 /// 给已经不在账号表里的账号补一条封号记录（`cca risk banned <邮箱>`；key 是「别名(邮箱)」或者邮箱，team 是给过它的 Team 的编号）。
 /// 只给 Claude 墓碑那一页统计用：是哪天封的不知道，它用过的出口、项目现在多半是别的账号在用，拦下来只会误伤。所以记着 `late`
-/// （[`all_active_tombstones`] 不给），不记出口、项目、关联的账号，编号也和正式的那一条不一样：几台设备合起来时谁也不盖掉谁
-pub fn mark_left_banned(tool: &Tool, key: &str, team: Option<&str>, past: &Dict) -> R<String> {
+/// （[`all_active_tombstones`] 不给），不记出口、项目、关联的账号，编号也和正式的那一条不一样：几台设备合起来时谁也不盖掉谁。
+/// 返回传不传给那个 Team 的设备：没说是哪个、这台设备已经不在它里面的，只留在这台设备上
+pub fn mark_left_banned(tool: &Tool, key: &str, team: Option<&str>, past: &Dict) -> R<bool> {
     let lsalt = local_salt();
     let ident = parse_key(key).1.to_lowercase();
     let acct_h = account_digest(&lsalt, tool.name, &ident).unwrap_or_else(|| acct_id(key, tool));
@@ -445,7 +446,7 @@ pub fn mark_left_banned(tool: &Tool, key: &str, team: Option<&str>, past: &Dict)
         put_tomb(d, tomb);
     })?;
     super::sync::changed();
-    Ok(id)
+    Ok(tsalt.is_some())
 }
 
 /// 人改了一个账号是哪个 Team 给的（marks.rs 的 set_team）：它的封号记录跟着改成 team（编号、照它的盐算的摘要）的，None 是哪个都不是，以后只传给
@@ -547,18 +548,38 @@ pub fn unban_account_or_tomb(tool: &Tool, target: &str, left: Option<&str>) -> R
     Ok(hit)
 }
 
-/// 编号是 id（或者以它开头）的那条封号记录，和它是哪个 Team 的（编号；这台设备上标记的是给这个账号的那个，别的设备标记的是从哪个收到的）。
-/// 撤销了的、过了 CEMETERY_TTL 的不算
+/// 编号是 id（或者以它开头）的那条封号记录，和它是哪个 Team 给的（编号，见 [`giver`]）。撤销了的、过了 CEMETERY_TTL 的不算
 pub fn record_of(tool: &Tool, id: &str) -> Option<(Dict, Option<String>)> {
     let hubs = hubs().unwrap_or_default();
-    let docs = remote_docs(&hubs);
-    let tb = all_archived_tombstones(&load_local(), &docs, tool.name, time())
+    let (local, docs) = (load_local(), remote_docs(&hubs));
+    let tb = all_archived_tombstones(&local, &docs, tool.name, time())
         .into_iter()
         .find(|tb| tb.str("id").is_some_and(|x| x.starts_with(id)))?;
-    let has = |d: &Dict| dicts(d, "tombstones").iter().any(|x| x.str("id") == tb.str("id"));
-    let from = || hubs.iter().zip(&docs).find(|(_, d)| has(d)).map(|(h, _)| h.kind.team());
-    let team = tb.str("team").map(|s| s.to_string()).or_else(from);
+    let from: Vec<(String, &Dict)> = hubs.iter().map(|h| h.kind.team()).zip(&docs).collect();
+    let team = giver(&tb, &local, &from);
     Some((tb, team))
+}
+
+/// 一条封号记录说的账号是哪个 Team 给的（编号）；看不出来是 None。docs 是经各个 Team 收到的（编号, 那一份）。
+///
+/// 30 天以内的记录每个 Team 都传（都要拦：sync.rs 的 tomb_doc），从哪个收到的不等于就是它给的。照先后看：这台设备上记着的；哪个 Team 传来的
+/// 带着用了多久、花了多少，或者只给统计用（这两种只传给给它的那个 Team）；只从一个 Team 收到的就算它的
+fn giver(tb: &Dict, local: &Dict, docs: &[(String, &Dict)]) -> Option<String> {
+    // 没有照 Team 的盐算的摘要：别的设备上它自己的账号，不是哪个 Team 给的
+    let th = tb.str("acct_th").filter(|h| !h.is_empty())?;
+    let copies = |d: &Dict| -> Vec<Dict> {
+        let mut all = dicts(d, "tombstones");
+        all.retain(|x| x.str("acct_th").as_deref() == Some(&*th));
+        all
+    };
+    let here = copies(local).iter().chain([tb]).find_map(|x| x.str("team").filter(|t| !t.is_empty()));
+    if let Some(tid) = here {
+        return Some(tid.to_string());
+    }
+    let from: Vec<(&String, Vec<Dict>)> =
+        docs.iter().map(|(tid, d)| (tid, copies(d))).filter(|(_, list)| !list.is_empty()).collect();
+    let sure = from.iter().find(|(_, list)| list.iter().any(|x| told(x) || is_late(x)));
+    sure.or(from.first().filter(|_| from.len() == 1)).map(|(tid, _)| tid.to_string())
 }
 
 pub fn tomb_is_unbanned(tb: &Dict) -> bool {
@@ -610,12 +631,15 @@ pub fn all_archived_tombstones(local_doc: &Dict, docs: &[Dict], tool_name: &str,
     tombstones_within(local_doc, docs, tool_name, now, CEMETERY_TTL)
 }
 
-/// 同一条记录又来一份（几个 Team 各传来一份），换不换成它：标记、撤销得更晚的换；一样晚的，带着用了多久、花了多少的换掉没带的（只有给这个
-/// 账号的那个 Team 传来的带着）
+/// 带着用了多久、花了多少、什么套餐（PAST_KEYS）的那一份：别的设备传来的，只有给这个账号的那个 Team 的带着
+fn told(tb: &Dict) -> bool {
+    PAST_KEYS.iter().any(|k| tb.has(k))
+}
+
+/// 同一条记录又来一份（几个 Team 各传来一份），换不换成它：标记、撤销得更晚的换；一样晚的，带着用了多久、花了多少的换掉没带的
 fn supersedes(tb: &Dict, prev: &Dict) -> bool {
     let at = |t: &Dict, k: &str| t.get(k).and_then(|v| v.as_num()).unwrap_or(0.0);
     let stamp = |t: &Dict| at(t, "banned_at").max(at(t, "unbanned_at"));
-    let told = |t: &Dict| PAST_KEYS.iter().any(|k| t.has(k));
     stamp(tb) > stamp(prev) || (stamp(tb) == stamp(prev) && told(tb) && !told(prev))
 }
 
@@ -724,6 +748,38 @@ mod tests {
         assert!(!supersedes(&told, &told));
         let revoked = dict! { "id" => "aa", "banned_at" => 100.0, "unbanned_at" => 200.0 };
         assert!(supersedes(&revoked, &told) && !supersedes(&told, &revoked), "撤销了的照撤销的");
+    }
+
+    #[test]
+    fn a_record_is_from_the_team_that_tells_more() {
+        let tb = |th: &str, more: &Dict| {
+            let d = dict! { "id" => "aa", "tool" => "claude", "acct_th" => th, "banned_at" => 1.0 };
+            d.update(more);
+            d
+        };
+        let doc = |list: &[Dict]| dict! { "tombstones" => list.iter().cloned().map(V::Dict).collect::<Vec<V>>() };
+        let none = Dict::new();
+        let (bare, told, late) =
+            (doc(&[tb("h1", &none)]), doc(&[tb("h1", &dict! { "requests" => 5 })]), doc(&[tb("h1", &dict! { "late" => true })]));
+        let of = |local: &Dict, docs: [&Dict; 2]| {
+            let from: Vec<(String, &Dict)> = ["t1", "t2"].map(String::from).into_iter().zip(docs).collect();
+            giver(&tb("h1", &none), local, &from)
+        };
+        // 两个 Team 都传来了：带着花了多少的、只给统计用的那一份是给它的那个 Team 的，不看哪个先加入
+        for more in [&told, &late] {
+            assert_eq!((of(&none, [more, &bare]).as_deref(), of(&none, [&bare, more]).as_deref()), (Some("t1"), Some("t2")));
+        }
+        assert_eq!(of(&none, [&bare, &bare]), None, "看不出来");
+        // 只从一个 Team 收到；人改过是哪个 Team 给的以后，留在原来那边的一笔（没有摘要）不算
+        let moved = doc(&[dict! { "id" => "aa", "tool" => "claude", "banned_at" => 1, "unbanned_at" => 1 }, tb("h2", &none)]);
+        for other in [&none, &moved] {
+            assert_eq!((of(&none, [&bare, other]).as_deref(), of(&none, [other, &bare]).as_deref()), (Some("t1"), Some("t2")));
+        }
+        // 这台设备上记着的在前
+        assert_eq!(of(&doc(&[tb("h2", &none), tb("h1", &dict! { "team" => "t9" })]), [&bare, &told]).as_deref(), Some("t9"));
+        // 别的设备上它自己的账号：经 Team 收到的，也不是哪个 Team 给的
+        let own = tb("", &none);
+        assert_eq!(giver(&own, &none, &[("t1".into(), &doc(std::slice::from_ref(&own)))]), None);
     }
 
     #[test]

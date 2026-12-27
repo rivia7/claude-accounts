@@ -9,6 +9,7 @@
 //!      cca 不认 `late` 这个标记，放在一起的话会照正式的拦下还在用这个账号的设备。标记了 30 天以上的正式记录也只剩统计用，一样放在 `late` 里，
 //!      传到满一年（CEMETERY_TTL）：很久以后才升级、才加入的设备也收得到；`marks` 是人标的套餐、来源（marks.rs）；
 //!    - zlib 压缩 + 4 字节大端长度 + 1024 字节零填充，每台设备只写自己的槽位、读取其他成员设备的槽位并写入 `~/.cca/risk/team.<tid>.remote.json`；
+//!    - 服务器一次最多回 512 KB 的密文（照问的先后，墓碑槽在最前面），设备、账号多的 Team 一次回不完：剩下的在同一轮里接着要（`fetch_rest`）；
 //!    - 什么时候同步：标记、撤销以后马上一次（`changed`）；开着会话时上报进程隔几分钟一次，会话结束、`cca risk`、`cca ls` 也顺带一次
 //!      （`sync_kick`）；没开着会话的，App 定时查设备、查用量时和后台的启动器顺带一次（`sync_poll`）。
 
@@ -394,15 +395,21 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     let remote_tombs = List::new();
     let mut slots: Vec<Dict> = Vec::new();
     if let Some(accts) = resp.dict("cost").or_else(|| resp.dict("accounts")) {
-        for (_, _, dec) in from_others(&accts, &salt, &tomb_aid) {
+        fetch_rest(&accts, |req| {
+            let (code, more) = presence_post(&hub.cfg, "ledger", &req, timeout).ok()?;
+            more.dict("cost").filter(|_| code == 200)
+        });
+        for (_, _, dec) in from_others(&accts, &salt, &tomb_aid, &[]) {
             for tb in tombs_in(&dec) {
                 remote_tombs.push(tb);
             }
             slots.push(dec);
         }
+        let last = before.as_ref().and_then(|b| b.dict("accounts")).unwrap_or_default();
         for (aid, tool_name, email, _) in &items {
+            let key = format!("{tool_name}:{email}");
             let devs = List::new();
-            for (fp, name, dec) in from_others(&accts, &salt, aid) {
+            for (fp, name, dec) in from_others(&accts, &salt, aid, &dicts(&last, &key)) {
                 // 它哪个时刻传的（at）不留：每传一次都变，下面就看不出别的变没变
                 devs.push(dict! {
                     "fp" => fp,
@@ -412,7 +419,7 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
                 });
             }
             if !devs.is_empty() {
-                remote_accounts.set(format!("{tool_name}:{email}"), devs);
+                remote_accounts.set(key, devs);
             }
         }
     }
@@ -435,20 +442,60 @@ fn sync_one_hub(hub: &Hub, local: &Dict, now: f64, timeout: i64) -> R<bool> {
     Ok(!same)
 }
 
-/// 别的设备放在一个槽（aid）里的：(设备指纹, 设备名, 解开的明文)。照指纹排：服务器把刚传过的设备排在前面，照它的先后存的话，谁都没有变化
-/// 也会当成变了（sync_one_hub 的 same）
-fn from_others(accts: &Dict, salt: &str, aid: &str) -> Vec<(String, String, Dict)> {
+/// 服务器回的一个槽里别的设备的那几行（这台设备自己的、移除了的不要）
+fn rows_of(accts: &Dict, aid: &str) -> Vec<Dict> {
     let on = |row: &Dict, k: &str| matches!(row.get(k), Some(V::Bool(true)));
-    let one = |row: Dict| {
-        if on(&row, "me") || on(&row, "revoked") {
-            return None;
+    let mut rows = dicts(accts, aid);
+    rows.retain(|row| !on(row, "me") && !on(row, "revoked"));
+    rows
+}
+
+/// 一次回不完的，那几行只有认证码、没有内容（blob）：接着要，直到都有了。已经拿到的带着认证码（have），服务器不再回、也就不占地方。
+/// accts 是头一次回的 {槽: 各台设备的一行}，要到的填进去；ask 发一个请求，没成是 None：要到多少算多少
+fn fetch_rest(accts: &Dict, mut ask: impl FnMut(Dict) -> Option<Dict>) {
+    let mut left = usize::MAX;
+    loop {
+        let (get, have) = (List::new(), Dict::new());
+        let mut short = 0;
+        for aid in accts.keys() {
+            let (held, bare): (Vec<Dict>, Vec<Dict>) = rows_of(accts, &aid).into_iter().partition(|row| row.truthy("blob"));
+            if bare.is_empty() {
+                continue;
+            }
+            short += bare.len();
+            get.push(&*aid);
+            have.set(aid, Dict::from_pairs(held.iter().filter_map(|row| Some((row.str("fp")?, row.get("tag")?)))));
         }
+        // 都有了；或者上一次一份也没多要到（照理不会：一份最多 96 KB），不再要
+        if short == 0 || short >= left {
+            return;
+        }
+        left = short;
+        let Some(more) = ask(dict! { "get" => get, "have" => have }) else { return };
+        for aid in more.keys() {
+            let held = dicts(accts, &aid);
+            let filled = dicts(&more, &aid).into_iter().map(|row| {
+                let had = held.iter().find(|x| x.truthy("blob") && x.str("fp") == row.str("fp"));
+                V::Dict(had.filter(|_| !row.truthy("blob")).cloned().unwrap_or(row))
+            });
+            accts.set(aid, List::from_vec(filled.collect()));
+        }
+    }
+}
+
+/// 别的设备放在一个槽（aid）里的：(设备指纹, 设备名, 解开的明文)。这一轮没要到内容的照上一次收到的（last：remote.json 里的那几台）。
+/// 照指纹排：服务器把刚传过的设备排在前面，照它的先后存的话，谁都没有变化也会当成变了（sync_one_hub 的 same）
+fn from_others(accts: &Dict, salt: &str, aid: &str, last: &[Dict]) -> Vec<(String, String, Dict)> {
+    let one = |row: Dict| {
         let fp = row.str("fp").map(|s| s.to_string()).unwrap_or_default();
         let name = row.str("name").map(|s| s.to_string()).unwrap_or_else(|| "其他设备".into());
-        let dec = open_ledger_doc(salt, aid, &fp, &row.get("blob")?)?;
+        let dec = match row.get("blob").filter(V::truthy) {
+            Some(blob) => open_ledger_doc(salt, aid, &fp, &blob)?,
+            None => last.iter().find(|x| x.str("fp").as_deref() == Some(&fp))?.clone(),
+        };
         Some((fp, name, dec))
     };
-    let mut all: Vec<_> = dicts(accts, aid).into_iter().filter_map(one).collect();
+    let mut all: Vec<_> = rows_of(accts, aid).into_iter().filter_map(one).collect();
     all.sort_by(|a, b| a.0.cmp(&b.0));
     all
 }
@@ -642,12 +689,79 @@ mod tests {
         ];
         let seen = |rows: Vec<V>| -> Vec<(String, String)> {
             let accts = dict! { aid => rows };
-            from_others(&accts, salt, aid).into_iter().map(|(fp, name, _)| (fp, name)).collect()
+            from_others(&accts, salt, aid, &[]).into_iter().map(|(fp, name, _)| (fp, name)).collect()
         };
         let want = [("aa".to_string(), "AA".to_string()), ("bb".to_string(), "BB".to_string())];
         assert_eq!(seen([vec![a.clone(), b.clone()], rest.to_vec()].concat()), want);
         assert_eq!(seen([rest.to_vec(), vec![b, a]].concat()), want, "谁刚传过不影响先后");
-        assert!(seen(Vec::new()).is_empty() && from_others(&none, salt, aid).is_empty());
+        assert!(seen(Vec::new()).is_empty() && from_others(&none, salt, aid, &[]).is_empty());
+        // 这一轮没要到内容的：照上一次收到的，上一次也没有的还是没有
+        let last = [dict! { "fp" => "ee", "runs" => vec![V::from(7)] }, dict! { "fp" => "gone" }];
+        let got = from_others(&dict! { aid => rest.to_vec() }, salt, aid, &last);
+        assert_eq!((got.len(), got[0].0.as_str(), got[0].2.list("runs").unwrap().len()), (1, "ee", 1));
+    }
+
+    #[test]
+    fn what_did_not_fit_is_asked_for_in_the_same_round() {
+        // 三个槽、八份别的设备的内容。照服务器的规矩回（server/store/sync.rs 的 cost_sync）：照问的先后给，一次最多 room 份；自己的、
+        // 带着认证码来问的不给
+        let slots = [("s1", vec!["me", "a", "b"]), ("s2", vec!["a", "b", "c"]), ("s3", vec!["a", "me", "b", "c"])];
+        let reply = |req: &Dict, mut room: usize| -> Dict {
+            let out = Dict::new();
+            for aid in req.list("get").unwrap().strs() {
+                let had = req.dict("have").and_then(|h| h.dict(&aid)).unwrap_or_default();
+                let rows = &slots.iter().find(|(id, _)| **id == *aid).unwrap().1;
+                let one = |fp: &&str| {
+                    let row = dict! { "fp" => *fp, "me" => *fp == "me", "tag" => format!("{aid} {fp}") };
+                    if *fp != "me" && had.str(fp) != row.str("tag") && room > 0 {
+                        row.set("blob", row.at("tag"));
+                        room -= 1;
+                    }
+                    V::Dict(row)
+                };
+                out.set(aid.clone(), rows.iter().map(one).collect::<Vec<V>>());
+            }
+            out
+        };
+        let first = || reply(&dict! { "get" => vec![V::from("s1"), V::from("s2"), V::from("s3")] }, 3);
+        // 有内容的那几份（每一份的内容就是它自己的认证码）
+        let held = |accts: &Dict| -> Vec<String> {
+            let rows = slots.iter().flat_map(|(aid, _)| dicts(accts, aid));
+            rows.filter_map(|row| Some((row.str("blob")?, row.str("tag")?))).map(|(b, _)| b.to_string()).collect()
+        };
+        let accts = first();
+        assert_eq!(held(&accts), ["s1 a", "s1 b", "s2 a"]);
+        let mut asked = Vec::new();
+        fetch_rest(&accts, |req| {
+            asked.push(format!(
+                "{} {}",
+                req.list("get").unwrap().strs().join(","),
+                req.dict("have").unwrap().dict("s2").map_or(0, |h| h.len())
+            ));
+            Some(reply(&req, 3))
+        });
+        assert_eq!(held(&accts), ["s1 a", "s1 b", "s2 a", "s2 b", "s2 c", "s3 a", "s3 b", "s3 c"]);
+        assert_eq!(asked, ["s2,s3 1", "s3 0"], "都有了的槽不再问，拿到过的带着认证码");
+        fetch_rest(&accts, |_| panic!("都有了，不再要"));
+        // 没要成、一份也没多给的：拿到的都留着，不一直要下去
+        for more in [None, Some(0)] {
+            let (accts, mut n) = (first(), 0);
+            fetch_rest(&accts, |req| {
+                n += 1;
+                more.map(|room| reply(&req, room))
+            });
+            assert_eq!((held(&accts).len(), n), (3, 1));
+        }
+        // 要的时候有一台设备又传了一次（认证码变了）、新的这一份没轮到给：先用已经拿到的
+        let accts = first();
+        fetch_rest(&accts, |req| {
+            let more = reply(&req, 3);
+            if let Some(row) = dicts(&more, "s2").first() {
+                row.set("tag", "new");
+            }
+            Some(more)
+        });
+        assert_eq!((held(&accts).len(), dicts(&accts, "s2")[0].str("blob").as_deref()), (8, Some("s2 a")));
     }
 
     #[test]

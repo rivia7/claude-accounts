@@ -200,8 +200,8 @@ fn mark_left(c: &Dict, left: &cemetery::Left) -> R<()> {
         return done("risk_banned", &format!("「{name}」已经标记过封号了"));
     }
     let past = cemetery::past_of(c, t(), &left.email, time())?;
-    store::mark_left_banned(t(), &left.key(), left.team.as_deref(), &past)?;
-    let alone = left.team_open && left.team.is_none();
+    // 不知道是哪个 Team 给的；移出的时候记着的、以前选过的那个，这台设备已经不在里面了也一样
+    let alone = !store::mark_left_banned(t(), &left.key(), left.team.as_deref(), &past)? && left.team_open;
     let when = match past.get("last_at").and_then(|v| v.as_num()) {
         Some(at) => format!("封号时间按最后一次使用（{}）算", strftime_local("%Y-%m-%d", at)),
         None => "它没有使用记录，算不出用了多久".to_string(),
