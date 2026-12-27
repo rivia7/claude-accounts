@@ -40,6 +40,7 @@ pub const MODULE: Module = Module {
         case!(a_big_window_keeps_one_conversation),
         case!(the_user_starts_it_over),
         case!(a_small_window_gets_less),
+        case!(a_conversation_that_packs_itself),
         case!(agy_gets_its_own_settings),
         case!(model_effort_and_fast),
         case!(knobs_from_the_session),
@@ -56,6 +57,7 @@ pub const MODULE: Module = Module {
         case!(conversations_beside_the_agy_session),
         case!(claude_reviews_in_a_copy_it_trusts),
         case!(claude_conversations_follow_its_window),
+        case!(claude_packs_its_conversation),
         case!(claude_gets_its_own_settings),
     ],
 };
@@ -1016,6 +1018,12 @@ fn is_cut(text: &str) -> bool {
     text.lines().last().is_some_and(|l| l.starts_with("<truncated "))
 }
 
+/// `long_turn` 的第 n 步给它看的是全文
+fn is_whole(texts: &[impl AsRef<str>], n: u32) -> bool {
+    let step = format!("第 {n} 步。{}", "x".repeat(3_000));
+    texts.iter().any(|x| x.as_ref().contains(&step))
+}
+
 /// agy 一条消息只收 192000 字节，多出来的从后面截掉、不报错：长会话里的每一轮照样要一段不少地送到
 fn long_turns_reach_agy_whole(t: &mut Ctx) {
     let fx = Fx::new(t);
@@ -1052,16 +1060,20 @@ fn long_turns_reach_agy_whole(t: &mut Ctx) {
     assert!(two.len() == 2 && !two.iter().any(|x| is_cut(x)), "{} 条", two.len());
     assert!((2001..=2100).all(|n| has(&two, n) == 1) && has(&two, 1030) == 0);
 
-    // 长到一次评不完：用户要的是什么、最后做的都在，少了几段对评审、对用户都说清楚
+    // 长到一次放不下：最后的留全文，较早的一步缩成一行，一步都不少；缩短了几段对评审、对用户都说清楚
     append(&log, &long_turn(3000, "重写一遍", 300));
     s.m.ev(&ev("turn"));
     let d = s.m.next();
     let three = shown(3);
-    let kept = (3001..=3300).filter(|n| has(&three, *n) == 1).count();
-    assert!(three.len() == 3 && kept > 100 && has(&three, 3300) == 1, "{} 条，留了 {kept} 段", three.len());
-    let cut = format!("较早的 {} 段", 300 - kept);
-    assert!(three[0].contains("【用户】\n重写一遍\n\n（这一轮太长") && three[0].contains(&cut), "{cut}");
-    let said = format!("评审（Gemini · 丙）：没发现问题（这一轮太长，{cut}没给它看）");
+    let full = (3001..=3300).filter(|n| is_whole(&three, *n)).count();
+    assert!((100..300).contains(&full) && is_whole(&three, 3300), "{} 条，{full} 步是全文", three.len());
+    assert!(three.len() == 3 && (3001..=3300).all(|n| has(&three, n) == 1), "{} 条", three.len());
+    let less = format!("较早的 {} 段缩短了", 300 - full);
+    assert!(
+        three[0].contains(&format!("（这一轮太长，下面{less}：每段一行。")) && three[0].contains("【用户】\n重写一遍\n\n"),
+        "{less}"
+    );
+    let said = format!("评审（Gemini · 丙）：没发现问题（这一轮太长，{less}给它看）");
     assert_eq!(d["items"].list()[0]["text"].str(), said);
     s.m.close();
     fx.gone(&s);
@@ -1231,7 +1243,7 @@ fn the_user_starts_it_over(t: &mut Ctx) {
     }
 }
 
-/// 型号的窗口小：照它的窗口少给一些，用户要的是什么、最后做的都在，少了几段说清楚。agy 开好对话就报窗口多大，一次就成；Codex 评完才报，
+/// 型号的窗口小：照它的窗口少给一些，每一步都在，最后做的是全文，缩短了几段说清楚。agy 开好对话就报窗口多大，一次就成；Codex 评完才报，
 /// 报过的记着，还不知道时装不下的减半、换一个对话再送，以后不用再试
 fn a_small_window_gets_less(t: &mut Ctx) {
     for (tool, who, window, rounds, full) in [
@@ -1254,13 +1266,60 @@ fn a_small_window_gets_less(t: &mut Ctx) {
             let talk = &turns[turns.len() - 1]["thread"];
             let texts: Vec<&str> = turns.iter().filter(|v| &v["thread"] == talk).map(|v| v["text"].str()).collect();
             let has = |n: u32| texts.iter().any(|x| x.contains(&format!("第 {n} 步。")));
-            let cut = (from + 1..=from + steps).filter(|n| !has(*n)).count();
-            assert!(has(from + steps) && (cut > 0) == (steps > 100), "{tool} {from}：少了 {cut} 段");
-            assert!(texts.iter().any(|x| x.contains("这一轮的记录：\n<record>\n【用户】\n重写一遍\n\n")), "{tool} {from}");
-            let cut = if cut == 0 { String::new() } else { format!("（这一轮太长，较早的 {cut} 段没给它看）") };
-            assert_eq!(d["items"].list()[0]["text"].str(), format!("评审（{who}）：没发现问题{cut}"));
+            let short = (from + 1..=from + steps).filter(|n| !is_whole(&texts, *n)).count();
+            assert!((from + 1..=from + steps).all(has) && is_whole(&texts, from + steps), "{tool} {from}");
+            assert!((short > 0) == (steps > 100), "{tool} {from}：缩短了 {short} 段");
+            assert!(texts.last().unwrap().contains("【用户】\n重写一遍\n\n"), "{tool} {from}");
+            let less =
+                if short == 0 { String::new() } else { format!("（这一轮太长，较早的 {short} 段缩短了给它看）") };
+            assert_eq!(d["items"].list()[0]["text"].str(), format!("评审（{who}）：没发现问题{less}"));
         }
         assert_eq!((fx.heard("full").len(), fx.heard("compact").len()), (full, 0), "{tool}");
+        s.m.close();
+        fx.gone(&s);
+        s.launcher.stop().unwrap();
+    }
+}
+
+/// 评到一半对话满了、它自己压缩过的，对用户这么说
+const PACKED: &str = "（它看到一半对话满了，自己压缩过，可能有漏的）";
+
+/// 送的不超过窗口的七成，它读的文件、跑的命令又把对话用满了：自己压缩（一声不响），前面看过的只剩一段摘要，照样说「没问题」。接着以前说的那个
+/// 对话里的不算数，换一个新的从头看；说有问题的、新的对话里也压缩了的照收，告诉用户可能有漏的。压缩过的对话下一轮不接着用，问它一句照样接着
+fn a_conversation_that_packs_itself(t: &mut Ctx) {
+    for (tool, who) in [("codex", "ChatGPT · 乙"), ("agy", "Gemini · 丙")] {
+        let fx = Fx::new(t);
+        fx.pick(tool);
+        let mut s = fx.session();
+        // 一轮；packs：这一次评审里压缩几次。回给用户看的，和到现在为止开了几个对话、压缩了几次
+        let mut go = |n: u32, said: &str, packs: usize| {
+            fx.flag("review_packs", &packs.to_string());
+            s.m.turn(&round(n, said));
+            let d = s.m.next();
+            let i = &d["items"].list()[0];
+            let shown = if i["kind"].str() == "say" { i["text"].str() } else { i["title"].str() };
+            (shown.to_string(), fx.heard("open").len(), fx.heard("pack").len())
+        };
+        let fine = format!("评审（{who}）：没发现问题");
+        assert_eq!(go(1, "甲", 0), (fine.clone(), 1, 0), "{tool}");
+        // 接着说的对话里压缩了，说没问题：换一个新的从头给它看
+        assert_eq!(go(2, "乙", 1), (fine.clone(), 2, 1), "{tool}");
+        let turns = fx.heard("turn");
+        let (old, new) = (&turns[1], &turns[2]);
+        assert!(turns.len() == 3 && old["thread"] == turns[0]["thread"] && old["thread"] != new["thread"], "{tool}");
+        let (before, now) = new["text"].str().split_once("这一轮的记录：").unwrap();
+        assert!(before.contains("在这以前的记录") && before.contains("【用户】\n甲\n") && now.contains("【用户】\n乙\n"), "{tool}");
+        // 说有问题的照收；下一轮不接着用它
+        let found = format!("评审（{who}）说有问题{PACKED}：");
+        assert_eq!(go(3, "丙 SAY{c.rs:1 写错了}", 1), (found, 2, 2), "{tool}");
+        assert_eq!(go(4, "丁", 0), (fine.clone(), 3, 2), "{tool}");
+        // 新的对话里也压缩了：照收
+        assert_eq!(go(5, "戊", 2), (format!("{fine}{PACKED}"), 4, 4), "{tool}");
+        // 问它一句：还是那个对话
+        s.m.ask("看到哪了 SAY{看到了戊}");
+        s.m.answered();
+        let turns = fx.heard("turn");
+        assert_eq!((&turns[turns.len() - 1]["thread"], fx.heard("open").len()), (&turns[turns.len() - 2]["thread"], 4), "{tool}");
         s.m.close();
         fx.gone(&s);
         s.launcher.stop().unwrap();
@@ -2459,6 +2518,30 @@ fn claude_conversations_follow_its_window(t: &mut Ctx) {
     let (third, text) = talk();
     assert_eq!((fx.heard("asks_resume").len(), fx.heard("open").len()), (1, 3));
     assert!(third != second && text.contains("在这以前的记录") && text.contains("第 128 步。"), "{}", text.len());
+    c.h.cca.quit();
+    fx.gone_id(&id, &c.h.sock);
+}
+
+/// Claude Code 来评审、看到一半自己压缩了对话：照它的会话记录认，和另两种一样换一个新的从头看；新的也压缩了的照收，说一声
+fn claude_packs_its_conversation(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let mut c = CodexTalk::new(&fx);
+    let id = c.h.id.clone();
+    let count = || (fx.heard("open").len(), fx.heard("pack").len());
+    c.turn("甲", 0);
+    fx.rounds(&id, 1);
+    fx.flag("review_packs", "1");
+    c.turn("乙", 0);
+    fx.rounds(&id, 2);
+    assert_eq!(count(), (2, 1), "换了一个新的对话");
+    fx.flag("review_packs", "2");
+    let shown = c.turn("丙", 0);
+    assert!(shown.contains("评审（Claude · 甲）：没发现问题\""), "{shown}");
+    fx.rounds(&id, 3);
+    assert_eq!(count(), (3, 3));
+    let shown = c.turn("丁", 0);
+    assert!(shown.contains(&format!("评审（Claude · 甲）：没发现问题{PACKED}")), "{shown}");
+    fx.rounds(&id, 4);
     c.h.cca.quit();
     fx.gone_id(&id, &c.h.sock);
 }

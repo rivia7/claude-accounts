@@ -3,17 +3,20 @@
 //! - 不受插件层 `$.session.messages()` 的短截断限制，写文件、执行命令等副作用工具的参数保留到大上限；
 //! - 把子代理（Task / Agent / workflow）收到的任务、调用的副作用工具和出错结果一并收入记录，堵死“派子代理暗改文件”的盲区；
 //! - 按 `(dev, ino, offset)` 增量读完整的行，每次读到头；已经收过的行照 `Record` 的 `seen` 去重；
-//! - 主对话和子代理的行按时间排在一起：这一轮太长、只留得下最后一部分时，留下的不会只是某一个子代理的。
+//! - 主对话和子代理的行按时间排在一起：这一轮太长、只留得下最后一部分时，留下的不会只是某一个子代理的；
+//! - 模型看得到、可是不在用户那一行也不在工具当场结果里的也收：Claude 干到一半用户插的话、后台的命令和子代理做完了、脚本后来的输出
+//!   （`arrived`、`ingest_attachment`、`agy_message`）。
 //!
 //! Codex、agy 的钩子说不清的两件事也照记录认：用户这一次说没说话（agy：`typed`）、钩子说的另一份记录是用户换过去的对话还是旁支（`moved_to`）。
 
 use super::diff::Touched;
-use super::record::{cut_middle, summary_entry, Record, NOTE_HEAD, SUMMARY_HEAD};
+use super::record::{cut_middle, flat, summary_row, Record, Row, NOTE_HEAD, SUMMARY_HEAD};
 use crate::cmd::topic::Titles;
 use crate::core::base::CCA_HOME;
 use crate::py::obj::{Dict, V};
 use crate::py::{fs, json, path};
-use std::collections::{HashMap, HashSet};
+use crate::re;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
@@ -39,9 +42,9 @@ const TYPED_BACK: u64 = 4 << 20;
 /// Codex 的 rollout 头一行（`session_meta`，带着系统提示）最多读这么多
 const META_MAX: u64 = 4 << 20;
 
-/// 碰过的地方最多记这么多：几处文件夹、文件，命令一共多少字节
+/// 碰过的地方最多记这么多：几处文件夹、文件，命令一共多少字节（几千步的一轮也放得下：后面才去的 worktree 漏了的话，那里的改动就不测了）
 const TOUCHED_PATHS: usize = 2_000;
-const TOUCHED_COMMANDS: usize = 400_000;
+const TOUCHED_COMMANDS: usize = 4 << 20;
 
 /// `~/.cca` 下绝不允许当作会话记录去读的私有子目录
 const PRIVATE_DIRS: &[&str] = &["teams", "secrets", "review", "swarm", "core", "policy", "hub"];
@@ -73,9 +76,7 @@ pub struct Typed {
 struct Entry {
     /// 什么时候的（落盘记录里的 `timestamp`，照字面就能比先后）
     at: String,
-    text: String,
-    /// 用户说的一句话
-    ask: bool,
+    row: Row,
 }
 
 /// 一个文件里读到的几段：时间只往后走，排到一起以后这个文件自己的先后不变
@@ -108,37 +109,48 @@ impl<'a> Batch<'a> {
 
     /// 用了一个工具：写的哪个文件、跑的什么命令
     /// 三种工具写文件、跑命令的那几个：Claude Code 的 Write、Edit、Bash，Codex 的 apply_patch（补丁里写着改哪些文件）、exec_command、
-    /// shell，agy 的 write_to_file、replace_file_content、run_command
+    /// shell，和把它们写在一段脚本里的 exec（0.171 起都是它），agy 的 write_file、edit_file（1.5 以前叫 write_to_file、
+    /// replace_file_content）、run_command
     fn used(&mut self, u: &ToolUseItem) {
         for (k, v) in &u.inputs {
             match (u.name.as_str(), k.as_str()) {
                 ("Write" | "Edit" | "MultiEdit" | "NotebookEdit", "file_path" | "notebook_path") => self.went(v),
-                ("write_to_file" | "replace_file_content" | "multi_replace_file_content", "TargetFile") => self.went(v),
+                ("write_file" | "edit_file", "Path")
+                | ("write_to_file" | "replace_file_content" | "multi_replace_file_content", "TargetFile") => self.went(v),
                 ("exec_command" | "shell" | "local_shell" | "run_command", "workdir" | "working_directory" | "Cwd") => self.went(v),
-                ("apply_patch", "input" | "patch") => {
-                    for l in v.lines() {
-                        let heads = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
-                        if let Some(p) = heads.iter().find_map(|h| l.strip_prefix(h)) {
-                            self.went(p.trim());
-                        }
+                ("apply_patch", "input" | "patch") => self.patched(v),
+                ("exec", "input") => {
+                    self.patched(v);
+                    for dir in re!(r#"\bworkdir["']?\s*:\s*["'`]([^"'`\n]+)"#).findall(v) {
+                        self.went(dir);
                     }
+                    self.ran(v);
                 }
                 ("Bash", "command")
                 | ("exec_command", "cmd")
                 | ("shell" | "local_shell" | "exec_command", "command")
-                | ("run_command", "CommandLine")
-                    if self.touched.commands.len() + v.len() < TOUCHED_COMMANDS =>
-                {
-                    self.touched.commands.push_str(v);
-                    self.touched.commands.push('\n');
-                }
+                | ("run_command", "CommandLine") => self.ran(v),
                 _ => {}
             }
         }
     }
 
-    fn push(&mut self, text: String, ask: bool) {
-        self.out.push(Entry { at: self.at.clone(), text, ask });
+    /// 一份补丁里写着改哪些文件（写在脚本里的，换行可能是 `\n` 两个字符）
+    fn patched(&mut self, patch: &str) {
+        for p in re!(r"\*\*\* (?:Add File|Update File|Delete File|Move to): ([^\n\\]+)").findall(patch) {
+            self.went(p.trim());
+        }
+    }
+
+    fn ran(&mut self, command: &str) {
+        if self.touched.commands.len() + command.len() < TOUCHED_COMMANDS {
+            self.touched.commands.push_str(command);
+            self.touched.commands.push('\n');
+        }
+    }
+
+    fn push(&mut self, row: Row) {
+        self.out.push(Entry { at: self.at.clone(), row });
     }
 }
 
@@ -171,6 +183,15 @@ impl Format {
     }
 }
 
+/// agy 调了还没看到结果的工具：结果那一步里没有名字
+#[derive(Default)]
+struct Calls {
+    /// 照先后，结果一步一步写在后面
+    next: VecDeque<String>,
+    /// 放到后台跑的：任务的编号 → 名字
+    tasks: HashMap<String, String>,
+}
+
 #[derive(Default)]
 pub struct Transcript {
     format: Format,
@@ -187,8 +208,8 @@ pub struct Transcript {
     titles: Titles,
     /// 会话这一轮用的模型（记录里最后写的）：评审和它是同一家的时候说一句
     model: String,
-    /// agy：调了还没看到结果的工具（结果那一步只写在后面，没有名字）
-    calls: std::collections::VecDeque<String>,
+    /// agy：调了还没看到结果的工具
+    calls: Calls,
     /// agy：用户打的字看到哪了（和 `main_cur` 各读各的：一轮还在做的时候只看这个，正文等它停下再收进 `Record`，不然正在做的一轮会拆开评）、
     /// 看到了还没用掉的几句、最后一句是什么时候打的（一句都没认出来过是 None）
     typed_cur: Option<Cursor>,
@@ -362,7 +383,7 @@ impl Transcript {
         self.touched = touched;
         rows.sort_by(|a, b| a.at.cmp(&b.at));
         for r in rows {
-            record.push_entry(&r.text, r.ask);
+            record.push(r.row);
         }
         true
     }
@@ -408,8 +429,7 @@ impl Transcript {
             && !parsed.text.starts_with(NOTE_HEAD)
             && self.sub_prompted.insert(sub_path.to_string())
         {
-            let body = cut_middle(&parsed.text, SUB_TASK_MAX);
-            out.push(format!("【{label} 收到任务】\n{body}\n\n"), false);
+            out.push(Row::said(&format!("{label} 收到任务"), &cut_middle(&parsed.text, SUB_TASK_MAX)));
         }
 
         for u in &parsed.uses {
@@ -418,25 +438,19 @@ impl Transcript {
             if !u.id.is_empty() {
                 self.sub_tools.insert(u.id.clone(), (u.name.clone(), side));
             }
-            if side {
-                let mut text = format!("【{label} 用 {}】\n", u.name);
-                for (k, v) in &u.inputs {
-                    text.push_str(&format!("{k}: {}\n", cut_middle(v, SUB_INPUT_MAX)));
-                }
-                text.push('\n');
-                out.push(text, false);
+            out.push(if side {
+                Row::used(&format!("{label} 用 {}", u.name), &u.inputs, SUB_INPUT_MAX, false)
             } else {
-                let summary = u.inputs.first().map(|(k, v)| format!(" {k}={}", one_line_clip(v, 180))).unwrap_or_default();
-                out.push(format!("【{label} 查 {}】{summary}\n\n", u.name), false);
-            }
+                let what = u.inputs.first().map(|(k, v)| format!(" {k}={}", flat(v, 180))).unwrap_or_default();
+                Row::looked(&format!("{label} 查 {}", u.name), &what)
+            });
         }
 
         for r in &parsed.results {
             let (name, side) = r.id.as_deref().and_then(|id| self.sub_tools.remove(id)).unwrap_or_else(|| ("工具".into(), true));
-            if r.is_error || side {
+            if (r.is_error || side) && !in_a_script(&d, r) {
                 let bad = if r.is_error { "（出错）" } else { "" };
-                let body = cut_middle(r.text.trim_end(), SUB_RESULT_MAX);
-                out.push(format!("【{label} 的 {name} 结果{bad}】\n{body}\n\n"), false);
+                out.push(Row::got(&format!("{label} 的 {name} 结果{bad}"), &r.text, SUB_RESULT_MAX, r.is_error));
             }
         }
     }
@@ -614,9 +628,13 @@ fn extract_result_content(v: Option<V>) -> String {
             .items()
             .into_iter()
             .filter_map(|item| {
+                if let Some(s) = item.as_str() {
+                    return Some(s.to_string());
+                }
                 let d = item.as_dict()?;
                 match d.str("type").as_deref() {
-                    Some("text") => d.str("text").map(|s| s.to_string()),
+                    Some("text" | "input_text" | "output_text") => d.str("text").map(|s| s.to_string()),
+                    Some("image" | "input_image") => Some("（一张图）".into()),
                     _ => None,
                 }
             })
@@ -628,7 +646,8 @@ fn extract_result_content(v: Option<V>) -> String {
 }
 
 /// 是否为写文件、跑命令、调外部服务等可能引入改动或副作用的工具
-/// 三种工具只读的那几个照名字认：Claude Code 的、Codex 的（`view_image`、`update_plan`、查网页的）、agy 的（看文件、列目录、找）
+/// 三种工具只读的那几个照名字认：Claude Code 的（`Poll` 是等脚本跑完）、Codex 的（`view_image`、`update_plan`、查网页的，`wait` 是等脚本跑完）、
+/// agy 的（`read_file`、`update_steps`、查网页的；1.5 以前的名字也认）
 fn is_side_effect_tool(name: &str) -> bool {
     !matches!(
         name,
@@ -641,12 +660,16 @@ fn is_side_effect_tool(name: &str) -> bool {
             | "TodoWrite"
             | "TaskList"
             | "TaskGet"
+            | "Poll"
             | "view_image"
             | "update_plan"
             | "web_search"
             | "web_search_call"
             | "list_mcp_resources"
             | "read_mcp_resource"
+            | "wait"
+            | "read_file"
+            | "update_steps"
             | "view_file"
             | "view_file_outline"
             | "view_code_item"
@@ -660,16 +683,19 @@ fn is_side_effect_tool(name: &str) -> bool {
 
 fn ingest_main_line(line: &str, off: u64, record: &mut Record, out: &mut Batch, model: &mut String) {
     let Some(d) = json::loads(line).ok().and_then(|v| v.as_dict()) else { return };
-    if skip_row(&d) {
-        return;
-    }
     let Some(tp) = d.str("type") else { return };
-    if !matches!(&*tp, "user" | "assistant") {
+    // 哪来的（`origin.kind`）：`human` 是用户说的，没写的照旧
+    let from = d.dict("origin").and_then(|o| o.str("kind")).map(|k| k.to_string()).unwrap_or_default();
+    if !matches!(&*tp, "user" | "assistant" | "attachment") || (skip_row(&d) && from != "peer") {
         return;
     }
     let uid = d.str("uuid").filter(|u| !u.is_empty()).map(|u| u.to_string()).unwrap_or_else(|| format!("main:{off}"));
     if !record.mark_seen(&uid) {
         return;
+    }
+    if &*tp == "attachment" {
+        out.row(&d);
+        return ingest_attachment(&d.dict("attachment").unwrap_or_default(), out);
     }
     let claude = &*tp == "assistant";
     let message = d.dict("message");
@@ -679,33 +705,84 @@ fn ingest_main_line(line: &str, off: u64, record: &mut Record, out: &mut Batch, 
     let parsed = parse_content(message.as_ref().unwrap_or(&d));
     out.row(&d);
 
+    let me = Format::Claude.model();
     if d.truthy("isCompactSummary") || (!claude && parsed.text.starts_with(SUMMARY_HEAD)) {
-        out.push(summary_entry(&parsed.text), false);
+        out.push(summary_row(&parsed.text));
+    } else if matches!(&*from, "task-notification" | "peer") {
+        arrived(&from, &parsed.text, out);
     } else if !parsed.text.is_empty() && !parsed.text.starts_with(NOTE_HEAD) {
-        let who = if claude { "Claude" } else { "用户" };
         let body = cut_middle(&parsed.text, SAID_MAX);
-        let ask = !claude && parsed.results.is_empty();
-        out.push(format!("【{who}】\n{body}\n\n"), ask);
+        out.push(match (claude, parsed.results.is_empty()) {
+            (true, _) => Row::said(me, &body),
+            (false, true) => Row::ask(&body),
+            // 跟着工具的结果来的，不是用户说的一句
+            (false, false) => Row::said("用户", &body),
+        });
     }
-
     for u in &parsed.uses {
-        out.used(u);
-        let max_in = if is_side_effect_tool(&u.name) { INPUT_SIDE_EFFECT_MAX } else { INPUT_READ_MAX };
-        let mut text = format!("【Claude 用 {}】\n", u.name);
-        for (k, v) in &u.inputs {
-            text.push_str(&format!("{k}: {}\n", cut_middle(v, max_in)));
-        }
-        text.push('\n');
-        record.remember_tool(&u.id, &u.name);
-        out.push(text, false);
+        used_tool(me, u, record, out);
     }
-
     for r in &parsed.results {
         let name = r.id.as_deref().and_then(|id| record.take_tool(id)).unwrap_or_else(|| "工具".into());
-        let bad = if r.is_error { "（出错）" } else { "" };
-        let body = cut_middle(r.text.trim_end(), RESULT_MAX);
-        out.push(format!("【{name} 的结果{bad}】\n{body}\n\n"), false);
+        if !in_a_script(&d, r) {
+            tool_result(&name, &r.text, r.is_error, out);
+        }
     }
+}
+
+/// Claude 干着活的时候来的（`attachment`，2.1.358 实测；不另写一行 user）：
+/// - `queued_command`：用户插的一句话，后台的命令、子代理做完了，子代理交回来的、别的会话发来的（`origin.kind`）
+/// - `poll_events`：脚本（`REPL`）后来的输出。它用 `Poll` 取的在那一次的结果里，这里是空的
+fn ingest_attachment(a: &Dict, out: &mut Batch) {
+    match a.str("type").as_deref() {
+        Some("queued_command") => {
+            let text = extract_result_content(a.get("prompt"));
+            let from = a.dict("origin").and_then(|o| o.str("kind")).map(|k| k.to_string());
+            let from = from.unwrap_or_else(|| a.str("commandMode").unwrap_or_default().to_string());
+            match &*from {
+                "human" | "prompt" if !a.truthy("isMeta") && !text.trim().is_empty() && !text.starts_with(NOTE_HEAD) => {
+                    out.push(Row::added(&cut_middle(text.trim(), SAID_MAX)));
+                }
+                _ => arrived(&from, &text, out),
+            }
+        }
+        Some("poll_events") => {
+            let said = extract_result_content(a.get("envelopes"));
+            if !said.trim().is_empty() {
+                tool_result("Poll", &said, false, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 不是用户说的，也不是工具当场的结果；from 是哪来的（Claude Code 的 `origin.kind`）：`task-notification` 是后台的命令、子代理做完了，
+/// `peer` 是子代理交回来的、别的会话发来的。别的几种不要
+fn arrived(from: &str, text: &str, out: &mut Batch) {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with(NOTE_HEAD) {
+        return;
+    }
+    if from == "peer" {
+        return out.push(Row::said("收到的消息，不是用户说的", &cut_middle(text, SAID_MAX)));
+    }
+    if from != "task-notification" {
+        return;
+    }
+    let part = |tag: &str| {
+        let (_, rest) = text.split_once(&format!("<{tag}>"))?;
+        rest.rsplit_once(&format!("</{tag}>")).map(|(s, _)| s.trim()).filter(|s| !s.is_empty())
+    };
+    // 成没成写在 summary 里（`… completed (exit code 0)`、`… failed with exit code 1`）；别的几项是编号、输出文件在哪
+    let said: Vec<&str> = ["summary", "event", "result"].iter().filter_map(|t| part(t)).collect();
+    let said = if said.is_empty() { text.to_string() } else { said.join("\n") };
+    out.push(Row::said("后台的通知", &cut_middle(&said, RESULT_MAX)));
+}
+
+/// Claude Code 用脚本（`REPL`）干活时，脚本里跑的一步另写一行（`isVirtual`），成了的结果是空的：给了脚本，在脚本自己的结果里。
+/// 不收，不然看着像命令什么都没说（2.1.358 实测）
+fn in_a_script(row: &Dict, r: &ToolResItem) -> bool {
+    !r.is_error && r.text.trim().is_empty() && row.truthy("isVirtual")
 }
 
 /// 用户这一句的开头写着 cca 的记号（review.rs 的 `MARK`、`ANEW_MARK`）：记录里不留它，是给 cca 的
@@ -716,20 +793,15 @@ fn unmark(said: &str) -> &str {
 /// 用了一个工具：记下名字（结果那一行照编号对上）、碰过的地方，写成一段
 fn used_tool(model: &str, u: &ToolUseItem, record: &mut Record, out: &mut Batch) {
     out.used(u);
-    let max_in = if is_side_effect_tool(&u.name) { INPUT_SIDE_EFFECT_MAX } else { INPUT_READ_MAX };
-    let mut text = format!("【{model} 用 {}】\n", u.name);
-    for (k, v) in &u.inputs {
-        text.push_str(&format!("{k}: {}\n", cut_middle(v, max_in)));
-    }
-    text.push('\n');
+    let side = is_side_effect_tool(&u.name);
+    let max_in = if side { INPUT_SIDE_EFFECT_MAX } else { INPUT_READ_MAX };
     record.remember_tool(&u.id, &u.name);
-    out.push(text, false);
+    out.push(Row::used(&format!("{model} 用 {}", u.name), &u.inputs, max_in, !side));
 }
 
 fn tool_result(name: &str, text: &str, bad: bool, out: &mut Batch) {
-    let bad = if bad { "（出错）" } else { "" };
-    let body = cut_middle(text.trim_end(), RESULT_MAX);
-    out.push(format!("【{name} 的结果{bad}】\n{body}\n\n"), false);
+    let head = format!("{name} 的结果{}", if bad { "（出错）" } else { "" });
+    out.push(Row::got(&head, text, RESULT_MAX, bad));
 }
 
 /// 一个参数的值写成字：字符串原样，别的写成 JSON
@@ -749,7 +821,8 @@ fn args_of(v: Option<V>, name: &str) -> Vec<(String, String)> {
     }
 }
 
-/// Codex 的工具结果：字符串，或者 `{content, success}`、内容块的列表
+/// Codex 的工具结果：字符串，或者 `{content, success}`、内容块的列表（写成脚本的 `exec` 都是列表：头一块说脚本跑没跑完，后面是它打印的，
+/// 命令的退出码在里面的 JSON 里。0.171–0.180 实测）
 fn codex_output(v: Option<V>) -> (String, bool) {
     match v {
         Some(V::Str(s)) => match json::loads(&s).ok().and_then(|v| v.as_dict()) {
@@ -764,8 +837,30 @@ fn codex_output(v: Option<V>) -> (String, bool) {
             let bad = d.get("success").and_then(|v| v.as_bool()) == Some(false);
             (extract_result_content(d.get("content").or_else(|| d.get("output"))), bad)
         }
-        other => (extract_result_content(other), false),
+        other => {
+            let text = extract_result_content(other);
+            let bad =
+                text.starts_with("Script failed") || (text.starts_with("Script ") && re!(r#""exit_code":\s*-?[1-9]"#).found(&text));
+            (text, bad)
+        }
     }
+}
+
+/// 一份记录从第 from 个字节起，有没有写着自己压缩过上下文：Claude Code 是 `compact_boundary` 那一行，agy 是 `CHECKPOINT` 那一步（2.1.358、1.6.4
+/// 实测，都在压缩的当时写）。评审自己的对话照它认（agent.rs；Codex 的 app-server 另有一条通知）。读不了的当没有
+pub fn compacted_since(format: Format, log: &str, from: u64) -> bool {
+    let (word, key) = match format {
+        Format::Claude => ("compact_boundary", "subtype"),
+        Format::Codex => ("compacted", "type"),
+        Format::Agy => ("CHECKPOINT", "type"),
+    };
+    let Ok(mut f) = File::open(log) else { return false };
+    if f.seek(SeekFrom::Start(from)).is_err() {
+        return false;
+    }
+    let lines = BufReader::with_capacity(1 << 20, f).split(b'\n').map_while(Result::ok);
+    let is = |l: &str| l.contains(word) && json::loads(l).ok().and_then(|v| v.as_dict()?.str(key)).as_deref() == Some(word);
+    lines.into_iter().any(|l| is(&String::from_utf8_lossy(&l)))
 }
 
 /// Codex 的这份 rollout 是不是一个对话的旁支：头一行（`session_meta`）写着它是哪来的——`/review` 另起的评审线程 `source` 是
@@ -848,7 +943,7 @@ fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out:
     let me = Format::Codex.model();
     if &*ty == "compacted" {
         if let Some(m) = p.str("message").filter(|m| !m.trim().is_empty()) {
-            out.push(summary_entry(&m), false);
+            out.push(summary_row(&m));
         }
         return;
     }
@@ -867,7 +962,7 @@ fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out:
             let said = said.join("\n");
             match &*role {
                 "assistant" if !said.trim().is_empty() => {
-                    out.push(format!("【{me}】\n{}\n\n", cut_middle(said.trim(), SAID_MAX)), false);
+                    out.push(Row::said(me, &cut_middle(said.trim(), SAID_MAX)));
                 }
                 "user" => {
                     let kinds = p.dict("internal_chat_message_metadata_passthrough").and_then(|m| m.list("content_item_kinds"));
@@ -877,7 +972,7 @@ fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out:
                     };
                     let said = unmark(&said);
                     if typed && !said.is_empty() && !said.starts_with(NOTE_HEAD) {
-                        out.push(format!("【用户】\n{}\n\n", cut_middle(said, SAID_MAX)), true);
+                        out.push(Row::ask(&cut_middle(said, SAID_MAX)));
                     }
                 }
                 _ => {}
@@ -924,20 +1019,19 @@ fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out:
 
 /// agy 的 transcript_full.jsonl，一步一行（1.6.1 实测）：`USER_INPUT`（用户说的在 `<USER_REQUEST>` 里）、`PLANNER_RESPONSE`（`content` 是
 /// Gemini 说的，`tool_calls` 是用的工具，`model`）、工具的结果（`GENERIC` 这样的一步，接着前面调的先后：结果里没有名字，`exit_code`）、
-/// `CHECKPOINT`（压缩以后的摘要）；`SYSTEM_MESSAGE`（钩子交的：评审的意见也是）、`ERROR_MESSAGE`（钩子给你看的）不要。还在跑的一步
-/// （`RUNNING`）不收，等它写完的那一行。编号用对话、`step_index` 和写它的时间：`/rewind` 以后从退回去的那一步重新数，接在文件后面写，同一个
-/// `step_index` 就是另外一步了（1.6.2 实测）
-fn ingest_agy_line(
-    file: &str,
-    line: &str,
-    off: u64,
-    record: &mut Record,
-    out: &mut Batch,
-    model: &mut String,
-    calls: &mut std::collections::VecDeque<String>,
-) {
+/// `CHECKPOINT`（压缩以后的摘要）、`SYSTEM_MESSAGE`（后来才到的：`agy_message`）；`ERROR_MESSAGE`（钩子给你看的）不要。
+///
+/// 跑得比 `WaitMsBeforeAsync` 久的命令放到后台去：那一步写成 `RUNNING` 就不再写了，做完了另来一条 `SYSTEM_MESSAGE`（1.5–1.6.4 的真记录里
+/// 四分之一的命令是这样，26570 步没有一步写第二行）。别的 `RUNNING` 是还没写完，等写完的那一行。
+///
+/// 编号用对话、`step_index` 和写它的时间：`/rewind` 以后从退回去的那一步重新数，接在文件后面写，同一个 `step_index` 就是另外一步了
+/// （1.6.2 实测）
+fn ingest_agy_line(file: &str, line: &str, off: u64, record: &mut Record, out: &mut Batch, model: &mut String, calls: &mut Calls) {
     let Some(d) = json::loads(line).ok().and_then(|v| v.as_dict()) else { return };
-    if d.str("status").as_deref() == Some("RUNNING") {
+    let content = d.str("content").map(|s| s.to_string()).unwrap_or_default();
+    let task = re!(r"background task with task id: (\S+)").search(&content).map(|m| m.g(1).to_string());
+    let later = task.filter(|_| d.str("status").as_deref() == Some("RUNNING"));
+    if d.str("status").as_deref() == Some("RUNNING") && later.is_none() {
         return;
     }
     let uid = match d.get("step_index").and_then(|v| v.as_int()) {
@@ -949,12 +1043,17 @@ fn ingest_agy_line(
     }
     out.row(&d);
     let me = Format::Agy.model();
-    let content = d.str("content").map(|s| s.to_string()).unwrap_or_default();
+    if let Some(task) = later {
+        let name = calls.next.pop_front().unwrap_or_else(|| "工具".into());
+        tool_result(&name, &format!("放到后台跑了（{}）", path::basename(&task)), false, out);
+        calls.tasks.insert(task, name);
+        return;
+    }
     match d.str("type").as_deref() {
         Some("USER_INPUT") => {
             let said = unmark(agy_said(&content));
             if !said.is_empty() {
-                out.push(format!("【用户】\n{}\n\n", cut_middle(said, SAID_MAX)), true);
+                out.push(Row::ask(&cut_middle(said, SAID_MAX)));
             }
         }
         Some("PLANNER_RESPONSE") => {
@@ -962,24 +1061,43 @@ fn ingest_agy_line(
                 *model = m.to_string();
             }
             if !content.trim().is_empty() {
-                out.push(format!("【{me}】\n{}\n\n", cut_middle(content.trim(), SAID_MAX)), false);
+                out.push(Row::said(me, &cut_middle(content.trim(), SAID_MAX)));
             }
             let list = d.list("tool_calls").map(|l| l.items()).unwrap_or_default();
             for c in list.iter().filter_map(|c| c.as_dict()) {
                 let name = c.str("name").unwrap_or_default().to_string();
-                calls.push_back(name.clone());
+                calls.next.push_back(name.clone());
                 used_tool(me, &ToolUseItem { id: String::new(), name, inputs: args_of(c.get("args"), "args") }, record, out);
             }
         }
-        Some("SYSTEM_MESSAGE" | "ERROR_MESSAGE" | "USER_SETTINGS_CHANGE") => {}
-        Some("CHECKPOINT") if !content.trim().is_empty() => out.push(summary_entry(&content), false),
-        Some(_) if !calls.is_empty() => {
-            let name = calls.pop_front().unwrap_or_default();
+        Some("SYSTEM_MESSAGE") => agy_message(&content, calls, out),
+        Some("ERROR_MESSAGE" | "USER_SETTINGS_CHANGE") => {}
+        Some("CHECKPOINT") if !content.trim().is_empty() => out.push(summary_row(&content)),
+        Some(_) if !calls.next.is_empty() => {
+            let name = calls.next.pop_front().unwrap_or_default();
             let code = d.get("exit_code").and_then(|c| c.as_int());
             let bad = code.is_some_and(|c| c != 0) || d.str("status").is_some_and(|s| s.contains("ERROR"));
             tool_result(&name, &content, bad, out);
         }
         _ => {}
+    }
+}
+
+/// agy 后来才送到的一条（`SYSTEM_MESSAGE` 里的 `[Message] … sender=谁 … content=…`，1.5–1.6.4 实测）：后台的命令做完了、停掉了（带着输出）、
+/// 别的 agent 发来的。钩子交的（评审的意见也是）、它自己定的闹钟、提醒它的、说还在跑的不要
+fn agy_message(content: &str, calls: &mut Calls, out: &mut Batch) {
+    let Some((head, said)) = content.split_once("\n[Message] ").and_then(|(_, m)| m.split_once(" content=")) else { return };
+    let said = said.rsplit_once("</SYSTEM_MESSAGE>").map_or(said, |(s, _)| s).trim();
+    let sender = head.split(' ').find_map(|w| w.strip_prefix("sender=")).unwrap_or_default();
+    if let Some(m) = re!(r#"^Task id "([^"]+)" (finished|was cancell?ed) with result:\s*"#).search(said) {
+        let name = calls.tasks.remove(m.g(1)).unwrap_or_else(|| "后台的命令".into());
+        // 最后一行是日志在哪
+        let text = &said[m.end(0)..];
+        let text = text.rsplit_once("\nLog: file://").map_or(text, |(t, _)| t);
+        let bad = m.g(2) != "finished" || re!(r"(?m)^Command exited with code -?[1-9]").found(text);
+        tool_result(&format!("{name}（{}）", path::basename(m.g(1))), text, bad, out);
+    } else if !sender.contains("/task-") && sender != "system" {
+        arrived("peer", said, out);
     }
 }
 
@@ -994,18 +1112,11 @@ fn short_tag(s: &str) -> String {
     s.chars().take(12).collect()
 }
 
-fn one_line_clip(s: &str, max_chars: usize) -> String {
-    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max_chars {
-        flat
-    } else {
-        format!("{}…", flat.chars().take(max_chars).collect::<String>())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::py::obj::List;
+    use crate::{dict, list};
     use std::io::Write;
 
     struct Tmp(String);
@@ -1369,6 +1480,207 @@ mod tests {
         append(&main, &(step(0, 9, "USER_INPUT", "换个说法") + &step(1, 10, "PLANNER_RESPONSE", "重新做了")));
         assert!(tr.sync(None, &mut rec));
         assert!(all(&rec).ends_with("【用户】\n换个说法\n\n【Gemini】\n重新做了\n\n"), "{}", all(&rec));
+    }
+
+    fn json_line(d: Dict) -> String {
+        json::dumps(&V::Dict(d), json::LINE) + "\n"
+    }
+
+    /// Claude 看得到、可是不在用户那一行也不在工具当场结果里的：它干到一半用户插的话（一轮还是从开始它的那句话算起）、后台的命令和子代理做完了、
+    /// 子代理和别的会话发来的、脚本后来的输出。叫醒它的通知不是用户说的；脚本里跑的一步没有输出的不列，图说一声
+    #[test]
+    fn what_arrives_while_claude_works() {
+        let tmp = Tmp::new("arrives");
+        let main = path::join(&tmp.0, "s1.jsonl");
+        let mut n = 0;
+        let mut add = |d: Dict| {
+            n += 1;
+            d.set("uuid", format!("u{n}"));
+            d.set("timestamp", format!("2026-01-01T00:00:{n:02}.000Z"));
+            append(&main, &json_line(d));
+        };
+        let user = |content: V| dict! { "type" => "user", "message" => dict! { "role" => "user", "content" => content } };
+        let from = |kind: &str, d: Dict| {
+            d.set("origin", dict! { "kind" => kind });
+            d
+        };
+        let attached = |a: Dict| dict! { "type" => "attachment", "attachment" => a };
+        let queued = |kind: &str, mode: &str, prompt: V| {
+            attached(from(kind, dict! { "type" => "queued_command", "commandMode" => mode, "prompt" => prompt }))
+        };
+        let result = |id: &str, content: V| {
+            user(V::from(list![dict! { "type" => "tool_result", "tool_use_id" => id, "content" => content }]))
+        };
+        let done = |summary: &str, more: &str| {
+            V::from(format!("<task-notification>\n<task-id>b1</task-id>\n<status>x</status>\n<summary>{summary}</summary>\n{more}\n</task-notification>"))
+        };
+        add(from("human", user(V::from("早先的"))));
+        add(from("human", user(V::from("改登录"))));
+        let uses = [("t1", "REPL"), ("t2", "Bash"), ("t3", "Read")]
+            .map(|(id, name)| V::from(dict! { "type" => "tool_use", "id" => id, "name" => name, "input" => dict! {} }));
+        let uses = List::from_vec(uses.into());
+        add(dict! { "type" => "assistant", "message" => dict! { "role" => "assistant", "content" => uses } });
+        add(result("t1", V::from("(dispatched #1)")));
+        let inside = result("t2", V::from(""));
+        inside.set("isVirtual", true);
+        add(inside);
+        add(result("t3", V::from(list![dict! { "type" => "image", "source" => dict! {} }])));
+        add(attached(dict! { "type" => "poll_events", "envelopes" => list!["<event>编译过了</event>"] }));
+        add(attached(dict! { "type" => "poll_events", "deliveredVia" => "poll_tool", "envelopes" => list![] }));
+        add(queued(
+            "human",
+            "prompt",
+            V::from(list![dict! { "type" => "text", "text" => "也改一下注册" }, dict! { "type" => "image" }]),
+        ));
+        add(queued("task-notification", "task-notification", done("Background command \"跑测试\" failed with exit code 1", "")));
+        add(queued("peer", "prompt", V::from("子代理的报告")));
+        add(attached(dict! { "type" => "skill_listing", "content" => "不要" }));
+        add(from("task-notification", user(done("Agent \"查一下\" finished", "<result>查到了</result>"))));
+        let peer = from("peer", user(V::from("别的会话说的")));
+        peer.set("isMeta", true);
+        add(peer);
+        let (mut tr, mut rec) = (Transcript::default(), Record::default());
+        assert!(tr.sync(Some(&main), &mut rec));
+        let p = rec.due().unwrap();
+        assert_eq!(p.back, "【用户】\n早先的\n\n");
+        assert_eq!(p.asks.iter().map(|a| a.starts).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(
+            p.turn(usize::MAX).0,
+            "【用户】\n改登录\n\n【Claude 用 REPL】\n\n【Claude 用 Bash】\n\n【Claude 用 Read】\n\n\
+             【REPL 的结果】\n(dispatched #1)\n\n【Read 的结果】\n（一张图）\n\n【Poll 的结果】\n<event>编译过了</event>\n\n\
+             【用户】\n也改一下注册\n（一张图）\n\n\
+             【后台的通知】\nBackground command \"跑测试\" failed with exit code 1\n\n【收到的消息，不是用户说的】\n子代理的报告\n\n\
+             【后台的通知】\nAgent \"查一下\" finished\n查到了\n\n【收到的消息，不是用户说的】\n别的会话说的\n\n"
+        );
+    }
+
+    /// Codex 写成脚本的（`exec`）：结果是几块文字，脚本没跑完、里面有命令没成的算出错，图说一声；脚本里的补丁、文件夹、命令都算去过的地方
+    #[test]
+    fn codex_scripts_and_what_they_print() {
+        let tmp = Tmp::new("codex");
+        let main = path::join(&tmp.0, "rollout-a.jsonl");
+        let mut n = 0;
+        let mut item = |p: Dict| {
+            n += 1;
+            append(&main, &json_line(dict! { "timestamp" => "t", "ordinal" => n, "type" => "response_item", "payload" => p }));
+        };
+        let text = |s: &str| V::from(dict! { "type" => "input_text", "text" => s });
+        for (id, code, blocks) in [
+            (
+                "a",
+                r#"await tools.exec_command({cmd: "git -C /w/one log", workdir: "/w/two"})"#,
+                vec![text("Script completed\nOutput:\n"), text(r#"{"exit_code":0,"output":"\"exit_code\":1 是它打印的"}"#)],
+            ),
+            (
+                "b",
+                "await tools.apply_patch(\"*** Begin Patch\\n*** Update File: /w/three/a.rs\\n@@\")",
+                vec![text("Script completed\n"), text(r#"[1,{"exit_code":101,"output":"1 failed"}]"#)],
+            ),
+            ("c", "boom()", vec![text("Script failed\n"), text("ReferenceError")]),
+            ("d", "text(1)", vec![text("Script completed\n"), V::from(dict! { "type" => "input_image", "image_url" => "data:" })]),
+        ] {
+            item(dict! { "type" => "custom_tool_call", "call_id" => id, "name" => "exec", "input" => code });
+            item(dict! { "type" => "custom_tool_call_output", "call_id" => id, "output" => List::from_vec(blocks) });
+        }
+        let (mut tr, mut rec) = (Transcript::new(Format::Codex), Record::default());
+        assert!(tr.sync(Some(&main), &mut rec));
+        let said = all(&rec);
+        for want in [
+            "【exec 的结果】\nScript completed\nOutput:\n\n{\"exit_code\":0",
+            "【exec 的结果（出错）】\nScript completed\n\n[1,{\"exit_code\":101,\"output\":\"1 failed\"}]\n\n",
+            "【exec 的结果（出错）】\nScript failed\n\nReferenceError\n\n",
+            "【exec 的结果】\nScript completed\n\n（一张图）\n\n",
+        ] {
+            assert!(said.contains(want), "{want}：{said}");
+        }
+        let t = tr.take_touched();
+        assert_eq!(t.paths.iter().map(String::as_str).collect::<Vec<_>>(), ["/w/three/a.rs", "/w/two"]);
+        assert!(t.commands.contains("git -C /w/one log"));
+    }
+
+    /// agy 放到后台跑的命令：当场那一步只说放过去了（名字用掉，后面的结果不会对错），输出是后来另到的一条，停掉的、没成的算出错。别的 agent
+    /// 发来的收；钩子交的、它自己的闹钟、提醒它的不收。写过的文件算去过
+    #[test]
+    fn what_arrives_while_agy_works() {
+        let tmp = Tmp::new("agylater");
+        let main = path::join(&tmp.0, "t.jsonl");
+        let mut n = 0;
+        let mut add = |ty: &str, status: &str, more: Dict| {
+            n += 1;
+            let d =
+                dict! { "step_index" => n, "type" => ty, "status" => status, "created_at" => format!("2026-01-01T00:00:{n:02}Z") };
+            more.items().into_iter().for_each(|(k, v)| d.set(k, v));
+            append(&main, &json_line(d));
+        };
+        let calls = |names: &[(&str, Dict)]| {
+            let list = names.iter().map(|(name, args)| V::from(dict! { "name" => *name, "args" => args.clone() })).collect();
+            dict! { "tool_calls" => List::from_vec(list) }
+        };
+        let said = |s: String| dict! { "content" => s };
+        let later = |id: u32| {
+            said(format!("Created At: x\nTool is running as a background task with task id: c0/task-{id}\nTask Description: x"))
+        };
+        let message = |sender: &str, text: &str| {
+            said(format!(
+                "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=x sender={sender} priority=HIGH content={text}\n</SYSTEM_MESSAGE>"
+            ))
+        };
+        let run = || dict! { "CommandLine" => "cargo test" };
+        add(
+            "PLANNER_RESPONSE",
+            "DONE",
+            calls(&[("run_command", run()), ("run_command", run()), ("write_file", dict! { "Path" => "/w/two/a.rs" })]),
+        );
+        add("GENERIC", "RUNNING", later(1));
+        add("GENERIC", "RUNNING", later(2));
+        add("GENERIC", "DONE", said("写好了".into()));
+        add("GENERIC", "RUNNING", said("还没写完的".into()));
+        let out = "Duration: 9s\nCommand exited with code 101.\n\nCommand output:\n1 failed\r\nLog: file:///w/task-1.log";
+        add("SYSTEM_MESSAGE", "DONE", message("c0/task-1", &format!("Task id \"c0/task-1\" finished with result:\n{out}")));
+        add("SYSTEM_MESSAGE", "DONE", message("c0/task-2", "Task id \"c0/task-2\" was canceled with result:\nCommand output:\n"));
+        add(
+            "SYSTEM_MESSAGE",
+            "DONE",
+            message("c0/task-3", "Task id \"c0/task-3\" finished with result:\nCommand exited with code 0.\n好"),
+        );
+        add("SYSTEM_MESSAGE", "DONE", message("c1", "另一个 agent 查到的"));
+        for (sender, text) in [("c0/task-9", "五分钟后看一眼"), ("system", "[Notice] 停下了"), ("c1", NOTE_HEAD)] {
+            add("SYSTEM_MESSAGE", "DONE", message(sender, text));
+        }
+        add("SYSTEM_MESSAGE", "DONE", said("<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>".into()));
+        let (mut tr, mut rec) = (Transcript::new(Format::Agy), Record::default());
+        assert!(tr.sync(Some(&main), &mut rec));
+        let (_, rest) = all(&rec).split_once("Path: /w/two/a.rs\n\n").map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
+        assert_eq!(
+            rest,
+            "【run_command 的结果】\n放到后台跑了（task-1）\n\n【run_command 的结果】\n放到后台跑了（task-2）\n\n【write_file 的结果】\n写好了\n\n\
+             【run_command（task-1） 的结果（出错）】\nDuration: 9s\nCommand exited with code 101.\n\nCommand output:\n1 failed\n\n\
+             【run_command（task-2） 的结果（出错）】\nCommand output:\n\n【后台的命令（task-3） 的结果】\nCommand exited with code 0.\n好\n\n\
+             【收到的消息，不是用户说的】\n另一个 agent 查到的\n\n"
+        );
+        assert_eq!(tr.take_touched().paths.iter().map(String::as_str).collect::<Vec<_>>(), ["/w/two/a.rs"]);
+    }
+
+    /// 评审自己压缩过没有：三种各认各的那一行，只看从哪里起写的；话里提到的、文件没了的不算
+    #[test]
+    fn knows_when_it_was_compacted() {
+        let tmp = Tmp::new("compacted");
+        let p = path::join(&tmp.0, "t.jsonl");
+        append(&p, &json_line(dict! { "type" => "user", "message" => "compact_boundary compacted CHECKPOINT" }));
+        let all = [Format::Claude, Format::Codex, Format::Agy];
+        assert!(all.iter().all(|f| !compacted_since(*f, &p, 0)));
+        let mut at = std::fs::metadata(&p).unwrap().len();
+        for (f, row) in [
+            (Format::Claude, dict! { "type" => "system", "subtype" => "compact_boundary" }),
+            (Format::Codex, dict! { "type" => "compacted", "payload" => dict! {} }),
+            (Format::Agy, dict! { "type" => "CHECKPOINT", "content" => "x" }),
+        ] {
+            append(&p, &json_line(row));
+            assert_eq!(all.map(|x| compacted_since(x, &p, at)), all.map(|x| x == f), "{f:?}");
+            at = std::fs::metadata(&p).unwrap().len();
+        }
+        assert!(all.iter().all(|f| compacted_since(*f, &p, 0) && !compacted_since(*f, &p, at)));
+        assert!(!compacted_since(Format::Agy, &path::join(&tmp.0, "gone.jsonl"), 0));
     }
 
     #[test]

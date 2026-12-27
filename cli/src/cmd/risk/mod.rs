@@ -691,7 +691,8 @@ pub fn cmd_risk_mute(args: &[String]) -> R<()> {
     store::add_muted_repo(t().name, &args[0])
 }
 
-/// `py risk-record <start|end> <账号键> [-- <用户参数…>]`：记录会话轨迹，并在 `end` 时做结构化封号错误识别
+/// `py risk-record <start|end> <账号键> [-- <用户参数…>]`：记录会话轨迹，并在 `end` 时做结构化封号错误识别。
+/// 并行评审、在 iPhone 上接着做登录的不记轨迹：它们在副本、空文件夹里跑，每次都是另一个「项目」，记下来只会把你真用过的挤掉
 pub fn cmd_risk_record(args: &[String]) -> R<()> {
     if args.len() < 2 {
         return Ok(());
@@ -713,13 +714,17 @@ pub fn cmd_risk_record(args: &[String]) -> R<()> {
     let user_args = args.iter().position(|a| a == "--").map_or(&[][..], |p| &args[p + 1..]);
     let is_print = user_args.iter().take_while(|a| a.as_str() != "--").any(|a| matches!(a.as_str(), "-p" | "--print" | "exec"));
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into());
+    let mine = !crate::cmd::review::is_reviewer() && !crate::cmd::login::ios_agent::is_helper();
+    let record = |over: bool| {
+        if mine {
+            let _ = store::record_session_run(t(), key, &v, &cwd, is_print, over);
+        }
+    };
 
     match action {
-        "start" => {
-            let _ = store::record_session_run(t(), key, &v, &cwd, is_print, false);
-        }
+        "start" => record(false),
         "end" => {
-            let _ = store::record_session_run(t(), key, &v, &cwd, is_print, true);
+            record(true);
             // 轨迹都记（标记封禁时要用），没开检测的工具不去认疑似封禁
             let signal = if s.watches(t()) { ban::detect_recent_ban_signal(t(), key, time()) } else { None };
             if let Some(sig) = signal {

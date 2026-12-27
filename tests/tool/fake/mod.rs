@@ -75,6 +75,7 @@ pub const CMDS: &[(&str, crate::Run)] = &[
     ("fake-reviewer", role!(reviewer::run)), // 程序 [工具] @账号 -- app-server|acp|…：顶替 cca 和工具两样
     ("fake-review-claude", role!(reviewer::review_claude)), // 参数…：上面那个起的 Claude Code
     ("review-mod", role!(reviewer::review_mod)), // socket：stdin 一行一个请求
+    ("review-codex", role!(reviewer::review_codex)), // 一次带着评审的 Codex 的会话（$CCA_T/review_codex 里的一句话）
     // 在 iPhone 上登录账号（ios.rs）：手机那边的 swipt、脚本没走完时接着做的那个 agy
     ("fake-swipt", role!(ios::swipt)),       // repl run -d 设备 -（$T/bin/swipt）
     ("fake-ios-helper", role!(ios::helper)), // 程序 agy @账号 -- acp --sandbox：顶替 cca 和 agy 两样

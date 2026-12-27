@@ -1,7 +1,7 @@
 //! 评审的那个进程：照平时那样经 cca 启动的 Codex（`codex app-server`）或 Antigravity（`agy acp`），两头一行一个 JSON（JSON-RPC）；
 //! Claude Code 是伪终端里的交互会话，经它的 mod 交话、收回话（claude.rs），收到的也照一行一个 JSON 转过来。
 //! 一个会话一个对话：头一次给它规矩、前面的记录和这一轮，之后每次只给新的一轮（连同宿主机实测的工作区文件变更、上一轮问题的销项复核）；
-//! 用户也能接着问它（`Talk`）。闲久了进程先结束，下次把原来的对话接回来；接不回来、说不下去了、换了账号、对话快满了就从头来。
+//! 用户也能接着问它（`Talk`）。闲久了进程先结束，下次把原来的对话接回来；接不回来、说不下去了、换了账号、对话快满了、它自己压缩过了就从头来。
 //! 一条消息、一个对话里送多少照模型的窗口（`Fit`），一条放不下的分几条送（`words`）。
 //!
 //! 它在项目的副本里干活（review.rs 的 `Desk`、copy.rs）：随便编译、跑测试，动不了用户的项目，命令不联网。
@@ -10,7 +10,8 @@
 use super::claude::{self as cc, Pty};
 use super::copy::Copy;
 use super::diff::{Touched, WorkspaceTracker};
-use super::record::{last_entries, tame, Part, PART};
+use super::record::{last_entries, tame, Cut, Part, PART};
+use super::transcript::{compacted_since, Format};
 use super::{Desk, Knobs};
 use crate::cmd::kid::{self, brief, one_line};
 use crate::cmd::remote::spawn::keep_env;
@@ -28,8 +29,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 启动、登上、开好对话最多等多久（秒）：cca 要选节点、核对出口
-const START_WAIT: f64 = 120.0;
+/// 启动、登上、开好对话最多等多久（秒）：cca 要选节点、核对出口；这个账号刚启动过几个会话的话，它还要先排队
+const START_WAIT: f64 = 120.0 + crate::cmd::session::limit::REVIEWER_WAIT;
 /// 一次评审最多等多久（秒）：它要读代码、跑测试（规矩里叫它尽量 10 分钟以内说完）
 const REVIEW_WAIT: f64 = 1200.0;
 /// 用户问它一句，最多等多久（秒）
@@ -54,7 +55,8 @@ const PIECE_MIN: usize = 4_000;
 /// 用的），最多 100 万（维护者 2026-12-22 定的，以前是 18 万）；还不知道窗口多大时（Codex 开好新对话、头一次说完以前不报）照以前的 18 万。
 /// 对话长了三种工具都自己压缩（Codex 到窗口的九成、24 万多，agy 照型号从 12 万多到 80 多万，Claude Code 给评审的设成快满时：claude.rs 的
 /// `COMPACT_AT`），agy 就在一轮中间压缩：
-/// 给它的记录只剩开头几行，规矩后来也没了（2026-12-20 量的，见 docs/dev/review.md）；七成离它们都还远
+/// 给它的记录只剩开头几行，规矩后来也没了（2026-12-20 量的，见 docs/dev/review.md）；七成离它们都还远。剩下的三成给它读文件、跑命令：
+/// 读得多了照样会压缩，压缩过的对话怎么办见 `Worker::one`
 const TALK: usize = 1_000_000;
 const TALK_UNKNOWN: usize = 180_000;
 /// agy 的 acp 从这一版起认 AGY_CLI_AUTO_COMPACT_OVERRIDE（它的更新说明：「Fixed `agy acp` ignoring AGY_CLI_AUTO_COMPACT_OVERRIDE」），
@@ -225,8 +227,8 @@ pub struct Answer {
     pub to: usize,
     /// 意见；空的是没有要说的。Err 是没评成的原因
     pub said: Result<String, String>,
-    /// 这一轮太长，较早的几段没有给它看
-    pub cut: usize,
+    /// 它没看全的
+    pub cut: Cut,
     /// 用了多久（秒）
     pub secs: f64,
 }
@@ -347,6 +349,8 @@ struct Agent {
     window: usize,
     /// 它自己快满了才压缩（Codex、Claude Code，认压缩设置的 agy）：送多少照窗口；不然一个对话最多 TALK_UNKNOWN（`fit`）
     late: bool,
+    /// 这个对话它自己压缩过了：以前的只剩一段摘要
+    compacted: bool,
     /// 这一次（评审、回答一句）许它打开了几个网页
     pages: usize,
     /// Claude Code：伪终端和领话的 socket，它的会话记录在哪；换模型时带着新的重新起要用的；接回了原来的对话，还没见它开始干活
@@ -368,6 +372,8 @@ struct Turn {
     /// 它报的：这个对话用了多少 token、模型的窗口多大
     used: Option<usize>,
     window: Option<usize>,
+    /// Codex 说它把对话压缩了（另两种照它们自己的记录认：`Agent::own_log`）
+    compacted: bool,
     /// 有一步没许它做（agy 这时当场停下）：是哪一步
     refused: Option<String>,
     /// Claude Code：等的是第几句的回话；它报的模型
@@ -385,6 +391,10 @@ impl Turn {
             "item/started" => {
                 let i = p.dict("item").unwrap_or_default();
                 let kind = i.str("type").unwrap_or_default();
+                if &*kind == "contextCompaction" {
+                    self.compacted = true;
+                    return;
+                }
                 // 用工具以前说的不是最后的意见（同 agy 的 tool_call）：不然它说完「先看看」就停下时，那一句成了它的意见
                 if !matches!(&*kind, "agentMessage" | "reasoning" | "userMessage") {
                     self.said.clear();
@@ -410,6 +420,8 @@ impl Turn {
                     self.fresh = true;
                 }
             }
+            // 旧版的写法（0.180 起是 item 的 contextCompaction）
+            "thread/compacted" => self.compacted = true,
             "turn/completed" => {
                 let t = p.dict("turn").unwrap_or_default();
                 let why = || t.dict("error").map(|e| message(&e)).unwrap_or_else(|| "它中途停下了".into());
@@ -639,6 +651,7 @@ impl Agent {
             window: past.map_or(0, |p| p.window),
             // agy 的照 initialize 报的版本定（open_agy）
             late: codex,
+            compacted: past.is_some_and(|p| p.compacted),
             pages: 0,
             pty: None,
             transcript: String::new(),
@@ -744,6 +757,7 @@ impl Agent {
             // 接回原来的对话：窗口照上次 mod 报的（不然 100 万窗口的、用到了 20 万以上的对话一接回来就当装不下了）
             window: past.map_or(0, |p| p.window),
             late: true,
+            compacted: past.is_some_and(|p| p.compacted),
             pages: 0,
             pty: Some(pty),
             transcript: String::new(),
@@ -910,8 +924,7 @@ impl Agent {
         }
         if let Some((mut who, desk)) = self.again.clone() {
             who.want = want.clone();
-            let past =
-                Past { id: String::new(), thread: self.actual.thread.clone(), seen: 0, used: self.used, window: self.window };
+            let past = self.past(String::new(), 0);
             let files = self.files.clone();
             self.close_claude();
             *self = Agent::start(&who, &desk, &files, Some(&past), w)?;
@@ -1074,9 +1087,39 @@ impl Agent {
 
     /// 送一条，等它停下：它说的，和没许它做的那一步
     fn once(&mut self, text: &str, w: &Wait) -> Result<(String, Option<String>), String> {
-        if self.pty.is_some() {
-            return self.once_claude(text, w);
+        // 说这一条的时候它自己压缩过没有：看它的记录多出来的那一段（头一句话以后才知道记在哪的，从头看）
+        let log = self.own_log();
+        let at = std::fs::metadata(&log).map_or(0, |m| m.len());
+        let said = if self.pty.is_some() { self.once_claude(text, w) } else { self.once_plain(text, w) };
+        let now = self.own_log();
+        let from = if now == log { at } else { 0 };
+        self.compacted |= match self.kind {
+            Kind::Codex => false, // 它说了（once_plain）
+            Kind::Claude => compacted_since(Format::Claude, &now, from),
+            Kind::Agy => compacted_since(Format::Agy, &now, from),
+        };
+        said
+    }
+
+    /// 它自己的会话记录在哪（Codex 的用不着：压缩了它会说）
+    fn own_log(&self) -> String {
+        match self.kind {
+            Kind::Codex => String::new(),
+            Kind::Claude => self.transcript.clone(),
+            // kid.rs 的 agy_dir 给它的数据目录
+            Kind::Agy => path::join_all(&[
+                &format!("{}.agy", self.files),
+                "antigravity-cli",
+                "brain",
+                &self.actual.thread,
+                ".system_generated",
+                "logs",
+                "transcript_full.jsonl",
+            ]),
         }
+    }
+
+    fn once_plain(&mut self, text: &str, w: &Wait) -> Result<(String, Option<String>), String> {
         let mut t = Turn::default();
         let input = list![dict! { "type" => "text", "text" => text }];
         let id = self.actual.thread.clone();
@@ -1095,6 +1138,7 @@ impl Agent {
             t.over =
                 t.over.or_else(|| Some(if &*why == "end_turn" { Ok(()) } else { Err(format!("它中途停下了（{why}）")) }));
         }
+        self.compacted |= t.compacted;
         // 没报用量的照送的估
         self.used = t.used.unwrap_or(self.used + text.len() / TOKEN);
         self.window = t.window.unwrap_or(self.window);
@@ -1128,6 +1172,12 @@ impl Agent {
         } else {
             f.early()
         }
+    }
+
+    /// 记下这个对话：以后接得回来。id 是请的谁，seen 是看到了哪一行
+    fn past(&self, id: String, seen: usize) -> Past {
+        let (thread, compacted) = (self.actual.thread.clone(), self.compacted);
+        Past { id, thread, seen, used: self.used, window: self.window, compacted }
     }
 
     /// 这个对话里再送这几条还放得下：离它自己压缩还远，留着它读文件的地方
@@ -1333,9 +1383,9 @@ fn number_them(all: &mut [String], last: &str) {
     }
 }
 
-/// 给它看的几条消息，和这一轮省略了几段。放不下的先省略变更的后半（至少留三分之一的地方给它）、这一轮较早的过程；以前的记录只用剩下的
-/// 地方：不为它多发一条，也不让对话一上来就满了
-fn words(job: &Job, fresh: bool, place: &str, fit: Fit) -> (Vec<String>, usize) {
+/// 给它看的几条消息，和这一轮没给它看全的。放不下的先省略变更的后半（至少留三分之一的地方给它）、缩短这一轮较早的过程；以前的记录只用
+/// 剩下的地方：不为它多发一条，也不让对话一上来就满了
+fn words(job: &Job, fresh: bool, place: &str, fit: Fit) -> (Vec<String>, Cut) {
     let make = |back: &str, turn: &str, diff: &str| pack(&pieces(job, fresh, place, [back, turn, diff]), fit.message);
     let room = fit.talk.saturating_sub(size(&make("", "", ""))).max(2 * PIECE_MIN);
     let whole = job.part.turn(PART).0.len();
@@ -1415,6 +1465,8 @@ struct Past {
     seen: usize,
     used: usize,
     window: usize,
+    /// 它自己压缩过
+    compacted: bool,
 }
 
 /// 没评成是因为送给它的太多：它没收全，或者过了型号的窗口（agy、Codex、各家的接口各有各的说法）
@@ -1504,23 +1556,23 @@ impl Worker {
     /// 结束开着的那个；对话还接得回来的记下
     fn close(&mut self) {
         if let Some(l) = self.live.take() {
-            let (thread, used, window) = (l.agent.actual.thread.clone(), l.agent.used, l.agent.window);
-            self.past = Some(Past { id: l.id, thread, seen: l.seen, used, window });
+            self.past = Some(l.agent.past(l.id, l.seen));
         }
     }
 
-    /// 还是请的这个、看到了 from 的那个对话：开着的，或者接回来的（设置里换了模型的跟着换）。没有是 None
+    /// 还是请的这个、看到了 from 的那个对话：开着的，或者接回来的（设置里换了模型的跟着换）。没有是 None。它自己压缩过的不拿来评新的一轮，
+    /// 用户问它一句（from 是 None）照样接着：它查到过什么，摘要里还有
     fn same(&mut self, who: &Who, from: Option<usize>, stop: &AtomicBool) -> Option<&mut Live> {
         let id = who.id();
-        let fits = |i: &str, seen: usize| i == id && from.is_none_or(|f| f == seen);
+        let fits = |i: &str, seen: usize, compacted: bool| i == id && from.is_none_or(|f| f == seen && !compacted);
         if self.live.as_mut().is_some_and(|l| l.agent.over()) {
             self.close(); // 闲着的时候退出的、被结束的
         }
-        if self.live.as_ref().is_some_and(|l| !fits(&l.id, l.seen)) {
+        if self.live.as_ref().is_some_and(|l| !fits(&l.id, l.seen, l.agent.compacted)) {
             self.live = None;
         }
         if self.live.is_none() {
-            let past = self.past.take().filter(|p| fits(&p.id, p.seen))?;
+            let past = self.past.take().filter(|p| fits(&p.id, p.seen, p.compacted))?;
             let agent = self.open(who, Some(&past), stop).ok()?;
             self.live = Some(Live { agent, id, seen: past.seen, place: String::new() });
         }
@@ -1547,8 +1599,12 @@ impl Worker {
         Ok(self.live.insert(Live { agent, id: who.id(), seen, place: String::new() }))
     }
 
-    /// 评一份：它说的，和这一轮有几段没给它看
-    fn one(&mut self, job: &Job) -> Result<(String, usize), String> {
+    /// 评一份：它说的，和它没看全的。
+    ///
+    /// 评着评着它自己压缩了对话的（送的不超过七成，它读的文件、跑的命令又用完了剩下的）：前面看过的只剩一段摘要，agy 连规矩都只剩一半（2026-12-28
+    /// 量的，docs/dev/review.md「测试」）。接着以前说的那个对话里，它说没问题的信不过，换一个新的从头给它看（以前几轮的不占地方了，多半不用再
+    /// 压缩）；说有问题的、新的对话里也压缩了的照收，告诉用户可能有漏的。压缩过的对话下一轮不接着用（`same`）
+    fn one(&mut self, job: &Job) -> Result<(String, Cut), String> {
         let tap = Tap { no: job.no, words: false, out: &self.out.clone() };
         let wait = || Wait { tap: Some(&tap), ..Wait::new(secs("CCA_REVIEW_WAIT", REVIEW_WAIT), Some(&job.stop)) };
         let (most, place) = (self.most, self.place(job.who.tool.kind != Kind::Agy));
@@ -1558,9 +1614,13 @@ impl Worker {
             let (new, cut) = words(job, false, if l.place == place { "" } else { &place }, fit);
             if l.agent.holds(&new, fit) {
                 match l.agent.ask(&new, &wait()) {
+                    Ok(said) if said.is_empty() && l.agent.compacted => {
+                        let doing = "它的对话满了，换一个新的从头看".into();
+                        let _ = tap.out.send(Said::Progress { no: job.no, doing, text: None });
+                    }
                     Ok(said) => {
                         (l.seen, l.place) = (job.part.to, place);
-                        return Ok((said, cut));
+                        return Ok((said, Cut { packed: l.agent.compacted, ..cut }));
                     }
                     Err(why) if !start_over(&why) && !l.agent.over() => return Err(why),
                     Err(_) => {}
@@ -1574,6 +1634,7 @@ impl Worker {
         if said.is_ok() {
             (l.seen, l.place) = (job.part.to, place);
         }
+        let cut = Cut { packed: l.agent.compacted, ..cut };
         self.sent = fit;
         Ok((said?, cut))
     }
@@ -1593,7 +1654,7 @@ impl Worker {
         }
     }
 
-    fn review(&mut self, job: &mut Job) -> Result<(String, usize), String> {
+    fn review(&mut self, job: &mut Job) -> Result<(String, Cut), String> {
         self.asked(&job.who);
         let changes = self.tracker.capture(job.no, &job.touched);
         job.part.diff = changes.text;
@@ -1682,7 +1743,7 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
                     }
                     Err(why) => {
                         (w.live, w.past) = (None, None);
-                        (Err(why), 0)
+                        (Err(why), Cut::default())
                     }
                 };
                 let a = Answer { no: job.no, to: job.part.to, said, cut, secs: monotonic() - since };
@@ -1712,6 +1773,7 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
 
 #[cfg(test)]
 mod tests {
+    use super::super::record::{Asked, Row};
     use super::*;
     use crate::core::tool::{agy, codex};
 
@@ -1779,6 +1841,13 @@ mod tests {
         assert_eq!(t.over, Some(Ok(())));
         t.note("turn/completed", &doc(r#"{"turn":{"status":"failed","error":{"message":"usage  limit\nreached"}}}"#));
         assert_eq!(t.over, Some(Err("usage limit reached".into())));
+        // 它自己压缩了对话：记下，说过的不受影响
+        assert!(!t.compacted);
+        t.note("item/started", &doc(r#"{"item":{"type":"contextCompaction","id":"1"}}"#));
+        assert!(t.compacted && t.said == "最后的");
+        let mut t = Turn::default();
+        t.note("thread/compacted", &doc(r#"{"threadId":"x","turnId":"y"}"#));
+        assert!(t.compacted, "旧版的写法");
         let mut t = Turn::default();
         for u in [
             r#"{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"我先读文件"}}}"#,
@@ -1977,11 +2046,11 @@ mod tests {
 
     #[test]
     fn first_and_next_with_diff_and_verify() {
-        let part = Part { from: 2, to: 3, rows: vec!["丙\n".into()], back: "甲\n".into(), ..Part::default() };
+        let part = Part { from: 2, to: 3, rows: vec!["丙\n".to_string().into()], back: "甲\n".into(), ..Part::default() };
         let mut job = Job { told: vec!["旧的意见".into()], ..job(part) };
         let words = |job: &Job, fresh: bool, place: &str| -> String {
             let (all, cut) = words(job, fresh, place, Fit::of_kind(Kind::Agy, 0, Fit::ALL));
-            assert_eq!((all.len(), cut), (1, 0), "放得下就是一条");
+            assert_eq!((all.len(), cut), (1, Cut::default()), "放得下就是一条");
             all.concat()
         };
         // 材料后面再说一次要它做的
@@ -2071,16 +2140,18 @@ mod tests {
             (400_000, 240_000, true, CODEX_MESSAGE, 1),
         ] {
             let rows = entries("丙", next);
+            let said = rows.concat();
+            let rows: Vec<Row> = rows.into_iter().map(Row::from).collect();
             let part = Part { to: rows.len(), rows, back: entries("甲", back).concat(), diff: diff.clone(), ..Part::default() };
             let job = Job { told: vec!["旧的意见".into()], verify: Some("复核这条".into()), ..job(part) };
             let (all, cut) = words(&job, fresh, "项目在 /w。", Fit { message: most, talk: TALK * TOKEN });
             let case = format!("{next} {back} {fresh} {most}");
-            assert_eq!((all.len(), cut), (count, 0), "{case}");
+            assert_eq!((all.len(), cut), (count, Cut::default()), "{case}");
             assert!(all.iter().all(|m| m.len() < most + 300), "{case}");
             assert_eq!(bodies(&all, "workspace_diff"), diff, "{case}");
             let records = bodies(&all, "record");
             let (old, new) = records.split_at(records.find("【丙】").unwrap());
-            assert!(new == job.part.rows.concat() && job.part.back.ends_with(old), "{case}");
+            assert!(new == said && job.part.back.ends_with(old), "{case}");
             assert_eq!(!old.is_empty(), fresh, "{case}：剩下的地方给背景");
             let room = (most * count).min(TALK * TOKEN);
             // 最后说的那一句是打包以后才加的（每条一百多字节，条条装满时十条就过了一千）：不算它
@@ -2155,17 +2226,18 @@ mod tests {
         }
     }
 
-    /// 窗口小的型号一共只送那么多：用户要的是什么、最后做的、变更的开头都在，少了的写明白
+    /// 窗口小的型号一共只送那么多：用户要的是什么、最后做的、变更的开头都在，较早的每一步还有一行；少了的写明白
     #[test]
     fn a_small_window_gets_less() {
-        let ask = "【用户】\n把登录改成两步\n\n".to_string();
-        let steps = (0..130).map(|i| format!("【Claude 用 Bash】\n第{i}步 {}\n\n", "x".repeat(3_000)));
-        let rows: Vec<String> = std::iter::once(ask.clone()).chain(steps).collect();
+        let ask = Row::ask("把登录改成两步");
+        let steps = (0..130).map(|i| format!("【Claude 用 Bash】\n第{i}步 {}\n\n", "x".repeat(3_000)).into());
+        let asks = vec![Asked { at: 5, said: ask.short.clone(), starts: true }];
+        let rows: Vec<Row> = std::iter::once(ask).chain(steps).collect();
         let part = Part {
             from: 5,
             to: 5 + rows.len(),
             rows,
-            asks: vec![(5, ask)],
+            asks,
             back: "【用户】\n以前的\n\n".repeat(9_000),
             diff: "+一行改动\n".repeat(5_000),
         };
@@ -2178,8 +2250,14 @@ mod tests {
                 text.contains("【用户】\n把登录改成两步\n\n") && text.contains("第129步") && text.contains("+一行改动\n"),
                 "{talk}"
             );
-            assert_eq!(text.matches("【Claude 用 Bash】").count(), 130 - cut, "{talk}");
-            assert_eq!((cut > 0, text.contains(&format!("这里省略了较早的 {cut} 段"))), (less, less), "{talk}");
+            let steps = (0..130).filter(|i| text.contains(&format!("第{i}步 "))).count();
+            assert_eq!(
+                (steps, text.matches("【Claude 用 Bash】\n").count()),
+                (130 - cut.gone, 130 - cut.gone - cut.short),
+                "{talk}"
+            );
+            assert_eq!((cut.short > 0, text.contains(&format!("较早的 {} 段缩短了", cut.short))), (less, less), "{talk}");
+            assert_eq!(cut.gone > 0, talk < 100_000, "{talk}：还放得下一行的，一步都不少");
             assert_eq!(text.contains("（变更太长，省略了剩下的 "), talk < 200_000, "{talk}");
         }
     }

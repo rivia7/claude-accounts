@@ -103,9 +103,12 @@ die()  { gui_fail "${FAIL_CODE:-error}" "$*"; printf '%s\n' "${C_R}✗${C_0} $*"
 # 交互输入统一从 fd 3 读：默认是终端；CCA_TTY=文件 时按行读取预置答案（脚本化/测试用）
 # 提问会话（macos/PROTOCOL.md 4.6）：图形界面设了 CCA_PROMPT=1、事件文件，并把答案管道接在 fd 3 上时，
 # 提问发成 ask 事件，答案从 fd 3 读。只有 App 开的封闭流程（添加账号之类）才这样运行
+# 没人看着的（cca 自己在后台起来替你干活的：并行评审 CCA_REVIEWER、在 iPhone 上接着做登录的 CCA_IOS_HELPER）一律不能交互：Claude Code 当评审时在
+# 看不见的伪终端里，fd 0 也是终端，可是谁都答不了，一问就一直等着，登录失效时还会自己打开浏览器登录
 TTY_OK=0
 PROMPT_GUI=""
-if [ "${CCA_PROMPT:-}" = 1 ] && [ -n "${CCA_EVENTS:-}" ] && { : <&3; } 2>/dev/null; then
+if [ -n "${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}" ]; then :
+elif [ "${CCA_PROMPT:-}" = 1 ] && [ -n "${CCA_EVENTS:-}" ] && { : <&3; } 2>/dev/null; then
 	TTY_OK=1
 	PROMPT_GUI=1
 elif [ -n "${CCA_TTY:-}" ]; then
@@ -4883,9 +4886,15 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 		0) ;;
 		4) warn "出口检测没拿到评分（${COFFEE_LINE}），先继续" ;;
 		1)
-			warn "出口纯净度偏低：${COFFEE_LINE}"
-			consent low_purity "$COFFEE_IP" "出口纯净度偏低" "仍然用这个出口启动吗？" "${COFFEE_LINE}${COFFEE_NOTE:+（${COFFEE_NOTE}）}" n ||
-				{ risk_view_cleanup; gui_fail low_purity "出口纯净度偏低：${COFFEE_LINE}"; return 1; } ;;
+			if [ -n "${CCA_REVIEWER:-}${CCA_IOS_HELPER:-}" ]; then
+				# 没人看着的（见开头的 TTY_OK）：问了没人答，账号是你选好的，说一声照样启动，和账号风控里能放行一次的那几样一样（risk_preflight）。
+				# 前面空两格：它后来没起来的话，原因取 stderr 里最后一句不空格的（辅助程序的 kid.rs）
+				say "  ${C_Y}出口纯净度偏低：${COFFEE_LINE}${C_0}"
+			else
+				warn "出口纯净度偏低：${COFFEE_LINE}"
+				consent low_purity "$COFFEE_IP" "出口纯净度偏低" "仍然用这个出口启动吗？" "${COFFEE_LINE}${COFFEE_NOTE:+（${COFFEE_NOTE}）}" n ||
+					{ risk_view_cleanup; gui_fail low_purity "出口纯净度偏低：${COFFEE_LINE}"; return 1; }
+			fi ;;
 		*)
 			risk_view_cleanup
 			if [ $rc -eq 2 ]; then gui_fail region_restricted "${COFFEE_LINE}${COFFEE_NOTE:+：${COFFEE_NOTE}}"; else gui_fail no_exit_ip "${COFFEE_LINE}"; fi
@@ -8146,6 +8155,7 @@ remote_prepare() {
 		return 0
 	fi
 	case "${CCA_REMOTE:-${CFG_REMOTE:-}}" in 1) ;; *) return 0 ;; esac
+	[ -z "${CCA_REVIEWER:-}" ] || return 0   # 并行评审的不是你的会话，不列进「远程会话」：Claude Code 当评审时在伪终端里，下面那一条拦不住它
 	[ -z "${CCA_GUI:-}" ] && [ -t 0 ] && [ -t 1 ] || return 0
 	[ -x "$HELPER" ] || helper_find || return 0
 	# 多账号协作的领队（cmd_swarm）：宿主记着它是哪次协作的领队（「远程会话」里队员挂在它下面）

@@ -20,6 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const DIFF_MAX: usize = 80_000;
 /// 单个文件的 diff 或新文件预览最多多少字符
 const FILE_PREVIEW_MAX: usize = 10_000;
+/// 文件太多、放不下时，一个文件的内容至少给多少字节：连这么多都分不到的，只写前面的几个
+const SHARE_MIN: usize = 600;
 /// 算内容哈希的文件最大字节数（2 MB 以内直接算 sha256，防止同一秒内等长改写漏检）
 const HASH_MAX: u64 = 2 << 20;
 /// 非 Git 目录扫描的最大层数与最大文件数
@@ -59,7 +61,15 @@ struct GitSnap {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Snapshot {
     Git(GitSnap),
-    Plain(BTreeMap<String, Stamp>),
+    Plain(PlainSnap),
+}
+
+/// 不是仓库的文件夹
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PlainSnap {
+    files: BTreeMap<String, Stamp>,
+    /// 太多、太深，没看全
+    partial: bool,
 }
 
 /// 会话这几轮碰过的地方（transcript.rs 从记录里挑出来的）
@@ -139,7 +149,8 @@ impl WorkspaceTracker {
         let own_on = self.own_on;
         for (i, p) in self.places.iter_mut().enumerate().filter(|(i, p)| (*i > 0 || own_on) && path::isdir(&p.dir)) {
             let Some(now) = take_snapshot(&p.dir) else {
-                found.push((i, p.dir.clone(), format!("（{} 里这一轮改了什么没测出来：git 没有成功。直接读文件核实）\n", p.dir)));
+                let head = format!("（{} 里这一轮改了什么没测出来：git 没有成功。直接读文件核实）", p.dir);
+                found.push((i, p.dir.clone(), Bundle { head, ..Bundle::default() }));
                 continue;
             };
             let guessed = p.baseline.is_none();
@@ -149,7 +160,7 @@ impl WorkspaceTracker {
             });
             if *base != now {
                 let case = Case { own: i == 0, here: p.here, guessed };
-                let text = match (&*base, &now) {
+                let bundle = match (&*base, &now) {
                     (Snapshot::Git(b), Snapshot::Git(n)) if b.root == n.root => render_git_changes(&p.dir, b, n, case),
                     (Snapshot::Plain(b), Snapshot::Plain(n)) => render_plain_changes(&p.dir, b, n, &others),
                     // 中途初始化或删掉了 .git（所在的仓库换了也是）：按新快照的当前样子展示
@@ -157,22 +168,20 @@ impl WorkspaceTracker {
                         let none = GitSnap { root: n.root.clone(), head: None, entries: BTreeMap::new() };
                         render_git_changes(&p.dir, &none, n, case)
                     }
-                    (_, Snapshot::Plain(n)) => render_plain_changes(&p.dir, &BTreeMap::new(), n, &others),
+                    (_, Snapshot::Plain(n)) => render_plain_changes(&p.dir, &PlainSnap::default(), n, &others),
                 };
-                if !text.is_empty() {
-                    found.push((i, root_of(&p.dir, Some(&now)), text));
-                }
+                found.extend(bundle.map(|b| (i, root_of(&p.dir, Some(&now)), b)));
             }
             snaps.push((p.dir.clone(), now));
         }
         // 主要在哪干活：这一轮去过的里面变更最多的（会话自己的文件夹这一轮在里面干过活才算去过）；哪里都没有变更的照旧
         let worked = |i: usize| if i == 0 { self.own_worked } else { self.places[i].here == Here::Worked };
-        if let Some((_, root, _)) = found.iter().max_by_key(|(i, _, text)| (worked(*i), text.len())) {
+        if let Some((_, root, _)) = found.iter().max_by_key(|(i, _, b)| (worked(*i), b.size())) {
             self.root = root.clone();
         }
         self.staged = Some((no, at, snaps));
-        let each = DIFF_MAX / found.len().max(1);
-        let text: Vec<String> = found.iter().map(|(_, _, t)| cap_diff(&tame(t), each)).collect();
+        let each = shares(&found.iter().map(|(_, _, b)| b.size()).collect::<Vec<_>>(), DIFF_MAX);
+        let text: Vec<String> = found.iter().zip(each).map(|((_, _, b), max)| tame(&b.text(max))).collect();
         Changes { text: text.join("\n"), root: self.root.clone() }
     }
 
@@ -322,9 +331,9 @@ fn take_snapshot(dir: &str) -> Option<Snapshot> {
     if top.0 == 0 && !root.is_empty() {
         return take_git_snap(&root).map(Snapshot::Git);
     }
-    let mut files = BTreeMap::new();
-    scan_plain(dir, "", 0, &off_of(dir), &mut files);
-    Some(Snapshot::Plain(files))
+    let mut snap = PlainSnap::default();
+    scan_plain(dir, "", 0, &off_of(dir), &mut snap);
+    Some(Snapshot::Plain(snap))
 }
 
 /// 放登录凭证的地方在 root 里面的（从它算起）：不测、不写进变更（guard.rs 的 `credentials_in`）
@@ -486,18 +495,16 @@ fn stamp_of(full: &str) -> Option<Stamp> {
     Some(Stamp { len, mtime, mtime_nsec, hash })
 }
 
-fn scan_plain(root: &str, rel_dir: &str, depth: usize, off: &[String], out: &mut BTreeMap<String, Stamp>) {
-    if out.len() >= PLAIN_FILES_MAX {
-        return;
-    }
+fn scan_plain(root: &str, rel_dir: &str, depth: usize, off: &[String], out: &mut PlainSnap) {
     let dir = if rel_dir.is_empty() { root.to_string() } else { path::join(root, rel_dir) };
     let Ok(names) = fs::listdir_sorted(&dir) else { return };
     for name in names {
-        if out.len() >= PLAIN_FILES_MAX {
-            break;
-        }
         if SKIP_DIRS.contains(&name.as_str()) {
             continue;
+        }
+        if out.files.len() >= PLAIN_FILES_MAX {
+            out.partial = true;
+            break;
         }
         let rel = if rel_dir.is_empty() { name.clone() } else { format!("{rel_dir}/{name}") };
         if is_off(off, &rel) {
@@ -507,10 +514,14 @@ fn scan_plain(root: &str, rel_dir: &str, depth: usize, off: &[String], out: &mut
         let Ok(st) = std::fs::symlink_metadata(&full) else { continue };
         if st.file_type().is_symlink() || st.is_file() {
             if let Some(s) = stamp_of(&full) {
-                out.insert(rel, s);
+                out.files.insert(rel, s);
             }
-        } else if depth < PLAIN_DEPTH_MAX && st.is_dir() {
-            scan_plain(root, &rel, depth + 1, off, out);
+        } else if st.is_dir() {
+            if depth < PLAIN_DEPTH_MAX {
+                scan_plain(root, &rel, depth + 1, off, out);
+            } else {
+                out.partial = true;
+            }
         }
     }
 }
@@ -525,46 +536,67 @@ struct Case {
     guessed: bool,
 }
 
-fn render_git_changes(cwd: &str, base: &GitSnap, now: &GitSnap, case: Case) -> String {
+/// 两个提交之间改了什么：一个文件一行、一个文件一份 diff（一份最多 FILE_PREVIEW_MAX）。old 是 None：从头算起（还没有提交的时候）
+fn between(root: &str, old: Option<&str>, new: &str, off: &[&str]) -> Option<(Vec<String>, Vec<String>)> {
+    let empty; // 空的那棵树的编号照仓库用的算法来
+    let old = match old {
+        Some(o) => o,
+        None => {
+            let (_, out) = run_git(root, &["hash-object", "-t", "tree", "/dev/null"]).filter(|r| r.0 == 0)?;
+            empty = String::from_utf8(out).ok()?;
+            empty.trim()
+        }
+    };
+    let args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--raw", "--patch", old, new];
+    let (_, out) = run_git(root, &[&args[..], off].concat()).filter(|r| r.0 == 0)?;
+    let text = String::from_utf8_lossy(&out);
+    // 前面一个文件一行（`:100644 100644 旧的 新的 M\t路径`），空一行，后面是 diff
+    let (raw, patch) = text.split_once("\n\n").unwrap_or((&text, ""));
+    let files = raw.lines().filter(|l| l.starts_with(':')).filter_map(|l| {
+        let (meta, paths) = l.split_once('\t')?;
+        let kind = meta.rsplit(' ').next()?.chars().next()?;
+        Some(format!("    {kind} {}", paths.replace('\t', " -> ")))
+    });
+    let (mut diffs, mut rest) = (Vec::new(), patch.trim_end());
+    while !rest.is_empty() {
+        let end = rest.find("\ndiff --git ").map_or(rest.len(), |i| i + 1);
+        diffs.push(format!("{}\n", cut_middle(rest[..end].trim_end(), FILE_PREVIEW_MAX)));
+        rest = &rest[end..];
+    }
+    Some((files.collect(), diffs))
+}
+
+fn render_git_changes(cwd: &str, base: &GitSnap, now: &GitSnap, case: Case) -> Option<Bundle> {
     let root = now.root.as_str();
-    let mut summary = Vec::new();
-    let mut details = Vec::new();
+    let (mut list, mut details) = (Vec::new(), Vec::new());
+    let mut items = 0; // 一共几项：提交算一项，里面的文件另起行
 
     // 1. 本轮发生了 git commit / reset（HEAD 变了）
     let off = pathspec_off(root);
     let off: Vec<&str> = off.iter().map(String::as_str).collect();
-    if base.head != now.head {
-        match (&base.head, &now.head) {
-            (Some(old_h), Some(new_h)) => {
-                let range = format!("{old_h}..{new_h}");
-                summary.push(format!("  [提交变更] {}..{}", short_sha(old_h), short_sha(new_h)));
-                let args = [&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", &range][..], &off].concat();
-                if let Some((0, out)) = run_git(root, &args) {
-                    let text = String::from_utf8_lossy(&out);
-                    if !text.trim().is_empty() {
-                        details.push(format!(
-                            "=== 本轮新增提交 ({}) ===\n{}\n",
-                            range,
-                            cut_middle(text.trim_end(), FILE_PREVIEW_MAX * 2)
-                        ));
-                    }
-                }
+    if let Some(new) = now.head.as_deref().filter(|_| base.head != now.head) {
+        let old = base.head.as_deref();
+        let what = match old {
+            Some(old) => {
+                details.push(format!("{PART_HEAD}本轮新增提交 ({old}..{new}) ===\n"));
+                format!("[提交变更] {}..{}", short_sha(old), short_sha(new))
             }
-            (None, Some(new_h)) => {
-                summary.push(format!("  [首个提交] {}", short_sha(new_h)));
-                let args =
-                    [&["show", "--no-color", "--no-ext-diff", "--no-textconv", "--format=oneline", "--unified=3", new_h][..], &off]
-                        .concat();
-                if let Some((0, out)) = run_git(root, &args) {
-                    let text = String::from_utf8_lossy(&out);
-                    if !text.trim().is_empty() {
-                        details.push(format!("=== 本轮新增首个提交 ===\n{}\n", cut_middle(text.trim_end(), FILE_PREVIEW_MAX * 2)));
-                    }
-                }
+            None => {
+                details.push(format!("{PART_HEAD}本轮新增首个提交 ===\n"));
+                format!("[首个提交] {}", short_sha(new))
             }
-            _ => {}
+        };
+        items += 1;
+        match between(root, old, new, &off) {
+            Some((files, diffs)) => {
+                list.push(format!("  {what}（{} 个文件）", files.len()));
+                list.extend(files);
+                details.extend(diffs);
+            }
+            None => list.push(format!("  {what}（改了什么没测出来：git 没有成功，在副本里看）")),
         }
     }
+    let committed = details.len();
 
     // 2. 工作区与暂存区里相对基线新变化的项
     let mut tracked_to_diff = Vec::new();
@@ -577,9 +609,10 @@ fn render_git_changes(cwd: &str, base: &GitSnap, now: &GitSnap, case: Case) -> S
         let status = String::from_utf8_lossy(&entry.xy).trim().to_string();
         let tag = if status.is_empty() { "M".to_string() } else { status };
         match &entry.orig {
-            Some(from) => summary.push(format!("  {tag} {from} -> {rel}")),
-            None => summary.push(format!("  {tag} {rel}")),
+            Some(from) => list.push(format!("  {tag} {from} -> {rel}")),
+            None => list.push(format!("  {tag} {rel}")),
         }
+        items += 1;
         if entry.xy == *b"??" && rel.ends_with('/') {
             details.push(format!("+++ 新增的文件夹: {rel}（里面是另一个仓库）\n"));
         } else if entry.xy == *b"??" {
@@ -598,17 +631,20 @@ fn render_git_changes(cwd: &str, base: &GitSnap, now: &GitSnap, case: Case) -> S
             continue;
         }
         if old.xy == *b"??" && !path::lexists(&path::join(root, rel)) {
-            summary.push(format!("  D {rel}"));
+            list.push(format!("  D {rel}"));
             details.push(format!("--- 已删除未跟踪的文件: {rel}\n"));
         } else if old.xy == *b"??" && base.head == now.head {
-            summary.push(format!("  ↺ {rel}（现在被忽略了）"));
+            list.push(format!("  ↺ {rel}（现在被忽略了）"));
         } else if old.xy != *b"??" && base.head == now.head {
-            summary.push(format!("  ↺ {rel}（已恢复为 HEAD 状态）"));
+            list.push(format!("  ↺ {rel}（已恢复为 HEAD 状态）"));
+        } else {
+            continue;
         }
+        items += 1;
     }
 
-    if summary.is_empty() {
-        return String::new();
+    if list.is_empty() {
+        return None;
     }
 
     for rel in tracked_to_diff {
@@ -640,12 +676,15 @@ fn render_git_changes(cwd: &str, base: &GitSnap, now: &GitSnap, case: Case) -> S
         let body = preview_file(&path::join(root, rel));
         details.push(format!("+++ 新增/修改未跟踪文件: {rel} ({len} 字节)\n{body}\n"));
     }
+    if committed > 0 && details.len() > committed {
+        details.insert(committed, format!("{PART_HEAD}还没提交的 ===\n"));
+    }
 
     if case.own {
         // 会话开在子目录里：写明路径从哪里算起，评审才找得到文件
         let from =
             if path::realpath(cwd) == root { String::new() } else { format!("；路径都从仓库的根目录 {root} 算起") };
-        return format_bundle("本轮检测到工作区实际变更", &from, &summary, &details);
+        return Some(Bundle { head: format!("{OWN}（共 {items} 项{from}）："), list, details });
     }
     let mut from = "；路径都从这个文件夹算起".to_string();
     if case.guessed {
@@ -654,55 +693,137 @@ fn render_git_changes(cwd: &str, base: &GitSnap, now: &GitSnap, case: Case) -> S
     if case.here == Here::Mentioned {
         from.push_str("；会话只在命令里提到过这里，也可能是别的会话改的");
     }
-    format_bundle(&format!("会话这一轮还去了 {root}，检测到那里的实际变更"), &from, &summary, &details)
+    Some(Bundle {
+        head: format!("会话这一轮还去了 {root}，检测到那里的实际变更（共 {items} 项{from}）："), list, details
+    })
 }
 
 /// others：另外测的几处（后面带 /）：它们里面的在那边说
-fn render_plain_changes(cwd: &str, base: &BTreeMap<String, Stamp>, now: &BTreeMap<String, Stamp>, others: &[String]) -> String {
+fn render_plain_changes(cwd: &str, base: &PlainSnap, now: &PlainSnap, others: &[String]) -> Option<Bundle> {
     let real = path::realpath(cwd);
     let ours = |rel: &&String| !others.iter().any(|o| path::join(&real, rel).starts_with(o.as_str()));
-    let all_keys: BTreeSet<&String> = base.keys().chain(now.keys()).filter(ours).collect();
-    let mut summary = Vec::new();
-    let mut details = Vec::new();
+    let all_keys: BTreeSet<&String> = base.files.keys().chain(now.files.keys()).filter(ours).collect();
+    let (mut list, mut details) = (Vec::new(), Vec::new());
 
     for rel in all_keys {
-        match (base.get(rel), now.get(rel)) {
+        match (base.files.get(rel), now.files.get(rel)) {
             (None, Some(st)) => {
-                summary.push(format!("  A {rel}"));
+                list.push(format!("  A {rel}"));
                 let body = preview_file(&path::join(cwd, rel));
                 details.push(format!("+++ 本轮新建文件: {rel} ({} 字节)\n{body}\n", st.len));
             }
             (Some(old), Some(cur)) if old != cur => {
-                summary.push(format!("  M {rel}"));
+                list.push(format!("  M {rel}"));
                 let body = preview_file(&path::join(cwd, rel));
                 details.push(format!("~~~ 本轮修改文件: {rel} ({} 字节)\n{body}\n", cur.len));
             }
-            (Some(_), None) => {
-                summary.push(format!("  D {rel}"));
+            // 还在的不是删掉了：前面多了文件，它排到看的那几千个以外去了
+            (Some(_), None) if !path::lexists(&path::join(cwd, rel)) => {
+                list.push(format!("  D {rel}"));
                 details.push(format!("--- 本轮删除文件: {rel}\n"));
             }
             _ => {}
         }
     }
-    if summary.is_empty() {
-        return String::new();
-    }
-    format_bundle("本轮检测到工作区实际变更", "", &summary, &details)
+    let seen = now.files.len();
+    let from = if now.partial {
+        format!("；文件太多或者太深，只看了其中 {seen} 个，别处改没改不知道")
+    } else {
+        String::new()
+    };
+    (!list.is_empty()).then(|| Bundle { head: format!("{OWN}（共 {} 项{from}）：", list.len()), list, details })
 }
 
-/// from：路径从哪里算起、该留意什么
-fn format_bundle(title: &str, from: &str, summary: &[String], details: &[String]) -> String {
-    let mut out = format!("{title}（共 {} 项{from}）：\n{}\n", summary.len(), summary.join("\n"));
-    if !details.is_empty() {
+/// 会话自己的文件夹在开头怎么说
+const OWN: &str = "本轮检测到工作区实际变更";
+/// 内容分两段（提交了的、没提交的），每一段的标题：不算一份
+const PART_HEAD: &str = "=== ";
+
+/// 一处的变更
+#[derive(Default)]
+struct Bundle {
+    /// 头一行：在哪、几项、路径从哪里算起、该留意什么
+    head: String,
+    /// 改了哪些，一个文件一行
+    list: Vec<String>,
+    /// 内容，一个文件一份
+    details: Vec<String>,
+}
+
+impl Bundle {
+    fn size(&self) -> usize {
+        self.head.len() + 2 + self.list.iter().chain(&self.details).map(|s| s.len() + 1).sum::<usize>()
+    }
+
+    /// 写给评审的，最多 max 个字节。放不下的：清单最多占四分之一，内容小的全给、大的平分剩下的地方；没列的、没放的有多少写清楚
+    fn text(&self, max: usize) -> String {
+        let whole = self.size() <= max;
+        let mut out = format!("{}\n", self.head);
+        let (mut room, mut listed) = (if whole { usize::MAX } else { max / 4 }, 0);
+        for l in &self.list {
+            if l.len() >= room {
+                break;
+            }
+            room -= l.len() + 1;
+            out.push_str(l);
+            out.push('\n');
+            listed += 1;
+        }
+        if listed < self.list.len() {
+            let more = self.list.len() - listed;
+            out.push_str(&format!("  …（太长，还有 {more} 行没列：在副本里跑 git status、git diff --stat 看）\n"));
+        }
+        if self.details.is_empty() {
+            return out;
+        }
         out.push('\n');
-        for d in details {
-            out.push_str(d);
+        let left = if whole { self.size() } else { max.saturating_sub(out.len() + 200) };
+        let given = &self.details[..self.details.len().min(if whole { usize::MAX } else { left / SHARE_MIN })];
+        for (d, n) in given.iter().zip(shares(&given.iter().map(|d| d.len() + 1).collect::<Vec<_>>(), left)) {
+            out.push_str(&shrink(d, n));
             if !out.ends_with('\n') {
                 out.push('\n');
             }
         }
+        let more = self.details[given.len()..].iter().filter(|d| !d.starts_with(PART_HEAD)).count();
+        if more > 0 {
+            out.push_str(&format!(
+                "…（太长，还有 {more} 份内容没放：照上面的清单读磁盘上的文件，提交了的在副本里跑 git diff 看）\n"
+            ));
+        }
+        out
+    }
+}
+
+/// 一共 max，几份各给多少：小的全给，大的平分剩下的
+fn shares(sizes: &[usize], max: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by_key(|&i| sizes[i]);
+    let (mut left, mut out) = (max, vec![0; sizes.len()]);
+    for (k, &i) in order.iter().enumerate() {
+        out[i] = sizes[i].min(left / (sizes.len() - k));
+        left -= out[i];
     }
     out
+}
+
+/// 一份内容最多 max 个字节：留开头的三分之二、结尾的三分之一，断在行上（一行很长的断在中间）
+fn shrink(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    const CUT: &str = "\n…（地方不够，中间省略了：要用到就读磁盘上的文件）…\n";
+    if s.len() <= max {
+        return s.into();
+    }
+    let third = max.saturating_sub(CUT.len()) / 3;
+    let (mut a, mut b) = (third * 2, s.len() - third);
+    while !s.is_char_boundary(a) {
+        a -= 1;
+    }
+    while !s.is_char_boundary(b) {
+        b += 1;
+    }
+    let head = s[..a].rfind('\n').filter(|i| *i > a / 2).unwrap_or(a);
+    let tail = s[b..].find('\n').filter(|i| *i < third / 2).map_or(b, |i| b + i + 1);
+    format!("{}{CUT}{}", &s[..head], &s[tail..]).into()
 }
 
 fn preview_file(full: &str) -> String {
@@ -727,17 +848,6 @@ fn preview_file(full: &str) -> String {
 fn short_sha(s: &str) -> &str {
     let end = s.char_indices().nth(8).map_or(s.len(), |(i, _)| i);
     &s[..end]
-}
-
-fn cap_diff(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n…（以上仅展示前 {} KB 变更明细；其余变更文件请按顶部清单直接读取磁盘文件核实）\n", &s[..end], max / 1000)
 }
 
 #[cfg(test)]
@@ -874,6 +984,99 @@ pub(super) mod tests {
         git(&pkg, &["init", "-q"]);
         let d = tr.diff(1);
         assert!(d.starts_with("本轮检测到工作区实际变更（共 1 项）：\n  ?? a.txt\n") && d.contains("\n旧的\n"), "{d}");
+    }
+
+    /// 提交了的：改了哪些文件一个个列出来，各自的 diff 各切各的，一个大的盖不掉别的；还没有过提交的仓库也一样
+    #[test]
+    fn every_file_of_a_commit_is_shown() {
+        let tmp = Tmp::new("commit");
+        let put = |name: &str, text: &str| std::fs::write(path::join(&tmp.0, name), text).unwrap();
+        let long = |w: &str| (0..4000).map(|i| format!("{w} {i}\n")).collect::<String>();
+        put("a.txt", &long("旧的"));
+        put("old name.txt", &long("不变"));
+        repo(&tmp.0);
+        let mut tr = WorkspaceTracker::new(&tmp.0);
+        put("a.txt", &long("新的"));
+        put("b.txt", "小的\n");
+        git(&tmp.0, &["mv", "old name.txt", "改名.txt"]);
+        git(&tmp.0, &["add", "."]);
+        git(&tmp.0, &["commit", "-q", "-m", "work"]);
+        put("c.txt", "没提交的\n");
+        let d = tr.diff(1);
+        assert!(d.starts_with("本轮检测到工作区实际变更（共 2 项）：\n  [提交变更] "), "{d}");
+        let list = "（3 个文件）\n    M a.txt\n    A b.txt\n    R old name.txt -> 改名.txt\n  ?? c.txt\n\n=== 本轮新增提交 (";
+        assert!(d.contains(list), "{d}");
+        assert!(d.contains("-旧的 0\n") && d.contains("+新的 3999\n") && d.contains("（已省略中间 "), "{d}");
+        assert!(d.contains("\n+小的\n") && d.contains("\nrename to 改名.txt\n"), "{d}");
+        assert!(d.contains("\n=== 还没提交的 ===\n+++ 新增/修改未跟踪文件: c.txt"), "{d}");
+
+        let empty = Tmp::new("firstcommit");
+        git(&empty.0, &["init", "-q"]);
+        let mut tr = WorkspaceTracker::new(&empty.0);
+        std::fs::write(path::join(&empty.0, "a.txt"), "头一个\n").unwrap();
+        repo(&empty.0);
+        let d = tr.diff(1);
+        assert!(d.contains("  [首个提交] ") && d.contains("（1 个文件）\n    A a.txt\n") && d.contains("\n+头一个\n"), "{d}");
+    }
+
+    /// 放不下的：没列的、没放的有多少写清楚，加起来一个不少；小的整份给，大的只切它自己
+    #[test]
+    fn what_does_not_fit_is_counted() {
+        let many = Bundle {
+            head: "头".into(),
+            list: (0..5000).map(|i| format!("  A 文件{i}")).collect(),
+            details: (0..5000).map(|i| format!("+++ 文件{i}\n{}", "内容\n".repeat(i % 60 * 7))).collect(),
+        };
+        let left = |text: &str, unit: &str| {
+            let end = text.find(unit)?;
+            text[..end].rsplit_once("还有 ")?.1.parse::<usize>().ok()
+        };
+        for max in [1500, 9000, DIFF_MAX, usize::MAX] {
+            let t = many.text(max);
+            assert!(t.len() <= max && t.starts_with("头\n"), "{max}：{}", t.len());
+            assert_eq!(t.matches("\n  A 文件").count() + left(&t, " 行没列").unwrap_or(0), 5000, "{max}");
+            assert_eq!(t.matches("+++ 文件").count() + left(&t, " 份内容没放").unwrap_or(0), 5000, "{max}");
+            assert_eq!(t.contains("还有 "), max < usize::MAX, "{max}");
+        }
+        let small = ["=== 提交 ===\n", "小的一\n", "小的二\n"];
+        let one = Bundle {
+            head: "头".into(),
+            list: vec!["  M a".into()],
+            details: [&"一行很长".repeat(20_000), small[0], small[1], small[2]].map(String::from).into(),
+        };
+        let t = one.text(9000);
+        assert!(t.len() <= 9000 && t.len() > 8000 && small.iter().all(|s| t.contains(s)), "{}", t.len());
+        assert!(t.contains("中间省略了") && !t.contains("还有 "), "{t}");
+        // 切哪里都不越界、不切坏字；开头结尾都留着
+        let text = "头一行\n".to_string() + &"中间的 middle\n".repeat(300) + "最后一行\n";
+        for max in 200..1200 {
+            let s = shrink(&text, max);
+            assert!(s.len() <= max && s.starts_with("头一行\n") && s.ends_with("\n最后一行\n"), "{max}：{s}");
+        }
+        for (sizes, max) in [(vec![], 10), (vec![5, 1, 9], 100), (vec![50, 1, 90, 90], 100), (vec![7; 9], 10)] {
+            let got = shares(&sizes, max);
+            assert!(got.iter().sum::<usize>() <= max && got.iter().zip(&sizes).all(|(g, s)| g <= s), "{sizes:?} {got:?}");
+        }
+        assert_eq!(shares(&[50, 1, 90, 90], 100), [33, 1, 33, 33]);
+    }
+
+    /// 不是仓库的文件夹：太深、太多，没看全的说一声；还在的不说成删掉了
+    #[test]
+    fn a_plain_folder_not_seen_whole() {
+        let tmp = Tmp::new("deep");
+        let deep = path::join(&tmp.0, "1/2/3/4/5");
+        std::fs::create_dir_all(&deep).unwrap();
+        let mut tr = WorkspaceTracker::new(&tmp.0);
+        std::fs::write(path::join(&deep, "x.txt"), "x").unwrap();
+        std::fs::write(path::join(&tmp.0, "top.txt"), "上面的").unwrap();
+        let d = tr.diff(1);
+        let head = "本轮检测到工作区实际变更（共 1 项；文件太多或者太深，只看了其中 1 个，别处改没改不知道）：\n  A top.txt\n";
+        assert!(d.starts_with(head), "{d}");
+        let Some(Snapshot::Plain(now)) = take_snapshot(&tmp.0) else { panic!() };
+        let gone = PlainSnap { files: BTreeMap::new(), partial: true };
+        assert!(render_plain_changes(&tmp.0, &now, &gone, &[]).is_none());
+        std::fs::remove_file(path::join(&tmp.0, "top.txt")).unwrap();
+        assert_eq!(render_plain_changes(&tmp.0, &now, &gone, &[]).unwrap().list, ["  D top.txt"]);
     }
 
     #[test]
@@ -1106,9 +1309,9 @@ pub(super) mod tests {
             std::fs::create_dir_all(path::dirname(&p)).unwrap();
             std::fs::write(p, "x\n").unwrap();
         }
-        let mut files = BTreeMap::new();
-        scan_plain(&tmp.0, "", 0, &["ssh".to_string()], &mut files);
-        assert_eq!(files.keys().collect::<Vec<_>>(), ["a/ssh/b", "sshx/a"]);
+        let mut snap = PlainSnap::default();
+        scan_plain(&tmp.0, "", 0, &["ssh".to_string()], &mut snap);
+        assert_eq!(snap.files.keys().collect::<Vec<_>>(), ["a/ssh/b", "sshx/a"]);
         let off = ["a/b".to_string()];
         assert!(is_off(&off, "a/b/c") && is_off(&off, "a/b") && !is_off(&off, "a/bc") && !is_off(&off, "a"));
     }
