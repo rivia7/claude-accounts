@@ -489,7 +489,7 @@ final class AppModel {
     @ObservationIgnored private var liveGeneration = 0
     @ObservationIgnored private var appsDebounce: Task<Void, Never>?
     /// 允许自动更新、等着桌面客户端退出（ClientUpdatesDoc.autoInstallPending）：它退出后过这么久检查一次（cca 装上）。
-    /// 它的辅助进程比主程序晚几秒退出，还在的话 cca 接着等
+    /// 留几秒给它自己的更新程序：它下载过的更新也在这时候装
     @ObservationIgnored var autoInstallSettle: TimeInterval = 5
     @ObservationIgnored private var autoInstallKick: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
@@ -4298,6 +4298,10 @@ final class AppModel {
                     self.finish(result, failureTitle: "客户端更新未完成", success: message)
                 }
             }
+            // 安装没开始（凭据过期了、客户端自己先更新了）：那一行还是旧的，重新读一次
+            if activity == .install, doc == nil, let failure = result.failure, failure.reason != .cancelled {
+                await self.loadClientUpdates()
+            }
             if activity == .install || (activity == .check && doc?.clients.contains(where: { $0.status == "updated" }) == true) {
                 await self.loadState()
             }
@@ -4552,7 +4556,7 @@ final class AppModel {
     }
 
     /// Claude App / ChatGPT App 启动或退出：稍等一下再读 state（多开时会连着来好几个通知）。只有客户端更新关心的桌面 App
-    /// （Gemini 和它菜单栏里的启动器，没有按账号开的实例：accountApps 为 false）不读 state，只看要不要装等着的更新
+    /// （Gemini，没有按账号开的实例：accountApps 为 false）不读 state，只看有没有更新在等它退出
     func desktopAppsChanged(terminated: Bool = false, accountApps: Bool = true) {
         guard phase == .ready else { return }
         if accountApps {
@@ -4563,14 +4567,20 @@ final class AppModel {
                 if self.isVisible { await self.loadState() } else { self.dirty = true }
             }
         }
-        // 允许自动更新、下载好了在等桌面客户端退出：退出了就检查一次（cca 装上），不用等到 15 分钟以后
-        if terminated, clientUpdates?.autoInstallPending == true {
+        guard terminated else { return }
+        if clientUpdates?.autoInstallPending == true {
+            // 允许自动更新、下载好了在等桌面客户端退出：退出了就检查一次（cca 装上），不用等到 15 分钟以后。
+            // 它自己的更新程序可能还在装，或者正好有别的检查在跑：还在等就过一会儿再看一次
             autoInstallKick?.cancel()
             autoInstallKick = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(0, self?.autoInstallSettle ?? 5) * 1_000_000_000))
-                guard !Task.isCancelled, let self else { return }
-                self.checkClientUpdates(manual: false)
+                for settles in [1.0, 6.0] {
+                    try? await Task.sleep(nanoseconds: UInt64(max(0, self?.autoInstallSettle ?? 5) * settles * 1_000_000_000))
+                    guard !Task.isCancelled, let self, self.clientUpdates?.autoInstallPending == true else { return }
+                    self.checkClientUpdates(manual: false)
+                }
             }
+        } else if clientUpdates?.waitingForQuit == true {
+            refreshClientUpdates()   // 点了安装、因为它还开着没装成的：退出了，那一行回到「可以安装了」
         }
     }
 

@@ -2,9 +2,12 @@
 
 use super::pyv::*;
 use super::{
-    bytes_strip, cli, cu, cu_build, cu_bundle, cu_content, cu_private, cu_root, cu_run, cu_save_state, cu_snapshot,
+    bytes_strip, casefold, cli, cu, cu_build, cu_bundle, cu_content, cu_private, cu_root, cu_run, cu_save_state, cu_snapshot,
     cu_validate_plan, cu_verify_archive, extract, strs, ClientUpdateLock, CU_APP_MANAGEMENT,
 };
+use crate::cmd::presence::app_proc_re;
+use crate::core::model::{acct_id, is_api, name_of, table_quiet};
+use crate::core::tool::tools;
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::obj::{Dict, V};
 use crate::py::shutil::{self, TemporaryDirectory};
@@ -55,7 +58,77 @@ pub(super) fn path_in_command(path: &str, command: &str) -> bool {
     false
 }
 
-/// 没有进程在用这些路径、这个产品的更新器也没在跑，才能动程序；有就是 running
+/// 这个路径在 `ps` 的输出里怎么写：起它时的环境是 `LANG=C`（`cu_environment`；别的进程的命令行里有什么字符，一行都不会拆错），非 ASCII 的
+/// 字节打成 `M-…`，和 `cat -v` 一样，只有 0xA0 是 `\240`（2026-12-27 在 macOS 27.3 上照 UTF-8 用得到的每个字节核对过）
+pub(super) fn ps_text(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        match (b < 0x80, b & 0x7f) {
+            (true, c) => out.push(c as char),
+            (false, 0x20) => out.push_str("\\240"),
+            (false, c) => {
+                out.push('M');
+                let (sign, c) = if c < 0x20 || c == 0x7f { ('^', c ^ 0x40) } else { ('-', c) };
+                out.push(sign);
+                out.push(c as char);
+            }
+        }
+    }
+    out
+}
+
+/// 这个进程是不是这台 Mac 上别的用户的（切换了用户、那边没退出）：信号 0 只问能不能发，不让发的是别人的
+fn other_user(pid: &str) -> bool {
+    #[cfg(test)]
+    if let Some(theirs) = super::tests::on_other_user(pid) {
+        return theirs;
+    }
+    let Ok(pid) = pid.parse::<libc::pid_t>() else { return false };
+    // SAFETY: 信号 0 什么都不发
+    pid > 0 && unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// 开着的这一份是谁的（接在客户端名字前面的那几个字）：cca 给账号开的带着那个账号的资料目录（`--user-data-dir`），别的 macOS 用户的要到
+/// 那边去退出。平常那样直接打开的是 None
+fn opened_by(pid: &str, command: &str) -> Option<String> {
+    if other_user(pid) {
+        return Some("这台 Mac 上别的用户打开的".to_string());
+    }
+    let tool = tools().iter().find(|t| t.name == cu().id)?; // Claude、ChatGPT；Gemini 的 App 不按账号打开
+    let theirs = |key: &str| {
+        let desk = path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), "desktop"]);
+        app_proc_re(tool, &desk).is_some_and(|re| re.found(command))
+    };
+    let (key, _) = table_quiet(tool)?.items().into_iter().find(|(key, v)| !is_api(v) && theirs(key))?;
+    Some(format!("账号「{}」的", name_of(&key)))
+}
+
+/// 还开着的那句话：开着的是哪一份（几份就说几份、各是谁的），怎么才算退出
+fn still_open(open: &[Option<String>]) -> String {
+    let label = cu().label;
+    let (who, all) = match open {
+        [None] => (format!("{label} "), ""),
+        [Some(by)] => (format!("{by} {label} "), ""),
+        many => {
+            let mut each: Vec<&str> = Vec::new();
+            for by in many {
+                let by = by.as_deref().unwrap_or("直接打开的");
+                if !each.contains(&by) {
+                    each.push(by);
+                }
+            }
+            (format!("{} 个 {label}（{}）", many.len(), each.join("、")), "都")
+        }
+    };
+    format!("{who}还开着，{all}退出后才能安装（按 ⌘Q，只关窗口不算退出）")
+}
+
+/// 客户端退出了才能动程序：主程序还开着是 running，它自己的更新程序正在换是 busy。
+///
+/// 只看这两样。退出以后还留着的辅助进程不算：浏览器扩展起的 chrome-native-host（浏览器开着它就一直在）、没收走的 MCP 服务、系统起的扩展和
+/// 代理、Gemini 菜单栏里的启动器。它们接着用已经载入的那一份，官方的更新程序也只等主程序退出；只是命令行里写着这个路径的别的程序更不算。
+/// 三个 App 的 `Contents/MacOS` 里都只有主程序，辅助的都在 Helpers、Frameworks、Resources 这些地方。
+/// paths 是这个 App 现在可能在的几处：原来的位置、挪开的旧版、准备换上的新版
 pub fn cu_no_processes(paths: &[V]) -> R<()> {
     let cu = cu();
     let executables = cu_run(&strs(&["/bin/ps", "-axww", "-o", "pid=,comm="]), "/private/tmp", 20.0, None)?;
@@ -67,33 +140,38 @@ pub fn cu_no_processes(paths: &[V]) -> R<()> {
     {
         return cu_error("blocked", "无法核验客户端进程，未替换程序");
     }
-    let mut commands: HashMap<String, String> = HashMap::new();
+    let mut programs: HashMap<String, String> = HashMap::new();
     for line in text::splitlines(&String::from_utf8_lossy(&executables.stdout)) {
         let Some((pid, comm)) = ps_line(line) else {
             return cu_error("blocked", "客户端进程列表无法完整解析，未替换程序");
         };
-        commands.insert(pid.to_string(), comm.to_string());
+        programs.insert(pid.to_string(), comm.to_string());
     }
+    let mut apps = Vec::new();
+    for p in paths {
+        let V::Str(p) = p else {
+            return type_error(format!("decoding to str: need a bytes-like object, {} found", type_name(p)));
+        };
+        apps.extend([ps_text(p), ps_text(&casefold::nfd(p))]); // 同一个名字的两种 Unicode 写法
+    }
+    let (mut open, mut updating) = (Vec::new(), false);
     for line in text::splitlines(&String::from_utf8_lossy(&result.stdout)) {
         let Some((pid, command)) = ps_line(line) else {
             return cu_error("blocked", "客户端进程列表无法完整解析，未替换程序");
         };
-        let mut target_match = false;
-        for p in paths {
-            // re.escape(path)：不是文字是 TypeError
-            let V::Str(p) = p else {
-                return type_error(format!("decoding to str: need a bytes-like object, {} found", type_name(p)));
-            };
-            if path_in_command(p, command) {
-                target_match = true;
-                break;
-            }
+        if apps.iter().any(|app| command.strip_prefix(app.as_str()).is_some_and(|rest| rest.starts_with("/Contents/MacOS/"))) {
+            open.push(opened_by(pid, command));
+            continue;
         }
-        let executable = commands.get(pid).map_or("", |s| s.as_str());
-        let updater = executable.contains(cu.bundle) && cu.updater.iter().any(|word| executable.contains(word));
-        if target_match || updater {
-            return cu_error("running", format!("请先退出所有 {} 窗口及后台进程{}，再确认安装", cu.label, cu.quit_note));
-        }
+        let program = programs.get(pid).map_or(command, |s| s.as_str()); // 两次 ps 之间才起来的，只有整条命令行可看
+        updating |= cu.updater.iter().any(|word| program.contains(word))
+            && (program.contains(cu.bundle) || apps.iter().any(|app| path_in_command(app, command)));
+    }
+    if !open.is_empty() {
+        return cu_error("running", still_open(&open));
+    }
+    if updating {
+        return cu_error("busy", format!("{} 正在安装它自己下载的更新，等它装完再检查一次", cu.label));
     }
     Ok(())
 }

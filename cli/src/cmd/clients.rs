@@ -60,6 +60,8 @@ const CU_OMAHA: &str = "https://update.googleapis.com/service/update2/json";
 /// Omaha 说有新版本、后台来问的这次不给时那一行的说明（feed::Answer::Later）：它只给后台的检查限流，用户在等的给
 const CU_THROTTLED: &str =
     "Google 还没有把新版本自动推送给这台 Mac：点「立即检查」可以现在下载（终端里运行 cca clients check --force）";
+/// 装着的已经不比官方的旧
+const CU_SAME: &str = "当前客户端已是相同或更新版本";
 /// 用户在等、它也不给时的
 const CU_WITHHELD: &str = "有新版本，但 Google 暂时没有推送给这台 Mac，过几个小时再检查";
 /// Omaha 说这个地区不提供这个 App（`restricted`）时的
@@ -98,11 +100,9 @@ pub struct Client {
     pub asar: bool,
     /// 安装包是 CRX3（Chrome 扩展的格式：一段签名头后面接着 zip，zip 里除了这个 .app 还有它自己的 manifest.json、_metadata/）
     pub crx3: bool,
-    /// 更新器进程的名字里有的字样（`Sparkle|Autoupdate|Updater\.app`、`ShipIt|Squirrel`）。Gemini 的更新器在 App 自己和它的
-    /// GeminiAppLauncher 里（都在程序目录里，按路径就认得出来），没有另外的进程
+    /// 它自己的更新程序的进程，名字里有的字样（`Sparkle|Autoupdate|Updater\.app`、`ShipIt|Squirrel`）：正在跑就是正在换程序，等它换完。
+    /// Gemini 的更新器在它菜单栏的启动器里，没有另外的进程、看不出它在不在换：靠替换前后核对程序（`cu_moved_matches` 那几步）
     pub updater: &'static [&'static str],
-    /// 退出客户端时容易漏掉的，接在「请先退出所有 … 窗口及后台进程」后面：Gemini 关掉窗口以后，菜单栏里的启动器还开着
-    pub quit_note: &'static str,
     pub command: &'static str,
     pub own_dir: &'static str,
     pub npm: &'static str,
@@ -125,7 +125,6 @@ pub static CU_CODEX: Client = Client {
     asar: true,
     crx3: false,
     updater: &["Sparkle", "Autoupdate", "Updater.app"],
-    quit_note: "",
     command: NOT_CLI.0,
     own_dir: NOT_CLI.1,
     npm: NOT_CLI.2,
@@ -145,13 +144,13 @@ pub static CU_CLAUDE: Client = Client {
     asar: true,
     crx3: false,
     updater: &["ShipIt", "Squirrel"],
-    quit_note: "",
     command: NOT_CLI.0,
     own_dir: NOT_CLI.1,
     npm: NOT_CLI.2,
 };
 /// Gemini 的桌面 App（原生的程序，不是 Electron）：更新源是 Google 的 Omaha，安装包是 CRX3。菜单栏里的启动器
-/// （Contents/Helpers/GeminiAppLauncher.app，com.google.GeminiMacOS.launcher）关掉窗口以后还开着，它也退出了才能装
+/// （Contents/Helpers/GeminiAppLauncher.app，com.google.GeminiMacOS.launcher）在 App 退出以后还开着，不用管它：Google 自己的更新程序
+/// 就在它里面，也是趁它开着换的
 pub static CU_GEMINI: Client = Client {
     id: "gemini",
     label: "Gemini",
@@ -167,7 +166,6 @@ pub static CU_GEMINI: Client = Client {
     asar: false,
     crx3: true,
     updater: &[],
-    quit_note: "（包括菜单栏里的 Gemini 图标：点它选退出）",
     command: NOT_CLI.0,
     own_dir: NOT_CLI.1,
     npm: NOT_CLI.2,
@@ -188,7 +186,6 @@ pub static CU_CCA_CHROMIUM: Client = Client {
     asar: false,
     crx3: false,
     updater: &[],
-    quit_note: "",
     command: NOT_CLI.0,
     own_dir: NOT_CLI.1,
     npm: NOT_CLI.2,
@@ -208,7 +205,6 @@ pub static CU_CLAUDE_CLI: Client = Client {
     asar: false,
     crx3: false,
     updater: &[],
-    quit_note: "",
     command: "claude",
     own_dir: ".local/share/claude/versions",
     npm: "@anthropic-ai/claude-code",
@@ -228,7 +224,6 @@ pub static CU_CODEX_CLI: Client = Client {
     asar: false,
     crx3: false,
     updater: &[],
-    quit_note: "",
     command: "codex",
     own_dir: ".codex/packages/standalone",
     npm: "@openai/codex",
@@ -249,7 +244,6 @@ pub static CU_AGY_CLI: Client = Client {
     asar: false,
     crx3: false,
     updater: &[],
-    quit_note: "",
     command: "agy",
     own_dir: ".local/bin",
     npm: "",
@@ -1367,11 +1361,11 @@ fn cu_validate_plan(state: &Dict, token: &V) -> R<V> {
         return Ok(V::Dict(kernel::cu_kernel_validate(&stage)?));
     }
     let target = cu_snapshot(&cu_target()?, true)?;
+    if cu_build(&sub2(&V::Dict(stage.clone()), "metadata", "build")?)? <= cu_build(&target.at("build"))? {
+        return cu_error("current", CU_SAME); // 退出客户端以后、点安装以前，它自己的更新程序先装上了
+    }
     if !stage.get("target").is_some_and(|t| V::Dict(target.clone()).eq_py(&t)) {
         return cu_error("needs_recheck", "客户端已被其他更新器修改，请重新检查");
-    }
-    if cu_build(&sub2(&V::Dict(stage.clone()), "metadata", "build")?)? <= cu_build(&target.at("build"))? {
-        return cu_error("needs_recheck", "不会覆盖相同或更新的客户端版本");
     }
     let archive = path::join(&cu_root(false)?, "package.zip");
     cu_private(&archive, false, false)?;
@@ -1388,6 +1382,12 @@ fn cu_light(snapshot: &V) -> R<V> {
         V::Dict(d) => Ok(V::Dict(Dict::from_pairs(d.items().into_iter().filter(|(k, _)| &**k != "hashes")))),
         other => attr_error(format!("'{}' object has no attribute 'items'", type_name(other))),
     }
+}
+
+/// 装着的客户端和下载好的那一份核对时的不一样了（不算程序文件的摘要，只看版本和文件是不是原来那几个）
+fn cu_changed(stage: &Dict, installed: &Dict) -> R<bool> {
+    let staged_for = stage.get("target").unwrap_or_else(|| V::Dict(Dict::new()));
+    Ok(!cu_light(&V::Dict(installed.clone()))?.eq_py(&cu_light(&staged_for)?))
 }
 
 /// 一种客户端给界面看的那一行
@@ -1416,31 +1416,33 @@ fn cu_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dict> {
         if let Some(V::Dict(stage)) = state.get("stage") {
             let metadata = at(&stage, "metadata")?;
             let (version, build) = (sub(&metadata, "version")?, sub(&metadata, "build")?);
+            if cu_build(&build)? <= cu_build(&snapshot.at("build"))? {
+                // 下载好以后，客户端自己的更新程序先装上了：没有要装的（下一次检查时清掉，cu_overtaken）
+                row.set("status", "current");
+                row.set("message", CU_SAME);
+                return Ok(());
+            }
             row.set("staged_version", version.clone());
             row.set("package_version", version.clone());
             row.set("package_build", build.clone());
             let archive = path::join(&cu_root(false)?, "package.zip");
             cu_private(&archive, false, false)?;
-            let staged_for = stage.get("target").unwrap_or_else(|| V::Dict(Dict::new()));
-            let moved = !cu_light(&V::Dict(snapshot.clone()))?.eq_py(&cu_light(&staged_for)?) || {
+            let moved = cu_changed(&stage, &snapshot)? || {
                 let now = cu_file_id(&archive)?;
                 !stage.get("archive_identity").is_some_and(|id| now.eq_py(&id))
             };
             if moved {
                 row.set("status", "needs_recheck");
                 row.set("message", "客户端版本或程序内容已变化，请重新检查更新");
-            } else if matches!(state.get("status"), Some(V::Str(s)) if matches!(&*s, "staged" | "running"))
-                && cu_build(&build)? > cu_build(&snapshot.at("build"))?
-            {
+            } else if matches!(state.get("status"), Some(V::Str(s)) if matches!(&*s, "staged" | "running")) {
                 row.set("install_token", at(&stage, "token")?);
                 row.set("can_install", true);
-                // 允许自动更新、上次要装时客户端开着（cu_auto）：等它退出
+                // 允许自动更新、上次要装时客户端开着（cu_auto）：等它退出。为什么在等照那时记下的说（4.1.26 及以前只记了 true）
                 if state.truthy("auto_wait") && cu_auto_install() {
+                    let why =
+                        state.str("auto_wait").map_or(format!("{} 还开着，退出后才能安装", cu.label), |s| s.to_string());
                     row.set("auto_install_pending", true);
-                    row.set(
-                        "message",
-                        format!("已下载好 {}：{} 还开着{}，退出后自动安装", version.py_str(), cu.label, cu.quit_note),
-                    );
+                    row.set("message", format!("已下载好 {}，等着自动安装。{why}", version.py_str()));
                 }
             }
         }
@@ -1468,9 +1470,11 @@ fn cu_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dict> {
         if !(refused && row.truthy("can_install")) {
             row.set("status", if refused { "blocked" } else { status.as_str() });
             row.set("message", message.as_str());
-            row.set("install_token", V::None);
-            row.set("can_install", false);
-            row.set("auto_install_pending", false);
+            if status != "running" {
+                row.set("install_token", V::None);
+                row.set("can_install", false);
+                row.set("auto_install_pending", false);
+            } // 只是还开着：下载好的照样能装，退出以后再点一次就行，不用重新检查
         }
     }
     let waiting = state.get("needs").is_some_and(|n| n.as_str() == Some(CU_APP_MANAGEMENT));
@@ -1577,15 +1581,45 @@ fn cu_staged_newer(state: &Dict, target: &Dict) -> R<Option<Dict>> {
     Ok((cu_build(&metadata.at("build"))? > cu_build(&target.at("build"))?).then_some(metadata))
 }
 
+/// 还没到再去问官方的时候，看下载好的那一份还用不用得着：cca 在等客户端退出，它自己的更新程序常常在它一退出时就先装了。装着的已经不比
+/// 下载好的旧，就没有要装的了，记成已是最新；换了版本、还是比下载好的旧的返回 true：现在就重新查（那一份是照原来的程序核对的），不等到
+/// 几个小时以后。看不出来的照旧
+fn cu_overtaken(state: &Dict) -> R<bool> {
+    let Some(V::Dict(stage)) = state.get("stage") else { return Ok(false) };
+    if cu().cli || cu().kernel {
+        return Ok(false);
+    }
+    let look = || -> R<(bool, bool)> {
+        let installed = cu_snapshot(&cu_target()?, false)?;
+        let done = cu_build(&sub2(&V::Dict(stage.clone()), "metadata", "build")?)? <= cu_build(&installed.at("build"))?;
+        Ok((done, cu_changed(&stage, &installed)?))
+    };
+    match look() {
+        Ok((true, _)) => {}
+        Ok((false, changed)) => return Ok(changed),
+        Err(e) if caught(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    for k in ["stage", "needs", "auto_wait"] {
+        state.pop(k);
+    }
+    state.set("status", "current");
+    state.set("message", CU_SAME);
+    cu_save_state(state)?;
+    Ok(false)
+}
+
 /// 检查一种客户端：到时间了（或者 force：用户点了「立即检查」、正在等）就问官方有没有新版，有就下载、验证、暂存。返回的还是那个 state
 fn cu_check(state: &Dict, force: bool) -> R<()> {
     let root = cu_root(true)?;
     if !force {
+        let off = cu_mode() == "off";
         // time.time() - state.get('checked_epoch', 0) < CU_CHECK_INTERVAL
-        if cu_mode() == "off"
-            || time() - Num::of(&state.get("checked_epoch").unwrap_or(V::Int(0)), "-")?.f()? < CU_CHECK_INTERVAL as f64
-        {
-            return Ok(());
+        if off || time() - Num::of(&state.get("checked_epoch").unwrap_or(V::Int(0)), "-")?.f()? < CU_CHECK_INTERVAL as f64 {
+            let again = cu_overtaken(state)?;
+            if off || !again {
+                return Ok(());
+            }
         }
     }
     if cu().cli {
@@ -1630,7 +1664,7 @@ fn cu_check(state: &Dict, force: bool) -> R<()> {
             if cu_build(&metadata.at("build"))? <= cu_build(&target.at("build"))? {
                 state.pop("stage");
                 state.set("status", "current");
-                state.set("message", "当前客户端已是相同或更新版本");
+                state.set("message", CU_SAME);
                 return Ok(());
             }
             let stage = state.get("stage");
@@ -1691,10 +1725,10 @@ fn cu_check(state: &Dict, force: bool) -> R<()> {
     result
 }
 
-/// 允许自动更新时（cu_auto_install），检查完马上把查到的更新装上：打开开关就是同意，不再问。桌面客户端开着时不装、不算出错：
-/// 记下 auto_wait，等它退出（cu_next_check 把下次检查提前到 CU_AUTO_RETRY 以后，App 看到客户端退出时也来查一次）；终端工具只装
-/// 官方安装器装的（npm、Homebrew 装的要用户自己的环境，照旧提示在终端里运行什么）；claude 平时会自己更新，已经不比现在的新就不装。
-/// 装的时候出错照常往上传（这次检查的结果里说原因）
+/// 允许自动更新时（cu_auto_install），检查完马上把查到的更新装上：打开开关就是同意，不再问。桌面客户端开着（或者它自己的更新程序正在
+/// 换）时不装、不算出错：在 auto_wait 记下那句话，等它退出（cu_next_check 把下次检查提前到 CU_AUTO_RETRY 以后，App 看到客户端退出时
+/// 也来查一次）；终端工具只装官方安装器装的（npm、Homebrew 装的要用户自己的环境，照旧提示在终端里运行什么）；claude 平时会自己更新，
+/// 已经不比现在的新就不装。装的时候出错照常往上传（这次检查的结果里说原因）
 fn cu_auto(state: &Dict) -> R<()> {
     let cu = cu();
     let Some(V::Dict(stage)) = state.get("stage") else { return Ok(()) };
@@ -1732,10 +1766,11 @@ fn cu_auto(state: &Dict) -> R<()> {
         Ok(true) => {}
         Ok(false) => return Ok(()),
         Err(e) if is_cu(&e) => {
-            if cu_status(&e) == "running" {
-                // 开着（或者刚好又打开了）：等它退出
-                if !state.truthy("auto_wait") {
-                    state.set("auto_wait", true);
+            let (status, why) = cu_parts(&e).unwrap_or_default();
+            if status == "running" || (status == "busy" && !cu.cli && !cu.kernel) {
+                let why = V::from(why); // 换了一份开着，说的也跟着换
+                if !state.get("auto_wait").is_some_and(|old| old.eq_py(&why)) {
+                    state.set("auto_wait", why);
                     cu_save_state(state)?;
                 }
                 return Ok(());
@@ -1957,16 +1992,8 @@ fn client_updates(action: &str, arg: &str, printed: &mut String) -> R<()> {
                 } else if cu.kernel {
                     "装进独立版本目录并原子切换（保留上一版供 cca browser kernel rollback 回滚）；已打开的浏览器窗口不受影响，新打开的账号浏览器用新版本。"
                         .to_string()
-                } else if !cu.quit_note.is_empty() {
-                    // 桌面 App 默认的那句话在 bash 里（cmd_clients 的 consent）；还要另外退出的（Gemini 菜单栏里的启动器）照它写全
-                    format!(
-                        "目标：{}。请先退出所有 {} 实例{}；安装前会重新验证签名和当前版本，目标改变时停止。",
-                        sub2(&stage, "target", "path")?.py_str(),
-                        cu.label,
-                        cu.quit_note
-                    )
                 } else {
-                    String::new()
+                    String::new() // 桌面 App 的那句话在 bash 里（cmd_clients 的 consent）
                 };
                 let fields = [
                     ("CU_VERSION", sub2(&stage, "metadata", "version")?),

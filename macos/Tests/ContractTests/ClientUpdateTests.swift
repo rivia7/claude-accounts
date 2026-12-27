@@ -181,6 +181,58 @@ func clientUpdateProtocolTests() async {
     refusedModel.shutdown()
 }
 
+/// 自己点「安装更新…」的：客户端还开着时说先退出，它退出了那一行自己变回来
+@MainActor func clientInstallWhileOpenTests() async {
+    section("客户端更新：点了安装、客户端还开着")
+    let state = String(decoding: fixture("state_nocodex.json") ?? Data(), as: UTF8.self)
+    let staged = SampleDocs.clientUpdates
+    let running = staged.replacingOccurrences(of: #""status":"staged""#, with: #""status":"running""#)
+        .replacingOccurrences(of: "等待确认安装", with: "ChatGPT 还开着，退出后才能安装（按 ⌘Q，只关窗口不算退出）")
+    let current = staged.replacingOccurrences(of: #""status":"staged""#, with: #""status":"current""#)
+        .replacingOccurrences(of: #""can_install":true"#, with: #""can_install":false"#)
+    let status = TextBox(staged), open = TextBox("1")
+    let t = ScriptedTransport(delay: 0.02) { request, _ in
+        switch request.arguments {
+        case ["_gui", "hello"]: return response(0, stdout: tinyHello)
+        case ["_gui", "state"]: return response(0, stdout: state)
+        case ["clients", "status", "--json"]: return response(0, stdout: status.value)
+        case ["clients", "install", "sample-token", "--json"]:
+            // 开着的不装；退出以后它自己的更新程序先装上了，cca 在征求同意以前就停下、没有文档
+            return open.value == "1" ? response(1, stdout: running, stderr: "ChatGPT 还开着")
+                : response(1, stderr: "当前客户端已是相同或更新版本")
+        default: return response(2)
+        }
+    }
+    let model = AppModel(environment: [:], home: tmpRoot.path, appVersion: "9.9.9", defaults: MemoryPrefs(),
+                         hooks: makeHooks(HookLog(), ScriptedPrompter([])), transport: t, scheduler: Scheduler(clientCheckInterval: 3600))
+    await model.start()
+    let reads = { t.requests.filter { $0.arguments == ["clients", "status", "--json"] }.count }
+    let before = reads()
+    model.desktopAppsChanged(terminated: true)
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    check("没点过安装：客户端退出不用重新读", reads() == before && model.clientUpdates?.waitingForQuit == false)
+
+    model.installClientUpdate(model.clientUpdates!.clients[0])
+    _ = await waitUntil { model.clientUpdates?.waitingForQuit == true && !model.clientUpdatesBusy }
+    let row = model.clientUpdates?.clients.first
+    check("还开着：说请先退出、怎么才算退出，安装按钮还在", row?.statusText == "请先退出客户端" && row?.detail.contains("⌘Q") == true
+          && row?.readyToInstall == true && row?.hasUpdate == true)
+    model.desktopAppsChanged(terminated: false)
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    check("客户端打开不重新读", reads() == before)
+    model.desktopAppsChanged(terminated: true)
+    _ = await waitUntil { model.clientUpdates?.waitingForQuit == false && !model.clientUpdatesBusy }
+    check("它退出了：那一行变回「可以安装了」，不用点「立即检查」", model.clientUpdates?.clients.first?.statusText == "可以安装了"
+          && reads() == before + 1 && !t.requests.contains { $0.arguments.contains("check") })
+
+    open.set("0"); status.set(current)
+    model.installClientUpdate(model.clientUpdates!.clients[0])
+    _ = await waitUntil { model.clientUpdates?.clients.first?.status == "current" && !model.clientUpdatesBusy }
+    check("安装没开始（它自己先更新了）：说原因，重新读一次，那一行变成已是最新", model.clientUpdates?.clients.first?.statusText == "已是最新版本"
+          && model.clientUpdatesError == nil && reads() == before + 2)
+    model.shutdown()
+}
+
 @MainActor func clientAutoInstallModelTests() async {
     section("客户端更新：允许自动更新")
     let state = String(decoding: fixture("state_nocodex.json") ?? Data(), as: UTF8.self)
@@ -224,12 +276,13 @@ func clientUpdateProtocolTests() async {
     model.desktopAppsChanged(terminated: false)
     try? await Task.sleep(nanoseconds: 150_000_000)
     check("客户端打开不触发检查", checks().count == 1)
-    // Gemini 或它菜单栏里的启动器退出（只有客户端更新关心的 App）：在等就检查一次，不重读 state
+    // Gemini 退出（只有客户端更新关心的 App）：在等就检查一次，不重读 state。还在等（它自己的更新程序还没装完、还开着别的）的过一会儿再看一次，
+    // 再不行就等下一次定时的
     let statesBefore = t.requests.filter { $0.arguments == ["_gui", "state"] }.count
     model.desktopAppsChanged(terminated: true, accountApps: false)
-    _ = await waitUntil { checks().count == 2 && !model.clientUpdatesBusy }
+    _ = await waitUntil { checks().count == 3 && !model.clientUpdatesBusy }
     try? await Task.sleep(nanoseconds: 1_300_000_000)   // 读 state 的那一下要等 1 秒
-    check("Gemini 退出：检查一次（还开着别的就接着等），不重读 state", checks().count == 2
+    check("Gemini 退出：检查一次，还在等就再看一次，不重读 state", checks().count == 3
           && model.clientUpdates?.autoInstallPending == true
           && t.requests.filter { $0.arguments == ["_gui", "state"] }.count == statesBefore)
     open.set("0")
@@ -237,14 +290,14 @@ func clientUpdateProtocolTests() async {
     model.desktopAppsChanged(terminated: true)
     _ = await waitUntil { model.clientUpdates?.clients.first?.status == "updated" && !model.clientUpdatesBusy }
     _ = await waitUntil { t.requests.filter { $0.arguments == ["_gui", "state"] }.count > states }
-    check("客户端退出后检查一次，装上了；重读 state", checks().count == 3 && model.clientUpdates?.autoInstallPending == false
+    check("客户端退出后检查一次，装上了就不再看；重读 state", checks().count == 4 && model.clientUpdates?.autoInstallPending == false
           && t.requests.filter { $0.arguments == ["_gui", "state"] }.count > states)
 
     model.setClientUpdateAutoInstall(false)
     _ = await waitUntil { model.clientUpdates?.autoInstall == false && !model.clientUpdatesBusy }
     try? await Task.sleep(nanoseconds: 100_000_000)
     check("关掉：不再顺带检查，安装前先问", t.requests.contains { $0.arguments == ["clients", "auto-install", "off", "--json"] }
-          && checks().count == 3 && model.toast?.text.contains("已关闭自动更新") == true)
+          && checks().count == 4 && model.toast?.text.contains("已关闭自动更新") == true)
     model.checkClientUpdates(manual: true)
     _ = await waitUntil { !model.clientUpdatesBusy }
     check("不允许自动更新时手动检查照旧（不必跑完为止）",

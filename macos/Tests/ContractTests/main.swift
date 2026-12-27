@@ -49,6 +49,7 @@ if fullMode {
     await editionModelTests()
     await clientUpdateProtocolTests()
     await clientUpdateModelTests()
+    await clientInstallWhileOpenTests()
     await clientAutoInstallModelTests()
     await pollingTests()
     await sharingPageTests()

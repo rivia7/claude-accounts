@@ -634,12 +634,13 @@ state.json 套了一千多层（3.9.6 是没人接的 RecursionError，3.14 读�
 （3.9.6 的 `os.path.realpath` 不出错，往下走到「未找到可核验的客户端或备份」；3.14 是 ValueError，「无法安全处理客户端更新状态」）。
 Rust 这边都照 3.14。（`status/state-file/nested-too-deep`、`status/cli/state/latest-huge`、`recover/journal/target-path-with-nul`）
 
-- **客户端装在带非 ASCII 字符的路径下、正开着的时候认不出来，照样往下装。** `cu_no_processes` 靠 `ps` 打出来的命令行里有没有这个
+- **客户端装在带非 ASCII 字符的路径下、正开着的时候认不出来，照样往下装（2026-12-27 修了）。** `cu_no_processes` 靠 `ps` 打出来的命令行里有没有这个
   路径判断客户端开没开着；`cu_run` 起 `ps` 用的环境是 `LANG=C`，这时 `ps` 把非 ASCII 的字节打成 `M-…` 这样的写法（macOS 27.2 上
   实测），`…/应用/ChatGPT.app` 这种路径一个也对不上。同一个 App、同样开着，路径不带中文时停在「请先退出所有 ChatGPT 窗口及后台
   进程」，带中文时一路走到替换（对拍里的假 App 没有签名，停在验签名）。`/Applications`、`~/Applications` 平时没有这种字符；App 被
   挪到别处、经 `CCA_CLIENT_CODEX_APP` / `CCA_CLIENT_CLAUDE_APP` 指过去时会碰到。认更新器进程的那一半（`comm` 里的 bundle id）不受影响。
   （`install/desktop/client-is-open-under-non-ascii-path` 对 `…-under-ascii-path`；原版另外配真的 `ps` 实跑过）
+  现在先把路径照 `ps` 的写法换过再比（`install::ps_text`）；同一次还改了怎么算开着：只看主程序和它自己的更新程序（docs/dev/clients.md「退出了没有」）。
 - **`Info.plist` 是写坏了的 XML 时，连 `status` 都是调用栈。** `plistlib` 对写坏的 XML 抛的是 `xml.parsers.expat.ExpatError`，不是
   ValueError：`cu_snapshot`（`status`、`check` 都要经过它）没接，`cmd_client_updates` 也不接，App 拿不到状态文档。属性列表最外面
   不是字典（数组、字符串）时是 AttributeError，一样没人接。`cu_target` 自己翻 `/Applications` 的那一支（没给环境变量时）接了

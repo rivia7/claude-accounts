@@ -18,6 +18,8 @@
 
 use super::pyv::*;
 use super::*;
+use crate::core::model::acct_id;
+use crate::core::tool::{claude, codex, Tool};
 use crate::py::obj::{Dict, List, V};
 use crate::py::proc::Done;
 use crate::py::xml::test_blob;
@@ -57,6 +59,8 @@ struct Hooks {
     forbid_extract: bool,
     /// 睡眠不真的睡，记下睡了几秒
     slept: Option<Vec<f64>>,
+    /// 这几个进程号是这台 Mac 上别的用户的
+    others: Vec<String>,
 }
 
 thread_local! {
@@ -143,6 +147,11 @@ pub fn on_extract(archive: &str) {
     if HOOKS.with(|h| h.borrow().forbid_extract) {
         panic!("这里不该解压：{archive}");
     }
+}
+
+/// 进程号是假的，总是照这里的说（不去问真的系统）
+pub fn on_other_user(pid: &str) -> Option<bool> {
+    Some(HOOKS.with(|h| h.borrow().others.iter().any(|p| p == pid)))
 }
 
 pub fn on_sleep(secs: f64) -> bool {
@@ -953,7 +962,7 @@ fn gemini_crx3_extract() {
 #[cfg_attr(not(target_os = "macos"), ignore = "桌面 App 的更新只在 macOS 上：装的那一步要不覆盖的改名（renameatx_np）")]
 fn gemini_check_stage_install() {
     // 整条路：Omaha 说没有新版本、后台来问的这次不给 → 用户点「立即检查」就给：下载、比对校验值、解出来验签名、暂存 → 后台再问
-    // 又不给时下载好的还留着 → 菜单栏里的启动器开着时不装（说要退出它）→ 允许自动更新后等它退出 → 退出了自动装上
+    // 又不给时下载好的还留着 → App 开着时不装 → 允许自动更新后等它退出 → 退出了自动装上：菜单栏里的启动器这些还在跑也装
     let _reset = Reset;
     let temp = Temp::new("gemini");
     let app = path::join(&temp.0, "Applications/Gemini.app");
@@ -966,8 +975,13 @@ fn gemini_check_stage_install() {
     WORLD.with(|w| *w.borrow_mut() = Some(World { home: temp.0.clone(), cca_home: path::join(&temp.0, ".cca"), env }));
     let package = crx3(3, &[7; 1309], &stored_zip(&gemini_entries("1.151.0.1")));
     let digest = crate::py::hash::sha256_hex(&package);
-    let launcher = format!("1 /sbin/launchd\n77 {app}/Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher\n");
-    let processes = Rc::new(RefCell::new(launcher));
+    // App 退出以后还在跑的：菜单栏里的启动器、它的崩溃上报、系统起的 Finder 扩展
+    let left = format!(
+        "1 /sbin/launchd\n77 {app}/Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher\n\
+         78 {app}/Contents/Helpers/crashpad_handler --database=/x\n\
+         79 {app}/Contents/PlugIns/FinderSyncExtension.appex/Contents/MacOS/FinderSyncExtension\n"
+    );
+    let processes = Rc::new(RefCell::new(format!("{left}88 {app}/Contents/MacOS/Gemini\n")));
     let response = Rc::new(RefCell::new(Vec::new()));
     let requests: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let downloads: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
@@ -1079,34 +1093,37 @@ fn gemini_check_stage_install() {
     assert!(cu_staged_newer(&staged, &dict! { "build" => "1.150.3.1601" }).unwrap().is_some());
     assert!(cu_staged_newer(&staged, &dict! { "build" => "1.151.0.1" }).unwrap().is_none());
 
-    // 征求同意的那句话也说要退出菜单栏里的启动器（桌面 App 默认的说法在 bash 里，Gemini 的由 plan 给全）
+    // 征求同意的那句话在 bash 里（三个桌面 App 说的一样）
     let mut plan = String::new();
     assert!(client_updates("plan", &token, &mut plan).is_ok(), "{plan}");
-    let note = format!(
-        "目标：{app}。请先退出所有 Gemini 实例（包括菜单栏里的 Gemini 图标：点它选退出）；安装前会重新验证签名和当前版本，目标改变时停止。"
-    );
-    assert!(plan.contains(&format!("CU_NOTE={}\n", crate::py::text::sh_quote(&note))), "{plan}");
+    assert!(plan.contains("CU_NOTE=''\n"), "{plan}");
     assert!(plan.contains("CU_LABEL=Gemini\n") && plan.contains("CU_VERSION=1.151.0.1\n"), "{plan}");
 
-    // 菜单栏里的启动器还开着：不装，说要退出它
+    // App 还开着：不装。下载好的照样能装：退出以后再点一次就行，不用重新检查
     let (result, row) = act("install", &token);
-    let running = "请先退出所有 Gemini 窗口及后台进程（包括菜单栏里的 Gemini 图标：点它选退出），再确认安装";
+    let running = "Gemini 还开着，退出后才能安装（按 ⌘Q，只关窗口不算退出）";
     assert_eq!(result, Err(running.to_string()));
     assert_eq!((shown(&row, "status"), shown(&row, "message")), pair("running", running));
+    assert!(row.truthy("can_install") && shown(&row, "install_token") == token, "{}", show(&row));
     assert_eq!(std::fs::read_to_string(path::join(&app, "Contents/MacOS/Gemini")).unwrap(), "binary 1.150.3.1601");
 
-    // 允许自动更新：开着的时候等它退出，那一行说要退出哪些
+    // 允许自动更新：开着的时候等它退出
     assert_eq!(act("auto-install", "on").0, Ok(()));
     let (result, row) = act("check", "");
     assert_eq!(result, Ok(()));
     assert!(row.truthy("auto_install_pending"), "{}", show(&row));
-    assert_eq!(
-        shown(&row, "message"),
-        "已下载好 1.151.0.1：Gemini 还开着（包括菜单栏里的 Gemini 图标：点它选退出），退出后自动安装"
-    );
+    assert_eq!(shown(&row, "message"), format!("已下载好 1.151.0.1，等着自动安装。{running}"));
+    // 4.1.26 及以前只记了在等，没记为什么
+    set_cu(&CU_GEMINI);
+    let older = cu_read_state().unwrap();
+    older.set("auto_wait", true);
+    cu_save_state(&older).unwrap();
+    assert_eq!(shown(&act("status", "").1, "message"), "已下载好 1.151.0.1，等着自动安装。Gemini 还开着，退出后才能安装");
 
-    // 退出了：自动装上，程序换成新的，解压、安装用的临时目录和安装包都不留
-    *processes.borrow_mut() = "1 /sbin/launchd\n".to_string();
+    // 退出了、启动器这些还在跑：自动装上，程序换成新的，解压、安装用的临时目录和安装包都不留。等着的时候它自己换过一个中间的版本，
+    // 不说「要安装的版本变了」：马上重新核对（这一次又去问了官方），接着装
+    put_gemini(&app, "1.150.9.1");
+    *processes.borrow_mut() = left;
     let (result, row) = act("check", "");
     assert_eq!(result, Ok(()));
     assert_eq!((shown(&row, "status"), shown(&row, "installed_version")), pair("updated", "1.151.0.1"), "{}", show(&row));
@@ -1114,7 +1131,132 @@ fn gemini_check_stage_install() {
     assert_eq!(crate::py::shutil::listdir(&path::dirname(&app)).unwrap(), ["Gemini.app"]);
     assert!(!path::lexists(&path::join(&app, "manifest.json")) && !path::lexists(&path::join(&app, "_metadata")));
     assert!(!path::lexists(&path::join_all(&[&temp.0, ".cca", "client-updates", "gemini", "package.zip"])));
-    assert_eq!(requests.borrow().len(), 4); // 自动安装那两次没到 6 小时，不再去问
+    assert_eq!(requests.borrow().len(), 5); // 别的几次没到 6 小时，不去问
+}
+
+#[test]
+fn only_the_app_and_its_own_updater_are_in_the_way() {
+    // 2026-12-27 在真的 Mac 上看到的几种：App 退出以后还在跑的辅助进程不算开着；开着的说是哪一份；它自己的更新程序在换的时候等它
+    let _reset = Reset;
+    let key = "工作(work@example.com)";
+    let table = dict! { "个人(me@example.com)" => "US-A", key => "US-B" };
+    let desk = |tool: &Tool| path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), "desktop"]);
+    let (claude_desk, codex_desk) = (desk(claude()), desk(codex()));
+    let _tabs = Tabs(claude().tab(), codex().tab());
+    claude().set_tab(Some(table.clone()));
+    codex().set_tab(Some(table));
+    // 一行一个进程：程序 | 参数。进程号从 70 起；others 是别的用户的那几个
+    let ask = |id: &str, app: &str, lines: &[String], others: &[&str]| -> String {
+        set_cu(client(id));
+        let list = |args: bool| {
+            let line = |(i, line): (usize, &String)| match line.split_once(" | ") {
+                Some((program, rest)) if args => format!("{} {program} {rest}\n", 70 + i),
+                Some((program, _)) => format!("{} {program}\n", 70 + i),
+                None => format!("{} {line}\n", 70 + i),
+            };
+            format!("1 /sbin/launchd\n{}", lines.iter().enumerate().map(line).collect::<String>())
+        };
+        let (programs, commands) = (list(false), list(true));
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            h.others = others.iter().map(|p| p.to_string()).collect();
+            h.run = Some(Rc::new(move |args: &[String], _: &str, _: f64, _: Option<&[(String, String)]>| {
+                let programs_only = args.last().is_some_and(|a| a == "pid=,comm=");
+                let stdout = if programs_only { &programs } else { &commands }.clone().into_bytes();
+                Ok(Done { rc: 0, stdout, stderr: Vec::new() })
+            }));
+        });
+        match install::cu_no_processes(&[V::from(app)]) {
+            Ok(()) => "可以换".to_string(),
+            Err(e) => cu_parts(&e).map(|(status, message)| format!("{status} {message}")).unwrap(),
+        }
+    };
+    const CLAUDE: &str = "/Applications/Claude.app";
+    const CHATGPT: &str = "/Applications/ChatGPT.app";
+    const GEMINI: &str = "/Applications/Gemini.app";
+    let quit = "退出后才能安装（按 ⌘Q，只关窗口不算退出）";
+
+    // 都退出了，还在跑的只有这些
+    let helpers = [
+        ("claude", CLAUDE, "Contents/Helpers/chrome-native-host | chrome-extension://x/"), // 浏览器扩展起的，浏览器开着就一直在
+        ("claude", CLAUDE, "Contents/Helpers/disclaimer | node /x/server.js"),
+        ("claude", CLAUDE, "Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper | --type=gpu-process"),
+        ("claude", CLAUDE, "Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler"),
+        ("codex", CHATGPT, "Contents/Resources/node_repl | --mcp"), // 终端里的 Codex 起的 MCP 服务
+        ("codex", CHATGPT, "Contents/Helpers/SkydiveHelper.app/Contents/MacOS/SkydiveHelper"),
+        ("gemini", GEMINI, "Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher"),
+        ("gemini", GEMINI, "Contents/Helpers/crashpad_handler | --database=/x"),
+        ("gemini", GEMINI, "Contents/PlugIns/GeminiWidgetExtension.appex/Contents/MacOS/GeminiWidgetExtension | -NSExtension"),
+    ];
+    for (id, app, helper) in helpers {
+        assert_eq!(ask(id, app, &[format!("{app}/{helper}")], &[]), "可以换", "{helper}");
+    }
+    // 只是提到这个路径的、别处的另一份、名字像的
+    for other in [
+        format!("/usr/bin/tail | -f {CLAUDE}/Contents/MacOS/Claude"),
+        format!("/bin/sh | -c {CLAUDE}/Contents/MacOS/Claude"),
+        format!("/Users/x{CLAUDE}/Contents/MacOS/Claude"),
+        format!("{CLAUDE}.old/Contents/MacOS/Claude"),
+    ] {
+        assert_eq!(ask("claude", CLAUDE, std::slice::from_ref(&other), &[]), "可以换", "{other}");
+    }
+
+    // 开着：说是哪一份
+    let plain = format!("{CLAUDE}/Contents/MacOS/Claude");
+    let of = |desk: &str| format!("{plain} | --user-data-dir={desk} --x");
+    let native = format!("{CLAUDE}/Contents/Helpers/chrome-native-host | chrome-extension://x/");
+    assert_eq!(ask("claude", CLAUDE, &[native, plain.clone()], &[]), format!("running Claude 还开着，{quit}"));
+    assert_eq!(ask("claude", CLAUDE, &[of(&claude_desk)], &[]), format!("running 账号「工作」的 Claude 还开着，{quit}"));
+    assert_eq!(ask("claude", CLAUDE, &[of("/x/desktop")], &[]), format!("running Claude 还开着，{quit}"), "不是哪个账号的资料目录");
+    assert_eq!(
+        ask("claude", CLAUDE, &[plain.clone(), of(&claude_desk)], &[]),
+        format!("running 2 个 Claude（直接打开的、账号「工作」的）还开着，都{quit}")
+    );
+    assert_eq!(
+        ask("claude", CLAUDE, &[plain.clone(), plain.clone(), of(&claude_desk)], &["71"]),
+        format!("running 3 个 Claude（直接打开的、这台 Mac 上别的用户打开的、账号「工作」的）还开着，都{quit}")
+    );
+    assert_eq!(
+        ask("claude", CLAUDE, &[plain.clone(), plain.clone()], &["70", "71"]),
+        format!("running 2 个 Claude（这台 Mac 上别的用户打开的）还开着，都{quit}")
+    );
+    let chatgpt = format!("{CHATGPT}/Contents/MacOS/ChatGPT | --user-data-dir={codex_desk}");
+    assert_eq!(ask("codex", CHATGPT, &[chatgpt], &[]), format!("running 账号「工作」的 ChatGPT 还开着，{quit}"));
+    assert_eq!(ask("gemini", GEMINI, &[format!("{GEMINI}/Contents/MacOS/Gemini")], &[]), format!("running Gemini 还开着，{quit}"));
+
+    // 它自己的更新程序：App 退出以后正在换；App 还开着时它也在等，说的是 App 开着。别的 App 的不算
+    let shipit =
+        format!("{CLAUDE}/Contents/Frameworks/Squirrel.framework/Resources/ShipIt | com.anthropic.claudefordesktop.ShipIt /x");
+    let autoupdate =
+        |app: &str, id: &str| format!("{app}/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate | {id} /Users/x x 0");
+    let updater =
+        |app: &str| format!("{app}/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater | {app} 0");
+    let busy = |label: &str| format!("busy {label} 正在安装它自己下载的更新，等它装完再检查一次");
+    assert_eq!(ask("claude", CLAUDE, std::slice::from_ref(&shipit), &[]), busy("Claude"));
+    assert_eq!(ask("claude", CLAUDE, &[shipit, plain], &[]), format!("running Claude 还开着，{quit}"));
+    assert_eq!(ask("codex", CHATGPT, &[autoupdate(CHATGPT, "com.openai.codex")], &[]), busy("ChatGPT"));
+    assert_eq!(ask("codex", CHATGPT, &[updater(CHATGPT)], &[]), busy("ChatGPT"));
+    let another = "/Applications/Another.app";
+    assert_eq!(ask("codex", CHATGPT, &[autoupdate(another, "com.example.another"), updater(another)], &[]), "可以换");
+
+    // 路径里有中文、重音字母：`ps` 把它们的字节写成 M-…（LANG=C），两种 Unicode 写法都认
+    assert_eq!(install::ps_text("/x/应用 à.app"), r"/x/M-eM-:M^TM-gM^TM-( M-C\240.app");
+    for (app, shown) in [("/x/应用/ChatGPT.app", "/x/应用/ChatGPT.app"), ("/x/\u{e9}/ChatGPT.app", "/x/e\u{301}/ChatGPT.app")] {
+        let shown = install::ps_text(shown);
+        assert_eq!(ask("codex", app, &[format!("{shown}/Contents/MacOS/ChatGPT")], &[]), format!("running ChatGPT 还开着，{quit}"));
+        assert_eq!(ask("codex", app, &[format!("{shown}/Contents/Resources/node_repl")], &[]), "可以换");
+        assert_eq!(ask("codex", app, &[format!("/tmp/Updater.app/Contents/MacOS/Updater | {shown}")], &[]), busy("ChatGPT"));
+    }
+}
+
+/// 换过账号表的测试结束时放回去
+struct Tabs(Option<Dict>, Option<Dict>);
+
+impl Drop for Tabs {
+    fn drop(&mut self) {
+        claude().set_tab(self.0.take());
+        codex().set_tab(self.1.take());
+    }
 }
 
 #[test]

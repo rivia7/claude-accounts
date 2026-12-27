@@ -69,7 +69,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
   桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`、Antigravity App `com.google.antigravity`（它们启动、退出时刷新 `app.running`）。
-  Gemini App `com.google.GeminiMacOS` 和它菜单栏里的启动器 `com.google.GeminiMacOS.launcher` 只和客户端更新有关（退出时见 8 的 `auto_install_pending`），不刷新 `state`。
+  Gemini App `com.google.GeminiMacOS` 只和客户端更新有关（退出时见 8 的 `auto_install_pending`、`running`），不刷新 `state`。
 
 ## 2. 只读的查询：`cca _gui hello | state | live`
 
@@ -2216,13 +2216,14 @@ ZeroTier / Tailscale、代理内核自己的流量照旧直连。
 
 - `cca clients status --json`：只读本机状态，启动和进入客户端更新页时调用。
 - `cca clients check [--force] --json`：检查并准备更新；没允许自动更新时不安装。后台不带 `--force`，每个客户端 6 小时最多查一次，节流由 cca 负责；用户点“立即检查”时加 `--force`。
-  允许了自动更新时，检查完马上装上查到的（没到 6 小时、不再联网的那次也装已经下载好的）：桌面客户端开着时不装、不算出错，那一行 `auto_install_pending` 为 true，
-  等它退出；终端工具只装官方安装器装的（`can_install` 为 true 的那种），已经自己更新过的不装。装的时候出错和 `install` 一样写在那一行、退出码 1。
+  允许了自动更新时，检查完马上装上查到的（没到 6 小时、不再联网的那次也装已经下载好的）：桌面客户端开着、或者它自己的更新程序正在装时不装、不算出错，那一行
+  `auto_install_pending` 为 true，等它退出；终端工具只装官方安装器装的（`can_install` 为 true 的那种），已经自己更新过的不装。装的时候出错和 `install` 一样写在那一行、退出码 1。
 - `cca clients mode auto|off --json`：设置自动检查。默认 `auto`，含义是自动检查和准备软件包；设成 `off` 时连允许自动更新一起关掉。
 - `cca clients auto-install on|off --json`：允许自动更新（默认不允许）。`on` 同时把模式设成 `auto`（不检查就查不到要装的）；打开它就是同意以后查到的更新都装，
   不再每次发 consent。只改设置，不检查、不安装：App 打开后自己接着跑一次后台的 `clients check`。
 - `cca clients install TOKEN --json`：用户明确点击安装后调用；cca 返回 `client_update` consent，grant 为 `client_update:TOKEN`，默认不同意。
-  TOKEN 绑定检查时的目标和软件包哈希，App 原样传递，不解析或生成。目标变化后原授权失效，必须重新检查。
+  TOKEN 绑定检查时的目标和软件包哈希，App 原样传递，不解析或生成。目标变化后原授权失效，必须重新检查；客户端已经自己更新到一样或更新的版本时，说的是已经是最新。
+  停在征求同意以前的（凭据过期、客户端自己更新过了）退出码 1、没有文档：App 说完原因重新读一次 `clients status`。
 
 以上命令均返回以下文档；不支持或内部错误时可能只有 fail 事件。字段缺失、null 和未知状态宽松处理。
 
@@ -2244,7 +2245,8 @@ ZeroTier / Tailscale、代理内核自己的流量照旧直连。
 - 终端工具（`kind=cli`）只查版本、不下载软件包：`status` 里的现在版本是现跑 `命令 --version`（空环境），最新版本从官方的公开地址查（官方安装器：Claude Code 是 `downloads.claude.ai` 的发布通道，跟用户设的 `autoUpdatesChannel`；Codex 是 GitHub 的 latest release；agy 是它的安装脚本查的那份清单 `manifests/<平台>.json`；npm、Homebrew 装的查 npm、Homebrew）。有新版本时 `status=available`，`available_version` 是新版本。官方安装器装的 `can_install=true`，`install` 运行它们自己的 `update` 命令（空环境、真 HOME；claude 用一次性的配置目录，不碰账号）；npm、Homebrew 装的 `can_install=false`，`message` 写着在终端里运行什么。
   一个客户端出问题写在它自己那一行，不影响另一个；`check`、`install` 有问题时退出码 1。`install` 的 TOKEN 只对它那一个客户端有效。
 - `status`：`missing/current/checking/busy/unsupported/staged/available/running/blocked/error/updated/unverified/needs_recheck`，以后可增加；原因直接显示 `message`。
-  `busy` 显示「正在更新」，`unsupported` 显示「这个系统暂时没有可用的安装包」（Gemini 的更新源没给、没法去问时也是它，`message` 说清楚，见 8.1）。
+  `busy` 显示「正在更新」（另一次更新操作在跑，或者客户端自己的更新程序正在装它下载的），`unsupported` 显示「这个系统暂时没有可用的安装包」（Gemini 的更新源没给、没法去问时也是它，`message` 说清楚，见 8.1）。
+  `running`：点了安装、桌面客户端还开着，只出现在那一次 `install` 的结果里；`message` 说开着的是哪一份（直接打开的、哪个账号的）、怎么才算退出。下载好的照样能装（`can_install` 为 true；4.1.26 及以前没有 token），App 看到桌面客户端退出时重新读一次 `clients status`，那一行回到 `staged`。
 - `can_install` 与非空 `install_token` 决定安装按钮是否可用。`needs_recheck` 清空旧 token，UI 显示「要安装的版本变了，请重新检查后再安装」。
 - `next_check_epoch`：下次该后台检查的时间（模式为 off、一个客户端都没装时为 null）。GUI 运行期间睡到这个时间再运行 `clients check`，窗口隐藏时也继续，不隔一会儿起一个进程；已经到了、这次没查成时 15 分钟后再来；
   没有这个字段时每小时看一次。有 `auto_install_pending` 的行时，cca 给的时间最多是 15 分钟以后。模式为 off、开发模式或演示数据时不自动检查，低电量模式、系统过热时往后推。定时器不发安装命令，重入时跳过；后台检查以低优先级（utility）运行。
@@ -2252,11 +2254,11 @@ ZeroTier / Tailscale、代理内核自己的流量照旧直连。
 - **账号浏览器的内核**（`id=cca-chromium`，4.1.0 起；docs/dev/browser.md「内核的自动更新」）：这台 Mac 上有账号跟着自动更新内核（`browser kernel auto`，4.4b；默认都跟着）时，后台的 `clients check` 查到新版就下载装好，不看「允许自动更新」——它不用退出什么：
   开着的窗口照旧用原来那一版，账号下次打开时用新的。都关了自动更新的，那一行 `status=available`，`message` 说停着、怎么装。文档里另有 `"kernel_auto": true`（只在有账号跟着、装着内核时才有）：这时 App 让正在跑的后台检查跑完（下载约 150 MB），不半路杀掉。自动检查关掉了（模式为 off）时内核也不查。
 - `auto_install_pending`（每一行；旧版 cca 没有，当作 false）：允许了自动更新、下载好了而桌面客户端还开着，等它退出后由 cca 自动装（这一行 `can_install` 照样为 true，安装按钮照样能用；
-  `message` 说明在等）。GUI 看到 Claude / ChatGPT / Gemini 桌面 App 退出（Gemini 还有它菜单栏里的启动器：关掉窗口以后它还开着，在 App 里面，也要退出；它退出也算）、又有这样的行时，
-  过几秒（它的辅助进程比主程序晚退出）跑一次后台的 `clients check`。
+  `message` 说明在等什么）。GUI 看到 Claude / ChatGPT / Gemini 桌面 App 退出、又有这样的行时，过几秒（它自己的更新程序也在这时候装）跑一次后台的 `clients check`，还在等的过半分钟再跑一次。
 - `needs`（每一行；旧版 cca 没有，当作没有）：要用户先做的事。现在只有 `app_management`：macOS 的「App管理」挡住了替换这个桌面客户端（macOS 13 起替换别的开发者的 App 要在「系统设置 › 隐私与安全性 › App管理」里允许过；权限算在 cca.app 头上）。下载好的照样能装（`status` 还是 `staged`、`can_install` 为 true，`message` 说要允许谁、怎么做）；这一次装不了、又没有能装的时 `status=blocked`。cca 记着它直到装上、或者没有要装的了；记着时允许了自动更新也不在后台装。
   App 在「客户端更新」页最上面放一条提示和「打开系统设置…」（打开 `x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles`），侧栏那一行标「需要权限」；在系统设置里打开开关后系统设置发来的退出请求（「退出并重新打开」）App 照办，重新打开以后回到「客户端更新」页。
-- 没允许自动更新时，安装仅在用户点击并同意后进行。不管哪种，所有对应客户端进程退出后才允许替换；不强杀进程，不注册 LaunchAgent，不修改原生 updater 设置。
+- 没允许自动更新时，安装仅在用户点击并同意后进行。不管哪种，桌面客户端的主程序都退出了（各账号分别打开的也是）、它自己的更新程序没在换，才允许替换；
+  退出以后还留着的辅助进程不算（浏览器扩展起的、MCP 服务、系统起的扩展、Gemini 菜单栏里的启动器；4.1.26 及以前也算，docs/dev/clients.md「退出了没有」）。不强杀进程，不注册 LaunchAgent，不修改原生 updater 设置。
 
 ### 8.1 在解压前验证官方归档签名
 

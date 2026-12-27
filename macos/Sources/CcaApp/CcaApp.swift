@@ -137,8 +137,8 @@ struct CcaApp: App {
 }
 
 /// App 的生命周期：平时在后台运行（只有菜单栏图标），开着主窗口时才有 Dock 图标，关掉主窗口、Dock 里的“退出”、⌘Q 都只是回到后台
-/// （AppExit、WindowOpener）；Claude App / ChatGPT App 启动、退出时重新读 state，Gemini App 和它菜单栏里的启动器退出时只看要不要
-/// 装等着的客户端更新；App 被激活时重新跑 hello 和 state；
+/// （AppExit、WindowOpener）；Claude App / ChatGPT App 启动、退出时重新读 state，Gemini App 退出时只看有没有客户端更新在等它；
+/// App 被激活时重新跑 hello 和 state；
 /// 真的退出时取消 usage / check / live / 检查更新 / 更新的子进程（app、web、router sync、重置额度跑完为止）。
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -152,8 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var copies: CopyWatch?
     /// 账号会开的桌面 App（Claude App、ChatGPT App、Gemini 账号的 Antigravity App）：启动、退出时重新读 state（也可能有客户端更新在等它退出）
     nonisolated private static let desktopApps: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.codex", "com.google.antigravity"]
-    /// 只有客户端更新关心的桌面 App：Gemini 和它菜单栏里的启动器（关掉窗口以后它还开着），都退出了 cca 才装得上
-    nonisolated private static let updateOnlyApps: Set<String> = ["com.google.GeminiMacOS", "com.google.GeminiMacOS.launcher"]
+    /// 只有客户端更新关心的桌面 App：Gemini，退出了 cca 才装得上（它菜单栏里的启动器开着不碍事）
+    nonisolated private static let updateOnlyApps: Set<String> = ["com.google.GeminiMacOS"]
 
     override init() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"

@@ -42,6 +42,9 @@ struct ClientUpdatesDoc: CcaDocument, Equatable {
     /// 有下载好、等桌面客户端退出后自动安装的：客户端退出时 App 马上检查一次（cca 会装上）
     var autoInstallPending: Bool { clients.contains(where: \.autoInstallPending) }
 
+    /// 点了安装、因为客户端还开着没装成的：它退出时 App 重新读一次，那一行回到「可以安装了」
+    var waitingForQuit: Bool { clients.contains { $0.status == "running" } }
+
     /// 有新版本的客户端有几个（侧栏「客户端更新」右边的标签）
     var updatableCount: Int { clients.filter(\.hasUpdate).count }
 

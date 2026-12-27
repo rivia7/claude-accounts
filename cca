@@ -9601,7 +9601,7 @@ cmd_clients() {   # cca clients status|check [--force]|mode auto|off|auto-instal
 			plan=$(client_update_py plan "$arg") || return 1
 			eval "$plan"
 			consent client_update "$arg" "安装 ${CU_LABEL} 更新" "将 ${CU_LABEL} 从 ${CU_INSTALLED} 更新到 ${CU_VERSION} 吗？" \
-				"${CU_NOTE:-目标：${CU_TARGET}。请先退出所有 ${CU_LABEL} 实例；安装前会重新验证签名和当前版本，目标改变时停止。}" n ||
+				"${CU_NOTE:-目标：${CU_TARGET}。请先退出所有 ${CU_LABEL}（按 ⌘Q，只关窗口不算退出）；安装前会重新验证签名和当前版本，目标改变时停止。}" n ||
 				{ rc=$?; [ "$rc" = 2 ] && fail_warn confirmation_required "安装客户端更新需要确认"; return "$rc"; } ;;
 	esac
 	out=$(client_update_py "$action" "$arg"); rc=$?
