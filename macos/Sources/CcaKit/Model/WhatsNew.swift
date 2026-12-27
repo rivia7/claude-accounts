@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.27", title: "Claude、ChatGPT、Gemini 退出后就能更新，不再误报没关闭", points: [
+            .init(symbol: "arrow.down.circle",
+                  text: "「客户端更新」：App 退出以后，它留在后台的小程序不再算没关闭，比如 Chrome 里的 Claude 扩展用的那个、Gemini 菜单栏里的图标。以前常常因此装不上。"),
+            .init(symbol: "macwindow",
+                  text: "还开着时会说清楚是哪一份，比如哪个账号打开的；安装按钮不再消失，退出以后点它就能装。要按 ⌘Q，只关窗口不算退出。"),
+            .init(symbol: "text.bubble",
+                  text: "并行评审的意见更好懂：第一行直接说会出什么错，细节更短，重复的、不相干的也少了。Team 的服务器不用更新。"),
+        ], art: "sidebar"),
         ReleaseNote(version: "4.1.26", title: "「Claude 墓碑」和总览更流畅，标记只传给账号所属的 Team", points: [
             .init(symbol: "speedometer",
                   text: "「Claude 墓碑」打开、改窗口大小都快了很多，账号多时总览滚动更顺；停在这两页上不动时，几乎不占 CPU。样子没变。"),
