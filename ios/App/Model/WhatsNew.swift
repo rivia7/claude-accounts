@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 71, date: "12 月 27 日", title: "「Claude 墓碑」和总览更流畅", points: [
+            .init(symbol: "speedometer", text: "「Claude 墓碑」打开更快，它和总览滚动更顺，停着不动时也更省 CPU。样子没变。"),
+            .init(symbol: "tag", text: "给账号标的套餐、来源，现在只传给账号所属的 Team；设备多的 Team，别的设备的记录也能收全了。"),
+            .init(symbol: "hand.raised", text: "Team 不再分配、你保留下来的账号，封号记录和来源不再传给那个 Team。"),
+            .init(symbol: "desktopcomputer", text: "更流畅只要更新手机的 App；后面两样是电脑上改的，要电脑上的 cca 更新到 4.1.26。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 70, date: "12 月 26 日", title: "总览里直接看账号风控", points: [
             .init(symbol: "shield.lefthalf.filled", text: "总览里每台电脑的名字下面多了一行「账号风控」，点进去看风险评分和「Claude 墓碑」。原来藏在「⋯」里。"),
             .init(symbol: "hand.raised", text: "启动前检查风险改成默认关闭：从手机上启动会话，不再因为共用出口这些先问你。Claude 账号照样评分，已封号的仍然启动不了。要它先问，在「账号风控」里打开。"),

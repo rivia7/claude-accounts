@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.26",
+            title = "「Claude 墓碑」和总览更流畅",
+            points = listOf(
+                CardPoint(Glyph.Gauge, "「Claude 墓碑」、总览和别的几页滚动更顺，停着不动时也更省 CPU；打开终端、配对这些整页时，盖在下面的动画会停下来。样子没变。"),
+                CardPoint(Glyph.People, "给账号标的套餐、来源，现在只传给账号所属的 Team；设备多的 Team，别的设备的记录也能收全了。"),
+                CardPoint(Glyph.Hand, "Team 不再分配、你保留下来的账号，封号记录和来源不再传给那个 Team。"),
+                CardPoint(Glyph.Computer, "更流畅只要更新手机的 App；后面两样是电脑上改的，要电脑上的 cca 更新到 4.1.26。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.1.25",
             title = "总览里直接看账号风控",
             points = listOf(

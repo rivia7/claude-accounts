@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.26", title: "「Claude 墓碑」和总览更流畅，标记只传给账号所属的 Team", points: [
+            .init(symbol: "speedometer",
+                  text: "「Claude 墓碑」打开、改窗口大小都快了很多，账号多时总览滚动更顺；停在这两页上不动时，几乎不占 CPU。样子没变。"),
+            .init(symbol: "tag",
+                  text: "给别的设备上的账号标的套餐、来源，以前可能传给不相干的 Team，现在只传给账号所属的 Team。以前标过的请再标一次。设备多的 Team，别的设备的记录也能收全了。"),
+            .init(symbol: "hand.raised",
+                  text: "Team 不再分配、你保留下来的账号，封号记录和来源不再传给那个 Team。4.1.25 里已经传出去的，撤销封号标记再标一次就会换掉。"),
+            .init(symbol: "iphone",
+                  text: "iPhone、Android 上的 cca App 也更流畅，手机的 App 要更新。Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(version: "4.1.25", title: "启动前的风险检查默认关闭，「Claude 墓碑」自动收标记", points: [
             .init(symbol: "shield.lefthalf.filled",
                   text: "启动前检查风险改成默认关闭：启动时不再因为共用出口、刚换过账号这些先问你。Claude 账号的风险照样评分，原因和关联在「账号风控」里看，想让它先问也在那里打开。已封号的账号和它用过的出口仍然不能用。"),
