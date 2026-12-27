@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.28", title: "并行评审改成启动时打开，不再评审所有新会话", points: [
+            .init(symbol: "text.bubble",
+                  text: "选好评审账号，只是定下由谁评审。要评审哪个会话，启动它时打开，只对那一个生效。"),
+            .init(symbol: "terminal",
+                  text: "在终端里启动时加 --review，比如 cca --review、cca codex --review。在 App 里，从账号页「终端」的菜单选「带并行评审打开」；「新建会话」「开协作」里勾上「并行评审」。"),
+            .init(symbol: "checkmark.circle",
+                  text: "以前选好的评审账号和模型都还在，正在评审的会话照旧。更新以后新开的会话默认不评审，要评审的记得打开。"),
+            .init(symbol: "iphone",
+                  text: "手机上「新建会话」里也有这个开关，手机的 App 要更新。Team 的服务器不用更新。"),
+        ], art: "open"),
         ReleaseNote(version: "4.1.27", title: "Claude、ChatGPT、Gemini 退出后就能更新，不再误报没关闭", points: [
             .init(symbol: "arrow.down.circle",
                   text: "「客户端更新」：App 退出以后，它留在后台的小程序不再算没关闭，比如 Chrome 里的 Claude 扩展用的那个、Gemini 菜单栏里的图标。以前常常因此装不上。"),

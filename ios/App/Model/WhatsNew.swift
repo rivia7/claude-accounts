@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 72, date: "12 月 28 日", title: "新建会话时，可以打开并行评审", points: [
+            .init(symbol: "text.bubble", text: "「新建会话」里多了「并行评审」：打开后，这个会话每做完一轮，就请电脑上选好的评审账号看一遍。默认关着，只对这一次启动的会话生效。"),
+            .init(symbol: "checkmark.circle", text: "选好评审账号，不再让所有新会话都评审，启动时打开了的才评。以前选好的账号和模型都还在，正在评审的会话照旧。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.1.28，并且选好了评审账号，才有这个开关。Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 71, date: "12 月 27 日", title: "「Claude 墓碑」和总览更流畅", points: [
             .init(symbol: "speedometer", text: "「Claude 墓碑」打开更快，它和总览滚动更顺，停着不动时也更省 CPU。样子没变。"),
             .init(symbol: "tag", text: "给账号标的套餐、来源，现在只传给账号所属的 Team；设备多的 Team，别的设备的记录也能收全了。"),

@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.28",
+            title = "新建会话时，可以打开并行评审",
+            points = listOf(
+                CardPoint(Glyph.Bubble, "「新建会话」里多了「并行评审」：打开后，这个会话每做完一轮，就请电脑上选好的评审账号看一遍。默认关着，只对这一次启动的会话生效。"),
+                CardPoint(Glyph.CheckCircle, "选好评审账号，不再让所有新会话都评审，启动时打开了的才评。以前选好的账号和模型都还在，正在评审的会话照旧。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 更新到 4.1.28，并且选好了评审账号，才有这个开关。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.1.26",
             title = "「Claude 墓碑」和总览更流畅",
             points = listOf(
