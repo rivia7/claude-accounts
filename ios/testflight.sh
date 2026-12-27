@@ -1,9 +1,10 @@
 #!/bin/bash
-# iOS App 传到 TestFlight（App Store Connect）。要 Xcode，「设置 → Accounts」里登录着付费的开发者账号（免费的个人团队传不了）。
-# 见 docs/dev/ios.md「TestFlight」。
+# iOS App 传到 TestFlight（App Store Connect）。要 Xcode；签名靠「设置 → Accounts」里登录着的付费开发者账号（免费的个人团队传不了），
+# 或者 --asc 给的 API 密钥（不用登录账号）。发布时经 .claude/skills/release/testflight-upload.sh 用它。见 docs/dev/ios.md「TestFlight」。
 #   bash ios/testflight.sh [--team 团队ID] [--asc 目录]            先跑 test.sh --build 的检查，再归档、签名、导出 .ipa 并查它的签名（ios/build/testflight/），不上传
 #   bash ios/testflight.sh [--team 团队ID] [--asc 目录] --upload   同上，查过以后再导出一次、直接传到 App Store Connect（那里要先有套装 ID 是 com.cca.remote 的 App）
-# 团队没写时用 Xcode 里登录着的付费团队（只有一个时）。
+# 团队没写时用 Xcode 里登录着的付费团队（只有一个时）；没登录账号、用 --asc 的，照登录钥匙串里开发证书的团队（第一次签名时 Xcode 经 API
+# 建的那一张；一张都没有的第一次要写 --team）。
 # --asc：cca-core testflight-key 写出来的目录（AuthKey.p8、key-id、issuer-id）。xcodebuild 用这把 App Store Connect 的 API 密钥
 # 拿描述文件、签名、上传（-authenticationKeyPath 那三个参数），不靠 Xcode 里登录着的账号（它掉了会报 No Accounts）。
 # 传完以后等处理完、写「测试内容」、答出口合规、加进内部测试组：cca-core testflight-finish（这一步不用在这台 Mac 上跑）。
@@ -37,15 +38,26 @@ if [ -n "$ASC" ]; then
 fi
 command -v xcodebuild >/dev/null && xcodebuild -version >/dev/null 2>&1 || fail "要 Xcode（只有命令行工具编不了 iOS App）"
 
+# 登录钥匙串里的开发证书各是哪个团队的（证书的 OU）
+cert_teams() {
+	local line pem=""
+	security find-certificate -a -c "Apple Development" -p 2>/dev/null | while IFS= read -r line; do
+		pem="$pem$line"$'\n'
+		[ "$line" = "-----END CERTIFICATE-----" ] || continue
+		printf '%s' "$pem" | /usr/bin/openssl x509 -noout -subject -nameopt multiline | sed -n 's/^ *organizationalUnitName *= *//p'
+		pem=""
+	done | sort -u
+}
 # 团队：Xcode 里登录着的付费团队。defaults 打出来的每个团队的键按字母排：isFreeProvisioningTeam 在 teamID 前面
 if [ -z "$TEAM" ]; then
 	# 参数前面都处理完了，位置参数拿来放找到的团队（团队 ID 只有字母和数字）；defaults 读不到就是一个也没有
 	set -- $(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null |
 		awk '/isFreeProvisioningTeam =/ { free = $3 } /teamID =/ { id = $3; gsub(/[";]/, "", id); if (free == "0;") print id }' | sort -u)
+	[ $# -gt 0 ] || [ -z "$ASC" ] || set -- $(cert_teams)
 	case $# in
-		0) fail "Xcode 里没有登录着的付费开发者团队（「设置 → Accounts」；免费的个人团队传不了 TestFlight；用 --asc 时可以用 --team 写团队 ID）" ;;
+		0) fail "不知道是哪个团队：Xcode 里没有登录着的付费开发者团队（「设置 → Accounts」；免费的个人团队传不了 TestFlight）；用 --asc 的，第一次用 --team 写团队 ID，签过一次以后不用写" ;;
 		1) TEAM=$1 ;;
-		*) fail "Xcode 里有几个付费团队，用 --team 选一个：$*" ;;
+		*) fail "有几个团队，用 --team 选一个：$*" ;;
 	esac
 fi
 # 构建号：UTC 时间 年月日.时分秒，每次都比上次大（同一个版本号下 App Store Connect 不收重复的构建号）；时分秒去掉开头的 0，每一段都是整数

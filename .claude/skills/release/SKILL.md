@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 规矩在根目录 CLAUDE.md 的「发布」；release.sh 每一步做什么、测试版的「先发后验」怎么做，在 `docs/dev/release.md`；TestFlight 在 `docs/dev/ios.md`「TestFlight」（传完以后经 API 做的那几步在它的「经 App Store Connect 的 API」）。这里是照着做的顺序。
 
-只在维护者这台 Mac 上才有的（提交和打 tag 用的身份、推送用的凭证、签名密钥，传 TestFlight 的那台测试 Mac 怎么连、钥匙串怎么解开；它的登录密码和 App Store Connect 的 API 密钥在 `.env`，见第 3 节）不在仓库里，在维护者的发布笔记里（auto memory 的 `releasing-cca`、`test-mac-testflight`）。读不到就停下来问。
+有几样只在维护者这台 Mac 上，不在仓库里：提交和打 tag 用的身份、推送用的凭证、签名密钥，在维护者的发布笔记里（auto memory 的 `releasing-cca`）；App Store Connect 的 API 密钥在主检出（`git worktree list` 的第一行）根目录的 `.env`（不进 git、权限 600，只让 `cca-core testflight-…` 读，不打印）。读不到就停下来问。
 
 ## 1. 先说定发什么
 
@@ -33,20 +33,16 @@ disable-model-invocation: true
 - 在哪个分支、worktree 里跑都行：推的是编附件的那个提交，推到 `main`。
 - 没过：看停在哪。附件做好以前的（编译、单元测试、回归、签名）什么都没留下，照它说的那一句修，修好后从头再跑。推送、打 tag、建 Release 没成的，它已经每隔 20 秒试过 6 次，附件留着：把它说的原因弄好，再照它最后给的 `./release.sh --resume 目录` 接着发（环境照发布笔记），别从头再跑（docs/dev/release.md「最后一段」）。
 - 中途要停：停掉以后用 `git ls-remote origin refs/heads/main 'refs/tags/v<版本>'`、`gh release list` 看 GitHub 上留下了什么。停在最后一段的可能已经推了 `main`、tag，或者有一个没公开的草稿：接着发就补齐；不发了的，问过维护者再删。
-- 要传 TestFlight 的，release.sh 跑起来以后就去传（它不动工作区，两件事可以同时做）：
-  - 测试 Mac 的登录密码（解开钥匙串用）从主检出（`git worktree list` 的第一行）根目录的 `.env` 读：`TEST_MAC_PASSWORD=密码` 那一行，等号后面到行尾都算（外面有一对引号的去掉）；`.env` 不进 git、权限 600，只读这一项，不 `source` 它，密码不进命令行、环境变量，不打印。没有这一行时问维护者（问到的不存）。
-  - 照发布笔记把测试 Mac 上那一份换成发布的那个提交（`git archive`，不拿工作区）。
-  - 签名、上传用 App Store Connect 的 API 密钥（`.env` 里 `ASC_KEY_ID` 那三项，见 docs/dev/ios.md「经 App Store Connect 的 API」），不靠测试 Mac 上 Xcode 登录着的账号：在这台 Mac 上跑 `cli/target/release/cca-core testflight-key --env 主检出/.env --out 临时目录/asc`（它只查这三项、不打印；不认这条子命令的，先在 `cli/` 里 `cargo build --release --locked`），`scp -rp` 到测试 Mac 的主目录下，再跑 `bash ios/testflight.sh --asc 那个目录 --upload`；传完（成没成都一样）删掉测试 Mac 上和本机的那一份。`testflight-key` 说 `.env` 里没有这三项的，照旧跑 `bash ios/testflight.sh --upload`；带 `--asc` 传不成、说的是密钥的（角色不够、没有权限）的，照旧不带 `--asc` 再传一次，把密钥那句告诉维护者。
-  - 没传成（像测试 Mac 上 Xcode 的账号掉了）不挡发布，照实告诉维护者。
+- 要传 TestFlight 的，等 release.sh 跑完再传（第 4 节）：也在这台 Mac 上编，和回归一起跑会互相拖慢，回归里卡时间的用例会不过。
 
 ## 4. 发布后
 
 - `git rev-parse v<版本>^{commit}` 和 HEAD、origin/main 是同一个；`gh release list` 里正式版是 Latest，测试版是 Pre-release。
 - 下载 7 个附件核对：`install.sh` 和仓库里的一字节不差，`cca-android.apk` 和 `android/build/release/cca-android.apk`（release.sh 验过签名、在模拟器里开过的那一份）一字节不差；`cca.sig` 在 `cca-release` 命名空间里验得过，`cca-app.zip.sig` 在 `cca-app` 里验得过、在 `cca-release` 里验不过；下载的 `cca` 在一个空的 HOME 里运行 `cca _gui hello`，报出新的版本号。
-- 传了 TestFlight 的：
-  - `upload.log` 最后是传成了、没有警告；在 `docs/dev/ios.md` 的阶段表里记下第几个构建，照实改「TestFlight」里「最近传的构建」那一行（构建号、从哪个提交编的），提交（`docs/dev/ios.md：第 N 个 TestFlight 构建（构建号，「更新了什么」第 n 条）`）、推送；再跑一次检查脚本，结论应该是「没有」（发布的提交在传了以后又改了会编进 App 的文件，就再传一次）。
-  - 有 API 密钥的，传完以后 App Store Connect 上的那几步经 API 做：放到后台跑 `cli/target/release/cca-core testflight-finish --env 主检出/.env --build 构建号 --notes ios/App/Model/WhatsNew.swift`。它等构建处理完（最多一小时），把「测试内容」写成手机上最新的那条「更新了什么」，答出口合规，加进内部测试组，再交外部测试的审核、加进外部测试组（用公开链接的测试者在里面），审核最多等 3 分钟。退出码 0：stdout 的两行（「可以装了：…」、外部测试组那一行）照实告诉维护者，外部还在审的，说审过了用公开链接的人才装得到、过一会儿再跑一次同一条命令看；2：还没处理完，再跑一次同一条命令接着等；1：停下来了（像外部测试的审核没过、网页上的「测试信息」没填、要在网页上答一次出口合规），照它说的告诉维护者。
-  - 没有密钥的：告诉维护者 App Store Connect 处理完以后，在网页上答出口合规、把构建加进外部测试组，再从 TestFlight 装。
+- 要传 TestFlight 的：
+  - 放到后台跑 `bash .claude/skills/release/testflight-upload.sh v<版本>`（约 10 分钟，可以和核对附件同时做）：从发布的那个提交编、签名、上传，等 App Store Connect 处理完（最多一小时），把「测试内容」写成手机上最新的那条「更新了什么」，答出口合规，加进内部测试组，再交外部测试的审核、加进外部测试组（用公开链接的测试者在里面），审核最多等 3 分钟。用的是 `.env` 里的 API 密钥和这台 Mac 钥匙串里的开发证书，不用密码；macOS 弹窗问能不能用钥匙串里的钥匙时，请维护者自己输密码、点「始终允许」。
+  - 退出码 0：「可以装了：…」、外部测试组那两行照实告诉维护者，外部还在审的，说审过了用公开链接的人才装得到，过一会儿再跑一次 `testflight-finish` 看（docs/dev/ios.md「经 App Store Connect 的 API」）；2：还没处理完，照它最后那一句接着等；1：没成，照它说的告诉维护者（没编成、没签成，密钥没有权限，外部测试的审核没过，网页上的「测试信息」没填，要在网页上答一次出口合规），不挡发布。
+  - 传上去了的（写出了构建号；后面几步没成的也算）：在 `docs/dev/ios.md` 的阶段表里记下第几个构建，照实改「TestFlight」里「最近传的构建」那一行（构建号、从哪个提交编的，脚本最后写着），提交（`docs/dev/ios.md：第 N 个 TestFlight 构建（构建号，「更新了什么」第 n 条）`）、推送；再跑一次检查脚本，结论应该是「没有」（发布的提交在传了以后又改了会编进 App 的文件，就再传一次）。
 - 没传 TestFlight 的（这次不用传、没传成），在报告里说一句为什么。
 - 正式版发了以后，这一版之前的测试版，问过维护者再删（`gh release delete <tag> --yes --cleanup-tag`、`git tag -d <tag>`）。
 - 改过 `server/` 的：Team 的服务器要在维护者 `cca update` 之后重新部署，先问。
@@ -54,7 +50,7 @@ disable-model-invocation: true
 
 ## 5. 清理本地分支和 worktree
 
-第 4 节都核对完（传了 TestFlight 的，`docs/dev/ios.md` 那个提交也推送了，`testflight-finish` 也跑完了：它用的是这份检出里编的 `cca-core`）以后，清掉已经合进去的。只动本地：不删远端的分支，不碰 tag（测试版照第 4 节问过再删），不动 stash（几个 worktree 共用一个）。
+第 4 节都核对完（传了 TestFlight 的，`docs/dev/ios.md` 那个提交也推送了，`testflight-upload.sh` 也跑完了：它用的是这份检出里编的 `cca-core`）以后，清掉已经合进去的。只动本地：不删远端的分支，不碰 tag（测试版照第 4 节问过再删），不动 stash（几个 worktree 共用一个）。
 
 1. `git fetch origin`，对照 `origin/main`（私有版对照私有仓库的 main：`private/main`）。
 2. 主检出（`git worktree list` 的第一行）的 main 落后时快进：没有未提交的改动（`git -C 主检出 status --porcelain --untracked-files=no` 是空的）才 `git -C 主检出 merge --ff-only origin/main`；有别人的改动就不动，在报告里说一句。

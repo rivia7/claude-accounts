@@ -703,21 +703,29 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
 归档是另编的，用 `test.sh --check` 把查正式版的那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）再查一遍；导出成 .ipa 查签名（Apple Distribution 签的、App Store 的描述文件不带设备列表、
 `get-task-allow` 是 false）；`--upload` 时查过以后再导出一次、直接传到 App Store Connect（`ExportOptions.plist` 的 `destination` 是 `upload`）。
 东西都在 `ios/build/testflight/`（日志：`archive.log`、`export.log`、`upload.log`；查过的 .ipa 在 `export/`，解开的在 `ipa/`）。
-- 要 Xcode 里登录着付费的开发者账号：免费的个人团队传不了 TestFlight。团队没写时用 Xcode 里的那个付费团队（只有一个时；照
-  `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier` 取，每个团队的键按字母排，`isFreeProvisioningTeam` 在 `teamID` 前面）。
+- 维护者发布时跑 `bash .claude/skills/release/testflight-upload.sh [--no-upload] [--team 团队ID] [提交]`（2026-12-27 起，维护者要的：传 TestFlight 不用他动手），
+  在他自己的 Mac 上：从那个提交 `git archive` 一份到临时目录（工作区里没提交的不算、也不碰），拿主检出 `.env` 里的 API 密钥跑 `testflight.sh --asc … --upload`，
+  再跑 `testflight-finish`（下面「经 App Store Connect 的 API」）；密钥、临时目录成没成都删掉，日志和查过签名的 .ipa 留在 `ios/build/testflight/`。`--no-upload` 只编、签名、查
+- 签名要 Xcode 里登录着付费的开发者账号（免费的个人团队传不了 TestFlight），或者 `--asc` 给的 API 密钥（不用登录账号）。团队没写时用 Xcode 里的那个付费团队（只有一个时；照
+  `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier` 取，每个团队的键按字母排，`isFreeProvisioningTeam` 在 `teamID` 前面）；
+  没登录账号、用 `--asc` 的，照登录钥匙串里开发证书的团队（证书的 OU），一张都没有的第一次要写 `--team`。
   团队 ID 不写进工程：签名是谁的团队，由在哪台 Mac 上运行定
 - 版本号是工程里的 `MARKETING_VERSION`（现在 1.0）；构建号是运行时的 UTC 时间 `年月日.时分秒`（时分秒去掉开头的 0，每一段都是整数），
   每次上传都比上次大（同一个版本号下 App Store Connect 不收重复的构建号）
 - 传之前：这一次有用户看得到的改动时，在 `ios/App/Model/WhatsNew.swift` 最前面加一条（`n` 比上一条大 1，`date` 写上传的那一天；见「新手引导」）
 - 最近传的构建：`20261227.131208`，从 `88f46866` 编的
-- 传完照实改上面这一行（构建号；测试 Mac 上那一份是从哪个提交 `git archive` 出来的），和阶段表里一共传了几个构建一起提交：`/release` 照它判断这次要不要再传
+- 传完照实改上面这一行（构建号；从哪个提交编的），和阶段表里一共传了几个构建一起提交：`/release` 照它判断这次要不要再传
   （`.claude/skills/release/testflight-check.sh`：那以后会编进 App 的改动，`ios/` 下除了测试、脚本、文档的，加上 Xcode 工程从 `ios/` 外面拿的 Logo 字形、SwiftTerm 的核心、换掉图形协议的脚本）
 - 签名都由 Xcode 管：归档用开发证书和通配的描述文件（`iOS Team Provisioning Profile: *`），导出时 Xcode 从云端拿分发证书、建
   `iOS Team Store Provisioning Profile: com.cca.remote`（第一次导出时顺带把套装 ID 注册到这个团队）。小组件 `com.cca.remote.widgets` 是后加的（2026-11-29）：
   第一次带着它导出（20261128.183933）时自动签名同样注册了它的套装 ID、建了它的描述文件：导出的小组件签的是这个团队的 `com.cca.remote.widgets`，
   钥匙串分组只有共用的那一个
-- 经 SSH 在别的 Mac 上运行：先 `security unlock-keychain` 解开登录钥匙串，不然 Xcode 读不了账号、签名报 `errSecInternalComponent`。
-  那台 Mac 的登录密码可以放在主检出根目录的 `.env`（`TEST_MAC_PASSWORD=密码` 一行；`.gitignore` 里有它）：`/release` 从那里读，经 ssh 的标准输入交给 `security`（不进命令行、环境变量），没有这一行才问
+- 没登录账号、用 `--asc` 的 Mac 上第一次归档时，Xcode 经 API 在开发者账号里新建一张开发证书（`Apple Development: Created via API (…)`，私钥在那台 Mac 的登录钥匙串里，一年过期），
+  顺带取回描述文件，以后一直用它。2026-12-27 在维护者的 Mac 上（Xcode 27.3）第一次这样签：3 分 44 秒，没有弹窗；接着用 `testflight-upload.sh --no-upload` 又签了一次，没有再建证书，
+  导出的包和测试 Mac 上传的那一个比过：文件、权限声明、Info.plist、签名的人都一样
+- 经 SSH 在别的 Mac 上运行（2026-12-27 以前的构建都这样传，现在只在自己的 Mac 上签不了时用）：先 `security unlock-keychain` 解开登录钥匙串，不然 Xcode 读不了账号、签名报 `errSecInternalComponent`。
+  那边的一份换成要传的提交（`git archive`），`testflight-key` 写出来的目录 `scp -rp` 过去，跑 `bash ios/testflight.sh --asc 那个目录 --upload`，传完两台 Mac 上的那个目录都删掉。
+  那台 Mac 的登录密码可以放在主检出根目录的 `.env`（`TEST_MAC_PASSWORD=密码` 一行；`.gitignore` 里有它），经 ssh 的标准输入交给 `security`（不进命令行、环境变量），没有这一行才问
 - 上传前 App Store Connect 里要先有这个 App 的记录（只能在网页上建，API 建不了）：平台 iOS、套装 ID `com.cca.remote`、名称要在整个 App Store 里唯一。
   传上去处理完（十几分钟到半小时），每个构建要先回答出口合规才能给测试员装（`testflight-finish` 自动答，见下面）；内部测试（App Store Connect 的成员，最多 100 人）不用审核，
   外部测试的第一个构建要过 Beta 审核（审核员用演示模式）。构建 90 天后过期
@@ -744,12 +752,12 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   `ASC_KEY_P8` 也可以写成一行（换行写成 `\n`）或者只写中间那段 base64。辅助程序只读这三项（同一项写了几次的认最后一个），不执行这个文件；
   私钥不进命令行、环境变量：请求经 curl，令牌和要发的内容写在它从 stdin 读的配置里（`-K -`）。令牌是 ES256 的 JWT（`aud` 是
   `appstoreconnect-v1`，15 分钟过期，每个请求现签一个；签名和推送网关共用 `cli/src/server/jwt.rs`）。
-  角色：传（xcodebuild 拿描述文件、用云端的分发证书签名）要 Admin；只做传完以后那几步，App Manager 就够
+  角色：传（xcodebuild 拿描述文件、建开发证书、用云端的分发证书签名）要 Admin；只做传完以后那几步，App Manager 就够
 - `cca-core testflight-key --env .env --out 目录`：查过 `.env` 里的三项，写成 xcodebuild 要的样子（`AuthKey.p8`、`key-id`、`issuer-id`；
-  目录 700、文件 600），打出目录的绝对路径。拷到测试 Mac（`scp -rp`），`bash ios/testflight.sh --asc 目录 --upload`：归档、导出都带
-  `-authenticationKeyPath`、`-authenticationKeyID`、`-authenticationKeyIssuerID`（私钥别人读得到的不用）。传完删掉测试 Mac 上和本机的那一份
+  目录 700、文件 600），打出目录的绝对路径。`bash ios/testflight.sh --asc 目录 --upload`：归档、导出都带
+  `-authenticationKeyPath`、`-authenticationKeyID`、`-authenticationKeyIssuerID`（私钥别人读得到的不用）。传完删掉那个目录（`testflight-upload.sh` 自己删）
 - `cca-core testflight-finish --env .env --build 构建号 [--notes ios/App/Model/WhatsNew.swift] [--wait 秒] [--every 秒]`：在有 `.env` 的那台 Mac 上跑
-  （不用在测试 Mac 上）。等这个构建出现、处理完（默认最多 1 小时，30 秒看一次；`FAILED`、`INVALID` 停下）；「测试内容」（What to Test）写成
+  （上传是在别的 Mac 上做的也一样）。等这个构建出现、处理完（默认最多 1 小时，30 秒看一次；`FAILED`、`INVALID` 停下）；「测试内容」（What to Test）写成
   `--notes` 里最前面那条「更新了什么」（标题，空一行，一点一行；写在 App 的主语言下，主语言下已经有别的改掉，一样的不动；超过 4000 个字、
   有 App Store Connect 不收的字的一开始就停，说出是哪一处的哪几个字，见「新手引导」）；回答出口合规；
   加进不自动拿新构建的内部测试组；等内部测试的状态变成 `READY_FOR_BETA_TESTING`（答完以后最多再等 3 分钟），说「可以装了：…」。
