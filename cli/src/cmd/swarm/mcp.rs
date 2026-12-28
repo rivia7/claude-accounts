@@ -23,6 +23,7 @@ use crate::cmd::remote::spawn::{self, Spec};
 use crate::cmd::remote::vt::{Class, Scanner, Seg};
 use crate::cmd::remote::{ancestors, template};
 use crate::cmd::session::proc_starts;
+use crate::cmd::usage::sync::Synced;
 use crate::core::base::CCA_HOME;
 use crate::core::model::acct_id;
 use crate::core::tool::Tool;
@@ -624,7 +625,7 @@ impl Server {
     fn accounts(&self) -> Done {
         let sw = self.load()?;
         let live: Vec<(&WorkerRec, View)> = sw.live().map(|w| (w, view(w))).filter(|(_, v)| holds(v.state)).collect();
-        let out = List::new();
+        let (out, synced) = (List::new(), Synced::load());
         for a in &sw.allow {
             let Some(tool) = quota::tool_named(&a.tool) else { continue };
             let Some(key) = quota::key_of(tool, &a.id) else {
@@ -633,8 +634,8 @@ impl Server {
                 );
                 continue;
             };
-            let row =
-                quota::row(tool, &key).unwrap_or_else(|_| dict! { "tool" => a.tool.as_str(), "account" => quota::shown(&key) });
+            let row = quota::row(tool, &key, &synced)
+                .unwrap_or_else(|_| dict! { "tool" => a.tool.as_str(), "account" => quota::shown(&key) });
             let busy = live.iter().find(|(w, _)| w.tool == a.tool && acct_id(&w.key, tool) == a.id).map(|(w, _)| w.name.clone());
             row.set("worker", busy.map_or(V::None, V::from));
             out.push(row);
@@ -686,7 +687,7 @@ impl Server {
         if sw.lead.tool == tool.name && acct_id(&sw.lead.key, tool) == hit.id {
             return Err("领队自己的账号不能当队员".into());
         }
-        let row = quota::row(tool, &key).map_err(|_| "读不了这个账号的状态".to_string())?;
+        let row = quota::row(tool, &key, &Synced::load()).map_err(|_| "读不了这个账号的状态".to_string())?;
         match row.str("login").as_deref() {
             Some("logged_in" | "api") => {}
             Some("email_mismatch") => return Err("这个账号的登录对不上（登录的是别的邮箱）：先在终端里重新登录它".into()),

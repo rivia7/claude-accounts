@@ -1,8 +1,8 @@
-//! 圈定的账号各剩多少额度：和 `_gui state` 一样只读本地缓存的用量（gui.rs 那一段：`usage_cached` + `usage_row` + `usage_entry`），
-//! 不联网。领队拿它挑账号（cca 不替它挑：docs/dev/swarm.md 第 1 条），bash 的 `cmd_swarm` 拿它列给用户圈
+//! 圈定的账号各剩多少额度：和 `_gui state` 一样只读本地缓存的用量、Team 里别的设备同步来的（gui.rs 那一段：`usage_latest` + `usage_row` +
+//! `usage_entry`），不联网。领队拿它挑账号（cca 不替它挑：docs/dev/swarm.md 第 1 条），bash 的 `cmd_swarm` 拿它列给用户圈
 
 use crate::cmd::gui::login_code;
-use crate::cmd::usage::{usage_cached, usage_entry, usage_row};
+use crate::cmd::usage::{sync::Synced, usage_entry, usage_latest, usage_row};
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, is_api, parse_key};
 use crate::core::tool::{tools, Tool, Using};
@@ -32,8 +32,9 @@ pub fn key_of(tool: &Tool, id: &str) -> Option<String> {
     table.keys().iter().find(|k| acct_id(k, tool) == id).map(|k| k.to_string())
 }
 
-/// 一个账号的一行：工具、名字、是不是第三方 API 账号、登录状态、套餐、缓存的用量（`usage_entry` 去掉键和邮箱）
-pub fn row(tool: &Tool, key: &str) -> R<Dict> {
+/// 一个账号的一行：工具、名字、是不是第三方 API 账号、登录状态、套餐、缓存的用量（`usage_entry` 去掉键和邮箱）。synced 是别的设备同步来的
+/// 额度（`Synced::load`：几个账号读一次）
+pub fn row(tool: &Tool, key: &str, synced: &Synced) -> R<Dict> {
     let _u = Using::tool(tool);
     let (_, table, _) = ctx()?;
     let v = table.get(key).unwrap_or(V::None);
@@ -43,7 +44,7 @@ pub fn row(tool: &Tool, key: &str) -> R<Dict> {
     if api || login != "logged_in" {
         return Ok(out);
     }
-    let cached = usage_cached(key)?;
+    let cached = usage_latest(key, true, synced)?;
     let sub = cached.as_ref().and_then(|x| x.rl.get("plan")).filter(|p| p.truthy()).unwrap_or(V::None);
     let plan = tool.plan(key, &sub)?;
     out.set("plan", plan.as_str());

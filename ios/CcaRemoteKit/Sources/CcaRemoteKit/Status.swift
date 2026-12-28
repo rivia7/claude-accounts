@@ -162,6 +162,9 @@ public struct AccountUsage: Sendable, Equatable {
     public let stale: Bool
     /// 这次没查成的原因码（auth 是登录失效）
     public let errorCode: String?
+    /// 同一个 Team 里别的设备查到、同步到那台电脑的：是哪台设备（PROTOCOL 3.1 的 by；那台电脑上没登录的账号也有）；那台电脑自己查的、
+    /// 旧版的宿主不给是 nil
+    public let by: String?
     public let fiveHour: UsageWindow?
     public let sevenDay: UsageWindow?
     public let modelScoped: [ModelWindow]
@@ -178,6 +181,7 @@ public struct AccountUsage: Sendable, Equatable {
         fetchedEpoch = finiteNumber(j["fetched_epoch"])
         stale = jsonBool(j["stale"]) ?? false
         errorCode = Texts0.nonEmpty(clean(j["error_code"], 32))
+        by = Texts0.nonEmpty(clean(j["by"], 48))
         fiveHour = UsageWindow(json: j["five_hour"])
         sevenDay = UsageWindow(json: j["seven_day"])
         modelScoped = (j["model_scoped"] as? [Any] ?? []).prefix(8).compactMap { ModelWindow(json: $0) }
@@ -187,6 +191,12 @@ public struct AccountUsage: Sendable, Equatable {
         outdatedLoginPlan = Texts0.nonEmpty(clean(j["outdated_login_plan"], 32))
     }
 
+    /// 刚查到的（10 分钟以内；别的设备刚查到的也算）
+    public func isFresh(now: Double) -> Bool {
+        (source == "live" || by != nil) && fetchedEpoch.map { now - $0 < 600 } ?? false
+    }
+    /// 数据旧了（过时了，或者这次没查到、用的是那台电脑上的缓存）：用灰色画
+    public var isOld: Bool { stale || (source == "cache" && errorCode != nil && by == nil) }
     /// 有 5 小时、本周的用量可以显示
     public var hasData: Bool { source != "none" && (fiveHour != nil || sevenDay != nil) }
     /// 这个账号没有 5 小时的限制（Claude 的 Ultra、ChatGPT 的 Pro 500 这类：有本周的、没有 5 小时的）
@@ -330,6 +340,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     public let color: String?
     public let badge: String
     public let usage: AccountUsage?
+    /// 那台电脑上没登录它，额度照样看得到：同一个 Team 里别的设备查到的会同步过来（宿主的 usage_sync；登录着的、不经 Team 同步的、旧版的
+    /// 宿主是 false）
+    public let usageSynced: Bool
     public let weeks: UsageWeeks?
     /// Antigravity 各组的每周用量（别的工具、还没有记录、那台电脑上的 cca 还不给、账号太多没带时是 nil）
     public let weeksGroups: [GroupWeeks]?
@@ -407,6 +420,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         }
         badge = clean(j["badge"], 8)
         usage = AccountUsage(json: j["usage"])
+        usageSynced = jsonBool(j["usage_sync"]) ?? false
         weeks = UsageWeeks(json: j["weeks"])
         weeksGroups = (j["weeks_groups"] as? [Any]).map { $0.prefix(8).compactMap { GroupWeeks(json: $0) } }.flatMap { $0.isEmpty ? nil : $0 }
         appOpen = jsonBool(j["app"]) ?? false

@@ -16,10 +16,9 @@
 use super::clean;
 use super::report::{result_file, summary_of};
 use crate::cmd::arity;
-use crate::cmd::cost::COST_BATCH;
 use crate::cmd::hub::{hub_of, hubs, route, Hub};
-use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, team_keys, Keys, KEYSHARE_PAD};
-use crate::cmd::presence::{flock, presence_aid, presence_post, spawn_background};
+use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, keys_get, keys_put, team_keys, Keys, KEYSHARE_PAD};
+use crate::cmd::presence::{flock, presence_aid, spawn_background};
 use crate::core::base::{CCA_HOME, CFG, SELF_PATH};
 use crate::core::model::{is_api, parse_key};
 use crate::core::policy::policy_sources;
@@ -64,7 +63,7 @@ const CLAIMS_FILE: &str = "claims.json";
 /// 账号目录里：这台设备正在查这个账号时 fp-sample 拿着它的锁，里面是 {"at", "kind", "by"}
 pub const LOCK: &str = "fingerprint.lock";
 
-pub(super) fn env_secs(name: &str, default: f64) -> f64 {
+pub(crate) fn env_secs(name: &str, default: f64) -> f64 {
     std::env::var(name).ok().and_then(|s| s.parse::<f64>().ok()).filter(|s| *s >= 0.0).unwrap_or(default)
 }
 
@@ -319,7 +318,7 @@ pub(super) fn import(tool: &Tool, key: &str, rec: &Rec) -> bool {
 
 /// 账号目录在不在；还没有（没在这台设备上登录过）的建出来，只给自己看。问服务器的那一会儿里账号删掉了（不在账号表里了）、cca restore
 /// 过了（没有 config.json）的不建：删掉的目录别又冒出来
-fn account_dir(tool: &Tool, key: &str, dir: &str) -> bool {
+pub(crate) fn account_dir(tool: &Tool, key: &str, dir: &str) -> bool {
     let listed = || fs::load_quiet(&tool.table).and_then(|v| v.as_dict()).is_some_and(|table| table.has(key));
     path::isdir(dir) || (path::isfile(&CFG) && listed() && fs::makedirs_mode(dir, 0o700).is_ok())
 }
@@ -415,39 +414,21 @@ pub(super) struct Got {
     pub(super) me: bool,
 }
 
-/// 问一台服务器上这几个账号的（aid → Got；一次最多 COST_BATCH 个，多了服务器不收，分几次问），和这台设备在上面叫什么。有一次联不上、
-/// 不认是 None
+/// 问一台服务器上这几个账号的（aid → Got），和这台设备在上面叫什么。有一次联不上、不认是 None
 pub(super) fn fetch(hub: &Hub, list: &[&Shared], timeout: i64) -> Option<(HashMap<String, Got>, String)> {
-    let (mut out, mut me) = (HashMap::new(), String::new());
-    for batch in list.chunks(COST_BATCH) {
-        let get: Vec<V> = batch.iter().map(|s| V::from(s.aid.as_str())).collect();
-        let (code, r) = presence_post(&hub.cfg, "keys", &dict! { "get" => get }, timeout).ok()?;
-        let keys = r.dict("keys").filter(|_| code == 200)?;
-        for s in batch {
-            if let Some(e) = keys.dict(&s.aid) {
-                let rec = open(s, &e.get("blob").unwrap_or(V::None));
-                out.insert(s.aid.clone(), Got { rec, me: matches!(e.get("me"), Some(V::Bool(true))) });
-            }
-        }
-        me = r.str("me_name").map(|n| n.to_string()).unwrap_or_default();
-    }
-    Some((out, me))
+    let (kept, me) = keys_get(&hub.cfg, &list.iter().map(|s| s.aid.as_str()).collect::<Vec<_>>(), timeout)?;
+    let got = |s: &&Shared| kept.get(&s.aid).map(|k| (s.aid.clone(), Got { rec: open(s, &k.blob), me: k.me }));
+    Some((list.iter().filter_map(got).collect(), me))
 }
 
 pub(super) fn put(s: &Shared, rec: &Rec, timeout: i64) -> bool {
     put_all(s.hub, &[(s, rec)], timeout)
 }
 
-/// 往一台服务器上放几个账号的（分几次同 fetch）；都放上去了是 true
+/// 往一台服务器上放几个账号的；都放上去了是 true
 pub(super) fn put_all(hub: &Hub, list: &[(&Shared, &Rec)], timeout: i64) -> bool {
-    list.chunks(COST_BATCH).all(|batch| {
-        let puts = Dict::new();
-        for (s, rec) in batch {
-            let Some(blob) = seal(s, rec) else { return false };
-            puts.set(s.aid.as_str(), blob);
-        }
-        matches!(presence_post(&hub.cfg, "keys", &dict! { "put" => puts }, timeout), Ok((200, _)))
-    })
+    let sealed: Option<Vec<(String, Dict)>> = list.iter().map(|(s, rec)| Some((s.aid.clone(), seal(s, rec)?))).collect();
+    sealed.is_some_and(|l| keys_put(&hub.cfg, &l, timeout))
 }
 
 /// 这台设备的名字（不经 Team 的账号记这个）

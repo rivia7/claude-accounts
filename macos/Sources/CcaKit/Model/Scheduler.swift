@@ -54,6 +54,12 @@ enum UsagePolling {
     static func dueKeys(_ items: [Item], visible: Bool, lowPower: Bool, now: Double) -> [String] {
         items.filter { now - $0.updated >= interval(inUse: $0.inUse, visible: visible, lowPower: lowPower, login: $0.login, slow: $0.slow) }.map(\.key)
     }
+
+    /// Team 里别的设备刚查过的，这台电脑少查：额度是账号的，在哪台设备上查都一样。最多因此推迟这么久——登录在这台电脑上还能不能用，自己查了才知道
+    static let sharedMax: TimeInterval = 30 * 60
+
+    /// `Item.updated`：own 是这台电脑自己查到、试过的，shared 是别的设备查到、同步过来的（都是 Unix 秒，没有是 0）
+    static func updated(own: Double, shared: Double) -> Double { max(own, min(shared, own + sharedMax)) }
 }
 
 /// 自动检测网络出口的节奏，比查用量慢得多：出口不常变，测一次要访问好几个外部服务（出口 IP、纯净度、DNS、WebRTC）。

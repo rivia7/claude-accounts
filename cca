@@ -9107,8 +9107,25 @@ usage_route() {   # 查用量、重置额度经哪台机器上的账号端口（
 	USAGE_HOST="$PROXY_HOST"
 }
 
+usage_show() {   # usage_show 临时目录 json|"" 账号…：把各账号查到的（$1/序号.json、跳过的原因 $1/序号.skip）整理成表格或 JSON，删掉临时目录
+	local tmp="$1" json="$2" color="" rc
+	shift 2
+	[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
+	py usage-render "$tmp" "${json:-table}" "$(term_cols)" "$color" "$@"; rc=$?
+	rm -rf "$tmp"
+	return $rc
+}
+usage_away() {   # usage_away json|"" 原因 账号…：一个都不能自己查，只显示 Team 里别的设备查到、同步来的。原因一行一个（py usage-sync away 给的，同 $1.skip）
+	local json="$1" why="$2" tmp i=0 line
+	shift 2
+	tmp=$(mktemp -d "$CCA_HOME/usage.XXXXXX") || die "建临时目录失败"
+	while IFS= read -r line; do printf '%s\n' "$line" > "$tmp/$i.skip"; i=$((i + 1)); done <<< "$why"
+	[ -n "$json" ] || [ -n "$TOOL_BIN" ] || info "这台设备没装 ${TOOL_PRODUCT}（${CMD} install-cli 装上），下面是 Team 里别的设备查到的"
+	usage_show "$tmp" "$json" "$@"
+}
+
 cmd_usage() {   # cca [codex] usage [账号…] [--json]（CCA_USAGE_JOBS：最多同时查几个，默认 4；App 自动刷新时是 2）
-	local json="" q key i tmp rc bad color=""
+	local json="" q key i tmp bad pull why
 	local -a keys=() pids=() wanted=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -9122,8 +9139,6 @@ cmd_usage() {   # cca [codex] usage [账号…] [--json]（CCA_USAGE_JOBS：最�
 	# App 起的（带着事件文件）：结束时记下这次刷新的结果，手机上这台电脑的一栏照它说（辅助程序的 remote-usage-poll；后台定时刷新时 App 带着
 	# 自己的进程号 CCA_USAGE_POLL，PROTOCOL 3.1）
 	[ -z "${CCA_EVENTS:-}" ] || trap 'py remote-usage-poll "$?" "${CCA_USAGE_POLL:-}" "$CCA_EVENTS" >/dev/null 2>&1' EXIT
-	need_bin
-	[ "$TOOL" != agy ] || agy_guard   # agy 的额度由 agy 自己查（agy usage 子命令）：它读的登录要是账号自己目录里的那一份
 	if [ ${#wanted[@]} -gt 0 ]; then
 		for q in "${wanted[@]}"; do
 			key=$(py resolve "$q") || exit 1
@@ -9135,14 +9150,21 @@ cmd_usage() {   # cca [codex] usage [账号…] [--json]（CCA_USAGE_JOBS：最�
 		while IFS= read -r key; do [ -n "$key" ] && keys+=("$key"); done < <(py keys official)
 		[ ${#keys[@]} -gt 0 ] || { info "还没有官方账号（${CMD} add）"; return 0; }
 	fi
+	# 这几个账号这台设备上一个都查不了（没装这个工具，或者都没登录）：不碰路由器，只看 Team 里别的设备查到的
+	if why=$(py usage-sync away "$TOOL_BIN" "${keys[@]}"); then usage_away "$json" "$why" "${keys[@]}"; return $?; fi
+	need_bin
+	[ "$TOOL" != agy ] || agy_guard   # agy 的额度由 agy 自己查（agy usage 子命令）：它读的登录要是账号自己目录里的那一份
 	sync_if_changed
 	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
 	usage_route || warn "账号出口未能核实：不发起查询，只显示上次的用量（检查路由器或本机 Clash 的账号端口池）"
 	tmp=$(mktemp -d "$CCA_HOME/usage.XXXXXX") || die "建临时目录失败"
 	# Ctrl-C、关掉终端：后台的查询忽略 SIGINT，要自己停掉它们（连同它们起的辅助程序、curl；claude、codex 的 stdin 一断也就退出了），
 	# 等都退出了再删临时目录（stop_jobs）
-	trap 'stop_jobs "${pids[@]}"; rm -rf "$tmp"; exit 130' INT TERM HUP
+	pull=""
+	trap 'stop_jobs "${pids[@]}" $pull; rm -rf "$tmp"; exit 130' INT TERM HUP
 	[ -n "$json" ] || info "正在经各账号自己的出口查询用量（${#keys[@]} 个账号）…"
+	py usage-sync pull "${keys[@]}" </dev/null >/dev/null 2>&1 3<&- &   # 里面有这台设备上没登录的：Team 里别的设备刚查到的先拿过来（最多 5 秒）
+	pull=$!
 	for ((i = 0; i < ${#keys[@]}; i++)); do   # 同时查的不超过 CCA_USAGE_JOBS 个
 		eval "$(py env "${keys[i]}")"
 		ACC_PROXY="${USAGE_HOST:+http://${USAGE_HOST}:${ACC_PORT}}"
@@ -9152,10 +9174,7 @@ cmd_usage() {   # cca [codex] usage [账号…] [--json]（CCA_USAGE_JOBS：最�
 	done
 	wait
 	trap - INT TERM HUP
-	[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
-	py usage-render "$tmp" "${json:-table}" "$(term_cols)" "$color" "${keys[@]}"; rc=$?
-	rm -rf "$tmp"
-	return $rc
+	usage_show "$tmp" "$json" "${keys[@]}"
 }
 
 # ---------------------------------------------------------------------------
@@ -9846,7 +9865,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"review_launch":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"review_launch":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"usage_sync":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -13155,7 +13174,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' --exclude 'teams/*/ios_key' \
 		--exclude 'teams/*/*.tmp' --exclude 'teams/*/edit.json' --exclude 'teams/.new.*' \
-		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
+		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' --exclude 'presence/team.*.usage.json' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude '*/browser-backups' --exclude 'kernels' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token*' --exclude 'jetski-standalone-oauth-token*' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
@@ -13242,7 +13261,8 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
 用量
   cca usage [账号…] [--json]  查官方账号的订阅用量：5 小时、本周（含分模型）额度用了多少、什么时候重置；
                              经每个账号自己的出口、让 Claude Code 自己去查（不发消息、不耗额度），
-                             查不到时显示上次的缓存。菜单和 cca ls 里也会附上最近一次的用量
+                             查不到时显示上次的缓存。Team 给的账号，查到的会自动给同一个 Team 的别的设备：
+                             没登录它的设备上也看得到。菜单和 cca ls 里也会附上最近一次的用量
   cca cost [账号…] [--days] [--json]
                              折合金额：按官方 API 的标价折算的用量（不是实际花费）。各账号本周、近 12 周的金额，
                              近 12 周的请求数、输入 / 输出 / 缓存读 / 缓存写的 token 和缓存命中率，下面是按模型的；
@@ -13638,7 +13658,7 @@ main() {
 	# 用 cxa、aga 调用：换成 cca codex …、cca agy …。参数里带着工具，自动更新后用新版本重新执行（exec "$SELF" "$@"）才不会变成 cca …
 	case "${0##*/}" in "$CODEX_ALIAS") set -- codex "$@" ;; "$AGY_ALIAS") set -- agy "$@" ;; esac
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
-	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_fp-sync|_risk-sync|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_browser-sync|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT CCA_DIALOG; PROMPT_GUI="" ;; esac
+	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_kernel-update|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_usage-sync|_fp-auto|_fp-sync|_risk-sync|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_browser-sync|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT CCA_DIALOG; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
 	unset SWARM_ID SWARM_SEAL CCA_SWARM_LEAD   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务、看板的钩子，环境里带进来的不算
 	case "${1:-}" in
@@ -13677,6 +13697,7 @@ main() {
 		_presence-agent) CCA_SELF="$SELF" exec "$HELPER" presence-agent ;;   # 后台：这台 Mac 的设备统计上报进程（见 py 的 presence 一节）
 		_key-sync) shift; CCA_SELF="$SELF" exec "$HELPER" key-sync "$@" ;;   # 后台：记下备查的 API key 经设备统计的服务器加密同步（见 py 的 keyshare 一节）
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
+		_usage-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" usage-sync "$@" ;;   # 后台：额度和 Team 里别的设备对一遍（别的设备查到的拿过来，这台查到的放上去；辅助程序的 usage/sync.rs）
 		_fp-auto) CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-auto ;;   # 后台：自动检测模型（每天 6 点、18 点以后各一次，登录了同一个账号的设备共用；辅助程序的 fingerprint/limit.rs）
 		_fp-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-sync "$@" ;;   # 后台：模型检测的结果和别的设备对一遍（别的设备检测的拿过来，这台没传成的补传；辅助程序的 fingerprint/sync.rs）
 		_risk-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" risk-sync "$@" ;;   # 后台：账号风控的使用记录、封号记录在 Team 的设备之间同步（辅助程序的 risk/sync.rs）

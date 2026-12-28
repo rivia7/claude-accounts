@@ -181,6 +181,11 @@ data class AccountUsage(
     val stale: Boolean,
     /** 这次没查成的原因码（auth 是登录失效） */
     val errorCode: String?,
+    /**
+     * 同一个 Team 里别的设备查到、同步到那台电脑的：是哪台设备（PROTOCOL 3.1 的 by；那台电脑上没登录的账号也有）；那台电脑自己查的、
+     * 旧版的宿主不给是 null
+     */
+    val by: String?,
     val fiveHour: UsageWindow?,
     val sevenDay: UsageWindow?,
     val modelScoped: List<ModelWindow>,
@@ -199,6 +204,12 @@ data class AccountUsage(
 
     /** pressureWindows 的一项（Swift 那边是元组 (slot:, window:)）：窗口、判断它用的那个用量（没有是 null） */
     data class SlotWindow(val slot: QuotaSlot, val window: UsageWindow?)
+
+    /** 刚查到的（10 分钟以内；别的设备刚查到的也算） */
+    fun isFresh(now: Double): Boolean = (source == "live" || by != null) && fetchedEpoch != null && now - fetchedEpoch < 600
+
+    /** 数据旧了（过时了，或者这次没查到、用的是那台电脑上的缓存）：用灰色画 */
+    val isOld: Boolean get() = stale || (source == "cache" && errorCode != null && by == null)
 
     /** 有 5 小时、本周的用量可以显示 */
     val hasData: Boolean get() = source != "none" && (fiveHour != null || sevenDay != null)
@@ -260,6 +271,7 @@ data class AccountUsage(
                 fetchedEpoch = finiteNumber(j["fetched_epoch"]),
                 stale = jsonBool(j["stale"]) ?: false,
                 errorCode = Texts0.nonEmpty(clean(j["error_code"], 32)),
+                by = Texts0.nonEmpty(clean(j["by"], 48)),
                 fiveHour = UsageWindow.fromJson(j["five_hour"]),
                 sevenDay = UsageWindow.fromJson(j["seven_day"]),
                 modelScoped = (jsonArray(j["model_scoped"]) ?: emptyList()).take(8).mapNotNull { ModelWindow.fromJson(it) },
@@ -394,6 +406,11 @@ data class AccountStatus(
     val color: String?,
     val badge: String,
     val usage: AccountUsage?,
+    /**
+     * 那台电脑上没登录它，额度照样看得到：同一个 Team 里别的设备查到的会同步过来（宿主的 usage_sync；登录着的、不经 Team 同步的、旧版的
+     * 宿主是 false）
+     */
+    val usageSynced: Boolean,
     val weeks: UsageWeeks?,
     /** Antigravity 各组的每周用量（别的工具、还没有记录、那台电脑上的 cca 还不给、账号太多没带时是 null） */
     val weeksGroups: List<GroupWeeks>?,
@@ -565,6 +582,7 @@ data class AccountStatus(
                 color = (j["color"] as? String)?.takeIf { colorOK(it) },
                 badge = clean(j["badge"], 8),
                 usage = AccountUsage.fromJson(j["usage"]),
+                usageSynced = jsonBool(j["usage_sync"]) ?: false,
                 weeks = UsageWeeks.fromJson(j["weeks"]),
                 weeksGroups = jsonArray(j["weeks_groups"])?.take(8)?.mapNotNull { GroupWeeks.fromJson(it) }?.takeIf { it.isNotEmpty() },
                 appOpen = jsonBool(j["app"]) ?: false,

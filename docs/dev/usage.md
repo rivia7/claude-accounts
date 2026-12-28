@@ -16,6 +16,36 @@
 - 重置额度（只有 Codex 账号：`cca codex reset 账号 [--json]`，PROTOCOL 4.5）：先经账号的出口查（`usage_one` + `py reset-plan`，顺便存用量），`consent reset_credit <账号目录名>`（默认不同意），再经出口跑 `py reset-consume`（app-server 的 `account/rateLimitResetCredit/consume`，`creditId` 是最早过期的那一次，`idempotencyKey` 每次新生成；重置了再读一次用量）。`nothing_to_reset` 不扣次数、退出码 0；已经请求了、结果不知道（超时、出错）时说可能已经用掉了一次（`RESET_UNSURE`）。最早过期的那次由 cca 算好（`reset_credits_view` 的 `next_expires_epoch`），App 不自己挑。App 里它和 app / web / router sync 一样跑完为止（同意之后就会用掉一次）
 - 额度用完、恢复的通知（3.7.5 起；Mac 上的 cca App 自己在本机弹，配对的 iPhone 经推送收：docs/dev/push.md「额度的通知」）：一个账号的 5 小时或本周的额度用完了马上弹「额度用完了」「5 小时的额度用完了，16:00 恢复」，同时把「额度恢复了」定在重置的时间交给系统（`UNTimeIntervalNotificationTrigger`：那时 App 没在跑也弹）；点它打开那个账号。算不算用完是 `Diagnosis.quotaPressure` 里用完了的那些（登录着、不是第三方 API、不是登录失效，四舍五入到了 100%、没到重置时间，数据旧不旧不看；Antigravity 看各组里用得最少的那个），和 cca 推给手机的（`status.rs` 的 `exhausted`）是同一条规则。同一轮只弹一次：`UsageAlerts`（CcaKit）照账号（`Account.stableID`：改别名不变）和窗口记下这一轮的重置时间（差不到一小时算同一轮，过了重置时间一天忘掉），存在 App 的设置里（`usage.notes.memo`）。`UsageNotifier`（CcaApp）在账号、用量可能变了的时候（`AppHooks.accountsChanged`：读完 state、查完用量、重置额度以后、每分钟的定时器）照现在的用量看要不要弹，头一次要弹时才问通知的权限；演示模式、cca 还没准备好时不弹。设置（⌘,）的「通知」里可以关（「额度用完、恢复时通知」，`usage.notes`，默认开着；手机上的那个叫「额度、SafeGuard 通知」，触发 SafeGuard 的也归它管，Mac 上触发 SafeGuard 的看「账号风控」页的开关；关掉时把定好的「额度恢复了」也撤掉）。字和手机上的一样（`Texts.usageNote` ↔ CcaRemoteKit 的 `UsageText.note`）。终端里的 `cca` 不弹；测试：`macos/test.sh` 的 `UsageAlertsTests`
 
+## 额度同步
+2026-12-28 维护者要的：Team 给的官方账号（三种工具都一样），哪台设备查到了额度，就自动给同一个 Team 的别的设备。没登录这个账号、连这个工具都没装的设备，`cca ls`、菜单、`cca usage`、Mac App、和它配对的手机上一样看得到。没有开关：接上了 Team 的同步服务器就有，`config.json` 的 `"presence": false` 连它一起关掉。这台设备自己的官方账号、第三方 API 账号不同步。旧版的 cca 不放也不拿，互不影响。
+
+代码在 `cli/src/cmd/usage/sync.rs`，线上的格式见 server/README.md「额度」：和共享的 API key、模型检测的记录一样经 op `keys`，服务器不用改、不用重新部署。
+
+- 一个账号在一台服务器上只有一份，谁查到的新就是谁的。密文：Team 给了这个账号的设备不用登录也解得开，服务器解不开。
+- 放的是 usage.json 的 `utilization` 原样（怎么显示各台照自己的 cca），另带哪台设备查的、那台设备上看到的套餐和档位、登录的是哪个账号的摘要（`who_tag`）。看不出套餐的设备（Antigravity 的登录信息里没有）放的时候照服务器上原来那一份的带着。
+- 同一个邮箱在几个工作区里额度各是各的：登录着它的设备只认 `who` 和自己一样的（有一边看不出来的也算），没登录的都认。
+- 什么时候查的照「查完多久放的 + 放了多久了」倒推（前一样是那台设备自己的钟算的，后一样是服务器说的 `age`），两台设备的钟差多少都不要紧。差不到 `SAME`（2 秒）算一样新。
+- 别的设备写的字都过 `clean`，套得太深的不要；列表、用量表、App 的接口、每周用量里有一处用不了它就不记（`Rec::usable`）：坏的一份不能让这台设备的 `cca ls` 出错。解不开的、更新的 cca 换了写法的不认，也不去盖掉。
+
+**存在哪**：`~/.cca/presence/team.<编号>.usage.json`（600，`{"version": 1, "accounts": {"工具:账号目录名": {…}}}`；没变就不写，App 看着它）。Team 不再给的账号下一轮就去掉，退出 Team 时跟着删（`drop_synced`），`cca restore` 的备份不带它。`presence/usage-sync.json` 记着 `tried`、`synced`、`failed`（没问到、没放成的 Team）、`pulled`，「怎么没同步」先看它。每周用量（`usage-weeks.json`）照同步来的也记上：没登录的账号从开始同步那天才有。
+
+**什么时候对**（后台的 `cca _usage-sync`，辅助程序的 `usage-sync`；同时只有一轮，`usage-sync.lock`）：
+
+| 什么时候 | 做什么 |
+|---|---|
+| 刚查到（`cca usage`、重置额度前后：`push_kick`） | 马上放上去（`push`）：别处正在对就等它跑完（最多 1 分钟），没放成的隔 5 秒、20 秒、1 分钟、5 分钟（`AGAIN`）再试 |
+| 平时（`sync_kick`，离上一轮不到 45 秒的不起：`GAP`）：上报进程 3 分钟一次、App 问设备（一两分钟一次）、`cca ls` 和菜单、`cca usage` 查完、会话结束、启动器 10 分钟一次 | 拿别的设备查到的，手里的更新就放（会话里 Claude Code 自己查到的也算） |
+| `cca usage` 要查的账号里有这台设备上没登录的（`pull`） | 和查询同时拿一次、只拿不放，最多等 5 秒；刚拿过、刚对过（10 秒内）的不再拿 |
+
+起它的几处除了会话结束都经 `presence.rs` 的 `records_kick`，和模型检测的结果、账号风控的记录一起。服务器不推：别的设备在自己下一次对的时候看到，App 开着的一两分钟、开着会话的 3 分钟以内。
+
+**怎么用**：
+- `usage_latest`：登录着的，这台设备上最近的和同步来的取新的；没登录、登错了号的只看同步来的，套餐、档位也照那一份。`cca ls`、菜单、`cca usage`、`_gui state`、协作挑账号（`swarm/quota.rs`）、iPhone 登录挑 Gemini 账号都经它。
+- 说是哪台设备查的：`usage --json`、`_gui state` 的 `by`（PROTOCOL 3.1）、手机上的 `by`；表格的备注写「3 分钟前在 mini 上查询」。这台设备自己查的没有 `by`，说法和以前一样。
+- `cca usage` 要查的账号这台设备上一个都查不了时（`usage-sync away`：都没登录，或者没装这个工具）不碰路由器、不起工具，只拿一次、照样显示，各行写着原因（`login`、`mismatch`、`noclient`）；没装工具、也没有同步来的，和以前一样说怎么装。有一个账号有数据就退出 0。
+- 没登录的账号不给 `use_first`（这台设备上用不了它），不推「额度用完了」的通知，App、手机上不能重置额度；App 的「刷新」和手机的「刷新用量」是从 Team 拿一次。
+- App 自动刷新少查几次：别的设备刚查过的，这台 Mac 跟着往后推，最多推 30 分钟（`UsagePolling.updated`）。
+
 ## 套餐和在用
 - 套餐档位（`_gui state` 账号的 `plan_tier`：`entry` | `standard` | `advanced` | `premium`，不知道是 `""`）由 cca 算，App 不从 `plan` 的文字猜，也不进 `usage_entry`。Claude 的 `claude_plan_tier` 先看结构化信息（`claude_plan_parts`：organizationType + 额度倍数 Nx，`plan_label` 共用它）：free→entry，pro / enterprise / edu→standard，team 5x 起→advanced，max 20x 起→premium、其余 max→advanced；倍数缺失时 planDisplayName 在 `CLAUDE_TIER_NAMES` 里就用它，种类也认不出时只看名字，不在表里（如 "Ultra Plus" 没有倍数）就是 `""`；两边冲突时结构化赢。Codex 的档位和叫法在同一张表里（`cli/src/cmd/codex.rs` 的 `CODEX_PLANS`：原始值 → 叫法、档位；原来是 `CODEX_PLANS`、`CODEX_TIERS` 两张表），按原始值查（和 `plan` 同一个来源）。Antigravity 的在 `AGY_TIERS`（`cli/src/core/tool.rs`）：登录 token 里的档位 ID（1.5.5 的 `user_tier`）和 cca 的状态栏命令记下的叫法（`plan_tier`，1.5 起只有它）都按这张表认（usage.rs 的 `agy_plan_of`），显示表里不带 Google AI 的简称（Plus、Pro、Ultra），认不出的叫法照原话（只去掉开头的 Google AI）、档位是 `""`（见 docs/dev/accounts.md「agy 的套餐」）。没登录、登错号、API 账号是 `""`（和 `plan` 同一个闸门）。Anthropic / OpenAI / Google 加了新套餐，叫法和档位一起补
 - Claude Code 登录时记下的套餐（凭证里的 `subscriptionType`，`get_usage` / `claude auth status` 回的 `subscription_type`）之后不更新（2.1.322 核实：来源是 `sign_in` 的不拿 profile 覆盖，刷新 token 时资料齐全也不再读 profile）：升降级以后它按旧套餐显示（横幅、`/status` 写 Claude Pro）和处理，要重新登录；`oauthAccount` 照常更新，所以 cca 的 `plan` 是对的。cca 查用量时把它记进 usage.json 顶层的 `login_plan`（不放进 `utilization`：用量可能取 Claude Code 自己那份更新的缓存），按 `accountUuid` 认；`claude_login_plan_outdated` 和 organizationType 的种类比（只比 pro / max / team / enterprise，倍数不比），对不上时 `outdated_login_plan`（`usage --json`、`_gui state` 的 usage，PROTOCOL 3.1）、`cca usage` 表格下面、启动横幅（`py set-last` 顺带输出，不多起进程）都提示 `cca login 账号`；`claude_login` 之前 `py login-plan-forget` 作废。读凭证本身不行（cca 不碰登录凭证）
@@ -27,6 +57,7 @@
 ## 测试
 - 用量：假 `claude` 的 stream-json 分支是 `cca-test fake-usage`（进程名是 `$T/fake_usage`），按登录的邮箱回 `$T/usage/<邮箱>.json`（`canned` 生成），`$T/usage/unsupported`、`$T/usage/hang` 模拟不支持和卡住；`$T/loc/<端口>` 改 claude.ai trace 里的出口地区
 - 每周用量：规则的细节在 `cli/src/cmd/usage.rs` 的单元测试（`weeks_add_like_python_test`、`weeks_record_file_like_python_test`）和 `tests/usage_view.rs`（查到用量时记下的文件、经 `_gui state` 看 `usage_weeks`）；Antigravity 的按组记在 `usage.rs` 的 `groups_record_and_view`（两组、改组名、同一次不重写、`cached` 只在内存里、丢最久没记的那组、读的时候不要的）、`status.rs` 的 `group_weeks_for_the_phone`，回归 10f2 查 `cca agy usage` 之后的 `usage-weeks.json`（600，只有有本周额度的 Gemini Pro 那一组）、10g 之前的 `_gui state` 的 `usage_weeks_groups`；regress 的 `cca usage` 那一节先删 alice 的 `usage-weeks.json` 从头记（前面的周结算提醒用过别的重置时间，会多出一周）。`canned` / `ccanned` 的本周重置时间每次按现在算，整个回归跑下来也差不到 1 小时，算同一周；把用量调低超过 5 个百分点就是“中间重置过”
+- 额度同步：`sync.rs` 的单元测试（封和解、什么时候查的、谁的新、清理、两轮之间隔多久）；`presence::usage_synced`（五台设备，测试照 server/README.md 独立封好、解开服务器上的那一份：没登录的看得到、另一个工作区的不拿来顶、旧的不盖新的、刚查到的马上放、伪造的和换了写法的不认也不盖、没放成的再试、Team 不给了就不留）、`presence::usage_synced_every_tool`（三种工具一个请求问完、`away`、`pull`）；回归 10g.team 查接到 `cca ls`、`cca usage`、`_gui state` 的那几条（真的输出交给 App 的契约测试：`state_usage_synced.json`、`usage_synced.json`）；App 的 `UsageSyncTests`；手机的两份 KitTests、Android 的 `AccountPagesTest`。还没在真的几台设备之间看过
 - Antigravity 的额度：假 `agy` 的 `usage` 子命令（见 accounts.md「测试」；regress 10f2：先问版本、命令行和日志的位置、表格、`--json`、菜单那一格、出错用缓存、没登录不起 agy、说要登录是登录失效、日志里说网络出错不算登录失效、打出登录网址马上停、没有 `agy usage` 的旧版本不起它、卡住到点停）；`agy_answer`、`said_error`、`usage_too_old`、`quota_groups`、名字的写法、菜单那一格在 `cli/src/cmd/agy.rs` 的单元测试里；`--json` 的输出交给 10g 的契约测试解码（`$T/guifx/usage_agy.json`），静态的夹具是 `macos/Tests/Fixtures/usage_agy.json`
 - 重置额度：假 app-server 的 `account/rateLimitResetCredit/consume` 按 `$T/codex_usage/<邮箱>.json` 办（`ccanned` 的第 5 个参数是剩余次数；用量都是 0 回 nothingToReset，否则清零、去掉用掉的那一次写回文件，日志 `RPC resetConsume`），`codex_usage/reset_outcome` 指定结果，`codex_usage/reset_unsupported` 模拟旧版 codex
 - 总览要的 `plan_tier`、`cli`（regress.sh 10g 末尾）：假 `claude` / `codex` 在 `$T/hold` 存在时一直不退出（`touch` 它，后台跑 `run cca @alice --version &`，`waitmark 账号目录` 等登记出现，`marks` 读登记的进程号：`$!` 不是 cca 的进程号；删掉 hold 会话才结束）；旧登记用 `mark 账号目录 工具 账号目录名 进程号 启动时间戳` 手写，`pstart 进程号` 用和 cca 一样的算法取启动时间。档位：Claude 用 `setoa` 改 alice 的 oauthAccount（先把她的 usage.json 挪开：它的 subscription_type 会顶替空的种类），Codex 直接写 dave 的 usage.json（`utilization.plan`）

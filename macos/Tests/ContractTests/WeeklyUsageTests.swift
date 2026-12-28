@@ -66,7 +66,7 @@ func weeklyUsageTests() async {
           && Account.sample(["key": "a@example.com", "usage_weeks_groups": [Any]()]).usageWeeksGroups == nil
           && Account.sample(["key": "a@example.com", "usage_weeks_groups": ["id": "x"]]).usageWeeksGroups == nil)
 
-    // 演示数据：bob 记了 12 周（一周没记全），frank（Codex）有一周中间重置过，超过 100%；carol 最近没查，没有本周；没查过、API 账号没有
+    // 演示数据：bob 记了 12 周（一周没记全），frank（Codex）有一周中间重置过，超过 100%；carol 没登录，本周的是别的设备查到的；没查过、API 账号没有
     if let d = fixture("state.json"), let s = try? DocumentDecoder.decode(StateDoc.self, from: d) {
         func acct(_ t: ToolID, _ k: String) -> Account? { s.tool(t)?.accounts.first { $0.key == k } }
         let bob = acct(.claude, "工作(bob@example.com)")?.usageWeeks
@@ -78,7 +78,7 @@ func weeklyUsageTests() async {
         check("演示数据：frank 有一周重置过一次，用到 130%", frank?.weeks.contains { $0.resets == 1 && $0.usedPercent == 130 } == true
               && frank?.summary == UsageWeeksSummary(weeks: 5, averagePercent: 93, maxed: 2, underHalf: 0))
         let carol = acct(.claude, "carol@example.com")?.usageWeeks
-        check("演示数据：carol 只有以前的几周，没有本周", carol?.weeks.count == 3 && carol?.current == nil && carol?.summary.weeks == 3)
+        check("演示数据：carol 以前的几周，加上别的设备查到的本周", carol?.weeks.count == 4 && carol?.current?.usedPercent == 48 && carol?.summary.weeks == 3)
         check("演示数据：没查过的 dave、第三方 API 账号没有", acct(.claude, "测试(dave@example.com)")?.usageWeeks == nil
               && (s.tool(.claude)?.accounts ?? []).filter(\.isAPI).allSatisfy { $0.usageWeeks == nil })
     } else {

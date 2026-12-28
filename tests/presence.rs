@@ -10,6 +10,7 @@
 //! parse_team_docs、parse_blob：cli/src/server/wire.rs）；各处留了一行说明。
 //! 服务器里的几个上限在这里写成了数（旁边注明是它的哪个常量）：改了服务器的要一起改。
 
+use kit::check::assert_has;
 use kit::fleet::{self, CliSession, Device, Server, ServerOpts, ServerProc, SignedCalls, Team, DROPPED, SESSION_PID, WAIT};
 use kit::fsx::{self, wait_for, TempDir};
 use kit::harness::{Ctx, Module, Need};
@@ -18,7 +19,7 @@ use kit::json::{self, Obj, Style, Value};
 use kit::proc::Cmd;
 use kit::py::truthy;
 use kit::sandbox::ident;
-use kit::{case, crypto, list, obj, pki, safeguard, spec};
+use kit::{case, crypto, list, obj, pki, plist, safeguard, spec};
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Read;
@@ -65,6 +66,8 @@ pub const MODULE: Module = Module {
         case!(fingerprint_stored_at_once),
         case!(fingerprint_interrupted),
         case!(fingerprint_not_right_after_waking).needs(&[Need::MacOs]),
+        case!(usage_synced),
+        case!(usage_synced_every_tool),
         case!(cost_many_accounts),
         case!(cost_sync),
         case!(cost_sync_former),
@@ -2209,16 +2212,333 @@ fn fingerprint_interrupted(t: &mut Ctx) {
 
 /// _gui state 里这台设备上 Claude 的这个账号（gui-state，只读）
 fn gui_account(d: &Device, key: &str) -> Value {
+    gui_tool_account(d, "claude", key)
+}
+
+/// 同 gui_account，另一种工具的
+fn gui_tool_account(d: &Device, tool: &str, key: &str) -> Value {
     let r = d.run_with(&["gui-state"], "", &[("CCA_RO", "1")]);
     let st = json::parse(&r.out).unwrap_or_else(|e| panic!("gui-state 给的不是 JSON（{e:?}）：{}{}", r.out, r.err));
     let found = st["tools"]
         .list()
         .iter()
-        .filter(|t| t["id"] == Value::from("claude"))
+        .filter(|t| t["id"] == Value::from(tool))
         .flat_map(|t| t["accounts"].list())
         .find(|a| a["key"] == Value::from(key))
         .cloned();
-    found.unwrap_or_else(|| panic!("gui-state 里没有 {key}"))
+    found.unwrap_or_else(|| panic!("gui-state 里没有 {tool} 的 {key}"))
+}
+
+/// 经 Team 同步的 alice 的额度，照 server/README.md「额度」独立封、解
+struct UsageRecord<'a> {
+    cl: &'a Client,
+    tool: &'static str,
+    aid: String,
+    keys: spec::Keys,
+}
+
+impl<'a> UsageRecord<'a> {
+    fn new(cl: &'a Client, tool: &'static str) -> UsageRecord<'a> {
+        let aid = spec::aid_of(cl.salt(), &format!("{}:{tool}", spec::USAGE), "alice@example.com");
+        UsageRecord { cl, tool, aid, keys: spec::team_keys(cl.salt(), spec::USAGE) }
+    }
+
+    /// 登录的是哪个账号的摘要（login：Claude 的 accountUuid、Codex 的“邮箱|工作区”、agy 的邮箱）
+    fn who(&self, login: &str) -> String {
+        spec::aid_of(self.cl.salt(), &format!("{}:who:{}", spec::USAGE, self.tool), login)[..16].to_string()
+    }
+
+    fn put(&self, d: &Device, blob: &Value) {
+        assert_eq!(d.post(self.cl.port(), "keys", &obj! { "put" => obj! { self.aid.as_str() => blob } }).0, 200);
+    }
+
+    fn write(&self, d: &Device, doc: &Value) {
+        self.put(d, &spec::usage_seal(&self.keys, &self.aid, doc));
+    }
+
+    /// 服务器上现在的那一份
+    fn read(&self) -> Value {
+        spec::usage_open(&self.keys, &self.aid, &self.cl.server_blob(&self.aid)).expect("照文档解得开")
+    }
+}
+
+/// 1970 年以来的秒写成 UTC 的时间（额度的窗口什么时候重置）
+fn utc(secs: f64) -> String {
+    let d = plist::date_from_unix(secs.floor() as i64);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", d.year, d.month, d.day, d.hour, d.minute, d.second)
+}
+
+/// Claude、Codex 的一份额度：5 小时的窗口 2 小时后重置，本周的 3 天后
+fn usage_rl(five: i64, week: i64) -> Value {
+    let now = fleet::now();
+    obj! {
+        "five_hour" => obj! { "utilization" => five, "resets_at" => utc(now + 7200.0) },
+        "seven_day" => obj! { "utilization" => week, "resets_at" => utc(now + 3.0 * 86400.0) },
+    }
+}
+
+/// 像 d 在 at 时候查到过 alice 的额度：cca 存的 usage.json（uuid 是那时登录的账号）
+fn usage_store(d: &Device, at: f64, uuid: &str, rl: &Value) {
+    let doc = obj! { "fetchedAtMs" => at * 1000.0, "accountUuid" => uuid, "utilization" => rl };
+    fsx::write_json(d.acct(Device::KEY).join("usage.json"), &doc);
+}
+
+/// d 上 cca [工具] usage 的最后一步（usage-render）给出的。got：刚查到的额度；没查的是 bash 写下的原因（login：这台设备上没登录）
+fn usage_render(d: &Device, tool: &str, mode: &str, got: Result<&Value, &str>) -> String {
+    let out = d.home.join("usage-out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir(&out).expect("建目录");
+    match got {
+        Ok(rl) => {
+            let usage = obj! { "subscription_type" => "max", "rate_limits_available" => true, "rate_limits" => rl };
+            fsx::write(out.join("0.json"), dumps(&obj! { "ok" => true, "usage" => usage }) + "\n");
+        }
+        Err(why) => fsx::write(out.join("0.skip"), format!("{why}\t\n")),
+    }
+    d.ok_with(&["usage-render", &out.to_string_lossy(), mode, "160", "", Device::KEY], "", &[("CCA_TOOL", tool)])
+}
+
+/// 额度在 Team 的设备之间同步（docs/dev/usage.md「额度同步」，后台的 usage-sync）：哪台设备查到了就放上去（密文，服务器看不到），别的
+/// 设备拿过来——没登录这个账号的，列表、用量表、App 里一样看得到，写明哪台查的、多久以前。手里的新才放，旧的不盖掉新的；登录的是另一个账号
+/// （别的工作区）的不拿来顶；解不开的、更新的 cca 写的不去盖掉；刚对过的不再对；没放成的隔一会儿再试；Team 不给这个账号了就不留
+fn usage_synced(t: &mut Ctx) {
+    const ALICE: &str = "u-alice-0001";
+    let cl = client(t);
+    let a = &cl.dev;
+    let b = cl.device("bob-mini", Some(ALICE));
+    let c = cl.device("carol-air", Some("u-alice-0002")); // 同一个邮箱，登录的是另一个账号
+    let d = cl.device("dan-studio", None); // alice 没在它上面登录过
+    let e = cl.device("eve-air", None);
+    cl.machines(&[a, &b, &c, &d, &e]);
+    let max20 = obj! {
+        "accountUuid" => ALICE, "emailAddress" => "alice@example.com", "organizationType" => "claude_max",
+        "organizationRateLimitTier" => "default_claude_max_20x",
+    };
+    fsx::write(a.login(Some(ALICE)), dumps(&obj! { "oauthAccount" => max20 }));
+    let rec = UsageRecord::new(&cl, "claude");
+    let now = fleet::now().floor();
+    let sync = |d: &Device| assert_eq!(d.ok_with(&["usage-sync"], "", &[("CCA_USAGE_SYNC", "0")]), "", "{} 上不说话", d.name);
+    let puts = |d: &Device| d.sent(Some("keys")).iter().filter(|r| r.get("put").is_some()).count();
+    let file = |d: &Device| d.cca.join("presence").join(format!("{}usage.json", cl.lane()));
+    let used = |u: &Value| u["five_hour"]["utilization"].f64();
+    // App 上看到的：5 小时用了百分之几、哪台设备查的（自己查的是空的）。at：该是什么时候查的（倒推的，差一两秒）
+    let seen = |d: &Device, at: f64| {
+        let u = gui_account(d, Device::KEY)["usage"].clone();
+        assert!((u["fetched_epoch"].f64() - at).abs() < 5.0, "{}：{at}，{u}", d.name);
+        (used(&u), u.get("by").map_or("", Value::str).to_string())
+    };
+    let is = |five: f64, by: &str| (five, by.to_string());
+
+    // alice-mbp 两小时前查到过、还没给过别的设备（Claude Code 自己查的也是）：对一遍就放上去。服务器看不到内容
+    let old = usage_rl(13, 41);
+    usage_store(a, now - 7200.0, ALICE, &old);
+    sync(a);
+    let up = rec.read();
+    assert_has(
+        &up,
+        obj! { "v" => 1, "at" => now - 7200.0, "by" => "alice-mbp", "plan" => "Ultra", "tier" => "premium" },
+        "放上去的",
+    );
+    assert_eq!((up["who"].str(), &up["usage"]), (rec.who(ALICE).as_str(), &old));
+    assert!(up["sent"].f64() >= now, "{up}");
+    let kept = fsx::read_text(cl.d().join("keys.json"));
+    assert!(!["Ultra", "five_hour", "alice-mbp\", \"who"].iter().any(|w| kept.contains(w)), "服务器上看得到：{kept}");
+    assert_eq!(seen(a, now - 7200.0), is(13.0, ""), "自己查的不说是哪台");
+
+    // 没登录的 dan-studio：列表、用量表、App 里都看得到，套餐照 alice-mbp 说的；还是没登录
+    assert!(!d.acct(Device::KEY).exists(), "还没有账号目录");
+    sync(&d);
+    let shown = gui_account(&d, Device::KEY);
+    assert_eq!((shown["login"].str(), shown["plan"].str(), shown["plan_tier"].str()), ("logged_out", "Ultra", "premium"));
+    assert_has(&shown["usage"], obj! { "source" => "cache", "by" => "alice-mbp", "use_first" => Value::Null }, "App 里的");
+    assert_eq!(seen(&d, now - 7200.0), is(13.0, "alice-mbp"));
+    let weeks = shown["usage_weeks"]["weeks"].list();
+    assert_eq!(weeks.last().expect("记上了这一周")["used_percent"].f64(), 41.0, "每周用量也记上");
+    assert_eq!((fsx::mode(file(&d)), fsx::mode(d.acct(Device::KEY))), (0o600, 0o700));
+    let row = d.ok(&["rows", "160"]);
+    assert!(row.contains("未登录") && row.contains("5h 13% · 周 41%"), "{row}");
+    let table = usage_render(&d, "claude", "table", Err("login"));
+    assert!(table.contains("Ultra") && table.contains("13%") && table.contains("2 小时前在 alice-mbp 上查询"), "{table}");
+    // 再对一遍，内容没变就不重写（App 看着这个文件）；没登录的没有可放的
+    let was = fsx::read_text(file(&d));
+    sync(&d);
+    assert_eq!((fsx::read_text(file(&d)), puts(&d)), (was, 0));
+    // 登录的是另一个账号的 carol-air：那不是它的额度
+    sync(&c);
+    assert!(gui_account(&c, Device::KEY)["usage"].is_null());
+
+    // bob-mini 登录着同一个账号、没查过：先看 alice-mbp 查的；它自己后来查到了，就换成它的，旧的不再盖回去。它看不出套餐，照原来那份带着
+    sync(&b);
+    assert_eq!(seen(&b, now - 7200.0), is(13.0, "alice-mbp"));
+    usage_store(&b, now - 3600.0, ALICE, &usage_rl(20, 45));
+    for d in [&b, a, &d, &e] {
+        sync(d);
+    }
+    let up = rec.read();
+    assert_eq!((up["by"].str(), used(&up["usage"]), up["plan"].str()), ("bob-mini", 20.0, "Ultra"));
+    assert_eq!((puts(a), puts(&b), puts(&e)), (1, 1, 0));
+    assert_eq!(seen(&b, now - 3600.0), is(20.0, ""));
+    for d in [a, &d, &e] {
+        assert_eq!(seen(d, now - 3600.0), is(20.0, "bob-mini"), "{}", d.name);
+    }
+
+    // 刚查到的（cca usage 的最后一步）：在后台马上放，只起一个进程；别的设备对一遍就有
+    let live = json::parse(&usage_render(a, "claude", "json", Ok(&usage_rl(55, 60)))).expect("是 JSON");
+    let live = only(&live["accounts"]).clone();
+    assert_eq!((live["source"].str(), live.get("by").is_none(), used(&live)), ("live", true, 55.0));
+    let kicks = wait_for("后台起同步", WAIT, || Some(a.kicks()).filter(|k| k.iter().any(|k| k.starts_with("_usage-"))));
+    assert_eq!(kicks.iter().filter(|k| k.starts_with("_usage-")).collect::<Vec<_>>(), ["_usage-sync push"]);
+    let asked = fleet::now();
+    a.ok(&["usage-sync", "push"]);
+    sync(&d);
+    assert_eq!((rec.read()["by"].str(), seen(&d, asked)), ("alice-mbp", is(55.0, "alice-mbp")));
+
+    // 解不开的（伪造的）、更新的 cca 换了写法的：不认，也不去盖掉
+    let blob = cl.server_blob(&rec.aid);
+    let forged = obj! { "n" => &blob["n"], "c" => crypto::b64(&crypto::random(1024)), "t" => &blob["t"] };
+    let newer = spec::usage_seal(&rec.keys, &rec.aid, &obj! { "v" => 2, "at" => now, "sent" => now, "usage" => obj! {} });
+    usage_store(&b, fleet::now() + 30.0, ALICE, &usage_rl(66, 67));
+    for bad in [&forged, &newer] {
+        rec.put(&c, bad);
+        sync(&b);
+        sync(&d);
+        assert_eq!((&cl.server_blob(&rec.aid), seen(&d, asked)), (bad, is(55.0, "alice-mbp")));
+    }
+    rec.put(&c, &blob);
+
+    // 刚对过：几处差不多同时起的不再问；App 问设备（cca devices）时到时候了才在后台起一次
+    let count = |d: &Device| d.sent(Some("keys")).len();
+    let before = count(&d);
+    d.ok(&["usage-sync"]);
+    assert_eq!(count(&d), before, "刚对过");
+    for soon in ["45", "0"] {
+        d.ok_with(&["presence-view", "--json", Device::KEY], "", &[("CCA_USAGE_SYNC", soon)]);
+    }
+    let kicks = wait_for("后台起同步", WAIT, || Some(d.kicks()).filter(|k| k.iter().any(|k| k == "_usage-sync")));
+    assert_eq!(kicks.iter().filter(|k| k.starts_with("_usage-")).count(), 1, "没到时候的那一次没起：{kicks:?}");
+
+    // 连不上服务器：记下是哪个 Team；刚查到的在后台隔一会儿再试，连得上了就放上去
+    let url = cl.srv().url();
+    let at_url = |url: &str| {
+        a.team_json(cl.team(), |t| {
+            t.insert("url", url);
+        })
+    };
+    at_url("https://127.0.0.1:9");
+    usage_store(a, fleet::now() + 60.0, ALICE, &usage_rl(70, 71));
+    let tries = count(a);
+    let mut cmd = a.cmd(&["usage-sync", "push"]);
+    cmd.env("CCA_USAGE_SYNC", "1");
+    let mut child = cmd.spawn().expect("起 usage-sync push");
+    let first = wait_for("先试了一次", WAIT, || a.sent(Some("keys")).get(tries).cloned());
+    assert_eq!(first["code"].i64(), 0, "那一次没连上：{first}");
+    let state = |d: &Device| fsx::read_json(d.cca.join("presence").join("usage-sync.json"));
+    wait_for("记下没成的 Team", WAIT, || state(a).get("failed").filter(|f| f.list() == ["测试组".into()]).cloned());
+    at_url(&url);
+    let exit = wait_for("放成了就退出", WAIT, || child.try_wait().expect("看 usage-sync 退出没有"));
+    assert!(exit.success());
+    assert_eq!(used(&rec.read()["usage"]), 70.0);
+    assert!(state(a).get("failed").is_none(), "{}", state(a));
+
+    // Team 不再给这个账号了：不留它的额度
+    d.set_doc(cl.team(), &cl.doc(&obj! { "accounts" => obj! { "claude" => obj! {} } }));
+    sync(&d);
+    assert_eq!(fsx::read_json(file(&d))["accounts"], obj! {});
+}
+
+/// 三种工具的一样，一个请求问完：Codex 的额度和 Claude 的一个样子，Antigravity 的分组（每周用量按组记）。cca usage 要查的账号这台设备上一个都
+/// 查不了时（没登录、没装工具）只拿一次（usage-sync away：只拿不放，刚拿过的不再拿；说各账号为什么查不了），有登录着的和查询同时拿（pull）
+fn usage_synced_every_tool(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    let d = cl.device("dan-studio", None);
+    cl.machines(&[a, &d]);
+    let alice = obj! { "alice@example.com" => "US-A" };
+    let doc = cl.doc(&obj! { "accounts" => obj! { "claude" => &alice, "codex" => &alice, "agy" => &alice } });
+    let dir = |d: &Device, tool: &str| d.cca.join(tool).join("accounts").join(Device::acct_ident());
+    for d in [a, &d] {
+        d.set_doc(cl.team(), &doc);
+        for tool in ["codex", "agy"] {
+            fsx::write_json(d.cca.join(format!("{tool}.json")), &obj! { Device::KEY => "US-A" });
+        }
+    }
+    // alice-mbp 上登录着这两个，查到过额度
+    let auth = obj! { "chatgpt_account_id" => "ws-1", "chatgpt_user_id" => "user-1", "chatgpt_plan_type" => "plus" };
+    let claims = dumps(&obj! { "email" => "alice@example.com", "https://api.openai.com/auth" => auth });
+    let token = format!("e30.{}.sig", crypto::b64url_nopad(claims.as_bytes()));
+    fsx::write_json(dir(a, "codex").join("codex/auth.json"), &obj! { "tokens" => obj! { "id_token" => token } });
+    let cli = dir(a, "agy").join("gemini/antigravity-cli");
+    fsx::write_json(cli.join("antigravity-oauth-token"), &obj! { "id_token_email" => "alice@example.com" });
+    let now = fleet::now().floor();
+    let bucket = |id: &str, window: &str, left: f64, at: f64| {
+        obj! { "id" => id, "name" => window, "window" => window, "remaining_fraction" => left, "reset_time" => utc(at) }
+    };
+    let quota = obj! {
+        "groups" => list![obj! {
+            "name" => "Gemini Models",
+            "buckets" => list![bucket("g-5h", "5h", 0.75, now + 7200.0), bucket("g-week", "weekly", 0.5, now + 3.0 * 86400.0)],
+        }],
+    };
+    let mut chatgpt = usage_rl(13, 41);
+    chatgpt.as_obj_mut().expect("是对象").insert("plan", "pro");
+    for (tool, rl) in [("codex", &chatgpt), ("agy", &quota)] {
+        fsx::write_json(dir(a, tool).join("usage.json"), &obj! { "fetchedAtMs" => (now - 600.0) * 1000.0, "utilization" => rl });
+    }
+    let (codex, agy) = (UsageRecord::new(&cl, "codex"), UsageRecord::new(&cl, "agy"));
+    // Antigravity 的登录信息里看不出套餐：照服务器上原来那份（以前别的设备放的）带着
+    agy.write(
+        &d,
+        &obj! {
+            "v" => 1, "at" => now - 9000.0, "sent" => now, "by" => "dan-studio", "who" => agy.who("alice@example.com"),
+            "plan" => "Ultra", "tier" => "premium", "usage" => obj! { "groups" => list![] },
+        },
+    );
+    let sent = a.sent(Some("keys")).len();
+    a.ok(&["usage-sync"]);
+    let sent = a.sent(Some("keys")).split_off(sent);
+    let gets: Vec<usize> = sent.iter().filter_map(|r| r.get("get")).map(|g| g.list().len()).collect();
+    let puts: Vec<usize> = sent.iter().filter_map(|r| r.get("put")).map(|p| p.obj().len()).collect();
+    assert_eq!((gets, puts), (vec![3], vec![2]), "一个请求问完三种工具的，一个请求放两份");
+    let up = codex.read();
+    assert_has(
+        &up,
+        obj! { "at" => now - 600.0, "by" => "alice-mbp", "plan" => "Pro 200", "usage" => chatgpt },
+        "查用量带回来的套餐为准",
+    );
+    assert_eq!(up["who"].str(), codex.who("alice@example.com|ws-1"));
+    assert_has(&agy.read(), obj! { "by" => "alice-mbp", "plan" => "Ultra", "tier" => "premium", "usage" => quota }, "套餐带着");
+
+    // dan-studio 上一个都没登录：cca codex usage 只拿一次，三种工具的都拿到了
+    let away = |d: &Device, tool: &str, bin: &str, key: &str| {
+        let r = d.run_with(&["usage-sync", "away", bin, key], "", &[("CCA_TOOL", tool)]);
+        assert_eq!(r.err, "");
+        (r.code, r.out)
+    };
+    let said = |why: &str| (0, format!("{why}\n"));
+    let before = d.sent(Some("keys")).len();
+    assert_eq!(away(&d, "codex", "/x/codex", Device::KEY), said("login\t"));
+    assert_eq!(away(&d, "agy", "", Device::KEY), said("noclient\t"), "没装 agy：同步来的有就行");
+    assert_eq!(away(&d, "claude", "/x/claude", "bob@example.com"), said("login\t"), "没有同步来的也只说没登录");
+    assert_eq!(away(&d, "claude", "", "bob@example.com"), (1, String::new()), "没装、也没有同步来的：由 cca 说怎么装");
+    let sent = d.sent(Some("keys")).split_off(before);
+    assert!(sent.len() == 1 && sent[0].get("put").is_none(), "只拿不放，刚拿过的不再拿：{sent:?}");
+    // 登录着的照常自己查（顺带拿别的没登录的）
+    let before = a.sent(Some("keys")).len();
+    assert_eq!(away(a, "codex", "/x/codex", Device::KEY), (1, String::new()));
+    assert_eq!(a.ok_with(&["usage-sync", "pull", Device::KEY], "", &[("CCA_TOOL", "codex")]), "");
+    assert_eq!(a.sent(Some("keys")).len(), before, "都登录着：不用拿");
+    let shown = gui_tool_account(&d, "codex", Device::KEY);
+    assert_eq!((shown["login"].str(), shown["plan"].str(), shown["usage"]["by"].str()), ("logged_out", "Pro 200", "alice-mbp"));
+    assert_eq!(shown["usage"]["seven_day"]["utilization"].f64(), 41.0);
+    let shown = gui_tool_account(&d, "agy", Device::KEY);
+    assert_eq!((shown["login"].str(), shown["plan"].str(), shown["usage"]["by"].str()), ("logged_out", "Ultra", "alice-mbp"));
+    assert_eq!(shown["usage"]["quota_groups"][0]["buckets"][0]["utilization"].f64(), 25.0);
+    let group = &shown["usage_weeks_groups"][0];
+    assert_eq!((group["id"].str(), group["weeks"].list().len()), ("g-week", 1), "{group}");
+    let row = d.ok_with(&["rows", "160"], "", &[("CCA_TOOL", "codex")]);
+    assert!(row.contains("5h 13% · 周 41%"), "{row}");
+    let table = usage_render(&d, "codex", "table", Err("noclient"));
+    assert!(table.contains("这台设备没装 Codex") && table.contains("10 分钟前在 alice-mbp 上查询"), "{table}");
 }
 
 /// 没开设备统计时记下的（不记 keys.json）、旧版本记下的（key_hints 里没有时间）：开了以后按记下的时间算

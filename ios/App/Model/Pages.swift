@@ -280,9 +280,13 @@ enum Pages {
         return tools.map { t in HostedGroup(tool: t, rows: rows.filter { $0.account.tool == t }) }
     }
 
-    /// 用量统计页的账号：官方账号（第三方 API 没有订阅的额度），Antigravity 的也在（每组额度一行：statsLines）
+    /// 用量统计页的账号：官方账号（第三方 API 没有订阅的额度），Antigravity 的也在（每组额度一行：statsLines）。几台电脑上的同一个账号留有每周用量的、
+    /// 登录着的那份（没登录的只有同一个 Team 里别的设备同步过来的，从开始同步那天才有：记的周数少）
     static func statsRows(_ all: [HostedAccount]) -> [HostedAccount] {
-        distinct(all.filter { !$0.account.isAPI }) { $0.account.weeks != nil || $0.account.weeksGroups != nil }
+        distinctRanked(all.filter { !$0.account.isAPI }, rank: { r in
+            let a = r.account
+            return a.weeks == nil && a.weeksGroups == nil ? 0 : a.login == "logged_in" ? 2 : 1
+        }, newer: true)
     }
 
     /// 一个账号在用量统计页上的几行：Antigravity 有按组记的每周用量时每组一行，别的一个账号一行

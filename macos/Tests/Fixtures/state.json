@@ -6630,8 +6630,8 @@
           "kind": "oauth",
           "login": "logged_out",
           "login_email": null,
-          "plan": "",
-          "plan_tier": "",
+          "plan": "Max",
+          "plan_tier": "advanced",
           "node": "US-C",
           "port": 7902,
           "slot": 2,
@@ -6642,6 +6642,7 @@
           "pinned_node": null,
           "alias_locked": true,
           "is_last": false,
+          "hub": "team",
           "api": null,
           "badge": {
             "label": "C",
@@ -6671,12 +6672,39 @@
             "custom_proxy": true,
             "exit_tz": true,
             "fingerprint": false,
-            "browser": true
+            "browser": true,
+            "devices": true
           },
           "api_key": {
             "saved": false,
             "hint": "",
             "source": ""
+          },
+          "usage": {
+            "account": "carol@example.com",
+            "key": "carol@example.com",
+            "email": "carol@example.com",
+            "plan": "Max",
+            "source": "cache",
+            "by": "alice-mini",
+            "fetched_at": "2026-11-07T08:57:00Z",
+            "fetched_epoch": 1794041820.0,
+            "age_seconds": 180,
+            "stale": false,
+            "error": null,
+            "error_code": null,
+            "error_detail": null,
+            "five_hour": {"utilization": 34, "resets_at": "2026-11-07T11:13:30+00:00", "resets_epoch": 1794050010.0, "reset": false},
+            "seven_day": {"utilization": 48, "resets_at": "2026-11-10T08:00:00+00:00", "resets_epoch": 1794297600.0, "reset": false},
+            "seven_day_opus": null,
+            "seven_day_sonnet": null,
+            "seven_day_oauth_apps": null,
+            "model_scoped": [
+              {"name": "Fable", "utilization": 22, "resets_at": "2026-11-10T08:00:00+00:00", "resets_epoch": 1794297600.0, "reset": false, "used_percent_of_weekly": 11, "allowance_percent_of_weekly": 50}
+            ],
+            "extra_usage": null,
+            "outdated_login_plan": null,
+            "use_first": null
           },
           "usage_weeks": {
             "since_epoch": 1789466400.0,
@@ -6706,6 +6734,15 @@
                 "resets": 0,
                 "last_epoch": 1791272100.0,
                 "current": false,
+                "partial": false
+              },
+              {
+                "start_epoch": 1793692800.0,
+                "end_epoch": 1794297600.0,
+                "used_percent": 48,
+                "resets": 0,
+                "last_epoch": 1794041820.0,
+                "current": true,
                 "partial": false
               }
             ],

@@ -4,6 +4,7 @@
 //! 密文的格式（`blob_*`，折合金额也用）；同步本身（`keyshare_sync`、`keyshare_round`：cca _key-sync 和上报进程顺带做）。
 //! 每个账号经它走的那台同步服务器（hub.rs 的 `route`）同步；各台的 keys.json、锁、盐各是各的（`HubKind::file`）。
 
+use super::cost::COST_BATCH;
 use super::hub::{hub_of, hubs, Hub, HubKind};
 use super::presence::{flock_within, presence_aid, presence_post, presence_targets, presence_why, spawn_background, PRESENCE_DIR};
 use super::secrets::{
@@ -23,6 +24,7 @@ use crate::py::time::{time, timegm};
 use crate::py::R;
 use crate::py::{json, path, shutil, signal, text};
 use crate::{dict, re};
+use std::collections::HashMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::io::AsRawFd;
 
@@ -267,6 +269,45 @@ pub fn blob_open(keys: &Keys, ad: &[u8], blob: &V) -> Option<Vec<u8>> {
         return None;
     }
     Some(blob_xor(&keys.0, &nonce, &ct))
+}
+
+/// 服务器的 `keys` 里的一份（模型检测的结论、额度也放在那里，各有各的编号和标签）：密文、最后放的是不是这台设备、放了多少秒了（服务器没说
+/// 是 None）
+pub struct Kept {
+    pub blob: V,
+    pub me: bool,
+    pub age: Option<f64>,
+}
+
+/// 问一台服务器上编号是 aids 的这几份（编号 → Kept，没有的不在里面；一次最多 COST_BATCH 个，多了服务器不收，分几次问），和这台设备在
+/// 上面叫什么。有一次联不上、不认是 None
+pub fn keys_get(cfg: &Dict, aids: &[&str], timeout: i64) -> Option<(HashMap<String, Kept>, String)> {
+    let (mut out, mut me) = (HashMap::new(), String::new());
+    for batch in aids.chunks(COST_BATCH) {
+        let get: Vec<V> = batch.iter().map(|a| V::from(*a)).collect();
+        let (code, r) = presence_post(cfg, "keys", &dict! { "get" => get }, timeout).ok()?;
+        let keys = r.dict("keys").filter(|_| code == 200)?;
+        for aid in batch {
+            if let Some(e) = keys.dict(aid) {
+                let age = e.get("age").filter(is_num).and_then(|a| a.as_num()).filter(|a| a.is_finite()).map(|a| a.max(0.0));
+                let me = matches!(e.get("me"), Some(V::Bool(true)));
+                out.insert(aid.to_string(), Kept { blob: e.get("blob").unwrap_or(V::None), me, age });
+            }
+        }
+        me = r.str("me_name").map(|n| n.to_string()).unwrap_or_default();
+    }
+    Some((out, me))
+}
+
+/// 往一台服务器上放几份（编号、封好的；分几次同 keys_get）；都放上去了是 true
+pub fn keys_put(cfg: &Dict, list: &[(String, Dict)], timeout: i64) -> bool {
+    list.chunks(COST_BATCH).all(|batch| {
+        let puts = Dict::new();
+        for (aid, blob) in batch {
+            puts.set(aid.as_str(), blob);
+        }
+        matches!(presence_post(cfg, "keys", &dict! { "put" => puts }, timeout), Ok((200, _)))
+    })
 }
 
 /// key（删掉时是 None）和时间 → 服务器存的那一份（blob_seal；明文用空格补齐到 KEYSHARE_PAD 的整数倍）

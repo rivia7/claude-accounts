@@ -18,6 +18,16 @@ private typealias ResponseOverride = @Sendable () -> CcaResponse
     check("低电量模式慢一倍", due([item("a", inUse: true, age: 599), item("b", inUse: true, age: 601)], visible: true, lowPower: true) == ["b"])
     check("没查过的马上查", due([UsagePolling.Item(key: "a", inUse: false, updated: 0)], visible: false) == ["a"])
 
+    // 别的设备刚查过的（经 Team 同步过来）：等它也到了间隔再查；最多推迟半小时，登录还能不能用要自己查了才知道
+    func shared(own: Double?, _ age: Double) -> [String] {
+        due([UsagePolling.Item(key: "a", inUse: false, updated: UsagePolling.updated(own: own.map { now - $0 } ?? 0, shared: now - age))], visible: true)
+    }
+    check("别的设备 3 分钟前查过：到期了也先不查", shared(own: 600, 180).isEmpty && shared(own: 600, 500) == ["a"])
+    check("自己查得更晚的照自己的", shared(own: 60, 500).isEmpty)
+    check("自己超过半小时没查了：别的设备刚查过也要查一次", shared(own: 1801 + 480, 1) == ["a"] && shared(own: 1799, 1).isEmpty)
+    check("这台电脑还没查过：马上查", shared(own: nil, 1) == ["a"])
+    check("没有别的设备查到的：和以前一样", UsagePolling.updated(own: 5, shared: 0) == 5)
+
     let poll = CcaCommand.usagePoll(.claude, keys: ["a", "工作(b@example.com)"])
     check("自动刷新只查这几个账号，低优先级，最多同时查两个", poll.arguments == ["usage", "a", "工作(b@example.com)", "--json"] && poll.isBackground
           && poll.extraEnvironment["CCA_USAGE_JOBS"] == "2" && poll.gate == CcaCommand.usage(.claude, key: nil).gate)

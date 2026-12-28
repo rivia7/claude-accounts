@@ -56,6 +56,7 @@ import com.cca.remote.ui.costSessionTitle
 import com.cca.remote.ui.costUnattributedOld
 import com.cca.remote.ui.deskLabel
 import com.cca.remote.ui.fingerprintGlance
+import com.cca.remote.ui.freshness
 import com.cca.remote.ui.launchCommand
 import com.cca.remote.ui.reviewCount
 import com.cca.remote.ui.reviewMapEmpty
@@ -64,6 +65,8 @@ import com.cca.remote.ui.reviewTalkLine
 import com.cca.remote.ui.reviewTalkName
 import com.cca.remote.ui.teamBrowser
 import com.cca.remote.ui.teamStanding
+import com.cca.remote.ui.usageEmptyReason
+import com.cca.remote.ui.usageError
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,6 +102,51 @@ class AccountPagesTest {
         val lines = rows.flatMap { Pages.statsLines(it) }
         assertTrue(UsageStats.subtitle(lines, now), UsageStats.subtitle(lines, now).startsWith("最近 12 周每周用了多少额度。从 "))
         assertEquals("还没有记录：电脑上的 cca 每次查询用量时会记录本周的用量，满一周后这里就会显示统计。", UsageStats.subtitle(emptyList(), now))
+    }
+
+    /** 几台电脑上的同一个账号，用量统计留登录着的那份：没登录的那份只有别的设备同步过来的，从开始同步那天才有（docs/dev/usage.md「额度同步」） */
+    @Test
+    fun statsPreferTheLoggedInCopy() {
+        val (_, air) = state.peers
+        val airHost = state.listing(air)?.status ?: throw AssertionError("MacBook Air 没放上来")
+        val work = named("工作")
+        assertTrue(work.account.weeks != null)
+        // MacBook Air 上没登录「工作」，放上来得晚
+        val away = HostedAccount(air, airHost.copy(age = -60.0), work.account.copy(login = "logged_out"))
+        fun kept(rows: List<HostedAccount>) = Pages.statsRows(rows).single { it.account.name == "工作" }
+        assertEquals("logged_in", kept(all + away).account.login)
+        assertEquals("先后反过来也一样", "logged_in", kept(listOf(away) + all).account.login)
+        // 登录着的那份还没有每周用量：留有的那份
+        val bare = work.copy(account = work.account.copy(weeks = null))
+        assertEquals("logged_out", kept(all.map { if (it === work) bare else it } + away).account.login)
+    }
+
+    /**
+     * 同一个 Team 里别的设备查到、同步过来的额度：说是哪台设备查的，刚查到的有绿点、不画成灰的；那台电脑上没登录的账号还没有用量时，说别的设备
+     * 查询后会显示在这里（docs/dev/usage.md「额度同步」）
+     */
+    @Test
+    fun usageFromAnotherDevice() {
+        val a = named("Gemini").account
+        val u = a.usage!!
+        assertEquals("lab-studio", u.by)
+        assertEquals("3 分钟前在 lab-studio 上查询" to true, Texts.freshness(u, now))
+        assertEquals("2 小时前在 lab-studio 上查询" to false, Texts.freshness(u, now + 7200))
+        assertEquals("数据已经过时，2 小时前在 lab-studio 上查询" to false, Texts.freshness(u.copy(stale = true), now + 7200))
+        assertEquals("在 lab-studio 上查询" to false, Texts.freshness(u.copy(fetchedEpoch = null), now))
+        assertFalse(u.isOld)
+        assertFalse("这台电脑自己这次没查成，画的是别的设备刚查到的", u.copy(errorCode = "timeout").isOld)
+        assertTrue(u.copy(stale = true).isOld)
+        // 那台电脑自己查的：说法和以前一样
+        assertEquals("3 分钟前查询" to true, Texts.freshness(u.copy(by = null, source = "live"), now))
+        assertEquals("缓存，3 分钟前更新" to false, Texts.freshness(u.copy(by = null), now))
+        assertEquals("数据已经过时，2 小时前更新" to false, Texts.freshness(u.copy(by = null, stale = true), now + 7200))
+        assertTrue(u.copy(by = null, errorCode = "timeout").isOld)
+        val away = a.copy(usage = null, login = "logged_out", usageSynced = true)
+        assertEquals("未登录，无法查询用量；Team 里别的设备查询后会显示在这里。", usageEmptyReason(away))
+        assertEquals("登录的不是这个账号，无法查询用量；Team 里别的设备查询后会显示在这里。", usageEmptyReason(away.copy(login = "email_mismatch")))
+        assertEquals("未登录，无法查询用量。", usageEmptyReason(away.copy(usageSynced = false)))
+        assertEquals("没有安装对应的命令", Texts.usageError("noclient"))
     }
 
     @Test

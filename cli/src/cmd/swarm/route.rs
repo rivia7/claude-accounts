@@ -19,6 +19,7 @@ use crate::cmd::fingerprint::plans::{self, Access};
 use crate::cmd::fingerprint::report;
 use crate::cmd::fingerprint::verdict::targets;
 use crate::cmd::risk::safeguard;
+use crate::cmd::usage::sync::Synced;
 use crate::core::base::{CCA_HOME, CFG};
 use crate::core::model::{acct_id, adir};
 use crate::core::tool::{tools, Kind, Tool, Using};
@@ -555,7 +556,7 @@ fn builtin(sw: Option<&Swarm>, ask: &Ask) -> Verdict {
     };
     let t = table();
     let prefs = t.prefs(kind).to_vec();
-    let busy = busy_of(sw);
+    let (busy, synced) = (busy_of(sw), Synced::load());
     // Claude 的 safeguards：领队说的，或者这次协作里同一类的活被拦过，Claude 的都排掉；没排掉时这次协作里被拦过的（别的类的，
     // 或者领队说这件不沾边）让 Claude 的往后排
     let flagged = sw.map(|s| flagged_in(&s.id)).unwrap_or_default();
@@ -564,7 +565,7 @@ fn builtin(sw: Option<&Swarm>, ask: &Ask) -> Verdict {
     let mut cands: Vec<Cand> = Vec::new();
     let mut excluded: Vec<(&'static Tool, String, String)> = Vec::new();
     for (tool, key) in accounts_of(sw) {
-        let row = quota::row(tool, &key).unwrap_or_default();
+        let row = quota::row(tool, &key, &synced).unwrap_or_default();
         match row.str("login").as_deref() {
             Some("logged_in" | "api") => {}
             Some("email_mismatch") => {

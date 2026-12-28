@@ -17,7 +17,7 @@ use crate::cmd::remote::ancestors_of;
 use crate::cmd::remote::local::peer_is_me;
 use crate::cmd::review::{agy_pick, agy_split, knobs_line, Knobs};
 use crate::cmd::swarm::quota;
-use crate::cmd::usage::span;
+use crate::cmd::usage::{span, sync::Synced};
 use crate::cmd::{arg, arity};
 use crate::core::model::{acct_id, cfg_load};
 use crate::core::tool::{agy, t, Kind, Tool};
@@ -115,9 +115,10 @@ impl Helper {
 /// 这台机器上登录着的 Gemini 账号；正要登录的就是它自己的不算。told：这次登录里请过才知道额度用完了的（`Target::spent`）
 fn helpers(login: &str, told: &Dict) -> Vec<Helper> {
     let (tool, me) = (agy(), (t().kind == Kind::Agy).then(|| acct_id(login, t())));
+    let synced = Synced::load();
     let one = |key: String| {
         let id = acct_id(&key, tool);
-        let row = quota::row(tool, &key).ok().filter(|_| Some(&id) != me.as_ref())?;
+        let row = quota::row(tool, &key, &synced).ok().filter(|_| Some(&id) != me.as_ref())?;
         if row.str("login").as_deref() != Some("logged_in") {
             return None;
         }
@@ -181,7 +182,7 @@ pub fn parse_choice(said: &str) -> Result<String, String> {
     let Some(key) = quota::keys(tool).into_iter().find(hit) else {
         return Err(format!("没有 {said} 这个 Gemini 账号（写别名或者邮箱；每次问写 ask，不用写 off）"));
     };
-    let on = quota::row(tool, &key).is_ok_and(|r| r.str("login").as_deref() == Some("logged_in"));
+    let on = quota::row(tool, &key, &Synced::default()).is_ok_and(|r| r.str("login").as_deref() == Some("logged_in"));
     if !on {
         return Err(format!("Gemini 账号 {} 还没登录：先运行 cca agy login {}", quota::shown(&key), quota::shown(&key)));
     }

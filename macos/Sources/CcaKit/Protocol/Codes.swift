@@ -282,7 +282,9 @@ struct UsageErrorCode: KnownValues {
     /// 登录凭证失效了（改过密码、在别处退出过）：本地看着还登录着，要重新登录
     static let auth = UsageErrorCode(rawValue: "auth")
     static let error = UsageErrorCode(rawValue: "error")
-    static let allKnown: [UsageErrorCode] = [.login, .mismatch, .route, .port, .region, .trace, .unsupported, .timeout, .nolimits, .auth, .error]
+    /// 没装这个工具的命令：自己查不了，有的话是 Team 里别的设备查到、同步过来的
+    static let noclient = UsageErrorCode(rawValue: "noclient")
+    static let allKnown: [UsageErrorCode] = [.login, .mismatch, .route, .port, .region, .trace, .unsupported, .timeout, .nolimits, .auth, .error, .noclient]
 }
 
 struct HealthSource: KnownValues {

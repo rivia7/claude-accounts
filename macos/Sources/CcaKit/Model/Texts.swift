@@ -740,9 +740,26 @@ enum Texts {
         case .timeout: return "查询超时"
         case .nolimits: return "未获取到用量数据"
         case .auth: return "登录已失效"
+        case .noclient: return "没有安装对应的命令"
         default: return "查询失败"
         }
     }
+
+    /// 用量是什么时候、在哪查的（账号页「用量」标题右边）：这台电脑刚查到的「3 分钟前查询」，缓存的「缓存，40 分钟前更新」；Team 里别的设备查到、
+    /// 同步过来的「3 分钟前在 mini 上查询」。过时了的前面加一句「数据已经过时」
+    static func usageFreshness(_ u: UsageEntry, now: Double) -> String {
+        let ago = u.fetchedEpoch.map { agoPhrase(now - $0) }
+        if let by = u.by { return (u.stale ? "数据已经过时，" : "") + "\(ago ?? "")在 \(by) 上查询" }
+        if u.isFresh(now: now) { return (ago ?? "刚刚") + "查询" }
+        return (u.stale ? "数据已经过时" : "缓存") + (ago.map { "，\($0)更新" } ?? "")
+    }
+
+    /// 这台电脑查不了（没登录、没装命令）的 Team 账号，还没有用量时：接在原因（canWhy）后面
+    static let usageWillSync = "；Team 里别的设备查询后会显示在这里。"
+    /// 「刷新用量」指着时的说明：这台电脑查不了，从 Team 拿别的设备查到的
+    static let usageFromTeamHelp = "从 Team 获取别的设备最近查到的用量"
+    /// 从 Team 拿了一次，别的设备也还没查到过
+    static let usageNotInTeam = "Team 里别的设备还没有查到过这个账号的用量"
 
     static func healthResult(_ r: HealthResult, region: String?) -> String {
         switch r {

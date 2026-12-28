@@ -292,9 +292,15 @@ object Pages {
         return tools.map { t -> HostedGroup(t, rows.filter { it.account.tool == t }) }
     }
 
-    /** 用量统计页的账号：官方账号（第三方 API 没有订阅的额度），Antigravity 的也在（每组额度一行：statsLines） */
+    /**
+     * 用量统计页的账号：官方账号（第三方 API 没有订阅的额度），Antigravity 的也在（每组额度一行：statsLines）。几台电脑上的同一个账号留有每周用量的、
+     * 登录着的那份（没登录的只有同一个 Team 里别的设备同步过来的，从开始同步那天才有：记的周数少）
+     */
     fun statsRows(all: List<HostedAccount>): List<HostedAccount> =
-        distinct(all.filter { !it.account.isAPI }) { it.account.weeks != null || it.account.weeksGroups != null }
+        distinctRanked(all.filter { !it.account.isAPI }, rank = { r ->
+            val a = r.account
+            if (a.weeks == null && a.weeksGroups == null) 0 else if (a.login == "logged_in") 2 else 1
+        }, newer = true)
 
     /** 一个账号在用量统计页上的几行：Antigravity 有按组记的每周用量时每组一行，别的一个账号一行 */
     fun statsLines(r: HostedAccount): List<StatsLine> {

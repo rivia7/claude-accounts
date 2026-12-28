@@ -255,9 +255,11 @@ struct UsageEntry: Decodable, Sendable, Equatable {
     var quotaGroups: [QuotaGroup] = []
     /// agy 对这些额度的说明（原样）
     var quotaDescription: String?
+    /// 这份额度是 Team 里哪台设备查到、同步过来的（PROTOCOL 3.1）；这台电脑自己查到的、旧版 cca 是 nil。没登录的账号有的话一定是同步来的
+    var by: String?
 
     enum CodingKeys: String, CodingKey {
-        case account, key, email, plan, source
+        case account, key, email, plan, source, by
         case fetchedEpoch = "fetched_epoch"
         case ageSeconds = "age_seconds"
         case stale, error
@@ -304,7 +306,14 @@ struct UsageEntry: Decodable, Sendable, Equatable {
         useFirst = c.lossy(UseFirst.self, .useFirst)
         quotaGroups = c.lossyArray(QuotaGroup.self, .quotaGroups) ?? []
         quotaDescription = nonEmpty(c.string(.quotaDescription))
+        by = nonEmpty(c.string(.by))
     }
+
+    /// 10 分钟内查到的（这台电脑，或者 Team 里别的设备）
+    func isFresh(now: Double) -> Bool { (source == .live || by != nil) && fetchedEpoch.map { now - $0 < 600 } ?? false }
+
+    /// 数字旧了，画成灰的：过时了，或者这次没查到、用的是这台电脑以前的缓存（别的设备查到的只看过没过时）
+    var isOld: Bool { stale || (source == .cache && errorCode != nil && by == nil) }
 
     /// 有没有可以显示的数据（`source` 为 none 时没有）。
     var hasData: Bool { source != .none && (fiveHour != nil || sevenDay != nil) }

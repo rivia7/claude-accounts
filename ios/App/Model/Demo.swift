@@ -1389,7 +1389,8 @@ enum DemoAccounts {
                 "weeks": weeks([26, 41], current: 18, end: weekly.rounded())]
     }
 
-    /// Antigravity：两组额度；Team 给的，出口的纯净度偏低；路由器给它选错了节点（电脑上的界面 App 查到的）
+    /// Antigravity：两组额度，是同一个 Team 里别的设备（lab-studio）查到、同步过来的；Team 给的，出口的纯净度偏低；路由器给它选错了节点
+    /// （电脑上的界面 App 查到的）
     private static func gemini(_ now: Double) -> [String: Any] {
         func bucket(_ used: Double, _ seconds: Double, _ slot: String) -> [String: Any] {
             window(used, in: seconds, now).merging(["slot": slot]) { $1 }
@@ -1401,7 +1402,7 @@ enum DemoAccounts {
                 "net": ["result": "low_purity", "trust": 45, "trust_label": "一般", "dns": "ok", "webrtc": "ok", "at": (now - 5 * 3600).rounded(), "source": "check"],
                 "cost": cost(9, weeks: 6, weekEnd: calendarWeekEnd(now), now: now, seed: 4.2, hit: [0.95, 0.9521],
                              models: [("gemini-3-pro", 0.78, nil), ("gemini-3-flash", 0.22, nil)], devices: [("macbook-air", air, true, 1, false, now - 600)]),
-                "usage": usage(now, ["quota_groups": [
+                "usage": usage(now, ["source": "cache", "by": "lab-studio", "quota_groups": [
                     ["name": "Gemini models", "buckets": [bucket(35, 3 * 3600, "five_hour"), bucket(52, 5 * 86400, "seven_day")]],
                     ["name": "Claude and GPT models", "buckets": [bucket(86, 90 * 60, "five_hour"), bucket(64, 5 * 86400, "seven_day")]],
                 ]]),

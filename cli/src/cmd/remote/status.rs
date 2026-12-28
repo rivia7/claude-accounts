@@ -288,14 +288,19 @@ fn window(w: Option<Dict>) -> V {
     )
 }
 
-/// 用量条目（PROTOCOL 3.1）里手机要的：各个窗口用了多少、什么时候重置，什么时候查到的、出没出错（只给原因码，不给说明：说明里有
-/// 端口号这些）。不给邮箱
+/// 用量条目（PROTOCOL 3.1）里手机要的：各个窗口用了多少、什么时候重置，什么时候查到的、别的设备查的是哪台（by，有才写）、出没出错（只给
+/// 原因码，不给说明：说明里有端口号这些）。不给邮箱
 fn usage_of(u: &Dict) -> Dict {
     let code = u.get("error_code").filter(|v| v.is_str()).unwrap_or(V::None);
     let d = dict! {
         "source" => u.str("source").map_or(V::None, V::from), "fetched_epoch" => num(u, "fetched_epoch"), "stale" => flag(u, "stale"),
         "error_code" => code, "five_hour" => window(u.dict("five_hour")), "seven_day" => window(u.dict("seven_day")),
     };
+    // 同一个 Team 里别的设备查到、同步来的（usage/sync.rs）：这台电脑上没登录的账号也有
+    let by = text(u, "by", 48);
+    if !by.is_empty() {
+        d.set("by", by);
+    }
     let scoped = List::new();
     for m in u.list("model_scoped").map(|l| l.items()).unwrap_or_default() {
         let Some(m) = m.as_dict() else { continue };
@@ -1810,6 +1815,10 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
     d.set("net", net_of(a.dict("health")));
     if let Some(why) = why_of(a) {
         d.set("why", why);
+    }
+    // 这台电脑上没登录它，额度照样看得到：同一个 Team 里别的设备查到的会同步过来（usage/sync.rs）。还没有时手机照它说「别的设备查询后会显示」
+    if s("login") != "logged_in" && a.dict("can").is_some_and(|c| flag(&c, "devices")) {
+        d.set("usage_sync", true);
     }
     let model = a.dict("api").map(|x| text(&x, "model", 64)).unwrap_or_default();
     if !model.is_empty() {
@@ -3371,6 +3380,27 @@ mod tests {
         let a = acct(w(100.0, r), V::None);
         a.set("usage", V::None);
         assert!(exhausted(&a, NOW).is_empty());
+    }
+
+    /// 同一个 Team 里别的设备查到、同步来的额度（usage/sync.rs）：说是哪台查的；这台电脑上没登录也给，自己查的不写 by
+    #[test]
+    fn usage_asked_elsewhere() {
+        let a = acct(w(41.0, None), V::None);
+        let by = |a: &Dict| row_of(a, "claude", "工作").dict("usage").unwrap().str("by").map(|s| s.to_string());
+        assert_eq!(by(&a), None);
+        a.set("login", "logged_out");
+        a.dict("usage").unwrap().set("by", format!("mi\x1b[31mni{}", "x".repeat(60)));
+        let said = by(&a).expect("写着是哪台设备");
+        assert!(said.starts_with("mi") && said.chars().count() <= 48 && !said.chars().any(|c| c.is_control()), "{said:?}");
+        assert!(exhausted(&acct(w(100.0, None), V::None), NOW).len() == 1 && exhausted(&a, NOW).is_empty());
+        // usage_sync：没登录、经 Team 同步的才写（还没有额度时手机照它说）
+        let sync = |a: &Dict| flag(&row_of(a, "claude", "工作"), "usage_sync");
+        assert!(!sync(&a), "不经 Team 同步的不写");
+        a.set("can", dict! { "devices" => true });
+        a.set("usage", V::None);
+        assert!(sync(&a));
+        a.set("login", "logged_in");
+        assert!(!sync(&a), "登录着的自己查");
     }
 
     #[test]

@@ -3,7 +3,8 @@ import SwiftUI
 /// 用量：大块的额度（5 小时、本周，还有分模型的每周额度，例如 Claude 的 Fable），下面是旧的分模型额度、Codex 的 credits；
 /// 再下面是一行一行的信息（InfoRow，右边是这一行的操作）：ChatGPT 账号还能重置几次（「重置额度…」）、查用量出的错、
 /// Claude Code 记的套餐过时了（「重新登录…」）、只能在网页上看的重置次数和每月 API 额度、API key。
-/// 标题右边是数据从哪来（刚查询 / 缓存、多久以前）和「刷新用量」。和时间有关的文字放在 TimelineView 里，每 30 秒重算一次。
+/// 标题右边是数据从哪来（刚查询 / 缓存 / 在哪台设备上查的、多久以前）和「刷新用量」。和时间有关的文字放在 TimelineView 里，每 30 秒重算一次。
+/// 没登录的 Team 账号显示别的设备查到、同步过来的（`UsageEntry.by`），「刷新用量」是从 Team 再拿一次。
 struct UsageSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -32,8 +33,8 @@ struct UsageSection: View {
         return SectionAction(refreshing ? "刷新中…" : "刷新用量", systemImage: "arrow.clockwise") {
             model.refreshUsage(tool: a.tool, key: a.key, manual: true)
         }
-        .disabled(!a.can.usage || refreshing)
-        .help(reason ?? "经这个账号的出口查一次用量")
+        .disabled(!model.usageRefreshable(a) || refreshing)
+        .help(model.usageFromTeam(a) ? Texts.usageFromTeamHelp : reason ?? "经这个账号的出口查一次用量")
     }
 
     private var reason: String? {
@@ -41,21 +42,19 @@ struct UsageSection: View {
         return Texts.canWhy(w, appLabel: model.appLabel(account.tool), tool: account.tool)
     }
 
-    /// 数据从哪来：10 分钟内查到的写“刚查询”，否则是“缓存”；再写多久以前更新的、是否过时。
+    /// 数据从哪来（Texts.usageFreshness）：10 分钟内查到的带绿点，过时的带橙色的钟
     @ViewBuilder
     private func freshness(now: Double) -> some View {
         if model.isUsageRefreshing(account.ref) {
             ProgressView().controlSize(.small)
         } else if let u = model.usage(for: account), u.source != .none {
-            let age = u.fetchedEpoch.map { now - $0 }
-            let fresh = u.source == .live && (age ?? .infinity) < 600
             HStack(spacing: 5) {
                 if u.stale {
                     Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
-                } else if fresh {
+                } else if u.isFresh(now: now) {
                     Circle().fill(.green).frame(width: 6, height: 6)
                 }
-                Text(freshText(fresh: fresh, age: age, stale: u.stale))
+                Text(Texts.usageFreshness(u, now: now))
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -63,19 +62,12 @@ struct UsageSection: View {
         }
     }
 
-    private func freshText(fresh: Bool, age: Double?, stale: Bool) -> String {
-        if fresh { return (age.map { Texts.agoPhrase($0) } ?? "刚刚") + "查询" }
-        let when = age.map { "，" + Texts.agoPhrase($0) + "更新" } ?? ""
-        return (stale ? "数据已经过时" : "缓存") + when
-    }
-
     @ViewBuilder
     private func content(now: Double) -> some View {
         if let u = model.usage(for: account), u.hasQuota {
-            QuotaGroupsView(usage: u, now: now, dim: u.stale || (u.source == .cache && u.errorCode != nil))
+            QuotaGroupsView(usage: u, now: now, dim: u.isOld)
         } else if let u = model.usage(for: account), u.source != .none {
-            // 数据旧了（过期，或者这次没查到、用的是缓存）就用灰色显示
-            let dim = u.stale || (u.source == .cache && u.errorCode != nil)
+            let dim = u.isOld   // 数据旧了就用灰色显示
             let models = u.modelQuotas
             VStack(alignment: .leading, spacing: 16) {
                 QuotaGrid {
@@ -155,9 +147,7 @@ struct UsageSection: View {
     }
 
     private var emptyReason: String {
-        if let why = account.canWhy["usage"], !account.can.usage {
-            return Texts.canWhy(why, appLabel: model.appLabel(account.tool), tool: account.tool)
-        }
+        if let why = reason { return model.usageShared(account) ? why + Texts.usageWillSync : why }
         if model.loginExpired(account) { return "登录已失效，无法查询用量。" }
         switch account.login {
         case .loggedOut: return "未登录，无法查询用量。"
@@ -309,7 +299,7 @@ struct ResetCreditsRow: View {
         let busy = model.activity(a.ref) != nil
         let resetting = model.activity(a.ref)?.kind == .reset
         InfoRow(title(count), systemImage: "ticket") {
-            if count > 0 {
+            if count > 0, a.login == .loggedIn {   // 没登录的（次数是别的设备查到的）这台电脑上重置不了
                 RowAction(resetting ? "重置中…" : "重置额度…", systemImage: "arrow.counterclockwise") { model.resetQuota(a.ref) }
                     .disabled(busy || !a.can.usage)
                     .help("用掉 1 次重置，把 5 小时和本周的用量清零。会先问你；用量本来就是 0 时不扣次数。")

@@ -71,7 +71,8 @@ struct TileRows<Item, Tile: View>: View {
 
 /// 账号页的「用量」：5 小时、本周、分模型的每周额度（Antigravity 是几组额度），下面是还能重置几次、这次没查成的原因。那台电脑让这台手机
 /// 远程管理时（peer），标题右边是「刷新用量」（Mac App 账号页的同一个：经这个账号的出口查一次），还能重置的 ChatGPT 账号那一行右边是
-/// 「重置额度…」（电脑上的 cca 先问：会用掉一次，默认不重置）
+/// 「重置额度…」（电脑上的 cca 先问：会用掉一次，默认不重置）。同一个 Team 里别的设备查到的额度会同步过来：说是哪台设备查的；那台电脑上没登录
+/// 的账号也有，「刷新用量」是请它从 Team 拿一次，重置不了
 struct UsageSection: View {
     @Environment(AppModel.self) private var model
     let account: AccountStatus
@@ -89,42 +90,49 @@ struct UsageSection: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("用量").font(.headline)
                 Spacer(minLength: 8)
-                if let u = account.usage, u.source != "none" {
-                    let f = Texts.freshness(u, now: now)
-                    HStack(spacing: 5) {
-                        if u.stale {
-                            Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
-                        } else if f.fresh {
-                            Circle().fill(.green).frame(width: 6, height: 6)
-                        }
-                        Text(f.text)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .layoutPriority(-1)   // 放不下时先让它省略，按钮不挤
-                    .accessibilityElement(children: .combine)
+                if let u = shown, u.by == nil {
+                    freshness(u).lineLimit(1).layoutPriority(-1)   // 放不下时先让它省略，按钮不挤
                 }
                 if let peer, !account.isAPI, model.manageable(peer) {
                     ManageAction(title: "刷新用量", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
                                  busy: Self.refreshing(model.managingOp(on: peer), account), blocked: model.manageBlocked(peer),
-                                 hint: "请电脑经这个账号的出口查一次最新的用量") {
+                                 hint: account.usageSynced ? Texts.usageFromTeamHint : "请电脑经这个账号的出口查一次最新的用量") {
                         model.manage(.usage(tool: nil, account: account.id), on: peer)
                     }
                 }
             }
+            // 别的设备查到的：带着那台设备的名字，标题右边放不下，另起一行
+            if let u = shown, u.by != nil { freshness(u).fixedSize(horizontal: false, vertical: true) }
             content
             rows
         }
+    }
+
+    private var shown: AccountUsage? { account.usage.flatMap { $0.source != "none" ? $0 : nil } }
+
+    /// 用量是什么时候、在哪查的：过时了是橙色的钟，刚查到的是绿点
+    private func freshness(_ u: AccountUsage) -> some View {
+        let f = Texts.freshness(u, now: now)
+        return HStack(spacing: 5) {
+            if u.stale {
+                Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
+            } else if f.fresh {
+                Circle().fill(.green).frame(width: 6, height: 6)
+            }
+            Text(f.text)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
     private var content: some View {
         let a = account
         if let u = a.usage, u.hasQuota {
-            QuotaGroupsView(usage: u, now: now, dim: dim(u))
-        } else if let u = a.usage, u.source != "none" {
-            TileRows(items: items(u)) { QuotaTile(title: $0.title, window: $0.window, now: now, dim: dim(u), note: $0.note) }
+            QuotaGroupsView(usage: u, now: now, dim: u.isOld)
+        } else if let u = shown {
+            TileRows(items: items(u)) { QuotaTile(title: $0.title, window: $0.window, now: now, dim: u.isOld, note: $0.note) }
         } else {
             Text(emptyReason)
                 .font(.callout)
@@ -137,10 +145,10 @@ struct UsageSection: View {
 
     @ViewBuilder
     private var rows: some View {
-        if let u = account.usage, u.source != "none", let rc = u.resetCredits, let count = rc.availableCount {
+        if let u = shown, let rc = u.resetCredits, let count = rc.availableCount {
             HStack(alignment: .center, spacing: 8) {
                 Label(Texts.resetCredits(rc, now: now), systemImage: "ticket").font(.footnote).foregroundStyle(.secondary)
-                if let peer, count > 0, account.tool == "codex", !account.isAPI, model.manageable(peer) {
+                if let peer, count > 0, account.tool == "codex", account.login == "logged_in", model.manageable(peer) {
                     Spacer(minLength: 6)
                     ManageAction(title: "重置额度…", busyTitle: "重置中…", systemImage: "arrow.counterclockwise",
                                  busy: Self.resetting(model.managingOp(on: peer), account), blocked: model.manageBlocked(peer),
@@ -169,11 +177,6 @@ struct UsageSection: View {
         return false
     }
 
-    /// 数据旧了（过时了，或者这次没查到、用的是缓存）用灰色画
-    private func dim(_ u: AccountUsage) -> Bool {
-        u.stale || (u.source == "cache" && u.errorCode != nil)
-    }
-
     private func items(_ u: AccountUsage) -> [Item] {
         var out: [Item] = []
         if !u.noFiveHourLimit { out.append(Item(title: "5 小时", window: u.fiveHour)) }   // 没有 5 小时限制的套餐不画这一块
@@ -188,9 +191,10 @@ struct UsageSection: View {
     private var emptyReason: String {
         let a = account
         if a.isAPI { return "第三方 API 账号没有订阅额度。" }
+        let end = a.usageSynced ? Texts.usageWillSync : "。"
         switch a.login {
-        case "logged_out": return "未登录，无法查询用量。"
-        case "email_mismatch": return "登录的不是这个账号，无法查询用量。"
+        case "logged_out": return "未登录，无法查询用量" + end
+        case "email_mismatch": return "登录的不是这个账号，无法查询用量" + end
         default:
             if a.usage?.errorCode == "auth" { return "登录已失效，无法查询用量。" }
             return "暂无用量数据：电脑上的 cca 查询一次用量后就会显示。"

@@ -459,6 +459,13 @@ internal fun statusChecks(v: Map<String, Any?>) {
     )
     val carol = s?.accounts?.firstOrNull { it.name == "carol" }
     check(first?.port == "closed" && bob?.port == null && carol?.port == null, "端口池的实况：只认 closed、drift（${first?.port}）")
+    // 同一个 Team 里别的设备查到、同步来的额度（usage_of 的 by、row_of 的 usage_sync）：那台设备的名字清理过，那台电脑上没登录的账号也有；刚查到的不算旧
+    check(
+        carol?.usage?.by == "mini" && carol?.usageSynced == true && carol?.usage?.isFresh(now) == true && carol?.usage?.isOld == false &&
+            first?.usage != null && first?.usage?.by == null && first?.usageSynced == false && first?.usage?.isFresh(now) == true &&
+            first?.usage?.isFresh(now + 600) == false,
+        "别的设备查到的额度：${carol?.usage}",
+    )
     check(
         carol?.net?.checked == true && carol?.net?.stale == true && carol?.net?.applies == false && carol?.net?.current == null &&
             carol?.net?.trust == 100L && carol?.net?.exitBad == false,

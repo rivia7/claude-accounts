@@ -534,6 +534,10 @@ if let st = v["status"] as? [String: Any] {
           && bob?.team == nil && bob?.whyApp == nil && bob?.whyCLI == nil, "从没测过出口（{}）、第三方 API 的模型：\(String(describing: bob?.net))")
     let carol = s?.accounts.first { $0.name == "carol" }
     check(first?.port == "closed" && bob?.port == nil && carol?.port == nil, "端口池的实况：只认 closed、drift（\(String(describing: first?.port))）")
+    // 同一个 Team 里别的设备查到、同步来的额度（usage_of 的 by、row_of 的 usage_sync）：那台设备的名字清理过，那台电脑上没登录的账号也有；刚查到的不算旧
+    check(carol?.usage?.by == "mini" && carol?.usageSynced == true && carol?.usage?.isFresh(now: now) == true && carol?.usage?.isOld == false
+          && first?.usage?.by == nil && first?.usageSynced == false && first?.usage?.isFresh(now: now) == true
+          && first?.usage?.isFresh(now: now + 600) == false, "别的设备查到的额度：\(String(describing: carol?.usage))")
     check(carol?.net?.checked == true && carol?.net?.stale == true && carol?.net?.applies == false && carol?.net?.current == nil
           && carol?.net?.trust == 100 && carol?.net?.exitBad == false, "过时的、换了节点测的不算数（纯净度到 100 为止）：\(String(describing: carol?.net))")
     check(s?.accounts.first { $0.name == "dave" }?.net == nil, "旧版的宿主不给 net")

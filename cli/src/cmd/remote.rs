@@ -44,6 +44,7 @@ pub(crate) mod template;
 /// 终端输出的识别：模型检测的采样也用它认出查询来替终端答
 pub(crate) mod vt;
 
+pub use far::clean;
 pub use hook::{
     agy_note, deliver as notify_deliver, deliver_to as notify_deliver_to, hooks as notify_hooks, question_body, AgyEvent,
 };

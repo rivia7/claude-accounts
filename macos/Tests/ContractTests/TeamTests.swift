@@ -25,8 +25,10 @@ func teamFixtureTests() {
         let carol = s.account(AccountRef(tool: .claude, key: "carol@example.com"))
         let bob = s.account(AccountRef(tool: .claude, key: "工作(bob@example.com)"))
         let dave = s.account(AccountRef(tool: .claude, key: "测试(dave@example.com)"))
-        check("state：bob、carol 是书房组给的（bob 经它的服务器同步；carol 的 hub 是 nil，team 照样有）；dave 不是哪个 Team 给的",
-              bob?.team == teamA && bob?.hub == .team && carol?.team == teamA && carol?.hub == nil && dave != nil && dave?.team == nil)
+        check("state：bob、carol 是书房组给的，经它的服务器同步；dave 不是哪个 Team 给的",
+              bob?.team == teamA && bob?.hub == .team && carol?.team == teamA && carol?.hub == .team && dave != nil && dave?.team == nil)
+        let quiet = Account.sample(["key": "x@example.com", "team": teamA, "hub": NSNull()])
+        check("不经服务器同步的（关掉了设备统计）：hub 是 nil，team 照样有", quiet.hub == nil && quiet.team == teamA)
         check("state：carol 的别名被书房组的管理员锁定了（不能改）；dave 的没有；旧版 cca 没有这一项是没锁定",
               carol?.aliasLocked == true && dave?.aliasLocked == false
               && loadFixture(StateDoc.self, "state_cost_sync.json")?.allAccounts.allSatisfy { !$0.aliasLocked } == true)

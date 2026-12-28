@@ -806,6 +806,7 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
     // 触发过 SafeGuard、正建议停一停的（risk/safeguard.rs；只有 Claude 的账号，第三方 API 账号也算）
     let guards = (t().kind == Kind::Claude && !risk_off).then(|| super::risk::safeguard::Guards::load(now));
     let slow_down = |k: &str, v: &V| guards.as_ref().and_then(|g| g.glance(t(), k, v));
+    let synced = super::usage::sync::Synced::load();
     let mut rows: Vec<MenuRow> = Vec::new();
     for (k, v) in table.items() {
         let (alias, email) = parse_key(&k);
@@ -821,7 +822,8 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
         } else {
             let st = super::gui::short_state(&k)?;
             let on = st == "已登录";
-            let used = if on { super::usage::usage_cell(&k, now)? } else { String::new() };
+            // 没登录的：Team 里别的设备查到、同步来的
+            let used = super::usage::usage_cell(&k, on, &synced, now)?;
             // 没登录、登错了号的只说登录的事：以前的结论不是现在这个登录的
             let mut checked = if on { glance(t(), &k, threshold) } else { Glance::default() };
             if on {
@@ -836,7 +838,7 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
     for line in menu_lines(&rows, last.as_ref().and_then(|l| l.as_str()), width) {
         out!("{line}");
     }
-    super::presence::records_kick(false); // 模型检测的结果、账号风控的记录和别的设备对一遍（后台）：下次看到的是新的
+    super::presence::records_kick(false); // 额度、模型检测的结果、账号风控的记录和别的设备对一遍（后台）：下次看到的是新的
     Ok(())
 }
 

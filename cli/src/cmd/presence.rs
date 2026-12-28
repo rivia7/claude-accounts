@@ -150,9 +150,10 @@ pub fn agent_kick() {
     }
 }
 
-/// 两样记录各和别的设备对一遍：模型检测的结果，账号风控的记录（Claude 墓碑的标记也在里面）。都在后台，刚对过的不起。
+/// 三样记录各和别的设备对一遍：额度，模型检测的结果，账号风控的记录（Claude 墓碑的标记也在里面）。都在后台，刚对过的不起。
 /// poll：App、启动器定时来的，账号风控的隔得久一些（risk::sync 的 sync_poll）
 pub fn records_kick(poll: bool) {
+    crate::cmd::usage::sync::sync_kick();
     crate::cmd::fingerprint::sync::sync_kick();
     if poll {
         crate::cmd::risk::sync::sync_poll();
@@ -838,7 +839,7 @@ pub fn cmd_presence_agent(args: &[String]) -> R<()> {
 
 fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
     let stamp = presence_stamp();
-    // 下一次同步记下备查的 API key（醒来时到了就同步，不为它多醒；keyshare_sync 自己也看上次同步的时间）、和别的设备对一遍模型检测的结果
+    // 下一次同步记下备查的 API key（醒来时到了就同步，不为它多醒；keyshare_sync 自己也看上次同步的时间）、和别的设备对一遍额度、模型检测的结果
     let (mut key_due, mut fp_due) = (0.0, 0.0);
     loop {
         forget_grants(); // 这个进程一直开着：各个 Team 的配置每一圈重读（加入了、被移除了、换了盐）
@@ -896,7 +897,7 @@ fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
             key_due = monotonic() + KEYSHARE_EVERY;
         }
         if mono >= fp_due {
-            records_kick(false); // 别的设备检测完的、标记封号的，几分钟里就看得到
+            records_kick(false); // 别的设备查到的额度、检测完的、标记封号的，几分钟里就看得到
             fp_due = mono + crate::cmd::fingerprint::sync::EVERY;
         }
         let mut pids: Vec<i64> = Vec::new();
@@ -1198,8 +1199,8 @@ pub fn cmd_presence_view(args: &[String]) -> R<()> {
         Some(other) => panic!("AttributeError: status.json 里是 {}，不是对象", other.py_repr()),
     };
     // 顺带：记下备查的 API key 和登录了同一个账号的其他设备同步（最多 KEYSHARE_EVERY 一次），折合金额也统计一次、
-    // 和别的设备同步（最多 COST_EVERY 一次），模型检测的结果、账号风控的记录和别的设备对一遍（App 开着时一两分钟来一次：没开着会话的
-    // 设备也收得到别处检测完的、标记的）
+    // 和别的设备同步（最多 COST_EVERY 一次），额度、模型检测的结果、账号风控的记录和别的设备对一遍（App 开着时一两分钟来一次：没开着
+    // 会话的设备也收得到别处查到的、检测完的、标记的）
     keyshare_kick(false);
     cost_kick();
     records_kick(true);

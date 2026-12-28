@@ -99,6 +99,8 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有每个 Claude 账号触发 SafeGuard 的次数和按次数退避的提醒（PROTOCOL 2.1、2.2：`cca risk safeguard`，state 顶层和账号的 `safeguard`、
     /// `config.risk.safeguard`）
     var safeguard: Int?
+    /// 额度在 Team 的设备之间同步（PROTOCOL 2.1、3.1）：这台电脑上没登录的 Team 账号也有 `usage`，刷新它是从 Team 拿别的设备最近查到的
+    var usageSync: Int?
     var ccaVersion: String?
     var devMode: Bool
     /// 缺这个字段时当作已安装（不无故显示安装引导）。
@@ -133,6 +135,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case edition
         case editionSwitch = "edition_switch"
         case risk, cemetery, safeguard
+        case usageSync = "usage_sync"
         case ccaVersion = "cca_version"
         case devMode = "dev_mode"
         case installed
@@ -178,6 +181,7 @@ struct HelloDoc: CcaDocument, Equatable {
         risk = c.int(.risk)
         cemetery = c.int(.cemetery)
         safeguard = c.int(.safeguard)
+        usageSync = c.int(.usageSync)
         ccaVersion = c.string(.ccaVersion)
         devMode = c.bool(.devMode) ?? false
         installed = c.bool(.installed) ?? true

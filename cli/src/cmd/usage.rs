@@ -1,5 +1,5 @@
 //! 用量（`cmd_usage_query` 到 `cmd_reset_done`）：usage-query、login-plan-forget、usage-render、reset-plan、reset-done，
-//! 以及时间的写法、套餐的叫法和档位、用量缓存、每周用量。
+//! 以及时间的写法、套餐的叫法和档位、用量缓存、每周用量。额度在 Team 的设备之间同步（usage-sync）在 usage/sync.rs。
 //!
 //! 这一块的子命令都移植了。`Tool` 里按工具分派、和用量 / 套餐有关的几个方法（who、plan、plan_tier、outdated_login_plan、
 //! usage_query、usage_caches）也在这里；Codex 那一半（app-server、登录身份）在 codex.rs。
@@ -31,6 +31,8 @@ use crate::py::uni;
 use crate::py::{exit, Fail, R};
 use crate::{dict, out, re};
 
+pub mod sync;
+
 /// 这个模块移植好的子命令
 pub const CMDS: &[Cmd] = &[
     Cmd::all("usage-query", cmd_usage_query),
@@ -38,6 +40,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("login-plan-forget", cmd_login_plan_forget),
     Cmd::all("reset-plan", cmd_reset_plan),
     Cmd::all("reset-done", cmd_reset_done),
+    Cmd::all("usage-sync", sync::cmd_usage_sync),
 ];
 
 // --- 订阅用量（cca usage、菜单）：让 Claude Code 自己查（get_usage 控制请求），cca 不碰登录凭证 ---------------
@@ -48,6 +51,7 @@ pub const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"
 const USAGE_WHY: &[(&str, &str)] = &[
     ("login", "还没登录（{cmd} @{name} 登录）"),
     ("mismatch", "登录的是 {msg}，不是这个账号（{cmd} @{name} 改回）"),
+    ("noclient", "这台设备没装 {product}"),
     ("route", "账号出口未能核实，未发起查询"),
     ("port", "出口端口 {msg} 不通"),
     ("trace", "出口连不上 {host}{why}"),
@@ -697,11 +701,15 @@ fn quiet_os(r: R<()>) -> R<()> {
     }
 }
 
-/// 最近一次的用量：at 是取到它的时间（秒），rl 是用量窗口
-#[derive(Clone)]
+/// 最近一次的用量：at 是取到它的时间（秒），rl 是用量窗口。后面三项只有别的设备查到、经 Team 同步来的（usage/sync.rs）才有：哪台设备查的
+/// （这台设备以前放上去的是空的），那台设备上看到的套餐和档位
+#[derive(Clone, Default)]
 pub struct Cached {
     pub at: f64,
     pub rl: Dict,
+    pub by: String,
+    pub plan: String,
+    pub tier: &'static str,
 }
 
 /// 最近一次的用量：cca 存的 usage.json 和 Claude Code 的 cachedUsageUtilization 取新的那份（一样新时取 usage.json）；
@@ -711,6 +719,26 @@ pub struct Cached {
 pub fn usage_cached(key: &str) -> R<Option<Cached>> {
     let uuid = t().who(key)?;
     usage_pick(&uuid, t().usage_caches(key)?)
+}
+
+/// 账号该显示的用量：这台设备上最近的（usage_cached）和别的设备查到、经 Team 同步来的里面取新的（一样新时是这台设备上的）。here：这台设备上
+/// 登录着它；没登录、登错了号的只看同步来的（存着的是以前登录时的）
+pub fn usage_latest(key: &str, here: bool, synced: &sync::Synced) -> R<Option<Cached>> {
+    let local = if here { usage_cached(key)? } else { None };
+    Ok(usage_newer(local, synced.get(key, here)))
+}
+
+/// 两份里取新的（一样新时是前一份）；它没有分模型的每周额度时照另一份补上，同 usage_pick
+fn usage_newer(a: Option<Cached>, b: Option<Cached>) -> Option<Cached> {
+    let (mut best, other) = match (a, b) {
+        (Some(a), Some(b)) if b.at > a.at => (b, a),
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return a.or(b),
+    };
+    if !best.rl.has("model_scoped") && other.rl.list("model_scoped").is_some() {
+        best.rl = usage_scoped_fill(&best.rl, &other.rl);
+    }
+    Some(best)
 }
 
 /// usage_cached 挑的那一步：uuid 是现在登录的账号，caches 是各处找来的缓存（先 usage.json）
@@ -723,7 +751,7 @@ fn usage_pick(uuid: &V, caches: Vec<Option<V>>) -> R<Option<Cached>> {
         if uuid.truthy() && x.get("accountUuid").filter(|o| o.truthy()).is_some_and(|o| !o.py_eq(uuid)) {
             continue;
         }
-        found.push(Cached { at: num(&at) / 1000.0, rl });
+        found.push(Cached { at: num(&at) / 1000.0, rl, ..Cached::default() });
     }
     if found.is_empty() {
         return Ok(None);
@@ -1081,13 +1109,13 @@ pub fn stale_after() -> f64 {
     }
 }
 
-/// 菜单里的一格（只读缓存，不联网；只给登录着的账号）：5h 13% · 周 41%；数据旧了注明多久前，
-/// 重置时间过了的窗口写已重置
-pub fn usage_cell(key: &str, now: f64) -> R<String> {
-    cell_text(usage_cached(key)?.as_ref(), now)
+/// 菜单里的一格（只读缓存，不联网）：5h 13% · 周 41%；数据旧了注明多久前，重置时间过了的窗口写已重置。here、synced 见 usage_latest：
+/// 没登录的账号只有别的设备同步来的
+pub fn usage_cell(key: &str, here: bool, synced: &sync::Synced, now: f64) -> R<String> {
+    cell_text(usage_latest(key, here, synced)?.as_ref(), now)
 }
 
-/// usage_cell 拿到缓存以后的那一步：u 是 usage_cached 的结果
+/// usage_cell 拿到缓存以后的那一步：u 是 usage_latest 的结果
 fn cell_text(u: Option<&Cached>, now: f64) -> R<String> {
     let Some(u) = u else { return Ok(String::new()) };
     if t().kind == Kind::Agy {
@@ -1284,6 +1312,8 @@ pub struct Row {
     pub source: &'static str,
     /// 取到数据的时间
     pub at: Option<f64>,
+    /// 同步来的：哪台设备查的（这台设备查的是空的）
+    pub by: String,
     /// 用量窗口
     pub rl: Dict,
     /// 失败原因（USAGE_WHY 的键），没有是 None。后台带回来的 JSON 里写的是什么就是什么
@@ -1306,11 +1336,18 @@ pub fn usage_row(key: &str, plan: impl Into<String>) -> R<Row> {
         plan: plan.into(),
         source: "none",
         at: None,
+        by: String::new(),
         rl: Dict::new(),
         why: V::None,
         msg: V::from(""),
         outdated_login_plan: String::new(),
     })
+}
+
+/// 用的不是刚查到的数时注明多久以前的：「缓存（23 分钟前）」；别的设备查的说是哪台：「23 分钟前在 mini 上查询」
+pub(super) fn cache_note(r: &Row, at: f64, now: f64) -> R<String> {
+    let ago = ago(now - at)?;
+    Ok(if r.by.is_empty() { format!("缓存（{ago}前）") } else { format!("{ago}前在 {} 上查询", r.by) })
 }
 
 /// `limits[int(i)] if is_num(i) and int(i) == i and 0 <= i < len(limits) else None` 里的下标
@@ -1405,7 +1442,7 @@ pub fn reset_credits_open(rc: &Dict) -> Vec<Dict> {
 const USE_FIRST_HOURS: f64 = 24.0;
 const USE_FIRST_LEFT: i64 = 20;
 /// 这次查询说明账号现在用不了
-const USE_FIRST_BAD: [&str; 8] = ["login", "mismatch", "route", "port", "trace", "region", "nolimits", "auth"];
+const USE_FIRST_BAD: [&str; 9] = ["login", "mismatch", "noclient", "route", "port", "trace", "region", "nolimits", "auth"];
 
 /// 本周额度快重置了、还剩不少（macos/PROTOCOL.md 3.1）：{left_percent, from_epoch, until_epoch}，App 拿当前时间和
 /// [from_epoch, until_epoch) 比（快照可能放了好几分钟）；不该提示时是 None。剩余按四舍五入后的百分比算（和显示的一致；
@@ -1454,6 +1491,9 @@ pub fn usage_entry(r: &Row, now: f64) -> R<Dict> {
     a.set("email", if r.email.is_empty() { V::None } else { V::from(&r.email) });
     a.set("plan", &r.plan);
     a.set("source", r.source);
+    if !r.by.is_empty() {
+        a.set("by", &r.by); // 别的设备查到、经 Team 同步来的才有这一项
+    }
     a.set(
         "fetched_at",
         match at {
@@ -1678,7 +1718,7 @@ fn usage_table_lines(rows: &[Row], now: f64, cols: &str, color: bool, api: &[Str
             // 原因在前（窄的终端里先保住它），再说是多久以前的数
             let mut first = if r.why.truthy() { vec![usage_why(r, WhyTable::Usage)?] } else { Vec::new() };
             let at = r.at.unwrap_or_else(|| panic!("TypeError: 缓存的用量行没有取到数据的时间"));
-            first.push(format!("缓存（{}前）", ago(now - at)?));
+            first.push(cache_note(r, at, now)?);
             first.append(&mut notes);
             notes = first;
         }
@@ -1822,12 +1862,14 @@ fn usage_table_lines(rows: &[Row], now: f64, cols: &str, color: bool, api: &[Str
     Ok(lines)
 }
 
-/// 把后台查询的结果整理成表格或 JSON（stdout）；查到的存进 usage.json，查不到的用缓存顶上（注明多久前）
+/// 把后台查询的结果整理成表格或 JSON（stdout）；查到的存进 usage.json（Team 给的账号顺带放上去给别的设备），查不到的用缓存、别的设备同步来的
+/// 顶上（注明多久前、哪台设备查的）
 pub fn cmd_usage_render(args: &[String]) -> R<()> {
     arity("cmd_usage_render", args, 4, usize::MAX)?;
     let (tmp, mode, cols, color, keys) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str(), &args[4..]);
     let (_, table, _) = ctx()?;
     let now = time::time();
+    let synced = sync::Synced::load();
     let mut rows = Vec::new();
     for (i, k) in keys.iter().enumerate() {
         let mut r = usage_result(tmp, i)?;
@@ -1840,27 +1882,36 @@ pub fn cmd_usage_render(args: &[String]) -> R<()> {
         let mut row = usage_row(k, plan)?;
         row.why = if u.is_some() { V::None } else { r.get("why").filter(|w| w.truthy()).unwrap_or_else(|| V::from("error")) };
         row.msg = r.get("msg").filter(|m| m.truthy()).unwrap_or_else(|| V::from(""));
-        let logged_in = !matches!(row.why.as_str(), Some("login" | "mismatch"));
+        let logged_in = match row.why.as_str() {
+            Some("login" | "mismatch") => false,
+            Some("noclient") => super::gui::login_code(k)? == "logged_in", // 没装这个工具：没去看登录的事
+            _ => true,
+        };
         if let Some(u) = &u {
             row.source = "live";
             row.at = Some(now);
             row.rl = rate_limits(u);
             usage_save(k, &row.rl, &sub)?;
-        } else if logged_in {
-            let risk = super::risk::settings::RiskSettings::current();
-            if !*crate::core::base::RO && !risk.env_off && risk.watches(t()) {
-                if let Some(msg) = row.msg.as_str().filter(|s| !s.is_empty()) {
-                    if let Some(sig) = super::risk::ban::match_ban_phrase(t().kind, msg) {
-                        let _ = super::risk::store::record_suspect_ban(t(), k, sig.code, &sig.detail);
+        } else {
+            if logged_in {
+                let risk = super::risk::settings::RiskSettings::current();
+                if !*crate::core::base::RO && !risk.env_off && risk.watches(t()) {
+                    if let Some(msg) = row.msg.as_str().filter(|s| !s.is_empty()) {
+                        if let Some(sig) = super::risk::ban::match_ban_phrase(t().kind, msg) {
+                            let _ = super::risk::store::record_suspect_ban(t(), k, sig.code, &sig.detail);
+                        }
                     }
                 }
             }
-            if let Some(x) = usage_cached(k)? {
+            if let Some(x) = usage_latest(k, logged_in, &synced)? {
                 row.source = "cache";
                 row.at = Some(x.at);
-                if x.rl.truthy("plan") {
+                if !logged_in {
+                    row.plan = x.plan; // 那台设备上看到的
+                } else if x.rl.truthy("plan") {
                     row.plan = t().plan(k, &x.rl.at("plan"))?;
                 }
+                row.by = x.by;
                 row.rl = x.rl;
             }
         }
@@ -1887,8 +1938,9 @@ pub fn cmd_usage_render(args: &[String]) -> R<()> {
         cost_kick(); // 折合金额：在后台统计、和别的设备同步（最多 COST_EVERY 一次）
     }
     crate::cmd::remote::status_kick(); // 有手机配对时：在后台给它放账号的状态、推额度用完的通知（remote/status.rs）
+    sync::push_kick(&rows.iter().filter(|r| r.source == "live").map(|r| r.key.as_str()).collect::<Vec<_>>()); // 刚查到的马上给 Team 的别的设备
     crate::cmd::fingerprint::limit::auto_kick(); // 模型检测：每天 6 点、18 点以后各查一次（这台设备有空就查）
-    crate::cmd::presence::records_kick(true); // 模型检测的结果、账号风控的记录和别的设备对一遍（后台）
+    crate::cmd::presence::records_kick(true); // 额度、模型检测的结果、账号风控的记录和别的设备对一遍（后台）
     exit(if rows.iter().any(|r| r.source != "none") { 0 } else { 1 })
 }
 
@@ -1972,6 +2024,7 @@ pub fn cmd_reset_plan(args: &[String]) -> R<()> {
     };
     let rl = rate_limits(&u);
     usage_save(key, &rl, &V::None)?;
+    sync::push_kick(&[key]);
     // 旧版本的 codex：回应里没有重置次数
     let Some(n) = reset_count(&rl)? else {
         stop(reset_fail(key, &dict! { "why" => "unsupported" }, WhyTable::Reset)?);
@@ -2026,9 +2079,14 @@ pub fn cmd_reset_done(args: &[String]) -> R<()> {
     let u = usage_take(&r)?;
     if let Some(u) = &u {
         usage_save(key, &rate_limits(u), &V::None)?;
+        sync::push_kick(&[key]);
     }
     let mut msg = said.replace("%s", &name);
-    let cell = if u.is_some() && outcome != "nothing_to_reset" { usage_cell(key, now)? } else { String::new() };
+    let cell = if u.is_some() && outcome != "nothing_to_reset" {
+        usage_cell(key, true, &sync::Synced::default(), now)? // 刚存下的就是最新的
+    } else {
+        String::new()
+    };
     if !cell.is_empty() {
         msg.push_str(&format!("（现在 {cell}）"));
     }
@@ -2228,6 +2286,10 @@ mod tests {
         j(text).as_dict().expect("是个对象")
     }
 
+    fn cached(at: f64, rl: Dict) -> Cached {
+        Cached { at, rl, ..Cached::default() }
+    }
+
     #[test]
     fn parse_ts_matches_python() {
         // 期望值是 CPython 3.14 算的
@@ -2419,7 +2481,7 @@ mod tests {
     #[test]
     fn weeks_view_matches_python() {
         for r in rows("weeks_view") {
-            let cached = r[2].as_dict().map(|c| Cached { at: c.at("at").as_num().unwrap(), rl: c.dict("rl").unwrap() });
+            let cached = r[2].as_dict().map(|c| cached(c.at("at").as_num().unwrap(), c.dict("rl").unwrap()));
             let got = weeks_view(weeks_parse(Some(r[0].clone()).filter(|doc| !doc.is_none())), number(&r[1]), cached.as_ref());
             let what = format!("usage_weeks_view：{} / {} / {}", r[0].py_repr(), r[1].py_str(), r[2].py_repr());
             match (&r[3], got) {
@@ -2433,7 +2495,7 @@ mod tests {
     #[test]
     fn usage_cell_matches_python() {
         for r in rows("usage_cell") {
-            let cached = parse(&r[0]).as_dict().map(|c| Cached { at: c.at("at").as_num().unwrap(), rl: c.dict("rl").unwrap() });
+            let cached = parse(&r[0]).as_dict().map(|c| cached(c.at("at").as_num().unwrap(), c.dict("rl").unwrap()));
             check(cell_text(cached.as_ref(), number(&r[1])), &r[2], &format!("usage_cell：{} / {}", r[0].py_str(), r[1].py_str()));
         }
     }
@@ -2604,7 +2666,7 @@ mod tests {
         let again = std::fs::metadata(&p).unwrap();
         assert_eq!((again.ino(), again.mtime_nsec()), (st.ino(), st.mtime_nsec()), "同一次查询不重写");
         // _gui state：一组一项，id、name 在前，其余和 usage_weeks 一样；缓存里更新的只在内存里并进来
-        let cached = Cached { at: now + 120.0, rl: rl(0.2, 0.9, "Claude and GPT-OSS models") };
+        let cached = cached(now + 120.0, rl(0.2, 0.9, "Claude and GPT-OSS models"));
         let view = groups_view(groups_parse(load_quiet(&p).as_ref()), now + 180.0, Some(&cached)).unwrap().unwrap();
         let first = view[0].as_dict().unwrap();
         assert_eq!(
@@ -2693,6 +2755,7 @@ mod tests {
             plan: "Ultra".into(),
             source: "cache",
             at: Some(x.at),
+            by: String::new(),
             rl: x.rl.clone(),
             why: V::None,
             msg: V::from(""),
@@ -2774,6 +2837,7 @@ mod tests {
                 plan: plan.to_string(),
                 source,
                 at: Some(now - if source == "cache" { 23.0 * 60.0 } else { 0.0 }),
+                by: String::new(),
                 rl: if source == "none" { Dict::new() } else { rl },
                 why,
                 msg: V::from(msg),
@@ -2835,6 +2899,7 @@ mod tests {
             plan: String::new(),
             source: "none",
             at: None,
+            by: String::new(),
             rl: Dict::new(),
             why,
             msg,

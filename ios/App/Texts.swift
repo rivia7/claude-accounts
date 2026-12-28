@@ -166,6 +166,7 @@ enum Texts {
         switch code {
         case "login": return "未登录"
         case "mismatch": return "登录的不是这个账号"
+        case "noclient": return "没有安装对应的命令"
         case "route": return "没有可用的出口"
         case "port": return "端口无法连接"
         case "region": return "出口位于不支持的地区"
@@ -178,14 +179,19 @@ enum Texts {
         }
     }
 
-    /// 用量是什么时候的（账号页「用量」右边，和 Mac App 的 UsageCard 一样）：10 分钟内查到的写「3 分钟前查询」，否则「缓存，2 小时前更新」，
-    /// 过时了的「数据已经过时，…」
+    /// 用量是什么时候、在哪查的（账号页「用量」那一节，和 Mac App 的 Texts.usageFreshness 一样）：10 分钟内查到的写「3 分钟前查询」，否则
+    /// 「缓存，2 小时前更新」；同一个 Team 里别的设备查到、同步过来的「3 分钟前在 mini 上查询」；过时了的前面加一句「数据已经过时」
     static func freshness(_ u: AccountUsage, now: Double) -> (text: String, fresh: Bool) {
-        let age = u.fetchedEpoch.map { now - $0 }
-        if u.source == "live", let age, age < 600 { return (agoPhrase(age) + "查询", true) }
-        let when = age.map { "，" + agoPhrase($0) + "更新" } ?? ""
-        return ((u.stale ? "数据已经过时" : "缓存") + when, false)
+        let ago = u.fetchedEpoch.map { agoPhrase(now - $0) }, fresh = u.isFresh(now: now)
+        if let by = u.by { return ((u.stale ? "数据已经过时，" : "") + "\(ago ?? "")在 \(by) 上查询", fresh) }
+        if fresh { return ((ago ?? "刚刚") + "查询", true) }
+        return ((u.stale ? "数据已经过时" : "缓存") + (ago.map { "，\($0)更新" } ?? ""), false)
     }
+
+    /// 那台电脑上没登录的 Team 账号，还没有用量时：接在原因后面（Mac App 的 Texts.usageWillSync）
+    static let usageWillSync = "；Team 里别的设备查询后会显示在这里。"
+    /// 「刷新用量」读屏念的说明：那台电脑上没登录它，从 Team 拿别的设备查到的（Mac App 的 Texts.usageFromTeamHelp）
+    static let usageFromTeamHint = "请电脑从 Team 获取别的设备最近查到的用量"
 
     /// 一个账号的那句话（Mac App 的 Texts.mood）：在用时有问题，问题跟在后面（「在用 · 额度已用完，16:00 恢复」）
     static func mood(_ m: AccountMood, now: Double, brief: Bool = true) -> String {

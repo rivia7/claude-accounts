@@ -65,7 +65,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `cost/team.<编号>.remote.json`、`cost/team.<编号>.sync.json`（折合金额：这台设备的统计、别的设备经 Team 的服务器同步来的、同步的状态，见 2.2 的 `cost`；
   编号是 32 个小写十六进制字符），`cost/safeguard.json`（触发 SafeGuard 的次数，见 2.2 的 `safeguard`：多了一次、别的设备又传来了才改写；`cost/` 里别的文件不算），
   `presence/team.<编号>.status.json`（设备统计报没报上去，
-  见 2.2 的 `config.hubs`），`risk/local.json`、`risk/team.<编号>.remote.json`（账号风控、「Claude 墓碑」：这台设备的记录和标记、别的设备经 Team 的服务器同步来的，见 2.2 的 `risk`、`cemetery`；
+  见 2.2 的 `config.hubs`）、`presence/team.<编号>.usage.json`（Team 里别的设备查到、同步过来的额度，见 2.2 的 `usage`：收到的和上次一样时不改写），`risk/local.json`、`risk/team.<编号>.remote.json`（账号风控、「Claude 墓碑」：这台设备的记录和标记、别的设备经 Team 的服务器同步来的，见 2.2 的 `risk`、`cemetery`；
   收到的和上次一样时不改写。`risk/` 里别的文件不算：`sync.json` 每同步一次都改写，`state` 不读它），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
   编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
@@ -167,6 +167,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   按套餐、按来源对比，标记套餐和来源（`cca risk mark`）：2.2 的 `cemetery` 里有 `by_plan` 才有；选账号属于哪个 Team（`cca risk mark … team …`）：那一项的 `team_markable` 是 `true` 才有。
 - `safeguard`（新加的）：有每个 Claude 账号触发 SafeGuard 的次数和按次数退避的提醒（`cca risk safeguard [账号…] [--json]`、`_gui state` 顶层和账号的 `safeguard`、`config.risk.safeguard`，docs/dev/risk.md「SafeGuard」）。现在是 1。
   没有这个字段（旧版 cca）时 App 的「账号风控」页没有「SafeGuard」，账号页没有这一节。
+- `usage_sync`（新加的）：额度在 Team 的设备之间同步（3.1 的 `by`，docs/dev/usage.md「额度同步」）：这台设备上没登录的 Team 账号也有 `usage`，对它们运行 `usage --json` 是从 Team 拿别的设备最近查到的。现在是 1。
+  没有这个字段（旧版 cca）时没登录的账号没有用量，App 的「刷新用量」对它们点不了。
 - `installed`：`~/.cca/config.json` 在不在。为 false 时 App 显示“先在终端里运行 cca install”（可以用终端交接，见 6）。
 - `tools.claude.enabled` 恒为 true；`tools.codex.enabled` = `~/.cca/codex.json` 存在，`tools.agy.enabled` = `~/.cca/agy.json` 存在
   （旧版 cca 没有 `tools.agy`，当作没启用）。`bin` 是找到的 `claude` / `codex` / `agy`，没装为 null。App 只认识的工具才显示，`tools` 里别的键忽略。
@@ -300,7 +302,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `plan`：套餐的显示名（`Max`、`Pro 200`、Antigravity 的 `Ultra`……），不知道为 `""`。
 - `plan_tier`：套餐的档位，cca 按结构化的账号信息算好（Claude：组织类型 + 额度倍数，倍数缺失才看官方的套餐名；ChatGPT：原始的套餐值），
   **App 不从 `plan` 的文字猜**（官方随时改叫法）：`entry`（Free、Go）| `standard`（Pro、Plus、Team、Business、Enterprise、Edu 等）|
-  `advanced`（Max、Pro 100 / 200、Team Premium、Business Premium）| `premium`（Ultra、Pro 500）。不知道为 `""`：没登录、登录的不是这个账号、
+  `advanced`（Max、Pro 100 / 200、Team Premium、Business Premium）| `premium`（Ultra、Pro 500）。不知道为 `""`：没登录、登录的不是这个账号（Team 里别的设备查到过额度的照那台设备上看到的，`plan` 也是，见 `usage`）、
   第三方 API 账号、认不出的新套餐（这时 `plan` 可能仍有值）。没有这个字段（旧版 cca）当作 `""`。
 - `pinned`：Team 给的配置锁定了这个账号的节点（`pinned_node` 是配置要的节点，已按改名换算）；App 里不提供改节点。3.6.0 以前维护者的映射
   也这样锁定节点。
@@ -408,10 +410,12 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `{"id": Team 的编号, "name", "ssh", "ssh_key", "config_home", "resolver", "hub_port", "hub_token_file"（六项和上面全局的一个意思，没写是 null）, "key_fingerprint", "host_fingerprint", "auto": bool, "state"}`。登录它给的账号时直接照它的，这台设备上什么都不用配；
   `key_fingerprint`、`host_fingerprint`（4.1.19 起；旧版 cca 没有这两项）：Team 的配置里带着登录控机用的 SSH 私钥、控机的主机密钥时，是它们的指纹（`SHA256:…`），没带的是 null。私钥本身不给 App；带着它时 `ssh_key`（各台设备自己备着的那把在哪）是 null；
   `state` 是在这台设备上用得怎么样：`used`（照着用）| `ask`（它的 `resolver` 还没在这台设备上同意过，换了路径的也是）| `missing`（它的 `resolver` 这台设备上没有、运行不了）| `own`（这台设备上自己配的盖过了它；私钥在哪不一样不算，Team 带着私钥、这台设备上自己用的是另一把时算）。App 在账号页照给这个账号的那个 Team（账号的 `team`）的 `state` 说一句、给「同意运行…」「改用 Team 的…」（4.15「用 Team 的设置」），不认得的当 `used`。
-- `usage`：最近一次的用量（缓存，不联网）。只给 `login == logged_in` 的官方账号；没有缓存为 null。
+- `usage`：最近一次的用量（缓存，不联网），官方账号才有，没有为 null。Team 给的账号（`can.devices`）取这台设备查到的和 Team 里别的设备查到、同步过来的里面新的那一份，
+  同步过来的带 `by`（哪台设备查到的，3.1）。`login` 不是 `logged_in` 的只有同步过来的（hello 有 `usage_sync`；旧版 cca 一直是 null）：`plan`、`plan_tier` 照它，`use_first` 恒为 null
+  （这台设备上用不了这个账号）。同步是 cca 在后台做的：一台设备查到了马上放上去，别的设备在 App 问 `devices --json`（3.4）这些时顺带拿过来，拿到新的就改写 1 里的那个文件。
 - `usage_weeks`：每周用量（账号页的「每周用量」、侧栏的「用量统计」）：最近 12 周每周用到这一周额度的百分之几，和这几周的统计。
   Claude、OpenAI 都不给以前的用量，这是 cca 每次查到用量时（`cca usage`、重置额度）记在账号目录里的，从开始记的那一周起一周一周长出来；
-  没有记录为 null（还没查到过、第三方 API 账号；旧版 cca 没有这个字段，同样当作 null）。没登录的官方账号也照样给以前记下的。
+  没有记录为 null（还没查到过、第三方 API 账号；旧版 cca 没有这个字段，同样当作 null）。没登录的官方账号也照样给以前记下的；Team 里别的设备查到、同步过来的一样记。
   `state` 只读：比记下的新的用量（Claude Code 自己的缓存）只在内存里并进来。
 
   ```json
@@ -1160,8 +1164,12 @@ App 自动刷新时另带 `CCA_USAGE_POLL=App 的进程号`（3.8.0 起）：带
 }
 ```
 
-- `source`：`live`（这次查到的）| `cache`（没查到，用上次的）| `none`（没有数据）。
-- `error_code`（`error` 是给人看的文字）：`login` | `mismatch` | `route` | `port` | `region` | `trace` | `unsupported` | `timeout` | `nolimits` | `auth` | `error`，没出错为 null。
+- `source`：`live`（这次查到的）| `cache`（没查到，用上次的，或者 Team 里别的设备查到的）| `none`（没有数据）。
+- `by`（新加的，旧版 cca 没有）：这份数据是 Team 里别的设备查到、同步过来的，这是那台设备的名字（给人看的，照写），`fetched_epoch` 是在那台设备上查到的时间（换成了这台设备的钟）；
+  这台设备自己查到的没有这个字段。有它时 `source` 总是 `cache`。App 写「3 分钟前在 mini 上查询」；登录着的账号自己没查到（`error_code` 有值）时也可能带着它：
+  数字是别的设备的，错是这台设备的，两样都说。
+- `error_code`（`error` 是给人看的文字）：`login` | `mismatch` | `noclient` | `route` | `port` | `region` | `trace` | `unsupported` | `timeout` | `nolimits` | `auth` | `error`，没出错为 null。
+  `noclient`（新加的）：没装这个工具的命令，但 Team 里别的设备查到过（一份都没有时照旧整条命令失败，`fail` 的 `tool_missing`）。
   `auth`：登录凭证失效了（Codex 说 token 刷新不了、服务器回 401；改过密码、在别处退出过都会这样），本地的登录信息还在，所以 `_gui state` 的 `login` 还是 `logged_in`，要重新登录（`cca [codex] login 账号`）。
   Claude 登录失效时 Claude Code 只回“没有用量”，分不清原因，是 `nolimits`。
 - `stale`：数据超过 10 分钟（Antigravity 是 30 分钟：查一次要经账号的出口起 agy、十几秒，App 查得比别的工具慢）。`reset`：这个窗口的重置时间已经过了（显示“已重置”，不要显示旧的百分比）。
@@ -1200,11 +1208,14 @@ App 自动刷新时另带 `CCA_USAGE_POLL=App 的进程号`（3.8.0 起）：带
 - `use_first`（周结算提醒，不提示时为 null）：本周额度（`seven_day`；Antigravity 是各组的本周额度里用得最少的那个，3.6.15 起，以前恒为 null）快重置了、还剩不少，建议先用这个账号，别浪费。`left_percent` 是本周还剩
   百分之几（整数：`100 - 四舍五入后的 utilization`，和显示的百分比一致）；`from_epoch` 是本周重置前 24 小时，`until_epoch` 是本周的重置时间。
   **App 拿当前时间和 `[from_epoch, until_epoch)` 比**（快照可能放了好几分钟），区间外当作没有；规则（24 小时、至少 20%）由 cca 定，App 不重算。
-  cca 给 null 的情况：没有重置时间、本周窗口已经 `reset`、剩得不到 20%、这次查询说明账号现在用不了（`error_code` 是 `login` / `mismatch` /
+  cca 给 null 的情况：没有重置时间、本周窗口已经 `reset`、剩得不到 20%、这次查询说明账号现在用不了（`error_code` 是 `login` / `mismatch` / `noclient` /
   `route` / `port` / `trace` / `region` / `nolimits` / `auth`；`timeout`、`error`、`unsupported` 不算，照缓存里的数）。登录、线路、出口、纯净度、
   泄露、5 小时的额度用完或快用完时不提示，由 App 按各自的状态挡（`Diagnosis`）。只给图形界面：终端里 cca 不提示。旧版 cca 没有这个字段，当作 null。
-- 退出码 1 表示没有一个账号有数据（JSON 照样输出）。查询会经各账号的出口，最慢 2 分钟左右。
+- 退出码 1 表示没有一个账号有数据（JSON 照样输出）。查询会经各账号的出口，最慢 2 分钟左右。要查的账号这台设备上一个都查不了时（没登录，或者没装这个工具）不碰出口、
+  不同步路由器，只从 Team 拿一次别的设备查到的（最多 5 秒）；有登录着的时两样同时做。
 - `_gui state` 里的 `usage` 是同样的条目（`source` 是 `cache` 或 `none`）。
+- App 自动刷新（`UsagePolling`）只查登录着的；Team 里别的设备刚查过的等它也到了间隔再查，但自己最多半小时没查就查一次（登录在这台设备上还能不能用，查了才知道），
+  上次没查到的只照自己的间隔。
 
 ### 3.2 `cca [codex] check [账号…] --json`
 

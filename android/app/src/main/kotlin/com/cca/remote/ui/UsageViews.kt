@@ -114,12 +114,14 @@ fun EmptyTile(text: String) {
 /**
  * 账号页的「用量」（iPhone 的 UsageSection）：5 小时、本周、分模型的每周额度（Antigravity 是几组额度），下面是还能重置几次、这次没查成的原因。
  * 那台电脑让这台手机远程管理时，标题右边是「刷新用量」（Mac App 账号页的同一个：经这个账号的出口查一次），还能重置的 ChatGPT 账号
- * 那一行右边是「重置额度…」（电脑上的 cca 先问：会用掉一次，默认不重置）
+ * 那一行右边是「重置额度…」（电脑上的 cca 先问：会用掉一次，默认不重置）。同一个 Team 里别的设备查到的额度会同步过来：说是哪台设备查的；
+ * 那台电脑上没登录的账号也有，「刷新用量」是请它从 Team 拿一次，重置不了
  */
 @Composable
 fun UsageSection(model: AppModel, state: AppState, account: AccountStatus, now: Double, peer: Peer) {
     val p = palette
     val u = account.usage
+    val shown = u?.takeIf { it.source != "none" }
     val managed = !account.isAPI && state.manageable(peer)
     val blocked = state.manageBlocked(peer)
     val running = state.managingOp(peer)
@@ -128,19 +130,8 @@ fun UsageSection(model: AppModel, state: AppState, account: AccountStatus, now: 
             Text("用量", style = Type.headline, color = p.primary, modifier = Modifier.semantics { heading() })
             // 放不下时先让多久以前查的那一句省略，按钮不挤
             Spacer(Modifier.width(8.dp))
-            if (u != null && u.source != "none") {
-                val (text, fresh) = Texts.freshness(u, now)
-                Row(
-                    Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
-                ) {
-                    if (u.stale) {
-                        GlyphIcon(Glyph.ClockAlert, tint = p.orange, size = 14.dp)
-                    } else if (fresh) {
-                        Box(Modifier.size(6.dp).background(p.green, CircleShape))
-                    }
-                    Text(text, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            if (shown != null && shown.by == null) {
+                UsageFreshness(shown, now, Modifier.weight(1f), Alignment.End, maxLines = 1)
             } else {
                 Spacer(Modifier.weight(1f))
             }
@@ -150,20 +141,22 @@ fun UsageSection(model: AppModel, state: AppState, account: AccountStatus, now: 
                     "刷新用量", "刷新中…", Glyph.Refresh,
                     busy = UsageSection.refreshing(running, account),
                     blocked = blocked,
-                    hint = "请电脑经这个账号的出口查一次最新的用量",
+                    hint = if (account.usageSynced) Texts.usageFromTeamHint else "请电脑经这个账号的出口查一次最新的用量",
                 ) { model.manage(ManageOp.Usage(null, account.id), peer) }
             }
         }
+        // 别的设备查到的：带着那台设备的名字，标题右边放不下，另起一行
+        if (shown != null && shown.by != null) UsageFreshness(shown, now)
         if (u != null && u.hasQuota) {
-            QuotaGroupsView(u, now, dim = usageDim(u))
-        } else if (u != null && u.source != "none") {
-            TileRows(usageItems(u)) { it, m -> QuotaTile(it.title, it.window, now, m, dim = usageDim(u), note = it.note) }
+            QuotaGroupsView(u, now, dim = u.isOld)
+        } else if (shown != null) {
+            TileRows(usageItems(shown)) { it, m -> QuotaTile(it.title, it.window, now, m, dim = shown.isOld, note = it.note) }
         } else {
             EmptyTile(usageEmptyReason(account))
         }
-        val rc = u?.resetCredits
-        if (u != null && u.source != "none" && rc != null && rc.availableCount != null) {
-            val resettable = managed && (rc.availableCount ?: 0L) > 0 && account.tool == "codex"
+        val rc = shown?.resetCredits
+        if (rc != null && rc.availableCount != null) {
+            val resettable = managed && (rc.availableCount ?: 0L) > 0 && account.tool == "codex" && account.login == "logged_in"
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 GlyphIcon(Glyph.Ticket, tint = p.secondary, size = 15.dp)
                 Text(Texts.resetCredits(rc, now), style = Type.footnote, color = p.secondary, modifier = if (resettable) Modifier.weight(1f) else Modifier)
@@ -194,8 +187,25 @@ object UsageSection {
     fun resetting(op: ManageOp?, a: AccountStatus): Boolean = op is ManageOp.Reset && op.account == a.id
 }
 
-/** 数据旧了（过时了，或者这次没查到、用的是缓存）用灰色画 */
-fun usageDim(u: AccountUsage): Boolean = u.stale || (u.source == "cache" && u.errorCode != null)
+/** 用量是什么时候、在哪查的（Texts.freshness）：过时了是橙色的钟，刚查到的是绿点 */
+@Composable
+private fun UsageFreshness(
+    u: AccountUsage, now: Double, modifier: Modifier = Modifier, side: Alignment.Horizontal = Alignment.Start, maxLines: Int = Int.MAX_VALUE,
+) {
+    val p = palette
+    val (text, fresh) = Texts.freshness(u, now)
+    Row(
+        modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp, side),
+    ) {
+        if (u.stale) {
+            GlyphIcon(Glyph.ClockAlert, tint = p.orange, size = 14.dp)
+        } else if (fresh) {
+            Box(Modifier.size(6.dp).background(p.green, CircleShape))
+        }
+        Text(text, style = Type.caption, color = p.secondary, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    }
+}
 
 /** 账号页「用量」的几块：名字、窗口、下面那一句 */
 class UsageItem(val title: String, val window: UsageWindow?, val note: String? = null)
@@ -216,9 +226,10 @@ fun usageItems(u: AccountUsage): List<UsageItem> {
 /** 没有用量时那一句 */
 fun usageEmptyReason(a: AccountStatus): String {
     if (a.isAPI) return "第三方 API 账号没有订阅额度。"
+    val end = if (a.usageSynced) Texts.usageWillSync else "。"
     return when (a.login) {
-        "logged_out" -> "未登录，无法查询用量。"
-        "email_mismatch" -> "登录的不是这个账号，无法查询用量。"
+        "logged_out" -> "未登录，无法查询用量" + end
+        "email_mismatch" -> "登录的不是这个账号，无法查询用量" + end
         else -> if (a.usage?.errorCode == "auth") "登录已失效，无法查询用量。" else "暂无用量数据：电脑上的 cca 查询一次用量后就会显示。"
     }
 }

@@ -842,7 +842,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号
-- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?,"dropped"?,"fp"?,"fp_can"?,"fp_why"?,"fpb"?}`
+- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","usage_sync"?,"weeks","cost"?,"team_aliases"?,"tz"?,"dropped"?,"fp"?,"fp_can"?,"fp_why"?,"fpb"?}`
   - `id`：这个配对里的账号编号，`usage_tag(P, "acct\0" 工具 "\0" 账号目录名)`（`usage_tag(P, x)` 是 `hex(HMAC(P, "cca-remote/v1/usage\0" x))` 的前 16 个字符）：
     换别名不变，别的配对、服务器认不出是哪个账号。`aid`：会话的说明里的同一个账号摘要（这个 Team 的盐、账号表的键，`far::aid_of`），手机照它把会话
     放到账号下面；第三方 API 账号（4.0.25 起）的是 `presence_aid(第一个 Team 的盐, 工具, "api." 账号目录名)`（`api_aids`：和它的折合金额经 Team 同步时的一样，
@@ -850,7 +850,9 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - `name`：别名（没起别名的是邮箱 @ 前面那一截，`far::short_name`）；不给邮箱、账号表的键
   - `kind`、`login`、`plan`、`tier`（`plan_tier`）照 `_gui state`；`busy`：这台电脑上在用（App 或者命令行）；`color`、`badge`：启动器图标的颜色和字
   - `usage`（没有是 null）：用量条目（PROTOCOL 3.1）里手机要的：`source`、`fetched_epoch`、`stale`、`error_code`（只给原因码：说明里有端口号这些）、
-    `five_hour`、`seven_day`（`{utilization, resets_epoch, reset}`）、`model_scoped`、`use_first`、`reset_credits`（Codex）、`quota_groups`（Antigravity）
+    `five_hour`、`seven_day`（`{utilization, resets_epoch, reset}`）、`model_scoped`、`use_first`、`reset_credits`（Codex）、`quota_groups`（Antigravity），
+    同一个 Team 里别的设备查到、同步到那台电脑的另有 `by`（哪台设备查的，最多 48 个字；usage.md「额度同步」）：账号页写「3 分钟前在 mini 上查询」，那台电脑上没登录的账号也有
+  - `usage_sync`（只在是 true 时有，`row_of`）：那台电脑上没登录它，别的设备查到的会同步过来。还没有额度时手机说「Team 里别的设备查询后会显示在这里」，「刷新用量」是请那台电脑从 Team 拿一次
   - `weeks`（没有是 null）：每周用量（PROTOCOL 2.2 的 `usage_weeks`）：`{since_epoch, weeks:[{start_epoch, end_epoch, used_percent, resets, current, partial}], summary}`
   - `weeks_groups`（Antigravity 按组记的每周用量，PROTOCOL 2.2 的 `usage_weeks_groups`；没有时不带，`groups_of`）：最多 4 组，每组 `{id, name}` 加上 `weeks` 那几项；手机的账号页每组一节、用量统计页每组一行
   - `app`、`cli`、`since`（只在在用时有，`row_of`）：桌面 App 开着（true）、命令行里经 cca 启动的会话有几个、最早那个从什么时候开始（总览的卡片、账号页那一句）
@@ -1030,7 +1032,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 照手里那一份（界面上写着是多久以前的）。几台电脑上的同一个账号照 `aid`（同一个 Team 的盐算的，几台电脑给的一样）只列一次，没有 `aid` 的照列（第三方 API 账号 4.0.25 起也带：
 第一个 Team 一样、名字一样的算同一个，它的折合金额两台电脑上的都有两台的；以前的 cca、关了设备统计的不带，照列）：
 总览和小组件留 `Pages.overview` 挑的那一份（那台电脑两小时内放上来过的、在那台电脑上用着的、登录着的、有用量的、能请那台电脑检测模型的（`fp_can`：Team 给的账号只在管理员设备上检测），都一样时留配对在前的电脑的，不照谁放得晚：
-卡片不随各台电脑上传换来换去），列在它那台电脑下面，别的电脑下面说另有几个（2026-12-13 起，以前的手机各列各的）；用量统计、折合金额留有数据的、放得晚的那一份（`Pages.distinct`）。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
+卡片不随各台电脑上传换来换去），列在它那台电脑下面，别的电脑下面说另有几个（2026-12-13 起，以前的手机各列各的）；用量统计、折合金额留有数据的、放得晚的那一份（`Pages.distinct`；用量统计先留登录着的：没登录的那份只有同步来的，记的周数少）。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
 照编号并起来的（`Pages.costDevices`：名字后面写是哪台配对的电脑，照 `me` 认；只在很久没同步上来的那几份里出现的写「很久没同步」），看一台设备时每个账号用
 它那台设备的那一份（只有一台用过它时用整个账号的），没用过的账号不列；几个账号合起来的缓存命中率照 `hit_tokens` 加起来算，cca 给设备的那一份没有 token，
 所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），列在最下面、不算进合计；以前的 cca 没有 `orphan`，照旧说各台
@@ -1116,6 +1118,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   同一轮不再推；服务器、推送服务、box 记着的都没有明文；不让接入了盖掉）、`tests/ios_kit.rs` 的 `accounts_reach_the_phone`（同一条路，手机那一头是
   CcaRemoteKit：列会话时带回账号（另有出口检测、是哪个 Team 给的、box 的开关、这台手机能不能操作、box 报的问题）、通知解开、字照手机的时区写，登记推送时不带 usage 就不推）；`cargo test` 的 `remote::status`（算不算用完、
   Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着；
+  `usage_asked_elsewhere`：别的设备查到的额度带着 `by`，那台电脑上没登录的带 `usage_sync`；
   `team_and_host`：`orphan` 带 `hit_tokens`、按模型的，`brief` 时照样带着、没有按模型的；`removed_for_the_phone`：一个账号一项的 `aid` 和手机算的一样、没有邮箱，没有盐、
   认得出的太多、没有 `each` 时一个工具一项；`removed_others_for_the_phone`：`cost` 只放这台电脑的、只有别的设备用过的没有 `cost`、`others` 的编号照 `dev_tag`、
   Brief 时不放、并成一项时只有这台的；`removed_aid_by_team`：经 Team 同步过的账号的 `aid` 用那个 Team 的盐，几个配对给的一样，没经 Team 的、认不出的 Team 用这个配对的盐；`api_rows_carry_the_aid`：第三方 API 账号那一行照第一个 Team 的盐算 `aid`、不看配对的盐，`removed` 照 `who` 算，关了设备统计不带）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；

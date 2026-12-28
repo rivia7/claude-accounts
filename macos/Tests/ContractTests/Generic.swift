@@ -41,6 +41,9 @@ func genericHello(_ name: String, _ d: Data) -> HelloDoc? {
     if let v = raw["safeguard"] {
         check("\(name) safeguard 是 1", (v as? NSNumber)?.intValue == 1 && doc.safeguard == 1, "\(v)")
     }
+    if let v = raw["usage_sync"] {
+        check("\(name) usage_sync 是 1", (v as? NSNumber)?.intValue == 1 && doc.usageSync == 1, "\(v)")
+    }
     let gui = raw["gui"] as? [String: Any]
     check("\(name) gui.app 是 ~/Applications/cca.app", (gui?["app"] as? String)?.hasSuffix("/Applications/cca.app") == true,
           "\(String(describing: gui?["app"]))")
@@ -95,6 +98,9 @@ func usageEntryInvariants(_ n: String, _ ru: [String: Any], _ u: UsageEntry?) {
                   "\(uf) \(String(describing: week?.resetsEpoch))")
             check("\(n) use_first 还剩至少 20%", (20...100).contains(uf.leftPercent), "\(uf.leftPercent)")
         }
+    }
+    if let by = ru["by"], !isNull(by) {   // Team 里别的设备查到、同步过来的（只有它们有这个字段）
+        check("\(n) by 是不空的文字，这时的 source 是 cache", u.by != nil && u.by == by as? String && u.source == .cache, "\(by) \(u.source.rawValue)")
     }
     if u.source == .none {
         check("\(n) source none 没有窗口", u.fiveHour == nil && u.sevenDay == nil)
@@ -911,7 +917,8 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
         }
     }
     if !isNull(ra["usage"]) {
-        check("\(n) usage 只给登录着的官方账号", a.login == .loggedIn && a.kind != .api, a.login.rawValue)
+        check("\(n) usage 只给官方账号；没登录的只有别的设备查到、经 Team 同步过来的（by），不建议先用",
+              a.kind != .api && (a.login == .loggedIn || (a.can.devices && a.usage?.by != nil && a.usage?.useFirst == nil)), a.login.rawValue)
         check("\(n) state 里 usage 的 source 是 cache 或 none", a.usage?.source == .cache || a.usage?.source == UsageSource.none,
               a.usage?.source.rawValue ?? "nil")
         usageEntryInvariants(n + " usage", ra["usage"] as? [String: Any] ?? [:], a.usage)
@@ -1008,8 +1015,8 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
     check("\(n) app.running 是布尔", isBool((ra["app"] as? [String: Any])?["running"]))
     if let tier = ra["plan_tier"] {   // 旧版 cca 没有（当作不知道）
         check("\(n) plan_tier 是字符串", tier is String)
-        if a.kind == .api || a.login != .loggedIn || (a.plan ?? "").isEmpty {
-            check("\(n) 没登录、登错号、API 账号、没套餐时 plan_tier 为空", a.planTier == .unknown, a.planTier.rawValue)
+        if a.kind == .api || (a.login != .loggedIn && a.usage?.by == nil) || (a.plan ?? "").isEmpty {
+            check("\(n) API 账号、没套餐、没登录（登错号）又没有别的设备查到的额度时 plan_tier 为空", a.planTier == .unknown, a.planTier.rawValue)
         }
     }
     if let cli = ra["cli"] as? [String: Any] {   // 旧版 cca 没有（当作没有会话）

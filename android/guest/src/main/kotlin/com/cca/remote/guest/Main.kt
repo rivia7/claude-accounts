@@ -152,6 +152,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "id" to a.id, "aid" to a.aid, "tool" to a.tool, "name" to a.name, "kind" to a.kind, "login" to a.login, "plan" to a.plan, "tier" to a.tier,
             "busy" to a.busy, "color" to a.color, "badge" to a.badge, "source" to a.usage?.source,
             "five_hour" to win(a.usage?.fiveHour), "seven_day" to win(a.usage?.sevenDay), "weeks" to a.weeks?.weeks?.size,
+            "by" to a.usage?.by, "usage_sync" to a.usageSynced,
             "exhausted" to used, "app" to a.appOpen, "cli" to a.cliSessions, "since" to a.cliSince, "usd" to a.usdCents, "usd_n" to a.usdSessions,
             "ss" to a.sessionCents, "cost" to costJSON(a.cost),
             "net" to netJSON(a.net), "why" to mapOf("app" to a.whyApp, "cli" to a.whyCLI), "model" to a.model,

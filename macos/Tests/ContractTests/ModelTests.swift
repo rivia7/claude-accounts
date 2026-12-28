@@ -22,7 +22,8 @@ import Foundation
     check("刷新中", m.usageRefreshing.contains(.claude) && m.isUsageRefreshing(bobRef))
     _ = await waitUntil { m.usageRefreshing.isEmpty && !m.stateLoading }
     check("查到的比缓存新就用查到的", m.usage(for: m.account(bobRef)!)?.source == .live)
-    check("没登录的账号不显示用量", m.usage(for: m.account(carolRef)!) == nil)
+    check("没登录的账号：不用这次查的，显示 Team 里别的设备查到的", m.usage(for: m.account(carolRef)!)?.by == "alice-mini"
+          && m.usage(for: m.account(carolRef)!)?.errorCode == nil)
     m.openApp(bobRef)
     check("打开中", m.activity(bobRef)?.kind == .app)
     _ = await waitUntil { m.activity(bobRef) == nil }

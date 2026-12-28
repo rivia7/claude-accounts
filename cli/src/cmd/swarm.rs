@@ -29,6 +29,7 @@ use crate::cmd::remote::local::{self, Status};
 use crate::cmd::remote::spawn;
 use crate::cmd::session::proc_starts;
 use crate::cmd::table::account_named;
+use crate::cmd::usage::sync::Synced;
 use crate::core::base::{sh, sh_array};
 use crate::core::ctx::ctx;
 use crate::core::model::acct_id;
@@ -171,13 +172,14 @@ pub fn cmd_swarm_pick(args: &[String]) -> R<()> {
     arity("cmd_swarm_pick", args, 1, 1)?;
     let lead_tool = t();
     let lead_id = acct_id(&args[0], lead_tool);
+    let synced = Synced::load();
     for tool in crate::core::tool::tools() {
         for key in quota::keys(tool) {
             let id = acct_id(&key, tool);
             if tool.name == lead_tool.name && id == lead_id {
                 continue;
             }
-            let brief = quota::row(tool, &key).map(|r| quota::brief(&r)).unwrap_or_default();
+            let brief = quota::row(tool, &key, &synced).map(|r| quota::brief(&r)).unwrap_or_default();
             crate::out!("{}:{}\t{}\t{}\t{}", tool.name, id, tool.label, quota::shown(&key), brief);
         }
     }

@@ -124,15 +124,23 @@ fun Texts.flags(fs: List<AccountFlag>, tool: String): List<String> =
     }
 
 /**
- * 用量是什么时候的（账号页「用量」右边，和 Mac App 的 UsageCard 一样）：10 分钟内查到的写「3 分钟前查询」，否则「缓存，2 小时前更新」，
- * 过时了的「数据已经过时，…」。second：是不是刚查的
+ * 用量是什么时候、在哪查的（账号页「用量」那一节，和 Mac App 的 Texts.usageFreshness 一样）：10 分钟内查到的写「3 分钟前查询」，否则
+ * 「缓存，2 小时前更新」；同一个 Team 里别的设备查到、同步过来的「3 分钟前在 mini 上查询」；过时了的前面加一句「数据已经过时」。
+ * second：是不是刚查的
  */
 fun Texts.freshness(u: AccountUsage, now: Double): Pair<String, Boolean> {
-    val age = u.fetchedEpoch?.let { now - it }
-    if (u.source == "live" && age != null && age < 600) return (agoPhrase(age) + "查询") to true
-    val whenText = age?.let { "，" + agoPhrase(it) + "更新" } ?: ""
-    return ((if (u.stale) "数据已经过时" else "缓存") + whenText) to false
+    val ago = u.fetchedEpoch?.let { agoPhrase(now - it) }
+    val fresh = u.isFresh(now)
+    u.by?.let { by -> return ((if (u.stale) "数据已经过时，" else "") + (ago ?: "") + "在 " + by + " 上查询") to fresh }
+    if (fresh) return ((ago ?: "刚刚") + "查询") to true
+    return ((if (u.stale) "数据已经过时" else "缓存") + (ago?.let { "，" + it + "更新" } ?: "")) to false
 }
+
+/** 那台电脑上没登录的 Team 账号，还没有用量时：接在原因后面（Mac App 的 Texts.usageWillSync） */
+val Texts.usageWillSync: String get() = "；Team 里别的设备查询后会显示在这里。"
+
+/** 「刷新用量」读屏念的说明：那台电脑上没登录它，从 Team 拿别的设备查到的（Mac App 的 Texts.usageFromTeamHelp） */
+val Texts.usageFromTeamHint: String get() = "请电脑从 Team 获取别的设备最近查到的用量"
 
 /** 出口检测的结果（Mac App 的 Texts.healthResult） */
 fun Texts.healthResult(r: String, region: String?): String =
@@ -270,6 +278,7 @@ fun Texts.usageError(code: String): String =
     when (code) {
         "login" -> "未登录"
         "mismatch" -> "登录的不是这个账号"
+        "noclient" -> "没有安装对应的命令"
         "route" -> "没有可用的出口"
         "port" -> "端口无法连接"
         "region" -> "出口位于不支持的地区"

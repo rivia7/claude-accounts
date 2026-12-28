@@ -17,7 +17,9 @@ use super::login::sys::{interrupted, trap};
 use super::remote::{agy_note, ancestors, host_of_me, notify_deliver, notify_deliver_to, question_body, topic_host, AgyEvent};
 use super::session::{cli_run_among, cli_run_over, CliRun};
 use super::settings::AGY_VALUES;
-use super::usage::{ago, cols_of, dicts, float_arg, parse_ts, py_round, reset_short, usage_why, Row, WhyTable, AGY_STALE};
+use super::usage::{
+    ago, cache_note, cols_of, dicts, float_arg, parse_ts, py_round, reset_short, usage_why, Row, WhyTable, AGY_STALE,
+};
 use super::{arity, Cmd};
 use crate::core::base::EMAIL_RE;
 use crate::core::model::{acct_id, adir, cdir};
@@ -522,7 +524,7 @@ pub(super) fn agy_table_lines(rows: &[Row], now: f64, cols: &str, color: bool) -
             notes.push(usage_why(r, WhyTable::Usage)?);
         }
         if r.source == "cache" {
-            notes.push(format!("缓存（{}前）", ago(now - r.at.unwrap_or(now))?));
+            notes.push(cache_note(r, r.at.unwrap_or(now), now)?);
         }
         let items = if r.source == "none" { Vec::new() } else { items(&r.rl, now)? };
         data.push(Acct { r, items, notes });
@@ -1763,6 +1765,7 @@ mod tests {
             plan: plan.into(),
             source: "live",
             at: Some(now),
+            by: String::new(),
             rl: quota(),
             why: V::None,
             msg: V::None,

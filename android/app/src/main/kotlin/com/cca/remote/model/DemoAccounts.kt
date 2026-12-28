@@ -885,7 +885,10 @@ object DemoAccounts {
         )
     }
 
-    /** Antigravity：两组额度；Team 给的，出口的纯净度偏低；路由器给它选错了节点（电脑上的界面 App 查到的） */
+    /**
+     * Antigravity：两组额度，是同一个 Team 里别的设备（lab-studio）查到、同步过来的；Team 给的，出口的纯净度偏低；路由器给它选错了节点
+     * （电脑上的界面 App 查到的）
+     */
     private fun gemini(now: Double): Map<String, Any?> {
         fun bucket(used: Double, seconds: Double, slot: String): Map<String, Any?> = window(used, seconds, now) + ("slot" to slot)
         val end = roundAway(now + 5 * 86400)
@@ -906,6 +909,7 @@ object DemoAccounts {
             "usage" to usage(
                 now,
                 mapOf(
+                    "source" to "cache", "by" to "lab-studio",
                     "quota_groups" to listOf(
                         mapOf("name" to "Gemini models", "buckets" to listOf(bucket(35.0, 3 * 3600.0, "five_hour"), bucket(52.0, 5 * 86400.0, "seven_day"))),
                         mapOf(

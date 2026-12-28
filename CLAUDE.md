@@ -79,7 +79,7 @@
   - `team.md` — Team（服务器、部署、证书助手、线上格式、节点、界面里的 Team）：`cmd_team`、`team_deploy`、`hub_deploy_*`
   - `remote.md` — 远程会话（中转、网页端、iOS 的 App、SwiftTerm、配对）：`remote_*`、`run_account` 的 `HOSTCMD`
   - `launch.md` — 远程启动、远程管理：`remote_template`、`remote_allow_launch`、`launcher_*`、`remote_prepare` 的 `CCA_REMOTE_HOSTED`
-  - `phone-accounts.md` — 手机上账号、用量、折合金额那几页，额度用完 / 恢复的通知
+  - `phone-accounts.md`、`usage-sync.md` — 手机上账号、用量、折合金额那几页，额度的通知、同步
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login*.md` — 登录密码自动填、在 iPhone 上登录：`cmd_login_page`、`team_password`、`ios_*`、`team_ios`
@@ -105,7 +105,7 @@
 - `isolation.md` — 设备标识、共享的历史 / 记忆 / 配置、`child_env`、共享设置（`cca settings`）、隔离检查、打开前比对
 - `browser.md` — 账号浏览器：安装引导、套餐和在线付款、配置的同步、备份、导出导入
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
-- `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
+- `usage.md` — 查用量、额度和它的同步、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量
 - `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论
 - `risk.md` — 账号风控、SafeGuard、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐

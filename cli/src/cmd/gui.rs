@@ -13,7 +13,7 @@ use super::launchers::{launcher_badges, launcher_names};
 use super::leak::coffee_parse;
 use super::presence::app_proc_re;
 use super::session::{cli_marks_usd, cli_view, gui_procs, proc_starts};
-use super::usage::{parse_ts, usage_cached, usage_entry, usage_row, usage_weeks_groups_view, usage_weeks_view};
+use super::usage::{parse_ts, sync::Synced, usage_entry, usage_latest, usage_row, usage_weeks_groups_view, usage_weeks_view};
 use super::{arg, arity, Cmd};
 use crate::cmd::secrets::{kc_hints, kc_list, kc_slot, py_in};
 use crate::core::base::{sh, CCA_HOME, CFG, FIRST_PORT, HINT_RE, NOTICES, RO, RO_BAD};
@@ -454,6 +454,8 @@ struct GuiEnv<'a> {
     /// 经各台服务器同步的账号数（config.hubs[] 的 accounts）
     counts: &'a mut Vec<HubKind>,
     cost: &'a mut CostView,
+    /// 别的设备查到、经 Team 同步来的额度
+    synced: &'a Synced,
     browser: &'a BrowserEnv,
 }
 
@@ -511,21 +513,33 @@ fn gui_account(
     };
     let login = if api { "api" } else { login_code(k)? };
     let (mut usage, mut plan, mut cached, mut tier) = (V::None, None, None, "");
-    if !api && login == "logged_in" {
-        cached = usage_cached(k)?;
-        let sub = or_none(cached.as_ref().and_then(|x| x.rl.get("plan")));
-        let p = tool.plan(k, &sub)?;
-        tier = tool.plan_tier(k, &sub)?;
+    if !api {
+        // 没登录、登错了号的只有别的设备查到、经 Team 同步来的：套餐、档位也照那台设备上看到的
+        let here = login == "logged_in";
+        cached = usage_latest(k, here, env.synced)?;
+        if here {
+            let sub = or_none(cached.as_ref().and_then(|x| x.rl.get("plan")));
+            plan = Some(tool.plan(k, &sub)?);
+            tier = tool.plan_tier(k, &sub)?;
+        } else if let Some(x) = &cached {
+            (plan, tier) = (Some(x.plan.clone()).filter(|p| !p.is_empty()), x.tier);
+        }
         // Antigravity 的额度在 quota_groups 里（几组，每组几个），没有 5 小时、本周这些窗口（PROTOCOL 3.1）
         if let Some(x) = cached.as_ref().filter(|_| tool.has_usage) {
-            let mut row = usage_row(k, p.as_str())?;
+            let mut row = usage_row(k, plan.as_deref().unwrap_or(""))?;
             row.source = "cache";
             row.at = Some(x.at);
+            row.by = x.by.clone();
             row.rl = x.rl.clone();
-            row.outdated_login_plan = tool.outdated_login_plan(k)?;
-            usage = V::Dict(usage_entry(&row, now)?);
+            if here {
+                row.outdated_login_plan = tool.outdated_login_plan(k)?;
+            }
+            let u = usage_entry(&row, now)?;
+            if !here {
+                u.set("use_first", V::None); // 这台设备上用不了它：不建议先用
+            }
+            usage = V::Dict(u);
         }
-        plan = Some(p);
     }
     let pat = if api { None } else { app_proc_re(tool, &path::join(&adir(k), "desktop")) };
     let pid = pat.and_then(|pat| procs.iter().find(|(_, cmd)| pat.found(cmd)).map(|(p, _)| *p));
@@ -834,6 +848,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     local.set("udp", udp_view(&c, Some(&procs))); // 本机 UDP 走节点（只在 macOS 上，别的系统是 null）
     let hubs = hubs()?;
     let kinds: Vec<HubKind> = hubs.iter().map(|h| h.kind).collect();
+    // 别的设备查到、经 Team 同步来的额度
+    let synced = Synced::of(&hubs);
     // 记下备查的 API key 最近一次和各台服务器没同步成的原因（api_key 的 sync_error）
     let key_errors: Vec<(HubKind, Option<String>)> = kinds.iter().map(|k| (*k, keyshare_error(*k))).collect();
     // 折合金额：读一次统计好的（cost/ 里的），各账号按时段切
@@ -855,6 +871,7 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             key_errors: &key_errors,
             counts: &mut counts,
             cost: &mut cv,
+            synced: &synced,
             browser: &browser,
         };
         let enabled = tool.kind == Kind::Claude || path::exists(&tool.table);

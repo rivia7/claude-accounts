@@ -53,6 +53,7 @@ if fullMode {
     await clientInstallWhileOpenTests()
     await clientAutoInstallModelTests()
     await pollingTests()
+    await usageSyncTests()
     await sharingPageTests()
     await teamModelTests()
     await aliasResetTests()

@@ -896,15 +896,40 @@ final class AppModel {
 
     // MARK: 用量
 
-    /// 账号该显示的用量：`_gui state` 的缓存和这次 App 里查到的取新的那份（一样新时用查到的，它带着这次的出错原因）。
-    /// 只给登录着的官方账号（和 `_gui state` 的规则一样）。
+    /// 账号该显示的用量：`_gui state` 里的和这次 App 里查到的取新的那份（一样新时用查到的，它带着这次的出错原因）。没登录的官方账号只有 state 里的：
+    /// Team 里别的设备查到、同步过来的（`by`）。
     func usage(for a: Account) -> UsageEntry? {
-        guard a.kind != .api, a.login == .loggedIn else { return nil }
-        let cached = a.usage
-        guard let run = usageRuns[a.tool]?[a.key] else { return cached }
-        guard let c = cached else { return run }
-        if (c.fetchedEpoch ?? 0) > (run.fetchedEpoch ?? 0) { return c }
-        return run
+        guard a.kind != .api else { return nil }
+        guard a.login == .loggedIn, let run = usageRuns[a.tool]?[a.key] else { return a.usage }
+        guard var c = a.usage, (c.fetchedEpoch ?? 0) > (run.fetchedEpoch ?? 0) else { return run }
+        // 新的那份是别的设备查到的：这台电脑上次为什么没查到（登录失效、出口不通）还是那样，跟着说
+        if c.by != nil, run.errorCode != nil {
+            (c.error, c.errorCode, c.errorDetail) = (run.error, run.errorCode, run.errorDetail)
+            c.useFirst = nil
+        }
+        return c
+    }
+
+    /// Team 给的、经它的服务器同步的账号：别的设备查到了额度会同步过来（hello 的 usage_sync）
+    func usageShared(_ a: Account) -> Bool { !a.isAPI && a.can.devices && (hello?.usageSync ?? 0) >= 1 }
+
+    /// 这台电脑查不了（没登录、没装命令），「刷新用量」是从 Team 拿别的设备查到的。没装命令的要已经有一份：一份都没有时 cca 说的是没装
+    func usageFromTeam(_ a: Account) -> Bool {
+        guard !a.can.usage, usageShared(a) else { return false }
+        return a.canWhy["usage"] == .notLoggedIn || (a.canWhy["usage"] == .toolMissing && a.usage != nil)
+    }
+
+    /// 「刷新用量」点得了：这台电脑查得了，或者能从 Team 拿
+    func usageRefreshable(_ a: Account) -> Bool { a.can.usage || usageFromTeam(a) }
+
+    /// 用量上次是什么时候查的（自动刷新照它算到没到期）：自己查到、试过的，再看别的设备查到的（UsagePolling.updated）。
+    /// 上次没查到的只看自己的：登录失效、出口不通是这台电脑的事，照自己的间隔再试
+    private func usageUpdated(_ a: Account) -> Double {
+        let run = usageRuns[a.tool]?[a.key]
+        let mine = [run, a.usage].compactMap { $0 }.filter { $0.by == nil }.compactMap(\.fetchedEpoch)
+        let own = max(mine.max() ?? 0, usageAttempted[a.ref] ?? 0)
+        guard run?.errorCode == nil, let u = usage(for: a), u.by != nil else { return own }
+        return UsagePolling.updated(own: own, shared: u.fetchedEpoch ?? 0)
     }
 
     /// 额度用完、恢复的通知（UsageAlerts）看的：三个工具的账号和各自该显示的用量
@@ -981,7 +1006,7 @@ final class AppModel {
                   isVisible || usageNeedsConsent[t] == nil else { continue }
             let items = accounts(t).filter { ($0.can.usage && $0.login == .loggedIn) || (isRelogging($0, now: now) && usageAfterLogin($0)) }.map { a in
                 UsagePolling.Item(key: a.key, inUse: a.appRunning || a.cliSessions > 0,
-                                  updated: max(usage(for: a)?.fetchedEpoch ?? 0, usageAttempted[a.ref] ?? 0),
+                                  updated: usageUpdated(a),
                                   login: isRelogging(a, now: now) ? .relogging : loginExpired(a) ? .expired : .normal,
                                   slow: t == .agy)
             }
@@ -1036,7 +1061,7 @@ final class AppModel {
         guard phase == .ready, let client else { return }
         let tools = only.map { [$0] } ?? visibleTools
         for t in tools {
-            guard toolState(t)?.enabled ?? (t == .claude), accounts(t).contains(where: { $0.can.usage }) else { continue }
+            guard toolState(t)?.enabled ?? (t == .claude), accounts(t).contains(where: usageRefreshable) else { continue }
             if let key {
                 usageRefreshingKeys.insert(AccountRef(tool: t, key: key))
             } else {
@@ -1053,6 +1078,9 @@ final class AppModel {
                     self.usageRefreshing.remove(t)
                 }
                 await self.finishUsage(t, doc: doc, result: r, manual: manual)
+                if manual, let key, r.isSuccess, let a = self.account(AccountRef(tool: t, key: key)), self.usageFromTeam(a), a.usage == nil {
+                    self.showToast(Texts.usageNotInTeam, .info)
+                }
             }
         }
     }
@@ -4715,7 +4743,8 @@ final class AppModel {
     /// 菜单栏图标要不要带标记。
     var needsAttention: Bool {
         let now = Date().timeIntervalSince1970
-        let usages = visibleTools.flatMap { t in accounts(t).compactMap { usage(for: $0) } }
+        // 没登录的账号这台电脑上用不了，额度用了多少（Team 里别的设备查到的）不用在这儿提醒
+        let usages = visibleTools.flatMap { t in accounts(t).filter { $0.login == .loggedIn }.compactMap { usage(for: $0) } }
         return Attention.needed(sync: state?.routing?.sync, live: live, usages: usages, now: now)
     }
 

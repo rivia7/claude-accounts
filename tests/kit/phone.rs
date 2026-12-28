@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 607;
+pub const KIT_CHECKS: u32 = 608;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -440,10 +440,15 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             ("sg", obj! { "d" => 1, "t" => 0 }),
         ],
     );
-    // 过时了、换了节点测的出口（纯净度到 100 为止）
+    // 过时了、换了节点测的出口（纯净度到 100 为止）；没登录，额度是同一个 Team 里别的设备查到、同步来的（usage_of 的 by、row_of 的 usage_sync）
+    let away = patched(
+        usage(win(100.0, now + 60.0), Value::Null),
+        &[("source", Value::from("cache")), ("by", Value::from("mini\u{202e}"))],
+    );
     let carol = patched(
-        row('c', "carol", "claude", "logged_out", usage(win(100.0, now + 60.0), Value::Null)),
+        row('c', "carol", "claude", "logged_out", away),
         &[
+            ("usage_sync", Value::from(true)),
             ("net", obj! { "result" => "ok", "stale" => true, "applies" => false, "trust" => 140 }),
             // 以前触发过几次，建议停的时候过了
             ("sg", obj! { "d" => -1, "t" => 4, "until" => now - 5.0 }),

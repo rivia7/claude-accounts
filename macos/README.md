@@ -32,7 +32,7 @@ bash macos/test.sh 目录           # 真实的 cca 输出（tests/regress.sh 10
 ```
 
 - `Tests/ContractTests/` 是不用测试框架的小程序（`main.swift` 是入口，其它文件按节分：Harness、Generic、FixtureAssertions、Doubles、
-  ProtocolTests、UnitTests、ModelTests、OfficeTests、FeatureTests、TerminalTests、PollingTests、ClientUpdateTests、FlowTests、AccountListTests、DevicesTests、APIKeyTests、WeeklyUsageTests、CostTests、TrackpadTests）：`check(名字, 条件)` 打印 PASS / FAIL，有失败就非 0 退出。只和 CcaKit 一起编（本机架构）。
+  ProtocolTests、UnitTests、ModelTests、OfficeTests、FeatureTests、TerminalTests、PollingTests、ClientUpdateTests、FlowTests、AccountListTests、DevicesTests、APIKeyTests、WeeklyUsageTests、UsageSyncTests、CostTests、TrackpadTests）：`check(名字, 条件)` 打印 PASS / FAIL，有失败就非 0 退出。只和 CcaKit 一起编（本机架构）。
 - `test.sh` 还检查 CcaKit 没有 `import SwiftUI / AppKit`。临时文件都在 `macos/build/tmp`。
 - 触控板上下滑的端到端只在调试版里（`ScrollCheck.swift`，docs/dev/remote.md「Mac 上用触控板滚动」）：先 `cd cli && cargo build --profile kit -p cca-tests`（假的客户端），再
   `CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SCROLL_CHECK=/tmp/scroll CCA_GUI_SCROLL_CLIENT="$PWD/cli/target/kit/cca-test" macos/build/cca.app/Contents/MacOS/cca`，
@@ -170,6 +170,9 @@ README 的图（`docs/images/`）：侧栏停在 260 点宽（一排放得下三
   credits、额外用量是下面的小行；再下面是一行一行的信息（`InfoRow`）：ChatGPT 账号还能重置几次、最早的一次什么时候过期（「重置额度…」，cca 先问，
   PROTOCOL 4.5），查用量出的错，Claude Code 记的套餐过时了（「重新登录…」），只能在网页上看的重置次数（「在 claude.ai 查看」）和订阅附带的
   每月 API 额度（「在控制台查看」），API key（掩码、一只眼睛、「复制」，`APIKeySection.swift`）。
+  标题右边是什么时候查的；Team 里别的设备查到、同步过来的（docs/dev/usage.md「额度同步」，`UsageEntry.by`）写「3 分钟前在 mini 上查询」。没登录的 Team 账号一样有额度、
+  每周用量，总览卡片的头条照旧是未登录；「刷新用量」是从 Team 拿一次（`AppModel.usageFromTeam`），没有「重置额度…」。侧栏、菜单栏面板里没登录的只写登录状态、不写套餐
+  （徽章不截断，和小条一起会把「未登录」挤没）。
   侧栏、菜单栏面板、总览卡片里账号名字右边是同样几块的小条（`UsageStack`）：5 小时、本周，分模型的每周额度（Fable）各一行，
   标签靠右、条和百分比上下对齐，鼠标指着 Fable 那行说的是同一句；模型名的标签宽 26（刚好放下 Fable，再宽总览卡片最窄时状态那句要折行），
   放不下先缩小再截断。有 Fable 的卡片多一行，比没登录的高一截：同一排的卡片撑成一样高（`frame(maxHeight: .infinity)`），多出来的空在下面。
@@ -254,10 +257,10 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   title / question / detail / severity / default），同意了带上 `CCA_GRANT` 重跑。后台自动刷新用量不弹框：记下来显示一条横幅，点了再手动刷新。
 - **闸门**：同一个账号（工具 + 键）的 app / web / 改别名排队，key --show / --forget 也是（查设备由 AppModel 保证同一个账号一次一个）；每个工具的 usage 一次一个；同一个账号的重置额度一次一个；router sync 全局一个；
   更新 cca（`update 版本号`）和 gui update 全局一个（一个接着一个）。`cca codex …` 只在 `hello.tools.codex.enabled` 为真时运行。
-- **刷新**：用量自动刷新不管看不看得见（`Scheduler` 每分钟看一眼，`UsagePolling` 只挑到期的账号，到期了才起进程）：在用的账号看得见时 5 分钟一次、看不见时 10 分钟，没在用的看得见时 8 分钟、看不见时 1 小时，低电量模式慢一倍；用户 15 分钟没碰电脑、系统过热时不查（`SystemConditions`），查失败也按间隔重试。登录失效的账号慢下来（看得见时 15 分钟、看不见时 1 小时），点了“重新登录”之后的 15 分钟里每分钟查一次，登录一完成就看得到。网络出口也定时检测（同一个定时器，`ExitPolling`，`cca [codex] check 这几个账号`，比查用量慢得多：在用的账号看得见时半小时、看不见时 1 小时，没在用的 2 小时、4 小时，低电量模式慢一倍；一次最多 6 个，最久没测的先测；没登录的账号不测；正在查用量时等下一分钟；不弹框、不占用账号的按钮）。自动刷新和后台检查客户端更新都以 utility 优先级运行（子进程继承），定时器带容差。折合金额（`cca cost sync --json`，PROTOCOL 3.5，`CostPolling`）跟着同一个定时器：`hello.cost` 有、`cost_total` 不是 null 时，看得见金额（折合金额页、有「折合金额」的账号页）5 分钟一次、看不见 30 分钟一次，还没统计过（`scan.state` 是 `never`）马上一次；用户走开了、过热时不跑，没统计成按间隔重试、原因写在那一节下面；「刷新」带 `--now`、不降优先级。分流页开着时 live 每 60 秒。总览不定时查 live
+- **刷新**：用量自动刷新不管看不看得见（`Scheduler` 每分钟看一眼，`UsagePolling` 只挑到期的账号，到期了才起进程）：在用的账号看得见时 5 分钟一次、看不见时 10 分钟，没在用的看得见时 8 分钟、看不见时 1 小时，低电量模式慢一倍；用户 15 分钟没碰电脑、系统过热时不查（`SystemConditions`），查失败也按间隔重试。Team 里别的设备刚查过的（`by`），这台 Mac 的下一次跟着往后推，最多推 30 分钟（`UsagePolling.updated`；自己上次没查到的不推）；没登录的不定时查，等同步过来。登录失效的账号慢下来（看得见时 15 分钟、看不见时 1 小时），点了“重新登录”之后的 15 分钟里每分钟查一次，登录一完成就看得到。网络出口也定时检测（同一个定时器，`ExitPolling`，`cca [codex] check 这几个账号`，比查用量慢得多：在用的账号看得见时半小时、看不见时 1 小时，没在用的 2 小时、4 小时，低电量模式慢一倍；一次最多 6 个，最久没测的先测；没登录的账号不测；正在查用量时等下一分钟；不弹框、不占用账号的按钮）。自动刷新和后台检查客户端更新都以 utility 优先级运行（子进程继承），定时器带容差。折合金额（`cca cost sync --json`，PROTOCOL 3.5，`CostPolling`）跟着同一个定时器：`hello.cost` 有、`cost_total` 不是 null 时，看得见金额（折合金额页、有「折合金额」的账号页）5 分钟一次、看不见 30 分钟一次，还没统计过（`scan.state` 是 `never`）马上一次；用户走开了、过热时不跑，没统计成按间隔重试、原因写在那一节下面；「刷新」带 `--now`、不降优先级。分流页开着时 live 每 60 秒。总览不定时查 live
   （端口连不上、选错节点的账号看它）：切到总览、主窗口变得看得见时，上次的超过 2 分钟才查一次；分流页、总览开着时操作完（同步路由器等）也查。变得看得见时，有账号的用量过期或超过
   5 分钟就刷新。FSEvents 只当信号（accounts.json、codex.json、config.json、*/usage.json、*/health.json、命令行会话的登记 accounts/*/cli-<数字>.json、
-  折合金额的 cost/local.json、各个 Team 的 cost/team.<编号>.remote.json、cost/team.<编号>.sync.json、设备统计的 presence/team.<编号>.status.json → state；会话这次花了多少 accounts/*/live/cli-<数字>.json → state，但最少隔 20 秒（`liveInterval`），最后一次变了以后照样读一次；bin/cca → hello；
+  折合金额的 cost/local.json、各个 Team 的 cost/team.<编号>.remote.json、cost/team.<编号>.sync.json、设备统计的 presence/team.<编号>.status.json、别的设备查到的额度 presence/team.<编号>.usage.json → state；会话这次花了多少 accounts/*/live/cli-<数字>.json → state，但最少隔 20 秒（`liveInterval`），最后一次变了以后照样读一次；bin/cca → hello；
   chrome/、desktop/ 下面的不算；500 毫秒合并；看不见时只记下）。Claude App / ChatGPT App 启动、退出时读一次 state；Gemini App 退出时不读 state；这几个 App 退出时，有客户端更新在等的跑一次后台的 `clients check`（还在等的过半分钟再跑一次），点了安装、因为还开着没装成的重新读一次 `clients status`；App 被激活时跑 hello 和 state。点了“登录”、等着登录好的那段时间（`UsagePolling.reloginWatch`）只查登录好了能查用量的账号（`usageAfterLogin`：`features.usage`，`can_why.usage` 没有或者是 `not_logged_in`）；查不了的（3.6.10 及以前的 cca 给的 Antigravity：`features.usage` 是 false，不跑 `cca agy usage`）按同样的间隔只重读 state。Antigravity 查一次十几秒（`Item.slow`），间隔长一倍多（cca 也是 30 分钟才算它过时）；查失败靠 `usageAttempted` 按间隔重试。客户端更新不空转：睡到 cca 给的 `next_check_epoch`（间隔是 cca 的 `CU_CHECK_INTERVAL`，App 不重算）。降优先级用 `CcaCommand.isBackground`（`posix_spawnattr_set_qos_class_np` utility，实测子进程、孙进程都继承；`nice` 不改调度优先级，没用）。
 - **app、web、router sync、重置额度、测试 iOS 设备连接一旦开始就跑完**（PROTOCOL 1）：它们的 stdout / stderr 接到 `~/Library/Caches/local.cca.app/runs/` 里的文件，
   不接管道（App 退出或崩溃时管道没人读，cca 往 stderr 写字会被 SIGPIPE 杀掉：App 可能没打开、路由器同步了却没记下、重置额度用掉了一次却没记下、手机停在没锁屏的样子）；

@@ -30,6 +30,8 @@ pub const COST_V1: &str = "cca-cost-v1";
 pub const ORPHAN: &str = "cca-cost-orphan";
 /// 折合金额里第三方 API 账号的清单（4.0.25 起）：账号摘要里“工具”的位置写它
 pub const API_INDEX: &str = "cca-cost-api";
+/// 各账号的额度的标签：账号摘要里“工具”的位置写它加 `:工具`
+pub const USAGE: &str = "cca-usage-v1";
 /// Crockford base32 的字母表（配对码）
 pub const B32: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// 邀请链接的开头
@@ -207,6 +209,17 @@ pub fn cost_unpack(pt: &[u8]) -> Result<Value, String> {
 /// 解开一份折合金额；认证不过是 None。明文不成样子（见 [`cost_unpack`]）就 panic
 pub fn cost_open(keys: &Keys, aid: &str, fp: &str, blob: &Value, label: &str) -> Option<Value> {
     unseal(label, keys, &[aid, fp], blob).map(|pt| cost_unpack(&pt).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// 封一份额度：明文的写法和折合金额的一样（[`cost_plain`]），认证带着标签和账号摘要
+pub fn usage_seal(keys: &Keys, aid: &str, doc: &Value) -> Value {
+    let text = json::dumps(doc, &Style::default());
+    seal(USAGE, keys, &[aid], &cost_plain(&miniz_oxide::deflate::compress_to_vec_zlib(text.as_bytes(), 6)))
+}
+
+/// 解开一份额度；认证不过是 None。明文不成样子（见 [`cost_unpack`]）就 panic
+pub fn usage_open(keys: &Keys, aid: &str, blob: &Value) -> Option<Value> {
+    unseal(USAGE, keys, &[aid], blob).map(|pt| cost_unpack(&pt).unwrap_or_else(|e| panic!("{e}")))
 }
 
 /// 上报用的账号摘要：HMAC(盐, 工具 \0 邮箱) 的前 32 个十六进制字符

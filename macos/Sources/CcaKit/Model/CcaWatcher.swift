@@ -67,8 +67,8 @@ final class CcaWatcher: @unchecked Sendable {
             return .swarm
         }
         if statePaths.contains(clean) { return .state }
-        // 设备统计报给各个 Team 的服务器的状态：presence/team.<编号>.status.json
-        if comps.count == 2, comps[0] == "presence" { return teamFile(comps[1], ["status.json"]) ? .state : nil }
+        // 设备统计报给各个 Team 的服务器的状态 presence/team.<编号>.status.json、Team 里别的设备查到、同步过来的额度 presence/team.<编号>.usage.json
+        if comps.count == 2, comps[0] == "presence" { return teamFile(comps[1], ["status.json", "usage.json"]) ? .state : nil }
         // 并行评审评过哪些会话（PROTOCOL 1）：评完一次改写一次；review/ 下面别的（评审的对话、临时文件）不算
         if comps[0] == "review" { return comps.count == 3 && comps[1] == "log" && comps[2].hasSuffix(".json") ? .state : nil }
         // 折合金额（PROTOCOL 1）：只认这几个文件，cost/ 里别的（统计用的中间文件、临时文件）不算

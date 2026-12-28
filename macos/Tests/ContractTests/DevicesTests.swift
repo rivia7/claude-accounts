@@ -45,7 +45,7 @@ private final class DevicesSwitch: @unchecked Sendable {
     await m.start()
     // 总览一直在后台问全部账号的（devices --json，见 elsewhereTests）：这里只看账号页问的
     func asked() -> [[String]] { t.requests.map(\.arguments).filter { $0.first == "devices" && $0 != ["devices", "--json"] } }
-    guard let bob = m.accounts(.claude).first(where: { $0.can.devices }), let carol = m.accounts(.claude).first(where: { !$0.can.devices && !$0.isAPI }) else {
+    guard let bob = m.accounts(.claude).first(where: { $0.can.devices }), let dave = m.accounts(.claude).first(where: { !$0.can.devices && !$0.isAPI }) else {
         check("夹具里有 Team 给的、经它的服务器同步的账号（can.devices）", false)
         return
     }
@@ -68,10 +68,10 @@ private final class DevicesSwitch: @unchecked Sendable {
     check("又查成了：原因去掉", await waitUntil { m.devices[bob.ref]?.error == nil && !m.devicesLoading.contains(bob.ref) })
 
     let n = asked().count
-    m.selection = .account(carol.ref)
+    m.selection = .account(dave.ref)
     check("cca 说没有「设备」的账号：不查，定时也停", !m.scheduler.devicesPollingRunning)
-    m.refreshDevices(carol.ref, manual: true)
-    check("点了也不查", !m.devicesLoading.contains(carol.ref) && asked().count == n)
+    m.refreshDevices(dave.ref, manual: true)
+    check("点了也不查", !m.devicesLoading.contains(dave.ref) && asked().count == n)
     m.selection = .account(bob.ref)
     check("回到 Team 给的账号：马上再查一次", await waitUntil { asked().count == n + 1 })
     m.setMainVisible(false)

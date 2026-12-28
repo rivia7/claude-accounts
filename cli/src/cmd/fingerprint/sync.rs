@@ -59,7 +59,7 @@ pub fn every_idle() -> f64 {
 
 /// 在后台对一遍（不到时候、这台设备不在哪个 Team 里就不起）。调它的：上报进程（EVERY 一次）、远程启动的后台进程（EVERY_IDLE 一次）、
 /// `cca devices`（App 开着时一两分钟问一次，点开账号页马上问）、查完用量、会话结束、`cca ls` 和选账号的菜单（除了会话结束，都经 presence.rs 的
-/// `records_kick`，和账号风控的记录一起）。静默
+/// `records_kick`，和额度、账号风控的记录一起）。静默
 pub fn sync_kick() {
     if off() || !due(&state(), time()) || hubs().unwrap_or_default().is_empty() {
         return;

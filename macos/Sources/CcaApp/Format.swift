@@ -577,13 +577,16 @@ enum SubtitlePart: Hashable {
 }
 
 extension Account {
-    /// 侧栏、菜单栏的第二行：套餐 · 节点；没登录时先说登录状态；API 账号：接口 · 直连 / 节点。画的（AccountSubtitle）和读屏念的
-    /// （subtitle）都按这一份。
+    /// 侧栏、菜单栏的第二行：套餐 · 节点；没登录时先说登录状态，不写套餐（Team 里别的设备同步来的：徽章不截断，右边又有用量的小条，
+    /// 会把这句话挤没；总览、账号页都有）；API 账号：接口 · 直连 / 节点。画的（AccountSubtitle）和读屏念的（subtitle）都按这一份。
     var subtitleParts: [SubtitlePart] {
         if isAPI { return [.text(api?.host ?? "第三方 API"), .node(node ?? "直连")] }
         var parts: [SubtitlePart] = []
-        if login != .loggedIn { parts.append(.text(Texts.login(login, loginEmail: nil))) }
-        if let p = nonEmpty(plan) { parts.append(.plan(p)) }
+        if login != .loggedIn {
+            parts.append(.text(Texts.login(login, loginEmail: nil)))
+        } else if let p = nonEmpty(plan) {
+            parts.append(.plan(p))
+        }
         if let n = node { parts.append(.node(n)) }
         return parts
     }

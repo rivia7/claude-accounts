@@ -49,8 +49,9 @@ func fixtureAssertions() {
         let noteLeak = try? JSONDecoder().decode(Leak.self, from: Data(#"{"dns":"ok","webrtc":"note","line":"x","dns_message":"","webrtc_message":"只作提醒"}"#.utf8))
         check("WebRTC 备注（不是中国大陆的地址）：不算泄露，说明给界面看", noteLeak?.webrtc == .note && noteLeak?.hasLeak == false && noteLeak?.webrtcMessage == "只作提醒" && Texts.leak(.note, what: "WebRTC") == "WebRTC 有提示")
         let carol = s.account(AccountRef(tool: .claude, key: "carol@example.com"))
-        check("state：carol 没登录、查不了用量", carol?.login == .loggedOut && carol?.can.usage == false
-              && carol?.canWhy["usage"] == .notLoggedIn && carol?.usage == nil)
+        check("state：carol 没登录、查不了用量", carol?.login == .loggedOut && carol?.can.usage == false && carol?.canWhy["usage"] == .notLoggedIn)
+        check("state：carol 的额度是 Team 里别的设备查到的（by），自己查到的没有 by", carol?.usage?.by == "alice-mini" && carol?.usage?.fiveHour?.utilization == 34
+              && carol?.usage?.source == .cache && bob?.usage?.by == nil)
         let dave = s.account(AccountRef(tool: .claude, key: "测试(dave@example.com)"))
         check("state：dave 登错号", dave?.login == .emailMismatch && dave?.loginEmail == "eve@example.com")
         let direct = s.account(AccountRef(tool: .claude, key: "直连接口"))
@@ -69,9 +70,9 @@ func fixtureAssertions() {
               frank?.can.mailCode == true && frank?.can.mail == false && frank?.can.mailSection == true && frank?.mail?.givesCode == true
               && bob?.can.mail == true && bob?.can.mailCode == false && bob?.can.mailSection == true)
         check("state：8 个槽位、1 个空的", s.routing?.slots.count == 8 && s.routing?.slots.filter(\.isEmpty).count == 1)
-        check("state：套餐档位（bob 是 Ultra / premium，frank 是 Pro 500 / premium，没登录、登错号、API 账号是空的）",
+        check("state：套餐档位（bob 是 Ultra / premium，frank 是 Pro 500 / premium；没登录的 carol 照别的设备上看到的；登错号、API 账号是空的）",
               bob?.plan == "Ultra" && bob?.planTier == .premium && frank?.plan == "Pro 500" && frank?.planTier == .premium
-              && carol?.planTier == .unknown && dave?.plan == "" && dave?.planTier == .unknown && direct?.planTier == .unknown
+              && carol?.plan == "Max" && carol?.planTier == .advanced && dave?.plan == "" && dave?.planTier == .unknown && direct?.planTier == .unknown
               && s.account(AccountRef(tool: .claude, key: "erin@example.com"))?.planTier == .advanced
               && s.account(AccountRef(tool: .claude, key: "grace@example.com"))?.planTier == .standard)
         check("state：命令行会话（bob 两个、香港接口一个，别的没有）", bob?.cliSessions == 2 && bob?.cli?.sinceEpoch == 1794041280
@@ -116,8 +117,8 @@ func fixtureAssertions() {
         check("usage_claude：Claude Code 记的套餐过时了（bob 是 Pro，别的是 null）", bob?.outdatedLoginPlan == "Pro"
               && u.accounts.filter { $0.outdatedLoginPlan != nil }.count == 1)
         let carol = u.accounts.first { $0.key == "carol@example.com" }
-        check("usage_claude：carol 用缓存、带出错原因", carol?.source == .cache && carol?.errorCode == .login && carol?.stale == true
-              && carol?.fiveHour?.reset == true)
+        check("usage_claude：carol 没登录，用的是别的设备查到的，带出错原因", carol?.source == .cache && carol?.errorCode == .login && carol?.stale == true
+              && carol?.fiveHour?.reset == true && carol?.by == "alice-mini" && bob?.by == nil)
         let dave = u.accounts.first { $0.key == "测试(dave@example.com)" }
         check("usage_claude：dave 没数据、登错号", dave?.source == UsageSource.none && dave?.errorCode == .mismatch
               && dave?.errorDetail == "eve@example.com" && dave?.fetchedEpoch == nil)

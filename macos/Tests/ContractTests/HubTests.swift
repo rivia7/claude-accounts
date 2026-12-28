@@ -121,6 +121,9 @@ func hubFixtureTests() {
         ("/Users/me/.cca/cost/team.\(tid).lock", nil), ("/Users/me/.cca/cost/team.\(tid.uppercased()).remote.json", nil),
         ("/Users/me/.cca/cost/team.0123.remote.json", nil), ("/Users/me/.cca/cost/team.\(tid).remote.json.tmp", nil),
         ("/Users/me/.cca/presence/team.\(tid).status.json", .state),
+        // 别的设备查到、同步过来的额度；同步的状态（presence/usage-sync.json）、锁不看
+        ("/Users/me/.cca/presence/team.\(tid).usage.json", .state), ("/Users/me/.cca/presence/team.\(tid).usage.json.cca-9.tmp", nil),
+        ("/Users/me/.cca/presence/usage-sync.json", nil), ("/Users/me/.cca/presence/usage-sync.lock", nil),
         ("/Users/me/.cca/presence/team.\(tid).keys.json", nil), ("/Users/me/.cca/presence/keys.json", nil), ("/Users/me/.cca/presence/agent.json", nil),
         ("/Users/me/.cca/cost/own.remote.json", nil), ("/Users/me/.cca/hub/hub.json", nil), ("/Users/me/.cca/presence/own.status.json", nil),
         // 维护者的服务器（3.6.0 去掉了）留下的：不带 Team 编号的那几份
