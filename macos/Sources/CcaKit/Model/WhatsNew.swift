@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.32", title: "Team 的设备共用查到的额度，没登录的账号也看得到", points: [
+            .init(symbol: "arrow.triangle.2.circlepath.icloud",
+                  text: "Team 里哪台设备查到了 Claude、ChatGPT、Gemini 账号的额度，就自动同步给其他设备。没登录这个账号、没装对应工具的设备也看得到。"),
+            .init(symbol: "clock",
+                  text: "账号页写着多久以前、在哪台设备上查的。没登录的账号点「刷新用量」，是从 Team 拿最近查到的那一份。"),
+            .init(symbol: "person.2",
+                  text: "只同步 Team 给的账号，自己加的账号和第三方 API 账号不同步。内容是加密的，Team 的服务器看不到。"),
+            .init(symbol: "iphone",
+                  text: "终端里的 cca ls、cca usage 和手机上也看得到。几台设备都要更新到这一版，手机的 App 也要更新，Team 的服务器不用。"),
+        ], art: "quota"),
         ReleaseNote(version: "4.1.31", title: "看每个 Claude 账号触发过几次 SafeGuard", points: [
             .init(symbol: "hand.raised",
                   text: "Claude 觉得内容有风险时会拦下回复，这就是触发了 SafeGuard。「账号风控」里新加了「SafeGuard」，看每个 Claude 账号今天、本周、本月和历史各触发过几次。"),

@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.32",
+            title = "Team 的设备共用查到的额度，没登录的账号也看得到",
+            points = listOf(
+                CardPoint(Glyph.CloudSync, "Team 里哪台电脑查到了 Claude、ChatGPT、Gemini 账号的额度，就自动同步给其他电脑。没登录这个账号的电脑上，也看得到用了多少、什么时候重置。"),
+                CardPoint(Glyph.Clock, "账号页写着多久以前、在哪台电脑上查的。没登录的账号点「刷新用量」（要允许这台手机远程管理），是从 Team 拿最近查到的那一份。"),
+                CardPoint(Glyph.Computer, "几台电脑上的 cca 都要更新到 4.1.32。只同步 Team 给的账号，自己加的账号和第三方 API 账号不同步。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Stats,
+        ),
+        ReleaseNote(
             version = "4.1.31",
             title = "看每个 Claude 账号触发过几次 SafeGuard",
             points = listOf(

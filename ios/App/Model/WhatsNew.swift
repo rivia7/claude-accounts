@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 74, date: "12 月 28 日", title: "Team 的设备共用查到的额度，没登录的账号也看得到", points: [
+            .init(symbol: "arrow.triangle.2.circlepath.icloud", text: "Team 里哪台电脑查到了 Claude、ChatGPT、Gemini 账号的额度，就自动同步给其他电脑。没登录这个账号的电脑上，也看得到用了多少、什么时候重置。"),
+            .init(symbol: "clock", text: "账号页写着多久以前、在哪台电脑上查的。没登录的账号点「刷新用量」（要允许这台手机远程管理），是从 Team 拿最近查到的那一份。"),
+            .init(symbol: "desktopcomputer", text: "几台电脑上的 cca 都要更新到 4.1.32。只同步 Team 给的账号，自己加的账号和第三方 API 账号不同步。Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(n: 73, date: "12 月 28 日", title: "看每个 Claude 账号触发过几次 SafeGuard", points: [
             .init(symbol: "hand.raised", text: "Claude 觉得内容有风险时会拦下回复，这就是触发了 SafeGuard。「账号风控」里新加了「SafeGuard」，看每个 Claude 账号今天、本周、本月和历史各触发过几次。"),
             .init(symbol: "hourglass", text: "触发得越频繁，建议停得越久：第一次 15 分钟，每多一次翻一倍，最多 24 小时。会推送通知，不想收就在设置里关掉「额度、SafeGuard 通知」。只是提醒，不会拦住你。"),
