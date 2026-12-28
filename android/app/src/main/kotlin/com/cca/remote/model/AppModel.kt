@@ -124,6 +124,9 @@ sealed interface PairPhase {
 /** 浮在底下的一句提示（iPhone 的 Toast）：几秒后自己消失 */
 data class Toast(val id: Long, val text: String, val style: Style) {
     enum class Style { Info, Success, Warning }
+
+    /** 停多久再自己消失（iPhone 的 Toast.stay）：照字数，每 8 个字 1 秒，至少 5 秒（两行以内的都是）、最多 15 秒（换了评审账号的那一句，一百三四十个字） */
+    val stayMs: Long get() = (text.length * 1000L / 8).coerceIn(5_000L, 15_000L)
 }
 
 /** 界面看到的一切：界面只读它、调 AppModel 的方法 */
@@ -1883,13 +1886,13 @@ class AppModel(
 
     // ---- 提示
 
-    /** 底下浮出一句提示：5 秒后自己消失 */
+    /** 底下浮出一句提示：停一会儿自己消失（Toast.stayMs） */
     fun showToast(text: String, style: Toast.Style) {
         val t = Toast(++toastSeq, text, style)
         mutable.update { it.copy(toast = t) }
         toastJob?.cancel()
         toastJob = scope.launch {
-            delay(TOAST_MS)
+            delay(t.stayMs)
             mutable.update { s -> if (s.toast?.id == t.id) s.copy(toast = null) else s }
         }
     }
@@ -1940,7 +1943,6 @@ class AppModel(
 
     companion object {
         const val REFRESH_EVERY_MS = 15_000L
-        const val TOAST_MS = 5_000L
 
         /** 断开终端以后等多久再查列表（detach）：服务器要看到这一头的连接关了，才不再算它那一处接入 */
         const val DETACH_SETTLE_MS = 1_000L

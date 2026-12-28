@@ -163,6 +163,9 @@ struct Toast: Identifiable, Equatable {
     let id = UUID()
     var text: String
     var style: Style
+
+    /// 停多久再自己消失：照字数，每 8 个字 1 秒，至少 5 秒（两行以内的都是）、最多 15 秒（换了评审账号的那一句，一百三四十个字）
+    var stay: Duration { .seconds(min(15, max(5, Double(text.count) / 8))) }
 }
 
 /// App 的状态：配对过的电脑、它们上面的会话、配对、开着的终端。界面只读它、调它的方法
@@ -480,7 +483,7 @@ final class AppModel {
 
     // MARK: 提示
 
-    /// 底下浮出一句提示（Mac App 的 showToast）：5 秒后自己消失；同时让读屏念出来（优先级高：打断正在念的，和 Mac App 一样）
+    /// 底下浮出一句提示（Mac App 的 showToast）：停一会儿自己消失（Toast.stay）；同时让读屏念出来（优先级高：打断正在念的，和 Mac App 一样）
     func showToast(_ text: String, _ style: Toast.Style) {
         let t = Toast(text: text, style: style)
         toast = t
@@ -489,7 +492,7 @@ final class AppModel {
         AccessibilityNotification.Announcement(spoken).post()
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: t.stay)
             if !Task.isCancelled, self?.toast?.id == t.id { self?.toast = nil }
         }
     }

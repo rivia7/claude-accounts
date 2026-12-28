@@ -224,7 +224,7 @@
   不挡住的话又接上一条没人管的连接，服务器上一直算着这台手机）；会话的说明换了（重新列出来的、再点一次时的）照新的（`adopt`：刚远程启动的会话接上以后再取一次列表，
   拿到 `end`）；`launchFor`（`LaunchTarget`：哪台电脑，从账号页来的带着那个账号）、`startLaunch`、`launch`、`TerminalGrid`：新建会话（下面「新建会话（远程启动）」）；
   `end(_:on:)`：列表上结束会话（开着它能操作的终端时用它；没开着时另开一个不显示的连接，接上就请宿主结束，20 秒没接上算没成）；
-  `showToast`、`toast`：底下浮出的一句提示，同时让读屏播报（开满了终端、关了「新建会话」那一页以后没起成、结束会话、取消配对：和 Mac App 浮出的提示一样是一块玻璃、5 秒后自己收起，浮在哪各照各的，下面「新手引导」）；`guide`（`Guide`）：新手教程、「更新了什么」、提示卡片；
+  `showToast`、`toast`：底下浮出的一句提示，同时让读屏播报（开满了终端、关了「新建会话」那一页以后没起成、结束会话、取消配对：和 Mac App 浮出的提示一样是一块玻璃、过一会儿自己收起，停多久、浮在哪各照各的，下面「新手引导」）；`guide`（`Guide`）：新手教程、「更新了什么」、提示卡片；
   `sessionOrder`（CcaRemoteKit 的 `SessionOrder`）、`sortingSessions`、`moveSessions`：远程会话的先后（拖过的照拖的，没拖过的——新起的——照电脑给的先后
   接在后面；拖完一台电脑的一组写回，记在 UserDefaults 的 `sessionOrder`，演示模式不记；和 Mac App 的 `RemoteOrder` 同一个排法，remote.md「一台设备 100 个会话」）
 - `Model/Backend.swift`：`Backend`（`LiveBackend` 是 CcaRemoteKit 的 `RemoteClient`）、`KeychainStore`：密钥存钥匙串
@@ -502,8 +502,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 记在 UserDefaults：`guide.tutorialDone`、`guide.dismissedTips`、`guide.whatsNewSeen`（和 Mac 同名）；演示模式只记在内存里，每次进演示都像刚装好（会弹教程），
   退出演示照真的那一份
 - 设置里的「帮助」：新手教程、更新说明（全部的，新的在前）、重新显示提示卡片
-- 浮出的提示（`AppModel.showToast`；`Design.swift` 的 `ToastView`、`toastOverlay`）：底下浮出一句，5 秒后自己收起，点一下也收起，新的一句顶掉旧的；有几行画几行，整页都放不下才截掉末尾
-  （电脑回的话最多 300 个字；2026-12-28 以前最多画四行，换了评审账号那一句看不到「对话会发给谁、用谁的额度」）；
+- 浮出的提示（`AppModel.showToast`；`Design.swift` 的 `ToastView`、`toastOverlay`）：底下浮出一句，照字数停 5 到 15 秒自己收起（`Toast.stay`：每 8 个字 1 秒，两行以内的都是 5 秒；Mac 的一律 5 秒，鼠标指着时不算），点一下也收起，新的一句顶掉旧的；
+  有几行画几行，整页都放不下才截掉末尾（电脑回的话最多 300 个字；2026-12-28 以前最多画四行、一律停 5 秒，换了评审账号那一句看不到「对话会发给谁、用谁的额度」）；
   放在底下每一页的导航外面（`RootView` 的 `tabPage`：推进去的账号页、终端上也是这一份；iPad 分栏的「远程会话」整页一份），在标签栏、键盘上面 8pt（照安全区），
   这一页的终端下面一直显示着按键条时再让开那一条（`PinnedKeys.shown`）；设置开着时只显示设置那一页上的一份，一次只有一个；
   同时让读屏播报出来（`AccessibilityNotification.Announcement`，优先级高）。原来弹框的几样都换成了它：开满了终端、关了「新建会话」那一页以后没起成、
