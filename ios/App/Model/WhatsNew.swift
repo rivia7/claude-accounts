@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 75, date: "12 月 29 日", title: "并行评审做到一半也评，菜单里的小字看得到了", points: [
+            .init(symbol: "text.bubble", text: "打开了并行评审的会话，一轮做很久时不用等到最后：大约每隔 15 到 45 分钟，改过东西就评一次；查了 10 分钟以上才动手改的，刚动手时先评它打算怎么做。"),
+            .init(symbol: "bell", text: "评审有意见时，这台手机会收到通知。点开那个会话，在终端上面选「交给 …」或者「不交」。"),
+            .init(symbol: "list.bullet", text: "菜单里有些说明以前没显示，现在都有了，像评审的对话会发给谁、用谁的额度。长提示也显示完整，停得更久。"),
+            .init(symbol: "desktopcomputer", text: "中途评审和它的通知要电脑上的 cca 更新到 4.2.0，之后新启动的会话才有。Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 74, date: "12 月 28 日", title: "Team 的设备共用查到的额度，没登录的账号也看得到", points: [
             .init(symbol: "arrow.triangle.2.circlepath.icloud", text: "Team 里哪台电脑查到了 Claude、ChatGPT、Gemini 账号的额度，就自动同步给其他电脑。没登录这个账号的电脑上，也看得到用了多少、什么时候重置。"),
             .init(symbol: "clock", text: "账号页写着多久以前、在哪台电脑上查的。没登录的账号点「刷新用量」（要允许这台手机远程管理），是从 Team 拿最近查到的那一份。"),

@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.0", title: "并行评审：一轮做很久时，做到一半也会评", points: [
+            .init(symbol: "text.bubble",
+                  text: "打开了并行评审的会话，一轮做很久时不用等到最后：大约每隔 15 到 45 分钟，改过东西就评一次，尽量等到测试跑完或者提交的时候。"),
+            .init(symbol: "lightbulb",
+                  text: "查了 10 分钟以上才动手改的，刚动手时先评它打算怎么做，方向不对能早点知道。"),
+            .init(symbol: "bell",
+                  text: "评审有意见时会通知配对的手机（要开着「远程会话」）。交不交还是由你定：中途交了的，它正在做的这一轮就能看到。"),
+            .init(symbol: "chart.bar",
+                  text: "评审次数会变多（照以前的会话算，约多一半），用评审账号的额度。更新以后新启动的会话才这样。手机的 App 也有更新，Team 的服务器不用。"),
+        ], art: "open"),
         ReleaseNote(version: "4.1.32", title: "Team 的设备共用查到的额度，没登录的账号也看得到", points: [
             .init(symbol: "arrow.triangle.2.circlepath.icloud",
                   text: "Team 里哪台设备查到了 Claude、ChatGPT、Gemini 账号的额度，就自动同步给其他设备。没登录这个账号、没装对应工具的设备也看得到。"),

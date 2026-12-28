@@ -21,6 +21,17 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.2.0",
+            title = "并行评审做到一半也评，长提示显示完整",
+            points = listOf(
+                CardPoint(Glyph.Bubble, "打开了并行评审的会话，一轮做很久时不用等到最后：大约每隔 15 到 45 分钟，改过东西就评一次；查了 10 分钟以上才动手改的，刚动手时先评它打算怎么做。"),
+                CardPoint(Glyph.Bell, "评审有意见时，这台手机会收到通知。点开那个会话，在终端上面选「交给 …」或者「不交」。"),
+                CardPoint(Glyph.CheckCircle, "底下浮出的长提示显示完整了，按字数停 5 到 15 秒，点一下马上收起。"),
+                CardPoint(Glyph.Computer, "中途评审和它的通知要电脑上的 cca 更新到 4.2.0，之后新启动的会话才有。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.1.32",
             title = "Team 的设备共用查到的额度，没登录的账号也看得到",
             points = listOf(
