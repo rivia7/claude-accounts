@@ -217,20 +217,23 @@ struct ReviewerOptions: View {
     var body: some View {
         let rv = block.reviewer, tool = block.tool
         let other = Texts.reviewerOther(rv)
+        let now = other == nil ? rv.accountID : ""
+        // 每一项直接放在这一段里、自己打勾：放一个 .inline 的 Picker，它在菜单里自己又是一段，外面这一段只套着它时标题（那句说明）就不画了
         Section(Texts.reviewerNote(tool, perSession: host.reviewPerSession)) {
-            Picker("评审账号", selection: Binding(get: { other == nil ? rv.accountID : "" }, set: { id in
-                if id != rv.accountID || other != nil, id != "" { model.manage(.reviewer(account: id, tool: tool), on: peer) }
-            })) {
-                Text(perTool ? Texts.reviewerOff : "关闭").tag(String?.none)
-                ForEach(ReviewerMenu.accounts(host, reviewing: tool)) { a in Text(Texts.reviewerChoice(a)).tag(String?.some(a.id)) }
-                if let other { Text(other).tag(String?.some("")) }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
+            choice(perTool ? Texts.reviewerOff : "关闭", id: nil, now: now)
+            ForEach(ReviewerMenu.accounts(host, reviewing: tool)) { a in choice(Texts.reviewerChoice(a), id: a.id, now: now) }
+            if let other { choice(other, id: "", now: now) }
         }
         if let id = rv.accountID, let k = block.knobs {
             Section { knobs(k, account: id) }
         }
+    }
+
+    /// 请谁评审的一项：现在请的（now）打着勾，再点它不算；id 是 "" 的（现在请的、这台手机看不到的那个账号）只写出来
+    private func choice(_ title: String, id: String?, now: String?) -> some View {
+        Toggle(title, isOn: Binding(get: { id == now }, set: { on in
+            if on, id != "" { model.manage(.reviewer(account: id, tool: block.tool), on: peer) }
+        }))
     }
 
     @ViewBuilder
