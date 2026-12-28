@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.30", title: "在别的机器上新建会话，碰到风险会先问你", points: [
+            .init(symbol: "exclamationmark.bubble",
+                  text: "那台机器开着「启动前检查风险」（默认关着）、发现了风险时，现在会弹对话框，由你选不启动还是照样启动。以前不问，直接说没起成。"),
+            .init(symbol: "terminal",
+                  text: "在终端里用 cca remote launch 新建会话，也会当场问。以前没法选照样启动。"),
+            .init(symbol: "network",
+                  text: "两个账号共用一个节点，节点名里有中文、空格或逗号时，以前选了照样启动也起不来，现在可以了。"),
+            .init(symbol: "iphone",
+                  text: "手机上连着碰到两种风险时，不再来回问个没完。手机的 App、Team 的服务器都不用更新，运行会话的那台机器要更新到这一版。"),
+        ], art: "open"),
         ReleaseNote(version: "4.1.29", title: "并行评审不再因为没人应答而失败，没看全时会告诉你", points: [
             .init(symbol: "checkmark.circle",
                   text: "评审账号的出口纯净度低于设定，或者刚启动过别的会话时，评审不再失败：前一种照常评审，后一种排队等一会儿，最多 90 秒。"),
