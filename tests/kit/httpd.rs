@@ -308,8 +308,8 @@ impl Drop for Server {
     }
 }
 
-/// 有新连接来了没有（最多等 ms 毫秒）
-fn readable(fd: i32, ms: i32) -> bool {
+/// 这个描述符上有没有东西可读：新连接、数据、对面关了（最多等 ms 毫秒）
+pub(crate) fn readable(fd: i32, ms: i32) -> bool {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     // SAFETY: 一个 pollfd，调用期间一直有效
     unsafe { libc::poll(&mut p, 1, ms) > 0 }

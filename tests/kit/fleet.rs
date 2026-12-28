@@ -27,6 +27,7 @@
 
 use crate::fsx::{self, wait_for};
 use crate::harness::{self, Ctx};
+use crate::httpd::readable;
 use crate::json::{self, Obj, Style, Value};
 use crate::proc::{Child, Cmd, Stdio};
 use crate::sandbox;
@@ -34,6 +35,7 @@ use crate::{crypto, http, obj, pki, py, server, spec, tls};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -169,11 +171,32 @@ fn dumps(v: &Value) -> String {
 
 // ---- 服务器 ----
 
+/// 服务器的 stderr，和到现在为止从里面读到的。读它的有两头：一直在读的那条线（说得再多也不会把服务器卡住）、
+/// [`ServerProc::said`]（已经写进管道、那条线还没轮到读的也要算上）。读出来、接在后面都在同一把锁里
+struct Said {
+    pipe: fs::File,
+    got: Vec<u8>,
+}
+
+impl Said {
+    /// 管道里现在有的都读出来；读到头了（写的那一头都关了）是 false
+    fn take(&mut self) -> bool {
+        let mut buf = [0u8; 4096];
+        while readable(self.pipe.as_raw_fd(), 0) {
+            match self.pipe.read(&mut buf) {
+                Ok(n) if n > 0 => self.got.extend_from_slice(&buf[..n]),
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
 /// 一个起来了的服务器进程（命令的开头照 kit::server：`server_argv()` 后面接给的参数），和它在 stderr 上说的话
 /// （另有一条线一直在读：说得再多也不会把它卡住）。离开作用域时还没停的话停掉（TERM，2 秒后 KILL）
 pub struct ServerProc {
     child: Child,
-    said: Arc<Mutex<Vec<u8>>>,
+    said: Arc<Mutex<Said>>,
     reader: Option<JoinHandle<()>>,
     /// 命令的开头（没起来时说的是它）
     head: String,
@@ -196,18 +219,12 @@ impl ServerProc {
         cmd.args(&argv[1..]).env("LC_ALL", "en_US.UTF-8").envs(env.iter().copied());
         cmd.stdout(Stdio::Null).stderr(Stdio::Piped);
         let mut child = cmd.spawn().unwrap_or_else(|e| panic!("服务器起不来（{head}）：{e}"));
-        let said = Arc::new(Mutex::new(Vec::new()));
-        let mut pipe = child.stderr.take().expect("stderr 接着管道");
+        let pipe = child.stderr.take().expect("stderr 接着管道");
+        let fd = pipe.as_raw_fd();
+        let said = Arc::new(Mutex::new(Said { pipe, got: Vec::new() }));
         let sink = said.clone();
-        let reader = std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = pipe.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                locked(&sink).extend_from_slice(&buf[..n]);
-            }
-        });
+        // 等的时候不拿着锁：等到了再读，said() 先读走了就接着等
+        let reader = std::thread::spawn(move || while !readable(fd, 1000) || locked(&sink).take() {});
         ServerProc { child, said, reader: Some(reader), head, stopped: false }
     }
 
@@ -216,9 +233,11 @@ impl ServerProc {
         self.child.pid()
     }
 
-    /// 到现在为止它在 stderr 上说的话
+    /// 到现在为止它在 stderr 上说的话：它已经写下的都算上（先说了再回的，收到回复就读得到，机器再忙也一样）
     pub fn said(&self) -> String {
-        String::from_utf8_lossy(&locked(&self.said)).into_owned()
+        let mut said = locked(&self.said);
+        said.take();
+        String::from_utf8_lossy(&said.got).into_owned()
     }
 
     /// 它退出了以后，等读 stderr 的那条线读到头（最多 2 秒：它留下的子进程还拿着 stderr 的话不干等）
@@ -1316,6 +1335,24 @@ mod tests {
             assert_eq!(crypto::sha256_hex(script.as_bytes()), want, "{name}");
         }
         assert!(PS.contains(T0));
+    }
+
+    #[test]
+    fn said_counts_what_is_still_in_the_pipe() {
+        // 一直在读的那条线还没轮到（这里干脆没有它）：它先在 stderr 上说了、再回的，收到回复时就读得到
+        let mut cmd = Cmd::new("/bin/sh");
+        cmd.args(["-c", "echo 没收下 >&2; echo 回了; read _; echo 停了 >&2"]);
+        cmd.stdin(Stdio::Piped).stdout(Stdio::Piped).stderr(Stdio::Piped);
+        let mut child = cmd.spawn().expect("sh");
+        let said = Said { pipe: child.stderr.take().expect("stderr"), got: Vec::new() };
+        let (mut answer, stdin) = (child.stdout.take().expect("stdout"), child.stdin.take());
+        let said = Arc::new(Mutex::new(said));
+        let mut srv = ServerProc { child, said, reader: None, head: "sh".to_string(), stopped: false };
+        assert_eq!(answer.read(&mut [0u8; 64]).expect("回复"), "回了\n".len());
+        assert_eq!(srv.said(), "没收下\n");
+        drop(stdin);
+        assert_eq!(srv.wait(WAIT), Some(0));
+        assert_eq!((srv.said(), srv.said()), ("没收下\n停了\n".to_string(), "没收下\n停了\n".to_string()), "它退出了以后");
     }
 
     #[test]
