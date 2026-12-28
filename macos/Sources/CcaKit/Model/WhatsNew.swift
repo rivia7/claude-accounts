@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.29", title: "并行评审不再因为没人应答而失败，没看全时会告诉你", points: [
+            .init(symbol: "checkmark.circle",
+                  text: "评审账号的出口纯净度低于设定，或者刚启动过别的会话时，评审不再失败：前一种照常评审，后一种排队等一会儿，最多 90 秒。"),
+            .init(symbol: "person.crop.circle",
+                  text: "评审的 Claude 账号没登录时，马上告诉你要先登录，不再在后台打开浏览器。评审用的 Claude Code 也不再出现在「远程会话」里。"),
+            .init(symbol: "text.alignleft",
+                  text: "一轮太长时，以前较早的步骤整段不给评审看，现在每步缩成一行，你说的话留原文。缩短了几段，或者评审中途压缩过对话、可能有漏，结果里都会写明。"),
+            .init(symbol: "terminal",
+                  text: "评审以前读不到的内容补上了：Codex 的命令输出、Claude Code 做到一半时你插的话、后台任务的结果。手机的 App、Team 的服务器都不用更新。"),
+        ], art: "open"),
         ReleaseNote(version: "4.1.28", title: "并行评审改成启动时打开，不再评审所有新会话", points: [
             .init(symbol: "text.bubble",
                   text: "选好评审账号，只是定下由谁评审。要评审哪个会话，启动它时打开，只对那一个生效。"),
