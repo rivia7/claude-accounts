@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 73, date: "12 月 28 日", title: "看每个 Claude 账号触发过几次 SafeGuard", points: [
+            .init(symbol: "hand.raised", text: "Claude 觉得内容有风险时会拦下回复，这就是触发了 SafeGuard。「账号风控」里新加了「SafeGuard」，看每个 Claude 账号今天、本周、本月和历史各触发过几次。"),
+            .init(symbol: "hourglass", text: "触发得越频繁，建议停得越久：第一次 15 分钟，每多一次翻一倍，最多 24 小时。会推送通知，不想收就在设置里关掉「额度、SafeGuard 通知」。只是提醒，不会拦住你。"),
+            .init(symbol: "checkmark.circle", text: "刚接上会话的那一下，敲的键、贴的图、点的「结束会话」不再丢。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.1.31，才看得到次数、收得到通知。Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(n: 72, date: "12 月 28 日", title: "新建会话时，可以打开并行评审", points: [
             .init(symbol: "text.bubble", text: "「新建会话」里多了「并行评审」：打开后，这个会话每做完一轮，就请电脑上选好的评审账号看一遍。默认关着，只对这一次启动的会话生效。"),
             .init(symbol: "checkmark.circle", text: "选好评审账号，不再让所有新会话都评审，启动时打开了的才评。以前选好的账号和模型都还在，正在评审的会话照旧。"),

@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.31", title: "看每个 Claude 账号触发过几次 SafeGuard", points: [
+            .init(symbol: "hand.raised",
+                  text: "Claude 觉得内容有风险时会拦下回复，这就是触发了 SafeGuard。「账号风控」里新加了「SafeGuard」，看每个 Claude 账号今天、本周、本月和历史各触发过几次。"),
+            .init(symbol: "hourglass",
+                  text: "触发得越频繁，建议停得越久：第一次 15 分钟，每多一次翻一倍，最多 24 小时；一天没再触发就退一级。只是提醒，不会拦住你，也可以关掉。"),
+            .init(symbol: "terminal",
+                  text: "数的是 Claude Code 里的会话，还留着的会话记录都会数上；网页和 Claude App 里的对话数不到。在终端里运行 cca risk safeguard 也能看。"),
+            .init(symbol: "iphone",
+                  text: "手机上也能看，也会推送通知；刚接上会话那一下敲的键、贴的图、点的「结束会话」也不再丢。手机的 App 要更新，Team 的服务器不用。"),
+        ], art: "stats"),
         ReleaseNote(version: "4.1.30", title: "在别的机器上新建会话，碰到风险会先问你", points: [
             .init(symbol: "exclamationmark.bubble",
                   text: "那台机器开着「启动前检查风险」（默认关着）、发现了风险时，现在会弹对话框，由你选不启动还是照样启动。以前不问，直接说没起成。"),
