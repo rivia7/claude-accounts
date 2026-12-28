@@ -235,14 +235,14 @@ private struct AliasResetItems: View {
         let ts = account.teamAliases
         if ts.count == 1, let t = ts.first {
             Button { model.manage(.teamAlias(account: account.id, team: t.id), on: peer) } label: {
-                Label { Text("恢复默认别名"); Text(Texts.teamAliasOne(t)) } icon: { Image(systemName: "arrow.uturn.backward") }
+                MenuLabel("恢复默认别名", note: Texts.teamAliasOne(t), systemImage: "arrow.uturn.backward")
             }
         } else if ts.count > 1 {
             Menu {
                 Section("用哪个 Team 给的别名？以后跟着它改") {
                     ForEach(ts) { t in
                         Button { model.manage(.teamAlias(account: account.id, team: t.id), on: peer) } label: {
-                            Label { Text(t.name); Text(Texts.teamAliasNote(t)) } icon: { Image(systemName: t.same ? "checkmark" : "person.3") }
+                            MenuLabel(t.name, note: Texts.teamAliasNote(t), systemImage: t.same ? "checkmark" : "person.3")
                         }
                     }
                 }
@@ -581,7 +581,7 @@ struct BrowserMenu: View {
             if let blocked { Text(blocked) }
             Section {
                 Button { model.manage(.browserBackup(account: a.id), on: peer) } label: {
-                    Label { Text(Texts.browserBackupTitle); Text(Texts.browserBackupNote) } icon: { Image(systemName: "externaldrive.badge.plus") }
+                    MenuLabel(Texts.browserBackupTitle, note: Texts.browserBackupNote, systemImage: "externaldrive.badge.plus")
                 }
                 .disabled(!b.used)
                 if !b.backups.isEmpty {

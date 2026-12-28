@@ -287,7 +287,7 @@ struct SessionRow: View {
                         }
                     }
                     Button { model.closeTerminal(open) } label: {
-                        Label { Text("断开"); Text("会话仍在电脑上运行") } icon: { Image(systemName: "xmark.circle") }
+                        MenuLabel("断开", note: "会话仍在电脑上运行", systemImage: "xmark.circle")
                     }
                 } else {
                     if !session.info.viewOnly {
@@ -309,7 +309,7 @@ struct SessionRow: View {
             // 多账号协作的领队：这次协作的看板（电脑让这台手机管理它时，经远程管理要；会话离线了也看得了）
             if model.canOpenBoard(session, on: peer) {
                 Button { model.openBoard(session, on: peer) } label: {
-                    Label { Text("看板"); Text(Texts.swarmBoardHint(session.info.swarm?.board ?? 0)) } icon: { Image(systemName: "list.bullet.rectangle") }
+                    MenuLabel("看板", note: Texts.swarmBoardHint(session.info.swarm?.board ?? 0), systemImage: "list.bullet.rectangle")
                 }
             }
         }

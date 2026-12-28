@@ -70,7 +70,7 @@ struct MachineMenu: View {
                 }
                 if Self.canResetAliases(st) {
                     Button { model.resetAllAliases(on: peer) } label: {
-                        Label { Text("恢复默认别名…"); Text("Team 给了别名的账号都改回 Team 给的") } icon: { Image(systemName: "arrow.uturn.backward") }
+                        MenuLabel("恢复默认别名…", note: "Team 给了别名的账号都改回 Team 给的", systemImage: "arrow.uturn.backward")
                     }
                 }
                 if let on = st?.remoteOn {
@@ -81,24 +81,21 @@ struct MachineMenu: View {
                 if let on = st?.inlineOn {
                     // Mac App「远程会话」页的「终端里启动的会话也用普通屏幕」
                     Button { model.manage(.inline(on: !on), on: peer) } label: {
-                        Label { Text(on ? "终端里启动的会话照工具自己的设置" : "终端里启动的会话也用普通屏幕"); Text("之后启动的会话；远程启动的总是用普通屏幕") } icon: {
-                            Image(systemName: on ? "rectangle.inset.filled" : "text.alignleft")
-                        }
+                        MenuLabel(on ? "终端里启动的会话照工具自己的设置" : "终端里启动的会话也用普通屏幕",
+                                  note: "之后启动的会话；远程启动的总是用普通屏幕", systemImage: on ? "rectangle.inset.filled" : "text.alignleft")
                     }
                 }
                 if let on = st?.lanOn {
                     // Mac App「远程会话」页的「局域网直连」
                     Button { model.manage(.lan(on: !on), on: peer) } label: {
-                        Label { Text(on ? "关闭局域网直连" : "打开局域网直连"); Text("同一网络里直接连到这台电脑，不经服务器中转") } icon: {
-                            Image(systemName: on ? "wifi.slash" : "wifi")
-                        }
+                        MenuLabel(on ? "关闭局域网直连" : "打开局域网直连",
+                                  note: "同一网络里直接连到这台电脑，不经服务器中转", systemImage: on ? "wifi.slash" : "wifi")
                     }
                 }
                 if let on = st?.costLine {
                     Button { model.manage(.costLine(on: !on), on: peer) } label: {
-                        Label { Text(on ? "关掉状态栏里的本次金额、上下文和额度" : "在状态栏里显示本次金额、上下文和额度"); Text("之后启动的会话；自己设置过状态栏的工具不加") } icon: {
-                            Image(systemName: on ? "eye.slash" : "eye")
-                        }
+                        MenuLabel(on ? "关掉状态栏里的本次金额、上下文和额度" : "在状态栏里显示本次金额、上下文和额度",
+                                  note: "之后启动的会话；自己设置过状态栏的工具不加", systemImage: on ? "eye.slash" : "eye")
                     }
                 }
                 if let review = st?.costReview {
@@ -111,13 +108,13 @@ struct MachineMenu: View {
                             }
                         }
                     } label: {
-                        Label { Text(Texts.costReviewLabel); Text(Texts.costReviewNow(review)) } icon: { Image(systemName: "equal.circle") }
+                        MenuLabel(Texts.costReviewLabel, note: Texts.costReviewNow(review), systemImage: "equal.circle")
                     }
                 }
                 if model.canOpenRoute(peer) {
                     // 多账号协作的判别器（Mac App「协作」一节的「判别器…」）：看、改每一类活的偏好表
                     Button { model.openRoute(on: peer) } label: {
-                        Label { Text("判别器…"); Text("派活时建议用哪个工具、哪个模型") } icon: { Image(systemName: "arrow.triangle.branch") }
+                        MenuLabel("判别器…", note: "派活时建议用哪个工具、哪个模型", systemImage: "arrow.triangle.branch")
                     }
                 }
                 if let fp = st?.fpThreshold, !fpTools.isEmpty {
@@ -135,9 +132,7 @@ struct MachineMenu: View {
                             .pickerStyle(.menu)
                         }
                     } label: {
-                        Label { Text("模型检测的阈值"); Text(Texts.fingerprintThresholdNow(fp, tools: fpTools)) } icon: {
-                            Image(systemName: "gauge.with.dots.needle.50percent")
-                        }
+                        MenuLabel("模型检测的阈值", note: Texts.fingerprintThresholdNow(fp, tools: fpTools), systemImage: "gauge.with.dots.needle.50percent")
                     }
                 }
                 if let lim = st?.sessionLimits {
@@ -152,7 +147,7 @@ struct MachineMenu: View {
                             }
                         }
                     } label: {
-                        Label { Text("会话限制"); Text(Texts.sessionLimitsNow(lim)) } icon: { Image(systemName: "hourglass") }
+                        MenuLabel("会话限制", note: Texts.sessionLimitsNow(lim), systemImage: "hourglass")
                     }
                 }
                 if let rs = st?.riskSettings {
@@ -190,7 +185,7 @@ struct MachineMenu: View {
                             Button("全部恢复默认") { model.manage(.riskDefault, on: peer) }
                         }
                     } label: {
-                        Label { Text("账号风控设置"); Text(Texts.riskSettingsNow(rs)) } icon: { Image(systemName: "shield.lefthalf.filled") }
+                        MenuLabel("账号风控设置", note: Texts.riskSettingsNow(rs), systemImage: "shield.lefthalf.filled")
                     }
                 }
                 if let st, ReviewerMenu.offered(st) {
@@ -199,13 +194,9 @@ struct MachineMenu: View {
                     Menu {
                         ReviewerMenu(peer: peer, host: st)
                     } label: {
-                        Label {
-                            Text("并行评审")
-                            Text(st.reviewers.isEmpty ? Texts.reviewerNow(st.reviewer ?? .off, accounts: st.accounts, knobs: st.reviewerKnobs)
-                                : Texts.reviewerSummary(st.reviewers, perSession: st.reviewPerSession))
-                        } icon: {
-                            Image(systemName: "checkmark.circle")
-                        }
+                        MenuLabel("并行评审", note: st.reviewers.isEmpty
+                            ? Texts.reviewerNow(st.reviewer ?? .off, accounts: st.accounts, knobs: st.reviewerKnobs)
+                            : Texts.reviewerSummary(st.reviewers, perSession: st.reviewPerSession), systemImage: "checkmark.circle")
                     }
                 }
             }

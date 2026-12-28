@@ -122,7 +122,7 @@ struct TerminalMenu: View {
             if session.canRestartReview, let by = session.review?.by {
                 Section {
                     Button { session.restartReview() } label: {
-                        Label { Text(Texts.reviewAnew); Text(Texts.reviewAnewHint(by)) } icon: { Image(systemName: "arrow.counterclockwise") }
+                        MenuLabel(Texts.reviewAnew, note: Texts.reviewAnewHint(by), systemImage: "arrow.counterclockwise")
                     }
                     .disabled(session.reviewDeciding)
                 }
@@ -144,7 +144,7 @@ struct TerminalMenu: View {
                     if session.isClosed {
                         Label("关闭", systemImage: "xmark.circle")
                     } else {
-                        Label { Text("断开"); Text("会话仍在电脑上运行") } icon: { Image(systemName: "xmark.circle") }
+                        MenuLabel("断开", note: "会话仍在电脑上运行", systemImage: "xmark.circle")
                     }
                 }
             }

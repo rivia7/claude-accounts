@@ -680,6 +680,26 @@ private struct RowMenu: ViewModifier {
     }
 }
 
+/// 菜单里带一行小字的一项（按钮、子菜单、长按出来的菜单里都用它）：名字，下面的小字（系统最多画三行），图标。两个 Text 和 Image 要这样直接放：
+/// 写成 `Label { Text(名字); Text(小字) } icon: { … }` 的话系统只画名字，小字不见了，也不报错（2026-12-28 在 iOS 27.2 上看到的）
+struct MenuLabel: View {
+    let title: String
+    let note: String
+    let systemImage: String
+
+    init(_ title: String, note: String, systemImage: String) {
+        self.title = title
+        self.note = note
+        self.systemImage = systemImage
+    }
+
+    var body: some View {
+        Text(title)
+        Text(note)
+        Image(systemName: systemImage)
+    }
+}
+
 /// 系统设置里开了「减弱动态效果」时不带动画（一下子换过去）：withAnimation(motion(.snappy)) { … }、.animation(motion(.snappy), value: …)。
 /// 从环境里读（@Environment(\.motion)），弹出来的那几页里也一样
 struct Motion: Equatable {

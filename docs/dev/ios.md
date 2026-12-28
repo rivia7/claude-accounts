@@ -294,6 +294,7 @@
   分给它几个账号、服务器要不要更新（和 Mac 一样不说配置第几版）；还在查、旧版 cca 没给 Team 的、不让这台手机看的各说一句；加入、新建 Team 要在电脑上做。电脑放上来了代理中转（`relay`）的，那台电脑下面另有一节（下面「远程管理」的「代理中转」）。
   滚动要跟手：哪几种写法每滚一步都要重来一遍、换成什么，和 Mac 一样（macos/README.md「界面的规矩」的「滚动、改窗口大小要跟手」）。iPhone 上另外两样：每个 `Canvas` 各占一块显存，不动的小图案用 `Stamp`；
   列表里每行都有的菜单写 `.rowMenu()`，不写 `.buttonStyle(.plain)`（那样系统给每个菜单都备一套玻璃，几十行一起滚时每一步都重算）。
+  菜单里带一行小字的那一项写 `MenuLabel(名字, note: 小字, systemImage: 图标)`（`Design.swift`），不写 `Label { Text(名字); Text(小字) } icon: { … }`：系统只画名字，小字不见了，也不报错（2026-12-28 在 iOS 27.2 上看到，有 19 处）；小字最多画三行（一行约 12 个字），再长的截掉末尾。
   两页共用的图在 `Charts.swift`：`SlotChart`（按时间排的柱子：一项一格，点一下选中、再点一下取消；一行里的小图是和 Mac App 共用的 `MiniBars`）、`CostChart`（纵轴的最高值取 1、1.5、2、2.5、3、4、5、6、8 乘 10 的几次方里
   够用的最小的那个，最高的那根不超过它的九成；横轴到现在和最后一项结束里晚的那个，13 周或者 30 天；日期隔几个写一个、表头的刻度：和 Mac App `CostView.swift` 的 `CostChart`
   同样的规矩）、`CostBarChart`、`CostModelList`（一个模型两三行：名字、占多少、金额，下面一行请求数和缓存命中率，再下面一行这一段的 token：几个账号合起来的照模型加起来（`CostChart.combinedModels`），有一份没给就不写；电脑上的 cca 3.9.1 及以前只给整个账号的，看一台设备、几个账号合起来时没有）、`CostScopePicker`、`CostDeviceName`（设备名和后面的「（这台电脑）」分开画：窄的时候只截名字）；`CostChart.gutterLabels`：账号页每周用量的图右边留多宽（折合金额那张图的刻度，经环境值 `weeklyGutter` 交给 `WeeklyChart`）

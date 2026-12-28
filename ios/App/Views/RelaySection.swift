@@ -150,7 +150,7 @@ private struct RelayRows: View {
             } else if manage {
                 Menu {
                     Button { model.manage(.relaySpeed(place: relay.place, relay: h.id), on: peer) } label: {
-                        Label { Text("测速"); Text(Texts.relaySpeedHelp) } icon: { Image(systemName: "gauge.with.dots.needle.50percent") }
+                        MenuLabel("测速", note: Texts.relaySpeedHelp, systemImage: "gauge.with.dots.needle.50percent")
                     }
                     Button { filling = h } label: { Label("自己填…", systemImage: "pencil") }
                     if h.ips > 0 {

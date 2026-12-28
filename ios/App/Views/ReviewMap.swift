@@ -175,12 +175,9 @@ struct ReviewerMenu: View {
                     ReviewerOptions(peer: peer, host: host, block: b, perTool: true)
                 } label: {
                     // 没选的写「不评审」：和点进去的那一项、Mac 设置里的一样（Texts.reviewerOff；「关闭」是旧版 cca 只有一份时的说法）
-                    Label {
-                        Text(Texts.reviewerFor(b.tool))
-                        Text(b.reviewer == .off ? Texts.reviewerOff : Texts.reviewerNow(b.reviewer, accounts: host.accounts, knobs: b.knobs))
-                    } icon: {
-                        Image(systemName: b.reviewer == .off ? "circle.dashed" : "checkmark.circle")
-                    }
+                    MenuLabel(Texts.reviewerFor(b.tool),
+                              note: b.reviewer == .off ? Texts.reviewerOff : Texts.reviewerNow(b.reviewer, accounts: host.accounts, knobs: b.knobs),
+                              systemImage: b.reviewer == .off ? "circle.dashed" : "checkmark.circle")
                 }
             }
         }
