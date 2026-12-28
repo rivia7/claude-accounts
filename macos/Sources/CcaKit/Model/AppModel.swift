@@ -3844,6 +3844,7 @@ final class AppModel {
     }
 
     /// 照弹层里选的在那台机器上起会话（`cca remote launch … --json`）：起好了关掉弹层、再查一次列表、接入新会话（在这一页里开一个终端）。
+    /// 那台机器启动前发现了可以照样启动的风险：弹对话框问，同意了带着授权再起；不启动的弹层留着（能换一个账号），不算没起成。
     /// 那台机器不起（模板改过了、会话太多……）、经服务器没成：cca 说的原因写在弹层里，列表也再查一次（模板可能变了）。
     /// 正在起的时候关掉了弹层：照样起完、接入；没起成就弹一条提示说原因（弹层没了）
     func startRemoteLaunch(_ d: RemoteLaunchDraft) {
@@ -3853,11 +3854,13 @@ final class AppModel {
         let size = remoteLaunchSize
         let command = CcaCommand.remoteStart(peer: d.launcher.peer, template: t.id, digest: t.digest, cols: size.cols, rows: size.rows,
                                              line: d.sentLine, account: d.sentAccount, review: d.sentReview)
+        let prompter = hooks.prompter
         track { [weak self] in
-            let (doc, r) = await client.document(command, as: RemoteLaunchStartDoc.self, prompter: nil)
+            let (doc, r) = await client.document(command, as: RemoteLaunchStartDoc.self, prompter: prompter)
             guard let self else { return }
             d.starting = false
             guard let doc else {
+                if case .refused = r.status { return }
                 if r.failure?.reason == .cancelled { return }
                 let why = nonEmpty(r.failure?.message) ?? "无法在「\(d.launcher.machine)」上新建会话"
                 d.error = why

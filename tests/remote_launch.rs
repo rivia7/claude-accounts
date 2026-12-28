@@ -35,6 +35,8 @@ pub const MODULE: Module = Module {
         case!(a_swarm_template_launches_a_lead),
         case!(a_session_opens_with_review),
         case!(a_machine_launches_a_session),
+        case!(a_risky_launch_asks_first),
+        case!(a_quick_yes_waits_for_the_launcher),
         case!(a_phone_manages_the_host),
         case!(session_limits_refuse_account_busy_and_rate),
     ],
@@ -989,6 +991,182 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     wait_for("mac 上没有 box 的启动器了", secs(30), || far_doc(&b, |d| d["peer_launchers"].list().is_empty()));
     let r = b.run(&["remote-launch", "box", "修 bug", "--json"]);
     assert!(r.code == 65 && r.err.contains("「box」现在没让这台机器远程启动会话"), "{r:?}");
+}
+
+/// box 上再加一个账号「副号」，和 alice 用同一个节点 node；打开启动前的检查（默认关着，测试的环境里整个关掉）：用哪一个起都要先问
+fn share_an_exit(a: &mut Device, node: &str) {
+    const BOB: &str = "副号(bob@example.com)";
+    a.env.remove("CCA_RISK");
+    let table = a.cca.join("accounts.json");
+    let mut tab = fsx::read_json(&table);
+    for (key, uid) in [(Device::KEY, "uuid-alice"), (BOB, "uuid-bob")] {
+        tab.as_obj_mut().expect("账号表").insert(key, node);
+        a.login_as(Some(uid), key);
+    }
+    fsx::write_json(&table, &tab);
+    a.ok(&["risk", "set", "intercept", "on"]);
+    a.env.insert("CCA_HEADLESS_LINGER".into(), "0.1".into());
+}
+
+/// a 上开着的会话都结束、等它们收场（没人接着的那些：用例完了不留下进程）
+fn end_sessions(a: &Device) {
+    wait_for("会话都收场", secs(20), || {
+        let doc = parsed(&a.ok(&["remote-list", "--local", "--json"]));
+        for s in doc["sessions"].list() {
+            a.run(&["remote-end", &s["id"].str()[..8]]);
+        }
+        doc["sessions"].list().is_empty().then_some(())
+    });
+}
+
+/// 那台机器启动前的检查发现了可以照样启动的风险：哪一头起的都先问，选了照样启动的带着它给的授权再说一次。这里连着两样：两个账号共用
+/// 一个节点（节点的名字里有中文、空格、逗号、emoji），又刚在这个项目里换过账号。手机每次只带回最后选的那一项；终端里当场问；给界面 App 的
+/// --json 记一条 consent 事件（字段和契约测试里 App 认的那一份一样），App 问好了带着 CCA_GRANT 重跑
+fn a_risky_launch_asks_first(t: &mut Ctx) {
+    const ASKED: [&str; 2] = ["两个账号共用一个出口", "这个项目刚换过账号"];
+    let fx = Base::new(t);
+    let (mut a, b, c) = (fx.device("box"), fx.device("mac"), fx.device("phone"));
+    share_an_exit(&mut a, "美国 01, 备用 🇺🇸");
+    fx.machines(&[&a, &b, &c]);
+    // alice 刚在模板的文件夹里用完，接着要用「副号」起
+    let work = relay::work(&a);
+    std::fs::create_dir_all(work.join(".git")).expect("建 .git");
+    for what in ["start", "end"] {
+        let r = kit::sandbox::ran(&mut relay::helper_cmd(&a, &["risk-record", what, Device::KEY]));
+        assert_eq!(r.code, 0, "{r:?}");
+    }
+    let (id, digest) = template(&a, "修 bug", work.to_str().expect("UTF-8"), &[]);
+    let (peer, pid) = (phone(&fx, &a, &c), machine(&a, &b));
+    for p in [&peer.pid, &pid] {
+        a.ok(&["remote-allow", p, "launch", "on"]);
+    }
+    let mut l = launcher(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| d["accounts"].list().len() == 2));
+    let bob = account_id(&doc, "副号");
+    wait_for("mac 看得到 box 的启动器", secs(30), || {
+        far_doc(&b, |d| d["peer_launchers"].list().iter().any(|l| l["accounts"].list().len() == 2))
+    });
+    let started = || log_of(&a).matches("起了会话").count();
+
+    // 手机上起一个，头一种照样启动的都选：起好以前问了哪几样
+    let from_phone = || {
+        let (mut asked, mut grant) = (Vec::new(), None::<String>);
+        loop {
+            let mut req = ask_as(&id, &digest, None, &bob);
+            if let Some(g) = &grant {
+                req.as_obj_mut().expect("对象").insert("g", g.as_str());
+            }
+            relay::join_gap();
+            let got = peer.launch(&lsid, &req);
+            if got["ok"].as_bool() == Some(true) {
+                return asked;
+            }
+            assert_eq!(refused(&got).0, "risk_confirm", "带着 {grant:?}：{got}");
+            asked.push(got["risk"]["title"].str().to_string());
+            assert!(asked.len() <= ASKED.len(), "来回问：{asked:?}");
+            let g = got["risk"]["choices"].list()[0]["grant"].str().to_string();
+            let visible = g.bytes().all(|b| (0x21..=0x7e).contains(&b));
+            assert!(visible && g.len() <= 160 && g.starts_with("risk_conflict:"), "手机上只有这样的才带得回去：{g}");
+            grant = Some(g);
+        }
+    };
+    assert_eq!(from_phone(), ASKED);
+
+    // 终端里：当场问，回车是不启动；照样启动的接着问下一样，都同意了就起、接进去
+    let argv = ["remote-launch", "box", "修 bug", "--account", "副号"];
+    let before = started();
+    relay::join_gap();
+    let mut v = relay::term(&b, &argv);
+    v.expect(ASKED[0]);
+    v.expect("1. 这次照样启动\r\n    2. 不启动\r\n  输入编号（回车是 2）：");
+    v.send("\n");
+    assert_eq!((v.wait(), started()), (1, before));
+    v.expect("没有启动");
+    relay::join_gap();
+    let mut v = relay::term(&b, &argv);
+    v.expect("（回车是 2）：");
+    relay::join_gap();
+    v.send("1\n");
+    v.expect(ASKED[1]);
+    v.expect("（回车是 3）：");
+    relay::join_gap();
+    v.send("1\n");
+    v.expect("<ready 24 80 ");
+    v.send("exit 4\n");
+    assert_eq!((v.wait(), started()), (4, before + 1));
+
+    // 界面 App 的：一次问一样，记下事件就退出，什么都不起；第二次只问新的那一样。后一样选「以后不再问」
+    let events = b.home.join("ev.jsonl");
+    let ev = events.to_str().expect("UTF-8");
+    let argv = ["remote-launch", "box", &id, "--json", "--account", "副号"];
+    let evs = || -> Vec<Value> { fsx::read_text(&events).lines().map(parsed).collect() };
+    let keys = |v: &Value| v.obj().keys().map(str::to_string).collect::<Vec<_>>();
+    let sample = fsx::read_text(kit::harness::repo().join("macos/Tests/Fixtures/events_remote_launch.jsonl"));
+    let sample: Vec<Vec<String>> = sample.lines().map(|l| keys(&parsed(l))).collect();
+    let mut grants: Vec<String> = Vec::new();
+    for title in ASKED {
+        relay::join_gap();
+        let _ = std::fs::remove_file(&events);
+        let r = b.run_with(&argv, "", &[("CCA_EVENTS", ev), ("CCA_GRANT", &grants.join(","))]);
+        assert!(r.code == 2 && r.out.is_empty() && r.err.contains("没有启动，要你先确认"), "{r:?}");
+        let evs = evs();
+        assert_eq!(evs.iter().map(keys).collect::<Vec<_>>(), sample, "字段和 App 的契约测试用的那一份一样：{evs:?}");
+        let ask = &evs[0];
+        assert_has(
+            ask,
+            obj! { "ev" => "consent", "item" => "risk_conflict", "title" => title, "severity" => "warn", "default" => "no" },
+            title,
+        );
+        assert_eq!(ask["grant"].str(), format!("risk_conflict:{}", ask["scope"].str()));
+        let ways: Vec<&str> = ask["choices"].list().iter().map(|c| c["grant"].str()).collect();
+        assert!(
+            ways[0] == ask["grant"].str() && ways.iter().all(|g| !g.contains(',') && !grants.contains(&g.to_string())),
+            "{ways:?}"
+        );
+        grants.push(ways[ways.len() - 1].to_string());
+    }
+    assert!(grants[1].starts_with("risk_conflict.mute:"), "{grants:?}");
+    assert_eq!(started(), before + 1);
+    relay::join_gap();
+    let r = b.run_with(&argv, "", &[("CCA_GRANT", &grants.join(","))]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(cols(&parsed(&r.out), &["version", "kind"]), list![1, "remote_launch"]);
+    assert_eq!(started(), before + 2);
+    // 那台机器记下来了：这个项目换账号不再问，别的照问
+    assert_eq!(from_phone(), ASKED[..1]);
+    end_sessions(&a);
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
+}
+
+/// 同意得快的：带着授权再来时离上一次接进去不到 3 秒（launch.rs 的 JOIN_GAP，这里照真的来），启动器回 rate；这一头等够了自己再说一次，
+/// 不说「起得太勤了」
+fn a_quick_yes_waits_for_the_launcher(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (mut a, b) = (fx.device("box"), fx.device("mac"));
+    share_an_exit(&mut a, "US-A");
+    fx.machines(&[&a, &b]);
+    let pid = machine(&a, &b);
+    let (id, _) = template(&a, "工作", relay::work(&a).to_str().expect("UTF-8"), &[]);
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    let mut cmd = relay::helper_cmd(&a, &["remote-launcher", "serve"]);
+    let mut l = Popen::spawn(cmd.env("CCA_SELF", relay::client(&a)));
+    wait_for("mac 看得到 box 的启动器", secs(30), || {
+        far_doc(&b, |d| d["peer_launchers"].list().iter().any(|l| l["accounts"].list().len() == 2))
+    });
+    let events = b.home.join("ev.jsonl");
+    let argv = ["remote-launch", "box", &id, "--json", "--account", "副号"];
+    let r = b.run_with(&argv, "", &[("CCA_EVENTS", events.to_str().expect("UTF-8"))]);
+    assert_eq!(r.code, 2, "{r:?}");
+    let ev = parsed(fsx::read_text(&events).lines().next().expect("记了一条"));
+    let r = b.run_with(&argv, "", &[("CCA_GRANT", ev["grant"].str())]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let log = log_of(&a);
+    let turns: Vec<&str> = log.lines().map(|l| l.rsplit("  ").next().unwrap_or(l)).collect();
+    assert!(matches!(turns[..], ["没起（risk_confirm）", "没起（rate）", last] if last.starts_with("起了会话")), "{log}");
+    end_sessions(&a);
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
 }
 
 /// 远程管理用的假 cca（[`a_phone_manages_the_host`]）：参数、CCA_GRANT、这一条的事件文件（只记后缀：一条命令一个）记进 ~/manage.log；

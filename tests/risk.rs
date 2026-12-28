@@ -1732,6 +1732,22 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
     assert!(err0.contains("要你先确认"), "{err0}");
     assert!(ev0.contains("\"ev\":\"consent\"") && ev0.contains("\"code\":\"risk_exit_collision\""), "{ev0}");
 
+    // 图形界面照事件给的授权重跑（授权是逗号隔开的一串）：节点的名字里有逗号、空格的也对得上，同意过的不再问，接着问下一样
+    let table = dev.cca.join("codex.json");
+    let same_ip = fsx::read_json(&table);
+    write_json(&table, &obj! { acc1 => "美国 01, 备用", acc2 => "美国 01, 备用" });
+    let mut grants: Vec<String> = Vec::new();
+    for code in ["risk_exit_collision", "risk_cross_device", "risk_repo_handoff"] {
+        let (rc, err, ev) = run_bash_pf(acc2, &[("COFFEE_IP", ""), ("COFFEE_RISK", ""), ("CCA_GRANT", &grants.join(","))]);
+        let evs: Vec<Value> = ev.lines().map(parsed).collect();
+        assert_eq!((rc, evs.len(), evs[1]["code"].str()), (1, 2, code), "err={err} ev={ev}");
+        assert!(code != "risk_exit_collision" || err.contains("用的是同一个节点（美国 01, 备用）"), "{err}");
+        grants.push(evs[0]["grant"].str().to_string());
+    }
+    let (rc, err, ev) = run_bash_pf(acc2, &[("COFFEE_IP", ""), ("COFFEE_RISK", ""), ("CCA_GRANT", &grants.join(","))]);
+    assert_eq!((rc, ev.as_str()), (0, ""), "{grants:?}：{err}");
+    write_json(&table, &same_ip);
+
     // 三种后台无头辅助进程：辅助程序直接回 ok 且清空 idle 横幅，bash 退出 0、`.err` 与 `.ev` 全空
     for flag in [("CCA_REVIEWER", "125019d4"), ("CCA_IOS_HELPER", "125019d4"), ("CCA_SWARM_WORKER", "sw:w1")] {
         let pf = run_codex(

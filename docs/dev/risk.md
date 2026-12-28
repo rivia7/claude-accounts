@@ -89,7 +89,9 @@
 
 ## 启动前 6 级交互拦截
 默认只有 0 级，三种工具都查。1～5 级打开 `intercept` 以后才查，只查开着检测的工具（默认只有 Claude）。
-覆盖 `cca [codex|agy] @账号`、`cca app`、`cca web`、`cca login` / `login-page` / `mail open`、`cca swarm`（领队启动时查一次，队员带 `CCA_SWARM_WORKER` 不重复软问）以及 `cca remote launch`（启动器在起无头会话前同步检查，命中可放行冲突回 `risk_confirm` 让手机弹窗选择后带 `g` 重发，命中硬阻断回 `risk_blocked`）；后台无头辅助进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`，同 `CCA_SWARM_WORKER`）没人看着，跳过软询问但保留硬阻断。评审、iPhone 登录辅助的出口纯净度低于设定时也不问，说一声照样启动（`preflight`；2026-12-28 以前评审就停在这里），也不记会话轨迹（`risk-record`：它们在副本、空文件夹里跑，每次都像另一个项目）。`cca usage`、`cca fingerprint` 与后台同步豁免。Team 账号启动前 `py risk-view-fetch` 与 `coffee_check` 并行执行（上限 3 秒）。
+覆盖 `cca [codex|agy] @账号`、`cca app`、`cca web`、`cca login` / `login-page` / `mail open`、`cca swarm`（领队启动时查一次，队员带 `CCA_SWARM_WORKER` 不重复软问）以及 `cca remote launch`（启动器在起无头会话前同步检查，命中可放行冲突回 `risk_confirm`，来起的那一头——手机、Mac App、终端——先问用户，选好后带 `g` 重发：launch.md「启动前先问」；命中硬阻断回 `risk_blocked`）；后台无头辅助进程（并行评审 `CCA_REVIEWER`、iPhone 登录辅助 `CCA_IOS_HELPER`，同 `CCA_SWARM_WORKER`）没人看着，跳过软询问但保留硬阻断。评审、iPhone 登录辅助的出口纯净度低于设定时也不问，说一声照样启动（`preflight`；2026-12-28 以前评审就停在这里），也不记会话轨迹（`risk-record`：它们在副本、空文件夹里跑，每次都像另一个项目）。`cca usage`、`cca fingerprint` 与后台同步豁免。Team 账号启动前 `py risk-view-fetch` 与 `coffee_check` 并行执行（上限 3 秒）。
+
+每一样的授权（`CCA_GRANT`、终端里答了以后的 `RISK_OK`）用逗号隔开、原样比对，范围里只写编号、国家和摘要，不写节点名（里面什么字都可能有）：有逗号的会拆成两截、对不上，同意了还接着问，没完没了（4.1.29 及以前的「两个账号共用一个出口」就是这样）。
 
 按优先级从高到低：
 0. **硬阻断（不提供 `once` 强行放行，没打开 `intercept` 也始终生效）**：

@@ -374,9 +374,9 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
 - **起一个**：手机照接入会话那样 `relay_attach`（启动器的编号）、连数据端口、握手（「两头之间的通道」），头一帧发 LAUNCH（不发 HELLO），等 LAUNCHED（20 秒），
   启动器回完就断开。帧是通道里那一套（`类型(1) 长度(4) 内容`；和控制连接上的 `0x09` BYE 不是一层）：
   - LAUNCH `0x09`（手机 → 启动器）：`{"v":1,"t":模板编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号的编号,"rv":true,"g":风控一次性授权}`（`l`、`a`、`rv`、`g` 可以没有），最长 4096 字节；列 20～500、行 5～300；
-    开场白最多 500 个字、没有控制字符、不能全是空白，模板的 `l` 是 false 时不能带；`a` 是说明里 `accounts` 的 `i`（16 个小写十六进制字符）；`rv` 是给这个会话打开并行评审（`true`；没有、`false` 是不打开，别的是 `bad`；说明的 `rv` 里有这个模板的工具才带）；`g` 是命中 `risk_confirm` 后用户选定的那一项 `grant`（`risk_conflict` 开头、1～160 个可见 ASCII 字符）。
+    开场白最多 500 个字、没有控制字符、不能全是空白，模板的 `l` 是 false 时不能带；`a` 是说明里 `accounts` 的 `i`（16 个小写十六进制字符）；`rv` 是给这个会话打开并行评审（`true`；没有、`false` 是不打开，别的是 `bad`；说明的 `rv` 里有这个模板的工具才带）；`g` 是命中 `risk_confirm` 后用户选定的那一项 `grant`，原样带回来（`risk_conflict` 开头、1～160 个可见 ASCII 字符；几样风险一样一样地问，前面同意过的启动器已经写在后一样的 `grant` 里，用 `,` 隔开：只带最后选的那一项就够，自己都记着、接在一起带上也行）。
     没有 `a` 时能挑的只有一个就用它
-  - LAUNCHED `0x18`（启动器 → 手机）：`{"v":1,"ok":true,"sid":新会话的编号}`，或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`（`code` 是 `risk_confirm` 时另带 `"risk":{"scope":…,"default":"no","title":…,"text":…,"how":…,"choices":[{"grant":…,"label":…}…]}`，供手机弹出确认选项、选好后带 `g` 重发 LAUNCH；命中烧毁出口或封号墓碑硬阻断时 `code` 是 `risk_blocked`，不给放行选项）。`code`：`denied`（这台手机、电脑现在不能远程启动）、
+  - LAUNCHED `0x18`（启动器 → 手机）：`{"v":1,"ok":true,"sid":新会话的编号}`，或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`（`code` 是 `risk_confirm` 时另带 `"risk":{"scope":…,"default":"once","title":…,"text":…,"how":…,"choices":[{"grant":…,"label":…}…]}`，供手机弹出确认选项、选好后带 `g` 重发 LAUNCH：`scope` 是这一样风险的摘要（8 位，只有启动器自己认），`default` 是平常那种照样启动的办法，不选就是不启动；命中烧毁出口或封号墓碑硬阻断时 `code` 是 `risk_blocked`，不给放行选项）。`code`：`denied`（这台手机、电脑现在不能远程启动）、
     `no_template`、`changed`（这两个：刷新再选）、`no_account`（说的账号没有了；没说的话是一个能挑的都没有）、`need_account`（没说用哪个账号，能挑的不止一个：手机太旧）、
     `no_dir`、`bad_args`、`other_hub`（挑的账号的会话现在走别的 Team 的服务器）、`account_busy`（挑的官方账号在那台机器上开着的会话满了）、
     `busy`（那台机器上走这台服务器的会话满了：3.7.10 起的服务器 100 个，以前的 7 个）、

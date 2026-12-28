@@ -198,6 +198,20 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   iPhone 上的 App 在终端页右上角给「结束会话」（先问一句，ios.md「App」）。2026-12-09 起终端里起的会话也一样（能操作的配对都结束得了，`headless` 不再管这个，
   remote.md「结束一个会话」）；4.0.17 及以前的宿主只给无头的会话写 `end`
 
+## 启动前先问（`risk_confirm`）
+
+出模板的那台机器打开了启动前的检查（`cca risk set intercept on`，默认关着；risk.md「启动前 6 级交互拦截」）、发现了可以照样启动的风险时，启动器不起，回 `risk_confirm`，
+带着问的几句和几种照样启动的办法（LAUNCHED 的 `risk`）。哪一头来起的都先问，选了照样启动的带着它给的授权（LAUNCH 的 `g`）再来一次：
+
+- 手机弹对话框（`LaunchRiskPrompt`）。Mac 的界面 App：`cca remote launch … --json` 记一条 `consent` 事件就退出（2），App 的 `AlertPrompter` 弹对话框，同意了带着 `CCA_GRANT` 重跑；
+  选「不启动」的弹层留着，能换一个账号。终端里当场列出来让人选编号，回车是不启动（1）。后两种都是 `start.rs` 的 `RiskPrompt`：事件要和 bash 的 `consent_choose` 记的一个样子，少了 `grant` App 就不认
+- 几样风险一样一样地问。手机每次只带回最后选的那一项，前面同意过的由启动器写在后一样的每个授权前面（`launch_checked` 的 `prior`）；`start.rs` 自己都带着，问以前去掉同意过的（`unsaid`）
+- 授权里写的是那一样风险的摘要（`wire_scope`，8 位），不写原文：原文里有账号的目录名（照邮箱起的）、节点名，手机只带得回 160 个字符以内、看得见的 ASCII（`grant_ok`）。
+  启动器认出来以后换回完整的，起会话时给 cca 的是它自己算的那一份，不是那一头带来的
+- 离上一次接进来不到 3 秒是 `rate`（`JOIN_GAP`）：手机自己等够了再来（`joinGap`），`start.rs` 带着授权再来时碰上了，等够了再说一次
+- 4.1.29 及以前：Mac 的界面 App 不问、直接说没起成（事件里没有 `grant`，`startRemoteLaunch` 也没给 `prompter`），终端里没法照样启动：更新来起的这一头就好。
+  两个账号共用的节点名字里有中文、空格、逗号的，怎么同意都起不来；手机上连着碰到两样的，来回问个没完：这两种要更新出模板的那台机器
+
 ## 在别的机器上起（`cca remote launch`）
 
 2026-11-27 起：装着 cca 的机器也能当远程启动的那一头，用配对过的另一台机器上的模板在那台机器上新建会话（那台机器上
@@ -215,16 +229,16 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   拿票据、握手（`attach.rs` 的 `dial`，和接入会话一样）、发 LAUNCH、等 LAUNCHED（`ANSWER_WAIT` 25 秒：启动器等 LAUNCH 20 秒、起会话最多 4 秒），
   起成了再问 `relay_list` 等它登记好（`FRESH_FOR` 45 秒，每 `FRESH_GAP` 1.5 秒问一次：服务器给每台设备限了流，问得太勤别的命令会被拒），
   然后在这个终端里接进去（`attach_launched`：之后和 `cca remote attach` 一样）
-- 退出码：64 用法不对、对上了好几个模板，65 没有这台机器、这个模板、那台机器没让这台远程启动（或者它的启动器不在），66 经服务器没成（连不上、那台机器不在线、
+- 退出码：1 问了、不启动，2 `--json` 的要先问用户（上面「启动前先问」），64 用法不对、对上了好几个模板，65 没有这台机器、这个模板、那台机器没让这台远程启动（或者它的启动器不在），66 经服务器没成（连不上、那台机器不在线、
   没等到回话、45 秒还没登记好），67 那台机器不起（LAUNCHED 的 `code` 照这一头说：`refused_text`，比如 `changed` 是「模板在那台机器上改过了：刷新一下再起」；
   不认识的 `code` 用那台机器写的 `text`），69 不在终端里（不带 `--json` 时）。原因写 stderr，设了 `CCA_EVENTS` 时另记一条 `fail` 事件（`code` 是 `error`）
 - `--json`（界面 App，PROTOCOL 9.5）：不接进去，等登记好以后打出 `{"version":1,"kind":"remote_launch","id":新会话的编号,"session":remote list 里它那一项或者 null}`；
   `--digest` 是 App 列出来时看到的摘要（不写时用这次现查到的）
-- 同一个配对两次接进启动器不到 3 秒是 `rate`（启动器的 `JOIN_GAP`）：一次 `cca remote launch` 只接一回，App 一次只跑一个
+- 同一个配对两次接进启动器不到 3 秒是 `rate`（启动器的 `JOIN_GAP`）：一次 `cca remote launch` 只接一回（要先问的，问一样多接一回），App 一次只跑一个
 - 界面 App：`peer_launchers` 在「可以接入的会话」里自成一组（`RemoteSessionsPage` 的 `SessionGroup.launcher`，没有会话也有），标题旁边是「新建会话…」：
   弹层 `RemoteLaunchSheet`（`RemoteLaunchDraft`：挑模板，只有一个时先选上；挑账号：这个模板的工具能挑的，只有一个时先选上，换了别的工具的模板、选着的不在能挑的里面了就不选，
   那台机器的 cca 是旧版时不挑、不给 `--account`；`reviews` 里有这个模板的工具时可以打开「并行评审」；能带开场白的写一句），`AppModel.startRemoteLaunch` 跑 `cca remote launch … --json`
-  （`CcaCommand.remoteStart`），起好了照 PROTOCOL 9.3 接入（能操作）；没成把 cca 说的原因写在弹层里、再查一次列表；`session` 是 null 时说一句、不接。
+  （`CcaCommand.remoteStart`），起好了照 PROTOCOL 9.3 接入（能操作）；要先问的弹对话框（上面「启动前先问」）；没成把 cca 说的原因写在弹层里、再查一次列表；`session` 是 null 时说一句、不接。
   要 `hello.remote_launch_machines`：3.7.6 的 cca 没有，App 照旧只给手机那一行「允许远程启动」，没有「新建会话…」
 
 ## 远程管理（`cca remote allow 手机的名字 manage on|off`）
@@ -330,6 +344,9 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   `remote_list_launch.json`）、打开要同意（终端、App；配对过的电脑也问，同意的范围是它的配对编号）、LaunchAgent 的内容和装卸（假的 launchctl 的用户域：照 `ProgramArguments` 真的起后台进程，`bootout` 停掉）、
   改别的配对时不重写 LaunchAgent（keep）、打开时内容变了才换、改成只看 / 取消配对时卸掉；12：`cca restore` 卸掉 LaunchAgent（确认清单里说一句）。
   `-- 开场白` 里提到 `--settings` 不算（3 节第三方 API 账号那几条）。Linux 的 crontab 那一支只在代码里（`tests/linux.sh` 没测）
+- 启动前先问：`tests/remote_launch.rs` 的 `a_risky_launch_asks_first`（连着两样风险，共用的节点名字里有中文、空格、逗号、emoji：手机、终端、`--json` 三种都一样一样问得出来，同意了起得来，不启动的什么都不起，「以后不再问」那台机器记得住；
+  事件的字段和 App 的契约测试用的 `macos/Tests/Fixtures/events_remote_launch.jsonl` 一样）、`a_quick_yes_waits_for_the_launcher`（真的隔 3 秒）；单元 `start.rs` 的 `a_risk_that_may_be_waved_through`、`launch.rs` 的 `risk_grants_fit_the_phones`；
+  App：`RemoteLaunchTests.swift` 的 `remoteLaunchGuestTests`（弹对话框，不启动的弹层留着，照样启动的带着授权重跑）；这台机器自己起的（bash）节点名字里有逗号的：`tests/risk.rs` 的 `headless_helpers_skip_soft_asks_but_keep_hard_blocks`
 - 起会话时打开并行评审：`tests/remote_launch.rs` 的 `a_session_opens_with_review`（说明的 `rv` 跟着选的变；不说的不开、开了的命令带 `--review`、没选好的是 `no_reviewer`；`remote-launch --review` 两种不行的各说为什么；
   模板里写 `--review` 存不了）；单元 `launch.rs` 的 `Ask`、`template.rs` 的 `for_peer`、`start.rs` 的 `review_ok`、`far.rs` 的 `launcher_docs_from_the_other_side`；两份 KitTests 和 `against_the_spec`（解开说明的 `rv`、拼 LAUNCH 的 `rv`）、
   `a_phone_launches_a_session`（ccaguest 的 `launch … --review`）；App：`RemoteLaunchTests.swift`、Android 的 `LaunchManageTest.launchWithReview`
@@ -349,6 +366,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 两台真的电脑之间（真的 Team 服务器、真的 LaunchAgent）用 `cca remote launch`、Mac 上的 App 起会话；App 里「新建会话…」的弹层只在契约测试里走过，没人点过
 - 模型、思考强度、快速模式（3.9.5）：三种工具认这几个参数是照它们的 `--help` 和程序里的字查的（Claude Code 2.1.335、Codex 0.173、Antigravity 1.5.22），
   没用真的账号起过一个带着它们的会话；Mac App 弹层里的三项只在契约测试里走过、截图模式里看过（`remote-template`），没人点过
+- 启动前先问：两台真的电脑之间、真的手机上没走过。Mac App 的对话框在真的 App 里弹过（演示数据，「新建会话…」的弹层开着：不启动的弹层留着，「以后不再问」的带着授权重跑、弹层关掉），按钮是脚本点的
 - 起会话时打开并行评审：真机上的开关、两台真的电脑之间 `--review`，真的评审账号跟着远程启动的会话评审过没有
 - 挑账号：真机上的「用哪个账号」、两台真的电脑之间 `--account`；新的 App 对着 3.7.9 及以前的那台机器（不挑账号）只在契约测试、ccaguest 里走过
 - 手机上结束会话：真机上点「结束会话」（模拟器里演示模式走过、ccaguest 对着真的 cca 走过）；网页端不给结束（`server/web/core.js` 不认 `end`）

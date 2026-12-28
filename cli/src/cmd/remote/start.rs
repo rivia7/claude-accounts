@@ -13,26 +13,35 @@
 //! - 加 `--json`（界面 App，PROTOCOL 9.5）：起一个、等它在服务器上登记好，stdout 一份文档（新会话的编号、`remote list --json` 里
 //!   它那一项），不接进去。`--digest 摘要`：App 列出来时看到的模板的摘要（那台机器上改过了就不起：`changed`）。失败时设了
 //!   `CCA_EVENTS` 的话另记一条 `fail` 事件（原因的话和 stderr 的一样）
+//! - 那台机器打开了启动前的检查（`cca risk set intercept on`）、发现了可以照样启动的风险（`risk_confirm`）：照它写的问（[`RiskPrompt`]）。
+//!   终端里当场问；`--json` 的记一条 `consent` 事件就退出，App 问好了带着 `CCA_GRANT` 重跑。同意了的带着它给的授权（`g`）再说一次；
+//!   几样一样一样地问，前面同意过的一直带着
 //!
-//! 退出码：64 用法不对、对上了好几个，65 没有这台机器、这个模板，那台机器没让这台机器远程启动（或者它的启动器不在），66 经服务器没成
-//! （连不上、那台机器不在线、没等到回话，起来的会话 45 秒还没登记上），67 那台机器不起（模板改过了、会话太多……原因写在 stderr），
-//! 69 不在终端里；接进去以后同 `cca remote attach`。
+//! 退出码：1 问了、不启动，2 `--json` 的要先问用户，64 用法不对、对上了好几个，65 没有这台机器、这个模板，那台机器没让这台机器远程启动
+//! （或者它的启动器不在），66 经服务器没成（连不上、那台机器不在线、没等到回话，起来的会话 45 秒还没登记上），67 那台机器不起（模板改过了、
+//! 会话太多……原因写在 stderr），69 不在终端里；接进去以后同 `cca remote attach`。
 
 use super::attach::{self, EXIT_NOT_FOUND, EXIT_NO_TTY, EXIT_RELAY, EXIT_USAGE};
 use super::far::{self, clean, Far, FarAccount, FarLauncher, FarTemplate};
+use super::launch::{grant_ok, JOIN_GAP};
 use super::local::{self, Decoder};
 use super::manage::far_entry;
 use super::peers::{self, Peer};
 use super::pty::{self, Size};
 use super::relay::{self, Server, Tunnel};
 use crate::dict;
+use crate::py::io::{flush_err, read_stdin_line};
 use crate::py::json;
-use crate::py::obj::V;
+use crate::py::obj::{Dict, List, V};
+use crate::py::proc::getenv;
 use crate::py::time::{monotonic, sleep};
 use crate::py::{exit, R};
 
 /// 那台机器不起（LAUNCHED 说了 `ok: false`）
 pub const EXIT_REFUSED: i32 = 67;
+/// 那台机器发现了可以照样启动的风险：终端里问了、不启动，`--json` 的要 App 先问用户
+const EXIT_DECLINED: i32 = 1;
+const EXIT_CONSENT: i32 = 2;
 /// 发了 LAUNCH 以后最多等这么久回话（启动器自己等 LAUNCH 20 秒、起会话最多 4 秒）
 const ANSWER_WAIT: f64 = 25.0;
 /// 起来的会话最多等这么久在服务器上登记好（iOS 的 `Attachment.freshFor`）
@@ -179,6 +188,8 @@ fn refused_text(code: &str, text: &str) -> String {
             "模板圈给队员的账号在那台机器上都没有了，或者只剩选的领队这一个：--account 换一个账号当领队，或者在那台机器上改模板"
         }
         "no_reviewer" => "那台机器上还没选由谁评审，或者选的账号不在了：在那台机器上重新选，或者不写 --review",
+        // 问得了的走不到这里（RiskPrompt）：旧版给的授权里写着节点名，有中文、空格的它自己也不收
+        "risk_confirm" => "那台机器启动前发现了风险，要确认才能启动，可是它给的选项这里用不了：先把那台机器上的 cca 更新到最新版",
         "bad" => "那台机器看不懂这个请求（两边的 cca 版本差得太多：更新一下）",
         _ if !text.is_empty() => return text.to_string(),
         _ => return format!("那台机器没起（{code}）"),
@@ -186,18 +197,84 @@ fn refused_text(code: &str, text: &str) -> String {
     s.to_string()
 }
 
+/// 那台机器启动前的检查发现了风险、可以照样启动（LAUNCHED 的 `risk`，server/README.md「启动器」；手机上的 `LaunchRiskPrompt`）
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RiskPrompt {
-    scope: String,
     title: String,
-    detail: String,
+    text: String,
+    how: String,
+    /// 照样启动的几种办法：(要带回去的授权, 说法)，至少一种
     choices: Vec<(String, String)>,
 }
 
-/// LAUNCHED 拒绝时的详情：(code, text, 可选的风控确认说明)
+impl RiskPrompt {
+    /// 字清理过、几种办法和多长同手机上的；授权不能带回去的那一种不要，一种都没有是 None
+    fn parse(rk: &Dict) -> Option<RiskPrompt> {
+        let word = |d: &Dict, key: &str, max: usize| d.str(key).map(|s| clean(&s, max)).unwrap_or_default();
+        let choice = |c: &V| {
+            let c = c.as_dict()?;
+            let grant = c.str("grant").filter(|g| grant_ok(g))?.to_string();
+            Some((grant, word(&c, "label", 64))).filter(|(_, label)| !label.trim().is_empty())
+        };
+        let choices: Vec<_> = rk.list("choices")?.items().iter().take(6).filter_map(choice).collect();
+        let title = Some(word(rk, "title", 80)).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "启动前发现风险".into());
+        (!choices.is_empty()).then(|| RiskPrompt { title, text: word(rk, "text", 300), how: word(rk, "how", 240), choices })
+    }
+
+    /// 只留这一次要问的：那台机器把前面同意过的写在每个授权的前面（手机只带回最后选的那一项），这一头自己都带着（have）。
+    /// 全是同意过的（它不认）是 None：不再问，不然问个没完
+    fn unsaid(mut self, have: &[String]) -> Option<RiskPrompt> {
+        for (grant, _) in &mut self.choices {
+            *grant = grant.split(',').filter(|g| !have.iter().any(|h| h == g)).collect::<Vec<_>>().join(",");
+        }
+        self.choices.retain(|(grant, _)| !grant.is_empty());
+        (!self.choices.is_empty()).then_some(self)
+    }
+
+    /// 给界面 App 的 consent 事件（PROTOCOL 4.2），和 bash 的 `consent_choose` 记的一个样子：`grant` 是平常的同意（没有它的 App 不认、不问）
+    fn event(&self) -> Dict {
+        let plain = self.choices.iter().find(|(g, _)| g.starts_with("risk_conflict:")).unwrap_or(&self.choices[0]).0.as_str();
+        let choices = self.choices.iter().map(|(g, l)| V::Dict(dict! { "grant" => g.as_str(), "label" => l.as_str() })).collect();
+        let detail = if self.how.is_empty() { self.text.clone() } else { format!("{}。{}", self.text, self.how) };
+        dict! {
+            "v" => 1,
+            "ev" => "consent",
+            "item" => "risk_conflict",
+            "scope" => plain.split_once(':').map_or("", |(_, scope)| scope),
+            "grant" => plain,
+            "title" => self.title.as_str(),
+            "question" => "仍然启动吗？",
+            "detail" => detail.as_str(),
+            "severity" => "warn",
+            "default" => "no",
+            "refuse" => "不启动",
+            "choices" => List::from_vec(choices)
+        }
+    }
+
+    /// 终端里问（样子照 bash 的 `choose_opt`）：返回选的那一种的授权；回车、读到头、不认识的都是不启动
+    fn ask(&self) -> Option<String> {
+        crate::err!("{}：{}", self.title, self.text);
+        if !self.how.is_empty() {
+            crate::err!("  {}", self.how);
+        }
+        crate::err!("\n  仍然启动吗？");
+        for (i, (_, label)) in self.choices.iter().enumerate() {
+            crate::err!("    {}. {label}", i + 1);
+        }
+        let none = self.choices.len() + 1;
+        crate::err!("    {none}. 不启动");
+        crate::err_raw!("  输入编号（回车是 {none}）：");
+        flush_err();
+        let at: usize = read_stdin_line().trim().parse().ok()?;
+        self.choices.get(at.checked_sub(1)?).map(|(grant, _)| grant.clone())
+    }
+}
+
+/// LAUNCHED 说不起的：(code, 那台机器写的原因, `risk_confirm` 的问法)
 type LaunchErr = (String, String, Option<RiskPrompt>);
 
-/// LAUNCHED 的内容：Ok(新会话的编号)，或者 Err((code, 那台机器写的原因, risk_prompt))；样子不对是 None
+/// LAUNCHED 的内容：Ok(新会话的编号)，或者 Err(为什么不起)；样子不对是 None
 fn launched(p: &[u8]) -> Option<Result<String, LaunchErr>> {
     let d = json::loads(std::str::from_utf8(p).ok()?).ok()?.as_dict()?;
     if d.get("v").and_then(|v| v.as_int()) != Some(1) {
@@ -208,26 +285,7 @@ fn launched(p: &[u8]) -> Option<Result<String, LaunchErr>> {
     }
     let code = d.str("code").filter(|c| (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))?;
     let text = d.str("text").map(|t| clean(&t, 240)).unwrap_or_default();
-    let risk = d.dict("risk").map(|rk| {
-        let scope = rk.str("scope").map(|s| s.to_string()).unwrap_or_default();
-        let title = rk.str("title").map(|s| s.to_string()).unwrap_or_else(|| "启动前发现风险".into());
-        let detail = match (rk.str("text"), rk.str("how")) {
-            (Some(tx), Some(hw)) if !hw.is_empty() => format!("{tx}。{hw}"),
-            (Some(tx), _) => tx.to_string(),
-            _ => text.clone(),
-        };
-        let mut choices = Vec::new();
-        if let Some(cl) = rk.list("choices") {
-            for item in cl.items() {
-                if let Some(cd) = item.as_dict() {
-                    if let (Some(v), Some(l)) = (cd.str("value"), cd.str("label")) {
-                        choices.push((v.to_string(), l.to_string()));
-                    }
-                }
-            }
-        }
-        RiskPrompt { scope, title, detail, choices }
-    });
+    let risk = d.dict("risk").filter(|_| &*code == "risk_confirm").and_then(|rk| RiskPrompt::parse(&rk));
     Some(Err((code.to_string(), text, risk)))
 }
 
@@ -439,13 +497,6 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
 
     // 进启动器、说要起哪个、等回话
     crate::err!("正在「{}」上用模板「{}」新建会话…", l.peer, t.name);
-    let mut tun = match attach::dial(&l.sid, peer, &secret, &srv)? {
-        Ok(tun) => tun,
-        Err(m) if m.code == EXIT_NOT_FOUND && !m.dialed => {
-            return fail(EXIT_NOT_FOUND, &format!("「{}」的启动器现在不在（那边刚关掉了远程启动，或者那台机器不在线）", l.peer));
-        }
-        Err(m) => return fail(m.code, &format!("{}{}", if m.dialed { "没进得了启动器：" } else { "" }, m.why)),
-    };
     let ask = dict! {
         "v" => 1, "t" => t.id.as_str(), "h" => digest.as_deref().unwrap_or(&t.digest),
         "c" => i64::from(size.cols), "r" => i64::from(size.rows)
@@ -459,35 +510,52 @@ pub fn cmd_remote_launch(args: &[String]) -> R<()> {
     if review {
         ask.set("rv", true);
     }
-    if let Some(g) = crate::py::proc::getenv("CCA_GRANT").filter(|s| s.starts_with("risk_conflict")) {
-        ask.set("g", g.as_str());
-    }
-    tun.send(&local::frame(local::LAUNCH, json::dumps(&V::Dict(ask), json::Fmt::new().utf8().compact()).as_bytes()));
-    let got = answer(&mut tun);
-    tun.close();
-    let sid = match got {
-        Ok(Ok(sid)) => sid,
-        Ok(Err((code, text, Some(rk)))) if code == "risk_confirm" => {
-            // 给 Mac App（设了 CCA_EVENTS）记一条 consent 事件（返回 2），App 的 Prompter.choose 弹窗同意后带 CCA_GRANT 重跑即放行
-            let choices = crate::py::obj::List::from_vec(
-                rk.choices.iter().map(|(v, l)| V::Dict(dict! { "value" => v.as_str(), "label" => l.as_str() })).collect(),
-            );
-            crate::cmd::event(&dict! {
-                "v" => 1,
-                "ev" => "consent",
-                "item" => "risk_conflict",
-                "scope" => rk.scope.as_str(),
-                "title" => rk.title.as_str(),
-                "question" => "仍然启动吗？",
-                "detail" => rk.detail.as_str(),
-                "refuse" => "不启动",
-                "choices" => choices,
-            });
-            crate::err!("没起成：{text}");
-            return exit(2);
+    // 同意过的风险（App 问好了带着 CCA_GRANT 重跑的，终端里当场答的）
+    let mut grants: Vec<String> = getenv("CCA_GRANT")
+        .map(|s| s.split(',').filter(|g| g.starts_with("risk_conflict")).map(str::to_string).collect())
+        .unwrap_or_default();
+    let mut waited = false;
+    let sid = loop {
+        let mut tun = match attach::dial(&l.sid, peer, &secret, &srv)? {
+            Ok(tun) => tun,
+            Err(m) if m.code == EXIT_NOT_FOUND && !m.dialed => {
+                return fail(
+                    EXIT_NOT_FOUND,
+                    &format!("「{}」的启动器现在不在（那边刚关掉了远程启动，或者那台机器不在线）", l.peer),
+                );
+            }
+            Err(m) => return fail(m.code, &format!("{}{}", if m.dialed { "没进得了启动器：" } else { "" }, m.why)),
+        };
+        if !grants.is_empty() {
+            ask.set("g", grants.join(",").as_str());
         }
-        Ok(Err((code, text, _))) => return fail(EXIT_REFUSED, &format!("没起成：{}", refused_text(&code, &text))),
-        Err(why) => return fail(EXIT_RELAY, why),
+        tun.send(&local::frame(local::LAUNCH, json::dumps(&V::Dict(ask.clone()), json::Fmt::new().utf8().compact()).as_bytes()));
+        let got = answer(&mut tun);
+        tun.close();
+        let (code, text, risk) = match got {
+            Ok(Ok(sid)) => break sid,
+            Ok(Err(no)) => no,
+            Err(why) => return fail(EXIT_RELAY, why),
+        };
+        // 启动器隔 JOIN_GAP 秒才接同一台设备一次：刚答完就再来的等够了再说一次，不算起得太勤
+        if code == "rate" && !grants.is_empty() && !waited {
+            waited = true;
+            sleep(JOIN_GAP + 0.2);
+            continue;
+        }
+        let Some(rk) = risk.and_then(|rk| rk.unsaid(&grants)) else {
+            return fail(EXIT_REFUSED, &format!("没起成：{}", refused_text(&code, &text)));
+        };
+        if as_json {
+            crate::cmd::event(&rk.event());
+            return fail(EXIT_CONSENT, &format!("没有启动，要你先确认：{}", rk.text));
+        }
+        let Some(grant) = rk.ask() else {
+            crate::err!("没有启动");
+            return exit(EXIT_DECLINED);
+        };
+        grants.push(grant);
+        waited = false;
     };
 
     // 起来了：等它在服务器上登记好
@@ -559,6 +627,45 @@ mod tests {
         ] {
             assert_ne!(refused_text(code, ""), refused_text("bad", ""), "{code}");
         }
+    }
+
+    /// 那台机器发现了可以照样启动的风险：照它写的问（清理过），给 App 的事件和 bash 的 consent_choose 记的一个样子，只问还没同意过的
+    #[test]
+    fn a_risk_that_may_be_waved_through() {
+        let said = |code: &str, choices: &str| {
+            let risk =
+                format!(r#""title":"刚换过\t账号","text":"「主力」刚用过这个项目","how":"建议隔 5 分钟","choices":[{choices}]"#);
+            let j =
+                format!(r#"{{"v":1,"ok":false,"code":"{code}","text":"要确认","risk":{{"scope":"b2","default":"once",{risk}}}}}"#);
+            launched(j.as_bytes()).expect("看得懂").expect_err("没起").2
+        };
+        // 第二样：第一样同意过的写在每个授权的前面
+        let ways = r#"{"grant":"risk_conflict:a1,risk_conflict.mute:b2","label":"以后不再问"},{"grant":"risk_conflict:a1,risk_conflict:b2","label":"这次照样启动"}"#;
+        let first = "risk_conflict:a1".to_string();
+        let ask = said("risk_confirm", ways).expect("问得了");
+        let event = ask.clone().unsaid(std::slice::from_ref(&first)).expect("有新的").event();
+        assert_eq!(
+            json::dumps(&V::Dict(event), json::Fmt::new().utf8().compact()),
+            concat!(
+                r#"{"v":1,"ev":"consent","item":"risk_conflict","scope":"b2","grant":"risk_conflict:b2","title":"刚换过账号","question":"仍然启动吗？","#,
+                r#""detail":"「主力」刚用过这个项目。建议隔 5 分钟","severity":"warn","default":"no","refuse":"不启动","choices":["#,
+                r#"{"grant":"risk_conflict.mute:b2","label":"以后不再问"},{"grant":"risk_conflict:b2","label":"这次照样启动"}]}"#
+            )
+        );
+        // 都同意过了它还问：不再问下去
+        assert_eq!(ask.unsaid(&[first, "risk_conflict:b2".into(), "risk_conflict.mute:b2".into()]), None);
+        // 带不回去的授权（旧版的写着节点名）、没有说法的不要，一种都不剩就问不了：说更新那台机器；不是 risk_confirm 的不问
+        for bad in [
+            r#"{"grant":"risk_conflict:exit:alice:美国 01","label":"照样启动"}"#,
+            r#"{"grant":"router_reload:OpenClash","label":"照样启动"}"#,
+            r#"{"grant":"risk_conflict:b2","label":" "}"#,
+            r#"{"value":"once","label":"照样启动"}"#,
+            "",
+        ] {
+            assert_eq!(said("risk_confirm", bad), None, "{bad}");
+        }
+        assert_eq!(said("changed", ways), None);
+        assert!(refused_text("risk_confirm", "要确认").contains("更新到最新版"));
     }
 
     #[test]

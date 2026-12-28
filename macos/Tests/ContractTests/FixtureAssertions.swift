@@ -178,6 +178,11 @@ func fixtureAssertions() {
             && c.choices.allSatisfy { !$0.label.isEmpty }
     } ?? false)
     check("events_exit_mismatch：没同意时的失败原因", exit.compactMap(\.fail).last?.code == .exitMismatch)
+    let far = fixture("events_remote_launch.jsonl").map(EventLog.parse) ?? []
+    check("events_remote_launch：在别的机器上起会话，那台机器发现了风险：默认不启动，照样启动的两种办法各有各的授权", far.compactMap(\.consent).first.map { c in
+        c.item == .riskConflict && !c.defaultYes && c.severity == .warn && c.refuse == "不启动" && c.choices.map(\.grant) == [c.grant, "risk_conflict.mute:\(c.scope)"]
+            && c.choices.allSatisfy { !$0.label.isEmpty }
+    } ?? false)
     let open = fixture("events_open.jsonl").map(EventLog.parse) ?? []
     check("events_open：四步和结果", open.compactMap(\.step).map(\.code) == [.sync, .preflight, .prepare, .open]
           && open.last?.result?.code == .opened && open.last?.result?.port == 7901)

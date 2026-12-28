@@ -13,7 +13,7 @@
 //!
 //! 给人看的那几句用界面上的叫法（docs/dev/risk.md「叫法」），这里的注释、变量名用的是算法里的叫法。
 
-use super::digest::{ip_digests, local_salt, risk_dir, workspace_digest};
+use super::digest::{hmac16, ip_digests, local_salt, risk_dir, workspace_digest};
 use super::settings::RiskSettings;
 use super::store::{account_team_hub, all_active_tombstones, is_repo_muted, load_local, slot_key};
 use crate::cmd::gui::health_view;
@@ -229,7 +229,12 @@ pub fn evaluate_preflight(inp: &PreflightInput<'_>) -> PreflightDecision {
                         && h.str("ip").as_deref() == Some(eff_ip.as_str())
                 });
             if same_node || same_ip {
-                let tag = if same_ip && !cur_ip_h.is_empty() { cur_ip_h.clone() } else { node.clone() };
+                // 节点名只放摘要：里面什么字都有，逗号会把授权拆成两截（怎么同意都对不上），别的机器只收看得见的 ASCII
+                let tag = if same_ip && !cur_ip_h.is_empty() {
+                    cur_ip_h.clone()
+                } else {
+                    hmac16(&lsalt, "node", &node).unwrap_or_default()
+                };
                 let scope = format!("exit:{id}:{tag}");
                 if matched_grant(inp.grants, &scope, "once", &["once"]).is_none() {
                     let detail = if same_ip {

@@ -466,11 +466,16 @@ func remoteLaunchProtocolTests() {
     m.shutdown()
 }
 
-/// 测试里 cca 那一头的 `remote launch`：起不成时说的话、起好了给不给新会话（线程安全）
+/// 测试里 cca 那一头的 `remote launch`：起不成时说的话、要先问用户的几样（一次问一样：给了几个授权就问到第几样）、起好了给不给新会话（线程安全）
 private final class StartScript: @unchecked Sendable {
     private let lock = NSLock()
     private var _fail: String?
+    private var _asks: [CcaEvent] = []
     private var _unlisted = false
+    var asks: [CcaEvent] {
+        get { lock.withLock { _asks } }
+        set { lock.withLock { _asks = newValue } }
+    }
     var fail: String? {
         get { lock.withLock { _fail } }
         set { lock.withLock { _fail = newValue } }
@@ -501,13 +506,18 @@ private final class StartScript: @unchecked Sendable {
         if a == ["remote", "template", "list", "--json"] { return response(0, stdout: templates) }
         if a.prefix(2) == ["remote", "launch"] {
             if let e = box.fail { return response(67, [.fail(FailEvent(code: .error, message: e))], stderr: e + "\n") }
+            if box.asks.indices.contains(request.grants.count) {
+                let e = "没有启动，要你先确认"
+                return response(2, [box.asks[request.grants.count], .fail(FailEvent(code: .error, message: e))], stderr: e + "\n")
+            }
             return response(0, stdout: #"{"version":1,"kind":"remote_launch","id":"\#(sid)","session":"# + (box.unlisted ? "null" : session) + "}")
         }
         return response(0, stdout: SampleDocs.clientUpdates)
     }
     let scheduler = Scheduler()
     scheduler.remoteInterval = 3600
-    let m = makeModel(t, scheduler: scheduler)
+    let p = ScriptedPrompter([], picks: [nil, 0, 1])
+    let m = makeModel(t, prompter: p, scheduler: scheduler)
     await m.start()
     func launches() -> [[String]] { t.requests.map(\.arguments).filter { $0.prefix(2) == ["remote", "launch"] } }
     func lists() -> Int { t.requests.filter { $0.arguments.prefix(2) == ["remote", "list"] }.count }
@@ -596,6 +606,30 @@ private final class StartScript: @unchecked Sendable {
         check("打开了「并行评审」：带 --review", launches().last?.suffix(4) == ["--account", "a2a2a2a2a2a2a2a2", "--review", "--json"], "\(launches().last ?? [])")
     } else {
         check("再开一次弹层（中途关掉的）", false)
+    }
+    // 那台机器启动前发现了可以照样启动的风险：弹对话框问。不启动的弹层留着、不算失败；照样启动的带着授权重跑，几样一样一样地问
+    box.fail = nil
+    box.unlisted = false
+    let shared = #"{"v":1,"ev":"consent","item":"risk_conflict","scope":"0a0b0c0d","grant":"risk_conflict:0a0b0c0d","title":"两个账号共用一个出口","question":"仍然启动吗？","detail":"","severity":"warn","default":"no","refuse":"不启动","choices":[{"grant":"risk_conflict:0a0b0c0d","label":"这次照样启动"}]}"#
+    box.asks = [EventLog.parseLine(Data(shared.utf8))].compactMap { $0 } + (fixture("events_remote_launch.jsonl").map(EventLog.parse) ?? []).prefix(1)
+    m.newRemoteSession(on: office)
+    if case .remoteLaunch(let d4)? = m.sheet, box.asks.compactMap(\.consent).count == 2 {
+        d4.choose(template: "4d4d4d4d")
+        let toast = m.toast, n = launches().count
+        m.startRemoteLaunch(d4)
+        check("那台机器启动前发现了风险：弹对话框问；选「不启动」：弹层留着（能换一个账号），不写原因、不弹提示",
+              await waitUntil { !d4.starting } && p.asked.map(\.title) == ["两个账号共用一个出口"] && m.sheet == .remoteLaunch(d4) && d4.error == nil && d4.canStart
+              && (m.toast == nil || m.toast == toast) && launches().count == n + 1, "\(p.asked.map(\.title)) \(d4.error ?? "nil")")
+        m.closeAllRemoteTerminals()
+        m.startRemoteLaunch(d4)
+        check("照样启动：带着选的那一种授权重跑，接着问下一样，都同意了就起、接进去",
+              await waitUntil { m.sheet == nil && !d4.starting && m.remoteTerminals.count == 1 } && d4.error == nil
+              && p.asked.map(\.title) == ["两个账号共用一个出口", "两个账号共用一个出口", "这个项目刚换过账号"]
+              && t.requests.filter { $0.arguments.prefix(2) == ["remote", "launch"] }.suffix(3).map(\.grants)
+                 == [[], ["risk_conflict:0a0b0c0d"], ["risk_conflict:0a0b0c0d", "risk_conflict.mute:1a2b3c4d"]],
+              "\(p.asked.map(\.title)) \(t.requests.suffix(4).map(\.grants)) \(d4.error ?? "nil")")
+    } else {
+        check("再开一次弹层（要先问的）", false)
     }
     // 那台机器上的 cca 是旧版（peer_launchers 里没有 accounts）：模板用它自己的账号，不用挑、不带 --account
     let oldHost = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"""

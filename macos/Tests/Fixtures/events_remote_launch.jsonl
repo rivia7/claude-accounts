@@ -1,0 +1,2 @@
+{"v":1,"ev":"consent","item":"risk_conflict","scope":"1a2b3c4d","grant":"risk_conflict:1a2b3c4d","title":"这个项目刚换过账号","question":"仍然启动吗？","detail":"「主力」12 秒前刚用过项目「api」，换账号的间隔不到 5 分钟，容易被关联。建议隔 5 分钟再换账号","severity":"warn","default":"no","refuse":"不启动","choices":[{"grant":"risk_conflict:1a2b3c4d","label":"这次照样启动"},{"grant":"risk_conflict.mute:1a2b3c4d","label":"照样启动，这个项目以后不再问"}]}
+{"v":1,"ev":"fail","code":"error","message":"没有启动，要你先确认：「主力」12 秒前刚用过项目「api」，换账号的间隔不到 5 分钟，容易被关联"}

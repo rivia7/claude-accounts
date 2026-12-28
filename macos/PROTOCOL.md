@@ -1477,7 +1477,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `router_restart` | 后端名 | 运行配置不见了、或刚写进了参考节点，只能重启一次（所有连接都会断一下） | yes |
 | `low_purity` | 出口 IP | 出口纯净度低于设定，问是否仍然用这个出口启动 | no |
 | `exit_mismatch` | 账号目录名和对不上的那几样（`<state 里账号的 id>:<出口的国家>:<时区>:<语言>`，对得上的那一样是空的：`bob-example-com-1a2b3c:US:Asia/Taipei:`） | `app`、`web`、`billing`、`limit-resets`、`login-page`、`mail open`（4.1.0 起）：这个账号的浏览器或者桌面 App 会报给网站的时区、语言，跟出口所在地对不上（多半是「时区跟出口」关着）。`detail` 说哪里对不上、怎么对上。同意的办法不止一种（有 `choices`）：`exit_mismatch.follow:<范围>` 打开这个账号的「时区跟出口」（4.4a）再打开，这样对得上的才有；`exit_mismatch:<范围>` 这次照样打开；`exit_mismatch.keep:<范围>` 照样打开，以后对不上的还是这几样时不再问（改一次「时区跟出口」的开关就重新问）。只对这个账号的这几样有效：出口换了国家、这台 Mac 换了时区要重新问 | no |
-| `risk_conflict` | 冲突类型与当前上下文摘要（如 `exit:…`、`xdev:…`、`travel:…`、`deadrepo:…`、`repo:…`、`pollute:…`） | 官方账号启动会话、打开桌面 App / 网页版、登录或远程启动前命中高危风控冲突（同工具出口撞车、Team 跨设备同时活跃、短时跨国跳变、死号仓库隔离期、同仓短时切号接力、跨号会话污染）。带 `choices`（如 `once`「这次照样启动」、`mute`「照样启动，这个项目以后不再问」、`sanitize`「复制一份再继续」、`fresh`「开新对话」），`refuse` 是「不启动」 | no |
+| `risk_conflict` | 冲突类型与当前上下文摘要（如 `exit:…`、`xdev:…`、`travel:…`、`deadrepo:…`、`repo:…`、`pollute:…`）；`remote launch`（9.5）的是那台机器给的 8 位摘要 | 官方账号启动会话、打开桌面 App / 网页版、登录或远程启动前命中高危风控冲突（同工具出口撞车、Team 跨设备同时活跃、短时跨国跳变、死号仓库隔离期、同仓短时切号接力、跨号会话污染）。带 `choices`（如 `once`「这次照样启动」、`mute`「照样启动，这个项目以后不再问」、`sanitize`「复制一份再继续」、`fresh`「开新对话」），`refuse` 是「不启动」 | no |
 | `codex_fallback_off` | 空 | 第一次打开 ChatGPT App：用 `codex features disable system_proxy_fallback` 在共享的 config.toml 里关掉系统代理回退 | yes |
 | `builtin_core` | 空 | 在外面，这台 Mac 上没有 Clash 客户端：改用内置代理（第一次要下载约 21MB 的内核，见 7） | yes |
 | `reset_credit` | 账号目录名（`state` 里账号的 `id`） | 重置额度会用掉一次重置机会（见 4.5） | no |
@@ -2672,6 +2672,9 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
   等它回话（最多 25 秒），起好了再等新会话在服务器上登记好（最多 45 秒，每 1.5 秒问一次）才退出。
 - 退出 0 就有文档：`id` 是新会话的编号；`session` 是 `remote list --json` 的 `sessions[]` 里它那一项，45 秒还没登记好时是 null
   （会话起来了，过一会儿列表里会有）。App 拿到 `session` 就照 9.3 接入它（`remote attach`，能操作）；是 null 时说一句，不接。
+- 那台机器打开了「启动前检查风险」、发现了可以照样启动的风险时：退出码 2，什么都没起，`fail` 前面有一条 `consent`（`risk_conflict`，带 `choices`，4.2）。
+  App 照 4.3 弹对话框问，同意了带着 `CCA_GRANT` 重跑同一条命令，几样风险一次问一样；选「不启动」的弹层留着（能换一个账号），不算没成。
+  （4.1.29 及以前的 App 在这里不问，直接说没成。）
 - 没成都有一条 `fail` 事件（`code` 是 `error`，`message` 说原因，stderr 上也是这一句）。退出码：64 参数不对（能挑的不止一个却没写 `--account`、
   那台机器的 cca 是旧版却写了，那台机器上还没选由谁评审、cca 是旧版却写了 `--review`）；65 没有这个配对、这个模板、这个账号，那台机器现在没让这台 Mac 远程启动（或者它的启动器不在）；66 经服务器没成（连不上、
   那台机器不在线、没等到回话）；67 那台机器不起（模板在那边改过了、没有这个模板了、挑的账号没了或者改走别的 Team 的服务器、选来评审的账号没了、文件夹没了、那边的会话太多、

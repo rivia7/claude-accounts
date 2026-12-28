@@ -34,6 +34,7 @@ use crate::core::base::{CFG, SELF_PATH};
 use crate::core::team::forget_grants;
 use crate::dict;
 use crate::py::fs;
+use crate::py::hash::sha256_hex;
 use crate::py::json;
 use crate::py::obj::{Dict, V};
 use crate::py::path;
@@ -62,7 +63,7 @@ const LINE_MAX: usize = 500;
 /// 一分钟里最多起成几个会话
 const LAUNCHES_PER_MIN: usize = 4;
 /// 同一台手机两次接进来至少隔这么久（秒；CCA_JOIN_GAP 只给测试用：`join_gap`）
-const JOIN_GAP: f64 = 3.0;
+pub(super) const JOIN_GAP: f64 = 3.0;
 /// 这台机器走这台服务器的会话已经这么多：不再起。3.7.10 起的服务器（级别 3）给一台设备 101 个名额：100 个会话，加上启动器自己的一个
 const SESSIONS_MAX: usize = 100;
 /// 旧的服务器（级别 3 以前、还不知道级别的）给一台设备 8 个：启动器自己占一个
@@ -703,6 +704,7 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
     }
     // 启动前风控预检（官方账号）：命中高危硬冲突时先返回给手机/远端原生弹窗确认
     let mut overridden_args: Option<Vec<String>> = None;
+    let mut risk_grants: Vec<String> = Vec::new(); // 同意过的，照 preflight 认的写法
     let risk = crate::cmd::risk::settings::RiskSettings::current();
     if !pick.api && !risk.env_off {
         let mut preview_args = t.knob_args(pick.api);
@@ -715,57 +717,76 @@ fn launch_checked(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mu
         // 没开启动前检查的不问别的设备在不在用，只看确认过封禁的那一半
         let online = risk.asks(t.tool()).then(|| crate::cmd::risk::sync::fetch_online_view(t.tool(), &pick.key, &table_val, 3));
         let mode = if t.swarm.is_some() { "swarm" } else { "cli" };
-        let dec = crate::cmd::risk::preflight::evaluate_preflight(&crate::cmd::risk::preflight::PreflightInput {
-            tool: t.tool(),
-            mode,
-            key: &pick.key,
-            val: &table_val,
-            fresh_ip: None,
-            fresh_cc: None,
-            online_view: online.as_ref(),
-            cwd: &t.dir,
-            user_args: &preview_args,
-            grants: ask.grant.as_deref().unwrap_or(""),
-            cmds: false,
-        });
-        match dec {
-            crate::cmd::risk::preflight::PreflightDecision::Allow { rewritten_args, mute_repo_to_save, .. } => {
-                if let Some(rh) = mute_repo_to_save {
-                    let _ = crate::cmd::risk::store::add_muted_repo(t.tool().name, &rh);
+        // 几样冲突一样一样地问，手机每次只带回最后选的那一项（`g`）：前面同意过的（prior）写在后一样的授权前面，一起带回来
+        let said: Vec<&str> = ask.grant.as_deref().unwrap_or_default().split(',').collect();
+        let mut prior = String::new();
+        loop {
+            let dec = crate::cmd::risk::preflight::evaluate_preflight(&crate::cmd::risk::preflight::PreflightInput {
+                tool: t.tool(),
+                mode,
+                key: &pick.key,
+                val: &table_val,
+                fresh_ip: None,
+                fresh_cc: None,
+                online_view: online.as_ref(),
+                cwd: &t.dir,
+                user_args: &preview_args,
+                grants: &risk_grants.join(","),
+                cmds: false,
+            });
+            match dec {
+                crate::cmd::risk::preflight::PreflightDecision::Allow { rewritten_args, mute_repo_to_save, .. } => {
+                    if let Some(rh) = mute_repo_to_save {
+                        let _ = crate::cmd::risk::store::add_muted_repo(t.tool().name, &rh);
+                    }
+                    overridden_args = rewritten_args;
+                    break;
                 }
-                overridden_args = rewritten_args;
-            }
-            crate::cmd::risk::preflight::PreflightDecision::HardBlock { title, text, how, .. } => {
-                let msg = ops::tidy(&format!("{title}：{text}。{how}"), 240);
-                return LaunchOut::RiskBlock(msg);
-            }
-            crate::cmd::risk::preflight::PreflightDecision::Ask { scope, default_pick, title, text, how, choices, .. } => {
-                let cs: Vec<(String, String)> = choices
-                    .into_iter()
-                    .map(|c| {
-                        let g = if c.value == default_pick {
+                crate::cmd::risk::preflight::PreflightDecision::HardBlock { title, text, how, .. } => {
+                    let msg = ops::tidy(&format!("{title}：{text}。{how}"), 240);
+                    return LaunchOut::RiskBlock(msg);
+                }
+                crate::cmd::risk::preflight::PreflightDecision::Ask { scope, default_pick, title, text, how, choices, .. } => {
+                    let grant = |value: &str, scope: &str| {
+                        if value == default_pick {
                             format!("risk_conflict:{scope}")
                         } else {
-                            format!("risk_conflict.{}:{scope}", c.value)
-                        };
-                        (g, ops::tidy(&c.label, 48))
-                    })
-                    .collect();
-                return LaunchOut::RiskAsk {
-                    scope,
-                    default_pick,
-                    title: ops::tidy(&title, 48),
-                    text: ops::tidy(&text, 200),
-                    how: ops::tidy(&how, 160),
-                    choices: cs,
-                };
+                            format!("risk_conflict.{value}:{scope}")
+                        }
+                    };
+                    let short = wire_scope(&scope);
+                    if let Some(c) = choices.iter().find(|c| said.contains(&grant(c.value, &short).as_str())) {
+                        let full = grant(c.value, &scope);
+                        if !risk_grants.contains(&full) {
+                            prior.push_str(&format!("{},", grant(c.value, &short)));
+                            risk_grants.push(full);
+                            continue;
+                        }
+                    }
+                    let cs =
+                        choices.iter().map(|c| (format!("{prior}{}", grant(c.value, &short)), ops::tidy(&c.label, 48))).collect();
+                    return LaunchOut::RiskAsk {
+                        scope: short,
+                        default_pick,
+                        title: ops::tidy(&title, 48),
+                        text: ops::tidy(&text, 200),
+                        how: ops::tidy(&how, 160),
+                        choices: cs,
+                    };
+                }
             }
         }
     }
-    match spawn_session(&t, &pick, ask, overridden_args) {
+    match spawn_session(&t, &pick, ask, overridden_args, risk_grants) {
         Ok(sid) => LaunchOut::Sid(sid),
         Err(c) => LaunchOut::Code(c),
     }
+}
+
+/// 冲突的范围在线上的写法：摘要的前 8 个十六进制字符。手机带回来的授权只收 160 个字符以内的（`grant_ok`、手机上的 `LaunchAsk.grantOK`），
+/// 几样连着问时前面同意过的也在里面，照原样写（账号的目录名、项目的摘要）三样就放不下了
+fn wire_scope(scope: &str) -> String {
+    sha256_hex(scope)[..8].to_string()
 }
 
 /// 用哪个账号起（picks：模板的工具的账号）：手机说了的（a：说明里那个账号的编号，按这个配对算的）要还在、会话还走这台服务器；
@@ -838,8 +859,13 @@ struct Ask {
     account: Option<String>,
     /// 这个会话打开并行评审（说明的 `rv` 里有这个工具的才说）
     review: bool,
-    /// 用户在手机/远端弹窗确认后的风控一次性授权（`risk_conflict…`）
+    /// 用户在手机/远端弹窗确认后的风控一次性授权（`risk_conflict…`，几样的用 `,` 隔开）：RiskAsk 给它的那一项，原样带回来
     grant: Option<String>,
+}
+
+/// 风控一次性授权的样子：`risk_conflict` 开头、1～160 个看得见的 ASCII 字符（server/README.md「启动器」；手机上的 `LaunchAsk.grantOK` 同）
+pub(super) fn grant_ok(s: &str) -> bool {
+    (1..=160).contains(&s.len()) && s.starts_with("risk_conflict") && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
 impl Ask {
@@ -877,21 +903,20 @@ impl Ask {
         };
         let grant = match d.get("g") {
             None | Some(V::None) => None,
-            Some(v) => {
-                let s = v.as_str()?;
-                let valid =
-                    (1..=160).contains(&s.len()) && s.starts_with("risk_conflict") && s.bytes().all(|b| (0x21..=0x7e).contains(&b));
-                if !valid {
-                    return None;
-                }
-                Some(s.to_string())
-            }
+            Some(v) => Some(v.as_str().filter(|s| grant_ok(s))?.to_string()),
         };
         Some(Ask { id, digest, size: Size { cols, rows }, line, account, review, grant })
     }
 }
 
-fn spawn_session(t: &Template, pick: &Pick, ask: &Ask, overridden_args: Option<Vec<String>>) -> Result<String, &'static str> {
+/// risk_grants：启动前的检查里同意过的（照 preflight 认的写法；手机带来的原文不往会话里传，里面可能夹着别的同意项）
+fn spawn_session(
+    t: &Template,
+    pick: &Pick,
+    ask: &Ask,
+    overridden_args: Option<Vec<String>>,
+    risk_grants: Vec<String>,
+) -> Result<String, &'static str> {
     let (key, name) = (pick.key.as_str(), pick.name.as_str());
     let args = if let Some(ov) = overridden_args {
         ov
@@ -917,9 +942,7 @@ fn spawn_session(t: &Template, pick: &Pick, ask: &Ask, overridden_args: Option<V
     if ask.review {
         opts.push("--review".into());
     }
-    if let Some(rg) = &ask.grant {
-        grants.push(rg.clone());
-    }
+    grants.extend(risk_grants);
     if !grants.is_empty() {
         extra.push(("CCA_GRANT".to_string(), grants.join(",")));
     }
@@ -1051,6 +1074,21 @@ mod tests {
         assert!(ask(&long).is_none());
         let pad = format!(r#"{{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24{}}}"#, " ".repeat(ASK_MAX));
         assert!(ask(&pad).is_none(), "太长");
+    }
+
+    /// 一样一样问的风险授权：前面同意过的写在后一样的前面，六样全碰上了手机也带得回来（160 个字符以内的才收）
+    #[test]
+    fn risk_grants_fit_the_phones() {
+        let ways = ["risk_conflict", "risk_conflict", "risk_conflict", "risk_conflict", "risk_conflict.mute", "risk_conflict.once"];
+        let scopes = ["exit:alice-example-com-1a2b3c:0011223344556677", "xdev", "travel", "deadrepo", "handoff", "pollute"];
+        let all: Vec<String> = ways.iter().zip(scopes).map(|(w, s)| format!("{w}:{}", wire_scope(s))).collect();
+        let g = all.join(",");
+        let j = format!(r#"{{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"g":"{g}"}}"#);
+        assert_eq!(ask(&j).expect("收").grant, Some(g));
+        for bad in ["", "risk_conflict:美国", "risk_conflict:a b", "router_reload:OpenClash", &"risk_conflict:".repeat(12)] {
+            let j = format!(r#"{{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"g":"{bad}"}}"#);
+            assert!(!grant_ok(bad) && ask(&j).is_none(), "{bad}");
+        }
     }
 
     #[test]
