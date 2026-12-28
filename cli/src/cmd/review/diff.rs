@@ -81,6 +81,34 @@ pub struct Touched {
     pub commands: String,
 }
 
+/// 碰过的地方最多记这么多：几处文件夹、文件，命令一共多少字节（几千步的一轮也放得下：后面才去的 worktree 漏了的话，那里的改动就不测了）
+const TOUCHED_PATHS: usize = 2_000;
+const TOUCHED_COMMANDS: usize = 4 << 20;
+
+impl Touched {
+    /// 在这里干过活（只要完整路径）
+    pub fn went(&mut self, p: &str) {
+        if p.starts_with('/') && self.paths.len() < TOUCHED_PATHS && !self.paths.contains(p) {
+            self.paths.insert(p.to_string());
+        }
+    }
+
+    /// 跑过这些命令
+    pub fn ran(&mut self, command: &str) {
+        if self.commands.len() + command.len() < TOUCHED_COMMANDS {
+            self.commands.push_str(command);
+            self.commands.push('\n');
+        }
+    }
+
+    fn add(&mut self, o: &Touched) {
+        o.paths.iter().for_each(|p| self.went(p));
+        if !o.commands.is_empty() {
+            self.ran(o.commands.trim_end_matches('\n'));
+        }
+    }
+}
+
 /// 这一轮在这里干过活吗
 #[derive(Clone, Copy, PartialEq)]
 enum Here {
@@ -125,6 +153,8 @@ pub struct WorkspaceTracker {
     refused: BTreeSet<String>,
     /// 上次评完（还没评过的是会话开始）的时候
     since: SystemTime,
+    /// 那以后去过的：没评成、只看了一眼的那几次给的也算
+    went: Touched,
     staged: Option<(u64, SystemTime, Vec<(String, Snapshot)>)>,
     /// 上次主要在哪干活
     root: String,
@@ -137,13 +167,17 @@ impl WorkspaceTracker {
         let own = (own_on && path::isdir(cwd)).then(|| take_snapshot(cwd)).flatten();
         let root = root_of(cwd, own.as_ref());
         let places = if cwd.is_empty() { Vec::new() } else { vec![Place::new(cwd, own, Here::Worked)] };
-        WorkspaceTracker { places, own_on, own_worked: true, refused: BTreeSet::new(), since, staged: None, root }
+        let went = Touched::default();
+        WorkspaceTracker { places, own_on, own_worked: true, refused: BTreeSet::new(), since, went, staged: None, root }
     }
 
     /// 采集从上次基线以来的真实工作区变更，记为第 `no` 次评审待提交的基线
     pub fn capture(&mut self, no: u64, touched: &Touched) -> Changes {
         let at = SystemTime::now();
-        self.visit(touched);
+        self.went.add(touched);
+        let went = std::mem::take(&mut self.went);
+        self.visit(&went);
+        self.went = went;
         let others: Vec<String> = self.places.iter().skip(1).map(|p| format!("{}/", p.dir)).collect();
         let (mut snaps, mut found) = (Vec::new(), Vec::new());
         let own_on = self.own_on;
@@ -188,7 +222,7 @@ impl WorkspaceTracker {
     /// 第 `no` 次评审成功完成：推进基线（失败则不调用，下次连同未评完的变更一起再对比）
     pub fn commit(&mut self, no: u64) {
         let Some((_, at, snaps)) = self.staged.take().filter(|s| s.0 == no) else { return };
-        self.since = at;
+        (self.since, self.went) = (at, Touched::default());
         for (dir, snap) in snaps {
             if let Some(p) = self.places.iter_mut().find(|p| p.dir == dir) {
                 (p.baseline, p.settled) = (Some(snap), true);
@@ -1156,6 +1190,36 @@ pub(super) mod tests {
         );
     }
 
+    /// 没评成、只看了一眼的那几次去过的地方，算到评成为止：下一次没再去，副本还放在它干活的那一处
+    #[test]
+    fn remembers_where_it_worked_until_reviewed() {
+        let tmp = Tmp::new("went");
+        let (main, wt) = (path::join(&tmp.0, "main"), path::join(&tmp.0, "wt"));
+        std::fs::create_dir(&main).unwrap();
+        std::fs::write(path::join(&main, "a.txt"), "旧的\n").unwrap();
+        repo(&main);
+        git(&main, &["worktree", "add", "-q", "-b", "wa", &wt]);
+        let mut tr = WorkspaceTracker::new(&main);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(path::join(&wt, "new.txt"), "在这里干活\n").unwrap();
+        let went = Touched { paths: [path::join(&wt, "new.txt")].into(), commands: String::new() };
+        assert_eq!(tr.capture(1, &went).root, wt);
+        std::fs::write(path::join(&main, "a.txt"), "别的会话改了很多\n".repeat(200)).unwrap();
+        let c = tr.capture(2, &Touched::default());
+        assert!(c.root == wt && c.text.contains("在这里干活") && c.text.contains("别的会话改了很多"), "{c:?}");
+        tr.commit(2);
+        std::fs::write(path::join(&main, "a.txt"), "又改了\n").unwrap();
+        assert_eq!(tr.capture(3, &Touched::default()).root, main, "评过了：重新算");
+        // 只记完整路径；命令太多时后面的不记
+        let mut t = Touched::default();
+        t.went("src/a.rs");
+        t.went("/w/a.rs");
+        t.ran(&"x".repeat(TOUCHED_COMMANDS - 10));
+        t.ran("ls -la /w/b");
+        t.ran("ls");
+        assert_eq!((t.paths.len(), t.commands.ends_with("x\nls\n")), (1, true));
+    }
+
     /// 只在命令里写着的 worktree 也测，另外说明也可能是别的会话改的；名字是另一个的开头的不算；会话自己的、家目录的不重复算
     #[test]
     fn worktrees_named_in_commands() {
@@ -1255,6 +1319,7 @@ pub(super) mod tests {
         let mut tr = WorkspaceTracker::new(&home);
         assert!(!tr.own_on && tr.places[0].baseline.is_none());
         assert_eq!(tr.diff(1), "");
+        std::thread::sleep(Duration::from_millis(20)); // 文件的修改时间比时钟粗几毫秒：挨得太近会算成那以前改的
         std::fs::write(path::join(&other, "a.txt"), "二\n").unwrap();
         let t = Touched { paths: [path::join(&other, "a.txt")].into(), commands: String::new() };
         let c = tr.capture(2, &t);

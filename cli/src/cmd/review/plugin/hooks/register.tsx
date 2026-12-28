@@ -1,7 +1,8 @@
 // 并行评审（docs/dev/review.md）：每做完一轮，通知这台机器上 cca 的接收进程（经 Unix socket）旁路读取会话落盘 `.jsonl`
-// （含子代理）和工作区真实 Diff；读不到落盘记录时回退交 `rows`。评审回来了在对话里显示出来（`finding` 交不交给 Claude 由用户定：
-// 输入框上面两个按钮，按了交给的马上写进对话，没按的在用户提交下一句话时问一句；`notice` 仅提醒用户留意）。
-// 状态栏里多一段：用的模型、账号和上一轮的结果。`/reviewer` 打开一个窗口，接着评审的那个对话问它；`/reviewer --model …` 换它用的模型。
+// （含子代理）和工作区真实 Diff；读不到落盘记录时回退交 `rows`。一轮做到一半时它自己接着读记录、到了时候也评，所以开着评审的会话里一直
+// 等着它的 `/next`（`watch`）。评审回来了在对话里显示出来（`finding` 交不交给 Claude 由用户定：输入框上面两个按钮，按了交给的马上写进
+// 对话，没按的在用户提交下一句话时问一句；`notice` 仅提醒用户留意）。
+// 状态栏里多一段：用的模型、账号和上次的结果。`/reviewer` 打开一个窗口，接着评审的那个对话问它；`/reviewer --model …` 换它用的模型。
 import type { Register } from 'claude-code'
 
 // 旁路读不到 `.jsonl` 时回退 `rows` 的截断上限：正文、副作用工具参数、只读工具参数、工具结果
@@ -38,6 +39,8 @@ type Chat = { v: number; from: number; lines: Line[] }
 type Next = {
   busy?: boolean
   talking?: boolean
+  // 开着评审：一轮做到一半时也会评，接着等
+  watch?: boolean
   say?: string
   bar?: string
   last?: string
@@ -70,7 +73,7 @@ let handing: Promise<unknown> | undefined
 let era = 0
 // 输入框上面的那一行（正在评审）
 let band = ''
-// 状态栏里的那一段，和上一轮的结果（isWarning：有问题、没评成）
+// 状态栏里的那一段，和上次的结果（isWarning：有问题、没评成）
 let bar = ''
 let last = ''
 let isWarning = false
@@ -193,7 +196,9 @@ function tell($: any, d: Next) {
 
 // 告诉接收进程现在的记录在哪：文件里已经有的是以前的
 async function hello($: any) {
-  tell($, await post($, { op: 'hello', transcript: await transcriptOf($) }))
+  const a = await post($, { op: 'hello', transcript: await transcriptOf($) })
+  tell($, a)
+  listen($, a)
 }
 
 // /clear、换到别的对话以后还没说过的：交别的以前先说
@@ -221,7 +226,7 @@ async function turn($: any) {
     a = await post($, { op: 'turn', rows })
   }
   tell($, a)
-  if (a.busy === true) void poll($)
+  listen($, a)
 }
 
 // `/reviewer` 后面写的是改设置（像 cca reviewer 那样写的）还是要问评审的话：- 开头的；codex、agy、off（可以带 :账号）后面没别的、跟着 - 开头的
@@ -230,7 +235,12 @@ function isSetting(args: string): boolean {
   return first.startsWith('-') || (/^(codex|agy|off)(:|$)/i.test(first) && (second === undefined || second.startsWith('-')))
 }
 
-// 等评审的结果、它答你的话，等到都没有了为止
+// 有要等的（评着、答着，或者开着评审：一轮做到一半时评出来的也从这里来）就等着
+function listen($: any, d: Next) {
+  if (d.busy === true || d.talking === true || d.watch === true) void poll($)
+}
+
+// 等评审的结果、它答你的话，等到没有要等的了为止
 async function poll($: any) {
   isAgain = true
   if (isPolling) return
@@ -242,7 +252,7 @@ async function poll($: any) {
         const r = await $.http.fetch('http://localhost/next', { socketPath: sock, timeoutMs: 600000 })
         const d: Next = JSON.parse(r.text || '{}')
         await show($, d)
-        if (d.busy !== true && d.talking !== true) break
+        if (d.busy !== true && d.talking !== true && d.watch !== true) break
       }
     }
   } catch {
@@ -439,7 +449,7 @@ async function ask($: any, text: string) {
     const a = await post($, { op: 'ask', text, ...(transcript ? { transcript } : { rows: await fresh($) }) })
     tell($, a)
     await hear($, a.chat)
-    if (a.talking === true) void poll($)
+    listen($, a)
   } catch {
     chat = { ...chat, lines: [...chat.lines, { w: 'note', t: '没问成：评审的接收进程不在了，重新打开这个会话就有了' }] }
     tell($, { bar: '' })
@@ -579,7 +589,8 @@ export const register: Register = (on) => {
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
-    if (sock && e.agentId === undefined && e.reason === 'answer') void queue(() => turn($))
+    // 没做完就停了的（打断、出错）不评：告诉它这一轮不接着看了
+    if (sock && e.agentId === undefined) void queue(async () => (e.reason === 'answer' ? turn($) : tell($, await post($, { op: 'stopped' }))))
     return r
   }).catch(($, e, next) => next(e))
 

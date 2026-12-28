@@ -190,8 +190,8 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     var attachable: Bool { state == .ok }
 }
 
-/// 并行评审（9.1 的 `review`）：Codex、Antigravity 的会话每做完一轮评审看一遍，有意见时等用户定交不交给会话里的模型
-/// （`cca remote review … pass|decline`；在会话里是下一句话开头写 `+评审`），交的随会话的下一句话带去。开着评审的会话（三种工具的）还说谁在评，
+/// 并行评审（9.1 的 `review`）：Codex、Antigravity 的会话每做完一轮（做很久的一轮，中途也看）评审看一遍，有意见时等用户定交不交给会话里的模型
+/// （`cca remote review … pass|decline`；在会话里是下一句话开头写 `+评审`），交的它还在做就接着带去，停着就随下一句话带去。开着评审的会话（三种工具的）还说谁在评，
 /// 可以让它从头开始（`cca remote review … new`）
 struct RemoteReview: Decodable, Sendable, Equatable {
     /// 交给谁：会话里的模型（Codex 的会话是 ChatGPT，Antigravity 的是 Gemini；cca 给的名字）

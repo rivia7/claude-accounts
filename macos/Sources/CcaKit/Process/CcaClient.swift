@@ -219,7 +219,7 @@ enum CcaCommand: Sendable, Hashable {
     /// 各处都照它显示。空的是去掉。不用同意。要 `hello.remote_rename` 和会话的 `can_rename`。
     case remoteRename(session: String, alias: String)
     /// 定一个会话里并行评审等着的意见交不交给会话里的模型（`cca remote review <会话的 id> pass|decline [意见的编号…]`，PROTOCOL 9.2，4.1.6 起）：
-    /// 这台 Mac 上的、别的机器上能操作的 Codex、Antigravity 会话；编号是 9.1 的 `review.items[].id`（没写是等着的全部）。交的随会话的下一句话带去。
+    /// 这台 Mac 上的、别的机器上能操作的 Codex、Antigravity 会话；编号是 9.1 的 `review.items[].id`（没写是等着的全部）。交的等会话的模型接着做时带去。
     /// 不用同意。要 `hello.remote_review` 和会话的 `review`
     case remoteReview(session: String, send: Bool, ids: [Int])
     /// 让一个会话的并行评审从头开始（`cca remote review <会话的 id> new`，PROTOCOL 9.2，4.1.6 起）：它的对话不接着了，下一轮起一个新的。这台 Mac 上的、

@@ -93,7 +93,7 @@
   什么都不回，说完就关。转接进程只把 `NOTIFY` 往别的机器转（`NOTIFY_REQ` 不转：别的机器推不了通知到这台的会话里；`NOTIFIED` 也就只回
   这台机器上说的）。接入端只认经中转接上的（`Wire::Far`；这台机器上接着的不弹，免得一条通知
   弹两次），再清理、限流一遍，攒着等终端上不在一条序列、一个字的半中间（`Scanner::idle`、`mid_char`）时写成终端的通知序列（`note_seq`：
-  `TERM_PROGRAM` 是 iTerm2 时 OSC 9，别的 OSC 777 的 notify；标题里的分号换成全角的）。界面 App 的终端认 OSC 777 / OSC 9，弹成 macOS 通知（PROTOCOL 9.3，
+  `TERM_PROGRAM` 是 iTerm2 时 OSC 9，别的 OSC 777 的 notify；标题里的分号换成全角的）。并行评审有意见时宿主自己推一条同样的（不经 `NOTIFY_REQ`，这台机器上不弹：push.md「评审有意见的通知」）。界面 App 的终端认 OSC 777 / OSC 9，弹成 macOS 通知（PROTOCOL 9.3，
   `RemoteNotifier`）。iOS 的 App 直接认 `NOTIFY`（CcaRemoteKit 的 `Note`、`NoteBudget`，和这里一样清理、限流），在前台时也弹（docs/dev/ios.md「App」的
   `Notifier`）；App 被挂起（锁屏、切到别的 App）、没开着时经推送到（APNs，docs/dev/push.md：宿主封给手机，Team 的服务器转给维护者的服务器上的推送网关）。网页端（手机）还不弹：页面不认这个帧，照旧
 - 会话的内容简介（2026-12-02 维护者要的「在可以接入的会话中展示每个会话的内容简介」）：就是会话的标题。`remote list` 一行的最后（`“…”`）、

@@ -916,7 +916,7 @@ private struct RemoteSessionLine: View {
 }
 
 /// 评审等着定的意见（`remote list --json` 的会话的 `review`，PROTOCOL 9.1；Codex、Antigravity 的会话，这台 Mac 能操作的才有）：一行说几条、等着定交不交给谁，
-/// 后面接第一条（放不下的截掉，鼠标指着看列出来的几条），右边「交给 ChatGPT」「不交」（`cca remote review`：定的是列出来的这几条，交的随会话的下一句话带去）。
+/// 后面接第一条（放不下的截掉，鼠标指着看列出来的几条），右边「交给 ChatGPT」「不交」（`cca remote review`：定的是列出来的这几条，交的等会话的模型接着做时带去）。
 /// 会话那一行底下、接着它的终端上面各一行；不画框、不上色，和别的说明一样是一行字
 struct RemoteReviewStrip: View {
     @Environment(AppModel.self) private var model

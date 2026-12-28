@@ -1,7 +1,8 @@
 //! 评审的那个进程：照平时那样经 cca 启动的 Codex（`codex app-server`）或 Antigravity（`agy acp`），两头一行一个 JSON（JSON-RPC）；
 //! Claude Code 是伪终端里的交互会话，经它的 mod 交话、收回话（claude.rs），收到的也照一行一个 JSON 转过来。
 //! 一个会话一个对话：头一次给它规矩、前面的记录和这一轮，之后每次只给新的一轮（连同宿主机实测的工作区文件变更、上一轮问题的销项复核）；
-//! 用户也能接着问它（`Talk`）。闲久了进程先结束，下次把原来的对话接回来；接不回来、说不下去了、换了账号、对话快满了、它自己压缩过了就从头来。
+//! 一轮做到一半、刚要动手时也会请它看（`When`），那时它可以说「还早」；用户也能接着问它（`Talk`）。闲久了进程先结束，下次把原来的对话接
+//! 回来；接不回来、说不下去了、换了账号、对话快满了、它自己压缩过了就从头来。
 //! 一条消息、一个对话里送多少照模型的窗口（`Fit`），一条放不下的分几条送（`words`）。
 //!
 //! 它在项目的副本里干活（review.rs 的 `Desk`、copy.rs）：随便编译、跑测试，动不了用户的项目，命令不联网。
@@ -12,6 +13,7 @@ use super::copy::Copy;
 use super::diff::{Touched, WorkspaceTracker};
 use super::record::{last_entries, tame, Cut, Part, PART};
 use super::transcript::{compacted_since, Format};
+use super::watch::{How, When};
 use super::{Desk, Knobs};
 use crate::cmd::kid::{self, brief, one_line};
 use crate::cmd::remote::spawn::keep_env;
@@ -19,7 +21,7 @@ use crate::core::base::SELF_PATH;
 use crate::core::tool::{Kind, Tool, EFFORTS};
 use crate::py::obj::{Dict, V};
 use crate::py::proc::{self, getenv};
-use crate::py::time::monotonic;
+use crate::py::time::{monotonic, time};
 use crate::py::{fs, json, path};
 use crate::{dict, list, re};
 use std::io::Write;
@@ -77,10 +79,11 @@ const REFUSED_MAX: usize = 8;
 const SHOW_GAP: f64 = 0.4;
 
 /// 规矩；`{web}` 照账号能不能查网页换
-const RULES: &str = "你是评审。另一个 AI 编程助手（{who}）在替用户干活，它每做完一轮，你就查这一轮有没有真的问题。你的意见先给用户看，用户选了交，才转给 {model}。
+const RULES: &str = "你是评审。另一个 AI 编程助手（{who}）在替用户干活，它每做完一轮，你就查这一轮有没有真的问题；一轮很长时，刚要动手、做到一半也会请你看。你的意见先给用户看，用户选了交，才转给 {model}。
 
 ## 你会收到
 - <record>：这一轮的记录，有用户说的、它说的、它和子代理用的工具和结果。文件有改动时还有 <workspace_diff>：从磁盘上实测的变更。
+- 最后一行说这一次评什么：做完了的一轮、一轮里已经做完的部分，还是它打算怎么做。只评那一行说的。
 - 内容多时分几条发：说了「后面还有」的那几条只回一行 OK，都发完了再评审。
 - 太长的地方会省略，省略处都写明了：看得到多少评多少，不要把「记录不完整」「没看到某一段」写成意见或者【待核实】。例外只有一种：我发的消息里有一行 <truncated 数字 bytes>，说明有一部分没送到，这时不要评审，只回一行 INPUT_CUT（你读文件时看到的不算；记录里原来就有的会写成 <\\truncated，也不算）。
 
@@ -133,8 +136,22 @@ const NO_WEB: &str = "网页也查不了：拿不准的外部接口、参数写�
 
 /// 没有要说的时候它回的
 const CLEAN: &str = "NO_FINDINGS";
+/// 做到一半时请它看，它看手上这一块还没做完、现在评不出来的时候回的
+const EARLY: &str = "TOO_EARLY";
 /// 每次最后说的一句：规矩在很前面，中间隔着整轮的记录和变更，挨着材料的结尾再说一次最容易写走样的
 const NOW: &str = "评审这一轮，照规矩写：头一行说用户看得懂的话，细节写短；没有要写的只回一行 NO_FINDINGS";
+/// 一轮做完了，前面的中途评过了
+const NOW_REST: &str = "它这一轮做完了：评审接着的这一截，也看看整轮合起来是不是用户要的、说做完的是不是真的做完了。照规矩写：头一行说用户看得懂的话，\
+细节写短；没有要写的只回一行 NO_FINDINGS";
+/// 一轮做到一半时的（后面接不接 `MAY_WAIT` 看它还能不能说还早）、刚要动手时的
+const NOW_MID: &str =
+    "中途看一次：它这一轮还没做完，只评到这里为止已经做完的部分，还没做的、正在改的不写。照规矩写：头一行说用户看得懂的话，\
+细节写短；没有要写的只回一行 NO_FINDINGS";
+const MAY_WAIT: &str = "；要是手上这一块正改到一半，现在评不出对错，只回一行 TOO_EARLY，晚一点再请你看";
+const NOW_PLAN: &str =
+    "先评它打算怎么做：它看了一阵，刚要动手改（所以没有变更给你；这不算简单的一轮）。照记录里它的打算去项目里查证，只写方向上的问题：\
+理解错了用户要的、漏了哪一样、多做了用户没要的、照这样改会弄坏别的地方；具体的代码还没写好，不评。照规矩写：头一行说用户看得懂的话，\
+细节写短；没有要写的只回一行 NO_FINDINGS";
 /// 一条消息没收全时它回的，和这时没评成的原因
 const CUT: &str = "INPUT_CUT";
 const CUT_WHY: &str = "送给它的内容没有收全";
@@ -181,10 +198,12 @@ pub struct Actual {
 }
 
 /// 一次评审
+#[derive(Clone)]
 pub struct Job {
     /// 第几次（换了对话、关掉了以后，以前那几次的结果不要）
     pub no: u64,
     pub who: Who,
+    pub when: When,
     pub part: Part,
     /// 这一轮会话去过的地方（测工作区变更用）
     pub touched: Touched,
@@ -227,6 +246,12 @@ pub struct Answer {
     pub to: usize,
     /// 意见；空的是没有要说的。Err 是没评成的原因
     pub said: Result<String, String>,
+    /// 这一次没有结论（中途的）：它说还早，工作区没有变更、没有请它看
+    pub skip: Option<How>,
+    /// 看的是什么时候的项目（`time()`）
+    pub at: f64,
+    /// 意见里说的地方（`文件:行`），那以后又改过的
+    pub moved: Vec<String>,
     /// 它没看全的
     pub cut: Cut,
     /// 用了多久（秒）
@@ -1239,12 +1264,19 @@ fn clean_said(said: &str, max: usize) -> Result<String, String> {
     })
 }
 
-/// 它的意见：没有要说的（回了 `CLEAN`）是空的。什么都没说是 Err：算没评成
+/// 它的意见：没有要说的（回了 `CLEAN`）是空的，说还早的是 `EARLY`（连意见一起写了的照意见算）。什么都没说是 Err：算没评成
 fn findings(said: &str) -> Result<String, String> {
     if has_line(said, CLEAN) {
         return Ok(String::new());
     }
-    clean_said(said, SAID_MAX)
+    if !has_line(said, EARLY) {
+        return clean_said(said, SAID_MAX);
+    }
+    let rest: Vec<&str> = said.lines().filter(|l| !has_line(l, EARLY)).collect();
+    if !rest.iter().any(|l| l.trim_start().starts_with("- ")) {
+        return Ok(EARLY.into());
+    }
+    clean_said(&rest.join("\n"), SAID_MAX)
 }
 
 /// 给它看的一段：前面的话、包着它的标签（没有的是空的）、内容
@@ -1288,7 +1320,7 @@ fn pieces<'a>(job: &'a Job, fresh: bool, place: &str, [back, turn, diff]: [&'a s
     }
     if let Some(prev) = job.verify.as_deref().filter(|s| !s.trim().is_empty()) {
         let prev = format!(
-            "上一轮你指出了下面的确凿问题（用户看过以后转交给了 {model}）：\n<previous_findings>\n{}\n</previous_findings>\n\
+            "你前面指出了下面的确凿问题（用户看过以后转交给了 {model}）：\n<previous_findings>\n{}\n</previous_findings>\n\
 逐条照现在的文件核实，不要只看它怎么说：修好了，或者它不改的理由站得住，就不用再提；没修好、只修了一半、改出了新问题，或者理由站不住，再写成一条意见，头一行照样讲清现在会出什么错。这一轮还没处理到的不用催。",
             tame(prev.trim())
         );
@@ -1301,11 +1333,33 @@ fn pieces<'a>(job: &'a Job, fresh: bool, place: &str, [back, turn, diff]: [&'a s
         );
         out.push(Piece::plain(no));
     }
-    out.push(Piece { lead: "这一轮的记录：\n", tag: "record", body: turn.into() });
-    out.push(Piece {
-        lead: "这一轮宿主机实测的工作区文件变更（直接从磁盘测得）：\n", tag: "workspace_diff", body: diff.into()
-    });
+    if let Some(ask) = job.part.opening.as_ref().filter(|_| fresh) {
+        out.push(Piece { lead: "这一轮是用户的这句话开始的：\n", tag: "record", body: ask.said.as_str().into() });
+    }
+    let rest = job.part.opening.is_some();
+    let lead = match (job.part.read == Some(job.part.from), rest) {
+        (true, _) => "接着的记录（你上次看到的那一截还没评过：记录不再给，这一次连它一起评）：\n",
+        (_, true) => "这一轮接着的记录（前面的评过了）：\n",
+        _ => "这一轮的记录：\n",
+    };
+    out.push(Piece { lead, tag: "record", body: turn.into() });
+    let lead = if rest {
+        "上次评过以后宿主机实测的工作区文件变更（直接从磁盘测得；没提交的文件给的是和最近一次提交比的全部改动，已经评过的也在里面）：\n"
+    } else {
+        "这一轮宿主机实测的工作区文件变更（直接从磁盘测得）：\n"
+    };
+    out.push(Piece { lead, tag: "workspace_diff", body: diff.into() });
     out
+}
+
+/// 最后说的一句：这一次评什么
+fn now(job: &Job) -> String {
+    match job.when {
+        When::End if job.part.opening.is_some() => NOW_REST.into(),
+        When::End => NOW.into(),
+        When::Mid { early } => format!("{NOW_MID}{}", if early { MAY_WAIT } else { "" }),
+        When::Plan => NOW_PLAN.into(),
+    }
 }
 
 /// 工作区变更最多留 max 个字节：留前面的（先是改了哪些文件），写明省略了多少
@@ -1398,9 +1452,10 @@ fn words(job: &Job, fresh: bool, place: &str, fit: Fit) -> (Vec<String>, Cut) {
         back = last_entries(back, back.len() / 10 * 9);
         all = make(back, &turn, &diff);
     }
+    let now = now(job);
     match &mut all[..] {
-        [one] => one.push_str(&format!("\n\n（现在{NOW}）")),
-        many => number_them(many, NOW),
+        [one] => one.push_str(&format!("\n\n（现在{now}）")),
+        many => number_them(many, &now),
     }
     (all, cut)
 }
@@ -1467,6 +1522,48 @@ struct Past {
     window: usize,
     /// 它自己压缩过
     compacted: bool,
+}
+
+/// 评了一份
+#[derive(Default)]
+struct Judged {
+    said: String,
+    cut: Cut,
+    skip: Option<How>,
+    moved: Vec<String>,
+}
+
+/// 意见里说的地方（`文件:行`，项目 root 里的），那以后又改过的：at（拿项目的时候）以后写过、那几行也不在里面了（照评审的副本 copy 里的比；
+/// 副本里没有的，写过就算），或者文件没了
+fn moved(said: &str, root: &str, copy: &str, at: f64) -> Vec<String> {
+    let near = |text: &str, line: usize| -> Vec<String> {
+        let lines = text.lines().skip(line.saturating_sub(3)).take(5);
+        lines.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    };
+    let changed = |file: &str, line: usize| {
+        let rel = [copy, root].iter().find_map(|d| file.strip_prefix(&format!("{d}/"))).unwrap_or(file);
+        let now = path::join(root, rel);
+        if rel.starts_with('/') || !path::exists(&path::dirname(&now)) {
+            return false; // 不是项目里的，写错了的
+        }
+        let Ok(st) = std::fs::metadata(&now) else { return path::exists(&path::join(copy, rel)) };
+        if st.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_none_or(|t| t.as_secs_f64() <= at) {
+            return false;
+        }
+        let read = |p: &str| std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let (Some(then), Some(now)) = (read(&path::join(copy, rel)), read(&now)) else { return true };
+        let then = near(&then, line);
+        let now: Vec<&str> = now.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        !then.is_empty() && !now.windows(then.len()).any(|w| w.iter().zip(&then).all(|(a, b)| a == b))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for m in re!(r"([\w./@+~-]*[\w@+-]\.\w+):(\d{1,7})\b").finditer(said) {
+        let place = m.g(0).to_string();
+        if !out.contains(&place) && changed(m.g(1), m.g(2).parse().unwrap_or(0)) {
+            out.push(place);
+        }
+    }
+    out
 }
 
 /// 没评成是因为送给它的太多：它没收全，或者过了型号的窗口（agy、Codex、各家的接口各有各的说法）
@@ -1560,11 +1657,11 @@ impl Worker {
         }
     }
 
-    /// 还是请的这个、看到了 from 的那个对话：开着的，或者接回来的（设置里换了模型的跟着换）。没有是 None。它自己压缩过的不拿来评新的一轮，
-    /// 用户问它一句（from 是 None）照样接着：它查到过什么，摘要里还有
-    fn same(&mut self, who: &Who, from: Option<usize>, stop: &AtomicBool) -> Option<&mut Live> {
+    /// 还是请的这个、正好看到了 at 里哪一行的那个对话：开着的，或者接回来的（设置里换了模型的跟着换）。没有是 None。它自己压缩过的不拿来评
+    /// 新的一轮，用户问它一句（at 是空的：看到哪都行）照样接着：它查到过什么，摘要里还有
+    fn same(&mut self, who: &Who, at: &[usize], stop: &AtomicBool) -> Option<&mut Live> {
         let id = who.id();
-        let fits = |i: &str, seen: usize, compacted: bool| i == id && from.is_none_or(|f| f == seen && !compacted);
+        let fits = |i: &str, seen: usize, compacted: bool| i == id && (at.is_empty() || (at.contains(&seen) && !compacted));
         if self.live.as_mut().is_some_and(|l| l.agent.over()) {
             self.close(); // 闲着的时候退出的、被结束的
         }
@@ -1608,10 +1705,13 @@ impl Worker {
         let tap = Tap { no: job.no, words: false, out: &self.out.clone() };
         let wait = || Wait { tap: Some(&tap), ..Wait::new(secs("CCA_REVIEW_WAIT", REVIEW_WAIT), Some(&job.stop)) };
         let (most, place) = (self.most, self.place(job.who.tool.kind != Kind::Agy));
-        // 还是那个账号、它正好看到这里：只给新的。对话快满了、说装不下（它自己压缩过了），就重新起一个，从头给它看
-        if let Some(l) = self.same(&job.who, Some(job.part.from), &job.stop) {
+        // 还是那个账号、它正好看到这里（或者看过这一轮的前一截、没评）：只给新的。对话快满了、说装不下（它自己压缩过了），就重新起一个，
+        // 从头给它看
+        let at: Vec<usize> = [job.part.from].into_iter().chain(job.part.read).collect();
+        if let Some(l) = self.same(&job.who, &at, &job.stop) {
             let fit = l.agent.fit(most);
-            let (new, cut) = words(job, false, if l.place == place { "" } else { &place }, fit);
+            let rest = (l.seen != job.part.from).then(|| Job { part: job.part.since(l.seen), ..job.clone() });
+            let (new, cut) = words(rest.as_ref().unwrap_or(job), false, if l.place == place { "" } else { &place }, fit);
             if l.agent.holds(&new, fit) {
                 match l.agent.ask(&new, &wait()) {
                     Ok(said) if said.is_empty() && l.agent.compacted => {
@@ -1654,26 +1754,43 @@ impl Worker {
         }
     }
 
-    fn review(&mut self, job: &mut Job) -> Result<(String, Cut), String> {
+    /// 请它看一次。评的是打算怎么做：不给工作区的变更（下次连同后来的一起给）；做到一半、工作区没有变更的不请它看
+    fn review(&mut self, job: &mut Job) -> Result<Judged, String> {
         self.asked(&job.who);
+        let at = time();
         let changes = self.tracker.capture(job.no, &job.touched);
-        job.part.diff = changes.text;
+        match job.when {
+            When::Mid { .. } if changes.text.trim().is_empty() => {
+                return Ok(Judged { skip: Some(How::Nothing), ..Judged::default() });
+            }
+            When::Plan => {}
+            _ => job.part.diff = changes.text,
+        }
         let _ = self.out.send(Said::Progress { no: job.no, doing: "准备项目的副本".into(), text: None });
         self.settle(&changes.root, &job.stop)?;
         let _ = self.out.send(Said::Progress { no: job.no, doing: String::new(), text: None });
-        loop {
+        let (said, cut) = loop {
             let said = self.one(job);
             self.learn();
             if self.live.is_none() || !said.as_ref().is_err_and(|why| too_big(why)) {
-                return said;
+                break said?;
             }
             // 新的对话里也装不下（模型的窗口小、这一版 agy 一条收得比量过的少）：照它刚报的窗口，没报小的就减半，再换一个从头送
             if self.most.talk >= self.sent.talk {
-                let Some(less) = self.sent.half() else { return said };
+                let Some(less) = self.sent.half() else { break said? };
                 self.most = less;
             }
             self.live = None;
+        };
+        if said == EARLY {
+            // 只有做到一半时许它这么说
+            let mid = matches!(job.when, When::Mid { .. });
+            let early = Judged { cut, skip: Some(How::Early), ..Judged::default() };
+            return if mid { Ok(early) } else { Err(SILENT_WHY.into()) };
         }
+        let copy = self.desk.as_ref().map(|(d, _)| d.work.as_str()).unwrap_or_default();
+        let moved = moved(&said, &self.root, copy, at);
+        Ok(Judged { said, cut, skip: None, moved })
     }
 
     /// 用户问它一句：接着评审的那个对话说；没有、接不回来的从头起一个，先给它看会话的记录
@@ -1694,7 +1811,7 @@ impl Worker {
             format!("{}副本还是上次评审时的样子：要看现在的，读 {} 里的。", self.place(codex), self.root)
         };
         let most = self.most;
-        if let Some(l) = self.same(&t.who, None, &t.stop) {
+        if let Some(l) = self.same(&t.who, &[], &t.stop) {
             let fit = l.agent.fit(most);
             let all = talk_words(t, false, &place, fit);
             if l.agent.holds(&all, fit) {
@@ -1735,18 +1852,20 @@ pub fn work(cwd: String, files: String, asks: Receiver<Ask>, out: Sender<Said>) 
     loop {
         match asks.recv_timeout(idle) {
             Ok(Ask::Review(mut job)) => {
-                let since = monotonic();
-                let (said, cut) = match w.review(&mut job) {
-                    Ok((said, cut)) => {
-                        w.tracker.commit(job.no);
-                        (Ok(said), cut)
-                    }
-                    Err(why) => {
-                        (w.live, w.past) = (None, None);
-                        (Err(why), Cut::default())
-                    }
+                let (since, at) = (monotonic(), time());
+                let got = w.review(&mut job);
+                match &got {
+                    // 工作区的变更给它评过了：下次从这里量起
+                    Ok(j) if j.skip.is_none() && job.when != When::Plan => w.tracker.commit(job.no),
+                    Ok(_) => {}
+                    Err(_) => (w.live, w.past) = (None, None),
+                }
+                let (said, j) = match got {
+                    Ok(mut j) => (Ok(std::mem::take(&mut j.said)), j),
+                    Err(why) => (Err(why), Judged::default()),
                 };
-                let a = Answer { no: job.no, to: job.part.to, said, cut, secs: monotonic() - since };
+                let (no, to, secs) = (job.no, job.part.to, monotonic() - since);
+                let a = Answer { no, to, said, skip: j.skip, at, moved: j.moved, cut: j.cut, secs };
                 if w.out.send(Said::Review(a)).is_err() {
                     break;
                 }
@@ -1789,6 +1908,7 @@ mod tests {
         Job {
             no: 1,
             who: who(agy()),
+            when: When::End,
             part,
             touched: Touched::default(),
             told: Vec::new(),
@@ -1809,6 +1929,79 @@ mod tests {
         assert_eq!(findings("1. a.rs:3 少了 \x1b[31m判断\u{7}\n").unwrap(), "1. a.rs:3 少了 [31m判断");
         assert_eq!(findings(&"字".repeat(SAID_MAX + 1)).unwrap().chars().count(), SAID_MAX + 2);
         assert_eq!(findings("不是没有 NO_FINDINGS 的意思").unwrap(), "不是没有 NO_FINDINGS 的意思");
+        // 做到一半时说还早的；连意见一起写了的照意见算
+        for early in ["TOO_EARLY", "正改到一半。\n\n**TOO_EARLY**\n"] {
+            assert_eq!(findings(early).unwrap(), EARLY, "{early:?}");
+        }
+        assert_eq!(findings("- a.rs:3 会崩\nTOO_EARLY\n").unwrap(), "- a.rs:3 会崩");
+        assert_eq!(findings("说 TOO_EARLY 不合适").unwrap(), "说 TOO_EARLY 不合适");
+    }
+
+    /// 做到一半、刚要动手、中途评过以后做完了：给它看的是哪一截、最后一句说这一次评什么
+    #[test]
+    fn what_it_gets_midway() {
+        let said = |s: &str| Row::said("Claude", s);
+        let ask = Asked { at: 2, said: "【用户】\n做登录\n\n".into(), starts: true };
+        let rows = vec![Row::ask("做登录"), said("先看看"), said("改了 a.rs")];
+        let part =
+            Part { from: 2, to: 5, rows, asks: vec![ask.clone()], read: Some(4), diff: "+新的\n".into(), ..Part::default() };
+        let words = |job: &Job, fresh: bool| words(job, fresh, "", Fit::of_kind(Kind::Agy, 0, Fit::ALL)).0.concat();
+        let all = "【用户】\n做登录\n\n【Claude】\n先看看\n\n【Claude】\n改了 a.rs\n\n";
+        let diff = |lead: &str, more: &str| {
+            format!("{lead}宿主机实测的工作区文件变更（直接从磁盘测得{more}）：\n<workspace_diff>\n+新的\n</workspace_diff>")
+        };
+        for (early, end) in [(true, format!("{NOW_MID}{MAY_WAIT}")), (false, NOW_MID.to_string())] {
+            let job = Job { when: When::Mid { early }, ..job(part.clone()) };
+            let want = format!("这一轮的记录：\n<record>\n{all}</record>\n\n{}\n\n（现在{end}）", diff("这一轮", ""));
+            assert_eq!(words(&job, false), want);
+        }
+        // 上次看到第 4 行、说了还早的那个对话：只给后一截，说清楚前面的也要评
+        let rest = Job { when: When::Mid { early: false }, ..job(part.since(4)) };
+        let lead = "接着的记录（你上次看到的那一截还没评过：记录不再给，这一次连它一起评）：\n<record>\n【Claude】\n改了 a.rs\n\n</record>";
+        assert!(words(&rest, false).starts_with(lead), "{}", words(&rest, false));
+        // 打算怎么做：没有变更给它
+        let plan = Job { when: When::Plan, ..job(Part { diff: String::new(), ..part.clone() }) };
+        assert_eq!(words(&plan, false), format!("这一轮的记录：\n<record>\n{all}</record>\n\n（现在{NOW_PLAN}）"));
+        // 中途评过以后做完了：接着的那一截；从头看的先说清楚这一轮是哪句话开始的
+        let end =
+            job(Part { from: 5, to: 6, rows: vec![said("都好了")], asks: Vec::new(), opening: Some(ask), read: None, ..part });
+        let new = format!(
+            "这一轮接着的记录（前面的评过了）：\n<record>\n【Claude】\n都好了\n\n</record>\n\n{}\n\n（现在{NOW_REST}）",
+            diff("上次评过以后", "；没提交的文件给的是和最近一次提交比的全部改动，已经评过的也在里面")
+        );
+        assert_eq!(words(&end, false), new);
+        let first = words(&end, true);
+        let begun = "这一轮是用户的这句话开始的：\n<record>\n【用户】\n做登录\n\n</record>\n\n";
+        assert!(first.starts_with("你是评审。") && first.ends_with(&format!("{begun}{new}")), "{first}");
+    }
+
+    /// 意见里说的地方，那以后又改过没有：写过、那几行也不一样了才算。别的行改了、整个往下挪了的不算；删掉了的算；没有这个文件、项目外面的不算
+    #[test]
+    fn places_changed_since_it_looked() {
+        let tmp = crate::cmd::review::diff::tests::Tmp::new("moved");
+        let (root, copy) = (path::join(&tmp.0, "p"), path::join(&tmp.0, "c"));
+        let text = |mark: &str| (1..=30).map(|i| format!("{mark}第 {i} 行\n")).collect::<String>();
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_200_000_000);
+        for d in [&root, &copy] {
+            std::fs::create_dir_all(path::join(d, "src")).unwrap();
+            for f in ["src/a.rs", "src/b.rs", "src/gone.rs", "same.rs"] {
+                let p = path::join(d, f);
+                std::fs::write(&p, text("")).unwrap();
+                std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+            }
+        }
+        let at = 1_200_000_100.0;
+        std::fs::write(path::join(&root, "src/a.rs"), text("").replace("第 20 行", "改成了别的")).unwrap();
+        std::fs::write(path::join(&root, "src/b.rs"), format!("新的头\n{}", text(""))).unwrap();
+        std::fs::remove_file(path::join(&root, "src/gone.rs")).unwrap();
+        std::fs::write(path::join(&root, "src/new.rs"), "它自己建的\n").unwrap();
+        let said = format!(
+            "- 会崩\n  `src/a.rs:20`、src/a.rs:5，{root}/src/a.rs:19\n- 漏了 [b](src/b.rs:9) src/gone.rs:3 same.rs:3\n\
+             src/new.rs:1 src/none.rs:4 /etc/hosts.conf:1 1.2:3 http://x.test:80 又说 src/a.rs:20"
+        );
+        let want = ["src/a.rs:20".to_string(), format!("{root}/src/a.rs:19"), "src/gone.rs:3".into(), "src/new.rs:1".into()];
+        assert_eq!(moved(&said, &root, &copy, at), want);
+        assert!(moved(&said, &root, &copy, time() + 60.0) == ["src/gone.rs:3"], "那以后没写过：文件没了的才算");
     }
 
     #[test]
@@ -2240,6 +2433,7 @@ mod tests {
             asks,
             back: "【用户】\n以前的\n\n".repeat(9_000),
             diff: "+一行改动\n".repeat(5_000),
+            ..Part::default()
         };
         let job = job(part);
         for (talk, less) in [(540_000, false), (282_000, true), (137_000, true), (45_000, true)] {

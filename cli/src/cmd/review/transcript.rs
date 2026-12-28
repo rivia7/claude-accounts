@@ -8,9 +8,13 @@
 //!   （`arrived`、`ingest_attachment`、`agy_message`）。
 //!
 //! Codex、agy 的钩子说不清的两件事也照记录认：用户这一次说没说话（agy：`typed`）、钩子说的另一份记录是用户换过去的对话还是旁支（`moved_to`）。
+//!
+//! 一轮做到一半时也读（serve.rs 的 `tick`）：读到的时候顺便认出改了东西、测试跑完、提交、被打断（`take_news`，signs.rs）。
 
 use super::diff::Touched;
 use super::record::{cut_middle, flat, summary_row, Record, Row, NOTE_HEAD, SUMMARY_HEAD};
+use super::signs::{self, Does, Pending};
+use super::watch::Sign;
 use crate::cmd::topic::Titles;
 use crate::core::base::CCA_HOME;
 use crate::py::obj::{Dict, V};
@@ -42,9 +46,8 @@ const TYPED_BACK: u64 = 4 << 20;
 /// Codex 的 rollout 头一行（`session_meta`，带着系统提示）最多读这么多
 const META_MAX: u64 = 4 << 20;
 
-/// 碰过的地方最多记这么多：几处文件夹、文件，命令一共多少字节（几千步的一轮也放得下：后面才去的 worktree 漏了的话，那里的改动就不测了）
-const TOUCHED_PATHS: usize = 2_000;
-const TOUCHED_COMMANDS: usize = 4 << 20;
+/// Claude Code 里用户打断了这一轮：记成用户说的一句，开头是这个（后面可能接着 `for tool use`；2.1.358 的真记录里数过）
+const INTERRUPTED: &str = "[Request interrupted by user";
 
 /// `~/.cca` 下绝不允许当作会话记录去读的私有子目录
 const PRIVATE_DIRS: &[&str] = &["teams", "secrets", "review", "swarm", "core", "policy", "hub"];
@@ -76,19 +79,32 @@ pub struct Typed {
 struct Entry {
     /// 什么时候的（落盘记录里的 `timestamp`，照字面就能比先后）
     at: String,
-    row: Row,
+    what: Got,
+}
+
+enum Got {
+    Row(Row),
+    Sign(Sign),
+}
+
+/// 几个文件里一起读到的
+struct Reading<'a> {
+    out: Vec<Entry>,
+    touched: Touched,
+    pending: Pending,
+    /// 会话的文件夹（写的是不是项目里的照它认）
+    cwd: &'a str,
 }
 
 /// 一个文件里读到的几段：时间只往后走，排到一起以后这个文件自己的先后不变
-struct Batch<'a> {
+struct Batch<'a, 'b> {
     at: String,
-    out: &'a mut Vec<Entry>,
-    touched: &'a mut Touched,
+    to: &'a mut Reading<'b>,
 }
 
-impl<'a> Batch<'a> {
-    fn new(out: &'a mut Vec<Entry>, touched: &'a mut Touched) -> Batch<'a> {
-        Batch { at: String::new(), out, touched }
+impl<'a, 'b> Batch<'a, 'b> {
+    fn new(to: &'a mut Reading<'b>) -> Batch<'a, 'b> {
+        Batch { at: String::new(), to }
     }
 
     /// 读到了这一行（Claude Code、Codex 的时间是 `timestamp`，agy 的是 `created_at`）
@@ -102,55 +118,82 @@ impl<'a> Batch<'a> {
     }
 
     fn went(&mut self, p: &str) {
-        if p.starts_with('/') && self.touched.paths.len() < TOUCHED_PATHS && !self.touched.paths.contains(p) {
-            self.touched.paths.insert(p.to_string());
-        }
+        self.to.touched.went(p);
     }
 
-    /// 用了一个工具：写的哪个文件、跑的什么命令
+    /// 用了一个工具：写的哪个文件、跑的什么命令。返回它干的是什么（改了东西的、把计划交给用户看的，这里已经记下）
     /// 三种工具写文件、跑命令的那几个：Claude Code 的 Write、Edit、Bash，Codex 的 apply_patch（补丁里写着改哪些文件）、exec_command、
     /// shell，和把它们写在一段脚本里的 exec（0.171 起都是它），agy 的 write_file、edit_file（1.5 以前叫 write_to_file、
     /// replace_file_content）、run_command
-    fn used(&mut self, u: &ToolUseItem) {
+    fn used(&mut self, u: &ToolUseItem) -> Does {
+        let cwd = self.to.cwd;
+        let polls = matches!(u.name.as_str(), "wait" | "write_stdin");
+        let mut does = Does { plans: u.name == "ExitPlanMode", polls, ..Does::default() };
         for (k, v) in &u.inputs {
-            match (u.name.as_str(), k.as_str()) {
-                ("Write" | "Edit" | "MultiEdit" | "NotebookEdit", "file_path" | "notebook_path") => self.went(v),
-                ("write_file" | "edit_file", "Path")
-                | ("write_to_file" | "replace_file_content" | "multi_replace_file_content", "TargetFile") => self.went(v),
-                ("exec_command" | "shell" | "local_shell" | "run_command", "workdir" | "working_directory" | "Cwd") => self.went(v),
+            does = does.and(match (u.name.as_str(), k.as_str()) {
+                ("Write" | "Edit" | "MultiEdit" | "NotebookEdit", "file_path" | "notebook_path")
+                | ("write_file" | "edit_file", "Path")
+                | ("write_to_file" | "replace_file_content" | "multi_replace_file_content", "TargetFile") => {
+                    self.went(v);
+                    Does::write(signs::in_project(v, cwd))
+                }
+                ("exec_command" | "shell" | "local_shell" | "run_command", "workdir" | "working_directory" | "Cwd") => {
+                    self.went(v);
+                    continue;
+                }
                 ("apply_patch", "input" | "patch") => self.patched(v),
                 ("exec", "input") => {
-                    self.patched(v);
                     for dir in re!(r#"\bworkdir["']?\s*:\s*["'`]([^"'`\n]+)"#).findall(v) {
                         self.went(dir);
                     }
                     self.ran(v);
+                    self.patched(v).and(signs::script(v, cwd))
                 }
                 ("Bash", "command")
                 | ("exec_command", "cmd")
                 | ("shell" | "local_shell" | "exec_command", "command")
-                | ("run_command", "CommandLine") => self.ran(v),
-                _ => {}
+                | ("run_command", "CommandLine") => {
+                    self.ran(v);
+                    signs::command(v, cwd)
+                }
+                _ => continue,
+            });
+        }
+        for (is, sign) in [(does.writes, Sign::Wrote), (does.plans, Sign::Planned)] {
+            if is {
+                self.sign(sign);
             }
         }
+        does
     }
 
     /// 一份补丁里写着改哪些文件（写在脚本里的，换行可能是 `\n` 两个字符）
-    fn patched(&mut self, patch: &str) {
+    fn patched(&mut self, patch: &str) -> Does {
+        let mut writes = false;
         for p in re!(r"\*\*\* (?:Add File|Update File|Delete File|Move to): ([^\n\\]+)").findall(patch) {
             self.went(p.trim());
+            writes |= signs::in_project(p.trim(), self.to.cwd);
         }
+        Does::write(writes)
     }
 
     fn ran(&mut self, command: &str) {
-        if self.touched.commands.len() + command.len() < TOUCHED_COMMANDS {
-            self.touched.commands.push_str(command);
-            self.touched.commands.push('\n');
+        self.to.touched.ran(command);
+    }
+
+    /// 编号是 id 的调用的结果到了：测试跑完了、提交了的记下
+    fn done(&mut self, id: Option<&str>, said: &str) {
+        if id.is_some_and(|id| self.to.pending.done(id, said)) {
+            self.sign(Sign::Ran);
         }
     }
 
+    fn sign(&mut self, sign: Sign) {
+        self.to.out.push(Entry { at: self.at.clone(), what: Got::Sign(sign) });
+    }
+
     fn push(&mut self, row: Row) {
-        self.out.push(Entry { at: self.at.clone(), row });
+        self.to.out.push(Entry { at: self.at.clone(), what: Got::Row(row) });
     }
 }
 
@@ -186,15 +229,17 @@ impl Format {
 /// agy 调了还没看到结果的工具：结果那一步里没有名字
 #[derive(Default)]
 struct Calls {
-    /// 照先后，结果一步一步写在后面
-    next: VecDeque<String>,
-    /// 放到后台跑的：任务的编号 → 名字
-    tasks: HashMap<String, String>,
+    /// 照先后，结果一步一步写在后面：名字、是不是跑测试、提交的
+    next: VecDeque<(String, bool)>,
+    /// 放到后台跑的：任务的编号 → 同上
+    tasks: HashMap<String, (String, bool)>,
 }
 
 #[derive(Default)]
 pub struct Transcript {
     format: Format,
+    /// 会话的文件夹
+    cwd: String,
     main_path: String,
     main_cur: Option<Cursor>,
     sub_curs: HashMap<String, Cursor>,
@@ -204,27 +249,30 @@ pub struct Transcript {
     sub_prompted: HashSet<String>,
     /// 上次拿走以后，会话碰过的地方（主对话和子代理的都算）
     touched: Touched,
+    /// 在跑的测试、提交；上次拿走以后认出来的（`take_news`）
+    pending: Pending,
+    news: Vec<Sign>,
     /// 会话的标题那几种行
     titles: Titles,
     /// 会话这一轮用的模型（记录里最后写的）：评审和它是同一家的时候说一句
     model: String,
     /// agy：调了还没看到结果的工具
     calls: Calls,
-    /// agy：用户打的字看到哪了（和 `main_cur` 各读各的：一轮还在做的时候只看这个，正文等它停下再收进 `Record`，不然正在做的一轮会拆开评）、
-    /// 看到了还没用掉的几句、最后一句是什么时候打的（一句都没认出来过是 None）
+    /// agy：用户打的字看到哪了（和 `main_cur` 各读各的）、看到了还没用掉的几句、最后一句是什么时候打的（一句都没认出来过是 None）
     typed_cur: Option<Cursor>,
     typed_new: Vec<Typed>,
     typed_at: Option<String>,
 }
 
 impl Transcript {
-    /// 读这种工具的记录
-    pub fn new(format: Format) -> Transcript {
-        Transcript { format, ..Transcript::default() }
+    /// 读这种工具的记录；cwd 是会话的文件夹
+    pub fn new(format: Format, cwd: &str) -> Transcript {
+        Transcript { format, cwd: cwd.to_string(), ..Transcript::default() }
     }
 
-    pub fn format(&self) -> Format {
-        self.format
+    /// 从头来：还不知道读哪份记录
+    pub fn fresh(&self) -> Transcript {
+        Transcript::new(self.format, &self.cwd)
     }
 
     /// 会话的 id：Claude Code 是记录的文件名，Codex 是 rollout 文件名最后的 thread id，agy 是对话的目录名；还不知道是空的
@@ -258,12 +306,17 @@ impl Transcript {
     /// 换成读这个会话的：文件里已经有很多的，只从最后 `HISTORY` 读起
     fn open(&self, p: &str) -> Transcript {
         let main_cur = if allowed_jsonl(p) { history_start(p, HISTORY) } else { None };
-        Transcript { format: self.format, main_path: p.to_string(), main_cur, ..Transcript::default() }
+        Transcript { main_path: p.to_string(), main_cur, ..self.fresh() }
     }
 
     /// 会话碰过的地方，拿走（下次从头记）
     pub fn take_touched(&mut self) -> Touched {
         std::mem::take(&mut self.touched)
+    }
+
+    /// 上次拿走以后读到了什么（watch.rs），照先后；连着一样的只算一次
+    pub fn take_news(&mut self) -> Vec<Sign> {
+        std::mem::take(&mut self.news)
     }
 
     /// agy：用户新打的几句（上次 `typed_done` 以后写进记录的），照先后。钩子分不清用户说了一句和 agy 自己接着干（后台的命令、定时、子代理做完了：
@@ -349,9 +402,10 @@ impl Transcript {
         if self.main_path.is_empty() || !allowed_jsonl(&self.main_path) {
             return false;
         }
-        let mut rows = Vec::new();
-        let mut touched = std::mem::take(&mut self.touched);
-        let mut main = Batch::new(&mut rows, &mut touched);
+        let cwd = self.cwd.clone();
+        let (touched, pending) = (std::mem::take(&mut self.touched), std::mem::take(&mut self.pending));
+        let mut got = Reading { out: Vec::new(), touched, pending, cwd: &cwd };
+        let mut main = Batch::new(&mut got);
         let (from, mut cur) = (self.main_path.clone(), self.main_cur);
         let format = self.format;
         let (titles, model, calls) = (&mut self.titles, &mut self.model, &mut self.calls);
@@ -364,7 +418,7 @@ impl Transcript {
             Format::Agy => ingest_agy_line(&from, line, off, record, &mut main, model, calls),
         });
         if !read {
-            self.touched = touched;
+            (self.touched, self.pending) = (got.touched, got.pending);
             return false;
         }
         self.main_cur = cur;
@@ -372,7 +426,7 @@ impl Transcript {
         for (_, sub_path) in subs {
             let mut cur = self.sub_curs.get(&sub_path).copied();
             let fallback_tag = subagent_tag_from_path(&sub_path);
-            let mut sub = Batch::new(&mut rows, &mut touched);
+            let mut sub = Batch::new(&mut got);
             let read = read_new_lines(&sub_path, &mut cur, |off, line| {
                 self.ingest_sub_line(&sub_path, &fallback_tag, line, off, record, &mut sub)
             });
@@ -380,10 +434,20 @@ impl Transcript {
                 self.sub_curs.insert(sub_path, c);
             }
         }
-        self.touched = touched;
-        rows.sort_by(|a, b| a.at.cmp(&b.at));
-        for r in rows {
-            record.push(r.row);
+        let Reading { mut out, touched, pending, .. } = got;
+        (self.touched, self.pending) = (touched, pending);
+        out.sort_by(|a, b| a.at.cmp(&b.at));
+        for e in out {
+            let sign = match e.what {
+                Got::Row(r) => {
+                    record.push(r);
+                    Sign::Row
+                }
+                Got::Sign(s) => s,
+            };
+            if self.news.last() != Some(&sign) {
+                self.news.push(sign);
+            }
         }
         true
     }
@@ -433,10 +497,11 @@ impl Transcript {
         }
 
         for u in &parsed.uses {
-            out.used(u);
+            let does = out.used(u);
             let side = is_side_effect_tool(&u.name);
             if !u.id.is_empty() {
                 self.sub_tools.insert(u.id.clone(), (u.name.clone(), side));
+                out.to.pending.called(&u.id, does);
             }
             out.push(if side {
                 Row::used(&format!("{label} 用 {}", u.name), &u.inputs, SUB_INPUT_MAX, false)
@@ -452,6 +517,7 @@ impl Transcript {
                 let bad = if r.is_error { "（出错）" } else { "" };
                 out.push(Row::got(&format!("{label} 的 {name} 结果{bad}"), &r.text, SUB_RESULT_MAX, r.is_error));
             }
+            out.done(r.id.as_deref(), &r.text);
         }
     }
 }
@@ -712,6 +778,9 @@ fn ingest_main_line(line: &str, off: u64, record: &mut Record, out: &mut Batch, 
         arrived(&from, &parsed.text, out);
     } else if !parsed.text.is_empty() && !parsed.text.starts_with(NOTE_HEAD) {
         let body = cut_middle(&parsed.text, SAID_MAX);
+        if !claude && parsed.results.is_empty() {
+            out.sign(Sign::Began); // 做到一半时插的话不是这样记的（`ingest_attachment`）
+        }
         out.push(match (claude, parsed.results.is_empty()) {
             (true, _) => Row::said(me, &body),
             (false, true) => Row::ask(&body),
@@ -727,6 +796,10 @@ fn ingest_main_line(line: &str, off: u64, record: &mut Record, out: &mut Batch, 
         if !in_a_script(&d, r) {
             tool_result(&name, &r.text, r.is_error, out);
         }
+        out.done(r.id.as_deref(), &r.text);
+    }
+    if !claude && parsed.text.starts_with(INTERRUPTED) {
+        out.sign(Sign::Stopped);
     }
 }
 
@@ -777,6 +850,10 @@ fn arrived(from: &str, text: &str, out: &mut Batch) {
     let said: Vec<&str> = ["summary", "event", "result"].iter().filter_map(|t| part(t)).collect();
     let said = if said.is_empty() { text.to_string() } else { said.join("\n") };
     out.push(Row::said("后台的通知", &cut_middle(&said, RESULT_MAX)));
+    // 有 status 的是做完了、停掉了（没有的是盯着的命令又说了一行）
+    if part("status").is_some() && out.to.pending.arrived() {
+        out.sign(Sign::Ran);
+    }
 }
 
 /// Claude Code 用脚本（`REPL`）干活时，脚本里跑的一步另写一行（`isVirtual`），成了的结果是空的：给了脚本，在脚本自己的结果里。
@@ -790,13 +867,17 @@ fn unmark(said: &str) -> &str {
     super::unmarked(said)
 }
 
-/// 用了一个工具：记下名字（结果那一行照编号对上）、碰过的地方，写成一段
-fn used_tool(model: &str, u: &ToolUseItem, record: &mut Record, out: &mut Batch) {
-    out.used(u);
+/// 用了一个工具：记下名字（结果那一行照编号对上）、碰过的地方，写成一段。返回它干的是什么
+fn used_tool(model: &str, u: &ToolUseItem, record: &mut Record, out: &mut Batch) -> Does {
+    let does = out.used(u);
     let side = is_side_effect_tool(&u.name);
     let max_in = if side { INPUT_SIDE_EFFECT_MAX } else { INPUT_READ_MAX };
     record.remember_tool(&u.id, &u.name);
+    if !u.id.is_empty() {
+        out.to.pending.called(&u.id, does);
+    }
     out.push(Row::used(&format!("{model} 用 {}", u.name), &u.inputs, max_in, !side));
+    does
 }
 
 fn tool_result(name: &str, text: &str, bad: bool, out: &mut Batch) {
@@ -917,6 +998,7 @@ fn agy_typed(line: &str, typed: &mut Vec<Typed>) -> Option<String> {
 /// - `function_call`（`arguments` 是 JSON）、`custom_tool_call`（`input` 原样）、`local_shell_call`、`web_search_call`：用了工具；
 ///   `function_call_output`、`custom_tool_call_output`：结果，照 `call_id` 对上名字
 /// - `compacted`：压缩上下文以后的摘要；`turn_context`、`token_usage_record` 的 `model`：这一轮用的模型
+/// - `event_msg`：只看一轮开始了（`task_started`：插进正在做的一轮里的一句没有它）、被打断了（`turn_aborted`：这时不调 `Stop` 钩子），别的不要
 ///
 /// 编号用文件和 `ordinal`（没有的用行在哪）：换了一份 rollout 的不会撞上
 fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out: &mut Batch, model: &mut String) {
@@ -928,6 +1010,14 @@ fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out:
             *model = m.to_string();
         }
         return;
+    }
+    if &*ty == "event_msg" {
+        out.row(&d);
+        return match &*pty {
+            "task_started" => out.sign(Sign::Began),
+            "turn_aborted" => out.sign(Sign::Stopped),
+            _ => {}
+        };
     }
     if !matches!(&*ty, "response_item" | "compacted") {
         return;
@@ -1009,9 +1099,11 @@ fn ingest_codex_line(file: &str, line: &str, off: u64, record: &mut Record, out:
             used_tool(me, &ToolUseItem { id, name, inputs }, record, out);
         }
         "function_call_output" | "custom_tool_call_output" => {
-            let name = p.str("call_id").and_then(|id| record.take_tool(&id)).unwrap_or_else(|| "工具".into());
+            let id = p.str("call_id");
+            let name = id.as_ref().and_then(|id| record.take_tool(id)).unwrap_or_else(|| "工具".into());
             let (text, bad) = codex_output(p.get("output"));
             tool_result(&name, &text, bad, out);
+            out.done(id.as_deref(), &text);
         }
         _ => {}
     }
@@ -1044,9 +1136,9 @@ fn ingest_agy_line(file: &str, line: &str, off: u64, record: &mut Record, out: &
     out.row(&d);
     let me = Format::Agy.model();
     if let Some(task) = later {
-        let name = calls.next.pop_front().unwrap_or_else(|| "工具".into());
+        let (name, checks) = calls.next.pop_front().unwrap_or_else(|| ("工具".into(), false));
         tool_result(&name, &format!("放到后台跑了（{}）", path::basename(&task)), false, out);
-        calls.tasks.insert(task, name);
+        calls.tasks.insert(task, (name, checks));
         return;
     }
     match d.str("type").as_deref() {
@@ -1066,18 +1158,22 @@ fn ingest_agy_line(file: &str, line: &str, off: u64, record: &mut Record, out: &
             let list = d.list("tool_calls").map(|l| l.items()).unwrap_or_default();
             for c in list.iter().filter_map(|c| c.as_dict()) {
                 let name = c.str("name").unwrap_or_default().to_string();
-                calls.next.push_back(name.clone());
-                used_tool(me, &ToolUseItem { id: String::new(), name, inputs: args_of(c.get("args"), "args") }, record, out);
+                let u = ToolUseItem { id: String::new(), name, inputs: args_of(c.get("args"), "args") };
+                let does = used_tool(me, &u, record, out);
+                calls.next.push_back((u.name, does.checks));
             }
         }
         Some("SYSTEM_MESSAGE") => agy_message(&content, calls, out),
         Some("ERROR_MESSAGE" | "USER_SETTINGS_CHANGE") => {}
         Some("CHECKPOINT") if !content.trim().is_empty() => out.push(summary_row(&content)),
         Some(_) if !calls.next.is_empty() => {
-            let name = calls.next.pop_front().unwrap_or_default();
+            let (name, checks) = calls.next.pop_front().unwrap_or_default();
             let code = d.get("exit_code").and_then(|c| c.as_int());
             let bad = code.is_some_and(|c| c != 0) || d.str("status").is_some_and(|s| s.contains("ERROR"));
             tool_result(&name, &content, bad, out);
+            if checks {
+                out.sign(Sign::Ran);
+            }
         }
         _ => {}
     }
@@ -1090,12 +1186,15 @@ fn agy_message(content: &str, calls: &mut Calls, out: &mut Batch) {
     let said = said.rsplit_once("</SYSTEM_MESSAGE>").map_or(said, |(s, _)| s).trim();
     let sender = head.split(' ').find_map(|w| w.strip_prefix("sender=")).unwrap_or_default();
     if let Some(m) = re!(r#"^Task id "([^"]+)" (finished|was cancell?ed) with result:\s*"#).search(said) {
-        let name = calls.tasks.remove(m.g(1)).unwrap_or_else(|| "后台的命令".into());
+        let (name, checks) = calls.tasks.remove(m.g(1)).unwrap_or_else(|| ("后台的命令".into(), false));
         // 最后一行是日志在哪
         let text = &said[m.end(0)..];
         let text = text.rsplit_once("\nLog: file://").map_or(text, |(t, _)| t);
         let bad = m.g(2) != "finished" || re!(r"(?m)^Command exited with code -?[1-9]").found(text);
         tool_result(&format!("{name}（{}）", path::basename(m.g(1))), text, bad, out);
+        if checks {
+            out.sign(Sign::Ran);
+        }
     } else if !sender.contains("/task-") && sender != "system" {
         arrived("peer", said, out);
     }
@@ -1170,7 +1269,7 @@ mod tests {
         let mut tr = Transcript::default();
         let mut rec = Record::default();
         assert!(tr.sync(Some(&main_file), &mut rec));
-        let p1 = rec.due().unwrap().turn(usize::MAX).0;
+        let p1 = rec.due(false).unwrap().turn(usize::MAX).0;
         assert!(p1.contains("请帮我重构 auth.rs"), "{p1}");
         assert!(p1.contains("【子代理 abc12345 收到任务】"), "{p1}");
         assert!(p1.contains("【子代理 abc12345 查 Read】"), "{p1}");
@@ -1186,7 +1285,7 @@ mod tests {
         )
         .unwrap();
         assert!(tr.sync(None, &mut rec));
-        let p2 = rec.due().unwrap().turn(usize::MAX).0;
+        let p2 = rec.due(false).unwrap().turn(usize::MAX).0;
         assert!(p2.contains("【Agent 的结果】\n改好了"), "{p2}");
         assert!(!p2.contains("意见"), "{p2}");
     }
@@ -1229,7 +1328,7 @@ mod tests {
         tr.start(Some(&main)); // 同一个会话又说了一声：还没读的照样读
         append(&main, &line("assistant", "u4", 4, "做完了"));
         assert!(tr.sync(Some(&main), &mut rec));
-        let p = rec.due().unwrap().turn(usize::MAX).0;
+        let p = rec.due(false).unwrap().turn(usize::MAX).0;
         assert!(p.starts_with("【用户】\n这一轮\n\n") && p.contains("【Claude】\n做完了"), "{p}");
         assert!(p.contains("new_string: 这一轮的子代理") && !all(&rec).contains("以前的子代理"), "{p}");
 
@@ -1259,7 +1358,7 @@ mod tests {
             "【用户】\n甲\n\n【子代理 a1 收到任务】\n任务\n\n【Claude】\n派出去了\n\n【用户】\n乙\n\n【压缩上下文以后的摘要】\n摘要\n\n\
              【子代理 a1 的 工具 结果（出错）】\n失败了\n\n【Claude】\n都做完了\n\n"
         );
-        assert!(rec.due().unwrap().turn(usize::MAX).0.starts_with("【用户】\n乙\n\n【压缩"), "一轮从用户那句话算起");
+        assert!(rec.due(false).unwrap().turn(usize::MAX).0.starts_with("【用户】\n乙\n\n【压缩"), "一轮从用户那句话算起");
     }
 
     /// 会话去过哪：所在的文件夹（主对话、子代理的）、写过的文件、跑过的命令；只读的文件、工具的结果里写着的不算。拿走以后从头记
@@ -1335,7 +1434,7 @@ mod tests {
     fn what_the_user_typed_in_agy() {
         let tmp = Tmp::new("typed");
         let main = path::join(&tmp.0, "t.jsonl");
-        let open = || Transcript { main_path: main.clone(), ..Transcript::new(Format::Agy) };
+        let open = || Transcript { main_path: main.clone(), ..Transcript::new(Format::Agy, "/w") };
         let one = |text: &str, answered: bool| Some(vec![(text.to_string(), answered)]);
         let mut tr = open();
         assert_eq!(typed(&mut tr), None, "还没有这个文件");
@@ -1378,7 +1477,7 @@ mod tests {
         );
         assert_eq!(typed(&mut tr), one("/Users 没有标签的也认", false));
         // 别的工具的
-        assert_eq!(typed(&mut Transcript { main_path: main.clone(), ..Transcript::new(Format::Codex) }), None);
+        assert_eq!(typed(&mut Transcript { main_path: main.clone(), ..Transcript::new(Format::Codex, "/w") }), None);
         assert_eq!(agy_said("  没有标签 "), "没有标签");
     }
 
@@ -1388,7 +1487,7 @@ mod tests {
         let tmp = Tmp::new("typedback");
         let main = path::join(&tmp.0, "t.jsonl");
         let pad = step(1, 2, "GENERIC", &"x".repeat(TYPED_BACK as usize));
-        let mut tr = Transcript { main_path: main.clone(), ..Transcript::new(Format::Agy) };
+        let mut tr = Transcript { main_path: main.clone(), ..Transcript::new(Format::Agy, "/w") };
         append(&main, &(step(0, 1, "USER_INPUT", "很早以前") + &pad));
         assert_eq!(typed(&mut tr), None, "最后一段里没有用户说的话");
         append(&main, &(step(2, 3, "USER_INPUT", "这一句")));
@@ -1403,7 +1502,7 @@ mod tests {
         let file =
             |conv: &str| path::join_all(&[&tmp.0, "agy", "brain", conv, ".system_generated", "logs", "transcript_full.jsonl"]);
         let opened = |conv: &str| append(&path::join_all(&[&tmp.0, "agy", "presence", &format!("{conv}.lock")]), "");
-        let follow = |p: &str| Transcript { main_path: p.to_string(), ..Transcript::new(Format::Agy) };
+        let follow = |p: &str| Transcript { main_path: p.to_string(), ..Transcript::new(Format::Agy, "/w") };
         let (a, b, side, sub) = (file("a"), file("b"), file("side"), file("sub"));
         append(&a, &(step(0, 1, "USER_INPUT", "头一句") + &step(1, 2, "PLANNER_RESPONSE", "好")));
         append(&b, &step(0, 10, "USER_INPUT", "新的对话"));
@@ -1457,7 +1556,7 @@ mod tests {
         };
         let mut tr = Transcript {
             main_path: rollout("a.jsonl", r#""source":"cli","thread_source":"user""#),
-            ..Transcript::new(Format::Codex)
+            ..Transcript::new(Format::Codex, "/w")
         };
         assert!(tr.moved_to(&rollout("new.jsonl", r#""source":"cli","thread_source":"user""#)));
         assert!(tr.moved_to(&rollout("fork.jsonl", r#""source":"cli","thread_source":"user","forked_from_id":"a""#)));
@@ -1474,7 +1573,7 @@ mod tests {
         let main = path::join(&tmp.0, "t.jsonl");
         let first = step(0, 1, "USER_INPUT", "头一句") + &step(1, 2, "PLANNER_RESPONSE", "好");
         append(&main, &(first.clone() + &first));
-        let (mut tr, mut rec) = (Transcript::new(Format::Agy), Record::default());
+        let (mut tr, mut rec) = (Transcript::new(Format::Agy, "/w"), Record::default());
         assert!(tr.sync(Some(&main), &mut rec));
         assert_eq!(all(&rec), "【用户】\n头一句\n\n【Gemini】\n好\n\n");
         append(&main, &(step(0, 9, "USER_INPUT", "换个说法") + &step(1, 10, "PLANNER_RESPONSE", "重新做了")));
@@ -1541,7 +1640,7 @@ mod tests {
         add(peer);
         let (mut tr, mut rec) = (Transcript::default(), Record::default());
         assert!(tr.sync(Some(&main), &mut rec));
-        let p = rec.due().unwrap();
+        let p = rec.due(false).unwrap();
         assert_eq!(p.back, "【用户】\n早先的\n\n");
         assert_eq!(p.asks.iter().map(|a| a.starts).collect::<Vec<_>>(), [true, false]);
         assert_eq!(
@@ -1582,7 +1681,7 @@ mod tests {
             item(dict! { "type" => "custom_tool_call", "call_id" => id, "name" => "exec", "input" => code });
             item(dict! { "type" => "custom_tool_call_output", "call_id" => id, "output" => List::from_vec(blocks) });
         }
-        let (mut tr, mut rec) = (Transcript::new(Format::Codex), Record::default());
+        let (mut tr, mut rec) = (Transcript::new(Format::Codex, "/w"), Record::default());
         assert!(tr.sync(Some(&main), &mut rec));
         let said = all(&rec);
         for want in [
@@ -1648,7 +1747,7 @@ mod tests {
             add("SYSTEM_MESSAGE", "DONE", message(sender, text));
         }
         add("SYSTEM_MESSAGE", "DONE", said("<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>".into()));
-        let (mut tr, mut rec) = (Transcript::new(Format::Agy), Record::default());
+        let (mut tr, mut rec) = (Transcript::new(Format::Agy, "/w"), Record::default());
         assert!(tr.sync(Some(&main), &mut rec));
         let (_, rest) = all(&rec).split_once("Path: /w/two/a.rs\n\n").map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
         assert_eq!(

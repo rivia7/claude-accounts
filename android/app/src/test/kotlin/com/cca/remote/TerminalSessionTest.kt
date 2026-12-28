@@ -206,7 +206,7 @@ class TerminalSessionTest {
         assertTrue(t.ui.value.reviewDeciding)
         l.reviewAsks[0].third(ReviewDecision.Ok)
         assertFalse(t.ui.value.reviewDeciding)
-        assertEquals("评审的意见定了交给 ChatGPT：随下一句话带去", t.ui.value.reviewSaid)
+        assertEquals("评审的意见定了交给 ChatGPT：它还在做就接着带去，停着就随下一句话带去", t.ui.value.reviewSaid)
         l.onReview(null)
         assertFalse(t.canDecideReview)
         // 断了又接上：先清掉，宿主那时还有的接着说

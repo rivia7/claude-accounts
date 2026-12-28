@@ -1010,7 +1010,7 @@ private final class ReviewScript: @unchecked Sendable {
                 let to = "ChatGPT", pass = a.dropFirst(3).first == "pass"
                 switch script.code {
                 case 0:
-                    let line = pass ? "评审的意见定了交给 \(to)：随下一句话带去" : "评审的意见定了不交给 \(to)"
+                    let line = pass ? "评审的意见定了交给 \(to)：它还在做就接着带去，停着就随下一句话带去" : "评审的意见定了不交给 \(to)"
                     return response(0, [.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: line))], stdout: line + "\n")
                 case 67: return response(67, [.fail(FailEvent(code: .error, message: "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"))])
                 default: return response(script.code, [.fail(FailEvent(code: .error, message: "评审没有回话：等一会儿再试"))])
@@ -1056,7 +1056,7 @@ private final class ReviewScript: @unchecked Sendable {
     check("按「交给 ChatGPT」：cca remote review <会话的 id> pass <列出来的几条的编号>（一样的编号只写一次）；正在定时按钮停用、再按不跑",
           busy && done && asked()[n] == ["remote", "review", sid, "pass", "4"]
               && asked().filter { $0.prefix(2) == ["remote", "review"] }.count == 1, "\(asked().suffix(3))")
-    check("做完：显示 cca 说的那一句，再查一次列表", m.toast?.text == "评审的意见定了交给 ChatGPT：随下一句话带去" && m.toast?.style == .success
+    check("做完：显示 cca 说的那一句，再查一次列表", m.toast?.text == "评审的意见定了交给 ChatGPT：它还在做就接着带去，停着就随下一句话带去" && m.toast?.style == .success
           && asked().last == ["remote", "list", "--json"], "\(String(describing: m.toast))")
     check("查回来的还是那一份（宿主还没换）：那一排收着，不再给", m.remote.doc?.session(sid)?.review == r && m.remoteReview(m.remote.doc!.session(sid)!) == nil)
 

@@ -366,8 +366,13 @@ fn user_pops(done: bool, project: &str) -> bool {
 /// 副标题：账号的别名（CCA_ACCOUNT 是 bash 给会话设的「别名(邮箱)」，括号前那一段）· 项目的文件夹
 pub fn subtitle(dir: &str) -> String {
     let account = getenv("CCA_ACCOUNT").map(|a| a.split('(').next().unwrap_or_default().to_string()).unwrap_or_default();
+    place(&account, dir)
+}
+
+/// 副标题：账号的短名字 · 文件夹
+pub fn place(account: &str, dir: &str) -> String {
     if dir.is_empty() {
-        account
+        account.to_string()
     } else {
         format!("{account} · {}", base(dir))
     }

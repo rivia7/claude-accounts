@@ -51,6 +51,10 @@ pub const MODULE: Module = Module {
         case!(who_may_write_and_who_it_follows),
         case!(codex_sessions_by_their_hooks),
         case!(codex_threads_beside_the_session),
+        case!(looks_while_the_turn_goes_on),
+        case!(looks_at_the_plan_and_comes_back_later),
+        case!(codex_turns_looked_at_midway),
+        case!(agy_turns_looked_at_midway),
         case!(agy_sessions_by_their_plugin),
         case!(agy_going_on_by_itself),
         case!(what_agy_users_say_again_counts),
@@ -416,6 +420,16 @@ impl Mod {
         }
     }
 
+    /// 等到有要给用户看的（中途的说了还早、没评成，也会回一次）
+    fn items(&mut self) -> Value {
+        loop {
+            let d = self.next();
+            if !d["items"].list().is_empty() {
+                return d;
+            }
+        }
+    }
+
     /// 在窗口里问它一句
     fn ask(&mut self, text: &str) -> Value {
         self.ev(&obj! { "v" => 1, "op" => "ask", "text" => text }.compact())
@@ -651,7 +665,7 @@ fn a_turn_is_reviewed(t: &mut Ctx) {
     let item = &d["items"].list()[0];
     assert_eq!(item["title"].str(), "评审（ChatGPT · 乙）说有问题：");
     let id = item["id"].i64();
-    assert!(item["note"].str().starts_with("cca 的并行评审：另一个模型评审了你前面做完的工作"), "{item:?}");
+    assert!(item["note"].str().starts_with("cca 的并行评审：另一个模型评审了你的工作"), "{item:?}");
     // 评审的那个进程：照平时那样经 cca 启动，在项目的副本里；环境只有白名单里的，加上它是谁、cca 的事件写在哪
     let start = &fx.heard("start")[0];
     assert_eq!(start["args"], list!["codex", format!("@{B}"), "--", "app-server"]);
@@ -689,7 +703,7 @@ fn a_turn_is_reviewed(t: &mut Ctx) {
     assert_has(&d["items"].list()[0], obj! { "kind" => "say", "text" => "评审（ChatGPT · 乙）：没发现问题" }, "没有要说的");
     let shown2 = fx.shown(2);
     let verify =
-        "上一轮你指出了下面的确凿问题（用户看过以后转交给了 Claude）：\n<previous_findings>\na.txt:1 写错了\n</previous_findings>";
+        "你前面指出了下面的确凿问题（用户看过以后转交给了 Claude）：\n<previous_findings>\na.txt:1 写错了\n</previous_findings>";
     assert!(shown2.starts_with(verify) && shown2.ends_with(&part(&[(9, "再改一下")])), "项目在哪说过了，不再说：{shown2}");
     let turns = fx.heard("turn");
     assert!(turns[0]["thread"] == turns[1]["thread"] && fx.heard("start").len() == 1);
@@ -857,7 +871,7 @@ fn failures_say_why_and_the_next_turn_tries_again(t: &mut Ctx) {
     let mut s = fx.session();
     s.m.turn(&round(1, "甲 FAIL{usage limit reached}"));
     let d = s.m.next();
-    assert_eq!((said(&d), bar(&d).1), ((false, "评审没成（ChatGPT · 乙）：usage limit reached"), "上一轮没评成"));
+    assert_eq!((said(&d), bar(&d).1), ((false, "评审没成（ChatGPT · 乙）：usage limit reached"), "上次没评成"));
     assert!(d["items"] == list![] && d["warn"].bool());
     assert!(fx.ok(&["reviewer"]).contains("上一次没成：usage limit reached"));
     // 下一轮重新起一个，没评成的那一轮一起评
@@ -874,7 +888,8 @@ fn failures_say_why_and_the_next_turn_tries_again(t: &mut Ctx) {
     let d = s.m.next();
     assert_eq!((said(&d), d["items"].list().len()), ((false, "评审没成（ChatGPT · 乙）：它没有说结论"), 0));
     s.m.turn(&round(4, "丁"));
-    assert_eq!(s.m.next()["items"].list()[0]["text"].str(), "评审（ChatGPT · 乙）：没发现问题");
+    // 前面说的那一条还没定：不说「没发现问题」
+    assert_eq!(s.m.next()["items"].list()[0]["text"].str(), "评审（ChatGPT · 乙）：没发现新的问题");
     assert!(fx.shown(4).ends_with(&part(&[(3, "丙 SAY{}"), (4, "丁")])), "{}", fx.shown(4));
     assert!(fx.ok(&["reviewer"]).contains("评了 2 次，提了 1 次意见"), "没说结论的不算评过");
     // 它自己退出了；cca 没让它启动（额度、会话限制这些）：说得出为什么
@@ -1094,7 +1109,7 @@ fn long_turns_reach_agy_whole(t: &mut Ctx) {
         three[0].contains(&format!("（这一轮太长，下面{less}：每段一行。")) && three[0].contains("【用户】\n重写一遍\n\n"),
         "{less}"
     );
-    let said = format!("评审（Gemini · 丙）：没发现问题（这一轮太长，{less}给它看）");
+    let said = format!("评审（Gemini · 丙）：没发现新的问题（这一轮太长，{less}给它看）");
     assert_eq!(d["items"].list()[0]["text"].str(), said);
     s.m.close();
     fx.gone(&s);
@@ -1333,6 +1348,7 @@ fn a_conversation_that_packs_itself(t: &mut Ctx) {
         // 说有问题的照收；下一轮不接着用它
         let found = format!("评审（{who}）说有问题{PACKED}：");
         assert_eq!(go(3, "丙 SAY{c.rs:1 写错了}", 1), (found, 2, 2), "{tool}");
+        let fine = format!("评审（{who}）：没发现新的问题"); // 第 3 轮说的还没定
         assert_eq!(go(4, "丁", 0), (fine.clone(), 3, 2), "{tool}");
         // 新的对话里也压缩了：照收
         assert_eq!(go(5, "戊", 2), (format!("{fine}{PACKED}"), 4, 4), "{tool}");
@@ -1426,7 +1442,7 @@ fn model_effort_and_fast(t: &mut Ctx) {
     let mut s = fx.session();
     let d = s.m.turn(&round(1, "甲"));
     assert_eq!(bar(&d), ("评审 gpt-6.3-astra xhigh Fast · 乙", "评审中", false));
-    assert_eq!(bar(&s.m.next()), ("评审 gpt-6.3-astra xhigh Fast · 乙", "上一轮没问题", false));
+    assert_eq!(bar(&s.m.next()), ("评审 gpt-6.3-astra xhigh Fast · 乙", "上次没问题", false));
     let open = &fx.heard("open")[0]["params"];
     let usual =
         obj! { "model" => "gpt-6.3-astra", "serviceTier" => "priority", "config" => obj! { "model_reasoning_effort" => "xhigh" } };
@@ -1437,10 +1453,10 @@ fn model_effort_and_fast(t: &mut Ctx) {
     assert_eq!(saved(), Some(obj! { "codex" => obj! { "model" => "gpt-6.2-sol", "effort" => "max" } }));
     assert!(set(&[]).starts_with("Claude Code 的会话由谁评审：ChatGPT（乙），用 gpt-6.2-sol · max · Fast\n"));
     s.m.turn(&round(2, "乙 SAY{有一条}"));
-    assert_eq!(bar(&s.m.next()), ("评审 gpt-6.2-sol high · 乙", "上一轮有问题", true));
+    assert_eq!(bar(&s.m.next()), ("评审 gpt-6.2-sol high · 乙", "上次有问题", true));
     assert_eq!((with(1), with(2)), (list![Value::Null, Value::Null, Value::Null], list!["gpt-6.2-sol", "high", "default"]));
     s.m.turn(&round(3, "丙 SAY{【待核实】不好说}"));
-    assert_eq!(bar(&s.m.next()).1, "上一轮有待核实的");
+    assert_eq!(bar(&s.m.next()).1, "上次有待核实的");
     assert!(with(3) == with(1) && fx.heard("open").len() == 1, "换过了不再换，还是那个对话");
     // agy 的模型编号连着强度；换工具不动 Codex 那一份
     set(&["agy"]);
@@ -1892,6 +1908,15 @@ impl Conv {
         self.step("SYSTEM_MESSAGE", "后台的命令做完了");
     }
 
+    /// 用了一个工具，和它的结果
+    fn uses(&mut self, name: &str, args: Value, result: &str) {
+        let mut step = parse(&agy_step_at(self.n, self.at, "gemini-4-neon", "PLANNER_RESPONSE", ""));
+        step.as_obj_mut().unwrap().insert("tool_calls", list![obj! { "name" => name, "args" => args }]);
+        append(&self.log, &(step.compact() + "\n"));
+        (self.n, self.at) = (self.n + 1, self.at + 1);
+        self.step("GENERIC", result);
+    }
+
     /// 要调模型了（n：这一次接着干的第几次，0 是开头）：钩子回的（交给模型的，给你看的）
     fn calls(&self, h: &mut Hooked, n: i64) -> (String, String) {
         let input = obj! {
@@ -1922,14 +1947,15 @@ impl Conv {
     }
 }
 
-/// agy 的会话里（评审是 ChatGPT）钩子说的：有一条意见、没发现问题、看过了没写记号
+/// agy 的会话里（评审是 ChatGPT）钩子说的：有一条意见、没发现问题（前面说的还没定的是没有新的）、看过了没写记号
 fn agy_found(what: &str) -> String {
     format!("评审（ChatGPT · 乙）说有问题：\n- {what}\n要交给 Gemini 的话，下一句话开头写 +评审；不写就不交")
 }
 const AGY_FINE: &str = "评审（ChatGPT · 乙）：没发现问题";
+const AGY_NO_NEW: &str = "评审（ChatGPT · 乙）：没发现新的问题";
 const AGY_NOT: &str = "评审的意见没交给 Gemini（这句话开头没写 +评审）";
 
-/// Codex 的会话（docs/dev/review.md「Codex、agy 的会话」）：经它的两个钩子，一轮做完（Stop）请评审看；意见在下一句话的钩子里给你看
+/// Codex 的会话（docs/dev/review.md「Codex、agy 的会话」）：经它的钩子，一轮做完（Stop）请评审看；意见在下一句话的钩子里给你看
 /// （systemMessage），不交给模型；下一句话开头写了 +评审 的才交（additionalContext，末尾说清楚记号是什么），看过了还没写的记成没交、下一次
 /// 告诉评审，交了的下一次请它复核。不是启动会话的 cca 的子孙发来的不收；cca 退出了就收场
 fn codex_sessions_by_their_hooks(t: &mut Ctx) {
@@ -2008,7 +2034,7 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     let t4 = "+评审 照它说的改 b.rs";
     let out = parse(&h.hook(&prompt, &ask(t4)));
     let gave = "评审的意见随这句话交给了 ChatGPT";
-    assert_eq!(out["systemMessage"].str(), format!("评审（Gemini · 丙）：没发现问题\n\n{gave}"));
+    assert_eq!(out["systemMessage"].str(), format!("评审（Gemini · 丙）：没发现新的问题\n\n{gave}"), "上一次的那时还没定");
     assert_eq!(out["hookSpecificOutput"]["hookEventName"].str(), "UserPromptSubmit");
     let model = out["hookSpecificOutput"]["additionalContext"].str();
     let block = "【Gemini 评审了你做完的一轮（用户那一轮说的是「看看 b.rs SAY{b.rs:7 漏了 return}」；那以后你又做完了 1 轮）】\n\
@@ -2026,7 +2052,7 @@ fn codex_sessions_by_their_hooks(t: &mut Ctx) {
     append(&log, &(codex_said(8, "user", t4) + &codex_said(9, "developer", model) + &codex_said(10, "assistant", "b.rs 改好了")));
     assert_eq!(h.hook(&done, &stop), "");
     fx.rounds(&h.id, 4);
-    let verify = "上一轮你指出了下面的确凿问题（用户看过以后转交给了 ChatGPT）：\n<previous_findings>\nb.rs:7 漏了 return\n</previous_findings>";
+    let verify = "你前面指出了下面的确凿问题（用户看过以后转交给了 ChatGPT）：\n<previous_findings>\nb.rs:7 漏了 return\n</previous_findings>";
     let shown = fx.shown(4);
     assert!(shown.starts_with(verify) && shown.contains(&rec("照它说的改 b.rs", "b.rs 改好了")), "{shown}");
     assert!(!shown.contains("cca 的并行评审") && !shown.contains("+评审"), "{shown}");
@@ -2143,14 +2169,14 @@ fn agy_going_on_by_itself(t: &mut Ctx) {
     // 后台的命令做完了，叫醒它几次：头一次给你看，以后只说新的；没有交，也没有记成没交
     for n in 2..5 {
         c.woken();
-        let shown = if n == 2 { agy_found("下标越界") } else { AGY_FINE.into() };
+        let shown = if n == 2 { agy_found("下标越界") } else { AGY_NO_NEW.into() };
         assert_eq!(c.calls(&mut h, 0), only(&shown), "第 {n} 轮");
         c.done(&mut h, "看过结果了");
         assert_eq!(fx.rounds(&id, n)["offered"].i64(), 1, "接着等");
     }
     // 技能的斜杠命令：照样做一轮、照样评
     c.says("/lint a.rs");
-    assert_eq!(c.calls(&mut h, 0), only(AGY_FINE));
+    assert_eq!(c.calls(&mut h, 0), only(AGY_NO_NEW));
     c.done(&mut h, "查过了");
     fx.rounds(&id, 5);
     // /compact 只压缩：没说的放到下一次
@@ -2159,7 +2185,7 @@ fn agy_going_on_by_itself(t: &mut Ctx) {
     c.stops(&mut h, "TERMINAL_CUSTOM_HOOK");
     c.step("CHECKPOINT", "前面的摘要");
     c.woken();
-    assert_eq!(c.calls(&mut h, 0), only(AGY_FINE));
+    assert_eq!(c.calls(&mut h, 0), only(AGY_NO_NEW));
     // 插进这一轮的两句（钩子看得到时 Gemini 已经接着说了）：没写记号的不算「不交」，写了的交
     c.step("PLANNER_RESPONSE", "跑一遍测试");
     c.says("顺便看看 b.rs");
@@ -2364,7 +2390,7 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     assert_eq!(h.hook(&pre, &ask(1, t1)), "");
     assert_eq!(h.hook(&end, &stopped("NO_TOOL_CALL")), "");
     assert_has(&fx.rounds(&h.id, 1), obj! { "found" => 1, "offered" => 1 }, "");
-    // 还没看到意见（状态栏里写着上一轮有问题）就写了 +评审：等着的都交（进模型），给你看的显示成「⚠ …」，提醒在前面（只说一次）
+    // 还没看到意见（状态栏里写着上次有问题）就写了 +评审：等着的都交（进模型），给你看的显示成「⚠ …」，提醒在前面（只说一次）
     let t2 = "+评审 看看 c.rs";
     append(&tr, &agy_asked(2, t2));
     let out = parse(&h.hook(&pre, &ask(0, t2)));
@@ -2393,7 +2419,7 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     assert_eq!(h.hook(&end, &stopped("NO_TOOL_CALL")), "");
     let shown = fx.shown(2);
     let verify =
-        "上一轮你指出了下面的确凿问题（用户看过以后转交给了 Gemini）：\n<previous_findings>\nb.rs:2 漏了判空\n</previous_findings>";
+        "你前面指出了下面的确凿问题（用户看过以后转交给了 Gemini）：\n<previous_findings>\nb.rs:2 漏了判空\n</previous_findings>";
     let rec = |said: &str, reply: &str| format!("【用户】\n{said}\n\n【Gemini】\n{reply}\n\n");
     let both =
         format!("这一轮的记录：\n<record>\n{}{}</record>", rec("看看 c.rs", "我先看看"), rec(t3, "c.rs 第 5 行写反了，改好了"));
@@ -2422,7 +2448,294 @@ fn agy_sessions_by_their_plugin(t: &mut Ctx) {
     assert_eq!(fx.heard("exit").len(), 1);
 }
 
-/// 一个 Codex 的会话（经它的两个钩子），请 Claude（甲）评审
+// --- 一轮做到一半时（docs/dev/review.md「一轮做到一半时」）------------------------------------------------------------------------------
+
+/// 中途什么时候看，快这么多倍（watch.rs 的 CCA_REVIEW_PACE）：隔一刻钟是 1 秒，动手以前干了 10 分钟是 0.67 秒
+const PACE: &str = "900";
+
+impl Fx {
+    /// 中途也评的会话：等的时间快 PACE 倍。文件夹是一个仓库，里面有一个 a.rs
+    fn midway(t: &mut Ctx) -> Fx {
+        let mut fx = Fx::new(t);
+        fx.sb.set_env("CCA_REVIEW_PACE", PACE);
+        fsx::write(fx.work.join("a.rs"), "fn ok() -> bool { check() }\n");
+        for args in [&["init", "-q"][..], &["add", "."], &["commit", "-q", "-m", "头一次"]] {
+            let mut c = Cmd::new("/usr/bin/git");
+            c.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).cwd(&fx.work).env("HOME", &fx.sb.home);
+            c.output().unwrap().check();
+        }
+        fx
+    }
+
+    /// 改 a.rs：回它的路径
+    fn change(&self, to: &str) -> String {
+        let p = self.work.join("a.rs");
+        fsx::write(&p, format!("fn ok() -> bool {{ {to} }}\n"));
+        p.display().to_string()
+    }
+}
+
+/// Claude Code 的记录里用了一个工具、它的结果（第 n、n + 1 行）
+fn logged_tool(n: u32, name: &str, input: Value, result: &str) -> String {
+    let call = obj! { "type" => "tool_use", "id" => format!("t{n}"), "name" => name, "input" => input };
+    let done = obj! { "type" => "tool_result", "tool_use_id" => format!("t{n}"), "content" => result };
+    logged(&format!("c{n}"), n, "assistant", list![call]) + &logged(&format!("r{n}"), n + 1, "user", list![done])
+}
+
+fn logged_test(n: u32) -> String {
+    logged_tool(n, "Bash", obj! { "command" => "cargo test -q" }, "test result: ok")
+}
+
+/// 「… 14:32 …」里的几点几分；前后要是 head、tail
+fn at_what_time<'a>(s: &'a str, head: &str, tail: &str) -> &'a str {
+    let at = s.strip_prefix(head).and_then(|r| r.split_once(tail)).unwrap_or_else(|| panic!("{s}")).0;
+    assert!(at.len() == 5 && at.as_bytes()[2] == b':', "{s}");
+    at
+}
+
+/// 做到一半时：隔了一阵、改过东西、测试跑完了就评一次，说清楚看的是什么时候的，这一轮里就能交给 Claude。做完了接着评后一截：请它复核交了的，
+/// 只给那以后的记录和变更。被打断的不评，和下一轮一起评；一直没有等到测试跑完的也评
+fn looks_while_the_turn_goes_on(t: &mut Ctx) {
+    let fx = Fx::midway(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+    let log = fx.sb.home.join("0a1b2c3d-0000-4000-8000-000000000003.jsonl");
+    fsx::write(&log, "");
+    let ev = |op: &str| obj! { "v" => 1, "op" => op, "transcript" => log.display().to_string() }.compact();
+    assert!(s.m.ev(&ev("hello"))["watch"].bool(), "开着评审：mod 一直等着");
+    s.m.line("next");
+    let edit = |n: u32, to: &str| logged_tool(n, "Edit", obj! { "file_path" => fx.change(to), "new_string" => to }, "ok");
+    let ask = "改登录 SAY{- 登录恒为真\n  a.rs:1 写死了}";
+    append(&log, &(logged("u1", 1, "user", ask) + &edit(2, "true") + &logged_test(4)));
+    let d = s.m.got();
+    let item = &d["items"].list()[0];
+    assert!(finding(&d) == "- 登录恒为真\n  a.rs:1 写死了" && item["text"].str() == "- 登录恒为真", "{d:?}");
+    let at = at_what_time(item["title"].str(), "评审（ChatGPT · 乙）中途看了 ", " 时的项目，说有问题：");
+    assert!(!d["busy"].bool() && d["watch"].bool() && bar(&d).1 == "上次有问题", "{d:?}");
+    let shown = fx.shown(1);
+    assert!(
+        shown.contains("这一轮的记录：\n<record>\n【用户】\n改登录 ") && shown.contains("+fn ok() -> bool { true }"),
+        "{shown}"
+    );
+    assert!(shown.contains("（现在中途看一次：") && shown.ends_with("只回一行 TOO_EARLY，晚一点再请你看）"), "{shown}");
+    // 交给 Claude：它还在做的这一轮
+    let id = item["id"].i64();
+    let block = format!(
+        "\n\n【ChatGPT 中途评审了你正在做的这一轮（看的是做到一半、{at} 时的项目；用户这一轮说的是「改登录 SAY{{- 登录恒为真」）】\n\
+         <cca-review>\n- 登录恒为真\n  a.rs:1 写死了\n</cca-review>\n\n"
+    );
+    let c = s.m.give(&[id]);
+    assert!(c.contains(&block), "{c}");
+    s.m.pass(&[id], true);
+    // 接着做完了
+    append(&log, &(logged("a9", 9, "assistant", "还差一处") + &edit(10, "check2()") + &logged("a12", 12, "assistant", "都改好了")));
+    assert_eq!(said(&s.m.ev(&ev("turn"))), (true, "评审中（ChatGPT · 乙）…"));
+    let fine = "评审（ChatGPT · 乙）：没发现问题";
+    assert_has(&s.m.next()["items"].list()[0], obj! { "kind" => "say", "text" => fine }, "做完了");
+    let shown = fx.shown(2);
+    let verify = "你前面指出了下面的确凿问题（用户看过以后转交给了 Claude）：\n<previous_findings>\n- 登录恒为真\n";
+    assert!(shown.starts_with(verify) && !shown.contains("改登录"), "{shown}");
+    assert!(shown.contains("\n\n这一轮接着的记录（前面的评过了）：\n<record>\n【Claude】\n还差一处\n\n"), "{shown}");
+    assert!(
+        shown.contains("\n\n上次评过以后宿主机实测的工作区文件变更") && shown.contains("+fn ok() -> bool { check2() }"),
+        "{shown}"
+    );
+    assert!(shown.contains("（现在它这一轮做完了：") && shown.ends_with("没有要写的只回一行 NO_FINDINGS）"), "{shown}");
+    assert_eq!(fx.heard("turn")[0]["thread"], fx.heard("turn")[1]["thread"]);
+    // 改到一半被打断：不看了
+    append(&log, &(logged("u20", 20, "user", "再改一处") + &edit(21, "check3()") + &logged_test(23)));
+    let d = s.m.ev(r#"{"v":1,"op":"stopped"}"#);
+    assert!(!d["busy"].bool() && d["watch"].bool(), "{d:?}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(fx.heard("turn").len(), 2, "做完了的、被打断的都不再看");
+    // 接着说的是新的一轮：没有跑测试的，再等一阵也评；被打断的那一截一起评
+    append(&log, &(logged("u30", 30, "user", "接着改 SAY{- 又写死了}") + &edit(31, "false")));
+    let d = s.m.items();
+    assert_eq!(finding(&d), "- 又写死了");
+    at_what_time(d["items"].list()[0]["title"].str(), "评审（ChatGPT · 乙）中途看了 ", " 时的项目，说有问题：");
+    let shown = fx.shown(3);
+    assert!(
+        shown.contains("【用户】\n再改一处") && shown.contains("【用户】\n接着改 ") && shown.contains("+fn ok() -> bool { false }"),
+        "{shown}"
+    );
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+/// 动手以前干了很久的：刚动手时先评它打算怎么做，没有变更给它，做出来的照样要评。做到一半时它可以说还早：不算评过、不打扰用户，晚一点再看
+/// 一次，只给它没看过的，这一次不许再说还早。没评成的说一声，做完了照样评
+fn looks_at_the_plan_and_comes_back_later(t: &mut Ctx) {
+    let fx = Fx::midway(t);
+    fx.pick("codex");
+    let mut s = fx.session();
+    let log = fx.sb.home.join("0a1b2c3d-0000-4000-8000-000000000004.jsonl");
+    fsx::write(&log, "");
+    let ev = |op: &str| obj! { "v" => 1, "op" => op, "transcript" => log.display().to_string() }.compact();
+    s.m.ev(&ev("hello"));
+    append(&log, &logged("u1", 1, "user", "改登录 SAY{- 理解错了，要改的是注册}"));
+    for n in 2..7 {
+        std::thread::sleep(Duration::from_millis(250));
+        append(&log, &logged(&format!("a{n}"), n, "assistant", format!("看看代码{n}")));
+    }
+    std::thread::sleep(Duration::from_millis(250));
+    let input = obj! { "file_path" => fx.change("true"), "new_string" => "true" };
+    append(&log, &logged_tool(10, "Edit", input, "ok"));
+    let d = s.m.items();
+    assert_eq!(finding(&d), "- 理解错了，要改的是注册");
+    let title = d["items"].list()[0]["title"].str();
+    let at = at_what_time(title, "评审（ChatGPT · 乙）看了 Claude 打算怎么做（", " 时的），说有问题：");
+    let shown = fx.shown(1);
+    assert!(
+        shown.contains("看看代码6") && !shown.contains("<workspace_diff>") && shown.contains("（现在先评它打算怎么做："),
+        "{shown}"
+    );
+    let c = s.m.give(&[d["items"].list()[0]["id"].i64()]);
+    let head = format!("【ChatGPT 评审了你正在做的这一轮打算怎么做（看的是刚要动手、{at} 时的；用户这一轮说的是「");
+    assert!(c.contains(&head), "{c}");
+    // 做到一半：说还早
+    append(&log, &(logged("a12", 12, "assistant", "先改这里 SAY{TOO_EARLY}") + &logged_test(13)));
+    let shown = fx.shown(2);
+    let rest = "接着的记录（你上次看到的那一截还没评过：记录不再给，这一次连它一起评）：\n<record>\n";
+    assert!(shown.starts_with(rest) && !shown.contains("看看代码") && shown.contains("+fn ok() -> bool { true }"), "{shown}");
+    assert!(shown.ends_with("只回一行 TOO_EARLY，晚一点再请你看）"), "{shown}");
+    let note = fsx::wait_for("说还早", T, || {
+        let d = s.m.chat();
+        let last = lines(&d).last().map(|(w, t, _)| (w.to_string(), t.to_string()));
+        last.filter(|(w, t)| w == "note" && t.contains("还没做完"))
+    });
+    // 又跑完一次测试：再看一次
+    append(&log, &(logged("a20", 20, "assistant", "这一块好了") + &logged_test(21)));
+    at_what_time(&note.1, "", " 中途看了一次：手上这一块还没做完，晚一点再评");
+    let d = s.m.items();
+    let one = &d["items"].list()[0];
+    at_what_time(one["text"].str(), "评审（ChatGPT · 乙）中途看了 ", " 时的项目：没发现新的问题"); // 打算怎么做的那一条还没定
+    assert_eq!((one["kind"].str(), d["items"].list().len()), ("say", 1), "说还早的那一次没有打扰用户：{d:?}");
+    let shown = fx.shown(3);
+    assert!(shown.starts_with(rest) && !shown.contains("先改这里") && shown.contains("这一块好了"), "{shown}");
+    assert!(shown.contains("+fn ok() -> bool { true }") && !shown.contains("TOO_EARLY"), "{shown}");
+    assert_eq!(fx.meta(&s)["rounds"].i64(), 2, "说还早的不算评过");
+    // 没评成的：说一声，做完了从那里接着评
+    let input = obj! { "file_path" => fx.change("false"), "new_string" => "false" };
+    append(
+        &log,
+        &(logged("a30", 30, "assistant", "再改一处 FAIL{usage limit reached}")
+            + &logged_tool(31, "Edit", input, "ok")
+            + &logged_test(33)),
+    );
+    assert!(fx.shown(4).starts_with("这一轮接着的记录（前面的评过了）："), "{}", fx.shown(4));
+    fsx::wait_for("没评成", T, || {
+        (s.m.chat()["say"].str() == "中途评审没成（ChatGPT · 乙）：usage limit reached").then_some(())
+    });
+    let added =
+        obj! { "type" => "queued_command", "prompt" => "顺便看看别处 SAY{- 写反了}", "origin" => obj! { "kind" => "human" } };
+    let mut line = parse(&logged("q40", 40, "attachment", ""));
+    line.as_obj_mut().unwrap().insert("attachment", added);
+    append(&log, &(line.compact() + "\n" + &logged("a41", 41, "assistant", "都好了")));
+    s.m.ev(&ev("turn"));
+    let d = s.m.items();
+    assert_eq!((finding(&d), d["items"].list()[0]["title"].str()), ("- 写反了", "评审（ChatGPT · 乙）说有问题："));
+    let shown = fx.shown(5);
+    let begun = "\n\n这一轮是用户的这句话开始的：\n<record>\n【用户】\n改登录 ";
+    assert!(
+        shown.contains(begun) && shown.contains("再改一处") && shown.contains("+fn ok() -> bool { false }"),
+        "从头看的：{shown}"
+    );
+    assert!(shown.contains("（现在它这一轮做完了："), "{shown}");
+    s.m.close();
+    fx.gone(&s);
+    s.launcher.stop().unwrap();
+}
+
+/// Codex 的会话做到一半时：评出来的，用完下一个工具时（PostToolUse）给你看，不交给模型；写了 +评审 的下一句话带去
+fn codex_turns_looked_at_midway(t: &mut Ctx) {
+    let fx = Fx::midway(t);
+    fx.ok_as("codex", &["reviewer", "agy"]);
+    let mut h = fx.hooked("codex");
+    let id = h.id.clone();
+    let sid = "0a1b2c3d-0000-4000-8000-000000000005";
+    let log = fx.sb.home.join(".codex/sessions/2026/12/21").join(format!("rollout-2026-12-21T10-00-00-{sid}.jsonl"));
+    fsx::write(&log, rollout(0, "session_meta", obj! { "id" => sid, "cwd" => fx.work.display().to_string() }));
+    let mut hook = |event: &str, said: &str| {
+        let input = obj! {
+            "session_id" => sid, "transcript_path" => log.display().to_string(), "hook_event_name" => event,
+            "model" => "gpt-6.3-astra", "prompt" => said
+        };
+        h.hook(&codex_hook(event), &input)
+    };
+    let t1 = "改登录 SAY{- 登录恒为真\n  a.rs:1 写死了}";
+    assert_eq!(hook("UserPromptSubmit", t1), "");
+    fx.change("true");
+    let patch =
+        "*** Begin Patch\n*** Update File: a.rs\n@@\n-fn ok() -> bool { check() }\n+fn ok() -> bool { true }\n*** End Patch";
+    let call = obj! { "type" => "custom_tool_call", "name" => "apply_patch", "call_id" => "c1", "input" => patch };
+    let test = obj! { "type" => "function_call", "name" => "exec_command", "call_id" => "c2", "arguments" => r#"{"cmd":"cargo test -q"}"# };
+    let done = |id: &str, ty: &str| obj! { "type" => ty, "call_id" => id, "output" => "ok" };
+    append(&log, &(rollout(1, "event_msg", obj! { "type" => "task_started" }) + &codex_said(2, "user", t1)));
+    append(&log, &(rollout(3, "response_item", call) + &rollout(4, "response_item", done("c1", "custom_tool_call_output"))));
+    append(&log, &(rollout(5, "response_item", test) + &rollout(6, "response_item", done("c2", "function_call_output"))));
+    // 还在做：这一次评完了，等着你定
+    assert_has(&fx.rounds(&id, 1), obj! { "found" => 1, "offered" => 1 }, "中途评的");
+    let out = parse(&hook("PostToolUse", ""));
+    let shown = out["systemMessage"].str();
+    let tail = " 时的项目，说有问题：\n- 登录恒为真\n要交给 ChatGPT 的话，下一句话开头写 +评审；不写就不交";
+    let at = at_what_time(shown, "评审（Gemini · 丙）中途看了 ", tail).to_string();
+    assert!(out.get("hookSpecificOutput").is_none(), "没交给模型：{out:?}");
+    assert_eq!(hook("PostToolUse", ""), "", "只说一次");
+    append(&log, &codex_said(7, "assistant", "改好了"));
+    // 轮到你了：前面的早就滚上去了，再说一遍，不当成看过了没交
+    let again = "Gemini 评审前面说的，还等着你定：\n- 登录恒为真\n要交给 ChatGPT 的话，下一句话开头写 +评审；不写就不交";
+    assert_eq!(parse(&hook("Stop", "")), obj! { "systemMessage" => again });
+    fx.rounds(&id, 2);
+    assert!(
+        fx.shown(2).starts_with("这一轮接着的记录（前面的评过了）：\n<record>\n【ChatGPT】\n改好了\n\n</record>"),
+        "{}",
+        fx.shown(2)
+    );
+    let out = parse(&hook("UserPromptSubmit", "+评审 照它说的改"));
+    let model = out["hookSpecificOutput"]["additionalContext"].str();
+    let head = format!("【Gemini 中途评审了你最近做完的一轮（看的是做到一半、{at} 时的项目；用户那一轮说的是「改登录 SAY{{- 登录恒为真」）】\n<cca-review>\n");
+    assert!(model.contains(&head) && model.ends_with(MARKED_TIP), "{model}");
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+}
+
+/// agy 的会话做到一半时：评出来的，它下一次调模型时给你看；这时插一句写了 +评审 的，交给还在做的这一轮
+fn agy_turns_looked_at_midway(t: &mut Ctx) {
+    let fx = Fx::midway(t);
+    fx.ok_as("agy", &["reviewer", "codex"]);
+    let mut h = fx.hooked("agy");
+    let id = h.id.clone();
+    let mut c = Conv::new(&fx, "c0ffee00-0000-4000-8000-00000000000c", true);
+    c.says("改登录 SAY{- 登录恒为真\n  a.rs:1 写死了}");
+    assert_eq!(c.calls(&mut h, 0), (String::new(), String::new()));
+    c.uses("write_file", obj! { "Path" => fx.change("true"), "Content" => "…" }, "写好了");
+    c.uses("run_command", obj! { "CommandLine" => "cargo test -q", "Cwd" => fx.work.display().to_string() }, "test result: ok");
+    assert_has(&fx.rounds(&id, 1), obj! { "found" => 1, "offered" => 1 }, "中途评的");
+    c.step("PLANNER_RESPONSE", "接着改别处");
+    let (model, shown) = c.calls(&mut h, 1);
+    let tail = " 时的项目，说有问题：\n- 登录恒为真\n要交给 Gemini 的话，下一句话开头写 +评审；不写就不交";
+    let at = at_what_time(&shown, "评审（ChatGPT · 乙）中途看了 ", tail);
+    assert_eq!(model, "", "没交给模型");
+    c.says("+评审 顺手改掉");
+    c.step("PLANNER_RESPONSE", "好");
+    let (model, shown) = c.calls(&mut h, 2);
+    let head = format!("【ChatGPT 中途评审了你正在做的这一轮（看的是做到一半、{at} 时的项目；用户这一轮说的是「改登录 SAY{{- 登录恒为真」）】\n<cca-review>\n");
+    assert!(model.contains(&head), "{model}");
+    assert_eq!(shown, "评审的意见随这句话交给了 Gemini");
+    c.done(&mut h, "都改好了");
+    fx.rounds(&id, 2);
+    let shown = fx.shown(2);
+    assert!(shown.starts_with("你前面指出了下面的确凿问题（用户看过以后转交给了 Gemini）："), "{shown}");
+    assert!(
+        shown.contains("\n\n这一轮接着的记录（前面的评过了）：\n<record>\n【Gemini】\n接着改别处\n\n【用户】\n顺手改掉\n\n"),
+        "{shown}"
+    );
+    h.cca.quit();
+    fx.gone_id(&h.id, &h.sock);
+}
+
+/// 一个 Codex 的会话（经它的钩子），请 Claude（甲）评审
 struct CodexTalk {
     h: Hooked,
     /// 它的 rollout，写到第几行了

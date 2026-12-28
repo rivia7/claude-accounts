@@ -361,8 +361,8 @@ mod tests {
             ))
         };
         let color = |v: &V| v.as_dict().unwrap().dict("props").unwrap().str("color").map(|c| c.to_string());
-        let warn = ("评审 opus high · a · 上一轮有问题 · 开头写 +评审 交给 ChatGPT".to_string(), true);
-        let calm = ("评审 opus high · a · 上一轮没问题".to_string(), false);
+        let warn = ("评审 opus high · a · 上次有问题 · 开头写 +评审 交给 ChatGPT".to_string(), true);
+        let calm = ("评审 opus high · a · 上次没问题".to_string(), false);
         let tree = render(&at("0.174.0"), Some(1.0), None, Some(&warn));
         let kids = tree.as_dict().unwrap().list("children").unwrap();
         assert_eq!(

@@ -1,12 +1,12 @@
-//! 并行评审（docs/dev/review.md）：cca 启动的 Claude Code、Codex、Antigravity 会话每做完一轮，请选定的另一种工具的账号在旁边看一遍；
-//! 有问题的在会话里显示出来，交不交给会话的模型由用户定（Claude Code 的在提交下一句话时问一句；Codex、agy 的下一句话开头写 `+评审`，
-//! 远程会话里点按钮），交的随用户的下一句话带去（不替用户开新的一轮）。
+//! 并行评审（docs/dev/review.md）：cca 启动的 Claude Code、Codex、Antigravity 会话每做完一轮（做很久的一轮，中途也看），请选定的另一种工具的
+//! 账号在旁边看一遍；有问题的在会话里显示出来，交不交给会话的模型由用户定（Claude Code 的在输入框上面按、提交下一句话时问；Codex、agy 的
+//! 下一句话开头写 `+评审`，远程会话里点按钮），交的进它正在做的这一轮，停着的随用户的下一句话带去（不替用户开新的一轮）。
 //!
 //! - 选哪个账号、用什么模型（`cca [codex|agy] reviewer`，config.json 的 `reviewer`、`reviewer_codex`、`reviewer_agy`、`reviewer_knobs`）：这个文件
 //! - 选了账号不等于开着：启动时带了 `--review` 的会话才评审（bash 的 `cca_args`、`REVIEW_ON`）。`review-ready` 看选好由谁评审了没有
 //! - `review-open`（bash 的 `review_prepare`）：交互的会话启动前准备好接收进程（mods.rs），Claude Code 的再带上 mod
 //! - `review-serve`（serve.rs）：接收进程，收会话的记录（Claude Code 的 mod 交来的、Codex 和 agy 的钩子说了在哪的，transcript.rs、record.rs），
-//!   请评审的那个进程看（agent.rs），记下谁评过谁（log.rs）
+//!   一轮做完了、做到一半到了时候（watch.rs，照 signs.rs 认出来的）请评审的那个进程看（agent.rs），记下谁评过谁（log.rs）
 //! - `review-hook`（hook.rs）：Codex、agy 的会话的钩子（Codex 经 `-c hooks=`，agy 是全局的插件）
 //! - 评审的那个进程是照平时那样经 cca 启动的 Codex（app-server）、Antigravity（acp）、Claude Code（后台的交互会话，claude.rs）：选节点、核对
 //!   出口、会话的名额都一样，带着 `CCA_REVIEWER`，`launch_args` 给它加上限制（只写得了项目的副本，命令不联网，读不到登录凭证），加不上就不启动
@@ -19,7 +19,9 @@ pub mod hook;
 mod log;
 mod record;
 mod serve;
+mod signs;
 mod transcript;
+mod watch;
 
 pub use agent::{agy_pick, agy_split};
 pub use log::{logs, map, Links};
@@ -565,8 +567,8 @@ fn live_of(reviewed: &Tool) -> Vec<Dict> {
 }
 
 /// Codex 的底栏、agy 的状态栏里评审的那一段：这个 cca（进程号 launcher）起的会话的接收进程的说明里写着的（serve.rs 的 `save_meta`：
-/// `bar`、`last`、`offered`），像「评审 gpt-6.3-astra xhigh Fast · 账号 · 上一轮有问题 · 开头写 +评审 交给 Gemini」。这个会话没开评审、没选由谁评审、
-/// 选的账号不在了是 None；第二项：要留意（上一轮有问题、没评成，有等着交的意见）
+/// `bar`、`last`、`offered`），像「评审 gpt-6.3-astra xhigh Fast · 账号 · 上次有问题 · 开头写 +评审 交给 Gemini」。这个会话没开评审、没选由谁评审、
+/// 选的账号不在了是 None；第二项：要留意（上次有问题、没评成，有等着交的意见）
 pub fn session_line(reviewed: &Tool, launcher: i64) -> Option<(String, bool)> {
     let at = |m: &Dict| m.get("launcher").and_then(|v| v.as_int()) == Some(launcher);
     let m = AREA.live().into_iter().find(|m| at(m) && reviewed_of(m).kind == reviewed.kind)?;
@@ -585,9 +587,9 @@ fn line_of(m: &Dict, reviewed: &Tool) -> Option<(String, bool)> {
     if offered > 0 {
         parts.push(format!("开头写 {MARK} 交给 {}", reviewed.label));
     } else if deliver > 0 {
-        parts.push(format!("意见随下一句话交给 {}", reviewed.label));
+        parts.push(format!("意见等它接着做时交给 {}", reviewed.label));
     }
-    let warn = offered > 0 || matches!(&*last, "上一轮有问题" | "上一轮没评成");
+    let warn = offered > 0 || matches!(&*last, "上次有问题" | "上次没评成");
     Some((parts.join(" · "), warn))
 }
 
@@ -604,6 +606,14 @@ pub fn session_of(launchers: &[i64], reviewed: &Tool) -> Option<(String, String)
 /// 接收进程的说明里等着定的那几条（serve.rs 的 `save_meta` 写的 `review`）
 pub fn waiting_of(meta: &Dict) -> Option<crate::cmd::remote::local::Review> {
     meta.dict("review").and_then(|r| crate::cmd::remote::local::Review::from_dict(&r))
+}
+
+/// 接收进程的说明里新评出来的意见（serve.rs 的 `finish` 写的 `note`）：第几次评的、通知的标题和正文。会话的宿主照它给手机推一条
+/// （remote/host.rs 的 `review_note`）
+pub fn note_of(meta: &Dict) -> Option<(i64, String, String)> {
+    let n = meta.dict("note")?;
+    let get = |k: &str| n.str(k).map(|s| s.to_string()).unwrap_or_default();
+    Some((n.get("no").and_then(|v| v.as_int())?, get("title"), get("body")))
 }
 
 fn show_json(reviewed: &Tool) -> R<()> {
@@ -623,7 +633,7 @@ fn show(reviewed: &Tool) -> R<()> {
     if let Some(p) = &p {
         let label = reviewed.label;
         out!("  启动时加 --review 的会话才评审：{}", opener(reviewed));
-        out!("  每做完一轮请它看一遍，有问题的在会话里说出来，你同意了才带给 {label}");
+        out!("  每做完一轮请它看一遍，做很久的一轮中途也看；有问题的在会话里说出来，你同意了才带给 {label}");
         let ask = match reviewed.kind {
             Kind::Claude => "在会话里用 /reviewer 接着问它".to_string(),
             _ => format!("在会话里下一句话开头写 {MARK} 才交给 {label}，远程会话里点「交给 {label}」"),
@@ -988,16 +998,16 @@ mod tests {
         }
     }
 
-    /// Codex 的底栏、agy 的状态栏里评审的那一段（接收进程的说明里写着的）：有等着定的说开头写 +评审，按钮定了交的说随下一句话带去
+    /// Codex 的底栏、agy 的状态栏里评审的那一段（接收进程的说明里写着的）：有等着定的说开头写 +评审，按钮定了交的说等它接着做时带去
     #[test]
     fn the_status_line_part() {
         let m = |j: &str| json::loads(j).unwrap().as_dict().unwrap();
         let codex = crate::core::tool::codex();
         assert_eq!(line_of(&m(r#"{"bar":""}"#), codex), None, "没开评审");
-        assert!(!line_of(&m(r#"{"bar":"评审 opus high · a","last":"上一轮没问题"}"#), codex).unwrap().1);
-        let (text, warn) = line_of(&m(r#"{"bar":"评审 opus high · a","last":"上一轮有问题","offered":1}"#), codex).unwrap();
-        assert_eq!((text.as_str(), warn), ("评审 opus high · a · 上一轮有问题 · 开头写 +评审 交给 ChatGPT", true));
+        assert!(!line_of(&m(r#"{"bar":"评审 opus high · a","last":"上次没问题"}"#), codex).unwrap().1);
+        let (text, warn) = line_of(&m(r#"{"bar":"评审 opus high · a","last":"上次有问题","offered":1}"#), codex).unwrap();
+        assert_eq!((text.as_str(), warn), ("评审 opus high · a · 上次有问题 · 开头写 +评审 交给 ChatGPT", true));
         let (text, warn) = line_of(&m(r#"{"bar":"评审 opus high · a","offered":0,"deliver":1}"#), codex).unwrap();
-        assert_eq!((text.as_str(), warn), ("评审 opus high · a · 意见随下一句话交给 ChatGPT", false));
+        assert_eq!((text.as_str(), warn), ("评审 opus high · a · 意见等它接着做时交给 ChatGPT", false));
     }
 }

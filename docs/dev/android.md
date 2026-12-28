@@ -326,7 +326,9 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   2026-12-21 起（三种工具互相评审，宿主给了 `reviewers` 的）最上面一层是「Claude Code 的会话」「Codex 的会话」「Antigravity 的会话」各一行、写着现在请谁（关着的写「不评审」，和点进去那一项、Mac 一样；菜单停在哪一层是 `ui/ReviewMap.kt` 的 `ReviewerAt(tool, page)`，
   `tool` 是 null 时是这一层，截图 `machine-reviewer`）；点一行才是上面说的那一层：说明、「不评审」、另两种工具的账号（`HostReviewer.tools(reviewing)`）、模型这几样（截图 `machine-reviewer-claude`、`machine-reviewer-model`），
   `ManageOp.Reviewer`、`ReviewerKnob` 带着 `tool`（Claude Code 的不写 `t`）；旧的 cca（没有 `reviewers`）照旧只有一层。4.1.28 起选好了不等于打开：
-  那一句说启动时打开了的会话才评审（`HostStatus.reviewPerSession`；旧版的 cca 照旧说新启动的会话才有）。2026-12-22 在测试机上 `test`（单元测试 229 个）、`e2e`（android_kit 23 个，`term_page` 照例跳过）都过了；4.1.28 的在 2026-12-28 发布以后跑的，也都过了（单元测试 243 个，android_kit 23 个）
+  那一句说启动时打开了的会话才评审（`HostStatus.reviewPerSession`；旧版的 cca 照旧说新启动的会话才有）。2026-12-22 在测试机上 `test`（单元测试 229 个）、`e2e`（android_kit 23 个，`term_page` 照例跳过）都过了；4.1.28 的在 2026-12-28 发布以后跑的，也都过了（单元测试 243 个，android_kit 23 个）。
+  4.1.32 以后的版本，做很久的一轮中途也评（review.md「一轮做到一半时」）：这边只改了字，和 iPhone 一样——菜单里那一句、新建会话那一页开关下面的一句、「并行评审怎么用」的第 3 条、按了「交给 …」以后说的那一句（它还在做就接着带去）；
+  评审有意见的通知是会话的通知，App 不用改（push.md「评审有意见的通知」）。2026-12-28 `test` 过了（单元测试 249 个），改了字的几张截图看过；没动协议、接入、终端，没跑 `e2e`
 - 代理中转（照 iPhone，新加的，relay.md）：「共享与同步」页这个 Team 里的每台电脑下面一节（`ui/RelaySection.kt` 的 `RelaySection`，`Sharing.kt` 的 `MachineInTeam` 放它，
   这个 Team 里头一台有它的电脑上面说一句是做什么的；数据是 `:kit` 的 `HostRelay`），样子、说法照 iPhone 的 `RelaySection`：路由器、内置代理各一块，用哪个中转（能管理的电脑是
   `ChoiceMenu` 的选单，换的时候转圈，别的操作灰着）、「测延迟」（结果记在 `AppState.relayTested`，`AppModel.relayDelays` 按「；」拆成几行，换了中转、改了优选 IP 去掉）、

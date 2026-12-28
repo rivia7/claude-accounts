@@ -34,7 +34,7 @@ extension Texts {
     /// 选之前先说清楚的那一句（tool：评哪种工具的会话）
     static func reviewerNote(_ tool: String = "claude", perSession: Bool) -> String {
         let who = cliProduct(tool) ?? tool
-        return (perSession ? "启动时打开了并行评审的 \(who) 会话，" : "\(who) ") + "每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度"
+        return (perSession ? "启动时打开了并行评审的 \(who) 会话，" : "\(who) ") + "每做完一轮请它看一遍，做很久的一轮中途也看：对话会发给这个账号的服务商，用它的额度"
     }
 
     /// 三种工具的会话各选一份时（宿主的 reviewers）一份的叫法：评哪种工具的会话（Mac 的 Texts.reviewerFor）
@@ -109,7 +109,7 @@ extension Texts {
     static let reviewLaunch = "并行评审"
     /// 开关下面的一句：由谁评审（电脑只说选好的是哪种工具的账号）、对话会发给它。lead：起的会话当领队（只评领队，队员没有评审）（Mac 的 Texts.reviewLaunchNote）
     static func reviewLaunchNote(_ tool: String, lead: Bool = false) -> String {
-        "\(lead ? "领队" : "")每做完一轮，请电脑上选好的 \(toolName(tool)) 账号看一遍：这一轮的对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
+        "\(lead ? "领队" : "")每做完一轮，请电脑上选好的 \(toolName(tool)) 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。"
     }
 
     // MARK: 评审导图（宿主的 reviews）
@@ -143,11 +143,12 @@ extension Texts {
     static let reviewGuideSteps = [
         "选：给 Claude Code、Codex、Antigravity 的会话各选一个评审账号（另一种工具的）；只选好，会话不会自己评审",
         "开：要评审的会话，启动时打开：在终端里加 --review（像 cca --review、cca codex --review），在 cca App、手机上启动时打开「并行评审」；只对这个会话生效",
-        "每做完一轮，评审在项目的一份副本里看一遍：有问题的显示在会话里，状态栏里有它用的模型、账号和上一轮的结果",
+        "每做完一轮，评审在项目的一份副本里看一遍；做很久的一轮，刚动手时看它打算怎么做，中途隔一阵再看。有问题的显示在会话里，状态栏里有它用的模型、账号和上次的结果",
         "Claude Code 的会话：输入框上面按 1 交给 Claude、按 2 不交，都没按的发下一句话时问你；输入 /reviewer 打开评审的窗口接着问它，/reviewer --model 模型 换它用的模型",
         "Codex、Antigravity 的会话：下一句话开头写 +评审 才把意见交给 ChatGPT、Gemini，不写就不交；在 cca App、手机上接着会话时点终端上面的「交给 …」「不交」",
         "要评审从头开始（它的对话不接着了，下一轮起一个新的）：Claude Code 的会话输入 /reviewer --new，Codex、Antigravity 的会话一句话开头写 +重开评审；在 cca App、手机上从会话的菜单里选「评审从头开始」",
-        "每一轮的对话会发给评审的那一家，用那个账号的额度",
+        "电脑和手机配对过的：评审有意见时，手机会收到通知",
+        "每一轮的对话会发给评审的那一家，用那个账号的额度；中途看的也用",
     ]
     /// 只有手机上有的最后一句（Mac 上说的是设置里的「并行评审」）
     static let reviewGuideWhere = "在哪选：电脑名字右边的「⋯」里的「并行评审」（电脑要允许这台手机远程管理），或者电脑的终端里的 cca reviewer、cca codex reviewer、cca agy reviewer"
@@ -167,13 +168,13 @@ extension Texts {
         return (lines + (more > 0 ? ["还有 \(more) 条"] : [])).joined(separator: "\n")
     }
 
-    static func reviewPassHelp(_ to: String) -> String { "把这几条意见交给 \(to)：随你在会话里说的下一句话带去" }
+    static func reviewPassHelp(_ to: String) -> String { "把这几条意见交给 \(to)：它还在做就接着带去，停着就随你的下一句话带去" }
     static func reviewDeclineHelp(_ to: String) -> String { "这几条意见不交给 \(to)，会话照常往下" }
 
     /// 点了以后宿主回的（REVIEWED，和 cca remote review 说的一样）；没送出去的（断着）不说
     static func reviewDecided(_ d: ReviewDecision, send: Bool, to: String) -> String? {
         switch d {
-        case .ok: return send ? "评审的意见定了交给 \(to)：随下一句话带去" : "评审的意见定了不交给 \(to)"
+        case .ok: return send ? "评审的意见定了交给 \(to)：它还在做就接着带去，停着就随下一句话带去" : "评审的意见定了不交给 \(to)"
         case .stale: return "说的那几条已经不在等了（别处定过了，或者评审换了一轮）"
         case .off: return "评审没有回应：这个会话的并行评审可能刚关掉了"
         case .offline: return nil

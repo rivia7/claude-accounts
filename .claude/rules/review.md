@@ -12,7 +12,7 @@ paths:
 
 # 并行评审的成对修改
 
-启动时带 `--review` 的 Claude Code、Codex、Antigravity 会话每做完一轮，请 `cca [codex|agy] reviewer` 选的另一种工具的账号在项目的副本里看一遍，意见显示在会话里，交不交给会话里的模型由用户定（Claude Code 的按输入框上面的按钮、没按的提交下一句话时问；Codex、agy 的下一句话开头写 `+评审`、远程会话里点按钮）。怎么实现、怎么测见 docs/dev/review.md；
+启动时带 `--review` 的 Claude Code、Codex、Antigravity 会话每做完一轮（中途的在 `review-midturn.md`），请 `cca [codex|agy] reviewer` 选的另一种工具的账号在项目的副本里看一遍，意见显示在会话里，交不交给会话里的模型由用户定（Claude Code 的按输入框上面的按钮、没按的提交下一句话时问；Codex、agy 的下一句话开头写 `+评审`、远程会话里点按钮）。怎么实现、怎么测见 docs/dev/review.md；
 Codex、agy 的会话怎么接上、Claude Code 当评审、远程会话里的按钮在 `review-tools.md`；启动时打开的几条路在 `review-launch.md`；评审的记录、导图、会话的内容简介、手机上的在 `review-map.md`，远程管理的帧、启动器别的在 `launch.md`。
 
 - 选的账号、模型：config.json 的 `reviewer`、`reviewer_codex`、`reviewer_agy`（`review.rs` 的 `cfg_key`：被评的工具各一项，Claude Code 的是原来那一项）、`reviewer_knobs`（照当评审的工具记：`claude`、`codex`、`agy`）（`KNOBS_KEY`；旧版的 cca 不认，别并进前一项）↔ `cca help` 里 config.json 的那一行；
@@ -23,7 +23,7 @@ Codex、agy 的会话怎么接上、Claude Code 当评审、远程会话里的�
 - 能当评审的工具：`reviewer_tool`（同一种的不行）↔ `HostReviewer.tools`（两份）↔ Mac 的 `AppModel.reviewerAccounts(for:)` ↔ `Generic.swift` 的 `reviewerTools(for:)`
 - mod 挂的钩子：`plugin/hooks/register.tsx` ↔ `review.rs` 的 `AREA.hooks`（`claude plugin validate` 认出来的要一个不少：旧版 Claude Code 没有的那一个，会话就不带评审）↔ 假 claude 说的那一行（`tests/setup.sh`、`tests/review.rs` 的 `fake_claude`）；
   mod 的名字 `cca-review`：`plugin.json` ↔ register.tsx 里加的行、画它们的 `plugin: 'cca-review'`；命令 `/reviewer` ↔ docs/dev/review.md ↔ 两份 README。改了 mod 跑 `claude plugin validate`，辅助程序重编（`include_str!`）
-- mod ↔ 接收进程：`op`（`hello`、`rows`、`turn`、`clear`、`chat`、`ask`、`set`、`give`、`pass`：`finding` 的 `id`）、`/ev`、`/next`，回话（`items` 的 `finding` / `notice` / `say`，`chat`，状态栏那一段，`set` 回的 `text`）：register.tsx ↔ `serve.rs` ↔ `cca-test review-mod`；`set`（`/reviewer --model …`；register.tsx 的 `isSetting` 认的目标 codex、agy、off ↔ `Asked::parse` 认的）↔ `review.rs` 的 `set_knobs`（和 `cmd_reviewer` 同一个 `Asked`）；`finding` / `notice` 给你看的 `text`（`serve.rs` 的 `brief`，只要每条的头一行）↔ `agent.rs` 的 `RULES` 要的头一行；
+- mod ↔ 接收进程：`op`（`hello`、`rows`、`turn`、`stopped`、`clear`、`chat`、`ask`、`set`、`give`、`pass`：`finding` 的 `id`）、`/ev`、`/next`，回话（`items` 的 `finding` / `notice` / `say`，`chat`，状态栏那一段，`set` 回的 `text`）：register.tsx ↔ `serve.rs` ↔ `cca-test review-mod`；`set`（`/reviewer --model …`；register.tsx 的 `isSetting` 认的目标 codex、agy、off ↔ `Asked::parse` 认的）↔ `review.rs` 的 `set_knobs`（和 `cmd_reviewer` 同一个 `Asked`）；`finding` / `notice` 给你看的 `text`（`serve.rs` 的 `brief`，只要每条的头一行）↔ `agent.rs` 的 `RULES` 要的头一行；
   `transcript`（`$.session.info().transcriptPath`）↔ `transcript.rs` 的 `start`（`hello` 时已经有的是以前的）、`sync`（连同 `<会话>/subagents/**/*.jsonl`），读不到时 `needRows` 回退 `pack` ↔ `record.rs` 的 `add`；
   `poll` 的 `timeoutMs` 比 `HOLD` 长；`ALL` 比 `mods/http.rs` 的 `BODY_MAX` 小得多；交给 Claude 的话用 `NOTE_HEAD` / `cca-review.*`（`record.rs`、`transcript.rs` 照它跳过评审自己的话）；
   给 Claude 的那一段：`serve.rs` 的 `give`、`for_model`（回的 `claude`，item 的 `claude`；Codex、agy 的会话的 `hook` 回的 `model` 也是它，`+评审` 的 `marked_tip` 接在后面）↔ register.tsx 的 `letter`（`give` 没回话的用 item 的，没有这一项的照旧拼）、`press` 和 `decide`（写进了对话才 `pass`）；数轮数的 `turns`、`reviewed` ↔ mod 交 `turn` 的那一处（只交主对话答完的）；`/clear`、换对话以后再 `hello`：register.tsx 的 `needHello` ↔ `serve.rs` 的 `hello`；评审说的先过 `plain`（`cleaned`）

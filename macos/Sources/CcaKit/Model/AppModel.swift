@@ -3450,7 +3450,7 @@ final class AppModel {
     }
 
     /// 定一个会话里评审等着的意见交不交给会话里的模型（`cca remote review <会话的 id> pass|decline <意见的编号…>`，PROTOCOL 9.2）：只定显示着的
-    /// 这几条（定的时候评审又说了新的，新的接着等），交的随会话的下一句话带去。这台 Mac 上的、别的机器上能操作的都行。做完显示 cca 说的那一句，
+    /// 这几条（定的时候评审又说了新的，新的接着等），交的等会话的模型接着做时带去。这台 Mac 上的、别的机器上能操作的都行。做完显示 cca 说的那一句，
     /// 再查一次列表；别处定过了、评审换了一轮（退出码 67）不算出错，提一句原因
     func decideRemoteReview(_ session: RemoteSession, send: Bool) {
         guard phase == .ready, let client, let r = remoteReview(session), !remoteReviewPending.contains(session.id) else { return }

@@ -1779,7 +1779,7 @@ final class TerminalSession: Identifiable, Hashable {
     /// 能让评审从头开始（终端菜单里的「评审从头开始」）：能操作、接着，宿主说了谁在评（开着评审，三种工具的会话都有）
     var canRestartReview: Bool { !readOnly && isOpen && review?.by != nil }
 
-    /// 点了「交给 …」「不交」（send：交）：定的是显示着的那几条（Review.ids），交的随会话里的下一句话带去。等宿主回话时按钮灰着，回了在那一排说一句
+    /// 点了「交给 …」「不交」（send：交）：定的是显示着的那几条（Review.ids），交的等会话的模型接着做时带去。等宿主回话时按钮灰着，回了在那一排说一句
     /// （Texts.reviewDecided），过几秒收起；定下了的宿主接着说没有了（REVIEW 是空的），那一排就没了
     func decideReview(send: Bool) {
         guard let r = review, canDecideReview, !reviewDeciding, let link else { return }

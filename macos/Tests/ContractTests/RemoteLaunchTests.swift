@@ -551,7 +551,7 @@ private final class StartScript: @unchecked Sendable {
     check("换成 claude 的模板：codex 的账号不要了；claude 的账号有两个，不先选，选了才能起",
           d.choices?.map(\.id) == ["a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2"] && d.account == nil && !d.canStart)
     check("claude 的模板能打开并行评审（由那台机器上选好的 ChatGPT 账号），默认关着；下面一句说对话会发给谁", d.reviewer == .codex && !d.sentReview
-          && Texts.reviewLaunchNote(.codex) == "每做完一轮，请那台机器上选好的 ChatGPT 账号看一遍：这一轮的对话会发给它，用这个账号的额度。只对这次启动的会话生效。")
+          && Texts.reviewLaunchNote(.codex) == "每做完一轮，请那台机器上选好的 ChatGPT 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。")
     d.account = "a3a3a3a3a3a3a3a3"
     check("选的不是这个模板能挑的：不能起", !d.canStart)
     d.account = "a2a2a2a2a2a2a2a2"

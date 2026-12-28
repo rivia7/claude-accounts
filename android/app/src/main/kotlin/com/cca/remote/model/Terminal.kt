@@ -320,7 +320,7 @@ class TerminalSession(
     private var reviewSaidJob: Job? = null
 
     /**
-     * 点了「交给 …」「不交」（send：交）：定的是显示着的那几条（Review.ids），交的随会话里的下一句话带去。等宿主回话时按钮灰着，回了在那一排说一句
+     * 点了「交给 …」「不交」（send：交）：定的是显示着的那几条（Review.ids），交的等会话的模型接着做时带去。等宿主回话时按钮灰着，回了在那一排说一句
      * （Texts.reviewDecided），过几秒收起；定下了的宿主接着说没有了（REVIEW 是空的），那一排就没了
      */
     fun decideReview(send: Boolean) {

@@ -78,6 +78,8 @@ pub const END: u8 = 0x07;
 pub const WELCOME: u8 = 0x11;
 pub const OUTPUT: u8 = 0x12;
 pub const EXIT: u8 = 0x13;
+/// 宿主 → 接入方：一条通知（JSON `{"title", "subtitle", "body", "id"}`）
+pub const NOTIFY: u8 = 0x16;
 /// 会话现在的大小（列数、行数，各两个字节）：只给 HELLO 的标志带了 4（能缩放）的接入方
 pub const SIZE: u8 = 0x17;
 /// 回放的一段（列数、行数各两个字节，后面是输出）：这一段是会话照这个大小时写的。只给 HELLO 的标志带了 8 的接入方，代替回放的那一个 OUTPUT

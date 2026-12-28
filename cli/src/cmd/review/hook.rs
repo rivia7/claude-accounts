@@ -1,6 +1,6 @@
 //! Codex、agy 的会话怎么接上并行评审（docs/dev/review.md「Codex、agy 的会话」）：这两种工具没有 mod，经钩子——
 //! - Codex：`py launch-args` 加的 `-c hooks=`（swarm/inject.rs 的 `codex_hooks_arg`：和协作的看板并成一个，带着信任记录）里的
-//!   UserPromptSubmit（交进一句话时）、Stop（一轮做完了）
+//!   UserPromptSubmit（交进一句话时）、PostToolUse（一轮当中，用完一个工具）、Stop（一轮做完了）
 //! - agy：全局的插件 `<数据目录>/config/plugins/cca-review/`（`agy_plugin`：review-open 每次照这一版的辅助程序重新写；`config/plugins` 在
 //!   `AGY_SHARED` 里，所有账号、不经 cca 起的 agy 也都加载它）里的 PreInvocation（每次调模型以前；`invocationNum` 是 0 的是一轮的开头：用户说了
 //!   一句，或者后台的命令、定时、子代理做完了它自己接着干，是哪一种由 serve.rs 的 `invoked` 照会话的记录认）、Stop（一轮停下）
@@ -8,7 +8,8 @@
 //! 钩子的命令（`review-hook 工具 事件`）照环境里的 `CCA_REVIEW_SOCK` 找这个会话的接收进程：没有（没开评审的会话、不经 cca 起的 agy）就
 //! 什么都不做，连辅助程序都不起。交给接收进程（serve.rs 的 `hook`）的是钩子收到的那份 JSON 里要的几样；回来的是给你看的一段（`show`）和
 //! 交给会话的模型的一段（`model`），照工具写成它认的样子：Codex 的 `systemMessage`（终端里显示成「↳ Hook · …」）和 `additionalContext`
-//! （只有 UserPromptSubmit 的进得了模型）；agy 的 `injectSteps` 里的 `errorMessage`（显示成「⚠ …」，不进模型）和 `systemMessage`（进模型）
+//! （UserPromptSubmit、PostToolUse 的进得了模型，后一个就进正在做的这一轮；Stop 的不进）；agy 的 `injectSteps` 里的 `errorMessage`（显示成
+//! 「⚠ …」，不进模型）和 `systemMessage`（进模型）
 
 use crate::cmd::mods::http;
 use crate::cmd::swarm::inject::CodexHook;
@@ -19,8 +20,9 @@ use crate::py::time::monotonic;
 use crate::py::{fs, json, path, R};
 use std::io::{Read, Write};
 
-/// Codex 的两个钩子，和信任记录的键里的写法
-pub const CODEX_EVENTS: [(&str, &str); 2] = [("UserPromptSubmit", "user_prompt_submit"), ("Stop", "stop")];
+/// Codex 的三个钩子，和信任记录的键里的写法
+pub const CODEX_EVENTS: [(&str, &str); 3] =
+    [("UserPromptSubmit", "user_prompt_submit"), ("PostToolUse", "post_tool_use"), ("Stop", "stop")];
 /// agy 的两个
 pub const AGY_EVENTS: [&str; 2] = ["PreInvocation", "Stop"];
 /// agy 给它跑的命令的环境里，是哪个对话跑的（1.6.2 实测；它自己的钩子没有这一个，cca 起的 agy 不带继承来的 `ANTIGRAVITY_*`）：钩子里有、又不是
@@ -41,7 +43,7 @@ pub fn command(tool: &str, event: &str) -> String {
     format!("[ -n \"${{CCA_REVIEW_SOCK:-}}\" ] || exit 0; {cmd}")
 }
 
-/// 加进 Codex 的 `-c hooks=` 的两个（接在协作的后面；启动时带了 `--review` 的会话才加，codex.rs 的 `codex_launch_args`）
+/// 加进 Codex 的 `-c hooks=` 的三个（接在协作的后面；启动时带了 `--review` 的会话才加，codex.rs 的 `codex_launch_args`）
 pub fn codex_hooks() -> Vec<CodexHook> {
     CODEX_EVENTS.iter().map(|(event, label)| (*event, *label, command("codex", event))).collect()
 }
@@ -127,7 +129,7 @@ pub fn cmd_review_hook(args: &[String]) -> R<()> {
     let d = json::loads(String::from_utf8_lossy(&input).trim()).ok().and_then(|v| v.as_dict()).unwrap_or_default();
     let outer = getenv(AGY_OUTER).unwrap_or_default();
     let Some(ask) = ask_of(tool, event, &d, &outer) else { return Ok(()) };
-    // 写了 `+评审`、上一轮还在评审：它回 `wait`，过一会儿再问，最多等 `GATE` 秒（最后一次带 `last`，它就不再让等了）
+    // 写了 `+评审`、还在评审：它回 `wait`，过一会儿再问，最多等 `GATE` 秒（最后一次带 `last`，它就不再让等了）
     let until = monotonic() + super::serve::GATE;
     let reply = loop {
         if monotonic() >= until {
@@ -149,9 +151,9 @@ pub fn cmd_review_hook(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 交给接收进程的（`op: hook`）：`event` 是 `prompt`（一轮的开头：带着用户说的 `prompt`；agy 自己接着干的，带着的是用户上一句）、`call`（agy
-/// 这一轮当中又要调模型）、`stop`（一轮停下：`done` 是不是好好做完的，`shows` 这一下给不给得了你看）；都带着会话记录在哪（`transcript`）、
-/// 这一轮用的模型（`model`）。agy 的子代理的（`rootConversationId` 是派它的那个对话）、会话里的命令另起的 agy 的（它继承着
+/// 交给接收进程的（`op: hook`）：`event` 是 `prompt`（一轮的开头：带着用户说的 `prompt`；agy 自己接着干的，带着的是用户上一句）、`call`
+/// （这一轮当中：agy 又要调模型了，Codex 用完了一个工具）、`stop`（一轮停下：`done` 是不是好好做完的，`shows` 这一下给不给得了你看）；都带着
+/// 会话记录在哪（`transcript`）、这一轮用的模型（`model`）。agy 的子代理的（`rootConversationId` 是派它的那个对话）、会话里的命令另起的 agy 的（它继承着
 /// `CCA_REVIEW_SOCK`；outer 是 `AGY_OUTER` 的值）是 None：不是用户的会话
 fn ask_of(tool: &str, event: &str, d: &Dict, outer: &str) -> Option<Dict> {
     let s = |k: &str| d.str(k).map(|s| s.to_string()).unwrap_or_default();
@@ -161,6 +163,7 @@ fn ask_of(tool: &str, event: &str, d: &Dict, outer: &str) -> Option<Dict> {
     }
     let (ev, prompt, transcript, model) = match (tool, event) {
         ("codex", "UserPromptSubmit") => ("prompt", s("prompt"), s("transcript_path"), s("model")),
+        ("codex", "PostToolUse") => ("call", String::new(), s("transcript_path"), s("model")),
         ("codex", "Stop") => ("stop", String::new(), s("transcript_path"), s("model")),
         ("agy", "PreInvocation") => {
             let first = d.get("invocationNum").and_then(|v| v.as_int()) == Some(0);
@@ -202,7 +205,7 @@ fn answer(tool: &str, event: &str, r: &Dict) -> Option<Dict> {
             }
             Some(dict! { "injectSteps" => steps, "terminationBehavior" => "" })
         }
-        ("codex", "UserPromptSubmit" | "Stop") => {
+        ("codex", "UserPromptSubmit" | "PostToolUse" | "Stop") => {
             if show.is_none() && model.is_none() {
                 return None;
             }
@@ -210,7 +213,7 @@ fn answer(tool: &str, event: &str, r: &Dict) -> Option<Dict> {
             if let Some(s) = show {
                 d.set("systemMessage", s);
             }
-            if let Some(m) = model.filter(|_| event == "UserPromptSubmit") {
+            if let Some(m) = model.filter(|_| event != "Stop") {
                 d.set("hookSpecificOutput", dict! { "hookEventName" => event, "additionalContext" => m });
             }
             Some(d)
@@ -285,6 +288,11 @@ mod tests {
             stop.ends_with(r#""event": "stop", "transcript": "/c/r.jsonl", "model": "", "done": true, "shows": true}"#),
             "{stop}"
         );
+        let used = d(r#"{"transcript_path":"/c/r.jsonl","model":"gpt-6.3-astra","tool_name":"Bash","tool_response":"x"}"#);
+        assert_eq!(
+            line(ask_of("codex", "PostToolUse", &used, "")),
+            r#"{"v": 1, "op": "hook", "tool": "codex", "event": "call", "transcript": "/c/r.jsonl", "model": "gpt-6.3-astra"}"#
+        );
         let agy = |n: i64, input: &str| {
             d(&format!(
                 r#"{{"conversationId":"c","transcriptPath":"/g/brain/c/.system_generated/logs/transcript_full.jsonl","invocationNum":{n},"lastUserInput":"{input}","modelName":"gemini-4-carbon"}}"#
@@ -314,7 +322,7 @@ mod tests {
         assert!(ask_of("codex", "Stop", &codex, "p").is_some(), "agy 的会话里起的 Codex：照它自己的会话");
     }
 
-    /// 回来的照工具写：Codex 的 systemMessage、additionalContext（只在 UserPromptSubmit），agy 的 errorMessage、systemMessage
+    /// 回来的照工具写：Codex 的 systemMessage、additionalContext（Stop 的没有），agy 的 errorMessage、systemMessage
     #[test]
     fn what_goes_back() {
         let line = |o: Option<Dict>| o.map(|o| json::dumps(&V::Dict(o), json::LINE));
@@ -323,13 +331,17 @@ mod tests {
             line(answer("codex", "UserPromptSubmit", &both)).unwrap(),
             r#"{"systemMessage": "评审说有问题", "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "意见"}}"#
         );
+        assert_eq!(
+            line(answer("codex", "PostToolUse", &both)).unwrap(),
+            r#"{"systemMessage": "评审说有问题", "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "意见"}}"#
+        );
         assert_eq!(line(answer("codex", "Stop", &both)).unwrap(), r#"{"systemMessage": "评审说有问题"}"#);
         assert_eq!(
             line(answer("agy", "PreInvocation", &both)).unwrap(),
             r#"{"injectSteps": [{"systemMessage": {"systemMessage": "意见"}}, {"errorMessage": {"userMessage": "评审说有问题"}}], "terminationBehavior": ""}"#
         );
         let none = d(r#"{"busy": true, "show": " ", "model": ""}"#);
-        for (tool, event) in [("codex", "UserPromptSubmit"), ("codex", "Stop"), ("agy", "PreInvocation"), ("agy", "Stop")] {
+        for (tool, event) in CODEX_EVENTS.iter().map(|(e, _)| ("codex", *e)).chain(AGY_EVENTS.map(|e| ("agy", e))) {
             assert_eq!(line(answer(tool, event, &none)), None, "{tool} {event}");
         }
         assert_eq!(line(answer("agy", "Stop", &both)), None);
@@ -345,7 +357,7 @@ mod tests {
         let hooks = codex_hooks();
         assert_eq!(
             hooks.iter().map(|h| (h.0, h.1)).collect::<Vec<_>>(),
-            [("UserPromptSubmit", "user_prompt_submit"), ("Stop", "stop")]
+            [("UserPromptSubmit", "user_prompt_submit"), ("PostToolUse", "post_tool_use"), ("Stop", "stop")]
         );
     }
 }

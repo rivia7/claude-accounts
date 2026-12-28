@@ -354,8 +354,8 @@ class LaunchManageTest {
         assertEquals(listOf("Claude Code 的会话", "Codex 的会话", "Antigravity 的会话"), st.reviewers.map { Texts.reviewerFor(it.tool) })
         assertEquals(
             listOf(
-                "启动时打开了并行评审的 Codex 会话，每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度",
-                "Codex 每做完一轮请它看一遍：对话会发给这个账号的服务商，用它的额度",
+                "启动时打开了并行评审的 Codex 会话，每做完一轮请它看一遍，做很久的一轮中途也看：对话会发给这个账号的服务商，用它的额度",
+                "Codex 每做完一轮请它看一遍，做很久的一轮中途也看：对话会发给这个账号的服务商，用它的额度",
             ),
             listOf(true, false).map { Texts.reviewerNote("codex", it) },
         )
@@ -597,7 +597,7 @@ class LaunchManageTest {
             assertNull("旧版的 cca", model.state.value.launcher(air)?.info?.reviews)
             val t = info().templates.first { it.name == "整理笔记" }
             assertEquals("claude", info().reviewerFor(t))
-            assertEquals("每做完一轮，请电脑上选好的 Claude 账号看一遍：这一轮的对话会发给它，用这个账号的额度。只对这次启动的会话生效。", Texts.reviewLaunchNote("claude"))
+            assertEquals("每做完一轮，请电脑上选好的 Claude 账号看一遍，做很久的一轮中途也看：对话会发给它，用这个账号的额度。只对这次启动的会话生效。", Texts.reviewLaunchNote("claude"))
             assertTrue(Texts.reviewLaunchNote("codex", lead = true).startsWith("领队每做完一轮，请电脑上选好的 ChatGPT 账号"))
             assertNull(runBlocking(main) { model.launch(t, p, info().accountsFor(t)?.single(), null, review = true) })
             assertEquals(listOf(true), b.reviews)

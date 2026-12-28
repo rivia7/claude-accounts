@@ -222,6 +222,8 @@ struct Reviewing {
     find_at: f64,
     /// 交给接收进程、还没回话的按钮：(按的那一处的编号, 回话)
     asks: Vec<(u64, std::sync::mpsc::Receiver<u8>)>,
+    /// 推过通知的是哪个接收进程（说明文件）的第几次评审
+    told: Option<(String, i64)>,
 }
 
 /// 环境变量里的秒数（测试里调短）；没有、不是正数用 default
@@ -693,6 +695,21 @@ impl Host {
         let Some(m) = fs::load_quiet(&meta).and_then(|v| v.as_dict()) else { return };
         self.review.stamp = st;
         self.set_review(crate::cmd::review::waiting_of(&m));
+        self.review_note(meta, &m);
+    }
+
+    /// 评审新评出了意见：推一条通知（`emit_note`：配对的手机、接着的别的机器），一次评审一条。这台机器上不弹：会话里、状态栏上都写着
+    fn review_note(&mut self, meta: String, m: &crate::py::obj::Dict) {
+        let Some((no, title, body)) = crate::cmd::review::note_of(m) else { return };
+        let this = Some((meta, no));
+        if self.review.told == this {
+            return;
+        }
+        self.review.told = this;
+        let n = Note::new(title, hook::place(&self.meta.name, &self.meta.cwd), body);
+        if let Some(n) = Note::parse(&n.to_json()) {
+            self.emit_note(n);
+        }
     }
 
     /// 等着定的意见变了：记下，告诉转接进程（它重新封一遍会话的说明）和说过 HELLO 的各处（空的是没有了）

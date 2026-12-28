@@ -724,7 +724,7 @@ pub fn cmd_remote_rename(args: &[String]) -> R<()> {
 /// 模型，或者让一个会话（三种工具都行）的评审从头开始（`new`：它的对话不接着了，下一轮起一个新的）。远程会话里的按钮：Mac App 照
 /// `remote list --json` 的 `review` 显示（`n` 是等着定的几条，`by` 是谁在评），按了跑它；手机上的在终端里直接发 `REVIEW_SET`。这台机器上的
 /// 经宿主的 socket；别的机器上的经服务器（这台机器要能操作它：说明里有 `review` 才给），不用接进会话。编号是 `review.items[].id`
-/// （没写是现在等着的全部）。交的随会话的下一句话带去。stdout 一句话；退出码照 `remote-rename` 的，67 是没有等着定的意见、没开评审
+/// （没写是现在等着的全部）。交的等会话的模型接着做时带去。stdout 一句话；退出码照 `remote-rename` 的，67 是没有等着定的意见、没开评审
 /// （别处定过了、只让看），1 说了以后没回话、评审没有回应
 pub fn cmd_remote_review(args: &[String]) -> R<()> {
     const USAGE: &str =
@@ -801,7 +801,7 @@ pub fn cmd_remote_review(args: &[String]) -> R<()> {
             Ok(())
         }
         Some(local::REVIEW_OK) if send => {
-            crate::out!("评审的意见定了交给 {to}：随下一句话带去");
+            crate::out!("评审的意见定了交给 {to}：它还在做就接着带去，停着就随下一句话带去");
             Ok(())
         }
         Some(local::REVIEW_OK) => {
