@@ -149,8 +149,8 @@ class Link(
     private var events: Events,
 ) {
     class Events(
-        /** 握完手了（参数：直接连着宿主，局域网直连） */
-        val open: (Boolean) -> Unit = {},
+        /** 握完手了：把这条连接交出去，这一下起就能送东西（RemoteClient.link 要晚一点才返回它：局域网直连是握完手才返回的） */
+        val open: (Link) -> Unit = {},
         val output: (ByteArray) -> Unit = {},
         /** 会话现在的大小（列数、行数） */
         val size: (Int, Int) -> Unit = { _, _ -> },
@@ -175,7 +175,7 @@ class Link(
         val close: (String) -> Unit = {},
     ) {
         /** 换掉握完手、关掉这两样的一份（局域网直连：握完手以前关掉的不交出去，Lan.dial） */
-        fun with(open: (Boolean) -> Unit, close: (String) -> Unit): Events =
+        fun with(open: (Link) -> Unit, close: (String) -> Unit): Events =
             Events(open, output, size, past, exit, note, topic, launched, managed, pasted, renamed, review, reviewed, close)
     }
 
@@ -301,7 +301,7 @@ class Link(
                     }
                 }
             }
-            events.open(direct)
+            events.open(this)
         }
         if (phase == Phase.Open) records()
     }
@@ -479,7 +479,6 @@ class Link(
  * 事件在主线程（mainExecutor）上出来。
  */
 class Attachment(
-    private val client: RemoteClient,
     val peer: Peer,
     val sid: String,
     private var cols: Int,
@@ -490,7 +489,14 @@ class Attachment(
      * 状态照旧是正在接入。接上过一次以后和别的会话一样
      */
     val fresh: Boolean = false,
+    /** 连一次：经服务器，或者局域网直连（RemoteClient.link）。KitTests 换成自己的，不联网 */
+    private val dial: (cols: Int, rows: Int, events: Link.Events) -> Link,
 ) {
+    constructor(client: RemoteClient, peer: Peer, sid: String, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean = false) :
+        this(peer, sid, cols, rows, readOnly, fresh, { c, r, events ->
+            client.link(peer, sid, c, r, readOnly, SerialQueue("cca.remote.link"), events)
+        })
+
     sealed class State {
         data object Connecting : State()
 
@@ -599,7 +605,7 @@ class Attachment(
         attempt += 1
         val me = attempt
         val events = Link.Events(
-            open = { direct -> queue.async { opened(me, direct) } },
+            open = { l -> queue.async { opened(me, l) } },
             output = { b -> queue.async { if (attempt == me) mainExecutor.execute { onOutput(b) } } },
             size = { c, r -> queue.async { if (attempt == me) mainExecutor.execute { onSize(c, r) } } },
             past = { at, b ->
@@ -638,7 +644,7 @@ class Attachment(
         val rows = this.rows
         kitIO.execute {
             try {
-                val l = client.link(peer, sid, cols, rows, readOnly, SerialQueue("cca.remote.link"), events)
+                val l = dial(cols, rows, events)
                 queue.async {
                     if (attempt != me) {
                         l.detach()
@@ -675,9 +681,14 @@ class Attachment(
         later()
     }
 
-    private fun opened(me: Int, direct: Boolean) {
+    /**
+     * 握完手了。这时就把连接记下（connect 等 dial 回来才记，那要晚一点，机器忙时更晚）：不然已经说接上了、手里还没有连接，
+     * 中间敲的键、贴的图、结束会话都送不出去
+     */
+    private fun opened(me: Int, l: Link) {
         if (attempt != me) return
-        directNow = direct
+        link = l
+        directNow = l.direct
         everOpen = true
         openedAt = monotonic()
         since = null

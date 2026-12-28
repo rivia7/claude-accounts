@@ -230,6 +230,29 @@ if let c = v["chan"] as? [String: Any], let ch = Channel(p: hx(c["p"]), pid: c["
     check((try? ch.seal(Bytes(repeating: 0, count: 16385))) == nil, "超长的不封")
 }
 
+// 接上了、送得出去是同一下：连接说接上了，过一会儿才交回来（局域网直连总是这样，机器忙时隔得更久），这中间敲的键、贴的图、结束会话照样送
+if let c = v["chan"] as? [String: Any], let server = ServerRef(url: "https://example.com", pins: []),
+   let ch = Channel(p: hx(c["p"]), pid: c["pid"] as? String ?? "", sid: c["sid"] as? String ?? "", fpH: c["fph"] as? String ?? "",
+                    fpV: c["fpv"] as? String ?? "") {
+    let back = DispatchSemaphore(value: 0)   // 下面试完了才交回来
+    let att = Attachment(peer: Peer(pid: "", fp: "", name: "", at: 0, server: server, team: nil), sid: "", cols: 80, rows: 24,
+                         readOnly: false) { cols, rows, events in
+        let l = Link(host: "127.0.0.1", port: 9, route: .direct, channel: ch, cols: cols, rows: rows, readOnly: false,
+                     queue: DispatchQueue(label: "kit-tests.link"), events: events)
+        events.open(l)
+        await withCheckedContinuation { go in DispatchQueue.global().async { back.wait(); go.resume() } }
+        return l
+    }
+    att.start()
+    let until = monotonic() + 10
+    while att.state != .open, monotonic() < until { usleep(500) }
+    check(att.state == .open && att.direct && att.input([13]) && att.pasteImage(Bytes(utf8: "GIF87a")) == nil && att.end(),
+          "说接上了，这时敲的键、贴的图、结束会话就送得出去")
+    back.signal()
+    att.detach()
+    check(att.state == .closed("detached") && !att.input([13]) && !att.end(), "断开了：不送")
+}
+
 // 开场白
 if let r = v["relay"] as? [String: Any] {
     let l = relayLine(tid: r["tid"] as? String ?? "", tkey: hx(r["tkey"]), cn: r["cn"] as? String)

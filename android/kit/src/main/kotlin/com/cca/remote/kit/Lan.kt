@@ -104,7 +104,7 @@ object Lan {
     ): Link? {
         val gate = Gate()
         val ev = events.with(
-            open = { direct -> if (gate.open()) events.open(direct) },
+            open = { l -> if (gate.open()) events.open(l) },
             close = { why -> if (gate.close()) events.close(why) },
         )
         val link = Link(host, port, Link.Route.Direct, channel, cols, rows, readOnly, first, queue, ev)

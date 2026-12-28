@@ -3,6 +3,7 @@
 // 再由 Rust 那头核对。用法：ccaguest kit-tests 输入.json 输出.json（stdout：不对的一项一行 FAIL，最后「通过 N，失败 M」）
 package com.cca.remote.guest
 
+import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.Channel
 import com.cca.remote.kit.ChannelException
@@ -17,14 +18,18 @@ import com.cca.remote.kit.Lan
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchSwarm
+import com.cca.remote.kit.Link
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.ManageWait
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
+import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ReviewerKnob
+import com.cca.remote.kit.SerialQueue
+import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.SwarmBoard
@@ -50,6 +55,7 @@ import com.cca.remote.kit.jsonObject
 import com.cca.remote.kit.jsonStrings
 import com.cca.remote.kit.launchKeys
 import com.cca.remote.kit.launchOpen
+import com.cca.remote.kit.monotonic
 import com.cca.remote.kit.pairKeys
 import com.cca.remote.kit.pairMsg
 import com.cca.remote.kit.pairOpen
@@ -60,6 +66,7 @@ import com.cca.remote.kit.u32be
 import com.cca.remote.kit.unhex
 import com.cca.remote.kit.utf8
 import java.io.File
+import java.util.concurrent.CountDownLatch
 
 /** 配对时这一份封的配对消息里的设备名（tests/android_kit.rs 的 Phone.name 是同一个） */
 const val PHONE_NAME = "我的 Android 手机"
@@ -286,6 +293,29 @@ fun kitTests(input: File, output: File): Int {
         check(opened(ch, tail) == "09", "接着的那一条照收")
         out["records"] = lens.map { n -> runCatching { ch.seal(sevens(n)).hex }.getOrDefault("") }
         check(runCatching { ch.seal(ByteArray(16385)) }.isFailure, "超长的不封")
+    }
+
+    // 接上了、送得出去是同一下：连接说接上了，过一会儿才交回来（局域网直连总是这样，机器忙时隔得更久），这中间敲的键、贴的图、结束会话照样送
+    val far = c?.let { channel(it) }
+    val server = ServerRef.of("https://example.com", emptyList())
+    if (far != null && server != null) {
+        val back = CountDownLatch(1) // 下面试完了才交回来
+        val att = Attachment(Peer("", "", "", 0.0, server, null), "", 80, 24, readOnly = false) { cols, rows, events ->
+            val l = Link("127.0.0.1", 9, Link.Route.Direct, far, cols, rows, false, null, SerialQueue("kit-tests.link"), events)
+            events.open(l)
+            back.await()
+            l
+        }
+        att.start()
+        val until = monotonic() + 10
+        while (att.state != Attachment.State.Open && monotonic() < until) Thread.sleep(1)
+        check(
+            att.state == Attachment.State.Open && att.direct && att.input(byteArrayOf(13)) && att.pasteImage(utf8("GIF87a")) == null && att.end(),
+            "说接上了，这时敲的键、贴的图、结束会话就送得出去",
+        )
+        back.countDown()
+        att.detach()
+        check(att.state == Attachment.State.Closed("detached") && !att.input(byteArrayOf(13)) && !att.end(), "断开了：不送")
     }
 
     // 开场白

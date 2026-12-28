@@ -78,7 +78,7 @@ enum Lan {
                      queue: DispatchQueue, events: Link.Events) async -> Link? {
         let gate = Gate()
         var ev = events
-        ev.open = { direct in if gate.open() { events.open(direct) } }
+        ev.open = { l in if gate.open() { events.open(l) } }
         ev.close = { why in if gate.close() { events.close(why) } }
         let link = Link(host: host, port: port, route: .direct, channel: channel, cols: cols, rows: rows, readOnly: readOnly, first: first,
                         queue: queue, events: ev)

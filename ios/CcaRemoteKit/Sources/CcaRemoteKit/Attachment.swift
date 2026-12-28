@@ -8,8 +8,8 @@ import Foundation
 /// 进启动器的（远程启动，Launch.swift；远程管理，Manage.swift）收到回话以后是 launched、managed
 final class Link: @unchecked Sendable {
     struct Events {
-        /// 握完手了（direct：直接连着宿主，局域网直连）
-        var open: (_ direct: Bool) -> Void = { _ in }
+        /// 握完手了：把这条连接交出去，这一下起就能送东西（RemoteClient.link 要晚一点才返回它：局域网直连是握完手才返回的）
+        var open: (_ link: Link) -> Void = { _ in }
         var output: (Bytes) -> Void = { _ in }
         /// 会话现在的大小（列数、行数）
         var size: (Int, Int) -> Void = { _, _ in }
@@ -186,7 +186,7 @@ final class Link: @unchecked Sendable {
                     }
                 }
             }
-            events.open(direct)
+            events.open(self)
         }
         if phase == .open {
             try records()
@@ -389,7 +389,8 @@ public final class Attachment: @unchecked Sendable {
     /// 刚远程启动的会话（Launch.swift）：它那头的转接进程可能还没在服务器上登记，头 45 秒里服务器说没有这个会话时隔 1.5 秒再问，
     /// 状态照旧是正在接入。接上过一次以后和别的会话一样
     public let fresh: Bool
-    private let client: RemoteClient
+    /// 连一次：经服务器，或者局域网直连（RemoteClient.link）。KitTests 换成自己的，不联网
+    private let dial: (_ cols: Int, _ rows: Int, _ events: Link.Events) async throws -> Link
     private let queue = DispatchQueue(label: "cca.remote.attachment")
     private var cols: Int
     private var rows: Int
@@ -440,8 +441,16 @@ public final class Attachment: @unchecked Sendable {
     /// 回到前台时 nudge 看出来的）、回到前台时多久没听到对面了（`wake 秒数`；等了 wakeGrace 再看的 `grace 秒数`）。在 queue 上调
     nonisolated(unsafe) public static var spy: ((String) -> Void)?
 
-    public init(client: RemoteClient, peer: Peer, sid: String, cols: Int, rows: Int, readOnly: Bool, fresh: Bool = false) {
-        self.client = client
+    public convenience init(client: RemoteClient, peer: Peer, sid: String, cols: Int, rows: Int, readOnly: Bool, fresh: Bool = false) {
+        self.init(peer: peer, sid: sid, cols: cols, rows: rows, readOnly: readOnly, fresh: fresh) { cols, rows, events in
+            try await client.link(peer, sid: sid, cols: cols, rows: rows, readOnly: readOnly,
+                                  queue: DispatchQueue(label: "cca.remote.link"), events: events)
+        }
+    }
+
+    init(peer: Peer, sid: String, cols: Int, rows: Int, readOnly: Bool, fresh: Bool = false,
+         dial: @escaping (_ cols: Int, _ rows: Int, _ events: Link.Events) async throws -> Link) {
+        self.dial = dial
         self.peer = peer
         self.sid = sid
         self.cols = cols
@@ -476,7 +485,7 @@ public final class Attachment: @unchecked Sendable {
         attempt += 1
         let me = attempt
         let events = Link.Events(
-            open: { [weak self] direct in self?.queue.async { self?.opened(me, direct: direct) } },
+            open: { [weak self] l in self?.queue.async { self?.opened(me, l) } },
             output: { [weak self] b in
                 guard let self else { return }
                 self.queue.async {
@@ -548,8 +557,7 @@ public final class Attachment: @unchecked Sendable {
         let (cols, rows) = (self.cols, self.rows)
         Task {
             do {
-                let l = try await client.link(peer, sid: sid, cols: cols, rows: rows, readOnly: readOnly,
-                                              queue: DispatchQueue(label: "cca.remote.link"), events: events)
+                let l = try await dial(cols, rows, events)
                 queue.async {
                     if self.attempt != me {
                         l.detach()
@@ -590,9 +598,12 @@ public final class Attachment: @unchecked Sendable {
         later()
     }
 
-    private func opened(_ me: Int, direct: Bool) {
+    /// 握完手了。这时就把连接记下（connect 等 dial 回来才记，那要晚一点，机器忙时更晚）：不然已经说接上了、手里还没有连接，
+    /// 中间敲的键、贴的图、结束会话都送不出去
+    private func opened(_ me: Int, _ l: Link) {
         guard attempt == me else { return }
-        directNow = direct
+        link = l
+        directNow = l.direct
         everOpen = true
         openedAt = monotonic()
         since = nil
