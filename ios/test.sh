@@ -211,6 +211,8 @@ for mode in light dark; do
 	shot browsers -screen browsers -tips off
 	# 「账号风控」那一页（总览那台电脑名字下面那一行推进来的）：每种工具一个「检测」开关，默认只有 Claude 开着
 	shot risk -screen risk -tips off
+	# 那一页切换到「SafeGuard」：每个 Claude 账号触发过几次、建议停到什么时候
+	shot safeguard -screen safeguard -tips off
 	# 那一页切换到「Claude 墓碑」：两个在用、六个已封号（一个没有使用记录）、一个移出了账号列表的。最上面的夜景；分组对比（按套餐、按来源）；
 	# 只看 Max 的；已封号的那几行（标套餐、来源的小胶囊）；最后已移出或删除的
 	shot cemetery -screen cemetery -tips off

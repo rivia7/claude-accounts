@@ -18,6 +18,7 @@ use super::state::{self, Swarm};
 use crate::cmd::fingerprint::plans::{self, Access};
 use crate::cmd::fingerprint::report;
 use crate::cmd::fingerprint::verdict::targets;
+use crate::cmd::risk::safeguard;
 use crate::core::base::{CCA_HOME, CFG};
 use crate::core::model::{acct_id, adir};
 use crate::core::tool::{tools, Kind, Tool, Using};
@@ -317,15 +318,6 @@ pub struct Guard {
     pub why: String,
 }
 
-/// safeguards 拦下的类别（API 的 `stop_details.category`，Claude Code 记在 `apiRefusalCategory`）给人看的说法；认不出的原样
-pub fn category_text(c: &str) -> String {
-    match c {
-        "cyber" => "网络安全".into(),
-        "bio" => "生物".into(),
-        other => other.to_string(),
-    }
-}
-
 /// 是不是 Claude 的模型：Claude Code 的（不管哪个模型），Antigravity 里的 Claude（模型名 claude- 开头）；Codex、Antigravity 的默认模型
 /// 不是
 pub fn is_claude(tool: &Tool, model: &str) -> bool {
@@ -359,7 +351,7 @@ impl Flagged {
         } else {
             format!("{} 的 {} 类活", self.worker, self.kind)
         };
-        let cat = if self.category.is_empty() { String::new() } else { format!("（{}）", category_text(&self.category)) };
+        let cat = if self.category.is_empty() { String::new() } else { format!("（{}）", safeguard::kind_text(&self.category)) };
         format!("这次协作里 {whose}被 Claude 的 safeguards 拦过{cat}")
     }
 }
@@ -1144,7 +1136,6 @@ mod tests {
         assert_eq!(guard_of("text", &ask(None), &flagged).unwrap().why, "这次协作里 w2 这一类的活被 Claude 的 safeguards 拦过");
         assert_eq!(guard_of("review", &ask(None), &flagged), None);
         assert_eq!(f("code", "w1", "cyber").said(false), "这次协作里 w1 的 code 类活被 Claude 的 safeguards 拦过（网络安全）");
-        assert_eq!(category_text("frontier_llm"), "frontier_llm");
         // 同一次拦下（停下等人选贴一回、选完做完又贴一回）只记一次：认协作和被拦下的那条回复
         let history = r#"{"kind":"code","state":"done","swarm":"s1","refused":"m1"}
 {"kind":"code","state":"flagged","swarm":"s1","worker":"w1","refused":"m1"}"#;

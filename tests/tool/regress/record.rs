@@ -63,8 +63,12 @@ pub fn prepare(repo: &Path, work: &Path) -> Result<Copy, String> {
     cargo.args(["-Cllvm-args=-sanitizer-coverage-trace-pc-guard", "-Cllvm-args=-sanitizer-coverage-pc-table"]);
     cargo.arg(format!("-Clink-arg={}", object.display())).env("CARGO_TARGET_DIR", &target).cwd(repo.join("cli"));
     run(&mut cargo, "编带着记录的辅助程序")?;
-    let helper = target.join("kit/cca-core");
-    let slots = slots(&helper, repo, work)?;
+    let built = target.join("kit/cca-core");
+    let slots = slots(&built, repo, work)?;
+    // 测试用去掉了符号的一份：原样的有六十多 MB，部署的那几样（hub/payload.rs 的 LIMIT）当它坏了，后面的都记不到。编出来的
+    // 那份留着符号：下次没改代码时不重编，问各个函数在哪一行要用
+    let helper = work.join("cca-core");
+    run(Cmd::new("strip").args(["-S", "-x", "-o"]).arg(&helper).arg(&built), "去掉辅助程序的符号")?;
     Ok(Copy { repo: copy, helper, slots, functions })
 }
 

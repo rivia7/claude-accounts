@@ -38,6 +38,9 @@ func genericHello(_ name: String, _ d: Data) -> HelloDoc? {
     if let v = raw["cemetery"] {
         check("\(name) cemetery 是 1", (v as? NSNumber)?.intValue == 1 && doc.cemetery == 1, "\(v)")
     }
+    if let v = raw["safeguard"] {
+        check("\(name) safeguard 是 1", (v as? NSNumber)?.intValue == 1 && doc.safeguard == 1, "\(v)")
+    }
     let gui = raw["gui"] as? [String: Any]
     check("\(name) gui.app 是 ~/Applications/cca.app", (gui?["app"] as? String)?.hasSuffix("/Applications/cca.app") == true,
           "\(String(describing: gui?["app"]))")
@@ -1254,6 +1257,9 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     if let rc = raw["cemetery"], !isNull(rc) {
         cemeteryInvariants(name + " cemetery", rc as? [String: Any] ?? [:], doc)
     }
+    if let rg = raw["safeguard"] {
+        safeguardInvariants(name + " safeguard", rg as? [String: Any] ?? [:], doc, now: (raw["generated_at"] as? NSNumber)?.doubleValue ?? 0)
+    }
     var secrets: [String] = []
     walkStrings(raw) { if looksSecret($0) { secrets.append($0) } }
     check("\(name) 没有像密钥的字符串", secrets.isEmpty, secrets.joined(separator: ", "))
@@ -1976,7 +1982,38 @@ func stateCounts(_ s: StateDoc) -> [Int] {
     out += [s.tools.flatMap(\.accounts).reduce(0) { $0 + ($1.fingerprint?.models.count ?? 0) },
             s.cemetery?.buckets.count ?? -1, s.cemetery?.active.count ?? -1, s.cemetery?.tombs.count ?? -1, s.cemetery?.retired.count ?? -1]
     out += [s.cemetery?.stats.curve.count ?? -1, s.cemetery?.byPlan.count ?? -1, s.cemetery?.bySource.count ?? -1, s.cemetery?.teams.count ?? -1]
+    let guards = s.tools.flatMap(\.accounts).compactMap(\.safeguard)
+    out += [guards.count, guards.map(\.counts.total).reduce(0, +), guards.map(\.kinds.count).reduce(0, +), s.safeguard?.unattributed.total ?? -1]
     return out
+}
+
+/// 触发 SafeGuard 的次数（PROTOCOL 2.2 的 `safeguard`）：顶层的有，Claude 的账号就个个都有，别的工具的是 null；数字和建议停的时间对得上
+func safeguardInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now: Double) {
+    guard let g = doc.safeguard else {
+        check("\(n) 解码", false)
+        return
+    }
+    check("\(n) 字段的类型", isBool(raw["on"]) && isBool(raw["warn"]) && (isNumber(raw["since_epoch"]) || isNull(raw["since_epoch"] ?? 0))
+          && ["day_ends_epoch", "week_ends_epoch", "month_ends_epoch"].allSatisfy { isNumber(raw[$0]) })
+    let day = g.dayEndsEpoch ?? 0, week = g.weekEndsEpoch ?? 0, month = g.monthEndsEpoch ?? 0
+    check("\(n) 今天、这一周、这个月都还没过，今天最先过", day > now && day <= now + 25 * 3600 && week >= day && week <= now + 7 * 86400 + 3600 && month >= day && month <= now + 31 * 86400 + 3600)
+    // 平常两边一样；回归里带着 CCA_RISK=off，设置里开着也不提醒
+    check("\(n) 提醒着的，设置里也开着", doc.config?.risk?.safeguard.map { $0.value || !g.warn } == true)
+    let sane = { (c: SafeguardCounts) in c.today >= 0 && c.today <= min(c.week, c.month) && max(c.week, c.month) <= c.total }
+    check("\(n) 认不出账号的次数", sane(g.unattributed))
+    for t in doc.tools {
+        check("\(n) \(t.id.rawValue)：只有 Claude 的账号有", t.accounts.allSatisfy { ($0.safeguard != nil) == (t.id == .claude) })
+        for a in t.accounts {
+            guard let x = a.safeguard else { continue }
+            let an = "\(n) \(a.key)", kinds = x.kinds.reduce(0) { $0 + $1.count }
+            check("\(an) 次数：今天的在这一周、这个月里，都在一共里", sane(x.counts), "\(x.counts)")
+            check("\(an) 触发过的才有最近一次，不在将来", (x.lastEpoch != nil) == (x.counts.total > 0) && (x.lastEpoch ?? 0) <= now + 60 && (x.alertEpoch ?? 0) <= (x.lastEpoch ?? 0))
+            check("\(an) 类别：加起来不多于一共，没写类别的在最后，都有说法", kinds <= x.counts.total && !x.kinds.dropLast().contains { $0.code.isEmpty } && x.kinds.allSatisfy { !$0.text.isEmpty })
+            check("\(an) 退避：停 15 分钟到 24 小时，还没过；安静下来以后就没有", (15...1440).contains(x.nextMinutes) && (x.pause == nil || (x.level > 0 && g.warn)))
+            if let p = x.pause { check("\(an) 建议停的时间", (15...1440).contains(p.minutes) && p.untilEpoch > now && p.untilEpoch <= (x.lastEpoch ?? 0) + Double(p.minutes) * 60 + 1) }
+            check("\(an) 正建议停的不建议先用", x.pause == nil || a.usage?.useFirst == nil)
+        }
+    }
 }
 
 func cemeteryInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc) {

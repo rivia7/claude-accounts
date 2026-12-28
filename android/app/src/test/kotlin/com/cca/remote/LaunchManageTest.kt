@@ -22,6 +22,7 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ReviewerKnob
 import com.cca.remote.kit.ReviewerKnobs
+import com.cca.remote.kit.SafeguardCounts
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AccountFlag
 import com.cca.remote.model.AccountMood
@@ -41,6 +42,7 @@ import com.cca.remote.model.Toast
 import com.cca.remote.model.lineLength
 import com.cca.remote.model.openingLine
 import com.cca.remote.model.riskHigh
+import com.cca.remote.model.safeguardPaused
 import com.cca.remote.model.sameAccount
 import com.cca.remote.ui.AccountDetail
 import com.cca.remote.ui.Browsers
@@ -99,6 +101,7 @@ import com.cca.remote.ui.riskEntry
 import com.cca.remote.ui.riskEntryTag
 import com.cca.remote.ui.riskPageSubtitle
 import com.cca.remote.ui.riskSettingsNow
+import com.cca.remote.ui.safeguardOrder
 import com.cca.remote.ui.sessionLimitChoice
 import com.cca.remote.ui.sessionLimitLabel
 import com.cca.remote.ui.sessionLimitSaid
@@ -1387,7 +1390,7 @@ class LaunchManageTest {
         }
     }
 
-    /** 「账号风控」那一页看风险检测还是 Claude 墓碑：默认风险检测，切换了记着；电脑只放上来一样时就是它，记着的不改；两样都没有的没有这一页 */
+    /** 「账号风控」那一页看哪一样：默认风险检测，切换了记着；电脑没有这一样时看第一样，记着的不改；几样都没有的没有这一页 */
     @Test
     fun riskPageModes() {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -1417,23 +1420,70 @@ class LaunchManageTest {
             val st = s.status(p)!!
             fun having(h: HostStatus) = s.copy(listings = s.listings + (p.pid to s.listings.getValue(p.pid).copy(status = h)))
             fun unscored(h: HostStatus) = h.copy(risk = null, riskSettings = null, accounts = h.accounts.map { it.copy(risk = null) })
-            val old = having(st.copy(cemetery = null))
-            assertEquals("没有 Claude 墓碑的：只看风险检测", listOf(true, RiskMode.Check), listOf(old.canOpenRisk(p), old.riskModeShown(p)))
+            fun uncounted(h: HostStatus) = h.copy(safeguard = null, accounts = h.accounts.map { it.copy(safeguard = null) })
+            assertEquals("照切换上的先后", listOf(RiskMode.Check, RiskMode.Safeguard, RiskMode.Cemetery), s.riskModes(p))
+            val old = having(uncounted(st).copy(cemetery = null))
+            assertEquals("只有风险检测的：只看它", listOf(true, RiskMode.Check), listOf(old.canOpenRisk(p), old.riskModeShown(p)))
             assertEquals("记着的不改", RiskMode.Cemetery, old.riskMode)
-            val tombs = having(unscored(st)).copy(riskMode = RiskMode.Check)
+            val tombs = having(uncounted(unscored(st))).copy(riskMode = RiskMode.Check)
             assertEquals("只有 Claude 墓碑的：只看它", listOf(true, RiskMode.Cemetery), listOf(tombs.canOpenRisk(p), tombs.riskModeShown(p)))
-            assertFalse("两样都没有的：没有这一页", having(unscored(st).copy(cemetery = null)).canOpenRisk(p))
-            assertEquals("风险检测、Claude 墓碑", Texts.riskEntry(0, check = true, cemetery = true))
-            assertEquals("风险评分、账号关联", Texts.riskEntry(0, check = true, cemetery = false))
-            assertEquals("Claude 墓碑", Texts.riskEntry(0, check = false, cemetery = true))
-            assertEquals("有封号记录时说几条", "2 条封号记录", Texts.riskEntry(2, check = true, cemetery = true))
-            assertEquals("要留意的在前", "3 个需留意" to true, Texts.riskEntryTag(3, 2))
-            assertEquals("2 个封号" to false, Texts.riskEntryTag(0, 2))
-            assertNull("都没有时不放", Texts.riskEntryTag(0, 0))
+            val two = having(st.copy(cemetery = null))
+            assertEquals("记着的那一样没有：看第一样", RiskMode.Check, two.riskModeShown(p))
+            assertEquals(RiskMode.Safeguard, two.copy(riskMode = RiskMode.Safeguard).riskModeShown(p))
+            assertFalse("几样都没有的：没有这一页", having(uncounted(unscored(st)).copy(cemetery = null)).canOpenRisk(p))
+            assertEquals("风险检测、SafeGuard、Claude 墓碑", Texts.riskEntry(0, s.riskModes(p)))
+            assertEquals("风险评分、账号关联", Texts.riskEntry(0, listOf(RiskMode.Check)))
+            assertEquals("Claude 墓碑", Texts.riskEntry(0, listOf(RiskMode.Cemetery)))
+            assertEquals("有封号记录时说几条", "2 条封号记录", Texts.riskEntry(2, s.riskModes(p)))
+            assertEquals("要留意的在前", "3 个需留意" to true, Texts.riskEntryTag(3, 1, 2))
+            assertEquals("再是建议停一停的", "1 个建议暂停" to false, Texts.riskEntryTag(0, 1, 2))
+            assertEquals("2 个封号" to false, Texts.riskEntryTag(0, 0, 2))
+            assertNull("都没有时不放", Texts.riskEntryTag(0, 0, 0))
             assertEquals(st.accounts.count { !it.isAPI && it.risk?.needsWarning == true }, st.riskHigh)
             assertEquals("没有评分的不算", 0, unscored(st).riskHigh)
         } finally {
             main.close()
+        }
+    }
+
+    /** 「SafeGuard」那一样：次数、建议停到什么时候照电脑放上来的；提醒的开关请电脑改，关掉以后只剩次数，恢复默认又打开 */
+    @Test
+    fun safeguardCountsAndTheSwitch() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            fun host() = model.state.value.status(p)!!
+            fun work() = host().accounts.first { it.name == "工作" }.safeguard!!
+            assertTrue(model.state.value.hasSafeguard(p))
+            model.openRisk(p, RiskMode.Safeguard)
+            assertEquals(RiskMode.Safeguard, model.state.value.riskModeShown(p))
+            assertEquals(listOf("工作", "备用", "API"), safeguardOrder(host().accounts, nowEpoch()).map { it.name })
+            assertEquals(SafeguardCounts(2, 3, 5, 12), work().counts)
+            assertEquals(30 to 60, work().minutes to work().nextMinutes)
+            assertEquals(1, host().safeguardPaused(nowEpoch()))
+            assertEquals(listOf(true, true), listOf(host().safeguard?.on, host().safeguard?.warn))
+            assertFalse("没放上来的电脑没有这一样", model.state.value.peers.any { it.pid != p.pid && model.state.value.hasSafeguard(it) })
+
+            var seen = model.state.value.toast?.id
+            fun done(what: String): String {
+                val t = waitFor(what) { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.id != seen } }
+                seen = t.id
+                runBlocking(main) { model.fetch() }
+                return t.text
+            }
+            model.manage(ManageOp.RiskSafeguard(false), p)
+            assertEquals("「" + p.name + "」：触发 SafeGuard 后不再提醒，次数照样统计", done("关掉提醒"))
+            assertEquals(false to true, host().riskSettings?.safeguard?.value to host().riskSettings?.isCustom)
+            assertEquals(listOf<Any?>(false, SafeguardCounts(2, 3, 5, 12), null, 0), listOf(host().safeguard?.warn, work().counts, work().untilEpoch, host().safeguardPaused(nowEpoch())))
+            model.manage(ManageOp.RiskSafeguard(true), p)
+            assertEquals("「" + p.name + "」：触发 SafeGuard 后会提醒：越频繁，建议停得越久", done("打开提醒"))
+            assertEquals(true to false, host().riskSettings?.safeguard?.value to host().riskSettings?.isCustom)
+            assertEquals(1, host().safeguardPaused(nowEpoch()))
+            model.manage(ManageOp.RiskSafeguard(false), p)
+            done("再关掉")
+            model.manage(ManageOp.RiskDefault, p)
+            done("恢复默认")
+            assertEquals("恢复默认又提醒", true to false, host().riskSettings?.safeguard?.value to host().riskSettings?.isCustom)
+            assertEquals("打开触发 SafeGuard 后的提醒" to "关闭触发 SafeGuard 后的提醒", Texts.manageWhat(ManageOp.RiskSafeguard(true)) to Texts.manageWhat(ManageOp.RiskSafeguard(false)))
         }
     }
 

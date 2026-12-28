@@ -51,12 +51,14 @@ struct StateDoc: CcaDocument, Equatable {
     var risk: StateRisk?
     /// Claude 墓碑：Claude 账号用了多久、哪些被封了（PROTOCOL 2.2 的 `cemetery`）：旧版 cca 没有时为 nil
     var cemetery: StateCemetery?
+    /// 触发 SafeGuard 的次数：整机的那几样（PROTOCOL 2.2 的 `safeguard`，各账号的在 `Account.safeguard`）：旧版 cca 没有时为 nil
+    var safeguard: StateSafeguard?
 
     enum CodingKeys: String, CodingKey {
         case version, kind
         case generatedAt = "generated_at"
         case ccaVersion = "cca_version"
-        case errors, notices, config, routing, tools, reviews, risk, cemetery
+        case errors, notices, config, routing, tools, reviews, risk, cemetery, safeguard
         case costTotal = "cost_total"
         case costSessions = "cost_sessions"
         case costSessionsByUSD = "cost_sessions_by_usd"
@@ -79,6 +81,7 @@ struct StateDoc: CcaDocument, Equatable {
         reviews = c.lossyArray(ReviewedSession.self, .reviews)
         risk = c.lossy(StateRisk.self, .risk)
         cemetery = c.lossy(StateCemetery.self, .cemetery)
+        safeguard = c.lossy(StateSafeguard.self, .safeguard)
     }
 
     func tool(_ id: ToolID) -> ToolState? { tools.first { $0.id == id } }
@@ -674,6 +677,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var browser: BrowserProfile?
     /// 官方账号三维风控与多账号关联评估（PROTOCOL 2.2 的 `tools[].accounts[].risk`；第三方 API 账号与旧版 cca 为 nil）
     var risk: AccountRisk?
+    /// 触发 SafeGuard 的次数和按次数退避的提醒（PROTOCOL 2.2；只有 Claude 的账号有，第三方 API 账号也算；旧版 cca 为 nil）
+    var safeguard: AccountSafeguard?
 
     var id: AccountRef { ref }
     var ref: AccountRef { AccountRef(tool: tool, key: key) }
@@ -706,7 +711,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case fingerprint
         case fingerprintBusy = "fingerprint_busy"
         case browser
-        case risk
+        case risk, safeguard
     }
 
     init(from decoder: Decoder) throws {
@@ -757,6 +762,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         fingerprintBusy = c.lossy(FingerprintBusy.self, .fingerprintBusy)
         browser = c.lossy(BrowserProfile.self, .browser)
         risk = c.lossy(AccountRisk.self, .risk)
+        safeguard = c.lossy(AccountSafeguard.self, .safeguard)
     }
 
     var isAPI: Bool { kind == .api }

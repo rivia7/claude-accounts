@@ -382,11 +382,15 @@ final class DemoBackend: Backend {
         case .riskIntercept(let on):
             tweaks.riskIntercept[peer.pid] = on
             return .done(text: on ? "启动前会检查风险，发现问题先问你" : "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）")
+        case .riskSafeguard(let on):
+            tweaks.riskSafeguard[peer.pid] = on
+            return .done(text: on ? "触发 SafeGuard 后会提醒：越频繁，建议停得越久" : "触发 SafeGuard 后不再提醒，次数照样统计")
         case .riskKnob(let k, let n):
             tweaks.riskKnobs[peer.pid + "|" + k] = n
             return .done(text: "已修改\(Texts.riskKnobLabel(k))")
         case .riskDefault:
             tweaks.riskIntercept[peer.pid] = nil
+            tweaks.riskSafeguard[peer.pid] = nil
             for k in HostRiskSettings.knobKeys { tweaks.riskKnobs[peer.pid + "|" + k] = nil }
             for t in HostRiskSettings.watchKeys { tweaks.riskWatch[peer.pid + "|" + t] = nil }
             return .done(text: "账号风控的设置已恢复默认（只检测 Claude 账号，启动前不检查）")
@@ -779,6 +783,7 @@ enum DemoAccounts {
             doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
             doc["risk"] = tweaks.hostRiskDoc(pid, accounts: listed, now: now)
             doc["cemetery"] = tweaks.hostCemeteryDoc(accounts: listed, now: now)
+            doc["safeguard"] = safeguardDoc(now, warn: tweaks.safeguardWarns(pid))
         default:
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
@@ -798,6 +803,13 @@ enum DemoAccounts {
         guard let d = try? JSONSerialization.data(withJSONObject: doc),
               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
         return HostStatus(json: j, age: 175, received: now)
+    }
+
+    /// 触发 SafeGuard 的次数，整机的那几样：从 68 天前的会话记录数起；今天、这一周、这个月到什么时候照这台手机的日历算；有一次认不出是哪个账号的
+    private static func safeguardDoc(_ now: Double, warn: Bool) -> [String: Any] {
+        let d = Date(timeIntervalSince1970: now)
+        let end = { (c: Calendar.Component) in (Calendar.current.dateInterval(of: c, for: d)?.end ?? d.addingTimeInterval(86400)).timeIntervalSince1970 }
+        return ["on": true, "warn": warn, "since": (now - 68 * 86400).rounded(), "ends": [end(.day), calendarWeekEnd(now), end(.month)], "none": 1]
     }
 
     private static func window(_ used: Double, in seconds: Double, _ now: Double) -> [String: Any] {
@@ -1046,6 +1058,9 @@ enum DemoAccounts {
                 "fp_can": true,
                 "fp": fp([("fable", "Fable", "ok", "Fable", 0.98, "Claude Fable 5.2"), ("opus", "Opus", "downgraded", "Sonnet", 0.86, "Claude Sonnet 5.5")],
                          at: now - 26 * 3600, by: "工作室的 Mac mini", auto: true, shares: ["opus": 0.12]),
+                // 5 分钟前触发了今天的第 2 次 SafeGuard：建议停 30 分钟（关了提醒的不建议：DemoTweaks.apply）
+                "sg": ["d": 2, "w": 3, "m": 5, "t": 12, "next": 60, "last": (now - 5 * 60).rounded(), "until": (now + 25 * 60).rounded(), "mins": 30,
+                       "k": [["cyber", "网络安全", 9], ["", "没写类别", 3]]],
                 "net": ["result": "ok", "trust": 97, "trust_label": "极度纯净", "dns": "ok", "webrtc": "ok", "at": (now - 25 * 60).rounded(), "source": "launch"],
                 "cost": cost(160, weeks: 11, weekEnd: weekly, now: now, seed: 0.3, hit: [0.9741, 0.9752],
                              models: [("claude-opus-5-5", 0.66, nil), ("claude-sonnet-5-5", 0.30, nil), ("claude-haiku-5-6", 0.04, "claude-haiku-5-5")],
@@ -1099,6 +1114,8 @@ enum DemoAccounts {
                 // 没启用独立浏览器：用电脑上的 Google Chrome；还没打开过（没有资料、没有备份：「备份」灰着）
                 "browser": browser(id: nil, made: nil, dev: nil, backups: [], extra: ["chrome": true, "hw": "Google Chrome"]),
                 "fp_can": true,
+                // 触发过 3 次 SafeGuard，最近一次是 12 天前：早就退到头了，不建议停
+                "sg": ["d": 0, "w": 0, "m": 1, "t": 3, "next": 15, "last": (now - 12 * 86400).rounded(), "k": [["bio", "生物", 3]]],
                 "cost": cost(7.5, weeks: 3, weekEnd: weekly, now: now, seed: 2.0, hit: [0.968, 0.9702],
                              models: [("claude-sonnet-5-5", 0.81, nil), ("claude-opus-5-5", 0.19, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)]),
                 "usage": usage(now, ["five_hour": window(8, in: 4 * 3600 + 20 * 60, now), "seven_day": window(41, in: weekly - now, now),
@@ -1461,6 +1478,8 @@ struct DemoTweaks {
     /// 检测哪种工具的账号（电脑|工具，改过的）：默认只有 Claude
     var riskWatch: [String: Bool] = [:]
     var riskIntercept: [String: Bool] = [:]
+    /// 触发 SafeGuard 以后提不提醒（电脑，改过的）：默认提醒
+    var riskSafeguard: [String: Bool] = [:]
     var riskKnobs: [String: Int] = [:]
     var riskBanned: Set<String> = []
     var riskUnbannedTombs: Set<String> = []
@@ -1471,6 +1490,7 @@ struct DemoTweaks {
     func riskWatched(_ pid: String, _ tool: String) -> Bool { riskWatch[pid + "|" + tool] ?? (tool == "claude") }
     /// 启动前检不检查：默认不检查，只评分
     func riskAsks(_ pid: String) -> Bool { riskIntercept[pid] ?? false }
+    func safeguardWarns(_ pid: String) -> Bool { riskSafeguard[pid] ?? true }
 
     func riskSettingsDoc(_ pid: String) -> [String: Any] {
         [
@@ -1478,6 +1498,7 @@ struct DemoTweaks {
             "codex": ["value": riskWatched(pid, "codex"), "default": false],
             "agy": ["value": riskWatched(pid, "agy"), "default": false],
             "intercept": ["value": riskAsks(pid), "default": false],
+            "safeguard": ["value": safeguardWarns(pid), "default": true],
             "cooldown": ["value": riskKnobs[pid + "|cooldown"] ?? 5, "default": 5, "max": 1440, "choices": [0, 2, 5, 10, 15, 30, 60]],
             "travel": ["value": riskKnobs[pid + "|travel"] ?? 60, "default": 60, "max": 1440, "choices": [0, 15, 30, 60, 120, 240]],
             "quarantine": ["value": riskKnobs[pid + "|quarantine"] ?? 48, "default": 48, "max": 720, "choices": [0, 12, 24, 48, 72, 168]],
@@ -1841,6 +1862,12 @@ struct DemoTweaks {
                 }
                 u["fetched_epoch"] = at
                 a["usage"] = u
+            }
+            // 关了提醒：次数照样有，不建议停
+            if !safeguardWarns(pid), var g = a["sg"] as? [String: Any] {
+                g["until"] = nil
+                g["mins"] = nil
+                a["sg"] = g
             }
             if (a["kind"] as? String) == "oauth" {
                 if riskBanned.contains(id) {

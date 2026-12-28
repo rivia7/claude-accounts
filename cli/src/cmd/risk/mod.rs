@@ -3,6 +3,7 @@
 //!   以及子命令 `set`（哪种工具查、开关、阈值）、`unmute`（清除仓库豁免）、`banned`（立 30 天脱敏封号墓碑；不在账号表里了的 Claude 账号只补进
 //!   Claude 墓碑的统计）、`unban`（撤销封号墓碑或消除疑似封禁）、`mark`（人标一个 Claude 账号的套餐、来源，Claude 墓碑照它们分开对比；cca
 //!   不知道是哪个 Team 给的账号，选它属于哪个，记录和标记就同步给那个 Team 的设备）；
+//! - `risk safeguard`：每个 Claude 账号触发 SafeGuard 的次数，按次数退避的提醒（safeguard.rs）；
 //! - `risk-preflight`：启动前评估 4 类高危硬冲突 + 烧毁出口强拦 + 死号仓库隔离期，输出 bash `eval` 用的 `RK_*` 变量；
 //! - `risk-view-fetch`：启动前与 `coffee_check` 并行查询 Team 服务器实时在线状态（上限 3 秒）；
 //! - `risk-mute`：记下「照样启动，这个项目以后不再问」的仓库（只存摘要）；
@@ -15,6 +16,7 @@ pub mod digest;
 pub mod marks;
 pub mod model;
 pub mod preflight;
+pub mod safeguard;
 pub mod settings;
 pub mod store;
 pub mod sync;
@@ -58,11 +60,12 @@ fn done(code: &str, msg: &str) -> R<()> {
 }
 
 /// `cca [codex|agy] risk [账号… | set … | unmute … | banned <账号> | unban <账号|记录编号>] [--all] [--json]`、`cca risk cemetery [--json]`、
-/// `cca risk mark <账号|记录编号> [plan …] [source …] [team …]`
+/// `cca risk safeguard [账号…] [--json]`、`cca risk mark <账号|记录编号> [plan …] [source …] [team …]`
 pub fn cmd_risk(args: &[String]) -> R<()> {
     match args.first().map(String::as_str) {
         Some("set") => cmd_risk_set(&args[1..]),
         Some("cemetery") => cemetery::cmd_risk_cemetery(&args[1..]),
+        Some("safeguard") => safeguard::cmd_risk_safeguard(&args[1..]),
         Some("unmute") => cmd_risk_unmute(&args[1..]),
         Some("banned") => cmd_risk_banned(&args[1..]),
         Some("unban") => cmd_risk_unban(&args[1..]),
@@ -71,7 +74,7 @@ pub fn cmd_risk(args: &[String]) -> R<()> {
     }
 }
 
-const SET_USE: &str = "用法：cca risk set [claude|codex|agy on|off] | [intercept on|off] | [cooldown 分钟] | [travel 分钟] | [quarantine 小时]（写整数，0 是不检查；值写 default 改回默认，cca risk set default 全部改回默认）";
+const SET_USE: &str = "用法：cca risk set [claude|codex|agy on|off] | [intercept on|off] | [cooldown 分钟] | [travel 分钟] | [quarantine 小时] | [safeguard on|off]（间隔写整数，0 是不检查；值写 default 改回默认，cca risk set default 全部改回默认）";
 
 /// 一项时间间隔现在是多少：0 是不检查
 fn span_or_off(n: i64, unit: &str) -> String {
@@ -94,6 +97,7 @@ fn cmd_risk_set(args: &[String]) -> R<()> {
         out!("同一项目换账号间隔（cooldown）：{}（默认 5 分钟，0 是不检查）", span_or_off(s.cooldown_mins, "分钟"));
         out!("出口换国家间隔（travel）：{}（默认 60 分钟，0 是不检查）", span_or_off(s.travel_mins, "分钟"));
         out!("被封账号的项目隔离期（quarantine）：{}（默认 48 小时，0 是不检查）", span_or_off(s.quarantine_hours, "小时"));
+        out!("触发 SafeGuard 后提醒（safeguard）：{}（默认 {}，关着的次数照样统计）", on(s.safeguard), on(settings::SAFEGUARD));
         return Ok(());
     }
     let said = match args {
@@ -460,6 +464,7 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
     } else {
         out!("启动前检查风险：关（运行 cca risk set intercept on 打开，发现问题先问你）");
     }
+    let guards = safeguard::Guards::load(now);
     for tl in &target_tools {
         let _u = Using::tool(tl);
         let tab = tl.tab().unwrap_or_default();
@@ -503,6 +508,9 @@ fn cmd_risk_show(args: &[String]) -> R<()> {
                     let cmd = model::factor_cmd(tl, f.code, &ev.name).map(|c| format!("（{c}）")).unwrap_or_default();
                     out!("    · +{} 分  {}。{}{cmd}", f.points, f.title, f.advice);
                 }
+            }
+            if let Some(line) = guards.report_line(tl, &ev.key, &tab.at(&ev.key)) {
+                out!("    · {line}");
             }
         }
         if filter_keys.is_none() {
@@ -616,6 +624,11 @@ pub fn cmd_risk_preflight(args: &[String]) -> R<()> {
         return Ok(());
     }
     let v = table.at(key);
+    let slow_down = safeguard::at_start(t(), key, &v);
+    if is_api(&v) {
+        emit_allow(&slow_down.into_iter().collect::<Vec<_>>(), None, None);
+        return Ok(());
+    }
     let fresh_cc = if fresh_risk.is_empty() {
         None
     } else {
@@ -640,7 +653,8 @@ pub fn cmd_risk_preflight(args: &[String]) -> R<()> {
     });
 
     match decision {
-        preflight::PreflightDecision::Allow { warns, rewritten_args, note, mute_repo_to_save } => {
+        preflight::PreflightDecision::Allow { mut warns, rewritten_args, note, mute_repo_to_save } => {
+            warns.extend(slow_down);
             if let Some(rh) = mute_repo_to_save {
                 let _ = store::add_muted_repo(t().name, &rh);
             }
@@ -663,7 +677,8 @@ pub fn cmd_risk_preflight(args: &[String]) -> R<()> {
             sh_array("RK_WARNS", &warns);
             sh_array("RK_ARGS", user_args);
         }
-        preflight::PreflightDecision::Ask { code, scope, title, text, how, default_pick, choices, repo_h, warns } => {
+        preflight::PreflightDecision::Ask { code, scope, title, text, how, default_pick, choices, repo_h, mut warns } => {
+            warns.extend(slow_down);
             let opts: Vec<String> = choices.iter().map(|c| format!("{}\t{}", c.value, c.label)).collect();
             sh(&[
                 ("RK_STATE", "ask"),

@@ -351,6 +351,20 @@ if let st = v["status"] as? [String: Any] {
     check(first?.appOpen == true && first?.cliSessions == 2 && first?.cliSince == jsonNumber(wc["cli_since"]), "在用什么：\(String(describing: first))")
     check(first?.usdCents == 342 && first?.usdSessions == 1 && s?.costLine == true,
           "本次金额（分）、两个会话里一个记下了，状态栏金额的开关：\(String(describing: first?.usdCents)) \(String(describing: s?.costLine))")
+    // 触发 SafeGuard 的次数（Safeguard.swift；status.rs 的 guard_of、host_of 的 safeguard）
+    let sg = first?.safeguard, hg = s?.safeguard, past = s?.accounts.first { $0.name == "carol" }?.safeguard
+    check(sg?.counts == SafeguardCounts(today: 2, week: 3, month: 5, total: 12) && sg?.lastEpoch == now - 300 && sg?.minutes == 30 && sg?.nextMinutes == 60
+          && sg?.kinds == [.init(code: "cyber", text: "网络安全", count: 9), .init(code: "zz_new", text: "zz_new", count: 2), .init(code: "", text: "没写类别", count: 1)]
+          && sg?.pausedUntil(now: now) == now + 1500 && sg?.pausedUntil(now: now + 1500) == nil
+          && past?.counts == SafeguardCounts(total: 4) && past?.kinds == [] && past?.lastEpoch == nil && past?.pausedUntil(now: now) == nil
+          && s?.accounts.first { $0.name == "bob" }?.safeguard == nil && s?.accounts.first { $0.name == "dave" }?.safeguard == nil,
+          "触发 SafeGuard 的次数（一共 0 次、没给的没有；负数照 0；不认得的类别没有说法时用编号，不是一类几次的不要；建议停的时候过了就没有）：\(String(describing: sg))")
+    check(hg?.on == true && hg?.warn == false && hg?.sinceEpoch == now - 2592000 && hg?.unattributed == 2
+          && hg?.counts(sg!.counts, now: now) == sg?.counts && hg?.counts(sg!.counts, now: now + 3600) == SafeguardCounts(week: 3, month: 5, total: 12)
+          && hg?.counts(sg!.counts, now: now + 172800) == SafeguardCounts(month: 5, total: 12)
+          && HostSafeguard(json: ["warn": true]) == nil && HostSafeguard(json: "x") == nil && HostSafeguard(json: nil) == nil
+          && HostSafeguard(json: ["on": false])?.warn == false && HostSafeguard(json: ["on": false])?.sinceEpoch == nil,
+          "触发 SafeGuard 的次数：今天、这一周过了的是 0，没说这个月到什么时候的照原样；没说数着没有的、旧版的宿主没有：\(String(describing: hg))")
     let rv = s?.costReview
     check(rv?.model == "codex-auto-review" && rv?.pricedAs == "gpt-6-astra" && rv?.defaultModel == "gpt-6-luna"
           && rv?.choices.map(\.id) == ["gpt-6.2-astra", "gpt-6-luna", "gpt-6-astra"] && rv?.choices.first?.name == "GPT-6.2 Astra"
@@ -612,7 +626,7 @@ if let st = v["status"] as? [String: Any] {
           && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview
           && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != nil && lean?.sessionLimits == s?.sessionLimits
           && lean?.reviewer != nil && lean?.reviewer == s?.reviewer
-          && lean?.relays.count == 2 && lean?.relays == s?.relays,
+          && lean?.relays.count == 2 && lean?.relays == s?.relays && lean?.safeguard != nil && lean?.safeguard == s?.safeguard,
           "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
     for bad in ["forged", "dir", "note", "v2"] {
@@ -640,6 +654,30 @@ if let un = v["usage"] as? [String: Any] {
     check(openPushed(["n": un["back"] ?? NSNull()], keys: [key])?.usage?.event == .back, "恢复的那一条")
     for bad in ["bad_window", "other_kind", "bad_account", "no_event"] {
         check(openPushed(["n": un[bad] ?? NSNull()], keys: [key]) == nil, "额度的通知不认：\(bad)")
+    }
+}
+
+// 触发 SafeGuard 的通知：kit::spec 封的（和辅助程序的 slow_note 一样：没有 kind，会话编号是假的）；字在这里照次数、建议停到什么时候写（时间用 UTC）
+if let gn = v["safeguard"] as? [String: Any] {
+    let p = hx(gn["p"]), pid = gn["pid"] as? String ?? "", now = jsonNumber(gn["now"]) ?? 0
+    let key = NoteKey(pid: pid, p: p, name: "Mac mini")
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(identifier: "UTC")!
+    let want = gn["want"] as? [String: Any] ?? [:]
+    for k in ["note", "tomorrow", "late", "bare"] {
+        let n = openPushed(["n": gn[k] ?? NSNull()], keys: [key])
+        let card = n.flatMap { NoteCard($0, now: now, calendar: utc) }
+        check(n?.sid == "" && n?.usage == nil && n?.account == gn["account"] as? String && card?.sound == .ask
+              && card.map { [$0.title, $0.subtitle, $0.body] } == want[k] as? [String], "触发 SafeGuard 的通知 \(k)：\(String(describing: card))")
+    }
+    let g = openPushed(["n": gn["note"] ?? NSNull()], keys: [key])?.safeguard
+    check(g?.account == gn["account"] as? String && g?.aid == gn["aid"] as? String && g?.tool == "claude" && g?.name == "alice" && g?.today == 2
+          && g?.untilEpoch == jsonNumber(gn["until"]) && openPushed(["n": gn["bare"] ?? NSNull()], keys: [key])?.safeguard?.aid == "",
+          "触发 SafeGuard 的通知：\(String(describing: g))")
+    for bad in ["bad_account", "no_until"] {
+        let n = openPushed(["n": gn[bad] ?? NSNull()], keys: [key])
+        check(n?.safeguard == nil && n?.account == nil && n.flatMap { NoteCard($0, now: now, calendar: utc) }?.body == "宿主写的",
+              "说不清是哪个账号、停到什么时候的，照宿主写的字弹：\(bad)")
     }
 }
 
@@ -2099,6 +2137,8 @@ do {
           && mp(.riskWatch(tool: "codex", on: true)) == #"{"v":1,"op":"risk_set","i":"codex","on":true}"#
           && mp(.riskWatch(tool: "claude", on: false)) == #"{"v":1,"op":"risk_set","i":"claude","on":false}"#
           && mp(.riskWatch(tool: "vim", on: true)) == nil
+          && mp(.riskSafeguard(on: true)) == #"{"v":1,"op":"risk_set","i":"safeguard","on":true}"#
+          && mp(.riskSafeguard(on: false)) == #"{"v":1,"op":"risk_set","i":"safeguard","on":false}"#
           && mp(.riskKnob(key: "cooldown", value: 5)) == #"{"v":1,"op":"risk_set","i":"cooldown","x":5}"#
           && mp(.riskKnob(key: "quarantine", value: 0)) == #"{"v":1,"op":"risk_set","i":"quarantine","x":0}"#
           && mp(.riskKnob(key: "unknown", value: 5)) == nil
@@ -2163,6 +2203,12 @@ do {
           && HostRiskSettings(json: ["intercept": on, "claude": on, "codex": off, "agy": off])?.isCustom == false
           && rsHost?.watchable == [] && rsHost?.watches("codex") == true,
           "HostRiskSettings.watch：哪种工具的账号查")
+    // 触发 SafeGuard 以后提不提醒：旧版的没有这一项、没有开关
+    check(HostRiskSettings(json: ["intercept": off, "safeguard": on])?.safeguard == .init(value: true, defaultValue: true)
+          && HostRiskSettings(json: ["intercept": off, "safeguard": on])?.isCustom == false
+          && HostRiskSettings(json: ["intercept": off, "safeguard": ["value": false, "default": true]])?.isCustom == true
+          && rsWatch?.safeguard == nil && HostRiskSettings(json: ["intercept": off, "safeguard": "x"])?.safeguard == nil,
+          "HostRiskSettings.safeguard：触发 SafeGuard 以后提不提醒")
 
     let ar = AccountStatus(json: [
         "id": macc, "tool": "claude", "name": "a",

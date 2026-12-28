@@ -89,7 +89,7 @@ data class PushState(
     val allowed: Boolean? = null,
     /** 「已关闭的会话也推送」 */
     val closedToo: Boolean = true,
-    /** 「额度用完、恢复时通知」 */
+    /** 「额度、SafeGuard 通知」 */
     val usageNotes: Boolean = true,
     /** 还不能直推的服务器（主机名；级别 4 以前的）：经它配对的电脑只在 App 开着、接着会话时才收得到通知 */
     val unsupported: List<String> = emptyList(),
@@ -105,11 +105,11 @@ data class PushState(
 )
 
 /**
- * 直推（Android 才有，iPhone 的 Pusher 经 Apple 的推送服务）：锁着屏、App 没开着时也收得到会话里的通知（做完了、在等你）和额度的通知。
+ * 直推（Android 才有，iPhone 的 Pusher 经 Apple 的推送服务）：锁着屏、App 没开着时也收得到会话里的通知（做完了、在等你）和额度的、触发 SafeGuard 的通知。
  * 在配对的电脑所在的每台 Team 服务器上登记直推（push_set 的 env 是 direct），再一台一条连接收（kit 的 Listener，push.md「直推」）：
  * 宿主把通知封给这个配对，服务器放进这台手机的信箱、交给连着的这一条；这里解开（通知密钥）、弹出来（Notifier），回执。
  * 登记的规矩照 iPhone：通知被关掉了（系统设置里）时把登记拿掉；「已关闭的会话也推送」关着时只推 App 里开着的终端（sids）；
- * 「额度用完、恢复时通知」（usage）；记着每台服务器上登记的（Memo），一样的不再发，一周再登记一次；旧的服务器（还不能直推的、不认 sids、
+ * 「额度、SafeGuard 通知」（usage）；记着每台服务器上登记的（Memo），一样的不再发，一周再登记一次；旧的服务器（还不能直推的、不认 sids、
  * 推不了额度的）在设置里说，一天以后再看它更新了没有。
  * 连着：前台服务（PushService）让进程在后台一直活着；断了越等越久地重连（最多 5 分钟），手机睡着时协程的定时器不走，前台服务的闹钟
  * （tick）叫醒手机：连着的说一声 PING，到点的重连。服务器说这台手机已经不是直推的了（票据不对、no_direct）：重新登记再连。都在主线程上调

@@ -16,8 +16,8 @@
   config.json 里只写和默认不一样的：以前特意打开过的（那时是默认的，没写下来）升级以后也是关着的，要的话再打开。
 - **仅评估官方账号**：第三方 API 账号（`is_api`）不计入单号风险、不建关联边、不受启动前风控拦截，也不参与封号防连坐。
 - **严格按工具分域**：关联图谱与封号墓碑按 `claude`、`codex`、`agy` 独立分域；跨工具工作流（如 `cca reviewer` 用 ChatGPT 评 Claude Code 会话）绝不产生跨工具关联边。
-- **从哪进**：Mac App 侧栏的「账号风控」，手机总览里每台电脑名字下面的「账号风控」那一行（`MachineRisk`；4.1.24 以前在那台电脑的「⋯」里，维护者 2026-12-26 要手机上也看得见），能看不能管的电脑也有。两边同样的字：下面一句是几条封号记录（没有时说这一页有什么），右边是「N 个需留意」（红）或者「N 个封号」（橙）。
-- **高信噪比展示**：总览卡片、手机桌面小组件、`cca ls` 与选号菜单仅在账号处于**高风险（≥ 70 分）、已封号、疑似封号或落入 ≥ 70% 高危关联簇**时才展示短标签（低、中风险账号在 `cca ls` 输出逐字节不变）；高危状态同时压掉 `use_first`「建议先用」推荐。会话内状态栏保持原样，不弹后台风控推送。
+- **从哪进**：Mac App 侧栏的「账号风控」，手机总览里每台电脑名字下面的「账号风控」那一行（`MachineRisk`；4.1.24 以前在那台电脑的「⋯」里，维护者 2026-12-26 要手机上也看得见），能看不能管的电脑也有。两边同样的字：下面一句是几条封号记录（没有时说这一页有什么），右边是「N 个需留意」（红），没有时是「N 个建议暂停」（橙：触发了 SafeGuard），再没有是「N 个封号」（橙）。这一页有三样，标题下面切换：风险检测、SafeGuard、Claude 墓碑。
+- **高信噪比展示**：总览卡片、手机桌面小组件、`cca ls` 与选号菜单仅在账号处于**高风险（≥ 70 分）、已封号、疑似封号或落入 ≥ 70% 高危关联簇**时才展示短标签（低、中风险账号在 `cca ls` 输出逐字节不变）；高危状态同时压掉 `use_first`「建议先用」推荐。风险评分不进会话里的状态栏、不弹通知、不推送；触发 SafeGuard 的是刚刚发生的事，另算（下面「SafeGuard」）。
 
 ## 叫法
 给用户看的（四端的界面、命令行的输出、README）写右边的，左边的只在代码、测试和 docs/dev 里用（维护者 2026-12-25 要的：「表述更加简洁易懂，符合中文互联网表达习惯，对于不好翻译的英文专业术语可以保留原语言」）。
@@ -40,6 +40,8 @@
 | 启动前拦截（`intercept`） | 启动前检查风险（`0` 的那几项是「不检查」，不是「不限」） |
 | 墓碑页的阵亡、早夭、生前、生存率 | 已封号、48 小时内被封、封号前、存活率（只有名字「Claude 墓碑」留着，维护者 2026-12-25 定的） |
 | `plan`、`source` 标记，`own`、`bought`、`unknown` | 标记套餐、标记来源，自养、外采、没标记（档位不起中文的叫法：Pro、Max、Ultra） |
+| 被 safeguards 拦下、refusal | 触发 SafeGuard（用户的叫法；不写「违规」「被限制」） |
+| 退避、`level`、`pause`、`next_minutes` | 建议停到 17:25、再触发一次建议停 1 小时 |
 
 - 说账号写「Claude 账号」，不写「同工具账号」「官方账号」（要和第三方 API 账号分开时除外）；仓库写「项目」，没有名字的写「项目 #编号」；分数写「高风险 · 85 分」，已封号、疑似封号的不带分数。
 - IP、DNS、WebRTC、MCP、API key、Team、fork、CCA-Chromium 用原文。
@@ -156,9 +158,32 @@
 天空、坡、碑画一次就留着；会动的（星星、烛火、灯、雾、流星）各先画成一张小图。Mac、iPhone 上怎么挪、转、明暗交给系统的渲染进程（`LayerStage.swift`，总览的插画也用它），App 每一帧什么都不做；Android 没有给 App 用的这一套，照一个钟一秒贴 12 次（`Stage.kt`：星星 6 次，流星走的那 0.9 秒 24 次，都踩在同一格上、一起画），不动的都留成图：android.md「一直在动的画」。指着一块碑只另画那一块亮的，坡不重画（Android 是点一下才亮，重画一次）。在用的灯照整小时摆：每更新一次都挪的话，整张夜景每次都要重摆。下面的列表很长时头几行先出来，剩下的接着几帧里补上（`Staged`；Android 是 LazyColumn）。
 旧版 cca 没有 `curve` 的，坡照四处的存活率画；没有 `by_plan` 的，没有「分组对比」，也不能标记。命令行的那一页（`cemetery/show.rs`）用方块字画同一道坡，按套餐、按来源各一张小表；在终端里才上色（bash 的 `cmd_risk` 带 `--color`，设了 `NO_COLOR` 不带）。
 
+## SafeGuard
+Claude 觉得请求有风险时会把回复拦下来（官方叫 safeguards，API 里是 `stop_reason: "refusal"`）。这里数每个 Claude 账号触发过几次——今天、本周、本月、整个历史，触发以后按次数退避地提醒（维护者 2026-12-28 要的：「增加对每个Claude帐号触发SafeGuard的次数统计，包括当日，本周，本月，整个历史，并增加指数回退策略进行警告」；怎么算一次、停多久、在哪提醒是做的时候定的）。
+`cli/src/cmd/cost/guard.rs` 从会话记录里数、存、和别的设备合计，`cli/src/cmd/risk/safeguard.rs` 管今天 / 本周 / 本月、退避和说的话；`_gui state` 的 `accounts[].safeguard`、顶层的 `safeguard`（PROTOCOL 2.2）。
+
+- **怎么算一次**（`guard.rs` 的 `step`：照 Claude Code 自己写进会话记录的那几行认，2.1.358 离线实测；不看对话说了什么，不按关键词猜）：
+  - 四种行：写了一半才被拦的回复（`stop_reason` 是 `refusal`，`stop_details.category`）、重试以前 Claude Code 自己加的那一句（`refusalRetry: true`）、换成后备模型的（`model_refusal_fallback`，`trigger` 是 `refusal`，`apiRefusalCategory`）、没有后备模型的（`model_refusal_no_fallback`）；
+  - 一次 = 一份记录里从被拦下到接着往下走（回了别的话，或者人又说了一句）。Claude Code 会先照原样重试一次，又被拦才换模型或者停下来，这几行是同一次；重试就过了的哪儿都没写类别，记成「没写类别」；
+  - 记第一行的时间（毫秒），也照它去重：分叉出来的、拷到另一台设备上的会话记录里时间一样；
+  - 子代理被拦只写在它自己的记录里，照样数；对话、工具结果里引用到这几行的不算；
+  - 只看得到 Claude Code 的会话记录：网页、Claude App 里的对话、别的程序直接调 API 的数不到，界面上说清楚。
+- **跟着折合金额那一遍读**：哪个账号的也照它认，第三方 API 账号也算，认不出的另列（`unattributed`）。关了折合金额就不数了，以前数到的还在。升级以后从头读一遍，已经有的会话记录都数得上；只增不减、怎么存、怎么经 Team 合计见 cost.md「触发 SafeGuard 的次数」。
+- **退避**（`backoff`，每次照各次的时间从头算，不另存状态）：触发一次升一级，第 n 级建议停 `15 分钟 × 2^(n-1)`，最多 24 小时（第 8 级）；安静满 24 小时降一级；60 秒以内的几次只升一级（一起派出去的几个子代理常常前后脚都被拦），次数照算。
+- **只提醒**：不拦、不问，不算进风险评分；和检测哪些账号（`claude`）、启动前检不检查（`intercept`）没有关系，第三方 API 账号也提醒。官方没说过触发多了会怎样：不写成会限制、会封号，也不建议换个账号接着发。
+- **在哪提醒**（正建议停着的时候）：
+  - 会话里：状态栏前面红的一句（`line_note`；有用户自己的状态栏的照旧只运行用户的）。它直接看会话记录的末尾，不等下一轮统计，看到还没数进去的顺手起一次统计；
+  - 终端：启动那个账号以前说一句（`risk-preflight` 的 `RK_WARNS`；多账号协作的队员、并行评审、iPhone 登录辅助没人看着，不说），`cca ls`、选号菜单里的短标签，`cca risk` 里那个账号下面一行（建议停的时候过了也说几次）；
+  - Mac App、手机：总览卡片、账号页、「账号风控」那一行，不标「建议先用」；
+  - 通知也退避：升到第 1、2、4、8 级的那一次才弹（`alert`）。Mac App 自己在本机弹（`SafeguardNotifier`，同一次只弹一次），手机的经推送（push.md「触发 SafeGuard 的通知」）。
+- **开关**：`cca risk set safeguard on|off`（`settings.rs` 的 `SAFEGUARD`，默认开），四端的「触发 SafeGuard 后提醒」是同一个。关着的都不提醒，次数照样统计。
+- **看**：`cca risk safeguard [账号…] [--json]`、App 和手机「账号风控」页的「SafeGuard」、Claude 账号的账号页。ChatGPT、Gemini 的没做（parity.md；`cca codex|agy risk safeguard` 退出 1，`unsupported`）。
+- 没试过的：没有拿真账号故意去触发。会话记录的样子照离线的假接口（真的 Claude Code）和维护者机器上以前真的被拦过的那几次核对。
+
 ## 命令与测试
-- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk cemetery [--json]`、`cca risk mark <账号|记录编号> [plan 值] [source 值] [team Team]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`（Claude 的另认不在账号表里了的，「Claude 墓碑」）。
+- 命令行：`cca [codex|agy] risk [账号…] [--all] [--json]`、`cca risk safeguard [账号…] [--json]`、`cca risk cemetery [--json]`、`cca risk mark <账号|记录编号> [plan 值] [source 值] [team Team]`、`cca risk set [claude|codex|agy on|off | intercept on|off | cooldown <分> | travel <分> | quarantine <时> | safeguard on|off | default]`、`cca [codex|agy] risk unmute [项目编号|all] [--all]`、`cca [codex|agy] risk banned <账号>`、`cca [codex|agy] risk unban <账号|记录编号>`（Claude 的另认不在账号表里了的，「Claude 墓碑」）。
 - 测试：
   - 辅助程序单元测试：`cd cli && cargo test --locked -p cca-core --bins risk`
   - 端到端黑盒与多设备同步测试：`cd cli && cargo test --profile kit -p cca-tests --test suite -- risk`（「Claude 墓碑」是 `claude_cemetery_cli_app_and_phone`，补标记是 `late_marks_count_but_never_block`，套餐和来源是 `plan_and_source_marks_split_the_cemetery`；经 Team 传的、选属于哪个 Team 的、没有会话也同步的在 `team_dual_channel_e2e_sync_and_cross_device` 里，手机上标记的在 `remote_launch_and_manage_risk_flow` 里）
+  - SafeGuard：怎么认那几行、去重、存的样子是 `cost/guard.rs` 的单元测试，退避、按日历算、读会话记录末尾是 `risk/safeguard.rs` 的；从会话记录数到 `_gui state`、状态栏、命令行的表是 `tests/cost_view.rs` 的 `safeguard_counts`，提醒和开关是 `tests/risk.rs` 的 `safeguard_reminders`，几台设备合计是 `tests/presence.rs` 的 `cost_sync_safeguard`，手机上的次数和通知在 `tests/kit/phone.rs` 的 `accounts_reach_the_phone`；造那几行用 `kit::safeguard`。Mac 的是 `SafeguardTests.swift`，Android 的是 `SafeguardTest.kt`
   - 四端协议与界面测试：`bash macos/test.sh`、`bash ios/test.sh --build`、`bash android/box.sh build`

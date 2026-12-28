@@ -144,9 +144,10 @@ enum class SessionsMode(val raw: String) {
     }
 }
 
-/** 「账号风控」页看哪一样（iPhone 的 RiskMode、Mac App 的 RiskView；AppState.riskMode 记着，默认风险检测）：风险检测，还是 Claude 墓碑 */
+/** 「账号风控」页看哪一样（iPhone 的 RiskMode、Mac App 的 RiskView；AppState.riskMode 记着，默认风险检测）：风险检测、触发 SafeGuard 的次数，还是 Claude 墓碑 */
 enum class RiskMode(val raw: String) {
     Check("check"),
+    Safeguard("safeguard"),
     Cemetery("cemetery"),
     ;
 
@@ -573,3 +574,6 @@ val HostStatus.reviewerOn: Boolean get() = reviewerBlocks.any { it.reviewer != H
 
 /** 几个账号要留意（高风险、疑似封号、已封号、在关联度过高的一组里；iPhone 的 HostStatus.riskHigh） */
 val HostStatus.riskHigh: Int get() = accounts.count { !it.isAPI && it.risk?.needsWarning == true }
+
+/** 触发了 SafeGuard、正建议停一停的有几个账号（iPhone 的 HostStatus.safeguardPaused） */
+fun HostStatus.safeguardPaused(now: Double): Int = accounts.count { it.safeguard?.pausedUntil(now) != null }

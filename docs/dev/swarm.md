@@ -285,7 +285,7 @@ Codex 账号的同步基准跟试用前逐字节一样（没写进信任）；`s
   `cyber`、`bio`、`reasoning_extraction`、`frontier_llm`）：Fable 5.2 对网络安全、和生物研究沾边的两用能力另有 safeguards（Claude Code 自己的说法：
   「intentionally broad … can sometimes flag legitimate coding and cybersecurity tasks」）。拦下以后 Claude Code 先照原来的模型重试一次（会话记录
   里一条 system 的 `informational`「…safeguards stopped the response above · continuing once with that noted」、一条 `isMeta` 的 user
-  `refusalRetry: true`、`refusedMessageId`；被拦下的那条回复不写进记录），再拦下就换成后备模型 Opus 4.8，往后**整个会话**都用它（system 的
+  `refusalRetry: true`、`refusedMessageId`；被拦下的那条回复还没写出字来时不写进记录，写了一半的写，`stop_reason` 是 `refusal`），再拦下就换成后备模型 Opus 4.8，往后**整个会话**都用它（system 的
   `model_refusal_fallback`：`scope: "session"`、`originalModel`、`fallbackModel`、`apiRefusalCategory`；第二轮的请求实测也是 Opus 4.8）。设置
   （settings.json，不是 `.claude.json`）里 `switchModelsOnFlag: false` 时不换，停在「Session paused … 1. Switch to Opus 4.8 2. Edit prompt and
   retry with Fable 5.2」上：记录里只有前两条、没有 `turn_duration`，`Notification` 钩子是 `permission_prompt`、`message` 是「Session paused」

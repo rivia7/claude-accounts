@@ -803,6 +803,9 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
             .filter(|(_, g)| !g.is_empty())
             .collect()
     };
+    // 触发过 SafeGuard、正建议停一停的（risk/safeguard.rs；只有 Claude 的账号，第三方 API 账号也算）
+    let guards = (t().kind == Kind::Claude && !risk_off).then(|| super::risk::safeguard::Guards::load(now));
+    let slow_down = |k: &str, v: &V| guards.as_ref().and_then(|g| g.glance(t(), k, v));
     let mut rows: Vec<MenuRow> = Vec::new();
     for (k, v) in table.items() {
         let (alias, email) = parse_key(&k);
@@ -810,7 +813,10 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
             let node = node_of(&v);
             let node = if node.is_empty() { "直连".to_string() } else { node.to_string() };
             let email = api_host(&v.as_dict().expect("is_api 说它是字典"));
-            let checked = glance(t(), &k, threshold);
+            let mut checked = glance(t(), &k, threshold);
+            if let Some(said) = slow_down(&k, &v) {
+                checked.add(&said);
+            }
             rows.push(MenuRow { key: k, alias, email, state: "API".into(), node, used: String::new(), checked });
         } else {
             let st = super::gui::short_state(&k)?;
@@ -819,9 +825,8 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
             // 没登录、登错了号的只说登录的事：以前的结论不是现在这个登录的
             let mut checked = if on { glance(t(), &k, threshold) } else { Glance::default() };
             if on {
-                if let Some(rg) = risk_glances.get(k.as_ref()) {
-                    checked.all = if checked.all.is_empty() { rg.clone() } else { format!("{} · {}", checked.all, rg) };
-                    checked.odd = if checked.odd.is_empty() { rg.clone() } else { format!("{} · {}", checked.odd, rg) };
+                for said in risk_glances.get(k.as_ref()).cloned().into_iter().chain(slow_down(&k, &v)) {
+                    checked.add(&said);
                 }
             }
             rows.push(MenuRow { key: k, alias, email, state: st.to_string(), node: node_of(&v).to_string(), used, checked });

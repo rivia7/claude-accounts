@@ -6,8 +6,8 @@
 //! 状态栏的 JSON 从 stdin 进；退出码是 0 才显示它的输出（每行去掉两头的空白，空行不要）。它做两件事：
 //! - 记下这次会话花了多少（live.rs 的 `live/cli-<进程号>.json`：第一次见到这个会话 id、重新算起、本次的分数变了才写）；本次变了时
 //!   叫手机那边更新（最多每分钟一次，被挡住的那一次排到时候补上）
-//! - 输出 cca 的那一段（cost/fmt.rs 的 `segment`：本次金额、上下文用了多少、5 小时 / 每周的额度；账号的模型检测是疑似降智时最前面
-//!   加一句红的提醒：meter.rs 的 `suspect_of`）。用户自己配了状态栏时 cca 不加
+//! - 输出 cca 的那一段（cost/fmt.rs 的 `segment`：本次金额、上下文用了多少、5 小时 / 每周的额度；账号刚触发过 SafeGuard、模型检测是
+//!   疑似降智时最前面加一句红的提醒：risk/safeguard.rs 的 `line_note`、meter.rs 的 `suspect_of`）。用户自己配了状态栏时 cca 不加
 //!   statusLine（`status_line`：--settings 里的这一份会顶掉用户的；2026-12-03 起，以前 cca 的那一段在前、用户的接在后面）；在用户配好以前、
 //!   或者由旧版 cca 启动的会话里看到用户的（`user_line`），只用同一份 JSON、同样用 bash 原样运行用户的（meter.rs 的 `run_through`：输出、
 //!   退出码照它），cca 的那一段不输出，本次照样记下
@@ -17,6 +17,7 @@
 use super::live;
 use crate::cmd::arity;
 use crate::cmd::cost::fmt::{self, Ctx, Tokens};
+use crate::cmd::risk::safeguard;
 use crate::core::model::acct_id;
 use crate::core::tool::t;
 use crate::py::fs::load_quiet;
@@ -144,8 +145,13 @@ pub fn cmd_claude_status(args: &[String]) -> R<()> {
             None => Ok(()),
         };
     }
-    // 模型检测的结论是疑似降智时最前面加一句提醒（meter.rs 的 `suspect_of`），不然和以前一样
-    let note = dir.as_deref().and_then(|d| super::suspect_of(t(), d));
+    // 刚触发过 SafeGuard（risk/safeguard.rs 的 `line_note`）、模型检测的结论是疑似降智（meter.rs 的 `suspect_of`）时最前面加一句提醒，
+    // 不然和以前一样
+    let notes = [
+        dir.as_deref().and_then(|_| safeguard::line_note(&args[0], &seen.transcript)),
+        dir.as_deref().and_then(|d| super::suspect_of(t(), d)),
+    ];
+    let note = notes.into_iter().flatten().reduce(|a, b| format!("{a} · {b}"));
     let text = fmt::with_note(note.as_deref(), &fmt::segment(usd, seen.ctx, seen.five, seen.week), super::color_ok());
     if !text.is_empty() {
         out_raw!("{text}\n");

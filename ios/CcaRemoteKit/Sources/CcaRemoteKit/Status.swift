@@ -385,6 +385,8 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     public let browser: AccountBrowser?
     /// 官方账号的风控评分、疑似封禁提示与关联账号摘要（宿主的 risk，status.rs 的 acct_risk_of；第三方 API 账号与旧版宿主为 nil）
     public let risk: AccountRisk?
+    /// 触发过几次 SafeGuard、建议停到什么时候（宿主的 sg，Safeguard.swift；没触发过的、别的工具的账号、旧版的宿主是 nil）
+    public let safeguard: AccountSafeguard?
 
     /// 最多认几个会话的金额（status.rs 的 SS_MAX）
     static let sessionsMax = 20
@@ -437,6 +439,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         fingerprintBusy = AccountFingerprintBusy(json: j["fpb"])
         browser = AccountBrowser(json: j["browser"])
         risk = AccountRisk(json: j["risk"])
+        safeguard = AccountSafeguard(json: j["sg"])
     }
 
     /// Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin）
@@ -1056,6 +1059,8 @@ public struct HostStatus: Sendable, Equatable {
     public let risk: HostRisk?
     /// 那台电脑上的 Claude 墓碑（宿主的 cemetery，status.rs 的 host_cemetery_of）；旧版宿主、没有 Claude 账号时为 nil
     public let cemetery: HostCemetery?
+    /// 触发 SafeGuard 的次数：那台电脑整机的那几样（宿主的 safeguard，各账号的在 AccountStatus.safeguard）；旧版的宿主是 nil
+    public let safeguard: HostSafeguard?
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
     public let problems: [HostProblem]
     /// 那台电脑封它的时间（那台电脑的钟）
@@ -1100,6 +1105,7 @@ public struct HostStatus: Sendable, Equatable {
         riskSettings = HostRiskSettings(json: j["risk_settings"])
         risk = HostRisk(json: j["risk"])
         cemetery = HostCemetery(json: j["cemetery"])
+        safeguard = HostSafeguard(json: j["safeguard"])
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
         accounts = (j["accounts"] as? [Any] ?? []).prefix(Self.maxAccounts).compactMap { AccountStatus(json: $0) }.filter { seen.insert($0.id).inserted }

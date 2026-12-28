@@ -186,7 +186,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                             RowDivider()
                             SwitchRow("已关闭的会话也推送", push.closedToo) { pusher.setClosedToo(it) }
                             RowDivider()
-                            SwitchRow("额度用完、恢复时通知", push.usageNotes) { pusher.setUsageNotes(it) }
+                            SwitchRow("额度、SafeGuard 通知", push.usageNotes) { pusher.setUsageNotes(it) }
                             if (push.allowed == false) {
                                 RowDivider()
                                 ActionRow("在系统设置里打开通知", onClick = {

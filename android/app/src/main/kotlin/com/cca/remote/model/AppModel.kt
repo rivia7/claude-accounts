@@ -196,7 +196,7 @@ data class AppState(
     val costScope: CostScope = CostScope.All,
     /** 「会话与评审」页看用量还是评审导图（Mac App 的 sessionsView，默认用量），记着；电脑上的 cca 都没有并行评审时只有用量（Pages.reviewsOffered） */
     val sessionsMode: SessionsMode = SessionsMode.Usage,
-    /** 「账号风控」页看风险检测还是 Claude 墓碑（Mac App 的 riskView，默认风险检测），记着；那台电脑只有一样时就是它（riskModeShown） */
+    /** 「账号风控」页看哪一样（Mac App 的 riskView，默认风险检测），记着；那台电脑没有这一样时看第一样（riskModeShown） */
     val riskMode: RiskMode = RiskMode.Check,
     /**
      * 「Claude 墓碑」页的「分组对比」按什么分、整页只看哪一组（null 是全部账号；iPhone 的 cemeteryAxis、cemeteryGroupID）：换了分法、打开那一页时
@@ -306,16 +306,20 @@ data class AppState(
     /** 那台电脑有没有放上来 Claude 墓碑：「账号风控」页的「Claude 墓碑」（iPhone 的 AppModel.hasCemetery） */
     fun hasCemetery(p: Peer): Boolean = status(p)?.let { !it.off && it.cemetery != null } == true
 
-    /** 那台电脑有没有「账号风控」那一页（iPhone 的 AppModel.canOpenRisk；ui/Risk.kt）：两样里有一样就有 */
-    fun canOpenRisk(p: Peer): Boolean = hasRiskCheck(p) || hasCemetery(p)
+    /** 那台电脑有没有放上来触发 SafeGuard 的次数：「账号风控」页的「SafeGuard」（iPhone 的 AppModel.hasSafeguard） */
+    fun hasSafeguard(p: Peer): Boolean = status(p)?.let { !it.off && it.safeguard != null } == true
 
-    /** 那台电脑的「账号风控」页实际显示的（iPhone 的 AppModel.riskModeShown）：只有一样时就是它，记着的（riskMode）不改 */
-    fun riskModeShown(p: Peer): RiskMode =
-        when {
-            !hasCemetery(p) -> RiskMode.Check
-            hasRiskCheck(p) -> riskMode
-            else -> RiskMode.Cemetery
-        }
+    /** 那台电脑的「账号风控」页现在有哪几样（照切换上的先后，iPhone 的 AppModel.riskModes）：旧版的 cca 少几样 */
+    fun riskModes(p: Peer): List<RiskMode> =
+        listOfNotNull(
+            RiskMode.Check.takeIf { hasRiskCheck(p) }, RiskMode.Safeguard.takeIf { hasSafeguard(p) }, RiskMode.Cemetery.takeIf { hasCemetery(p) },
+        )
+
+    /** 那台电脑有没有「账号风控」那一页（iPhone 的 AppModel.canOpenRisk；ui/Risk.kt）：几样里有一样就有 */
+    fun canOpenRisk(p: Peer): Boolean = riskModes(p).isNotEmpty()
+
+    /** 那台电脑的「账号风控」页实际显示的（iPhone 的 AppModel.riskModeShown；记着的那一样没有时是第一样）；记着的（riskMode）不改 */
+    fun riskModeShown(p: Peer): RiskMode = riskModes(p).let { all -> if (riskMode in all) riskMode else all.firstOrNull() ?: RiskMode.Check }
 
     /** 这个账号的浏览器和云端自动同步没有：正在请电脑改的（这一个、一起的）是要改成的样子，别的照账号的状态；存不了云端的是 null（没有开关） */
     fun browserSyncOn(p: Peer, a: AccountStatus): Boolean? {
@@ -1757,7 +1761,7 @@ class AppModel(
         if (state.value.canOpenBrowsers(p)) pushHere(PageRoute.Browsers(p.pid))
     }
 
-    /** 打开一台电脑的账号风控（iPhone 的 openRisk；总览那台电脑名字下面那一行：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测） */
+    /** 打开一台电脑的账号风控（iPhone 的 openRisk；总览那台电脑名字下面那一行：看上次看的那一样；账号页「账号风控」「SafeGuard」两节的「查看全部账号」：看那一样） */
     fun openRisk(p: Peer, mode: RiskMode? = null) {
         if (!state.value.canOpenRisk(p)) return
         mode?.let { setRiskMode(it) }

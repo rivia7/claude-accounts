@@ -5,6 +5,7 @@ package com.cca.remote.ui
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountRisk
+import com.cca.remote.kit.AccountSafeguard
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.AccountUsage
@@ -17,6 +18,8 @@ import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ModelWindow
 import com.cca.remote.kit.ResetCredits
+import com.cca.remote.kit.SafeguardCounts
+import com.cca.remote.kit.SafeguardText
 import com.cca.remote.kit.UsageText
 import com.cca.remote.kit.UsageWeek
 import com.cca.remote.kit.UsageWeeksSummary
@@ -28,6 +31,7 @@ import com.cca.remote.model.AccountFlag
 import com.cca.remote.model.AccountMood
 import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AccountTrouble
+import com.cca.remote.model.RiskMode
 import com.cca.remote.model.riskHigh
 import java.time.Instant
 import java.time.ZoneId
@@ -511,25 +515,32 @@ fun Texts.sessionLimitsNow(l: HostSessionLimits): String {
 
 val Texts.riskTitle: String get() = "账号风控"
 
-/** 「账号风控」页的切换（Mac App 的同一句）：这一样和「Claude 墓碑」（cemeteryTitle） */
+/** 「账号风控」页的切换（Mac App 的 riskViewName） */
 val Texts.riskViewCheck: String get() = "风险检测"
 
-/**
- * 总览里「账号风控」那一行下面那句（Mac App 的 riskSidebarSubtitle）：有封号记录时说几条，没有时说这一页有什么（check：有风险检测；
- * cemetery：有 Claude 墓碑）
- */
-fun Texts.riskEntry(tombstones: Int, check: Boolean, cemetery: Boolean): String =
-    when {
-        tombstones > 0 -> "$tombstones 条封号记录"
-        !check -> cemeteryTitle
-        cemetery -> "$riskViewCheck、$cemeteryTitle"
-        else -> "风险评分、账号关联"
+fun Texts.riskModeName(m: RiskMode): String =
+    when (m) {
+        RiskMode.Check -> riskViewCheck
+        RiskMode.Safeguard -> safeguardTitle
+        RiskMode.Cemetery -> cemeteryTitle
     }
 
-/** 那一行右边的标签（Mac App 侧栏的同一个）：几个账号要留意（true：红的），没有时是几个封号（橙的），都没有时不放 */
-fun Texts.riskEntryTag(high: Int, tombstones: Int): Pair<String, Boolean>? =
+/** 总览里「账号风控」那一行下面那句（Mac App 的 riskSidebarSubtitle）：有封号记录时说几条，没有时说这一页有什么（modes：有哪几样） */
+fun Texts.riskEntry(tombstones: Int, modes: List<RiskMode>): String =
+    when {
+        tombstones > 0 -> "$tombstones 条封号记录"
+        modes == listOf(RiskMode.Check) -> "风险评分、账号关联"
+        else -> modes.joinToString("、") { riskModeName(it) }
+    }
+
+/**
+ * 那一行右边的标签（Mac App 侧栏的同一个）：几个账号要留意（true：红的），没有时是几个触发了 SafeGuard、建议停一停，再没有是几个封号（橙的），
+ * 都没有时不放
+ */
+fun Texts.riskEntryTag(high: Int, paused: Int, tombstones: Int): Pair<String, Boolean>? =
     when {
         high > 0 -> "$high 个需留意" to true
+        paused > 0 -> safeguardPausedTag(paused) to false
         tombstones > 0 -> "$tombstones 个封号" to false
         else -> null
     }
@@ -632,6 +643,86 @@ fun Texts.tombstoneMeta(tb: HostRisk.Tombstone, now: Double): String {
     val who = if (tb.by.isEmpty()) "" else "（${tb.by}）"
     return "$whenText$who · 涉及 ${tb.exitsCount} 个出口 IP、${tb.reposCount} 个项目 · $left"
 }
+
+// ---- SafeGuard（宿主的 safeguard、sg；次数、建议停到什么时候都是电脑上的 cca 算好的）。和 Mac、iPhone 的说法一字不差
+
+val Texts.safeguardTitle: String get() = "SafeGuard"
+
+val Texts.safeguardIntro: String
+    get() = "Claude 觉得内容有风险时会拦下回复，这就是触发了 SafeGuard。这里看每个 Claude 账号触发过几次：越频繁，建议停得越久。"
+
+/** 四个数：今天、本周、本月、历史 */
+val Texts.safeguardColumns: List<String> get() = listOf("今天", "本周", "本月", "历史")
+val Texts.safeguardNone: String get() = "没有触发过"
+
+/** 「今天 2 次 · 本周 3 次 · 本月 5 次 · 历史 12 次」 */
+fun Texts.safeguardCounts(c: SafeguardCounts): String =
+    safeguardColumns.zip(listOf(c.today, c.week, c.month, c.total)) { name, n -> "$name $n 次" }.joinToString(" · ")
+
+/** 「15 分钟」「2 小时」 */
+fun Texts.safeguardMinutes(m: Int): String = if (m >= 60 && m % 60 == 0) "${m / 60} 小时" else "$m 分钟"
+
+/** 「建议停到 16:00」（明天的写「明天 09:30」） */
+fun Texts.safeguardPause(until: Double, now: Double, zone: ZoneId = ZoneId.systemDefault()): String = SafeguardText.pause(until, now, zone)
+
+/** 总览里的短标签、读屏：「触发 SafeGuard，建议停到 16:00」 */
+fun Texts.safeguardGlance(until: Double, now: Double, zone: ZoneId = ZoneId.systemDefault()): String =
+    "触发 SafeGuard，" + safeguardPause(until, now, zone)
+
+/** 「再触发一次建议停 1 小时」 */
+fun Texts.safeguardNext(minutes: Int): String = "再触发一次建议停 " + safeguardMinutes(minutes)
+
+/** 「网络安全 9 次、没写类别 1 次」；只有没写类别的不说 */
+fun Texts.safeguardKinds(kinds: List<AccountSafeguard.Kind>): String? =
+    if (kinds.any { it.code.isNotEmpty() }) kinds.joinToString("、") { "${it.text} ${it.count} 次" } else null
+
+/** 一个账号下面的那一行：最近一次是什么时候、各是哪一类；没触发过的（counted：会话记录看过没有） */
+fun Texts.safeguardLine(g: AccountSafeguard?, counted: Boolean, now: Double, zone: ZoneId = ZoneId.systemDefault()): String {
+    if (g == null || g.counts.total <= 0) return if (counted) safeguardNone else safeguardUncounted
+    return listOfNotNull(g.lastEpoch?.let { "最近一次 " + pastTime(it, now, zone) }, safeguardKinds(g.kinds)).joinToString(" · ")
+}
+
+/** 账号页顶上的那一句 */
+fun Texts.safeguardAdvice(until: Double, now: Double, zone: ZoneId = ZoneId.systemDefault()): String =
+    "触发了 SafeGuard，" + safeguardPause(until, now, zone) + " 再用：别把同样的内容再发一遍，换个说法或者开一个新会话。"
+
+/** 触发以后怎么办（和电脑上 `cca risk safeguard` 说的一样） */
+val Texts.safeguardHowTitle: String get() = "触发以后怎么办"
+val Texts.safeguardHow: List<String>
+    get() = listOf(
+        "别把同样的内容再发一遍：换个说法，或者开一个新会话",
+        "觉得是误判：在 Claude Code 里输入 /feedback 反馈给 Anthropic",
+        "做的是正当的网络安全、生命科学研究：可以向 Anthropic 申请验证，通过后会少拦一些",
+    )
+
+/** 提不提醒的开关（宿主的 risk_settings.safeguard） */
+val Texts.safeguardWarnLabel: String get() = "触发 SafeGuard 后提醒"
+val Texts.safeguardWarnAbout: String
+    get() = "第一次触发建议停 15 分钟，每多一次翻一倍，最多 24 小时；一天没再触发就退一级。打开后会弹通知，总览、状态栏和启动前也会说一句。" +
+        "只是提醒，不会拦住你；关掉以后照样统计次数。"
+
+/** 不能远程管理那台电脑时，开关的位置上写的 */
+fun Texts.safeguardWarnNow(on: Boolean): String = if (on) "触发 SafeGuard 后会提醒" else "触发 SafeGuard 后不提醒"
+
+/** 折合金额关着：没有人读会话记录；下面还列着以前数到的时接上后一句 */
+val Texts.safeguardOff: String get() = "折合金额关着，没有读会话记录，现在不计数。"
+val Texts.safeguardOffBelow: String get() = "下面是以前数到的。"
+
+/** 还没统计过 */
+val Texts.safeguardNever: String get() = "还没有统计过：统计好折合金额以后这里就有了，已经有的会话记录也会数上。"
+val Texts.safeguardUncounted: String get() = "还没有统计过"
+
+/** 账号页上没有次数的说什么：关着、还没统计过时说不了「没有触发过」 */
+fun Texts.safeguardZero(on: Boolean, counted: Boolean): String = if (!on) safeguardOff else if (counted) "$safeguardNone。" else safeguardNever
+
+/** 列表下面的说明：从什么时候起、数的是哪些 */
+fun Texts.safeguardScope(since: Double?, now: Double, zone: ZoneId = ZoneId.systemDefault()): String =
+    (since?.let { "从 " + dayText(it, now, zone) + "的会话记录数起。" } ?: "") + "只数 Claude Code 里被拦下来的，网页和 Claude App 里的对话看不到。"
+
+fun Texts.safeguardUnattributed(n: Int): String = "另有 $n 次认不出是哪个账号的。"
+
+/** 总览里「账号风控」那一行右边的标签：几个账号正建议停一停 */
+fun Texts.safeguardPausedTag(n: Int): String = "$n 个建议暂停"
 
 // ---- Claude 墓碑（iPhone 的 Texts.cemetery…，一字不差；数字都是电脑上算好的，只有在用的账号用了多久照现在的时间算）
 

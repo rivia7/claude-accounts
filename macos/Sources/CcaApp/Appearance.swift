@@ -282,7 +282,7 @@ struct SessionLimitsSection: View {
 }
 
 /// 设置里的「账号风控」（state 的 `config.risk`；旧版 cca 没有这个字段：不给）：检测哪几种工具的账号（默认只有 Claude；4.1.20 及以前的 cca
-/// 三种都检测、没有这几个开关）、启动前检不检查（默认不检查），开着时还有三项时间间隔
+/// 三种都检测、没有这几个开关）、启动前检不检查（默认不检查），开着时还有三项时间间隔；触发 SafeGuard 以后提不提醒（默认提醒）
 struct RiskSettingsSection: View {
     @Environment(AppModel.self) private var model
 
@@ -306,6 +306,13 @@ struct RiskSettingsSection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if rk.safeguard != nil {
+                    SafeguardWarnToggle()
+                    Text(Texts.safeguardWarnAbout)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } header: {
                 Text(Texts.riskTitle)
             }

@@ -18,7 +18,7 @@ use kit::json::{self, Obj, Style, Value};
 use kit::proc::Cmd;
 use kit::py::truthy;
 use kit::sandbox::ident;
-use kit::{case, crypto, list, obj, pki, spec};
+use kit::{case, crypto, list, obj, pki, safeguard, spec};
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Read;
@@ -69,6 +69,7 @@ pub const MODULE: Module = Module {
         case!(cost_sync),
         case!(cost_sync_former),
         case!(cost_sync_api),
+        case!(cost_sync_safeguard),
         case!(agy_plan_sync),
     ],
 };
@@ -2587,6 +2588,50 @@ fn cost_sync_former(t: &mut Ctx) {
     let total = a.cost_view(&Value::from(cl.tid()), &asked, &list![])["total"].clone();
     let devs: Vec<&str> = only(&total["removed"])["cost"]["devices"].list().iter().map(|d| d["name"].str()).collect();
     assert_eq!(devs, ["alice-mbp"], "只剩这台自己的");
+}
+
+/// 每个 Claude 账号触发 SafeGuard 的次数（docs/dev/risk.md「SafeGuard」）跟着折合金额经 Team 合计：只触发过、没有用量的设备也传；会话记录拷到
+/// 另一台设备上的是同一次，不重复算；没登录这个账号的设备也看得到，照合计的提醒。服务器上看不出来；那台设备移除以后，数过的还在
+fn cost_sync_safeguard(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    let b = cl.device("bob-mini", Some("u-alice-0005"));
+    let mut c = cl.device("carol-air", None);
+    c.env.remove("CCA_RISK"); // 提醒开着（测试里默认关着风控）
+    cl.machines(&[a, &b, &c]);
+    a.login(Some("u-alice-0005"));
+    let now = (fleet::now() * 1000.0) as i64;
+    let (first, copied, last) = (now - 40 * 86_400_000, now - 120_000, now - 30_000);
+    safeguard::session(&a.home, "s-a", Some("u-alice-0005"), &[first, copied]);
+    safeguard::session(&b.home, "s-a", Some("u-alice-0005"), &[copied]);
+    safeguard::session(&b.home, "s-b", Some("u-alice-0005"), &[last]);
+    let seen = |d: &Device| {
+        let x = gui_account(d, Device::KEY)["safeguard"].clone();
+        (x["total"].i64(), x["kinds"].list().first().map_or(0, |k| k["count"].i64()), x["last_epoch"].as_f64())
+    };
+    let sync = |d: &Device| assert_eq!(d.cost_sync(true)["state"].str(), "ok");
+    let at = |ms: i64| Some(ms as f64 / 1000.0);
+    sync(a);
+    assert_eq!(seen(a), (2, 2, at(copied)), "只有这台设备的");
+    let raw = fsx::read_text(cl.d().join("cost-slots.json"));
+    assert_eq!(key_list(&cl.slots(&cl.aid)), [a.fp()], "没有用量也传");
+    for secret in ["cyber", "alice@example.com", &first.to_string(), &copied.to_string()] {
+        assert!(!raw.contains(secret), "服务器上看不出来：{secret}");
+    }
+    sync(&b);
+    assert_eq!(seen(&b), (3, 3, at(last)), "两台设备加起来，拷过去的那一次只算一次");
+    sync(&c);
+    assert_eq!(seen(&c), (3, 3, at(last)), "carol-air 没登录 alice，也没有它的会话");
+    sync(a);
+    assert_eq!(seen(a), (3, 3, at(last)));
+    // 照合计的次数提醒：四十天前的早就降级了，这两次是第二级，停 30 分钟
+    let pause = gui_account(&c, Device::KEY)["safeguard"]["pause"].clone();
+    assert_eq!((pause["minutes"].i64(), pause["until_epoch"].as_f64()), (30, at(last + 1_800_000)), "{pause}");
+    // 移除 bob-mini：服务器删掉它传的，数过的还在
+    cl.machines(&[a, &c]);
+    sync(a);
+    assert!(!a.cost(&format!("{}remote.json", cl.lane())).compact().contains(b.fp()));
+    assert_eq!(seen(a), (3, 3, at(last)));
 }
 
 /// 第三方 API 账号（4.0.25 起）经设备的第一个 Team 同步：账号摘要照 api.<账号目录名> 算，两台设备上名字一样的算同一个账号（App 里

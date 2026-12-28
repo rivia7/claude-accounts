@@ -71,7 +71,7 @@ API key 的密文：密钥由 Team 的盐、邮箱和账号的登录身份（Cla
 放不下时先去掉它，旧版 cca 读到时忽略，读的一方核对样子，不对的整个当没有），新版的 cca 还带着这台设备的诊断 `"dg":{"cca":版本,"claude_code":命令行里最近用的 Claude Code 版本,
 "why":[{"code":为什么有回复认不出是哪个账号的,"last_epoch":最近一次（只到 UTC 的天）,"claude_code":那时的版本}…]}`（没有条数；读的一方核对样子，
 不认得的丢掉，旧版 cca 读到时忽略）、这台机器的标识 `"dv"`（config.json 的 `device_id`，16～64 个小写十六进制字符；一台机器在不同的服务器上
-设备指纹不一样，读的一方据此把它认成一台；没有 `device_id` 的设备不带，读的一方核对样子，不对的丢掉），Antigravity 的账号还带着这台设备的状态栏记下的套餐 `"pl":{"n":叫法,"at":记下的时间}`（agy 1.5 的登录信息里没有套餐，只有开过交互会话的设备记得下：Team 里别的设备取各台传的里面最新的一份显示；记下了套餐的设备没有用量也传，`h` 是空的；只放这台设备自己记下的，从别的设备那里拿来的不放；读的一方核对样子：叫法不空、最多 64 个字、没有看不见的字，时间是数、不晚于现在一天以上，不对的丢掉；3.7.7 及以前的 cca 不带，读到时忽略），zlib 压缩，前面加 4 个字节（大端）的压缩后长度，用零字节补齐到 1024 字节的整数倍，再照上面的办法加密；
+设备指纹不一样，读的一方据此把它认成一台；没有 `device_id` 的设备不带，读的一方核对样子，不对的丢掉），Antigravity 的账号还带着这台设备的状态栏记下的套餐 `"pl":{"n":叫法,"at":记下的时间}`（agy 1.5 的登录信息里没有套餐，只有开过交互会话的设备记得下：Team 里别的设备取各台传的里面最新的一份显示；记下了套餐的设备没有用量也传，`h` 是空的；只放这台设备自己记下的，从别的设备那里拿来的不放；读的一方核对样子：叫法不空、最多 64 个字、没有看不见的字，时间是数、不晚于现在一天以上，不对的丢掉；3.7.7 及以前的 cca 不带，读到时忽略），Claude 的账号还带着这台设备上触发 SafeGuard 的次数 `"sg":{"e":{类别:[触发的时间（毫秒）…]},"n":更早的几次,"c":它们的最后一次}`（逐次写最近 1500 次，再早的合成 `n`、`c`，没有就不写；类别是官方的叫法，没写类别的是空字符串；没触发过的不带，触发过、没有用量的设备也传；几台设备上同一毫秒的是同一次：会话记录拷过去的；读的一方核对样子，不对的整个不要；4.1.30 及以前的 cca 不带，读到时忽略；docs/dev/risk.md「SafeGuard」），zlib 压缩，前面加 4 个字节（大端）的压缩后长度，用零字节补齐到 1024 字节的整数倍，再照上面的办法加密；
 认证是 `HMAC(mac, 标签 "\0" 账号摘要 "\0" 设备指纹 "\0" nonce 密文)`（标签是 `cca-cost-v2`，以前的是 `cca-cost-v1`；设备指纹是这台设备在 Team 里的密钥的
 `SHA256:…`，挪不到别的账号、别的设备上）。
 认不出是哪个账号的用量（会话记录里没有账号信息）3.6.8 起也照样传一份：账号摘要是固定的
@@ -296,7 +296,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
 | `relay_attach` | `sid`、`pid` | 接入方：换一张票据。会话不在、不是给这个配对看的、不是对方那台设备的，都回 404 `no_session`；接入的已经有 4 处回 429 `busy` |
 | `relay_list` | `pids`、`have`（可以不带） | `{peers: {pid: {fp, name}}, sessions: {pid: [{sid, blob, age, viewers, online, busy?}]}}`：还在的配对、对方那台设备上给这个配对看的会话（`blob` 是说明的密文；启动器也是一个会话）；`busy`（3.8.0 起，只在是 true 时有）：连着服务器（`online`），宿主的控制连接却超过 45 秒（`CTL_QUIET`；宿主 20 秒发一个 PING）一点动静都没有——被挂起了、机器睡着了——这会儿接不上、起不了会话；带了 `have` 的多一项 `status`（对方放上来的账号的状态，下面「账号的状态」） |
 | `status_put` | `pid`、`blob`（密文）、`later`（可以不带） | 宿主：放这台设备上账号的状态、到点再推的通知（3.7.5 起，下面「账号的状态」）。不是自己的配对回 404 `no_pairing` |
-| `push_note` | `pid`、`id`、`note`（密文） | 宿主：马上推一条额度的通知（3.7.5 起，下面「推送」）。回 `{"v":1,"ok":true,"sent":…}`（交给推送网关了没有）；不是自己的配对回 404 `no_pairing` |
+| `push_note` | `pid`、`id`、`note`（密文） | 宿主：马上推一条额度的、触发 SafeGuard 的通知（3.7.5 起，下面「推送」）。回 `{"v":1,"ok":true,"sent":…}`（交给推送网关了没有）；不是自己的配对回 404 `no_pairing` |
 
 `push_set`、`push_listen`（下面「推送」）、`status_put`、`push_note` 是后加的：`/v1/health` 的 `ops` 不列它们（和以前逐字节一样），旧的服务器收到它们回
 404 `not_found`，设备照它知道服务器太旧。
@@ -426,7 +426,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `swarm_board`（新加的，只读：多账号协作的看板，`cca swarm board`，docs/dev/swarm.md「共享看板和判别器」；`w`：协作的编号（会话说明里领队的 `swarm.id`），`f`：只要这个编号以后的（可以没有），
     `e`：只要这一条的全文（可以没有）；领队的账号要是这个配对看得到的，不然 `no_swarm`；启动器自己答、不起 cca）、`swarm_route`（新加的：判别器的偏好表，`cca swarm route --show|--set|--reset`；
     什么都不带是看，`c`：一类（`code`、`review`、`text`、`research`、`vision`、`reason`）加 `ms`：这一类先后列的 `工具:模型`（0～8 个，空的是不排先后）是改，`r`：`true` 是回到 cca 默认的；
-    启动器自己答，回改完的那一份）、`risk_set`（账号风控的策略，`cca risk set`：`i` 是 `"intercept"`（启动前拦不拦）或者 `"claude"` / `"codex"` / `"agy"`（这种工具的账号查不查；4.1.20 及以前的不认，回 `bad`：账号的状态的 `risk_settings` 里有这一项才发）加 `on`：`true|false`，或 `i` 是 `"cooldown"` / `"travel"` / `"quarantine"` 加 `x`：非负整数，或 `i` 是 `"default"` 全部恢复默认）、`risk_unmute`（恢复同仓库短时切号提醒，`cca [codex|agy] risk unmute`：`k` 工具、`n` 仓库摘要或 `"all"` 都可以没有，没有 `k` 时清全部三种工具的）、`risk_ban`（`a`：把官方账号标定为已封禁并立下 30 天防连坐墓碑，`cca [codex|agy] risk banned`；`a` 也可以是「账号的状态」的 `cemetery.retired` 里一项的 `id`：给已移出或删除的 Claude 账号补标记，只算进统计）、`risk_unban`（解除封号墓碑或消除疑似标记，`cca [codex|agy] risk unban`：带 `a` 按账号解除，或带 `k` 工具加 `n` 4～32 位小写十六进制墓碑编号撤销已删死号的墓碑）、`risk_mark`（给「Claude 墓碑」里的一个账号标记套餐、来源、是不是这个配对的 Team 给的，`cca risk mark`：`a` 是「账号的状态」的 `cemetery` 里那一项的 `id`（三个列表里的都行），`i` 是 `"plan"` 加 `m`：`pro|max|ultra|default`，`"source"` 加 `m`：`own|bought|default`，或者 `"team"` 加 `m`：`this|default`（那一项有 `team` 才发），`default` 清掉标记；在用的、官方说得出套餐的不能标套餐，cca 知道是哪个 Team 给的不能选 Team，回 `unsupported`；`cemetery` 里有 `plans` 才发）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
+    启动器自己答，回改完的那一份）、`risk_set`（账号风控的策略，`cca risk set`：`i` 是 `"intercept"`（启动前拦不拦）、`"claude"` / `"codex"` / `"agy"`（这种工具的账号查不查；4.1.20 及以前的不认，回 `bad`：账号的状态的 `risk_settings` 里有这一项才发）或者 `"safeguard"`（触发 SafeGuard 以后提不提醒；同样是 `risk_settings` 里有才发）加 `on`：`true|false`，或 `i` 是 `"cooldown"` / `"travel"` / `"quarantine"` 加 `x`：非负整数，或 `i` 是 `"default"` 全部恢复默认）、`risk_unmute`（恢复同仓库短时切号提醒，`cca [codex|agy] risk unmute`：`k` 工具、`n` 仓库摘要或 `"all"` 都可以没有，没有 `k` 时清全部三种工具的）、`risk_ban`（`a`：把官方账号标定为已封禁并立下 30 天防连坐墓碑，`cca [codex|agy] risk banned`；`a` 也可以是「账号的状态」的 `cemetery.retired` 里一项的 `id`：给已移出或删除的 Claude 账号补标记，只算进统计）、`risk_unban`（解除封号墓碑或消除疑似标记，`cca [codex|agy] risk unban`：带 `a` 按账号解除，或带 `k` 工具加 `n` 4～32 位小写十六进制墓碑编号撤销已删死号的墓碑）、`risk_mark`（给「Claude 墓碑」里的一个账号标记套餐、来源、是不是这个配对的 Team 给的，`cca risk mark`：`a` 是「账号的状态」的 `cemetery` 里那一项的 `id`（三个列表里的都行），`i` 是 `"plan"` 加 `m`：`pro|max|ultra|default`，`"source"` 加 `m`：`own|bought|default`，或者 `"team"` 加 `m`：`this|default`（那一项有 `team` 才发），`default` 清掉标记；在用的、官方说得出套餐的不能标套餐，cca 知道是哪个 Team 给的不能选 Team，回 `unsupported`；`cemetery` 里有 `plans` 才发）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
   - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完，`relay_speed`、`relay_test`、`browser_backup_all`、`browser_sync_now` 是 75 秒：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、
@@ -590,7 +590,8 @@ Android 上的 cca App 不用推送服务：自己连着这台服务器收（下
   `pid` 得是这个会话给看的配对、配对的另一头得是登记了推送的访客（登记里带了 `sids` 的，这个会话得在里面），才转；对不上、样子不对的不理（不断开）
 - **额度的通知**（3.7.5 起）：额度用完了，宿主发 `push_note`（`{"pid", "id", "note"}`，马上推）；额度恢复的那一条放在 `status_put` 的 `later` 里，
   这台服务器到点推（宿主那时睡着了也推得出去；中转的线程每秒看一眼）。配对的另一头得是登记了推送、带了 `"usage": true` 的访客才推
-  （不看 `sids`：不是哪个会话的）；`push_note` 回的 `sent` 是推没推。转给网关的和会话的通知一样
+  （不看 `sids`：不是哪个会话的）；`push_note` 回的 `sent` 是推没推。转给网关的和会话的通知一样。
+  触发 SafeGuard 的通知走同一条路（`push_note`，同一个 `usage`）：服务器分不出是哪一种
 - **转给网关**：`POST /v1/push`（TLS，只认 `--push-pin` 那把公钥：证书机构、名字、有效期都不看），内容 `{"v":1,"token","env","id","note"}`。网关回
   200 送到了、410 令牌没用了（这台服务器拿掉登记了它的访客的 `push`）、400 不收、429 太多了、502 推送服务出错、503 忙。这台服务器一条线程转，
   排不上就丢；每台手机攒得下 20 条、3 秒回一条
@@ -599,7 +600,9 @@ Android 上的 cca App 不用推送服务：自己连着这台服务器收（下
   照会话的说明那样封成 `{"n","c","t"}`（`c` 最长 3072 个字符）。手机上的通知扩展只拿得到 `Kn` 派生的这两把，拿不到 P。额度的通知是同一种密文，
   明文多一项 `"kind": "usage"`、没有 `sid`，另有 `event`（`used_up` / `back`）、`account`（这个配对里的账号编号）、`tool`、`name`、`machine`、
   `window`（`five_hour` / `seven_day`）、`resets_epoch`，可以有 `aid`（docs/dev/push.md「额度的通知」）；手机照 `window`、`resets_epoch` 自己写字，
-  `title`、`subtitle`、`body` 是给认不出这一种的看的。认不出的 `kind` 手机照固定的那一句显示
+  `title`、`subtitle`、`body` 是给认不出这一种的看的。认不出的 `kind` 手机照固定的那一句显示。触发 SafeGuard 的没有 `kind`、`sid` 是 32 个 0，
+  另带 `safeguard`（`account`、`tool`、`name`、`today`、`until_epoch`，可以有 `aid`；docs/dev/push.md「触发 SafeGuard 的通知」）：认得它的手机自己写字，不认得的照
+  `title`、`subtitle`、`body` 显示
 - **直推**（服务器的级别 4 起）：没有推送服务的手机（Android 上的 cca App）自己连着这台服务器收，不经推送网关（没给 `--push` 也推得了）。
   - 登记：`push_set` 的 `env` 是 `direct`、不带 `token`（`sids`、`usage` 照上面），回的里面多一项 `"direct": true`（旧的服务器回 400 `bad`
     或 404 `no_push`：手机照它知道这台推不了）；`direct` 又带了 `token` 的 400 `bad`。记在访客的 `push` 里是 `{"env":"direct","at"…}`（没有 `token`）；

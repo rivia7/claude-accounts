@@ -81,13 +81,13 @@ class Notifier(private val sink: NoteSink, private val clock: () -> Double = { m
     }
 
     /**
-     * 直推收到的一条（解开了的）：会话里说的点了接入那个会话，额度的通知点了打开那个账号的那一页（字照这台手机的时区写：NoteCard）。
+     * 直推收到的一条（解开了的）：会话里说的点了接入那个会话，额度的、触发 SafeGuard 的点了打开那个账号的那一页（字照这台手机的时区写：NoteCard）。
      * 弹了回 true；这一条经接着的会话已经弹过了、什么字都没有的回 false
      */
     fun pushed(p: PushedNote, now: Double = nowEpoch(), zone: ZoneId = ZoneId.systemDefault()): Boolean {
         val card = NoteCard.of(p, now, zone) ?: return false
         if (!firstTime(p.id)) return false
-        show(NoteShown(p.id, card.title, card.subtitle, card.body, card.sound, p.pid, p.sid, false, p.usage?.account))
+        show(NoteShown(p.id, card.title, card.subtitle, card.body, card.sound, p.pid, p.sid, false, p.account))
         return true
     }
 

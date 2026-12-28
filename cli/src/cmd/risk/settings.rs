@@ -6,6 +6,8 @@
 //! - `cooldown`：同仓库跨官方账号切号接力的冷却窗口（分钟，默认 `5`，`0` 是不拦同仓切号）
 //! - `travel`：同一官方账号跨国出口跳变（不可能旅行）的判定窗口（分钟，默认 `60`，`0` 是不拦跨国跳变）
 //! - `quarantine`：死号仓库替身隔离期（小时，默认 `48`，`0` 是不拦死号仓库隔离期）
+//! - `safeguard`：Claude 账号触发 SafeGuard 以后提不提醒（safeguard.rs，默认 `true`）。关着的次数照样统计；和 `claude`（查不查）、`intercept`
+//!   没有关系：它只提醒，不拦、不问
 //!
 //! 测试环境变量 `CCA_RISK`：`off` / `0` 整个关掉启动前拦截与列表高风险标记（回归的 `run` 默认带 `off`，避免假环境多账号同 IP 干扰旧用例），
 //! 或逗号分隔覆盖单项（如 `codex=1,intercept=1,cooldown=5,travel=60,quarantine=48`）。
@@ -29,6 +31,9 @@ pub const WATCH: [(&str, bool); 3] = [("claude", true), ("codex", false), ("agy"
 /// 启动前问不问，默认不问
 pub const INTERCEPT: bool = false;
 
+/// 触发 SafeGuard 以后提不提醒，默认提醒
+pub const SAFEGUARD: bool = true;
+
 /// 这个项是不是「哪种工具查」（远程管理的 `i`、`cca risk set` 的项）
 pub fn watch_key(key: &str) -> Option<&'static str> {
     WATCH.iter().find(|(k, _)| *k == key).map(|(k, _)| *k)
@@ -38,12 +43,18 @@ fn watch_at(key: &str) -> Option<usize> {
     WATCH.iter().position(|(k, _)| *k == key)
 }
 
-/// 只有开、关的那几项默认是什么：启动前问不问、哪种工具查；别的项（数）是 None
+/// 只有开、关的那几项（远程管理的 `i` 带 `on` 的）
+pub fn switch_key(key: &str) -> Option<&'static str> {
+    ["intercept", "safeguard"].into_iter().find(|k| *k == key).or_else(|| watch_key(key))
+}
+
+/// 只有开、关的那几项默认是什么：启动前问不问、触发 SafeGuard 以后提不提醒、哪种工具查；别的项（数）是 None
 fn switch_default(key: &str) -> Option<bool> {
-    if key == "intercept" {
-        return Some(INTERCEPT);
+    match key {
+        "intercept" => Some(INTERCEPT),
+        "safeguard" => Some(SAFEGUARD),
+        _ => WATCH.iter().find(|(k, _)| *k == key).map(|(_, on)| *on),
     }
-    WATCH.iter().find(|(k, _)| *k == key).map(|(_, on)| *on)
 }
 
 /// 开关的写法（命令行、`CCA_RISK`）
@@ -81,6 +92,8 @@ pub struct RiskSettings {
     pub cooldown_mins: i64,
     pub travel_mins: i64,
     pub quarantine_hours: i64,
+    /// 触发 SafeGuard 以后提不提醒（看 `reminds`）
+    pub safeguard: bool,
     /// `CCA_RISK=off`：测试沙箱里整个关闭风控拦截与列表尾注
     pub env_off: bool,
 }
@@ -93,6 +106,7 @@ impl Default for RiskSettings {
             cooldown_mins: 5,
             travel_mins: 60,
             quarantine_hours: 48,
+            safeguard: SAFEGUARD,
             env_off: false,
         }
     }
@@ -109,6 +123,11 @@ impl RiskSettings {
         self.intercept && self.watches(tool)
     }
 
+    /// 触发 SafeGuard 以后提不提醒
+    pub fn reminds(&self) -> bool {
+        self.safeguard && !self.env_off
+    }
+
     pub fn from_cfg(c: &Dict) -> Self {
         let mut s = Self::default();
         if let Some(d) = c.dict(CFG_KEY) {
@@ -119,6 +138,9 @@ impl RiskSettings {
             }
             if let Some(b) = d.get("intercept").and_then(|v| v.as_bool()) {
                 s.intercept = b;
+            }
+            if let Some(b) = d.get("safeguard").and_then(|v| v.as_bool()) {
+                s.safeguard = b;
             }
             for k in &INT_KNOBS {
                 if let Some(n) = d.get(k.key).and_then(|v| v.as_int()).filter(|n| (0..=k.max).contains(n)) {
@@ -169,6 +191,7 @@ impl RiskSettings {
             }
             match k {
                 "intercept" => base.intercept = on_off(v).unwrap_or(base.intercept),
+                "safeguard" => base.safeguard = on_off(v).unwrap_or(base.safeguard),
                 "cooldown" => {
                     if let Some(n) = text::to_int(v).filter(|n| (0..=240).contains(n)) {
                         base.cooldown_mins = n;
@@ -205,6 +228,7 @@ pub fn doc(c: &Dict) -> Dict {
     let s = RiskSettings::from_cfg(c);
     let out = dict! {
         "intercept" => dict! { "value" => s.intercept, "default" => INTERCEPT },
+        "safeguard" => dict! { "value" => s.safeguard, "default" => SAFEGUARD },
     };
     for ((k, default), on) in WATCH.iter().zip(s.watch) {
         out.set(*k, dict! { "value" => on, "default" => *default });
@@ -253,6 +277,7 @@ pub fn describe(key: &str, s: &RiskSettings) -> String {
                 "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）".into()
             }
         }
+        "safeguard" => super::safeguard::switch_text(s.safeguard),
         "cooldown" => gap(s.cooldown_mins, "同一项目换账号间隔", "分钟", "同一项目换账号不再检查间隔"),
         "travel" => gap(s.travel_mins, "出口换国家间隔", "分钟", "出口换国家不再检查间隔"),
         "quarantine" => gap(s.quarantine_hours, "被封账号的项目隔离期", "小时", "被封账号用过的项目不再隔离"),
@@ -344,6 +369,23 @@ mod tests {
         assert_eq!(custom.travel_mins, 120);
         assert_eq!(custom.quarantine_hours, 24);
         assert_eq!(custom.watch, s.watch);
+    }
+
+    /// 触发 SafeGuard 以后的提醒：默认开，和查不查、问不问没有关系；测试环境整个关掉时也不提醒
+    #[test]
+    fn safeguard_reminders() {
+        let s = RiskSettings::from_cfg(&Dict::new());
+        assert!(s.reminds() && watch_key("safeguard").is_none() && switch_key("safeguard").is_some());
+        let off = RiskSettings::from_cfg(&dict! { CFG_KEY => dict! { "safeguard" => false } });
+        assert_eq!(off, RiskSettings { safeguard: false, ..s });
+        assert!(!off.reminds());
+        let quiet = RiskSettings::from_cfg(&dict! { CFG_KEY => dict! { "claude" => false, "safeguard" => "off" } });
+        assert!(quiet.reminds());
+        let item = doc(&dict! { CFG_KEY => dict! { "safeguard" => false } }).dict("safeguard").unwrap();
+        assert!(item.at("value").py_eq(&V::Bool(false)) && item.at("default").py_eq(&V::Bool(true)));
+        assert!(!RiskSettings::apply_spec(s, Some("off")).reminds());
+        assert!(!RiskSettings::apply_spec(s, Some("safeguard=0")).reminds());
+        assert_ne!(describe("safeguard", &s), describe("safeguard", &off));
     }
 
     /// 哪种工具查：config.json 里改过的照它，样子不对的当没写；`CCA_RISK` 能单项改

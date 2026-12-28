@@ -233,6 +233,18 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                         }
                     }
                 }
+                // 触发 SafeGuard 以后提不提醒（旧版的 cca 不给，没有这一行）
+                rs.safeguard?.value?.let { warn ->
+                    MenuRow(
+                        Texts.safeguardWarnLabel,
+                        Glyph.Hand,
+                        sub = if (warn) "越频繁，建议停得越久" else "只统计次数",
+                        enabled = ok,
+                        checked = warn,
+                    ) {
+                        act(ManageOp.RiskSafeguard(!warn))
+                    }
+                }
                 if (rs.isCustom) {
                     MenuRow("全部恢复默认", Glyph.Undo, enabled = ok) { act(ManageOp.RiskDefault) }
                 }

@@ -58,12 +58,25 @@ docs/dev/ios.md「推送」。Android 上的 cca App 不经推送服务：服务
 （`account` 是这个配对里的账号编号、`aid` 是会话的说明里的账号摘要，同「账号」页；`title`、`subtitle`、`body` 是电脑写好的、给认不出 `kind` 的手机看的，
 时间照电脑的时区）。编号（`id`、`apns-collapse-id`）同一轮的同一个窗口一直是同一个：推了两回手机上也只剩一条。
 
-开关：手机的设置「额度用完、恢复时通知」（`Pusher.usageNotes`，默认开着）：登记时说 `usage`，关掉就重新登记成不要（服务器照它不推，电脑照样交）；
+开关：手机的设置「额度、SafeGuard 通知」（`Pusher.usageNotes`，默认开着；加上下一节那一种以前叫「额度用完、恢复时通知」）：登记时说 `usage`，关掉就重新登记成不要（服务器照它不推，电脑照样交）；
 服务器回的没有 `"usage": true`（3.7.5 以前的）就在设置里说哪台服务器推不了，一天以后再登记看它更新了没有。旧版的 App 不说 `usage`，就收不到它解不开的这一种。
 Mac 上的 cca App 不经推送：自己照同一个规则在本机弹（usage.md「额度」里「额度用完、恢复的通知」那一条），字和手机上的一样。
 
 谁另外知道什么（和会话的通知比）：Team 的服务器知道哪个配对什么时候有个账号的额度用完了（`push_note` 的时间）、什么时候恢复（`later` 的 `at`；同一个账号的
 同一个窗口在这个配对里 `slot` 一直一样），不知道是哪个账号、哪个工具、用了多少；推送网关、苹果和会话的通知一样只看到令牌、编号、密文。
+
+## 触发 SafeGuard 的通知
+
+配对的电脑上一个 Claude 账号触发了 SafeGuard、建议停一停时，手机收一条「触发了 SafeGuard」「今天第 2 次，建议停到 14:35 再用」（2026-12-28 起；什么算一次、停多久见 risk.md「SafeGuard」）。
+走额度的那条路：同一轮 `remote-status`、同一个 `push_note`、手机上同一个开关，服务器和网关都不用更新。
+
+- 什么时候推（`status.rs` 的 `slow_down`、`slow_plan`）：升到第 1、2、4、8 级的那一次（`alert_epoch`），推成了才记上，同一次只推一回；建议停的时候已经过了的不补推；关着提醒（`cca risk set safeguard off`）的不推。
+  统计完有新的马上起一轮（`status_kick`），不等查用量
+- 编号（`slow_id`）：几台电脑都在一个 Team 里时，说的是同一次（次数经 Team 对过），各推各的、编号一样，手机上只剩一条；没有 Team 的盐时按配对算
+- 明文写成会话的通知那样（没有 `kind`，`sid` 是 32 个 0），另带 `safeguard`：
+  `{"v":1,"id","sid":"000…","at","machine","safeguard":{"account","tool","name","today","until_epoch","aid"?},"title","subtitle","body"}`。旧版的 App 不认识新的 `kind`、会解不开，
+  所以不写：它照 `title`、`subtitle`、`body` 显示（时间是电脑的时区），点了打开 App；认得 `safeguard` 的手机自己写字（CcaRemoteKit 的 `SafeguardNote`、`SafeguardText`，几点照这台手机的时区），点了打开那个账号
+- Mac 上的 cca App 自己在本机弹（`SafeguardNotifier`），字一样；Mac 的设置里没有另外的开关，用「账号风控」页的那一个
 
 ## 直推（Android，服务器的级别 4）
 

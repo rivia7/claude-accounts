@@ -52,6 +52,7 @@ use std::sync::LazyLock;
 pub(crate) mod agy;
 pub mod fmt;
 mod gap;
+pub mod guard;
 mod review;
 mod sessions;
 mod table;
@@ -91,8 +92,9 @@ pub const COST_PRICES_DATE: &str = "2026-12-22";
 /// 2026-12-16/1：补上 GPT-6.3 Astra 的标价（以前按 GPT-6.2 Astra 估算），GPT-5.6 Sol 的促销价 2026-11-30 结束、以后的请求按新价
 /// （OPENAI_FROM）；2026-12-22/1：补上 Claude Opus 5.6、Sonnet 5.6 的标价（以前按 5.5 估算，两个都和 5.5 同价）和
 /// Gemini Helium 的（以前记成没有标价）。
+/// 2026-12-28/1：每个 Claude 账号触发 SafeGuard 的次数（scan.json 的 guard，cost/guard.rs），以前的会话也数上。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则、认 Antigravity 账号的规则变了它就不过
-pub const COST_BUILD: &str = "2026-12-22/1";
+pub const COST_BUILD: &str = "2026-12-28/1";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -552,7 +554,7 @@ fn cost_fresh() -> Dict {
     dict! {
         "v" => 1, "build" => COST_BUILD, "done" => false, "files" => Dict::new(), "seen" => Dict::new(), "owners" => Dict::new(),
         "h" => Dict::new(), "orphan" => Dict::new(), "um" => Dict::new(), "who" => Dict::new(), "hm" => Dict::new(), "om" => Dict::new(), "am" => Dict::new(),
-        "ss" => Dict::new(), "si" => Dict::new(), "ra" => review::review_as(), "managed" => Dict::new(),
+        "ss" => Dict::new(), "si" => Dict::new(), "ra" => review::review_as(), "managed" => Dict::new(), "guard" => Dict::new(),
     }
 }
 
@@ -1228,7 +1230,7 @@ fn is_int(x: &V) -> bool {
 fn cost_load_scan() -> (Dict, Seen) {
     let (j, seen) = scan_load();
     let base = cost_fresh();
-    let dicts = ["files", "owners", "h", "orphan", "um", "who", "hm", "om", "am", "ss", "si"];
+    let dicts = ["files", "owners", "h", "orphan", "um", "who", "hm", "om", "am", "ss", "si", "guard"];
     let shape = j.get("build").is_some_and(|b| b.as_str() == Some(COST_BUILD))
         && j.get("ra").is_some_and(|r| r.as_str() == Some(review::review_as()))
         && j.get("v").is_some_and(|v| v.isinstance_int())
@@ -1252,6 +1254,7 @@ fn cost_load_scan() -> (Dict, Seen) {
             && all("am", &|m| m.is_str())
             && all("ss", &gap::row_ok)
             && j.dict("si").is_some_and(|si| si.items().iter().all(|(k, r)| sessions::row_ok(k, r)))
+            && j.dict("guard").is_some_and(|g| g.items().iter().all(|(k, r)| guard::row_ok(k, r)))
     }) {
         j.set("who", cost_who_kept(&[&j]));
         // cca 管过的账号（以前的版本没有）：不为它从头重算，统计时补上（cost_managed）
@@ -2151,6 +2154,7 @@ impl CostScan {
         if kind == FileKind::Main && raw.starts_with(b"{\"type\":\"derived-from\"") {
             return self.gap_derived(sid, raw);
         }
+        self.guard_line(kind, cur, sid, raw)?;
         if !has(raw, b"\"usage\"") || !has(raw, b"\"assistant\"") {
             return Ok(());
         }
@@ -2169,17 +2173,38 @@ impl CostScan {
             }
             _ => (b'c', sha1_head(raw)),
         };
+        let who = self.who_at(kind, cur, sid, ts, true)?;
+        if kind == FileKind::Main {
+            self.gap_who(&who);
+        }
+        let model = cost_model(m.get("model").as_ref());
+        let (micro, tok) = cost_claude(&model, &u);
+        if self.add("claude", &who, Some(ts), key, micro, tok, &model) {
+            self.note(&d, ts, !who.truthy());
+            self.gap_count(kind, ts, key, &model, micro, &u);
+            self.sess_cwd(d.get("cwd"));
+        } else {
+            self.gap_check(kind, ts, key);
+        }
+        Ok(())
+    }
+
+    /// 这份 Claude 会话记录（cur 是读到这里时的状态）里 ts 那一刻是哪个账号的（accountUuid，第三方 API 账号是 api.<账号目录名>）；认不出是
+    /// 空的。reply：是一条回复（session-owner 从换了以后的第一条回复起作用：记下那个时间）；别的行（guard.rs）只问一下
+    fn who_at(&mut self, kind: FileKind, cur: &Dict, sid: &str, ts: f64, reply: bool) -> R<V> {
         let mut who = cur.get("own").unwrap_or(V::None);
         // who 从什么时候起是它：这个文件里的 session-owner 换了以后的第一条回复的时间；子代理的记录按会话的 owners 里的时间
         let mut since = 0.0;
-        if kind == FileKind::Main {
+        if reply && kind == FileKind::Main {
             cur.set("ts", ts);
         }
         if who.truthy() {
             since = match cur.get("own_at").and_then(|a| a.as_pynum()) {
                 Some(at) => at,
                 None => {
-                    cur.set("own_at", ts);
+                    if reply {
+                        cur.set("own_at", ts);
+                    }
                     ts
                 }
             };
@@ -2211,19 +2236,7 @@ impl CostScan {
                 }
             }
         }
-        if kind == FileKind::Main {
-            self.gap_who(&who);
-        }
-        let model = cost_model(m.get("model").as_ref());
-        let (micro, tok) = cost_claude(&model, &u);
-        if self.add("claude", &who, Some(ts), key, micro, tok, &model) {
-            self.note(&d, ts, !who.truthy());
-            self.gap_count(kind, ts, key, &model, micro, &u);
-            self.sess_cwd(d.get("cwd"));
-        } else {
-            self.gap_check(kind, ts, key);
-        }
-        Ok(())
+        Ok(who)
     }
 
     /// Codex 会话记录的一行。can_wait：这一行可以先不算、下次接着从它读（不是压缩过的会话记录）；先不算时记下 held
@@ -2619,6 +2632,7 @@ fn cost_prune(j: &Dict, seen: &mut Seen, now: f64) {
     }
     j.set("um", um);
     sessions::prune(j, now);
+    guard::prune(j);
 }
 
 /// Claude Code 的 .claude.json 里登录的账号：(accountUuid, 邮箱)；读不出是 (None, None)
@@ -2787,14 +2801,24 @@ fn cost_run(sync_now: bool, wait: f64) -> R<(Dict, Dict)> {
         cost_managed(&j, now);
         cost_prune(&j, &mut s.seen, now);
         scan_save(&j, &s.seen)?;
+        let oldest = s.oldest.iter().find(|(tool, _)| *tool == "claude").map_or(now, |(_, at)| *at);
+        // 触发 SafeGuard 的次数在 local.json 前面写：App 看它变了重读状态时已经是新的。变了马上告诉手机那边（要弹通知）
+        let hit = guard::publish(&j, oldest, now)?;
         cost_publish(&j, now)?;
+        if hit {
+            crate::cmd::remote::status_kick();
+        }
         let scanned = path::join(&COST_DIR, "scanned");
         cost_touch("scanned").map_err(|e| at_path(e, &scanned))?;
         let scan = dict! {
             "state" => "ready", "updated_epoch" => cost_mtime("scanned"), "files" => s.files, "read_bytes" => s.bytes, "records" => s.records,
             "first" => first,
         };
-        Ok((scan, cost_sync(sync_now)?))
+        let sync = cost_sync(sync_now)?;
+        if guard::absorb(now)? {
+            crate::cmd::remote::status_kick();
+        }
+        Ok((scan, sync))
     };
     let done = run();
     let _ = std::fs::remove_file(path::join(&COST_DIR, "worker.json"));
@@ -2814,8 +2838,9 @@ fn cost_seal(keys: &Keys, aid: &str, fp: &str, doc: &Dict) -> R<Dict> {
 
 /// 别的设备传来的明文：{"v": 1, "at": 时间, "h": {小时: [7 个计数]}, "um": [没有标价的模型…], "dg": 诊断（cost_dg；以前的版本没有）,
 /// "dv": 那台机器的 device_id（以前的版本、没有 device_id 的设备没有）, "hm": 按模型分的 {小时: {模型: [7 个计数]}}（3.6.7 及以前没有）,
-/// "pl": 那台设备的状态栏记下的 agy 套餐 {"n": 叫法, "at": 记下的时间}（只有 agy 账号的有，3.7.7 及以前没有）}；
-/// 格式不对是 None（dg、dv、hm、pl 不对只是不要它）
+/// "pl": 那台设备的状态栏记下的 agy 套餐 {"n": 叫法, "at": 记下的时间}（只有 agy 账号的有，3.7.7 及以前没有）,
+/// "sg": 那台设备上这个 Claude 账号触发 SafeGuard 的次数（guard.rs；没触发过的、4.1.30 及以前没有）}；
+/// 格式不对是 None（dg、dv、hm、pl、sg 不对只是不要它）
 fn cost_doc(d: &V, now: f64) -> Option<Dict> {
     let d = d.as_dict()?;
     let at = d.get("at").filter(is_num)?.as_num()?;
@@ -2846,6 +2871,9 @@ fn cost_doc(d: &V, now: f64) -> Option<Dict> {
     }
     if let Some((n, at)) = cost_plan_ok(d.get("pl"), now) {
         out.set("pl", dict! { "n" => n, "at" => at });
+    }
+    if let Some(sg) = guard::sent_ok(d.get("sg"), now) {
+        out.set("sg", sg);
     }
     if let Some(api) = d.list("api") {
         // 第三方 API 账号的清单（COST_INDEX）：认得出的那几个
@@ -3312,6 +3340,7 @@ fn cost_round(cfg: &Dict, items: &[Item], local: &Dict, st: &Dict, rem: &Dict, n
     }
     let fp = cfg.at("fp").py_str();
     let dv = my_dv();
+    let hits = guard::Book::load(now);
     let puts = Dict::new();
     let mut sent: Vec<(String, V, String)> = Vec::new();
     // 不再问的（以前同步过、别的设备都没有最近的了）
@@ -3362,7 +3391,8 @@ fn cost_round(cfg: &Dict, items: &[Item], local: &Dict, st: &Dict, rem: &Dict, n
             };
             // agy 账号：这台设备自己的状态栏记下的套餐跟着这一份传（明文的 pl），Team 里别的设备拿去显示
             let pl = if agy_item { agy_plan_own(&x.dir, &x.email) } else { None };
-            if x.tool.is_some() && h.is_empty() && x.keys_v1.is_none() && pl.is_none() {
+            let sg = hits.sent(&x.slot);
+            if x.tool.is_some() && h.is_empty() && x.keys_v1.is_none() && pl.is_none() && sg.is_none() {
                 // 自己的那一份只传用过（有记录）、登录着的账号，和记下了套餐的 agy 账号：没用过的传上去是空的，3.7.4 及以前的设备的
                 // 账号页里会多出一台金额是 0 的（带着这台设备的诊断）；服务器给每台设备存的账号也有上限（COST_SLOTS）。认不出是谁的
                 // 那一份空的也传：别的设备据此分得清这台设备没有认不出的用量，还是 cca 太旧、不传
@@ -3390,6 +3420,9 @@ fn cost_round(cfg: &Dict, items: &[Item], local: &Dict, st: &Dict, rem: &Dict, n
             }
             if let Some((n, at)) = &pl {
                 doc.set("pl", dict! { "n" => n.as_str(), "at" => *at });
+            }
+            if let Some(sg) = sg {
+                doc.set("sg", sg);
             }
             doc
         };
@@ -5186,7 +5219,7 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-12-22/1", "679ee1aeced324f3"),
+            ("2026-12-28/1", "679ee1aeced324f3"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }

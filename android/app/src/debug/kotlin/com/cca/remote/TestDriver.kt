@@ -223,7 +223,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "browser-pick", "browsers", "risk", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, e, screen)
+            "launch", "reorder", "browser-pick", "browsers", "risk", "safeguard", "cemetery", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, e, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -537,6 +537,13 @@ object TestDriver {
                 model.popToRoot(AppTab.Overview)
                 val p = s.peers.firstOrNull { s.manageable(it) && s.hasRiskCheck(it) } ?: return say("screen fail no_risk")
                 model.openRisk(p, RiskMode.Check)
+            }
+            "safeguard" -> {
+                // 那一页切换到「SafeGuard」：头一台放上来触发次数的电脑的
+                model.setTab(AppTab.Overview)
+                model.popToRoot(AppTab.Overview)
+                val p = s.peers.firstOrNull { s.hasSafeguard(it) } ?: return say("screen fail no_safeguard")
+                model.openRisk(p, RiskMode.Safeguard)
             }
             "cemetery" -> {
                 // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的。按来源分（--es axis source）、只看一组（--es group max）、滚到哪一节

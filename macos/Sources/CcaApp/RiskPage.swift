@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// 账号风控（侧栏），两样，标题下面切换（只有一样时没有切换）：
+/// 账号风控（侧栏），三样，标题下面切换（只有一样时没有切换）：
 /// - 「风险检测」（要 `hello.risk` 与 `state.risk`）：每种工具一组，列官方账号的风险评分、账号之间的关联、30 天的封号记录、不再提醒的项目；检测开没开
 ///   在组的标题右边（默认只有 Claude 开着；关着的只写一句，有封号记录、不再提醒的项目时照样列着）。顶上能直接开关启动前的检查（默认关着：
 ///   只评分，不问；三项时间间隔开着时才列）
+/// - 「SafeGuard」（要 `hello.safeguard` 与 `state.safeguard`，`SafeguardContent`）：每个 Claude 账号触发过几次、建议停到什么时候
 /// - 「Claude 墓碑」（要 `hello.cemetery` 与 `state.cemetery`，`CemeteryContent`）：Claude 账号一般能用多久、哪些被封了
 /// 叫法见 docs/dev/risk.md「叫法」。
 struct RiskPage: View {
@@ -14,18 +15,18 @@ struct RiskPage: View {
             ScrollView {
                 TimelineView(.periodic(from: .now, by: 60)) { ctx in
                     let now = ctx.date.timeIntervalSince1970
-                    let cemetery = model.riskViewShown == .cemetery
+                    let shown = model.riskViewShown
                     VStack(alignment: .leading, spacing: 24) {
                         SwitchedPageHeader(
                             Texts.riskTitle,
-                            note: cemetery ? Texts.cemeteryIntro : Texts.riskPageSubtitle(model.state?.risk, watched: model.riskWatchedTools),
-                            views: model.riskViewSwitchable ? [(RiskView.check, Texts.riskViewCheck), (.cemetery, Texts.cemeteryTitle)] : [],
-                            selection: Binding(get: { model.riskView }, set: { model.riskView = $0 })
+                            note: note(shown),
+                            views: model.riskViewSwitchable ? model.riskViews.map { ($0, Texts.riskViewName($0)) } : [],
+                            selection: Binding(get: { shown }, set: { model.riskView = $0 })
                         ) { EmptyView() }
-                        if cemetery {
-                            CemeteryContent(now: now) { proxy.scrollTo($0, anchor: .center) }
-                        } else {
-                            content(now: now)
+                        switch shown {
+                        case .check: content(now: now)
+                        case .safeguard: SafeguardContent(now: now)
+                        case .cemetery: CemeteryContent(now: now) { proxy.scrollTo($0, anchor: .center) }
                         }
                     }
                     .padding(.top, 24)
@@ -35,6 +36,14 @@ struct RiskPage: View {
             }
         }
         .navigationTitle(Texts.riskTitle)
+    }
+
+    private func note(_ v: RiskView) -> String {
+        switch v {
+        case .check: return Texts.riskPageSubtitle(model.state?.risk, watched: model.riskWatchedTools)
+        case .safeguard: return Texts.safeguardIntro
+        case .cemetery: return Texts.cemeteryIntro
+        }
     }
 
     @ViewBuilder
@@ -304,29 +313,39 @@ private struct RiskAccountRow: View {
     }
 }
 
-/// 侧栏的「账号风控」行：右边写有几个账号要留意、几条封号记录。
+/// 侧栏的「账号风控」行：右边写有几个账号要留意、几个触发了 SafeGuard 建议停一停、几条封号记录（有前面的就不说后面的）。
 struct RiskSidebarRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let rk = model.state?.risk
-        let high = rk?.highAccounts ?? 0
         let tombs = rk?.activeTombstones ?? 0
         HStack(spacing: 10) {
             RiskMark(size: 23).frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(Texts.riskTitle).font(.body.weight(.medium))
-                Text(Texts.riskSidebarSubtitle(tombstones: tombs, check: model.riskAvailable, cemetery: model.cemeteryAvailable))
+                Text(Texts.riskSidebarSubtitle(tombstones: tombs, views: model.riskViews))
                     .font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
             }
             Spacer(minLength: 4)
-            if high > 0 {
-                Tag(text: "\(high) 个需留意", color: .red)
-            } else if tombs > 0 {
-                Tag(text: "\(tombs) 个封号", color: .orange)
+            // 建议停一停的到点就没有了：自己看着时间
+            TimelineView(.periodic(from: .now, by: 60)) { ctx in
+                tag(high: rk?.highAccounts ?? 0, paused: model.safeguardPaused(now: ctx.date.timeIntervalSince1970), tombs: tombs)
             }
+            .layoutPriority(1)   // 标签先放完整，左边那一句放不下再截短
         }
         .sidebarRowPadding()
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func tag(high: Int, paused: Int, tombs: Int) -> some View {
+        if high > 0 {
+            Tag(text: "\(high) 个需留意", color: .red)
+        } else if paused > 0 {
+            Tag(text: Texts.safeguardPausedTag(paused), color: .orange)
+        } else if tombs > 0 {
+            Tag(text: "\(tombs) 个封号", color: .orange)
+        }
     }
 }

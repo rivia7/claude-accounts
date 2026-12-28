@@ -347,6 +347,7 @@ fun kitTests(input: File, output: File): Int {
     statusChecks(v)
     // 额度的通知（KitTests2.kt）
     usageChecks(v)
+    safeguardChecks(v)
 
     // 远程启动：启动器的说明（kit::spec 封的，和辅助程序的 launch_seal 一样），这边解开、清理；LAUNCH 帧这边出（Rust 那头核对），
     // LAUNCHED 的回话这边读

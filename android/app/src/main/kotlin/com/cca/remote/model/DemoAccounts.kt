@@ -98,6 +98,7 @@ object DemoAccounts {
             doc["risk_settings"] = tweaks.riskSettingsDoc(pid)
             doc["risk"] = tweaks.hostRiskDoc(pid, accounts, now)
             doc["cemetery"] = tweaks.hostCemeteryDoc(accounts, now)
+            doc["safeguard"] = safeguardDoc(now, tweaks.safeguardWarns(pid))
         } else {
             doc["cost"] = mapOf(
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now),
@@ -122,6 +123,17 @@ object DemoAccounts {
         }
         val j = jsonObject(Json.parse(Json.encode(doc))) ?: return null
         return HostStatus.fromJson(j, age = 175.0, received = now)
+    }
+
+    /** 触发 SafeGuard 的次数，整机的那几样：从 68 天前的会话记录数起；今天、这一周、这个月到什么时候照这台手机的日历算；有一次认不出是哪个账号的 */
+    private fun safeguardDoc(now: Double, warn: Boolean): Map<String, Any?> {
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli((now * 1000).toLong()).atZone(zone).toLocalDate()
+        fun start(d: LocalDate): Double = d.atStartOfDay(zone).toEpochSecond().toDouble()
+        return mapOf(
+            "on" to true, "warn" to warn, "since" to roundAway(now - 68 * 86400),
+            "ends" to listOf(start(today.plusDays(1)), calendarWeekEnd(now), start(today.plusMonths(1).withDayOfMonth(1))), "none" to 1,
+        )
     }
 
     private fun window(used: Double, seconds: Double, now: Double): Map<String, Any?> =
@@ -406,6 +418,11 @@ object DemoAccounts {
                 listOf(DemoFp("fable", "Fable", "ok", "Fable", 0.98, "Claude Fable 5.2"), DemoFp("opus", "Opus", "downgraded", "Sonnet", 0.86, "Claude Sonnet 5.5")),
                 at = now - 26 * 3600, by = "工作室的 Mac mini", auto = true, shares = mapOf("opus" to 0.12),
             ),
+            // 5 分钟前触发了今天的第 2 次 SafeGuard：建议停 30 分钟（关了提醒的不建议：DemoTweaks.apply）
+            "sg" to mapOf(
+                "d" to 2, "w" to 3, "m" to 5, "t" to 12, "next" to 60, "last" to roundAway(now - 5 * 60), "until" to roundAway(now + 25 * 60), "mins" to 30,
+                "k" to listOf(listOf("cyber", "网络安全", 9), listOf("", "没写类别", 3)),
+            ),
             "net" to mapOf(
                 "result" to "ok", "trust" to 97, "trust_label" to "极度纯净", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 25 * 60),
                 "source" to "launch",
@@ -492,6 +509,10 @@ object DemoAccounts {
             // 没启用独立浏览器：用电脑上的 Google Chrome；还没打开过（没有资料、没有备份：「备份」灰着）
             "browser" to browser(null, null, null, backups = emptyList(), extra = mapOf("chrome" to true, "hw" to "Google Chrome")),
             "fp_can" to true,
+            // 触发过 3 次 SafeGuard，最近一次是 12 天前：早就退到头了，不建议停
+            "sg" to mapOf(
+                "d" to 0, "w" to 0, "m" to 1, "t" to 3, "next" to 15, "last" to roundAway(now - 12 * 86400), "k" to listOf(listOf("bio", "生物", 3)),
+            ),
             "cost" to cost(
                 7.5, 3, weekly, now, 2.0, listOf(0.968, 0.9702),
                 models = listOf(DemoModel("claude-sonnet-5-5", 0.81), DemoModel("claude-opus-5-5", 0.19)),
@@ -974,6 +995,9 @@ class DemoTweaks {
     /** 检测哪种工具的账号（电脑|工具，改过的）：默认只有 Claude */
     val riskWatch = HashMap<String, Boolean>()
     val riskIntercept = HashMap<String, Boolean>()
+
+    /** 触发 SafeGuard 以后提不提醒（电脑，改过的）：默认提醒 */
+    val riskSafeguard = HashMap<String, Boolean>()
     val riskKnobs = HashMap<String, Int>()
     val riskBanned = HashSet<String>()
     val riskUnbannedTombs = HashSet<String>()
@@ -987,11 +1011,14 @@ class DemoTweaks {
     /** 启动前检不检查：默认不检查，只评分 */
     fun riskAsks(pid: String): Boolean = riskIntercept[pid] ?: false
 
+    fun safeguardWarns(pid: String): Boolean = riskSafeguard[pid] ?: true
+
     fun riskSettingsDoc(pid: String): Map<String, Any?> = mapOf(
         "claude" to mapOf("value" to riskWatched(pid, "claude"), "default" to true),
         "codex" to mapOf("value" to riskWatched(pid, "codex"), "default" to false),
         "agy" to mapOf("value" to riskWatched(pid, "agy"), "default" to false),
         "intercept" to mapOf("value" to riskAsks(pid), "default" to false),
+        "safeguard" to mapOf("value" to safeguardWarns(pid), "default" to true),
         "cooldown" to mapOf("value" to (riskKnobs[pid + "|cooldown"] ?: 5), "default" to 5, "max" to 1440, "choices" to listOf(0, 2, 5, 10, 15, 30, 60)),
         "travel" to mapOf("value" to (riskKnobs[pid + "|travel"] ?: 60), "default" to 60, "max" to 1440, "choices" to listOf(0, 15, 30, 60, 120, 240)),
         "quarantine" to mapOf("value" to (riskKnobs[pid + "|quarantine"] ?: 48), "default" to 48, "max" to 720, "choices" to listOf(0, 12, 24, 48, 72, 168)),
@@ -1352,6 +1379,8 @@ class DemoTweaks {
                 u["fetched_epoch"] = at
                 a["usage"] = u
             }
+            // 关了提醒的只剩次数（电脑上的 cca 也不放停到什么时候）
+            if (!safeguardWarns(pid)) jsonObject(a["sg"])?.let { a["sg"] = it - listOf("until", "mins") }
             if (a["kind"] == "oauth") {
                 if (id in riskBanned) {
                     a["risk"] = mapOf(

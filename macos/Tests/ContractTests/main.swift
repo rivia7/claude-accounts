@@ -18,6 +18,7 @@ if fullMode {
     await officeLayoutTests()
     useFirstTests()
     usageAlertsTests()
+    await safeguardTests()
     await weeklyUsageTests()
     costFixtureTests()
     costSessionTests()

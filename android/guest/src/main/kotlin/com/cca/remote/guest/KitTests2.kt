@@ -20,6 +20,7 @@ import com.cca.remote.kit.AccountExitDiff
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
+import com.cca.remote.kit.AccountSafeguard
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.CostHitBase
@@ -36,6 +37,7 @@ import com.cca.remote.kit.HostReviewRound
 import com.cca.remote.kit.HostReviewTalk
 import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostReviewerKnobs
+import com.cca.remote.kit.HostSafeguard
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
@@ -50,6 +52,7 @@ import com.cca.remote.kit.NoteSound
 import com.cca.remote.kit.QuotaSlot
 import com.cca.remote.kit.ReviewResult
 import com.cca.remote.kit.ReviewerKnobs
+import com.cca.remote.kit.SafeguardCounts
 import com.cca.remote.kit.SessionReviewed
 import com.cca.remote.kit.Shortcut
 import com.cca.remote.kit.Shortcuts
@@ -193,6 +196,27 @@ internal fun statusChecks(v: Map<String, Any?>) {
     check(
         first?.usdCents == 342L && first?.usdSessions == 1L && s?.costLine == true,
         "本次金额（分）、两个会话里一个记下了，状态栏金额的开关：${first?.usdCents} ${s?.costLine}",
+    )
+    // 触发 SafeGuard 的次数（Safeguard.kt；status.rs 的 guard_of、host_of 的 safeguard）
+    val sg = first?.safeguard
+    val hg = s?.safeguard
+    val past = s?.accounts?.firstOrNull { it.name == "carol" }?.safeguard
+    val hits = sg?.counts ?: SafeguardCounts()
+    check(
+        hits == SafeguardCounts(today = 2, week = 3, month = 5, total = 12) && sg?.lastEpoch == now - 300 && sg?.minutes == 30 && sg?.nextMinutes == 60 &&
+            sg?.kinds == listOf(AccountSafeguard.Kind("cyber", "网络安全", 9), AccountSafeguard.Kind("zz_new", "zz_new", 2), AccountSafeguard.Kind("", "没写类别", 1)) &&
+            sg?.pausedUntil(now) == now + 1500 && sg?.pausedUntil(now + 1500) == null &&
+            past?.counts == SafeguardCounts(total = 4) && past?.kinds?.isEmpty() == true && past?.lastEpoch == null && past?.pausedUntil(now) == null &&
+            s?.accounts?.firstOrNull { it.name == "bob" }?.safeguard == null && s?.accounts?.firstOrNull { it.name == "dave" }?.safeguard == null,
+        "触发 SafeGuard 的次数（一共 0 次、没给的没有；负数照 0；不认得的类别没有说法时用编号，不是一类几次的不要；建议停的时候过了就没有）：${sg}",
+    )
+    check(
+        hg?.on == true && hg?.warn == false && hg?.sinceEpoch == now - 2592000 && hg?.unattributed == 2 &&
+            hg?.counts(hits, now) == hits && hg?.counts(hits, now + 3600) == SafeguardCounts(week = 3, month = 5, total = 12) &&
+            hg?.counts(hits, now + 172800) == SafeguardCounts(month = 5, total = 12) &&
+            HostSafeguard.fromJson(mapOf("warn" to true)) == null && HostSafeguard.fromJson("x") == null && HostSafeguard.fromJson(null) == null &&
+            HostSafeguard.fromJson(mapOf("on" to false)) == HostSafeguard(on = false),
+        "触发 SafeGuard 的次数：今天、这一周过了的是 0，没说这个月到什么时候的照原样；没说数着没有的、旧版的宿主没有：${hg}",
     )
     val rv = s?.costReview
     check(
@@ -604,7 +628,7 @@ internal fun statusChecks(v: Map<String, Any?>) {
             lean?.problems?.size == 5 && lean?.costLine == true && lean?.costReview != null && lean?.costReview == s?.costReview &&
             lean?.fpThreshold != null && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != null && lean?.sessionLimits == s?.sessionLimits &&
             lean?.reviewer != null && lean?.reviewer == s?.reviewer &&
-            lean?.relays?.size == 2 && lean?.relays == s?.relays,
+            lean?.relays?.size == 2 && lean?.relays == s?.relays && lean?.safeguard != null && lean?.safeguard == s?.safeguard,
         "放不下时那台电脑那几样照样带着",
     )
     check(statusOpen(statusKeys(p), st["other_pid"] as? String ?: "", st["blob"], 0.0, now) == null, "配对编号不对解不开")
@@ -640,6 +664,36 @@ internal fun usageChecks(v: Map<String, Any?>) {
     check(openPushed(mapOf("n" to un["back"]), listOf(key))?.usage?.event == UsageNote.Event.Back, "恢复的那一条")
     for (bad in listOf("bad_window", "other_kind", "bad_account", "no_event")) {
         check(openPushed(mapOf("n" to un[bad]), listOf(key)) == null, "额度的通知不认：${bad}")
+    }
+}
+
+/** 触发 SafeGuard 的通知：kit::spec 封的（和辅助程序的 slow_note 一样：没有 kind，会话编号是假的）；字在这里照次数、建议停到什么时候写（时间用 UTC） */
+internal fun safeguardChecks(v: Map<String, Any?>) {
+    val gn = jsonObject(v["safeguard"]) ?: return
+    val now = jsonNumber(gn["now"]) ?: 0.0
+    val key = NoteKey(pid = gn["pid"] as? String ?: "", p = hx(gn["p"]), name = "Mac mini")
+    val want = jsonObject(gn["want"]) ?: emptyMap()
+    for (k in listOf("note", "tomorrow", "late", "bare")) {
+        val n = openPushed(mapOf("n" to gn[k]), listOf(key))
+        val card = n?.let { NoteCard.of(it, now = now, zone = ZoneOffset.UTC) }
+        check(
+            n?.sid == "" && n?.usage == null && n?.account == gn["account"] as? String && card?.sound == NoteSound.Ask &&
+                card?.let { listOf(it.title, it.subtitle, it.body) } == jsonStrings(want[k]),
+            "触发 SafeGuard 的通知 ${k}：${card}",
+        )
+    }
+    val g = openPushed(mapOf("n" to gn["note"]), listOf(key))?.safeguard
+    check(
+        g?.account == gn["account"] as? String && g?.aid == gn["aid"] as? String && g?.tool == "claude" && g?.name == "alice" && g?.today == 2 &&
+            g?.untilEpoch == jsonNumber(gn["until"]) && openPushed(mapOf("n" to gn["bare"]), listOf(key))?.safeguard?.aid == "",
+        "触发 SafeGuard 的通知：${g}",
+    )
+    for (bad in listOf("bad_account", "no_until")) {
+        val n = openPushed(mapOf("n" to gn[bad]), listOf(key))
+        check(
+            n?.safeguard == null && n?.account == null && n?.let { NoteCard.of(it, now = now, zone = ZoneOffset.UTC) }?.body == "宿主写的",
+            "说不清是哪个账号、停到什么时候的，照宿主写的字弹：${bad}",
+        )
     }
 }
 
@@ -1221,6 +1275,8 @@ internal fun riskChecks(macc: String, macc2: String) {
             mp(ManageOp.RiskWatch("codex", true)) == """{"v":1,"op":"risk_set","i":"codex","on":true}""" &&
             mp(ManageOp.RiskWatch("claude", false)) == """{"v":1,"op":"risk_set","i":"claude","on":false}""" &&
             mp(ManageOp.RiskWatch("vim", true)) == null &&
+            mp(ManageOp.RiskSafeguard(true)) == """{"v":1,"op":"risk_set","i":"safeguard","on":true}""" &&
+            mp(ManageOp.RiskSafeguard(false)) == """{"v":1,"op":"risk_set","i":"safeguard","on":false}""" &&
             mp(ManageOp.RiskKnob("cooldown", 5)) == """{"v":1,"op":"risk_set","i":"cooldown","x":5}""" &&
             mp(ManageOp.RiskKnob("quarantine", 0)) == """{"v":1,"op":"risk_set","i":"quarantine","x":0}""" &&
             mp(ManageOp.RiskKnob("unknown", 5)) == null &&
@@ -1304,6 +1360,13 @@ internal fun riskChecks(macc: String, macc2: String) {
             com.cca.remote.kit.HostRiskSettings.fromJson(mapOf("intercept" to on, "claude" to on, "codex" to off, "agy" to off))?.isCustom == false &&
             rsHost?.watchable == emptyList<String>() && rsHost.watches("codex"),
         "HostRiskSettings.watch：哪种工具的账号查",
+    )
+    // 触发 SafeGuard 以后提不提醒：旧版的没有这一项、没有开关
+    fun warns(x: Any?) = com.cca.remote.kit.HostRiskSettings.fromJson(mapOf("intercept" to off, "safeguard" to x))
+    check(
+        warns(on)?.safeguard == com.cca.remote.kit.HostRiskSettings.BoolItem(true, true) && warns(on)?.isCustom == false &&
+            warns(mapOf("value" to false, "default" to true))?.isCustom == true && rsWatch?.safeguard == null && warns("x") != null && warns("x")?.safeguard == null,
+        "HostRiskSettings.safeguard：触发 SafeGuard 以后提不提醒",
     )
 
     val ar = AccountStatus.fromJson(

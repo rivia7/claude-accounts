@@ -321,7 +321,7 @@ final class AppModel {
     var sessionsMode: SessionsMode {
         didSet { UserDefaults.standard.set(sessionsMode.rawValue, forKey: "sessionsMode") }
     }
-    /// 「账号风控」页看风险检测还是 Claude 墓碑（Mac App 的 riskView，默认风险检测），记着；那台电脑只有一样时就是它（riskModeShown）
+    /// 「账号风控」页看哪一样（Mac App 的 riskView，默认风险检测），记着；那台电脑没有这一样时看第一样（riskModeShown）
     var riskMode: RiskMode {
         didSet { UserDefaults.standard.set(riskMode.rawValue, forKey: "riskMode") }
     }
@@ -898,16 +898,27 @@ final class AppModel {
         return st.cemetery != nil
     }
 
-    /// 那台电脑有没有「账号风控」那一页（RiskView）：两样里有一样就有
-    func canOpenRisk(_ p: Peer) -> Bool { hasRiskCheck(p) || hasCemetery(p) }
-
-    /// 那台电脑的「账号风控」页实际显示的：只有一样时就是它，记着的（riskMode）不改
-    func riskModeShown(_ p: Peer) -> RiskMode {
-        if !hasCemetery(p) { return .check }
-        return hasRiskCheck(p) ? riskMode : .cemetery
+    /// 那台电脑有没有放上来触发 SafeGuard 的次数：「账号风控」页的「SafeGuard」
+    func hasSafeguard(_ p: Peer) -> Bool {
+        guard let st = status(p), !st.off else { return false }
+        return st.safeguard != nil
     }
 
-    /// 打开「账号风控」那一页（总览上那台电脑名字下面那一行：看上次看的那一样；账号页「账号风控」一节的「查看全部账号」：看风险检测）
+    /// 那台电脑的「账号风控」页现在有哪几样（照切换上的先后，Mac App 的 riskViews）：旧版的 cca 少几样
+    func riskModes(_ p: Peer) -> [RiskMode] {
+        (hasRiskCheck(p) ? [.check] : []) + (hasSafeguard(p) ? [.safeguard] : []) + (hasCemetery(p) ? [.cemetery] : [])
+    }
+
+    /// 那台电脑有没有「账号风控」那一页（RiskView）：几样里有一样就有
+    func canOpenRisk(_ p: Peer) -> Bool { !riskModes(p).isEmpty }
+
+    /// 那台电脑的「账号风控」页实际显示的（记着的那一样没有时是第一样）；记着的（riskMode）不改
+    func riskModeShown(_ p: Peer) -> RiskMode {
+        let all = riskModes(p)
+        return all.contains(riskMode) ? riskMode : all.first ?? .check
+    }
+
+    /// 打开「账号风控」那一页（总览上那台电脑名字下面那一行：看上次看的那一样；账号页「账号风控」「SafeGuard」两节的「查看全部账号」：看那一样）
     func openRisk(on p: Peer, _ mode: RiskMode? = nil) {
         guard canOpenRisk(p) else { return }
         if let mode { riskMode = mode }
@@ -1125,7 +1136,7 @@ final class AppModel {
         case .riskBan(let a), .riskUnbanAccount(let a), .riskMark(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .browserBackupAll, .relayUse,
              .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .swarmBoard, .swarmRoute,
-             .riskWatch, .riskIntercept, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
+             .riskWatch, .riskIntercept, .riskSafeguard, .riskKnob, .riskDefault, .riskUnmute, .riskUnbanTomb: id = nil
         }
         guard let id, let st = status(p) else { return nil }
         let gone = st.cemetery.map { $0.tombs + $0.retired } ?? []

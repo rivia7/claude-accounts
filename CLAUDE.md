@@ -90,7 +90,7 @@
   - `end-session.md` — 结束会话（本机、配对过的机器）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
-  - `risk.md`、`cemetery.md`（墓碑）— 账号风控与封号防连坐：`cmd_risk`、`risk_preflight`、`_risk-sync`
+  - `risk.md`、`cemetery.md`、`safeguard.md` — 账号风控与封号防连坐：`cmd_risk`、`risk_preflight`、`_risk-sync`
   - `review*.md` — 并行评审、mod、三种工具互评：`cmd_reviewer`、`review_*`、`cca_args`
   - `browser.md`、`browser-{plans,account,sync}.md`（套餐；机型、内核；同步）、`exit-match.md`（`exit_match`）— 账号浏览器：`browser_*`、`kernel_hook`、`team_{activate,upgrade,buy,pay,browser}*`
   - `relay.md` — 代理中转、参考节点：`cmd_relay`、`relay_*`、`team_relay`、`fill_plan`、`VIRTUAL_IFACE_RE`
@@ -108,7 +108,7 @@
 - `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量
 - `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论
-- `risk.md` — 账号风控、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐
+- `risk.md` — 账号风控、SafeGuard、同工具关联图谱、启动前 6 级拦截与 30 天封号墓碑防连坐
 - `presence.md` — 设备统计、共享记下的 API key
 - `team.md` — Team：命令、邀请、节点、服务器和部署、本机的状态、迁移、登录密码、阶段表
 - `ios-login.md` — 在 iPhone 上登录（Swipt）、实时画面

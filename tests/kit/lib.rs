@@ -26,6 +26,7 @@ pub mod pty;
 pub mod py;
 pub mod relay;
 pub mod reviewfake;
+pub mod safeguard;
 pub mod sandbox;
 pub mod server;
 pub mod spec;

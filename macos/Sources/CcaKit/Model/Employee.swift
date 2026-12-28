@@ -105,6 +105,9 @@ struct Employee: Equatable, Sendable, Identifiable {
         return rk
     }
 
+    /// 触发了 SafeGuard，建议停到什么时候（Diagnosis 说的：没登录、登错号、登录失效时只说登录的事，没有它）；没有、过了是 nil
+    var safeguardUntil: Double? = nil
+
     static func department(of a: Account) -> Department {
         a.isAPI ? .contractors : .official(a.tool)
     }
@@ -114,6 +117,7 @@ struct Employee: Equatable, Sendable, Identifiable {
         var mood: Mood?   // 有问题时是哪一个（trouble）
         var flags: [Flag] = []
         var useFirst: UseFirst?
+        var safeguardUntil: Double?
         for d in Diagnosis.all(a, usage: usage, live: live, now: now) {
             switch d {
             case .loggedOut: mood = mood ?? .absent
@@ -129,6 +133,7 @@ struct Employee: Equatable, Sendable, Identifiable {
                     flags.append(.nearLimit)
                 }
             case .highRisk: break   // 总览由 DeskRiskMark 高信噪比展示短标签，并阻断 useFirst 推荐
+            case .safeguard(let until): safeguardUntil = until   // 总览由 DeskSafeguardMark 说一句，也不建议先用
             case .outdatedLoginPlan: break   // 照常能用：不改头条、不加小标记（账号页那句话里说）
             case .appMissing: flags.append(.noApp)
             case .lowPurity: flags.append(.lowPurity)
@@ -141,6 +146,7 @@ struct Employee: Equatable, Sendable, Identifiable {
         var e = Employee(account: a, mood: a.isWorking || !elsewhere.isEmpty ? .working : mood ?? .idle, flags: flags, useFirst: useFirst,
                          trouble: mood)
         e.elsewhere = elsewhere
+        e.safeguardUntil = safeguardUntil
         return e
     }
 }

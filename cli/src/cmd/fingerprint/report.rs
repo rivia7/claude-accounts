@@ -443,6 +443,18 @@ pub struct Glance {
     pub odd: String,
 }
 
+impl Glance {
+    /// 后面再接一句别的提醒（账号风控、SafeGuard）：放不下时也留着它
+    pub fn add(&mut self, said: &str) {
+        for s in [&mut self.all, &mut self.odd] {
+            if !s.is_empty() {
+                s.push_str(" · ");
+            }
+            s.push_str(said);
+        }
+    }
+}
+
 /// 账号 key 上次检测的结论（`Glance`），照 threshold（这种工具现在的阈值）说：`rejudged`，和账号页、状态栏的提醒一样。没比出来的
 /// （账号用不了这个模型、额度用完了、没登录、判断不了、没检测成）不放：总览只放结论，那些是检测那一刻的事（额度早恢复了还写着
 /// 「额度用完了」会看错），原因在 `cca fingerprint` 的表格、App 的账号页里。检测是多久以前的不管（自动检测每天两次）。只读文件，不说话

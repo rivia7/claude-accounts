@@ -64,7 +64,8 @@ enum class AccountFlag {
  * 一个账号现在怎么样（iPhone 的 AccountMood），照 Mac App 的总览（Employee、Diagnosis.all，先后也照它）：登录的问题（没登录、登错号、
  * 登录失效）挡住别的一切；不然端口连不上、节点选错了、出口有问题、额度用完是问题（在用时头条总是在用，问题跟在后面；没在用时是那个问题，
  * 没有问题是空闲），快用完、没装桌面 App、纯净度偏低、可能泄露、没检测过出口是小标记，套餐过时只在账号页那句话里说；建议先用（本周额度
- * 快重置了、还剩不少）只在没有挡路的问题（端口、出口、额度、纯净度、泄露；套餐过时、没装 App、没检测过不挡）、5 小时的额度也不紧的时候
+ * 快重置了、还剩不少）只在没有挡路的问题（端口、出口、额度、风控、触发了 SafeGuard 正建议停一停、纯净度、泄露；套餐过时、没装 App、没检测过不挡）、
+ * 5 小时的额度也不紧的时候
  */
 data class AccountMood(
     val busy: Boolean,
@@ -82,6 +83,8 @@ data class AccountMood(
     val checked: List<AccountFingerprint.Model> = emptyList(),
     /** 总览与桌面小组件上的风控高危警示（仅高风险 ≥ 70、封禁、疑似封禁或处于 ≥ 70% 高危关联簇的官方账号展示；低中风险为 null） */
     val riskGlance: String? = null,
+    /** 触发了 SafeGuard，建议停到什么时候（iPhone 的 AccountMood.safeguardUntil）：没有、过了的是 null；登录有问题时也不说 */
+    val safeguardUntil: Double? = null,
 ) {
     val nearLimit: Boolean get() = AccountFlag.NearLimit in flags
 
@@ -124,9 +127,11 @@ data class AccountMood(
             val blocked = trouble != null || flags.any { it == AccountFlag.NearLimit || it == AccountFlag.LowPurity || it == AccountFlag.Leak }
             val riskWarn = !a.isAPI && a.risk?.needsWarning == true
             val riskGlance = if (riskWarn) (Texts.nonEmpty(a.risk?.glance) ?: a.risk?.let { Texts.riskBadgeText(it) }) else null
+            val paused = a.safeguard?.pausedUntil(now)
             val f = a.usage?.useFirst?.takeIf { it.isActive(now) }
             val checked = a.fingerprint?.models?.filter { it.compared } ?: emptyList()
-            return AccountMood(a.busy, trouble, flags, outdated, if (!blocked && !riskWarn && !a.fiveHourPressed(now)) f else null, checked, riskGlance)
+            val first = if (!blocked && !riskWarn && paused == null && !a.fiveHourPressed(now)) f else null
+            return AccountMood(a.busy, trouble, flags, outdated, first, checked, riskGlance, paused)
         }
     }
 }

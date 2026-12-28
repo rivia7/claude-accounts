@@ -1,7 +1,8 @@
-// 一台电脑上的账号风控（iPhone 的 RiskView.swift，Mac App 侧栏的「账号风控」；从总览那台电脑名字下面的「账号风控」或账号页的「账号风控」一节推进来），两样，
-// 标题下面切换（AppState.riskMode，记着；电脑只放上来一样时没有切换）：
+// 一台电脑上的账号风控（iPhone 的 RiskView.swift，Mac App 侧栏的「账号风控」；从总览那台电脑名字下面的「账号风控」或账号页的「账号风控」「SafeGuard」两节
+// 推进来），三样，标题下面切换（AppState.riskMode，记着；电脑只放上来一样时没有切换）：
 // - 「风险检测」：每种工具一组，列官方账号的风险评分、关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关
 //   每种工具的检测（默认只有 Claude 开着）和启动前的检查（默认关着，只评分；开着时才列时间间隔），标记和撤销封号，恢复提醒
+// - 「SafeGuard」（Safeguard.kt 的 safeguardItems）：每个 Claude 账号触发过几次、建议停到什么时候
 // - 「Claude 墓碑」（Cemetery.kt 的 cemeteryItems）：Claude 账号一般能用多久、哪些被封了、按套餐和来源比
 // 账号页的「账号风控」一节（AccountRiskSection）也在这里；远程启动前发现风险时弹 LaunchRiskDialog，照样启动还是不启动由用户选。
 package com.cca.remote.ui
@@ -83,14 +84,21 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
             }
             return@PushedPage
         }
-        val cemetery = if (state.riskModeShown(peer) == RiskMode.Cemetery) host.cemetery else null
+        val modes = state.riskModes(peer)
+        val shown = state.riskModeShown(peer)
+        val cemetery = host.cemetery.takeIf { shown == RiskMode.Cemetery }
+        val guarded = host.safeguard.takeIf { shown == RiskMode.Safeguard }
         pageItem("subtitle", top = 8.dp) {
-            Text(if (cemetery != null) Texts.cemeteryIntro(cemetery.grouped) else Texts.riskPageSubtitle(host, peer.name), style = Type.callout, color = palette.secondary)
+            val intro = when {
+                cemetery != null -> Texts.cemeteryIntro(cemetery.grouped)
+                guarded != null -> Texts.safeguardIntro
+                else -> Texts.riskPageSubtitle(host, peer.name)
+            }
+            Text(intro, style = Type.callout, color = palette.secondary)
         }
-        if (state.hasRiskCheck(peer) && state.hasCemetery(peer)) {
-            pageItem("mode", top = 22.dp) { RiskModePicker(state.riskMode) { model.setRiskMode(it) } }
-        }
+        if (modes.size > 1) pageItem("mode", top = 22.dp) { RiskModePicker(modes, shown) { model.setRiskMode(it) } }
         if (cemetery != null) cemeteryItems(model, state, peer, host, cemetery, page, now, motion, tab)
+        else if (guarded != null) safeguardItems(model, state, peer, host, guarded, now, tab)
         else riskItems(model, state, peer, host, now, tab) { banConfirm = it }
         pageItem("uploaded", top = 22.dp) { InfoLabel(UploadedLine.text(listOf(peer to host), now), Glyph.Clock) }
     }
@@ -109,10 +117,10 @@ fun RiskPage(model: AppModel, state: AppState, pid: String, tab: AppTab, back: (
     }
 }
 
-/** 「风险检测」「Claude 墓碑」（Mac App「账号风控」页的切换；AppState.riskMode） */
+/** 「风险检测」「SafeGuard」「Claude 墓碑」（Mac App「账号风控」页的切换；AppState.riskMode）：那台电脑有的几样 */
 @Composable
-private fun RiskModePicker(mode: RiskMode, onChange: (RiskMode) -> Unit) =
-    SegmentedChoice(listOf(RiskMode.Check to Texts.riskViewCheck, RiskMode.Cemetery to Texts.cemeteryTitle), mode, "看哪一样", onChange)
+private fun RiskModePicker(modes: List<RiskMode>, shown: RiskMode, onChange: (RiskMode) -> Unit) =
+    SegmentedChoice(modes.map { it to Texts.riskModeName(it) }, shown, "看哪一样", onChange)
 
 /** 「风险检测」：启动前检查的设置，再每种工具一组 */
 private fun LazyListScope.riskItems(model: AppModel, state: AppState, peer: Peer, host: HostStatus, now: Double, tab: AppTab, onConfirmBan: (AccountStatus) -> Unit) {

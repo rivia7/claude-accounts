@@ -12,6 +12,7 @@ import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountRisk
+import com.cca.remote.kit.AccountSafeguard
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.CostHitBase
@@ -30,6 +31,7 @@ import com.cca.remote.kit.HostReviewer
 import com.cca.remote.kit.HostReviewerKnobs
 import com.cca.remote.kit.HostRisk
 import com.cca.remote.kit.HostRiskSettings
+import com.cca.remote.kit.HostSafeguard
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
@@ -159,6 +161,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name, "del" to it.canDelete) },
             "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fp_why" to a.fingerprintWhy,
             "fpb" to busyJSON(a.fingerprintBusy), "browser" to browserJSON(a.browser), "risk" to accountRiskJSON(a.risk),
+            "safeguard" to safeguardJSON(a.safeguard),
         )
     }
     fun sessions(l: List<HostSession>): List<List<Any?>> =
@@ -207,9 +210,27 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
         "risk_settings" to riskSettingsJSON(s.riskSettings), "risk" to hostRiskJSON(s.risk),
-        "cemetery" to hostCemeteryJSON(s.cemetery),
+        "cemetery" to hostCemeteryJSON(s.cemetery), "safeguard" to hostSafeguardJSON(s.safeguard),
     )
 }
+
+/** 一个账号触发 SafeGuard 的次数：解开、清理以后的样子（n 是今天、本周、本月、一共，kinds 是 [编号, 说法, 几次]；没触发过、旧版的宿主不给是 null） */
+fun safeguardJSON(g: AccountSafeguard?): Any? =
+    g?.let {
+        mapOf(
+            "n" to listOf(it.counts.today, it.counts.week, it.counts.month, it.counts.total), "last" to it.lastEpoch,
+            "kinds" to it.kinds.map { k -> listOf(k.code, k.text, k.count) }, "until" to it.untilEpoch, "mins" to it.minutes, "next" to it.nextMinutes,
+        )
+    }
+
+/** 触发 SafeGuard 的次数，整机的那几样（ends 是今天、这一周、这个月到什么时候；旧版的宿主不给是 null） */
+fun hostSafeguardJSON(g: HostSafeguard?): Any? =
+    g?.let {
+        mapOf(
+            "on" to it.on, "warn" to it.warn, "since" to it.sinceEpoch, "ends" to listOf(it.dayEndsEpoch, it.weekEndsEpoch, it.monthEndsEpoch),
+            "none" to it.unattributed,
+        )
+    }
 
 /** 那台电脑上一边的代理中转：解开、清理以后的样子（中转是 [代号, 名字, 走不走 Cloudflare, 几个优选 IP, 什么时候定的, 是不是测速挑的]） */
 fun relayJSON(r: HostRelay): Map<String, Any?> =
@@ -288,6 +309,7 @@ fun riskSettingsJSON(r: HostRiskSettings?): Any? =
         for ((k, item) in it.watch) {
             out[k] = listOf(item.value, item.defaultValue)
         }
+        it.safeguard?.let { g -> out["safeguard"] = listOf(g.value, g.defaultValue) }
         out
     }
 
@@ -464,6 +486,9 @@ fun pushedJSON(n: PushedNote): Map<String, Any?>? {
             "event" to u.event.raw, "account" to u.account, "aid" to u.aid, "tool" to u.tool, "name" to u.name, "window" to u.slot.raw,
             "resets_epoch" to u.resetsEpoch,
         )
+    }
+    n.safeguard?.let { g ->
+        j["safeguard"] = mapOf("account" to g.account, "aid" to g.aid, "tool" to g.tool, "name" to g.name, "today" to g.today, "until_epoch" to g.untilEpoch)
     }
     return j
 }
@@ -949,6 +974,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "risk_set" -> when {
             rest.firstOrNull() == "default" -> ManageOp.RiskDefault
             rest.size >= 2 && rest[0] == "intercept" && rest[1] in listOf("on", "off") -> ManageOp.RiskIntercept(rest[1] == "on")
+            rest.size >= 2 && rest[0] == "safeguard" && rest[1] in listOf("on", "off") -> ManageOp.RiskSafeguard(rest[1] == "on")
             rest.size >= 2 && rest[0] in HostRiskSettings.watchKeys && rest[1] in listOf("on", "off") -> ManageOp.RiskWatch(rest[0], rest[1] == "on")
             rest.size >= 2 -> rest[1].toIntOrNull()?.let { ManageOp.RiskKnob(rest[0], it) }
             else -> null

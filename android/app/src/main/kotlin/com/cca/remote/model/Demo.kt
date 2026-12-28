@@ -609,12 +609,17 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     tweaks.riskIntercept[peer.pid] = op.on
                     return ManageResult.Done(if (op.on) "启动前会检查风险，发现问题先问你" else "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）")
                 }
+                is ManageOp.RiskSafeguard -> {
+                    tweaks.riskSafeguard[peer.pid] = op.on
+                    return ManageResult.Done(if (op.on) "触发 SafeGuard 后会提醒：越频繁，建议停得越久" else "触发 SafeGuard 后不再提醒，次数照样统计")
+                }
                 is ManageOp.RiskKnob -> {
                     tweaks.riskKnobs[peer.pid + "|" + op.key] = op.value
                     return ManageResult.Done("已修改" + Texts.riskKnobLabel(op.key))
                 }
                 ManageOp.RiskDefault -> {
                     tweaks.riskIntercept.remove(peer.pid)
+                    tweaks.riskSafeguard.remove(peer.pid)
                     for (k in HostRiskSettings.knobKeys) tweaks.riskKnobs.remove(peer.pid + "|" + k)
                     for (t in HostRiskSettings.watchKeys) tweaks.riskWatch.remove(peer.pid + "|" + t)
                     return ManageResult.Done("账号风控的设置已恢复默认（只检测 Claude 账号，启动前不检查）")

@@ -101,6 +101,8 @@ public enum ManageOp: Equatable, Sendable {
     case swarmRoute(SwarmRouteChange)
     /// 哪种工具的官方账号查风控（cca risk set claude|codex|agy on|off）：那台电脑的 riskSettings 里有这种工具的开关时才有
     case riskWatch(tool: String, on: Bool)
+    /// Claude 账号触发 SafeGuard 以后提不提醒（cca risk set safeguard on|off）：那台电脑的 riskSettings 里有这一项时才有
+    case riskSafeguard(on: Bool)
     /// 开关启动前高危风控冲突拦截（cca risk set intercept on|off）：那台电脑的账号状态里有 riskSettings 时才有
     case riskIntercept(on: Bool)
     /// 修改启动前风控的时间窗口（cca risk set cooldown|travel|quarantine 数）：key 在 HostRiskSettings.knobKeys 里，0 是不限
@@ -323,6 +325,8 @@ public enum ManageOp: Equatable, Sendable {
         case .riskWatch(let tool, let on):
             guard HostRiskSettings.watchKeys.contains(tool) else { return nil }
             s += "\"risk_set\",\"i\":\"\(tool)\",\"on\":\(on)"
+        case .riskSafeguard(let on):
+            s += "\"risk_set\",\"i\":\"safeguard\",\"on\":\(on)"
         case .riskIntercept(let on):
             s += "\"risk_set\",\"i\":\"intercept\",\"on\":\(on)"
         case .riskKnob(let key, let value):

@@ -156,7 +156,7 @@ struct MachineMenu: View {
                     }
                 }
                 if let rs = st?.riskSettings {
-                    // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查，开着时还有三项时间间隔
+                    // 账号风控的设置（Mac App 设置里的「账号风控」）：检测哪几种工具的账号、启动前检不检查，开着时还有三项时间间隔；触发 SafeGuard 以后提不提醒
                     Menu {
                         ForEach(rs.watchable, id: \.self) { t in
                             Toggle(Texts.riskWatchLabel(t), isOn: Binding(get: { rs.watches(t) }, set: { v in
@@ -180,6 +180,11 @@ struct MachineMenu: View {
                                 }
                                 .pickerStyle(.menu)
                             }
+                        }
+                        if let warn = rs.safeguard {
+                            Toggle(Texts.safeguardWarnLabel, isOn: Binding(get: { warn.value }, set: { v in
+                                if v != warn.value { model.manage(.riskSafeguard(on: v), on: peer) }
+                            }))
                         }
                         if rs.isCustom {
                             Button("全部恢复默认") { model.manage(.riskDefault, on: peer) }

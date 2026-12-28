@@ -1671,6 +1671,7 @@ enum Texts {
         parts += flags(e.flags, appLabel: appLabel)
         if let f = e.useFirst { parts.append(useFirst(f, now: now)) }
         if let r = resetSummary(resets, now: now) { parts.append(r) }
+        if let t = e.safeguardUntil { parts.append(safeguardGlance(until: t, now: now)) }
         if let c = fingerprintGlance(e.checked) { parts.append(c) }
         return parts.joined(separator: "，")
     }
@@ -1830,11 +1831,19 @@ extension Texts {
     /// 页上的切换：这一样和「Claude 墓碑」（cemeteryTitle）
     static let riskViewCheck = "风险检测"
 
-    /// 侧栏「账号风控」下面那句：有封号记录时说几条，没有时说这一页有什么（check：有风险检测；cemetery：有 Claude 墓碑）
-    static func riskSidebarSubtitle(tombstones: Int, check: Bool, cemetery: Bool) -> String {
+    /// 页上切换的那几样
+    static func riskViewName(_ v: RiskView) -> String {
+        switch v {
+        case .check: return riskViewCheck
+        case .safeguard: return safeguardTitle
+        case .cemetery: return cemeteryTitle
+        }
+    }
+
+    /// 侧栏「账号风控」下面那句：有封号记录时说几条，没有时说这一页有什么（views：有哪几样）
+    static func riskSidebarSubtitle(tombstones: Int, views: [RiskView]) -> String {
         if tombstones > 0 { return "\(tombstones) 条封号记录" }
-        if !check { return cemeteryTitle }
-        return cemetery ? "\(riskViewCheck)、\(cemeteryTitle)" : "风险评分、账号关联"
+        return views == [.check] ? "风险评分、账号关联" : views.map(riskViewName).joined(separator: "、")
     }
 
     /// `watched`：查哪几种工具的账号（`config.risk`）；nil 是旧版 cca，三种都查
@@ -1923,6 +1932,89 @@ extension Texts {
         let left = tb.expiresEpoch > now ? "还剩 " + span(tb.expiresEpoch - now) : "即将到期"
         let who = tb.by.isEmpty ? "" : "（\(tb.by)）"
         return "\(when)\(who) · 涉及 \(tb.exitsCount) 个出口 IP、\(tb.reposCount) 个项目 · \(left)"
+    }
+
+    // MARK: SafeGuard（PROTOCOL 2.2 的 safeguard；次数、建议停到什么时候都是 cca 算好的）。和 iPhone、Android 的说法一字不差
+
+    static let safeguardTitle = "SafeGuard"
+    static let safeguardIntro = "Claude 觉得内容有风险时会拦下回复，这就是触发了 SafeGuard。这里看每个 Claude 账号触发过几次：越频繁，建议停得越久。"
+    /// 四列：今天、本周、本月、历史
+    static let safeguardColumns = ["今天", "本周", "本月", "历史"]
+    static let safeguardNone = "没有触发过"
+
+    /// 「今天 2 次 · 本周 3 次 · 本月 5 次 · 历史 12 次」
+    static func safeguardCounts(_ c: SafeguardCounts) -> String {
+        zip(safeguardColumns, [c.today, c.week, c.month, c.total]).map { "\($0) \($1) 次" }.joined(separator: " · ")
+    }
+
+    /// 「15 分钟」「2 小时」
+    static func safeguardMinutes(_ m: Int) -> String { m >= 60 && m % 60 == 0 ? "\(m / 60) 小时" : "\(m) 分钟" }
+
+    /// 「建议停到 16:00」（明天的写「明天 09:30」）
+    static func safeguardPause(until: Double, now: Double, calendar: Calendar = .current) -> String {
+        "建议停到 " + backTime(epoch: until, now: now, calendar: calendar)
+    }
+
+    /// 总览里的短标签、读屏：「触发 SafeGuard，建议停到 16:00」
+    static func safeguardGlance(until: Double, now: Double, calendar: Calendar = .current) -> String {
+        "触发 SafeGuard，" + safeguardPause(until: until, now: now, calendar: calendar)
+    }
+
+    /// 「再触发一次建议停 1 小时」
+    static func safeguardNext(_ minutes: Int) -> String { "再触发一次建议停 " + safeguardMinutes(minutes) }
+
+    /// 「网络安全 9 次、没写类别 1 次」；只有没写类别的不说
+    static func safeguardKinds(_ kinds: [AccountSafeguard.Kind]) -> String? {
+        kinds.contains { !$0.code.isEmpty } ? kinds.map { "\($0.text) \($0.count) 次" }.joined(separator: "、") : nil
+    }
+
+    /// 一个账号下面的那一行：最近一次是什么时候、各是哪一类；没触发过的（counted：会话记录看过没有）
+    static func safeguardLine(_ g: AccountSafeguard, counted: Bool, now: Double, calendar: Calendar = .current) -> String {
+        guard g.counts.total > 0 else { return counted ? safeguardNone : safeguardUncounted }
+        return [g.lastEpoch.map { "最近一次 " + pastTime($0, now: now, calendar: calendar) }, safeguardKinds(g.kinds)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 账号页顶上的那一句
+    static func safeguardAdvice(until: Double, now: Double, calendar: Calendar = .current) -> String {
+        "触发了 SafeGuard，" + safeguardPause(until: until, now: now, calendar: calendar) + " 再用：别把同样的内容再发一遍，换个说法或者开一个新会话。"
+    }
+
+    /// 触发以后怎么办（和 `cca risk safeguard` 说的一样）
+    static let safeguardHowTitle = "触发以后怎么办"
+    static let safeguardHow = [
+        "别把同样的内容再发一遍：换个说法，或者开一个新会话",
+        "觉得是误判：在 Claude Code 里输入 /feedback 反馈给 Anthropic",
+        "做的是正当的网络安全、生命科学研究：可以向 Anthropic 申请验证，通过后会少拦一些",
+    ]
+
+    /// 提不提醒的开关（`config.risk.safeguard`）
+    static let safeguardWarnLabel = "触发 SafeGuard 后提醒"
+    static let safeguardWarnAbout = "第一次触发建议停 15 分钟，每多一次翻一倍，最多 24 小时；一天没再触发就退一级。打开后会弹通知，总览、状态栏和启动前也会说一句。只是提醒，不会拦住你；关掉以后照样统计次数。"
+
+    /// 折合金额关着：没有人读会话记录；下面还列着以前数到的时接上后一句
+    static let safeguardOff = "折合金额关着，没有读会话记录，现在不计数。"
+    static let safeguardOffBelow = "下面是以前数到的。"
+    /// 还没统计过
+    static let safeguardNever = "还没有统计过：统计好折合金额以后这里就有了，已经有的会话记录也会数上。"
+    static let safeguardUncounted = "还没有统计过"
+
+    /// 账号页上没有次数的说什么：关着、还没统计过时说不了「没有触发过」
+    static func safeguardZero(on: Bool, counted: Bool) -> String { !on ? safeguardOff : counted ? safeguardNone + "。" : safeguardNever }
+
+    /// 列表下面的说明：从什么时候起、数的是哪些
+    static func safeguardScope(since: Double?, now: Double, calendar: Calendar = .current) -> String {
+        (since.map { "从 " + dayText($0, now: now, calendar: calendar) + "的会话记录数起。" } ?? "") + "只数 Claude Code 里被拦下来的，网页和 Claude App 里的对话看不到。"
+    }
+
+    static func safeguardUnattributed(_ n: Int) -> String { "另有 \(n) 次认不出是哪个账号的。" }
+
+    /// 侧栏右边的标签：几个账号正建议停一停
+    static func safeguardPausedTag(_ n: Int) -> String { "\(n) 个建议暂停" }
+
+    /// 触发 SafeGuard 的通知（和推给手机的一样）：「触发了 SafeGuard」「工作 · Claude」「今天第 2 次，建议停到 16:00 再用」
+    static func safeguardNote(_ n: SafeguardAlerts.Note, now: Double, calendar: Calendar = .current) -> (title: String, subtitle: String, body: String) {
+        ("触发了 SafeGuard", n.name + " · " + product(n.account.tool),
+         (n.today > 0 ? "今天第 \(n.today) 次，" : "") + safeguardPause(until: n.untilEpoch, now: now, calendar: calendar) + " 再用")
     }
 
     // MARK: Claude 墓碑（PROTOCOL 2.2 的 state.cemetery；数字都是 cca 算好的）

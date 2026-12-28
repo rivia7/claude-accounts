@@ -28,7 +28,7 @@
 | | Mac App | iOS App |
 |---|---|---|
 | 数据 | 本机的 cca（PROTOCOL：`_gui state`、`usage`、`live`、`remote list`……），App 自己定时查 | 配对的电脑放上来的账号状态（变了才放，没变的隔半小时）和会话的说明；跑不了 cca，在前台、没在看终端时 15 秒取一次（Mac 只在「远程会话」页看得见时 15 秒查一次） |
-| 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步（Team、浏览器）、账号风控（风险检测、Claude 墓碑）、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步（Team；一台电脑上所有账号的浏览器从它下面点进去）、账号风控（风险检测、Claude 墓碑；一台电脑一页，从总览里它名字下面那一行进）；设置、配对、教程和提示卡片 |
+| 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步（Team、浏览器）、账号风控（风险检测、SafeGuard、Claude 墓碑）、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步（Team；一台电脑上所有账号的浏览器从它下面点进去）、账号风控（风险检测、SafeGuard、Claude 墓碑；一台电脑一页，从总览里它名字下面那一行进）；设置、配对、教程和提示卡片 |
 | 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值、改会话限制、换并行评审的账号和模型、备份（一个账号的、所有账号一起）和恢复浏览器资料、换浏览器的配置、指定它的机型和系统、开关自动更新内核和自动同步、换代理中转、换优先用哪个 Team 的中转、测速、改优选 IP、测延迟、改账号风控的设置、标记和撤销封号、标记墓碑里账号的套餐和来源、选它属于哪个 Team |
 
 ### 两边都有的页，iOS 差的
@@ -76,8 +76,9 @@
     手机是终端的「⋯」里的同一项（下面一行小字说谁在评），回的那一句在终端上面那一排说。不一样的：Mac 经 `cca remote review … new`，手机直接说 `REVIEW_SET` 的 `anew`；
     手机上接着的才有（会话列表的行上没有菜单），Mac 不接着也有
 - 共享与同步：〔操作〕Team 的操作（粘贴邀请链接、同步配置、新建、部署、邀请设备、给设备分账号和节点、改名、设管理员、移除、信任的转发中转、收登录邮件的 Gmail、登录密码、更新和搬服务器、导出导入配置、退出、删除）都只在电脑上
-- 账号风控（risk.md）：「风险检测」「Claude 墓碑」在标题下面切换（记着上次看的），两边的内容、说法一样，墓碑那张夜景是同一份代码（risk.md「那张夜景」）。不算差的：手机上一台电脑一页，底下放不下第六页，入口是总览里每台电脑名字下面的「账号风控」那一行（`MachineRisk`：图标、说法、「N 个需留意」照 Mac 侧栏那一行；4.1.24 以前在「⋯」里，维护者 2026-12-26 说手机上也要有这一部分：藏得看不见）；墓碑、灯在 Mac 上指着就说是谁，手机上点一下说、再点一下才过去；Claude 墓碑的三个列表各最多 24 个（没列出来的写「另有 N 个没列出来，在电脑上看。」），只列这个配对看得到的，存活率这些算的是那台电脑的所有账号；cca 看不出来自哪个 Team 的账号，手机上只能选它配对的那个 Team，别的到电脑上选（手机不知道那台电脑还在哪些 Team 里）；
-  「标记为已封号…」「撤销封号标记」、标记套餐和来源电脑允许远程管理时才有（没允许的只显示标成了什么）
+- 账号风控（risk.md）：「风险检测」「SafeGuard」「Claude 墓碑」在标题下面切换（记着上次看的），两边的内容、说法一样，墓碑那张夜景是同一份代码（risk.md「那张夜景」）。不算差的：手机上一台电脑一页，底下放不下第六页，入口是总览里每台电脑名字下面的「账号风控」那一行（`MachineRisk`：图标、说法、「N 个需留意」「N 个建议暂停」照 Mac 侧栏那一行；4.1.24 以前在「⋯」里，维护者 2026-12-26 说手机上也要有这一部分：藏得看不见）；墓碑、灯在 Mac 上指着就说是谁，手机上点一下说、再点一下才过去；Claude 墓碑的三个列表各最多 24 个（没列出来的写「另有 N 个没列出来，在电脑上看。」），只列这个配对看得到的，存活率这些算的是那台电脑的所有账号；cca 看不出来自哪个 Team 的账号，手机上只能选它配对的那个 Team，别的到电脑上选（手机不知道那台电脑还在哪些 Team 里）；
+  「标记为已封号…」「撤销封号标记」、标记套餐和来源电脑允许远程管理时才有（没允许的只显示标成了什么）。
+  SafeGuard 的次数、停到什么时候也是一台电脑一份（同一个 Team 的几台电脑数的是同一批）；「触发 SafeGuard 后提醒」的开关允许远程管理时才能改；桌面的小组件不标建议暂停的
 - 设置和外壳
   - iPad：横着、竖着够宽时（`horizontalSizeClass` 是 regular；分屏分窄了照手机的样子）那几页能放进侧栏（顶上那一排左边的按钮换成侧栏，和 Mac 的侧栏一样的先后），「远程会话」左边是会话列表、右边同时显示几个终端（下面「只有手机有的」）；接着键盘时的快捷键照 Mac App 的菜单（「刷新」⌘R、「外观」、「下一个 / 上一个远程会话」⇧⌘] / ⇧⌘[、「全屏显示远程会话」⌘⏎、「新手教程」⇧⌘/、「更新说明」「重新显示提示卡片」、「设置…」⌘,），手机上的「刷新」是重新取一次放上来的（和下拉一样）。没接键盘试过：终端接着键盘时带 ⌘ 的按键 SwiftTerm 不收（`pressesBegan` 里跳过），照理到得了菜单（⌘. 例外：App 换成 Esc，下面「按键」）
   - Mac 页顶的提示条手机上都有了：cca 有新版本（明文的 `update`：总览上那台电脑一组的最上面，设置里已配对的电脑那一行也写着）、账号表不对、文件读不了、共享设置有问题、后台刷新用量要同意或者失败了、内置代理停了、私有版收不到更新（明文的 `problems`：总览上那台电脑一组的顶上，只列这个工具的和不分工具的，筛得一个账号都不剩时照样列着），记号、颜色、先后照 Mac 的 `TopBanners`；电脑上是私有版时那一行写「私有版」，新版本说「cca 有新的私有版 X」（release.md「私有版」）；按钮（「现在刷新」「重试」「更新并重新打开」「重新输入令牌…」）只在电脑上，手机上说在电脑上点哪个。对不上的：Mac 上点了「以后再说」的新版本提示手机上照样有（记在 App 的设置里，cca 不知道）。App 和 cca 的版本对不上只有 Mac 有（手机的 App 不跟着 cca 发，新旧照「只能加字段」认），别处还有另一份 cca App 的也只有 Mac 有（macos/README.md「只开一份」：要在那台 Mac 上退出、删掉，cca 也不知道用户选了保留）
@@ -193,7 +194,7 @@
 `macos/Sources/CcaApp/LogoGlyph.swift` 直接引用（Logo 的形状和颜色只写在那一处），图标是 `macos/tools/make-icon --flat --opaque` 画的
 （`ios/App/Assets.xcassets`：铺满、不带透明通道，圆角系统自己裁）。
 
-- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|risk|cemetery|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
+- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|browser-pick|browsers|risk|safeguard|cemetery|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
   `list` 是远程会话，`sort` 是远程会话的「排序」，`accounts` 是总览，`account-cost` 是从折合金额页点进去的账号页；`account`、`account-cost` 另带 `-account N`：第几个账号，各台电脑的接着数；
   `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛、紧凑的样子，没写的是 Claude、全部套餐、全部账号、卡片；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
   `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉；都可以带 `-toast`：在那一屏上另外浮出一句提示，看它浮在哪——终端下面一直显示着的按键条上面、设置那一页上面……）。
@@ -630,7 +631,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   节点在几个 Team 里都要经中转连、现在经别的 Team 的中转连时（`away`，`HostRelay.awayCount`）多一行说是哪几个、经哪个 Team 的（`Texts.relayAway`；没让这台手机远程管理的只说「别的 Team」），
   能管理的给「优先用这个 Team 的中转」（`ManageOp.relayPrefer`；路由器那一份要重载，照样只记下、说要在电脑上同步）；节点都经别的 Team 的时（`allAway`）换这个 Team 的中转、测速不起作用，
   只剩这一行和这个按钮
-- 账号风控（risk.md）：那一页的开关、时长、恢复提醒，账号的「标记为已封号…」「撤销封号标记」，Claude 墓碑里给移出、删除的账号补标记，标记套餐、来源，选它是不是这个配对的 Team 给的（`ManageOp.riskMark`；那台电脑放上来的 `cemetery` 有 `plans` 时，选 Team 的要那一项有 `team`）。
+- 账号风控（risk.md）：那一页的开关（包括「触发 SafeGuard 后提醒」）、时长、恢复提醒，账号的「标记为已封号…」「撤销封号标记」，Claude 墓碑里给移出、删除的账号补标记，标记套餐、来源，选它是不是这个配对的 Team 给的（`ManageOp.riskMark`；那台电脑放上来的 `cemetery` 有 `plans` 时，选 Team 的要那一项有 `team`）。
   标记的两个小胶囊在每一行名字下面，点了选；一台电脑一次只做一样、同一台手机两次要隔 3.2 秒，接着标几个的排着队一个一个请（`AppModel.markCemetery`、`nextMark`），不用等上一个。没标好以前先照选的显示，
   标好了的照到电脑放上来新的状态为止（最多一分钟）；电脑说不行的退回原来的，连不上电脑的后面排着的也不标了，底下说一句
 - 调整顺序（`ReorderSheet`）：订阅的账号、第三方 API 分两节，各节里拖（Mac 侧栏也是这样分的）；没改的点不了「完成」；电脑那头只排这台手机看得到的这几个，看不到的在账号表里的位置不动。
@@ -656,7 +657,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   设置里的「已关闭的会话也推送」（`Pusher.closedToo`，默认开着，存在 UserDefaults）：关着时登记里带 `sids`（App 里开着的那些会话；这台服务器上
   没开着的是空的：一个都不推），开、关终端时（`AppModel.terminal` 变了）跟着重新登记；记着的登记里带上它（`" only:会话编号"`）。服务器回的没有
   `"sids": true`（旧版，照旧都推）：记成 `unfiltered`，开着的会话变了也不再登记，一天以后再试；设置里说哪台服务器还不认。
-  设置里的「额度用完、恢复时通知」（`Pusher.usageNotes`，默认开着，UserDefaults 的 `pushUsage`；docs/dev/push.md「额度的通知」）：登记时总说 `usage`
+  设置里的「额度、SafeGuard 通知」（`Pusher.usageNotes`，默认开着，UserDefaults 的 `pushUsage`；docs/dev/push.md「额度的通知」「触发 SafeGuard 的通知」）：登记时总说 `usage`
   （关着是 false），记着的登记后面多一段 `" usage"`；服务器回的没有 `"usage": true`（3.7.5 以前的）记成 `usageless`，一天以后再登记，设置里说哪台服务器推不了
 - 通知密钥：`Backend.syncNoteKeys` 照配对表把每个配对的通知密钥（CcaRemoteKit 的 `NoteKey`：`HMAC(P, "cca-remote/v1/note")`，不是 P）写进和通知扩展
   共用的钥匙串分组（`NoteKeychain`：service `cca.remote.note`，`AfterFirstUnlockThisDeviceOnly`，不同步；第一次装时连同别的一起清掉）。身份、配对的
@@ -665,14 +666,14 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
 - `ios/Notify/`（通知扩展 `notify.appex`，bundle id `com.cca.remote.notify`，链 CcaRemoteKit）：`NotificationService` 拿共用分组里的通知密钥一把把试着解
   推送里的 `n`（`openPushed`），解开了换上 `NoteCard` 做的字和提示音（上面「App」的 `ios/Sounds/`）、按会话叠在一起（`threadIdentifier` 是会话编号），userInfo 里带配对、会话、编号（点了回到
   那个会话）；额度的通知（`kind` 是 usage）字照这台手机的时区写（`UsageText`），同一个账号的叠在一起（`threadIdentifier` 是 `usage:<配对>:<账号编号>`），
-  userInfo 里带配对、账号编号（点了打开那个账号：`Notifier` → `AppModel.openAccount`）；解不开、时间到了还没做完照原样给（固定的那一句）
+  userInfo 里带配对、账号编号（点了打开那个账号：`Notifier` → `AppModel.openAccount`）；触发 SafeGuard 的（明文带 `safeguard`）一样，和额度的叠在一起；解不开、时间到了还没做完照原样给（固定的那一句）
 - 去重：`Notifier.firstTime` 照编号记 10 分钟：接着的会话里收到的 `NOTIFY` 和推来的那份只弹先到的；App 在前台时推来的经 delegate 的 `willPresent`，
   弹过了就不弹。本地通知的标识也用这个编号（推送服务照它合并）
 - 权限（`ios/Entitlements/`）：App 有 `aps-environment`（工程里是 development，导出给 App Store 时换成 production）和两个钥匙串分组，通知扩展、小组件只有共用的那一个（小组件读 App 写给它的那一份，下面「小组件」）。
   `ios/test.sh` 查两个版本里都有通知扩展、小组件，版本号和 `CcaKeychainGroup` 和 App 的一样；`testflight.sh` 查导出的 App 的 `aps-environment` 是 production、
   三份的分组
 - 设置页的「通知」：推送登记了没有、为什么没有（不让发通知、要不到令牌、哪台服务器没开推送），不让发通知时有去系统设置的按钮；
-  「已关闭的会话也推送」「额度用完、恢复时通知」两个开关（演示模式里没有），关着 / 开着时哪台服务器还不认它
+  「已关闭的会话也推送」「额度、SafeGuard 通知」两个开关（演示模式里没有），关着 / 开着时哪台服务器还不认它
 - 测试、没验证的：docs/dev/push.md「测试」「没验证的」（模拟器里的 `simctl push` 不经通知扩展：扩展的进程只有真机上看得到）
 
 ## 小组件
@@ -784,7 +785,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话与评审」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`、那一页的「评审导图」`review-map`、它顶上「并行评审怎么用」点开了的 `review-guide`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`、收起键盘以后的 `terminal-keys`（按键条还在终端下面，多一个回车）、Codex 的会话里评审有意见等着定的 `terminal-review`（终端上面那一排「交给 ChatGPT」「不交」），远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），模型检测的 `account-fp`（「工作」：疑似降智、能请电脑再检测）、`account-fp-view`（MacBook Air 上的「账号 2」：仅供参考、额度用完了，这台手机不能请），账号风控的 `risk`、`cemetery`（切换到「Claude 墓碑」，最上面的夜景）、`cemetery-compare`、`cemetery-source`（分组对比按套餐、按来源）、`cemetery-max`（只看 Max 的）、`cemetery-tombs`（已封号的几行）、`cemetery-end`（最后已移出或删除的），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话与评审」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`、那一页的「评审导图」`review-map`、它顶上「并行评审怎么用」点开了的 `review-guide`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`、收起键盘以后的 `terminal-keys`（按键条还在终端下面，多一个回车）、Codex 的会话里评审有意见等着定的 `terminal-review`（终端上面那一排「交给 ChatGPT」「不交」），远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），模型检测的 `account-fp`（「工作」：疑似降智、能请电脑再检测）、`account-fp-view`（MacBook Air 上的「账号 2」：仅供参考、额度用完了，这台手机不能请），账号风控的 `risk`、`safeguard`（切换到「SafeGuard」）、`cemetery`（切换到「Claude 墓碑」，最上面的夜景）、`cemetery-compare`、`cemetery-source`（分组对比按套餐、按来源）、`cemetery-max`（只看 Max 的）、`cemetery-tombs`（已封号的几行）、`cemetery-end`（最后已移出或删除的），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
 装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-deck-keys`（换到能打字的那一格、收起键盘：按键条在几格下面，多一个回车）、`ipad-accounts`、`ipad-cemetery`（宽的夜景，分组对比按来源、两张一排）：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。

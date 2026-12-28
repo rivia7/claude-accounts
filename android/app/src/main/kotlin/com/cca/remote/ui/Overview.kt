@@ -81,6 +81,7 @@ import com.cca.remote.model.Pages
 import com.cca.remote.model.Tip
 import com.cca.remote.model.hostedAccounts
 import com.cca.remote.model.riskHigh
+import com.cca.remote.model.safeguardPaused
 
 @Composable
 fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
@@ -104,7 +105,7 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
             for (p in state.peers) machineAccounts(model, state, p, shelf, kept, now, animate, columns)
             pageItem("footnote", top = 24.dp) {
                 Text(
-                    "电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。额度用完或恢复时会通知你（可在设置中关闭）。",
+                    "电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。额度用完或恢复、账号触发 SafeGuard 时会通知你（可在设置中关闭）。",
                     style = Type.footnote,
                     color = palette.secondary,
                 )
@@ -171,6 +172,7 @@ internal fun deskLabel(a: AccountStatus, m: AccountMood, now: Double): String {
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     a.usage?.resetCredits?.let { rc -> if ((rc.availableCount ?: 0L) > 0) parts += Texts.resetCredits(rc, now) }
     m.riskGlance?.let { parts += Texts.riskTitle + "：" + it }
+    m.safeguardUntil?.let { parts += Texts.safeguardGlance(it, now) }
     // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
     Texts.fingerprintGlance(m.checked)?.let { parts += it }
     return parts.joinToString("，")
@@ -336,12 +338,12 @@ private fun LazyListScope.machineAccounts(
                         st.off -> PageNote("电脑已不允许这台手机接入，账号也不再显示。", Glyph.Hand)
                         st.accounts.isEmpty() -> {
                             Problems(st, null)
-                            MachineRisk(model, state, p, st)
+                            MachineRisk(model, state, p, st, now)
                             PageNote("电脑上没有可以显示的账号（只显示经同一台服务器中转的账号）。", Glyph.PersonQuestion)
                         }
                         else -> {
                             Problems(st, shelf.tool)
-                            MachineRisk(model, state, p, st)
+                            MachineRisk(model, state, p, st, now)
                             if (compact && rows.isNotEmpty()) DeskRows(model, p, rows, now)
                         }
                     }
@@ -386,10 +388,10 @@ private fun Problems(st: HostStatus, tool: String?) {
 
 /**
  * 去一台电脑的账号风控（RiskPage）的那一行（Mac App 侧栏的「账号风控」那一行：底下只有五个位置，放在这台电脑的账号前面，不用往下滚）：
- * 图标、几条封号记录，右边是几个账号要留意。没放上来风险检测、也没有 Claude 墓碑的电脑没有这一行
+ * 图标、几条封号记录，右边是几个账号要留意、几个建议停一停。没放上来风险检测、触发 SafeGuard 的次数，也没有 Claude 墓碑的电脑没有这一行
  */
 @Composable
-private fun MachineRisk(model: AppModel, state: AppState, peer: Peer, host: HostStatus) {
+private fun MachineRisk(model: AppModel, state: AppState, peer: Peer, host: HostStatus, now: Double) {
     if (!state.canOpenRisk(peer)) return
     val p = palette
     val tombs = host.risk?.activeTombstones ?: 0
@@ -397,11 +399,11 @@ private fun MachineRisk(model: AppModel, state: AppState, peer: Peer, host: Host
         val words = @Composable {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(Texts.riskTitle, style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = p.primary)
-                Text(Texts.riskEntry(tombs, state.hasRiskCheck(peer), state.hasCemetery(peer)), style = Type.caption, color = p.secondary)
+                Text(Texts.riskEntry(tombs, state.riskModes(peer)), style = Type.caption, color = p.secondary)
             }
         }
         val tag = @Composable {
-            Texts.riskEntryTag(host.riskHigh, tombs)?.let { (text, urgent) -> Tag(text, color = if (urgent) p.red else p.orange) }
+            Texts.riskEntryTag(host.riskHigh, host.safeguardPaused(now), tombs)?.let { (text, urgent) -> Tag(text, color = if (urgent) p.red else p.orange) }
         }
         RiskMark()
         // 字很大、一行放不下时标签放到下面
@@ -468,6 +470,7 @@ private fun DeskCard(model: AppModel, peer: Peer, a: AccountStatus, now: Double,
             MoodText(m, now, mark = null)
             a.usage?.let { u -> if (MiniUsage.rows(u, now).isNotEmpty()) MiniUsage(u, now) }
             DeskRiskMark(m.riskGlance)
+            DeskSafeguardMark(m.safeguardUntil, now)
             DeskCheckMark(m.checked)
         }
     }
@@ -516,6 +519,7 @@ private fun DeskRow(model: AppModel, p: Peer, a: AccountStatus, now: Double) {
                 }
             }
             DeskRiskMark(m.riskGlance, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
+            DeskSafeguardMark(m.safeguardUntil, now, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
             DeskCheckMark(m.checked, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
         }
         a.usage?.let { u -> if (MiniUsage.rows(u, now).isNotEmpty()) MiniUsage(u, now) }
@@ -588,6 +592,17 @@ private fun DeskRiskMark(glance: String?, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         GlyphIcon(Glyph.LockShield, tint = palette.red, size = 12.dp)
         Text(glance, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.red, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 触发了 SafeGuard、正建议停一停的（AccountMood.safeguardUntil；iPhone 的 DeskSafeguardMark）：「触发 SafeGuard，建议停到 16:00」。过了就没有 */
+@Composable
+private fun DeskSafeguardMark(until: Double?, now: Double, modifier: Modifier = Modifier) {
+    if (until == null) return
+    val line = with(LocalDensity.current) { Type.caption.lineHeight.toDp() }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.height(line), contentAlignment = Alignment.Center) { MoodDot(palette.orange) }
+        Text(Texts.safeguardGlance(until, now), style = Type.caption, color = palette.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

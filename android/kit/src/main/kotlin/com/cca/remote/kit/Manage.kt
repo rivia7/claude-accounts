@@ -175,6 +175,9 @@ sealed class ManageOp {
     /** 哪种工具的官方账号查风控（cca risk set claude|codex|agy on|off）：那台电脑的 riskSettings 里有这种工具的开关时才有 */
     data class RiskWatch(val tool: String, val on: Boolean) : ManageOp()
 
+    /** Claude 账号触发 SafeGuard 以后提不提醒（cca risk set safeguard on|off）：那台电脑的 riskSettings 里有这一项时才有 */
+    data class RiskSafeguard(val on: Boolean) : ManageOp()
+
     /** 开关启动前高危风控冲突拦截（cca risk set intercept on|off）：那台电脑的账号状态里有 riskSettings 时才有 */
     data class RiskIntercept(val on: Boolean) : ManageOp()
 
@@ -397,6 +400,7 @@ sealed class ManageOp {
                     if (tool !in HostRiskSettings.watchKeys) return null
                     s.append("\"risk_set\",\"i\":\"$tool\",\"on\":$on")
                 }
+                is RiskSafeguard -> s.append("\"risk_set\",\"i\":\"safeguard\",\"on\":$on")
                 is RiskIntercept -> s.append("\"risk_set\",\"i\":\"intercept\",\"on\":$on")
                 is RiskKnob -> {
                     if (key !in HostRiskSettings.knobKeys || value !in 0..HostRiskSettings.knobMax) return null

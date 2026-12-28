@@ -220,6 +220,9 @@ struct CcaApp: App {
         case "risk":
             // 头一台能管理的电脑的「账号风控」（总览那台电脑名字下面那一行推进来的那一页）：默认只有 Claude 开着检测
             if let p = model.peers.first(where: { model.manageable($0) && model.hasRiskCheck($0) }) { model.openRisk(on: p, .check) }
+        case "safeguard":
+            // 那一页切换到「SafeGuard」：头一台放上来触发次数的电脑的
+            if let p = model.peers.first(where: { model.hasSafeguard($0) }) { model.openRisk(on: p, .safeguard) }
         case "cemetery":
             // 那一页切换到「Claude 墓碑」：头一台有 Claude 账号的电脑的。按来源分（-axis source）、只看一组（-group max）、滚到哪一节
             // （-scroll compare、tombs、end）
@@ -307,7 +310,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account", "account-fp", "browser-pick", "risk", "cemetery", "manage-ask", "alias-teams", "alias-ask": return .overview
+        case "accounts", "account", "account-fp", "browser-pick", "risk", "safeguard", "cemetery", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
         case "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "account-cost": return .cost
         case "sharing", "browsers": return .sharing

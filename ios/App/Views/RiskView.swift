@@ -1,10 +1,11 @@
 import CcaRemoteKit
 import SwiftUI
 
-/// 一台电脑上的账号风控（Mac App 侧栏的「账号风控」；从总览那台电脑名字下面的「账号风控」或账号详情页的「账号风控」一节推进来），两样，标题下面切换
-/// （AppModel.riskMode，记着；电脑只放上来一样时没有切换）：
+/// 一台电脑上的账号风控（Mac App 侧栏的「账号风控」；从总览那台电脑名字下面的「账号风控」或账号详情页的「账号风控」「SafeGuard」两节推进来），三样，
+/// 标题下面切换（AppModel.riskMode，记着；电脑只放上来一样时没有切换）：
 /// - 「风险检测」：每种工具一组，列官方账号的风险评分、关联度过高的账号、账号之间的关联、30 天的封号记录、不再提醒的项目；允许远程管理时能开关
 ///   每种工具的检测（默认只有 Claude 开着）和启动前的检查（默认关着，只评分；开着时才列时间间隔），标记和撤销封号，恢复提醒
+/// - 「SafeGuard」（SafeguardContent）：每个 Claude 账号触发过几次、建议停到什么时候
 /// - 「Claude 墓碑」（CemeteryContent）：Claude 账号一般能用多久、哪些被封了
 struct RiskView: View {
     @Environment(AppModel.self) private var model
@@ -26,17 +27,19 @@ struct RiskView: View {
     }
 
     private func page(_ peer: Peer, _ host: HostStatus, now: Double) -> some View {
-        let cemetery = model.riskModeShown(peer) == .cemetery ? host.cemetery : nil
+        let modes = model.riskModes(peer), shown = model.riskModeShown(peer)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    Text(cemetery.map { Texts.cemeteryIntro(grouped: $0.grouped) } ?? Texts.riskPageSubtitle(host, machine: peer.name))
+                    Text(intro(shown, peer, host))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if model.hasRiskCheck(peer), model.hasCemetery(peer) { RiskModePicker() }
-                    if let cemetery {
+                    if modes.count > 1 { RiskModePicker(modes: modes, shown: shown) }
+                    if shown == .cemetery, let cemetery = host.cemetery {
                         CemeteryContent(peer: peer, host: host, cemetery: cemetery, now: now) { proxy.scrollTo($0, anchor: $1) }
+                    } else if shown == .safeguard, let total = host.safeguard {
+                        SafeguardContent(peer: peer, host: host, total: total, now: now)
                     } else {
                         checks(peer, host, now: now)
                     }
@@ -47,6 +50,15 @@ struct RiskView: View {
                 .padding(.bottom, 30)
                 .pageColumn()
             }
+        }
+    }
+
+    /// 标题下面那一段：这一样是看什么的
+    private func intro(_ m: RiskMode, _ peer: Peer, _ host: HostStatus) -> String {
+        switch m {
+        case .check: return Texts.riskPageSubtitle(host, machine: peer.name)
+        case .safeguard: return Texts.safeguardIntro
+        case .cemetery: return Texts.cemeteryIntro(grouped: host.cemetery?.grouped ?? false)
         }
     }
 
@@ -68,14 +80,15 @@ struct RiskView: View {
     }
 }
 
-/// 「风险检测」「Claude 墓碑」（Mac App「账号风控」页的切换；AppModel.riskMode）
+/// 「风险检测」「SafeGuard」「Claude 墓碑」（Mac App「账号风控」页的切换；AppModel.riskMode）：那台电脑有的几样
 private struct RiskModePicker: View {
     @Environment(AppModel.self) private var model
+    let modes: [RiskMode]
+    let shown: RiskMode
 
     var body: some View {
-        Picker("看哪一样", selection: Binding(get: { model.riskMode }, set: { model.riskMode = $0 })) {
-            Text(Texts.riskViewCheck).tag(RiskMode.check)
-            Text(Texts.cemeteryTitle).tag(RiskMode.cemetery)
+        Picker("看哪一样", selection: Binding(get: { shown }, set: { model.riskMode = $0 })) {
+            ForEach(modes, id: \.self) { Text(Texts.riskModeName($0)).tag($0) }
         }
         .pickerStyle(.segmented)
         .labelsHidden()

@@ -467,6 +467,8 @@ data class AccountStatus(
     val browser: AccountBrowser? = null,
     /** 单个官方账号的风控评估（宿主的 risk，status.rs 的 acct_risk_of；第三方 API 账号与旧版宿主为 null） */
     val risk: AccountRisk? = null,
+    /** 触发过几次 SafeGuard、建议停到什么时候（宿主的 sg，Safeguard.kt；没触发过的、别的工具的账号、旧版的宿主是 null） */
+    val safeguard: AccountSafeguard? = null,
 ) {
     /** Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin） */
     val fingerprintAdminOnly: Boolean get() = fingerprintWhy == "admin"
@@ -590,6 +592,7 @@ data class AccountStatus(
                 fingerprintBusy = AccountFingerprintBusy.fromJson(j["fpb"]),
                 browser = AccountBrowser.fromJson(j["browser"]),
                 risk = AccountRisk.fromJson(j["risk"]),
+                safeguard = AccountSafeguard.fromJson(j["sg"]),
             )
         }
 
@@ -1154,6 +1157,8 @@ data class HostStatus(
     val risk: HostRisk? = null,
     /** 那台电脑上的 Claude 墓碑（宿主的 cemetery）；旧版宿主、没有 Claude 账号时为 null */
     val cemetery: HostCemetery? = null,
+    /** 触发 SafeGuard 的次数：那台电脑整机的那几样（宿主的 safeguard，各账号的在 AccountStatus.safeguard）；旧版的宿主是 null */
+    val safeguard: HostSafeguard? = null,
     /** 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题） */
     val problems: List<HostProblem>,
     /** 那台电脑封它的时间（那台电脑的钟） */
@@ -1219,6 +1224,7 @@ data class HostStatus(
                 riskSettings = HostRiskSettings.fromJson(j["risk_settings"]),
                 risk = HostRisk.fromJson(j["risk"]),
                 cemetery = HostCemetery.fromJson(j["cemetery"]),
+                safeguard = HostSafeguard.fromJson(j["safeguard"]),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,
                 age = maxOf(age, 0.0),

@@ -7,7 +7,7 @@ import UserNotifications
 /// 每台服务器上（push_set）；会话里说一条通知时，宿主把它封给这个配对，经那台服务器、cca 的推送网关、Apple 送到这台手机，通知扩展
 /// （ios/Notify）拿通知密钥解开再弹出来。服务器、网关、Apple 都看不到里面。通知被关掉了（系统设置里）时把登记拿掉：服务器就不再推。
 /// 「已关闭的会话也推送」（设置里的开关，默认开着）关着时，登记里说只推 App 里开着的那些会话（sids），开了、断开一个终端时跟着改。
-/// 设置里的「额度用完、恢复时通知」（默认开着，和 Mac App 的同名开关一样的说法）：登记里说也推额度的通知（usage）：配对的电脑上一个账号的 5 小时或本周的额度用完了、到了重置的
+/// 设置里的「额度、SafeGuard 通知」（默认开着）：登记里说也推额度的、触发 SafeGuard 的通知（usage）：配对的电脑上一个账号的 5 小时或本周的额度用完了、到了重置的
 /// 时间（恢复的那一条由服务器到点推：电脑睡着了也到）。见 docs/dev/ios.md「推送」
 @MainActor
 @Observable
@@ -32,7 +32,7 @@ final class Pusher {
     }
     /// 不认这个开关的服务器（主机名，旧版）：经它配对的电脑，关掉的会话照样推（开关关着时设置里说一声）
     private(set) var unfiltered: [String] = []
-    /// 「额度用完、恢复时通知」：配对的电脑上的账号额度用完了、恢复了时推一条
+    /// 「额度、SafeGuard 通知」：配对的电脑上的账号额度用完了、恢复了，触发了 SafeGuard、建议停一停时推一条
     var usageNotes = UserDefaults.standard.object(forKey: "pushUsage") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(usageNotes, forKey: "pushUsage")

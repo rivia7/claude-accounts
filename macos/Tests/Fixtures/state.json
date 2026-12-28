@@ -78,7 +78,8 @@
       "intercept": {"value": false, "default": false},
       "cooldown": {"value": 5, "default": 5, "max": 240, "unit": "minutes", "choices": [0, 1, 3, 5, 10, 15, 30, 60]},
       "travel": {"value": 60, "default": 60, "max": 1440, "unit": "minutes", "choices": [0, 15, 30, 60, 120, 180, 360]},
-      "quarantine": {"value": 48, "default": 48, "max": 720, "unit": "hours", "choices": [0, 12, 24, 48, 72, 168]}
+      "quarantine": {"value": 48, "default": 48, "max": 720, "unit": "hours", "choices": [0, 12, 24, 48, 72, 168]},
+      "safeguard": {"value": true, "default": true}
     },
     "reviewer": {"tool": "codex", "id": "frank-example-com-2b3c4d", "key": "frank@example.com", "name": "frank@example.com",
       "model": "gpt-6.3-astra", "effort": "high", "fast": true,
@@ -4822,6 +4823,9 @@
                    "factors": [{"code": "suspected_degradation", "category": "feedback", "points": 15, "hard": false, "title": "模型检测有异常（Opus 疑似降智）", "advice": "换一个更干净的节点，少用一阵再检测"}],
                    "linked": [{"key": "erin@example.com", "name": "erin@example.com", "pct": 48, "high": false, "summary": "近 14 天用过同一个项目"},
                               {"key": "grace@example.com", "name": "grace@example.com", "pct": 22, "high": false, "summary": "共用 2 个自定义 MCP / 插件 / 技能"}]},
+          "safeguard": {"today": 2, "week": 3, "month": 5, "total": 12, "last_epoch": 1794041700.46,
+                        "kinds": [{"code": "cyber", "text": "网络安全", "count": 9}, {"code": "zz_new", "text": "zz_new", "count": 1}, {"code": "", "text": "没写类别", "count": 1}],
+                        "level": 2, "pause": {"minutes": 30, "until_epoch": 1794043500.46}, "next_minutes": 60, "alert_epoch": 1794041700.46},
           "key": "工作(bob@example.com)",
           "id": "bob-example-com-1a2b3c",
           "alias": "工作",
@@ -6610,6 +6614,7 @@
           "risk": {"score": 0, "level": "low", "banned": false, "suspect": null, "hard_conflict": false, "high_cluster": false, "max_link_pct": 0, "glance": "",
                    "factors": [],
                    "linked": []},
+          "safeguard": {"today": 0, "week": 0, "month": 0, "total": 0, "last_epoch": null, "kinds": [], "level": 0, "pause": null, "next_minutes": 15, "alert_epoch": null},
           "key": "carol@example.com",
           "browser": {"kind": "system-chrome", "id": null, "chip": null, "created_epoch": null, "device": null, "from": null, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "sync": null, "kernel": null,
                       "setup": {"ready": true, "step": "ready", "action": null, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "admin": true, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
@@ -7643,6 +7648,7 @@
           "risk": {"score": 0, "level": "low", "banned": false, "suspect": null, "hard_conflict": false, "high_cluster": false, "max_link_pct": 0, "glance": "",
                    "factors": [],
                    "linked": []},
+          "safeguard": {"today": 0, "week": 0, "month": 0, "total": 0, "last_epoch": null, "kinds": [], "level": 0, "pause": null, "next_minutes": 15, "alert_epoch": null},
           "key": "测试(dave@example.com)",
           "browser": {"kind": "system-chrome", "id": "3c7e90aa51d2f604", "chip": null, "created_epoch": 1790000000, "device": "mac-air", "from": {"device": "mac-air", "made_epoch": 1793900000, "at_epoch": 1793990000}, "cloud_synced_epoch": null, "team_profile": false, "cloud": null, "sync": null, "kernel": null,
                       "setup": {"ready": true, "step": "ready", "action": null, "team": null, "team_name": null, "admin": false, "why": null, "steps": [{"id": "kernel", "done": true}, {"id": "slot", "done": true}]},
@@ -7729,6 +7735,9 @@
                                {"code": "country_churn", "category": "network", "points": 12, "hard": false, "title": "近 14 天出口换过 2 个国家或地区", "advice": "固定用一个地区的节点"},
                                {"code": "high_hourly_burst", "category": "behavior", "points": 7, "hard": false, "title": "请求太密集（一小时内 146 次）", "advice": "减少同时运行的会话，或调低会话限制"}],
                    "linked": [{"key": "工作(bob@example.com)", "name": "工作", "pct": 48, "high": false, "summary": "近 14 天用过同一个项目"}]},
+          "safeguard": {"today": 0, "week": 0, "month": 1, "total": 3, "last_epoch": 1793499600,
+                        "kinds": [{"code": "bio", "text": "生物", "count": 3}],
+                        "level": 0, "pause": null, "next_minutes": 15, "alert_epoch": 1793499600},
           "key": "erin@example.com",
           "browser": {"id": "5b1d7e2c9a04f3e8", "created_epoch": 1793000000, "device": "mini", "from": null, "used": true, "keep": 5, "backups": []},
           "id": "erin-example-com-7a8b9c",
@@ -8900,6 +8909,7 @@
           "risk": {"score": 0, "level": "low", "banned": false, "suspect": null, "hard_conflict": false, "high_cluster": false, "max_link_pct": 22, "glance": "",
                    "factors": [],
                    "linked": [{"key": "工作(bob@example.com)", "name": "工作", "pct": 22, "high": false, "summary": "共用 2 个自定义 MCP / 插件 / 技能"}]},
+          "safeguard": {"today": 0, "week": 0, "month": 0, "total": 0, "last_epoch": null, "kinds": [], "level": 0, "pause": null, "next_minutes": 15, "alert_epoch": null},
           "key": "grace@example.com",
           "browser": {"kind": "cca-chromium", "id": "5b1d7e2c9a04f3e8", "chip": "Apple M4 Pro", "created_epoch": 1793000000, "device": "mini", "from": null, "cloud_synced_epoch": null, "team_profile": true, "cloud": "save", "sync": {"auto": false, "pending": true, "note": null}, "owner": true,
                       "kernel": {"version": "159.0.8154.108-cca.2", "auto": false, "newer": "159.0.8154.108-cca.3"},
@@ -9972,6 +9982,9 @@
           }
         },
         {
+          "safeguard": {"today": 0, "week": 0, "month": 0, "total": 1, "last_epoch": 1792501500,
+                        "kinds": [{"code": "", "text": "没写类别", "count": 1}],
+                        "level": 0, "pause": null, "next_minutes": 15, "alert_epoch": 1792501500},
           "key": "直连接口",
           "id": "api-1a2b3c",
           "alias": "直连接口",
@@ -10059,6 +10072,7 @@
           }
         },
         {
+          "safeguard": {"today": 0, "week": 0, "month": 0, "total": 0, "last_epoch": null, "kinds": [], "level": 0, "pause": null, "next_minutes": 15, "alert_epoch": null},
           "key": "香港接口",
           "id": "api-4d5e6f",
           "alias": "香港接口",
@@ -10149,6 +10163,7 @@
       "last": "frank@example.com",
       "accounts": [
         {
+          "safeguard": null,
           "key": "frank@example.com",
           "browser": {"id": "5b1d7e2c9a04f3e8", "created_epoch": 1793000000, "device": "mini", "from": null, "used": true, "keep": 5, "backups": []},
           "id": "frank-example-com-2b3c4d",
@@ -11407,6 +11422,8 @@
       "codex": {"custom_items": 0, "edges": [], "clusters": [], "tombstones": [], "muted_repos": []}
     }
   },
+  "safeguard": {"on": true, "warn": true, "since_epoch": 1788192000, "day_ends_epoch": 1794067200, "week_ends_epoch": 1794153600, "month_ends_epoch": 1796054400,
+                "unattributed": {"today": 0, "week": 0, "month": 1, "total": 1}},
   "cemetery": {
     "total_accounts": 10,
     "active_accounts": 5,

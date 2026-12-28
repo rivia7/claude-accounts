@@ -43,6 +43,11 @@ public struct PushedNote: Sendable, Equatable {
     public let body: String
     /// 额度的通知（宿主的 status.rs 推的：额度用完了、恢复了）：这时没有会话，sid 是空的；会话里说的是 nil
     public let usage: UsageNote?
+    /// 触发 SafeGuard 的通知（宿主的 status.rs 推的，Safeguard.swift）：同样没有会话，sid 是空的
+    public let safeguard: SafeguardNote?
+
+    /// 说的是哪个账号（额度的、触发 SafeGuard 的）：点它打开那个账号；会话里说的是 nil
+    public var account: String? { usage?.account ?? safeguard?.account }
 }
 
 /// 推送的内容（`{"aps": …, "n": 封好的一份}`，通知扩展、App 拿到的 userInfo）：拿这台手机上的每把通知密钥试着解开（推送里不写
@@ -56,7 +61,8 @@ public func openPushed(_ userInfo: [AnyHashable: Any], keys: [NoteKey]) -> Pushe
 }
 
 /// 用一把通知密钥解：认证带着配对编号（别的配对的、别的密钥封的、会话的说明、账号的状态都解不开）；要有编号，会话里说的要有会话编号、
-/// 标题和正文不能都是空的；额度的通知（`kind` 是 usage）要认得出是哪个账号的哪个窗口（字在这台手机上写，NoteCard）。别的 kind 不认
+/// 标题和正文不能都是空的；额度的通知（`kind` 是 usage）要认得出是哪个账号的哪个窗口（字在这台手机上写，NoteCard）。别的 kind 不认。
+/// 触发 SafeGuard 的没有 kind、另带 `safeguard`（没更新的 App 当成会话里说的，照宿主写的字显示）：它的会话编号是假的，不要
 func noteOpen(_ key: NoteKey, _ blob: Any?) -> PushedNote? {
     guard key.raw.count == 32, let pt = unseal("cca-remote-note", SealKeys(from: Mac(key: key.raw)), [key.pid], blob), let j = parsed(pt),
           jsonInt(j["v"]) == 1, let id = j["id"] as? String, Note.idOK(id)
@@ -65,11 +71,14 @@ func noteOpen(_ key: NoteKey, _ blob: Any?) -> PushedNote? {
     let at = jsonNumber(j["at"]).flatMap { $0.isFinite ? $0 : nil } ?? 0
     switch j["kind"] as? String {
     case nil:
+        if let g = SafeguardNote(json: j["safeguard"]) {
+            return PushedNote(pid: key.pid, machine: key.name, id: id, sid: "", at: at, title: title, subtitle: subtitle, body: body, usage: nil, safeguard: g)
+        }
         guard let sid = j["sid"] as? String, sid.count == 32, Bytes.unhex(sid) != nil, !title.isEmpty || !body.isEmpty else { return nil }
-        return PushedNote(pid: key.pid, machine: key.name, id: id, sid: sid, at: at, title: title, subtitle: subtitle, body: body, usage: nil)
+        return PushedNote(pid: key.pid, machine: key.name, id: id, sid: sid, at: at, title: title, subtitle: subtitle, body: body, usage: nil, safeguard: nil)
     case "usage":
         guard let u = UsageNote(json: j) else { return nil }
-        return PushedNote(pid: key.pid, machine: key.name, id: id, sid: "", at: at, title: title, subtitle: subtitle, body: body, usage: u)
+        return PushedNote(pid: key.pid, machine: key.name, id: id, sid: "", at: at, title: title, subtitle: subtitle, body: body, usage: u, safeguard: nil)
     default:
         return nil
     }
@@ -113,12 +122,15 @@ public struct NoteCard: Sendable, Equatable {
         self.sound = sound ?? NoteSound(title: t)
     }
 
-    /// 推来的那一条。额度的通知照它说的账号、窗口、重置时间在这里写字（时间照这台手机的时区，说法和 App 里一样：UsageText），
-    /// 不用宿主写的那几句
+    /// 推来的那一条。额度的、触发 SafeGuard 的通知照它说的账号、窗口、时间在这里写字（时间照这台手机的时区，说法和 App 里一样：UsageText、
+    /// SafeguardText），不用宿主写的那几句
     public init?(_ n: PushedNote, now: Double = Date().timeIntervalSince1970, calendar: Calendar = .current) {
         if let u = n.usage {
             let t = UsageText.note(u, now: now, calendar: calendar)
             self.init(title: t.title, body: t.body, machine: n.machine, what: UsageText.who(u), sound: u.event == .back ? .done : .ask)
+        } else if let g = n.safeguard {
+            let t = SafeguardText.note(g, now: now, calendar: calendar)
+            self.init(title: t.title, body: t.body, machine: n.machine, what: SafeguardText.who(g), sound: .ask)
         } else {
             self.init(title: n.title, body: n.body, machine: n.machine, what: n.subtitle)
         }
@@ -127,7 +139,7 @@ public struct NoteCard: Sendable, Equatable {
 
 /// 通知响哪一声：App、通知扩展里带着的两个声音文件（ios/Sounds/，ios/tools/make-sounds 合成的；系统默认的那一声又短又轻，
 /// 手机放在一边时常常听不见）。一轮做完了的（标题以「做完了」结尾：cca 自己带的钩子、Codex、Antigravity 都这么写）、额度恢复了的响
-/// done，别的（在等你、要你确认、在问你、额度用完了、会话里的程序自己写的）响 ask：和 Mac 上弹的（popup.rs 的 sound：做完了是 Glass，
+/// done，别的（在等你、要你确认、在问你、额度用完了、触发了 SafeGuard、会话里的程序自己写的）响 ask：和 Mac 上弹的（popup.rs 的 sound：做完了是 Glass，
 /// 别的是 Ping）同一个分法
 public enum NoteSound: String, Sendable {
     case done

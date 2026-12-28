@@ -49,7 +49,12 @@ data class PushedNote(
     val body: String,
     /** 额度的通知（宿主的 status.rs 推的：额度用完了、恢复了）：这时没有会话，sid 是空的；会话里说的是 null */
     val usage: UsageNote?,
-)
+    /** 触发 SafeGuard 的通知（宿主的 status.rs 推的，Safeguard.kt）：同样没有会话，sid 是空的 */
+    val safeguard: SafeguardNote? = null,
+) {
+    /** 说的是哪个账号（额度的、触发 SafeGuard 的）：点它打开那个账号；会话里说的是 null */
+    val account: String? get() = usage?.account ?: safeguard?.account
+}
 
 /**
  * 推送的内容（`{"aps": …, "n": 封好的一份}`：iPhone 的通知扩展、App 拿到的 userInfo）：拿这台手机上的每把通知密钥试着解开（推送里不写
@@ -65,7 +70,8 @@ fun openPushed(userInfo: Map<String, Any?>, keys: List<NoteKey>): PushedNote? {
 
 /**
  * 用一把通知密钥解：认证带着配对编号（别的配对的、别的密钥封的、会话的说明、账号的状态都解不开）；要有编号，会话里说的要有会话编号、
- * 标题和正文不能都是空的；额度的通知（`kind` 是 usage）要认得出是哪个账号的哪个窗口（字在这台手机上写，NoteCard）。别的 kind 不认
+ * 标题和正文不能都是空的；额度的通知（`kind` 是 usage）要认得出是哪个账号的哪个窗口（字在这台手机上写，NoteCard）。别的 kind 不认。
+ * 触发 SafeGuard 的没有 kind、另带 `safeguard`（没更新的 App 当成会话里说的，照宿主写的字显示）：它的会话编号是假的，不要
  */
 fun noteOpen(key: NoteKey, blob: Any?): PushedNote? {
     if (key.raw.size != 32) return null
@@ -80,6 +86,11 @@ fun noteOpen(key: NoteKey, blob: Any?): PushedNote? {
     val at = finiteNumber(j["at"]) ?: 0.0
     return when (j["kind"] as? String) {
         null -> {
+            SafeguardNote.fromJson(j["safeguard"])?.let {
+                return PushedNote(
+                    pid = key.pid, machine = key.name, id = id, sid = "", at = at, title = title, subtitle = subtitle, body = body, usage = null, safeguard = it,
+                )
+            }
             val sid = j["sid"] as? String ?: return null
             if (sid.length != 32 || unhex(sid) == null || (title.isEmpty() && body.isEmpty())) return null
             PushedNote(pid = key.pid, machine = key.name, id = id, sid = sid, at = at, title = title, subtitle = subtitle, body = body, usage = null)
@@ -155,14 +166,19 @@ class NoteCard private constructor(
         }
 
         /**
-         * 推来的那一条。额度的通知照它说的账号、窗口、重置时间在这里写字（时间照这台手机的时区，说法和 App 里一样：UsageText），
-         * 不用宿主写的那几句
+         * 推来的那一条。额度的、触发 SafeGuard 的通知照它说的账号、窗口、时间在这里写字（时间照这台手机的时区，说法和 App 里一样：UsageText、
+         * SafeguardText），不用宿主写的那几句
          */
         fun of(n: PushedNote, now: Double = System.currentTimeMillis() / 1000.0, zone: ZoneId = ZoneId.systemDefault()): NoteCard? {
             val u = n.usage
             if (u != null) {
                 val (title, body) = UsageText.note(u, now, zone)
                 return of(title, body, n.machine, UsageText.who(u), if (u.event == UsageNote.Event.Back) NoteSound.Done else NoteSound.Ask)
+            }
+            val g = n.safeguard
+            if (g != null) {
+                val (title, body) = SafeguardText.note(g, now, zone)
+                return of(title, body, n.machine, SafeguardText.who(g), NoteSound.Ask)
             }
             return of(n.title, n.body, n.machine, n.subtitle)
         }
@@ -172,7 +188,7 @@ class NoteCard private constructor(
 /**
  * 通知响哪一声：App、通知扩展里带着的两个声音文件（ios/Sounds/，ios/tools/make-sounds 合成的；系统默认的那一声又短又轻，
  * 手机放在一边时常常听不见）。一轮做完了的（标题以「做完了」结尾：cca 自己带的钩子、Codex、Antigravity 都这么写）、额度恢复了的响
- * done，别的（在等你、要你确认、在问你、额度用完了、会话里的程序自己写的）响 ask：和 Mac 上弹的（popup.rs 的 sound：做完了是 Glass，
+ * done，别的（在等你、要你确认、在问你、额度用完了、触发了 SafeGuard、会话里的程序自己写的）响 ask：和 Mac 上弹的（popup.rs 的 sound：做完了是 Glass，
  * 别的是 Ping）同一个分法
  */
 enum class NoteSound(val raw: String) {

@@ -255,6 +255,7 @@ private struct DeskCard: View {
             .frame(minHeight: 28)
             DeskCheckMark(employee: e, now: now)
             DeskRiskMark(employee: e)
+            DeskSafeguardMark(employee: e, now: now)
             if guide.showDetails, let n = a.node {
                 Text([n, a.port.map { "端口 \($0)" }, a.group].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
@@ -306,6 +307,24 @@ private struct DeskRiskMark: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .help(Texts.riskGlanceHelp(rk))
+        }
+    }
+}
+
+/// 触发了 SafeGuard、正建议停一停的（Employee.safeguardUntil）：「触发 SafeGuard，建议停到 16:00」。过了就没有
+private struct DeskSafeguardMark: View {
+    let employee: Employee
+    let now: Double
+
+    var body: some View {
+        if let until = employee.safeguardUntil {
+            HStack(spacing: 5) {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                Text(Texts.safeguardGlance(until: until, now: now)).lineLimit(1)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .help(Texts.safeguardAdvice(until: until, now: now))
         }
     }
 }
@@ -542,6 +561,8 @@ private struct DeskRow: View {
             DeskCheckMark(employee: e, now: now)
                 .padding(.leading, Self.mark + Self.markGap)
             DeskRiskMark(employee: e)
+                .padding(.leading, Self.mark + Self.markGap)
+            DeskSafeguardMark(employee: e, now: now)
                 .padding(.leading, Self.mark + Self.markGap)
             if guide.showDetails, let n = a.node {
                 Text([n, a.port.map { "端口 \($0)" }, a.group].compactMap { $0 }.joined(separator: " · "))

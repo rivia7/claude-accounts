@@ -6,10 +6,12 @@
 //! 只能在进程内测的几处在辅助程序自己的单元测试里（cargo test），下面各留了一行说它在哪。
 
 use kit::check::assert_has;
+use kit::fleet::noon_tz;
 use kit::harness::{self, Ctx, Module, Need};
 use kit::json::{self, Obj, Style, Value};
 use kit::proc::{Cmd, Stdio};
 use kit::py::{splitlines, truthy};
+use kit::safeguard::{asked, refused};
 use kit::sandbox::{email_of, ident, ran, utime, Ran};
 use kit::{case, crypto, fsx, list, obj, plist, spec};
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -47,6 +49,7 @@ pub const MODULE: Module = Module {
         case!(codex_api_marks),
         case!(desktop_marks),
         case!(sync_command),
+        case!(safeguard_counts),
         // Hook：cca cost hook
         case!(on_off),
         case!(keeps_the_rest),
@@ -582,7 +585,11 @@ struct Scan {
 
 impl Scan {
     fn new(t: &mut Ctx) -> Scan {
-        let b = Base::new(t, Base::TZ);
+        Scan::new_in(t, Base::TZ)
+    }
+
+    fn new_in(t: &mut Ctx, tz: &str) -> Scan {
+        let b = Base::new(t, tz);
         let t0 = (now_secs() as i64 / 3600 - 48) * 3600;
         let proj = b.dev.home.join(".claude/projects/-work");
         mkdirs(&proj);
@@ -1902,6 +1909,139 @@ fn desktop_marks(t: &mut Ctx) {
     fsx::write(fx.dev().cca.join("config.json"), "{\"cost\": false}");
     fx.desktop_hook(&ev, &app);
     assert_eq!(splitlines(&fsx::read_text(&log)).len(), 3, "关了折合金额：不记");
+}
+
+/// 每个 Claude 账号触发 SafeGuard 的次数（docs/dev/risk.md「SafeGuard」）：主会话、子代理、第三方 API 账号的都数，分叉出来的那一份不重复数，对话里
+/// 说到的不算，认不出是谁的单独算。_gui state 里的次数、建议停到什么时候；状态栏不等下一轮统计；命令行的表。会话记录删掉了、从头重算、
+/// 恢复了备份，数过的都还在
+fn safeguard_counts(t: &mut Ctx) {
+    let fx = Scan::new_in(t, &noon_tz());
+    let (a, b) = ("alice(alice@example.com)", "bob(bob@example.com)");
+    fx.two_accounts(a, b, true);
+    let dev = fx.dev();
+    dev.fake("cca", "exit 0\n"); // 后台起统计的那一下
+    let me = dev.home.join("bin/cca").display().to_string();
+    let now = now_secs() as i64;
+    let ago = |secs: i64| (now - secs) * 1000;
+    let file = |name: &str, rows: &[Vec<Value>]| fsx::write(fx.proj.join(name), jl(&rows.concat()));
+    // 接着往下走了：正常的一条回复
+    let after = |sid: &str, secs: i64| {
+        let mut r = reply(now - secs, &format!("m-{sid}-{secs}"), sid, OPUS, &[]);
+        obj_at(&mut r, &["message"]).insert("stop_reason", "end_turn");
+        vec![r]
+    };
+
+    // alice：十分钟前一次（写了类别），四分钟前重试就过了的一次，同时它的子代理也被拦；四十天前还有一次
+    let (hit, burst) = (ago(240), ago(240) + 300);
+    let main = |sid: &str| [vec![owner(U1, sid)], refused(sid, ago(600), Some("cyber")), after(sid, 590), refused(sid, hit, None)];
+    file("s-a.jsonl", &[&main("s-a")[..], &[after("s-a", 230)]].concat());
+    mkdirs(&fx.proj.join("s-a/subagents"));
+    file("s-a/subagents/agent-x.jsonl", &[refused("s-a", burst, Some("cyber")), after("s-a", 229)]);
+    let old = now - 40 * 86400;
+    file("s-old.jsonl", &[vec![owner(U1, "s-old")], refused("s-old", old * 1000, Some("bio")), after("s-old", 40 * 86400 - 9)]);
+    utime(&fx.proj.join("s-old.jsonl"), old, true);
+    // 从 s-a 分叉出来的：前面几行是抄来的
+    file("s-fork.jsonl", &main("s-fork"));
+    // kimi（第三方 API 账号）、认不出是谁的，各两小时前一次
+    fx.marks(&dev.cca.join("accounts").join(ident("kimi1")), &[("sess-kimi", now - 7300)]);
+    file("sess-kimi.jsonl", &[refused("sess-kimi", ago(7200), Some("general_harms")), after("sess-kimi", 7100)]);
+    file("s-none.jsonl", &[refused("s-none", ago(7201), Some("new_kind")), after("s-none", 7100)]);
+    // 对话里说到这几行的
+    let quoted = jl(&refused("s-a", ago(100), Some("cyber")));
+    file("s-talk.jsonl", &[vec![owner(U1, "s-talk"), asked("s-talk", ago(100), &quoted)], after("s-talk", 90)]);
+
+    let state = || -> Value {
+        let r = dev.run(&["gui-state"], &[("CCA_RO", "1"), ("CCA_COST", "off")]);
+        assert_eq!((r.code, r.err.as_str()), (0, ""));
+        loads(&r.out)
+    };
+    let of = |s: &Value, key: &str| state_account(s, "claude", key)["safeguard"].clone();
+    let kind = |code: &str, text: &str, count: i64| obj! { "code" => code, "text" => text, "count" => count };
+    let none = obj! { "today" => 0, "week" => 0, "month" => 0, "total" => 0, "last_epoch" => Value::Null, "pause" => Value::Null };
+    let s = state();
+    assert_has(&of(&s, a), none.clone(), "还没统计过");
+    assert!(s["safeguard"]["on"].bool() && s["safeguard"]["since_epoch"].is_null(), "{}", s["safeguard"]);
+
+    fx.run_cost();
+    let book = dev.cca.join("cost/safeguard.json");
+    assert_eq!(mode(&book), 0o600);
+    assert!(!fsx::read_text(&book).contains(U1), "按邮箱记，不写登录身份");
+    let s = state();
+    let sec = |ms: i64| ms as f64 / 1000.0;
+    assert_has(
+        &of(&s, a),
+        obj! {
+            "today" => 3, "week" => 3, "month" => 3, "total" => 4, "last_epoch" => sec(burst),
+            "kinds" => list![kind("cyber", "网络安全", 2), kind("bio", "生物", 1), kind("", "没写类别", 1)], "level" => 2,
+            "pause" => obj! { "minutes" => 30, "until_epoch" => sec(burst) + 1800.0 }, "next_minutes" => 60, "alert_epoch" => sec(hit),
+        },
+        "一起派出去的子代理前后脚被拦的只升一级",
+    );
+    assert_has(&of(&s, b), none, "bob 没触发过");
+    let kimi =
+        obj! { "today" => 1, "total" => 1, "kinds" => list![kind("general_harms", "其他有害内容", 1)], "pause" => Value::Null };
+    assert_has(&of(&s, "kimi"), kimi, "第三方 API 账号也算；过了建议停的时候");
+    let nobody = obj! { "today" => 1, "week" => 1, "month" => 1, "total" => 1 };
+    let top = obj! { "on" => true, "warn" => true, "since_epoch" => old as f64, "unattributed" => nobody };
+    assert_has(&s["safeguard"], top, "认不出是谁的；数的是从最早的那份会话记录起");
+    let ends = ["day_ends_epoch", "week_ends_epoch", "month_ends_epoch"].map(|k| s["safeguard"][k].f64());
+    assert!(ends[0] > now as f64 && ends[0] <= ends[1] && ends[0] <= ends[2], "{ends:?}");
+    let before = mtime_ns(&book);
+    fx.run_cost();
+    assert_eq!(mtime_ns(&book), before, "没有新的不改写（App 看它变了才重读）");
+
+    // 刚刚又被拦了一次：状态栏不等下一轮统计就说，在后台起一次统计；四十天前那个会话的记录删掉了、恢复了备份（不带 scan.json），数过的都在
+    let tr = fx.proj.join("s-a.jsonl");
+    append(&tr, &jl(&refused("s-a", ago(5), Some("cyber"))));
+    let status = |env: &[(&str, &str)]| {
+        let seen = obj! { "session_id" => "s-a", "transcript_path" => tr.display().to_string(), "cwd" => "/" };
+        let env = [&[("CCA_SELF", me.as_str()), ("NO_COLOR", "1")][..], env].concat();
+        let r = ran(dev.helper(&["claude-status", &ident("alice@example.com"), "99999"], &env).input(dumps(&seen)));
+        assert_eq!((r.code, r.err.as_str()), (0, ""));
+        r.out.trim_end().to_string()
+    };
+    let until = |ms: i64, mins: i64| local_strftime(c"%H:%M", sec(ms) + (mins * 60) as f64);
+    let last = dev.cca.join("cost/last"); // 在后台起统计以前记一下
+    assert!(!last.exists());
+    assert_eq!(status(&[]), format!("触发 SafeGuard，今天第 4 次，建议停到 {}", until(ago(5), 60)));
+    assert!(last.exists(), "起了一次统计");
+    assert_eq!(status(&[("CCA_RISK", "safeguard=0")]), "", "关着提醒的不说");
+    unlink(&fx.proj.join("s-old.jsonl"));
+    unlink(&dev.cca.join("cost/scan.json"));
+    fx.run_cost();
+    let s = state();
+    let more = obj! { "today" => 4, "total" => 5, "level" => 3, "next_minutes" => 120, "alert_epoch" => sec(hit) };
+    assert_has(&of(&s, a), more, "第三级不弹通知");
+    assert_eq!(s["safeguard"]["since_epoch"].f64(), old as f64);
+    assert_eq!(status(&[]), format!("触发 SafeGuard，今天第 4 次，建议停到 {}", until(ago(5), 60)), "数进去了：不重复算");
+
+    // 命令行的表、--json；点了名的只看它
+    let show = |argv: &[&str], tool: &str| dev.run(&[&["risk", "safeguard"], argv].concat(), &[("CCA_TOOL", tool)]);
+    let r = show(&[], "claude");
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    let cells = |name: &str| -> Vec<String> {
+        let line = r.out.lines().find(|l| l.trim_start().starts_with(name)).unwrap_or_else(|| panic!("没有 {name}：{}", r.out));
+        line.split_whitespace().map(str::to_string).collect()
+    };
+    assert_eq!(cells("alice")[1..5], ["4", "4", "4", "5"].map(String::from), "{}", r.out);
+    assert_eq!(cells("bob"), ["bob", "0", "0", "0", "0", "—"]);
+    assert_eq!(cells("kimi")[1..5], ["1", "1", "1", "1"].map(String::from));
+    for part in [
+        "网络安全 3、生物 1、没写类别 1",
+        "另有 1 次认不出是哪个账号的",
+        &format!("「alice」建议停到 {}（停 1 小时）；再触发一次建议停 2 小时", until(ago(5), 60)),
+        "触发以后的提醒：开",
+    ] {
+        assert!(r.out.contains(part), "没有「{part}」：{}", r.out);
+    }
+    let r = show(&["bob"], "claude");
+    assert!(r.code == 0 && !r.out.contains("alice") && !r.out.contains("建议停到") && !r.out.contains("认不出"), "{}", r.out);
+    let doc = loads(&show(&["--json", "alice"], "claude").out);
+    let [row] = doc["accounts"].list() else { panic!("只该有 alice：{doc}") };
+    assert_eq!((doc["kind"].str(), row["key"].str(), row["name"].str(), row["total"].i64()), ("safeguard", a, "alice", 5));
+    let r = show(&[], "codex");
+    assert!(r.code == 1 && r.err.contains("SafeGuard 是 Claude 的"), "{r:?}");
+    assert_eq!(show(&["--jsno"], "claude").code, 1);
 }
 
 fn sync_command(t: &mut Ctx) {

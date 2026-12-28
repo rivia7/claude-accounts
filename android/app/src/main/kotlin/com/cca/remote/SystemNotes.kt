@@ -106,7 +106,7 @@ class SystemNotes(private val ctx: Context, private val secret: () -> String) : 
                 setSound(sound(R.raw.note_done), attrs)
             }
             val ask = NotificationChannel(ASK, "在等你", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "会话在等你确认、在问你，额度用完了，会话里的程序自己发的通知（响「在等你」那一声）"
+                description = "会话在等你确认、在问你，额度用完了，账号触发了 SafeGuard，会话里的程序自己发的通知（响「在等你」那一声）"
                 setSound(sound(R.raw.note_ask), attrs)
             }
             val link = NotificationChannel(LINK, "后台连接", NotificationManager.IMPORTANCE_LOW).apply {

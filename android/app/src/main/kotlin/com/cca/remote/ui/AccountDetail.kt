@@ -144,6 +144,8 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
             a.net?.let { net -> pageItem("net", top = 26.dp) { NetSection(a, net, now) } }
             if (fpShows) pageItem("fingerprint", top = 26.dp) { FingerprintSection(model, state, peer, a, now) }
             if (!a.isAPI && a.risk != null) pageItem("risk", top = 26.dp) { AccountRiskSection(model, state, peer, a, state.tab) }
+            // SafeGuard：触发过几次、建议停到什么时候（iPhone 账号页的同一节：Claude 的账号，第三方 API 账号也有；电脑放上来 safeguard 时有）
+            host?.safeguard?.takeIf { a.tool == "claude" }?.let { total -> pageItem("safeguard", top = 26.dp) { SafeguardSection(model, peer, a, total, now) } }
             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
             if (state.manageable(peer) && a.exitTz != null) pageItem("tz", top = 26.dp) { ExitTzSection(model, state, peer, a) }
             // 浏览器（Mac App 账号页的「浏览器」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
@@ -681,6 +683,7 @@ data class Advice(val level: Level, val text: String) {
                     return Advice(Level.Warn, UsageText.window(slot) + "的额度即将用完（" + Texts.percent(pct) + whenText + "）。可以先换个账号。")
                 }
             }
+            m.safeguardUntil?.let { return Advice(Level.Warn, Texts.safeguardAdvice(it, now)) }
             m.outdatedPlan?.let { old ->
                 return Advice(Level.Info, Texts.outdatedLoginPlan(old, a.plan) + "：在电脑上运行 " + Texts.loginCommand(a) + " 重新登录后会更新。")
             }

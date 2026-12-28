@@ -4917,7 +4917,8 @@ risk_preflight() {   # risk_preflight cli|app|web|login|swarm [-- 用户参数�
 	shift
 	[ "${1:-}" != -- ] || shift
 	RISK_ARGS=("$@")
-	if [ "$ACC_KIND" = api ] || [ -n "${CCA_SKIP_CHECK:-}" ] || [ "${CCA_RISK:-}" = off ]; then
+	# 第三方 API 账号不查风险：只有 Claude 的还要说一句刚触发过 SafeGuard（辅助程序看是它就直接放行）
+	if { [ "$ACC_KIND" = api ] && [ "$TOOL" != claude ]; } || [ -n "${CCA_SKIP_CHECK:-}" ] || [ "${CCA_RISK:-}" = off ]; then
 		risk_view_cleanup
 		return 0
 	fi
@@ -8112,9 +8113,9 @@ cmd_reviewer() {   # cca [codex|agy] reviewer [工具[:账号]] [--model 模型]
 	esac
 }
 
-cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | cemetery [--json] | mark <账号|记录编号> [plan 值] [source 值] [team 值] | set [项 值 | default] | unmute [项目编号 | all] [--all] |
+cmd_risk() {   # cca [codex|agy] risk [账号…] [--all] [--json] | safeguard [账号…] [--json] | cemetery [--json] | mark <账号|记录编号> [plan 值] [source 值] [team 值] | set [项 值 | default] | unmute [项目编号 | all] [--all] |
 	# banned <账号> | unban <账号|记录编号>
-	local use="用法: ${CMD} risk [账号…] [--all] [--json] | cca risk cemetery [--json] | ${CMD} risk set [claude|codex|agy on|off | intercept on|off | cooldown|travel|quarantine 数 | default] | ${CMD} risk unmute [项目编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|记录编号> | cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default] [team <Team 名字>|default]"
+	local use="用法: ${CMD} risk [账号…] [--all] [--json] | cca risk safeguard [账号…] [--json] | cca risk cemetery [--json] | ${CMD} risk set [claude|codex|agy on|off | intercept on|off | cooldown|travel|quarantine 数 | safeguard on|off | default] | ${CMD} risk unmute [项目编号|all] [--all] | ${CMD} risk banned <账号> | ${CMD} risk unban <账号|记录编号> | cca risk mark <账号|记录编号> [plan pro|max|ultra|default] [source own|bought|default] [team <Team 名字>|default]"
 	case "${1:-}" in
 		-h|--help) say "$use"; return 0 ;;
 	esac
@@ -9845,7 +9846,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"review_launch":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"ios_login":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"remote_review":1,"reviewers":1,"review_launch":1,"swarm":1,"team":1,"team_config":1,"team_upgrade":1,"browser_sync":1,"browser_sync_now":1,"edition_switch":1,"risk":1,"cemetery":1,"safeguard":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -13273,11 +13274,17 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              出口都不能用。
                              set 看设置；set claude|codex|agy on|off 检测哪些账号；set intercept on|off 启动前要不要检查；
                              set cooldown|travel 分钟、set quarantine 小时：启动前检查时，同一项目换账号、出口换国家至少隔
-                             多久，被封账号的项目隔离多久（0 是不检查）；set default 恢复默认；
+                             多久，被封账号的项目隔离多久（0 是不检查）；set safeguard on|off 触发 SafeGuard 后提不提醒；
+                             set default 恢复默认；
                              unmute [项目编号 | all] [--all] 选过「以后不再问」的项目恢复提醒；
                              banned <账号> 标记为已封号：30 天内其他账号不能用它的出口（删掉账号也算）。已移出或删除的 Claude
                              账号写邮箱也能标记：只算进 cca risk cemetery 的统计，不影响其他账号；
                              unban <账号|记录编号> 撤销封号标记，疑似封号是误报时也用它
+  cca risk safeguard [账号…] [--json]
+                             每个 Claude 账号触发 SafeGuard（请求被 Claude 的安全机制拦下）的次数：今天、本周、本月、历史，
+                             和拦的是哪一类。照 Claude Code 的会话记录数，网页和 Claude App 里的对话看不到；第三方 API 账号
+                             也算。触发以后会提醒先停一停：第一次 15 分钟，再触发每次翻一倍，最多 24 小时，安静满一天降一级。
+                             只提醒，不拦
   cca risk cemetery [--json]
                              Claude 墓碑：看 Claude 账号一般能用多久——存活率、哪些被封了、被封前用了多久、花了多少，再按套餐、
                              按来源（自养还是外采）对比。移出或删除的账号另外列出，不算封号，其中有被封了的，用
@@ -13612,7 +13619,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"claude_max": 3}，同 cca session-limits）、
-                             risk（账号风控：检测哪些账号、启动前检不检查，像 {"codex": true, "intercept": true}，同 cca risk set）、
+                             risk（账号风控：检测哪些账号、启动前检不检查、触发 SafeGuard 后提不提醒，像
+                             {"codex": true, "intercept": true}，同 cca risk set）、
                              reviewer、reviewer_codex、reviewer_agy、reviewer_knobs（并行评审：Claude Code、Codex、Antigravity 的会话各由
                              哪个账号评审、用什么模型，同 cca [codex|agy] reviewer）、
                              relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、

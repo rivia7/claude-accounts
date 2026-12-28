@@ -13,6 +13,7 @@ import com.cca.remote.kit.PushedNote
 import com.cca.remote.kit.QuotaSlot
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.SafeguardNote
 import com.cca.remote.kit.SealKeys
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
@@ -552,6 +553,12 @@ class PushTest {
         val usage = UsageNote(UsageNote.Event.UsedUp, "0123456789abcdef", "", "claude", "工作", QuotaSlot.FiveHour, null)
         assertTrue(n.pushed(pushed.copy(id = "1111111111111111", sid = "", usage = usage)))
         assertEquals(listOf<Any?>("0123456789abcdef", "", NoteSound.Ask), shown.last().let { listOf(it.account, it.sid, it.sound) })
+        // 触发 SafeGuard 的：也是点了打开那个账号，响「在等你」那一声；副标题写哪个账号、哪台机器
+        val slow = SafeguardNote("fedcba9876543210", "", "claude", "工作", 2, 0.0)
+        assertTrue(n.pushed(pushed.copy(id = "2222222222222222", sid = "", safeguard = slow)))
+        assertEquals(listOf<Any?>("fedcba9876543210", "", NoteSound.Ask), shown.last().let { listOf(it.account, it.sid, it.sound) })
+        assertEquals(listOf("触发了 SafeGuard", "今天第 2 次"), shown.last().let { listOf(it.title, it.body) })
+        assertTrue(shown.last().subtitle, shown.last().subtitle.contains("工作 · Claude"))
         // 编号只记 REMEMBER 秒：过了再来的又弹
         t += Notifier.REMEMBER
         assertTrue(n.pushed(pushed))
@@ -592,7 +599,7 @@ class PushTest {
         val all = on.copy(closedToo = false, unfiltered = listOf("a.example.com"), usageless = listOf("b.example.com"), unsupported = listOf("c.example.com"), batteryLimited = true)
         val lines = Texts.pushFooter(all, demo = false).lines()
         assertEquals(7, lines.size)
-        assertTrue(lines[4], lines[4].startsWith("服务器「b.example.com」还不支持额度通知"))
+        assertTrue(lines[4], lines[4].startsWith("服务器「b.example.com」还不支持额度和 SafeGuard 通知"))
         assertTrue(Texts.batteryAsk(all))
         assertFalse(Texts.batteryAsk(all.copy(connected = emptyList())))
         assertEquals("已连接服务器「a.example.com」", Texts.pushLink(on))

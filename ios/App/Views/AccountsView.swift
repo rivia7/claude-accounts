@@ -31,7 +31,7 @@ struct AccountsView: View {
                     ForEach(model.peers) { p in
                         MachineAccounts(peer: p, listing: model.listing(p), shelf: shelf, kept: kept, now: now, animate: animate)
                     }
-                    Text("电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。额度用完或恢复时会通知你（可在设置中关闭）。")
+                    Text("电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。额度用完或恢复、账号触发 SafeGuard 时会通知你（可在设置中关闭）。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -344,11 +344,11 @@ private struct MachineAccounts: View {
                 note("电脑已不允许这台手机接入，账号也不再显示。", systemImage: "hand.raised")
             } else if st.accounts.isEmpty {
                 problems(st, tool: nil)
-                MachineRisk(peer: peer, host: st)
+                MachineRisk(peer: peer, host: st, now: now)
                 note("电脑上没有可以显示的账号（只显示经同一台服务器中转的账号）。", systemImage: "person.crop.circle.badge.questionmark")
             } else {
                 problems(st, tool: shelf.tool)
-                MachineRisk(peer: peer, host: st)
+                MachineRisk(peer: peer, host: st, now: now)
                 if rows.isEmpty {
                     EmptyView()
                 } else if model.accountLayout == .compact {
@@ -387,11 +387,12 @@ private struct MachineAccounts: View {
 }
 
 /// 去一台电脑的账号风控（RiskView）的那一行（Mac App 侧栏的「账号风控」那一行：底下只有五个位置，放在这台电脑的账号前面，不用往下滚）：
-/// 图标、几条封号记录，右边是几个账号要留意。没放上来风险检测、也没有 Claude 墓碑的电脑没有这一行
+/// 图标、几条封号记录，右边是几个账号要留意、几个建议停一停。没放上来风险检测、触发 SafeGuard 的次数，也没有 Claude 墓碑的电脑没有这一行
 private struct MachineRisk: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let host: HostStatus
+    let now: Double
 
     var body: some View {
         if model.canOpenRisk(peer) {
@@ -424,14 +425,14 @@ private struct MachineRisk: View {
     private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(Texts.riskTitle).font(.callout.weight(.semibold))
-            Text(Texts.riskEntry(tombstones: tombs, check: model.hasRiskCheck(peer), cemetery: model.hasCemetery(peer)))
+            Text(Texts.riskEntry(tombstones: tombs, modes: model.riskModes(peer)))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder private var tag: some View {
-        if let t = Texts.riskEntryTag(high: host.riskHigh, tombstones: tombs) { Tag(text: t.text, color: t.urgent ? .red : .orange) }
+        if let t = Texts.riskEntryTag(high: host.riskHigh, paused: host.safeguardPaused(now: now), tombstones: tombs) { Tag(text: t.text, color: t.urgent ? .red : .orange) }
     }
 }
 
@@ -503,6 +504,7 @@ private struct DeskCard: View {
             if let rg = m.riskGlance {
                 DeskRiskMark(text: rg)
             }
+            DeskSafeguardMark(mood: m, now: now)
             DeskCheckMark(models: m.checked)
         }
     }
@@ -555,6 +557,7 @@ private struct DeskRow: View {
                     if let rg = m.riskGlance {
                         DeskRiskMark(text: rg).padding(.leading, Self.mark + Self.markGap)
                     }
+                    DeskSafeguardMark(mood: m, now: now).padding(.leading, Self.mark + Self.markGap)
                     DeskCheckMark(models: m.checked).padding(.leading, Self.mark + Self.markGap)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -644,6 +647,23 @@ private struct DeskRiskMark: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+}
+
+/// 触发了 SafeGuard、正建议停一停的（AccountMood.safeguardUntil；Mac App 的同一个）：「触发 SafeGuard，建议停到 16:00」。过了就没有
+private struct DeskSafeguardMark: View {
+    let mood: AccountMood
+    let now: Double
+
+    var body: some View {
+        if let until = mood.safeguardUntil {
+            HStack(spacing: 5) {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                Text(Texts.safeguardGlance(until: until, now: now)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -754,6 +774,7 @@ private func deskLabel(_ a: AccountStatus, _ m: AccountMood, now: Double) -> Str
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     if let rc = a.usage?.resetCredits, (rc.availableCount ?? 0) > 0 { parts.append(Texts.resetCredits(rc, now: now)) }
     if let rg = m.riskGlance { parts.append("\(Texts.riskTitle)：\(rg)") }
+    if let t = m.safeguardUntil { parts.append(Texts.safeguardGlance(until: t, now: now)) }
     // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
     if let c = Texts.fingerprintGlance(m.checked) { parts.append(c) }
     return parts.joined(separator: "，")

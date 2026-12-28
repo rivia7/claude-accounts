@@ -152,6 +152,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
         is ManageOp.RiskWatch -> (if (op.on) "打开" else "关闭") + " " + toolName(op.tool) + " 账号的风控检测"
         is ManageOp.RiskIntercept -> if (op.on) "打开启动前检查" else "关闭启动前检查"
+        is ManageOp.RiskSafeguard -> if (op.on) "打开触发 SafeGuard 后的提醒" else "关闭触发 SafeGuard 后的提醒"
         is ManageOp.RiskKnob -> "修改" + riskKnobShortLabel(op.key)
         ManageOp.RiskDefault -> "恢复账号风控的默认设置"
         is ManageOp.RiskUnmute -> "恢复换账号提醒"
@@ -249,6 +250,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RiskIntercept ->
             host + "：" + (nonEmpty(text) ?: (if (op.on) "启动前会检查风险，发现问题先问你" else "启动前不再检查风险（已封号的账号和它用过的出口仍然不能用）"))
+        is ManageOp.RiskSafeguard ->
+            host + "：" + (nonEmpty(text) ?: (if (op.on) "触发 SafeGuard 后会提醒：越频繁，建议停得越久" else "触发 SafeGuard 后不再提醒，次数照样统计"))
         is ManageOp.RiskWatch, is ManageOp.RiskKnob, ManageOp.RiskDefault, is ManageOp.RiskUnmute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RiskBan -> host + "：" + (nonEmpty(text) ?: ("已把" + who + "标记为封号"))
         is ManageOp.RiskUnbanAccount -> host + "：" + (nonEmpty(text) ?: ("已撤销" + who + "的封号标记"))

@@ -81,7 +81,7 @@ struct SettingsView: View {
                     LabeledContent("推送", value: pushState)
                     if !model.isDemo {
                         Toggle("已关闭的会话也推送", isOn: Binding(get: { push.closedToo }, set: { push.closedToo = $0 }))
-                        Toggle("额度用完、恢复时通知", isOn: Binding(get: { push.usageNotes }, set: { push.usageNotes = $0 }))
+                        Toggle("额度、SafeGuard 通知", isOn: Binding(get: { push.usageNotes }, set: { push.usageNotes = $0 }))
                     }
                     if push.allowed == false, !model.isDemo, let u = URL(string: UIApplication.openNotificationSettingsURLString) {
                         Button("在系统设置里打开通知") { UIApplication.shared.open(u) }
@@ -160,13 +160,14 @@ extension SettingsView {
         if let f = push.failure, push.token == nil { lines.append("获取 Apple 推送令牌失败：\(f)") }
         lines.append(push.usageNotes
             ? "额度通知：已配对电脑上的账号 5 小时或本周额度用完时推送一条，到重置时间再推送一条（电脑休眠时也会送达）。"
-            : "额度用完或恢复时不推送。")
+                + "SafeGuard 通知：Claude 账号触发 SafeGuard、建议停一停时推送一条。"
+            : "额度用完或恢复、账号触发 SafeGuard 时不推送。")
         if !push.closedToo, !push.unfiltered.isEmpty {
             lines.append("服务器「\(push.unfiltered.joined(separator: "」「"))」还不支持这个开关（需要管理员更新服务器）：经它配对的电脑，"
                 + "已关闭的会话仍会推送。")
         }
         if push.usageNotes, !push.usageless.isEmpty {
-            lines.append("服务器「\(push.usageless.joined(separator: "」「"))」还不支持额度通知（需要管理员更新服务器）。")
+            lines.append("服务器「\(push.usageless.joined(separator: "」「"))」还不支持额度和 SafeGuard 通知（需要管理员更新服务器）。")
         }
         if !push.unsupported.isEmpty {
             lines.append("服务器「\(push.unsupported.joined(separator: "」「"))」还不支持推送（需要管理员更新服务器）：经它配对的电脑，"

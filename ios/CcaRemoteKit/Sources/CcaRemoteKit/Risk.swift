@@ -4,7 +4,7 @@
 import Foundation
 
 /// 那台电脑上启动前风控拦截的策略设置（宿主的 `risk_settings`，同 PROTOCOL 2.2 的 `config.risk`）：
-/// 远程管理的菜单与「账号风控」页里改它（ManageOp.riskWatch、riskIntercept、riskKnob、riskDefault）
+/// 远程管理的菜单与「账号风控」页里改它（ManageOp.riskWatch、riskIntercept、riskSafeguard、riskKnob、riskDefault）
 public struct HostRiskSettings: Equatable, Sendable {
     /// 哪种工具的官方账号查：一种工具一个开关，照界面上列工具的先后
     public static let watchKeys = ["claude", "codex", "agy"]
@@ -59,6 +59,8 @@ public struct HostRiskSettings: Equatable, Sendable {
     public let items: [String: IntItem]
     /// 哪种工具的官方账号查（键是工具；默认只有 Claude）。4.1.20 及以前的 cca 没有这几项：空的，三种都查、没有开关
     public let watch: [String: BoolItem]
+    /// Claude 账号触发 SafeGuard 以后提不提醒（默认提醒；和检测、启动前的检查无关）。旧版的 cca 没有这一项：nil，也不给开关
+    public let safeguard: BoolItem?
 
     public var shown: [String] { Self.knobKeys.filter { items[$0] != nil } }
 
@@ -70,13 +72,14 @@ public struct HostRiskSettings: Equatable, Sendable {
 
     public var isCustom: Bool {
         intercept.value != intercept.defaultValue || items.values.contains { $0.value != $0.defaultValue }
-            || watch.values.contains { $0.value != $0.defaultValue }
+            || watch.values.contains { $0.value != $0.defaultValue } || safeguard.map { $0.value != $0.defaultValue } == true
     }
 
-    public init(intercept: BoolItem, items: [String: IntItem], watch: [String: BoolItem] = [:]) {
+    public init(intercept: BoolItem, items: [String: IntItem], watch: [String: BoolItem] = [:], safeguard: BoolItem? = nil) {
         self.intercept = intercept
         self.items = items
         self.watch = watch
+        self.safeguard = safeguard
     }
 
     init?(json: Any?) {
@@ -89,7 +92,7 @@ public struct HostRiskSettings: Equatable, Sendable {
         for k in Self.watchKeys {
             if let item = BoolItem(json: d[k]) { watch[k] = item }
         }
-        self.init(intercept: ic, items: items, watch: watch)
+        self.init(intercept: ic, items: items, watch: watch, safeguard: BoolItem(json: d["safeguard"]))
     }
 }
 

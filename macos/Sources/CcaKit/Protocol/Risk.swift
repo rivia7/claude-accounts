@@ -83,6 +83,8 @@ struct RiskSettings: Decodable, Sendable, Equatable {
     var knobs: [KnobKey: IntItem]
     /// 哪种工具的官方账号查（`claude`、`codex`、`agy` 三项，新加的；默认只有 Claude）。旧版 cca 没有这几项：空的，三种都查、没有开关
     var watch: [ToolID: BoolItem]
+    /// Claude 账号触发 SafeGuard 以后提不提醒（默认提醒；和检测、启动前的检查无关）。旧版 cca 没有：nil
+    var safeguard: BoolItem?
 
     var knobKeys: [KnobKey] { KnobKey.allCases.filter { knobs[$0] != nil } }
 
@@ -90,13 +92,14 @@ struct RiskSettings: Decodable, Sendable, Equatable {
     func watches(_ tool: ToolID) -> Bool { watch[tool]?.value ?? true }
 
     enum CodingKeys: String, CodingKey {
-        case intercept, cooldown, travel, quarantine, claude, codex, agy
+        case intercept, cooldown, travel, quarantine, claude, codex, agy, safeguard
     }
 
-    init(intercept: BoolItem, knobs: [KnobKey: IntItem], watch: [ToolID: BoolItem] = [:]) {
+    init(intercept: BoolItem, knobs: [KnobKey: IntItem], watch: [ToolID: BoolItem] = [:], safeguard: BoolItem? = nil) {
         self.intercept = intercept
         self.knobs = knobs
         self.watch = watch
+        self.safeguard = safeguard
     }
 
     init(from decoder: Decoder) throws {
@@ -113,6 +116,7 @@ struct RiskSettings: Decodable, Sendable, Equatable {
         var tools: [ToolID: BoolItem] = [:]
         for (t, k) in [(ToolID.claude, CodingKeys.claude), (.codex, .codex), (.agy, .agy)] { tools[t] = c.lossy(BoolItem.self, k) }
         watch = tools
+        safeguard = c.lossy(BoolItem.self, .safeguard)
     }
 }
 

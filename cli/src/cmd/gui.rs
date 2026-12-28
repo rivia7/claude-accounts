@@ -806,7 +806,8 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
             "fingerprint_threshold" => super::fingerprint::threshold::doc(&c),
             // 官方账号的会话限制：每一项现在的、默认的、能选的（session/limit.rs 的 KNOBS；cca session-limits）
             "session_limits" => super::session::limit::doc(&c),
-            // 账号风控的策略：哪种工具的账号查、启动前拦不拦、同仓切号冷却、跨国跳变窗口、死号仓库隔离期（risk/settings.rs；cca risk set）
+            // 账号风控的策略：哪种工具的账号查、启动前拦不拦、同仓切号冷却、跨国跳变窗口、死号仓库隔离期、触发 SafeGuard 后提不提醒
+            // （risk/settings.rs；cca risk set）
             "risk" => super::risk::settings::doc(&c),
             // 并行评审请哪个账号（review.rs；cca reviewer）：reviewer 是 Claude Code 的会话的（旧版的 App 只认它），reviewers 是三种工具各一份
             "reviewer" => super::review::doc(&c, crate::core::tool::claude()),
@@ -944,9 +945,13 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
         super::risk::model::build_gui_risk(&c, &enabled_ids, now, super::risk::model::watched_report);
     // 测试里关着（CCA_RISK=off，和 cca ls 一样）：假环境的几个账号同一个出口，都是高风险，不拿它压「建议先用」
     let risk_off = super::risk::settings::RiskSettings::current_with_cfg(&c).env_off;
+    // 触发 SafeGuard 的次数、建议停到什么时候（PROTOCOL 2.2 的 accounts[].safeguard、顶层 safeguard；risk/safeguard.rs）。正建议停一停的
+    // 也不「建议先用」
+    let guards = super::risk::safeguard::Guards::load(now);
     for tool_v in entries.items() {
         if let Some(td) = tool_v.as_dict() {
             let tid = td.str("id").map(|s| s.to_string()).unwrap_or_default();
+            let table = tools().iter().find(|t| t.name == tid).and_then(|t| Some((t, t.tab()?)));
             if let Some(accs) = td.list("accounts") {
                 for av in accs.items() {
                     if let Some(ad) = av.as_dict() {
@@ -955,9 +960,12 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
                             && risk_per_acct
                                 .get(&(tid.clone(), k.clone()))
                                 .is_some_and(|rd| rd.str("glance").is_some_and(|g| !g.is_empty()));
+                        let guard = table.as_ref().and_then(|(tool, table)| guards.tally(tool, &k, &table.at(&k)));
+                        let slow_down = guards.warn && guard.as_ref().is_some_and(|x| x.back.until.is_some());
                         let rv = risk_per_acct.get(&(tid.clone(), k)).cloned().map_or(V::None, V::Dict);
                         ad.set("risk", rv);
-                        if warn {
+                        ad.set("safeguard", guard.map(|x| x.doc()));
+                        if warn || slow_down {
                             if let Some(ud) = ad.dict("usage") {
                                 ud.set("use_first", V::None);
                             }
@@ -968,6 +976,7 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
         }
     }
     out.set("risk", risk_summary);
+    out.set("safeguard", guards.doc());
     // Claude 墓碑（PROTOCOL 2.2 的顶层 cemetery）：Claude 账号用了多久、哪些被封了；用量用上面读好的那一份折合金额
     out.set("cemetery", super::risk::cemetery::build_claude_cemetery(&c, &cv, now));
     Ok(out)

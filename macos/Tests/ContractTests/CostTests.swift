@@ -760,6 +760,8 @@ func costUnitTests() {
         ("/Users/me/.cca/cost/local.json", .state),
         // 会话用量：这台设备每个会话各花了多少（_gui state 的 cost_sessions）：统计一遍发布一次
         ("/Users/me/.cca/cost/session-usage.json", .state), ("/Users/me/.cca/cost/session-usage.json.tmp", nil),
+        // 触发 SafeGuard 的次数（_gui state 的 safeguard）：多了一次、别的设备又传来了才改写
+        ("/Users/me/.cca/cost/safeguard.json", .state), ("/Users/me/.cca/cost/safeguard.json.tmp", nil),
         // 不带 Team 编号的 remote.json、sync.json 是维护者的服务器（3.6.0 去掉了）留下的；各个 Team 的见 hubFixtureTests
         ("/Users/me/.cca/cost/remote.json", nil), ("/Users/me/.cca/cost/sync.json", nil),
         ("/Users/me/.cca/cost/scan.json", nil), ("/Users/me/.cca/cost/local.json.tmp", nil), ("/Users/me/.cca/cost/.local.json.x1", nil),
@@ -767,7 +769,7 @@ func costUnitTests() {
         ("/Users/me/.cca/cost/usage.json", nil), ("/Users/me/.cca/accounts/a/cost/local.json", nil),
     ]
     let wrong = costCases.filter { CcaWatcher.classify(path: $0.0, homes: homes) != $0.1 }.map(\.0)
-    check("看着 cost/ 里的 local.json、session-usage.json、各个 Team 的 remote.json、sync.json（别的不算）", wrong.isEmpty, wrong.joined(separator: " "))
+    check("看着 cost/ 里的 local.json、session-usage.json、safeguard.json、各个 Team 的 remote.json、sync.json（别的不算）", wrong.isEmpty, wrong.joined(separator: " "))
 
     // 演示模式：时间平移时，每一天的本地日期跟着挪整天（最后一天还是“今天”）
     let raw = Data(#"{"generated_at":1794042000,"x_epoch":5,"cost":{"prices_date":"2026-11-01","days":[{"date":"2026-10-31"},{"date":"2026-11-07"},{"date":"x"}]}}"#.utf8)

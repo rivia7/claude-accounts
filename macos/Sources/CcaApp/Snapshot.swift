@@ -147,9 +147,12 @@ enum Snapshot {
             Scene(name: "browsers") { m in
                 m.openSharing(.browsers)
             },
-            // 「账号风控」页的「风险检测」和「Claude 墓碑」
+            // 「账号风控」页的「风险检测」「SafeGuard」和「Claude 墓碑」
             Scene(name: "risk") { m in
                 m.openRisk(.check)
+            },
+            Scene(name: "safeguard") { m in
+                m.openRisk(.safeguard)
             },
             Scene(name: "cemetery") { m in
                 m.openRisk(.cemetery)

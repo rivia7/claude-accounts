@@ -424,7 +424,7 @@ impl Op {
                 let raw_key = d.str("i")?;
                 match &*raw_key {
                     "default" => Op::RiskSet { key: "default", val: None },
-                    key if key == "intercept" || crate::cmd::risk::settings::watch_key(key).is_some() => {
+                    key if crate::cmd::risk::settings::switch_key(key).is_some() => {
                         let v = if let Some(b) = val("on").and_then(|v| v.as_bool()) {
                             if b {
                                 "on"
@@ -436,7 +436,7 @@ impl Op {
                         } else {
                             return None;
                         };
-                        Op::RiskSet { key: crate::cmd::risk::settings::watch_key(key).unwrap_or("intercept"), val: Some(v.into()) }
+                        Op::RiskSet { key: crate::cmd::risk::settings::switch_key(key)?, val: Some(v.into()) }
                     }
                     other => {
                         let k = crate::cmd::risk::settings::int_knob(other)?;
@@ -1400,6 +1400,22 @@ mod tests {
         let nine: Vec<String> = (1..=9).map(|i| format!(r#""codex:m{i}""#)).collect();
         assert_eq!(route(&format!(r#","c":"code","ms":[{}]"#, nine.join(","))), None, "多于 8 个");
         assert_eq!(route(&format!(r#","c":"code","ms":["codex:{}"]"#, "a".repeat(65))), None, "模型名太长");
+    }
+
+    #[test]
+    fn risk_asks() {
+        let ask = |j: &str| op(&format!(r#"{{"v":1,"op":"risk_set",{j}}}"#));
+        let set = |key, val: &str| Some(Op::RiskSet { key, val: Some(val.into()) });
+        assert_eq!(ask(r#""i":"safeguard","on":false"#), set("safeguard", "off"));
+        assert_eq!(ask(r#""i":"safeguard","m":"default""#), set("safeguard", "default"));
+        assert_eq!(ask(r#""i":"intercept","on":true"#), set("intercept", "on"));
+        assert_eq!(ask(r#""i":"codex","on":true"#), set("codex", "on"));
+        assert_eq!(ask(r#""i":"cooldown","x":15"#), set("cooldown", "15"));
+        for bad in
+            [r#""i":"safeguard""#, r#""i":"safeguard","x":1"#, r#""i":"safeguard","on":"yes""#, r#""i":"Safeguard","on":true"#]
+        {
+            assert_eq!(ask(bad), None, "{bad}");
+        }
     }
 
     #[test]

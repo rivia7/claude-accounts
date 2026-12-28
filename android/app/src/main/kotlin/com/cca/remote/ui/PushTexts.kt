@@ -28,14 +28,15 @@ fun Texts.pushFooter(p: PushState, demo: Boolean): String {
     }
     if (p.allowed == false) lines += "通知已关闭：请点「在系统设置里打开通知」，打开 cca 的通知。"
     lines += if (p.usageNotes) {
-        "额度通知：已配对电脑上的账号 5 小时或本周额度用完时推送一条，到重置时间再推送一条（电脑休眠时也会送达）。"
+        "额度通知：已配对电脑上的账号 5 小时或本周额度用完时推送一条，到重置时间再推送一条（电脑休眠时也会送达）。" +
+            "SafeGuard 通知：Claude 账号触发 SafeGuard、建议停一停时推送一条。"
     } else {
-        "额度用完或恢复时不推送。"
+        "额度用完或恢复、账号触发 SafeGuard 时不推送。"
     }
     if (!p.closedToo && p.unfiltered.isNotEmpty()) {
         lines += "服务器" + quoted(p.unfiltered) + "还不支持这个开关（需要管理员更新服务器）：经它配对的电脑，已关闭的会话仍会推送。"
     }
-    if (p.usageNotes && p.usageless.isNotEmpty()) lines += "服务器" + quoted(p.usageless) + "还不支持额度通知（需要管理员更新服务器）。"
+    if (p.usageNotes && p.usageless.isNotEmpty()) lines += "服务器" + quoted(p.usageless) + "还不支持额度和 SafeGuard 通知（需要管理员更新服务器）。"
     if (p.unsupported.isNotEmpty()) {
         lines += "服务器" + quoted(p.unsupported) + "还不支持推送（需要管理员更新服务器）：经它配对的电脑，只有在 App 打开并接入会话时才能收到通知。"
     }

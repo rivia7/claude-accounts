@@ -63,7 +63,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `cli.usd`：会话里金额每变一分改写一次，App 因为它重新读 `state` 最少隔 20 秒、最后一次变了以后照样读一次；同样只认这个文件名），`core/config.yaml`（内置代理的配置，见 7：
   App 看不见时也要马上重新读 `state`），`cost/local.json`、`cost/session-usage.json`（这台设备上每个会话各花了多少，App 的「会话与评审」，见 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）、`review/log/<会话的 id>.json`（并行评审评完一次就改写，见 2.2 的 `reviews`；只认这个位置，`review/` 里别的文件不算）和各个 Team 的
   `cost/team.<编号>.remote.json`、`cost/team.<编号>.sync.json`（折合金额：这台设备的统计、别的设备经 Team 的服务器同步来的、同步的状态，见 2.2 的 `cost`；
-  编号是 32 个小写十六进制字符；`cost/` 里别的文件不算），`presence/team.<编号>.status.json`（设备统计报没报上去，
+  编号是 32 个小写十六进制字符），`cost/safeguard.json`（触发 SafeGuard 的次数，见 2.2 的 `safeguard`：多了一次、别的设备又传来了才改写；`cost/` 里别的文件不算），
+  `presence/team.<编号>.status.json`（设备统计报没报上去，
   见 2.2 的 `config.hubs`），`risk/local.json`、`risk/team.<编号>.remote.json`（账号风控、「Claude 墓碑」：这台设备的记录和标记、别的设备经 Team 的服务器同步来的，见 2.2 的 `risk`、`cemetery`；
   收到的和上次一样时不改写。`risk/` 里别的文件不算：`sync.json` 每同步一次都改写，`state` 不读它），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
   编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
@@ -164,6 +165,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `risk`（新加的）：有官方账号本地三维风控、同工具多账号关联图谱与 30 天封号墓碑防连坐（`cca [codex|agy] risk`、`_gui state` 的 `config.risk`、账号的 `risk` 和顶层的 `risk`，docs/dev/risk.md）。现在是 1。没有这个字段（旧版 cca）时 App 的「账号风控」页没有「风险检测」（`cemetery` 也没有的，侧栏没有这一页），账号页没有「账号风控」一节。
 - `cemetery`（新加的）：有「Claude 墓碑」（Claude 账号用了多久、哪些被封了：`cca risk cemetery [--json]`、`_gui state` 顶层的 `cemetery`，docs/dev/risk.md「Claude 墓碑」）。现在是 1。没有这个字段（旧版 cca）时 App 的「账号风控」页没有「Claude 墓碑」。
   按套餐、按来源对比，标记套餐和来源（`cca risk mark`）：2.2 的 `cemetery` 里有 `by_plan` 才有；选账号属于哪个 Team（`cca risk mark … team …`）：那一项的 `team_markable` 是 `true` 才有。
+- `safeguard`（新加的）：有每个 Claude 账号触发 SafeGuard 的次数和按次数退避的提醒（`cca risk safeguard [账号…] [--json]`、`_gui state` 顶层和账号的 `safeguard`、`config.risk.safeguard`，docs/dev/risk.md「SafeGuard」）。现在是 1。
+  没有这个字段（旧版 cca）时 App 的「账号风控」页没有「SafeGuard」，账号页没有这一节。
 - `installed`：`~/.cca/config.json` 在不在。为 false 时 App 显示“先在终端里运行 cca install”（可以用终端交接，见 6）。
 - `tools.claude.enabled` 恒为 true；`tools.codex.enabled` = `~/.cca/codex.json` 存在，`tools.agy.enabled` = `~/.cca/agy.json` 存在
   （旧版 cca 没有 `tools.agy`，当作没启用）。`bin` 是找到的 `claude` / `codex` / `agy`，没装为 null。App 只认识的工具才显示，`tools` 里别的键忽略。
@@ -669,6 +672,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   再加上现在的值：终端里能设成别的数；0 写「不限」，`default` 那一项后面写「（默认）」；不认得的项不显示），选了运行 `cca session-limits <项> <数>`。
   以后启动的会话照新的算，已经开着的不受影响。旧版 cca 没有这个字段：App 不显示这一节。
 - `risk`（新加的，hello 有 `risk`）：官方账号的风控策略（`cca risk set`）：`claude` / `codex` / `agy`（新加的，`{"value": true, "default": true}`：这种工具的账号查不查，默认只有 `claude` 是 true；旧版的 cca 没有这三项：三种都查，App 不显示开关）、`intercept`（`{"value": false, "default": false}`：启动前是否拦截出口撞车、跨设备冲突、同仓急切与会话污染；默认不拦，4.1.24 及以前默认拦，App 照 `default` 说。打分、标签、关联不看它；关着时 App 不列下面三项）、`cooldown`（同仓短时切号冷却分钟数，默认 5，0 是不检查）、`travel`（跨国出口跳变拦截窗口分钟数，默认 60，0 是不检查）、`quarantine`（死号近期活跃仓库隔离期小时数，默认 48，0 是不检查）；同时各官方账号有 `accounts[].risk`（0–100 风险评分、等级、疑似封禁、因子与关联账号；没开检测的工具是 null，只有确认过封禁的账号和落在它用过的出口上的账号有），顶层有 `state.risk`（按工具分域的多账号关联边、≥70% 高危关联簇、30 天脱敏封号墓碑与仓库豁免；没开检测的工具只有后两样）。
+  另有 `safeguard`（新加的，hello 有 `safeguard`；`{"value": true, "default": true}`）：Claude 账号触发 SafeGuard 以后提不提醒（`cca risk set safeguard on|off`，顶层的 `safeguard`）。和检测开没开、启动前问不问都没有关系，关掉以后次数照样统计。
 - `reviewer`（新加的）：并行评审请哪个账号、用什么模型（docs/dev/review.md）：打开了并行评审的 Claude Code 会话（启动时带 `--review`：hello 的 `review_launch`；4.1.27 及更早是选了以后 cca 启动的都打开）每做完一轮，请这个 ChatGPT 或 Gemini 账号在旁边看一遍。每一项总在：`tool`（`codex`、`agy`）、
   `id`（账号目录名，同 `tools[].accounts[].id`）、`key`、`name`（账号表的键、给人看的名字）。都是 null 是没选；`key`、`name` 是 null、`tool`、`id` 有是选的账号不在账号表里了（这时不评审，带 `--review` 的启动不了）。
   `model`、`effort`、`fast` 是现在用的模型、思考强度、快速模式，`default` 是没另外设过时的那一份，`choices` 是能换成哪些（`models`、`efforts` 两个字符串数组，`fast` 是有没有快速模式）：
@@ -919,6 +923,28 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - App 的「会话与评审」页页头上「用量」「评审导图」两个切换（记在 App 的设置里，默认用量）：导图照它画，左边是会话（第二行先写是哪个程序：「Codex · 账号 · 目录」）、右边连着请过的评审，圆点是每次的结果。
   导图顶上是「并行评审怎么用」（几句说明，点标题展开、收起：记在 App 的设置里，没点过的还没有评过的会话时展开着）。旧版 cca 没有这个字段：App 不给这个切换。
   手机上的是配对的电脑从这里挑了放上去的（docs/dev/remote.md「手机上的账号」的 `reviews`）。
+
+`safeguard`（顶层和 `tools[].accounts[]` 里各一个，新加的，hello 有 `safeguard`；`cca risk safeguard --json` 给的也是它）：Claude 的 safeguards 拦下来的次数，和按次数退避的提醒（docs/dev/risk.md「SafeGuard」）。只有 Claude 的账号（第三方 API 账号也算）
+有，ChatGPT、Gemini 的账号是 `null`；数字和提醒都由 cca 算好，App 不重算：
+
+```json
+"safeguard": {
+  "today": 2, "week": 3, "month": 5, "total": 12, "last_epoch": 1794041700.46,
+  "kinds": [{"code": "cyber", "text": "网络安全", "count": 9}, {"code": "", "text": "没写类别", "count": 1}],
+  "level": 2, "pause": {"minutes": 30, "until_epoch": 1794043500.46}, "next_minutes": 60, "alert_epoch": 1794041700.46
+}
+```
+
+- 账号的：`today`、`week`、`month`、`total` 是今天、这一周（周一起）、这个月（这台 Mac 的时区）、数得到的全部各几次，这台设备的和别的设备经 Team 的服务器同步来的合在一起，同一次只算一次；`last_epoch` 是最近一次，没触发过是 `null`。
+  没触发过的也有这一项，都是 0。
+- `kinds` 按类别各几次，多的在前：`code` 是官方的类别（`cyber`、`bio`……，还会有新的；空的是没写类别，在最后），`text` 是给人看的说法（不认得的类别就是 `code`）。很早的只留着次数，不在这里，加起来可以比 `total` 少。
+- 退避：第一次触发建议停 15 分钟，每多一次翻一倍，最多 24 小时；安静满一天降一级。`level` 是现在第几级（0 是没有触发过，或者安静了好几天）；`pause` 是现在建议停到什么时候（`until_epoch`）、停多久（`minutes`），过了的、关着提醒的（顶层的 `warn`）是 `null`；
+  `next_minutes` 是再触发一次建议停多久。App 只比时间，不重算。
+- `alert_epoch`：最近一次该弹通知的那一次触发（第 1、2、4、8 级才弹，免得一次一条），没有是 `null`。App 记着弹过的：它比记着的新、`pause` 还没过才弹一条。只是提醒：不拦、不问，也不建议换个账号接着发。
+- 顶层的：`{"on": true, "warn": true, "since_epoch": 1790000000.0, "day_ends_epoch": …, "week_ends_epoch": …, "month_ends_epoch": …, "unattributed": {"today": 0, "week": 0, "month": 1, "total": 1}}`。`on`：数着没有（折合金额关着时会话记录没人读，数不了：
+  以前数到的照样给）；`warn`：提不提醒（`config.risk.safeguard`）；`since_epoch`：从什么时候起的会话记录都看过，还没统计过是 `null`；三个 `…_ends_epoch`：今天、这一周、这个月到什么时候，过了的 App 当成 0 次（没有别的变化时不会重读状态）；
+  `unattributed`：认不出是哪个账号的几次。
+- 只数 Claude Code 写进会话记录里的（包括 Claude App 里的 Claude Code、子代理），网页、Claude App 里的对话看不到。
 
 `cemetery`（顶层，新加的，hello 有 `cemetery`；`cca risk cemetery --json` 给的也是它）：Claude 账号用了多久、哪些被封了（docs/dev/risk.md「Claude 墓碑」）。只算 Claude 的官方账号（第三方 API 账号、ChatGPT、Gemini 的都不算），
 数字都由 cca 算好，App 不重算：

@@ -50,6 +50,10 @@ struct AccountDetailView: View {
                             if !found.account.isAPI, found.account.risk != nil {
                                 AccountRiskSection(peer: found.peer, account: found.account)
                             }
+                            // SafeGuard：触发过几次、建议停到什么时候（Mac App 账号页的同一节：Claude 的账号，第三方 API 账号也有；电脑放上来 safeguard 时有）
+                            if found.account.tool == "claude", let sg = host?.safeguard {
+                                SafeguardSection(peer: found.peer, account: found.account, total: sg, now: now)
+                            }
                             // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时
                             // （fp_can）还能请电脑检测；Team 给的账号、那台电脑是成员的（fp_why 是 admin）说只在管理员设备上检测
                             if found.account.fingerprint != nil || found.account.fingerprintBusy != nil || found.account.fingerprintAdminOnly
@@ -295,6 +299,7 @@ struct Advice: Equatable {
             let when = w.resetsEpoch.map { "，" + Texts.resetText(epoch: $0, now: now) } ?? ""
             return Advice(level: .warn, text: "\(UsageText.window(slot))的额度即将用完（\(Texts.percent(p))\(when)）。可以先换个账号。")
         }
+        if let until = m.safeguardUntil { return Advice(level: .warn, text: Texts.safeguardAdvice(until: until, now: now)) }
         if let old = m.outdatedPlan {
             return Advice(level: .info, text: Texts.outdatedLoginPlan(old, current: a.plan) + "：在电脑上运行 \(Texts.loginCommand(a)) 重新登录后会更新。")
         }

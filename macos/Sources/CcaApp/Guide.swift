@@ -1020,6 +1020,8 @@ struct Advice {
             }
             let top = rk.factors.first.map { "（\($0.title)）" } ?? ""
             return Advice(level: .warn, text: "封号风险高（\(rk.score) 分）\(top)：原因和建议见下面的「账号风控」。")
+        case .safeguard(let until):
+            return Advice(level: .warn, text: Texts.safeguardAdvice(until: until, now: now))
         case .outdatedLoginPlan(let old):
             return Advice(level: .info, text: Texts.outdatedLoginPlan(old, current: a.plan) + "：点用量下方的「重新登录…」更新。")
         case .lowPurity:

@@ -96,6 +96,9 @@ struct HelloDoc: CcaDocument, Equatable {
     var risk: Int?
     /// 有 Claude 墓碑（PROTOCOL 2.1、2.2：`cca risk cemetery`，state 顶层的 `cemetery`）
     var cemetery: Int?
+    /// 有每个 Claude 账号触发 SafeGuard 的次数和按次数退避的提醒（PROTOCOL 2.1、2.2：`cca risk safeguard`，state 顶层和账号的 `safeguard`、
+    /// `config.risk.safeguard`）
+    var safeguard: Int?
     var ccaVersion: String?
     var devMode: Bool
     /// 缺这个字段时当作已安装（不无故显示安装引导）。
@@ -129,7 +132,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case browserSyncNow = "browser_sync_now"
         case edition
         case editionSwitch = "edition_switch"
-        case risk, cemetery
+        case risk, cemetery, safeguard
         case ccaVersion = "cca_version"
         case devMode = "dev_mode"
         case installed
@@ -174,6 +177,7 @@ struct HelloDoc: CcaDocument, Equatable {
         editionSwitch = c.int(.editionSwitch)
         risk = c.int(.risk)
         cemetery = c.int(.cemetery)
+        safeguard = c.int(.safeguard)
         ccaVersion = c.string(.ccaVersion)
         devMode = c.bool(.devMode) ?? false
         installed = c.bool(.installed) ?? true

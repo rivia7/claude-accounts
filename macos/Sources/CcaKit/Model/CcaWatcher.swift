@@ -5,7 +5,7 @@ import Foundation
 /// 收：accounts.json、codex.json、agy.json、config.json、*/usage.json、*/health.json、accounts/*/cli-<数字>.json（命令行会话的登记）、
 /// accounts/*/fingerprint.json、fingerprint.lock（模型检测的结论、这台设备上正在检测 / 排着队）、fingerprint/claims.json（别的设备正在检测哪些账号）、
 /// accounts/*/browser.json（账号的浏览器：自动同步在后台存了、没存成）、
-/// cost/ 里的 local.json、session-usage.json（会话用量：每个会话各花了多少）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
+/// cost/ 里的 local.json、session-usage.json（会话用量：每个会话各花了多少）、safeguard.json（触发 SafeGuard 的次数）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
 /// （折合金额，cost/ 里别的文件不算）、
 /// presence/team.<编号>.status.json（设备统计报没报上去）、review/log/<会话>.json（并行评审评完一次）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
 /// 也是读 state，但限着频率，见 liveChanged），
@@ -44,7 +44,7 @@ final class CcaWatcher: @unchecked Sendable {
         "kernels/cca-chromium/current.json", "kernels/cca-chromium/version.json",
     ]
     /// `cost/` 下面的：这台设备的统计（别的设备经各个 Team 的服务器同步来的、同步的状态见 `teamFile`）
-    private static let costPaths: Set<String> = ["local.json", "session-usage.json"]
+    private static let costPaths: Set<String> = ["local.json", "session-usage.json", "safeguard.json"]
 
     /// 一个变化的路径该触发什么（纯函数，测试用）。homes 是 ~/.cca 的几种写法（原样、解析过链接的）。
     static func classify(path: String, homes: [String]) -> Trigger? {

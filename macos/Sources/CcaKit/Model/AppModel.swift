@@ -18,8 +18,8 @@ enum SidebarItem: Hashable, Sendable {
     /// 共享与同步，两样（SharingView，页上切换）：Team（这台设备在哪些 Team 里、加入和新建 Team、管理员的设备和账号）；浏览器（这台 Mac 上每个账号
     /// 的浏览器放在一起看，各自能改、能一起备份、一起开关自动同步）。有其中一样就有这一项（AppModel.sharingPageAvailable）
     case sharing
-    /// 账号风控，两样（RiskView，页上切换）：风险检测（风险评分、账号之间的关联、30 天的封号记录）；Claude 墓碑（Claude 账号用了多久、哪些被封了、
-    /// 花了多少）。有其中一样就有这一项（AppModel.riskPageAvailable）
+    /// 账号风控，三样（RiskView，页上切换）：风险检测（风险评分、账号之间的关联、30 天的封号记录）；SafeGuard（每个 Claude 账号触发过几次、建议停到
+    /// 什么时候）；Claude 墓碑（Claude 账号用了多久、哪些被封了、花了多少）。有其中一样就有这一项（AppModel.riskPageAvailable）
     case risk
     case clientUpdates
 
@@ -31,9 +31,9 @@ enum SharingView: String, Sendable, CaseIterable {
     case team, browsers
 }
 
-/// 「账号风控」页看哪一样（AppModel.riskView，记在 App 的设置里，默认风险检测）：风险检测，还是 Claude 墓碑
+/// 「账号风控」页看哪一样（AppModel.riskView，记在 App 的设置里，默认风险检测）：风险检测、触发 SafeGuard 的次数，还是 Claude 墓碑
 enum RiskView: String, Sendable, CaseIterable {
-    case check, cemetery
+    case check, safeguard, cemetery
 }
 
 enum ActivityKind: Sendable, Equatable {
@@ -353,22 +353,23 @@ final class AppModel {
         selection = .sharing
     }
 
-    /// 「账号风控」页看风险检测还是 Claude 墓碑（默认风险检测）。界面上用 riskViewShown
+    /// 「账号风控」页看哪一样（默认风险检测）。界面上用 riskViewShown
     var riskView: RiskView = .check {
         didSet {
             guard riskView != oldValue else { return }
             defaults.set(riskView.rawValue, forKey: Prefs.riskView)
         }
     }
-    /// 有没有「账号风控」那一页：有风险检测，或者有 Claude 墓碑
-    var riskPageAvailable: Bool { riskAvailable || cemeteryAvailable }
-    /// 给不给「风险检测」「Claude 墓碑」的切换
-    var riskViewSwitchable: Bool { riskAvailable && cemeteryAvailable }
-    /// 实际显示的（只有一样时就是它）；设置里的不改
-    var riskViewShown: RiskView {
-        if !cemeteryAvailable { return .check }
-        return riskAvailable ? riskView : .cemetery
+    /// 「账号风控」页现在有哪几样（照切换上的先后）：旧版 cca 少几样
+    var riskViews: [RiskView] {
+        (riskAvailable ? [.check] : []) + (safeguardAvailable ? [.safeguard] : []) + (cemeteryAvailable ? [.cemetery] : [])
     }
+    /// 有没有「账号风控」那一页
+    var riskPageAvailable: Bool { !riskViews.isEmpty }
+    /// 给不给那几样的切换
+    var riskViewSwitchable: Bool { riskViews.count > 1 }
+    /// 实际显示的（设置里的那一样没有时是第一样）；设置里的不改
+    var riskViewShown: RiskView { riskViews.contains(riskView) ? riskView : riskViews.first ?? .check }
     /// 打开「账号风控」，看着 view 那一样（账号页的「查看全部账号」）
     func openRisk(_ view: RiskView) {
         riskView = view
@@ -524,7 +525,7 @@ final class AppModel {
         static let costSessionOrder = "cost.sessions.order"
         /// 「会话与评审」页看哪一样（SessionsView：usage、map）
         static let sessionsView = "sessions.view"
-        /// 「共享与同步」页看哪一样（SharingView：team、browsers）、「账号风控」页看哪一样（RiskView：check、cemetery）
+        /// 「共享与同步」页看哪一样（SharingView：team、browsers）、「账号风控」页看哪一样（RiskView：check、safeguard、cemetery）
         static let sharingView = "sharing.view"
         static let riskView = "risk.view"
         /// 评审导图顶上的「并行评审怎么用」点过没有：open、closed（没点过的没有这一项：照有没有评过的会话）
@@ -2203,6 +2204,8 @@ final class AppModel {
 
     var riskAvailable: Bool { hello?.risk == 1 && state?.risk != nil }
     var cemeteryAvailable: Bool { (hello?.cemetery ?? 0) >= 1 && state?.cemetery != nil }
+    /// 有触发 SafeGuard 的次数（PROTOCOL 2.2 的 `safeguard`）
+    var safeguardAvailable: Bool { (hello?.safeguard ?? 0) >= 1 && state?.safeguard != nil }
     var cemeterySort: CemeterySortOrder = .recent
     /// 「分组对比」按套餐还是按来源；换了就回到全部账号
     var cemeteryAxis: CemeteryAxis = .plan {
@@ -2220,6 +2223,7 @@ final class AppModel {
     private(set) var riskInterceptPending: Bool? = nil
     private(set) var riskKnobPending: [RiskSettings.KnobKey: Int] = [:]
     private(set) var riskWatchPending: [ToolID: Bool] = [:]
+    private(set) var safeguardWarnPending: Bool? = nil
     private(set) var riskBusy = false
 
     /// 启动前检不检查（默认不检查，只评分；正在改的照要改成的）。三项时间间隔只在它开着时用，界面上也只在那时列
@@ -2249,6 +2253,25 @@ final class AppModel {
             self.finish(res, failureTitle: "修改 \(Texts.product(t)) 账号的风控检测失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
             await self.loadState()
             self.riskWatchPending[t] = nil
+        }
+    }
+
+    /// 触发 SafeGuard 以后提不提醒（正在改的照要改成的）；旧版 cca 没有这个开关
+    var safeguardWarnOn: Bool { safeguardWarnPending ?? riskSettings?.safeguard?.value ?? false }
+
+    /// 正建议停一停的有几个账号（侧栏右边的标签）
+    func safeguardPaused(now: Double) -> Int { accounts(.claude).filter { $0.safeguard?.pausedUntil(now: now) != nil }.count }
+
+    func setSafeguardWarn(_ on: Bool) {
+        guard phase == .ready, let client, riskSettings?.safeguard != nil, safeguardWarnPending == nil, on != safeguardWarnOn else { return }
+        safeguardWarnPending = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.riskSafeguard(on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改「\(Texts.safeguardWarnLabel)」失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.safeguardWarnPending = nil
         }
     }
 
@@ -4858,7 +4881,7 @@ final class AppModel {
         case .remoteSessions?:
             if !remoteAvailable { selection = .office }
         case .sharing?:
-            // 侧栏只在两样里有一样时列这一页（下面的账号风控也是）
+            // 侧栏只在几样里有一样时列这一页（下面的账号风控也是）
             if !sharingPageAvailable { selection = .office }
         case .risk?:
             if !riskPageAvailable { selection = .office }

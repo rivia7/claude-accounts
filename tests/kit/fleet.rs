@@ -70,6 +70,12 @@ pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// 现在是中午（12 点多）的时区，给 `TZ` 用：一两个小时以内的事都是今天的，不用管测试是几点跑的
+pub fn noon_tz() -> String {
+    let hour = (now() as i64).div_euclid(3600).rem_euclid(24);
+    format!("NOO{}", hour - 12) // POSIX 的写法：时区在 UTC 西边几个小时
+}
+
 /// 设备上的 curl：请求照发（真的 curl、真的服务器），顺手记下来——~/curl.argv 是每次的命令行（查凭证从不出现在命令行里），
 /// ~/sent/<第几个>.json 是签过名的请求（不用签名的 GET 是空的），.op 是哪个接口，.reply 是服务器回的内容，.code 是它回的状态码（回来了才有：没发出去是 0）。
 /// ~/reply/<接口> 在时不发，照它回（第一行是状态码，后面是回的内容）：扮演还不认这个接口的旧服务器

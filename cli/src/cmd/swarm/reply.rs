@@ -5,6 +5,7 @@
 //! - agy：`<gemini_dir>/antigravity-cli/brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl`（同上；没有时照开场白里的记号找）
 
 use crate::cmd::fingerprint::sample::{classify, claude_slug};
+use crate::cmd::risk::safeguard;
 use crate::core::model::cdir;
 use crate::core::tool::{tools, Using};
 use crate::py::fs;
@@ -49,8 +50,7 @@ pub struct Flag {
 impl Flag {
     /// 看板上、给领队的那半句：「被 Claude 的 safeguards 拦下（网络安全），这个会话往后都换成 Claude Opus 4.8」
     pub fn said(&self) -> String {
-        let cat =
-            if self.category.is_empty() { String::new() } else { format!("（{}）", super::route::category_text(&self.category)) };
+        let cat = if self.category.is_empty() { String::new() } else { format!("（{}）", safeguard::kind_text(&self.category)) };
         if !self.to.is_empty() {
             format!("被 Claude 的 safeguards 拦下{cat}，这个会话往后都换成 {}", super::route::model_label(&self.to))
         } else if self.paused {

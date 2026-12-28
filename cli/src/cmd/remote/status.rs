@@ -26,6 +26,7 @@ use crate::cmd::cost::API_WHO;
 use crate::cmd::gui::{gui_snapshot_for_phone, is_private_ver, update_check_file, ver_key};
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, presence_aid, spawn_background};
+use crate::cmd::risk::safeguard::{nth_today, until_text};
 use crate::cmd::settings::home_tilde;
 use crate::cmd::usage::dicts;
 use crate::core::model::parse_key;
@@ -39,7 +40,7 @@ use crate::py::proc::{getenv, Cmd as Proc, In, Out};
 use crate::py::time::{strftime_local, time};
 use crate::py::R;
 use crate::server::{LATER_MAX, LATER_SPAN, STATUS_BLOB};
-use crate::{dict, re};
+use crate::{dict, list, re};
 use std::collections::HashMap;
 
 /// 没变的话多久再放一次：服务器只在内存里存着（重启就没了），手机也照放的时间说这是多久以前的
@@ -76,6 +77,8 @@ struct Acct {
     cost: Option<[Dict; 4]>,
     /// 挡住它的额度窗口（exhausted）
     used: Vec<(&'static str, Option<f64>)>,
+    /// 触发 SafeGuard 以后要提醒的（slow_down）
+    slow: Option<Slow>,
     /// 「恢复默认别名」能改回的 Team 给的别名（快照里账号的 team_aliases，照加入 Team 的先后）：只给能远程管理的手机（doc_for）
     aliases: Vec<TeamAlias>,
     /// 账号的浏览器和桌面 App 用不用出口所在地的时区（快照里账号的 exit_tz）：能切换的（can.exit_tz：macOS 上的官方账号）才有；
@@ -1326,6 +1329,20 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
     if let Some(r) = snap.dict("config").and_then(|c| c.dict("risk")) {
         d.set("risk_settings", V::Dict(r));
     }
+    // 触发 SafeGuard 的次数（快照顶层的 safeguard）：数没数着（`on`）、提不提醒（`warn`）、从什么时候起（`since`）；`ends` 是今天、这一周、
+    // 这个月到什么时候（过了的，手机当成 0 次：电脑睡着时放着的还是昨天的）；`none` 是认不出哪个账号的一共几次。旧版的 cca 没有这一项
+    if let Some(g) = snap.dict("safeguard") {
+        let s = dict! { "on" => flag(&g, "on"), "warn" => flag(&g, "warn") };
+        if let V::Int(t) = epoch(&g, "since_epoch") {
+            s.set("since", t);
+        }
+        s.set("ends", ["day_ends_epoch", "week_ends_epoch", "month_ends_epoch"].iter().map(|k| epoch(&g, k)).collect::<Vec<V>>());
+        let none = g.dict("unattributed").and_then(|u| number(&u, "total")).map_or(0, |n| n.clamp(0.0, 1e9) as i64);
+        if none > 0 {
+            s.set("none", none);
+        }
+        d.set("safeguard", s);
+    }
     if let Some(u) = update {
         d.set("update", u);
     }
@@ -1821,11 +1838,50 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
         }
         d.set("fpb", e);
     }
+    // 触发 SafeGuard 的次数、建议停到什么时候（快照里的 safeguard，risk/safeguard.rs）：触发过的才写
+    if let Some(sg) = a.dict("safeguard").and_then(|g| guard_of(&g)) {
+        d.set("sg", sg);
+    }
     // 账号风控评分与因子明细（快照里的 risk）：脱敏去掉邮箱、IP、端口后放给手机
     if let Some(rk) = a.dict("risk").and_then(|r| acct_risk_of(&r)) {
         d.set("risk", rk);
     }
     d
+}
+
+/// 触发 SafeGuard 的类别最多给几类
+const GUARD_KINDS: usize = 6;
+
+/// 一个账号触发 SafeGuard 的次数（快照的 accounts[].safeguard，PROTOCOL 2.2）给手机的那一份：`d`、`w`、`m`、`t` 是今天、本周、本月、一共；`last`
+/// 最近一次；`k` 是各类 `[编号, 说法, 几次]`；`until`、`mins` 是建议停到什么时候、停多久（过了的没有），`next` 是再触发一次停多久。没触发过的是 None
+fn guard_of(g: &Dict) -> Option<Dict> {
+    let n = |d: &Dict, k: &str| number(d, k).map_or(0, |n| n.clamp(0.0, 1e9) as i64);
+    if n(g, "total") == 0 {
+        return None;
+    }
+    let out = dict! { "d" => n(g, "today"), "w" => n(g, "week"), "m" => n(g, "month"), "t" => n(g, "total"), "next" => n(g, "next_minutes") };
+    if let V::Int(t) = epoch(g, "last_epoch") {
+        out.set("last", t);
+    }
+    let kinds: Vec<V> = g
+        .list("kinds")
+        .map(|l| l.items())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(V::as_dict)
+        .take(GUARD_KINDS)
+        .map(|k| V::List(list![text(&k, "code", 40), text(&k, "text", 40), n(&k, "count")]))
+        .collect();
+    if !kinds.is_empty() {
+        out.set("k", kinds);
+    }
+    if let Some(p) = g.dict("pause") {
+        if let V::Int(t) = epoch(&p, "until_epoch") {
+            out.set("until", t);
+            out.set("mins", n(&p, "minutes"));
+        }
+    }
+    Some(out)
 }
 
 const RISK_FACTORS_MAX: usize = 8;
@@ -2317,6 +2373,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                     ])
                 }),
                 used: exhausted(&a, now),
+                slow: a.dict("safeguard").and_then(|g| slow_down(&g, now)),
                 name,
                 aliases,
                 tz: a.dict("can").filter(|c| flag(c, "exit_tz")).map(|_| flag(&a, "exit_tz")),
@@ -2855,6 +2912,66 @@ fn usage_note(
     d
 }
 
+/// 一个账号触发 SafeGuard 以后要提醒的：哪一次（最近一次该弹通知的那一次的时间，risk/safeguard.rs 的 `Backoff::alert`）、建议停到什么时候
+/// （过了的、关着提醒的是 None）、今天第几次
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slow {
+    alert: f64,
+    until: Option<f64>,
+    today: i64,
+}
+
+/// 快照里账号的 safeguard；没触发过的是 None
+fn slow_down(g: &Dict, now: f64) -> Option<Slow> {
+    let until = g.dict("pause").and_then(|p| number(&p, "until_epoch")).filter(|t| *t > now);
+    let today = number(g, "today").map_or(0, |n| n.clamp(0.0, 1e9) as i64);
+    Some(Slow { alert: number(g, "alert_epoch")?, until, today })
+}
+
+/// 触发 SafeGuard 的，这一轮要推的：第几个账号、记在 noted 里的键、建议停到什么时候。推过的接着记在 keep 里：同一次的不再推，建议停的时候过了
+/// 也记着（再触发时不一定要弹，那时说的还是这一次）
+fn slow_plan(p: &[u8], accts: &[&Acct], noted: &Dict, keep: &Dict) -> Vec<(usize, String, f64)> {
+    let mut out = Vec::new();
+    for (i, a) in accts.iter().enumerate() {
+        let Some(s) = &a.slow else { continue };
+        let key = format!("{}/safeguard", a.tag(p));
+        match (number(noted, &key).filter(|t| *t >= s.alert - 0.5), s.until) {
+            (Some(t), _) => keep.set(key.as_str(), t),
+            (None, Some(until)) => out.push((i, key, until)),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// 触发 SafeGuard 的通知的编号：同一个 Team 里几台电脑说的是同一次时一样（经 Team 对过次数的都会推），手机上只剩一条
+fn slow_id(p: &[u8], salt: Option<&str>, aid: Option<&str>, atag: &str, alert: f64) -> String {
+    let ms = ((alert * 1000.0).round() as i64).to_string();
+    match (salt, aid) {
+        (Some(salt), Some(aid)) => tag(salt.as_bytes(), &["safeguard", aid, &ms]),
+        _ => tag(p, &["safeguard", atag, &ms]),
+    }
+}
+
+/// 会话编号的位置上写的：触发 SafeGuard 的通知和会话无关
+const NO_SESSION: &str = "00000000000000000000000000000000";
+
+/// 触发 SafeGuard 的通知（封给手机的，docs/dev/push.md「触发 SafeGuard 的通知」）。写成会话里的通知那样（没有 `kind`，`sid` 是空的那一个）、另带
+/// `safeguard`：手机照 `safeguard` 自己写字、点了打开那个账号；旧版的 App 不认它，照 title、subtitle、body 显示（写了 `kind` 的它解不开，
+/// 只剩固定的那一句）
+fn slow_note(id: &str, a: &Acct, atag: &str, aid: Option<String>, machine: &str, today: i64, until: f64, now: f64) -> Dict {
+    let about =
+        dict! { "account" => atag, "tool" => a.tool.as_str(), "name" => a.name.as_str(), "today" => today, "until_epoch" => until };
+    if let Some(aid) = aid {
+        about.set("aid", aid);
+    }
+    dict! {
+        "v" => 1, "id" => id, "sid" => NO_SESSION, "at" => now.floor() as i64, "machine" => machine, "safeguard" => about,
+        "title" => "触发了 SafeGuard", "subtitle" => format!("{} · {}", a.name, a.label),
+        "body" => format!("{}建议停到 {} 再用", nth_today(today), until_text((until * 1000.0) as i64, now)),
+    }
+}
+
 /// 新用完的一个额度窗口（这一轮要推的）
 struct Fresh {
     acct: usize,
@@ -2965,6 +3082,21 @@ fn publish_peer(srv: &Server, peer: &Peer, p: &[u8], accts: &[&Acct], cx: &Ctx, 
         match srv.post("push_note", &dict! { "pid" => pid, "id" => f.id.as_str(), "note" => note }, TIMEOUT)? {
             // 手机没要额度的通知、服务器没开推送（sent 是 false）也记上：之后打开了，也不补推以前用完的
             Ok(_) => keep.set(f.key.as_str(), f.anchor),
+            Err(e) if old_server(&e) => {
+                st.set("old", now);
+                break;
+            }
+            Err(_) => {} // 下一轮再推
+        }
+    }
+    // 触发 SafeGuard 的：一样推成了才记上
+    for (i, key, until) in slow_plan(p, accts, &st.dict("noted").unwrap_or_default(), &keep) {
+        let (a, atag) = (accts[i], accts[i].tag(p));
+        let Some(s) = &a.slow else { continue };
+        let id = slow_id(p, salt, aid(a).as_deref(), &atag, s.alert);
+        let note = crypto::note_seal(p, pid, &slow_note(&id, a, &atag, aid(a), machine, s.today, until, now))?;
+        match srv.post("push_note", &dict! { "pid" => pid, "id" => id, "note" => note }, TIMEOUT)? {
+            Ok(_) => keep.set(key, s.alert),
             Err(e) if old_server(&e) => {
                 st.set("old", now);
                 break;
@@ -5115,6 +5247,101 @@ mod tests {
         let sealed = crypto::note_seal(&P, &"ab".repeat(16), &n).unwrap();
         assert!(sealed.str("c").unwrap().len() <= crate::server::PUSH_BLOB, "服务器收得下");
         assert!(!json::dumps(&V::Dict(n), json::Fmt::new().utf8().compact()).contains("example.com"));
+    }
+
+    /// 快照里账号的 safeguard（PROTOCOL 2.2）
+    fn guarded(today: i64, alert: f64, until: Option<f64>) -> Dict {
+        let kind = |code: &str, text: &str, n: i64| V::Dict(dict! { "code" => code, "text" => text, "count" => n });
+        dict! {
+            "today" => today, "week" => 3, "month" => 5, "total" => 12, "last_epoch" => alert + 0.46,
+            "kinds" => vec![kind("cyber", "网络安全", 9), kind("", "没写类别", 1)], "level" => 2,
+            "pause" => until.map(|t| dict! { "minutes" => 30, "until_epoch" => t }), "next_minutes" => 60, "alert_epoch" => alert,
+        }
+    }
+
+    fn guarded_snap(rows: Vec<Dict>) -> Dict {
+        let rows: Vec<V> = rows.into_iter().map(V::Dict).collect();
+        let tool = dict! { "id" => "claude", "label" => "Claude Code", "accounts" => rows };
+        dict! {
+            "tools" => vec![V::Dict(tool)],
+            "safeguard" => dict! {
+                "on" => true, "warn" => true, "since_epoch" => NOW - 9e6, "day_ends_epoch" => NOW + 100.0, "week_ends_epoch" => NOW + 200.0,
+                "month_ends_epoch" => NOW + 300.5, "unattributed" => dict! { "today" => 0, "week" => 0, "month" => 1, "total" => 2 },
+            },
+        }
+    }
+
+    #[test]
+    fn safeguard_for_the_phone() {
+        let json_of = |d: &Dict| json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact());
+        let a = acct(V::None, V::None);
+        a.set("safeguard", guarded(2, NOW - 60.0, Some(NOW + 1740.5)));
+        let quiet = acct(V::None, V::None);
+        quiet.set(
+            "safeguard",
+            dict! { "today" => 0, "week" => 0, "month" => 0, "total" => 0, "kinds" => List::new(), "pause" => V::None },
+        );
+        let snap = guarded_snap(vec![a, quiet, acct(V::None, V::None)]);
+        let accts = accounts(&snap, NOW);
+        assert_eq!(
+            json_of(&accts[0].row.dict("sg").unwrap()),
+            format!(
+                r#"{{"d":2,"w":3,"m":5,"t":12,"next":60,"last":{},"k":[["cyber","网络安全",9],["","没写类别",1]],"until":{},"mins":30}}"#,
+                NOW as i64 - 60,
+                NOW as i64 + 1740
+            )
+        );
+        assert!(accts[1].row.get("sg").is_none() && accts[2].row.get("sg").is_none(), "没触发过的、旧版的不写");
+        let host = host_of(&snap, Switches::of(None), &[], None, None);
+        let n = NOW as i64;
+        assert_eq!(
+            json_of(&host.dict("safeguard").unwrap()),
+            format!(r#"{{"on":true,"warn":true,"since":{},"ends":[{},{},{}],"none":2}}"#, n - 9_000_000, n + 100, n + 200, n + 300)
+        );
+        assert!(host_of(&dict! {}, Switches::of(None), &[], None, None).get("safeguard").is_none());
+    }
+
+    #[test]
+    fn safeguard_notes_back_off() {
+        let (t0, until) = (NOW - 60.0, NOW + 1740.0);
+        let round = |g: Dict, noted: &Dict| {
+            let a = acct(V::None, V::None);
+            a.set("safeguard", g);
+            let accts = accounts(&guarded_snap(vec![a]), NOW);
+            let keep = Dict::new();
+            let due = slow_plan(&P, &accts.iter().collect::<Vec<_>>(), noted, &keep);
+            (keep, due)
+        };
+        let (keep, due) = round(guarded(2, t0, Some(until)), &Dict::new());
+        assert!(keep.is_empty() && due.len() == 1 && due[0].2 == until);
+        assert!(round(guarded(2, t0, None), &Dict::new()).1.is_empty(), "关着提醒的不推");
+        assert!(round(guarded(2, t0, Some(NOW - 1.0)), &Dict::new()).1.is_empty(), "建议停的时候过了：不补推");
+        // 推过的：同一次的不再推，过了建议停的时候也记着，再触发时没到该弹的那一级还是它
+        let noted = dict! { due[0].1.as_str() => t0 };
+        for g in [guarded(2, t0, Some(until)), guarded(0, t0, None), guarded(3, t0, Some(NOW + 9000.0))] {
+            let (keep, due) = round(g, &noted);
+            assert!(due.is_empty() && number(&keep, &noted.keys()[0]) == Some(t0));
+        }
+        assert_eq!(round(guarded(4, NOW - 1.0, Some(until)), &noted).1.len(), 1, "该弹的下一次");
+
+        let accts = accts_of(&[acct(V::None, V::None)]);
+        let a = &accts[0];
+        let atag = a.tag(&P);
+        let n = slow_note("0123456789abcdef", a, &atag, Some("aa".repeat(16)), "box", 2, until, NOW);
+        assert!(n.get("kind").is_none() && n.str("sid").as_deref() == Some(NO_SESSION), "旧版的 App 也显示得出来");
+        assert_eq!(n.str("subtitle").unwrap().to_string(), "工作 · Claude Code");
+        let body = n.str("body").unwrap().to_string();
+        assert!(body.starts_with("今天第 2 次，建议停到 ") && body.ends_with(" 再用"), "{body}");
+        let about = n.dict("safeguard").unwrap();
+        assert_eq!((about.str("account").unwrap().to_string(), about.at("today").as_int()), (atag.clone(), Some(2)));
+        let sealed = crypto::note_seal(&P, &"ab".repeat(16), &n).unwrap();
+        assert!(sealed.str("c").unwrap().len() <= crate::server::PUSH_BLOB, "服务器收得下");
+        assert!(!json::dumps(&V::Dict(n), json::Fmt::new().utf8().compact()).contains("example.com"));
+        // 同一个 Team 里几台电脑说的是同一次：编号一样；没有 Team 的盐时按配对算
+        let id = |p: &[u8], salt, aid| slow_id(p, salt, aid, &atag, t0);
+        assert_eq!(id(&P, Some("s"), Some("a")), id(&[8; 32], Some("s"), Some("a")));
+        assert_ne!(id(&P, None, None), id(&[8; 32], None, None));
+        assert_ne!(id(&P, None, None), slow_id(&P, None, None, &atag, t0 + 0.001));
     }
 
     #[test]

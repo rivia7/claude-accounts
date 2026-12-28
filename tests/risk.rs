@@ -10,14 +10,16 @@
 //! 7. 手机远程启动（`LAUNCH` -> `risk_confirm` / `risk_blocked` -> 带 `"g"` 重试放行）与远程管理（`MANAGE` `risk_set` / `risk_unmute` / `risk_ban` / `risk_unban`）；
 //! 8. Claude 墓碑（`cca risk cemetery`、`gui-state` 的 `cemetery`、放给手机的那一份）：哪些算已封号、哪些只是移出删除了，用了多久、花了多少；
 //!    移出、删除以后补标记的（命令行、手机上、经 Team 传到别的设备）只算进这里的统计，不拦别的账号；人标的套餐、来源（`cca risk mark`、
-//!    手机的 `risk_mark`、经 Team 传；在几个 Team 里的只传给给这个账号的那一个），和照它们分开的统计、存活率的曲线。
+//!    手机的 `risk_mark`、经 Team 传；在几个 Team 里的只传给给这个账号的那一个），和照它们分开的统计、存活率的曲线；
+//! 9. 触发 SafeGuard 以后的提醒：启动前、列表、报告（怎么数在 tests/cost_view.rs 的 `safeguard_counts`，几台设备合计在 tests/presence.rs 的
+//!    `cost_sync_safeguard`，手机上的在 tests/kit/phone.rs 的 `accounts_reach_the_phone`）。
 
 use kit::fleet::{self, CliSession, Device, Server, Team};
 use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module, Need};
 use kit::json::{self, Style, Value};
 use kit::relay::{self, parsed, secs, Base, Popen, SpecPeer};
-use kit::{case, crypto, obj, pki, spec};
+use kit::{case, crypto, obj, pki, safeguard, spec};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -34,6 +36,7 @@ pub const MODULE: Module = Module {
         case!(state_keeps_out_of_guarded_folders).needs(GUARDED),
         case!(structured_ban_detection_no_false_positives),
         case!(headless_helpers_skip_soft_asks_but_keep_hard_blocks),
+        case!(safeguard_reminders),
         case!(team_dual_channel_e2e_sync_and_cross_device).needs(PS),
         case!(marks_go_to_the_team_that_gives_the_account),
         case!(a_big_team_arrives_in_one_round),
@@ -1519,9 +1522,16 @@ fn remote_launch_and_manage_risk_flow(t: &mut Ctx) {
     assert_eq!(m_codex["ok"].as_bool(), Some(true), "{m_codex}");
     let m_claude = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "claude", "on" => false });
     assert_eq!(m_claude["ok"].as_bool(), Some(true), "{m_claude}");
+    let m_quiet = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "safeguard", "on" => false });
+    assert_eq!(
+        (m_quiet["ok"].as_bool(), m_quiet["text"].str()),
+        (Some(true), "触发 SafeGuard 后不再提醒，次数照样统计"),
+        "{m_quiet}"
+    );
     let m_vim = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "vim", "on" => true });
     assert_eq!((m_vim["ok"].as_bool(), m_vim["code"].str()), (Some(false), "bad"), "{m_vim}");
-    assert_eq!(a.config()["risk"], obj! { "intercept" => true, "cooldown" => 15, "codex" => true, "claude" => false });
+    let all = obj! { "intercept" => true, "cooldown" => 15, "codex" => true, "claude" => false, "safeguard" => false };
+    assert_eq!(a.config()["risk"], all);
     let m_def = manage(obj! { "v" => 1, "op" => "risk_set", "i" => "default" });
     assert_eq!(m_def["ok"].as_bool(), Some(true), "{m_def}");
     assert_eq!(a.config().get("risk"), None);
@@ -1780,6 +1790,72 @@ fn headless_helpers_skip_soft_asks_but_keep_hard_blocks(t: &mut Ctx) {
         assert_eq!(rc_burn, 1, "{flag:?} 不得绕过烧毁出口强拦：err={err_burn} ev={ev_burn}");
         assert!(ev_burn.contains("\"code\":\"risk_burned_exit\""), "{flag:?} ev={ev_burn}");
     }
+}
+
+/// 触发 SafeGuard 以后的提醒：启动前在终端里说一句（不拦、不问，第三方 API 账号也说），`cca ls` 里那个账号后面、`cca risk` 里各一句。和检测哪些账号、
+/// 启动前检不检查没有关系；没人看着的会话不说；`cca risk set safeguard off` 以后都不说，次数照样统计
+fn safeguard_reminders(t: &mut Ctx) {
+    let d = t.tmp("cca-risk-safeguard-");
+    let bob = "bob(bob@example.com)";
+    let gw = obj! { "base_url" => "https://api.example.com/anthropic", "node" => "", "id" => "gw" };
+    let mut dev = Device::new(&d.join("box"), "box", &obj! { Device::KEY => "US-A", bob => "US-B", "gw" => gw });
+    enable_risk(&mut dev);
+    dev.env.insert("TZ".to_string(), fleet::noon_tz());
+    dev.login(Some("uuid-alice"));
+    dev.login_as(Some("uuid-bob"), bob);
+    dev.ok(&["risk", "set", "claude", "off"]);
+    let ago = |secs: f64| ((fleet::now() - secs) * 1000.0) as i64;
+    safeguard::session(&dev.home, "s-alice", Some("uuid-alice"), &[ago(600.0), ago(120.0)]);
+    safeguard::session(&dev.home, "s-bob", Some("uuid-bob"), &[ago(7200.0)]);
+    let marks = dev.cca.join("accounts").join(kit::sandbox::ident("gw"));
+    std::fs::create_dir_all(&marks).unwrap();
+    fsx::write(
+        marks.join("sessions.jsonl"),
+        format!("{{\"sid\":\"sess-gw0\",\"at\":{},\"source\":\"startup\"}}\n", fleet::now() - 300.0),
+    );
+    safeguard::session(&dev.home, "sess-gw0", None, &[ago(60.0)]);
+    dev.cost_sync(true);
+
+    // 启动前要说的那几句
+    let warns = |key: &str, env: &[(&str, &str)]| -> String {
+        let out = dev.ok_with(&["risk-preflight", "cli", key, "", "", "", "", "--", "--model", "x"], "", env);
+        assert_eq!(eval_sh_var(&out, "RK_STATE"), "ok", "只提醒，不拦、不问：{out}");
+        assert!(out.contains("RK_ARGS=(--model x)"), "{out}");
+        eval_sh_var(&out, "RK_WARNS")
+    };
+    let says = |text: &str, want: &str| assert!(regex::Regex::new(want).unwrap().is_match(text), "没有「{want}」：{text}");
+    let clock = "建议停到 [0-9]{2}:[0-9]{2}";
+    says(
+        &warns(Device::KEY, &[]),
+        &format!("「alice」触发了 SafeGuard，今天第 2 次，{clock} 再用；别把同样的内容再发一遍，换个说法或者开一个新会话"),
+    );
+    says(&warns("gw", &[]), &format!("「gw」触发了 SafeGuard，今天第 1 次，{clock} 再用"));
+    assert_eq!(warns(bob, &[]), "()", "两小时以前的那一次：建议停的 15 分钟早过了");
+    for flag in ["CCA_REVIEWER", "CCA_IOS_HELPER", "CCA_SWARM_WORKER"] {
+        assert_eq!(warns(Device::KEY, &[(flag, "x")]), "()", "{flag}：没人看着");
+    }
+
+    // 列表里那个账号后面、报告里
+    let listed = |env: &[(&str, &str)]| dev.ok_with(&["rows", "140"], "", env);
+    let quiet = listed(&[("CCA_RISK", "off")]);
+    assert_eq!(listed(&[]).matches("触发 SafeGuard，建议停到").count(), 2, "alice 和 gw：{}", listed(&[]));
+    let report = || dev.ok(&["risk"]);
+    says(&report(), &format!("触发 SafeGuard：今天 2 次 · 本周 2 次 · 本月 2 次 · 历史 2 次，{clock}（cca risk safeguard）"));
+    says(&report(), "触发 SafeGuard：今天 1 次 · 本周 1 次 · 本月 1 次 · 历史 1 次（cca risk safeguard）");
+
+    // 关掉提醒：都不说了，次数还在；默认是开的，打开、恢复默认以后不写进 config.json
+    let conf = || dev.config().get("risk").cloned();
+    assert_eq!(dev.ok(&["risk", "set", "safeguard", "off"]), "触发 SafeGuard 后不再提醒，次数照样统计\n");
+    assert_eq!(conf(), Some(obj! { "claude" => false, "safeguard" => false }));
+    assert_eq!((warns(Device::KEY, &[]).as_str(), listed(&[])), ("()", quiet));
+    says(&report(), "触发 SafeGuard：今天 2 次 · 本周 2 次 · 本月 2 次 · 历史 2 次（cca risk safeguard）");
+    says(&dev.ok(&["risk", "set"]), "触发 SafeGuard 后提醒（safeguard）：off（默认 on");
+    assert_eq!(dev.ok(&["risk", "set", "safeguard", "on"]), "触发 SafeGuard 后会提醒：越频繁，建议停得越久\n");
+    assert_eq!(conf(), Some(obj! { "claude" => false }));
+    dev.ok(&["risk", "set", "safeguard", "off"]);
+    dev.ok(&["risk", "set", "default"]);
+    assert_eq!(conf(), None);
+    says(&warns(Device::KEY, &[]), "今天第 2 次");
 }
 
 /// Claude 墓碑（`cca risk cemetery`、`gui-state` 的 `cemetery`、放给手机的那一份）：标记过已封号的才算封了，移出、删除的另外列；说不出用了多久的

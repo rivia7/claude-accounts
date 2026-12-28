@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -28,6 +29,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,10 +61,13 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.CostDevice
 import com.cca.remote.kit.CostHitBase
@@ -667,20 +672,30 @@ fun CostGranularityPicker(days: Boolean, onChange: (Boolean) -> Unit) = Segmente
 
 /** 一排分段按钮（「周」「日」，会话用量的「按时间」「按金额」，「用量」「评审导图」）：options 是值和按钮上的字，spoken 是读屏说的这一排管什么。
  *  各段一样宽、放得下最长的字：M3 照各段最窄能有多宽来分（中文最窄只有一个字，四个字的「评审导图」被裁掉），照字的固有宽度又多算了
- *  给勾选图标留的 26dp（两排按钮在一行里放不下）；所以量出最长的字，加上按钮两边各 12dp 和 2dp 的余量 */
+ *  给勾选图标留的 26dp（两排按钮在一行里放不下）；所以量出最长的字，加上按钮两边各 12dp 和 2dp 的余量。
+ *  这一排只有 32dp 高、字不折行：系统的字号最多跟到 1.2 倍，360dp 宽的手机上三段的（「Claude 墓碑」那一排）也放得下（iPhone 的分段按钮不跟字号） */
 @Composable
 fun <T> SegmentedChoice(options: List<Pair<T, String>>, selected: T, spoken: String, onChange: (T) -> Unit) {
-    val measurer = rememberTextMeasurer()
-    val widest = with(LocalDensity.current) { options.maxOf { measurer.measure(it.second, Type.footnote, maxLines = 1, softWrap = false).size.width }.toDp() }
-    SingleChoiceSegmentedButtonRow(Modifier.height(32.dp).semantics { contentDescription = spoken }) {
-        options.forEachIndexed { i, (v, t) ->
-            SegmentedButton(
-                selected = selected == v,
-                onClick = { onChange(v) },
-                shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                modifier = Modifier.widthIn(min = widest + 26.dp),
-                icon = {},
-            ) { Text(t, style = Type.footnote, maxLines = 1, softWrap = false) }
+    val now = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(now.density, minOf(now.fontScale, 1.2f))) {
+        val measurer = rememberTextMeasurer()
+        val widest = with(LocalDensity.current) { options.maxOf { measurer.measure(it.second, Type.footnote, maxLines = 1, softWrap = false).size.width }.toDp() }
+        SingleChoiceSegmentedButtonRow(Modifier.height(32.dp).semantics { contentDescription = spoken }) {
+            options.forEachIndexed { i, (v, t) ->
+                SegmentedButton(
+                    selected = selected == v,
+                    onClick = { onChange(v) },
+                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                    modifier = Modifier.widthIn(min = widest + 26.dp),
+                    icon = {},
+                ) { Text(t, Modifier.wrapContentHeight(unbounded = true), style = segmentText, maxLines = 1, softWrap = false) }
+            }
         }
     }
 }
+
+/** 分段按钮上的字：一排里有中文也有纯英文的（「风险检测」「SafeGuard」）时两种高低要齐。英文字体上下的留白比中文的小，照各自的高度居中，英文的
+ *  高出 2dp；行高定成一样、多出来的照字体上下的比例分，差不到半个 dp。按钮里留给字的只有 16dp 高，比这一行矮：用的地方不限高、照中间放
+ *  （wrapContentHeight），不然中文的下沿被切掉，字号大了切得更多 */
+private val segmentText =
+    Type.footnote.copy(lineHeight = 20.sp, lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Proportional, LineHeightStyle.Trim.None))

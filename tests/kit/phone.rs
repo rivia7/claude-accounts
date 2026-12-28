@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 595;
+pub const KIT_CHECKS: u32 = 605;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -377,6 +377,16 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             // 状态栏记下的这次合计花了多少（分；row_of 的 usd）、两个会话里只有一个记下了（usd_n）
             ("usd", Value::from(342)),
             ("usd_n", Value::from(1)),
+            // 触发 SafeGuard 的次数（guard_of）：不认得的类别没给说法时手机用编号，说法清理过，不是一类几次的不要
+            (
+                "sg",
+                obj! {
+                    "d" => 2, "w" => 3, "m" => 5, "t" => 12, "next" => 60, "last" => now - 300.0, "until" => now + 1500.0, "mins" => 30,
+                    "k" => list![
+                        list!["cyber", "网络安全\u{202e}", 9], list!["zz_new", "", 2], list!["", "没写类别", 1], "bad", list!["bio", "生物", 0]
+                    ]
+                },
+            ),
             // 其中放在远程会话里的那一个花了多少（分；row_of 的 ss）：编号不像、负的手机不认
             ("ss", obj! { "ab".repeat(16) => 125, "zz" => 1, "cd".repeat(16) => -5 }),
             ("cost", cost),
@@ -421,12 +431,23 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     // 从没测过出口（{}）；第三方 API 的模型
     let bob = patched(
         row('b', "bob", "codex", "logged_in", bob_usage),
-        &[("net", obj! {}), ("model", Value::from("model-x\u{202e}")), ("port", Value::from("weird")), ("usd", Value::from(100))],
+        &[
+            ("net", obj! {}),
+            ("model", Value::from("model-x\u{202e}")),
+            ("port", Value::from("weird")),
+            ("usd", Value::from(100)),
+            // 一共 0 次：手机当没触发过
+            ("sg", obj! { "d" => 1, "t" => 0 }),
+        ],
     );
     // 过时了、换了节点测的出口（纯净度到 100 为止）
     let carol = patched(
         row('c', "carol", "claude", "logged_out", usage(win(100.0, now + 60.0), Value::Null)),
-        &[("net", obj! { "result" => "ok", "stale" => true, "applies" => false, "trust" => 140 })],
+        &[
+            ("net", obj! { "result" => "ok", "stale" => true, "applies" => false, "trust" => 140 }),
+            // 以前触发过几次，建议停的时候过了
+            ("sg", obj! { "d" => -1, "t" => 4, "until" => now - 5.0 }),
+        ],
     );
     let dave =
         row('d', "dave", "claude", "logged_in", usage(win(99.6, now + 600.0), obj! { "utilization" => 100.0, "reset" => true }));
@@ -544,6 +565,10 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
         "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "android" => "3.7.9\u{202e}", "remote" => true, "allow" => "view", "cost_line" => true,
+        // 触发 SafeGuard 的次数，整机的那几样（host_of 的 safeguard）：今天、这一周、这个月到什么时候
+        "safeguard" => obj! {
+            "on" => true, "warn" => false, "since" => now - 2592000.0, "ends" => list![now + 3600.0, now + 172800.0, Value::Null], "none" => 2
+        },
         // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）；并行评审启动时才打开（review_launch，旧版的没有）
         "inline" => true, "lan" => false, "review_launch" => 1,
         // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
@@ -714,6 +739,39 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "used" => list!["额度用完了", who, "5 小时的额度用完了，22:20 恢复"],
                 "used_tomorrow" => list!["额度用完了", who, "本周的额度用完了，明天 01:20 恢复"],
                 "back" => list!["额度恢复了", who, "5 小时的额度恢复了，可以接着用了"]
+            }
+        },
+    );
+    // 触发 SafeGuard 的通知（status.rs 的 slow_note 封的那种：没有 kind，会话编号是假的，另带 safeguard）：字在手机上照它写；说不清是哪个账号、停到
+    // 什么时候的和没更新的 App 一样，照宿主写的字
+    let gnote = |patch: &[(&str, Value)]| {
+        let about = obj! {
+            "account" => &atag, "tool" => "claude", "name" => "alice", "today" => 2, "until_epoch" => now + 1500.0, "aid" => &uaid
+        };
+        let doc = obj! {
+            "v" => 1, "id" => crypto::token_hex(8), "sid" => "0".repeat(32), "at" => now, "machine" => "box", "safeguard" => patched(about, patch),
+            "title" => "宿主写的标题", "subtitle" => "alice · Claude", "body" => "宿主写的"
+        };
+        spec::note_seal(&p, &pid, &doc)
+    };
+    let (late, titled) = (Value::from(now - 1.0), "触发了 SafeGuard");
+    v.insert(
+        "safeguard",
+        obj! {
+            "p" => hx(&p), "pid" => &pid, "now" => now, "account" => &atag, "aid" => &uaid, "until" => now + 1500.0,
+            "note" => gnote(&[]),
+            // 零点以前触发的：不说今天第几次
+            "tomorrow" => gnote(&[("today", Value::from(0)), ("until_epoch", Value::from(now + 4.0 * 3600.0))]),
+            // 送到时建议停的时候已经过了
+            "late" => gnote(&[("until_epoch", late.clone())]),
+            "bare" => gnote(&[("today", Value::Null), ("until_epoch", late), ("name", Value::Null), ("aid", Value::from("x"))]),
+            "bad_account" => gnote(&[("account", Value::from("ABC"))]),
+            "no_until" => gnote(&[("until_epoch", Value::Null)]),
+            "want" => obj! {
+                "note" => list![titled, who, "今天第 2 次，建议停到 21:45 再用"],
+                "tomorrow" => list![titled, who, "建议停到 明天 01:20 再用"],
+                "late" => list![titled, who, "今天第 2 次"],
+                "bare" => list![titled, "来自「Mac mini」 · Claude", "别把同样的内容再发一遍"]
             }
         },
     );
@@ -1824,6 +1882,11 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("risk set claude off |grant= |"), "{}", said());
     relay::join_gap();
+    // 触发 SafeGuard 以后提不提醒：那台机器运行 cca risk set safeguard on|off
+    let r = g.run(&["manage", &pid, "risk_set", "safeguard", "off"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("risk set safeguard off |grant= |"), "{}", said());
+    relay::join_gap();
     // 并行评审请哪个账号：那台机器运行 cca reviewer 工具:账号目录名（按账号的编号找回），做完说 cca 说的那句（邮箱去掉）；Claude 账号是被评审的
     let r = g.run(&["manage", &pid, "reviewer", &bob]);
     assert_eq!(
@@ -2264,7 +2327,7 @@ pub fn pushes_reach_the_phone(t: &mut Ctx, phone: &Phone) {
 /// 手机上的「账号」页和额度的通知（docs/dev/remote.md「手机上的账号」、docs/dev/push.md「额度的通知」）：box 上 alice 的 5 小时
 /// 额度用完了、半分钟后重置。App 的协议核心列会话时连这台机器的账号一起取回（名字、用量、用完了没有：`AccountStatus.exhausted`）；
 /// 登记推送时带着 usage，用完的那一条 box 马上推、恢复的那一条服务器到点推，像通知扩展那样解开、字在手机上写（`UsageText`）。
-/// 登记时不带 usage（手机上关掉了这种通知）就不推，再打开又推
+/// 登记时不带 usage（手机上关掉了这种通知）就不推，再打开又推。最后是触发 SafeGuard 的次数和通知
 pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     let gw = Gateway::start(&t.tmp("cca-push-"), Knobs::default());
     let push = vec!["--push".to_string(), gw.url(), "--push-pin".to_string(), gw.pin.clone()];
@@ -2337,6 +2400,9 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
         (list![true, true], list![false, false], list![false, false]),
         "{st}"
     );
+    // 触发 SafeGuard 以后提不提醒（config.json 里没写：提醒）；alice 没触发过
+    assert_eq!((rs["safeguard"].clone(), acct["safeguard"].clone()), (list![true, true], Value::Null), "{st}");
+    assert_eq!((st["safeguard"]["on"].clone(), st["safeguard"]["ends"].list().len()), (Value::Bool(true), 3), "{st}");
     // 并行评审请哪个账号（config.json 里没写：关着；手机写回的是 [状态, 工具, 账号的编号]）；关着的没有模型可换，一个会话都没评过
     assert_eq!(st["reviewer"], list!["off", Value::Null, Value::Null], "{st}");
     assert_eq!(
@@ -2415,6 +2481,50 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
         g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && r["status"]["problems"].list().len() == 1)
     });
     assert_eq!((closed["status"]["problems"].clone(), closed["status"]["update"].str()), (list![invalid], "3.8.1"), "{closed}");
+    // 触发 SafeGuard（docs/dev/push.md「触发 SafeGuard 的通知」）：box 数到 alice 刚触发了两次（cost/safeguard.json）。推来一条，字在手机上写
+    a.env.remove("CCA_RISK");
+    let last = (fleet::now() * 1000.0) as i64 - 60_000;
+    let until = (last + 1_800_000) as f64 / 1000.0;
+    let hits = obj! { "e" => obj! { "cyber" => list![last - 600_000, last] } };
+    let book = obj! {
+        "v" => 1, "since" => fleet::now() - 259_200.0, "own" => obj! { "claude:alice@example.com" => hits }, "far" => obj! {}
+    };
+    std::fs::create_dir_all(a.cca.join("cost")).unwrap_or_else(|e| panic!("{e}"));
+    fsx::write(a.cca.join("cost").join("safeguard.json"), json::dumps(&book, &Style::default()));
+    relay::publish(&a);
+    let slow = opened(&g, &fx, &gw.sandbox.wait_seen(4, secs(30)).remove(3).body);
+    let sg = &slow["safeguard"];
+    assert_eq!(relay::cols(sg, &["account", "aid", "tool", "name"]), list![acct["id"].str(), acct["aid"].str(), "claude", "alice"]);
+    assert!(
+        (sg["until_epoch"].f64() - until).abs() < 1.0 && slow["sid"].str().is_empty() && slow["sound"].str() == "ask",
+        "{slow}"
+    );
+    // 半夜跑的时候，前一次可能是昨天的
+    let nth = if sg["today"].f64() > 0.0 { format!("今天第 {} 次，", sg["today"].f64()) } else { String::new() };
+    let body = format!("{nth}建议停到 {} 再用", utc_back_time(until, fleet::now()));
+    assert_eq!(slow["card"], list!["触发了 SafeGuard", "来自「box」 · alice · Claude", body]);
+    // 「账号风控」页、账号页上的次数；同一次的不再推，关了提醒以后次数照样有、不建议停
+    let counted = |what: &str, warn: bool| {
+        relay::publish(&a);
+        wait_for(what, secs(30), || {
+            let on = Value::Bool(warn);
+            g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && r["status"]["safeguard"]["warn"] == on)
+        })
+    };
+    let on = counted("手机看到触发 SafeGuard 的次数", true);
+    let one = &relay::only(&on["status"]["accounts"])["safeguard"];
+    assert_eq!(
+        (one["n"][3].f64(), one["mins"].f64(), one["next"].f64(), one["kinds"].clone()),
+        (2.0, 30.0, 60.0, list![list!["cyber", "网络安全", 2]]),
+        "{on}"
+    );
+    fsx::write(a.cca.join("config.json"), "{\"risk\": {\"safeguard\": false}}");
+    let off = counted("手机看到关了提醒", false);
+    let quiet = &relay::only(&off["status"]["accounts"])["safeguard"];
+    assert_eq!((quiet["n"][3].f64(), quiet["until"].clone()), (2.0, Value::Null), "{off}");
+    assert_eq!(off["status"]["risk_settings"]["safeguard"], list![false, true], "{off}");
+    std::thread::sleep(secs(2));
+    assert_eq!(gw.sandbox.seen().len(), 4, "同一次触发只推一条");
 }
 
 /// 假的界面 App（status.rs 的 watched 照进程认：~/Applications/cca.app/Contents/MacOS/cca 在跑）：拷一份 /bin/sleep 过去起着，丢掉时停掉

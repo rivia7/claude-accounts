@@ -131,9 +131,10 @@ struct RiskRef: Hashable {
     let pid: String
 }
 
-/// 「账号风控」页看哪一样（Mac App 的 RiskView；这里的 RiskView 是那一页。AppModel.riskMode 记着，默认风险检测）：风险检测，还是 Claude 墓碑
+/// 「账号风控」页看哪一样（Mac App 的 RiskView；这里的 RiskView 是那一页。AppModel.riskMode 记着，默认风险检测）：风险检测、触发 SafeGuard 的次数，
+/// 还是 Claude 墓碑
 enum RiskMode: String {
-    case check, cemetery
+    case check, safeguard, cemetery
 }
 
 /// 「会话与评审」页看哪一样（Mac App 的 SessionsView；这里的 SessionsView 是「远程会话」页。AppModel.sessionsMode 记着，默认用量）：每个会话在做什么、折合多少，还是并行评审评过哪些会话、
@@ -540,4 +541,7 @@ extension HostStatus {
 
     /// 几个账号要留意（高风险、疑似封号、已封号、在关联度过高的一组里）
     var riskHigh: Int { accounts.filter { !$0.isAPI && $0.risk?.needsWarning == true }.count }
+
+    /// 触发了 SafeGuard、正建议停一停的有几个账号
+    func safeguardPaused(now: Double) -> Int { accounts.filter { $0.safeguard?.pausedUntil(now: now) != nil }.count }
 }

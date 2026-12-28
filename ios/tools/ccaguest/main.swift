@@ -110,7 +110,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "tz": a.exitTz ?? NSNull(), "tz_diff": a.exitDiff.map { ["t": $0.text, "muted": $0.muted] as [String: Any] } ?? NSNull(),
                 "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
                 "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fp_why": a.fingerprintWhy ?? NSNull(),
-                "fpb": busyJSON(a.fingerprintBusy), "browser": browserJSON(a.browser), "risk": accountRiskJSON(a.risk)]
+                "fpb": busyJSON(a.fingerprintBusy), "browser": browserJSON(a.browser), "risk": accountRiskJSON(a.risk),
+                "safeguard": safeguardJSON(a.safeguard)]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
         l.map { x -> [Any] in
@@ -148,7 +149,22 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm,
             "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk),
-            "cemetery": hostCemeteryJSON(s.cemetery)]
+            "cemetery": hostCemeteryJSON(s.cemetery), "safeguard": hostSafeguardJSON(s.safeguard)]
+}
+
+/// 一个账号触发 SafeGuard 的次数：解开、清理以后的样子（n 是今天、本周、本月、一共，kinds 是 [编号, 说法, 几次]；没触发过、旧版的宿主不给是 null）
+func safeguardJSON(_ g: AccountSafeguard?) -> Any {
+    guard let g else { return NSNull() }
+    return ["n": [g.counts.today, g.counts.week, g.counts.month, g.counts.total], "last": g.lastEpoch ?? NSNull(),
+            "kinds": g.kinds.map { [$0.code, $0.text, $0.count] as [Any] }, "until": g.untilEpoch ?? NSNull(), "mins": g.minutes,
+            "next": g.nextMinutes] as [String: Any]
+}
+
+/// 触发 SafeGuard 的次数，整机的那几样（ends 是今天、这一周、这个月到什么时候；旧版的宿主不给是 null）
+func hostSafeguardJSON(_ g: HostSafeguard?) -> Any {
+    guard let g else { return NSNull() }
+    return ["on": g.on, "warn": g.warn, "since": g.sinceEpoch ?? NSNull(),
+            "ends": [g.dayEndsEpoch ?? NSNull(), g.weekEndsEpoch ?? NSNull(), g.monthEndsEpoch ?? NSNull()] as [Any], "none": g.unattributed] as [String: Any]
 }
 
 /// 那台电脑的并行评审请哪个账号：解开、清理以后的样子（[状态, 工具, 账号的编号]；旧版的宿主不给是 null）
@@ -260,6 +276,7 @@ func riskSettingsJSON(_ r: HostRiskSettings?) -> Any {
     for (k, item) in r.watch {
         out[k] = [item.value, item.defaultValue] as [Any]
     }
+    if let g = r.safeguard { out["safeguard"] = [g.value, g.defaultValue] as [Any] }
     return out
 }
 
@@ -481,6 +498,9 @@ case "push-open":
         j["usage"] = ["event": u.event.rawValue, "account": u.account, "aid": u.aid, "tool": u.tool, "name": u.name, "window": u.slot.rawValue,
                       "resets_epoch": u.resetsEpoch ?? NSNull()] as [String: Any]
     }
+    if let g = n.safeguard {
+        j["safeguard"] = ["account": g.account, "aid": g.aid, "tool": g.tool, "name": g.name, "today": g.today, "until_epoch": g.untilEpoch] as [String: Any]
+    }
     print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
     finish(0)
 case "attach":
@@ -632,7 +652,7 @@ case "manage":
     //   browser_restore 编号 备份的编号 [--granted] | browser_config 编号 team|own|set [机型 系统] [--granted] |
     //   browser_kernel 编号 on|off | browser_sync [编号] on|off | browser_backup_all | browser_sync_now [编号] |
     //   relay router|local 代号|direct | relay_prefer router|local | relay_speed router|local 代号 |
-    //   relay_ip router|local 代号 [IP…] | relay_test router|local
+    //   relay_ip router|local 代号 [IP…] | relay_test router|local | risk_set 工具|intercept|safeguard on|off | risk_set 项 数 | risk_set default
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
@@ -695,6 +715,8 @@ case "manage":
             op = .riskDefault
         } else if rest.count >= 2, rest[0] == "intercept", ["on", "off"].contains(rest[1]) {
             op = .riskIntercept(on: rest[1] == "on")
+        } else if rest.count >= 2, rest[0] == "safeguard", ["on", "off"].contains(rest[1]) {
+            op = .riskSafeguard(on: rest[1] == "on")
         } else if rest.count >= 2, HostRiskSettings.watchKeys.contains(rest[0]), ["on", "off"].contains(rest[1]) {
             op = .riskWatch(tool: rest[0], on: rest[1] == "on")
         } else if rest.count >= 2, let n = Int(rest[1]) {

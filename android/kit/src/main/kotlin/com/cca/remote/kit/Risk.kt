@@ -5,7 +5,7 @@ package com.cca.remote.kit
 
 /**
  * 那台电脑上启动前风控拦截的策略设置（宿主的 risk_settings，同 PROTOCOL 2.2 的 config.risk）：
- * 远程管理的菜单与「账号风控」页里改它（ManageOp.RiskWatch、RiskIntercept、RiskKnob、RiskDefault）
+ * 远程管理的菜单与「账号风控」页里改它（ManageOp.RiskWatch、RiskIntercept、RiskSafeguard、RiskKnob、RiskDefault）
  */
 data class HostRiskSettings(
     /** 启动前检不检查、有风险先问（默认不检查；4.1.24 及以前的 cca 默认检查）。评分不看它，三项间隔只在它开着时用 */
@@ -13,6 +13,8 @@ data class HostRiskSettings(
     val items: Map<String, IntItem>,
     /** 哪种工具的官方账号查（键是工具；默认只有 Claude）。4.1.20 及以前的 cca 没有这几项：空的，三种都查、没有开关 */
     val watch: Map<String, BoolItem> = emptyMap(),
+    /** Claude 账号触发 SafeGuard 以后提不提醒（默认提醒；和检测、启动前的检查无关）。旧版的 cca 没有这一项：null，也不给开关 */
+    val safeguard: BoolItem? = null,
 ) {
     data class BoolItem(
         val value: Boolean,
@@ -65,7 +67,7 @@ data class HostRiskSettings(
 
     val isCustom: Boolean
         get() = intercept.value != intercept.defaultValue || items.values.any { it.value != it.defaultValue } ||
-            watch.values.any { it.value != it.defaultValue }
+            watch.values.any { it.value != it.defaultValue } || safeguard?.let { it.value != it.defaultValue } == true
 
     companion object {
         /** 哪种工具的官方账号查：一种工具一个开关，照界面上列工具的先后 */
@@ -88,7 +90,7 @@ data class HostRiskSettings(
             for (k in watchKeys) {
                 BoolItem.fromJson(d[k])?.let { watch[k] = it }
             }
-            return HostRiskSettings(ic, items, watch)
+            return HostRiskSettings(ic, items, watch, BoolItem.fromJson(d["safeguard"]))
         }
     }
 }

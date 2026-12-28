@@ -55,6 +55,8 @@ struct AccountDetail: View {
                         if a.can.fingerprint || a.fingerprint != nil || a.canWhy["fingerprint"] == .teamAdmin { FingerprintSection(account: a) }
                         // 账号风控（风险评分、原因和建议、疑似封号的确认、关联的账号；官方账号整行）
                         if !a.isAPI, a.risk != nil { RiskSection(account: a) }
+                        // SafeGuard：触发过几次、建议停到什么时候（整行；Claude 的账号，第三方 API 账号也有）
+                        if model.safeguardAvailable, a.safeguard != nil { SafeguardSection(account: a) }
                         // Team 给的账号：在哪些设备上用（整行，不进并排的两栏）
                         if a.can.devices { DevicesSection(account: a) }
                         // 邮箱助手：收登录邮件的 Gmail、最近的登录邮件、在浏览器里打开 / 复制验证码（整行）

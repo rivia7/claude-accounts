@@ -165,19 +165,22 @@ func riskTests() async {
     await riskPageTests()
 }
 
-/// 「账号风控」页：两样，风险检测（`hello.risk`、`state.risk`）和 Claude 墓碑（`hello.cemetery`、`state.cemetery`），有一样就有这一页
+/// 「账号风控」页：三样，风险检测（`hello.risk`、`state.risk`）、触发 SafeGuard 的次数（`hello.safeguard`、`state.safeguard`）和 Claude 墓碑
+/// （`hello.cemetery`、`state.cemetery`），有一样就有这一页
 @MainActor private func riskPageTests() async {
     check("侧栏那一行：有封号记录时说几条，没有时说这一页有什么",
-          Texts.riskSidebarSubtitle(tombstones: 2, check: true, cemetery: true) == "2 条封号记录"
-          && Texts.riskSidebarSubtitle(tombstones: 0, check: true, cemetery: true) == "风险检测、Claude 墓碑"
-          && Texts.riskSidebarSubtitle(tombstones: 0, check: true, cemetery: false) == "风险评分、账号关联"
-          && Texts.riskSidebarSubtitle(tombstones: 0, check: false, cemetery: true) == "Claude 墓碑")
+          Texts.riskSidebarSubtitle(tombstones: 2, views: [.check, .safeguard, .cemetery]) == "2 条封号记录"
+          && Texts.riskSidebarSubtitle(tombstones: 0, views: [.check, .safeguard, .cemetery]) == "风险检测、SafeGuard、Claude 墓碑"
+          && Texts.riskSidebarSubtitle(tombstones: 0, views: [.check, .cemetery]) == "风险检测、Claude 墓碑"
+          && Texts.riskSidebarSubtitle(tombstones: 0, views: [.check]) == "风险评分、账号关联"
+          && Texts.riskSidebarSubtitle(tombstones: 0, views: [.cemetery]) == "Claude 墓碑")
 
     // 页上切换看哪一样：记在设置里，下次打开还是它
     let prefs = MemoryPrefs()
     let m = makeModel(fixtureTransport(), prefs: prefs)
     await m.start()
-    check("两样都有：能切换，默认看风险检测", m.riskPageAvailable && m.riskViewSwitchable && m.riskViewShown == .check && prefs.string(forKey: "risk.view") == nil)
+    check("三样都有：能切换，默认看风险检测", m.riskPageAvailable && m.riskViewSwitchable && m.riskViews == [.check, .safeguard, .cemetery]
+          && m.riskViewShown == .check && prefs.string(forKey: "risk.view") == nil)
     m.riskView = .cemetery
     check("切到 Claude 墓碑，记下来", m.riskViewShown == .cemetery && prefs.string(forKey: "risk.view") == "cemetery")
     m.shutdown()
@@ -188,11 +191,12 @@ func riskTests() async {
     check("账号页的「查看全部账号」：打开这一页、看着风险检测", again.selection == .risk && again.riskViewShown == .check && prefs.string(forKey: "risk.view") == "check")
     again.shutdown()
 
-    // 只有一样的（旧版 cca）：不给切换，看的就是它，设置里的不改；两样都没有的没有这一页
-    guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }), let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }) else {
+    // 只有一样的（旧版 cca）：不给切换，看的就是它，设置里的不改；都没有的没有这一页
+    guard let newer = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }), let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }) else {
         check("夹具", false)
         return
     }
+    let hello = newer.replacingOccurrences(of: #" "safeguard": 1,"#, with: "")
     let noCemetery = hello.replacingOccurrences(of: #" "cemetery": 1,"#, with: "")
     let noRisk = hello.replacingOccurrences(of: #" "risk": 1,"#, with: "")
     let neither = noCemetery.replacingOccurrences(of: #" "risk": 1,"#, with: "")
@@ -212,5 +216,7 @@ func riskTests() async {
     let check1 = await shown(noCemetery, .cemetery), tombs = await shown(noRisk, .check), none = await shown(neither, .check)
     check("4.1.19～4.1.21 的 cca（没有 Claude 墓碑）：只看风险检测", check1 == (true, false, .check, .cemetery), "\(check1)")
     check("只有 Claude 墓碑的：只看它", tombs == (true, false, .cemetery, .check), "\(tombs)")
-    check("两样都没有的旧版 cca：没有这一页，回到总览", !none.page && !none.switchable, "\(none)")
+    check("都没有的旧版 cca：没有这一页，回到总览", !none.page && !none.switchable, "\(none)")
+    let two = await shown(hello, .safeguard)
+    check("4.1.22～4.1.30 的 cca（没有 SafeGuard 的次数）：两样，设置里留着的那一样没有时看风险检测", two == (true, true, .check, .safeguard), "\(two)")
 }

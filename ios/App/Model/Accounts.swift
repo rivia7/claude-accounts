@@ -52,7 +52,7 @@ enum AccountFlag: Hashable {
 /// 一个账号现在怎么样，照 Mac App 的总览（Employee、Diagnosis.all，先后也照它）：登录的问题（没登录、登错号、登录失效）挡住别的一切；
 /// 不然端口连不上、节点选错了、出口有问题、额度用完是问题（在用时头条总是在用，问题跟在后面；没在用时是那个问题，没有问题是空闲），快用完、没装桌面 App、
 /// 纯净度偏低、可能泄露、没检测过出口是小标记，套餐过时只在账号页那句话里说；建议先用（本周额度快重置了、还剩不少）只在没有挡路的问题
-/// （端口、出口、额度、纯净度、泄露；套餐过时、没装 App、没检测过不挡）、5 小时的额度也不紧的时候
+/// （端口、出口、额度、风控、触发了 SafeGuard 正建议停一停、纯净度、泄露；套餐过时、没装 App、没检测过不挡）、5 小时的额度也不紧的时候
 struct AccountMood: Equatable {
     let busy: Bool
     let trouble: AccountTrouble?
@@ -67,6 +67,8 @@ struct AccountMood: Equatable {
     let checked: [AccountFingerprint.Model]
     /// 总览高信噪比风控短标签（仅高风险、疑似封禁、已封禁或高危关联簇非空；低/中风险与登录异常时为 nil，避免满屏狼来了）
     let riskGlance: String?
+    /// 触发了 SafeGuard，建议停到什么时候（Mac App 的 Employee.safeguardUntil）：没有、过了的是 nil；登录有问题时也不说
+    let safeguardUntil: Double?
 
     var nearLimit: Bool { flags.contains(.nearLimit) }
 
@@ -86,10 +88,12 @@ struct AccountMood: Equatable {
             useFirst = nil
             checked = []
             riskGlance = nil
+            safeguardUntil = nil
             return
         }
         checked = a.fingerprint?.models.filter(\.compared) ?? []
         riskGlance = a.risk.flatMap { $0.needsWarning ? Texts.nonEmpty($0.glance) : nil }
+        safeguardUntil = a.safeguard?.pausedUntil(now: now)
         var trouble: AccountTrouble?
         var flags: [AccountFlag] = []
         // 端口池的实况（那台电脑的界面 App 查的）排在出口检测前面（Mac App 的 Diagnosis 一样）
@@ -112,7 +116,7 @@ struct AccountMood: Equatable {
         self.trouble = trouble
         self.flags = flags
         let blocked = trouble != nil || flags.contains { $0 == .nearLimit || $0 == .lowPurity || $0 == .leak }
-            || a.risk?.needsWarning == true
+            || a.risk?.needsWarning == true || safeguardUntil != nil
         let f = a.usage?.useFirst.flatMap { $0.isActive(now: now) ? $0 : nil }
         useFirst = !blocked && !a.fiveHourPressed(now: now) ? f : nil
     }
