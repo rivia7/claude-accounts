@@ -676,13 +676,31 @@ fn private_releases_leave_no_tag_here(t: &mut Ctx) {
     assert_eq!(lab.there("origin", &name), "");
 }
 
-/// 回归有没过的（它的退出码是 1）：照它最后那一行说，停下，什么都没发
+/// 回归有没过的（它的退出码是 1）：说出是哪几条（在哪一节）、它们自己说了什么，过了的不说；停下，什么都没发。
+/// 没跑起来的（编不出来）没有哪一条没过：最后几行都打出来
 fn a_failed_regression_stops_it(t: &mut Ctx) {
     let lab = Lab::whole(t);
-    fsx::write(lab.repo.join("tests/regress.sh"), "echo '没过的 1 条'\necho '12 passed, 1 failed'\nexit 1\n");
-    lab.commit("要发的");
-    let r = lab.sh(&format!("./release.sh '{NOTES}'"));
-    assert_eq!((r.code, r.err.as_str()), (1, "✗ 回归测试没通过：12 passed, 1 failed\n"), "{}", r.out);
+    let failed = r#"echo '== 3c  4 秒（1/2，4 秒了）'
+echo 'PASS  甲'
+echo 'FAIL  乙   [grep -q x]'
+[ -z "$DEBUG_OUT" ] || printf '      | 第一行\n      ✗ grep -q x\n'
+echo 'PASS  丙'
+echo '      别的'
+echo '== unit  16 秒（2/2，20 秒了）'
+echo 'FAIL  丁   [suite_ok ding]'
+printf '没过的 2 条：\n  [3c] FAIL  乙   [grep -q x]\n  [unit] FAIL  丁   [suite_ok ding]\n'
+echo '---- 12 passed, 2 failed'
+exit 1
+"#;
+    let said = "[3c] FAIL  乙   [grep -q x]\n      | 第一行\n      ✗ grep -q x\n[unit] FAIL  丁   [suite_ok ding]\n\
+                ✗ 回归测试没通过：---- 12 passed, 2 failed\n";
+    let broken = "echo 'error: 少了一个分号' >&2\necho 编不出来 >&2\nexit 1\n";
+    for (script, want) in [(failed, said), (broken, "error: 少了一个分号\n✗ 回归测试没通过：编不出来\n")] {
+        fsx::write(lab.repo.join("tests/regress.sh"), script);
+        lab.commit("要发的");
+        let r = lab.sh(&format!("./release.sh '{NOTES}'"));
+        assert_eq!((r.code, r.err.as_str()), (1, want), "{}", r.out);
+    }
     assert_eq!((lab.releases(), lab.tags().as_str()), (Vec::new(), ""));
 }
 

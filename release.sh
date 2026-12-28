@@ -246,10 +246,22 @@ ut=$(bash macos/test.sh 2>&1) || {
 echo "  $(printf '%s\n' "$ut" | tail -n 1)"
 
 # 回归用的就是要发布的那一份辅助程序（CCA_HELPER：不另编），总是全量、全在这台 Mac 上跑（suite 不交给测试机：那边编的不是这一份）。
-# 有没过的它的退出码是 1：照最后那一行说
+# 没过的那几条都打出来，后面是它们自己的输出（DEBUG_OUT，一共最多 200 行）：偶尔才不过的，再跑一遍就看不到是哪一条了。
+# 一条 FAIL 都没有的是没跑起来（编不出来这样的）：为什么在最后那几行里
 echo "• 跑回归测试…"
-res=$(CCA_REGRESS_BOX=off CCA_HELPER="$PWD/cli/target/$host/release/cca-core" bash tests/regress.sh 2>&1 | tail -n 1) || true
-case "$res" in *", 0 failed") echo "  $res" ;; *) fail "回归测试没通过：${res}" ;; esac
+res=$(DEBUG_OUT=1 CCA_REGRESS_BOX=off CCA_HELPER="$PWD/cli/target/$host/release/cca-core" bash tests/regress.sh 2>&1) || true
+sum=$(printf '%s\n' "$res" | tail -n 1)
+case "$sum" in
+	*", 0 failed") echo "  $sum" ;;
+	*)
+		printf '%s\n' "$res" | LC_ALL=C awk '
+			/^== / { at = $2 }
+			/^FAIL  / { bad = on = 1; print "[" at "] " $0; next }
+			on && /^      / { if (++n <= 200) print; next }
+			{ on = 0 }
+			END { exit !bad }' >&2 || printf '%s\n' "$res" | tail -n 31 | sed '$d' >&2
+		fail "回归测试没通过：${sum}" ;;
+esac
 
 tmp="${TMPDIR:-/tmp}"; out=$(mktemp -d "${tmp%/}/cca-release.XXXXXX")
 # 自检用的缓存目录：放在这个用户的临时目录里（cca 只认 /var/folders/ 下的 TMPDIR），每次都是空的——不然走的是这台机器上早就
