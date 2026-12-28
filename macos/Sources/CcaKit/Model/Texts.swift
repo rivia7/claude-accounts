@@ -1126,7 +1126,7 @@ enum Texts {
         return "\(r.name) 的优选 IP：\(r.ips.count) 个，\(when)\(r.ipsTested ? "测的" : "自己填的")"
     }
 
-    static let relaySpeedHelp = "从几百个 Cloudflare 的地址里挑最快的几个，约半分钟，最多用 90 MB 流量"
+    static let relaySpeedHelp = "从几百个 Cloudflare 地址里挑最快的几个，约半分钟，最多 90 MB 流量"
     static let relaySpeeding = "正在测速，约半分钟…"
     static let relayIPsPrompt = "IP 地址，几个用空格或逗号隔开，先用前面的"
 

@@ -752,7 +752,8 @@ extension ToolbarContent {
     }
 }
 
-/// 浮在底下的一句提示（和 Mac App 的 ToastView 一样是一块玻璃）：几秒后自己消失（AppModel.showToast），点一下也消失
+/// 浮在底下的一句提示（和 Mac App 的 ToastView 一样是一块玻璃）：有几行画几行（电脑回的话可以很长：换了评审账号那一句有七行），整页都放不下才
+/// 截掉末尾；几秒后自己消失（AppModel.showToast），点一下也消失
 struct ToastView: View {
     let toast: Toast
 
@@ -766,7 +767,7 @@ struct ToastView: View {
         }()
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: icon).foregroundStyle(color)
-            Text(toast.text).font(.callout).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+            Text(toast.text).font(.callout)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)

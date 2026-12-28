@@ -861,6 +861,15 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on text "Claude 的阈值" || die "${d}：阈值那一页找不到「Claude 的阈值」"
 		sleep 1
 		shot "$d-machine-fp-claude"
+		# 把评审 Codex 的会话的账号换成「备用」：电脑回的是最长的一句提示（对话会发给谁、用谁的额度在后半句），看它显示得全不全（停 5 秒）
+		app --ez demo true --es screen sessions
+		tap_on content-desc "管理「工作室的 Mac mini」" || die "${d}：会话列表里找不到「⋯」"
+		for s in "并行评审" "Codex 的会话" "Claude · 备用"; do
+			sleep 1
+			tap_on text "$s" || die "${d}：换评审账号时，菜单里找不到「${s}」"
+		done
+		sleep 2
+		shot "$d-reviewer-toast"
 		page "$d" account --es tips off
 		tap_on content-desc "改别名" || die "${d}：账号页上找不到改别名的按钮"
 		sleep 1

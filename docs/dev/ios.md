@@ -502,7 +502,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 记在 UserDefaults：`guide.tutorialDone`、`guide.dismissedTips`、`guide.whatsNewSeen`（和 Mac 同名）；演示模式只记在内存里，每次进演示都像刚装好（会弹教程），
   退出演示照真的那一份
 - 设置里的「帮助」：新手教程、更新说明（全部的，新的在前）、重新显示提示卡片
-- 浮出的提示（`AppModel.showToast`；`Design.swift` 的 `ToastView`、`toastOverlay`）：底下浮出一句，5 秒后自己收起，点一下也收起，新的一句顶掉旧的；
+- 浮出的提示（`AppModel.showToast`；`Design.swift` 的 `ToastView`、`toastOverlay`）：底下浮出一句，5 秒后自己收起，点一下也收起，新的一句顶掉旧的；有几行画几行，整页都放不下才截掉末尾
+  （电脑回的话最多 300 个字；2026-12-28 以前最多画四行，换了评审账号那一句看不到「对话会发给谁、用谁的额度」）；
   放在底下每一页的导航外面（`RootView` 的 `tabPage`：推进去的账号页、终端上也是这一份；iPad 分栏的「远程会话」整页一份），在标签栏、键盘上面 8pt（照安全区），
   这一页的终端下面一直显示着按键条时再让开那一条（`PinnedKeys.shown`）；设置开着时只显示设置那一页上的一份，一次只有一个；
   同时让读屏播报出来（`AccessibilityNotification.Announcement`，优先级高）。原来弹框的几样都换成了它：开满了终端、关了「新建会话」那一页以后没起成、

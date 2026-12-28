@@ -80,6 +80,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -525,7 +526,7 @@ fun Spinner(size: Dp = 18.dp, color: Color = palette.secondary) {
     CircularProgressIndicator(Modifier.size(size).ownLayer(), color = color, strokeWidth = 2.dp)
 }
 
-// ---- 底下浮着的一句提示（iOS 的 ToastView）：几秒后自己消失，点一下也消失，读屏念出来
+// ---- 底下浮着的一句提示（iOS 的 ToastView）：有几行画几行，整页都放不下才截掉末尾；几秒后自己消失，点一下也消失，读屏念出来
 
 @Composable
 fun ToastHost(toast: Toast?, lift: Dp = 0.dp, onDismiss: () -> Unit) {
@@ -549,7 +550,7 @@ fun ToastHost(toast: Toast?, lift: Dp = 0.dp, onDismiss: () -> Unit) {
             ) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlyphIcon(glyph, tint = color, size = 18.dp)
-                    Text(t.text, style = Type.callout, color = palette.primary, maxLines = 4, textAlign = TextAlign.Start)
+                    Text(t.text, style = Type.callout, color = palette.primary, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start)
                 }
             }
         }
