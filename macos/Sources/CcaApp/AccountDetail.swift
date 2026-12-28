@@ -53,6 +53,8 @@ struct AccountDetail: View {
                         }
                         // 模型检测（查「降智」，整行）：cca 有这个功能、或者留着上次的结论时；Team 给的账号、这台电脑是成员的也有（说只在管理员设备上检测）
                         if a.can.fingerprint || a.fingerprint != nil || a.canWhy["fingerprint"] == .teamAdmin { FingerprintSection(account: a) }
+                        // 实际模型：近 30 天每次请求选的模型和服务器报的、实际回答的模型是否一致（整行；Gemini 的官方账号，有记录时）
+                        if model.actualModelsShown(a) { ActualModelsSection(account: a) }
                         // 账号风控（风险评分、原因和建议、疑似封号的确认、关联的账号；官方账号整行）
                         if !a.isAPI, a.risk != nil { RiskSection(account: a) }
                         // SafeGuard：触发过几次、建议停到什么时候（整行；Claude 的账号，第三方 API 账号也有）

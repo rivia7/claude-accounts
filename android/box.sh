@@ -898,6 +898,9 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-browser-menu"
 		page "$d" account-fp --ei account 4 --es tips off
 		shot "$d-account-fp-view"
+		# 实际模型（照 iPhone 的 account-actual）：MacBook Air 上的「Gemini」（近 30 天有两种与选的模型不一致），下面是那台电脑上无法识别账号的那一份
+		page "$d" account-actual --ei account 6 --es tips off
+		shot "$d-account-actual"
 		row_shots "$d"
 		reorder_drag "$d"
 		# 深色（Android 10 起系统才有深色模式）

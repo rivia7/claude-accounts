@@ -671,6 +671,9 @@ fn gui_account(
         "api_key" => gui_api_key(c, k, v, share, &share_err)?,
         "usage" => usage, "usage_weeks" => weeks, "usage_weeks_groups" => group_weeks.map_or(V::None, V::from),
         "cost" => cost,
+        // 实际模型（4.1.33 起，PROTOCOL 2.2）：近 30 天每次请求要的模型和服务器报的实际回答的模型对不对得上；只有 Gemini 的官方账号有
+        // （features.actual_models），折合金额关着、近 30 天没有请求是 null
+        "actual_models" => if can_cost && tool.has_actual && !api { env.cost.actual(tool, k) } else { V::None },
         "health" => health,
         // 上次模型检测的结论（PROTOCOL 2.2；没检测过是 null）
         "fingerprint" => super::fingerprint::report::state_view(tool, k),
@@ -878,7 +881,10 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
         let entry = dict! {
             "id" => tool.name, "label" => tool.label, "app_label" => tool.app_label,
             "cli_prefix" => text::split_ws(tool.cmd).into_iter().skip(1).map(V::from).collect::<Vec<V>>(),
-            "features" => dict! { "app" => tool.has_app, "api" => tool.has_api, "usage" => tool.has_usage, "cost" => tool.has_cost },
+            "features" => dict! {
+                "app" => tool.has_app, "api" => tool.has_api, "usage" => tool.has_usage, "cost" => tool.has_cost,
+                "actual_models" => tool.has_actual,
+            },
             "enabled" => enabled, "bin" => env.bin.clone(), "app" => dict! { "installed" => env.app.is_some(), "path" => env.app.clone() },
             "chrome" => env.chrome, "settings_problems" => List::new(), "errors" => List::new(), "last" => V::None, "accounts" => List::new(),
         };
@@ -953,7 +959,15 @@ fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
         let mut two = sessions_views(&enabled_ids, SESS_STATE, now, &orders, &links).into_iter().map(V::from);
         (two.next().unwrap_or(V::None), two.next().unwrap_or(V::None))
     };
+    // 实际模型里认不出是哪个账号的（PROTOCOL 2.2 的顶层 actual_models：Antigravity App 里的、不经 cca 启动的 agy 的）：折合金额用不了、
+    // 没启用 Antigravity 时是 null
+    let actual = if matches!(total, V::None) || !tools().iter().any(|t| t.has_actual && enabled_ids.contains(&t.name)) {
+        V::None
+    } else {
+        V::Dict(dict! { "days" => crate::cmd::cost::ACTUAL_DAYS, "unattributed" => cv.actual_unknown() })
+    };
     out.set("cost_total", total);
+    out.set("actual_models", actual);
     out.set("cost_sessions", sessions);
     out.set("cost_sessions_by_usd", by_usd);
     // 账号风控与同工具多账号关联图谱（PROTOCOL 2.2 的顶层 risk 与账号级 risk；CCA_RO=1 纯内存只读）。没开检测的工具（默认 ChatGPT、Gemini）

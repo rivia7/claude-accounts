@@ -112,7 +112,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
                 "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fp_why": a.fingerprintWhy ?? NSNull(),
                 "fpb": busyJSON(a.fingerprintBusy), "browser": browserJSON(a.browser), "risk": accountRiskJSON(a.risk),
-                "safeguard": safeguardJSON(a.safeguard)]
+                "safeguard": safeguardJSON(a.safeguard), "act": actualJSON(a.actualModels)]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
         l.map { x -> [Any] in
@@ -150,7 +150,16 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "browser_now": s.browserNow, "browser_now_one": s.browserNowOne,
             "relay": s.relays.map(relayJSON), "swarm": s.swarm,
             "risk_settings": riskSettingsJSON(s.riskSettings), "risk": hostRiskJSON(s.risk),
-            "cemetery": hostCemeteryJSON(s.cemetery), "safeguard": hostSafeguardJSON(s.safeguard)]
+            "cemetery": hostCemeteryJSON(s.cemetery), "safeguard": hostSafeguardJSON(s.safeguard), "act": actualJSON(s.actualModels)]
+}
+
+/// 实际模型（一个账号的，或者整机里无法识别账号的那一份）：解开、清理以后的样子（rows 是 [结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]，
+/// 一致的那几行选的模型是 null；没有请求记录、旧版的宿主不给是 null）
+func actualJSON(_ m: ActualModels?) -> Any {
+    guard let m else { return NSNull() }
+    return ["n": m.requests, "d": m.differs, "days": m.days, "more": m.more,
+            "rows": m.rows.map { [$0.verdict, $0.source, $0.asked ?? NSNull(), $0.actual, $0.requests, $0.firstEpoch ?? NSNull(), $0.lastEpoch ?? NSNull()] as [Any] }]
+        as [String: Any]
 }
 
 /// 一个账号触发 SafeGuard 的次数：解开、清理以后的样子（n 是今天、本周、本月、一共，kinds 是 [编号, 说法, 几次]；没触发过、旧版的宿主不给是 null）

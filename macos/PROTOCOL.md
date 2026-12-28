@@ -247,7 +247,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     {"id": "codex", "label": "ChatGPT", "app_label": "ChatGPT App", "cli_prefix": ["codex"], "enabled": false, "bin": null,
      "app": {"installed": false, "path": null}, "chrome": true, "settings_problems": [], "errors": [], "last": null, "accounts": []},
     {"id": "agy", "label": "Gemini", "app_label": "Antigravity App", "cli_prefix": ["agy"],
-     "features": {"app": true, "api": false, "usage": true, "cost": true}, "enabled": false, "bin": null,
+     "features": {"app": true, "api": false, "usage": true, "cost": true, "actual_models": true}, "enabled": false, "bin": null,
      "app": {"installed": false, "path": null}, "chrome": true, "settings_problems": [], "errors": [], "last": null, "accounts": []}
   ]
 }
@@ -261,6 +261,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   折合金额（`cost`）。Claude、Codex 都是 true；Antigravity 有 `app`（Antigravity App，4.0.22 起；以前是 false）、`usage`（几组额度，3.1 的 `quota_groups`，账号的 `usage` 是缓存里的这些；
   每周用量每组各记一份：账号的 `usage_weeks_groups`）和 `cost`（3.7.2 起；以前是 false），没有 `api`。3.6.10 及以前的 cca 给 Antigravity 的 `usage` 是 false：账号的 `usage` 一直是 null，`can_why.usage`
   是 `unsupported`，App 不显示、不调 `cca agy usage`。旧版 cca 没有这一项：Antigravity 当作都没有，别的都有（`cost` 除外：没有这个键当作没有）。
+  `actual_models`（新加的）：有「实际模型」（账号的 `actual_models`、顶层的 `actual_models`，见下面）：会话记录里每次请求既有选的模型、也有服务器报的实际回答的模型，现在只有 Antigravity 是 true；
+  没有这个键（旧版 cca）当作没有。
 
 账号（`tools[].accounts[]`，顺序就是账号表的顺序）：
 
@@ -950,6 +952,35 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   `unattributed`：认不出是哪个账号的几次。
 - 只数 Claude Code 写进会话记录里的（包括 Claude App 里的 Claude Code、子代理），网页、Claude App 里的对话看不到。
 
+`actual_models`（`tools[].accounts[]` 里和顶层各一个，新加的，工具的 `features.actual_models` 为 true 才有：现在只有 Antigravity；`cca agy cost actual --json` 给的也是它）：近 30 天每次请求选的模型，
+和服务器报的、实际回答的模型是否一致（docs/dev/cost.md「实际模型」）。读的是 Antigravity 自己的会话库（每次请求既记着界面上选的模型，也记着服务器报的模型名），跟着折合金额一起统计：
+折合金额关着（`cost_total` 是 null）时没有；只在这台设备上，不经 Team 同步。结论由 cca 判，App 只照着说、上色：
+
+```json
+"actual_models": {
+  "days": 30, "requests": 1840, "differs": 37,
+  "rows": [
+    {"source": "cli", "asked": "Gemini Carbon (High)", "actual": "gemini-4-carbon-ultra-b", "verdict": "variant", "requests": 37,
+     "first_epoch": 1798088400, "last_epoch": 1798174800},
+    {"source": "cli", "asked": null, "actual": "gemini-4-carbon", "verdict": "same", "requests": 1803,
+     "first_epoch": 1795600800, "last_epoch": 1798182000}
+  ],
+  "more": 0
+}
+```
+
+- 账号的：这个账号经 cca 启动的 agy 会话里的请求（是哪个账号的照折合金额认）。`requests` 一共几次请求，`differs` 其中几次不是照着选的模型答的（`variant`、`other` 都算）；近 30 天没有请求、
+  第三方 API 账号、别的工具的账号是 `null`，旧版 cca 没有这一项。
+- `rows` 一行一种：`source` 请求是从哪来的（`cli`：agy 命令行；`app`：Antigravity App）；`asked` 选的模型（会话库里记的界面上的名字，像 `Gemini Carbon (High)`）；`actual` 服务器报的模型名；
+  `verdict`：`same`（就是选的模型）、`variant`（选的模型的变体：名字比选的多出几段，像 `gemini-4-carbon-ultra-b`，多半是灰度、试验中的版本）、`other`（不是选的模型：别的系列、别的版本、别的思考的档）；
+  还会有新的，App 不认得的当 `other`。`requests` 几次；`first_epoch`、`last_epoch` 头一次、最近一次所在的小时。`same` 的那几行不分选的是哪种写法、哪一档：`asked` 是 `null`，`actual` 去掉了思考的档。
+  先后：`other`、`variant`（最近的在前）、`same`（次数多的在前），最多 12 行，`more` 是没列出的还有几种。
+- 顶层的：`{"days": 30, "unattributed": {…}}`。`unattributed` 是无法识别账号的那一份（和账号的一样，没有是 `null`）：Antigravity App 里的请求、不经 cca 直接运行 agy 的请求
+  （各 Gemini 账号共用同一份会话库，cca 只记下了它启动的 agy 会话是哪个账号的）。折合金额用不了、没启用 Antigravity 时整个是 `null`，旧版 cca 没有这一项。
+- 只比对服务器报的模型名，不看回答的内容：名称一致不代表没有「降智」（那个是 3.6 的模型检测）。Claude Code、Codex 的会话记录里每次请求只有一个模型名，比对不出（docs/dev/parity.md）。
+- App：Gemini 账号的账号页上「实际模型」一节（在「模型检测」下面）：账号自己的那一份，下面是无法识别账号的（各 Gemini 账号的页上是同一份）；两份都没有时没有这一节。
+  手机上的是配对的电脑放上去的（docs/dev/remote.md「手机上的账号」的 `act`）。
+
 `cemetery`（顶层，新加的，hello 有 `cemetery`；`cca risk cemetery --json` 给的也是它）：Claude 账号用了多久、哪些被封了（docs/dev/risk.md「Claude 墓碑」）。只算 Claude 的官方账号（第三方 API 账号、ChatGPT、Gemini 的都不算），
 数字都由 cca 算好，App 不重算：
 
@@ -1363,6 +1394,12 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 `--json` 给脚本：`{"version": 1, "kind": "cost_sessions", "tool": "claude", "sort": "time", "generated_epoch": …, "sessions": […], "more": 0}`：`sort` 是怎么排的
 （`time` 或 `usd`，2026-12-03 起；以前的 cca 没有这一项，是 `time`），`sessions` 的每一项和 2.2 的 `cost_sessions` 一样（近 30 天的，不受那里每种工具最多 100 个的限制；也有 `topic`、`reviewed`、`review_of`），
 `more` 是还有几个没列出。退出码同 `cost`：0（没有会话也是 0）；1 账号不对、参数不对（`--limit` 不是正整数、`--sort` 不是 `time` 或 `usd`）；2 用不了（`fail` 事件的 `cost_off`）。
+
+`cca agy cost actual [账号…] [--json]`（新加的；工具的 `features.actual_models` 为 true 才有：现在只有 Antigravity）：在终端里看实际模型（2.2 的 `actual_models`，docs/dev/cost.md「实际模型」）。
+只读，App 不用它（App 用 2.2 的）。不带账号：这个工具的官方账号一个一段（近 30 天没有请求的不列），最后是无法识别账号的；带账号时只有那几个（没有请求的说一句）。
+`--json` 给脚本：`{"version": 1, "kind": "cost_actual", "tool": "agy", "generated_epoch": …, "days": 30, "accounts": [{"key": "…", "alias": "…", "email": "…", "actual_models": {…}}], "unattributed": {…}}`：
+`actual_models`、`unattributed` 和 2.2 里的一样（没有记录是 `null`；带账号时 `unattributed` 是 `null`）。退出码同 `cost`：0（没有记录也是 0）；1 账号不对、参数不对，还有 `cca cost actual`、`cca codex cost actual`
+（`fail` 事件的 `unsupported`：Claude Code、Codex 的会话记录里每次请求只有一个模型名，比对不出）；2 用不了（`fail` 事件的 `cost_off`）。
 
 ### 3.6 `cca [codex|agy] fingerprint [账号…] --json`：模型检测（查「降智」）
 

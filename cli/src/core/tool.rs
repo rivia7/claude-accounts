@@ -94,6 +94,9 @@ pub struct Tool {
     /// --json 的 quota_groups，没有 5 小时、本周这些窗口），每周用量每组各记一份（usage_weeks_groups；usage_weeks 是 null）
     pub has_usage: bool,
     pub has_cost: bool,
+    /// 会话记录里每次请求既记着要的模型、也记着服务器报的实际回答的模型：能对出「实际模型」（_gui state 的 features.actual_models，
+    /// cmd/cost/actual.rs）。只有 Antigravity 的会话库两样都有；Claude Code、Codex 的会话记录里只有一个模型名（docs/dev/parity.md）
+    pub has_actual: bool,
     /// 远程启动的模板里另外设的（docs/dev/launch.md「模型、思考强度、快速模式」）：常用的模型（只是给人挑的：写别的也行，工具自己认）、
     /// 思考强度的档位（参数照工具的写法拼：template.rs 的 `knob_args`）、有没有快速模式（Antigravity 1.5.22 没有：docs/dev/parity.md）
     pub models: &'static [&'static str],
@@ -367,6 +370,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: true,
             has_usage: true,
             has_cost: true,
+            has_actual: false,
             // 别名（指向最新的那一代：出了新版本不用改这里，快速模式的例外在 FAST_PIN），也可以写完整的名字（claude-opus-5-6 这样）
             models: &["fable", "opus", "sonnet", "haiku"],
             efforts: EFFORTS,
@@ -414,6 +418,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: true,
             has_usage: true,
             has_cost: true,
+            has_actual: false,
             // Codex 0.178 的模型表里列出来的（照它的先后，2026-12-16）；/model 里看得到的都能写。模型检测要每个系列排在最前面的
             // 那个（verdict.rs 的 request_model）：加了一个系列的新版本，检测就改成查它
             models: &[
@@ -473,6 +478,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: false,
             has_usage: true,
             has_cost: true,
+            has_actual: true,
             // 1.5.22 里有的几个，加上官方文档的模型表里后来多出来的（Gemini Helium，2026-12-22，名字照那一页 --model 的例子）。登录的
             // 方式不同，能用的也不同：agy models 看全部
             models: &[

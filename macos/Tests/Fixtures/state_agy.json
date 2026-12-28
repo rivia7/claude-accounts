@@ -331,7 +331,8 @@
       "features": {
         "app": false,
         "api": false,
-        "usage": true
+        "usage": true,
+        "actual_models": true
       },
       "enabled": true,
       "bin": "/Users/me/.local/bin/agy",
@@ -505,6 +506,22 @@
             ],
             "quota_description": "Quota for Antigravity models"
           },
+          "actual_models": {
+            "days": 30,
+            "requests": 1840,
+            "differs": 49,
+            "rows": [
+              {"source": "cli", "asked": "Gemini Neon (High)", "actual": "gemini-4-carbon", "verdict": "other", "requests": 12,
+               "first_epoch": 1794031200, "last_epoch": 1794034800},
+              {"source": "cli", "asked": "Gemini Carbon (High)", "actual": "gemini-4-carbon-ultra-b", "verdict": "variant", "requests": 37,
+               "first_epoch": 1793869200, "last_epoch": 1793955600},
+              {"source": "cli", "asked": null, "actual": "gemini-4-carbon", "verdict": "same", "requests": 1503,
+               "first_epoch": 1791712800, "last_epoch": 1794038400},
+              {"source": "cli", "asked": null, "actual": "gemini-4-neon", "verdict": "same", "requests": 288,
+               "first_epoch": 1792404000, "last_epoch": 1793998800}
+            ],
+            "more": 0
+          },
           "usage_weeks": null,
           "usage_weeks_groups": [
             {
@@ -633,9 +650,27 @@
           },
           "usage": null,
           "usage_weeks": null,
+          "actual_models": null,
           "health": null
         }
       ]
     }
-  ]
+  ],
+  "actual_models": {
+    "days": 30,
+    "unattributed": {
+      "days": 30,
+      "requests": 215,
+      "differs": 3,
+      "rows": [
+        {"source": "app", "asked": "Gemini Carbon (High)", "actual": "gemini-4-carbon-ultra-b", "verdict": "variant", "requests": 3,
+         "first_epoch": 1793955600, "last_epoch": 1793955600},
+        {"source": "app", "asked": null, "actual": "gemini-4-carbon", "verdict": "same", "requests": 180,
+         "first_epoch": 1792404000, "last_epoch": 1794034800},
+        {"source": "cli", "asked": null, "actual": "gemini-4-neon", "verdict": "same", "requests": 32,
+         "first_epoch": 1793869200, "last_epoch": 1793869200}
+      ],
+      "more": 0
+    }
+  }
 }

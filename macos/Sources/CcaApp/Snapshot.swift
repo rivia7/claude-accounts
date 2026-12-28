@@ -385,8 +385,9 @@ enum Snapshot {
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
                 // 代理中转在分流页最下面，「浏览器」「iOS 登录」在账号页最下面，管理员的「登录用的 iPhone」在共享页的下半页，窗口又高不过屏幕（再高系统会
-                // 压回来）：再截一张滚到底的（…-more），截完滚回顶上。「Claude 墓碑」有好几屏，一屏一屏地截（…-more、…-more2）
-                let pages = scene.name.hasPrefix("cemetery")
+                // 压回来）：再截一张滚到底的（…-more），截完滚回顶上。「Claude 墓碑」有好几屏，一屏一屏地截（…-more、…-more2）；Gemini 的账号页也是
+                // （「模型检测」「实际模型」在中间）
+                let pages = scene.name.hasPrefix("cemetery") || (scene.name == "agy" && model.visibleTools.contains(.agy))
                 if pages || ["routing-relay", "account-ios", "teams"].contains(scene.name) || scene.name.hasPrefix("account-browser"), let scroll = tallestScroll(in: window.contentView), let doc = scroll.documentView {
                     let step = scroll.contentView.bounds.height - 200, far = doc.frame.height - scroll.contentView.bounds.height, start = scroll.contentView.bounds.origin
                     let stops = (pages ? Array(stride(from: step, to: far, by: step)) : []) + [far]

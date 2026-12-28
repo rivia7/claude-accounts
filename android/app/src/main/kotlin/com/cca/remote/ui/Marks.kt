@@ -88,6 +88,14 @@ fun Palette.fingerprint(v: String): Color =
         else -> SystemGray
     }
 
+/** 实际模型的结论（Mac App 的 Palette.actual）：一致绿、变体橙、不一致（认不出的结论也是）红 */
+fun Palette.actual(v: String): Color =
+    when (v) {
+        "same" -> green
+        "variant" -> orange
+        else -> red
+    }
+
 /** 并行评审一次的结果（Mac App 的 Palette.review）：没问题绿、有问题红、有待核实的橙、没评成灰（导图里是空心的圈） */
 fun Palette.review(r: ReviewResult): Color =
     when (r) {

@@ -58,6 +58,7 @@ import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.QuotaSlot
@@ -77,7 +78,15 @@ import com.cca.remote.model.sessionsOf
 import kotlinx.coroutines.delay
 
 @Composable
-fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: Boolean, back: () -> Unit, focusFingerprint: Boolean = false) {
+fun AccountDetail(
+    model: AppModel,
+    state: AppState,
+    ref: AccountRef,
+    focusCost: Boolean,
+    back: () -> Unit,
+    focusFingerprint: Boolean = false,
+    focusActual: Boolean = false,
+) {
     val now by rememberNow(state.fetchedAt)
     val list = rememberLazyListState()
     val found = state.account(ref)
@@ -106,16 +115,24 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
     // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时（fp_can）还能请电脑检测；
     // Team 给的账号、那台电脑是成员的（fp_why 是 admin）说只在管理员设备上检测
     val fpShows = a.fingerprint != null || a.fingerprintBusy != null || a.fingerprintAdminOnly || (state.manageable(peer) && a.fingerprintCan)
+    // 实际模型（Mac App 账号页的「实际模型」一节）：Gemini 的官方账号，电脑放上来 act 时有
+    val actualShows = AccountDetail.actualShows(a, host)
     val guide by model.guide.state.collectAsState()
     // 滚过了（只在头一次打开时滚：从终端返回时不再滚）
     var focused by rememberSaveable(ref) { mutableStateOf(false) }
-    LaunchedEffect(ref, focusCost, focusFingerprint) {
+    LaunchedEffect(ref, focusCost, focusFingerprint, focusActual) {
         if (focused) return@LaunchedEffect
-        // 截图（调试版 TestDriver 的 account-fp）：滚到「模型检测」那一节
+        // 截图（调试版 TestDriver 的 account-fp、account-actual）：滚到「模型检测」「实际模型」那一节
         if (focusFingerprint && fpShows) {
             focused = true
             delay(250)
             list.animateScrollToItem(AccountDetail.fingerprintIndex(a, dropped = dropped != null, cost = costShows))
+            return@LaunchedEffect
+        }
+        if (focusActual && actualShows) {
+            focused = true
+            delay(250)
+            list.animateScrollToItem(AccountDetail.actualIndex(a, dropped = dropped != null, cost = costShows, fingerprint = fpShows))
             return@LaunchedEffect
         }
         if (!focusCost || !costShows) return@LaunchedEffect
@@ -146,6 +163,7 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
             if (!a.isAPI && a.risk != null) pageItem("risk", top = 26.dp) { AccountRiskSection(model, state, peer, a, state.tab) }
             // SafeGuard：触发过几次、建议停到什么时候（iPhone 账号页的同一节：Claude 的账号，第三方 API 账号也有；电脑放上来 safeguard 时有）
             host?.safeguard?.takeIf { a.tool == "claude" }?.let { total -> pageItem("safeguard", top = 26.dp) { SafeguardSection(model, peer, a, total, now) } }
+            if (actualShows) pageItem("actual", top = 26.dp) { ActualModelsSection(a, host?.actualModels, now) }
             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
             if (state.manageable(peer) && a.exitTz != null) pageItem("tz", top = 26.dp) { ExitTzSection(model, state, peer, a) }
             // 浏览器（Mac App 账号页的「浏览器」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
@@ -175,6 +193,19 @@ object AccountDetail {
 
     /** 「模型检测」那一节是第几项（截图滚到它）：折合金额那一节的位置，再数上折合金额（cost：有这一节时）、网络出口（有出口检测时） */
     fun fingerprintIndex(a: AccountStatus, dropped: Boolean, cost: Boolean): Int = costIndex(a, dropped) + (if (cost) 1 else 0) + (if (a.net != null) 1 else 0)
+
+    /**
+     * 「实际模型」那一节是第几项（截图的 account-actual 滚到它）：模型检测那一节的位置，再数上模型检测（fingerprint：有这一节时）、账号风控
+     * （电脑放上来 risk 时）。只有 Gemini 的账号有这一节：它前面不会有 Claude 账号才有的 SafeGuard
+     */
+    fun actualIndex(a: AccountStatus, dropped: Boolean, cost: Boolean, fingerprint: Boolean): Int =
+        fingerprintIndex(a, dropped, cost) + (if (fingerprint) 1 else 0) + (if (!a.isAPI && a.risk != null) 1 else 0)
+
+    /**
+     * 「实际模型」那一节出不出现（iPhone 的 ActualModelsSection.shows，Mac App 的 AppModel.actualModelsShown）：Gemini 的官方账号，它自己有记录，
+     * 或者那台电脑上有无法识别账号的
+     */
+    fun actualShows(a: AccountStatus, host: HostStatus?): Boolean = !a.isAPI && a.tool == "agy" && (a.actualModels != null || host?.actualModels != null)
 
     /** 顶上的提示卡片（照 iPhone 的同一句）：这一页有哪几节、哪些能请电脑做（那台电脑让这台手机远程管理时：manage） */
     fun tip(a: AccountStatus, manage: Boolean = false): String {

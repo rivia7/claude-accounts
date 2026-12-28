@@ -311,7 +311,7 @@ private fun TabPages(
 private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSettings: () -> Unit) {
     val back = { model.pop(top.tab) }
     when (val r = top.route) {
-        is PageRoute.Account -> AccountDetail(model, state, r.ref, r.cost, back, focusFingerprint = r.fingerprint)
+        is PageRoute.Account -> AccountDetail(model, state, r.ref, r.cost, back, focusFingerprint = r.fingerprint, focusActual = r.actual)
         PageRoute.CostSessions -> CostSessionsPage(model, state, back)
         is PageRoute.Browsers -> BrowsersPage(model, state, r.pid, top.tab, back)
         is PageRoute.Risk -> RiskPage(model, state, r.pid, top.tab, back)

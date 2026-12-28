@@ -4708,6 +4708,12 @@ final class AppModel {
     /// 这个工具有没有桌面 App、第三方 API 账号、App 里显示的用量（cca 给的 features；还没读到 state 时按工具认）
     func features(_ t: ToolID) -> ToolFeatures { toolState(t)?.features ?? .defaults(t) }
 
+    /// 账号页有没有「实际模型」一节（PROTOCOL 2.2 的 `actual_models`）：cca 说这个工具有（只有 Antigravity）、是官方账号，
+    /// 这个账号或者这台电脑上无法识别账号的有记录
+    func actualModelsShown(_ a: Account) -> Bool {
+        !a.isAPI && features(a.tool).actualModels && (a.actualModels != nil || state?.actualModels?.unattributed != nil)
+    }
+
     func toolState(_ t: ToolID) -> ToolState? { state?.tool(t) }
 
     func accounts(_ t: ToolID) -> [Account] { toolState(t)?.accounts ?? [] }

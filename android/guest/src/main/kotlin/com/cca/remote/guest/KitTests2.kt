@@ -23,6 +23,7 @@ import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountSafeguard
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
+import com.cca.remote.kit.ActualModels
 import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostTokens
@@ -217,6 +218,32 @@ internal fun statusChecks(v: Map<String, Any?>) {
             HostSafeguard.fromJson(mapOf("warn" to true)) == null && HostSafeguard.fromJson("x") == null && HostSafeguard.fromJson(null) == null &&
             HostSafeguard.fromJson(mapOf("on" to false)) == HostSafeguard(on = false),
         "触发 SafeGuard 的次数：今天、这一周过了的是 0，没说这个月到什么时候的照原样；没说数着没有的、旧版的宿主没有：${hg}",
+    )
+    // 实际模型（ActualModels.kt；status.rs 的 act_of、host_of 的 act）：Gemini 账号的那一份，和整机里无法识别账号的那一份
+    val act = gem?.actualModels
+    val rest = s?.actualModels
+    check(
+        act?.days == 30 && act?.requests == 1840 && act?.differs == 49 && act?.more == 2 &&
+            act?.rows?.map { it.verdict } == listOf("other", "variant", "zz_new", "same") &&
+            act?.rows?.map { it.shownVerdict } == listOf("other", "variant", "other", "same") &&
+            act?.rows?.firstOrNull() == ActualModels.Row(
+                verdict = "other", asked = "Gemini Neon (High)", actual = "gemini-4-carbon", requests = 12, firstEpoch = now - 7200, lastEpoch = now - 3600,
+            ) &&
+            act?.rows?.getOrNull(1)?.asked == "Gemini Carbon (High)" && act?.rows?.getOrNull(1)?.requests == 37 &&
+            act?.rows?.getOrNull(2)?.firstEpoch == null && act?.rows?.getOrNull(2)?.lastEpoch == now &&
+            act?.rows?.lastOrNull() == ActualModels.Row(verdict = "same", actual = "gemini-4-neon", requests = 1790) && act?.showsSource == false &&
+            first?.actualModels == null,
+        "实际模型（结论码不像样的、没有实际模型的、重复的不要；认不出的结论照不一致说；一致的没有选的模型；别的账号没有）：${act}",
+    )
+    check(
+        rest?.requests == 3 && rest?.differs == 3 && rest?.days == 1 && rest?.more == 0 && rest?.rows?.map { it.source } == listOf("app", "cli", "ide") &&
+            rest?.showsSource == true &&
+            rest?.rows?.map { it.id } == listOf("app|Gemini Carbon (High)|gemini-4-carbon-ultra-b", "cli||gemini-4-neon", "ide||gemini-4-neon") &&
+            ActualModels.fromJson(mapOf("n" to 5, "rows" to emptyList<Any?>())) == null && ActualModels.fromJson("x") == null &&
+            ActualModels.fromJson(null) == null &&
+            ActualModels.fromJson(mapOf("rows" to listOf(listOf("same", "", "", "m", 4)))) ==
+            ActualModels(requests = 4, rows = listOf(ActualModels.Row(verdict = "same", actual = "m", requests = 4))),
+        "无法识别账号的实际模型（不一致的不比一共的多；没写来源的算命令行；一行都认不出的、旧版的宿主没有；没写一共几次的照各行加起来）：${rest}",
     )
     val rv = s?.costReview
     check(

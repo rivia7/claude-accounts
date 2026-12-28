@@ -92,8 +92,8 @@ import kotlin.math.roundToLong
  *   接入第一台电脑的会话，terminal-full 再全屏显示，terminal-view 接的是只让看的那个，terminal-keys 再收起键盘（按键条留在终端下面、多一个回车），
  *   等演示的输出放完 → terminal ready；deck|deck-full|deck-keys：（平板分栏）最多两格，接入各台电脑能接的头两个会话（后接的那一格是正在用的），
  *   deck-full 再全屏显示，deck-keys 换到能打字的那一格、收起键盘（按键条在几格下面）→ terminal ready（不够宽是 terminal fail narrow）
- * - --es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|review-map|sharing（照 iPhone 的 -screen）：换到底下那一页
- *   （accounts 是总览，account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，account-fp 是同一页滚到「模型检测」，
+ * - --es screen accounts|account|account-cost|account-fp|account-actual|stats|cost|cost-sessions|cost-sessions-usd|review-map|sharing（照 iPhone 的 -screen）：换到底下那一页
+ *   （accounts 是总览，account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，account-fp 是同一页滚到「模型检测」，account-actual 是滚到「实际模型」，
  *   cost-sessions 是折合金额页上点进去的「会话与评审」、展开一个，cost-sessions-usd 是同一页按金额排，review-map 是同一页的评审导图、点开一个评审）
  *   → screen ready（找不到那个账号是 screen fail no_account）。另带 --es tool 工具、--es plan 套餐、--es team outside|team:名字、
  *   --es layout compact：总览看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；--ez days true：折合金额按天看；--es scope d:设备编号：
@@ -218,8 +218,8 @@ object TestDriver {
                 model.setTab(AppTab.Sessions)
                 model.setSorting(false)
             }
-            "accounts", "account", "account-cost", "account-fp", "stats", "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "sharing",
-            "manage-ask", "alias-teams", "alias-ask" ->
+            "accounts", "account", "account-cost", "account-fp", "account-actual", "stats", "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide",
+            "sharing", "manage-ask", "alias-teams", "alias-ask" ->
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys", "terminal-review" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
@@ -353,7 +353,7 @@ object TestDriver {
             delay(100)
         }
         val tab = when (screen) {
-            "accounts", "account", "account-fp", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
+            "accounts", "account", "account-fp", "account-actual", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
             "stats" -> AppTab.Stats
             "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "account-cost" -> AppTab.Cost
             else -> AppTab.Sharing
@@ -361,11 +361,11 @@ object TestDriver {
         model.setTab(tab)
         model.popToRoot(tab)
         when (screen) {
-            "account", "account-cost", "account-fp" -> {
+            "account", "account-cost", "account-fp", "account-actual" -> {
                 val s = model.state.value
                 val all = s.peers.flatMap { p -> (s.listing(p)?.status?.accounts ?: emptyList()).map { AccountRef(p.pid, it.id) } }
                 val ref = all.getOrNull(e.getInt("account", 0)) ?: return say("screen fail no_account")
-                model.push(tab, PageRoute.Account(ref, cost = screen == "account-cost", fingerprint = screen == "account-fp"))
+                model.push(tab, PageRoute.Account(ref, cost = screen == "account-cost", fingerprint = screen == "account-fp", actual = screen == "account-actual"))
             }
             "cost-sessions" -> {
                 // 用量，按时间排（截过评审导图、按金额的那几张以后记着的是它们）

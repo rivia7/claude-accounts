@@ -49,6 +49,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::sync::LazyLock;
 
+mod actual;
+pub use actual::ACTUAL_DAYS;
 pub(crate) mod agy;
 pub mod fmt;
 mod gap;
@@ -70,6 +72,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("cost-show", table::cmd_cost_show),
     Cmd::all("_cost-show", table::cmd_cost_show_from),
     Cmd::all("cost-sessions", table::cmd_cost_sessions),
+    Cmd::all("cost-actual", table::cmd_cost_actual),
     Cmd::all("session-start", cmd_session_start),
     Cmd::all("cost-hook", cmd_cost_hook),
     Cmd::all("cost-review-set", review::cmd_cost_review_set),
@@ -93,8 +96,11 @@ pub const COST_PRICES_DATE: &str = "2026-12-22";
 /// （OPENAI_FROM）；2026-12-22/1：补上 Claude Opus 5.6、Sonnet 5.6 的标价（以前按 5.5 估算，两个都和 5.5 同价）和
 /// Gemini Helium 的（以前记成没有标价）。
 /// 2026-12-28/1：每个 Claude 账号触发 SafeGuard 的次数（scan.json 的 guard，cost/guard.rs），以前的会话也数上。
+/// 2026-12-28/2：Antigravity 的回复照它自己那一次请求里服务器报的模型算（以前照模型的编号最后见到的名字：同一个编号换过名字时会
+/// 认错），服务器报的变体（gemini-4-carbon-ultra-b）按原来的模型估算、gemini-4-helium 有了标价（以前都记成没有标价）；记下每次
+/// 请求要的模型和实际回答的模型（scan.json 的 actual，cost/actual.rs），以前的会话也记上。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则、认 Antigravity 账号的规则变了它就不过
-pub const COST_BUILD: &str = "2026-12-28/1";
+pub const COST_BUILD: &str = "2026-12-28/2";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -293,9 +299,14 @@ fn openai_priced_by(model: &str) -> Option<(&'static str, bool)> {
     priced_by(model, OPENAI_PRICES.iter().map(|(n, _, _)| *n), openai_family)
 }
 
-/// PROTOCOL 2.2 的 models[].priced_as：价格表里还没有、按同系列别的模型的标价估算的，是那个模型；别的（有自己的标价、没有公开价格）是 None
+/// PROTOCOL 2.2 的 models[].priced_as：价格表里还没有、按同系列别的模型的标价估算的，是那个模型（Gemini 的变体按原来的模型：
+/// agy.rs 的 gemini_priced_by）；别的（有自己的标价、没有公开价格）是 None
 pub fn priced_as(model: &str) -> Option<&'static str> {
-    claude_priced_by(model).or_else(|| openai_priced_by(model)).filter(|(_, estimated)| *estimated).map(|(n, _)| n)
+    claude_priced_by(model)
+        .or_else(|| openai_priced_by(model))
+        .or_else(|| agy::gemini_priced_by(model))
+        .filter(|(_, estimated)| *estimated)
+        .map(|(n, _)| n)
 }
 
 /// 会话记录里的模型名 → 价格表里的写法：小写，去掉 [1m] 这类后缀和末尾的日期
@@ -555,6 +566,7 @@ fn cost_fresh() -> Dict {
         "v" => 1, "build" => COST_BUILD, "done" => false, "files" => Dict::new(), "seen" => Dict::new(), "owners" => Dict::new(),
         "h" => Dict::new(), "orphan" => Dict::new(), "um" => Dict::new(), "who" => Dict::new(), "hm" => Dict::new(), "om" => Dict::new(), "am" => Dict::new(),
         "ss" => Dict::new(), "si" => Dict::new(), "ra" => review::review_as(), "managed" => Dict::new(), "guard" => Dict::new(),
+        "actual" => Dict::new(),
     }
 }
 
@@ -857,7 +869,8 @@ fn cost_keep_old(j: &Dict, s: &CostScan) {
 // 直接读出来、直接写回去，不经通用的 JSON 值。先后照旧（写出来的文件和原来逐字节一样）。文件里有不是这个样子的项（手改过）
 // 时退回通用的字典，行为和原来一样。
 
-/// 一项：键是 kind（c：Claude 的回复，x：Codex 的请求）加 id 的十六进制，值是 hour × 3600
+/// 一项：键是 kind（c：Claude 的回复，x：Codex 的请求，a：agy 的回复，i：Antigravity App 的回复——只数实际模型，actual.rs）加 id 的
+/// 十六进制，值是 hour × 3600
 #[derive(Clone, Copy)]
 struct SeenEntry {
     id: u64,
@@ -919,7 +932,7 @@ impl CompactSeen {
         loop {
             // "c0123456789abcdef"
             let key = b.get(i..i + 19)?;
-            if key[0] != b'"' || key[18] != b'"' || !matches!(key[1], b'c' | b'x' | b'a') {
+            if key[0] != b'"' || key[18] != b'"' || !matches!(key[1], b'c' | b'x' | b'a' | b'i') {
                 return None;
             }
             let mut id = 0u64;
@@ -1230,7 +1243,7 @@ fn is_int(x: &V) -> bool {
 fn cost_load_scan() -> (Dict, Seen) {
     let (j, seen) = scan_load();
     let base = cost_fresh();
-    let dicts = ["files", "owners", "h", "orphan", "um", "who", "hm", "om", "am", "ss", "si", "guard"];
+    let dicts = ["files", "owners", "h", "orphan", "um", "who", "hm", "om", "am", "ss", "si", "guard", "actual"];
     let shape = j.get("build").is_some_and(|b| b.as_str() == Some(COST_BUILD))
         && j.get("ra").is_some_and(|r| r.as_str() == Some(review::review_as()))
         && j.get("v").is_some_and(|v| v.isinstance_int())
@@ -1255,6 +1268,7 @@ fn cost_load_scan() -> (Dict, Seen) {
             && all("ss", &gap::row_ok)
             && j.dict("si").is_some_and(|si| si.items().iter().all(|(k, r)| sessions::row_ok(k, r)))
             && j.dict("guard").is_some_and(|g| g.items().iter().all(|(k, r)| guard::row_ok(k, r)))
+            && j.dict("actual").is_some_and(|a| a.items().iter().all(|(k, r)| actual::row_ok(k, r)))
     }) {
         j.set("who", cost_who_kept(&[&j]));
         // cca 管过的账号（以前的版本没有）：不为它从头重算，统计时补上（cost_managed）
@@ -1942,7 +1956,17 @@ impl CostScan {
         (1e9..=self.now + 2.0 * 86400.0).contains(&ts)
     }
 
-    /// key 是 (c 或 x, 摘要的前 8 个字节)：原来写成一个字符加 16 位十六进制的字符串。算进来了返回 true
+    /// 这条回复（去重的键 key）要不要算：时间像样、在留着的时段里、没算过。要算的记进去重的记录，返回它所在的整点
+    fn fresh(&mut self, ts: f64, key: (u8, u64)) -> Option<i64> {
+        if !self.ts_ok(ts) || (!self.first && ts < self.cut) || self.seen.has(key.0, key.1) {
+            return None;
+        }
+        let hour = hour_floor(ts);
+        self.seen.add(key.0, key.1, hour);
+        Some(hour)
+    }
+
+    /// key 是 (c、x 或 a, 摘要的前 8 个字节)：原来写成一个字符加 16 位十六进制的字符串。算进来了返回 true
     fn add(
         &mut self,
         tool: &str,
@@ -1953,12 +1977,8 @@ impl CostScan {
         tok: [i64; 4],
         model: &str,
     ) -> bool {
-        let Some(ts) = ts else { return false };
-        if !self.ts_ok(ts) || (!self.first && ts < self.cut) || self.seen.has(key.0, key.1) {
-            return false;
-        }
-        let hour = hour_floor(ts);
-        self.seen.add(key.0, key.1, hour);
+        let Some(hour) = ts.and_then(|ts| self.fresh(ts, key)) else { return false };
+        let ts = ts.expect("fresh 看过了");
         let ident = if who.truthy() { format!("{}:{}", tool, who.py_str()) } else { String::new() };
         // 按模型分的同一份（hm 里每个身份一份，认不出是谁的在 om）
         let (rows, mrows) = hour_tables(&self.j, &ident);
@@ -2633,6 +2653,7 @@ fn cost_prune(j: &Dict, seen: &mut Seen, now: f64) {
     j.set("um", um);
     sessions::prune(j, now);
     guard::prune(j);
+    actual::prune(j, now);
 }
 
 /// Claude Code 的 .claude.json 里登录的账号：(accountUuid, 邮箱)；读不出是 (None, None)
@@ -2733,6 +2754,8 @@ fn cost_publish(j: &Dict, now: f64) -> R<()> {
     let doc = dict! {
         "v" => 1, "build" => COST_BUILD, "who" => j.at("who"), "acc" => acc, "um" => um, "orphan" => recent(&j.at("orphan"), lo),
         "hm" => hm, "om" => recent(&j.at("om"), lo), "managed" => j.at("managed"), "used" => cost_used(j, &old, &remotes),
+        // 实际模型（cost/actual.rs）：近 30 天每次请求要的模型和实际回答的模型，只在这台设备上
+        "actual" => actual::recent(j, now),
     };
     if let Some(diag) = cost_diag_view(j, now) {
         doc.set("diag", diag);
@@ -4412,6 +4435,21 @@ impl CostView {
         out
     }
 
+    /// 实际模型（PROTOCOL 2.2 的 accounts[].actual_models，cost/actual.rs）：账号 k 近 30 天每次请求要的模型和服务器报的、实际回答的
+    /// 模型对不对得上。只有 Antigravity 的会话库里两样都记着；这台设备上的，没有记录是 None
+    pub fn actual(&self, tool: &Tool, k: &str) -> V {
+        let email = parse_key(k).1.to_lowercase();
+        if tool.kind != Kind::Agy || email.is_empty() {
+            return V::None;
+        }
+        actual::view(&self.local, &format!("{}:{email}", tool.name), self.now)
+    }
+
+    /// 实际模型里认不出是哪个账号的那些（顶层的 actual_models.unattributed）：Antigravity App 里的、不经 cca 启动的 agy 的
+    pub fn actual_unknown(&self) -> V {
+        actual::view(&self.local, actual::NOBODY, self.now)
+    }
+
     /// cca 管过的这个工具的账号（邮箱小写，排好序）：账号表里的、收起来的、删掉的都有
     pub fn managed_of(&self, tool: &Tool) -> Vec<String> {
         let prefix = format!("{}:", tool.name);
@@ -5219,7 +5257,7 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-12-28/1", "679ee1aeced324f3"),
+            ("2026-12-28/2", "ae462d66e20bfbe5"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }

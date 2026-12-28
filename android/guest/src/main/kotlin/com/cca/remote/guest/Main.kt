@@ -13,6 +13,7 @@ import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountRisk
 import com.cca.remote.kit.AccountSafeguard
+import com.cca.remote.kit.ActualModels
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.CostHitBase
@@ -162,7 +163,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name, "del" to it.canDelete) },
             "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fp_why" to a.fingerprintWhy,
             "fpb" to busyJSON(a.fingerprintBusy), "browser" to browserJSON(a.browser), "risk" to accountRiskJSON(a.risk),
-            "safeguard" to safeguardJSON(a.safeguard),
+            "safeguard" to safeguardJSON(a.safeguard), "act" to actualJSON(a.actualModels),
         )
     }
     fun sessions(l: List<HostSession>): List<List<Any?>> =
@@ -211,9 +212,21 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "browser_all" to s.browserAll, "browser_now" to s.browserNow, "browser_now_one" to s.browserNowOne,
         "relay" to s.relays.map(::relayJSON), "swarm" to s.swarm,
         "risk_settings" to riskSettingsJSON(s.riskSettings), "risk" to hostRiskJSON(s.risk),
-        "cemetery" to hostCemeteryJSON(s.cemetery), "safeguard" to hostSafeguardJSON(s.safeguard),
+        "cemetery" to hostCemeteryJSON(s.cemetery), "safeguard" to hostSafeguardJSON(s.safeguard), "act" to actualJSON(s.actualModels),
     )
 }
+
+/**
+ * 实际模型（一个账号的，或者整机里无法识别账号的那一份）：解开、清理以后的样子（rows 是 [结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]，
+ * 一致的那几行选的模型是 null；没有请求记录、旧版的宿主不给是 null）
+ */
+fun actualJSON(m: ActualModels?): Any? =
+    m?.let {
+        mapOf(
+            "n" to it.requests, "d" to it.differs, "days" to it.days, "more" to it.more,
+            "rows" to it.rows.map { r -> listOf(r.verdict, r.source, r.asked, r.actual, r.requests, r.firstEpoch, r.lastEpoch) },
+        )
+    }
 
 /** 一个账号触发 SafeGuard 的次数：解开、清理以后的样子（n 是今天、本周、本月、一共，kinds 是 [编号, 说法, 几次]；没触发过、旧版的宿主不给是 null） */
 fun safeguardJSON(g: AccountSafeguard?): Any? =

@@ -19,6 +19,7 @@ if fullMode {
     useFirstTests()
     usageAlertsTests()
     await safeguardTests()
+    await actualModelsTests()
     await weeklyUsageTests()
     costFixtureTests()
     costSessionTests()

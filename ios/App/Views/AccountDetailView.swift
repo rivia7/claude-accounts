@@ -5,7 +5,7 @@ import SwiftUI
 /// Antigravity 的几组）；每周用量的图（Antigravity 每组一张）；折合金额；这个账号在那台电脑上的会话，点一个接入。从折合金额页点进来的（focus 是 cost）
 /// 打开时滚到「折合金额」那一节
 struct AccountDetailView: View {
-    enum Focus { case cost, fingerprint }
+    enum Focus { case cost, fingerprint, actual }
 
     @Environment(AppModel.self) private var model
     @Environment(\.motion) private var motion
@@ -60,6 +60,10 @@ struct AccountDetailView: View {
                                 || (model.manageable(found.peer) && found.account.fingerprintCan) {
                                 FingerprintSection(peer: found.peer, account: found.account, now: now).id(Focus.fingerprint)
                             }
+                            // 实际模型（Mac App 账号页的「实际模型」一节）：Gemini 的官方账号，电脑放上来 act 时有
+                            if ActualModelsSection.shows(found.account, host: host) {
+                                ActualModelsSection(account: found.account, unattributed: host?.actualModels, now: now).id(Focus.actual)
+                            }
                             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
                             if model.manageable(found.peer), found.account.exitTz != nil {
                                 ExitTzSection(peer: found.peer, account: found.account)
@@ -78,12 +82,12 @@ struct AccountDetailView: View {
                         .environment(\.weeklyGutter, CostChart.gutterLabels(model.costShown(found.account.cost), days: model.costDays))
                     }
                     .task {
-                        // 演示模式截图（-screen account-fp）：滚到「模型检测」那一节
-                        if model.accountScrollToFingerprint {
-                            model.accountScrollToFingerprint = false
+                        // 演示模式截图（-screen account-fp、account-actual）：滚到「模型检测」「实际模型」那一节
+                        if let to = model.accountScrollTo {
+                            model.accountScrollTo = nil
                             focused = true
                             try? await Task.sleep(for: .milliseconds(250))
-                            withAnimation(motion(.default)) { proxy.scrollTo(Focus.fingerprint, anchor: .top) }
+                            withAnimation(motion(.default)) { proxy.scrollTo(to, anchor: .top) }
                             return
                         }
                         guard focus == .cost, !focused, CostSection.shows(found.account, host: host) else { return }

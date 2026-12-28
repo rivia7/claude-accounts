@@ -982,6 +982,13 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - 那台电脑的 `safeguard`（`host_of`）：`{"on","warn","since"?,"ends":[今天, 这一周, 这个月到什么时候],"none"?}`：数着没有（折合金额开没开）、提不提醒、从什么时候起的会话记录都看过、认不出是哪个账号的一共几次。
     过了 `ends` 的手机当成 0 次（电脑睡着时放着的还是昨天的）。没有这一项的是旧版 cca：手机的「账号风控」页没有「SafeGuard」
   - `risk_settings` 多一项 `safeguard`（`{"value","default"}`）：提醒的开关，允许远程管理的手机用 `risk_set` 改
+- 实际模型（新加的；cost.md「实际模型」，取自 PROTOCOL 2.2 的 `actual_models`；只有 Gemini 账号有）：
+  - 有请求记录的 Gemini 账号那一行的 `act`（`act_of`）：`{"n","d","days","rows":[[结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]…],"more"?}`：近 `days` 天一共几次请求、
+    其中几次与选的模型不一致，一行一种（结论 `same`、`variant`、`other`，来源 `cli`、`app`；一致的那几行不分选的是哪个写法、哪一档，选的模型是空的；照电脑上的先后：
+    不一致的在前；最多 8 行，`ACT_ROWS`），`more` 是没给的有几种。没有请求记录的不写
+  - 那台电脑的 `act`（`host_of`）：同样的一份，是无法识别账号的（Antigravity App 里的请求、直接运行 agy 的请求）；手机在那台电脑的每个 Gemini 账号的页里都列出来。
+    账号和电脑都没有 `act` 的是旧版 cca 或者近 30 天没有记录：手机没有「实际模型」一节
+  - 太长时两处的 `act` 和每周用量一起去掉（`doc_for` 的 `fit.weeks`）
 - 压缩（3.8.0-beta.5 起，`crypto.rs` 的 `status_plain`）：明文是紧凑的 JSON 用 zlib 压过（级别 9），再用空格补齐到 256 的整数倍；手机解开以后看第一个字节，
   `{` 是以前的 cca 放的、没压过的 JSON，别的照 zlib 解（CcaRemoteKit 的 `statusPlain`：核对 zlib 的头，解出来最多 4 MiB，再长的不要）。加上按设备、按模型的
   这些以后 JSON 本身放不进 `STATUS_BLOB`（实测 13 个账号：JSON 42,902 字节，压过 8,289 字节，密文 11,264 个字符，上限的 27%），服务器的上限没改、Team 的服务器
@@ -998,7 +1005,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   以前放得下的照旧放得下），再不带按金额挑的会话（`cost` 里写 `"sessions_by_usd": false`，2026-12-03 起；`SessFit::Recent`，设备那几行的 token 放得下就再带上），
   再不带会话用量（`cost` 里写 `"sessions": false`，同上再试一次带设备的 token），再不带评审导图（`"reviews": false`），再不带折合金额里每一项、每个模型的 token（`tk`、按模型那一行的
   最后一样），再不带按模型、按设备、请求数、没有公开价格的（`orphan`、`removed` 只留合计那几样；3.9.7 及以前连 `orphan` 也不带；
-  外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`、`ss`，外面写 `"weeks": false`：手机照它说那台电脑上的
+  外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`、`ss`、`act`，外面写 `"weeks": false`：手机照它说那台电脑上的
   账号太多、每周用量没放上来，不说成还没有记录），再不带折合金额（各账号没有 `cost`，外面的 `cost` 是 `false`，手机同样照实说），还放不下再少放账号（`more`
   是少放了几个；压过的长短不和账号的个数成正比，二分着找放得下的最多几个）
 
@@ -1121,10 +1128,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `usage_asked_elsewhere`：别的设备查到的额度带着 `by`，那台电脑上没登录的带 `usage_sync`；
   `team_and_host`：`orphan` 带 `hit_tokens`、按模型的，`brief` 时照样带着、没有按模型的；`removed_for_the_phone`：一个账号一项的 `aid` 和手机算的一样、没有邮箱，没有盐、
   认得出的太多、没有 `each` 时一个工具一项；`removed_others_for_the_phone`：`cost` 只放这台电脑的、只有别的设备用过的没有 `cost`、`others` 的编号照 `dev_tag`、
-  Brief 时不放、并成一项时只有这台的；`removed_aid_by_team`：经 Team 同步过的账号的 `aid` 用那个 Team 的盐，几个配对给的一样，没经 Team 的、认不出的 Team 用这个配对的盐；`api_rows_carry_the_aid`：第三方 API 账号那一行照第一个 Team 的盐算 `aid`、不看配对的盐，`removed` 照 `who` 算，关了设备统计不带）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
+  Brief 时不放、并成一项时只有这台的；`removed_aid_by_team`：经 Team 同步过的账号的 `aid` 用那个 Team 的盐，几个配对给的一样，没经 Team 的、认不出的 Team 用这个配对的盐；`api_rows_carry_the_aid`：第三方 API 账号那一行照第一个 Team 的盐算 `aid`、不看配对的盐，`removed` 照 `who` 算，关了设备统计不带；`actual_models_for_the_phone`：Gemini 账号那一行和那台电脑的 `act`，最多 `ACT_ROWS` 行、多的只说还有几种，没有记录的、旧版的不写，太长时和每周用量一起去掉）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
   手机那一头读 `removed`、几份加在一起（`AccountCost.combined`）在 `ios/Tests/KitTests` 和 `tests/ios_kit.rs` 的 `against_the_spec`（`sdoc` 里那几项：不像的 `aid` 当没有、
   没有工具的不要；`others` 坏的、编号重复的不要，没有 `aid` 的不认 `others`，`cost`、`others` 都没有的不要；一台电脑只认一份的 `HostCost.perMachine`：
-  同一个 `me` 只取头一份有它的、没给 `me` 的一份算一台、没有折合金额的不要）。手机上的去重（`Pages.removedShares`）没有单元测试，
+  同一个 `me` 只取头一份有它的、没给 `me` 的一份算一台、没有折合金额的不要；实际模型的 `act`：Gemini 账号的那一份、整机里无法识别账号的那一份，结论码不像样的、没有实际模型的、重复的行不要，认不出的结论照不一致说、认不出的来源原样留着，没写来源的算命令行，一行都认不出的当没有）。手机上的去重（`Pages.removedShares`）没有单元测试，
   照演示数据（工作室的 Mac mini 上删掉的那个账号带着 office-imac 的那一份）截图看
 - 通知：`pair_list_attach` 里会话中的程序（`cca-test fake-client` 的 `run`）运行 `remote-notify`，别的机器上接着的那一端收到 OSC 777，启动它的终端上没有；
   会话外面调是 65、没有字是 64。`cargo test` 的 `remote::attach::note_tests`：序列的写法、别人写的字怎么清理、不拆开一个字、限流。App 里弹出来、点通知回到终端

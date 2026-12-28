@@ -14,14 +14,15 @@
 //! 靠它认出账号，cost/agy.rs 的 `Traces`），不读库、什么都不显示（记下的那一份一直带 q、金额是 0，见到新的对话才写）。没有 sqlite3
 //! （Linux 上可能没装）时读不了库，本次金额也当不知道：照样只记对话、带 q，状态栏上只有上下文和周。
 //!
-//! live.rs 那一份里多一项 f：对话 id → {i 读到哪一步（steps 的 idx）、g 读到哪个模型名（gen_metadata 的 idx）、m 模型编号 → 名字、
+//! live.rs 那一份里多一项 f：对话 id → {i 读到哪一步（steps 的 idx）、g 读到哪个模型名（gen_metadata 的 idx：先不算的回复的那一行
+//! 下次还读得到，cost/agy.rs 的 `Gens`）、m 模型编号 → 名字（回复对不上它那一次请求的那一行时才用）、
 //! c 在 i 后面、已经算过的那几步（新写的一步还拿不准时 i 停在它前面，后面的照样算、下次照 c 跳过）、u 算到的美元、t 输入 / 输出 /
 //! 缓存读 / 缓存写、st 读的时候库是什么样（大小、修改时间：没变就不读）}。两次状态栏同时跑也不用锁：都从记着的那一份往后读、
 //! 整份换掉
 
 use super::live;
 use crate::cmd::cost::agy::{
-    agy_model, conv_db, conv_dir, cost_agy, gen_model, have_sqlite3, new_rows, stamp, step_reply, AGY_DEFER,
+    agy_model, conv_db, conv_dir, cost_agy, have_sqlite3, learn, new_rows, stamp, step_reply, Gens, AGY_DEFER,
 };
 use crate::cmd::cost::fmt::{Ctx, Tokens};
 use crate::py::obj::{Dict, V};
@@ -124,7 +125,7 @@ fn update(old: Option<&Dict>, id: &str, pid: i64, since: f64, sid: Option<&str>,
 }
 
 /// 一个对话的库从记着的地方往后读（e 是 f 里这个对话的那一项，就地改）：这次运行开始以后的回复照价格表（cost/agy.rs 的 `cost_agy`，
-/// 模型名取这个库的 gen_metadata）加进 u、t。新写的、还拿不准的那一步（不是回复的、模型名还没写下的，AGY_DEFER 以内；settled 时不等）
+/// 模型名取这个库的 gen_metadata 里它自己那一次请求的那一行，和折合金额一样）加进 u、t。新写的、还拿不准的那一步（不是回复的、模型名还没写下的，AGY_DEFER 以内；settled 时不等）
 /// 以后再看：i 停在它前面，后面算过的记在 c 里、下次跳过。库没变（st）不读；库还没有、读不了的下次再看
 fn read(db: &str, e: &Dict, since: f64, now: f64, settled: bool) {
     let Some(st) = stamp(db) else { return };
@@ -140,14 +141,14 @@ fn read(db: &str, e: &Dict, since: f64, now: f64, settled: bool) {
     let done: HashSet<i64> = e.list("c").map(|l| l.items().iter().filter_map(|x| x.as_int()).collect()).unwrap_or_default();
     let mut u = live::num(e, "u").unwrap_or(0.0).max(0.0);
     let mut t = tokens_of(e);
-    let (mut i, mut g, mut hold, mut counted) = (i0, g0, None::<i64>, Vec::new());
+    let (mut i, mut hold, mut counted) = (i0, None::<i64>, Vec::new());
+    let mut gens = Gens::new(g0);
     let from = since.floor();
     for (gen, idx, data) in rows {
         if gen {
-            if let Some((mid, name)) = gen_model(&data) {
-                m.set(mid.to_string(), name);
+            if let Some(g) = gens.add(idx, &data) {
+                learn(&m, g);
             }
-            g = g.max(idx);
             continue;
         }
         let (ts, r) = step_reply(&data);
@@ -158,9 +159,13 @@ fn read(db: &str, e: &Dict, since: f64, now: f64, settled: bool) {
                 continue;
             }
             None => {}
-            Some(_) if done.contains(&idx) => counted.push(idx),
+            Some(r) if done.contains(&idx) => {
+                gens.settle(&r.rid);
+                counted.push(idx);
+            }
             Some(r) => {
-                let model = m.str(&r.model_id.to_string()).map(|n| agy_model(&n));
+                let name = gens.of(&r.rid).and_then(|g| g.name.clone());
+                let model = name.or_else(|| m.str(&r.model_id.to_string()).map(|n| n.to_string())).map(|n| agy_model(&n));
                 if model.is_none() && young(r.ts) {
                     hold.get_or_insert(idx); // 模型名可能还没写下：下次再看
                     continue;
@@ -172,6 +177,7 @@ fn read(db: &str, e: &Dict, since: f64, now: f64, settled: bool) {
                         *a += b;
                     }
                 }
+                gens.settle(&r.rid);
                 counted.push(idx);
             }
         }
@@ -182,7 +188,7 @@ fn read(db: &str, e: &Dict, since: f64, now: f64, settled: bool) {
     }
     counted.retain(|x| *x > i);
     e.set("i", i);
-    e.set("g", g);
+    e.set("g", gens.upto(hold.is_some() || young(mtime)));
     e.set("m", m);
     e.set("c", V::from(counted.into_iter().map(V::Int).collect::<Vec<_>>()));
     e.set("u", live::round6(u));
@@ -293,7 +299,7 @@ mod tests {
 
     /// Gemini 4 Neon：100 万输入、10 万输出、2 万缓存读 = 3 + 1.5 + 0.003 = 4.503 美元
     fn neon(ts: u64, rid: &str) -> Reply<'_> {
-        Reply { model: 1532, name: "gemini-4-neon", ts, inp: 1_000_000, out: 100_000, cr: 20_000, rid }
+        Reply { model: 1532, name: "gemini-4-neon", asked: "Gemini Neon (High)", ts, inp: 1_000_000, out: 100_000, cr: 20_000, rid }
     }
 
     #[test]

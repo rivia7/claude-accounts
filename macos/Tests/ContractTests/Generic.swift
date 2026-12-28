@@ -1124,7 +1124,7 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
         if t.id == .codex { check("\(name) codex 的 cli_prefix 是 [codex]", t.cliPrefix == ["codex"]) }
         if let f = rt["features"] as? [String: Any] {   // 旧版 cca 没有 features
             check("\(name) \(t.id.rawValue) features 都是布尔", ["app", "api", "usage"].allSatisfy { isBool(f[$0]) }
-                  && (f["cost"] == nil || isBool(f["cost"])))
+                  && (f["cost"] == nil || isBool(f["cost"])) && (f["actual_models"] == nil || isBool(f["actual_models"])))
         }
         if t.id == .agy {
             check("\(name) agy 的 cli_prefix 是 [agy]", t.cliPrefix == ["agy"])
@@ -1267,6 +1267,8 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     if let rg = raw["safeguard"] {
         safeguardInvariants(name + " safeguard", rg as? [String: Any] ?? [:], doc, now: (raw["generated_at"] as? NSNumber)?.doubleValue ?? 0)
     }
+    // actual_models（PROTOCOL 2.2）：旧版 cca 没有
+    actualModelsInvariants(name + " actual_models", raw, doc, now: (raw["generated_at"] as? NSNumber)?.doubleValue ?? 0)
     var secrets: [String] = []
     walkStrings(raw) { if looksSecret($0) { secrets.append($0) } }
     check("\(name) 没有像密钥的字符串", secrets.isEmpty, secrets.joined(separator: ", "))
@@ -1991,7 +1993,47 @@ func stateCounts(_ s: StateDoc) -> [Int] {
     out += [s.cemetery?.stats.curve.count ?? -1, s.cemetery?.byPlan.count ?? -1, s.cemetery?.bySource.count ?? -1, s.cemetery?.teams.count ?? -1]
     let guards = s.tools.flatMap(\.accounts).compactMap(\.safeguard)
     out += [guards.count, guards.map(\.counts.total).reduce(0, +), guards.map(\.kinds.count).reduce(0, +), s.safeguard?.unattributed.total ?? -1]
+    let actuals = s.tools.flatMap(\.accounts).compactMap(\.actualModels)
+    out += [actuals.count, actuals.map(\.rows.count).reduce(0, +), s.actualModels?.unattributed?.rows.count ?? -1]
     return out
+}
+
+/// 实际模型（PROTOCOL 2.2 的 `actual_models`）：只有工具的 features.actual_models 为真的官方账号有；顶层的在有这个功能的工具启用着时才有；
+/// 数字对得上，不一致的在前
+func actualModelsInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now: Double) {
+    for t in doc.tools {
+        for a in t.accounts {
+            guard let m = a.actualModels else { continue }
+            check("\(n) \(t.id.rawValue)/\(a.key)：工具有实际模型、是官方账号", t.features.actualModels && !a.isAPI)
+            actualModelsBlock("\(n) \(t.id.rawValue)/\(a.key)", m, now: now)
+        }
+    }
+    if isNull(raw["actual_models"]) { return }   // 折合金额用不了、没启用 Antigravity；旧版 cca 没有
+    guard let top = doc.actualModels, let rt = raw["actual_models"] as? [String: Any] else {
+        check("\(n) 解码", false)
+        return
+    }
+    check("\(n) 顶层的：有这个功能的工具启用着，days 是正整数", doc.tools.contains { $0.features.actualModels && $0.enabled } && isNumber(rt["days"]) && top.days >= 1)
+    check("\(n) unattributed 是对象或者 null，解码了", isNull(rt["unattributed"]) ? top.unattributed == nil : top.unattributed != nil)
+    if let u = top.unattributed { actualModelsBlock("\(n) unattributed", u, now: now) }
+}
+
+private func actualModelsBlock(_ n: String, _ m: ActualModels, now: Double) {
+    let listed = m.rows.reduce(0) { $0 + $1.requests }, off = m.rows.filter { $0.verdict != .same }.reduce(0) { $0 + $1.requests }
+    check("\(n) 有记录才有：至少一行、最多 12 行，每行至少一次", !m.rows.isEmpty && m.rows.count <= 12 && m.rows.allSatisfy { $0.requests >= 1 })
+    check("\(n) 次数：各行加起来是一共的（有没列出的时少于），不一致的也是",
+          m.differs <= m.requests && (m.more == 0 ? listed == m.requests && off == m.differs : listed < m.requests && off <= m.differs),
+          "\(listed) / \(m.requests)，\(off) / \(m.differs)，more \(m.more)")
+    let rank = m.rows.map { $0.verdict == .same ? 2 : $0.verdict == .variant ? 1 : 0 }
+    check("\(n) 先后：不是选的模型、变体、一致；前两种最近的在前，一致的次数多的在前", rank == rank.sorted()
+          && zip(m.rows, m.rows.dropFirst()).allSatisfy { a, b in
+              a.verdict != b.verdict || (a.verdict == .same ? a.requests >= b.requests : (a.lastEpoch ?? 0) >= (b.lastEpoch ?? 0)) })
+    check("\(n) 一致的那几行不写选的模型，别的都写", m.rows.allSatisfy { ($0.asked == nil) == ($0.verdict == .same) })
+    check("\(n) 时间：头一次不晚于最近一次，最近一次在近 \(m.days) 天里、不在将来", m.rows.allSatisfy { r in
+        guard let f = r.firstEpoch, let l = r.lastEpoch else { return false }
+        return f <= l && l <= now + 3600 && l + 3600 > now - Double(m.days) * 86400
+    })
+    check("\(n) 同一种只有一行", Set(m.rows.map(\.id)).count == m.rows.count)
 }
 
 /// 触发 SafeGuard 的次数（PROTOCOL 2.2 的 `safeguard`）：顶层的有，Claude 的账号就个个都有，别的工具的是 null；数字和建议停的时间对得上
@@ -2398,6 +2440,10 @@ func auditState(_ s: StateDoc) -> [String] {
             a.usage(p + ".usage", acc.usage)
             a.health(p + ".health", acc.health)
             for (i, m) in (acc.fingerprint?.models ?? []).enumerated() { a.add(p + ".fingerprint.models[\(i)].verdict", m.verdict) }
+            for (i, r) in (acc.actualModels?.rows ?? []).enumerated() {
+                a.add(p + ".actual_models.rows[\(i)].verdict", r.verdict)
+                a.add(p + ".actual_models.rows[\(i)].source", r.source)
+            }
             if let c = acc.cost {
                 for (i, w) in c.weeks.enumerated() { a.add(p + ".cost.weeks[\(i)].basis", w.basis) }
                 a.add(p + ".cost.sync.state", c.sync?.state)
@@ -2418,6 +2464,10 @@ func auditState(_ s: StateDoc) -> [String] {
             a.add("reviews[\(i)].by[\(j)].tool", t.tool)
             for (k, r) in t.rounds.enumerated() { a.add("reviews[\(i)].by[\(j)].rounds[\(k)].result", r.result) }
         }
+    }
+    for (i, r) in (s.actualModels?.unattributed?.rows ?? []).enumerated() {
+        a.add("actual_models.unattributed.rows[\(i)].verdict", r.verdict)
+        a.add("actual_models.unattributed.rows[\(i)].source", r.source)
     }
     a.add("cost_total.unattributed.app_hook", s.costTotal?.unattributed?.appHook)
     if let c = s.costTotal?.unattributed?.cost {

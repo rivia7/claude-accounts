@@ -93,8 +93,11 @@ enum class AppTab(val raw: String, val title: String) {
  * 一台电脑上所有账号的浏览器，或者「会话与评审」页
  */
 sealed interface PageRoute {
-    /** 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块）；fingerprint：截图用的（调试版 TestDriver 的 account-fp：滚到模型检测那一节） */
-    data class Account(val ref: AccountRef, val cost: Boolean = false, val fingerprint: Boolean = false) : PageRoute
+    /**
+     * 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块）；fingerprint、actual：截图用的（调试版 TestDriver 的 account-fp、
+     * account-actual：滚到模型检测、实际模型那一节）
+     */
+    data class Account(val ref: AccountRef, val cost: Boolean = false, val fingerprint: Boolean = false, val actual: Boolean = false) : PageRoute
 
     /** 「会话与评审」页（折合金额页上那一行点进来的） */
     data object CostSessions : PageRoute

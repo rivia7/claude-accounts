@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 608;
+pub const KIT_CHECKS: u32 = 610;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -470,19 +470,37 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         )],
     );
     // Antigravity 每组额度各记一份每周用量（status.rs 的 groups_of：weeks_groups）；没有 id 的组手机不要
+    // 实际模型（status.rs 的 act_of：一行是 [结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]）：结论码不像样的、没有实际模型的、重复的、
+    // 不是一行的不要；认不出的结论、后面多出来的项照样认；一致的那几行选的模型是空的，时间可以没有
+    let gem_act = obj! {
+        "n" => 1840, "d" => 49, "days" => 30, "more" => 2,
+        "rows" => list![
+            list!["other", "cli", "Gemini Neon (High)", "gemini-4-carbon", 12, now - 7200.0, now - 3600.0],
+            list!["variant", "cli", "Gemini Carbon (High)\u{202e}", "gemini-4-carbon-ultra-b", 37.4, now - 7200.0, now - 3600.0, "以后加的"],
+            list!["zz_new", "cli", "Gemini Neon (High)", "gemini-4-argon", 1, Value::Null, now],
+            list!["Bad Verdict", "cli", "x", "y", 1, now, now],
+            list!["other", "cli", "x", "", 1, now, now],
+            list!["other", "cli", "Gemini Neon (High)", "gemini-4-carbon", 5, now, now],
+            "nope",
+            list!["same", "cli", "", "gemini-4-neon", 1790]
+        ]
+    };
     let gem = patched(
         row('e', "gem", "agy", "logged_in", gem_usage),
-        &[(
-            "weeks_groups",
-            list![
-                obj! {
-                    "id" => "gemini-weekly", "name" => "Gemini Models", "weeks" => list![week(now - 4.0 * 86400.0, 52.0, true)],
-                    "summary" => obj! { "weeks" => 0.0, "average_percent" => Value::Null, "maxed" => 0.0, "under_half" => 0.0 }
-                },
-                obj! { "name" => "no id", "weeks" => list![] },
-                obj! { "id" => "3p-weekly", "name" => "Claude and GPT models", "weeks" => list![] }
-            ],
-        )],
+        &[
+            (
+                "weeks_groups",
+                list![
+                    obj! {
+                        "id" => "gemini-weekly", "name" => "Gemini Models", "weeks" => list![week(now - 4.0 * 86400.0, 52.0, true)],
+                        "summary" => obj! { "weeks" => 0.0, "average_percent" => Value::Null, "maxed" => 0.0, "under_half" => 0.0 }
+                    },
+                    obj! { "name" => "no id", "weeks" => list![] },
+                    obj! { "id" => "3p-weekly", "name" => "Claude and GPT models", "weeks" => list![] }
+                ],
+            ),
+            ("act", gem_act),
+        ],
     );
     let fay = row(
         'f',
@@ -573,6 +591,15 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         // 触发 SafeGuard 的次数，整机的那几样（host_of 的 safeguard）：今天、这一周、这个月到什么时候
         "safeguard" => obj! {
             "on" => true, "warn" => false, "since" => now - 2592000.0, "ends" => list![now + 3600.0, now + 172800.0, Value::Null], "none" => 2
+        },
+        // 实际模型里无法识别账号的那一份（host_of 的 act）：不一致的不比一共的多，没写来源的算命令行，天数至少是 1
+        "act" => obj! {
+            "n" => 3, "d" => 9, "days" => 0,
+            "rows" => list![
+                list!["variant", "app", "Gemini Carbon (High)", "gemini-4-carbon-ultra-b", 1, now - 7200.0, now - 3600.0],
+                list!["same", "", "", "gemini-4-neon", 1, now, now],
+                list!["same", "ide", "", "gemini-4-neon", 1, now, now]
+            ]
         },
         // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）；并行评审启动时才打开（review_launch，旧版的没有）
         "inline" => true, "lan" => false, "review_launch" => 1,

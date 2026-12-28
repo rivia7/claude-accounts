@@ -53,12 +53,15 @@ struct StateDoc: CcaDocument, Equatable {
     var cemetery: StateCemetery?
     /// 触发 SafeGuard 的次数：整机的那几样（PROTOCOL 2.2 的 `safeguard`，各账号的在 `Account.safeguard`）：旧版 cca 没有时为 nil
     var safeguard: StateSafeguard?
+    /// 实际模型里无法识别账号的那一份（PROTOCOL 2.2 的 `actual_models`，各账号的在 `Account.actualModels`）：旧版 cca 没有时为 nil
+    var actualModels: StateActualModels?
 
     enum CodingKeys: String, CodingKey {
         case version, kind
         case generatedAt = "generated_at"
         case ccaVersion = "cca_version"
         case errors, notices, config, routing, tools, reviews, risk, cemetery, safeguard
+        case actualModels = "actual_models"
         case costTotal = "cost_total"
         case costSessions = "cost_sessions"
         case costSessionsByUSD = "cost_sessions_by_usd"
@@ -82,6 +85,7 @@ struct StateDoc: CcaDocument, Equatable {
         risk = c.lossy(StateRisk.self, .risk)
         cemetery = c.lossy(StateCemetery.self, .cemetery)
         safeguard = c.lossy(StateSafeguard.self, .safeguard)
+        actualModels = c.lossy(StateActualModels.self, .actualModels)
     }
 
     func tool(_ id: ToolID) -> ToolState? { tools.first { $0.id == id } }
@@ -444,22 +448,28 @@ struct NodeUse: Decodable, Sendable, Equatable, Identifiable {
 }
 
 /// 一个工具（Claude / Codex / Antigravity）。
-/// `tools[].features`：这个工具有没有桌面 App（`app`）、第三方 API 账号（`api`）、App 里显示的用量（`usage`）、折合金额（`cost`）。
-/// 旧版 cca 没有这个字段：那时只有 Claude 和 Codex，都有（折合金额除外：没有这个键当作没有）。
+/// `tools[].features`：这个工具有没有桌面 App（`app`）、第三方 API 账号（`api`）、App 里显示的用量（`usage`）、折合金额（`cost`）、
+/// 实际模型（`actual_models`）。旧版 cca 没有这个字段：那时只有 Claude 和 Codex，都有（折合金额、实际模型除外：没有这个键当作没有）。
 struct ToolFeatures: Decodable, Sendable, Equatable {
     var app: Bool
     var api: Bool
     var usage: Bool
     /// 折合金额（PROTOCOL 2.2）：旧版 cca 没有这个键，当作没有
     var cost: Bool
+    /// 实际模型（PROTOCOL 2.2）：会话记录里每次请求既有选的模型、也有服务器报的实际回答的模型，只有 Antigravity 有；旧版 cca 没有这个键，当作没有
+    var actualModels: Bool
 
-    enum CodingKeys: String, CodingKey { case app, api, usage, cost }
+    enum CodingKeys: String, CodingKey {
+        case app, api, usage, cost
+        case actualModels = "actual_models"
+    }
 
-    init(app: Bool, api: Bool, usage: Bool, cost: Bool = false) {
+    init(app: Bool, api: Bool, usage: Bool, cost: Bool = false, actualModels: Bool = false) {
         self.app = app
         self.api = api
         self.usage = usage
         self.cost = cost
+        self.actualModels = actualModels
     }
 
     init(from decoder: Decoder) throws {
@@ -468,6 +478,7 @@ struct ToolFeatures: Decodable, Sendable, Equatable {
         api = c.bool(.api) ?? true
         usage = c.bool(.usage) ?? true
         cost = c.bool(.cost) ?? false
+        actualModels = c.bool(.actualModels) ?? false
     }
 
     /// cca 没给 features 时：Antigravity 什么都没有，别的都有（折合金额都没有）
@@ -679,6 +690,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var risk: AccountRisk?
     /// 触发 SafeGuard 的次数和按次数退避的提醒（PROTOCOL 2.2；只有 Claude 的账号有，第三方 API 账号也算；旧版 cca 为 nil）
     var safeguard: AccountSafeguard?
+    /// 实际模型：近 30 天每次请求选的模型和实际回答的模型是否一致（PROTOCOL 2.2；只有 Gemini 的官方账号有，没有请求、旧版 cca 为 nil）
+    var actualModels: ActualModels?
 
     var id: AccountRef { ref }
     var ref: AccountRef { AccountRef(tool: tool, key: key) }
@@ -712,6 +725,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case fingerprintBusy = "fingerprint_busy"
         case browser
         case risk, safeguard
+        case actualModels = "actual_models"
     }
 
     init(from decoder: Decoder) throws {
@@ -763,6 +777,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         browser = c.lossy(BrowserProfile.self, .browser)
         risk = c.lossy(AccountRisk.self, .risk)
         safeguard = c.lossy(AccountSafeguard.self, .safeguard)
+        actualModels = c.lossy(ActualModels.self, .actualModels).flatMap { $0.rows.isEmpty ? nil : $0 }
     }
 
     var isAPI: Bool { kind == .api }

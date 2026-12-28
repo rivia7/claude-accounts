@@ -66,7 +66,8 @@ pub const CMDS: &[(&str, crate::Run)] = &[
     ("codex-session", role!(codex::session)),        // CODEX_HOME  会话库目录  账号：一次会话写进 CODEX_HOME 的东西
     ("fake-codex-server", role!(codex_server::run)), // [--write-auth]：app-server
     // 假 agy（$T/bin/agy）
-    ("fake-agy", role!(agy::run)), // agy 的参数…
+    ("fake-agy", role!(agy::run)),        // agy 的参数…
+    ("agy-reply", role!(agy::reply_cmd)), // 会话库目录 会话 id [选的模型 [几秒以前]]：不起 agy，往会话库里加一次回复（认不出账号的请求）
     // 模型检测（cca fingerprint）：参考数据、三种工具的检测会话（fp.rs）
     ("fp-data", role!(fp::data)),     // 目录 [built_at] [旧=新…]：照 lm-detector 的格式造的小参考数据
     ("fp-claude", role!(fp::claude)), // 配置目录 参数…：一道题的会话记录，等 Ctrl+C

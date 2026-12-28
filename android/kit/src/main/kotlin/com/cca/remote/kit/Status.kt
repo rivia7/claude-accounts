@@ -486,6 +486,8 @@ data class AccountStatus(
     val risk: AccountRisk? = null,
     /** 触发过几次 SafeGuard、建议停到什么时候（宿主的 sg，Safeguard.kt；没触发过的、别的工具的账号、旧版的宿主是 null） */
     val safeguard: AccountSafeguard? = null,
+    /** 近 30 天这个账号的请求实际是哪些模型回答的（宿主的 act，ActualModels.kt；没有请求记录的、别的工具的账号、旧版的宿主是 null） */
+    val actualModels: ActualModels? = null,
 ) {
     /** Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin） */
     val fingerprintAdminOnly: Boolean get() = fingerprintWhy == "admin"
@@ -611,6 +613,7 @@ data class AccountStatus(
                 browser = AccountBrowser.fromJson(j["browser"]),
                 risk = AccountRisk.fromJson(j["risk"]),
                 safeguard = AccountSafeguard.fromJson(j["sg"]),
+                actualModels = ActualModels.fromJson(j["act"]),
             )
         }
 
@@ -1177,6 +1180,11 @@ data class HostStatus(
     val cemetery: HostCemetery? = null,
     /** 触发 SafeGuard 的次数：那台电脑整机的那几样（宿主的 safeguard，各账号的在 AccountStatus.safeguard）；旧版的宿主是 null */
     val safeguard: HostSafeguard? = null,
+    /**
+     * 那台电脑上无法识别账号的请求实际是哪些模型回答的（宿主的 act：Antigravity App 里的、直接运行 agy 的，各 Gemini 账号的页上是同一份；
+     * 各账号的在 AccountStatus.actualModels）；没有这样的请求、旧版的宿主是 null
+     */
+    val actualModels: ActualModels? = null,
     /** 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题） */
     val problems: List<HostProblem>,
     /** 那台电脑封它的时间（那台电脑的钟） */
@@ -1243,6 +1251,7 @@ data class HostStatus(
                 risk = HostRisk.fromJson(j["risk"]),
                 cemetery = HostCemetery.fromJson(j["cemetery"]),
                 safeguard = HostSafeguard.fromJson(j["safeguard"]),
+                actualModels = ActualModels.fromJson(j["act"]),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,
                 age = maxOf(age, 0.0),

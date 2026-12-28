@@ -169,6 +169,137 @@ fn sessions_show(
     Ok(())
 }
 
+/// cca agy cost actual [账号…] [--json]：`cost-actual 方式 终端宽度 [账号的键…]`（方式：table | json）。实际模型（actual.rs）：近 30 天每次
+/// 请求选的模型和服务器报的、实际回答的模型是否一致，读的是 _gui state 的 accounts[].actual_models、顶层 actual_models（PROTOCOL 2.2）。
+/// 不带账号：这个工具的官方账号一个一段，最后是无法识别账号的（Antigravity App 里的、直接运行 agy 的）；带账号：只要这几个。
+/// 只有 Antigravity 有（Tool::has_actual；别的 bash 先挡住了）。看完在后台统计一次
+pub fn cmd_cost_actual(args: &[String]) -> R<()> {
+    arity("cmd_cost_actual", args, 2, usize::MAX)?;
+    let snap = gui_snapshot(false)?;
+    actual_show(&snap, time(), &args[0], &args[1], &args[2..])?;
+    cost_kick();
+    Ok(())
+}
+
+/// 挑出要看的账号，打印表格或者 JSON（PROTOCOL 3.5：accounts 的每一项带着 _gui state 那样的 actual_models，unattributed 是无法识别
+/// 账号的那一份，带账号时是 null）
+fn actual_show(snap: &Dict, now: f64, mode: &str, cols: &str, keys: &[String]) -> R<()> {
+    let tool = t();
+    if !tool.has_actual {
+        return die(format!("{} 的会话记录里每次请求只有一个模型名：比对不出实际模型", tool.product));
+    }
+    let Some(total) = snap.dict("cost_total") else { return unavailable() };
+    let all: Vec<Dict> = items(snap, "tools")
+        .into_iter()
+        .filter(|e| e.str("id").as_deref() == Some(tool.name))
+        .flat_map(|e| items(&e, "accounts"))
+        .filter(|a| a.str("kind").as_deref() == Some("oauth"))
+        .collect();
+    let picked: Vec<Dict> = if keys.is_empty() {
+        all
+    } else {
+        keys.iter().filter_map(|k| all.iter().find(|a| a.str("key").as_deref() == Some(k.as_str())).cloned()).collect()
+    };
+    let shared = snap.dict("actual_models").and_then(|a| a.dict("unattributed")).filter(|_| keys.is_empty());
+    if mode == "json" {
+        let list: Vec<V> = picked
+            .iter()
+            .map(|a| V::Dict(dict! { "key" => a.at("key"), "alias" => a.at("alias"), "email" => a.at("email"), "actual_models" => a.at("actual_models") }))
+            .collect();
+        let doc = dict! {
+            "version" => 1, "kind" => "cost_actual", "tool" => tool.name, "generated_epoch" => now, "days" => super::ACTUAL_DAYS,
+            "accounts" => list, "unattributed" => shared.map_or(V::None, V::Dict),
+        };
+        out!("{}", json::dumps(&V::Dict(doc), json::FILE));
+        return Ok(());
+    }
+    let room = (cols_of(cols)?.max(40) - 2) as usize; // 留 2 格，同 cca usage
+    let v = View { tool, span: Span::Week, total, now };
+    for l in v.actual(&picked, shared.as_ref(), !keys.is_empty(), room)?.iter().flat_map(|l| wrap(l, room)) {
+        out!("{l}");
+    }
+    io::flush_out();
+    Ok(())
+}
+
+/// 实际模型的结论的叫法（Mac、iPhone、Android 的 Texts.actualVerdict 一字不差）
+fn actual_verdict(code: &str) -> &'static str {
+    match code {
+        "same" => "一致",
+        "variant" => "变体",
+        _ => "不一致",
+    }
+}
+
+/// 实际模型一段的那一句（三个 App 的 Texts.actualSummary）：一共几次请求、几次与选的模型不一致
+fn actual_summary(m: &Dict) -> String {
+    let (n, d) = (int(m, "requests"), int(m, "differs"));
+    if d > 0 {
+        format!("{} 次请求，其中 {} 次与选的模型不一致", grouped(n), grouped(d))
+    } else {
+        format!("{} 次请求，实际回答的都是选的模型", grouped(n))
+    }
+}
+
+/// 头一次到最近一次（都是所在的小时）：同一天只写一个，同一个月的后面只写日
+fn actual_days(first: f64, last: f64, now: f64) -> String {
+    let (a, b) = (localtime(first), localtime(last));
+    let head = day_text(first, now);
+    if (a.year, a.mon, a.mday) == (b.year, b.mon, b.mday) {
+        head
+    } else if (a.year, a.mon) == (b.year, b.mon) {
+        format!("{head}–{} 日", b.mday)
+    } else {
+        format!("{head}–{}", day_text(last, now))
+    }
+}
+
+/// 实际模型的一张表：结论、（有 App 里的请求时）来源、选的模型（一致的那几行不写：几种写法、几档并成了一行）、实际模型、请求、哪几天；
+/// 放不下时先去掉哪几天，再截短选的模型、实际模型，还放不下（终端不到 45 格）就不要来源那一列。没列出的行说一句
+fn actual_grid(m: &Dict, now: f64, room: usize) -> Vec<String> {
+    let rows = items(m, "rows");
+    let sources = rows.iter().any(|r| r.str("source").as_deref() != Some("cli"));
+    let mut out = actual_table(&rows, sources, now, room);
+    if sources && out.iter().any(|l| uni::width(l) > room) {
+        out = actual_table(&rows, false, now, room);
+    }
+    if int(m, "more") > 0 {
+        out.push(format!("还有 {} 种没有列出。", int(m, "more")));
+    }
+    out
+}
+
+/// `actual_grid` 的那张表，sources 是带不带来源那一列
+fn actual_table(rows: &[Dict], sources: bool, now: f64, room: usize) -> Vec<String> {
+    let mut cols: Vec<(&str, bool, u8)> = vec![("结论", false, 0)];
+    if sources {
+        cols.push(("来源", false, 0));
+    }
+    let asked_at = cols.len();
+    cols.extend([("选的模型", false, 0), ("实际模型", false, 0), ("请求", true, 0), ("时间", false, 1)]);
+    let mut g = Grid {
+        head: cols.iter().map(|c| c.0.to_string()).collect(),
+        right: cols.iter().map(|c| c.1).collect(),
+        drop: cols.iter().map(|c| c.2).collect(),
+        rows: Vec::new(),
+        cut: vec![(asked_at, false, 8), (asked_at + 1, false, 10)],
+    };
+    for r in rows {
+        let mut row = vec![actual_verdict(&r.str("verdict").unwrap_or_default()).to_string()];
+        if sources {
+            row.push(if r.str("source").as_deref() == Some("app") { "App" } else { "命令行" }.to_string());
+        }
+        row.extend([
+            r.str("asked").map(|s| s.to_string()).unwrap_or_default(),
+            r.str("actual").map(|s| s.to_string()).unwrap_or_default(),
+            grouped(int(r, "requests")),
+            actual_days(num(r, "first_epoch"), num(r, "last_epoch"), now),
+        ]);
+        g.rows.push(row);
+    }
+    g.lines(room)
+}
+
 /// 账号表里的一个键的叫法：「工作（bob@example.com）」，没有别名只写邮箱（同 Acct::name）
 fn key_name(k: &str) -> String {
     let (alias, email) = parse_key(k);
@@ -783,6 +914,62 @@ impl View<'_> {
             return None;
         }
         Some(format!("{}另有 {} 无法识别属于哪个账号（不分工具），未计入。", self.span.range_word(), money(usd)))
+    }
+
+    /// 实际模型（cost actual）：标题、说明，账号一个一段（那一句、一张表；没有记录的带账号看时说一句，不带账号时不列），无法识别账号的
+    /// 一段（shared），最后是只比对名字的那一句。字照三个 App 的 Texts.actual…
+    fn actual(&self, accounts: &[Dict], shared: Option<&Dict>, named: bool, room: usize) -> R<Vec<String>> {
+        let fresh = self.freshness()?;
+        let what = format!("{} 账号的实际模型（近 {} 天）", self.tool.label, super::ACTUAL_DAYS);
+        let mut out = vec![if fresh.is_empty() { what } else { format!("{what}· {fresh}") }];
+        // 这个工具一个账号都没有、也没有认不出账号的：同 summary
+        if accounts.is_empty() && shared.is_none() && !named {
+            out.push(format!("还没有 {} 的账号（{} add）。", self.tool.label, self.tool.cmd));
+            return Ok(out);
+        }
+        out.push("每次请求选的模型，和服务器报的、实际回答的模型是否一致。".into());
+        let mut any = false;
+        for a in accounts {
+            let name = key_name(&a.str("key").unwrap_or_default());
+            match a.dict("actual_models") {
+                Some(m) => {
+                    out.extend([String::new(), format!("{name} · {}", actual_summary(&m))]);
+                    out.extend(actual_grid(&m, self.now, room));
+                    any = true;
+                }
+                None if named => {
+                    out.extend([String::new(), format!("{name} · 近 {} 天没有请求记录。", super::ACTUAL_DAYS)]);
+                    any = true;
+                }
+                None => {}
+            }
+        }
+        if let Some(m) = shared {
+            out.extend([String::new(), format!("无法识别账号 · {}", actual_summary(m))]);
+            out.extend(actual_grid(m, self.now, room));
+            out.push(format!(
+                "{} 里的请求、直接运行 agy 的请求：各 {} 账号共用同一份会话库，无法识别属于哪个账号。",
+                self.tool.app_label, self.tool.label
+            ));
+            any = true;
+        }
+        if !any {
+            let scan = self.total.dict("scan").unwrap_or_default();
+            out.push(String::new());
+            out.push(match scan.str("state").as_deref() {
+                Some("scanning" | "never") => self.empty_text(),
+                _ => format!("近 {} 天没有请求记录：用 {} 工作后会显示在这里。", super::ACTUAL_DAYS, self.tool.product),
+            });
+            return Ok(out);
+        }
+        out.extend([
+            String::new(),
+            format!(
+                "只比对服务器报的模型名：名称一致不代表没有「降智」，那个用 {} fingerprint 查。变体是名称比选的模型多出几段的版本（多半是灰度、试验中的）。",
+                self.tool.cmd
+            ),
+        ]);
+        Ok(out)
     }
 
     /// 这台设备上的会话用量（cost sessions，App、手机上叫「会话用量」：别叫「最近的会话」，免得当成能接入的远程会话）：标题、一个会话一行、几句说明（没列出的、补上的用量、估算的模型、按谁的价格折算）
@@ -1424,5 +1611,81 @@ mod tests {
         assert_eq!(both.len(), 2);
         assert!(both[0].starts_with("检测到新模型 gpt-7-sol：") && both[1].starts_with("Codex 的自动审查"), "{both:?}");
         assert!(estimated(&[m("codex-auto-review", Some("gpt-6-luna"), 0.0, 3, 3)]).is_empty());
+    }
+
+    /// 实际模型（cca agy cost actual）：那一句、结论的叫法、哪几天和三个 App 的 Texts.actualSummary、actualVerdict、actualDays 一字不差
+    /// （macos/Tests/ContractTests/ActualModelsTests.swift、Android 的 ActualModelsTest 钉着同样的句子）；一张表：有 App 里的请求时多一列
+    /// 来源，一致的不写选的模型；窄终端先去掉时间，再截短选的模型、实际模型，还放不下就不要来源
+    #[test]
+    fn actual_like_the_app() {
+        let now = at(2026, 11, 7, 17);
+        assert_eq!(actual_summary(&d(r#"{"requests": 1840, "differs": 49}"#)), "1,840 次请求，其中 49 次与选的模型不一致");
+        assert_eq!(actual_summary(&d(r#"{"requests": 7, "differs": 0}"#)), "7 次请求，实际回答的都是选的模型");
+        assert_eq!(["same", "variant", "other", "zz_new"].map(actual_verdict), ["一致", "变体", "不一致", "不一致"]);
+        let (a, b, c) = (at(2026, 11, 5, 9), at(2026, 11, 7, 16), at(2026, 10, 11, 9));
+        assert_eq!(actual_days(b, b + 3000.0, now), "11 月 7 日");
+        assert_eq!(actual_days(a, at(2026, 11, 6, 16), now), "11 月 5 日–6 日");
+        assert_eq!(actual_days(c, b, now), "10 月 11 日–11 月 7 日");
+        assert_eq!(actual_days(at(2025, 10, 3, 9), b, now), "2025 年 10 月 3 日–11 月 7 日");
+        // 无法识别账号的那一份：有 Antigravity App 里的
+        let shared = d(&format!(
+            r#"{{"days": 30, "requests": 1215, "differs": 3, "more": 2, "rows": [
+            {{"source": "app", "asked": "Gemini Carbon (High)", "actual": "gemini-4-carbon-ultra-b", "verdict": "variant", "requests": 3, "first_epoch": {a}, "last_epoch": {b}}},
+            {{"source": "app", "asked": null, "actual": "gemini-4-carbon", "verdict": "same", "requests": 1180, "first_epoch": {c}, "last_epoch": {b}}},
+            {{"source": "cli", "asked": null, "actual": "gemini-4-neon", "verdict": "same", "requests": 32, "first_epoch": {b}, "last_epoch": {b}}}]}}"#
+        ));
+        assert_eq!(
+            actual_grid(&shared, now, 118),
+            [
+                "结论  来源    选的模型              实际模型                  请求  时间",
+                "变体  App     Gemini Carbon (High)  gemini-4-carbon-ultra-b      3  11 月 5 日–7 日",
+                "一致  App                           gemini-4-carbon          1,180  10 月 11 日–11 月 7 日",
+                "一致  命令行                        gemini-4-neon               32  11 月 7 日",
+                "还有 2 种没有列出。",
+            ]
+        );
+        assert_eq!(
+            actual_grid(&shared, now, 60),
+            [
+                "结论  来源    选的模型        实际模型                  请求",
+                "变体  App     Gemini Carbon…  gemini-4-carbon-ultra-b      3",
+                "一致  App                     gemini-4-carbon          1,180",
+                "一致  命令行                  gemini-4-neon               32",
+                "还有 2 种没有列出。",
+            ]
+        );
+        assert_eq!(
+            actual_grid(&shared, now, 44)[..2],
+            ["结论  来源    选的模型  实际模型        请求", "变体  App     Gemini …  gemini-4-car…      3"]
+        );
+        assert_eq!(
+            actual_grid(&shared, now, 38),
+            [
+                "结论  选的模型  实际模型          请求",
+                "变体  Gemini …  gemini-4-carbo…      3",
+                "一致            gemini-4-carbon  1,180",
+                "一致            gemini-4-neon       32",
+                "还有 2 种没有列出。",
+            ]
+        );
+        // 一个账号的：都是命令行的，没有来源那一列
+        let own = d(&format!(
+            r#"{{"days": 30, "requests": 49, "differs": 49, "more": 0, "rows": [
+            {{"source": "cli", "asked": "Gemini Neon (High)", "actual": "gemini-4-carbon", "verdict": "other", "requests": 12, "first_epoch": {a}, "last_epoch": {a}}},
+            {{"source": "cli", "asked": "Gemini Carbon (High)", "actual": "gemini-4-carbon-ultra-b", "verdict": "variant", "requests": 37, "first_epoch": {c}, "last_epoch": {b}}}]}}"#
+        ));
+        assert_eq!(
+            actual_grid(&own, now, 118),
+            [
+                "结论    选的模型              实际模型                 请求  时间",
+                "不一致  Gemini Neon (High)    gemini-4-carbon            12  11 月 5 日",
+                "变体    Gemini Carbon (High)  gemini-4-carbon-ultra-b    37  10 月 11 日–11 月 7 日",
+            ]
+        );
+        for room in [38, 40, 44, 60, 118] {
+            for m in [&shared, &own] {
+                assert!(actual_grid(m, now, room).iter().all(|l| uni::width(l) <= room), "{room}");
+            }
+        }
     }
 }

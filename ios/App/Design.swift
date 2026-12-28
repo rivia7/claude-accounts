@@ -129,6 +129,15 @@ enum Palette {
         }
     }
 
+    /// 实际模型的结论（Mac App 的 Palette.actual）：一致绿、变体橙、不一致（认不出的结论也是）红
+    static func actual(_ v: String) -> Color {
+        switch v {
+        case "same": return .green
+        case "variant": return .orange
+        default: return .red
+        }
+    }
+
     /// 一次评审的结果（Mac App 的 Palette.review）：没问题绿、有问题红、只有待核实的橙；没评成的灰（画成空心的）
     static func review(_ r: ReviewResult) -> Color {
         switch r {

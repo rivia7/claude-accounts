@@ -347,8 +347,8 @@ final class AppModel {
     }
     /// 演示模式截图（-screen cost-sessions、review-map）：「会话与评审」页一出来就展开一个（展开以后那一页把它放回 false）
     var costSessionsOpenOne = false
-    /// 演示模式截图（-screen account-fp）：账号页一出来就滚到「模型检测」那一节（滚过以后那一页把它放回 false）
-    var accountScrollToFingerprint = false
+    /// 演示模式截图（-screen account-fp、account-actual）：账号页一出来就滚到「模型检测」「实际模型」那一节（滚过以后那一页把它放回 nil）
+    var accountScrollTo: AccountDetailView.Focus?
     /// 截图用的（-scroll）：「Claude 墓碑」页一出来就滚到哪一节（CemeteryContent 的编号）
     var cemeteryScroll: String?
     /// 「账号」页看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）：记着，

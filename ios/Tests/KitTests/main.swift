@@ -388,6 +388,21 @@ if let st = v["status"] as? [String: Any] {
           && HostSafeguard(json: ["warn": true]) == nil && HostSafeguard(json: "x") == nil && HostSafeguard(json: nil) == nil
           && HostSafeguard(json: ["on": false])?.warn == false && HostSafeguard(json: ["on": false])?.sinceEpoch == nil,
           "触发 SafeGuard 的次数：今天、这一周过了的是 0，没说这个月到什么时候的照原样；没说数着没有的、旧版的宿主没有：\(String(describing: hg))")
+    // 实际模型（ActualModels.swift；status.rs 的 act_of、host_of 的 act）：Gemini 账号的那一份，和整机里无法识别账号的那一份
+    let act = gem?.actualModels, rest = s?.actualModels
+    check(act?.days == 30 && act?.requests == 1840 && act?.differs == 49 && act?.more == 2
+          && act?.rows.map(\.verdict) == ["other", "variant", "zz_new", "same"] && act?.rows.map(\.shownVerdict) == ["other", "variant", "other", "same"]
+          && act?.rows.first == ActualModels.Row(verdict: "other", asked: "Gemini Neon (High)", actual: "gemini-4-carbon", requests: 12,
+                                                 firstEpoch: now - 7200, lastEpoch: now - 3600)
+          && act?.rows[1].asked == "Gemini Carbon (High)" && act?.rows[1].requests == 37 && act?.rows[2].firstEpoch == nil && act?.rows[2].lastEpoch == now
+          && act?.rows.last == ActualModels.Row(verdict: "same", actual: "gemini-4-neon", requests: 1790) && act?.showsSource == false
+          && first?.actualModels == nil,
+          "实际模型（结论码不像样的、没有实际模型的、重复的不要；认不出的结论照不一致说；一致的没有选的模型；别的账号没有）：\(String(describing: act))")
+    check(rest?.requests == 3 && rest?.differs == 3 && rest?.days == 1 && rest?.more == 0 && rest?.rows.map(\.source) == ["app", "cli", "ide"]
+          && rest?.showsSource == true && rest?.rows.map(\.id) == ["app|Gemini Carbon (High)|gemini-4-carbon-ultra-b", "cli||gemini-4-neon", "ide||gemini-4-neon"]
+          && ActualModels(json: ["n": 5, "rows": [Any]()]) == nil && ActualModels(json: "x") == nil && ActualModels(json: nil) == nil
+          && ActualModels(json: ["rows": [["same", "", "", "m", 4] as [Any]]]) == ActualModels(requests: 4, rows: [.init(verdict: "same", actual: "m", requests: 4)]),
+          "无法识别账号的实际模型（不一致的不比一共的多；没写来源的算命令行；一行都认不出的、旧版的宿主没有；没写一共几次的照各行加起来）：\(String(describing: rest))")
     let rv = s?.costReview
     check(rv?.model == "codex-auto-review" && rv?.pricedAs == "gpt-6-astra" && rv?.defaultModel == "gpt-6-luna"
           && rv?.choices.map(\.id) == ["gpt-6.2-astra", "gpt-6-luna", "gpt-6-astra"] && rv?.choices.first?.name == "GPT-6.2 Astra"

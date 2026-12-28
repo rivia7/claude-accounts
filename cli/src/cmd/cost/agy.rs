@@ -7,6 +7,10 @@
 //! 读库起系统的 sqlite3 命令（macOS 自带；Linux 上没装就不算 agy 的），只读：有 -wal 时 -readonly（读得到还没并回去的），没有时
 //! immutable（-readonly 在没有 -shm 时开不了）。库的大小、修改时间（连同 -wal 的）没变就不读；读到哪按 steps 的 idx 记，
 //! 回复按会话 id + 回复 id 去重（种类 a）。
+//! 一条回复是哪个模型答的：gen_metadata 里它自己那一次请求的那一行（回复 id 一样：1.4.7 和这一步的 9.7；2026-12-28 在 11.6 万次请求上
+//! 核对过，服务器报了模型名的每一行都对得上一步）写着服务器报的模型名（1.19）和要的模型在界面上的名字（1.21）；对不上的（千分之一：
+//! 那一行还没写下、读不了）才照模型的编号查 am。两个名字一起记进实际模型（actual.rs）。Antigravity App 的会话库
+//! （~/.gemini/antigravity/conversations，同样各账号共用）是同一个样子：只数实际模型，不算进折合金额、不认账号。
 //!
 //! 是哪个账号的：会话库里没有账号的信息。cca agy 启动的每一次运行，agy 退出以后 cca 在账号目录的 agy-sessions.jsonl 记一行
 //! {"at": 开始, "end": 结束, "pid": cca 的进程号, "convs": [这次运行用过的会话 id], "v": AGY_RUN_V}（agy-session-end）。会话 id 有
@@ -21,6 +25,7 @@
 //! 启动的 agy（日志在 ~/.gemini 里）对不上，记成认不出账号。agy 的日志隔一会儿才写盘：对不上的回复在 AGY_DEFER 以内先不算，
 //! 下次再看。
 
+use super::actual::{asked_label, verdict, Source, Verdict};
 use super::*;
 use crate::cmd::meter::live;
 use crate::core::base::RO;
@@ -68,11 +73,12 @@ static CONV_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[0-9a-f]{8}-[0-9a-f]{
 
 /// Google 的 Gemini API 标价（美元 / 百万 token；Standard 档）：输入、输出（含思考）、缓存读。Gemini 4 只有隐式缓存（不收缓存写、
 /// 存储），没有长上下文的分档。ai.google.dev/gemini-api/docs/pricing（现在跳到 aistudio.google.com/docs/pricing），2026-12-22 核对
-/// （表里已经没有 Argon：以前的请求照旧按它算）。
+/// （表里已经没有 Argon：以前的请求照旧按它算）。Helium 官方叫 gemini-helium，服务器在会话库里报的是 gemini-4-helium：两个都认。
 /// 官方写着 2027-01-12 起 Gemini 4 的缓存写按输入价的 1.25 倍收：agy 不说缓存写了多少（cost_agy），到时这一部分照输入算、会算少
 pub(super) const GEMINI_PRICES: &[(&str, [f64; 3])] = &[
     ("gemini-4-neon", [3.0, 15.0, 0.15]),
     ("gemini-helium", [1.50, 7.50, 0.075]),
+    ("gemini-4-helium", [1.50, 7.50, 0.075]),
     ("gemini-4-hydrogen", [1.50, 7.50, 0.075]),
     ("gemini-4-carbon", [2.0, 10.0, 0.10]),
     ("gemini-4-argon", [2.0, 10.0, 0.10]),
@@ -93,12 +99,28 @@ pub fn agy_model(name: &str) -> String {
     }
 }
 
-/// 一条 agy 回复：(折合多少百万分之一美元：没有公开价格的模型是 None, (输入, 输出, 缓存读, 缓存写))。Claude 的模型按 Anthropic 的标价
-/// （agy 不说缓存写了多少：没命中缓存的都按输入算）
+/// 按价格表里哪个 Gemini 模型的标价算：有它自己的就是它（第二项 false）；变体（名字是表里某个模型的名字后面再接着几段，像
+/// gemini-4-carbon-ultra-b：服务器灰度、试验的版本，没有公开价格）按那个模型估算（true；几个都对得上取名字最长的）；都没有是 None。
+/// 改了要改 COST_BUILD
+pub(super) fn gemini_priced_by(model: &str) -> Option<(&'static str, bool)> {
+    if let Some((n, _)) = GEMINI_PRICES.iter().find(|(n, _)| *n == model) {
+        return Some((n, false));
+    }
+    GEMINI_PRICES
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| model.strip_prefix(n).is_some_and(|rest| rest.starts_with('-')))
+        .max_by_key(|n| n.len())
+        .map(|n| (n, true))
+}
+
+/// 一条 agy 回复：(折合多少百万分之一美元：没有公开价格的模型是 None, (输入, 输出, 缓存读, 缓存写))。Gemini 的变体按原来的模型估算
+/// （gemini_priced_by）；Claude 的模型按 Anthropic 的标价（agy 不说缓存写了多少：没命中缓存的都按输入算）
 pub fn cost_agy(model: &str, ts: f64, inp: i64, out: i64, cr: i64) -> (Option<f64>, [i64; 4]) {
     let tok = [inp, out, cr, 0];
-    if let Some((_, p)) = GEMINI_PRICES.iter().find(|(n, _)| *n == model) {
-        let p = GEMINI_FROM.iter().filter(|(n, from, _)| *n == model && ts >= *from).map(|(_, _, p)| p).next_back().unwrap_or(p);
+    if let Some((base, _)) = gemini_priced_by(model) {
+        let p = GEMINI_PRICES.iter().find(|(n, _)| *n == base).map(|(_, p)| p).expect("gemini_priced_by 给的是表里的");
+        let p = GEMINI_FROM.iter().filter(|(n, from, _)| *n == base && ts >= *from).map(|(_, _, p)| p).next_back().unwrap_or(p);
         return (Some(inp as f64 * p[0] + out as f64 * p[1] + cr as f64 * p[2]), tok);
     }
     if model.starts_with("claude-") {
@@ -208,13 +230,87 @@ fn reply_of(top: &[(u32, Pb)], ts: f64) -> Option<Reply> {
     Some(Reply { ts, model_id: pb_int(&u, 1)?, rid, inp: count(pb_int(&u, 2)), out, cr: count(pb_int(&u, 5)) })
 }
 
-/// gen_metadata 的一行 → (模型的编号, 模型名)
-pub fn gen_model(data: &[u8]) -> Option<(u64, String)> {
+/// gen_metadata 的一行：一次请求
+#[derive(Debug, PartialEq, Clone)]
+pub struct Gen {
+    /// 模型的编号（1.4.1）
+    pub model_id: u64,
+    /// 回复 id（1.4.7，和 steps 里回复那一步的 9.7 一样）；没成的请求没有
+    pub rid: Option<String>,
+    /// 服务器报的、真正回答的模型（1.19，小写）；没成的请求没有
+    pub name: Option<String>,
+    /// 要的模型在界面上的名字（1.21，像「Gemini Carbon (High)」；actual.rs 的 asked_label）
+    pub asked: Option<String>,
+}
+
+/// gen_metadata 的一行 → 这一次请求；格式不对、没有模型的编号是 None
+pub fn gen_row(data: &[u8]) -> Option<Gen> {
     let top = pb_fields(data)?;
     let inner = pb_fields(pb_bytes(&top, 1)?)?;
     let u = pb_fields(pb_bytes(&inner, 4)?)?;
-    let name = pb_str(&inner, 19).filter(|n| re!(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").matches(n))?;
-    Some((pb_int(&u, 1)?, name.to_lowercase()))
+    let name = pb_str(&inner, 19).filter(|n| re!(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").matches(n)).map(str::to_lowercase);
+    let rid = pb_str(&u, 7).filter(|r| (8..=128).contains(&r.len())).map(str::to_string);
+    Some(Gen { model_id: pb_int(&u, 1)?, rid, name, asked: pb_str(&inner, 21).and_then(asked_label) })
+}
+
+/// 模型的编号 → 名字（scan.json 的 am、状态栏那一份的 m）：只在回复对不上它那一次请求的那一行时用。照着要的模型答的那一行才改它；
+/// 变体、别的模型答的只在这个编号还没有名字时记（不然同一个编号一会儿是这个名字、一会儿是那个，看先读到哪一行）
+pub(crate) fn learn(models: &Dict, g: &Gen) {
+    let Some(name) = g.name.as_deref() else { return };
+    let id = g.model_id.to_string();
+    let plain = g.asked.as_deref().is_none_or(|a| verdict(a, name) == Verdict::Same);
+    if plain || !models.has(&id) {
+        models.set(id, name);
+    }
+}
+
+/// 这一遍从一个会话库读到的请求（gen_metadata 里新的那几行）：回复按回复 id 找它的那一次（`of`），算过了说一声（`settle`），最后问
+/// gen_metadata 读到哪（`upto`）。回复那一步先不算的（新写的、还认不出账号的）下次还要读得到它的那一行，所以读到哪不能越过它
+pub(crate) struct Gens {
+    /// (idx, 这一次请求, 不用再读了)
+    rows: Vec<(i64, Gen, bool)>,
+    by_rid: HashMap<String, usize>,
+    /// 读到的最大的 idx
+    top: i64,
+}
+
+impl Gens {
+    /// g0：上次读到哪
+    pub(crate) fn new(g0: i64) -> Gens {
+        Gens { rows: Vec::new(), by_rid: HashMap::new(), top: g0 }
+    }
+
+    /// gen_metadata 的一行（idx 从小到大）；读得出的还给调用方（记模型的编号 → 名字）
+    pub(crate) fn add(&mut self, idx: i64, data: &[u8]) -> Option<&Gen> {
+        self.top = self.top.max(idx);
+        let g = gen_row(data)?;
+        // 没有回复 id 的（没成的请求）没有回复那一步：不用等
+        let done = g.rid.is_none();
+        if let Some(rid) = &g.rid {
+            self.by_rid.insert(rid.clone(), self.rows.len());
+        }
+        self.rows.push((idx, g, done));
+        self.rows.last().map(|r| &r.1)
+    }
+
+    /// 回复 rid 的那一次请求（这一遍没读到是 None）
+    pub(crate) fn of(&self, rid: &str) -> Option<&Gen> {
+        self.by_rid.get(rid).map(|i| &self.rows[*i].1)
+    }
+
+    /// 回复 rid 算过了（或者不用算）：它的那一行不用再读
+    pub(crate) fn settle(&mut self, rid: &str) {
+        if let Some(i) = self.by_rid.get(rid) {
+            self.rows[*i].2 = true;
+        }
+    }
+
+    /// gen_metadata 读到哪。wait：还有先不算的回复，或者库刚改过（回复那一步可能还没写下）——停在第一行还没算的前面；不然读到头
+    /// （剩下没对上的是没有回复那一步的请求：中断了的）
+    pub(crate) fn upto(&self, wait: bool) -> i64 {
+        let first_open = self.rows.iter().filter(|r| !r.2).map(|r| r.0 - 1).min();
+        first_open.filter(|_| wait).unwrap_or(self.top)
+    }
 }
 
 // --- agy 的运行（账号目录的 agy-sessions.jsonl 和日志）----------------------------------------------------------------------
@@ -445,14 +541,18 @@ fn run_who<'a>(runs: &'a [Run], conv: &str, ts: f64) -> Option<&'a str> {
 
 // --- 读会话库 --------------------------------------------------------------------------------------------------------------
 
-/// 共享的会话库：[(路径, 会话 id)]
+/// 共享的会话库（命令行的）：[(路径, 会话 id)]
 pub(super) fn agy_files() -> Vec<(String, String)> {
-    let dir = conv_dir();
-    let mut out: Vec<(String, String)> = visible(&dir)
+    conv_files(&conv_dir())
+}
+
+/// 目录 dir 里的会话库：[(路径, 会话 id)]
+fn conv_files(dir: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = visible(dir)
         .into_iter()
         .filter_map(|n| {
             let id = n.strip_suffix(".db")?;
-            CONV_RE.matches(id).then(|| (path::join(&dir, &n), id.to_string()))
+            CONV_RE.matches(id).then(|| (path::join(dir, &n), id.to_string()))
         })
         .collect();
     out.sort();
@@ -462,6 +562,12 @@ pub(super) fn agy_files() -> Vec<(String, String)> {
 /// 会话库都在这个目录里（共享的 ~/.gemini/antigravity-cli/conversations：cca 的各个 agy 账号经链接共用）
 pub(crate) fn conv_dir() -> String {
     path::join_all(&[&agy().master, "antigravity-cli", "conversations"])
+}
+
+/// Antigravity App（cca agy app，docs/dev/desktop.md）的会话库都在这个目录里（共享的 ~/.gemini/antigravity/conversations：各账号的
+/// App 经链接共用，不经 cca 打开的 App 用的也是它）
+pub(super) fn app_conv_dir() -> String {
+    path::join_all(&[&agy().master, "antigravity", "conversations"])
 }
 
 /// 目录 dir 里会话 conv 的库（<会话 id>.db）；会话 id 样子不对的是 None
@@ -573,7 +679,7 @@ pub(crate) fn have_sqlite3() -> bool {
     })
 }
 
-/// 会话库里新写的几行（只读，`query`）：gen_metadata 里 idx 大于 g0 的（每次请求一行，带模型名：`gen_model`）、steps 里 idx 大于 s0 的
+/// 会话库里新写的几行（只读，`query`）：gen_metadata 里 idx 大于 g0 的（每次请求一行，带模型名：`gen_row`）、steps 里 idx 大于 s0 的
 /// （每一步的 metadata：`step_reply`），各按 idx 排好。返回 (读到多少字节, [(是 gen_metadata 的那一行, idx, 内容)])；读不了是 None
 pub(crate) fn new_rows(db: &str, g0: i64, s0: i64) -> Option<(usize, Vec<(bool, i64, Vec<u8>)>)> {
     let script = format!(
@@ -600,13 +706,27 @@ fn unhex(h: &str) -> Option<Vec<u8>> {
 }
 
 impl CostScan {
-    /// 读共享的会话库里新增的回复，并进 j；live 记下读过的路径（scan.json 的 files 里不在的清掉）
+    /// 读共享的会话库里新增的回复，并进 j；live 记下读过的路径（scan.json 的 files 里不在的清掉）。命令行的算折合金额、记实际模型
+    /// （actual.rs）；Antigravity App 的只记实际模型
     pub(super) fn agy(&mut self, live: &mut HashSet<String>, checkpoint: &mut dyn FnMut(&Seen) -> R<()>) -> R<()> {
-        let files = agy_files();
+        let mut runs: Option<Vec<Run>> = None;
+        self.agy_dir(Source::Cli, agy_files(), &mut runs, live, checkpoint)?;
+        self.agy_dir(Source::App, conv_files(&app_conv_dir()), &mut runs, live, checkpoint)
+    }
+
+    /// 一个目录里的会话库（files）。src 是 App 的：不算折合金额、不记每个会话的用量、不认账号（去重另算一种：i）
+    fn agy_dir(
+        &mut self,
+        src: Source,
+        files: Vec<(String, String)>,
+        runs: &mut Option<Vec<Run>>,
+        live: &mut HashSet<String>,
+        checkpoint: &mut dyn FnMut(&Seen) -> R<()>,
+    ) -> R<()> {
         if files.is_empty() {
             return Ok(());
         }
-        let mut runs: Option<Vec<Run>> = None;
+        let cli = src == Source::Cli;
         let models = self.j.dict("am").expect("scan.json 核对过");
         // 模型检测的对话（fingerprint/clean.rs：找到时就记下，问完删掉）不算
         let purged = crate::cmd::fingerprint::clean::purged();
@@ -618,9 +738,11 @@ impl CostScan {
             let Some(now_stamp) = stamp(&p) else { continue };
             let Ok(st) = std::fs::metadata(&p) else { continue };
             let mtime = shutil::st_mtime(&st);
-            match self.oldest.iter_mut().find(|(t, _)| *t == "agy") {
-                Some((_, m)) => *m = m.min(mtime),
-                None => self.oldest.push(("agy", mtime)),
+            if cli {
+                match self.oldest.iter_mut().find(|(t, _)| *t == "agy") {
+                    Some((_, m)) => *m = m.min(mtime),
+                    None => self.oldest.push(("agy", mtime)),
+                }
             }
             let all = self.j.dict("files").expect("scan.json 核对过");
             let same_file = |c: &Dict| {
@@ -642,16 +764,18 @@ impl CostScan {
             };
             self.files += 1;
             self.bytes += bytes as i64;
-            // 每个会话的用量：一个库是一个会话（不知道工作目录）
-            self.sess_open("agy", Some(&conv));
+            if cli {
+                // 每个会话的用量：一个库是一个会话（不知道工作目录）
+                self.sess_open("agy", Some(&conv));
+            }
             // hold：第一个还拿不准的那一步（新写的、还认不出账号或模型的）：后面的照样算（同一个回复去重），进度只推到它前面
-            let (mut g, mut s, mut hold) = (g0, s0, None::<i64>);
+            let (mut s, mut hold) = (s0, None::<i64>);
+            let mut gens = Gens::new(g0);
             for (gen, idx, data) in rows {
                 if gen {
-                    if let Some((id, name)) = gen_model(&data) {
-                        models.set(id.to_string(), name);
+                    if let Some(g) = gens.add(idx, &data) {
+                        learn(&models, g);
                     }
-                    g = g.max(idx);
                     continue;
                 }
                 let (ts, r) = step_reply(&data);
@@ -664,25 +788,43 @@ impl CostScan {
                     }
                     continue;
                 };
-                let model = models.get(&r.model_id.to_string()).and_then(|m| m.as_str().map(agy_model));
-                let runs = runs.get_or_insert_with(|| agy_runs(self.now));
-                let who = run_who(runs, &conv, r.ts).map(|w| w.to_string());
-                if (who.is_none() || model.is_none()) && self.now - r.ts < AGY_DEFER {
+                // 这条回复自己那一次请求里写的：服务器报的模型名、要的模型；对不上请求的那一行时照模型的编号查
+                let asked = gens.of(&r.rid).and_then(|g| Some((g.asked.clone()?, g.name.clone()?)));
+                let name = gens
+                    .of(&r.rid)
+                    .and_then(|g| g.name.clone())
+                    .or_else(|| models.str(&r.model_id.to_string()).map(|m| m.to_string()));
+                let who = if cli {
+                    let runs = runs.get_or_insert_with(|| agy_runs(self.now));
+                    run_who(runs, &conv, r.ts).map(|w| w.to_string())
+                } else {
+                    None
+                };
+                if ((cli && who.is_none()) || name.is_none()) && self.now - r.ts < AGY_DEFER {
                     hold.get_or_insert(idx); // 日志、模型名可能还没写下：下次再看
                     continue;
                 }
-                let model = model.unwrap_or_default();
-                let (micro, tok) = cost_agy(&model, r.ts, r.inp, r.out, r.cr);
-                let key = (b'a', sha1_head(format!("{conv}\0{}", r.rid).as_bytes()));
-                let who = who.map(|w| V::from(text::partition(&w, ":").2)).unwrap_or(V::None);
-                self.add("agy", &who, Some(r.ts), key, micro, tok, &model);
+                let key = (if cli { b'a' } else { b'i' }, sha1_head(format!("{conv}\0{}", r.rid).as_bytes()));
+                let counted = if cli {
+                    let model = name.as_deref().map(agy_model).unwrap_or_default();
+                    let (micro, tok) = cost_agy(&model, r.ts, r.inp, r.out, r.cr);
+                    let who = who.as_deref().map(|w| V::from(text::partition(w, ":").2)).unwrap_or(V::None);
+                    self.add("agy", &who, Some(r.ts), key, micro, tok, &model)
+                } else {
+                    self.fresh(r.ts, key).is_some()
+                };
+                if let Some((asked, name)) = asked.filter(|_| counted) {
+                    self.actual(who.as_deref().unwrap_or(super::actual::NOBODY), src, r.ts, &asked, &name);
+                }
+                gens.settle(&r.rid);
                 s = s.max(idx);
             }
             if let Some(h) = hold {
                 s = s.min(h - 1);
             }
             cur.set("s", s);
-            cur.set("g", g);
+            // 先不算的回复、刚改过的库里还没写下回复那一步的请求：它们的那一行下次还要读得到
+            cur.set("g", gens.upto(hold.is_some() || self.now - mtime < AGY_DEFER));
             if hold.is_none() {
                 cur.set("st", now_stamp);
             } else {
@@ -722,6 +864,8 @@ pub(crate) mod fake {
     pub struct Reply<'a> {
         pub model: u64,
         pub name: &'a str,
+        /// 要的模型在界面上的名字（gen_metadata 的 1.21）；空的不写（照以前的样子）
+        pub asked: &'a str,
         pub ts: u64,
         pub inp: u64,
         pub out: u64,
@@ -752,6 +896,9 @@ pub(crate) mod fake {
             let (mut inner, mut gen) = (Vec::new(), Vec::new());
             fbytes(4, &usage, &mut inner);
             fbytes(19, r.name.as_bytes(), &mut inner);
+            if !r.asked.is_empty() {
+                fbytes(21, r.asked.as_bytes(), &mut inner);
+            }
             fbytes(1, &inner, &mut gen);
             sql += &format!(
                 "insert into steps (step_type, status, metadata) values (14, 3, X'{}');\n\
@@ -849,7 +996,82 @@ mod tests {
         fbytes(21, "Gemini 4 Hydrogen (Medium)".as_bytes(), &mut inner);
         let mut gen = Vec::new();
         fbytes(1, &inner, &mut gen);
-        assert_eq!(gen_model(&gen), Some((1526, "gemini-4-hydrogen".into())));
+        let want = Gen {
+            model_id: 1526,
+            rid: Some("vpsFa5PHLISRur8P".into()),
+            name: Some("gemini-4-hydrogen".into()),
+            asked: Some("Gemini 4 Hydrogen (Medium)".into()),
+        };
+        assert_eq!(gen_row(&gen), Some(want));
+        // 没成的请求：有用量那一段（模型的编号）和要的模型，没有回复 id、服务器报的模型名
+        let (mut failed, mut u) = (Vec::new(), Vec::new());
+        fint(1, 1427, &mut u);
+        let mut inner = Vec::new();
+        fbytes(4, &u, &mut inner);
+        fbytes(21, b"Gemini Carbon (High)", &mut inner);
+        fbytes(1, &inner, &mut failed);
+        assert_eq!(
+            gen_row(&failed),
+            Some(Gen { model_id: 1427, rid: None, name: None, asked: Some("Gemini Carbon (High)".into()) })
+        );
+        assert_eq!(gen_row(b"\xff\xff"), None);
+    }
+
+    /// gen_metadata 的一行：模型的编号、回复 id（空的不写）、服务器报的模型名（空的不写）、要的模型
+    fn gen_data(model: u64, rid: &str, name: &str, asked: &str) -> Vec<u8> {
+        let (mut u, mut inner, mut gen) = (Vec::new(), Vec::new(), Vec::new());
+        fint(1, model, &mut u);
+        if !rid.is_empty() {
+            fbytes(7, rid.as_bytes(), &mut u);
+        }
+        fbytes(4, &u, &mut inner);
+        if !name.is_empty() {
+            fbytes(19, name.as_bytes(), &mut inner);
+        }
+        fbytes(21, asked.as_bytes(), &mut inner);
+        fbytes(1, &inner, &mut gen);
+        gen
+    }
+
+    #[test]
+    fn replies_find_their_own_request() {
+        // 同一个编号（1427）先后两个名字：回复照它自己那一次请求的，不看先读到哪一行
+        let mut gens = Gens::new(4);
+        let models = Dict::new();
+        for (idx, rid, name) in [
+            (5, "rid-00001", "gemini-4-carbon"),
+            (6, "rid-00002", "gemini-4-carbon-ultra-b"),
+            (7, "", ""),
+            (8, "rid-00004", "gemini-4-carbon"),
+        ] {
+            if let Some(g) = gens.add(idx, &gen_data(1427, rid, name, "Gemini Carbon (High)")) {
+                learn(&models, g);
+            }
+        }
+        assert_eq!(gens.add(9, b"\xff\xff"), None); // 读不出的那一行跳过去
+        assert_eq!(gens.of("rid-00002").and_then(|g| g.name.as_deref()), Some("gemini-4-carbon-ultra-b"));
+        assert_eq!(gens.of("rid-00004").and_then(|g| g.name.as_deref()), Some("gemini-4-carbon"));
+        assert_eq!(gens.of("rid-00009"), None);
+        // 编号 → 名字：变体不改它（照着要的模型答的那一行才改），所以和先后没关系
+        assert_eq!(models.str("1427").as_deref(), Some("gemini-4-carbon"));
+        let late = Dict::new();
+        for name in ["gemini-4-carbon-ultra-b", "gemini-4-carbon", "gemini-4-carbon-ultra-b"] {
+            learn(&late, &gen_row(&gen_data(1427, "rid-00001", name, "Gemini Carbon (High)")).unwrap());
+        }
+        assert_eq!(late.str("1427").as_deref(), Some("gemini-4-carbon"));
+        // 只见过变体的编号：先记着（总比没有名字好）
+        let only = Dict::new();
+        learn(&only, &gen_row(&gen_data(1427, "rid-00001", "gemini-4-carbon-ultra-b", "Gemini Carbon (High)")).unwrap());
+        assert_eq!(only.str("1427").as_deref(), Some("gemini-4-carbon-ultra-b"));
+        // 读到哪：都算过了读到头；有先不算的回复时停在它那一行前面（没有回复 id 的那一行不用等）；不等的时候读到头
+        assert_eq!((gens.upto(true), gens.upto(false)), (4, 9));
+        gens.settle("rid-00001");
+        assert_eq!(gens.upto(true), 5);
+        gens.settle("rid-00002");
+        assert_eq!(gens.upto(true), 7);
+        gens.settle("rid-00004");
+        assert_eq!((gens.upto(true), gens.upto(false)), (9, 9));
+        assert_eq!((Gens::new(12).upto(true), Gens::new(12).upto(false)), (12, 12));
     }
 
     #[test]
@@ -862,11 +1084,33 @@ mod tests {
         assert_eq!(usd("gemini-4-neon", 0.0), 18.15);
         assert_eq!(usd("gemini-4-hydrogen", 0.0), 9.075);
         assert_eq!(usd(&agy_model("gemini-helium-xhigh"), 0.0), 9.075); // 名字里没有版本号的
+        assert_eq!(usd("gemini-4-helium", 0.0), 9.075); // 服务器在会话库里报的名字
         assert_eq!((usd("gemini-4-carbon", 1796111999.0), usd("gemini-4-carbon", 1796112000.0)), (12.1, 24.2));
         assert_eq!((usd("gemini-4-argon", 1796111999.0), usd("gemini-4-argon", 1796112000.0)), (12.1, 24.2));
         // Claude 的模型按 Anthropic 的标价：opus 5.5 输入 4、输出 20、缓存读 0.20
         assert_eq!(usd("claude-opus-5-5", 0.0), 24.2);
         assert_eq!(cost_agy("gemini-9-unknown", 0.0, m, m, m), (None, [m, m, m, 0]));
+        // 变体（服务器报的名字是表里的模型名后面再接几段）：按那个模型估算，分段的标价也照它
+        for (model, want) in [
+            ("gemini-4-carbon", Some(("gemini-4-carbon", false))),
+            ("gemini-4-carbon-ultra-b", Some(("gemini-4-carbon", true))),
+            ("gemini-4-neon-s", Some(("gemini-4-neon", true))),
+            ("gemini-4-helium", Some(("gemini-4-helium", false))),
+            ("gemini-helium-trial", Some(("gemini-helium", true))),
+            ("gemini-4-carbonate", None), // 不是接着 - 的
+            ("gemini-4", None),
+            ("gemini-9-unknown", None),
+            ("claude-opus-5-5", None),
+            ("", None),
+        ] {
+            assert_eq!(gemini_priced_by(model), want, "{model}");
+        }
+        assert_eq!(
+            (usd("gemini-4-carbon-ultra-b", 1796111999.0), usd("gemini-4-carbon-ultra-b", 1796112000.0)),
+            (usd("gemini-4-carbon", 1796111999.0), usd("gemini-4-carbon", 1796112000.0))
+        );
+        assert_eq!(priced_as("gemini-4-carbon-ultra-b"), Some("gemini-4-carbon"));
+        assert_eq!(priced_as("gemini-4-carbon"), None, "有自己的标价：不是估算的");
     }
 
     #[test]

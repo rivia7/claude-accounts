@@ -24,7 +24,7 @@ func agyFixtureTests() {
     let ag = s.tool(.agy)
     check("state_agy：第三个工具是 agy，命令前缀 [agy]", s.tools.map(\.id) == [.claude, .codex, .agy] && ag?.cliPrefix == ["agy"]
           && ag?.enabled == true && ag?.accounts.count == 2)
-    check("state_agy：features（agy 只有用量，Claude 都有）", ag?.features == ToolFeatures(app: false, api: false, usage: true)
+    check("state_agy：features（agy 只有用量和实际模型，Claude 都有）", ag?.features == ToolFeatures(app: false, api: false, usage: true, actualModels: true)
           && s.tool(.claude)?.features == ToolFeatures(app: true, api: true, usage: true))
     let g = s.account(gina), hy = s.account(henry)
     check("gina：登录着、Pro / standard、命令行开着", g?.login == .loggedIn && g?.plan == "Pro" && g?.planTier == .standard
@@ -158,7 +158,7 @@ func agyGateTests() async {
     check("能对它跑命令的工具（启用了的）：Claude、Antigravity", m.visibleTools == [.claude, .agy], "\(m.visibleTools)")
     check("列出来的工具（侧栏和菜单栏的工具切换、总览的组）：三种都列，没启用的 Codex 也列", m.listedTools == [.claude, .codex, .agy],
           "\(m.listedTools)")
-    check("features 取 cca 给的", m.features(.agy) == ToolFeatures(app: false, api: false, usage: true) && m.features(.claude).usage)
+    check("features 取 cca 给的", m.features(.agy) == ToolFeatures(app: false, api: false, usage: true, actualModels: true) && m.features(.claude).usage)
     check("命令前缀、App 的叫法", m.prefix(.agy) == ["agy"] && m.appLabel(.agy) == "Antigravity App")
     check("侧栏：agy 的官方账号一组", m.accountGroups(.agy).map(\.department) == [.antigravity]
           && m.accountGroups(.agy).first?.accounts.map(\.key) == ["工作(gina@example.com)", "henry@example.com"])

@@ -799,10 +799,31 @@ enum DemoAccounts {
                                ["code": "usage_failed", "tool": "codex"]]
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["relay"] = tweaks.relayDoc(pid, now: now)
+            // 实际模型里这台电脑上无法识别账号的那一份（Antigravity App 里的、直接运行 agy 的；写在 Gemini 账号的那一节下面）
+            doc["act"] = actualDoc(now, own: false)
         }
         guard let d = try? JSONSerialization.data(withJSONObject: doc),
               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
         return HostStatus(json: j, age: 175, received: now)
+    }
+
+    /// 实际模型（宿主的 act）：Gemini 账号的那一份（有两种与选的模型不一致），和那台电脑上无法识别账号的那一份（多半是 Antigravity App 里的）。
+    /// 每一行是 [结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]；时间落在整点上（电脑记的是所在的小时）
+    private static func actualDoc(_ now: Double, own: Bool) -> [String: Any] {
+        let ago = { (hours: Double) in ((now - hours * 3600) / 3600).rounded(.down) * 3600 }
+        if own {
+            return ["n": 1840, "d": 49, "days": 30, "rows": [
+                ["other", "cli", "Gemini Neon (High)", "gemini-4-carbon", 12, ago(52), ago(51)] as [Any],
+                ["variant", "cli", "Gemini Carbon (High)", "gemini-4-carbon-ultra-b", 37, ago(96), ago(72)] as [Any],
+                ["same", "cli", "", "gemini-4-carbon", 1503, ago(29 * 24), ago(1)] as [Any],
+                ["same", "cli", "", "gemini-4-neon", 288, ago(21 * 24), ago(12)] as [Any],
+            ]]
+        }
+        return ["n": 215, "d": 3, "days": 30, "rows": [
+            ["variant", "app", "Gemini Carbon (High)", "gemini-4-carbon-ultra-b", 3, ago(72), ago(72)] as [Any],
+            ["same", "app", "", "gemini-4-carbon", 180, ago(21 * 24), ago(2)] as [Any],
+            ["same", "cli", "", "gemini-4-neon", 32, ago(96), ago(96)] as [Any],
+        ]]
     }
 
     /// 触发 SafeGuard 的次数，整机的那几样：从 68 天前的会话记录数起；今天、这一周、这个月到什么时候照这台手机的日历算；有一次认不出是哪个账号的
@@ -1399,6 +1420,8 @@ enum DemoAccounts {
                 "tier": "standard", "busy": false, "color": "#F76B15", "badge": "G", "team": "示例 Team", "port": "drift",
                 // 还没检测过模型；MacBook Air 是 Team 的成员：Team 给的账号只在管理员设备上检测
                 "fp_why": "admin",
+                // 实际模型：近 30 天有两种与选的模型不一致
+                "act": actualDoc(now, own: true),
                 "net": ["result": "low_purity", "trust": 45, "trust_label": "一般", "dns": "ok", "webrtc": "ok", "at": (now - 5 * 3600).rounded(), "source": "check"],
                 "cost": cost(9, weeks: 6, weekEnd: calendarWeekEnd(now), now: now, seed: 4.2, hit: [0.95, 0.9521],
                              models: [("gemini-3-pro", 0.78, nil), ("gemini-3-flash", 0.22, nil)], devices: [("macbook-air", air, true, 1, false, now - 600)]),

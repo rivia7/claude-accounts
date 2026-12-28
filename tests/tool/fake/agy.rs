@@ -372,15 +372,39 @@ fn pb_bytes(n: u64, b: &[u8], out: &mut Vec<u8>) {
 /// 折合金额（$CCA_T/agy_cost 的内容是会话 id）：像 agy 1.5.16，在这次运行的日志（cli-<本地时间>.log；acp 起的是
 /// acp-server-<本地时间>-<进程号>.log）里写下用的会话（Created conversation 那一句；$CCA_T/agy_log 是 none 时不写：同一秒起的几个 agy
 /// 共用一份日志、互相盖掉了，是 fwd 时只写发消息时说的 Forwarding user message to conversation），往共享的会话库
-/// （conversations/<会话 id>.db，SQLite：用系统的 sqlite3 写）里加一次 Gemini 4 Neon 的回复：gen_metadata 一行（模型编号 1532、
-/// 名字），steps 一行（时间是现在，100 万输入、10 万输出、2 万缓存读：按 3 / 15 / 0.15 美元每百万折合 4.503 美元）。protobuf 的字段号、
+/// （conversations/<会话 id>.db，SQLite：用系统的 sqlite3 写）里加一次 Gemini 4 Neon 的回复（`reply_into`）。protobuf 的字段号、
 /// 日志里的那几句照 cli/src/cmd/cost/agy.rs
 pub(super) fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
     reply_at(t, cli, conv, acp, 0)
 }
 
-/// `reply`，回复的时间是 ago 秒以前（状态栏的 reply=old：续接的会话这次运行以前的回复）。回复 id 每次不一样（带着纳秒）
+/// `reply`，回复的时间是 ago 秒以前（状态栏的 reply=old：续接的会话这次运行以前的回复）
 fn reply_at(t: &str, cli: &str, conv: &str, acp: bool, ago: u64) -> R<()> {
+    let name =
+        if acp { format!("acp-server-{}-{}.log", local_stamp(), std::process::id()) } else { format!("cli-{}.log", local_stamp()) };
+    let said = match mark(t, "agy_log")?.as_deref() {
+        None => Some(format!(
+            "I1125 10:00:00.000000 1 server.go:1269] Created conversation {conv} (backend=BACKEND_TYPE_UNSPECIFIED)\n"
+        )),
+        Some("fwd") => {
+            Some(format!("I1125 10:00:01.000000 1 conversation_manager.go:1080] Forwarding user message to conversation {conv}\n"))
+        }
+        Some("none") => None,
+        Some(other) => return fail(format!("agy: agy_log={other}（认 none、fwd）")),
+    };
+    if let Some(line) = said {
+        append_text(&join(&[cli, "log", &name]), &line)?;
+    }
+    reply_into(&join(&[cli, "conversations", &format!("{conv}.db")]), ASKED, ago)
+}
+
+/// 选的模型在界面上的名字（会话库里每次请求记着的那一个）：不另说时是它，和服务器报的 gemini-4-neon 对得上
+const ASKED: &str = "Gemini Neon (High)";
+
+/// 往会话库 db 里加一次 Gemini 4 Neon 的回复，时间是 ago 秒以前：gen_metadata 一行（模型编号 1532、服务器报的名字 gemini-4-neon、
+/// 选的模型在界面上的名字 asked：cca 的「实际模型」拿这两个名字对），steps 两行（用户输入的那一步没有用量；回复的那一步 100 万输入、
+/// 10 万输出、2 万缓存读：按 3 / 15 / 0.15 美元每百万折合 4.503 美元）。回复 id 每次不一样（带着纳秒）
+fn reply_into(db: &str, asked: &str, ago: u64) -> R<()> {
     let (fint, fbytes) = (pb_int, pb_bytes);
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -402,23 +426,8 @@ fn reply_at(t: &str, cli: &str, conv: &str, acp: bool, ago: u64) -> R<()> {
     let (mut inner, mut gen) = (Vec::new(), Vec::new());
     fbytes(4, &usage, &mut inner);
     fbytes(19, b"gemini-4-neon", &mut inner);
+    fbytes(21, asked.as_bytes(), &mut inner);
     fbytes(1, &inner, &mut gen);
-    let name =
-        if acp { format!("acp-server-{}-{}.log", local_stamp(), std::process::id()) } else { format!("cli-{}.log", local_stamp()) };
-    let said = match mark(t, "agy_log")?.as_deref() {
-        None => Some(format!(
-            "I1125 10:00:00.000000 1 server.go:1269] Created conversation {conv} (backend=BACKEND_TYPE_UNSPECIFIED)\n"
-        )),
-        Some("fwd") => {
-            Some(format!("I1125 10:00:01.000000 1 conversation_manager.go:1080] Forwarding user message to conversation {conv}\n"))
-        }
-        Some("none") => None,
-        Some(other) => return fail(format!("agy: agy_log={other}（认 none、fwd）")),
-    };
-    if let Some(line) = said {
-        append_text(&join(&[cli, "log", &name]), &line)?;
-    }
-    let db = join(&[cli, "conversations", &format!("{conv}.db")]);
     let sql = format!(
         "create table if not exists steps (idx integer primary key, step_type integer not null default 0, status integer not null default 0, metadata blob);\n\
          create table if not exists gen_metadata (idx integer primary key, data blob, size integer not null default 0);\n\
@@ -430,7 +439,7 @@ fn reply_at(t: &str, cli: &str, conv: &str, acp: bool, ago: u64) -> R<()> {
         hex(&step)
     );
     let mut child = std::process::Command::new("sqlite3")
-        .arg(&db)
+        .arg(db)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()?;
@@ -439,6 +448,23 @@ fn reply_at(t: &str, cli: &str, conv: &str, acp: bool, ago: u64) -> R<()> {
         return fail(format!("sqlite3 写不了 {db}"));
     }
     Ok(())
+}
+
+/// agy-reply 会话库目录 会话 id [选的模型 [几秒以前]]：不起 agy，直接往 目录/<会话 id>.db 里加一次回复（`reply_into`，不写日志）。
+/// 回归拿它扮认不出账号的请求：Antigravity App 里的（~/.gemini/antigravity/conversations）、没经 cca 起的 agy 的（哪次运行的日志里都
+/// 没有这个会话：cca 等 10 分钟（AGY_DEFER）还对不上才当成认不出账号的，所以回复的时间要写成那以前）。选的模型不写是
+/// Gemini Neon (High)，几秒以前不写是现在
+pub fn reply_cmd(a: &[String]) -> R<i32> {
+    let usage = "agy-reply 会话库目录 会话 id [选的模型 [几秒以前]]";
+    let [dir, conv, rest @ ..] = a else { return fail(usage) };
+    let ago = match rest.get(1).map(|s| s.parse::<u64>()) {
+        None => 0,
+        Some(Ok(n)) => n,
+        Some(Err(_)) => return fail(usage),
+    };
+    makedirs(dir)?;
+    reply_into(&join(&[dir, &format!("{conv}.db")]), rest.first().map_or(ASKED, String::as_str), ago)?;
+    Ok(0)
 }
 
 fn login(t: &str, g: &str, cli: &str, log: &dyn Fn(&str) -> R<()>) -> R<i32> {

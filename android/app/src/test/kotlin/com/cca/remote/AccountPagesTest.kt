@@ -230,6 +230,13 @@ class AccountPagesTest {
         assertEquals(7, AccountDetail.fingerprintIndex(spare, dropped = true, cost = true))
         assertEquals(5, AccountDetail.fingerprintIndex(named("API").account, dropped = false, cost = true))
         assertEquals(4, AccountDetail.fingerprintIndex(named("API").account, dropped = false, cost = false))
+        // 「实际模型」在模型检测、账号风控后面（截图的 account-actual 滚到它；只有 Gemini 的账号有）：两组额度、折合金额、网络出口，再是它前面有的那几节
+        val gem = named("Gemini").account.copy(risk = null)
+        assertEquals(7, AccountDetail.fingerprintIndex(gem, dropped = false, cost = true))
+        assertEquals(8, AccountDetail.actualIndex(gem, dropped = false, cost = true, fingerprint = true))
+        assertEquals(7, AccountDetail.actualIndex(gem, dropped = false, cost = true, fingerprint = false))
+        val risk = named("工作").account.risk ?: throw AssertionError("「工作」没有账号风控")
+        assertEquals("电脑放上来账号风控时多一节", 9, AccountDetail.actualIndex(gem.copy(risk = risk), dropped = false, cost = true, fingerprint = true))
         // 第三方 API 账号有记录时才有折合金额那一节（cca 4.0.12 及以前不算它们的：那台电脑开着折合金额也不放空的一节）；
         // 用过「工作」的两台设备在菜单里（这台电脑在前）
         val api = named("API")

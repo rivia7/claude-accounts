@@ -3,9 +3,9 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|review-map|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|launch-pick|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp|swarm-board|swarm-route` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|review-map|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|launch-pick|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp|account-actual|swarm-board|swarm-route` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
-/// account-fp 是同一页滚到「模型检测」，
+/// account-fp 是同一页滚到「模型检测」，account-actual 是滚到「实际模型」（Gemini 的账号才有这一节），
 /// cost-sessions 是折合金额页上点进去的「会话与评审」、展开一个，cost-sessions-usd 是同一页按金额排，review-map 是同一页的「评审导图」、展开一个评审；
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
@@ -145,13 +145,13 @@ struct CcaApp: App {
             for t in TipCard.ID.allCases { model.guide.dismiss(t) }
         }
         switch screen {
-        case "account", "account-cost", "account-fp":
+        case "account", "account-cost", "account-fp", "account-actual":
             // -account 第几个（从 0 数，各台电脑的账号接着数）：默认第一个
             let all = model.peers.flatMap { p in (model.status(p)?.accounts ?? []).map { AccountRef(pid: p.pid, id: $0.id) } }
             let n = args.firstIndex(of: "-account").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 0
             if all.indices.contains(n) {
                 if screen == "account-cost" { model.costPath = NavigationPath([all[n]]) } else { model.accountPath = NavigationPath([all[n]]) }
-                model.accountScrollToFingerprint = screen == "account-fp"
+                model.accountScrollTo = screen == "account-fp" ? .fingerprint : screen == "account-actual" ? .actual : nil
             }
         case "cost-sessions":
             // 折合金额页上点进去的「会话与评审」，展开一个（按时间排、看用量：别的几张截过以后记着的是按金额、导图）
@@ -310,7 +310,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account", "account-fp", "browser-pick", "risk", "safeguard", "cemetery", "manage-ask", "alias-teams", "alias-ask": return .overview
+        case "accounts", "account", "account-fp", "account-actual", "browser-pick", "risk", "safeguard", "cemetery", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
         case "cost", "cost-sessions", "cost-sessions-usd", "review-map", "review-guide", "account-cost": return .cost
         case "sharing", "browsers": return .sharing

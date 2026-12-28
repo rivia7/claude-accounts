@@ -1348,6 +1348,11 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
         }
         d.set("safeguard", s);
     }
+    // 实际模型里无法识别账号的（快照顶层的 actual_models.unattributed：Antigravity App 里的、直接运行 agy 的；同账号那一行的 act）：有才写。
+    // 旧版的 cca 没有这一项
+    if let Some(act) = snap.dict("actual_models").and_then(|m| m.dict("unattributed")).and_then(|m| act_of(&m)) {
+        d.set("act", act);
+    }
     if let Some(u) = update {
         d.set("update", u);
     }
@@ -1851,6 +1856,10 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
     if let Some(sg) = a.dict("safeguard").and_then(|g| guard_of(&g)) {
         d.set("sg", sg);
     }
+    // 实际模型（快照里的 actual_models，cost/actual.rs）：近 30 天有请求的 Gemini 账号才写
+    if let Some(act) = a.dict("actual_models").and_then(|m| act_of(&m)) {
+        d.set("act", act);
+    }
     // 账号风控评分与因子明细（快照里的 risk）：脱敏去掉邮箱、IP、端口后放给手机
     if let Some(rk) = a.dict("risk").and_then(|r| acct_risk_of(&r)) {
         d.set("risk", rk);
@@ -1889,6 +1898,41 @@ fn guard_of(g: &Dict) -> Option<Dict> {
             out.set("until", t);
             out.set("mins", n(&p, "minutes"));
         }
+    }
+    Some(out)
+}
+
+/// 实际模型最多给手机几行
+const ACT_ROWS: usize = 8;
+
+/// 实际模型（快照的 accounts[].actual_models、顶层 actual_models.unattributed，PROTOCOL 2.2）给手机的那一份：`n` 近 `days` 天一共几次请求、`d` 其中
+/// 几次与选的模型不一致；`rows` 一行一种 `[结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]`（结论 same、variant、other，来源 cli、app；一致的
+/// 那几行选的模型是空的；照快照里的先后：不一致的在前；最多 ACT_ROWS 行），`more` 是没给的行数。没有请求的是 None
+fn act_of(m: &Dict) -> Option<Dict> {
+    let n = |d: &Dict, k: &str| number(d, k).map_or(0, |n| n.clamp(0.0, 1e12) as i64);
+    if n(m, "requests") == 0 {
+        return None;
+    }
+    let all: Vec<Dict> = m.list("rows").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).collect();
+    let rows: Vec<V> = all
+        .iter()
+        .take(ACT_ROWS)
+        .map(|r| {
+            V::List(list![
+                text(r, "verdict", 8),
+                text(r, "source", 8),
+                text(r, "asked", 48),
+                text(r, "actual", 64),
+                n(r, "requests"),
+                epoch(r, "first_epoch"),
+                epoch(r, "last_epoch")
+            ])
+        })
+        .collect();
+    let out = dict! { "n" => n(m, "requests"), "d" => n(m, "differs"), "days" => n(m, "days"), "rows" => rows };
+    let more = n(m, "more") + all.len().saturating_sub(ACT_ROWS) as i64;
+    if more > 0 {
+        out.set("more", more);
     }
     Some(out)
 }
@@ -2662,6 +2706,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             row.set("weeks", V::None);
             row.pop("weeks_groups");
             row.pop("ss");
+            row.pop("act");
         }
         match (&a.cost, fit.cost) {
             (Some([full, _, _, _]), CostFit::Full) => row.set("cost", full),
@@ -2770,6 +2815,9 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if let Some(h) = cx.host {
         d.update(h);
+        if !fit.weeks {
+            d.pop("act"); // 实际模型里无法识别账号的：和账号的一起去掉
+        }
     }
     if fit.cost != CostFit::Off {
         if let Some(rk) = cx.risk.and_then(|r| host_risk_of(p, accts, r)) {
@@ -2822,7 +2870,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
 
 /// 封好的那一份和它的摘要（不算放的时间：没变就不用再放）。太长（服务器不收）时一级一级少放：先不带设备那几行按模型的 token，
 /// 再不带按金额挑的会话（设备的 token 再带上试一次），再不带会话用量（同上），再不带评审导图（同上），再不带折合金额里每一项、每个模型的 token，
-/// 再不带按模型、按设备的，再不带每周用量（连同远程会话各花了多少：ss），再不带折合金额，最后少放账号（放得下的最多几个：压过的长短
+/// 再不带按模型、按设备的，再不带每周用量（连同远程会话各花了多少：ss、实际模型：act），再不带折合金额，最后少放账号（放得下的最多几个：压过的长短
 /// 跟着账号的个数涨，二分着找）；一个都放不下是 None
 fn seal_doc(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64) -> R<Option<(Dict, String)>> {
     seal_within(p, pid, accts, cx, now, STATUS_BLOB)
@@ -5329,6 +5377,65 @@ mod tests {
             format!(r#"{{"on":true,"warn":true,"since":{},"ends":[{},{},{}],"none":2}}"#, n - 9_000_000, n + 100, n + 200, n + 300)
         );
         assert!(host_of(&dict! {}, Switches::of(None), &[], None, None).get("safeguard").is_none());
+    }
+
+    #[test]
+    fn actual_models_for_the_phone() {
+        let json_of = |d: &Dict| json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact());
+        let row = |verdict: &str, source: &str, asked: V, actual: &str, n: i64| {
+            V::Dict(dict! {
+                "source" => source, "asked" => asked, "actual" => actual, "verdict" => verdict, "requests" => n,
+                "first_epoch" => NOW as i64 - 7200, "last_epoch" => NOW as i64 - 3600,
+            })
+        };
+        let view = |rows: Vec<V>, more: i64| {
+            let n: i64 = rows.iter().filter_map(|r| r.as_dict()).map(|r| r.at("requests").as_int().unwrap()).sum();
+            dict! { "days" => 30, "requests" => n, "differs" => 735, "rows" => rows, "more" => more }
+        };
+        let a = acct(V::None, V::None);
+        a.set(
+            "actual_models",
+            view(
+                vec![
+                    row("variant", "cli", V::from("Gemini Carbon (High)"), "gemini-4-carbon-ultra-b", 735),
+                    row("same", "cli", V::None, "gemini-4-neon", 9000),
+                ],
+                0,
+            ),
+        );
+        let many = acct(V::None, V::None);
+        let rows: Vec<V> =
+            (0..ACT_ROWS + 2).map(|i| row("other", "cli", V::from("Gemini Neon (High)"), &format!("gemini-4-x{i}"), 1)).collect();
+        many.set("actual_models", view(rows, 3));
+        let snap = guarded_snap(vec![a, many, acct(V::None, V::None)]);
+        snap.set(
+            "actual_models",
+            dict! { "days" => 30, "unattributed" => view(vec![row("same", "app", V::None, "gemini-4-neon", 2)], 0) },
+        );
+        let accts = accounts(&snap, NOW);
+        let (t0, t1) = (NOW as i64 - 7200, NOW as i64 - 3600);
+        assert_eq!(
+            json_of(&accts[0].row.dict("act").unwrap()),
+            format!(
+                r#"{{"n":9735,"d":735,"days":30,"rows":[["variant","cli","Gemini Carbon (High)","gemini-4-carbon-ultra-b",735,{t0},{t1}],["same","cli","","gemini-4-neon",9000,{t0},{t1}]]}}"#
+            )
+        );
+        let cut = accts[1].row.dict("act").unwrap();
+        assert_eq!((cut.list("rows").unwrap().len(), cut.at("more").as_int()), (ACT_ROWS, Some(5)), "多的行只说还有几行");
+        assert!(accts[2].row.get("act").is_none(), "没有记录的、旧版的不写");
+        let host = host_of(&snap, Switches::of(None), &[], None, None);
+        assert_eq!(
+            json_of(&host.dict("act").unwrap()),
+            format!(r#"{{"n":2,"d":735,"days":30,"rows":[["same","app","","gemini-4-neon",2,{t0},{t1}]]}}"#)
+        );
+        assert!(host_of(&dict! {}, Switches::of(None), &[], None, None).get("act").is_none());
+        // 太长、不带每周用量时一起去掉
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let c = Ctx { host: Some(&host), ..cx(None) };
+        let full = doc_for(&P, &refs, &c, Fit { weeks: true, cost: CostFit::Off, n: 3, sessions: SessFit::Off });
+        assert!(full.dict("act").is_some() && full.list("accounts").unwrap().at(0).as_dict().unwrap().dict("act").is_some());
+        let lean = doc_for(&P, &refs, &c, Fit { weeks: false, cost: CostFit::Off, n: 3, sessions: SessFit::Off });
+        assert!(lean.get("act").is_none() && lean.list("accounts").unwrap().at(0).as_dict().unwrap().get("act").is_none());
     }
 
     #[test]

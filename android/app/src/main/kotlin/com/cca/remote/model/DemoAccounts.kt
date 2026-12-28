@@ -120,9 +120,39 @@ object DemoAccounts {
             )
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
             doc["relay"] = tweaks.relayDoc(pid, now)
+            // 实际模型里这台电脑上无法识别账号的那一份（Antigravity App 里的、直接运行 agy 的；写在 Gemini 账号的那一节下面）
+            doc["act"] = actualDoc(now, own = false)
         }
         val j = jsonObject(Json.parse(Json.encode(doc))) ?: return null
         return HostStatus.fromJson(j, age = 175.0, received = now)
+    }
+
+    /**
+     * 实际模型（宿主的 act）：Gemini 账号的那一份（有两种与选的模型不一致），和那台电脑上无法识别账号的那一份（多半是 Antigravity App 里的）。
+     * 每一行是 [结论, 来源, 选的模型, 实际模型, 几次, 头一次, 最近一次]；时间落在整点上（电脑记的是所在的小时）
+     */
+    private fun actualDoc(now: Double, own: Boolean): Map<String, Any?> {
+        fun ago(hours: Double): Double = Math.floor((now - hours * 3600) / 3600) * 3600
+        return if (own) {
+            mapOf(
+                "n" to 1840, "d" to 49, "days" to 30,
+                "rows" to listOf(
+                    listOf("other", "cli", "Gemini Neon (High)", "gemini-4-carbon", 12, ago(52.0), ago(51.0)),
+                    listOf("variant", "cli", "Gemini Carbon (High)", "gemini-4-carbon-ultra-b", 37, ago(96.0), ago(72.0)),
+                    listOf("same", "cli", "", "gemini-4-carbon", 1503, ago(29 * 24.0), ago(1.0)),
+                    listOf("same", "cli", "", "gemini-4-neon", 288, ago(21 * 24.0), ago(12.0)),
+                ),
+            )
+        } else {
+            mapOf(
+                "n" to 215, "d" to 3, "days" to 30,
+                "rows" to listOf(
+                    listOf("variant", "app", "Gemini Carbon (High)", "gemini-4-carbon-ultra-b", 3, ago(72.0), ago(72.0)),
+                    listOf("same", "app", "", "gemini-4-carbon", 180, ago(21 * 24.0), ago(2.0)),
+                    listOf("same", "cli", "", "gemini-4-neon", 32, ago(96.0), ago(96.0)),
+                ),
+            )
+        }
     }
 
     /** 触发 SafeGuard 的次数，整机的那几样：从 68 天前的会话记录数起；今天、这一周、这个月到什么时候照这台手机的日历算；有一次认不出是哪个账号的 */
@@ -897,6 +927,8 @@ object DemoAccounts {
             "tier" to "standard", "busy" to false, "color" to "#F76B15", "badge" to "G", "team" to "示例 Team", "port" to "drift",
             // 还没检测过模型；MacBook Air 是 Team 的成员：Team 给的账号只在管理员设备上检测
             "fp_why" to "admin",
+            // 实际模型：近 30 天有两种与选的模型不一致
+            "act" to actualDoc(now, own = true),
             "net" to mapOf(
                 "result" to "low_purity", "trust" to 45, "trust_label" to "一般", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 5 * 3600),
                 "source" to "check",
