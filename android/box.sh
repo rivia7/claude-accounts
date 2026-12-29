@@ -22,20 +22,21 @@
 #                         这份改了还没编，都停下，说先 build。box.sh 自己不算：只改截图的步骤不用重编
 #   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
 #                         （musl），连同源码送过去；那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的容器里跑 suite 的
-#                         android_kit（in_the_emulator 开真的 App）。结果、日志、截图拿回 android/build/e2e/
+#                         android_kit（in_the_emulator 开真的 App）。结果、日志、截图在同一次连接里传回 android/build/e2e/（没过的也传）
 #   release [--check]     发布用的安装包（docs/dev/android.md「签名和发布」；release.sh 在后台跑它）：编、单元测试、发布版的 APK，
 #                         用这台 Mac 上的签名钥匙签（经 ssh 的 stdin 送进不联网的临时容器的内存盘，不落测试机的盘），再验签名
 #                         （v2、v3，证书对着 CERT_SHA256）、对齐、包名、版本号、不是调试版，在刚开的 api37 里装上开一次（欢迎页、
-#                         经链接打开的配对那一句，截图）。签好的放进 android/build/release/cca-android.apk。--check：只查钥匙、
-#                         测试机连不连得上（release.sh 开头查）
+#                         经链接打开的配对那一句，截图）。测试机那头一次做完，锁从头拿到尾：编完到签，中间别的检出进不来；签好的在同一次
+#                         连接里传回 android/build/release/cca-android.apk。--check：只查钥匙、测试机连不连得上（release.sh 开头查）
 #   gradle 参数…           同步源码，在容器里跑一次 gradle
-#   deps                  重新生成依赖的校验和 gradle/verification-metadata.xml（换了依赖的版本以后），拿回仓库
+#   deps                  重新生成依赖的校验和 gradle/verification-metadata.xml（换了依赖的版本以后），在同一次连接里传回仓库
 #   image                 照 docker/Dockerfile 建镜像（名字跟着它的摘要变，有了就不建，以前的删掉）
 #   status                测试机上属于这里的东西
 #   clean                 删掉测试机上属于这里的所有东西（下次要重新建镜像、下载依赖）
 set -euo pipefail
 
 DIR=/srv/cca-android          # 测试机上的目录
+UP=$DIR/up                    # 里面是 Mac 那头不拿锁就送上来的：各份检出自己的脚本（box-摘要.sh）、release 的源码（src-…）
 EMU=cca-android-emu           # 模拟器的容器
 GRADLE_VOL=cca-android-gradle # Gradle 的缓存：下载的依赖、编译的缓存
 AVD_VOL=cca-android-avd       # 模拟器的设备（api37、api26、tablet）和调试版签名的钥匙（镜像里的 ANDROID_USER_HOME）
@@ -84,9 +85,19 @@ ssh_setup() {
 
 on_box() { ssh "${SSHO[@]}" "$BOX" "$@"; }
 
-box() { # box 命令 参数…：在测试机上跑这个脚本的那一半（先把这个脚本放上去）；stdin 原样交给那一半
-	on_box "mkdir -p $DIR && cat > $DIR/box.sh.new && mv $DIR/box.sh.new $DIR/box.sh" <"${BASH_SOURCE[0]}"
-	on_box "bash $DIR/box.sh --on-box $(printf '%q ' "$@")"
+box() { # box 命令 参数…：在测试机上跑这个脚本的那一半；stdin 原样交给那一半，那一半的 stdout 原样回来。脚本先送上去，名字带着它的摘要：
+	# 几份检出各跑各的。共用一个名字的话，这边送上去、还没跑，别的检出送的就把它换了，跑的是它的那一半。送全了（摘要对得上）才换上去
+	local sum f
+	sum=$(shasum -a 256 <"${BASH_SOURCE[0]}" | cut -c1-64) || sum=
+	[ "${#sum}" -eq 64 ] || die "算不出这个脚本的摘要"
+	f=$UP/box-${sum:0:16}.sh
+	on_box "mkdir -p $UP && t=\$(mktemp $f.XXXXXX) && cat >\$t && [ \"\$(sha256sum <\$t | cut -c1-64)\" = $sum ] && mv \$t $f || { rm -f \$t; exit 1; }" \
+		<"${BASH_SOURCE[0]}" || die "脚本没送到测试机上"
+	on_box "bash $f --on-box $(printf '%q ' "$@")"
+}
+
+upload() { # upload：stdin 存成测试机上 up/ 里一个新的文件，名字（不带目录）写到 stdout。不拿锁：名字每次都是新的，别的检出碰不到它
+	on_box "mkdir -p $UP && f=\$(mktemp $UP/src-XXXXXXXXXX) && cat >\$f && echo \${f##*/} || { rm -f \$f; exit 1; }"
 }
 
 sources() { # sources [再加的…]：编要用的打成 tar 写到 stdout：android/（编出来的、本机的不要）和 cca（App 的版本号取它的 VERSION），
@@ -132,14 +143,21 @@ sign_key() { # 发布用的签名钥匙（conf CCA_ANDROID_SIGN_KEY，默认 ~/.
 		die "${KEY}.pk8 和证书不是一对"
 }
 
-key_tar() { # 签名钥匙打成 tar 写到 stdout（只经 ssh 送给 release-sign，那头解进内存盘）
+key_tar() { # 签名钥匙打成 tar 写到 stdout（只经 ssh 的 stdin 送给测试机那头的 release，那头解进内存盘）
 	COPYFILE_DISABLE=1 tar -C "$(dirname "$KEY")" --no-mac-metadata --no-xattrs -cf - "$(basename "$KEY").pk8" "$(basename "$KEY").x509.pem"
 }
 
-pull() { # pull 测试机上 out/ 里的目录 本机的目录：整个拿回来（本机的先清空）
-	rm -rf "$2"
-	mkdir -p "$2"
-	on_box "tar -C $DIR/out/$1 -cf - ." | tar -C "$2" -xf -
+got() { # got 文件：测试机那头在同一次连接里交回来的先存在这里（GOT），退出时删掉（没做成时也删）
+	GOT=$1
+	mkdir -p "${GOT%/*}"
+	trap 'rm -f "$GOT"' EXIT
+}
+
+back() { # back 本机的目录：交回来的 tar（GOT）解到这个目录，原来的先清掉。没交回来就停，原来的不动
+	[ -s "$GOT" ] || die "测试机没把结果交回来"
+	rm -rf "$1"
+	mkdir -p "$1"
+	tar -C "$1" -xf "$GOT"
 }
 
 mac_main() {
@@ -155,39 +173,41 @@ mac_main() {
 	ssh_setup
 	case "$cmd" in
 	release)
-		local apk=$ROOT/android/build/release/cca-android.apk sum
+		local apk=$ROOT/android/build/release/cca-android.apk sum src
 		sign_key
 		if [ "${1:-}" = --check ]; then
 			on_box "docker info" >/dev/null 2>&1 </dev/null || die "测试机连不上，或者那头的 docker 用不了"
 			say "签名钥匙对，测试机连得上"
 			exit 0
 		fi
-		sources | box release-build
-		key_tar | box release-sign
-		pull release "$ROOT/android/build/release"
-		sum=$(on_box "sha256sum $DIR/out/release/cca-android.apk" </dev/null | cut -c1-64)
-		[ -f "$apk" ] && [ "$(shasum -a 256 "$apk" | cut -c1-64)" = "$sum" ] || die "拿回来的安装包和测试机上的不一样"
+		# 测试机那头一次做完，锁从头拿到尾：编、签、验、装上开一次，签好的在同一次连接里传回来。分几次连的话：编完还没签，别的检出编一次
+		# 发布版，签的就是它的；签完还没拿回来，别的检出开始编，拿回来的是空的、或者是它签的。这一次连接的 stdin 是签名钥匙，源码先另外送上去
+		got "$ROOT/android/build/release.tar"
+		src=$(sources | upload) || die "源码没送到测试机上"
+		case "${src#src-}" in "$src" | '' | *[!A-Za-z0-9]*) die "源码没送到测试机上" ;; esac
+		key_tar | box release "$src" >"$GOT"
+		back "$ROOT/android/build/release"
+		sum=$(cat "$apk.sha256" 2>/dev/null) || sum=
+		[ -f "$apk" ] && [ "${#sum}" -eq 64 ] && [ "$(shasum -a 256 "$apk" | cut -c1-64)" = "$sum" ] || die "拿回来的安装包和测试机上验过的不一样"
 		say "签好了：android/build/release/cca-android.apk（$(($(wc -c <"$apk") / 1024)) KB，SHA-256 ${sum}）；验过的在 android/build/release/verify.txt"
 		;;
 	build | gradle) sources | box "$cmd" "$@" ;;
 	image) sources | box image ;;
 	deps)
-		sources | box deps
-		on_box "cat $DIR/src/android/gradle/verification-metadata.xml" >"$meta.new"
-		mv "$meta.new" "$meta"
+		# 生成的在同一次连接里传回来（那头的 stdout 就是它）：另连一次去拿的话，别的检出一同步，测试机上的就换成它那一份了
+		got "$meta.new"
+		sources | box deps >"$GOT"
+		[ -s "$GOT" ] || die "测试机没把生成的校验和交回来"
+		mv "$GOT" "$meta"
 		say "依赖的校验和写进了 android/gradle/verification-metadata.xml：看一眼 git diff，新加的是不是该加的"
 		;;
 	shots | test)
 		# 测试机那头一次做完（box 的那一次连接），锁从头拿到尾：源码送过去（test 照它 build；shots 只拿它对一下那头的 APK 是不是照它编的），
 		# 截好的在同一次连接里打成 tar 传回来。分几次连的话：编完还没截，别的检出编一次，截的就是它的 APK；截完还没拿回来，别的检出开始截，
-		# 拿回来的是它的半份
-		GOT=$ROOT/android/build/shots.tar
-		mkdir -p "$ROOT/android/build"
-		trap 'rm -f "$GOT"' EXIT # 没截成就退出时也删掉；本机上一次的截图没截成时不动
+		# 拿回来的是它的半份。没截成时本机上一次的截图不动
+		got "$ROOT/android/build/shots.tar"
 		sources | box "$cmd" "$@" >"$GOT"
-		rm -rf "$ROOT/android/build/shots"
-		mkdir -p "$ROOT/android/build/shots"
-		tar -C "$ROOT/android/build/shots" -xf "$GOT"
+		back "$ROOT/android/build/shots"
 		say "截图在 android/build/shots/：$(cd "$ROOT/android/build/shots" && ls | tr '\n' ' ')"
 		;;
 	e2e)
@@ -197,8 +217,13 @@ mac_main() {
 		trap "rm -rf '$stage'" EXIT # 函数返回以后 stage 就没了：设的时候展开
 		musl "$stage/e2e-bin"
 		sources server/web/logo.svg server/web/xterm.js server/web/xterm.css server/web/xterm-LICENSE.txt macos/tools/make-icon/main.swift \
-			ios/Sounds/done.caf ios/Sounds/ask.caf docs/dev/android.md README.md README.en.md release.sh -C "$stage" e2e-bin | box e2e || rc=$?
-		pull e2e "$ROOT/android/build/e2e" || rc=1
+			ios/Sounds/done.caf ios/Sounds/ask.caf docs/dev/android.md README.md README.en.md release.sh -C "$stage" e2e-bin |
+			box e2e >"$stage/back.tar" || rc=$?
+		# 结果在同一次连接里传回来，没过的也传（日志、截图要看）：另连一次去拿的话，等在后面的别的检出的 e2e 一开始就把它清掉了。
+		# 什么都没交回来（没连上、没等到锁）也清掉本机的：留着的不是上一次的
+		rm -rf "$ROOT/android/build/e2e"
+		mkdir -p "$ROOT/android/build/e2e"
+		[ ! -s "$stage/back.tar" ] || tar -C "$ROOT/android/build/e2e" -xf "$stage/back.tar" || rc=1
 		[ "$rc" -eq 0 ] || exit 1
 		;;
 	status | clean) box "$cmd" </dev/null ;;
@@ -215,6 +240,10 @@ APK=$SRC/android/app/build/outputs/apk/debug/app-debug.apk
 # src/ 和这个 APK 是几份检出共用的，这个文件记着 APK 是照哪一份源码编的（一行：src_sum 算的源码的摘要、APK 的 SHA-256）：build 编出 APK
 # 以后记，shots 截图前对。别的检出编过（旧的 box.sh 不记这个，可是 APK 变了）、这份改了还没编，都对不上
 APK_FROM=$DIR/apk.from
+
+tidy() { # up/ 里放了一天以上的删掉：送上来以后没用上的（连接断了、Mac 那头停了）、各份检出以前的脚本。正要用的都是刚送的
+	[ ! -d "$UP" ] || find "$UP" -type f -mmin +1440 -delete 2>/dev/null || true
+}
 
 take() { # stdin 是 Mac 送来的 tar：解到 in/
 	rm -rf "$IN"
@@ -1083,7 +1112,7 @@ shots() { # shots [设备…]
 
 release_sign() { # stdin 是 Mac 送来的签名钥匙（key_tar）：只解进不联网的临时容器的内存盘（容器删掉就没了），签好的放进 out/release/
 	local in=$SRC/android/app/build/outputs/apk/release/app-release-unsigned.apk
-	[ -f "$in" ] || die "还没编发布版（release-build）"
+	[ -f "$in" ] || die "没编出发布版的 APK"
 	rm -rf "$OUT/release"
 	mkdir -p "$OUT/release"
 	# 对齐（-P 16：原生库按 16 KB 的页对齐），v2、v3 签名（最低支持 Android 8.0，不要 v1；v4 是另一个文件，不要）
@@ -1193,7 +1222,7 @@ clean() { # 删掉测试机上属于这里的所有东西
 }
 
 box_main() {
-	local cmd=$1
+	local cmd=$1 rc=0 up
 	shift
 	mkdir -p "$DIR" "$OUT" "$LOGS"
 	exec 9>"$DIR/.lock"
@@ -1201,34 +1230,47 @@ box_main() {
 		say "别的 box.sh 正在用测试机，等它用完（最多 $((LOCK_WAIT / 60)) 分钟）"
 		flock -w "$LOCK_WAIT" 9 || die "别的 box.sh $((LOCK_WAIT / 60)) 分钟还没用完测试机（${DIR}/.lock）"
 	fi
+	tidy
+	# 要交回 Mac 的（截图、端到端的结果、签好的安装包、生成的校验和）都在这一次里写到 stdout（先挪到 8 号上，Mac 那头原样存下来），别的字
+	# 写到 stderr。写的时候锁还拿着（进程退出才放）：从同步、编、跑到交回去，中间别的 box.sh 进不来。另连一次来拿的话，那时锁已经放了
 	case "$cmd" in
-	build | gradle | deps | image | e2e | release-build)
-		[ "$cmd" != e2e ] || { rm -rf "$OUT/e2e" && mkdir -p "$OUT/e2e"; } # 后面哪一步没成，拿回去的都是空的，不是上一次的
-		[ "$cmd" != release-build ] || rm -rf "$OUT/release" "$SRC/android/app/build/outputs/apk/release"
+	build | gradle | image)
 		unpack
 		volumes
 		image
 		case "$cmd" in
 		build) build "$@" ;;
 		gradle) run_gradle "$@" ;;
-		deps) deps ;;
 		image) say "镜像：${IMAGE}" ;;
-		e2e) e2e ;;
-		release-build) build :kit:test :app:testDebugUnitTest :app:assembleRelease ;;
 		esac
 		;;
-	release-sign)
-		# stdin 是签名钥匙：先交给签名的容器（之前别的命令都不读 stdin），签完不再碰它
-		image
-		release_sign
-		exec </dev/null
+	deps)
+		exec 8>&1 >&2
+		unpack
 		volumes
-		release_verify
-		release_smoke
+		image
+		deps
+		cat "$SRC/android/gradle/verification-metadata.xml" >&8
+		;;
+	e2e)
+		exec 8>&1 >&2
+		rm -rf "$OUT/e2e" && mkdir -p "$OUT/e2e" # 后面哪一步没成，交回去的都是这一次的（空的也是），不是上一次的
+		# 没过也把结果交回去：放在子 shell 里跑（里面照旧一出错就停，模拟器照旧关掉），出来以后再打包
+		set +e
+		(
+			set -e
+			unpack
+			volumes
+			image
+			e2e
+		)
+		rc=$?
+		set -e
+		tar -C "$OUT/e2e" -cf - . >&8
+		[ "$rc" -eq 0 ] || exit 1
 		;;
 	test | shots)
-		# Mac 那头把这里的 stdout 存成 tar：别的都写到 stderr，最后才把截的打成 tar 写出去。这时锁还拿着（进程退出才放）：从同步、编到截图、
-		# 交回去，中间别的 box.sh 进不来。shots 送来的源码只解到 in/（对一下 APK 是不是照它编的），不同步、不编
+		# shots 送来的源码只解到 in/（对一下 APK 是不是照它编的），不同步、不编
 		exec 8>&1 >&2
 		if [ "$cmd" = test ]; then unpack; else take; fi
 		exec </dev/null
@@ -1237,6 +1279,28 @@ box_main() {
 		[ "$cmd" != test ] || build
 		shots "$@"
 		tar -C "$OUT/shots" -cf - . >&8
+		;;
+	release)
+		# 参数是 Mac 那头先送到 up/ 的那份源码的名字（读完就删）；stdin 是签名钥匙：挪到 7 号上，只有签名的容器读它，别的命令的 stdin
+		# 都是 /dev/null，谁也读不走。编、签、验、装上开一次都在这一次里：编完到签，中间别的检出换不掉没签名的那一份
+		up=${1:-}
+		case "${up#src-}" in "$up" | '' | *[!A-Za-z0-9]*) die "release 要 Mac 那头先送上来的那份源码在 up/ 里的名字" ;; esac
+		[ -f "$UP/$up" ] || die "送上来的源码不在了（${UP}/${up}）"
+		exec 7<&0 8>&1 </dev/null >&2
+		rm -rf "$OUT/release" "$SRC/android/app/build/outputs/apk/release"
+		unpack <"$UP/$up"
+		rm -f "$UP/$up"
+		volumes
+		image
+		build :kit:test :app:testDebugUnitTest :app:assembleRelease
+		release_sign <&7
+		exec 7<&-
+		release_verify
+		release_smoke
+		sha256sum <"$OUT/release/cca-android.apk" | cut -c1-64 >"$OUT/release/cca-android.apk.sha256" # Mac 那头拿回去以后对一遍
+		# 没签名的那一份用完就删：还分两次连的旧 box.sh 编完、排在这一次后面再签的话，签不到这一份
+		rm -rf "$SRC/android/app/build/outputs/apk/release"
+		tar -C "$OUT/release" -cf - . >&8
 		;;
 	status) status ;;
 	clean) clean ;;

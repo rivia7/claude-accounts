@@ -143,10 +143,10 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 - `test`：build，再 shots，测试机那头一次做完：锁从头拿到尾，截好的在同一次连接里传回来。分几次连的话，编完还没截时别的检出编一次，截的就是它的 APK；截完还没拿回来时别的检出开始截，拿回来的是它的半份
 - `build [任务…]`：把 `android/` 和 `cca`（App 的版本号取它的 `VERSION`）打包送过去、编；默认 `:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug`（`TASKS`，`deps` 也照它），说单元测试过了几个。没编过时打出 Kotlin 的报错和日志的最后几十行
 - `shots [api37|api26|tablet…]`：开模拟器、装上调试版，先让 App 把密钥库自己试一遍（不过就停），再截图，拿回 `android/build/shots/`（下面「测试」）。状态栏是演示模式（9:41、信号电量满），动画关掉，相机的权限先给了。不同步源码、不编：测试机上的调试版 APK 要是照这份检出现在的源码编的，不是就停下、说先 `build`（别的检出编过，或者这份改了还没编；上一次截的不动）。`build` 编出 APK 时把源码的摘要（`android/` 里的每个文件，`box.sh` 自己不算：只改截图的步骤不用重编；`cca` 的 `VERSION`）和 APK 的 SHA-256 记在测试机的 `apk.from`，`shots` 拿送过去的源码（只解到 `in/`）和现在的 APK 对；不记这个的旧 box.sh、`gradle`、`deps` 编出别的 APK，也对不上
-- `e2e`：端到端（下面「测试」）：这台 Mac 上交叉编好辅助程序、测试程序，连同源码送过去，那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的临时容器里跑 suite 的 `android_kit`，结果、日志、截图拿回 `android/build/e2e/`
-- `release [--check]`：发布用的安装包：编、单元测试、签（钥匙从这台 Mac 经 ssh 送进不联网的临时容器的内存盘）、验、在模拟器里开一次，签好的拿回 `android/build/release/cca-android.apk`（下面「签名和发布」）；release.sh 在后台跑它
+- `e2e`：端到端（下面「测试」）：这台 Mac 上交叉编好辅助程序、测试程序，连同源码送过去，那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的临时容器里跑 suite 的 `android_kit`，结果、日志、截图在同一次连接里传回 `android/build/e2e/`（没过的也传）
+- `release [--check]`：发布用的安装包：编、单元测试、签（钥匙从这台 Mac 经 ssh 送进不联网的临时容器的内存盘）、验、在模拟器里开一次，测试机那头一次做完（锁从头拿到尾：编完到签，中间别的检出换不掉没签名的那一份），签好的在同一次连接里传回 `android/build/release/cca-android.apk`（下面「签名和发布」）；release.sh 在后台跑它
 - `gradle 参数…`：跑一次 gradle（看依赖树、单跑一个任务）
-- `deps`：重新生成依赖的校验和，拿回仓库
+- `deps`：重新生成依赖的校验和，在同一次连接里传回仓库
 - `image`：照 Dockerfile 建镜像（名字是 Dockerfile 的 SHA-256 前 12 位：改了它就是新镜像，以前的删掉）。头一次十分钟上下，日志在测试机的 `logs/`
 - `status`、`clean`：测试机上属于这里的东西、全删掉
 
@@ -154,11 +154,14 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 
 | 东西 | 是什么 |
 |---|---|
-| `/srv/cca-android/` | `box.sh`（每次送过去的那一份）、`in/`（这次送来的源码）、`src/`（编的地方：照 `in/` 同步，编出来的留着下次用）、`out/`（拿回 Mac 的）、`logs/`、`apk.from`（调试版的 APK 是照哪一份源码编的） |
+| `/srv/cca-android/` | `up/`（Mac 那头不拿锁就送上来的：各份检出自己的脚本 `box-摘要.sh`、`release` 的源码；放了一天以上的删掉）、`in/`（这次送来的源码）、`src/`（编的地方：照 `in/` 同步，编出来的留着下次用）、`out/`（拿回 Mac 的）、`logs/`、`apk.from`（调试版的 APK 是照哪一份源码编的） |
 | 镜像 `cca-android:<摘要>` | `android/docker/Dockerfile`：JDK 21、Android SDK、模拟器和两个系统镜像、Gradle，8 GB 多 |
 | 卷 `cca-android-gradle` | Gradle 的缓存（下载的依赖、编译的缓存） |
 | 卷 `cca-android-avd` | 模拟器的设备 api37、api26、tablet；调试版签名的钥匙（`ANDROID_USER_HOME`：每次编都用这一把，`adb install -r` 才装得上） |
 | 容器 `cca-android-emu` | 截图、端到端时开的模拟器，用完就关 |
+
+要拿回 Mac 的（截图、端到端的结果、签好的安装包、生成的校验和）都在拿着锁的那一次连接里传回来（测试机那头写到 stdout），不另连一次去拿：那时锁已经放了，等在后面的别的检出一开始就把它们清掉、换掉。
+脚本送上去时名字带着它的摘要（`up/box-摘要.sh`，送全了、摘要对得上才换上去）：几份检出各跑各的那一半。共用一个名字的话，这边送上去、还没跑，别的检出送的就把它换了。
 
 编的时候每次一个临时容器（`--rm`，最多 32 个核、32 GB），不留 Gradle 的守护进程，热的时候编一次二十几秒。
 
@@ -721,10 +724,10 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 钥匙：RSA 4096，PKCS#8 的私钥 `~/.ssh/cca_android_release.pk8`、自签的证书 `~/.ssh/cca_android_release.x509.pem`（`CN=cca Android`，到 2126 年），只在维护者的 Mac 上（权限 600），不进仓库、不落测试机的盘；
   `.env` 的 `CCA_ANDROID_SIGN_KEY` 能换路径（不带 `.pk8` 的前半）。证书的 SHA-256（DER 的）是 `dde4470b93913a3c2c79ddbe949e251d56a44adb0a4c6d1c4d66959f391461d9`，`box.sh` 的 `CERT_SHA256` 钉着它：
   这台 Mac 上的钥匙、签好的安装包都对着它查。Android 只认同一把钥匙签的更新：钥匙丢了、换了，装过的手机要先卸载（配对跟着没了）才装得上新的。所以两个文件另有离线的备份，别重新生成
-- `bash android/box.sh release`：送源码过去，编 `:kit:test :app:testDebugUnitTest :app:assembleRelease`（不签名的发布版：编译脚本里不写签名的配置）；钥匙经 ssh 的 stdin 送进一个不联网（`--network none`）、
+- `bash android/box.sh release`：测试机那头一次做完，锁从头拿到尾（编完到签，中间别的检出换不掉没签名的那一份）。源码先送上去（`up/`），编 `:kit:test :app:testDebugUnitTest :app:assembleRelease`（不签名的发布版：编译脚本里不写签名的配置）；这一次连接的 stdin 只有钥匙，送进一个不联网（`--network none`）、
   用完就删的容器，只解进它的内存盘（`--tmpfs`），`zipalign -P 16` 对齐、`apksigner` 签 v2、v3（最低支持 Android 8.0，不要 v1；v4 是另一个文件，不要）；再开一个不联网、没有钥匙的容器验：
   `apksigner verify`（v2、v3 都过，一个签名者，证书是钉住的那一张）、`zipalign -c`、`aapt2 dump badging`（包名，`versionName` 是 `VERSION`，最低 API 26，不是调试版，要的权限正好是 `APK_PERMISSIONS`）；
-  最后在刚开的 api37 里装上开一次（欢迎页；经链接打开配对的那一句：App 认链接、不联网），进程在、没崩（logcat 的 crash），各截一张。签好的、验的记录（`verify.txt`）、截图拿回 `android/build/release/`。
+  最后在刚开的 api37 里装上开一次（欢迎页；经链接打开配对的那一句：App 认链接、不联网），进程在、没崩（logcat 的 crash），各截一张。签好的、它的 SHA-256（`cca-android.apk.sha256`：拿回来以后对一遍）、验的记录（`verify.txt`）、截图在同一次连接里传回 `android/build/release/`。
   `--check` 只查钥匙在、是钉住的那一张、私钥和证书是一对，测试机连得上
 - R8：发布版、调试版都压（`isMinifyEnabled`、`isShrinkResources`），不改名字（`proguard-rules.pro` 的 `-dontobfuscate`：出错时的调用栈看得懂；仓库是公开的，改名也藏不住什么）。
   调试版也压，截图、端到端在模拟器里开的就是压过的代码：压掉了还要用的东西（只有发布版才有的毛病）在那里就看得出来。App 和 `:kit` 里没有反射，依赖的库自己带着要留的规则
