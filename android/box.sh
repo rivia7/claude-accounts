@@ -6,7 +6,7 @@
 # 测试机上只动这几样：目录 /srv/cca-android，名字以 cca-android 开头的镜像、卷、容器（clean 全删掉）。
 #
 # 用法：bash android/box.sh 命令
-#   test                  整套：build，再 shots
+#   test                  整套：build，再 shots。测试机那头一次做完，锁从头拿到尾：从同步、编到截图、把截图传回来，中间别的检出进不来
 #   build [任务…]          同步源码、编；默认是两边的单元测试、guest、调试版的 APK
 #                         （:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug）
 #   shots [api37|api26|tablet…]
@@ -17,7 +17,9 @@
 #                         最后在演示的会话列表里拖几下（排序时拖把手；api37 再拖协作的那一块、试长按一行拖），App 说的先后不对就停；api37 开着动画
 #                         进出一次全屏（motion_check：终端只改一次大小）。
 #                         tablet（Pixel Tablet 的屏幕、Android 17；先等任务栏换成在 App 里的样子：taskbar_settled）：横着竖着的分栏（会话列表和几格终端、全屏）、总览，再按一遍快捷键
-#                         （Ctrl+Alt 加一个键），App 说的不对就停；开着动画进出一次全屏，每一格的终端只改一次大小
+#                         （Ctrl+Alt 加一个键），App 说的不对就停；开着动画进出一次全屏，每一格的终端只改一次大小。
+#                         不同步源码、不编：测试机上的调试版 APK 要是照这份检出现在的源码编的（build 编出它时记着），别的检出编过、
+#                         这份改了还没编，都停下，说先 build。box.sh 自己不算：只改截图的步骤不用重编
 #   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
 #                         （musl），连同源码送过去；那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的容器里跑 suite 的
 #                         android_kit（in_the_emulator 开真的 App）。结果、日志、截图拿回 android/build/e2e/
@@ -38,8 +40,8 @@ EMU=cca-android-emu           # 模拟器的容器
 GRADLE_VOL=cca-android-gradle # Gradle 的缓存：下载的依赖、编译的缓存
 AVD_VOL=cca-android-avd       # 模拟器的设备（api37、api26、tablet）和调试版签名的钥匙（镜像里的 ANDROID_USER_HOME）
 PKG=com.cca.remote
-# 别的 box.sh 正在用测试机时最多等几秒。要比用得最久的一次长得多：整套 shots 现在十八分钟上下（截图越加越多），e2e 十一分钟；
-# 以前等一刻钟，排在一次 shots 后面的还没等到就停了。一个钟头：排在两个后面也等得到
+# 别的 box.sh 正在用测试机时最多等几秒。要比用得最久的一次长得多：test 从编到截图一直拿着，二十五分钟上下（整套 shots 现在十八分钟上下，
+# 截图越加越多），e2e 十一分钟；以前等一刻钟，排在一次 shots 后面的还没等到就停了。一个钟头：排在两个后面也等得到
 LOCK_WAIT=3600
 TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) # build 默认编的、deps 照着记校验和的
 # 发布用的签名证书的 SHA-256（DER 的；apksigner verify --print-certs 打的就是它）：这台 Mac 上的钥匙、签好的安装包都对着它查
@@ -176,9 +178,16 @@ mac_main() {
 		say "依赖的校验和写进了 android/gradle/verification-metadata.xml：看一眼 git diff，新加的是不是该加的"
 		;;
 	shots | test)
-		[ "$cmd" = shots ] || sources | box build
-		box shots "$@" </dev/null
-		pull shots "$ROOT/android/build/shots"
+		# 测试机那头一次做完（box 的那一次连接），锁从头拿到尾：源码送过去（test 照它 build；shots 只拿它对一下那头的 APK 是不是照它编的），
+		# 截好的在同一次连接里打成 tar 传回来。分几次连的话：编完还没截，别的检出编一次，截的就是它的 APK；截完还没拿回来，别的检出开始截，
+		# 拿回来的是它的半份
+		GOT=$ROOT/android/build/shots.tar
+		mkdir -p "$ROOT/android/build"
+		trap 'rm -f "$GOT"' EXIT # 没截成就退出时也删掉；本机上一次的截图没截成时不动
+		sources | box "$cmd" "$@" >"$GOT"
+		rm -rf "$ROOT/android/build/shots"
+		mkdir -p "$ROOT/android/build/shots"
+		tar -C "$ROOT/android/build/shots" -xf "$GOT"
 		say "截图在 android/build/shots/：$(cd "$ROOT/android/build/shots" && ls | tr '\n' ' ')"
 		;;
 	e2e)
@@ -203,15 +212,32 @@ SRC=$DIR/src # 编的地方：照 in 同步，编出来的（build/、.gradle/�
 OUT=$DIR/out # 要拿回 Mac 的
 LOGS=$DIR/logs
 APK=$SRC/android/app/build/outputs/apk/debug/app-debug.apk
+# src/ 和这个 APK 是几份检出共用的，这个文件记着 APK 是照哪一份源码编的（一行：src_sum 算的源码的摘要、APK 的 SHA-256）：build 编出 APK
+# 以后记，shots 截图前对。别的检出编过（旧的 box.sh 不记这个，可是 APK 变了）、这份改了还没编，都对不上
+APK_FROM=$DIR/apk.from
 
-unpack() { # stdin 是 Mac 送来的 tar：解到 in/，再同步到 src/
+take() { # stdin 是 Mac 送来的 tar：解到 in/
 	rm -rf "$IN"
-	mkdir -p "$IN" "$SRC"
+	mkdir -p "$IN"
 	tar -C "$IN" --no-same-owner -xf -
 	cat >/dev/null # tar 读到结尾的标记就停：后面补齐的字节也读掉
+}
+
+unpack() { # take，再照 in/ 同步 src/
+	take
+	mkdir -p "$SRC"
 	rsync -a --delete --exclude=/android/build/ --exclude='/android/*/build/' --exclude=/android/.gradle/ \
 		--exclude=/android/.kotlin/ "$IN/" "$SRC/"
 }
+
+src_sum() { # in/ 里编 APK 要读的那些的摘要：android/ 里的每个文件（名字和内容；box.sh 不算：只改截图的步骤不用重编）、cca 的 VERSION
+	{
+		(cd "$IN" && find android -type f ! -path android/box.sh -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) &&
+			sed -n 's/^VERSION="\(.*\)"$/VERSION \1/p' "$IN/cca"
+	} | sha256sum | cut -c1-64
+}
+
+apk_sum() { sha256sum <"$APK" | cut -c1-64; }
 
 image() { # 照 src 里的 Dockerfile 定镜像的名字（SHA-256 的前 12 位），没有就建；以前的 cca-android:* 删掉
 	local f=$SRC/android/docker/Dockerfile log old
@@ -261,17 +287,23 @@ tests_seen() { # 单元测试的结果（一个类一个 XML；:kit 的在 test/
 }
 
 build() { # build [任务…]
-	local log=$LOGS/build.log rc=0 t tested=
+	local log=$LOGS/build.log rc=0 t tested= apk= s a
 	[ $# -gt 0 ] || set -- "${TASKS[@]}"
-	# 这次跑了单元测试才说几个过了（测试的结果是上一次留下的那些 XML：没跑的话说的是以前的）
+	# 这次跑了单元测试才说几个过了（测试的结果是上一次留下的那些 XML：没跑的话说的是以前的）；编了调试版的 APK 才记它是照这份源码编的
 	for t in "$@"; do
 		case $t in *:test | *UnitTest) tested=1 ;; esac
+		case $t in *assembleDebug) apk=1 ;; esac
 	done
 	run_gradle "$@" >"$log" 2>&1 || rc=$?
 	if [ "$rc" -ne 0 ]; then
 		grep -E '^e: ' "$log" | head -n 20 >&2 || true
 		tail -n 30 "$log" >&2
 		die "没编过（整份日志在测试机的 ${log}）"
+	fi
+	if [ -n "$apk" ]; then
+		s=$(src_sum) && a=$(apk_sum) || die "编好了，可是算不出源码、APK 的摘要"
+		printf '%s %s\n' "$s" "$a" >"$APK_FROM.new"
+		mv "$APK_FROM.new" "$APK_FROM"
 	fi
 	if [ -n "$tested" ]; then
 		say "编好了：${*}；单元测试 $(tests_seen)"
@@ -1033,8 +1065,12 @@ keys_check() { # 接着键盘时的快捷键（KeyCommand）：分栏里按 Ctrl
 }
 
 shots() { # shots [设备…]
-	local d
+	local d s a
 	[ -f "$APK" ] || die "还没编过调试版的 APK：先 bash android/box.sh build"
+	# 对不上就停在这里：out/shots 里上一次截的还没动
+	s=$(src_sum) && a=$(apk_sum) || die "算不出源码、APK 的摘要"
+	[ -f "$APK_FROM" ] && [ "$(cat "$APK_FROM")" = "$s $a" ] ||
+		die "测试机上的调试版 APK 不是照这份检出现在的源码编的（别的检出编过，或者这份改了还没编）：先 bash android/box.sh build，或者直接跑 bash android/box.sh test"
 	[ $# -gt 0 ] || set -- api37 api26 tablet
 	rm -rf "$OUT/shots"
 	mkdir -p "$OUT/shots"
@@ -1190,10 +1226,17 @@ box_main() {
 		release_verify
 		release_smoke
 		;;
-	shots)
+	test | shots)
+		# Mac 那头把这里的 stdout 存成 tar：别的都写到 stderr，最后才把截的打成 tar 写出去。这时锁还拿着（进程退出才放）：从同步、编到截图、
+		# 交回去，中间别的 box.sh 进不来。shots 送来的源码只解到 in/（对一下 APK 是不是照它编的），不同步、不编
+		exec 8>&1 >&2
+		if [ "$cmd" = test ]; then unpack; else take; fi
+		exec </dev/null
 		volumes
 		image
+		[ "$cmd" != test ] || build
 		shots "$@"
+		tar -C "$OUT/shots" -cf - . >&8
 		;;
 	status) status ;;
 	clean) clean ;;

@@ -140,9 +140,9 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 放在环境变量里，或者主检出根目录的 `.env`（`.gitignore` 里有它）：box.sh 只认这两行、只取值，不当脚本执行。
 
 命令（`bash android/box.sh 命令`，用法也写在脚本开头）：
-- `test`：build，再 shots
+- `test`：build，再 shots，测试机那头一次做完：锁从头拿到尾，截好的在同一次连接里传回来。分几次连的话，编完还没截时别的检出编一次，截的就是它的 APK；截完还没拿回来时别的检出开始截，拿回来的是它的半份
 - `build [任务…]`：把 `android/` 和 `cca`（App 的版本号取它的 `VERSION`）打包送过去、编；默认 `:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug`（`TASKS`，`deps` 也照它），说单元测试过了几个。没编过时打出 Kotlin 的报错和日志的最后几十行
-- `shots [api37|api26|tablet…]`：开模拟器、装上调试版，先让 App 把密钥库自己试一遍（不过就停），再截图，拿回 `android/build/shots/`（下面「测试」）。状态栏是演示模式（9:41、信号电量满），动画关掉，相机的权限先给了
+- `shots [api37|api26|tablet…]`：开模拟器、装上调试版，先让 App 把密钥库自己试一遍（不过就停），再截图，拿回 `android/build/shots/`（下面「测试」）。状态栏是演示模式（9:41、信号电量满），动画关掉，相机的权限先给了。不同步源码、不编：测试机上的调试版 APK 要是照这份检出现在的源码编的，不是就停下、说先 `build`（别的检出编过，或者这份改了还没编；上一次截的不动）。`build` 编出 APK 时把源码的摘要（`android/` 里的每个文件，`box.sh` 自己不算：只改截图的步骤不用重编；`cca` 的 `VERSION`）和 APK 的 SHA-256 记在测试机的 `apk.from`，`shots` 拿送过去的源码（只解到 `in/`）和现在的 APK 对；不记这个的旧 box.sh、`gradle`、`deps` 编出别的 APK，也对不上
 - `e2e`：端到端（下面「测试」）：这台 Mac 上交叉编好辅助程序、测试程序，连同源码送过去，那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的临时容器里跑 suite 的 `android_kit`，结果、日志、截图拿回 `android/build/e2e/`
 - `release [--check]`：发布用的安装包：编、单元测试、签（钥匙从这台 Mac 经 ssh 送进不联网的临时容器的内存盘）、验、在模拟器里开一次，签好的拿回 `android/build/release/cca-android.apk`（下面「签名和发布」）；release.sh 在后台跑它
 - `gradle 参数…`：跑一次 gradle（看依赖树、单跑一个任务）
@@ -150,11 +150,11 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 - `image`：照 Dockerfile 建镜像（名字是 Dockerfile 的 SHA-256 前 12 位：改了它就是新镜像，以前的删掉）。头一次十分钟上下，日志在测试机的 `logs/`
 - `status`、`clean`：测试机上属于这里的东西、全删掉
 
-测试机上只动这几样（不装宿主的包、不改 crontab、不 `docker image prune`），一次只跑一个 box.sh（`flock`；别的正在用时说一句、等它用完，最多一个钟头：`LOCK_WAIT`，用得最久的一次是整套 `shots`，十八分钟上下）：
+测试机上只动这几样（不装宿主的包、不改 crontab、不 `docker image prune`），一次只跑一个 box.sh（`flock`；别的正在用时说一句、等它用完，最多一个钟头：`LOCK_WAIT`，用得最久的一次是 `test`：从编到截图一直拿着，二十五分钟上下）：
 
 | 东西 | 是什么 |
 |---|---|
-| `/srv/cca-android/` | `box.sh`（每次送过去的那一份）、`in/`（这次送来的源码）、`src/`（编的地方：照 `in/` 同步，编出来的留着下次用）、`out/`（拿回 Mac 的）、`logs/` |
+| `/srv/cca-android/` | `box.sh`（每次送过去的那一份）、`in/`（这次送来的源码）、`src/`（编的地方：照 `in/` 同步，编出来的留着下次用）、`out/`（拿回 Mac 的）、`logs/`、`apk.from`（调试版的 APK 是照哪一份源码编的） |
 | 镜像 `cca-android:<摘要>` | `android/docker/Dockerfile`：JDK 21、Android SDK、模拟器和两个系统镜像、Gradle，8 GB 多 |
 | 卷 `cca-android-gradle` | Gradle 的缓存（下载的依赖、编译的缓存） |
 | 卷 `cca-android-avd` | 模拟器的设备 api37、api26、tablet；调试版签名的钥匙（`ANDROID_USER_HOME`：每次编都用这一把，`adb install -r` 才装得上） |
