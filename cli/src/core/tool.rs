@@ -13,7 +13,6 @@ use crate::py::{die, R};
 use crate::re;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -513,15 +512,59 @@ pub fn tools() -> &'static [Tool; 3] {
     &TOOLS
 }
 
-/// 当前工具在 TOOLS 里的位置（原来的全局变量 `T`）
-static CURRENT: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// 当前工具在 TOOLS 里的位置（原来的全局变量 `T`）：整个进程一个（进程开头选好，另起的线程读到的也是它），`usize::MAX` 是还没选（当 claude）
+#[cfg(not(test))]
+mod current {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    pub fn get() -> usize {
+        AT.load(Ordering::Relaxed)
+    }
+
+    pub fn set(i: usize) {
+        AT.store(i, Ordering::Relaxed);
+    }
+
+    /// 换成 i，返回原来的
+    pub fn swap(i: usize) -> usize {
+        AT.swap(i, Ordering::Relaxed)
+    }
+}
+
+/// 单元测试里一个线程一个：`cargo test` 把各个用例放在同一个进程的不同线程里同时跑，整个进程共用一个的话，一个用例
+/// `Using::tool` 换了工具，别的用例那一会儿读到的也是它；两个用例的 `Using` 交错着放开时，后放开的换回去的是前一个换上的，
+/// 之后读到的一直是错的（`cost::agy` 的 `clobbered_logs_lose_ids_but_never_invent_one` 在 Linux 上十遍里有三遍就是这样没过）。
+/// 所以用例另起的线程读到的是没选过的（claude），不是起它的那个线程换上的：线程里要用当前工具的，在线程里自己
+/// `Using::tool`（2026-12-29 在 macOS、Linux 上各查过一遍：现有的单元测试里没有哪个另起的线程读它）
+#[cfg(test)]
+mod current {
+    use std::cell::Cell;
+
+    thread_local! {
+        static AT: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    pub fn get() -> usize {
+        AT.get()
+    }
+
+    pub fn set(i: usize) {
+        AT.set(i);
+    }
+
+    pub fn swap(i: usize) -> usize {
+        AT.replace(i)
+    }
+}
 
 /// 进程开头照 `CCA_TOOL` 选当前工具（没设是 claude）；认不出就报错退出
 pub fn init_current() -> R<()> {
     let name = getenv("CCA_TOOL").filter(|s| !s.is_empty()).unwrap_or_else(|| "claude".into());
     match TOOLS.iter().position(|x| x.name == name) {
         Some(i) => {
-            CURRENT.store(i, Ordering::Relaxed);
+            current::set(i);
             Ok(())
         }
         None => die(format!("cca(py): 未知工具 {name}")),
@@ -530,7 +573,7 @@ pub fn init_current() -> R<()> {
 
 /// 当前工具（原来的 `T`）
 pub fn t() -> &'static Tool {
-    let i = CURRENT.load(Ordering::Relaxed);
+    let i = current::get();
     &TOOLS[if i == usize::MAX { 0 } else { i }]
 }
 
@@ -663,19 +706,21 @@ impl Tool {
 /// 同一个邮箱可以既是 Claude 账号又是 Codex 账号
 pub struct Using {
     prev: usize,
+    /// 在哪个线程换的，就在哪个线程换回来（按键的缓存、单元测试里的当前工具都是一个线程一个）：不能送到别的线程
+    _here: std::marker::PhantomData<*const ()>,
 }
 
 impl Using {
     pub fn tool(tool: &Tool) -> Using {
-        let prev = CURRENT.swap(tool.index(), Ordering::Relaxed);
+        let prev = current::swap(tool.index());
         acct_json_clear();
-        Using { prev }
+        Using { prev, _here: std::marker::PhantomData }
     }
 }
 
 impl Drop for Using {
     fn drop(&mut self) {
-        CURRENT.store(self.prev, Ordering::Relaxed);
+        current::set(self.prev);
         acct_json_clear();
     }
 }
@@ -823,5 +868,53 @@ mod tests {
             assert!(agy().is_current());
         }
         assert_eq!(t().name, "claude");
+    }
+
+    #[test]
+    fn tests_running_side_by_side_keep_their_own_tool() {
+        // `cargo test` 把各个用例放在同一个进程的不同线程里同时跑：别的线程一直在换当前工具，这个线程读到的只是它自己换的
+        // （单元测试里当前工具是一个线程一个，见 `current`）
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let (stop, going) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let others: Vec<_> = (0..4usize)
+            .map(|n| {
+                let (stop, going) = (stop.clone(), going.clone());
+                std::thread::spawn(move || {
+                    let (mut rounds, mut own) = (0usize, true);
+                    while !stop.load(Ordering::Relaxed) {
+                        let tool = &tools()[(n + rounds) % 3];
+                        let _g = Using::tool(tool);
+                        own &= t().name == tool.name;
+                        rounds += 1;
+                        if rounds == 1 {
+                            going.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    (rounds, own, t().name)
+                })
+            })
+            .collect();
+        while going.load(Ordering::Relaxed) < others.len() {
+            std::thread::yield_now();
+        }
+        let steady = |name: &str| (0..100_000).all(|_| t().name == name);
+        assert!(steady("claude"), "没换过的时候");
+        {
+            let _g = Using::tool(agy());
+            assert!(steady("agy"), "换成 agy 以后");
+            {
+                let _g = Using::tool(codex());
+                assert!(steady("codex"), "里面再换一层");
+            }
+            assert!(steady("agy"), "里面那一层放开以后");
+        }
+        assert!(steady("claude"), "都放开以后");
+        stop.store(true, Ordering::Relaxed);
+        for h in others {
+            let (rounds, own, after) = h.join().unwrap();
+            assert!(rounds > 0 && own, "别的线程自己换的自己读得到（{rounds} 轮）");
+            assert_eq!(after, "claude", "它们放开以后也换回来了");
+        }
     }
 }
