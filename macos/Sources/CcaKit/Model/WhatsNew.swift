@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.3", title: "用 iPhone 登录时另开一个窗口，cca 照常能用", points: [
+            .init(symbol: "macwindow.on.rectangle",
+                  text: "在 iOS 设备上登录要几分钟，以前会挡住整个 cca。现在它另开一个窗口：左边是手机的画面，右边是进度和要你答的话，主窗口照常用。"),
+            .init(symbol: "bell",
+                  text: "关掉这个窗口，登录照常进行。要你验证，或者没有登录成时，它会自己再出现，不会抢走键盘；你在用别的 App 时还会弹一条通知。"),
+            .init(symbol: "stop.circle",
+                  text: "点「停止」会等手机锁好屏才算停下。以前会提前说停好了，马上再登录可能撞上还没收完尾的手机。Claude、ChatGPT、Gemini 账号都一样。"),
+            .init(symbol: "person.crop.circle",
+                  text: "同一时间只能有一个账号在手机上登录。登录完之前不能打开它、改它的别名，也不能更新 cca；这时点「退出」会先问你。手机的 App、Team 的服务器不用更新。"),
+        ], art: "open"),
         ReleaseNote(version: "4.2.2", title: "Team 的设备解析程序可以只装在一台 Mac 上", points: [
             .init(symbol: "iphone",
                   text: "用 iPhone 登录时，设备解析程序负责按账号找到手机。以前 Team 写了它，每台设备都要装、都要同意；现在可以只放在手机接着的那台 Mac 上，别的设备经 SSH 用它。"),
