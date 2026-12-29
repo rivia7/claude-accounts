@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.2.2", title: "Team 的设备解析程序可以只装在一台 Mac 上", points: [
+            .init(symbol: "iphone",
+                  text: "用 iPhone 登录时，设备解析程序负责按账号找到手机。以前 Team 写了它，每台设备都要装、都要同意；现在可以只放在手机接着的那台 Mac 上，别的设备经 SSH 用它。"),
+            .init(symbol: "slider.horizontal.3",
+                  text: "管理员在 Team 的「登录用的 iPhone」里点「修改…」，填好地址和程序，再选它在哪台机器上。终端里运行 cca team ios 名字 --resolver 路径 --resolver-over-ssh on。"),
+            .init(symbol: "safari",
+                  text: "连不上那台 Mac，或者那里没有这个程序时，会说明原因，改在浏览器里登录；你指定了要用手机登录的，就停下来，原来的登录不受影响。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "管理员和成员都更新到这一版再打开：旧版不认得这个选项，旧版的管理员改 Team 的配置时会把它丢掉。手机的 App、Team 的服务器不用更新。"),
+        ], art: "sidebar"),
         ReleaseNote(version: "4.2.1", title: "看 Gemini 账号实际回答的是不是你选的模型", points: [
             .init(symbol: "tablecells",
                   text: "Gemini 账号的账号页多了「实际模型」：Antigravity 的每次请求（命令行和 App 里的都算），你选的模型和服务器报的、实际回答的模型是否一致，列出近 30 天各有几次。"),
