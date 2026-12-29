@@ -55,6 +55,7 @@ cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编�
 - **不碰真的 `~/.cca`**：单元测试自己建临时目录、把路径当参数传（`cargo test` 起的进程 `CCA_HOME` 指到不存在的目录）；钥匙串在测试里只走 `secrets::testing::set_security` 装的假的
 - **值的语义照 Python**（字典记着键的先后、`True == 1`、`x or 默认值`、按字符不按字节、两种取整……）：`cli/PORTING.md` 的对照表和「容易错的地方」。输出要逐字节稳定的地方（JSON、摘要的输入、给路由器的账号表）尤其要照它
 - **在用着的连接上设时限，EINVAL 不算错**：macOS 上对面关了（Unix 套接字）、重置了（TCP）以后，setsockopt（`set_read_timeout` 这些）一律回 EINVAL；这时直接读写不会卡住，读的先交出缓冲里剩下的、再是 EOF，写的是 EPIPE。每次读写前设时限的，EINVAL 照常往下读写（`mail/route.rs` 的 `set_timeouts`、`server/gateway/h2.rs` 的 `arm`），不然报的是 Invalid argument，对面回完就关的那一份也读不到（推送网关的 `broken_peers` 以前看先后偶尔不过就是它）。只认系统给的 EINVAL（`raw_os_error`），时长是 0 这种 Rust 自己拦下的照旧是错。Linux 上这一步照样成
+- **文件锁放手时明说解锁**（`flock(…, LOCK_UN)`），不只关掉描述符：flock 的锁跟着打开的文件走，别的线程这时起子进程，fork 出来、还没 exec 的那一个手里有同一份描述符，只关的话锁要等它 exec 了才放开，这一阵同一个进程不等着再拿（`LOCK_NB`）就是「正忙」。`clients.rs` 的 `ClientUpdateLock`、`cost.rs` 的 `CostLock` 都是这样改过来的（`cost` 的 `lock_waits_then_gives_up` 在测试机上二十遍里有两遍就这样没过；它现在留着同一份描述符放一次，必现）。等着拿的（不带 `LOCK_NB`）只是多等一会儿
 - **信号**：处理函数只置一个标记，会阻塞的地方（`signal::sleep`、等子进程、kqueue）醒来以后 `signal::check()?`；常驻的进程（上报、托管内核、盯邮箱）靠它收场
 - **依赖是白名单**（下面）。`unsafe` 只在和系统打交道的地方（`libc`、`dlopen`），每一处写 `// SAFETY:`
 

@@ -2783,8 +2783,20 @@ fn cost_busy() -> Fail {
     Fail::Other("CostBusy", Vec::new())
 }
 
-/// 拿 cost.lock（lock_path）：同时只有一个统计在跑。最多等正在跑的那个 wait 秒，等不到是 CostBusy。锁在返回的文件关上时放开
-fn cost_lock(lock_path: &str, wait: f64) -> R<std::fs::File> {
+/// 拿在手里的 cost.lock：离开作用域时放开
+struct CostLock(std::fs::File);
+
+impl Drop for CostLock {
+    /// 放手时明说解锁，不只关掉描述符（和 clients.rs 的 `ClientUpdateLock` 一样）：flock 的锁跟着打开的文件走，别的线程这时 fork
+    /// 出来、还没 exec 的子进程手里有同一份描述符，只关的话锁要等它 exec 了才放开，这一阵同一个进程再拿就成了 CostBusy
+    fn drop(&mut self) {
+        // SAFETY: self.0 还开着，fd 有效
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// 拿 cost.lock（lock_path）：同时只有一个统计在跑。最多等正在跑的那个 wait 秒，等不到是 CostBusy。锁在返回的那一份离开作用域时放开
+fn cost_lock(lock_path: &str, wait: f64) -> R<CostLock> {
     let lk = std::fs::OpenOptions::new().append(true).create(true).open(lock_path).map_err(|e| at_path(e, lock_path))?;
     let until = monotonic() + wait;
     // SAFETY: lk 开着，fd 有效
@@ -2794,7 +2806,7 @@ fn cost_lock(lock_path: &str, wait: f64) -> R<std::fs::File> {
         }
         sleep(0.5);
     }
-    Ok(lk)
+    Ok(CostLock(lk))
 }
 
 /// 统计一次：读新增的会话记录、发布 local.json，再和别的设备同步（到时候了才同步；sync_now 马上）。
@@ -5732,6 +5744,12 @@ mod tests {
         assert!(cost_lock(&p, 0.0).is_err_and(|e| e.is("CostBusy")), "后台的那种不等");
         drop(held);
         assert!(cost_lock(&p, 0.0).is_ok());
+        // 放开是明说解锁的，不只是关掉描述符：别处还留着同一份（别的线程 fork 出来、还没 exec 的子进程手里那一份）时也拿得到
+        let held = cost_lock(&p, 0.0).unwrap();
+        let copy = held.0.try_clone().unwrap();
+        drop(held);
+        assert!(cost_lock(&p, 0.0).is_ok(), "别处留着同一份描述符时");
+        drop(copy);
         assert!(cost_lock(&path::join(&dir.path, "nowhere/cost.lock"), 0.0).is_err_and(|e| e.is_os()));
     }
 
